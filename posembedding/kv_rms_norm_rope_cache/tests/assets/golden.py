@@ -259,11 +259,14 @@ def kv_rms_norm_rope_cache_golden(
     rope += np.concatenate((-odd, even), axis=-1) * sin.astype(compute_dtype)
     k_values = _quantize(rope, k_rope_scale, k_rope_offset, k_cache.dtype)
     v_values = _quantize(rms, c_kv_scale, c_kv_offset, ckv_cache.dtype)
+    kv_output_dtype = kv.dtype
+    if is_output_kv and output_dtypes and len(output_dtypes) > 2:
+        kv_output_dtype = _numpy_dtype(output_dtypes[2])
     return [
         _scatter(k_cache, k_values, index, cache_mode),
         _scatter(ckv_cache, v_values, index, cache_mode),
-        rope.astype(kv.dtype) if is_output_kv else None,
-        rms.astype(kv.dtype) if is_output_kv else None,
+        rope.astype(kv_output_dtype) if is_output_kv else None,
+        rms.astype(kv_output_dtype) if is_output_kv else None,
     ]
 
 
@@ -310,7 +313,11 @@ def _aclnn_golden(inputs, epsilon, cache_mode, is_output_kv, kwargs):
         raise ValueError("Promote requires TTK original_tensor_dtypes metadata")
     arrays = [_numpy(value) for value in inputs]
     metadata = kwargs.get("original_tensor_dtypes", kwargs.get("tensor_dtypes"))
-    core_kwargs = {"output_dtypes": (metadata[5], metadata[6])} if metadata else {}
+    core_kwargs = (
+        {"output_dtypes": (metadata[5], metadata[6], metadata[0], metadata[0])}
+        if metadata
+        else {}
+    )
     outputs = kv_rms_norm_rope_cache_golden(
         *arrays,
         epsilon=epsilon,
