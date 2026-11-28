@@ -221,6 +221,13 @@ ge::graphStatus BSAGradTiling::ProcessAttrs(gert::TilingContext* context)
         blockShapeX_ = 64;
         blockShapeY_ = 64;
     }
+    // 图模式下 aclnn 侧校验不生效，这里补同一份契约校验，保证两条入口行为一致（issue #7655）。
+    if (blockShapeX_ <= 0 || blockShapeY_ <= 0 || (blockShapeX_ % 16) != 0 || (blockShapeY_ % 16) != 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            opName, "blockShapeOptional", (std::to_string(blockShapeX_) + "," + std::to_string(blockShapeY_)).c_str(),
+            "blockShapeX and blockShapeY must be positive multiples of 16.");
+        return ge::GRAPH_FAILED;
+    }
 
     if (context->GetAttrs()->GetAttrPointer<float>(SCALE_VALUE_INDEX) == nullptr) {
         scaleValue_ = 1.0f / std::sqrt(static_cast<float>(headDim_));
@@ -263,6 +270,21 @@ ge::graphStatus BSAGradTiling::ProcessAttrs(gert::TilingContext* context)
             (std::string("query heads=") + std::to_string(numHeads_) + ",key heads=" + std::to_string(kvHeads_))
                 .c_str(),
             "Query heads must be greater than or equal to key heads and divisible by key heads.");
+        return ge::GRAPH_FAILED;
+    }
+
+    // issue #8235：numKeyValueHeads 属性此前只声明、只透传，从未参与校验（kvHeads_ 全从 key 张量推），
+    // 导致 N2=0/-1/非整除、以及"属性与张量不一致"都被静默接受。这里补上与张量一致性 + 整除校验。
+    const auto* n2Attr = attrs->GetAttrPointer<int64_t>(NUM_KEY_VALUE_HEADS_INDEX);
+    const int64_t attrKvHeads = (n2Attr == nullptr) ? static_cast<int64_t>(kvHeads_) : *n2Attr;
+    if (attrKvHeads <= 0 || static_cast<uint32_t>(attrKvHeads) != kvHeads_ ||
+        numHeads_ % static_cast<uint32_t>(attrKvHeads) != 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            opName, "numKeyValueHeads",
+            (std::to_string(attrKvHeads) + "; kvHeadFromTensor=" + std::to_string(kvHeads_) +
+             ", qHeadNum=" + std::to_string(numHeads_))
+                .c_str(),
+            "numKeyValueHeads must be > 0, equal to key.shape[headNum], and divide qHeadNum.");
         return ge::GRAPH_FAILED;
     }
 
@@ -353,6 +375,37 @@ ge::graphStatus BSAGradTiling::ProcessInput(gert::TilingContext* context)
     if (context->GetInputShape(BLOCK_SPARSE_MASK_INDEX) == nullptr) {
         OP_LOGE_WITH_INVALID_INPUT(opName, "blockSparseMaskOptional");
         return ge::GRAPH_FAILED;
+    }
+
+    // issue #8236：dout 此前完全不校验形状。与 query 不一致时内核按 query 的 S1 只读前 S1 行，
+    // 多出来的行被静默忽略、两段接口都返回 0。这里要求 dout 与 query 完全同形。
+    {
+        const auto* doutShape = context->GetInputShape(DOUT_INDEX);
+        const auto* queryShape = context->GetInputShape(QUERY_INDEX);
+        bool sameShape = (doutShape != nullptr) && (queryShape != nullptr);
+        if (sameShape) {
+            const auto& dOut = doutShape->GetOriginShape();
+            const auto& q = queryShape->GetOriginShape();
+            if (dOut.GetDimNum() != q.GetDimNum()) {
+                sameShape = false;
+            } else {
+                for (size_t i = 0; i < dOut.GetDimNum(); ++i) {
+                    if (dOut.GetDim(i) != q.GetDim(i)) {
+                        sameShape = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!sameShape) {
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, "attentionOutGrad",
+                (doutShape == nullptr ? std::string("null") : Ops::Base::ToString(doutShape->GetOriginShape())).c_str(),
+                (std::string("dout must have exactly the same shape as query ") +
+                 (queryShape == nullptr ? std::string("null") : Ops::Base::ToString(queryShape->GetOriginShape())))
+                    .c_str());
+            return ge::GRAPH_FAILED;
+        }
     }
 
     if (layout_ == InputLayout::TND) {

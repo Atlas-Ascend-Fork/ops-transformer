@@ -583,7 +583,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
 - 要求`residualBlockMode=0`、`maskType=1`，须先调用[aclnnGenericBlockSparseAttentionGradMetadata](../../generic_block_sparse_attention_grad_metadata/docs/aclnnGenericBlockSparseAttentionGradMetadata.md)生成INT32的`metadataOptional`；两次调用的`layoutSparsePattern`、`residualBlockMode`、`isConsistentTopk`须保持一致。
 - HeadDim固定为128，N1/N2取值范围为[1,128]且N1≥N2、N1%N2=0；blockShapeX=1，blockShapeY≥128且为64的倍数。
 - Softmax LSE：TND为`(T1,N1,1)`，BNSD为`(B,N1,S1,1)`；BSND在Ascend 950PR&950DT系列产品上必须为`(B,N1,S1,1)`，在Atlas A2系列产品、Atlas A3系列产品上为`(B,S1,N1,1)`。
-- `sparseBlockIdx`第4维maxS1应≥`sparseBlockCount`中所有元素的最大值。
+- `sparseBlockIdx`第4维maxS1：**BNSD/BSND 布局下必须等于`S1`**；**仅TND布局**允许大于等于`S1`方向的容量，且须≥`sparseBlockCount`中所有元素的最大值（TND各batch实际长度不同，容量需按最长样本预留）。
 
 **`layoutSparsePattern=0`：**
 
@@ -610,7 +610,7 @@ sparseBlockIdx、sparseBlockCount的shape由layoutSparsePattern决定，当前la
 | 6 | [headNum, totalQBlocks, maxKvBlockCount] | [headNum, totalQBlocks] | 同一个Group中的qHead有独立的sparsePattern；表示每个Q块选择了哪些KV块 |
 | 7 | [headNum, totalKBlocks, maxQBlockCount] | [headNum, totalKBlocks] | 同一个Group中的qHead有独立的sparsePattern；表示每个KV块选择了哪些Q块 |
 
-其中，batch、headNum、numKeyValueHeads分别对应B、N1、N2；totalQBlocks、totalKBlocks分别为各batch按存储长度分块后的Q块、KV块总数。`layoutSparsePattern=1`时，maxQBlockCount、maxKvBlockCount分别表示Q块、KV块维度的容量；blockShapeX=1时，maxQBlockCount对应maxS1（BNSD/BSND时为S1），须不小于sparseBlockCount中所有元素的最大值，maxKvBlockCount为ceilDiv(maxS2,blockShapeY)（BNSD/BSND时为ceilDiv(S2,blockShapeY)）。
+其中，batch、headNum、numKeyValueHeads分别对应B、N1、N2；totalQBlocks、totalKBlocks分别为各batch按存储长度分块后的Q块、KV块总数。`layoutSparsePattern=1`时，maxQBlockCount、maxKvBlockCount分别表示Q块、KV块维度的容量；blockShapeX=1时，maxQBlockCount对应maxS1（BNSD/BSND时必须等于S1；TND时须不小于sparseBlockCount中所有元素的最大值），maxKvBlockCount为ceilDiv(maxS2,blockShapeY)（BNSD/BSND时为ceilDiv(S2,blockShapeY)）。
 
 ## 调用示例
 

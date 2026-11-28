@@ -32,7 +32,7 @@
 
   <!-- npu="A3,910b" id10 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
-    按B → N2 → J顺序展开`(b, n2, j)`任务列表，并在AIC核间做`[baseM, baseN] = [128, 128]`基本块粒度的贪心负载均衡，输出metadata供主Grad算子消费。
+    按B → N2 → J顺序展开`(b, n2, j)`任务列表，并在AIC核间做`[baseM, baseN] = [128, 128]`基本块粒度划分，给每核一个任务表项，输出metadata供主Grad算子消费。
   <!-- end id10 -->
 
 - 该算子不建议单独使用，建议与aclnnGenericBlockSparseAttentionGrad配合使用，形成完整工作流。

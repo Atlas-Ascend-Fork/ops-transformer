@@ -297,6 +297,14 @@ ge::graphStatus GBSAGTiling::ProcessBNSD(gert::TilingContext* context)
     batch_ = static_cast<uint32_t>(queryShape->GetOriginShape().GetDim(BNSD_DIM_B));
     numHeads_ = static_cast<uint32_t>(queryShape->GetOriginShape().GetDim(BNSD_DIM_N));
     maxQSeqlen_ = static_cast<uint32_t>(queryShape->GetOriginShape().GetDim(BNSD_DIM_S));
+
+    if (static_cast<uint32_t>(idxShape->GetOriginShape().GetDim(3)) != maxQSeqlen_) {
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+            opName, "sparse_block_idx", std::to_string(idxShape->GetOriginShape().GetDim(3)).c_str(),
+            "For BNSD the 4th dim of sparse_block_idx must equal S1=" + std::to_string(maxQSeqlen_) +
+                "; only TND allows a larger capacity.");
+        return ge::GRAPH_FAILED;
+    }
     headDim_ = static_cast<uint32_t>(queryShape->GetOriginShape().GetDim(BNSD_DIM_D));
     kvHeads_ = static_cast<uint32_t>(kvShape->GetOriginShape().GetDim(BNSD_DIM_N));
     maxKvSeqlen_ = static_cast<uint32_t>(kvShape->GetOriginShape().GetDim(BNSD_DIM_S));
@@ -327,8 +335,18 @@ ge::graphStatus GBSAGTiling::ProcessBSND(gert::TilingContext* context)
     const char* opName = context->GetNodeName() == nullptr ? "GenericBlockSparseAttentionGrad" : context->GetNodeName();
     const auto* queryShape = context->GetInputShape(ToIndex(InputId::Query));
     const auto* kvShape = context->GetInputShape(ToIndex(InputId::Key));
+    const auto* idxShape = context->GetInputShape(ToIndex(InputId::RsvdBlockIdx));
     batch_ = static_cast<uint32_t>(queryShape->GetOriginShape().GetDim(BNSD_DIM_B));
     maxQSeqlen_ = static_cast<uint32_t>(queryShape->GetOriginShape().GetDim(BNSD_DIM_N));
+    // issue #8672：BSND 下 sparseBlockIdx 第 4 维必须等于 S1（只允许 TND 留容量）。
+    if (idxShape == nullptr || static_cast<uint32_t>(idxShape->GetOriginShape().GetDim(3)) != maxQSeqlen_) {
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+            opName, "sparse_block_idx",
+            (idxShape == nullptr ? std::string("null") : std::to_string(idxShape->GetOriginShape().GetDim(3))).c_str(),
+            "For BSND the 4th dim of sparse_block_idx must equal S1=" + std::to_string(maxQSeqlen_) +
+                "; only TND allows a larger capacity.");
+        return ge::GRAPH_FAILED;
+    }
     numHeads_ = static_cast<uint32_t>(queryShape->GetOriginShape().GetDim(BNSD_DIM_S));
     headDim_ = static_cast<uint32_t>(queryShape->GetOriginShape().GetDim(BNSD_DIM_D));
     maxKvSeqlen_ = static_cast<uint32_t>(kvShape->GetOriginShape().GetDim(BNSD_DIM_N));
@@ -375,7 +393,8 @@ ge::graphStatus GBSAGTiling::ProcessAttrs(gert::TilingContext* context)
     blockShapeY_ = blockShapeArr->GetData()[1];
 
     if (blockShapeX_ != 1) {
-        OP_LOGE_FOR_INVALID_VALUE(opName, "block_shape[0]", std::to_string(blockShapeX_).c_str(), "1");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "block_shape[0]", std::to_string(blockShapeX_).c_str(),
+                                              "The block length x must be 1.");
         return ge::GRAPH_FAILED;
     }
     if (blockShapeY_ < 128 || (blockShapeY_ % 64) != 0) {
@@ -635,11 +654,13 @@ ge::graphStatus GBSAGTiling::CalculateWorkSpace(gert::TilingContext* context)
     dPOutSize_ = blockDim_ * WORKSPACE_BLOCK_NUM * WORKSPACE_BLOCK_SIZE * sizeof(float);
     if (layout_ == GsagInputLayout::TND) {
         dQOutSize_ = totalTokensT_ * numHeads_ * headDim_ * sizeof(float);
-        dKOutSize_ = kvTotalSeqlen_ * kvHeads_ * headDim_ * sizeof(float);
+        dKOutSize_ = static_cast<uint64_t>(kvTotalSeqlen_) * kvHeads_ * headDim_ * sizeof(float);
         dVOutSize_ = dKOutSize_;
     } else {
-        dQOutSize_ = batch_ * numHeads_ * maxQSeqlen_ * headDim_ * sizeof(float);
-        dKOutSize_ = batch_ * kvHeads_ * maxKvSeqlen_ * headDim_ * sizeof(float);
+        // issue #5776：batch_/numHeads_/maxQSeqlen_/headDim_ 都是 uint32_t，只有最后的 sizeof(float) 才提宽，
+        // B*N*S*D >= 2^32 时中间乘积先在 32 位域回绕。这里按同文件 :303/:304 的既有写法先把首操作数提宽。
+        dQOutSize_ = static_cast<uint64_t>(batch_) * numHeads_ * maxQSeqlen_ * headDim_ * sizeof(float);
+        dKOutSize_ = static_cast<uint64_t>(batch_) * kvHeads_ * maxKvSeqlen_ * headDim_ * sizeof(float);
         dVOutSize_ = dKOutSize_;
     }
     gradSize_ = 0;

@@ -275,6 +275,21 @@ aclnnStatus CheckSparseAndSeqShapes(const aclTensor* query, const aclTensor* spa
                 op::ToString(idxShape).GetString(), op::ToString(cntShape).GetString());
         return ACLNN_ERR_PARAM_INVALID;
     }
+
+    // （各 batch 实际长度不同）。允许 padding 会让 kernel 按 S1 计算的行步长与张量实际行距不一致，
+    // 造成静默错读（padding 列被当索引、真实索引被跳过）。
+    if (!IsTndLayout(layout)) {
+        const LayoutDims dims = GetLayoutDims(layout);
+        const int64_t qSeqLen = query->GetViewShape().GetDim(dims.seq);
+        if (idxShape.GetDim(3) != qSeqLen) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                    "GenericBlockSparseAttentionGrad: for BNSD/BSND the 4th dim of sparseBlockIdx must equal "
+                    "S1=%ld, got %ld; only TND allows a larger capacity.",
+                    qSeqLen, idxShape.GetDim(3));
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+    }
+
     const bool isArch35 = op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510;
     const int64_t minMetaElems = isArch35 ? GSAG_METADATA_HEADER_SIZE : GSAG_ARCH22_METADATA_MIN_ELEMS;
     const int64_t metaElems = metadata->GetViewShape().GetShapeSize();

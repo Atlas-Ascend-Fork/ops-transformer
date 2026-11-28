@@ -106,11 +106,11 @@ static aclnnStatus ParseBlockShape(const aclIntArray* blockShapeOptional)
         return ACLNN_ERR_PARAM_INVALID;
     }
 
+    // blockShape 的 16 对齐是接口契约，A2/A3 与 Ascend 950 一致校验（原实现仅在 DAV_3510 上生效，
+    // 导致 A2/A3 传入非 16 倍数时被静默接受，见 issue #7655）。
     constexpr int64_t blockAlignment = 16;
-    if ((data[0] % blockAlignment != 0 || data[1] % blockAlignment != 0) &&
-        op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "Ascend 950 requires blockShapeOptional values to be multiples of 16, got [%ld, %ld].", data[0],
+    if (data[0] % blockAlignment != 0 || data[1] % blockAlignment != 0) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "blockShapeOptional values must be multiples of 16, got [%ld, %ld].", data[0],
                 data[1]);
         return ACLNN_ERR_PARAM_INVALID;
     }
