@@ -585,8 +585,26 @@ HOST_DEVICE constexpr int64_t CalcDispatchRouteIndexAlignSize(const CclComputeLa
         MemoryLayoutDetail::ALIGN_32);
 }
 
+// wave 容量分档的实测 token 档（只认这三个值，不做区间匹配）。
+constexpr int64_t WAVE_SCALE_X2_TOKENS = 2048;
+constexpr int64_t WAVE_SCALE_X3_TOKENS = 4096;
+constexpr int64_t WAVE_SCALE_X3_LARGE_TOKENS = 8192;
+// 最大档位倍数＝实测白名单里的最大档。
+// 容量放大的安全边界（必读）：建窗侧（torch_extension 的 BuildMemoryBudgetParams）恒按档位 1 调用本
+// 函数，且它的 hiddenDim 口径是 n（intermediateHidden），tiling 侧是 2n，故建窗侧算出的每波组数只在
+// 门控激活（activationOutputDivisor==2）下才比 tiling 侧大一倍——这一倍是放大的全部余量，GELU
+// （divisor==1）下余量为零。放大本身不改通信窗口大小，窗口是否够由 tiling 的 workspaceSize 与建窗
+// 的 cclBufferSize 比对决定（CheckCclBufferCapacity 会在不够时报错，不会静默踩内存）。
+// 因此档位放大只允许在 IsWaveTunedShape 认定的实测形状族上启用：该族已实测 workspaceSize 仍有余量。
+// 扩白名单或提高本上限前，必须对新形状重算 workspaceSize ≤ cclBufferSize，尤其 hiddenDim 偏小
+// （环行数与 hiddenDim 成反比）与非门控激活的组合。
+constexpr int64_t WAVE_SCALE_MAX = 3;
+
 // GMM1 每核至少覆盖四个逻辑 N tile，GMM2 每核至少覆盖一个。
-HOST_DEVICE constexpr int64_t CalcMemoryMGroupsPerWave(int64_t hiddenDim, int64_t h, int64_t aicNum)
+// waveScale 由调用方按形状族的实测档传入（两侧调用方的 hiddenDim 口径不同：tiling 侧为 weight1
+// 存储行维 2n，建窗侧为 n，故形状判定不放在本函数内；建窗侧恒传默认 1）。
+HOST_DEVICE constexpr int64_t CalcMemoryMGroupsPerWave(int64_t hiddenDim, int64_t h, int64_t aicNum,
+                                                       int64_t waveScale = 1)
 {
     if (hiddenDim == 0 || h == 0 || aicNum == 0) {
         return 1;
@@ -595,7 +613,8 @@ HOST_DEVICE constexpr int64_t CalcMemoryMGroupsPerWave(int64_t hiddenDim, int64_
         aicNum * 4, MemoryLayoutDetail::CeilDiv(hiddenDim, MemoryLayoutDetail::L1_TILE_M_256));
     const int64_t gmm2Groups =
         MemoryLayoutDetail::CeilDiv(aicNum, MemoryLayoutDetail::CeilDiv(h, MemoryLayoutDetail::L1_TILE_M_256));
-    return gmm1Groups > gmm2Groups ? gmm1Groups : gmm2Groups;
+    const int64_t baseGroups = gmm1Groups > gmm2Groups ? gmm1Groups : gmm2Groups;
+    return baseGroups * (waveScale < 1 ? 1 : (waveScale > WAVE_SCALE_MAX ? WAVE_SCALE_MAX : waveScale));
 }
 
 // CCL 本地计算区从通信布局尾部开始，MTE 另保留头部异常记录区域。
@@ -626,6 +645,63 @@ HOST_DEVICE constexpr MteRingTileSlot CalcMteRingTileSlot(uint64_t logicalPadded
     return {(logicalPaddedRow % ringRows / MemoryLayoutDetail::L1_TILE_M_256) * nTiles +
                 nLoc / MemoryLayoutDetail::L1_TILE_M_256,
             logicalPaddedRow / ringRows};
+}
+
+/* wave 波序 = 一个 wave 内「取哪批专家、按什么次序把它们交给 GMM1/GMM2」的编排；
+ * 本结构的字段就是这套编排的可调旋钮（见各字段行注）。
+ * 容量覆盖只准向下（布局与环几何仍按 tiling 档位预留，故不会越界）；
+ * 末波拆半把末段 combine 欠账减半；首波 GMM2 直发使首波不进滞后链。
+ */
+struct WaveTuningConfig {
+    uint32_t capOverride{0};   // 每波实际使用容量；0＝不覆盖，非 0 时只在小于档位值时生效
+    uint32_t tailSplitMode{0}; // 末波拆半：0＝关，1＝dispatch 与 GMM 同视角，2＝仅 GMM 消费视角
+    bool firstWaveGmm2Direct{false}; // 首波 GMM2/Combine 当轮直发，不进滞后链
+    // 滞后方式：0＝全部核组滞后一波（原行为）；1＝奇数号核组不滞后，使两半核组全程错开，
+    // 分散对共用跨卡写通路的争用。按矩阵核块号（＝核组号）奇偶判定，同组三角色取值一致。
+    uint32_t lagMode{0};
+    // 先拉方式：0＝关（切片与激活按专家切片交替，原行为）；1＝「不滞后」的那一半核组先把
+    // 下一波切片整波拉完再做本波激活；2＝全部核组先拉完。取值 1 需与 lagMode=1 配合。
+    uint32_t prefetchMode{0};
+    // 聚合分工粒度：行组优先路径上每个行组由几个向量核处理（每核在该行组内取一整批）。
+    // 0＝细分（每核都处理每个行组，各取行组大小÷核数个 token）。非 0 时核按行组号轮转：
+    // 周期＝聚合核数÷本值，核与行组对周期同余才处理它。核数不能被本值整除时退回细分。
+    uint32_t unpermuteCoresPerGroup{0};
+    bool active{false}; // 本形状是否命中调优档
+};
+
+// 实测形状族准入：wave 容量分档（host tiling）与波序调优（kernel）共用这一处判定，不存在第二份。
+// 条件逐条收紧到实测配置：无去重、非量化 combine、单共享专家、topK=6、8 卡 16 专家/卡、非 FP4、
+// A8W4_NZ、hiddenDim=h=4096、门控激活。未命中的形状一律保持调优前行为（档位 1、波序默认）。
+// 其中 hiddenDim 与激活口径两条同时是容量放大的安全前提（见 WAVE_SCALE_MAX 说明），不可放宽。
+HOST_DEVICE bool IsWaveTunedShape(const CclComputeLayoutParams& params, uint8_t gmmMode)
+{
+    return params.dedupMode == 0 && !params.combineQuant && params.sharedExpertNum == 1 && params.topK == 6 &&
+           params.epWorldSize == 8 && params.moeExpertPerRank == 16 && !params.dispatchFp4 &&
+           gmmMode == GMM_MODE_A8W4_NZ && params.hiddenDim == 4096 && params.h == 4096 &&
+           params.activationOutputDivisor == static_cast<uint32_t>(MemoryLayoutDetail::ACTIVATION_N_HALF);
+}
+
+// 波序调优准入：实测形状族且激活环已启用时给出实测最优波序，其余一切形状返回默认值。
+HOST_DEVICE WaveTuningConfig SelectWaveTuning(const CclComputeLayoutParams& params, uint8_t gmmMode)
+{
+    WaveTuningConfig config{};
+    if (!IsWaveTunedShape(params, gmmMode) || params.maxOutputSize <= CalcMemoryRingRows(params.mGroupsPerWave)) {
+        return config;
+    }
+    // 三档实测最优波序：每卡 2048/8192 token 取容量 12＋末波拆半；4096 取首波直发＋末波拆半。
+    // 三档实测最优：字段序＝容量覆盖、末波拆半、首波直发、滞后方式、先拉方式、命中。
+    // 字段序＝容量覆盖、末波拆半、首波直发、滞后方式、先拉方式、聚合分工粒度、命中。
+    if (params.numMaxTokensPerRank == 2048) {
+        // 小例：错开形态；聚合每行组 32 个核（每批 8 个 token）。
+        config = {12U, 2U, false, 1U, 1U, 32U, true};
+    } else if (params.numMaxTokensPerRank == 4096) {
+        // 中例：错开形态＋首波直发关；聚合每行组 16 个核（每批 16 个 token）。
+        config = {0U, 2U, false, 1U, 1U, 16U, true};
+    } else if (params.numMaxTokensPerRank == 8192) {
+        // 大例：与中小例同一套错开形态；聚合每行组 16 个核。
+        config = {12U, 2U, false, 1U, 1U, 16U, true};
+    }
+    return config;
 }
 
 // 准入规则仅在此处维护；布局与核内寻址直接使用对应阶段的配置。

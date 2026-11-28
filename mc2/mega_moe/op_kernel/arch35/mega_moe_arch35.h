@@ -224,9 +224,23 @@ protected:
     uint16_t gmm1PingPongIdx_ = 0;
     // MoE GMM1/GMM2 共用分核游标；A8W8 的共享专家 GMM2 继续沿用该游标。
     uint32_t startBlockIdx_ = 0;
+    // 后一级专用发牌游标：与前一级分开，使后一级的调用时机不再影响前一级的发牌起点
+    // （波序按核组奇偶分叉时，两类核组的后一级时机不同，共用一份会让前一级分叉）。
+    uint32_t gmm2StartBlockIdx_ = 0;
     uint32_t sharedExpertNum_ = 0;
     uint32_t moeExpertPerRank_ = 0;
     uint32_t mGroupsPerWave_ = 1U;
+    // 波序调优参数缓存（Init 内按形状选定一次；派生 wave 模板经 this-> 读）。
+    uint32_t waveTailSplitMode_ = 0U;
+    bool waveFirstGmm2Direct_ = false;
+    uint32_t waveLagMode_ = 0;
+    uint32_t wavePrefetchMode_ = 0;
+    // 行组优先（共享后一级取块次序 ＋ 聚合按行组分工）是否生效：有共享专家且命中实测形状族。
+    // 两处只读这一个成员，不各自求值，避免将来一处改条件而另一处没改。
+    bool rowGroupFirstActive_ = false;
+    // 聚合分工粒度（0＝细分）；与上面的开关同源，一轮取一次。
+    uint32_t unpermuteCoresPerGroup_ = 0;
+    bool waveTuningActive_ = false;
 
     static constexpr bool SHARED_INPUT_REUSES_MOE_QUANT =
         Std::IsSame<typename MoeQuantConfig::QuantOutType, typename SharedQuantConfig::QuantOutType>::value;
@@ -327,6 +341,18 @@ __aicore__ inline GM_ADDR MegaMoe<TemplateMegaMoeTypeFunc>::InitRuntimeContext(G
     mGroupsPerWave_ = static_cast<uint32_t>(tilingData->compute.mGroupsPerWave);
     gmm1PingPongIdx_ = 0;
     startBlockIdx_ = 0;
+    gmm2StartBlockIdx_ = 0;
+    const WaveTuningConfig waveTuning = SelectWaveTuning(tilingData->compute, tilingData->moeGmmMode);
+    waveTailSplitMode_ = waveTuning.tailSplitMode;
+    waveFirstGmm2Direct_ = waveTuning.firstWaveGmm2Direct;
+    waveLagMode_ = waveTuning.lagMode;
+    wavePrefetchMode_ = waveTuning.prefetchMode;
+    rowGroupFirstActive_ = waveTuning.active && sharedExpertNum_ > 0U;
+    unpermuteCoresPerGroup_ = waveTuning.unpermuteCoresPerGroup;
+    waveTuningActive_ = waveTuning.active;
+    if (waveTuning.capOverride != 0U && waveTuning.capOverride < mGroupsPerWave_) {
+        mGroupsPerWave_ = waveTuning.capOverride; // 只准向下覆盖；布局与环几何仍按 tiling 档位
+    }
     mc2Context_ = reinterpret_cast<__gm__ Mc2MoeContext*>(context);
     rankId_ = mc2Context_->epRankId;
     GM_ADDR dumpBase = reinterpret_cast<GM_ADDR>(mc2Context_->epHcclBuffer_[rankId_]);
@@ -457,7 +483,11 @@ template <TemplateMegaMoeTypeClass>
 __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::EnterSteadyDispatch()
 {
     if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U) {
-        tokenDispatchConfig_.bufferConfig.bufferCount = MIN_DISPATCH_BUFFER_COUNT;
+        // 稳态 dispatch 在途槽数：加深 MTE2/MTE3 软流水在途，取 min(调优值, host 布局槽数)。
+        const int32_t steadySlots = static_cast<int32_t>(STEADY_DISPATCH_BUFFER_COUNT);
+        if (steadySlots < tokenDispatchConfig_.bufferConfig.bufferCount) {
+            tokenDispatchConfig_.bufferConfig.bufferCount = steadySlots;
+        }
     }
 }
 
@@ -512,7 +542,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::DispatchBuffInit()
      * Tensor 用途：CopyTokensAndMetaForDispatch 中的动态 dispatch 环形缓冲区，配合
      * EVENT_ID0..EVENT_ID(bufferCount-1) 形成软流水；
      * 只记基址：槽视图在热路径由 GetDispatchCopyBuffer 现场构造，
-     * Tensor 大小：bufferConfig.bufferCount 块（启动轮按 Host 自适应分配 2~6 槽；稳态仅使用前 2 槽，不重新布局），
+     * Tensor 大小：bufferConfig.bufferCount 块（Host 自适应分配 2~6 槽，启动轮与稳态同用，不重新布局），
      * 每块 tokenDispatchConfig_.quantTokenScaleAlignBytes；
      * 量化路径为 Align256(token) + Align32(scale) + optional Align32(weight)，BF16 路径不含 scale 段。
      * 该值与 host 预算中的每槽 copyBufferBytes 保持一致，故连续 ring 中每个槽位均保持 32B 对齐。
@@ -986,13 +1016,13 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::RunSharedExpertGmm2(GMM
         RunGmm2A8W4<SharedActivationOutType, SharedWeightType, bfloat16_t, SharedQuantScaleType, SharedQuantScaleType,
                     GMM1_TILE_M, true, false, true, notifyCombineTileReady>(
             sharedTopkWeightsPrefetch, sharedBlockContext_, problemShape, gmmAddrInfo, startBlockIdx_,
-            gmmExecutionConfig_.blockJob, static_cast<uint32_t>(Get<M_VALUE>(problemShape)), 0U, nullptr,
+            gmmExecutionConfig_.blockJob, static_cast<uint32_t>(Get<M_VALUE>(problemShape)), 0U, &params_,
             commonConfig_.activationOutputDivisor);
     } else {
         RunGmm2Generic<SharedActivationOutType, SharedWeightType, bfloat16_t, SharedQuantScaleType,
                        SharedQuantScaleType, SharedWeight2Format != FORMAT_ND, false, GMM1_TILE_M, true, true,
                        notifyCombineTileReady>(COMBINE_NO_QUANT, sharedTopkWeightsPrefetch, problemShape, gmmAddrInfo,
-                                               startBlockIdx_, gmmExecutionConfig_.blockJob, true, 0U, nullptr,
+                                               startBlockIdx_, gmmExecutionConfig_.blockJob, true, 0U, &params_,
                                                commonConfig_.activationOutputDivisor, 0U);
     }
 }
@@ -1327,9 +1357,10 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessTokenUnpermuteSt
     MegaMoeUnpermuteBufferConfig unpermuteBufferConfig =
         CreateTokenUnpermuteBuffers<TopkWeightsType>(params_.tilingData->combineQuantMode, tokenUnpermuteConfig_,
                                                      commonConfig_.tokenHiddenDim, tokenUnpermuteScratch_);
-    UnpermuteTokens<TopkWeightsType, GMM1_TILE_M>(
-        params_.tilingData->combineQuantMode, params_.tilingData->isTopkWeightsPrefetch, tokenUnpermuteConfig_,
-        commonConfig_, params_, tokenUnpermuteScratch_, unpermuteBufferConfig);
+    UnpermuteTokens<TopkWeightsType, GMM1_TILE_M>(params_.tilingData->combineQuantMode,
+                                                  params_.tilingData->isTopkWeightsPrefetch, tokenUnpermuteConfig_,
+                                                  commonConfig_, params_, tokenUnpermuteScratch_, unpermuteBufferConfig,
+                                                  rowGroupFirstActive_, unpermuteCoresPerGroup_);
 }
 
 /*

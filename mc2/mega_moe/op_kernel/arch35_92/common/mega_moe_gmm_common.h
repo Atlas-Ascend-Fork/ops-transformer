@@ -37,6 +37,9 @@ constexpr uint32_t L1_TILE_K = 256U;
 constexpr uint32_t SCALE_K_L1_RATE = 2U;
 
 using BlockScheduler = typename Blaze::Gemm::Block::BlockSchedulerSwizzle<3, 0>; // 3: SwizzleOffset
+// 行组优先：同一个调度器类、蛇形偏移取 1。偏移取 1 时段宽恰为列块数，第一维即行组号，
+// 于是行组随块循环逐步完成；共享后一级在命中实测形状族时用它。
+using RowGroupFirstBlockScheduler = typename Blaze::Gemm::Block::BlockSchedulerSwizzle<1, 0>;
 
 // Non-owning references: AIC supplies MMAD, AIV0 supplies Prologue, AIV1 supplies neither.
 template <typename BlockMmad, typename BlockPrologue>

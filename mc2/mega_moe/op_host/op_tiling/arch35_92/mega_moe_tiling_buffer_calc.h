@@ -276,8 +276,29 @@ static void RegisterMegaMoeException()
 /* 按两段 GMM 的 N 维分核计算每个 wave 的 M 分组数。 */
 static void SetWaveParams(MegaMoeTilingData* tilingData, const uint32_t aicNum)
 {
-    tilingData->compute.mGroupsPerWave =
-        static_cast<uint32_t>(CalcMemoryMGroupsPerWave(tilingData->compute.hiddenDim, tilingData->compute.h, aicNum));
+    /* 容量分档：每卡 token 2048 → ×2；4096 与 8192 → ×3；其余档位 ×1（不放大）。
+     * 只在实测形状族（IsWaveTunedShape，与 kernel 波序调优同一处判定）上启用；
+     * 该族以外的一切形状档位恒 1，布局与分档前逐字相同。
+     * 只认枚举的 token 档，避免未实测形状被动改变波序与窗口占用。
+     */
+    // 本函数早于 SetCclLayoutParams 执行，compute 里的激活除数、combine 量化、FP4 三个字段此时尚未写入，
+    // 不能直接读（会读到未初始化值）；改为就地从已定终值的 actMode / combineQuantMode / moeGmmMode
+    // 按与 SetCclLayoutParams 相同的算式现算，填入判据副本，保证与 kernel 侧判据同值。
+    CclComputeLayoutParams shapeProbe = tilingData->compute;
+    shapeProbe.activationOutputDivisor = GetActivationOutputDivisor(tilingData->actMode);
+    shapeProbe.combineQuant = tilingData->combineQuantMode != COMBINE_NO_QUANT;
+    shapeProbe.dispatchFp4 = IsA4W4GmmMode(tilingData->moeGmmMode);
+    int64_t waveScale = 1;
+    if (IsWaveTunedShape(shapeProbe, tilingData->moeGmmMode)) {
+        const int64_t maxTokensPerRank = static_cast<int64_t>(tilingData->compute.numMaxTokensPerRank);
+        if (maxTokensPerRank == WAVE_SCALE_X2_TOKENS) {
+            waveScale = 2;
+        } else if (maxTokensPerRank == WAVE_SCALE_X3_TOKENS || maxTokensPerRank == WAVE_SCALE_X3_LARGE_TOKENS) {
+            waveScale = 3;
+        }
+    }
+    tilingData->compute.mGroupsPerWave = static_cast<uint32_t>(
+        CalcMemoryMGroupsPerWave(tilingData->compute.hiddenDim, tilingData->compute.h, aicNum, waveScale));
 }
 
 /*

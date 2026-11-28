@@ -121,7 +121,7 @@ __aicore__ inline uint64_t GetCombineDstRowIndex(const CombineTokenRoute& route,
 template <typename ElementMMadOut2, typename BlockShape>
 __aicore__ inline void CombineTokens(uint32_t nLoc, uint32_t n, __ubuf__ int32_t* metaInfoTensor,
                                      __ubuf__ ElementMMadOut2* l0cOutUbGMM2, BlockShape& actualBlockShape,
-                                     uint32_t ubTileN, const Params& params)
+                                     uint32_t ubTileN, const Params& params, bool plainWave = false)
 {
     const auto& peermem = params.communication.layout;
     // 调用方在进入该数据操作前，保证批量加载的 metadata 对 Scalar 可见。
@@ -129,6 +129,19 @@ __aicore__ inline void CombineTokens(uint32_t nLoc, uint32_t n, __ubuf__ int32_t
     __gm__ ElementMMadOut2* gmRemoteD = nullptr;
     uint64_t gmRemoteBaseOffset = static_cast<uint64_t>(peermem.combineSend.offsetBytes);
 
+    // 快速路径：仅普通 Wave 走。直接用记录下标 4 的原始展平下标算回写行，
+    // 不再读 TOKEN_ID/TOPK_INDEX 两字段、不再重建下标。其它写入方仍走下方通用路径。
+    if (plainWave && IsFlatRouteIndexReuseShape(params)) {
+        for (int32_t tileIdx = 0; tileIdx < lenTile; ++tileIdx) {
+            const auto* record = metaInfoTensor + static_cast<uint32_t>(tileIdx) * META_INFO_SIZE;
+            uint32_t rank = static_cast<uint32_t>(record[RANK_ID]);
+            gmRemoteD = reinterpret_cast<__gm__ ElementMMadOut2*>(GetRankWinAddrWithOffset(rank, gmRemoteBaseOffset));
+            uint64_t gmDstOffset = static_cast<uint64_t>(static_cast<uint32_t>(record[4])) * n + nLoc;
+            CopyUbToGm(gmRemoteD + gmDstOffset, (l0cOutUbGMM2 + (tileIdx * ubTileN)),
+                       Get<N_VALUE>(actualBlockShape) * sizeof(ElementMMadOut2));
+        }
+        return;
+    }
     for (int32_t tileIdx = 0; tileIdx < lenTile; ++tileIdx) {
         CombineTokenRoute route = LoadCombineTokenRoute(metaInfoTensor, static_cast<uint32_t>(tileIdx));
         gmRemoteD =
@@ -442,12 +455,74 @@ __aicore__ inline void PublishGmm2InputReadComplete(const GMMAddrInfo& info, uin
 
 #endif
 
+// 共享专家后一级「滞后一块通知」：本块算完先发通知、不等它落地，
+// 等下一块算完时才回收上一块的落地事件并给其行组计数加一。
+// 两个事件号交替使用，使相邻两块的等待互不覆盖；FIX→S 这对流水本仓其余处只用 0 号。
+constexpr uint16_t SHARED_TILE_LAG_EVENT_A = 1U;
+constexpr uint16_t SHARED_TILE_LAG_EVENT_B = 2U;
+
+__aicore__ inline void PostSharedExpertTileNotify(uint32_t tileSeq)
+{
+    if ((tileSeq & 1U) == 0U) {
+        PipeNotify<PIPE_FIX, PIPE_S>(SHARED_TILE_LAG_EVENT_A);
+    } else {
+        PipeNotify<PIPE_FIX, PIPE_S>(SHARED_TILE_LAG_EVENT_B);
+    }
+}
+
+// 回收 tileSeq 这一块的落地事件并给它所属行组计数加一。
+// rowTileOffset 必须是发通知时那一块的行偏移，不是当前块的。
+__aicore__ inline void DrainSharedExpertTileAndCount(uint32_t tileSeq, uint32_t rowTileOffset,
+                                                     __gm__ int32_t* sharedExpertCounterBase)
+{
+    if ((tileSeq & 1U) == 0U) {
+        PipeWait<PIPE_FIX, PIPE_S>(SHARED_TILE_LAG_EVENT_A);
+    } else {
+        PipeWait<PIPE_FIX, PIPE_S>(SHARED_TILE_LAG_EVENT_B);
+    }
+    uint32_t tokenGroupIndex = rowTileOffset / COMBINE_TOKEN_GROUP_SIZE;
+    atomicAdd(GetCombineSyncCounterAddress(sharedExpertCounterBase, tokenGroupIndex), int32_t(1));
+}
+
+/* 共享专家后一级「滞后一块通知 ＋ 行组优先取块」的全部额外状态，打包在此以免散落在主循环里。
+ * 滞后通知：本块算完先发通知、不等落地；下一块算完时才回收上一块的落地事件并给其行组计数加一。
+ * 行组优先：命中实测形状族时改用蛇形偏移 1 的调度器，使行组随块循环逐步达标、聚合可与尾串重叠。
+ * 未启用时（active=false）两者都是空操作，取块坐标回落到原调度器，与调优前逐语句等价。
+ */
+template <typename SchedulerT, typename ConfigT>
+struct SharedTileLagState {
+    GmmKernel::RowGroupFirstBlockScheduler rowGroupScheduler;
+    bool active{false};
+    uint32_t lagTileSeq{0U};
+    uint32_t lagRowTileOffset{0U};
+    bool hasLagTile{false};
+
+    __aicore__ inline SharedTileLagState(const ConfigT& config, bool enable)
+        : rowGroupScheduler({config.m, config.outputN, config.k},
+                            GmmKernel::RowGroupFirstBlockScheduler::Params{asc::te::make_coord(
+                                static_cast<int64_t>(config.tileM), static_cast<int64_t>(L1_TILE_N))}),
+          active(enable)
+    {}
+
+    __aicore__ inline auto BlockCoord(SchedulerT& fallback, uint32_t loopIdx)
+    {
+        return active ? rowGroupScheduler.GetBlockCoord(loopIdx) : fallback.GetBlockCoord(loopIdx);
+    }
+
+    template <typename CoordT>
+    __aicore__ inline auto BlockShape(SchedulerT& fallback, const CoordT& coord)
+    {
+        return active ? rowGroupScheduler.GetBlockShape(coord) : fallback.GetBlockShape(coord);
+    }
+};
+
 // 执行通用 GMM2 tile 循环。
 template <typename BlockMmad, bool IsShared, bool IsLayered = false, bool NotifyCombineTileReady = false,
           typename WorkSet, typename Config>
 __aicore__ inline void Gmm2AicMmadGeneric(BlockMmad& blockMmad, WorkSet& workSet, const GMMAddrInfo& gmmAddrInfo,
                                           const Config& config, uint32_t startLoopIdx, uint32_t tileNum,
-                                          uint32_t rowOffsetInExpert = 0U, uint32_t expertTokenCount = 0U)
+                                          uint32_t rowOffsetInExpert = 0U, uint32_t expertTokenCount = 0U,
+                                          bool lagNotifyActive = false)
 {
     uint32_t lastWaveWaited = static_cast<uint32_t>(-1);
     GroupSyncSlotLayout groupSyncSlotLayout{};
@@ -463,10 +538,11 @@ __aicore__ inline void Gmm2AicMmadGeneric(BlockMmad& blockMmad, WorkSet& workSet
         uint32_t fullExpertTokenCount = expertTokenCount != 0U ? expertTokenCount : config.m;
         groupSyncSlotLayout = CalcGroupSyncSlotLayout(fullExpertTokenCount, logicalCoreCount);
     }
-
+    // 滞后通知与行组优先取块的全部额外状态，见 SharedTileLagState 的说明；未启用时为空操作。
+    SharedTileLagState<decltype(workSet.scheduler), decltype(config)> lag(config, IsShared && lagNotifyActive);
     for (uint32_t loopIdx = startLoopIdx; loopIdx < tileNum; loopIdx += config.blockNum) {
-        auto blockCoord = workSet.scheduler.GetBlockCoord(loopIdx);
-        auto actualShape = workSet.scheduler.GetBlockShape(blockCoord);
+        auto blockCoord = lag.BlockCoord(workSet.scheduler, loopIdx);
+        auto actualShape = lag.BlockShape(workSet.scheduler, blockCoord);
         uint32_t mLoc = Get<M_VALUE>(blockCoord);
         uint32_t nLoc = Get<N_VALUE>(blockCoord);
         uint32_t kLoc = Get<K_VALUE>(blockCoord);
@@ -515,7 +591,26 @@ __aicore__ inline void Gmm2AicMmadGeneric(BlockMmad& blockMmad, WorkSet& workSet
             NotifyCombineConsumersOfTileCompletion(rowOffsetInExpert + mLoc, groupSyncSlotLayout,
                                                    gmmAddrInfo.gmm2CombineSyncCounter);
         } else if constexpr (IsShared) {
-            NotifySharedExpertTileCompletion(mLoc, gmmAddrInfo.sharedExpertGmm2TileCounter);
+            if (lagNotifyActive) {
+                // 滞后一块通知：本块算完先发通知不等落地，下一块算完时才回收上一块并给它的行组计数加一。
+                if (lag.hasLagTile) {
+                    DrainSharedExpertTileAndCount(lag.lagTileSeq, lag.lagRowTileOffset,
+                                                  gmmAddrInfo.sharedExpertGmm2TileCounter);
+                    ++lag.lagTileSeq;
+                }
+                PostSharedExpertTileNotify(lag.lagTileSeq);
+                lag.lagRowTileOffset = mLoc;
+                lag.hasLagTile = true;
+            } else {
+                // 未命中实测形状族：按上游原样逐块等落地再加计数。
+                NotifySharedExpertTileCompletion(mLoc, gmmAddrInfo.sharedExpertGmm2TileCounter);
+            }
+        }
+    } // 最后一块的通知必须在此结清，否则悬空到事件回收阶段。
+    if constexpr (IsShared) {
+        if (lagNotifyActive && lag.hasLagTile) {
+            DrainSharedExpertTileAndCount(lag.lagTileSeq, lag.lagRowTileOffset,
+                                          gmmAddrInfo.sharedExpertGmm2TileCounter);
         }
     }
 }
@@ -563,7 +658,7 @@ __aicore__ inline void CombineTokenRange(Scheduler& scheduler, TensorC& l0cOutGm
         }
 #endif
         CombineImpl::CombineTokens<ElementC, decltype(actualShape)>(nLoc, config.n, metaInfoTensor, tileUb, actualShape,
-                                                                    L1_TILE_N, params);
+                                                                    L1_TILE_N, params, true);
         PipeNotify<PIPE_MTE3, PIPE_MTE2>(0);
         PipeWait<PIPE_MTE3, PIPE_MTE2>(0);
         gmmAddrInfo.gmm2CombineSync->NotifyGmm2();

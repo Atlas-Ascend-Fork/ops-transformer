@@ -21,7 +21,7 @@ template <typename BlockMmad, typename ElementC, bool IsLayered = false, bool Is
 __aicore__ inline void Gmm2ExecGeneric(Scheduler& scheduler, const GMMAddrInfo& gmmAddrInfo, const Config& config,
                                        uint32_t startLoopIdx, uint32_t tileNum, bool allowWeightL2Bypass,
                                        uint32_t rowOffsetInExpert, const Params* params, uint32_t expertTokenCount,
-                                       BlockMmadContext<BlockMmad>* waveContext)
+                                       BlockMmadContext<BlockMmad>* waveContext, bool lagNotifyActive = false)
 {
     using KernelConfig = typename Config::KernelConfig;
     using ElementA = typename KernelConfig::ElementAType;
@@ -62,7 +62,7 @@ __aicore__ inline void Gmm2ExecGeneric(Scheduler& scheduler, const GMMAddrInfo& 
             mmadContext.template Init<GmmStage::GMM2>(config);
             Gmm2AicMmadGeneric<BlockMmad, IsShared, IsLayered, NotifyCombineTileReady>(
                 mmadContext.blockMmad, workSet, gmmAddrInfo, config, startLoopIdx, tileNum, rowOffsetInExpert,
-                expertTokenCount);
+                expertTokenCount, lagNotifyActive);
         };
         if (waveContext == nullptr) {
             // 这些调用在本阶段持有 MMAD，完成后归还 L1 和事件。
@@ -189,9 +189,15 @@ __aicore__ inline void RunGmm2Generic(uint8_t combineQuantMode, bool topkWeights
     uint32_t startLoopIdx =
         (config.blockIdx < startBlockIdx ? config.blockIdx + config.blockNum : config.blockIdx) - startBlockIdx;
     using BlockMmad = typename GmmConfig::BlockMmad;
+    // 滞后一块通知只在命中实测形状族时生效；判定与波序调优共用一处，且此处每个专家切片只求值一次，
+    // 不进块循环。未命中的形状在块循环里走上游原样的逐块通知。
+    // 与主类成员 rowGroupFirstActive_ 同一判据：有共享专家（IsShared）且命中实测形状族。
+    // 本函数拿不到主类成员，故在入口按同一表达式求一次；两处若要改条件必须一起改。
+    const bool lagNotifyActive = IsShared && params != nullptr && params->tilingData->compute.sharedExpertNum > 0 &&
+                                 SelectWaveTuning(params->tilingData->compute, params->tilingData->moeGmmMode).active;
     GmmKernel::Gmm2ExecGeneric<BlockMmad, ElementC, IsLayered, IsShared, NotifyCombineTileReady>(
         scheduler, gmmAddrInfo, config, startLoopIdx, tileNum, allowWeightL2Bypass, rowOffsetInExpert, params,
-        expertTokenCount, waveContext);
+        expertTokenCount, waveContext, lagNotifyActive);
 
     startBlockIdx = (startBlockIdx + tileNum) % config.blockNum;
 }

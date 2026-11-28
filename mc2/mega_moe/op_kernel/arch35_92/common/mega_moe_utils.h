@@ -557,6 +557,20 @@ __aicore__ inline void CrossRankSyncInWorldSize(GM_ADDR rankSyncInWorldPtr, uint
     AllVectorBarrier();
 }
 
+// dispatch 写端把原始展平路由下标记进记录、combine 读端用它定位回写行；两端必须同条件，
+// 故判定只此一份。条件为真时该字段有效，否则读端走通用路径重建下标。
+__aicore__ inline bool IsFlatRouteIndexReuseShape(const Params& params)
+{
+    return params.tilingData->compute.topoType == TOPO_TYPE_MTE && params.tilingData->compute.dedupMode == 0U &&
+           params.tilingData->compute.topK == 6U && params.tilingData->compute.epWorldSize == 8U &&
+           params.tilingData->compute.moeExpertPerRank == 16U && params.tilingData->compute.h == 4096 &&
+           params.tilingData->compute.hiddenDim == 4096 &&
+           (params.tilingData->compute.bs == 2048 || params.tilingData->compute.bs == 4096 ||
+            params.tilingData->compute.bs == 8192) &&
+           params.tilingData->moeGmmMode == GMM_MODE_A8W4_NZ && !params.tilingData->isTopkWeightsPrefetch &&
+           params.tilingData->combineQuantMode == COMBINE_NO_QUANT;
+}
+
 } // namespace MegaMoeImpl
 
 #endif // 核内辅助函数
