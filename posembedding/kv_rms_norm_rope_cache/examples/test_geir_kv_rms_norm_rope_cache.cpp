@@ -202,7 +202,7 @@ int CreateOppInGraph(DataType inDtype, std::vector<ge::Tensor>& input, std::vect
     std::vector<int64_t> gamma_shape = {GAMMA_LENGTH};
     std::vector<int64_t> cos_shape = {BATCH, N, SEQ_LENGTH, ROPE_LENGTH};
     std::vector<int64_t> sin_shape = {BATCH, N, SEQ_LENGTH, ROPE_LENGTH};
-    std::vector<int64_t> index_shape = {BATCH};
+    std::vector<int64_t> index_shape = {BATCH, SEQ_LENGTH};
     std::vector<int64_t> kpeCache_shape = {BATCH, N, SEQ_LENGTH, ROPE_LENGTH};
     std::vector<int64_t> ckvCache_shape = {BATCH, N, SEQ_LENGTH, RMS_LENGTH};
     std::vector<int64_t> kRope_shape = {BATCH, N, SEQ_LENGTH, ROPE_LENGTH};
