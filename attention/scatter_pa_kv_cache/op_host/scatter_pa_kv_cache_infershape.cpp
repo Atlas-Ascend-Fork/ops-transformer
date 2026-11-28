@@ -77,10 +77,11 @@ ge::graphStatus InferDataType4ScatterPaKvCache(gert::InferDataTypeContext* conte
     OP_CHECK_IF(scatter_mode == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "scatter_mode"),
                 return ge::GRAPH_FAILED);
     if (strcmp(scatter_mode, "") != 0 && strcmp(scatter_mode, "None") != 0 && strcmp(scatter_mode, "Alibi") != 0 &&
-        strcmp(scatter_mode, "Rope") != 0 && strcmp(scatter_mode, "Omni") != 0 && strcmp(scatter_mode, "Nct") != 0) {
+        strcmp(scatter_mode, "Rope") != 0 && strcmp(scatter_mode, "Omni") != 0 && strcmp(scatter_mode, "Nct") != 0 &&
+        strcmp(scatter_mode, "NHSD") != 0) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
             context->GetNodeName(), "scatter_mode", scatter_mode,
-            "The scatter_mode must be one of '', 'None', 'Alibi', 'Rope', 'Omni', or 'Nct'.");
+            "The scatter_mode must be one of '', 'None', 'Alibi', 'Rope', 'Omni', 'Nct', or 'NHSD'.");
         return ge::GRAPH_FAILED;
     }
 

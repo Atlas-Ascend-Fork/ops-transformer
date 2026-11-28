@@ -222,6 +222,7 @@ aclnnStatus aclnnGatherPaKvCache(
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
     - cacheMode仅支持"Norm"，keyCache和valueCache仅支持ND格式。
     - 输入keyCache、valueCache、keyRef、valueRef不支持FLOAT、UINT8、INT16、UINT16、INT32、UINT32、HIFLOAT8、FLOAT8_E5M2、FLOAT8_E4M3FN数据类型。
+    - 输入keyCache与valueCache的数据类型必须一致。
     - 输入blockTables、seqLens、seqOffsetOptional不支持INT64数据类型。
   <!-- end id8 -->
 
@@ -303,6 +304,7 @@ aclnnStatus aclnnGatherPaKvCache(
 
 ## 约束说明
 
+- 空张量：当keyCache、valueCache、keyRef、valueRef中任一输入的元素个数为0时，接口不执行数据搬运，直接返回成功，workspaceSize为0；此时不会校验数据类型和维数。
 - 确定性计算：
   - aclnnGatherPaKvCache默认确定性实现。
 
