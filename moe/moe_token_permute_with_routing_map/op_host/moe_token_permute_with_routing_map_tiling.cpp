@@ -309,16 +309,16 @@ ge::graphStatus MoeTokenPermuteWithRoutingMapTilingBase::GetPlatformInfo()
     OP_CHECK_IF(indicesPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "indices"), return ge::GRAPH_FAILED);
 
     auto compileInfo = reinterpret_cast<const MoeTokenPermuteWithRoutingMapCompileInfo*>(context_->GetCompileInfo());
+    OP_CHECK_IF(
+        compileInfo == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "compileInfo", "compile info is null"),
+        return ge::GRAPH_FAILED);
 
     uint64_t aivNumLocal; // Vector核数量
     auto platformInfo = context_->GetPlatformInfo();
     regBase = Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_);
     if (platformInfo == nullptr) {
         aivNumLocal = compileInfo->aivNum; // Vector核数量
-        OP_CHECK_IF(
-            compileInfo == nullptr,
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "compileInfo", "compile info is null"),
-            return ge::GRAPH_FAILED);
         aicoreParams_.ubSize = FloorAlign(compileInfo->ubSize, ONE_BLOCK_BYTE);
     } else {
         auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
@@ -420,6 +420,9 @@ ge::graphStatus MoeTokenPermuteWithRoutingMapTilingBase::InitShapeAttrsInfo()
     int64_t id = 0;
     const int64_t* numOutTokensPtr = attrs->GetAttrPointer<int64_t>(id++);
     const bool* paddedModePtr = attrs->GetAttrPointer<bool>(id);
+    OP_CHECK_IF(numOutTokensPtr == nullptr || paddedModePtr == nullptr,
+                OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "num_out_tokens or padded_mode"),
+                return ge::GRAPH_FAILED);
     numOutTokens = *numOutTokensPtr;
     paddedMode = *paddedModePtr;
     numTokens = tokensShape.GetDim(0);
