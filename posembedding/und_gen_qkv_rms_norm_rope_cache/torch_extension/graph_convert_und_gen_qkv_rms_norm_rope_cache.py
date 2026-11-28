@@ -14,6 +14,8 @@ try:
     import torch_npu
     import torchair
     from torchair._ge_concrete_graph import ge_apis as ge
+    from torchair.ge import attr
+    from torchair._ge_concrete_graph.compat_ir import ge_op, IrDef
     from torchair.ge._ge_graph import Tensor, TensorSpec
     from torchair._ge_concrete_graph.fx2ge_converter import (
         register_fx_node_ge_converter,
@@ -50,25 +52,64 @@ if _TORCHAIR_AVAILABLE:
         mrope_section: List[int] = (),
         meta_outputs: TensorSpec = None,
     ):
-        return ge.UndGenQkvRmsNormRopeCache(
-            und_qkv,
-            und_weights_q,
-            und_weights_k,
-            cos_sin_cache,
-            k_cache,
-            v_cache,
-            slot_mapping,
-            positions,
-            gen_qkv,
-            gen_weights_q,
-            gen_weights_k,
-            cat_indices,
-            num_heads_q=num_heads_q,
-            num_heads_k=num_heads_k,
-            num_heads_v=num_heads_v,
-            norm_eps=norm_eps,
-            mrope_section=list(mrope_section),
+        # Build the custom GE op without relying on a generated ge_apis wrapper.
+        q, k_cache_out, v_cache_out = ge_op(
+            op_type="UndGenQkvRmsNormRopeCache",
+            inputs={
+                "und_qkv": und_qkv,
+                "und_weights_q": und_weights_q,
+                "und_weights_k": und_weights_k,
+                "cos_sin_cache": cos_sin_cache,
+                "k_cache": k_cache,
+                "v_cache": v_cache,
+                "slot_mapping": slot_mapping,
+                "positions": positions,
+                "gen_qkv": gen_qkv,
+                "gen_weights_q": gen_weights_q,
+                "gen_weights_k": gen_weights_k,
+                "cat_indices": cat_indices,
+            },
+            attrs={
+                "num_heads_q": attr.Int(num_heads_q),
+                "num_heads_k": attr.Int(num_heads_k),
+                "num_heads_v": attr.Int(num_heads_v),
+                "norm_eps": attr.Float(norm_eps),
+                "mrope_section": attr.ListInt(list(mrope_section)),
+            },
+            outputs=["q", "k_cache", "v_cache"],
+            ir=IrDef("UndGenQkvRmsNormRopeCache")
+            .input("und_qkv", "DT_BF16")
+            .input("und_weights_q", "DT_BF16")
+            .input("und_weights_k", "DT_BF16")
+            .input("cos_sin_cache", "DT_FLOAT")
+            .input("k_cache", "DT_BF16")
+            .input("v_cache", "DT_BF16")
+            .input("slot_mapping", "DT_INT64")
+            .input("positions", "DT_INT64")
+            .optional_input("gen_qkv", "DT_BF16")
+            .optional_input("gen_weights_q", "DT_BF16")
+            .optional_input("gen_weights_k", "DT_BF16")
+            .optional_input("cat_indices", "DT_INT64")
+            .required_attr("num_heads_q", attr.Int)
+            .required_attr("num_heads_k", attr.Int)
+            .required_attr("num_heads_v", attr.Int)
+            .attr("norm_eps", attr.Float(1e-6))
+            .attr("mrope_section", attr.ListInt([]))
+            .output("q", "DT_BF16")
+            .output("k_cache", "DT_BF16")
+            .output("v_cache", "DT_BF16"),
         )
+        # The Torch schema returns only Q; keep both cache mutations in the graph.
+        # NOTE(C23, verified on device): A5 GE graph dump confirmed both Assign
+        # nodes survive DCE and connect directly to NetOutput (TensorMove(k/v) →
+        # UndGen → Assign(ref, value) → NetOutput); cache write-back values verified
+        # correct on Ascend950PR_9589. Do NOT fabricate value-level anchors: Reshaping
+        # the full cache to [1] violates element-count conservation (P1) and the
+        # functionalization already anchors the writes via the schema mutability.
+        ge.Assign(k_cache, k_cache_out)
+        ge.Assign(v_cache, v_cache_out)
+        return q
+
 else:
 
     def convert_und_gen_qkv_rms_norm_rope_cache(*args, **kwargs):
