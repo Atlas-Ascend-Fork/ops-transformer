@@ -105,6 +105,11 @@ static inline ge::graphStatus InputParamCheck(const gert::TilingContext* context
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "permuted_tokens",
                                                          "[MoeTokenUnpermute] permutedTokens's shape is not 2D."),
                 return ge::GRAPH_FAILED);
+    if (indicesShape->GetStorageShape().GetDimNum() == 1 &&
+        tokensShape->GetStorageShape().GetDim(0) != indicesShape->GetStorageShape().GetDim(0)) {
+        OP_LOGW(nodeName, "[MoeTokenUnpermute] permutedTokens dim0 differs from sortedIndices length. "
+                          "This is a warning only; execution continues and output correctness is not guaranteed.");
+    }
     if (is310P) {
         int64_t hidden_size = tokensShape->GetStorageShape().GetDim(1);
         OP_CHECK_IF(
