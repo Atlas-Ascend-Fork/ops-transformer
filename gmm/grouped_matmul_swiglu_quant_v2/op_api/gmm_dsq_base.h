@@ -21,6 +21,7 @@ using namespace gmm_dsq;
 constexpr int64_t SPLIT = 2L;
 constexpr int64_t K_LIMIT_A8W8 = 65536L;
 constexpr int64_t K_LIMIT_A8W4 = 20000L;
+constexpr int64_t A8W4_K_ALIGNMENT = 64L;
 constexpr int64_t N_LIMIT = 10240L;
 constexpr int64_t NZ_DIM_4_INT8 = 32L;
 constexpr int64_t NZ_DIM_4_INT4 = 64L;
@@ -591,6 +592,11 @@ protected:
         }
         if (!CheckSmoothScaleCompat(e, nAfterHalve)) {
             return false;
+        }
+        if (gmmDsqParams_.isA8W4 && k % A8W4_K_ALIGNMENT != 0) {
+            OP_LOGW("In op [%s], A8W4 requires K to be a multiple of %ld, but got %ld. "
+                    "The result may be incorrect.",
+                    opName_.c_str(), static_cast<long>(A8W4_K_ALIGNMENT), static_cast<long>(k));
         }
         (void)KGroupSize;
         return true;
