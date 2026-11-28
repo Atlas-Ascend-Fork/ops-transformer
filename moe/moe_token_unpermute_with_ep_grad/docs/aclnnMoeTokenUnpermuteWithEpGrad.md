@@ -187,7 +187,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEpGrad(
       <td>rangeOptional（aclIntArray）</td>
       <td>输入</td>
       <td>公式中的rangeOptional，EP切分的有效范围。</td>
-      <td>支持nullptr或长度为2的aclIntArray。为nullptr或取值为{-1, -1}时不生效；生效时要求归一化后的起始位置不大于结束位置。</td>
+      <td>支持nullptr或长度为2的aclIntArray。当rangeOptional为nullptr或取值为{-1, -1}时，仅<term>Ascend 950PR&950DT系列产品</term>按全范围处理，<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>按空区间处理。范围生效时要求归一化后的起始位置不大于结束位置。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -339,7 +339,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEpGrad(
 
 - 有效topK约束：probsOptional传入时有效topK为probsOptional第2维，probsOptional不传入时有效topK为topkNum（默认1），有效topK取值范围为[1, 512]。topkNum超出[1, 512]时记录WARNING，后续处理以有效topK及shape约束为准。
 
-- rangeOptional约束：支持nullptr（不生效，全程处理）或长度为2的aclIntArray。传入时支持负值（按tokens_num \* topK归一化），会被裁剪到[0, tokens_num * topK]范围内，表示左闭右开区间[start, end)，要求归一化后start <= end，且仅该范围内sortedIndices元素参与写入。
+- rangeOptional约束：支持nullptr或长度为2的aclIntArray。当rangeOptional为nullptr或取值为{-1, -1}时，仅<term>Ascend 950PR&950DT系列产品</term>按全范围处理，<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>按空区间处理并跳过permutedTokensGradOut的写入。rangeOptional支持负值（按tokens_num \* topK归一化），会被裁剪到[0, tokens_num * topK]范围内，表示左闭右开区间[start, end)，要求归一化后start <= end，且仅该范围内sortedIndices元素参与写入。
 
 - 空Tensor约束：当tokens_num、hidden_size或有效topK为0时为空Tensor场景。
 
