@@ -57,10 +57,10 @@ namespace ge {
  * @li expert_num: Optional parameter. Type is:Int32. Default: 0.
  * @li drop_pad_mode: Optional parameter. Type is:Int32. The value is 0(dropless) or 1(dropPad). Default: 0.
  * @li expert_tokens_count_or_cumsum_flag: Optional parameter. Type is:Int32. The value is 0 (no token count),
- *                                         1(compute token count) or 2(compute token cumsum), which in dropless
+ *                                         1(compute token cumsum) or 2(compute token count), which in dropless
  *                                         scenario. Default: 0.
- * @li expert_tokens_before_capacity_flag: Optional parameter. Type is:Bool. The value is true (no tokens count) or
- *                                         1(compute token count), which in dropPad scenario. Default: false.
+ * @li expert_tokens_before_capacity_flag: Optional parameter. Type is:Bool. The value is false (no tokens count) or
+ *                                         true (compute token count), which in dropPad scenario. Default: false.
  * @li quant_mode: Optional parameter. Type is:Int32. The value is 0(static quant) or 1(dynamic quant). Default: 0.
  */
 REG_OP(MoeInitRoutingQuantV2)
