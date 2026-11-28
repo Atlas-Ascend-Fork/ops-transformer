@@ -259,6 +259,14 @@ static aclnnStatus CheckParams(const aclTensor* permutedTokenOutputGrad,
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(CheckShapeValid(permutedTokenOutputGrad, routingMapOptional, permutedProbsOutputGradOptional),
               ACLNN_ERR_PARAM_INVALID);
+    if (!permutedTokenOutputGrad->IsEmpty() && !tokensGradOut->IsEmpty()) {
+        const auto& outputShape = tokensGradOut->GetViewShape();
+        const auto hiddenSize = permutedTokenOutputGrad->GetViewShape().GetDim(1);
+        if (outputShape.GetDimNum() != TRANSPOSE_SHAPE_SIZE || outputShape.GetDim(0) != tokensNum ||
+            outputShape.GetDim(1) != hiddenSize) {
+            OP_LOGW("The shape of tokensGradOut should be (%ld, %ld).", tokensNum, hiddenSize);
+        }
+    }
     // 4. 检查输入张量的格式是否为 ND 格式
     CheckFormatValid(permutedTokenOutputGrad, permutedProbsOutputGradOptional, sortedIndices, routingMapOptional);
 
