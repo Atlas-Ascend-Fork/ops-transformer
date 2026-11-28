@@ -48,6 +48,24 @@ def test_normalize_is_idempotent_and_fills_defaults():
     )
 
 
+def test_result_columns_reports_sinks_value():
+    base = {
+        "dtype": "fp16",
+        "layout_q": "BNSD",
+        "B": 1,
+        "N1": 2,
+        "N2": 2,
+        "S1": 8,
+        "S2": 8,
+        "D": 64,
+        "DV": 64,
+        "mask_mode": 0,
+    }
+    assert PACKAGE.result_columns({**base, "sinks": False})["sinks"] is False
+    assert PACKAGE.result_columns({**base, "sinks": True})["sinks"] is True
+    assert PACKAGE.result_columns(base)["sinks"] is False
+
+
 def test_p_dtype_default_resolves_to_v_dtype():
     from harness.ops.flash_attn.golden_truth import _resolve_p_dtype
 

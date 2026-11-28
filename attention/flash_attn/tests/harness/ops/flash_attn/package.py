@@ -422,7 +422,7 @@ class FlashAttnPackage:
             "win_right": as_int(_one(params, "win_right", None), None),
             "scale": _one(params, "scale", None),
             "return_softmax_lse": bool(_one(params, "return_softmax_lse", False)),
-            "sinks": _one(params, "sinks", None) is not None,
+            "sinks": bool(_one(params, "sinks", False)),
             "block_size": as_int(_one(params, "block_size", None), None),
             "max_seqlen_q": max_q,
             "max_seqlen_kv": max_kv,

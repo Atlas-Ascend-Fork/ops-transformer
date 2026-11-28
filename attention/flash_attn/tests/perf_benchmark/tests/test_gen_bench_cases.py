@@ -54,6 +54,17 @@ def _default_config():
     return yaml.safe_load(DEFAULT_CONFIG.read_text(encoding="utf-8"))
 
 
+def test_config_sets_head_dim_v_when_dv_differs(tmp_path: Path):
+    raw = _default_config()
+    raw["common"]["D"] = 192
+    raw["common"]["DV"] = 128
+    config = _load_config(_write_config(tmp_path, raw))
+    cases, _ = generate(config)
+
+    assert cases
+    assert all(case.params.get("head_dim_v") == 128 for case in cases)
+
+
 def test_config_rejects_unknown_common_key(tmp_path: Path):
     raw = _default_config()
     raw["common"]["unknown"] = 1

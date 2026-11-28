@@ -118,6 +118,8 @@ def _case(layout, b, s1, s2, experiment, common):
         "scale": float(scale),
         "return_softmax_lse": bool(common["return_softmax_lse"]),
     }
+    if int(common["D"]) != int(common["DV"]):
+        params["head_dim_v"] = int(common["DV"])
     return Case(op="flash_attn", params=params, tags=["perf_rdv", "bench", experiment])
 
 
