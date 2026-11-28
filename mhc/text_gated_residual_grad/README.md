@@ -50,6 +50,17 @@ dwGate=\frac{\partial L}{\partial wGate},\quad
 dgamma=\frac{\partial L}{\partial\gamma}.
 $$
 
+固定一组 $(b,s,c)$，记 $r=\mathrm{invRms}_{b,s,c}$、$\hat{x}_j=r x_{b,s,c,j}$，并令
+$g_j=(1+\gamma_{c,j})\,\frac{\partial L}{\partial \mathrm{xNorm}_{b,s,c,j}}$。
+输入梯度按下式计算。
+
+$$
+dx_{b,s,c,j}=r\left(g_j-\hat{x}_j\frac{1}{H}\sum_{k=0}^{H-1}\hat{x}_k g_k\right).
+$$
+
+接口接收前向保存的 `invRms`。完整输入梯度计入 $\frac{\partial r}{\partial x_{b,s,c,j}}=-r^3x_{b,s,c,j}/H$。
+求和只沿同一 $(b,s,c)$ 的 $H$ 个特征进行。
+
 `wGate` 缺省时不包含注入分支及其梯度；`gamma` 缺省时归一化缩放系数为 1，不输出 `dgamma`。`invRms`、`inject`、`downPreAct`、`up` 必须来自同一次前向计算，并与本次传入的输入、权重对应。
 
 ## 参数说明
