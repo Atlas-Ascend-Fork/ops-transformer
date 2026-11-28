@@ -39,7 +39,7 @@ struct MixedQuantFlashAttnHostUtParamBase : public HostUtParamBase {
     MixedQuantFlashAttnHostUtParamBase(const csv_map& csvMap)
         : HostUtParamBase(csvMap)
     {
-        quant_compute_mode = std::stoll(ReadMap(csvMap, "quant_compute_mode", "1"));
+        quant_compute_mode = std::stoll(ReadMap(csvMap, "quant_mode", "1"));
         softmax_scale = std::stof(ReadMap(csvMap, "softmax_scale", "0.0"));
         mask_mode = std::stoll(ReadMap(csvMap, "mask_mode", "0"));
         win_left = std::stoll(ReadMap(csvMap, "win_left", "-1"));
@@ -85,11 +85,15 @@ struct MixedQuantFlashAttnTilingUtParam : public MixedQuantFlashAttnHostUtParamB
     {
         inputInstance.emplace_back(GetTensorGE(csvMap, "q_shape", "q_dtype", "q_format", this->q));
         inputInstance.emplace_back(GetTensorGE(csvMap, "k_shape", "k_dtype", "k_format", this->k));
+        ApplyStrideFromCsv(csvMap, "key_stride", this->k);
         inputInstance.emplace_back(GetTensorGE(csvMap, "v_shape", "v_dtype", "v_format", this->v));
+        ApplyStrideFromCsv(csvMap, "value_stride", this->v);
         inputInstance.emplace_back(
             GetTensorGE(csvMap, "k_descale_shape", "k_descale_dtype", "k_descale_format", this->k_descale));
+        ApplyStrideFromCsv(csvMap, "k_descale_stride", this->k_descale);
         inputInstance.emplace_back(
             GetTensorGE(csvMap, "v_descale_shape", "v_descale_dtype", "v_descale_format", this->v_descale));
+        ApplyStrideFromCsv(csvMap, "v_descale_stride", this->v_descale);
         inputInstance.emplace_back(
             GetTensorGE(csvMap, "block_table_shape", "block_table_dtype", "block_table_format", this->block_table));
         inputInstance.emplace_back(
