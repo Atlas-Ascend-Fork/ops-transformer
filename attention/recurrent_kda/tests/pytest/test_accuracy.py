@@ -631,3 +631,66 @@ def test_a5_packed_qkv_across_batch_boundary(state_v_first):
     torch_npu.npu.synchronize()
     torch.testing.assert_close(out.cpu(), golden[0], rtol=0.02, atol=0.01)
     torch.testing.assert_close(state.cpu(), golden[1], rtol=0.02, atol=0.01)
+
+
+@pytest.mark.parametrize("layout", ["BSND", "TND"])
+@pytest.mark.parametrize("index_rank", [1, 2])
+@pytest.mark.parametrize("metadata_dtype", [torch.int32, torch.int64])
+@pytest.mark.parametrize("state_v_first", [False, True])
+@pytest.mark.parametrize("inplace", [False, True])
+def test_state_indices_mapping_contract(
+    layout, index_rank, metadata_dtype, state_v_first, inplace
+):
+    dev = _device()
+    inp = make_inputs(
+        layout=layout,
+        batch=2,
+        seq_len=2,
+        state_capacity=7,
+        state_v_first=state_v_first,
+        qk_scale=0.08,
+        seed=7345,
+    )
+    # A wider table distinguishes sequence-relative steps from flattened reads.
+    table = torch.tensor([[4, 5, 6], [2, 0, 1]], dtype=metadata_dtype)
+    if layout == "TND":
+        for name in ("q", "k", "v", "g", "beta"):
+            inp[name] = inp[name][:3]
+        inp["cu_seqlens"] = [0, 1, 3]
+        slots = [4, 2, 0]
+    else:
+        slots = [4, 5, 2, 0]
+    inp["ssm_state_indices"] = (
+        torch.tensor(slots + [6, 1], dtype=metadata_dtype) if index_rank == 1 else table
+    )
+    expected_out, expected_state = recurrent_kda_golden(
+        **inp, state_v_first=state_v_first
+    )
+    initial = inp["initial_state"].to(dev)
+    initial_before = initial.clone()
+    out, state = recurrent_kda(
+        inp["q"].to(dev),
+        inp["k"].to(dev),
+        inp["v"].to(dev),
+        inp["g"].to(dev),
+        inp["beta"].to(dev),
+        initial,
+        cu_seqlens=torch.tensor(inp["cu_seqlens"], dtype=metadata_dtype, device=dev),
+        ssm_state_indices=inp["ssm_state_indices"].to(dev),
+        layout=layout,
+        state_v_first=state_v_first,
+        output_final_state=True,
+        inplace_final_state=inplace,
+    )
+    torch_npu.npu.synchronize()
+    torch.testing.assert_close(out.cpu(), expected_out, rtol=0.02, atol=0.01)
+    torch.testing.assert_close(
+        state.cpu()[slots], expected_state[slots], rtol=0.02, atol=0.01
+    )
+    if inplace:
+        assert state.data_ptr() == initial.data_ptr()
+        untouched = sorted(set(range(7)) - set(slots))
+        assert torch.equal(initial[untouched], initial_before[untouched])
+    else:
+        assert state.data_ptr() != initial.data_ptr()
+        assert torch.equal(initial, initial_before)

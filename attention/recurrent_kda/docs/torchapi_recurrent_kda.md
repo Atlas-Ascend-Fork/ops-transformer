@@ -126,7 +126,7 @@ cann_ops_transformer.recurrent_kda(
 | beta | Tensor | 必选 | Delta 更新系数。 | float16、bfloat16、float32 | BSND: [B,T,HV]；TND: [T,HV] |
 | initial_state | Tensor | 必选 | 初始递归状态；在原地模式下会被更新。 | bfloat16、float32 | state_v_first=False: [state_capacity,HV,K,V]；为 True: [state_capacity,HV,V,K] |
 | cu_seqlens | Tensor | 可选 | 变长序列累计长度。 | int32、int64 | [seq_num+1] |
-| ssm_state_indices | Tensor | 可选 | 每个逻辑序列对应的状态槽索引。 | int32、int64 | [seq_num] |
+| ssm_state_indices | Tensor | 可选 | 每个 token 对应的状态槽索引；支持一维 packed 索引或二维 speculative 索引。 | int32、int64 | 一维：[N]，N ≥ token capacity；二维：[seq_num,max_step] |
 | A_log | Tensor | 可选 | Kernel门控模式使用的A_log。 | float32 | [HV] |
 | dt_bias | Tensor | 可选 | 内核门控模式使用的 dt bias。 | float32 | [HV*K] |
 | num_accepted_tokens | Tensor | 可选 | 投机解码中每个序列已接受的 token 数。 | int32、int64 | [seq_num] |
@@ -153,6 +153,9 @@ cann_ops_transformer.recurrent_kda(
 - H（即符号说明中的 H_k）和 HV（即符号说明中的 H_v）必须为正数，且 HV 能被 H 整除；K、V 分别对应符号说明中的 K_dim、V_dim。
 - TND 布局下 q、k、v、g 为 3 维，beta 为 2 维；BSND 布局下 q、k、v、g 为 4 维，beta 为 3 维。
 - safe_gate=True 时必须同时设置 use_gate_in_kernel=True，且 lower_bound 取值范围为 [-5, 0)。
+- ssm_state_indices 为一维时，长度必须覆盖 token capacity，按展平后的 token 下标 p 读取 `ssm_state_indices[p]`；BSND 的 token capacity 为 B*T，TND 为 q.shape[0]。
+- ssm_state_indices 为二维时，shape 必须为 [seq_num,max_step]，max_step > 0 且须覆盖最长实际序列。第 i 条序列中的 token p 读取 `ssm_state_indices[i,p-start_i]`；start_i 为 cu_seqlens[i]，未提供 cu_seqlens 时 BSND 为 i*T、TND 为 0。
+- 一维和二维 ssm_state_indices 中实际访问的索引值均须位于 [0,state_capacity)。
 - 未提供 ssm_state_indices 时，initial_state 的 state_capacity 必须等于逻辑序列数；提供后由索引选择状态槽。
 - output_final_state 和 inplace_final_state 为独立开关；只有 output_final_state=True 时第二个返回值包含有效最终状态。
 
