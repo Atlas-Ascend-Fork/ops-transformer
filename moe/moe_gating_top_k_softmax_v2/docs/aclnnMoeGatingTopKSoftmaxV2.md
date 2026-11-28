@@ -244,7 +244,7 @@ aclnnStatus aclnnMoeGatingTopKSoftmaxV2(
     <td>x与finishedOptional的shape不匹配。</td>
     </tr>
     <tr>
-    <td>k的值小于0或大于x-1的轴的大小。</td>
+    <td>k的值小于等于0或大于x-1的轴的大小。</td>
     </tr>
     <tr>
     <td>k的值大于1024。</td>
@@ -288,7 +288,7 @@ aclnnStatus aclnnMoeGatingTopKSoftmaxV2(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```c++
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_gating_top_k_softmax_v2.h"
 #include <iostream>
@@ -375,16 +375,12 @@ int main() {
   std::vector<int32_t> expertIdOutHostData = {1, 1, 1, 1, 1, 1};
   std::vector<float> softmaxResultOutOptionalHostData = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 
-  // 创建expandedPermutedRows aclTensor
   ret = CreateAclTensor(inputHostData, inputShape, &inputAddr, aclDataType::ACL_FLOAT, &input);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  // 创建expertForSourceRow aclTensor
   ret = CreateAclTensor(outHostData, outShape, &outAddr, aclDataType::ACL_FLOAT, &out);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  // 创建expandedSrcToDstRow aclTensor
   ret = CreateAclTensor(expertIdOutHostData, expertIdOutShape, &expertIdOutAddr, aclDataType::ACL_INT32, &expertIdOut);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  // 创建softmaxResultOutOptional aclTensor
   ret = CreateAclTensor(softmaxResultOutOptionalHostData, softmaxResultOutOptionalShape, &softmaxResultOutOptionalAddr, aclDataType::ACL_FLOAT, &softmaxResultOutOptional);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 

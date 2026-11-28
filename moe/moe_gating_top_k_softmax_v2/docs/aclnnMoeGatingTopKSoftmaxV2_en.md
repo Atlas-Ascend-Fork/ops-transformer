@@ -124,7 +124,7 @@ aclnnStatus aclnnMoeGatingTopKSoftmaxV2(
     <td>k</td>
     <td>Input</td>
     <td>k value of topK, which is the number of experts.</td>
-    <td>0 <= k <= size of axis -1 of x, and k is not greater than 1024.</td>
+    <td>1 <= k <= min(1024, size of axis -1 of x).</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -246,7 +246,7 @@ aclnnStatus aclnnMoeGatingTopKSoftmaxV2(
     <td>The shapes of x and finishedOptional do not match.</td>
     </tr>
     <tr>
-    <td>The value of k is less than 0 or greater than the size of the -1 axis.</td>
+    <td>The value of k is less than or equal to 0 or greater than the size of the -1 axis.</td>
     </tr>
     <tr>
     <td>The value of k is greater than 1024.</td>

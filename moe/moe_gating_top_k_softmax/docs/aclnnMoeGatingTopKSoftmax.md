@@ -146,7 +146,7 @@ aclnnStatus aclnnMoeGatingTopKSoftmax(
   <tr>
     <td>rowIdxOut</td>
     <td>输出</td>
-    <td>公式中的rowIdxOut。</td>
+    <td>指示每个位置对应的原始位置，具体见公式功能说明中的rowIdxOut。</td>
     <td>shape要求与yOut一致。</td>
     <td>INT32</td>
     <td>ND</td>
@@ -379,16 +379,12 @@ int main() {
   std::vector<int32_t> expertIdOutHostData = {1, 1, 1, 1, 1, 1};
   std::vector<int32_t> rowOutHostData = {1, 1, 1, 1, 1, 1};
 
-  // 创建expandedPermutedRows aclTensor
   ret = CreateAclTensor(inputHostData, inputShape, &inputAddr, aclDataType::ACL_FLOAT, &input);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  // 创建expertForSourceRow aclTensor
   ret = CreateAclTensor(outHostData, outShape, &outAddr, aclDataType::ACL_FLOAT, &out);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  // 创建expandedSrcToDstRow aclTensor
   ret = CreateAclTensor(expertIdOutHostData, expertIdOutShape, &expertIdOutAddr, aclDataType::ACL_INT32, &expertIdOut);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  // 创建Out aclTensor
   ret = CreateAclTensor(rowOutHostData, rowOutShape, &rowOutAddr, aclDataType::ACL_INT32, &rowOut);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 
@@ -403,7 +399,7 @@ int main() {
   void* workspaceAddr = nullptr;
   if (workspaceSize > 0) {
     ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret;);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret);
   }
   // 调用aclnnMoeGatingTopKSoftmax第二段接口
   ret = aclnnMoeGatingTopKSoftmax(workspaceAddr, workspaceSize, executor, stream);

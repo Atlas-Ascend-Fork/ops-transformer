@@ -238,7 +238,7 @@ aclnnStatus aclnnRopeWithSinCosCacheV2(
         <td>queryIn</td>
         <td>Input</td>
         <td>query in the formula, the first tensor on which rotary position encoding is to be performed.</td>
-        <td><ul><li>Does not support empty tensors.</li><li>Must be a 2D tensor with shape (numTokens,  numQHeads*headSize).</li></ul></td>
+        <td><ul><li>Does not support empty tensors.</li><li>Must be a 2D tensor with shape (numTokens, numQHeads*headSize).</li></ul></td>
         <td>BFLOAT16, FLOAT16, FLOAT32</td>
         <td>ND</td>
         <td>2</td>
@@ -248,7 +248,7 @@ aclnnStatus aclnnRopeWithSinCosCacheV2(
         <td>keyIn</td>
         <td>Input</td>
         <td>The second tensor on which to perform rotary position encoding.</td>
-        <td><ul><li>Does not support empty tensors.</li><li>Must be a 2D tensor with shape (numTokens,  numKHeads*headSize).</li></ul></td>
+        <td><ul><li>Does not support empty tensors.</li><li>Must be a 2D tensor with shape (numTokens, numKHeads*headSize).</li></ul></td>
         <td>BFLOAT16, FLOAT16, FLOAT32</td>
         <td>ND</td>
         <td>2</td>
@@ -268,7 +268,7 @@ aclnnStatus aclnnRopeWithSinCosCacheV2(
         <td>mropeSection</td>
         <td>Input</td>
         <td>mropeSection in the formula. Used in mrope mode to integrate the position encoding tensor information of the input.</td>
-        <td>The input mropeSection attribute indicates that mrope mode is enabled. If mrope mode is not enabled (rope mode), the input is nullptr.</td>
+        <td>When mrope mode is enabled, pass a supported section configuration. If mrope mode is not enabled (rope mode), the input is nullptr or [0,0,0].</td>
         <td>aclIntArray</td>
         <td>-</td>
         <td>-</td>
@@ -308,21 +308,21 @@ aclnnStatus aclnnRopeWithSinCosCacheV2(
         <td>queryOut</td>
         <td>Output</td>
         <td>Result of query after performing rotary position encoding.</td>
-        <td><ul><li>Same data type as query.</li><li>A 2D tensor with shape (numTokens,  numQHeads*headSize) is required.</li></ul></td>
+        <td><ul><li>Same data type as query.</li><li>A 2D tensor with shape (numTokens, numQHeads*headSize) is required.</li></ul></td>
         <td>FLOAT32, FLOAT16, BFLOAT16</td>
         <td>ND</td>
         <td>2</td>
-        <td>×</td>
+        <td>√</td>
       </tr>
       <tr>
         <td>keyOut</td>
         <td>Output</td>
         <td>Result of key after performing rotary position encoding.</td>
-        <td><ul><li>Same data type as key.</li><li>A 2D tensor with shape (numTokens,  numKHeads*headSize).</li></ul></td>
+        <td><ul><li>Same data type as key.</li><li>A 2D tensor with shape (numTokens, numKHeads*headSize).</li></ul></td>
         <td>FLOAT32, FLOAT16, BFLOAT16</td>
         <td>ND</td>
         <td>2</td>
-        <td>×</td>
+        <td>√</td>
       </tr>
       <tr>
         <td>workspaceSize</td>

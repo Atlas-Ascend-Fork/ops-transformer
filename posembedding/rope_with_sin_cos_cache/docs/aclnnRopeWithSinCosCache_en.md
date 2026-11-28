@@ -309,7 +309,7 @@ aclnnStatus aclnnRopeWithSinCosCache(
         <td>mropeSection</td>
         <td>Input</td>
         <td>mropeSection in the formula. In mrope mode, integrates the input position encoding tensor information.</td>
-        <td>The mropeSection input indicates that mrope mode is enabled. If mrope mode is not enabled (rope mode), the input is nullptr.</td>
+        <td>When mrope mode is enabled, pass a supported section configuration. If mrope mode is not enabled (rope mode), the input is nullptr or [0,0,0].</td>
         <td>aclIntArray</td>
         <td>-</td>
         <td>-</td>
@@ -339,21 +339,21 @@ aclnnStatus aclnnRopeWithSinCosCache(
         <td>queryOut</td>
         <td>Output</td>
         <td>Result of performing rotary position encoding on query.</td>
-        <td><ul><li>Same data type as query.</li><li>The requirement is a 2D tensor with shape (numTokens,  numQHeads*headSize).</li></ul></td>
+        <td><ul><li>Same data type as query.</li><li>The requirement is a 2D tensor with shape (numTokens, numQHeads*headSize).</li></ul></td>
         <td>FLOAT32, FLOAT16, BFLOAT16</td>
         <td>ND</td>
         <td>2</td>
-        <td>×</td>
+        <td>√</td>
       </tr>
       <tr>
         <td>keyOut</td>
         <td>Output</td>
         <td>Result of performing rotary position encoding on key.</td>
-        <td><ul><li>Data type is the same as key.</li><li>Requirement is a 2D Tensor with shape (numTokens,  numKHeads*headSize).</li></ul></td>
+        <td><ul><li>Data type is the same as key.</li><li>Requirement is a 2D Tensor with shape (numTokens, numKHeads*headSize).</li></ul></td>
         <td>FLOAT32, FLOAT16, BFLOAT16</td>
         <td>ND</td>
         <td>2</td>
-        <td>×</td>
+        <td>√</td>
       </tr>
       <tr>
         <td>workspaceSize</td>
