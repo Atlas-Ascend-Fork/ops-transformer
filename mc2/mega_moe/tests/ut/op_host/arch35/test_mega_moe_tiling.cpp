@@ -2220,6 +2220,98 @@ TEST_F(MegaMoeArch35TilingTest, MteRingMappingPadsExpertTailsAndWrapsFullGroups)
     EXPECT_EQ(MegaMoeImpl::CalcMteRingPhysicalRow(largeGroupRow, ringRows), largeGroupRow % ringRows);
 }
 
+// 命中波序调优白名单的判据副本：11 个条件逐条设齐（去重关、combine 不量化、共享=1、topk=6、
+// EP=8、每卡专家=16、非 FP4 分发、隐藏维 4096、中间维 4096、激活输出除数取半档）。
+static MegaMoeImpl::CclComputeLayoutParams MakeWaveTunedProbe(int64_t maxTokensPerRank)
+{
+    using namespace MegaMoeImpl;
+    CclComputeLayoutParams probe{};
+    probe.numMaxTokensPerRank = maxTokensPerRank;
+    probe.epWorldSize = 8;
+    probe.moeExpertPerRank = 16;
+    probe.topK = 6;
+    probe.sharedExpertNum = 1;
+    probe.h = 4096;
+    probe.hiddenDim = 4096;
+    probe.dedupMode = 0;
+    probe.combineQuant = false;
+    probe.dispatchFp4 = false;
+    probe.activationOutputDivisor = static_cast<uint32_t>(MemoryLayoutDetail::ACTIVATION_N_HALF);
+    probe.maxOutputSize = maxTokensPerRank * 8 * 6;
+    return probe;
+}
+
+// 第2条（评审意见）：档位放大要与白名单判定绑定验证，并逐项改变去重 / Combine 量化 /
+// token 档 / 共享专家数 / 每卡专家数，验证回退。
+TEST_F(MegaMoeArch35TilingTest, WaveTunedWhitelistAdmitsMeasuredTiersAndFallsBackOtherwise)
+{
+    using namespace MegaMoeImpl;
+    const uint8_t a8w4 = MegaMoeImpl::GMM_MODE_A8W4_NZ;
+    const uint32_t aicNum = 36U;
+    const int64_t baseline = MegaMoeImpl::CalcMemoryMGroupsPerWave(4096, 4096, aicNum, 1);
+
+    // ── 三个实测档位：白名单放行，且档位倍数为 2048→×2、4096 与 8192→×3 ──
+    struct Tier {
+        int64_t tokens;
+        int64_t scale;
+    };
+    for (const Tier& tier : {Tier{2048, 2}, Tier{4096, 3}, Tier{8192, 3}}) {
+        SCOPED_TRACE(testing::Message() << "tokens=" << tier.tokens);
+        const auto probe = MakeWaveTunedProbe(tier.tokens);
+        EXPECT_TRUE(IsWaveTunedShape(probe, a8w4));
+        const int64_t scaled = MegaMoeImpl::CalcMemoryMGroupsPerWave(4096, 4096, aicNum, tier.scale);
+        EXPECT_GT(scaled, baseline);
+        // 命中该族时波序表项非默认：容量覆盖或拆半方式至少一项被置位。
+        const auto tuning = SelectWaveTuning(probe, a8w4);
+        EXPECT_TRUE(tuning.capOverride != 0U || tuning.tailSplitMode != 0U);
+    }
+
+    // ── 逐项破坏白名单：每次只改一项，断言判定为假且波序表回落到默认 ──
+    auto expectOffWhitelist = [&](const char* what, CclComputeLayoutParams probe) {
+        SCOPED_TRACE(testing::Message() << "off-whitelist by " << what);
+        EXPECT_FALSE(IsWaveTunedShape(probe, a8w4));
+        const auto tuning = SelectWaveTuning(probe, a8w4);
+        EXPECT_EQ(tuning.capOverride, 0U);
+        EXPECT_EQ(tuning.tailSplitMode, 0U);
+    };
+    {
+        auto p = MakeWaveTunedProbe(4096);
+        p.dedupMode = 1;
+        expectOffWhitelist("dedupMode=1", p);
+    }
+    {
+        auto p = MakeWaveTunedProbe(4096);
+        p.combineQuant = true;
+        expectOffWhitelist("combineQuant=true", p);
+    }
+    {
+        auto p = MakeWaveTunedProbe(4096);
+        p.sharedExpertNum = 2;
+        expectOffWhitelist("sharedExpertNum=2", p);
+    }
+    {
+        auto p = MakeWaveTunedProbe(4096);
+        p.moeExpertPerRank = 15;
+        expectOffWhitelist("moeExpertPerRank=15", p);
+    }
+    {
+        auto p = MakeWaveTunedProbe(4096);
+        p.dispatchFp4 = true;
+        expectOffWhitelist("dispatchFp4=true", p);
+    }
+    {
+        auto p = MakeWaveTunedProbe(4096);
+        p.activationOutputDivisor = 1U; // GELU 档：激活输出除数不取半
+        expectOffWhitelist("activationOutputDivisor=1", p);
+    }
+
+    // ── 非白名单的矩阵乘模式同样不放行 ──
+    {
+        const auto p = MakeWaveTunedProbe(4096);
+        EXPECT_FALSE(IsWaveTunedShape(p, MegaMoeImpl::GMM_MODE_A8W8_ND));
+    }
+}
+
 static MegaMoeTilingData MakeMemoryPlannerCase(uint32_t aicNum, uint8_t gmmMode, int32_t dedupMode,
                                                uint32_t sharedExpertNum, bool independentSharedQuant, int64_t topoType,
                                                int64_t combineQuantMode, bool prefetch)
@@ -2465,6 +2557,11 @@ TEST_F(MegaMoeArch35TilingTest, SharedMemoryBudgetCoversGeluAndGatedActivation)
         }
     }
     EXPECT_EQ(MegaMoeImpl::CalcMemoryMGroupsPerWave(4096, 4096, 36), 9);
+    // 档位放大与上限钳位：基数 ×档位，超过 WAVE_SCALE_MAX 的档位被钳回上限，非法档位（<1）按 1 处理。
+    EXPECT_EQ(MegaMoeImpl::CalcMemoryMGroupsPerWave(4096, 4096, 36, 2), 18);
+    EXPECT_EQ(MegaMoeImpl::CalcMemoryMGroupsPerWave(4096, 4096, 36, 3), 27);
+    EXPECT_EQ(MegaMoeImpl::CalcMemoryMGroupsPerWave(4096, 4096, 36, 9), 9 * MegaMoeImpl::WAVE_SCALE_MAX);
+    EXPECT_EQ(MegaMoeImpl::CalcMemoryMGroupsPerWave(4096, 4096, 36, 0), 9);
 }
 
 TEST_F(MegaMoeArch35TilingTest, SharedCclCommPlannerMapsRegionsAndParameters)

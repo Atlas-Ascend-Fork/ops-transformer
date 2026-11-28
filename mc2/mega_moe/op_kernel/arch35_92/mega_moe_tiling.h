@@ -27,6 +27,7 @@
  * Unpermute buffer policy
  *
  * Unpermute 保留 1 个累加/输出 buffer，并支持在 EVENT_ID0~EVENT_ID5 上运行 2~6 个输入 buffer。
+ * 输入槽数直接当事件号用（event = 累加项序号 % 槽数），故槽数上限受事件号可用范围约束（本文件取 6，见下方断言）。
  * 实际 UB 仅按 tiling 选中的输入 buffer 数量分配；该上限不表示固定预留 6 个 buffer。
  *
  * 最低双 buffer 是基准 batch 的成立前提。按最坏合法规格 k=8192、BF16 topK weight、combine quant 计算：
@@ -49,7 +50,12 @@
  * scaleNum * 4 个元素；若修改 scale scratch 布局，需同步更新展开倍数。
  */
 constexpr int32_t MIN_UNPERMUTE_INPUT_BUFFER_COUNT = 2;
+// unpermute 输入 ring 深度上界：槽数覆盖 topK+共享专家的累加项数，减少 ring 回绕等待。
+// 深度是上界而非定值：host 按 UB 预算取 min(预算槽数, 本值)，深度增加会按预算换成更小的 weight batch。
 constexpr int32_t MAX_UNPERMUTE_INPUT_BUFFER_COUNT = 6;
+// 输入槽号直接做硬件事件号（event = 累加项序号 % 槽数），故受事件号可用范围约束（本文件取 6）。
+static_assert(MAX_UNPERMUTE_INPUT_BUFFER_COUNT <= 6,
+              "槽号直接当事件号用；接口文档建议只用事件号 0~5（6 为系统内部规划、7 为框架自动同步）");
 constexpr int32_t UNPERMUTE_BASE_TOPK = 8;
 constexpr int32_t UNPERMUTE_BASE_TOKENS_PER_BATCH = 1024;
 constexpr int32_t UNPERMUTE_WEIGHT_ITEMS_PER_BATCH = UNPERMUTE_BASE_TOPK * UNPERMUTE_BASE_TOKENS_PER_BATCH;
@@ -90,11 +96,19 @@ constexpr uint32_t DEQUANT_FP32_SCALE_EXPANSION = 4U;
  * CalcDispatchBufferConfig 固定选中的 buffer 数后，用剩余 UB 扩大 batch，并向下对齐到 ALIGN_256。
  * 每个 route item 占 1 bit mask 和两个 int32 index，因此：
  *   maxRouteItems = routeItemBudgetBytes * 8 / 65。
- * CopyGMToGMPerToken 的 copyTmp、triple 和 event ID 三类槽位一一对应，MTE 启动轮沿用自适应 2~6 个 buffer，稳态使用前 2
- * 个槽，UB 地址保持不变。
+ * CopyGMToGMPerToken 的 copyTmp、triple 和 event ID 三类槽位一一对应，启动轮与稳态都沿用 host 自适应的
+ * 2~6 个 buffer（稳态不再降到 2 槽，见 STEADY_DISPATCH_BUFFER_COUNT），UB 地址保持不变。
  */
+// 稳态 dispatch 在途槽数上界（首波之后）：实测深在途优于降档，故取与 MAX 同值，
+// 等效于"稳态沿用 host 自适应槽数、不降档"；host 侧已把槽数钳在 [MIN, MAX]，
+// 所以 EnterSteadyDispatch 里的取小当前恒不触发，保留它是为了将来调低本值时仍能生效。
+constexpr int32_t STEADY_DISPATCH_BUFFER_COUNT = 6;
 constexpr int32_t MIN_DISPATCH_BUFFER_COUNT = 2;
 constexpr int32_t MAX_DISPATCH_BUFFER_COUNT = 6;
+// 槽号直接做硬件事件号，上限受事件号可用范围约束；稳态上界不得超过 host 分配上限。
+static_assert(MAX_DISPATCH_BUFFER_COUNT <= 8, "dispatch 槽号直接当事件号用，槽数即最大事件号+1");
+static_assert(STEADY_DISPATCH_BUFFER_COUNT <= MAX_DISPATCH_BUFFER_COUNT,
+              "稳态槽数上界不能超过 host 可能分配的最大槽数");
 constexpr int32_t BASE_RECV_ROUTE_ITEMS_PER_BATCH = 12288;
 
 // 即使最后一块未满，计数表的 VF 仍会加载一个完整向量。
