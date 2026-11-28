@@ -450,7 +450,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>(normType=1 || normType=2) 且 isTraining=true 时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[BSN1]</td>
         <td>x</td>
       </tr>
       <tr>
@@ -460,7 +460,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>(normType=1 || normType=2) 且 isTraining=true 时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[BSN1]</td>
         <td>x</td>
       </tr>
       <tr>
@@ -470,7 +470,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>(normType=1 || normType=2) 且 isTraining=true 时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[BSN1]</td>
         <td>x</td>
       </tr>
       <tr>
@@ -480,7 +480,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>(normType=1 || normType=2) 且 isTraining=true 时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[BSN1]</td>
         <td>x</td>
       </tr>
       <tr>
@@ -490,7 +490,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>(normAddedType=1 || normAddedType=2) 且 isTraining=true 时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[BSN1]</td>
         <td>x</td>
       </tr>
       <tr>
@@ -500,7 +500,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>(normAddedType=1 || normAddedType=2) 且 isTraining=true 时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[BSN1]</td>
         <td>x</td>
       </tr>
       <tr>
@@ -510,7 +510,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>(normAddedType=1 || normAddedType=2) 且 isTraining=true 时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[BSN1]</td>
         <td>x</td>
       </tr>
       <tr>
@@ -520,7 +520,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>(normAddedType=1 || normAddedType=2) 且 isTraining=true 时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[BSN1]</td>
         <td>x</td>
       </tr>
     </tbody></table>

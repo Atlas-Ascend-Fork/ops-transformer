@@ -20,7 +20,7 @@
 
 using namespace std;
 
-class l2_interleave_rope_test : public testing::Test {
+class l2_norm_rope_concat : public testing::Test {
 protected:
     static void SetUpTestCase()
     {
