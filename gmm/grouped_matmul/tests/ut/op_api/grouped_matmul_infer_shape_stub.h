@@ -25,8 +25,19 @@ bool& GroupedMatmulInferShapeStubEnabled()
 // output-shape check can still run unchanged.
 inline aclnnStatus InferGroupedMatmulShapeForUt(const aclTensorList* x, const aclTensorList* weight,
                                                 const aclTensorList* out, int64_t groupType, bool transposeWeight,
-                                                const aclIntArray* tuningConfig)
+                                                const aclIntArray* tuningConfig, const aclTensor* groupList)
 {
+    if (GroupedMatmulInferShapeStubEnabled() && groupType == 2 && x != nullptr && weight != nullptr && out != nullptr &&
+        groupList != nullptr && x->Size() == 1 && weight->Size() == 1 && out->Size() == 1) {
+        const auto& xShape = (*x)[0]->GetViewShape();
+        const auto& wShape = (*weight)[0]->GetViewShape();
+        const op::Shape shape{groupList->GetViewShape().GetDim(0), xShape.GetDim(1), wShape.GetDim(1)};
+        auto* output = const_cast<aclTensor*>((*out)[0]);
+        output->SetViewShape(shape);
+        output->SetStorageShape(shape);
+        output->SetOriginalShape(shape);
+        return ACLNN_SUCCESS;
+    }
     if (!GroupedMatmulInferShapeStubEnabled() || groupType != 0 || x == nullptr || weight == nullptr ||
         out == nullptr || x->Size() != 1 || weight->Size() == 0 || out->Size() != 1) {
         return ACLNN_SUCCESS;
@@ -48,6 +59,6 @@ inline aclnnStatus InferGroupedMatmulShapeForUt(const aclTensorList* x, const ac
 
 #undef INFER_SHAPE
 #define INFER_SHAPE(KERNEL_NAME, ...) \
-    InferGroupedMatmulShapeForUt(x, weight, out, groupType, transposeWeight, tuningConfig)
+    InferGroupedMatmulShapeForUt(x, weight, out, groupType, transposeWeight, tuningConfig, groupListOptional)
 
 #endif

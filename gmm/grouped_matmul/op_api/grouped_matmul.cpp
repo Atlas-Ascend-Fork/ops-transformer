@@ -41,6 +41,7 @@ const aclTensorList* GroupedMatmul(const aclTensorList* x, const aclTensorList* 
         return nullptr;
     }
 
+    // ACLNN carries the requested output dtype in the output descriptors, not in the graph-mode dtype attr.
     for (size_t i(0); i < outLength; ++i) {
         auto outTensor = executor->AllocTensor(yDtype, x0->GetStorageFormat(), x0->GetOriginalFormat());
         if (outTensor == nullptr) {

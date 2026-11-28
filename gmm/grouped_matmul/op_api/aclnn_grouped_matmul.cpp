@@ -969,8 +969,17 @@ static aclnnStatus CheckNonQuantMatmulDataType(const gmm::GroupedMatmulParams& g
                        "Invalid unused params");
         }
     }
-    CHECK_RET(CheckMatmulDataType(gmmParams, gmmParams.xDtype, weightDtype, gmmParams.xDtype, biasDtype, opName,
-                                  "non-quant") == ACLNN_SUCCESS,
+    DataType yDtype = gmmParams.xDtype;
+    // ACLNN-only: allow FP32 output for A2/A3 non-quant split-K; keep other platforms unchanged.
+    if ((*gmmParams.y)[0]->GetDataType() == DataType::DT_FLOAT && gmmParams.xDtype != DataType::DT_FLOAT) {
+        CHECK_COND(op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_2201, ACLNN_ERR_PARAM_INVALID,
+                   "Non-quant float32 output with float16/bfloat16 inputs is only supported on A2/A3.");
+        CHECK_COND(gmmParams.groupType == gmm::SPLIT_K, ACLNN_ERR_PARAM_INVALID,
+                   "Non-quant float32 output with float16/bfloat16 inputs requires split-K (groupType=2).");
+        yDtype = DataType::DT_FLOAT;
+    }
+    CHECK_RET(CheckMatmulDataType(gmmParams, gmmParams.xDtype, weightDtype, yDtype, biasDtype, opName, "non-quant") ==
+                  ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
     return ACLNN_SUCCESS;
 }

@@ -624,6 +624,7 @@ aclnnGroupedMatmulV5默认确定性实现。
   - groupListType=1：须为非负数列（各组大小）。例如：`[64, 0, 128, 64]`。
   - groupListType=2：groupList须为非负数列，shape为`[E, 2]`，E表示Group大小，数据排布为`[[groupIdx0, groupSize0], [groupIdx1, groupSize1], ...]`，其中groupSize为分组轴上每组大小，必须为非负数，所有groupSize非0的分组按groupIdx有序排列在前，所有groupSize为0的分组按groupIdx有序排列在后，确保非零组前置、零值组后置，且组内有序。例如：`[[0, 64], [2, 128], [3, 64], [1, 0]]`。
 - groupType：支持M轴分组（0）和不分组（-1），非量化额外支持 K轴分组（2）。全量化下 groupType 仅支持0（M轴分组）。
+- FLOAT16/BFLOAT16 非量化输入支持在 K 分组（groupType=2）时输出 FLOAT32
 - tuningConfigOptional：支持，为Host侧INT64 aclIntArray。
   - `[0]`：预期各专家处理的token数，tiling 按此优化，适用场景：A8W4/A8W8/A4W4，x/weight/out 单Tensor。
   - `[1]`：是否开启weight亲和格式（先转置再 NZ），适用场景：A8W4。
@@ -676,6 +677,8 @@ aclnnGroupedMatmulV5默认确定性实现。
 | FLOAT | FLOAT (ND) | FLOAT/null | INT64 | FLOAT |
 | FLOAT16 | FLOAT16 (ND/NZ) | FLOAT16/null | INT64 | FLOAT16 |
 | BFLOAT16 | BFLOAT16(ND/NZ) | FLOAT/null | INT64 | BFLOAT16 |
+| FLOAT16 | FLOAT16 (ND) | null | INT64 | FLOAT32 |
+| BFLOAT16 | BFLOAT16 (ND) | null | INT64 | FLOAT32 |
 
 > 以下参数须传空：scale、offset、antiquantScale、antiquantOffset、perTokenScale、activationInput、activationQuantScale、activationQuantOffset、activationFeatureOut。
 
