@@ -223,14 +223,6 @@ bool Arch22IfaSplit::QKVPreProcess4TND()
     batchSizeQ_ = batchSize_ = actualLenQDims_;
 
     tSeqSize_ = static_cast<uint32_t>(ifaCuSeqQ_[actualLenQDims_ - 1]);
-    if (maxSeqlenQ_ > 0) {
-        if (static_cast<uint32_t>(maxSeqlenQ_) != tSeqSize_) {
-            KERNEL_LOG_ERROR("arch22: TND query T(%d) should be equal to the last element(%u) "
-                             "of cu_seqlens_q",
-                             maxSeqlenQ_, tSeqSize_);
-            return false;
-        }
-    }
 
     int64_t tmpQSeqSize = 0;
     for (uint32_t b = 0; b < actualLenQDims_; ++b) {

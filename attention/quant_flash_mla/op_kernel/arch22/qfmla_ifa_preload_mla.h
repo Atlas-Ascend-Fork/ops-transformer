@@ -22,9 +22,9 @@
 #include "kernel_tiling/kernel_tiling.h"
 #include "lib/matmul_intf.h"
 #include "lib/matrix/matmul/tiling.h"
-#include "../../../incre_flash_attention/op_kernel/ifa_public_define.h"
-#include "../../../incre_flash_attention/op_kernel/arch22/ifa_service_matmul_full_quant.h"
-#include "../../../incre_flash_attention/op_kernel/arch22/service_vector_flashdecode_mla.h"
+#include "qfmla_ifa_public_define.h"
+#include "qfmla_ifa_service_matmul_full_quant.h"
+#include "qfmla_ifa_service_vector_flashdecode_mla.h"
 #include "../../../quant_flash_mla_metadata/op_kernel_aicpu/qfmla_metadata_arch22_layout.h"
 
 using namespace matmul;
@@ -178,8 +178,9 @@ protected:
     GlobalTensor<ANTIQ_PARAMS_T> valueAntiqOffsetGm;
     GlobalTensor<ANTIQ_PARAMS_T> valueAntiqScaleGm;
 
-    GlobalTensor<uint64_t> actualSeqLengthsGmQ;
-    GlobalTensor<uint64_t> actualSeqLengthsGm;
+    // 序列张量统一 int32 视图（与 def/checker/aclnn 契约一致；metadata 模式下仍需读原始值驱动 S2/S1 窗口）
+    GlobalTensor<int32_t> actualSeqLengthsGmQ;
+    GlobalTensor<int32_t> actualSeqLengthsGm;
 
     // quant
     GlobalTensor<T> deqScale1Gm;
@@ -478,7 +479,7 @@ protected:
 
     __aicore__ inline void GetTNDAxisStartId(uint32_t& bStart, uint32_t& n2Start, uint32_t& s1OuterStart,
                                              uint32_t& s2Start, int bEnd, int n2End, int s1OuterIdxEnd, int s2End);
-    __aicore__ inline uint64_t GetBalanceActualSeqLengths(GlobalTensor<uint64_t>& actualSeqLengthsTND, int bIdx);
+    __aicore__ inline uint64_t GetBalanceActualSeqLengths(GlobalTensor<int32_t>& actualSeqLengthsTND, int bIdx);
 
     __aicore__ inline uint64_t GetTNDBatchOffset(int bIdx);
 
@@ -789,12 +790,13 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     actualLenQDims = tilingData->baseParams.actualLenQDims;
     actualLenDims = tilingData->baseParams.actualLenDims;
     if (actualLenDims != 0) {
+        // TND 时 +1 为元素步进（int32=4字节），跳过 cu_seqlens_q 前导 0
         if constexpr (LAYOUT_T == LAYOUT::TND) {
-            actualSeqLengthsGmQ.SetGlobalBuffer((__gm__ uint64_t*)actualSeqLengthsQ + 1, actualLenDims);
+            actualSeqLengthsGmQ.SetGlobalBuffer((__gm__ int32_t*)actualSeqLengthsQ + 1, actualLenDims);
         } else {
-            actualSeqLengthsGmQ.SetGlobalBuffer((__gm__ uint64_t*)actualSeqLengthsQ, actualLenDims);
+            actualSeqLengthsGmQ.SetGlobalBuffer((__gm__ int32_t*)actualSeqLengthsQ, actualLenDims);
         }
-        actualSeqLengthsGm.SetGlobalBuffer((__gm__ uint64_t*)actualSeqLengths, actualLenDims);
+        actualSeqLengthsGm.SetGlobalBuffer((__gm__ int32_t*)actualSeqLengths, actualLenDims);
     }
 }
 
@@ -4583,7 +4585,7 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
 
 template <typename IFAT, const bool METADATA_MODE_FLAG>
 __aicore__ inline uint64_t IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::GetBalanceActualSeqLengths(
-    GlobalTensor<uint64_t>& actualSeqLengths, int bIdx)
+    GlobalTensor<int32_t>& actualSeqLengths, int bIdx)
 {
     if constexpr (LAYOUT_T == LAYOUT::TND) {
         if (bIdx > 0) {

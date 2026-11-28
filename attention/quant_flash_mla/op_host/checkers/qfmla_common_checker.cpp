@@ -240,7 +240,9 @@ ge::graphStatus CommonChecker::CheckAxis(const QfmlaTilingInfo& qfmlaInfo)
                                                           "(nope), rope is provided separately"),
                     return ge::GRAPH_FAILED);
         // S1 约束: [1, 32] (对齐IFA现状: 32 MTP最大QS)
-        OP_CHECK_IF(qfmlaInfo.s1Size != -1 && (qfmlaInfo.s1Size < 1 || qfmlaInfo.s1Size > 32),
+        // arch22 int8 + TND: s1Size 由 max_seqlen_q 推导, 而该参数在 TND 下被忽略, 故不做此校验
+        OP_CHECK_IF(qfmlaInfo.layoutQ != QfmlaLayout::TND && qfmlaInfo.s1Size != -1 &&
+                        (qfmlaInfo.s1Size < 1 || qfmlaInfo.s1Size > 32),
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                         opName, "q", std::to_string(qfmlaInfo.s1Size).c_str(),
                         "In MLA_INT8_FULLQUANT scenario, Q_S must be in range [1, 32] when max_seqlen_q is provided"),
@@ -309,7 +311,7 @@ ge::graphStatus CommonChecker::CheckAxis(const QfmlaTilingInfo& qfmlaInfo)
         return ge::GRAPH_FAILED;
     }
     // BSND/BNSD s1Size comes from the physical Q shape, independently of max_seqlen_q.
-    // TND max_seqlen_q is validated by SeqLenChecker; actual lengths are in cu/seq tensors.
+    // 非 arch22 的 TND max_seqlen_q 由 SeqLenChecker 校验; arch22 int8 的 TND 忽略该参数。
     // arch22 int8 全量化 (layout_q 为 BSH/TND) 的 S1 校验由上方 arch22 专用分支负责 ([1,32], 允许未传入)
     OP_CHECK_IF(!isArch22 && qfmlaInfo.layoutQ != QfmlaLayout::TND && (qfmlaInfo.s1Size < 1 || qfmlaInfo.s1Size > 16),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(

@@ -41,7 +41,7 @@ private:
     // 校验基础属性: maxSeqlen / numHeads / headDim / quantMode / layout
     // 文档约束: num_heads_kv仅支持1(MLA KV_N=1); head_dim_qk仅支持576; head_dim_v仅支持512;
     // quantMode支持1(FP8_E4M3)/0(HIFLOAT8)/2(INT8, arch22); layout_q支持TND/BSND/BNSD(与主算子一致)
-    // arch22(quant_mode=2)按npuarch区分校验: maxSeqlenQ<=32, numHeadsQ∈{1,2,4,8,16,32,64,128},
+    // arch22(quant_mode=2)按npuarch区分校验: maxSeqlenQ<=32(仅非TND), numHeadsQ∈{1,2,4,8,16,32,64,128},
     // headDimQk==512(rope分离), layout_q∈{TND,BSH}
     static inline aclnnStatus CheckBaseAttr(int64_t maxSeqlenQ, int64_t maxSeqlenKv, int64_t numHeadsQ,
                                             int64_t numHeadsKv, int64_t headDimQk, int64_t headDimV, int64_t quantMode,
@@ -108,11 +108,17 @@ inline aclnnStatus QuantFlashMlaMetadataCheck::CheckBaseAttr(int64_t maxSeqlenQ,
                quantMode, static_cast<int32_t>(op::GetCurrentPlatformInfo().GetCurNpuArch()));
 
     // -1表示未传。fp8/hif8: 显式传入时序列长度非负, 上限16 (沿用上游#7143修复);
-    // arch22(quant_mode=2) int8全量化: [1,32] (对齐IFA现状: 32 MTP最大QS), 要求大于0
+    // arch22(quant_mode=2) int8全量化(BSH): 必须显式传入 [1,32] (对齐IFA现状: 32 MTP最大QS, kernel 以其作为 s1
+    // 切分粒度) arch22 int8 + TND: max_seqlen_q 无实际用途, 完全忽略(任意值均不影响结果与性能), 不做范围校验
     // 场景相关的存在性约束由 CheckExistency(特性交叉校验)负责
     if (isArch22) {
-        CHECK_COND((maxSeqlenQ == -1 || (maxSeqlenQ >= 1 && maxSeqlenQ <= 32)), ACLNN_ERR_RUNTIME_ERROR,
-                   "maxSeqlenQ must be -1 or in range [1, 32] in MLA_INT8_FULLQUANT scenario, but got %ld", maxSeqlenQ);
+        const bool isTndInt8 = (layoutQ != nullptr) && (strcmp(layoutQ, "TND") == 0);
+        if (!isTndInt8) {
+            CHECK_COND((maxSeqlenQ >= 1 && maxSeqlenQ <= 32), ACLNN_ERR_RUNTIME_ERROR,
+                       "maxSeqlenQ must be in range [1, 32] when layoutQ is BSH in MLA_INT8_FULLQUANT scenario, "
+                       "but got %ld",
+                       maxSeqlenQ);
+        }
     } else {
         CHECK_COND((maxSeqlenQ == -1 || (maxSeqlenQ >= 0 && maxSeqlenQ <= 16)), ACLNN_ERR_RUNTIME_ERROR,
                    "maxSeqlenQ must be -1 or in range [0, 16], but got %ld", maxSeqlenQ);
@@ -204,26 +210,21 @@ inline aclnnStatus QuantFlashMlaMetadataCheck::CheckConsistency(int64_t quantMod
 {
     // quantMode 保留在签名中以维持调用侧稳定; 场景区分已改由 npuArch 承载(见上方 CheckBaseAttr 交叉校验)
     (void)quantMode;
-    // 文档约束: cache_seqlens/cu_seqlens_q/seqused_q fp8/hif8仅支持int32;
-    // arch22(quant_mode=2)放行int32/int64（对齐FIA调用现状）。
-    // 场景门控按 npuArch 区分（arch22=DAV_2201，A2/A5 共用代码不以 quant_mode/dtype 区分芯片场景）
-    const bool allowInt64 = op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_2201;
+    // 文档约束: cache_seqlens/cu_seqlens_q/seqused_q 全架构统一仅支持int32
+    // （arch22 kernel 序列张量统一 int32 视图, int64 会被按 4 字节元素误读）
     if (cacheSeqlens != nullptr && cacheSeqlens->GetViewShape().GetDimNum() > 0) {
         const auto dtype = cacheSeqlens->GetDataType();
-        CHECK_COND(dtype == ge::DT_INT32 || (allowInt64 && dtype == ge::DT_INT64), ACLNN_ERR_RUNTIME_ERROR,
-                   "cacheSeqlens only supports int32 (int64 in MLA_INT8_FULLQUANT), but got %s",
+        CHECK_COND(dtype == ge::DT_INT32, ACLNN_ERR_RUNTIME_ERROR, "cacheSeqlens only supports int32, but got %s",
                    op::ToString(dtype).GetString());
     }
     if (cuSeqlensQOptional != nullptr && cuSeqlensQOptional->GetViewShape().GetDimNum() > 0) {
         const auto dtype = cuSeqlensQOptional->GetDataType();
-        CHECK_COND(dtype == ge::DT_INT32 || (allowInt64 && dtype == ge::DT_INT64), ACLNN_ERR_RUNTIME_ERROR,
-                   "cuSeqlensQOptional only supports int32 (int64 in MLA_INT8_FULLQUANT), but got %s",
+        CHECK_COND(dtype == ge::DT_INT32, ACLNN_ERR_RUNTIME_ERROR, "cuSeqlensQOptional only supports int32, but got %s",
                    op::ToString(dtype).GetString());
     }
     if (sequsedQOptional != nullptr && sequsedQOptional->GetViewShape().GetDimNum() > 0) {
         const auto dtype = sequsedQOptional->GetDataType();
-        CHECK_COND(dtype == ge::DT_INT32 || (allowInt64 && dtype == ge::DT_INT64), ACLNN_ERR_RUNTIME_ERROR,
-                   "sequsedQOptional only supports int32 (int64 in MLA_INT8_FULLQUANT), but got %s",
+        CHECK_COND(dtype == ge::DT_INT32, ACLNN_ERR_RUNTIME_ERROR, "sequsedQOptional only supports int32, but got %s",
                    op::ToString(dtype).GetString());
     }
 

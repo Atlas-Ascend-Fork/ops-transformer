@@ -38,13 +38,12 @@ ge::graphStatus SeqLenChecker::CheckSingleParaSequsedQ(const QfmlaTilingInfo& qf
     if (!qfmlaInfo.seqUsedQFlag) {
         return ge::GRAPH_SUCCESS; // 可选参数，存在性由 CheckFeature 负责
     }
-    // dtype: int32；arch22 int8全量化放行 int64（对齐FIA调用现状）, 芯片差异用 npuArch 区分
-    const bool isArch22 = qfmlaInfo.npuArch == NpuArch::DAV_2201;
+    // dtype: int32（metadata AICPU 分核消费, kernel metadata 模式下不读取该张量, 全架构统一 int32）
     const auto sequsedDtype = qfmlaInfo.opParamInfo.sequsedQ.desc->GetDataType();
-    OP_CHECK_IF(sequsedDtype != ge::DT_INT32 && !(isArch22 && sequsedDtype == ge::DT_INT64),
-                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
-                    opName, SEQUSED_Q_NAME, ge::TypeUtils::DataTypeToSerialString(sequsedDtype).c_str(),
-                    "The dtype of seqused_q must be int32 (int64 is supported in MLA_INT8_FULLQUANT scenario)"),
+    OP_CHECK_IF(sequsedDtype != ge::DT_INT32,
+                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, SEQUSED_Q_NAME,
+                                                      ge::TypeUtils::DataTypeToSerialString(sequsedDtype).c_str(),
+                                                      "The dtype of seqused_q must be int32"),
                 return ge::GRAPH_FAILED);
     // format: ND
     if (CheckFormatSupport(qfmlaInfo.opParamInfo.sequsedQ.desc, SEQUSED_Q_NAME) != ge::GRAPH_SUCCESS) {
@@ -65,13 +64,12 @@ ge::graphStatus SeqLenChecker::CheckSingleParaCuSeqlensQ(const QfmlaTilingInfo& 
     if (!qfmlaInfo.cuSeqLenQFlag) {
         return ge::GRAPH_SUCCESS;
     }
-    // dtype: int32；arch22 int8全量化放行 int64（对齐FIA调用现状）, 芯片差异用 npuArch 区分
-    const bool isArch22 = qfmlaInfo.npuArch == NpuArch::DAV_2201;
+    // dtype: int32（arch22 kernel 序列张量统一 int32 视图, 全架构统一 int32）
     const auto cuSeqDtype = qfmlaInfo.opParamInfo.cuSeqlensQ.desc->GetDataType();
-    OP_CHECK_IF(cuSeqDtype != ge::DT_INT32 && !(isArch22 && cuSeqDtype == ge::DT_INT64),
-                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
-                    opName, CU_SEQLENS_Q_NAME, ge::TypeUtils::DataTypeToSerialString(cuSeqDtype).c_str(),
-                    "The dtype of cu_seqlens_q must be int32 (int64 is supported in MLA_INT8_FULLQUANT scenario)"),
+    OP_CHECK_IF(cuSeqDtype != ge::DT_INT32,
+                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, CU_SEQLENS_Q_NAME,
+                                                      ge::TypeUtils::DataTypeToSerialString(cuSeqDtype).c_str(),
+                                                      "The dtype of cu_seqlens_q must be int32"),
                 return ge::GRAPH_FAILED);
     // format: ND
     if (CheckFormatSupport(qfmlaInfo.opParamInfo.cuSeqlensQ.desc, CU_SEQLENS_Q_NAME) != ge::GRAPH_SUCCESS) {
@@ -89,17 +87,22 @@ ge::graphStatus SeqLenChecker::CheckSingleParaCuSeqlensQ(const QfmlaTilingInfo& 
 ge::graphStatus SeqLenChecker::CheckSingleParaMaxSeqlenQ(const QfmlaTilingInfo& qfmlaInfo)
 {
     const char* opName = qfmlaInfo.opName;
-    // max_seqlen_q: -1 (未传入) 或 [0, 16]; arch22 int8全量化为 [1, 32]（对齐IFA现状: 32 MTP最大QS）。
-    // 上限对所有 layout 生效 (TND 单 batch Q 长度上限; BSND/BNSD 传入时同样约束)。
+    // max_seqlen_q: -1 (未传入) 或 [0, 16]; arch22 int8全量化(BSH)必须显式传入 [1, 32]（对齐IFA现状: 32 MTP最大QS）。
+    // arch22 int8 + TND 时该参数无实际用途, 完全忽略(任意值均不影响结果与性能)。
     // 芯片差异用 npuArch 区分
     const bool isArch22 = qfmlaInfo.npuArch == NpuArch::DAV_2201;
+    if (isArch22 && qfmlaInfo.layoutQ == QfmlaLayout::TND) {
+        return ge::GRAPH_SUCCESS;
+    }
     const int64_t maxSeqLenQLimit = isArch22 ? 32 : 16;
-    // arch22 int8全量化: [1, 32]（对齐IFA现状: 32 MTP最大QS）; 其余场景沿用上游: [0, 16]
+    // arch22 全量化 kernel 以 max_seqlen_q 作为 s1 切分粒度, 不允许 -1; 其余场景沿用上游: -1 或 [0, 16]
     OP_CHECK_IF(
-        qfmlaInfo.maxSeqQ < -1 || qfmlaInfo.maxSeqQ > maxSeqLenQLimit || (isArch22 && qfmlaInfo.maxSeqQ == 0),
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "max_seqlen_q", std::to_string(qfmlaInfo.maxSeqQ).c_str(),
-                                              isArch22 ? "max_seqlen_q must be -1 (not provided) or in range [1, 32]" :
-                                                         "max_seqlen_q must be -1 (not provided) or in range [0, 16]"),
+        isArch22 ? (qfmlaInfo.maxSeqQ < 1 || qfmlaInfo.maxSeqQ > maxSeqLenQLimit) :
+                   (qfmlaInfo.maxSeqQ < -1 || qfmlaInfo.maxSeqQ > maxSeqLenQLimit),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            opName, "max_seqlen_q", std::to_string(qfmlaInfo.maxSeqQ).c_str(),
+            isArch22 ? "max_seqlen_q must be in range [1, 32] when layout_q is BSH in MLA_INT8_FULLQUANT scenario" :
+                       "max_seqlen_q must be -1 (not provided) or in range [0, 16]"),
         return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -149,21 +152,34 @@ ge::graphStatus SeqLenChecker::CheckCuSeqlensLayoutConsistency(const QfmlaTiling
 }
 
 // ============================================================================
-// Feature — 非 TND (BSND/BNSD) 时 seqused_q 与 max_seqlen_q 至少传1个
+// Feature — 非 TND 时 seqused_q 与 max_seqlen_q 的存在性约束
+// (非 arch22: 至少传一个; arch22 int8 全量化: max_seqlen_q 必传, seqused_q 不可替代)
 // ============================================================================
 
 ge::graphStatus SeqLenChecker::CheckSequsedMaxSeqlenAtLeastOne(const QfmlaTilingInfo& qfmlaInfo)
 {
     const char* opName = qfmlaInfo.opName;
-    // layout_q 为 BSND/BNSD 时, seqused_q 与 max_seqlen_q 至少传入其中一个
     // (TND 场景 cu_seqlens_q 已提供精确 Q 长度, 不做此要求)
     if (qfmlaInfo.layoutQ != QfmlaLayout::TND) {
-        OP_CHECK_IF(!qfmlaInfo.seqUsedQFlag && qfmlaInfo.maxSeqQ < 0,
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                        opName, "seqused_q", "provided",
-                        "When layout_q is BSND/BNSD, seqused_q and max_seqlen_q must be provided at least one of "
-                        "them"),
-                    return ge::GRAPH_FAILED);
+        const bool isArch22 = qfmlaInfo.npuArch == NpuArch::DAV_2201;
+        if (isArch22) {
+            // arch22 全量化 kernel 以 max_seqlen_q 作为 s1 切分粒度, 必须显式传入;
+            // seqused_q 只描述各 batch 实际长度, 无法推导切分粒度, 不能替代
+            OP_CHECK_IF(qfmlaInfo.maxSeqQ < 1,
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            opName, "max_seqlen_q", "provided",
+                            "when layout_q is BSH in MLA_INT8_FULLQUANT scenario, max_seqlen_q must be provided "
+                            "in range [1, 32]"),
+                        return ge::GRAPH_FAILED);
+        } else {
+            // layout_q 为 BSND/BNSD 时, seqused_q 与 max_seqlen_q 至少传入其中一个
+            OP_CHECK_IF(!qfmlaInfo.seqUsedQFlag && qfmlaInfo.maxSeqQ < 0,
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            opName, "seqused_q", "provided",
+                            "When layout_q is BSND/BNSD, seqused_q and max_seqlen_q must be provided at least one "
+                            "of them"),
+                        return ge::GRAPH_FAILED);
+        }
     }
     return ge::GRAPH_SUCCESS;
 }
