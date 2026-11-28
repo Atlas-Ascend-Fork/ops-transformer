@@ -960,9 +960,10 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessTokenUnpermuteSt
     CrossRankSyncInWorldSize(peermem.rankSync.get_ptr(commBuffer), rankId_, worldSize_, aivJob_);
     exceptionDump_.UpdateStage(MegaMoeImpl::Stage::UNPERMUTE);
     MegaMoeUnpermuteBufferConfig unpermuteBufferConfig = InitTokenUnpermuteBuffers();
+    // 末两个实参 false / 0U：arch92 不启用行组优先取块与分组核数提示，行为与新增这两个参数之前逐句相同。
     UnpermuteTokens<TopkWeightsType, GMM1_TILE_M>(combineQuantMode, topkWeightsPrefetch, tokenUnpermuteConfig_,
-                                                  commonConfig_, params_, tokenUnpermuteScratch_,
-                                                  unpermuteBufferConfig);
+                                                  commonConfig_, params_, tokenUnpermuteScratch_, unpermuteBufferConfig,
+                                                  false, 0U);
 }
 
 /*
