@@ -66,6 +66,13 @@ public:
     __aicore__ inline void Process();
 
 private:
+    struct QuantPingPongSlot {
+        event_t eventId;
+        LocalTensor<float> copyTensor;
+        LocalTensor<float> absTensor;
+        LocalTensor<float> reduceMaxTensor;
+    };
+
     __aicore__ inline void AIVInit();
     __aicore__ inline void AICInit();
     __aicore__ inline void CatlassMatmul();
@@ -95,13 +102,10 @@ private:
                                       int32_t dataLen, int32_t commIdx);
     __aicore__ inline void PreloadSmoothScale(LocalTensor<float> smoothScaleTensor, uint32_t smoothScaleCastOffset);
     __aicore__ inline void QuantOneMoveChunk(int32_t moveIdx, int32_t pingPongMoveCount, int32_t dataLen,
-                                             int32_t ubTokenAlignedPingPongSize, LocalTensor<float> copyTensor0,
-                                             LocalTensor<float> copyTensor1, LocalTensor<float> absTensor0,
-                                             LocalTensor<float> absTensor1, LocalTensor<float> reduceMaxTensor0,
-                                             LocalTensor<float> reduceMaxTensor1, LocalTensor<float> smoothScaleTensor,
-                                             LocalTensor<float> quantScaleTensor, int32_t castOffset,
-                                             int32_t tokenPerMove, __gm__ AType* dataSrc, int64_t& dataOffset,
-                                             uint32_t sizeScale);
+                                             int32_t ubTokenAlignedPingPongSize, QuantPingPongSlot& slot,
+                                             LocalTensor<float> smoothScaleTensor, LocalTensor<float> quantScaleTensor,
+                                             int32_t castOffset, int32_t tokenPerMove, __gm__ AType* dataSrc,
+                                             int64_t& dataOffset);
     __aicore__ inline void QuantTokenSegment(__gm__ AType* dataSrc, int64_t dataOffset, int32_t coreTokenOffset,
                                              int32_t dataLen, int32_t commIdx);
     __aicore__ inline void SmoothQuantProc(event_t eventId, int32_t dataSegmentOffset, int32_t smoothScaleCastOffset,
@@ -210,7 +214,6 @@ __aicore__ inline void AlltoAllMatmul<TemplateA2AMMFunc>::AlltoAll()
         ResetIpcFlags(BUFFER_NUM);
         PipeBarrier<PIPE_ALL>();
         int64_t src_offset = 0;
-        uint32_t elemBytes = sizeof(AType); // 将int4归入该文件时，需要修改
         for (int32_t commIdx = 0; commIdx <= commCount; ++commIdx) {
             AlltoAllStep(commIdx, src_offset);
         }

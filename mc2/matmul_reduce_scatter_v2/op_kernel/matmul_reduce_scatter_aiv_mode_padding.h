@@ -158,50 +158,59 @@ public:
 
     inline __aicore__ void Run(PADDING_ARGS_FUN())
     {
+        PadCommonArgs commonArgs{gmA,      gmB,      gmAAlign, gmBAlign, matrixAM,   matrixAK, matrixBK,
+                                 matrixBN, alignedA, alignedB, castBias, biasLength, gmBias,   gmBiasCast};
         // 根据是否转置
         if (!transA && !transB) {
             layout::RowMajor layoutWA{matrixAM, matrixAKAlign};
             layout::RowMajor layoutWB{matrixBK, matrixBNAlign};
-            RunPad<layout::RowMajor, layout::RowMajor>(layoutWA, layoutWB, gmA, gmB, gmAAlign, gmBAlign, matrixAM,
-                                                       matrixAK, matrixBK, matrixBN, alignedA, alignedB, castBias,
-                                                       biasLength, gmBias, gmBiasCast);
+            RunPad(layoutWA, layoutWB, commonArgs);
         } else if (!transA && transB) {
             layout::RowMajor layoutWA{matrixAM, matrixAKAlign};
             layout::ColumnMajor layoutWB{matrixBKAlign, matrixBN};
-            RunPad<layout::RowMajor, layout::ColumnMajor>(layoutWA, layoutWB, gmA, gmB, gmAAlign, gmBAlign, matrixAM,
-                                                          matrixAK, matrixBK, matrixBN, alignedA, alignedB, castBias,
-                                                          biasLength, gmBias, gmBiasCast);
+            RunPad(layoutWA, layoutWB, commonArgs);
         } else if (transA && !transB) {
             layout::ColumnMajor layoutWA{matrixAMAlign, matrixAK};
             layout::RowMajor layoutWB{matrixBK, matrixBNAlign};
-            RunPad<layout::ColumnMajor, layout::RowMajor>(layoutWA, layoutWB, gmA, gmB, gmAAlign, gmBAlign, matrixAM,
-                                                          matrixAK, matrixBK, matrixBN, alignedA, alignedB, castBias,
-                                                          biasLength, gmBias, gmBiasCast);
+            RunPad(layoutWA, layoutWB, commonArgs);
         } else {
             layout::ColumnMajor layoutWA{matrixAMAlign, matrixAK};
             layout::ColumnMajor layoutWB{matrixBKAlign, matrixBN};
-            RunPad<layout::ColumnMajor, layout::ColumnMajor>(layoutWA, layoutWB, gmA, gmB, gmAAlign, gmBAlign, matrixAM,
-                                                             matrixAK, matrixBK, matrixBN, alignedA, alignedB, castBias,
-                                                             biasLength, gmBias, gmBiasCast);
+            RunPad(layoutWA, layoutWB, commonArgs);
         }
     }
 
+private:
+    struct PadCommonArgs {
+        GM_ADDR gmA;
+        GM_ADDR gmB;
+        GM_ADDR gmAAlign;
+        GM_ADDR gmBAlign;
+        uint32_t matrixAM;
+        uint32_t matrixAK;
+        uint32_t matrixBK;
+        uint32_t matrixBN;
+        bool alignedA;
+        bool alignedB;
+        bool castBias;
+        uint32_t biasLength;
+        GM_ADDR gmBias;
+        GM_ADDR gmBiasCast;
+    };
+
     template <typename LayoutA, typename LayoutB>
-    inline __aicore__ void RunPad(LayoutA layoutWA, LayoutB layoutWB, GM_ADDR gmA, GM_ADDR gmB, GM_ADDR gmAAlign,
-                                  GM_ADDR gmBAlign, uint32_t matrixAM, uint32_t matrixAK, uint32_t matrixBK,
-                                  uint32_t matrixBN, bool alignedA, bool alignedB, bool castBias, uint32_t biasLength,
-                                  GM_ADDR gmBias, GM_ADDR gmBiasCast)
+    inline __aicore__ void RunPad(LayoutA layoutWA, LayoutB layoutWB, const PadCommonArgs& args)
     {
         using ArchTag = Arch::AtlasA2;
         using AType = Gemm::GemmType<InputType, LayoutA>;
         using BType = Gemm::GemmType<WeightType, LayoutB>;
-        LayoutA layoutA{matrixAM, matrixAK};
-        LayoutB layoutB{matrixBK, matrixBN};
+        LayoutA layoutA{args.matrixAM, args.matrixAK};
+        LayoutB layoutB{args.matrixBK, args.matrixBN};
 
         using TemplatePadder = Gemm::Kernel::TemplatePadder<ArchTag, AType, BType>;
-        typename TemplatePadder::Params params{gmA,      layoutA,    gmB,      layoutB,   gmAAlign,
-                                               layoutWA, gmBAlign,   layoutWB, alignedA,  alignedB,
-                                               castBias, biasLength, gmBias,   gmBiasCast};
+        typename TemplatePadder::Params params{
+            args.gmA, layoutA,       args.gmB,      layoutB,       args.gmAAlign,   layoutWA,    args.gmBAlign,
+            layoutWB, args.alignedA, args.alignedB, args.castBias, args.biasLength, args.gmBias, args.gmBiasCast};
         TemplatePadder padder;
         padder(params);
     }
