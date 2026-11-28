@@ -51,9 +51,10 @@ static void WarnNonNdFormats(std::initializer_list<std::pair<const char*, const 
         if (tensor == nullptr) {
             continue;
         }
-        const auto format = tensor->GetStorageFormat();
-        if (format != ge::FORMAT_ND) {
-            OP_LOGW("%s has storage format %d, expected FORMAT_ND.", name, static_cast<int>(format));
+        const auto format = ge::GetPrimaryFormat(tensor->GetStorageFormat());
+        if (format != ge::FORMAT_ND && format != ge::FORMAT_NCL && format != ge::FORMAT_NCHW &&
+            format != ge::FORMAT_NCDHW) {
+            OP_LOGW("Supported storage formats for %s are ND, NCL, NCHW and NCDHW.", name);
         }
     }
 }
