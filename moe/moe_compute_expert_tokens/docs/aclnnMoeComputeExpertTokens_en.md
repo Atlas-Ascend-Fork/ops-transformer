@@ -87,7 +87,7 @@ aclnnStatus aclnnMoeComputeExpertTokens(
       <td>sortedExperts</td>
       <td>Input</td>
       <td>sortedExperts in the formula, the sorted expert array.</td>
-      <td>Values in the tensor range from 0 to numExperts-1, and the shape size must be less than 2**24.</td>
+      <td>Values in the tensor range from 0 to numExperts-1, and the shape size must not exceed 2**24.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>

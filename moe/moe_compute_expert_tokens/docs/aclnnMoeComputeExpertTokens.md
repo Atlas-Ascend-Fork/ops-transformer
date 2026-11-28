@@ -85,7 +85,7 @@ aclnnStatus aclnnMoeComputeExpertTokens(
       <td>sortedExperts</td>
       <td>输入</td>
       <td>公式中的sortedExperts，排序后的专家数组。</td>
-      <td>Tensor中的值取值范围是[0, numExperts-1]，shape大小需要小于2**24。</td>
+      <td>Tensor中的值取值范围是[0, numExperts-1]，shape大小不能超过2**24。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>

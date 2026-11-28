@@ -63,7 +63,7 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-- The shape size of sortedExperts must be less than $2^(24)$.
+- The shape size of sortedExperts must not exceed $2^(24)$.
 - The input constant of numExperts must be greater than 0 and cannot exceed 2048.
 - The input shape size must not exceed the maximum memory that can be allocated on the device. Otherwise, abnormal termination occurs.
 
