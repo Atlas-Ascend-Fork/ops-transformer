@@ -56,3 +56,36 @@ TEST_F(ScatterPaKvCache, scatter_pa_kv_cache_infershape_0)
     std::vector<std::vector<int64_t>> expectOutputShape = {{306, 128, 1, 128}, {306, 128, 1, 128}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
+
+TEST_F(ScatterPaKvCache, scatter_pa_kv_cache_inferdatatype_nhsd)
+{
+    auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(registry, nullptr);
+    auto* impl = registry->GetOpImpl("ScatterPaKvCache");
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->infer_datatype, nullptr);
+
+    std::vector<ge::DataType> inputDtypes = {ge::DT_FLOAT16, ge::DT_FLOAT16, ge::DT_INT32, ge::DT_FLOAT16,
+                                             ge::DT_FLOAT16, ge::DT_INT32,   ge::DT_INT32, ge::DT_INT32};
+    std::vector<void*> inputDtypePtrs;
+    for (auto& dtype : inputDtypes) {
+        inputDtypePtrs.emplace_back(&dtype);
+    }
+    ge::DataType keyCacheDtype = ge::DT_UNDEFINED;
+    ge::DataType valueCacheDtype = ge::DT_UNDEFINED;
+    auto holder = gert::InferDataTypeContextFaker()
+                      .SetOpType("ScatterPaKvCache")
+                      .NodeIoNum(8, 2)
+                      .InputDataTypes(inputDtypePtrs)
+                      .OutputDataTypes({&keyCacheDtype, &valueCacheDtype})
+                      .NodeAttrs({{"cache_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("Norm")},
+                                  {"scatter_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("NHSD")},
+                                  {"strides", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({1, 1})},
+                                  {"offsets", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0, 0})}})
+                      .Build();
+    auto* context = holder.GetContext<gert::InferDataTypeContext>();
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(impl->infer_datatype(context), ge::GRAPH_SUCCESS);
+    EXPECT_EQ(context->GetOutputDataType(0), ge::DT_FLOAT16);
+    EXPECT_EQ(context->GetOutputDataType(1), ge::DT_FLOAT16);
+}
