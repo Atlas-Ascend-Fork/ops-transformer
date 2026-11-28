@@ -294,6 +294,7 @@ transformer-3@ops-transformer:
                 - ops/ops-transformer/attention/mla_prolog_v3/CMakeLists.txt
                 - ops/ops-transformer/attention/mla_prolog_v3/op_kernel/
                 - ops/ops-transformer/attention/mla_prolog_v3/op_graph/
+                - ops/ops-transformer/attention/mla_prolog_v3/torch_extension/
                 - ops/ops-transformer/attention/mla_prolog_v2/op_host/
                 - ops/ops-transformer/attention/mla_prolog_v2/op_api/
                 - ops/ops-transformer/attention/mla_prolog_v2/CMakeLists.txt
@@ -302,8 +303,14 @@ transformer-3@ops-transformer:
                 - ops/ops-transformer/attention/mla_prolog/op_host/
                 - ops/ops-transformer/attention/mla_prolog/op_api/
                 - ops/ops-transformer/attention/mla_prolog/CMakeLists.txt
-                - ops/ops-transformer/attention/mla_prolog/op_kernel/
+                - ops/ops-transformer/attention/mla_prolog/op_kernel/arch22/
+                - ops/ops-transformer/attention/mla_prolog/op_kernel/arch35/
+                - ops/ops-transformer/attention/mla_prolog/op_kernel/mla_prolog.cpp
+                - ops/ops-transformer/attention/mla_prolog/op_kernel/mla_prolog_template_tiling_key.h
+                - ops/ops-transformer/attention/mla_prolog/op_kernel/mla_prolog_tiling_data.h
                 - ops/ops-transformer/attention/mla_prolog/op_graph/
+                - ops/ops-transformer/attention/mla_prolog_v4/op_dsl/
+                - ops/ops-transformer/attention/mla_prolog_v4/torch_extension/
                 - ops/ops-transformer/attention/common/op_host/split_core.cpp
                 - ops/ops-transformer/attention/common/op_host/split_core.h
                 - ops/ops-transformer/attention/common/op_host/split_core_v2.cpp
@@ -311,8 +318,8 @@ transformer-3@ops-transformer:
                 - ops/ops-transformer/attention/common/op_host/CMakeLists.txt
                 - ops/ops-transformer/attention/common/op_host/fia_tiling_shape.h
                 - ops/ops-transformer/attention/common/op_kernel/aicpu_common.h
-                - ops/ops-transformer/attention/common/op_kernel/arch35/flash_attention_score_common_regbase.h
-                - ops/ops-transformer/attention/common/op_kernel/arch35/flash_attention_score_tiling_regbase.h
+                - ops/ops-transformer/attention/common/op_kernel/arch35/flash_attention_score_common_regbase_arch35.h
+                - ops/ops-transformer/attention/common/op_kernel/arch35/flash_attention_score_tiling_regbase_arch35.h
                 - ops/ops-transformer/attention/common/op_kernel/arch35/vf/vf_antiquant_w4.h
                 - ops/ops-transformer/attention/common/op_kernel/arch35/vf/vf_antiquant_w8.h
                 - ops/ops-transformer/attention/common/op_kernel/const_def.h
@@ -362,56 +369,54 @@ transformer-3@ops-transformer:
                 - ops/ops-transformer/attention/fused_infer_attention_score/op_kernel/arch35/infer_flash_attention_sparse.h
                 - ops/ops-transformer/attention/fused_infer_attention_score/op_kernel/arch35/fia_tiling_data_public.h
                 - ops/ops-transformer/attention/compressor/CMakeLists.txt
-                - ops/ops-transformer/attention/compressor/op_host/arch35/compressor_tiling.cpp
-                - ops/ops-transformer/attention/compressor/op_host/arch35/compressor_tiling.h
+                - ops/ops-transformer/attention/compressor/op_host/arch35/
                 - ops/ops-transformer/attention/compressor/op_host/CMakeLists.txt
                 - ops/ops-transformer/attention/compressor/op_host/compressor_def.cpp
                 - ops/ops-transformer/attention/compressor/op_host/compressor_infershape.cpp
                 - ops/ops-transformer/attention/compressor/op_host/compressor_tiling_register.cpp
-                - ops/ops-transformer/attention/compressor/op_kernel/arch35/compressor_block_cube_full_load.h
-                - ops/ops-transformer/attention/compressor/op_kernel/arch35/compressor_block_cube.h
-                - ops/ops-transformer/attention/compressor/op_kernel/arch35/compressor_block_vec_full_load.h
-                - ops/ops-transformer/attention/compressor/op_kernel/arch35/compressor_block_vec.h
-                - ops/ops-transformer/attention/compressor/op_kernel/arch35/compressor_comm.h
-                - ops/ops-transformer/attention/compressor/op_kernel/arch35/compressor_kernel_full_load.h
-                - ops/ops-transformer/attention/compressor/op_kernel/arch35/compressor_kernel.h
-                - ops/ops-transformer/attention/compressor/op_kernel/arch35/compressor_template_tiling_key.h
-                - ops/ops-transformer/attention/compressor/op_kernel/arch35/compressor_tiling_data.h
-                - ops/ops-transformer/attention/compressor/op_kernel/arch35/compressor_tools.h
-                - ops/ops-transformer/attention/compressor/op_kernel/arch35/vf/vf_add.h
-                - ops/ops-transformer/attention/compressor/op_kernel/arch35/vf/vf_mul.h
-                - ops/ops-transformer/attention/compressor/op_kernel/arch35/vf/vf_softmax.h
+                - ops/ops-transformer/attention/compressor/op_kernel/arch35/
                 - ops/ops-transformer/attention/compressor/op_kernel/compressor.cpp
+                - ops/ops-transformer/attention/compressor/torch_extension/
                 - ops/ops-transformer/attention/compressor_grad/CMakeLists.txt
                 - ops/ops-transformer/attention/compressor_grad/op_host/CMakeLists.txt
                 - ops/ops-transformer/attention/compressor_grad/op_host/compressor_grad_def.cpp
                 - ops/ops-transformer/attention/compressor_grad/op_host/compressor_grad_infershape.cpp
                 - ops/ops-transformer/attention/compressor_grad/op_host/compressor_grad_tiling.cpp
                 - ops/ops-transformer/attention/compressor_grad/op_host/compressor_grad_tiling.h
-                - ops/ops-transformer/attention/compressor_grad/op_kernel/compressor_grad.py
+                - ops/ops-transformer/attention/compressor_grad/op_host/compressor_grad_tiling_register.cpp
+                - ops/ops-transformer/attention/compressor_grad/op_kernel/arch35/
             opensource_style: null
             kernel_style: null
         unrelease:
             test_code:
                 - ops/ops-transformer/attention/mla_prolog_v3/tests/
                 - ops/ops-transformer/attention/mla_prolog_v3/examples/
+                - ops/ops-transformer/attention/mla_prolog_v3/README_en.md
                 - ops/ops-transformer/attention/mla_prolog_v3/README.md
                 - ops/ops-transformer/attention/mla_prolog_v3/docs/
                 - ops/ops-transformer/attention/mla_prolog_v2/tests/
                 - ops/ops-transformer/attention/mla_prolog_v2/examples/
+                - ops/ops-transformer/attention/mla_prolog_v2/README_en.md
                 - ops/ops-transformer/attention/mla_prolog_v2/README.md
                 - ops/ops-transformer/attention/mla_prolog_v2/docs/
                 - ops/ops-transformer/attention/mla_prolog/tests/
                 - ops/ops-transformer/attention/mla_prolog/examples/
+                - ops/ops-transformer/attention/mla_prolog/README_en.md
                 - ops/ops-transformer/attention/mla_prolog/README.md
                 - ops/ops-transformer/attention/mla_prolog/docs/
+                - ops/ops-transformer/attention/mla_prolog_v4/docs
+                - ops/ops-transformer/attention/mla_prolog_v4/README_en.md
+                - ops/ops-transformer/attention/mla_prolog_v4/README.md
+                - ops/ops-transformer/attention/mla_prolog_v4/tests
                 - ops/ops-transformer/attention/fused_infer_attention_score/docs/
                 - ops/ops-transformer/attention/compressor/docs
-                - ops/ops-transformer/attention/compressor/examples
+                - ops/ops-transformer/attention/compressor/examples/arch35
+                - ops/ops-transformer/attention/compressor/README_en.md
                 - ops/ops-transformer/attention/compressor/README.md
                 - ops/ops-transformer/attention/compressor/tests
                 - ops/ops-transformer/attention/compressor_grad/docs
                 - ops/ops-transformer/attention/compressor_grad/examples
+                - ops/ops-transformer/attention/compressor_grad/README_en.md
                 - ops/ops-transformer/attention/compressor_grad/README.md
                 - ops/ops-transformer/attention/compressor_grad/tests
             non_delivery: null
@@ -427,40 +432,29 @@ transformer-quant@ops-transformer:
         release:
             huawei_style:
                 - ops/ops-transformer/attention/quant_compressor/CMakeLists.txt
-                - ops/ops-transformer/attention/quant_compressor/op_host/arch35/quant_compressor_tiling.cpp
-                - ops/ops-transformer/attention/quant_compressor/op_host/arch35/quant_compressor_tiling.h
+                - ops/ops-transformer/attention/quant_compressor/op_host/arch35/
                 - ops/ops-transformer/attention/quant_compressor/op_host/CMakeLists.txt
                 - ops/ops-transformer/attention/quant_compressor/op_host/quant_compressor_def.cpp
                 - ops/ops-transformer/attention/quant_compressor/op_host/quant_compressor_infershape.cpp
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/quant_compressor_block_cube_full_load.h
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/quant_compressor_block_cube.h
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/quant_compressor_block_vec_full_load.h
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/quant_compressor_block_vec.h
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/quant_compressor_comm.h
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/quant_compressor_kernel_full_load.h
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/quant_compressor_kernel.h
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/quant_compressor_template_tiling_key.h
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/quant_compressor_tiling_data.h
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/quant_compressor_tools.h
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/vf/vf_add_quant_compressor.h
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/vf/vf_mul_quant_compressor.h
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/vf/vf_softmax_quant_compressor.h
-                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/vf/vf_dequant_quant_compressor.h
+                - ops/ops-transformer/attention/quant_compressor/op_host/quant_compressor_tiling_register.cpp
+                - ops/ops-transformer/attention/quant_compressor/op_kernel/arch35/
                 - ops/ops-transformer/attention/quant_compressor/op_kernel/quant_compressor.cpp
-                - ops/ops-transformer/attention/mixed_quant_flash_attn/op_host/
-                - ops/ops-transformer/attention/mixed_quant_flash_attn/op_kernel/
-                - ops/ops-transformer/attention/mixed_quant_flash_attn/op_api/
+                - ops/ops-transformer/attention/quant_compressor/torch_extension/
+                - ops/ops-transformer/attention/quant_mla_prolog/op_dsl/
+                - ops/ops-transformer/attention/quant_mla_prolog/op_dsl/torch_extension/
             opensource_style: null
             kernel_style: null
         unrelease:
             test_code:
                 - ops/ops-transformer/attention/quant_compressor/docs
                 - ops/ops-transformer/attention/quant_compressor/examples
+                - ops/ops-transformer/attention/quant_compressor/README_en.md
                 - ops/ops-transformer/attention/quant_compressor/README.md
                 - ops/ops-transformer/attention/quant_compressor/tests
-                - ops/ops-transformer/attention/mixed_quant_flash_attn/tests/
-                - ops/ops-transformer/attention/mixed_quant_flash_attn/docs/
-                - ops/ops-transformer/attention/mixed_quant_flash_attn/examples/
+                - ops/ops-transformer/attention/quant_mla_prolog/docs
+                - ops/ops-transformer/attention/quant_mla_prolog/README_en.md
+                - ops/ops-transformer/attention/quant_mla_prolog/README.md
+                - ops/ops-transformer/attention/quant_mla_prolog/tests
             non_delivery: null
             open_source: null
     llt:
