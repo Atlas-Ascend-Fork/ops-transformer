@@ -172,7 +172,7 @@ aclnnStatus aclnnMoeGatingTopKSoftmaxV2(
     <td>softmaxResultOutOptional</td>
     <td>输出</td>
     <td>计算过程中Softmax的结果。</td>
-    <td>shape要求与x一致。</td>
+    <td>shape要求与x一致。当renorm=1或outputSoftmaxResultFlag=false时，该出参必须传nullptr；传入非空Tensor时行为未定义（当前实现忽略且不写入）。</td>
     <td>FLOAT32</td>
     <td>ND</td>
     <td>2-3</td>

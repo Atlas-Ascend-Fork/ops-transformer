@@ -153,14 +153,30 @@ ge::graphStatus MoeFusedTopkTilingArch35::GetShapeAttrsInfo()
 
     auto attrs = context_->GetAttrs();
     OP_CHECK_NULL_WITH_CONTEXT(context_, attrs);
-    groupNum_ = *(attrs->GetAttrPointer<uint32_t>(ATTR_GROUP_NUM_INDEX));
-    groupTopk_ = *(attrs->GetAttrPointer<uint32_t>(ATTR_GROUP_TOPK_INDEX));
-    topN_ = *(attrs->GetAttrPointer<uint32_t>(ATTR_TOP_N_INDEX));
-    topK_ = *(attrs->GetAttrPointer<uint32_t>(ATTR_TOP_K_INDEX));
-    activateType_ = *(attrs->GetAttrPointer<uint32_t>(ATTR_ACTIVATE_TYPE_INDEX));
-    isNorm_ = static_cast<uint32_t>(*(attrs->GetAttrPointer<bool>(ATTR_IS_NORM_INDEX)));
-    scale_ = *(attrs->GetAttrPointer<float>(ATTR_SCALE_INDEX));
-    enableExpertMapping_ = *(attrs->GetAttrPointer<bool>(ATTR_ENABLE_EXPERT_MAPPING_INDEX));
+    auto groupNumPtr = attrs->GetAttrPointer<uint32_t>(ATTR_GROUP_NUM_INDEX);
+    auto groupTopkPtr = attrs->GetAttrPointer<uint32_t>(ATTR_GROUP_TOPK_INDEX);
+    auto topNPtr = attrs->GetAttrPointer<uint32_t>(ATTR_TOP_N_INDEX);
+    auto topKPtr = attrs->GetAttrPointer<uint32_t>(ATTR_TOP_K_INDEX);
+    auto activateTypePtr = attrs->GetAttrPointer<uint32_t>(ATTR_ACTIVATE_TYPE_INDEX);
+    auto isNormPtr = attrs->GetAttrPointer<bool>(ATTR_IS_NORM_INDEX);
+    auto scalePtr = attrs->GetAttrPointer<float>(ATTR_SCALE_INDEX);
+    auto enableExpertMappingPtr = attrs->GetAttrPointer<bool>(ATTR_ENABLE_EXPERT_MAPPING_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, groupNumPtr);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, groupTopkPtr);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, topNPtr);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, topKPtr);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, activateTypePtr);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, isNormPtr);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, scalePtr);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, enableExpertMappingPtr);
+    groupNum_ = *groupNumPtr;
+    groupTopk_ = *groupTopkPtr;
+    topN_ = *topNPtr;
+    topK_ = *topKPtr;
+    activateType_ = *activateTypePtr;
+    isNorm_ = static_cast<uint32_t>(*isNormPtr);
+    scale_ = *scalePtr;
+    enableExpertMapping_ = *enableExpertMappingPtr;
     groupEles_ = groupNum_ == 0 ? secondDimSize_ : secondDimSize_ / groupNum_;
 
     if (enableExpertMapping_) {

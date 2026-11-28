@@ -12,6 +12,7 @@
  * \file test_moe_fused_topk_tiling.cpp
  * \brief
  */
+#include <algorithm>
 #include <iostream>
 #include <map>
 #include <vector>
@@ -233,6 +234,30 @@ TEST_F(MoeFusedTopkTiling, test_tiling_ascend950_fp16_non_16_aligned_expert_num)
                                               DefaultTopkAttrs(), &compileInfo, "Ascend950");
     std::vector<size_t> expectWorkspaces = {40 * 136 * sizeof(float)};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 0, "", expectWorkspaces);
+}
+
+TEST_F(MoeFusedTopkTiling, test_tiling_ascend950_missing_scale_attr_rejected)
+{
+    // #7985: a required attr pointer returned by GetAttrPointer must be checked
+    // before dereference. Dropping "scale" from the attr list makes
+    // GetAttrPointer<float>(ATTR_SCALE_INDEX) return nullptr; arch35 tiling must
+    // fail explicitly (no host crash).
+    optiling::MoeFusedTopkCompileInfo compileInfo = {40, 256 * 1024};
+    std::vector<gert::TilingContextPara::OpAttr> attrs = DefaultTopkAttrs();
+    attrs.erase(std::remove_if(attrs.begin(), attrs.end(),
+                               [](const gert::TilingContextPara::OpAttr& a) { return a.attrName_ == "scale"; }),
+                attrs.end());
+    gert::TilingContextPara tilingContextPara("MoeFusedTopk",
+                                              {
+                                                  {{{41, 136}, {41, 136}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{136}, {136}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{41, 8}, {41, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{41, 8}, {41, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              attrs, &compileInfo, "Ascend950");
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
 }
 
 TEST_F(MoeFusedTopkTiling, MoeFusedTopk_tiling_data_field_accessors)

@@ -134,7 +134,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>xNorm（aclTensor*）</td>
       <td>输入</td>
       <td>待计算的输入，对应公式中的xNorm。</td>
-      <td><ul><li>不支持空Tensor。</li><li>要求是一个2D的Tensor，维度为[M,N]。</li><li>最后一维（专家数N）要求大于等于1，并小于等于2048。</li></ul></td>
+      <td><ul><li>M=0或N=0的空Tensor场景下，aclnn接口跳过执行直接返回成功，输出为空Tensor（见约束说明）。</li><li>要求是一个2D的Tensor，维度为[M,N]。</li><li>最后一维（专家数N）要求大于等于1，并小于等于2048。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -144,7 +144,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>gradY（aclTensor*）</td>
       <td>输入</td>
       <td>表示前向算子输出yOut的上游梯度，对应公式中的gradY。</td>
-      <td><ul><li>不支持空Tensor。</li><li>要求是一个2D的Tensor，维度为[M,K]，K的范围要求大于等于1，并小于等于N。</li></ul></td>
+      <td><ul><li>M=0或N=0的空Tensor场景下，aclnn接口跳过执行直接返回成功，输出为空Tensor（见约束说明）。</li><li>要求是一个2D的Tensor，维度为[M,K]，K的范围要求大于等于1，并小于等于N。</li></ul></td>
       <td>FLOAT16、BFLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -154,7 +154,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>expertIdx（aclTensor*）</td>
       <td>输入</td>
       <td>表示前向算子输出的top-k专家索引，对应公式中的expertIdx。</td>
-      <td><ul><li>不支持空Tensor。</li><li>shape要求与gradY一致，维度为[M,K]。</li></ul></td>
+      <td><ul><li>M=0或N=0的空Tensor场景下，aclnn接口跳过执行直接返回成功，输出为空Tensor（见约束说明）。</li><li>shape要求与gradY一致，维度为[M,K]。</li><li>同一行内的取值须互不相同；若存在重复，行为未定义，由调用方保证。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>2</td>
@@ -204,7 +204,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>out（aclTensor*）</td>
       <td>输出</td>
       <td>表示前向算子输入参数x的梯度，对应公式中的gradX。</td>
-      <td><ul><li>不支持空Tensor。</li><li>数据类型与gradY需要保持一致。</li><li>shape与xNorm需要一致，维度为[M,N]。</li></ul></td>
+      <td><ul><li>M=0或N=0的空Tensor场景下，aclnn接口跳过执行直接返回成功，输出为空Tensor（见约束说明）。</li><li>数据类型与gradY需要保持一致。</li><li>shape与xNorm需要一致，维度为[M,N]。</li></ul></td>
       <td>FLOAT16、BFLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -328,6 +328,11 @@ aclnnStatus aclnnMoeGatingTopKBackward(
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - normType仅支持取值1（sigmoid模式）。
 <!-- end id7 -->
+<!-- npu="950" id8 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - normType支持取值0（softmax模式）、1（sigmoid模式，恒归一化）与3（sigmoid模式，是否归一化由renorm属性决定）。
+<!-- end id8 -->
+- 空Tensor：M=0或N=0时（输出为空Tensor），aclnn两段式接口的workspace查询与执行均直接返回成功，不执行算子与tiling校验，输出保持为空。
 
 ## 调用示例
 
