@@ -566,6 +566,12 @@ static ge::graphStatus SetTilingForTiling4MoeTokenUnpermuteWithEpGrad(gert::Tili
         }
         topK = (probShape == nullptr) ? topK : probShape->GetStorageShape().GetDim(DIM_1);
         totalNum = rowMap->GetStorageShape().GetDim(DIM_0);
+        if (topK > 0 &&
+            (tokensNum < 0 || tokensNum > std::numeric_limits<int64_t>::max() / topK || totalNum != tokensNum * topK)) {
+            OP_LOGW(context->GetNodeName(),
+                    "[MoeTokenUnpermuteWithEpGrad] sortedIndices length differs from tokensNum * topK. "
+                    "This is a warning only; execution continues and output correctness is not guaranteed.");
+        }
         numOutTokens = (permutedTokensTensor == nullptr) ? rowMap->GetStorageShape().GetDim(DIM_0) :
                                                            permutedTokensShape->GetStorageShape().GetDim(DIM_0);
     }
