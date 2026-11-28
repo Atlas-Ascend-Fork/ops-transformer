@@ -106,7 +106,8 @@ void QuantFlashMlaTilingInt8Impl::FillBaseParams()
         static_cast<uint64_t>(qfmlaInfo_->maxBlockNumPerBatch) * static_cast<uint64_t>(qfmlaInfo_->blockSize);
     baseParams.set_seqSize(static_cast<uint32_t>(seqSizeUpper));
     if (qfmlaInfo_->layoutQ == QfmlaLayout::TND) {
-        qSeqSizeUpper_ = qfmlaInfo_->maxSeqQ > 0 ? static_cast<uint32_t>(qfmlaInfo_->maxSeqQ) : IFA_QS_LIMIT_INT8;
+        // TND 下 max_seqlen_q 被忽略(任意值均不影响结果与性能), 固定按 IFA QS 上限估算
+        qSeqSizeUpper_ = IFA_QS_LIMIT_INT8;
     } else {
         qSeqSizeUpper_ = static_cast<uint32_t>(qfmlaInfo_->s1Size);
     }

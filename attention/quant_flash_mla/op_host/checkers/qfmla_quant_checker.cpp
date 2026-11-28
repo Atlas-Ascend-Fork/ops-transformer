@@ -247,16 +247,15 @@ ge::graphStatus QuantChecker::CheckRopeShape(const QfmlaTilingInfo& qfmlaInfo)
         return ge::GRAPH_SUCCESS;
     }
     constexpr int64_t ROPE_DIM = 64;
-    // q_rope: BSH->(B, Q_S, Q_N, 64) 4D / TND->(Q_T, Q_N, 64) 3D
+    // q_rope: BSH->(B, Q_S, Q_N * 64) 3D / TND->(Q_T, Q_N, 64) 3D (与 FIA queryRope 契约一致)
     const auto& qRopeShape = qfmlaInfo.opParamInfo.qRope.shape->GetStorageShape();
     if (qfmlaInfo.layoutQ == QfmlaLayout::BSH) {
         OP_CHECK_IF(
-            qRopeShape.GetDimNum() != 4 || static_cast<int64_t>(qRopeShape.GetDim(0)) != qfmlaInfo.bSize ||
+            qRopeShape.GetDimNum() != 3 || static_cast<int64_t>(qRopeShape.GetDim(0)) != qfmlaInfo.bSize ||
                 static_cast<int64_t>(qRopeShape.GetDim(1)) != qfmlaInfo.s1Size ||
-                static_cast<int64_t>(qRopeShape.GetDim(2)) != qfmlaInfo.n1Size ||
-                static_cast<int64_t>(qRopeShape.GetDim(3)) != ROPE_DIM,
+                static_cast<int64_t>(qRopeShape.GetDim(2)) != qfmlaInfo.n1Size * ROPE_DIM,
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, Q_ROPE_NAME, ToString(qRopeShape).c_str(),
-                                                  "When layout_q is BSH, q_rope shape must be (B, Q_S, Q_N, 64)"),
+                                                  "When layout_q is BSH, q_rope shape must be (B, Q_S, Q_N * 64)"),
             return ge::GRAPH_FAILED);
     } else { // TND
         OP_CHECK_IF(qRopeShape.GetDimNum() != 3 || static_cast<int64_t>(qRopeShape.GetDim(0)) != qfmlaInfo.qTSize ||

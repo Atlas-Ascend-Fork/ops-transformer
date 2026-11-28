@@ -2183,7 +2183,8 @@ def fa_run_npu(
     block_table = block_table.int().npu() if ENABLE_PA else None
 
     if mask is not None:
-        mask = mask.bool().npu()
+        # attn_mask 统一为 int8（arch22/arch35 一致）
+        mask = mask.to(torch.int8).npu()
 
     # PA cache 按 kv_layout 切到 block_size 行 (Bs 维)
     if ENABLE_PA:

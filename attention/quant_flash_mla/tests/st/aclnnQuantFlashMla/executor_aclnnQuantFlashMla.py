@@ -170,7 +170,7 @@ def _quantize(q_bf, q_rope_bf, k_bf, k_rope_bf, batch, kv_len):
     block_table = torch.arange(block_num, dtype=torch.int32).reshape(
         batch, blocks_per_batch
     )
-    cache_seqlens = torch.full((batch,), kv_len, dtype=torch.int64)
+    cache_seqlens = torch.full((batch,), kv_len, dtype=torch.int32)
     return {
         "q_scale": q_scale.contiguous(),
         "q_int8": q_int8,
@@ -371,10 +371,10 @@ class QuantFlashMla(BaseApi):
             cache_seqlens, heads, 1, QUANT_MODE_INT8, **meta_kwargs
         )
 
-        # BSH 对外契约 q 为 (B, S, N*D) 3 维, q_rope 为 (B, S, N, 64); TND 为 (T, N, D)
+        # BSH 对外契约 q 为 (B, S, N*D) 3 维, q_rope 为 (B, S, N*64) 3 维; TND 为 (T, N, D)
         if layout == "BSH":
             q_in = prep["q_int8"].reshape(batch, seq_len, heads * D_NOPE).contiguous()
-            q_rope_in = prep["q_rope_q"]
+            q_rope_in = prep["q_rope_q"].reshape(batch, seq_len, heads * D_ROPE)
         else:
             q_in = prep["q_int8"]
             q_rope_in = prep["q_rope_q"]

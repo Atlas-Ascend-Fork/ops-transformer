@@ -329,8 +329,9 @@ bool QuantFlashMlaMetadataCpuKernel::ParamsInitArch22()
 {
     // arch22(quant_mode=2)参数初始化:
     // 1. 不填充deviceInfo/baseInfo/param中SectionStreamK专用的固定切分常量(见ParamsInit注释);
-    // 2. 仅做输入整形与batchSize派生, 值级校验(actLen>=0/QS∈[0,32]/T==cu末元素等)统一在
+    // 2. 仅做输入整形与batchSize派生, 值级校验(actLen>=0/QS∈[0,32]等)统一在
     //    Arch22Schedule(IFA移植逻辑)内完成, 且Q长度上限按IFA MLA现状放开至32(本处不做16限制);
+    //    TND场景下max_seqlen_q被忽略(不参与任何校验/计算), 任意值均不影响分核结果;
     // 3. baseInfo.querySeqSize/kvSeqSize仅作为CheckNeedInitOutput在varlen张量缺失时的兜底容量值.
     const bool hasCacheSeqlens = cacheSeqlens_ != nullptr && cacheSeqlens_->GetData() != nullptr;
     if (!hasCacheSeqlens) {

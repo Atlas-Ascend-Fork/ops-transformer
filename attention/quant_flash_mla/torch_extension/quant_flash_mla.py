@@ -264,20 +264,24 @@ def _check_metadata_parameters(
         max_seqlen_kv == -1 or max_seqlen_kv >= 0,
         lambda: f"max_seqlen_kv must be -1 or greater than or equal to 0, but got {max_seqlen_kv}",
     )
-    # max_seqlen_q 上限: fp8/hif8 为 16, arch22 int8 为 32 (与主算子/metadata aclnn 校验一致)
-    max_seq_q_limit = 32 if is_int8 else 16
-    # 下界: arch22 int8全量化要求 >= 1; 其余场景沿用上游允许 0
-    lower_seq_q = 1 if is_int8 else 0
+    # max_seqlen_q: fp8/hif8 为 -1 或 [0,16]; arch22 int8(BSH) 必须显式传入 [1,32]
+    # (与主算子/metadata aclnn 校验一致, kernel 以该值作为 s1 切分粒度)
+    # arch22 int8 + TND: 该参数无实际用途, 完全忽略(不传/-1/任意正整数均不影响结果与性能), 不做范围校验
+    if not (is_int8 and layout_q == "TND"):
+        if is_int8:
+            torch._check(
+                1 <= max_seqlen_q <= 32,
+                lambda: f"max_seqlen_q must be in range [1, 32] when layout_q is BSH, but got {max_seqlen_q}",
+            )
+        else:
+            torch._check(
+                max_seqlen_q == -1 or (0 <= max_seqlen_q <= 16),
+                lambda: f"max_seqlen_q must be -1 or in range [0, 16], but got {max_seqlen_q}",
+            )
+    # cache_seqlens dtype: int32（arch22 kernel 序列张量统一 int32 视图, 全模式统一）
     torch._check(
-        max_seqlen_q == -1
-        or (max_seqlen_q >= lower_seq_q and max_seqlen_q <= max_seq_q_limit),
-        lambda: f"max_seqlen_q must be -1 or in range [{lower_seq_q}, {max_seq_q_limit}], but got {max_seqlen_q}",
-    )
-    # cache_seqlens dtype: int32; arch22 int8全量化放行 int64 (对齐FIA调用现状)
-    torch._check(
-        cache_seqlens.dtype == torch.int32
-        or (is_int8 and cache_seqlens.dtype == torch.int64),
-        lambda: f"cache_seqlens must be int32 (int64 in int8 mode), but got {cache_seqlens.dtype}",
+        cache_seqlens.dtype == torch.int32,
+        lambda: f"cache_seqlens must be int32, but got {cache_seqlens.dtype}",
     )
     batch_size = cache_seqlens.numel()
     if layout_q == "TND":
@@ -656,10 +660,7 @@ def quant_flash_mla(
             return_softmax_lse is False,
             lambda: "return_softmax_lse is not supported in int8 mode",
         )
-        # arch22 kernel 侧 cu_seqlens_q 按 uint64(IFA actualSeqLengthsQ)读取:
-        # int32 输入上转 int64, 避免 int32 缓冲被按 8 字节误读
-        if cu_seqlens_q is not None and cu_seqlens_q.dtype != torch.int64:
-            cu_seqlens_q = cu_seqlens_q.to(torch.int64)
+        # 序列张量全链路统一 int32, 无需 dtype 转换（kernel 侧为 int32 视图）
     else:
         # fp8/hif8: rope 不支持传入（A5无需传入保持默认）
         torch._check(

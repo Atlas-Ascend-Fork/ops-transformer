@@ -71,13 +71,12 @@ ge::graphStatus PagedAttentionChecker::CheckSingleParaBlockTable(const QfmlaTili
 ge::graphStatus PagedAttentionChecker::CheckSingleParaCacheSeqlens(const QfmlaTilingInfo& qfmlaInfo)
 {
     const char* opName = qfmlaInfo.opName;
-    // dtype: int32；arch22 int8全量化放行 int64（对齐FIA调用现状）, 芯片差异用 npuArch 区分
-    const bool isArch22 = qfmlaInfo.npuArch == NpuArch::DAV_2201;
+    // dtype: int32（arch22 kernel 序列张量统一 int32 视图, 全架构统一 int32）
     const auto cacheSeqDtype = qfmlaInfo.opParamInfo.cacheSeqlens.desc->GetDataType();
-    OP_CHECK_IF(cacheSeqDtype != ge::DT_INT32 && !(isArch22 && cacheSeqDtype == ge::DT_INT64),
-                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
-                    opName, CACHE_SEQLENS_NAME, ge::TypeUtils::DataTypeToSerialString(cacheSeqDtype).c_str(),
-                    "The dtype of cache_seqlens must be int32 (int64 is supported in MLA_INT8_FULLQUANT scenario)"),
+    OP_CHECK_IF(cacheSeqDtype != ge::DT_INT32,
+                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, CACHE_SEQLENS_NAME,
+                                                      ge::TypeUtils::DataTypeToSerialString(cacheSeqDtype).c_str(),
+                                                      "The dtype of cache_seqlens must be int32"),
                 return ge::GRAPH_FAILED);
     // format: ND
     if (CheckFormatSupport(qfmlaInfo.opParamInfo.cacheSeqlens.desc, CACHE_SEQLENS_NAME) != ge::GRAPH_SUCCESS) {

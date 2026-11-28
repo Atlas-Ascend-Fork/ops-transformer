@@ -149,17 +149,17 @@ public:
             .AutoContiguous();
         config_910.Input("cache_seqlens")
             .ParamType(REQUIRED)
-            .DataTypeList({ge::DT_INT32, ge::DT_INT64})
+            .DataTypeList({ge::DT_INT32})
             .FormatList({ge::FORMAT_ND})
             .AutoContiguous();
         config_910.Input("cu_seqlens_q")
             .ParamType(OPTIONAL)
-            .DataTypeList({ge::DT_INT32, ge::DT_INT64})
+            .DataTypeList({ge::DT_INT32})
             .FormatList({ge::FORMAT_ND})
             .AutoContiguous();
         config_910.Input("seqused_q")
             .ParamType(OPTIONAL)
-            .DataTypeList({ge::DT_INT32, ge::DT_INT64})
+            .DataTypeList({ge::DT_INT32})
             .FormatList({ge::FORMAT_ND})
             .AutoContiguous();
         config_910.Input("attn_mask")
