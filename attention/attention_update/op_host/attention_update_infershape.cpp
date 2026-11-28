@@ -13,6 +13,8 @@
  * \brief
  */
 
+#include <string>
+
 #include "register/op_impl_registry.h"
 #include "log/log.h"
 #include "util/shape_util.h"
@@ -27,15 +29,27 @@ constexpr int32_t LSEOUT_INDEX = 1;
 
 static ge::graphStatus InferShape4DecodeUpdate(gert::InferShapeContext* context)
 {
+    if (context == nullptr) {
+        return ge::GRAPH_FAILED;
+    }
     OP_LOGI(context, "Begin to do InferShape4DecodeUpdate.");
 
     uint32_t inputNumInferShape = context->GetComputeNodeInputNum();
     uint32_t sp = inputNumInferShape / NUM_TWO;
+    if (sp == 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "sp", std::to_string(sp),
+                                              "At least one lse/go input pair is required.");
+        return ge::GRAPH_FAILED;
+    }
 
     auto lseShape = context->GetInputShape(LSE_INDEX);
     auto localOutShape = context->GetInputShape(sp);
     auto outShape = context->GetOutputShape(OUT_INDEX);
     auto lseOutShape = context->GetOutputShape(LSEOUT_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(context, lseShape);
+    OP_CHECK_NULL_WITH_CONTEXT(context, localOutShape);
+    OP_CHECK_NULL_WITH_CONTEXT(context, outShape);
+    OP_CHECK_NULL_WITH_CONTEXT(context, lseOutShape);
     *outShape = *localOutShape;
     *lseOutShape = *lseShape;
 
