@@ -168,12 +168,11 @@ public:
     }
 
     inline __aicore__ int64_t GetCommTileLayout(const Params& params, const GemmCoord& blockIdxCoord, int32_t loopIdx,
-                                                int32_t n_st, int32_t n_ed, int32_t n_nxt_ed, int32_t& nCommBlock,
-                                                LayoutC& layoutTmp)
+                                                int32_t n_st, int32_t n_ed, int32_t n_nxt_ed, LayoutC& layoutTmp)
     {
         if (blockIdxCoord.n() < n_ed) {
             // 当前切片属于下一次通信的范围，放入n_st~n_ed的通信矩阵切块中。n_st~n_ed的通信矩阵切块是nd排布。
-            nCommBlock = n_ed - n_st;
+            int32_t nCommBlock = n_ed - n_st;
             int32_t comm_loopIdx = loopIdx - m_loop * n_st;
             layoutTmp = {static_cast<uint32_t>(params.problemShape.m()),
                          static_cast<uint32_t>(nCommBlock * L1TileShape::N)};
@@ -188,7 +187,7 @@ public:
                    layoutTmp.GetOffset(offsetC_comm);
         } else {
             // 当前切片属于下下一次通信的范围，放入n_ed~n_nxt_ed的通信矩阵切块中。
-            nCommBlock = n_nxt_ed - n_ed;
+            int32_t nCommBlock = n_nxt_ed - n_ed;
             int32_t comm_loopIdx = loopIdx - m_loop * n_ed;
             layoutTmp = {static_cast<uint32_t>(params.problemShape.m()),
                          static_cast<uint32_t>(nCommBlock * L1TileShape::N)};
@@ -242,7 +241,6 @@ public:
     inline __aicore__ void RunFixpipeLoop(const Params& params, FixpipeBlockMmad& fixpipeBlockMmad,
                                           const FixpipeGmTensors& gm, int32_t calIdx, const CommTileRange& tile)
     {
-        int32_t blockSize = L1TileShape::M * L1TileShape::N;
         for (int32_t p = 0; p < params.pValue; p++) {
             int32_t loopIdx = calIdx * loop_num_per_comm + p * core_num + block_id;
             if (loopIdx >= coreLoops) {
@@ -258,11 +256,10 @@ public:
             MatrixCoord offsetB_{blockLocCoord_.k(), blockLocCoord_.n()};
             int64_t gmOffsetA_ = params.layoutA.GetOffset(offsetA_);
             int64_t gmOffsetB_ = params.layoutB.GetOffset(offsetB_);
-            int32_t nCommBlock = -1;
             LayoutC layoutTmp;
             // 计算切片的layout和offset
-            int64_t gmOffsetC_ = GetCommTileLayout(params, blockIdxCoord, loopIdx, tile.nStart, tile.nEnd,
-                                                   tile.nNextEnd, nCommBlock, layoutTmp);
+            int64_t gmOffsetC_ =
+                GetCommTileLayout(params, blockIdxCoord, loopIdx, tile.nStart, tile.nEnd, tile.nNextEnd, layoutTmp);
 
             bool isFirstBlock = loopIdx == block_id;
             bool hasNextBlock = false;
@@ -327,11 +324,10 @@ public:
             AscendC::GlobalTensor<ElementC> gmDst;
             gmDst = gm.gmC;
 
-            int32_t n_comm_block = -1;
             LayoutC layout_tmp;
             // 计算切片的layout和offset
             int64_t smallMGmOffsetC = GetCommTileLayout(params, smallMBlockIdxCoord, smallMLoopIdx, tile.nStart,
-                                                        tile.nEnd, tile.nNextEnd, n_comm_block, layout_tmp);
+                                                        tile.nEnd, tile.nNextEnd, layout_tmp);
 
             if constexpr (HasBias) {
                 blockMmad(gm.gmA[smallMGmOffsetA], params.layoutA, gm.gmB[smallMGmOffsetB], params.layoutB,

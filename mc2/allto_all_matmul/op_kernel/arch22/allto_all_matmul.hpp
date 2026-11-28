@@ -248,37 +248,38 @@ public:
                       gmBias[blockLocCoord.n()], blockSizeCoord);
         } else {
             bool isFirstBlock = (loopOffset < coreNum);
-            bool hasNextBlock = false;
             GemmCoord nextBlockSizeCoord;
             int64_t gmOffsetNextA = 0;
             int64_t gmOffsetNextB = 0;
-            CalcNextBlockOffsets(params, loopOffset, actualPValue, nLoops, blockMSize, actualLoopNum, coreNum,
-                                 peerMemBlockSt, hasNextBlock, nextBlockSizeCoord, gmOffsetNextA, gmOffsetNextB);
+            bool hasNextBlock =
+                CalcNextBlockOffsets(params, loopOffset, actualPValue, nLoops, blockMSize, actualLoopNum, coreNum,
+                                     peerMemBlockSt, nextBlockSizeCoord, gmOffsetNextA, gmOffsetNextB);
             blockMmad(gmA[gmOffsetA], params.layoutA, gmB[gmOffsetB], params.layoutB, gmC[gmOffsetC], params.layoutC,
                       gmA[gmOffsetNextA], gmB[gmOffsetNextB], blockSizeCoord, nextBlockSizeCoord, isFirstBlock,
                       hasNextBlock);
         }
     }
 
-    inline __aicore__ void CalcNextBlockOffsets(Params const& params, int32_t loopOffset, int32_t actualPValue,
+    inline __aicore__ bool CalcNextBlockOffsets(Params const& params, int32_t loopOffset, int32_t actualPValue,
                                                 uint32_t nLoops, int32_t blockMSize, int32_t actualLoopNum,
-                                                int32_t coreNum, int64_t peerMemBlockSt, bool& hasNextBlock,
-                                                GemmCoord& nextBlockSizeCoord, int64_t& gmOffsetNextA,
-                                                int64_t& gmOffsetNextB)
+                                                int32_t coreNum, int64_t peerMemBlockSt, GemmCoord& nextBlockSizeCoord,
+                                                int64_t& gmOffsetNextA, int64_t& gmOffsetNextB)
     {
-        GemmCoord nextBlockLocCoord;
-        if (loopOffset + coreNum < actualLoopNum) {
-            hasNextBlock = true;
-            GemmCoord nextBlockIdCoord =
-                GetBlockIdCoord(loopOffset + coreNum, actualPValue, nLoops, params.swizzlDirect, params.swizzlCount);
-            nextBlockLocCoord = GetBlockLocCoord(nextBlockIdCoord);
-            nextBlockSizeCoord = GetBlockSizeCoord(nextBlockIdCoord, nextBlockLocCoord, actualPValue, blockMSize,
-                                                   nLoops, params.problemShape.n(), params.problemShape.k());
+        if (loopOffset + coreNum >= actualLoopNum) {
+            gmOffsetNextA = 0;
+            gmOffsetNextB = 0;
+            return false;
         }
+        GemmCoord nextBlockIdCoord =
+            GetBlockIdCoord(loopOffset + coreNum, actualPValue, nLoops, params.swizzlDirect, params.swizzlCount);
+        GemmCoord nextBlockLocCoord = GetBlockLocCoord(nextBlockIdCoord);
+        nextBlockSizeCoord = GetBlockSizeCoord(nextBlockIdCoord, nextBlockLocCoord, actualPValue, blockMSize, nLoops,
+                                               params.problemShape.n(), params.problemShape.k());
         MatrixCoord offsetNextA{nextBlockLocCoord.m(), nextBlockLocCoord.k()};
         MatrixCoord offsetNextB{nextBlockLocCoord.k(), nextBlockLocCoord.n()};
         gmOffsetNextA = params.layoutA.GetOffset(offsetNextA) + peerMemBlockSt;
         gmOffsetNextB = params.layoutB.GetOffset(offsetNextB);
+        return true;
     }
 
 private:

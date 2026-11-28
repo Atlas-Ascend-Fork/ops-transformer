@@ -171,15 +171,14 @@ public:
     __aicore__ inline void SendCopyCompleteSignal();
     __aicore__ inline void ComfirmRemoteCopyDone();
     __aicore__ inline void Dequant(Arch::Resource<ArchTag>& resource, int32_t calIdx, int32_t n_st, int32_t n_ed,
-                                   int32_t n_nxt_ed, int32_t n_comm_block, bool needPerChannel, bool needPerToken);
+                                   int32_t n_nxt_ed, bool needPerChannel, bool needPerToken);
     template <typename BlockEpilogue>
     __aicore__ inline void RunDequantLoop(BlockEpilogue& blockEpilogue, int32_t calIdx, int32_t n_st, int32_t n_ed,
-                                          int32_t n_nxt_ed, int32_t& n_comm_block, bool needPerChannel,
-                                          bool needPerToken, __gm__ float32_t* perChannelScale,
-                                          __gm__ float32_t* perTokenScale, __gm__ int32_t* workspace);
+                                          int32_t n_nxt_ed, bool needPerChannel, bool needPerToken,
+                                          __gm__ float32_t* perChannelScale, __gm__ float32_t* perTokenScale,
+                                          __gm__ int32_t* workspace);
     __aicore__ inline int64_t CalcCommOffsetC(const GemmCoord& blockIdxCoord, int32_t loopIdx, int32_t n_st,
-                                              int32_t n_ed, int32_t n_nxt_ed, int32_t& n_comm_block,
-                                              layout::RowMajor& layoutTmp);
+                                              int32_t n_ed, int32_t n_nxt_ed, layout::RowMajor& layoutTmp);
     __aicore__ inline void AsyncCopyRemoteDataToOutput(int32_t calIdx, int32_t n_st, int32_t n_ed, int32_t n_repeat,
                                                        int32_t last_n_repeat, int32_t loop_copy_count,
                                                        int32_t actual_move_size_gm2ub);
@@ -237,7 +236,7 @@ inline __aicore__ GemmCoord MatmulReduceScatterAivModeSmallM<TemplateMMReduceSca
 template <TemplateMMReduceScatterV2Class>
 __aicore__ inline void MatmulReduceScatterAivModeSmallM<TemplateMMReduceScatterV2Func>::Dequant(
     Arch::Resource<ArchTag>& resource, int32_t calIdx, int32_t n_st, int32_t n_ed, int32_t n_nxt_ed,
-    int32_t n_comm_block, bool needPerChannel, bool needPerToken)
+    bool needPerChannel, bool needPerToken)
 {
     using CType = Gemm::GemmType<int32_t, layout::RowMajor>;
     using ScaleType = Gemm::GemmType<float, layout::VectorLayout>;
@@ -267,16 +266,15 @@ __aicore__ inline void MatmulReduceScatterAivModeSmallM<TemplateMMReduceScatterV
     __gm__ float32_t* perTokenScale = needPerToken ? reinterpret_cast<__gm__ float32_t*>(perTokenScaleGM_) : nullptr;
     __gm__ int32_t* workspace = needPerChannel ? reinterpret_cast<__gm__ int32_t*>(gm_accum) : nullptr;
 
-    RunDequantLoop(blockEpilogue, calIdx, n_st, n_ed, n_nxt_ed, n_comm_block, needPerChannel, needPerToken,
-                   perChannelScale, perTokenScale, workspace);
+    RunDequantLoop(blockEpilogue, calIdx, n_st, n_ed, n_nxt_ed, needPerChannel, needPerToken, perChannelScale,
+                   perTokenScale, workspace);
 }
 
 template <TemplateMMReduceScatterV2Class>
 template <typename BlockEpilogue>
 __aicore__ inline void MatmulReduceScatterAivModeSmallM<TemplateMMReduceScatterV2Func>::RunDequantLoop(
-    BlockEpilogue& blockEpilogue, int32_t calIdx, int32_t n_st, int32_t n_ed, int32_t n_nxt_ed, int32_t& n_comm_block,
-    bool needPerChannel, bool needPerToken, __gm__ float32_t* perChannelScale, __gm__ float32_t* perTokenScale,
-    __gm__ int32_t* workspace)
+    BlockEpilogue& blockEpilogue, int32_t calIdx, int32_t n_st, int32_t n_ed, int32_t n_nxt_ed, bool needPerChannel,
+    bool needPerToken, __gm__ float32_t* perChannelScale, __gm__ float32_t* perTokenScale, __gm__ int32_t* workspace)
 {
     using LayoutC = layout::RowMajor;
     int32_t totalLoop = m_loop * n_loop;
@@ -289,7 +287,7 @@ __aicore__ inline void MatmulReduceScatterAivModeSmallM<TemplateMMReduceScatterV
         GemmCoord blockLocCoord = GetBlockLocCoord(blockIdxCoord);
         GemmCoord blockSizeCoord = GetBlockSizeCoord(blockIdxCoord, blockLocCoord, m_loop, m, n_loop, n, 0);
         LayoutC layout_tmp;
-        int64_t gmOffsetC = CalcCommOffsetC(blockIdxCoord, loopIdx, n_st, n_ed, n_nxt_ed, n_comm_block, layout_tmp);
+        int64_t gmOffsetC = CalcCommOffsetC(blockIdxCoord, loopIdx, n_st, n_ed, n_nxt_ed, layout_tmp);
 
         __gm__ cType* gmPeerMem = reinterpret_cast<__gm__ cType*>(buff[rank]);
 
@@ -315,11 +313,11 @@ __aicore__ inline void MatmulReduceScatterAivModeSmallM<TemplateMMReduceScatterV
 template <TemplateMMReduceScatterV2Class>
 __aicore__ inline int64_t MatmulReduceScatterAivModeSmallM<TemplateMMReduceScatterV2Func>::CalcCommOffsetC(
     const GemmCoord& blockIdxCoord, int32_t loopIdx, int32_t n_st, int32_t n_ed, int32_t n_nxt_ed,
-    int32_t& n_comm_block, layout::RowMajor& layoutTmp)
+    layout::RowMajor& layoutTmp)
 {
     int64_t gmOffsetC;
     if (blockIdxCoord.n() < n_ed) {
-        n_comm_block = n_ed - n_st;
+        int32_t n_comm_block = n_ed - n_st;
         int32_t comm_loopIdx = loopIdx - m_loop * n_st;
         layoutTmp = {static_cast<uint32_t>(m), static_cast<uint32_t>(n_comm_block * n0)};
         GemmCoord comm_blockIdxCoord = GetBlockIdCoord(comm_loopIdx, m_loop, n_comm_block, swizzl_direct, swizzl_count);
@@ -330,7 +328,7 @@ __aicore__ inline int64_t MatmulReduceScatterAivModeSmallM<TemplateMMReduceScatt
         MatrixCoord offsetC_comm{comm_blockLocCoord.m(), comm_blockLocCoord.n()};
         gmOffsetC = static_cast<int64_t>(n0) * n_st * m + layoutTmp.GetOffset(offsetC_comm);
     } else {
-        n_comm_block = n_nxt_ed - n_ed;
+        int32_t n_comm_block = n_nxt_ed - n_ed;
         int32_t comm_loopIdx = loopIdx - m_loop * n_ed;
         layoutTmp = {static_cast<uint32_t>(m), static_cast<uint32_t>(n_comm_block * n0)};
         GemmCoord comm_blockIdxCoord = GetBlockIdCoord(comm_loopIdx, m_loop, n_comm_block, swizzl_direct, swizzl_count);
@@ -434,14 +432,13 @@ __aicore__ inline void MatmulReduceScatterAivModeSmallM<TemplateMMReduceScatterV
         int32_t n_st = taskSplit.GetCulumnStartPos(cal_idx);
         // 本次通信的结束列块索引
         int32_t n_ed = cal_idx == cal_count - 1 ? n_loop : taskSplit.GetCulumnEndPos(cal_idx);
-        int32_t n_comm_block = n_ed - n_st;
 
         // 接受AIC计算完成的信号
         WaitEvent(flag_idx);
 
         if (needDequant) {
             int32_t n_nxt_ed = cal_idx == cal_count - 2 ? n_loop : taskSplit.GetCulumnEndPos(cal_idx + 1);
-            Dequant(resource, cal_idx, n_st, n_ed, n_nxt_ed, n_comm_block, needPerChannel, needPerToken);
+            Dequant(resource, cal_idx, n_st, n_ed, n_nxt_ed, needPerChannel, needPerToken);
         }
         SyncAll<true>();
         if (core_idx < rank_size) {
@@ -471,14 +468,13 @@ __aicore__ inline void MatmulReduceScatterAivModeSmallM<TemplateMMReduceScatterV
         int32_t n_st = taskSplit.GetCulumnStartPos(cal_idx);
         // 本次通信的结束列块索引
         int32_t n_ed = cal_idx == cal_count - 1 ? n_loop : taskSplit.GetCulumnEndPos(cal_idx);
-        int32_t n_comm_block = n_ed - n_st;
 
         if (needDequant) {
             uint64_t flag_idx = cal_idx % MAX_BLOCK_COUNT_SM;
             // 接受AIC计算完成的信号
             WaitEvent(flag_idx);
             int32_t n_nxt_ed = cal_idx == cal_count - 2 ? n_loop : taskSplit.GetCulumnEndPos(cal_idx + 1);
-            Dequant(resource, cal_idx, n_st, n_ed, n_nxt_ed, n_comm_block, needPerChannel, needPerToken);
+            Dequant(resource, cal_idx, n_st, n_ed, n_nxt_ed, needPerChannel, needPerToken);
         }
         SyncAll<true>();
         StartBeforeFirstStep();

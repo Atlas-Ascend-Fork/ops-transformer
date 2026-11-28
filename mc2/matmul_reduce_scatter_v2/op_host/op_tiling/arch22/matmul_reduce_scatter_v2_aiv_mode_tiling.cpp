@@ -1120,8 +1120,7 @@ static void PrintTilingDataInfo(MatmulReduceScatterV2AivModeInfo& info, CoCTilin
     OP_LOGD("MatmulReduceScatterV2AivModeTiling", "tiling.lenPerLoop %d", cocTilingInfo.lenPerLoop);
 }
 
-static ge::graphStatus InitTilingData(gert::TilingContext* context, MatmulReduceScatterV2AivModeTilingData*& tilingData,
-                                      MatmulReduceScatterV2AivModeInfo*& info)
+static ge::graphStatus InitTilingData(gert::TilingContext* context, MatmulReduceScatterV2AivModeTilingData*& tilingData)
 {
     // 涉及SyncAll，设置batch mode模式，所有核同时启动
     uint32_t batch_mode = 1U;
@@ -1132,17 +1131,17 @@ static ge::graphStatus InitTilingData(gert::TilingContext* context, MatmulReduce
     tilingData = context->GetTilingData<MatmulReduceScatterV2AivModeTilingData>();
     OP_TILING_CHECK(tilingData == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "tilingData"),
                     return ge::GRAPH_FAILED);
-    info = &tilingData->matmulReduceScatterV2AivModeInfo;
+    MatmulReduceScatterV2AivModeInfo& info = tilingData->matmulReduceScatterV2AivModeInfo;
     OP_TILING_CHECK(
-        MatmulReduceScatterV2CheckAttrAndSetTiling(context, *info) != ge::GRAPH_SUCCESS,
+        MatmulReduceScatterV2CheckAttrAndSetTiling(context, info) != ge::GRAPH_SUCCESS,
         OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "MatmulReduceScatterV2 aivMode CheckAttrAndSetTiling Failed"),
         return ge::GRAPH_FAILED);
-    MatmulReduceScatterV2FillShapeTiling(context, *info);
+    MatmulReduceScatterV2FillShapeTiling(context, info);
     OP_TILING_CHECK(
         MatmulReduceScatterV2CheckDtypeAndSetTiling(context) != ge::GRAPH_SUCCESS,
         OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "MatmulReduceScatterV2 aivMode CheckDtypeAndSetTiling Failed"),
         return ge::GRAPH_FAILED);
-    MatmulReduceScatterV2FillPlatformInfo(context, *info);
+    MatmulReduceScatterV2FillPlatformInfo(context, info);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1284,11 +1283,10 @@ ge::graphStatus MatmulReduceScatterTilingV2AivModeFunc(gert::TilingContext* cont
     OP_LOGI("Enter MatmulReduceScatterV2 aivMode tiling func.");
 
     MatmulReduceScatterV2AivModeTilingData* tilingData = nullptr;
-    MatmulReduceScatterV2AivModeInfo* infoPtr = nullptr;
-    if (InitTilingData(context, tilingData, infoPtr) != ge::GRAPH_SUCCESS) {
+    if (InitTilingData(context, tilingData) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    MatmulReduceScatterV2AivModeInfo& info = *infoPtr;
+    MatmulReduceScatterV2AivModeInfo& info = tilingData->matmulReduceScatterV2AivModeInfo;
 
     auto attrs = context->GetAttrs();
     auto group = attrs->GetAttrPointer<char>(static_cast<int>(ATTR_GROUP_INDEX));

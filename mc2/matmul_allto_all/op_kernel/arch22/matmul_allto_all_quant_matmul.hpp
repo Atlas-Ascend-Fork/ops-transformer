@@ -335,7 +335,6 @@ private:
         GemmCoord calSwizzleShape{info.actualPValue, info.nLoops, 1};
         BlockScheduler matmulBlockScheduler(calSwizzleShape,
                                             MakeCoord(static_cast<uint32_t>(1), static_cast<uint32_t>(1)));
-        uint64_t flag_idx = commIdx % MAX_BLOCK_COUNT;
         uint32_t stageId = 0;
         for (int32_t loopOffset = 0; loopOffset < info.actualLoopNum; loopOffset++) {
             int32_t loopIdx = commIdx * params.commUtil.p_value * info.nLoops + loopOffset;
@@ -345,7 +344,7 @@ private:
             RunAivBlock(commIdx, commCount, mLoops, loopOffset, coreIdx, coreNum, flagIdx, info, matmulBlockScheduler,
                         blockEpilogue, gmD, gmC, layoutC, layoutD, stageId, params);
         }
-        RunAivCommSync(commIdx, commCount, flag_idx, params);
+        RunAivCommSync(commIdx, commCount, flagIdx, params);
     }
 
     CATLASS_DEVICE void RunAivBlock(int32_t commIdx, int32_t commCount, int32_t mLoops, int32_t loopOffset,
@@ -408,7 +407,7 @@ private:
         params.commUtil.SetAndWaitAivSync(flag_idx + WORKSPACE_STAGES);
         params.commUtil.CrossRankSyncV1(FLAG_ONE_IDX, commIdx + 1);
         params.commUtil.SetAndWaitAivSync(flag_idx + WORKSPACE_STAGES);
-        if (commIdx < commCount - 2) {
+        if (commIdx < commCount - params.pipeDepth) {
             params.commUtil.SetAicSync(flag_idx + WORKSPACE_STAGES * 2); // 避开matmul-dequant使用的flag_idx(0-3)
         }
     }
