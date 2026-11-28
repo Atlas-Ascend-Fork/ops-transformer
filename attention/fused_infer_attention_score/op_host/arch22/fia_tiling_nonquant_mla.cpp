@@ -351,19 +351,25 @@ void FiaTilingNonQuantMla::CreateSplitInput(BaseInfo& baseInfo, SplitParam& spli
     baseInfo.attenMaskFlag = fiaInfo_->attenMaskFlag;
 
     if (fiaInfo_->opParamInfo.actualSeqLengthsQ.tensor != nullptr) {
-        baseInfo.isAccumSeqS1 = fiaInfo_->isAccumQSeq;
-        baseInfo.actualSeqS1Size.reserve(fiaInfo_->bSize);
         const int64_t* s1Ptr = fiaInfo_->opParamInfo.actualSeqLengthsQ.tensor->GetData<int64_t>();
-        for (uint32_t i = 0; i < fiaInfo_->bSize; ++i) {
-            baseInfo.actualSeqS1Size.emplace_back(s1Ptr[i]);
+        int64_t s1Len = fiaInfo_->opParamInfo.actualSeqLengthsQ.tensor->GetShapeSize();
+        if (s1Ptr != nullptr && (s1Len == 1 || s1Len >= static_cast<int64_t>(fiaInfo_->bSize))) {
+            baseInfo.isAccumSeqS1 = fiaInfo_->isAccumQSeq;
+            baseInfo.actualSeqS1Size.reserve(fiaInfo_->bSize);
+            for (uint32_t i = 0; i < fiaInfo_->bSize; ++i) {
+                baseInfo.actualSeqS1Size.emplace_back(s1Len == 1 ? s1Ptr[0] : s1Ptr[i]);
+            }
         }
     }
     if (fiaInfo_->opParamInfo.actualSeqLengths.tensor != nullptr) {
-        baseInfo.isAccumSeqS2 = fiaInfo_->isAccumKVSeq;
-        baseInfo.actualSeqS2Size.reserve(fiaInfo_->bSize);
         const int64_t* s2Ptr = fiaInfo_->opParamInfo.actualSeqLengths.tensor->GetData<int64_t>();
-        for (uint32_t i = 0; i < fiaInfo_->bSize; ++i) {
-            baseInfo.actualSeqS2Size.emplace_back(s2Ptr[i]);
+        int64_t s2Len = fiaInfo_->opParamInfo.actualSeqLengths.tensor->GetShapeSize();
+        if (s2Ptr != nullptr && (s2Len == 1 || s2Len >= static_cast<int64_t>(fiaInfo_->bSize))) {
+            baseInfo.isAccumSeqS2 = fiaInfo_->isAccumKVSeq;
+            baseInfo.actualSeqS2Size.reserve(fiaInfo_->bSize);
+            for (uint32_t i = 0; i < fiaInfo_->bSize; ++i) {
+                baseInfo.actualSeqS2Size.emplace_back(s2Len == 1 ? s2Ptr[0] : s2Ptr[i]);
+            }
         }
     }
     splitParam.mBaseSize = mBaseSize_;
