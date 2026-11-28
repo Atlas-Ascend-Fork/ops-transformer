@@ -792,12 +792,14 @@ def cpu_flash_attn(
     offset: Optional[torch.Tensor] = None,
     **_unused,
 ):
-    """Compute CPU golden reference using FlashAttnGolden."""
-    from . import cross_check
-
-    if cross_check.enabled():
-        return cross_check.get_case(_unused["testcase_name"])[0]
+    """TTK keeps FP16/BF16 inputs for close and promotes them to FP32 for cross_check."""
     arguments = dict(locals())
     arguments.pop("_unused")
-    arguments.pop("cross_check")
+    if q.dtype == torch.float32:
+        from .fp32_reference import FP32Reference
+
+        # TTK also promotes the FP32 sink to FP64. The reference computes in FP32.
+        if sinks is not None and sinks.dtype == torch.float64:
+            arguments["sinks"] = sinks.float()
+        return _run_reference(FP32Reference, arguments)
     return _run_reference(FlashAttnGolden, arguments)

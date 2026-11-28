@@ -430,7 +430,7 @@ def _contiguous_stride(shape):
     return tuple(strides)
 
 
-def _build_row(case_name, p):
+def _build_row(case_name, p, *, with_storage=False):
     q_shape, k_shape, v_shape = _qkv_shapes(p)
     bt_shape, cu_q_shape, cu_kv_shape, sq_shape, skv_shape = _aux_shapes(p)
     attrs = _build_attrs(p)
@@ -492,11 +492,11 @@ def _build_row(case_name, p):
     storage_shapes = [None] * len(shapes)
     view_strides = [None] * len(shapes)
     view_offsets = [None] * len(shapes)
-    if nc_kv_dims is not None:
+    if nc_kv_dims is not None or with_storage:
         for i, shape in enumerate(shapes):
             if shape is None or -1 in shape:
                 continue  # Empty and dynamic slots have no host storage override.
-            if i in (1, 2):
+            if i in (1, 2) and nc_kv_dims is not None:
                 storage_shapes[i], view_strides[i], view_offsets[i] = _nc_fields(
                     shape, nc_kv_dims
                 )
@@ -568,6 +568,323 @@ def metadata_cases():
     return rows
 
 
+def _sinks_smoke_cases():
+    """TND D256 sinks across a 256-token tile boundary, with MHA and GQA."""
+    profiles = (
+        ("mha", (257,), (257,), 4, 4),
+        ("gqa_varlen", (129, 257), (193, 321), 4, 2),
+    )
+    rows = []
+    for dtype in ("fp16", "bf16"):
+        for mode, left, right, mask_name in (
+            (3, -1, -1, "causal"),
+            (4, 127, 0, "window128"),
+        ):
+            for name, q_lengths, kv_lengths, nq, nk in profiles:
+                cu_q, cu_kv = [0], [0]
+                for length in q_lengths:
+                    cu_q.append(cu_q[-1] + length)
+                for length in kv_lengths:
+                    cu_kv.append(cu_kv[-1] + length)
+                raw = dict(
+                    B=len(q_lengths),
+                    N1=nq,
+                    N2=nk,
+                    S1=max(q_lengths),
+                    S2=max(kv_lengths),
+                    D=256,
+                    DV=256,
+                    Dtype=dtype,
+                    layout_q="TND",
+                    layout_kv="TND",
+                    layout_out="TND",
+                    cu_seqlens_q=cu_q,
+                    cu_seqlens_kv=cu_kv,
+                    max_seqlen_q=max(q_lengths),
+                    max_seqlen_kv=max(kv_lengths),
+                    mask_mode=mode,
+                    win_left=left,
+                    win_right=right,
+                    sinks=True,
+                    sinks_range=(-1.0, 1.0),
+                    return_softmax_lse=True,
+                    q_range=(-1.0, 1.0),
+                    k_range=(-1.0, 1.0),
+                    v_range=(-1.0, 1.0),
+                )
+                rows.append(
+                    _build_row(
+                        f"fa3_smoke_tnd_d256_sinks_{mask_name}_{name}_{dtype}",
+                        normalize_params(raw),
+                        with_storage=True,
+                    )
+                )
+    return rows
+
+
+def _fa4_boundary_smoke_cases():
+    base = dict(
+        B=2,
+        N1=4,
+        N2=1,
+        S1=5,
+        S2=19,
+        D=128,
+        layout_q="BSND",
+        return_softmax_lse=True,
+        q_range=(-1.0, 1.0),
+        k_range=(-1.0, 1.0),
+        v_range=(-1.0, 1.0),
+    )
+    profiles = (
+        (
+            "dense_d72_custom_scale",
+            dict(
+                D=72,
+                S1=33,
+                S2=65,
+                scale=0.25,
+                sinks=True,
+                sinks_values=[-4, -1, 1, 4],
+            ),
+        ),
+        (
+            "paged_bnbd_d72_reused_pages",
+            dict(
+                D=72,
+                N2=2,
+                S2=33,
+                layout_q="BNSD",
+                layout_kv="PA_BNBD",
+                layout_out="BSND",
+                block_size=16,
+                block_table=[[2, 0, 2], [0, 1, -1]],
+                nc_kv_dims=(0, 1),
+                seqused_q=[5, 3],
+                seqused_kv=[33, 17],
+                mask_mode=3,
+            ),
+        ),
+        (
+            "paged_nz_d192_dv128_partial_pages",
+            dict(
+                D=192,
+                DV=128,
+                N2=2,
+                S1=33,
+                S2=109,
+                layout_q="TND",
+                layout_kv="PA_NZ",
+                cu_seqlens_q=[0, 33, 50],
+                block_size=48,
+                block_table=[[2, 0, 2], [2, 1, -1]],
+                nc_kv_dims=(0, 1),
+                seqused_kv=[109, 49],
+                mask_mode=4,
+                win_left=-1,
+                win_right=5,
+            ),
+        ),
+        (
+            "tnd_d192_dv128_gqa3",
+            dict(
+                D=192,
+                DV=128,
+                N1=6,
+                N2=2,
+                S1=129,
+                S2=193,
+                layout_q="TND",
+                cu_seqlens_q=[0, 129, 192],
+                cu_seqlens_kv=[0, 193, 290],
+                mask_mode=3,
+            ),
+        ),
+        (
+            "decode_d256_gqa8_sinks",
+            dict(
+                D=256,
+                N1=8,
+                S1=1,
+                S2=513,
+                mask_mode=3,
+                sinks=True,
+            ),
+        ),
+        (
+            "tnd_empty_q_prefix",
+            dict(
+                B=3,
+                D=64,
+                S1=31,
+                S2=65,
+                layout_q="TND",
+                cu_seqlens_q=[0, 0, 17, 48],
+                cu_seqlens_kv=[0, 32, 81, 146],
+            ),
+        ),
+        ("empty_kv_no_sink", dict(seqused_kv=[0, 19])),
+        ("fully_masked_causal_no_sink", dict(S1=9, S2=3, mask_mode=3)),
+        (
+            "fully_masked_right_window_no_sink",
+            dict(
+                S1=9,
+                S2=3,
+                mask_mode=4,
+                win_left=-1,
+                win_right=2,
+            ),
+        ),
+        (
+            "left_window_across_tiles",
+            dict(
+                S1=129,
+                S2=257,
+                mask_mode=4,
+                win_left=32,
+                win_right=-1,
+                sinks=True,
+            ),
+        ),
+    )
+    return [
+        _build_row(
+            f"fa4_smoke_{name}_{dtype}",
+            normalize_params(dict(base, **overrides, Dtype=dtype)),
+            with_storage=True,
+        )
+        for name, overrides in profiles
+        for dtype in ("fp16", "bf16")
+    ]
+
+
+def fa4_smoke_cases():
+    """Cover supported layout/mask triples and feature boundaries in both dtypes.
+
+    Head dimensions, windows, head ratios, sinks and LSE rotate across layouts
+    to keep smoke small instead of expanding their full Cartesian product.
+    """
+    rows = []
+    pairs = ((64, 64), (72, 72), (128, 128), (256, 256), (192, 128))
+    windows = ((127, 0), (0, 0), (2, 3), (-1, 5), (5, -1), (-1, -1))
+    layouts = [
+        (lq, lk, lo)
+        for lq in ("BSND", "BNSD", "TND")
+        for lk in (lq, "PA_BBND", "PA_BNBD", "PA_NZ")
+        for lo in (("BNSD", "BSND") if lq == "BNSD" else (lq,))
+    ]
+    for index, (lq, lk, lo) in enumerate(layouts):
+        d, dv = pairs[index % len(pairs)]
+        if lk == "PA_NZ" and d == 72:
+            d, dv = 256, 256
+        for dtype in ("fp16", "bf16"):
+            for mode in (0, 3, 4):
+                raw = dict(
+                    B=2,
+                    N1=4,
+                    N2=(1, 2, 4)[index % 3],
+                    S1=5,
+                    S2=19,
+                    D=d,
+                    DV=dv,
+                    Dtype=dtype,
+                    layout_q=lq,
+                    layout_kv=lk,
+                    layout_out=lo,
+                    seqused_q=[4, 2],
+                    seqused_kv=[19, 13],
+                    mask_mode=mode,
+                    win_left=windows[index % len(windows)][0] if mode == 4 else -1,
+                    win_right=windows[index % len(windows)][1] if mode == 4 else -1,
+                    sinks=bool(index % 2),
+                    return_softmax_lse=bool((index // 2) % 2),
+                    q_range=(-1.0, 1.0),
+                    k_range=(-1.0, 1.0),
+                    v_range=(-1.0, 1.0),
+                )
+                if lq == "TND":
+                    raw["cu_seqlens_q"] = [0, 5, 9]
+                if lk == "TND":
+                    raw["cu_seqlens_kv"] = [0, 19, 34]
+                if lk.startswith("PA_"):
+                    raw.update(block_size=16, block_table=[[2, 0], [2, -1]])
+                name = f"fa3_smoke_{lq}_{lk}_{lo}_d{d}_dv{dv}_mask{mode}_{dtype}"
+                rows.append(_build_row(name, normalize_params(raw), with_storage=True))
+    # Boundary features not expressed by the structural grid above.
+    for dtype in ("fp16", "bf16"):
+        for profile in (
+            "fixed",
+            "empty_q",
+            "empty_kv",
+            "all_empty",
+            "empty_tnd",
+            "optional_max",
+            "nc_bbnd",
+            "nc_bnbd",
+            "nc_nz",
+        ):
+            raw = dict(
+                B=3,
+                N1=4,
+                N2=2,
+                S1=7,
+                S2=9,
+                D=128,
+                DV=128,
+                Dtype=dtype,
+                layout_q="BNSD",
+                layout_kv="BNSD",
+                layout_out="BSND",
+                mask_mode=3,
+                return_softmax_lse=True,
+                sinks=True,
+                q_range=(-1.0, 1.0),
+                k_range=(-1.0, 1.0),
+                v_range=(-1.0, 1.0),
+            )
+            if profile != "fixed":
+                raw.update(seqused_q=[7, 5, 3], seqused_kv=[9, 3, 1])
+            if profile == "empty_q":
+                raw["seqused_q"] = [0, 5, 3]
+            elif profile == "empty_kv":
+                raw["seqused_kv"] = [0, 3, 1]
+            elif profile == "all_empty":
+                raw.update(seqused_q=[0, 0, 0], seqused_kv=[0, 0, 0])
+            elif profile == "empty_tnd":
+                raw.update(
+                    layout_q="TND",
+                    layout_kv="TND",
+                    layout_out="TND",
+                    cu_seqlens_q=[0, 0, 5, 8],
+                    cu_seqlens_kv=[0, 9, 9, 10],
+                    seqused_q=[0, 5, 3],
+                    seqused_kv=[9, 0, 1],
+                )
+            elif profile == "optional_max":
+                raw.update(max_seqlen_q=-1, max_seqlen_kv=-1)
+            elif profile.startswith("nc_"):
+                raw.update(
+                    layout_kv={
+                        "nc_bbnd": "PA_BBND",
+                        "nc_bnbd": "PA_BNBD",
+                        "nc_nz": "PA_NZ",
+                    }[profile],
+                    block_size=32 if profile == "nc_bbnd" else 128,
+                    block_table=[[1], [0], [1]],
+                    nc_kv_dims=(0,) if profile == "nc_bbnd" else (0, 1),
+                )
+            rows.append(
+                _build_row(
+                    f"fa3_smoke_{profile}_{dtype}",
+                    normalize_params(raw),
+                    with_storage=True,
+                )
+            )
+    rows.extend(_sinks_smoke_cases())
+    rows.extend(_fa4_boundary_smoke_cases())
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Convert pytests TestCases → TTK E2E CSV"
@@ -583,21 +900,29 @@ def main():
         default="functional_stc",
         help="Test case module (default: functional_stc)",
     )
-    parser.add_argument("--suite", choices=("pytest", "metadata"), default="pytest")
+    parser.add_argument(
+        "--suite",
+        choices=("pytest", "metadata", "fa4_smoke"),
+        default="pytest",
+    )
     args = parser.parse_args()
-    if args.suite == "metadata":
+    if args.suite in ("metadata", "fa4_smoke"):
+        defaults = {
+            "metadata": "testcase/flash_attn_metadata_viewshape.csv",
+            "fa4_smoke": "testcase/flash_attn_fa4_smoke.csv",
+        }
         output = (
             Path(args.output)
             if args.output != "testcase/flash_attn_stc.csv"
-            else Path("testcase/flash_attn_metadata_viewshape.csv")
+            else Path(defaults[args.suite])
         )
         if not output.is_absolute():
             output = Path(_HERE) / output
         output.parent.mkdir(parents=True, exist_ok=True)
-        rows = metadata_cases()
+        rows = metadata_cases() if args.suite == "metadata" else fa4_smoke_cases()
         with output.open("w", newline="") as stream:
             writer = csv.writer(stream, lineterminator="\n")
-            writer.writerow(HEADER)
+            writer.writerow(HEADER + NC_HEADER if args.suite == "fa4_smoke" else HEADER)
             writer.writerows(rows)
         print(f"wrote {output} ({len(rows)} cases)")
         return

@@ -43,8 +43,6 @@ def customize_inputs(
     offset=None,
     **kwargs,
 ):
-    arguments = dict(locals())
-    arguments.pop("kwargs")
     for name, tensor in (
         ("cu_seqlens_q", cu_seqlens_q),
         ("cu_seqlens_kv", cu_seqlens_kv),
@@ -115,7 +113,3 @@ def customize_inputs(
             start += count
     if attn_mask is not None and mask_mode in (3, 4):
         attn_mask.copy_(torch.ones_like(attn_mask).triu(diagonal=1))
-    from .cross_check import enabled, prepare
-
-    if enabled():
-        prepare(arguments, kwargs["testcase_name"])

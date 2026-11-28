@@ -40,11 +40,11 @@ class FlashAttnSpec:
     def customize_inputs(*args, **kwargs):
         return _load("inputs").customize_inputs(*args, **kwargs)
 
-    compare = (
-        staticmethod(_load("cross_check").compare)
-        if _load("cross_check").enabled()
-        else None
-    )
+    third_party = {"torch": _load("cross_check").FlashAttnThirdParty}
+    tolerance = {
+        dtype: {"standard": "cross_check", "level": "L2"}
+        for dtype in ("float16", "bfloat16", "float32")
+    }
     pre_compare = staticmethod(_load("cross_check").pre_compare)
     torch_graph = _load("graph").FlashAttnAclGraph
     npu_preprocess = staticmethod(_load("npu_preprocess").run)
