@@ -277,7 +277,7 @@ aclnnStatus aclnnRopeWithSinCosCache(
         <td>queryIn</td>
         <td>输入</td>
         <td>公式中的query，要执行旋转位置编码的第一个张量。</td>
-        <td><ul><li>不支持空tensor。</li><li>要求是一个2D的Tensor，shape为(numTokens,  numQHeads*headSize)。</li></ul></td>
+        <td><ul><li>不支持空tensor。</li><li>要求是一个2D的Tensor，shape为(numTokens, numQHeads*headSize)。</li></ul></td>
         <td>BFLOAT16、FLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>2</td>
@@ -287,7 +287,7 @@ aclnnStatus aclnnRopeWithSinCosCache(
         <td>keyIn</td>
         <td>输入</td>
         <td>要执行旋转位置编码的第二个张量。</td>
-        <td><ul><li>不支持空tensor。</li><li>要求是一个2D的Tensor，shape为(numTokens,  numKHeads*headSize)。</li></ul></td>
+        <td><ul><li>不支持空tensor。</li><li>要求是一个2D的Tensor，shape为(numTokens, numKHeads*headSize)。</li></ul></td>
         <td>BFLOAT16、FLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>2</td>
@@ -307,7 +307,7 @@ aclnnStatus aclnnRopeWithSinCosCache(
         <td>mropeSection</td>
         <td>输入</td>
         <td>公式中的mropeSection，mrope模式下用于整合输入的位置编码张量信息。</td>
-        <td>输入mropeSection属性表示开启mrope模式，不开启mrope模式（即rope模式）输入为nullptr。</td>
+        <td>开启 mrope 模式时传入支持的分段配置，不开启mrope模式（即rope模式）时，输入为nullptr或[0,0,0]。</td>
         <td>aclIntArray</td>
         <td>-</td>
         <td>-</td>
@@ -337,21 +337,21 @@ aclnnStatus aclnnRopeWithSinCosCache(
         <td>queryOut</td>
         <td>输出</td>
         <td>query执行旋转位置编码后的结果。</td>
-        <td><ul><li>数据类型同query。</li><li>要求是一个2D的Tensor，shape为(numTokens,  numQHeads*headSize)。</li></ul></td>
+        <td><ul><li>数据类型同query。</li><li>要求是一个2D的Tensor，shape为(numTokens, numQHeads*headSize)。</li></ul></td>
         <td>FLOAT32、FLOAT16、BFLOAT16</td>
         <td>ND</td>
         <td>2</td>
-        <td>×</td>
+        <td>√</td>
       </tr>
       <tr>
         <td>keyOut</td>
         <td>输出</td>
         <td>key执行旋转位置编码后的结果。</td>
-        <td><ul><li>数据类型同key。</li><li>要求是一个2D的Tensor，shape为(numTokens,  numKHeads*headSize)。</li></ul></td>
+        <td><ul><li>数据类型同key。</li><li>要求是一个2D的Tensor，shape为(numTokens, numKHeads*headSize)。</li></ul></td>
         <td>FLOAT32、FLOAT16、BFLOAT16</td>
         <td>ND</td>
         <td>2</td>
-        <td>×</td>
+        <td>√</td>
       </tr>
       <tr>
         <td>workspaceSize</td>
