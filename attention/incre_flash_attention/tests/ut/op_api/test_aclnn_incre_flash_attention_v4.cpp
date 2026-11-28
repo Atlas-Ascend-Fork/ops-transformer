@@ -211,3 +211,24 @@ TEST_F(incre_flash_attention_v4_opapi_ut, incre_flash_attention_v4_valid_params)
     Release(attenMask);
     Release(attentionOut);
 }
+
+// attentionOut shape must be exactly the same as query, mismatch should be rejected in first segment
+TEST_F(incre_flash_attention_v4_opapi_ut, incre_flash_attention_v4_attention_out_shape_mismatch)
+{
+    TensorDesc queryDesc({2, 4, 1, 64}, ACL_FLOAT16, ACL_FORMAT_ND);
+    aclTensor* query = queryDesc.ToAclTypeRawPtr();
+    TensorDesc attentionOutDesc({1, 4, 1, 64}, ACL_FLOAT16, ACL_FORMAT_ND);
+    aclTensor* attentionOut = attentionOutDesc.ToAclTypeRawPtr();
+    char inputLayout[] = "BNSD";
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+
+    aclnnStatus aclRet = aclnnIncreFlashAttentionV4GetWorkspaceSize(
+        query, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+        nullptr, nullptr, nullptr, 8, 1.0, inputLayout, 8, 0, 1, attentionOut, &workspaceSize, &executor);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor, nullptr);
+
+    Release(query);
+    Release(attentionOut);
+}

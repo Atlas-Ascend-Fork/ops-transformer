@@ -21,6 +21,22 @@
 
 using namespace op;
 
+namespace {
+bool IsPureInputLayout(const char* inputLayout)
+{
+    if (inputLayout == nullptr) {
+        return false;
+    }
+    static const char* const kPureLayouts[] = {"BSH", "BNSD", "BSND", "TND"};
+    for (const char* layout : kPureLayouts) {
+        if (strcmp(inputLayout, layout) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -109,6 +125,13 @@ aclnnStatus aclnnIncreFlashAttentionV4GetWorkspaceSize(
                                                             numHeads, numKeyValueHeads, innerPrecise);
     if (checkRet != ACLNN_SUCCESS) {
         return checkRet;
+    }
+    OP_CHECK_NULL(query, return ACLNN_ERR_PARAM_NULLPTR);
+    OP_CHECK_NULL(attentionOut, return ACLNN_ERR_PARAM_NULLPTR);
+    // 仅对纯 layout（BSH/BNSD/BSND/TND）要求 query 与 attentionOut 的 shape 完全一致；
+    // 组合 layout（*_NBSD/*_NTD）的输出 shape 与 query 不同，不能做严格相等校验。
+    if (IsPureInputLayout(inputLayout)) {
+        OP_CHECK_SHAPE_NOT_EQUAL(query, attentionOut, return ACLNN_ERR_PARAM_INVALID);
     }
     aclnnStatus ret = aclnnInnerIncreFlashAttentionGetWorkspaceSize(
         query, key, value, pseShift, attenMask, actualSeqLengths, dequantScale1, quantScale1, dequantScale2,
