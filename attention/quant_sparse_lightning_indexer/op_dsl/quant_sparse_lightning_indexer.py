@@ -433,33 +433,34 @@ class QsliRawTopKSelector:
 
     def __init__(
         self,
-        topk: int,
+        rank,
+        topk_capacity: int,
         workspace: QsliMergeTopKWorkspace,
     ):
-        self.topk = int(topk)
-        if self.topk <= 0:
+        self.topk = rank
+        if topk_capacity <= 0:
             raise ValueError("ASC raw TopK requires positive topk")
         # The ASC VF works in fixed 16K trunks.  The number of complete trunks
         # and the final tail length are runtime values so one compiled kernel
         # can serve every supported S2.
         self.trunk_len = TOPK_TRUNK_LEN
         # ASC reserves history in 256-element units before the next trunk.
-        self.topk_pad = ceil_div(self.topk, 256) * 256
+        self.topk_pad = ceil_div(topk_capacity, 256) * 256
         self.merge_len_pad = ceil_div(self.topk_pad + TOPK_TRUNK_LEN, 128) * 128
         self.workspace = workspace
         if (
             TOPK_TRUNK_LEN > workspace.max_trunk_len
-            or self.topk > workspace.max_topk
+            or topk_capacity > workspace.max_topk
             or self.merge_len_pad > workspace.merge_len_pad
         ):
             raise ValueError("TopK selector exceeds the shared UB workspace")
         # Final V->MTE3 stages are selector-owned so Sparse and Candidate can
         # share computational scratch without racing each other's GM writes.
         self.output_idx_stage = Buffer(
-            MemLoc.UB, dtypes.int32, make_layout((1, self.topk))
+            MemLoc.UB, dtypes.int32, make_layout((1, topk_capacity))
         )
         self.output_value_bits_stage = Buffer(
-            MemLoc.UB, dtypes.uint16, make_layout((1, self.topk))
+            MemLoc.UB, dtypes.uint16, make_layout((1, topk_capacity))
         )
 
     @jit
@@ -624,9 +625,9 @@ class QsliRawTopKSelector:
 
 
 class LdTopKSelector(QsliRawTopKSelector):
-    def __init__(self, topk, workspace, splits):
-        super().__init__(topk, workspace)
-        self.ld_length = int(splits) * self.topk
+    def __init__(self, rank, topk_capacity, workspace):
+        super().__init__(rank, topk_capacity, workspace)
+        self.ld_length = min(TOPK_TRUNK_LEN, MAX_MERGE_PARTS * topk_capacity)
         storage_length = ceil_div(self.ld_length, 128) * 128
         self.ld_indices = Buffer(
             MemLoc.UB, dtypes.int32, make_layout((1, storage_length))
@@ -707,7 +708,7 @@ class LdTopKSelector(QsliRawTopKSelector):
         out_value_bits = self.output_value_bits_stage
         output_valid_count = dtypes.int32(self.topk)
         with vf(mode="simd"):
-            for chunk in dsl_range(ceil_div(self.topk, 64), unroll=1):
+            for chunk in dsl_range((self.topk + 63) // 64, unroll=1):
                 count = self.topk - chunk * 64
                 mask32 = rr.update_mask(count, elem_bits=32)[0]
                 mask16 = rr.mask_and(
@@ -778,16 +779,15 @@ class LdTopKSelector(QsliRawTopKSelector):
                 rr.vstore(out_value_bits, chunk * 64, value_bits, mask16)
             rr.vmem_bar("vst_vld")
         if write_output:
-            mem_copy(gm_sparse_indices, output_idx_stage)
-            mem_copy(gm_selected_value_bits, out_value_bits)
+            mem_copy(gm_sparse_indices, output_idx_stage[0:1, 0 : self.topk])
+            mem_copy(gm_selected_value_bits, out_value_bits[0:1, 0 : self.topk])
 
 
 class LdMergeStage:
-    def __init__(self, topk, splits):
-        self.topk = topk
-        self.length = topk * splits
-        self.workspace = QsliMergeTopKWorkspace(TOPK_TRUNK_LEN, topk)
-        self.selector = LdTopKSelector(topk, self.workspace, splits)
+    def __init__(self, rank, topk_capacity):
+        self.topk = rank
+        self.workspace = QsliMergeTopKWorkspace(TOPK_TRUNK_LEN, topk_capacity)
+        self.selector = LdTopKSelector(rank, topk_capacity, self.workspace)
 
     @jit
     def __call__(self, buffers, rows, options):
@@ -820,29 +820,31 @@ class LdMergeStage:
                         make_layout((rows, 1), stride=(1, 1)),
                     )
                     output_offset = offsets[row, 0]
-                for first in dsl_range(
-                    0, part_count, self.length // self.topk - 1, unroll=1
-                ):
-                    count = min(part_count - first, self.length // self.topk - 1)
+                round_parts = min(MAX_MERGE_PARTS, TOPK_TRUNK_LEN // self.topk) - 1
+                aligned = self.topk % 16 == 0
+                for first in dsl_range(0, part_count, round_parts, unroll=1):
+                    count = min(part_count - first, round_parts)
                     carry = dtypes.int64((1 if first > 0 else 0))
                     vec_sync_notify(PIPE.V, PIPE.MTE2, 5)
                     vec_sync_wait(PIPE.V, PIPE.MTE2, 5)
                     if first > 0:
-                        if const_expr(self.topk % 16 != 0):
+                        if not aligned:
                             # Carry remains in UB until the final merge round.
                             mem_copy(
                                 from_tensor(
                                     self.selector.ld_indices,
                                     layout=make_layout((1, self.topk)),
                                 ),
-                                self.selector.output_idx_stage,
+                                self.selector.output_idx_stage[0:1, 0 : self.topk],
                             )
                             mem_copy(
                                 from_tensor(
                                     self.selector.ld_bits,
                                     layout=make_layout((1, self.topk)),
                                 ),
-                                self.selector.output_value_bits_stage,
+                                self.selector.output_value_bits_stage[
+                                    0:1, 0 : self.topk
+                                ],
                             )
                         else:
                             mem_copy(
@@ -850,20 +852,20 @@ class LdMergeStage:
                                     self.selector.ld_indices,
                                     layout=make_layout((1, self.topk)),
                                 ),
-                                tile_view(indices, (1, self.topk), (row, 0)),
+                                indices[row : row + 1, 0 : self.topk],
                             )
                             mem_copy(
                                 from_tensor(
                                     self.selector.ld_bits,
                                     layout=make_layout((1, self.topk)),
                                 ),
-                                tile_view(bits, (1, self.topk), (row, 0)),
+                                bits[row : row + 1, 0 : self.topk],
                             )
                     for part in dsl_range(0, count, unroll=1):
                         source_row = (
                             workspace_begin + first + part
                         ) * query_tile_rows + m
-                        if const_expr(self.topk % 16 != 0):
+                        if not aligned:
                             # Packed row offsets are not DMA aligned; keep these copies on the scalar unit.
                             for element in dsl_range(self.topk, unroll=1):
                                 destination = (part + carry) * self.topk + element
@@ -875,24 +877,24 @@ class LdMergeStage:
                                 ]
                         else:
                             mem_copy(
-                                tile_view(
-                                    self.selector.ld_indices,
-                                    (1, self.topk),
-                                    (0, part + carry),
-                                ),
-                                tile_view(
-                                    partial_indices, (1, self.topk), (source_row, 0)
-                                ),
+                                self.selector.ld_indices[
+                                    0:1,
+                                    (part + carry) * self.topk : (part + carry + 1)
+                                    * self.topk,
+                                ],
+                                partial_indices[
+                                    source_row : source_row + 1, 0 : self.topk
+                                ],
                             )
                             mem_copy(
-                                tile_view(
-                                    self.selector.ld_bits,
-                                    (1, self.topk),
-                                    (0, part + carry),
-                                ),
-                                tile_view(
-                                    partial_bits, (1, self.topk), (source_row, 0)
-                                ),
+                                self.selector.ld_bits[
+                                    0:1,
+                                    (part + carry) * self.topk : (part + carry + 1)
+                                    * self.topk,
+                                ],
+                                partial_bits[
+                                    source_row : source_row + 1, 0 : self.topk
+                                ],
                             )
                     vec_sync_notify(PIPE.MTE2, PIPE.V, 5)
                     vec_sync_wait(PIPE.MTE2, PIPE.V, 5)
@@ -902,14 +904,12 @@ class LdMergeStage:
                     self.selector.merge_ld(
                         partial_indices,
                         partial_bits,
-                        tile_view(indices, (1, self.topk), (row, 0)),
-                        tile_view(bits, (1, self.topk), (row, 0)),
+                        indices[row : row + 1, 0 : self.topk],
+                        bits[row : row + 1, 0 : self.topk],
                         (count + carry) * self.topk,
                         offset,
                         True,
-                        first + count == part_count
-                        if const_expr(self.topk % 16 != 0)
-                        else True,
+                        first + count == part_count if not aligned else True,
                     )
                     vec_sync_notify(PIPE.MTE3, PIPE.MTE2, 5)
                     vec_sync_wait(PIPE.MTE3, PIPE.MTE2, 5)
@@ -954,7 +954,7 @@ class QsliLocalTopKSelector(QsliRawTopKSelector):
             self.workspace.high_target_carrier,
         )
         with vf(mode="simd"):
-            for chunk in dsl_range(ceil_div(self.topk, 64), unroll=1):
+            for chunk in dsl_range((self.topk + 63) // 64, unroll=1):
                 mask = rr.update_mask(self.topk - chunk * 64, elem_bits=32)[0]
                 positions = rr.vunpack(
                     rr.vload(self.workspace.tmp_idx, chunk * 64),
@@ -977,7 +977,7 @@ class QsliLocalTopKSelector(QsliRawTopKSelector):
             rr.vmem_bar("vst_vld")
         if need_values != 0:
             with vf(mode="simd"):
-                for chunk in dsl_range(ceil_div(self.topk, 128), unroll=1):
+                for chunk in dsl_range((self.topk + 127) // 128, unroll=1):
                     mask = rr.update_mask(self.topk - chunk * 128, elem_bits=16)[0]
                     pos = rr.vload(self.workspace.tmp_idx, chunk * 128)
                     selected = rr.vgather(keys, pos, mask=mask)
@@ -1010,15 +1010,14 @@ class QsliLocalTopKSelector(QsliRawTopKSelector):
                         mask,
                     )
                 rr.vmem_bar("vst_vld")
-            mem_copy(gm_bits, self.output_value_bits_stage)
+            mem_copy(gm_bits, self.output_value_bits_stage[0:1, 0 : self.topk])
 
 
 class QsliCube:
     """AIC-owned native MXFP4 QK resources."""
 
-    def __init__(self, n1):
-        self.n1 = int(n1)
-        self.tile_m = ceil_div(self.n1, 16) * 16
+    def __init__(self):
+        self.tile_m = N1
         self.q_l1 = RingBuffer(
             MemLoc.L1,
             dtypes.fp4x2_e2m1,
@@ -1078,7 +1077,7 @@ class QsliCube:
         )
         mem_copy(
             self.q_scale_l1.permute(1, 0),
-            query_scale.flatten(1, 2),
+            query_scale,
             options=self.scale_a,
         )
         mem_copy(
@@ -1126,42 +1125,24 @@ class QsliCube:
         cube_sync_intra_arrive(PIPE.FIXPIPE, 30 + slot)
 
 
-def _split_page_pow2(value, reciprocal, divisor, shift, mask):
-    page = rr.vshr(value, shift, mask=mask)
-    offset = rr.vbitwise_and(
-        value, rr.vdups(divisor - 1, dtypes.uint32, mask=mask), mask=mask
-    )
-    return page, offset
-
-
-def _split_page_general(value, reciprocal, divisor, shift, mask):
-    low, page = rr.vmull(value, reciprocal, dtypes.uint32, mask=mask)
-    product = rr.vmuls(page, divisor, mask=mask)
+def _split_page(value, reciprocal, divisor, mask):
+    _, page = rr.vmull(value, reciprocal, dtypes.uint32, mask=mask)
+    product = rr.vmul(page, divisor, mask=mask)
     page = rr.vselect(
         rr.vsub(page, rr.vdups(1, dtypes.uint32, mask=mask), mask=mask),
         page,
         cond_mask=rr.vgt(product, value, mask=mask),
     )
-    return page, rr.vsub(value, rr.vmuls(page, divisor, mask=mask), mask=mask)
+    return page, rr.vsub(value, rr.vmul(page, divisor, mask=mask), mask=mask)
 
 
 class QsliVector0:
     """Each AIV gathers packed K/scales through two UB buffers into the GM ring."""
 
-    def __init__(self, subblock_idx, pa_block_size=None):
+    def __init__(self, subblock_idx, blocks_per_page=None, page_reciprocal=None):
         self.subblock_idx = subblock_idx
-        if pa_block_size is not None:
-            self.pa_block_size = int(pa_block_size)
-            self.page_divisor = int(pa_block_size) // CANDIDATE_BLOCK_SIZE
-            self.page_shift = self.page_divisor.bit_length() - 1
-            self.page_split = (
-                _split_page_pow2
-                if self.page_divisor & (self.page_divisor - 1) == 0
-                else _split_page_general
-            )
-            self.page_reciprocal = (
-                (1 << 32) + self.page_divisor - 1
-            ) // self.page_divisor
+        self.blocks_per_page = blocks_per_page
+        self.page_reciprocal = page_reciprocal
         self._allocate_buffers()
 
     def _allocate_buffers(self):
@@ -1263,6 +1244,7 @@ class QsliVector0:
             next_tile = rr.vmuls(rr.vshr(lane_position, 5, mask=mask), 64, mask=mask)
             position_offsets = rr.vadd(in_half, next_tile, mask=mask)
             reciprocal = rr.vdups(self.page_reciprocal, dtypes.uint32, mask=mask)
+            divisor = rr.vdups(self.blocks_per_page, dtypes.uint32, mask=mask)
             stride_low = rr.vdups(
                 dtypes.uint32(key_stride % 4294967296), dtypes.uint32, mask=mask
             )
@@ -1291,12 +1273,8 @@ class QsliVector0:
                     mask=mask,
                 )
                 unsigned_candidate = rr.vreinterpret(candidate, dtypes.uint32)
-                page, offset = self.page_split(
-                    unsigned_candidate,
-                    reciprocal,
-                    self.page_divisor,
-                    self.page_shift,
-                    mask,
+                page, offset = _split_page(
+                    unsigned_candidate, reciprocal, divisor, mask
                 )
                 physical = rr.vgather(
                     self.page_table_ub, rr.vreinterpret(page, dtypes.uint32), mask=mask
@@ -1353,6 +1331,7 @@ class QsliVector0:
             next_tile = rr.vmuls(rr.vshr(lane_position, 5, mask=mask), 64, mask=mask)
             position_offsets = rr.vadd(in_half, next_tile, mask=mask)
             reciprocal = rr.vdups(self.page_reciprocal, dtypes.uint32, mask=mask)
+            divisor = rr.vdups(self.blocks_per_page, dtypes.uint32, mask=mask)
             stride_low = rr.vdups(
                 dtypes.uint32(key_stride % 4294967296), dtypes.uint32, mask=mask
             )
@@ -1384,12 +1363,8 @@ class QsliVector0:
                     mask=mask,
                 )
                 unsigned_candidate = rr.vreinterpret(candidate, dtypes.uint32)
-                page, offset = self.page_split(
-                    unsigned_candidate,
-                    reciprocal,
-                    self.page_divisor,
-                    self.page_shift,
-                    mask,
+                page, offset = _split_page(
+                    unsigned_candidate, reciprocal, divisor, mask
                 )
                 physical = rr.vgather(
                     self.page_table_ub, rr.vreinterpret(page, dtypes.uint32), mask=mask
@@ -1543,8 +1518,8 @@ class QsliVector0:
                 block = dtypes.int64(
                     candidate_block_indices[task_query_row, 0, safe_pos]
                 )
-                page = block // (self.pa_block_size // CANDIDATE_BLOCK_SIZE)
-                within_page = block % (self.pa_block_size // CANDIDATE_BLOCK_SIZE)
+                page = block // self.blocks_per_page
+                within_page = block % self.blocks_per_page
                 physical = page
                 if has_block_table:
                     physical = dtypes.int64(block_table[batch_idx, page])
@@ -1562,8 +1537,8 @@ class QsliVector0:
                     block = dtypes.int64(
                         candidate_block_indices[task_query_row, 0, safe_pos]
                     )
-                    page = block // (self.pa_block_size // CANDIDATE_BLOCK_SIZE)
-                    within_page = block % (self.pa_block_size // CANDIDATE_BLOCK_SIZE)
+                    page = block // self.blocks_per_page
+                    within_page = block % self.blocks_per_page
                     physical = page
                     if has_block_table:
                         physical = dtypes.int64(block_table[batch_idx, page])
@@ -1729,10 +1704,10 @@ class QsliVector1:
     """Compute the one-query QSLI score row and its logical token payload."""
 
     def __init__(self, tokens, n1):
-        self.n1 = int(n1)
+        self.n1 = n1
         self.tokens = int(tokens)
-        self.weight_ub = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, self.n1)))
-        self.weight_bf16 = Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((self.n1,)))
+        self.weight_ub = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, N1)))
+        self.weight_bf16 = Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((N1,)))
         self.key_ub = Buffer(MemLoc.UB, dtypes.uint16, make_layout((1, TOPK_TRUNK_LEN)))
         self.valid_counts = Buffer(
             MemLoc.UB, dtypes.int32, make_layout((CANDIDATE_CAPACITY,))
@@ -1741,7 +1716,10 @@ class QsliVector1:
 
     @jit
     def load_weights(self, weights, task_query_row):
-        mem_copy(self.weight_ub, tile_view(weights, (1, self.n1), (task_query_row, 0)))
+        mem_copy(
+            self.weight_ub[0:1, 0 : self.n1],
+            weights[task_query_row : task_query_row + 1, 0 : self.n1],
+        )
         with vf(mode="simd"):
             mask = rr.update_mask(self.n1, elem_bits=32)[0]
             value = rr.vcast(
@@ -1850,8 +1828,7 @@ class QsliVector1:
                 s2_score_acc_reg1 = rr.vmadd(q2_1, w2, s2_score_acc_reg1, mask=mask16)
                 s2_score_acc_reg0 = rr.vmadd(q3_0, w3, s2_score_acc_reg0, mask=mask16)
                 s2_score_acc_reg1 = rr.vmadd(q3_1, w3, s2_score_acc_reg1, mask=mask16)
-            for tail in range_constexpr(self.n1 % 4):
-                group = (self.n1 // 4) * 4 + tail
+            for group in dsl_range((group_count // 4) * 4, group_count, unroll=1):
                 weight = rr.vload_broadcast(self.weight_bf16, group)
                 qk0 = rr.vmaxs(
                     rr.vload(qk_handoff, group * (TILE_N // 2)),
@@ -1974,7 +1951,7 @@ class QsliPositionMapper:
     """Map compact TopK positions back to sparse logical token indices."""
 
     def __init__(self, topk, candidate_capacity, output_ub):
-        self.topk = int(topk)
+        self.topk = topk
         self.candidate_capacity = int(candidate_capacity)
         self.count_ub = Buffer(MemLoc.UB, dtypes.int32, make_layout((8,)))
         # Half-vector loads may fetch a full register. Reserve private padding
@@ -2147,7 +2124,7 @@ class QsliPositionMapper:
             ),
         )
         with vf(mode="simd"):
-            for chunk in dsl_range(ceil_div(self.topk, 64), unroll=1):
+            for chunk in dsl_range((self.topk + 63) // 64, unroll=1):
                 count = self.topk - chunk * 64
                 mask = rr.update_mask(count, elem_bits=32)[0]
                 position = rr.vreinterpret(
@@ -2197,21 +2174,21 @@ class QsliPositionMapper:
                 )
             rr.vmem_bar("vst_vld")
 
-        mem_copy(output_indices, self.output_ub)
+        mem_copy(output_indices, self.output_ub[0:1, 0 : self.topk])
 
 
 class QsliOutputWriter:
     """Initialize public rows inside the fused kernel."""
 
     def __init__(self, public_topk, index_ub, value_ub):
-        self.public_topk = int(public_topk)
+        self.public_topk = public_topk
         self.index_ub = index_ub
         self.value_ub = value_ub
 
     @jit
     def initialize(self, sparse_indices, sparse_value_bits, query_row):
         with vf(mode="simd"):
-            for chunk in dsl_range(ceil_div(self.public_topk, 64), unroll=1):
+            for chunk in dsl_range((self.public_topk + 63) // 64, unroll=1):
                 count = self.public_topk - chunk * 64
                 mask32 = rr.update_mask(count, elem_bits=32)[0]
                 mask16 = rr.mask_and(
@@ -2234,12 +2211,12 @@ class QsliOutputWriter:
             rr.vmem_bar("vst_vld")
 
         mem_copy(
-            tile_view(sparse_indices, (1, self.public_topk), (query_row, 0)),
-            self.index_ub,
+            sparse_indices[query_row : query_row + 1, 0 : self.public_topk],
+            self.index_ub[0:1, 0 : self.public_topk],
         )
         mem_copy(
-            tile_view(sparse_value_bits, (1, self.public_topk), (query_row, 0)),
-            self.value_ub,
+            sparse_value_bits[query_row : query_row + 1, 0 : self.public_topk],
+            self.value_ub[0:1, 0 : self.public_topk],
         )
 
 
@@ -2248,6 +2225,7 @@ class QsliFusedKernel:
         self,
         tokens,
         topk,
+        topk_capacity,
         candidate_capacity,
         mask_mode,
         cmp_ratio,
@@ -2255,35 +2233,31 @@ class QsliFusedKernel:
         has_seqused_q,
         has_seqused_k,
         has_block_table,
-        has_output_offset,
-        pa_block_size,
-        splits,
+        blocks_per_page,
+        page_reciprocal,
         n1,
     ):
-        self.n1 = int(n1)
-        self.tile_m = ceil_div(self.n1, 16) * 16
-        self.splits = int(splits)
+        self.n1 = n1
+        self.tile_m = N1
         self.tokens = int(tokens)
         self.token_tiles = self.tokens // TILE_N
-        self.topk_count = int(topk)
-        self.mask_mode = int(mask_mode)
-        self.cmp_ratio = int(cmp_ratio)
+        self.topk_count = topk
+        self.mask_mode = mask_mode
+        self.cmp_ratio = cmp_ratio
         self.has_cu = has_cu
         self.has_seqused_q = has_seqused_q
         self.has_seqused_k = has_seqused_k
-        self.has_residual = self.mask_mode == 3 and self.cmp_ratio != 1
         self.has_block_table = has_block_table
-        self.has_output_offset = bool(has_output_offset)
         # Explicit per-slot credits protect both BF16 destinations. The current
         # Channel split-N path does not support FP32-to-BF16 narrowing.
         self.qk_handoff = Buffer(
             MemLoc.UB, dtypes.bfloat16, make_layout((self.tile_m * 2, TILE_N // 2))
         )
-        self.cube = QsliCube(n1)
-        self.vector0 = QsliVector0(get_subblock_id(), pa_block_size)
+        self.cube = QsliCube()
+        self.vector0 = QsliVector0(get_subblock_id(), blocks_per_page, page_reciprocal)
         self.vector1 = QsliVector1(tokens, n1)
-        self.topk_workspace = QsliLocalTopKWorkspace(TOPK_TRUNK_LEN, self.topk_count)
-        self.topk = QsliLocalTopKSelector(self.topk_count, self.topk_workspace)
+        self.topk_workspace = QsliLocalTopKWorkspace(TOPK_TRUNK_LEN, topk_capacity)
+        self.topk = QsliLocalTopKSelector(topk, topk_capacity, self.topk_workspace)
         self.output_writer = QsliOutputWriter(
             self.topk_count,
             self.topk.output_idx_stage,
@@ -2358,7 +2332,7 @@ class QsliFusedKernel:
                 if self.has_seqused_k:
                     actual = seqused_k[batch_idx]
                 residual = dtypes.int32(0)
-                if self.has_residual:
+                if self.mask_mode == 3 and self.cmp_ratio != 1:
                     residual = cmp_residual_k[batch_idx]
                 first_m = dtypes.int64(0)
                 last_m = query_end - query_begin
@@ -2414,19 +2388,19 @@ class QsliFusedKernel:
                     output_row = dtypes.int64(
                         (workspace_cursor if row_ld else query_row)
                     )
-                    sparse_indices = tile_view(
-                        final_indices, (1, self.topk_count), (query_row, 0)
-                    )
-                    sparse_value_bits = tile_view(
-                        final_bits, (1, self.topk_count), (query_row, 0)
-                    )
+                    sparse_indices = final_indices[
+                        query_row : query_row + 1, 0 : self.topk_count
+                    ]
+                    sparse_value_bits = final_bits[
+                        query_row : query_row + 1, 0 : self.topk_count
+                    ]
                     if row_ld:
-                        sparse_indices = tile_view(
-                            partial_indices, (1, self.topk_count), (workspace_cursor, 0)
-                        )
-                        sparse_value_bits = tile_view(
-                            partial_bits, (1, self.topk_count), (workspace_cursor, 0)
-                        )
+                        sparse_indices = partial_indices[
+                            workspace_cursor : workspace_cursor + 1, 0 : self.topk_count
+                        ]
+                        sparse_value_bits = partial_bits[
+                            workspace_cursor : workspace_cursor + 1, 0 : self.topk_count
+                        ]
                     output_row = dtypes.int64(0)
                     if subblock_idx == dtypes.int64(0):
                         self.output_writer.initialize(
@@ -2465,11 +2439,11 @@ class QsliFusedKernel:
                         # metadata, which is uniform across the fused core group.
                         # Candidate-derived valid_count remains an AIV TopK guard.
                         if valid_s2 > dtypes.int32(0):
+                            start = query_row * self.n1
+                            stop = start + self.n1
                             self.cube.load_query(
-                                tile_view(query, (self.n1, PACKED_D), (query_row, 0)),
-                                tile_view(
-                                    query_scale, (self.n1, 2, 2), (query_row, 0, 0)
-                                ),
+                                query[start:stop, None],
+                                query_scale[start:stop, None],
                             )
                             self.vector1.load_weights(weights, query_row)
                             if prefetched_tiles == 0:
@@ -2652,16 +2626,14 @@ class QsliFusedKernel:
                                         self.vector1.key_ub,
                                         (tile_end - tile_begin) * TILE_N,
                                         valid_count,
-                                        tile_view(
-                                            selected_position_workspace,
-                                            (1, self.topk_count),
-                                            (worker_idx, 0),
-                                        ),
-                                        tile_view(
-                                            sparse_value_bits,
-                                            (1, self.topk_count),
-                                            (output_row, 0),
-                                        ),
+                                        selected_position_workspace[
+                                            worker_idx : worker_idx + 1,
+                                            0 : self.topk_count,
+                                        ],
+                                        sparse_value_bits[
+                                            output_row : output_row + 1,
+                                            0 : self.topk_count,
+                                        ],
                                         dtypes.int64(
                                             (
                                                 1
@@ -2671,18 +2643,17 @@ class QsliFusedKernel:
                                         ),
                                     )
                                     output_offset = dtypes.int32(0)
-                                    if self.has_output_offset and not row_ld:
+                                    if output_idx_offset.shape[0] > 0 and not row_ld:
                                         output_offset = dtypes.int32(
                                             output_idx_offset[query_row, 0]
                                         )
                                     self.position_mapper.apply(
                                         self.topk.output_idx_stage,
                                         candidate_block_indices,
-                                        tile_view(
-                                            sparse_indices,
-                                            (1, self.topk_count),
-                                            (output_row, 0),
-                                        ),
+                                        sparse_indices[
+                                            output_row : output_row + 1,
+                                            0 : self.topk_count,
+                                        ],
                                         query_row,
                                         valid_count,
                                         output_offset,
@@ -2696,17 +2667,10 @@ _COMPILED_KERNEL_LOCK = threading.Lock()
 
 def _build_compiled_fused_runner(
     tokens,
-    topk,
+    topk_capacity,
     candidate_capacity,
-    mask_mode,
-    cmp_ratio,
-    has_output_offset,
-    pa_block_size,
-    splits,
-    n1,
 ):
     """Compile the dynamic TensorSpec contract using the standard DSL entry."""
-    has_residual = int(mask_mode) == 3 and int(cmp_ratio) != 1
 
     @kernel(
         profile=ProfileSpec(
@@ -2742,6 +2706,9 @@ def _build_compiled_fused_runner(
         block_table: Tensor,
         seqused_k: Tensor,
         cmp_residual_k: Tensor,
+        cmp_ratio,
+        mask_mode,
+        page_reciprocal,
         output_idx_offset: Tensor,
         staging_key,
         staging_key_fp4,
@@ -2766,12 +2733,16 @@ def _build_compiled_fused_runner(
         profile_sparse_values: Tensor,
     ):
         ld_enabled = metadata[LD_RECORD_START, 0] != 0
+        topk = final_sparse_indices_data.shape[2]
         final_sparse_indices = final_sparse_indices_data.view(query_rows, topk)
         final_sparse_bits = final_sparse_values_data.view(query_rows, topk).view(
             dtype=dtypes.uint16
         )
         query = query_data.flatten(0, 1)
-        query_scale = query_scale_data.flatten(0, 1)
+        query_scale = from_tensor(
+            query_scale_data,
+            layout=make_layout((query_rows * query_data.shape[1], 4), stride=(4, 1)),
+        )
         index_pointer = make_pointer(
             dtypes.int32, dtypes.int64(sparse_indices_address), MemLoc.GM
         )
@@ -2793,6 +2764,7 @@ def _build_compiled_fused_runner(
         QsliFusedKernel(
             tokens,
             topk,
+            topk_capacity,
             candidate_capacity,
             mask_mode,
             cmp_ratio,
@@ -2800,10 +2772,9 @@ def _build_compiled_fused_runner(
             seqused_q.shape[0] > 0,
             seqused_k.shape[0] > 0,
             block_table.shape[0] > 0,
-            has_output_offset,
-            pa_block_size,
-            splits,
-            n1,
+            key.shape[1],
+            page_reciprocal,
+            query_data.shape[1],
         )(
             _QsliFusedKernelCallInputs(
                 query=query,
@@ -2851,7 +2822,7 @@ def _build_compiled_fused_runner(
         if ld_enabled:
             global_sync_all()
             onchip_rewind(reset_sync_id=True)
-            LdMergeStage(topk, splits)(
+            LdMergeStage(topk, topk_capacity)(
                 _LdMergeStageCallBuffers(
                     partial_indices=merge_indices,
                     partial_bits=merge_bits,
@@ -2885,6 +2856,9 @@ def _build_compiled_fused_runner(
         block_table: Tensor,
         seqused_k: Tensor,
         cmp_residual_k: Tensor,
+        cmp_ratio,
+        mask_mode,
+        page_reciprocal,
         output_idx_offset: Tensor,
         staging_key,
         staging_key_fp4,
@@ -2922,6 +2896,9 @@ def _build_compiled_fused_runner(
             block_table,
             seqused_k,
             cmp_residual_k,
+            cmp_ratio,
+            mask_mode,
+            page_reciprocal,
             output_idx_offset,
             staging_key,
             staging_key_fp4,
@@ -2947,30 +2924,34 @@ def _build_compiled_fused_runner(
         )
 
     query_rows_dim = cannbotdsl.Dim("T1")
+    n1 = cannbotdsl.Dim("NQ", min=1, max=N1)
+    topk_dim = cannbotdsl.Dim("TOPK", min=1, max=topk_capacity)
     physical_blocks_dim = cannbotdsl.Dim("PA")
-    batch_dim = cannbotdsl.Dim("B")
     worker_dim = cannbotdsl.Dim("WORKERS", min=1, max=MAX_CUBE_WORKERS)
     # FP4 暂存按最大核数预留；输入形状、实际 launch 核数和 TopK 工作区仍为动态参数。
     staging_workers = MAX_CUBE_WORKERS
     block_table_width_dim = cannbotdsl.Dim("MAX_BLOCKS")
     key_stride_dim = cannbotdsl.Dim("K_S0")
     fake = cannbotdsl.TensorSpec
-    dummy_spec = fake((query_rows_dim, N2), dtypes.int32)
     cu_spec = fake((cannbotdsl.Dim("CU_LENGTH", min=0),), dtypes.int32)
     seqused_q_spec = fake((cannbotdsl.Dim("SEQUSED_Q_LENGTH", min=0),), dtypes.int32)
     block_table_spec = fake(
         (cannbotdsl.Dim("BLOCK_TABLE_ROWS", min=0), block_table_width_dim), dtypes.int32
     )
     seqused_k_spec = fake((cannbotdsl.Dim("SEQUSED_K_LENGTH", min=0),), dtypes.int32)
-    residual_spec = fake((batch_dim,), dtypes.int32) if has_residual else dummy_spec
-    offset_spec = fake((query_rows_dim, N2), dtypes.int32)
+    residual_spec = fake((cannbotdsl.Dim("RESIDUAL_LENGTH", min=0),), dtypes.int32)
+    offset_spec = fake((cannbotdsl.Dim("OFFSET_ROWS", min=0), N2), dtypes.int32)
     compiled = cannbotdsl.compile(
         run_fused,
         fake((query_rows_dim, n1, PACKED_D), dtypes.uint8),
         fake(
             (
                 physical_blocks_dim,
-                pa_block_size // CANDIDATE_BLOCK_SIZE,
+                cannbotdsl.Dim(
+                    "BLOCKS_PER_PAGE",
+                    min=2,
+                    max=MAX_PA_BLOCK_SIZE // CANDIDATE_BLOCK_SIZE,
+                ),
                 PACKED_BLOCK_BYTES,
             ),
             dtypes.uint8,
@@ -2986,6 +2967,9 @@ def _build_compiled_fused_runner(
         block_table_spec,
         seqused_k_spec,
         residual_spec,
+        dtypes.int32,
+        dtypes.int32,
+        dtypes.uint32,
         offset_spec,
         fake(
             (staging_workers * STAGING_DEPTH * TILE_N, PACKED_D),
@@ -3002,7 +2986,7 @@ def _build_compiled_fused_runner(
         ),
         fake((worker_dim, tokens), dtypes.uint16),
         dtypes.int64,
-        fake((worker_dim, topk), dtypes.int32),
+        fake((worker_dim, topk_dim), dtypes.int32),
         dtypes.int64,
         dtypes.int64,
         dtypes.int64,
@@ -3010,25 +2994,21 @@ def _build_compiled_fused_runner(
         dtypes.int64,
         dtypes.int64,
         fake((METADATA_ROWS, METADATA_FIELDS), dtypes.int32),
-        fake((query_rows_dim, N2, topk), dtypes.int32),
-        fake((query_rows_dim, N2, topk), dtypes.bfloat16),
+        fake((query_rows_dim, N2, topk_dim), dtypes.int32),
+        fake((query_rows_dim, N2, topk_dim), dtypes.bfloat16),
         dtypes.int64,
         dtypes.int64,
         dtypes.int64,
         dtypes.int32,
-        fake((cannbotdsl.Dim("PROFILE_VALUE_ROWS", min=0), N2, topk), dtypes.bfloat16),
+        fake(
+            (cannbotdsl.Dim("PROFILE_VALUE_ROWS", min=0), N2, topk_dim), dtypes.bfloat16
+        ),
         # Make closed-over compile choices part of the Native symbol contract.
         repr(
             (
                 tokens,
-                topk,
+                topk_capacity,
                 candidate_capacity,
-                mask_mode,
-                cmp_ratio,
-                has_output_offset,
-                pa_block_size,
-                splits,
-                n1,
             )
         ),
     )
@@ -3046,8 +3026,7 @@ def clear_caches():
 def _get_compiled_fused_runner(*config):
     """Cache the dynamic QSLI executable; shape axes remain dynamic."""
     # DSL native policy is process-wide; never compile a missing runtime binary.
-    # Legacy optional-input flags do not specialize the executable.
-    cache_key = tuple(config[:5]) + tuple(config[9:])
+    cache_key = config
     with _COMPILED_KERNEL_LOCK:
         compiled = _COMPILED_KERNEL.get(cache_key)
         if compiled is None:
@@ -3512,7 +3491,6 @@ def quant_sparse_lightning_indexer(
     # PA/block-table shapes no longer create shape-specialized binaries.
     full_tokens = CANDIDATE_CAPACITY * CANDIDATE_BLOCK_SIZE
     # Streaming-merge workspace capacity; actual shard boundaries come from metadata.
-    split_count = max(1, min(MAX_MERGE_PARTS, TOPK_TRUNK_LEN // int(topk)))
     invalid_input = (
         metadata.dtype != torch.int32
         or metadata.ndim != 1
@@ -3570,8 +3548,10 @@ def quant_sparse_lightning_indexer(
     seqused_q_npu = seqused_q if seqused_q is not None else int32_dummy.reshape(-1)[:0]
     block_table_npu = block_table if block_table is not None else int32_dummy[:0]
     seqused_k_npu = seqused_k if seqused_k is not None else int32_dummy.reshape(-1)[:0]
-    residual_npu = cmp_residual_k if cmp_residual_k is not None else int32_dummy
-    offset_npu = output_idx_offset if output_idx_offset is not None else int32_dummy
+    residual_npu = (
+        cmp_residual_k if cmp_residual_k is not None else int32_dummy.reshape(-1)[:0]
+    )
+    offset_npu = output_idx_offset if output_idx_offset is not None else int32_dummy[:0]
 
     final_sparse_indices = torch.empty(
         (query_rows, int(topk)), dtype=torch.int32, device=q.device
@@ -3579,20 +3559,12 @@ def quant_sparse_lightning_indexer(
     final_sparse_values = torch.empty(
         (query_rows, int(topk)), dtype=torch.bfloat16, device=q.device
     )
+    blocks_per_page = int(k.shape[1])
+    page_reciprocal = ((1 << 32) + blocks_per_page - 1) // blocks_per_page
     _get_compiled_fused_runner(
         tokens,
-        int(topk),
+        _topk_capacity(int(topk)),
         CANDIDATE_CAPACITY,
-        int(mask_mode),
-        int(cmp_ratio),
-        cu_seqlens_q is not None,
-        seqused_q is not None,
-        seqused_k is not None,
-        block_table is not None,
-        output_idx_offset is not None,
-        pa_block_size,
-        split_count,
-        query_heads,
     )(
         q,
         k,
@@ -3613,6 +3585,9 @@ def quant_sparse_lightning_indexer(
         block_table_npu,
         seqused_k_npu,
         residual_npu,
+        int(cmp_ratio),
+        int(mask_mode),
+        page_reciprocal,
         offset_npu,
         staging_key,
         staging_key.view(torch.int8),
@@ -3647,6 +3622,14 @@ def quant_sparse_lightning_indexer(
     )
 
 
+def _topk_capacity(topk):
+    if topk <= 512:
+        return 512
+    if topk <= 2048:
+        return 2048
+    return 8192
+
+
 def _export_variants():
     """Enumerate export profiles with dynamic tensor axes."""
     import json
@@ -3666,22 +3649,11 @@ def _export_variants():
         "splits": 8,
         "layout_k": "PA_BBND",
     }
-    profiles = []
-    for mask in (0, 3):
-        for ratio in (1, 2):
-            for layout in ("PA_BBND", "TND"):
-                pages = (64, 128) if layout == "PA_BBND" else (0,)
-                for page in pages:
-                    for offset in (False, True):
-                        profiles.append(
-                            dict(
-                                mask_mode=mask,
-                                cmp_ratio=ratio,
-                                pa_block_size=page,
-                                has_output_offset=offset,
-                                layout_k=layout,
-                            )
-                        )
+    profiles = [
+        dict(topk=capacity, layout_k=layout)
+        for capacity in (512, 2048, 8192)
+        for layout in ("PA_BBND", "TND")
+    ]
     profile_path = os.environ.get("CANNBOTDSL_DS41_PROFILES")
     if profile_path:
         with open(profile_path, encoding="utf-8") as stream:
@@ -3692,70 +3664,28 @@ def _export_variants():
         if unknown:
             raise ValueError(f"Unknown export profile fields: {sorted(unknown)}")
         config = dict(defaults, **profile)
-        # Optional-input presence is dynamic; cmp_ratio is unused without the causal mask.
-        identity_fields = []
-        optional_inputs = (
-            "has_cu",
-            "has_seqused_q",
-            "has_seqused_k",
-            "has_block_table",
-        )
-        for name, value in config.items():
-            if name in optional_inputs:
-                continue
-            if name == "cmp_ratio" and config["mask_mode"] != 3:
-                continue
-            identity_fields.append((name, value))
-        identity = tuple(identity_fields)
-        if identity in exported:
-            continue
-        exported.add(identity)
         layout_k = config["layout_k"]
         if layout_k not in ("PA_BBND", "TND"):
             raise ValueError("Layout_k export profile must be PA_BBND or TND")
-        yield (
+        identity = (
             layout_k,
             config["tokens"],
-            config["topk"],
+            _topk_capacity(config["topk"]),
             config["candidate_capacity"],
-            config["mask_mode"],
-            config["cmp_ratio"],
-            config["has_output_offset"],
-            config["pa_block_size"],
-            config["splits"],
-            N1,
         )
+        if identity not in exported:
+            exported.add(identity)
+            yield identity
 
 
 @compile_cache
-def _compile_export_variant(
-    layout_k,
-    tokens,
-    topk,
-    candidate_capacity,
-    mask_mode,
-    cmp_ratio,
-    has_output_offset,
-    pa_block_size,
-    splits,
-    n1,
-):
+def _compile_export_variant(layout_k, tokens, topk_capacity, candidate_capacity):
     build = (
         _build_tnd_compiled_fused_runner
         if layout_k == "TND"
         else _build_compiled_fused_runner
     )
-    return build(
-        tokens,
-        topk,
-        candidate_capacity,
-        mask_mode,
-        cmp_ratio,
-        has_output_offset,
-        pa_block_size,
-        splits,
-        n1,
-    )
+    return build(tokens, topk_capacity, candidate_capacity)
 
 
 @export("qsli")
@@ -3922,6 +3852,7 @@ class QsliTndFusedKernel:
         self,
         tokens,
         topk,
+        topk_capacity,
         candidate_capacity,
         mask_mode,
         cmp_ratio,
@@ -3929,33 +3860,27 @@ class QsliTndFusedKernel:
         has_seqused_q,
         has_seqused_k,
         has_cu_k,
-        has_output_offset,
-        pa_block_size,
-        splits,
         n1,
     ):
-        self.n1 = int(n1)
-        self.tile_m = ceil_div(self.n1, 16) * 16
-        self.splits = int(splits)
+        self.n1 = n1
+        self.tile_m = N1
         self.tokens = int(tokens)
         self.token_tiles = self.tokens // TILE_N
-        self.topk_count = int(topk)
-        self.mask_mode = int(mask_mode)
-        self.cmp_ratio = int(cmp_ratio)
+        self.topk_count = topk
+        self.mask_mode = mask_mode
+        self.cmp_ratio = cmp_ratio
         self.has_cu = has_cu
         self.has_seqused_q = has_seqused_q
         self.has_seqused_k = has_seqused_k
-        self.has_residual = self.mask_mode == 3 and self.cmp_ratio != 1
         self.has_cu_k = bool(has_cu_k)
-        self.has_output_offset = bool(has_output_offset)
         self.qk_handoff = Buffer(
             MemLoc.UB, dtypes.bfloat16, make_layout((self.tile_m * 2, TILE_N // 2))
         )
-        self.cube = QsliCube(n1)
+        self.cube = QsliCube()
         self.vector0 = QsliTndGather(get_subblock_id())
         self.vector1 = QsliVector1(tokens, n1)
-        self.topk_workspace = QsliLocalTopKWorkspace(TOPK_TRUNK_LEN, self.topk_count)
-        self.topk = QsliLocalTopKSelector(self.topk_count, self.topk_workspace)
+        self.topk_workspace = QsliLocalTopKWorkspace(TOPK_TRUNK_LEN, topk_capacity)
+        self.topk = QsliLocalTopKSelector(topk, topk_capacity, self.topk_workspace)
         self.output_writer = QsliOutputWriter(
             self.topk_count,
             self.topk.output_idx_stage,
@@ -4029,7 +3954,7 @@ class QsliTndFusedKernel:
                 if self.has_seqused_k:
                     actual = seqused_k[batch_idx]
                 residual = dtypes.int32(0)
-                if self.has_residual:
+                if self.mask_mode == 3 and self.cmp_ratio != 1:
                     residual = cmp_residual_k[batch_idx]
                 first_m = dtypes.int64(0)
                 last_m = query_end - query_begin
@@ -4085,19 +4010,19 @@ class QsliTndFusedKernel:
                     output_row = dtypes.int64(
                         (workspace_cursor if row_ld else query_row)
                     )
-                    sparse_indices = tile_view(
-                        final_indices, (1, self.topk_count), (query_row, 0)
-                    )
-                    sparse_value_bits = tile_view(
-                        final_bits, (1, self.topk_count), (query_row, 0)
-                    )
+                    sparse_indices = final_indices[
+                        query_row : query_row + 1, 0 : self.topk_count
+                    ]
+                    sparse_value_bits = final_bits[
+                        query_row : query_row + 1, 0 : self.topk_count
+                    ]
                     if row_ld:
-                        sparse_indices = tile_view(
-                            partial_indices, (1, self.topk_count), (workspace_cursor, 0)
-                        )
-                        sparse_value_bits = tile_view(
-                            partial_bits, (1, self.topk_count), (workspace_cursor, 0)
-                        )
+                        sparse_indices = partial_indices[
+                            workspace_cursor : workspace_cursor + 1, 0 : self.topk_count
+                        ]
+                        sparse_value_bits = partial_bits[
+                            workspace_cursor : workspace_cursor + 1, 0 : self.topk_count
+                        ]
                     output_row = dtypes.int64(0)
                     if subblock_idx == dtypes.int64(0):
                         self.output_writer.initialize(
@@ -4132,11 +4057,11 @@ class QsliTndFusedKernel:
                                 )
 
                         if valid_s2 > dtypes.int32(0):
+                            start = query_row * self.n1
+                            stop = start + self.n1
                             self.cube.load_query(
-                                tile_view(query, (self.n1, PACKED_D), (query_row, 0)),
-                                tile_view(
-                                    query_scale, (self.n1, 2, 2), (query_row, 0, 0)
-                                ),
+                                query[start:stop, None],
+                                query_scale[start:stop, None],
                             )
                             self.vector1.load_weights(weights, query_row)
                             if prefetched_tiles == 0:
@@ -4297,16 +4222,14 @@ class QsliTndFusedKernel:
                                         self.vector1.key_ub,
                                         (tile_end - tile_begin) * TILE_N,
                                         valid_count,
-                                        tile_view(
-                                            selected_position_workspace,
-                                            (1, self.topk_count),
-                                            (worker_idx, 0),
-                                        ),
-                                        tile_view(
-                                            sparse_value_bits,
-                                            (1, self.topk_count),
-                                            (output_row, 0),
-                                        ),
+                                        selected_position_workspace[
+                                            worker_idx : worker_idx + 1,
+                                            0 : self.topk_count,
+                                        ],
+                                        sparse_value_bits[
+                                            output_row : output_row + 1,
+                                            0 : self.topk_count,
+                                        ],
                                         dtypes.int64(
                                             (
                                                 1
@@ -4316,18 +4239,17 @@ class QsliTndFusedKernel:
                                         ),
                                     )
                                     output_offset = dtypes.int32(0)
-                                    if self.has_output_offset and not row_ld:
+                                    if output_idx_offset.shape[0] > 0 and not row_ld:
                                         output_offset = dtypes.int32(
                                             output_idx_offset[query_row, 0]
                                         )
                                     self.position_mapper.apply(
                                         self.topk.output_idx_stage,
                                         candidate_block_indices,
-                                        tile_view(
-                                            sparse_indices,
-                                            (1, self.topk_count),
-                                            (output_row, 0),
-                                        ),
+                                        sparse_indices[
+                                            output_row : output_row + 1,
+                                            0 : self.topk_count,
+                                        ],
                                         query_row,
                                         valid_count,
                                         output_offset,
@@ -4341,17 +4263,10 @@ _TND_COMPILED_KERNEL_LOCK = threading.Lock()
 
 def _build_tnd_compiled_fused_runner(
     tokens,
-    topk,
+    topk_capacity,
     candidate_capacity,
-    mask_mode,
-    cmp_ratio,
-    has_output_offset,
-    pa_block_size,
-    splits,
-    n1,
 ):
     """Compile the dynamic TensorSpec contract using the standard DSL entry."""
-    has_residual = int(mask_mode) == 3 and int(cmp_ratio) != 1
 
     @kernel(
         profile=ProfileSpec(
@@ -4388,6 +4303,8 @@ def _build_tnd_compiled_fused_runner(
         cu_seqlens_k: Tensor,
         seqused_k: Tensor,
         cmp_residual_k: Tensor,
+        cmp_ratio,
+        mask_mode,
         output_idx_offset: Tensor,
         staging_key,
         staging_key_fp4,
@@ -4413,12 +4330,16 @@ def _build_tnd_compiled_fused_runner(
         profile_sparse_values: Tensor,
     ):
         ld_enabled = metadata[LD_RECORD_START, 0] != 0
+        topk = final_sparse_indices_data.shape[2]
         final_sparse_indices = final_sparse_indices_data.view(query_rows, topk)
         final_sparse_bits = final_sparse_values_data.view(query_rows, topk).view(
             dtype=dtypes.uint16
         )
         query = query_data.flatten(0, 1)
-        query_scale = query_scale_data.flatten(0, 1)
+        query_scale = from_tensor(
+            query_scale_data,
+            layout=make_layout((query_rows * query_data.shape[1], 4), stride=(4, 1)),
+        )
         index_pointer = make_pointer(
             dtypes.int32, dtypes.int64(sparse_indices_address), MemLoc.GM
         )
@@ -4440,6 +4361,7 @@ def _build_tnd_compiled_fused_runner(
         QsliTndFusedKernel(
             tokens,
             topk,
+            topk_capacity,
             candidate_capacity,
             mask_mode,
             cmp_ratio,
@@ -4447,10 +4369,7 @@ def _build_tnd_compiled_fused_runner(
             seqused_q.shape[0] > 0,
             seqused_k.shape[0] > 0,
             True,
-            has_output_offset,
-            pa_block_size,
-            splits,
-            n1,
+            query_data.shape[1],
         )(
             _QsliTndFusedKernelCallInputs(
                 query=query,
@@ -4497,7 +4416,7 @@ def _build_tnd_compiled_fused_runner(
         if ld_enabled:
             global_sync_all()
             onchip_rewind(reset_sync_id=True)
-            LdMergeStage(topk, splits)(
+            LdMergeStage(topk, topk_capacity)(
                 _LdMergeStageCallBuffers(
                     partial_indices=merge_indices,
                     partial_bits=merge_bits,
@@ -4531,6 +4450,8 @@ def _build_tnd_compiled_fused_runner(
         cu_seqlens_k: Tensor,
         seqused_k: Tensor,
         cmp_residual_k: Tensor,
+        cmp_ratio,
+        mask_mode,
         output_idx_offset: Tensor,
         staging_key,
         staging_key_fp4,
@@ -4569,6 +4490,8 @@ def _build_tnd_compiled_fused_runner(
             cu_seqlens_k,
             seqused_k,
             cmp_residual_k,
+            cmp_ratio,
+            mask_mode,
             output_idx_offset,
             staging_key,
             staging_key_fp4,
@@ -4595,8 +4518,9 @@ def _build_tnd_compiled_fused_runner(
         )
 
     query_rows_dim = cannbotdsl.Dim("T1")
+    n1 = cannbotdsl.Dim("NQ", min=1, max=N1)
+    topk_dim = cannbotdsl.Dim("TOPK", min=1, max=topk_capacity)
     key_rows_dim = cannbotdsl.Dim("T2")
-    batch_dim = cannbotdsl.Dim("B")
     boundary_dim = cannbotdsl.Dim("B_PLUS_1")
     worker_dim = cannbotdsl.Dim("WORKERS", min=1, max=MAX_CUBE_WORKERS)
     # FP4 暂存按最大核数预留；输入形状、实际 launch 核数和 TopK 工作区仍为动态参数。
@@ -4604,13 +4528,12 @@ def _build_tnd_compiled_fused_runner(
     key_stride_dim = cannbotdsl.Dim("K_S0")
     scale_stride_dim = cannbotdsl.Dim("KS_S0")
     fake = cannbotdsl.TensorSpec
-    dummy_spec = fake((query_rows_dim, N2), dtypes.int32)
     cu_spec = fake((boundary_dim,), dtypes.int32)
     seqused_q_spec = fake((cannbotdsl.Dim("SEQUSED_Q_LENGTH", min=0),), dtypes.int32)
     cu_seqlens_k_spec = fake((boundary_dim,), dtypes.int32)
     seqused_k_spec = fake((cannbotdsl.Dim("SEQUSED_K_LENGTH", min=0),), dtypes.int32)
-    residual_spec = fake((batch_dim,), dtypes.int32) if has_residual else dummy_spec
-    offset_spec = fake((query_rows_dim, N2), dtypes.int32)
+    residual_spec = fake((cannbotdsl.Dim("RESIDUAL_LENGTH", min=0),), dtypes.int32)
+    offset_spec = fake((cannbotdsl.Dim("OFFSET_ROWS", min=0), N2), dtypes.int32)
     compiled = cannbotdsl.compile(
         run_fused,
         fake((query_rows_dim, n1, PACKED_D), dtypes.uint8),
@@ -4629,6 +4552,8 @@ def _build_tnd_compiled_fused_runner(
         cu_seqlens_k_spec,
         seqused_k_spec,
         residual_spec,
+        dtypes.int32,
+        dtypes.int32,
         offset_spec,
         fake(
             (staging_workers * STAGING_DEPTH * TILE_N, PACKED_D),
@@ -4645,7 +4570,7 @@ def _build_tnd_compiled_fused_runner(
         ),
         fake((worker_dim, tokens), dtypes.uint16),
         dtypes.int64,
-        fake((worker_dim, topk), dtypes.int32),
+        fake((worker_dim, topk_dim), dtypes.int32),
         dtypes.int64,
         dtypes.int64,
         dtypes.int64,
@@ -4653,8 +4578,8 @@ def _build_tnd_compiled_fused_runner(
         dtypes.int64,
         dtypes.int64,
         fake((METADATA_ROWS, METADATA_FIELDS), dtypes.int32),
-        fake((query_rows_dim, N2, topk), dtypes.int32),
-        fake((query_rows_dim, N2, topk), dtypes.bfloat16),
+        fake((query_rows_dim, N2, topk_dim), dtypes.int32),
+        fake((query_rows_dim, N2, topk_dim), dtypes.bfloat16),
         dtypes.int64,
         dtypes.int64,
         dtypes.int64,
@@ -4664,19 +4589,15 @@ def _build_tnd_compiled_fused_runner(
             stride=(key_stride_dim, PACKED_D, 1),
         ),
         fake((key_rows_dim, 1, 2, 2), dtypes.uint8, stride=(scale_stride_dim, 4, 2, 1)),
-        fake((cannbotdsl.Dim("PROFILE_VALUE_ROWS", min=0), N2, topk), dtypes.bfloat16),
+        fake(
+            (cannbotdsl.Dim("PROFILE_VALUE_ROWS", min=0), N2, topk_dim), dtypes.bfloat16
+        ),
         # Make closed-over compile choices part of the Native symbol contract.
         repr(
             (
                 tokens,
-                topk,
+                topk_capacity,
                 candidate_capacity,
-                mask_mode,
-                cmp_ratio,
-                has_output_offset,
-                pa_block_size,
-                splits,
-                n1,
             )
         ),
     )
@@ -4694,8 +4615,7 @@ def clear_tnd_caches():
 def _get_tnd_compiled_fused_runner(*config):
     """Cache the dynamic QSLI executable; shape axes remain dynamic."""
     # DSL native policy is process-wide; never compile a missing runtime binary.
-    # Legacy optional-input flags do not specialize the executable.
-    cache_key = tuple(config[:5]) + tuple(config[9:])
+    cache_key = config
     with _TND_COMPILED_KERNEL_LOCK:
         compiled = _TND_COMPILED_KERNEL.get(cache_key)
         if compiled is None:
@@ -4810,7 +4730,6 @@ def _run_tnd(inputs, sequences, options) -> tuple[torch.Tensor, ...]:
     if not k.is_contiguous() or not descale_k.is_contiguous():
         raise ValueError("TND K and descale_k must be contiguous")
     logical_k_capacity = int(k.shape[0])
-    pa_block_size = 0  # unused by TND; preserved runner configuration position
     for name, tensor in (
         ("q", q),
         ("w", w),
@@ -4868,7 +4787,6 @@ def _run_tnd(inputs, sequences, options) -> tuple[torch.Tensor, ...]:
     # Compile the candidate-capacity workspace once.  ``logical_k_capacity``
     # is overridden by the per-batch effective used_k in TND.
     full_tokens = CANDIDATE_CAPACITY * CANDIDATE_BLOCK_SIZE
-    split_count = max(1, min(MAX_MERGE_PARTS, TOPK_TRUNK_LEN // int(topk)))
     if metadata is None:
         raise ValueError(
             "Metadata is required; call quant_sparse_lightning_indexer_metadata before this operator"
@@ -4930,8 +4848,10 @@ def _run_tnd(inputs, sequences, options) -> tuple[torch.Tensor, ...]:
     seqused_q_npu = seqused_q if seqused_q is not None else int32_dummy.reshape(-1)[:0]
     cu_k_npu = cu_seqlens_k
     seqused_k_npu = seqused_k if seqused_k is not None else int32_dummy.reshape(-1)[:0]
-    residual_npu = cmp_residual_k if cmp_residual_k is not None else int32_dummy
-    offset_npu = output_idx_offset if output_idx_offset is not None else int32_dummy
+    residual_npu = (
+        cmp_residual_k if cmp_residual_k is not None else int32_dummy.reshape(-1)[:0]
+    )
+    offset_npu = output_idx_offset if output_idx_offset is not None else int32_dummy[:0]
 
     final_sparse_indices = torch.full(
         (query_rows, int(topk)), -1, dtype=torch.int32, device=q.device
@@ -4941,18 +4861,8 @@ def _run_tnd(inputs, sequences, options) -> tuple[torch.Tensor, ...]:
     )
     _get_tnd_compiled_fused_runner(
         tokens,
-        int(topk),
+        _topk_capacity(int(topk)),
         CANDIDATE_CAPACITY,
-        int(mask_mode),
-        int(cmp_ratio),
-        cu_seqlens_q is not None,
-        seqused_q is not None,
-        seqused_k is not None,
-        True,
-        output_idx_offset is not None,
-        pa_block_size,
-        split_count,
-        query_heads,
     )(
         q,
         k.view(int(k.shape[0]), PACKED_D),
@@ -4966,6 +4876,8 @@ def _run_tnd(inputs, sequences, options) -> tuple[torch.Tensor, ...]:
         cu_k_npu,
         seqused_k_npu,
         residual_npu,
+        int(cmp_ratio),
+        int(mask_mode),
         offset_npu,
         staging_key,
         staging_key.view(torch.int8),
