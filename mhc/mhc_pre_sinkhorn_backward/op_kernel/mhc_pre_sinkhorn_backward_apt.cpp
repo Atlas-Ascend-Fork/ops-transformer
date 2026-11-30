@@ -10,10 +10,7 @@
 
 /*!
  * \file mhc_pre_sinkhorn_backward_apt.cpp
- * \brief arch35 与 arch92 共用入口。
- *        两架构复用 arch35 目录下的同一套 Kernel 实现，按 TilingKey 区分：
- *        - 3000 (arch35): KERNEL_TYPE_MIX_AIC_1_2；
- *        - 4000 (arch92): KERNEL_TYPE_MIX_AIC_1_1；
+ * \brief arch35/arch92 共用入口，按 __NPU_ARCH__ 隔离分支，各架构只编译自己的分支。
  */
 
 #include "kernel_operator.h"
@@ -30,10 +27,12 @@ extern "C" __global__ __aicore__ void mhc_pre_sinkhorn_backward(
     GM_ADDR grad_pre, GM_ADDR grad_x, GM_ADDR grad_phi, GM_ADDR grad_alpha, GM_ADDR grad_bias, GM_ADDR grad_pre_mix,
     GM_ADDR workspace, GM_ADDR tiling)
 {
-    // 默认KERNEL_TYPE_MIX_AIC_1_2，TilingKey 4000 按KERNEL_TYPE_MIX_AIC_1_1编译核函数。
-    // 注意：KERNEL_TASK_TYPE 的 key 必须为数字字面量（预编译阶段按正则解析）。
+    // 必须按照架构隔离CV配比：9201/9202 的仅支持 1:1
+#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
+#else
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-    KERNEL_TASK_TYPE(4000, KERNEL_TYPE_MIX_AIC_1_1);
+#endif
     REGISTER_TILING_DEFAULT(MhcPreSinkhornBackwardArch35TilingData);
     GET_TILING_DATA_WITH_STRUCT(MhcPreSinkhornBackwardArch35TilingData, tilingDataValue, tiling);
     const MhcPreSinkhornBackwardArch35TilingData* tilingData = &tilingDataValue;
@@ -68,13 +67,17 @@ extern "C" __global__ __aicore__ void mhc_pre_sinkhorn_backward(
     params.tilingData = tilingData;
 
     // 大小 M 共用同一实例，Stage2 策略由 tilingData->smallM 控制。
-    if (TILING_KEY_IS(MHC_PRE_SINKHORN_BACKWARD_TILING_KEY_ARCH35)) { // arch35
-        MhcPreSinkhornBackwardKernel<DTYPE_X, float32_t, 2U> op;
-        op.Init(params);
-        op.Process();
-    } else if (TILING_KEY_IS(MHC_PRE_SINKHORN_BACKWARD_TILING_KEY_ARCH92)) { // arch92
+#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+    if (TILING_KEY_IS(MHC_PRE_SINKHORN_BACKWARD_TILING_KEY_ARCH92)) { // arch92
         MhcPreSinkhornBackwardKernel<DTYPE_X, float32_t, 1U> op;
         op.Init(params);
         op.Process();
     }
+#else
+    if (TILING_KEY_IS(MHC_PRE_SINKHORN_BACKWARD_TILING_KEY_ARCH35)) { // arch35
+        MhcPreSinkhornBackwardKernel<DTYPE_X, float32_t, 2U> op;
+        op.Init(params);
+        op.Process();
+    }
+#endif
 }
