@@ -443,8 +443,8 @@ aclnnStatus aclnnMlaPreprocess(
     <tr>
       <td>epsilon</td>
       <td>输入</td>
-      <td>表示加在分母上防止除0。</td>
-      <td>-</td>
+      <td>表示加在分母上防止除0。当前仅支持1e-6</td>
+      <td>预留参数，目前只支持1e-6</td>
       <td>double</td>
       <td>-</td>
       <td>-</td>
@@ -960,7 +960,7 @@ int main() {
   int64_t wdqDim = 1536;
   int64_t qRopeDim = 64;
   int64_t kRopeDim = 64;
-  double epsilon = 1e-05;
+  double epsilon = 1e-6;
   int64_t qRotaryCoeff = 2;
   int64_t kRotaryCoeff = 2;
   bool transposeWdq = true;

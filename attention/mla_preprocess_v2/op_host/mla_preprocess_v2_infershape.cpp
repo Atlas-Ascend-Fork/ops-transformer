@@ -55,7 +55,6 @@ constexpr size_t DIM_THREE = 3;
 constexpr size_t DIM_SHAPE_Q = 512;
 constexpr size_t DIM_SHAPE_QR = 64;
 constexpr size_t DIM_SHAPE_Q_CACHE = 576;
-constexpr size_t DIM_SHAPE_Q_DOWN = 1536;
 constexpr int64_t ROPE_HEAD_DIM = 64;
 
 static const gert::Shape* InputOriginShape(gert::InferShapeContext* context, size_t index)
@@ -80,7 +79,7 @@ static bool ShapeEquals(const gert::Shape& shape, const std::initializer_list<in
 
 static void ReportAclnnParamError(const char* opName, const char* message);
 
-static ge::graphStatus CheckMlaPreprocessInferParams(gert::InferShapeContext* context)
+static ge::graphStatus CheckMlaPreprocessInferParams(gert::InferShapeContext* context, int64_t& qLoraRank)
 {
     constexpr int64_t kRopeDimSupported = 64;
     constexpr int64_t kRotaryCoeffSupported = 2;
@@ -190,7 +189,7 @@ static ge::graphStatus CheckMlaPreprocessInferParams(gert::InferShapeContext* co
         ReportAclnnParamError(opName, "deScale0 shape must contain qLoraRank.");
         return ge::GRAPH_FAILED;
     }
-    const int64_t qLoraRank = deScale0Shape->GetDim(0) - kKvLastMerged;
+    qLoraRank = deScale0Shape->GetDim(0) - kKvLastMerged;
     if (qLoraRank < kQLoraRankMin || qLoraRank > kQLoraRankMax || (qLoraRank % kQLoraRankAlign) != 0) {
         ReportAclnnParamError(opName, "qLoraRank must be in range [32, 4096] and aligned to 32.");
         return ge::GRAPH_FAILED;
@@ -285,7 +284,8 @@ static ge::graphStatus CheckRopeInputShapes(gert::InferShapeContext* context, in
 static ge::graphStatus InferShapeMlaPreprocessV2(gert::InferShapeContext* context)
 {
     OP_LOGD(context->GetNodeName(), "Begin to do InferShapeMlaPreprocessV2.");
-    if (CheckMlaPreprocessInferParams(context) != ge::GRAPH_SUCCESS) {
+    int64_t qLoraRank = 0;
+    if (CheckMlaPreprocessInferParams(context, qLoraRank) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     auto attrs = context->GetAttrs();
@@ -320,8 +320,8 @@ static ge::graphStatus InferShapeMlaPreprocessV2(gert::InferShapeContext* contex
     qOutShape->SetDim(1, headNum);
 
     qDownOutShape->SetDimNum(DIM_TWO);
-    qOutShape->SetDim(0, tokenNum);
-    qOutShape->SetDim(1, DIM_SHAPE_Q_DOWN);
+    qDownOutShape->SetDim(0, tokenNum);
+    qDownOutShape->SetDim(1, qLoraRank);
 
     if (cacheMode != 0) {
         gert::Shape* qRopeOutShape = context->GetOutputShape(OUTPUT_Q_ROPE_OUT);
