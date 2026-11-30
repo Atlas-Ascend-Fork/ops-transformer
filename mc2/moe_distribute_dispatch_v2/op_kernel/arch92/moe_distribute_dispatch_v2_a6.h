@@ -2306,7 +2306,7 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     GlobalTensor<int32_t> workspaceGlobal;
     workspaceGlobal.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(recvCntWorkspaceGM_));
     DataCopyPadExtParams<int32_t> copyPadExtParams{false, 0U, 0U, 0U};
-    if (aivId_ == 0) {
+    if (startId_ == 0U) {
         uint32_t localExpertNum = isShareExpertRankFlag_ ? 1 : moeExpertNumPerRank_;
         uint32_t expertTokenPrefixSize = Ceil(localExpertNum * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
         TBuf<> expertTokenPrefixBuf;
@@ -2635,10 +2635,15 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
 template <DISPATCH_V2_A6_TEMPLATE_PARAMS>
 __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::LocalWindowCopy()
 {
-    // 分核负责源专家数量
     tpipe_->Reset();
     TBuf<> cumSumBuf, statusWaitBuf, statusCleanBuf;
-    SplitToCore(rscvStatusNum_, aivNum_, startId_, endId_, sendNum_, true);
+    // 按物理核号从高到低分配连续的接收状态。
+    const uint32_t copyCoreId = aivNum_ - 1U - aivId_;
+    const uint32_t statusPerCore = rscvStatusNum_ / aivNum_;
+    const uint32_t remainder = rscvStatusNum_ % aivNum_;
+    sendNum_ = statusPerCore + (copyCoreId < remainder ? 1U : 0U);
+    startId_ = copyCoreId * statusPerCore + (copyCoreId < remainder ? copyCoreId : remainder);
+    endId_ = startId_ + sendNum_;
     uint32_t firstRequiredPrefixId = startId_ == 0U ? 0U : startId_ - 1U;
     recvCntPrefixStartId_ = firstRequiredPrefixId / UB_ALIGN_DATA_COUNT * UB_ALIGN_DATA_COUNT;
     uint32_t recvCntPrefixNum = sendNum_ == 0U ? 0U : endId_ - recvCntPrefixStartId_;
@@ -2664,7 +2669,7 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     tpipe_->InitBuffer(expertFinishBuf, expInfoSize);
     tpipe_->InitBuffer(expertLeftBuf, expInfoSize);
     uint32_t validExpertInfoExtraSize = 0;
-    if (aivId_ == 0U) {
+    if (startId_ == 0U) {
         uint32_t localExpertNum = isShareExpertRankFlag_ ? 1U : moeExpertNumPerRank_;
         validExpertInfoExtraSize = Ceil(localExpertNum * sizeof(int32_t), UB_ALIGN) * UB_ALIGN +
                                    Ceil(moeExpertNumPerRank_ * sizeof(int64_t), UB_ALIGN) * UB_ALIGN;
