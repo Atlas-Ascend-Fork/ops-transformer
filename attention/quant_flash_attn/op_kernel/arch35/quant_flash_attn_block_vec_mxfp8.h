@@ -123,7 +123,6 @@ public:
         (layout == LayOutTypeEnum::LAYOUT_TND || layout == LayOutTypeEnum::LAYOUT_NTD) ? GmFormat::LSE_N2GT :
                                                                                          GmFormat::LSE_BN2GS1;
     static constexpr bool LSE_WITH_ZERO_HEAD = (layout == LayOutTypeEnum::LAYOUT_TND);
-    FaGmTensor<float, LSE_FORMAT, int32_t, LSE_WITH_ZERO_HEAD> lseGmTensor_;
 
     static constexpr bool POST_QUANT = !IsSameType<OUTPUT_T, half>::value && !IsSameType<OUTPUT_T, bfloat16_t>::value &&
                                        !IsSameType<OUTPUT_T, float>::value;
@@ -197,6 +196,7 @@ public:
     GlobalTensor<half> attentionOutInitGm_;
     GlobalTensor<float> softmaxLseGm_;
     GlobalTensor<float> sinkGm_;
+    FaGmTensor<float, LSE_FORMAT, int32_t, LSE_WITH_ZERO_HEAD> lseGmTensor_;
 
     GlobalTensor<int32_t> actualSeqLengthsGmQ_;
     using QSeqParserType =
@@ -208,14 +208,19 @@ public:
     {
         this->qActSeqLensParser_ = &qParser;
         if (constInfo_.isSoftmaxLseEnable) {
-            lseGmTensor_.gmTensor = softmaxLseGm_;
-            uint32_t n2Size = USE_DN ? constInfo_.realN2Size : constInfo_.n2Size;
-            uint32_t gSize = USE_DN ? constInfo_.realGSize : constInfo_.gSize;
-            if constexpr (layout == LayOutTypeEnum::LAYOUT_TND || layout == LayOutTypeEnum::LAYOUT_NTD) {
-                lseGmTensor_.offsetCalculator.Init(constInfo_.t1Size, n2Size, gSize, qParser);
-            } else {
-                lseGmTensor_.offsetCalculator.Init(constInfo_.bSize, n2Size, gSize, constInfo_.s1Size, qParser);
-            }
+            InitLseGmTensor();
+        }
+    }
+
+    __aicore__ inline void InitLseGmTensor()
+    {
+        lseGmTensor_.gmTensor = softmaxLseGm_;
+        uint32_t n2Size = USE_DN ? constInfo_.realN2Size : constInfo_.n2Size;
+        uint32_t gSize = USE_DN ? constInfo_.realGSize : constInfo_.gSize;
+        if constexpr (layout == LayOutTypeEnum::LAYOUT_TND || layout == LayOutTypeEnum::LAYOUT_NTD) {
+            lseGmTensor_.offsetCalculator.Init(constInfo_.t1Size, n2Size, gSize, *qActSeqLensParser_);
+        } else {
+            lseGmTensor_.offsetCalculator.Init(constInfo_.bSize, n2Size, gSize, constInfo_.s1Size, *qActSeqLensParser_);
         }
     }
 
@@ -867,25 +872,18 @@ public:
     {
         // sink 全路径前置注入(含 V-tail: DnTail 首块已恒 Update 消费初值), 无收尾注入。
         if constexpr (FLASH_DECODE) {
-            if (constInfo_.enableFlashDecode) {
-                if (runInfo.isS2SplitCore) {
-                    ComputeLogSumExpAndCopyToGm(runInfo, sumUb, maxUb);
-                }
+            if (constInfo_.enableFlashDecode && runInfo.isS2SplitCore) {
+                ComputeLogSumExpAndCopyToGm(runInfo, sumUb, maxUb);
             }
         }
 
-        if constexpr (FLASH_DECODE) {
-            if (constInfo_.enableFlashDecode) {
-                if (!runInfo.isS2SplitCore && constInfo_.isSoftmaxLseEnable) {
+        // 每个 kernel 实例只保留一个 LSE 搬出调用点, 避免内联后代码在多个分支里重复
+        if (constInfo_.isSoftmaxLseEnable) {
+            if constexpr (FLASH_DECODE) {
+                if (!constInfo_.enableFlashDecode || !runInfo.isS2SplitCore) {
                     SoftmaxLseCopyOut(sumUb, maxUb, runInfo);
                 }
             } else {
-                if (constInfo_.isSoftmaxLseEnable) {
-                    SoftmaxLseCopyOut(sumUb, maxUb, runInfo);
-                }
-            }
-        } else {
-            if (constInfo_.isSoftmaxLseEnable) {
                 SoftmaxLseCopyOut(sumUb, maxUb, runInfo);
             }
         }
