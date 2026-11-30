@@ -103,12 +103,6 @@ def _constant_input(shape, value, dtype, device):
         return cached
 
 
-def _default_topk_length(indices):
-    return _constant_input(
-        indices.shape[:-1], indices.shape[-1], torch.int32, indices.device
-    )
-
-
 def _get_cube_core_num(device=None):
     """Number of complete 1:2 MIX blocks available to the Ascend 950 kernel."""
     # AOT discovery loads this module outside the Torch package.
@@ -4060,6 +4054,11 @@ def _validate_inputs(
         _validate_indices(
             ori_sparse_indices, name="ori_sparse_indices", query_shape=query_shape
         )
+        if ori_topk_length is None:
+            raise ValueError(
+                "Invalid input: ori_topk_length is required when ori_mask_mode=0 "
+                "and ori_sparse_indices is provided"
+            )
         _validate_lengths(
             ori_topk_length, name="ori_topk_length", query_shape=query_shape
         )
@@ -4078,6 +4077,11 @@ def _validate_inputs(
         _validate_indices(
             cmp_sparse_indices, name="cmp_sparse_indices", query_shape=query_shape
         )
+        if cmp_topk_length is None:
+            raise ValueError(
+                "Invalid input: cmp_topk_length is required when cmp_mask_mode=0 "
+                "and cmp_sparse_indices is provided"
+            )
         _validate_lengths(
             cmp_topk_length, name="cmp_topk_length", query_shape=query_shape
         )
@@ -4824,11 +4828,6 @@ def _mixed_quant_sparse_flash_mla_out(
     if layout_q == "BSND":
         batch, seq = q.shape[:2]
         cu_seqlens_q = _bsnd_query_spans(batch, seq, q.device)
-        if seqused_q is not None:
-            if has_ori and ori_topk_length is None:
-                ori_topk_length = _default_topk_length(ori_sparse_indices)
-            if has_cmp and cmp_topk_length is None:
-                cmp_topk_length = _default_topk_length(cmp_sparse_indices)
         ori_topk_length = _flatten_bsnd_lengths(ori_topk_length, seqused_q)
         cmp_topk_length = _flatten_bsnd_lengths(cmp_topk_length, seqused_q)
         q, out = q.view(batch * seq, n1, D), out.view(batch * seq, n1, D)
@@ -4853,13 +4852,7 @@ def _mixed_quant_sparse_flash_mla_out(
             ori_kv = ori_kv.view(ori_kv.shape[0], 1, N2, KV_ROW_BYTES_ORI)
         if has_cmp:
             cmp_kv = cmp_kv.view(cmp_kv.shape[0], 1, N2, KV_ROW_BYTES_CMP)
-    # Missing lengths mean all K columns are active. Reuse immutable default
-    # inputs so present/missing lengths share a signature and the hot device
-    # path does not gain a per-query presence branch or a repeated fill op.
-    if has_ori and ori_topk_length is None:
-        ori_topk_length = _default_topk_length(ori_sparse_indices)
-    if has_cmp and cmp_topk_length is None:
-        cmp_topk_length = _default_topk_length(cmp_sparse_indices)
+    # topk lengths are validated as required for each active side above.
     # A -inf sink contributes zero softmax mass. Supplying the immutable
     # sentinel lets provided/absent sinks use the same compiled signature.
     if sinks is None:

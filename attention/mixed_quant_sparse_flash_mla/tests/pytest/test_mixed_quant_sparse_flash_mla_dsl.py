@@ -355,16 +355,10 @@ def _call_public(
     kwargs,
     cu_q_cpu,
     *,
-    omit_ori_length=False,
-    omit_cmp_length=False,
     api=OPS,
 ):
     """Exercise the public metadata producer and the mode-4 attention route."""
     kwargs = dict(kwargs)
-    if omit_ori_length:
-        kwargs.pop("ori_topk_length")
-    if omit_cmp_length:
-        kwargs.pop("cmp_topk_length")
     kwargs["metadata"] = _library_metadata(kwargs, api)
     assert kwargs["metadata"].shape == (_mixed_mla._get_smla_metadata_size(None),)
     frontend = import_module(
@@ -456,8 +450,6 @@ def run_prepared(
     actual, actual_lse = _call_public(
         kwargs,
         case["cu_seqlens_q"],
-        omit_ori_length=p.get("omit_ori_topk_length", False),
-        omit_cmp_length=p.get("omit_cmp_topk_length", False),
         api=api,
     )
     if kwargs["return_softmax_lse"]:
@@ -781,6 +773,36 @@ def test_dsl_all_tnd_padding(layout_kv, has_sinks):
         spans=[0, 4, 0, 3],
         used=[0, 0, 0, 0],
     )
+
+
+def _minimal_validation_kwargs():
+    q = torch.empty((1, N1, D), dtype=torch.bfloat16)
+    return dict(
+        q=q,
+        quant_mode=4,
+        layout_q="TND",
+        layout_kv="PA_BBND",
+        cu_seqlens_q=torch.tensor([0, 1], dtype=torch.int32),
+        ori_kv=torch.empty((1, 128, 1, KV_ROW_BYTES_ORI), dtype=torch.uint8),
+        ori_block_table=torch.tensor([[0]], dtype=torch.int32),
+        ori_sparse_indices=torch.zeros((1, 1, 128), dtype=torch.int32),
+        ori_topk_length=torch.ones((1, 1), dtype=torch.int32),
+        cmp_kv=torch.empty((1, 128, 1, KV_ROW_BYTES_CMP), dtype=torch.uint8),
+        cmp_block_table=torch.tensor([[0]], dtype=torch.int32),
+        cmp_sparse_indices=torch.zeros((1, 1, 128), dtype=torch.int32),
+        cmp_topk_length=torch.ones((1, 1), dtype=torch.int32),
+    )
+
+
+@pytest.mark.parametrize("side", ("ori", "cmp"))
+def test_dsl_rejects_missing_topk_lengths(side):
+    dsl = import_module(
+        f"{OPS.__name__}.ops.attention.mixed_quant_sparse_flash_mla.op_dsl.mixed_quant_sparse_flash_mla"
+    )
+    kwargs = _minimal_validation_kwargs()
+    kwargs.pop(f"{side}_topk_length")
+    with pytest.raises(ValueError, match=f"{side}_topk_length is required"):
+        dsl._validate_inputs(**kwargs)
 
 
 @pytest.mark.parametrize("layout_kv", ("TND", "PA_BBND"))
@@ -1247,9 +1269,6 @@ def _check_layout(
         ):
             if name in kwargs:
                 kwargs[name] = kwargs[name].view(batch, seq, *kwargs[name].shape[1:])
-    for side in sides:
-        if omit_lengths or side in omit_length_sides:
-            kwargs.pop(f"{side}_topk_length", None)
     if not has_sinks and sink_form == "omitted":
         kwargs.pop("sinks")
     kwargs["metadata"] = _library_metadata(kwargs)
@@ -1454,6 +1473,8 @@ def test_dsl_rejects_invalid_common_inputs(overrides, message):
         cmp_kv=torch.empty((1, 128, 1, KV_ROW_BYTES_CMP), dtype=torch.uint8),
         ori_sparse_indices=torch.zeros((1, 1, 1, 1), dtype=torch.int32),
         cmp_sparse_indices=torch.zeros((1, 1, 1, 1), dtype=torch.int32),
+        ori_topk_length=torch.ones((1, 1, 1), dtype=torch.int32),
+        cmp_topk_length=torch.ones((1, 1, 1), dtype=torch.int32),
         metadata=torch.zeros(2048, dtype=torch.int32),
     )
     kwargs.update(overrides)
@@ -1506,6 +1527,7 @@ def test_dsl_bsnd_library_metadata():
             4,
             ori_kv=kv,
             ori_sparse_indices=indices,
+            ori_topk_length=lengths,
             metadata=metadata,
             return_softmax_lse=True,
         )

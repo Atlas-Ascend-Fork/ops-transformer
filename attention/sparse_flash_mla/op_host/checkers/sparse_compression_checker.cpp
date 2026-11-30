@@ -137,16 +137,30 @@ ge::graphStatus SparseCompressionChecker::CheckParaExistence(const CheckContext&
                                 "but got cmp_mask_mode=") +
                         std::to_string(context.cmpMaskMode) + ", cmp_ratio=" + std::to_string(context.cmpRatio)),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(context.oriSparseIndices.present && context.oriMaskMode == 0 && !context.oriTopkLength.present,
+    const bool oriTopkLengthAllowed = context.oriMaskMode == 0 && context.oriSparseIndices.present;
+    const bool cmpTopkLengthAllowed = context.cmpMaskMode == 0 && context.cmpSparseIndices.present;
+    OP_CHECK_IF(oriTopkLengthAllowed && !context.oriTopkLength.present,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     Op(context), "ori_topk_length",
                     "Ori_topk_length is required when ori_sparse_indices is present and ori_mask_mode is 0"),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(context.cmpSparseIndices.present && context.cmpMaskMode == 0 && !context.cmpTopkLength.present,
+    OP_CHECK_IF(cmpTopkLengthAllowed && !context.cmpTopkLength.present,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     Op(context), "cmp_topk_length",
                     "Cmp_topk_length is required when cmp_sparse_indices is present and cmp_mask_mode is 0"),
                 return ge::GRAPH_FAILED);
+    if (context.npuArch != NpuArch::DAV_2201) {
+        OP_CHECK_IF(context.oriTopkLength.present && !oriTopkLengthAllowed,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        Op(context), "ori_topk_length",
+                        "Ori_topk_length is only allowed when ori_sparse_indices is present and ori_mask_mode is 0"),
+                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(context.cmpTopkLength.present && !cmpTopkLengthAllowed,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        Op(context), "cmp_topk_length",
+                        "Cmp_topk_length is only allowed when cmp_sparse_indices is present and cmp_mask_mode is 0"),
+                    return ge::GRAPH_FAILED);
+    }
     return ge::GRAPH_SUCCESS;
 }
 
