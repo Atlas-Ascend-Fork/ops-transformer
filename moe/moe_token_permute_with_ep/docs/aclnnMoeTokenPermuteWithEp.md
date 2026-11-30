@@ -242,16 +242,16 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <tr>
         <td>ACLNN_ERR_PARAM_NULLPTR</td>
         <td>161001</td>
-        <td>输入和输出的Tensor是空指针。</td>
+        <td>必选输入或必选输出的Tensor是空指针。</td>
       </tr>
       <tr>
         <td>ACLNN_ERR_PARAM_INVALID</td>
         <td>161002</td>
-        <td>输入和输出的数据类型或数据格式不在支持的范围内。</td>
+        <td>必选输入或必选输出的数据类型或数据格式不在支持的范围内。</td>
       </tr>
       <tr>
-        <td rowspan="11">ACLNN_ERR_INNER_TILING_ERROR</td>
-        <td rowspan="11">561002</td>
+        <td rowspan="13">ACLNN_ERR_INNER_TILING_ERROR</td>
+        <td rowspan="13">561002</td>
         <td>tokens的shape维度不为2。</td>
       </tr>
       <tr>
@@ -279,6 +279,12 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
         <td>传入probsOptional时，其shape维度与indices不一致，或第一维与tokens的第一维不一致。</td>
       </tr>
       <tr>
+        <td>传入probsOptional时，其shape包含0维。</td>
+      </tr>
+      <tr>
+        <td>传入probsOptional时，其数据类型不在支持范围内（BFLOAT16、FLOAT16、FLOAT32），或与tokens的数据类型不一致。</td>
+      </tr>
+      <tr>
         <td>输出permuteTokensOut、sortedIndicesOut、permuteProbsOut的shape与推导结果不一致。</td>
       </tr>
       <tr>
@@ -286,6 +292,10 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       </tr>
     </tbody>
   </table>
+
+- **说明：**
+  - 161001仅适用于必选输入/输出为空指针；probsOptional、rangeOptional为可选参数，传入空指针属合法用法，按缺省逻辑处理。
+  - 161002仅适用于必选输入/输出的数据类型或数据格式校验；可选输入probsOptional的数据类型在tiling阶段校验，不满足时按561002返回。
 
 ## aclnnMoeTokenPermuteWithEp
 

@@ -240,26 +240,60 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <tr>
         <td>ACLNN_ERR_PARAM_NULLPTR</td>
         <td>161001</td>
-        <td>The input or output tensor is a null pointer.</td>
+        <td>A required input or required output tensor is a null pointer.</td>
       </tr>
       <tr>
         <td>ACLNN_ERR_PARAM_INVALID</td>
         <td>161002</td>
-        <td>The data type or data format of the input or output is out of the supported range.</td>
+        <td>The data type or data format of a required input or required output is out of the supported range.</td>
       </tr>
       <tr>
-        <td rowspan="3">ACLNN_ERR_INNER_TILING_ERROR</td>
-        <td rowspan="3">561002</td>
+        <td rowspan="13">ACLNN_ERR_INNER_TILING_ERROR</td>
+        <td rowspan="13">561002</td>
         <td>The shape dimension of tokens is not 2.</td>
       </tr>
       <tr>
+        <td>The first dimension of tokens or indices is 0 (empty tensors are not supported).</td>
+      </tr>
+      <tr>
+        <td>The hidden_size (the second dimension) of tokens is not greater than 0, or hidden_size is so large that integer overflow occurs.</td>
+      </tr>
+      <tr>
         <td>The shape of indices is not 1D or 2D, or the first dimension of indices is not equal to the first dimension of tokens when paddedMode is false.</td>
+      </tr>
+      <tr>
+        <td>The topK (the size of the last dimension of indices) is out of the range [1, 512].</td>
+      </tr>
+      <tr>
+        <td>The number of elements of indices (num_tokens * topK) is greater than or equal to 16777215.</td>
+      </tr>
+      <tr>
+        <td>The size of rangeOptional is not 2 when rangeOptional is not empty.</td>
+      </tr>
+      <tr>
+        <td>rangeOptional (or numOutTokens when rangeOptional is empty) does not satisfy that both start and end are within [0, num_tokens*topK].</td>
+      </tr>
+      <tr>
+        <td>When probsOptional is passed in, its shape dimension is inconsistent with that of indices, or its first dimension is inconsistent with the first dimension of tokens.</td>
+      </tr>
+      <tr>
+        <td>When probsOptional is passed in, its shape contains a zero dimension.</td>
+      </tr>
+      <tr>
+        <td>When probsOptional is passed in, its data type is not within the supported range (BFLOAT16, FLOAT16, FLOAT32), or is inconsistent with the data type of tokens.</td>
+      </tr>
+      <tr>
+        <td>The shapes of the outputs permuteTokensOut, sortedIndicesOut, and permuteProbsOut are inconsistent with the inferred results.</td>
       </tr>
       <tr>
         <td>paddedMode is true (not supported yet).</td>
       </tr>
     </tbody>
   </table>
+
+- **Notes:**
+  - 161001 applies only to null pointers of required inputs/outputs. probsOptional and rangeOptional are optional parameters; passing nullptr is a valid usage and is handled by the default logic.
+  - 161002 applies only to the data type or data format of required inputs/outputs. The data type of the optional input probsOptional is validated during tiling; if it is invalid, 561002 is returned.
 
 ## aclnnMoeTokenPermuteWithEp
 
