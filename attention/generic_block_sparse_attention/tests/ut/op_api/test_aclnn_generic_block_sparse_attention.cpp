@@ -190,13 +190,11 @@ TEST_F(aclnn_generic_block_sparse_attention_ut, mxfp4_paged_workspace_with_indep
     }
 }
 
-// ============================================================================
-// Case 1: normal TND + PA_BBND smoke
-// ============================================================================
-TEST_F(aclnn_generic_block_sparse_attention_ut, normal)
+namespace {
+aclnnStatus QueryPagedWorkspaceWithFormats(aclFormat queryFormat, aclFormat keyFormat)
 {
-    auto query = TensorDesc({kT, kN1, kD}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-1, 1);
-    auto key = TensorDesc({kMaxBlocks, kBlockSize, kN2, kD}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-1, 1);
+    auto query = TensorDesc({kT, kN1, kD}, ACL_FLOAT16, queryFormat).ValueRange(-1, 1);
+    auto key = TensorDesc({kMaxBlocks, kBlockSize, kN2, kD}, ACL_FLOAT16, keyFormat).ValueRange(-1, 1);
     auto value = TensorDesc({kMaxBlocks, kBlockSize, kN2, kD}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-1, 1);
     auto sparseBlockIdx = TensorDesc({kN2, kTotalQBlocks, kTopK}, ACL_INT32, ACL_FORMAT_ND).Value(vector<int32_t>{0});
     auto sparseBlockCount = TensorDesc({kN2, kTotalQBlocks}, ACL_INT32, ACL_FORMAT_ND).Value(vector<int32_t>{1});
@@ -244,8 +242,29 @@ TEST_F(aclnn_generic_block_sparse_attention_ut, normal)
                         OUTPUT(attentionOut, nullptr));
 
     uint64_t workspaceSize = 0;
-    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
-    EXPECT_EQ(aclRet, ACLNN_SUCCESS);
+    return ut.TestGetWorkspaceSize(&workspaceSize);
+}
+} // namespace
+
+TEST_F(aclnn_generic_block_sparse_attention_ut, normal)
+{
+    EXPECT_EQ(QueryPagedWorkspaceWithFormats(ACL_FORMAT_ND, ACL_FORMAT_ND), ACLNN_SUCCESS);
+}
+
+TEST_F(aclnn_generic_block_sparse_attention_ut, nd_compatible_storage_formats)
+{
+    for (aclFormat format : {ACL_FORMAT_NCL, ACL_FORMAT_NCHW, ACL_FORMAT_NCDHW}) {
+        SCOPED_TRACE(static_cast<int>(format));
+        EXPECT_EQ(QueryPagedWorkspaceWithFormats(format, ACL_FORMAT_ND), ACLNN_SUCCESS);
+    }
+    EXPECT_EQ(QueryPagedWorkspaceWithFormats(ACL_FORMAT_ND, ACL_FORMAT_NCHW), ACLNN_SUCCESS);
+}
+
+TEST_F(aclnn_generic_block_sparse_attention_ut, unsupported_storage_formats_are_warning_only)
+{
+    EXPECT_EQ(QueryPagedWorkspaceWithFormats(ACL_FORMAT_NC1HWC0, ACL_FORMAT_ND), ACLNN_SUCCESS);
+    EXPECT_EQ(QueryPagedWorkspaceWithFormats(ACL_FORMAT_ND, ACL_FORMAT_NC1HWC0), ACLNN_SUCCESS);
+    EXPECT_EQ(QueryPagedWorkspaceWithFormats(ACL_FORMAT_NHWC, ACL_FORMAT_ND), ACLNN_SUCCESS);
 }
 
 TEST_F(aclnn_generic_block_sparse_attention_ut, int8_dense_tnd_workspace)
