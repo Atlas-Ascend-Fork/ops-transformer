@@ -193,7 +193,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
         <td>
           <ul>
             <li>不支持空Tensor</li>
-            <li>dtype为INT8（量化场景）：需为per-tensor量化输入；非量化输出时必传dequantScaleWUqQrOptional；量化输出时必传dequantScaleWUqQrOptional、quantScaleCkvOptional、quantScaleCkrOptional；smoothScalesCqOptional可选传</li>
+            <li>dtype为INT8（量化场景）：非量化输出时必传dequantScaleWUqQrOptional；量化输出时必传dequantScaleWUqQrOptional、quantScaleCkvOptional、quantScaleCkrOptional；smoothScalesCqOptional可选传</li>
             <li>dtype为BFLOAT16（非量化场景）：dequantScaleWUqQrOptional、quantScaleCkvOptional、quantScaleCkrOptional、smoothScalesCqOptional必须传空指针</li>
           </ul>
         </td>
@@ -328,7 +328,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
         </td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>- BS合轴：(T)<br>- BS非合轴：(B*S,1)</td>
+        <td>- BS合轴：(T,1)<br>- BS非合轴：(B*S,1)</td>
         <td>×</td>
       </tr>
       <tr>
@@ -476,7 +476,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>- BS合轴：(T,1)<br>- BS非合轴：(B*S,1)</td>
+        <td>- BS合轴：(T,N,1)<br>- BS非合轴：(B*S,N,1)</td>
         <td>×</td>
       </tr>
       <tr>
@@ -1209,7 +1209,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
       std::vector<int64_t> dequantScaleWUqQrShape = {1, 6144};    // 1, N*(D+Dr)
       std::vector<int64_t> dequantScaleWDkvKrShape = {1,576};     // 1, Hckv+Dr
       std::vector<int64_t> quantScaleCkvShape = {1, 512};         // 1, Hckv
-      std::vector<int64_t> smoothScaleCqShape = {1, 1536};        // 1, Hcq
+      std::vector<int64_t> smoothScalesCqShape = {1, 1536};        // 1, Hcq
       std::vector<int64_t> queryShape = {8, 1, 32, 512};          // B,S,N,Hckv
       std::vector<int64_t> queryRopeShape = {8, 1, 32, 64};       // B,S,N,Dr
       std::vector<int64_t> dequantScaleQNopeShape = {8, 32, 1};   // B*S, N, 1
@@ -1234,7 +1234,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
       void* dequantScaleWUqQrDeviceAddr = nullptr;
       void* dequantScaleWDkvKrDeviceAddr = nullptr;
       void* quantScaleCkvDeviceAddr = nullptr;
-      void* smoothScaleCqDeviceAddr = nullptr;
+      void* smoothScalesCqDeviceAddr = nullptr;
       void* queryDeviceAddr = nullptr;
       void* queryRopeDeviceAddr = nullptr;
       void* dequantScaleQNopeDeviceAddr = nullptr;
@@ -1256,7 +1256,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
       void* dequantScaleWUqQrHostAddr = nullptr;
       void* dequantScaleWDkvKrHostAddr = nullptr;
       void* quantScaleCkvHostAddr = nullptr;
-      void* smoothScaleCqHostAddr = nullptr;
+      void* smoothScalesCqHostAddr = nullptr;
       void* queryHostAddr = nullptr;
       void* queryRopeHostAddr = nullptr;
       void* dequantScaleQNopeHostAddr = nullptr;
@@ -1278,7 +1278,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
       aclTensor* dequantScaleWUqQr = nullptr;
       aclTensor* dequantScaleWDkvKr = nullptr;
       aclTensor* quantScaleCkv = nullptr;
-      aclTensor* smoothScaleCq = nullptr;
+      aclTensor* smoothScalesCq = nullptr;
       aclTensor* query = nullptr;
       aclTensor* queryRope = nullptr;
       aclTensor* dequantScaleQNope = nullptr;
@@ -1342,8 +1342,8 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
       // 创建quantScaleCkv aclTensor
       ret = CreateAclTensorND(quantScaleCkvShape, &quantScaleCkvDeviceAddr, &quantScaleCkvHostAddr, aclDataType::ACL_FLOAT, &quantScaleCkv);
       CHECK_RET(ret == ACL_SUCCESS, return ret);
-      // 创建smoothScaleCq aclTensor
-      ret = CreateAclTensorND(smoothScaleCqShape, &smoothScaleCqDeviceAddr, &smoothScaleCqHostAddr, aclDataType::ACL_FLOAT, &smoothScaleCq);
+      // 创建smoothScalesCq aclTensor
+      ret = CreateAclTensorND(smoothScalesCqShape, &smoothScalesCqDeviceAddr, &smoothScalesCqHostAddr, aclDataType::ACL_FLOAT, &smoothScalesCq);
       CHECK_RET(ret == ACL_SUCCESS, return ret);
       // 创建query aclTensor
       ret = CreateAclTensorND(queryShape, &queryDeviceAddr, &queryHostAddr, aclDataType::ACL_INT8, &query);
@@ -1360,7 +1360,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
       aclOpExecutor* executor = nullptr;
       // 调用aclnnMlaPrologV2WeightNz第一段接口
       ret = aclnnMlaPrologV2WeightNzGetWorkspaceSize(tokenX, weightDq, weightUqQr, weightUk, weightDkvKr, rmsnormGammaCq, rmsnormGammaCkv, ropeSin, ropeCos, cacheIndex, kvCache, krCache,
-        dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, dequantScaleWDkvKr, quantScaleCkv, nullptr, smoothScaleCq, rmsnormEpsilonCq, rmsnormEpsilonCkv, cacheMode,
+        dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, dequantScaleWDkvKr, quantScaleCkv, nullptr, smoothScalesCq, rmsnormEpsilonCq, rmsnormEpsilonCkv, cacheMode,
         query, queryRope, dequantScaleQNope, &workspaceSize, &executor);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMlaPrologV2WeightNzGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
       // 根据第一段接口计算出的workspaceSize申请device内存
@@ -1379,8 +1379,8 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
 
       // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
       auto size = GetShapeSize(queryShape);
-      std::vector<float> resultData(size, 0);
-      ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(float),
+      std::vector<int8_t> resultData(size, 0);
+      ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(int8_t),
                         ACL_MEMCPY_DEVICE_TO_HOST);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
 
@@ -1402,7 +1402,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
       aclDestroyTensor(dequantScaleWUqQr);
       aclDestroyTensor(dequantScaleWDkvKr);
       aclDestroyTensor(quantScaleCkv);
-      aclDestroyTensor(smoothScaleCq);
+      aclDestroyTensor(smoothScalesCq);
       aclDestroyTensor(query);
       aclDestroyTensor(queryRope);
       aclDestroyTensor(dequantScaleQNope);
@@ -1425,7 +1425,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
       aclrtFree(dequantScaleWUqQrDeviceAddr);
       aclrtFree(dequantScaleWDkvKrDeviceAddr);
       aclrtFree(quantScaleCkvDeviceAddr);
-      aclrtFree(smoothScaleCqDeviceAddr);
+      aclrtFree(smoothScalesCqDeviceAddr);
       aclrtFree(queryDeviceAddr);
       aclrtFree(queryRopeDeviceAddr);
       aclrtFree(dequantScaleQNopeDeviceAddr);
@@ -1448,7 +1448,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
       aclrtFree(dequantScaleWUqQrHostAddr);
       aclrtFree(dequantScaleWDkvKrHostAddr);
       aclrtFree(quantScaleCkvHostAddr);
-      aclrtFree(smoothScaleCqHostAddr);
+      aclrtFree(smoothScalesCqHostAddr);
       aclrtFree(queryHostAddr);
       aclrtFree(queryRopeHostAddr);
       aclrtFree(dequantScaleQNopeHostAddr);

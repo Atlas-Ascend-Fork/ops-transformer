@@ -183,7 +183,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
         <td>The upsampling weight matrix <i>W<sup>UQ</sup></i> and position encoding weight matrix <i>W<sup>QR</sup></i> used in the formula to compute the Query.</td>
         <td>          <ul>
             <li>Empty tensors are not supported</li>
-            <li>dtype is INT8 (quantized use case): must be a per-tensor quantized input; if the output is non-quantized, dequantScaleWUqQrOptional is required; if the output is quantized, dequantScaleWUqQrOptional, quantScaleCkvOptional, and quantScaleCkrOptional are required; smoothScalesCqOptional is optional</li>
+            <li>dtype is INT8 (quantized use case): if the output is non-quantized, dequantScaleWUqQrOptional is required; if the output is quantized, dequantScaleWUqQrOptional, quantScaleCkvOptional, and quantScaleCkrOptional are required; smoothScalesCqOptional is optional</li>
             <li>dtype is BFLOAT16 (non-quantized use case): a null pointer must be passed for dequantScaleWUqQrOptional, quantScaleCkvOptional, quantScaleCkrOptional, and smoothScalesCqOptional</li>
           </ul>
         </td>
@@ -307,7 +307,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
         <td>The data format supports ND.</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>- BS concatenated axis: (T)<br>- BS non-concatenated axis: (B*S,1)</td>
+        <td>- BS concatenated axis: (T,1)<br>- BS non-concatenated axis: (B*S,1)</td>
         <td>×</td>
       </tr>
       <tr>
@@ -446,7 +446,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>- BS concatenated axis: (T,1)<br>- BS non-concatenated axis: (B*S,1)</td>
+        <td>- BS concatenated axis: (T,N,1)<br>- BS non-concatenated axis: (B*S,N,1)</td>
         <td>×</td>
       </tr>
       <tr>
@@ -1172,7 +1172,7 @@ The sample code for <term>Atlas A2 products</term> and <term>Atlas A3 products</
       std::vector<int64_t> dequantScaleWUqQrShape = {1, 6144};    // 1, N*(D+Dr)
       std::vector<int64_t> dequantScaleWDkvKrShape = {1,576};     // 1, Hckv+Dr
       std::vector<int64_t> quantScaleCkvShape = {1, 512};         // 1, Hckv
-      std::vector<int64_t> smoothScaleCqShape = {1, 1536};        // 1, Hcq
+      std::vector<int64_t> smoothScalesCqShape = {1, 1536};        // 1, Hcq
       std::vector<int64_t> queryShape = {8, 1, 32, 512};          // B,S,N,Hckv
       std::vector<int64_t> queryRopeShape = {8, 1, 32, 64};       // B,S,N,Dr
       std::vector<int64_t> dequantScaleQNopeShape = {8, 32, 1};   // B*S, N, 1
@@ -1197,7 +1197,7 @@ The sample code for <term>Atlas A2 products</term> and <term>Atlas A3 products</
       void* dequantScaleWUqQrDeviceAddr = nullptr;
       void* dequantScaleWDkvKrDeviceAddr = nullptr;
       void* quantScaleCkvDeviceAddr = nullptr;
-      void* smoothScaleCqDeviceAddr = nullptr;
+      void* smoothScalesCqDeviceAddr = nullptr;
       void* queryDeviceAddr = nullptr;
       void* queryRopeDeviceAddr = nullptr;
       void* dequantScaleQNopeDeviceAddr = nullptr;
@@ -1219,7 +1219,7 @@ The sample code for <term>Atlas A2 products</term> and <term>Atlas A3 products</
       void* dequantScaleWUqQrHostAddr = nullptr;
       void* dequantScaleWDkvKrHostAddr = nullptr;
       void* quantScaleCkvHostAddr = nullptr;
-      void* smoothScaleCqHostAddr = nullptr;
+      void* smoothScalesCqHostAddr = nullptr;
       void* queryHostAddr = nullptr;
       void* queryRopeHostAddr = nullptr;
       void* dequantScaleQNopeHostAddr = nullptr;
@@ -1241,7 +1241,7 @@ The sample code for <term>Atlas A2 products</term> and <term>Atlas A3 products</
       aclTensor* dequantScaleWUqQr = nullptr;
       aclTensor* dequantScaleWDkvKr = nullptr;
       aclTensor* quantScaleCkv = nullptr;
-      aclTensor* smoothScaleCq = nullptr;
+      aclTensor* smoothScalesCq = nullptr;
       aclTensor* query = nullptr;
       aclTensor* queryRope = nullptr;
       aclTensor* dequantScaleQNope = nullptr;
@@ -1305,8 +1305,8 @@ The sample code for <term>Atlas A2 products</term> and <term>Atlas A3 products</
       // Create quantScaleCkv aclTensor.
       ret = CreateAclTensorND(quantScaleCkvShape, &quantScaleCkvDeviceAddr, &quantScaleCkvHostAddr, aclDataType::ACL_FLOAT, &quantScaleCkv);
       CHECK_RET(ret == ACL_SUCCESS, return ret);
-      // Create smoothScaleCq aclTensor.
-      ret = CreateAclTensorND(smoothScaleCqShape, &smoothScaleCqDeviceAddr, &smoothScaleCqHostAddr, aclDataType::ACL_FLOAT, &smoothScaleCq);
+      // Create smoothScalesCq aclTensor.
+      ret = CreateAclTensorND(smoothScalesCqShape, &smoothScalesCqDeviceAddr, &smoothScalesCqHostAddr, aclDataType::ACL_FLOAT, &smoothScalesCq);
       CHECK_RET(ret == ACL_SUCCESS, return ret);
       // Create query aclTensor.
       ret = CreateAclTensorND(queryShape, &queryDeviceAddr, &queryHostAddr, aclDataType::ACL_INT8, &query);
@@ -1323,7 +1323,7 @@ The sample code for <term>Atlas A2 products</term> and <term>Atlas A3 products</
       aclOpExecutor* executor = nullptr;
       // Call the first-phase API of aclnnMlaPrologV2WeightNz.
       ret = aclnnMlaPrologV2WeightNzGetWorkspaceSize(tokenX, weightDq, weightUqQr, weightUk, weightDkvKr, rmsnormGammaCq, rmsnormGammaCkv, ropeSin, ropeCos, cacheIndex, kvCache, krCache,
-        dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, dequantScaleWDkvKr, quantScaleCkv, nullptr, smoothScaleCq, rmsnormEpsilonCq, rmsnormEpsilonCkv, cacheMode,
+        dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, dequantScaleWDkvKr, quantScaleCkv, nullptr, smoothScalesCq, rmsnormEpsilonCq, rmsnormEpsilonCkv, cacheMode,
         query, queryRope, dequantScaleQNope, &workspaceSize, &executor);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMlaPrologV2WeightNzGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
       // Allocate device memory based on the workspaceSize calculated by the first-phase API.
@@ -1342,8 +1342,8 @@ The sample code for <term>Atlas A2 products</term> and <term>Atlas A3 products</
 
       // 5. Obtain the output values and copy the results from device memory to host memory. Modify as required by the specific API definition.
       auto size = GetShapeSize(queryShape);
-      std::vector<float> resultData(size, 0);
-      ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(float),
+      std::vector<int8_t> resultData(size, 0);
+      ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(int8_t),
                         ACL_MEMCPY_DEVICE_TO_HOST);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
 
@@ -1365,7 +1365,7 @@ The sample code for <term>Atlas A2 products</term> and <term>Atlas A3 products</
       aclDestroyTensor(dequantScaleWUqQr);
       aclDestroyTensor(dequantScaleWDkvKr);
       aclDestroyTensor(quantScaleCkv);
-      aclDestroyTensor(smoothScaleCq);
+      aclDestroyTensor(smoothScalesCq);
       aclDestroyTensor(query);
       aclDestroyTensor(queryRope);
       aclDestroyTensor(dequantScaleQNope);
@@ -1388,7 +1388,7 @@ The sample code for <term>Atlas A2 products</term> and <term>Atlas A3 products</
       aclrtFree(dequantScaleWUqQrDeviceAddr);
       aclrtFree(dequantScaleWDkvKrDeviceAddr);
       aclrtFree(quantScaleCkvDeviceAddr);
-      aclrtFree(smoothScaleCqDeviceAddr);
+      aclrtFree(smoothScalesCqDeviceAddr);
       aclrtFree(queryDeviceAddr);
       aclrtFree(queryRopeDeviceAddr);
       aclrtFree(dequantScaleQNopeDeviceAddr);
@@ -1411,7 +1411,7 @@ The sample code for <term>Atlas A2 products</term> and <term>Atlas A3 products</
       aclrtFree(dequantScaleWUqQrHostAddr);
       aclrtFree(dequantScaleWDkvKrHostAddr);
       aclrtFree(quantScaleCkvHostAddr);
-      aclrtFree(smoothScaleCqHostAddr);
+      aclrtFree(smoothScalesCqHostAddr);
       aclrtFree(queryHostAddr);
       aclrtFree(queryRopeHostAddr);
       aclrtFree(dequantScaleQNopeHostAddr);

@@ -21,7 +21,7 @@
     - Added parameters such as actualSeqLenOptional, kNopeClipAlphaOptional, weightQuantMode, kvCacheQuantMode, queryQuantMode, ckvkrRepoMode, quantScaleRepoMode, and tileSize, as well as optional outputs queryNormOutOptional and dequantScaleQNormOutOptional.
     - Adjusted the name and position of the cacheIndex parameter, corresponding to the current cacheIndexOptional.
 - **Description**: Inference use case. Computes the preprocessing of Multi-Head Latent Attention. The main computation process consists of seven branches:
-    - First, the input $x$ is multiplied by $W^{DQ}$, downsampled, and normalized with RmsNorm. The result is then split into two branches. In the first branch, it is multiplied by $W^{UQ}$ and $W^{UK}$, upsampled twice, and then multiplied by the Query scale correction factor $\alpha_q$ to obtain $q^N$. In the second branch, it is multiplied by $W^{QR}$ and then goes through rotary position encoding (ROPE) to obtain $q^R$.
+    - First, the input $x$ is multiplied by $W^{DQ}$, downsampled, and normalized with RmsNorm, and then multiplied by the Query scale correction factor $\alpha_q$ to obtain $c^Q$. The result is then split into two branches. In the first branch, it is multiplied by $W^{UQ}$ and $W^{UK}$ and upsampled twice to obtain $q^N$. In the second branch, it is multiplied by $W^{QR}$ and then goes through rotary position encoding (ROPE) to obtain $q^R$.
     - The third branch: the input $x$ is multiplied by $W^{DKV}$, downsampled, and normalized with RmsNorm. The result is then multiplied by the Key scale correction factor $\alpha_{kv}$ and written into the Cache to obtain $k^C$.
     - The fourth path: the input $x$ is multiplied by $W^{KR}$, then undergoes rotary position encoding and is passed into another Cache to obtain $k^R$;
     - The fifth path: the quantization parameter obtained after the output $q^N$ undergoes DynamicQuant.
@@ -155,6 +155,7 @@ aclnnStatus aclnnMlaPrologV3WeightNzGetWorkspaceSize(
     double           rmsnormEpsilonCq,
     double           rmsnormEpsilonCkv,
     char            *cacheModeOptional,
+    bool             queryNormFlag,
     int64_t          weightQuantMode,
     int64_t          kvCacheQuantMode,
     int64_t          queryQuantMode,
@@ -243,7 +244,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
       <tr>
         <td>weightUk</td>
         <td>Input</td>
-        <td>Upsampling weight <i>W<sup><i>UK</i></sup></i> used to compute Key in the formula.</td>
+        <td>Upsampling weight <i>W<sup><i>UK</i></sup></i> used to compute Query in the formula.</td>
         <td>Does not support empty tensors</td>
         <td>BFLOAT16</td>
         <td>ND</td>
@@ -320,9 +321,9 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>BFLOAT16, INT8, FLOAT8_E4M3FN, HIFLOAT8</td>
         <td>ND</td>
         <td>          <ul>
-            <li>CacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dtile)</li>
-            <li>CacheMode="BSND": (B,S,Nkv,Dtile)</li>
-            <li>CacheMode="TND": (T,Nkv,Dtile)</li>
+            <li>cacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dtile)</li>
+            <li>cacheMode="BSND": (B,S,Nkv,Dtile)</li>
+            <li>cacheMode="TND": (T,Nkv,Dtile)</li>
           </ul>
         </td>
         <td>Only the first axis can be non-contiguous; all other axes must be contiguous.</td>
@@ -339,9 +340,9 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>BFLOAT16, INT8</td>
         <td>ND</td>
         <td>          <ul>
-            <li>CacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dr)</li>
-            <li>CacheMode="BSND": (B,S,Nkv,Dr)</li>
-            <li>When CacheMode="TND": (T,Nkv,Dr)</li>
+            <li>cacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dr)</li>
+            <li>cacheMode="BSND": (B,S,Nkv,Dr)</li>
+            <li>When cacheMode="TND": (T,Nkv,Dr)</li>
             <li>When ckvkrRepoMode=1: the dimension should include 0, and shape (0) is supported.</li>
           </ul>
         </td>
@@ -361,19 +362,19 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>INT64</td>
         <td>ND</td>
         <td>          <ul>
-            <li>CacheMode="PA_BSND"/"PA_NZ":
+            <li>cacheMode="PA_BSND"/"PA_NZ":
               <ol>
                 <li>BS coalesced axis: (T)</li>
                 <li>BS non-coalesced axis: (B,S)</li>
               </ol>
             </li>
-            <li>CacheMode="PA_BLK_BSND"/"PA_BLK_NZ":
+            <li>cacheMode="PA_BLK_BSND"/"PA_BLK_NZ":
               <ol>
                 <li>BS coalesced axis: (Sum(⌈S<sub>i</sub>/BlockSize⌉)), where S<sub>i</sub> is the S length in each Batch</li>
                 <li>BS non-coalesced axis: (B,⌈S/BlockSize⌉)</li>
               </ol>
             </li>
-            <li>CacheMode="TND"/"BSND": nullptr</li>
+            <li>cacheMode="TND"/"BSND": nullptr</li>
           </ul>
         </td>
         <td>×</td>
@@ -482,7 +483,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>actualSeqLenOptional</td>
         <td>Input</td>
         <td>Indicates the sequence length in each batch, stored as prefix sums.</td>
-        <td>Required to pass when BS axes are coalesced and CacheMode="PA_BLK_BSND"/"PA_BLK_NZ"</td>
+        <td>Required to pass when BS axes are coalesced and cacheMode="PA_BLK_BSND"/"PA_BLK_NZ"</td>
         <td>INT32</td>
         <td>ND</td>
         <td>(B)</td>
@@ -542,6 +543,16 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>-</td>
       </tr>
       <tr>
+        <td>queryNormFlag</td>
+        <td>Input</td>
+        <td>Indicates whether to output queryNormOutOptional and dequantScaleQNormOutOptional.</td>
+        <td>false indicates no output, true indicates output. Default value is false</td>
+        <td>BOOL</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+      </tr>
+      <tr>
         <td>weightQuantMode</td>
         <td>Input</td>
         <td>Indicates the quantization mode of weightDq, weightUqQr, weightUk, and weightDkvKr.</td>
@@ -555,7 +566,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
             <li>Default value is 0</li>
         </ul>
         </td>
-        <td>INT</td>
+        <td>INT64</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -662,7 +673,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>dequantScaleQNopeOutOptional</td>
         <td>Output</td>
         <td>Dequantization parameters of the Query output in the formula.</td>
-        <td>Output when weightQuantMode=2/3/4/5; nullptr when weightQuantMode=0/1.</td>
+        <td>Output for int8/mxfp8/fp8/hif8 full quantization with kvCache per-tensor quantization (kvCacheQuantMode=1); nullptr in other scenarios.</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>          <ul>
@@ -894,8 +905,8 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>Number of blocks in the PagedAttention use case</td>
         <td>
           <ul>
-            <li>If CacheMode="PA_BSND"/"PA_NZ", the value is greater than or equal to ⌈(B * S) / BlockSize⌉.</li>
-            <li>If CacheMode="PA_BLK_BSND"/"PA_BLK_NZ", the value is greater than or equal to B * ⌈S / BlockSize⌉.</li>
+            <li>If cacheMode="PA_BSND"/"PA_NZ", the value is greater than or equal to ⌈(B * S) / BlockSize⌉.</li>
+            <li>If cacheMode="PA_BLK_BSND"/"PA_BLK_NZ", the value is greater than or equal to B * ⌈S / BlockSize⌉.</li>
           </ul>
           <p>Note: In the BS coalescing use case, the S length in each batch can be different. Therefore, BlockNum must be greater than or equal to the sum of the S length divided by BlockSize and rounded up for each batch.</p>
           <p>Example: If actualSeqLenOptional is [47, 151, 261, 422] and blocksize=128, the lengths in each batch are [47, 104, 110, 161]. Then BlockNum = ⌈47/128⌉ + ⌈104/128⌉ + ⌈110/128⌉ + ⌈161/128⌉ = 5</p>
@@ -935,17 +946,17 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
 
   - If the dimension of tokenX uses BS concatenated axis, i.e., (T, He)
     - The shape of ropeSin and ropeCos is (T, Dr)
-    - If CacheMode is PA_BSND or PA_NZ, the shape of cacheIndex is (T).
-    - If CacheMode is PA_BLK_BSND or PA_BLK_NZ, the shape of cacheIndex is (Sum(⌈<i>S<sub>i</sub></i>/BlockSize⌉)), where S_i is the length of S in each batch.
-    - If CacheMode is PA_BLK_BSND or PA_BLK_NZ, actualSeqLenOptional needs to be passed in, with the dimension of (B).
+    - If cacheMode is PA_BSND or PA_NZ, the shape of cacheIndex is (T).
+    - If cacheMode is PA_BLK_BSND or PA_BLK_NZ, the shape of cacheIndex is (Sum(⌈<i>S<sub>i</sub></i>/BlockSize⌉)), where S_i is the length of S in each batch.
+    - If cacheMode is PA_BLK_BSND or PA_BLK_NZ, actualSeqLenOptional needs to be passed in, with the dimension of (B).
     - In int8/fp8/hif8 full quantization scenarios, the shape of dequantScaleXOptional is (T, 1); in mxfp8 full quantization scenarios, the shape of dequantScaleXOptional is (T, He/32).
     - The shape of queryOut is (T, N, Hckv).
     - The shape of queryRopeOut is (T, N, Dr).
     - In int8/mxfp8/fp8/hif8 full quantization and kvCache pertensor quantization scenarios, the shape of dequantScaleQNopeOutOptional is (T, N, 1); in other scenarios, it is nullptr.
   - If the dimension of tokenX does not use BS concatenated axis, i.e., (B, S, He)
       - The shape of ropeSin and ropeCos is (B, S, Dr)
-      - If CacheMode is PA_BSND or PA_NZ, the shape of cacheIndex is (B, S).
-      - If CacheMode is PA_BLK_BSND or PA_BLK_NZ, the shape of cacheIndex is (B, ⌈S/BlockSize⌉).
+      - If cacheMode is PA_BSND or PA_NZ, the shape of cacheIndex is (B, S).
+      - If cacheMode is PA_BLK_BSND or PA_BLK_NZ, the shape of cacheIndex is (B, ⌈S/BlockSize⌉).
       - In int8/fp8/hif8 full quantization scenarios, the shape of dequantScaleXOptional is (B\*S, 1); in mxfp8 full quantization scenarios, the shape of dequantScaleXOptional is (B*S, He/32).
       - The shape of queryOut is (B, S, N, Hckv)
       - The shape of queryRopeOut is (B, S, N, Dr).
@@ -953,12 +964,12 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
   - One or more of B, S, T, and Skv may be 0, meaning that input parameters whose shapes are related to B, S, T, or Skv may be null tensors. The remaining input parameters do not support null tensors.
       - If B, S, and T are 0, queryOut and queryRopeOut output null tensors, and kvCacheRef and krCacheRef are not updated.
       - If Skv is 0, queryOut, queryRopeOut, and dequantScaleQNopeOutOptional are computed normally, while kvCacheRef and krCacheRef are not updated, i.e., they output null tensors.
-  - When CacheMode is BSND
+  - When cacheMode is BSND
       - tokenX must not use BS coalescing, that is, the dimension is (B, S, He)
-      - The dimension of kvCache is (B,S,Nkv,Dr)
-  - When CacheMode is TND
+      - The dimension of kvCache is (B,S,Nkv,Dtile)
+  - When cacheMode is TND
       - tokenX must use BS coalescing, that is, the dimension is (T, He)
-      - The dimension of kvCache is (T,Nkv,Dr)
+      - The dimension of kvCache is (T,Nkv,Dtile)
   - When ckvkrRepoMode=1
       - The dimension of krCache must contain 0, and the supported shape is (0)
 
@@ -969,7 +980,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
 
   - If actualSeqLenOptional is passed, the last value of actualSeqLenOptional must be consistent with T.
   - In pertoken-pergroup quantization mode, ckvkrRepoMode and quantScaleRepoMode must simultaneously be 1; in other quantization modes and non-quantized fields, ckvkrRepoMode and quantScaleRepoMode must simultaneously be 0.
-  - In pertoken-pergroup quantization mode, CacheMode supports only PA_BSND, BSND, and TND.
+  - In pertoken-pergroup quantization mode, cacheMode supports only PA_BSND, BSND, and TND.
   - When the value of ckvkrRepoMode is 1, krCache must be an empty tensor (that is, the product of its shape is 0).
   - In kvcache pertensor quantization mode, kvCacheQuantMode and queryQuantMode must simultaneously be 1.
 
@@ -1899,8 +1910,8 @@ The following sample code applies to <term>Atlas A2 products</term> and <term>At
 
       // 5. Obtain the output values and copy the results on the device to the host. Modify based on the specific API definition.
       auto size = GetShapeSize(queryShape);
-      std::vector<float> resultData(size, 0);
-      ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(float),
+      std::vector<int8_t> resultData(size, 0);
+      ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(int8_t),
                         ACL_MEMCPY_DEVICE_TO_HOST);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
       for (int64_t i = 0; i < size; i++) {
@@ -2106,10 +2117,10 @@ int main() {
     std::vector<int64_t> kvCacheShape = {1, 16, 1, 512};      // BlockNum,BlockSize,Nkv,Hckv
     std::vector<int64_t> krCacheShape = {1, 16, 1, 64};       // BlockNum,BlockSize,Nkv,Dr
     std::vector<int64_t> cacheIndexShape = {8, 1};              // B,S
-    std::vector<int64_t> dequantScaleXShape = {8, 224};           // B*S, 1
-    std::vector<int64_t> dequantScaleWDqShape = {1536, 224};      // 1, Hcq
-    std::vector<int64_t> dequantScaleWUqQrShape = {24576, 48};    // 1, N*(D+Dr)
-    std::vector<int64_t> dequantScaleWDkvKrShape = {576, 224};    // 1, Hckv+Dr
+    std::vector<int64_t> dequantScaleXShape = {8, 224};           // B*S, He/32
+    std::vector<int64_t> dequantScaleWDqShape = {1536, 224};      // Hcq, He/32
+    std::vector<int64_t> dequantScaleWUqQrShape = {24576, 48};    // N*(D+Dr), Hcq/32
+    std::vector<int64_t> dequantScaleWDkvKrShape = {576, 224};    // Hckv+Dr, He/32
     std::vector<int64_t> quantScaleCkvShape = {1};    // 1
     std::vector<int64_t> queryShape = {8, 1, 128, 512};          // B,S,N,Hckv
     std::vector<int64_t> queryRopeShape = {8, 1, 128, 64};       // B,S,N,Dr
@@ -2286,8 +2297,8 @@ int main() {
 
     // 5. Obtain the output value and copy the result on the device to the host. Modify according to the specific API definition.
     auto size = GetShapeSize(queryShape);
-    std::vector<float> resultData(size, 0);
-    ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(float),
+    std::vector<uint8_t> resultData(size, 0);
+    ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(uint8_t),
                       ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
     for (int64_t i = 0; i < size; i++) {

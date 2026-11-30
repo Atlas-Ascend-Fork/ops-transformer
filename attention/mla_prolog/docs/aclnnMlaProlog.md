@@ -185,7 +185,6 @@ aclnnStatus aclnnMlaProlog(
               <li>不支持空Tensor</li>
               <li>dtype为INT8（量化场景）：
                 <ul>
-                  <li>需为per-tensor量化输入</li>
                   <li>非量化输出时必传dequantScaleWUqQrOptional</li>
                   <li>量化输出时必传dequantScaleWUqQrOptional、quantScaleCkvOptional、quantScaleCkrOptional</li>
                   <li>smoothScalesCqOptional可选传</li>
@@ -959,15 +958,6 @@ aclnnStatus aclnnMlaProlog(
       <td> · (B, S, N, Dr) <br> · (T, N, Dr)</td>
       <td>BFLOAT16</td>
       <td> · (B, S, N, Dr) <br> · (T, N, Dr)</td>
-    </tr>
-    <tr>
-      <td> dequantScaleQNopeOutOptional </td>
-      <td>无需赋值</td>
-      <td>-</td>
-      <td>无需赋值</td>
-      <td>-</td>
-      <td>无需赋值</td>
-      <td>-</td>
     </tr>
   </table>
   </div>
