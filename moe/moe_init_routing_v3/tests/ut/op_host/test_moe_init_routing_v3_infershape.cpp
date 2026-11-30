@@ -360,7 +360,7 @@ TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infer_shape_10)
             {"active_expert_range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({1, 8})},
             {"row_idx_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
         });
-    std::vector<std::vector<int64_t>> expectOutputShape = {{4 * 512, 1024}, {8 * 512 * 512}, {0}, {}};
+    std::vector<std::vector<int64_t>> expectOutputShape = {{4 * 512, 1024}, {8 * 512 * 512}, {}, {}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
@@ -540,7 +540,7 @@ TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infer_shape_16)
             {"active_expert_range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0, 256})},
             {"row_idx_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
         });
-    std::vector<std::vector<int64_t>> expectOutputShape = {{256, 200, 192}, {15114054}, {0}, {256 * 200}};
+    std::vector<std::vector<int64_t>> expectOutputShape = {{256, 200, 192}, {15114054}, {}, {256 * 200}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
@@ -783,7 +783,7 @@ TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infer_shape_24)
             {"active_expert_range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({87, 222})},
             {"row_idx_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
         });
-    std::vector<std::vector<int64_t>> expectOutputShape = {{256, 2000, 192}, {15114054}, {0}, {256 * 2000}};
+    std::vector<std::vector<int64_t>> expectOutputShape = {{256, 2000, 192}, {15114054}, {}, {256 * 2000}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
@@ -814,7 +814,7 @@ TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infer_shape_25)
             {"active_expert_range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({87, 222})},
             {"row_idx_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
         });
-    std::vector<std::vector<int64_t>> expectOutputShape = {{15114054, 192}, {15114054}, {0}, {15114054}};
+    std::vector<std::vector<int64_t>> expectOutputShape = {{15114054, 192}, {15114054}, {}, {15114054}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
@@ -903,7 +903,7 @@ TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infer_shape_28)
             {"active_expert_range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0, 8})},
             {"row_idx_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
         });
-    std::vector<std::vector<int64_t>> expectOutputShape = {{20, 14}, {20}, {0}, {20}};
+    std::vector<std::vector<int64_t>> expectOutputShape = {{20, 14}, {20}, {}, {20}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
@@ -932,7 +932,7 @@ TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infer_shape_29)
             {"active_expert_range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0, 8})},
             {"row_idx_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
         });
-    std::vector<std::vector<int64_t>> expectOutputShape = {{20, 14}, {20}, {0}, {20}};
+    std::vector<std::vector<int64_t>> expectOutputShape = {{20, 14}, {20}, {}, {20}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
@@ -963,7 +963,7 @@ TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infer_shape_30)
             {"active_expert_range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0, 256})},
             {"row_idx_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
         });
-    std::vector<std::vector<int64_t>> expectOutputShape = {{256, 2, 14}, {20}, {0}, {}};
+    std::vector<std::vector<int64_t>> expectOutputShape = {{256, 2, 14}, {20}, {}, {}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
@@ -2715,12 +2715,12 @@ TEST_F(MoeInitRoutingV3, moe_init_routing_v3_inferdatatype_fp8_perblock_e4m3fn)
     RunSuccessTestcaseInferDataType(ge::DT_BF16, QUANT_MODE_FP8_PERBLOCK_E4M3FN);
 }
 
-TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infershape_false_fills_unknown_count_shape_as_zero)
+TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infershape_false_keeps_declared_count_shape)
 {
     for (int64_t type : {0, 1, 2}) {
         SCOPED_TRACE(type);
         RunExtendedSuccessInferShape({4, 16}, ge::DT_FLOAT16, {4, 2}, {}, {}, 8, 0, 256, 0, type, false,
-                                     QUANT_MODE_UNQUANT, {1, 8}, 0, {8, 16}, {8}, {0}, {8});
+                                     QUANT_MODE_UNQUANT, {1, 8}, 0, {8, 16}, {8}, {}, {8});
     }
 }
 

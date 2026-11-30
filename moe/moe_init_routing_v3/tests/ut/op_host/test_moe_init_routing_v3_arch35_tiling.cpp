@@ -446,7 +446,8 @@ void RunFailureTestcase(int64_t N, int64_t H, int64_t K, int64_t expertCapacity,
 
 void RunDropPadTilingTestcase(int64_t N, int64_t H, int64_t K, int64_t expertCapacity,
                               std::vector<int64_t> activeExpertRange, int64_t rowIdxType, ge::graphStatus result,
-                              int64_t expectTilingKey = UINT64_MAX, bool expertTokensNumFlag = true)
+                              int64_t expectTilingKey = UINT64_MAX, bool expertTokensNumFlag = true,
+                              ge::DataType xDtype = ge::DT_FLOAT)
 {
     optiling::MoeInitRoutingV3CompileInfo compileInfo = {40, 262144, Ops::Base::DAV_3510};
     int64_t activeNum = N * K;
@@ -458,10 +459,10 @@ void RunDropPadTilingTestcase(int64_t N, int64_t H, int64_t K, int64_t expertCap
     gert::TilingContextPara tilingContextPara(
         "MoeInitRoutingV3",
         {
-            {{{N, H}, {N, H}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{N, H}, {N, H}}, xDtype, ge::FORMAT_ND},
             {{{N, K}, {N, K}}, ge::DT_INT32, ge::FORMAT_ND},
         },
-        {{{{expertNum, expertCapacity, H}, {expertNum, expertCapacity, H}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        {{{{expertNum, expertCapacity, H}, {expertNum, expertCapacity, H}}, xDtype, ge::FORMAT_ND},
          {{{N * K}, {N * K}}, ge::DT_INT32, ge::FORMAT_ND},
          {{{expertRange}, {expertRange}}, ge::DT_INT64, ge::FORMAT_ND},
          {{{expertNum * expertCapacity}, {expertNum * expertCapacity}}, ge::DT_FLOAT, ge::FORMAT_ND}},
@@ -483,6 +484,20 @@ void RunDropPadTilingTestcase(int64_t N, int64_t H, int64_t K, int64_t expertCap
 TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_droppad_non_full_load_multi_row_loop)
 {
     RunDropPadTilingTestcase(1000000, 16, 1, 1, {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, ge::GRAPH_SUCCESS, 11000100);
+}
+
+TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_droppad_x_dtype_fp4_invalid)
+{
+    // DropPad模式下x仅支持FLOAT16/BF16/FLOAT32/INT8/HIFLOAT8，FLOAT4_E2M1非法
+    RunDropPadTilingTestcase(1000000, 16, 1, 1, {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, ge::GRAPH_FAILED, UINT64_MAX,
+                             true, ge::DT_FLOAT4_E2M1);
+}
+
+TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_droppad_x_dtype_hifloat8_valid)
+{
+    // DropPad模式下HIFLOAT8为合法dtype
+    RunDropPadTilingTestcase(1000000, 16, 1, 1, {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, ge::GRAPH_SUCCESS, UINT64_MAX,
+                             true, ge::DT_HIFLOAT8);
 }
 
 TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_droppad_non_full_load_single_row_loop)

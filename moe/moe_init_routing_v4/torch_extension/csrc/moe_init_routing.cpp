@@ -269,7 +269,9 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor> moe_init_
         int64_t expert_length = expert_range_end - expert_range_start;
 
         if (!expert_tokens_num_flag) {
-            expert_tokens_count_or_cumsum = at::empty({0}, x.options().dtype(at::kLong));
+            // 不产出场景的占位输出：与Meta/GE InferShape统一为0维标量，
+            // 避免Eager返回(0,)（numel==0）与图模式FX NetOutput（0维）不一致
+            expert_tokens_count_or_cumsum = at::empty(at::IntArrayRef(), x.options().dtype(at::kLong));
         } else if (expert_tokens_num_type < EXPERT_TOKENS_KEY_VALUE) {
             expert_tokens_count_or_cumsum = at::empty({expert_length}, x.options().dtype(at::kLong));
         } else {
@@ -299,6 +301,11 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor> moe_init_
         } else if (IsQuantModeMXFP4(quant_mode)) {
             expanded_scale = at::empty({expanded_scale_len, CeilDiv(h, SCALE_BLOCK_SIZE), SCALE_THIRD_DIM_SIZE},
                                        x.options().dtype(at::kFloat8_e8m0fnu));
+        } else if (quant_mode == QUANT_MODE_STATIC || quant_mode == QUANT_MODE_HIF8_CAST ||
+                   quant_mode == QUANT_MODE_HIF8_PERTENSOR) {
+            // 静态量化/HIF8直转/HIF8 PERTENSOR不产出expandedScale：占位与Meta/GE
+            // InferShape统一为0维标量（Meta侧_compute_output_dims同场景返回[]）
+            expanded_scale = at::empty(at::IntArrayRef(), x.options().dtype(at::kFloat));
         } else {
             expanded_scale = at::empty({expanded_scale_len}, x.options().dtype(at::kFloat));
         }

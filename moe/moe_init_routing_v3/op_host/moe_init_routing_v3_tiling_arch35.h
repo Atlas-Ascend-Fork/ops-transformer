@@ -383,6 +383,7 @@ private:
 
     // CheckInputShape使用的子函数
     ge::graphStatus CheckInputX();
+    const std::unordered_set<ge::DataType>* GetXDtypeSupportList() const;
     ge::graphStatus CheckInputXDtype();
     ge::graphStatus CheckInputExpertIdx();
     ge::graphStatus CheckInputScale();

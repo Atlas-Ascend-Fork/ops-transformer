@@ -57,6 +57,204 @@ TEST_F(l2_moe_init_routing_v4_test, Ascend950_moe_init_routing_v4_basic)
     EXPECT_EQ(getWorkspaceResult, ACLNN_SUCCESS);
 }
 
+// quantMode=2(MXFP8)下x仅支持FP16/BF16，FLOAT32非法
+TEST_F(l2_moe_init_routing_v4_test, Ascend950_quant_dtype_joint_constraint_invalid_x)
+{
+    const op::ScopedPlatformNpuArch platformGuard(NpuArch::DAV_3510);
+    auto x = TensorDesc({5, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto expertIdx = TensorDesc({5, 4}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+
+    auto expandedXOut = TensorDesc({20, 8}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto expandedRowIdxOut = TensorDesc({20}, ACL_INT32, ACL_FORMAT_ND);
+    auto expertTokensCountOrCumsumOut = TensorDesc({8}, ACL_INT64, ACL_FORMAT_ND);
+    auto expandedScaleOut = TensorDesc({20, 1}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
+    std::vector<int64_t> activeExpertRangeArray = {0, 8};
+    aclIntArray* activeExpertRange = aclCreateIntArray(activeExpertRangeArray.data(), activeExpertRangeArray.size());
+
+    int64_t expertCapacity = -1;
+    int64_t expertNum = 32;
+    int64_t dropPadMode = 0;
+    int64_t expertTokensNumType = 1;
+    int64_t expertTokensNumFlag = true;
+    int64_t quantMode = 2;
+    int64_t rowIdxType = 1;
+
+    auto ut =
+        OP_API_UT(aclnnMoeInitRoutingV4,
+                  INPUT(x, expertIdx, nullptr, nullptr, nullptr, nullptr, expertCapacity, expertNum, dropPadMode,
+                        expertTokensNumType, expertTokensNumFlag, quantMode, activeExpertRange, rowIdxType),
+                  OUTPUT(expandedXOut, expandedRowIdxOut, expertTokensCountOrCumsumOut, expandedScaleOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+// quantMode=9(MXFP4)下expanded_x应为FLOAT4_E2M1，传入FLOAT16非法
+TEST_F(l2_moe_init_routing_v4_test, Ascend950_quant_dtype_joint_constraint_invalid_expanded_x)
+{
+    const op::ScopedPlatformNpuArch platformGuard(NpuArch::DAV_3510);
+    auto x = TensorDesc({5, 8}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto expertIdx = TensorDesc({5, 4}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+
+    auto expandedXOut = TensorDesc({20, 8}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto expandedRowIdxOut = TensorDesc({20}, ACL_INT32, ACL_FORMAT_ND);
+    auto expertTokensCountOrCumsumOut = TensorDesc({8}, ACL_INT64, ACL_FORMAT_ND);
+    auto expandedScaleOut = TensorDesc({20, 1}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
+    std::vector<int64_t> activeExpertRangeArray = {0, 8};
+    aclIntArray* activeExpertRange = aclCreateIntArray(activeExpertRangeArray.data(), activeExpertRangeArray.size());
+
+    int64_t expertCapacity = -1;
+    int64_t expertNum = 32;
+    int64_t dropPadMode = 0;
+    int64_t expertTokensNumType = 1;
+    int64_t expertTokensNumFlag = true;
+    int64_t quantMode = 9;
+    int64_t rowIdxType = 1;
+
+    auto ut =
+        OP_API_UT(aclnnMoeInitRoutingV4,
+                  INPUT(x, expertIdx, nullptr, nullptr, nullptr, nullptr, expertCapacity, expertNum, dropPadMode,
+                        expertTokensNumType, expertTokensNumFlag, quantMode, activeExpertRange, rowIdxType),
+                  OUTPUT(expandedXOut, expandedRowIdxOut, expertTokensCountOrCumsumOut, expandedScaleOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+// DropPad模式下x仅支持FLOAT16/BF16/FLOAT32/INT8/HIFLOAT8，FLOAT4_E2M1非法
+TEST_F(l2_moe_init_routing_v4_test, Ascend950_drop_pad_x_dtype_invalid)
+{
+    const op::ScopedPlatformNpuArch platformGuard(NpuArch::DAV_3510);
+    auto x = TensorDesc({5, 8}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto expertIdx = TensorDesc({5, 4}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+
+    auto expandedXOut = TensorDesc({8, 5, 8}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
+    auto expandedRowIdxOut = TensorDesc({40}, ACL_INT32, ACL_FORMAT_ND);
+    auto expertTokensCountOrCumsumOut = TensorDesc({8}, ACL_INT64, ACL_FORMAT_ND);
+    auto expandedScaleOut = TensorDesc({40}, ACL_FLOAT, ACL_FORMAT_ND);
+    std::vector<int64_t> activeExpertRangeArray = {0, 8};
+    aclIntArray* activeExpertRange = aclCreateIntArray(activeExpertRangeArray.data(), activeExpertRangeArray.size());
+
+    int64_t expertCapacity = 5;
+    int64_t expertNum = 32;
+    int64_t dropPadMode = 1;
+    int64_t expertTokensNumType = 1;
+    int64_t expertTokensNumFlag = false;
+    int64_t quantMode = -1;
+    int64_t rowIdxType = 0;
+
+    auto ut =
+        OP_API_UT(aclnnMoeInitRoutingV4,
+                  INPUT(x, expertIdx, nullptr, nullptr, nullptr, nullptr, expertCapacity, expertNum, dropPadMode,
+                        expertTokensNumType, expertTokensNumFlag, quantMode, activeExpertRange, rowIdxType),
+                  OUTPUT(expandedXOut, expandedRowIdxOut, expertTokensCountOrCumsumOut, expandedScaleOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+// quantMode取值非法（18不在支持列表）
+TEST_F(l2_moe_init_routing_v4_test, Ascend950_quant_mode_invalid_value)
+{
+    const op::ScopedPlatformNpuArch platformGuard(NpuArch::DAV_3510);
+    auto x = TensorDesc({5, 8}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto expertIdx = TensorDesc({5, 4}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+
+    auto expandedXOut = TensorDesc({20, 8}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto expandedRowIdxOut = TensorDesc({20}, ACL_INT32, ACL_FORMAT_ND);
+    auto expertTokensCountOrCumsumOut = TensorDesc({8}, ACL_INT64, ACL_FORMAT_ND);
+    auto expandedScaleOut = TensorDesc({20}, ACL_FLOAT, ACL_FORMAT_ND);
+    std::vector<int64_t> activeExpertRangeArray = {0, 8};
+    aclIntArray* activeExpertRange = aclCreateIntArray(activeExpertRangeArray.data(), activeExpertRangeArray.size());
+
+    int64_t expertCapacity = -1;
+    int64_t expertNum = 32;
+    int64_t dropPadMode = 0;
+    int64_t expertTokensNumType = 1;
+    int64_t expertTokensNumFlag = true;
+    int64_t quantMode = 18;
+    int64_t rowIdxType = 1;
+
+    auto ut =
+        OP_API_UT(aclnnMoeInitRoutingV4,
+                  INPUT(x, expertIdx, nullptr, nullptr, nullptr, nullptr, expertCapacity, expertNum, dropPadMode,
+                        expertTokensNumType, expertTokensNumFlag, quantMode, activeExpertRange, rowIdxType),
+                  OUTPUT(expandedXOut, expandedRowIdxOut, expertTokensCountOrCumsumOut, expandedScaleOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+// DropPad模式下quantMode必须为-1
+TEST_F(l2_moe_init_routing_v4_test, Ascend950_drop_pad_quant_mode_must_unquant)
+{
+    const op::ScopedPlatformNpuArch platformGuard(NpuArch::DAV_3510);
+    auto x = TensorDesc({5, 8}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto expertIdx = TensorDesc({5, 4}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+
+    auto expandedXOut = TensorDesc({8, 5, 8}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto expandedRowIdxOut = TensorDesc({40}, ACL_INT32, ACL_FORMAT_ND);
+    auto expertTokensCountOrCumsumOut = TensorDesc({8}, ACL_INT64, ACL_FORMAT_ND);
+    auto expandedScaleOut = TensorDesc({40}, ACL_FLOAT, ACL_FORMAT_ND);
+    std::vector<int64_t> activeExpertRangeArray = {0, 8};
+    aclIntArray* activeExpertRange = aclCreateIntArray(activeExpertRangeArray.data(), activeExpertRangeArray.size());
+
+    int64_t expertCapacity = 5;
+    int64_t expertNum = 32;
+    int64_t dropPadMode = 1;
+    int64_t expertTokensNumType = 1;
+    int64_t expertTokensNumFlag = false;
+    int64_t quantMode = 2;
+    int64_t rowIdxType = 0;
+
+    auto ut =
+        OP_API_UT(aclnnMoeInitRoutingV4,
+                  INPUT(x, expertIdx, nullptr, nullptr, nullptr, nullptr, expertCapacity, expertNum, dropPadMode,
+                        expertTokensNumType, expertTokensNumFlag, quantMode, activeExpertRange, rowIdxType),
+                  OUTPUT(expandedXOut, expandedRowIdxOut, expertTokensCountOrCumsumOut, expandedScaleOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+// MXFP4全链路合法组合
+TEST_F(l2_moe_init_routing_v4_test, Ascend950_quant_dtype_joint_constraint_mxfp4_valid)
+{
+    const op::ScopedPlatformNpuArch platformGuard(NpuArch::DAV_3510);
+    auto x = TensorDesc({5, 8}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto expertIdx = TensorDesc({5, 4}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+
+    auto expandedXOut = TensorDesc({20, 8}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
+    auto expandedRowIdxOut = TensorDesc({20}, ACL_INT32, ACL_FORMAT_ND);
+    auto expertTokensCountOrCumsumOut = TensorDesc({8}, ACL_INT64, ACL_FORMAT_ND);
+    auto expandedScaleOut = TensorDesc({20, 1}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
+    std::vector<int64_t> activeExpertRangeArray = {0, 8};
+    aclIntArray* activeExpertRange = aclCreateIntArray(activeExpertRangeArray.data(), activeExpertRangeArray.size());
+
+    int64_t expertCapacity = -1;
+    int64_t expertNum = 32;
+    int64_t dropPadMode = 0;
+    int64_t expertTokensNumType = 1;
+    int64_t expertTokensNumFlag = true;
+    int64_t quantMode = 9;
+    int64_t rowIdxType = 1;
+
+    auto ut =
+        OP_API_UT(aclnnMoeInitRoutingV4,
+                  INPUT(x, expertIdx, nullptr, nullptr, nullptr, nullptr, expertCapacity, expertNum, dropPadMode,
+                        expertTokensNumType, expertTokensNumFlag, quantMode, activeExpertRange, rowIdxType),
+                  OUTPUT(expandedXOut, expandedRowIdxOut, expertTokensCountOrCumsumOut, expandedScaleOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_SUCCESS);
+}
+
 // with scale and offset
 TEST_F(l2_moe_init_routing_v4_test, Ascend950_moe_init_routing_v4_with_scale_offset)
 {
