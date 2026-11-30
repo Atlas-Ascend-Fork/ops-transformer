@@ -450,6 +450,130 @@ TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_cmp_block_table_dim1_zero_fai
     RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);
 }
 
+// ori_topk_length is allowed when ori_mask_mode=0 and ori_sparse_indices is present
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_ori_topk_length_mask_zero_success)
+{
+    MQSmlaCase c;
+    c.oriSparseIndicesShape = {512, 1, 512};
+    c.oriTopkLengthShape = {512, 1};
+    c.oriMaskMode = 0;
+    c.oriWinLeft = -1;
+    c.oriWinRight = -1;
+    RunMQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}
+
+// ori_topk_length is required when ori_mask_mode=0 and ori_sparse_indices is present
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_ori_sparse_without_topk_length_failed)
+{
+    MQSmlaCase c;
+    c.oriSparseIndicesShape = {512, 1, 512};
+    c.oriMaskMode = 0;
+    c.oriWinLeft = -1;
+    c.oriWinRight = -1;
+    RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// ori_topk_length is not allowed when ori_mask_mode is not 0
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_ori_topk_length_mask_nonzero_failed)
+{
+    MQSmlaCase c;
+    c.oriSparseIndicesShape = {512, 1, 512};
+    c.oriTopkLengthShape = {512, 1};
+    RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// ori_topk_length is not allowed when ori_sparse_indices is absent
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_ori_topk_length_without_sparse_failed)
+{
+    MQSmlaCase c;
+    c.oriTopkLengthShape = {512, 1};
+    c.oriMaskMode = 0;
+    c.oriWinLeft = -1;
+    c.oriWinRight = -1;
+    RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// cmp_topk_length is allowed when cmp_mask_mode=0 and cmp_sparse_indices is present
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_cmp_topk_length_mask_zero_success)
+{
+    MQSmlaCase c;
+    c.cmpKvShape = {32, 128, 1, 608};
+    c.cmpSparseIndicesShape = {512, 1, 512};
+    c.cmpTopkLengthShape = {512, 1};
+    c.cmpBlockTableShape = {4, 8};
+    c.sequsedCmpKvShape = {4};
+    c.cmpRatio = 4;
+    c.cmpMaskMode = 0;
+    RunMQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}
+
+// cmp_topk_length is required when cmp_mask_mode=0 and cmp_sparse_indices is present
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_cmp_sparse_without_topk_length_failed)
+{
+    MQSmlaCase c;
+    c.cmpKvShape = {32, 128, 1, 608};
+    c.cmpSparseIndicesShape = {512, 1, 512};
+    c.cmpBlockTableShape = {4, 8};
+    c.sequsedCmpKvShape = {4};
+    c.cmpRatio = 4;
+    c.cmpMaskMode = 0;
+    RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// cmp_topk_length is not allowed when cmp_mask_mode is not 0
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_cmp_topk_length_mask_nonzero_failed)
+{
+    MQSmlaCase c;
+    c.cmpKvShape = {32, 128, 1, 608};
+    c.cmpSparseIndicesShape = {512, 1, 512};
+    c.cmpTopkLengthShape = {512, 1};
+    c.cmpBlockTableShape = {4, 8};
+    c.sequsedCmpKvShape = {4};
+    c.cmpResidualKvShape = {4};
+    c.cmpRatio = 4;
+    c.cmpMaskMode = 3;
+    RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// cmp_topk_length is not allowed when cmp_sparse_indices is absent
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_cmp_topk_length_without_sparse_failed)
+{
+    MQSmlaCase c;
+    c.cmpKvShape = {32, 128, 1, 608};
+    c.cmpTopkLengthShape = {512, 1};
+    c.cmpBlockTableShape = {4, 8};
+    c.sequsedCmpKvShape = {4};
+    c.cmpMaskMode = 0;
+    RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// ori_topk_length can replace seqused_ori_kv when ori_mask_mode=0 and ori_sparse_indices is present
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_ori_topk_length_omit_seqused_success)
+{
+    MQSmlaCase c;
+    c.oriSparseIndicesShape = {512, 1, 512};
+    c.oriTopkLengthShape = {512, 1};
+    c.oriMaskMode = 0;
+    c.oriWinLeft = -1;
+    c.oriWinRight = -1;
+    c.sequsedOriKvShape = {};
+    RunMQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}
+
+// cmp_topk_length can replace seqused_cmp_kv when cmp_mask_mode=0 and cmp_sparse_indices is present
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_cmp_topk_length_omit_seqused_success)
+{
+    MQSmlaCase c;
+    c.cmpKvShape = {32, 128, 1, 608};
+    c.cmpSparseIndicesShape = {512, 1, 512};
+    c.cmpTopkLengthShape = {512, 1};
+    c.cmpBlockTableShape = {4, 8};
+    c.sequsedCmpKvShape = {};
+    c.cmpRatio = 4;
+    c.cmpMaskMode = 0;
+    RunMQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}
+
 // Tiling data classes are registered for the op
 TEST_F(MixedQuantSparseFlashMlaTiling, MixedQuantSparseFlashMla_tiling_data_class_registered)
 {

@@ -194,12 +194,18 @@ int64_t BaseChecker::GetDim(const TensorParam& param, size_t index) const
 
 bool BaseChecker::CanOmitSequsedOriKv(const CheckContext& context) const
 {
-    return context.oriTopkLength.present;
+    if (context.npuArch == NpuArch::DAV_2201) {
+        return context.oriTopkLength.present;
+    }
+    return context.oriMaskMode == 0 && context.oriSparseIndices.present && context.oriTopkLength.present;
 }
 
 bool BaseChecker::CanOmitSequsedCmpKv(const CheckContext& context) const
 {
-    return context.cmpTopkLength.present;
+    if (context.npuArch == NpuArch::DAV_2201) {
+        return context.cmpTopkLength.present;
+    }
+    return context.cmpMaskMode == 0 && context.cmpSparseIndices.present && context.cmpTopkLength.present;
 }
 
 } // namespace sparse_mla_checker

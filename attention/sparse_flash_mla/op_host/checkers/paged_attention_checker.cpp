@@ -74,13 +74,13 @@ ge::graphStatus PagedAttentionChecker::CheckParaExistence(const CheckContext& co
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     Op(context), "seqused_ori_kv and ori_topk_length",
                     "Seqused_ori_kv is required with ori_block_table unless ORI_SPARSE or ORI_CMP_SPARSE uses "
-                    "mask_mode=0 with ori_topk_length"),
+                    "mask_mode=0 with ori_sparse_indices and ori_topk_length"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(context.cmpBlockTable.present && !context.sequsedCmpKv.present && !CanOmitSequsedCmpKv(context),
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     Op(context), "seqused_cmp_kv and cmp_topk_length",
                     "Seqused_cmp_kv is required with cmp_block_table unless ORI_CMP_SPARSE uses mask_mode=0 "
-                    "with cmp_topk_length"),
+                    "with cmp_sparse_indices and cmp_topk_length"),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }

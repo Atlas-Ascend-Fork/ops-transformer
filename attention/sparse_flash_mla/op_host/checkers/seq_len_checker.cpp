@@ -96,13 +96,13 @@ ge::graphStatus SeqLenChecker::CheckParaExistence(const CheckContext& context) c
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         Op(context), "seqused_ori_kv and ori_topk_length",
                         "Seqused_ori_kv is required for Paged Attention unless ORI_SPARSE or ORI_CMP_SPARSE "
-                        "uses mask_mode=0 with ori_topk_length"),
+                        "uses mask_mode=0 with ori_sparse_indices and ori_topk_length"),
                     return ge::GRAPH_FAILED);
         OP_CHECK_IF(context.cmpKv.present && !context.sequsedCmpKv.present && !CanOmitSequsedCmpKv(context),
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         Op(context), "seqused_cmp_kv and cmp_topk_length",
                         "Seqused_cmp_kv is required for Paged Attention cmp_kv unless ORI_CMP_SPARSE uses "
-                        "mask_mode=0 with cmp_topk_length"),
+                        "mask_mode=0 with cmp_sparse_indices and cmp_topk_length"),
                     return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;

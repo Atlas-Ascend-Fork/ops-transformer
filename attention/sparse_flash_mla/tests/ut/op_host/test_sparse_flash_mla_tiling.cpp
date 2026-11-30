@@ -736,17 +736,18 @@ TEST(SparseFlashMlaChecker, RejectsCmpSparseIndicesWithoutTopkLength)
     EXPECT_EQ(compressionChecker.CheckParaExistence(context), ge::GRAPH_FAILED);
 }
 
-TEST(SparseFlashMlaChecker, AcceptsTopkLengthAsSequsedReplacementInPaModeWithoutSparseIndices)
+TEST(SparseFlashMlaChecker, RejectsTopkLengthWithoutSparseIndicesInPaMode)
 {
     CheckContext context = MakeSparseContext();
+    context.npuArch = NpuArch::DAV_3510;
     context.kvLayout = Layout::PA_BBND;
     context.oriTopkLength.present = true;
     context.oriBlockTable.present = true;
 
     SeqLenChecker seqLenChecker;
     PagedAttentionChecker pagedAttentionChecker;
-    EXPECT_EQ(seqLenChecker.CheckParaExistence(context), ge::GRAPH_SUCCESS);
-    EXPECT_EQ(pagedAttentionChecker.CheckParaExistence(context), ge::GRAPH_SUCCESS);
+    EXPECT_EQ(seqLenChecker.CheckParaExistence(context), ge::GRAPH_FAILED);
+    EXPECT_EQ(pagedAttentionChecker.CheckParaExistence(context), ge::GRAPH_FAILED);
 }
 
 TEST(SparseFlashMlaChecker, AcceptsOriCmpSparseTopkLengthPairs)
@@ -828,9 +829,10 @@ TEST(SparseFlashMlaChecker, AcceptsCmpTopkLengthAsSequsedReplacementInPaMode)
     EXPECT_EQ(pagedAttentionChecker.CheckParaExistence(context), ge::GRAPH_SUCCESS);
 }
 
-TEST(SparseFlashMlaChecker, AcceptsTopkLengthsAsSequsedReplacementRegardlessOfMaskMode)
+TEST(SparseFlashMlaChecker, RejectsTopkLengthsAsSequsedReplacementWhenMaskModeNotZero)
 {
     CheckContext context = MakeSparseContext();
+    context.npuArch = NpuArch::DAV_3510;
     context.kvLayout = Layout::PA_BBND;
     context.cmpKv.present = true;
     context.oriSparseIndices.present = true;
@@ -843,8 +845,76 @@ TEST(SparseFlashMlaChecker, AcceptsTopkLengthsAsSequsedReplacementRegardlessOfMa
 
     SeqLenChecker seqLenChecker;
     PagedAttentionChecker pagedAttentionChecker;
-    EXPECT_EQ(seqLenChecker.CheckParaExistence(context), ge::GRAPH_SUCCESS);
-    EXPECT_EQ(pagedAttentionChecker.CheckParaExistence(context), ge::GRAPH_SUCCESS);
+    EXPECT_EQ(seqLenChecker.CheckParaExistence(context), ge::GRAPH_FAILED);
+    EXPECT_EQ(pagedAttentionChecker.CheckParaExistence(context), ge::GRAPH_FAILED);
+}
+
+TEST(SparseFlashMlaChecker, RejectsTopkLengthWhenMaskModeNotZero)
+{
+    CheckContext context = MakeSparseContext();
+    context.npuArch = NpuArch::DAV_3510;
+    context.cmpKv.present = true;
+    context.oriSparseIndices.present = true;
+    context.cmpSparseIndices.present = true;
+    context.oriTopkLength.present = true;
+    context.cmpTopkLength.present = true;
+    context.oriMaskMode = 3;
+    context.cmpMaskMode = 3;
+
+    SparseCompressionChecker compressionChecker;
+    EXPECT_EQ(compressionChecker.CheckParaExistence(context), ge::GRAPH_FAILED);
+}
+
+TEST(SparseFlashMlaChecker, RejectsTopkLengthWithoutSparseIndices)
+{
+    CheckContext context = MakeSparseContext();
+    context.npuArch = NpuArch::DAV_3510;
+    context.oriTopkLength.present = true;
+
+    SparseCompressionChecker compressionChecker;
+    EXPECT_EQ(compressionChecker.CheckParaExistence(context), ge::GRAPH_FAILED);
+}
+
+TEST(SparseFlashMlaChecker, RejectsOriTopkLengthWhenMaskModeIsBand)
+{
+    CheckContext context = MakeSparseContext();
+    context.npuArch = NpuArch::DAV_3510;
+    context.oriSparseIndices.present = true;
+    context.oriTopkLength.present = true;
+    context.oriMaskMode = 4;
+
+    SparseCompressionChecker compressionChecker;
+    EXPECT_EQ(compressionChecker.CheckParaExistence(context), ge::GRAPH_FAILED);
+}
+
+TEST(SparseFlashMlaChecker, RejectsCmpTopkLengthWithoutSparseIndices)
+{
+    CheckContext context = MakeSparseContext();
+    context.npuArch = NpuArch::DAV_3510;
+    context.cmpKv.present = true;
+    context.cmpTopkLength.present = true;
+
+    SparseCompressionChecker compressionChecker;
+    EXPECT_EQ(compressionChecker.CheckParaExistence(context), ge::GRAPH_FAILED);
+}
+
+TEST(SparseFlashMlaChecker, RejectsTopkLengthWithSequsedPresentWhenMaskIsNotZero)
+{
+    CheckContext context = MakeSparseContext();
+    context.npuArch = NpuArch::DAV_3510;
+    context.kvLayout = Layout::PA_BBND;
+    context.cmpKv.present = true;
+    context.oriSparseIndices.present = true;
+    context.cmpSparseIndices.present = true;
+    context.oriTopkLength.present = true;
+    context.cmpTopkLength.present = true;
+    context.oriMaskMode = 3;
+    context.cmpMaskMode = 3;
+    context.sequsedOriKv.present = true;
+    context.sequsedCmpKv.present = true;
+
+    SparseCompressionChecker compressionChecker;
+    EXPECT_EQ(compressionChecker.CheckParaExistence(context), ge::GRAPH_FAILED);
 }
 
 TEST(SparseFlashMlaChecker, RejectsInvalidMaskModeAndWindow)

@@ -459,8 +459,8 @@ TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_lse_shape_failed)
     RunSmlaTilingCase(c, ge::GRAPH_FAILED);
 }
 
-// CSA with ori_topk_length and cmp_topk_length provided (TND): shape (q_t, kv_n)
-TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_csa_topk_length_success)
+// topk_length is invalid when mask_mode is not 0 (TND)
+TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_csa_topk_length_mask_not_zero_failed)
 {
     SmlaCase c;
     c.cmpKvShape = {32, 128, 1, 512};
@@ -472,6 +472,20 @@ TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_csa_topk_length_success)
     c.cmpRatio = 4;
     c.cmpMaskMode = 3;
     c.oriTopkLengthShape = {512, 1};
+    c.cmpTopkLengthShape = {512, 1};
+    RunSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// CSA with mask_mode=0 and cmp_sparse_indices present accepts cmp_topk_length (TND)
+TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_csa_topk_length_mask_zero_success)
+{
+    SmlaCase c;
+    c.cmpKvShape = {32, 128, 1, 512};
+    c.cmpSparseIndicesShape = {512, 1, 512};
+    c.cmpBlockTableShape = {4, 8};
+    c.sequsedCmpKvShape = {4};
+    c.cmpRatio = 4;
+    c.cmpMaskMode = 0;
     c.cmpTopkLengthShape = {512, 1};
     RunSmlaTilingCase(c, ge::GRAPH_SUCCESS);
 }
@@ -503,16 +517,18 @@ TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_topk_length_shape_failed)
     c.cmpSparseIndicesShape = {512, 1, 512};
     c.cmpBlockTableShape = {4, 8};
     c.sequsedCmpKvShape = {4};
-    c.cmpResidualKvShape = {4};
     c.cmpRatio = 4;
-    c.cmpMaskMode = 3;
+    c.oriMaskMode = 0;
+    c.cmpMaskMode = 0;
+    c.oriWinLeft = -1;
+    c.oriWinRight = -1;
     c.oriTopkLengthShape = {512, 2};
     c.cmpTopkLengthShape = {512, 1};
     RunSmlaTilingCase(c, ge::GRAPH_FAILED);
 }
 
-// CSA BSND layout: sparse_indices shape (b, q_s, kv_n, topk) and topk_length (b, q_s, kv_n)
-TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_csa_bsnd_success)
+// CSA BSND layout: topk_length is invalid when mask_mode is not 0
+TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_csa_bsnd_topk_length_mask_not_zero_failed)
 {
     SmlaCase c;
     c.qShape = {4, 128, 64, 512};
@@ -528,7 +544,7 @@ TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_csa_bsnd_success)
     c.cmpMaskMode = 3;
     c.oriTopkLengthShape = {4, 128, 1};
     c.cmpTopkLengthShape = {4, 128, 1};
-    RunSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+    RunSmlaTilingCase(c, ge::GRAPH_FAILED);
 }
 
 // last dim of cmp_sparse_indices must be greater than 0
