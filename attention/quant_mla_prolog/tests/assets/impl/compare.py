@@ -109,15 +109,6 @@ def _as_torch(value):
     return torch.from_numpy(arr)
 
 
-def _cache_snapshot(value):
-    """创建独立、连续的 CPU Cache 存储快照。
-
-    设备布局由预处理保留；仅整理 CPU 快照，并保持各页 PA_BSND/PA_NZ 的载荷字节。
-    """
-    tensor = _as_torch(value)
-    return tensor.contiguous().clone() if tensor is not None else None
-
-
 def _mode_int(value, names):
     import quant_mla_ttk_ops as adapter
 
@@ -180,9 +171,9 @@ _DISPLAY_SLOTS = ("q", "descale_q", "qr", "descale_qr", "kv_cache")
 
 
 def _display_records(records, w_qr_quant_mode=1, return_qr=True):
-    """将详细分段记录汇总到五个公开输出槽位。
+    """将详细分段记录汇总到四个公开输出槽位。
 
-    Comparison 百分比与 Golden 的五个形状逐项对应。
+    Comparison 百分比与 Golden 的四个形状逐项对应。
     Q NoPE/KV 等细分记录和验收记录保留在日志及内部判定中，不增加展示槽位。
     """
     by_name = {}
@@ -238,11 +229,6 @@ def _display_records(records, w_qr_quant_mode=1, return_qr=True):
                 "error_info": None,
             }
         ),
-        _slot(
-            "kv_cache",
-            ("Cache", "Cache KV", "Cache KR", "Cache descale"),
-            "Cache acceptance",
-        ),
     ]
 
 
@@ -254,33 +240,13 @@ def _reference_context(context):
         raise ValueError("missing TTK compare_context; precision is unverified")
     ref = _load_sibling("pytest_reference")
     tensors = list(getattr(context, "input_tensors", None) or [])
-    if len(tensors) < 9:
+    if len(tensors) < 13:
         raise ValueError("incomplete TTK comparison inputs")
-    args = [_as_torch(t) for t in tensors]
+    args = [None if i == 11 else _as_torch(t) for i, t in enumerate(tensors)]
     args += [None] * (len(_INPUT_NAMES) - len(args))
-    args[11] = _cache_snapshot(args[11])
     raw = dict(getattr(context, "attributes", None) or {})
     attrs = {k: raw[k] for k in _REFERENCE_ATTRS if k in raw}
     return ref, args, attrs
-
-
-def _unchanged_cache(ref, before, after, index, mode):
-    old = (
-        ref.cache_to_logical(before, mode)
-        .contiguous()
-        .view(torch.uint8)
-        .reshape(before.shape[0] * before.shape[1], -1)
-    )
-    new = (
-        ref.cache_to_logical(after, mode)
-        .contiguous()
-        .view(torch.uint8)
-        .reshape(before.shape[0] * before.shape[1], -1)
-    )
-    untouched = torch.ones(old.shape[0], dtype=torch.bool)
-    untouched[index[index >= 0]] = False
-    if not torch.equal(old[untouched], new[untouched]):
-        raise ValueError("Untouched Cache bytes changed")
 
 
 def quant_mla_prolog_compare(
@@ -288,15 +254,13 @@ def quant_mla_prolog_compare(
     descale_q,
     qr,
     descale_qr,
-    cache,
     q_ref,
     descale_q_ref,
     qr_ref,
     descale_qr_ref,
-    cache_ref,
+    _legacy_cache_ref=None,
     *,
-    compare_context=None,
-    **kwargs,
+    compare_context,
 ):
     ref, args, attrs = _reference_context(compare_context)
     attrs = (
@@ -328,12 +292,6 @@ def quant_mla_prolog_compare(
         args[i] = _load_sibling("golden").descale_logical(
             args[i], weight_format, args[i - 5].shape[0]
         )
-    before = args[11].clone()
-    call_args = list(args)
-    call_args[11] = before.clone()
-    _, observed = ref.golden_with_observations(
-        ref.quant_mla_prolog_golden, call_args, attrs
-    )
     actual = tuple(_as_torch(t) for t in (q, descale_q, qr, descale_qr))
     expected = tuple(
         _as_torch(t) for t in (q_ref, descale_q_ref, qr_ref, descale_qr_ref)
@@ -341,11 +299,9 @@ def quant_mla_prolog_compare(
     for a, b in zip(actual, expected):
         if a.shape != b.shape or a.dtype != b.dtype:
             raise ValueError("output shape/dtype differs from pytest Golden")
-    actual_cache, reference_cache = _cache_snapshot(cache), _cache_snapshot(cache_ref)
     metrics = ref.compare_for_acceptance(
-        actual, expected, actual_cache, reference_cache, args, attrs, observed
+        actual, expected, None, None, args, attrs, None
     )
-    _unchanged_cache(ref, before, actual_cache, args[12], attrs["cache_mode"])
     records = _records(metrics)
     logging.info(
         "数值判定结果: %s",

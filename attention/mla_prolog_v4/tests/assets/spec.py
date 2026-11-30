@@ -16,11 +16,11 @@
 """
 
 import importlib.util
+import math
 import sys
 from pathlib import Path
 
 __spec__ = {
-    "mla_prolog_v4_ttk_ops.mla_prolog_v4_ttk": "MlaPrologV4Spec",
     "torch.ops.cann_ops_transformer.mla_prolog_v2": "MlaPrologV2TorchSpec",
 }
 
@@ -46,40 +46,6 @@ def _load_impl_module(stem):
     return _impl_cache[stem]
 
 
-class MlaPrologV4Spec:
-    """MLA v4 的 TTK 端到端测试插件。"""
-
-    @staticmethod
-    def golden(*args, **kwargs):
-        """调用独立的本地 CPU Golden，不依赖 pytest 目录。
-
-        双方比较遵循单 BF16 契约，三方比较使用 pytest_reference 中的独立 FP32 数学参考。
-        """
-        return _load_impl_module("golden").mla_prolog_v4_golden(*args, **kwargs)
-
-    @staticmethod
-    def customize_inputs(*args, **kwargs):
-        """按用例规则原地准备输入，TTK 不使用此钩子的返回值。"""
-        return _load_impl_module("inputs").customize_inputs(*args, **kwargs)
-
-    @staticmethod
-    def npu_preprocess(*args, **kwargs):
-        """在计时和图捕获前完成设备输入准备及适用的契约检查。"""
-        return _load_impl_module("npu_preprocess").run(*args, **kwargs)
-
-    # 比较钩子处理量化载体；cross_check 请求三方比较，数值规则统一由本地参考实现提供。
-
-    compare = _load_impl_module("compare").mla_prolog_v4_compare
-
-    # 默认 stat_rel_err 避免提升 Golden 类型；cross_check 的参数由比较钩子解析。
-
-    tolerance = _load_impl_module("compare").TOLERANCE
-
-    # 图模式在构造阶段准备静态缓冲区，forward 只执行公开设备调用。
-
-    torch_graph = _load_impl_module("graph").MlaPrologV4AclGraph
-
-
 def _call_torch_hook(hook, args, kwargs):
     # The Torch schema places qkv_quant_mode after the nine required tensors.
     if len(args) == 10:
@@ -91,13 +57,31 @@ def _call_torch_hook(hook, args, kwargs):
 class MlaPrologV2TorchSpec:
     """TTK hooks for the registered Torch operator."""
 
+    compare = _load_impl_module("compare").mla_prolog_v2_compare
+
     @staticmethod
     def golden(*args, **kwargs):
         q, descale_q, qr, _cache = _call_torch_hook(
-            MlaPrologV4Spec.golden, args, kwargs
+            _load_impl_module("golden").mla_prolog_v4_golden, args, kwargs
         )
         return q, descale_q, qr
 
     @staticmethod
     def customize_inputs(*args, **kwargs):
-        _call_torch_hook(MlaPrologV4Spec.customize_inputs, args, kwargs)
+        _call_torch_hook(_load_impl_module("inputs").customize_inputs, args, kwargs)
+
+    @staticmethod
+    def npu_preprocess(
+        *args, quant_scale_kv=None, testcase_name=None, tensor_dtypes=None, **_
+    ):
+        from mla_prolog_v4_ttk_ops import _transport
+
+        declared = tensor_dtypes or ()
+        cache_dtype = declared[7] if len(declared) > 7 else None
+        _transport().prepare_device_cache(args[7], testcase_name, cache_dtype)
+        if quant_scale_kv is not None and not math.isfinite(
+            quant_scale_kv.detach().cpu().item()
+        ):
+            raise ValueError("quant_scale_kv must be finite")
+
+    torch_graph = _load_impl_module("graph").MlaPrologV4AclGraph

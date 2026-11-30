@@ -209,6 +209,130 @@ def _unchanged_cache(ref, before, after, index, mode):
         raise ValueError("Untouched Cache bytes changed")
 
 
+def _query_math_reference(ref, context, mode):
+    from mla_prolog_v4_ttk_ops import _resolve_weight_format
+
+    inputs = {
+        name: _as_torch(value)
+        for name, value in zip(_INPUT_NAMES, context.input_tensors)
+        if name not in ("kv_cache", "cache_index")
+    }
+    weights = tuple(inputs[name] for name in ("wqa", "wqb", "wkva"))
+    attrs = context.attributes
+    layout = _resolve_weight_format(
+        weights, context.csv_fields.get("tensor_formats"), attrs.get("weight_format")
+    )
+    inputs["wqa"], inputs["wqb"], inputs["wkva"] = _load_sibling(
+        "golden"
+    ).reference_weights(weights, layout)
+    # The CPU reference requires a Cache argument. Disable all writes to its scratch buffer.
+    inputs["kv_cache"] = torch.empty(
+        (1, 16, 1, inputs["wkva"].shape[0]), dtype=torch.float32, device="cpu"
+    )
+    inputs["cache_index"] = torch.full(
+        (inputs["x"].shape[0],), -1, dtype=torch.int64, device="cpu"
+    )
+    return ref.load_math_reference(ref.golden).mla_prolog(
+        **inputs,
+        qkv_quant_mode=mode,
+        norm_eps=attrs.get("norm_eps", 1e-5),
+        qr_scale=attrs.get("qr_scale", 1.0),
+        rope_mode=_mode_attr("rope_mode", attrs.get("rope_mode", 1)),
+        return_qr=attrs.get("return_qr", False),
+    )
+
+
+def mla_prolog_v2_compare(
+    q,
+    descale_q,
+    qr,
+    q_ref,
+    descale_q_ref,
+    qr_ref,
+    _legacy_cache_ref=None,
+    *,
+    compare_context,
+):
+    """Apply MLA acceptance to three outputs, including replays with a fourth Golden slot."""
+    ref = _load_sibling("pytest_reference")
+    mode = _mode_attr(
+        "qkv_quant_mode", compare_context.attributes.get("qkv_quant_mode", 0)
+    )
+    device = tuple(_as_torch(value) for value in (q, descale_q, qr))
+    expected = tuple(_as_torch(value) for value in (q_ref, descale_q_ref, qr_ref))
+    for actual, golden in zip(device, expected):
+        if actual.shape != golden.shape or actual.dtype != golden.dtype:
+            raise ValueError("output shape/dtype differs from pytest Golden")
+
+    def compare_q(actual, golden):
+        if mode < 2:
+            return ref.mixed(actual, golden)
+        if mode == 2:
+            return ref.e4m3fn(actual, golden)
+        return ref.hif8(
+            ref.decode_hif8(actual.contiguous()), ref.decode_hif8(golden.contiguous())
+        )
+
+    direct = (
+        compare_q(device[0], expected[0]),
+        ref.mixed(device[1], expected[1], scale=True),
+        ref.mixed(device[2], expected[2]),
+    )
+    high = None
+    records = []
+    choices = {}
+    for index, (name, metric) in enumerate(zip(_DISPLAY_SLOTS[:3], direct)):
+        accepted_by = "TWO_WAY"
+        if not metric["passed"]:
+            if high is None:
+                high = _query_math_reference(ref, compare_context, mode)
+            actual, golden, dtype = device[index], expected[index], device[index].dtype
+            if index == 0 and mode >= 2:
+                convert = ref.decode_hif8 if mode == 3 else torch.Tensor.float
+                actual = convert(actual.contiguous()) * device[1]
+                golden = convert(golden.contiguous()) * expected[1]
+                dtype = torch.float32
+            triple = ref.three_way(actual, golden, high[index], dtype)
+            accepted_by = (
+                "THREE_WAY" if triple["status"] in ("Pass", "warning") else "FAIL"
+            )
+            if (
+                index == 0
+                and accepted_by == "FAIL"
+                and all(
+                    ref.acceptance_status(
+                        compare_q(device[0][..., segment], expected[0][..., segment])[
+                            "status"
+                        ],
+                        ref.three_way(
+                            actual[..., segment],
+                            golden[..., segment],
+                            high[0][..., segment],
+                            dtype,
+                        )["status"],
+                    )
+                    == "PASS"
+                    for segment in (slice(0, 512), slice(512, None))
+                )
+            ):
+                accepted_by = "SPLIT_FALLBACK"
+        choices[name] = accepted_by
+        records.append(
+            {
+                "precision": 100.0
+                * (1 - metric["failed_elements"] / metric["elements"])
+                if metric["elements"]
+                else 100.0,
+                "pass": accepted_by != "FAIL",
+                "error_info": f"{name} not accepted by MLA"
+                if accepted_by == "FAIL"
+                else None,
+            }
+        )
+    logging.info("MLA query precision acceptance: %s", choices)
+    return records
+
+
 def mla_prolog_v4_compare(
     q,
     descale_q,

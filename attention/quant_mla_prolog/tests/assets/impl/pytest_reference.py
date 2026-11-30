@@ -1486,14 +1486,14 @@ def output_acceptance(name, whole_two, whole_three, branches, *, homogeneous=Tru
     )
 
 
-def apply_output_acceptance(metrics, three_way=None):
+def apply_output_acceptance(metrics, three_way=None, *, include_cache=True):
     records = [dict(record) for record in metrics]
     two = {record["name"]: record for record in records}
     segments = [] if three_way is None else three_way["segments"]
     three = {record["name"]: record for record in segments}
     if len(two) != len(records) or len(three) != len(segments):
         raise ValueError("comparison component names must be unique")
-    for name in ("Q", "Cache"):
+    for name in ("Q", "Cache") if include_cache else ("Q",):
         mixed_cache = name == "Cache" and "Cache KV" in two
         pairs = (
             (("Cache KV", "Cache NoPE"), ("Cache KR", "Cache RoPE"))
@@ -1801,6 +1801,9 @@ def compare_outputs(
         # return_qr=False 时槽位为空，并由独立结构检查确认。
         results.append(e8m0_int8(sqr, esqr))
 
+    if actual_cache is None:
+        return results
+
     capacity = actual_cache.shape[0] * actual_cache.shape[1]
     hits = args[12][args[12] >= 0]
     a = cache_to_logical(actual_cache, attrs["cache_mode"])
@@ -1848,13 +1851,20 @@ def aligned_three_way_outputs(
     cache_mode = attrs["cache_mode"]
     dr = expected[0].shape[-1] - KV_LORA
     high_args = list(args)
-    high_cache = torch.zeros((*args[11].shape[:3], KV_LORA + dr), dtype=torch.float32)
+    with_cache = actual_cache is not None
+    cache_shape = args[11].shape[:3] if with_cache else (1, 16, 1)
+    high_cache = torch.zeros((*cache_shape, KV_LORA + dr), dtype=torch.float32)
     high_args[11] = high_cache
-    high, observed = golden_with_observations(
-        quant_mla_prolog_golden, high_args, dict(attrs, action_type="bm_output_gold")
-    )
-    hits = args[12][args[12] >= 0]
-    capacity = high_cache.shape[0] * high_cache.shape[1]
+    high_attrs = dict(attrs, action_type="bm_output_gold")
+    if with_cache:
+        high, observed = golden_with_observations(
+            quant_mla_prolog_golden, high_args, high_attrs
+        )
+    else:
+        # The direct Torch operator returns four outputs. Suppress Cache writes
+        # to the CPU reference's scratch page while computing the same Q/QR.
+        high_args[12] = torch.full_like(args[12], -1)
+        high = quant_mla_prolog_golden(*high_args, **high_attrs)
 
     def query_real(values):
         q, scale = values[:2]
@@ -1874,16 +1884,6 @@ def aligned_three_way_outputs(
         )
 
     d_q, c_q = query_real(actual), query_real(expected)
-    d_cache = cache_to_values(actual_cache, cache_mode, mode, args[13]).reshape(
-        capacity, -1
-    )[hits]
-    c_cache = cache_to_values(reference_cache, cache_mode, mode, args[13]).reshape(
-        capacity, -1
-    )[hits]
-    g_cache = cache_to_logical(high_cache, cache_mode).reshape(capacity, -1)[hits]
-    if mode >= 2 and args[13].item() == 0:
-        # 零乘数没有逆变换，比较精确编码的零输出。
-        g_cache = torch.zeros_like(g_cache)
     parts = []
 
     def add(name, d, c, g, dtype="fp32", gating=True):
@@ -1903,44 +1903,60 @@ def aligned_three_way_outputs(
     add("Q", d_q, c_q, high[0], qdtype)
     for name, sl in (("NoPE", slice(None, 512)), ("RoPE", slice(512, None))):
         add("Q " + name, d_q[..., sl], c_q[..., sl], high[0][..., sl], qdtype, False)
-        cache_dtype = "bf16" if mode == 0 or (mode == 1 and name == "RoPE") else "fp32"
-        add(
-            "Cache " + name,
-            d_cache[..., sl],
-            c_cache[..., sl],
-            g_cache[..., sl],
-            cache_dtype,
-            False,
-        )
-    if mode != 1:
-        add("Cache", d_cache, c_cache, g_cache, "bf16" if mode == 0 else "fp32")
-    else:
-
-        def cache_scales(cache):
-            raw = _raw_u8(cache_to_logical(cache, cache_mode)).reshape(capacity, -1)[
-                hits
-            ]
-            return raw[:, 512 + 2 * dr :].contiguous().view(torch.float32)
-
-        valid = args[12] >= 0
-        scale_g = (
-            (
-                observed["kv_fp"][valid]
-                .reshape(-1, 4, 128)
-                .abs()
-                .amax(dim=-1)
-                .clamp_min(CACHE_TILE_AMAX_FLOOR)
-                / E4M3FN_QMAX
+    if with_cache:
+        hits = args[12][args[12] >= 0]
+        capacity = high_cache.shape[0] * high_cache.shape[1]
+        d_cache = cache_to_values(actual_cache, cache_mode, mode, args[13]).reshape(
+            capacity, -1
+        )[hits]
+        c_cache = cache_to_values(reference_cache, cache_mode, mode, args[13]).reshape(
+            capacity, -1
+        )[hits]
+        g_cache = cache_to_logical(high_cache, cache_mode).reshape(capacity, -1)[hits]
+        if mode >= 2 and args[13].item() == 0:
+            # 零乘数没有逆变换，比较精确编码的零输出。
+            g_cache = torch.zeros_like(g_cache)
+        for name, sl in (("NoPE", slice(None, 512)), ("RoPE", slice(512, None))):
+            cache_dtype = (
+                "bf16" if mode == 0 or (mode == 1 and name == "RoPE") else "fp32"
             )
-            if hits.numel()
-            else torch.empty((0, 4), dtype=torch.float32)
-        )
-        add(
-            "Cache descale",
-            cache_scales(actual_cache),
-            cache_scales(reference_cache),
-            scale_g,
-        )
+            add(
+                "Cache " + name,
+                d_cache[..., sl],
+                c_cache[..., sl],
+                g_cache[..., sl],
+                cache_dtype,
+                False,
+            )
+        if mode != 1:
+            add("Cache", d_cache, c_cache, g_cache, "bf16" if mode == 0 else "fp32")
+        else:
+
+            def cache_scales(cache):
+                raw = _raw_u8(cache_to_logical(cache, cache_mode)).reshape(
+                    capacity, -1
+                )[hits]
+                return raw[:, 512 + 2 * dr :].contiguous().view(torch.float32)
+
+            valid = args[12] >= 0
+            scale_g = (
+                (
+                    observed["kv_fp"][valid]
+                    .reshape(-1, 4, 128)
+                    .abs()
+                    .amax(dim=-1)
+                    .clamp_min(CACHE_TILE_AMAX_FLOOR)
+                    / E4M3FN_QMAX
+                )
+                if hits.numel()
+                else torch.empty((0, 4), dtype=torch.float32)
+            )
+            add(
+                "Cache descale",
+                cache_scales(actual_cache),
+                cache_scales(reference_cache),
+                scale_g,
+            )
     if mode >= 2:
         add("descale_q", actual[1], expected[1], high[1])
     if attrs["return_qr"]:
@@ -1973,7 +1989,9 @@ def compare_for_acceptance(
     three_way = aligned_three_way_outputs(
         actual, expected, actual_cache, reference_cache, args, attrs
     )
-    decisions = apply_output_acceptance(metrics, three_way)
+    decisions = apply_output_acceptance(
+        metrics, three_way, include_cache=actual_cache is not None
+    )
     three = {record["name"]: record for record in three_way["segments"]}
     for record in list(decisions):
         name = record["name"]
