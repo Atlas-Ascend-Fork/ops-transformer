@@ -16,6 +16,8 @@
 #include "opdev/tensor_view_utils.h"
 #include "aclnn_kernels/common/op_error_check.h"
 #include "opdev/op_log.h"
+#include "opdev/platform.h"
+#include "op_host/util/op_const_def.h"
 #include "aclnn_kernels/cast.h"
 #include "opdev/common_types.h"
 #include "inplace_fused_causal_conv1d.h"
@@ -40,6 +42,13 @@ aclnnStatus InplaceFusedCausalConv1dCommonProcess(
     OP_CHECK_NULL(x, return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK_NULL(weight, return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK_NULL(convStates, return ACLNN_ERR_PARAM_NULLPTR);
+
+    const auto npuArch = GetCurrentPlatformInfo().GetCurNpuArch();
+    if (npuArch != Ops::Base::DAV_3510 && npuArch != Ops::Base::DAV_9201) {
+        OP_LOGE(ACLNN_ERR_RUNTIME_ERROR, "InplaceFusedCausalConv1d is not supported on the current SoC (NpuArch %d).",
+                static_cast<int32_t>(npuArch));
+        return ACLNN_ERR_RUNTIME_ERROR;
+    }
 
     auto uniqueExecutor = CREATE_EXECUTOR();
 

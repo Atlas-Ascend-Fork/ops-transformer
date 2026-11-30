@@ -149,7 +149,7 @@ private:
     int32_t dimSizeInLoop_;
     int32_t dimOffsetPerLoop_;
     int64_t isResidualConnection_;
-    int8_t padSlotId_;
+    int64_t padSlotId_;
     int64_t yDim_;
     int64_t maxQueryLen_;
     int64_t apcEnable_;            // APC 是否开启（F1）
