@@ -512,7 +512,9 @@ private:
         PipeBarrier<PIPE_V>();
 
         for (uint32_t i = 0; i < effectiveSp; i++) {
-            Sub(lseexpLocal[i * curLengthPad], lseLocal[i * curLengthPad], lseoutLocal, curLengthPad);
+            Sub(lseexpLocal[i * curLengthPad], lseLocal[i * curLengthPad], lsemaxLocal, curLengthPad);
+            PipeBarrier<PIPE_V>();
+            Sub(lseexpLocal[i * curLengthPad], lseexpLocal[i * curLengthPad], lseexpsumLocal, curLengthPad);
             PipeBarrier<PIPE_V>();
         }
 
