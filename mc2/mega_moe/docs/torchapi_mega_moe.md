@@ -1528,7 +1528,7 @@ sym_buffer.update_group(group) -> None
         - combine_comm_mode = 1时，同一token在同一张卡上的多个专家输出改为在该卡按float32累加后一次转bfloat16发送，累加顺序与中间取整次数均与关闭态不同，因此y与combine_comm_mode = 0的结果不逐位相同。偏差来源是bfloat16累加顺序与中间取整次数的差异，在存在数值抵消的元素上相对偏差可能明显放大；需要与关闭态逐位一致时请使用combine_comm_mode = 0，切换该开关后请按目标形状重新做精度验证。
     - 门控激活下l1_weights的Linear1输出维等于2 × intermediate_hidden、l2_weights的输入维等于intermediate_hidden；"gelu"下l1_weights的Linear1输出维等于2 × intermediate_hidden、l2_weights的输入维等于2 × intermediate_hidden。不满足时算子在tiling阶段报错。
     - A8W8-FP、A8W4-FP、A4W4-FP场景下l1_weights_sf和l2_weights_sf不可为None；A16W16场景下两者必须传入None，传入非空张量时算子在tiling阶段报错。
-    - local_moe_expert_num = num_experts / ep_world_size；启用共享专家时，shared_expert_num_per_rank = shared_l1_weights.dim0；num_experts_per_rank = num_experts / ep_world_size（与 local_moe_expert_num 同值，不含共享专家），未启用共享专家时 shared_expert_num_per_rank = 0。
+    - local_moe_expert_num = num_experts / ep_world_size；启用共享专家时，shared_expert_num_per_rank = shared_l1_weights.dim0；num_experts_per_rank = num_experts / ep_world_size，num_experts_per_rank 与 local_moe_expert_num 同值，且不含共享专家，未启用共享专家时 shared_expert_num_per_rank = 0。
     - shared_expert_num_per_rank范围 [0, 4]。
     - topo_type由通信域上下文自动推导。0表示MTE拓扑，1表示URMA跨超节点拓扑，2表示域内URMA、域间RoCE的混合拓扑。
     - URMA+RoCE混合拓扑要求UB域等宽且域内group rank连续，rank_num_per_server表示每个UB域的rank数，取值范围[1, ep_world_size]且必须整除ep_world_size（该校验对topo_type = 1与2同时生效），不满足时算子在tiling阶段报错；域内使用UB_CTP，域间使用RoCE，由extension查询RankGraph决定，不按物理主机数推断。支持combine_comm_mode=0（普通回传）或2（Server内归约及域间二级回传）；模式2要求combine_quant_mode=0，域内贡献通过URMA WriteWithNotifyNbi发送，域间聚合结果通过RoCE batch WriteNbi回传。
@@ -1540,7 +1540,7 @@ sym_buffer.update_group(group) -> None
     - topk_weights数据类型仅支持BF16或FP32。
 
     - **MXFP量化场景约束**：
-        - l1_weights的逻辑shape为(local_moe_expert_num, 2 × intermediate_hidden, hidden)，l2_weights的逻辑shape在门控激活下为(local_moe_expert_num, hidden, intermediate_hidden)，在"gelu"激活下为(local_moe_expert_num, hidden, 2 × intermediate_hidden)。FLOAT4_E2M1权重在PyTorch侧以uint8打包传入，对应的物理shape分别为(local_moe_expert_num, 2 × intermediate_hidden, hidden / 2)和(local_moe_expert_num, hidden, intermediate_hidden / 2)。
+        - l1_weights的逻辑shape为(local_moe_expert_num, 2 × intermediate_hidden, hidden)，l2_weights的逻辑shape在门控激活下为(local_moe_expert_num, hidden, intermediate_hidden)，在"gelu"激活下为(local_moe_expert_num, hidden, 2 × intermediate_hidden)。FLOAT4_E2M1权重在PyTorch侧以uint8打包传入，每个uint8承载两个E2M1元素，物理尾维为逻辑尾维除以2：l1_weights的物理shape为(local_moe_expert_num, 2 × intermediate_hidden, hidden / 2)；l2_weights的物理shape在门控激活下为(local_moe_expert_num, hidden, intermediate_hidden / 2)，在"gelu"激活下为(local_moe_expert_num, hidden, intermediate_hidden)。
         - l1_weights_sf shape为(local_moe_expert_num, 2 × intermediate_hidden, CeilDiv(hidden, 64), 2)，CeilDiv(hidden, 64) = ⌈hidden / 64⌉ = ⌊(hidden + 63) / 64⌋。
         - l2_weights_sf shape在门控激活下为(local_moe_expert_num, hidden, CeilDiv(intermediate_hidden, 64), 2)，在"gelu"激活下为(local_moe_expert_num, hidden, CeilDiv(2 × intermediate_hidden, 64), 2)，CeilDiv(intermediate_hidden, 64) = ⌈intermediate_hidden / 64⌉ = ⌊(intermediate_hidden + 63) / 64⌋。
         - shared_l1_weights的逻辑shape为(shared_expert_num_per_rank, 2 × intermediate_hidden, hidden)，shared_l2_weights的逻辑shape为(shared_expert_num_per_rank, hidden, intermediate_hidden)。FLOAT4_E2M1权重在PyTorch侧以uint8打包传入，对应的物理shape分别为(shared_expert_num_per_rank, 2 × intermediate_hidden, hidden / 2)和(shared_expert_num_per_rank, hidden, intermediate_hidden / 2)。
