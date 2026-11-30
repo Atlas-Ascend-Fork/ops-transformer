@@ -80,4 +80,10 @@ constexpr static int32_t DEDUP_ROWMETA_RANK_ORDINAL_SHIFT = 24;                 
 constexpr static int32_t DEDUP_ROWMETA_COT_MASK = 0xFFFFFF;                      // 槽 1 cot 掩码（低 24 bit）
 constexpr static uint32_t DEDUP_SCALAR_AREA_MARGIN = 1024; // 路由缓存 UB 高址预留 1KB 标量区余量
 constexpr static int32_t DEDUP_ALIGN32_INT32S = 8;         // 32B 对齐粒度（int32 计），FP/LP 清零块粒度
+// BatchedDispatch Int8->Int4 预处理快速路径的 hiddenSize 门限（A2 W4A8 与 A3 kernel 共用）
+constexpr static int32_t kBatchHiddenSize = 2048;
+// RDMA flag 区相对 ubRdmaOffset 的 UB block 偏移（A2 各 kernel 共用）
+constexpr static uint32_t kFlagUbBlockOffset = 2;
+// expandedRowIdx 行对齐粒度（与 op_host/op_tiling/arch22/mega_moe_tiling_arch22.cpp EXPANDED_ROW_IDX_ALIGN 保持一致）
+constexpr static int64_t kExpandedRowIdxAlign = 256;
 #endif

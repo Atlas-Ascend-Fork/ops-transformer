@@ -335,24 +335,28 @@ private:
     CATLASS_DEVICE void InitRouteCache(Params const& params)
     {
         // UB 顶部依次存放 TPE 发送/接收视图和两个 preSum 视图；每 chunk 刷新。
+        // 基础路由缓存 3 份：ubTpeSendCache + ubPreSumDispatchCache + ubPreSumCombineCache。
+        constexpr uint32_t kBaseRouteCacheCount = 3;
+        constexpr uint32_t kRouteCacheCount = 2;
         routeCacheNum = params.EP * params.expertPerRank;
-        expertPerRankAligned = AlignUp(params.expertPerRank, 8);
+        expertPerRankAligned = AlignUp(params.expertPerRank, DEDUP_ALIGN32_INT32S);
         uint32_t routeCacheBytes = AlignUp(routeCacheNum * sizeof(int32_t), BYTE_PER_BLK);
         uint32_t tpeCacheBytes = AlignUp(params.EP * expertPerRankAligned * sizeof(int32_t), BYTE_PER_BLK);
-        uint32_t routeCacheUbOffset =
-            ArchTag::UB_SIZE - 3 * routeCacheBytes - tpeCacheBytes - (BatchedDispatch ? 2 * routeCacheBytes : 0);
+        uint32_t routeCacheUbOffset = ArchTag::UB_SIZE - kBaseRouteCacheCount * routeCacheBytes - tpeCacheBytes -
+                                      (BatchedDispatch ? kRouteCacheCount * routeCacheBytes : 0);
         ubTpeSendCache = resource.ubBuf.template GetBufferByByte<int32_t>(routeCacheUbOffset);
         ubTpeSendCache.SetSize(routeCacheNum);
         ubTpeRecvCache = resource.ubBuf.template GetBufferByByte<int32_t>(routeCacheUbOffset + routeCacheBytes);
         if constexpr (BatchedDispatch) {
-            ubBatchSendBase = resource.ubBuf.template GetBufferByByte<int32_t>(ArchTag::UB_SIZE - 2 * routeCacheBytes);
+            ubBatchSendBase =
+                resource.ubBuf.template GetBufferByByte<int32_t>(ArchTag::UB_SIZE - kRouteCacheCount * routeCacheBytes);
             ubBatchRecvBase = resource.ubBuf.template GetBufferByByte<int32_t>(ArchTag::UB_SIZE - routeCacheBytes);
         }
         ubPreSumDispatchCache =
             resource.ubBuf.template GetBufferByByte<int32_t>(routeCacheUbOffset + routeCacheBytes + tpeCacheBytes);
         ubPreSumDispatchCache.SetSize(routeCacheNum);
-        ubPreSumCombineCache =
-            resource.ubBuf.template GetBufferByByte<int32_t>(routeCacheUbOffset + 2 * routeCacheBytes + tpeCacheBytes);
+        ubPreSumCombineCache = resource.ubBuf.template GetBufferByByte<int32_t>(
+            routeCacheUbOffset + kRouteCacheCount * routeCacheBytes + tpeCacheBytes);
         ubPreSumCombineCache.SetSize(routeCacheNum);
     }
 
@@ -367,7 +371,7 @@ private:
                                                      AscendC::GlobalTensor<int8_t> src, int32_t rows,
                                                      int32_t hiddenSize, uint32_t aStride)
     {
-        if (BatchedDispatch && hiddenSize == 2048 && routingPadding_ == BYTE_PER_BLK &&
+        if (BatchedDispatch && hiddenSize == kBatchHiddenSize && routingPadding_ == BYTE_PER_BLK &&
             aStride >= static_cast<uint32_t>(hiddenSize) && aStride % BYTE_PER_BLK == 0) {
             Detail::FetchAndPreprocessInt8ToInt4BatchedShared<ArchTag>(resource, gmA1I4_I8, gmOffsetA, dstScale, src,
                                                                        rows, hiddenSize, aStride, routingPadding_);
@@ -724,7 +728,7 @@ private:
         AscendC::LocalTensor<uint32_t> rdmaUbLocalHead =
             resource.ubBuf.template GetBufferByByte<uint32_t>(ubRdmaOffset + UB_ALIGN);
         AscendC::LocalTensor<int32_t> flagUb =
-            resource.ubBuf.template GetBufferByByte<int32_t>(ubRdmaOffset + 2 * UB_ALIGN);
+            resource.ubBuf.template GetBufferByByte<int32_t>(ubRdmaOffset + kFlagUbBlockOffset * UB_ALIGN);
         AscendC::Duplicate<int32_t>(flagUb, 0, PeermemInfo::kFlagPayloadI32);
         AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID0);
         AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID0);
@@ -1095,12 +1099,16 @@ private:
             exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::MOE_INIT_ROUTING);
             {
                 // prologue 模板首参为 UB 流水级数，后续为 Policy/Src/Dst
+                constexpr uint32_t kBatchPrologueTokens = 8192;
                 if constexpr (BatchedDispatch) {
                     typename MoePermute::MoePermutePrologue<PROLOGUE_UB_STAGES, ProloguePolicy, PrologueSrc,
-                                                            PrologueDst, false, 8192, BYTE_PER_BLK>::Params
-                        prologueParams(chunkTokens, hidden, topK, params.expertPerRank * params.EP);
+                                                            PrologueDst, false, kBatchPrologueTokens,
+                                                            BYTE_PER_BLK>::Params prologueParams(chunkTokens, hidden,
+                                                                                                 topK,
+                                                                                                 params.expertPerRank *
+                                                                                                     params.EP);
                     MoePermute::MoePermutePrologue<PROLOGUE_UB_STAGES, ProloguePolicy, PrologueSrc, PrologueDst, false,
-                                                   8192, BYTE_PER_BLK>
+                                                   kBatchPrologueTokens, BYTE_PER_BLK>
                         prologue(resource, prologueParams);
                     AscendC::GlobalTensor<PrologueSrc> gmPermX;
                     gmPermX.SetGlobalBuffer(reinterpret_cast<__gm__ PrologueSrc*>(
@@ -1585,7 +1593,7 @@ private:
             expandedRowIdx = params.ptrWorkspace + workspaceOffset;
             const int64_t chunkTokens =
                 params.problemShape.m() < PermuteChunk(params) ? params.problemShape.m() : PermuteChunk(params);
-            workspaceOffset += AlignUp(chunkTokens, 256) * params.topK * sizeof(int32_t);
+            workspaceOffset += AlignUp(chunkTokens, kExpandedRowIdxAlign) * params.topK * sizeof(int32_t);
 
             // cumsum 按 chunk 数分配多份（不复用），规避 AIC/AIV 跨 chunk 读取旧 cumsumMM 的
             // cache 陈旧问题。
@@ -1604,7 +1612,8 @@ private:
             // gmm out resues workspace
             ptrC = params.ptrWorkspace + workspaceOffset;  // 7
             ptrC2 = params.ptrWorkspace + workspaceOffset; // 8
-            workspaceOffset += params.maxOutputSize * params.gmmOutPreRowStride * sizeof(ElementC) * 2;
+            constexpr int64_t kGmmOutBufferCount = 2;
+            workspaceOffset += params.maxOutputSize * params.gmmOutPreRowStride * sizeof(ElementC) * kGmmOutBufferCount;
 
             ptrA1Int4 = params.ptrWorkspace + workspaceOffset;
             ptrA2Int4 = params.ptrWorkspace + workspaceOffset;

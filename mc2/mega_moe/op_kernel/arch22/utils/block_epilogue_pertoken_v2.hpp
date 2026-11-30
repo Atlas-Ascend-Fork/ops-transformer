@@ -119,6 +119,10 @@ public:
     static constexpr uint32_t UB_STAGES = DispatchPolicy::UB_STAGES;
     static constexpr bool IS_A2 = IS_A2_;
     static constexpr bool NEED_DEQUANT = NEED_DEQUANT_;
+    // 非 mask 路由下的 C/D 双缓冲级数
+    static constexpr uint32_t NON_MASK_UB_STAGES = 2;
+    // 每级路由索引缓存容量（int32 计）
+    static constexpr uint32_t ROUTE_INDEX_CAPACITY = 128;
 
     using ElementC = typename CType_::Element;
     using LayoutC = typename CType_::Layout;
@@ -189,7 +193,7 @@ public:
     {
         n0 = params.n0;
         size_t ubOffset = 0;
-        for (int32_t i = 0; i < (MASK_ROUTING_ ? UB_STAGES : 2); i++) {
+        for (int32_t i = 0; i < (MASK_ROUTING_ ? UB_STAGES : NON_MASK_UB_STAGES); i++) {
             ubCList[i] = resource.ubBuf.template GetBufferByByte<ElementC>(ubOffset);
             ubOffset += max_len * sizeof(ElementC);
             ubDList[i] = resource.ubBuf.template GetBufferByByte<ElementD>(ubOffset);
@@ -203,7 +207,7 @@ public:
         if constexpr (MASK_ROUTING_) {
             for (uint32_t i = 0; i < UB_STAGES; ++i) {
                 maskBuffers.routeIndexUbList[i] = resource.ubBuf.template GetBufferByByte<int32_t>(ubOffset);
-                ubOffset += 128 * sizeof(int32_t);
+                ubOffset += ROUTE_INDEX_CAPACITY * sizeof(int32_t);
             }
         } else {
             tokenPerExpert.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(params.ptrTokenPerExpert));

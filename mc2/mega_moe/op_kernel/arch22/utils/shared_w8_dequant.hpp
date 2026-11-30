@@ -25,9 +25,14 @@ CATLASS_DEVICE void ApplySharedW8Scale(AscendC::LocalTensor<float> values, Ascen
 {
     // A gather repeat consumes 32 packed scales. H and I are 128-aligned.
     constexpr uint32_t scalesPerRepeat = 32;
-    const uint32_t capacity = scratchWords / (3 * scalesPerRepeat) * scalesPerRepeat;
+    // Stride between consecutive gather repeats in the packed scale buffer.
+    constexpr uint32_t scalesGatherSrc0Stride = 8;
+    // Each packed uint64 scale occupies 2 int32 words; unpacked FP32 scale occupies 1 int32 word.
+    constexpr uint32_t packedWordsPerScale = sizeof(uint64_t) / sizeof(int32_t);
+    constexpr uint32_t totalWordsPerScale = packedWordsPerScale + sizeof(float) / sizeof(int32_t);
+    const uint32_t capacity = scratchWords / (totalWordsPerScale * scalesPerRepeat) * scalesPerRepeat;
     auto packed = scratch.template ReinterpretCast<uint64_t>();
-    auto unpacked = scratch[2 * capacity];
+    auto unpacked = scratch[packedWordsPerScale * capacity];
     for (uint32_t base = 0; base < length; base += capacity) {
         const uint32_t count = length - base < capacity ? length - base : capacity;
         AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(eventVMte2);
@@ -39,7 +44,7 @@ CATLASS_DEVICE void ApplySharedW8Scale(AscendC::LocalTensor<float> values, Ascen
         AscendC::GatherMaskParams gather{};
         gather.src0BlockStride = 1;
         gather.repeatTimes = count / scalesPerRepeat;
-        gather.src0RepeatStride = 8;
+        gather.src0RepeatStride = scalesGatherSrc0Stride;
         uint64_t gathered = 0;
         AscendC::GatherMask(unpacked, scratch, 1, false, 0, gather, gathered);
         AscendC::PipeBarrier<PIPE_V>();

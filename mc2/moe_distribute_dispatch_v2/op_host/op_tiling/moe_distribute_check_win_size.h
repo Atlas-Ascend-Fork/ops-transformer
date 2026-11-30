@@ -33,6 +33,11 @@ constexpr uint64_t UB_ALIGN = 32UL;
 constexpr uint64_t LAYERED_BS_UPPER_BOUND = 256UL;
 constexpr uint64_t SCALE_EXPAND_IDX_BUFFER = 44UL; // scale32B + 3*4expandIdx
 constexpr uint32_t EP_RANK_OFFSET_STEP = 1024;
+constexpr uint64_t LAYERED_TOKEN_META_UINT32_NUM = 3UL; // token 内 topK、expert_scale、有效 token 数三个 uint32 元素
+constexpr uint64_t ALIGN_UINT32_ELEMS = UB_ALIGN / sizeof(uint32_t); // 32B 对齐粒度对应的 uint32 元素个数
+constexpr uint64_t LAYERED_TOKEN_SCALE_FLAG_BYTES = 64UL;            // 每个 token 的 scale 与 flag 预留字节
+constexpr uint64_t LAYERED_EXTRA_WIN_SIZE_MB = 404UL;                // 400MB win 区 + 4MB RDMA 状态区
+constexpr uint64_t UB_RESERVED_BLOCK_NUM = 2UL;                      // 预留 UB 块数量
 } // namespace
 
 namespace Mc2Tiling {
@@ -163,8 +168,12 @@ inline uint64_t CalcMinWinSize(const CheckWinSizeData& winSizeData, uint64_t& to
     // win区和4MB RDMA状态区
     return winSizeData.isLayered ?
                (static_cast<uint64_t>(winSizeData.moeExpertNum) * maxBs *
-                    (h * MAX_OUT_DTYPE_SIZE + (3 * (k + 7) / 8 * 8) * sizeof(uint32_t) + 64) +
-                404 * MB_SIZE) :
+                    (h * MAX_OUT_DTYPE_SIZE +
+                     (LAYERED_TOKEN_META_UINT32_NUM * (k + ALIGN_UINT32_ELEMS - 1UL) / ALIGN_UINT32_ELEMS *
+                      ALIGN_UINT32_ELEMS) *
+                         sizeof(uint32_t) +
+                     LAYERED_TOKEN_SCALE_FLAG_BYTES) +
+                LAYERED_EXTRA_WIN_SIZE_MB * MB_SIZE) :
                ((maxBs * tokenNeedSizeDispatch * winSizeData.epWorldSize * winSizeData.localMoeExpertNum) +
                 (maxBs * tokenNeedSizeCombine * (k + winSizeData.sharedExpertNum))) *
                    DOUBLE_DATA_BUFFER;
@@ -331,7 +340,7 @@ inline uint32_t CalcSerialUbSizeForTokenCopy(const CheckWinSizeData& info, uint3
     fixedUbSize += AlignUp<uint32_t>(recvStatusPerCore * sizeof(int32_t), UB_ALIGN);
     fixedUbSize += AlignUp<uint32_t>(moeExpertNumPerRank * sizeof(int64_t), UB_ALIGN);
     fixedUbSize += 4U * AlignUp<uint32_t>(recvStatusPerCore * sizeof(int32_t), UB_ALIGN);
-    fixedUbSize += 2 * UB_ALIGN;
+    fixedUbSize += UB_RESERVED_BLOCK_NUM * UB_ALIGN;
     return ubRealSize > fixedUbSize ? ubRealSize - fixedUbSize : 0U;
 }
 

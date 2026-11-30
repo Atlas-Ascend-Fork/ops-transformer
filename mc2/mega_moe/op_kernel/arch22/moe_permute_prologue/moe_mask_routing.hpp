@@ -63,6 +63,8 @@ public:
     static constexpr uint32_t MAX_SLOTS = MaskUbLayout::MAX_SLOTS;
     static constexpr uint32_t SLOT_ALIGN = MaskLayout::SLOT_ALIGN;
     static constexpr uint32_t VEC_ALIGN = 256;
+    // 32 位字位宽（每字覆盖的 lane 数）
+    static constexpr uint32_t U32_BITS = 32;
 
     static_assert(MAX_TOPK == 8, "mask packing uses one byte per token");
     static_assert(MaskLayout::MASK_STRIDE_ALIGN == Catlass::BYTE_PER_BLK);
@@ -206,13 +208,13 @@ private:
         auto offsets = iota_.template ReinterpretCast<uint32_t>();
         CreateSlotIndices(lanes);
         // Gather 使用字节偏移，元素下标乘以 sizeof(float) 后才能读取对应的专家 ID。
-        AscendC::ShiftLeft(offsets, offsets, static_cast<uint32_t>(2), lanes);
+        AscendC::ShiftLeft(offsets, offsets, static_cast<uint32_t>(2), lanes); // 2 = log2(sizeof(float))
         AscendC::PipeBarrier<PIPE_V>();
         auto gathered = selected_.template ReinterpretCast<float>();
         AscendC::Gather(gathered, floats_, offsets, static_cast<uint32_t>(0), lanes);
         AscendC::PipeBarrier<PIPE_V>();
         const uint32_t wordMask = ((1U << topK_) - 1U) * 0x01010101U;
-        AscendC::Duplicate(bits_.template ReinterpretCast<uint32_t>(), wordMask, lanes / 32);
+        AscendC::Duplicate(bits_.template ReinterpretCast<uint32_t>(), wordMask, lanes / U32_BITS);
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::Select(floats_, bits_, gathered, -1.0f, AscendC::SELMODE::VSEL_TENSOR_SCALAR_MODE, lanes);
         AscendC::PipeBarrier<PIPE_V>();
@@ -230,9 +232,9 @@ private:
         AscendC::CreateVecIndex(ids_, 0, lanes);
         AscendC::PipeBarrier<PIPE_V>();
         auto offsets = ids_.template ReinterpretCast<uint32_t>();
-        AscendC::ShiftRight(offsets, offsets, static_cast<uint32_t>(3), lanes);
+        AscendC::ShiftRight(offsets, offsets, static_cast<uint32_t>(3), lanes); // 3 = log2(8)，位图每 token 8 槽
         AscendC::PipeBarrier<PIPE_V>();
-        AscendC::ShiftLeft(offsets, offsets, static_cast<uint32_t>(2), lanes);
+        AscendC::ShiftLeft(offsets, offsets, static_cast<uint32_t>(2), lanes); // 2 = log2(sizeof(float))
         AscendC::PipeBarrier<PIPE_V>();
         auto activeSlots = iota_.template ReinterpretCast<float>();
         AscendC::Gather(activeSlots, activeFloat_, offsets, static_cast<uint32_t>(0), lanes);
@@ -287,7 +289,7 @@ private:
         AscendC::PipeBarrier<PIPE_V>();
         if (topK_ != MAX_TOPK) {
             AscendC::ShiftRight(ids_.template ReinterpretCast<uint32_t>(), iota_.template ReinterpretCast<uint32_t>(),
-                                static_cast<uint32_t>(3), lanes);
+                                static_cast<uint32_t>(3), lanes); // 3 = log2(8)，位图每 token 8 槽
             AscendC::PipeBarrier<PIPE_V>();
             AscendC::Muls(ids_, ids_, static_cast<int32_t>(topK_) - static_cast<int32_t>(MAX_TOPK), lanes);
             AscendC::PipeBarrier<PIPE_V>();

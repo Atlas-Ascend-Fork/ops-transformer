@@ -545,7 +545,7 @@ private:
         AscendC::LocalTensor<uint32_t> rdmaUbLocalHead =
             resource.ubBuf.template GetBufferByByte<uint32_t>(ubRdmaOffset + UB_ALIGN);
         AscendC::LocalTensor<int32_t> flagUb =
-            resource.ubBuf.template GetBufferByByte<int32_t>(ubRdmaOffset + 2 * UB_ALIGN);
+            resource.ubBuf.template GetBufferByByte<int32_t>(ubRdmaOffset + kFlagUbBlockOffset * UB_ALIGN);
         AscendC::Duplicate<int32_t>(flagUb, 0, PeermemInfo::kFlagPayloadI32);
         AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID0);
         AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID0);

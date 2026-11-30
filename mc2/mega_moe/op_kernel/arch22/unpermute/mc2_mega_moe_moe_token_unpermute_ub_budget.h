@@ -56,6 +56,9 @@ constexpr int64_t UB_TOP_RESERVE_BYTES = 16 * 1024;
 // 32-byte granules. A 512-aligned tile therefore has no allocation slack.
 constexpr int64_t TILE_ALIGN_BYTES = 512;
 constexpr int64_t TPIPE_ALIGN_BYTES = 32;
+constexpr int64_t FLOAT_BYTES = static_cast<int64_t>(sizeof(float));
+// temp_buffer0 reserves a fixed 256-byte pad for the row max / scale tail element.
+constexpr int64_t TEMP_BUFFER0_PAD_BYTES = 256;
 
 MEGA_MOE_UNPERMUTE_BUDGET_INLINE int64_t AlignUpTo(int64_t value, int64_t align)
 {
@@ -75,10 +78,10 @@ MEGA_MOE_UNPERMUTE_BUDGET_INLINE int64_t HiddenScaledBytesPerElement(int64_t buf
     // tokens_inque (bufferNum deep) + outque
     int64_t bytes = bufferNum * t1Bytes + t1Bytes;
     // temp_buffer0 + temp_buffer1, both float
-    bytes += 4 + 4;
+    bytes += FLOAT_BYTES + FLOAT_BYTES;
     if (hasShared) {
         // shared_sum_buffer (float) + branch_round_buffer (T1)
-        bytes += 4 + t1Bytes;
+        bytes += FLOAT_BYTES + t1Bytes;
     }
     return bytes;
 }
@@ -94,10 +97,10 @@ MEGA_MOE_UNPERMUTE_BUDGET_INLINE int64_t HiddenInvariantBytes(int64_t blockSplit
         bytes += AlignUpTo(blockSplitedLength * t3Bytes, TPIPE_ALIGN_BYTES);
         if (probsNeedCast) {
             // temp_buffer2 exists only when T3 is not float.
-            bytes += AlignUpTo(blockSplitedLength * 4, TPIPE_ALIGN_BYTES);
+            bytes += AlignUpTo(blockSplitedLength * FLOAT_BYTES, TPIPE_ALIGN_BYTES);
         }
     }
-    bytes += AlignUpTo(256, TPIPE_ALIGN_BYTES);
+    bytes += AlignUpTo(TEMP_BUFFER0_PAD_BYTES, TPIPE_ALIGN_BYTES);
     return bytes;
 }
 

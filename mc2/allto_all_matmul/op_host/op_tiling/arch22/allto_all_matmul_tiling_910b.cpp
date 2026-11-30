@@ -57,6 +57,14 @@ constexpr int32_t CORE_NUM_EIGHT = 8;
 constexpr int32_t CORE_NUM_SIXTEEN = 16;
 // 256B 块大小（与 kernel 侧 allto_all_matmul_util.h 的 HALF_BLOCK_SIZE 对齐）
 constexpr int32_t HALF_BLOCK_SIZE_BYTES = 256;
+// int4 8卡场景下 m0 取 256 行时的特化分档
+constexpr int32_t M0_256 = 256;
+// 通信卡数
+constexpr uint32_t RANK_SIZE_TWO = 2U;
+constexpr uint32_t RANK_SIZE_FOUR = 4U;
+constexpr uint32_t RANK_SIZE_EIGHT = 8U;
+// int4 每个字节存放的元素个数
+constexpr int64_t INT4_ELEMENTS_PER_BYTE = 2;
 // tiling code 位域：低 5+5 位为收/发核数（-1），随后 4 位为 pValue（-1）
 constexpr int32_t TILING_CODE_CORE_MASK = 31;
 constexpr int32_t TILING_CODE_P_MASK = 15;
@@ -143,13 +151,13 @@ struct BaseBlock {
 };
 
 template <typename T>
-using Block32B = BaseBlock<T, 32>;
+using Block32B = BaseBlock<T, BLOCK_ALIGN_BYTES>;
 
 template <typename T>
 using Block256B = BaseBlock<T, HALF_BLOCK_SIZE_BYTES>;
 
 template <typename T>
-using Block512B = BaseBlock<T, 512>;
+using Block512B = BaseBlock<T, HALF_KBYTE>;
 
 int32_t RoundNum(int32_t num, int32_t rnd)
 {
@@ -1387,7 +1395,7 @@ void AlltoAllMatmulTiling910b::DoEightRankTiling(CoCTiling& cocTilingData, Allto
     CalTilingParam(cocTilingData, TilingParamMap, info);
     TilingParamDeal(cocTilingData, info, ubSize);
     if (quantType == TILINGKEY_TPL_A4W4) {
-        if (cocTilingData.m0 == 256) {
+        if (cocTilingData.m0 == M0_256) {
             cocTilingData.allToAllSendCoreNum = CORE_NUM_SIXTEEN;
             cocTilingData.allToAllRecvCoreNum = CORE_NUM_FOUR;
         }
@@ -1491,29 +1499,29 @@ ge::graphStatus AlltoAllMatmulTiling910b::DoMmCommTiling(CoCTiling& cocTilingDat
 {
     if (quantType == TILINGKEY_TPL_A16W8) {
         // A16W8 tiling策略
-        if (info.rankSize == 2) {
+        if (info.rankSize == RANK_SIZE_TWO) {
             AlltoAllMatmulNPU910BTwoRankA16W8Tiling(cocTilingData, info);
-        } else if (info.rankSize == 4) {
+        } else if (info.rankSize == RANK_SIZE_FOUR) {
             AlltoAllMatmulNPU910BFourRankA16W8Tiling(cocTilingData, info);
-        } else if (info.rankSize == 8) {
+        } else if (info.rankSize == RANK_SIZE_EIGHT) {
             AlltoAllMatmulNPU910BEightRankA16W8Tiling(cocTilingData, info);
         }
     } else if (quantType == TILINGKEY_TPL_A16W4) {
         // A16W4 tiling策略
-        if (info.rankSize == 2) {
+        if (info.rankSize == RANK_SIZE_TWO) {
             AlltoAllMatmulNPU910BTwoRankA16W4Tiling(cocTilingData, info);
-        } else if (info.rankSize == 4) {
+        } else if (info.rankSize == RANK_SIZE_FOUR) {
             AlltoAllMatmulNPU910BFourRankA16W4Tiling(cocTilingData, info);
-        } else if (info.rankSize == 8) {
+        } else if (info.rankSize == RANK_SIZE_EIGHT) {
             AlltoAllMatmulNPU910BEightRankA16W4Tiling(cocTilingData, info);
         }
     } else {
         // basic、A4W4
-        if (info.rankSize == 2) { // 若2卡
+        if (info.rankSize == RANK_SIZE_TWO) { // 若2卡
             DoTwoRankTiling(cocTilingData, info);
-        } else if (info.rankSize == 4) { // 若4卡
+        } else if (info.rankSize == RANK_SIZE_FOUR) { // 若4卡
             DoFourRankTiling(cocTilingData, info);
-        } else if (info.rankSize == 8) {
+        } else if (info.rankSize == RANK_SIZE_EIGHT) {
             DoEightRankTiling(cocTilingData, info); // 若8卡
         }
     }
@@ -1623,7 +1631,8 @@ void AlltoAllMatmulTiling910b::CalcQuantWorkspaceSize(const CoCTiling& cocTiling
         int64_t quantSize = static_cast<int64_t>(numPerRankM) * midOutputKSize * MAX_BLOCK_COUNT;
         info.quantSize = quantType == TILINGKEY_TPL_A16W8 ?
                              quantSize :
-                             (quantSize + 1) / 2; // int8类型每个元素占用1个字节，int4类型每两个元素占用1个字节
+                             (quantSize + INT4_ELEMENTS_PER_BYTE - 1) /
+                                 INT4_ELEMENTS_PER_BYTE; // int8类型每个元素占用1个字节，int4类型每两个元素占用1个字节
         info.quantScaleSize = Block32B<float>::AlignUp(orgM) * sizeof(float) / rankSize; // A反量化参数所需要的空间大小
 
         quantWorkspaceSize = info.quantSize + info.quantScaleSize + info.dequantSize;

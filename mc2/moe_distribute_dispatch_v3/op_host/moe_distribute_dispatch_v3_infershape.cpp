@@ -432,8 +432,9 @@ static void SetDispatchV3CommunicationOutputs(const char* nodeName, DispatchV3In
     data.epRecvCountShape->SetDimNum(DIM_ONE);
     if (IsTargetSocVersionInfershape(nodeName, PLATFORM_A2)) {
         if (data.hasExpertScales) {
-            data.epRecvCountShape->SetDim(0U, *data.epWorldSize * localExpertNum +
-                                                  globalBsReal * 2 * k * ((*data.epWorldSize) / RANK_NUM_PER_NODE));
+            data.epRecvCountShape->SetDim(
+                0U, *data.epWorldSize * localExpertNum +
+                        globalBsReal * SEND_COUNT_MEMORY_SIZE * k * ((*data.epWorldSize) / RANK_NUM_PER_NODE));
         } else {
             data.epRecvCountShape->SetDim(0U, *data.epWorldSize * localExpertNum);
         }

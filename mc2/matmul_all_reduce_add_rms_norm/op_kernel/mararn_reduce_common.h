@@ -106,6 +106,7 @@ __aicore__ inline void ReduceSumMultiN(const LocalTensor<float>& dstLocal, const
 __aicore__ inline int32_t findPowerTwo(int32_t n)
 {
     // find max power of 2 no more than n (32 bit)
+    // 移位步长 1/2/4/8/16 为 32 位内最高位 1 的右扩散固定写法
     n |= n >> 1; // Set the first digit of n's binary to 1
     n |= n >> 2;
     n |= n >> 4;

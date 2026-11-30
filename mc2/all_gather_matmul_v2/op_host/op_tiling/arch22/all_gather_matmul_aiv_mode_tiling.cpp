@@ -46,6 +46,7 @@ constexpr uint32_t INT4_ELEMENTS_PER_BYTE = 2U;
 constexpr uint32_t SYSTEM_NEED_WORKSPACE = 16 * 1024 * 1024;
 constexpr uint32_t USER_WORKSPACE_A2 = 1 * 1024 * 1024; // moeExpertNum_ * sizeof(uint32_t) + epWorldSize_ * 2 * 32
 constexpr uint64_t CCL_BUFFER_MIN_BYTES = 200ULL * 1024 * 1024; // 校验HCCL BUFF空间大小
+constexpr size_t GROUP_MAX_LEN = 128UL;                         // group字符串最大长度
 } // namespace
 
 namespace optiling {
@@ -282,7 +283,7 @@ static ge::graphStatus AllGatherMatmulAIVModeCheckAttrAndSetTiling(const gert::T
         groupPtr == nullptr,
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "group", "Required group is absent"),
         return ge::GRAPH_FAILED);
-    if (strlen(groupPtr) == 0 || strlen(groupPtr) >= 128) {
+    if (strlen(groupPtr) == 0 || strlen(groupPtr) >= GROUP_MAX_LEN) {
         OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "group", std::to_string(strlen(groupPtr)).c_str(),
                                   "communication group length in [1, 127]");
         return GRAPH_FAILED;
