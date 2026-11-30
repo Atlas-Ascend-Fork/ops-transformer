@@ -306,8 +306,8 @@ ge::graphStatus StemOamPrepPagedKvTilingSimd::GetShapeAttrsInfo()
                                               "stemBlockSize must be multiple of 32, >0 and <=256.");
         return ge::GRAPH_FAILED;
     }
-    if (stemStride_ % STEM_STRIDE_ALIGN != 0 || stemStride_ > STEM_STRIDE_MAX || stemStride_ > stemBlocks_ ||
-        stemBlocks_ % stemStride_ != 0) {
+    if (stemStride_ <= 0 || stemStride_ % STEM_STRIDE_ALIGN != 0 || stemStride_ > STEM_STRIDE_MAX ||
+        stemStride_ > stemBlocks_ || stemBlocks_ % stemStride_ != 0) {
         std::string reason = "stemStride must be multiple of 16, <=64, <=stemBlockSize(" + std::to_string(stemBlocks_) +
                              "), and stemBlockSize must be a multiple of stemStride.";
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "stemStride",
@@ -331,6 +331,15 @@ ge::graphStatus StemOamPrepPagedKvTilingSimd::GetShapeAttrsInfo()
     int32_t maxKvLen = 0;
     for (int32_t i = 0; i < batchSize_; i++) {
         int32_t kvSeqLen = kvSeqLensTensor->GetData<int32_t>()[i];
+        if (kvSeqLen < 0) {
+            OP_LOGE(context_->GetNodeName(), "kvSeqLens[%d] must be non-negative, got %d.", i, kvSeqLen);
+            return ge::GRAPH_FAILED;
+        }
+        if (kvSeqLen > static_cast<int32_t>(MAX_KV_PADDED)) {
+            OP_LOGE(context_->GetNodeName(), "kvSeqLens[%d] must be <= %ld, got %d.", i,
+                    static_cast<int64_t>(MAX_KV_PADDED), kvSeqLen);
+            return ge::GRAPH_FAILED;
+        }
         if (kvSeqLen > maxKvLen) {
             maxKvLen = kvSeqLen;
         }
@@ -338,6 +347,11 @@ ge::graphStatus StemOamPrepPagedKvTilingSimd::GetShapeAttrsInfo()
 
     int64_t kvLenAlign = Ops::Base::CeilAlign(static_cast<int64_t>(maxKvLen), stemBlocks_);
     maxKb_ = kvLenAlign / stemBlocks_;
+    if (maxKb_ <= 0) {
+        OP_LOGE(context_->GetNodeName(),
+                "All elements of kvSeqLens are <= 0, maxKb is %ld and the empty output is not supported.", maxKb_);
+        return ge::GRAPH_FAILED;
+    }
 
     GetTensorInfo(kcacheShape_, kCacheStride_, INPUT_KCACHE_INDEX);
     GetTensorInfo(vcacheShape_, vCacheStride_, INPUT_VCACHE_INDEX);
@@ -358,8 +372,20 @@ ge::graphStatus StemOamPrepPagedKvTilingSimd::GetShapeAttrsInfo()
     const gert::StorageShape* kvIndicesShape = context_->GetInputShape(INPUT_KV_INDICES_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, kvIndicesShape);
     maxKvBlocks_ = kvIndicesShape->GetShape().GetDim(DIM_1);
+    int64_t pagesNeeded = 1 + (static_cast<int64_t>(maxKvLen) - 1) / kvBlockSize_;
+    if (maxKvBlocks_ < pagesNeeded) {
+        OP_LOGE(context_->GetNodeName(),
+                "kvIndices dim1(%ld) must cover ceil(maxKvLen(%d)/kvBlockSize(%ld)) = %ld pages.", maxKvBlocks_,
+                maxKvLen, kvBlockSize_, pagesNeeded);
+        return ge::GRAPH_FAILED;
+    }
     const gert::StorageShape* kFlatOutShape = context_->GetOutputShape(OUTPUT_KFLAT_INDEX);
     kflatDim_ = kFlatOutShape->GetShape().GetDim(DIM_3);
+    if (kflatDim_ != stemStride_ * dimQk_) {
+        OP_LOGE(context_->GetNodeName(), "kFlat dim3 must be stemStride*dimQk(%ld), got kflatDim=%ld.",
+                stemStride_ * dimQk_, kflatDim_);
+        return ge::GRAPH_FAILED;
+    }
 
     return ge::GRAPH_SUCCESS;
 }
@@ -420,6 +446,7 @@ ge::graphStatus StemOamPrepPagedKvTilingSimd::PostTiling()
     tilingData_->maxKvBlocks = maxKvBlocks_;
     tilingData_->stemBlockSize = stemBlocks_;
     tilingData_->stemStride = stemStride_;
+    tilingData_->totalBlocks = kcacheShape_.GetDim(DIM_0);
     tilingData_->lambdaMag = lambdaMag_;
     tilingData_->kvLayout = kvLayout_;
     tilingData_->rVal = rVal_;

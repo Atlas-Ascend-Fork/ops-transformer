@@ -226,7 +226,7 @@ TEST_F(StemOamPrepPagedKvTilingArch35, non_aligned_kvseqlens)
 
 TEST_F(StemOamPrepPagedKvTilingArch35, stemblock256_stemstride64)
 {
-    auto inputBundle = MakeInputs(4, 64, 2, 1, 1, "BBND", {200});
+    auto inputBundle = MakeInputs(4, 64, 2, 1, 4, "BBND", {200});
     auto outputs = MakeOutputs(1, 2, 1, 64);
     auto attrs = MakeAttrs(0.3f, "BBND", 256, 64);
     ExpectTilingResult(BuildTilingPara(inputBundle.descs, outputs, attrs), true);
@@ -234,8 +234,56 @@ TEST_F(StemOamPrepPagedKvTilingArch35, stemblock256_stemstride64)
 
 TEST_F(StemOamPrepPagedKvTilingArch35, layout1_stemstride16_maxKb2)
 {
-    auto inputBundle = MakeInputs(8, 64, 4, 1, 2, "BNBD", {256});
+    auto inputBundle = MakeInputs(8, 64, 4, 1, 4, "BNBD", {256});
     auto outputs = MakeOutputs(1, 4, 2, 16);
     auto attrs = MakeAttrs(0.3f, "BNBD", 128, 16);
     ExpectTilingResult(BuildTilingPara(inputBundle.descs, outputs, attrs), true);
+}
+
+TEST_F(StemOamPrepPagedKvTilingArch35, invalid_stemstride_zero)
+{
+    auto inputBundle = MakeInputs(8, 64, 4, 1, 2, "BBND", {128});
+    auto outputs = MakeOutputs(1, 4, 1, 16);
+    auto attrs = MakeAttrs(0.3f, "BBND", 128, 0);
+    ExpectTilingResult(BuildTilingPara(inputBundle.descs, outputs, attrs), false);
+}
+
+TEST_F(StemOamPrepPagedKvTilingArch35, all_zero_kvseqlens)
+{
+    auto inputBundle = MakeInputs(8, 64, 4, 1, 2, "BBND", {0});
+    auto outputs = MakeOutputs(1, 4, 1, 16);
+    auto attrs = MakeAttrs(0.3f, "BBND", 128, 16);
+    ExpectTilingResult(BuildTilingPara(inputBundle.descs, outputs, attrs), false);
+}
+
+TEST_F(StemOamPrepPagedKvTilingArch35, mismatched_kflat_dim)
+{
+    auto inputBundle = MakeInputs(8, 64, 4, 1, 2, "BBND", {128});
+    auto outputs = MakeOutputs(1, 4, 1, 8);
+    auto attrs = MakeAttrs(0.3f, "BBND", 128, 16);
+    ExpectTilingResult(BuildTilingPara(inputBundle.descs, outputs, attrs), false);
+}
+
+TEST_F(StemOamPrepPagedKvTilingArch35, negative_kvseqlens_mixed)
+{
+    auto inputBundle = MakeInputs(8, 64, 4, 2, 2, "BBND", {-1, 128});
+    auto outputs = MakeOutputs(2, 4, 1, 16);
+    auto attrs = MakeAttrs(0.3f, "BBND", 128, 16);
+    ExpectTilingResult(BuildTilingPara(inputBundle.descs, outputs, attrs), false);
+}
+
+TEST_F(StemOamPrepPagedKvTilingArch35, short_kv_indices_table)
+{
+    auto inputBundle = MakeInputs(8, 64, 4, 1, 1, "BBND", {128});
+    auto outputs = MakeOutputs(1, 4, 1, 16);
+    auto attrs = MakeAttrs(0.3f, "BBND", 128, 16);
+    ExpectTilingResult(BuildTilingPara(inputBundle.descs, outputs, attrs), false);
+}
+
+TEST_F(StemOamPrepPagedKvTilingArch35, kvseqlens_exceed_max)
+{
+    auto inputBundle = MakeInputs(8, 64, 4, 1, 4097, "BBND", {262145});
+    auto outputs = MakeOutputs(1, 4, 2049, 16);
+    auto attrs = MakeAttrs(0.3f, "BBND", 128, 16);
+    ExpectTilingResult(BuildTilingPara(inputBundle.descs, outputs, attrs), false);
 }

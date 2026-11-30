@@ -51,19 +51,22 @@ constexpr int64_t HKVMAX = 8;
 constexpr int64_t BATCHMAX = 16;
 constexpr int64_t KVBLOCKSIZEONE = 64;
 constexpr int64_t KVBLOCKSIZETWO = 128;
+constexpr int64_t KV_SEQ_LEN_MAX = 262144;
 constexpr size_t KV_CACHE_DIM_NUM = 4;
+constexpr size_t OUTPUT_VBIAS_DIM_NUM = 3;
 constexpr size_t SHAPE_DIM_0 = 0;
 constexpr size_t SHAPE_DIM_1 = 1;
 constexpr size_t SHAPE_DIM_2 = 2;
 constexpr size_t SHAPE_DIM_3 = 3;
 
 inline static bool CheckNull(const aclTensor* kCache, const aclTensor* vCache, const aclTensor* kvIndices,
-                             const aclTensor* kScaleCacheOptional, const aclTensor* vScaleOptional,
-                             const aclTensor* kFlat, const aclTensor* vBias)
+                             const aclIntArray* kvSeqLens, const aclTensor* kScaleCacheOptional,
+                             const aclTensor* vScaleOptional, const aclTensor* kFlat, const aclTensor* vBias)
 {
     OP_CHECK_NULL(kCache, return false);
     OP_CHECK_NULL(vCache, return false);
     OP_CHECK_NULL(kvIndices, return false);
+    OP_CHECK_NULL(kvSeqLens, return false);
     OP_CHECK_NULL(kFlat, return false);
     OP_CHECK_NULL(vBias, return false);
     if (kCache->GetDataType() == DataType::DT_FLOAT8_E4M3FN) {
@@ -232,8 +235,8 @@ inline static bool CheckAttr(int64_t stemBlockSize, int64_t stemStride, double l
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "stemBlockSize must be multiple of 32 and <=256, got %ld.", stemBlockSize);
         return false;
     }
-    if (stemStride % STEM_STRIDE_ALIGN != 0 || stemStride > STEM_STRIDE_MAX || stemStride > stemBlockSize ||
-        stemBlockSize % stemStride != 0) {
+    if (stemStride <= 0 || stemStride % STEM_STRIDE_ALIGN != 0 || stemStride > STEM_STRIDE_MAX ||
+        stemStride > stemBlockSize || stemBlockSize % stemStride != 0) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
                 "stemStride must be multiple of 16, <=64, <=stemBlockSize(%ld), "
                 "and stemBlockSize must be a multiple of stemStride, got %ld.",
@@ -251,13 +254,86 @@ inline static bool CheckAttr(int64_t stemBlockSize, int64_t stemStride, double l
     return true;
 }
 
+inline static bool CheckOutputShape(const aclTensor* kCache, const aclTensor* kvIndices, const aclIntArray* kvSeqLens,
+                                    int64_t kvLayout, int64_t stemBlockSize, int64_t stemStride, const aclTensor* kFlat,
+                                    const aclTensor* vBias)
+{
+    auto kCacheShape = kCache->GetViewShape();
+    auto kvIndicesShape = kvIndices->GetViewShape();
+    auto kFlatShape = kFlat->GetViewShape();
+    auto vBiasShape = vBias->GetViewShape();
+    int64_t hkv = (kvLayout == KV_LAYOUT_BBND) ? kCacheShape.GetDim(SHAPE_DIM_2) : kCacheShape.GetDim(SHAPE_DIM_1);
+    int64_t batch = kvIndicesShape.GetDim(SHAPE_DIM_0);
+
+    if (batch != static_cast<int64_t>(kvSeqLens->Size())) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "kvIndicesShape[0] and kvSeqLens size are not equal, got %ld vs %ld.", batch,
+                static_cast<int64_t>(kvSeqLens->Size()));
+        return false;
+    }
+
+    int64_t maxKvLen = 0;
+    const int64_t* kvSeqLensData = kvSeqLens->GetData();
+    for (uint64_t i = 0; i < kvSeqLens->Size(); i++) {
+        if (kvSeqLensData[i] < 0) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "kvSeqLens[%llu] must be non-negative, got %ld.", (unsigned long long)i,
+                    kvSeqLensData[i]);
+            return false;
+        }
+        if (kvSeqLensData[i] > KV_SEQ_LEN_MAX) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "kvSeqLens[%llu] must be <= %ld, got %ld.", (unsigned long long)i,
+                    KV_SEQ_LEN_MAX, kvSeqLensData[i]);
+            return false;
+        }
+        if (kvSeqLensData[i] > maxKvLen) {
+            maxKvLen = kvSeqLensData[i];
+        }
+    }
+    if (maxKvLen <= 0) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "All elements of kvSeqLens are <= 0, maxKb would be 0 and the empty output is not supported.");
+        return false;
+    }
+
+    int64_t kvBlockSize =
+        (kvLayout == KV_LAYOUT_BBND) ? kCacheShape.GetDim(SHAPE_DIM_1) : kCacheShape.GetDim(SHAPE_DIM_2);
+    if (kvBlockSize <= 0) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "kvBlockSize(%ld) must be 64 or 128.", kvBlockSize);
+        return false;
+    }
+    int64_t pagesNeeded = 1 + (maxKvLen - 1) / kvBlockSize;
+    if (kvIndicesShape.GetDim(SHAPE_DIM_1) < pagesNeeded) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "kvIndices dim1(%ld) must cover ceil(maxKvLen(%ld)/kvBlockSize(%ld)) = %ld pages.",
+                kvIndicesShape.GetDim(SHAPE_DIM_1), maxKvLen, kvBlockSize, pagesNeeded);
+        return false;
+    }
+
+    int64_t maxKb = 1 + (maxKvLen - 1) / stemBlockSize;
+    int64_t kflatDim = stemStride * kCacheShape.GetDim(SHAPE_DIM_3);
+    if (kFlatShape.GetDimNum() != KV_CACHE_DIM_NUM || kFlatShape.GetDim(SHAPE_DIM_0) != batch ||
+        kFlatShape.GetDim(SHAPE_DIM_1) != hkv || kFlatShape.GetDim(SHAPE_DIM_2) != maxKb ||
+        kFlatShape.GetDim(SHAPE_DIM_3) != kflatDim) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "kFlat shape must be [batch(%ld), hkv(%ld), maxKb(%ld), stemStride*dimQk(%ld)], got dimNum=%zu.", batch,
+                hkv, maxKb, kflatDim, kFlatShape.GetDimNum());
+        return false;
+    }
+    if (vBiasShape.GetDimNum() != OUTPUT_VBIAS_DIM_NUM || vBiasShape.GetDim(SHAPE_DIM_0) != batch ||
+        vBiasShape.GetDim(SHAPE_DIM_1) != hkv || vBiasShape.GetDim(SHAPE_DIM_2) != maxKb) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "vBias shape must be [batch(%ld), hkv(%ld), maxKb(%ld)], got dimNum=%zu.",
+                batch, hkv, maxKb, vBiasShape.GetDimNum());
+        return false;
+    }
+    return true;
+}
+
 inline static aclnnStatus CheckParams(const aclTensor* kCache, const aclTensor* vCache, const aclTensor* kvIndices,
                                       const aclTensor* kScaleCacheOptional, const aclTensor* vScaleOptional,
                                       const aclIntArray* kvSeqLens, int64_t kvLayout, int64_t stemBlockSize,
                                       int64_t stemStride, const aclTensor* kFlat, const aclTensor* vBias,
                                       double lambdaMag)
 {
-    CHECK_RET(CheckNull(kCache, vCache, kvIndices, kScaleCacheOptional, vScaleOptional, kFlat, vBias),
+    CHECK_RET(CheckNull(kCache, vCache, kvIndices, kvSeqLens, kScaleCacheOptional, vScaleOptional, kFlat, vBias),
               ACLNN_ERR_PARAM_NULLPTR);
     CHECK_RET(CheckEmpty(kCache, vCache, kvIndices, kScaleCacheOptional, vScaleOptional), ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(CheckDtype(kCache, vCache, kScaleCacheOptional, vScaleOptional), ACLNN_ERR_PARAM_INVALID);
@@ -265,6 +341,8 @@ inline static aclnnStatus CheckParams(const aclTensor* kCache, const aclTensor* 
     CHECK_RET(CheckShape(kCache, vCache, kScaleCacheOptional, vScaleOptional, kvIndices, kvSeqLens, kvLayout),
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(CheckAttr(stemBlockSize, stemStride, lambdaMag), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckOutputShape(kCache, kvIndices, kvSeqLens, kvLayout, stemBlockSize, stemStride, kFlat, vBias),
+              ACLNN_ERR_PARAM_INVALID);
     return ACLNN_SUCCESS;
 }
 

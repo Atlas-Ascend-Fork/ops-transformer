@@ -29,6 +29,7 @@ struct StemOamPrepPagedKvTilingData {
     int64_t batchSize = 0;
     int64_t stemBlockSize = 0;
     int64_t stemStride = 0;
+    int64_t totalBlocks = 0;
     float lambdaMag = 0;
     int64_t meanSize = 0;
     int64_t rVal = 0;

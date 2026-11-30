@@ -103,6 +103,7 @@ private:
     int64_t batchSize_ = 0;
     int64_t stemBlockSize_ = 0;
     int64_t stemStride_ = 0;
+    int64_t totalBlocks_ = 0;
     int64_t totalBh_ = 0;
     float lambdaMag_ = 0;
     int64_t r_ = 0;
@@ -147,6 +148,7 @@ __aicore__ inline void StemOamPrepPagedKvSimd::Init(GM_ADDR kCache, GM_ADDR vCac
     batchSize_ = tilingData->batchSize;
     stemBlockSize_ = tilingData->stemBlockSize;
     stemStride_ = tilingData->stemStride;
+    totalBlocks_ = tilingData->totalBlocks;
     lambdaMag_ = tilingData->lambdaMag;
     maxKb_ = tilingData->maxKb;
     meanSize_ = tilingData->meanSize;
@@ -295,16 +297,18 @@ __aicore__ inline void StemOamPrepPagedKvSimd::CopyInKVCache(int32_t batchIdx, i
     GlobalTensor<int8_t> vCacheGm = vCacheGm_.ReinterpretCast<int8_t>();
     EventMsg<HardEvent::V_S>();
     for (int64_t i = 0; i < stemBlockSize_; i++) {
-        int64_t kvIndicesIdx = (stemBlockIdx * stemBlockSize_ + i) / kvBlockSize_;
-        int64_t kvBlockSizeIdx = (stemBlockIdx * stemBlockSize_ + i) % kvBlockSize_;
-        int64_t logicIdx = kvIndicesGm_.GetValue(batchIdx * maxKvBlocks_ + kvIndicesIdx);
-        int64_t kCacheOffset =
-            logicIdx * kCacheStride_[0] + headIdx * kCacheStride_[1] + kvBlockSizeIdx * kCacheStride_[2];
-        int64_t vCacheOffset =
-            logicIdx * vCacheStride_[0] + headIdx * vCacheStride_[1] + kvBlockSizeIdx * vCacheStride_[2];
-        int64_t kScaleCacheOffset =
-            logicIdx * kScaleCacheStride_[0] + headIdx * kScaleCacheStride_[1] + kvBlockSizeIdx * kScaleCacheStride_[2];
-        if ((stemBlockIdx * stemBlockSize_ + i) < actualRows) {
+        int64_t row = stemBlockIdx * stemBlockSize_ + i;
+        int64_t kvIndicesIdx = row / kvBlockSize_;
+        int64_t kvBlockSizeIdx = row % kvBlockSize_;
+        bool rowValid = (row < actualRows) && (kvIndicesIdx < maxKvBlocks_);
+        int64_t logicIdx = rowValid ? kvIndicesGm_.GetValue(batchIdx * maxKvBlocks_ + kvIndicesIdx) : 0;
+        if (rowValid && logicIdx >= 0 && logicIdx < totalBlocks_) {
+            int64_t kCacheOffset =
+                logicIdx * kCacheStride_[0] + headIdx * kCacheStride_[1] + kvBlockSizeIdx * kCacheStride_[2];
+            int64_t vCacheOffset =
+                logicIdx * vCacheStride_[0] + headIdx * vCacheStride_[1] + kvBlockSizeIdx * vCacheStride_[2];
+            int64_t kScaleCacheOffset = logicIdx * kScaleCacheStride_[0] + headIdx * kScaleCacheStride_[1] +
+                                        kvBlockSizeIdx * kScaleCacheStride_[2];
             CopyIn(kCacheLocal[i * dimQk_], kCacheGm[kCacheOffset], 1, dimQk_, 0, 0);
             CopyIn(vCacheLocal[i * dimV_], vCacheGm[vCacheOffset], 1, dimV_, 0, 0);
             kScalarLocal.SetValue(i, kScaleCacheGm_.GetValue(kScaleCacheOffset));
