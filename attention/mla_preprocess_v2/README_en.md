@@ -271,7 +271,7 @@ English | [简体中文](./README.md)
   <tr>
     <td>epsilon</td>
     <td>Input</td>
-    <td>Indicates the value added to the denominator to prevent division by 0</td>
+    <td>Indicates the value added to the denominator to prevent division by 0. Reserved parameter; currently only 1e-6 is supported</td>
     <td>float</td>
     <td>-</td>
   </tr>

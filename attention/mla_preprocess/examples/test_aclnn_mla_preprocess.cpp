@@ -13,6 +13,7 @@
  * \brief
  */
 
+#include <algorithm>
 #include <iostream>
 #include <vector>
 #include <sys/stat.h>
@@ -92,16 +93,21 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape)
     return shapeSize;
 }
 
-void PrintOutResult(std::vector<int64_t>& shape, void** deviceAddr, int num)
+int PrintOutResult(const char* name, const std::vector<int64_t>& shape, const void* deviceAddr, int64_t num)
 {
-    auto size = GetShapeSize(shape);
-    std::vector<float> resultData(size, 0);
-    auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), *deviceAddr,
-                           size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
-    for (int64_t i = 0; i < 10; i++) {
-        LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
+    const auto count = std::min(GetShapeSize(shape), num);
+    if (count == 0) {
+        return ACL_SUCCESS;
     }
+
+    std::vector<aclFloat16> resultData(count);
+    const auto bytes = resultData.size() * sizeof(resultData[0]);
+    const auto ret = aclrtMemcpy(resultData.data(), bytes, deviceAddr, bytes, ACL_MEMCPY_DEVICE_TO_HOST);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy %s from device to host failed. ERROR: %d\n", name, ret); return ret);
+    for (int64_t i = 0; i < count; ++i) {
+        LOG_PRINT("%s[%ld] = %f\n", name, i, aclFloat16ToFloat(resultData[i]));
+    }
+    return ACL_SUCCESS;
 }
 
 int Init(int32_t deviceId, aclrtStream* stream)
@@ -449,12 +455,22 @@ int main()
     ret = aclrtSynchronizeStream(stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
-    // 5.获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
-    auto qOutSize = GetShapeSize(qOutShape);
-    std::vector<float> qOutData(qOutSize, 0);
-    ret = aclrtMemcpy(qOutData.data(), qOutData.size() * sizeof(qOutData[0]), qOutDeviceAddr, qOutSize * sizeof(float),
-                      ACL_MEMCPY_DEVICE_TO_HOST);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
+    // 5. 回读并打印各 FP16 输出的前几个值。
+    constexpr int64_t printCount = 10;
+    const struct {
+        const char* name;
+        const std::vector<int64_t>& shape;
+        const void* deviceAddr;
+    } outputs[] = {
+        {"qOut", qOutShape, qOutDeviceAddr},
+        {"kvCacheOut", kvCacheOutShape, kvCacheOutDeviceAddr},
+        {"qRopeOut", qRopeOutShape, qRopeOutDeviceAddr},
+        {"krCacheOut", krCacheOutShape, krCacheOutDeviceAddr},
+    };
+    for (const auto& output : outputs) {
+        ret = PrintOutResult(output.name, output.shape, output.deviceAddr, printCount);
+        CHECK_RET(ret == ACL_SUCCESS, return ret);
+    }
 
     // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
     // 释放aclTensor资源

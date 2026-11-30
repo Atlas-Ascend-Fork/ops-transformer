@@ -446,7 +446,7 @@ aclnnStatus aclnnMlaPreprocessV2(
       <td>epsilon</td>
       <td>Input</td>
       <td>Indicates the value added to the denominator to prevent division by 0.</td>
-      <td>-</td>
+      <td>Reserved parameter. Currently only supports 1e-6.</td>
       <td>double</td>
       <td>-</td>
       <td>-</td>
@@ -629,7 +629,7 @@ aclnnStatus aclnnMlaPreprocessV2(
       <td>-</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
-      <td>[tokenNum, 1536]</td>
+      <td>[tokenNum, qLoraDim]</td>
       <td>-</td>
     </tr>
     <tr>
@@ -746,7 +746,7 @@ aclnnStatus aclnnMlaPreprocessV2(
     - headNum: Indicates the number of heads. Value range: 1-128
     - blockNum: Number of blocks in the PagedAttention scenario. Value range: 192.
     - blockSize: Block size in the PagedAttention scenario. Value range: 128.
-    - qloraDim: Indicates the LoRA input dimension of the Q matrix. Value range: 32-4096, a multiple of 32
+    - qLoraDim: Indicates the LoRA input dimension of the Q matrix. Value range: 32-4096, a multiple of 32
     - keyTotalDim: Indicates the total dimension of the Key part. Fixed value: 576 (512 main dimension + 64 rope dimension)
     - qRopeDim: Indicates the dimension of the rotary encoding part in the Q matrix. Fixed value: 64
     - qNoRopeDim: Indicates the dimension of the non-rotary encoding part in the Q matrix. Value range: 16-256, a multiple of 16
@@ -981,7 +981,7 @@ int main() {
   int64_t wdqDim = 1536;
   int64_t qRopeDim = 64;
   int64_t kRopeDim = 64;
-  double epsilon = 1e-05;
+  double epsilon = 1e-6;
   int64_t qRotaryCoeff = 2;
   int64_t kRotaryCoeff = 2;
   bool transposeWdq = true;

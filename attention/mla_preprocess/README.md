@@ -269,7 +269,7 @@
   <tr>
     <td>epsilon</td>
     <td>输入</td>
-    <td>表示加在分母上防止除0</td>
+    <td>表示加在分母上防止除0。预留参数，目前只支持1e-6</td>
     <td>float</td>
     <td>-</td>
   </tr>

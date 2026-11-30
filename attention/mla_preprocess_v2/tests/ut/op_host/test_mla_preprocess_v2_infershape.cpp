@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 #include <iostream>
+#include <tuple>
 #include "infer_shape_context_faker.h"
 #include "infer_datatype_context_faker.h"
 #include "infer_shape_case_executor.h"
@@ -31,7 +32,7 @@ gert::StorageShape MakeStorageShape(const std::vector<int64_t>& dims)
 }
 } // namespace
 
-class MlaPreprocessV2Proto : public testing::TestWithParam<int> {
+class MlaPreprocessV2Proto : public testing::TestWithParam<std::tuple<int, int64_t>> {
 protected:
     static void SetUpTestCase()
     {
@@ -48,7 +49,9 @@ TEST_P(MlaPreprocessV2Proto, mla_preprocess_v2_infershape_1)
 {
     // 0: both [tokenNum, 64], 1: both [0], 2: mismatched, 3: token dimension mismatch,
     // 4: tokenNum is zero and both [0, 64] (valid RoPE-on input).
-    const int ropeInputMode = GetParam();
+    const int ropeInputMode = std::get<0>(GetParam());
+    const int64_t qLoraRank = std::get<1>(GetParam());
+    const int64_t wdqkvRows = qLoraRank + 576;
     int64_t tokenNum = ropeInputMode == 4 ? 0 : 8;
     int64_t hiddenNum = 7168;
     int64_t headNum = 32;
@@ -85,24 +88,24 @@ TEST_P(MlaPreprocessV2Proto, mla_preprocess_v2_infershape_1)
             {{{tokenNum, hiddenNum}, {tokenNum, hiddenNum}},
              ge::DT_FLOAT16,
              ge::FORMAT_ND}, // input 对应 {{{原始shape}, {运行时shape}}, 数据类型, 数据格式}
-            {{{hiddenNum}, {hiddenNum}}, ge::DT_FLOAT16, ge::FORMAT_ND},                          // gamma0
-            {{{hiddenNum}, {hiddenNum}}, ge::DT_FLOAT16, ge::FORMAT_ND},                          // beta0
-            {{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND},                                          // quantScale0
-            {{{1}, {1}}, ge::DT_INT8, ge::FORMAT_ND},                                             // quantOffset0
-            {{{2112, hiddenNum}, {2112, hiddenNum}}, ge::DT_INT8, ge::FORMAT_FRACTAL_NZ},         // wdqkv
-            {{{2112}, {2112}}, ge::DT_INT64, ge::FORMAT_ND},                                      // deScale0
-            {{{2112}, {2112}}, ge::DT_INT32, ge::FORMAT_ND},                                      // bias0
-            {{{1536}, {1536}}, ge::DT_FLOAT16, ge::FORMAT_ND},                                    // gamma1
-            {{{1536}, {1536}}, ge::DT_FLOAT16, ge::FORMAT_ND},                                    // beta1
-            {{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND},                                          // quantScale1
-            {{{1}, {1}}, ge::DT_INT8, ge::FORMAT_ND},                                             // quantOffset1
-            {{{headNum * 192, 1536}, {headNum * 192, 1536}}, ge::DT_INT8, ge::FORMAT_FRACTAL_NZ}, // wuq
-            {{{headNum * 192}, {headNum * 192}}, ge::DT_INT64, ge::FORMAT_ND},                    // deScale1
-            {{{headNum * 192}, {headNum * 192}}, ge::DT_INT32, ge::FORMAT_ND},                    // bias1
-            {{{512}, {512}}, ge::DT_FLOAT16, ge::FORMAT_ND},                                      // gamma2
-            {MakeStorageShape(cosShape), ge::DT_FLOAT16, ge::FORMAT_ND},                          // cos
-            {MakeStorageShape(sinShape), ge::DT_FLOAT16, ge::FORMAT_ND},                          // sin
-            {{{headNum, 128, 512}, {headNum, 128, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND},          // wuk
+            {{{hiddenNum}, {hiddenNum}}, ge::DT_FLOAT16, ge::FORMAT_ND},                            // gamma0
+            {{{hiddenNum}, {hiddenNum}}, ge::DT_FLOAT16, ge::FORMAT_ND},                            // beta0
+            {{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND},                                            // quantScale0
+            {{{1}, {1}}, ge::DT_INT8, ge::FORMAT_ND},                                               // quantOffset0
+            {{{wdqkvRows, hiddenNum}, {wdqkvRows, hiddenNum}}, ge::DT_INT8, ge::FORMAT_FRACTAL_NZ}, // wdqkv
+            {{{wdqkvRows}, {wdqkvRows}}, ge::DT_INT64, ge::FORMAT_ND},                              // deScale0
+            {{{wdqkvRows}, {wdqkvRows}}, ge::DT_INT32, ge::FORMAT_ND},                              // bias0
+            {{{qLoraRank}, {qLoraRank}}, ge::DT_FLOAT16, ge::FORMAT_ND},                            // gamma1
+            {{{qLoraRank}, {qLoraRank}}, ge::DT_FLOAT16, ge::FORMAT_ND},                            // beta1
+            {{{1}, {1}}, ge::DT_FLOAT16, ge::FORMAT_ND},                                            // quantScale1
+            {{{1}, {1}}, ge::DT_INT8, ge::FORMAT_ND},                                               // quantOffset1
+            {{{headNum * 192, qLoraRank}, {headNum * 192, qLoraRank}}, ge::DT_INT8, ge::FORMAT_FRACTAL_NZ},  // wuq
+            {{{headNum * 192}, {headNum * 192}}, ge::DT_INT64, ge::FORMAT_ND},                               // deScale1
+            {{{headNum * 192}, {headNum * 192}}, ge::DT_INT32, ge::FORMAT_ND},                               // bias1
+            {{{512}, {512}}, ge::DT_FLOAT16, ge::FORMAT_ND},                                                 // gamma2
+            {MakeStorageShape(cosShape), ge::DT_FLOAT16, ge::FORMAT_ND},                                     // cos
+            {MakeStorageShape(sinShape), ge::DT_FLOAT16, ge::FORMAT_ND},                                     // sin
+            {{{headNum, 128, 512}, {headNum, 128, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND},                     // wuk
             {{{blockNum, blockSize, 1, 512}, {blockNum, blockSize, 1, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND}, // kvCache
             {{{blockNum, blockSize, 1, 64}, {blockNum, blockSize, 1, 64}},
              ge::DT_FLOAT16,
@@ -112,11 +115,11 @@ TEST_P(MlaPreprocessV2Proto, mla_preprocess_v2_infershape_1)
             {{{headNum}, {headNum}}, ge::DT_FLOAT16, ge::FORMAT_ND}, // qNopeScale
         },
         {
-            {{{tokenNum, headNum, 512}, {tokenNum, headNum, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND},
-            {{{blockNum, blockSize, 1, 512}, {blockNum, blockSize, 1, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND},
-            {{{tokenNum, headNum, 64}, {tokenNum, headNum, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
-            {{{blockNum, blockSize, 1, 64}, {blockNum, blockSize, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
-            {{{tokenNum, 1536}, {tokenNum, 1536}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{0, 0}, {0, 0}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{0, 0}, {0, 0}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{0, 0}, {0, 0}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{0, 0}, {0, 0}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{0, 0}, {0, 0}}, ge::DT_FLOAT16, ge::FORMAT_ND},
         },
         {
             {"wdqDim", Ops::Transformer::AnyValue::CreateFrom<int64_t>(128)},
@@ -134,10 +137,14 @@ TEST_P(MlaPreprocessV2Proto, mla_preprocess_v2_infershape_1)
             {"wdkvSplitCount", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"qDownOutFlag", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
         });
-    std::vector<std::vector<int64_t>> expectOutputShape = {
-        {tokenNum, 1536, 512}, {blockNum, blockSize, 1, 512}, {tokenNum, headNum, 64}, {blockNum, blockSize, 1, 64}};
+    std::vector<std::vector<int64_t>> expectOutputShape = {{tokenNum, headNum, 512},
+                                                           {blockNum, blockSize, 1, 512},
+                                                           {tokenNum, headNum, 64},
+                                                           {blockNum, blockSize, 1, 64},
+                                                           {tokenNum, qLoraRank}};
     ExecuteTestCase(infershapeContextPara,
                     ropeInputMode == 2 || ropeInputMode == 3 ? ge::GRAPH_FAILED : ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
-INSTANTIATE_TEST_SUITE_P(RopeModes, MlaPreprocessV2Proto, testing::Values(0, 1, 2, 3, 4));
+INSTANTIATE_TEST_SUITE_P(RopeModes, MlaPreprocessV2Proto,
+                         testing::Combine(testing::Values(0, 1, 2, 3, 4), testing::Values(1536, 256)));

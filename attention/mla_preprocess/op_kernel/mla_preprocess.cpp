@@ -38,6 +38,9 @@ extern "C" __global__ __aicore__ void mla_preprocess(
     SetNdpara(1, 0, 0);
 #endif
     GET_TILING_DATA(tilingData, tiling);
+    if (tilingData.n == 0) {
+        return;
+    }
     // Reuse a valid input as the unused RoPE address when cos and sin are absent.
     if (!tilingData.enableRope) {
         cos1Gm = hiddenStateGm;
