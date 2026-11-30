@@ -627,7 +627,11 @@ class _MoeInitRoutingOpBuilder(OpBuilder):
             expanded_row_idx_dim_list = [bs * k]
 
             if not expert_tokens_num_flag:
-                expert_token_cumsum_or_count_dim_list = [0]
+                # 与 torch_npu npu_moe_init_routing_v2 meta 的空输出约定对齐（0 维标量），
+                # 保证 FX NetOutput 与算子 infershape（保持声明 shape）一致，torchair 静态图校验通过。
+                # Eager 侧 csrc 同步返回 0 维标量占位，Meta/Eager/GE 三方一致；
+                # 不产出的 expanded_scale（static/hif8cast/hif8pertensor）同理统一 0 维。
+                expert_token_cumsum_or_count_dim_list = []
             elif expert_tokens_num_type < 2:
                 expert_token_cumsum_or_count_dim_list = [expert_range_length]
             else:
@@ -948,7 +952,7 @@ def moe_init_routing(
                   (two 4bit elements packed per byte).
             - expanded_row_idx (Tensor): Row indices of shape (n*k,), dtype int32.
             - expert_tokens_count_or_cumsum (Tensor): Expert token counts.
-                - expert_tokens_num_flag=False: empty tensor with shape (0,), dtype int64.
+                - expert_tokens_num_flag=False: empty tensor with shape (), dtype int64.
                 - expert_tokens_num_type<2: shape (expert_range_length,), dtype int64.
                 - expert_tokens_num_type=2: shape (expert_num, 2), dtype int64.
             - expanded_scale (Tensor): Expanded scale tensor.

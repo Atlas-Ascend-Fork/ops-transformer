@@ -547,7 +547,7 @@ extern "C" __global__ __aicore__ void moe_init_routing_v4(GM_ADDR x, GM_ADDR exp
     }
 
     // 4.5 cols==0 时量化/搬运阶段无列可处理；quantMode=-1/1/8/13 的 expandedScale 为 1D float
-    // [n*k]（droppad 时为 [expertNum*expertCapacity]，HIF8_PERTOKEN 除外）仍有输出元素，
+    // [n*k]（droppad 时为 [expertNum*expertCapacity]，DropPad 下 quantMode 恒为 -1）仍有输出元素，
     // block 0 清零后返回；其余模式的 scale 含 CeilDiv(0, blockSize)=0 的维度或不输出。
     // TopkWeightOut 与列数无关，已在上方正常执行。
     if (t->cols == 0) {
@@ -562,9 +562,7 @@ extern "C" __global__ __aicore__ void moe_init_routing_v4(GM_ADDR x, GM_ADDR exp
                                                            quantMode == MOE_INIT_ROUTING_V3_QUANT_MODE_INT4_DYNAMIC);
             if (needScaleInit) {
                 const int64_t scaleElements =
-                    (t->dropPadMode == DROP_PAD_MODE && quantMode != MOE_INIT_ROUTING_V3_QUANT_MODE_HIF8_PERTOKEN) ?
-                        t->expertNum * t->expertCapacity :
-                        t->n * t->k;
+                    (t->dropPadMode == DROP_PAD_MODE) ? t->expertNum * t->expertCapacity : t->n * t->k;
                 if (scaleElements > 0) {
                     GlobalTensor<float> expandedScaleGm;
                     expandedScaleGm.SetGlobalBuffer((__gm__ float*)expandedScale, scaleElements);

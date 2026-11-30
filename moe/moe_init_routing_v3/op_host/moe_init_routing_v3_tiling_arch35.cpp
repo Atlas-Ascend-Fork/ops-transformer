@@ -577,9 +577,9 @@ ge::graphStatus MoeInitRoutingV3TilingArch35::CheckSetListAttrs()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus MoeInitRoutingV3TilingArch35::CheckInputXDtype()
+// 按quantMode获取arch35场景x的dtype支持列表
+const std::unordered_set<ge::DataType>* MoeInitRoutingV3TilingArch35::GetXDtypeSupportList() const
 {
-    // dtype
     using ge::DataType;
     using std::unordered_set;
 
@@ -594,7 +594,6 @@ ge::graphStatus MoeInitRoutingV3TilingArch35::CheckInputXDtype()
                                                                            DataType::DT_BF16, DataType::DT_INT8};
     static const std::unordered_set<DataType> EIGHT_BIT_QUANT_SUPPORTED_DTYPES = {ge::DataType::DT_FLOAT16,
                                                                                   ge::DataType::DT_BF16};
-    unordered_set<DataType> supportedDtypes;
     if (quantMode_ == QUANT_MODE_MXFP8_E5M2 || quantMode_ == QUANT_MODE_MXFP8_E4M3FN ||
         quantMode_ == QUANT_MODE_MXFP8_ROUNDSCALE_AMAX_E5M2 || quantMode_ == QUANT_MODE_MXFP8_ROUNDSCALE_AMAX_E4M3FN ||
         quantMode_ == QUANT_MODE_HIF8_CAST || quantMode_ == QUANT_MODE_HIF8_PERTENSOR ||
@@ -602,21 +601,43 @@ ge::graphStatus MoeInitRoutingV3TilingArch35::CheckInputXDtype()
         quantMode_ == QUANT_MODE_FP8_PERBLOCK_E4M3FN || quantMode_ == QUANT_MODE_FP8_GROUP_E5M2 ||
         quantMode_ == QUANT_MODE_FP8_GROUP_E4M3FN || quantMode_ == QUANT_MODE_FP8_GROUP_AMAX_E5M2 ||
         quantMode_ == QUANT_MODE_FP8_GROUP_AMAX_E4M3FN) {
-        supportedDtypes = EIGHT_BIT_QUANT_SUPPORTED_DTYPES;
-    } else if (quantMode_ == QUANT_MODE_UNQUANT) {
-        supportedDtypes = UNQUANT_SUPPORTED_DTYPES;
-    } else if (quantMode_ == QUANT_MODE_STATIC) {
-        supportedDtypes = STATIC_QUANT_SUPPORTED_DTYPES;
-    } else if (quantMode_ == QUANT_MODE_MXFP4_E2M1) {
-        supportedDtypes = MXFP4QUANT_SUPPORTED_DTYPES;
-    } else if (quantMode_ == QUANT_MODE_INT4_DYNAMIC) {
-        supportedDtypes = INT4_DYNAMIC_SUPPORTED_DTYPES;
-    } else {
-        //! 出于历史调用的兼容性，这里不拦截quant_mode=1（动态量化）下输入x为int8类型，仅资料说明此时算子输出expandedX、expandedScale无意义
-        supportedDtypes = DYNAMIC_QUANT_SUPPORTED_DTYPES;
+        return &EIGHT_BIT_QUANT_SUPPORTED_DTYPES;
     }
+    if (quantMode_ == QUANT_MODE_UNQUANT) {
+        return &UNQUANT_SUPPORTED_DTYPES;
+    }
+    if (quantMode_ == QUANT_MODE_STATIC) {
+        return &STATIC_QUANT_SUPPORTED_DTYPES;
+    }
+    if (quantMode_ == QUANT_MODE_MXFP4_E2M1) {
+        return &MXFP4QUANT_SUPPORTED_DTYPES;
+    }
+    if (quantMode_ == QUANT_MODE_INT4_DYNAMIC) {
+        return &INT4_DYNAMIC_SUPPORTED_DTYPES;
+    }
+    //! 出于历史调用的兼容性，这里不拦截quant_mode=1（动态量化）下输入x为int8类型，仅资料说明此时算子输出expandedX、expandedScale无意义
+    return &DYNAMIC_QUANT_SUPPORTED_DTYPES;
+}
+
+ge::graphStatus MoeInitRoutingV3TilingArch35::CheckInputXDtype()
+{
+    using ge::DataType;
+    using std::unordered_set;
+    // DropPad模式下x的dtype受kernel DropPad分支类型守卫约束，仅支持FLOAT16、BFLOAT16、FLOAT32、INT8、HIFLOAT8
+    static const unordered_set<DataType> DROPPAD_SUPPORTED_DTYPES = {
+        DataType::DT_FLOAT16, DataType::DT_BF16, DataType::DT_FLOAT, DataType::DT_INT8, DataType::DT_HIFLOAT8};
+    if (dropPadMode_ == DROP_PAD_MODE_DROPPAD) {
+        OP_CHECK_IF(DROPPAD_SUPPORTED_DTYPES.count(xDtype_) == 0,
+                    OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                        context_->GetNodeName(), "dtype of x", Ops::Base::ToString(xDtype_),
+                        ("unsupported under drop_pad_mode 1, should be FLOAT16, BFLOAT16, FLOAT32, INT8 or "
+                         "HIFLOAT8")),
+                    return ge::GRAPH_FAILED);
+        return ge::GRAPH_SUCCESS;
+    }
+    const std::unordered_set<DataType>* supportedDtypes = GetXDtypeSupportList();
     OP_CHECK_IF(
-        supportedDtypes.count(xDtype_) == 0,
+        supportedDtypes->count(xDtype_) == 0,
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context_->GetNodeName(), "dtype of x", Ops::Base::ToString(xDtype_),
                                               ("unsupported under quant_mode " + std::to_string(quantMode_))),
         return ge::GRAPH_FAILED);

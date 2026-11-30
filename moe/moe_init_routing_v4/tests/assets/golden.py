@@ -18,6 +18,8 @@ __input__ = {
 __spec__ = {
     "moe_init_routing_v4": "MoeInitRoutingV4KernelSpec",
     "aclnnMoeInitRoutingV4": "AclnnMoeInitRoutingV4Spec",
+    # V5与V4共用同一GEIR算子，scaleAlg=0时golden与V4一致；scaleAlg=1仅HIF4（960）场景
+    "aclnnMoeInitRoutingV5": "AclnnMoeInitRoutingV5Spec",
     "torch.ops.cann_ops_transformer.moe_init_routing": "E2eMoeInitRoutingV4Spec",
 }
 
@@ -230,9 +232,14 @@ def float_to_e6m2_int(x):
         return B8_E6M2
 
 
-def dynamic_quant_hifp4(x):
+def dynamic_quant_hifp4(x, scale_alg=0):
     from ml_dtypes import bfloat16
     from en_dtypes import float4_e1m2
+
+    # 对齐kernel的SCALE_ALG阈值（moe_v4_gather_hif4_quant.h）：
+    # scale_alg=0（有偏）: (4.0, 2.0)；scale_alg=1（无偏）: (3.75, 1.875)
+    e1_8_threshold = 4.0 if scale_alg == 0 else 3.75
+    e1_16_threshold = 2.0 if scale_alg == 0 else 1.875
 
     G = 64
     shape = x.shape
@@ -272,13 +279,14 @@ def dynamic_quant_hifp4(x):
 
             REC_E6M2 = E6M2_REC(E6M2)
 
-            E1_8 = To_BF16_Array((V8 * REC_E6M2)) >= 4
+            E1_8 = To_BF16_Array((V8 * REC_E6M2)) >= e1_8_threshold
 
             E1_8x2 = numpy.zeros(16)
             for k in range(8):
                 E1_8x2[k * 2 : k * 2 + 2] = E1_8[k]
             E1_16 = (
-                To_BF16_Array((V16 * REC_E6M2.astype(bfloat16) * 2 ** (-E1_8x2))) >= 2
+                To_BF16_Array((V16 * REC_E6M2.astype(bfloat16) * 2 ** (-E1_8x2)))
+                >= e1_16_threshold
             )
 
             e6m2_uint8 = numpy.uint8(E6M2_code)
@@ -339,6 +347,7 @@ def _moe_init_routing_v4_numpy(
     quant_mode,
     active_expert_range,
     row_idx_type,
+    scale_alg=0,
 ):
     # active_expert_range为空列表/None时表示未传入，与算子语义对齐，默认[0, expert_num)
     if not active_expert_range:
@@ -581,7 +590,7 @@ def _moe_init_routing_v4_numpy(
     elif quant_mode == 10:
         expanded_x = x[sorted_expert_indices // k, :]
         expanded_x = expanded_x[:actual_expert_total_num, :]
-        res = dynamic_quant_hifp4(expanded_x)
+        res = dynamic_quant_hifp4(expanded_x, scale_alg)
         expanded_x = res[0]
         expanded_scale = res[1]
 
@@ -884,6 +893,7 @@ def MoeInitRoutingV4(*input_arrays, **kwargs):
         int(kwargs.get("quant_mode", -1)),
         active_expert_range,
         int(kwargs.get("row_idx_type", 0)),
+        int(kwargs.get("scale_alg", 0)),
     )
 
 
@@ -2059,6 +2069,7 @@ class AclnnMoeInitRoutingV4Spec(AclnnMoeInitRoutingBaseSpec):
         expertTokensCountOrCumsumOut=None,
         expandedScaleOut=None,
         expandedTopkWeightOut=None,
+        scaleAlg=0,
         **kwargs,
     ):
         def _optional_numpy(tensor):
@@ -2105,6 +2116,7 @@ class AclnnMoeInitRoutingV4Spec(AclnnMoeInitRoutingBaseSpec):
             int(_scalar(quantMode, -1)),
             active_expert_range,
             int(_scalar(rowIdxType, 0)),
+            int(_scalar(scaleAlg, 0)),
         )
         templates = (
             expandedXOut,
@@ -2114,6 +2126,58 @@ class AclnnMoeInitRoutingV4Spec(AclnnMoeInitRoutingBaseSpec):
             expandedTopkWeightOut,
         )
         return [_numpy_to_torch(arr, tpl) for arr, tpl in zip(results, templates)]
+
+
+class AclnnMoeInitRoutingV5Spec(AclnnMoeInitRoutingV4Spec):
+    """V5 ACLNN reference：V5较V4新增scaleAlg入参（第15个位置参数），复用V4 golden逻辑。"""
+
+    @staticmethod
+    def golden(
+        x,
+        expertIdx,
+        scaleOptional=None,
+        offsetOptional=None,
+        activeNumOptional=None,
+        topkWeightOptional=None,
+        expertCapacity=-1,
+        expertNum=-1,
+        dropPadMode=0,
+        expertTokensNumType=0,
+        expertTokensNumFlag=False,
+        quantMode=-1,
+        activeExpertRangeOptional=None,
+        rowIdxType=0,
+        scaleAlg=0,
+        expandedXOut=None,
+        expandedRowIdxOut=None,
+        expertTokensCountOrCumsumOut=None,
+        expandedScaleOut=None,
+        expandedTopkWeightOut=None,
+        **kwargs,
+    ):
+        return AclnnMoeInitRoutingV4Spec.golden(
+            x,
+            expertIdx,
+            scaleOptional,
+            offsetOptional,
+            activeNumOptional,
+            topkWeightOptional,
+            expertCapacity,
+            expertNum,
+            dropPadMode,
+            expertTokensNumType,
+            expertTokensNumFlag,
+            quantMode,
+            activeExpertRangeOptional,
+            rowIdxType,
+            expandedXOut,
+            expandedRowIdxOut,
+            expertTokensCountOrCumsumOut,
+            expandedScaleOut,
+            expandedTopkWeightOut,
+            scaleAlg=scaleAlg,
+            **kwargs,
+        )
 
 
 class E2eMoeInitRoutingV4Spec(MoeInitRoutingV4KernelSpec):
@@ -2137,6 +2201,7 @@ class E2eMoeInitRoutingV4Spec(MoeInitRoutingV4KernelSpec):
         active_expert_range=None,
         row_idx_type=0,
         x_dtype=None,
+        scale_alg=0,
         **kwargs,
     ):
         x_np = _torch_to_numpy(x)
@@ -2164,5 +2229,6 @@ class E2eMoeInitRoutingV4Spec(MoeInitRoutingV4KernelSpec):
                 int(quant_mode),
                 active_range,
                 int(row_idx_type),
+                int(scale_alg),
             )
         )

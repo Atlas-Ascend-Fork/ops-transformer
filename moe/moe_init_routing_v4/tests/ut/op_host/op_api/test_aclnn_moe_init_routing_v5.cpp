@@ -97,3 +97,130 @@ TEST_F(Hif4GateFixture, hif4_quant_mode_requires_hifloat4_output)
     op::SetPlatformNpuArch(NpuArch::DAV_9201);
     EXPECT_EQ(RunHif4GateCase({ACL_BF16, ACL_BF16, 10}), ACLNN_ERR_PARAM_INVALID);
 }
+
+// 以下为quantMode与dtype联合校验用例（对齐aclnnMoeInitRoutingV3/V4的校验体系）
+namespace {
+// 构造V5调用（DAV_3510平台）并返回GWS结果；inDtypes/outDtypes按V5签名顺序排列
+aclnnStatus RunV5JointConstraintCase(const std::vector<aclDataType>& outDtypes, int64_t quantMode,
+                                     int64_t dropPadMode = 0)
+{
+    auto x = TensorDesc({5, 8}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto expertIdx = TensorDesc({5, 4}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto expandedXOut = TensorDesc({20, 8}, outDtypes[0], ACL_FORMAT_ND);
+    auto expandedRowIdxOut = TensorDesc({20}, outDtypes[1], ACL_FORMAT_ND);
+    auto expertTokensCountOrCumsumOut = TensorDesc({8}, outDtypes[2], ACL_FORMAT_ND);
+    auto expandedScaleOut = TensorDesc({20}, outDtypes[3], ACL_FORMAT_ND);
+    std::vector<int64_t> activeExpertRangeArray = {0, 8};
+    aclIntArray* activeExpertRange = aclCreateIntArray(activeExpertRangeArray.data(), activeExpertRangeArray.size());
+
+    int64_t expertCapacity = -1;
+    int64_t expertNum = 32;
+    int64_t expertTokensNumType = 1;
+    int64_t expertTokensNumFlag = true;
+    int64_t rowIdxType = 1;
+    int64_t scaleAlg = 0;
+
+    auto ut =
+        OP_API_UT(aclnnMoeInitRoutingV5,
+                  INPUT(x, expertIdx, nullptr, nullptr, nullptr, nullptr, expertCapacity, expertNum, dropPadMode,
+                        expertTokensNumType, expertTokensNumFlag, quantMode, activeExpertRange, rowIdxType, scaleAlg),
+                  OUTPUT(expandedXOut, expandedRowIdxOut, expertTokensCountOrCumsumOut, expandedScaleOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    return ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+}
+} // namespace
+
+// quantMode=9(MXFP4)下x仅支持FP16/BF16，FLOAT32非法
+TEST(AclnnMoeInitRoutingV5, quant_dtype_joint_constraint_invalid_x)
+{
+    op::SetPlatformNpuArch(NpuArch::DAV_3510);
+    auto x = TensorDesc({5, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto expertIdx = TensorDesc({5, 4}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto expandedXOut = TensorDesc({20, 8}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
+    auto expandedRowIdxOut = TensorDesc({20}, ACL_INT32, ACL_FORMAT_ND);
+    auto expertTokensCountOrCumsumOut = TensorDesc({8}, ACL_INT64, ACL_FORMAT_ND);
+    auto expandedScaleOut = TensorDesc({20, 1}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
+    std::vector<int64_t> activeExpertRangeArray = {0, 8};
+    aclIntArray* activeExpertRange = aclCreateIntArray(activeExpertRangeArray.data(), activeExpertRangeArray.size());
+    int64_t expertCapacity = -1;
+    int64_t expertNum = 32;
+    int64_t dropPadMode = 0;
+    int64_t expertTokensNumType = 1;
+    int64_t expertTokensNumFlag = true;
+    int64_t quantMode = 9;
+    int64_t rowIdxType = 1;
+    int64_t scaleAlg = 0;
+    auto ut =
+        OP_API_UT(aclnnMoeInitRoutingV5,
+                  INPUT(x, expertIdx, nullptr, nullptr, nullptr, nullptr, expertCapacity, expertNum, dropPadMode,
+                        expertTokensNumType, expertTokensNumFlag, quantMode, activeExpertRange, rowIdxType, scaleAlg),
+                  OUTPUT(expandedXOut, expandedRowIdxOut, expertTokensCountOrCumsumOut, expandedScaleOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+// quantMode=9(MXFP4)下expanded_x应为FLOAT4_E2M1，FLOAT16非法
+TEST(AclnnMoeInitRoutingV5, quant_dtype_joint_constraint_invalid_expanded_x)
+{
+    op::SetPlatformNpuArch(NpuArch::DAV_3510);
+    aclnnStatus ret = RunV5JointConstraintCase({ACL_FLOAT16, ACL_INT32, ACL_INT64, ACL_FLOAT8_E8M0}, 9);
+    EXPECT_EQ(ret, ACLNN_ERR_PARAM_INVALID);
+}
+
+// DropPad模式下x仅支持FLOAT16/BF16/FLOAT32/INT8/HIFLOAT8，FLOAT4_E2M1非法
+TEST(AclnnMoeInitRoutingV5, drop_pad_x_dtype_invalid)
+{
+    op::SetPlatformNpuArch(NpuArch::DAV_3510);
+    auto x = TensorDesc({5, 8}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto expertIdx = TensorDesc({5, 4}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto expandedXOut = TensorDesc({8, 5, 8}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
+    auto expandedRowIdxOut = TensorDesc({40}, ACL_INT32, ACL_FORMAT_ND);
+    auto expertTokensCountOrCumsumOut = TensorDesc({8}, ACL_INT64, ACL_FORMAT_ND);
+    auto expandedScaleOut = TensorDesc({40}, ACL_FLOAT, ACL_FORMAT_ND);
+    std::vector<int64_t> activeExpertRangeArray = {0, 8};
+    aclIntArray* activeExpertRange = aclCreateIntArray(activeExpertRangeArray.data(), activeExpertRangeArray.size());
+    int64_t expertCapacity = 5;
+    int64_t expertNum = 32;
+    int64_t dropPadMode = 1;
+    int64_t expertTokensNumType = 1;
+    int64_t expertTokensNumFlag = false;
+    int64_t quantMode = -1;
+    int64_t rowIdxType = 0;
+    int64_t scaleAlg = 0;
+    auto ut =
+        OP_API_UT(aclnnMoeInitRoutingV5,
+                  INPUT(x, expertIdx, nullptr, nullptr, nullptr, nullptr, expertCapacity, expertNum, dropPadMode,
+                        expertTokensNumType, expertTokensNumFlag, quantMode, activeExpertRange, rowIdxType, scaleAlg),
+                  OUTPUT(expandedXOut, expandedRowIdxOut, expertTokensCountOrCumsumOut, expandedScaleOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+// quantMode取值非法（18不在支持列表）
+TEST(AclnnMoeInitRoutingV5, quant_mode_invalid_value)
+{
+    op::SetPlatformNpuArch(NpuArch::DAV_3510);
+    aclnnStatus ret = RunV5JointConstraintCase({ACL_FLOAT16, ACL_INT32, ACL_INT64, ACL_FLOAT}, 18);
+    EXPECT_EQ(ret, ACLNN_ERR_PARAM_INVALID);
+}
+
+// DropPad模式下quantMode必须为-1
+TEST(AclnnMoeInitRoutingV5, drop_pad_quant_mode_must_unquant)
+{
+    op::SetPlatformNpuArch(NpuArch::DAV_3510);
+    aclnnStatus ret = RunV5JointConstraintCase({ACL_FLOAT16, ACL_INT32, ACL_INT64, ACL_FLOAT}, 2, 1);
+    EXPECT_EQ(ret, ACLNN_ERR_PARAM_INVALID);
+}
+
+// MXFP4全链路合法组合
+TEST(AclnnMoeInitRoutingV5, quant_dtype_joint_constraint_mxfp4_valid)
+{
+    op::SetPlatformNpuArch(NpuArch::DAV_3510);
+    aclnnStatus ret = RunV5JointConstraintCase({ACL_FLOAT4_E2M1, ACL_INT32, ACL_INT64, ACL_FLOAT8_E8M0}, 9);
+    EXPECT_EQ(ret, ACLNN_SUCCESS);
+}

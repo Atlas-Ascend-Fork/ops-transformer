@@ -10,6 +10,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
+import ast
 import sys
 import numpy as np
 
@@ -251,7 +252,7 @@ def gen_golden_data_simple(
     drop_pad = int(drop_pad)
     expert_token_num_type = int(expert_token_num_type)
     expert_tokens_num_flag = int(expert_tokens_num_flag)
-    active_range = eval(active_range)
+    active_range = ast.literal_eval(active_range)
     row_idx_type = int(row_idx_type)
     invalid_ratio = float(invalid_ratio)
 

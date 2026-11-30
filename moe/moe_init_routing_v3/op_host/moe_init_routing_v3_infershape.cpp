@@ -299,6 +299,10 @@ static ge::graphStatus GetAndCheckAttrRowIdxType(const gert::RuntimeAttrs* attrs
         return ge::GRAPH_FAILED;
     }
     const int64_t* dropPadModePtr = attrs->GetAttrPointer<int64_t>(MOE_INIT_ROUTING_V3_ATTR_DROP_PAD_MODE);
+    if (nullptr == dropPadModePtr) {
+        OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "drop_pad_mode");
+        return ge::GRAPH_FAILED;
+    }
     dropPadMode = *dropPadModePtr;
 
     const int64_t* rowIdxTypePtr = attrs->GetAttrPointer<int64_t>(MOE_INIT_ROUTING_V3_ATTR_ROW_IDX_TYPE);
@@ -745,13 +749,10 @@ static void SetExpertTokenCumsumOrCountShape(gert::Shape* expertTokenCumsumOrCou
             expertTokenCumsumOrCountShape->SetDimNum(DIM_ONE);
             expertTokenCumsumOrCountShape->SetDim(0U, expertEnd - expertStart);
         }
-    } else if (expertTokenCumsumOrCountShape->GetDimNum() == 0) {
-        // flag=false 时统计结果不输出：调用方未声明输出 shape（图模式）时给出确定的空 shape (0,)，
-        // 与 SetExpandedTopkWeightShape 的可选输出约定一致，保证 GE 图 NetOutput 与框架 meta 对齐；
-        // 调用方已声明 shape（如 aclnn 显式传入）时保持不动。
-        expertTokenCumsumOrCountShape->SetDimNum(DIM_ONE);
-        expertTokenCumsumOrCountShape->SetDim(0U, 0);
     }
+    // flag=false 时统计结果不输出：输出 shape 保持调用方声明的形状（图模式框架 meta 为 0 维标量），
+    // 与 torch_npu npu_moe_init_routing_v2 meta 的空输出 [] 对齐，保证 GE 图 NetOutput 与 FX 图
+    // NetOutput 一致（torchair 静态图一致性校验）；调用方已声明 shape（如 aclnn 显式传入）时保持不动。
 }
 
 static void SetExpandedScaleShape(gert::Shape* expandedScaleShape, const gert::Shape* scaleShape, int64_t quantMode,
@@ -951,12 +952,7 @@ static void SetExpandedDtypesByQuantMode(const gert::InferDataTypeContext* conte
     if (QuantMode::STATIC_QUANT == quantMode) {
         expandedXDtype = ge::DT_INT8;
     } else if (QuantMode::DYNAMIC_QUANT == quantMode) {
-        auto desiredExpandedXDtype = context->GetOutputDataType(MOE_INIT_ROUTING_V3_OUTPUT_EXPANDED_X);
-        if (desiredExpandedXDtype == ge::DT_INT4 && (xDtype == ge::DT_FLOAT || xDtype == ge::DT_BF16)) {
-            expandedXDtype = ge::DT_INT4;
-        } else {
-            expandedXDtype = ge::DT_INT8;
-        }
+        expandedXDtype = ge::DT_INT8;
     } else if (QuantMode::INT4_DYNAMIC_QUANT == quantMode) {
         expandedXDtype = ge::DT_INT4;
         expandedScaleDtype = ge::DT_FLOAT;
