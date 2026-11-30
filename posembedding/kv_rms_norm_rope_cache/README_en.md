@@ -246,7 +246,7 @@ English | [简体中文](./README.md)
     <tr>
       <td>cache_mode</td>
       <td>Optional attribute</td>
-      <td>Selection flag of the cache format. The types are Norm, PA, PA_BNSD, PA_NZ, PA_BLK_BNSD, and PA_BLK_NZ.</td>
+      <td>Selection flag of the cache format. PA is an alias for PA_BNSD. The types are Norm, PA, PA_BNSD, PA_NZ, PA_BLK_BNSD, and PA_BLK_NZ.</td>
       <td>CHAR*</td>
       <td>-</td>
     </tr>
@@ -294,6 +294,7 @@ English | [简体中文](./README.md)
       * If cache_mode is a PA scenario (cache_mode is PA, PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ), block_size must be 32B aligned.
       * For the preceding 32B alignment cases, the alignment value is determined by the data type of the cache. Taking block_size as an example, if the data type of the cache is int8, block_size%32=0 is required. If the data type of the cache is float16, block_size%16=0 is required. If the dtypes of the kCacheRef and ckvCacheRef parameters are inconsistent, block_size must satisfy both block_size%32=0 and block_size%16=0.
       * block_num is the number of memory blocks written to the cache. Its size is determined by the user input scenario and has no explicit limit.
+      * In paged cache modes, the cache head count must match N of kv. In V2, v and kv must have the same batch size.
       * The rotary position encoding (RoPE) parameter items (cos, sin) must satisfy the shape constraints:
         * The shape can be the 4-dimensional [Bkv,N,Skv,Dk] or [Bkv,N,1,Dk].
         * The shapes of cos and sin must be the same.
@@ -413,8 +414,9 @@ English | [简体中文](./README.md)
 
     * When cache_mode is Norm:
       * The shape of index is 2-dimensional [Bkv, Skv]. The value range of index values is [-1, Scache). Under different Bkv values, the values can be repeated.
-      * The B-axis size of the input cache must be exactly the same as $Bkv$.
+      * On Ascend 950, cacheB × cacheN must cover Bkv × N. On Atlas A2/A3, both axes must match individually.
       * Scache is the sequence length of the input cache. Its size is determined by the user input scenario and has no explicit limit.
+    * For FRACTAL_NZ, the table gives logical cache shapes; the blocked shapes below describe storage layout.
     * When cache_mode is PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ, the data layout in the cache is as follows:
       * In non-quantization mode: k_cache is [block_num, Dk//16, block_size, 1, 16], and ckv_cache is [block_num, Dv//16, block_size, 1, 16].
       * In static quantization mode: k_cache is [block_num, Dk//32, block_size, 1, 32], and ckv_cache is [block_num, Dv//32, block_size, 1, 32].

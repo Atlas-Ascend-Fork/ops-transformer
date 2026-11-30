@@ -5,6 +5,14 @@
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
+# 边界声明(K17/K18):
+# - 本参考的前置校验(geometry/dtype/枚举)仅保护参考计算路径的合法输入;这些校验
+#   不构成对算子层拒绝行为的测试——算子负向用例(非法 dtype/shape/枚举/对齐)必须由
+#   ST 执行器直接构造输入送入算子,不得经过本参考的 customize_inputs 生成路径
+#   (否则在输入生成阶段被拦截形成覆盖缺口,即 K17 所述现象)。
+# - 负例的非法值须施加在参与校验的活动张量上(K18):施加于空的可选输入或算子忽略
+#   的参数时不会真正触发校验路径,测试设计以目标校验分支可达为准。
+
 """CPU reference and legal scatter inputs for the Ascend 950 V1 scenario.
 
 Both ACLNN interfaces support this scenario; V2 must receive vOptional=None.
@@ -14,6 +22,7 @@ Promote requires TTK's original_*_dtypes metadata to preserve storage semantics.
 """
 
 import numpy as np
+import torch
 
 __spec__ = {
     "kv_rms_norm_rope_cache": "KvRmsNormRopeCacheTestSpec",
@@ -38,34 +47,50 @@ def _numpy_dtype(name):
     return np.dtype(name)
 
 
+def _tensor(value):
+    if value is None:
+        return None
+    if isinstance(value, torch.Tensor):
+        return value.detach().cpu()
+    name = value.dtype.name
+    if name == "hifloat8":
+        raise NotImplementedError(
+            "Torch has no CPU HiFloat8 storage type; request NumPy outputs"
+        )
+    if name in ("bfloat16", "float8_e4m3fn", "float8_e5m2"):
+        carrier = np.ascontiguousarray(value).view(
+            np.uint16 if name == "bfloat16" else np.uint8
+        )
+        return torch.from_numpy(carrier.copy()).view(getattr(torch, name))
+    return torch.from_numpy(np.ascontiguousarray(value))
+
+
 def _numpy(value):
     if value is None or isinstance(value, np.ndarray):
         return value
-    value = value.detach().cpu()
-    dtype = _numpy_dtype(value.dtype)
-    if dtype.name in ("bfloat16", "float8_e4m3fn", "float8_e5m2"):
-        return value.float().numpy().astype(dtype)
+    value = value.detach().cpu().contiguous()
+    name = str(value.dtype).replace("torch.", "")
+    if name in ("bfloat16", "float8_e4m3fn", "float8_e5m2"):
+        return (
+            value.view(torch.uint16 if name == "bfloat16" else torch.uint8)
+            .numpy()
+            .view(_numpy_dtype(name))
+        )
     return value.numpy()
 
 
 def _torch_outputs(outputs, use_numpy):
     if use_numpy:
-        return outputs
-    import torch
+        return [_numpy(value) for value in outputs]
+    return [_tensor(value) for value in outputs]
 
-    result = []
-    for output in outputs:
-        if output is None:
-            result.append(None)
-        elif output.dtype.name in ("bfloat16", "float8_e4m3fn", "float8_e5m2"):
-            result.append(
-                torch.from_numpy(output.astype(np.float32)).to(
-                    getattr(torch, output.dtype.name)
-                )
-            )
-        else:
-            result.append(torch.from_numpy(output))
-    return result
+
+def _cache_storage(value, name):
+    if name == "hifloat8":
+        # Torch has no CPU HiFloat8 type. Scatter its encoded bytes unchanged.
+        encoded = _numpy(value).astype(_numpy_dtype(name), copy=False)
+        return torch.from_numpy(encoded.view(np.uint8).copy())
+    return _tensor(value).to(getattr(torch, name))
 
 
 def _index_geometry(kv, index, k_cache, ckv_cache, cache_mode):
@@ -79,8 +104,8 @@ def _index_geometry(kv, index, k_cache, ckv_cache, cache_mode):
         )
     batch, _, sequence, _ = kv.shape
     if cache_mode == "Norm":
-        if k_cache.shape[:2] != kv.shape[:2]:
-            raise ValueError("Norm cache batch/head dimensions must match kv")
+        if k_cache.shape[0] * k_cache.shape[1] < batch * kv.shape[1]:
+            raise ValueError("Norm cache has insufficient batch/head capacity")
         expected = (batch, sequence)
         if tuple(index.shape) != expected and not (
             sequence == 1 and tuple(index.shape) == (batch,)
@@ -103,16 +128,16 @@ def _index_geometry(kv, index, k_cache, ckv_cache, cache_mode):
 
 
 def _check_indices(index, groups, count, capacity, stride):
-    if index.dtype != np.dtype("int64"):
+    if index.dtype != torch.int64:
         raise ValueError("index must have dtype int64")
     rows = index.reshape(groups, count)
-    if np.any(rows < -1) or np.any(rows >= capacity * stride):
+    if torch.any(rows < -1) or torch.any(rows >= capacity * stride):
         raise ValueError(
             "index is outside the cache range; only -1 denotes a skipped write"
         )
     for row in rows:
         slots = row[row >= 0] // stride
-        if np.unique(slots).size != slots.size:
+        if torch.unique(slots).numel() != slots.numel():
             raise ValueError(
                 "Duplicate cache destinations have no deterministic scatter reference"
             )
@@ -123,64 +148,76 @@ def _generate_index(kv, index, k_cache, ckv_cache, cache_mode):
 
     Sampling uses O(number of tokens) memory, even for very large backing
     caches. Excess tokens and existing -1 entries remain skipped.
+    A private Torch generator follows the NumPy stream seeded by TTK, so
+    unrelated global Torch RNG activity cannot change generated indices.
     """
     geometry = _index_geometry(kv, index, k_cache, ckv_cache, cache_mode)
-    original = _numpy(index)
+    original = _tensor(index)
     try:
         _check_indices(original, *geometry)
-        return original.copy()
+        return _numpy(original.clone())
     except ValueError:
-        if original.dtype != np.dtype("int64"):
+        if original.dtype != torch.int64:
             raise
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(int(np.random.randint(0, 2**32, dtype=np.uint32)))
     groups, count, capacity, stride = geometry
-    result = np.full((groups, count), -1, dtype=original.dtype)
+    result = torch.full((groups, count), -1, dtype=original.dtype)
     for source, row in zip(original.reshape(groups, count), result):
-        positions = np.flatnonzero(source != -1)
-        np.random.shuffle(positions)
+        positions = torch.nonzero(source != -1).flatten()
+        positions = positions[torch.randperm(positions.numel(), generator=generator)]
         positions = positions[:capacity]
-        # Floyd's sampling avoids np.random.permutation(capacity), which can
+        # Floyd's sampling avoids a full capacity permutation, which can
         # allocate gigabytes for a small view into a large shared KV cache.
         chosen = set()
         slots = []
         for upper in range(capacity - len(positions), capacity):
-            candidate = int(np.random.randint(upper + 1))
+            candidate = int(torch.randint(upper + 1, (), generator=generator).item())
             slot = upper if candidate in chosen else candidate
             chosen.add(slot)
             slots.append(slot * stride)
-        np.random.shuffle(slots)
+        slots = torch.tensor(slots, dtype=torch.int64)
+        slots = slots[torch.randperm(slots.numel(), generator=generator)]
         row[positions] = slots
-    return result.reshape(original.shape)
+    return _numpy(result.reshape(original.shape))
 
 
 def _scatter(cache, values, index, cache_mode):
-    result = cache.copy()
+    result = cache.clone()
+    storage_dtype = result.dtype
+    if storage_dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
+        result = result.view(torch.uint8)
+        values = values.view(torch.uint8)
     batch, heads, sequence, width = values.shape
     if cache_mode == "Norm":
+        # The 950 kernel addresses physical B/N planes using the input head count.
+        result = result.contiguous()
+        planes = result.flatten(0, 1)[: batch * heads].unflatten(0, (batch, heads))
         for b, row in enumerate(index.reshape(batch, sequence)):
             valid = row >= 0
-            result[b].transpose(1, 0, 2)[row[valid]] = values[b].transpose(1, 0, 2)[
-                valid
-            ]
-        return result
+            planes[b].permute(1, 0, 2)[row[valid]] = values[b].permute(1, 0, 2)[valid]
+        return result.view(storage_dtype)
     blocks, block_size = cache.shape[:2]
     if cache_mode.startswith("PA_BLK"):
         chunks = (sequence + block_size - 1) // block_size
-        base = np.repeat(index.reshape(batch, chunks), block_size, axis=1)[:, :sequence]
-        destinations = np.where(
+        base = torch.repeat_interleave(index.reshape(batch, chunks), block_size, dim=1)[
+            :, :sequence
+        ]
+        destinations = torch.where(
             base < 0,
             -1,
-            base // block_size * block_size + np.arange(sequence) % block_size,
+            base // block_size * block_size + torch.arange(sequence) % block_size,
         )
     else:
         destinations = index
     destinations = destinations.reshape(-1)
     valid = destinations >= 0
     destinations = destinations[valid]
-    tokens = values.transpose(0, 2, 1, 3).reshape(batch * sequence, heads, width)[valid]
+    tokens = values.permute(0, 2, 1, 3).reshape(batch * sequence, heads, width)[valid]
     if cache_mode.endswith("NZ"):
         # ND tensor metadata carries an NZ-packed byte buffer. C0 depends
         # independently on each cache's dtype, including mixed K/V quantization.
-        c0 = 32 // cache.dtype.itemsize
+        c0 = 32 // cache.element_size()
         if width % c0:
             raise ValueError("NZ cache head dimension must be 32-byte aligned")
         physical = result.reshape(blocks, heads, width // c0, block_size, c0)
@@ -189,25 +226,31 @@ def _scatter(cache, values, index, cache_mode):
         )
     else:
         result.reshape(blocks * block_size, heads, width)[destinations] = tokens
-    return result
+    return result.view(storage_dtype)
 
 
-def _quantize(values, scale, offset, dtype):
-    quantized = dtype.name == "int8" or dtype.name in _FLOAT8_MAX
+def _quantize(values, scale, offset, name):
+    quantized = name == "int8" or name in _FLOAT8_MAX
     if not quantized:
         if scale is not None or offset is not None:
             raise ValueError("Non-quantized caches require scale=None and offset=None")
-        return values.astype(dtype)
+        return values.to(getattr(torch, name))
     if scale is None:
         raise ValueError("Quantized caches require a scale")
     values = values * scale
     if offset is not None:
         values = values + offset
-    if dtype.name == "int8":
+    if name == "int8":
         # RINT (ties to even), then saturate; quantization multiplies by scale.
-        return np.clip(np.rint(values), -128, 127).astype(dtype)
-    limit = _FLOAT8_MAX[dtype.name]
-    return np.clip(values, -limit, limit).astype(dtype)
+        return torch.clamp(torch.round(values), -128, 127).to(getattr(torch, name))
+    limit = _FLOAT8_MAX[name]
+    bounded = torch.clamp(values, -limit, limit)
+    if name == "hifloat8":
+        encoded = bounded.numpy().astype(_numpy_dtype(name))
+        return torch.from_numpy(encoded.view(np.uint8))
+    # The kernel uses the default saturating Reg::Cast for E4M3FN/E5M2.
+    # CTRL[50] defaults to zero, so a NaN encodes as positive zero.
+    return torch.nan_to_num(bounded, nan=0.0).to(getattr(torch, name))
 
 
 def kv_rms_norm_rope_cache_golden(
@@ -236,38 +279,77 @@ def kv_rms_norm_rope_cache_golden(
         and "original_output_dtypes" not in kwargs
     ):
         raise ValueError("Promote requires TTK original_output_dtypes metadata")
+    use_numpy = isinstance(kv, np.ndarray)
+    cache_names = [
+        str(value.dtype).replace("torch.", "") for value in (k_cache, ckv_cache)
+    ]
+    (
+        kv,
+        gamma,
+        cos,
+        sin,
+        index,
+        k_rope_scale,
+        c_kv_scale,
+        k_rope_offset,
+        c_kv_offset,
+    ) = map(
+        _tensor,
+        (
+            kv,
+            gamma,
+            cos,
+            sin,
+            index,
+            k_rope_scale,
+            c_kv_scale,
+            k_rope_offset,
+            c_kv_offset,
+        ),
+    )
     geometry = _index_geometry(kv, index, k_cache, ckv_cache, cache_mode)
     _check_indices(index, *geometry)
     output_dtypes = kwargs.get("original_output_dtypes", kwargs.get("output_dtypes"))
     if output_dtypes:
         # Promote may change input carriers; physical cache layout still follows
         # the declared output dtype, not the temporary computation dtype.
-        k_cache = k_cache.astype(_numpy_dtype(output_dtypes[0]))
-        ckv_cache = ckv_cache.astype(_numpy_dtype(output_dtypes[1]))
-    compute_dtype = np.float64 if kv.dtype == np.float64 else np.float32
-    x = kv.astype(compute_dtype)
-    dv, dk = gamma.size, cos.shape[-1]
+        cache_names = [str(dtype).replace("torch.", "") for dtype in output_dtypes[:2]]
+    k_cache = _cache_storage(k_cache, cache_names[0])
+    ckv_cache = _cache_storage(ckv_cache, cache_names[1])
+    compute_dtype = torch.float64 if kv.dtype == torch.float64 else torch.float32
+    x = kv.to(compute_dtype)
+    dv, dk = gamma.numel(), cos.shape[-1]
     if dv + dk != kv.shape[-1] or dk % 2:
         raise ValueError("kv last dimension must equal Dv + Dk, with even Dk")
     rms_input, rope_input = x[..., :dv], x[..., dv:]
-    rms = rms_input / np.sqrt(
-        np.mean(rms_input * rms_input, axis=-1, keepdims=True) + epsilon
+    # K20: scale factorization keeps RMS statistics finite for extreme inputs
+    # where float32 x*x would overflow; mathematically equivalent to
+    # x / sqrt(mean(x*x) + epsilon) because the scale cancels exactly.
+    rms_scale = torch.clamp(rms_input.abs().amax(dim=-1, keepdim=True), min=1.0)
+    rms_scaled = rms_input / rms_scale
+    eps_scaled = (epsilon / rms_scale) / rms_scale
+    rms = rms_scaled / torch.sqrt(
+        torch.mean(rms_scaled * rms_scaled, dim=-1, keepdim=True) + eps_scaled
     )
-    rms = rms * gamma.astype(compute_dtype).reshape(-1)
+    rms = rms * gamma.to(compute_dtype).reshape(-1)
     even, odd = rope_input[..., ::2], rope_input[..., 1::2]
-    rope = np.concatenate((even, odd), axis=-1) * cos.astype(compute_dtype)
-    rope += np.concatenate((-odd, even), axis=-1) * sin.astype(compute_dtype)
-    k_values = _quantize(rope, k_rope_scale, k_rope_offset, k_cache.dtype)
-    v_values = _quantize(rms, c_kv_scale, c_kv_offset, ckv_cache.dtype)
+    rope = torch.cat((even, odd), dim=-1) * cos.to(compute_dtype)
+    rope += torch.cat((-odd, even), dim=-1) * sin.to(compute_dtype)
+    k_values = _quantize(rope, k_rope_scale, k_rope_offset, cache_names[0])
+    v_values = _quantize(rms, c_kv_scale, c_kv_offset, cache_names[1])
     kv_output_dtype = kv.dtype
     if is_output_kv and output_dtypes and len(output_dtypes) > 2:
-        kv_output_dtype = _numpy_dtype(output_dtypes[2])
-    return [
+        kv_output_dtype = getattr(torch, _numpy_dtype(output_dtypes[2]).name)
+    outputs = [
         _scatter(k_cache, k_values, index, cache_mode),
         _scatter(ckv_cache, v_values, index, cache_mode),
-        rope.astype(kv_output_dtype) if is_output_kv else None,
-        rms.astype(kv_output_dtype) if is_output_kv else None,
+        rope.to(kv_output_dtype) if is_output_kv else None,
+        rms.to(kv_output_dtype) if is_output_kv else None,
     ]
+    for i, name in enumerate(cache_names):
+        if name == "hifloat8":
+            outputs[i] = outputs[i].numpy().view(_numpy_dtype(name))
+    return _torch_outputs(outputs, use_numpy)
 
 
 def kv_rms_norm_rope_cache_inputs(

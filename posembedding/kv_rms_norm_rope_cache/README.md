@@ -244,7 +244,7 @@
     <tr>
       <td>cache_mode</td>
       <td>可选属性</td>
-      <td>cache格式的选择标记。类型有Norm、PA、PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ。</td>
+      <td>cache格式的选择标记。PA是PA_BNSD的别名。类型有Norm、PA、PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ。</td>
       <td>CHAR*</td>
       <td>-</td>
     </tr>
@@ -292,6 +292,7 @@
       * 若cache_mode为PA场景（cache_mode为PA、PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ），block_size需32B对齐。
       * 关于上述32B对齐的情形，对齐值由cache的数据类型决定。以block_size为例，若cache的数据类型为int8，则需block_size%32=0；若cache的数据类型为float16，则需block_size%16=0；若kCacheRef与ckvCacheRef参数的dtype不一致，block_size需同时满足block_size%32=0和block_size%16=0。
       * block_num为写入cache的内存块数，大小由用户输入场景决定，无明确限制。
+      * 分页缓存的head数须等于kv的N；V2场景下v与kv的batch大小须相同。
       * 旋转位置编码（RoPE）参数项(cos, sin)需要满足shape约束：
         * shape允许为4维[Bkv,N,Skv,Dk]或[Bkv,N,1,Dk]。
         * cos与sin的shape必须保持一致。
@@ -411,8 +412,9 @@
 
     * 当cache_mode为Norm时：
       * index的shape为2维[Bkv, Skv]，要求index的value值范围为[-1, Scache)。不同的Bkv下，value数值可以重复。
-      * 输入cache的B轴尺寸必须和$Bkv$完全一致。
+      * Ascend 950要求cacheB×cacheN≥Bkv×N；Atlas A2/A3要求B、N两轴分别相等。
       * Scache为输入cache的sequence length，大小由用户输入场景决定，无明确限制。
+    * FRACTAL_NZ模式下，上表为cache的逻辑shape，下文的分块形状为物理排布。
     * 当cache_mode为PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ时，cache中的数据排布方式为：
       * 非量化模式下：k_cache 为 [block_num, Dk//16, block_size, 1, 16]；ckv_cache 为 [block_num, Dv//16, block_size, 1, 16]。
       * 静态量化模式下：k_cache 为 [block_num, Dk//32, block_size, 1, 32]；ckv_cache 为 [block_num, Dv//32, block_size, 1, 32]。

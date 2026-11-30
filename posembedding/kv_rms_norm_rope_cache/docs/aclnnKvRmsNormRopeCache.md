@@ -168,7 +168,7 @@ aclnnStatus aclnnKvRmsNormRopeCache(
     </tr>
     <tr>
       <td>sin</td>
-      <td>可选输入</td>
+      <td>输入</td>
       <td>公式中用于RoPE计算的输入数据，对输入张量Dk进行正弦变换。</td>
       <td><ul><li>与kv数据类型一致，shape为4维[Bkv,1,Skv,Dk]或[Bkv,1,1,Dk]，与cos的shape保持一致。</li><li>不支持空Tensor。</li></ul></td>
       <td>BFLOAT16、FLOAT16</td>
@@ -180,7 +180,7 @@ aclnnStatus aclnnKvRmsNormRopeCache(
       <td>index</td>
       <td>输入</td>
       <td>用于指定写入cache的具体索引位置，当index的value数值为-1时，代表跳过更新。</td>
-      <td><ul><li>当cacheModeOptional为Norm时，shape为2维[Bkv,Skv]。</li><li>当cacheModeOptional为PA_BNSD、PA_NZ时，shape为1维[Bkv * Skv]。</li><li>当cacheModeOptional为PA_BLK_BNSD、PA_BLK_NZ时，shape为1维[Bkv\*ceil_div(Skv,BlockSize)]。</li><li>不支持空Tensor。</li></ul></td>
+      <td><ul><li>当cacheModeOptional为Norm时，shape为2维[Bkv,Skv]。</li><li>当cacheModeOptional为PA、PA_BNSD、PA_NZ时，shape为1维[Bkv * Skv]。</li><li>当cacheModeOptional为PA_BLK_BNSD、PA_BLK_NZ时，shape为1维[Bkv\*ceil_div(Skv,BlockSize)]。</li><li>不支持空Tensor。</li></ul></td>
       <td>INT64</td>
       <td>ND</td>
       <td>1-2</td>
@@ -260,7 +260,7 @@ aclnnStatus aclnnKvRmsNormRopeCache(
       <td>cacheModeOptional</td>
       <td>属性</td>
       <td>cache格式的选择标记。</td>
-      <td>类型有Norm、PA、PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ，建议设为Norm。</td>
+      <td>类型有Norm、PA、PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ，其中PA为PA_BNSD的别名，建议设为Norm。</td>
       <td>char*</td>
       <td>-</td>
       <td>-</td>
@@ -425,13 +425,13 @@ aclnnStatus aclnnKvRmsNormRopeCache(
   * index相关约束：
 
       * 当cacheModeOptional为Norm时，shape为2维[Bkv,Skv]，要求index的value值范围为[-1,Scache)。不同的Bkv下，value数值可以重复。
-      * 当cacheModeOptional为PA_BNSD、PA_NZ时，shape为1维[Bkv *Skv]，要求index的value值范围为[-1,BlockNum* BlockSize)。value数值不能重复。
+      * 当cacheModeOptional为PA、PA_BNSD、PA_NZ时，shape为1维[Bkv *Skv]，要求index的value值范围为[-1,BlockNum* BlockSize)。value数值不能重复。
       * 当cacheModeOptional为PA_BLK_BNSD、PA_BLK_NZ时，shape为1维[Bkv *ceil_div(Skv,BlockSize)]，要求index的value的数值范围为[-1,BlockNum* BlockSize)。value/BlockSize的值不能重复。
 
   * 量化场景的相关约束：
 
-      * 量化场景支持的情况1：kCacheRef的数据类型为FLOAT16或BFLOAT16，ckvCacheRef的数据类型为INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。
-      * 量化场景支持的情况2：ckvCacheRef的数据类型为FLOAT16或BFLOAT16，kCacheRef的数据类型为INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。
+      * 量化场景支持的情况1：kCacheRef的数据类型为FLOAT16或BFLOAT16，且与kv的数据类型一致，ckvCacheRef的数据类型为INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。
+      * 量化场景支持的情况2：ckvCacheRef的数据类型为FLOAT16或BFLOAT16，且与kv的数据类型一致，kCacheRef的数据类型为INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。
       * 量化场景支持的情况3：kCacheRef与ckvCacheRef的数据类型一致，为INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。
 
   * cache的数据类型支持：
