@@ -174,6 +174,89 @@ TEST_F(aclnnFusedGdnGating_test, ascend910B2_test_opapi_case13)
     fgg_test.FggTestCase(0, 7);
 }
 
+TEST_F(aclnnFusedGdnGating_test, ascend910B2_test_shape_mismatch)
+{
+    auto aLog = TensorDesc({2}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto a = TensorDesc({4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto b = TensorDesc({4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto dtBias = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto g = TensorDesc({1, 4, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto betaOutput = TensorDesc({1, 4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto aLogUt = OP_API_UT(aclnnFusedGdnGating, INPUT(aLog, a, b, dtBias, 1.0f, 20.0f), OUTPUT(g, betaOutput));
+    uint64_t workspace_size = 0;
+    EXPECT_EQ(aLogUt.TestGetWorkspaceSize(&workspace_size), ACLNN_ERR_PARAM_INVALID);
+
+    aLog = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    dtBias = TensorDesc({2}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto dtBiasUt = OP_API_UT(aclnnFusedGdnGating, INPUT(aLog, a, b, dtBias, 1.0f, 20.0f), OUTPUT(g, betaOutput));
+    EXPECT_EQ(dtBiasUt.TestGetWorkspaceSize(&workspace_size), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(aclnnFusedGdnGating_test, ascend910B2_test_a_b_shape_mismatch)
+{
+    auto aLog = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto a = TensorDesc({4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto b = TensorDesc({3, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto dtBias = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto g = TensorDesc({1, 4, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto betaOutput = TensorDesc({1, 4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto ut = OP_API_UT(aclnnFusedGdnGating, INPUT(aLog, a, b, dtBias, 1.0f, 20.0f), OUTPUT(g, betaOutput));
+    uint64_t workspace_size = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspace_size), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(aclnnFusedGdnGating_test, ascend910B2_test_input_rank_mismatch)
+{
+    auto aLog = TensorDesc({1, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto a = TensorDesc({4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto b = TensorDesc({4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto dtBias = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto g = TensorDesc({1, 4, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto betaOutput = TensorDesc({1, 4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto ut = OP_API_UT(aclnnFusedGdnGating, INPUT(aLog, a, b, dtBias, 1.0f, 20.0f), OUTPUT(g, betaOutput));
+    uint64_t workspace_size = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspace_size), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(aclnnFusedGdnGating_test, ascend910B2_test_output_shape_mismatch)
+{
+    auto aLog = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto a = TensorDesc({4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto b = TensorDesc({4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto dtBias = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto g = TensorDesc({1, 4, 7}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto betaOutput = TensorDesc({1, 4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto ut = OP_API_UT(aclnnFusedGdnGating, INPUT(aLog, a, b, dtBias, 1.0f, 20.0f), OUTPUT(g, betaOutput));
+    uint64_t workspace_size = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspace_size), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(aclnnFusedGdnGating_test, ascend910B2_test_output_rank_mismatch)
+{
+    auto aLog = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto a = TensorDesc({4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto b = TensorDesc({4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto dtBias = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto g = TensorDesc({4, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto betaOutput = TensorDesc({1, 4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto ut = OP_API_UT(aclnnFusedGdnGating, INPUT(aLog, a, b, dtBias, 1.0f, 20.0f), OUTPUT(g, betaOutput));
+    uint64_t workspace_size = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspace_size), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(aclnnFusedGdnGating_test, ascend910B2_test_beta_output_shape_mismatch)
+{
+    auto aLog = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto a = TensorDesc({4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto b = TensorDesc({4, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto dtBias = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto g = TensorDesc({1, 4, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto betaOutput = TensorDesc({1, 3, 8}, ACL_BF16, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto ut = OP_API_UT(aclnnFusedGdnGating, INPUT(aLog, a, b, dtBias, 1.0f, 20.0f), OUTPUT(g, betaOutput));
+    uint64_t workspace_size = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspace_size), ACLNN_ERR_PARAM_INVALID);
+}
+
 class aclnnFusedGdnGating_310P_test : public testing::Test {
 protected:
     static void SetUpTestCase()

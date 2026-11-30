@@ -36,14 +36,14 @@ extern "C" {
 namespace {
 
 struct FusedGdnGatingParams {
-    const aclTensor *aLog{nullptr};
-    const aclTensor *a{nullptr};
-    const aclTensor *b{nullptr};
-    const aclTensor *dtBias{nullptr};
+    const aclTensor* aLog{nullptr};
+    const aclTensor* a{nullptr};
+    const aclTensor* b{nullptr};
+    const aclTensor* dtBias{nullptr};
     float beta{1.0f};
     float threshold{20.0f};
-    aclTensor *g{nullptr};
-    aclTensor *betaOutput{nullptr};
+    aclTensor* g{nullptr};
+    aclTensor* betaOutput{nullptr};
 };
 
 static const std::initializer_list<op::DataType> AB_TYPE_SUPPORT_LIST = {op::DataType::DT_BF16,
@@ -52,7 +52,7 @@ static const std::initializer_list<op::DataType> FP32_TYPE_SUPPORT_LIST = {op::D
 static const std::initializer_list<op::DataType> PARAM_TYPE_SUPPORT_LIST = {
     op::DataType::DT_FLOAT, op::DataType::DT_BF16, op::DataType::DT_FLOAT16};
 
-static inline bool CheckNotNull(const FusedGdnGatingParams &params)
+static inline bool CheckNotNull(const FusedGdnGatingParams& params)
 {
     OP_CHECK_NULL(params.aLog, return false);
     OP_CHECK_NULL(params.a, return false);
@@ -63,7 +63,7 @@ static inline bool CheckNotNull(const FusedGdnGatingParams &params)
     return true;
 }
 
-static inline bool CheckDtype(const FusedGdnGatingParams &params)
+static inline bool CheckDtype(const FusedGdnGatingParams& params)
 {
     OP_CHECK_DTYPE_NOT_SUPPORT(params.aLog, PARAM_TYPE_SUPPORT_LIST, return false);
     OP_CHECK_DTYPE_NOT_SUPPORT(params.dtBias, PARAM_TYPE_SUPPORT_LIST, return false);
@@ -77,10 +77,32 @@ static inline bool CheckDtype(const FusedGdnGatingParams &params)
              OP_LOGE(ACLNN_ERR_PARAM_INVALID, "aLog and dtBias must have the same dtype."), return false);
     OP_CHECK(params.betaOutput->GetDataType() == params.b->GetDataType(),
              OP_LOGE(ACLNN_ERR_PARAM_INVALID, "betaOutput and b must have the same dtype."), return false);
+
+    const auto aShape = params.a->GetViewShape();
+    const auto bShape = params.b->GetViewShape();
+    const auto aLogShape = params.aLog->GetViewShape();
+    const auto dtBiasShape = params.dtBias->GetViewShape();
+    const auto gShape = params.g->GetViewShape();
+    const auto betaOutputShape = params.betaOutput->GetViewShape();
+    OP_CHECK(aShape.GetDimNum() == 2 && bShape.GetDimNum() == 2,
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "a and b must be 2D tensors."), return false);
+    OP_CHECK(aShape.GetDim(0) == bShape.GetDim(0) && aShape.GetDim(1) == bShape.GetDim(1),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "a and b must have the same shape."), return false);
+    OP_CHECK(aLogShape.GetDimNum() == 1 && dtBiasShape.GetDimNum() == 1,
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "aLog and dtBias must be 1D tensors."), return false);
+    OP_CHECK(aLogShape.GetDim(0) == aShape.GetDim(1) && dtBiasShape.GetDim(0) == aShape.GetDim(1),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "aLog and dtBias length must equal a's num_heads."), return false);
+    OP_CHECK(gShape.GetDimNum() == 3 && betaOutputShape.GetDimNum() == 3,
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "g and betaOutput must be 3D tensors."), return false);
+    OP_CHECK(gShape.GetDim(0) == 1 && gShape.GetDim(1) == aShape.GetDim(0) && gShape.GetDim(2) == aShape.GetDim(1),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "g must have shape [1, batch, num_heads]."), return false);
+    OP_CHECK(betaOutputShape.GetDim(0) == 1 && betaOutputShape.GetDim(1) == aShape.GetDim(0) &&
+                 betaOutputShape.GetDim(2) == aShape.GetDim(1),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "betaOutput must have shape [1, batch, num_heads]."), return false);
     return true;
 }
 
-static aclnnStatus CheckParams(const FusedGdnGatingParams &params)
+static aclnnStatus CheckParams(const FusedGdnGatingParams& params)
 {
     CHECK_RET(CheckNotNull(params), ACLNN_ERR_PARAM_NULLPTR);
     CHECK_RET(CheckDtype(params), ACLNN_ERR_PARAM_INVALID);
@@ -89,10 +111,10 @@ static aclnnStatus CheckParams(const FusedGdnGatingParams &params)
 
 } // namespace
 
-aclnnStatus aclnnFusedGdnGatingGetWorkspaceSize(const aclTensor *aLog, const aclTensor *a, const aclTensor *b,
-                                                const aclTensor *dtBias, float beta, float threshold, aclTensor *g,
-                                                aclTensor *betaOutput, uint64_t *workspaceSize,
-                                                aclOpExecutor **executor)
+aclnnStatus aclnnFusedGdnGatingGetWorkspaceSize(const aclTensor* aLog, const aclTensor* a, const aclTensor* b,
+                                                const aclTensor* dtBias, float beta, float threshold, aclTensor* g,
+                                                aclTensor* betaOutput, uint64_t* workspaceSize,
+                                                aclOpExecutor** executor)
 {
     L2_DFX_PHASE_1(aclnnFusedGdnGating, DFX_IN(aLog, a, b, dtBias, beta, threshold), DFX_OUT(g, betaOutput));
 
@@ -127,7 +149,7 @@ aclnnStatus aclnnFusedGdnGatingGetWorkspaceSize(const aclTensor *aLog, const acl
     return ACLNN_SUCCESS;
 }
 
-aclnnStatus aclnnFusedGdnGating(void *workspace, uint64_t workspaceSize, aclOpExecutor *executor, aclrtStream stream)
+aclnnStatus aclnnFusedGdnGating(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor, aclrtStream stream)
 {
     L2_DFX_PHASE_2(aclnnFusedGdnGating);
     return CommonOpExecutorRun(workspace, workspaceSize, executor, stream);
