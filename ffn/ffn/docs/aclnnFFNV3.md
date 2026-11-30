@@ -50,13 +50,13 @@
 
   **说明：**
 
-  FFN在无专家或单个专家场景是否有性能收益需要根据实际测试情况判断，当整网中FFN结构对应的小算子vector耗时超过30us，且在FFN结构中占比10%以上时，可以尝试使用该融合算子，若实际测试性能劣化则不使用。
+  FFN在无专家或单个专家场景是否有性能收益需要根据实际测试情况判断，当整网中FFN结构对应的小算子Vector耗时超过30μs，且在FFN结构中占比10%以上时，可以尝试使用该融合算子，若实际测试性能劣化则不使用。
 
 ## 函数原型
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnFFNV3GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnFFNV3”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnFFNV3GetWorkspaceSize(
   const aclTensor* x,
   const aclTensor* weight1,
@@ -80,7 +80,7 @@ aclnnStatus aclnnFFNV3GetWorkspaceSize(
   aclOpExecutor**  executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnFFNV3(
   void*          workspace,
   uint64_t       workspaceSize,
@@ -90,14 +90,14 @@ aclnnStatus aclnnFFNV3(
 
 ## aclnnFFNV3GetWorkspaceSize
 
-**说明：** 下述参数说明中涉及到的变量说明
-  M表示token个数，对应transform中的BS（B：Batch，表示输入样本批量大小。
-  S：Seq-Length，表示输入样本序列长度）。
-  K1表示第一个matmul的输入通道数，对应transform中的H（Head-Size，表示隐藏层的大小）。
-  N1表示第一个matmul的输出通道数。
-  K2表示第二个matmul的输入通道数。
-  N2表示第二个matmul的输出通道数，对应transform中的H。
-  <term>Atlas A2系列产品</term>：E表示有专家场景的专家数；G表示伪量化per-group场景下，antiquantOffset、antiquantScale的组数。
+**说明：** 下述参数说明中涉及到的变量如下。
+- M：token个数，对应transformer中的BS（B为Batch，表示输入样本批量大小；S为Seq-Length，表示输入样本序列长度）。
+- K1：第一个matmul的输入通道数，对应transformer中的H（Head-Size，表示隐藏层大小）。
+- N1：第一个matmul的输出通道数。
+- K2：第二个matmul的输入通道数。
+- N2：第二个matmul的输出通道数，对应transformer中的H。
+- E：有专家场景的专家数。
+- G：伪量化per-group场景下，antiquantOffset、antiquantScale的组数。
 
 - **参数说明：**
 
@@ -277,12 +277,13 @@ aclnnStatus aclnnFFNV3(
   </tr>
   <tr>
   <td>innerPrecise（int64_t）</td>
-  <td>可选输入</td>
+  <td>输入</td>
   <td>表示高精度或者高性能选择。</td>
   <td>
   <ul>
   <li>innerPrecise为0时，代表开启高精度模式，非量化场景下必选参数都为FLOAT16时，算子内部激活层输入输出都采用FLOAT32数据类型计算。</li>
   <li>innerPrecise为1时，代表高性能模式。</li>
+  <li>该参数为必选标量，无默认值。</li>
   </ul>
   </td>
   <td>INT64</td>
@@ -450,7 +451,7 @@ aclnnStatus aclnnFFNV3(
 
 - 确定性计算：
   - aclnnFFNV3默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
-- 所有场景下需满足K1=N2, K1<65536, K2<65536, M轴在32Byte对齐后小于INT32的最大值。
+- 所有场景下需满足K1=N2，K1<65536，K2<65536，M轴在32Byte对齐后小于INT32的最大值。
 
 <!-- npu="910b" id6 -->
 - <term>Atlas A2系列产品</term>：
@@ -460,12 +461,12 @@ aclnnStatus aclnnFFNV3(
   - 激活层为gelu/fastgelu/relu/silu时，支持有专家或无专家分组的FLOAT16高精度及高性能场景、BFLOAT16场景、量化场景及伪量化场景，且N1=K2。
   - 非量化场景不能输入量化参数和伪量化参数，量化场景不能输入伪量化参数，伪量化场景不能输入量化参数。
   - 量化场景参数类型：x为INT8、weight为INT8、biasOptional为INT32、scaleOptional为FLOAT32、offsetOptional为FLOAT32，其余参数类型根据y不同分两种情况：
-    - y为FLOAT16，deqScaleOptional支持数据类型：UINT64、INT64、FLOAT32；
-    - y为BFLOAT16，deqScaleOptional支持数据类型：BFLOAT16；
+    - y为FLOAT16，deqScale1Optional、deqScale2Optional支持数据类型：UINT64、INT64、FLOAT32；
+    - y为BFLOAT16，deqScale1Optional、deqScale2Optional支持数据类型：BFLOAT16；
     - 要求deqScale1Optional与deqScale2Optional的数据类型保持一致。
   - 量化场景支持scale的per-channel模式参数类型：x为INT8、weight为INT8、biasOptional为INT32、scaleOptional为FLOAT32、offsetOptional为FLOAT32，其余参数类型根据y不同分两种情况：
-    - y为FLOAT16，deqScaleOptional支持数据类型：UINT64、INT64；
-    - y为BFLOAT16，deqScaleOptional支持数据类型：BFLOAT16；
+    - y为FLOAT16，deqScale1Optional、deqScale2Optional支持数据类型：UINT64、INT64；
+    - y为BFLOAT16，deqScale1Optional、deqScale2Optional支持数据类型：BFLOAT16；
     - 要求deqScale1Optional与deqScale2Optional的数据类型保持一致。
   - 伪量化场景支持两种不同参数类型：
     - y为FLOAT16、x为FLOAT16、biasOptional为FLOAT16，antiquantScaleOptional为FLOAT16、antiquantOffsetOptional为FLOAT16，weight支持数据类型INT8和INT4。
@@ -484,7 +485,7 @@ aclnnStatus aclnnFFNV3(
 
 该融合算子接口只支持aclnn单算子调用方式，调用示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```c++
+```cpp
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"
@@ -569,7 +570,7 @@ int main() {
   aclTensor* weight1 = nullptr;
   aclTensor* weight2 = nullptr;
   std::vector<op::fp16_t> selfHostData = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8};
-  std::vector<op::fp16_t> outHostData = {0, 0, 0, 0};
+  std::vector<op::fp16_t> outHostData = {0, 0, 0, 0, 0, 0, 0, 0};
   std::vector<op::fp16_t> weight1HostData = {0.1, 0.2, 0.3, 0.4};
   std::vector<op::fp16_t> weight2HostData = {0.4, 0.3, 0.2, 0.1};
   // 创建self aclTensor

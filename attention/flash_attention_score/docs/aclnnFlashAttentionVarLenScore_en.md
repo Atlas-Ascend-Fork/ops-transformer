@@ -211,9 +211,9 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
       </tr>
       <tr>
         <td>keepProb</td>
-        <td>Optional input</td>
+        <td>Input</td>
         <td>Indicates the proportion of 1 in dropMaskOptional.</td>
-        <td>The value range is (0, 1].</td>
+        <td>The value range is (0, 1]. Pass 1 when Dropout is disabled.</td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -302,7 +302,7 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
       <tr>
         <td>softmaxOutOut</td>
         <td>Output</td>
-        <td>Reserved parameter, currently unused.</td>
+        <td>Reserved parameter, currently unused, and the interface does not write this output.</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -440,7 +440,7 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
   - When the parameter is the same for each batch, the shape is 1NHSkv (H = 1024).
   - In the TND use case, each batch segment is still generated in the [N, Sq_i, Skv_i] shape, but is flattened uniformly during storage and parameter passing. If the actual query length of the i-th batch segment is Sq_i and the actual key/value length is Skv_i, the number of PSE elements in the segment is N *Sq_i* Skv_i, and the total PSE length pseTotalLen is sum_i(N *Sq_i* Skv_i).
   - If this parameter is not used, nullptr can be passed in.
-- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables invalid row compute. This prevents accuracy loss caused by full-row masks during compute. However, this configuration degrades performance. If the operator can detect an invalid row use case, invalid row compute is automatically enabled, for example, when sparseMode is 3 and Sq > Skv.
+- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables invalid row compute. This prevents accuracy loss caused by full-row masks during compute. However, this configuration degrades performance. If the operator can detect an invalid row use case, invalid row compute is automatically enabled, for example, when sparseMode is 0 or 2 and Sq > Skv.
 - Constraints on sparseMode are as follows:
   - When the shapes of all attenMaskOptional are smaller than 2048 and identical, it is recommended to use the default mode to reduce memory usage.
   - When configured as 1, 2, 3, or 6, the user-configured preTokens and nextTokens do not take effect.
@@ -451,7 +451,7 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
   - When configured as 3, invalid row computation is not supported, and Sq <= Skv must be satisfied for each batch.
   - When configured as 7, the optional input realShiftOptional is not supported.
   - When configured as 8, the optional input realShiftOptional is supported when q and kv of each sequence have equal lengths, and global PSE generation is performed. Outer split along the q direction is supported, and q and kv of each sequence must have equal lengths before the outer split.
-- In some scenarios, if the computation workload is too large, the operator execution may time out (aicore error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
+- In some scenarios, if the computation workload is too large, the operator execution may time out (AI Core error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
 - In the prefixOptional sparse computation scenario (sparseMode=6), when Sq > Skv, the N value of prefix ranges from [0, Skv]; when Sq <= Skv, the N value of prefix ranges from [Skv-Sq, Skv].
 - In the band scenario, preTokens and nextTokens must have an intersection.
 - The attenMaskOptional input does not support padding, meaning that attenMaskOptional cannot contain any row where all values are 1.

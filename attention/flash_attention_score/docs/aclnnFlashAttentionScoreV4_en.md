@@ -36,12 +36,18 @@
 
    The forward calculation formula of attention is as follows:
 
-   - When psetype = 1, the formula is the same as that of [FlashAttentionScore](./aclnnFlashAttentionScore_en.md).
+   - When pseType = 1, the formula is the same as that of [FlashAttentionScore](./aclnnFlashAttentionScore_en.md).
 
-   - When psetype is set to other values, the formula is as follows:
+   - When pseType is 0 or 2, the formula is as follows:
 
      $$
-     attention\_out=Dropout(Softmax(Mask(scale*(query*key^T) + pse),atten\_mask),keep\_prob)*value
+     attention\_out=Dropout(Softmax(Mask(scale*(query*key^T) + pse, atten\_mask),keep\_prob))*value
+     $$
+
+   - When pseType is 3, the formula is as follows:
+
+     $$
+     attention\_out=Dropout(Softmax(Mask(sqrt(scale*(query*key^T) + pse), atten\_mask),keep\_prob))*value
      $$
   After **sink** is added, the calculation logic is as follows. The main modifications are in the softmax_max and softmax_sum calculation logic.
 
@@ -169,7 +175,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
         <td>realShiftOptional</td>
         <td>Optional input</td>
         <td>pse in the formula.</td>
-        <td>The data type must be the same as that of attentionOut.</td>
+        <td>The data type must be the same as that of attentionOut. When pseType is 2 or 3, the data type must be FLOAT32.</td>
         <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
         <td>[B,N,Sq,Skv], [B,N,1,Skv], [1,N,Sq,Skv], [B,N,1024,Skv], [1,N,1024,Skv], [B,N], [N]</td>
@@ -177,7 +183,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
       </tr>
       <tr>
         <td>paddingMaskOptional</td>
-        <td>Input</td>
+        <td>Optional input</td>
         <td>Not used currently.</td>
         <td>-</td>
         <td>-</td>
@@ -586,7 +592,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
 - MLA concat use case: only dSize=128 and dSizeRope=64 are supported
 - Constraints on data shapes, taking TND, BSND, and BNSD of inputLayout as examples (H = N * D for BSH and SBH), where:
     - T (B * S): The value range is 1 to 1M. In TND format, the maximum supported length of actualSeqQLenOptional is 20000.
-    - B: The value range is 1 to 2M. When prefixOptional is present, B supports a maximum of 2K.
+    - B: The value range is 1 to 2M. When prefixOptional is present, B supports a maximum of 2k.
     - N: ranges from 1 to 256.
     - S: ranges from 1 to 1M.
     - D: ranges from 1 to 768.
@@ -595,7 +601,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
     - If any of N2 (number of heads of key/value), S2 (sequence length of key/value), or D (Head-Dim) is 0, query/key/value are empty tensors (shapeSize is 0), but the output shapes of softmaxMaxOut and softmaxSumOut may be non-empty (the shapes do not depend on the D dimension). In this case, the operator performs empty input processing and initializes the non-empty outputs.
     - In the preceding empty tensor use cases, the operator returns normally without errors.
 - The data layout format of query, key, and value supports interpretation from multiple dimensions, where B (Batch) indicates the input sample batch size, S (Seq-Length) indicates the input sample sequence length, H (Head-Size) indicates the hidden layer size, N (Head-Num) indicates the number of heads, D (Head-Dim) indicates the minimum unit dimension of the hidden layer, and D = H/N is satisfied.
-- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables invalid row computation to avoid precision loss caused by entire-row masks during computation. However, this configuration degrades performance. If the operator can detect invalid rows, it automatically enables invalid row computation, for example, when sparseMode is 3 and Sq > Skv.
+- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables invalid row computation to avoid precision loss caused by entire-row masks during computation. However, this configuration degrades performance. If the operator can detect invalid rows, it automatically enables invalid row computation, for example, when sparseMode is 0 or 2 and Sq > Skv.
 - Meaning of each pseType value
 
     | pseType     | Meaning                       |      Note |
@@ -613,9 +619,9 @@ aclnnStatus aclnnFlashAttentionScoreV4(
   - When configured as 0 or 4, ensure that attenMaskOptional is consistent with the ranges of preTokens and nextTokens.
   - If not explicitly specified, it is recommended to pass 0.
   - For details about different sparse modes, see [sparseMode Introduction](../../../docs/en/context/sparse_mode_introduction.md).
-- In some scenarios, if the computation workload is too large, the operator execution may time out (aicore error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
+- In some scenarios, if the computation workload is too large, the operator execution may time out (AI Core error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
 - In the band scenario, preTokens and nextTokens must have an intersection.
-- For the prefixOptional sparse computation scenario, the scenarios include sparseMode=5 and sparseMode=6 when sequences have equal lengths, and sparseMode=6 when sequences have unequal lengths. In these two scenarios, when Sq > Skv, the N value range of prefix is [0, Skv]; when Sq <= Skv, the N value range of prefix is [Skv-Sq, Skv]. When sparseModeOptional=5 and prefix N > Skv, or when prefixOptional is not passed, full computation is performed. sparseModeOptional=6 requires that prefixOptional must be passed.
+- For the prefixOptional sparse computation scenario, the scenarios include sparseMode=5 and sparseMode=6 when sequences have equal lengths, and sparseMode=6 when sequences have unequal lengths. In these two scenarios, when Sq > Skv, the N value range of prefix is [0, Skv]; when Sq <= Skv, the N value range of prefix is [Skv-Sq, Skv]. When sparseMode=5 and prefix N > Skv, or when prefixOptional is not passed, full computation is performed. sparseMode=6 requires that prefixOptional must be passed.
 - realShiftOptional: When Sq is greater than 1024 and BNHS or 1NHS format is configured, Sq and Skv must be of equal length.
 - The actualSeqQLenOptional input supports an S length of 0 on a certain batch. In this case, the optional input realShiftOptional is not supported.
 - In TND use cases, the attenMaskOptional input does not support padding. That is, no row in attenMaskOptional can be all 1s.
@@ -627,7 +633,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
     - seed and offset take effect only when keepProb is less than 1.0. Otherwise, they do not take effect.
     - When keepProb is less than 1.0, if dropMaskOptional is not nullptr, the input dropMask is used. Otherwise, the dropMask generated from seed and offset is used.
 <!-- end id7 -->
-- In TND format, trailing batches that do not participate in computation are supported. In this case, pass the corresponding number of zeros at the end of actual_seq_q_len and actual_seq_kv_len. Assume the actual S length is [2, 3, 4, 5, 6]. If you want the last two batches to not participate in computation, pass actual_seq_q_len as [2, 3, 4, 0, 0]. In this case, if prefixOptional needs to be passed, its trailing part must also contain the same number of zeros, for example, [1, 1, 1, 0, 0].
+- In TND format, trailing batches that do not participate in computation are supported. actualSeqQLenOptional and actualSeqKvLenOptional must still contain cumulative lengths. Assume the actual S length is [2, 3, 4, 5, 6]. If you want the last two batches to not participate in computation, pass both actualSeqQLenOptional and actualSeqKvLenOptional as [2, 5, 9, 9, 9]. If prefixOptional needs to be passed, its trailing part must also contain the same number of zeros, for example, [1, 1, 1, 0, 0].
 - softmaxOutLayout supports the following input values: an empty string or "same_as_input".
 - realShiftOptional: If Sq is greater than 1024, Sq and Skv of each batch have the same length, and sparseMode is 0, 2, or 3 with a lower triangular mask, alibi position encoding compression can be enabled. In this case, only the last 1024 rows of the original PSE need to be input for memory optimization, that is, alibi_compress = ori_pse[:, :, -1024:, :]. Details are as follows:
   - When the parameter differs for each batch, the shape is BNHSkv (H = 1024).
@@ -881,6 +887,11 @@ int main() {
   aclDestroyTensor(attentionOut);
   aclDestroyTensor(softmaxMax);
   aclDestroyTensor(softmaxSum);
+  aclDestroyIntArray(prefix);
+  aclDestroyIntArray(qStartIdx);
+  aclDestroyIntArray(kvStartIdx);
+  aclDestroyIntArray(actualSeqQLen);
+  aclDestroyIntArray(actualSeqKVLen);
 
   // 7. Release device resources.
   aclrtFree(qDeviceAddr);

@@ -187,7 +187,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
       </tr>
       <tr>
         <td>attenMaskOptional</td>
-        <td>Optional input</td>
+        <td>Input</td>
         <td>atten_mask in the formula.</td>
         <td>A value of 1 indicates that the bit is not involved in the calculation, and a value of 0 indicates that the bit is involved in the calculation.</td>
         <td>BOOL, UINT8</td>
@@ -198,7 +198,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
       <tr>
         <td>prefixOptional</td>
         <td>Optional input</td>
-        <td>Indicates the value of N for each batch in the prefix sparse computation scenario.</td>
+        <td>Indicates the value of N for each batch in the prefix sparse computation scenario. This parameter takes effect only when sparseMode is 6. For the N value range, see Constraints.</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -257,9 +257,9 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
       </tr>
       <tr>
         <td>keepProb</td>
-        <td>Optional input</td>
-        <td>Indicates the proportion of 1s in dropMaskOptional.</td>
-        <td>-</td>
+        <td>Input</td>
+        <td>Indicates the proportion of 1 in dropMaskOptional.</td>
+        <td>The value range is (0, 1]. Pass 1 when Dropout is disabled.</td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -342,7 +342,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[N,T,8]</td>
+        <td>[T,N,8]（声明形状；缓冲区内数据按[N,T,8]排布）</td>
         <td>√</td>
       </tr>
       <tr>
@@ -352,7 +352,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[N,T,8]</td>
+        <td>[T,N,8]（声明形状；缓冲区内数据按[N,T,8]排布）</td>
         <td>√</td>
       </tr>
       <tr>
@@ -490,26 +490,27 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
     - The data shape must be TND.
     - KeepProb must be 1.
 - The data layout format of query, key, and value only supports TND, where T is the tightly packed data of the B and S axes (SeqLenQ and SeqLenKV of each batch). B (Batch) indicates the input sample batch size, S (Seq-Length) indicates the input sample sequence length, H (Head-Size) indicates the hidden size, N (Head-Num) indicates the number of heads, and D (Head-Dim) indicates the smallest unit dimension of the hidden layer, satisfying D = H/N.
-- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables invalid row calculation. Invalid row calculation prevents precision loss caused by full-row masks during computation but degrades performance. If the operator can detect the invalid row scenario, invalid row calculation is enabled automatically, for example, the scenario where sparseMode is 3 and Sq > Skv.
+- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables invalid row calculation. Invalid row calculation prevents precision loss caused by full-row masks during computation but degrades performance. If the operator can detect the invalid row scenario, invalid row calculation is enabled automatically, for example, the scenario where sparseMode is 0 or 2 and Sq > Skv.
 - Constraints on sparseMode are as follows:
   - When the shapes of all attenMaskOptional are smaller than 2048 and identical, it is recommended to use the default mode to reduce memory usage.
   - When configured as 1, 2, or 3, the user-configured preTokens and nextTokens do not take effect.
-  - When configured as 0 or 4, ensure that attenMaskOptional is consistent with the ranges of preTokens and nextTokens.
+  - When configured as 0, 4, or 8, ensure that attenMaskOptional is consistent with the ranges of preTokens and nextTokens.
   - If not explicitly specified, it is recommended to pass 0.
   - For details about different sparse modes, see [sparseMode Introduction](../../../docs/en/context/sparse_mode_introduction.md).
   - When configured as 3, invalid row computation is not supported, and Sq <= Skv must be satisfied for each batch.
   - When configured as 7, the optional input realShiftOptional is not supported.
   - When configured as 8, the optional input realShiftOptional is supported when q and kv of each sequence have equal lengths, and pse is generated globally. Outward slicing in the q direction is supported, which requires that q and kv of each sequence have equal lengths before outward slicing, and after outward slicing, actualSeqQLenOptional[0] - actualSeqKvLenOptional[0] + qStartIdxOptional - kvStartIdxOptional == 0 (this feature is experimental).
-- In some scenarios, if the computation workload is too large, the operator execution may time out (aicore error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
+- In some scenarios, if the computation workload is too large, the operator execution may time out (AI Core error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
 - In the band scenario, preTokens and nextTokens must have an intersection.
 - The actualSeqQLenOptional input supports an S length of 0 on a certain batch, but the optional input realShiftOptional is not supported in this case. The length of actualSeqQLenOptional has a value range of 1 to 2K. When the prefixOptional input is present, its maximum length is 1K.
 - The attenMaskOptional input does not support padding, meaning that attenMaskOptional cannot contain any row where all values are 1.
 - An S length of 0 on a certain batch in actualSeqQLenOptional is supported. If S is 0, the pse input is not supported.
   Assume that the actual S length is [2, 2, 0, 2, 2], then the passed actualSeqQLenOptional is [2, 4, 4, 6, 8].
-- pseType must be 1.
-- realShiftOptional must be empty.
-- dropMaskOptional must be empty.
-- attenMaskOptional cannot be empty.
+- When sinkOptional is not nullptr:
+  - pseType must be 1.
+  - realShiftOptional must be empty.
+  - dropMaskOptional must be empty.
+  - attenMaskOptional cannot be empty.
 
 ## Example
 
@@ -519,6 +520,7 @@ The sample code is as follows, for reference only. For details about compilation
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"
+#include "aclnn/opdev/fp16_t.h"
 #include "aclnnop/aclnn_flash_attention_score.h"
 
 #define CHECK_RET(cond, return_expr) \
@@ -549,6 +551,17 @@ void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
   for (int64_t i = 0; i < size; i++) {
     LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+  }
+}
+
+void PrintOutResultFp16(std::vector<int64_t> &shape, void** deviceAddr) {
+  auto size = GetShapeSize(shape);
+  std::vector<op::fp16_t> resultData(size, 0);
+  auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
+                         *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+  CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
+  for (int64_t i = 0; i < size; i++) {
+    LOG_PRINT("result[%ld] is: %f\n", i, static_cast<float>(resultData[i]));
   }
 }
 
@@ -630,29 +643,29 @@ int main() {
   aclTensor* softmaxSum = nullptr;
   aclTensor* softmaxOut = nullptr;
 
-  std::vector<float> qHostData(32768, 1);
-  std::vector<float> qRopeHostData(16384, 1);
-  std::vector<float> kHostData(32768, 1);
-  std::vector<float> kRopeHostData(16384, 1);
-  std::vector<float> vHostData(32768, 1);
+  std::vector<op::fp16_t> qHostData(32768, 1);
+  std::vector<op::fp16_t> qRopeHostData(16384, 1);
+  std::vector<op::fp16_t> kHostData(32768, 1);
+  std::vector<op::fp16_t> kRopeHostData(16384, 1);
+  std::vector<op::fp16_t> vHostData(32768, 1);
   std::vector<uint8_t> attenmaskHostData(65536, 0);
-  std::vector<float> attentionOutHostData(32768, 0);
+  std::vector<op::fp16_t> attentionOutHostData(32768, 0);
   std::vector<float> softmaxMaxHostData(2048, 3.0);
   std::vector<float> softmaxSumHostData(2048, 3.0);
 
-  ret = CreateAclTensor(qHostData, qShape, &qDeviceAddr, aclDataType::ACL_BF16, &q);
+  ret = CreateAclTensor(qHostData, qShape, &qDeviceAddr, aclDataType::ACL_FLOAT16, &q);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(qRopeHostData, qRopeShape, &qRopeDeviceAddr, aclDataType::ACL_BF16, &qRope);
+  ret = CreateAclTensor(qRopeHostData, qRopeShape, &qRopeDeviceAddr, aclDataType::ACL_FLOAT16, &qRope);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(kHostData, kShape, &kDeviceAddr, aclDataType::ACL_BF16, &k);
+  ret = CreateAclTensor(kHostData, kShape, &kDeviceAddr, aclDataType::ACL_FLOAT16, &k);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(kRopeHostData, kRopeShape, &kRopeDeviceAddr, aclDataType::ACL_BF16, &kRope);
+  ret = CreateAclTensor(kRopeHostData, kRopeShape, &kRopeDeviceAddr, aclDataType::ACL_FLOAT16, &kRope);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(vHostData, vShape, &vDeviceAddr, aclDataType::ACL_BF16, &v);
+  ret = CreateAclTensor(vHostData, vShape, &vDeviceAddr, aclDataType::ACL_FLOAT16, &v);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(attenmaskHostData, attenmaskShape, &attenmaskDeviceAddr, aclDataType::ACL_UINT8, &attenmask);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(attentionOutHostData, attentionOutShape, &attentionOutDeviceAddr, aclDataType::ACL_BF16, &attentionOut);
+  ret = CreateAclTensor(attentionOutHostData, attentionOutShape, &attentionOutDeviceAddr, aclDataType::ACL_FLOAT16, &attentionOut);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(softmaxMaxHostData, softmaxMaxShape, &softmaxMaxDeviceAddr, aclDataType::ACL_FLOAT, &softmaxMax);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
@@ -708,7 +721,7 @@ int main() {
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
   // 5. Obtain the output values and copy the results from the device side to the host side. Modify the code according to the API definition.
-  PrintOutResult(attentionOutShape, &attentionOutDeviceAddr);
+  PrintOutResultFp16(attentionOutShape, &attentionOutDeviceAddr);
   PrintOutResult(softmaxMaxShape, &softmaxMaxDeviceAddr);
   PrintOutResult(softmaxSumShape, &softmaxSumDeviceAddr);
 

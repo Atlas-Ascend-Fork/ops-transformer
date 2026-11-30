@@ -35,10 +35,16 @@
 
   - pseType=1时，与[aclnnFlashAttentionScore](./aclnnFlashAttentionScore.md)计算公式相同。
 
-  - pseType=其他取值时，公式如下：
+  - pseType=0、2时，公式如下：
 
     $$
-    attention\_out=Dropout(Softmax(Mask(scale*(query*key^T) + pse),atten\_mask),keep\_prob)*value
+    attention\_out=Dropout(Softmax(Mask(scale*(query*key^T) + pse, atten\_mask),keep\_prob))*value
+    $$
+
+  - pseType=3时，公式如下：
+
+    $$
+    attention\_out=Dropout(Softmax(Mask(sqrt(scale*(query*key^T) + pse), atten\_mask),keep\_prob))*value
     $$
 
   其中增加**sink**之后计算逻辑见下，主要修改相关softmax_max和softmax_sum逻辑计算部分：
@@ -176,7 +182,7 @@ aclnnStatus aclnnFlashAttentionScoreV3(
       <tr>
         <td>paddingMaskOptional</td>
         <td>可选输入</td>
-        <td>预留参数，暂未使用。</td>
+        <td>预留参数，当前实现不读取该输入；可传入nullptr。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -250,9 +256,9 @@ aclnnStatus aclnnFlashAttentionScoreV3(
       </tr>
       <tr>
         <td>keepProb</td>
-        <td>可选输入</td>
+        <td>输入</td>
         <td>代表dropMaskOptional中1的比例。</td>
-        <td>取值范围为(0, 1]。</td>
+        <td>取值范围为(0, 1]；不启用Dropout时传入1。</td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -260,8 +266,8 @@ aclnnStatus aclnnFlashAttentionScoreV3(
       </tr>
       <tr>
         <td>preTokens</td>
-        <td>可选输入</td>
-        <td>用于稀疏计算，表示sliding window的左边界。</td>
+        <td>输入</td>
+        <td>用于稀疏计算，表示sliding window的左边界，单位为query token。该参数无默认值，取值需满足band场景及sparseMode约束。</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -270,8 +276,8 @@ aclnnStatus aclnnFlashAttentionScoreV3(
       </tr>
       <tr>
         <td>nextTokens</td>
-        <td>可选输入</td>
-        <td>用于稀疏计算，表示sliding window的右边界。</td>
+        <td>输入</td>
+        <td>用于稀疏计算，表示sliding window的右边界，单位为key/value token。该参数无默认值，取值需满足band场景及sparseMode约束。</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -496,7 +502,7 @@ aclnnStatus aclnnFlashAttentionScoreV3(
   - 每个batch相同时，shape为1NHSkv(H=1024)。
   - 如果pseType为2或3的时候，数据类型需为FLOAT32，对应shape支持范围是[B,N]或[N]。
   - 如果不开启该参数，realShiftOptional需要传入nullptr，pseType需要传入1。
-- innerPrecise：当前0、1为保留配置值，2为开启无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为3，Sq > Skv场景。
+- innerPrecise：当前0、1为保留配置值，2为开启无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为0、2且Sq > Skv的场景。
 - pseType各个取值含义。
 
     | pseType     | 含义                              |      备注   |
@@ -508,7 +514,7 @@ aclnnStatus aclnnFlashAttentionScoreV3(
 
 - pseType为2或3的时候，当前只支持Sq和Skv等长。
 - sparseMode的约束如下：
-  - 当所有的attenMaskOptional的shape小于2048且相同的时候，建议使用default模式，来减少内存使用量。
+  - 当所有的attenMaskOptional的shape小于2048且相同的时候，建议使用sparseMode=0（default模式），来减少内存使用量。
   - sparseMode配置为1、2、3、5时，用户配置的preTokens、nextTokens不会生效。
   - sparseMode配置为0、4时，须保证attenMaskOptional与preTokens、nextTokens的范围一致。
   - 用户不特意指定时建议传入0。

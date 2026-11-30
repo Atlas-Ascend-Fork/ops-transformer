@@ -382,7 +382,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
             <li>Empty tensors are not supported.</li>
             <li>The transfer start point of <code>key</code> and <code>value</code> in the left padding scenario of <code>kv</code> is calculated as follows: <code>KV_S</code> – <code>kvPaddingSize</code> – <code>actualSeqLengthsKv</code>. The transfer end point of <code>key</code> and <code>value</code> is calculated as follows: <code>KV_S</code> – <code>kvPaddingSize</code>. The transfer start point of <code>key</code> and <code>value</code> cannot be less than <code>0</code>, while the end point cannot be greater than <code>KV_S</code>. Otherwise, the result will not meet the expectation.</li>
             <li>In the left padding scenario of <code>kv</code>, if the value of <code>kvPaddingSize</code> is less than <code>0</code>, it is set to <code>0</code>.</li>
-            <li>The kv left padding scenario must be enabled together with actualSeqLengths. Otherwise, the kv right padding scenario is used by default.</li>
+            <li>The kv left padding scenario must be enabled together with actualSeqLengthsKv. Otherwise, the kv right padding scenario is used by default.</li>
             <li>The scenario where Q is BF16/FP16 and KV is INT4 (INT32) is not supported.</li>
         </ul>
         </td>
@@ -515,7 +515,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <td>
         <ul>
             <li>Empty tensors are not supported.</li>
-            <li>The data type and format of <code>queryRope</code> must be the same as those of <code>query</code>.</li>
+            <li>By default, the data type and format of <code>queryRope</code> must be the same as those of <code>query</code>. In the full-quantization MLA use case, the data type of <code>queryRope</code> is BFLOAT16.</li>
             <li>Both <code>queryRope</code> and <code>keyRope</code> are configured, or neither of them is configured. Configuring only one of the parameters is not supported.</li>
         </ul>
         </td>
@@ -531,7 +531,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <td>
         <ul>
             <li>Empty tensors are not supported.</li>
-            <li>The data type and format of <code>keyRope</code> must be the same as those of <code>key</code>.</li>
+            <li>By default, the data type and format of <code>keyRope</code> must be the same as those of <code>key</code>. In the full-quantization MLA use case, the data type of <code>keyRope</code> is BFLOAT16.</li>
             <li>Both <code>queryRope</code> and <code>keyRope</code> are configured, or neither of them is configured. Configuring only one of the parameters is not supported.</li>
         </ul>
         </td>
@@ -632,7 +632,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <td>Data layout of the input query, key, and value. If this field contains an underscore (_), it indicates "input layout_output layout".</td>
         <td>
         <ul>
-            <li>The supported inputLayouts include BSH, BSND, TND, BNSD, NTD, BSH_BNSD, BSND_BNSD, BNSD_BSND, NTD_TND, BSH_NBSD, BSND_NBSD, and BNSD_NBSD.</li>
+            <li>The supported inputLayouts include BSH, BSND, TND, BNSD, NTD, BSH_BNSD, BSND_BNSD, BNSD_BSND, NTD_TND, TND_NTD, BSH_NBSD, BSND_NBSD, and BNSD_NBSD.</li>
             <li>When inputLayout is set to BSH_BNSD or BSND_BNSD, Q_D, K_D, and V_D must be equal to 64 or 128, or Q_D and K_D must be equal to 192 and V_D must be equal to 128.<br></li>
         </ul>
         </td>
@@ -982,7 +982,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
 
 <summary><a id="PagedAttention"></a>PagedAttention</summary>
 
-- The prerequisite for enabling PagedAttention is that the blocktable exists and is valid. In addition, the key and value are arranged in a continuous memory based on the index in the blocktable. In this scenario, the inputLayout parameter of the key and value is invalid.
+- The prerequisite for enabling PagedAttention is that the blockTable exists and is valid. In addition, the key and value are arranged in a continuous memory based on the index in the blockTable. In this scenario, the inputLayout parameter of the key and value is invalid.
 
 <!-- npu="910b" id7 -->
 - <term>Atlas A2 products</term>:
@@ -1048,7 +1048,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
 <blockquote>
 The high-precision and high-performance modes are applicable to both BFLOAT16 and INT8. Invalid row correction takes effect for FLOAT16, BFLOAT16, and INT8.<br>
 The values <code>0</code> and <code>1</code> are reserved. If the masks involved in the computation are all 1s, the precision may be affected. In this case, you can set this parameter to 2 or 3 to enable the row invalidation function to improve the precision. However, this setting will cause performance deterioration.<br>
-If the operator can determine that invalid rows exist, the invalid row calculation is automatically enabled. For example, if sparse_mode is set to 3 and Sq > Skv, the invalid row calculation is automatically enabled.
+If the operator can determine that invalid rows exist, the invalid row calculation is automatically enabled. For example, if sparseMode is set to 3 and Q_S > KV_S, the invalid row calculation is automatically enabled.
 </blockquote>
 
 <div style="overflow-x: auto;">
@@ -1331,10 +1331,10 @@ If the operator can determine that invalid rows exist, the invalid row calculati
                     <li>When the output is of type INT8, <code>sparse</code> cannot be <code>band</code> and <code>preTokens</code> or <code>nextTokens</code> cannot be negative.</li>
                     <li>When the output is int8, the input parameter quantOffset2 is passed a non-null pointer and a non-null tensor value, and sparseMode, preTokens, and nextTokens meet the following conditions, some rows of the matrix are not involved in the computation, resulting in a computation result error. In this scenario, the computation is intercepted. (Solution: To prevent this scenario from being intercepted, perform post-quantization outside the FIA API instead of enabling it inside the FIA API.)</li>
                         <ul>
-                        <li>When sparseMode = 0, if attenMaskOptional is not a null pointer, and for each batch, actualSeqLengths – actualSeqLengthsKV – actualSharedPrefixLen – preTokens > 0 or nextTokens < 0, the interception condition is met.</li>
+                        <li>When sparseMode = 0, if attenMaskOptional is not a null pointer, and for each batch, actualSeqLengths – actualSeqLengthsKv – actualSharedPrefixLen – preTokens > 0 or nextTokens < 0, the interception condition is met.</li>
                         <li>When sparseMode is set to 1 or 2, the interception conditions are not met.</li>
-                        <li>When <code>sparseMode</code> is <code>3</code>, interception occurs if for any batch: <code>actualSeqLengthsKV</code> + <code>actualSharedPrefixLen</code> – <code>actualSeqLengths</code> < <code>0</code>.</li>
-                        <li>When sparseMode = 4, preTokens < 0 or nextTokens + actualSeqLengthsKV + actualSharedPrefixLen - actualSeqLengths < 0 for each batch, the interception condition is met.</li>
+                        <li>When <code>sparseMode</code> is <code>3</code>, interception occurs if for any batch: <code>actualSeqLengthsKv</code> + <code>actualSharedPrefixLen</code> – <code>actualSeqLengths</code> < <code>0</code>.</li>
+                        <li>When sparseMode = 4, preTokens < 0 or nextTokens + actualSeqLengthsKv + actualSharedPrefixLen - actualSeqLengths < 0 for each batch, the interception condition is met.</li>
                         </ul>
                     </ul>
                 </td>
@@ -1537,7 +1537,7 @@ If the operator can determine that invalid rows exist, the invalid row calculati
     </tr>
     <tr>
         <td rowspan="2">PagedAttention</td>
-        <td>blocktable</td>
+        <td>blockTable</td>
         <td>Not <code>nullptr</code>.</td>
     </tr>
     <tr>
@@ -1974,12 +1974,12 @@ If the operator can determine that invalid rows exist, the invalid row calculati
             </tr>
             <tr>
                 <td>innerPrecise</td>
-                <td>If sparse_mode is set to 0 or 1 and a user-defined mask is passed, it is recommended that the row invalidation function be enabled.</td>
+                <td>If sparseMode is set to 0 or 1 and a user-defined mask is passed, it is recommended that the row invalidation function be enabled.</td>
             </tr>
             <tr>
                 <td rowspan="2">prefix</td>
                 <td><code>keySharedPrefix</code>/<code>valueSharedPrefix</code></td>
-                <td>When `sparse_mode` is `0` or `1` and `attenMaskOptional` is provided, `KV_S` must be greater than or equal to the sum of `actualSharedPrefixLen` and the `S` of `key`.</td>
+                <td>When `sparseMode` is `0` or `1` and `attenMaskOptional` is provided, `KV_S` must be greater than or equal to the sum of `actualSharedPrefixLen` and the `S` of `key`.</td>
             </tr>
             <tr>
                 <td colspan="2">
@@ -2340,7 +2340,7 @@ int main() {
     int64_t blockSize = 0;
     int64_t antiquantMode = 0;
     bool softmaxLseFlag = false;
-    int keyAntiquantMode = 0;
+    int64_t keyAntiquantMode = 0;
     int64_t valueAntiquantMode = 0;
     int64_t queryQuantMode = 0;
 

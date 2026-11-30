@@ -34,9 +34,17 @@
 
   注意力的正向计算公式如下：
 
-  $$
-  attention\_out=Dropout(Softmax(Mask(scale*(pse+query*key^T),atten\_mask)),keep\_prob)*value
-  $$
+  - pseType=0、2时，公式如下：
+
+    $$
+    attention\_out=Dropout(Softmax(Mask(scale*(pse+query*key^T), atten\_mask),keep\_prob))*value
+    $$
+
+  - pseType=3时，公式如下：
+
+    $$
+    attention\_out=Dropout(Softmax(Mask(sqrt(scale*(pse+query*key^T)), atten\_mask),keep\_prob))*value
+    $$
 
 ## 函数原型
 
@@ -139,7 +147,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
         <td>realShiftOptional</td>
         <td>可选输入</td>
         <td>公式中的pse。</td>
-        <td>数据类型与query的数据类型一致，该参数需要与pseType配套使用。</td>
+        <td>数据类型与query的数据类型一致。</td>
         <td>FLOAT16、BFLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>[B,N,1024,Skv]、[1,N,1024,Skv]、[pseTotalLen]</td>
@@ -158,7 +166,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
       <tr>
         <td>paddingMaskOptional</td>
         <td>可选输入</td>
-        <td>预留参数，暂未使用。</td>
+        <td>预留参数，当前实现不读取该输入；可传入nullptr。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -188,7 +196,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
       <tr>
         <td>actualSeqQLenOptional</td>
         <td>可选输入</td>
-        <td>描述了每个Batch对应的query的sequence length。</td>
+        <td>描述每个Batch累积的query序列长度，即第b个元素为前b个Batch序列长度之和。</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -198,7 +206,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
       <tr>
         <td>actualSeqKvLenOptional</td>
         <td>可选输入</td>
-        <td>描述了每个Batch对应的key/value的sequence length。</td>
+        <td>描述每个Batch累积的key/value序列长度，即第b个元素为前b个Batch序列长度之和。</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -217,9 +225,9 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
       </tr>
       <tr>
         <td>keepProb</td>
-        <td>可选输入</td>
+        <td>输入</td>
         <td>代表dropMaskOptional中1的比例。</td>
-        <td>取值范围为(0, 1]。</td>
+        <td>取值范围为(0, 1]；不启用Dropout时传入1。</td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -227,8 +235,8 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
       </tr>
       <tr>
         <td>preTokens</td>
-        <td>可选输入</td>
-        <td>用于稀疏计算，表示sliding window的左边界。</td>
+        <td>输入</td>
+        <td>用于稀疏计算，表示sliding window的左边界偏移量，单位为token个数。该参数无默认值，取值需满足band场景及sparseMode约束。</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -237,8 +245,8 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
       </tr>
       <tr>
         <td>nextTokens</td>
-        <td>可选输入</td>
-        <td>用于稀疏计算，表示sliding window的右边界。</td>
+        <td>输入</td>
+        <td>用于稀疏计算，表示sliding window的右边界偏移量，单位为token个数。该参数无默认值，取值需满足band场景及sparseMode约束。</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -458,17 +466,17 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
   - 每个batch相同时，shape为1NHSkv(H=1024)。
   - TND场景下，每个batch段内部仍按[N, Sq\_i, Skv\_i]生成，但存储与传参时统一flatten。若第i个batch段的真实query长度为Sq\_i、真实key/value长度为Skv\_i，则该段PSE元素个数为N\*Sq_i\*Skv_i，整段PSE总长度pseTotalLen为sum_i(N\*Sq_i\*Skv_i)。
   - 如不使用该参数可传入nullptr。
-- innerPrecise：当前0、1为保留配置值，2为开启无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为3，Sq > Skv场景。
+- innerPrecise：当前0、1为保留配置值，2为开启无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为0、2且Sq > Skv的场景。
 - sparseMode的约束如下：
-  - 当所有的attenMaskOptional的shape小于2048且相同的时候，建议使用default模式，来减少内存使用量。
+  - 当所有的attenMaskOptional的shape小于2048且相同的时候，建议使用sparseMode=0（default模式），来减少内存使用量。
   - 配置为1、2、3、6时，用户配置的preTokens、nextTokens不会生效。
-  - 配置为0、4、7时，须保证attenMaskOptional与preTokens、nextTokens的范围一致。
+  - 配置为0、4、7、8时，须保证attenMaskOptional与preTokens、nextTokens的范围一致。
   - 用户不特意指定时建议传入0。
   - sparse不同模式的详细说明请参见[sparse模式说明](../../../docs/zh/context/sparse_mode_introduction.md)。
   - sparseMode为1、2、3、4、6、7、8时，应传入对应正确的attenMaskOptional，否则将导致计算结果错误。当attenMaskOptional输入为None时，sparseMode、preTokens、nextTokens参数不生效，固定为全计算。
   - 配置为3时，不支持无效行计算，需要满足每个batch的Sq<=Skv。
   - 配置为7时，不支持可选输入realShiftOptional。
-  - 配置为8时，当每个sequence的q、kv等长时支持可选输入realShiftOptional，针对全局做pse生成。支持q方向进行外切，需要外切前每个sequence的q、kv等长，外切后传入的actualSeqQLenOptional[0] - actualSeqKvLenOptional[0] + qStartIdxOptional - kvStartIdxOptional == 0（本功能属实验性功能）。
+  - 配置为8时，当每个sequence的q、kv等长时支持可选输入realShiftOptional，针对全局做pse生成。支持q方向进行外切，需要外切前每个sequence的q、kv等长，外切后传入的actualSeqQLenOptional[0] - actualSeqKvLenOptional[0] == 0（本功能属实验性功能）。
 - 部分场景下，如果计算量过大可能会导致算子执行超时（AI Core error类型报错，errorStr为：timeout or trap error），此时建议做轴切分处理，注：这里的计算量会受B、S、N、D等参数的影响，值越大计算量越大。
 - prefixOptional稀疏计算场景即sparseMode=6，当Sq > Skv时，prefix的N值取值范围\[0, Skv\]，当Sq <= Skv时，prefix的N值取值范围\[Skv-Sq, Skv\]。
 - band场景，preTokens和nextTokens之间必须要有交集。

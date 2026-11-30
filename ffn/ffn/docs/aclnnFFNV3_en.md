@@ -58,7 +58,7 @@
 
 Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). First call the "aclnnFFNV3GetWorkspaceSize" API to obtain the workspace size required for calculation and the executor that includes the operator calculation process, and then call the "aclnnFFNV3" API to execute the calculation.
 
-```Cpp
+```cpp
 aclnnStatus aclnnFFNV3GetWorkspaceSize(
   const aclTensor* x,
   const aclTensor* weight1,
@@ -82,7 +82,7 @@ aclnnStatus aclnnFFNV3GetWorkspaceSize(
   aclOpExecutor**  executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnFFNV3(
   void*          workspace,
   uint64_t       workspaceSize,
@@ -92,14 +92,14 @@ aclnnStatus aclnnFFNV3(
 
 ## aclnnFFNV3GetWorkspaceSize
 
-**NOTE:** Description of the variables involved in the parameter descriptions below
-  M indicates the number of tokens, corresponding to BS in the transformer (B: Batch, indicating the batch size of input samples.
-  S: Seq-Length, indicating the sequence length of input samples).
-  K1 indicates the input channel count of the first matmul, corresponding to H in the transformer (Head-Size, indicating the hidden layer size).
-  N1 indicates the output channel count of the first matmul.
-  K2 indicates the input channel count of the second matmul.
-  N2 indicates the output channel count of the second matmul, corresponding to H in the transformer.
-  <term>Atlas A2 products</term>: E indicates the number of experts when experts are present; G indicates the number of groups of antiquantOffset and antiquantScale in the pseudo-quantized per-group scenario.
+**NOTE:** The variables used in the parameter descriptions are as follows.
+- M: Number of tokens, corresponding to BS in transformer (B is the batch size; S is Seq-Length).
+- K1: Number of input channels of the first matmul, corresponding to H (Head-Size, hidden size).
+- N1: Number of output channels of the first matmul.
+- K2: Number of input channels of the second matmul.
+- N2: Number of output channels of the second matmul, corresponding to H.
+- E: Number of experts in expert scenarios.
+- G: Number of groups of antiquantOffset and antiquantScale in per-group pseudo-quantization.
 
 - **Parameters:**
 
@@ -279,11 +279,12 @@ aclnnStatus aclnnFFNV3(
   </tr>
   <tr>
   <td>innerPrecise (int64_t)</td>
-  <td>Optional input</td>
+  <td>Input</td>
   <td>Indicates a choice between high precision and high performance.</td>
   <td>  <ul>
   <li>When innerPrecise is 0, high-precision mode is enabled. In non-quantization scenarios where all mandatory parameters are FLOAT16, the input and output of the activation layer inside the operator are both calculated using the FLOAT32 data type.</li>
   <li>When innerPrecise is 1, high-performance mode is enabled.</li>
+  <li>This is a required scalar parameter and has no default value.</li>
   </ul>
   </td>
   <td>INT64</td>
@@ -460,12 +461,12 @@ aclnnStatus aclnnFFNV3(
   - When the activation layer is gelu/fastgelu/relu/silu, the FLOAT16 high-precision and high-performance scenarios, BFLOAT16 scenario, quantization scenario, and pseudo-quantization scenario with or without expert grouping are supported, and N1=K2.
   - Quantization parameters and pseudo-quantization parameters cannot be input in the non-quantization scenario, pseudo-quantization parameters cannot be input in the quantization scenario, and quantization parameters cannot be input in the pseudo-quantization scenario.
   - Data types in the quantization scenario: x is INT8, weight is INT8, biasOptional is INT32, scaleOptional is FLOAT32, offsetOptional is FLOAT32. The data types of other parameters fall into two cases depending on y:
-    - When y is FLOAT16, deqScaleOptional supports the following data types: UINT64, INT64, FLOAT32.
-    - When y is BFLOAT16, deqScaleOptional supports the following data type: BFLOAT16.
+    - When y is FLOAT16, deqScale1Optional and deqScale2Optional support the following data types: UINT64, INT64, FLOAT32.
+    - When y is BFLOAT16, deqScale1Optional and deqScale2Optional support BFLOAT16.
     - The data types of deqScale1Optional and deqScale2Optional must be consistent.
   - Data types in the quantization scenario that supports the per-channel mode of scale: x is INT8, weight is INT8, biasOptional is INT32, scaleOptional is FLOAT32, offsetOptional is FLOAT32. The data types of other parameters fall into two cases depending on y:
-    - When y is FLOAT16, deqScaleOptional supports the following data types: UINT64 and INT64.
-    - When y is BFLOAT16, deqScaleOptional supports the following data type: BFLOAT16.
+    - When y is FLOAT16, deqScale1Optional and deqScale2Optional support the following data types: UINT64 and INT64.
+    - When y is BFLOAT16, deqScale1Optional and deqScale2Optional support BFLOAT16.
     - The data types of deqScale1Optional and deqScale2Optional must be consistent.
   - The pseudo-quantization scenario supports two different parameter types:
     - y is FLOAT16, x is FLOAT16, biasOptional is FLOAT16, antiquantScaleOptional is FLOAT16, antiquantOffsetOptional is FLOAT16, and weight supports the INT8 and INT4 data types.
@@ -486,7 +487,7 @@ aclnnStatus aclnnFFNV3(
 
 This fused operator API supports only the aclnn single-operator call mode. The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```c++
+```cpp
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"
@@ -571,7 +572,7 @@ int main() {
   aclTensor* weight1 = nullptr;
   aclTensor* weight2 = nullptr;
   std::vector<op::fp16_t> selfHostData = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8};
-  std::vector<op::fp16_t> outHostData = {0, 0, 0, 0};
+  std::vector<op::fp16_t> outHostData = {0, 0, 0, 0, 0, 0, 0, 0};
   std::vector<op::fp16_t> weight1HostData = {0.1, 0.2, 0.3, 0.4};
   std::vector<op::fp16_t> weight2HostData = {0.4, 0.3, 0.2, 0.1};
   // Create self aclTensor.

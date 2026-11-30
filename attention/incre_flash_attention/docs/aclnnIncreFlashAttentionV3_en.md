@@ -378,7 +378,7 @@ aclnnStatus aclnnIncreFlashAttentionV3(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>The data types or data formats of query, key, value, pseShift, attenMask, and attentionOut are out of the supported range.</td>
+      <td>The data types or data formats of query, key, value, actualSeqLengths, pseShift, attenMask, and attentionOut are out of the supported range.</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_RUNTIME_ERROR</td>
@@ -466,13 +466,13 @@ aclnnStatus aclnnIncreFlashAttentionV3(
 - Input parameters quantScale2 and quantOffset2 support the per-tensor/per-channel formats and the FLOAT32/BFLOAT16 data types. If quantOffset2 is passed in, ensure that its type and shape are consistent with quantScale2. When the input is BFLOAT16, both FLOAT32 and BFLOAT16 are supported. Otherwise, only FLOAT32 is supported. For the per-channel format, when the output layout is BSH, the product of all dimensions of quantScale2 must be equal to H. For other layouts, the product must be equal to N*D. (When the output layout is BSH, the shape of quantScale2 is recommended to be [1,1,H] or [H]; when the output is BNSD, [1,N,1,D] or [N,D] is recommended; when the output is BSND, [1,1,N,D] or [N,D] is recommended).
 
 - Page attention scenario:
-  - Enabling page attention requires that blockTable exists and is valid, and that key and value are arranged in a contiguous memory block according to the indexes in blockTable. The key and value dtypes can be FLOAT16/BFLOAT16/INT8. In this use case, the inputLayout parameter of key and value is invalid.
+  - Enabling page attention requires that blocktable exists and is valid, and that key and value are arranged in a contiguous memory block according to the indexes in blocktable. The key and value dtypes can be FLOAT16/BFLOAT16/INT8. In this use case, the inputLayout parameter of key and value is invalid.
   - blockSize is a user-defined parameter, and its value affects the performance of page attention. In the page attention use case, blockSize must be a non-zero value and must not exceed 512. When key and value are of the type FLOAT16/BFLOAT16, the value must be aligned to 16. When key and value are of the type INT8, the value must be aligned to 32. 128 is recommended. Generally, page attention improves throughput but degrades performance.
-  - In the page attention scenario, when the inputLayout of query is BNSD, the KV cache layout supports two formats: (blocknum, blocksize, H) and (blocknum, KV_N, blocksize, D). When the inputLayout of query is BSH or BSND, the KV cache layout supports only one format: (blocknum, blocksize, H). blocknum must not be less than the sum of the number of blocks for each batch calculated based on actualSeqLengthsKv and blockSize. In addition, the shapes of key and value must be consistent.
+  - In the page attention scenario, when the inputLayout of query is BNSD, the KV cache layout supports two formats: (blocknum, blocksize, H) and (blocknum, KV_N, blocksize, D). When the inputLayout of query is BSH or BSND, the KV cache layout supports only one format: (blocknum, blocksize, H). blocknum must not be less than the sum of the number of blocks for each batch calculated based on actualSeqLengths and blockSize. In addition, the shapes of key and value must be consistent.
   - In the page attention scenario, the performance of the KV cache layout (blocknum, KV_N, blocksize, D) is generally better than that of the KV cache layout (blocknum, blocksize, H). It is recommended to prioritize the (blocknum, KV_N, blocksize, D) format.
   - In the page attention use case, if the input kv cache layout is (blocknum, blocksize, H) and numKeyValueHeads * headDim exceeds 64k, an error is reported due to hardware instruction constraints. Enable GQA (reduce numKeyValueHeads) or change the kv cache layout to (blocknum, numKeyValueHeads, blocksize, D).
   - In the page attention scenario, the input actualSeqLengths must be passed.
-  - In the page attention scenario, blockTable must be two-dimensional, with the first dimension length equal to B and the second dimension length not less than maxBlockNumPerSeq (maxBlockNumPerSeq is the number of blocks corresponding to the maximum actualSeqLengthsKv in each batch).
+  - In the page attention scenario, blocktable must be two-dimensional, with the first dimension length equal to B and the second dimension length not less than maxBlockNumPerSeq (maxBlockNumPerSeq is the number of blocks corresponding to the maximum actualSeqLengths in each batch).
   - In the page attention use case, S in the following use cases must be greater than or equal to maxBlockNumPerSeq * blockSize.
   - Attention mask is enabled. For example, the mask shape is (B, 1, 1, S).
   - pseShift is enabled. For example, the pseShift shape is (B, N, 1, S).
@@ -575,11 +575,11 @@ int main() {
   aclTensor *valueTensor = nullptr;
   aclTensor *attenTensor = nullptr;
   aclTensor *outTensor = nullptr;
-  std::vector<float> queryHostData(batchSize * numHeads * headDims, 1.0f);
-  std::vector<float> keyHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
-  std::vector<float> valueHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
+  std::vector<op::fp16_t> queryHostData(batchSize * numHeads * headDims, 1.0f);
+  std::vector<op::fp16_t> keyHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
+  std::vector<op::fp16_t> valueHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
   std::vector<int8_t> attenHostData(batchSize * sequenceLengthKV, 0);
-  std::vector<float> outHostData(batchSize * numHeads * headDims, 1.0f);
+  std::vector<op::fp16_t> outHostData(batchSize * numHeads * headDims, 1.0f);
 
   // Create the query aclTensor.
   ret = CreateAclTensor(queryHostData, queryShape, &queryDeviceAddr, aclDataType::ACL_FLOAT16, &queryTensor);

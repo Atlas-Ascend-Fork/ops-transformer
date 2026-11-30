@@ -30,12 +30,18 @@
 
   The forward calculation formula of attention is as follows:
 
-  - When psetype=1, the formula is the same as that of [aclnnFlashAttentionVarLenScore](./aclnnFlashAttentionVarLenScore_en.md).
+  - When pseType=1, the formula is the same as that of [aclnnFlashAttentionVarLenScore](./aclnnFlashAttentionVarLenScore_en.md).
 
-  - When psetype is set to other values, the formula is as follows:
+  - When pseType is 0 or 2, the formula is as follows:
 
     $$
-    attention\_out=Dropout(Softmax(Mask(scale*(query*key^T) + pse),atten\_mask),keep\_prob)*value
+    attention\_out=Dropout(Softmax(Mask(scale*(query*key^T) + pse, atten\_mask),keep\_prob))*value
+    $$
+
+  - When pseType is 3, the formula is as follows:
+
+    $$
+    attention\_out=Dropout(Softmax(Mask(sqrt(scale*(query*key^T) + pse), atten\_mask),keep\_prob))*value
     $$
 
 ## Function Prototype
@@ -239,9 +245,9 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV2(
       </tr>
       <tr>
         <td>keepProb</td>
-        <td>Optional input</td>
-        <td>Represents the proportion of 1s in dropMaskOptional.</td>
-        <td>-</td>
+        <td>Input</td>
+        <td>Indicates the proportion of 1 in dropMaskOptional.</td>
+        <td>The value range is (0, 1]. Pass 1 when Dropout is disabled.</td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -324,7 +330,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV2(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[N,T,8]</td>
+        <td>[T,N,8]（声明形状；缓冲区内数据按[N,T,8]排布）</td>
         <td>√</td>
       </tr>
       <tr>
@@ -334,13 +340,13 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV2(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[N,T,8]</td>
+        <td>[T,N,8]（声明形状；缓冲区内数据按[N,T,8]排布）</td>
         <td>√</td>
       </tr>
       <tr>
         <td>softmaxOutOut</td>
         <td>Output</td>
-        <td>Reserved parameter, currently unused.</td>
+        <td>Reserved parameter, currently unused, and the interface does not write this output.</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -486,17 +492,17 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV2(
     | 3           | Internally generated pse: mul first, then add, then sqrt | - |
 
 - When pseType is 2 or 3, only equal-length Sq and Skv are supported.
-- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables the invalid-row computation, which prevents precision loss caused by full-row masks during computation but degrades performance. If the operator can determine that invalid rows exist (for example, sparseMode is 3 and Sq > Skv), the invalid-row computation is enabled automatically.
+- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables the invalid-row computation, which prevents precision loss caused by full-row masks during computation but degrades performance. If the operator can determine that invalid rows exist (for example, sparseMode is 0 or 2 and Sq > Skv), the invalid-row computation is enabled automatically.
 - Constraints on sparseMode are as follows:
   - When the shapes of all attenMaskOptional are smaller than 2048 and identical, it is recommended to use the default mode to reduce memory usage.
   - When configured as 1, 2, or 3, the user-configured preTokens and nextTokens do not take effect.
-  - When configured as 0 or 4, ensure that attenMaskOptional is consistent with the ranges of preTokens and nextTokens.
+  - When configured as 0, 4, or 8, ensure that attenMaskOptional is consistent with the ranges of preTokens and nextTokens.
   - If not explicitly specified, it is recommended to pass 0.
   - For details about different sparse modes, see [sparseMode Introduction](../../../docs/en/context/sparse_mode_introduction.md).
   - When configured as 3, invalid row computation is not supported, and Sq <= Skv must be satisfied for each batch.
   - When configured as 7, the optional input realShiftOptional is not supported.
   - When configured as 8, the optional input realShiftOptional is supported when q and kv of each sequence have equal lengths, and pse is generated globally. Outward slicing in the q direction is supported, which requires that q and kv of each sequence have equal lengths before outward slicing, and after outward slicing, actualSeqQLenOptional[0] - actualSeqKvLenOptional[0] + qStartIdxOptional - kvStartIdxOptional == 0 (this feature is experimental).
-- In some scenarios, if the computation workload is too large, the operator execution may time out (aicore error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
+- In some scenarios, if the computation workload is too large, the operator execution may time out (AI Core error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
 - In the band scenario, preTokens and nextTokens must have an intersection.
 - In the prefixOptional sparse computation scenario (sparseMode=6), when Sq > Skv, the N value of prefix ranges from [0, Skv]; when Sq <= Skv, the N value of prefix ranges from [Skv-Sq, Skv].
 - The actualSeqQLenOptional input supports an S length of 0 on a certain batch, but the optional input realShiftOptional is not supported in this case. The length of actualSeqQLenOptional has a value range of 1 to 2K. When the prefixOptional input is present, its maximum length is 1K.

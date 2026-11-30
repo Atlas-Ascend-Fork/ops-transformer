@@ -49,13 +49,13 @@
     $$
 
   **NOTE:**
-  Whether FFN delivers a performance gain in the no-expert or single-expert use case depends on actual test results. Try this fusion operator if the vector time of the small operators corresponding to the FFN structure in the entire network exceeds 30us and accounts for more than 10% of the FFN structure time. Do not use it if actual tests show performance degradation.
+  Whether FFN delivers a performance gain in the no-expert or single-expert use case depends on actual test results. Try this fusion operator if the vector time of the small operators corresponding to the FFN structure in the entire network exceeds 30μs and accounts for more than 10% of the FFN structure time. Do not use it if actual tests show performance degradation.
 
 ## Function Prototype
 
 Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). Call the "aclnnFFNV2GetWorkspaceSize" API first to obtain the workspace size required for computation and the executor that contains the computation process of the operator, and then call the "aclnnFFNV2" API to perform the computation.
 
-```Cpp
+```cpp
 aclnnStatus aclnnFFNV2GetWorkspaceSize(
   const aclTensor*   x,
   const aclTensor*   weight1,
@@ -79,7 +79,7 @@ aclnnStatus aclnnFFNV2GetWorkspaceSize(
   aclOpExecutor**    executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnFFNV2(
   void*          workspace,
   uint64_t       workspaceSize,
@@ -275,11 +275,12 @@ N2 indicates the output channel count of the second matmul, corresponding to H i
   </tr>
   <tr>
   <td>innerPrecise (int64_t)</td>
-  <td>Optional input</td>
+  <td>Input</td>
   <td>Specifies high precision or high performance.</td>
   <td>  <ul>
   <li>When innerPrecise is 0, high precision mode is enabled. In the non-quantized field, when all mandatory parameters are FLOAT16, the operator internally uses the FLOAT32 data type to compute both the input and output of the activation layer.</li>
   <li>When innerPrecise is 1, high performance mode is enabled.</li>
+  <li>This is a required scalar parameter and has no default value.</li>
   </ul>
   </td>
   <td>INT64</td>
@@ -481,7 +482,9 @@ N2 indicates the output channel count of the second matmul, corresponding to H i
 
 The following sample code is for reference only. For details about the compilation and execution process, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```c++
+This example uses the no-expert scenario, where `expertTokens` is nullptr and `tokensIndexFlag` is `false`. When expert indexes are used, construct the token count or index data for each batch as an `aclIntArray` and pass it through `expertTokens`. When `tokensIndexFlag=true`, the elements are interpreted as indexes and must be non-decreasing; when it is `false`, they are interpreted as per-expert token counts.
+
+```cpp
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"
@@ -566,7 +569,7 @@ int main() {
   aclTensor* weight1 = nullptr;
   aclTensor* weight2 = nullptr;
   std::vector<op::fp16_t> selfHostData = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8};
-  std::vector<op::fp16_t> outHostData = {0, 0, 0, 0};
+  std::vector<op::fp16_t> outHostData = {0, 0, 0, 0, 0, 0, 0, 0};
   std::vector<op::fp16_t> weight1HostData = {0.1, 0.2, 0.3, 0.4};
   std::vector<op::fp16_t> weight2HostData = {0.4, 0.3, 0.2, 0.1};
   // Create the self aclTensor.
@@ -588,7 +591,7 @@ int main() {
   // Example of calling the aclnnFFNV2 API
   LOG_PRINT("test aclnnFFNV2\n");
 
-  // 3. Call the CANN operator library API, and change it to the specific API name.
+  // 3. Call the two-phase aclnnFFNV2 API. This example uses the no-expert scenario (expertTokens is nullptr and tokensIndexFlag is false).
   // Call the first-phase API of aclnnFFNV2.
   ret = aclnnFFNV2GetWorkspaceSize(self, weight1, weight2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,    "relu", 1, false, out, &workspaceSize, &executor);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnFFNV2GetWorkspaceSize failed. ERROR: %d\n", ret); return ret);

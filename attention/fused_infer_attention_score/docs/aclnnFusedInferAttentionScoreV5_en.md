@@ -472,9 +472,9 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <td>FLOAT16, BFLOAT16, INT8, INT4/INT32</td>
         <td>ND</td>
         <td>        <ul>
-            <li>When input_layout is BSH, the shape is (1, prefix_S, H=KV_N*KV_D)</li>
-            <li>When input_layout is BSND, the shape is (1, prefix_S, KV_N, KV_D)</li>
-            <li>When input_layout is BNSD or BNSD_BSND, the shape is (1, KV_N, prefix_S, KV_D)</li>
+            <li>When inputLayout is BSH, the shape is (1, prefix_S, H=KV_N*KV_D)</li>
+            <li>When inputLayout is BSND, the shape is (1, prefix_S, KV_N, KV_D)</li>
+            <li>When inputLayout is BNSD or BNSD_BSND, the shape is (1, KV_N, prefix_S, KV_D)</li>
         </ul>
         </td>
         <td>×</td>
@@ -492,9 +492,9 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <td>FLOAT16, BFLOAT16, INT8, INT4/INT32</td>
         <td>ND</td>
         <td>        <ul>
-            <li>When input_layout is BSH, the shape is (1, prefix_S, H=KV_N*KV_D)</li>
-            <li>When input_layout is BSND, the shape is (1, prefix_S, KV_N, KV_D)</li>
-            <li>When input_layout is BNSD or BNSD_BSND, the shape is (1, KV_N, prefix_S, KV_D)</li>
+            <li>When inputLayout is BSH, the shape is (1, prefix_S, H=KV_N*KV_D)</li>
+            <li>When inputLayout is BSND, the shape is (1, prefix_S, KV_N, KV_D)</li>
+            <li>When inputLayout is BNSD or BNSD_BSND, the shape is (1, KV_N, prefix_S, KV_D)</li>
         </ul>
         </td>
         <td>×</td>
@@ -631,7 +631,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <td>Reciprocal of the square root of d in the formula.</td>
         <td>        <ul>
             <li>The data type must satisfy the data type deduction rule with the data type of query. </li>
-            <li>If the user does not specifically specify it, it is recommended to pass in 1.0. </li>
+            <li>If the user does not specify a value, pass 1/sqrt(d), the reciprocal of the square root of d. </li>
             <li>It is recommended to choose a value in (0, 1] based on the model and formula, for example, 1/sqrt(d). Large values, zero, or negative values may cause numerical overflow or accuracy issues for some inputs; validate the value for the actual scenario. </li>
         </ul>
         </td>
@@ -727,10 +727,10 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
             <li>When innerPrecise is 1, the high-performance mode is used and row invalid correction is not performed.</li>
             <li>When innerPrecise is 2, the high-precision mode is enabled and row invalid correction is performed.</li>
             <li>When innerPrecise is 3, the high-performance mode is used and row invalid correction is performed.</li>
-            <li>When sparse_mode is 0 or 1 and a user-defined mask is passed in, enabling row invalid correction is recommended.</li>
+            <li>When sparseMode is 0 or 1 and a user-defined mask is passed in, enabling row invalid correction is recommended.</li>
             <li>BFLOAT16 and INT8 do not distinguish between high precision and high performance. Row invalid correction takes effect on FLOAT16, BFLOAT16, and INT8.</li>
             <li>Currently, 0 and 1 are reserved configuration values. If a whole row in the "mask part involved in the computation" is all 1s, precision loss may occur. In this case, you can try setting this parameter to 2 or 3 to enable the row invalid function for higher precision, but this configuration degrades performance.</li>
-            <li>If the operator can detect invalid rows, invalid-row computation is automatically enabled, for example, when sparse_mode is 3 and Sq > Skv.</li>
+            <li>If the operator can detect invalid rows, invalid-row computation is automatically enabled, for example, when sparseMode is 3 and Q_S > KV_S.</li>
         </ul>
         </td>
         <td>INT64</td>
@@ -1190,7 +1190,7 @@ The constraints of the FusedInferAttentionScore operator are divided into 4 tier
     <td>int64</td>
   </tr>
   <tr>
-    <td rowspan="3">PostQuant Parameter Group</td>
+    <td rowspan="2">PostQuant Parameter Group</td>
     <td>quantScale2Optional</td>
     <td>INPUT(OPTIONAL)</td>
     <td>Tensor</td>
@@ -1199,11 +1199,6 @@ The constraints of the FusedInferAttentionScore operator are divided into 4 tier
     <td>quantOffset2Optional</td>
     <td>INPUT(OPTIONAL)</td>
     <td>Tensor</td>
-  </tr>
-  <tr>
-    <td>outType</td>
-    <td>ATTR(OPTIONAL)</td>
-    <td>int64</td>
   </tr>
   <tr>
     <td rowspan="2">Paged Attention parameter group</td>
@@ -1482,8 +1477,8 @@ In the documented constraints, common fields are described as follows:
 - Single Parameter Constraint
   - Common
     - Input parameter pseType must satisfy the following conditions:
-      - pseType must be 0.
-      - When pseType is 1, the FA inference use case is not supported; only the FA training use case is supported.
+      - FA inference use cases support only pseType=0.
+      - pseType=1 supports only FA training use cases.
     - Input parameter pseShift must satisfy the following conditions:
       - The data type of tensor must satisfy the following conditions:
         - When pseType is 0 and the data type of query is FLOAT16 or INT8, the data type of tensor must be FLOAT16.
@@ -1731,7 +1726,7 @@ In the documented constraints, common fields are described as follows:
   - Full quantization scenario
     - Decode MLA full quantization
       - The dtype of query, key, and value is FLOAT8_E4M3FN/INT8/HIFLOAT8.
-      - The dtype of attenOut is BFLOAT16.
+      - The dtype of attentionOut is BFLOAT16.
       - The dtype of queryRope and keyRope is BFLOAT16.
       - When query/key/value is FLOAT8_E4M3FN/HIFLOAT8, inputLayout supports only BSH, BSND, BNSD, TND, BSH_NBSD, BSND_NBSD, BNSD_NBSD, and TND_NTD; when the type of query/key/value is INT8, inputLayout supports only BSH, BSND, TND, BSH_NBSD, BSND_NBSD, and TND_NTD.
       - When the type of query/key/value is FLOAT8_E4M3FN and inputLayout is TND, Q_N supports 1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, and 128. In other full quantization scenarios, Q_N supports 1, 2, 4, 8, 16, 32, 64, and 128.
@@ -1762,7 +1757,7 @@ In the documented constraints, common fields are described as follows:
       - The tensor dtype is BF16/FP32
     - Input parameter quantOffset2 must satisfy the following conditions:
       - The tensor dtype is BF16/FP32
-    - In the PostQuant use case, the data type of output attenOut supports only INT8/FP8_E4M3FN/HIFLOAT8
+    - In the PostQuant use case, the data type of output attentionOut supports only INT8/FLOAT8_E4M3FN/HIFLOAT8
 - Existence Constraint
   - Common
     - In the PostQuant use case, you must pass in quantScale2.
@@ -1775,9 +1770,9 @@ In the documented constraints, common fields are described as follows:
   - Common
     - In the PostQuant use case, when the input data type of query is not BF16, quantScale2 supports only the FP32 type.
   - Non-quantization
-    - In the PostQuant use case, when prefix exists, only INT8 is supported for the data type of output attenOut
+    - In the PostQuant use case, when prefix exists, only INT8 is supported for the data type of output attentionOut
   - Pseudo quantization
-    - In the PostQuant use case, the data type of output attenOut only supports being the same as the data types of input Key and Value
+    - In the PostQuant use case, the data type of output attentionOut only supports being the same as the data types of input Key and Value.
     - When keyAntiquantMode and valueAntiquantMode are per-token or per-token using page attention to manage scale/offset, and the query data type is FP16/BF16 and the key/value data type is FLOAT8_E4M3FN, stacked post-quantization is not supported
 
 #### Paged Attention Parameter Group
@@ -1815,8 +1810,8 @@ In the documented constraints, common fields are described as follows:
     - In the PagedAttention use case, when the kv cache layout is 4-dimensional, inputLayout must be BNSD, BNSD_BSND, or TND
   - Full quantization
     - In the Decode MLA use case:
-      - When the data type of query is FP8_E4M3FN/HIFLOAT8 and inputLayout is BSH, BSND, BSH_NBSD, or BSND_NBSD, the kv cache layout supports only two formats: BnBsH (blocknum, blocksize, H) and NZ (blocknum, KV_N, D/D0, blocksize, D0)
-      - When the data type of query is FP8_E4M3FN/HIFLOAT8 and inputLayout is BNSD, TND, BNSD_NBSD, or TND_NTD, the kv cache layout supports three formats: BnBsH (blocknum, blocksize, H), BnNBsD (blocknum, KV_N, blocksize, D), and NZ (blocknum, KV_N, D/D0, blocksize, D0)
+      - When the data type of query is FLOAT8_E4M3FN/HIFLOAT8 and inputLayout is BSH, BSND, BSH_NBSD, or BSND_NBSD, the kv cache layout supports only two formats: BnBsH (blocknum, blocksize, H) and NZ (blocknum, KV_N, D/D0, blocksize, D0)
+      - When the data type of query is FLOAT8_E4M3FN/HIFLOAT8 and inputLayout is BNSD, TND, BNSD_NBSD, or TND_NTD, the kv cache layout supports three formats: BnBsH (blocknum, blocksize, H), BnNBsD (blocknum, KV_N, blocksize, D), and NZ (blocknum, KV_N, D/D0, blocksize, D0)
       - When the data type of query is INT8, the kv cache layout supports only NZ, and the layout is (blocknum, KV_N, D/D0, blocksize, D0)
       - When the kv cache layout is NZ, the last dimension D0 is 32, and the last dimension D0 of keyRope is 16
     - In the GQA full quantization use case, PagedAttention is not supported except for MxFP8 and GQA full quantization (queryQuantMode = 3, keyAntiquantMode = 3, valueAntiquantMode = 2)
@@ -2048,11 +2043,11 @@ The following sample code is for reference only. For details about compilation a
       aclTensor *valueTensor = nullptr;
       aclTensor *attenTensor = nullptr;
       aclTensor *outTensor = nullptr;
-      std::vector<float> queryHostData(batchSize * numHeads * sequenceLengthQ * headDims, 1.0f);
-      std::vector<float> keyHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
-      std::vector<float> valueHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
+      std::vector<op::fp16_t> queryHostData(batchSize * numHeads * sequenceLengthQ * headDims, 1.0f);
+      std::vector<op::fp16_t> keyHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
+      std::vector<op::fp16_t> valueHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
       std::vector<int8_t> attenHostData(batchSize * sequenceLengthKV, 0);
-      std::vector<float> outHostData(batchSize * numHeads * sequenceLengthQ * headDims, 1.0f);
+      std::vector<op::fp16_t> outHostData(batchSize * numHeads * sequenceLengthQ * headDims, 1.0f);
 
       // Create the query aclTensor.
       ret = CreateAclTensor(queryHostData, queryShape, &queryDeviceAddr, aclDataType::ACL_FLOAT16, &queryTensor);
@@ -2089,18 +2084,18 @@ The following sample code is for reference only. For details about compilation a
       strcpy(layerOut, sLayerOut.c_str());
       int64_t sparseMode = 0;
       int64_t innerPrecise = 1;
-      int blockSize = 0;
-      int antiquantMode = 0;
+      int64_t blockSize = 0;
+      int64_t antiquantMode = 0;
       bool softmaxLseFlag = false;
-      int keyAntiquantMode = 0;
-      int valueAntiquantMode = 0;
-      int queryAntiquantMode = 0;
+      int64_t keyAntiquantMode = 0;
+      int64_t valueAntiquantMode = 0;
+      int64_t queryQuantMode = 0;
       // 3. Call the CANN operator library API.
       uint64_t workspaceSize = 0;
       int64_t pseType = 0;
       aclOpExecutor* executor;
       // Call the first-phase API.
-      ret = aclnnFusedInferAttentionScoreV5GetWorkspaceSize(queryTensor, tensorKeyList, tensorValueList, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, numHeads, scaleValue, preTokens, nextTokens, layerOut, numKeyValueHeads, sparseMode, innerPrecise, blockSize, antiquantMode, softmaxLseFlag, keyAntiquantMode, valueAntiquantMode, queryAntiquantMode, pseType, outTensor, nullptr, &workspaceSize, &executor);
+      ret = aclnnFusedInferAttentionScoreV5GetWorkspaceSize(queryTensor, tensorKeyList, tensorValueList, nullptr, attenTensor, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, numHeads, scaleValue, preTokens, nextTokens, layerOut, numKeyValueHeads, sparseMode, innerPrecise, blockSize, antiquantMode, softmaxLseFlag, keyAntiquantMode, valueAntiquantMode, queryQuantMode, pseType, outTensor, nullptr, &workspaceSize, &executor);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnFusedInferAttentionScoreV5GetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
       // Allocate device memory based on the workspaceSize calculated by the first-phase API.
       void* workspaceAddr = nullptr;

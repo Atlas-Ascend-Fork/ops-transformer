@@ -321,6 +321,7 @@ aclnnStatus aclnnIncreFlashAttention(
 
 - 确定性计算：
   - aclnnIncreFlashAttention默认确定性实现。
+- 输入shape中的B表示Batch大小，S表示序列长度，H表示隐藏层大小，N表示注意力头数，D表示每个注意力头的维度，且满足H=N*D。
 
 <!-- npu="910b" id6 -->
 - <term>Atlas A2系列产品</term>：
@@ -436,11 +437,11 @@ int main() {
   aclTensor *valueTensor = nullptr;
   aclTensor *attenTensor = nullptr;
   aclTensor *outTensor = nullptr;
-  std::vector<float> queryHostData(batchSize * numHeads * headDims, 1.0f);
-  std::vector<float> keyHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
-  std::vector<float> valueHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
+  std::vector<op::fp16_t> queryHostData(batchSize * numHeads * headDims, 1.0f);
+  std::vector<op::fp16_t> keyHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
+  std::vector<op::fp16_t> valueHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
   std::vector<int8_t> attenHostData(batchSize * sequenceLengthKV, 0);
-  std::vector<float> outHostData(batchSize * numHeads * headDims, 1.0f);
+  std::vector<op::fp16_t> outHostData(batchSize * numHeads * headDims, 1.0f);
 
   // 创建query aclTensor
   ret = CreateAclTensor(queryHostData, queryShape, &queryDeviceAddr, aclDataType::ACL_FLOAT16, &queryTensor);

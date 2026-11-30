@@ -88,7 +88,7 @@
         $$
 
     3. Concat指在sequence维度上进行拼接，拼接有顺序区别(`concatOrder`)，当`concatOrder=0`时，$hiddenState_q$在$hiddenState_{eq}$前，当`concatOrder=1`时，$hiddenState_q$在$hiddenState_{eq}$后。
-    4. RoPE有三种模式(`ropeType`):`NONE(0), INTERLEAVE(1), HALF(2)`，其中当`ropeType=NONE`时直接输出不做变换，其余情况参考如下：
+    4. RoPE有三种模式（`ropeType`）：`NONE(0)`、`INTERLEAVE(1)`、`HALF(2)`，其中当`ropeType=NONE`时直接输出不做变换，其余情况参考如下：
 
         ```python
           def image_rotary_emb(hidden_states, rope_sin, rope_cos, mode=1):
@@ -114,7 +114,7 @@
 
       当两路序列总长度不同时，`seqRope`可取到两路总长度的较大值，未被`seqRope`覆盖的尾部位置不做RoPE。
 
-    6. 当场景为训练时，会输出`queryMean, queryRstd, encoderQueryMean, encoderQueryRstd`供后续反向使用。
+    6. 当场景为训练时，会输出`normQueryMean`、`normQueryRstd`、`normKeyMean`、`normKeyRstd`、`normAddedQueryMean`、`normAddedQueryRstd`、`normAddedKeyMean`、`normAddedKeyRstd`供后续反向使用。
 
 ## 函数原型
 
@@ -257,7 +257,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>normQueryWeight</td>
         <td>输入</td>
         <td>表示LayerNorm的仿射变换参数，作用在Query上。</td>
-        <td>可选，normType=2时需要提供。</td>
+        <td>可选，normType=2或4时需要提供。</td>
         <td>FLOAT16、BFLOAT16、FLOAT</td>
         <td>ND</td>
         <td>[D]</td>
@@ -267,7 +267,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>normQueryBias</td>
         <td>输入</td>
         <td>表示LayerNorm的仿射变换参数，作用在Query上。</td>
-        <td>可选，normType=2或4时需要提供。</td>
+        <td>可选，normType=2时需要提供。</td>
         <td>FLOAT16、BFLOAT16、FLOAT</td>
         <td>ND</td>
         <td>[D]</td>
@@ -356,7 +356,7 @@ aclnnStatus aclnnNormRopeConcat(
       <tr>
         <td>normType</td>
         <td>属性</td>
-        <td>表示作用在q、k上的正则化类型，0: 不做正则化，1: LayerNorm, 2: LayerNormAffine, 3: RmsNorm, 4: RmsNormAffine。</td>
+        <td>表示作用在q、k上的归一化类型，0: 不做归一化，1: LayerNorm, 2: LayerNormAffine, 3: RmsNorm, 4: RmsNormAffine。</td>
         <td>无。</td>
         <td>int64</td>
         <td>标量</td>
@@ -366,7 +366,7 @@ aclnnStatus aclnnNormRopeConcat(
       <tr>
         <td>normAddedType</td>
         <td>属性</td>
-        <td>表示作用在encoderQuery、encoderKey上的正则化类型，0: 不做正则化，1: LayerNorm, 2: LayerNormAffine, 3: RmsNorm, 4: RmsNormAffine。</td>
+        <td>表示作用在encoderQuery、encoderKey上的归一化类型，0: 不做归一化，1: LayerNorm, 2: LayerNormAffine, 3: RmsNorm, 4: RmsNormAffine。</td>
         <td>无。</td>
         <td>int64</td>
         <td>标量</td>
@@ -396,12 +396,12 @@ aclnnStatus aclnnNormRopeConcat(
       <tr>
         <td>eps</td>
         <td>属性</td>
-        <td>表示正则化中的epsilon值。</td>
+        <td>表示归一化中的epsilon值，对应接口参数类型double。</td>
         <td>无。</td>
-        <td>float32</td>
+        <td>DOUBLE</td>
         <td>标量</td>
         <td>标量</td>
-        <td></td>
+        <td>-</td>
       </tr>
       <tr>
         <td>isTraining</td>
@@ -456,7 +456,7 @@ aclnnStatus aclnnNormRopeConcat(
       <tr>
         <td>normQueryRstd</td>
         <td>输出</td>
-        <td>LayerNorm中的query标准差输出，用于反向。</td>
+        <td>LayerNorm中的query标准差倒数输出，用于反向。</td>
         <td>(normType=1 || normType=2) 且 isTraining=true 时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
@@ -476,7 +476,7 @@ aclnnStatus aclnnNormRopeConcat(
       <tr>
         <td>normKeyRstd</td>
         <td>输出</td>
-        <td>LayerNorm中的key标准差输出，用于反向。</td>
+        <td>LayerNorm中的key标准差倒数输出，用于反向。</td>
         <td>(normType=1 || normType=2) 且 isTraining=true 时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
@@ -496,7 +496,7 @@ aclnnStatus aclnnNormRopeConcat(
       <tr>
         <td>normAddedQueryRstd</td>
         <td>输出</td>
-        <td>LayerNorm中的encoderQuery标准差输出，用于反向。</td>
+        <td>LayerNorm中的encoderQuery标准差倒数输出，用于反向。</td>
         <td>(normAddedType=1 || normAddedType=2) 且 isTraining=true 时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
@@ -516,7 +516,7 @@ aclnnStatus aclnnNormRopeConcat(
       <tr>
         <td>normAddedKeyRstd</td>
         <td>输出</td>
-        <td>LayerNorm中的encoderKey标准差输出，用于反向。</td>
+        <td>LayerNorm中的encoderKey标准差倒数输出，用于反向。</td>
         <td>(normAddedType=1 || normAddedType=2) 且 isTraining=true 时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
@@ -623,7 +623,7 @@ aclnnStatus aclnnNormRopeConcat(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-  ```c++
+  ```cpp
   #include <algorithm>
   #include <cstdint>
   #include <iostream>
@@ -766,18 +766,18 @@ aclnnStatus aclnnNormRopeConcat(
       uint32_t encoderValueSeq = 3;
       uint32_t ropeSeq = 5;
       uint32_t ropeDim = 6;
-      float eps = 1e-5f;
-      uint32_t normType = 2;
-      uint32_t normAddedType = 2;
-      uint32_t ropeType = 1;
-      uint32_t concatOrder = 0;
+      double eps = 1e-5;
+      int64_t normType = 2;
+      int64_t normAddedType = 2;
+      int64_t ropeType = 1;
+      int64_t concatOrder = 0;
 
       std::vector<int64_t> queryShape = {batchSize, querySeq, headNum, headDim};
       std::vector<int64_t> keyShape = {batchSize, keySeq, headNum, headDim};
-      std::vector<int64_t> valueShape = {batchSize, keySeq, headNum, headDim};
+      std::vector<int64_t> valueShape = {batchSize, valueSeq, headNum, headDim};
       std::vector<int64_t> encoderQueryShape = {batchSize, encoderQuerySeq, headNum, headDim};
       std::vector<int64_t> encoderKeyShape = {batchSize, encoderKeySeq, headNum, headDim};
-      std::vector<int64_t> encoderValueShape = {batchSize, encoderKeySeq, headNum, headDim};
+      std::vector<int64_t> encoderValueShape = {batchSize, encoderValueSeq, headNum, headDim};
 
       std::vector<int64_t> normQueryWeightShape = {headDim};
       std::vector<int64_t> normQueryBiasShape = {headDim};
@@ -888,7 +888,7 @@ aclnnStatus aclnnNormRopeConcat(
 
       std::vector<float> queryHostData(batchSize * headNum * querySeq * headDim, 0.0);
       std::vector<float> keyHostData(batchSize * headNum * keySeq * headDim, 0.0);
-      std::vector<float> valueHostData(batchSize * headNum * keySeq * headDim, 0.0);
+      std::vector<float> valueHostData(batchSize * headNum * valueSeq * headDim, 0.0);
       std::vector<float> normQueryMeanHostData(batchSize * headNum * querySeq * 1, 0.0);
       std::vector<float> normQueryRstdHostData(batchSize * headNum * querySeq * 1, 0.0);
       std::vector<float> normKeyMeanHostData(batchSize * headNum * keySeq * 1, 0.0);

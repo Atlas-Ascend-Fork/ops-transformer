@@ -34,7 +34,7 @@
 
   self-attention（自注意力）利用输入样本自身的关系构建了一种注意力模型。其原理是假设有一个长度为$n$的输入样本序列$x$，$x$的每个元素都是一个$d$维向量，可以将每个$d$维向量看作一个token embedding，将这样一条序列经过3个权重矩阵变换得到3个维度为$n*d$的矩阵。
 
-  self-attention的计算公式一般定义如下，其中$Q、K、V$为输入样本的重要属性元素，是输入样本经过空间变换得到，且可以统一到一个特征空间中。公式及算子名称中的"Attention"为"self-attention"的简写。
+  self-attention的计算公式一般定义如下，其中$Q、K、V$为输入样本的重要属性元素，是输入样本经过空间变换得到，且可以统一到一个特征空间中。公式及算子名称中的“Attention”为“self-attention”的简写。
 
   $$
   Attention(Q,K,V)=Score(Q,K)V
@@ -492,7 +492,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <ul>
             <li>inputLayout为BSH时，shape为（1，prefix_S，H=KV_N*KV_D）</li>
             <li>inputLayout为BSND时，shape为（1，prefix_S，KV_N，KV_D）</li>
-            <li>input_layout为BNSD、BNSD_BSND时，shape为（1，KV_N，prefix_S，KV_D）</li>
+            <li>inputLayout为BNSD、BNSD_BSND时，shape为（1，KV_N，prefix_S，KV_D）</li>
         </ul>
         </td>
         <td>×</td>
@@ -514,7 +514,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <ul>
             <li>inputLayout为BSH时，shape为（1，prefix_S，H=KV_N*KV_D）</li>
             <li>inputLayout为BSND时，shape为（1，prefix_S，KV_N，KV_D）</li>
-            <li>input_layout为BNSD、BNSD_BSND时，shape为（1，KV_N，prefix_S，KV_D）</li>
+            <li>inputLayout为BNSD、BNSD_BSND时，shape为（1，KV_N，prefix_S，KV_D）</li>
         </ul>
         </td>
         <td>×</td>
@@ -660,7 +660,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <td>
         <ul>
             <li>数据类型与query的数据类型需满足数据类型推导规则。 </li>
-            <li>用户不特意指定时建议传入1.0。 </li>
+            <li>用户不特意指定时建议传入1/sqrt(d)，即d开根号的倒数。 </li>
             <li>建议根据模型和计算公式选择 (0, 1] 范围内的值，例如 1/sqrt(d)。较大值、零或负值在某些输入下可能引入数值溢出或精度异常，请结合实际场景验证。 </li>
         </ul>
         </td>
@@ -1235,7 +1235,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
     <td>int64</td>
   </tr>
   <tr>
-    <td rowspan="3">PostQuant参数组</td>
+    <td rowspan="2">PostQuant参数组</td>
     <td>quantScale2Optional</td>
     <td>INPUT(OPTIONAL)</td>
     <td>Tensor</td>
@@ -1244,11 +1244,6 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
     <td>quantOffset2Optional</td>
     <td>INPUT(OPTIONAL)</td>
     <td>Tensor</td>
-  </tr>
-  <tr>
-    <td>outType</td>
-    <td>ATTR(OPTIONAL)</td>
-    <td>int64</td>
   </tr>
   <tr>
     <td rowspan="2">Paged Attention参数组</td>
@@ -1533,8 +1528,8 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
 - 单参数约束
   - 公共
     - 入参pseType应满足以下条件：
-      - pseType必须为0
-      - pseType为1不支持FA推理场景，仅支持FA训练场景
+      - FA推理场景仅支持pseType=0
+      - pseType=1仅支持FA训练场景
     - 入参pseShift应满足以下条件：
       - tensor的数据类型应满足以下条件：
         - pseType为0时，且query的数据类型为FLOAT16或者INT8时，tensor的数据类型必须为FLOAT16
@@ -1830,7 +1825,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
   - 非量化
     - PostQuant场景下，当存在prefix时，仅支持输出attentionOut的数据类型为INT8
   - 伪量化
-    - PostQuant场景下，输出attenOut的数据类型仅支持与输入Key、Value数据类型相同
+    - PostQuant场景下，输出attentionOut的数据类型仅支持与输入Key、Value数据类型相同。
     - 当keyAntiquantMode和valueAntiquantMode为per-token或per-token使用page attention管理scale/offset，query数据类型为FP16/BF16且key/value数据类型为FLOAT8_E4M3FN时，不支持叠加后量化
 
 #### Paged Attention参数组
@@ -2139,19 +2134,19 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
       strcpy(layerOut, sLayerOut.c_str());
       int64_t sparseMode = 0;
       int64_t innerPrecise = 1;
-      int blockSize = 0;
-      int antiquantMode = 0;
+      int64_t blockSize = 0;
+      int64_t antiquantMode = 0;
       bool softmaxLseFlag = false;
-      int keyAntiquantMode = 0;
-      int valueAntiquantMode = 0;
-      int queryAntiquantMode = 0;
+      int64_t keyAntiquantMode = 0;
+      int64_t valueAntiquantMode = 0;
+      int64_t queryQuantMode = 0;
       // 3. 调用CANN算子库API
       uint64_t workspaceSize = 0;
       int64_t pseType = 0;
       aclOpExecutor* executor;
       // 调用第一段接口
       // actualSeqLengthsOptional和actualSeqLengthsKvOptional传入nullptr，使用shape中的Q_S=1和KV_S=16。
-      ret = aclnnFusedInferAttentionScoreV5GetWorkspaceSize(queryTensor, tensorKeyList, tensorValueList, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, numHeads, scaleValue, preTokens, nextTokens, layerOut, numKeyValueHeads, sparseMode, innerPrecise, blockSize, antiquantMode, softmaxLseFlag, keyAntiquantMode, valueAntiquantMode, queryAntiquantMode, pseType, outTensor, nullptr, &workspaceSize, &executor);
+      ret = aclnnFusedInferAttentionScoreV5GetWorkspaceSize(queryTensor, tensorKeyList, tensorValueList, nullptr, attenTensor, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, numHeads, scaleValue, preTokens, nextTokens, layerOut, numKeyValueHeads, sparseMode, innerPrecise, blockSize, antiquantMode, softmaxLseFlag, keyAntiquantMode, valueAntiquantMode, queryQuantMode, pseType, outTensor, nullptr, &workspaceSize, &executor);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnFusedInferAttentionScoreV5GetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
       // 根据第一段接口计算出的workspaceSize申请device内存
       void* workspaceAddr = nullptr;

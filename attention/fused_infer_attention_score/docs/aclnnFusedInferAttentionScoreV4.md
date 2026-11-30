@@ -35,7 +35,7 @@
 
     self-attention（自注意力）利用输入样本自身的关系构建了一种注意力模型。其原理是假设有一个长度为$n$的输入样本序列$x$，$x$的每个元素都是一个$d$维向量，可以将每个$d$维向量看作一个token embedding，将这样一条序列经过3个权重矩阵变换得到3个维度为$n*d$的矩阵。
 
-    self-attention的计算公式一般定义如下，其中$Q、K、V$为输入样本的重要属性元素，是输入样本经过空间变换得到，且可以统一到一个特征空间中。公式及算子名称中的"Attention"为"self-attention"的简写。
+    self-attention的计算公式一般定义如下，其中$Q、K、V$为输入样本的重要属性元素，是输入样本经过空间变换得到，且可以统一到一个特征空间中。公式及算子名称中的“Attention”为“self-attention”的简写。
 
     $$
     Attention(Q,K,V)=Score(Q,K)V
@@ -385,7 +385,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
             <li>不支持空Tensor。</li>
             <li>kv左padding场景key和value的搬运起点计算公式为：KV_S - kvPaddingSize - actualSeqLengthsKv。key和value的搬运终点计算公式为：KV_S - kvPaddingSize。其中key和value的搬运起点不能小于0，终点不能大于KV_S，否则结果将不符合预期。</li>
             <li>kv左padding场景kvPaddingSize小于0时将被置为0。</li>
-            <li>kv左padding场景需要与actualSeqLengths参数一起开启，否则默认为kv右padding场景。</li>
+            <li>kv左padding场景需要与actualSeqLengthsKv参数一起开启，否则默认为kv右padding场景。</li>
             <li>不支持Q为BF16/FP16、KV为INT4(INT32)的场景。</li>
         </ul>
         </td>
@@ -477,9 +477,9 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <td>ND</td>
         <td>
         <ul>
-            <li>input_layout为BSH时，shape为（1，prefix_S，H=KV_N*KV_D）</li>
-            <li>input_layout为BSND时，shape为（1，prefix_S，KV_N，KV_D）</li>
-            <li>input_layout为BNSD、BNSD_BSND时，shape为（1，KV_N，prefix_S，KV_D）</li>
+            <li>inputLayout为BSH时，shape为（1，prefix_S，H=KV_N*KV_D）</li>
+            <li>inputLayout为BSND时，shape为（1，prefix_S，KV_N，KV_D）</li>
+            <li>inputLayout为BNSD、BNSD_BSND时，shape为（1，KV_N，prefix_S，KV_D）</li>
         </ul>
         </td>
         <td>×</td>
@@ -494,9 +494,9 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <td>ND</td>
         <td>
         <ul>
-            <li>input_layout为BSH时，shape为（1，prefix_S，H=KV_N*KV_D）</li>
-            <li>input_layout为BSND时，shape为（1，prefix_S，KV_N，KV_D）</li>
-            <li>input_layout为BNSD、BNSD_BSND时，shape为（1，KV_N，prefix_S，KV_D）</li>
+            <li>inputLayout为BSH时，shape为（1，prefix_S，H=KV_N*KV_D）</li>
+            <li>inputLayout为BSND时，shape为（1，prefix_S，KV_N，KV_D）</li>
+            <li>inputLayout为BNSD、BNSD_BSND时，shape为（1，KV_N，prefix_S，KV_D）</li>
         </ul>
         </td>
         <td>×</td>
@@ -518,7 +518,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <td>
         <ul>
             <li>不支持空Tensor。</li>
-            <li>queryRope的数据类型、数据格式与query一致。</li>
+            <li>默认情况下，queryRope的数据类型、数据格式与query一致。MLA全量化场景下，queryRope的数据类型为BFLOAT16。</li>
             <li>queryRope和keyRope要求同时配置或同时不配置，不支持只配置其中一个。</li>
         </ul>
         </td>
@@ -534,7 +534,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <td>
         <ul>
             <li>不支持空Tensor。</li>
-            <li>keyRope的数据类型、数据格式与key一致。</li>
+            <li>默认情况下，keyRope的数据类型、数据格式与key一致。MLA全量化场景下，keyRope的数据类型为BFLOAT16。</li>
             <li>queryRope和keyRope要求同时配置或同时不配置，不支持只配置其中一个。</li>
         </ul>
         </td>
@@ -613,7 +613,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <td>preTokens</td>
         <td>可选输入</td>
         <td>用于稀疏计算，表示attention需要和前几个Token计算关联</td>
-        <td>input_layout=BSH、BSND、BNSD并且Q_S=1、QK_D=V_D、query_rope和key_rope不传的场景，该参数无效。</td>
+        <td>inputLayout=BSH、BSND、BNSD并且Q_S=1、QK_D=V_D、query_rope和key_rope不传的场景，该参数无效。</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -623,7 +623,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <td>nextTokens</td>
         <td>可选输入</td>
         <td>用于稀疏计算，表示attention需要和后几个Token计算关联</td>
-        <td>input_layout=BSH、BSND、BNSD并且Q_S=1、QK_D=V_D、query_rope和key_rope不传的场景，该参数无效。</td>
+        <td>inputLayout=BSH、BSND、BNSD并且Q_S=1、QK_D=V_D、query_rope和key_rope不传的场景，该参数无效。</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -635,7 +635,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <td>用于标识输入query、key、value的数据排布格式，当该字段包含“_”时，表示“输入layout_输出layout”</td>
         <td>
         <ul>
-            <li>支持配置的inputLayout包括BSH、BSND、TND、BNSD、NTD、BSH_BNSD、BSND_BNSD、BNSD_BSND、NTD_TND、BSH_NBSD、BSND_NBSD、BNSD_NBSD</li>
+            <li>支持配置的inputLayout包括BSH、BSND、TND、BNSD、NTD、BSH_BNSD、BSND_BNSD、BNSD_BSND、NTD_TND、TND_NTD、BSH_NBSD、BSND_NBSD、BNSD_NBSD</li>
             <li>inputLayout=BSH_BNSD、BSND_BNSD仅支持Q_D=K_D=V_D都等于64或128，或Q_D=K_D等于192，V_D等于128<br></li>
         </ul>
         </td>
@@ -938,26 +938,26 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <tbody>
         <tr>
             <td>0</td>
-            <td>defaultMask模式，如果attenmask未传入则不做mask操作，忽略preTokens和nextTokens；如果传入，则需要传入完整的attenmask矩阵，表示preTokens和nextTokens之间的部分需要计算</td>
+            <td>defaultMask模式，如果attenMask未传入则不做mask操作，忽略preTokens和nextTokens；如果传入，则需要传入完整的attenMask矩阵，表示preTokens和nextTokens之间的部分需要计算</td>
             <td>-</td>
         </tr>
         <tr>
             <td>1</td>
-            <td>allMask，必须传入完整的attenmask矩阵</td>
+            <td>allMask，必须传入完整的attenMask矩阵</td>
             <td>-</td>
         </tr>
         <tr>
             <td>2</td>
-            <td>leftUpCausal模式的mask，需要传入优化后的attenmask矩阵</td>
+            <td>leftUpCausal模式的mask，需要传入优化后的attenMask矩阵</td>
             <td rowspan="3">传入的attenMask为下三角矩阵，对角线全0。attenMask为nullptr或者传入的shape不正确报错。</td>
         </tr>
         <tr>
             <td>3</td>
-            <td>rightDownCausal模式的mask，对应以右顶点为划分的下三角场景，需要传入优化后的attenmask矩阵</td>
+            <td>rightDownCausal模式的mask，对应以右顶点为划分的下三角场景，需要传入优化后的attenMask矩阵</td>
         </tr>
         <tr>
             <td>4</td>
-            <td>band模式的mask，需要传入优化后的attenmask矩阵</td>
+            <td>band模式的mask，需要传入优化后的attenMask矩阵</td>
         </tr>
         <tr>
             <td>5</td>
@@ -993,7 +993,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
 
 <summary><a id="PagedAttention"></a>PagedAttention</summary>
 
-- PagedAttention的开启必要条件是blocktable存在且有效，同时key、value是按照blocktable中的索引在一片连续内存中排布，在该场景下key、value的inputLayout参数无效
+- PagedAttention的开启必要条件是blockTable存在且有效，同时key、value是按照blockTable中的索引在一片连续内存中排布，在该场景下key、value的inputLayout参数无效
 
 <!-- npu="910b" id7 -->
 - <term>Atlas A2系列产品</term>：
@@ -1059,7 +1059,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
 <blockquote>
 BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLOAT16和INT8均生效。<br>
 当前0、1为保留配置值，当计算过程中“参与计算的mask部分”存在某整行全为1的情况时，精度可能会有损失。此时可以尝试将该参数配置为2或3来开启行无效功能以提升精度，但是该配置会导致性能下降。<br>
-如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparse_mode为3，Sq > Skv场景。
+如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为3，Q_S > KV_S场景。
 </blockquote>
 
 <div style="overflow-x: auto;">
@@ -1242,7 +1242,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
             </tr>
             <tr>
                 <td>quantScale2</td>
-                <td>类型为FLOAT32/BFLOAT16,支持per-tensor/per-channel两种格式。
+                <td>类型为FLOAT32/BFLOAT16，支持per-tensor/per-channel两种格式。
                 </td>
             </tr>
             <tr>
@@ -1342,10 +1342,10 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
                     <li>输出为int8时，暂不支持sparse为band且preTokens/nextTokens为负数。</li>
                     <li>输出为int8时，入参quantOffset2传入非空指针和非空tensor值，并且sparseMode、preTokens和nextTokens满足以下条件，矩阵会存在某几行不参与计算的情况，导致计算结果误差，该场景会拦截（解决方案：如果希望该场景不被拦截，需要在FIA接口外部做后量化操作，不在FIA接口内部开启）：</li>
                         <ul>
-                        <li>sparseMode = 0，attenMaskOptional如果非空指针，每个batch actualSeqLengths — actualSeqLengthsKV - actualSharedPrefixLen - preTokens > 0或nextTokens < 0时，满足拦截条件</li>
+                        <li>sparseMode = 0，attenMaskOptional如果非空指针，每个batch actualSeqLengths — actualSeqLengthsKv - actualSharedPrefixLen - preTokens > 0或nextTokens < 0时，满足拦截条件</li>
                         <li>sparseMode = 1或2，不会出现满足拦截条件的情况</li>
-                        <li>sparseMode = 3，每个batch actualSeqLengthsKV + actualSharedPrefixLen - actualSeqLengths < 0，满足拦截条件</li>
-                        <li>sparseMode = 4，preTokens < 0或每个batch nextTokens + actualSeqLengthsKV + actualSharedPrefixLen - actualSeqLengths < 0时，满足拦截条件</li>
+                        <li>sparseMode = 3，每个batch actualSeqLengthsKv + actualSharedPrefixLen - actualSeqLengths < 0，满足拦截条件</li>
+                        <li>sparseMode = 4，preTokens < 0或每个batch nextTokens + actualSeqLengthsKv + actualSharedPrefixLen - actualSeqLengths < 0时，满足拦截条件</li>
                         </ul>
                     </ul>
                 </td>
@@ -1548,7 +1548,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
     </tr>
     <tr>
         <td rowspan="2">PagedAttention</td>
-        <td>blocktable</td>
+        <td>blockTable</td>
         <td>不为nullptr</td>
     </tr>
     <tr>
@@ -1737,12 +1737,12 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
         </tr>
         <tr>
             <td>keyAntiquantScaleOptional</td>
-            <td>FLOAT32;需与dequantScaleQueryOptional, valueAntiquantScaleOptional同时存在，不支持传入keyAntiquantOffsetOptional和valueAntiquantOffsetOptional;仅支持per-tensor模式</td>
+            <td>FLOAT32；需与dequantScaleQueryOptional、valueAntiquantScaleOptional同时存在，不支持传入keyAntiquantOffsetOptional和valueAntiquantOffsetOptional；仅支持per-tensor模式</td>
             <td>shape为(1)</td>
         </tr>
         <tr>
             <td>valueAntiquantScaleOptional</td>
-            <td>FLOAT32;需与dequantScaleQueryOptional, keyAntiquantScaleOptional同时存在，不支持传入keyAntiquantOffsetOptional和valueAntiquantOffsetOptional;仅支持per-tensor模式</td>
+            <td>FLOAT32；需与dequantScaleQueryOptional、keyAntiquantScaleOptional同时存在，不支持传入keyAntiquantOffsetOptional和valueAntiquantOffsetOptional；仅支持per-tensor模式</td>
             <td>shape为(1)</td>
         </tr>
         <tr>
@@ -1985,7 +1985,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
             </tr>
             <tr>
                 <td>innerPrecise</td>
-                <td>sparse_mode为0或1，并传入用户自定义Mask的情况下，建议开启行无效。</td>
+                <td>sparseMode为0或1，并传入用户自定义Mask的情况下，建议开启行无效。</td>
             </tr>
             <tr>
                 <td rowspan="2">prefix</td>
@@ -2046,11 +2046,11 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
                 </td>
             </tr>
             <tr>
-                <td colspan="2">query左padding场景不支持PagedAttention，不能与blocktable参数一起开启。</td>
+                <td colspan="2">query左padding场景不支持PagedAttention，不能与blockTable参数一起开启。</td>
             </tr>
             <tr>
                 <td rowspan="1">kv左padding场景：</td>
-                <td colspan="2">kv左padding场景不支持PagedAttention，不能与blocktable参数一起开启。</td>
+                <td colspan="2">kv左padding场景不支持PagedAttention，不能与blockTable参数一起开启。</td>
             </tr>
             <tr>
                 <td rowspan="3">INT8量化场景</td>
@@ -2351,7 +2351,7 @@ int main() {
     int64_t blockSize = 0;
     int64_t antiquantMode = 0;
     bool softmaxLseFlag = false;
-    int keyAntiquantMode = 0;
+    int64_t keyAntiquantMode = 0;
     int64_t valueAntiquantMode = 0;
     int64_t queryQuantMode = 0;
 

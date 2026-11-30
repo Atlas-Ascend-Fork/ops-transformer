@@ -152,7 +152,7 @@ aclnnStatus aclnnFlashAttentionScore(
       <tr>
         <td>paddingMaskOptional</td>
         <td>Optional input</td>
-        <td>Reserved parameter, currently unused.</td>
+        <td>Reserved parameter. The current implementation does not read this input; it can be set to nullptr.</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -195,9 +195,9 @@ aclnnStatus aclnnFlashAttentionScore(
       </tr>
       <tr>
         <td>keepProb</td>
-        <td>Optional input</td>
-        <td>Represents the proportion of 1s in dropMaskOptional.</td>
-        <td>Value range: (0, 1].</td>
+        <td>Input</td>
+        <td>Indicates the proportion of 1 in dropMaskOptional.</td>
+        <td>The value range is (0, 1]. Pass 1 when Dropout is disabled.</td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -286,7 +286,7 @@ aclnnStatus aclnnFlashAttentionScore(
       <tr>
         <td>softmaxOutOut</td>
         <td>Output</td>
-        <td>Reserved parameter, not used currently.</td>
+        <td>Reserved parameter, currently unused, and the interface does not write this output.</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -417,7 +417,7 @@ aclnnStatus aclnnFlashAttentionScore(
 - The shapes of the input key and value must be consistent except for D.
 - The N of query and the N of key/value can be unequal, but they must be in a proportional relationship, that is, Nq/Nkv must be a non-zero integer, with Nq in the value range of 1 to 256. When Nq/Nkv > 1, it is GQA (grouped-query attention); when Nkv = 1, it is MQA (multi-query attention). Unless otherwise specified in this document, N refers to Nq.
 - Constraints on data shapes, using BSND and BNSD of inputLayout as examples (in BSH and SBH, H = N * D), where:
-    - B: The value range is 1 to 2M. When prefixOptional is present, B supports a maximum of 2K.
+    - B: The value range is 1 to 2M. When prefixOptional is present, B supports a maximum of 2k.
     - N: ranges from 1 to 256.
     - S: ranges from 1 to 1M.
     - D: ranges from 1 to 768.
@@ -425,7 +425,7 @@ aclnnStatus aclnnFlashAttentionScore(
   - When the parameter differs for each batch, the shape is BNHSkv (H = 1024).
   - When the parameter is the same for each batch, the shape is 1NHSkv (H = 1024).
   - If this parameter is not used, nullptr can be passed in.
-- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 indicates invalid-row computation, which prevents precision loss caused by entire-row masks during computation but degrades performance. If the operator can detect an invalid-row use case, invalid-row computation is automatically enabled, for example, when sparseMode is 3 and Sq > Skv.
+- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables invalid-row computation, which prevents precision loss caused by entire-row masks during computation but degrades performance. If the operator can detect an invalid-row use case, invalid-row computation is automatically enabled, for example, when sparseMode is 0 or 2 and Sq > Skv.
 - The constraints of sparseMode are as follows:
   - When all attenMaskOptional shapes are smaller than 2048 and identical, it is recommended to use the default mode to reduce memory usage.
   - When configured as 0 or 4, ensure that attenMaskOptional is consistent with the ranges of preTokens and nextTokens.
@@ -433,7 +433,7 @@ aclnnStatus aclnnFlashAttentionScore(
   - When set to 1, 2, 3, 4, 5, or 6, the correct attenMaskOptional must be passed in; otherwise, the computation result will be incorrect. When attenMaskOptional is None, the sparseMode, preTokens, and nextTokens parameters do not take effect and the computation defaults to full computation.
   - If not explicitly specified, it is recommended to pass 0.
   - For details about different sparse modes, see [sparseMode Introduction](../../../docs/en/context/sparse_mode_introduction.md).
-- In some scenarios, if the computation workload is too large, the operator execution may time out (aicore error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
+- In some scenarios, if the computation workload is too large, the operator execution may time out (AI Core error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
 - In the prefixOptional sparse computation scenario (sparseMode = 5 or 6), when Sq > Skv, the N value range of prefix is [0, Skv]; when Sq <= Skv, the N value range of prefix is [Skv-Sq, Skv].
 - In the band scenario, preTokens and nextTokens must have an intersection.
 - When Sq in realShiftOptional is greater than 1024 and the shape is BNHS or 1NHS, Sq and Skv must have the same length.
@@ -587,7 +587,7 @@ int main() {
   int64_t nextTokens = 65536;
   int64_t headNum = 1;
   int64_t innerPrecise = 0;
-  int64_t sparseMode = 0;
+  int64_t sparseMode = 5;
 
   char layOut[5] = {'S', 'B', 'H', 0};
 

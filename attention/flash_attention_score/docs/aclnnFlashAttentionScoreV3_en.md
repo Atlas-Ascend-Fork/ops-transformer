@@ -35,12 +35,18 @@
 - Formula:
   The forward calculation formula of attention is as follows:
 
-  - When psetype is set to 1, the formula is the same as that of [aclnnFlashAttentionScore](./aclnnFlashAttentionScore_en.md).
+  - When pseType is set to 1, the formula is the same as that of [aclnnFlashAttentionScore](./aclnnFlashAttentionScore_en.md).
 
-  - When psetype is set to other values, the formula is as follows:
+  - When pseType is 0 or 2, the formula is as follows:
 
     $$
-    attention\_out=Dropout(Softmax(Mask(scale*(query*key^T) + pse),atten\_mask),keep\_prob)*value
+    attention\_out=Dropout(Softmax(Mask(scale*(query*key^T) + pse, atten\_mask),keep\_prob))*value
+    $$
+
+  - When pseType is 3, the formula is as follows:
+
+    $$
+    attention\_out=Dropout(Softmax(Mask(sqrt(scale*(query*key^T) + pse), atten\_mask),keep\_prob))*value
     $$
 
   The computation logic after adding **sink** is as follows, mainly modifying the relevant softmax_max and softmax_sum logic computation parts.
@@ -251,9 +257,9 @@ aclnnStatus aclnnFlashAttentionScoreV3(
       </tr>
       <tr>
         <td>keepProb</td>
-        <td>Optional input</td>
-        <td>Represents the ratio of 1 in dropMaskOptional.</td>
-        <td>Value range: (0, 1].</td>
+        <td>Input</td>
+        <td>Indicates the proportion of 1 in dropMaskOptional.</td>
+        <td>The value range is (0, 1]. Pass 1 when Dropout is disabled.</td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -352,7 +358,7 @@ aclnnStatus aclnnFlashAttentionScoreV3(
       <tr>
         <td>softmaxOutOut</td>
         <td>Output</td>
-        <td>Reserved parameter, currently unused.</td>
+        <td>Reserved parameter, currently unused, and the interface does not write this output.</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -484,11 +490,11 @@ aclnnStatus aclnnFlashAttentionScoreV3(
   - The data layout supports interpretation from multiple dimensions, where B (Batch) indicates the batch size of input samples, S (Seq-Length) indicates the sequence length of input samples, H (Head-Size) indicates the hidden layer size, N (Head-Num) indicates the number of heads, and D (Head-Dim) indicates the minimum unit size of the hidden layer, satisfying D = H/N.
   - B: The batchsize must be equal.
   - D: The head dimensions must satisfy (qD == kD && kD >= vD).
-  - input_layout must be consistent.
+  - inputLayout must be consistent.
 - The shapes of the input key and value must be consistent except for D.
 - Constraints on data shapes, using BSND and BNSD of inputLayout as examples (in BSH and SBH, H = N * D), where:
 
-  - B: The value range is 1 to 2M. When prefixOptional is present, B supports a maximum of 2K.
+  - B: The value range is 1 to 2M. When prefixOptional is present, B supports a maximum of 2k.
   - N: ranges from 1 to 256.
   - S: ranges from 1 to 1M.
   - D: ranges from 1 to 768.
@@ -497,7 +503,7 @@ aclnnStatus aclnnFlashAttentionScoreV3(
   - When the parameter is the same for each batch, the shape is 1NHSkv (H = 1024).
   - If pseType is 2 or 3, the data type must be FLOAT32, and the supported shapes are [B,N] or [N].
   - If this parameter is not enabled, pass nullptr to realShiftOptional and 1 to pseType.
-- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables invalid-row computation. This avoids precision loss caused by full-row masks during computation but degrades performance. If the operator can detect invalid rows (for example, sparseMode is 3 and Sq > Skv), invalid-row computation is enabled automatically.
+- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables invalid-row computation. This avoids precision loss caused by full-row masks during computation but degrades performance. If the operator can detect invalid rows (for example, sparseMode is 0 or 2 and Sq > Skv), invalid-row computation is enabled automatically.
 - Meaning of each pseType value
 
     | pseType     | Meaning                              |      Note   |
@@ -514,7 +520,7 @@ aclnnStatus aclnnFlashAttentionScoreV3(
   - When sparseMode is configured as 0 or 4, ensure that attenMaskOptional is consistent with the ranges of preTokens and nextTokens.
   - If not explicitly specified, it is recommended to pass 0.
   - For details about different sparse modes, see [sparseMode Introduction](../../../docs/en/context/sparse_mode_introduction.md).
-- In some scenarios, if the computation workload is too large, the operator execution may time out (aicore error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
+- In some scenarios, if the computation workload is too large, the operator execution may time out (AI Core error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
 - In the band scenario, preTokens and nextTokens must have an intersection.
 - In the prefixOptional sparse computation scenario (sparseMode = 5 or sparseMode = 6), when Sq > Skv, the N value range of prefix is [0, Skv]; when Sq <= Skv, the N value range of prefix is [Skv - Sq, Skv].
 - When Sq in realShiftOptional is greater than 1024 and the shape is BNHS or 1NHS, Sq and Skv must have the same length.

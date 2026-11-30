@@ -151,7 +151,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       <tr>
           <td>gradQueryOutput</td>
           <td>Input</td>
-          <td>Backward gradient value of the forward outputs query and encoderQuery of the network layer pair, corresponding to y in the formula.</td>
+          <td>Backward gradient value of the forward outputs query and encoderQuery of the network layer pair, corresponding to ∂L/∂y in the formula.</td>
           <td>When the encoderQuery parameter is nullptr, seqEncoderQuery is 0. The length size of headDim must be an even number in the range [1-1024].</td>
           <td>FLOAT32, FLOAT16, BFLOAT16</td>
           <td>ND</td>
@@ -161,7 +161,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       <tr>
           <td>gradKeyOutput</td>
           <td>Input</td>
-          <td>Backward gradient value of the forward outputs key and encoderKey of the network layer pair, corresponding to y in the formula.</td>
+          <td>Backward gradient value of the forward outputs key and encoderKey of the network layer pair, corresponding to ∂L/∂y in the formula.</td>
           <td>When the encoderKey parameter is nullptr, seqEncoderKey is 0. The data type remains consistent with parameter gradQueryOutput.</td>
           <td>FLOAT32, FLOAT16, BFLOAT16</td>
           <td>ND</td>
@@ -171,7 +171,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       <tr>
           <td>gradValueOutput</td>
           <td>Input</td>
-          <td>Backward gradient value of the forward output value (the result of concatenating value and its encoder part in concatOrder) in the network layer, corresponding to y in the formula.</td>
+          <td>Backward gradient value of the forward output value (the result of concatenating value and its encoder part in concatOrder) in the network layer, corresponding to ∂L/∂y in the formula.</td>
           <td>The interface has no encoderValue input. The length of seqValue is consistent with seqKey, and the length of seqEncoderValue is consistent with seqEncoderKey. The seq dimension of gradValueOutput equals seqValue + seqEncoderValue. The data type remains consistent with parameter gradQueryOutput.</td>
           <td>FLOAT32, FLOAT16, BFLOAT16</td>
           <td>ND</td>
@@ -252,7 +252,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
           <td>normKeyWeight</td>
           <td>Optional input</td>
           <td>Weight value for the normalization operation on the forward key, corresponding to γ in the formula. Passed in when LayerNorm normalization with affine transformation is performed on the image Query and Key.</td>
-          <td>The data type remains consistent with parameter gradQueryOutput.</td>
+          <td>Passed in when LayerNorm with affine transformation is applied to the image/text Query and Key. The data type must remain consistent with parameter gradQueryOutput.</td>
           <td>FLOAT32, FLOAT16, BFLOAT16</td>
           <td>ND</td>
           <td>[headDim]</td>
@@ -647,7 +647,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
 
   The following is sample code for calling the aclnn operator, for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-    ```c++
+    ```cpp
     #include <algorithm>
     #include <cstdint>
     #include <iostream>
@@ -786,10 +786,10 @@ aclnnStatus aclnnNormRopeConcatBackward(
         uint32_t encoderValueSeq = 3;
         uint32_t ropeSeq = 5;
         uint32_t ropeDim = 6;
-        uint32_t normType = 2;
-        uint32_t normAddedType = 2;
-        uint32_t ropeType = 1;
-        uint32_t concatOrder = 0;
+        int64_t normType = 2;
+        int64_t normAddedType = 2;
+        int64_t ropeType = 1;
+        int64_t concatOrder = 0;
 
         std::vector<int64_t> gradQueryOutputShape =  {batchSize, headNum, querySeq + encoderQuerySeq, headDim};
         std::vector<int64_t> gradKeyOutputShape =  {batchSize, headNum, keySeq + encoderKeySeq, headDim};
@@ -1009,7 +1009,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
         // 3. Call the CANN operator library API. Change it to the specific API name
         uint64_t workspaceSize = 0;
         aclOpExecutor* executor;
-        // Call the first-phase API of aclnnGeGluBackward
+        // Call the first-phase API of aclnnNormRopeConcatBackward
         ret = aclnnNormRopeConcatBackwardGetWorkspaceSize(
                 gradQueryOutput, gradKeyOutput, gradValueOutput, query, key, encoderQuery, encoderKey,
                 normQueryWeight, normQueryMean, normQueryRstd, normKeyWeight, normKeyMean, normKeyRstd,
@@ -1026,7 +1026,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
             ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
             CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret);
         }
-        // Call the second-phase API of aclnnGeGluBackward.
+        // Call the second-phase API of aclnnNormRopeConcatBackward.
         ret = aclnnNormRopeConcatBackward(workspaceAddr, workspaceSize, executor, stream);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnNormRopeConcatBackward failed. ERROR: %d\n", ret); return ret);
 
