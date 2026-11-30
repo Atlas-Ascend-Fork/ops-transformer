@@ -50,8 +50,10 @@ static ge::graphStatus InferShapeForMoeTokenPermuteWithRoutingMapGrad(gert::Infe
 
 static ge::graphStatus InferDataTypeForMoeTokenPermuteWithRoutingMapGrad(gert::InferDataTypeContext* context)
 {
-    context->SetOutputDataType(0, context->GetInputDataType(0));
-    context->SetOutputDataType(1, context->GetInputDataType(0));
+    const ge::DataType token_grad_dtype = context->GetInputDataType(0);
+    const ge::DataType probs_grad_dtype = context->GetInputDataType(1);
+    context->SetOutputDataType(0, token_grad_dtype);
+    context->SetOutputDataType(1, probs_grad_dtype == ge::DT_UNDEFINED ? token_grad_dtype : probs_grad_dtype);
     return GRAPH_SUCCESS;
 }
 

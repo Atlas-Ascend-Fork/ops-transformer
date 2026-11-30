@@ -102,7 +102,7 @@ TEST_F(MoeTokenPermuteWithRoutingMapGrad, infershape_missing_attrs)
     ExecuteTestCase(contextPara, ge::GRAPH_FAILED, {});
 }
 
-TEST_F(MoeTokenPermuteWithRoutingMapGrad, infershape_inferdtype)
+static void CheckInferDataType(ge::DataType inputProbsGradType, ge::DataType expectProbsGradType)
 {
     auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
     ASSERT_NE(spaceRegistry, nullptr);
@@ -112,7 +112,7 @@ TEST_F(MoeTokenPermuteWithRoutingMapGrad, infershape_inferdtype)
     ASSERT_NE(inferDtypeFunc, nullptr);
 
     ge::DataType inputPermutedTokenGrad = ge::DT_BF16;
-    ge::DataType inputPermutedProbsGrad = ge::DT_FLOAT;
+    ge::DataType inputPermutedProbsGrad = inputProbsGradType;
     ge::DataType inputSortedIndices = ge::DT_INT32;
     ge::DataType inputRoutingMap = ge::DT_INT8;
     ge::DataType outputTokensGrad = ge::DT_UNDEFINED;
@@ -134,5 +134,20 @@ TEST_F(MoeTokenPermuteWithRoutingMapGrad, infershape_inferdtype)
     ASSERT_NE(context, nullptr);
     EXPECT_EQ(inferDtypeFunc(context), ge::GRAPH_SUCCESS);
     EXPECT_EQ(context->GetOutputDataType(0), ge::DT_BF16);
-    EXPECT_EQ(context->GetOutputDataType(1), ge::DT_BF16);
+    EXPECT_EQ(context->GetOutputDataType(1), expectProbsGradType);
+}
+
+TEST_F(MoeTokenPermuteWithRoutingMapGrad, infershape_inferdtype_same_dtype)
+{
+    CheckInferDataType(ge::DT_BF16, ge::DT_BF16);
+}
+
+TEST_F(MoeTokenPermuteWithRoutingMapGrad, infershape_inferdtype_mixed_dtype)
+{
+    CheckInferDataType(ge::DT_FLOAT, ge::DT_FLOAT);
+}
+
+TEST_F(MoeTokenPermuteWithRoutingMapGrad, infershape_inferdtype_optional_probs_missing)
+{
+    CheckInferDataType(ge::DT_UNDEFINED, ge::DT_BF16);
 }
