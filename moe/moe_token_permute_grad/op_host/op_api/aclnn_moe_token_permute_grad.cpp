@@ -26,6 +26,8 @@ using namespace op;
 
 namespace MoeTokenPermuteGradCheck {
 
+constexpr size_t HIDDEN_DIM_INDEX = 1;
+
 static const std::initializer_list<op::DataType> MOE_GRAD_DTYPE_SUPPORT_LIST_X = {
     DataType::DT_FLOAT16, DataType::DT_BF16, DataType::DT_FLOAT};
 static const std::initializer_list<op::DataType> MOE_GRAD_DTYPE_SUPPORT_LIST_ROW_IDX = {DataType::DT_INT32};
@@ -62,13 +64,13 @@ static void checkShape(const aclTensor* permutedOutputGrad, const aclTensor* out
     }
     const auto& gradShape = permutedOutputGrad->GetViewShape();
     const auto& outShape = out->GetViewShape();
-    if (gradShape.GetDimNum() < 2 || outShape.GetDimNum() < 2) {
+    if (gradShape.GetDimNum() <= HIDDEN_DIM_INDEX || outShape.GetDimNum() <= HIDDEN_DIM_INDEX) {
         return;
     }
-    if (outShape.GetDim(1) != gradShape.GetDim(1)) {
+    if (outShape.GetDim(HIDDEN_DIM_INDEX) != gradShape.GetDim(HIDDEN_DIM_INDEX)) {
         OP_LOGW("Output hidden dimension mismatch: expected %ld, got %ld. Execution may write beyond the declared "
                 "output shape.",
-                gradShape.GetDim(1), outShape.GetDim(1));
+                gradShape.GetDim(HIDDEN_DIM_INDEX), outShape.GetDim(HIDDEN_DIM_INDEX));
     }
 }
 

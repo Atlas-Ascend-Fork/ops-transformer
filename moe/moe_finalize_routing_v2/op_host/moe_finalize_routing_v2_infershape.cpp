@@ -16,6 +16,7 @@
 #include <vector>
 #include "register/op_impl_registry.h"
 #include "log/log.h"
+#include "util/math_util.h"
 #include "platform/platform_info.h"
 #include "common/include/op_host/op_const_def_transformer.h"
 
@@ -341,7 +342,7 @@ static ge::graphStatus MoeCopyShapeInput2OutputWithIdx(gert::InferShapeContext* 
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus InferMx4Shape(gert::InferShapeContext* context, const gert::Shape& expandedX,
+static ge::graphStatus InferMx4Shape(const gert::InferShapeContext* context, const gert::Shape& expandedX,
                                      const gert::Shape& indices, int64_t h, gert::Shape* output)
 {
     const auto k = context->GetAttrs()->GetAttrPointer<int64_t>(ATTR_K);
@@ -370,7 +371,7 @@ static ge::graphStatus InferMx4Shape(gert::InferShapeContext* context, const ger
         }
     }
     if (!IsUnknownRank(scale)) {
-        const int64_t blocks = h == UNKNOWN_DIM_VALUE_ ? h : h / MXFP4_BLOCK_SIZE + (h % MXFP4_BLOCK_SIZE != 0);
+        const int64_t blocks = h == UNKNOWN_DIM_VALUE_ ? h : Ops::Base::CeilDiv(h, MXFP4_BLOCK_SIZE);
         OP_CHECK_IF(scale->GetDimNum() != SHAPE_SIZE + 1 || !IsValidShape(scale->GetDim(0), rows) ||
                         !IsValidShape(scale->GetDim(1), blocks) || !IsValidShape(scale->GetDim(2), SHAPE_SIZE) ||
                         scale->GetDim(0) < UNKNOWN_DIM_VALUE_ || scale->GetDim(1) < UNKNOWN_DIM_VALUE_,
