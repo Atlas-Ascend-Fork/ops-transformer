@@ -338,7 +338,7 @@ __aicore__ inline void EngramFetchGradArch35::LoadTilingData(const EngramFetchGr
     gradSubBatch_ = tilingData->gradSubBatch; // 一次GM加载到累加的粒度，scatter 阶段子批行数上限
     sortNumTileData_ = tilingData->sortNumTileData;
     sortTmpUbSize_ = tilingData->sortTmpUbSize;
-    chunkElems_ = tilingData->chunkElems; // 行太大时需要切分多个chunk，chunk元素数2048
+    chunkElems_ = tilingData->chunkElems; // 行太大时切分多 chunk；元素数由 host 按 UB 池预算自适应下发（2 的幂，≥128）
     aivNumTiling_ = tilingData->aivNum;
     sortCoreCnt_ = tilingData->sortCoreCnt;
 
@@ -351,7 +351,7 @@ __aicore__ inline void EngramFetchGradArch35::LoadTilingData(const EngramFetchGr
         uint32_t chunkFp32Stride =
             (chunkElems_ * sizeof(float) + Mc2Kernel::UB_ALIGN - 1U) / Mc2Kernel::UB_ALIGN * Mc2Kernel::UB_ALIGN;
         castBufBytes_ = (inputDtype_ != Mc2Kernel::ENGRAM_DT_FLOAT) ? chunkFp32Stride : 0U;
-        accumBufBytes_ = 2U * chunkFp32Stride; // accum使用双缓冲
+        accumBufBytes_ = Mc2Kernel::ACCUM_BUF_COPIES * chunkFp32Stride; // 累加行双缓冲份数单一权威
         // 必要的unique阶段大小; 非 fp32 输出再加 cast staging 双缓冲
         uniqueEntryBytes_ = Mc2Kernel::FLUSH_CAST_HEAD_BYTES +
                             ((outputDtype_ != Mc2Kernel::ENGRAM_DT_FLOAT) ? 2U * chunkFp32Stride : 0U);

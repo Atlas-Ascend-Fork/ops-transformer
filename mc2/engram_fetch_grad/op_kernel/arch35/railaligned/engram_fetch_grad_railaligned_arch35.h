@@ -319,6 +319,14 @@ __aicore__ inline void EngramFetchGradRailAlignedArch35::LoadTilingData(const En
     if (chunkElems_ > 0U) {
         uint32_t chunkFp32Stride = (chunkElems_ * sizeof(float) + UB_ALIGN - 1) / UB_ALIGN * UB_ALIGN;
         uniqueEntryBytes_ = FLUSH_CAST_HEAD_BYTES + ((outputDtype_ != ENGRAM_DT_FLOAT) ? 2U * chunkFp32Stride : 0U);
+        // 与非 rail 模板（engram_fetch_grad_arch35.h LoadTilingData chunk 分支）同口径：
+        // cast/accum 按 chunk fp32 行宽分配。此前缺这两项，C 阶段缓冲重绑时 cast 按 0（兜底
+        // UB_ALIGN）、accum 按 0 分配，scatter 累加路径（ProcessAccumRowChunk）向其中写
+        // chunkFp32Stride / 2*chunkFp32Stride 字节越界踩 UB，是 rail chunk 模式精度错乱根因。
+        // Host 预算（chunkMinNeed 中的 chunkFp32Stride 与 DOUBLE_BUFFER_NUM*chunkFp32Stride
+        // 两项）已为此留量，此处对齐消费。
+        castBufBytes_ = (inputDtype_ != ENGRAM_DT_FLOAT) ? chunkFp32Stride : 0U;
+        accumBufBytes_ = ACCUM_BUF_COPIES * chunkFp32Stride; // 累加行双缓冲份数单一权威（host 预算项同源）
     }
 }
 
@@ -539,14 +547,14 @@ __aicore__ inline void EngramFetchGradRailAlignedArch35::CalcCPhaseBufSizes()
 // unsort/行拷贝事件 ID 预取
 __aicore__ inline void EngramFetchGradRailAlignedArch35::InitEventIds()
 {
-    evMte2ToMte3_[0] = static_cast<int32_t>(tpipe_->AllocEventID<AscendC::HardEvent::MTE2_MTE3>());
-    evMte2ToMte3_[1] = static_cast<int32_t>(tpipe_->AllocEventID<AscendC::HardEvent::MTE2_MTE3>());
-    evMte3ToMte2_[0] = static_cast<int32_t>(tpipe_->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
-    evMte3ToMte2_[1] = static_cast<int32_t>(tpipe_->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
-    evCopy2To3_[0] = static_cast<int32_t>(tpipe_->AllocEventID<AscendC::HardEvent::MTE2_MTE3>());
-    evCopy2To3_[1] = static_cast<int32_t>(tpipe_->AllocEventID<AscendC::HardEvent::MTE2_MTE3>());
-    evCopy3To2_[0] = static_cast<int32_t>(tpipe_->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
-    evCopy3To2_[1] = static_cast<int32_t>(tpipe_->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
+    evMte2ToMte3_[0] = static_cast<int32_t>(tpipe_->FetchEventID(AscendC::HardEvent::MTE2_MTE3));
+    evMte2ToMte3_[1] = static_cast<int32_t>(tpipe_->FetchEventID(AscendC::HardEvent::MTE2_MTE3));
+    evMte3ToMte2_[0] = static_cast<int32_t>(tpipe_->FetchEventID(AscendC::HardEvent::MTE3_MTE2));
+    evMte3ToMte2_[1] = static_cast<int32_t>(tpipe_->FetchEventID(AscendC::HardEvent::MTE3_MTE2));
+    evCopy2To3_[0] = static_cast<int32_t>(tpipe_->FetchEventID(AscendC::HardEvent::MTE2_MTE3));
+    evCopy2To3_[1] = static_cast<int32_t>(tpipe_->FetchEventID(AscendC::HardEvent::MTE2_MTE3));
+    evCopy3To2_[0] = static_cast<int32_t>(tpipe_->FetchEventID(AscendC::HardEvent::MTE3_MTE2));
+    evCopy3To2_[1] = static_cast<int32_t>(tpipe_->FetchEventID(AscendC::HardEvent::MTE3_MTE2));
 }
 
 __aicore__ inline void EngramFetchGradRailAlignedArch35::InitBuffers(const EngramFetchGradTilingData* t)

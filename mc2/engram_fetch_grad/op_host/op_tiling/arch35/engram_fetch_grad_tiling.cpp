@@ -825,30 +825,66 @@ static void CalcFullRowSubBatch(EngramFetchGradTilingData& tilingData, const Uni
     tilingData.gradSubBatch = gradSubBatch;
 }
 
-// 分块模式：按 chunk 行容量与保守 flush cast 预留确定子批行数
+// 平台资源不足导致的 Tiling 失败属「合法输入下 Tiling 执行失败」，按 EZ1008 首报正式码；
+// 裸 OP_LOGE 的宏体写死 EZ9999 内部码，不可用于对外首报（与 mega_moe arch92 同口径）。
+static void ReportPlatformTilingFailure(const char* nodeName, const std::string& reason)
+{
+    OP_LOGE_WITHOUT_REPORT(nodeName, "%s", reason.c_str());
+    const std::vector<const char*> msgKey = {"opName", "reason"};
+    const std::vector<const char*> msgValue = {nodeName, reason.c_str()};
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", msgKey, msgValue);
+}
+
+// chunk 档位求解（rail/非 rail 共用，保证两路档位口径一致，避免手工同步分叉）：
+// 从 HIDDEN_CHUNK_ELEMS 逐级减半（保持 2 的幂）直至预算可容纳；降至 CHUNK_ELEMS_FLOOR 仍不足
+// 属平台资源不足，按 EZ1008 首报。kernel 侧按下发值动态分块（numChunks_ = ceil(hiddenDim/chunkElems)，
+// 尾块单独处理），各 chunk 缓冲（chunkIn/Out/Fp32Stride、castBuf、accumBuf、uniqueEntryBytes）随档位
+// 单调变小。成功时同步给出 gradSubBatch = GRAD_BUF_BYTES / chunkInStride（下限 1）。
+constexpr uint32_t CHUNK_ELEMS_FLOOR = 128U; // 性能下限：fp32 stride 512B，再小则 chunk 数爆炸
+constexpr uint32_t CHUNK_ELEMS_HALVING = 2U; // 逐级减半，保持 2 的幂
+static ge::graphStatus SolveChunkElems(const char* nodeName, int64_t bytesPerElem, int64_t hiddenDim,
+                                       uint64_t availableForPool, uint32_t& chunkElems, uint32_t& gradSubBatch)
+{
+    // UB 对齐上取整，uint32 域内直接计算即可：chunkElems ≤ HIDDEN_CHUNK_ELEMS、dtype 字宽 ≤ 8，
+    // 乘积远离 uint32 溢出；对齐并不吸收溢出，经 int64 中转再截回 uint32 只是把截断推后一步
+    auto alignUb = [](uint32_t bytes) {
+        return (bytes + Mc2Kernel::UB_ALIGN - 1U) / Mc2Kernel::UB_ALIGN * Mc2Kernel::UB_ALIGN;
+    };
+    chunkElems = Mc2Kernel::HIDDEN_CHUNK_ELEMS;
+    auto chunkNeed = [&alignUb](uint32_t elems) {
+        const uint32_t fp32Stride = alignUb(elems * sizeof(float));
+        // flush cast staging 按 fp32 stride 上界预留（保守；与 kernel 侧 LoadTilingData 同口径），
+        // 份数沿用 host 既有 DOUBLE_BUFFER_NUM；末项为 accum 双缓冲，与 kernel 侧 accumBufBytes_
+        // 同源取 Mc2Kernel::ACCUM_BUF_COPIES（此前字面 2U/DOUBLE_BUFFER_NUM/ACCUM_BUF_COPIES 三种写法并存）
+        const uint32_t chunkEntryBytes = Mc2Kernel::FLUSH_CAST_HEAD_BYTES + DOUBLE_BUFFER_NUM * fp32Stride;
+        return Mc2Kernel::GRAD_BUF_BYTES + chunkEntryBytes + fp32Stride + Mc2Kernel::ACCUM_BUF_COPIES * fp32Stride;
+    };
+    uint32_t chunkMinNeed = chunkNeed(chunkElems);
+    while (chunkMinNeed > availableForPool && chunkElems > CHUNK_ELEMS_FLOOR) {
+        chunkElems /= CHUNK_ELEMS_HALVING;
+        chunkMinNeed = chunkNeed(chunkElems);
+    }
+    if (chunkMinNeed > availableForPool) {
+        ReportPlatformTilingFailure(
+            nodeName, "chunk-mode UB pool overflow: need " + std::to_string(chunkMinNeed) + ", availableForPool " +
+                          std::to_string(availableForPool) + ", chunkElems=" + std::to_string(chunkElems) + " (floor=" +
+                          std::to_string(CHUNK_ELEMS_FLOOR) + ", hiddenDim=" + std::to_string(hiddenDim) + ")");
+        return ge::GRAPH_FAILED;
+    }
+    const uint32_t chunkInStride = alignUb(chunkElems * static_cast<uint32_t>(bytesPerElem));
+    gradSubBatch = Mc2Kernel::GRAD_BUF_BYTES / chunkInStride;
+    if (gradSubBatch < 1U) {
+        gradSubBatch = 1U;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+// 分块模式：按 UB 池预算自适应求解 chunk 档位与子批行数
 static ge::graphStatus CalcChunkModeSubBatch(const char* nodeName, int64_t bytesPerElem, uint32_t availableForPool,
                                              EngramFetchGradTilingData& tilingData)
 {
-    tilingData.chunkElems = Mc2Kernel::HIDDEN_CHUNK_ELEMS;
-    uint32_t chunkInStride = static_cast<uint32_t>(AlignTo(
-        static_cast<int64_t>(Mc2Kernel::HIDDEN_CHUNK_ELEMS) * bytesPerElem, static_cast<int64_t>(Mc2Kernel::UB_ALIGN)));
-    uint32_t chunkFp32Stride =
-        static_cast<uint32_t>(AlignTo(static_cast<int64_t>(Mc2Kernel::HIDDEN_CHUNK_ELEMS) * sizeof(float),
-                                      static_cast<int64_t>(Mc2Kernel::UB_ALIGN)));
-    // flush cast staging 按 fp32 stride 上界预留(保守; 与 kernel 侧 LoadTilingData 同口径)
-    uint32_t chunkEntryBytes = Mc2Kernel::FLUSH_CAST_HEAD_BYTES + DOUBLE_BUFFER_NUM * chunkFp32Stride;
-    uint32_t chunkMinNeed =
-        Mc2Kernel::GRAD_BUF_BYTES + chunkEntryBytes + chunkFp32Stride + DOUBLE_BUFFER_NUM * chunkFp32Stride;
-    OP_TILING_CHECK(
-        chunkMinNeed > availableForPool,
-        OP_LOGE(nodeName, "chunk-mode UB pool overflow: need %u, availableForPool %u", chunkMinNeed, availableForPool),
-        return ge::GRAPH_FAILED);
-    uint32_t chunkRows = Mc2Kernel::GRAD_BUF_BYTES / chunkInStride;
-    if (chunkRows < 1U) {
-        chunkRows = 1U;
-    }
-    tilingData.gradSubBatch = chunkRows;
-    return ge::GRAPH_SUCCESS;
+    return SolveChunkElems(nodeName, bytesPerElem, tilingData.hiddenDim, static_cast<uint64_t>(availableForPool),
+                           tilingData.chunkElems, tilingData.gradSubBatch);
 }
 
 // SortLib 排序段 tiling：核数预算校验 + tile 数/tile 容量/临时区尺寸推导
@@ -1800,23 +1836,11 @@ static ge::graphStatus CalcRailGradSubBatch(const char* nodeName, EngramFetchGra
         }
         tilingData.gradSubBatch = gradSubBatch;
     } else {
-        tilingData.chunkElems = Mc2Kernel::HIDDEN_CHUNK_ELEMS;
-        uint32_t chunkInStride = static_cast<uint32_t>(
-            AlignTo(static_cast<int64_t>(Mc2Kernel::HIDDEN_CHUNK_ELEMS) * bytesPerElem, Mc2Kernel::UB_ALIGN));
-        uint32_t chunkFp32Stride = static_cast<uint32_t>(
-            AlignTo(static_cast<int64_t>(Mc2Kernel::HIDDEN_CHUNK_ELEMS) * sizeof(float), Mc2Kernel::UB_ALIGN));
-        uint32_t chunkEntryBytes = Mc2Kernel::FLUSH_CAST_HEAD_BYTES + DOUBLE_BUFFER_NUM * chunkFp32Stride;
-        uint32_t chunkMinNeed =
-            Mc2Kernel::GRAD_BUF_BYTES + chunkEntryBytes + chunkFp32Stride + DOUBLE_BUFFER_NUM * chunkFp32Stride;
-        OP_TILING_CHECK(chunkMinNeed > pool.availableForPool,
-                        OP_LOGE(nodeName, "chunk-mode UB pool overflow: need %u, availableForPool %llu", chunkMinNeed,
-                                pool.availableForPool),
-                        return ge::GRAPH_FAILED);
-        uint32_t chunkRows = Mc2Kernel::GRAD_BUF_BYTES / chunkInStride;
-        if (chunkRows < 1U) {
-            chunkRows = 1U;
+        if (SolveChunkElems(nodeName, bytesPerElem, tilingData.hiddenDim, pool.availableForPool, tilingData.chunkElems,
+                            tilingData.gradSubBatch) != ge::GRAPH_SUCCESS) {
+            OP_LOGE_WITHOUT_REPORT(nodeName, "solve chunk elems failed.");
+            return ge::GRAPH_FAILED;
         }
-        tilingData.gradSubBatch = chunkRows;
     }
     return ge::GRAPH_SUCCESS;
 }

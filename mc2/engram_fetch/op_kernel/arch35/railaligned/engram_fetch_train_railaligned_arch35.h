@@ -521,10 +521,10 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::InitPipeAndBuffers()
                            (sFlowInts * static_cast<uint32_t>(sizeof(int32_t)) + UB_ALIGN - 1) / UB_ALIGN * UB_ALIGN);
     }
 
-    evCopy2To3_[0] = static_cast<int32_t>(tpipe_->AllocEventID<AscendC::HardEvent::MTE2_MTE3>());
-    evCopy2To3_[1] = static_cast<int32_t>(tpipe_->AllocEventID<AscendC::HardEvent::MTE2_MTE3>());
-    evCopy3To2_[0] = static_cast<int32_t>(tpipe_->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
-    evCopy3To2_[1] = static_cast<int32_t>(tpipe_->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
+    evCopy2To3_[0] = static_cast<int32_t>(tpipe_->FetchEventID(AscendC::HardEvent::MTE2_MTE3));
+    evCopy2To3_[1] = static_cast<int32_t>(tpipe_->FetchEventID(AscendC::HardEvent::MTE2_MTE3));
+    evCopy3To2_[0] = static_cast<int32_t>(tpipe_->FetchEventID(AscendC::HardEvent::MTE3_MTE2));
+    evCopy3To2_[1] = static_cast<int32_t>(tpipe_->FetchEventID(AscendC::HardEvent::MTE3_MTE2));
 }
 
 // S/F/O 三组（tiling 落表值优先，不一致按 1:2:2 比例兜底；分轨硬要求 ≥4 AIV——三组各 ≥1）
