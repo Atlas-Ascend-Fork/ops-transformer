@@ -247,12 +247,21 @@ ge::graphStatus ApplyRotaryPosEmbRegbaseTilingBaseClass::CheckShapeRelation()
                                                reason.c_str());
         return ge::GRAPH_FAILED;
     }
-    if (!(cosShape_.GetDim(dIdx) <= qShape_.GetDim(dIdx) && kShape_.GetDim(dIdx) <= qShape_.GetDim(dIdx))) {
-        std::string shapeMsg = ToString(cosShape_) + ", " + ToString(kShape_) + " and " + ToString(qShape_);
-        std::string reasonMsg = "The D axes of input cos and key can not be greater than the D axis of input query, "
+    if (cosShape_.GetDim(dIdx) > qShape_.GetDim(dIdx)) {
+        std::string shapeMsg = ToString(cosShape_) + " and " + ToString(qShape_);
+        std::string reasonMsg = "The D axis of input cos can not be greater than the D axis of input query, "
                                 "where D refers to the " +
                                 std::to_string(dIdx) + "th dim when the attr layout is " + layoutMap.at(layout_);
-        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "cos, key and query", shapeMsg.c_str(),
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "cos and query", shapeMsg.c_str(),
+                                               reasonMsg.c_str());
+        return ge::GRAPH_FAILED;
+    }
+    if (kShape_.GetDim(dIdx) != qShape_.GetDim(dIdx)) {
+        std::string shapeMsg = ToString(kShape_) + " and " + ToString(qShape_);
+        std::string reasonMsg = "The D axis of input key should be equal to the D axis of input query, "
+                                "where D refers to the " +
+                                std::to_string(dIdx) + "th dim when the attr layout is " + layoutMap.at(layout_);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "key and query", shapeMsg.c_str(),
                                                reasonMsg.c_str());
         return ge::GRAPH_FAILED;
     }

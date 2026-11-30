@@ -1875,3 +1875,26 @@ TEST_F(ApplyRotaryPosEmbTiling, arpe_fp16_small_BNSD_Ascend950_D64)
     std::vector<size_t> expectWorkspaces = {optiling::DEFAULT_WORKSPACE_SIZE};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, "", expectWorkspaces);
 }
+
+TEST_F(ApplyRotaryPosEmbTiling, arpe_fp16_kd_not_equal_qd_fail)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  // input info
+                                                  {{{24, 1, 11, 64}, {24, 1, 11, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 32}, {24, 1, 1, 32}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 64}, {24, 1, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 64}, {24, 1, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  // output info
+                                                  {{{24, 1, 11, 64}, {24, 1, 11, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 32}, {24, 1, 1, 32}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {// attr
+                                               {"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
