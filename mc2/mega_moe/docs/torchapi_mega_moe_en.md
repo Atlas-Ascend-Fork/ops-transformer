@@ -649,9 +649,9 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
 - `update_mask_buffer` updates only the local mask in the current process. The caller must ensure mask consistency across ranks. When a rank is restored (that is, the `masked` input is `False`), you must call `get_local_buffer_tensor` to clear the existing communication buffer flags of the operator. The sample code is as follows:
 
   ```python
-  symm_buffer.update_mask_buffer(0, False)  # Restore communication for rank 0.
-  symm_buffer.update_mask_buffer(1, False)  # Restore communication for rank 1.
-  local_buffer = symm_buffer.get_local_buffer_tensor(torch.uint8)
+  sym_buffer.update_mask_buffer(0, False)  # Restore communication for rank 0.
+  sym_buffer.update_mask_buffer(1, False)  # Restore communication for rank 1.
+  local_buffer = sym_buffer.get_local_buffer_tensor(torch.uint8)
   local_buffer.zero_()
   ```
 
@@ -713,7 +713,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>hidden</td>
         <td>int</td>
         <td>Required</td>
-        <td>Size of each token.</td>
+        <td>Hidden dimension of each token, that is, dim1 of x. Value range: 1024 ≤ hidden ≤ 8192.</td>
     </tr>
     <tr>
         <td>intermediate_hidden</td>
@@ -766,6 +766,9 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
 </tbody>
 </table>
 
+<!-- npu="A3,910b" id36 -->
+- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: require that `hidden % 512 == 0`.
+<!-- end id36 -->
 <!-- npu="A3" id32 -->
 - <term>Atlas A3 products</term>: after communication deduplication in the combine stage is enabled, the operator still performs capability validation and benefit gating internally. Infeasible configurations report an error or fall back automatically, and low-benefit shapes fall back silently. See Constraints.
 <!-- end id32 -->
@@ -961,7 +964,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>x_active_mask<sup>2</sup></td>
         <td>Tensor</td>
         <td>Optional</td>
-        <td>Indicates whether the token participates in communication.</td>
+        <td>Whether a token participates in communication (filters only routed tokens).</td>
         <td>int8</td>
         <td>ND</td>
         <td>(num_tokens, )</td>
@@ -1258,7 +1261,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
 - **Communicator constraints**:
     - The value of the `ep_world_size` parameter must be consistent across all devices.
     <!-- npu="A3,910b" id30 -->
-    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: the communicator buffer size must be consistent. `ccl_buffer_size` is the **total size** (in Bytes) of the CCL communication buffer allocated on HBM. It consists of two equal-sized spaces, **windowIn** and **windowOut**. During verification, the size of a single space, `ccl_buffer_size / 2`, must satisfy:
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: the communicator buffer size must be consistent. `ccl_buffer_size` is the **total size** (in Bytes) of the CCL communication buffer allocated on HBM. It consists of two equal-sized spaces, `windowIn` and `windowOut`. During verification, the size of a single space, `ccl_buffer_size / 2`, must satisfy:
 
         $$ccl\_buffer\_size\ /\ 2 \ge \mathrm{offsetTokenPerExpert} + \mathrm{offsetTensor} + \mathrm{offsetFlag} + 10\,\mathrm{MB}$$
     <!-- end id30 -->
@@ -1335,7 +1338,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
     - `num_tokens` must be consistent across devices. Value range: `1 ≤ num_tokens ≤ num_max_tokens_per_rank`.
     - `ep_world_size`: values `2`, `4`, `8`, `16`, `32`, `48`, `64`, `96`, `128`.
     - `num_experts`: value range `world_size ≤ num_experts ≤ 1024`, and `num_experts % ep_world_size == 0`.
-    - `num_experts_per_rank`: value range `1 ≤ num_experts_per_rank ≤ 128`, and `num_experts_per_rank = num_experts / world_size`.
+    - `num_experts_per_rank`: value range `1 ≤ num_experts_per_rank ≤ 128`, and `num_experts_per_rank = num_experts / ep_world_size`.
     - `num_max_tokens_per_rank`: value range `1 ≤ num_max_tokens_per_rank < +∞`.
     - `max_recv_token_num` must be greater than 0. A value of 0 indicates automatic computation, using the formula `num_tokens × ep_world_size × min(num_topk, local_moe_expert_num)`.
     - `num_topk`: value range `1 ≤ num_topk ≤ 16`.
@@ -1456,7 +1459,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
     - The data type of y is the same as that of x.
     - The output dimension of Linear1 in l1_weights must be 2 × intermediate_hidden, and the input dimension of l2_weights must be intermediate_hidden.
     - l1_weights_sf and l2_weights_sf cannot be null pointers.
-    - local_moe_expert_num = num_experts / ep_world_size. When the shared expert is enabled, shared_expert_num_per_rank = shared_l1_weights.dim0 and num_experts_per_rank = shared_expert_num_per_rank + local_moe_expert_num. When the shared expert is disabled, shared_expert_num_per_rank = 0.
+    - local_moe_expert_num = num_experts / ep_world_size. When the shared expert is enabled, shared_expert_num_per_rank = shared_l1_weights.dim0 and num_experts_per_rank = num_experts / ep_world_size (the same value as local_moe_expert_num, excluding shared experts). When the shared expert is disabled, shared_expert_num_per_rank = 0.
     - shared_expert_num_per_rank range: [0, 4].
     - topo_type is automatically derived from the communicator context. 0 indicates the MTE topology, and 1 indicates the URMA cross-SuperPoD topology.
     - Under the URMA topology, `activation` does not support "swiglustep" or "swigluoai".
@@ -1466,9 +1469,9 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
     - The data type of topk_weights supports only BF16 or FP32.
 
     - **MXFP quantization use case constraints**:
-        - The logical shape of l1_weights is (local_moe_expert_num, 2 × intermediate_hidden, hidden), and the logical shape of l2_weights is (local_moe_expert_num, hidden, intermediate_hidden). FLOAT4_E2M1 weights are packed as uint8 on the PyTorch side. The corresponding physical shapes are (local_moe_expert_num, 2 × intermediate_hidden, hidden / 2) and (local_moe_expert_num, hidden, intermediate_hidden / 2).
+        - The logical shape of l1_weights is (local_moe_expert_num, 2 × intermediate_hidden, hidden). Under the gated activation, the logical shape of l2_weights is (local_moe_expert_num, hidden, intermediate_hidden); under "gelu", it is (local_moe_expert_num, hidden, 2 × intermediate_hidden). FLOAT4_E2M1 weights are packed as uint8 on the PyTorch side. The corresponding physical shapes are (local_moe_expert_num, 2 × intermediate_hidden, hidden / 2) and (local_moe_expert_num, hidden, intermediate_hidden / 2).
         - The shape of l1_weights_sf is (local_moe_expert_num, 2 × intermediate_hidden, CeilDiv(hidden, 64), 2), where CeilDiv(hidden, 64) = ⌈hidden / 64⌉ = ⌊(hidden + 63) / 64⌋.
-        - The shape of l2_weights_sf is (local_moe_expert_num, hidden, CeilDiv(intermediate_hidden, 64), 2), where CeilDiv(intermediate_hidden, 64) = ⌈intermediate_hidden / 64⌉ = ⌊(intermediate_hidden + 63) / 64⌋.
+        - Under the gated activation, the shape of l2_weights_sf is (local_moe_expert_num, hidden, CeilDiv(intermediate_hidden, 64), 2); under "gelu", it is (local_moe_expert_num, hidden, CeilDiv(2 × intermediate_hidden, 64), 2), where CeilDiv(intermediate_hidden, 64) = ⌈intermediate_hidden / 64⌉ = ⌊(intermediate_hidden + 63) / 64⌋.
         - The logical shape of shared_l1_weights is (shared_expert_num_per_rank, 2 × intermediate_hidden, hidden), and the logical shape of shared_l2_weights is (shared_expert_num_per_rank, hidden, intermediate_hidden). FLOAT4_E2M1 weights are passed in as uint8-packed data on the PyTorch side, and the corresponding physical shapes are (shared_expert_num_per_rank, 2 × intermediate_hidden, hidden / 2) and (shared_expert_num_per_rank, hidden, intermediate_hidden / 2).
         - The shape of shared_l1_weights_sf is (shared_expert_num_per_rank, 2 × intermediate_hidden, CeilDiv(hidden, 64), 2), and the shape of shared_l2_weights_sf is (shared_expert_num_per_rank, hidden, CeilDiv(intermediate_hidden, 64), 2).
         - The dim3 of l1_weights_sf and the dim3 of l2_weights_sf must be 2.
@@ -1609,7 +1612,7 @@ Defaults to a deterministic implementation.
             return weight.to(torch.float8_e5m2).npu()
         packed_weight = pack_fp4(weight).npu()
         if gmm_x_dtype == torch_npu.float4_e2m1fn_x2:
-            return torch_npu.npu_format_cast(packed_weight, 29)
+            return torch_npu.npu_format_cast(packed_weight, 29)  # 29 = FORMAT_FRACTAL_NZ_C0_32 format enum.
         return torch_npu.npu_format_cast(
             packed_weight, 29,
             customize_dtype=gmm_x_dtype,

@@ -654,9 +654,9 @@ sym_buffer.update_group(group) -> None
 - `update_mask_buffer` 只更新当前进程中的本地掩码，各 rank 的掩码一致性由调用者保证。当恢复 rank，即 `masked` 输入为 `False` 时，必须调用 `get_local_buffer_tensor` 清空算子现存通信缓冲区标志位。样例如下：
 
   ```python
-  symm_buffer.update_mask_buffer(0, False)  # 恢复 rank 0 通信
-  symm_buffer.update_mask_buffer(1, False)  # 恢复 rank 1 通信
-  local_buffer = symm_buffer.get_local_buffer_tensor(torch.uint8)
+  sym_buffer.update_mask_buffer(0, False)  # 恢复 rank 0 通信
+  sym_buffer.update_mask_buffer(1, False)  # 恢复 rank 1 通信
+  local_buffer = sym_buffer.get_local_buffer_tensor(torch.uint8)
   local_buffer.zero_()
   ```
 
@@ -718,7 +718,7 @@ sym_buffer.update_group(group) -> None
         <td>hidden</td>
         <td>int</td>
         <td>必选</td>
-        <td>每个token大小。</td>
+        <td>每个token的隐藏层维度，即x的dim1。取值范围为1024≤hidden≤8192。</td>
     </tr>
     <tr>
         <td>intermediate_hidden</td>
@@ -771,6 +771,9 @@ sym_buffer.update_group(group) -> None
 </tbody>
 </table>
 
+<!-- npu="A3,910b" id36 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：要求`hidden % 512 == 0`。
+<!-- end id36 -->
 <!-- npu="A3" id32 -->
 - <term>Atlas A3系列产品</term>：开启combine阶段通信去重后，算子内部仍有能力校验与收益门控（不可行配置报错或自动回退、低收益形状静默回退，详见约束说明）。
 <!-- end id32 -->
@@ -995,7 +998,7 @@ sym_buffer.update_group(group) -> None
         <td>x_active_mask<sup>2</sup></td>
         <td>Tensor</td>
         <td>可选</td>
-        <td>表示token是否参与通信。</td>
+        <td>表示token是否参与通信（仅筛选路由token）。</td>
         <td>int8</td>
         <td>ND</td>
         <td>(num_tokens, )</td>
@@ -1314,7 +1317,7 @@ sym_buffer.update_group(group) -> None
 - **通信域约束**：
     - 所有卡的`ep_world_size`参数取值需保持一致。
     <!-- npu="A3,910b" id30 -->
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：通信域缓存区大小应当一致。`ccl_buffer_size` 为 HBM 上分配的 CCL 通信缓冲区**总大小**（Bytes），包含等大小的 **windowIn** 和 **windowOut** 两块空间，校验时以单个空间 `ccl_buffer_size / 2` 为准，需满足：
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：通信域缓存区大小应当一致。`ccl_buffer_size` 为 HBM 上分配的 CCL 通信缓冲区**总大小**（Bytes），包含等大小的 `windowIn` 和 `windowOut` 两块空间，校验时以单个空间 `ccl_buffer_size / 2` 为准，需满足：
 
         $$ccl\_buffer\_size\ /\ 2 \ge \mathrm{offsetTokenPerExpert} + \mathrm{offsetTensor} + \mathrm{offsetFlag} + 10\,\mathrm{MB}$$
     <!-- end id30 -->
@@ -1391,7 +1394,7 @@ sym_buffer.update_group(group) -> None
     - 各卡 `num_tokens` 需保持一致，取值范围为 `1 ≤ num_tokens ≤ num_max_tokens_per_rank`。
     - `ep_world_size`：取值为 `2`、`4`、`8`、`16`、`32`、`48`、`64`、`96`、`128`。
     - `num_experts`：取值范围为`world_size ≤ num_experts ≤ 1024`，且 `num_experts % ep_world_size == 0`。
-    - `num_experts_per_rank`：取值范围为 `1 ≤ num_experts_per_rank ≤ 128`，且 `num_experts_per_rank = num_experts / world_size`。
+    - `num_experts_per_rank`：取值范围为 `1 ≤ num_experts_per_rank ≤ 128`，且 `num_experts_per_rank = num_experts / ep_world_size`。
     - `num_max_tokens_per_rank`：取值范围为 `1 ≤ num_max_tokens_per_rank < +∞`。
     - `max_recv_token_num` 需大于0，输入0表示自动计算，公式为 `num_tokens × ep_world_size × min(num_topk, local_moe_expert_num)`。
     - `num_topk`：取值范围为 `1 ≤ num_topk ≤ 16`。
@@ -1522,10 +1525,10 @@ sym_buffer.update_group(group) -> None
             - **combine量化**：combine_quant_mode必须为0（combine不量化）。combine_comm_mode = 1不支持与combine侧MX量化（combine_quant_mode = 3或4）叠加。
             - **预量化x**：combine_comm_mode = 1、topk_weights_type = 0、预量化x，这三者不能同时成立。此处的预量化x指预量化直通场景（dispatch_quant_mode = 0且dispatch_quant_out_dtype为FLOAT8_E5M2、float8_e4m3fn或torch_npu.float4_e2m1fn_x2）下传入的已量化x。开启combine卡内去重又要用预量化x时，请把topk_weights_type置为1（topk_weights_type = 1叠加预量化x是支持的，被拦截的只有topk_weights_type = 0这一种组合）。
             - **单卡token数上限**：num_max_tokens_per_rank ≤ 128 × min(512, ⌊4608 / num_topk⌋)。该上限来自去重预处理（prepass）在UB上的分块容量，num_topk越大上限越小。常用取值：num_topk ≤ 9时上限65536，num_topk = 16时上限36864，num_topk = 32时上限18432。超限时报错会直接给出当前num_topk下的具体上限值。
-        - combine_comm_mode = 1时，同一token在同一张卡上的多个专家输出改为在该卡按float32累加后一次转bfloat16发送，累加顺序与中间取整次数与关闭态不同，因此y与combine_comm_mode = 0的结果不逐位相同。偏差来源是bfloat16累加顺序与中间取整次数的差异，在存在数值抵消的元素上相对偏差可能明显放大；需要与关闭态逐位一致时请使用combine_comm_mode = 0，切换该开关后请按目标形状重新做精度验证。
+        - combine_comm_mode = 1时，同一token在同一张卡上的多个专家输出改为在该卡按float32累加后一次转bfloat16发送，累加顺序与中间取整次数均与关闭态不同，因此y与combine_comm_mode = 0的结果不逐位相同。偏差来源是bfloat16累加顺序与中间取整次数的差异，在存在数值抵消的元素上相对偏差可能明显放大；需要与关闭态逐位一致时请使用combine_comm_mode = 0，切换该开关后请按目标形状重新做精度验证。
     - 门控激活下l1_weights的Linear1输出维等于2 × intermediate_hidden、l2_weights的输入维等于intermediate_hidden；"gelu"下l1_weights的Linear1输出维等于2 × intermediate_hidden、l2_weights的输入维等于2 × intermediate_hidden。不满足时算子在tiling阶段报错。
     - A8W8-FP、A8W4-FP、A4W4-FP场景下l1_weights_sf和l2_weights_sf不可为None；A16W16场景下两者必须传入None，传入非空张量时算子在tiling阶段报错。
-    - local_moe_expert_num = num_experts / ep_world_size；启用共享专家时，shared_expert_num_per_rank = shared_l1_weights.dim0；num_experts_per_rank = shared_expert_num_per_rank + local_moe_expert_num，未启用共享专家时 shared_expert_num_per_rank = 0。
+    - local_moe_expert_num = num_experts / ep_world_size；启用共享专家时，shared_expert_num_per_rank = shared_l1_weights.dim0；num_experts_per_rank = num_experts / ep_world_size（与 local_moe_expert_num 同值，不含共享专家），未启用共享专家时 shared_expert_num_per_rank = 0。
     - shared_expert_num_per_rank范围 [0, 4]。
     - topo_type由通信域上下文自动推导。0表示MTE拓扑，1表示URMA跨超节点拓扑，2表示域内URMA、域间RoCE的混合拓扑。
     - URMA+RoCE混合拓扑要求UB域等宽且域内group rank连续，rank_num_per_server表示每个UB域的rank数，取值范围[1, ep_world_size]且必须整除ep_world_size（该校验对topo_type = 1与2同时生效），不满足时算子在tiling阶段报错；域内使用UB_CTP，域间使用RoCE，由extension查询RankGraph决定，不按物理主机数推断。支持combine_comm_mode=0（普通回传）或2（Server内归约及域间二级回传）；模式2要求combine_quant_mode=0，域内贡献通过URMA WriteWithNotifyNbi发送，域间聚合结果通过RoCE batch WriteNbi回传。
@@ -1537,9 +1540,9 @@ sym_buffer.update_group(group) -> None
     - topk_weights数据类型仅支持BF16或FP32。
 
     - **MXFP量化场景约束**：
-        - l1_weights的逻辑shape为(local_moe_expert_num, 2 × intermediate_hidden, hidden)，l2_weights的逻辑shape为(local_moe_expert_num, hidden, intermediate_hidden)。FLOAT4_E2M1权重在PyTorch侧以uint8打包传入，对应的物理shape分别为(local_moe_expert_num, 2 × intermediate_hidden, hidden / 2)和(local_moe_expert_num, hidden, intermediate_hidden / 2)。
+        - l1_weights的逻辑shape为(local_moe_expert_num, 2 × intermediate_hidden, hidden)，l2_weights的逻辑shape在门控激活下为(local_moe_expert_num, hidden, intermediate_hidden)，在"gelu"激活下为(local_moe_expert_num, hidden, 2 × intermediate_hidden)。FLOAT4_E2M1权重在PyTorch侧以uint8打包传入，对应的物理shape分别为(local_moe_expert_num, 2 × intermediate_hidden, hidden / 2)和(local_moe_expert_num, hidden, intermediate_hidden / 2)。
         - l1_weights_sf shape为(local_moe_expert_num, 2 × intermediate_hidden, CeilDiv(hidden, 64), 2)，CeilDiv(hidden, 64) = ⌈hidden / 64⌉ = ⌊(hidden + 63) / 64⌋。
-        - l2_weights_sf shape为(local_moe_expert_num, hidden, CeilDiv(intermediate_hidden, 64), 2)，CeilDiv(intermediate_hidden, 64) = ⌈intermediate_hidden / 64⌉ = ⌊(intermediate_hidden + 63) / 64⌋。
+        - l2_weights_sf shape在门控激活下为(local_moe_expert_num, hidden, CeilDiv(intermediate_hidden, 64), 2)，在"gelu"激活下为(local_moe_expert_num, hidden, CeilDiv(2 × intermediate_hidden, 64), 2)，CeilDiv(intermediate_hidden, 64) = ⌈intermediate_hidden / 64⌉ = ⌊(intermediate_hidden + 63) / 64⌋。
         - shared_l1_weights的逻辑shape为(shared_expert_num_per_rank, 2 × intermediate_hidden, hidden)，shared_l2_weights的逻辑shape为(shared_expert_num_per_rank, hidden, intermediate_hidden)。FLOAT4_E2M1权重在PyTorch侧以uint8打包传入，对应的物理shape分别为(shared_expert_num_per_rank, 2 × intermediate_hidden, hidden / 2)和(shared_expert_num_per_rank, hidden, intermediate_hidden / 2)。
         - shared_l1_weights_sf shape为(shared_expert_num_per_rank, 2 × intermediate_hidden, CeilDiv(hidden, 64), 2)，shared_l2_weights_sf shape为(shared_expert_num_per_rank, hidden, CeilDiv(intermediate_hidden, 64), 2)。
         - l1_weights_sf的dim3和l2_weights_sf的dim3必须等于2。
@@ -1762,7 +1765,7 @@ sym_buffer.update_group(group) -> None
             return weight.to(torch.float8_e5m2).npu()
         packed_weight = pack_fp4(weight).npu()
         if gmm_x_dtype == torch_npu.float4_e2m1fn_x2:
-            return torch_npu.npu_format_cast(packed_weight, 29)
+            return torch_npu.npu_format_cast(packed_weight, 29)  # 29 = FORMAT_FRACTAL_NZ_C0_32 格式枚举
         return torch_npu.npu_format_cast(
             packed_weight, 29,
             customize_dtype=gmm_x_dtype,
