@@ -118,7 +118,7 @@ aclnnStatus aclnnMhcSinkhorn(
   | 返回值 | 错误码 | 描述 |
   |:--- |:--- |:--- |
   | ACLNN_ERR_PARAM_NULLPTR | 161001 | 必选参数（x/output）或输出参数（workspaceSize/executor）为空指针。 |
-  | ACLNN_ERR_PARAM_INVALID | 161002 | 1. x的数据类型/格式非FLOAT32/ND；<br>2. numIters超出1~100范围；<br>3. n值非4/6/8；<br>4. normOut/sumOut不为空时，其元素总数或格式不符合要求。 |
+  | ACLNN_ERR_PARAM_INVALID | 161002 | 1. x或output的数据类型非FLOAT32，或x与output数据格式不一致；<br>2. numIters超出1~100范围；<br>3. n值非4/6/8；<br>4. normOut/sumOut不为空时，其元素总数或维度不符合要求；<br>5. x为空Tensor（shape任一维度为0）。 |
   | ACLNN_ERR_RUNTIME_ERROR | 361001 | 调用NPU Runtime接口申请内存/创建Tensor失败。 |
 
 ## aclnnMhcSinkhorn
@@ -145,10 +145,10 @@ aclnnStatus aclnnMhcSinkhorn(
 - 公共约束
 
   1. 输入约束：
-     - 输入Tensor `x`为空，报错`ACLNN_ERR_PARAM_NULLPTR`。
-     - 所有输入/输出Tensor的数据格式仅支持`ACL_FORMAT_ND`。
+     - `x`为空指针时，报错`ACLNN_ERR_PARAM_NULLPTR`。
+     - x与output的数据格式须一致，否则报错`ACLNN_ERR_PARAM_INVALID`。
      - 仅支持`FLOAT32`数据类型，不支持其他精度（如FLOAT16/DOUBLE）。
-     - normOut和sumOut为可选参数，可传空指针；传空指针时不输出对应结果。不为空时，normOut的元素总数须为`2*numIters*T*n*8`，sumOut的元素总数须为`2*numIters*T*8`（其中`T`为输入合并后的batch数：3维时`T=x.shape[0]`，4维时`T=x.shape[0]*x.shape[1]`；`n`为矩阵维度，取值4/6/8；`8`为n按8对齐后的值），且格式须为`ACL_FORMAT_ND`，否则报错`ACLNN_ERR_PARAM_INVALID`。
+     - normOut和sumOut为可选参数，可传空指针；传空指针时不输出对应结果。不为空时，normOut的元素总数须为`2*numIters*T*n*8`，sumOut的元素总数须为`2*numIters*T*8`（其中`T`为输入合并后的batch数：3维时`T=x.shape[0]`，4维时`T=x.shape[0]*x.shape[1]`；`n`为矩阵维度，取值4/6/8；`8`为n按8对齐后的值），否则报错`ACLNN_ERR_PARAM_INVALID`。
      - 输入数据包含-inf/inf/nan时，输出结果均为nan。
   2. 内存约束：
      - Workspace内存需在Device侧申请，且大小需严格匹配第一段接口返回值。

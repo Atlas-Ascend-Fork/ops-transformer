@@ -220,3 +220,82 @@ TEST_F(MhcSinkhornBackwardOpapiUt, aclnn_mhc_sinkhorn_backward_large_t)
     aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
     EXPECT_EQ(aclRet, ACL_SUCCESS);
 }
+
+// T=128 n=4时，normOut单位迭代元素数为2*4*8*128=8192，sumOut为2*8*128=2048
+TEST_F(MhcSinkhornBackwardOpapiUt, aclnn_mhc_sinkhorn_backward_norm_size_not_divisible)
+{
+    auto gradOutput = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto normOut = TensorDesc({81912}, ACL_FLOAT, ACL_FORMAT_ND); // 81920-8，不能被8192整除
+    auto sumOut = TensorDesc({20480}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto out = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+
+    auto ut = OP_API_UT(aclnnMhcSinkhornBackward, INPUT(gradOutput, normOut, sumOut), OUTPUT(out));
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(MhcSinkhornBackwardOpapiUt, aclnn_mhc_sinkhorn_backward_norm_size_infer_num_iters_out_of_range)
+{
+    auto gradOutput = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto normOut = TensorDesc({827392}, ACL_FLOAT, ACL_FORMAT_ND); // 8192*101，反推numIters=101超出1~100
+    auto sumOut = TensorDesc({206848}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto out = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+
+    auto ut = OP_API_UT(aclnnMhcSinkhornBackward, INPUT(gradOutput, normOut, sumOut), OUTPUT(out));
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(MhcSinkhornBackwardOpapiUt, aclnn_mhc_sinkhorn_backward_norm_size_infer_num_iters_zero)
+{
+    auto gradOutput = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto normOut = TensorDesc({0}, ACL_FLOAT, ACL_FORMAT_ND); // 反推numIters=0，非空grad下不合法
+    auto sumOut = TensorDesc({0}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto out = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+
+    auto ut = OP_API_UT(aclnnMhcSinkhornBackward, INPUT(gradOutput, normOut, sumOut), OUTPUT(out));
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(MhcSinkhornBackwardOpapiUt, aclnn_mhc_sinkhorn_backward_sum_size_mismatch)
+{
+    auto gradOutput = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto normOut = TensorDesc({81920}, ACL_FLOAT, ACL_FORMAT_ND); // numIters=10
+    auto sumOut = TensorDesc({20472}, ACL_FLOAT, ACL_FORMAT_ND);  // 应为20480
+    auto out = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+
+    auto ut = OP_API_UT(aclnnMhcSinkhornBackward, INPUT(gradOutput, normOut, sumOut), OUTPUT(out));
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(MhcSinkhornBackwardOpapiUt, aclnn_mhc_sinkhorn_backward_num_iters_boundary_1)
+{
+    auto gradOutput = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto normOut = TensorDesc({8192}, ACL_FLOAT, ACL_FORMAT_ND); // numIters=1
+    auto sumOut = TensorDesc({2048}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto out = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+
+    auto ut = OP_API_UT(aclnnMhcSinkhornBackward, INPUT(gradOutput, normOut, sumOut), OUTPUT(out));
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
+    EXPECT_EQ(aclRet, ACL_SUCCESS);
+}
+
+TEST_F(MhcSinkhornBackwardOpapiUt, aclnn_mhc_sinkhorn_backward_num_iters_boundary_100)
+{
+    auto gradOutput = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto normOut = TensorDesc({819200}, ACL_FLOAT, ACL_FORMAT_ND); // numIters=100
+    auto sumOut = TensorDesc({204800}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto out = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+
+    auto ut = OP_API_UT(aclnnMhcSinkhornBackward, INPUT(gradOutput, normOut, sumOut), OUTPUT(out));
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
+    EXPECT_EQ(aclRet, ACL_SUCCESS);
+}
