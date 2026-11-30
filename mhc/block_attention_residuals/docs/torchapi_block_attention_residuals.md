@@ -122,7 +122,7 @@ cann_ops_transformer.block_attention_residuals(
 
 - 该接口支持单算子模式调用，暂不支持 TorchAir 图模式调用。
 - 主路径 dtype 必须一致，支持 float16 / bfloat16 / float32。
-- shape 要求：`T >= 0`，`H >= 0`，`1 <= N <= 100`。`T == 0` 或 `H == 0` 时返回对应 shape 的空输出。
+- shape 要求：`T >= 0`，`H >= 1`，`1 <= N <= 100`。`T == 0` 时返回对应 shape 的空输出。
 - `block_res.shape[0]`、`block_res.shape[2]` 必须分别等于 `partial_block` 的 $T$、$H$；`proj_weight` 最后一维与 `norm_weight` 长度必须等于 $H$。
 - `valid_block_num` 为可选预留属性，默认值为 `-1`，当前仅支持传入 `-1`（表示使用 `N`）或 `N`（`block_res.shape[1]`），不参与计算。
 - `norm_eps` 必须为有限正数。
