@@ -149,7 +149,9 @@ ge::graphStatus QfaInfoParser::GetNpuInfo()
     npuArch_ = ascendcPlatform.GetCurNpuArch();
     if (npuArch_ != NpuArch::DAV_3510 && npuArch_ != NpuArch::DAV_9201 && npuArch_ != NpuArch::DAV_9202 &&
         npuArch_ != NpuArch::DAV_2201) {
-        OP_LOGE(opName_, "NpuArch[%d] is not support.", static_cast<int32_t>(npuArch_));
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            opName_, "npuArch", std::to_string(static_cast<int32_t>(npuArch_)).c_str(),
+            "Current npu arch is not supported, supported: DAV_3510, DAV_9201, DAV_9202, DAV_2201");
         return GRAPH_FAILED;
     }
 
