@@ -252,8 +252,8 @@ aclnnStatus aclnnMhcPreSinkhornV2(
     <tr>
       <td>needBackward (bool)</td>
       <td>Input</td>
-      <td>Whether to output additional attributes.</td>
-      <td>The recommended value is true.</td>
+      <td>Whether to output intermediate results required for backward computation.</td>
+      <td>Set to true when intermediate results are required for backward computation.</td>
       <td></td>
       <td>-</td>
       <td>-</td>
@@ -302,8 +302,8 @@ aclnnStatus aclnnMhcPreSinkhornV2(
     <tr>
       <td>hPre (aclTensor*)</td>
       <td>Output</td>
-      <td>Output when backward is required. The hPre matrix after the sigmoid computation.</td>
-      <td><ul><li>Empty tensor is not supported.</li><li>When needBackward is false, this output is invalid; when premix is provided, a valid value is output even if needBackward is false.</li><li>The shape supports (bs, seq_len, n) and (t, n).</li></ul></td>
+      <td>Output when needBackward is true or premix is provided. The hPre matrix after the sigmoid computation.</td>
+      <td><ul><li>Must not be nullptr. Empty tensor is not supported.</li><li>When needBackward is false and premix is not provided, the output contents are not guaranteed to be written and must not be read or used for backward computation. When premix is provided, a valid value is output even if needBackward is false.</li><li>The shape supports (bs, seq_len, n) and (t, n).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -313,7 +313,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>hcBeforeNorm (aclTensor*)</td>
       <td>Output</td>
       <td>Output when backward is required. The result of matrix multiplication between x and phi.</td>
-      <td><ul><li>Empty tensor is not supported.</li><li>When needBackward is false, this output is invalid.</li><li>The shape supports (bs, seq_len, n*n + 2*n) and (t, n*n + 2*n).</li></ul></td>
+      <td><ul><li>Must not be nullptr. Empty tensor is not supported.</li><li>When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</li><li>The shape supports (bs, seq_len, n*n + 2*n) and (t, n*n + 2*n).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -323,7 +323,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>invRms (aclTensor*)</td>
       <td>Output</td>
       <td>Output when backward is required, which is 1/r computed by RmsNorm.</td>
-      <td><ul><li>Empty tensor is not supported.</li><li>When needBackward is false, this output is invalid.</li><li>The shape supports (bs, seq_len, 1) and (t, 1).</li></ul></td>
+      <td><ul><li>Must not be nullptr. Empty tensor is not supported.</li><li>When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</li><li>The shape supports (bs, seq_len, 1) and (t, 1).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -333,7 +333,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>sumOut (aclTensor*)</td>
       <td>Output</td>
       <td>Output when backward is required. The colSum/rowSum result of each iteration.</td>
-      <td><ul><li>Empty tensor is not supported.</li><li>When needBackward is false, this output is invalid.</li><li>The shape supports (sk_iter_count * 2, bs, seq_len, n) and (sk_iter_count * 2, t, n).</li></ul></td>
+      <td><ul><li>Must not be nullptr. Empty tensor is not supported.</li><li>When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</li><li>The shape supports (sk_iter_count * 2, bs, seq_len, n) and (sk_iter_count * 2, t, n).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>3-4</td>
@@ -343,7 +343,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>normOut (aclTensor*)</td>
       <td>Output</td>
       <td>Output when backward is required. The comb result after each colSum/rowSum iteration.</td>
-      <td><ul><li>Empty tensor is not supported.</li><li>When needBackward is false, this output is invalid.</li><li>The shape supports (sk_iter_count * 2, bs, seq_len, n, n) and (sk_iter_count * 2, t, n, n).</li></ul></td>
+      <td><ul><li>Must not be nullptr. Empty tensor is not supported.</li><li>When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</li><li>The shape supports (sk_iter_count * 2, bs, seq_len, n, n) and (sk_iter_count * 2, t, n, n).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>4-5</td>
@@ -402,7 +402,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
   <tr>
     <td>ACLNN_ERR_PARAM_NULLPTR</td>
     <td>161001</td>
-    <td>The input parameter is a required input, output, or attribute and is a null pointer.</td>
+    <td>A required input, output, or attribute is a null pointer. The hPre, hcBeforeNorm, invRms, sumOut, and normOut outputs remain required when needBackward is false; passing nullptr for any of them also returns this error.</td>
   </tr>
   <tr>
     <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>

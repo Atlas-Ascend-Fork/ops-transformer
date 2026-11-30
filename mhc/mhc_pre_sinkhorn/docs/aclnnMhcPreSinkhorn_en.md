@@ -230,8 +230,8 @@ aclnnStatus aclnnMhcPreSinkhorn(
       <tr>
         <td>needBackward (bool)</td>
         <td>Input</td>
-        <td>Whether to output additional attributes.</td>
-        <td>The recommended value is true.</td>
+        <td>Whether to output intermediate results required for backward computation.</td>
+        <td>Set to true when intermediate results are required for backward computation.</td>
         <td></td>
         <td>-</td>
         <td>-</td>
@@ -271,7 +271,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>hPre (aclTensor*)</td>
         <td>Output</td>
         <td>Outputs the hPre matrix after the sigmoid computation when the operator requires backward propagation.</td>
-        <td>When needBackward is false, this output has no effect.</td>
+        <td>Must not be nullptr. When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(bs, seq_len, n)<br>(t, n)</td>
@@ -281,7 +281,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>hcBeforeNorm(aclTensor*)</td>
         <td>Output</td>
         <td>Output when backward is required. The result of matrix multiplication between x and phi.</td>
-        <td>When needBackward is false, this output is invalid.</td>
+        <td>Must not be nullptr. When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(bs, seq_len, n*n + 2*n)<br>(t, n*n + 2*n)</td>
@@ -291,7 +291,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>invRms (aclTensor*)</td>
         <td>Output</td>
         <td>Output when backward is required, which is 1/r computed by RmsNorm.</td>
-        <td>When needBackward is false, this output has no effect.</td>
+        <td>Must not be nullptr. When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(bs, seq_len, 1)<br>(t, 1)</td>
@@ -301,7 +301,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>sumOut (aclTensor*)</td>
         <td>Output</td>
         <td>Output when backward is required. The colSum/rowSum result of each iteration.</td>
-        <td>This output has no effect when needBackward is false.</td>
+        <td>Must not be nullptr. When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(numIters * 2, bs, seq_len, n)<br>(numIters * 2, t, n)</td>
@@ -311,7 +311,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>normOut (aclTensor*)</td>
         <td>Output</td>
         <td>Output when backward is required. The comb result after each colSum/rowSum iteration.</td>
-        <td>This output has no effect when needBackward is false.</td>
+        <td>Must not be nullptr. When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(numIters * 2, bs, seq_len, n, n)<br>(numIters * 2, t, n, n)</td>
@@ -364,7 +364,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>The input parameter is a required input, output, or attribute and is a null pointer.</td>
+      <td>A required input, output, or attribute is a null pointer. The hPre, hcBeforeNorm, invRms, sumOut, and normOut outputs remain required when needBackward is false; passing nullptr for any of them also returns this error.</td>
     </tr>
     <tr>
       <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
