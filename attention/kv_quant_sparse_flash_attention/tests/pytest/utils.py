@@ -24,7 +24,6 @@ import check_valid_param
 import kv_quant_sparse_flash_attention_golden
 import result_compare_method
 import traceback
-import tensorflow as tf
 import json
 
 
@@ -551,29 +550,8 @@ def convert_param_combination_to_cs_format(param_combination):
     return params
 
 
-def get_np_dtype(type_str):
-    type_dict = {
-        "fp32": np.float32,
-        "fp16": np.float16,
-        "int32": np.int32,
-        "int8": np.int8,
-        "uint8": np.uint8,
-        "bf16": tf.bfloat16.as_numpy_dtype,
-        "bfloat16": tf.bfloat16.as_numpy_dtype,
-        "float32": np.float32,
-        "float16": np.float16,
-        "hifloat8": np.uint8,
-    }
-    if type_str == "float8_e4m3fn":
-        from ml_dtypes import float8_e4m3fn
-
-        return float8_e4m3fn
-    else:
-        return type_dict[type_str]
-
-
 def convert_tensor_data(data_pool, data_path, type_str, params=None):
-    KNOW_NP_DTYPES = [
+    KNOW_TORCH_DTYPES = [
         "fp32",
         "fp16",
         "int32",
@@ -583,29 +561,23 @@ def convert_tensor_data(data_pool, data_path, type_str, params=None):
         "bfloat16",
         "float32",
         "float16",
+        "float8_e4m3fn",
     ]
 
-    np_type = data_pool.dtype
-    dump_np_data = None
-    if len(np_type) > 1:
-        dump_np_data = data_pool
-    elif type_str.lower() in KNOW_NP_DTYPES:
-        np_dtype = get_np_dtype(type_str.lower())
-        dump_np_data = np.array(data_pool).astype(np_dtype)
-    elif type_str.lower() in ["float8_e4m3fn", "hifloat8"]:
-        dump_np_data = np.array(data_pool)
+    if torch.is_tensor(data_pool):
+        dump_tensor = data_pool
+    elif type_str.lower() in KNOW_TORCH_DTYPES:
+        torch_dtype = get_torch_dtype(type_str.lower())
+        dump_tensor = torch.tensor(data_pool).to(torch_dtype)
     else:
-        dump_np_data = np.array(data_pool)
-    if dump_np_data is not None:
-        dump_shape = list(dump_np_data.shape)
-        file_name = os.path.basename(data_path)
-        if "cpu_output" in file_name and isinstance(params, type({})):
-            if "shape_output_tmp" not in params.keys():
-                params["shape_output_tmp"] = []
-            params["shape_output_tmp"].append(dump_shape)
-            shape_info = {"shape_output": params["shape_output_tmp"]}
-            modify_cs_info(shape_info, params)
-    return dump_np_data
+        dump_tensor = torch.tensor(data_pool)
+    dump_shape = list(dump_tensor.shape)
+    file_name = os.path.basename(data_path)
+    if "cpu_output" in file_name and isinstance(params, type({})):
+        if "shape_output_tmp" not in params.keys():
+            params["shape_output_tmp"] = []
+        params["shape_output_tmp"].append(dump_shape)
+    return dump_tensor
 
 
 def get_str_dtype(type_str):
@@ -657,15 +629,9 @@ def modify_alcnn_input_file(
         tensor_dtype = get_tensor_dtype(tensors, data_dtype)
         if torch.is_tensor(tensors):
             if tensor_dtype == "bf16":
-                out_tensor = np.array(
-                    tensors.float()
-                    .detach()
-                    .cpu()
-                    .numpy()
-                    .astype(tf.bfloat16.as_numpy_dtype)
-                )
+                out_tensor = tensors.detach().cpu().float().to(torch.bfloat16)
             else:
-                out_tensor = tensors.detach().cpu().numpy()
+                out_tensor = tensors.detach().cpu()
         else:
             out_tensor = convert_tensor_data(tensors, name, tensor_dtype, params)
 
