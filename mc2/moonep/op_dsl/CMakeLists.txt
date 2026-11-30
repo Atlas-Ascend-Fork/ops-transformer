@@ -7,8 +7,3 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 
 add_op_to_compiled_list()
-
-# 仅接入 ACLNN 时需要 add_modules_sources 声明；MoonEP 为 Native/Torch 形态，无需声明。
-if(BUILD_OPEN_PROJECT)
-    enable_cannbotdsl_kernel(moonep_plan "${CMAKE_CURRENT_LIST_DIR}")
-endif()

@@ -17,13 +17,10 @@
 
 约束：E <= 1024、R <= MAX_R（128）、E % R == 0；N = S*K 任意规模。
 
-小 EP 组把 preparation 和 token 落位压进两个 launch，省一点开销；大 EP 组
-拆成四段各自 launch，让 R16 的运行期资源互不踩脚：
+plan 固定分两个 launch：
 
-    阶段 0  交换计数
-    阶段 1  token 落位（冷专家 vgather；热专家按段二分定位）
-    阶段 2  副本清单（Tables）与段查找表（Pfx）
-    阶段 3  cap 均衡贪心 + 冷/热专家 vid
+    阶段 0  交换计数 + 贪心均衡 + 副本清单/段查找表
+    阶段 1  token 落位
 """
 
 import threading
@@ -61,7 +58,7 @@ from cannbotdsl.ops.reg import (
     vstorealign_squeeze_status,
     vunpack,
 )
-from cannbotdsl.ops.sync import global_sync_all, vec_sync_all
+from cannbotdsl.ops.sync import BlockSync, PIPE, vec_pipe_barrier
 from cannbotdsl.tensor import MemLoc, make_layout, make_pointer, make_tensor, tile_slice
 from cannbotdsl.types.datastruct import StructRef
 from moonep_context import (
@@ -81,9 +78,10 @@ from moonep_comm import (
     make_xfer_rb,
     spin_u32_ge,
     tensor_address,
-    ub_flag_write,
+    ub_flag_write_snapshot,
     ub_write,
     xfer_open,
+    _gm_view,
 )
 
 try:
@@ -101,7 +99,7 @@ _MAX_PLAN_BLOCKS = 64  # 单次启动 block 上限，实际取 min(AIV 核数, c
 # 编译期烘焙的块数上限（_get_plan_program 锁内按实际机型核数覆写）
 _PLAN_BLOCK_LIMIT = _MAX_PLAN_BLOCKS
 _CHUNK_MIN = 128  # chunk 下限（token/块），再小则每块 O(E) 重建占比过高
-_VF_SAFE_CHUNK = 1024  # chunk 上限（vf 栈安全——见 _plan_chunking docstring）
+_VF_SAFE_CHUNK = 2048
 _PLAN_UB_BUDGET = 192 * 1024  # Greedy 的 dem+order 两个 R*E 表的 UB 预算
 
 # 向量粒度（2048-bit 向量）
@@ -112,6 +110,9 @@ _HISTOGRAM_MAX_CHUNK = 1 << 16
 _HISTOGRAM_SENTINEL = -(1 << 24)  # b3=0xFF 的 int32 表示
 _WARP_SIZE = 32
 _PLAN_INIT_THREADS = _WARP_SIZE
+_PFX_THREADS = _WARP_SIZE  # Pfx 每 block 最大 SIMT 线程数
+_ASSIGN_INIT_THREADS = _WARP_SIZE  # Assign 前导最大 SIMT 线程数
+_PLAN_STAGE_SYNC_FLAG = 0  # phase 0 全局会合使用的 BlockSync flag ID
 
 # 贪心的极值哨兵
 _GREEDY_NEG_INF = -(1 << 30)
@@ -159,7 +160,7 @@ _RANK_SIZE = 1  # 组内 R（编译锁内写入，参与编译缓存键）
 class _PlanKernel:
     """plan kernel：跨卡交换 → 贪心均衡 → 表生成 → token 落位.
 
-    每 launch 处理一个阶段；需要全阶段会合时使用 global_sync_all()。
+    每 launch 处理一个阶段；需要全阶段会合时使用跨核 BlockSync。
     """
 
     def __init__(
@@ -207,42 +208,34 @@ class _PlanKernel:
             MemLoc.UB, dtypes.int32, make_layout((rank_size, num_experts))
         )
 
-        if const_expr(self._phase == 0 or self._phase == 3) and block_id < dtypes.int64(
-            rank_size
-        ):
+        if const_expr(self._phase == 0) and block_id < dtypes.int64(rank_size):
             self._exchange_put_peer(ctx, gm_tpe, gm_flag, block_id)
-        if const_expr(self._phase == 0 or self._phase == 3) and block_id == (
-            dtypes.int64(0)
-        ):
+        if const_expr(self._phase == 0) and block_id == (dtypes.int64(0)):
             self._exchange(ctx, gm_tpe, gm_flag, views.dem, ub_demand)
-        if const_expr(self._phase == 0 or self._phase == 3) and block_id < dtypes.int64(
-            self._token_blocks
-        ):
+        if const_expr(self._phase == 0) and block_id < dtypes.int64(self._token_blocks):
             self._count(block_id, gm_topk, views.counts)
 
-        if const_expr(self._phase == 4) and block_id == dtypes.int64(0):
-            self._exchange(ctx, gm_tpe, gm_flag, views.dem, ub_demand)
-        if const_expr(self._phase == 0 or self._phase == 4) and block_id == (
-            dtypes.int64(0)
-        ):
+        if const_expr(self._phase == 0) and block_id == (dtypes.int64(0)):
             self._greedy_all(ctx, ub_demand, views, gm_cu)
 
         if const_expr(self._phase == 0):
-            global_sync_all()
+            # Greedy 通过 mem_copy 写 rem/order/rhome，Tables 依赖这些写入；
+            # 先 flush 本 block 的 MTE/V 写，再做跨 block 会合。
+            vec_pipe_barrier(PIPE.ALL)
+            sync = BlockSync("all_vec_to_vec", flag_id=_PLAN_STAGE_SYNC_FLAG)
+            sync.arrive(PIPE.V)
+            sync.wait(PIPE.V)
+            # 消费者侧同样拦住 MTE2/SIMT 读取，确保 wait 后先看到 producer 的写入。
+            vec_pipe_barrier(PIPE.ALL)
 
-        # ---- 阶段 1：Tables / Pfx（只依赖阶段 0 的 order/counts） ----
+        # ---- 阶段 0：Tables / Pfx（依赖本阶段贪心结果） ----
         num_blocks = get_block_num()
-        if const_expr(self._phase == 0 or self._phase == 2):
+        if const_expr(self._phase == 0):
             self._tables_loop(block_id, num_blocks, views, gm_copy_list)
-        if const_expr(self._phase == 0 or self._phase == 2) and block_id < dtypes.int64(
-            self._pfx_blocks
-        ):
+        if const_expr(self._phase == 0) and block_id < dtypes.int64(self._pfx_blocks):
             self._pfx(ctx, block_id, views)
 
-        if const_expr(self._phase == 0 or self._phase == 2):
-            global_sync_all()
-
-        # ---- 阶段 2：token 落位 ----
+        # ---- 阶段 1：token 落位 ----
         if const_expr(self._phase == 1) and block_id < dtypes.int64(self._token_blocks):
             self._assign(block_id, gm_topk, gm_vtopk, views)
 
@@ -287,6 +280,9 @@ class _PlanKernel:
         my_rank_u64 = dtypes.uint64(ctx.rankId)
         xfer_rb = make_xfer_rb()
         tpe_addr = tensor_address(gm_tpe)
+        epoch_addr = tensor_address(gm_flag)
+        epoch_ub = Buffer(MemLoc.UB, dtypes.uint32, make_layout((1,)))
+        mem_copy(epoch_ub, _gm_view(epoch_addr, 1, dtypes.uint32))
         num_blocks = get_block_num()
         for peer in cannbotdsl.range(
             dtypes.int64(block_id), dtypes.int64(world_size), num_blocks
@@ -307,10 +303,10 @@ class _PlanKernel:
                 )
                 # ② epoch 哨兵 → 对端到达槽[my_rank]（ub_flag_write 首尾 fence
                 #    ——MTE3 同通道保序：哨兵到达即此前数据全部落地）
-                ub_flag_write(
+                ub_flag_write_snapshot(
                     peerh,
                     my_rank_u64 * dtypes.uint64(NOTIFY_STRIDE),
-                    tensor_address(gm_flag),
+                    epoch_ub,
                 )
 
     # ---- 阶段 0：Count ----
@@ -467,7 +463,6 @@ class _PlanKernel:
                         expert_total + ub_demand[dtypes.int64(r), dtypes.int64(e)]
                     )
                 ub_aux[dtypes.int64(e)] = expert_total
-            simt.syncthreads()
             for e in cannbotdsl.range(thread_id, num_experts, num_threads):
                 home_rank = e // epn
                 for r in cannbotdsl.range(world_size):
@@ -679,7 +674,7 @@ class _PlanKernel:
             acc = acc + ub_cu[dtypes.int64(i)]
             ub_cu[dtypes.int64(i)] = acc
 
-    # ---- 阶段 1：Tables ----
+    # ---- phase 0：Tables ----
     @jit
     def _tables_loop(self, block_id, num_blocks, views, gm_copy_list):
         """按块步进轮询处理 rank 行（R 可大于块数）。"""
@@ -718,94 +713,101 @@ class _PlanKernel:
                     ub_copy_row[dtypes.int64(0), copy_idx] = dtypes.int32(e)
                     copy_idx = copy_idx + dtypes.int32(1)
 
-    # ---- 阶段 1：Pfx ----
+    # ---- phase 0：Pfx ----
     @jit
     def _pfx(self, ctx, block_id, views):
         """热专家的 chunk 前缀位置表与段查找表。"""
-        world_size, num_experts = self._rank_size, self._num_experts
-        num_chunks = self._num_chunks
+        num_experts = self._num_experts
         experts_per_block = num_experts // self._pfx_blocks
         expert_start = block_id * experts_per_block
+        my_rank = dtypes.int32(ctx.rankId)  # 须在 vf 外读取
 
-        ord_rank_row = Buffer(MemLoc.UB, dtypes.int32, make_layout((1, world_size)))
-        ord_end_row = Buffer(MemLoc.UB, dtypes.int32, make_layout((1, world_size)))
-
-        for k in cannbotdsl.range(experts_per_block):
-            e = expert_start + k
-            self._build_pfx_row(ctx, e, views, ord_rank_row, ord_end_row)
-            mem_copy(tile_slice(views.ord_rank, (1, world_size), (e, 0)), ord_rank_row)
-            mem_copy(tile_slice(views.ord_end, (1, world_size), (e, 0)), ord_end_row)
+        # 每块最多 _PFX_THREADS 个线程；专家较少时按专家数截断。
+        with vf(mode="simt", thread=min(_PFX_THREADS, experts_per_block)):
+            thread_id = simt.thread_idx()[0]
+            num_threads = simt.thread_dim()[0]
+            for k in cannbotdsl.range(thread_id, experts_per_block, num_threads):
+                self._build_pfx_row(expert_start + k, views, my_rank)
 
     @jit
-    def _build_pfx_row(self, ctx, e, views, ord_rank_row, ord_end_row):
-        """单个专家的 pcnt/ord_rank/ord_end 行。"""
+    def _build_pfx_row(self, e, views, my_rank):
+        """生成单个专家的 pcnt/ord_rank/ord_end 行。
+
+        并行调用时直接写 GM，避免多个线程共享同一行 UB 缓冲。
+        """
         world_size = self._rank_size
-        my_rank = dtypes.int32(ctx.rankId)  # 运行时取（self-serve 偏好序）
         num_chunks = self._num_chunks
         gm_dem, gm_counts = views.dem, views.counts
         gm_rem, gm_order, gm_vid = views.rem, views.order, views.vid
-        with vf(mode="simt", thread=1):
-            # 冷专家早退：Assign 冷专家路径直读 vid，不消费本行 pcnt/ord
-            vid = simt.l2cache_load(gm_vid.ptr((dtypes.int64(e),)))
-            if vid < dtypes.int32(0):
-                # 先建段序表（偏好序依赖 home/副本段排列）
-                for segment_index in cannbotdsl.range(world_size):
-                    ord_rank_row[dtypes.int64(0), dtypes.int64(segment_index)] = (
-                        dtypes.int32(-1)
+        vid = simt.l2cache_load(gm_vid.ptr((dtypes.int64(e),)))
+        if vid < dtypes.int32(0):
+            # 先建段序表（偏好序依赖 home/副本段排列）
+            for segment_index in cannbotdsl.range(world_size):
+                simt.l2cache_store(
+                    views.ord_rank.ptr((dtypes.int64(e), dtypes.int64(segment_index))),
+                    dtypes.int32(-1),
+                )
+            for r in cannbotdsl.range(world_size):
+                order_seg = simt.l2cache_load(
+                    gm_order.ptr((dtypes.int64(e), dtypes.int64(r)))
+                )
+                if order_seg >= _ORDER_HOME:
+                    simt.l2cache_store(
+                        views.ord_rank.ptr(
+                            (dtypes.int64(e), dtypes.int64(order_seg - 1))
+                        ),
+                        dtypes.int32(r),
                     )
-                for r in cannbotdsl.range(world_size):
-                    order_seg = simt.l2cache_load(
-                        gm_order.ptr((dtypes.int64(e), dtypes.int64(r)))
-                    )
-                    if order_seg >= _ORDER_HOME:
-                        ord_rank_row[dtypes.int64(0), dtypes.int64(order_seg - 1)] = (
-                            dtypes.int32(r)
+            # 偏好序 [home, 副本按段序, 非服务 rank]，pcnt 取其前序需求之和
+            prefix_base = dtypes.int32(0)
+            seen_self = dtypes.int32(0)
+            for segment_index in cannbotdsl.range(world_size):
+                r = simt.l2cache_load(
+                    views.ord_rank.ptr((dtypes.int64(e), dtypes.int64(segment_index)))
+                )
+                if r >= dtypes.int32(0) and seen_self == dtypes.int32(0):
+                    if r == my_rank:
+                        seen_self = dtypes.int32(1)
+                    else:
+                        prefix_base = prefix_base + simt.l2cache_load(
+                            gm_dem.ptr((dtypes.int64(r), dtypes.int64(e)))
                         )
-                # 偏好序 [home, 副本按段序, 非服务 rank]，pcnt 取其前序需求之和
-                prefix_base = dtypes.int32(0)
-                seen_self = dtypes.int32(0)
-                for segment_index in cannbotdsl.range(world_size):
-                    r = ord_rank_row[dtypes.int64(0), dtypes.int64(segment_index)]
-                    if r >= dtypes.int32(0) and seen_self == dtypes.int32(0):
-                        if r == my_rank:
-                            seen_self = dtypes.int32(1)
-                        else:
+            for r in cannbotdsl.range(world_size):
+                if seen_self == dtypes.int32(0):
+                    if r == my_rank:
+                        seen_self = dtypes.int32(1)
+                    else:
+                        order_seg = simt.l2cache_load(
+                            gm_order.ptr((dtypes.int64(e), dtypes.int64(r)))
+                        )
+                        if order_seg == _ORDER_UNSERVED:
                             prefix_base = prefix_base + simt.l2cache_load(
                                 gm_dem.ptr((dtypes.int64(r), dtypes.int64(e)))
                             )
-                for r in cannbotdsl.range(world_size):
-                    if seen_self == dtypes.int32(0):
-                        if r == my_rank:
-                            seen_self = dtypes.int32(1)
-                        else:
-                            order_seg = simt.l2cache_load(
-                                gm_order.ptr((dtypes.int64(e), dtypes.int64(r)))
-                            )
-                            if order_seg == _ORDER_UNSERVED:
-                                prefix_base = prefix_base + simt.l2cache_load(
-                                    gm_dem.ptr((dtypes.int64(r), dtypes.int64(e)))
-                                )
-                chunk_prefix = dtypes.int32(0)
-                for c in cannbotdsl.range(num_chunks):
-                    simt.l2cache_store(
-                        views.pcnt.ptr((dtypes.int64(e), dtypes.int64(c))),
-                        prefix_base + chunk_prefix,
+            chunk_prefix = dtypes.int32(0)
+            for c in cannbotdsl.range(num_chunks):
+                simt.l2cache_store(
+                    views.pcnt.ptr((dtypes.int64(c), dtypes.int64(e))),
+                    prefix_base + chunk_prefix,
+                )
+                chunk_prefix = chunk_prefix + simt.l2cache_load(
+                    gm_counts.ptr((dtypes.int64(c), dtypes.int64(e)))
+                )
+            seg_acc = dtypes.int32(0)
+            for segment_index in cannbotdsl.range(world_size):
+                seg_rank = simt.l2cache_load(
+                    views.ord_rank.ptr((dtypes.int64(e), dtypes.int64(segment_index)))
+                )
+                if seg_rank >= dtypes.int32(0):
+                    seg_acc = seg_acc + simt.l2cache_load(
+                        gm_rem.ptr((dtypes.int64(e), dtypes.int64(seg_rank)))
                     )
-                    chunk_prefix = chunk_prefix + simt.l2cache_load(
-                        gm_counts.ptr((dtypes.int64(c), dtypes.int64(e)))
-                    )
-                seg_acc = dtypes.int32(0)
-                for segment_index in cannbotdsl.range(world_size):
-                    seg_rank = ord_rank_row[
-                        dtypes.int64(0), dtypes.int64(segment_index)
-                    ]
-                    if seg_rank >= dtypes.int32(0):
-                        seg_acc = seg_acc + simt.l2cache_load(
-                            gm_rem.ptr((dtypes.int64(e), dtypes.int64(seg_rank)))
-                        )
-                    ord_end_row[dtypes.int64(0), dtypes.int64(segment_index)] = seg_acc
+                simt.l2cache_store(
+                    views.ord_end.ptr((dtypes.int64(e), dtypes.int64(segment_index))),
+                    seg_acc,
+                )
 
-    # ---- 阶段 2：Assign ----
+    # ---- phase 1：Assign ----
     @jit
     def _assign(self, block_id, gm_topk, gm_vtopk, views):
         """token 落位：按 chunk 并行处理冷/热专家路径。"""
@@ -840,12 +842,14 @@ class _PlanKernel:
         ub_seg_end = Buffer(MemLoc.UB, dtypes.int32, make_layout((num_experts,)))
         ub_cur_vid = Buffer(MemLoc.UB, dtypes.int32, make_layout((num_experts,)))
 
-        with vf(mode="simt", thread=1):
-            for e in cannbotdsl.range(num_experts):
+        with vf(mode="simt", thread=_ASSIGN_INIT_THREADS):
+            thread_id = simt.thread_idx()[0]
+            num_threads = simt.thread_dim()[0]
+            for e in cannbotdsl.range(thread_id, num_experts, num_threads):
                 vid_e = self._ub_vid[dtypes.int64(e)]
                 if vid_e < dtypes.int32(0):
                     pos0 = simt.l2cache_load(
-                        gm_pcnt.ptr((dtypes.int64(e), dtypes.int64(chunk_id)))
+                        gm_pcnt.ptr((dtypes.int64(chunk_id), dtypes.int64(e)))
                     )
                     cnt = simt.l2cache_load(
                         gm_counts.ptr((dtypes.int64(chunk_id), dtypes.int64(e)))
@@ -870,6 +874,8 @@ class _PlanKernel:
                         ub_vid_chunk[dtypes.int64(e)] = dtypes.int32(-1)
                 else:
                     ub_vid_chunk[dtypes.int64(e)] = vid_e
+            simt.syncthreads()
+        vec_pipe_barrier(PIPE.ALL)
         mem_copy(ub_topk, tile_slice(gm_topk, (chunk,), (chunk_id,)))
         vec_end = chunk - chunk % _I32_LANES
         if const_expr(vec_end > 0):
@@ -898,7 +904,7 @@ class _PlanKernel:
                         )
                 vsqueeze_and_storeunalign_finalize(ub_hot_idx, 0, cursor)
                 vstorealign_squeeze_status(ub_num_hot, 0)
-            vec_sync_all()
+            vec_pipe_barrier(PIPE.ALL)
         with vf(mode="simt", thread=1):
             # squeeze 状态字节数 → int32 计数
             if const_expr(vec_end > 0):
@@ -966,11 +972,7 @@ class _PlanKernel:
 
 
 def _plan_chunking(num_rows, block_limit=None):
-    """chunk 取整除 N 的 2 的幂，范围 [_CHUNK_MIN, _VF_SAFE_CHUNK]。
-
-    上限来自 vf 栈：constexpr 展开次数随 chunk 增长，chunk=2048 时栈
-    6720B 超 6144B 上限、编译失败（A5 S=8192）。
-    """
+    """chunk 取整除 N 的 2 的幂，范围 [_CHUNK_MIN, _VF_SAFE_CHUNK]。"""
     cap = resident_blocks(_MAX_PLAN_BLOCKS) if block_limit is None else int(block_limit)
     target_chunk = max(_CHUNK_MIN, ceil_div(num_rows, cap))
     chunk = ceil_pow2(target_chunk)
@@ -986,9 +988,14 @@ def _plan_chunking(num_rows, block_limit=None):
 
 
 def _pfx_block_count(num_experts, block_limit=None):
-    """Pfx 的 block 数：E 的可整除因子，且不超过本机可常驻核数。"""
+    """Pfx 的 block 数：取 min(E, cap) 的最大可整除值。
+
+    每块专家数为 E / block_count；实际 SIMT 线程数在 _pfx 内按
+    min(_PFX_THREADS, experts_per_block) 截断。
+    """
     cap = resident_blocks(_MAX_PLAN_BLOCKS) if block_limit is None else int(block_limit)
-    block_count = min(num_experts, cap)
+    target = max(1, ceil_div(num_experts, _I32_LANES))
+    block_count = min(target, cap, num_experts)
     while block_count > 1 and num_experts % block_count != 0:
         block_count -= 1
     return block_count
@@ -1019,95 +1026,32 @@ def _moonep_plan_host(
     gm_io,
     ctx: StructRef[MoonepCommCtx],
 ):
-    """按 EP 组规模选择 launch 形态：小 EP 融合，大 EP 分阶段。"""
+    """固定两个 launch：阶段 0 规划，阶段 1 token 落位。"""
     num_experts = gm_tpe.shape[0]
     world_size = _RANK_SIZE  # trace 期烘焙；rank 运行时由 ctx.rankId 取
     num_rows = gm_topk.shape[0]  # 本 rank topk 扁平视图，直接作 Cnt/Asg 输入
     blocks = _plan_blocks(num_rows, num_experts, _PLAN_BLOCK_LIMIT)
-    split_preparation = world_size >= 16
-    if not split_preparation:
-        _PlanKernel(
-            world_size,
-            num_experts,
-            num_rows,
-            blocks.num_chunks,
-            blocks.token_blocks,
-            blocks.pfx_blocks,
-            0,
-        )[
-            min(
-                max(blocks.token_blocks, blocks.pfx_blocks),
-                _PLAN_BLOCK_LIMIT,
-            )
-        ](
-            gm_tpe,
-            gm_flag,
-            gm_ws,
-            gm_topk,
-            gm_io,
-            ctx,
+    _PlanKernel(
+        world_size,
+        num_experts,
+        num_rows,
+        blocks.num_chunks,
+        blocks.token_blocks,
+        blocks.pfx_blocks,
+        0,
+    )[
+        min(
+            max(blocks.token_blocks, blocks.pfx_blocks),
+            _PLAN_BLOCK_LIMIT,
         )
-    if split_preparation:
-        _PlanKernel(
-            world_size,
-            num_experts,
-            num_rows,
-            blocks.num_chunks,
-            blocks.token_blocks,
-            blocks.pfx_blocks,
-            3,
-        )[
-            min(
-                max(blocks.token_blocks, blocks.pfx_blocks),
-                _PLAN_BLOCK_LIMIT,
-            )
-        ](
-            gm_tpe,
-            gm_flag,
-            gm_ws,
-            gm_topk,
-            gm_io,
-            ctx,
-        )
-    if split_preparation:
-        _PlanKernel(
-            world_size,
-            num_experts,
-            num_rows,
-            blocks.num_chunks,
-            blocks.token_blocks,
-            blocks.pfx_blocks,
-            4,
-        )[1](
-            gm_tpe,
-            gm_flag,
-            gm_ws,
-            gm_topk,
-            gm_io,
-            ctx,
-        )
-    if split_preparation:
-        _PlanKernel(
-            world_size,
-            num_experts,
-            num_rows,
-            blocks.num_chunks,
-            blocks.token_blocks,
-            blocks.pfx_blocks,
-            2,
-        )[
-            min(
-                max(blocks.token_blocks, blocks.pfx_blocks),
-                _PLAN_BLOCK_LIMIT,
-            )
-        ](
-            gm_tpe,
-            gm_flag,
-            gm_ws,
-            gm_topk,
-            gm_io,
-            ctx,
-        )
+    ](
+        gm_tpe,
+        gm_flag,
+        gm_ws,
+        gm_topk,
+        gm_io,
+        ctx,
+    )
     _PlanKernel(
         world_size,
         num_experts,
@@ -1141,7 +1085,7 @@ _WS_SPECS = (
     ("rem", ("num_experts", "rank_size")),
     ("order", ("num_experts", "rank_size")),
     ("counts", ("num_chunks", "num_experts")),
-    ("pcnt", ("num_experts", "num_chunks")),
+    ("pcnt", ("num_chunks", "num_experts")),
     ("vid", ("num_experts",)),
     ("ord_rank", ("num_experts", "rank_size")),
     ("ord_end", ("num_experts", "rank_size")),
@@ -1338,8 +1282,8 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
     epn = num_experts // world_size
     num_rows = num_tokens * top_k  # 任意 N 原生整除（分块降档，无尾补机制）
     topk_flat = topk_experts_sk.reshape(-1)
-    bad_topk = ((topk_flat < 0) | (topk_flat >= num_experts)).any()
     topk_safe = topk_flat.clamp(0, num_experts - 1)
+    bad_topk = (topk_safe != topk_flat).any()
     dims = _PlanDims(num_tokens, top_k, num_experts, world_size)
     block_limit = resident_blocks(_MAX_PLAN_BLOCKS)
 
@@ -1392,19 +1336,3 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
     context.last_plan_shape = (num_tokens, top_k)  # 供 prefetch/reduce 的调用顺序守卫
     context.reduce_copy_plan_token += 1
     return MoonepPlan(dst_n, cu_seqlens, experts_to_copy, src_n, vtopk)
-
-
-# --------------------------------------------------------------------------
-# AOT 收集器（离线构建期预编译入口；源码直跑不受影响）
-# --------------------------------------------------------------------------
-try:
-    from cannbotdsl import aot
-except ImportError:
-    aot = None
-
-if aot is not None and hasattr(aot, "export"):
-
-    @aot.export("moonep_plan")
-    def export_moonep_plan():
-        """预编译推荐配置（S=8192,K=16,E=224,R=8）。"""
-        _get_plan_program(8192, 16, 224, 8)

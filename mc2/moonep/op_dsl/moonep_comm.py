@@ -196,7 +196,7 @@ def ub_write(peer, remote_off, src_addr, nbytes, xfer_rb):
 @jit
 def _ub_fence():
     """管同步 + 数据栅栏（MTE 写落地收敛——flag 写前/flush 用）。"""
-    cbd.vec_sync_pipe(cbd.PIPE.ALL)
+    cbd.vec_pipe_barrier(cbd.PIPE.ALL)
     cbd.scalar.data_barrier()
 
 
