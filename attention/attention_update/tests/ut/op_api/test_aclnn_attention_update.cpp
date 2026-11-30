@@ -910,3 +910,59 @@ TEST_F(l2_attention_update_test, PackedMismatchedRowsRejected)
 {
     EXPECT_EQ(CheckPackedAttentionUpdate(op::SocVersion::ASCEND950, 1, true), ACLNN_ERR_PARAM_INVALID);
 }
+
+namespace {
+aclnnStatus CheckAttentionUpdateDtypes(op::SocVersion soc, aclDataType firstType, aclDataType secondType,
+                                       aclDataType outType, aclDataType lseOutType, bool packed = false,
+                                       bool empty = false)
+{
+    op::ScopedPlatformNpuArch archGuard(NpuArch::DAV_RESV);
+    AttentionUpdateSocGuard guard(soc);
+    const int64_t rows = empty ? 0 : 8;
+    auto lseTensor = TensorDesc(packed ? vector<int64_t>{2, rows} : vector<int64_t>{rows}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto first =
+        TensorDesc(packed ? vector<int64_t>{2, rows, 64} : vector<int64_t>{rows, 64}, firstType, ACL_FORMAT_ND);
+    auto second = TensorDesc({rows, 64}, secondType, ACL_FORMAT_ND);
+    auto lse = packed ? TensorListDesc({lseTensor}) : TensorListDesc({lseTensor, lseTensor});
+    auto localOut = packed ? TensorListDesc({first}) : TensorListDesc({first, second});
+    auto out = TensorDesc({rows, 64}, outType, ACL_FORMAT_ND);
+    auto lseOut = TensorDesc({rows}, lseOutType, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnAttentionUpdate, INPUT(lse, localOut, int64_t{1}), OUTPUT(out, lseOut));
+    uint64_t workspace = 0;
+    return ut.TestGetWorkspaceSize(&workspace);
+}
+} // namespace
+
+TEST_F(l2_attention_update_test, DtypeConsistencyAcrossPlatforms)
+{
+    const array<op::SocVersion, 3> platforms = {op::SocVersion::ASCEND910B, op::SocVersion::ASCEND910_93,
+                                                op::SocVersion::ASCEND950};
+    const array<aclDataType, 3> types = {ACL_FLOAT, ACL_FLOAT16, ACL_BF16};
+    for (auto soc : platforms) {
+        for (auto first : types) {
+            for (auto second : types) {
+                SCOPED_TRACE(testing::Message()
+                             << "soc=" << static_cast<int>(soc) << " first=" << first << " second=" << second);
+                EXPECT_EQ(CheckAttentionUpdateDtypes(soc, first, second, first, ACL_FLOAT),
+                          first == second ? ACLNN_SUCCESS : ACLNN_ERR_PARAM_INVALID);
+                EXPECT_EQ(CheckAttentionUpdateDtypes(soc, first, first, second, ACL_FLOAT),
+                          first == second ? ACLNN_SUCCESS : ACLNN_ERR_PARAM_INVALID);
+                EXPECT_EQ(CheckAttentionUpdateDtypes(soc, first, first, second, ACL_FLOAT, true),
+                          first == second ? ACLNN_SUCCESS : ACLNN_ERR_PARAM_INVALID);
+            }
+            for (auto lseType : {ACL_FLOAT16, ACL_BF16}) {
+                EXPECT_EQ(CheckAttentionUpdateDtypes(soc, first, first, first, lseType), ACLNN_ERR_PARAM_INVALID);
+            }
+        }
+    }
+}
+
+TEST_F(l2_attention_update_test, EmptyInputSkipsShardDtypeChecks)
+{
+    for (auto soc : {op::SocVersion::ASCEND910B, op::SocVersion::ASCEND910_93, op::SocVersion::ASCEND950}) {
+        EXPECT_EQ(CheckAttentionUpdateDtypes(soc, ACL_FLOAT, ACL_FLOAT16, ACL_FLOAT, ACL_FLOAT, false, true),
+                  ACLNN_SUCCESS);
+        EXPECT_EQ(CheckAttentionUpdateDtypes(soc, ACL_FLOAT, ACL_FLOAT16, ACL_FLOAT16, ACL_FLOAT, false, true),
+                  ACLNN_ERR_PARAM_INVALID);
+    }
+}
