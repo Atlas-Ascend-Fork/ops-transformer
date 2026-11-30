@@ -405,11 +405,32 @@ def generate_data(device="npu"):
     logger.info("[INFO] max_sq=%d, max_skv=%d", max_sq, max_skv)
 
     def _generate_one(seed, data_range, shape, amp_shape):
-        """用 base * amp 结构生成数据，最后线性映射到精确范围 [data_range[0], data_range[1]]"""
+        """用 base * amp 结构生成数据，最后线性映射到精确范围 [data_range[0], data_range[1]]
+
+        边界语义（不再抛异常, 与 QFA 退化语义一致）:
+          - 任一端点为 NaN 或 ±inf: 生成全 NaN 数据
+          - lo > hi (反序): 交换端点, 分布等价
+          - lo == hi: 常量
+        合成中间态使用 bf16, 避免 fp16 在 |range| > 65504 时溢出为 inf 并静默产生 NaN。
+        """
+        dtype = torch.bfloat16
+        lo, hi = float(data_range[0]), float(data_range[1])
+        if not math.isfinite(lo) or not math.isfinite(hi):
+            logger.warning(
+                "[INPUTS] non-finite bound in data_range=(%s, %s), generate all-NaN data",
+                lo,
+                hi,
+            )
+            return torch.full(shape, float("nan"), dtype=dtype, device=device)
+        if lo > hi:
+            logger.warning("[INPUTS] reversed data_range=(%s, %s), swap bounds", lo, hi)
+            lo, hi = hi, lo
+        if lo == hi:
+            return torch.full(shape, lo, dtype=dtype, device=device)
+        amp_hi = max(abs(lo), abs(hi))
+        amp_lo = max(amp_hi * 0.01, 1e-8)
         if device.type == "npu":
             torch.npu.manual_seed(seed)
-            amp_hi = max(abs(data_range[0]), abs(data_range[1]))
-            amp_lo = max(amp_hi * 0.01, 1e-8)
             log_amps = torch.empty(amp_shape, dtype=torch.float32, device=device)
             log_amps.uniform_(math.log10(amp_lo), math.log10(amp_hi))
             token_amps = torch.pow(10.0, log_amps)
@@ -417,21 +438,19 @@ def generate_data(device="npu"):
             flat = data.view(-1)
             for start in range(0, flat.numel(), 4 * 1024 * 1024):
                 flat[start : start + 4 * 1024 * 1024].uniform_(-1.0, 1.0)
-            lo, hi = map(float, data_range)
-            data.mul_(token_amps).add_(amp_hi).div_(2 * amp_hi).mul_(hi - lo).add_(lo)
-            return data.to(torch.float16)
+            # 归一化到 [0, 1] 后按 lerp 映射, 避免 2*amp_hi / (hi-lo) 在超大范围下溢出
+            normed = data.mul_(token_amps).div_(amp_hi).mul_(0.5).add_(0.5)
+            out = normed.mul(hi)
+            out.add_(normed.neg_().add_(1.0).mul_(lo))
+            return out.to(dtype)
         np.random.seed(seed)
-        amp_hi = max(abs(data_range[0]), abs(data_range[1]))
-        amp_lo = max(amp_hi * 0.01, 1e-8)
         token_amps = np.power(
             10.0, np.random.uniform(np.log10(amp_lo), np.log10(amp_hi), size=amp_shape)
         ).astype(np.float32)
         base = np.random.uniform(low=-1.0, high=1.0, size=shape).astype(np.float32)
-        raw = base * token_amps
-        normed = (raw + amp_hi) / (2.0 * amp_hi)
-        lo, hi = float(data_range[0]), float(data_range[1])
-        data = lo + normed * (hi - lo)
-        return torch.from_numpy(data.astype(np.float16))
+        normed = (base * token_amps) / amp_hi * 0.5 + 0.5
+        data = normed * hi + (1.0 - normed) * lo
+        return torch.from_numpy(data.astype(np.float32)).to(dtype)
 
     # 直接按单个 D (qkHeadDim) 生成 Q/K, 不再拆分 nope/rope 分别生成再拼接
     q_fp16 = _generate_one(

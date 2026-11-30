@@ -179,7 +179,6 @@ public:
     // Buffer ID trackers
     uint32_t qL1BufId_ = 0U;
     uint32_t l0cBufId_ = 0U;
-    uint32_t mmResUbBufId_ = 0U; // bmm1 result UB slot
 
     // L0A: resident Q (36 KiB), then P (16 KiB). L0B: two 32 KiB slots.
     LocalTensor<uint8_t> l0ABuffers_;
@@ -296,13 +295,9 @@ public:
     __aicore__ inline void UnInitCrossCoreSync()
     {
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM_0);
-        // CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM_0 + AIV0_AIV1_OFFSET);
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM_1);
-        // CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM_1 + AIV0_AIV1_OFFSET);
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM_2);
-        // CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM_2 + AIV0_AIV1_OFFSET);
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM_3);
-        // CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSSCORE_MM_3 + AIV0_AIV1_OFFSET);
     }
 
     __aicore__ inline void AllocEventID() {}
@@ -325,19 +320,19 @@ public:
 
     // Full default tile: interleave two independent accumulators across K.
     __aicore__ inline void Mm1FullTile(const LocalTensor<INPUT_T>& qCache, const LocalTensor<INPUT_T>& kv,
-                                       const LocalTensor<T>& c)
+                                       const LocalTensor<T>& cL0Tensor)
     {
 #pragma unroll
         for (uint32_t k = 0; k < 3U; ++k) {
 #pragma unroll
             for (uint32_t ni = 0; ni < 2U; ++ni) {
-                const uint32_t id = L0B_BUFFER_ID0 + l0ABSlot_;
-                auto a = qCache[k * 192U * 64U];
-                auto b = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
-                Mutex::Lock<PIPE_MTE1>(id);
-                LoadOperand(b, kv[k * 192U * 256U + ni * 128U * 32U], 128U, 192U, false, 256U);
-                Mutex::Unlock<PIPE_MTE1>(id);
-                Mutex::Lock<PIPE_M>(id);
+                const uint32_t bL0BufId = L0B_BUFFER_ID0 + l0ABSlot_;
+                auto aL0Tensor = qCache[k * 192U * 64U];
+                auto bL0Tensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
+                Mutex::Lock<PIPE_MTE1>(bL0BufId);
+                LoadOperand(bL0Tensor, kv[k * 192U * 256U + ni * 128U * 32U], 128U, 192U, false, 256U);
+                Mutex::Unlock<PIPE_MTE1>(bL0BufId);
+                Mutex::Lock<PIPE_M>(bL0BufId);
                 MmadParams mp;
                 mp.m = 64U;
                 mp.n = 128U;
@@ -345,8 +340,8 @@ public:
                 mp.cmatrixInitVal = k == 0U;
                 mp.cmatrixSource = false;
                 mp.unitFlag = 0;
-                Mmad(c[ni * 128U * 64U], a, b, mp);
-                Mutex::Unlock<PIPE_M>(id);
+                Mmad(cL0Tensor[ni * 128U * 64U], aL0Tensor, bL0Tensor, mp);
+                Mutex::Unlock<PIPE_M>(bL0BufId);
                 l0ABSlot_ ^= 1U;
             }
         }
@@ -378,18 +373,18 @@ public:
             const uint32_t nLoops = (nSize + baseN - 1U) / baseN;
             for (uint32_t n = 0; n < nLoops; ++n) {
                 const uint32_t tileN = n == (nLoops - 1U) ? nSize - n * baseN : baseN;
-                const uint32_t L0COffset = n * baseN * mAligned;
+                const uint32_t cL0Offset = n * baseN * mAligned;
 #pragma unroll
                 for (uint32_t k = 0; k < kLoops; ++k) {
-                    const uint32_t l0bBufId = L0B_BUFFER_ID0 + l0ABSlot_;
-                    auto L0ATensor = qCache[k * baseK * mAligned];
-                    auto L0BTensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
-                    Mutex::Lock<PIPE_MTE1>(l0bBufId);
+                    const uint32_t bL0BufId = L0B_BUFFER_ID0 + l0ABSlot_;
+                    auto aL0Tensor = qCache[k * baseK * mAligned];
+                    auto bL0Tensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
+                    Mutex::Lock<PIPE_MTE1>(bL0BufId);
                     // kv 偏移: [D块][n块][C0=32] 排布
-                    LoadOperand(L0BTensor, kvL1Tensor[k * baseK * nAligned + n * baseN * 32U], tileN, baseK, false,
+                    LoadOperand(bL0Tensor, kvL1Tensor[k * baseK * nAligned + n * baseN * 32U], tileN, baseK, false,
                                 nSize);
-                    Mutex::Unlock<PIPE_MTE1>(l0bBufId);
-                    Mutex::Lock<PIPE_M>(l0bBufId);
+                    Mutex::Unlock<PIPE_MTE1>(bL0BufId);
+                    Mutex::Lock<PIPE_M>(bL0BufId);
                     MmadParams mmadParams;
                     mmadParams.m = mSize == 1U ? 16U : mSize; // m=1 时按 cube 基块 16 补足
                     mmadParams.n = tileN;
@@ -397,8 +392,8 @@ public:
                     mmadParams.cmatrixInitVal = k == 0U;
                     mmadParams.cmatrixSource = false;
                     mmadParams.unitFlag = 0;
-                    Mmad(cL0Tensor[L0COffset], L0ATensor, L0BTensor, mmadParams);
-                    Mutex::Unlock<PIPE_M>(l0bBufId);
+                    Mmad(cL0Tensor[cL0Offset], aL0Tensor, bL0Tensor, mmadParams);
+                    Mutex::Unlock<PIPE_M>(bL0BufId);
                     l0ABSlot_ ^= 1U;
                 }
             }
@@ -413,9 +408,9 @@ public:
     __aicore__ inline void Mm2MatmulN(const LocalTensor<INPUT_T>& pL1Tensor, const LocalTensor<INPUT_T>& vL1Tensor,
                                       const LocalTensor<T>& cL0Tensor, uint32_t kSize)
     {
-        auto L0ATensor = l0ABuffers_[mBaseSize * dBaseSize].template ReinterpretCast<INPUT_T>();
+        auto aL0Tensor = l0ABuffers_[mBaseSize * dBaseSize].template ReinterpretCast<INPUT_T>();
         Mutex::Lock<PIPE_MTE1>(L0A_BUFFER_ID1);
-        LoadOperand(L0ATensor, pL1Tensor, mBaseSize, kSize, false);
+        LoadOperand(aL0Tensor, pL1Tensor, mBaseSize, kSize, false);
         Mutex::Unlock<PIPE_MTE1>(L0A_BUFFER_ID1);
         Mutex::Lock<PIPE_M>(L0A_BUFFER_ID1);
         // N(V的head dim)按 baseN 切块, K 方向按 C0=32 对齐
@@ -423,12 +418,12 @@ public:
         const uint32_t kAligned = (kSize + 31U) >> 5 << 5;
 #pragma unroll
         for (uint32_t n = 0; n < nLoops; ++n) {
-            const uint32_t l0bBufId = L0B_BUFFER_ID0 + l0ABSlot_;
-            auto L0BTensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
-            Mutex::Lock<PIPE_MTE1>(l0bBufId);
-            LoadOperand(L0BTensor, vL1Tensor[n * baseN * kAligned], kAligned, baseN, true);
-            Mutex::Unlock<PIPE_MTE1>(l0bBufId);
-            Mutex::Lock<PIPE_M>(l0bBufId);
+            const uint32_t bL0BufId = L0B_BUFFER_ID0 + l0ABSlot_;
+            auto bL0Tensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
+            Mutex::Lock<PIPE_MTE1>(bL0BufId);
+            LoadOperand(bL0Tensor, vL1Tensor[n * baseN * kAligned], kAligned, baseN, true);
+            Mutex::Unlock<PIPE_MTE1>(bL0BufId);
+            Mutex::Lock<PIPE_M>(bL0BufId);
             MmadParams mmadParams;
             mmadParams.m = mBaseSize;
             mmadParams.n = baseN;
@@ -436,8 +431,8 @@ public:
             mmadParams.cmatrixInitVal = true;
             mmadParams.cmatrixSource = false;
             mmadParams.unitFlag = 0;
-            Mmad(cL0Tensor[n * mBaseSize * baseN], L0ATensor, L0BTensor, mmadParams);
-            Mutex::Unlock<PIPE_M>(l0bBufId);
+            Mmad(cL0Tensor[n * mBaseSize * baseN], aL0Tensor, bL0Tensor, mmadParams);
+            Mutex::Unlock<PIPE_M>(bL0BufId);
             l0ABSlot_ ^= 1U;
         }
         Mutex::Unlock<PIPE_M>(L0A_BUFFER_ID1);
@@ -505,11 +500,10 @@ public:
 
     __aicore__ inline void IterateBmm1(RunInfoX& runInfo, bool qPreloaded = false)
     {
-        uint32_t mmResUbBufId = mmResUbBufId_;
-        mmResUbBufId_ = (mmResUbBufId_ + 1) % UB_MM1_RES_BUFCNT;
-        LocalTensor<T> mm1ResUbTensor =
-            ubMmResBuffers_[mmResUbBufId * UB_MM1_RES_BUF_BYTES].template ReinterpretCast<T>();
-        uint32_t mmSyncIdx = CROSSCORE_MM_0 + mmResUbBufId;
+        // UB_MM1_RES_BUFCNT == 1：只有唯一 UB slot，跨核同步 ID 也随之固定，无需轮转
+        static_assert(UB_MM1_RES_BUFCNT == 1U, "rotation removed: UB_MM1_RES_BUFCNT must stay 1");
+        LocalTensor<T> mm1ResUbTensor = ubMmResBuffers_[0].template ReinterpretCast<T>();
+        constexpr uint32_t mmSyncIdx = CROSSCORE_MM_0;
 
         // 等待AIV释放UB bmm1 result slot的同步下移到Fixpipe之前(见IterateBmm1Internal):
         // 该等待只约束Fixpipe写UB, 不能挡住本轮Mmad发射, 否则bmm1(本轮)无法与vec1(上轮)重叠
@@ -594,18 +588,14 @@ public:
     {
         // MLA全量化bmm2: P @ V_nope, V复用K的nope部分(MLA中V=K_nope)
 
-        // bmm2 result UB双buffer轮转: 写slot n时vec并行消费slot n^1
-        uint32_t mm2ResUbBufId = 0U;
-        if constexpr (BMM2_TOUB) {
-            mm2ResUbBufId = runInfo.loop % UB_MM2_RES_BUFCNT;
-        }
-        uint32_t mm2SyncIdx = CROSSCORE_MM_2 + mm2ResUbBufId;
+        // UB_MM2_RES_BUFCNT == 1：只有唯一 UB slot，跨核同步 ID 也随之固定，无需轮转
+        static_assert(UB_MM2_RES_BUFCNT == 1U, "rotation removed: UB_MM2_RES_BUFCNT must stay 1");
+        constexpr uint32_t mm2SyncIdx = CROSSCORE_MM_2;
 
         // a. 等待AIV vec1通知L1 P就绪
         uint32_t pL1BufId = runInfo.loop % L1_P_BUFCNT;
         uint32_t v1c2CrossCoreSyncIdx = CROSSCORE_L1P_0 + pL1BufId;
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(v1c2CrossCoreSyncIdx);
-        // CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(v1c2CrossCoreSyncIdx + AIV0_AIV1_OFFSET);
         LocalTensor<INPUT_T> pL1Tensor =
             l1PBuffers_[pL1BufId * L1_KV_BUF_BYTES + 512U * s2BaseSize].template ReinterpretCast<INPUT_T>();
 
@@ -631,11 +621,9 @@ public:
 
         // f. Fixpipe: 写bmm2 result到UB对应slot (写前才等vec2释放该slot)
         LocalTensor<T> mm2ResUbTensor =
-            ubMmResBuffers_[UB_MM1_RES_BUFCNT * UB_MM1_RES_BUF_BYTES + mm2ResUbBufId * UB_MM2_RES_BUF_BYTES]
-                .template ReinterpretCast<T>();
+            ubMmResBuffers_[UB_MM1_RES_BUFCNT * UB_MM1_RES_BUF_BYTES].template ReinterpretCast<T>();
         if constexpr (BMM2_TOUB) {
             CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mm2SyncIdx);
-            // CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mm2SyncIdx + AIV0_AIV1_OFFSET);
         }
         FixpipeMm2(mm2ResUbTensor, l0CSubTensor, runInfo);
 
@@ -646,7 +634,6 @@ public:
         // h. 通知AIV bmm2 result对应slot已就绪
         if constexpr (BMM2_TOUB) {
             CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mm2SyncIdx);
-            // CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mm2SyncIdx + AIV0_AIV1_OFFSET);
         }
     }
 

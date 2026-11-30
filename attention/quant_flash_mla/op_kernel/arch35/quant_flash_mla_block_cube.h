@@ -339,19 +339,19 @@ public:
 
     // Full default tile: interleave two independent accumulators across K.
     __aicore__ inline void Mm1FullTile(const LocalTensor<INPUT_T>& qCache, const LocalTensor<INPUT_T>& kv,
-                                       const LocalTensor<T>& c)
+                                       const LocalTensor<T>& cL0Tensor)
     {
 #pragma unroll
         for (uint32_t k = 0; k < 3U; ++k) {
 #pragma unroll
             for (uint32_t ni = 0; ni < 2U; ++ni) {
-                const uint32_t id = L0B_BUFFER_ID0 + l0ABSlot_;
-                auto a = qCache[k * 192U * 64U];
-                auto b = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
-                Mutex::Lock<PIPE_MTE1>(id);
-                LoadOperand(b, kv[k * 192U * 256U + ni * 128U * 32U], 128U, 192U, false, 256U);
-                Mutex::Unlock<PIPE_MTE1>(id);
-                Mutex::Lock<PIPE_M>(id);
+                const uint32_t bL0BufId = L0B_BUFFER_ID0 + l0ABSlot_;
+                auto aL0Tensor = qCache[k * 192U * 64U];
+                auto bL0Tensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
+                Mutex::Lock<PIPE_MTE1>(bL0BufId);
+                LoadOperand(bL0Tensor, kv[k * 192U * 256U + ni * 128U * 32U], 128U, 192U, false, 256U);
+                Mutex::Unlock<PIPE_MTE1>(bL0BufId);
+                Mutex::Lock<PIPE_M>(bL0BufId);
                 MmadParams mp;
                 mp.m = 64U;
                 mp.n = 128U;
@@ -359,8 +359,8 @@ public:
                 mp.cmatrixInitVal = k == 0U;
                 mp.cmatrixSource = false;
                 mp.unitFlag = 0;
-                Mmad(c[ni * 128U * 64U], a, b, mp);
-                Mutex::Unlock<PIPE_M>(id);
+                Mmad(cL0Tensor[ni * 128U * 64U], aL0Tensor, bL0Tensor, mp);
+                Mutex::Unlock<PIPE_M>(bL0BufId);
                 l0ABSlot_ ^= 1U;
             }
         }
@@ -392,18 +392,18 @@ public:
             const uint32_t nLoops = (nSize + baseN - 1U) / baseN;
             for (uint32_t n = 0; n < nLoops; ++n) {
                 const uint32_t tileN = n == (nLoops - 1U) ? nSize - n * baseN : baseN;
-                const uint32_t L0COffset = n * baseN * mAligned;
+                const uint32_t cL0Offset = n * baseN * mAligned;
 #pragma unroll
                 for (uint32_t k = 0; k < kLoops; ++k) {
-                    const uint32_t l0bBufId = L0B_BUFFER_ID0 + l0ABSlot_;
-                    auto L0ATensor = qCache[k * baseK * mAligned];
-                    auto L0BTensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
-                    Mutex::Lock<PIPE_MTE1>(l0bBufId);
+                    const uint32_t bL0BufId = L0B_BUFFER_ID0 + l0ABSlot_;
+                    auto aL0Tensor = qCache[k * baseK * mAligned];
+                    auto bL0Tensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
+                    Mutex::Lock<PIPE_MTE1>(bL0BufId);
                     // kv 偏移: [D块][n块][C0=32] 排布
-                    LoadOperand(L0BTensor, kvL1Tensor[k * baseK * nAligned + n * baseN * 32U], tileN, baseK, false,
+                    LoadOperand(bL0Tensor, kvL1Tensor[k * baseK * nAligned + n * baseN * 32U], tileN, baseK, false,
                                 nSize);
-                    Mutex::Unlock<PIPE_MTE1>(l0bBufId);
-                    Mutex::Lock<PIPE_M>(l0bBufId);
+                    Mutex::Unlock<PIPE_MTE1>(bL0BufId);
+                    Mutex::Lock<PIPE_M>(bL0BufId);
                     MmadParams mmadParams;
                     mmadParams.m = mSize == 1U ? 16U : mSize; // m=1 时按 cube 基块 16 补足
                     mmadParams.n = tileN;
@@ -411,8 +411,8 @@ public:
                     mmadParams.cmatrixInitVal = k == 0U;
                     mmadParams.cmatrixSource = false;
                     mmadParams.unitFlag = 0;
-                    Mmad(cL0Tensor[L0COffset], L0ATensor, L0BTensor, mmadParams);
-                    Mutex::Unlock<PIPE_M>(l0bBufId);
+                    Mmad(cL0Tensor[cL0Offset], aL0Tensor, bL0Tensor, mmadParams);
+                    Mutex::Unlock<PIPE_M>(bL0BufId);
                     l0ABSlot_ ^= 1U;
                 }
             }
@@ -427,9 +427,9 @@ public:
     __aicore__ inline void Mm2MatmulN(const LocalTensor<INPUT_T>& pL1Tensor, const LocalTensor<INPUT_T>& vL1Tensor,
                                       const LocalTensor<T>& cL0Tensor, uint32_t kSize)
     {
-        auto L0ATensor = l0ABuffers_[mBaseSize * dBaseSize].template ReinterpretCast<INPUT_T>();
+        auto aL0Tensor = l0ABuffers_[mBaseSize * dBaseSize].template ReinterpretCast<INPUT_T>();
         Mutex::Lock<PIPE_MTE1>(L0A_BUFFER_ID1);
-        LoadOperand(L0ATensor, pL1Tensor, mBaseSize, kSize, false);
+        LoadOperand(aL0Tensor, pL1Tensor, mBaseSize, kSize, false);
         Mutex::Unlock<PIPE_MTE1>(L0A_BUFFER_ID1);
         Mutex::Lock<PIPE_M>(L0A_BUFFER_ID1);
         // N(V的head dim)按 baseN 切块, K 方向按 C0=32 对齐
@@ -437,12 +437,12 @@ public:
         const uint32_t kAligned = (kSize + 31U) >> 5 << 5;
 #pragma unroll
         for (uint32_t n = 0; n < nLoops; ++n) {
-            const uint32_t l0bBufId = L0B_BUFFER_ID0 + l0ABSlot_;
-            auto L0BTensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
-            Mutex::Lock<PIPE_MTE1>(l0bBufId);
-            LoadOperand(L0BTensor, vL1Tensor[n * baseN * kAligned], kAligned, baseN, true);
-            Mutex::Unlock<PIPE_MTE1>(l0bBufId);
-            Mutex::Lock<PIPE_M>(l0bBufId);
+            const uint32_t bL0BufId = L0B_BUFFER_ID0 + l0ABSlot_;
+            auto bL0Tensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
+            Mutex::Lock<PIPE_MTE1>(bL0BufId);
+            LoadOperand(bL0Tensor, vL1Tensor[n * baseN * kAligned], kAligned, baseN, true);
+            Mutex::Unlock<PIPE_MTE1>(bL0BufId);
+            Mutex::Lock<PIPE_M>(bL0BufId);
             MmadParams mmadParams;
             mmadParams.m = mBaseSize;
             mmadParams.n = baseN;
@@ -450,8 +450,8 @@ public:
             mmadParams.cmatrixInitVal = true;
             mmadParams.cmatrixSource = false;
             mmadParams.unitFlag = 0;
-            Mmad(cL0Tensor[n * mBaseSize * baseN], L0ATensor, L0BTensor, mmadParams);
-            Mutex::Unlock<PIPE_M>(l0bBufId);
+            Mmad(cL0Tensor[n * mBaseSize * baseN], aL0Tensor, bL0Tensor, mmadParams);
+            Mutex::Unlock<PIPE_M>(bL0BufId);
             l0ABSlot_ ^= 1U;
         }
         Mutex::Unlock<PIPE_M>(L0A_BUFFER_ID1);

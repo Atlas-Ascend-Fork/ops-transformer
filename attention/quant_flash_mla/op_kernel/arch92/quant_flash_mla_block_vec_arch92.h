@@ -280,7 +280,10 @@ public:
     static constexpr bool isFp8 = IsSameType<INPUT_T, fp8_e5m2_t>::value || IsSameType<INPUT_T, fp8_e4m3fn_t>::value ||
                                   IsSameType<INPUT_T, hifloat8_t>::value;
     static constexpr uint32_t DB = 2;
-    static constexpr uint32_t PRELOAD_N = 2; // C1 C1 C2
+    // softmax 的 sum/max/exp 三个 UB 缓冲各占多少个槽位。
+    // 注意：与 kernel 里的任务级 PRELOAD_N（流水预取轮数）无关，不要混用。
+    // exp 跟随 s2 task 轮转(loop)；sum/max 是整条 s2 链的累加器, 必须按 S1(mloop) 轮转。
+    static constexpr uint32_t SOFTMAX_UB_SLOTS = 2;
 
     static constexpr uint32_t initOutputEventId = 10U;
 
@@ -360,13 +363,11 @@ public:
     static constexpr uint32_t UB_STAGE1_OUT_BUF_BYTES = (mBaseSize / CV_RATIO + 1U) * s2BaseSize * sizeof(INPUT_T);
     static constexpr uint32_t UB_MASK_BUFCNT = 1U;
     static constexpr uint32_t UB_MASK_BUF_BYTES = (mBaseSize / CV_RATIO) * s2BaseSize;
-    static constexpr uint32_t UB_SOFTMAX_BUFCNT = 3U;
+    static constexpr uint32_t UB_SOFTMAX_BUFCNT = SOFTMAX_UB_SLOTS;
     static constexpr uint32_t UB_SOFTMAX_BUF_BYTES = 256U;
     static constexpr uint32_t UB_SOFTMAX_BUF_ELEMS = UB_SOFTMAX_BUF_BYTES / sizeof(T);
     static constexpr uint32_t UB_QSCALE_BUFCNT = 2U;
     static constexpr uint32_t UB_QSCALE_BUF_BYTES = (mBaseSize / CV_RATIO) * sizeof(float);
-    static constexpr uint32_t UB_PSCALE_BUFCNT = 3U;
-    static constexpr uint32_t UB_PSCALE_BUF_BYTES = 256U;
     static constexpr uint32_t UB_COMMON_TMP_BUF_BYTES = 512U;
     static constexpr uint32_t UB_VSELR_INDEXES_BUFCNT = 4U;
     static constexpr uint32_t UB_VSELR_INDEXES_BUF_BYTES = 128U;
@@ -399,11 +400,7 @@ public:
     LocalTensor<T> softmaxSumBuf_;
     LocalTensor<T> softmaxMaxBuf_;
     LocalTensor<T> softmaxExpBuf_;
-    LocalTensor<T> preLoopMaxBuf_;
-    LocalTensor<T> preLoopSumBuf_;
-    LocalTensor<T> firstLoopSumBuf_;
     LocalTensor<float> qScaleInputBufs_;
-    LocalTensor<T> pScaleBufs_;
     LocalTensor<uint8_t> commonTBuf_;
     LocalTensor<float> lseOutBuf_;
     LocalTensor<float> maxBrdcstBuf_;
@@ -413,7 +410,6 @@ public:
     LocalTensor<uint8_t> vselrIndexesBuf_;
 
     // Buffer ID trackers
-    uint32_t mmResUbBufId_ = 0U;
     uint32_t vec1ResUbBufId_ = 0U;
     // 当前tile整块是否无掩码(由AttenMaskCopyIn按tile刷新), 用于softmax选MASK=false快路径
     bool maskSkipped_ = false;
@@ -534,14 +530,10 @@ public:
             uint8_t stage2Out[UB_STAGE2_OUT_BUF_BYTES];                                // 64* 512 * 4 = 128K
             uint8_t stage1Out[UB_STAGE1_OUT_BUFCNT][UB_STAGE1_OUT_BUF_BYTES];          // 2 * 64 * 256 * 1 = 32.5K
             uint8_t maskIn[UB_MASK_BUFCNT][UB_MASK_BUF_BYTES];                         // 1 * 64 * 256 = 16K
-            uint8_t softmaxSum[UB_SOFTMAX_BUFCNT][UB_SOFTMAX_BUF_BYTES];               // 3 * 256 = 768
-            uint8_t softmaxMax[UB_SOFTMAX_BUFCNT][UB_SOFTMAX_BUF_BYTES];               // 3 * 256 = 768
-            uint8_t softmaxExp[UB_SOFTMAX_BUFCNT][UB_SOFTMAX_BUF_BYTES];               // 3 * 256 = 768
-            uint8_t preLoopMax[UB_SOFTMAX_BUF_BYTES];                                  // 256
-            uint8_t preLoopSum[UB_SOFTMAX_BUF_BYTES];                                  // 256
-            uint8_t firstLoopSum[UB_SOFTMAX_BUF_BYTES];                                // 256
+            uint8_t softmaxSum[UB_SOFTMAX_BUFCNT][UB_SOFTMAX_BUF_BYTES];               // SOFTMAX_UB_SLOTS * 256
+            uint8_t softmaxMax[UB_SOFTMAX_BUFCNT][UB_SOFTMAX_BUF_BYTES];               // SOFTMAX_UB_SLOTS * 256
+            uint8_t softmaxExp[UB_SOFTMAX_BUFCNT][UB_SOFTMAX_BUF_BYTES];               // SOFTMAX_UB_SLOTS * 256
             uint8_t qScaleIn[UB_QSCALE_BUFCNT][UB_QSCALE_BUF_BYTES];                   // 2 * 128 = 256
-            uint8_t pScale[UB_PSCALE_BUFCNT][UB_PSCALE_BUF_BYTES];                     // 3 * 256 = 768
             uint8_t commonTmp[UB_COMMON_TMP_BUF_BYTES];                                // 512
             uint8_t lseOut[UB_LSE_OUT_BUFCNT][UB_LSE_OUT_BUF_BYTES];                   // 2 * 1024 = 2048
             uint8_t maxBrdcst[UB_BRDCST_BUF_BYTES];                                    // 2048
@@ -552,7 +544,6 @@ public:
         // Cross-core region
         ubMmResBuffers_ = LocalTensor<uint8_t>(TPosition::VECIN, 0,
                                                SIZE_OF_MEMBER(UbLayout, bmm1Res) + SIZE_OF_MEMBER(UbLayout, bmm2Res));
-
         // Vec-specific buffers
         stage2OutBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, stage2Out),
                                              SIZE_OF_MEMBER(UbLayout, stage2Out))
@@ -570,21 +561,9 @@ public:
         softmaxExpBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, softmaxExp),
                                               SIZE_OF_MEMBER(UbLayout, softmaxExp))
                              .template ReinterpretCast<T>();
-        preLoopMaxBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, preLoopMax),
-                                              SIZE_OF_MEMBER(UbLayout, preLoopMax))
-                             .template ReinterpretCast<T>();
-        preLoopSumBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, preLoopSum),
-                                              SIZE_OF_MEMBER(UbLayout, preLoopSum))
-                             .template ReinterpretCast<T>();
-        firstLoopSumBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, firstLoopSum),
-                                                SIZE_OF_MEMBER(UbLayout, firstLoopSum))
-                               .template ReinterpretCast<T>();
         qScaleInputBufs_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, qScaleIn),
                                                 SIZE_OF_MEMBER(UbLayout, qScaleIn))
                                .template ReinterpretCast<float>();
-        pScaleBufs_ =
-            LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, pScale), SIZE_OF_MEMBER(UbLayout, pScale))
-                .template ReinterpretCast<T>();
         commonTBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, commonTmp),
                                            SIZE_OF_MEMBER(UbLayout, commonTmp));
         lseOutBuf_ =
@@ -678,10 +657,11 @@ public:
 
     __aicore__ inline void ProcessVec1(const RunInfoX& runInfo)
     {
-        uint32_t mmResUbBufId = mmResUbBufId_;
-        mmResUbBufId_ = (mmResUbBufId_ + 1) % UB_MM1_RES_BUFCNT;
+        // UB_MM1_RES_BUFCNT == 1：只有唯一 UB slot，跨核同步 ID 也随之固定，无需轮转
+        static_assert(UB_MM1_RES_BUFCNT == 1U, "rotation removed: UB_MM1_RES_BUFCNT must stay 1");
+        constexpr uint32_t mmResUbBufId = 0U;
         uint32_t pL1BufId = runInfo.loop % L1_P_BUFCNT;
-        uint32_t mmSyncIdx = CC_MM_0 + mmResUbBufId;
+        constexpr uint32_t mmSyncIdx = CC_MM_0;
         uint32_t l1CrossCoreSyncIdx = CC_L1P_0 + pL1BufId;
 
         LocalTensor<INPUT_T> pL1Tensor =
@@ -801,12 +781,12 @@ public:
         float posShift = 0.0f;
         uint32_t pseStride = 0;
 
-        LocalTensor<float> sumUb =
-            softmaxSumBuf_[(runInfo.mloop % (PRELOAD_N + 1)) * UB_SOFTMAX_BUF_ELEMS].template ReinterpretCast<float>();
-        LocalTensor<float> maxUb =
-            softmaxMaxBuf_[(runInfo.mloop % (PRELOAD_N + 1)) * UB_SOFTMAX_BUF_ELEMS].template ReinterpretCast<float>();
+        LocalTensor<float> sumUb = softmaxSumBuf_[(runInfo.mloop % UB_SOFTMAX_BUFCNT) * UB_SOFTMAX_BUF_ELEMS]
+                                       .template ReinterpretCast<float>();
+        LocalTensor<float> maxUb = softmaxMaxBuf_[(runInfo.mloop % UB_SOFTMAX_BUFCNT) * UB_SOFTMAX_BUF_ELEMS]
+                                       .template ReinterpretCast<float>();
         LocalTensor<float> expUb =
-            softmaxExpBuf_[(runInfo.loop % (PRELOAD_N + 1)) * UB_SOFTMAX_BUF_ELEMS].template ReinterpretCast<float>();
+            softmaxExpBuf_[(runInfo.loop % UB_SOFTMAX_BUFCNT) * UB_SOFTMAX_BUF_ELEMS].template ReinterpretCast<float>();
         LocalTensor<uint8_t> apiTmpBuffer = commonTBuf_;
 
         int64_t stage1Offset = runInfo.loop % UB_STAGE1_OUT_BUFCNT;
@@ -815,7 +795,6 @@ public:
 
         LocalTensor<float> queryScaleUb =
             qScaleInputBufs_[(runInfo.mloop % DB) * (UB_QSCALE_BUF_BYTES / sizeof(float))];
-        LocalTensor<T> pScaleUb;
 
         if constexpr (HAS_MASK) {
             // const uint32_t maskBufId = runInfo.loop & (DB - 1);
@@ -824,18 +803,19 @@ public:
             Mutex::Lock<PIPE_MTE2>(UB_IN_MASK_EVENT0 + maskBufId);
             AttenMaskCopyIn(attenMaskUb, 0, runInfo.actVecMSize, runInfo); // 全量拷贝
             Mutex::Unlock<PIPE_MTE2>(UB_IN_MASK_EVENT0 + maskBufId);
-            Mutex::Lock<PIPE_V>(UB_IN_MASK_EVENT0 + maskBufId);
+            // 掩码被跳过时 AttenMaskCopyIn 什么都没搬, 无需 V 侧的落地等待
+            if (!maskSkipped_) {
+                Mutex::Lock<PIPE_V>(UB_IN_MASK_EVENT0 + maskBufId);
+            }
         }
 
-        // MLA全量化: 首个S2 loop加载per-token Q scale, 取pScale buffer
+        // MLA全量化: 首个S2 loop加载per-token Q scale
         if (unlikely(runInfo.isFirstS2Loop)) {
-            queryScaleUb = qScaleInputBufs_[(runInfo.mloop % DB) * (UB_QSCALE_BUF_BYTES / sizeof(float))];
             WaitFlag<HardEvent::V_MTE2>(UB_IN_QSCALE_EVENT0 + runInfo.mloop % DB);
             CopyQueryScaleTile(queryScaleUb, runInfo);
             SetFlag<HardEvent::MTE2_V>(UB_IN_QSCALE_EVENT0 + runInfo.mloop % DB);
             WaitFlag<HardEvent::MTE2_V>(UB_IN_QSCALE_EVENT0 + runInfo.mloop % DB);
         }
-        pScaleUb = pScaleBufs_[(runInfo.loop % 3) * (UB_PSCALE_BUF_BYTES / sizeof(T))];
 
         LocalTensor<T> mmRes = mm1ResUbTensor;
         auto stage1CastTensor =
@@ -862,8 +842,8 @@ public:
         const bool isFirst = runInfo.isFirstS2Loop;
         __ubuf__ float* newMaxPtr = isFirst ? curMaxPtr : (__ubuf__ float*)tmp[64].GetPhyAddr();
         __ubuf__ float* sumPtr = isFirst ? (__ubuf__ float*)sumUb.GetPhyAddr() : (__ubuf__ float*)tmp.GetPhyAddr();
-        if (isFirst) {
-            if (fullCols) {
+        if (unlikely(isFirst)) {
+            if (likely(fullCols)) {
                 if (useMask) {
                     CallSoftmax256<true, true, true>(softmaxOut, softmaxSrc, qScalePtr, curMaxPtr, newMaxPtr, sumPtr,
                                                      maskPtr, idxPtr, runInfo.actVecMSize, s2CalcSize);
@@ -881,7 +861,7 @@ public:
                 }
             }
         } else {
-            if (fullCols) {
+            if (likely(fullCols)) {
                 if (useMask) {
                     CallSoftmax256<false, true, true>(softmaxOut, softmaxSrc, qScalePtr, curMaxPtr, newMaxPtr, sumPtr,
                                                       maskPtr, idxPtr, runInfo.actVecMSize, s2CalcSize);
@@ -903,7 +883,9 @@ public:
         if constexpr (HAS_MASK) {
             // const uint32_t maskBufId = runInfo.loop & (DB - 1);
             const uint32_t maskBufId = 0;
-            Mutex::Unlock<PIPE_V>(UB_IN_MASK_EVENT0 + maskBufId);
+            if (!maskSkipped_) {
+                Mutex::Unlock<PIPE_V>(UB_IN_MASK_EVENT0 + maskBufId);
+            }
         }
 
         // ===================DataCopy to L1 ====================
@@ -924,15 +906,15 @@ public:
 
     __aicore__ inline void Vec1PostProcess(const RunInfoX& runInfo)
     {
-        LocalTensor<float> sumUb =
-            softmaxSumBuf_[(runInfo.mloop % (PRELOAD_N + 1)) * UB_SOFTMAX_BUF_ELEMS].template ReinterpretCast<float>();
-        LocalTensor<float> maxUb =
-            softmaxMaxBuf_[(runInfo.mloop % (PRELOAD_N + 1)) * UB_SOFTMAX_BUF_ELEMS].template ReinterpretCast<float>();
+        LocalTensor<float> sumUb = softmaxSumBuf_[(runInfo.mloop % UB_SOFTMAX_BUFCNT) * UB_SOFTMAX_BUF_ELEMS]
+                                       .template ReinterpretCast<float>();
+        LocalTensor<float> maxUb = softmaxMaxBuf_[(runInfo.mloop % UB_SOFTMAX_BUFCNT) * UB_SOFTMAX_BUF_ELEMS]
+                                       .template ReinterpretCast<float>();
         LocalTensor<float> expUb =
-            softmaxExpBuf_[(runInfo.loop % (PRELOAD_N + 1)) * UB_SOFTMAX_BUF_ELEMS].template ReinterpretCast<float>();
+            softmaxExpBuf_[(runInfo.loop % UB_SOFTMAX_BUFCNT) * UB_SOFTMAX_BUF_ELEMS].template ReinterpretCast<float>();
         LocalTensor<uint8_t> apiTmpBuffer = commonTBuf_;
 
-        if (!runInfo.isFirstS2Loop) {
+        if (likely(!runInfo.isFirstS2Loop)) {
             UpdateExpSumAndExpMax<T, vec1HalfS1BaseSize>(sumUb, maxUb, expUb, sumUb, maxUb, apiTmpBuffer,
                                                          runInfo.actVecMSize);
         }
@@ -1062,8 +1044,8 @@ public:
             ubMmResBuffers_[UB_MM1_RES_BUFCNT * UB_MM1_RES_BUF_BYTES + mm2ResUbBufId * UB_MM2_RES_BUF_BYTES]
                 .template ReinterpretCast<T>();
 
-        auto exp = softmaxExpBuf_[(runInfo.loop % 3U) * UB_SOFTMAX_BUF_ELEMS];
-        auto sum = softmaxSumBuf_[(runInfo.mloop % 3U) * UB_SOFTMAX_BUF_ELEMS];
+        auto exp = softmaxExpBuf_[(runInfo.loop % UB_SOFTMAX_BUFCNT) * UB_SOFTMAX_BUF_ELEMS];
+        auto sum = softmaxSumBuf_[(runInfo.mloop % UB_SOFTMAX_BUFCNT) * UB_SOFTMAX_BUF_ELEMS];
         // FP8 compensates the 448x P scale; HIF8 quantizes P directly.
         constexpr bool IS_HIF8 = IsSameType<INPUT_T, hifloat8_t>::value;
         float deScaleV = IS_HIF8 ? deScaleVValue_ : deScaleVValue_ / 448.0f;
@@ -1146,8 +1128,9 @@ public:
 
             bool blockNeedRowInvalid = CalcBlockNeedRowInvalid(runInfo, s1FirstValidToken, s1LastValidToken);
             if (blockNeedRowInvalid) {
-                LocalTensor<float> maxTensor = softmaxMaxBuf_[(runInfo.mloop % (PRELOAD_N + 1)) * UB_SOFTMAX_BUF_ELEMS]
-                                                   .template ReinterpretCast<float>()[mStartVec];
+                LocalTensor<float> maxTensor =
+                    softmaxMaxBuf_[(runInfo.mloop % UB_SOFTMAX_BUFCNT) * UB_SOFTMAX_BUF_ELEMS]
+                        .template ReinterpretCast<float>()[mStartVec];
                 RowInvalidUpdateVF<float>(vec2ResUb, maxTensor, mDealSize, constInfo_.dSizeV,
                                           static_cast<uint32_t>(dSizeAligned64));
             }
