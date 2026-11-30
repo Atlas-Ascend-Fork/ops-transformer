@@ -157,9 +157,6 @@ protected:
         data_.set_cubeCoreNum(cores);
         const uint64_t queryTokens = s_.layout == 0 ? s_.sq : s_.sq * s_.batch;
         const uint64_t queryRows = queryTokens * s_.nk;
-        // Deterministic writers are indexed by core id into detKv[core]. Splitting one
-        // query row across cores (queryParts>1) would need more writer slots than
-        // min(cores, queryRows); keep one core per query/head row under deter.
         const uint32_t queryParts =
             context_->GetDeterministic() == 0 && queryRows != 0 && queryRows < cores ? cores / queryRows : 1;
         const uint32_t queryGroups = cores / queryParts;
@@ -210,12 +207,19 @@ protected:
         if (!reserve({qt, s_.nq, s_.dp, 4}))
             return Fail("workspace overflow");
         data_.set_dqOffset(start);
-        if (!reserve({kt, s_.nk, s_.dp, 4}))
-            return Fail("workspace overflow");
-        data_.set_dkOffset(start);
-        if (!reserve({kt, s_.nk, s_.dp, 4}))
-            return Fail("workspace overflow");
-        data_.set_dvOffset(start);
+        const bool deterministic = context_->GetDeterministic() != 0;
+        if (deterministic) {
+            // Deterministic scatter and reduction use only the private KV buffer.
+            data_.set_dkOffset(0);
+            data_.set_dvOffset(0);
+        } else {
+            if (!reserve({kt, s_.nk, s_.dp, 4}))
+                return Fail("workspace overflow");
+            data_.set_dkOffset(start);
+            if (!reserve({kt, s_.nk, s_.dp, 4}))
+                return Fail("workspace overflow");
+            data_.set_dvOffset(start);
+        }
         if (!reserve({cores, 2, s_.ktile, s_.dp, 4}))
             return Fail("workspace overflow");
         data_.set_mm4Offset(start);
@@ -231,7 +235,7 @@ protected:
             return Fail("filtered counts workspace overflow");
         data_.set_filteredCountsOffset(start);
         data_.set_detPlanOffset(0);
-        if (context_->GetDeterministic() != 0) {
+        if (deterministic) {
             // This is a semantic proof, not a performance threshold: a visible
             // residual tail contributes even when all sparse counts are zero.
             bool guaranteedTail = false;
@@ -254,39 +258,60 @@ protected:
                 data_.set_detPlanOffset(start);
             }
         }
-        sparseKv_ = false;
         data_.set_detBlockMaskOffset(0);
+        data_.set_detBlockMaskShift(0);
         data_.set_detKvWorkspaceOffset(0);
         data_.set_detKvWorkspaceSize(0);
-        if (context_->GetDeterministic() != 0) {
-            // One private plane per core that owns at least one (token, kv-head) row.
-            // Using qt alone under-counts when nk>1 (e.g. qt=14,nk=2,cores=28): cores
-            // 14..27 own batch1 rows but had no plane, so their dk/dv never reduced.
+        if (deterministic) {
             const uint64_t active = std::min(cores, qt * s_.nk);
-            if (!reserve({active, 2, kt, s_.nk, s_.dp, sizeof(float)}))
+            // Each head has min(Q tokens, cores) producers in the fixed task schedule.
+            // Store only those producer/head planes, in increasing writer order.
+            const uint64_t headWriters = std::min(cores, qt);
+            if (!reserve({headWriters, 2, kt, s_.nk, s_.dp, sizeof(float)}))
                 return Fail("deterministic private storage overflow");
             data_.set_detKvWorkspaceOffset(start);
             data_.set_detKvWorkspaceSize(offset - start);
-            // Conservative traffic gate. Coarse blocks are global-token aligned,
-            // so a sparse interval may touch ceil(Bs/128)+1 coarse blocks.
-            uint64_t bound = 0;
-            const uint64_t queriesPerWriter = active == 0 ? 0 : (qt * s_.nk + active - 1) / active;
-            const bool alignedSingleBatch = s_.batch == 1 && s_.bs <= 128 && 128 % s_.bs == 0;
-            const uint64_t chunksPerInterval = alignedSingleBatch ? 1 : (s_.bs + 127) / 128 + 1;
-            const uint64_t chunks = (kt + 127) / 128;
-            uint64_t maskElements = 0;
-            const bool bounded = qsag::Product(s_.topk + 1, chunksPerInterval, bound) &&
-                                 qsag::Product(bound, 128, bound) && qsag::Product(bound, queriesPerWriter, bound);
-            const bool maskFits = qsag::Product(s_.nk, chunks, maskElements) &&
-                                  qsag::Product(maskElements, 8, maskElements) && maskElements <= 2048;
-            const uint64_t privateBytes = data_.get_detKvWorkspaceSize();
-            const bool sparseTraffic = (bound <= kt / 4 && privateBytes >= 256ULL * 1024 * 1024) ||
-                                       (bound <= kt / 3 * 2 && privateBytes >= 128ULL * 1024 * 1024);
-            if (bounded && maskFits && sparseTraffic) {
-                if (!reserve({active, maskElements, sizeof(int32_t)}))
-                    return Fail("deterministic block-mask overflow");
-                data_.set_detBlockMaskOffset(start);
-                sparseKv_ = true;
+            const uint64_t queriesPerWriter = active == 0 ? 0 : 1 + (qt * s_.nk - 1) / active;
+            // Dense, unmasked inputs without used-KV overrides see the full KV
+            // length. When it is block-aligned, no residual tail can contribute.
+            const bool mayHaveTail = s_.bs > 1 && (s_.layout == 0 || data_.get_maskType() != 0 ||
+                                                   data_.get_hasUsedKv() || s_.sk % s_.bs != 0);
+            const uint64_t maxIntervals = s_.topk + static_cast<uint64_t>(mayHaveTail);
+            // Preserve the existing bitmap policy while changing storage only:
+            // compare its cost against the original full-plane allocation.
+            uint64_t privateBytes = 1;
+            for (uint64_t dim : std::initializer_list<uint64_t>{active, 2, kt, s_.nk, s_.dp, sizeof(float)}) {
+                if (!qsag::Product(privateBytes, dim, privateBytes)) {
+                    privateBytes = std::numeric_limits<uint64_t>::max();
+                    break;
+                }
+            }
+            // Prefer finer records when they fit and each selected block fits
+            // a single record. Otherwise keep the original coarse traffic gate.
+            for (uint32_t shift : {5U, 7U}) {
+                const uint64_t rows = 1ULL << shift;
+                const bool aligned = s_.batch == 1 && s_.bs <= rows && rows % s_.bs == 0;
+                if (active == 0 || (shift == 5 && !aligned)) {
+                    continue;
+                }
+                const uint64_t chunksPerInterval = aligned ? 1 : (s_.bs + rows - 1) / rows + 1;
+                const uint64_t chunks = (kt + rows - 1) / rows;
+                uint64_t bound = 0, maskElements = 0;
+                const bool bounded = qsag::Product(maxIntervals, chunksPerInterval, bound) &&
+                                     qsag::Product(bound, rows, bound) && qsag::Product(bound, queriesPerWriter, bound);
+                const bool maskFits = qsag::Product(s_.nk, chunks, maskElements) &&
+                                      qsag::Product(maskElements, 8, maskElements) && maskElements <= 4096 &&
+                                      maskElements * sizeof(int32_t) <= data_.get_ubSize();
+                const bool sparseTraffic = (bound <= kt / 4 && privateBytes >= 256ULL * 1024 * 1024) ||
+                                           (bound <= kt / 3 * 2 && privateBytes >= 128ULL * 1024 * 1024);
+                if (bounded && maskFits && sparseTraffic) {
+                    if (!reserve({active, maskElements, sizeof(int32_t)})) {
+                        return Fail("deterministic block-mask overflow");
+                    }
+                    data_.set_detBlockMaskOffset(start);
+                    data_.set_detBlockMaskShift(shift);
+                    break;
+                }
             }
         }
         platform_ascendc::PlatformAscendC platform(context_->GetPlatformInfo());
@@ -314,11 +339,10 @@ protected:
     {
         // 2000/2001 non-deterministic; 2010/2011 fixed-order private reduction.
         const uint64_t base = dtype_ == ge::DT_BF16 ? 2000 : 2001;
-        return context_->GetDeterministic() != 0 ? base + (sparseKv_ ? 20 : 10) : base;
+        return context_->GetDeterministic() != 0 ? base + 10 : base;
     }
 
 private:
-    bool sparseKv_{false};
     ge::graphStatus Fail(const char* message, const char* parameters = nullptr)
     {
         if (parameters != nullptr) {
