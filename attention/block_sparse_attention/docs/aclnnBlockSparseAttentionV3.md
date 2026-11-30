@@ -51,7 +51,7 @@
 <!-- npu="950" id10 -->
 - **MXFP4/MXFP8特性说明(仅<term>Ascend 950PR&950DT系列产品</term>支持)**
 
-  本接口支持 MXFP4（quantMode=2/3）、MXFP8（quantMode=4）和 MXFP8 QK / MXFP4 PV 混合量化（QK8PV4，quantMode=6/7）。这些模式均需传入 FLOAT8_E8M0 反量化缩放因子。
+  本接口支持MXFP4（quantMode=2/3）、MXFP8（quantMode=4）和MXFP8 QK / MXFP4 PV混合量化（QK8PV4，quantMode=6/7）。这些模式均需传入FLOAT8_E8M0反量化缩放因子。
 - <summary><a id="MXFP4量化模式的量化缩放因子"></a><strong>MX量化模式的量化缩放因子（quantMode=2/3/4/6/7）</strong></summary>
 
   - qDequantScaleOptional：
@@ -65,7 +65,7 @@
   - kDequantScaleOptional：
 
     - MX量化模式，仅支持Rowwise E8M0 Micro Scaling
-    - 数据类型： FLOAT8_E8M0
+    - 数据类型：FLOAT8_E8M0
     - shape:
       - BNSD:[B, Nkv, Skv, CeilDiv(D, 64), 2]；
       - BSND:[B, Skv, Nkv, CeilDiv(D, 64), 2]；
@@ -510,8 +510,8 @@ aclnnStatus aclnnBlockSparseAttentionV3(
           <li>3：表示MXFP4 CX量化(自定义量化量程，量化scale向上截断)。</li>
           <li>4：表示MXFP8 OCP量化(QKV为FLOAT8_E4M3FN，scale为FLOAT8_E8M0)。</li>
           <li>5：表示HIF8 per-tensor量化，产品支持及输入类型要求详见<a href="#constraint_rule">约束说明</a>。</li>
-          <li>6：表示 QK8PV4 OCP，query 和 key 为 FLOAT8_E4M3FN，value 为 FLOAT4_E2M1。</li>
-          <li>7：表示 QK8PV4 CX，Q/K/V 的数据类型与 quantMode=6 一致。</li>
+          <li>6：表示QK8PV4 OCP，query和key为FLOAT8_E4M3FN，value为FLOAT4_E2M1。</li>
+          <li>7：表示QK8PV4 CX，Q/K/V的数据类型与quantMode=6一致。</li>
         </ul>
       </td>
       <td>INT64</td>
@@ -524,7 +524,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>输入</td>
       <td>MXFP4 CX或QK8PV4 CX使用的自定义量化量程。</td>
       <td>
-        仅当 quantMode=3（MXFP4 CX）或 quantMode=7（QK8PV4 CX）时使用，支持设置为0.0或[6.0, 12.0]。其他量化模式不使用该参数，建议传入0.0。
+        仅当quantMode=3（MXFP4 CX）或quantMode=7（QK8PV4 CX）时使用，支持设置为0.0或[6.0, 12.0]。其他量化模式不使用该参数，建议传入0.0。
         <ul>
           <li>0.0：代表Amax(DType)为量化结果数据类型的最大值。</li>
           <li>[6.0, 12.0]：取值为6.0-12.0代表Amax(DType)为传入值。</li>
@@ -673,7 +673,10 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 - 该接口与PyTorch配合使用时，需要保证CANN相关包与PyTorch相关包的版本匹配。
 - qInputLayout和kvInputLayout当前仅支持相同的"TND"、"BNSD"或"BSND"布局；其中"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持。
 - 当前query、key、value的InputLayout必须保持一致。
-- quantMode=0–5 时，query、key、value 的数据类型必须一致。quantMode=0 支持 FLOAT16 和 BFLOAT16，quantMode=1/4 支持 FLOAT8_E4M3FN，quantMode=2/3 支持 FLOAT4_E2M1，quantMode=5 支持 HIFLOAT8。quantMode=6/7 要求 query 和 key 为 FLOAT8_E4M3FN，value 为 FLOAT4_E2M1。量化模式仅<term>Ascend 950PR&950DT系列产品</term>支持。
+- 非量化模式（quantMode=0）下，query、key、value的数据类型必须一致，支持FLOAT16和BFLOAT16。
+<!-- npu="950" id18 -->
+- 量化模式仅<term>Ascend 950PR&950DT系列产品</term>支持。quantMode=1–5时，query、key、value的数据类型必须一致：quantMode=1/4支持FLOAT8_E4M3FN，quantMode=2/3支持FLOAT4_E2M1，quantMode=5支持HIFLOAT8。quantMode=6/7要求query和key为FLOAT8_E4M3FN，value为FLOAT4_E2M1。
+<!-- end id18 -->
 - query、key、value的D轴当前仅支持配置为64或128。
 - blockShapeOptional如果传入，则必须包含两个元素[blockShapeX, blockShapeY]，且值必须大于0。blockShapeX/blockShapeY在不同产品上的倍数约束如下：
   <!-- npu="950" id7 -->
@@ -749,13 +752,13 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 - **quantMode=4 (MXFP8 OCP量化模式)相关约束（新增）**
 
   - 仅<term>Ascend 950PR&950DT系列产品</term>支持。
-  - 输入 query/key/value 为 FLOAT8_E4M3FN，scale 为 FLOAT8_E8M0。
-  - blockShapeX 与 blockShapeY 均只支持 64 的倍数。
+  - 输入query/key/value为FLOAT8_E4M3FN，scale为FLOAT8_E8M0。
+  - blockShapeX与blockShapeY均只支持64的倍数。
   - D仅支持64/128。
   - attentionOut数据类型仅支持FLOAT16或BFLOAT16。
-  - innerPrecise 必须为 4；暂不支持attenMaskOptional、PagedAttention。softmaxLseFlag=1 可以输出 softmaxLse。
-  - 仅支持 V3 接口显式传入 quantMode=4，V1/V2不会自动推断MXFP8。
-  - **量化公式**（e4m3 的 emax=8）
+  - innerPrecise必须为4；暂不支持attenMaskOptional、PagedAttention。softmaxLseFlag=1可以输出softmaxLse。
+  - 仅支持V3接口显式传入quantMode=4，V1/V2不会自动推断MXFP8。
+  - **量化公式**（e4m3的emax=8）
     - 以P的量化为例, 其中 $P_{\text{max}}$ 为一个group（32个元素）内元素绝对值的最大值。
     - **OCP量化公式**
 
@@ -778,7 +781,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 <!-- end id14 -->
 
 <!-- npu="950" id15 -->
-- **quantMode=6/7（QK8PV4 混合量化）相关约束**
+- **quantMode=6/7（QK8PV4混合量化）相关约束**
 
   - 仅<term>Ascend 950PR&950DT系列产品</term>支持。
   - query和key使用FLOAT8_E4M3FN，value使用FLOAT4_E2M1。value张量描述符的最后一维为逻辑维度D，每个D维向量占D/2字节。
