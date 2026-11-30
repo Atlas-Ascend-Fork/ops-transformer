@@ -32,6 +32,8 @@ constexpr int32_t ENGRAM_DT_FLOAT = 0;
 
 constexpr uint32_t GRAD_SUB_BATCH = 8U;
 constexpr uint32_t SENDCOUNT_STRIDE_RATIO = 8U;
+constexpr uint32_t COMPANION_DENSE_FLAG = 0x80000000U;
+constexpr uint32_t COMPANION_OFFSET_MASK = 0x7FFFFFFFU;
 
 constexpr uint32_t MAX_BLOCK_BYTES = 65504U; // 单次 DataCopy 块上限 65535
 
