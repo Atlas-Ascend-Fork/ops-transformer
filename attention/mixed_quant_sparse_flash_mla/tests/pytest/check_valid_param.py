@@ -32,11 +32,10 @@ def check_valid_param(params):
             raise ValueError("INT8 CSA requires quant_mode=1")
         if (params.get("tile_size"), params.get("rope_head_dim")) != (64, 64):
             raise ValueError("INT8 CSA requires tile_size=64 and rope_head_dim=64")
-        if (
-            params.get("template_run_mode") != "CSA"
-            or params.get("topk_value_mode", 1) != 1
-        ):
-            raise ValueError("INT8 path requires CSA and topk_value_mode=1")
+        if params.get("template_run_mode") not in ("CSA", "SWA"):
+            raise ValueError("INT8 path requires CSA or SWA template_run_mode")
+        if params.get("topk_value_mode", 1) != 1:
+            raise ValueError("INT8 path requires topk_value_mode=1")
         if params.get("D") != 512 or params.get("N2") != 1:
             raise ValueError("INT8 CSA requires D=512 and one KV head")
         if params.get("layout_kv") not in (params.get("layout_q"), "PA_BBND"):

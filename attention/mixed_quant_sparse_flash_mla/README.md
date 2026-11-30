@@ -294,12 +294,12 @@
 
 <!-- npu="A3" id2 -->
 - <term>Atlas A3系列产品</term>：支持`quant_mode=3`的TurboQuant CSA场景，q、ori_kv和attn_out支持FLOAT16、BFLOAT16且数据类型一致，ori_kv的尾维为512，cmp_kv仅支持UINT8且尾维为258，topk_value_mode只支持1。
-  - 新增支持INT8 CSA场景，q和attn_out支持FLOAT16、BFLOAT16且类型一致，ori_kv和cmp_kv均使用INT8、尾维为608；详细约束见下文“INT8 CSA参数约束”。
+  - 新增支持INT8 CSA场景，q和attn_out支持FLOAT16、BFLOAT16且类型一致，ori_kv使用INT8、尾维为608；CSA场景cmp_kv也须为INT8，纯SWA场景仅传ori_kv；详细约束见下文“INT8 CSA参数约束”。
 <!-- end id2 -->
 
 <!-- npu="910b" id3 -->
 - <term>Atlas A2系列产品</term>：支持`quant_mode=3`的TurboQuant CSA场景，q、ori_kv和attn_out支持FLOAT16、BFLOAT16且数据类型一致，ori_kv的尾维为512，cmp_kv仅支持UINT8且尾维为258，topk_value_mode只支持1。
-  - 新增支持INT8 CSA场景，q和attn_out支持FLOAT16、BFLOAT16且类型一致，ori_kv和cmp_kv均使用INT8、尾维为608；详细约束见下文“INT8 CSA参数约束”。
+  - 新增支持INT8 CSA场景，q和attn_out支持FLOAT16、BFLOAT16且类型一致，ori_kv使用INT8、尾维为608；CSA场景cmp_kv也须为INT8，纯SWA场景仅传ori_kv；详细约束见下文“INT8 CSA参数约束”。
 <!-- end id3 -->
 
 - 该接口支持推理场景下使用。
@@ -368,22 +368,22 @@
 
 ### INT8 CSA参数约束
 
-以下约束适用于<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的INT8 CSA场景。通过`quant_mode=1`启用，ori_kv和cmp_kv均须为INT8，并使用下述参考A5 mode 1的608字节记录；INT8输入不支持`quant_mode=2/3`。沿用原有参数，不新增独立scale输入，也不在本算子内生成量化Cache；调用方应提供已按下述协议打包的两路KV。
+以下约束适用于<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的INT8 CSA场景。通过`quant_mode=1`启用，ori_kv须为INT8，并使用下述参考A5 mode 1的608字节记录；INT8输入不支持`quant_mode=2/3`。沿用原有参数，不新增独立scale输入，也不在本算子内生成量化Cache；调用方应提供已按下述协议打包的KV。CSA场景须同时传入`cmp_kv`和`cmp_sparse_indices`（两路KV均须为INT8）；纯SWA场景仅传`ori_kv`，不传`cmp_kv`及cmp侧参数，且仅支持`layout_kv`为PA_BBND、`cmp_ratio`为1。
 
 | 参数 | INT8 CSA约束 |
 | --- | --- |
-| `quant_mode` | 仅支持1；两路INT8输入按下述608字节协议解释 |
+| `quant_mode` | 仅支持1；INT8输入按下述608字节协议解释 |
 | `q`、`attn_out` | FLOAT16或BFLOAT16，类型和shape一致；`q_n`为1到128，`q_d`为512 |
-| `ori_kv`、`cmp_kv` | 均必传INT8 Tensor，`kv_n`为1、`kv_d`为608；两路KV各自携带BFLOAT16 scale |
-| `layout_q`、`layout_kv` | 仅支持BSND/BSND、TND/TND、BSND/PA_BBND、TND/PA_BBND四种组合 |
-| KV shape | BSND为`(b, kv_s, 1, 608)`，TND为`(kv_t, 1, 608)`，PA_BBND为`(block_num, block_size, 1, 608)`；两路KV使用各自长度及页表 |
+| `ori_kv`、`cmp_kv` | `ori_kv`必传；CSA场景下`cmp_kv`也必传，均为INT8 Tensor，`kv_n`为1、`kv_d`为608；KV各自携带BFLOAT16 scale |
+| `layout_q`、`layout_kv` | CSA场景支持BSND/BSND、TND/TND、BSND/PA_BBND、TND/PA_BBND四种组合；纯SWA场景仅支持PA_BBND的`layout_kv` |
+| KV shape | BSND为`(b, kv_s, 1, 608)`，TND为`(kv_t, 1, 608)`，PA_BBND为`(block_num, block_size, 1, 608)`；KV使用各自长度及页表 |
 | KV stride | 记录内部连续；PA_BBND允许0轴padding，stride0必须覆盖一个完整物理块并按32字节对齐；block_size为1到1024 |
-| `cmp_sparse_indices` | 必传INT32；BSND下为`(b, q_s, 1, K)`，TND下为`(q_t, 1, K)`，K大于0；值为逻辑token索引，遇到-1终止候选前缀，重复索引保留重复贡献 |
+| `cmp_sparse_indices` | CSA场景必传INT32；BSND下为`(b, q_s, 1, K)`，TND下为`(q_t, 1, K)`，K大于0；值为逻辑token索引，遇到-1终止候选前缀，重复索引保留重复贡献；纯SWA场景不传 |
 | `ori_sparse_indices` | 不支持传入；原始侧按mask及窗口取KV |
-| `cmp_topk_length` | 可选INT32，BSND下为`(b, q_s, 1)`、TND下为`(q_t, 1)`；`cmp_mask_mode=0`时必传；候选长度与K、当前可见压缩长度取最小值 |
-| 长度和页表 | 沿用原有INT32类型及shape；Q为TND时必传`cu_seqlens_q`；KV为TND时必传两路`cu_seqlens`；KV为PA_BBND时必传两路`block_table`和`seqused` |
-| `cmp_ratio`、mask和窗口 | `cmp_ratio`为1到128，`ori_mask_mode`支持0/3/4，`cmp_mask_mode`支持0/3；`ori_mask_mode`非4时左右窗口均为-1 |
-| `cmp_residual_kv` | `cmp_mask_mode=3`且`cmp_ratio!=1`时必传；`cmp_mask_mode=0`或`cmp_ratio=1`时不传 |
+| `cmp_topk_length` | CSA场景可选INT32，BSND下为`(b, q_s, 1)`、TND下为`(q_t, 1)`；`cmp_mask_mode=0`时必传；候选长度与K、当前可见压缩长度取最小值；纯SWA场景不传 |
+| 长度和页表 | 沿用原有INT32类型及shape；Q为TND时必传`cu_seqlens_q`；KV为TND时必传对应`cu_seqlens`；KV为PA_BBND时必传对应`block_table`和`seqused` |
+| `cmp_ratio`、mask和窗口 | `cmp_ratio`为1到128（纯SWA场景为1），`ori_mask_mode`支持0/3/4，`cmp_mask_mode`支持0/3；`ori_mask_mode`非4时左右窗口均为-1 |
+| `cmp_residual_kv` | CSA场景下`cmp_mask_mode=3`且`cmp_ratio!=1`时必传；`cmp_mask_mode=0`或`cmp_ratio=1`时不传；纯SWA场景不传 |
 | `rope_head_dim`、`topk_value_mode` | 分别为64、1；量化group size固定64 |
 | `metadata` | 必传INT32，shape为`(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)`；由前置Metadata接口使用相同mode、布局、长度及属性生成 |
 | `sinks`、`softmax_lse` | sinks沿用可选参数位置，但当前版本Host要求必传FLOAT、shape为`(q_n,)`；LSE为可选FLOAT输出，BSND下shape为`(b, 1, q_s, q_n)`、TND下为`(1, q_t, q_n)` |

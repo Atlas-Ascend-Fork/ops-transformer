@@ -172,8 +172,9 @@ std::tuple<at::Tensor, at::Tensor> MixedQuantSparseFlashMla(
         TORCH_CHECK(quantMode == 1, "INT8 CSA requires quant_mode=1");
         TORCH_CHECK(q.scalar_type() == at::kHalf || q.scalar_type() == at::kBFloat16,
                     "INT8 CSA q must be float16 or bfloat16");
-        TORCH_CHECK(oriKvVal.scalar_type() == at::kChar && cmpKv.has_value() && cmpKv->scalar_type() == at::kChar,
-                    "INT8 CSA requires both ori_kv and cmp_kv to be int8 packed records");
+        TORCH_CHECK(oriKvVal.scalar_type() == at::kChar, "INT8 CSA requires ori_kv to be int8 packed records");
+        TORCH_CHECK(!cmpKv.has_value() || cmpKv->scalar_type() == at::kChar,
+                    "INT8 CSA cmp_kv must be int8 packed records");
     }
     if (quantMode == 3 && !int8GroupQuant) {
         TORCH_CHECK(q.scalar_type() == at::kHalf || q.scalar_type() == at::kBFloat16,

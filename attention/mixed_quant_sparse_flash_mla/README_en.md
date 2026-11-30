@@ -296,12 +296,12 @@ For INT8 CSA on <term>Atlas A2 products</term> and <term>Atlas A3 products</term
 
 <!-- npu="A3" id2 -->
 - <term>Atlas A3 products</term>: The TurboQuant CSA scenario of `quant_mode=3` is supported. q, ori_kv, and attn_out support FLOAT16 and BFLOAT16, and their data types must be the same. The last dimension of ori_kv is 512. cmp_kv supports only UINT8 and its last dimension is 258. topk_value_mode supports only 1.
-  - INT8 CSA is also supported. q and attn_out use FLOAT16 or BFLOAT16 with matching types; both ori_kv and cmp_kv use INT8 with a last dimension of 608. See "INT8 CSA Parameter Constraints" below.
+  - INT8 CSA is also supported. q and attn_out use FLOAT16 or BFLOAT16 with matching types; ori_kv uses INT8 with a last dimension of 608. In the CSA scenario, cmp_kv must also be INT8, while the pure SWA scenario passes only ori_kv. See "INT8 CSA Parameter Constraints" below.
 <!-- end id2 -->
 
 <!-- npu="910b" id3 -->
 - <term>Atlas A2 products</term>: The TurboQuant CSA scenario of `quant_mode=3` is supported. q, ori_kv, and attn_out support FLOAT16 and BFLOAT16, and their data types must be the same. The last dimension of ori_kv is 512. cmp_kv supports only UINT8 and its last dimension is 258. topk_value_mode supports only 1.
-  - INT8 CSA is also supported. q and attn_out use FLOAT16 or BFLOAT16 with matching types; both ori_kv and cmp_kv use INT8 with a last dimension of 608. See "INT8 CSA Parameter Constraints" below.
+  - INT8 CSA is also supported. q and attn_out use FLOAT16 or BFLOAT16 with matching types; ori_kv uses INT8 with a last dimension of 608. In the CSA scenario, cmp_kv must also be INT8, while the pure SWA scenario passes only ori_kv. See "INT8 CSA Parameter Constraints" below.
 <!-- end id3 -->
 
 - This API is used in inference scenarios.
@@ -370,22 +370,22 @@ For INT8 CSA on <term>Atlas A2 products</term> and <term>Atlas A3 products</term
 
 ### INT8 CSA Parameter Constraints
 
-The following constraints apply to INT8 CSA on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>. Enable this path with `quant_mode=1`; both ori_kv and cmp_kv must use INT8 and the 608-byte record below, whose packing references A5 mode 1. INT8 inputs do not support `quant_mode=2/3`. Existing parameters are reused, with no separate scale input. This operator consumes caches already packed by the caller and does not generate quantized caches.
+The following constraints apply to INT8 CSA on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>. Enable this path with `quant_mode=1`; ori_kv must use INT8 and the 608-byte record below, whose packing references A5 mode 1. INT8 inputs do not support `quant_mode=2/3`. Existing parameters are reused, with no separate scale input. This operator consumes caches already packed by the caller and does not generate quantized caches. The CSA scenario requires both `cmp_kv` and `cmp_sparse_indices` (both KV paths must be INT8); the pure SWA scenario passes only `ori_kv` without `cmp_kv` or cmp-side parameters, and supports only PA_BBND `layout_kv` with `cmp_ratio` of 1.
 
 | Parameter | INT8 CSA Constraint |
 | --- | --- |
-| `quant_mode` | Only 1 is supported; both INT8 inputs use the 608-byte record below. |
+| `quant_mode` | Only 1 is supported; INT8 inputs use the 608-byte record below. |
 | `q`, `attn_out` | FLOAT16 or BFLOAT16, with the same type and shape; `q_n` is 1 to 128 and `q_d` is 512. |
-| `ori_kv`, `cmp_kv` | Both are mandatory INT8 Tensors; `kv_n` is 1 and `kv_d` is 608. Each KV path carries its own BFLOAT16 scales. |
-| `layout_q`, `layout_kv` | Only BSND/BSND, TND/TND, BSND/PA_BBND, and TND/PA_BBND are supported. |
-| KV shape | `(b, kv_s, 1, 608)` for BSND, `(kv_t, 1, 608)` for TND, and `(block_num, block_size, 1, 608)` for PA_BBND. The two KV paths use their respective lengths and block tables. |
+| `ori_kv`, `cmp_kv` | `ori_kv` is mandatory. In the CSA scenario, `cmp_kv` is also mandatory. Both are INT8 Tensors with `kv_n` of 1 and `kv_d` of 608. Each KV path carries its own BFLOAT16 scales. |
+| `layout_q`, `layout_kv` | The CSA scenario supports BSND/BSND, TND/TND, BSND/PA_BBND, and TND/PA_BBND; the pure SWA scenario supports only PA_BBND `layout_kv`. |
+| KV shape | `(b, kv_s, 1, 608)` for BSND, `(kv_t, 1, 608)` for TND, and `(block_num, block_size, 1, 608)` for PA_BBND. Each KV path uses its respective lengths and block tables. |
 | KV stride | Records must be internally contiguous. PA_BBND permits padding on axis 0; stride0 must cover a complete physical block and be aligned to 32 bytes. block_size is 1 to 1024. |
-| `cmp_sparse_indices` | Mandatory INT32, with shape `(b, q_s, 1, K)` for BSND or `(q_t, 1, K)` for TND, where K is greater than 0. Values are logical token indices; -1 terminates the candidate prefix, and duplicate indices retain their repeated contributions. |
+| `cmp_sparse_indices` | Mandatory INT32 in the CSA scenario, with shape `(b, q_s, 1, K)` for BSND or `(q_t, 1, K)` for TND, where K is greater than 0. Values are logical token indices; -1 terminates the candidate prefix, and duplicate indices retain their repeated contributions. Not passed in the pure SWA scenario. |
 | `ori_sparse_indices` | Must not be passed in. The original KV is selected according to the mask and window. |
-| `cmp_topk_length` | Optional INT32, with shape `(b, q_s, 1)` for BSND or `(q_t, 1)` for TND. Mandatory when `cmp_mask_mode=0`. The candidate length is bounded by K and the currently visible compressed length. |
-| Lengths and block tables | Existing INT32 types and shapes are retained. Q in TND requires `cu_seqlens_q`; KV in TND requires both KV `cu_seqlens`; KV in PA_BBND requires both KV `block_table` and `seqused` inputs. |
-| `cmp_ratio`, masks, and windows | `cmp_ratio` is 1 to 128; `ori_mask_mode` supports 0/3/4 and `cmp_mask_mode` supports 0/3. Both windows must be -1 when `ori_mask_mode` is not 4. |
-| `cmp_residual_kv` | Mandatory when `cmp_mask_mode=3` and `cmp_ratio!=1`; must not be passed in when `cmp_mask_mode=0` or `cmp_ratio=1`. |
+| `cmp_topk_length` | Optional INT32 in the CSA scenario, with shape `(b, q_s, 1)` for BSND or `(q_t, 1)` for TND. Mandatory when `cmp_mask_mode=0`. The candidate length is bounded by K and the currently visible compressed length. Not passed in the pure SWA scenario. |
+| Lengths and block tables | Existing INT32 types and shapes are retained. Q in TND requires `cu_seqlens_q`; KV in TND requires the corresponding KV `cu_seqlens`; KV in PA_BBND requires the corresponding KV `block_table` and `seqused` inputs. |
+| `cmp_ratio`, masks, and windows | `cmp_ratio` is 1 to 128 (1 in the pure SWA scenario); `ori_mask_mode` supports 0/3/4 and `cmp_mask_mode` supports 0/3. Both windows must be -1 when `ori_mask_mode` is not 4. |
+| `cmp_residual_kv` | Mandatory in the CSA scenario when `cmp_mask_mode=3` and `cmp_ratio!=1`; must not be passed in when `cmp_mask_mode=0` or `cmp_ratio=1`. Not passed in the pure SWA scenario. |
 | `rope_head_dim`, `topk_value_mode` | 64 and 1 respectively. The quantization group size is fixed at 64. |
 | `metadata` | Mandatory INT32, with shape `(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)`. Generate it through the preceding Metadata API using the same mode, layouts, lengths, and attributes. |
 | `sinks`, `softmax_lse` | The optional parameter position of sinks is retained, but the current Host implementation requires FLOAT sinks with shape `(q_n,)`. LSE is an optional FLOAT output, with shape `(b, 1, q_s, q_n)` for BSND or `(1, q_t, q_n)` for TND. |

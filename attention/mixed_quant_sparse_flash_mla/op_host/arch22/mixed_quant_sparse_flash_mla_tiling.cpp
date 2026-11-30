@@ -32,21 +32,24 @@ ge::graphStatus MixedQuantSparseFlashMlaTiling::DoInt8CsaTiling(MQSMLATilingInfo
     OP_CHECK_IF(data == nullptr, OP_LOGE(info->opName, "tiling data is nullptr"), return ge::GRAPH_FAILED);
     // Use the mode-1 execution template after validating quant_mode=1 and INT8 inputs.
     data->tqBaseParams.kvQuantMode = QUANT_CONTIGUOUS;
+    // Sliding-window attention omits cmp_kv; its empty storage shape leaves no
+    // usable cmp dims, so keep the cmp-side parameters at zero there.
+    const bool hasCmpKv = info->cmpKvStorageShape.GetDimNum() > 0;
     auto& p = data->int8Params;
     p.batch = info->bSize;
     p.heads = info->gSize;
     p.qSeq = info->s1Size;
     p.qTokens = info->qLayout == MQSMLALayout::TND ? info->qTSize : static_cast<uint64_t>(info->bSize) * info->s1Size;
     p.oriSeq = info->s2Size;
-    p.cmpSeq = info->cmpS2Size;
+    p.cmpSeq = hasCmpKv ? info->cmpS2Size : 0;
     p.oriBlockSize = info->oriBlockSize;
-    p.cmpBlockSize = info->cmpBlockSize;
+    p.cmpBlockSize = hasCmpKv ? info->cmpBlockSize : 0;
     p.oriTableSize = info->oriMaxBlockNumPerBatch;
-    p.cmpTableSize = info->cmpMaxBlockNumPerBatch;
+    p.cmpTableSize = hasCmpKv ? info->cmpMaxBlockNumPerBatch : 0;
     p.oriBlocks = info->oriKvStorageShape.GetDim(0);
-    p.cmpBlocks = info->cmpKvStorageShape.GetDim(0);
+    p.cmpBlocks = hasCmpKv ? info->cmpKvStorageShape.GetDim(0) : 0;
     p.oriStride = info->oriKvStride;
-    p.cmpStride = info->cmpKvStride;
+    p.cmpStride = hasCmpKv ? info->cmpKvStride : 0;
     p.topk = info->cmpSparseBlockCount;
     p.cmpRatio = info->cmpRatio;
     p.oriMask = info->oriMaskMode;
