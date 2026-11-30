@@ -48,6 +48,10 @@ static constexpr size_t SUPPORT_DIM_NUM_4 = 4;
 static const int64_t N_VALID_4 = 4;
 static const int64_t N_VALID_6 = 6;
 static const int64_t N_VALID_8 = 8;
+static constexpr int64_t N_ALIGN = 8;
+static constexpr int64_t DOUBLE_SIZE = 2;
+static constexpr int64_t MIN_NUMITERS = 1;
+static constexpr int64_t MAX_NUMITERS = 100;
 
 static bool CheckNotNull(const aclTensor* gradOutput, const aclTensor* normOut, const aclTensor* sumOut,
                          const aclTensor* out)
@@ -84,6 +88,31 @@ static bool CheckFormat(const aclTensor* gradOutput, const aclTensor* out)
     return true;
 }
 
+// 校验normOut/sumOut元素总数与gradOutput、num_iters自洽
+// （与tiling层CheckNormShape/CheckSumShape同口径，num_iters由normOut元素总数反推）
+static bool CheckNormAndSumSize(const aclTensor* normOut, const aclTensor* sumOut, int64_t nSize, int64_t totalLength)
+{
+    int64_t normUnitSize = DOUBLE_SIZE * nSize * N_ALIGN * totalLength; // 每次迭代的normOut元素数
+    int64_t normSize = normOut->GetViewShape().GetShapeSize();
+    if (normSize % normUnitSize != 0) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "normOut size %ld must be divisible by %ld.", normSize, normUnitSize);
+        return false;
+    }
+    int64_t numIters = normSize / normUnitSize;
+    if (numIters < MIN_NUMITERS || numIters > MAX_NUMITERS) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "numIters inferred from normOut size must be in [%ld, %ld], but got %ld.",
+                MIN_NUMITERS, MAX_NUMITERS, numIters);
+        return false;
+    }
+    int64_t expectedSumSize = DOUBLE_SIZE * numIters * N_ALIGN * totalLength;
+    if (sumOut->GetViewShape().GetShapeSize() != expectedSumSize) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "sumOut size must be %ld, but got %ld.", expectedSumSize,
+                sumOut->GetViewShape().GetShapeSize());
+        return false;
+    }
+    return true;
+}
+
 static bool CheckShape(const aclTensor* gradOutput, const aclTensor* normOut, const aclTensor* sumOut,
                        const aclTensor* out)
 {
@@ -114,7 +143,17 @@ static bool CheckShape(const aclTensor* gradOutput, const aclTensor* normOut, co
                 N_VALID_8, n0, n1);
         return false;
     }
-    return true;
+
+    // 空Tensor场景由GetWorkspaceSize统一走快速返回路径，此时不校验normOut/sumOut
+    if (gradOutput->IsEmpty()) {
+        return true;
+    }
+
+    // totalLength为gradOutput合并后的批数：3维时为T，4维时为B*S
+    int64_t totalLength = gradOutputDim == SUPPORT_DIM_NUM_3 ?
+                              gradOutputShape.GetDim(DIM_ZERO) :
+                              gradOutputShape.GetDim(DIM_ZERO) * gradOutputShape.GetDim(DIM_ONE);
+    return CheckNormAndSumSize(normOut, sumOut, n0, totalLength);
 }
 
 static inline aclnnStatus CheckParams(const aclTensor* gradOutput, const aclTensor* normOut, const aclTensor* sumOut,

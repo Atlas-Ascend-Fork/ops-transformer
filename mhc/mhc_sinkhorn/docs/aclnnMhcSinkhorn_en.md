@@ -118,7 +118,7 @@ aclnnStatus aclnnMhcSinkhorn(
   | Return Value | Error Code | Description |
   |:--- |:--- |:--- |
   | ACLNN_ERR_PARAM_NULLPTR | 161001 | A required parameter (x/output) or output parameter (workspaceSize/executor) is a null pointer. |
-  | ACLNN_ERR_PARAM_INVALID | 161002 | 1. The data type/format of x is not FLOAT32/ND;<br>2. numIters is out of the range 1-100;<br>3. The value of n is not 4/6/8;<br>4. When normOut/sumOut is not empty, the total number of elements or the format does not meet the requirements. |
+  | ACLNN_ERR_PARAM_INVALID | 161002 | 1. The data type of x or output is not FLOAT32, or the data formats of x and output are inconsistent;<br>2. numIters is out of the range 1-100;<br>3. The value of n is not 4/6/8;<br>4. When normOut/sumOut is not empty, the total number of elements or the dimension does not meet the requirements;<br>5. x is an empty tensor (any dimension of the shape is 0). |
   | ACLNN_ERR_RUNTIME_ERROR | 361001 | Failed to call the NPU Runtime API to allocate memory or create a tensor. |
 
 ## aclnnMhcSinkhorn
@@ -145,10 +145,10 @@ aclnnStatus aclnnMhcSinkhorn(
 - General Constraints
 
   1. Input constraints:
-     - If the input tensor `x` is empty, the error code `ACLNN_ERR_PARAM_NULLPTR` is returned;
-     - Only `ACL_FORMAT_ND` is supported as the data format of all input/output tensors;
+     - If `x` is a null pointer, the error code `ACLNN_ERR_PARAM_NULLPTR` is returned;
+     - The data formats of x and output must be the same; otherwise, the error code `ACLNN_ERR_PARAM_INVALID` is returned.
      - Only the `FLOAT32` data type is supported. Other precisions (such as FLOAT16/DOUBLE) are not supported.
-     - normOut and sumOut are optional parameters and can be set to null pointers; no corresponding output is generated when null pointers are passed. If they are not null, the total number of elements in normOut must be `2*numIters*T*n*8`, and the total number of elements in sumOut must be `2*numIters*T*8` (where `T` is the batch count after merging the inputs: `T=x.shape[0]` for 3 dimensions and `T=x.shape[0]*x.shape[1]` for 4 dimensions; `n` is the matrix dimension, which can be 4/6/8; `8` is the value of n after alignment to 8), and the format must be `ACL_FORMAT_ND`; otherwise, the error code `ACLNN_ERR_PARAM_INVALID` is returned.
+     - normOut and sumOut are optional parameters and can be set to null pointers; no corresponding output is generated when null pointers are passed. If they are not null, the total number of elements in normOut must be `2*numIters*T*n*8`, and the total number of elements in sumOut must be `2*numIters*T*8` (where `T` is the batch count after merging the inputs: `T=x.shape[0]` for 3 dimensions and `T=x.shape[0]*x.shape[1]` for 4 dimensions; `n` is the matrix dimension, which can be 4/6/8; `8` is the value of n after alignment to 8); otherwise, the error code `ACLNN_ERR_PARAM_INVALID` is returned.
      - For input -inf/inf/nan/, the output is nan/nan/nan.
   2. Memory constraints:
      - Workspace memory must be allocated on the Device side, and its size must strictly match the return value of the first-phase API;

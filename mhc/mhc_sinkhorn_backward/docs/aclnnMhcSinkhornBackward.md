@@ -111,7 +111,7 @@ aclnnStatus aclnnMhcSinkhornBackward(
       <tr>
         <td rowspan="1"> ACLNN_ERR_PARAM_INVALID </td>
         <td rowspan="1"> 161002 </td>
-        <td> gradOutput、normOut或sumOut等输入变量的数据类型和数据格式不在支持的范围内。 </td>
+        <td> 1. gradOutput、normOut、sumOut或out的数据类型和数据格式不在支持的范围内；<br>2. gradOutput维度数非3或4、n值非4/6/8、out与gradOutput形状不一致；<br>3. normOut/sumOut元素总数与gradOutput、num_iters不自洽（见约束说明）。 </td>
       </tr>
     </tbody>
   </table>
@@ -143,6 +143,8 @@ aclnnStatus aclnnMhcSinkhornBackward(
   - n：输入矩阵最后两维尺寸，仅支持4、6或8。
   - align_n：固定为8，是n按FP32块大小32字节对齐后的值。
   - 维度数：输入gradOutput仅支持3维(T,n,n)或4维(B,S,n,n)。
+  - normOut/sumOut元素总数约束：normOut元素总数须能被2\*n\*align_n\*T整除（T为gradOutput合并后的批数：3维时T=gradOutput.shape[0]，4维时T=gradOutput.shape[0]\*gradOutput.shape[1]），且反推出的num_iters=normOut元素总数/(2\*n\*align_n\*T)须在1~100范围内；sumOut元素总数须等于2\*num_iters\*align_n\*T。
+  - normOut/sumOut元素排布：内部排布与同一次正向aclnnMhcSinkhorn计算产生的输出一致（正反向分核策略相同），调用方应直接使用同一次正向产生的normOut/sumOut作为本接口输入，不应自行按固定顺序构造或填充中间量（如离线重算梯度、精度对拍）。当且仅当T不超过当前设备的AI Vector核数时，当前实现按normOut[t][k][r][c]、sumOut[t][k][c]一维展开，其中t ∈ [0, T)、k ∈ [0, 2\*num_iters)、r ∈ [0, n)、c ∈ [0, align_n)，c ≥ n的对齐填充列不参与计算；T超过核数后，排布随分核块重排，不再保证上述顺序。
   - 空Tensor：当gradOutput和out的shape为(0,4,4)，且normOut和sumOut的shape均为(0)时，aclnnMhcSinkhornBackwardGetWorkspaceSize返回ACLNN_SUCCESS，workspaceSize为0。
 
 ## 调用示例
