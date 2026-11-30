@@ -327,7 +327,7 @@ The first-phase API validates arguments and reports errors in the following case
 <tr>
   <td>ACLNN_ERR_PARAM_INVALID</td>
   <td>161002</td>
-  <td>eps is non-finite, negative, or outside the FLOAT range, or channels does not match the x/wDown/wUp/wGate shapes.</td>
+  <td>eps is non-finite, negative, or outside the FLOAT range, or channels does not match the x/wDown/wUp/wGate shapes. When 0 &lt; M &lt; 896 (M = B × S), C, H, or R does not meet the input limits.</td>
 </tr>
 <tr>
   <td>ACLNN_ERR_INNER_CREATE_EXECUTOR</td>
