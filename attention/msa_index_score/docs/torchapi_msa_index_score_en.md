@@ -130,7 +130,7 @@ cann_ops_transformer.msa_index_score(
   <tr>
     <td>atten_mask</td>
     <td>Required for mode=3</td>
-    <td>Compressed lower triangular template.</td>
+    <td>Placeholder tensor. Fixed right-down causal rules determine visibility independently of its contents; custom masks are unsupported. Pass None for mode=0.</td>
     <td>int8</td>
     <td>[2048,2048]</td>
   </tr>

@@ -48,7 +48,7 @@ English | [简体中文](./README.md)
 | block_table | Optional input | Maps the logical blocks of PA to physical pages, with the shape $[B, maxBlockNumPerSeq]$. It is not passed for TND / BSND / BNSD. | INT32 | ND |
 | query_scale | Optional input | Independent Q E8M0 group32 scales for MXFP4; empty for other types. | FLOAT8_E8M0 | ND |
 | key_scale | Optional input | MXFP4: independent K E8M0 group32 scales. Empty for native floating-point inputs; the existing FLOAT reservation is unchanged. | FLOAT, FLOAT8_E8M0 | ND |
-| atten_mask | Optional input | It must be passed when `sparse_mode=3`, with the shape $[2048, 2048]$. The value 1 indicates not participating in the computation, and 0 indicates participating. | INT8 | ND |
+| atten_mask | Optional input | For `sparse_mode=3`, pass a placeholder with shape $[2048, 2048]$. Fixed right-down causal rules determine visibility independently of its contents; custom masks are unsupported. For `sparse_mode=0`, pass `nullptr`/`None`. | INT8 | ND |
 | actual_seq_qlen | Optional input | Prefix sum of query, with the shape $[B+1]$. | INT32 | ND |
 | actual_seq_klen | Optional input | For TND / BSND / BNSD, it is the key prefix sum $[B+1]$. For PA, it is the visible length of each request $[B]$. For BSND/BNSD, the length difference of each request does not exceed $S2$. | INT32 | ND |
 | layout_key | Attribute | `TND` / `BSND` / `BNSD` / `BBND` / `BNBD`. The default value is `BBND`. | STRING | - |
@@ -71,7 +71,7 @@ English | [简体中文](./README.md)
 - PageAttention must pass `block_table`, and `actual_seq_klen` is the visible length $[B]$. TND / BSND / BNSD must not pass `block_table`, and `actual_seq_klen` is the $[B+1]$ prefix sum.
 - In the non-quantized scenario, key has the same dtype as query, and `query_scale` / `key_scale` are empty except for MXFP4. <term>Ascend 950PR&950DT products</term> support FLOAT8_E5M2 and FLOAT8_E4M3FN.
 - The following dtype combinations are reserved in the prototype and are rejected by the current implementation: on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, FLOAT16 `score` / `sparse_values` for the existing combinations, and INT8 query with INT8 key; on <term>Ascend 950PR&950DT products</term>, FLOAT16 outputs for bf16/fp16, and FLOAT8_E4M3FN query with FLOAT4_E2M1 key (`key_scale` is FLOAT8_E4M3FN). Implemented paths still use FLOAT `score` and `sparse_values`.
-- `sparse_mode` supports only 0 or 3. When it is 3, `atten_mask` must be $[2048, 2048]$.
+- `sparse_mode` supports only 0 or 3. When it is 3, `atten_mask` must be a $[2048, 2048]$ placeholder; when it is 0, pass `nullptr`/`None`.
 - `init_blocks` and `local_blocks` must be $\ge 0$ and must not exceed the number of logical blocks. When both are 0, $local\_mask$ is not written.
 - `q_len` / `kv_len` can be 0. The score with empty KV is filled with `-inf`.
 - `return_choice` defaults to 0 and keeps the original score-only behavior. 1 writes `sparse_indices` and `sparse_count`. 2 also writes `sparse_values`. `sparse_count` is `[N1, T1]` int32, the number of indices in that row that are greater than or equal to 0. A non-zero value requires `pool_block_size=128`. <term>Ascend 950PR&950DT products</term> support TopK for fp16, bf16, fp8, and MXFP4. <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support TopK for fp16 and bf16 only. The score goes through GM workspace and is not moved from L0C to UB.

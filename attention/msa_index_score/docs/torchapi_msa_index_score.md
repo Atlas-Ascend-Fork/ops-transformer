@@ -140,7 +140,7 @@ cann_ops_transformer.msa_index_score(
   <tr>
     <td>atten_mask</td>
     <td>mode=3必选</td>
-    <td>因果模板</td>
+    <td>占位张量；固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码。mode=0时传None。</td>
     <td>int8</td>
     <td>[2048,2048]</td>
   </tr>
