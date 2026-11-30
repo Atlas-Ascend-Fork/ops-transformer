@@ -162,8 +162,12 @@ __aicore__ inline void PoolKeyIndexerServiceCube<LIT>::InitParams(const ConstInf
 template <typename LIT>
 __aicore__ inline void PoolKeyIndexerServiceCube<LIT>::InitBuffers(TPipe* pipe)
 {
-    pipe->InitBuffer(bufUB_, 2 * CeilDiv(constInfo_.mBaseSize, 2) * constInfo_.s2BaseSize *
-                                 sizeof(float)); // 大小：2(开dB) * 2 * 64 * 128 * 4 = 128KB
+    // 乒乓槽行容量: 1:2 半 M 行(dual-dst 各写一半); 1:1(960) 单目标全 M 行,
+    // 槽容量较 1:2 半 M 加倍(950 路径零变化)
+    const uint64_t mm1SlotRows =
+        (PkiCommon::GetPkiAivPerAic() == 1) ? constInfo_.mBaseSize : CeilDiv(constInfo_.mBaseSize, 2);
+    pipe->InitBuffer(bufUB_, 2 * mm1SlotRows * constInfo_.s2BaseSize *
+                                 sizeof(float)); // 每槽 1:2 为 CeilDiv(mBaseSize,2) 行, 1:1 为全 M 行
     mm1ResUB_ = bufUB_.Get<float>();
     pipe->InitBuffer(bufQL1_, QUERY_BUF_NUM * M_BASIC_BLOCK * D_BASIC_BLOCK * sizeof(Q_T));
     queryL1_ = bufQL1_.Get<Q_T>();
@@ -205,8 +209,12 @@ __aicore__ inline void PoolKeyIndexerServiceCube<LIT>::ComputeMm1(const PkiCommo
 {
     CrossCoreWaitFlag<PkiCommon::ConstInfo::PKI_SYNC_MODE4, PIPE_FIX>(PkiCommon::ConstInfo::CROSS_VC_EVENT +
                                                                       runInfo.loop % 2);
-    CrossCoreWaitFlag<PkiCommon::ConstInfo::PKI_SYNC_MODE4, PIPE_FIX>(
-        PkiCommon::ConstInfo::CROSS_VC_EVENT + runInfo.loop % 2 + PkiCommon::ConstInfo::AIV0_AIV1_OFFSET);
+    // companion AIV 旗(+16/+17)按 subBlockId 映射, 仅 1:2 下由第二个 AIV 置位;
+    // 1:1(单 AIV) 下无置位方, 不等待
+    if (PkiCommon::GetPkiAivPerAic() == 2) {
+        CrossCoreWaitFlag<PkiCommon::ConstInfo::PKI_SYNC_MODE4, PIPE_FIX>(
+            PkiCommon::ConstInfo::CROSS_VC_EVENT + runInfo.loop % 2 + PkiCommon::ConstInfo::AIV0_AIV1_OFFSET);
+    }
     uint64_t s2GmBaseOffset = runInfo.s2Idx * constInfo_.s2BaseSize;
     uint64_t s1gProcessSize = runInfo.actMBaseSize;
     uint64_t s2ProcessSize = runInfo.actualSingleProcessSInnerSize;
@@ -305,8 +313,12 @@ __aicore__ inline void PoolKeyIndexerServiceCube<LIT>::ComputeMm1(const PkiCommo
     }
     CrossCoreSetFlag<PkiCommon::ConstInfo::PKI_SYNC_MODE4, PIPE_FIX>(PkiCommon::ConstInfo::CROSS_CV_EVENT +
                                                                      runInfo.loop % 2);
-    CrossCoreSetFlag<PkiCommon::ConstInfo::PKI_SYNC_MODE4, PIPE_FIX>(
-        PkiCommon::ConstInfo::CROSS_CV_EVENT + runInfo.loop % 2 + PkiCommon::ConstInfo::AIV0_AIV1_OFFSET);
+    // companion 旗(+16/+17)与 ComputeMm1 的等待侧对称: 仅 1:2 由第二个 AIV 消费。
+    // 1:1(960) 无消费方, 置位会落入其他配对的旗空间造成跨核干扰, 不置位
+    if (PkiCommon::GetPkiAivPerAic() == 2) {
+        CrossCoreSetFlag<PkiCommon::ConstInfo::PKI_SYNC_MODE4, PIPE_FIX>(
+            PkiCommon::ConstInfo::CROSS_CV_EVENT + runInfo.loop % 2 + PkiCommon::ConstInfo::AIV0_AIV1_OFFSET);
+    }
 }
 
 template <typename LIT>
@@ -611,14 +623,29 @@ __aicore__ inline void PoolKeyIndexerServiceCube<LIT>::Fixp(uint64_t s1gGmOffset
         fixpipeParams.mSize = (s1gL0RealSize + 1) >> 1 << 1;
         fixpipeParams.srcStride = ((fixpipeParams.mSize + 15) / 16) * 16;
         fixpipeParams.dstStride = constInfo_.s2BaseSize;
-        fixpipeParams.dualDstCtl = 1;
+        // 1:2: dualDst 按M拆分(M/2×N 写入每个配对 AIV 的 UB, dst 内行偏移=全局行/2);
+        // 1:1(960): 单目标全 M 行落单 AIV 的 UB(dualDstCtl=0 + subBlockId=0
+        // + unitFlag=0), 槽容量/行偏移均按全 M 口径
+        if (PkiCommon::GetPkiAivPerAic() == 1) {
+            fixpipeParams.dualDstCtl = 0;
+            fixpipeParams.subBlockId = 0;
+            fixpipeParams.unitFlag = 0;
+        } else {
+            fixpipeParams.dualDstCtl = 1;
+        }
         fixpipeParams.params.ndNum = 1;
         fixpipeParams.params.srcNdStride = 0;
         fixpipeParams.params.dstNdStride = 0;
+        // 槽基址: 1:1 乒乓槽容量=全 M 行; 1:2 半 M 行。行偏移: 1:1 全局行;
+        // 1:2 半区内行(=全局行/2)
+        const uint32_t slotRows =
+            (PkiCommon::GetPkiAivPerAic() == 1) ? constInfo_.mBaseSize : CeilDiv(constInfo_.mBaseSize, 2);
         Fixpipe<int32_t, int32_t, LI_CFG_ROW_MAJOR_UB>(
-            mm1ResUB_.ReinterpretCast<int32_t>()[(runInfo.loop % 2) * CeilDiv(constInfo_.mBaseSize, 2) *
-                                                     constInfo_.s2BaseSize +
-                                                 CeilDiv(s1gGmOffset, 2) * fixpipeParams.dstStride + s2GmOffset],
+            mm1ResUB_.ReinterpretCast<int32_t>()[(runInfo.loop % 2) * slotRows * constInfo_.s2BaseSize +
+                                                 ((PkiCommon::GetPkiAivPerAic() == 1) ? s1gGmOffset :
+                                                                                        CeilDiv(s1gGmOffset, 2)) *
+                                                     fixpipeParams.dstStride +
+                                                 s2GmOffset],
             cL0_.ReinterpretCast<int32_t>()[(l0BufIdx_ % L0_BUF_NUM) * L0C_BUFFER_OFFSET], fixpipeParams);
     } else { // 非 int8: fp32 累加器 → UB(键宽解耦, 原 is_same<SCORE_T,uint32> 门控随开关失效)
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
@@ -632,13 +659,25 @@ __aicore__ inline void PoolKeyIndexerServiceCube<LIT>::Fixp(uint64_t s1gGmOffset
         // mmResUb上两行之间的间隔，单位：element
         fixpipeParams.dstStride = constInfo_.s2BaseSize;
         // 双目标模式，按M维度拆分， M / 2 * N写入每个UB，M必须为2的倍数
-        fixpipeParams.dualDstCtl = 1;
+        if (PkiCommon::GetPkiAivPerAic() == 1) {
+            // 1:1(960): 单目标全 M 行, 槽容量/行偏移按全 M
+            fixpipeParams.dualDstCtl = 0;
+            fixpipeParams.subBlockId = 0;
+            fixpipeParams.unitFlag = 0;
+        } else {
+            fixpipeParams.dualDstCtl = 1;
+        }
         fixpipeParams.params.ndNum = 1;
         fixpipeParams.params.srcNdStride = 0;
         fixpipeParams.params.dstNdStride = 0;
+        // 槽基址/行偏移口径同 int8 分支(1:1 全 M 行, 1:2 半 M 行)
+        const uint32_t slotRowsFp32 =
+            (PkiCommon::GetPkiAivPerAic() == 1) ? constInfo_.mBaseSize : CeilDiv(constInfo_.mBaseSize, 2);
         Fixpipe<float, float, LI_CFG_ROW_MAJOR_UB>(
-            mm1ResUB_[(runInfo.loop % 2) * CeilDiv(constInfo_.mBaseSize, 2) * constInfo_.s2BaseSize +
-                      CeilDiv(s1gGmOffset, 2) * fixpipeParams.dstStride + s2GmOffset],
+            mm1ResUB_[(runInfo.loop % 2) * slotRowsFp32 * constInfo_.s2BaseSize +
+                      ((PkiCommon::GetPkiAivPerAic() == 1) ? s1gGmOffset : CeilDiv(s1gGmOffset, 2)) *
+                          fixpipeParams.dstStride +
+                      s2GmOffset],
             cL0_[(l0BufIdx_ % L0_BUF_NUM) * L0C_BUFFER_OFFSET], fixpipeParams);
     }
 }

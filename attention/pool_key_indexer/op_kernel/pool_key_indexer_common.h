@@ -27,6 +27,28 @@ namespace PkiCommon {
 constexpr uint32_t PKI_MX_SCALE_GROUP_SIZE = 32;
 constexpr uint32_t PKI_FP8_TWO = 2;
 
+// CV 配比(须与 pool_key_indexer.cpp 的 KERNEL_TASK_TYPE 一致):
+//   950(3510) 及 arch22: AIC:AIV = 1:2 —— 每个 AIC 的 mm1 结果 dual-dst Fixpipe 到
+//   配对 2 个 AIV 的 UB, 各写 mBaseSize/2 行、各处理 s1 半区(blockId_%2 选半区);
+//   960DT/PR(9201/9202) AIC:AIV = 1:1 —— 单目标全 M 行落单 AIV 的 UB(槽容量较
+//   1:2 半 M 加倍), 单 AIV 处理整段 s1(半区机制退化: pairId=0, aicIdx 恒等映射)
+#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+// 960: 运行时按 launch 任务的 subblockdim 探测, 不依赖编译期宏
+__aicore__ inline uint32_t GetPkiAivPerAic()
+{
+    if ASCEND_IS_AIC {
+        return 1;
+    }
+    return static_cast<uint32_t>(GetSubBlockNum());
+}
+#else
+constexpr uint32_t PKI_AIV_PER_AIC = 2; // 950(3510)/arch22 等: 1:2 固定
+__aicore__ inline uint32_t GetPkiAivPerAic()
+{
+    return PKI_AIV_PER_AIC;
+}
+#endif
+
 enum class PkiLayout : uint32_t {
     BSND = 0,
     TND = 1,

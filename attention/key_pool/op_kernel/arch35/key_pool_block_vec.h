@@ -1157,8 +1157,17 @@ __aicore__ inline void KeyPoolBlockVector<COMP>::PrepareNormalizedKv(const Vec1R
                                                                      const LoopInfo& loopInfo)
 {
     GlobalTensor<T> kvDBMm1ResGm = kvMm1ResGm_[info.c1v1DbIdx * constInfo_.dbSize];
+#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+    // 槽长用 host 扩容下发的 normKvSliceSize(不再恒等于 mm1KvResSize):
+    // 1:1(960) 下单 AIV 一轮可分到超过 mBaseSize/cmpRatio 个完整窗口(多 batch 各带
+    // cmpRatio-1 行历史时窗口数不受本轮 token 配额约束), 旧口径会写穿槽边界、覆写
+    // 相邻 AIV 的窗口(host CalcWorkSpace 按同一槽长同步扩容预留)
+    normalizedKvDbOffset_ = (static_cast<uint64_t>(info.c1v1DbIdx) * constInfo_.usedCoreNum * 2U + GetBlockIdx()) *
+                            constInfo_.normKvSliceSize;
+#else
     normalizedKvDbOffset_ =
         (static_cast<uint64_t>(info.c1v1DbIdx) * constInfo_.usedCoreNum * 2U + GetBlockIdx()) * constInfo_.mm1KvResSize;
+#endif
     normalizedPoolBase_ = compressedCnt_;
 
     KeyPoolVec1SliceIterator<COMP> sliceIterator(tools_);
@@ -1313,7 +1322,7 @@ __aicore__ inline void KeyPoolBlockVector<COMP>::DealVec1BaseBlock(const Vec1Run
 template <typename COMP>
 __aicore__ inline void KeyPoolBlockVector<COMP>::CalcGroupInfo(const Vec1RunInfo& info, Vec1SplitInfo& splitInfo)
 {
-    uint32_t aiCoreNum = constInfo_.usedCoreNum * 2;
+    uint32_t aiCoreNum = constInfo_.usedCoreNum * GetKpAivPerAic(); // AIV worker 总数随 CV 配比自适应
     if (hasLayerNorm_) {
         splitInfo.dBaseSize = constInfo_.headDim;
     } else {

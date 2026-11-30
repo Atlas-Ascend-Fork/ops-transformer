@@ -632,8 +632,9 @@ __aicore__ inline void PoolKeyIndexerKernel<LIT>::Init(
     __gm__ uint8_t* workspace, const PoolKeyIndexerTilingData* __restrict tiling, TPipe* tPipe)
 {
     if ASCEND_IS_AIV {
-        tmpBlockIdx = GetBlockIdx(); // vec:0-47
-        aiCoreIdx = tmpBlockIdx / 2;
+        tmpBlockIdx = GetBlockIdx(); // vec:0-47(950 1:2) / 0-23(960 1:1)
+        // AIV→AIC 映射: 1:2 时 AIV 对(2k,2k+1)同属 AIC k; 1:1 时恒等映射
+        aiCoreIdx = (PkiCommon::GetPkiAivPerAic() == 1) ? tmpBlockIdx : tmpBlockIdx / 2;
     } else {
         tmpBlockIdx = GetBlockIdx(); // cube:0-23
         aiCoreIdx = tmpBlockIdx;
@@ -884,7 +885,9 @@ template <typename LIT>
 __aicore__ inline void PoolKeyIndexerKernel<LIT>::ProcessInvalid()
 {
     if ASCEND_IS_AIV {
-        uint32_t aivCoreNum = GetBlockNum() * 2; // 2 means c:v = 1:2
+        // AIV 核数 = AIC 核数 × CV 配比(与 KERNEL_TASK_TYPE/Init 的 AIV→AIC 映射一致);
+        // 硬编码 ×2 在 1:1 下会虚增切分数, indices/values 输出后半段不会被初始化
+        uint32_t aivCoreNum = GetBlockNum() * PkiCommon::GetPkiAivPerAic();
         // poolSize>1 时 indices 输出行宽为 outputLen(见 CalcRunInfo 中 idxOutStride 说明)
         uint32_t idxOutStride = (constInfo.poolSize > 1) ?
                                     (constInfo.sparseCount * constInfo.poolSize + constInfo.poolSize - 1) :

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <numeric>
+#include "platform/soc_spec.h"
 #include "register/op_impl_registry.h"
 #include "../op_kernel/pool_key_indexer_template_tiling_key.h"
 
@@ -274,9 +275,10 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
     OP_CHECK_IF(poolTailKShape->GetStorageShape().GetShapeSize() == 0,
                 OP_LOGE(context_, "pool_tail_k must not be empty tensor"), return ge::GRAPH_FAILED);
 
-    // ---- A2/A3 does not support FP8 ----
-    if (info.npuArch != NpuArch::DAV_3510 && info.queryDtype == ge::DT_FLOAT8_E4M3FN) {
-        OP_LOGE(context_, "FP8 is only supported on Ascend950 (DAV_3510)");
+    // ---- A2/A3 does not support FP8 (arch35 regbase family: 950 / 960DT / 960PR) ----
+    if (info.npuArch != NpuArch::DAV_3510 && info.npuArch != NpuArch::DAV_9201 && info.npuArch != NpuArch::DAV_9202 &&
+        info.queryDtype == ge::DT_FLOAT8_E4M3FN) {
+        OP_LOGE(context_, "FP8 is only supported on Ascend950 (DAV_3510) / Ascend960 (DAV_9201/DAV_9202)");
         return ge::GRAPH_FAILED;
     }
 
@@ -291,12 +293,14 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
     const gert::Tensor* qDescaleTensor = context_->GetOptionalInputTensor(PKI_Q_DESCALE_INDEX);
     const gert::Tensor* kDescaleTensor = context_->GetOptionalInputTensor(PKI_K_DESCALE_INDEX);
 
-    // ---- FP8 量化仅 arch35 (Ascend 950) 支持: 架构门禁 ----
+    // ---- FP8 量化仅 arch35 (Ascend 950 / Ascend 960) 支持: 架构门禁 ----
     // arch22 (A2/A3) 硬件不支持 FP8, 必须在 tiling 层拒绝而非静默产出错误结果
     if ((info.quantMode == PKI_QUANT_FP8_PER_TOKEN || info.quantMode == PKI_QUANT_MXFP8) &&
-        info.npuArch != NpuArch::DAV_3510) {
-        OP_LOGE(context_, "quant_mode=%d is only supported on Ascend950 (DAV_3510), current arch=%d", info.quantMode,
-                static_cast<int32_t>(info.npuArch));
+        info.npuArch != NpuArch::DAV_3510 && info.npuArch != NpuArch::DAV_9201 && info.npuArch != NpuArch::DAV_9202) {
+        OP_LOGE(context_,
+                "quant_mode=%d is only supported on Ascend950/Ascend960 (DAV_3510/DAV_9201/DAV_9202), "
+                "current arch=%d",
+                info.quantMode, static_cast<int32_t>(info.npuArch));
         return ge::GRAPH_FAILED;
     }
 

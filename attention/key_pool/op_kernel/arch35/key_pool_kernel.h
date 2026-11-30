@@ -120,7 +120,8 @@ __aicore__ inline void KeyPoolKernel<COMP>::Init(__gm__ uint8_t* hidden_states, 
                                                  __gm__ uint8_t* workspace)
 {
     if ASCEND_IS_AIV {
-        constInfo.aiCoreIdx = GetBlockIdx() / 2;
+        // AIV→AIC 映射: 1:2 时 AIV 对(2k,2k+1)同属 AIC k; 1:1 时恒等映射
+        constInfo.aiCoreIdx = (GetKpAivPerAic() == 1) ? GetBlockIdx() : GetBlockIdx() / 2;
     } else {
         constInfo.aiCoreIdx = GetBlockIdx();
     }
@@ -194,6 +195,10 @@ __aicore__ inline void KeyPoolKernel<COMP>::InitTilingData()
     constInfo.nSize = tilingData_->baseParams.nSize;
     constInfo.vec1TailCacheSize = tilingData_->workspaceParams.vec1TailCacheSize;
     constInfo.dbWorkspaceRatio = tilingData_->workspaceParams.dbWorkspaceRatio;
+#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+    // 归一化 KV 暂存槽长(960 1:1 扩容槽长, host 下发)
+    constInfo.normKvSliceSize = tilingData_->workspaceParams.normKvSliceSize;
+#endif
     constInfo.batchConsistency = tilingData_->baseParams.batchConsistency;
 }
 
@@ -445,6 +450,11 @@ __aicore__ inline void KeyPoolKernel<COMP>::CalcSplitCoreInfo()
     constInfo.mm1KvResSize = (uint64_t)constInfo.mBaseSize * constInfo.headDim;
     constInfo.mm1ScoreResSize = (uint64_t)constInfo.mBaseSize * constInfo.headDim;
     constInfo.vec1ResSize = (uint64_t)constInfo.mBaseSize * constInfo.headDim * constInfo.nSize;
+#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+    // 归一化 KV 暂存槽长: host 按单 AIV 最大窗口数扩容下发;
+    // 0=旧 tiling, 回落 mm1KvResSize
+    constInfo.normKvSliceSize = (constInfo.normKvSliceSize != 0) ? constInfo.normKvSliceSize : constInfo.mm1KvResSize;
+#endif
 
     constInfo.dbSize = (uint64_t)constInfo.coreGroupNum * constInfo.mm1KvResSize;
 }
@@ -480,8 +490,14 @@ __aicore__ inline void KeyPoolKernel<COMP>::InitWorkspace(__gm__ uint8_t* worksp
     offset += constInfo.dbWorkspaceRatio * constInfo.vec1TailCacheSize * sizeof(MM1_OUT_T);
 
     normalizedKvGm.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + offset));
+#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+    // 960 1:1: 归一化 KV 暂存区按扩容槽长预留(host CalcWorkSpace 同源)
+    offset += static_cast<uint64_t>(constInfo.dbWorkspaceRatio) * constInfo.usedCoreNum * 2U *
+              constInfo.normKvSliceSize * sizeof(MM1_OUT_T);
+#else
     offset += static_cast<uint64_t>(constInfo.dbWorkspaceRatio) * constInfo.usedCoreNum * 2U * constInfo.mm1KvResSize *
               sizeof(MM1_OUT_T);
+#endif
 }
 
 template <typename COMP>

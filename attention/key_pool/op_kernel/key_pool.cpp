@@ -40,7 +40,12 @@ __global__ __aicore__ void key_pool(__gm__ uint8_t* hidden_states, __gm__ uint8_
                                     __gm__ uint8_t* tiling)
 {
     REGISTER_TILING_DEFAULT(optiling::KeyPoolTilingData);
+    // CV 配比: 960(9201/9202) 硬件 AIC:AIV = 1:1, 其余平台(950/910b)为 1:2
+#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
+#else
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
+#endif
     GET_TILING_DATA_WITH_STRUCT(optiling::KeyPoolTilingData, tilingDataIn, tiling);
     if constexpr (static_cast<TEMPLATE_ID>(TemplateId) == TEMPLATE_ID::EMPTY_HIDDEN_STATES) {
         return;

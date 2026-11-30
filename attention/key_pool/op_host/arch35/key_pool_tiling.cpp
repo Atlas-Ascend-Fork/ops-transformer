@@ -19,6 +19,7 @@
 #include <sstream>
 #include <graph/utils/type_utils.h>
 #include "err/ops_err.h"
+#include "platform/soc_spec.h"
 #include "register/op_def_registry.h"
 #include "key_pool_tiling_arch35.h"
 
@@ -184,6 +185,21 @@ ge::graphStatus KeyPoolTiling::SetWorkSpaceInfo()
     workspaceParams_->mm1KvResSize = innerSplitParams_->mBaseSize * baseParams_->headDim;
     workspaceParams_->mm1ScoreResSize = innerSplitParams_->mBaseSize * baseParams_->headDim;
     workspaceParams_->vec1ResSize = innerSplitParams_->mBaseSize * baseParams_->headDim * baseParams_->nSize;
+    // 960DT/PR(9201/9202) 1:1 下归一化 KV 暂存槽扩容: 旧口径槽长 = mm1KvResSize
+    // (mBaseSize*headDim 行), 隐含"单 AIV 一轮窗口数 <= mBaseSize/cmpRatio"; 1:1 下
+    // 该前提被打破: 多 batch 各带 cmpRatio-1 行有效历史时, 窗口数只受 batch 数约束
+    // (上界 = ceil((floor(tokenSize/cmpRatio)+batchSize)/aiCoreNum)), 超出部分写穿槽
+    // 边界、覆写相邻 AIV 的窗口。此处按上界扩容槽长下发, kernel 侧
+    // PrepareNormalizedKv 与 InitWorkspace 消费同一字段。950(1:2) 不扩容:
+    // normKvSliceSize 保持 0, kernel 回落 mm1KvResSize 原口径。
+    if (context_->normWeight.desc != nullptr && (npuArch_ == NpuArch::DAV_9201 || npuArch_ == NpuArch::DAV_9202)) {
+        const uint64_t aiCoreNum = static_cast<uint64_t>(baseParams_->usedCoreNum); // 1:1: AIV 数 = AIC 数
+        // 全调用窗口数上界: Σ(ceil((startPos_b%r + s_b)/r)) <= floor(Σs_b/r) + batchSize
+        const uint64_t totalTcUpper = baseParams_->tokenSize / baseParams_->cmpRatio + baseParams_->batchSize;
+        const uint64_t perAivPools = std::max<uint64_t>(1ULL, (totalTcUpper + aiCoreNum - 1) / aiCoreNum);
+        const uint64_t sliceSize = perAivPools * baseParams_->cmpRatio * baseParams_->headDim;
+        workspaceParams_->normKvSliceSize = std::max<uint64_t>(sliceSize, workspaceParams_->mm1KvResSize);
+    }
 
     return ge::GRAPH_SUCCESS;
 }
@@ -193,7 +209,8 @@ ge::graphStatus KeyPoolTiling::SetTemplateId()
     if (context_->templateId == TemplateId::EMPTY_HIDDEN_STATES) {
         return ge::GRAPH_SUCCESS;
     }
-    if (npuArch_ == NpuArch::DAV_3510) {
+    // 960(DAV_9201/9202)与 950 同走高性能模板
+    if (npuArch_ == NpuArch::DAV_3510 || npuArch_ == NpuArch::DAV_9201 || npuArch_ == NpuArch::DAV_9202) {
         // 设置高性能模板
         if (context_->normWeight.desc == nullptr && context_->layout == LayoutType::LAYOUT_BSH &&
             baseParams_->seqSize <= 4 && baseParams_->tokenSize <= 256) {
@@ -273,6 +290,12 @@ ge::graphStatus KeyPoolTiling::CalcWorkSpace()
     if (context_->normWeight.desc != nullptr) {
         workspaceSize_ += workspaceParams_->mm1KvResSize * baseParams_->usedCoreNum * 2U * MM1_RES_ELEM_SIZE *
                           workspaceParams_->dbWorkspaceRatio;
+        // 960DT/PR(9201/9202) 1:1: 归一化 KV 暂存槽按扩容槽长补预算差值(与 kernel
+        // PrepareNormalizedKv/InitWorkspace 的 normKvSliceSize 同源); 950 槽不扩, 补 0
+        if (npuArch_ == NpuArch::DAV_9201 || npuArch_ == NpuArch::DAV_9202) {
+            workspaceSize_ += (workspaceParams_->normKvSliceSize - workspaceParams_->mm1KvResSize) *
+                              baseParams_->usedCoreNum * 2U * MM1_RES_ELEM_SIZE * workspaceParams_->dbWorkspaceRatio;
+        }
     }
 
     if (context_->workSpaces) {

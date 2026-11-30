@@ -12,7 +12,9 @@
 #include "lib/matmul_intf.h"
 #include "pool_key_indexer_template_tiling_key.h"
 
-#if (__CCE_AICORE__ == 310)
+// arch35 regbase kernel 家族: Ascend950(__CCE_AICORE__==310 / __NPU_ARCH__==3510)
+// 与 Ascend960DT/PR(__NPU_ARCH__==9201/9202) 共用同一实现
+#if (__CCE_AICORE__ == 310) || (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
 #include "arch35/pool_key_indexer_kernel_arch35.h"
 #else
 #include "arch22/pool_key_indexer_kernel_arch22.h"
@@ -40,10 +42,15 @@ __global__ __aicore__ void pool_key_indexer(__gm__ uint8_t* query, __gm__ uint8_
 {
     TPipe tPipe;
     __gm__ uint8_t* user = GetUserWorkspace(workspace);
+    // CV 配比: 960(9201/9202) 硬件 AIC:AIV = 1:1, 其余平台为 1:2
+#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
+#else
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
+#endif
 
-#if (__CCE_AICORE__ == 310)
-    // arch35 (A5/950): radix/histogram TopK, dual-dst Fixpipe, shared UB。
+#if (__CCE_AICORE__ == 310) || (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+    // arch35 (950/960DT/960PR): radix/histogram TopK, dual-dst Fixpipe, shared UB。
     // 必须用 if constexpr(dtype 分支互斥, 普通 if 会全量实例化, fp8 标量语义编译器不支持); QUANT_MODE: 0/1/2
     if constexpr (ORIG_DTYPE_QUERY == DT_BF16) {
         INVOKE_PKI_OP_IMPL(PoolKeyIndexerKernel, bfloat16_t, bfloat16_t, int32_t, PKI_LAYOUT(LAYOUT_Q),

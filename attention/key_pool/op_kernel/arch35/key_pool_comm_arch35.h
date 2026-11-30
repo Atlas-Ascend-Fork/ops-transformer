@@ -25,6 +25,25 @@
 using namespace AscendC;
 
 namespace KeyPool {
+
+// CV 配比: 960 运行时按 launch 任务的 subblockdim 探测, 不依赖编译期宏;
+// 其余平台(950 等)保持 1:2 固定配比。
+#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+__aicore__ inline uint32_t GetKpAivPerAic()
+{
+    if ASCEND_IS_AIC {
+        return 1;
+    }
+    return static_cast<uint32_t>(GetSubBlockNum());
+}
+#else
+constexpr uint32_t KP_AIV_PER_AIC = 2; // 950(3510): 1:2 固定
+__aicore__ inline uint32_t GetKpAivPerAic()
+{
+    return KP_AIV_PER_AIC;
+}
+#endif
+
 template <typename T>
 __aicore__ inline T CeilDivT(T num1, T num2)
 {
@@ -212,6 +231,9 @@ struct ConstInfo {
     uint32_t vec1TailCacheSize = 0;
     uint64_t vec1ResSize = 0;
     uint64_t mm1ResSize = 0; // 所有cube输出kv/score结果的总大小
+    // 归一化 KV 暂存槽长(元素数, host 按单 AIV 最大窗口数扩容下发);
+    // 0=旧 tiling, CalcSplitCoreInfo 回落 mm1KvResSize
+    uint64_t normKvSliceSize = 0;
 
     uint32_t aiCoreIdx = 0;
     uint32_t nSize = 0;

@@ -1093,7 +1093,7 @@ __aicore__ inline void KeyPoolBlockVectorFullLoad<COMP>::DealVec1BaseBlock(
 template <typename COMP>
 __aicore__ inline void KeyPoolBlockVectorFullLoad<COMP>::CalcGroupInfo(Vec1SplitInfo& splitInfo)
 {
-    uint32_t aiCoreNum = constInfo_.usedCoreNum * 2;
+    uint32_t aiCoreNum = constInfo_.usedCoreNum * GetKpAivPerAic(); // AIV worker 总数随 CV 配比自适应
     if (hasLayerNorm_) {
         splitInfo.dBaseSize = constInfo_.headDim;
     } else {

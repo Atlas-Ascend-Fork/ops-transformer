@@ -69,6 +69,11 @@ struct KeyPoolWorkspaceParams {
     uint32_t vec1ResSize;
     uint32_t vec1TailCacheSize;
     uint32_t dbWorkspaceRatio = 1;
+    // 归一化 KV 暂存区单 AIV 槽长(元素数)。1:1(960) 下单个 AIV 一轮
+    // 可分到超过 mBaseSize/cmpRatio 个完整窗口(多 batch 各带 cmpRatio-1 行历史时
+    // 窗口数不受本轮 token 配额约束), 槽长按单 AIV 最大窗口数*cmpRatio*headDim 扩容。
+    // 0=旧 tiling, kernel 回落 mm1KvResSize(与历史版本一致)
+    uint64_t normKvSliceSize = 0;
 };
 
 struct KeyPoolTilingData {

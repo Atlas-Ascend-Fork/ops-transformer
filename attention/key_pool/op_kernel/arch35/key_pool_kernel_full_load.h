@@ -106,7 +106,8 @@ __aicore__ inline void KeyPoolKernelFullLoad<COMP>::Init(__gm__ uint8_t* hidden_
                                                          __gm__ uint8_t* workspace)
 {
     if ASCEND_IS_AIV {
-        constInfo.aiCoreIdx = GetBlockIdx() / 2;
+        // AIV→AIC 映射: 1:2 时 AIV 对(2k,2k+1)同属 AIC k; 1:1 时恒等映射
+        constInfo.aiCoreIdx = (GetKpAivPerAic() == 1) ? GetBlockIdx() : GetBlockIdx() / 2;
     } else {
         constInfo.aiCoreIdx = GetBlockIdx();
     }

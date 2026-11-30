@@ -286,22 +286,26 @@ private:
 template <typename LIT>
 __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::InitBuffers(TPipe* pipe)
 {
-    pipe->InitBuffer(resMm1Buf_, 2 * CeilDiv(constInfo_.mBaseSize, 2) * s2BaseSize_ * sizeof(float));
+    // 槽行容量: 1:2 时每个 AIV 消费 mBase/s1Base 半行(乒乓槽=半行);
+    // 1:1(960) 单 AIV 消费全行(槽容量=全行, 960 UB 更大可承载)
+    const uint64_t mm1SlotRows =
+        (PkiCommon::GetPkiAivPerAic() == 1) ? constInfo_.mBaseSize : CeilDiv(constInfo_.mBaseSize, 2);
+    const uint64_t s1SlotRows = (PkiCommon::GetPkiAivPerAic() == 1) ? s1BaseSize_ : CeilDiv(s1BaseSize_, 2);
+    pipe->InitBuffer(resMm1Buf_, 2 * mm1SlotRows * s2BaseSize_ * sizeof(float));
     resMm1UB_ = resMm1Buf_.Get<float>();
 
     // weightBuf_: 行距 Align(gSize,16); 量化路径 LoadAlign 每行固定读 64 个 W_T,
     // gSizeAlign16<64 时末行读取越过缓冲末端
-    pipe->InitBuffer(weightBuf_,
-                     2 * CeilDiv(s1BaseSize_, 2) * PkiCommon::Align((uint64_t)gSize_, (uint64_t)16) * sizeof(W_T));
+    pipe->InitBuffer(weightBuf_, 2 * s1SlotRows * PkiCommon::Align((uint64_t)gSize_, (uint64_t)16) * sizeof(W_T));
     weightUB_ = weightBuf_.Get<W_T>();
     if constexpr (LIT::isFp8PerToken) {
         // mode=0: weight×qScale SIMD 预乘输出缓冲(fp32, 行距 128 元素 bank 对齐),
         // 向量预乘替代逐 g 标量循环
-        pipe->InitBuffer(weightScaleFp32Buf_, 2 * CeilDiv(s1BaseSize_, 2) * 128 * sizeof(float));
+        pipe->InitBuffer(weightScaleFp32Buf_, 2 * s1SlotRows * 128 * sizeof(float));
         weightScaleFp32UB_ = weightScaleFp32Buf_.Get<float>();
         // mode=0 scale UB: qScale 行距固定 128 元素(512B bank 对齐, 满足
         // LoadAlign 256B 对齐要求); kScale 为 s2 维度 16 轮乒乓
-        pipe->InitBuffer(qScaleBuf_, 2 * CeilDiv(s1BaseSize_, 2) * 128 * sizeof(float));
+        pipe->InitBuffer(qScaleBuf_, 2 * s1SlotRows * 128 * sizeof(float));
         qScaleUB_ = qScaleBuf_.Get<float>();
         pipe->InitBuffer(kScaleBuf_, 2 * 16 * s2BaseSize_ * sizeof(float));
         kScaleUB_ = kScaleBuf_.Get<float>();
@@ -313,10 +317,10 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::InitBuffers(TPipe* pipe
     if constexpr (LIT::isInt8) {
         // int8: 预乘输出缓冲与 mode0 同款(fp32, 行距 128 元素); qScale half 行距
         // gSizeAlign16(行起点恒 32B 对齐, 越界读垃圾不消费); kScale half 16 轮乒乓
-        pipe->InitBuffer(weightScaleFp32Buf_, 2 * CeilDiv(s1BaseSize_, 2) * 128 * sizeof(float));
+        pipe->InitBuffer(weightScaleFp32Buf_, 2 * s1SlotRows * 128 * sizeof(float));
         weightScaleFp32UB_ = weightScaleFp32Buf_.Get<float>();
         pipe->InitBuffer(qScaleHalfBuf_,
-                         2 * CeilDiv(s1BaseSize_, 2) * PkiCommon::Align((uint64_t)gSize_, (uint64_t)16) * sizeof(half));
+                         2 * s1SlotRows * PkiCommon::Align((uint64_t)gSize_, (uint64_t)16) * sizeof(half));
         qScaleHalfUB_ = qScaleHalfBuf_.Get<half>();
         pipe->InitBuffer(kScaleHalfBuf_, 2 * 16 * s2BaseSize_ * sizeof(half));
         kScaleHalfUB_ = kScaleHalfBuf_.Get<half>();
@@ -325,7 +329,7 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::InitBuffers(TPipe* pipe
         SetFlag<HardEvent::V_MTE2>(KSCALE_S_MTE2_EVENT);
         WaitFlag<HardEvent::V_MTE2>(KSCALE_S_MTE2_EVENT);
     }
-    pipe->InitBuffer(outBuf_, 2 * CeilDiv(s1BaseSize_, 2) * s2BaseSize_ * sizeof(SCORE_T));
+    pipe->InitBuffer(outBuf_, 2 * s1SlotRows * s2BaseSize_ * sizeof(SCORE_T));
     vec1OutUB_ = outBuf_.Get<SCORE_T>(); // out
 
     // Topk
@@ -457,7 +461,12 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::SaveLdTail(uint32_t s2L
 {
     int64_t curS1Idx = info.gS1Idx * s1BaseSize_;
     int64_t curS1ProcNum = curS1Idx + s1BaseSize_ > info.actS1Size ? info.actS1Size % s1BaseSize_ : s1BaseSize_;
-    int64_t curAivS1ProcNum = (blockId_ % 2 == 0) ? CeilDiv(curS1ProcNum, 2) : curS1ProcNum / 2;
+    int64_t curAivS1ProcNum;
+    if (PkiCommon::GetPkiAivPerAic() == 1) {
+        curAivS1ProcNum = curS1ProcNum;
+    } else {
+        curAivS1ProcNum = (blockId_ % 2 == 0) ? CeilDiv(curS1ProcNum, 2) : curS1ProcNum / 2;
+    }
     if (curAivS1ProcNum <= 0 || s2Hi < s2Lo) {
         return;
     }
@@ -470,8 +479,14 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::SaveLdTail(uint32_t s2L
     uint64_t kSeqSizeAlign = PkiCommon::Align((uint64_t)constInfo_.kSeqSize, (uint64_t)s2BaseSize_);
     uint64_t singleCoreScoreElems =
         static_cast<uint64_t>(s1BaseSize_) * PkiCommon::Align((uint64_t)constInfo_.kSeqSize, (uint64_t)s2BaseSize_);
-    uint64_t halfBase = static_cast<uint64_t>(blockId_ % 2) * CeilDiv(s1BaseSize_, 2) * kSeqSizeAlign;
-    uint64_t tailBase = static_cast<uint64_t>(blockId_ / 2) * singleCoreScoreElems;
+    // 本 AIV 半区行基址(与 ProcessVec1 的 vec1OutGmOffset 同式); 1:1 pairId=0 全行。
+    // AIC 区槽位: 1:2 按 blockId_/2, 1:1 恒等映射
+    uint64_t pairId = (PkiCommon::GetPkiAivPerAic() == 1) ? 0U : (blockId_ % 2);
+    uint64_t aicId =
+        (PkiCommon::GetPkiAivPerAic() == 1) ? static_cast<uint64_t>(blockId_) : static_cast<uint64_t>(blockId_ / 2);
+    uint64_t halfBase =
+        pairId * ((PkiCommon::GetPkiAivPerAic() == 1) ? s1BaseSize_ : CeilDiv(s1BaseSize_, 2)) * kSeqSizeAlign;
+    uint64_t tailBase = aicId * singleCoreScoreElems;
     uint64_t colLo = static_cast<uint64_t>(s2Lo) * s2BaseSize_;
     uint64_t colNum = static_cast<uint64_t>(s2Hi - s2Lo + 1) * s2BaseSize_;
 
@@ -815,8 +830,16 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ProcessVec1(const PkiCo
     int64_t curS1Idx = info.gS1Idx * s1BaseSize_;
     int64_t curS2Idx = info.s2Idx * s2BaseSize_;
     int64_t curS1ProcNum = curS1Idx + s1BaseSize_ > info.actS1Size ? info.actS1Size % s1BaseSize_ : s1BaseSize_;
-    int64_t curAivS1Idx = curS1Idx + (blockId_ % 2) * CeilDiv(curS1ProcNum, 2);
-    int64_t curAivS1ProcNum = (blockId_ % 2 == 0) ? CeilDiv(curS1ProcNum, 2) : curS1ProcNum / 2;
+    // 1:2: AIV 对各处理 s1 半区(blockId_%2 选半区); 1:1: 单 AIV 全行
+    int64_t curAivS1Idx;
+    int64_t curAivS1ProcNum;
+    if (PkiCommon::GetPkiAivPerAic() == 1) {
+        curAivS1Idx = curS1Idx;
+        curAivS1ProcNum = curS1ProcNum;
+    } else {
+        curAivS1Idx = curS1Idx + (blockId_ % 2) * CeilDiv(curS1ProcNum, 2);
+        curAivS1ProcNum = (blockId_ % 2 == 0) ? CeilDiv(curS1ProcNum, 2) : curS1ProcNum / 2;
+    }
 
     if (curAivS1ProcNum == 0) {
         // V核处理完，通知C核可以把mm1Res搬运到UB
@@ -943,8 +966,14 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ProcessVec1(const PkiCo
             uint32_t kScalePingpong = ((kScaleLoop_ - 1) % 2);
             uint32_t kScaleBlkOff = ((info.s2Idx - info.s2Start) % 16) * s2BaseSize_;
             vector1::MulWeightAndReduceSumWithScaleInt8(
-                vec1OutUB_[pingpong * CeilDiv(s1BaseSize_, 2) * s2BaseSize_ + s1IdxTmp * s2BaseSize_],
-                resMm1UB_.ReinterpretCast<int32_t>()[pingpong * CeilDiv(constInfo_.mBaseSize, 2) * s2BaseSize_ +
+                vec1OutUB_[pingpong * (PkiCommon::GetPkiAivPerAic() == 1 ? s1BaseSize_ : CeilDiv(s1BaseSize_, 2)) *
+                               s2BaseSize_ +
+                           s1IdxTmp * s2BaseSize_],
+                resMm1UB_.ReinterpretCast<int32_t>()[pingpong *
+                                                         (PkiCommon::GetPkiAivPerAic() == 1 ?
+                                                              constInfo_.mBaseSize :
+                                                              CeilDiv(constInfo_.mBaseSize, 2)) *
+                                                         s2BaseSize_ +
                                                      s1IdxTmp * gSize_ * s2BaseSize_],
                 weightScaleFp32UB_[s1IdxTmp * 128], kScaleHalfUB_[kScalePingpong * 16 * s2BaseSize_ + kScaleBlkOff],
                 gSize_, constInfo_.qkScale);
@@ -954,14 +983,26 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ProcessVec1(const PkiCo
             uint32_t kScalePingpong = ((kScaleLoop_ - 1) % 2);
             uint32_t kScaleBlkOff = ((info.s2Idx - info.s2Start) % 16) * s2BaseSize_;
             vector1::MulWeightAndReduceSumWithScale(
-                vec1OutUB_[pingpong * CeilDiv(s1BaseSize_, 2) * s2BaseSize_ + s1IdxTmp * s2BaseSize_],
-                resMm1UB_[pingpong * CeilDiv(constInfo_.mBaseSize, 2) * s2BaseSize_ + s1IdxTmp * gSize_ * s2BaseSize_],
+                vec1OutUB_[pingpong * (PkiCommon::GetPkiAivPerAic() == 1 ? s1BaseSize_ : CeilDiv(s1BaseSize_, 2)) *
+                               s2BaseSize_ +
+                           s1IdxTmp * s2BaseSize_],
+                resMm1UB_[pingpong *
+                              (PkiCommon::GetPkiAivPerAic() == 1 ? constInfo_.mBaseSize :
+                                                                   CeilDiv(constInfo_.mBaseSize, 2)) *
+                              s2BaseSize_ +
+                          s1IdxTmp * gSize_ * s2BaseSize_],
                 weightScaleFp32UB_[s1IdxTmp * 128], kScaleUB_[kScalePingpong * 16 * s2BaseSize_ + kScaleBlkOff], gSize_,
                 constInfo_.qkScale);
         } else {
             vector1::MulWeightAndReduceSum(
-                vec1OutUB_[pingpong * CeilDiv(s1BaseSize_, 2) * s2BaseSize_ + s1IdxTmp * s2BaseSize_],
-                resMm1UB_[pingpong * CeilDiv(constInfo_.mBaseSize, 2) * s2BaseSize_ + s1IdxTmp * gSize_ * s2BaseSize_],
+                vec1OutUB_[pingpong * (PkiCommon::GetPkiAivPerAic() == 1 ? s1BaseSize_ : CeilDiv(s1BaseSize_, 2)) *
+                               s2BaseSize_ +
+                           s1IdxTmp * s2BaseSize_],
+                resMm1UB_[pingpong *
+                              (PkiCommon::GetPkiAivPerAic() == 1 ? constInfo_.mBaseSize :
+                                                                   CeilDiv(constInfo_.mBaseSize, 2)) *
+                              s2BaseSize_ +
+                          s1IdxTmp * gSize_ * s2BaseSize_],
                 weightUB_[s1IdxTmp * gSizeAlign16], gSize_, constInfo_.qkScale);
         }
     }
@@ -973,14 +1014,20 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ProcessVec1(const PkiCo
     WaitFlag<HardEvent::V_MTE3>(VEC1_V_MTE3_EVENT + pingpong);
     // outUB_ --->  scoreGm
     uint64_t kSeqSizeAlign = PkiCommon::Align((uint64_t)constInfo_.kSeqSize, (uint64_t)s2BaseSize_);
-    int64_t vec1OutGmOffset = blockId_ % 2 == 0 ? curS2Idx : CeilDiv(s1BaseSize_, 2) * kSeqSizeAlign + curS2Idx;
+    // scoreGm 半区行基址: 1:2 奇数 AIV 写后半区; 1:1 单 AIV 写全段(半区宽=全 s1Base)
+    int64_t vec1OutGmOffset = (PkiCommon::GetPkiAivPerAic() == 1) ?
+                                  curS2Idx :
+                                  (blockId_ % 2 == 0 ? curS2Idx : CeilDiv(s1BaseSize_, 2) * kSeqSizeAlign + curS2Idx);
     DataCopyExtParams copyOutParams;
     copyOutParams.blockCount = curAivS1ProcNum;
     copyOutParams.blockLen = s2BaseSize_ * sizeof(SCORE_T);
     copyOutParams.srcStride = 0;
     copyOutParams.dstStride = (kSeqSizeAlign - s2BaseSize_) * sizeof(SCORE_T);
 
-    DataCopyPad(scoreGm[vec1OutGmOffset], vec1OutUB_[pingpong * CeilDiv(s1BaseSize_, 2) * s2BaseSize_], copyOutParams);
+    DataCopyPad(scoreGm[vec1OutGmOffset],
+                vec1OutUB_[pingpong * (PkiCommon::GetPkiAivPerAic() == 1 ? s1BaseSize_ : CeilDiv(s1BaseSize_, 2)) *
+                           s2BaseSize_],
+                copyOutParams);
     SetFlag<HardEvent::MTE3_V>(VEC1_MTE3_V_EVENT + pingpong);
     // V核处理完，通知C核可以把mm1Res搬运到UB
     CrossCoreSetFlag<PkiCommon::ConstInfo::PKI_SYNC_MODE4, PIPE_V>(PkiCommon::ConstInfo::CROSS_VC_EVENT + pingpong);
@@ -994,8 +1041,16 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ProcessTopK(const PkiCo
     int64_t curS1Idx = info.gS1Idx * s1BaseSize_;
     int64_t curS2Idx = info.s2Idx * s2BaseSize_;
     int64_t curS1ProcNum = curS1Idx + s1BaseSize_ > info.actS1Size ? info.actS1Size % s1BaseSize_ : s1BaseSize_;
-    int64_t curAivS1Idx = curS1Idx + (blockId_ % 2) * CeilDiv(curS1ProcNum, 2);
-    int64_t curAivS1ProcNum = (blockId_ % 2 == 0) ? CeilDiv(curS1ProcNum, 2) : curS1ProcNum / 2;
+    // 1:1 单 AIV 全行(与 ProcessVec1 同式退化)
+    int64_t curAivS1Idx;
+    int64_t curAivS1ProcNum;
+    if (PkiCommon::GetPkiAivPerAic() == 1) {
+        curAivS1Idx = curS1Idx;
+        curAivS1ProcNum = curS1ProcNum;
+    } else {
+        curAivS1Idx = curS1Idx + (blockId_ % 2) * CeilDiv(curS1ProcNum, 2);
+        curAivS1ProcNum = (blockId_ % 2 == 0) ? CeilDiv(curS1ProcNum, 2) : curS1ProcNum / 2;
+    }
 
     AscendC::DataCopyExtParams copyInParams;
     copyInParams.blockCount = 1;
@@ -1016,8 +1071,10 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ProcessTopK(const PkiCo
 
     int32_t validS2Len = cuRealAcSeq;
     for (uint32_t i = 0; i < curAivS1ProcNum; i++) {
-        uint32_t rowIdx = blockId_ % 2 * CeilDiv(curS1ProcNum, 2) + i;
-        uint32_t vecOffset = blockId_ % 2 * CeilDiv(s1BaseSize_, 2) + i;
+        // 行索引: 1:2 按 AIV 奇偶取 s1 半区; 1:1 pairId=0 全行
+        uint32_t pairId = (PkiCommon::GetPkiAivPerAic() == 1) ? 0U : (blockId_ % 2);
+        uint32_t rowIdx = pairId * CeilDiv(curS1ProcNum, 2) + i;
+        uint32_t vecOffset = pairId * CeilDiv(s1BaseSize_, 2) + i;
 
         SCORE_T zero = 0;
         int32_t neg = -1;
@@ -1273,7 +1330,13 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::CopyScoreSegFromCore(ui
 {
     int64_t curS1Idx = info.gS1Idx * s1BaseSize_;
     int64_t curS1ProcNum = curS1Idx + s1BaseSize_ > info.actS1Size ? info.actS1Size % s1BaseSize_ : s1BaseSize_;
-    int64_t curAivS1ProcNum = (blockId_ % 2 == 0) ? CeilDiv(curS1ProcNum, 2) : curS1ProcNum / 2;
+    // 1:1 单 AIV 全行(与 SaveLdTail 同式退化; follower 侧数据同样写全行, 即半区 0)
+    int64_t curAivS1ProcNum;
+    if (PkiCommon::GetPkiAivPerAic() == 1) {
+        curAivS1ProcNum = curS1ProcNum;
+    } else {
+        curAivS1ProcNum = (blockId_ % 2 == 0) ? CeilDiv(curS1ProcNum, 2) : curS1ProcNum / 2;
+    }
     if (curAivS1ProcNum <= 0 || segS2Hi < segS2Lo) {
         return;
     }
@@ -1282,8 +1345,10 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::CopyScoreSegFromCore(ui
     // scoreGm 单核区尺寸(kernel Init 同式): [s1BaseSize * Align(kSeqSize, s2BaseSize)]
     uint64_t singleCoreScoreElems =
         static_cast<uint64_t>(s1BaseSize_) * PkiCommon::Align((uint64_t)constInfo_.kSeqSize, (uint64_t)s2BaseSize_);
-    // 本 AIV 半区行基址(与 ProcessVec1 的 vec1OutGmOffset 同式)
-    uint64_t halfBase = static_cast<uint64_t>(blockId_ % 2) * CeilDiv(s1BaseSize_, 2) * kSeqSizeAlign;
+    // 本 AIV 半区行基址(与 ProcessVec1 的 vec1OutGmOffset 同式); 1:1 pairId=0 全行
+    uint64_t pairId = (PkiCommon::GetPkiAivPerAic() == 1) ? 0U : (blockId_ % 2);
+    uint64_t halfBase =
+        pairId * ((PkiCommon::GetPkiAivPerAic() == 1) ? s1BaseSize_ : CeilDiv(s1BaseSize_, 2)) * kSeqSizeAlign;
     uint64_t colLo = static_cast<uint64_t>(segS2Lo) * s2BaseSize_;
     uint64_t colNum = static_cast<uint64_t>(segS2Hi - segS2Lo + 1) * s2BaseSize_;
 
