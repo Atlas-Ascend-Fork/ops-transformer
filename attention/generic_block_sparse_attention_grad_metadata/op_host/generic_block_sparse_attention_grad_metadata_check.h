@@ -85,19 +85,27 @@ aclnnStatus CheckSingleParam(int64_t maxQSeqlen, int64_t maxKvSeqlen, int64_t nu
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (maskType != GSAG_SUPPORTED_MASK_TYPE) {
-        OP_LOGE_FOR_INVALID_VALUE(GSAG_ACLNN_OP_NAME, "mask_type", std::to_string(maskType), "1");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            GSAG_ACLNN_OP_NAME, "mask_type",
+            (std::string("incorrect value ") + std::to_string(maskType) + ". It should be 1.").c_str());
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (softmaxPrecision != GSAG_SUPPORTED_SOFTMAX_PRECISION) {
-        OP_LOGE_FOR_INVALID_VALUE(GSAG_ACLNN_OP_NAME, "softmax_precision", std::to_string(softmaxPrecision), "0");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            GSAG_ACLNN_OP_NAME, "softmax_precision",
+            (std::string("incorrect value ") + std::to_string(softmaxPrecision) + ". It should be 0.").c_str());
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (headDim != GSAG_SUPPORTED_HEAD_DIM) {
-        OP_LOGE_FOR_INVALID_VALUE(GSAG_ACLNN_OP_NAME, "head_dim", std::to_string(headDim), "128");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            GSAG_ACLNN_OP_NAME, "head_dim",
+            (std::string("incorrect value ") + std::to_string(headDim) + ". It should be 128.").c_str());
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (blockShapeX != 1) {
-        OP_LOGE_FOR_INVALID_VALUE(GSAG_ACLNN_OP_NAME, "block_shape[0]", std::to_string(blockShapeX), "1");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            GSAG_ACLNN_OP_NAME, "block_shape[0]",
+            (std::string("incorrect value ") + std::to_string(blockShapeX) + ". It should be 1.").c_str());
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (blockShapeY < GSAG_BLOCK_SHAPE_Y_MIN || blockShapeY % GSAG_BLOCK_SHAPE_Y_ALIGN != 0) {
@@ -118,11 +126,15 @@ aclnnStatus CheckSingleParam(int64_t maxQSeqlen, int64_t maxKvSeqlen, int64_t nu
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (strcmp(layoutQ, "TND") != 0 && strcmp(layoutQ, "BNSD") != 0 && strcmp(layoutQ, "BSND") != 0) {
-        OP_LOGE_FOR_INVALID_VALUE(GSAG_ACLNN_OP_NAME, "layout_q", layoutQ, "TND, BNSD or BSND");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            GSAG_ACLNN_OP_NAME, "layout_q",
+            (std::string("incorrect value ") + layoutQ + ". It should be TND, BNSD or BSND.").c_str());
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (strcmp(layoutKv, "TND") != 0 && strcmp(layoutKv, "BNSD") != 0 && strcmp(layoutKv, "BSND") != 0) {
-        OP_LOGE_FOR_INVALID_VALUE(GSAG_ACLNN_OP_NAME, "layout_kv", layoutKv, "TND, BNSD or BSND");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            GSAG_ACLNN_OP_NAME, "layout_kv",
+            (std::string("incorrect value ") + layoutKv + ". It should be TND, BNSD or BSND.").c_str());
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (strcmp(layoutQ, layoutKv) != 0) {
