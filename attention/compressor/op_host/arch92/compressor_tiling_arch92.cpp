@@ -26,6 +26,18 @@ using namespace ge;
 using namespace AscendC;
 namespace optiling {
 namespace {
+constexpr uint32_t COMPRESSOR_K_SPLIT_ALIGNMENT = 128; // 256 bytes in FP16/BF16 elements
+constexpr uint32_t MIN_SPLIT_K_SLICES = 2;
+constexpr uint32_t TARGET_BATCH_SPLIT_ROUNDS = 2;
+
+uint32_t GetBatchSplitMGroupNum(uint32_t mBaseNum, uint32_t coreGroups)
+{
+    uint32_t mGroupNum = (mBaseNum + TARGET_BATCH_SPLIT_ROUNDS - 1U) / TARGET_BATCH_SPLIT_ROUNDS;
+    while (mGroupNum > 1U && coreGroups % mGroupNum != 0U) {
+        --mGroupNum;
+    }
+    return mGroupNum;
+}
 
 ge::graphStatus CompressorTiling::ConvertRequiredParams(gert::TilingContext& context,
                                                         CompressorContext& compressorContext)
@@ -229,15 +241,24 @@ ge::graphStatus CompressorTiling::SetFullLoadSplitInfo()
     uint32_t mBaseNum = (baseParams_->tokenSize + innerSplitParams_->mBaseSize - 1) / innerSplitParams_->mBaseSize;
     baseParams_->mGroupNum = mBaseNum;
     baseParams_->coreGroupNum = baseParams_->usedCoreNum / dBaseNum;
+    const uint32_t coreGroups = baseParams_->coreGroupNum;
+    const bool canSplitK = coreGroups >= MIN_SPLIT_K_SLICES && baseParams_->batchConsistency != BATCH_CONSISTENCY;
+    if (coreGroups < mBaseNum || (canSplitK && mBaseNum > coreGroups / MIN_SPLIT_K_SLICES)) {
+        // FULL_LOAD executes one M round. NORMAL can schedule the remaining M tiles.
+        context_->templateId = TemplateId::NORMAL;
+        return SetNormalSplitInfo();
+    }
     baseParams_->kBaseNum = 1;
     baseParams_->kBaseSize = baseParams_->hiddenSize;
-    if (mBaseNum != 0 && baseParams_->coreGroupNum >= mBaseNum && baseParams_->batchConsistency != BATCH_CONSISTENCY) {
-        // M和K可同时切(M外层K内层)；mBaseNum==1时等价于仅切K
-        uint32_t kBaseNum = baseParams_->coreGroupNum / mBaseNum;
+    const uint32_t maxKSlices = baseParams_->hiddenSize / COMPRESSOR_K_SPLIT_ALIGNMENT;
+    const uint32_t kBaseNum = mBaseNum == 0U ? 1U : std::min(coreGroups / mBaseNum, maxKSlices);
+    if (canSplitK && kBaseNum >= MIN_SPLIT_K_SLICES) {
         baseParams_->kBaseNum = kBaseNum;
-        uint32_t kAlignSize = (baseParams_->hiddenSize + kBaseNum - 1) / kBaseNum;
-        baseParams_->kBaseSize = kAlignSize / 16 * 16; // 切k的size需要16对齐
+        baseParams_->kBaseSize = maxKSlices / kBaseNum * COMPRESSOR_K_SPLIT_ALIGNMENT;
         baseParams_->mLoopNum = 1;
+        // Give one extra aligned block to each of the first remainder slices.
+        const uint32_t largerSlices =
+            (baseParams_->hiddenSize - kBaseNum * baseParams_->kBaseSize) / COMPRESSOR_K_SPLIT_ALIGNMENT;
         uint32_t usedGroupNum = mBaseNum * kBaseNum; // 每个D组实际使用的核数
         for (uint32_t i = 0; i < baseParams_->usedCoreNum; i++) {
             baseParams_->splitCoreParam[i].nStart = (i % dBaseNum) * innerSplitParams_->dBaseSize;
@@ -257,45 +278,22 @@ ge::graphStatus CompressorTiling::SetFullLoadSplitInfo()
             baseParams_->splitCoreParam[i].mStart = mStart;
             baseParams_->splitCoreParam[i].mEnd =
                 std::min(mStart + innerSplitParams_->mBaseSize, baseParams_->tokenSize);
-            uint32_t kStart = kIdx * baseParams_->kBaseSize;
+            const uint32_t kStart =
+                kIdx * baseParams_->kBaseSize + std::min(kIdx, largerSlices) * COMPRESSOR_K_SPLIT_ALIGNMENT;
+            const uint32_t kSize = baseParams_->kBaseSize + (kIdx < largerSlices ? COMPRESSOR_K_SPLIT_ALIGNMENT : 0U);
             baseParams_->splitCoreParam[i].kStart = kStart;
-            if (kIdx + 1 < kBaseNum) {
-                baseParams_->splitCoreParam[i].kEnd = kStart + baseParams_->kBaseSize;
-            } else {
-                uint32_t dealKSize = kStart < baseParams_->hiddenSize ? baseParams_->hiddenSize - kStart : 0;
-                baseParams_->splitCoreParam[i].kEnd = kStart + dealKSize;
-            }
+            baseParams_->splitCoreParam[i].kEnd = kStart + kSize;
         }
     } else {
+        baseParams_->mLoopNum = 1;
         for (uint32_t i = 0; i < baseParams_->usedCoreNum; i++) {
-            baseParams_->splitCoreParam[i].nStart = (i % dBaseNum) * innerSplitParams_->dBaseSize;
-            baseParams_->splitCoreParam[i].nEnd = baseParams_->splitCoreParam[i].nStart + innerSplitParams_->dBaseSize;
-            if (baseParams_->kBaseNum > 1) {
-                uint32_t kStartIdx = i / dBaseNum;
-                if (kStartIdx + 1 < baseParams_->coreGroupNum) {
-                    uint32_t dealKSize = baseParams_->kBaseSize;
-                    baseParams_->splitCoreParam[i].kStart = kStartIdx * baseParams_->kBaseSize;
-                    baseParams_->splitCoreParam[i].kEnd = baseParams_->splitCoreParam[i].kStart + dealKSize;
-                } else {
-                    uint32_t dealKSize = kStartIdx < baseParams_->coreGroupNum ?
-                                             baseParams_->hiddenSize - kStartIdx * baseParams_->kBaseSize :
-                                             0;
-                    baseParams_->splitCoreParam[i].kStart = kStartIdx * baseParams_->kBaseSize;
-                    baseParams_->splitCoreParam[i].kEnd = baseParams_->splitCoreParam[i].kStart + dealKSize;
-                }
-                baseParams_->splitCoreParam[i].mStart = 0;
-                baseParams_->splitCoreParam[i].mEnd = baseParams_->tokenSize;
-                baseParams_->mLoopNum = 1;
-            } else {
-                baseParams_->splitCoreParam[i].kStart = 0;
-                baseParams_->splitCoreParam[i].kEnd = baseParams_->splitCoreParam[i].kStart + baseParams_->kBaseSize;
-                uint32_t mStart = (i / dBaseNum) * innerSplitParams_->mBaseSize;
-                baseParams_->splitCoreParam[i].mStart =
-                    mStart < baseParams_->tokenSize ? mStart : baseParams_->tokenSize;
-                uint32_t mEnd = baseParams_->splitCoreParam[i].mStart + innerSplitParams_->mBaseSize;
-                baseParams_->splitCoreParam[i].mEnd = mEnd < baseParams_->tokenSize ? mEnd : baseParams_->tokenSize;
-                baseParams_->mLoopNum = mBaseNum / baseParams_->coreGroupNum;
-            }
+            auto& split = baseParams_->splitCoreParam[i];
+            split.nStart = (i % dBaseNum) * innerSplitParams_->dBaseSize;
+            split.nEnd = split.nStart + innerSplitParams_->dBaseSize;
+            split.kStart = 0;
+            split.kEnd = baseParams_->hiddenSize;
+            split.mStart = std::min((i / dBaseNum) * innerSplitParams_->mBaseSize, baseParams_->tokenSize);
+            split.mEnd = std::min(split.mStart + innerSplitParams_->mBaseSize, baseParams_->tokenSize);
         }
     }
     return ge::GRAPH_SUCCESS;
@@ -308,18 +306,22 @@ ge::graphStatus CompressorTiling::SetNormalSplitInfo()
     uint32_t dBaseNum = baseParams_->headDim / innerSplitParams_->dBaseSize;
     baseParams_->coreGroupNum = baseParams_->usedCoreNum / dBaseNum;
     uint32_t mBaseNum = (baseParams_->tokenSize + innerSplitParams_->mBaseSize - 1) / innerSplitParams_->mBaseSize;
-    baseParams_->mGroupNum = baseParams_->coreGroupNum;
+    const uint32_t coreGroups = baseParams_->coreGroupNum;
+    baseParams_->mGroupNum = coreGroups;
     baseParams_->kBaseNum = 1;
     baseParams_->kBaseSize = baseParams_->hiddenSize;
-    if (dBaseNum * mBaseNum < baseParams_->usedCoreNum && baseParams_->batchConsistency != BATCH_CONSISTENCY) {
-        uint32_t mGroupNum = std::max((mBaseNum + 1U) / 2U, 1U);
-        while (mGroupNum > 1U && baseParams_->coreGroupNum % mGroupNum != 0U) {
-            --mGroupNum;
-        }
-        baseParams_->kBaseNum = baseParams_->coreGroupNum / mGroupNum;
-        uint32_t kAlignSize = (baseParams_->hiddenSize + baseParams_->kBaseNum - 1) / baseParams_->kBaseNum;
-        baseParams_->kBaseSize = kAlignSize / 16 * 16; // 切k的size需要16对齐
-        baseParams_->mGroupNum = mGroupNum;
+    const uint32_t maxKSlices = baseParams_->hiddenSize / COMPRESSOR_K_SPLIT_ALIGNMENT;
+    if (mBaseNum != 0U && coreGroups >= MIN_SPLIT_K_SLICES && maxKSlices >= MIN_SPLIT_K_SLICES &&
+        baseParams_->batchConsistency != BATCH_CONSISTENCY) {
+        // If two K slices do not fit for all M tiles, schedule fewer M tiles per round.
+        const bool splitVecByBatch = context_->layout == LayoutType::LAYOUT_BSH && baseParams_->seqSize > 0U &&
+                                     baseParams_->seqSize <= VEC_BATCH_SPLIT_MAX_SEQ_SIZE;
+        const bool preferTwoRounds = splitVecByBatch && mBaseNum < coreGroups;
+        const uint32_t targetMGroups = preferTwoRounds ? GetBatchSplitMGroupNum(mBaseNum, coreGroups) : mBaseNum;
+        const uint32_t kBaseNum = std::min(std::max(coreGroups / targetMGroups, MIN_SPLIT_K_SLICES), maxKSlices);
+        baseParams_->kBaseNum = kBaseNum;
+        baseParams_->mGroupNum = std::min(targetMGroups, coreGroups / kBaseNum);
+        baseParams_->kBaseSize = maxKSlices / kBaseNum * COMPRESSOR_K_SPLIT_ALIGNMENT;
     }
     return ge::GRAPH_SUCCESS;
 }

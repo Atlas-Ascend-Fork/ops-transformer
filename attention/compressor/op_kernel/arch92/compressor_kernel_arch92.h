@@ -234,15 +234,13 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::SplitK()
     // 每轮固定不变，预计算后主循环直接复用
     if (constInfo.kBaseNum > 1) {
         kStartIdx_ = constInfo.curGroupIdx % constInfo.kBaseNum;
-        if (kStartIdx_ + 1 < constInfo.kBaseNum) {
-            dealKSize_ = constInfo.kBaseSize;
-        } else {
-            dealKSize_ = constInfo.hSize - kStartIdx_ * constInfo.kBaseSize;
-        }
+        const uint32_t largerSlices =
+            (constInfo.hSize - constInfo.kBaseNum * constInfo.kBaseSize) / COMPRESSOR_K_SPLIT_ALIGNMENT;
+        hStart_ = kStartIdx_ * constInfo.kBaseSize + min(kStartIdx_, largerSlices) * COMPRESSOR_K_SPLIT_ALIGNMENT;
+        dealKSize_ = constInfo.kBaseSize + (kStartIdx_ < largerSlices ? COMPRESSOR_K_SPLIT_ALIGNMENT : 0U);
         if (constInfo.curGroupIdx >= constInfo.mGroupNum * constInfo.kBaseNum) {
             dealKSize_ = 0;
         }
-        hStart_ = kStartIdx_ * constInfo.kBaseSize;
     } else {
         kStartIdx_ = 0;
         dealKSize_ = constInfo.hSize;

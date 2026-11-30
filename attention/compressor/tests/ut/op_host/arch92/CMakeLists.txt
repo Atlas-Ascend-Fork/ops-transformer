@@ -9,5 +9,14 @@
 # -----------------------------------------------------------------------------------------------------------
 
 if(UT_TEST_ALL OR OP_HOST_UT)
-    add_modules_ut_sources(UT_NAME ${OP_TILING_MODULE_NAME} MODE PRIVATE DIR ${CMAKE_CURRENT_SOURCE_DIR})
+    if("arch92" IN_LIST ARCH_DIRECTORY)
+        add_modules_ut_sources(UT_NAME ${OP_TILING_MODULE_NAME} MODE PRIVATE DIR ${CMAKE_CURRENT_SOURCE_DIR})
+    elseif(ASCEND_OP_NAME STREQUAL "ALL" OR "compressor" IN_LIST ASCEND_OP_NAME)
+        # These host tests supply the arch92 platform through the tiling context.
+        if(NOT TARGET ${OP_TILING_MODULE_NAME}_cases_obj)
+            add_library(${OP_TILING_MODULE_NAME}_cases_obj OBJECT)
+        endif()
+        target_sources(${OP_TILING_MODULE_NAME}_cases_obj PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_compressor_tiling.cpp)
+    endif()
 endif()

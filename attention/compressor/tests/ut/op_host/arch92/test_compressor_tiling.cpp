@@ -263,6 +263,39 @@ TEST_F(CompressorTilingArch92, a6_dt_bsh_full_load)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 1184);
 }
 
+// With two cores splitting D, the single core group covers all of K.
+TEST_F(CompressorTilingArch92, a6_dt_bsh_full_load_one_core_group)
+{
+    optiling::CompressorCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "Compressor",
+        {
+            {{{2, 4, 4096}, {2, 4, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{256, 4096}, {256, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{256, 4096}, {256, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{4, 8, 512}, {4, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{4, 256}, {4, 256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+        },
+        {
+            {{{2, 1, 128}, {2, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{4, 8, 512}, {4, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{2, 1, 4, 128}, {2, 1, 4, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{2, 1, 4, 128}, {2, 1, 4, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+        },
+        &compileInfo, "9201", 2, 262144, 16384);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 1184);
+}
+
 // A6 DT, grad_enabled=true: bit11 -> 544 + 2048 = 2592
 TEST_F(CompressorTilingArch92, a6_dt_grad_enabled)
 {

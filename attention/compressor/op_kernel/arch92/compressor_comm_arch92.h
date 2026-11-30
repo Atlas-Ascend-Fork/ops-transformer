@@ -346,6 +346,7 @@ inline constexpr uint32_t BUFFER_SIZE_BYTE_64K = 65536;
 // BLOCK和REPEAT的字节数
 inline constexpr uint32_t BYTE_BLOCK = 32UL;
 inline constexpr uint32_t REPEAT_BLOCK_BYTE = 256U;
+inline constexpr uint32_t COMPRESSOR_K_SPLIT_ALIGNMENT = REPEAT_BLOCK_BYTE / sizeof(uint16_t);
 
 template <typename C>
 __aicore__ inline constexpr uint32_t BlockElementNum()
