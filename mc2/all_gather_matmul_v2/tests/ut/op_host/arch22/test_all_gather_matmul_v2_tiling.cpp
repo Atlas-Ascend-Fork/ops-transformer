@@ -9,6 +9,7 @@
  */
 
 #include <algorithm>
+#include <cstring>
 #include "mc2/common/tests/ut/formal_error_assertions.h"
 #include <string>
 #include <vector>
@@ -33,12 +34,12 @@ protected:
     }
 };
 
-TEST_P(AllGatherMatmulV2Arch22TilingTest, param)
+struct AllGatherMatmulV2CompileInfo {};
+
+static gert::TilingContextPara MakeTilingContext(const AllGatherMatmulV2TilingUtParam& param,
+                                                 AllGatherMatmulV2CompileInfo& compileInfo)
 {
-    auto param = GetParam();
-    struct AllGatherMatmulV2CompileInfo {};
-    AllGatherMatmulV2CompileInfo compileInfo;
-    gert::TilingContextPara tilingContextPara(
+    return gert::TilingContextPara(
         "AllGatherMatmulV2",
         {
             param.x1,
@@ -66,15 +67,93 @@ TEST_P(AllGatherMatmulV2Arch22TilingTest, param)
          {"y_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.y_dtype)},
          {"comm_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.comm_mode)}},
         param.inputInstance, param.outputInstance, &compileInfo, param.soc, param.coreNum, param.ubsize);
+}
+
+static void RunTilingCase(const AllGatherMatmulV2TilingUtParam& param)
+{
+    AllGatherMatmulV2CompileInfo compileInfo;
+    auto tilingContextPara = MakeTilingContext(param, compileInfo);
     Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", param.rank_size}};
-    Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, param.expectResult, param.expectTilingKey,
+    const uint64_t expectedKey = param.expectResult == ge::GRAPH_SUCCESS ? param.expectTilingKey : 0;
+    Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, param.expectResult, expectedKey,
                        param.expectTilingDataHash, {}, MC2_TILING_DATA_RESERVED_LEN, true);
+}
+
+TEST_P(AllGatherMatmulV2Arch22TilingTest, param)
+{
+    RunTilingCase(GetParam());
 }
 
 INSTANTIATE_TEST_SUITE_P(
     AllGatherMatmulV2, AllGatherMatmulV2Arch22TilingTest,
     testing::ValuesIn(GetCasesFromCsv<AllGatherMatmulV2TilingUtParam>(ReplaceFileExtension2Csv(__FILE__))),
     GetCaseInfoString<AllGatherMatmulV2TilingUtParam>);
+
+TEST(AllGatherMatmulV2ScaleShapeTest, ReportsOnlyTheInvalidQuantScale)
+{
+    const auto cases = GetCasesFromCsv<AllGatherMatmulV2TilingUtParam>(ReplaceFileExtension2Csv(__FILE__));
+    const auto valid = std::find_if(cases.begin(), cases.end(), [](const AllGatherMatmulV2TilingUtParam& param) {
+        return param.case_name == "ut_cov_int8_a2_r2_pertoken_910b";
+    });
+    ASSERT_NE(valid, cases.end());
+    // The baseline has M=4500 per rank and N=4096. Change only one input per run.
+    struct InvalidScale {
+        bool isX1;
+        const char* shape;
+        const char* errorCode;
+    };
+    const InvalidScale invalidScales[] = {
+        {true, "4499 1", "EZ0009"},  {false, "1 4095", "EZ0009"}, {true, "4500 2", "EZ0009"},
+        {false, "2 4096", "EZ0009"}, {true, "4500", "EZ0012"},    {false, "4096", "EZ0012"},
+    };
+    for (const auto& invalid : invalidScales) {
+        const char* name = invalid.isX1 ? "x1Scale" : "x2Scale";
+        SCOPED_TRACE(::testing::Message() << name << " shape " << invalid.shape);
+        Mc2ErrorCodeUT::ExcelErrorReportScope reportScope;
+        auto param = *valid;
+        auto& scale = invalid.isX1 ? param.x1_scale : param.x2_scale;
+        scale.shape_ = GetStorageShape(invalid.shape);
+        param.expectResult = ge::GRAPH_FAILED;
+        RunTilingCase(param);
+
+        const auto reports = ErrorManager::GetInstance().GetRawErrorMessages();
+        ASSERT_EQ(reports.size(), 1U);
+        EXPECT_EQ(reports.front().error_id, invalid.errorCode);
+        const auto& fields = reports.front().args_map;
+        ASSERT_EQ(fields.count("param_name"), 1U);
+        EXPECT_EQ(fields.at("param_name"), name);
+    }
+}
+
+TEST(AllGatherMatmulV2OptionalScaleTest, SelectsDequantModeWithBiasAbsent)
+{
+    const auto cases = GetCasesFromCsv<AllGatherMatmulV2TilingUtParam>(ReplaceFileExtension2Csv(__FILE__));
+    const auto valid = std::find_if(cases.begin(), cases.end(), [](const AllGatherMatmulV2TilingUtParam& param) {
+        return param.case_name == "ut_cov_int8_a2_r4_x2scale_int64_910b";
+    });
+    ASSERT_NE(valid, cases.end());
+    constexpr size_t x1ScaleIndex = 3;
+    for (bool hasX1Scale : {true, false}) {
+        SCOPED_TRACE(::testing::Message() << "hasX1Scale=" << hasX1Scale);
+        auto param = *valid;
+        if (!hasX1Scale) {
+            param.x1_scale = TD_DEFAULT;
+            param.inputInstance.at(x1ScaleIndex) = 0;
+        }
+        AllGatherMatmulV2CompileInfo compileInfo;
+        auto& topology = Mc2Hcom::MC2HcomTopologyMocker::GetInstance();
+        topology.SetValues({{"rankNum", param.rank_size}});
+        TilingInfo result;
+        const bool success = ExecuteTiling(MakeTilingContext(param, compileInfo), result);
+        topology.Reset();
+        ASSERT_TRUE(success);
+        AllGatherMatmulAIVModeTilingData data{};
+        ASSERT_GE(result.tilingDataSize, sizeof(data));
+        std::memcpy(&data, result.tilingData.get(), sizeof(data));
+        EXPECT_EQ(data.allGatherMatmulInfo.dequantType, hasX1Scale ? DequantType::PER_TOKEN : DequantType::PER_CHANNEL);
+        EXPECT_TRUE(data.allGatherMatmulInfo.isX2ScaleTypeInt64);
+    }
+}
 
 TEST(AllGatherMatmulV2TilingFuncTest, CeilDevNormal)
 {

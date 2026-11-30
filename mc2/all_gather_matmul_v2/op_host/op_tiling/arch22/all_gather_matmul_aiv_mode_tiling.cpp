@@ -313,8 +313,13 @@ static ge::graphStatus AllGatherMatmulAIVModeCheckShapeAndSetTiling(const gert::
     uint32_t K = aShape->GetStorageShape().GetDim(1);
     uint32_t N = bShape->GetStorageShape().GetDim(1);
 
-    const auto aType = context->GetInputTensor(A_INDEX)->GetDataType();
-    const auto bType = context->GetInputTensor(B_INDEX)->GetDataType();
+    const auto aDesc = context->GetInputDesc(A_INDEX);
+    const auto bDesc = context->GetInputDesc(B_INDEX);
+    OP_TILING_CHECK(aDesc == nullptr || bDesc == nullptr,
+                    Mc2Error::ReportTilingFailure(nodeName, "Input descriptor of x1/x2 is absent"),
+                    return GRAPH_FAILED);
+    const auto aType = aDesc->GetDataType();
+    const auto bType = bDesc->GetDataType();
     OP_TILING_CHECK(
         aType != bType,
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "x1/x2", Ops::Base::ToString(aType).c_str(),
@@ -336,7 +341,7 @@ static ge::graphStatus AllGatherMatmulAIVModeCheckShapeAndSetTiling(const gert::
         N = bShape->GetStorageShape().GetDim(0);
     }
 
-    ge::Format formatB = static_cast<ge::Format>(ge::GetPrimaryFormat(context->GetInputDesc(1)->GetStorageFormat()));
+    ge::Format formatB = static_cast<ge::Format>(ge::GetPrimaryFormat(bDesc->GetStorageFormat()));
     if (formatB == ge::FORMAT_FRACTAL_NZ) {
         const auto cShape = context->GetOutputShape(0);
         N = cShape->GetOriginShape().GetDim(1);
@@ -443,15 +448,53 @@ void GetUsrWorkSpaceSize(uint32_t nElemAlign, uint32_t elementSize, uint64_t& us
 
 static bool CheckDtypeX1(const gert::TilingContext* context)
 {
-    const auto* x1Scale = context->GetInputTensor(X1_SCALE_INDEX);
-    return x1Scale != nullptr && x1Scale->GetDataType() == ge::DT_FLOAT;
+    const auto* x1ScaleDesc = context->GetOptionalInputDesc(X1_SCALE_INDEX);
+    return x1ScaleDesc != nullptr && x1ScaleDesc->GetDataType() == ge::DT_FLOAT;
 }
 
 static bool CheckDtypeX2(const gert::TilingContext* context, AllGatherMatmulAIVModeInfo& info, ge::DataType yType)
 {
-    const auto result = mc2tiling::CheckAivMatmulScaleDtype(context->GetInputTensor(X2_SCALE_INDEX), yType);
-    info.isX2ScaleTypeInt64 = result.isInt64;
-    return result.valid;
+    const auto* x2ScaleDesc = context->GetOptionalInputDesc(X2_SCALE_INDEX);
+    if (x2ScaleDesc == nullptr) {
+        return false;
+    }
+    // 图模式下 GetInputTensor 恒为 nullptr，改用 InputDesc 取 dtype，判定规则与 CheckAivMatmulScaleDtype 一致
+    const auto scaleType = x2ScaleDesc->GetDataType();
+    const bool isInt64 = (yType == ge::DT_FLOAT16) && (scaleType == ge::DT_INT64);
+    info.isX2ScaleTypeInt64 = isInt64;
+    return scaleType == ge::DT_FLOAT || isInt64;
+}
+
+static bool CheckScaleShape(const gert::TilingContext* context, const AllGatherMatmulAIVModeInfo& info)
+{
+    const char* nodeName = context->GetNodeName();
+    const auto* x1ScaleShape = context->GetOptionalInputShape(X1_SCALE_INDEX);
+    if (x1ScaleShape != nullptr) {
+        const auto& shape = x1ScaleShape->GetStorageShape();
+        OP_TILING_CHECK(shape.GetDimNum() != 2,
+                        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                            nodeName, "x1Scale", (std::to_string(shape.GetDimNum()) + "D").c_str(),
+                            "The shape dim of x1Scale must be 2D in AIV quant mode"),
+                        return false);
+        OP_TILING_CHECK(shape.GetDim(0) != info.M || shape.GetDim(1) != 1,
+                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(nodeName, "x1Scale", Ops::Base::ToString(shape).c_str(),
+                                                              "x1Scale must be (m, 1) in AIV quant mode"),
+                        return false);
+    }
+    const auto* x2ScaleShape = context->GetOptionalInputShape(X2_SCALE_INDEX);
+    if (x2ScaleShape != nullptr) {
+        const auto& shape = x2ScaleShape->GetStorageShape();
+        OP_TILING_CHECK(shape.GetDimNum() != 2,
+                        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                            nodeName, "x2Scale", (std::to_string(shape.GetDimNum()) + "D").c_str(),
+                            "The shape dim of x2Scale must be 2D in AIV quant mode"),
+                        return false);
+        OP_TILING_CHECK(shape.GetDim(0) != 1 || shape.GetDim(1) != info.N,
+                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(nodeName, "x2Scale", Ops::Base::ToString(shape).c_str(),
+                                                              "x2Scale must be (1, n) in AIV quant mode"),
+                        return false);
+    }
+    return true;
 }
 
 bool SetTilingDataA3(CoCTiling& cocTilingData, const AllGatherMatmulAIVModeInfo& info, int64_t rankSize)
@@ -605,14 +648,23 @@ static ge::graphStatus TilingAIVModeSetTilingKey(gert::TilingContext* context, c
                                                  AllGatherMatmulAIVModeInfo& info, ge::DataType& aType, bool& isA4W4)
 {
     // 3. set tilingKey
-    aType = context->GetInputTensor(0)->GetDataType();
-    auto bType = context->GetInputTensor(1)->GetDataType();
-    auto cType = context->GetOutputDesc(0)->GetDataType();
+    const auto aDesc = context->GetInputDesc(0);
+    const auto bDesc = context->GetInputDesc(1);
+    const auto cDesc = context->GetOutputDesc(0);
+    OP_TILING_CHECK(aDesc == nullptr || bDesc == nullptr || cDesc == nullptr,
+                    Mc2Error::ReportTilingFailure(nodeName, "Input/output descriptor is absent"),
+                    return ge::GRAPH_FAILED);
+    aType = aDesc->GetDataType();
+    const auto bType = bDesc->GetDataType();
+    const auto cType = cDesc->GetDataType();
     isA4W4 = (aType == ge::DT_INT4) && (bType == ge::DT_INT4);
     bool isA8W8 = (aType == ge::DT_INT8) && (bType == ge::DT_INT8);
     bool isOutputTypeValid = (cType == ge::DT_BF16 || cType == ge::DT_FLOAT16);
     info.quantFlag = (isA4W4 || isA8W8) && isOutputTypeValid;
     if (info.quantFlag) {
+        if (!CheckScaleShape(context, info)) {
+            return ge::GRAPH_FAILED;
+        }
         OP_TILING_CHECK(!CheckDtypeX2(context, info, cType),
                         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "x2Scale", "invalid dtype",
                                                               "The dtype of x2Scale must be float or int64"),
