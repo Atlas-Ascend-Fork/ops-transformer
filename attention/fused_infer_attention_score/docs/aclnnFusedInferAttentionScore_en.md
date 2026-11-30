@@ -345,7 +345,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
         <td>Input</td>
         <td>In the Formula, the reciprocal of the square root of d.</td>
         <td><ul><li>The data type must satisfy the data type deduction rule with the data type of query. </li>
-            <li>Recommended to pass in 1.0 if the user does not specifically specify a value. </li></ul></td>
+            <li>If the user does not specify a value, pass 1/sqrt(d), the reciprocal of the square root of d. </li></ul></td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -575,7 +575,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
 ## Constraints
 
 - Deterministic computation:
-  - aclnnPromptFlashAttention defaults to a deterministic implementation.
+  - aclnnFusedInferAttentionScore defaults to a deterministic implementation.
 - When using this API with PyTorch, ensure that the versions of CANN-related packages and PyTorch-related packages are compatible.
 
 - Handling of null input parameters: The operator internally checks whether the query parameter is null. If it is null, the operator returns directly. If the query parameter is a non-null tensor and the key and value parameters are null tensors (i.e., S2 is 0), attentionOut is filled with all zeros. When attentionOut is a null tensor, the AscendCLNN framework handles it. For other input parameters marked as "nullable" in the parameter descriptions above, no processing is performed when they are null pointers.
@@ -620,7 +620,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
 
   - Description: The data layout format of query, key, and value can be interpreted from multiple dimensions, where B (Batch) indicates the batch size of input samples, S (Seq-Length) indicates the sequence length of input samples, H (Hidden-Size) indicates the hidden layer size, N (Head-Num) indicates the number of heads, and D (Head-Dim) indicates the smallest unit dimension of the hidden layer, satisfying D = H/N.
 
-- numKeyValueHeads usage restrictions: numHeads must be divisible by numKeyValueHeads. In BSND, BNSD, and BNSD_BSND scenarios, numKeyValueHeads must also be equal to the N-axis shape value of key/value in the shape; otherwise, an exception occurs.
+- numKeyValueHeads usage restrictions: When numKeyValueHeads is non-zero, numHeads must be divisible by numKeyValueHeads. When numKeyValueHeads is 0, it is treated as equal to numHeads. In BSND, BNSD, and BNSD_BSND scenarios, numKeyValueHeads must also be equal to the N-axis shape value of key/value in the shape; otherwise, an exception occurs.
 
 - The usage restrictions of sparseMode are as follows:
 
@@ -643,30 +643,30 @@ aclnnStatus aclnnFusedInferAttentionScore(
                 <td>0</td>
                 <td>defaultMask mode</td>
                 <td>                    <ul style="margin: 0; padding-left: 20px;">
-                        <li>If attenmask is not passed in, the mask operation is not performed, and preTokens and nextTokens are ignored (set to INT_MAX internally);</li>
-                        <li>If attenmask is passed in, the complete attenmask matrix (S1 * S2) needs to be passed in, indicating that the part between preTokens and nextTokens needs to be calculated.</li>
+                        <li>If attenMask is not passed in, the mask operation is not performed, and preTokens and nextTokens are ignored (set to INT_MAX internally);</li>
+                        <li>If attenMask is passed in, the complete attenMask matrix (S1 * S2) needs to be passed in, indicating that the part between preTokens and nextTokens needs to be calculated.</li>
                     </ul>
                 </td>
             </tr>
             <tr>
                 <td>1</td>
                 <td>allMask mode</td>
-                <td>Must pass in the complete attenmask matrix (S1 * S2).</td>
+                <td>Must pass in the complete attenMask matrix (S1 * S2).</td>
             </tr>
             <tr>
                 <td>2</td>
                 <td>leftUpCausal mode</td>
-                <td>Need to pass in the optimized attenmask matrix (2048*2048).</td>
+                <td>Need to pass in the optimized attenMask matrix (2048*2048).</td>
             </tr>
             <tr>
                 <td>3</td>
                 <td>rightDownCausal mode</td>
-                <td>Corresponds to the lower triangular use case divided by the right vertex. Need to pass in the optimized attenmask matrix (2048*2048).</td>
+                <td>Corresponds to the lower triangular use case divided by the right vertex. Need to pass in the optimized attenMask matrix (2048*2048).</td>
             </tr>
             <tr>
                 <td>4</td>
                 <td>band mode</td>
-                <td>Need to pass in the optimized attenmask matrix (2048*2048).</td>
+                <td>Need to pass in the optimized attenMask matrix (2048*2048).</td>
             </tr>
             <tr>
                 <td>5</td>
@@ -734,7 +734,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
     </tbody>
     </table>
 
-  - Note: BFLOAT16 and INT8 do not distinguish between high precision and high performance. Row-invalid correction takes effect on FLOAT16, BFLOAT16, and INT8. Currently, 0 and 1 are reserved configuration values. If the "mask part involved in computation" contains an entire row of all 1s, precision loss may occur. In this case, you can set this parameter to 2 or 3 to enable the row-invalid function to improve precision. However, this configuration degrades performance. If the operator can determine that a row-invalid use case exists, row-invalid computation is automatically enabled, for example, when sparse_mode is 3 and Sq > Skv.
+  - Note: BFLOAT16 and INT8 do not distinguish between high precision and high performance. Row-invalid correction takes effect on FLOAT16, BFLOAT16, and INT8. Currently, 0 and 1 are reserved configuration values. If the "mask part involved in computation" contains an entire row of all 1s, precision loss may occur. In this case, you can set this parameter to 2 or 3 to enable the row-invalid function to improve precision. However, this configuration degrades performance. If the operator can determine that a row-invalid use case exists, row-invalid computation is automatically enabled, for example, when sparseMode is 3 and Q_S > KV_S.
 
 - softmaxLse usage constraints are as follows:
 
@@ -750,7 +750,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
 
     - The N axis must be less than or equal to 256, and the D axis must be less than or equal to 512. When inputLayout is BSH or BSND, N*D must be less than 65535.
 
-    - S must be less than or equal to 20971520 (20M). In some long sequence scenarios, if the computation load is too large, the PFA operator may time out (aicore error type, with errorStr: timeout or trap error). In such scenarios, S-axis splitting is recommended. Note: The computation load is affected by B, S, N, D, etc. Larger values result in greater computation load. Typical long sequence scenarios that may cause timeouts (i.e., where the product of B, S, N, and D is large) include but are not limited to:
+    - S must be less than or equal to 20971520 (20M). In some long sequence scenarios, if the computation load is too large, the PFA operator may time out (AI Core error type, with errorStr: timeout or trap error). In such scenarios, S-axis splitting is recommended. Note: The computation load is affected by B, S, N, D, etc. Larger values result in greater computation load. Typical long sequence scenarios that may cause timeouts (i.e., where the product of B, S, N, and D is large) include but are not limited to:
 
       <div style="overflow-x: auto;">
       <table style="undefined;table-layout: fixed; width: 930px"><colgroup>
@@ -832,7 +832,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
   - Query left-padding scenario:
 
     - The formula for the query copy start position is: Q_S - queryPaddingSize - actualSeqLengths. The formula for the query copy end position is: Q_S - queryPaddingSize. The query copy start position must not be less than 0, and the end position must not be greater than Q_S. Otherwise, the result will not meet expectations.
-    - When kvPaddingSize is less than 0, it is set to 0.
+    - When queryPaddingSize is less than 0, it is set to 0.
     - This use case must be enabled together with the actualSeqLengths parameter. Otherwise, the query right-padding use case is used by default.
     - This use case does not support PageAttention and cannot be enabled together with the blockTable parameter.
 
@@ -855,10 +855,10 @@ aclnnStatus aclnnFusedInferAttentionScore(
 
   - When the output is INT8, if quantOffset2 is passed in as a non-null pointer with a non-empty tensor value, and sparseMode, preTokens, and nextTokens meet the following conditions, some rows of the matrix do not participate in the computation, resulting in errors in the computation results. In this case, the call is intercepted (solution: to avoid interception, perform post-quantization outside the FIA API instead of enabling it inside the FIA API):
 
-  - sparseMode = 0: if attenMask is a non-null pointer, and actualSeqLengths - actualSeqLengthsKV - preTokens > 0 or nextTokens < 0 for each batch, the interception condition is met.
+  - sparseMode = 0: if attenMask is a non-null pointer, and actualSeqLengths - actualSeqLengthsKv - preTokens > 0 or nextTokens < 0 for each batch, the interception condition is met.
   - sparseMode = 1 or 2: the interception condition is never met.
-  - When sparseMode is 3, the interception condition is met if actualSeqLengthsKV - actualSeqLengths < 0 for each batch.
-  - sparseMode = 4: if preTokens < 0 or nextTokens + actualSeqLengthsKV - actualSeqLengths < 0 for each batch, the interception condition is met.
+  - When sparseMode is 3, the interception condition is met if actualSeqLengthsKv - actualSeqLengths < 0 for each batch.
+  - sparseMode = 4: if preTokens < 0 or nextTokens + actualSeqLengthsKv - actualSeqLengths < 0 for each batch, the interception condition is met.
 
 - **When Q_S equals 1**:
 
@@ -878,9 +878,9 @@ aclnnStatus aclnnFusedInferAttentionScore(
       - When attenMask is passed in, if the mask shape is (B, 1, Q_S, KV_S)
       - When pseShift is passed in, if the pseShift shape is (B, N, Q_S, KV_S)
   - KV left padding scenarios:
-    - The formula for the copy start point of kvCache is: KV_S – kvPaddingSize – actualSeqLengths. The formula for the copy end point of kvCache is: KV_S – kvPaddingSize. If the copy start point or copy end point of kvCache is less than 0, the returned data result is all zeros.
+    - The formula for the copy start point of kvCache is: KV_S – kvPaddingSize – actualSeqLengthsKv. The formula for the copy end point of kvCache is: KV_S – kvPaddingSize. If the copy start point or copy end point of kvCache is less than 0, the returned data result is all zeros.
     - If kvPaddingSize is less than 0, it is set to 0.
-    - Must be enabled together with the actualSeqLengths parameter. Otherwise, the kv right padding use case is used by default.
+    - Must be enabled together with the actualSeqLengthsKv parameter. Otherwise, the kv right padding use case is used by default.
     - When enabled together with the attenMask parameter, ensure that attenMask is correctly defined to properly mask invalid data. Otherwise, precision issues may be introduced.
   - pseShift function usage restrictions as follows:
     - The data type of pseShift must be consistent with that of query.
@@ -1033,8 +1033,8 @@ int main()
     strcpy(layerOut, sLayerOut.c_str());
     int64_t sparseMode = 0;
     int64_t innerPrecise = 0;
-    int blockSize = 0;
-    int antiquantMode = 0;
+    int64_t blockSize = 0;
+    int64_t antiquantMode = 0;
     bool softmaxLseFlag = false;
 
     // 3. Call the CANN operator library API.

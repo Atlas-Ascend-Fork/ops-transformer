@@ -36,10 +36,16 @@
 
    - pseType=1时，与[FlashAttentionScore](./aclnnFlashAttentionScore.md)计算公式相同。
 
-   - pseType=其他取值时，公式如下：
+   - pseType=0、2时，公式如下：
 
      $$
-     attention\_out=Dropout(Softmax(Mask(scale*(query*key^T) + pse),atten\_mask),keep\_prob)*value
+     attention\_out=Dropout(Softmax(Mask(scale*(query*key^T) + pse, atten\_mask),keep\_prob))*value
+     $$
+
+   - pseType=3时，公式如下：
+
+     $$
+     attention\_out=Dropout(Softmax(Mask(sqrt(scale*(query*key^T) + pse), atten\_mask),keep\_prob))*value
      $$
   其中增加**sink**之后计算逻辑见下，主要修改相关softmax_max和softmax_sum逻辑计算部分。
 
@@ -167,7 +173,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
         <td>realShiftOptional</td>
         <td>可选输入</td>
         <td>公式中的pse。</td>
-        <td>数据类型与attentionOut的数据类型一致。</td>
+        <td>数据类型与attentionOut的数据类型一致；pseType为2或3时，数据类型必须为FLOAT32。</td>
         <td>FLOAT16、BFLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>[B,N,Sq,Skv]、[B,N,1,Skv]、[1,N,Sq,Skv]、[B,N,1024,Skv]、[1,N,1024,Skv]、[pseTotalLen]、[B,N]、[N]</td>
@@ -175,8 +181,8 @@ aclnnStatus aclnnFlashAttentionScoreV4(
       </tr>
       <tr>
         <td>paddingMaskOptional</td>
-        <td>输入</td>
-        <td>暂未使用。</td>
+        <td>可选输入</td>
+        <td>预留参数，当前实现不读取该输入；可传入nullptr。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -276,7 +282,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
       <tr>
         <td>actualSeqQLenOptional</td>
         <td>输入</td>
-        <td>描述了每个Batch对应的query的sequence length。</td>
+        <td>描述每个Batch累积的query序列长度，即第b个元素为前b个Batch序列长度之和。</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -286,7 +292,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
       <tr>
         <td>actualSeqKvLenOptional</td>
         <td>输入</td>
-        <td>描述了每个Batch对应的key/value的sequence length。</td>
+        <td>描述每个Batch累积的key/value序列长度，即第b个元素为前b个Batch序列长度之和。</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -603,7 +609,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
     - 当N2(key/value的head数)、S2(key/value的sequence length)、D(Head-Dim)中任一维度为0时，query/key/value为空Tensor（shapeSize为0），但softmaxMaxOut和softmaxSumOut的输出shape可能非空（其shape不依赖D维度），算子将执行空输入处理流程，对非空输出进行初始化。
     - 上述空Tensor场景下，算子正常返回，不报错。
 - query、key、value数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Head-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。
-- innerPrecise：当前0、1为保留配置值，2为开启无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为3，Sq > Skv场景。
+- innerPrecise：当前0、1为保留配置值，2为开启无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为0、2且Sq > Skv的场景。
 - pseType各个取值含义。
 
     | pseType     | 含义                              |      备注   |
@@ -616,12 +622,12 @@ aclnnStatus aclnnFlashAttentionScoreV4(
 - pseType为2或3的时候，当前只支持Sq和Skv等长。
 - sinkOptional不为nullptr时，query与key等输入Tensor仅支持FLOAT16和BFLOAT16两种类型。
 - sparseMode约束如下：
-  - 当所有的attenMaskOptional的shape小于2048且相同的时候，建议使用default模式，来减少内存使用量。
+  - 当所有的attenMaskOptional的shape小于2048且相同的时候，建议使用sparseMode=0（default模式），来减少内存使用量。
   - 配置为1、2、3、5时，用户配置的preTokens、nextTokens不会生效。
   - 配置为0、4时，须保证attenMaskOptional与preTokens、nextTokens的范围一致。
   - 用户不特意指定时建议传入0。
   - sparse不同模式的详细说明请参见[sparse模式说明](../../../docs/zh/context/sparse_mode_introduction.md)。
-- 部分场景下，如果计算量过大可能会导致算子执行超时（aicore error类型报错，errorStr为：timeout or trap error），此时建议做轴切分处理，注：这里的计算量会受B、S、N、D等参数的影响，值越大计算量越大。
+- 部分场景下，如果计算量过大可能会导致算子执行超时（AI Core error类型报错，errorStr为：timeout or trap error），此时建议做轴切分处理，注：这里的计算量会受B、S、N、D等参数的影响，值越大计算量越大。
 - band场景，preTokens和nextTokens之间必须要有交集。
 - prefixOptional稀疏计算场景包括sequence长度相等的场景下sparseMode=5、sparseMode=6；sequence长度不相等的场景下sparseMode=6。这两种场景下，当Sq > Skv时，prefix的N值取值范围\[0, Skv\]；当Sq <= Skv时，prefix的N值取值范围\[Skv-Sq, Skv\]。当sparseMode=5、prefix的N > Skv或prefixOptional不传时执行全计算，sparseMode=6要求prefixOptional必传。
 - realShiftOptional：Sq大于1024时如果配置BNHS、1NHS，需要Sq和Skv等长。
@@ -635,7 +641,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
     - seed和offset只在keepProb小于1.0时生效，否则不生效。
     - keepProb小于1.0时，若dropMaskOptional非nullptr，则使用输入的dropMask；否则使用seed和offset生成的dropMask。
 <!-- end id7 -->
-- TND格式下，支持尾部部分Batch不参与计算，此时actualSeqQLenOptional和actualSeqKvLenOptional尾部传入对应个数的0即可。假设真实S长度为[2, 3, 4, 5, 6]，若希望最后两个Batch不参与计算，则传入的actualSeqQLenOptional为[2, 3, 4, 0, 0]。此时若需要传入prefixOptional，其尾部也需要传入同等数量的0，例如[1, 1, 1, 0, 0]。
+- TND格式下，支持尾部部分Batch不参与计算。actualSeqQLenOptional和actualSeqKvLenOptional仍需传入累积长度。假设真实S长度为[2, 3, 4, 5, 6]，若希望最后两个Batch不参与计算，则传入的actualSeqQLenOptional和actualSeqKvLenOptional均为[2, 5, 9, 9, 9]。此时若需要传入prefixOptional，其尾部也需要传入同等数量的0，例如[1, 1, 1, 0, 0]。
 - softmaxOutLayout支持传入：空字符串、"same_as_input"。其他取值按空字符串处理（BNS8 排布），并输出告警日志。
 - realShiftOptional：如果Sq大于1024且每个batch的Sq与Skv等长且是sparseMode为0、2、3的下三角掩码场景，可开启alibi位置编码压缩，此时只需要输入原始PSE最后1024行，实现内存优化，即alibi_compress = ori_pse[:, :, -1024:, :]，具体如下：
   - 参数每个batch不相同时，shape为BNHSkv(H=1024)。
@@ -890,6 +896,11 @@ int main() {
   aclDestroyTensor(attentionOut);
   aclDestroyTensor(softmaxMax);
   aclDestroyTensor(softmaxSum);
+  aclDestroyIntArray(prefix);
+  aclDestroyIntArray(qStartIdx);
+  aclDestroyIntArray(kvStartIdx);
+  aclDestroyIntArray(actualSeqQLen);
+  aclDestroyIntArray(actualSeqKVLen);
 
   // 7. 释放device资源
   aclrtFree(qDeviceAddr);

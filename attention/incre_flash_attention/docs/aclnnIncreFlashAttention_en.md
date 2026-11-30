@@ -323,6 +323,7 @@ aclnnStatus aclnnIncreFlashAttention(
 
 - Deterministic computation:
   - aclnnIncreFlashAttention defaults to a deterministic implementation.
+- In input shapes, B is the batch size, S is the sequence length, H is the hidden size, N is the number of attention heads, and D is the head dimension. H=N*D.
 
 <!-- npu="910b" id7 -->
 - <term>Atlas A2 products</term>:
@@ -440,11 +441,11 @@ int main() {
   aclTensor *valueTensor = nullptr;
   aclTensor *attenTensor = nullptr;
   aclTensor *outTensor = nullptr;
-  std::vector<float> queryHostData(batchSize * numHeads * headDims, 1.0f);
-  std::vector<float> keyHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
-  std::vector<float> valueHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
+  std::vector<op::fp16_t> queryHostData(batchSize * numHeads * headDims, 1.0f);
+  std::vector<op::fp16_t> keyHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
+  std::vector<op::fp16_t> valueHostData(batchSize * keyNumHeads * sequenceLengthKV * headDims, 1.0f);
   std::vector<int8_t> attenHostData(batchSize * sequenceLengthKV, 0);
-  std::vector<float> outHostData(batchSize * numHeads * headDims, 1.0f);
+  std::vector<op::fp16_t> outHostData(batchSize * numHeads * headDims, 1.0f);
 
   // Create the query aclTensor.
   ret = CreateAclTensor(queryHostData, queryShape, &queryDeviceAddr, aclDataType::ACL_FLOAT16, &queryTensor);

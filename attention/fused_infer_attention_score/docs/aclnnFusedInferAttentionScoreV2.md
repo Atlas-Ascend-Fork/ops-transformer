@@ -36,7 +36,7 @@
 
   self-attention（自注意力）利用输入样本自身的关系构建了一种注意力模型。其原理是假设有一个长度为$n$的输入样本序列$x$，$x$的每个元素都是一个$d$维向量，可以将每个$d$维向量看作一个token embedding，将这样一条序列经过3个权重矩阵变换得到3个维度为$n*d$的矩阵。
 
-  self-attention的计算公式一般定义如下，其中$Q$、$K$、$V$为输入样本的重要属性元素，是输入样本经过空间变换得到，且可以统一到一个特征空间中。公式及算子名称中的"Attention"为"self-attention"的简写。
+  self-attention的计算公式一般定义如下，其中$Q$、$K$、$V$为输入样本的重要属性元素，是输入样本经过空间变换得到，且可以统一到一个特征空间中。公式及算子名称中的“Attention”为“self-attention”的简写。
 
   $$
   Attention(Q,K,V)=Score(Q,K)V
@@ -443,7 +443,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
         <td>输入</td>
         <td>公式中d开根号的倒数。</td>
         <td><ul><li>数据类型与query的数据类型需满足数据类型推导规则。 </li>
-            <li>用户不特意指定时建议传入1.0。 </li></ul></td>
+            <li>用户不特意指定时建议传入1/sqrt(d)，即d开根号的倒数。 </li></ul></td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -709,10 +709,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   <!-- npu="910b" id6 -->
   - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、INT8、INT4(INT32)。
   <!-- end id6 -->
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：数据类型支持FLOAT16、BFLOAT16、INT8、HIFLOAT8、FLOAT8_E4M3FN、INT4(INT32)、FLOAT4_E2M1。
-
-  <!-- end id7 -->
 
 - pseShiftOptional使用限制：
 
@@ -751,50 +747,30 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   <!-- npu="910b" id8 -->
   - <term>Atlas A2系列产品</term>：Q_S等于1时，数据类型支持FLOAT16、BFLOAT16、FLOAT32。Q_S大于等于2时只支持FLOAT16。
   <!-- end id8 -->
-  <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：数据类型支持FLOAT16、BFLOAT16、FLOAT32。
-
-  <!-- end id9 -->
 
 - keyAntiquantScaleOptional：Device侧的aclTensor，数据格式支持ND，kv伪量化参数分离时表示key的反量化因子。如不使用该功能时可传入nullptr。
 
   <!-- npu="910b" id10 -->
   - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、FLOAT32。Q_S大于等于2时仅支持per-token和per-channel模式。Q_S等于1时仅支持per-tensor，per-channel，per-token，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
   <!-- end id10 -->
-  <!-- npu="950" id11 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：数据类型支持FLOAT16、BFLOAT16、FLOAT32、FLOAT8_E8M0。支持per-tensor，per-channel，per-token，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset和per-token-group。
-
-  <!-- end id11 -->
 
 - keyAntiquantOffsetOptional：Device侧的aclTensor，数据类型支持FLOAT16、BFLOAT16、FLOAT32。数据格式支持ND，kv伪量化参数分离时表示key的反量化偏移。如果使用该功能其数据类型与shape必须与keyAntiquantScaleOptional保持一致。如不使用该功能时可传入nullptr。
 
   <!-- npu="910b" id12 -->
   - <term>Atlas A2系列产品</term>：Q_S大于等于2时仅支持per-token和per-channel模式。Q_S等于1时仅支持per-tensor，per-channel，per-token，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
   <!-- end id12 -->
-  <!-- npu="950" id13 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：支持per-tensor，per-channel，per-token，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
-
-  <!-- end id13 -->
 
 - valueAntiquantScaleOptional：Device侧的aclTensor，数据格式支持ND，kv伪量化参数分离时表示value的反量化因子。如不使用该功能时可传入nullptr。
 
   <!-- npu="910b" id14 -->
   - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、FLOAT32。Q_S大于等于2时仅支持per-token和per-channel模式。Q_S等于1时仅支持per-tensor，per-channel，per-token，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
   <!-- end id14 -->
-  <!-- npu="950" id15 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：数据类型支持FLOAT16、BFLOAT16、FLOAT32、FLOAT8_E8M0。支持per-tensor，per-channel，per-token，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset和per-token-group。
-
-  <!-- end id15 -->
 
 - valueAntiquantOffsetOptional：Device侧的aclTensor，数据类型支持FLOAT16、BFLOAT16、FLOAT32。数据格式支持ND，kv伪量化参数分离时表示value的反量化偏移。如果使用该功能其数据类型与shape必须与valueAntiquantScaleOptional保持一致。如不使用该功能时可传入nullptr。
 
   <!-- npu="910b" id16 -->
   - <term>Atlas A2系列产品</term>：Q_S大于等于2时仅支持per-token和per-channel模式。Q_S等于1时仅支持per-tensor，per-channel，per-token，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
   <!-- end id16 -->
-  <!-- npu="950" id17 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：支持per-tensor，per-channel，per-token，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
-
-  <!-- end id17 -->
 
 - actualSharedPrefixLenOptional：Host侧的aclIntArray，可传入nullptr，代表keySharedPrefix/valueSharedPrefix的有效Sequence Length。数据类型支持INT64。如果不指定seqlen可以传入nullptr，表示和keySharedPrefix/valueSharedPrefix的s长度相同。限制：该入参中的有效Sequence Length应该不大于keySharedPrefix/valueSharedPrefix中的Sequence Length。
 
@@ -802,7 +778,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
 
   - 说明：query、key、value数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Hidden-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。
 
-- numKeyValueHeads使用限制：需要满足numHeads整除numKeyValueHeads。在BSND、BNSD、BNSD_BSND、TND场景下，还需要与shape中的key/value的N轴shape值相同，否则执行异常。
+- numKeyValueHeads使用限制：numKeyValueHeads非0时需要满足numHeads整除numKeyValueHeads；numKeyValueHeads为0时表示与numHeads相等。在BSND、BNSD、BNSD_BSND、TND场景下，还需要与shape中的key/value的N轴shape值相同，否则执行异常。
 
 - sparseMode使用限制如下：
 
@@ -826,30 +802,30 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
                 <td>defaultMask模式</td>
                 <td>
                     <ul style="margin: 0; padding-left: 20px;">
-                        <li>未传入attenmask：不执行mask操作，忽略preTokens和nextTokens（内部赋值为INT_MAX）；</li>
-                        <li>传入attenmask：需要传入完整的attenmask矩阵（S1 * S2），表示preTokens和nextTokens之间的部分需要计算。</li>
+                        <li>未传入attenMask：不执行mask操作，忽略preTokens和nextTokens（内部赋值为INT_MAX）；</li>
+                        <li>传入attenMask：需要传入完整的attenMask矩阵（S1 * S2），表示preTokens和nextTokens之间的部分需要计算。</li>
                     </ul>
                 </td>
             </tr>
             <tr>
                 <td>1</td>
                 <td>allMask模式</td>
-                <td>必须传入完整的attenmask矩阵（S1 * S2）。</td>
+                <td>必须传入完整的attenMask矩阵（S1 * S2）。</td>
             </tr>
             <tr>
                 <td>2</td>
                 <td>leftUpCausal模式</td>
-                <td>需要传入优化后的attenmask矩阵（2048*2048）。</td>
+                <td>需要传入优化后的attenMask矩阵（2048*2048）。</td>
             </tr>
             <tr>
                 <td>3</td>
                 <td>rightDownCausal模式</td>
-                <td>对应以右顶点为划分的下三角场景，需要传入优化后的attenmask矩阵（2048*2048）。</td>
+                <td>对应以右顶点为划分的下三角场景，需要传入优化后的attenMask矩阵（2048*2048）。</td>
             </tr>
             <tr>
                 <td>4</td>
                 <td>band模式</td>
-                <td>需要传入优化后的attenmask矩阵（2048*2048）。</td>
+                <td>需要传入优化后的attenMask矩阵（2048*2048）。</td>
             </tr>
             <tr>
                 <td>5</td>
@@ -918,7 +894,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     </tbody>
     </table>
 
-  - 说明：BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLOAT16和INT8均生效。当前0、1为保留配置值，当计算过程中“参与计算的mask部分”存在某整行全为1的情况时，精度可能会有损失。此时可以尝试将该参数配置为2或3来开启行无效功能以提升精度，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparse_mode为3，Sq > Skv场景。
+  - 说明：BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLOAT16和INT8均生效。当前0、1为保留配置值，当计算过程中“参与计算的mask部分”存在某整行全为1的情况时，精度可能会有损失。此时可以尝试将该参数配置为2或3来开启行无效功能以提升精度，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为3，Q_S > KV_S场景。
 
 - keyAntiquantMode使用限制如下：
 
@@ -975,10 +951,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   <!-- npu="910b" id18 -->
   - <term>Atlas A2系列产品</term>：Q_S等于1时传入0，1，2，3，4，5之外的其他值会执行异常。Q_S大于等于2时仅支持传入值为0、1，其他值会执行异常。
   <!-- end id18 -->
-  <!-- npu="950" id19 -->
-  - Ascend 950PR&950DT系列产品：传入0，1，2，3，4，5和6之外的其他值会执行异常。
-
-  <!-- end id19 -->
 
 - valueAntiquantMode使用限制如下：
 
@@ -987,10 +959,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   <!-- npu="910b" id20 -->
   - <term>Atlas A2系列产品</term>：Q_S等于1时传入0，1，2，3，4，5之外的其他值会执行异常。Q_S大于等于2时仅支持传入值为0、1，其他值会执行异常。
   <!-- end id20 -->
-  <!-- npu="950" id21 -->
-  - Ascend 950PR&950DT系列产品：传入0，1，2，3，4，5和6之外的其他值会执行异常。
-
-  <!-- end id21 -->
 
 - softmaxLse使用限制如下：
 
@@ -1077,14 +1045,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
         - query、key、value或attentionOut类型包含INT8时，D轴需要32对齐；query、key、value或attentionOut类型包含INT4时，D轴需要64对齐；类型全为FLOAT16、BFLOAT16时，D轴需16对齐。
 
       <!-- end id23 -->
-      <!-- npu="950" id24 -->
-      - Ascend 950PR&950DT系列产品：
-
-        - 非量化场景：query、key、value的类型全部为FLOAT16、BFLOAT16，D轴1-512全部支持。
-        - 全量化场景：query、key、value的类型全部为INT8，D轴1-512全部支持。
-        - 伪量化场景：query类型为FLOAT16、BFLOAT16，key、value类型为INT8/HIFLOAT8/FLOAT8_E4M3FN/FLOAT4_E2M1/INT4(INT32)，其中当key、value类型为FLOAT4_E2M1/INT4(INT32)，query的D轴以及key、value的D轴仅支持64对齐（INT32仅支持key、value的D 8对齐）。
-
-      <!-- end id24 -->
 
   - 参数sparseMode当前仅支持值为0、1、2、3、4的场景，取其它值时会报错。
 
@@ -1099,9 +1059,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       <!-- npu="910b" id25 -->
       - <term>Atlas A2系列产品</term>：支持key、value dtype为FLOAT16/BFLOAT16。
       <!-- end id25 -->
-      <!-- npu="950" id26 -->
-      - <term>Ascend 950PR&950DT系列产品</term>：支持key、value dtype为FLOAT16/BFLOAT16/INT8/HIFLOAT8/FLOAT8_E4M3FN/FLOAT4_E2M1/INT4(INT32)。
-      <!-- end id26 -->
 
     - blockSize是用户自定义的参数，该参数的取值会影响page attention的性能，在开启page attention场景下，blockSize最小为128，最大为512，且要求是128的倍数。通常情况下，page attention可以提高吞吐量，但会带来性能上的下降。
     - page attention场景下，当输入kv cache排布格式为BnBsH（blocknum, blocksize, H），且KV_N * D超过65535时，受硬件指令约束，会被拦截报错，可通过开启GQA（减小KV_N）或调整kv cache排布格式为BnNBsD（blocknum, KV_N, blocksize, D）解决。当query的inputLayout为BNSD时，kv cache排布支持BnBsH和BnNBsD两种格式，当query的inputLayout为BSH、BSND时，kv cache排布只支持BnBsH一种格式。blocknum不能小于根据actualSeqLengthsKv和blockSize计算的每个batch的block数量之和。且key和value的shape需保证一致。
@@ -1110,18 +1067,12 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       <!-- npu="910b" id27 -->
       - <term>Atlas A2系列产品</term>：支持query为FLOAT16/BFLOAT16，支持key、value为INT8。
       <!-- end id27 -->
-      <!-- npu="950" id28 -->
-      - <term>Ascend 950PR&950DT系列产品</term>：支持query dtype为FLOAT16/BFLOAT16，支持key、value dtype为INT8/HIFLOAT8/FLOAT8_E4M3FN/FLOAT4_E2M1/INT4(INT32)。
-      <!-- end id28 -->
 
     - page attention全量化场景。
 
       <!-- npu="910b" id29 -->
       - <term>Atlas A2系列产品</term>：不支持query dtype为INT8。
       <!-- end id29 -->
-      <!-- npu="950" id30 -->
-      - <term>Ascend 950PR&950DT系列产品</term>：支持query和kv cache全部为INT8。
-      <!-- end id30 -->
 
     - page attention不支持tensorlist场景，不支持左padding场景。
     - page attention场景下，必须传入actualSeqLengthsKv。
@@ -1130,14 +1081,14 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       - 传入attenMask时，例如mask shape为(B, 1, Q_S, KV_S)
       - 传入pseShift时，例如pseShift shape为(B, N, Q_S, KV_S)
       - 开启伪量化per-token模式：输入参数antiquantScale和antiquantOffset的shape均为(2,B,S)
-      - 开启伪量化per-token叠加per-head模式：输入参数antiquantScale和antiquantOffset的shape均为(B,N,S),数据类型固定为FLOAT32，当key,value数据类型为INT8，INT4(INT32)时支持。
+      - 开启伪量化per-token叠加per-head模式：输入参数antiquantScale和antiquantOffset的shape均为(B,N,S),数据类型固定为FLOAT32，当key、value数据类型为INT8、INT4(INT32)时支持。
       - 开启per-token-group模式：antiquantScale的shape为\(1, B, N, S, D/32\)，数据类型固定为FLOAT8_E8M0，不支持带antiquantOffset。当key、value数据类型为FLOAT4_E2M1时支持。
   - query左padding场景：
 
     - query的搬运起点计算公式为：Q_S - queryPaddingSize - actualSeqLengths。query的搬运终点计算公式为：Q_S - queryPaddingSize。其中query的搬运起点不能小于0，终点不能大于Q_S，否则结果将不符合预期。
-    - kvPaddingSize小于0时将被置为0。
+    - queryPaddingSize小于0时将被置为0。
     - 需要与actualSeqLengths参数一起开启，否则默认为query右padding场景。
-    - 不支持PageAttention，不能与blocktable参数一起开启。
+    - 不支持PageAttention，不能与blockTable参数一起开启。
 
     <!-- npu="910b" id31 -->
     - <term>Atlas A2系列产品</term>：不支持Q为BF16/FP16、KV为INT4的场景。
@@ -1148,7 +1099,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     - key和value的搬运起点计算公式为：KV_S - kvPaddingSize - actualSeqLengthsKv。key和value的搬运终点计算公式为：KV_S - kvPaddingSize。其中key和value的搬运起点不能小于0，终点不能大于KV_S，否则结果将不符合预期。
     - kvPaddingSize小于0时将被置为0。
     - 需要与actualSeqLengthsKv参数一起开启，否则默认为kv右padding场景。
-    - 不支持PageAttention，不能与blocktable参数一起开启。
+    - 不支持PageAttention，不能与blockTable参数一起开启。
 
     <!-- npu="910b" id32 -->
     - <term>Atlas A2系列产品</term>：不支持Q为BF16/FP16、KV为INT4的场景。
@@ -1158,10 +1109,10 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   - 输出为int8时，暂不支持sparse为band且preTokens/nextTokens为负数。
   - 输出为INT8时，入参quantOffset2传入非空指针和非空tensor值，并且sparseMode、preTokens和nextTokens满足以下条件，矩阵会存在某几行不参与计算的情况，导致计算结果误差，该场景会拦截（解决方案：如果希望该场景不被拦截，需要在FIA接口外部做后量化操作，不在FIA接口内部开启）：
 
-    - sparseMode = 0，attenMask如果非空指针，每个batch actualSeqLengths - actualSeqLengthsKV - actualSharedPrefixLen - preTokens > 0或nextTokens < 0时，满足拦截条件。
+    - sparseMode = 0，attenMask如果非空指针，每个batch actualSeqLengths - actualSeqLengthsKv - actualSharedPrefixLen - preTokens > 0或nextTokens < 0时，满足拦截条件。
     - sparseMode = 1或2，不会出现满足拦截条件的情况。
-    - sparseMode = 3，每个batch actualSeqLengthsKV + actualSharedPrefixLen - actualSeqLengths < 0，满足拦截条件。
-    - sparseMode = 4，preTokens < 0或每个batch nextTokens + actualSeqLengthsKV + actualSharedPrefixLen - actualSeqLengths < 0时，满足拦截条件。
+    - sparseMode = 3，每个batch actualSeqLengthsKv + actualSharedPrefixLen - actualSeqLengths < 0，满足拦截条件。
+    - sparseMode = 4，preTokens < 0或每个batch nextTokens + actualSeqLengthsKv + actualSharedPrefixLen - actualSeqLengths < 0时，满足拦截条件。
 
   - pseShift功能使用限制如下：
 
@@ -1169,9 +1120,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     - query数据类型为FLOAT16且pseShift存在时，强制走高精度模式，对应的限制继承自高精度模式的限制。
     - Q_S需大于等于query的S长度，KV_S需大于等于key的S长度。prefix场景KV_S需大于等于actualSharedPrefixLen与key的S长度之和。
 
-    <!-- npu="950" id33 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：非量化，全量化场景：无对齐限制。
-    <!-- end id33 -->
 
   - prefix相关参数约束：
 
@@ -1196,32 +1144,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       - keyAntiquantScale与valueAntiquantScale非空场景，要求query的dtype为BFLOAT16,key、value的dtype为INT8，输出的dtype为BFLOAT16。
       - keyAntiquantScale与valueAntiquantScale非空场景，不支持tensorlist、左padding、page attention特性。
     <!-- end id34 -->
-    <!-- npu="950" id35 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：
-      - 除了keyAntiquantMode为0并且valueAntiquantMode为1的场景外，keyAntiquantMode和valueAntiquantMode需要保持一致。
-      - keyAntiquantScale和valueAntiquantScale要么都为空，要么都不为空；keyAntiquantOffset和valueAntiquantOffset要么都为空，要么都不为空。
-      - keyAntiquantScale和valueAntiquantScale都不为空时，除了keyAntiquantMode为0并且valueAntiquantMode为1的场景外，其shape需要保持一致；keyAntiquantOffset和valueAntiquantOffset都不为空时，除了keyAntiquantMode为0并且valueAntiquantMode为1的场景外，其shape需要保持一致
-      - 支持per-channel、per-tensor、per-token、per-tensor叠加per-head、per-token叠加per-head、per-token使用page attention模式管理scale/offset、per-token叠加per-head并使用page attention模式管理scale/offset、key支持per-channel叠加value支持per-token和per-token-group九种模式，以下N均为numKeyValueHeads。
-        - per-channel模式：两个参数的shape可支持(1, N, 1, D)，(1, N, D)，(1, H)，(N, 1, D)，(N, D)，(H)。参数数据类型和query数据类型相同，当key、value数据类型为INT8、INT4(INT32)、HIFLOAT8、FLOAT8_E4M3FN时支持。当key、value数据类型为HIFLOAT8、FLOAT8_E4M3FN时不支持带antiquantOffset。
-        - per-tensor模式：两个参数的shape均为(1)，数据类型和query数据类型相同，当key、value数据类型为INT8时支持。
-        - per-token模式：两个参数的shape可支持(1, B, S)，( B, S)，数据类型固定为FLOAT32，当key、value数据类型为INT8、INT4(INT32)时支持。
-        - per-tensor叠加per-head模式：两个参数的shape均为(N)，数据类型和query数据类型相同，当key、value数据类型为INT8时支持。
-        - key支持per-channel叠加value支持per-token模式：对于key支持per-channel，两个参数的shape可支持(1, N, 1, D)，(1, N, D)，(1, H)，(N, 1, D)，(N, D)，(H)且参数数据类型和query数据类型相同；对于value支持per-token，两个参数的shape均为(1, B, S)且数据类型固定为FLOAT32，当key、value数据类型为INT8、INT4(INT32)时支持。当key、value数据类型为INT8时，query和输出只支持FLOAT16。
-        - per-token-group模式：antiquantScale的shape为(1, B, N, S, D/32)，数据类型固定为FLOAT8_E8M0，不支持带antiquantOffset。当key、value数据类型为FLOAT4_E2M1时支持。
-        - per-token叠加per-head模式：两个参数的shape均为(B, N, S)，数据类型固定为FLOAT32，当key、value数据类型为INT8、INT4(INT32)时支持。
-        - per-token模式使用page attention管理scale/offset模式：两个参数的shape均为(blocknum, blocksize)，数据类型固定为FLOAT32，当key、value数据类型为INT8时支持。
-        - per-token叠加per-head模式并使用page attention管理scale/offset模式：两个参数的shape均为(blocknum, N, blocksize)，数据类型固定为FLOAT32，当key、value数据类型为INT8时支持。
-      - 当伪量化参数和KV分离量化参数同时传入时，以KV分离量化参数为准。
-      - INT4(INT32)伪量化场景仅支持KV伪量化参数分离，具体包括：
-        - per-channel模式。
-        - per-token模式。
-        - per-token叠加per-head模式。
-        - key支持per-channel叠加value支持per-token模式。
-      - 部分伪量化场景不支持后量化。
-        - <term>Atlas A2系列产品</term>：INT4(INT32)伪量化场景不支持后量化。
-        - <term>Ascend 950PR&950DT系列产品</term>：INT4(INT32)、FLOAT4_E2M1伪量化场景不支持后量化。
-
-    <!-- end id35 -->
 
 - **当Q_S等于1时**：
 
@@ -1235,16 +1157,13 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       <!-- npu="910b" id36 -->
       - <term>Atlas A2系列产品</term>：key、value输入类型为INT4(INT32)时，D轴需要64对齐（INT32仅支持D 8对齐）。
       <!-- end id36 -->
-      <!-- npu="950" id37 -->
-      - <term>Ascend 950PR&950DT系列产品</term>：key、value输入类型为FLOAT4_E2M1/INT4(INT32)时，query的D轴以及key、value的D轴需要64对齐（INT32仅支持key、value的D 8对齐）。
-      <!-- end id37 -->
 
   - page attention场景：
-    - page attention的开启必要条件是blocktable存在且有效，同时key、value是按照blocktable中的索引在一片连续内存中排布，在该场景下key、value的inputLayout参数无效。
+    - page attention的开启必要条件是blockTable存在且有效，同时key、value是按照blockTable中的索引在一片连续内存中排布，在该场景下key、value的inputLayout参数无效。
     - blockSize是用户自定义的参数，该参数的取值会影响page attention的性能，在开启page attention场景下，blockSize需要传入非0值，且blockSize最大不超过512。通常情况下，page attention可以提高吞吐量，但会带来性能上的下降。
     - page attention场景下，当query的inputLayout为BNSD时，kv cache排布支持BnBsH（blocknum, blocksize, H）和BnNBsD（blocknum, KV_N, blocksize, D）两种格式，当query的inputLayout为BSH、BSND时，kv cache排布只支持BnBsH一种格式。blocknum不能小于根据actualSeqLengthsKv和blockSize计算的每个batch的block数量之和。且key和value的shape需保证一致。
     - page attention场景下，kv cache排布为BnNBsD时性能通常优于kv cache排布为BnBsH时的性能，建议优先选择BnNBsD格式。
-    - page attention开启场景下，当输入kv cache排布格式为BnBsH，且numKvHeads * headDim超过64k时，受硬件指令约束，会被拦截报错，可通过开启GQA（减小numKvHeads）或调整kv cache排布格式为BnNBsD解决。
+    - page attention开启场景下，当输入kv cache排布格式为BnBsH，且numKeyValueHeads * headDim超过64k时，受硬件指令约束，会被拦截报错，可通过开启GQA（减小numKeyValueHeads）或调整kv cache排布格式为BnNBsD解决。
     - page attention不支持tensorlist场景，不支持左padding场景。
     - page attention场景下，必须传入actualSeqLengthsKv。
     - page attention场景下，blockTable必须为二维，第一维长度需等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大actualSeqLengthsKv对应的block数量）。
@@ -1259,10 +1178,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     <!-- npu="910b" id38 -->
     - <term>Atlas A2系列产品</term>：不支持Q为BF16/FP16、KV为INT4(INT32)的场景。
     <!-- end id38 -->
-    <!-- npu="950" id39 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：支持Q为BF16/FP16、KV为INT4(INT32)的场景，不存在对QKV数据类型的限制。
-    <!-- end id39 -->
-    - kvCache的搬运起点计算公式为：KV_S - kvPaddingSize - actualSeqLengthsKv。kvCache的搬运终点计算公式为：KV_S - kvPaddingSize。其中kvCache的搬运起点或终点小于0时，返回数据结果为全0。
+        - kvCache的搬运起点计算公式为：KV_S - kvPaddingSize - actualSeqLengthsKv。kvCache的搬运终点计算公式为：KV_S - kvPaddingSize。其中kvCache的搬运起点或终点小于0时，返回数据结果为全0。
     - kvPaddingSize小于0时将被置为0。
     - 需要与actualSeqLengthsKv参数一起开启，否则默认为kv右padding场景。
     - 不支持PageAttention、tensorlist，否则默认为kv右padding场景。
@@ -1282,19 +1198,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       - per-tensor叠加per-head模式：两个参数的shape均为\(N\)，数据类型和query数据类型相同，当key、value数据类型为INT8时支持。
       - key支持per-channel叠加value支持per-token模式：对于key支持per-channel，两个参数的shape可支持\(1, N, 1, D\)，\(1, N, D\)，\(1, H\)且参数数据类型和query数据类型相同；对于value支持per-token，两个参数的shape均为\(1, B, S\)且数据类型固定为FLOAT32，当key、value数据类型为INT8、INT4\(INT32\)时支持。当key、value数据类型为INT8时，仅支持query和attentionOut的数据类型为FLOAT16。
     <!-- end id40 -->
-    <!-- npu="950" id41 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：支持per-channel、per-tensor、per-token、per-tensor叠加per-head、per-token叠加per-head、per-token使用page attention模式管理scale/offset、per-token叠加per-head并使用page attention模式管理scale/offset、key支持per-channel叠加value支持per-token和per-token-group九种模式，以下N均为numKeyValueHeads。
-      - per-channel模式：两个参数的shape可支持(1, N, 1, D)，(1, N, D)，(1, H)。参数数据类型和query数据类型相同，当key、value数据类型为INT8、INT4(INT32)、HIFLOAT8、FLOAT8_E4M3FN时支持。当key、value数据类型为HIFLOAT8、FLOAT8_E4M3FN时不支持带antiquantOffset。
-      - per-tensor模式：两个参数的shape均为(1)，数据类型和query数据类型相同，当key、value数据类型为INT8、INT4(INT32)时支持。
-      - per-token模式：两个参数的shape可支持(1, B, S)，( B, S)，数据类型固定为FLOAT32，当key、value数据类型为INT8、INT4(INT32)时支持。
-      - per-tensor叠加per-head模式：两个参数的shape均为(N)，数据类型和query数据类型相同，当key、value数据类型为INT8、INT4(INT32)时支持。
-      - key支持per-channel叠加value支持per-token模式：对于key支持per-channel，两个参数的shape可支持(1, N, 1, D)，(1, N, D)，(1, H)且参数数据类型和query数据类型相同；对于value支持per-token，两个参数的shape均为(1, B, S)且数据类型固定为FLOAT32，当key、value数据类型为INT8、INT4(INT32)时支持。当key、value数据类型为INT8时，query和输出只支持FLOAT16。
-      - per-token-group模式：antiquantScale的shape为(1, B, N, S, D/32)，数据类型固定为FLOAT8_E8M0，不支持带antiquantOffset。当key、value数据类型为FLOAT4_E2M1时支持。
-      - per-token叠加per-head模式：两个参数的shape均为(B, N, S)，数据类型固定为FLOAT32，当key、value数据类型为INT8、INT4(INT32)时支持。
-      - per-token模式使用page attention管理scale/offset模式：两个参数的shape均为(blocknum, blocksize)，数据类型固定为FLOAT32，当key、value数据类型为INT8时支持。
-      - per-token叠加per-head模式并使用page attention管理scale/offset模式：两个参数的shape均为(blocknum, N, blocksize)，数据类型固定为FLOAT32，当key、value数据类型为INT8时支持。
-    <!-- end id41 -->
-    - 当伪量化参数和KV分离量化参数同时传入时，以KV分离量化参数为准。
+        - 当伪量化参数和KV分离量化参数同时传入时，以KV分离量化参数为准。
     - INT4(INT32)伪量化场景仅支持KV伪量化参数分离，具体包括：
       - per-tensor模式。
       - per-channel模式。
@@ -1307,9 +1211,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       <!-- npu="910b" id42 -->
       - <term>Atlas A2系列产品</term>：INT4(INT32)伪量化场景不支持后量化。
       <!-- end id42 -->
-      <!-- npu="950" id43 -->
-      - <term>Ascend 950PR&950DT系列产品</term>：INT4(INT32)、FLOAT4_E2M1伪量化场景不支持后量化。
-      <!-- end id43 -->
 
   - prefix相关参数约束：
     - keySharedPrefix和valueSharedPrefix要么都为空，要么都不为空。
@@ -1466,11 +1367,11 @@ int main()
   strcpy(layerOut, sLayerOut.c_str());
   int64_t sparseMode = 0;
   int64_t innerPrecise = 0;
-  int blockSize = 0;
-  int antiquantMode = 0;
+  int64_t blockSize = 0;
+  int64_t antiquantMode = 0;
   bool softmaxLseFlag = false;
-  int keyAntiquantMode = 0;
-  int valueAntiquantMode = 0;
+  int64_t keyAntiquantMode = 0;
+  int64_t valueAntiquantMode = 0;
 
   // 3. 调用CANN算子库API
   uint64_t workspaceSize = 0;

@@ -53,7 +53,7 @@ Whether FFN provides performance gains without experts or with a single expert d
 
 Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). Call "aclnnFFNGetWorkspaceSize" first to obtain the workspace size required for computation and the executor containing the operator computation process. Then call "aclnnFFN" to perform the computation.
 
-```Cpp
+```cpp
 aclnnStatus aclnnFFNGetWorkspaceSize(
   const aclTensor*   x,
   const aclTensor*   weight1,
@@ -76,7 +76,7 @@ aclnnStatus aclnnFFNGetWorkspaceSize(
   aclOpExecutor**    executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnFFN(
   void*          workspace,
   uint64_t       workspaceSize,
@@ -87,12 +87,13 @@ aclnnStatus aclnnFFN(
 ## aclnnFFNGetWorkspaceSize
 
 **NOTE:**
-M indicates the number of tokens, corresponding to BS in the transformer (B: Batch, indicating the batch size of input samples; S: Seq-Length, indicating the sequence length of input samples);
-K1 indicates the number of input channels of the first matmul, corresponding to H in the transformer (Head-Size, indicating the hidden layer size);
-N1 indicates the number of output channels of the first matmul; K2 indicates the number of input channels of the second matmul;
-N2 indicates the number of output channels of the second matmul, corresponding to H in the transformer;
-E indicates the number of experts in the scenario with experts.
-G indicates the number of groups of antiquantOffset and antiquantScale in the pseudo-quantization per-group scenario.
+- M: Number of tokens, corresponding to BS in transformer (B is the batch size; S is Seq-Length).
+- K1: Number of input channels of the first matmul, corresponding to H (Head-Size, hidden size).
+- N1: Number of output channels of the first matmul.
+- K2: Number of input channels of the second matmul.
+- N2: Number of output channels of the second matmul, corresponding to H.
+- E: Number of experts in expert scenarios.
+- G: Number of groups of antiquantOffset and antiquantScale in per-group pseudo-quantization.
 
 - **Parameters**
 
@@ -334,10 +335,10 @@ G indicates the number of groups of antiquantOffset and antiquantScale in the ps
     </tr>
     <tr>
       <td>innerPrecise (int64_t)</td>
-      <td>Optional input</td>
+      <td>Input</td>
       <td>High precision or high performance selection.</td>
       <td>        <ul>
-          <li>No empty tensor concept. Default values can be passed.</li>
+          <li>This is a required scalar parameter and has no default value.</li>
           <li>No Optional suffix. Valid only for FLOAT16.</li>
           <li>0=high precision (FLOAT32 computation), 1=high performance.</li>
         </ul>
@@ -495,7 +496,7 @@ G indicates the number of groups of antiquantOffset and antiquantScale in the ps
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```c++
+```cpp
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"
@@ -580,7 +581,7 @@ int main() {
   aclTensor* weight1 = nullptr;
   aclTensor* weight2 = nullptr;
   std::vector<op::fp16_t> selfHostData = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8};
-  std::vector<op::fp16_t> outHostData = {0, 0, 0, 0};
+  std::vector<op::fp16_t> outHostData = {0, 0, 0, 0, 0, 0, 0, 0};
   std::vector<op::fp16_t> weight1HostData = {0.1, 0.2, 0.3, 0.4};
   std::vector<op::fp16_t> weight2HostData = {0.4, 0.3, 0.2, 0.1};
   // Create the self aclTensor.

@@ -45,13 +45,13 @@
     $$
 
   **说明：**
-  FFN在无专家或单个专家场景是否有性能收益需要根据实际测试情况判断，当整网中FFN结构对应的小算子vector耗时超过30μs，且在FFN结构中占比10%以上时，可以尝试使用该融合算子，若实际测试性能劣化则不使用。
+  FFN在无专家或单个专家场景是否有性能收益需要根据实际测试情况判断，当整网中FFN结构对应的小算子Vector耗时超过30μs，且在FFN结构中占比10%以上时，可以尝试使用该融合算子，若实际测试性能劣化则不使用。
 
 ## 函数原型
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnFFNV2GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnFFNV2”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnFFNV2GetWorkspaceSize(
   const aclTensor*   x,
   const aclTensor*   weight1,
@@ -75,7 +75,7 @@ aclnnStatus aclnnFFNV2GetWorkspaceSize(
   aclOpExecutor**    executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnFFNV2(
   void*          workspace,
   uint64_t       workspaceSize,
@@ -271,12 +271,13 @@ N2表示第二个matmul的输出通道数，对应transformer中的H。
   </tr>
   <tr>
   <td>innerPrecise（int64_t）</td>
-  <td>可选输入</td>
+  <td>输入</td>
   <td>表示高精度或者高性能选择。</td>
   <td>
   <ul>
   <li>innerPrecise为0时，代表开启高精度模式，非量化场景下必选参数都为FLOAT16时，算子内部激活层输入输出都采用FLOAT32数据类型计算。</li>
   <li>innerPrecise为1时，代表高性能模式。</li>
+  <li>该参数为必选标量，无默认值。</li>
   </ul>
   </td>
   <td>INT64</td>
@@ -444,7 +445,7 @@ N2表示第二个matmul的输出通道数，对应transformer中的H。
 
 - 确定性计算：
   - aclnnFFNV2默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
-- 所有场景下需满足K1=N2, K1<65536, K2<65536, M轴在32Byte对齐后小于INT32的最大值。
+- 所有场景下需满足K1=N2，K1<65536，K2<65536，M轴在32Byte对齐后小于INT32的最大值。
 
 <!-- npu="910b" id6 -->
 - <term>Atlas A2系列产品</term>：
@@ -477,7 +478,9 @@ N2表示第二个matmul的输出通道数，对应transformer中的H。
 
 调用示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```c++
+本示例演示无专家场景，`expertTokens`传入空指针且`tokensIndexFlag`为`false`。使用专家索引时，将每个Batch各专家的token数或索引构造为`aclIntArray`并传入`expertTokens`；`tokensIndexFlag=true`时，数组值按索引语义解释且必须非递减，`false`时按各专家token数解释。
+
+```cpp
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"
@@ -562,7 +565,7 @@ int main() {
   aclTensor* weight1 = nullptr;
   aclTensor* weight2 = nullptr;
   std::vector<op::fp16_t> selfHostData = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8};
-  std::vector<op::fp16_t> outHostData = {0, 0, 0, 0};
+  std::vector<op::fp16_t> outHostData = {0, 0, 0, 0, 0, 0, 0, 0};
   std::vector<op::fp16_t> weight1HostData = {0.1, 0.2, 0.3, 0.4};
   std::vector<op::fp16_t> weight2HostData = {0.4, 0.3, 0.2, 0.1};
   // 创建self aclTensor
@@ -584,7 +587,7 @@ int main() {
   // aclnnFFNV2接口调用示例
   LOG_PRINT("test aclnnFFNV2\n");
 
-  // 3. 调用CANN算子库API，需要修改为具体的Api名称
+  // 3. 调用aclnnFFNV2两段式接口，本示例为无专家场景（expertTokens传空指针，tokensIndexFlag为false）
   // 调用aclnnFFNV2第一段接口
   ret = aclnnFFNV2GetWorkspaceSize(self, weight1, weight2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,    "relu", 1, false, out, &workspaceSize, &executor);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnFFNV2GetWorkspaceSize failed. ERROR: %d\n", ret); return ret);

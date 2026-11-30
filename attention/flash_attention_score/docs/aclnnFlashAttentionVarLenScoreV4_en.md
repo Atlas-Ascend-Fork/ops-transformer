@@ -36,9 +36,17 @@
 
   The forward calculation formula of attention is as follows:
 
-  $$
-  attention\_out=Dropout(Softmax(Mask(scale*(pse+query*key^T),atten\_mask)),keep\_prob)*value
-  $$
+  - When pseType is 0 or 2, the formula is as follows:
+
+    $$
+    attention\_out=Dropout(Softmax(Mask(scale*(pse+query*key^T), atten\_mask),keep\_prob))*value
+    $$
+
+  - When pseType is 3, the formula is as follows:
+
+    $$
+    attention\_out=Dropout(Softmax(Mask(sqrt(scale*(pse+query*key^T)), atten\_mask),keep\_prob))*value
+    $$
 
 ## Function Prototype
 
@@ -141,7 +149,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
         <td>realShiftOptional</td>
         <td>Optional input</td>
         <td>pse in the formula.</td>
-        <td>Data type is the same as that of query. This parameter must be used together with pseType.</td>
+        <td>Data type is the same as that of query.</td>
         <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
         <td>[B,N,1024,Skv], [1,N,1024,Skv], [pseTotalLen]</td>
@@ -219,9 +227,9 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
       </tr>
       <tr>
         <td>keepProb</td>
-        <td>Optional input</td>
-        <td>Indicates the proportion of 1s in dropMaskOptional.</td>
-        <td>The value range is (0, 1].</td>
+        <td>Input</td>
+        <td>Indicates the proportion of 1 in dropMaskOptional.</td>
+        <td>The value range is (0, 1]. Pass 1 when Dropout is disabled.</td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -229,8 +237,8 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
       </tr>
       <tr>
         <td>preTokens</td>
-        <td>Optional input</td>
-        <td>Used for sparse computation. Indicates the left boundary of the sliding window.</td>
+        <td>Input</td>
+        <td>Used for sparse computation. Indicates the left boundary offset of the sliding window in tokens. This parameter has no default value; its value must satisfy the band and sparseMode constraints.</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -239,8 +247,8 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
       </tr>
       <tr>
         <td>nextTokens</td>
-        <td>Optional input</td>
-        <td>Used for sparse computation. Indicates the right boundary of the sliding window.</td>
+        <td>Input</td>
+        <td>Used for sparse computation. Indicates the right boundary offset of the sliding window in tokens. This parameter has no default value; its value must satisfy the band and sparseMode constraints.</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -320,7 +328,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
       <tr>
         <td>softmaxOutOut</td>
         <td>Output</td>
-        <td>Reserved parameter, currently unused.</td>
+        <td>Reserved parameter, currently unused, and the interface does not write this output.</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -459,19 +467,19 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
   - When the parameter differs for each batch, the shape is BNHSkv (H = 1024).
   - When the parameter is the same for each batch, the shape is 1NHSkv (H = 1024).
   - In the TND use case, each batch segment is still generated as [N, Sq_i, Skv_i], but is uniformly flattened for storage and parameter passing. If the actual query length of the i-th batch segment is Sq_i and the actual key/value length is Skv_i, the number of PSE elements in this segment is N *Sq_i* Skv_i, and the total PSE length pseTotalLen of all segments is sum_i(N *Sq_i* Skv_i).
-  - If this parameter is not used, nullptr can be passed in.  
-- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables invalid-row computation. Its function is to avoid precision loss caused by whole-row masks during computation, but this setting degrades performance. If the operator can detect an invalid-row use case, invalid-row computation is automatically enabled, for example, when sparseMode is 3 and Sq > Skv.
+  - If this parameter is not used, nullptr can be passed in.
+- innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables invalid-row computation. Its function is to avoid precision loss caused by whole-row masks during computation, but this setting degrades performance. If the operator can detect an invalid-row use case, invalid-row computation is automatically enabled, for example, when sparseMode is 0 or 2 and Sq > Skv.
 - Constraints on sparseMode are as follows:
   - When the shapes of all attenMaskOptional are smaller than 2048 and identical, it is recommended to use the default mode to reduce memory usage.
   - When configured as 1, 2, 3, or 6, the user-configured preTokens and nextTokens do not take effect.
-  - When configured as 0, 4, or 7, ensure that attenMaskOptional is consistent with the ranges of preTokens and nextTokens.
+  - When configured as 0, 4, 7, or 8, ensure that attenMaskOptional is consistent with the ranges of preTokens and nextTokens.
   - If not explicitly specified, it is recommended to pass 0.
   - For details about different sparse modes, see [sparseMode Introduction](../../../docs/en/context/sparse_mode_introduction.md).
   - When set to 1, 2, 3, 4, 6, 7, or 8, the correct corresponding attenMaskOptional should be passed; otherwise the computation result will be incorrect. When attenMaskOptional is None, the sparseMode, preTokens, and nextTokens parameters do not take effect and full computation is used by default.
   - When configured as 3, invalid row computation is not supported, and Sq <= Skv must be satisfied for each batch.
   - When configured as 7, the optional input realShiftOptional is not supported.
-  - When configured as 8, the optional input realShiftOptional is supported when q and kv of each sequence have equal lengths, and pse is generated globally. Outward slicing in the q direction is supported, which requires that q and kv of each sequence have equal lengths before outward slicing, and after outward slicing, actualSeqQLenOptional[0] - actualSeqKvLenOptional[0] + qStartIdxOptional - kvStartIdxOptional == 0 (this feature is experimental).
-- In some scenarios, if the computation workload is too large, the operator execution may time out (aicore error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
+  - When configured as 8, the optional input realShiftOptional is supported when q and kv of each sequence have equal lengths, and pse is generated globally. Outward slicing in the q direction is supported, which requires that q and kv of each sequence have equal lengths before outward slicing, and after outward slicing, actualSeqQLenOptional[0] - actualSeqKvLenOptional[0] == 0 (this feature is experimental).
+- In some scenarios, if the computation workload is too large, the operator execution may time out (AI Core error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
 - In the prefixOptional sparse computation scenario (sparseMode=6), when Sq > Skv, the N value of prefix ranges from [0, Skv]; when Sq <= Skv, the N value of prefix ranges from [Skv-Sq, Skv].
 - In the band scenario, preTokens and nextTokens must have an intersection.
 - The attenMaskOptional input does not support padding, meaning that attenMaskOptional cannot contain any row where all values are 1.

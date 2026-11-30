@@ -264,7 +264,7 @@ aclnnStatus aclnnIncreFlashAttentionV4(
         <tr>
         <td>kvPaddingSize</td>
         <td>Input</td>
-        <td>KV left padding scenario.</td>
+        <td>Indicates the KV left padding length for each batch, in tokens. This parameter supports only contiguous KV in non-PageAttention scenarios. Values less than 0 are treated as 0.</td>
         <td>Supports empty tensors.</td>
         <td>INT64</td>
         <td>-</td>
@@ -474,17 +474,17 @@ aclnnStatus aclnnIncreFlashAttentionV4(
   - Per-tensor mode: The shape of both parameters is (2), and the data type is the same as the query data type.
 - Input parameters quantScale2 and quantOffset2 support the per-tensor/per-channel formats and the FLOAT32/BFLOAT16 data types. If quantOffset2 is passed in, its type and shape information must be consistent with quantScale2. When the input is BFLOAT16, both FLOAT32 and BFLOAT16 are supported; otherwise, only FLOAT32 is supported. For the per-channel format, when the output layout is BSH, the product of all dimensions of quantScale2 must be equal to H; for other layouts, the product must be equal to N*D. (When the output layout is BSH, it is recommended to pass the quantScale2 shape [1,1,H] or [H]; when the output is BNSD, it is recommended to pass [1,N,1,D] or [N,D]; when the output is BSND, it is recommended to pass [1,1,N,D] or [N,D]).
 - Page attention scenario:
-  - The prerequisite for enabling page attention is that blockTable exists and is valid, and key and value are arranged in a contiguous memory region based on the indices in blockTable. The key and value dtype supports FLOAT16/BFLOAT16/INT8. In this scenario, the inputLayout parameter of key and value is invalid.
+  - The prerequisite for enabling page attention is that blocktable exists and is valid, and key and value are arranged in a contiguous memory region based on the indices in blocktable. The key and value dtype supports FLOAT16/BFLOAT16/INT8. In this scenario, the inputLayout parameter of key and value is invalid.
   - blockSize is a custom parameter. Its value affects the performance of page attention. When page attention is enabled, blockSize must be set to a non-zero value and cannot exceed 512. If key and value are of the FLOAT16/BFLOAT16 type, they must be aligned to 16; if they are of the INT8 type, they must be aligned to 32. 128 is recommended. Generally, page attention improves throughput but causes performance degradation.
-  - In the page attention scenario, when the inputLayout of query is BNSD, the KV cache layout supports two formats: (blocknum, blocksize, H) and (blocknum, KV_N, blocksize, D). When the inputLayout of query is BSH or BSND, the KV cache layout supports only one format: (blocknum, blocksize, H). blocknum must not be less than the sum of the number of blocks for each batch calculated based on actualSeqLengthsKv and blockSize. In addition, the shapes of key and value must be consistent.
+  - In the page attention scenario, when the inputLayout of query is BNSD, the KV cache layout supports two formats: (blocknum, blocksize, H) and (blocknum, KV_N, blocksize, D). When the inputLayout of query is BSH or BSND, the KV cache layout supports only one format: (blocknum, blocksize, H). blocknum must not be less than the sum of the number of blocks for each batch calculated based on actualSeqLengths and blockSize. In addition, the shapes of key and value must be consistent.
   - In the page attention scenario, the performance of the KV cache layout (blocknum, KV_N, blocksize, D) is generally better than that of the KV cache layout (blocknum, blocksize, H). It is recommended to prioritize the (blocknum, KV_N, blocksize, D) format.
-  - When page attention is enabled, if the input kv cache layout is (blocknum, blocksize, H) and numKvHeads * headDim exceeds 64k, an error is reported due to hardware instruction constraints. To resolve this issue, enable GQA (reduce numKvHeads) or change the kv cache layout to (blocknum, numKvHeads, blocksize, D).
+  - When page attention is enabled, if the input kv cache layout is (blocknum, blocksize, H) and numKeyValueHeads * headDim exceeds 64k, an error is reported due to hardware instruction constraints. To resolve this issue, enable GQA (reduce numKeyValueHeads) or change the kv cache layout to (blocknum, numKeyValueHeads, blocksize, D).
   - In the page attention scenario, the input actualSeqLengths must be passed.
-  - In the page attention scenario, blockTable must be two-dimensional, with the first dimension length equal to B and the second dimension length not less than maxBlockNumPerSeq (maxBlockNumPerSeq is the number of blocks corresponding to the maximum actualSeqLengthsKv in each batch).
+  - In the page attention scenario, blocktable must be two-dimensional, with the first dimension length equal to B and the second dimension length not less than maxBlockNumPerSeq (maxBlockNumPerSeq is the number of blocks corresponding to the maximum actualSeqLengths in each batch).
   - When page attention is enabled, the input S must be greater than or equal to maxBlockNumPerSeq * blockSize in the following scenarios.
   - Attention mask is enabled, for example, the mask shape is (B, 1, 1, S).
   - pseShift is enabled, for example, the pseShift shape is (B, N, 1, S).
-  - kvPaddingSize is enabled, for example, the kvPaddingSize shape is (1). S must be greater than or equal to the sum of kvPaddingSize and the maximum actualSeqLengthsKv of each Batch.
+  - kvPaddingSize is enabled, for example, the kvPaddingSize shape is (1). S must be greater than or equal to the sum of kvPaddingSize and the maximum actualSeqLengths of each Batch.
 
 ## Example
 
@@ -649,7 +649,7 @@ int ExecuteIncreFlashAttention(TensorResources& resources, aclrtStream stream,
     int64_t numKeyValueHeads = numHeads;
     int64_t blockSize = 1;
     int64_t innerPrecise = 1;
-    double scaleValue = 1 / sqrt(2);
+    double scaleValue = 1 / sqrt(16);
     constexpr const char LAYER_OUT_STR[] = "BNSD";
     constexpr size_t LAYER_OUT_LEN = sizeof(LAYER_OUT_STR);
     char layerOut[LAYER_OUT_LEN];

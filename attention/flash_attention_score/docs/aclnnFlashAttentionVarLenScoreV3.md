@@ -176,7 +176,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
       <tr>
         <td>paddingMaskOptional</td>
         <td>可选输入</td>
-        <td>预留参数，暂未使用。</td>
+        <td>预留参数，当前实现不读取该输入；可传入nullptr。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -185,7 +185,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
       </tr>
       <tr>
         <td>attenMaskOptional</td>
-        <td>可选输入</td>
+        <td>输入</td>
         <td>公式中的atten_mask。</td>
         <td>取值为1代表该位不参与计算，为0代表该位参与计算。</td>
         <td>BOOL、UINT8</td>
@@ -196,7 +196,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
       <tr>
         <td>prefixOptional</td>
         <td>可选输入</td>
-        <td>代表prefix稀疏计算场景每个Batch的N值。</td>
+        <td>代表prefix稀疏计算场景每个Batch的N值，仅sparseMode=6时生效；N取值范围见约束说明。</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -206,7 +206,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
       <tr>
         <td>actualSeqQLenOptional</td>
         <td>可选输入</td>
-        <td>描述了每个Batch对应的query的sequence length。</td>
+        <td>描述每个Batch累积的query序列长度，即第b个元素为前b个Batch序列长度之和。</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -216,7 +216,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
       <tr>
         <td>actualSeqKvLenOptional</td>
         <td>可选输入</td>
-        <td>描述了每个Batch对应的key/value的sequence length。</td>
+        <td>描述每个Batch累积的key/value序列长度，即第b个元素为前b个Batch序列长度之和。</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -255,9 +255,9 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
       </tr>
       <tr>
         <td>keepProb</td>
-        <td>可选输入</td>
+        <td>输入</td>
         <td>代表dropMaskOptional中1的比例。</td>
-        <td>-</td>
+        <td>取值范围为(0, 1]；不启用Dropout时传入1。</td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -265,8 +265,8 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
       </tr>
       <tr>
         <td>preTokens</td>
-        <td>可选输入</td>
-        <td>用于稀疏计算，表示sliding window的左边界。</td>
+        <td>输入</td>
+        <td>用于稀疏计算，表示sliding window的左边界，单位为query token。该参数无默认值，取值需满足band场景及sparseMode约束。</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -275,8 +275,8 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
       </tr>
       <tr>
         <td>nextTokens</td>
-        <td>可选输入</td>
-        <td>用于稀疏计算，表示sliding window的右边界。</td>
+        <td>输入</td>
+        <td>用于稀疏计算，表示sliding window的右边界，单位为key/value token。该参数无默认值，取值需满足band场景及sparseMode约束。</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -340,7 +340,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[N,T,8]</td>
+        <td>[T,N,8]（声明形状；缓冲区内数据按[N,T,8]排布）</td>
         <td>√</td>
       </tr>
       <tr>
@@ -350,7 +350,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[N,T,8]</td>
+        <td>[T,N,8]（声明形状；缓冲区内数据按[N,T,8]排布）</td>
         <td>√</td>
       </tr>
       <tr>
@@ -488,11 +488,11 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
     - 数据shape必须为TND。
     - keepProb必须为1。
 - query、key、value数据排布格式仅支持TND，T是B和S合轴紧密排列的数据（每个batch的SeqLenQ和SeqLenKV），其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Head-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。
-- innerPrecise：当前0、1为保留配置值，2为开启无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为3，Sq > Skv场景。
+- innerPrecise：当前0、1为保留配置值，2为开启无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为0、2且Sq > Skv的场景。
 - sparseMode的约束如下：
-  - 当所有的attenMaskOptional的shape小于2048且相同的时候，建议使用default模式，来减少内存使用量。
+  - 当所有的attenMaskOptional的shape小于2048且相同的时候，建议使用sparseMode=0（default模式），来减少内存使用量。
   - 配置为1、2、3时，用户配置的preTokens、nextTokens不会生效。
-  - 配置为0、4时，须保证attenMaskOptional与preTokens、nextTokens的范围一致。
+  - 配置为0、4、8时，须保证attenMaskOptional与preTokens、nextTokens的范围一致。
   - 用户不特意指定时建议传入0。
   - sparse不同模式的详细说明请参见[sparse模式说明](../../../docs/zh/context/sparse_mode_introduction.md)。
   - 配置为3时，不支持无效行计算，需要满足每个batch的Sq<=Skv。
@@ -504,10 +504,11 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
 - attenMaskOptional输入不支持补pad，即attenMaskOptional中不能存在某一行全1的场景。
 - 支持actualSeqQLenOptional中某个Batch上的S长度为0；如果存在S为0的情况，不支持pse输入，
   假设真实的S长度为\[2,2,0,2,2\]，则传入的actualSeqQLenOptional为\[2,4,4,6,8\]。
-- pseType只能为1。
-- realShiftOptional必须为空。
-- dropMaskOptional必须为空。
-- attenMaskOptional不能为空。
+- sinkOptional不为nullptr时：
+  - pseType只能为1。
+  - realShiftOptional必须为空。
+  - dropMaskOptional必须为空。
+  - attenMaskOptional不能为空。
 
 ## 调用示例
 
@@ -517,6 +518,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"
+#include "aclnn/opdev/fp16_t.h"
 #include "aclnnop/aclnn_flash_attention_score.h"
 
 #define CHECK_RET(cond, return_expr) \
@@ -547,6 +549,17 @@ void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
   for (int64_t i = 0; i < size; i++) {
     LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+  }
+}
+
+void PrintOutResultFp16(std::vector<int64_t> &shape, void** deviceAddr) {
+  auto size = GetShapeSize(shape);
+  std::vector<op::fp16_t> resultData(size, 0);
+  auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
+                         *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+  CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
+  for (int64_t i = 0; i < size; i++) {
+    LOG_PRINT("result[%ld] is: %f\n", i, static_cast<float>(resultData[i]));
   }
 }
 
@@ -628,29 +641,29 @@ int main() {
   aclTensor* softmaxSum = nullptr;
   aclTensor* softmaxOut = nullptr;
 
-  std::vector<float> qHostData(32768, 1);
-  std::vector<float> qRopeHostData(16384, 1);
-  std::vector<float> kHostData(32768, 1);
-  std::vector<float> kRopeHostData(16384, 1);
-  std::vector<float> vHostData(32768, 1);
+  std::vector<op::fp16_t> qHostData(32768, 1);
+  std::vector<op::fp16_t> qRopeHostData(16384, 1);
+  std::vector<op::fp16_t> kHostData(32768, 1);
+  std::vector<op::fp16_t> kRopeHostData(16384, 1);
+  std::vector<op::fp16_t> vHostData(32768, 1);
   std::vector<uint8_t> attenmaskHostData(65536, 0);
-  std::vector<float> attentionOutHostData(32768, 0);
+  std::vector<op::fp16_t> attentionOutHostData(32768, 0);
   std::vector<float> softmaxMaxHostData(2048, 3.0);
   std::vector<float> softmaxSumHostData(2048, 3.0);
 
-  ret = CreateAclTensor(qHostData, qShape, &qDeviceAddr, aclDataType::ACL_BF16, &q);
+  ret = CreateAclTensor(qHostData, qShape, &qDeviceAddr, aclDataType::ACL_FLOAT16, &q);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(qRopeHostData, qRopeShape, &qRopeDeviceAddr, aclDataType::ACL_BF16, &qRope);
+  ret = CreateAclTensor(qRopeHostData, qRopeShape, &qRopeDeviceAddr, aclDataType::ACL_FLOAT16, &qRope);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(kHostData, kShape, &kDeviceAddr, aclDataType::ACL_BF16, &k);
+  ret = CreateAclTensor(kHostData, kShape, &kDeviceAddr, aclDataType::ACL_FLOAT16, &k);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(kRopeHostData, kRopeShape, &kRopeDeviceAddr, aclDataType::ACL_BF16, &kRope);
+  ret = CreateAclTensor(kRopeHostData, kRopeShape, &kRopeDeviceAddr, aclDataType::ACL_FLOAT16, &kRope);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(vHostData, vShape, &vDeviceAddr, aclDataType::ACL_BF16, &v);
+  ret = CreateAclTensor(vHostData, vShape, &vDeviceAddr, aclDataType::ACL_FLOAT16, &v);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(attenmaskHostData, attenmaskShape, &attenmaskDeviceAddr, aclDataType::ACL_UINT8, &attenmask);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(attentionOutHostData, attentionOutShape, &attentionOutDeviceAddr, aclDataType::ACL_BF16, &attentionOut);
+  ret = CreateAclTensor(attentionOutHostData, attentionOutShape, &attentionOutDeviceAddr, aclDataType::ACL_FLOAT16, &attentionOut);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(softmaxMaxHostData, softmaxMaxShape, &softmaxMaxDeviceAddr, aclDataType::ACL_FLOAT, &softmaxMax);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
@@ -706,7 +719,7 @@ int main() {
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
   // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
-  PrintOutResult(attentionOutShape, &attentionOutDeviceAddr);
+  PrintOutResultFp16(attentionOutShape, &attentionOutDeviceAddr);
   PrintOutResult(softmaxMaxShape, &softmaxMaxDeviceAddr);
   PrintOutResult(softmaxSumShape, &softmaxSumDeviceAddr);
 

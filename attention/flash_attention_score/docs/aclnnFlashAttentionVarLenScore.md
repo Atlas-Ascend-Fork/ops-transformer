@@ -150,7 +150,7 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
       <tr>
         <td>paddingMaskOptional</td>
         <td>可选输入</td>
-        <td>预留参数，暂未使用。</td>
+        <td>预留参数，当前实现不读取该输入；可传入nullptr。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -180,7 +180,7 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
       <tr>
         <td>actualSeqQLenOptional</td>
         <td>可选输入</td>
-        <td>描述了每个Batch对应的query的序列长度。</td>
+        <td>描述每个Batch累积的query序列长度，即第b个元素为前b个Batch序列长度之和。</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -190,7 +190,7 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
       <tr>
         <td>actualSeqKvLenOptional</td>
         <td>可选输入</td>
-        <td>描述了每个Batch对应的key/value的序列长度。</td>
+        <td>描述每个Batch累积的key/value序列长度，即第b个元素为前b个Batch序列长度之和。</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -209,9 +209,9 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
       </tr>
       <tr>
         <td>keepProb</td>
-        <td>可选输入</td>
+        <td>输入</td>
         <td>代表dropMaskOptional中1的比例。</td>
-        <td>取值范围为(0, 1]。</td>
+        <td>取值范围为(0, 1]；不启用Dropout时传入1。</td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -219,8 +219,8 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
       </tr>
       <tr>
         <td>preTokens</td>
-        <td>可选输入</td>
-        <td>用于稀疏计算，表示sliding window的左边界。</td>
+        <td>输入</td>
+        <td>用于稀疏计算，表示sliding window的左边界，单位为query token。该参数无默认值，取值需满足band场景及sparseMode约束。</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -229,8 +229,8 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
       </tr>
       <tr>
         <td>nextTokens</td>
-        <td>可选输入</td>
-        <td>用于稀疏计算，表示sliding window的右边界。</td>
+        <td>输入</td>
+        <td>用于稀疏计算，表示sliding window的右边界，单位为key/value token。该参数无默认值，取值需满足band场景及sparseMode约束。</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -438,9 +438,9 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
   - 每个batch相同时，shape为1NHSkv(H=1024)。
   - TND场景下，每个batch段内部仍按[N, Sq\_i, Skv\_i]生成，但存储与传参时统一flatten。若第i个batch段的真实query长度为Sq\_i、真实key/value长度为Skv\_i，则该段PSE元素个数为N\*Sq_i\*Skv_i，整段PSE总长度pseTotalLen为sum_i(N\*Sq_i\*Skv_i)。
   - 如不使用该参数可传入nullptr。
-- innerPrecise：当前0、1为保留配置值，2为开启无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为3，Sq > Skv场景。
+- innerPrecise：当前0、1为保留配置值，2为开启无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为0、2且Sq > Skv的场景。
 - sparseMode的约束如下：
-  - 当所有的attenMaskOptional的shape小于2048且相同的时候，建议使用default模式，来减少内存使用量。
+  - 当所有的attenMaskOptional的shape小于2048且相同的时候，建议使用sparseMode=0（default模式），来减少内存使用量。
   - 配置为1、2、3、6时，用户配置的preTokens、nextTokens不会生效。
   - 配置为0、4、7、8时，须保证attenMaskOptional与preTokens、nextTokens的范围一致。
   - 用户不特意指定时建议传入0。

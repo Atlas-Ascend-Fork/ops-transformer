@@ -116,7 +116,7 @@ Disclaimer: This document is licensed under the [Creative Commons License versio
 
       When the total lengths of the two sequences are different, `seqRope` can be the larger of the two total lengths. The tail positions not covered by `seqRope` are not processed by RoPE.
 
-    6. In training scenarios, `queryMean, queryRstd, encoderQueryMean, encoderQueryRstd` are output for subsequent backward propagation.
+    6. In training scenarios, `normQueryMean`, `normQueryRstd`, `normKeyMean`, `normKeyRstd`, `normAddedQueryMean`, `normAddedQueryRstd`, `normAddedKeyMean`, and `normAddedKeyRstd` are output for subsequent backward propagation.
 
 ## Function Prototype
 
@@ -259,7 +259,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>normQueryWeight</td>
         <td>Input</td>
         <td>Indicates the affine transformation parameters of LayerNorm, applied to Query.</td>
-        <td>Optional, needs to be provided when normType=2.</td>
+        <td>Optional, needs to be provided when normType=2 or 4.</td>
         <td>FLOAT16, BFLOAT16, FLOAT</td>
         <td>ND</td>
         <td>[D]</td>
@@ -269,7 +269,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>normQueryBias</td>
         <td>Input</td>
         <td>Indicates the affine transformation parameters of LayerNorm, applied to Query.</td>
-        <td>Optional, needs to be provided when normType=2 or 4.</td>
+        <td>Optional, needs to be provided when normType=2.</td>
         <td>FLOAT16, BFLOAT16, FLOAT</td>
         <td>ND</td>
         <td>[D]</td>
@@ -398,12 +398,12 @@ aclnnStatus aclnnNormRopeConcat(
       <tr>
         <td>eps</td>
         <td>attribute</td>
-        <td>Indicates the epsilon value in normalization.</td>
+        <td>Indicates the epsilon value in normalization. The corresponding interface parameter type is double.</td>
         <td>None.</td>
-        <td>float32</td>
+        <td>DOUBLE</td>
         <td>scalar</td>
         <td>scalar</td>
-        <td></td>
+        <td>-</td>
       </tr>
       <tr>
         <td>isTraining</td>
@@ -449,80 +449,80 @@ aclnnStatus aclnnNormRopeConcat(
         <td>normQueryMean</td>
         <td>Output</td>
         <td>Query mean output in LayerNorm, for backward.</td>
-        <td>Valid when normType!=0 and isTraining=true.</td>
+        <td>Valid when normType is 1 or 2 and isTraining=true.</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[B,S,N,1]</td>
         <td>x</td>
       </tr>
       <tr>
         <td>normQueryRstd</td>
         <td>Output</td>
-        <td>Standard deviation output of the query in LayerNorm, for backward.</td>
-        <td>Valid when normType!=0 and isTraining=true.</td>
+        <td>Reciprocal standard deviation output of the query in LayerNorm, for backward.</td>
+        <td>Valid when normType is 1 or 2 and isTraining=true.</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[B,S,N,1]</td>
         <td>x</td>
       </tr>
       <tr>
         <td>normKeyMean</td>
         <td>Output</td>
         <td>Mean output of the key in LayerNorm, for backward.</td>
-        <td>Valid when normType!=0 and isTraining=true.</td>
+        <td>Valid when normType is 1 or 2 and isTraining=true.</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[B,S,N,1]</td>
         <td>x</td>
       </tr>
       <tr>
         <td>normKeyRstd</td>
         <td>Output</td>
-        <td>Standard deviation output of the key in LayerNorm, for backward.</td>
-        <td>Valid when normType!=0 and isTraining=true.</td>
+        <td>Reciprocal standard deviation output of the key in LayerNorm, for backward.</td>
+        <td>Valid when normType is 1 or 2 and isTraining=true.</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[B,S,N,1]</td>
         <td>x</td>
       </tr>
       <tr>
         <td>normAddedQueryMean</td>
         <td>Output</td>
         <td>Mean output of encoderQuery in LayerNorm, for backward.</td>
-        <td>Valid when normAddedType!=0 and isTraining=true.</td>
+        <td>Valid when normAddedType is 1 or 2 and isTraining=true.</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[B,S,N,1]</td>
         <td>x</td>
       </tr>
       <tr>
         <td>normAddedQueryRstd</td>
         <td>Output</td>
-        <td>Standard deviation output of encoderQuery in LayerNorm, for backward.</td>
-        <td>Valid when normAddedType!=0 and isTraining=true.</td>
+        <td>Reciprocal standard deviation output of encoderQuery in LayerNorm, for backward.</td>
+        <td>Valid when normAddedType is 1 or 2 and isTraining=true.</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[B,S,N,1]</td>
         <td>x</td>
       </tr>
       <tr>
         <td>normAddedKeyMean</td>
         <td>Output</td>
         <td>The mean output of encoderKey in LayerNorm, for backward.</td>
-        <td>Valid when normAddedType!=0 and isTraining=true.</td>
+        <td>Valid when normAddedType is 1 or 2 and isTraining=true.</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[B,S,N,1]</td>
         <td>x</td>
       </tr>
       <tr>
         <td>normAddedKeyRstd</td>
         <td>Output</td>
-        <td>Standard deviation output of encoderKey in LayerNorm, for backward.</td>
-        <td>Valid when normAddedType!=0 and isTraining=true.</td>
+        <td>Reciprocal standard deviation output of encoderKey in LayerNorm, for backward.</td>
+        <td>Valid when normAddedType is 1 or 2 and isTraining=true.</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[BS]</td>
+        <td>[B,S,N,1]</td>
         <td>x</td>
       </tr>
     </tbody></table>
@@ -625,7 +625,7 @@ aclnnStatus aclnnNormRopeConcat(
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-  ```c++
+  ```cpp
   #include <algorithm>
   #include <cstdint>
   #include <iostream>
@@ -768,18 +768,18 @@ The following sample code is for reference only. For details about compilation a
       uint32_t encoderValueSeq = 3;
       uint32_t ropeSeq = 5;
       uint32_t ropeDim = 6;
-      float eps = 1e-5f;
-      uint32_t normType = 2;
-      uint32_t normAddedType = 2;
-      uint32_t ropeType = 1;
-      uint32_t concatOrder = 0;
+      double eps = 1e-5;
+      int64_t normType = 2;
+      int64_t normAddedType = 2;
+      int64_t ropeType = 1;
+      int64_t concatOrder = 0;
 
       std::vector<int64_t> queryShape = {batchSize, querySeq, headNum, headDim};
       std::vector<int64_t> keyShape = {batchSize, keySeq, headNum, headDim};
-      std::vector<int64_t> valueShape = {batchSize, keySeq, headNum, headDim};
+      std::vector<int64_t> valueShape = {batchSize, valueSeq, headNum, headDim};
       std::vector<int64_t> encoderQueryShape = {batchSize, encoderQuerySeq, headNum, headDim};
       std::vector<int64_t> encoderKeyShape = {batchSize, encoderKeySeq, headNum, headDim};
-      std::vector<int64_t> encoderValueShape = {batchSize, encoderKeySeq, headNum, headDim};
+      std::vector<int64_t> encoderValueShape = {batchSize, encoderValueSeq, headNum, headDim};
 
       std::vector<int64_t> normQueryWeightShape = {headDim};
       std::vector<int64_t> normQueryBiasShape = {headDim};
@@ -890,7 +890,7 @@ The following sample code is for reference only. For details about compilation a
 
       std::vector<float> queryHostData(batchSize * headNum * querySeq * headDim, 0.0);
       std::vector<float> keyHostData(batchSize * headNum * keySeq * headDim, 0.0);
-      std::vector<float> valueHostData(batchSize * headNum * keySeq * headDim, 0.0);
+      std::vector<float> valueHostData(batchSize * headNum * valueSeq * headDim, 0.0);
       std::vector<float> normQueryMeanHostData(batchSize * headNum * querySeq * 1, 0.0);
       std::vector<float> normQueryRstdHostData(batchSize * headNum * querySeq * 1, 0.0);
       std::vector<float> normKeyMeanHostData(batchSize * headNum * keySeq * 1, 0.0);

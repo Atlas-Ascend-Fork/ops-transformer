@@ -34,7 +34,7 @@
 
   self-attention（自注意力）利用输入样本自身的关系构建了一种注意力模型。其原理是假设有一个长度为$n$的输入样本序列$x$，$x$的每个元素都是一个$d$维向量，可以将每个$d$维向量看作一个token embedding，将这样一条序列经过3个权重矩阵变换得到3个维度为$n*d$的矩阵。
 
-  self-attention的计算公式一般定义如下，其中$Q$、$K$、$V$为输入样本的重要属性元素，是输入样本经过空间变换得到，且可以统一到一个特征空间中。公式及算子名称中的"Attention"为"self-attention"的简写。
+  self-attention的计算公式一般定义如下，其中$Q$、$K$、$V$为输入样本的重要属性元素，是输入样本经过空间变换得到，且可以统一到一个特征空间中。公式及算子名称中的“Attention”为“self-attention”的简写。
 
   $$
   Attention(Q,K,V)=Score(Q,K)V
@@ -343,7 +343,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
         <td>输入</td>
         <td>公式中d开根号的倒数。</td>
         <td><ul><li>数据类型与query的数据类型需满足数据类型推导规则。 </li>
-            <li>用户不特意指定时建议传入1.0。 </li></ul></td>
+            <li>用户不特意指定时建议传入1/sqrt(d)，即d开根号的倒数。 </li></ul></td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -614,11 +614,11 @@ aclnnStatus aclnnFusedInferAttentionScore(
   - Q_S大于等于2时只支持FLOAT16和FLOAT32（FLOAT32仅PageAttention场景下支持）。
   - 建议使用KV伪量化参数分离模式。
 
-- inputLayout：用于标识输入query、key、value的数据排布格式，当前支持BSH、BSND、BNSD、BNSD_BSND(输入为BNSD时，输出格式为BSND，仅支持Q_S大于1)。用户不特意指定时建议传入"BSH"。
+- inputLayout：用于标识输入query、key、value的数据排布格式，当前支持BSH、BSND、BNSD、BNSD_BSND（输入为BNSD时，输出格式为BSND，仅支持Q_S大于1)。用户不特意指定时建议传入"BSH"。
 
   - 说明：query、key、value数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Hidden-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。
 
-- numKeyValueHeads使用限制：需要满足numHeads整除numKeyValueHeads。在BSND、BNSD、BNSD_BSND场景下，还需要与shape中的key/value的N轴shape值相同，否则执行异常。
+- numKeyValueHeads使用限制：numKeyValueHeads非0时需要满足numHeads整除numKeyValueHeads；numKeyValueHeads为0时表示与numHeads相等。在BSND、BNSD、BNSD_BSND场景下，还需要与shape中的key/value的N轴shape值相同，否则执行异常。
 
 - sparseMode使用限制如下：
 
@@ -642,30 +642,30 @@ aclnnStatus aclnnFusedInferAttentionScore(
                 <td>defaultMask模式</td>
                 <td>
                     <ul style="margin: 0; padding-left: 20px;">
-                        <li>未传入attenmask：不执行mask操作，忽略preTokens和nextTokens（内部赋值为INT_MAX）；</li>
-                        <li>传入attenmask：需要传入完整的attenmask矩阵（S1 * S2），表示preTokens和nextTokens之间的部分需要计算。</li>
+                        <li>未传入attenMask：不执行mask操作，忽略preTokens和nextTokens（内部赋值为INT_MAX）；</li>
+                        <li>传入attenMask：需要传入完整的attenMask矩阵（S1 * S2），表示preTokens和nextTokens之间的部分需要计算。</li>
                     </ul>
                 </td>
             </tr>
             <tr>
                 <td>1</td>
                 <td>allMask模式</td>
-                <td>必须传入完整的attenmask矩阵（S1 * S2）。</td>
+                <td>必须传入完整的attenMask矩阵（S1 * S2）。</td>
             </tr>
             <tr>
                 <td>2</td>
                 <td>leftUpCausal模式</td>
-                <td>需要传入优化后的attenmask矩阵（2048*2048）。</td>
+                <td>需要传入优化后的attenMask矩阵（2048*2048）。</td>
             </tr>
             <tr>
                 <td>3</td>
                 <td>rightDownCausal模式</td>
-                <td>对应以右顶点为划分的下三角场景，需要传入优化后的attenmask矩阵（2048*2048）。</td>
+                <td>对应以右顶点为划分的下三角场景，需要传入优化后的attenMask矩阵（2048*2048）。</td>
             </tr>
             <tr>
                 <td>4</td>
                 <td>band模式</td>
-                <td>需要传入优化后的attenmask矩阵（2048*2048）。</td>
+                <td>需要传入优化后的attenMask矩阵（2048*2048）。</td>
             </tr>
             <tr>
                 <td>5</td>
@@ -734,7 +734,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
     </tbody>
     </table>
 
-  - 说明：BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLOAT16和INT8均生效。当前0、1为保留配置值，当计算过程中“参与计算的mask部分”存在某整行全为1的情况时，精度可能会有损失。此时可以尝试将该参数配置为2或3来开启行无效功能以提升精度，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparse_mode为3，Sq > Skv场景。
+  - 说明：BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLOAT16和INT8均生效。当前0、1为保留配置值，当计算过程中“参与计算的mask部分”存在某整行全为1的情况时，精度可能会有损失。此时可以尝试将该参数配置为2或3来开启行无效功能以提升精度，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为3，Q_S > KV_S场景。
 
 - softmaxLse使用限制如下：
 
@@ -832,7 +832,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
   - query左padding场景：
 
     - query的搬运起点计算公式为：Q_S - queryPaddingSize - actualSeqLengths。query的搬运终点计算公式为：Q_S - queryPaddingSize。其中query的搬运起点不能小于0，终点不能大于Q_S，否则结果将不符合预期。
-    - kvPaddingSize小于0时将被置为0。
+    - queryPaddingSize小于0时将被置为0。
     - 需要与actualSeqLengths参数一起开启，否则默认为query右padding场景。
     - 不支持PageAttention，不能与blockTable参数一起开启。
 
@@ -857,8 +857,8 @@ aclnnStatus aclnnFusedInferAttentionScore(
 
   - sparseMode = 0，attenMask如果非空指针，每个batch actualSeqLengths - actualSeqLengthsKv - preTokens > 0或nextTokens < 0时，满足拦截条件。
   - sparseMode = 1或2，不会出现满足拦截条件的情况。
-  - sparseMode = 3，每个batch actualSeqLengthsKV - actualSeqLengths < 0，满足拦截条件。
-  - sparseMode = 4，preTokens < 0或每个batch nextTokens + actualSeqLengthsKV - actualSeqLengths < 0时，满足拦截条件。
+  - sparseMode = 3，每个batch actualSeqLengthsKv - actualSeqLengths < 0，满足拦截条件。
+  - sparseMode = 4，preTokens < 0或每个batch nextTokens + actualSeqLengthsKv - actualSeqLengths < 0时，满足拦截条件。
 
 - **当Q_S等于1时**：
 
@@ -878,9 +878,9 @@ aclnnStatus aclnnFusedInferAttentionScore(
       - 传入attenMask时，如mask shape为(B, 1, Q_S, KV_S)
       - 传入pseShift时，如pseShift shape为(B, N, Q_S, KV_S)
   - kv左padding场景：
-    - KV Cache的搬运起点计算公式为：KV_S - kvPaddingSize - actualSeqLengths。KV Cache的搬运终点计算公式为：KV_S - kvPaddingSize。其中KV Cache的搬运起点或终点小于0时，返回数据结果为全0。
+    - KV Cache的搬运起点计算公式为：KV_S - kvPaddingSize - actualSeqLengthsKv。KV Cache的搬运终点计算公式为：KV_S - kvPaddingSize。其中KV Cache的搬运起点或终点小于0时，返回数据结果为全0。
     - kvPaddingSize小于0时将被置为0。
-    - 需要与actualSeqLengths参数一起开启，否则默认为kv右padding场景。
+    - 需要与actualSeqLengthsKv参数一起开启，否则默认为kv右padding场景。
     - 与attenMask参数一起开启时，需要保证attenMask含义正确，即能够正确地对无效数据进行隐藏。否则将引入精度问题。
   - pseShift功能使用限制如下：
     - pseShift数据类型需与query数据类型保持一致。
@@ -1033,8 +1033,8 @@ int main()
     strcpy(layerOut, sLayerOut.c_str());
     int64_t sparseMode = 0;
     int64_t innerPrecise = 0;
-    int blockSize = 0;
-    int antiquantMode = 0;
+    int64_t blockSize = 0;
+    int64_t antiquantMode = 0;
     bool softmaxLseFlag = false;
 
     // 3. 调用CANN算子库API

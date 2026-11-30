@@ -149,7 +149,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       <tr>
           <td>gradQueryOutput</td>
           <td>输入</td>
-          <td>网络层对query和encoderQuery正向输出结果的反向梯度值，对应公式中的y。</td>
+          <td>网络层对query和encoderQuery正向输出结果的反向梯度值，对应公式中的∂L/∂y。</td>
           <td>encoderQuery参数为nullptr时seqEncoderQuery值为0，headDim长度大小需在[1~1024]间且为偶数。</td>
           <td>FLOAT32、FLOAT16、BFLOAT16</td>
           <td>ND</td>
@@ -159,7 +159,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       <tr>
           <td>gradKeyOutput</td>
           <td>输入</td>
-          <td>网络层对key和encoderKey正向输出结果的反向梯度值，对应公式中的y。</td>
+          <td>网络层对key和encoderKey正向输出结果的反向梯度值，对应公式中的∂L/∂y。</td>
           <td>encoderKey参数为nullptr时seqEncoderKey值为0，数据类型与参数gradQueryOutput保持一致。</td>
           <td>FLOAT32、FLOAT16、BFLOAT16</td>
           <td>ND</td>
@@ -169,7 +169,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
       <tr>
           <td>gradValueOutput</td>
           <td>输入</td>
-          <td>网络层对正向输出value（value与encoder部分按concatOrder拼接后的结果）的反向梯度值，对应公式中的y。</td>
+          <td>网络层对正向输出value（value与encoder部分按concatOrder拼接后的结果）的反向梯度值，对应公式中的∂L/∂y。</td>
           <td>接口无encoderValue入参；seqValue长度与seqKey一致，seqEncoderValue长度与seqEncoderKey一致，gradValueOutput的seq维等于seqValue+seqEncoderValue，数据类型与参数gradQueryOutput保持一致。</td>
           <td>FLOAT32、FLOAT16、BFLOAT16</td>
           <td>ND</td>
@@ -250,7 +250,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
           <td>normKeyWeight</td>
           <td>可选输入</td>
           <td>正向key进行归一化操作的权重值，对应公式中的γ。</td>
-          <td>数据类型与参数gradQueryOutput保持一致。</td>
+          <td>当图片/文本Query、Key进行带仿射LayerNorm归一化操作时传入，数据类型与参数gradQueryOutput保持一致。</td>
           <td>FLOAT32、FLOAT16、BFLOAT16</td>
           <td>ND</td>
           <td>[headDim]</td>
@@ -784,10 +784,10 @@ aclnnStatus aclnnNormRopeConcatBackward(
         uint32_t encoderValueSeq = 3;
         uint32_t ropeSeq = 5;
         uint32_t ropeDim = 6;
-        uint32_t normType = 2;
-        uint32_t normAddedType = 2;
-        uint32_t ropeType = 1;
-        uint32_t concatOrder = 0;
+        int64_t normType = 2;
+        int64_t normAddedType = 2;
+        int64_t ropeType = 1;
+        int64_t concatOrder = 0;
 
         std::vector<int64_t> gradQueryOutputShape =  {batchSize, headNum, querySeq + encoderQuerySeq, headDim};
         std::vector<int64_t> gradKeyOutputShape =  {batchSize, headNum, keySeq + encoderKeySeq, headDim};
@@ -1007,7 +1007,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
         // 3. 调用CANN算子库API，需要修改为具体的API名称
         uint64_t workspaceSize = 0;
         aclOpExecutor* executor;
-        // 调用aclnnGeGluBackward第一段接口
+        // 调用aclnnNormRopeConcatBackward第一段接口
         ret = aclnnNormRopeConcatBackwardGetWorkspaceSize(
                 gradQueryOutput, gradKeyOutput, gradValueOutput, query, key, encoderQuery, encoderKey,
                 normQueryWeight, normQueryMean, normQueryRstd, normKeyWeight, normKeyMean, normKeyRstd,
@@ -1024,7 +1024,7 @@ aclnnStatus aclnnNormRopeConcatBackward(
             ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
             CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret);
         }
-        // 调用aclnnGeGluBackward第二段接口
+        // 调用aclnnNormRopeConcatBackward第二段接口
         ret = aclnnNormRopeConcatBackward(workspaceAddr, workspaceSize, executor, stream);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnNormRopeConcatBackward failed. ERROR: %d\n", ret); return ret);
 

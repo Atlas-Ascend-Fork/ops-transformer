@@ -445,7 +445,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
         <td>Input</td>
         <td>Reciprocal of the square root of d in the formula.</td>
         <td><ul><li>The data type must comply with the data type deduction rules for query. </li>
-            <li>1.0 is recommended if not specifically specified by the user. </li></ul></td>
+            <li>If the user does not specify a value, pass 1/sqrt(d), the reciprocal of the square root of d. </li></ul></td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -711,10 +711,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   <!-- npu="910b" id44 -->
   - <term>Atlas A2 products</term>: The supported data types are FLOAT16, BFLOAT16, INT8, and INT4 (INT32).
   <!-- end id44 -->
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>: The supported data types are FLOAT16, BFLOAT16, INT8, HIFLOAT8, FLOAT8_E4M3FN, INT4 (INT32), and FLOAT4_E2M1.
-
-  <!-- end id7 -->
 
 - Usage restrictions for pseShiftOptional:
 
@@ -753,50 +749,30 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   <!-- npu="910b" id8 -->
   - <term>Atlas A2 products</term>: When Q_S equals 1, the data type supports FLOAT16, BFLOAT16, and FLOAT32. When Q_S is greater than or equal to 2, only FLOAT16 is supported.
   <!-- end id8 -->
-  <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT products</term>: The data type supports FLOAT16, BFLOAT16, and FLOAT32.
-
-  <!-- end id9 -->
 
 - keyAntiquantScaleOptional: An aclTensor on the Device side. The data format supports ND. During KV pseudo-quantization parameter separation, it represents the dequantization factor of key. If this function is not used, nullptr can be passed in.
 
   <!-- npu="910b" id10 -->
   - <term>Atlas A2 products</term>: The data type supports FLOAT16, BFLOAT16, and FLOAT32. When Q_S is greater than or equal to 2, only per-token and per-channel modes are supported. When Q_S equals 1, only per-tensor, per-channel, per-token, per-tensor stacked with per-head, per-token stacked with per-head, per-token stacked with page attention mode management of scale/offset, and per-token stacked with per-head and page attention mode management of scale/offset are supported.
   <!-- end id10 -->
-  <!-- npu="950" id11 -->
-  - <term>Ascend 950PR&950DT products</term>: The data type supports FLOAT16, BFLOAT16, FLOAT32, and FLOAT8_E8M0. It supports per-tensor, per-channel, per-token, per-tensor stacked with per-head, per-token stacked with per-head, per-token stacked with page attention mode management of scale/offset, per-token stacked with per-head and page attention mode management of scale/offset, and per-token-group.
-
-  <!-- end id11 -->
 
 - keyAntiquantOffsetOptional: A device-side aclTensor. The supported data types are FLOAT16, BFLOAT16, and FLOAT32. The supported data format is ND. During KV pseudo-quantization parameter separation, it represents the dequantization offset of key. If this function is used, its data type and shape must be consistent with keyAntiquantScaleOptional. If this function is not used, nullptr can be passed in.
 
   <!-- npu="910b" id12 -->
   - <term>Atlas A2 products</term>: When Q_S is greater than or equal to 2, only per-token and per-channel modes are supported. When Q_S equals 1, only per-tensor, per-channel, per-token, per-tensor stacked with per-head, per-token stacked with per-head, per-token stacked with page attention mode management of scale/offset, and per-token stacked with per-head and page attention mode management of scale/offset are supported.
   <!-- end id12 -->
-  <!-- npu="950" id13 -->
-  - <term>Ascend 950PR&950DT products</term>: Supports per-tensor, per-channel, per-token, per-tensor stacked with per-head, per-token stacked with per-head, per-token stacked with page attention mode management of scale/offset, and per-token stacked with per-head with page attention mode management of scale/offset.
-
-  <!-- end id13 -->
 
 - valueAntiquantScaleOptional: Device-side aclTensor. The data format supports ND. During KV pseudo-quantization parameter separation, it represents the dequantization factor of value. If this function is not used, nullptr can be passed in.
 
   <!-- npu="910b" id14 -->
   - <term>Atlas A2 products</term>: The data type supports FLOAT16, BFLOAT16, and FLOAT32. When Q_S is greater than or equal to 2, only per-token and per-channel modes are supported. When Q_S equals 1, only per-tensor, per-channel, per-token, per-tensor stacked with per-head, per-token stacked with per-head, per-token stacked with page attention mode management of scale/offset, and per-token stacked with per-head and page attention mode management of scale/offset are supported.
   <!-- end id14 -->
-  <!-- npu="950" id15 -->
-  - <term>Ascend 950PR&950DT products</term>: The data type supports FLOAT16, BFLOAT16, FLOAT32, and FLOAT8_E8M0. It supports per-tensor, per-channel, per-token, per-tensor stacked with per-head, per-token stacked with per-head, per-token stacked with page attention mode management of scale/offset, per-token stacked with per-head and page attention mode management of scale/offset, and per-token-group.
-
-  <!-- end id15 -->
 
 - valueAntiquantOffsetOptional: Device-side aclTensor. The data type supports FLOAT16, BFLOAT16, and FLOAT32. The data format supports ND. During KV pseudo-quantization parameter separation, it represents the dequantization offset of value. If this function is used, its data type and shape must be kept consistent with valueAntiquantScaleOptional. If this function is not used, nullptr can be passed in.
 
   <!-- npu="910b" id16 -->
   - <term>Atlas A2 products</term>: When Q_S is greater than or equal to 2, only per-token and per-channel modes are supported. When Q_S equals 1, only per-tensor, per-channel, per-token, per-tensor stacked with per-head, per-token stacked with per-head, per-token stacked with page attention mode management of scale/offset, and per-token stacked with per-head and page attention mode management of scale/offset are supported.
   <!-- end id16 -->
-  <!-- npu="950" id17 -->
-  - <term>Ascend 950PR&950DT products</term>: Supports per-tensor, per-channel, per-token, per-tensor stacked with per-head, per-token stacked with per-head, per-token stacked with page attention mode management of scale/offset, and per-token stacked with per-head with page attention mode management of scale/offset.
-
-  <!-- end id17 -->
 
 - actualSharedPrefixLenOptional: A Host-side aclIntArray. Nullptr can be passed, representing the valid sequence length of keySharedPrefix/valueSharedPrefix. The data type supports INT64. If seqlen is not specified, nullptr can be passed, indicating that the length is the same as that of keySharedPrefix/valueSharedPrefix. Constraint: The valid sequence length in this input parameter must not be greater than the sequence length in keySharedPrefix/valueSharedPrefix.
 
@@ -804,7 +780,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
 
   - Description: The data layout format of query, key, and value can be interpreted from multiple dimensions, where B (Batch) indicates the batch size of input samples, S (Seq-Length) indicates the sequence length of input samples, H (Hidden-Size) indicates the hidden layer size, N (Head-Num) indicates the number of heads, and D (Head-Dim) indicates the smallest unit dimension of the hidden layer, satisfying D = H/N.
 
-- numKeyValueHeads usage constraints: numHeads must be divisible by numKeyValueHeads. In BSND, BNSD, BNSD_BSND, and TND scenarios, it must also be the same as the N-axis shape value of key/value in the shape; otherwise, an execution exception occurs.
+- numKeyValueHeads usage constraints: When numKeyValueHeads is non-zero, numHeads must be divisible by numKeyValueHeads. When numKeyValueHeads is 0, it is treated as equal to numHeads. In BSND, BNSD, BNSD_BSND, and TND scenarios, it must also be the same as the N-axis shape value of key/value in the shape; otherwise, an execution exception occurs.
 
 - The usage restrictions of sparseMode are as follows:
 
@@ -827,30 +803,30 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
                 <td>0</td>
                 <td>defaultMask mode</td>
                 <td>                    <ul style="margin: 0; padding-left: 20px;">
-                        <li>If attenmask is not passed: no mask operation is performed, and preTokens and nextTokens are ignored (internally set to INT_MAX);</li>
-                        <li>If attenmask is passed: the complete attenmask matrix (S1 * S2) must be passed, indicating that the part between preTokens and nextTokens needs to be calculated.</li>
+                        <li>If attenMask is not passed: no mask operation is performed, and preTokens and nextTokens are ignored (internally set to INT_MAX);</li>
+                        <li>If attenMask is passed: the complete attenMask matrix (S1 * S2) must be passed, indicating that the part between preTokens and nextTokens needs to be calculated.</li>
                     </ul>
                 </td>
             </tr>
             <tr>
                 <td>1</td>
                 <td>allMask mode</td>
-                <td>The complete attenmask matrix (S1 * S2) must be passed.</td>
+                <td>The complete attenMask matrix (S1 * S2) must be passed.</td>
             </tr>
             <tr>
                 <td>2</td>
                 <td>leftUpCausal mode</td>
-                <td>The optimized attenmask matrix (2048*2048) must be passed in.</td>
+                <td>The optimized attenMask matrix (2048*2048) must be passed in.</td>
             </tr>
             <tr>
                 <td>3</td>
                 <td>rightDownCausal mode</td>
-                <td>Corresponds to the lower triangular use case partitioned by the right vertex. The optimized attenmask matrix (2048*2048) must be passed in.</td>
+                <td>Corresponds to the lower triangular use case partitioned by the right vertex. The optimized attenMask matrix (2048*2048) must be passed in.</td>
             </tr>
             <tr>
                 <td>4</td>
                 <td>band mode</td>
-                <td>The optimized attenmask matrix (2048*2048) must be passed in.</td>
+                <td>The optimized attenMask matrix (2048*2048) must be passed in.</td>
             </tr>
             <tr>
                 <td>5</td>
@@ -918,7 +894,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     </tbody>
     </table>
 
-  - Note: BFLOAT16 and INT8 do not distinguish between high precision and high performance. Row invalid correction takes effect for FLOAT16, BFLOAT16, and INT8. Currently, 0 and 1 are reserved configuration values. When a row in the mask part involved in the computation is fully set to 1s, precision loss may occur. In this case, set this parameter to 2 or 3 to enable the row invalidation function and improve precision. However, this configuration causes performance degradation. If the operator can identify use cases with invalid rows, it automatically enables invalid row computation, for example, when sparse_mode is 3 and Sq > Skv.
+  - Note: BFLOAT16 and INT8 do not distinguish between high precision and high performance. Row invalid correction takes effect for FLOAT16, BFLOAT16, and INT8. Currently, 0 and 1 are reserved configuration values. When a row in the mask part involved in the computation is fully set to 1s, precision loss may occur. In this case, set this parameter to 2 or 3 to enable the row invalidation function and improve precision. However, this configuration causes performance degradation. If the operator can identify use cases with invalid rows, it automatically enables invalid row computation, for example, when sparseMode is 3 and Q_S > KV_S.
 
 - keyAntiquantMode usage restrictions are as follows:
 
@@ -974,10 +950,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   <!-- npu="910b" id18 -->
   - <term>Atlas A2 products</term>: When Q_S equals 1, passing values other than 0, 1, 2, 3, 4, or 5 causes abnormal execution. When Q_S is greater than or equal to 2, only 0 and 1 are supported; other values cause abnormal execution.
   <!-- end id18 -->
-  <!-- npu="950" id19 -->
-  - Ascend 950PR&950DT products: Passing values other than 0, 1, 2, 3, 4, 5, and 6 causes abnormal execution.
-
-  <!-- end id19 -->
 
 - The usage restrictions of valueAntiquantMode are as follows:
 
@@ -986,10 +958,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   <!-- npu="910b" id20 -->
   - <term>Atlas A2 products</term>: When Q_S equals 1, passing values other than 0, 1, 2, 3, 4, or 5 causes abnormal execution. When Q_S is greater than or equal to 2, only 0 and 1 are supported; other values cause abnormal execution.
   <!-- end id20 -->
-  <!-- npu="950" id21 -->
-  - Ascend 950PR&950DT products: Passing values other than 0, 1, 2, 3, 4, 5, and 6 causes abnormal execution.
-
-  <!-- end id21 -->
 
 - softmaxLse usage constraints are as follows:
 
@@ -1013,7 +981,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
 
     - The N axis must be less than or equal to 256, and the D axis must be less than or equal to 512. When inputLayout is BSH or BSND, it is recommended that N*D be less than 65535.
 
-    - S must be less than or equal to 20971520 (20M). In some long sequence scenarios, if the computation load is too large, the PFA operator may time out (aicore error type, with errorStr: timeout or trap error). In such scenarios, S-axis splitting is recommended. Note: The computation load is affected by B, S, N, D, etc. Larger values result in greater computation load. Typical long sequence scenarios that may cause timeouts (i.e., where the product of B, S, N, and D is large) include but are not limited to:
+    - S must be less than or equal to 20971520 (20M). In some long sequence scenarios, if the computation load is too large, the PFA operator may time out (AI Core error type, with errorStr: timeout or trap error). In such scenarios, S-axis splitting is recommended. Note: The computation load is affected by B, S, N, D, etc. Larger values result in greater computation load. Typical long sequence scenarios that may cause timeouts (i.e., where the product of B, S, N, and D is large) include but are not limited to:
 
       <div style="overflow-x: auto;">
       <table style="undefined;table-layout: fixed; width: 900px"><colgroup>
@@ -1076,14 +1044,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
         - When the type of query, key, value, or attentionOut includes INT8, the D-axis must be 32-aligned. When the type of query, key, value, or attentionOut includes INT4, the D-axis must be 64-aligned. When all types are FLOAT16 or BFLOAT16, the D-axis must be 16-aligned.
 
       <!-- end id23 -->
-      <!-- npu="950" id24 -->
-      - Ascend 950PR&950DT products:
-
-        - Non-quantization scenario: The types of query, key, and value are all FLOAT16 or BFLOAT16, and D-axis 1–512 is fully supported.
-        - Full-quantization scenario: The types of query, key, and value are all INT8, and D-axis 1–512 is fully supported.
-        - Pseudo-quantization scenario: The type of query is FLOAT16 or BFLOAT16, and the types of key and value are INT8/HIFLOAT8/FLOAT8_E4M3FN/FLOAT4_E2M1/INT4(INT32). When the types of key and value are FLOAT4_E2M1/INT4(INT32), the D axis of query and the D axis of key and value only support 64-byte alignment (INT32 only supports 8-byte alignment for the D axis of key and value).
-
-      <!-- end id24 -->
 
   - The sparseMode parameter currently only supports values of 0, 1, 2, 3, and 4. An error is reported when other values are used.
 
@@ -1098,9 +1058,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       <!-- npu="910b" id25 -->
       - <term>Atlas A2 products</term>: key and value with the FLOAT16/BFLOAT16 data type are supported.
       <!-- end id25 -->
-      <!-- npu="950" id26 -->
-      - <term>Ascend 950PR&950DT products</term>: Supports key and value dtype of FLOAT16/BFLOAT16/INT8/HIFLOAT8/FLOAT8_E4M3FN/FLOAT4_E2M1/INT4(INT32).
-      <!-- end id26 -->
 
     - blockSize is a user-defined parameter whose value affects the performance of page attention. When page attention is enabled, the minimum value of blockSize is 128, the maximum value is 512, and blockSize must be a multiple of 128. Generally, page attention improves throughput but decreases performance.
     - In page attention use cases, if the input kv cache layout is BnBsH (blocknum, blocksize, H) and KV_N * D exceeds 65535, the execution is intercepted and an error is reported due to hardware instruction constraints. To resolve this issue, enable GQA (to reduce KV_N) or change the kv cache layout to BnNBsD (blocknum, KV_N, blocksize, D). When the inputLayout of query is BNSD, the kv cache layout supports both BnBsH and BnNBsD. When the inputLayout of query is BSH or BSND, the kv cache layout supports only BnBsH. blocknum cannot be less than the sum of the number of blocks per batch calculated based on actualSeqLengthsKv and blockSize. In addition, the shapes of key and value must be the same.
@@ -1109,18 +1066,12 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       <!-- npu="910b" id27 -->
       - <term>Atlas A2 products</term>: Supports query as FLOAT16/BFLOAT16, and supports key and value as INT8.
       <!-- end id27 -->
-      <!-- npu="950" id28 -->
-      - <term>Ascend 950PR&950DT products</term>: Supports query dtype of FLOAT16/BFLOAT16 and key and value dtype of INT8/HIFLOAT8/FLOAT8_E4M3FN/FLOAT4_E2M1/INT4(INT32).
-      <!-- end id28 -->
 
     - page attention full quantization use case
 
       <!-- npu="910b" id29 -->
       - <term>Atlas A2 products</term>: Not supported query dtype as INT8.
       <!-- end id29 -->
-      <!-- npu="950" id30 -->
-      - <term>Ascend 950PR&950DT products</term>: Both query and KV cache in INT8 are supported.
-      <!-- end id30 -->
 
     - Page attention does not support the tensorlist scenario or the left-padding scenario.
     - In the page attention scenario, actualSeqLengthsKv must be passed.
@@ -1134,9 +1085,9 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   - Query left-padding scenario:
 
     - The formula for the query copy start position is: Q_S - queryPaddingSize - actualSeqLengths. The formula for the query copy end position is: Q_S - queryPaddingSize. The query copy start position must not be less than 0, and the end position must not be greater than Q_S. Otherwise, the result will not meet expectations.
-    - If kvPaddingSize is less than 0, it is set to 0.
+    - If queryPaddingSize is less than 0, it is set to 0.
     - Must be enabled together with the actualSeqLengths parameter. Otherwise, the query right-padding use case applies by default.
-    - PageAttention is not supported and cannot be enabled together with the blocktable parameter.
+    - PageAttention is not supported and cannot be enabled together with the blockTable parameter.
 
     <!-- npu="910b" id31 -->
     - <term>Atlas A2 products</term>: The scenario where Q is BF16/FP16 and KV is INT4 is not supported.
@@ -1147,7 +1098,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     - The copy start point of key and value is calculated as: KV_S - kvPaddingSize - actualSeqLengthsKv. The copy end point of key and value is calculated as: KV_S - kvPaddingSize. The copy start point of key and value must not be less than 0, and the end point must not be greater than KV_S. Otherwise, the result will not meet expectations.
     - If kvPaddingSize is less than 0, it is set to 0.
     - Must be enabled together with the actualSeqLengthsKv parameter. Otherwise, the KV right-padding use case applies by default.
-    - PageAttention is not supported and cannot be enabled together with the blocktable parameter.
+    - PageAttention is not supported and cannot be enabled together with the blockTable parameter.
 
     <!-- npu="910b" id32 -->
     - <term>Atlas A2 products</term>: The scenario where Q is BF16/FP16 and KV is INT4 is not supported.
@@ -1157,10 +1108,10 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   - When the output is INT8, the scenario where sparse is band and preTokens/nextTokens are negative is not supported.
   - When the output is INT8, if quantOffset2 is passed in as a non-null pointer and a non-null tensor value, and sparseMode, preTokens, and nextTokens meet the following conditions, some rows in the matrix will not participate in the computation, resulting in computation errors. This use case is intercepted (Solution: if you want this use case not to be intercepted, perform post-quantization outside the FIA API instead of inside the FIA API):
 
-    - sparseMode = 0: if attenMask is a non-null pointer, and actualSeqLengths - actualSeqLengthsKV - actualSharedPrefixLen - preTokens > 0 or nextTokens < 0 for each batch, the interception condition is met
+    - sparseMode = 0: if attenMask is a non-null pointer, and actualSeqLengths - actualSeqLengthsKv - actualSharedPrefixLen - preTokens > 0 or nextTokens < 0 for each batch, the interception condition is met
     - sparseMode = 1 or 2: the interception condition is never met
-    - sparseMode = 3, if each batch satisfies actualSeqLengthsKV + actualSharedPrefixLen - actualSeqLengths < 0, the interception condition is met.
-    - sparseMode = 4: if preTokens < 0 or nextTokens + actualSeqLengthsKV + actualSharedPrefixLen - actualSeqLengths < 0 for each batch, the interception condition is met
+    - sparseMode = 3, if each batch satisfies actualSeqLengthsKv + actualSharedPrefixLen - actualSeqLengths < 0, the interception condition is met.
+    - sparseMode = 4: if preTokens < 0 or nextTokens + actualSeqLengthsKv + actualSharedPrefixLen - actualSeqLengths < 0 for each batch, the interception condition is met
 
   - pseShift function usage restrictions as follows:
 
@@ -1168,9 +1119,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     - When the query data type is FLOAT16 and pseShift is present, the high-precision mode is forcibly used, and the corresponding restrictions are inherited from those of the high-precision mode.
     - Q_S must be greater than or equal to the S length of query, and KV_S must be greater than or equal to the S length of key. In the prefix scenario, KV_S must be greater than or equal to the sum of actualSharedPrefixLen and the S length of key.
 
-    <!-- npu="950" id33 -->
-    - <term>Ascend 950PR&950DT products</term>: Non-quantized and fully quantized scenarios: No alignment restrictions.
-    <!-- end id33 -->
 
   - Prefix-related parameter constraints:
 
@@ -1180,7 +1128,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     - When actualSharedPrefixLen is present, its shape must be [1], and its value cannot exceed S of keySharedPrefix and valueSharedPrefix.
     - The sum of S of the shared prefix and S of key or value must satisfy the original S constraints of key or value.
     - prefix does not support PageAttention scenarios, left padding scenarios, or tensorlist scenarios.
-    - In prefix scenarios, when sparse is 0 or 1, if attenmask is passed, S2 must be greater than or equal to the sum of actualSharedPrefixLen and the S length of key.
+    - In prefix scenarios, when sparse is 0 or 1, if attenMask is passed, S2 must be greater than or equal to the sum of actualSharedPrefixLen and the S length of key.
     - In prefix scenarios, the case where all qkv inputs are int8 is not supported.
   - KV pseudo-quantization parameter separation:
 
@@ -1195,32 +1143,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       - In scenarios where keyAntiquantScale and valueAntiquantScale are non-null, the dtype of query must be BFLOAT16, the dtype of key and value must be INT8, and the dtype of the output must be BFLOAT16.
       - In scenarios where keyAntiquantScale and valueAntiquantScale are non-null, the tensorlist, left padding, and page attention features are not supported.
     <!-- end id34 -->
-    <!-- npu="950" id35 -->
-    - <term>Ascend 950PR&950DT products</term>:
-      - Except for the use case where keyAntiquantMode is 0 and valueAntiquantMode is 1, keyAntiquantMode and valueAntiquantMode must keep consistent.
-      - keyAntiquantScale and valueAntiquantScale must be both empty or both non-empty; keyAntiquantOffset and valueAntiquantOffset must be both empty or both non-empty.
-      - When KeyAntiquantScale and valueAntiquantScale are both non-empty, their shapes must keep consistent except for the use case where keyAntiquantMode is 0 and valueAntiquantMode is 1; when keyAntiquantOffset and valueAntiquantOffset are both non-empty, their shapes must keep consistent except for the use case where keyAntiquantMode is 0 and valueAntiquantMode is 1.
-      - Nine modes are supported: per-channel, per-tensor, per-token, per-tensor stacked with per-head, per-token stacked with per-head, per-token using page attention mode to manage scale/offset, per-token stacked with per-head using page attention mode to manage scale/offset, key supporting per-channel stacked with value supporting per-token, and per-token-group. In the following, N denotes numKeyValueHeads.
-        - per-channel mode: The shapes of the two parameters can be (1, N, 1, D), (1, N, D), (1, H), (N, 1, D), (N, D), or (H). The parameter data type is the same as the query data type. This mode is supported when the key and value data types are INT8, INT4 (INT32), HIFLOAT8, or FLOAT8_E4M3FN. When the key and value data types are HIFLOAT8 or FLOAT8_E4M3FN, antiQuantOffset is not supported.
-        - per-tensor mode: The shape of both parameters is (1). The data type is the same as the query data type. This mode is supported when the key and value data types are INT8.
-        - per-token mode: The shapes of the two parameters can be (1, B, S) or (B, S), and the data type is fixed to FLOAT32. This mode is supported when the key and value data types are INT8 or INT4(INT32).
-        - per-tensor plus per-head mode: The shapes of the two parameters are both (N), with the data type the same as the query data type. Supported when the key and value data types are INT8.
-        - key per-channel plus value per-token mode: For key per-channel, the shapes of the two parameters can be (1, N, 1, D), (1, N, D), (1, H), (N, 1, D), (N, D), or (H), and the parameter data type is the same as the query data type. For value per-token, the shapes of the two parameters are both (1, B, S) and the data type is fixed to FLOAT32. Supported when the key and value data types are INT8 or INT4 (INT32). When the key and value data types are INT8, the query and output support only FLOAT16.
-        - per-token-group mode: The shape of antiquantScale is (1, B, N, S, D/32), and the data type is fixed to FLOAT8_E8M0. antiquantOffset is not supported. This mode is supported when the data types of key and value are FLOAT4_E2M1.
-        - per-token combined with per-head mode: The shapes of both parameters are (B, N, S), and the data type is fixed to FLOAT32. Supported when the key and value data types are INT8 or INT4(INT32).
-        - per-token mode using page attention to manage scale/offset mode: The shapes of both parameters are (blocknum, blocksize), and the data type is fixed to FLOAT32. Supported when the key and value data types are INT8.
-        - per-token superimposed with per-head mode using page attention to manage scale/offset mode: The shape of both parameters is (blocknum, N, blocksize), the data type is fixed to FLOAT32, and it is supported when the data type of key and value is INT8.
-      - When pseudo-quantization parameters and KV-separated quantization parameters are passed in at the same time, the KV-separated quantization parameters take precedence.
-      - The INT4 (INT32) pseudo-quantization scenario supports only KV pseudo-quantization parameter separation, specifically including:
-        - per-channel mode;
-        - per-token mode;
-        - per-token plus per-head mode;
-        - key supports per-channel plus value supports per-token mode.
-      - Some pseudo-quantization scenarios do not support post-quantization
-        - <term>Atlas A2 products</term>: Post-quantization is not supported in INT4 (INT32) pseudo-quantization scenarios.
-        - <term>Ascend 950PR&950DT products</term>: Post-quantization is not supported in INT4 (INT32) and FLOAT4_E2M1 pseudo-quantization scenarios.
-
-    <!-- end id35 -->
 
 - **When Q_S equals 1**:
 
@@ -1234,16 +1156,13 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       <!-- npu="910b" id36 -->
       - <term>Atlas A2 products</term>: When the key and value input type is INT4 (INT32), the D axis must be 64-aligned (INT32 only supports D 8-aligned).
       <!-- end id36 -->
-      <!-- npu="950" id37 -->
-      - <term>Ascend 950PR&950DT products</term>: When the key and value input type is FLOAT4_E2M1/INT4 (INT32), the D axis of query and the D axis of key and value must be 64-aligned (INT32 only supports D 8-aligned for key and value).
-      <!-- end id37 -->
 
   - Page attention scenario:
-    - The necessary condition for enabling page attention is that blocktable exists and is valid, and key and value are arranged in contiguous memory according to the indexes in blocktable. In this use case, the inputLayout parameters of key and value are invalid.
+    - The necessary condition for enabling page attention is that blockTable exists and is valid, and key and value are arranged in contiguous memory according to the indexes in blockTable. In this use case, the inputLayout parameters of key and value are invalid.
     - blockSize is a user-defined parameter, and its value affects the performance of page attention. In the use case where page attention is enabled, blockSize must be a non-zero value and cannot exceed 512. Generally, page attention improves throughput but reduces performance.
     - In the page attention scenario, when the inputLayout of query is BNSD, the KV cache layout supports two formats: BnBsH (blocknum, blocksize, H) and BnNBsD (blocknum, KV_N, blocksize, D). When the inputLayout of query is BSH or BSND, the KV cache layout only supports one format: BnBsH. blocknum cannot be less than the sum of the number of blocks in each batch calculated based on actualSeqLengthsKv and blockSize. The shapes of key and value must be consistent.
     - In the page attention scenario, the performance of the KV cache layout BnNBsD is generally better than that of BnBsH. It is recommended to prefer the BnNBsD format.
-    - In the use case where page attention is enabled, if the input kv cache layout is BnBsH and numKvHeads * headDim exceeds 64k, the input is intercepted with an error due to hardware instruction constraints. This can be resolved by enabling GQA (reducing numKvHeads) or changing the kv cache layout to BnNBsD.
+    - In the use case where page attention is enabled, if the input kv cache layout is BnBsH and numKeyValueHeads * headDim exceeds 64k, the input is intercepted with an error due to hardware instruction constraints. This can be resolved by enabling GQA (reducing numKeyValueHeads) or changing the kv cache layout to BnNBsD.
     - Page attention does not support the tensorlist scenario or the left-padding scenario.
     - In the page attention scenario, actualSeqLengthsKv must be passed.
     - In the page attention scenario, blockTable must be two-dimensional, with the first dimension length equal to B and the second dimension length not less than maxBlockNumPerSeq (maxBlockNumPerSeq is the number of blocks corresponding to the maximum actualSeqLengthsKv in each batch).
@@ -1258,10 +1177,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     <!-- npu="910b" id38 -->
     - <term>Atlas A2 products</term>: The scenario where Q is BF16/FP16 and KV is INT4(INT32) is not supported.
     <!-- end id38 -->
-    <!-- npu="950" id39 -->
-    - <term>Ascend 950PR&950DT products</term>: The scenario where Q is BF16/FP16 and KV is INT4(INT32) is supported, and there is no restriction on QKV data types.
-    <!-- end id39 -->
-    - The formula for the kvCache copy start point is: KV_S - kvPaddingSize - actualSeqLengthsKv. The formula for the kvCache copy end point is: KV_S - kvPaddingSize. If the kvCache copy start point or end point is less than 0, the returned data result is all zeros.
+        - The formula for the kvCache copy start point is: KV_S - kvPaddingSize - actualSeqLengthsKv. The formula for the kvCache copy end point is: KV_S - kvPaddingSize. If the kvCache copy start point or end point is less than 0, the returned data result is all zeros.
     - If kvPaddingSize is less than 0, it is set to 0.
     - It must be enabled together with the actualSeqLengthsKv parameter; otherwise, the kv right-padding use case applies by default.
     - PageAttention and tensorlist are not supported; otherwise, the default is the kv right-padding scenario.
@@ -1281,19 +1197,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       - Per-tensor plus per-head mode: The shapes of both parameters are \(N\). The data type is the same as the query data type. Supported when the key and value data types are INT8.
       - key per-channel and value per-token mode: For key per-channel, the shapes of the two parameters can be \(1, N, 1, D\), \(1, N, D\), or \(1, H\), and the parameter data type is the same as the query data type. For value per-token, the shapes of the two parameters are both \(1, B, S\) and the data type is fixed to FLOAT32. This mode is supported when the key and value data types are INT8 or INT4(INT32). When the key and value data types are INT8, only FLOAT16 is supported for the query and attentionOut data types.
     <!-- end id40 -->
-    <!-- npu="950" id41 -->
-    - <term>Ascend 950PR&950DT products</term>: Supports nine modes: per-channel, per-tensor, per-token, per-tensor with per-head, per-token with per-head, per-token using page attention mode to manage scale/offset, per-token with per-head using page attention mode to manage scale/offset, key per-channel with value per-token, and per-token-group. In the following, N denotes numKeyValueHeads.
-      - per-channel mode: The shapes of the two parameters can be (1, N, 1, D), (1, N, D), or (1, H). The parameter data type is the same as the query data type. This mode is supported when the key and value data types are INT8, INT4(INT32), HIFLOAT8, or FLOAT8_E4M3FN. When the key and value data types are HIFLOAT8 or FLOAT8_E4M3FN, carrying antiQuantOffset is not supported.
-      - per-tensor mode: The shapes of the two parameters are both (1), and the data type is the same as the query data type. This mode is supported when the key and value data types are INT8 or INT4(INT32).
-      - per-token mode: The shapes of the two parameters can be (1, B, S) or (B, S), and the data type is fixed to FLOAT32. This mode is supported when the key and value data types are INT8 or INT4(INT32).
-      - per-tensor combined with per-head mode: The shapes of both parameters are (N), and the data type is the same as the query data type. Supported when the key and value data types are INT8 or INT4(INT32).
-      - key supports per-channel combined with value supports per-token mode: For key supporting per-channel, the shapes of the two parameters can be (1, N, 1, D), (1, N, D), or (1, H), and the parameter data type is the same as the query data type. For value supporting per-token, the shapes of both parameters are (1, B, S) and the data type is fixed to FLOAT32. Supported when the key and value data types are INT8 or INT4(INT32). When the key and value data types are INT8, the query and output support only FLOAT16.
-      - Per-token-group mode: the shape of antiquantScale is (1, B, N, S, D/32), the data type is fixed to FLOAT8_E8M0, and antiquantOffset is not supported. It is supported when the data types of key and value are FLOAT4_E2M1.
-      - per-token combined with per-head mode: The shapes of both parameters are (B, N, S), and the data type is fixed to FLOAT32. Supported when the key and value data types are INT8 or INT4(INT32).
-      - per-token mode using page attention to manage scale/offset mode: The shapes of both parameters are (blocknum, blocksize), and the data type is fixed to FLOAT32. Supported when the key and value data types are INT8.
-      - per-token superimposed with per-head mode using page attention to manage scale/offset mode: The shape of both parameters is (blocknum, N, blocksize), the data type is fixed to FLOAT32, and it is supported when the data type of key and value is INT8.
-    <!-- end id41 -->
-    - When both pseudo-quantization parameters and KV-separated quantization parameters are passed in, the KV-separated quantization parameters take precedence.
+        - When both pseudo-quantization parameters and KV-separated quantization parameters are passed in, the KV-separated quantization parameters take precedence.
     - The INT4 (INT32) pseudo-quantization scenario supports only KV pseudo-quantization parameter separation, specifically including:
       - per-tensor mode;
       - per-channel mode;
@@ -1306,9 +1210,6 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       <!-- npu="910b" id42 -->
       - <term>Atlas A2 products</term>: Post-quantization is not supported in INT4 (INT32) pseudo-quantization scenarios.
       <!-- end id42 -->
-      <!-- npu="950" id43 -->
-      - <term>Ascend 950PR&950DT products</term>: Post-quantization is not supported in INT4 (INT32) and FLOAT4_E2M1 pseudo-quantization scenarios.
-      <!-- end id43 -->
 
   - Prefix-related parameter constraints:
     - keySharedPrefix and valueSharedPrefix must either both be null or both be non-null.
@@ -1465,11 +1366,11 @@ int main()
   strcpy(layerOut, sLayerOut.c_str());
   int64_t sparseMode = 0;
   int64_t innerPrecise = 0;
-  int blockSize = 0;
-  int antiquantMode = 0;
+  int64_t blockSize = 0;
+  int64_t antiquantMode = 0;
   bool softmaxLseFlag = false;
-  int keyAntiquantMode = 0;
-  int valueAntiquantMode = 0;
+  int64_t keyAntiquantMode = 0;
+  int64_t valueAntiquantMode = 0;
 
   // 3. Call the CANN operator library API.
   uint64_t workspaceSize = 0;
