@@ -558,8 +558,7 @@ extern const uint8_t _binary_{binary_name}_end[];
         self.analyze_ops_files()
         self._analyze_symbols()
         self._analyze_ops_l0op()
-        if not os.path.exists(self._op_resource_path):
-            os.makedirs(self._op_resource_path)
+        os.makedirs(self._op_resource_path, exist_ok=True)
         for op_type in self._l0op_list:
             ini_content = self.generate_op_resouce_ini(op_type)
             self._save_op_resource(op_type, ini_content)
