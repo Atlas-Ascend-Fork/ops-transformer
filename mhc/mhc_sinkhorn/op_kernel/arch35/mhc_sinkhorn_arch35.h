@@ -145,6 +145,78 @@ __aicore__ inline void MhcSinkhornSimd<T, OUT_FLAG>::CopyOut(int32_t loopIdx, in
     DataCopyPad(y_[outOffset], outputLocal, dataCopyExtParams);
     outputQue_.FreeTensor<float>(outputLocal);
 }
+__simd_vf__ void CalcSoftmaxVf(int32_t nnSizeVal, uint16_t loopSize, uint32_t handleSize, __ubuf__ uint32_t* maskAddr,
+                               uint32_t copyLen, int32_t nVal, __ubuf__ float* inputAddr, uint16_t blockCnt,
+                               __ubuf__ float* midResAddr, __ubuf__ float* sumResAddr, uint16_t vflen,
+                               uint32_t handleLen, __ubuf__ float* normOutAddr, float epsVal,
+                               __ubuf__ float* sumOutAddr)
+{
+    Reg::RegTensor<float> inputReg;
+    Reg::RegTensor<float> midReg;
+    Reg::RegTensor<float> sumReg;
+    Reg::RegTensor<float> sumoutReg;
+
+    Reg::RegTensor<int32_t> orderReg;
+    Reg::RegTensor<int32_t> tmpReg1;
+    Reg::RegTensor<int32_t> tmpReg2;
+    Reg::RegTensor<int32_t> tmpReg3;
+    Reg::RegTensor<int32_t> dupReg1;
+    Reg::RegTensor<int32_t> dupReg2;
+    Reg::RegTensor<int32_t> rowIndexReg;
+
+    Reg::AddrReg normAddrReg;
+    Reg::AddrReg sumAddrReg;
+    Reg::MaskReg maskRegCalc;
+    Reg::MaskReg maskRegCopy;
+    Reg::MaskReg maskRegFresh;
+
+    Reg::MaskReg maskReg = Reg::CreateMask<uint32_t>();
+    Reg::Duplicate(dupReg1, static_cast<int32_t>(INDEX_BLOCK_LEN));
+    Reg::Duplicate(dupReg2, nnSizeVal);
+    Reg::Arange(orderReg, static_cast<int32_t>(0));
+    Reg::Div(tmpReg1, orderReg, dupReg1, maskReg);
+    Reg::Mul(tmpReg2, tmpReg1, dupReg1, maskReg);
+    Reg::Sub(tmpReg2, orderReg, tmpReg2, maskReg);
+    Reg::Mul(tmpReg3, tmpReg1, dupReg2, maskReg);
+    Reg::Add(rowIndexReg, tmpReg2, tmpReg3, maskReg);
+
+    for (uint16_t i = 0; i < loopSize; i++) {
+        /* 32B按mask处理 */
+        maskRegFresh = Reg::UpdateMask<uint32_t>(handleSize);
+        Reg::LoadAlign(maskRegCalc, maskAddr);
+        Reg::MaskAnd(maskRegCalc, maskRegCalc, maskRegFresh, maskReg);
+        /* 32B全部处理 */
+        maskRegCopy = Reg::UpdateMask<uint32_t>(copyLen);
+
+        Reg::Duplicate(sumoutReg, static_cast<float>(0));
+        for (uint16_t nIdx = 0; nIdx < static_cast<uint16_t>(nVal); nIdx++) {
+            Reg::DataCopyGather(inputReg, inputAddr + (i * blockCnt * nnSizeVal) + nIdx * nVal,
+                                (Reg::RegTensor<uint32_t>&)(rowIndexReg), maskRegCalc);
+            Reg::ReduceMaxWithDataBlock(midReg, inputReg, maskRegCalc);
+            Reg::LocalMemBar<AscendC::Reg::MemType::VEC_LOAD, AscendC::Reg::MemType::VEC_STORE>();
+            Reg::DataCopy(midResAddr, midReg, maskReg);
+            Reg::LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
+            Reg::DataCopy<float, Reg::LoadDist::DIST_E2B_B32>(midReg, midResAddr);
+            Reg::Sub(inputReg, inputReg, midReg, maskRegCalc);
+            Reg::Exp(inputReg, inputReg, maskRegCalc);
+
+            Reg::ReduceSumWithDataBlock(sumReg, inputReg, maskRegCalc);
+            Reg::LocalMemBar<AscendC::Reg::MemType::VEC_LOAD, AscendC::Reg::MemType::VEC_STORE>();
+            Reg::DataCopy(sumResAddr, sumReg, maskReg);
+            Reg::LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
+            Reg::DataCopy<float, Reg::LoadDist::DIST_E2B_B32>(sumReg, sumResAddr);
+            Reg::Div(inputReg, inputReg, sumReg, maskRegCalc);
+            /* 搬出normout[0] */
+            normAddrReg = Reg::CreateAddrReg<float>(i, vflen, nIdx, handleLen);
+            Reg::DataCopy(normOutAddr, inputReg, normAddrReg, maskRegCopy);
+            Reg::Adds(inputReg, inputReg, epsVal, maskRegCalc);
+            Reg::Add(sumoutReg, sumoutReg, inputReg, maskRegCalc);
+        }
+        /* 搬出sumout[1] */
+        sumAddrReg = Reg::CreateAddrReg<float>(i, vflen);
+        Reg::DataCopy(sumOutAddr, sumoutReg, sumAddrReg, maskRegCopy);
+    }
+}
 
 template <typename T, bool OUT_FLAG>
 __aicore__ inline void MhcSinkhornSimd<T, OUT_FLAG>::CalcSoftmax(int32_t handleNum)
@@ -170,78 +242,55 @@ __aicore__ inline void MhcSinkhornSimd<T, OUT_FLAG>::CalcSoftmax(int32_t handleN
     uint32_t handleSize = handleNum * blockDataNum_;
     uint32_t handleLen = handleSize;
     uint16_t loopSize = Ops::Base::CeilDiv(static_cast<uint16_t>(handleNum), blockCnt);
-    __VEC_SCOPE__
-    {
-        Reg::RegTensor<float> inputReg;
-        Reg::RegTensor<float> midReg;
-        Reg::RegTensor<float> sumReg;
-        Reg::RegTensor<float> sumoutReg;
-
-        Reg::RegTensor<int32_t> orderReg;
-        Reg::RegTensor<int32_t> tmpReg1;
-        Reg::RegTensor<int32_t> tmpReg2;
-        Reg::RegTensor<int32_t> tmpReg3;
-        Reg::RegTensor<int32_t> dupReg1;
-        Reg::RegTensor<int32_t> dupReg2;
-        Reg::RegTensor<int32_t> rowIndexReg;
-
-        Reg::AddrReg normAddrReg;
-        Reg::AddrReg sumAddrReg;
-        Reg::MaskReg maskRegCalc;
-        Reg::MaskReg maskRegCopy;
-        Reg::MaskReg maskRegFresh;
-
-        Reg::MaskReg maskReg = Reg::CreateMask<uint32_t>();
-        Reg::Duplicate(dupReg1, static_cast<int32_t>(INDEX_BLOCK_LEN));
-        Reg::Duplicate(dupReg2, static_cast<int32_t>(nnSize_));
-        Reg::Arange(orderReg, static_cast<int32_t>(0));
-        Reg::Div(tmpReg1, orderReg, dupReg1, maskReg);
-        Reg::Mul(tmpReg2, tmpReg1, dupReg1, maskReg);
-        Reg::Sub(tmpReg2, orderReg, tmpReg2, maskReg);
-        Reg::Mul(tmpReg3, tmpReg1, dupReg2, maskReg);
-        Reg::Add(rowIndexReg, tmpReg2, tmpReg3, maskReg);
-
-        for (uint16_t i = 0; i < loopSize; i++) {
-            /* 32B按mask处理 */
-            maskRegFresh = Reg::UpdateMask<uint32_t>(handleSize);
-            Reg::LoadAlign(maskRegCalc, maskAddr);
-            Reg::MaskAnd(maskRegCalc, maskRegCalc, maskRegFresh, maskReg);
-            /* 32B全部处理 */
-            maskRegCopy = Reg::UpdateMask<uint32_t>(copyLen);
-
-            Reg::Duplicate(sumoutReg, static_cast<float>(0));
-            for (uint16_t nIdx = 0; nIdx < static_cast<uint16_t>(tilingData_.n); nIdx++) {
-                auto inputOfset = inputAddr + (i * blockCnt * nnSize_) + nIdx * tilingData_.n;
-                Reg::DataCopyGather(inputReg, inputOfset, (Reg::RegTensor<uint32_t>&)(rowIndexReg), maskRegCalc);
-                Reg::ReduceMaxWithDataBlock(midReg, inputReg, maskRegCalc);
-                Reg::LocalMemBar<AscendC::Reg::MemType::VEC_LOAD, AscendC::Reg::MemType::VEC_STORE>();
-                Reg::DataCopy(midResAddr, midReg, maskReg);
-                Reg::LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
-                Reg::DataCopy<float, Reg::LoadDist::DIST_E2B_B32>(midReg, midResAddr);
-                Reg::Sub(inputReg, inputReg, midReg, maskRegCalc);
-                Reg::Exp(inputReg, inputReg, maskRegCalc);
-
-                Reg::ReduceSumWithDataBlock(sumReg, inputReg, maskRegCalc);
-                Reg::LocalMemBar<AscendC::Reg::MemType::VEC_LOAD, AscendC::Reg::MemType::VEC_STORE>();
-                Reg::DataCopy(sumResAddr, sumReg, maskReg);
-                Reg::LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
-                Reg::DataCopy<float, Reg::LoadDist::DIST_E2B_B32>(sumReg, sumResAddr);
-                Reg::Div(inputReg, inputReg, sumReg, maskRegCalc);
-                /* 搬出normout[0] */
-                normAddrReg = Reg::CreateAddrReg<float>(i, vflen, nIdx, handleLen);
-                Reg::DataCopy(normOutAddr, inputReg, normAddrReg, maskRegCopy);
-                Reg::Adds(inputReg, inputReg, tilingData_.eps, maskRegCalc);
-                Reg::Add(sumoutReg, sumoutReg, inputReg, maskRegCalc);
-            }
-            /* 搬出sumout[1] */
-            sumAddrReg = Reg::CreateAddrReg<float>(i, vflen);
-            Reg::DataCopy(sumOutAddr, sumoutReg, sumAddrReg, maskRegCopy);
-        }
-    }
+    int32_t nVal = static_cast<int32_t>(tilingData_.n);
+    int32_t nnSizeVal = static_cast<int32_t>(nnSize_);
+    float epsVal = tilingData_.eps;
+    CalcSoftmaxVf(nnSizeVal, loopSize, handleSize, maskAddr, copyLen, nVal, inputAddr, blockCnt, midResAddr, sumResAddr,
+                  vflen, handleLen, normOutAddr, epsVal, sumOutAddr);
 
     inputQue_.FreeTensor<float>(inputLocal);
     normOutQue_.EnQue(normOutLocal);
     sumColQue_.EnQue(sumOutLocal);
+}
+template <bool ADDS_EPS, typename T, bool OUT_FLAG>
+__simd_vf__ void CalcColNormVf(uint16_t loopSize, uint32_t handleSize, __ubuf__ uint32_t* maskAddr, uint32_t copyLen,
+                               uint16_t vflen, __ubuf__ float* sumOutAddr, float epsVal, int32_t nVal,
+                               uint32_t handleLen, __ubuf__ float* normOutAddr)
+{
+    Reg::RegTensor<float> normReg;
+    Reg::RegTensor<float> sumOutReg;
+    Reg::RegTensor<float> midReg;
+
+    Reg::AddrReg normAddrReg;
+    Reg::AddrReg sumAddrReg;
+    Reg::MaskReg maskRegCalc;
+    Reg::MaskReg maskRegCopy;
+    Reg::MaskReg maskRegFresh;
+
+    Reg::MaskReg maskReg = Reg::CreateMask<uint32_t>();
+    for (uint16_t i = 0; i < loopSize; i++) {
+        maskRegFresh = Reg::UpdateMask<uint32_t>(handleSize);
+        Reg::LoadAlign(maskRegCalc, maskAddr);
+        Reg::MaskAnd(maskRegCalc, maskRegCalc, maskRegFresh, maskReg);
+        maskRegCopy = Reg::UpdateMask<uint32_t>(copyLen);
+
+        sumAddrReg = Reg::CreateAddrReg<uint32_t>(i, vflen);
+        Reg::DataCopy(sumOutReg, sumOutAddr, sumAddrReg);
+        Reg::Adds(sumOutReg, sumOutReg, epsVal, maskRegCalc);
+        if constexpr (OUT_FLAG) {
+            Reg::DataCopy(sumOutAddr, sumOutReg, sumAddrReg, maskRegCopy);
+        }
+
+        for (uint16_t nIdx = 0; nIdx < static_cast<uint16_t>(nVal); nIdx++) {
+            normAddrReg = Reg::CreateAddrReg<uint32_t>(i, vflen, nIdx, handleLen);
+            Reg::DataCopy(normReg, normOutAddr, normAddrReg);
+            if constexpr (ADDS_EPS) {
+                Reg::Adds(normReg, normReg, epsVal, maskRegCalc); // 这里有区别
+            }
+            Reg::Div(normReg, normReg, sumOutReg, maskRegCalc);
+            Reg::DataCopy(normOutAddr, normReg, normAddrReg, maskRegCopy);
+        }
+    }
 }
 
 template <typename T, bool OUT_FLAG>
@@ -264,45 +313,67 @@ __aicore__ inline void MhcSinkhornSimd<T, OUT_FLAG>::CalcColNorm(int32_t handleN
     uint32_t handleSize = handleNum * blockDataNum_;
     uint32_t handleLen = handleSize;
     uint16_t loopSize = Ops::Base::CeilDiv(static_cast<uint16_t>(handleNum), blockCnt);
-    __VEC_SCOPE__
-    {
-        Reg::RegTensor<float> normReg;
-        Reg::RegTensor<float> sumOutReg;
-        Reg::RegTensor<float> midReg;
-
-        Reg::AddrReg normAddrReg;
-        Reg::AddrReg sumAddrReg;
-        Reg::MaskReg maskRegCalc;
-        Reg::MaskReg maskRegCopy;
-        Reg::MaskReg maskRegFresh;
-
-        Reg::MaskReg maskReg = Reg::CreateMask<uint32_t>();
-        for (uint16_t i = 0; i < loopSize; i++) {
-            maskRegFresh = Reg::UpdateMask<uint32_t>(handleSize);
-            Reg::LoadAlign(maskRegCalc, maskAddr);
-            Reg::MaskAnd(maskRegCalc, maskRegCalc, maskRegFresh, maskReg);
-            maskRegCopy = Reg::UpdateMask<uint32_t>(copyLen);
-
-            sumAddrReg = Reg::CreateAddrReg<uint32_t>(i, vflen);
-            Reg::DataCopy(sumOutReg, sumOutAddr, sumAddrReg);
-            Reg::Adds(sumOutReg, sumOutReg, tilingData_.eps, maskRegCalc);
-            if constexpr (OUT_FLAG) {
-                Reg::DataCopy(sumOutAddr, sumOutReg, sumAddrReg, maskRegCopy);
-            }
-
-            for (uint16_t nIdx = 0; nIdx < static_cast<uint16_t>(tilingData_.n); nIdx++) {
-                normAddrReg = Reg::CreateAddrReg<uint32_t>(i, vflen, nIdx, handleLen);
-                Reg::DataCopy(normReg, normOutAddr, normAddrReg);
-                if constexpr (ADDS_EPS) {
-                    Reg::Adds(normReg, normReg, tilingData_.eps, maskRegCalc); // 这里有区别
-                }
-                Reg::Div(normReg, normReg, sumOutReg, maskRegCalc);
-                Reg::DataCopy(normOutAddr, normReg, normAddrReg, maskRegCopy);
-            }
-        }
-    }
+    int32_t nVal = static_cast<int32_t>(tilingData_.n);
+    float epsVal = tilingData_.eps;
+    CalcColNormVf<ADDS_EPS, T, OUT_FLAG>(loopSize, handleSize, maskAddr, copyLen, vflen, sumOutAddr, epsVal, nVal,
+                                         handleLen, normOutAddr);
     normOutQue_.EnQue(normOutLocal);
     sumColQue_.EnQue(sumOutLocal);
+}
+template <typename T, bool OUT_FLAG>
+__simd_vf__ void CalcRowNormVf(uint16_t loopSize, uint16_t tailLoopHandleNum, uint16_t blockCnt, uint32_t handleSize,
+                               __ubuf__ uint32_t* maskAddr, uint32_t copyLen, int32_t nVal, uint16_t vflen,
+                               uint32_t handleLen, __ubuf__ float* normOutAddr, __ubuf__ float* midResAddr,
+                               float epsVal, __ubuf__ float* sumRowOutAddr, int32_t handleNum,
+                               __ubuf__ float* sumColOutAddr)
+{
+    Reg::RegTensor<float> normReg;
+    Reg::RegTensor<float> midReg;
+    Reg::RegTensor<float> sumReg;
+    Reg::RegTensor<float> sumoutReg;
+    Reg::UnalignRegForStore uReg;
+
+    Reg::AddrReg sumAddrReg;
+    Reg::AddrReg normAddrReg;
+    Reg::MaskReg maskRegCalc;
+    Reg::MaskReg maskRegCopy;
+    Reg::MaskReg maskRegFresh;
+    Reg::MaskReg maskReg;
+    __ubuf__ float* sumOfset = sumRowOutAddr;
+
+    maskReg = Reg::CreateMask<uint32_t>();
+    for (uint16_t i = 0; i < loopSize; i++) {
+        uint16_t postUpdateStride = (i == loopSize - 1) ? tailLoopHandleNum : blockCnt;
+        maskRegFresh = Reg::UpdateMask<uint32_t>(handleSize);
+        Reg::LoadAlign(maskRegCalc, maskAddr);
+        Reg::MaskAnd(maskRegCalc, maskRegCalc, maskRegFresh, maskReg);
+        maskRegCopy = Reg::UpdateMask<uint32_t>(copyLen);
+
+        Reg::Duplicate(sumoutReg, static_cast<float>(0));
+        for (uint16_t nIdx = 0; nIdx < static_cast<uint16_t>(nVal); nIdx++) {
+            normAddrReg = Reg::CreateAddrReg<uint32_t>(i, vflen, nIdx, handleLen);
+            Reg::DataCopy(normReg, normOutAddr, normAddrReg);
+            Reg::ReduceSumWithDataBlock(sumReg, normReg, maskRegCalc);
+            Reg::DataCopy(midResAddr, sumReg, maskRegCopy);
+            if constexpr (OUT_FLAG) {
+                /* 搬出sumout[2*i] */
+                sumOfset = sumRowOutAddr + i * blockCnt + nIdx * handleNum;
+                Reg::Adds(sumReg, sumReg, epsVal, maskReg);
+                /* 非对齐搬运，偏移为handleNum */
+                Reg::StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(sumOfset, sumReg, uReg, postUpdateStride);
+                Reg::StoreUnAlignPost<float, Reg::PostLiteral::POST_MODE_UPDATE>(sumOfset, uReg, 0);
+            }
+            Reg::LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
+            Reg::DataCopy<float, Reg::LoadDist::DIST_E2B_B32>(sumReg, midResAddr);
+            Reg::Adds(sumReg, sumReg, epsVal, maskRegCalc);
+            Reg::Div(normReg, normReg, sumReg, maskRegCalc);
+            Reg::DataCopy(normOutAddr, normReg, normAddrReg, maskRegCopy);
+            Reg::Add(sumoutReg, sumoutReg, normReg, maskRegCalc);
+        }
+        /* 搬出sumout[2*i+1] */
+        sumAddrReg = Reg::CreateAddrReg<uint32_t>(i, vflen);
+        Reg::DataCopy(sumColOutAddr, sumoutReg, sumAddrReg, maskRegCopy);
+    }
 }
 
 template <typename T, bool OUT_FLAG>
@@ -327,60 +398,52 @@ __aicore__ inline void MhcSinkhornSimd<T, OUT_FLAG>::CalcRowNorm(int32_t handleN
     uint32_t handleSize = handleNum * blockDataNum_;
     uint32_t handleLen = handleSize;
     uint16_t loopSize = Ops::Base::CeilDiv(static_cast<uint16_t>(handleNum), blockCnt);
-    auto tailLoopHandleNum = handleNum - (loopSize - 1) * blockCnt;
-    __VEC_SCOPE__
-    {
-        Reg::RegTensor<float> normReg;
-        Reg::RegTensor<float> midReg;
-        Reg::RegTensor<float> sumReg;
-        Reg::RegTensor<float> sumoutReg;
-        Reg::UnalignRegForStore uReg;
-
-        Reg::AddrReg sumAddrReg;
-        Reg::AddrReg normAddrReg;
-        Reg::MaskReg maskRegCalc;
-        Reg::MaskReg maskRegCopy;
-        Reg::MaskReg maskRegFresh;
-        Reg::MaskReg maskReg;
-
-        maskReg = Reg::CreateMask<uint32_t>();
-        for (uint16_t i = 0; i < loopSize; i++) {
-            auto postUpdateStride = (i == loopSize - 1) ? tailLoopHandleNum : blockCnt;
-            maskRegFresh = Reg::UpdateMask<uint32_t>(handleSize);
-            Reg::LoadAlign(maskRegCalc, maskAddr);
-            Reg::MaskAnd(maskRegCalc, maskRegCalc, maskRegFresh, maskReg);
-            maskRegCopy = Reg::UpdateMask<uint32_t>(copyLen);
-
-            Reg::Duplicate(sumoutReg, static_cast<float>(0));
-            for (uint16_t nIdx = 0; nIdx < static_cast<uint16_t>(tilingData_.n); nIdx++) {
-                normAddrReg = Reg::CreateAddrReg<uint32_t>(i, vflen, nIdx, handleLen);
-                Reg::DataCopy(normReg, normOutAddr, normAddrReg);
-                Reg::ReduceSumWithDataBlock(sumReg, normReg, maskRegCalc);
-                Reg::DataCopy(midResAddr, sumReg, maskRegCopy);
-                if constexpr (OUT_FLAG) {
-                    /* 搬出sumout[2*i] */
-                    auto sumOfset = sumRowOutAddr + i * blockCnt + nIdx * handleNum;
-                    Reg::Adds(sumReg, sumReg, tilingData_.eps, maskReg);
-                    /* 非对齐搬运，偏移为handleNum */
-                    Reg::StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(sumOfset, sumReg, uReg,
-                                                                                 postUpdateStride);
-                    Reg::StoreUnAlignPost<float, Reg::PostLiteral::POST_MODE_UPDATE>(sumOfset, uReg, 0);
-                }
-                Reg::LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
-                Reg::DataCopy<float, Reg::LoadDist::DIST_E2B_B32>(sumReg, midResAddr);
-                Reg::Adds(sumReg, sumReg, tilingData_.eps, maskRegCalc);
-                Reg::Div(normReg, normReg, sumReg, maskRegCalc);
-                Reg::DataCopy(normOutAddr, normReg, normAddrReg, maskRegCopy);
-                Reg::Add(sumoutReg, sumoutReg, normReg, maskRegCalc);
-            }
-            /* 搬出sumout[2*i+1] */
-            sumAddrReg = Reg::CreateAddrReg<uint32_t>(i, vflen);
-            Reg::DataCopy(sumColOutAddr, sumoutReg, sumAddrReg, maskRegCopy);
-        }
-    }
+    uint16_t tailLoopHandleNum = static_cast<uint16_t>(handleNum - (loopSize - 1) * blockCnt);
+    int32_t nVal = static_cast<int32_t>(tilingData_.n);
+    float epsVal = tilingData_.eps;
+    CalcRowNormVf<T, OUT_FLAG>(loopSize, tailLoopHandleNum, blockCnt, handleSize, maskAddr, copyLen, nVal, vflen,
+                               handleLen, normOutAddr, midResAddr, epsVal, sumRowOutAddr, handleNum, sumColOutAddr);
     normOutQue_.EnQue(normOutLocal);
     sumColQue_.EnQue(sumColLocal);
     sumRowQue_.EnQue(sumRowLocal);
+}
+__simd_vf__ void ScatterOutFromNormVf(int32_t nnSizeVal, uint16_t loopSize, uint32_t handleSize,
+                                      __ubuf__ uint32_t* maskAddr, int32_t nVal, uint16_t vflen, uint32_t handleLen,
+                                      __ubuf__ float* normOutAddr, __ubuf__ float* outputAddr, uint16_t blockCnt)
+{
+    Reg::RegTensor<float> normReg;
+    Reg::RegTensor<int32_t> orderReg;
+    Reg::RegTensor<int32_t> tmpReg1;
+    Reg::RegTensor<int32_t> tmpReg2;
+    Reg::RegTensor<int32_t> tmpReg3;
+    Reg::RegTensor<int32_t> dupReg1;
+    Reg::RegTensor<int32_t> dupReg2;
+    Reg::RegTensor<int32_t> indexReg;
+
+    Reg::AddrReg normAddrReg;
+    Reg::MaskReg maskRegCalc;
+    Reg::MaskReg maskRegFresh;
+
+    Reg::MaskReg maskReg = Reg::CreateMask<uint32_t>();
+    Reg::Duplicate(dupReg1, INDEX_BLOCK_LEN);
+    Reg::Duplicate(dupReg2, nnSizeVal);
+    Reg::Arange(orderReg, static_cast<int32_t>(0));
+    Reg::Div(tmpReg1, orderReg, dupReg1, maskReg);
+    Reg::Mul(tmpReg2, tmpReg1, dupReg1, maskReg);
+    Reg::Sub(tmpReg2, orderReg, tmpReg2, maskReg);
+    Reg::Mul(tmpReg3, tmpReg1, dupReg2, maskReg);
+    Reg::Add(indexReg, tmpReg2, tmpReg3, maskReg);
+    for (uint16_t i = 0; i < loopSize; i++) {
+        maskRegFresh = Reg::UpdateMask<uint32_t>(handleSize);
+        Reg::LoadAlign(maskRegCalc, maskAddr);
+        Reg::MaskAnd(maskRegCalc, maskRegCalc, maskRegFresh, maskReg);
+        for (uint16_t nIdx = 0; nIdx < static_cast<uint16_t>(nVal); nIdx++) {
+            normAddrReg = Reg::CreateAddrReg<uint32_t>(i, vflen, nIdx, handleLen);
+            Reg::DataCopy(normReg, normOutAddr, normAddrReg);
+            Reg::DataCopyScatter(outputAddr + (i * blockCnt * nnSizeVal) + nIdx * nVal, normReg,
+                                 (Reg::RegTensor<uint32_t>&)(indexReg), maskRegCalc);
+        }
+    }
 }
 
 template <typename T, bool OUT_FLAG>
@@ -399,42 +462,10 @@ __aicore__ inline void MhcSinkhornSimd<T, OUT_FLAG>::ScatterOutFromNorm(int32_t 
     uint32_t handleSize = handleNum * blockDataNum_;
     uint32_t handleLen = handleSize;
     uint16_t loopSize = Ops::Base::CeilDiv(static_cast<uint16_t>(handleNum), blockCnt);
-    __VEC_SCOPE__
-    {
-        Reg::RegTensor<float> normReg;
-        Reg::RegTensor<int32_t> orderReg;
-        Reg::RegTensor<int32_t> tmpReg1;
-        Reg::RegTensor<int32_t> tmpReg2;
-        Reg::RegTensor<int32_t> tmpReg3;
-        Reg::RegTensor<int32_t> dupReg1;
-        Reg::RegTensor<int32_t> dupReg2;
-        Reg::RegTensor<int32_t> indexReg;
-
-        Reg::AddrReg normAddrReg;
-        Reg::MaskReg maskRegCalc;
-        Reg::MaskReg maskRegFresh;
-
-        Reg::MaskReg maskReg = Reg::CreateMask<uint32_t>();
-        Reg::Duplicate(dupReg1, INDEX_BLOCK_LEN);
-        Reg::Duplicate(dupReg2, static_cast<int32_t>(nnSize_));
-        Reg::Arange(orderReg, static_cast<int32_t>(0));
-        Reg::Div(tmpReg1, orderReg, dupReg1, maskReg);
-        Reg::Mul(tmpReg2, tmpReg1, dupReg1, maskReg);
-        Reg::Sub(tmpReg2, orderReg, tmpReg2, maskReg);
-        Reg::Mul(tmpReg3, tmpReg1, dupReg2, maskReg);
-        Reg::Add(indexReg, tmpReg2, tmpReg3, maskReg);
-        for (uint16_t i = 0; i < loopSize; i++) {
-            maskRegFresh = Reg::UpdateMask<uint32_t>(handleSize);
-            Reg::LoadAlign(maskRegCalc, maskAddr);
-            Reg::MaskAnd(maskRegCalc, maskRegCalc, maskRegFresh, maskReg);
-            for (uint16_t nIdx = 0; nIdx < static_cast<uint16_t>(tilingData_.n); nIdx++) {
-                auto outOfset = outputAddr + (i * blockCnt * nnSize_) + nIdx * tilingData_.n;
-                normAddrReg = Reg::CreateAddrReg<uint32_t>(i, vflen, nIdx, handleLen);
-                Reg::DataCopy(normReg, normOutAddr, normAddrReg);
-                Reg::DataCopyScatter(outOfset, normReg, (Reg::RegTensor<uint32_t>&)(indexReg), maskRegCalc);
-            }
-        }
-    }
+    int32_t nVal = static_cast<int32_t>(tilingData_.n);
+    int32_t nnSizeVal = static_cast<int32_t>(nnSize_);
+    ScatterOutFromNormVf(nnSizeVal, loopSize, handleSize, maskAddr, nVal, vflen, handleLen, normOutAddr, outputAddr,
+                         blockCnt);
     outputQue_.EnQue(outputLocal);
     normOutQue_.FreeTensor(normOutLocal);
 }
