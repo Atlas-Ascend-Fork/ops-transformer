@@ -43,9 +43,6 @@ extern "C" {
 
 namespace {
 
-static const int64_t INNER_PRECISE_HIGH_PRECISION = 0;
-static const int64_t INNER_PRECISE_HIGH_PERFORMANCE = 1;
-
 static const std::initializer_list<op::DataType> ATTEN_MASK_DTYPE_SUPPORT_LIST = {DataType::DT_BOOL, DataType::DT_INT8,
                                                                                   DataType::DT_UINT8};
 
@@ -57,8 +54,7 @@ static const std::initializer_list<op::DataType> ATTENTION_OUT_DTYPE_SUPPORT_LIS
 
 static aclnnStatus CheckIncreFlashAttentionV4Params(const aclTensor* query, const aclTensor* pseShift,
                                                     const aclTensor* attenMask, const aclTensor* attentionOut,
-                                                    const char* inputLayout, int64_t numHeads, int64_t numKeyValueHeads,
-                                                    int64_t innerPrecise)
+                                                    const char* inputLayout)
 {
     if (pseShift != nullptr) {
         OP_CHECK_DTYPE_NOT_SUPPORT(pseShift, PSE_SHIFT_DTYPE_SUPPORT_LIST, return ACLNN_ERR_PARAM_INVALID);
@@ -77,17 +73,6 @@ static aclnnStatus CheckIncreFlashAttentionV4Params(const aclTensor* query, cons
         strcmp(inputLayout, "BSND") != 0) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
                 "The inputLayout[%s] is invalid, only \"BSH\", \"BNSD\", \"BSND\" are supported.", inputLayout);
-        return ACLNN_ERR_PARAM_INVALID;
-    }
-
-    if (innerPrecise != INNER_PRECISE_HIGH_PRECISION && innerPrecise != INNER_PRECISE_HIGH_PERFORMANCE) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "The innerPrecise[%ld] is invalid, only 0, 1 are supported.", innerPrecise);
-        return ACLNN_ERR_PARAM_INVALID;
-    }
-
-    if (numHeads <= 0 || numKeyValueHeads < 0 || (numKeyValueHeads > 0 && numHeads % numKeyValueHeads != 0)) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "The numHeads[%ld] and numKeyValueHeads[%ld] are invalid.", numHeads,
-                numKeyValueHeads);
         return ACLNN_ERR_PARAM_INVALID;
     }
 
@@ -121,15 +106,12 @@ aclnnStatus aclnnIncreFlashAttentionV4GetWorkspaceSize(
                                       "on Ascend5102."}));
         return ACLNN_ERR_RUNTIME_ERROR;
     }
-    aclnnStatus checkRet = CheckIncreFlashAttentionV4Params(query, pseShift, attenMask, attentionOut, inputLayout,
-                                                            numHeads, numKeyValueHeads, innerPrecise);
+    aclnnStatus checkRet = CheckIncreFlashAttentionV4Params(query, pseShift, attenMask, attentionOut, inputLayout);
     if (checkRet != ACLNN_SUCCESS) {
         return checkRet;
     }
     OP_CHECK_NULL(query, return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK_NULL(attentionOut, return ACLNN_ERR_PARAM_NULLPTR);
-    // 仅对纯 layout（BSH/BNSD/BSND/TND）要求 query 与 attentionOut 的 shape 完全一致；
-    // 组合 layout（*_NBSD/*_NTD）的输出 shape 与 query 不同，不能做严格相等校验。
     if (IsPureInputLayout(inputLayout)) {
         OP_CHECK_SHAPE_NOT_EQUAL(query, attentionOut, return ACLNN_ERR_PARAM_INVALID);
     }

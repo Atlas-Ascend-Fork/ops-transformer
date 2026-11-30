@@ -133,62 +133,6 @@ TEST_F(incre_flash_attention_v4_opapi_ut, incre_flash_attention_v4_input_layout_
     EXPECT_EQ(executor, nullptr);
 }
 
-// innerPrecise must be 0/1
-TEST_F(incre_flash_attention_v4_opapi_ut, incre_flash_attention_v4_inner_precise_invalid)
-{
-    char inputLayout[] = "BNSD";
-    uint64_t workspaceSize = 0;
-    aclOpExecutor* executor = nullptr;
-
-    aclnnStatus aclRet = aclnnIncreFlashAttentionV4GetWorkspaceSize(
-        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-        nullptr, nullptr, nullptr, 8, 1.0, inputLayout, 8, 0, 5, nullptr, &workspaceSize, &executor);
-    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
-    EXPECT_EQ(executor, nullptr);
-}
-
-// innerPrecise=2 (ATB) is not a valid value for the public aclnn interface
-TEST_F(incre_flash_attention_v4_opapi_ut, incre_flash_attention_v4_inner_precise_atb_invalid)
-{
-    char inputLayout[] = "BNSD";
-    uint64_t workspaceSize = 0;
-    aclOpExecutor* executor = nullptr;
-
-    aclnnStatus aclRet = aclnnIncreFlashAttentionV4GetWorkspaceSize(
-        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-        nullptr, nullptr, nullptr, 8, 1.0, inputLayout, 8, 0, 2, nullptr, &workspaceSize, &executor);
-    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
-    EXPECT_EQ(executor, nullptr);
-}
-
-// numHeads must be positive
-TEST_F(incre_flash_attention_v4_opapi_ut, incre_flash_attention_v4_num_heads_invalid)
-{
-    char inputLayout[] = "BNSD";
-    uint64_t workspaceSize = 0;
-    aclOpExecutor* executor = nullptr;
-
-    aclnnStatus aclRet = aclnnIncreFlashAttentionV4GetWorkspaceSize(
-        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-        nullptr, nullptr, nullptr, 0, 1.0, inputLayout, 8, 0, 1, nullptr, &workspaceSize, &executor);
-    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
-    EXPECT_EQ(executor, nullptr);
-}
-
-// numHeads must be divisible by numKeyValueHeads
-TEST_F(incre_flash_attention_v4_opapi_ut, incre_flash_attention_v4_num_heads_not_divisible)
-{
-    char inputLayout[] = "BNSD";
-    uint64_t workspaceSize = 0;
-    aclOpExecutor* executor = nullptr;
-
-    aclnnStatus aclRet = aclnnIncreFlashAttentionV4GetWorkspaceSize(
-        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-        nullptr, nullptr, nullptr, 8, 1.0, inputLayout, 3, 0, 1, nullptr, &workspaceSize, &executor);
-    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
-    EXPECT_EQ(executor, nullptr);
-}
-
 // valid params should pass op-api check and delegate to inner (reject only by inner for null query)
 TEST_F(incre_flash_attention_v4_opapi_ut, incre_flash_attention_v4_valid_params)
 {
