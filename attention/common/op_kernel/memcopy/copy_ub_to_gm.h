@@ -27,7 +27,7 @@ __aicore__ inline void SafeStrideCopy(GlobalTensor<OUT_T> gmTensor, const LocalT
 {
     DataCopyExtParams dataCopyParams;
     // B*S过大时，跳写参数dataCopyParams.dstStride(uint32_t)计算结果将溢出，使用for循环拷贝代替
-    if (dstStride > UINT32_MAX) {
+    if (unlikely(dstStride > UINT32_MAX)) {
         uint64_t gmSingleStride = (dstStride + blockLen) / sizeof(OUT_T);
         uint64_t ubSingleStride = (srcStride * AttentionCommon::BYTE_BLOCK + blockLen) / sizeof(OUT_T);
         dataCopyParams.blockCount = 1;
@@ -220,7 +220,7 @@ public:
             return;
         }
         auto& offsetCalculator = dstTensor.offsetCalculator;
-        uint64_t gSize = offsetCalculator.GetDimG();
+        uint32_t gSize = (uint32_t)offsetCalculator.GetDimG();
         uint32_t s1IdxStart = gmCoord.gS1Idx / gSize;
         uint32_t gIdxStart = gmCoord.gS1Idx % gSize;
         // 末行索引(含), 避免 deal 恰好结束在 S1 边界时多写一个 S1
@@ -233,7 +233,7 @@ public:
         uint64_t ubOffset = 0;
 
         // gSize==1(如 MHA, Nq==Nkv)时一行即一个 S1, 相邻行在 GM 上等距, 整段一次跳写
-        if (gSize == 1) {
+        if (unlikely(gSize == 1)) {
             uint64_t gmOffset = offsetCalculator.GetOffset(gmCoord.bIdx, gmCoord.n2Idx, 0, s1IdxStart);
             uint64_t rowStride = offsetCalculator.GetStrideS1();
             SafeStrideCopy<T>(dstTensor.gmTensor[gmOffset], lseSrc, gmCoord.gS1DealSize, blockLen, 0,
