@@ -246,18 +246,28 @@ aclnnStatus aclnnNsaCompress(
       <td>传入的input、weight、actSeqLenOptional或output是空指针。</td>
     </tr>
     <tr>
-      <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="3">161002</td>
+      <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="4">161002</td>
       <td>input和weight的数据类型不在支持的范围之内。</td>
     </tr>
     <tr>
-      <td>input、weight的维数或weight.shape不符合要求。</td>
+      <td>input 不是三维，weight 不是二维，weight.shape[0] 不等于 compressBlockSize，或 weight.shape[1] 不等于 input.shape[1]。</td>
+    </tr>
+    <tr>
+      <td>input.shape[2] 非正数或不是 16 的倍数，或 actSeqLenOptional 的元素个数为 0。</td>
     </tr>
     <tr>
       <td>layoutOptional不合法。</td>
     </tr>
+    <tr>
+      <td>ACLNN_ERR_INNER_NULLPTR</td>
+      <td>561103</td>
+      <td>第一段接口的内部操作失败并返回空指针。例如，compressBlockSize 未对齐、compressStride 不合法、actSeqLenOptional 不符合前缀和要求、input 或 weight 为空 Tensor，或 output 的 shape 不符，都可能导致这一错误。</td>
+    </tr>
   </tbody>
   </table>
+
+  形状推导或 Tiling 会检查块大小对齐、步长、累计序列长度是否非递减且末项是否等于 `input.shape[0]`，以及输入 Tensor 是否为空。若 `output` 的形状不符合推导结果，内部 `ViewCopy` 也可能失败。
 
 ## aclnnNsaCompress
 

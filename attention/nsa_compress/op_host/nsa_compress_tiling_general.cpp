@@ -14,6 +14,7 @@
  */
 
 #include <cmath>
+#include <limits>
 #include "nsa_compress_tiling.h"
 #include "nsa_compress_tiling_common.h"
 #include "err/ops_err.h"
@@ -32,11 +33,9 @@ protected:
     {
         auto attrs = context_->GetAttrs();
         OP_CHECK_NULL_WITH_CONTEXT(context_, attrs);
-        // 除了第一个属性都是必选属性
-        size_t idx = 1;
-        auto compressBlockSizePtr = attrs->GetAttrPointer<int64_t>(idx++);
-        auto compressStridePtr = attrs->GetAttrPointer<int64_t>(idx++);
-        auto actSeqLenTypePtr = attrs->GetAttrPointer<int64_t>(idx++);
+        auto compressBlockSizePtr = attrs->GetAttrPointer<int64_t>(COMPRESS_BLOCK_SIZE_ATTRS_INDEX);
+        auto compressStridePtr = attrs->GetAttrPointer<int64_t>(COMPRESS_STRIDE_ATTRS_INDEX);
+        auto actSeqLenTypePtr = attrs->GetAttrPointer<int64_t>(ACT_SEQ_LEN_TYPE_ATTRS_INDEX);
         size_t* workspaces = context_->GetWorkspaceSizes(1);
 
         OP_CHECK_NULL_WITH_CONTEXT(context_, compressBlockSizePtr);
@@ -75,11 +74,13 @@ protected:
     {
         auto attrs = context_->GetAttrs();
 
-        size_t idx = 0;
-        inputLayout = attrs->GetAttrPointer<char>(idx++);
-        auto compressBlockSizePtr = attrs->GetAttrPointer<int64_t>(idx++);
-        auto compressStridePtr = attrs->GetAttrPointer<int64_t>(idx++);
-        auto actSeqLenTypePtr = attrs->GetAttrPointer<int64_t>(idx++);
+        auto compressBlockSizePtr = attrs->GetAttrPointer<int64_t>(COMPRESS_BLOCK_SIZE_ATTRS_INDEX);
+        auto compressStridePtr = attrs->GetAttrPointer<int64_t>(COMPRESS_STRIDE_ATTRS_INDEX);
+        auto actSeqLenTypePtr = attrs->GetAttrPointer<int64_t>(ACT_SEQ_LEN_TYPE_ATTRS_INDEX);
+        OP_CHECK_IF((*compressStridePtr <= 0 || *compressStridePtr > std::numeric_limits<uint32_t>::max()),
+                    OPS_REPORT_VECTOR_INNER_ERR(opName, "compressStride must be positive and fit in uint32_t, got %ld",
+                                                *compressStridePtr),
+                    return false);
 
         compressBlockSize = static_cast<uint32_t>(*compressBlockSizePtr);
         compressStride = static_cast<uint32_t>(*compressStridePtr);
@@ -93,7 +94,10 @@ protected:
     bool AnalyzeDtype()
     {
         // 目前默认转换成float32计算
-        inputDtype = context_->GetInputDesc(INPUT_INPUT_INDEX)->GetDataType();
+        auto inputDesc = context_->GetInputDesc(INPUT_INPUT_INDEX);
+        OP_CHECK_IF(inputDesc == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "input descriptor is null"),
+                    return false);
+        inputDtype = inputDesc->GetDataType();
         inputDtypeBytes = ge::GetSizeByDataType(inputDtype);
         calcTypeSize = ge::GetSizeByDataType(ge::DT_FLOAT);
         if (!inputDtypeBytes || !calcTypeSize) {
@@ -399,8 +403,6 @@ protected:
     uint32_t aivNum;
     uint64_t ubSize;
     uint32_t NeedUBMemory = 0;
-
-    const char* inputLayout;
 
     uint32_t batchSize;
     uint32_t compressBlockSize;

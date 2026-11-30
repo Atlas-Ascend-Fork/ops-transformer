@@ -126,6 +126,10 @@ static aclnnStatus AnalysisAxis(const aclTensor* input, const aclTensor* weight,
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Head Dim must > 0, but got %ld", inputShape[DIM_NUM_2]);
         return ACLNN_ERR_PARAM_INVALID;
     }
+    if (inputShape[DIM_NUM_2] % 16 != 0) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "input.shape[2] must be a multiple of 16, but got %ld", inputShape[DIM_NUM_2]);
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     // 检查weight的shape(compressBlockSize, N), weight与input的shape满足broadcast关系
     if (weightShape[DIM_NUM_0] != compressBlockSize) {

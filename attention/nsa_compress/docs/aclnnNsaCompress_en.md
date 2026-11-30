@@ -241,18 +241,28 @@ aclnnStatus aclnnNsaCompress(
       <td>input, weight, actSeqLenOptional, or output is a null pointer.</td>
     </tr>
     <tr>
-      <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="3">161002</td>
+      <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="4">161002</td>
       <td>The data type of input or weight is out of the supported range.</td>
     </tr>
     <tr>
-      <td>The ranks of input/weight or the shape of weight are invalid.</td>
+      <td>input is not three-dimensional, weight is not two-dimensional, weight.shape[0] differs from compressBlockSize, or weight.shape[1] differs from input.shape[1].</td>
+    </tr>
+    <tr>
+      <td>input.shape[2] is nonpositive or is not a multiple of 16, or actSeqLenOptional contains no elements.</td>
     </tr>
     <tr>
       <td>layoutOptional is invalid.</td>
     </tr>
+    <tr>
+      <td>ACLNN_ERR_INNER_NULLPTR</td>
+      <td>561103</td>
+      <td>An internal operation in the first-phase API fails and returns a null pointer. Possible causes include an unaligned compressBlockSize, an invalid compressStride, invalid prefix sums in actSeqLenOptional, an empty input or weight tensor, or an incorrect output shape.</td>
+    </tr>
   </tbody>
   </table>
+
+  Shape inference or tiling checks block size alignment, stride, whether the cumulative sequence lengths are nondecreasing and end at `input.shape[0]`, and whether the input tensors are empty. If the `output` shape differs from the inferred shape, the internal `ViewCopy` operation may also fail.
 
 ## aclnnNsaCompress
 

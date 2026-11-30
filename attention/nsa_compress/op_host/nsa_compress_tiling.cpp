@@ -16,6 +16,7 @@
 #include "nsa_compress_tiling_common.h"
 
 #include <climits>
+#include <cstring>
 #include <graph/utils/type_utils.h>
 #include "register/op_impl_registry.h"
 #include "log/log.h"
@@ -36,16 +37,28 @@ static ge::graphStatus CheckParams(const gert::TilingContext* context)
         auto& weightShape = context->GetInputShape(WEIGHT_INPUT_INDEX)->GetStorageShape();
         auto actSeqLenTensor = context->GetOptionalInputTensor(ACT_SEQ_LEN_INPUT_INDEX);
         auto& actSeqLenShape = actSeqLenTensor->GetShape().GetStorageShape();
-        const char* inputLayout = context->GetAttrs()->GetAttrPointer<char>(INPUTLAYOUT_ATTRS_INDEX);
-        const int64_t inputCompressBlockSize =
-            *context->GetAttrs()->GetAttrPointer<int64_t>(COMPRESS_BLOCK_SIZE_ATTRS_INDEX);
-        const int64_t inputCompressStride = *context->GetAttrs()->GetAttrPointer<int64_t>(COMPRESS_STRIDE_ATTRS_INDEX);
+        auto attrs = context->GetAttrs();
+        const char* inputLayout = attrs->GetAttrPointer<char>(INPUTLAYOUT_ATTRS_INDEX);
+        auto compressBlockSizePtr = attrs->GetAttrPointer<int64_t>(COMPRESS_BLOCK_SIZE_ATTRS_INDEX);
+        auto compressStridePtr = attrs->GetAttrPointer<int64_t>(COMPRESS_STRIDE_ATTRS_INDEX);
+        auto actSeqLenTypePtr = attrs->GetAttrPointer<int64_t>(ACT_SEQ_LEN_TYPE_ATTRS_INDEX);
+        OP_CHECK_NULL_WITH_CONTEXT(context, compressBlockSizePtr);
+        OP_CHECK_NULL_WITH_CONTEXT(context, compressStridePtr);
+        OP_CHECK_NULL_WITH_CONTEXT(context, actSeqLenTypePtr);
 
-        const int64_t actseqlenType = *context->GetAttrs()->GetAttrPointer<int64_t>(ACT_SEQ_LEN_TYPE_ATTRS_INDEX);
+        const int64_t inputCompressBlockSize = *compressBlockSizePtr;
+        const int64_t inputCompressStride = *compressStridePtr;
+        const int64_t actseqlenType = *actSeqLenTypePtr;
 
-        OP_CHECK_IF((inputLayout[0] != 'T' || inputLayout[1] != 'N' || inputLayout[2] != 'D'),
+        OP_CHECK_IF((inputLayout == nullptr || std::strcmp(inputLayout, "TND") != 0),
                     OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
                                                 "The inputLayout currently only supports the 'TND' format"),
+                    return ge::GRAPH_FAILED);
+
+        OP_CHECK_IF((inputShape.GetDimNum() != 3 || weightShape.GetDimNum() != 2),
+                    OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                                "input must be 3D and weight must be 2D, but got ranks %zu and %zu",
+                                                inputShape.GetDimNum(), weightShape.GetDimNum()),
                     return ge::GRAPH_FAILED);
 
         OP_CHECK_IF((inputShape.GetDim(1) != weightShape.GetDim(1)),
