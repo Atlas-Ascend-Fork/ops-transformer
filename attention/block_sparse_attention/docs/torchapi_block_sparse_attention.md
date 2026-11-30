@@ -24,7 +24,7 @@
 > [!NOTE]
 >
 > <!-- npu="950" id10 -->
-> <term>Ascend 950PR&950DT系列产品</term>支持`quant_mode=NO_QUANT`（0，非量化的float16/bfloat16）、`quant_mode=FP8_QUANT`（1，FP8量化）、`quant_mode=MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT`（2/3，MXFP4量化）、`quant_mode=MXFP8_OCP_QUANT`（4，MXFP8 OCP量化）、`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`（5，HIF8 per-tensor量化）。
+> <term>Ascend 950PR&950DT系列产品</term>支持`quant_mode=NO_QUANT`（0，非量化的float16/bfloat16）、`quant_mode=FP8_QUANT`（1，FP8量化）、`quant_mode=MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT`（2/3，MXFP4量化）、`quant_mode=MXFP8_OCP_QUANT`（4，MXFP8 OCP量化）、`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`（5，HIF8 per-tensor量化），以及 QK8/PV4 OCP 和 CX 量化（6/7）。
 > <!-- end id10 -->
 > <!-- npu="910b,A3" id11 -->
 > <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>仅支持`quant_mode=NO_QUANT`（0，非量化的float16/bfloat16输入）。
@@ -43,6 +43,7 @@
   - **MXFP4场景**（`quant_mode=MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT`，2/3）：Q/K/V 为 float4_e2m1fn_x2（以 uint8 传入），携带 float8_e8m0fnu descale 张量，输出反量化为 float16 或 bfloat16；
   - **MXFP8场景**（`quant_mode=MXFP8_OCP_QUANT`，4）：Q/K/V 为 float8_e4m3fn，携带 float8_e8m0fnu descale 张量，输出反量化为 float16 或 bfloat16；
   - **HIF8场景**（`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`，5）：Q/K/V 以 uint8 传入并按 HIFLOAT8 解释，分别提供 FP32 per-tensor 反量化缩放因子；softmax 结果 P 的量化缩放因子可选，输出为 float16 或 bfloat16。
+  - **QK8/PV4场景**（`quant_mode=QK_MXFP8_PV_MXFP4_OCP_QUANT`/`QK_MXFP8_PV_MXFP4_CX_QUANT`，6/7）：Q/K 为 float8_e4m3fn，V 为打包成 uint8 的 float4_e2m1fn_x2。Q/K/V 均使用 E8M0 反量化缩放因子，输出为 float16 或 bfloat16。
 
 - **计算公式**：
 
@@ -112,6 +113,8 @@ cann_ops_transformer.block_sparse_attention(
 | `MXFP4_CX_QUANT` | 3 | MXFP4 CX 量化，自定义量化量程，量化 scale 向上截断 |
 | `MXFP8_OCP_QUANT` | 4 | MXFP8 OCP 量化。Q/K/V 为 float8_e4m3fn，scale 为 float8_e8m0fnu |
 | `HIF8_QKVP_PERTENSOR_QUANT` | 5 | HIF8 per-tensor 量化。Q/K/V 以 uint8 传入并按 HIFLOAT8 解释，q/k/v 反量化 scale 为 float32、shape 为 [1] |
+| `QK_MXFP8_PV_MXFP4_OCP_QUANT` | 6 | QK8/PV4 OCP 量化 |
+| `QK_MXFP8_PV_MXFP4_CX_QUANT` | 7 | QK8/PV4 CX 量化，可通过 `dst_type_max` 指定量程 |
 
 > [!NOTE]
 >
@@ -123,7 +126,7 @@ cann_ops_transformer.block_sparse_attention(
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | query | Tensor | 必选 | 公式中的query | float16/bfloat16/float8_e4m3fn/uint8 | ND | <ul><li>TND: [Tq, Nq, D]</li><li>BNSD: [B, Nq, Sq, D]</li><li>BSND: [B, Sq, Nq, D]</li></ul>（MXFP4量化时D为逻辑headDim，实际存储为uint8、形状末维为D//2；HIF8量化时uint8按HIFLOAT8编码解释，形状末维仍为D） | × |
 | key | Tensor | 必选 | 公式中的key | float16/bfloat16/float8_e4m3fn/uint8 | ND | <ul><li>TND: [Tkv, Nkv, D]</li><li>BNSD: [B, Nkv, Skv, D]</li><li>BSND: [B, Skv, Nkv, D]</li></ul>（MXFP4量化时D为逻辑headDim，实际存储为uint8、形状末维为D//2；HIF8量化时uint8按HIFLOAT8编码解释，形状末维仍为D） | × |
-| value | Tensor | 必选 | 公式中的value | float16/bfloat16/float8_e4m3fn/uint8 | ND | <ul><li>TND: [Tkv, Nkv, D]</li><li>BNSD: [B, Nkv, Skv, D]</li><li>BSND: [B, Skv, Nkv, D]</li></ul>（MXFP4量化时D为逻辑headDim，实际存储为uint8、形状末维为D//2；HIF8量化时uint8按HIFLOAT8编码解释，形状末维仍为D） | × |
+| value | Tensor | 必选 | 公式中的value | float16/bfloat16/float8_e4m3fn/uint8 | ND | <ul><li>TND: [Tkv, Nkv, D]</li><li>BNSD: [B, Nkv, Skv, D]</li><li>BSND: [B, Skv, Nkv, D]</li></ul>（MXFP4或QK8/PV4量化时D为逻辑headDim，实际存储为uint8、形状末维为D//2；HIF8量化时uint8按HIFLOAT8编码解释，形状末维仍为D） | × |
 | block_sparse_mask | Tensor | 必选 | 块级稀疏mask，1表示保留该块参与计算，0表示跳过该块 | int8 | ND | [B, N, ceil(Sq/block_x), ceil(Skv/block_y)] | × |
 | block_shape | list[int] | 必选 | 稀疏块形状，必须包含两个元素[block_x, block_y] | int64 | - | 长度为2 | - |
 | q_input_layout | string | 可选 | 输入query张量的数据排布格式，默认"TND" | string | - | - | - |
@@ -139,7 +142,7 @@ cann_ops_transformer.block_sparse_attention(
 | block_size | int | 可选 | PagedAttention的block大小，默认0，当前不支持PagedAttention，仅支持0 | int64 | - | - | - |
 | pre_tokens | int | 可选 | 滑窗attention需要向前包含的token数，默认2147483647，当前仅支持2147483647 | int64 | - | - | - |
 | next_tokens | int | 可选 | 滑窗attention需要向后包含的token数，默认2147483647，当前仅支持2147483647 | int64 | - | - | - |
-| dst_type_max | float | 可选 | MXFP4 CX量化时传入的自定义量化量程，默认0.0 | double | - | - | - |
+| dst_type_max | float | 可选 | MXFP4 CX或QK8/PV4 CX量化时传入的自定义量化量程，默认0.0 | double | - | - | - |
 | atten_mask | Tensor | 可选 | 公式中的atten_mask，当前不支持，必须为None | int8 | ND | 2 | × |
 | block_table | Tensor | 可选 | Block表，用于PagedAttention，当前不支持，必须为None | int32 | ND | 2 | × |
 | q_dequant_scale | Tensor | 可选 | query的反量化缩放因子 | float32/float8_e8m0fnu | ND | 见「约束说明」 | × |
@@ -158,7 +161,7 @@ cann_ops_transformer.block_sparse_attention(
 ## 约束说明
 
 - q_input_layout与kv_input_layout必须保持一致，且仅支持"TND"、"BNSD"、"BSND"。
-- query、key、value的数据类型必须一致，支持float16和bfloat16；FP8（`quant_mode=FP8_QUANT`，1）与MXFP8（`quant_mode=MXFP8_OCP_QUANT`，4）时三者必须同时为float8_e4m3fn；MXFP4（`quant_mode=MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT`，2/3）时三者必须同时为uint8（float4_e2m1fn_x2伪装，每字节打包2个fp4数值）；HIF8（`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`，5）时三者必须同时为uint8，并按HIFLOAT8编码解释。
+- 非量化时 query、key、value 的数据类型必须一致，均为 float16 或 bfloat16；FP8（`quant_mode=FP8_QUANT`，1）与MXFP8（`quant_mode=MXFP8_OCP_QUANT`，4）时三者必须同时为float8_e4m3fn；MXFP4（`quant_mode=MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT`，2/3）时三者必须同时为uint8（float4_e2m1fn_x2伪装，每字节打包2个fp4数值）；HIF8（`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`，5）时三者必须同时为uint8，并按HIFLOAT8编码解释。QK8/PV4 的 Q/K 和 V 类型见下方模式约束。
 - query、key、value的D轴当前仅支持64或128。
 - query的头数N1（由query的shape推断，接口不显式传入）与num_key_value_heads（N2）需满足 N1 >= N2 && N1 % N2 == 0。
 - block_shape必须包含两个元素[block_x, block_y]，值必须大于0，各产品倍数约束如下：
@@ -176,7 +179,7 @@ cann_ops_transformer.block_sparse_attention(
   - 1：仅支持query、key、value均为fp16时配置，全部采取fp16数据类型，性能更好但精度较低；
   - 4：混合精度运算，online softmax采取fp16/bf16，rescale采取fp32。
   <!-- npu="950,A3,910b" id9 -->
-  - <term>Ascend 950PR&950DT系列产品</term>上，float16/bfloat16输入支持配置为0或4，FP8/MXFP4/MXFP8量化（`quant_mode=FP8_QUANT`/`MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT`/`MXFP8_OCP_QUANT`，1/2/3/4）仅支持4，HIF8量化（`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`，5）仅支持0；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>仅支持配置为0或1。
+  - <term>Ascend 950PR&950DT系列产品</term>上，float16/bfloat16输入支持配置为0或4，FP8/MXFP4/MXFP8量化（`quant_mode=FP8_QUANT`/`MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT`/`MXFP8_OCP_QUANT`，1/2/3/4）以及 QK8/PV4（6/7）仅支持4，HIF8量化（`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`，5）仅支持0；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>仅支持配置为0或1。
   <!-- end id9 -->
 - mask_type当前仅支持0，表示不加mask。
 - block_size当前仅支持0，表示不支持paged cache。
@@ -254,6 +257,14 @@ cann_ops_transformer.block_sparse_attention(
 - mask_type必须为0，atten_mask和block_table必须为None，block_size必须为0，pre_tokens和next_tokens必须为2147483647。
 - attention_out_dtype必须为float16或bfloat16；输出shape与query一致。`return_softmax_lse=True`时可返回float32类型的softmax_lse。
 - dst_type_max在此模式下不参与计算，建议传入0.0。
+
+### quant_mode=6/7（QK8/PV4 混合量化）相关约束
+
+- 仅 <term>Ascend 950PR&950DT 系列产品</term>支持。Q 和 KV 的布局须一致，支持 BNSD、BSND 和 TND。
+- Q/K 使用 `torch.float8_e4m3fn`，末维为逻辑头维度 D，支持 64 和 128。V 用 `torch.uint8` 承载 FP4 位编码，每字节打包两个值，末维为 D/2。输出 shape 与 Q 一致，`attention_out_dtype` 必须指定为 `torch.float16` 或 `torch.bfloat16`。
+- Q/K/V 的反量化缩放因子使用 E8M0，可用 `torch.uint8` 承载原始位编码。Q/K scale 与 MXFP4 模式的轴和形状相同。V scale 沿 KV 序列分组，TND 下首维是各 batch 的 `ceilDiv(Skv, 64)` 之和。完整形状见 [ACLNN V3 文档](./aclnnBlockSparseAttentionV3.md)。
+- `block_x` 和 `block_y` 均须为 64 的倍数，`inner_precise=4`，`mask_type=0`，`return_softmax_lse=False`。`atten_mask`、`block_table` 和 `p_quant_scale` 均为 `None`。
+- CX 模式的 `dst_type_max` 支持 `0.0` 或 `[6.0, 12.0]`。OCP 模式可使用默认值 `0.0`。
 
 ## 调用示例
 

@@ -25,6 +25,8 @@ class QuantMode(IntEnum):
     MXFP4_CX_QUANT = 3
     MXFP8_OCP_QUANT = 4
     HIF8_QKVP_PERTENSOR_QUANT = 5
+    QK_MXFP8_PV_MXFP4_OCP_QUANT = 6
+    QK_MXFP8_PV_MXFP4_CX_QUANT = 7
 
 
 def _resolve_quant_mode(quant_mode: Union[str, int, "QuantMode"]) -> int:

@@ -24,7 +24,7 @@
 > [!NOTE]
 >
 > <!-- npu="950" id10 -->
-> <term>Ascend 950PR&950DT products</term> supports `quant_mode=0` (non-quantized float16/bfloat16), `quant_mode=1` (FP8 quantization), and `quant_mode=2/3` (MXFP4 quantization).
+> <term>Ascend 950PR&950DT products</term> supports `quant_mode=0` (non-quantized float16/bfloat16), `quant_mode=1` (FP8 quantization), `quant_mode=2/3` (MXFP4 quantization), and `quant_mode=6/7` (QK8/PV4 mixed quantization).
 > <!-- end id10 -->
 > <!-- npu="910b,A3" id11 -->
 > <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support only `quant_mode=0` (non-quantized float16/bfloat16 input).
@@ -41,6 +41,7 @@
   - **Non-quantization scenario** (`quant_mode=0`, default): float16 or bfloat16 for Q, K, and V;
   - **FP8 scenario** (`quant_mode=1`): The Q, K, and V vectors are all of the type float8_e4m3fn, the FP32 dequantization scaling factor is carried, and the output is dequantized to float16 or bfloat16.
   - **MXFP4 scenario** (`quant_mode=2/3`): Q/K/V = float4_e2m1fn_x2 (passed as uint8), carries the float8_e8m0fnu descale tensor, and the output is dequantized to float16 or bfloat16.
+  - **QK8/PV4 scenario** (`quant_mode=6/7`): Q and K use float8_e4m3fn, and V uses FP4 values packed into uint8. Q, K, and V use E8M0 dequantization scales. The output is float16 or bfloat16.
 
 - **Formula**:
 
@@ -102,7 +103,7 @@ cann_ops_transformer.block_sparse_attention(
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | query | Tensor | Required| Query in the formula| float16/bfloat16/float8_e4m3fn/uint8 | ND | <ul><li>TND: [Tq, Nq, D]</li><li>BNSD: [B, Nq, Sq, D]</li><li>BSND: [B, Sq, Nq, D]</li></ul> (D is the logical headDim for MXFP4 quantization. The actual storage is uint8, and the last dimension of the shape is D//2.)| × |
 | key | Tensor | Required| Key in the formula| float16/bfloat16/float8_e4m3fn/uint8 | ND | <ul><li>TND: [Tkv, Nkv, D]</li><li>BNSD: [B, Nkv, Skv, D]</li><li>BSND: [B, Skv, Nkv, D]</li></ul> (D is the logical headDim for MXFP4 quantization. The actual storage is uint8, and the last dimension of the shape is D//2.)| × |
-| value | Tensor | Required| Value in the formula| float16/bfloat16/float8_e4m3fn/uint8 | ND | <ul><li>TND: [Tkv, Nkv, D]</li><li>BNSD: [B, Nkv, Skv, D]</li><li>BSND: [B, Skv, Nkv, D]</li></ul> (D is the logical headDim for MXFP4 quantization. The actual storage is uint8, and the last dimension of the shape is D//2.)| × |
+| value | Tensor | Required| Value in the formula| float16/bfloat16/float8_e4m3fn/uint8 | ND | <ul><li>TND: [Tkv, Nkv, D]</li><li>BNSD: [B, Nkv, Skv, D]</li><li>BSND: [B, Skv, Nkv, D]</li></ul> (D is the logical headDim for MXFP4 or QK8/PV4 quantization. The actual storage is uint8, and the last dimension of the shape is D//2.)| × |
 | block_sparse_mask | Tensor | Required| Block-level sparsity mask. The value 1 indicates that the block is reserved for calculation, and the value 0 indicates that the block is skipped.| int8 | ND | [B, N, ceil(Sq/block_x), ceil(Skv/block_y)] | × |
 | block_shape | list[int] | Required| Sparse block shape, which must contain two elements [block_x, block_y].| int64 | - | The length is 2.| - |
 | q_input_layout | string | Optional| Data layout format of the input query tensor. The default value is TND.| string | - | - | - |
@@ -114,11 +115,11 @@ cann_ops_transformer.block_sparse_attention(
 | actual_seq_lengths_kv | list[int] | Mandatory for TND/Optional for others| Actual sequence length of the key/value corresponding to each batch| int64 | - | The length is B.| - |
 | return_softmax_lse | bool | Optional| Whether to enable the softmaxLse output. The default value is False.| BOOL | - | - | - |
 | mask_type | int | Optional| Mask type in the attention calculation. The default value is 0. Currently, only 0 is supported.| int64 | - | - | - |
-| quant_mode | int | Optional| Quantization mode. The default value is 0. The options are as follows: 0: non-quantization; 1: FP8 quantization (float8_e4m3fn for Q/K/V); 2: MXFP4 OCP quantization (scale down). 3: MXFP4 CX quantization. The quantization scale is user-defined, and the quantization scale is truncated upwards. For details about the MXFP4 quantization formula, see "Constraints".| int64 | - | - | - |
+| quant_mode | int/QuantMode/str | Optional | Quantization mode. The default is 0. Modes 1, 2, and 3 select FP8, MXFP4 OCP, and MXFP4 CX. Modes 6 and 7 select QK8/PV4 OCP and CX. See "Constraints" for the supported inputs. | int64 | - | - | - |
 | block_size | int | Optional| Block size of PagedAttention. The default value is 0. Currently, PagedAttention is not supported. Only 0 is supported.| int64 | - | - | - |
 | pre_tokens | int | Optional| Number of tokens to be included in the sliding window attention. The default value is 2147483647. Currently, only 2147483647 is supported.| int64 | - | - | - |
 | next_tokens | int | Optional| Number of tokens to be included in the sliding window attention. The default value is 2147483647. Currently, only 2147483647 is supported.| int64 | - | - | - |
-| dst_type_max | float | Optional| User-defined quantization range input during MXFP4 CX quantization. The default value is 0.0.| double | - | - | - |
+| dst_type_max | float | Optional| User-defined quantization range input during MXFP4 CX or QK8/PV4 CX quantization. The default value is 0.0.| double | - | - | - |
 | atten_mask | Tensor | Optional| atten_mask in the formula is not supported currently and must be None.| int8 | ND | 2 | × |
 | block_table | Tensor | Optional| Block table, which is used for PagedAttention and is not supported currently. The value must be None.| int32 | ND | 2 | × |
 | q_dequant_scale | Tensor | Optional| Dequantization scaling factor of a query| float32/float8_e8m0fnu | ND | See "Constraints".| × |
@@ -137,7 +138,7 @@ cann_ops_transformer.block_sparse_attention(
 ## Constraints
 
 - The values of q_input_layout and kv_input_layout must be the same. Only TND, BNSD, and BSND are supported.
-- The data types of query, key, and value must be the same. Both float16 and bfloat16 are supported. If FP8 (`quant_mode=1`) is used, the data types of key, value, and value must be float8_e4m3fn. If MXFP4 (`quant_mode=2/3`) is used, the data types of key, value, and value must be uint8. (float4_e2m1fn_x2 masquerading. Each byte is packed with two fp4 values.)
+- Without quantization, query, key, and value must all be float16 or all be bfloat16. If FP8 (`quant_mode=1`) is used, the data types of query, key, and value must be float8_e4m3fn. If MXFP4 (`quant_mode=2/3`) is used, the data types of query, key, and value must be uint8. (float4_e2m1fn_x2 masquerading. Each byte is packed with two fp4 values.) See the QK8/PV4 section below for its mixed input types.
 - Currently, the D axis of the query, key, and value can only be 64 or 128.
 - The number of query headers N1 (determined by the query shape and not explicitly transferred by the interface) and num_key_value_heads (N2) must meet the N1 > = N2 && N1% N2 = = 0 requirement.
 - block_shape must contain two elements [block_x, block_y]. The value must be greater than 0. The restrictions on the multiples of each product are as follows:
@@ -207,6 +208,14 @@ cann_ops_transformer.block_sparse_attention(
     $$
 
 - Advanced features such as atten_mask, PagedAttention, and softmaxLse are not supported.
+
+### Restrictions on quant_mode=6/7 (QK8/PV4 mixed quantization)
+
+- Supported on <term>Ascend 950PR&950DT products</term>. Q and KV must use the same layout, either BNSD, BSND, or TND.
+- Q and K use `torch.float8_e4m3fn` with a logical head dimension D of 64 or 128. V carries FP4 bit patterns in `torch.uint8`, with two values per byte and a last dimension of D/2. The output has the shape of Q and requires an explicit `attention_out_dtype` of `torch.float16` or `torch.bfloat16`.
+- Q, K, and V require E8M0 dequantization scales. Use `torch.uint8` to pass raw scale bits. The Q and K scale axes and shapes are the same as in MXFP4 mode. V scales are grouped along the KV sequence. For TND, the leading dimension is the sum of `ceilDiv(Skv, 64)` across batches. See the [ACLNN V3 documentation](./aclnnBlockSparseAttentionV3_en.md) for all scale shapes.
+- Both block dimensions must be multiples of 64. Set `inner_precise=4`, `mask_type=0`, and `return_softmax_lse=False`. Set `atten_mask`, `block_table`, and `p_quant_scale` to `None`.
+- Pass `QK_MXFP8_PV_MXFP4_OCP_QUANT` or `QK_MXFP8_PV_MXFP4_CX_QUANT` as a mode name, a `block_sparse_attention.QuantMode` member, or the corresponding integer. CX accepts `dst_type_max=0.0` or a value in `[6.0, 12.0]`. OCP uses the default `0.0`.
 
 ## Examples
 
