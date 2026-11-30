@@ -392,6 +392,22 @@ def _indexer_core(
     ).copy()  # view shape, e8m0/float32
     cache2d = cache.reshape(-1, cache.shape[-1])
     scale2d = scale_arr.reshape(-1, scale_arr.shape[-1])
+    # Promote (TTK golden_mode=Promote) lifts cache/scale inputs to float32/float64,
+    # which breaks this byte-code golden's width-preserving bit write-back. Refuse
+    # explicitly instead of silently producing garbage reference values; the test
+    # Spec declares non-promoting standards for quantized outputs.
+    cache_dtype_name = str(cache2d.dtype).lower()
+    if not any(
+        token in cache_dtype_name
+        for token in ("float8_e4m3", "float8_e5m2", "uint8", "hifloat8", "float4")
+    ):
+        raise RuntimeError(
+            "indexer_quant_cache golden received cache dtype "
+            f"{cache2d.dtype}; this byte-code reference only supports declared "
+            "fp8/uint8/fp4 cache dtypes. TTK golden_mode=Promote is unsupported: "
+            "declare non-promoting tolerance (binary_equal for fp8/fp4/e8m0, "
+            "isclose for float32 scale) instead of letting TTK upcast inputs."
+        )
 
     x_f32 = _x_to_f32(x)
     x_bf16 = _to_numpy(x)
@@ -436,6 +452,13 @@ def _indexer_core(
                 % quant_mode
             )
         # cache: same itemsize as cache2d -> bit-reinterpret。只写前 len(c) 列, cache 行更宽时余下保持原值。
+        if c.itemsize != cache2d.dtype.itemsize:
+            raise RuntimeError(
+                "indexer_quant_cache golden cache write-back width mismatch: "
+                f"quantized code itemsize={c.itemsize}, cache dtype={cache2d.dtype} "
+                f"itemsize={cache2d.dtype.itemsize}. This indicates a promoted "
+                "(golden_mode=Promote) input; use declared dtypes."
+            )
         cv = c.view(cache2d.dtype)
         cache2d[slot, : cv.shape[0]] = cv
         if quant_mode == 2:
@@ -446,7 +469,12 @@ def _indexer_core(
         elif s.itemsize == scale2d.dtype.itemsize:
             sv = s.view(scale2d.dtype)
         else:
-            sv = s.astype(scale2d.dtype)
+            raise RuntimeError(
+                "indexer_quant_cache golden scale write-back width mismatch: "
+                f"code itemsize={s.itemsize}, scale dtype={scale2d.dtype} "
+                f"itemsize={scale2d.dtype.itemsize}. This indicates a promoted "
+                "(golden_mode=Promote) input; use declared dtypes."
+            )
         scale2d[slot, : sv.shape[0]] = sv
 
     return cache, scale_arr
@@ -522,8 +550,18 @@ class IndexerQuantCacheTestSpec:
         slot_mapping[...] = slot_data
         return (cache, cache_scale, x, slot_data)
 
+    # Quantized outputs are compared in their declared representation.  The fp8
+    # cache holds quantized codes and the float32 entry is the per-row quant
+    # scale; neither may be compared through TTK's Promote path, because Promote
+    # lifts cache/scale to float32/float64 before the golden runs and destroys
+    # the byte-code write-back.  These standards are non-promoting:
+    #   - fp8 cache  -> binary_equal (official quantized-output rule)
+    #   - float32    -> isclose (1e-4 relative by default; exact for pow2 scales)
     tolerance = {
         "float4_e2m1": {"standard": "binary_equal"},
         "float4_e1m2": {"standard": "binary_equal"},
         "float8_e8m0": {"standard": "binary_equal"},
+        "float8_e4m3fn": {"standard": "binary_equal"},
+        "float8_e5m2": {"standard": "binary_equal"},
+        "float32": {"standard": "isclose"},
     }
