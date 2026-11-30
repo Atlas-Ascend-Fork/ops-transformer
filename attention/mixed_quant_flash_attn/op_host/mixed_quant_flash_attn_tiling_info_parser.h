@@ -126,7 +126,7 @@ public:
     ge::DataType outputType_ = ge::DT_FLOAT16;
 
     // Quant信息
-    int64_t quantMode_ = 1;
+    int64_t quantMode_ = QUANT_MODE_A16C4_KV_MXFP4_SOFTMAX_FP32;
     FaQuantMode faQuantMode_ = FaQuantMode::A16C4_KV_MXFP4_SOFTMAX_FP32;
 
     // mask 信息

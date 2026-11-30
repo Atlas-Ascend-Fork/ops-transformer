@@ -28,6 +28,13 @@ using namespace fa_base_matmul;
 using namespace AttentionCommon;
 
 namespace BaseApi {
+constexpr uint32_t MQFA_L1_BANK_BYTES = 256U * 1024U;
+constexpr uint32_t MQFA_L0_BUF_BYTES = 64U * 1024U;
+constexpr uint32_t MQFA_MATMUL_N_BASE = 256U;
+constexpr uint32_t MQFA_L1_BUF_SLOT_0 = 0U;
+constexpr uint32_t MQFA_L1_BUF_SLOT_1 = 1U;
+constexpr uint32_t MQFA_L1_BUF_SLOT_2 = 2U;
+constexpr uint32_t MQFA_L1_BUF_SLOT_3 = 3U;
 template <typename T1>
 static __aicore__ inline constexpr T1 Align(T1 s, T1 alignment)
 {
@@ -89,8 +96,8 @@ public:
         uint8_t l1KVScaleBuf0[L1_KVSCALE_SLOT_BYTES];
         uint8_t l1KVScaleBuf2[L1_KVSCALE_SLOT_BYTES];
         uint8_t l1KVScaleBuf4[L1_KVSCALE_SLOT_BYTES];
-        uint8_t
-            bank0Pad[256 * 1024 - L1_P_SLOT_BYTES - L1_Q_SLOT_BYTES - L1_KV_SLOT_BYTES * 3 - L1_KVSCALE_SLOT_BYTES * 3];
+        uint8_t bank0Pad[MQFA_L1_BANK_BYTES - L1_P_SLOT_BYTES - L1_Q_SLOT_BYTES - L1_KV_SLOT_BYTES * 3 -
+                         L1_KVSCALE_SLOT_BYTES * 3];
         // bank1
         uint8_t l1PBuffer1[L1_P_SLOT_BYTES];
         uint8_t l1QBuffer1[L1_Q_SLOT_BYTES];
@@ -100,8 +107,8 @@ public:
         uint8_t l1KVScaleBuf1[L1_KVSCALE_SLOT_BYTES];
         uint8_t l1KVScaleBuf3[L1_KVSCALE_SLOT_BYTES];
         uint8_t l1KVScaleBuf5[L1_KVSCALE_SLOT_BYTES];
-        uint8_t
-            bank1Pad[256 * 1024 - L1_P_SLOT_BYTES - L1_Q_SLOT_BYTES - L1_KV_SLOT_BYTES * 3 - L1_KVSCALE_SLOT_BYTES * 3];
+        uint8_t bank1Pad[MQFA_L1_BANK_BYTES - L1_P_SLOT_BYTES - L1_Q_SLOT_BYTES - L1_KV_SLOT_BYTES * 3 -
+                         L1_KVSCALE_SLOT_BYTES * 3];
     };
 
     __aicore__ inline CubeBlockBase(ConstInfoX& constInfo){};
@@ -232,8 +239,8 @@ public:
         uint8_t l1KVScaleBuf0[L1_KVSCALE_SLOT_BYTES];
         uint8_t l1KVScaleBuf2[L1_KVSCALE_SLOT_BYTES];
         uint8_t l1KVScaleBuf4[L1_KVSCALE_SLOT_BYTES];
-        uint8_t
-            bank0Pad[256 * 1024 - L1_P_SLOT_BYTES - L1_Q_SLOT_BYTES - L1_KV_SLOT_BYTES * 3 - L1_KVSCALE_SLOT_BYTES * 3];
+        uint8_t bank0Pad[MQFA_L1_BANK_BYTES - L1_P_SLOT_BYTES - L1_Q_SLOT_BYTES - L1_KV_SLOT_BYTES * 3 -
+                         L1_KVSCALE_SLOT_BYTES * 3];
         // bank1
         uint8_t l1PBuffer1[L1_P_SLOT_BYTES];
         uint8_t l1QBuffer1[L1_Q_SLOT_BYTES];
@@ -243,8 +250,8 @@ public:
         uint8_t l1KVScaleBuf1[L1_KVSCALE_SLOT_BYTES];
         uint8_t l1KVScaleBuf3[L1_KVSCALE_SLOT_BYTES];
         uint8_t l1KVScaleBuf5[L1_KVSCALE_SLOT_BYTES];
-        uint8_t
-            bank1Pad[256 * 1024 - L1_P_SLOT_BYTES - L1_Q_SLOT_BYTES - L1_KV_SLOT_BYTES * 3 - L1_KVSCALE_SLOT_BYTES * 3];
+        uint8_t bank1Pad[MQFA_L1_BANK_BYTES - L1_P_SLOT_BYTES - L1_Q_SLOT_BYTES - L1_KV_SLOT_BYTES * 3 -
+                         L1_KVSCALE_SLOT_BYTES * 3];
     };
 
     /*============================================================================== */
@@ -266,27 +273,33 @@ public:
     {
         // perchannel Q为共享buf
         if constexpr (!IS_PC) {
-            l1QBuffers[0] = LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1QBuffer0), L1_Q_SLOT_BYTES);
-            l1QBuffers[1] = LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1QBuffer1), L1_Q_SLOT_BYTES);
+            l1QBuffers[MQFA_L1_BUF_SLOT_0] =
+                LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1QBuffer0), L1_Q_SLOT_BYTES);
+            l1QBuffers[MQFA_L1_BUF_SLOT_1] =
+                LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1QBuffer1), L1_Q_SLOT_BYTES);
         }
         // K/V共用6buf, 按bank布局分配(偶数slot进bank0, 奇数slot进bank1)
-        l1KVBuffers[0] = LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1KVBuffer0), L1_KV_SLOT_BYTES);
-        l1KVBuffers[1] = LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1KVBuffer1), L1_KV_SLOT_BYTES);
-        l1KVBuffers[2] = LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1KVBuffer2), L1_KV_SLOT_BYTES);
-        l1KVBuffers[3] = LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1KVBuffer3), L1_KV_SLOT_BYTES);
+        l1KVBuffers[MQFA_L1_BUF_SLOT_0] =
+            LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1KVBuffer0), L1_KV_SLOT_BYTES);
+        l1KVBuffers[MQFA_L1_BUF_SLOT_1] =
+            LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1KVBuffer1), L1_KV_SLOT_BYTES);
+        l1KVBuffers[MQFA_L1_BUF_SLOT_2] =
+            LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1KVBuffer2), L1_KV_SLOT_BYTES);
+        l1KVBuffers[MQFA_L1_BUF_SLOT_3] =
+            LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1KVBuffer3), L1_KV_SLOT_BYTES);
         // K/V Scale共用4buf, 按bank布局分配
         if constexpr (IS_PTG_PCG) {
-            l1KVScaleBuffers[0] =
+            l1KVScaleBuffers[MQFA_L1_BUF_SLOT_0] =
                 LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1KVScaleBuf0), L1_KVSCALE_SLOT_BYTES);
-            l1KVScaleBuffers[1] =
+            l1KVScaleBuffers[MQFA_L1_BUF_SLOT_1] =
                 LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1KVScaleBuf1), L1_KVSCALE_SLOT_BYTES);
-            l1KVScaleBuffers[2] =
+            l1KVScaleBuffers[MQFA_L1_BUF_SLOT_2] =
                 LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1KVScaleBuf2), L1_KVSCALE_SLOT_BYTES);
-            l1KVScaleBuffers[3] =
+            l1KVScaleBuffers[MQFA_L1_BUF_SLOT_3] =
                 LocalTensor<uint8_t>(TPosition::A1, GET_OFFSET(L1_BUF_VIEW, l1KVScaleBuf3), L1_KVSCALE_SLOT_BYTES);
         }
-        l0aBufferManager.Init(64 * 1024);
-        l0bBufferManager.Init(64 * 1024);
+        l0aBufferManager.Init(MQFA_L0_BUF_BYTES);
+        l0bBufferManager.Init(MQFA_L0_BUF_BYTES);
         l0ABuffers.Init(l0aBufferManager, L0AB_BUF_SIZE, L0A_EVENT_0, L0A_EVENT_1);
         l0BBuffers.Init(l0bBufferManager, L0AB_BUF_SIZE, L0B_EVENT_0, L0B_EVENT_1);
         l0CBuffers = LocalTensor<uint8_t>(TPosition::CO1, 0U, L0C_BUF_NUM * L0C_SLOT_BYTES);
@@ -734,7 +747,7 @@ public:
         uint32_t l0CBufOffset = l0CBufId * L0C_SLOT_BYTES;
         LocalTensor<MM_T> mm1ResL0C = l0CBuffers[l0CBufOffset].template ReinterpretCast<MM_T>();
         if constexpr (dBaseSize <= 128) {
-            MatmulN<Q_T, KV_T, MM_T, mBaseSize, 256, dBaseSize, ABLayout::MK, ABLayout::KN>(
+            MatmulN<Q_T, KV_T, MM_T, mBaseSize, MQFA_MATMUL_N_BASE, dBaseSize, ABLayout::MK, ABLayout::KN>(
                 mm1ATensor, mm1BTensor, l0ABuffers, l0BBuffers, mm1ResL0C, param);
         }
 
@@ -796,8 +809,9 @@ public:
                 MatmulFull<SOFTMAX_OUT_T, KV_T, MM_T, mBaseSize, dBaseSize, s2BaseSize, ABLayout::MK, ABLayout::KN>(
                     mm2ATensor, mm2BTensor, l0ABuffers, l0BBuffers, mm2ResL0C, param, mm2BScaleTensor);
             } else {
-                MatmulK<SOFTMAX_OUT_T, KV_T, MM_T, mBaseSize, dBaseSize, 256, ABLayout::MK, ABLayout::KN>(
-                    mm2ATensor, mm2BTensor, l0ABuffers, l0BBuffers, mm2ResL0C, param, mm2BScaleTensor);
+                MatmulK<SOFTMAX_OUT_T, KV_T, MM_T, mBaseSize, dBaseSize, MQFA_MATMUL_N_BASE, ABLayout::MK,
+                        ABLayout::KN>(mm2ATensor, mm2BTensor, l0ABuffers, l0BBuffers, mm2ResL0C, param,
+                                      mm2BScaleTensor);
             }
             CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(CC_L1P_0 + inBufId);
             Mutex::Unlock<PIPE_M>(L0C_EVENT_0 + l0CBufId);
@@ -844,7 +858,7 @@ public:
         uint32_t l0CBufOffset = l0CBufId * L0C_SLOT_BYTES;
         LocalTensor<MM_T> mm2ResL0C = l0CBuffers[l0CBufOffset].template ReinterpretCast<MM_T>();
         if constexpr (dBaseSize <= 128) {
-            MatmulK<SOFTMAX_OUT_T, KV_T, MM_T, mBaseSize, dBaseSize, 256, ABLayout::MK, ABLayout::KN>(
+            MatmulK<SOFTMAX_OUT_T, KV_T, MM_T, mBaseSize, dBaseSize, MQFA_MATMUL_N_BASE, ABLayout::MK, ABLayout::KN>(
                 mm2ATensor, mm2BTensor, l0ABuffers, l0BBuffers, mm2ResL0C, param);
         }
 

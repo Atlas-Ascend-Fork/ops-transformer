@@ -16,10 +16,13 @@
 #include <graph/utils/type_utils.h>
 #include <register/op_impl_registry.h>
 #include "log/log.h"
+#include "mixed_quant_flash_attn_tiling_common.h"
 
 using namespace ge;
 
 namespace ops {
+
+using namespace optiling::mixed_quant_flash_attn;
 
 static constexpr size_t ATTR_IDX_QUANT_MODE = 0;
 static constexpr size_t ATTR_IDX_SOFTMAX_SCALE = 1;
@@ -96,37 +99,37 @@ ge::graphStatus InferShapeMixedQuantFlashAttn(gert::InferShapeContext* context)
     bool isTND = false;
 
     if (layoutQStr == "BSND") {
-        if (qShape->GetDimNum() != 4) {
+        if (qShape->GetDimNum() != DIM_NUM_4) {
             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "q",
                                                      std::to_string(qShape->GetDimNum()).c_str(),
                                                      "When layout_q is BSND, the shape dim of q must be 4");
             return ge::GRAPH_FAILED;
         }
-        batchSize = qShape->GetDim(0);
-        seqLenQ = qShape->GetDim(1);
-        numHeadsQ = qShape->GetDim(2);
-        headDim = qShape->GetDim(3);
+        batchSize = qShape->GetDim(DIM_0);
+        seqLenQ = qShape->GetDim(DIM_1);
+        numHeadsQ = qShape->GetDim(DIM_2);
+        headDim = qShape->GetDim(DIM_3);
     } else if (layoutQStr == "BNSD") {
-        if (qShape->GetDimNum() != 4) {
+        if (qShape->GetDimNum() != DIM_NUM_4) {
             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "q",
                                                      std::to_string(qShape->GetDimNum()).c_str(),
                                                      "When layout_q is BNSD, the shape dim of q must be 4");
             return ge::GRAPH_FAILED;
         }
-        batchSize = qShape->GetDim(0);
-        numHeadsQ = qShape->GetDim(1);
-        seqLenQ = qShape->GetDim(2);
-        headDim = qShape->GetDim(3);
+        batchSize = qShape->GetDim(DIM_0);
+        numHeadsQ = qShape->GetDim(DIM_1);
+        seqLenQ = qShape->GetDim(DIM_2);
+        headDim = qShape->GetDim(DIM_3);
     } else if (layoutQStr == "TND") {
-        if (qShape->GetDimNum() != 3) {
+        if (qShape->GetDimNum() != DIM_NUM_3) {
             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "q",
                                                      std::to_string(qShape->GetDimNum()).c_str(),
                                                      "When layout_q is TND, the shape dim of q must be 3");
             return ge::GRAPH_FAILED;
         }
-        seqLenQ = qShape->GetDim(0);
-        numHeadsQ = qShape->GetDim(1);
-        headDim = qShape->GetDim(2);
+        seqLenQ = qShape->GetDim(DIM_0);
+        numHeadsQ = qShape->GetDim(DIM_1);
+        headDim = qShape->GetDim(DIM_2);
         isTND = true;
     } else {
         OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "layout_q", layoutQStr.c_str(), "BSND, BNSD or TND");
@@ -134,32 +137,32 @@ ge::graphStatus InferShapeMixedQuantFlashAttn(gert::InferShapeContext* context)
     }
 
     int64_t headDimV = headDim;
-    if (layoutKvStr == "PA_BBND" && vShape->GetDimNum() >= 4) {
-        headDimV = vShape->GetDim(3);
-    } else if (layoutKvStr == "PA_BNBD" && vShape->GetDimNum() >= 4) {
-        headDimV = vShape->GetDim(3);
+    if (layoutKvStr == "PA_BBND" && vShape->GetDimNum() >= DIM_NUM_4) {
+        headDimV = vShape->GetDim(DIM_3);
+    } else if (layoutKvStr == "PA_BNBD" && vShape->GetDimNum() >= DIM_NUM_4) {
+        headDimV = vShape->GetDim(DIM_3);
     }
 
     gert::Shape* attnOutShape = context->GetOutputShape(OUTPUT_IDX_ATTN_OUT);
     OP_CHECK_NULL_WITH_CONTEXT(context, attnOutShape);
 
     if (layoutOutStr == "BSND") {
-        attnOutShape->SetDimNum(4);
-        attnOutShape->SetDim(0, batchSize);
-        attnOutShape->SetDim(1, seqLenQ);
-        attnOutShape->SetDim(2, numHeadsQ);
-        attnOutShape->SetDim(3, headDimV);
+        attnOutShape->SetDimNum(DIM_NUM_4);
+        attnOutShape->SetDim(DIM_0, batchSize);
+        attnOutShape->SetDim(DIM_1, seqLenQ);
+        attnOutShape->SetDim(DIM_2, numHeadsQ);
+        attnOutShape->SetDim(DIM_3, headDimV);
     } else if (layoutOutStr == "BNSD") {
-        attnOutShape->SetDimNum(4);
-        attnOutShape->SetDim(0, batchSize);
-        attnOutShape->SetDim(1, numHeadsQ);
-        attnOutShape->SetDim(2, seqLenQ);
-        attnOutShape->SetDim(3, headDimV);
+        attnOutShape->SetDimNum(DIM_NUM_4);
+        attnOutShape->SetDim(DIM_0, batchSize);
+        attnOutShape->SetDim(DIM_1, numHeadsQ);
+        attnOutShape->SetDim(DIM_2, seqLenQ);
+        attnOutShape->SetDim(DIM_3, headDimV);
     } else if (layoutOutStr == "TND") {
-        attnOutShape->SetDimNum(3);
-        attnOutShape->SetDim(0, seqLenQ);
-        attnOutShape->SetDim(1, numHeadsQ);
-        attnOutShape->SetDim(2, headDimV);
+        attnOutShape->SetDimNum(DIM_NUM_3);
+        attnOutShape->SetDim(DIM_0, seqLenQ);
+        attnOutShape->SetDim(DIM_1, numHeadsQ);
+        attnOutShape->SetDim(DIM_2, headDimV);
     } else {
         OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "layout_attn_out", layoutOutStr.c_str(), "BSND, BNSD or TND");
         return ge::GRAPH_FAILED;
@@ -169,18 +172,18 @@ ge::graphStatus InferShapeMixedQuantFlashAttn(gert::InferShapeContext* context)
     if (lseShape != nullptr) {
         if (returnSoftmaxLse != 0) {
             if (isTND) {
-                lseShape->SetDimNum(2);
-                lseShape->SetDim(0, seqLenQ);
-                lseShape->SetDim(1, numHeadsQ);
+                lseShape->SetDimNum(DIM_NUM_2);
+                lseShape->SetDim(DIM_0, seqLenQ);
+                lseShape->SetDim(DIM_1, numHeadsQ);
             } else {
-                lseShape->SetDimNum(3);
-                lseShape->SetDim(0, batchSize);
-                lseShape->SetDim(1, numHeadsQ);
-                lseShape->SetDim(2, seqLenQ);
+                lseShape->SetDimNum(DIM_NUM_3);
+                lseShape->SetDim(DIM_0, batchSize);
+                lseShape->SetDim(DIM_1, numHeadsQ);
+                lseShape->SetDim(DIM_2, seqLenQ);
             }
         } else {
-            lseShape->SetDimNum(1);
-            lseShape->SetDim(0, 0);
+            lseShape->SetDimNum(DIM_NUM_1);
+            lseShape->SetDim(DIM_0, 0);
         }
     }
 

@@ -23,6 +23,8 @@
 
 // using namespace MQFA;
 namespace BaseApi {
+constexpr uint32_t MQFA_DOUBLE_BUFFER_NUM = 2U;
+constexpr uint32_t MQFA_SHAPE_DIM_2 = 2U;
 struct TaskInfo {
     uint32_t bIdx;
     uint32_t n2Idx;
@@ -270,8 +272,10 @@ protected:
     }
     __aicore__ inline void CopyLseIn(uint32_t startRow, uint32_t dealRowCount, uint64_t baseOffset, uint32_t cntM)
     {
-        LocalTensor<T> lseSum = cntM % 2 == 0 ? fdSumBuf1.ReinterpretCast<T>() : fdSumBuf2.ReinterpretCast<T>();
-        LocalTensor<T> lseMax = cntM % 2 == 0 ? fdMaxBuf1.ReinterpretCast<T>() : fdMaxBuf2.ReinterpretCast<T>();
+        LocalTensor<T> lseSum =
+            cntM % MQFA_DOUBLE_BUFFER_NUM == 0 ? fdSumBuf1.ReinterpretCast<T>() : fdSumBuf2.ReinterpretCast<T>();
+        LocalTensor<T> lseMax =
+            cntM % MQFA_DOUBLE_BUFFER_NUM == 0 ? fdMaxBuf1.ReinterpretCast<T>() : fdMaxBuf2.ReinterpretCast<T>();
 
         uint64_t combineLseOffset = (baseOffset + startRow) * FP32_BLOCK_ELEMENT_NUM;
         uint64_t combineLoopOffset = mBaseSize * FP32_BLOCK_ELEMENT_NUM;
@@ -288,10 +292,12 @@ protected:
     __aicore__ inline void ComputeScaleValue(LocalTensor<T>& lseExp, uint32_t dealRowCount,
                                              uint32_t actualCombineLoopSize, uint32_t cntM, uint32_t startRow)
     {
-        LocalTensor<T> lseSum = cntM % 2 == 0 ? fdSumBuf1.ReinterpretCast<T>() : fdSumBuf2.ReinterpretCast<T>();
-        LocalTensor<T> lseMax = cntM % 2 == 0 ? fdMaxBuf1.ReinterpretCast<T>() : fdMaxBuf2.ReinterpretCast<T>();
-        LocalTensor<T> lseMaxUb =
-            cntM % 2 == 0 ? fdLseMaxUbBuf1.ReinterpretCast<T>() : fdLseMaxUbBuf2.ReinterpretCast<T>();
+        LocalTensor<T> lseSum =
+            cntM % MQFA_DOUBLE_BUFFER_NUM == 0 ? fdSumBuf1.ReinterpretCast<T>() : fdSumBuf2.ReinterpretCast<T>();
+        LocalTensor<T> lseMax =
+            cntM % MQFA_DOUBLE_BUFFER_NUM == 0 ? fdMaxBuf1.ReinterpretCast<T>() : fdMaxBuf2.ReinterpretCast<T>();
+        LocalTensor<T> lseMaxUb = cntM % MQFA_DOUBLE_BUFFER_NUM == 0 ? fdLseMaxUbBuf1.ReinterpretCast<T>() :
+                                                                       fdLseMaxUbBuf2.ReinterpretCast<T>();
 
         LocalTensor<T> maxLseUb = fdLseUbBuf.ReinterpretCast<T>();
         FaVectorApi::ComputeScaleValue_VF_FD<T, T, SinkInjectStage::AT_FA_PROLOGUE>(
@@ -378,7 +384,7 @@ protected:
         }
         if constexpr (!POST_QUANT) {
             uint32_t shapeArray[] = {dealRowCount, (uint32_t)constInfo.dSizeV};
-            tmpBmm2ResCastTensor.SetShapeInfo(ShapeInfo(2, shapeArray, DataFormat::ND));
+            tmpBmm2ResCastTensor.SetShapeInfo(ShapeInfo(MQFA_SHAPE_DIM_2, shapeArray, DataFormat::ND));
             if constexpr (IsSameType<OUTPUT_T, bfloat16_t>::value) { // bf16 采取四舍六入五成双模式
                 Cast(tmpBmm2ResCastTensor, accumOutLocal, AscendC::RoundMode::CAST_RINT,
                      dealRowCount * this->dSizeV_Align);
@@ -454,8 +460,8 @@ protected:
             constInfo.sparseMode != fa_base_vector_gs1::ALL_MASK) {
             return;
         }
-        LocalTensor<T> lseMaxUb =
-            cntM % 2 == 0 ? fdLseMaxUbBuf1.ReinterpretCast<T>() : fdLseMaxUbBuf2.ReinterpretCast<T>();
+        LocalTensor<T> lseMaxUb = cntM % MQFA_DOUBLE_BUFFER_NUM == 0 ? fdLseMaxUbBuf1.ReinterpretCast<T>() :
+                                                                       fdLseMaxUbBuf2.ReinterpretCast<T>();
 
         // 这里要找到lseMaxUb 最大值为-inf 与 attenOutUb的对应位置之间的关系
         // 由于到这里的lseMaxUb 和 attenOutUb都是经过偏移后的，所以offset = 0
@@ -499,16 +505,18 @@ public:
 
             LocalTensor<T> lseExp = fdLseExpBuf.ReinterpretCast<T>();
             LocalTensor<T> reduceOut = fdReduceBuf.ReinterpretCast<T>();
-            Mutex::Lock<PIPE_MTE2>(SYNC_LSE_MAX_SUM_BUF1_FLAG + reduceMLoop % 2);
+            Mutex::Lock<PIPE_MTE2>(SYNC_LSE_MAX_SUM_BUF1_FLAG + reduceMLoop % MQFA_DOUBLE_BUFFER_NUM);
             CopyLseIn(startRow, actualGSplitSize, taskOffset, reduceMLoop);
-            Mutex::Unlock<PIPE_MTE2>(SYNC_LSE_MAX_SUM_BUF1_FLAG + reduceMLoop % 2);
-            Mutex::Lock<PIPE_V>(SYNC_LSE_MAX_SUM_BUF1_FLAG + reduceMLoop % 2);
+            Mutex::Unlock<PIPE_MTE2>(SYNC_LSE_MAX_SUM_BUF1_FLAG + reduceMLoop % MQFA_DOUBLE_BUFFER_NUM);
+            Mutex::Lock<PIPE_V>(SYNC_LSE_MAX_SUM_BUF1_FLAG + reduceMLoop % MQFA_DOUBLE_BUFFER_NUM);
             for (uint32_t preLoadIdx = 0; preLoadIdx < preLoadNum; preLoadIdx++) {
-                LocalTensor<T> mm2Res = ((reduceGlobaLoop + preLoadIdx) % 2) == 0 ? fdMm2ResBuf1.ReinterpretCast<T>() :
-                                                                                    fdMm2ResBuf2.ReinterpretCast<T>();
-                Mutex::Lock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + (reduceGlobaLoop + preLoadIdx) % 2);
+                LocalTensor<T> mm2Res = ((reduceGlobaLoop + preLoadIdx) % MQFA_DOUBLE_BUFFER_NUM) == 0 ?
+                                            fdMm2ResBuf1.ReinterpretCast<T>() :
+                                            fdMm2ResBuf2.ReinterpretCast<T>();
+                Mutex::Lock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + (reduceGlobaLoop + preLoadIdx) % MQFA_DOUBLE_BUFFER_NUM);
                 CopyAccumOutIn(mm2Res, preLoadIdx, taskOffset + startRow, actualGSplitSize);
-                Mutex::Unlock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + (reduceGlobaLoop + preLoadIdx) % 2);
+                Mutex::Unlock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG +
+                                         (reduceGlobaLoop + preLoadIdx) % MQFA_DOUBLE_BUFFER_NUM);
             }
             Mutex::Lock<PIPE_V>(SYNC_LSEOUTPUT_BUF_FLAG);
             ComputeScaleValue(lseExp, actualGSplitSize, taskInfo.actualCombineLoopSize, reduceMLoop, startRow);
@@ -540,18 +548,19 @@ public:
                 }
                 Mutex::Unlock<PIPE_MTE3>(SYNC_LSEOUTPUT_BUF_FLAG);
             }
-            Mutex::Unlock<PIPE_V>(SYNC_LSE_MAX_SUM_BUF1_FLAG + reduceMLoop % 2);
+            Mutex::Unlock<PIPE_V>(SYNC_LSE_MAX_SUM_BUF1_FLAG + reduceMLoop % MQFA_DOUBLE_BUFFER_NUM);
             for (uint32_t i = 0; i < taskInfo.actualCombineLoopSize; i++) {
-                LocalTensor<T> mm2Res =
-                    reduceGlobaLoop % 2 == 0 ? fdMm2ResBuf1.ReinterpretCast<T>() : fdMm2ResBuf2.ReinterpretCast<T>();
+                LocalTensor<T> mm2Res = reduceGlobaLoop % MQFA_DOUBLE_BUFFER_NUM == 0 ?
+                                            fdMm2ResBuf1.ReinterpretCast<T>() :
+                                            fdMm2ResBuf2.ReinterpretCast<T>();
                 if (i >= preLoadNum) {
-                    Mutex::Lock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + reduceGlobaLoop % 2);
+                    Mutex::Lock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + reduceGlobaLoop % MQFA_DOUBLE_BUFFER_NUM);
                     CopyAccumOutIn(mm2Res, i, taskOffset + startRow, actualGSplitSize);
-                    Mutex::Unlock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + reduceGlobaLoop % 2);
+                    Mutex::Unlock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + reduceGlobaLoop % MQFA_DOUBLE_BUFFER_NUM);
                 }
-                Mutex::Lock<PIPE_V>(SYNC_MM2RES_BUF1_FLAG + reduceGlobaLoop % 2);
+                Mutex::Lock<PIPE_V>(SYNC_MM2RES_BUF1_FLAG + reduceGlobaLoop % MQFA_DOUBLE_BUFFER_NUM);
                 ReduceFinalRes(reduceOut, mm2Res, lseExp, i, actualGSplitSize);
-                Mutex::Unlock<PIPE_V>(SYNC_MM2RES_BUF1_FLAG + reduceGlobaLoop % 2);
+                Mutex::Unlock<PIPE_V>(SYNC_MM2RES_BUF1_FLAG + reduceGlobaLoop % MQFA_DOUBLE_BUFFER_NUM);
                 reduceGlobaLoop += 1;
             }
             CopyFinalResOut(reduceOut, startRow, actualGSplitSize, reduceMLoop);

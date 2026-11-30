@@ -18,7 +18,7 @@ namespace mixed_quant_flash_attn {
 namespace fa_tiling_util {
 
 constexpr int64_t MAX_SEQ_LEN_DEFAULT = 2147483647;
-// layout 枚举值，与 FaLayout 一致，供外部算子使用
+// layout 枚举值，与 FaLayout 的 BSND/BNSD/TND 取值一致，供 host tiling 与 aicpu metadata 共用
 constexpr uint32_t LAYOUT_BSH = 0;
 constexpr uint32_t LAYOUT_BSND = 0;
 constexpr uint32_t LAYOUT_BNSD = 1;
@@ -43,7 +43,7 @@ constexpr uint32_t DSIZE_256 = 256;
  * @param maskMode   mask 模式（0/2/4 等）
  * @param winLeft    左侧窗口
  * @param winRight   右侧窗口
- * @param qLayout    Q 的 layout（使用 LAYOUT_BSH / LAYOUT_BSND / LAYOUT_TND 等）
+ * @param qLayout    Q 的 layout（使用 LAYOUT_BSH / LAYOUT_BSND / LAYOUT_BNSD / LAYOUT_TND 等）
  * @param sOuterFactor [out] sOuter 切块大小
  * @param sInnerFactor [out] sInner 切块大小
  */
@@ -52,13 +52,13 @@ inline void AdjustSinnerAndSouter(uint32_t vHeadDim, uint32_t gSize, int64_t max
                                   uint32_t& sOuterFactor, uint32_t& sInnerFactor)
 {
     if (maxSeqQ != -1) {
-        if (maxSeqQ * gSize <= 32) {
+        if (maxSeqQ * gSize <= SOUTER_32) {
             sOuterFactor = SOUTER_32;
             sInnerFactor = SINNER_512;
-        } else if (maxSeqQ * gSize <= 48) {
+        } else if (maxSeqQ * gSize <= SOUTER_48) {
             sOuterFactor = SOUTER_48;
             sInnerFactor = SINNER_512;
-        } else if (maxSeqQ * gSize <= 64) {
+        } else if (maxSeqQ * gSize <= SOUTER_64) {
             sOuterFactor = SOUTER_64;
             sInnerFactor = SINNER_512;
         } else {

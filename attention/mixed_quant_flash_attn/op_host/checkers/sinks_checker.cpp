@@ -49,10 +49,10 @@ ge::graphStatus SinksChecker::CheckSinglePara(const FaTilingInfo& faInfo)
 
     const auto& shape = faInfo.opParamInfo.sinks.tensor->GetStorageShape();
     OP_CHECK_IF(
-        shape.GetDimNum() != 1,
+        shape.GetDimNum() != DIM_NUM_1,
         OP_LOGE_FOR_INVALID_SHAPEDIM(faInfo.opName, "sinks", (std::to_string(shape.GetDimNum()) + "D").c_str(), "1D"),
         return ge::GRAPH_FAILED);
-    OP_CHECK_IF(shape.GetDim(0) != faInfo.n1Size,
+    OP_CHECK_IF(shape.GetDim(DIM_0) != faInfo.n1Size,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "sinks", GetShapeStr(shape).c_str(),
                     ("When layout_q is " + LayoutToSerialString(faInfo.qLayout) +

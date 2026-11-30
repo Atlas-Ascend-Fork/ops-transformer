@@ -47,6 +47,9 @@ public:
     static constexpr bool PAGE_ATTENTION = CubeBlockType::PAGE_ATTENTION;
     static constexpr LayOutTypeEnum LAYOUT_Q = CubeBlockType::LAYOUT_Q;
     static constexpr LayOutTypeEnum LAYOUT_KV = CubeBlockType::LAYOUT_Q;
+    static constexpr uint32_t ALIGN_32_MASK = 31U;
+    static constexpr uint32_t ALIGN_32_SHIFT = 5U;
+    static constexpr uint32_t HALF_SHIFT = 1U;
     using Q_T = typename CubeBlockType::Q_T;
     using SOFTMAX_OUT_T = typename CubeBlockType::SOFTMAX_OUT_T;
     using MM_T = typename CubeBlockType::MM_T;
@@ -665,8 +668,8 @@ public:
         info.isLastS2Loop = (s2Cur + 1 == curS2End);
 
         if constexpr (USE_DN) {
-            info.actMSizeAlign32 = (info.actMSize + 31) >> 5 << 5;
-            info.actVecMSize = info.actMSize <= 16 ? info.actMSize : (info.actMSizeAlign32 >> 1);
+            info.actMSizeAlign32 = (info.actMSize + ALIGN_32_MASK) >> ALIGN_32_SHIFT << ALIGN_32_SHIFT;
+            info.actVecMSize = info.actMSize <= 16 ? info.actMSize : (info.actMSizeAlign32 >> HALF_SHIFT);
         } else {
             info.actVecMSize = info.actMSize;
         }

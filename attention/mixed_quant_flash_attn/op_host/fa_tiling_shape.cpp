@@ -146,7 +146,7 @@ int64_t FaTilingShape::GetAxisNum(const FaAxis& axis) const
 
 ge::graphStatus FaTilingShape::CheckHasAxis(const FaAxis& axis, const std::string& funcName) const
 {
-    if (shape_.GetDimNum() == 0) {
+    if (shape_.GetDimNum() == DIM_NUM_0) {
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName_, name_, "0",
                                                  ("The shape dim of " + name_ + " must be greater than 0").c_str());
         return ge::GRAPH_FAILED;

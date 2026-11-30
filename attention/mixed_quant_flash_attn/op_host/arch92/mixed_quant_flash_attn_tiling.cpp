@@ -32,6 +32,9 @@ namespace optiling {
 namespace mixed_quant_flash_attn {
 constexpr uint64_t PRE_LOAD_NUM_GQA_ARCH35 = 3;
 
+constexpr uint64_t ATTEN_MASK_2D_DIM_NUM = 2;
+constexpr uint64_t ATTEN_MASK_S1_DIM_OFFSET = 2;
+
 namespace {
 // 从gert::Stride安全取指定轴的stride
 uint64_t GetSafeStride(const gert::Stride* strides, uint32_t axisIdx)
@@ -287,11 +290,12 @@ void MixedQuantFlashAttnTilingImpl::ComputeTilingData()
         uint64_t maskDimNum = faInfo_->opParamInfo.attnMask.tensor->GetStorageShape().GetDimNum();
         uint64_t maskS1Size = 2048;
         uint64_t maskS2Size = 2048;
-        if (maskDimNum != 2 || faInfo_->s1Size == 1) {
-            maskBatch = faInfo_->opParamInfo.attnMask.tensor->GetStorageShape().GetDim(0);
+        if (maskDimNum != ATTEN_MASK_2D_DIM_NUM || faInfo_->s1Size == 1) {
+            maskBatch = faInfo_->opParamInfo.attnMask.tensor->GetStorageShape().GetDim(DIM_0);
         }
         maskS2Size = faInfo_->opParamInfo.attnMask.tensor->GetStorageShape().GetDim(maskDimNum - 1);
-        maskS1Size = faInfo_->opParamInfo.attnMask.tensor->GetStorageShape().GetDim(maskDimNum - 2);
+        maskS1Size =
+            faInfo_->opParamInfo.attnMask.tensor->GetStorageShape().GetDim(maskDimNum - ATTEN_MASK_S1_DIM_OFFSET);
         tilingData_.baseTiling.mixedQuantFlashAttnAttenMaskParams.attenMaskBatch = maskBatch;
         tilingData_.baseTiling.mixedQuantFlashAttnAttenMaskParams.attenMaskS1Size = maskS1Size;
         tilingData_.baseTiling.mixedQuantFlashAttnAttenMaskParams.attenMaskS2Size = maskS2Size;
@@ -299,11 +303,14 @@ void MixedQuantFlashAttnTilingImpl::ComputeTilingData()
 
     if (faInfo_->pageAttentionFlag) {
         if (faInfo_->kvLayout == FaLayout::PA_BBND) {
-            tilingData_.baseTiling.mixedQuantFlashAttnPageAttentionParams.paLayoutType = 1;
+            tilingData_.baseTiling.mixedQuantFlashAttnPageAttentionParams.paLayoutType =
+                static_cast<uint8_t>(PaLayoutType::BBND);
         } else if (faInfo_->kvLayout == FaLayout::PA_BNBD) {
-            tilingData_.baseTiling.mixedQuantFlashAttnPageAttentionParams.paLayoutType = 0;
+            tilingData_.baseTiling.mixedQuantFlashAttnPageAttentionParams.paLayoutType =
+                static_cast<uint8_t>(PaLayoutType::BNBD);
         } else if (faInfo_->kvLayout == FaLayout::PA_NZ) {
-            tilingData_.baseTiling.mixedQuantFlashAttnPageAttentionParams.paLayoutType = 2;
+            tilingData_.baseTiling.mixedQuantFlashAttnPageAttentionParams.paLayoutType =
+                static_cast<uint8_t>(PaLayoutType::NZ);
         }
     }
 
@@ -377,7 +384,7 @@ void MixedQuantFlashAttnTilingImpl::SetFATilingData()
     tilingData_.baseTiling.mixedQuantFlashAttnPageAttentionParams.blockSize = faInfo_->blockSize;
     uint32_t maxBlockNumPerBatch = 0;
     if (faInfo_->pageAttentionFlag) {
-        maxBlockNumPerBatch = faInfo_->opParamInfo.blockTable.tensor->GetStorageShape().GetDim(1);
+        maxBlockNumPerBatch = faInfo_->opParamInfo.blockTable.tensor->GetStorageShape().GetDim(DIM_1);
     }
     tilingData_.baseTiling.mixedQuantFlashAttnPageAttentionParams.maxBlockNumPerBatch = maxBlockNumPerBatch;
     const uint32_t kvN2AxisIdx = (faInfo_->kvLayout == FaLayout::PA_BBND) ? 2U : 1U;

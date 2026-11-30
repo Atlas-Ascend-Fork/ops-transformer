@@ -81,6 +81,12 @@ struct MixedQuantFlashAttnStridesParams {
     uint64_t n2Stride = 0; // kv_head_num轴(1轴)stride，单位：元素；0表示按连续处理
 };
 
+enum class PaLayoutType : uint8_t {
+    BNBD = 0,
+    BBND = 1,
+    NZ = 2
+};
+
 struct MixedQuantFlashAttnPageAttentionParams {
     uint8_t paLayoutType;
     uint32_t blockSize;

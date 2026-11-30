@@ -75,9 +75,17 @@ public:
 
 #define MOD2(x) ((x) & 1)
 
+constexpr uint16_t ALIGN_64_MASK = 63U;
+constexpr uint16_t ALIGN_64_SHIFT = 6U;
+constexpr size_t LAYOUT_TUPLE_IDX_0 = 0;
+constexpr size_t LAYOUT_TUPLE_IDX_1 = 1;
+constexpr size_t LAYOUT_TUPLE_IDX_2 = 2;
+constexpr size_t LAYOUT_TUPLE_IDX_3 = 3;
+constexpr size_t LAYOUT_TUPLE_IDX_4 = 4;
+
 __aicore__ constexpr uint16_t Align64Func(uint16_t data)
 {
-    return (data + 63) >> 6 << 6;
+    return (data + ALIGN_64_MASK) >> ALIGN_64_SHIFT << ALIGN_64_SHIFT;
 }
 
 template <>
@@ -163,37 +171,37 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_ANTIQ_BnNDBs, ACTLEN_T> {
 
     __aicore__ inline uint64_t GetStrideBlockNum()
     {
-        return AscendC::Std::get<0>(gmLayout.stride);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_0>(gmLayout.stride);
     }
 
     __aicore__ inline uint64_t GetStrideN2()
     {
-        return AscendC::Std::get<1>(gmLayout.stride);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_1>(gmLayout.stride);
     }
 
     __aicore__ inline uint64_t GetStrideD()
     {
-        return AscendC::Std::get<3>(gmLayout.stride);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_3>(gmLayout.stride);
     }
 
     __aicore__ inline uint64_t GetStrideBlockSize()
     {
-        return AscendC::Std::get<2>(gmLayout.stride);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_2>(gmLayout.stride);
     }
 
     __aicore__ inline uint64_t GetN2()
     {
-        return AscendC::Std::get<0>(gmLayout.shape);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_0>(gmLayout.shape);
     }
 
     __aicore__ inline uint64_t GetD()
     {
-        return AscendC::Std::get<1>(gmLayout.shape);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_1>(gmLayout.shape);
     }
 
     __aicore__ inline uint64_t GetBlockSize()
     {
-        return AscendC::Std::get<2>(gmLayout.shape);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_2>(gmLayout.shape);
     }
 };
 
@@ -216,42 +224,42 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_ANTIQ_BNDS, ACTLEN_T> {
 
     __aicore__ inline uint64_t GetStrideB()
     {
-        return AscendC::Std::get<0>(gmLayout.stride);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_0>(gmLayout.stride);
     }
 
     __aicore__ inline uint64_t GetStrideN2()
     {
-        return AscendC::Std::get<1>(gmLayout.stride);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_1>(gmLayout.stride);
     }
 
     __aicore__ inline uint64_t GetStrideD()
     {
-        return AscendC::Std::get<2>(gmLayout.stride);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_2>(gmLayout.stride);
     }
 
     __aicore__ inline uint64_t GetStrideS2()
     {
-        return AscendC::Std::get<3>(gmLayout.stride);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_3>(gmLayout.stride);
     }
 
     __aicore__ inline uint32_t GetDimB()
     {
-        return AscendC::Std::get<0>(gmLayout.shape);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_0>(gmLayout.shape);
     }
 
     __aicore__ inline uint32_t GetDimN2()
     {
-        return AscendC::Std::get<1>(gmLayout.shape);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_1>(gmLayout.shape);
     }
 
     __aicore__ inline uint32_t GetDimD()
     {
-        return AscendC::Std::get<2>(gmLayout.shape);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_2>(gmLayout.shape);
     }
 
     __aicore__ inline uint32_t GetDimS2()
     {
-        return AscendC::Std::get<3>(gmLayout.shape);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_3>(gmLayout.shape);
     }
 };
 
@@ -285,47 +293,47 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_V_SCALE_PA_NZ, ACTLEN_T> 
 
     __aicore__ inline uint64_t GetStrideBlockNum()
     {
-        return AscendC::Std::get<0>(gmLayout.stride);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_0>(gmLayout.stride);
     }
 
     __aicore__ inline uint64_t GetStrideN2()
     {
-        return AscendC::Std::get<1>(gmLayout.stride);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_1>(gmLayout.stride);
     }
 
     __aicore__ inline uint64_t GetStrideD1()
     {
-        return AscendC::Std::get<2>(gmLayout.stride);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_2>(gmLayout.stride);
     }
 
     __aicore__ inline uint64_t GetStrideBS1()
     {
-        return AscendC::Std::get<3>(gmLayout.stride);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_3>(gmLayout.stride);
     }
 
     __aicore__ inline uint64_t GetStrideD0BS0()
     {
-        return AscendC::Std::get<4>(gmLayout.stride);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_4>(gmLayout.stride);
     }
 
     __aicore__ inline uint64_t GetN2()
     {
-        return AscendC::Std::get<0>(gmLayout.shape);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_0>(gmLayout.shape);
     }
 
     __aicore__ inline uint64_t GetD1()
     {
-        return AscendC::Std::get<1>(gmLayout.shape);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_1>(gmLayout.shape);
     }
 
     __aicore__ inline uint64_t GetBS1()
     {
-        return AscendC::Std::get<2>(gmLayout.shape);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_2>(gmLayout.shape);
     }
 
     __aicore__ inline uint64_t GetD0BS0()
     {
-        return AscendC::Std::get<3>(gmLayout.shape);
+        return AscendC::Std::get<LAYOUT_TUPLE_IDX_3>(gmLayout.shape);
     }
 
     __aicore__ inline uint64_t GetBlockSize()

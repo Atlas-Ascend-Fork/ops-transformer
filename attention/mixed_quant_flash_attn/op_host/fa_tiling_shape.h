@@ -52,7 +52,7 @@ struct FaTilingShapeCompareParam {
 {
     std::ostringstream oss;
     oss << "[";
-    if (shape.GetDimNum() > 0) {
+    if (shape.GetDimNum() > DIM_NUM_0) {
         for (size_t i = 0; i < shape.GetDimNum() - 1; ++i) {
             oss << shape.GetDim(i) << ", ";
         }

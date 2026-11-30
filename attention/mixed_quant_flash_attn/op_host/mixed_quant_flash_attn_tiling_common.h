@@ -10,7 +10,7 @@
 
 /*!
  * \file mixed_quant_flash_attn_tiling_common.h
- * \brief MixedQuantFlashAttn编译期信息结构体，由TilingParse阶段填充并缓存
+ * \brief MixedQuantFlashAttn Host 公共常量与编译期信息结构，供 tiling 与 infershape 共用
  */
 
 #pragma once
@@ -20,6 +20,24 @@
 
 namespace optiling {
 namespace mixed_quant_flash_attn {
+
+// 轴索引
+constexpr uint32_t DIM_0 = 0;
+constexpr uint32_t DIM_1 = 1;
+constexpr uint32_t DIM_2 = 2;
+constexpr uint32_t DIM_3 = 3;
+constexpr uint32_t DIM_4 = 4;
+constexpr uint32_t DIM_5 = 5;
+
+// 轴数量
+constexpr uint32_t DIM_NUM_0 = 0;
+constexpr uint32_t DIM_NUM_1 = 1;
+constexpr uint32_t DIM_NUM_2 = 2;
+constexpr uint32_t DIM_NUM_3 = 3;
+constexpr uint32_t DIM_NUM_4 = 4;
+constexpr uint32_t DIM_NUM_5 = 5;
+constexpr uint32_t DIM_NUM_6 = 6;
+
 struct MixedQuantFlashAttnCompileInfo {
     uint32_t aivNum;
     uint32_t aicNum;

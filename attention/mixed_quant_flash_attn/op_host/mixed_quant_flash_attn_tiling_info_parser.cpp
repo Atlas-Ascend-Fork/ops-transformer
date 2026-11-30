@@ -19,6 +19,7 @@
 #include "log/error_code.h"
 #include "err/ops_err.h"
 #include "mixed_quant_flash_attn_tiling_info_parser.h"
+#include "mixed_quant_flash_attn_tiling_common.h"
 
 using std::map;
 using std::pair;
@@ -35,23 +36,23 @@ bool IsEmptyShape(const gert::StorageShape* shape, FaLayout layout)
     if (shape == nullptr) {
         return false;
     }
-    if (layout == FaLayout::BSND && shape->GetStorageShape().GetDimNum() == 4U) {
-        return shape->GetStorageShape().GetDim(0) * shape->GetStorageShape().GetDim(1) == 0;
+    if (layout == FaLayout::BSND && shape->GetStorageShape().GetDimNum() == DIM_NUM_4) {
+        return shape->GetStorageShape().GetDim(DIM_0) * shape->GetStorageShape().GetDim(DIM_1) == 0;
     }
-    if (layout == FaLayout::BNSD && shape->GetStorageShape().GetDimNum() == 4U) {
-        return shape->GetStorageShape().GetDim(0) * shape->GetStorageShape().GetDim(2) == 0;
+    if (layout == FaLayout::BNSD && shape->GetStorageShape().GetDimNum() == DIM_NUM_4) {
+        return shape->GetStorageShape().GetDim(DIM_0) * shape->GetStorageShape().GetDim(DIM_2) == 0;
     }
-    if (layout == FaLayout::TND && shape->GetStorageShape().GetDimNum() == 3U) {
-        return shape->GetStorageShape().GetDim(0) == 0;
+    if (layout == FaLayout::TND && shape->GetStorageShape().GetDimNum() == DIM_NUM_3) {
+        return shape->GetStorageShape().GetDim(DIM_0) == 0;
     }
-    if (layout == FaLayout::PA_NZ && shape->GetStorageShape().GetDimNum() == 5U) {
-        return shape->GetStorageShape().GetDim(0) == 0;
+    if (layout == FaLayout::PA_NZ && shape->GetStorageShape().GetDimNum() == DIM_NUM_5) {
+        return shape->GetStorageShape().GetDim(DIM_0) == 0;
     }
-    if (layout == FaLayout::PA_BBND && shape->GetStorageShape().GetDimNum() == 4U) {
-        return shape->GetStorageShape().GetDim(0) == 0;
+    if (layout == FaLayout::PA_BBND && shape->GetStorageShape().GetDimNum() == DIM_NUM_4) {
+        return shape->GetStorageShape().GetDim(DIM_0) == 0;
     }
-    if (layout == FaLayout::PA_BNBD && shape->GetStorageShape().GetDimNum() == 4U) {
-        return shape->GetStorageShape().GetDim(0) == 0;
+    if (layout == FaLayout::PA_BNBD && shape->GetStorageShape().GetDimNum() == DIM_NUM_4) {
+        return shape->GetStorageShape().GetDim(DIM_0) == 0;
     }
     return false;
 }
@@ -59,25 +60,25 @@ bool IsEmptyShape(const gert::StorageShape* shape, FaLayout layout)
 ge::graphStatus GetQLogicalAxes(const gert::Shape& shape, FaLayout layout, int64_t& b, int64_t& n, int64_t& s,
                                 int64_t& d)
 {
-    if (layout == FaLayout::BSND && shape.GetDimNum() == 4U) {
-        b = shape.GetDim(0);
-        s = shape.GetDim(1);
-        n = shape.GetDim(2);
-        d = shape.GetDim(3);
+    if (layout == FaLayout::BSND && shape.GetDimNum() == DIM_NUM_4) {
+        b = shape.GetDim(DIM_0);
+        s = shape.GetDim(DIM_1);
+        n = shape.GetDim(DIM_2);
+        d = shape.GetDim(DIM_3);
         return ge::GRAPH_SUCCESS;
     }
-    if (layout == FaLayout::BNSD && shape.GetDimNum() == 4U) {
-        b = shape.GetDim(0);
-        n = shape.GetDim(1);
-        s = shape.GetDim(2);
-        d = shape.GetDim(3);
+    if (layout == FaLayout::BNSD && shape.GetDimNum() == DIM_NUM_4) {
+        b = shape.GetDim(DIM_0);
+        n = shape.GetDim(DIM_1);
+        s = shape.GetDim(DIM_2);
+        d = shape.GetDim(DIM_3);
         return ge::GRAPH_SUCCESS;
     }
-    if (layout == FaLayout::TND && shape.GetDimNum() == 3U) {
+    if (layout == FaLayout::TND && shape.GetDimNum() == DIM_NUM_3) {
         b = 0;
-        s = shape.GetDim(0);
-        n = shape.GetDim(1);
-        d = shape.GetDim(2);
+        s = shape.GetDim(DIM_0);
+        n = shape.GetDim(DIM_1);
+        d = shape.GetDim(DIM_2);
         return ge::GRAPH_SUCCESS;
     }
     return ge::GRAPH_FAILED;
@@ -323,13 +324,15 @@ void FaInfoParser::GetMaskParams()
 
 ge::graphStatus FaInfoParser::GetQuantModeInfo()
 {
-    quantMode_ = (opParamInfo_.quantComputeMode == nullptr) ? 1 : *opParamInfo_.quantComputeMode;
-    OP_CHECK_IF(quantMode_ != 1 && quantMode_ != 2,
-                OP_LOGE_FOR_INVALID_VALUE(opName_, "quant_mode", std::to_string(quantMode_).c_str(), "1 or 2"),
-                return ge::GRAPH_FAILED);
+    quantMode_ = (opParamInfo_.quantComputeMode == nullptr) ? QUANT_MODE_A16C4_KV_MXFP4_SOFTMAX_FP32 :
+                                                              *opParamInfo_.quantComputeMode;
+    OP_CHECK_IF(
+        quantMode_ != QUANT_MODE_A16C4_KV_MXFP4_SOFTMAX_FP32 && quantMode_ != QUANT_MODE_A16C4_KV_HIF4_SOFTMAX_FP32,
+        OP_LOGE_FOR_INVALID_VALUE(opName_, "quant_mode", std::to_string(quantMode_).c_str(), "1 or 2"),
+        return ge::GRAPH_FAILED);
 
-    faQuantMode_ =
-        (quantMode_ == 2) ? FaQuantMode::A16C4_KV_HIF4_SOFTMAX_FP32 : FaQuantMode::A16C4_KV_MXFP4_SOFTMAX_FP32;
+    faQuantMode_ = (quantMode_ == QUANT_MODE_A16C4_KV_HIF4_SOFTMAX_FP32) ? FaQuantMode::A16C4_KV_HIF4_SOFTMAX_FP32 :
+                                                                           FaQuantMode::A16C4_KV_MXFP4_SOFTMAX_FP32;
     return ge::GRAPH_SUCCESS;
 }
 
@@ -466,11 +469,11 @@ ge::graphStatus FaInfoParser::GetMaxBlockNumPerBatch()
             opName_, "block_table", "When PagedAttention is used in mixed quant mode, block_table cannot be empty"),
         return ge::GRAPH_FAILED);
     const gert::Shape& blockTableShape = opParamInfo_.blockTable.tensor->GetStorageShape();
-    OP_CHECK_IF(blockTableShape.GetDimNum() < 2 || blockTableShape.GetDim(1) <= 0,
+    OP_CHECK_IF(blockTableShape.GetDimNum() < DIM_NUM_2 || blockTableShape.GetDim(DIM_1) <= 0,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName_, "block_table", ToString(blockTableShape).c_str(),
                                                       "The size of the 1st axis must be greater than 0"),
                 return ge::GRAPH_FAILED);
-    maxBlockNumPerBatch_ = blockTableShape.GetDim(1);
+    maxBlockNumPerBatch_ = blockTableShape.GetDim(DIM_1);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -704,7 +707,7 @@ ge::graphStatus FaInfoParser::Parse(FaTilingInfo& faInfo)
     sinksFlag_ = opParamInfo_.sinks.tensor != nullptr;
     if (sinksFlag_) {
         const auto& sinksShape = opParamInfo_.sinks.tensor->GetStorageShape();
-        sinksFlag_ = !(sinksShape.GetDimNum() == 1U && sinksShape.GetDim(0) == 0);
+        sinksFlag_ = !(sinksShape.GetDimNum() == DIM_NUM_1 && sinksShape.GetDim(DIM_0) == 0);
     }
     if (emptyTensorFlag_) {
         SetFaShape();

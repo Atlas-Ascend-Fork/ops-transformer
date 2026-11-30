@@ -38,6 +38,14 @@ using namespace regbaseutil;
 using namespace fa_base_vector_gs1;
 
 namespace BaseApi {
+constexpr uint32_t MQFA_S2_SIZE_64 = 64U;
+constexpr uint32_t MQFA_S2_SIZE_128 = 128U;
+constexpr uint32_t MQFA_S2_SIZE_256 = 256U;
+constexpr uint32_t MQFA_S2_SIZE_512 = 512U;
+constexpr uint32_t MQFA_BMM2_BLOCK_COUNT_SHIFT = 2U;
+constexpr uint32_t MQFA_DATA_BLOCK_BYTES = 32U;
+constexpr uint32_t MQFA_DATA_BLOCK_SHIFT = 5U;
+constexpr uint32_t MQFA_SOFTMAX_API_BUF_BYTES = 512U;
 // Remove the sink seed only for lanes whose query has no visible KV.
 template <bool GS1>
 __simd_vf__ inline void MaskInvalidSinkRows(__ubuf__ float* maxUb, __ubuf__ float* sumUb, uint32_t start,
@@ -464,7 +472,7 @@ public:
                 actCopyCount = actCopyCount << 1;
                 for (uint16_t i = 0; i < actCopyCount; i++) {
                     struct DataCopyParams Bmm2DataCopyParamsForP;
-                    Bmm2DataCopyParamsForP.blockCount = (s2BaseSize >> 2); // 1为解bank冲突的
+                    Bmm2DataCopyParamsForP.blockCount = (s2BaseSize >> MQFA_BMM2_BLOCK_COUNT_SHIFT); // 1为解bank冲突的
                     Bmm2DataCopyParamsForP.blockLen = 1;
                     Bmm2DataCopyParamsForP.srcStride = 0U;
                     Bmm2DataCopyParamsForP.dstStride = 3U; // 中间空3行，因为4行拼成1行了
@@ -474,7 +482,7 @@ public:
                 }
                 for (uint16_t i = 0; i < actCopyCount; i++) {
                     struct DataCopyParams Bmm2DataCopyParamsForP;
-                    Bmm2DataCopyParamsForP.blockCount = s2BaseSize >> 2;
+                    Bmm2DataCopyParamsForP.blockCount = s2BaseSize >> MQFA_BMM2_BLOCK_COUNT_SHIFT;
                     Bmm2DataCopyParamsForP.blockLen = 1;
                     Bmm2DataCopyParamsForP.srcStride = 0U;
                     Bmm2DataCopyParamsForP.dstStride = 3U; // 中间空3行，因为4行拼成1行了
@@ -646,8 +654,8 @@ public:
     __aicore__ inline void ProcessVec1Nd(LocalTensor<SOFTMAX_OUT_T>& outputBuf, uint32_t l1PBufId,
                                          LocalTensor<MM_OUT_T>& bmm1ResBuf, uint32_t bmm1BufId, RunInfoX runInfo)
     {
-        const bool reuseMaskP =
-            HAS_MASK && mBaseSize == 48 && s2BaseSize == 512 && constInfo.sparseMode == fa_base_vector_gs1::BAND;
+        const bool reuseMaskP = HAS_MASK && mBaseSize == 48 && s2BaseSize == MQFA_S2_SIZE_512 &&
+                                constInfo.sparseMode == fa_base_vector_gs1::BAND;
         auto vec1ResUb = vec1ResBuf[vec1ResId * VEC1_RES_BYTE].template ReinterpretCast<SOFTMAX_OUT_T>();
         bool needMask = false;
         LocalTensor<uint8_t> attenMaskUb;
@@ -696,48 +704,48 @@ public:
         }
 
         if (runInfo.isFirstS2Loop && !initializeFromSink) {
-            if (runInfo.actSingleLoopS2Size == 512 && needMask) {
+            if (runInfo.actSingleLoopS2Size == MQFA_S2_SIZE_512 && needMask) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, false, doubleMBaseSize, s2BaseSize, EQ_512, true,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false, false, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
                     softmaxApiBuf, pScaleUb, runInfo.actVecMSize, runInfo.actSingleLoopS2Size, pseStride, slopes,
                     posShift, static_cast<T>(constInfo.scaleValue), descaleQK, negativeFloatScalar, 0.0F, queryScaleUb,
                     deSCaleKValue);
-            } else if (runInfo.actSingleLoopS2Size == 512 && !needMask) {
+            } else if (runInfo.actSingleLoopS2Size == MQFA_S2_SIZE_512 && !needMask) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, false, doubleMBaseSize, s2BaseSize, EQ_512, false,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false, false, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
                     softmaxApiBuf, pScaleUb, runInfo.actVecMSize, runInfo.actSingleLoopS2Size, pseStride, slopes,
                     posShift, static_cast<T>(constInfo.scaleValue), descaleQK, negativeFloatScalar, 0.0F, queryScaleUb,
                     deSCaleKValue);
-            } else if (runInfo.actSingleLoopS2Size == 128) {
+            } else if (runInfo.actSingleLoopS2Size == MQFA_S2_SIZE_128) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, false, doubleMBaseSize, s2BaseSize, EQ_128, HAS_MASK,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false, false, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
                     softmaxApiBuf, pScaleUb, runInfo.actVecMSize, runInfo.actSingleLoopS2Size, pseStride, slopes,
                     posShift, static_cast<T>(constInfo.scaleValue), descaleQK, negativeFloatScalar, 0.0F, queryScaleUb,
                     deSCaleKValue);
-            } else if (runInfo.actSingleLoopS2Size <= 64) {
+            } else if (runInfo.actSingleLoopS2Size <= MQFA_S2_SIZE_64) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, false, doubleMBaseSize, s2BaseSize, GT_0_AND_LTE_64, HAS_MASK,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false, false, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
                     softmaxApiBuf, pScaleUb, runInfo.actVecMSize, runInfo.actSingleLoopS2Size, pseStride, slopes,
                     posShift, static_cast<T>(constInfo.scaleValue), descaleQK, negativeFloatScalar, 0.0F, queryScaleUb,
                     deSCaleKValue);
-            } else if (runInfo.actSingleLoopS2Size < 128) {
+            } else if (runInfo.actSingleLoopS2Size < MQFA_S2_SIZE_128) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, false, doubleMBaseSize, s2BaseSize, GT_64_AND_LTE_128, HAS_MASK,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false, false, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
                     softmaxApiBuf, pScaleUb, runInfo.actVecMSize, runInfo.actSingleLoopS2Size, pseStride, slopes,
                     posShift, static_cast<T>(constInfo.scaleValue), descaleQK, negativeFloatScalar, 0.0F, queryScaleUb,
                     deSCaleKValue);
-            } else if (runInfo.actSingleLoopS2Size <= 256) {
+            } else if (runInfo.actSingleLoopS2Size <= MQFA_S2_SIZE_256) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, false, doubleMBaseSize, s2BaseSize, GT_128_AND_LTE_256, HAS_MASK,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
                     softmaxApiBuf, pScaleUb, runInfo.actVecMSize, runInfo.actSingleLoopS2Size, pseStride, slopes,
                     posShift, static_cast<T>(constInfo.scaleValue), descaleQK, negativeFloatScalar, 0.0F);
-            } else if (runInfo.actSingleLoopS2Size <= 512) {
+            } else if (runInfo.actSingleLoopS2Size <= MQFA_S2_SIZE_512) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, false, doubleMBaseSize, s2BaseSize, GT_256_AND_LTE_512, HAS_MASK,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
@@ -745,48 +753,48 @@ public:
                     posShift, static_cast<T>(constInfo.scaleValue), descaleQK, negativeFloatScalar, 0.0F);
             }
         } else {
-            if (runInfo.actSingleLoopS2Size == 512 && needMask) {
+            if (runInfo.actSingleLoopS2Size == MQFA_S2_SIZE_512 && needMask) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, true, doubleMBaseSize, s2BaseSize, EQ_512, true,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false, false, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
                     softmaxApiBuf, pScaleUb, runInfo.actVecMSize, runInfo.actSingleLoopS2Size, pseStride, slopes,
                     posShift, static_cast<T>(constInfo.scaleValue), descaleQK, negativeFloatScalar, 0.0F, queryScaleUb,
                     deSCaleKValue);
-            } else if (runInfo.actSingleLoopS2Size == 512 && !needMask) {
+            } else if (runInfo.actSingleLoopS2Size == MQFA_S2_SIZE_512 && !needMask) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, true, doubleMBaseSize, s2BaseSize, EQ_512, false,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false, false, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
                     softmaxApiBuf, pScaleUb, runInfo.actVecMSize, runInfo.actSingleLoopS2Size, pseStride, slopes,
                     posShift, static_cast<T>(constInfo.scaleValue), descaleQK, negativeFloatScalar, 0.0F, queryScaleUb,
                     deSCaleKValue);
-            } else if (runInfo.actSingleLoopS2Size == 128) {
+            } else if (runInfo.actSingleLoopS2Size == MQFA_S2_SIZE_128) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, true, doubleMBaseSize, s2BaseSize, EQ_128, HAS_MASK,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false, false, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
                     softmaxApiBuf, pScaleUb, runInfo.actVecMSize, runInfo.actSingleLoopS2Size, pseStride, slopes,
                     posShift, static_cast<T>(constInfo.scaleValue), descaleQK, negativeFloatScalar, 0.0F, queryScaleUb,
                     deSCaleKValue);
-            } else if (runInfo.actSingleLoopS2Size <= 64) {
+            } else if (runInfo.actSingleLoopS2Size <= MQFA_S2_SIZE_64) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, true, doubleMBaseSize, s2BaseSize, GT_0_AND_LTE_64, HAS_MASK,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false, false, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
                     softmaxApiBuf, pScaleUb, runInfo.actVecMSize, runInfo.actSingleLoopS2Size, pseStride, slopes,
                     posShift, static_cast<T>(constInfo.scaleValue), descaleQK, negativeFloatScalar, 0.0F, queryScaleUb,
                     deSCaleKValue);
-            } else if (runInfo.actSingleLoopS2Size < 128) {
+            } else if (runInfo.actSingleLoopS2Size < MQFA_S2_SIZE_128) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, true, doubleMBaseSize, s2BaseSize, GT_64_AND_LTE_128, HAS_MASK,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false, false, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
                     softmaxApiBuf, pScaleUb, runInfo.actVecMSize, runInfo.actSingleLoopS2Size, pseStride, slopes,
                     posShift, static_cast<T>(constInfo.scaleValue), descaleQK, negativeFloatScalar, 0.0F, queryScaleUb,
                     deSCaleKValue);
-            } else if (runInfo.actSingleLoopS2Size <= 256) {
+            } else if (runInfo.actSingleLoopS2Size <= MQFA_S2_SIZE_256) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, true, doubleMBaseSize, s2BaseSize, GT_128_AND_LTE_256, HAS_MASK,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
                     softmaxApiBuf, pScaleUb, runInfo.actVecMSize, runInfo.actSingleLoopS2Size, pseStride, slopes,
                     posShift, static_cast<T>(constInfo.scaleValue), descaleQK, negativeFloatScalar, 0.0F);
-            } else if (runInfo.actSingleLoopS2Size <= 512) {
+            } else if (runInfo.actSingleLoopS2Size <= MQFA_S2_SIZE_512) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, true, doubleMBaseSize, s2BaseSize, GT_256_AND_LTE_512, HAS_MASK,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false>(
                     vec1ResUb, nullptr, sumUb, maxUb, bmm1ResBuf, expUb, sumUb, maxUb, attenMaskUb, pseUb, dropMaskUb,
@@ -1096,8 +1104,8 @@ public:
 
     __aicore__ inline void SoftmaxInitBuffer()
     {
-        softmaxApiBuf = LocalTensor<uint8_t>(TPosition::VECIN, ubBaseAddr, 512);
-        ubBaseAddr += 512;
+        softmaxApiBuf = LocalTensor<uint8_t>(TPosition::VECIN, ubBaseAddr, MQFA_SOFTMAX_API_BUF_BYTES);
+        ubBaseAddr += MQFA_SOFTMAX_API_BUF_BYTES;
 
         constexpr uint32_t SOFTMAX_BUFS_BYTES = (PRELOAD_N + 1) * SOFTMAX_BUF_BYTES;
         softmaxSumBuf = LocalTensor<uint8_t>(TPosition::VECIN, ubBaseAddr, SOFTMAX_BUFS_BYTES);
@@ -1176,7 +1184,8 @@ public:
         maskInfo.batchIdx = (constInfo.attenMaskBatch == 1U) ? 0U : runInfo.bIdx;
         maskInfo.attenMaskBatchStride = constInfo.attenMaskS1Size * constInfo.attenMaskS2Size;
         maskInfo.attenMaskS1Stride = constInfo.attenMaskS2Size;
-        maskInfo.attenMaskDstStride = (s2BaseSize - Align(maskInfo.s2dealNum, 32U)) >> 5;
+        maskInfo.attenMaskDstStride =
+            (s2BaseSize - Align(maskInfo.s2dealNum, MQFA_DATA_BLOCK_BYTES)) >> MQFA_DATA_BLOCK_SHIFT;
         maskInfo.maskValue = negativeIntScalar;
         maskInfo.s1LeftPaddingSize = runInfo.qPaddingBeginOffset;
         maskInfo.s2LeftPaddingSize = runInfo.kvPaddingBeginOffset;
@@ -1187,7 +1196,7 @@ public:
         bool IsSkipMaskForPre = IsSkipAttentionmaskForPre(maskInfo);
         if (IsSkipMask && IsSkipMaskForPre) {
             if (constInfo.sparseMode == fa_base_vector_gs1::SparseMode::RIGHT_DOWN_CAUSAL &&
-                runInfo.actSingleLoopS2Size == 512) {
+                runInfo.actSingleLoopS2Size == MQFA_S2_SIZE_512) {
             } else {
                 Mutex::Lock<PIPE_V>(maskMutexId);
                 Duplicate(attenMaskUb, static_cast<uint8_t>(0U), maskInfo.gs1dealNum * s2BaseSize);

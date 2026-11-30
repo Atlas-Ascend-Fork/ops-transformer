@@ -91,13 +91,13 @@ ge::graphStatus SoftmaxLSEChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                                                              "must be 2D"),
                     return ge::GRAPH_FAILED);
         OP_CHECK_IF(
-            lseShape.GetDim(0) != faInfo.qTSize,
+            lseShape.GetDim(DIM_0) != faInfo.qTSize,
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(faInfo.opName, "softmax_lse", ToStringRaw(lseShape).c_str(),
                                                   "When layout_q is TND, the size of the 0th axis of softmax_lse "
                                                   "must be equal to the size of the 0th axis of q"),
             return ge::GRAPH_FAILED);
         OP_CHECK_IF(
-            lseShape.GetDim(1) != faInfo.n1Size,
+            lseShape.GetDim(DIM_1) != faInfo.n1Size,
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                 faInfo.opName, "softmax_lse", ToStringRaw(lseShape).c_str(),
                 "When layout_q is TND, the size of the 1st axis of softmax_lse must be equal to the size of the "
@@ -111,20 +111,20 @@ ge::graphStatus SoftmaxLSEChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                                                              "When layout_q is not TND, the shape dim of softmax_lse "
                                                              "must be 3D"),
                     return ge::GRAPH_FAILED);
-        OP_CHECK_IF(lseShape.GetDim(0) != faInfo.bSize,
+        OP_CHECK_IF(lseShape.GetDim(DIM_0) != faInfo.bSize,
                     OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                         faInfo.opName, "softmax_lse", ToStringRaw(lseShape).c_str(),
                         "When layout_q is not TND, the size of the 0th axis of softmax_lse must be equal to the "
                         "size of the 0th axis of q"),
                     return ge::GRAPH_FAILED);
         OP_CHECK_IF(
-            lseShape.GetDim(1) != faInfo.n1Size,
+            lseShape.GetDim(DIM_1) != faInfo.n1Size,
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                 faInfo.opName, "softmax_lse", ToStringRaw(lseShape).c_str(),
                 "When layout_q is not TND, the size of the 1st axis of softmax_lse must be equal to num heads of "
                 "q"),
             return ge::GRAPH_FAILED);
-        OP_CHECK_IF(lseShape.GetDim(2) != faInfo.s1Size,
+        OP_CHECK_IF(lseShape.GetDim(DIM_2) != faInfo.s1Size,
                     OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                         faInfo.opName, "softmax_lse", ToStringRaw(lseShape).c_str(),
                         "When layout_q is not TND, the size of the 2nd axis of softmax_lse must be equal to sequence "

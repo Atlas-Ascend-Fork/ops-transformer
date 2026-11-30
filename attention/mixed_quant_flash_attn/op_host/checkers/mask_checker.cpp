@@ -69,8 +69,8 @@ ge::graphStatus MaskChecker::CheckSingleParaAttnMask(const FaTilingInfo& faInfo)
                 OP_LOGE_FOR_INVALID_SHAPEDIM(faInfo.opName, "attn_mask", (std::to_string(dimNum) + "D").c_str(), "2D"),
                 return ge::GRAPH_FAILED);
 
-    int64_t dim0 = attnMaskTensor->GetStorageShape().GetDim(0);
-    int64_t dim1 = attnMaskTensor->GetStorageShape().GetDim(1);
+    int64_t dim0 = attnMaskTensor->GetStorageShape().GetDim(DIM_0);
+    int64_t dim1 = attnMaskTensor->GetStorageShape().GetDim(DIM_1);
     OP_CHECK_IF(
         dim0 != SPARSE_OPTIMIZE_ATTENTION_SIZE || dim1 != SPARSE_OPTIMIZE_ATTENTION_SIZE,
         OP_LOGE_FOR_INVALID_SHAPE(

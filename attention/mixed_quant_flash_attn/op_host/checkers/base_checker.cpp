@@ -34,6 +34,10 @@ using namespace ge;
 using namespace AscendC;
 using namespace arch35FA;
 
+constexpr size_t TUPLE_STRIDE_POS = 0;
+constexpr size_t TUPLE_SIZE_POS = 1;
+constexpr size_t TUPLE_AXIS_POS = 2;
+
 ge::graphStatus FABaseChecker::CheckDtypeSupport(const gert::CompileTimeTensorDesc* desc, const std::string& name) const
 {
     if (desc != nullptr) {
@@ -77,7 +81,7 @@ ge::graphStatus FABaseChecker::CheckTensorContiguous(const uint32_t tensorDimNum
                                                      const gert::Stride* strides, int32_t& index) const
 {
     // 根据shape推导连续场景的strides，如果存在某一维不相等则表示不连续
-    if (strides == nullptr || strides->GetDimNum() == 0 || strides->GetDimNum() != tensorDimNum) {
+    if (strides == nullptr || strides->GetDimNum() == DIM_NUM_0 || strides->GetDimNum() != tensorDimNum) {
         index = -1;
         return ge::GRAPH_SUCCESS;
     }
@@ -115,7 +119,7 @@ ge::graphStatus FABaseChecker::CheckTensorStridedViewNoOverlap(const uint32_t te
     // 重叠视图校验：不同逻辑下标映射到同一底层元素
     overlapAxisIdx = -1;
     overlapSpan = 0;
-    if (strides == nullptr || strides->GetDimNum() == 0 || strides->GetDimNum() != tensorDimNum) {
+    if (strides == nullptr || strides->GetDimNum() == DIM_NUM_0 || strides->GetDimNum() != tensorDimNum) {
         return ge::GRAPH_SUCCESS;
     }
     std::vector<std::tuple<int64_t, int64_t, int32_t>> strideSizeAxis; // (stride, size, axisIdx)
@@ -129,10 +133,10 @@ ge::graphStatus FABaseChecker::CheckTensorStridedViewNoOverlap(const uint32_t te
     std::sort(strideSizeAxis.begin(), strideSizeAxis.end());
     uint64_t span = 0; // 已处理维度（stride 更小的维度）可达的最大偏移量
     for (const auto& item : strideSizeAxis) {
-        const uint64_t curStride = static_cast<uint64_t>(std::get<0>(item));
-        const uint64_t curSize = static_cast<uint64_t>(std::get<1>(item));
+        const uint64_t curStride = static_cast<uint64_t>(std::get<TUPLE_STRIDE_POS>(item));
+        const uint64_t curSize = static_cast<uint64_t>(std::get<TUPLE_SIZE_POS>(item));
         if (curStride <= span) {
-            overlapAxisIdx = std::get<2>(item);
+            overlapAxisIdx = std::get<TUPLE_AXIS_POS>(item);
             overlapSpan = static_cast<int64_t>(span);
             return ge::GRAPH_FAILED;
         }

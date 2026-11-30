@@ -21,7 +21,8 @@ using namespace Ops::Base;
 
 ge::graphStatus QuantChecker::CheckSinglePara(const FaTilingInfo& faInfo)
 {
-    const std::vector<int64_t> supportedQuantModes = {1, 2};
+    const std::vector<int64_t> supportedQuantModes = {QUANT_MODE_A16C4_KV_MXFP4_SOFTMAX_FP32,
+                                                      QUANT_MODE_A16C4_KV_HIF4_SOFTMAX_FP32};
     OP_CHECK_IF(ge::GRAPH_SUCCESS != CheckValueSupport(static_cast<int64_t>(faInfo.faQuantMode), supportedQuantModes),
                 OP_LOGE_FOR_INVALID_VALUE(faInfo.opName, "quant_mode",
                                           std::to_string(static_cast<int64_t>(faInfo.faQuantMode)).c_str(), "1 or 2"),
@@ -46,11 +47,13 @@ ge::graphStatus QuantChecker::CheckSinglePara(const FaTilingInfo& faInfo)
     // Shape dimension checks (single-para: only dim count, no layout dependency)
     const auto& kDescaleShape = faInfo.opParamInfo.kDescale.shape->GetStorageShape();
     const auto& vDescaleShape = faInfo.opParamInfo.vDescale.shape->GetStorageShape();
-    OP_CHECK_IF(kDescaleShape.GetDimNum() != 4 && kDescaleShape.GetDimNum() != 5 && kDescaleShape.GetDimNum() != 6,
+    OP_CHECK_IF(kDescaleShape.GetDimNum() != DIM_NUM_4 && kDescaleShape.GetDimNum() != DIM_NUM_5 &&
+                    kDescaleShape.GetDimNum() != DIM_NUM_6,
                 OP_LOGE_FOR_INVALID_SHAPEDIM(faInfo.opName, "k_descale",
                                              (std::to_string(kDescaleShape.GetDimNum()) + "D").c_str(), "4D, 5D or 6D"),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(vDescaleShape.GetDimNum() != 4 && vDescaleShape.GetDimNum() != 5 && vDescaleShape.GetDimNum() != 6,
+    OP_CHECK_IF(vDescaleShape.GetDimNum() != DIM_NUM_4 && vDescaleShape.GetDimNum() != DIM_NUM_5 &&
+                    vDescaleShape.GetDimNum() != DIM_NUM_6,
                 OP_LOGE_FOR_INVALID_SHAPEDIM(faInfo.opName, "v_descale",
                                              (std::to_string(vDescaleShape.GetDimNum()) + "D").c_str(), "4D, 5D or 6D"),
                 return ge::GRAPH_FAILED);
@@ -94,7 +97,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
             uint32_t ceilBs64 = (blockSize + 63) / 64;
 
             // k_descale: (num_blocks, KV_N, block_size/16, ceil(D/64), 16, 2)
-            OP_CHECK_IF(kDescaleShape.GetDim(0) != faInfo.totalBlockNum,
+            OP_CHECK_IF(kDescaleShape.GetDim(DIM_0) != faInfo.totalBlockNum,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 1, the size of the 0th axis of k_descale must "
@@ -102,7 +105,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(faInfo.totalBlockNum) + ") of the 0th axis (num blocks) of k")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(kDescaleShape.GetDim(1) != n2Size,
+            OP_CHECK_IF(kDescaleShape.GetDim(DIM_1) != n2Size,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 1, the size of the 1st axis of k_descale must "
@@ -110,7 +113,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(n2Size) + ") of the 1st axis (num heads) of k")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(kDescaleShape.GetDim(2) != blockSize / 16,
+            OP_CHECK_IF(kDescaleShape.GetDim(DIM_2) != blockSize / 16,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 1, the size of the 2nd axis of k_descale must "
@@ -118,7 +121,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(blockSize) + ") of the 3rd axis (block size) of k divided by 16")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(kDescaleShape.GetDim(3) != ceilD64,
+            OP_CHECK_IF(kDescaleShape.GetDim(DIM_3) != ceilD64,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 1, the size of the 3rd axis of k_descale must "
@@ -126,13 +129,13 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(headDim) + ") of the tail axis (head dimension) of q ceil-divided by 64")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(kDescaleShape.GetDim(4) != 16,
+            OP_CHECK_IF(kDescaleShape.GetDim(DIM_4) != 16,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                             "When layout_kv is PA_NZ and quant_mode is 1, the size of the 4th axis of k_descale must "
                             "be 16"),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(kDescaleShape.GetDim(5) != 2,
+            OP_CHECK_IF(kDescaleShape.GetDim(DIM_5) != 2,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                             "When layout_kv is PA_NZ and quant_mode is 1, the size of the 5th axis of k_descale must "
@@ -140,7 +143,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         return ge::GRAPH_FAILED);
 
             // v_descale: (num_blocks, KV_N, D/16, ceil(block_size/64), 16, 2)
-            OP_CHECK_IF(vDescaleShape.GetDim(0) != faInfo.totalBlockNum,
+            OP_CHECK_IF(vDescaleShape.GetDim(DIM_0) != faInfo.totalBlockNum,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 1, the size of the 0th axis of v_descale must "
@@ -148,7 +151,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(faInfo.totalBlockNum) + ") of the 0th axis (num blocks) of k")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(vDescaleShape.GetDim(1) != n2Size,
+            OP_CHECK_IF(vDescaleShape.GetDim(DIM_1) != n2Size,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 1, the size of the 1st axis of v_descale must "
@@ -156,7 +159,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(n2Size) + ") of the 1st axis (num heads) of k")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(vDescaleShape.GetDim(2) != headDim / 16,
+            OP_CHECK_IF(vDescaleShape.GetDim(DIM_2) != headDim / 16,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 1, the size of the 2nd axis of v_descale must "
@@ -164,7 +167,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(headDim) + ") of the tail axis (head dimension) of q divided by 16")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(vDescaleShape.GetDim(3) != ceilBs64,
+            OP_CHECK_IF(vDescaleShape.GetDim(DIM_3) != ceilBs64,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 1, the size of the 3rd axis of v_descale must "
@@ -172,13 +175,13 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(blockSize) + ") of the 3rd axis (block size) of k ceil-divided by 64")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(vDescaleShape.GetDim(4) != 16,
+            OP_CHECK_IF(vDescaleShape.GetDim(DIM_4) != 16,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                             "When layout_kv is PA_NZ and quant_mode is 1, the size of the 4th axis of v_descale must "
                             "be 16"),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(vDescaleShape.GetDim(5) != 2,
+            OP_CHECK_IF(vDescaleShape.GetDim(DIM_5) != 2,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                             "When layout_kv is PA_NZ and quant_mode is 1, the size of the 5th axis of v_descale must "
@@ -194,7 +197,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
             uint32_t ceilBs64 = (blockSize + 63) / 64;
 
             // k_descale: (num_blocks, KV_N, block_size/16, ceil(D/64), 16)
-            OP_CHECK_IF(kDescaleShape.GetDim(0) != faInfo.totalBlockNum,
+            OP_CHECK_IF(kDescaleShape.GetDim(DIM_0) != faInfo.totalBlockNum,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 2, the size of the 0th axis of k_descale must "
@@ -202,7 +205,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(faInfo.totalBlockNum) + ") of the 0th axis (num blocks) of k")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(kDescaleShape.GetDim(1) != n2Size,
+            OP_CHECK_IF(kDescaleShape.GetDim(DIM_1) != n2Size,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 2, the size of the 1st axis of k_descale must "
@@ -210,7 +213,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(n2Size) + ") of the 1st axis (num heads) of k")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(kDescaleShape.GetDim(2) != blockSize / 16,
+            OP_CHECK_IF(kDescaleShape.GetDim(DIM_2) != blockSize / 16,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 2, the size of the 2nd axis of k_descale must "
@@ -218,7 +221,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(blockSize) + ") of the 3rd axis (block size) of k divided by 16")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(kDescaleShape.GetDim(3) != ceilD64,
+            OP_CHECK_IF(kDescaleShape.GetDim(DIM_3) != ceilD64,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 2, the size of the 3rd axis of k_descale must "
@@ -226,7 +229,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(headDim) + ") of the tail axis (head dimension) of q ceil-divided by 64")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(kDescaleShape.GetDim(4) != 16,
+            OP_CHECK_IF(kDescaleShape.GetDim(DIM_4) != 16,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                             "When layout_kv is PA_NZ and quant_mode is 2, the size of the 4th axis of k_descale must "
@@ -234,7 +237,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         return ge::GRAPH_FAILED);
 
             // v_descale: (num_blocks, KV_N, D/16, ceil(block_size/64), 16)
-            OP_CHECK_IF(vDescaleShape.GetDim(0) != faInfo.totalBlockNum,
+            OP_CHECK_IF(vDescaleShape.GetDim(DIM_0) != faInfo.totalBlockNum,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 2, the size of the 0th axis of v_descale must "
@@ -242,7 +245,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(faInfo.totalBlockNum) + ") of the 0th axis (num blocks) of k")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(vDescaleShape.GetDim(1) != n2Size,
+            OP_CHECK_IF(vDescaleShape.GetDim(DIM_1) != n2Size,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 2, the size of the 1st axis of v_descale must "
@@ -250,7 +253,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(n2Size) + ") of the 1st axis (num heads) of k")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(vDescaleShape.GetDim(2) != headDim / 16,
+            OP_CHECK_IF(vDescaleShape.GetDim(DIM_2) != headDim / 16,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 2, the size of the 2nd axis of v_descale must "
@@ -258,7 +261,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(headDim) + ") of the tail axis (head dimension) of q divided by 16")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(vDescaleShape.GetDim(3) != ceilBs64,
+            OP_CHECK_IF(vDescaleShape.GetDim(DIM_3) != ceilBs64,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                             ("When layout_kv is PA_NZ and quant_mode is 2, the size of the 3rd axis of v_descale must "
@@ -266,7 +269,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                              std::to_string(blockSize) + ") of the 3rd axis (block size) of k ceil-divided by 64")
                                 .c_str()),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(vDescaleShape.GetDim(4) != 16,
+            OP_CHECK_IF(vDescaleShape.GetDim(DIM_4) != 16,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                             faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                             "When layout_kv is PA_NZ and quant_mode is 2, the size of the 4th axis of v_descale must "
@@ -286,7 +289,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
 
             // k_descale: (num_blocks, KV_N, block_size, ceil(D/32))
             OP_CHECK_IF(
-                kDescaleShape.GetDim(0) != faInfo.totalBlockNum,
+                kDescaleShape.GetDim(DIM_0) != faInfo.totalBlockNum,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 1, the size of the 0th axis of k_descale must "
@@ -295,7 +298,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                kDescaleShape.GetDim(1) != n2Size,
+                kDescaleShape.GetDim(DIM_1) != n2Size,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 1, the size of the 1st axis of k_descale must "
@@ -304,7 +307,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                kDescaleShape.GetDim(2) != blockSize,
+                kDescaleShape.GetDim(DIM_2) != blockSize,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 1, the size of the 2nd axis of k_descale must "
@@ -313,7 +316,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                kDescaleShape.GetDim(3) != ceilD32,
+                kDescaleShape.GetDim(DIM_3) != ceilD32,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 1, the size of the 3rd axis of k_descale must "
@@ -324,7 +327,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
 
             // v_descale: (num_blocks, KV_N, D, ceil(block_size/32))
             OP_CHECK_IF(
-                vDescaleShape.GetDim(0) != faInfo.totalBlockNum,
+                vDescaleShape.GetDim(DIM_0) != faInfo.totalBlockNum,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 1, the size of the 0th axis of v_descale must "
@@ -333,7 +336,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                vDescaleShape.GetDim(1) != n2Size,
+                vDescaleShape.GetDim(DIM_1) != n2Size,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 1, the size of the 1st axis of v_descale must "
@@ -342,7 +345,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                vDescaleShape.GetDim(2) != headDim,
+                vDescaleShape.GetDim(DIM_2) != headDim,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 1, the size of the 2nd axis of v_descale must "
@@ -351,7 +354,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                vDescaleShape.GetDim(3) != ceilBs32,
+                vDescaleShape.GetDim(DIM_3) != ceilBs32,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 1, the size of the 3rd axis of v_descale must "
@@ -370,7 +373,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
 
             // k_descale: (num_blocks, KV_N, block_size, ceil(D/64))
             OP_CHECK_IF(
-                kDescaleShape.GetDim(0) != faInfo.totalBlockNum,
+                kDescaleShape.GetDim(DIM_0) != faInfo.totalBlockNum,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 2, the size of the 0th axis of k_descale must "
@@ -379,7 +382,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                kDescaleShape.GetDim(1) != n2Size,
+                kDescaleShape.GetDim(DIM_1) != n2Size,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 2, the size of the 1st axis of k_descale must "
@@ -388,7 +391,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                kDescaleShape.GetDim(2) != blockSize,
+                kDescaleShape.GetDim(DIM_2) != blockSize,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 2, the size of the 2nd axis of k_descale must "
@@ -397,7 +400,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                kDescaleShape.GetDim(3) != ceilD64,
+                kDescaleShape.GetDim(DIM_3) != ceilD64,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 2, the size of the 3rd axis of k_descale must "
@@ -408,7 +411,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
 
             // v_descale: (num_blocks, KV_N, D, ceil(block_size/64))
             OP_CHECK_IF(
-                vDescaleShape.GetDim(0) != faInfo.totalBlockNum,
+                vDescaleShape.GetDim(DIM_0) != faInfo.totalBlockNum,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 2, the size of the 0th axis of v_descale must "
@@ -417,7 +420,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                vDescaleShape.GetDim(1) != n2Size,
+                vDescaleShape.GetDim(DIM_1) != n2Size,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 2, the size of the 1st axis of v_descale must "
@@ -426,7 +429,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                vDescaleShape.GetDim(2) != headDim,
+                vDescaleShape.GetDim(DIM_2) != headDim,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 2, the size of the 2nd axis of v_descale must "
@@ -435,7 +438,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                vDescaleShape.GetDim(3) != ceilBs64,
+                vDescaleShape.GetDim(DIM_3) != ceilBs64,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BNBD and quant_mode is 2, the size of the 3rd axis of v_descale must "
@@ -457,7 +460,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
 
             // k_descale: (num_blocks, block_size, KV_N, ceil(D/32))
             OP_CHECK_IF(
-                kDescaleShape.GetDim(0) != faInfo.totalBlockNum,
+                kDescaleShape.GetDim(DIM_0) != faInfo.totalBlockNum,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 1, the size of the 0th axis of k_descale must "
@@ -466,7 +469,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                kDescaleShape.GetDim(1) != blockSize,
+                kDescaleShape.GetDim(DIM_1) != blockSize,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 1, the size of the 1st axis of k_descale must "
@@ -475,7 +478,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                kDescaleShape.GetDim(2) != n2Size,
+                kDescaleShape.GetDim(DIM_2) != n2Size,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 1, the size of the 2nd axis of k_descale must "
@@ -484,7 +487,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                kDescaleShape.GetDim(3) != ceilD32,
+                kDescaleShape.GetDim(DIM_3) != ceilD32,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 1, the size of the 3rd axis of k_descale must "
@@ -495,7 +498,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
 
             // v_descale: (num_blocks, KV_N, D, ceil(block_size/32))
             OP_CHECK_IF(
-                vDescaleShape.GetDim(0) != faInfo.totalBlockNum,
+                vDescaleShape.GetDim(DIM_0) != faInfo.totalBlockNum,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 1, the size of the 0th axis of v_descale must "
@@ -504,7 +507,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                vDescaleShape.GetDim(1) != n2Size,
+                vDescaleShape.GetDim(DIM_1) != n2Size,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 1, the size of the 1st axis of v_descale must "
@@ -513,7 +516,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                vDescaleShape.GetDim(2) != headDim,
+                vDescaleShape.GetDim(DIM_2) != headDim,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 1, the size of the 2nd axis of v_descale must "
@@ -522,7 +525,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                vDescaleShape.GetDim(3) != ceilBs32,
+                vDescaleShape.GetDim(DIM_3) != ceilBs32,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 1, the size of the 3rd axis of v_descale must "
@@ -541,7 +544,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
 
             // k_descale: (num_blocks, block_size, KV_N, ceil(D/64))
             OP_CHECK_IF(
-                kDescaleShape.GetDim(0) != faInfo.totalBlockNum,
+                kDescaleShape.GetDim(DIM_0) != faInfo.totalBlockNum,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 2, the size of the 0th axis of k_descale must "
@@ -550,7 +553,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                kDescaleShape.GetDim(1) != blockSize,
+                kDescaleShape.GetDim(DIM_1) != blockSize,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 2, the size of the 1st axis of k_descale must "
@@ -559,7 +562,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                kDescaleShape.GetDim(2) != n2Size,
+                kDescaleShape.GetDim(DIM_2) != n2Size,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 2, the size of the 2nd axis of k_descale must "
@@ -568,7 +571,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                kDescaleShape.GetDim(3) != ceilD64,
+                kDescaleShape.GetDim(DIM_3) != ceilD64,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "k_descale", ToString(kDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 2, the size of the 3rd axis of k_descale must "
@@ -579,7 +582,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
 
             // v_descale: (num_blocks, KV_N, D, ceil(block_size/64))
             OP_CHECK_IF(
-                vDescaleShape.GetDim(0) != faInfo.totalBlockNum,
+                vDescaleShape.GetDim(DIM_0) != faInfo.totalBlockNum,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 2, the size of the 0th axis of v_descale must "
@@ -588,7 +591,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                vDescaleShape.GetDim(1) != n2Size,
+                vDescaleShape.GetDim(DIM_1) != n2Size,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 2, the size of the 1st axis of v_descale must "
@@ -597,7 +600,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                vDescaleShape.GetDim(2) != headDim,
+                vDescaleShape.GetDim(DIM_2) != headDim,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 2, the size of the 2nd axis of v_descale must "
@@ -606,7 +609,7 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                vDescaleShape.GetDim(3) != ceilBs64,
+                vDescaleShape.GetDim(DIM_3) != ceilBs64,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v_descale", ToString(vDescaleShape).c_str(),
                     ("When layout_kv is PA_BBND and quant_mode is 2, the size of the 3rd axis of v_descale must "

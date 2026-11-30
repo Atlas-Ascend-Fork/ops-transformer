@@ -115,7 +115,7 @@ ge::graphStatus PagedAttentionChecker::CheckMultiPara(const FaTilingInfo& faInfo
     }
 
     auto& blockTableTensor = faInfo.opParamInfo.blockTable.tensor;
-    int64_t dim0 = blockTableTensor->GetStorageShape().GetDim(0);
+    int64_t dim0 = blockTableTensor->GetStorageShape().GetDim(DIM_0);
     if (dim0 != faInfo.bSize) {
         std::string shapeStr = Ops::Base::ToString(blockTableTensor->GetStorageShape());
         std::string reason;

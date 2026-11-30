@@ -23,6 +23,7 @@
 #include <cstdint>
 #include "../../common/op_host/fia_tiling_base.h"
 #include "common/include/op_host/op_const_def_transformer.h"
+#include "mixed_quant_flash_attn_tiling_common.h"
 
 namespace optiling {
 namespace mixed_quant_flash_attn {
@@ -148,6 +149,11 @@ enum class FaQuantMode : uint32_t {
     A16C4_KV_MXFP4_SOFTMAX_FP32 = 1,
     A16C4_KV_HIF4_SOFTMAX_FP32 = 2
 };
+
+// quant_mode 属性取值，由 FaQuantMode 枚举派生，保持与枚举一一对应
+constexpr int64_t QUANT_MODE_A16C4_KV_MXFP4_SOFTMAX_FP32 =
+    static_cast<int64_t>(FaQuantMode::A16C4_KV_MXFP4_SOFTMAX_FP32);
+constexpr int64_t QUANT_MODE_A16C4_KV_HIF4_SOFTMAX_FP32 = static_cast<int64_t>(FaQuantMode::A16C4_KV_HIF4_SOFTMAX_FP32);
 
 enum class KvStorageMode : uint32_t {
     BATCH_CONTINUOUS = 0,
@@ -301,13 +307,6 @@ constexpr uint32_t INPUT_Q_SHAPE_MIN_DIMS = 3;
 constexpr uint32_t INPUT_Q_SHAPE_MAX_DIMS = 4;
 constexpr uint32_t INPUT_KV_SHAPE_MIN_DIMS = 3;
 constexpr uint32_t INPUT_KV_SHAPE_MAX_DIMS = 5;
-
-constexpr uint32_t DIM_NUM_0 = 0;
-constexpr uint32_t DIM_NUM_1 = 1;
-constexpr uint32_t DIM_NUM_2 = 2;
-constexpr uint32_t DIM_NUM_3 = 3;
-constexpr uint32_t DIM_NUM_4 = 4;
-constexpr uint32_t DIM_NUM_5 = 5;
 
 // PA
 constexpr uint32_t BLOCK_SIZE_MAX = 2048;
