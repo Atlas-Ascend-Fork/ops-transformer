@@ -15,6 +15,7 @@ import torch_npu
 import torchair
 import torch.nn as nn
 import npu_ops_transformer
+import numpy as np
 import pandas as pd
 
 AIC_CORE_NUM = 36
