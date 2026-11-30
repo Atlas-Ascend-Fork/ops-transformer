@@ -12,11 +12,11 @@ Ascend 950PR&950DT系列产品
 <!-- end id4 -->
 **场景一**：
 
-![](../../../docs/zh/figures/GroupedMatmulTransFusionPass_1.png)
+![GroupedMatmulTransFusionPass_1](../../../docs/zh/figures/GroupedMatmulTransFusionPass_1.png)
 
 **场景二**：
 
-![](../../../docs/zh/figures/GroupedMatmulTransFusionPass_2.png)
+![GroupedMatmulTransFusionPass_2](../../../docs/zh/figures/GroupedMatmulTransFusionPass_2.png)
 
 <!-- npu="950,A3,910b" id1 -->
 ### 融合模式二
@@ -39,11 +39,11 @@ Ascend 950PR&950DT系列产品
 
 **场景一**：
 
-![](../../../docs/zh/figures/GroupedMatmulTransFusionPass_3.png)
+![GroupedMatmulTransFusionPass_3](../../../docs/zh/figures/GroupedMatmulTransFusionPass_3.png)
 
 **场景二**：
 
-![](../../../docs/zh/figures/GroupedMatmulTransFusionPass_4.png)
+![GroupedMatmulTransFusionPass_4](../../../docs/zh/figures/GroupedMatmulTransFusionPass_4.png)
 
 <!-- end id1 -->
 <!-- npu="950" id5 -->
@@ -56,7 +56,7 @@ Ascend 950PR&950DT系列产品的伪量化场景下，将weight/antiquantScale�
 Ascend 950PR&950DT系列产品
 <!-- end id4 -->
 
-![](../../../docs/zh/figures/GroupedMatmulTransFusionPass_5.png)
+![GroupedMatmulTransFusionPass_5](../../../docs/zh/figures/GroupedMatmulTransFusionPass_5.png)
 
 ### 融合模式四
 
@@ -67,7 +67,7 @@ Ascend 950PR&950DT系列产品的MX/GB量化场景下，融合模式是：将Tra
 Ascend 950PR&950DT系列产品
 <!-- end id4 -->
 
-![](../../../docs/zh/figures/GroupedMatmulTransFusionPass_6.png)
+![GroupedMatmulTransFusionPass_6](../../../docs/zh/figures/GroupedMatmulTransFusionPass_6.png)
 
 >[!NOTE]说明
 >Ascend 950PR&950DT系列产品的MX/GB量化场景下，scale跟随weight的转置信息，pertokenScale跟随x的转置信息。

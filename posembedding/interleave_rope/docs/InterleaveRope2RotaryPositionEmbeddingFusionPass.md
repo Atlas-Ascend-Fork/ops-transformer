@@ -4,7 +4,7 @@
 
 将图中的InterleaveRope算子替换为RotaryPositionEmbedding算子（mode=3），如下图所示。
 
-![](../../../docs/zh/figures/InterleaveRope2RotaryPositionEmbeddingFusionPass_1.png)
+![InterleaveRope2RotaryPositionEmbeddingFusionPass_1](../../../docs/zh/figures/InterleaveRope2RotaryPositionEmbeddingFusionPass_1.png)
 
 InterleaveRope与RotaryPositionEmbedding的输入一一对应（x/cos/sin），可选输入rotate不接入。
 
