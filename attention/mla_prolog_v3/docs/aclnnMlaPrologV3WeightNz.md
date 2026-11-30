@@ -28,7 +28,7 @@
     - 新增参数（例如actualSeqLenOptional、kNopeClipAlphaOptional、weightQuantMode、kvCacheQuantMode、queryQuantMode、ckvkrRepoMode、quantScaleRepoMode和tileSize等），新增可选输出queryNormOutOptional和dequantScaleQNormOutOptional。
     - 调整cacheIndex参数的名称与位置，对应当前的cacheIndexOptional。
 - **接口功能**：推理场景，Multi-Head Latent Attention前处理的计算。主要计算过程分为七路：
-    - 首先对输入$x$乘以$W^{DQ}$进行下采样和RmsNorm后分为两路，第一路乘以$W^{UQ}$和$W^{UK}$经过两次上采样后，再乘以Query尺度矫正因子$\alpha_q$得到$q^N$；第二路乘以$W^{QR}$后经过旋转位置编码（RoPE）得到$q^R$。
+    - 首先对输入$x$乘以$W^{DQ}$进行下采样和RmsNorm并乘以Query尺度矫正因子$\alpha_q$得到$c^Q$，再分为两路：第一路乘以$W^{UQ}$和$W^{UK}$经过两次上采样得到$q^N$；第二路乘以$W^{QR}$后经过旋转位置编码（RoPE）得到$q^R$。
     - 第三路是输入$x$乘以$W^{DKV}$进行下采样和RmsNorm后，乘以Key尺度矫正因子$\alpha_{kv}$传入Cache中得到$k^C$。
     - 第四路是输入$x$乘以$W^{KR}$后经过旋转位置编码传入另一个Cache中得到$k^R$。
     - 第五路是输出$q^N$经过DynamicQuant后得到的量化参数。
@@ -162,6 +162,7 @@ aclnnStatus aclnnMlaPrologV3WeightNzGetWorkspaceSize(
     double           rmsnormEpsilonCq,
     double           rmsnormEpsilonCkv,
     char            *cacheModeOptional,
+    bool             queryNormFlag,
     int64_t          weightQuantMode,
     int64_t          kvCacheQuantMode,
     int64_t          queryQuantMode,
@@ -251,7 +252,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
       <tr>
         <td>weightUk</td>
         <td>输入</td>
-        <td>公式中用于计算Key的上采样权重<i>W<sup><i>UK</i></sup></i>。</td>
+        <td>公式中用于计算Query的上采样权重<i>W<sup><i>UK</i></sup></i>。</td>
         <td>不支持空Tensor</td>
         <td>BFLOAT16</td>
         <td>ND</td>
@@ -332,9 +333,9 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>ND</td>
         <td>
           <ul>
-            <li>CacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dtile)</li>
-            <li>CacheMode="BSND": (B,S,Nkv,Dtile)</li>
-            <li>CacheMode="TND": (T,Nkv,Dtile)</li>
+            <li>cacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dtile)</li>
+            <li>cacheMode="BSND": (B,S,Nkv,Dtile)</li>
+            <li>cacheMode="TND": (T,Nkv,Dtile)</li>
           </ul>
         </td>
         <td>仅支持首轴非连续；除首轴外的其余轴必须连续</td>
@@ -353,10 +354,10 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>ND</td>
         <td>
           <ul>
-            <li>CacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dr)</li>
-            <li>CacheMode="BSND": (B,S,Nkv,Dr)</li>
-            <li>CacheMode="TND"时: (T,Nkv,Dr)</li>
-            <li>当ckvkrRepoMode=1时: 维度应包含0，支持shape为(0)</li>
+            <li>cacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dr)</li>
+            <li>cacheMode="BSND": (B,S,Nkv,Dr)</li>
+            <li>cacheMode="TND"时：(T,Nkv,Dr)</li>
+            <li>当ckvkrRepoMode=1时：维度应包含0，支持shape为(0)</li>
           </ul>
         </td>
         <td>仅支持首轴非连续；除首轴外的其余轴必须连续</td>
@@ -377,19 +378,19 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>ND</td>
         <td>
           <ul>
-            <li>CacheMode="PA_BSND"/"PA_NZ":
+            <li>cacheMode="PA_BSND"/"PA_NZ":
               <ol>
                 <li>BS合轴：(T)</li>
                 <li>BS非合轴：(B,S)</li>
               </ol>
             </li>
-            <li>CacheMode="PA_BLK_BSND"/"PA_BLK_NZ":
+            <li>cacheMode="PA_BLK_BSND"/"PA_BLK_NZ":
               <ol>
                 <li>BS合轴：(Sum(⌈S<sub>i</sub>/BlockSize⌉))，S<sub>i</sub> 为每个Batch中的S的长度</li>
                 <li>BS非合轴：(B,⌈S/BlockSize⌉)</li>
               </ol>
             </li>
-            <li>CacheMode="TND"/"BSND": nullptr</li>
+            <li>cacheMode="TND"/"BSND": nullptr</li>
           </ul>
         </td>
         <td>×</td>
@@ -503,7 +504,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>actualSeqLenOptional</td>
         <td>输入</td>
         <td>表示每个batch中的序列长度，以前缀和的形式存储。</td>
-        <td>BS合轴且CacheMode="PA_BLK_BSND"/"PA_BLK_NZ"时需传</td>
+        <td>BS合轴且cacheMode="PA_BLK_BSND"/"PA_BLK_NZ"时需传</td>
         <td>INT32</td>
         <td>ND</td>
         <td>(B)</td>
@@ -566,6 +567,16 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>-</td>
       </tr>
       <tr>
+        <td>queryNormFlag</td>
+        <td>输入</td>
+        <td>表示是否输出queryNormOutOptional、dequantScaleQNormOutOptional。</td>
+        <td>false表示不输出，true表示输出，默认值为false</td>
+        <td>BOOL</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+      </tr>
+      <tr>
         <td>weightQuantMode</td>
         <td>输入</td>
         <td>表示weightDq、weightUqQr、weightUk、weightDkvKr的量化模式。</td>
@@ -580,7 +591,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
             <li>默认值为0</li>
         </ul>
         </td>
-        <td>INT</td>
+        <td>INT64</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -689,7 +700,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>dequantScaleQNopeOutOptional</td>
         <td>输出</td>
         <td>公式中Query输出的反量化参数。</td>
-        <td>weightQuantMode=2/3/4/5时输出，weightQuantMode=0/1时为nullptr</td>
+        <td>int8/mxfp8/fp8/hif8全量化且kvCache pertensor量化（kvCacheQuantMode=1）时输出，其他场景为nullptr</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>
@@ -924,8 +935,8 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>PagedAttention场景下的块数</td>
         <td>
           <ul>
-            <li>当CacheMode="PA_BSND"/"PA_NZ"时，取值大于或等于 ⌈(B * S) / BlockSize⌉。</li>
-            <li>当CacheMode="PA_BLK_BSND"/"PA_BLK_NZ"时，取值大于或等于B * ⌈S / BlockSize⌉。</li>
+            <li>当cacheMode="PA_BSND"/"PA_NZ"时，取值大于或等于 ⌈(B * S) / BlockSize⌉。</li>
+            <li>当cacheMode="PA_BLK_BSND"/"PA_BLK_NZ"时，取值大于或等于B * ⌈S / BlockSize⌉。</li>
           </ul>
           <p>注：BS合轴场景，每个Batch中的S长度可以不同，因此BlockNum的取值需大于或等于各Batch中S长度除以BlockSize后的向上取整结果相加。</p>
           <p>举例：actualSeqLenOptional数值为[47, 151, 261, 422]，blocksize=128，那么Batch中的长度分别为[47, 104, 110, 161]，此时BlockNum = ⌈47/128⌉ + ⌈104/128⌉ + ⌈110/128⌉ + ⌈161/128⌉ = 5</p>
@@ -965,17 +976,17 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
 
   - 若tokenX的维度采用BS合轴，即(T, He)
     - ropeSin和ropeCos的shape为(T, Dr)
-    - 当CacheMode为PA_BSND或PA_NZ时，cacheIndex的shape为(T)
-    - 当CacheMode为PA_BLK_BSND或PA_BLK_NZ时，cacheIndex的shape为(Sum(⌈<i>S<sub>i</sub></i>/BlockSize⌉))，S_i为每个Batch中的S的长度
-    - 当CacheMode为PA_BLK_BSND或PA_BLK_NZ时，actualSeqLenOptional需要传入，维度为(B)
+    - 当cacheMode为PA_BSND或PA_NZ时，cacheIndex的shape为(T)
+    - 当cacheMode为PA_BLK_BSND或PA_BLK_NZ时，cacheIndex的shape为(Sum(⌈<i>S<sub>i</sub></i>/BlockSize⌉))，S_i为每个Batch中的S的长度
+    - 当cacheMode为PA_BLK_BSND或PA_BLK_NZ时，actualSeqLenOptional需要传入，维度为(B)
     - int8/fp8/hif8全量化场景下，dequantScaleXOptional的shape为(T, 1)；mxfp8全量化场景下，dequantScaleXOptional的shape为(T, He/32)
     - queryOut的shape为(T, N, Hckv)
     - queryRopeOut的shape为(T, N, Dr)
     - int8/mxfp8/fp8/hif8全量化且kvCache pertensor量化场景下，dequantScaleQNopeOutOptional的shape为(T, N, 1)，其他场景下为nullptr
   - 若tokenX的维度不采用BS合轴，即(B, S, He)
       - ropeSin和ropeCos的shape为(B, S, Dr)
-      - 当CacheMode为PA_BSND或PA_NZ时，cacheIndex的shape为(B, S)
-      - 当CacheMode为PA_BLK_BSND或PA_BLK_NZ时，cacheIndex的shape为(B, ⌈S/BlockSize⌉)
+      - 当cacheMode为PA_BSND或PA_NZ时，cacheIndex的shape为(B, S)
+      - 当cacheMode为PA_BLK_BSND或PA_BLK_NZ时，cacheIndex的shape为(B, ⌈S/BlockSize⌉)
       - int8/fp8/hif8全量化场景下，dequantScaleXOptional的shape为(B\*S, 1)；mxfp8全量化场景下，dequantScaleXOptional的shape为(B*S, He/32)
       - queryOut的shape为(B, S, N, Hckv)
       - queryRopeOut的shape为(B, S, N, Dr)
@@ -983,12 +994,12 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
   - B、S、T、Skv值允许一个或多个取0，即Shape与B、S、T、Skv值相关的入参允许传入空Tensor，其余入参不支持传入空Tensor。
       - 如果B、S、T取值为0，则queryOut、queryRopeOut输出空Tensor，kvCacheRef、krCacheRef不做更新。
       - 如果Skv取值为0，则queryOut、queryRopeOut、dequantScaleQNopeOutOptional正常计算，kvCacheRef、krCacheRef不做更新，即输出空Tensor。
-  - 当CacheMode为BSND时。
+  - 当cacheMode为BSND时。
       - tokenX应不采用BS合轴，即维度为(B, S, He)
-      - kvCache的维度为(B,S,Nkv,Dr)
-  - 当CacheMode为TND时。
+      - kvCache的维度为(B,S,Nkv,Dtile)
+  - 当cacheMode为TND时。
       - tokenX应采用BS合轴，即维度为(T, He)
-      - kvCache的维度为(T,Nkv,Dr)
+      - kvCache的维度为(T,Nkv,Dtile)
   - 当ckvkrRepoMode=1时
       - krCache的维度应包含0，支持shape为(0)
 
@@ -999,7 +1010,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
 
   - actualSeqLenOptional传入时，actualSeqLenOptional最后一个数需与T保持一致。
   - pertoken-pergroup量化模式下，ckvkrRepoMode和quantScaleRepoMode必须同时为1；其他量化模式以及非量化场景下，ckvkrRepoMode和quantScaleRepoMode必须同时为0。
-  - pertoken-pergroup量化模式下，CacheMode只支持PA_BSND、BSND和TND。
+  - pertoken-pergroup量化模式下，cacheMode只支持PA_BSND、BSND和TND。
   - 当ckvkrRepoMode值为1时，krCache必须为空Tensor（即shape的乘积为0）。
   - kvcache pertensor量化模式下，kvCacheQuantMode和queryQuantMode必须同时为1。
 
@@ -1939,8 +1950,8 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
 
       // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
       auto size = GetShapeSize(queryShape);
-      std::vector<float> resultData(size, 0);
-      ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(float),
+      std::vector<int8_t> resultData(size, 0);
+      ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(int8_t),
                         ACL_MEMCPY_DEVICE_TO_HOST);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
       for (int64_t i = 0; i < size; i++) {
@@ -2146,10 +2157,10 @@ int main() {
     std::vector<int64_t> kvCacheShape = {1, 16, 1, 512};      // BlockNum,BlockSize,Nkv,Hckv
     std::vector<int64_t> krCacheShape = {1, 16, 1, 64};       // BlockNum,BlockSize,Nkv,Dr
     std::vector<int64_t> cacheIndexShape = {8, 1};              // B,S
-    std::vector<int64_t> dequantScaleXShape = {8, 224};           // B*S, 1
-    std::vector<int64_t> dequantScaleWDqShape = {1536, 224};      // 1, Hcq
-    std::vector<int64_t> dequantScaleWUqQrShape = {24576, 48};    // 1, N*(D+Dr)
-    std::vector<int64_t> dequantScaleWDkvKrShape = {576, 224};    // 1, Hckv+Dr
+    std::vector<int64_t> dequantScaleXShape = {8, 224};           // B*S, He/32
+    std::vector<int64_t> dequantScaleWDqShape = {1536, 224};      // Hcq, He/32
+    std::vector<int64_t> dequantScaleWUqQrShape = {24576, 48};    // N*(D+Dr), Hcq/32
+    std::vector<int64_t> dequantScaleWDkvKrShape = {576, 224};    // Hckv+Dr, He/32
     std::vector<int64_t> quantScaleCkvShape = {1};    // 1
     std::vector<int64_t> queryShape = {8, 1, 128, 512};          // B,S,N,Hckv
     std::vector<int64_t> queryRopeShape = {8, 1, 128, 64};       // B,S,N,Dr
@@ -2326,8 +2337,8 @@ int main() {
 
     // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
     auto size = GetShapeSize(queryShape);
-    std::vector<float> resultData(size, 0);
-    ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(float),
+    std::vector<uint8_t> resultData(size, 0);
+    ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(uint8_t),
                       ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
     for (int64_t i = 0; i < size; i++) {

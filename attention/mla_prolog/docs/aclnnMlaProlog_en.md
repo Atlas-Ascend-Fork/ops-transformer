@@ -174,7 +174,6 @@ aclnnStatus aclnnMlaProlog(
               <li>Empty tensors are not supported.</li>
               <li>INT8 dtype (quantization use case):
                 <ul>
-                  <li>Per-tensor quantization input is required.</li>
                   <li>dequantScaleWUqQrOptional is mandatory for non-quantized output.</li>
                   <li>dequantScaleWUqQrOptional, quantScaleCkvOptional, and quantScaleCkrOptional are mandatory for quantized output.</li>
                   <li>smoothScalesCqOptional is optional.</li>
@@ -911,15 +910,6 @@ aclnnStatus aclnnMlaProlog(
       <td> · (B, S, N, Dr) <br> · (T, N, Dr)</td>
       <td>BFLOAT16</td>
       <td> · (B, S, N, Dr) <br> · (T, N, Dr)</td>
-    </tr>
-    <tr>
-      <td> dequantScaleQNopeOutOptional </td>
-      <td>No value assignment required.</td>
-      <td>-</td>
-      <td>No value assignment required.</td>
-      <td>-</td>
-      <td>No value assignment required.</td>
-      <td>-</td>
     </tr>
   </table>
   </div>

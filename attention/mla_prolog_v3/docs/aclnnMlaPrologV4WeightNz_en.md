@@ -26,7 +26,7 @@
 ## Function
 
 - **Function updates**: (Differences from aclnnMlaPrologV3weightNz)
-    - Added the optional parameter doRope: controls whether to perform rotary position encoding on queryRopeOut and krCache. The default value is true. When doRope=true, non-empty valid ropeSin/ropeCos Tensors must be passed in. When doRope=false, RoPE is skipped and pass-through results are written; in this case, ropeSin/ropeCos must both be empty (nullptr or empty Tensors).
+    - Added the optional parameter doRope: controls whether to perform rotary position encoding on queryRopeOut and krCache. The default value is true. When doRope=true, non-empty valid ropeSin/ropeCos Tensors must be passed in. When doRope=false, RoPE is skipped and pass-through results are written; in this case, ropeSin/ropeCos must both be empty (nullptr).
     - The range of N:Head-Num (number of heads) is adjusted to 1-128
 - **Description**: For inference use cases, performs the pre-processing computation of Multi-Head Latent Attention. The main computation process is divided into seven paths:
     - First, the input $x$ is multiplied by $W^{DQ}$ for downsampling and RmsNorm and then split into two paths. In the first path, the result is multiplied by $W^{UQ}$ and $W^{UK}$ through two upsampling operations and then multiplied by the Query scale correction factor $\alpha_q$ to obtain $q^N$. In the second path, the result is multiplied by $W^{QR}$; when doRope=true, rotary position encoding is applied to obtain $q^R$; when doRope=false, $c^Q \cdot W^{QR}$ is directly written out.
@@ -35,7 +35,7 @@
     - The fifth path: the quantization parameter obtained after the output $q^N$ undergoes DynamicQuant.
     - In the sixth path, when queryNormFlag=true, the input $x$ is multiplied by $W^{DQ}$ for downsampling and RmsNorm to obtain the compressed result $c^Q$, which is output as queryNormOutOptional.
     - In the seventh path, when queryNormFlag=true and in the quantization scenario (weightQuantMode≠0), DynamicQuant is performed on $c^Q$ to finally obtain the quantized queryNormOutOptional and the corresponding quantization parameter dequantScaleQNormOutOptional.
-    - The weight parameters WeightDq, WeightUqQr, and WeightDkvKr need to be passed in NZ format.
+    - The weight parameters weightDq, weightUqQr, and weightDkvKr need to be passed in NZ format.
 
 - **Formula**:
 
@@ -106,7 +106,7 @@
     $$
 
     $$
-    q^{N} = {\mathrm{round}(q^{N} / \mathrm{dequantScaleQNope})}
+    q^{N}_{quant} = {\mathrm{round}(q^{N} / \mathrm{dequantScaleQNope})}
     $$
 
     Formula of Query Norm and Dequant Scale Query Norm (output when queryNormFlag=true)
@@ -175,6 +175,7 @@ aclnnStatus aclnnMlaPrologV4WeightNzGetWorkspaceSize(
     double           rmsnormEpsilonCq,
     double           rmsnormEpsilonCkv,
     char            *cacheModeOptional,
+    bool             queryNormFlag,
     int64_t          weightQuantMode,
     int64_t          kvCacheQuantMode,
     int64_t          queryQuantMode,
@@ -341,9 +342,9 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>BFLOAT16, INT8, FLOAT8_E4M3FN, HIFLOAT8</td>
         <td>ND</td>
         <td>          <ul>
-            <li>CacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dtile)</li>
-            <li>CacheMode="BSND": (B,S,Nkv,Dtile)</li>
-            <li>CacheMode="TND": (T,Nkv,Dtile)</li>
+            <li>cacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dtile)</li>
+            <li>cacheMode="BSND": (B,S,Nkv,Dtile)</li>
+            <li>cacheMode="TND": (T,Nkv,Dtile)</li>
           </ul>
         </td>
         <td>Only the first axis supports non-contiguity; all other axes must be contiguous.</td>
@@ -361,9 +362,9 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>BFLOAT16, INT8</td>
         <td>ND</td>
         <td>          <ul>
-            <li>CacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dr)</li>
-            <li>CacheMode="BSND": (B,S,Nkv,Dr)</li>
-            <li>When CacheMode="TND": (T,Nkv,Dr)</li>
+            <li>cacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dr)</li>
+            <li>cacheMode="BSND": (B,S,Nkv,Dr)</li>
+            <li>When cacheMode="TND": (T,Nkv,Dr)</li>
             <li>When ckvkrRepoMode=1: the dimensions should contain 0, and shape (0) is supported</li>
           </ul>
         </td>
@@ -383,19 +384,19 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>INT64</td>
         <td>ND</td>
         <td>          <ul>
-            <li>CacheMode="PA_BSND"/"PA_NZ":
+            <li>cacheMode="PA_BSND"/"PA_NZ":
               <ol>
                 <li>Merged BS axes: (T)</li>
                 <li>Unmerged BS axes: (B,S)</li>
               </ol>
             </li>
-            <li>CacheMode="PA_BLK_BSND"/"PA_BLK_NZ":
+            <li>cacheMode="PA_BLK_BSND"/"PA_BLK_NZ":
               <ol>
                 <li>Merged BS axes: (Sum(⌈S<sub>i</sub>/BlockSize⌉)), where S<sub>i</sub> is the length of S in each batch</li>
                 <li>Unmerged BS axes: (B,⌈S/BlockSize⌉)</li>
               </ol>
             </li>
-            <li>CacheMode="TND"/"BSND": nullptr</li>
+            <li>cacheMode="TND"/"BSND": nullptr</li>
           </ul>
         </td>
         <td>×</td>
@@ -504,7 +505,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>actualSeqLenOptional</td>
         <td>Input</td>
         <td>Indicates the sequence length in each batch, stored as prefix sums.</td>
-        <td>Needs to be passed in when BS axes are fused and CacheMode="PA_BLK_BSND"/"PA_BLK_NZ"</td>
+        <td>Needs to be passed in when BS axes are fused and cacheMode="PA_BLK_BSND"/"PA_BLK_NZ"</td>
         <td>INT32</td>
         <td>ND</td>
         <td>(B)</td>
@@ -587,7 +588,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
             <li>The default value is 0.</li>
         </ul>
         </td>
-        <td>INT</td>
+        <td>INT64</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -707,7 +708,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>dequantScaleQNopeOutOptional</td>
         <td>Output</td>
         <td>The dequantization parameter of the Query output in the formula.</td>
-        <td>Output when weightQuantMode=2/3/4/5; nullptr when weightQuantMode=0/1</td>
+        <td>Output for int8/mxfp8/fp8/hif8 full quantization with kvCache per-tensor quantization (kvCacheQuantMode=1); nullptr in other scenarios</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>          <ul>
@@ -939,8 +940,8 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>Number of blocks in the PagedAttention use case</td>
         <td>
           <ul>
-            <li>When CacheMode="PA_BSND"/"PA_NZ", the value must be greater than or equal to ⌈(B * S) / BlockSize⌉.</li>
-            <li>When CacheMode="PA_BLK_BSND"/"PA_BLK_NZ", the value must be greater than or equal to B * ⌈S / BlockSize⌉.</li>
+            <li>When cacheMode="PA_BSND"/"PA_NZ", the value must be greater than or equal to ⌈(B * S) / BlockSize⌉.</li>
+            <li>When cacheMode="PA_BLK_BSND"/"PA_BLK_NZ", the value must be greater than or equal to B * ⌈S / BlockSize⌉.</li>
           </ul>
           <p>Note: In the BS axis fusion use case, the S length of each Batch can be different. Therefore, the value of BlockNum must be greater than or equal to the sum of the values obtained by rounding up the result of dividing the S length of each Batch by BlockSize.</p>
           <p>Example: If the value of actualSeqLenOptional is [47, 151, 261, 422] and blocksize=128, the lengths in each Batch are [47, 104, 110, 161] respectively. In this case, BlockNum = ⌈47/128⌉ + ⌈104/128⌉ + ⌈110/128⌉ + ⌈161/128⌉ = 5.</p>
@@ -980,17 +981,17 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
 
   - If the dimension of tokenX uses BS concatenated axis, i.e., (T, He)
     - When doRope=true, the shapes of ropeSin and ropeCos are (T, Dr); when doRope=false, ropeSin and ropeCos must simultaneously be empty.
-    - When CacheMode is PA_BSND or PA_NZ, the shape of cacheIndex is (T).
-    - When CacheMode is PA_BLK_BSND or PA_BLK_NZ, the shape of cacheIndex is (Sum(⌈<i>S<sub>i</sub></i>/BlockSize⌉)), where S_i is the length of S in each batch.
-    - When CacheMode is PA_BLK_BSND or PA_BLK_NZ, actualSeqLenOptional needs to be passed in, with dimension (B).
+    - When cacheMode is PA_BSND or PA_NZ, the shape of cacheIndex is (T).
+    - When cacheMode is PA_BLK_BSND or PA_BLK_NZ, the shape of cacheIndex is (Sum(⌈<i>S<sub>i</sub></i>/BlockSize⌉)), where S_i is the length of S in each batch.
+    - When cacheMode is PA_BLK_BSND or PA_BLK_NZ, actualSeqLenOptional needs to be passed in, with dimension (B).
     - In the int8/fp8/hif8 fully quantized field, the shape of dequantScaleXOptional is (T, 1); in the mxfp8 fully quantized field, the shape of dequantScaleXOptional is (T, He/32).
     - The shape of queryOut is (T, N, Hckv).
     - The shape of queryRopeOut is (T, N, Dr).
     - In the int8/mxfp8/fp8/hif8 fully quantized field with kvCache pertensor quantization, the shape of dequantScaleQNopeOutOptional is (T, N, 1); in other scenarios, it is nullptr.
   - If the dimension of tokenX does not use BS concatenated axis, i.e., (B, S, He)
       - When doRope=true, the shapes of ropeSin and ropeCos are (B, S, Dr); when doRope=false, ropeSin and ropeCos must simultaneously be empty.
-      - When CacheMode is PA_BSND or PA_NZ, the shape of cacheIndex is (B, S).
-      - When CacheMode is PA_BLK_BSND or PA_BLK_NZ, the shape of cacheIndex is (B, ⌈S/BlockSize⌉).
+      - When cacheMode is PA_BSND or PA_NZ, the shape of cacheIndex is (B, S).
+      - When cacheMode is PA_BLK_BSND or PA_BLK_NZ, the shape of cacheIndex is (B, ⌈S/BlockSize⌉).
       - In the int8/fp8/hif8 fully quantized scenario, the shape of dequantScaleXOptional is (B\*S, 1); in the mxfp8 fully quantized scenario, the shape of dequantScaleXOptional is (B*S, He/32)
       - The shape of queryOut is (B, S, N, Hckv)
       - The shape of queryRopeOut is (B, S, N, Dr).
@@ -998,12 +999,12 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
   - One or more of B, S, T, and Skv may be 0, meaning that input parameters whose shapes are related to B, S, T, or Skv may be null tensors. The remaining input parameters do not support null tensors.
       - If B, S, and T are 0, queryOut and queryRopeOut output null tensors, and kvCacheRef and krCacheRef are not updated.
       - If Skv is 0, queryOut, queryRopeOut, and dequantScaleQNopeOutOptional are computed normally, while kvCacheRef and krCacheRef are not updated, i.e., they output null tensors.
-  - When CacheMode is BSND
+  - When cacheMode is BSND
       - tokenX should not use BS axis merging, that is, the dimensions are (B, S, He)
-      - The dimensions of kvCache are (B,S,Nkv,Dr)
-  - When CacheMode is TND
+      - The dimensions of kvCache are (B,S,Nkv,Dtile)
+  - When cacheMode is TND
       - tokenX should use BS axis merging, that is, the dimensions are (T, He)
-      - The dimensions of kvCache are (T,Nkv,Dr)
+      - The dimensions of kvCache are (T,Nkv,Dtile)
   - When ckvkrRepoMode is 1
       - The dimensions of krCache should include 0, and the supported shape is (0)
 
@@ -1015,9 +1016,9 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
   - When actualSeqLenOptional is passed in, its last value must be consistent with T.
   - When doRope=false, ropeSin and ropeCos must simultaneously be empty (nullptr).
   - In pertoken-pergroup quantization mode, ckvkrRepoMode and quantScaleRepoMode must simultaneously be 1; in other quantization modes and the non-quantized field, ckvkrRepoMode and quantScaleRepoMode must simultaneously be 0.
-  - In pertoken-pergroup quantization mode, CacheMode supports only PA_BSND, BSND, and TND.
+  - In pertoken-pergroup quantization mode, cacheMode supports only PA_BSND, BSND, and TND.
   - When the value of ckvkrRepoMode is 1, krCache must be an empty tensor (that is, the product of its shape is 0).
-  - In kvcache pertensor quantization mode, kvCacheQuantMode and queryQuantMode must simultaneously be 1.
+  - In kvCache pertensor quantization mode, kvCacheQuantMode and queryQuantMode must simultaneously be 1.
 
   </details>
 
@@ -1034,7 +1035,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
     </tr>
     <tr>
       <td colspan="2">Non-quantized</td>
-      <td>          weight_quant_mode=0,kv_cache_quant_mode=0,query_quant_mode=0<br>
+      <td>          weightQuantMode=0,kvCacheQuantMode=0,queryQuantMode=0<br>
           Input: all input parameters are non-quantized data <br>
           Output: all output parameters are non-quantized data
       </td>
@@ -1042,21 +1043,21 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
     <tr>
       <td rowspan="3">Partial quantization</td>
       <td>Non-quantized kvCache </td>
-      <td>          weight_quant_mode=1,kv_cache_quant_mode=0,query_quant_mode=0<br>
+      <td>          weightQuantMode=1,kvCacheQuantMode=0,queryQuantMode=0<br>
           Input: pertoken quantized data is passed in for weightUqQr, and the remaining input parameters are all non-quantized data. The dequantScaleWUqQr field must be passed in, and the smoothScalesCq field is optional <br>
           Output: all output parameters return non-quantized data
       </td>
     </tr>
     <tr>
       <td>kvCache perchannel quantization </td>
-      <td>          weight_quant_mode=1,kv_cache_quant_mode=2,query_quant_mode=0<br>
-          Input: pertoken quantized data is passed in for weightUqQr, perchannel quantized data is passed in for kvCacheRef and krCacheRef, and the remaining input parameters are all non-quantized data. The dequantScaleWUqQr, quantScaleCkv, and quant_scale_ckr fields must be passed in, and the smoothScalesCq field is optional <br>
+      <td>          weightQuantMode=1,kvCacheQuantMode=2,queryQuantMode=0<br>
+          Input: pertoken quantized data is passed in for weightUqQr, perchannel quantized data is passed in for kvCacheRef and krCacheRef, and the remaining input parameters are all non-quantized data. The dequantScaleWUqQr, quantScaleCkv, and quantScaleCkr fields must be passed in, and the smoothScalesCq field is optional <br>
           Output: kvCacheRef and krCacheRef return perchannel quantized data, and the remaining output parameters return non-quantized data
       </td>
     </tr>
     <tr>
       <td>kvCache pertoken-pergroup quantization </td>
-      <td>          weight_quant_mode=1,kv_cache_quant_mode=3,query_quant_mode=0<br>
+      <td>          weightQuantMode=1,kvCacheQuantMode=3,queryQuantMode=0<br>
           Input parameters: weightUqQr takes pertoken quantized data, and remaining input parameters are all non-quantized data. dequantScaleWUqQr field must be passed in, and smoothScalesCq field is optional. <br>
           Output parameters: kvCacheRef returns pertoken-pergroup quantized data, and remaining output parameters return non-quantized data.
       </td>
@@ -1064,21 +1065,21 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
     <tr>
       <td rowspan="3">int8/fp8/hif8 full quantization</td>
       <td> Non-quantized kvCache</td>
-      <td>          weight_quant_mode=2/4/5,kv_cache_quant_mode=0,query_quant_mode=0<br>
+      <td>          weightQuantMode=2/4/5,kvCacheQuantMode=0,queryQuantMode=0<br>
           Input parameters: tokenX takes pertoken quantized data, weightDq, weightUqQr, and weightDkvKr take perchannel quantized data, and remaining input parameters are all non-quantized data. dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, and dequantScaleWDkvKr fields must be passed in, and smoothScalesCq field is optional. <br>
           Output parameters: all output parameters return non-quantized data.
       </td>
     </tr>
     <tr>
       <td> kvCache pertensor quantization </td>
-      <td>          weight_quant_mode=2/4/5,kv_cache_quant_mode=1,query_quant_mode=1<br>
+      <td>          weightQuantMode=2/4/5,kvCacheQuantMode=1,queryQuantMode=1<br>
           Input parameters: tokenX takes pertoken quantized data, weightDq, weightUqQr, and weightDkvKr take perchannel quantized data, kvCacheRef takes pertensor quantized data, and remaining input parameters are all non-quantized data. dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, dequantScaleWDkvKr, and quantScaleCkv fields must be passed in, and smoothScalesCq field is optional. <br>
           Output parameters: queryOut returns per-token-head quantized data, kvCacheRef output parameter returns pertensor quantized data, and remaining output parameters return non-quantized data.
       </td>
     </tr>
     <tr>
       <td> kvCache pertoken-pergroup quantization </td>
-      <td>          weight_quant_mode=2/4/5,kv_cache_quant_mode=3,query_quant_mode=0<br>
+      <td>          weightQuantMode=2/4/5,kvCacheQuantMode=3,queryQuantMode=0<br>
           Input parameters: tokenX takes pertoken quantized data, weightDq, weightUqQr, and weightDkvKr take perchannel quantized data, and remaining input parameters are all non-quantized data. dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, and dequantScaleWDkvKr fields must be passed in, and smoothScalesCq field is optional. <br>
           Output parameters: kvCacheRef output parameter returns pertoken-pergroup quantized data, and remaining output parameters return non-quantized data.
       </td>
@@ -1086,21 +1087,21 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
     <tr>
       <td rowspan="3">mxfp8 full quantization</td>
       <td> Non-quantized kvCache </td>
-      <td>          weight_quant_mode=3,kv_cache_quant_mode=0,query_quant_mode=0<br>
+      <td>          weightQuantMode=3,kvCacheQuantMode=0,queryQuantMode=0<br>
           Input parameters: tokenX uses pertoken quantized data, weightDq, weightUqQr, and weightDkvKr use perchannel quantized data, and the remaining input parameters all are non-quantized data. The dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, and dequantScaleWDkvKr fields must be passed in <br>
           Output parameters: all output parameters return non-quantized data
       </td>
     </tr>
     <tr>
       <td> kvCache pertensor quantization </td>
-      <td>          weight_quant_mode=3,kv_cache_quant_mode=1,query_quant_mode=1<br>
+      <td>          weightQuantMode=3,kvCacheQuantMode=1,queryQuantMode=1<br>
           Input parameters: tokenX uses pertoken quantized data, weightDq, weightUqQr, and weightDkvKr use perchannel quantized data, kvCacheRef uses pertensor quantized data, and the remaining input parameters all are non-quantized data. The dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, dequantScaleWDkvKr, and quantScaleCkv fields must be passed in <br>
           Output parameters: queryOut returns per-token-head quantized data, the kvCacheRef output parameter returns pertensor quantized data, and the remaining output parameters return non-quantized data
       </td>
     </tr>
     <tr>
       <td> kvCache pertoken-pergroup quantization </td>
-      <td>          weight_quant_mode=3,kv_cache_quant_mode=3,query_quant_mode=0<br>
+      <td>          weightQuantMode=3,kvCacheQuantMode=3,queryQuantMode=0<br>
           Input parameters: tokenX uses pertoken quantized data, weightDq, weightUqQr, and weightDkvKr use perchannel quantized data, and the remaining input parameters all are non-quantized data. The dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, and dequantScaleWDkvKr fields must be passed in <br>
           Output parameters: the kvCacheRef output parameter returns pertoken-pergroup quantized data, and the remaining output parameters return non-quantized data
       </td>
@@ -1834,7 +1835,7 @@ The following sample code for <term>Atlas A2 products</term> and <term>Atlas A3 
       aclTensor* quantScaleCkv = nullptr;
       aclTensor* smoothScalesCq = nullptr;
       int64_t weightQuantMode = 2;
-      int64_t kvQuantMode = 1;
+      int64_t kvCacheQuantMode = 1;
       int64_t queryQuantMode = 1;
       int64_t ckvkrRepoMode = 0;
       int64_t quantScaleRepoMode = 0;
@@ -1927,7 +1928,7 @@ The following sample code for <term>Atlas A2 products</term> and <term>Atlas A3 
       // Call the first-phase API of aclnnMlaPrologV4WeightNz.
       ret = aclnnMlaPrologV4WeightNzGetWorkspaceSize(tokenX, weightDq, weightUqQr, weightUk, weightDkvKr, rmsnormGammaCq, rmsnormGammaCkv, ropeSin, ropeCos, kvCache, krCache, cacheIndex,
         dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, dequantScaleWDkvKr, quantScaleCkv, nullptr, smoothScalesCq, nullptr, nullptr,rmsnormEpsilonCq, rmsnormEpsilonCkv, cacheMode,
-        weightQuantMode, kvQuantMode, queryQuantMode, ckvkrRepoMode, quantScaleRepoMode, tileSize, qcQrScale, kcScale, doRope,
+        weightQuantMode, kvCacheQuantMode, queryQuantMode, ckvkrRepoMode, quantScaleRepoMode, tileSize, qcQrScale, kcScale, doRope,
         query, queryRope, dequantScaleQNope, nullptr, nullptr, &workspaceSize, &executor);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMlaPrologV4WeightNzGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
       // Allocate device memory based on the workspaceSize calculated by the first-phase API.
@@ -1946,12 +1947,12 @@ The following sample code for <term>Atlas A2 products</term> and <term>Atlas A3 
 
       // 5. Obtain the output values and copy the results from the device side to the host side. Modify as required by the specific API definition.
       auto size = GetShapeSize(queryShape);
-      std::vector<float> resultData(size, 0);
-      ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(float),
+      std::vector<uint8_t> resultData(size, 0);
+      ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(uint8_t),
                         ACL_MEMCPY_DEVICE_TO_HOST);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
       for (int64_t i = 0; i < size; i++) {
-        LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
+        LOG_PRINT("result[%ld] is: %u\n", i, static_cast<unsigned int>(resultData[i]));
       }
       // 6. Release aclTensor and aclScalar. Modify as required by the specific API definition.
       aclDestroyTensor(tokenX);
@@ -2153,10 +2154,10 @@ int main() {
     std::vector<int64_t> kvCacheShape = {1, 16, 1, 512};      // BlockNum,BlockSize,Nkv,Hckv
     std::vector<int64_t> krCacheShape = {1, 16, 1, 64};       // BlockNum,BlockSize,Nkv,Dr
     std::vector<int64_t> cacheIndexShape = {8, 1};              // B,S
-    std::vector<int64_t> dequantScaleXShape = {8, 224};           // B*S, 1
-    std::vector<int64_t> dequantScaleWDqShape = {1536, 224};      // 1, Hcq
-    std::vector<int64_t> dequantScaleWUqQrShape = {24576, 48};    // 1, N*(D+Dr)
-    std::vector<int64_t> dequantScaleWDkvKrShape = {576, 224};    // 1, Hckv+Dr
+    std::vector<int64_t> dequantScaleXShape = {8, 224};           // B*S, He/32
+    std::vector<int64_t> dequantScaleWDqShape = {1536, 224};      // Hcq, He/32
+    std::vector<int64_t> dequantScaleWUqQrShape = {24576, 48};    // N*(D+Dr), Hcq/32
+    std::vector<int64_t> dequantScaleWDkvKrShape = {576, 224};    // Hckv+Dr, He/32
     std::vector<int64_t> quantScaleCkvShape = {1};    // 1
     std::vector<int64_t> queryShape = {8, 1, 128, 512};          // B,S,N,Hckv
     std::vector<int64_t> queryRopeShape = {8, 1, 128, 64};       // B,S,N,Dr
@@ -2225,7 +2226,7 @@ int main() {
     aclTensor* dequantScaleWDkvKr = nullptr;
     aclTensor* quantScaleCkv = nullptr;
     int64_t weightQuantMode = 3;
-    int64_t kvQuantMode = 1;
+    int64_t kvCacheQuantMode = 1;
     int64_t queryQuantMode = 1;
     int64_t ckvkrRepoMode = 0;
     int64_t quantScaleRepoMode = 0;
@@ -2315,7 +2316,7 @@ int main() {
     // Call the first-phase API of aclnnMlaPrologV4WeightNz.
     ret = aclnnMlaPrologV4WeightNzGetWorkspaceSize(tokenX, weightDq, weightUqQr, weightUk, weightDkvKr, rmsnormGammaCq, rmsnormGammaCkv, ropeSin, ropeCos, kvCache, krCache, cacheIndex,
         dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, dequantScaleWDkvKr, quantScaleCkv, nullptr, nullptr, nullptr, nullptr, rmsnormEpsilonCq, rmsnormEpsilonCkv, cacheMode,
-        weightQuantMode, kvQuantMode, queryQuantMode, ckvkrRepoMode, quantScaleRepoMode, tileSize, qcQrScale, kcScale, doRope,
+        weightQuantMode, kvCacheQuantMode, queryQuantMode, ckvkrRepoMode, quantScaleRepoMode, tileSize, qcQrScale, kcScale, doRope,
         query, queryRope, dequantScaleQNope, nullptr, nullptr, &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMlaPrologV4WeightNzGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
     // Allocate device memory based on the workspaceSize computed by the first-phase API.
@@ -2334,12 +2335,12 @@ int main() {
 
     // 5. Obtain the output value and copy the result from device memory to the host. Modify it according to the specific API definition.
     auto size = GetShapeSize(queryShape);
-    std::vector<float> resultData(size, 0);
-    ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(float),
+    std::vector<uint8_t> resultData(size, 0);
+    ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), queryDeviceAddr, size * sizeof(uint8_t),
                       ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
     for (int64_t i = 0; i < size; i++) {
-        LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
+        LOG_PRINT("result[%ld] is: %u\n", i, static_cast<unsigned int>(resultData[i]));
     }
     // 6. Release aclTensor and aclScalar. Modify it according to the specific API definition.
     aclDestroyTensor(tokenX);

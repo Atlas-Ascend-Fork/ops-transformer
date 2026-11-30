@@ -24,7 +24,7 @@
 ## 功能说明
 
 - **功能更新**：（相对于aclnnMlaPrologV3WeightNz的差异）
-    - 新增可选参数doRope：控制是否对queryRopeOut与krCache执行旋转位置编码；默认true；doRope=true时ropeSin/ropeCos必须传入非空有效Tensor，doRope=false时跳过RoPE并写直通结果，此时ropeSin/ropeCos必须同时为空（nullptr或空Tensor）。
+    - 新增可选参数doRope：控制是否对queryRopeOut与krCache执行旋转位置编码；默认true；doRope=true时ropeSin/ropeCos必须传入非空有效Tensor，doRope=false时跳过RoPE并写直通结果，此时ropeSin/ropeCos必须同时为空（nullptr）。
     - N:Head-Num（多头数）范围调整为1-128。
 - **接口功能**：推理场景，Multi-Head Latent Attention前处理的计算。主要计算过程分为七路：
     - 首先对输入$x$乘以$W^{DQ}$进行下采样和RmsNorm后，乘以Query尺度矫正因子$\alpha_q$得到$c^Q$，再分为两路，第一路乘以$W^{UQ}$和$W^{UK}$经过两次上采样后得到$q^N$；第二路乘以$W^{QR}$后，在doRope=true时经过旋转位置编码得到$q^R$，doRope=false时对$c^Q \cdot W^{QR}$直通写出。
@@ -33,7 +33,7 @@
     - 第五路是输出$q^N$经过DynamicQuant后得到的量化参数。
     - 第六路是queryNormFlag=true时，输入$x$乘以$W^{DQ}$进行下采样和RmsNorm后得到压缩结果$c^Q$，作为queryNormOutOptional输出。
     - 第七路是queryNormFlag=true且量化场景（weightQuantMode≠0）下，对$c^Q$做DynamicQuant，最终得到量化后的queryNormOutOptional和对应量化参数dequantScaleQNormOutOptional。
-    - 权重参数WeightDq、WeightUqQr和WeightDkvKr需要以NZ格式传入。
+    - 权重参数weightDq、weightUqQr和weightDkvKr需要以NZ格式传入。
 
 - **计算公式**：
 
@@ -104,7 +104,7 @@
     $$
 
     $$
-    q^{N} = {\mathrm{round}(q^{N} / \mathrm{dequantScaleQNope})}
+    q^{N}_{quant} = {\mathrm{round}(q^{N} / \mathrm{dequantScaleQNope})}
     $$
 
     Query Norm及Dequant Scale Query Norm计算公式（queryNormFlag=true时输出）
@@ -173,6 +173,7 @@ aclnnStatus aclnnMlaPrologV4WeightNzGetWorkspaceSize(
     double           rmsnormEpsilonCq,
     double           rmsnormEpsilonCkv,
     char            *cacheModeOptional,
+    bool             queryNormFlag,
     int64_t          weightQuantMode,
     int64_t          kvCacheQuantMode,
     int64_t          queryQuantMode,
@@ -344,9 +345,9 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>ND</td>
         <td>
           <ul>
-            <li>CacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dtile)</li>
-            <li>CacheMode="BSND": (B,S,Nkv,Dtile)</li>
-            <li>CacheMode="TND": (T,Nkv,Dtile)</li>
+            <li>cacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dtile)</li>
+            <li>cacheMode="BSND": (B,S,Nkv,Dtile)</li>
+            <li>cacheMode="TND": (T,Nkv,Dtile)</li>
           </ul>
         </td>
         <td>仅支持首轴非连续；除首轴外的其余轴必须连续</td>
@@ -366,10 +367,10 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>ND</td>
         <td>
           <ul>
-            <li>CacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dr)</li>
-            <li>CacheMode="BSND": (B,S,Nkv,Dr)</li>
-            <li>CacheMode="TND"时: (T,Nkv,Dr)</li>
-            <li>当ckvkrRepoMode=1时: 维度应包含0，支持shape为(0)</li>
+            <li>cacheMode="PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ": (BlockNum,BlockSize,Nkv,Dr)</li>
+            <li>cacheMode="BSND": (B,S,Nkv,Dr)</li>
+            <li>cacheMode="TND"时：(T,Nkv,Dr)</li>
+            <li>当ckvkrRepoMode=1时：维度应包含0，支持shape为(0)</li>
           </ul>
         </td>
         <td>仅支持首轴非连续；除首轴外的其余轴必须连续</td>
@@ -390,19 +391,19 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>ND</td>
         <td>
           <ul>
-            <li>CacheMode="PA_BSND"/"PA_NZ":
+            <li>cacheMode="PA_BSND"/"PA_NZ":
               <ol>
                 <li>BS合轴：(T)</li>
                 <li>BS非合轴：(B,S)</li>
               </ol>
             </li>
-            <li>CacheMode="PA_BLK_BSND"/"PA_BLK_NZ":
+            <li>cacheMode="PA_BLK_BSND"/"PA_BLK_NZ":
               <ol>
                 <li>BS合轴：(Sum(⌈S<sub>i</sub>/BlockSize⌉))，S<sub>i</sub> 为每个Batch中的S的长度</li>
                 <li>BS非合轴：(B,⌈S/BlockSize⌉)</li>
               </ol>
             </li>
-            <li>CacheMode="TND"/"BSND": nullptr</li>
+            <li>cacheMode="TND"/"BSND": nullptr</li>
           </ul>
         </td>
         <td>×</td>
@@ -516,7 +517,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>actualSeqLenOptional</td>
         <td>输入</td>
         <td>表示每个batch中的序列长度，以前缀和的形式存储。</td>
-        <td>BS合轴且CacheMode="PA_BLK_BSND"/"PA_BLK_NZ"时需传</td>
+        <td>BS合轴且cacheMode="PA_BLK_BSND"/"PA_BLK_NZ"时需传</td>
         <td>INT32</td>
         <td>ND</td>
         <td>(B)</td>
@@ -603,7 +604,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
             <li>默认值为0</li>
         </ul>
         </td>
-        <td>INT</td>
+        <td>INT64</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -725,7 +726,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>dequantScaleQNopeOutOptional</td>
         <td>输出</td>
         <td>公式中Query输出的反量化参数。</td>
-        <td>weightQuantMode=2/3/4/5时输出，weightQuantMode=0/1时为nullptr</td>
+        <td>int8/mxfp8/fp8/hif8全量化且kvCache pertensor量化（kvCacheQuantMode=1）时输出，其他场景为nullptr</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>
@@ -960,8 +961,8 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>PagedAttention场景下的块数</td>
         <td>
           <ul>
-            <li>当CacheMode="PA_BSND"/"PA_NZ"时，取值大于或等于 ⌈(B * S) / BlockSize⌉。</li>
-            <li>当CacheMode="PA_BLK_BSND"/"PA_BLK_NZ"时，取值大于或等于B * ⌈S / BlockSize⌉。</li>
+            <li>当cacheMode="PA_BSND"/"PA_NZ"时，取值大于或等于 ⌈(B * S) / BlockSize⌉。</li>
+            <li>当cacheMode="PA_BLK_BSND"/"PA_BLK_NZ"时，取值大于或等于B * ⌈S / BlockSize⌉。</li>
           </ul>
           <p>注：BS合轴场景，每个Batch中的S长度可以不同，因此BlockNum的取值需大于或等于各Batch中S长度除以BlockSize后的向上取整结果相加。</p>
           <p>举例：actualSeqLenOptional数值为[47, 151, 261, 422]，BlockSize=128，那么Batch中的长度分别为[47, 104, 110, 161]，此时BlockNum = ⌈47/128⌉ + ⌈104/128⌉ + ⌈110/128⌉ + ⌈161/128⌉ = 5</p>
@@ -1001,17 +1002,17 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
 
   - 若tokenX的维度采用BS合轴，即(T, He)
     - doRope=true时，ropeSin和ropeCos的shape为(T, Dr)；doRope=false时，ropeSin和ropeCos必须同时为空
-    - 当CacheMode为PA_BSND或PA_NZ时，cacheIndex的shape为(T)
-    - 当CacheMode为PA_BLK_BSND或PA_BLK_NZ时，cacheIndex的shape为(Sum(⌈<i>S<sub>i</sub></i>/BlockSize⌉))，S_i为每个Batch中的S的长度
-    - 当CacheMode为PA_BLK_BSND或PA_BLK_NZ时，actualSeqLenOptional需要传入，维度为(B)
+    - 当cacheMode为PA_BSND或PA_NZ时，cacheIndex的shape为(T)
+    - 当cacheMode为PA_BLK_BSND或PA_BLK_NZ时，cacheIndex的shape为(Sum(⌈<i>S<sub>i</sub></i>/BlockSize⌉))，S_i为每个Batch中的S的长度
+    - 当cacheMode为PA_BLK_BSND或PA_BLK_NZ时，actualSeqLenOptional需要传入，维度为(B)
     - int8/fp8/hif8全量化场景下，dequantScaleXOptional的shape为(T, 1)；mxfp8全量化场景下，dequantScaleXOptional的shape为(T, He/32)
     - queryOut的shape为(T, N, Hckv)
     - queryRopeOut的shape为(T, N, Dr)
     - int8/mxfp8/fp8/hif8全量化且kvCache pertensor量化场景下，dequantScaleQNopeOutOptional的shape为(T, N, 1)，其他场景下为nullptr
   - 若tokenX的维度不采用BS合轴，即(B, S, He)
       - doRope=true时，ropeSin和ropeCos的shape为(B, S, Dr)；doRope=false时，ropeSin和ropeCos必须同时为空
-      - 当CacheMode为PA_BSND或PA_NZ时，cacheIndex的shape为(B, S)
-      - 当CacheMode为PA_BLK_BSND或PA_BLK_NZ时，cacheIndex的shape为(B, ⌈S/BlockSize⌉)
+      - 当cacheMode为PA_BSND或PA_NZ时，cacheIndex的shape为(B, S)
+      - 当cacheMode为PA_BLK_BSND或PA_BLK_NZ时，cacheIndex的shape为(B, ⌈S/BlockSize⌉)
       - int8/fp8/hif8全量化场景下，dequantScaleXOptional的shape为(B\*S, 1)；mxfp8全量化场景下，dequantScaleXOptional的shape为(B*S, He/32)
       - queryOut的shape为(B, S, N, Hckv)
       - queryRopeOut的shape为(B, S, N, Dr)
@@ -1019,12 +1020,12 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
   - B、S、T、Skv值允许一个或多个取0，即Shape与B、S、T、Skv值相关的入参允许传入空Tensor，其余入参不支持传入空Tensor。
       - 如果B、S、T取值为0，则queryOut、queryRopeOut输出空Tensor，kvCacheRef、krCacheRef不做更新。
       - 如果Skv取值为0，则queryOut、queryRopeOut、dequantScaleQNopeOutOptional正常计算，kvCacheRef、krCacheRef不做更新，即输出空Tensor。
-  - 当CacheMode为BSND时。
+  - 当cacheMode为BSND时。
       - tokenX应不采用BS合轴，即维度为(B, S, He)
-      - kvCache的维度为(B,S,Nkv,Dr)
-  - 当CacheMode为TND时。
+      - kvCache的维度为(B,S,Nkv,Dtile)
+  - 当cacheMode为TND时。
       - tokenX应采用BS合轴，即维度为(T, He)
-      - kvCache的维度为(T,Nkv,Dr)
+      - kvCache的维度为(T,Nkv,Dtile)
   - 当ckvkrRepoMode=1时。
       - krCache的维度应包含0，支持shape为(0)
 
@@ -1036,9 +1037,9 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
   - actualSeqLenOptional传入时，actualSeqLenOptional最后一个数需与T保持一致。
   - doRope=false时，ropeSin和ropeCos必须同时为空（nullptr）。
   - pertoken-pergroup量化模式下，ckvkrRepoMode和quantScaleRepoMode必须同时为1；其他量化模式以及非量化场景下，ckvkrRepoMode和quantScaleRepoMode必须同时为0。
-  - pertoken-pergroup量化模式下，CacheMode只支持PA_BSND, BSND和TND。
+  - pertoken-pergroup量化模式下，cacheMode只支持PA_BSND, BSND和TND。
   - 当ckvkrRepoMode值为1时，krCache必须为空Tensor（即shape的乘积为0）。
-  - kvcache pertensor量化模式下，kvCacheQuantMode和queryQuantMode必须同时为1。
+  - kvCache pertensor量化模式下，kvCacheQuantMode和queryQuantMode必须同时为1。
 
   </details>
 
@@ -1056,7 +1057,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
     <tr>
       <td colspan="2">非量化</td>
       <td>
-          weight_quant_mode=0,kv_cache_quant_mode=0,query_quant_mode=0<br>
+          weightQuantMode=0,kvCacheQuantMode=0,queryQuantMode=0<br>
           入参：所有入参皆为非量化数据 <br>
           出参：所有出参皆为非量化数据
       </td>
@@ -1065,7 +1066,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
       <td rowspan="3">部分量化</td>
       <td>kvCache非量化 </td>
       <td>
-          weight_quant_mode=1,kv_cache_quant_mode=0,query_quant_mode=0<br>
+          weightQuantMode=1,kvCacheQuantMode=0,queryQuantMode=0<br>
           入参：weightUqQr传入pertoken量化数据，其余入参皆为非量化数据。dequantScaleWUqQr字段必须传入，smoothScalesCq字段可选传入 <br>
           出参：所有出参返回非量化数据
       </td>
@@ -1073,15 +1074,15 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
     <tr>
       <td>kvCache perchannel量化 </td>
       <td>
-          weight_quant_mode=1,kv_cache_quant_mode=2,query_quant_mode=0<br>
-          入参：weightUqQr传入pertoken量化数据，kvCacheRef、krCacheRef传入perchannel量化数据，其余入参皆为非量化数据。dequantScaleWUqQr、quantScaleCkv、quant_scale_ckr字段必须传入，smoothScalesCq字段可选传入 <br>
+          weightQuantMode=1,kvCacheQuantMode=2,queryQuantMode=0<br>
+          入参：weightUqQr传入pertoken量化数据，kvCacheRef、krCacheRef传入perchannel量化数据，其余入参皆为非量化数据。dequantScaleWUqQr、quantScaleCkv、quantScaleCkr字段必须传入，smoothScalesCq字段可选传入 <br>
           出参：kvCacheRef、krCacheRef返回perchannel量化数据，其余出参返回非量化数据
       </td>
     </tr>
     <tr>
       <td>kvCache pertoken-pergroup量化 </td>
       <td>
-          weight_quant_mode=1,kv_cache_quant_mode=3,query_quant_mode=0<br>
+          weightQuantMode=1,kvCacheQuantMode=3,queryQuantMode=0<br>
           入参：weightUqQr传入pertoken量化数据，其余入参皆为非量化数据。dequantScaleWUqQr字段必须传入，smoothScalesCq字段可选传入 <br>
           出参：kvCacheRef返回pertoken-pergroup量化数据，其余出参返回非量化数据
       </td>
@@ -1090,7 +1091,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
       <td rowspan="3">int8/fp8/hif8全量化</td>
       <td> kvCache非量化</td>
       <td>
-          weight_quant_mode=2/4/5,kv_cache_quant_mode=0,query_quant_mode=0<br>
+          weightQuantMode=2/4/5,kvCacheQuantMode=0,queryQuantMode=0<br>
           入参：tokenX传入pertoken量化数据，weightDq、weightUqQr、weightDkvKr传入perchannel量化数据，其余入参皆为非量化数据。dequantScaleX、dequantScaleWDq、dequantScaleWUqQr、dequantScaleWDkvKr字段必须传入，smoothScalesCq字段可选传入 <br>
           出参：所有出参返回非量化数据
       </td>
@@ -1098,7 +1099,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
     <tr>
       <td> kvCache pertensor量化 </td>
       <td>
-          weight_quant_mode=2/4/5,kv_cache_quant_mode=1,query_quant_mode=1<br>
+          weightQuantMode=2/4/5,kvCacheQuantMode=1,queryQuantMode=1<br>
           入参：tokenX传入pertoken量化数据，weightDq、weightUqQr、weightDkvKr传入perchannel量化数据，kvCacheRef传入pertensor量化数据，其余入参皆为非量化数据。dequantScaleX、dequantScaleWDq、dequantScaleWUqQr、dequantScaleWDkvKr、quantScaleCkv字段必须传入，smoothScalesCq字段可选传入 <br>
           出参：queryOut返回per-token-head量化数据，kvCacheRef出参返回pertensor量化数据，其余出参返回非量化数据
       </td>
@@ -1106,7 +1107,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
     <tr>
       <td> kvCache pertoken-pergroup量化 </td>
       <td>
-          weight_quant_mode=2/4/5,kv_cache_quant_mode=3,query_quant_mode=0<br>
+          weightQuantMode=2/4/5,kvCacheQuantMode=3,queryQuantMode=0<br>
           入参：tokenX传入pertoken量化数据，weightDq、weightUqQr、weightDkvKr传入perchannel量化数据，其余入参皆为非量化数据。dequantScaleX、dequantScaleWDq、dequantScaleWUqQr、dequantScaleWDkvKr字段必须传入，smoothScalesCq字段可选传入 <br>
           出参：kvCacheRef出参返回pertoken-pergroup量化数据，其余出参返回非量化数据
       </td>
@@ -1115,7 +1116,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
       <td rowspan="3">mxfp8全量化</td>
       <td> kvCache非量化</td>
       <td>
-          weight_quant_mode=3,kv_cache_quant_mode=0,query_quant_mode=0<br>
+          weightQuantMode=3,kvCacheQuantMode=0,queryQuantMode=0<br>
           入参：tokenX传入pertoken量化数据，weightDq、weightUqQr、weightDkvKr传入perchannel量化数据，其余入参皆为非量化数据。dequantScaleX、dequantScaleWDq、dequantScaleWUqQr、dequantScaleWDkvKr字段必须传入 <br>
           出参：所有出参返回非量化数据
       </td>
@@ -1123,7 +1124,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
     <tr>
       <td> kvCache pertensor量化 </td>
       <td>
-          weight_quant_mode=3,kv_cache_quant_mode=1,query_quant_mode=1<br>
+          weightQuantMode=3,kvCacheQuantMode=1,queryQuantMode=1<br>
           入参：tokenX传入pertoken量化数据，weightDq、weightUqQr、weightDkvKr传入perchannel量化数据，kvCacheRef传入pertensor量化数据，其余入参皆为非量化数据。dequantScaleX、dequantScaleWDq、dequantScaleWUqQr、dequantScaleWDkvKr、quantScaleCkv字段必须传入 <br>
           出参：queryOut返回per-token-head量化数据，kvCacheRef出参返回pertensor量化数据，其余出参返回非量化数据
       </td>
@@ -1131,7 +1132,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
     <tr>
       <td> kvCache pertoken-pergroup量化 </td>
       <td>
-          weight_quant_mode=3,kv_cache_quant_mode=3,query_quant_mode=0<br>
+          weightQuantMode=3,kvCacheQuantMode=3,queryQuantMode=0<br>
           入参：tokenX传入pertoken量化数据，weightDq、weightUqQr、weightDkvKr传入perchannel量化数据，其余入参皆为非量化数据。dequantScaleX、dequantScaleWDq、dequantScaleWUqQr、dequantScaleWDkvKr字段必须传入 <br>
           出参：kvCacheRef出参返回pertoken-pergroup量化数据，其余出参返回非量化数据
       </td>
@@ -1865,7 +1866,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
       aclTensor* quantScaleCkv = nullptr;
       aclTensor* smoothScalesCq = nullptr;
       int64_t weightQuantMode = 2;
-      int64_t kvQuantMode = 1;
+      int64_t kvCacheQuantMode = 1;
       int64_t queryQuantMode = 1;
       int64_t ckvkrRepoMode = 0;
       int64_t quantScaleRepoMode = 0;
@@ -1958,7 +1959,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
       // 调用aclnnMlaPrologV4WeightNz第一段接口
       ret = aclnnMlaPrologV4WeightNzGetWorkspaceSize(tokenX, weightDq, weightUqQr, weightUk, weightDkvKr, rmsnormGammaCq, rmsnormGammaCkv, ropeSin, ropeCos, kvCache, krCache, cacheIndex,
         dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, dequantScaleWDkvKr, quantScaleCkv, nullptr, smoothScalesCq, nullptr, nullptr,rmsnormEpsilonCq, rmsnormEpsilonCkv, cacheMode,
-        weightQuantMode, kvQuantMode, queryQuantMode, ckvkrRepoMode, quantScaleRepoMode, tileSize, qcQrScale, kcScale, doRope,
+        weightQuantMode, kvCacheQuantMode, queryQuantMode, ckvkrRepoMode, quantScaleRepoMode, tileSize, qcQrScale, kcScale, doRope,
         query, queryRope, dequantScaleQNope, nullptr, nullptr, &workspaceSize, &executor);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMlaPrologV4WeightNzGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
       // 根据第一段接口计算出的workspaceSize申请device内存
@@ -1982,7 +1983,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
                         ACL_MEMCPY_DEVICE_TO_HOST);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
       for (int64_t i = 0; i < size; i++) {
-        LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
+        LOG_PRINT("result[%ld] is: %u\n", i, static_cast<unsigned int>(resultData[i]));
       }
       // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
       aclDestroyTensor(tokenX);
@@ -2187,10 +2188,10 @@ int main() {
     std::vector<int64_t> kvCacheShape = {1, 16, 1, 512};      // BlockNum,BlockSize,Nkv,Hckv
     std::vector<int64_t> krCacheShape = {1, 16, 1, 64};       // BlockNum,BlockSize,Nkv,Dr
     std::vector<int64_t> cacheIndexShape = {8, 1};              // B,S
-    std::vector<int64_t> dequantScaleXShape = {8, 224};           // B*S, 1
-    std::vector<int64_t> dequantScaleWDqShape = {1536, 224};      // 1, Hcq
-    std::vector<int64_t> dequantScaleWUqQrShape = {24576, 48};    // 1, N*(D+Dr)
-    std::vector<int64_t> dequantScaleWDkvKrShape = {576, 224};    // 1, Hckv+Dr
+    std::vector<int64_t> dequantScaleXShape = {8, 224};           // B*S, He/32
+    std::vector<int64_t> dequantScaleWDqShape = {1536, 224};      // Hcq, He/32
+    std::vector<int64_t> dequantScaleWUqQrShape = {24576, 48};    // N*(D+Dr), Hcq/32
+    std::vector<int64_t> dequantScaleWDkvKrShape = {576, 224};    // Hckv+Dr, He/32
     std::vector<int64_t> quantScaleCkvShape = {1};    // 1
     std::vector<int64_t> queryShape = {8, 1, 128, 512};          // B,S,N,Hckv
     std::vector<int64_t> queryRopeShape = {8, 1, 128, 64};       // B,S,N,Dr
@@ -2259,7 +2260,7 @@ int main() {
     aclTensor* dequantScaleWDkvKr = nullptr;
     aclTensor* quantScaleCkv = nullptr;
     int64_t weightQuantMode = 3;
-    int64_t kvQuantMode = 1;
+    int64_t kvCacheQuantMode = 1;
     int64_t queryQuantMode = 1;
     int64_t ckvkrRepoMode = 0;
     int64_t quantScaleRepoMode = 0;
@@ -2349,7 +2350,7 @@ int main() {
     // 调用aclnnMlaPrologV4WeightNz第一段接口
     ret = aclnnMlaPrologV4WeightNzGetWorkspaceSize(tokenX, weightDq, weightUqQr, weightUk, weightDkvKr, rmsnormGammaCq, rmsnormGammaCkv, ropeSin, ropeCos, kvCache, krCache, cacheIndex,
         dequantScaleX, dequantScaleWDq, dequantScaleWUqQr, dequantScaleWDkvKr, quantScaleCkv, nullptr, nullptr, nullptr, nullptr, rmsnormEpsilonCq, rmsnormEpsilonCkv, cacheMode,
-        weightQuantMode, kvQuantMode, queryQuantMode, ckvkrRepoMode, quantScaleRepoMode, tileSize, qcQrScale, kcScale, doRope,
+        weightQuantMode, kvCacheQuantMode, queryQuantMode, ckvkrRepoMode, quantScaleRepoMode, tileSize, qcQrScale, kcScale, doRope,
         query, queryRope, dequantScaleQNope, nullptr, nullptr, &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMlaPrologV4WeightNzGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
     // 根据第一段接口计算出的workspaceSize申请device内存
@@ -2373,7 +2374,7 @@ int main() {
                       ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
     for (int64_t i = 0; i < size; i++) {
-        LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
+        LOG_PRINT("result[%ld] is: %u\n", i, static_cast<unsigned int>(resultData[i]));
     }
     // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
     aclDestroyTensor(tokenX);
@@ -2451,4 +2452,5 @@ int main() {
     _exit(0);
 }
   ```
+
 <!-- end id8 -->
