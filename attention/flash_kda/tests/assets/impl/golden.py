@@ -561,6 +561,32 @@ def empty():
     return torch.empty(0, dtype=torch.float32)
 
 
+def _routed_persistent(c, inputs) -> bool:
+    """metadata 为空时，按算子 host 选路决定 persistent，而不是固定 staged。"""
+    npu = getattr(torch, "npu", None)
+    if npu is None or not npu.is_available():
+        return False
+    from . import kda_runtime as runtime
+
+    select = getattr(runtime.modules()[1], "select_forward_template", None)
+    if select is None:
+        return False
+    packed = c["layout"] == "TND"
+    cu_seqlens = inputs[9] if len(inputs) > 9 and packed else None
+    seqused = inputs[10] if len(inputs) > 10 and not packed else None
+    template_id = select(
+        batch_size=int(c["batch_size"]),
+        nheads_qk=int(c["nheads_qk"]),
+        nheads_v=int(c["nheads_v"]),
+        seqlens=int(c["seqlens"]),
+        cu_seqlens=cu_seqlens,
+        seqused=seqused,
+        enable_grad=True if c["enable_grad"] else False,
+        layout=c["layout"],
+    )
+    return int(template_id) == PERSISTENT_TEMPLATE_ID
+
+
 @torch.no_grad()
 def reference(inputs, c, kind, *, arch=None, device_mode=None, backend=None):
     raw_metadata = inputs[5] if len(inputs) > 5 else None
@@ -569,14 +595,18 @@ def reference(inputs, c, kind, *, arch=None, device_mode=None, backend=None):
         inputs_mod.validate_metadata(raw_metadata, arch=selected_arch)
     full_inputs = inputs_mod.materialize_optional_inputs(inputs, c, arch=selected_arch)
     f = effective(c)
-    direct_u = False
-    if kind == "npu_chunk" and selected_arch == "arch35":
+    persistent = False
+    if kind == "npu_chunk" and selected_arch in ("arch35", "arch92"):
         template_word = inputs_mod.HEADER_FIELDS.index("template")
         if (
             not inputs_mod.is_placeholder_metadata(raw_metadata)
             and raw_metadata.numel() > template_word
         ):
-            direct_u = raw_metadata[template_word].item() == PERSISTENT_TEMPLATE_ID
+            persistent = raw_metadata[template_word].item() == PERSISTENT_TEMPLATE_ID
+        else:
+            persistent = _routed_persistent(c, inputs)
+    # A5 训练 persistent 保留 FP32 U。A6 两条模板都把 U 交接到 BF16。
+    direct_u = persistent and selected_arch == "arch35"
     device = resolve_golden_device(
         device_mode=device_mode, backend=backend, tensor=full_inputs[0]
     )
@@ -647,7 +677,7 @@ def reference(inputs, c, kind, *, arch=None, device_mode=None, backend=None):
                 and -0.125 <= args.scale_value <= 0.125
                 and not f["allow_neg_eigval"]
             )
-            if direct_u:
+            if persistent:
                 # persistent 仅在原融合推理契约下启用共享参考，训练不启用。
                 shared_references = (
                     shared_references
