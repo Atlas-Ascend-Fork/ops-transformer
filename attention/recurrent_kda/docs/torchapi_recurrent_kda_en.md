@@ -128,7 +128,7 @@ cann_ops_transformer.recurrent_kda(
 | beta | Tensor | Required | Delta update coefficient. | float16, bfloat16, float32 | BSND: [B,T,HV]; TND: [T,HV] |
 | initial_state | Tensor | Required | Initial recurrent state; updated in inplace mode. | bfloat16, float32 | state_v_first=False: [state_capacity,HV,K,V]; when True: [state_capacity,HV,V,K] |
 | cu_seqlens | Tensor | Optional | Cumulative lengths of variable-length sequences. | int32, int64 | [seq_num+1] |
-| ssm_state_indices | Tensor | Optional | State slot index corresponding to each logical sequence. | int32, int64 | [seq_num] |
+| ssm_state_indices | Tensor | Optional | State slot index for each token; supports 1D packed indices or 2D speculative indices. | int32, int64 | 1D: [N], N >= token capacity; 2D: [seq_num,max_step] |
 | A_log | Tensor | Optional | A_log used in the kernel gating mode. | float32 | [HV] |
 | dt_bias | Tensor | Optional | dt bias used in the kernel gating mode. | float32 | [HV*K] |
 | num_accepted_tokens | Tensor | Optional | Number of accepted tokens per sequence in speculative decoding. | int32, int64 | [seq_num] |
@@ -155,6 +155,9 @@ cann_ops_transformer.recurrent_kda(
 - H and HV must be positive, and HV must be divisible by H.
 - Under the TND layout, q, k, v, and g are 3-dimensional and beta is 2-dimensional; under the BSND layout, q, k, v, and g are 4-dimensional and beta is 3-dimensional.
 - When safe_gate=True, use_gate_in_kernel=True must also be set, and the value range of lower_bound is [-5, 0).
+- For 1D ssm_state_indices, the length must cover the token capacity. The flattened token at position p reads `ssm_state_indices[p]`. Token capacity is B*T for BSND and q.shape[0] for TND.
+- For 2D ssm_state_indices, the shape must be [seq_num,max_step], where max_step > 0 and covers the longest actual sequence. Token p in sequence i reads `ssm_state_indices[i,p-start_i]`. Here, start_i is cu_seqlens[i]; without cu_seqlens, it is i*T for BSND and 0 for TND.
+- Every accessed index in either form of ssm_state_indices must be in [0,state_capacity).
 - When ssm_state_indices is not provided, the state_capacity of initial_state must be equal to the number of logical sequences; when it is provided, state slots are selected by the indices.
 - output_final_state and inplace_final_state are independent switches; the second return value contains a valid final state only when output_final_state=True.
 

@@ -384,4 +384,36 @@ TEST(RecurrentKdaTilingProcessor, RejectsUbTooSmall)
     ctx.ubSize = 32768;
     EXPECT_EQ(RunTiling(ctx, tiling), ge::GRAPH_FAILED);
 }
+
+TEST(RecurrentKdaTilingProcessor, StateIndicesShapeContract)
+{
+    struct Case {
+        const char* name;
+        gert::Shape indicesShape;
+        ge::graphStatus expected;
+        uint32_t stride;
+    };
+    const Case cases[] = {
+        {"packed_exact", gert::Shape({4}), ge::GRAPH_SUCCESS, 0},
+        {"packed_padded", gert::Shape({6}), ge::GRAPH_SUCCESS, 0},
+        {"speculative_exact", gert::Shape({2, 2}), ge::GRAPH_SUCCESS, 2},
+        {"speculative_padded", gert::Shape({2, 3}), ge::GRAPH_SUCCESS, 3},
+        {"sequence_only_is_too_short", gert::Shape({2}), ge::GRAPH_FAILED, 0},
+        {"wrong_sequence_count", gert::Shape({1, 2}), ge::GRAPH_FAILED, 0},
+        {"zero_max_step", gert::Shape({2, 0}), ge::GRAPH_FAILED, 0},
+        {"rank_three", gert::Shape({2, 2, 1}), ge::GRAPH_FAILED, 0},
+    };
+    for (const auto& item : cases) {
+        SCOPED_TRACE(item.name);
+        auto ctx = MakeBsndContext(2, 2, 1, 1, 128, 128, 4);
+        ctx.hasSsmStateIndices = 1;
+        ctx.ssmStateShape = item.indicesShape;
+        RecurrentKdaTilingData tiling{};
+        const auto status = RecurrentKdaTilingProcessor(ctx).ProcessShapes(tiling);
+        EXPECT_EQ(status, item.expected);
+        if (status == ge::GRAPH_SUCCESS) {
+            EXPECT_EQ(tiling.ssmStateStride, item.stride);
+        }
+    }
+}
 } // namespace
