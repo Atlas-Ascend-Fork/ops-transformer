@@ -282,6 +282,8 @@ private:
     uint32_t sumFloatBufOffset_{0};
     uint32_t flagCheckBatchBlocks_{0};
     uint32_t moeRowBytes_{0};
+    uint32_t scaleEnd_{0};
+    uint32_t scaleLoadEnd_{0};
     TEventID progressCopyEvent_;
     float armAvgFactor_{0.0};
     float epsilon_{0.0};
@@ -845,18 +847,20 @@ template <A5MteCombineTypeClass>
 __aicore__ inline void MoeDistributeCombineV2A5Mte<A5MteCombineTypeFunc>::SplitCoreCal()
 {
     uint32_t maxBs = globalBS_ / epWorldSizeOriginal_;
-    if constexpr ((QuantMode == UNQUANT || MX_SCALES_IN_FLAG) && !HasAddRmsNorm) {
-        if ((QuantMode == UNQUANT || mxScalesInFlag_) && constExpertNum_ == 0U) {
-            maxBs *= blockCntPerToken_;
-        }
-    }
-    recvAivNum_ = MIN(maxBs, MIN(32U, aivNum_ / 2U));
+    const uint32_t recvLimit = MIN(32U, aivNum_ / 2U);
+    recvAivNum_ = MIN(maxBs, recvLimit);
     if (recvAivNum_ == 0U) {
         recvAivNum_ = 1U;
     }
     sendAivNum_ = aivNum_ - recvAivNum_;
     sendAivNum_ = MIN(sendAivNum_, selfSendCnt_);
     recvAivNum_ = aivNum_ - sendAivNum_;
+    if constexpr ((QuantMode == UNQUANT || MX_SCALES_IN_FLAG) && !HasAddRmsNorm) {
+        if ((QuantMode == UNQUANT || mxScalesInFlag_) && constExpertNum_ == 0U) {
+            const uint32_t sliceRecvAivNum = MIN(maxBs * blockCntPerToken_, recvLimit);
+            recvAivNum_ = recvAivNum_ > sliceRecvAivNum ? recvAivNum_ : sliceRecvAivNum;
+        }
+    }
     if (coreIdx_ >= sendAivNum_) {
         sendCntNum_ = 0U;
         startTokenId_ = 0U;
@@ -1646,10 +1650,19 @@ __aicore__ inline void MoeDistributeCombineV2A5Mte<A5MteCombineTypeFunc>::CopyMo
                     recvBlockBegin_ * SPLIT_BLOCK_SIZE;
     rowTmpGlobal_.SetGlobalBuffer((__gm__ XType*)wAddr);
     LocalTensor<XType> tmpUb = moeMainSumQueue_.AllocTensor<XType>();
+    const bool batchSlices = count > 1U && recvBlockCount_ > 1U;
+    if (batchSlices) {
+        // 槽间跨整行，片内仍按通信包取数
+        LoopModeParams loopParams{count, 1U, hAlignWinSize_, moeRowBytes_, 0U, 0U};
+        SetLoopModePara(loopParams, DataCopyMVType::OUT_TO_UB);
+    }
     if (mxScalesInFlag_) {
         CopyMxExpert(tmpUb, count);
     } else {
         DataCopyPad(tmpUb, rowTmpGlobal_, copyParams, padParams);
+    }
+    if (batchSlices) {
+        ResetLoopModePara(DataCopyMVType::OUT_TO_UB);
     }
     moeMainSumQueue_.EnQue(tmpUb);
 }
@@ -1671,10 +1684,8 @@ __aicore__ inline void MoeDistributeCombineV2A5Mte<A5MteCombineTypeFunc>::Proces
             if (dataLoadEnd > dataEnd) {
                 Duplicate(bytes[dataEnd], uint8_t(0), dataLoadEnd - dataEnd);
             }
-            const uint32_t scaleEnd = Ceil(recvBlockCount_ * MX_BLOCK_SCALE_COUNT, UB_ALIGN) * UB_ALIGN;
-            const uint32_t scaleLoadEnd = Ceil(Ceil(recvH_, 32U), 64U) * 64U;
-            if (scaleLoadEnd > scaleEnd) {
-                Duplicate(bytes[Align256<uint32_t>(recvH_) + scaleEnd], uint8_t(0), scaleLoadEnd - scaleEnd);
+            if (scaleLoadEnd_ > scaleEnd_) {
+                Duplicate(bytes[Align256<uint32_t>(recvH_) + scaleEnd_], uint8_t(0), scaleLoadEnd_ - scaleEnd_);
             }
         }
     }
@@ -1756,8 +1767,11 @@ __aicore__ inline uint32_t MoeDistributeCombineV2A5Mte<A5MteCombineTypeFunc>::Pr
     uint32_t slotIdx = beginSlotIdx;
     uint32_t arriveSlotCount = WaitDispatch(tokenIndex, slotIdx, slotCount, tokenLocalIdx);
     uint32_t endSlotIdx = slotIdx + arriveSlotCount;
+    const bool batchRows = recvBlockCount_ == 1U || recvBlockCount_ < blockCntPerToken_;
     const uint32_t maxBatchCount =
-        (QuantMode == UNQUANT || mxScalesInFlag_) && recvBlockCount_ == 1U ? moeQueueBytes_ / moeRowBytes_ : 1U;
+        (QuantMode == UNQUANT || mxScalesInFlag_) && batchRows && moeQueueBytes_ > moeRowBytes_ ?
+            moeQueueBytes_ / moeRowBytes_ :
+            1U;
     for (; slotIdx < endSlotIdx;) {
         const uint32_t count = MIN(maxBatchCount, endSlotIdx - slotIdx);
         CopyMoeExpert(tokenIndexOffset, slotIdx, count);
@@ -2039,34 +2053,35 @@ __aicore__ inline bool MoeDistributeCombineV2A5Mte<A5MteCombineTypeFunc>::LocalW
         return false;
     }
     uint32_t tokenNum = isInputExpertMaskFlag_ ? axisBS_ : activeMaskBsCnt_;
+    const uint32_t lateRecvAivNum = aivNum_ - recvAivNum_;
     uint32_t earlyTokenNum = tokenNum;
     if (tokenNum > recvAivNum_) {
         // 发送核完成后参与接收，提前接收核按整轮分配
         uint32_t numerator = tokenNum * aivNum_ * recvAivNum_;
-        uint32_t denominator = aivNum_ * recvAivNum_ + sendAivNum_ * sendAivNum_;
+        uint32_t denominator = aivNum_ * recvAivNum_ + lateRecvAivNum * lateRecvAivNum;
         earlyTokenNum = Ceil(numerator, denominator);
         earlyTokenNum = MIN(tokenNum, Ceil(earlyTokenNum, recvAivNum_) * recvAivNum_);
     }
-    bool isRecvAiv = coreIdx_ >= sendAivNum_;
-    receiveAivNum_ = isRecvAiv ? recvAivNum_ : sendAivNum_;
+    bool isRecvAiv = coreIdx_ >= lateRecvAivNum;
+    receiveAivNum_ = isRecvAiv ? recvAivNum_ : lateRecvAivNum;
     uint32_t receiveTokenNum = isRecvAiv ? earlyTokenNum : tokenNum - earlyTokenNum;
     beginIndex_ = isRecvAiv ? 0U : earlyTokenNum;
-    newAivId_ = isRecvAiv ? coreIdx_ - sendAivNum_ : coreIdx_;
+    newAivId_ = isRecvAiv ? coreIdx_ - lateRecvAivNum : coreIdx_;
     if constexpr ((QuantMode == UNQUANT || MX_SCALES_IN_FLAG) && !HasAddRmsNorm) {
         if ((QuantMode == UNQUANT || mxScalesInFlag_) && constExpertNum_ == 0U) {
             uint32_t earlyBlockNum = earlyTokenNum * blockCntPerToken_;
             const uint32_t totalBlockNum = tokenNum * blockCntPerToken_;
             // 小BS按原比例分包，单包任务已能并行时优先提前接收
-            if (tokenNum <= recvAivNum_ && totalBlockNum > recvAivNum_) {
+            if (tokenNum < recvAivNum_ && totalBlockNum > recvAivNum_) {
                 const uint32_t numerator = totalBlockNum * aivNum_ * recvAivNum_;
-                const uint32_t denominator = aivNum_ * recvAivNum_ + sendAivNum_ * sendAivNum_;
+                const uint32_t denominator = aivNum_ * recvAivNum_ + lateRecvAivNum * lateRecvAivNum;
                 earlyBlockNum = Ceil(numerator, denominator);
             }
             const uint32_t poolBlockBegin = isRecvAiv ? 0U : earlyBlockNum;
             const uint32_t poolBlockCount = isRecvAiv ? earlyBlockNum : totalBlockNum - earlyBlockNum;
             beginIndex_ = poolBlockBegin / blockCntPerToken_;
             receiveTokenNum = Ceil(poolBlockBegin + poolBlockCount, blockCntPerToken_) - beginIndex_;
-            if (receiveTokenNum <= receiveAivNum_) {
+            if (poolBlockCount < receiveAivNum_ * blockCntPerToken_) {
                 const uint32_t taskCount = MIN(receiveAivNum_, poolBlockCount);
                 if (newAivId_ >= taskCount) {
                     return false;
@@ -2121,11 +2136,19 @@ __aicore__ inline void MoeDistributeCombineV2A5Mte<A5MteCombineTypeFunc>::LocalW
     if (QuantMode == UNQUANT || mxScalesInFlag_) {
         moeRowBytes_ = Align256<uint32_t>(recvH_ * (mxScalesInFlag_ ? 1U : sizeof(XType)));
     }
+    if constexpr (QuantMode == UNQUANT) {
+        if (recvBlockCount_ > 1U && recvBlockCount_ < blockCntPerToken_) {
+            const uint32_t packedDataBytes = recvBlockCount_ * SPLIT_BLOCK_DATA_SIZE;
+            moeRowBytes_ = moeRowBytes_ > packedDataBytes ? moeRowBytes_ : packedDataBytes;
+        }
+    }
     if (mxScalesInFlag_) {
         // 补齐到反量化原有步长，保留VF并仅输出有效H
         quantInst_.axisH_ = Align128<uint32_t>(recvH_);
         quantInst_.quantScaleNum_ = quantInst_.axisH_ / 32U;
-        moeRowBytes_ += Ceil(Ceil(recvH_, 32U), 64U) * 64U;
+        scaleLoadEnd_ = Ceil(Ceil(recvH_, 32U), 64U) * 64U;
+        scaleEnd_ = Ceil(recvBlockCount_ * MX_BLOCK_SCALE_COUNT, UB_ALIGN) * UB_ALIGN;
+        moeRowBytes_ += scaleLoadEnd_ > scaleEnd_ ? scaleLoadEnd_ : scaleEnd_;
     }
     tokenNumCompleted_ = 0U;
     statePos_ = 1U;

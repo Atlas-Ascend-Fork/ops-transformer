@@ -1841,6 +1841,19 @@ __aicore__ inline void MoeDistributeDispatchV2A5FullMesh<TemplateMC2A5FullMeshTy
 
             Cast(binTensor, shiftTensor, RoundMode::CAST_NONE, chunkLen);
             SyncFunc<AscendC::HardEvent::V_S>();
+            if (!useSerialMode_) {
+                for (uint32_t bin = 0; bin <= groupSize; ++bin) {
+                    shiftTensor.SetValue(bin, freqTensor.GetValue(bin));
+                }
+                SyncFunc<AscendC::HardEvent::S_V>();
+                GetExpertFreq(freqTensor, binTensor, chunkLen);
+                SyncFunc<AscendC::HardEvent::V_S>();
+                for (uint32_t bin = 0; bin <= groupSize; ++bin) {
+                    freqTensor.SetValue(bin, freqTensor.GetValue(bin) + shiftTensor.GetValue(bin));
+                }
+                SyncFunc<AscendC::HardEvent::S_V>();
+                continue;
+            }
             GetExpertFreq(scratchTensor, binTensor, chunkLen);
             Add(historyInt16, historyInt16, scratchInt16, EXPERT_HISTO_BIN_NUM);
             SyncFunc<AscendC::HardEvent::V_S>();
