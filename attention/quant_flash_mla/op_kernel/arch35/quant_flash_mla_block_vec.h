@@ -372,8 +372,6 @@ public:
     static constexpr uint32_t UB_SOFTMAX_BUF_ELEMS = UB_SOFTMAX_BUF_BYTES / sizeof(T);
     static constexpr uint32_t UB_QSCALE_BUFCNT = 2U;
     static constexpr uint32_t UB_QSCALE_BUF_BYTES = (mBaseSize / CV_RATIO) * sizeof(float);
-    static constexpr uint32_t UB_PSCALE_BUFCNT = 3U;
-    static constexpr uint32_t UB_PSCALE_BUF_BYTES = 256U;
     static constexpr uint32_t UB_COMMON_TMP_BUF_BYTES = 512U;
     static constexpr uint32_t UB_VSELR_INDEXES_BUFCNT = 4U;
     static constexpr uint32_t UB_VSELR_INDEXES_BUF_BYTES = 128U;
@@ -407,11 +405,7 @@ public:
     LocalTensor<T> softmaxSumBuf_;
     LocalTensor<T> softmaxMaxBuf_;
     LocalTensor<T> softmaxExpBuf_;
-    LocalTensor<T> preLoopMaxBuf_;
-    LocalTensor<T> preLoopSumBuf_;
-    LocalTensor<T> firstLoopSumBuf_;
     LocalTensor<float> qScaleInputBufs_;
-    LocalTensor<T> pScaleBufs_;
     LocalTensor<uint8_t> commonTBuf_;
     LocalTensor<float> lseOutBuf_;
     LocalTensor<float> maxBrdcstBuf_;
@@ -542,11 +536,7 @@ public:
             uint8_t softmaxSum[UB_SOFTMAX_BUFCNT][UB_SOFTMAX_BUF_BYTES];      // 3 * 256 = 768
             uint8_t softmaxMax[UB_SOFTMAX_BUFCNT][UB_SOFTMAX_BUF_BYTES];      // 3 * 256 = 768
             uint8_t softmaxExp[UB_SOFTMAX_BUFCNT][UB_SOFTMAX_BUF_BYTES];      // 3 * 256 = 768
-            uint8_t preLoopMax[UB_SOFTMAX_BUF_BYTES];                         // 256
-            uint8_t preLoopSum[UB_SOFTMAX_BUF_BYTES];                         // 256
-            uint8_t firstLoopSum[UB_SOFTMAX_BUF_BYTES];                       // 256
             uint8_t qScaleIn[UB_QSCALE_BUFCNT][UB_QSCALE_BUF_BYTES];          // 2 * 128 = 256
-            uint8_t pScale[UB_PSCALE_BUFCNT][UB_PSCALE_BUF_BYTES];            // 3 * 256 = 768
             uint8_t commonTmp[UB_COMMON_TMP_BUF_BYTES];                       // 512
             uint8_t lseOut[UB_LSE_OUT_BUFCNT][UB_LSE_OUT_BUF_BYTES];          // 2 * 1024 = 2048
             uint8_t maxBrdcst[UB_BRDCST_BUF_BYTES];                           // 2048
@@ -575,21 +565,9 @@ public:
         softmaxExpBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, softmaxExp),
                                               SIZE_OF_MEMBER(UbLayout, softmaxExp))
                              .template ReinterpretCast<T>();
-        preLoopMaxBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, preLoopMax),
-                                              SIZE_OF_MEMBER(UbLayout, preLoopMax))
-                             .template ReinterpretCast<T>();
-        preLoopSumBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, preLoopSum),
-                                              SIZE_OF_MEMBER(UbLayout, preLoopSum))
-                             .template ReinterpretCast<T>();
-        firstLoopSumBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, firstLoopSum),
-                                                SIZE_OF_MEMBER(UbLayout, firstLoopSum))
-                               .template ReinterpretCast<T>();
         qScaleInputBufs_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, qScaleIn),
                                                 SIZE_OF_MEMBER(UbLayout, qScaleIn))
                                .template ReinterpretCast<float>();
-        pScaleBufs_ =
-            LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, pScale), SIZE_OF_MEMBER(UbLayout, pScale))
-                .template ReinterpretCast<T>();
         commonTBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, commonTmp),
                                            SIZE_OF_MEMBER(UbLayout, commonTmp));
         lseOutBuf_ =
@@ -795,7 +773,6 @@ public:
 
         LocalTensor<float> queryScaleUb =
             qScaleInputBufs_[(runInfo.mloop % DB) * (UB_QSCALE_BUF_BYTES / sizeof(float))];
-        LocalTensor<T> pScaleUb;
 
         if constexpr (HAS_MASK) {
             const uint32_t maskBufId = runInfo.loop & (DB - 1);
@@ -806,7 +783,7 @@ public:
             Mutex::Lock<PIPE_V>(UB_IN_MASK_EVENT0 + maskBufId);
         }
 
-        // MLA全量化: 首个S2 loop加载per-token Q scale, 取pScale buffer
+        // MLA全量化: 首个S2 loop加载per-token Q scale
         if (unlikely(runInfo.isFirstS2Loop)) {
             queryScaleUb = qScaleInputBufs_[(runInfo.mloop % DB) * (UB_QSCALE_BUF_BYTES / sizeof(float))];
             WaitFlag<HardEvent::V_MTE2>(UB_IN_QSCALE_EVENT0 + runInfo.mloop % DB);
@@ -814,7 +791,6 @@ public:
             SetFlag<HardEvent::MTE2_V>(UB_IN_QSCALE_EVENT0 + runInfo.mloop % DB);
             WaitFlag<HardEvent::MTE2_V>(UB_IN_QSCALE_EVENT0 + runInfo.mloop % DB);
         }
-        pScaleUb = pScaleBufs_[(runInfo.loop % 3) * (UB_PSCALE_BUF_BYTES / sizeof(T))];
 
         LocalTensor<T> mmRes = mm1ResUbTensor;
         auto stage1CastTensor =

@@ -72,7 +72,7 @@ private:
     static constexpr uint32_t FP32_REPEAT_ELEMENT_NUM = REPEAT_BLOCK_BYTE / sizeof(float);
 
     static constexpr float FLOAT_INF = 3e+99;
-    uint32_t preLoadNum = 2U;
+    uint32_t preLoadNum = 3U;
     uint32_t dSizeV_Align;
     using ConstInfoX = QfmlaConstInfo;
     // 基本块大小（与metadata分核mBaseSize=64一致）
@@ -103,6 +103,10 @@ private:
     static constexpr uint32_t OFF_FD_LSEMAXUB2 = OFF_FD_LSEMAXUB1 + BUFFER_SIZE_BYTE_256B;
     static constexpr uint32_t OFF_FD_LSEUB = OFF_FD_LSEMAXUB2 + BUFFER_SIZE_BYTE_256B;
     static constexpr uint32_t OFF_FD_SINKEXP = OFF_FD_LSEUB + BUFFER_SIZE_BYTE_256B;
+    // accumOut 预取再放两块: 复用 FD 区末端之后的空间(原 stage2Out 尾部, FA 期间不持存, FD 期间为 scratch)
+    static constexpr uint32_t OFF_FD_MM2RES3 = OFF_FD_SINKEXP + BUFFER_SIZE_BYTE_256B;
+    static constexpr uint32_t OFF_FD_MM2RES4 = OFF_FD_MM2RES3 + BUFFER_SIZE_BYTE_16K;
+    static constexpr uint32_t MM2RES_BUFCNT = 4U;
 
 protected:
     GlobalTensor<float> lseSumFdGm_;
@@ -133,6 +137,8 @@ private:
     LocalTensor<T> fdLseExpBuf_;        // 1.5k: 16*24*4
     LocalTensor<T> fdMm2ResBuf1_;       // 16k: 8*512*4
     LocalTensor<T> fdMm2ResBuf2_;       // 16k: 8*512*4
+    LocalTensor<T> fdMm2ResBuf3_;       // 16k: 8*512*4
+    LocalTensor<T> fdMm2ResBuf4_;       // 16k: 8*512*4
     LocalTensor<T> fdReduceBuf_;        // 16k: 8*512*4
     LocalTensor<OUTPUT_T> fdOutputBuf_; // 16k: 8*512*4
 
@@ -187,6 +193,10 @@ public:
                                 .template ReinterpretCast<T>();
             fdMm2ResBuf2_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_MM2RES2, BUFFER_SIZE_BYTE_16K)
                                 .template ReinterpretCast<T>();
+            fdMm2ResBuf3_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_MM2RES3, BUFFER_SIZE_BYTE_16K)
+                                .template ReinterpretCast<T>();
+            fdMm2ResBuf4_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_MM2RES4, BUFFER_SIZE_BYTE_16K)
+                                .template ReinterpretCast<T>();
             fdReduceBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_REDUCE, BUFFER_SIZE_BYTE_16K)
                                .template ReinterpretCast<T>();
             fdOutputBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFF_FD_OUTPUT, BUFFER_SIZE_BYTE_16K)
@@ -223,6 +233,58 @@ protected:
         DataCopyPad(accumOutLocal, accumOutGm_[combineAccumOutOffset], copyInParams, copyInPadParams);
     }
 
+    // 一次把 splitCnt 份 accumOut 搬进 UB：份内行连续，份间按 s1BaseSize 行使源地址跳跃，
+    // 目的侧连续紧排（第 j 份落在 j*dealRowCount*dSizeV），与逐份搬的 UB 布局完全一致。
+    __aicore__ inline void CopyAccumOutInBatch(LocalTensor<T>& accumOutLocal, uint32_t firstSplit, uint32_t splitCnt,
+                                               uint32_t startRow, uint32_t dealRowCount)
+    {
+        if (splitCnt <= 1U) {
+            CopyAccumOutIn(accumOutLocal, firstSplit, startRow, dealRowCount);
+            return;
+        }
+        DataCopyExtParams copyInParams;
+        DataCopyPadExtParams<T> copyInPadParams;
+        uint64_t perSplitElems = static_cast<uint64_t>(dealRowCount) * constInfo_.dSizeV;
+        uint64_t srcOffset = static_cast<uint64_t>(startRow) * constInfo_.dSizeV +
+                             static_cast<uint64_t>(firstSplit) * s1BaseSize * constInfo_.dSizeV;
+        copyInParams.blockCount = static_cast<uint16_t>(splitCnt);
+        copyInParams.blockLen = static_cast<uint32_t>(perSplitElems * sizeof(T));
+        copyInParams.srcStride =
+            static_cast<uint32_t>(static_cast<uint64_t>(s1BaseSize - dealRowCount) * constInfo_.dSizeV * sizeof(T));
+        copyInParams.dstStride = 0;
+        copyInPadParams.isPad = true;
+        copyInPadParams.leftPadding = 0;
+        copyInPadParams.rightPadding = 0;
+        copyInPadParams.paddingValue = 0;
+        DataCopyPad(accumOutLocal, accumOutGm_[srcOffset], copyInParams, copyInPadParams);
+    }
+
+    // 第 b 批实际份数（最后一批可能不足 batchSpan）
+    __aicore__ inline uint32_t BatchSplitCnt(uint32_t b, uint32_t span, uint32_t total)
+    {
+        uint32_t s = b * span;
+        if (s >= total) {
+            return 0U;
+        }
+        uint32_t e = s + span;
+        return (e > total) ? (total - s) : span;
+    }
+
+    // accumOut 双/四缓冲按 id 取, 支持 MM2RES_BUFCNT 路轮转
+    __aicore__ inline LocalTensor<T> GetMm2ResBuf(uint32_t bufId)
+    {
+        if (bufId == 0U) {
+            return fdMm2ResBuf1_;
+        }
+        if (bufId == 1U) {
+            return fdMm2ResBuf2_;
+        }
+        if (bufId == 2U) {
+            return fdMm2ResBuf3_;
+        }
+        return fdMm2ResBuf4_;
+    }
+
     __aicore__ inline void CopyLseIn(uint32_t startRow, uint32_t dealRowCount, uint64_t baseOffset, uint32_t cntM)
     {
         LocalTensor<T> lseSum = (cntM & 1) == 0 ? fdSumBuf1_ : fdSumBuf2_;
@@ -232,13 +294,21 @@ protected:
         uint64_t combineLoopOffset = s1BaseSize * BLOCK_ELEMENT_NUM;
         uint64_t dealRowCountAlign = dealRowCount * BLOCK_ELEMENT_NUM;
 
-        for (uint32_t i = 0; i < taskInfo_.actualCombineLoopSize; ++i) {
-            DataCopy(lseSum[i * dealRowCountAlign], lseSumFdGm_[combineLseOffset + i * combineLoopOffset],
-                     dealRowCountAlign); // 份数offset
-
-            DataCopy(lseMax[i * dealRowCountAlign], lseMaxFdGm_[combineLseOffset + i * combineLoopOffset],
-                     dealRowCountAlign);
+        if (unlikely(dealRowCount == 0 || taskInfo_.actualCombineLoopSize == 0)) {
+            return;
         }
+
+        // 规约输入在GM上按份(split)分块，每份占 s1BaseSize 行，本任务只取其中 dealRowCount 行。
+        // 用一条2D DataCopy一次搬完所有份，替代逐份一条指令（原实现共 2*actualCombineLoopSize 条）。
+        uint32_t lseBlockLenBytes = static_cast<uint32_t>(dealRowCountAlign * sizeof(T));
+        uint32_t lseSrcGapBytes = static_cast<uint32_t>((combineLoopOffset - dealRowCountAlign) * sizeof(T));
+        DataCopyParams lseCopyParams;
+        lseCopyParams.blockCount = static_cast<uint16_t>(taskInfo_.actualCombineLoopSize);
+        lseCopyParams.blockLen = static_cast<uint16_t>(lseBlockLenBytes / BYTE_BLOCK);
+        lseCopyParams.srcStride = static_cast<uint16_t>(lseSrcGapBytes / BYTE_BLOCK);
+        lseCopyParams.dstStride = 0;
+        DataCopy(lseSum, lseSumFdGm_[combineLseOffset], lseCopyParams);
+        DataCopy(lseMax, lseMaxFdGm_[combineLseOffset], lseCopyParams);
     }
 
     __aicore__ inline void ComputeScaleValue(LocalTensor<T>& lseExp, uint32_t dealRowCount,
@@ -388,7 +458,7 @@ public:
         uint32_t fdBalanceMTailSize =
             (fd.mLen % fdBalanceMBaseSize == 0) ? fdBalanceMBaseSize : fd.mLen % fdBalanceMBaseSize;
 
-        uint32_t reduceGlobaLoop = 0;
+        uint32_t mm2BatchLoop = 0; // accumOut 双缓冲按批轮转
         uint32_t reduceMLoop = 0;
 
         uint32_t tmpFdS1gOuterMStart = 0;
@@ -414,11 +484,31 @@ public:
             Mutex::Lock<PIPE_MTE2>(SYNC_LSE_MAX_SUM_BUF1_FLAG + (reduceMLoop & 1));
             CopyLseIn(startRow, actualGSplitSize, taskOffset, reduceMLoop);
             Mutex::Unlock<PIPE_MTE2>(SYNC_LSE_MAX_SUM_BUF1_FLAG + (reduceMLoop & 1));
-            for (uint32_t preLoadIdx = 0; preLoadIdx < preLoadNum; ++preLoadIdx) {
-                LocalTensor<T> mm2Res = ((reduceGlobaLoop + preLoadIdx) & 1) == 0 ? fdMm2ResBuf1_ : fdMm2ResBuf2_;
-                Mutex::Lock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + ((reduceGlobaLoop + preLoadIdx) & 1));
-                CopyAccumOutIn(mm2Res, preLoadIdx, taskOffset + startRow, actualGSplitSize);
-                Mutex::Unlock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + ((reduceGlobaLoop + preLoadIdx) & 1));
+            // 批量参数：一个 accumOut buffer 能装几份（dSizeV 无 padding 时才批量，否则退化为逐份）
+            uint32_t splitTotal = taskInfo_.actualCombineLoopSize;
+            uint64_t perSplitElems = static_cast<uint64_t>(actualGSplitSize) * constInfo_.dSizeV;
+            uint64_t perSplitBytes = perSplitElems * sizeof(T);
+            uint32_t batchSpan = 1U;
+            if (this->dSizeV_Align == constInfo_.dSizeV && perSplitBytes > 0U &&
+                perSplitBytes <= BUFFER_SIZE_BYTE_16K) {
+                batchSpan = static_cast<uint32_t>(BUFFER_SIZE_BYTE_16K / perSplitBytes);
+            }
+            if (batchSpan == 0U) {
+                batchSpan = 1U;
+            }
+            batchSpan = (batchSpan > splitTotal) ? splitTotal : batchSpan;
+            if (batchSpan == 0U) {
+                batchSpan = 1U;
+            }
+            uint32_t batchNum = (splitTotal + batchSpan - 1U) / batchSpan;
+
+            for (uint32_t pb = 0; pb < preLoadNum && pb < batchNum; ++pb) {
+                uint32_t preBufId = (mm2BatchLoop + pb) % MM2RES_BUFCNT;
+                LocalTensor<T> preBuf = GetMm2ResBuf(preBufId);
+                Mutex::Lock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + preBufId);
+                CopyAccumOutInBatch(preBuf, pb * batchSpan, BatchSplitCnt(pb, batchSpan, splitTotal),
+                                    taskOffset + startRow, actualGSplitSize);
+                Mutex::Unlock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + preBufId);
             }
             Mutex::Lock<PIPE_V>(SYNC_LSE_MAX_SUM_BUF1_FLAG + (reduceMLoop & 1));
             Mutex::Lock<PIPE_V>(SYNC_LSEOUTPUT_BUF_FLAG);
@@ -427,18 +517,33 @@ public:
             Mutex::Unlock<PIPE_V>(SYNC_LSE_MAX_SUM_BUF1_FLAG + (reduceMLoop & 1));
             CopySoftmaxLseOutput(actualGSplitSize, startRow);
 
-            for (uint32_t i = 0; i < taskInfo_.actualCombineLoopSize; ++i) {
-                LocalTensor<T> mm2Res = (reduceGlobaLoop & 1) == 0 ? fdMm2ResBuf1_ : fdMm2ResBuf2_;
-                if (i >= preLoadNum) {
-                    Mutex::Lock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + (reduceGlobaLoop & 1));
-                    CopyAccumOutIn(mm2Res, i, taskOffset + startRow, actualGSplitSize);
-                    Mutex::Unlock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + (reduceGlobaLoop & 1));
+            for (uint32_t b = 0; b < batchNum; ++b) {
+                uint32_t curMm2BufId = (mm2BatchLoop + b) % MM2RES_BUFCNT;
+                LocalTensor<T> mm2Res = GetMm2ResBuf(curMm2BufId);
+                uint32_t curBatchCnt = BatchSplitCnt(b, batchSpan, splitTotal);
+                // 互斥粒度从每份降到每批：整批消费期间不让 MTE2 覆写
+                Mutex::Lock<PIPE_V>(SYNC_MM2RES_BUF1_FLAG + curMm2BufId);
+                for (uint32_t j = 0; j < curBatchCnt; ++j) {
+                    uint32_t splitIdx = b * batchSpan + j;
+                    LocalTensor<T> subRes = mm2Res[static_cast<uint64_t>(j) * perSplitElems];
+                    ReduceFinalRes(reduceOut, subRes, lseExp, splitIdx, actualGSplitSize);
                 }
-                Mutex::Lock<PIPE_V>(SYNC_MM2RES_BUF1_FLAG + (reduceGlobaLoop & 1));
-                ReduceFinalRes(reduceOut, mm2Res, lseExp, i, actualGSplitSize);
-                Mutex::Unlock<PIPE_V>(SYNC_MM2RES_BUF1_FLAG + (reduceGlobaLoop & 1));
-                reduceGlobaLoop += 1;
+                Mutex::Unlock<PIPE_V>(SYNC_MM2RES_BUF1_FLAG + curMm2BufId);
+                // 整批消费完后预取后面第 preLoadNum 批，写入【该批自己的缓冲】(base+nextBatch)%BUFCNT。
+                // 该缓冲此前装的是第 nextBatch-BUFCNT 批，已在 b 之前消费完，此刻空闲；
+                // 第 nextBatch 批被消费时读的正是这块，所以目标缓冲必须按 nextBatch 计算。
+                // 若写成“复用当前批缓冲”，等价于要求 preLoadNum 是 BUFCNT 的整数倍，否则消费会读错批。
+                uint32_t nextBatch = b + preLoadNum;
+                if (nextBatch < batchNum) {
+                    uint32_t nextBufId = (mm2BatchLoop + nextBatch) % MM2RES_BUFCNT;
+                    LocalTensor<T> nextBuf = GetMm2ResBuf(nextBufId);
+                    Mutex::Lock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + nextBufId);
+                    CopyAccumOutInBatch(nextBuf, nextBatch * batchSpan, BatchSplitCnt(nextBatch, batchSpan, splitTotal),
+                                        taskOffset + startRow, actualGSplitSize);
+                    Mutex::Unlock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + nextBufId);
+                }
             }
+            mm2BatchLoop += batchNum;
             CopyFinalResOut(reduceOut, startRow, actualGSplitSize);
             reduceMLoop += 1;
         }

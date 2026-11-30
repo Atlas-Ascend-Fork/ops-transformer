@@ -301,18 +301,17 @@ bool QuantFlashMlaMetadataCpuKernel::ParamsInit()
     // MLA固定切分: SOuter=32, SInner=256 (与QFMLA kernel保持一致)
     s2BaseSize_ = 256U;                                // SInner
     mBaseSize_ = NUM_32 * (aivCoreNum_ / aicCoreNum_); // SOuter * cvRatio
-    if (socVersion_.find("Ascend960") != std::string::npos) {
-        s2BaseSize_ = NUM_256; // SInner
-        mBaseSize_ = NUM_64;   // SOuter * cvRatio
-    }
-    param.mBaseSize = mBaseSize_;
-    param.s2BaseSize = s2BaseSize_;
     param.l2Byte = 96 * 1024 * 1024;
-    // param.fdTolerance = 300;
     param.fdOn = true;
     // MLA的M轴为GS1合轴(n2=1, g=numHeadsQ), 与FA kernel的M轴遍历方式一致
     param.kernelSplitMode = load_balance::KernelSplitMode::BN2_S1G_S2;
-
+    if (socVersion_.find("Ascend960") != std::string::npos) {
+        s2BaseSize_ = NUM_256; // SInner
+        mBaseSize_ = NUM_64;   // SOuter * cvRatio
+        SelectFdStrategyOn960();
+    }
+    param.mBaseSize = mBaseSize_;
+    param.s2BaseSize = s2BaseSize_;
     // Preserve the existing Q-length requirement. Zero KV length is handled by
     // the shared scheduler and output initialization, as in QuantFlashAttn.
     if (baseInfo.querySeqSize == 0U) {
@@ -349,6 +348,101 @@ bool QuantFlashMlaMetadataCpuKernel::BalanceSchedule(SectionStreamKResult& split
 {
     auto ret = load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS;
     return ret;
+}
+
+// Ascend960: 按形状在「单段+不切s2」与「一段一batch+切s2」之间自动选择。
+// 判据来自 91 个 case 的实测：关掉 FD 时并行度等于 M 行数，
+// 行数不能被核数整除、或分核不均衡，都会让慢核拖死整段时间，此时必须开 FD。
+void QuantFlashMlaMetadataCpuKernel::SelectFdStrategyOn960()
+{
+    // 试算要用基本块尺寸；调用点在这两行赋值之前，这里先同步一次。
+    param.mBaseSize = mBaseSize_;
+    param.s2BaseSize = s2BaseSize_;
+    // varlen: KV 长度逐 batch 不均匀（负载均衡场景）。
+    // 关掉 FD 后每核按「整条 M 行」分核，只有当一行的块数超过每核平均块数时，
+    // 整行才会吃不下、必须靠切 s2 摊平。实测各分布的比值（= 最大行块数 / 每核平均块数）：
+    //   KVS0_* 爬坡系列 0.16~0.25、0/1000/2000/3000 与 0..30000 线性 0.25 → 关 FD
+    //   少数 batch 独占长 KV（1 个 30000 + 63 个 0）→ 2.00~8.00，该保留 FD
+    const uint32_t bSize = baseInfo.GetBatchSize();
+    const uint32_t grpSize = baseInfo.GetGroupSize();
+    bool kvUniform = true;
+    uint64_t totalBlocks = 0U;
+    uint64_t maxRowBlocks = 0U;
+    for (uint32_t b = 0U; b < bSize; ++b) {
+        const uint64_t kv = static_cast<uint64_t>(baseInfo.GetKvSeqSize(b));
+        const uint64_t qs = static_cast<uint64_t>(baseInfo.GetQuerySeqSize(b));
+        const uint32_t mBlk = static_cast<uint32_t>((qs * grpSize + mBaseSize_ - 1U) / mBaseSize_);
+        const uint64_t rowBlk = (kv + s2BaseSize_ - 1U) / s2BaseSize_; // 单行 s2 块数（上界）
+        totalBlocks += static_cast<uint64_t>(mBlk) * rowBlk;
+        if (rowBlk > maxRowBlocks) {
+            maxRowBlocks = rowBlk;
+        }
+        if (b > 0U && baseInfo.GetKvSeqSize(b) != baseInfo.GetKvSeqSize(0U)) {
+            kvUniform = false;
+        }
+    }
+    if (!kvUniform) {
+        const uint64_t avgBlocks = totalBlocks / static_cast<uint64_t>(deviceInfo.aicCoreMaxNum);
+        if (avgBlocks > 0U && maxRowBlocks <= avgBlocks) {
+            param.l2Byte = 0U; // 整行装得下 → 单段 + 不切 s2
+            param.fdOn = false;
+            return;
+        }
+        // 整行超过每核平均 → 保留 FD，靠 s2 切分摊平
+    }
+    // 默认：一段装一个 (b,n2)，沿 s2 切分（开 FD）
+    param.l2Byte = 128U * 1024U * 1024U;
+    param.fdTolerance = 3;
+    param.fdOn = true;
+
+    // 试算一遍「单段 + 不切 s2」，只为了看它的分核均不均
+    SectionStreamKParam trialParam = param;
+    trialParam.l2Byte = 0U;
+    trialParam.fdOn = false;
+
+    SectionStreamKResult trialRes{};
+    if (load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, trialParam, trialRes) != SECTION_STREAM_K_SUCCESS) {
+        return;
+    }
+    // 没分满核，关 FD 必输，保留 FD
+    if (trialRes.sectionNum == 0U || trialRes.sectionFaResult[0].usedCoreNum < deviceInfo.aicCoreMaxNum) {
+        return;
+    }
+
+    const uint32_t gs1 = baseInfo.GetQuerySeqSize() * baseInfo.GetGroupSize();
+    const uint32_t mBlocks = (gs1 + mBaseSize_ - 1U) / mBaseSize_;
+    if (mBlocks == 0U) {
+        return;
+    }
+    const uint32_t aicNum = deviceInfo.aicCoreMaxNum;
+    const uint64_t totalRows = static_cast<uint64_t>(baseInfo.GetBatchSize()) * mBlocks;
+    // 总 M 行数不能被核数整除 → 必然有核多扛一行，保留 FD
+    if ((totalRows % aicNum) != 0U) {
+        return;
+    }
+
+    // 从 bNEnd/mEnd 数出每个核分到几行（mEnd 是批内行号，跨 batch 会回绕）
+    const auto& fa = trialRes.sectionFaResult[0];
+    int64_t maxRowsPerCore = 0;
+    int64_t prevBn = 0;
+    int64_t prevM = 0;
+    for (uint32_t c = 0; c < fa.usedCoreNum; ++c) {
+        const int64_t bn = static_cast<int64_t>(fa.bNEnd[c]);
+        const int64_t m = static_cast<int64_t>(fa.mEnd[c]);
+        const int64_t rowsOfCore = (bn - prevBn) * static_cast<int64_t>(mBlocks) + (m - prevM);
+        if (rowsOfCore > maxRowsPerCore) {
+            maxRowsPerCore = rowsOfCore;
+        }
+        prevBn = bn;
+        prevM = m;
+    }
+
+    const int64_t avgRows = static_cast<int64_t>(totalRows / aicNum);
+    // 最慢核行数 / 平均行数 <= 1.15 才认为分得够均匀
+    if (avgRows > 0 && maxRowsPerCore * 100 <= avgRows * 115) {
+        param.l2Byte = 0U; // 均匀 → 单段 + 关 FD
+        param.fdOn = false;
+    }
 }
 
 bool QuantFlashMlaMetadataCpuKernel::CheckNeedInitOutput()

@@ -46,6 +46,7 @@ public:
 private:
     bool Prepare(CpuKernelContext& ctx);
     bool BalanceSchedule(SectionStreamKResult& splitRes);
+    void SelectFdStrategyOn960();
     bool GenMetaData(SectionStreamKResult& splitRes);
     void GetMetadataRowInfo(int32_t& dimNum, int64_t& rowSize);
     bool ParamsInit();
