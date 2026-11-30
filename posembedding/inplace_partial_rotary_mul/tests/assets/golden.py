@@ -107,6 +107,24 @@ def _numpy_to_torch(arr):
     return torch.from_numpy(arr)
 
 
+def _torch_to_numpy(t):
+    """torch.Tensor -> ndarray；numpy 入参原样返回。
+
+    ACLNN 路由传 torch 张量（可能位于 NPU），而本 Golden 按 numpy 入参实现。
+    这里统一在入口转成 CPU ndarray，使 kernel/ACLNN 两条路由共用同一份实现。
+    """
+    import torch
+
+    if not isinstance(t, torch.Tensor):
+        return t
+    t = t.detach().cpu()
+    if t.dtype == torch.bfloat16:
+        from ml_dtypes import bfloat16
+
+        return t.view(torch.int16).numpy().view(bfloat16)
+    return t.numpy()
+
+
 class InplacePartialRotaryMulTestSpec:
     """InplacePartialRotaryMul 测试规范（kernel/geir 流程，numpy 入参）。
 
@@ -117,11 +135,18 @@ class InplacePartialRotaryMulTestSpec:
     def golden(x, cos, sin, rotary_mode=0, partial_slice=(0, 0), **kwargs):
         import torch
 
+        # ACLNN 路由传入 torch 张量，kernel 路由传入 numpy；统一成 numpy。
+        x = _torch_to_numpy(x)
+        cos = _torch_to_numpy(cos)
+        sin = _torch_to_numpy(sin)
+
         out_dtype = x.dtype
         if x.dtype.name in ("bfloat16", "float16"):
-            x_tensor = torch.from_numpy(x.astype(np.float32))
-            cos_tensor = torch.from_numpy(cos.astype(np.float32))
-            sin_tensor = torch.from_numpy(sin.astype(np.float32))
+            # BF16 products can overflow FP32 before the two terms cancel.
+            compute_dtype = np.float64 if x.dtype.name == "bfloat16" else np.float32
+            x_tensor = torch.from_numpy(x.astype(compute_dtype))
+            cos_tensor = torch.from_numpy(cos.astype(compute_dtype))
+            sin_tensor = torch.from_numpy(sin.astype(compute_dtype))
         else:
             x_tensor = _numpy_to_torch(x.copy())
             cos_tensor = _numpy_to_torch(cos.copy())
