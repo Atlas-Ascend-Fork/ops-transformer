@@ -516,7 +516,7 @@ aclnnStatus aclnnRecurrentKda(
 - aLogOptional、dtBiasOptional 必须为 FLOAT。
 - layout 取值仅支持 BSND、TND（必须大写）。
 - K_dim 仅支持 128，V_dim 仅支持 128 或 256。
-- H_v 必须能被 H_k 整除。
+- H_k、H_v必须为正整数且均不超过256（1 ≤ H_k,H_v ≤ 256），并且H_v % H_k = 0（即H_v能被H_k整除）。
 - stateVFirst 支持 true 和 false（默认 false）：为 true 时 initialState 与 finalState 的 shape 必须满足 `[state_capacity, H_v, V_dim, K_dim]`；为 false 时必须满足 `[state_capacity, H_v, K_dim, V_dim]`。未传 ssmStateIndicesOptional 时 state_capacity 必须等于逻辑序列数；传入后 state_capacity 可以与 seq_num 不同，由索引选择有效槽位。
 - cuSeqlensOptional 首元素必须为 0、各 offset 必须非递减且不得超过输入 token capacity。末元素可以小于 token capacity，此时 padding tail 输出不保证有效且不更新 state。
 - ssmStateIndicesOptional 支持长度大于等于 token capacity 的一维 Tensor，或 shape 为 [seq_num,max_step] 的二维 Tensor；二维形式的 max_step 必须覆盖每条实际序列长度，索引值必须位于 [0,state_capacity)。numAcceptedTokensOptional 必须为长度等于 seq_num 的 1D tensor，且每个值位于对应序列的 [1,seq_len]；它依赖 ssmStateIndicesOptional，但 ssmStateIndicesOptional 可以单独提供。
