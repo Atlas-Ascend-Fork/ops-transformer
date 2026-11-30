@@ -510,6 +510,7 @@ __aicore__ inline void GMMA8W4MSDCompute<mmType>::ComputeDequantAndActivate(uint
     Mul(buffer4, buffer2, buffer3, computeSize);
     PipeBarrier<PIPE_V>();
     Cast(yLocalInUb, buffer4, RoundMode::CAST_RINT, computeSize);
+    PipeBarrier<PIPE_V>();
     vecOutQueue.EnQue(yLocalInUb);
 }
 

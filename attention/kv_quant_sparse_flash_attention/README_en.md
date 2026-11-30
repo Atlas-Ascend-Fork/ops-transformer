@@ -148,7 +148,7 @@ The released `kv_quant_sparse_flash_attention` is a new operator designed for Sp
       <tr>
           <td>sparse_block_size</td>
           <td>Optional attribute</td>
-          <td>Represents the block size in the sparse phase. When sparse_block_size is 1, it is a Token-wise sparsification scenario. When sparse_block_size is greater than 1 and less than or equal to 128, it is a Block-wise sparsification scenario, where tokens within a block share the same sparsification decision. The default value is 1.</td>
+          <td>Represents the block size in the sparse phase. Only Token-wise sparsification with sparse_block_size set to 1 is supported. The default value is 1.</td>
           <td>INT64</td>
           <td>-</td>
       </tr>
@@ -241,7 +241,7 @@ The released `kv_quant_sparse_flash_attention` is a new operator designed for Sp
 - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
   - Q_N of query supports all integers from 1 to 128.
   - The data types of key and value support only int8.
-  - sparse\_block\_size supports [1,16] and must be a power of two. In the PageAttention scenario, sparse\_block\_size must divide block\_size exactly.
+  - sparse\_block\_size supports only 1.
   - Only when layout_kv is PA_BSND do key and value support non-contiguous input along axis 0; all other axes must be contiguous. Non-contiguous input is not supported in non-PageAttention scenarios.
   - When rope\_head\_dim is 0, only key\_quant\_mode=value\_quant\_mode=2, quant\_scale\_repo\_mode=1, and tile\_size=128 are supported. The Q_D of query is 512, and the KV_D of key/value is 528. Each slot consists of 512 INT8 values and 4 FLOAT32 scales.
   - TQ4 INT4 mode (key\_quant\_mode=3, value\_quant\_mode=3) is supported.

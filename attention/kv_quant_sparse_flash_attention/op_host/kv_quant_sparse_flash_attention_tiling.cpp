@@ -1368,6 +1368,7 @@ ge::graphStatus QSFATilingCheck::CheckFeatureMlaAntiquantShapeSparseAndHeadDim()
                                                           std::to_string(sparseBlockSize_).c_str(),
                                                           "Group num should be in [1, 2, 4, 8, 16]"),
                     return ge::GRAPH_FAILED);
+        OP_CHECK_IF(sparseBlockSize_ != 1, OP_LOGW(opName_, "Sparse_block_size must be 1"), );
     }
 
     if (ropeHeadDim_ == 0) {
