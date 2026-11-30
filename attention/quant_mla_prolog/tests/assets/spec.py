@@ -15,13 +15,11 @@
 实现模块按需从 impl 目录加载，并将 assets 与 impl 目录加入模块搜索路径。
 """
 
-import importlib
 import importlib.util
 import sys
 from pathlib import Path
 
 __spec__ = {
-    "quant_mla_ttk_ops.quant_mla_prolog_ttk": "QuantMlaPrologSpec",
     "torch.ops.cann_ops_transformer.quant_mla_prolog": "QuantMlaPrologTorchSpec",
 }
 
@@ -47,40 +45,6 @@ def _load_impl_module(stem):
     return _impl_cache[stem]
 
 
-class QuantMlaPrologSpec:
-    """Quant MLA 的 TTK 端到端测试插件。"""
-
-    @staticmethod
-    def golden(*args, **kwargs):
-        """调用独立的本地 CPU Golden，不依赖 pytest 目录。
-
-        Golden 和双方、三方比较的数值定义统一保留在本地 pytest_reference 中。
-        """
-        return _load_impl_module("golden").quant_mla_prolog_golden(*args, **kwargs)
-
-    @staticmethod
-    def customize_inputs(*args, **kwargs):
-        """按用例规则原地准备输入，TTK 不使用此钩子的返回值。"""
-        return _load_impl_module("inputs").customize_inputs(*args, **kwargs)
-
-    @staticmethod
-    def npu_preprocess(*args, **kwargs):
-        """在计时和图捕获前完成设备输入准备及适用的契约检查。"""
-        return _load_impl_module("npu_preprocess").run(*args, **kwargs)
-
-    # 比较钩子使用分段的双方比较和 MXFP8 三方验收规则，具体适配位于 compare.py。
-
-    compare = _load_impl_module("compare").quant_mla_prolog_compare
-
-    # 默认 stat_rel_err 避免提升 Golden 类型，双方比较保持相同精度的 CPU 参考。
-
-    tolerance = _load_impl_module("compare").TOLERANCE
-
-    # 图模式在构造阶段保留静态张量，forward 只执行公开设备调用。
-
-    torch_graph = _load_impl_module("graph").QuantMlaPrologAclGraph
-
-
 def _call_torch_hook(hook, args, kwargs):
     # Torch places the two required modes after the 13 mandatory tensors.
     tensors = args[:13]
@@ -89,15 +53,22 @@ def _call_torch_hook(hook, args, kwargs):
 
 
 class QuantMlaPrologTorchSpec:
-    """TTK hooks for the registered Torch operator."""
+    """TTK hooks for the installed Torch operator."""
+
+    compare = _load_impl_module("compare").quant_mla_prolog_compare
+    tolerance = _load_impl_module("compare").TOLERANCE
+    torch_graph = _load_impl_module("graph").QuantMlaPrologAclGraph
 
     @staticmethod
     def golden(*args, **kwargs):
-        q, descale_q, qr, descale_qr, _cache = _call_torch_hook(
-            QuantMlaPrologSpec.golden, args, kwargs
-        )
+        golden = _load_impl_module("golden").quant_mla_prolog_golden
+        q, descale_q, qr, descale_qr, _cache = _call_torch_hook(golden, args, kwargs)
         return q, descale_q, qr, descale_qr
 
     @staticmethod
     def customize_inputs(*args, **kwargs):
-        _call_torch_hook(QuantMlaPrologSpec.customize_inputs, args, kwargs)
+        _call_torch_hook(_load_impl_module("inputs").customize_inputs, args, kwargs)
+
+    @staticmethod
+    def npu_preprocess(*args, **kwargs):
+        return _call_torch_hook(_load_impl_module("npu_preprocess").run, args, kwargs)

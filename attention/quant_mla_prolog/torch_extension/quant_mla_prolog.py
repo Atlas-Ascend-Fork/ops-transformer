@@ -6,10 +6,11 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-from enum import Enum as _Enum
+from enum import IntEnum as _IntEnum
 import math as _math
 import struct as _struct
 from typing import Optional as _Optional
+from typing import Union as _Union
 
 import torch as _torch
 from torch.library import impl
@@ -20,25 +21,25 @@ from cann_ops_transformer.op_builder import get_as_library
 KV_ELEMENTS = 512
 
 
-class WQrQuantMode(_Enum):
+class WQrQuantMode(_IntEnum):
     A8W8_MXFP8 = 1
     A8W8_HIFLOAT8_PER_TENSOR = 2
     A4W4_HIFLOAT4 = 3
 
 
-class QkvQuantMode(_Enum):
+class QkvQuantMode(_IntEnum):
     A16C16 = 0
     A16C8_KV_NOPE_FP8_E4M3_PER_TOKEN_GROUP_GROUP_SIZE_128_ROPE_BF16_SCALE_FLOAT_KV_CACHE_LAYOUT_N_NOPE_ROPE_SCALE = 1
     A8C8_Q_FP8_E4M3_PER_TOKEN_HEAD_KV_FP8_E4M3_PER_TENSOR = 2
     A8C8_QKV_HIFLOAT8_PER_TENSOR = 3
 
 
-class CacheMode(_Enum):
+class CacheMode(_IntEnum):
     PA_BSND = 0
     PA_NZ = 1
 
 
-class RopeMode(_Enum):
+class RopeMode(_IntEnum):
     NO_ROPE = 0
     ROPE_INTERLEAVE_HALF = 1
     ROPE_HALF = 2
@@ -59,9 +60,11 @@ def _require(condition, message):
 
 
 def _mode_value(name, value, enum_type):
-    if type(value) is not enum_type:
-        raise TypeError(f"{name} must be a {enum_type.__name__} enum")
-    return value.value
+    if type(value) is enum_type:
+        return value.value
+    if type(value) is int:
+        return value
+    raise TypeError(f"{name} must be an int or {enum_type.__name__} enum")
 
 
 def _validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode):
@@ -160,6 +163,14 @@ def _validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=
 _TORCH_SCHEMA = "quant_mla_prolog(Tensor x, Tensor wqa, Tensor wqb, Tensor wkva, Tensor wkb, Tensor descale_x, Tensor descale_wqa, Tensor descale_wqb, Tensor descale_wkva, Tensor norm_weight_qa, Tensor norm_weight_kva, Tensor(a!) kv_cache, Tensor cache_index, int w_qr_quant_mode, int qkv_quant_mode, *, Tensor? quant_scale_kv=None, Tensor? rope_sin=None, Tensor? rope_cos=None, float norm_eps=1e-5, int cache_mode=0, float qr_scale=1., float kvr_scale=1., int rope_mode=1, bool return_qr=False) -> (Tensor, Tensor, Tensor, Tensor)"
 
 
+def _validate_mx_descale_dtypes(descales, dtype):
+    for name, scale in zip(
+        ("descale_x", "descale_wqa", "descale_wqb", "descale_wkva"), descales
+    ):
+        if not isinstance(scale, _torch.Tensor) or scale.dtype != dtype:
+            raise TypeError(f"{name} must be a {dtype} Tensor")
+
+
 def _fake(
     x,
     wqa,
@@ -186,8 +197,14 @@ def _fake(
     kvr_scale=1.0,
     rope_mode=1,
     return_qr=False,
+    _graph_byte_scales=False,
 ):
     _validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode)
+    if w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value:
+        _validate_mx_descale_dtypes(
+            (descale_x, descale_wqa, descale_wqb, descale_wkva),
+            _torch.uint8 if _graph_byte_scales else _E8,
+        )
     _require(type(return_qr) is bool, "return_qr must be bool")
     _validate_scalars(norm_eps, qr_scale, kvr_scale)
     T = x.shape[0]
@@ -215,7 +232,7 @@ def _reject_functionalization(*args, **kwargs):
 
 
 def _graph_fake(*args, **attrs):
-    (q, descale_q, qr, descale_qr) = _fake(*args, **attrs)
+    (q, descale_q, qr, descale_qr) = _fake(*args, _graph_byte_scales=True, **attrs)
     weight_mode = args[13] if len(args) > 13 else attrs["w_qr_quant_mode"]
     if weight_mode == WQrQuantMode.A8W8_MXFP8.value:
         descale_qr = descale_qr.view(_torch.uint8)
@@ -236,17 +253,17 @@ def quant_mla_prolog(
     norm_weight_kva: _torch.Tensor,
     kv_cache: _torch.Tensor,
     cache_index: _torch.Tensor,
-    w_qr_quant_mode: WQrQuantMode,
-    qkv_quant_mode: QkvQuantMode,
+    w_qr_quant_mode: _Union[int, WQrQuantMode],
+    qkv_quant_mode: _Union[int, QkvQuantMode],
     *,
     quant_scale_kv: _Optional[_torch.Tensor] = None,
     rope_sin: _Optional[_torch.Tensor] = None,
     rope_cos: _Optional[_torch.Tensor] = None,
     norm_eps: float = 1e-05,
-    cache_mode: CacheMode = CacheMode.PA_BSND,
+    cache_mode: _Union[int, CacheMode] = CacheMode.PA_BSND,
     qr_scale: float = 1.0,
     kvr_scale: float = 1.0,
-    rope_mode: RopeMode = RopeMode.ROPE_INTERLEAVE_HALF,
+    rope_mode: _Union[int, RopeMode] = RopeMode.ROPE_INTERLEAVE_HALF,
     return_qr: bool = False,
 ) -> tuple[_torch.Tensor, _torch.Tensor, _torch.Tensor, _torch.Tensor]:
     """Run quantized MLA projection, normalization, RoPE and cache update.
@@ -254,8 +271,8 @@ def quant_mla_prolog(
     ``x``, weights and their descales use the selected MXFP8/HiF8 layout.
     FP32 normalization weights and
     ``cache_index`` describe normalization and the slots updated in ``kv_cache``.
-    Optional scale and RoPE tensors are keyword arguments. Mode attributes use
-    the enums attached to this function; scalar attributes control epsilon and
+    Optional scale and RoPE tensors are keyword arguments. Mode attributes accept
+    integer values or the corresponding enums. Scalar attributes control epsilon and
     output scaling. ``precheck`` validates scale contents before graph capture.
 
     Returns ``(q, descale_q, qr, descale_qr)``; the QR slots are empty when
@@ -276,25 +293,10 @@ def quant_mla_prolog(
         and _torch.npu.is_current_stream_capturing()
     )
     if graph_execution and w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value:
-        if not isinstance(descale_x, _torch.Tensor) or descale_x.dtype != _E8:
-            raise TypeError("descale_x must be an E8M0 Tensor")
-        for name, value, weight in (
-            ("descale_wqa", descale_wqa, wqa),
-            ("descale_wqb", descale_wqb, wqb),
-            ("descale_wkva", descale_wkva, wkva),
-        ):
-            if not isinstance(value, _torch.Tensor):
-                raise TypeError(f"{name} must be a Tensor")
-            byte_weight_scale = value.dtype == _torch.uint8 and tuple(value.shape) == (
-                weight.shape[0] // 64,
-                weight.shape[1],
-                2,
-            )
-            if value.dtype != _E8 and (not byte_weight_scale):
-                raise TypeError(f"{name} must be E8M0 or a UINT8 NZ weight scale")
-        (descale_x, descale_wqa, descale_wqb, descale_wkva) = (
-            value.view(_torch.uint8)
-            for value in (descale_x, descale_wqa, descale_wqb, descale_wkva)
+        descales = (descale_x, descale_wqa, descale_wqb, descale_wkva)
+        _validate_mx_descale_dtypes(descales, _E8)
+        descale_x, descale_wqa, descale_wqb, descale_wkva = (
+            scale.view(_torch.uint8) for scale in descales
         )
     args = (
         x,
@@ -358,9 +360,9 @@ def _dispatch_graph(*values, **attributes):
 
 
 def _mode(name, value, enum_type, implementation):
-    if type(value) is not enum_type:
-        raise TypeError(f"{name} must be {enum_type.__name__}")
-    return getattr(implementation, enum_type.__name__)(value.value)
+    return getattr(implementation, enum_type.__name__)(
+        _mode_value(name, value, enum_type)
+    )
 
 
 def quant_mla_prolog_precheck(
@@ -377,17 +379,17 @@ def quant_mla_prolog_precheck(
     norm_weight_kva: _torch.Tensor,
     kv_cache: _torch.Tensor,
     cache_index: _torch.Tensor,
-    w_qr_quant_mode: WQrQuantMode,
-    qkv_quant_mode: QkvQuantMode,
+    w_qr_quant_mode: _Union[int, WQrQuantMode],
+    qkv_quant_mode: _Union[int, QkvQuantMode],
     *,
     quant_scale_kv: _Optional[_torch.Tensor] = None,
     rope_sin: _Optional[_torch.Tensor] = None,
     rope_cos: _Optional[_torch.Tensor] = None,
     norm_eps: float = 1e-05,
-    cache_mode: CacheMode = CacheMode.PA_BSND,
+    cache_mode: _Union[int, CacheMode] = CacheMode.PA_BSND,
     qr_scale: float = 1.0,
     kvr_scale: float = 1.0,
-    rope_mode: RopeMode = RopeMode.ROPE_INTERLEAVE_HALF,
+    rope_mode: _Union[int, RopeMode] = RopeMode.ROPE_INTERLEAVE_HALF,
     return_qr: bool = False,
 ) -> None:
     from .op_dsl import quant_mla_prolog as implementation
@@ -425,8 +427,10 @@ def quant_mla_prolog_precheck(
 
 
 impl(get_as_library(), "quant_mla_prolog", "Functionalize")(_reject_functionalization)
-quant_mla_prolog.QkvQuantMode = QkvQuantMode
-quant_mla_prolog.CacheMode = CacheMode
-quant_mla_prolog.RopeMode = RopeMode
-quant_mla_prolog.WQrQuantMode = WQrQuantMode
-quant_mla_prolog.precheck = quant_mla_prolog_precheck
+# The package root exposes the dispatcher handle, while .ops exports the wrapper.
+for _entry in (quant_mla_prolog, _torch.ops.cann_ops_transformer.quant_mla_prolog):
+    _entry.QkvQuantMode = QkvQuantMode
+    _entry.CacheMode = CacheMode
+    _entry.RopeMode = RopeMode
+    _entry.WQrQuantMode = WQrQuantMode
+    _entry.precheck = quant_mla_prolog_precheck

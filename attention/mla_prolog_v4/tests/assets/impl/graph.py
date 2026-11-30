@@ -55,9 +55,6 @@ class MlaPrologV4AclGraph(torch.nn.Module):
         weight_format = adapter._resolve_weight_format(
             (wqa, wqb, wkva), kwargs.get("tensor_formats"), weight_format
         )
-        # 在 forward 解析算子前完成一次模块加载及 torch.library schema 注册。
-
-        sample = adapter._load_under_test()
         # TTK 在设备绑定时依据 tensor_formats 完成 NZ 转换，捕获前仅保留已准备的权重缓冲区。
 
         self.register_buffer("wqa", wqa)
@@ -88,10 +85,7 @@ class MlaPrologV4AclGraph(torch.nn.Module):
         self.kvr_scale = kvr_scale
         self.rope_mode = rope_mode
         self.return_qr = return_qr
-        self._mla_op = sample.mla_prolog_v2
-        self.qkv_quant_mode = sample.mla_prolog_v2.QkvQuantMode(qkv_mode)
-        self.cache_mode = sample.mla_prolog_v2.CacheMode(cache_mode)
-        self.rope_mode = sample.mla_prolog_v2.RopeMode(rope_mode)
+        self._mla_op = torch.ops.cann_ops_transformer._mla_prolog_v2_graph.default
 
     def forward(
         self,
@@ -102,7 +96,7 @@ class MlaPrologV4AclGraph(torch.nn.Module):
         rope_sin=None,
         rope_cos=None,
     ):
-        q, descale_q, qr = self._mla_op(
+        return self._mla_op(
             x,
             self.wqa,
             self.wqb,
@@ -123,6 +117,3 @@ class MlaPrologV4AclGraph(torch.nn.Module):
             rope_mode=self.rope_mode,
             return_qr=self.return_qr,
         )
-        # 返回与即时执行相同的四个槽位，Cache 按选定布局原地更新。
-
-        return q, descale_q, qr, kv_cache

@@ -187,37 +187,30 @@ def _validate_modes(qkv_quant_mode, w_qr_quant_mode, cache_mode, rope_mode, retu
         raise TypeError("return_qr must be bool")
 
 
-def _mode_value(sample, name, value):
-    """将模式值映射为公开算子的枚举成员。
-
-    接受受支持的成员名称；若模块没有相应枚举，则原样返回已经解析的整数。
-    """
-    resolved = _mode_int(name, value)
-    enum_type = getattr(sample, _ENUM_ATTRS[name], None)
-    if enum_type is None:
-        return resolved
-    return enum_type(resolved)
-
-
 def _as_e8m0(tensor):
-    """将单字节 E8M0 原始载体查看为原生 E8M0 dtype。
-
-    Tensor.view 保留字节且不复制，因此不改变数值或 CPU Golden。
-    已有原生 E8M0 张量直接传递；环境没有 torch.float8_e8m0fnu 时也不转换。
-    CSV 使用原生 E8M0 NumPy dtype 时需要 en-dtypes，设备接口要求对应的原生 dtype。
-    """
+    """Restore E8M0 dtype and MX scale packing from TTK's raw bytes."""
     if tensor is None or not torch.is_tensor(tensor):
         return tensor
-    native = getattr(torch, "float8_e8m0fnu", None)
-    if native is None or tensor.dtype == native:
+    native = torch.float8_e8m0fnu
+    if tensor.dtype not in (native, torch.uint8, torch.int8):
         return tensor
     if _device_format(tensor) == _NZ_FORMAT:
-        # 已有 format-29 的 MX scale 保留 uint8 载体，避免 dtype 视图丢失格式描述。
+        import torch_npu
 
-        return tensor
-    if tensor.dtype in (torch.uint8, torch.int8):
-        return tensor.view(native)
-    return tensor
+        expected = tensor.numel()
+        if (
+            torch_npu.get_storage_size(tensor) != expected
+            or tensor.untyped_storage().nbytes() != expected
+        ):
+            # Ordinary byte NZ pads the pair axis. Unpack it before reinterpreting.
+            logical = torch_npu.npu_format_cast(tensor.view(torch.uint8), 2)
+            tensor = torch_npu.npu_format_cast(logical.view(native), _NZ_FORMAT)
+            if (
+                torch_npu.get_storage_size(tensor) != expected
+                or tensor.untyped_storage().nbytes() != expected
+            ):
+                raise ValueError("MX scale packing differs from the E8M0 contract")
+    return tensor if tensor.dtype == native else tensor.view(native)
 
 
 def _pack_nz_descale(scale, byte_carrier=False):
@@ -411,89 +404,6 @@ def _validate_device_formats(weights, descales, descale_x, mode, weight_format):
     return expects_nz
 
 
-def _invoke(
-    sample,
-    x,
-    wqa,
-    wqb,
-    wkva,
-    wkb,
-    descale_x,
-    descale_wqa,
-    descale_wqb,
-    descale_wkva,
-    norm_weight_qa,
-    norm_weight_kva,
-    kv_cache,
-    cache_index,
-    quant_scale_kv,
-    rope_sin,
-    rope_cos,
-    *,
-    norm_eps,
-    w_qr_quant_mode,
-    qkv_quant_mode,
-    cache_mode,
-    qr_scale,
-    kvr_scale,
-    rope_mode,
-    return_qr,
-    weight_format="ND",
-    sync=True,
-    check_formats=True,
-):
-    """解析 CSV 属性后调用公开算子入口，不直接调用 Dispatcher 名称。
-
-    公开入口识别图执行，MXFP8 在 torch.compile 下将 E8M0 descale 查看为 uint8。
-    该视图使 npugraph_ex 能分解 auto_functionalized_v2，避免直接传原生 E8M0 导致分解断言失败。
-    """
-    # 在设备操作前拒绝非法属性，遵循公开接口契约，不静默将 True 转为 1.0。
-
-    _validate_scalars(norm_eps, qr_scale, kvr_scale)
-    _validate_modes(qkv_quant_mode, w_qr_quant_mode, cache_mode, rope_mode, return_qr)
-    # CSV 声明 descale 的 NZ 布局 (K//64,O,2)，TTK 绑定时完成 format-29 转换；此处只校验实际格式。
-
-    _is_nz(weight_format)  # 非法值直接报错，合法声明仅用于后续实际格式核对。
-    if check_formats:
-        _validate_device_formats(
-            (wqa, wqb, wkva),
-            (descale_wqa, descale_wqb, descale_wkva),
-            descale_x,
-            _mode_int("w_qr_quant_mode", w_qr_quant_mode),
-            weight_format,
-        )
-    q, descale_q, qr, descale_qr = sample.quant_mla_prolog(
-        x,
-        wqa,
-        wqb,
-        wkva,
-        wkb,
-        _as_e8m0(descale_x),
-        _as_e8m0(descale_wqa),
-        _as_e8m0(descale_wqb),
-        _as_e8m0(descale_wkva),
-        norm_weight_qa,
-        norm_weight_kva,
-        kv_cache,
-        cache_index,
-        quant_scale_kv=quant_scale_kv,
-        rope_sin=rope_sin,
-        rope_cos=rope_cos,
-        norm_eps=norm_eps,
-        w_qr_quant_mode=_mode_value(sample, "w_qr_quant_mode", w_qr_quant_mode),
-        qkv_quant_mode=_mode_value(sample, "qkv_quant_mode", qkv_quant_mode),
-        cache_mode=_mode_value(sample, "cache_mode", cache_mode),
-        qr_scale=qr_scale,
-        kvr_scale=kvr_scale,
-        rope_mode=_mode_value(sample, "rope_mode", rope_mode),
-        # return_qr 原样传递，由严格 bool 契约拒绝整数等非法输入。
-        return_qr=return_qr,
-    )
-    if sync:
-        torch.npu.synchronize()
-    return q, descale_q, qr, descale_qr
-
-
 def _ensure_torch(value):
     """将 NumPy 输入适配为 Torch 张量，语义 HiF8 保留原始字节。
 
@@ -523,123 +433,3 @@ def _ensure_torch(value):
         raw = torch.from_numpy(arr.view(np.uint8))
         return raw.view(native) if native is not None else raw
     return torch.from_numpy(arr)
-
-
-def quant_mla_prolog_ttk(
-    x: torch.Tensor,
-    wqa: torch.Tensor,
-    wqb: torch.Tensor,
-    wkva: torch.Tensor,
-    wkb: torch.Tensor,
-    descale_x: torch.Tensor,
-    descale_wqa: torch.Tensor,
-    descale_wqb: torch.Tensor,
-    descale_wkva: torch.Tensor,
-    norm_weight_qa: torch.Tensor,
-    norm_weight_kva: torch.Tensor,
-    kv_cache: torch.Tensor,
-    cache_index: torch.Tensor,
-    quant_scale_kv: torch.Tensor = None,
-    rope_sin: torch.Tensor = None,
-    rope_cos: torch.Tensor = None,
-    *,
-    norm_eps: float = 1e-5,
-    w_qr_quant_mode: int = 1,
-    qkv_quant_mode: int = 0,
-    cache_mode: int = 0,
-    qr_scale: float = 1.0,
-    kvr_scale: float = 1.0,
-    rope_mode: int = 1,
-    return_qr: bool = False,
-    weight_format: str = None,
-    **kwargs,
-):
-    """quant_mla_prolog_ttk(x: Tensor, wqa: Tensor, wqb: Tensor, wkva: Tensor, wkb: Tensor, descale_x: Tensor, descale_wqa: Tensor, descale_wqb: Tensor, descale_wkva: Tensor, norm_weight_qa: Tensor, norm_weight_kva: Tensor, kv_cache: Tensor, cache_index: Tensor, quant_scale_kv: Tensor=None, rope_sin: Tensor=None, rope_cos: Tensor=None, *, norm_eps: float=1e-05, w_qr_quant_mode: int=1, qkv_quant_mode: int=0, cache_mode: int=0, qr_scale: float=1.0, kvr_scale: float=1.0, rope_mode: int=1, return_qr: bool=False, weight_format: str=None)
-
-    执行一次公开算子调用，返回五个与 Golden 对应的输出槽位。
-
-    张量位置参数保持 CSV 槽位顺序，控制属性来自 attributes，权重布局来自 tensor_formats。
-    quant_scale_kv 及 RoPE 张量按模式可选，kv_cache 由算子原地更新。
-    返回 [q, descale_q, qr, descale_qr, kv_cache_updated]；量化槽位由比较钩子按对应数值契约验收。
-
-    Args:
-        w_qr_quant_mode (float or str): 保留原始数值类型，仅接受严格整数或受支持的模式名称。
-        qkv_quant_mode (float or str): 保留原始数值类型，仅接受严格整数或受支持的模式名称。
-        cache_mode (float or str): 保留原始数值类型，仅接受严格整数或受支持的模式名称。
-        rope_mode (float or str): 保留原始数值类型，仅接受严格整数或受支持的模式名称。
-    """
-    _validate_unknown_attributes(kwargs)
-    weight_format = _resolve_weight_format(
-        (wqa, wqb, wkva), kwargs.get("tensor_formats"), weight_format
-    )
-    sample = _load_under_test()
-    (
-        x,
-        wqa,
-        wqb,
-        wkva,
-        wkb,
-        descale_x,
-        descale_wqa,
-        descale_wqb,
-        descale_wkva,
-        norm_weight_qa,
-        norm_weight_kva,
-        kv_cache,
-        cache_index,
-        quant_scale_kv,
-        rope_sin,
-        rope_cos,
-    ) = (
-        _ensure_torch(t)
-        for t in (
-            x,
-            wqa,
-            wqb,
-            wkva,
-            wkb,
-            descale_x,
-            descale_wqa,
-            descale_wqb,
-            descale_wkva,
-            norm_weight_qa,
-            norm_weight_kva,
-            kv_cache,
-            cache_index,
-            quant_scale_kv,
-            rope_sin,
-            rope_cos,
-        )
-    )
-    q, descale_q, qr, descale_qr = _invoke(
-        sample,
-        x,
-        wqa,
-        wqb,
-        wkva,
-        wkb,
-        descale_x,
-        descale_wqa,
-        descale_wqb,
-        descale_wkva,
-        norm_weight_qa,
-        norm_weight_kva,
-        kv_cache,
-        cache_index,
-        quant_scale_kv,
-        rope_sin,
-        rope_cos,
-        norm_eps=norm_eps,
-        w_qr_quant_mode=w_qr_quant_mode,
-        qkv_quant_mode=qkv_quant_mode,
-        cache_mode=cache_mode,
-        qr_scale=qr_scale,
-        kvr_scale=kvr_scale,
-        rope_mode=rope_mode,
-        return_qr=return_qr,
-        weight_format=weight_format,
-        sync=True,
-    )
-    # Cache 原地更新；两种布局均保留输入字节顺序，与 CPU Golden 逐元素对应。
-
-    return [q, descale_q, qr, descale_qr, kv_cache]

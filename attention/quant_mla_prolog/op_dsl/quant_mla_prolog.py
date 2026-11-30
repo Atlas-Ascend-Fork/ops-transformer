@@ -12795,7 +12795,7 @@ def validate_weight_descale(
         name,
         scale,
         (reduction // 64, outputs, 2),
-        (_E8, _torch.uint8),
+        _E8,
         device,
         weight_is_nz=True,
     )
@@ -14309,6 +14309,14 @@ _TORCH_SCHEMA = (
 )
 
 
+def _validate_mx_descale_dtypes(descales, dtype):
+    for name, scale in zip(
+        ("descale_x", "descale_wqa", "descale_wqb", "descale_wkva"), descales
+    ):
+        if not isinstance(scale, _torch.Tensor) or scale.dtype != dtype:
+            raise TypeError(f"{name} must be a {dtype} Tensor")
+
+
 def fake_outputs(
     x,
     wqa,
@@ -14335,8 +14343,14 @@ def fake_outputs(
     kvr_scale=1.0,
     rope_mode=1,
     return_qr=False,
+    _graph_byte_scales=False,
 ):
     validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode)
+    if w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value:
+        _validate_mx_descale_dtypes(
+            (descale_x, descale_wqa, descale_wqb, descale_wkva),
+            _torch.uint8 if _graph_byte_scales else _E8,
+        )
     require(type(return_qr) is bool, "return_qr must be bool")
     validate_scalars(norm_eps, qr_scale, kvr_scale)
     require_rank("x", x, 2, "(T, dim)")
@@ -14431,7 +14445,7 @@ def execute_graph(
 
 
 def graph_fake(*args, **attrs):
-    q, descale_q, qr, descale_qr = fake_outputs(*args, **attrs)
+    q, descale_q, qr, descale_qr = fake_outputs(*args, _graph_byte_scales=True, **attrs)
     weight_mode = args[13] if len(args) > 13 else attrs["w_qr_quant_mode"]
     if weight_mode == WQrQuantMode.A8W8_MXFP8.value:
         descale_qr = descale_qr.view(_torch.uint8)
@@ -14513,31 +14527,10 @@ def quant_mla_prolog(
         and _torch.npu.is_current_stream_capturing()
     )
     if graph_execution and w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value:
-        require_rank("x", x, 2, "(T, dim)")
-        if not isinstance(descale_x, _torch.Tensor) or descale_x.dtype != _E8:
-            raise TypeError("descale_x must be an E8M0 Tensor")
-        for weight_name, value, weight in (
-            ("wqa", descale_wqa, wqa),
-            ("wqb", descale_wqb, wqb),
-            ("wkva", descale_wkva, wkva),
-        ):
-            name = f"descale_{weight_name}"
-            if not isinstance(value, _torch.Tensor):
-                raise TypeError(f"{name} must be a Tensor")
-            # FakeTensor cannot query NPU formats; device dispatch validates NZ storage.
-            byte_weight_scale = False
-            if value.dtype == _torch.uint8:
-                require_rank(weight_name, weight, 2, "(K, O)")
-                byte_weight_scale = tuple(value.shape) == (
-                    weight.shape[0] // 64,
-                    weight.shape[1],
-                    2,
-                )
-            if value.dtype != _E8 and not byte_weight_scale:
-                raise TypeError(f"{name} must be E8M0 or a UINT8 NZ weight scale")
+        descales = (descale_x, descale_wqa, descale_wqb, descale_wkva)
+        _validate_mx_descale_dtypes(descales, _E8)
         descale_x, descale_wqa, descale_wqb, descale_wkva = (
-            value.view(_torch.uint8)
-            for value in (descale_x, descale_wqa, descale_wqb, descale_wkva)
+            scale.view(_torch.uint8) for scale in descales
         )
     args = (
         x,
