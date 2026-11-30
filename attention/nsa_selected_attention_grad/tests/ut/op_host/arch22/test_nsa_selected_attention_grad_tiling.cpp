@@ -66,23 +66,20 @@ inline optiling::nsa::NsaSelectedAttentionGradCompileInfo MakeCompileInfo()
 //            topkIndices, actualSeqQLen(opt), actualSeqKVLen(opt), attenMsk(opt)
 std::vector<TensorDesc> MakeBaseInputs(ge::DataType dtype, int64_t blockCount, bool withMask, int64_t d = kDhead,
                                        int64_t d2 = kDhead2, int64_t n1 = kN1, int64_t n2 = kN2, int64_t t1 = kT1,
-                                       int64_t t2 = kT2)
+                                       int64_t t2 = kT2, const void* qSeqData = kActualSeqQLen,
+                                       const void* kvSeqData = kActualSeqKVLen)
 {
     std::vector<TensorDesc> inputs = {
-        {{{t1, n1, d}, {t1, n1, d}}, dtype, ge::FORMAT_ND},                          // query
-        {{{t2, n2, d}, {t2, n2, d}}, dtype, ge::FORMAT_ND},                          // key
-        {{{t2, n2, d2}, {t2, n2, d2}}, dtype, ge::FORMAT_ND},                        // value
-        {{{t1, n1, d2}, {t1, n1, d2}}, dtype, ge::FORMAT_ND},                        // attentionOut
-        {{{t1, n1, d2}, {t1, n1, d2}}, dtype, ge::FORMAT_ND},                        // attentionOutGrad
-        {{{t1, n1, 8}, {t1, n1, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},                   // softmaxMax (DT_FLOAT)
-        {{{t1, n1, 8}, {t1, n1, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},                   // softmaxSum (DT_FLOAT)
-        {{{t1, n2, blockCount}, {t1, n2, blockCount}}, ge::DT_INT32, ge::FORMAT_ND}, // topkIndices
-        {{{kBatch}, {kBatch}}, ge::DT_INT64, ge::FORMAT_ND, true, static_cast<void*>(kActualSeqQLen)}, // actualSeqQLen
-        {{{kBatch}, {kBatch}},
-         ge::DT_INT64,
-         ge::FORMAT_ND,
-         true,
-         static_cast<void*>(kActualSeqKVLen)}, // actualSeqKVLen
+        {{{t1, n1, d}, {t1, n1, d}}, dtype, ge::FORMAT_ND},                                     // query
+        {{{t2, n2, d}, {t2, n2, d}}, dtype, ge::FORMAT_ND},                                     // key
+        {{{t2, n2, d2}, {t2, n2, d2}}, dtype, ge::FORMAT_ND},                                   // value
+        {{{t1, n1, d2}, {t1, n1, d2}}, dtype, ge::FORMAT_ND},                                   // attentionOut
+        {{{t1, n1, d2}, {t1, n1, d2}}, dtype, ge::FORMAT_ND},                                   // attentionOutGrad
+        {{{t1, n1, 8}, {t1, n1, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},                              // softmaxMax (DT_FLOAT)
+        {{{t1, n1, 8}, {t1, n1, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},                              // softmaxSum (DT_FLOAT)
+        {{{t1, n2, blockCount}, {t1, n2, blockCount}}, ge::DT_INT32, ge::FORMAT_ND},            // topkIndices
+        {{{kBatch}, {kBatch}}, ge::DT_INT64, ge::FORMAT_ND, true, const_cast<void*>(qSeqData)}, // actualSeqQLen
+        {{{kBatch}, {kBatch}}, ge::DT_INT64, ge::FORMAT_ND, true, const_cast<void*>(kvSeqData)}, // actualSeqKVLen
     };
     if (withMask) {
         inputs.push_back({{{kBlockSizeBasic, kBlockSizeBasic}, {kBlockSizeBasic, kBlockSizeBasic}},
@@ -260,6 +257,52 @@ TEST_F(NsaSelectedAttentionGradTiling, E5_invalid_block_count_too_large)
         "NsaSelectedAttentionGrad", MakeBaseInputs(ge::DT_FLOAT16, /*blockCount=*/200, /*withMask=*/false),
         MakeBaseOutputs(ge::DT_FLOAT16), MakeAttrs(/*blockCount=*/200, kBlockSizeBasic, /*sparseMode=*/0), &compileInfo,
         "Ascend910B", 1, 196608ULL, 8192);
+
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+// E6-E8: actual_seq_* are cumulative sums; their last entry must equal the T dim of
+// query / key. A shorter or longer last entry leaves tail rows without a batch owner
+// (or makes tiling walk past the tensor), so tiling must reject it.
+static int64_t kShortQLen[1] = {kT1 - 1};
+static int64_t kShortKVLen[1] = {kT2 - 1};
+static int64_t kLongKVLen[1] = {kT2 + 1};
+
+TEST_F(NsaSelectedAttentionGradTiling, E6_actual_seq_qlen_shorter_than_t1)
+{
+    auto compileInfo = MakeCompileInfo();
+    gert::TilingContextPara para("NsaSelectedAttentionGrad",
+                                 MakeBaseInputs(ge::DT_FLOAT16, kBlockCountBasic, /*withMask=*/false, kDhead, kDhead2,
+                                                kN1, kN2, kT1, kT2, kShortQLen, kActualSeqKVLen),
+                                 MakeBaseOutputs(ge::DT_FLOAT16),
+                                 MakeAttrs(kBlockCountBasic, kBlockSizeBasic, /*sparseMode=*/0), &compileInfo,
+                                 "Ascend910B", 1, 196608ULL, 8192);
+
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(NsaSelectedAttentionGradTiling, E7_actual_seq_kvlen_shorter_than_t2)
+{
+    auto compileInfo = MakeCompileInfo();
+    gert::TilingContextPara para("NsaSelectedAttentionGrad",
+                                 MakeBaseInputs(ge::DT_FLOAT16, kBlockCountBasic, /*withMask=*/false, kDhead, kDhead2,
+                                                kN1, kN2, kT1, kT2, kActualSeqQLen, kShortKVLen),
+                                 MakeBaseOutputs(ge::DT_FLOAT16),
+                                 MakeAttrs(kBlockCountBasic, kBlockSizeBasic, /*sparseMode=*/0), &compileInfo,
+                                 "Ascend910B", 1, 196608ULL, 8192);
+
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(NsaSelectedAttentionGradTiling, E8_actual_seq_kvlen_longer_than_t2)
+{
+    auto compileInfo = MakeCompileInfo();
+    gert::TilingContextPara para("NsaSelectedAttentionGrad",
+                                 MakeBaseInputs(ge::DT_FLOAT16, kBlockCountGeneral, /*withMask=*/false, kDhead, kDhead2,
+                                                kN1, kN2, kT1, kT2, kActualSeqQLen, kLongKVLen),
+                                 MakeBaseOutputs(ge::DT_FLOAT16),
+                                 MakeAttrs(kBlockCountGeneral, kBlockSizeBasic, /*sparseMode=*/0), &compileInfo,
+                                 "Ascend910B", 1, 196608ULL, 8192);
 
     ExecuteTestCase(para, ge::GRAPH_FAILED);
 }

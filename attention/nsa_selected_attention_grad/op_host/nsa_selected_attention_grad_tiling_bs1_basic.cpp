@@ -517,6 +517,25 @@ ge::graphStatus NsaSelectedAttentionGradBasicTiling::GetBaseShapeInfo()
         tmpData.actualSeqKvlen.push_back(kvSeqLen);
     }
 
+    // actual_seq_* are cumulative sums: the last entry must cover exactly the whole T dim,
+    // otherwise the tail rows of query/key/value belong to no batch and are silently dropped.
+    OP_CHECK_IF((seqQShapeSize == 0),
+                OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(context_->GetNodeName(), "actual_seq_qlen", "0",
+                                                           "actual_seq_qlen and actual_seq_kvlen must not be empty"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF((qValue[seqQShapeSize - 1] != queryShape.GetDim(DIM_0)),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->GetNodeName(), "actual_seq_qlen", std::to_string(qValue[seqQShapeSize - 1]),
+                    "the last cumulative sequence length must equal the T dim of query (" +
+                        std::to_string(queryShape.GetDim(DIM_0)) + ")"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF((kvValue[seqQShapeSize - 1] != keyShape.GetDim(DIM_0)),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->GetNodeName(), "actual_seq_kvlen", std::to_string(kvValue[seqQShapeSize - 1]),
+                    "the last cumulative sequence length must equal the T dim of key/value (" +
+                        std::to_string(keyShape.GetDim(DIM_0)) + ")"),
+                return ge::GRAPH_FAILED);
+
     uint64_t tailZeroCount = 0;
     for (auto i = seqQShapeSize - 1; i >= 1; --i) {
         if (tmpData.actualSeqQlen[i] <= 0) {
