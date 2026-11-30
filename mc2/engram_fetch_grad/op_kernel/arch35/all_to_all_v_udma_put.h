@@ -57,6 +57,19 @@ static constexpr uint32_t ALLTOALLV_RETRY_COUNT = 3U;        // NBI 写失败重
 static constexpr uint32_t ALLTOALLV_SEND_JOBS_PER_RANK = 1U;
 static constexpr uint32_t ALLTOALLV_RECV_JOBS_PER_PEER = 1U;
 static constexpr uint32_t ALLTOALLV_SELF_RANK_COUNT = 1U;
+// a2a 槽写 WQE 配置, 必须与 hcomm 默认(URMA_DEFAULT_CFG)一致: odr=5(RO)+fence=1+cqe=1。
+// cqe=1: hcomm URMA 的 SQ 环槽位仅随 CQE 消费释放(PollCqImpl 中 sqTail 只按 CQE 的
+// entryIdx 前跳), cqe=0 时 outstanding 只增不减, PollCqWhenSqOverflow 失去背压, 大流量下
+// curHead 环回覆写引擎未取走的 WQE → 引擎执行损坏 WQE, 且 Drain 不再等待在途写。
+// odr=5: WQE 内 data+notify 为同一 WQE 的前后段(引擎天然保序), 跨 WQE 强序(odr=6)对
+// 每通道数十个 MB 级 WQE 的大流量既无必要也未经仓库验证, 一律用默认 RO。
+static constexpr AscendC::UrmaWqeEntry ALLTOALLV_URMA_FENCE_CFG = {
+    .odr = 5,
+    .fence = 1,
+    .se = 0,
+    .cqe = 1,
+    .inlineEn = 0,
+};
 
 template <AscendC::HardEvent event>
 __aicore__ inline void AllToAllvSyncFunc(AscendC::TPipe& pipe)
@@ -124,6 +137,37 @@ public:
         DeriveLayout(); // 布局推导
     }
 
+    __aicore__ inline void UseDirectGradientPayload(uint64_t earlyWriteEnd)
+    {
+        directPayload_ = true;
+        earlyWriteEnd_ = earlyWriteEnd;
+    }
+
+    __aicore__ inline uint32_t Pipelines() const
+    {
+        return pipelinesPerRank_;
+    }
+
+    __aicore__ inline GM_ADDR LocalWindow() const
+    {
+        return localWinBase_;
+    }
+
+    __aicore__ inline uint64_t FirstLaneSlotOffset(uint32_t source, uint32_t lane) const
+    {
+        uint64_t slot =
+            static_cast<uint64_t>(source) * config_.numSlots + lane * (config_.numSlots / pipelinesPerRank_);
+        return tokenDataOffset_ + slot * tokenSlotSize_;
+    }
+
+    __aicore__ inline bool CanReadLaneSlot(uint32_t source, uint32_t lane, uint32_t rows) const
+    {
+        // 保持发送端原始环形布局，单次写不会跨 lane。
+        // 排除更快对端下一轮前向 count exchange 可能触碰的槽。
+        return directPayload_ && rows > 0U && rows <= maxTokensPerSlot_ && tokenSlotSize_ >= config_.rowBytes &&
+               FirstLaneSlotOffset(source, lane) >= earlyWriteEnd_;
+    }
+
     __aicore__ inline void ClearCounters(AscendC::LocalTensor<int32_t> zeroUb)
     {
         if (jobIndex_ != 0U) {
@@ -175,6 +219,9 @@ public:
             }
             // 目标卡为本卡走localcopy
             if (dstRank == config_.rankId) {
+                if (directPayload_) {
+                    continue; // UnsortGrad 已写最终 self lane 目的端。
+                }
                 GlobalTensor<int64_t> rDisplSlotGM;
                 rDisplSlotGM.SetGlobalBuffer(
                     (__gm__ int64_t*)(config_.rdisplsGM + config_.rankId * ALLTOALLV_UB_ALIGN));
@@ -266,6 +313,7 @@ public:
 
         uint32_t pipelineReceived = 0;
         uint32_t localReadCnt = 0;
+        bool readFromSlot = CanReadLaneSlot(srcRank, pipelineIdx, pipelineRecvCount);
         // 没收完就一直while收
         while (pipelineReceived < pipelineRecvCount) {
             int32_t remoteWriteCnt = ReadLocalCounter(tokenWriteOffset_, srcRank, pipelineIdx); // 对端写的槽数
@@ -293,7 +341,12 @@ public:
 
             // 接受的slot数据无空隙时大批量拷贝, 否则逐槽（因为存在脏数据）
             bool noSlotSlack = (tokenSlotSize_ == static_cast<uint64_t>(maxTokensPerSlot_) * config_.rowBytes);
-            if (noSlotSlack && batchSlots < remainingChunks) {
+            if (readFromSlot) {
+                // Use the existing notification loop and credit publication for this lane.
+                // Scatter reads the only slot after the original communication join.
+                tokensRead = pipelineRecvCount;
+                slotsRead = 1U;
+            } else if (noSlotSlack && batchSlots < remainingChunks) {
                 CopySlotsNoSlack(slotAreaBase, pipelineBase, pipelineReceived, localReadCnt, pipelineIdx,
                                  slotsPerSender, batchSlots, slotsRead, tokensRead);
             } else {
@@ -568,12 +621,13 @@ private:
         GM_ADDR remoteCounterAddr =
             GetRemoteWinAddr(dstRank, tokenWriteOffset_) +
             (static_cast<uint64_t>(config_.rankId) * pipelinesPerRank_ + pipelineIdx) * ALLTOALLV_COUNTER_SLOT_BYTES;
-        int32_t ret = comm_->WriteWithNotifyNbi(handle, remoteSlotAddr, srcAddr, dataBytes, remoteCounterAddr,
-                                                static_cast<uint64_t>(localWriteCnt + 1));
+        int32_t ret = comm_->WriteWithNotifyNbi<true, PIPE_S, PIPE_MTE3, ALLTOALLV_URMA_FENCE_CFG>(
+            handle, remoteSlotAddr, srcAddr, dataBytes, remoteCounterAddr, static_cast<uint64_t>(localWriteCnt + 1));
         if (ret != 0) {
             for (uint32_t i = 0; i < ALLTOALLV_RETRY_COUNT; i++) {
-                ret = comm_->WriteWithNotifyNbi(handle, remoteSlotAddr, srcAddr, dataBytes, remoteCounterAddr,
-                                                static_cast<uint64_t>(localWriteCnt + 1));
+                ret = comm_->WriteWithNotifyNbi<true, PIPE_S, PIPE_MTE3, ALLTOALLV_URMA_FENCE_CFG>(
+                    handle, remoteSlotAddr, srcAddr, dataBytes, remoteCounterAddr,
+                    static_cast<uint64_t>(localWriteCnt + 1));
                 if (ret == 0) {
                     break;
                 }
@@ -636,6 +690,8 @@ private:
     uint64_t tokenSlotSize_{0};
     uint32_t maxTokensPerSlot_{1};
 
+    bool directPayload_{false};
+    uint64_t earlyWriteEnd_{0U};
     uint64_t pendingHandles_[ALLTOALLV_MAX_PENDING]{0};
     uint32_t pendingHandleCount_{0};
     bool creditReadInFlight_{false};

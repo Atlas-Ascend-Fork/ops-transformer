@@ -57,6 +57,8 @@ constexpr uint32_t DOUBLE_BUFFER_NUM = 2U;
 constexpr uint32_t HALF_DTYPE_BYTES = 2U;
 constexpr uint32_t DUAL_SEG_NUM = 2U;
 constexpr uint32_t SCHEDULE_MODE_BATCH = 1U;
+constexpr uint32_t A2A_COPY_BUFFER_NUM = 2U;
+constexpr uint32_t SORT_CALIB_ENTRY_BATCH_NUM = 2U;
 
 static const std::vector<ge::DataType> GRAD_DTYPE_LIST = {ge::DT_BF16, ge::DT_FLOAT16, ge::DT_FLOAT};
 
@@ -667,6 +669,9 @@ static ge::graphStatus SetPlatformInfo(gert::TilingContext* context, EngramFetch
                     OP_LOGE(nodeName, "EngramFetchGrad requires at least 2 AIV cores, got aivNum=%u", aivNum),
                     return ge::GRAPH_FAILED);
     uint32_t numBlocks = ascendcPlatform.CalcTschNumBlocks(aivNum, 0, aivNum);
+    OP_TILING_CHECK(numBlocks > aivNum,
+                    OP_LOGE(nodeName, "blockNum(%u) exceeds AIV core capacity(%u)", numBlocks, aivNum),
+                    return ge::GRAPH_FAILED);
     context->SetBlockDim(numBlocks);
     tilingData.aivNum = aivNum;
     OP_LOGD(nodeName, "aicNum=%u, aivNum=%u, numBlocks=%u", aicNum, aivNum, numBlocks);
@@ -849,17 +854,19 @@ static ge::graphStatus CalcChunkModeSubBatch(const char* nodeName, int64_t bytes
 // SortLib 排序段 tiling：核数预算校验 + tile 数/tile 容量/临时区尺寸推导
 static ge::graphStatus CalcSortLibTiling(const char* nodeName, int64_t totalRecv, EngramFetchGradTilingData& tilingData)
 {
-    uint32_t sortCoreCnt = tilingData.aivNum / 2U;
+    constexpr uint32_t kSortCoreDivisor = 4U;
+    uint32_t sortCoreCnt = tilingData.aivNum / kSortCoreDivisor;
     if (sortCoreCnt < 1U) {
         sortCoreCnt = 1U;
     }
     tilingData.sortCoreCnt = sortCoreCnt;
 
     uint64_t sortTileCalibReserve =
-        512U +
+        Mc2Kernel::HCOMM_INIT_SIZE +
         ((static_cast<uint64_t>(tilingData.rankSize) * Mc2Kernel::STATE_OFFSET + Mc2Kernel::UB_ALIGN - 1U) /
          Mc2Kernel::UB_ALIGN * Mc2Kernel::UB_ALIGN) +
-        2U * Mc2Kernel::A2A_COPY_HALF_BYTES;
+        A2A_COPY_BUFFER_NUM * Mc2Kernel::A2A_COPY_HALF_BYTES +
+        SORT_CALIB_ENTRY_BATCH_NUM * Mc2Kernel::ENTRY_BATCH_CAP * sizeof(int32_t);
     uint64_t budget = static_cast<uint64_t>(tilingData.ubSize) - sortTileCalibReserve;
     constexpr uint64_t kSortLibFixedBytes = 5120U;
     constexpr uint64_t kMinTileElems = 64U;
@@ -1038,8 +1045,8 @@ static ge::graphStatus SetWorkSpace(gert::TilingContext* context, const EngramFe
         CheckWorkSpaceOverflow(nodeName, numTokens, hiddenBytes, totalRecv, tilingData.hiddenDim) != ge::GRAPH_SUCCESS,
         OP_LOGE_WITHOUT_REPORT(nodeName, "check workspace overflow failed."), return ge::GRAPH_FAILED);
 
-    int64_t wsGradSorted = numTokens * hiddenBytes;
-    int64_t wsRecvGrad = totalRecv * hiddenBytes;
+    int64_t wsGradSorted = AlignTo(numTokens * hiddenBytes, Mc2Kernel::UB_ALIGN);
+    int64_t wsRecvGrad = AlignTo(totalRecv * hiddenBytes, Mc2Kernel::UB_ALIGN);
     int64_t wsSdispls = numRanks * Mc2Kernel::UB_ALIGN;
     int64_t wsRdispls = numRanks * Mc2Kernel::UB_ALIGN;
     int64_t wsCounterScratch = static_cast<int64_t>(tilingData.aivNum) * Mc2Kernel::UB_ALIGN;
@@ -1551,6 +1558,9 @@ static ge::graphStatus SetRailPlatformInfo(gert::TilingContext* context, EngramF
                     OP_LOGE(nodeName, "rail requires at least %u AIV cores, got aivNum=%u", MIN_AIV_NUM, aivNum),
                     return ge::GRAPH_FAILED);
     uint32_t numBlocks = ascendcPlatform.CalcTschNumBlocks(aivNum, 0, aivNum);
+    OP_TILING_CHECK(numBlocks > aivNum,
+                    OP_LOGE(nodeName, "rail blockNum(%u) exceeds AIV core capacity(%u)", numBlocks, aivNum),
+                    return ge::GRAPH_FAILED);
     context->SetBlockDim(numBlocks);
     tilingData.aivNum = aivNum;
 
@@ -1872,7 +1882,8 @@ static ge::graphStatus CalcRailSortLibTiling(const char* nodeName, EngramFetchGr
     tilingData.sortCoreCnt = sortCoreCnt;
 
     uint32_t rowBlockBytes = batchRows * rowStride;
-    uint64_t sortTileCalibReserve = 512U + statusBytes + rowBlockBytes + 2U * Mc2Kernel::A2A_COPY_HALF_BYTES;
+    uint64_t sortTileCalibReserve =
+        Mc2Kernel::HCOMM_INIT_SIZE + statusBytes + rowBlockBytes + A2A_COPY_BUFFER_NUM * Mc2Kernel::A2A_COPY_HALF_BYTES;
     uint64_t budget = tilingData.ubSize - sortTileCalibReserve;
     constexpr uint64_t kSortLibFixedBytes = 5120U;
     constexpr uint64_t kMinTileElems = 64U;

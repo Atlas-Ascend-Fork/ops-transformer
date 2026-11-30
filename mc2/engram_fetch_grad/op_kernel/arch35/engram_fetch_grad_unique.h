@@ -459,6 +459,13 @@ public:
 
     __aicore__ inline void CountUniquesParallel(uint32_t numRecv, GM_ADDR recvLocalEntryOutGM, GM_ADDR coreStartGM,
                                                 GM_ADDR segCountGM);
+    __aicore__ inline void CountUniquesForWorker(uint32_t numRecv, GM_ADDR recvLocalEntryOutGM, GM_ADDR coreStartGM,
+                                                 GM_ADDR segCountGM, uint32_t worker);
+    __aicore__ inline void SetGradientWindow(GM_ADDR window, uint32_t windowSize)
+    {
+        gradWindowGM_ = window;
+        gradientWindowSize_ = windowSize;
+    }
     __aicore__ inline void RunScatterCast(uint32_t numRecv, GM_ADDR recvLocalEntryOutGM, GM_ADDR uniqueLocalEntryOutGM,
                                           GM_ADDR numUniqueOutGM, GM_ADDR gradUniqueOutGM, GM_ADDR recvGradGM,
                                           GM_ADDR coreStartGM, GM_ADDR segCountGM, GM_ADDR sortCompanionGM);
@@ -578,8 +585,6 @@ private:
     __aicore__ inline void RunScatterTilesV1(uint32_t batchLen, uint32_t maxGradPerBatch, bool singleRowMode,
                                              bool canDirectCopy, AscendC::LocalTensor<uint8_t>& gradPing,
                                              GM_ADDR recvGradGM, GM_ADDR gradUniqueOutGM);
-    __aicore__ inline void LoadGradRowsSubBatch(AscendC::LocalTensor<uint8_t>& gradRaw, uint32_t subStart,
-                                                uint32_t subLen, GM_ADDR recvGradGM);
     __aicore__ inline void AccumulateScatterSubBatch(AscendC::LocalTensor<uint8_t>& gradRaw, uint32_t bufIdx,
                                                      uint32_t subStart, uint32_t subLen, bool canDirectCopy,
                                                      uint32_t maxGradPerBatch, GM_ADDR gradUniqueOutGM);
@@ -593,8 +598,6 @@ private:
                                                       uint32_t rawStart, uint32_t rawEnd);
     __aicore__ inline uint32_t CountLocalUniquesInRange(const AscendC::GlobalTensor<int32_t>& sortedEntryGM,
                                                         uint32_t start, uint32_t rawEnd);
-    __aicore__ inline void WriteSegCountStatus(uint32_t start, uint32_t localUniqueCount, GM_ADDR coreStartGM,
-                                               GM_ADDR segCountGM);
     __aicore__ inline void AllocChunkColEvents(event_t* evtMte2V, event_t* evtVMte2, event_t* evtMte2Mte3,
                                                event_t* evtMte3Mte2, uint32_t evtBufs);
     __aicore__ inline void LoadPrevEntryBoundary(GM_ADDR recvLocalEntryOutGM, uint32_t start, int32_t& prevEntry,
@@ -685,7 +688,10 @@ private:
     uint32_t entryBufBytes_{Mc2Kernel::ENTRY_BUF_BYTES};
 
     int32_t myPreCoreOffset_{0};
-    int32_t mySegCount_{0};
+    GM_ADDR gradWindowGM_{nullptr};
+    uint32_t gradientWindowSize_{0U};
+    __aicore__ inline void LoadGradientRows(uint32_t subStart, uint32_t subLen, GM_ADDR recvGradGM,
+                                            AscendC::LocalTensor<uint8_t>& gradRaw);
 
     int32_t accumCompactIdx_{-1};
     bool accumDirty_{false};
@@ -879,15 +885,14 @@ __aicore__ inline uint32_t EngramFetchGradUnique::CountLocalUniquesInRange(
             batchLen = Mc2Kernel::ENTRY_BATCH_CAP;
         }
         AscendC::DataCopyExtParams yParams{1U, static_cast<uint32_t>(batchLen * sizeof(int32_t)), 0U, 0U, 0U};
-        AscendC::DataCopyPad(yUb, sortedEntryGM[cur], yParams, cpPad);
         bool isFirstBatch = (cur == 0U);
-        uint32_t xBase = isFirstBatch ? (cur + 1U) : (cur - 1U);
-        AscendC::DataCopyExtParams cpX{1U, static_cast<uint32_t>(batchLen * sizeof(int32_t)), 0U, 0U, 0U};
-        AscendC::DataCopyPad(xUb, sortedEntryGM[xBase], cpX, cpPad);
-        SyncFunc<AscendC::HardEvent::MTE2_V>(*pipe_);
-
         uint32_t cntLen = isFirstBatch ? (batchLen - 1U) : batchLen;
         if (cntLen > 0U) {
+            AscendC::DataCopyPad(yUb, sortedEntryGM[cur], yParams, cpPad);
+            uint32_t xBase = isFirstBatch ? (cur + 1U) : (cur - 1U);
+            AscendC::DataCopyExtParams cpX{1U, static_cast<uint32_t>(cntLen * sizeof(int32_t)), 0U, 0U, 0U};
+            AscendC::DataCopyPad(xUb, sortedEntryGM[xBase], cpX, cpPad);
+            SyncFunc<AscendC::HardEvent::MTE2_V>(*pipe_);
             if (isFirstBatch) {
                 AscendC::Sub<int32_t>(fUb, xUb, yUb, static_cast<int32_t>(cntLen));
             } else {
@@ -911,30 +916,14 @@ __aicore__ inline uint32_t EngramFetchGradUnique::CountLocalUniquesInRange(
     return localUniqueCount;
 }
 
-// 计数结果落 coreStart/segCount 两 GM 槽并缓存 mySegCount_
-__aicore__ inline void EngramFetchGradUnique::WriteSegCountStatus(uint32_t start, uint32_t localUniqueCount,
-                                                                  GM_ADDR coreStartGM, GM_ADDR segCountGM)
-{
-    AscendC::LocalTensor<int32_t> cntUb = statusBuf_->Get<int32_t>();
-    cntUb.SetValue(0, static_cast<int32_t>(start));
-    cntUb.SetValue(Mc2Kernel::STATE_OFFSET / sizeof(int32_t), static_cast<int32_t>(localUniqueCount));
-    mySegCount_ = static_cast<int32_t>(localUniqueCount);
-    SyncFunc<AscendC::HardEvent::S_MTE3>(*pipe_);
-    AscendC::GlobalTensor<int32_t> coreStartGMT;
-    coreStartGMT.SetGlobalBuffer((__gm__ int32_t*)coreStartGM);
-    AscendC::GlobalTensor<int32_t> segCountGMT;
-    segCountGMT.SetGlobalBuffer((__gm__ int32_t*)segCountGM);
-    AscendC::DataCopyParams cntParams{1U, static_cast<uint16_t>(sizeof(int32_t)), 0U, 0U};
-    AscendC::DataCopyPad(coreStartGMT[aivId_], cntUb, cntParams);
-    AscendC::DataCopyPad(segCountGMT[aivId_], cntUb[Mc2Kernel::STATE_OFFSET / sizeof(int32_t)], cntParams);
-    SyncFunc<AscendC::HardEvent::MTE3_S>(*pipe_);
-}
-
-__aicore__ inline void EngramFetchGradUnique::CountUniquesParallel(uint32_t numRecv, GM_ADDR recvLocalEntryOutGM,
-                                                                   GM_ADDR coreStartGM, GM_ADDR segCountGM)
+// worker 分段计数: 结果落 coreStart/segCount 两 GM 槽(worker 索引; RunScatterPlan 复用 sort UB, 无 statusBuf, 用
+// tempBuf)
+__aicore__ inline void EngramFetchGradUnique::CountUniquesForWorker(uint32_t numRecv, GM_ADDR recvLocalEntryOutGM,
+                                                                    GM_ADDR coreStartGM, GM_ADDR segCountGM,
+                                                                    uint32_t worker)
 {
     uint32_t chunk = (numRecv + totalBlocks_ - 1U) / totalBlocks_;
-    uint32_t rawStart = aivId_ * chunk;
+    uint32_t rawStart = worker * chunk;
     uint32_t rawEnd = rawStart + chunk;
     if (rawEnd > numRecv) {
         rawEnd = numRecv;
@@ -953,7 +942,25 @@ __aicore__ inline void EngramFetchGradUnique::CountUniquesParallel(uint32_t numR
         localUniqueCount = CountLocalUniquesInRange(sortedEntryGM, start, rawEnd);
     }
 
-    WriteSegCountStatus(start, localUniqueCount, coreStartGM, segCountGM);
+    // tempBuf has space for both aligned words even when a single rank has one status slot.
+    AscendC::LocalTensor<int32_t> cntUb = tempBuf_->Get<int32_t>();
+    cntUb.SetValue(0, static_cast<int32_t>(start));
+    cntUb.SetValue(Mc2Kernel::STATE_OFFSET / sizeof(int32_t), static_cast<int32_t>(localUniqueCount));
+    SyncFunc<AscendC::HardEvent::S_MTE3>(*pipe_);
+    AscendC::GlobalTensor<int32_t> coreStartGMT;
+    coreStartGMT.SetGlobalBuffer((__gm__ int32_t*)coreStartGM);
+    AscendC::GlobalTensor<int32_t> segCountGMT;
+    segCountGMT.SetGlobalBuffer((__gm__ int32_t*)segCountGM);
+    AscendC::DataCopyParams cntParams{1U, static_cast<uint16_t>(sizeof(int32_t)), 0U, 0U};
+    AscendC::DataCopyPad(coreStartGMT[worker], cntUb, cntParams);
+    AscendC::DataCopyPad(segCountGMT[worker], cntUb[Mc2Kernel::STATE_OFFSET / sizeof(int32_t)], cntParams);
+    SyncFunc<AscendC::HardEvent::MTE3_S>(*pipe_);
+}
+
+__aicore__ inline void EngramFetchGradUnique::CountUniquesParallel(uint32_t numRecv, GM_ADDR recvLocalEntryOutGM,
+                                                                   GM_ADDR coreStartGM, GM_ADDR segCountGM)
+{
+    CountUniquesForWorker(numRecv, recvLocalEntryOutGM, coreStartGM, segCountGM, aivId_);
 }
 __aicore__ inline void EngramFetchGradUnique::ChunkedScatterRange(uint32_t start, uint32_t end, int32_t preCoreOffset,
                                                                   GM_ADDR recvLocalEntryOutGM,
@@ -1280,6 +1287,8 @@ __aicore__ inline void EngramFetchGradUnique::ClampCoreRange(uint32_t& start, ui
 __aicore__ inline void EngramFetchGradUnique::LoadCoreRange(uint32_t numRecv, GM_ADDR coreStartGM, GM_ADDR segCountGM,
                                                             uint32_t& start, uint32_t& end, int32_t& preCoreOffset)
 {
+    // 位于硬件 SyncAll 之后读取: sort 核重叠计数(coreStart/segCount)已由硬件屏障保证可见。
+    // 计划表直读路径已移除: 其数据经软屏障(AtomicAdd 自旋)交接, 无 MTE3 写对读取方的硬件序保证。
     AscendC::GlobalTensor<int32_t> coreStartGMT;
     coreStartGMT.SetGlobalBuffer((__gm__ int32_t*)coreStartGM);
     AscendC::GlobalTensor<int32_t> segCountGMT;
@@ -1903,6 +1912,74 @@ __aicore__ inline void EngramFetchGradUnique::EmitRunsFromDupList(uint32_t subSt
         cursor++;
     }
 }
+
+__aicore__ inline void EngramFetchGradUnique::LoadGradientRows(uint32_t subStart, uint32_t subLen, GM_ADDR recvGradGM,
+                                                               AscendC::LocalTensor<uint8_t>& gradRaw)
+{
+    AscendC::GlobalTensor<uint8_t> recv;
+    AscendC::GlobalTensor<uint8_t> window;
+    recv.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(recvGradGM));
+    AscendC::DataCopyPadExtParams<uint8_t> pad{false, 0, 0, 0};
+    uint32_t rowBytes = static_cast<uint32_t>(hiddenBytes_);
+    AscendC::DataCopyExtParams one{1U, rowBytes, 0U, 0U, 0U};
+    auto comp = CompUb();
+    if (gradWindowGM_ == nullptr) {
+        for (uint32_t j = 0; j < subLen; ++j) {
+            int32_t index = comp.GetValue(subStart + j);
+            if (index < 0 || static_cast<uint32_t>(index) >= numRecv_) {
+                index = 0;
+            }
+            AscendC::DataCopyPad(gradRaw[static_cast<uint64_t>(j) * inRowStride_],
+                                 recv[static_cast<uint64_t>(index) * rowBytes], one, pad);
+        }
+        return;
+    }
+
+    window.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(gradWindowGM_));
+    uint64_t denseSize = static_cast<uint64_t>(numRecv_) * rowBytes;
+    uint32_t j = 0;
+    for (; j + 1U < subLen; j += 2U) {
+        uint32_t firstEncodedValue = static_cast<uint32_t>(comp.GetValue(subStart + j));
+        uint32_t secondEncodedValue = static_cast<uint32_t>(comp.GetValue(subStart + j + 1U));
+        bool firstDense = (firstEncodedValue & Mc2Kernel::COMPANION_DENSE_FLAG) != 0U;
+        bool secondDense = (secondEncodedValue & Mc2Kernel::COMPANION_DENSE_FLAG) != 0U;
+        uint32_t firstRowOffset = firstEncodedValue & Mc2Kernel::COMPANION_OFFSET_MASK;
+        uint32_t secondRowOffset = secondEncodedValue & Mc2Kernel::COMPANION_OFFSET_MASK;
+        uint64_t firstLimit = firstDense ? denseSize : static_cast<uint64_t>(gradientWindowSize_);
+        uint64_t secondLimit = secondDense ? denseSize : static_cast<uint64_t>(gradientWindowSize_);
+        if (rowBytes == 0U || static_cast<uint64_t>(firstRowOffset) + rowBytes > firstLimit) {
+            firstDense = true;
+            firstRowOffset = 0U;
+        }
+        if (rowBytes == 0U || static_cast<uint64_t>(secondRowOffset) + rowBytes > secondLimit) {
+            secondDense = true;
+            secondRowOffset = 0U;
+        }
+        uint64_t dst = static_cast<uint64_t>(j) * rowBytes;
+        auto firstRowSrc = firstDense ? recv[firstRowOffset] : window[firstRowOffset];
+        if (firstDense == secondDense && secondRowOffset >= firstRowOffset + rowBytes) {
+            AscendC::DataCopyExtParams two{2U, rowBytes, secondRowOffset - firstRowOffset - rowBytes, 0U, 0U};
+            AscendC::DataCopyPad(gradRaw[dst], firstRowSrc, two, pad);
+        } else {
+            auto secondRowSrc = secondDense ? recv[secondRowOffset] : window[secondRowOffset];
+            AscendC::DataCopyPad(gradRaw[dst], firstRowSrc, one, pad);
+            AscendC::DataCopyPad(gradRaw[dst + rowBytes], secondRowSrc, one, pad);
+        }
+    }
+    if (j < subLen) {
+        uint32_t encodedValue = static_cast<uint32_t>(comp.GetValue(subStart + j));
+        bool dense = (encodedValue & Mc2Kernel::COMPANION_DENSE_FLAG) != 0U;
+        uint32_t rowOffset = encodedValue & Mc2Kernel::COMPANION_OFFSET_MASK;
+        uint64_t limit = dense ? denseSize : static_cast<uint64_t>(gradientWindowSize_);
+        if (rowBytes == 0U || static_cast<uint64_t>(rowOffset) + rowBytes > limit) {
+            dense = true;
+            rowOffset = 0U;
+        }
+        auto rowSrc = dense ? recv[rowOffset] : window[rowOffset];
+        AscendC::DataCopyPad(gradRaw[static_cast<uint64_t>(j) * rowBytes], rowSrc, one, pad);
+    }
+}
+
 __aicore__ inline void EngramFetchGradUnique::ProcessDirectSubBatchLoopV2(uint32_t batchLen, uint32_t maxGradPerBatch,
                                                                           AscendC::LocalTensor<uint8_t>& gradBase,
                                                                           GM_ADDR recvGradGM, GM_ADDR gradUniqueOutGM)
@@ -1938,7 +2015,7 @@ __aicore__ inline void EngramFetchGradUnique::ProcessDirectSubBatchLoopV2(uint32
             AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(evtMte3Mte2[evtBufIdx]);
         }
 
-        LoadGradRowsSubBatch(gradRaw, subStart, subLen, recvGradGM);
+        LoadGradientRows(subStart, subLen, recvGradGM, gradRaw);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(evtMte2V[evtBufIdx]);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(evtMte2Mte3[evtBufIdx]);
 
@@ -1954,25 +2031,6 @@ __aicore__ inline void EngramFetchGradUnique::ProcessDirectSubBatchLoopV2(uint32
     }
 
     DrainChunkColEvents(tileIdx, evtMte2V, evtVMte2, evtMte2Mte3, evtMte3Mte2, CHUNK_EVT_BUFS);
-}
-
-// 非 list 路径：把一个 sub 批的 grad 行从 GM 搬入 UB（行按 inRowStride_ 排布）
-__aicore__ inline void EngramFetchGradUnique::LoadGradRowsSubBatch(AscendC::LocalTensor<uint8_t>& gradRaw,
-                                                                   uint32_t subStart, uint32_t subLen,
-                                                                   GM_ADDR recvGradGM)
-{
-    AscendC::DataCopyPadExtParams<uint8_t> gradPad{false, 0, 0, 0};
-    for (uint32_t j = 0; j < subLen; j++) {
-        int32_t recvIdx = CompUb().GetValue(subStart + j);
-        if (recvIdx < 0 || static_cast<uint32_t>(recvIdx) >= numRecv_) {
-            recvIdx = 0;
-        }
-        GM_ADDR gradAddr = recvGradGM + static_cast<uint64_t>(recvIdx) * hiddenBytes_;
-        AscendC::DataCopyExtParams gradParams{1U, static_cast<uint32_t>(hiddenBytes_), 0U, 0U, 0U};
-        AscendC::GlobalTensor<uint8_t> gradSrcGM;
-        gradSrcGM.SetGlobalBuffer((__gm__ uint8_t*)gradAddr);
-        AscendC::DataCopyPad(gradRaw[static_cast<uint64_t>(j) * inRowStride_], gradSrcGM, gradParams, gradPad);
-    }
 }
 
 // 非 list 路径：一个 sub 批的累加三分支（direct 累加 / 逐行 cast 后累加 / fp32 直读累加）
@@ -2079,7 +2137,7 @@ __aicore__ inline void EngramFetchGradUnique::RunScatterTilesV1(uint32_t batchLe
             }
         }
 
-        LoadGradRowsSubBatch(gradRaw, subStart, subLen, recvGradGM);
+        LoadGradientRows(subStart, subLen, recvGradGM, gradRaw);
 
         AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(useEvt0 ? evtMte2V_0 : evtMte2V_1);
         if (canDirectCopy) {
