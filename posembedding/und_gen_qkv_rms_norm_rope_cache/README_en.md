@@ -20,7 +20,7 @@ English | [简体中文](./README.md)
   1. **Split**: Splits each token into Q[Hq, D] / K[Hk, D] / V[Hv, D] along the N dimension;
   2. **RMSNorm**: Normalizes Q/K using the und/gen weight sets respectively (selected by `src_t < und_len`);
   3. **MRoPE**: Obtains the three-axis (time/height/width) cos_sin values according to `positions[3, T]`, merges them into one set based on `mrope_section`, and then applies standard RoPE to Q/K; V does not participate in norm/rope;
-  4. **Output**: Q is provided as an independent output; K/V are cast from float32 to bf16 and then written into the paged KV Cache according to `slot_mapping`.
+  4. **Output**: The float32 computation results of Q/K are converted to BF16; Q is provided as an independent output, and K is written into the paged KV Cache according to `slot_mapping`; V keeps the input BF16 data and is written into the KV Cache directly.
 
 - The inputs and outputs support the following data scenario:
 
@@ -38,7 +38,7 @@ English | [简体中文](./README.md)
     q:             [T, Hq, D]                T = und_len + gen_len
     ```
 
-- **The KV Cache layout is fixed to contiguous BBND** (`[Bn, Bs, N, D]`). Non-contiguous/BNBD physical layouts are not supported.
+- **The KV Cache layout is fixed to contiguous BBND** (the K Cache is `[Bn, Bs, Hk, D]`, and the V Cache is `[Bn, Bs, Hv, D]`). Non-contiguous/BNBD physical layouts are not supported.
 - Index tensors (`slot_mapping` / `positions` / `cat_indices`) all use int64.
 - When `mrope_section` is an empty list, it degrades to `[D/2, 0, 0]`, which is equivalent to standard RoPE.
 
@@ -68,14 +68,14 @@ English | [简体中文](./README.md)
 ## Constraints
 
 - Only <term>Ascend 950PR&950DT products</term> are supported (DAV_3510, arch35).
-- The entire computation uses float32, and the KV Cache is stored in BF16. FP8/INT8 quantization is not supported.
+- Q and K are processed in float32; V is copied directly in BF16, and the KV Cache is stored in BF16. FP8/INT8 quantization is not supported.
 - headDim is fixed to 128.
 - (Hq, Hk, Hv) supports the two combinations (8, 1, 1) and (16, 2, 2).
 - The cache block_size has no limit: Bs does not participate in any addressing or splitting (the cache is forced to be contiguous BBND, and a slot is directly used as a flattened row number). The only constraint is the capacity. Bs ∈ {16, 64, 100, 128, 256, 512}, including non-powers of 2, has been verified on the device.
 - T = und_len + gen_len has no upper limit, and it only needs to be positive. The actual upper limit is the KV Cache capacity (`Bn * Bs >= T` is required). T = 64K has been verified on the device.
 - The values in `slot_mapping` must be unique and within [0, Bn*Bs). Duplicate slots lead to non-deterministic results in multi-core scenarios.
 - The values in `positions` must be within [0, max_pos), and the values in `cat_indices` must be within [0, T). These three types of values are runtime data. The host side cannot see the tensor content and cannot validate them, so the caller must guarantee them.
-- Input parameter validation is unified at the tiling layer (aclnn L2 checks only null pointers, and InferShape checks only inference prerequisites). Therefore, invalid inputs do not cause errors in the `aclnnUndGenQkvRmsNormRopeCacheGetWorkspaceSize` phase; instead, tiling returns a failure in the execution phase. Exception: non-positive `num_heads_q`/`num_heads_k`/`num_heads_v` (0 or negative) are inference-prerequisite errors and are rejected in the InferShape phase with a host-side log (in graph mode this happens during graph construction; in the aclnn single-operator path it happens inside the first-phase API `aclnnUndGenQkvRmsNormRopeCacheGetWorkspaceSize`).
+- The first-stage ACLNN API checks pointers, optional input combinations, cache contiguity, and output format, dtype and shape, including input rank. Tiling validates the remaining execution constraints. In particular, non-positive `num_heads_q`/`num_heads_k`/`num_heads_v` (0 or negative) are inference-prerequisite errors and are rejected in the InferShape phase with a host-side log (in graph mode this happens during graph construction; in the aclnn single-operator path it happens inside the first-phase API `aclnnUndGenQkvRmsNormRopeCacheGetWorkspaceSize`).
 - **The current implementation requires all four optional inputs `gen_qkv`, `gen_weights_q`, `gen_weights_k`, and `cat_indices` to be provided, and `gen_len > 0`**. The degraded path with missing inputs (pure prefill, single-sequence identity mapping) is not supported yet, and tiling directly blocks it. The OPTIONAL declarations in IR/OpDef are retained. When the restriction is lifted later, you only need to delete the corresponding checks in `CheckSupportRange`.
 - `k_cache`/`v_cache` must be memory-contiguous.
 

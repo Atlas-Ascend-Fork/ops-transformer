@@ -96,7 +96,8 @@ def und_gen_qkv_rms_norm_rope_cache(
     按 cat_indices 间接寻址把理解段（undecoded）与生成段（generated）拼成一条输出序列，
     逐 token 沿头维度拆出 Q/K/V，对 Q 和 K 逐头做 RMSNorm 与 MRoPE，V 不参与；Q 作为返回值
     输出，K 和 V 按 slot_mapping 写入分页 KV Cache。RMSNorm 权重按源 token 落在理解段还是
-    生成段在两套权重间选择。计算全程 float32，返回值与 KV Cache 均为 bfloat16。
+    生成段在两套权重间选择。Q/K 的 RMSNorm 与 M-RoPE 使用 float32 计算后转为 bfloat16；
+    V 保持输入的 bfloat16 数据直接写入 KV Cache。返回值与 KV Cache 均为 bfloat16。
 
     记 T = und_len + gen_len 为输出 token 总数，N = Hq + Hk + Hv，D 为头维度（固定 128），
     Bn / Bs 为 KV Cache 的页数与页内行数。

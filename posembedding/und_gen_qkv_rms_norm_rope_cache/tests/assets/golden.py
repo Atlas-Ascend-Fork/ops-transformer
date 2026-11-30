@@ -99,7 +99,8 @@ def mrope_axis_map(head_dim, mrope_section):
 
     这三个数**不是**对 half 的划分：只有 sec[1]/sec[2] 被读，sec[0] 从不参与计算，
     T 是"其余全归它"的兜底轴。所以 [16,16,16] 实际得到 T/H/W = 32/16/16 而不是
-    16/16/16，[64,16,16] 与 [0,16,16] 的轴映射逐位相同。
+    16/16/16；当 head_dim=128 时，满足分量总和不超过 half 的 [32,16,16]
+    与 [0,16,16] 的轴映射逐位相同。
     """
     half = head_dim // 2
     if mrope_section is None or len(mrope_section) == 0:
@@ -371,7 +372,8 @@ def golden_und_gen_qkv_rms_norm_rope_cache(
     k_out = k_cache if inplace else k_cache.clone()
     v_out = v_cache if inplace else v_cache.clone()
 
-    # 写入前 Cast float32 -> bf16（与 Kernel 的 Cast + DataCopy 对齐）
+    # K 写入前由 float32 转为 bf16；Kernel 的 V 保持输入 bf16 数据直接写出。
+    # 参考中的 V 经过 float32 载体往返后恢复 bf16，不表示 Kernel 对 V 执行 Cast。
     _scatter_cache(k_out, slot_mapping, k_f32.to(k_out.dtype))
     _scatter_cache(v_out, slot_mapping, v_f32.to(v_out.dtype))
 

@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：面向多模态大模型推理的QKV主干融合前处理算子。接口把理解阶段（undecoded）与生成阶段（generated）两段QKV输入按`catIndicesOptional`间接寻址拼成一条输出序列，逐token沿头维度拆分出Q/K/V，对Q和K逐头执行RMSNorm归一化与MRoPE（多模态旋转位置编码），V不参与归一化与旋转；Q作为独立输出返回，K和V按`slotMapping`写入分页KV Cache（`kCacheRef`/`vCacheRef`原地更新）。RMSNorm权重按源token落在理解段还是生成段在两套权重间选择。计算全程float32，输出与KV Cache均为BF16。
+- 接口功能：面向多模态大模型推理的QKV主干融合前处理算子。接口把理解阶段（undecoded）与生成阶段（generated）两段QKV输入按`catIndicesOptional`间接寻址拼成一条输出序列，逐token沿头维度拆分出Q/K/V，对Q和K逐头执行RMSNorm归一化与MRoPE（多模态旋转位置编码），V不参与归一化与旋转；Q作为独立输出返回，K和V按`slotMapping`写入分页KV Cache（`kCacheRef`/`vCacheRef`原地更新）。RMSNorm权重按源token落在理解段还是生成段在两套权重间选择。Q/K以float32计算，输出与KV Cache均为BF16，V直接写入。
 
 - 计算公式：
 
@@ -74,7 +74,7 @@
     \alpha(l) = \begin{cases} 1 & l \bmod 3 = 1 \ \text{且}\ l < 3 m_1 \\ 2 & l \bmod 3 = 2 \ \text{且}\ l < 3 m_2 \\ 0 & \text{其他} \end{cases}
     $$
 
-    该规则只读取`mropeSection`的第2、3个分量（m<sub>1</sub>、m<sub>2</sub>），第1个分量m<sub>0</sub>不参与计算，时间轴是“其余全归它”的兜底轴。因此`mropeSection=[16,16,16]`实际得到时间/高度/宽度 = 32/16/16，而`[64,16,16]`与`[0,16,16]`的轴映射逐位相同。`mropeSection`为空时α(l) ≡ 0，退化为标准RoPE。非接口参数。
+    该规则只读取`mropeSection`的第2、3个分量（m<sub>1</sub>、m<sub>2</sub>），第1个分量m<sub>0</sub>不参与计算，时间轴是“其余全归它”的兜底轴。因此`mropeSection=[16,16,16]`实际得到时间/高度/宽度 = 32/16/16，而`[32,16,16]`与`[0,16,16]`的轴映射逐位相同。`mropeSection`为空时α(l) ≡ 0，退化为标准RoPE。非接口参数。
 
   - cos<sub>l</sub>、sin<sub>l</sub>：按α(l)选轴、以`positions`中对应位置值为行号从`cosSinCache`查得的旋转角分量，非接口参数。
   - x<sub>h</sub>：单个头的D维输入向量，从X<sub>t</sub>中按头拆分得到，非接口参数。
@@ -381,17 +381,22 @@ aclnnStatus aclnnUndGenQkvRmsNormRopeCache(
     <tr>
       <td style="white-space: nowrap">ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td><code>kCacheRef</code>或<code>vCacheRef</code>是非连续Tensor。</td>
+      <td><code>kCacheRef</code>或<code>vCacheRef</code>是非连续Tensor；<code>qOut</code>存储格式不属于ND兼容集合（ND/NCL/NCHW）；<code>qOut</code>与<code>undQkv</code>数据类型不一致；<code>qOut</code>的shape不为<code>[T, numHeadsQ, headDim]</code>，或<code>undQkv</code>/<code>genQkv</code>不是3D Tensor。</td>
+    </tr>
+    <tr>
+      <td style="white-space: nowrap">ACLNN_ERR_INNER_NULLPTR</td>
+      <td>561103</td>
+      <td>输入连续化、创建算子计算节点或创建<code>ViewCopy</code>节点时返回空指针。</td>
     </tr>
     <tr>
       <td style="white-space: nowrap">ACLNN_ERR_INNER_CREATE_EXECUTOR</td>
       <td>561101</td>
-      <td>创建<code>aclOpExecutor</code>失败，或输入的Contiguous处理失败。</td>
+      <td>创建<code>aclOpExecutor</code>失败。</td>
     </tr>
   </tbody>
   </table>
 
-  > 数据类型、shape与属性取值的完整校验统一收敛在tiling一层实现（aclnn单算子路径与图模式最终都会走tiling，避免同一条约束在多处重复实现导致漂移）。代价是这类非法入参不在第一段接口报错，而是在第二段接口`aclnnUndGenQkvRmsNormRopeCache`执行阶段由tiling返回失败，具体原因见Host侧日志。例外：`num_heads_q`/`num_heads_k`/`num_heads_v`为非正值（0或负数）属于推导前提错误，在InferShape阶段即返回失败并记录Host侧日志（图模式发生在图构建阶段；aclnn单算子路径发生在`aclnnUndGenQkvRmsNormRopeCacheGetWorkspaceSize`第一段接口内）。
+  > 除第一段接口已检查的条件（见上表）外，其余数据类型、shape与属性取值的校验统一收敛在tiling一层实现（aclnn单算子路径与图模式最终都会走tiling，避免同一条约束在多处重复实现导致漂移）。代价是这类非法入参不在第一段接口报错，而是在第二段接口`aclnnUndGenQkvRmsNormRopeCache`执行阶段由tiling返回失败，具体原因见Host侧日志。例外：`num_heads_q`/`num_heads_k`/`num_heads_v`为非正值（0或负数）属于推导前提错误，在InferShape阶段即返回失败并记录Host侧日志（图模式发生在图构建阶段；aclnn单算子路径发生在`aclnnUndGenQkvRmsNormRopeCacheGetWorkspaceSize`第一段接口内）。
 
 ## aclnnUndGenQkvRmsNormRopeCache
 
@@ -446,13 +451,14 @@ aclnnStatus aclnnUndGenQkvRmsNormRopeCache(
 
   - **公共约束**
     <a id="公共约束"></a>
-    - 计算全程使用float32，KV Cache以BF16存储，不支持FP8/INT8量化。
+    - 图编译时，未知维度用`-1`表示，未知Rank用`[-2]`表示。InferShape跳过未知Rank输入的固定Rank检查；执行时须提供符合参数表的具体shape。
+    - Q/K使用float32计算，KV Cache以BF16存储，不支持FP8/INT8量化。
     - headDim固定为128。
     - `(numHeadsQ, numHeadsK, numHeadsV)`仅支持`(8,1,1)`和`(16,2,2)`两种组合。
     - numHeadsQ + numHeadsK + numHeadsV必须等于`undQkv`的第二维N。
     - und_len必须为正数；T = und_len + gen_len必须为正数。
     - T不设人为上限，真实上限由KV Cache容量决定，需满足blockNum × blockSize ≥ T。上板已验证到T = 64k。
-    - blockSize不设限：cache强制为连续BBND，`[Bn, Bs, N, D]`展平后等价`[Bn*Bs, N, D]`，槽位号直接作为扁平行号使用，Bs不参与地址计算，也不参与多核与UB切分。上板已验证Bs ∈ {16, 64, 100, 128, 256, 512}，含非2的幂。
+    - blockSize不设限：cache强制为连续BBND，K/V Cache形状分别为`[Bn, Bs, Hk, D]`和`[Bn, Bs, Hv, D]`，槽位号直接作为扁平行号使用，Bs不参与地址计算，也不参与多核与UB切分。上板已验证Bs ∈ {16, 64, 100, 128, 256, 512}，含非2的幂。
     - `vCacheRef`的Bn、Bs必须与`kCacheRef`一致。
     - `kCacheRef`第三维必须等于numHeadsK，第四维必须等于headDim（128）。
     - `vCacheRef`第三维必须等于numHeadsV，第四维必须等于headDim（128）。

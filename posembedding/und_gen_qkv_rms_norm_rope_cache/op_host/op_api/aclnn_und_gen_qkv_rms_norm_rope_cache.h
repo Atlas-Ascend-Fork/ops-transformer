@@ -28,7 +28,8 @@ extern "C" {
  * @domain aclnn_ops_infer
  *
  * 算子功能：把 und/gen 两段 QKV 拼接后按 catIndicesOptional 间接寻址，逐 token 做 Q/K 的 RMSNorm + MRoPE，
- * Q 作为独立输出，K/V 经 Cast float32->bf16 后按 slotMapping 写入分页 KV Cache。
+ * Q 作为独立输出；K 经 Cast float32->bf16，V 保持输入 bf16 数据直通，
+ * 两者按 slotMapping 写入分页 KV Cache。
  *
  * @param [in] undQkv: 计算输入张量，npu device侧的aclTensor，数据类型支持BF16，shape为[und_len, N, D]，
  * N = numHeadsQ + numHeadsK + numHeadsV，数据格式支持ND。
