@@ -39,7 +39,8 @@ enum class SMLA_LAYOUT {
 
 template <typename Q_T, typename KV_T, typename OUT_T, const bool FLASH_DECODE = false,
           SMLA_LAYOUT LAYOUT_T = SMLA_LAYOUT::BSND, SMLA_LAYOUT KV_LAYOUT_T = SMLA_LAYOUT::PA_BBND,
-          int TEMPLATE_MODE = 0, const bool HEAD_RATIO_ONE = false, const bool IS_DSPARK = false, typename... Args>
+          int TEMPLATE_MODE = 0, const bool HEAD_RATIO_ONE = false, const bool IS_DSPARK = false,
+          const bool IS_VEC_S2PHYADDR = false, typename... Args>
 struct SMLAType {
     using queryType = Q_T;
     using kvType = KV_T;
@@ -51,6 +52,7 @@ struct SMLAType {
     static constexpr int templateMode = TEMPLATE_MODE;
     static constexpr bool headRatioOne = HEAD_RATIO_ONE;
     static constexpr bool isDspark = IS_DSPARK;
+    static constexpr bool isVecS2PhyAddr = IS_VEC_S2PHYADDR;
 };
 
 // ================================Util functions==================================
@@ -257,7 +259,8 @@ struct RunInfo {
     uint32_t curTopKIdx = 0;
     bool isOriOnly = true; // 判断当前块是在Ori部分还是Cmp部分
     bool isOriCmpMix = false;
-    uint8_t resv[2];
+    bool isQReuse = false; // 本任务的 Q 仍在上一次 MM1 搬入的 L1 block 中，可跳过 GM->L1 重搬
+    uint8_t resv[1];
     uint64_t s2StartPoint = 0;
     int64_t cmpS2IdStart = 0;
     int64_t cmpS2IdLimit = 0;

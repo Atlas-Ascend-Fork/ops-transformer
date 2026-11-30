@@ -93,6 +93,7 @@ private:
 
     // L1分成3块buf, 用于记录
     uint32_t qpL1BufIter = 0;
+    uint32_t lastMm1MIdxBase = 0; // 上一次 MM1 使用的 Q block 基址
     uint32_t kvL1BufIter = -1;
     uint32_t abL0BufIter = 0;
     uint32_t cL0BufIter = 0;
@@ -330,6 +331,9 @@ template <typename SMLAT>
 __aicore__ inline void SMLACubeBlock<SMLAT>::ComputeMm1(const RunInfo& info, const MSplitInfo mSplitInfo)
 {
     uint32_t mSize = mSplitInfo.nBufferDealM;
+    // 复用任务沿用上一次 MM1 的 block 基址；否则按环形计数器取
+    uint32_t mIdxBase = info.isQReuse ? lastMm1MIdxBase : qpL1BufIter;
+    lastMm1MIdxBase = mIdxBase;
     uint32_t mL1Size = M_SPLIT_SIZE;
     uint32_t mL1SizeAlign = SMLAAlign(M_SPLIT_SIZE, 16);
     uint32_t mL1Loops = CeilDiv(mSize, M_SPLIT_SIZE);
@@ -494,21 +498,30 @@ __aicore__ inline void SMLACubeBlock<SMLAT>::ComputeMm1(const RunInfo& info, con
                     mL1SizeAlign = SMLAAlign(mL1Size, 16U);
                     aL1PaddingSize = (M_SPLIT_SIZE - mL1SizeAlign) * 256;
                 }
-                uint32_t mIdx = qpL1BufIter + mL1;
+                uint32_t mIdx = mIdxBase + mL1;
                 ka = GetQPL1RealIdx(mIdx, kL1);
                 LocalTensor<Q_T> aL1Tensor = l1QPTensor[ka * L1_BLOCK_OFFSET + (1 - kL1) * aL1PaddingSize];
                 if (nL1 == 0) {
-                    if (kL1 == 0) {
-                        WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka]);
-                        WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka + 1]);
-                        CopyInMm1AToL1(aL1Tensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size, 256, 0);
+                    if (info.isQReuse) {
+                        // Q 仍是上一任务搬入的同一 group 数据，只回收 block 空闲标志，不重搬
+                        if (kL1 == 0) {
+                            WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka]);
+                            WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka + 1]);
+                        }
                     } else {
-                        LocalTensor<Q_T> qTmpTensor = aL1Tensor;
-                        CopyInMm1AToL1(qTmpTensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size, 256,
-                                       256);
+                        if (kL1 == 0) {
+                            WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka]);
+                            WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka + 1]);
+                            CopyInMm1AToL1(aL1Tensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size, 256,
+                                           0);
+                        } else {
+                            LocalTensor<Q_T> qTmpTensor = aL1Tensor;
+                            CopyInMm1AToL1(qTmpTensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size,
+                                           256, 256);
+                        }
+                        SetFlag<HardEvent::MTE2_MTE1>(mte21QPIds[ka]);
+                        WaitFlag<HardEvent::MTE2_MTE1>(mte21QPIds[ka]);
                     }
-                    SetFlag<HardEvent::MTE2_MTE1>(mte21QPIds[ka]);
-                    WaitFlag<HardEvent::MTE2_MTE1>(mte21QPIds[ka]);
                 }
                 // 使用unitflag同步
                 LocalTensor cL0Tensor =

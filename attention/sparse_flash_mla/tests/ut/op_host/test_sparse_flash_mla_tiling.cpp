@@ -382,7 +382,7 @@ TEST_F(SparseFlashMlaTiling, test_tiling_csa_with_sparse_indices_fp16_tnd_pa_nd)
             {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend910B", 40, 196608);
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, smla_ut::kTndPaBnbdCsaTilingKey);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, smla_ut::kTndPaBnbdCsaVecS2PhyAddrTilingKey);
 }
 
 TEST_F(SparseFlashMlaTiling, test_tiling_csa_with_sparse_indices_bf16_tnd_pa_nd)
@@ -418,6 +418,58 @@ TEST_F(SparseFlashMlaTiling, test_tiling_csa_with_sparse_indices_bf16_tnd_pa_nd)
         },
         {
             {{{512, 64, 512}, {512, 64, 512}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"softmax_scale", Ops::Transformer::AnyValue::CreateFrom<float>(0.04419417381615906f)},
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"ori_mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"cmp_mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+            {"ori_win_left", Ops::Transformer::AnyValue::CreateFrom<int64_t>(127)},
+            {"ori_win_right", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+            {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>("PA_BBND")},
+            {"topk_value_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend910B", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, smla_ut::kTndPaBnbdCsaVecS2PhyAddrTilingKey);
+}
+
+TEST_F(SparseFlashMlaTiling, test_tiling_csa_k256_uses_original_path_fp16_tnd_pa_nd)
+{
+    SMLACompileInfo compileInfo = {};
+    int64_t cuSeqLensQData[] = {0, 128, 256, 384, 512};
+    int64_t seqUsedOriKvData[] = {4096, 4096, 4096, 4096};
+    int64_t seqUsedCmpKvData[] = {4096, 4096, 4096, 4096};
+    int64_t cmpResidualKvData[] = {0, 0, 0, 0};
+    int64_t metadataData[kMetadataSize] = {0};
+    FillMockSmlaMetadata(metadataData);
+    // K < 512 disables the vectorized address path; keep coverage for the original CSA key.
+    gert::TilingContextPara tilingContextPara(
+        "SparseFlashMla",
+        {
+            {{{512, 64, 512}, {512, 64, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{128, 128, 1, 512}, {128, 128, 1, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{32, 128, 1, 512}, {32, 128, 1, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{512, 1, 256}, {512, 1, 256}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{4, 32}, {4, 32}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{4, 8}, {4, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{5}, {5}}, ge::DT_INT32, ge::FORMAT_ND, true, cuSeqLensQData},
+            {{}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{4}, {4}}, ge::DT_INT32, ge::FORMAT_ND, true, seqUsedOriKvData},
+            {{{4}, {4}}, ge::DT_INT32, ge::FORMAT_ND, true, seqUsedCmpKvData},
+            {{{4}, {4}}, ge::DT_INT32, ge::FORMAT_ND, true, cmpResidualKvData},
+            {{}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{64}, {64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{2048}, {2048}}, ge::DT_INT32, ge::FORMAT_ND, true, metadataData},
+        },
+        {
+            {{{512, 64, 512}, {512, 64, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND},
             {{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND},
         },
         {

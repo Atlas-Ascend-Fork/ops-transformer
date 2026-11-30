@@ -655,6 +655,13 @@ __aicore__ inline void SparseFlashMlaCsa<SMLAT>::CalcParams(uint32_t loop, uint3
         info.v0S2DealSize = static_cast<int32_t>(info.actualSingleProcessSInnerSize);
     }
 
+    // 首个 cmp 分块：本核上一任务是同 group 的最后一个 ori 分块，Q 仍在 L1 的同一对
+    // block 上（actMBaseSize<=128 时 mL1Loops==1，MM2 只写另一对）。此时可直接复用，省一次 GM->L1。
+    if constexpr (!HEAD_RATIO_ONE) {
+        info.isQReuse = (tempLoopInfo.oriLoopTimes > 0) && (s2LoopIdx == tempLoopInfo.oriLoopTimes) &&
+                        (!info.isFirstSInnerLoop) && (info.actMBaseSize <= 128);
+    }
+
     info.actualSingleProcessSInnerSizeAlign =
         SMLAAlign(info.actualSingleProcessSInnerSize, SMLAVectorBlock<SMLAT>::BYTE_BLOCK);
     if (info.isOriOnly) {

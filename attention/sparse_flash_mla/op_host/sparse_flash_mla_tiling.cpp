@@ -1198,6 +1198,9 @@ void SMLAInfoParser::GenerateInfo(SMLATilingInfo& smlaInfo)
     smlaInfo.cmpMaskMode = *opParamInfo_.cmpMaskMode;
     smlaInfo.oriKvStride0 = GetOptionalInputStride0(ORI_KV_INDEX);
     smlaInfo.cmpKvStride0 = GetOptionalInputStride0(CMP_KV_INDEX);
+    if (kvLayout_ == SMLALayout::PA_BBND && opParamInfo_.cmpKv.tensor != nullptr) {
+        smlaInfo.cmpKvPhysicalBlockCount = static_cast<uint64_t>(cmpKvShape_.GetDim(0));
+    }
     smlaInfo.oriWinLeft = *opParamInfo_.oriWinLeft;
     smlaInfo.oriWinRight = *opParamInfo_.oriWinRight;
 
@@ -2651,6 +2654,40 @@ ge::graphStatus SparseFlashMlaTiling::DoOpTiling(SMLATilingInfo* tilingInfo)
     uint32_t isDspark = static_cast<uint32_t>(tilingInfo->npuArch == NpuArch::DAV_2201 &&
                                               tilingInfo->perfMode == SMLATemplateMode::SWA_TEMPLATE_MODE &&
                                               tilingInfo->hasOriSparseIndices);
+    if (tilingInfo->npuArch == NpuArch::DAV_2201) {
+        // A2 caches int32 element offsets in UB; bound them using the entire physical block pool.
+        constexpr uint32_t V0_CACHE_MAX_BLOCK_NUM = 1024U;
+        constexpr uint32_t V0_CACHE_MIN_TOPK_NUM = 512U;
+        int32_t cmpBlockSize = tilingInfo->cmpBlockSize;
+        vectorizeFlag = static_cast<uint32_t>(
+            tilingInfo->perfMode == SMLATemplateMode::CSA_TEMPLATE_MODE && tilingInfo->qLayout == SMLALayout::TND &&
+            tilingInfo->kvLayout == SMLALayout::PA_BBND && tilingInfo->n2Size == 1U &&
+            tilingInfo->sparseBlockSize == 1 && cmpBlockSize > 0 && (cmpBlockSize & (cmpBlockSize - 1)) == 0 &&
+            tilingInfo->cmpMaxBlockNumPerBatch <= V0_CACHE_MAX_BLOCK_NUM &&
+            tilingInfo->sparseBlockCount >= V0_CACHE_MIN_TOPK_NUM);
+        if (vectorizeFlag != 0U) {
+            constexpr uint64_t addressLimit = static_cast<uint64_t>(INT32_MAX);
+            uint64_t rowStride = static_cast<uint64_t>(tilingInfo->n2Size) * tilingInfo->cmpKvHeadDim;
+            uint64_t lastRow = static_cast<uint64_t>(cmpBlockSize - 1);
+            uint64_t pageStride = tilingInfo->cmpKvStride0;
+            uint64_t physicalBlocks = tilingInfo->cmpKvPhysicalBlockCount;
+            // 检查 int32 可表示范围，防止偏移计算溢出。
+            bool addressFits = rowStride > 0U && rowStride <= addressLimit && lastRow <= addressLimit / rowStride &&
+                               pageStride > 0U && pageStride <= addressLimit && physicalBlocks > 0U;
+            if (addressFits) {
+                // 确保整个物理页池的最大 KV 行起始元素偏移不超过 INT32_MAX。
+                uint64_t innerMax = lastRow * rowStride;
+                addressFits = physicalBlocks - 1U <= (addressLimit - innerMax) / pageStride;
+            }
+            vectorizeFlag = static_cast<uint32_t>(addressFits);
+            if (addressFits) {
+                OP_LOGI(context_->GetNodeName(),
+                        "CSA V0 int32 address cache enabled: IS_VEC_S2PHYADDR=1, "
+                        "cmpKvStride0=%lu, physicalBlocks=%lu, blockSize=%d, rowStride=%lu.",
+                        pageStride, physicalBlocks, cmpBlockSize, rowStride);
+            }
+        }
+    }
     tilingKey = GET_TPL_TILING_KEY(0U, qLayout, inputKvLayout, static_cast<uint32_t>(tilingInfo->perfMode), splitG,
                                    headRatioOne, static_cast<uint32_t>(tilingInfo->batchConsistency), vectorizeFlag,
                                    static_cast<uint32_t>(tilingInfo->topkValueMode), isDspark);
