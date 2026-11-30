@@ -93,12 +93,12 @@ ge::graphStatus InferShape4SparseFlashMlaGrad(gert::InferShapeContext* context)
                 return ge::GRAPH_FAILED);
 
     auto attrs = context->GetAttrs();
-    auto scaleValue = attrs->GetFloat(static_cast<size_t>(AttrIndex::SCALE_VALUE));
-    auto cmpRatio = attrs->GetInt(static_cast<size_t>(AttrIndex::CMP_RATIO));
     OP_CHECK_IF(attrs == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "attributes",
                                                          "required shape, descriptor or attribute is missing"),
                 return ge::GRAPH_FAILED);
+    auto scaleValue = attrs->GetFloat(static_cast<size_t>(AttrIndex::SCALE_VALUE));
+    auto cmpRatio = attrs->GetInt(static_cast<size_t>(AttrIndex::CMP_RATIO));
     OP_CHECK_IF(scaleValue == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "scale_value",
                                                          "required shape, descriptor or attribute is missing"),

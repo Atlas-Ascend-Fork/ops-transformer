@@ -84,11 +84,11 @@ ge::graphStatus SparseFlashMlaGradBasicTiling::GetShapeAttrsInfo()
     /*
     Get all shape info and attr
     */
-    opName = context_->GetNodeName();
     OP_CHECK_IF(context_ == nullptr,
                 REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                          (std::vector<const char*>{opName, "context is nullptr."})),
+                                          (std::vector<const char*>{"SparseFlashMlaGrad", "context is nullptr."})),
                 return ge::GRAPH_FAILED);
+    opName = context_->GetNodeName();
     OP_CHECK_IF(context_->GetAttrs() == nullptr,
                 REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
                                           (std::vector<const char*>{opName, "GetAttrs is nullptr."})),
