@@ -63,8 +63,8 @@ typedef enum {
  * @param [out] out:
  * 表示公式中的out，数据类型支持FLOAT16、BFLOAT16、INT8、FLOAT32、INT32数据类型，数据格式支持ND。
  * 部分场景支持的最大长度为1024个（详见接口文档约束说明），其他场景支持的最大长度为128个。
- * @param [out] activationFeatureOutOptional: 激活函数的输入数据。
- * @param [out] dynQuantScaleOutOptional: 预留参数。
+ * @param [out] activationFeatureOutOptional: 激活函数的输入数据；当前仅支持传入nullptr。
+ * @param [out] dynQuantScaleOutOptional: 预留参数；当前仅支持传入nullptr。
  * @param [out] workspaceSize: 返回用户需要在npu device侧申请的workspace大小。
  * @param [out] executor: 返回op执行器，包含算子计算流程。
  * @return aclnnStatus: 返回状态码。
