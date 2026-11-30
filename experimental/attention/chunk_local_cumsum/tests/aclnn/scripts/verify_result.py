@@ -20,8 +20,14 @@ def get_abs_err(x, y):
 
 
 def get_err_ratio(x, y):
-    err = (x - y).flatten().square().mean().sqrt().item()
-    base = (x).flatten().square().mean().sqrt().item()
+    # The CLI reads float32 data: compute RMS in float64 to avoid squaring
+    # underflow or overflow changing the precision verdict.
+    reference = x.flatten().to(torch.float64)
+    difference = reference - y.flatten().to(torch.float64)
+    err = difference.square().mean().sqrt().item()
+    base = reference.square().mean().sqrt().item()
+    if base == 0.0:
+        return 0.0 if err == 0.0 else math.inf
     return err / base
 
 
