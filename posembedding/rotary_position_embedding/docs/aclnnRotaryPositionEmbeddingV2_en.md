@@ -200,7 +200,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
       <td>BFLOAT16, FLOAT16, FLOAT32</td>
       <td>ND</td>
       <td>3 or 4</td>
-      <td>x</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -239,7 +239,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
   - Constraints on rotate:
 
     <!-- npu="A3,910b" id14 -->
-    - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: Supports passing a valid tensor, whose data type must be consistent with that of x.
+    - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: Supports passing a valid tensor, whose data type must be consistent with that of x. When a valid rotate tensor is passed, x/cos/sin support only 4-D layouts (BNSD/BSND/SBND); TND is not supported.
     <!-- end id14 -->
     <!-- npu="950" id15 -->
     - <term>Ascend 950PR&950DT products</term>: Not supported passing a valid tensor. Currently, only a null pointer can be passed in.
@@ -341,9 +341,10 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
 - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
 
   The input tensor x supports BNSD, BSND, SBND, and TND layouts.
-  The D dimension size of the input tensors x, cos, sin and the output tensor y must be the same, must satisfy D < 896, and must be a multiple of 2.
+  The D dimension size of the input tensors x, cos, sin and the output tensor y must be the same, must satisfy D ≤ 896, and must be a multiple of 2.
   The shapes of the input tensor x and the output tensor y must be exactly the same.
   The shapes of the input tensors cos and sin must be exactly the same.
+  The output tensor out must be contiguous. When a valid rotate tensor is passed, x/cos/sin support only 4-D layouts (BNSD/BSND/SBND); TND is not supported.
 
   - Half mode:
     - B, N < 1000;

@@ -377,12 +377,16 @@ aclnnStatus aclnnApplyRotaryPosEmbV2(
   <td align="left">传入的queryRef、keyRef、cos或sin是空指针。</td>
   </tr>
   <tr>
-  <td rowspan="3" align="left">ACLNN_ERR_PARAM_INVALID</td>
-  <td rowspan="3" align="left">161002</td>
-  <td align="left">传入的queryRef、keyRef、cos、sin的数据类型、数据格式不在支持的范围内或shape不匹配。</td>
+  <td rowspan="2" align="left">ACLNN_ERR_PARAM_INVALID</td>
+  <td rowspan="2" align="left">161002</td>
+  <td align="left">传入的queryRef、keyRef、cos、sin的数据类型、数据格式不在支持的范围内。</td>
   </tr>
-  <tr><td align="left">传入的layout参数不在支持范围内。</td></tr>
   <tr><td align="left">传入的rotaryMode参数不在取值范围内。</td></tr>
+  <tr>
+  <td align="left">ACLNN_ERR_INNER_TILING_ERROR</td>
+  <td align="left">561002</td>
+  <td align="left">传入的queryRef、keyRef、cos、sin的shape/rank不匹配，或不满足产品约束（如D、N轴），或layout不在当前平台支持范围内。该类校验在tiling阶段完成。</td>
+  </tr>
   </table>
 
 ## aclnnApplyRotaryPosEmbV2

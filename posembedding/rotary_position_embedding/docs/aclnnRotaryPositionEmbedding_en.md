@@ -215,7 +215,7 @@ aclnnStatus aclnnRotaryPositionEmbedding(
       <td>BFLOAT16, FLOAT16, FLOAT32</td>
       <td>ND</td>
       <td>3 or 4</td>
-      <td>x</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -359,9 +359,10 @@ aclnnStatus aclnnRotaryPositionEmbedding(
 - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
 
   The input tensor x supports BNSD, BSND, SBND, and TND layouts.
-  The D dimension size of the input tensors x, cos, sin and the output tensor y must be the same, must satisfy D < 896, and must be a multiple of 2.
+  The D dimension size of the input tensors x, cos, sin and the output tensor y must be the same, must satisfy D ≤ 896, and must be a multiple of 2.
   The shapes of the input tensor x and the output tensor y must be exactly the same.
   The shapes of the input tensors cos and sin must be exactly the same.
+  The output tensor out must be contiguous.
   - Half mode:
     - B, N < 1000;
     - When x is BNSD, cos and sin support 11SD, B1SD, and BNSD.

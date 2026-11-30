@@ -373,12 +373,16 @@ aclnnStatus aclnnApplyRotaryPosEmbV2(
   <td align="left">The passed-in queryRef, keyRef, cos, or sin is a null pointer.</td>
   </tr>
   <tr>
-  <td rowspan="3" align="left">ACLNN_ERR_PARAM_INVALID</td>
-  <td rowspan="3" align="left">161002</td>
-  <td align="left">The data type or data format of the passed-in queryRef, keyRef, cos, or sin is out of the supported range, or the shape does not match.</td>
+  <td rowspan="2" align="left">ACLNN_ERR_PARAM_INVALID</td>
+  <td rowspan="2" align="left">161002</td>
+  <td align="left">The data type or data format of the passed-in queryRef, keyRef, cos, or sin is out of the supported range.</td>
   </tr>
-  <tr><td align="left">The passed-in layout parameter is out of the supported range.</td></tr>
   <tr><td align="left">The passed-in rotaryMode parameter is out of the value range.</td></tr>
+  <tr>
+  <td align="left">ACLNN_ERR_INNER_TILING_ERROR</td>
+  <td align="left">561002</td>
+  <td align="left">The shape/rank of queryRef, keyRef, cos, or sin does not match, product constraints (such as the D/N axes) are not met, or layout is not supported on the current platform. These checks are performed during tiling.</td>
+  </tr>
   </table>
 
 ## aclnnApplyRotaryPosEmbV2

@@ -330,7 +330,7 @@ static bool RopeHalfGradInitShapeInfo(const gert::TilingContext* context)
 {
     const auto xStorage = context->GetInputShape(INDEX_GRAD);
     OP_CHECK_IF(xStorage == nullptr, OP_LOGE(context->GetNodeName(), "[RopeHalfGradInitShapeInfo] xStorage is null."),
-                return ge::GRAPH_FAILED);
+                return false);
     const auto xShape = xStorage->GetStorageShape();
     const uint64_t xShapeSize = static_cast<uint64_t>(xShape.GetShapeSize());
     const auto cosStorage = context->GetInputShape(INDEX_COS);

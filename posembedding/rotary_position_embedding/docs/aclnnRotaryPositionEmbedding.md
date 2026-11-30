@@ -213,7 +213,7 @@ aclnnStatus aclnnRotaryPositionEmbedding(
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>3或4</td>
-      <td>x</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -357,9 +357,10 @@ aclnnStatus aclnnRotaryPositionEmbedding(
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
 
   输入张量x支持BNSD、BSND、SBND、TND排布。
-  输入张量x、cos、sin及输出张量y的D维度大小必须相同，满足D<896，且必须为2的倍数。
+  输入张量x、cos、sin及输出张量y的D维度大小必须相同，满足D≤896，且必须为2的倍数。
   输入张量x和输出张量y的shape必须完全相同。
   输入张量cos和sin的shape必须完全相同。
+  输出张量out须为连续Tensor。
   - half模式：
     - B、N < 1000;
     - 当x为BNSD时，cos、sin支持11SD、B1SD、BNSD

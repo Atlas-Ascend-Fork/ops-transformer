@@ -198,7 +198,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>3或4</td>
-      <td>x</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -237,7 +237,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
   - 参数rotate约束：
 
     <!-- npu="A3,910b" id14 -->
-    - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：支持传入有效Tensor，数据类型与x一致。
+    - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：支持传入有效Tensor，数据类型与x一致；传入有效Tensor时，x/cos/sin仅支持4维（BNSD/BSND/SBND），不支持TND。
     <!-- end id14 -->
     <!-- npu="950" id15 -->
     - <term>Ascend 950PR&950DT系列产品</term>：不支持传入有效Tensor，当前仅支持传入空指针。
@@ -339,9 +339,10 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
 
   输入张量x支持BNSD、BSND、SBND、TND排布。
-  输入张量x、cos、sin及输出张量y的D维度大小必须相同，满足D<896，且必须为2的倍数。
+  输入张量x、cos、sin及输出张量y的D维度大小必须相同，满足D≤896，且必须为2的倍数。
   输入张量x和输出张量y的shape必须完全相同。
   输入张量cos和sin的shape必须完全相同。
+  输出张量out须为连续Tensor；传入有效rotate时，x/cos/sin仅支持4维（BNSD/BSND/SBND），不支持TND。
 
   - half模式：
     - B，N < 1000。
