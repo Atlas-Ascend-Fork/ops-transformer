@@ -48,7 +48,7 @@ struct CopyL0CToGmPerChannel {
         // Fixpipe layout information
         intriParams.nSize = dstLayout.shape(1);
         intriParams.mSize = dstLayout.shape(0);
-        intriParams.srcStride = srcLayout.stride(3) / srcLayout.stride(0);
+        intriParams.srcStride = srcLayout.stride(3) / srcLayout.stride(0); // 3、0 为 layout 维度下标，非数值常量
         intriParams.dstStride = dstLayout.stride(0);
 
         // Fixpipe auxiliary arguments

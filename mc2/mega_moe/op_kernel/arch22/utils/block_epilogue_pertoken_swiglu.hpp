@@ -55,6 +55,19 @@ public:
     static constexpr uint32_t ROW_BATCH_COUNT = 8;
     static constexpr uint32_t ROW_BATCH_CAPACITY =
         ROW_BATCH_COUNT * 512 > TILE_LENGTH ? ROW_BATCH_COUNT * 512 : TILE_LENGTH;
+    // gate/up 两分支
+    static constexpr uint32_t BRANCH_COUNT = 2;
+    // 路由表缓存份数与单份步长（int32 计）
+    static constexpr uint32_t ROUTED_TABLE_COUNT = 6;
+    static constexpr uint32_t ROUTED_TABLE_STRIDE = 512;
+    // 行批处理支持的分支长度
+    static constexpr uint32_t BRANCH_LENGTH_512 = 512;
+    static constexpr uint32_t BRANCH_LENGTH_640 = 640;
+    // 每 stage 的 FP32 缓冲数（gate/up/activation）
+    static constexpr uint32_t FP32_TILE_BUFFER_COUNT = 3;
+    // 行内归约的分段数及分段长度
+    static constexpr uint32_t ROW_REDUCE_PARTS = 8;
+    static constexpr uint32_t ROW_REDUCE_PART_LEN = 64;
 
     using ElementC = typename CType_::Element;
     using LayoutC = typename CType_::Layout;
@@ -127,7 +140,7 @@ public:
         int32_t eventVMTE3 = 0;
         for (uint32_t i = 0; i < UB_STAGES; ++i) {
             ubCList[i] = resource.ubBuf.template GetBufferByByte<ElementC>(ubOffset);
-            ubOffset += 2 * TILE_LENGTH * sizeof(ElementC);
+            ubOffset += BRANCH_COUNT * TILE_LENGTH * sizeof(ElementC);
             ubDList[i] = resource.ubBuf.template GetBufferByByte<ElementD>(ubOffset);
             ubOffset += TILE_LENGTH * sizeof(ElementD);
             ubGateFp32List[i] = resource.ubBuf.template GetBufferByByte<float>(ubOffset);
@@ -186,7 +199,7 @@ public:
         if constexpr (ROW_BATCH_CAPACITY > TILE_LENGTH) {
             if (enabled) {
                 // No buffer has been used yet, so rebind views without republishing ready events.
-                BindBuffers(resource, ROW_BATCH_CAPACITY, 6 * 512 * sizeof(int32_t));
+                BindBuffers(resource, ROW_BATCH_CAPACITY, ROUTED_TABLE_COUNT * ROUTED_TABLE_STRIDE * sizeof(int32_t));
             }
         }
     }
@@ -314,7 +327,7 @@ public:
             return;
         }
         if constexpr (DispatchPolicy::ENABLE_BATCHED && std::is_same_v<ElementD, int8_t>) {
-            if (this->rowBatchEnabled_ && (branchLength == 512 || branchLength == 640)) {
+            if (this->rowBatchEnabled_ && (branchLength == BRANCH_LENGTH_512 || branchLength == BRANCH_LENGTH_640)) {
                 RunRowBatches(gmC, gmPerTokenScale1, gmD, gmPerTokenScale2, loopStartIdx, tasksForIdx, branchLength,
                               gmmOutPreRowStride, activationClamp);
                 return;
@@ -382,7 +395,7 @@ public:
         }
 
         if constexpr (DispatchPolicy::ENABLE_BATCHED) {
-            if (this->rowBatchEnabled_ && (branchLength == 512 || branchLength == 640)) {
+            if (this->rowBatchEnabled_ && (branchLength == BRANCH_LENGTH_512 || branchLength == BRANCH_LENGTH_640)) {
                 RunDirectRowBatches(gmC, gmD, loopStartIdx, tasksForIdx, branchLength, gmmOutPreRowStride,
                                     activationClamp);
                 return;
@@ -478,7 +491,7 @@ private:
         size_t ubOffset = 0;
         for (uint32_t i = 0; i < UB_STAGES; ++i) {
             ubCList[i] = resource.ubBuf.template GetBufferByByte<ElementC>(ubOffset);
-            ubOffset += 2 * capacity * sizeof(ElementC);
+            ubOffset += BRANCH_COUNT * capacity * sizeof(ElementC);
             ubDList[i] = resource.ubBuf.template GetBufferByByte<ElementD>(ubOffset);
             ubOffset += capacity * sizeof(ElementD);
             ubGateFp32List[i] = resource.ubBuf.template GetBufferByByte<float>(ubOffset);
@@ -518,7 +531,7 @@ private:
                                             uint32_t rowCount, uint32_t branchLength, uint32_t gmRowStride,
                                             float activationClamp)
     {
-        const uint32_t batchRows = branchLength == 512 ? ROW_BATCH_COUNT : 4;
+        const uint32_t batchRows = branchLength == BRANCH_LENGTH_512 ? ROW_BATCH_COUNT : 4;
         for (uint32_t done = 0; done < rowCount; done += batchRows) {
             const uint32_t rows = min(rowCount - done, batchRows);
             const uint32_t elements = rows * branchLength;
@@ -556,11 +569,13 @@ private:
                             activationParams1_, activationParams2_);
         AscendC::Abs(gate, activated, elements);
         AscendC::PipeBarrier<PIPE_V>();
-        if (branchLength == 512) {
+        if (branchLength == BRANCH_LENGTH_512) {
             // Reduce the eight 64-element partial maxima for each row.
-            AscendC::WholeReduceMax(up, gate, 64, rows * 8, 1, 1, 8, AscendC::ReduceOrder::ORDER_ONLY_VALUE);
+            AscendC::WholeReduceMax(up, gate, ROW_REDUCE_PART_LEN, rows * ROW_REDUCE_PARTS, 1, 1, ROW_REDUCE_PARTS,
+                                    AscendC::ReduceOrder::ORDER_ONLY_VALUE);
             AscendC::PipeBarrier<PIPE_V>();
-            AscendC::WholeReduceMax(ubRowAbsMax, up, 8, rows, 1, 1, 1, AscendC::ReduceOrder::ORDER_ONLY_VALUE);
+            AscendC::WholeReduceMax(ubRowAbsMax, up, ROW_REDUCE_PARTS, rows, 1, 1, 1,
+                                    AscendC::ReduceOrder::ORDER_ONLY_VALUE);
             AscendC::PipeBarrier<PIPE_V>();
         } else {
             // 640 is ten repeats, so do not reuse the 512-specific second reduction stride.
@@ -657,18 +672,19 @@ private:
                                       uint32_t rowCount, uint32_t branchLength, uint32_t gmRowStride,
                                       float activationClamp)
     {
-        static_assert(UB_STAGES * (2 * ROW_BATCH_CAPACITY * sizeof(ElementC) + ROW_BATCH_CAPACITY * sizeof(ElementD) +
-                                   3 * ROW_BATCH_CAPACITY * sizeof(float)) +
-                              SCALE_BUFFER_COUNT * SCALE_BUFFER_BYTES + ROW_MAX_BYTES + SCALE_INPUT_BYTES +
-                              Activation::MIN_SHARED_TMP_BYTES + 6 * 512 * sizeof(int32_t) <=
-                          ArchTag::UB_SIZE,
-                      "The batch buffers must leave the routed-table cache and activation workspace intact");
+        static_assert(
+            UB_STAGES * (BRANCH_COUNT * ROW_BATCH_CAPACITY * sizeof(ElementC) + ROW_BATCH_CAPACITY * sizeof(ElementD) +
+                         FP32_TILE_BUFFER_COUNT * ROW_BATCH_CAPACITY * sizeof(float)) +
+                    SCALE_BUFFER_COUNT * SCALE_BUFFER_BYTES + ROW_MAX_BYTES + SCALE_INPUT_BYTES +
+                    Activation::MIN_SHARED_TMP_BYTES + ROUTED_TABLE_COUNT * ROUTED_TABLE_STRIDE * sizeof(int32_t) <=
+                ArchTag::UB_SIZE,
+            "The batch buffers must leave the routed-table cache and activation workspace intact");
         static_assert(SCALE_INPUT_COUNT % ROW_BATCH_COUNT == 0 && SCALE_BATCH_COUNT % ROW_BATCH_COUNT == 0,
                       "A row batch must not cross a scale-buffer boundary");
         if (rowCount == 0) {
             return;
         }
-        const uint32_t batchRows = branchLength == 512 ? ROW_BATCH_COUNT : 4;
+        const uint32_t batchRows = branchLength == BRANCH_LENGTH_512 ? ROW_BATCH_COUNT : 4;
         uint32_t scaleBatchStart = firstRow;
         uint32_t scaleBatchCount = 0;
         uint32_t scaleBatchIndex = 0;
@@ -723,10 +739,10 @@ private:
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(eventUbCMTE2VList[stageId]);
         Activation::PrepareBranches(ubGate, ubUp, ubC, TILE_LENGTH, tileLength);
         if constexpr (std::is_same_v<ElementC, int32_t>) {
-            ApplySharedW8Scale(ubGate, ubC, weightScales_, tileOffset, tileLength, 2 * TILE_LENGTH,
+            ApplySharedW8Scale(ubGate, ubC, weightScales_, tileOffset, tileLength, BRANCH_COUNT * TILE_LENGTH,
                                eventUbCVMTE2List[stageId], eventUbCMTE2VList[stageId]);
-            ApplySharedW8Scale(ubUp, ubC, weightScales_, branchLength + tileOffset, tileLength, 2 * TILE_LENGTH,
-                               eventUbCVMTE2List[stageId], eventUbCMTE2VList[stageId]);
+            ApplySharedW8Scale(ubUp, ubC, weightScales_, branchLength + tileOffset, tileLength,
+                               BRANCH_COUNT * TILE_LENGTH, eventUbCVMTE2List[stageId], eventUbCMTE2VList[stageId]);
         }
         AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(eventUbCVMTE2List[stageId]);
         if (applyPerTokenScale) {

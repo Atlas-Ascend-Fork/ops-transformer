@@ -18,7 +18,9 @@ namespace MegaMoeDedup {
 
 namespace {
 const char* DEDUP_LAYOUT_TAG = "MegaMoeDedupLayout";
-constexpr int64_t DEDUP_MB_BYTES = 1LL << 20; // 日志建议值的 MB 取整粒度
+constexpr int64_t DEDUP_MB_BYTES = 1LL << 20;    // 日志建议值的 MB 取整粒度
+constexpr int64_t DEDUP_EP_FIELD_CAPACITY = 256; // 8bit rankOrdinal 字段容量
+constexpr int64_t DEDUP_CCL_WINDOW_COUNT = 2;    // winIn + winOut 两个窗口
 
 int64_t AlignUp(int64_t value, int64_t align)
 {
@@ -105,7 +107,7 @@ DedupFeasibility CheckDedupFeasible(int64_t chunkTokens, int64_t k, int64_t topK
                 static_cast<long>(chunkTokens * topK));
         return DedupFeasibility::kInfeasible;
     }
-    if (ep > 256) {
+    if (ep > DEDUP_EP_FIELD_CAPACITY) {
         OP_LOGW(DEDUP_LAYOUT_TAG, "[DEDUP] infeasible: ep=%ld exceeds 8-bit rankOrdinal field", static_cast<long>(ep));
         return DedupFeasibility::kInfeasible;
     }
@@ -130,7 +132,7 @@ DedupFeasibility CheckDedupFeasible(int64_t chunkTokens, int64_t k, int64_t topK
         return DedupFeasibility::kMultiRound;
     }
     // winIn 预算：头部与倒排尾部不碰撞
-    const int64_t winInSize = cclBufferSize / 2;
+    const int64_t winInSize = cclBufferSize / DEDUP_CCL_WINDOW_COUNT;
     const int64_t leastCclBufferSize = CalcLeastCclBufferSizeDedup(chunkTokens, k, topK, ep);
     if (winInSize < leastCclBufferSize) {
         OP_LOGW(DEDUP_LAYOUT_TAG,
@@ -138,7 +140,7 @@ DedupFeasibility CheckDedupFeasible(int64_t chunkTokens, int64_t k, int64_t topK
                 "EP=%ld). Suggestion: set ccl_buffer_size to at least %ld MB (winIn+winOut).",
                 static_cast<long>(cclBufferSize), static_cast<long>(winInSize), static_cast<long>(leastCclBufferSize),
                 static_cast<long>(chunkTokens), static_cast<long>(k), static_cast<long>(topK), static_cast<long>(ep),
-                static_cast<long>((leastCclBufferSize * 2 + DEDUP_MB_BYTES - 1) / DEDUP_MB_BYTES));
+                static_cast<long>((leastCclBufferSize * DEDUP_CCL_WINDOW_COUNT + DEDUP_MB_BYTES - 1) / DEDUP_MB_BYTES));
         return DedupFeasibility::kInfeasible;
     }
     return DedupFeasibility::kFeasible;

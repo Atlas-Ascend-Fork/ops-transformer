@@ -61,6 +61,7 @@ constexpr uint32_t ELASTIC_INFO_INDEX = 5U;
 constexpr uint32_t PERFORMANCE_INFO_INDEX = 6U;
 constexpr uint32_t OUTPUT_EXPAND_SCALES_INDEX = 6U;
 constexpr size_t SYSTEM_NEED_WORKSPACE = 16UL * 1024UL * 1024UL;
+constexpr uint32_t OP_TYPE_BATCH_WRITE = 18U;
 
 // A2定义
 const char* K_INNER_DEBUG = "MoeDistributeDispatchV2";
@@ -799,7 +800,7 @@ static ge::graphStatus SetA2CommunicationConfig(gert::TilingContext* context,
 #endif
     auto epWorldSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_EP_WORLD_SIZE_INDEX);
     std::string algConfig = MoeDistributeCombineA2GetAlgConfig(*epWorldSizePtr, isLayered);
-    AscendC::Mc2CcTilingConfig mc2CcTilingConfig(group, static_cast<uint32_t>(18), algConfig);
+    AscendC::Mc2CcTilingConfig mc2CcTilingConfig(group, OP_TYPE_BATCH_WRITE, algConfig);
     OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(tilingData->mc2InitTiling) != 0,
                     OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "mc2CcTilingConfig mc2InitTiling GetTiling failed"),
                     return ge::GRAPH_FAILED);

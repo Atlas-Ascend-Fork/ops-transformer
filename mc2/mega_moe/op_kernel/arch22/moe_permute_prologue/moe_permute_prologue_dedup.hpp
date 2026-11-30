@@ -61,7 +61,7 @@ public:
               numTopk(numTopk_),
               numExperts(numExperts_),
               expertsPerRank(expertsPerRank_),
-              alignedNumExperts(RoundUp<8>(numExperts_)),
+              alignedNumExperts(RoundUp<Catlass::BYTE_PER_BLK / sizeof(int32_t)>(numExperts_)),
               alignedNumExpertsBytes(static_cast<uint32_t>(alignedNumExperts * sizeof(int32_t))),
               rowStride(static_cast<uint32_t>(hidden_) + ALIGN_512),
               outLen(static_cast<uint32_t>(hidden_) + Catlass::BYTE_PER_BLK),
@@ -365,7 +365,8 @@ private:
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::Cast(dstTensor, halfTmpTensor, AscendC::RoundMode::CAST_TRUNC, count);
         AscendC::PipeBarrier<PIPE_V>();
-        dstTensor.template ReinterpretCast<float>().SetValue(count / 4, 1.0f / dynamicScale);
+        dstTensor.template ReinterpretCast<float>().SetValue(count / static_cast<uint32_t>(sizeof(float)),
+                                                             1.0f / dynamicScale);
     }
 
     // 按源序打包并按专家桶直写 GM。rankOrdinal 是同一 token 按 topK 展开顺序去重后，
@@ -411,7 +412,7 @@ private:
             localOff.SetValue(e, acc);
             localCursor.SetValue(e, acc);
             acc += coreExpertCount.GetValue(e);
-            acc = (acc + 7) & ~7; // 桶基址 8 元素（32B）对齐
+            acc = (acc + DEDUP_ALIGN32_INT32S - 1) & ~(DEDUP_ALIGN32_INT32S - 1); // 桶基址 8 元素（32B）对齐
         }
     }
 

@@ -609,7 +609,7 @@ private:
     {
         // UB 顶部保留 rankMask、preSumBeforeRank 和 tokenPerExpert 缓存。
         routeCacheNum = params.EP * params.expertPerRank;
-        expertPerRankAligned = AlignUp(params.expertPerRank, 8);
+        expertPerRankAligned = AlignUp(params.expertPerRank, DEDUP_ALIGN32_INT32S);
         uint32_t tpeCacheBytes = AlignUp(params.EP * expertPerRankAligned * sizeof(int32_t), BYTE_PER_BLK);
         uint32_t routeCacheBytes = AlignUp(routeCacheNum * sizeof(int32_t), BYTE_PER_BLK);
         uint32_t rankMaskReserved = AlignUp(params.EP * sizeof(int32_t), BYTE_PER_BLK);
@@ -624,7 +624,8 @@ private:
         // Mask 实例使用 CombineV2 写回专家结果。
         if constexpr (std::is_same_v<ElementB, int8_t> && !MASK_ROUTING) {
             isCombineV1 = true;
-            if (BatchedDispatch || params.problemShape.m() * params.topK <= 4096) {
+            constexpr int64_t kCombineV1SlotLimit = 4096;
+            if (BatchedDispatch || params.problemShape.m() * params.topK <= kCombineV1SlotLimit) {
                 isCombineV1 = false;
             }
         }
@@ -717,7 +718,7 @@ private:
                                                      AscendC::GlobalTensor<int8_t> src, int32_t rows,
                                                      int32_t hiddenSize, bool useBatched = false)
     {
-        if (useBatched && hiddenSize == 2048) {
+        if (useBatched && hiddenSize == kBatchHiddenSize) {
             Detail::FetchAndPreprocessInt8ToInt4BatchedShared<ArchTag>(
                 resource, gmA1I4_I8, gmOffsetA, dstScale, src, rows, hiddenSize, static_cast<uint32_t>(hiddenSize),
                 routingPadding_);
@@ -921,11 +922,15 @@ private:
         const int64_t n = ep * epr;
 
         const int64_t tableBytes = AlignUp(n * sizeof(int32_t), BYTE_PER_BLK);
+        constexpr int64_t kPreSumTableIndex = 2;
+        constexpr int64_t kSenderPrefixTableIndex = 3;
 
         AscendC::LocalTensor<int32_t> ubCumR = resource.ubBuf.template GetBufferByByte<int32_t>(0);
         AscendC::LocalTensor<int32_t> ubTpeR = resource.ubBuf.template GetBufferByByte<int32_t>(tableBytes);
-        AscendC::LocalTensor<int32_t> ubPreSumR = resource.ubBuf.template GetBufferByByte<int32_t>(2 * tableBytes);
-        AscendC::LocalTensor<int32_t> ubSenderPrefix = resource.ubBuf.template GetBufferByByte<int32_t>(3 * tableBytes);
+        AscendC::LocalTensor<int32_t> ubPreSumR =
+            resource.ubBuf.template GetBufferByByte<int32_t>(kPreSumTableIndex * tableBytes);
+        AscendC::LocalTensor<int32_t> ubSenderPrefix =
+            resource.ubBuf.template GetBufferByByte<int32_t>(kSenderPrefixTableIndex * tableBytes);
         // The member preSumBeforeRank and UB cache may refer to the previous
         // round. Reload the original chunk's sender prefixes from their fixed
         // workspace allocation; MTE2 also avoids stale scalar GM cache reads.
@@ -1884,6 +1889,7 @@ private:
                                   bool useBf16BatchCopy, bool& bf16CopyStarted, uint32_t& bf16Slot)
     {
         AscendC::GlobalTensor<ElementABefore> input;
+        constexpr int32_t kPerTokenCopyRows = 8;
         input.SetGlobalBuffer(reinterpret_cast<__gm__ ElementABefore*>(shmem(0, peer) + peermemInfo.offsetA));
         const uint64_t outputOffset = static_cast<uint64_t>(groupBase) * params.gmm1InputExpertSlotWidth +
                                       static_cast<uint64_t>(rowInGroup) * params.problemShape.k();
@@ -1894,7 +1900,7 @@ private:
         } else if constexpr (std::is_same_v<ElementB, int8_t>) {
             CopyGMToGMPerToken(gmA[outputOffset], gmPerTokenScale1[row],
                                input[sourceRow * (params.problemShape.k() + routingPadding_)], workerRows,
-                               params.problemShape.k(), 8, pingpongIdx);
+                               params.problemShape.k(), kPerTokenCopyRows, pingpongIdx);
         } else {
             auto dst = gmA[outputOffset];
             auto src = input[sourceRow * params.problemShape.k()];
@@ -2543,7 +2549,7 @@ private:
             if (coreIdx == 0) {
                 AscendC::LocalTensor<int32_t> ubSum = resource.ubBuf.template GetBufferByByte<int32_t>(0);
                 AscendC::LocalTensor<int32_t> ubOut = resource.ubBuf.template GetBufferByByte<int32_t>(
-                    AlignUp(params.expertPerRank * sizeof(int32_t), 32));
+                    AlignUp(params.expertPerRank * sizeof(int32_t), UB_ALIGN));
                 const AscendC::DataCopyParams countCopy{
                     1, static_cast<uint16_t>(params.expertPerRank * sizeof(int32_t)), 0, 0};
                 AscendC::DataCopyPad(ubSum, cumsumMM[(params.EP - 1) * params.expertPerRank], countCopy, {});
@@ -2670,11 +2676,11 @@ private:
         AscendC::LocalTensor<float> statusTensor = resource.ubBuf.template GetBufferByByte<float>(uboffset);
         uboffset += sendRankNum_ * UB_ALIGN;
         AscendC::LocalTensor<float> gatherMaskOutTensor = resource.ubBuf.template GetBufferByByte<float>(uboffset);
-        uboffset += AlignUp(params.EP * sizeof(float), 32);
+        uboffset += AlignUp(params.EP * sizeof(float), UB_ALIGN);
         AscendC::LocalTensor<uint32_t> gatherTmpTensor = resource.ubBuf.template GetBufferByByte<uint32_t>(uboffset);
-        uboffset += AlignUp(sizeof(uint32_t), 32);
+        uboffset += AlignUp(sizeof(uint32_t), UB_ALIGN);
         AscendC::LocalTensor<float> statusSumOutTensor = resource.ubBuf.template GetBufferByByte<float>(uboffset);
-        uboffset += AlignUp(sizeof(float), 32);
+        uboffset += AlignUp(sizeof(float), UB_ALIGN);
         if (maskBufferAddr == nullptr) {
             shmem.CrossRankSyncV2Wait(statusTensor, gatherMaskOutTensor, gatherTmpTensor, statusSumOutTensor);
         } else {

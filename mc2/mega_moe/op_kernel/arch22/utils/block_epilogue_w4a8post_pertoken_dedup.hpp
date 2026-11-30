@@ -49,6 +49,12 @@ public:
     static constexpr int32_t CHUNK_ELEMS_MAX = 4096;
     // 每元素 UB：CH/CL/出值 2B×3 + anchorF32/bias/fp32/fp32L 4B×4
     static constexpr uint32_t BYTES_PER_ELEM_PER_STAGE = 22;
+    // UB 预算不足时降档除数
+    static constexpr int32_t CHUNK_DEGRADE_DIVISOR = 2;
+    // 每集事件数（MTE2_V / V_MTE3 / MTE3_M2）
+    static constexpr int32_t EVENTS_PER_STAGE = 3;
+    // CH/CL 缓冲区各含 hi/lo 两个半区
+    static constexpr size_t CHUNK_HALVES = 2;
 
     struct Params {
         int32_t n2;
@@ -100,20 +106,20 @@ public:
         chunkElems = CHUNK_ELEMS_MAX;
         scratchBytes = UB_STAGES * static_cast<uint32_t>(chunkElems) * BYTES_PER_ELEM_PER_STAGE;
         if (params_.ubBudgetLimit < scratchBytes + DEDUP_COMBINE_SLICE_BYTES) {
-            chunkElems = CHUNK_ELEMS_MAX / 2;
+            chunkElems = CHUNK_ELEMS_MAX / CHUNK_DEGRADE_DIVISOR;
             scratchBytes = UB_STAGES * static_cast<uint32_t>(chunkElems) * BYTES_PER_ELEM_PER_STAGE;
         }
         // 每集 3 个事件，集间轮转
         for (uint32_t s = 0; s < UB_STAGES; ++s) {
-            eventMTE2VList[s] = static_cast<int32_t>(3 * s);
-            eventVMTE3List[s] = static_cast<int32_t>(3 * s + 1);
-            eventMTE3M2List[s] = static_cast<int32_t>(3 * s + 2);
+            eventMTE2VList[s] = static_cast<int32_t>(EVENTS_PER_STAGE * s);
+            eventVMTE3List[s] = static_cast<int32_t>(EVENTS_PER_STAGE * s + 1);
+            eventMTE3M2List[s] = static_cast<int32_t>(EVENTS_PER_STAGE * s + 2);
         }
         // CH/CL 各 2·chunkElems（[0,chunkElems) 为 hi 半区，其后 lo 半区）；锚点 FP32 单行
         size_t ubOff = 0;
         for (uint32_t s = 0; s < UB_STAGES; ++s) {
             ubCurList[s] = resource.ubBuf.template GetBufferByByte<ElementC>(ubOff);
-            ubOff += static_cast<size_t>(chunkElems) * 2 * sizeof(ElementC);
+            ubOff += static_cast<size_t>(chunkElems) * CHUNK_HALVES * sizeof(ElementC);
             ubAnchorList[s] = resource.ubBuf.template GetBufferByByte<float>(ubOff);
             ubOff += static_cast<size_t>(chunkElems) * sizeof(float);
             ubOutDList[s] = resource.ubBuf.template GetBufferByByte<ElementD>(ubOff);

@@ -20,6 +20,7 @@ namespace optiling {
 namespace {
 constexpr char MRN[] = "MatmulAllReduceAddRmsNorm";
 constexpr char IMRN[] = "InplaceMatmulAllReduceAddRmsNorm";
+constexpr uint64_t AICORE_BLOCK_NUM_PER_CORE = 2UL; // 每个aicore上运行两个block
 } // namespace
 QuantMMNTilingTransferHelper::QuantMMNTilingTransferHelper(
     QuantMatmulAllReduceAddRmsNormTiling& quantMatmulAllReduceAddRmsNormTiling,
@@ -172,7 +173,8 @@ ge::graphStatus QuantMatmulAllReduceAddRmsNormTiling::PostTiling()
             helper_->args_.aicCoreNum, numBlocksOfArn);
     // 当前mc2给的aicCoreNum是硬件规格的最大个数, numBlocksOfArn取了尾和非尾的最大值，最大值应该小于等于硬件规格的aiv
     // num
-    MC2_CHECK_TRUE_RET(context_->GetNodeName(), helper_->args_.aicCoreNum * 2 >= numBlocksOfArn);
+    MC2_CHECK_TRUE_RET(context_->GetNodeName(),
+                       helper_->args_.aicCoreNum * AICORE_BLOCK_NUM_PER_CORE >= numBlocksOfArn);
     context_->SetBlockDim(helper_->args_.aicCoreNum);
 
     // 涉及SyncAll，设置batch mode模式，所有核同时启动

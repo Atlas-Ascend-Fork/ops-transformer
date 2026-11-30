@@ -82,7 +82,7 @@ public:
               hidden(hidden_),
               numTopk(numTopk_),
               numExperts(numExperts_),
-              alignedNumExperts(RoundUp<8>(numExperts_)),
+              alignedNumExperts(RoundUp<Catlass::BYTE_PER_BLK / sizeof(int32_t)>(numExperts_)),
               alignedNumExpertsBytes(static_cast<uint32_t>(alignedNumExperts * sizeof(int32_t))),
               rowStride(CalcRowStride(hidden_))
         {}
@@ -459,7 +459,8 @@ private:
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::Cast(dstTensor, halfTmpTensor, AscendC::RoundMode::CAST_TRUNC, count);
         AscendC::PipeBarrier<PIPE_V>();
-        dstTensor.template ReinterpretCast<float>().SetValue(count / 4, 1.0f / dynamicScale);
+        dstTensor.template ReinterpretCast<float>().SetValue(count / static_cast<uint32_t>(sizeof(float)),
+                                                             1.0f / dynamicScale);
     }
 };
 

@@ -109,6 +109,16 @@ constexpr int64_t ALIGN_512 = 512LL;
 // 与 kernel 侧 SYNC_STATE_RESERVED_SIZE 保持一致：
 // 前 256KB 内放 per-rank 状态，后 256KB 放 per-block self state。
 constexpr int64_t SYNC_STATE_RESERVED_SIZE = 512 * 1024LL;
+// Mask workspace 的 512B 对齐块数
+constexpr int64_t MASK_WORKSPACE_ALIGN_BLOCKS = 3;
+// SumBeforeRank / sync 区的 int32 对齐粒度
+constexpr int64_t SUM_BEFORE_RANK_ALIGN_INT32 = 16;
+// expandedRowIdx 行对齐粒度（与 kernel 侧 const_args.hpp kExpandedRowIdxAlign 保持一致）
+constexpr int64_t EXPANDED_ROW_IDX_ALIGN = 256;
+// 接收侧轮表区每 (chunk, round) 段数：[cumsumMM_r | tokenPerExpert_r | preSumBeforeRank_r]
+constexpr uint64_t ROUND_TABLE_SEGMENT_COUNT = 3UL;
+// A2 SumBeforeRank 双视图数：ForDispatch / ForCombine
+constexpr uint64_t SUM_BEFORE_RANK_VIEW_COUNT = 2UL;
 
 // 维度范围限制
 constexpr int64_t MIN_BS = 1;
@@ -178,7 +188,8 @@ static uint64_t CalcMaskWorkspaceAddon(uint64_t bs, uint64_t topK, uint64_t worl
 {
     const uint64_t chunk = std::min(bs, static_cast<uint64_t>(MOE_PERMUTE_CHUNK));
     const uint64_t slots = ops::CeilAlign(chunk * topK, static_cast<uint64_t>(MaskLayout::SLOT_ALIGN));
-    return 3 * ALIGN_512 + recvBudget * sizeof(int32_t) + slots * worldSize * expertPerRank * sizeof(int32_t);
+    return MASK_WORKSPACE_ALIGN_BLOCKS * ALIGN_512 + recvBudget * sizeof(int32_t) +
+           slots * worldSize * expertPerRank * sizeof(int32_t);
 }
 
 static int64_t CalcLeastCclBufferSize(int64_t maxRecvTokenNum, int64_t h, int64_t epWorldSize, int64_t expertPerRank,
@@ -1955,11 +1966,12 @@ static void SetA3WorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, u
         numChunks * cumsumStride +                   // 每 chunk 按缓存行隔离
         // 接收侧轮表区：每 (chunk, round) 独立一份 [cumsumMM_r | tokenPerExpert_r | preSumBeforeRank_r]，
         // 各 EP*expertPerRank int32（cumsumMM_r 与 GetCumsumForMMAIV 输出同紧凑布局）
-        numChunks * info.recvRoundsMax * 3UL * roundSegmentStride +
-        recvBudget * std::max(info.N, n2) * sizeof(int16_t) +                          // GMM1&2 Out
-        recvBudget * std::max(info.K, k2) * sizeof(int16_t) +                          // GMM1&2 input
-        (info.worldSize * (info.expertPerRank + 16 - 1) / 16 * 16 * sizeof(int32_t)) + // SumBeforeRank
-        info.worldSize * sizeof(int32_t) * 16;                                         // sync
+        numChunks * info.recvRoundsMax * ROUND_TABLE_SEGMENT_COUNT * roundSegmentStride +
+        recvBudget * std::max(info.N, n2) * sizeof(int16_t) + // GMM1&2 Out
+        recvBudget * std::max(info.K, k2) * sizeof(int16_t) + // GMM1&2 input
+        (info.worldSize * (info.expertPerRank + SUM_BEFORE_RANK_ALIGN_INT32 - 1) / SUM_BEFORE_RANK_ALIGN_INT32 *
+         SUM_BEFORE_RANK_ALIGN_INT32 * sizeof(int32_t)) +               // SumBeforeRank
+        info.worldSize * sizeof(int32_t) * SUM_BEFORE_RANK_ALIGN_INT32; // sync
     if (info.isQuantRouting == 1U) {
         megeMoeWorkspace += recvBudget * sizeof(float) * 2; // perTokenScale GMM1&2
     }
@@ -1984,13 +1996,13 @@ static void SetA2WorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, u
     const uint64_t recvBudget = info.recvRoundBudget;
     megeMoeWorkspace =
         PERMUTE_MAX_CORES * alignedExpertNum * sizeof(int32_t) + // prologue 每核计数区（独立）
-        ops::CeilAlign(std::min<int64_t>(info.M, permuteChunk), static_cast<int64_t>(256)) * info.topK *
+        ops::CeilAlign(std::min<int64_t>(info.M, permuteChunk), EXPANDED_ROW_IDX_ALIGN) * info.topK *
             sizeof(int32_t) + // expandedRowIdx（单 chunk，逐 chunk 复用）
         numChunks * paddedExpertNumAligned * info.worldSize * sizeof(int32_t) + // cumsum（按 chunk 独立，不复用）
-        paddedExpertNumAligned * 2UL * sizeof(int32_t) +                        // SumBeforeRank ForDispatch/ForCombine
+        paddedExpertNumAligned * SUM_BEFORE_RANK_VIEW_COUNT * sizeof(int32_t) + // SumBeforeRank ForDispatch/ForCombine
         recvBudget * std::max(info.N, n2) * sizeof(int16_t) +                   // GMM1&2 Out
         recvBudget * std::max(info.K, k2) * swigluSize +                        // swiglu out
-        info.worldSize * sizeof(int32_t) * 16UL;                                // sync
+        info.worldSize * sizeof(int32_t) * SUM_BEFORE_RANK_ALIGN_INT32;         // sync
     if (info.isQuantRouting) {
         megeMoeWorkspace += recvBudget * sizeof(float) * 2UL; // perTokenScale GMM1&2
     }

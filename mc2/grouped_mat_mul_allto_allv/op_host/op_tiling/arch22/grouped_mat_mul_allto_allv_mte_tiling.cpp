@@ -39,6 +39,7 @@ constexpr uint8_t COMM_MODE_AIV = 2U;
 constexpr uint32_t OP_TYPE_ALL_TO_ALL = 8U;
 constexpr uint32_t OP_TYPE_MULTI_PUT = 18U;
 constexpr uint64_t A2_EXPERT_OVERLAP_MAX_RANK_SIZE = 8UL;
+constexpr size_t MAX_GROUP_NAME_LENGTH = 128UL;
 const std::string A3_MTE_HCCL_ALG_CONFIG = "AlltoAll=level0:fullmesh;level1:pairwise";
 const std::string A2_MTE_HCCL_ALG_CONFIG = "MultiPut=level0:fullmesh";
 } // namespace
@@ -627,7 +628,7 @@ ge::graphStatus GroupedMatmulAllToAllvMteTiling::FillCommTiling(
     OP_TILING_CHECK(attrs == nullptr, Mc2Error::ReportTilingFailure(opName_, "FillCommTiling: missing RuntimeAttrs"),
                     return ge::GRAPH_FAILED);
     const char* group = attrs->GetAttrPointer<char>(ATTR_GROUP_INDEX);
-    if (group == nullptr || strnlen(group, 128) >= 128) {
+    if (group == nullptr || strnlen(group, MAX_GROUP_NAME_LENGTH) >= MAX_GROUP_NAME_LENGTH) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName_, "group",
                                                  "required group name must be present and shorter than 128 bytes");
         return ge::GRAPH_FAILED;
