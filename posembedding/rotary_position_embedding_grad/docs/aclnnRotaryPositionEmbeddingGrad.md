@@ -264,7 +264,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingGrad(
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>3或4</td>
-      <td>x</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>dcosOut</td>
@@ -274,7 +274,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingGrad(
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>3或4</td>
-      <td>x</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>dsinOut</td>
@@ -284,7 +284,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingGrad(
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>3或4</td>
-      <td>x</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>workspaceSize</td>

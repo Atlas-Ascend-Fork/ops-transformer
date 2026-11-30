@@ -138,9 +138,9 @@ private:
 
 ge::graphStatus ApplyRotaryPosEmbTiling::GetInputParams(gert::TilingContext* context, ApplyRotaryPosEmbParams& params)
 {
-    auto q = context->GetInputTensor(INPUT0);
-    OP_CHECK_NULL_WITH_CONTEXT(context, q);
-    gert::Shape qShape = q->GetStorageShape();
+    auto qShapePtr = context->GetInputShape(INPUT0);
+    OP_CHECK_NULL_WITH_CONTEXT(context, qShapePtr);
+    gert::Shape qShape = qShapePtr->GetStorageShape();
     params.qDims = qShape.GetDimNum();
     if (params.qDims != DIM_4 && params.qDims != DIM_3) {
         std::string dimStr = std::to_string(params.qDims) + "D";
@@ -152,9 +152,9 @@ ge::graphStatus ApplyRotaryPosEmbTiling::GetInputParams(gert::TilingContext* con
                                            qShape.GetDim(DIM_0); // BSND格式下代表S维度的大小,TND格式下代表T维度的大小;
     params.qcNum = params.qDims == DIM_4 ? qShape.GetDim(DIM_2) : qShape.GetDim(DIM_1); // N;
     params.qDim3 = params.qDims == DIM_4 ? qShape.GetDim(DIM_3) : qShape.GetDim(DIM_2); // D;
-    auto k = context->GetInputTensor(INPUT1);
-    OP_CHECK_NULL_WITH_CONTEXT(context, k);
-    gert::Shape kShape = k->GetStorageShape();
+    auto kShapePtr = context->GetInputShape(INPUT1);
+    OP_CHECK_NULL_WITH_CONTEXT(context, kShapePtr);
+    gert::Shape kShape = kShapePtr->GetStorageShape();
     int64_t kDims = kShape.GetDimNum();
     if (kDims != params.qDims) {
         std::string dimMsg = std::to_string(kDims) + " and " + std::to_string(params.qDims);
@@ -166,9 +166,9 @@ ge::graphStatus ApplyRotaryPosEmbTiling::GetInputParams(gert::TilingContext* con
     params.kDim1 = kDims == DIM_4 ? kShape.GetDim(DIM_1) : kShape.GetDim(DIM_0);
     params.kcNum = kDims == DIM_4 ? kShape.GetDim(DIM_2) : kShape.GetDim(DIM_1);
     params.kDim3 = kDims == DIM_4 ? kShape.GetDim(DIM_3) : kShape.GetDim(DIM_2);
-    auto cos = context->GetInputTensor(INPUT2);
-    OP_CHECK_NULL_WITH_CONTEXT(context, cos);
-    gert::Shape cosShape = cos->GetStorageShape();
+    auto cosShapePtr = context->GetInputShape(INPUT2);
+    OP_CHECK_NULL_WITH_CONTEXT(context, cosShapePtr);
+    gert::Shape cosShape = cosShapePtr->GetStorageShape();
     int64_t cosDims = cosShape.GetDimNum();
     if (cosDims != params.qDims) {
         std::string dimMsg = std::to_string(cosDims) + " and " + std::to_string(params.qDims);
@@ -180,9 +180,9 @@ ge::graphStatus ApplyRotaryPosEmbTiling::GetInputParams(gert::TilingContext* con
     params.cosDim1 = cosDims == DIM_4 ? cosShape.GetDim(DIM_1) : cosShape.GetDim(DIM_0);
     params.coscNum = cosDims == DIM_4 ? cosShape.GetDim(DIM_2) : cosShape.GetDim(DIM_1);
     params.cosDim3 = cosDims == DIM_4 ? cosShape.GetDim(DIM_3) : cosShape.GetDim(DIM_2);
-    auto sin = context->GetInputTensor(INPUT3);
-    OP_CHECK_NULL_WITH_CONTEXT(context, sin);
-    gert::Shape sinShape = sin->GetStorageShape();
+    auto sinShapePtr = context->GetInputShape(INPUT3);
+    OP_CHECK_NULL_WITH_CONTEXT(context, sinShapePtr);
+    gert::Shape sinShape = sinShapePtr->GetStorageShape();
     int64_t sinDims = sinShape.GetDimNum();
     if (sinDims != DIM_4 && sinDims != DIM_3) {
         std::string dimStr = std::to_string(sinDims) + "D";
@@ -235,17 +235,17 @@ ge::graphStatus ApplyRotaryPosEmbTiling::CheckParams(gert::TilingContext* contex
             "The shape dims of input query must be 3 when the attr layout is 4 (TND)");
         return ge::GRAPH_FAILED;
     }
-    auto q = context->GetInputTensor(INPUT0);
-    OP_CHECK_NULL_WITH_CONTEXT(context, q);
-    gert::Shape qShape = q->GetStorageShape();
+    auto qShapePtr = context->GetInputShape(INPUT0);
+    OP_CHECK_NULL_WITH_CONTEXT(context, qShapePtr);
+    gert::Shape qShape = qShapePtr->GetStorageShape();
 
-    auto k = context->GetInputTensor(INPUT1);
-    OP_CHECK_NULL_WITH_CONTEXT(context, k);
-    gert::Shape kShape = k->GetStorageShape();
+    auto kShapePtr = context->GetInputShape(INPUT1);
+    OP_CHECK_NULL_WITH_CONTEXT(context, kShapePtr);
+    gert::Shape kShape = kShapePtr->GetStorageShape();
 
-    auto cos = context->GetInputTensor(INPUT2);
-    OP_CHECK_NULL_WITH_CONTEXT(context, cos);
-    gert::Shape cosShape = cos->GetStorageShape();
+    auto cosShapePtr = context->GetInputShape(INPUT2);
+    OP_CHECK_NULL_WITH_CONTEXT(context, cosShapePtr);
+    gert::Shape cosShape = cosShapePtr->GetStorageShape();
 
     if ((params.kDim0 != params.qDim0) || (params.cosDim0 != params.kDim0)) {
         std::string shapeMsg = ToString(qShape) + ", " + ToString(kShape) + " and " + ToString(cosShape);
@@ -407,8 +407,12 @@ ge::graphStatus ApplyRotaryPosEmbTiling::Compute(gert::TilingContext* context, A
     params.qkcNum = params.qcNum + params.kcNum;       // (Q_n + K_n), Q、K在N轴上进行拼接
     // kernel侧Mul()中repeatTimes参数为uint8_t类型，避免使用qkcNum传参计算时超出范围
     if (params.qkcNum > UINT8_MAX) {
-        gert::Shape qShape = context->GetInputTensor(INPUT0)->GetStorageShape();
-        gert::Shape kShape = context->GetInputTensor(INPUT1)->GetStorageShape();
+        auto qShapePtr = context->GetInputShape(INPUT0);
+        OP_CHECK_NULL_WITH_CONTEXT(context, qShapePtr);
+        auto kShapePtr = context->GetInputShape(INPUT1);
+        OP_CHECK_NULL_WITH_CONTEXT(context, kShapePtr);
+        gert::Shape qShape = qShapePtr->GetStorageShape();
+        gert::Shape kShape = kShapePtr->GetStorageShape();
         std::string shapeMsg = ToString(qShape) + " and " + ToString(kShape);
         std::string reasonMsg = "The sum of the N axis of input query and the N axis of input key must not exceed " +
                                 std::to_string(UINT8_MAX) + ", where N is the second-to-last dimension";
