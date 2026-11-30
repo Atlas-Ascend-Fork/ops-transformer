@@ -323,8 +323,8 @@ class LightningIndicesKLLoss:
             else:
                 p_max = torch.cat((p_max, p_max_i), dim=0)
                 p_sum = torch.cat((p_sum, p_sum_i), dim=0)
-        p_max.unsqueeze(0)
-        p_sum.unsqueeze(0)
+        p_max = p_max.unsqueeze(0)
+        p_sum = p_sum.unsqueeze(0)
         # print('p_max', p_max.shape)
         return d_query_index, d_key_index, d_weight, loss, p_max, p_sum
 
