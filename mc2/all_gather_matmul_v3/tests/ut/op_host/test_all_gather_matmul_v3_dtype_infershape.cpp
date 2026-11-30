@@ -74,6 +74,17 @@ TEST_P(AllGatherMatmulV3InferDataTypeTest, param)
     }
 }
 
+// 回归防呆用例：空 context 调用 InferDataType 应返回 GRAPH_FAILED，而非在 GetNodeName()/GetAttrs() 处解引用崩溃
+TEST(AllGatherMatmulV3InferDataTypeTest, null_context_returns_graph_failed)
+{
+    const auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    const auto opImpl = spaceRegistry->GetOpImpl("AllGatherMatmulV3");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->infer_datatype, nullptr);
+    EXPECT_EQ(opImpl->infer_datatype(nullptr), ge::GRAPH_FAILED);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     AllGatherMatmulV3InferDataTypeUT, AllGatherMatmulV3InferDataTypeTest,
     testing::ValuesIn(GetCasesFromCsv<AllGatherMatmulV3InferDataTypeUtParam>(ReplaceFileExtension2Csv(__FILE__))),

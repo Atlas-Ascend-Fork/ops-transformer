@@ -44,6 +44,8 @@ constexpr int64_t K_MIN_VAL = 256;
 constexpr int64_t K_MAX_VAL = 65535;
 constexpr size_t SUPPORT_DIM_SIZE = 2;
 
+static const char* kInnerDebug = "MC2: AllGatherMatmulV3 InferShape Debug";
+
 // scale 各维度可能为动态未知(-1)，仅对已知维度做等值校验
 bool IsDimMismatch(uint64_t actual, int64_t expected)
 {
@@ -55,6 +57,7 @@ ge::graphStatus ResolveRankSize(const gert::InferShapeContext* context, int64_t&
 {
     const auto nodeName = context->GetNodeName();
     const auto attrs = context->GetAttrs();
+    OPS_CHECK_NULL_WITH_CONTEXT(context, attrs);
     const int64_t* rankSizeAttr = attrs->GetAttrPointer<int64_t>(INDEX_ATTR_RANK_SIZE);
     OPS_CHECK(rankSizeAttr == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "rank_size"), return ge::GRAPH_FAILED);
     rankSize = *rankSizeAttr;
@@ -86,8 +89,12 @@ ge::graphStatus CheckMatrixInputShapes(const gert::InferShapeContext* context)
 ge::graphStatus CheckMatrixDtypes(const gert::InferShapeContext* context)
 {
     const auto nodeName = context->GetNodeName();
-    auto x1Dtype = context->GetInputDesc(INDEX_IN_X1)->GetDataType();
-    auto x2Dtype = context->GetInputDesc(INDEX_IN_X2)->GetDataType();
+    const auto x1Desc = context->GetInputDesc(INDEX_IN_X1);
+    const auto x2Desc = context->GetInputDesc(INDEX_IN_X2);
+    OPS_CHECK_NULL_WITH_CONTEXT(context, x1Desc);
+    OPS_CHECK_NULL_WITH_CONTEXT(context, x2Desc);
+    auto x1Dtype = x1Desc->GetDataType();
+    auto x2Dtype = x2Desc->GetDataType();
     if ((x1Dtype != ge::DT_FLOAT8_E4M3FN && x1Dtype != ge::DT_FLOAT8_E5M2 && x1Dtype != ge::DT_FLOAT4_E2M1) ||
         (x2Dtype != ge::DT_FLOAT8_E4M3FN && x2Dtype != ge::DT_FLOAT8_E5M2 && x2Dtype != ge::DT_FLOAT4_E2M1)) {
         OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
@@ -127,7 +134,9 @@ ge::graphStatus CheckKConstraints(const gert::InferShapeContext* context, int64_
         return ge::GRAPH_FAILED);
 
     // fp4 要求 K 为偶数
-    auto x1Dtype = context->GetInputDesc(INDEX_IN_X1)->GetDataType();
+    const auto x1Desc = context->GetInputDesc(INDEX_IN_X1);
+    OPS_CHECK_NULL_WITH_CONTEXT(context, x1Desc);
+    auto x1Dtype = x1Desc->GetDataType();
     if (x1Dtype == ge::DT_FLOAT4_E2M1) {
         OPS_CHECK(k % 2 != 0,
                   OP_LOGE_FOR_INVALID_VALUE(nodeName, "K", std::to_string(k).c_str(), "must be even in mxfp4 scene"),
@@ -209,6 +218,7 @@ ge::graphStatus DeriveOutputShapes(gert::InferShapeContext* context, int64_t m, 
 
 ge::graphStatus AllGatherMatmulV3InferShape(gert::InferShapeContext* context)
 {
+    OPS_CHECK(context == nullptr, OP_LOGE_WITH_INVALID_INPUT(kInnerDebug, "context"), return ge::GRAPH_FAILED);
     const auto nodeName = context->GetNodeName();
     OP_LOGD(nodeName, "InferShape start");
 
@@ -222,7 +232,9 @@ ge::graphStatus AllGatherMatmulV3InferShape(gert::InferShapeContext* context)
     const auto x2Shape = context->GetInputShape(INDEX_IN_X2);
     int64_t m = x1Shape->GetDim(0U);
     int64_t k = x1Shape->GetDim(1U);
-    const bool* isTransX2 = context->GetAttrs()->GetAttrPointer<bool>(INDEX_ATTR_IS_TRANS_B);
+    const auto attrs = context->GetAttrs();
+    OPS_CHECK_NULL_WITH_CONTEXT(context, attrs);
+    const bool* isTransX2 = attrs->GetAttrPointer<bool>(INDEX_ATTR_IS_TRANS_B);
     const bool transX2 = ((isTransX2 != nullptr) && (*isTransX2));
     int64_t n = transX2 ? x2Shape->GetDim(0U) : x2Shape->GetDim(1U);
     int64_t kX2 = transX2 ? x2Shape->GetDim(1U) : x2Shape->GetDim(0U);
@@ -254,9 +266,12 @@ ge::graphStatus AllGatherMatmulV3InferShape(gert::InferShapeContext* context)
 // y dtype 由 y_dtype attr 决定（BF16/FP16），gather_out 与 x1 同 dtype
 ge::graphStatus AllGatherMatmulV3InferDataType(gert::InferDataTypeContext* context)
 {
+    OPS_CHECK(context == nullptr, OP_LOGE_WITH_INVALID_INPUT(kInnerDebug, "context"), return ge::GRAPH_FAILED);
     const auto nodeName = context->GetNodeName();
 
-    auto yDtypePtr = context->GetAttrs()->GetAttrPointer<int64_t>(INDEX_ATTR_Y_DTYPE);
+    const auto attrs = context->GetAttrs();
+    OPS_CHECK_NULL_WITH_CONTEXT(context, attrs);
+    auto yDtypePtr = attrs->GetAttrPointer<int64_t>(INDEX_ATTR_Y_DTYPE);
     ge::DataType yDtype = (yDtypePtr != nullptr) ? static_cast<ge::DataType>(*yDtypePtr) : ge::DT_UNDEFINED;
     OPS_CHECK(
         yDtype != ge::DT_BF16 && yDtype != ge::DT_FLOAT16,

@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 #include "test_all_gather_matmul_v3_host_ut_param.h"
 #include "mc2_infer_shape_case_executor.h"
+#include "base/registry/op_impl_space_registry_v2.h"
 
 namespace AllGatherMatmulV3UT {
 
@@ -66,6 +67,18 @@ TEST_P(AllGatherMatmulV3InferShapeTest, param)
     Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", param.rankNum}};
 
     Mc2ExecuteTestCase(infershapeContextPara, hcomTopologyMockValues, param.expectResult, param.expectOutputShape);
+}
+
+// 回归防呆用例：空 context 调用 InferShape 应返回 GRAPH_FAILED，而非在 GetNodeName()/GetAttrs()/GetInputDesc()
+// 处解引用崩溃
+TEST(AllGatherMatmulV3InferShapeTest, null_context_returns_graph_failed)
+{
+    const auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    const auto opImpl = spaceRegistry->GetOpImpl("AllGatherMatmulV3");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->infer_shape, nullptr);
+    EXPECT_EQ(opImpl->infer_shape(nullptr), ge::GRAPH_FAILED);
 }
 
 INSTANTIATE_TEST_SUITE_P(

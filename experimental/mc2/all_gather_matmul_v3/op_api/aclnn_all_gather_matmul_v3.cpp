@@ -391,10 +391,18 @@ extern "C" aclnnStatus aclnnAllGatherQuantMatmulV3GetWorkspaceSize(
         } else if (scaleNonTrans) {
             isTransB = false;
         } else if (hasScaleSignal) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                    "aclnnAllGatherQuantMatmulV3: transB direction cannot be determined: x2 is a transposed view "
-                    "and x2_scale is square (kd==n) or not matching kd");
-            return ACLNN_ERR_PARAM_INVALID;
+            const int64_t x2D0 = x2->GetViewShape().GetDim(0);
+            const int64_t x2D1 = x2->GetViewShape().GetDim(1);
+            if (x2D0 == kX1 && x2D1 != kX1) {
+                isTransB = true; // view [K,N]: 物理 [N,K] 转置权重
+            } else if (x2D1 == kX1 && x2D0 != kX1) {
+                isTransB = false; // view [N,K]: 物理 [K,N] 非转置权重
+            } else {
+                OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                        "aclnnAllGatherQuantMatmulV3: transB direction cannot be determined: x2 is a square (k==n) "
+                        "transposed view and x2_scale is square (kd==n) or not matching kd");
+                return ACLNN_ERR_PARAM_INVALID;
+            }
         }
         OP_LOGI("x2 is a transposed view, transpose back; isTransB=%d", static_cast<int>(isTransB));
         if (isTransB) {
