@@ -159,10 +159,10 @@ aclnnStatus aclnnIncreFlashAttentionV2(
         <td>attenMask</td>
         <td>Input</td>
         <td>Attention mask matrix.</td>
-        <td><ul><li>Support empty Tensor</li><li>If the data type of attenMask is INT8 or UINT8, values in the tensor must be 0 or 1.</li></ul></td>
+        <td><ul><li>Support empty Tensor</li><li>If the data type of attenMask is INT8 or UINT8, values in the tensor must be 0 or 1.</li><li>B must match the batch size of query. All heads within a batch share the same mask; per-head masks are not supported.</li></ul></td>
         <td>BOOL, INT8, UINT8</td>
         <td>ND</td>
-        <td><ul><li>(B, N, 1, S)</li><li>(1, N, 1, S)</li></ul></td>
+        <td><ul><li>(B, S)</li><li>(B, 1, S)</li><li>(B, 1, 1, S)</li></ul></td>
         <td>×</td>
       </tr>
       <tr>

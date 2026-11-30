@@ -150,10 +150,10 @@ aclnnStatus aclnnIncreFlashAttention(
         <td>attenMask</td>
         <td>输入</td>
         <td>attention掩码矩阵。</td>
-        <td><ul><li>支持空Tensor</li><li>当attenMask数据类型取INT8、UINT8时，其tensor中的值需要为0或1。</li></ul></td>
+        <td><ul><li>支持空Tensor</li><li>当attenMask数据类型取INT8、UINT8时，其tensor中的值需要为0或1。</li><li>B须与query的batch大小一致。同一batch内所有head共享掩码，不支持逐head掩码。</li></ul></td>
         <td>BOOL、INT8、UINT8</td>
         <td>ND</td>
-        <td><ul><li>(B, N, 1, S)</li><li>(1, N, 1, S)</li></ul></td>
+        <td><ul><li>(B, S)</li><li>(B, 1, S)</li><li>(B, 1, 1, S)</li></ul></td>
         <td>×</td>
       </tr>
       <tr>
