@@ -228,8 +228,8 @@ aclnnStatus aclnnMhcPreSinkhorn(
       <tr>
         <td>needBackward（bool）</td>
         <td>输入</td>
-        <td>是否需要输出额外属性。</td>
-        <td>建议值为true。</td>
+        <td>是否输出反向计算所需的中间结果。</td>
+        <td>需要使用中间结果进行反向计算时，须设置为true。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -269,7 +269,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>hPre（aclTensor*）</td>
         <td>输出</td>
         <td>需要反向时输出，做完sigmoid计算之后的hPre矩阵。</td>
-        <td>当needBackward为false时，此输出无效。</td>
+        <td>不可传入nullptr。当needBackward为false时，输出内容无效，不保证被写入，不得读取或用于反向计算。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(bs, seq_len, n)<br>(t, n)</td>
@@ -279,7 +279,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>hcBeforeNorm（aclTensor*）</td>
         <td>输出</td>
         <td>需要反向时输出，x与phi矩阵乘的结果。</td>
-        <td>当needBackward为false时，此输出无效。</td>
+        <td>不可传入nullptr。当needBackward为false时，输出内容无效，不保证被写入，不得读取或用于反向计算。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(bs, seq_len, n*n + 2*n)<br>(t, n*n + 2*n)</td>
@@ -289,7 +289,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>invRms（aclTensor*）</td>
         <td>输出</td>
         <td>需要反向时输出，RmsNorm计算得到的1/r。</td>
-        <td>当needBackward为false时，此输出无效。</td>
+        <td>不可传入nullptr。当needBackward为false时，输出内容无效，不保证被写入，不得读取或用于反向计算。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(bs, seq_len, 1)<br>(t, 1)</td>
@@ -299,7 +299,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>sumOut（aclTensor*）</td>
         <td>输出</td>
         <td>需要反向时输出，每一次迭代的colSum/rowSum结果。</td>
-        <td>当needBackward为false时，此输出无效。</td>
+        <td>不可传入nullptr。当needBackward为false时，输出内容无效，不保证被写入，不得读取或用于反向计算。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(numIters * 2, bs, seq_len, n)<br>(numIters * 2, t, n)</td>
@@ -309,7 +309,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>normOut（aclTensor*）</td>
         <td>输出</td>
         <td>需要反向时输出，每一次colSum/rowSum迭代后的comb结果。</td>
-        <td>当needBackward为false时，此输出无效。</td>
+        <td>不可传入nullptr。当needBackward为false时，输出内容无效，不保证被写入，不得读取或用于反向计算。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(numIters * 2, bs, seq_len, n, n)<br>(numIters * 2, t, n, n)</td>
@@ -362,7 +362,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>传入参数是必选输入，输出或者必选属性，且是空指针。</td>
+      <td>传入参数是必选输入、输出或者必选属性，且是空指针。needBackward为false时，hPre、hcBeforeNorm、invRms、sumOut和normOut仍为必选输出，传入nullptr也会报此错误。</td>
     </tr>
     <tr>
       <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
