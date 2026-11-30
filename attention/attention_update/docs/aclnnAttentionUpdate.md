@@ -56,6 +56,8 @@ $$
 其中，P表示序列并行的并行度SP，`T = batch * seqLen * headNum`，`D = headDim`。两个输入的P、T必须一致；两种输入表示均支持P=1。
 
 首轴拼接输入的`lse`必须为连续FLOAT32 Tensor，`localOut`支持非连续Tensor。
+
+分片列表输入的`localOut`各分片数据类型必须一致，`out`的数据类型必须与`localOut`一致。
 输出`out`的shape为`[T,D]`；`updateType=1`时，`lseOut`的shape为`[T]`、数据类型为FLOAT32。
 
 ## 函数原型

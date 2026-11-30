@@ -70,7 +70,8 @@ static inline bool CheckNotNull(const aclTensorList* lse, const aclTensorList* l
     return true;
 }
 
-static inline bool CheckDtypeValid(const aclTensorList* lse, const aclTensorList* localOut, const aclTensor* out)
+static inline bool CheckDtypeValid(const aclTensorList* lse, const aclTensorList* localOut, const aclTensor* out,
+                                   const aclTensor* lseOut, int64_t updateType)
 {
     for (size_t i = 0; i < lse->Size(); i++) {
         if ((*lse)[i]->GetViewShape().GetShapeSize() != 0) {
@@ -79,10 +80,17 @@ static inline bool CheckDtypeValid(const aclTensorList* lse, const aclTensorList
     }
     for (size_t i = 0; i < localOut->Size(); i++) {
         if ((*localOut)[i]->GetViewShape().GetShapeSize() != 0) {
-            OP_CHECK_DTYPE_NOT_SUPPORT((*localOut)[i], ATTENTION_UPDATE_DTYPE_SUPPORT_LIST_LOCALOUT, return false);
+            if (i == 0) {
+                OP_CHECK_DTYPE_NOT_SUPPORT((*localOut)[i], ATTENTION_UPDATE_DTYPE_SUPPORT_LIST_LOCALOUT, return false);
+            } else {
+                OP_CHECK_DTYPE_NOT_SAME((*localOut)[i], (*localOut)[0], return false);
+            }
         }
     }
-    OP_CHECK_DTYPE_NOT_SUPPORT(out, ATTENTION_UPDATE_DTYPE_SUPPORT_LIST_LOCALOUT, return false);
+    OP_CHECK_DTYPE_NOT_SAME(out, (*localOut)[0], return false);
+    if (updateType == 1) {
+        OP_CHECK_DTYPE_NOT_SUPPORT(lseOut, ATTENTION_UPDATE_DTYPE_SUPPORT_LIST, return false);
+    }
 
     return true;
 }
@@ -376,13 +384,13 @@ static aclnnStatus CheckParams(const aclTensorList* lse, const aclTensorList* lo
     // 1. 检查参数是否为空指针
     CHECK_RET(CheckNotNull(lse, localOut, out), ACLNN_ERR_PARAM_NULLPTR);
 
-    // 2. 检查输入的数据类型是否在API支持的数据类型范围之内
-    CHECK_RET(CheckDtypeValid(lse, localOut, out), ACLNN_ERR_PARAM_INVALID);
-
-    // 2. 检查输入sp是否支持
+    // 2. 检查输入sp是否支持，确保类型检查可访问首个分片
     CHECK_RET(CheckSp(lse, localOut), ACLNN_ERR_PARAM_INVALID);
 
-    // 3. 检查self和out的shape是否一致
+    // 3. 检查输入输出的数据类型及其一致性
+    CHECK_RET(CheckDtypeValid(lse, localOut, out, lseOut, updateType), ACLNN_ERR_PARAM_INVALID);
+
+    // 4. 检查self和out的shape是否一致
     CHECK_RET(CheckShape(lse, localOut, out, lseOut, updateType), ACLNN_ERR_PARAM_INVALID);
 
     return ACLNN_SUCCESS;
@@ -458,11 +466,11 @@ static aclnnStatus CheckInputs(const aclTensor* lse, const aclTensor* go, int64_
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (lse->GetDataType() != DataType::DT_FLOAT || !IsOutputType(go->GetDataType()) ||
-        !IsOutputType(out->GetDataType()) ||
-        (Ops::Transformer::AclnnUtil::IsRegbase() && go->GetDataType() != out->GetDataType())) {
+        !IsOutputType(out->GetDataType())) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Unsupported dtype");
         return ACLNN_ERR_PARAM_INVALID;
     }
+    OP_CHECK_DTYPE_NOT_SAME(out, go, return ACLNN_ERR_PARAM_INVALID);
     if (updateType == 1 && (lseOut->GetDataType() != DataType::DT_FLOAT || lseOut->GetViewShape().GetDimNum() != 1 ||
                             lseOut->GetViewShape().GetDim(0) != t)) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "lseOut must have shape [T] and dtype float32");
