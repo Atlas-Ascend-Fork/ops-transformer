@@ -151,14 +151,20 @@ __aicore__ inline void MergeSparseSplitKV(uint32_t queryCount, uint32_t queryIdx
                 SetFlag<HardEvent::V_MTE2>(0);
                 WaitFlag<HardEvent::V_MTE2>(0);
             }
-            if constexpr (IsSameType<OUT_T, bfloat16_t>::value) {
-                Cast(result, accum, RoundMode::CAST_RINT, elements);
+            if constexpr (IsSameType<OUT_T, float>::value) {
+                SetFlag<HardEvent::V_MTE3>(0);
+                WaitFlag<HardEvent::V_MTE3>(0);
+                DataCopy(finalOut[(queryIdx * heads + head) * DIM], accum, elements);
             } else {
-                Cast(result, accum, RoundMode::CAST_ROUND, elements);
+                if constexpr (IsSameType<OUT_T, bfloat16_t>::value) {
+                    Cast(result, accum, RoundMode::CAST_RINT, elements);
+                } else {
+                    Cast(result, accum, RoundMode::CAST_ROUND, elements);
+                }
+                SetFlag<HardEvent::V_MTE3>(0);
+                WaitFlag<HardEvent::V_MTE3>(0);
+                DataCopy(finalOut[(queryIdx * heads + head) * DIM], result, elements);
             }
-            SetFlag<HardEvent::V_MTE3>(0);
-            WaitFlag<HardEvent::V_MTE3>(0);
-            DataCopy(finalOut[(queryIdx * heads + head) * DIM], result, elements);
             SetFlag<HardEvent::MTE3_V>(0);
             WaitFlag<HardEvent::MTE3_V>(0);
         }

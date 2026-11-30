@@ -198,6 +198,52 @@ TEST_F(SparseFlashAttentionProto, SparseFlashAttention_inferdtype)
     }
 }
 
+TEST_F(SparseFlashAttentionProto, SparseFlashAttention_inferdtype_output_dtype)
+{
+    auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(registry, nullptr);
+    auto impl = registry->GetOpImpl("SparseFlashAttention");
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->infer_datatype, nullptr);
+
+    for (const auto inputDtype : {ge::DT_FLOAT16, ge::DT_BF16}) {
+        for (const auto outputType : {ge::DT_UNDEFINED, ge::DT_FLOAT16, ge::DT_FLOAT, ge::DT_BF16}) {
+            ge::DataType inputType = inputDtype;
+            ge::DataType indicesType = ge::DT_INT32;
+            auto holder =
+                gert::InferDataTypeContextFaker()
+                    .NodeIoNum(9, 3)
+                    .NodeOutputTd(0, ge::FORMAT_ND, ge::FORMAT_ND)
+                    .NodeOutputTd(1, ge::FORMAT_ND, ge::FORMAT_ND)
+                    .NodeOutputTd(2, ge::FORMAT_ND, ge::FORMAT_ND)
+                    .InputDataTypes({&inputType, &inputType, &inputType, &indicesType, &indicesType, &indicesType,
+                                     &indicesType, &inputType, &inputType})
+                    .NodeAttrs({{"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(1.0f)},
+                                {"sparse_block_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                {"layout_query", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+                                {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+                                {"sparse_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+                                {"pre_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(INT64_MAX)},
+                                {"next_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(INT64_MAX)},
+                                {"attention_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+                                {"attention_out_dtype",
+                                 Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(outputType))}})
+                    .Build();
+            auto context = holder.GetContext<gert::InferDataTypeContext>();
+            ASSERT_NE(context, nullptr);
+            if (outputType != ge::DT_UNDEFINED && outputType != ge::DT_FLOAT && outputType != inputType) {
+                EXPECT_EQ(impl->infer_datatype(context), ge::GRAPH_FAILED);
+            } else {
+                EXPECT_EQ(impl->infer_datatype(context), ge::GRAPH_SUCCESS);
+                EXPECT_EQ(context->GetOutputDataType(0), outputType == ge::DT_FLOAT ? ge::DT_FLOAT : inputType);
+                EXPECT_EQ(context->GetOutputDataType(1), ge::DT_FLOAT);
+                EXPECT_EQ(context->GetOutputDataType(2), ge::DT_FLOAT);
+            }
+        }
+    }
+}
+
 // TND key with zero head num, expect failure
 TEST_F(SparseFlashAttentionProto, SparseFlashAttention_infershape_3)
 {

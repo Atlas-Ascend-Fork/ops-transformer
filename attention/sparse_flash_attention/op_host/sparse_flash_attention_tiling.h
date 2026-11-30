@@ -36,6 +36,8 @@ constexpr uint32_t ACT_SEQ_LEN_KV_INPUT_INDEX = 6;
 constexpr uint32_t QUERY_ROPE_INPUT_INDEX = 7;
 constexpr uint32_t KEY_ROPE_INPUT_INDEX = 8;
 constexpr uint32_t SINKS_INPUT_INDEX = 9;
+constexpr uint32_t CU_SEQ_LEN_Q_INPUT_INDEX = 10;
+constexpr uint32_t CU_SEQ_LEN_KV_INPUT_INDEX = 11;
 // Outputs Index
 constexpr uint32_t OUTPUT_INDEX = 0;
 constexpr uint32_t SOFTMAXMAX_INDEX = 1;
@@ -134,6 +136,8 @@ struct SFAParaInfo {
     SFAOptionalParaInfo queryRope = {nullptr, nullptr};
     SFAOptionalParaInfo keyRope = {nullptr, nullptr};
     SFAOptionalParaInfo sinks = {nullptr, nullptr};
+    SFAOptionalParaInfo cuSeqLengthsQ = {nullptr, nullptr};
+    SFAOptionalParaInfo cuSeqLengthsKV = {nullptr, nullptr};
     SFARequiredParaInfo attenOut = {nullptr, nullptr};
     SFARequiredParaInfo softmaxMax = {nullptr, nullptr};
     SFARequiredParaInfo softmaxSum = {nullptr, nullptr};

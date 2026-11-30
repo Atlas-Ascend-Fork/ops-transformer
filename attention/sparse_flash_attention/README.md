@@ -264,6 +264,21 @@
 </tbody>
 <tbody>
   <tr>
+    <td class="tg-9wq8">aclnn接口</td>
+    <td class="tg-0pky">
+    <a href="./examples/test_aclnn_sparse_flash_attention_v3.cpp">test_aclnn_sparse_flash_attention_v3
+    </a>
+    </td>
+    <td class="tg-lboi">
+    通过
+    <a href="./docs/aclnnSparseFlashAttentionV3.md">aclnnSparseFlashAttentionV3
+    </a>
+    接口方式调用算子
+    </td>
+  </tr>
+</tbody>
+<tbody>
+  <tr>
     <td class="tg-9wq8">图模式调用</td>
     <td class="tg-0pky">
     <a href="./examples/test_geir_sparse_flash_attention.cpp">test_geir_sparse_flash_attention

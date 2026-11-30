@@ -41,6 +41,8 @@ namespace ge {
  * @li query_rope: A tensor. The type support float16, bfloat16.
  * @li key_rope: A tensor. The type support float16, bfloat16.
  * @li sinks: A tensor. The type support float.
+ * @li cu_seq_lengths_query: An optional int32 tensor of TND query prefix boundaries, shape [B+1].
+ * @li cu_seq_lengths_kv: An optional int32 tensor of TND KV prefix boundaries, shape [B+1].
  *
  * @par Attributes:
  * @li scale_value: A float. A required attribute.
@@ -57,9 +59,11 @@ namespace ge {
  * @li next_tokens: An int. Next tokens. Default: 9223372036854775807.
  * @li attention_mode: An int. An optional attribute. Default: 0.
  * @li return_softmax_lse: A bool. An optional attribute. Default: false.
+ * @li attention_out_dtype: An int representing a GE data type. Default: DT_UNDEFINED (same as query).
+ * DT_FLOAT selects FP32 output; DT_FLOAT16/DT_BF16 must match query.
  *
  * @par Outputs:
- * @li attention_out: A matrix tensor. The type support float16, bfloat16.
+ * @li attention_out: A matrix tensor. The type supports float16, bfloat16 and float32.
  * @li softmax_max: A matrix tensor. The type support float32.
  * @li softmax_sum: A matrix tensor. The type support float32.
  */
@@ -78,7 +82,9 @@ REG_OP(SparseFlashAttention)
     .OPTIONAL_INPUT(query_rope, TensorType({DT_FLOAT16, DT_BF16}))
     .OPTIONAL_INPUT(key_rope, TensorType({DT_FLOAT16, DT_BF16}))
     .OPTIONAL_INPUT(sinks, TensorType({DT_FP32}))
-    .OUTPUT(attention_out, TensorType({DT_FLOAT16, DT_BF16}))
+    .OPTIONAL_INPUT(cu_seq_lengths_query, TensorType({DT_INT32}))
+    .OPTIONAL_INPUT(cu_seq_lengths_kv, TensorType({DT_INT32}))
+    .OUTPUT(attention_out, TensorType({DT_FLOAT16, DT_BF16, DT_FP32}))
     .OUTPUT(softmax_max, TensorType({DT_FP32}))
     .OUTPUT(softmax_sum, TensorType({DT_FP32}))
     .REQUIRED_ATTR(scale_value, Float)
@@ -90,6 +96,7 @@ REG_OP(SparseFlashAttention)
     .ATTR(next_tokens, Int, 9223372036854775807)
     .ATTR(attention_mode, Int, 0)
     .ATTR(return_softmax_lse, Bool, false)
+    .ATTR(attention_out_dtype, Int, DT_UNDEFINED)
     .OP_END_FACTORY_REG(SparseFlashAttention)
 #endif
 

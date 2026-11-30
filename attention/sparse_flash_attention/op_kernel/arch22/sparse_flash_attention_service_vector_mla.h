@@ -375,15 +375,20 @@ __aicore__ inline void SFAVectorService<SFAT>::MergeSplitKV(GlobalTensor<T>& par
     constexpr uint32_t chunkElements = AttentionCommon::SPLIT_KV_HEADS_PER_CHUNK * AttentionCommon::SPLIT_KV_HEAD_DIM;
     static_assert(chunkElements * sizeof(T) <= ConstInfo::SFA_BUFFER_BYTES_32K,
                   "Split-KV partial and accum each require a 32 KiB buffer");
-    static_assert(chunkElements * sizeof(OUT_T) <= ConstInfo::SFA_BUFFER_BYTES_8K * 2,
-                  "Split-KV result must fit in 16 KiB");
+    if constexpr (IsSameType<OUT_T, float>::value) {
+        static_assert(chunkElements * sizeof(OUT_T) <= ConstInfo::SFA_BUFFER_BYTES_32K,
+                      "Split-KV FP32 output must fit in the 32 KiB accumulator buffer");
+    } else {
+        static_assert(chunkElements * sizeof(OUT_T) <= ConstInfo::SFA_BUFFER_BYTES_8K * 2,
+                      "Split-KV converted output must fit in the 16 KiB result buffer");
+    }
     // UB 布局（float = 4 B；splitCount ≤ aicNum / queryRows，A2=24，按 48 上限算也够）：
     //   inputBuff1 64 KiB：前 32 KiB 存 max/sum/weight，后 32 KiB 预取下一分区的 FP32 partial 输出。
     //           统计量按 splitCount 动态分块，并按 8 个 float 对齐；两个 AIV 子核各负责一半 head。
     //   partialOutUb/accum = outputBuff1/tmpBuff1 各 32 KiB = 16 head × 512 × 4 B：一次处理 16 个 head 的 512 维输出
     //                      （512 是 head 维 D，不是 key 数；key 的份数由 splitCount 表示）
     //   work = outputBuff2 4 KiB = 2 行 × 128 个 float：max/sum 各一行，一行最多 128 个 head 的统计量，共 1 KiB
-    //   result = inputBuff2 16 KiB = 16 head × 512 × 2 B：一次处理 16 个 head 的 fp16/bf16 输出
+    //   FP32 输出直接从 accum 写回；result = inputBuff2 16 KiB 用于 fp16/bf16 输出转换
     const uint32_t queryCount =
         LAYOUT_T == SFA_LAYOUT::TND ? sfaVecConstInfo.qSeqSize : sfaVecConstInfo.batchSize * sfaVecConstInfo.qSeqSize;
     AttentionCommon::MergeSparseSplitKV<true, TEMPLATE_MODE == C_TEMPLATE>(
@@ -1352,7 +1357,9 @@ __aicore__ inline void SFAVectorService<SFAT>::Bmm2CastAndCopyOut(const RunInfo&
     }
     LocalTensor<OUT_T> tmpBmm2ResCastTensor = outputBuff1.Get<OUT_T>();
     WaitFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
-    if constexpr (IsSameType<OUT_T, bfloat16_t>::value) { // bf16 采取四舍六入五成双模式
+    if constexpr (IsSameType<OUT_T, float>::value) {
+        DataCopy(tmpBmm2ResCastTensor, sfaBmm2ResultUb, sfaDealRows * sfaColumns);
+    } else if constexpr (IsSameType<OUT_T, bfloat16_t>::value) { // bf16 采取四舍六入五成双模式
         Cast(tmpBmm2ResCastTensor, sfaBmm2ResultUb, AscendC::RoundMode::CAST_RINT, sfaDealRows * sfaColumns);
     } else {
         Cast(tmpBmm2ResCastTensor, sfaBmm2ResultUb, AscendC::RoundMode::CAST_ROUND, sfaDealRows * sfaColumns);

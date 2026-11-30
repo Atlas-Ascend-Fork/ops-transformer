@@ -35,6 +35,7 @@ constexpr uint32_t DIM_INDEX_2 = 2;
 constexpr uint32_t DIM_INDEX_3 = 3;
 constexpr uint32_t LAYOUT_KEY_ATTR_INDEX = 3;
 constexpr uint32_t RETURN_SOFTMAX_LSE_INDEX = 8;
+constexpr uint32_t ATTENTION_OUT_DTYPE_INDEX = 9;
 
 constexpr uint32_t OUTPUT_INDEX_0 = 0;
 constexpr uint32_t OUTPUT_INDEX_1 = 1;
@@ -173,7 +174,22 @@ ge::graphStatus InferDataTypeSparseFlashAttention(gert::InferDataTypeContext* co
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("SparseFlashAttention", "context", "InferShapeContext is nullptr"),
         return ge::GRAPH_FAILED);
     const auto inputDataType = context->GetInputDataType(QUERY_INPUT_INDEX);
-    context->SetOutputDataType(OUTPUT_INDEX_0, inputDataType);
+    const auto* attrs = context->GetAttrs();
+    const int64_t* outputDtype = (attrs != nullptr && attrs->GetAttrNum() > ATTENTION_OUT_DTYPE_INDEX) ?
+                                     attrs->GetAttrPointer<int64_t>(ATTENTION_OUT_DTYPE_INDEX) :
+                                     nullptr;
+    ge::DataType resultType = inputDataType;
+    if (outputDtype != nullptr && *outputDtype != static_cast<int64_t>(ge::DT_UNDEFINED)) {
+        OP_CHECK_IF(
+            *outputDtype != static_cast<int64_t>(ge::DT_FLOAT) && *outputDtype != static_cast<int64_t>(inputDataType),
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("SparseFlashAttention", "attention_out_dtype",
+                                                  std::to_string(*outputDtype),
+                                                  "expected query dtype " + std::to_string(inputDataType) +
+                                                      " or FP32 dtype " + std::to_string(ge::DT_FLOAT)),
+            return ge::GRAPH_FAILED);
+        resultType = static_cast<ge::DataType>(*outputDtype);
+    }
+    context->SetOutputDataType(OUTPUT_INDEX_0, resultType);
     context->SetOutputDataType(OUTPUT_INDEX_1, ge::DT_FLOAT);
     context->SetOutputDataType(OUTPUT_INDEX_2, ge::DT_FLOAT);
     return ge::GRAPH_SUCCESS;

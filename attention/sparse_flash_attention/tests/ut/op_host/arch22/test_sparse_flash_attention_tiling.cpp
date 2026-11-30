@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
+
 #include "register/tilingdata_base.h"
 #include "../../../../op_host/sparse_flash_attention_tiling.h"
 using namespace std;
@@ -1363,6 +1364,68 @@ TEST_F(SparseFlashAttentionTiling, SplitKvNativeLayoutsUseTotalQueryCount)
                 ASSERT_TRUE(ExecuteTiling(para, info)) << queryLayout << "/" << kvLayout;
                 EXPECT_EQ(info.tilingKey & 1, totalQueries <= 12);
                 EXPECT_EQ(info.blockNum, totalQueries <= 4 ? totalQueries * 4 : 24);
+                if (!bsnd && queriesPerBatch == 1 && !returnLse) {
+                    int32_t cuQ[] = {0, 1, 2};
+                    int32_t cuKV[] = {0, kvLength, batchCount * kvLength};
+                    auto v3 = para;
+                    v3.inputTensorDesc_[5].shape_ = gert::StorageShape{};
+                    v3.inputTensorDesc_.emplace_back(gert::StorageShape{}, ge::DT_FLOAT, ge::FORMAT_ND); // sinks
+                    v3.inputTensorDesc_.emplace_back(gert::StorageShape{{3}, {3}}, ge::DT_INT32, ge::FORMAT_ND, true,
+                                                     cuQ);
+                    if (kvLayout == "TND") {
+                        v3.inputTensorDesc_[6].shape_ = gert::StorageShape{};
+                        v3.inputTensorDesc_.emplace_back(gert::StorageShape{{3}, {3}}, ge::DT_INT32, ge::FORMAT_ND,
+                                                         true, cuKV);
+                    } else {
+                        v3.inputTensorDesc_.emplace_back(gert::StorageShape{}, ge::DT_INT32, ge::FORMAT_ND);
+                    }
+                    TilingInfo v3Info;
+                    ASSERT_TRUE(ExecuteTiling(v3, v3Info)) << queryLayout << "/" << kvLayout;
+                    EXPECT_EQ(v3Info.tilingKey, info.tilingKey);
+                    EXPECT_EQ(v3Info.blockNum, info.blockNum);
+                    // With cu boundaries, the optional actual lengths are per-batch used lengths.
+                    int32_t usedQ[] = {1, 1};
+                    int32_t usedKV[] = {kvLength, kvLength};
+                    auto both = v3;
+                    both.inputTensorDesc_[5] = para.inputTensorDesc_[5];
+                    both.inputTensorDesc_[5].constValue_ = usedQ;
+                    if (kvLayout == "TND") {
+                        both.inputTensorDesc_[6] = para.inputTensorDesc_[6];
+                        both.inputTensorDesc_[6].constValue_ = usedKV;
+                    }
+                    TilingInfo bothInfo;
+                    EXPECT_TRUE(ExecuteTiling(both, bothInfo));
+                    EXPECT_EQ(bothInfo.tilingKey & 1, 1);
+                    // V3 must retain the legacy small-block template for both TND and PA layouts.
+                    constexpr uint64_t templateModeMask = 1ULL << 10;
+                    for (int64_t sparseBlockSize : {1, 2, 4, 8}) {
+                        auto withBlockSize = both;
+                        withBlockSize.attrs_[1].attr_ =
+                            Ops::Transformer::AnyValue::CreateFrom<int64_t>(sparseBlockSize);
+                        TilingInfo blockInfo;
+                        ASSERT_TRUE(ExecuteTiling(withBlockSize, blockInfo)) << sparseBlockSize;
+                        EXPECT_EQ((blockInfo.tilingKey & templateModeMask) != 0, sparseBlockSize <= 4)
+                            << queryLayout << "/" << kvLayout << ", sparse block size " << sparseBlockSize;
+                    }
+                    TilingInfo rejected;
+                    auto invalidQShape = both;
+                    invalidQShape.inputTensorDesc_[5].shape_ = gert::StorageShape{{3}, {3}};
+                    EXPECT_FALSE(ExecuteTiling(invalidQShape, rejected));
+                    auto invalidQType = both;
+                    invalidQType.inputTensorDesc_[5].dtype_ = ge::DT_INT64;
+                    EXPECT_FALSE(ExecuteTiling(invalidQType, rejected));
+                    if (kvLayout == "TND") {
+                        auto mismatched = v3;
+                        mismatched.inputTensorDesc_[11].shape_ = gert::StorageShape{{2}, {2}};
+                        EXPECT_FALSE(ExecuteTiling(mismatched, rejected));
+                        auto invalidKVShape = both;
+                        invalidKVShape.inputTensorDesc_[6].shape_ = gert::StorageShape{{3}, {3}};
+                        EXPECT_FALSE(ExecuteTiling(invalidKVShape, rejected));
+                        auto invalidKVType = both;
+                        invalidKVType.inputTensorDesc_[6].dtype_ = ge::DT_INT64;
+                        EXPECT_FALSE(ExecuteTiling(invalidKVType, rejected));
+                    }
+                }
                 if (!page && !returnLse && queriesPerBatch == 1) {
                     auto emptyKv = para;
                     const gert::StorageShape emptyKvShape =

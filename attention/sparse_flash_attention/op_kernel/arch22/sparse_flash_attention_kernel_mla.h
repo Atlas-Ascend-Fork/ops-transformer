@@ -67,7 +67,8 @@ public:
     __aicore__ inline SparseFlashAttentionMla(){};
     __aicore__ inline void Init(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value,
                                 __gm__ uint8_t* sparseIndices, __gm__ uint8_t* actualSeqLengthsQ,
-                                __gm__ uint8_t* actualSeqLengths, __gm__ uint8_t* blockTable, __gm__ uint8_t* queryRope,
+                                __gm__ uint8_t* actualSeqLengths, __gm__ uint8_t* cuSeqLengthsQ,
+                                __gm__ uint8_t* cuSeqLengthsKV, __gm__ uint8_t* blockTable, __gm__ uint8_t* queryRope,
                                 __gm__ uint8_t* keyRope, __gm__ uint8_t* attentionOut, __gm__ uint8_t* softmaxMax,
                                 __gm__ uint8_t* softmaxSum, __gm__ uint8_t* workspace,
                                 const SparseFlashAttentionTilingDataMla* __restrict tiling, __gm__ uint8_t* gmTiling,
@@ -160,6 +161,10 @@ private:
 
     GlobalTensor<int32_t> actualSeqLengthsQGm;
     GlobalTensor<int32_t> actualSeqLengthsKVGm;
+    GlobalTensor<int32_t> usedSeqLengthsQGm;
+    GlobalTensor<int32_t> usedSeqLengthsKVGm;
+    bool hasUsedSeqLengthsQ = false;
+    bool hasUsedSeqLengthsKV = false;
 
     // workspace
     GlobalTensor<MM1_OUT_T> mm1ResGm;
@@ -380,6 +385,9 @@ template <typename SFAT>
 __aicore__ inline uint32_t SparseFlashAttentionMla<SFAT>::GetActualSeqLenKV(uint32_t bIdx)
 {
     if constexpr (KV_LAYOUT_T == SFA_LAYOUT::TND) {
+        if (hasUsedSeqLengthsKV) {
+            return usedSeqLengthsKVGm.GetValue(bIdx);
+        }
         if (bIdx > 0) {
             return actualSeqLengthsKVGm.GetValue(bIdx) - actualSeqLengthsKVGm.GetValue(bIdx - 1);
         } else if (bIdx == 0) {
@@ -448,10 +456,10 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::UpdateInner(uint32_t& s2En
 template <typename SFAT>
 __aicore__ inline void SparseFlashAttentionMla<SFAT>::Init(
     __gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value, __gm__ uint8_t* sparseIndices,
-    __gm__ uint8_t* actualSeqLengthsQ, __gm__ uint8_t* actualSeqLengths, __gm__ uint8_t* blockTable,
-    __gm__ uint8_t* queryRope, __gm__ uint8_t* keyRope, __gm__ uint8_t* attentionOut, __gm__ uint8_t* softmaxMax,
-    __gm__ uint8_t* softmaxSum, __gm__ uint8_t* workspace, const SparseFlashAttentionTilingDataMla* __restrict tiling,
-    __gm__ uint8_t* gmTiling, TPipe* tPipe)
+    __gm__ uint8_t* actualSeqLengthsQ, __gm__ uint8_t* actualSeqLengths, __gm__ uint8_t* cuSeqLengthsQ,
+    __gm__ uint8_t* cuSeqLengthsKV, __gm__ uint8_t* blockTable, __gm__ uint8_t* queryRope, __gm__ uint8_t* keyRope,
+    __gm__ uint8_t* attentionOut, __gm__ uint8_t* softmaxMax, __gm__ uint8_t* softmaxSum, __gm__ uint8_t* workspace,
+    const SparseFlashAttentionTilingDataMla* __restrict tiling, __gm__ uint8_t* gmTiling, TPipe* tPipe)
 {
     if ASCEND_IS_AIV {
         tmpBlockIdx = GetBlockIdx(); // vec:0-47
@@ -465,6 +473,24 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::Init(
     tilingData = tiling;
 
     InitTilingData();
+    // With cu, use its cumulative ends as storage boundaries and actual, when
+    // present, as per-batch used lengths. Without cu, preserve the legacy
+    // layout-specific actual semantics: cumulative ends for TND and per-batch
+    // lengths for BSND/PA_BSND.
+    if (cuSeqLengthsQ != nullptr) {
+        if (actualSeqLengthsQ != nullptr) {
+            usedSeqLengthsQGm.SetGlobalBuffer((__gm__ int32_t*)actualSeqLengthsQ);
+            hasUsedSeqLengthsQ = true;
+        }
+        actualSeqLengthsQ = cuSeqLengthsQ + sizeof(int32_t);
+    }
+    if (cuSeqLengthsKV != nullptr) {
+        if (actualSeqLengths != nullptr) {
+            usedSeqLengthsKVGm.SetGlobalBuffer((__gm__ int32_t*)actualSeqLengths);
+            hasUsedSeqLengthsKV = true;
+        }
+        actualSeqLengths = cuSeqLengthsKV + sizeof(int32_t);
+    }
     InitActualSeqLen(actualSeqLengthsQ, actualSeqLengths);
 
     // 初始化计算参数
@@ -688,7 +714,9 @@ template <typename SFAT>
 __aicore__ inline bool SparseFlashAttentionMla<SFAT>::IsSplitKVQueryVisible()
 {
     if constexpr (LAYOUT_T == SFA_LAYOUT::TND) {
-        return splitQueryIdx < actualSeqLengthsQGm.GetValue(sfaKernelConstInfo.batchSize - 1);
+        return splitQueryIdx < actualSeqLengthsQGm.GetValue(sfaKernelConstInfo.batchSize - 1) &&
+               sfaKernelConstInfo.gS1Start <
+                   GetBalanceActualSeqLengths(actualSeqLengthsQGm, sfaKernelConstInfo.bN2Start);
     } else {
         return sfaKernelConstInfo.gS1Start <
                GetBalanceActualSeqLengths(actualSeqLengthsQGm, sfaKernelConstInfo.bN2Start);
@@ -1185,6 +1213,9 @@ __aicore__ inline uint64_t SparseFlashAttentionMla<SFAT>::GetBalanceActualSeqLen
     GlobalTensor<int32_t>& actualSeqLengths, uint32_t bIdx)
 {
     if constexpr (LAYOUT_T == SFA_LAYOUT::TND) {
+        if (hasUsedSeqLengthsQ) {
+            return usedSeqLengthsQGm.GetValue(bIdx);
+        }
         if (bIdx > 0) {
             return actualSeqLengths.GetValue(bIdx) - actualSeqLengths.GetValue(bIdx - 1);
         } else if (bIdx == 0) {

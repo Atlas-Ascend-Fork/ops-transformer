@@ -9,20 +9,39 @@
  */
 
 #include <memory>
+#include <type_traits>
+#include <utility>
 #include <vector>
 #include <array>
 #include <cstdint>
 #include <dlfcn.h>
 #include "acl/acl.h"
 #include "gtest/gtest.h"
+#include "graph/types.h"
 #include "../../../op_host/op_api/aclnn_sparse_flash_attention.h"
 #include "../../../op_host/op_api/aclnn_sparse_flash_attention_v2.h"
+#include "../../../op_host/op_api/aclnn_sparse_flash_attention_v3.h"
 #include "op_api_ut_common/tensor_desc.h"
 #include "opdev/platform.h"
 using namespace std;
 using namespace op;
 
 namespace {
+using SfaV1WorkspaceSignature = aclnnStatus (*)(const aclTensor*, const aclTensor*, const aclTensor*, const aclTensor*,
+                                                const aclTensor*, const aclTensor*, const aclTensor*, const aclTensor*,
+                                                const aclTensor*, double, int64_t, char*, char*, int64_t, int64_t,
+                                                int64_t, int64_t, bool, const aclTensor*, const aclTensor*,
+                                                const aclTensor*, uint64_t*, aclOpExecutor**);
+using SfaV2WorkspaceSignature = aclnnStatus (*)(const aclTensor*, const aclTensor*, const aclTensor*, const aclTensor*,
+                                                const aclTensor*, const aclTensor*, const aclTensor*, const aclTensor*,
+                                                const aclTensor*, const aclTensor*, double, int64_t, char*, char*,
+                                                int64_t, int64_t, int64_t, int64_t, bool, const aclTensor*,
+                                                const aclTensor*, const aclTensor*, uint64_t*, aclOpExecutor**);
+static_assert(std::is_same<decltype(&aclnnSparseFlashAttentionGetWorkspaceSize), SfaV1WorkspaceSignature>::value,
+              "SparseFlashAttention V1 ABI changed");
+static_assert(std::is_same<decltype(&aclnnSparseFlashAttentionV2GetWorkspaceSize), SfaV2WorkspaceSignature>::value,
+              "SparseFlashAttention V2 ABI changed");
+
 void DestroyAclTensor(aclTensor* tensor)
 {
     Release(tensor);
@@ -42,6 +61,104 @@ protected:
         cout << "sparse_flash_attention_opapi_ut TearDown" << endl;
     }
 };
+
+TEST_F(sparse_flash_attention_opapi_ut, v3_rejects_cu_for_paged_kv)
+{
+    char tnd[] = "TND";
+    char paged[] = "PA_BSND";
+    auto length = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
+        TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    auto ret = aclnnSparseFlashAttentionV3GetWorkspaceSize(nullptr, nullptr, nullptr, nullptr, length.get(), nullptr,
+                                                           nullptr, length.get(), length.get(), nullptr, nullptr,
+                                                           nullptr, 1.0, 1, tnd, paged, 0, INT64_MAX, INT64_MAX, 2,
+                                                           false, nullptr, nullptr, nullptr, &workspaceSize, &executor);
+    EXPECT_EQ(ret, ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor, nullptr);
+}
+
+TEST_F(sparse_flash_attention_opapi_ut, v3_rejects_cu_for_bsnd)
+{
+    char bsnd[] = "BSND";
+    auto length = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
+        TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    auto ret = aclnnSparseFlashAttentionV3GetWorkspaceSize(
+        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, length.get(), nullptr, nullptr, nullptr, nullptr,
+        1.0, 1, bsnd, bsnd, 0, INT64_MAX, INT64_MAX, 2, false, nullptr, nullptr, nullptr, &workspaceSize, &executor);
+    EXPECT_EQ(ret, ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor, nullptr);
+}
+
+TEST_F(sparse_flash_attention_opapi_ut, v3_rejects_paged_without_actual_kv)
+{
+    char tnd[] = "TND";
+    char paged[] = "PA_BSND";
+    auto cuQ = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
+        TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    auto ret = aclnnSparseFlashAttentionV3GetWorkspaceSize(
+        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, cuQ.get(), nullptr, nullptr, nullptr, nullptr,
+        1.0, 1, tnd, paged, 0, INT64_MAX, INT64_MAX, 2, false, nullptr, nullptr, nullptr, &workspaceSize, &executor);
+    EXPECT_EQ(ret, ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor, nullptr);
+}
+
+TEST_F(sparse_flash_attention_opapi_ut, v3_null_softmax_outputs_preserve_error_codes)
+{
+    char bsnd[] = "BSND";
+    auto softmax = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
+        TensorDesc({1}, ACL_FLOAT, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
+    ASSERT_TRUE(softmax != nullptr);
+    const vector<pair<const aclTensor*, const aclTensor*>> missingOutputs = {
+        {nullptr, nullptr}, {nullptr, softmax.get()}, {softmax.get(), nullptr}};
+    for (bool returnLse : {false, true}) {
+        for (const auto& outputs : missingOutputs) {
+            uint64_t workspaceSize = 0;
+            aclOpExecutor* executor = nullptr;
+            auto ret = aclnnSparseFlashAttentionV3GetWorkspaceSize(
+                nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                nullptr, 1.0, 1, bsnd, bsnd, 0, INT64_MAX, INT64_MAX, 2, returnLse, nullptr, outputs.first,
+                outputs.second, &workspaceSize, &executor);
+            EXPECT_EQ(ret, returnLse ? ACLNN_ERR_PARAM_NULLPTR : static_cast<aclnnStatus>(ge::GRAPH_FAILED));
+            EXPECT_EQ(executor, nullptr);
+        }
+    }
+}
+
+// A5 must reject the V3 entry before creating an executor.
+TEST_F(sparse_flash_attention_opapi_ut, a5_rejects_v3)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    char tnd[] = "TND";
+    auto q = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
+        TensorDesc({1, 16, 512}, ACL_FLOAT16, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
+    auto k = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
+        TensorDesc({128, 1, 512}, ACL_FLOAT16, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
+    auto indices = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
+        TensorDesc({1, 1, 128}, ACL_INT32, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
+    auto lengths = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
+        TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
+    auto out = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
+        TensorDesc({1, 16, 512}, ACL_FLOAT16, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
+    auto max = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
+        TensorDesc({0}, ACL_FLOAT, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
+    auto sum = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
+        TensorDesc({0}, ACL_FLOAT, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    auto ret = aclnnSparseFlashAttentionV3GetWorkspaceSize(
+        q.get(), k.get(), k.get(), indices.get(), nullptr, lengths.get(), lengths.get(), nullptr, nullptr, nullptr,
+        nullptr, nullptr, 1.0, 1, tnd, tnd, 0, INT64_MAX, INT64_MAX, 2, false, out.get(), max.get(), sum.get(),
+        &workspaceSize, &executor);
+    EXPECT_EQ(ret, ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor, nullptr);
+
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+}
 
 // Missing lse outputs
 TEST_F(sparse_flash_attention_opapi_ut, sparse_flash_attention_aclnn_0)

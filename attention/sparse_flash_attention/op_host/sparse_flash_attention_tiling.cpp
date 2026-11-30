@@ -67,7 +67,7 @@ const std::map<std::string, std::vector<ge::DataType>> DTYPE_SUPPORT_MAP = {
     {VALUE_NAME, {ge::DT_FLOAT16, ge::DT_BF16}},
     {QUERY_ROPE_NAME, {ge::DT_FLOAT16, ge::DT_BF16}},
     {KEY_ROPE_NAME, {ge::DT_FLOAT16, ge::DT_BF16}},
-    {ATTEN_OUT_NAME, {ge::DT_FLOAT16, ge::DT_BF16}},
+    {ATTEN_OUT_NAME, {ge::DT_FLOAT16, ge::DT_BF16, ge::DT_FLOAT}},
     {SOFTMAX_MAX_NAME, {ge::DT_FLOAT}},
     {SOFTMAX_SUM_NAME, {ge::DT_FLOAT}},
     {SINKS_NAME, {ge::DT_FLOAT}},
@@ -1201,9 +1201,19 @@ ge::graphStatus SFATilingCheck::CheckSinks() const
 
 ge::graphStatus SFATilingCheck::CheckAttenOut()
 {
-    if (ge::GRAPH_SUCCESS !=
-            CheckDTypeConsistency(opParamInfo_.attenOut.desc->GetDataType(), inputQType_, ATTEN_OUT_NAME) ||
-        ge::GRAPH_SUCCESS != CheckAttenOutShape() || ge::GRAPH_SUCCESS != CheckSoftmaxMaxShape() ||
+    const auto outputType = opParamInfo_.attenOut.desc->GetDataType();
+    OP_CHECK_IF(
+        outputType == ge::DT_FLOAT && (isA5_ || isA6_),
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            opName_, "attention_out", std::to_string(outputType),
+            "FP32 output is supported on Atlas A2/A3; the current platform is " + std::string(isA5_ ? "A5" : "A6")),
+        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(outputType != inputQType_ && outputType != ge::DT_FLOAT,
+                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName_, "attention_out", std::to_string(outputType),
+                                                      "expected query dtype " + std::to_string(inputQType_) +
+                                                          " or FP32 dtype " + std::to_string(ge::DT_FLOAT)),
+                return ge::GRAPH_FAILED);
+    if (ge::GRAPH_SUCCESS != CheckAttenOutShape() || ge::GRAPH_SUCCESS != CheckSoftmaxMaxShape() ||
         ge::GRAPH_SUCCESS != CheckSoftmaxSumShape()) {
         return ge::GRAPH_FAILED;
     }
@@ -1387,11 +1397,12 @@ ge::graphStatus SFATilingCheck::CheckActualSeqLensQDType()
             "Actual_seq_lengths_query is not empty, but the desc ofactual_seq_lengths_query is nullptr");
         return ge::GRAPH_FAILED;
     }
-    if (opParamInfo_.actualSeqLengthsQ.desc->GetDataType() != ge::DT_INT32) {
+    const auto dtype = opParamInfo_.actualSeqLengthsQ.desc->GetDataType();
+    if (dtype != ge::DT_INT32) {
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
             opName_, "actual_seq_lengths_query",
             SFADataTypeToSerialString(opParamInfo_.actualSeqLengthsQ.desc->GetDataType()).c_str(),
-            "The dtype of actual_seq_lengths_query must be DT_INT32");
+            "The dtype of query sequence lengths must be DT_INT32");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -1407,10 +1418,18 @@ ge::graphStatus SFATilingCheck::CheckActualSeqLensQShape()
                                opName_) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    if (sfaShapeSize != bSize_) {
+    const int64_t expectedSize = static_cast<int64_t>(bSize_) + (opParamInfo_.cuSeqLengthsQ.tensor != nullptr ? 1 : 0);
+    if (opParamInfo_.cuSeqLengthsQ.tensor != nullptr &&
+        opParamInfo_.cuSeqLengthsQ.tensor->GetStorageShape().GetDimNum() != 1) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM(opName_, "cu_seq_lengths_query",
+                                     std::to_string(opParamInfo_.cuSeqLengthsQ.tensor->GetStorageShape().GetDimNum()),
+                                     "1");
+        return ge::GRAPH_FAILED;
+    }
+    if (sfaShapeSize != expectedSize) {
         OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
             opName_, "actual_seq_lengths_query", std::to_string(sfaShapeSize),
-            "The shape size of actual_seq_lengths_query should be equal to batch size " + std::to_string(bSize_));
+            "The shape size of actual_seq_lengths_query should be " + std::to_string(expectedSize));
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -1441,11 +1460,12 @@ ge::graphStatus SFATilingCheck::CheckActualSeqLensDType()
             "Actual_seq_lengths_kv is not empty, but the dtype of actual_seq_lengths_kv is nullptr");
         return ge::GRAPH_FAILED;
     }
-    if (opParamInfo_.actualSeqLengths.desc->GetDataType() != ge::DT_INT32) {
+    const auto dtype = opParamInfo_.actualSeqLengths.desc->GetDataType();
+    if (dtype != ge::DT_INT32) {
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
             opName_, "actual_seq_lengths_kv",
             SFADataTypeToSerialString(opParamInfo_.actualSeqLengths.desc->GetDataType()).c_str(),
-            "The dtype of actual_seq_lengths_kv must be DT_INT32");
+            "The dtype of KV sequence lengths must be DT_INT32");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -1461,10 +1481,18 @@ ge::graphStatus SFATilingCheck::CheckActualSeqLensShape()
                                opName_) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    if (sfaShapeSizeKv != bSize_) {
+    const int64_t expectedSize = static_cast<int64_t>(bSize_) + (opParamInfo_.cuSeqLengthsKV.tensor != nullptr ? 1 : 0);
+    if (opParamInfo_.cuSeqLengthsKV.tensor != nullptr &&
+        opParamInfo_.cuSeqLengthsKV.tensor->GetStorageShape().GetDimNum() != 1) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM(opName_, "cu_seq_lengths_kv",
+                                     std::to_string(opParamInfo_.cuSeqLengthsKV.tensor->GetStorageShape().GetDimNum()),
+                                     "1");
+        return ge::GRAPH_FAILED;
+    }
+    if (sfaShapeSizeKv != expectedSize) {
         OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
             opName_, "actual_seq_lengths_kv", std::to_string(sfaShapeSizeKv),
-            "The shape size of actual_seq_lengths_kv should be equal to batch size " + std::to_string(bSize_));
+            "The shape size of actual_seq_lengths_kv should be " + std::to_string(expectedSize));
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -1840,7 +1868,25 @@ ge::graphStatus SFAInfoParser::CheckRequiredParaExistence() const
 
 ge::graphStatus SFAInfoParser::GetActualSeqLenQSize(int64_t& size)
 {
-    return SFAGetActualSeqLenSize(size, opParamInfo_.actualSeqLengthsQ.tensor, "actual_seq_lengths_query", opName_);
+    if (SFAGetActualSeqLenSize(size, opParamInfo_.actualSeqLengthsQ.tensor, "actual_seq_lengths_query", opName_) !=
+        ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (opParamInfo_.actualSeqLengthsQ.desc == nullptr) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName_, "actual_seq_lengths_query descriptor",
+                                                 "actual value is null; a non-null descriptor is required");
+        return ge::GRAPH_FAILED;
+    }
+    if (opParamInfo_.cuSeqLengthsQ.tensor != nullptr) {
+        --size;
+        if (size <= 0) {
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                opName_, "cu_seq_lengths_query", std::to_string(size + 1),
+                "expected at least 2 elements, representing B+1 boundaries with B > 0");
+            return ge::GRAPH_FAILED;
+        }
+    }
+    return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus SFAInfoParser::GetOpName()
@@ -1900,6 +1946,10 @@ void SFAInfoParser::GetOptionalInputParaInfo()
     opParamInfo_.keyRope.desc = context_->GetOptionalInputDesc(KEY_ROPE_INPUT_INDEX);
     opParamInfo_.sinks.tensor = context_->GetOptionalInputTensor(SINKS_INPUT_INDEX);
     opParamInfo_.sinks.desc = context_->GetOptionalInputDesc(SINKS_INPUT_INDEX);
+    opParamInfo_.cuSeqLengthsQ.tensor = context_->GetOptionalInputTensor(CU_SEQ_LEN_Q_INPUT_INDEX);
+    opParamInfo_.cuSeqLengthsQ.desc = context_->GetOptionalInputDesc(CU_SEQ_LEN_Q_INPUT_INDEX);
+    opParamInfo_.cuSeqLengthsKV.tensor = context_->GetOptionalInputTensor(CU_SEQ_LEN_KV_INPUT_INDEX);
+    opParamInfo_.cuSeqLengthsKV.desc = context_->GetOptionalInputDesc(CU_SEQ_LEN_KV_INPUT_INDEX);
 }
 
 void SFAInfoParser::GetInputParaInfo()
@@ -1952,6 +2002,71 @@ ge::graphStatus SFAInfoParser::GetAttrParaInfo()
     return ge::GRAPH_SUCCESS;
 }
 
+// When both inputs are present, cu contains B+1 storage boundaries and actual contains B used lengths.
+static ge::graphStatus ValidateUsedLengthsAgainstCu(const SFAOptionalParaInfo& cu, const SFAOptionalParaInfo& actual,
+                                                    const char* name, const char* opName)
+{
+    // B >= 1 needs a start and an end boundary; cu has one extra element compared with actual.
+    constexpr int MIN_CU_BOUNDARY_COUNT = 2;
+    constexpr int CU_BOUNDARY_EXTRA_COUNT = 1;
+    if (cu.tensor == nullptr || actual.tensor == nullptr) {
+        return ge::GRAPH_SUCCESS;
+    }
+    if (actual.desc == nullptr || actual.desc->GetDataType() != ge::DT_INT32 ||
+        actual.tensor->GetStorageShape().GetDimNum() != 1 || cu.tensor->GetStorageShape().GetDimNum() != 1 ||
+        cu.tensor->GetShapeSize() < MIN_CU_BOUNDARY_COUNT ||
+        actual.tensor->GetShapeSize() != cu.tensor->GetShapeSize() - CU_BOUNDARY_EXTRA_COUNT) {
+        const std::string actualDtype =
+            actual.desc == nullptr ? "null descriptor" : std::to_string(actual.desc->GetDataType());
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            opName, name,
+            "actual dtype=" + actualDtype + ", rank=" + std::to_string(actual.tensor->GetStorageShape().GetDimNum()) +
+                ", size=" + std::to_string(actual.tensor->GetShapeSize()) +
+                "; cu rank=" + std::to_string(cu.tensor->GetStorageShape().GetDimNum()) +
+                ", size=" + std::to_string(cu.tensor->GetShapeSize()) + "; expected INT32 dtype " +
+                std::to_string(ge::DT_INT32) + ", both ranks 1, cu size >= 2, and actual size = cu size - 1");
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+// For tiling, select cu as the sequence boundary source; the kernel still receives the original inputs separately.
+static ge::graphStatus SelectCumulativeSequenceBoundaries(SFAParaInfo& params, NpuArch npuArch, const char* opName)
+{
+    if (npuArch != NpuArch::DAV_2201 &&
+        (params.cuSeqLengthsQ.tensor != nullptr || params.cuSeqLengthsKV.tensor != nullptr)) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            opName, "cu_seq_lengths_query/cu_seq_lengths_kv",
+            "current NPU architecture=" + std::to_string(static_cast<int>(npuArch)) +
+                "; expected DAV_2201 (Atlas A2/A3)");
+        return ge::GRAPH_FAILED;
+    }
+    if (ValidateUsedLengthsAgainstCu(params.cuSeqLengthsQ, params.actualSeqLengthsQ, "actual_seq_lengths_query",
+                                     opName) != ge::GRAPH_SUCCESS ||
+        ValidateUsedLengthsAgainstCu(params.cuSeqLengthsKV, params.actualSeqLengths, "actual_seq_lengths_kv", opName) !=
+            ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (params.cuSeqLengthsQ.tensor != nullptr) {
+        if (params.layoutQuery == nullptr || std::string(params.layoutQuery) != "TND") {
+            OP_LOGE_FOR_INVALID_VALUE(opName, "layout_query",
+                                      params.layoutQuery == nullptr ? "null" : params.layoutQuery,
+                                      "TND when cu_seq_lengths_query is provided");
+            return ge::GRAPH_FAILED;
+        }
+        params.actualSeqLengthsQ = params.cuSeqLengthsQ;
+    }
+    if (params.cuSeqLengthsKV.tensor != nullptr) {
+        if (params.layoutKV == nullptr || std::string(params.layoutKV) != "TND") {
+            OP_LOGE_FOR_INVALID_VALUE(opName, "layout_kv", params.layoutKV == nullptr ? "null" : params.layoutKV,
+                                      "TND when cu_seq_lengths_kv is provided");
+            return ge::GRAPH_FAILED;
+        }
+        params.actualSeqLengths = params.cuSeqLengthsKV;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus SFAInfoParser::GetOpParaInfo()
 {
     GetInputParaInfo();
@@ -1959,7 +2074,7 @@ ge::graphStatus SFAInfoParser::GetOpParaInfo()
     if (ge::GRAPH_SUCCESS != GetAttrParaInfo()) {
         return ge::GRAPH_FAILED;
     }
-    return ge::GRAPH_SUCCESS;
+    return SelectCumulativeSequenceBoundaries(opParamInfo_, npuArch_, opName_);
 }
 
 ge::graphStatus SFAInfoParser::GetInOutDataType()
@@ -2236,10 +2351,12 @@ ge::graphStatus SFAInfoParser::GetActualseqInfo()
     maxActualseq_ = s2Size_;
     const SFAParaInfo& sfaParams = opParamInfo_;
     if (sfaParams.actualSeqLengths.tensor != nullptr) {
-        actualLenDimsKV_ = sfaParams.actualSeqLengths.tensor->GetShapeSize();
+        actualLenDimsKV_ =
+            sfaParams.actualSeqLengths.tensor->GetShapeSize() - (sfaParams.cuSeqLengthsKV.tensor != nullptr ? 1 : 0);
     }
     if (sfaParams.actualSeqLengthsQ.tensor != nullptr) {
-        actualLenDimsQ_ = sfaParams.actualSeqLengthsQ.tensor->GetShapeSize();
+        actualLenDimsQ_ =
+            sfaParams.actualSeqLengthsQ.tensor->GetShapeSize() - (sfaParams.cuSeqLengthsQ.tensor != nullptr ? 1 : 0);
     }
     return ge::GRAPH_SUCCESS;
 }

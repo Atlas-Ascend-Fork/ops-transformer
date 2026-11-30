@@ -39,9 +39,10 @@ extern aclnnStatus aclnnInnerSparseFlashAttentionGetWorkspaceSize(
     const aclTensor* query, const aclTensor* key, const aclTensor* value, const aclTensor* sparse_indices,
     const aclTensor* blockTableOptional, const aclTensor* actualSeqLengthsQueryOptional,
     const aclTensor* actualSeqLengthsKvOptional, const aclTensor* queryRopeOptional, const aclTensor* keyRopeOptional,
-    const aclTensor* sinksOptional, double scaleValue, int64_t sparseBlockSizeOptional, char* layoutQueryOptional,
-    char* layoutKvOptional, int64_t sparseMode, int64_t preTokens, int64_t nextTokens, int64_t attentionMode,
-    bool returnSoftmaxLse, const aclTensor* attentionOut, const aclTensor* softmaxMax, const aclTensor* softmaxSum,
+    const aclTensor* sinksOptional, const aclTensor* cuSeqLengthsQueryOptional, const aclTensor* cuSeqLengthsKvOptional,
+    double scaleValue, int64_t sparseBlockSizeOptional, char* layoutQueryOptional, char* layoutKvOptional,
+    int64_t sparseMode, int64_t preTokens, int64_t nextTokens, int64_t attentionMode, bool returnSoftmaxLse,
+    int64_t attentionOutDtype, const aclTensor* attentionOut, const aclTensor* softmaxMax, const aclTensor* softmaxSum,
     uint64_t* workspaceSize, aclOpExecutor** executor);
 
 extern aclnnStatus aclnnInnerSparseFlashAttention(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor,
@@ -81,6 +82,11 @@ aclnnStatus aclnnSparseFlashAttentionGetWorkspaceSize(
     const aclTensor* attentionOut, const aclTensor* softmaxMax, const aclTensor* softmaxSum, uint64_t* workspaceSize,
     aclOpExecutor** executor)
 {
+    if (attentionOut != nullptr && attentionOut->GetDataType() == op::DataType::DT_FLOAT) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("SparseFlashAttention", "attentionOut",
+                                                 "FP32 attention output requires aclnnSparseFlashAttentionV3.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     const aclTensor* valueTensor = (value == nullptr) ? key : value;
     // SparseFlashAttentionOutputHolder 声明于 if/else 外层作用域，确保生命周期覆盖下方 inner GetWorkspaceSize 调用
     std::unique_ptr<SparseFlashAttentionOutputHolder> softmaxMaxHolder;
@@ -108,9 +114,10 @@ aclnnStatus aclnnSparseFlashAttentionGetWorkspaceSize(
     }
     return aclnnInnerSparseFlashAttentionGetWorkspaceSize(
         query, key, valueTensor, sparseIndices, blockTableOptional, actualSeqLengthsQueryOptional,
-        actualSeqLengthsKvOptional, queryRopeOptional, keyRopeOptional, nullptr, scaleValue, sparseBlockSizeOptional,
-        layoutQueryOptional, layoutKvOptional, sparseMode, preTokens, nextTokens, attentionMode, returnSoftmaxLse,
-        attentionOut, softmaxMax, softmaxSum, workspaceSize, executor);
+        actualSeqLengthsKvOptional, queryRopeOptional, keyRopeOptional, nullptr, nullptr, nullptr, scaleValue,
+        sparseBlockSizeOptional, layoutQueryOptional, layoutKvOptional, sparseMode, preTokens, nextTokens,
+        attentionMode, returnSoftmaxLse, static_cast<int64_t>(ge::DT_UNDEFINED), attentionOut, softmaxMax, softmaxSum,
+        workspaceSize, executor);
 }
 
 aclnnStatus aclnnSparseFlashAttention(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor,

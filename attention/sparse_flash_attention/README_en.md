@@ -266,6 +266,21 @@ English | [简体中文](./README.md)
 </tbody>
 <tbody>
   <tr>
+    <td class="tg-9wq8">aclnn API</td>
+    <td class="tg-0pky">
+    <a href="./examples/test_aclnn_sparse_flash_attention_v3.cpp">test_aclnn_sparse_flash_attention_v3
+    </a>
+    </td>
+    <td class="tg-lboi">
+    Calls the operator through the
+    <a href="./docs/aclnnSparseFlashAttentionV3.md">aclnnSparseFlashAttentionV3
+    </a>
+    API
+    </td>
+  </tr>
+</tbody>
+<tbody>
+  <tr>
     <td class="tg-9wq8">Graph mode</td>
     <td class="tg-0pky">
     <a href="./examples/test_geir_sparse_flash_attention.cpp">test_geir_sparse_flash_attention

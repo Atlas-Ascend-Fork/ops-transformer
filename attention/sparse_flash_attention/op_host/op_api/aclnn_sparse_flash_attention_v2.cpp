@@ -38,9 +38,10 @@ extern aclnnStatus aclnnInnerSparseFlashAttentionGetWorkspaceSize(
     const aclTensor* query, const aclTensor* key, const aclTensor* value, const aclTensor* sparse_indices,
     const aclTensor* blockTableOptional, const aclTensor* actualSeqLengthsQueryOptional,
     const aclTensor* actualSeqLengthsKvOptional, const aclTensor* queryRopeOptional, const aclTensor* keyRopeOptional,
-    const aclTensor* sinksOptional, double scaleValue, int64_t sparseBlockSizeOptional, char* layoutQueryOptional,
-    char* layoutKvOptional, int64_t sparseMode, int64_t preTokens, int64_t nextTokens, int64_t attentionMode,
-    bool returnSoftmaxLse, const aclTensor* attentionOut, const aclTensor* softmaxMax, const aclTensor* softmaxSum,
+    const aclTensor* sinksOptional, const aclTensor* cuSeqLengthsQueryOptional, const aclTensor* cuSeqLengthsKvOptional,
+    double scaleValue, int64_t sparseBlockSizeOptional, char* layoutQueryOptional, char* layoutKvOptional,
+    int64_t sparseMode, int64_t preTokens, int64_t nextTokens, int64_t attentionMode, bool returnSoftmaxLse,
+    int64_t attentionOutDtype, const aclTensor* attentionOut, const aclTensor* softmaxMax, const aclTensor* softmaxSum,
     uint64_t* workspaceSize, aclOpExecutor** executor);
 
 extern aclnnStatus aclnnInnerSparseFlashAttention(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor,
@@ -55,6 +56,11 @@ aclnnStatus aclnnSparseFlashAttentionV2GetWorkspaceSize(
     bool returnSoftmaxLse, const aclTensor* attentionOut, const aclTensor* softmaxMax, const aclTensor* softmaxSum,
     uint64_t* workspaceSize, aclOpExecutor** executor)
 {
+    if (attentionOut != nullptr && attentionOut->GetDataType() == op::DataType::DT_FLOAT) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("SparseFlashAttentionV2", "attentionOut",
+                                                 "FP32 attention output requires aclnnSparseFlashAttentionV3.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     if (sinksOptional != nullptr && op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_3510 &&
         op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_9201 &&
         op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_9202) {
@@ -86,9 +92,10 @@ aclnnStatus aclnnSparseFlashAttentionV2GetWorkspaceSize(
     }
     return aclnnInnerSparseFlashAttentionGetWorkspaceSize(
         query, key, valueTensor, sparseIndices, blockTableOptional, actualSeqLengthsQueryOptional,
-        actualSeqLengthsKvOptional, queryRopeOptional, keyRopeOptional, sinksOptional, scaleValue,
+        actualSeqLengthsKvOptional, queryRopeOptional, keyRopeOptional, sinksOptional, nullptr, nullptr, scaleValue,
         sparseBlockSizeOptional, layoutQueryOptional, layoutKvOptional, sparseMode, preTokens, nextTokens,
-        attentionMode, returnSoftmaxLse, attentionOut, softmaxMax, softmaxSum, workspaceSize, executor);
+        attentionMode, returnSoftmaxLse, static_cast<int64_t>(ge::DT_UNDEFINED), attentionOut, softmaxMax, softmaxSum,
+        workspaceSize, executor);
 }
 
 aclnnStatus aclnnSparseFlashAttentionV2(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor,
