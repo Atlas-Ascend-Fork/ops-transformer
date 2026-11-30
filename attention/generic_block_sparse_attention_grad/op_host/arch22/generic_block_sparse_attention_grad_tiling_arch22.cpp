@@ -430,7 +430,9 @@ ge::graphStatus GBSAGTiling::ProcessAttrs(gert::TilingContext* context)
         return ge::GRAPH_FAILED;
     }
     if (*maskTypeAttr != 1) {
-        OP_LOGE_FOR_INVALID_VALUE(opName, "mask_type", std::to_string(*maskTypeAttr).c_str(), "1");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            opName, "mask_type",
+            (std::string("incorrect value ") + std::to_string(*maskTypeAttr) + ". It should be 1.").c_str());
         return ge::GRAPH_FAILED;
     }
     maskType_ = static_cast<uint32_t>(*maskTypeAttr);
