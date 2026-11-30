@@ -1410,24 +1410,20 @@ def _capture_schedule(metadata, spec, cu_seqlens, seqused, device, core_num):
     return schedule["lengths"], schedule["template"], schedule["dv_splits"]
 
 
-def _build_flash_kda_fwd_arch92_metadata(
+def _host_forward_route(
     batch_size: int,
     nheads_qk: int,
     nheads_v: int,
-    cu_seqlens: Optional[torch.Tensor] = None,
-    seqused: Optional[torch.Tensor] = None,
-    seqlens: Optional[int] = None,
-    headdim_qk: int = SUPPORTED_HEAD_DIM,
-    headdim_v: int = SUPPORTED_HEAD_DIM,
-    enable_grad: bool = False,
-    layout: str = "TND",
-    *,
-    template: str = "auto",
-) -> torch.Tensor:
-    """根据标量存储维度和长度生成经过校验的 A6 ABI5 metadata。
-
-    seqlens 必须显式指定填充长度 S 或紧凑长度 T，有效长度不能确定填充存储容量。
-    无需构造虚拟输入或状态张量。"""
+    cu_seqlens: Optional[torch.Tensor],
+    seqused: Optional[torch.Tensor],
+    seqlens: Optional[int],
+    headdim_qk: int,
+    headdim_v: int,
+    enable_grad: bool,
+    layout: str,
+    template: str,
+) -> SimpleNamespace:
+    """Host 侧模板选择。metadata 构建和精度三方模型共用这一结果。"""
     validate_layout(layout)
     require(isinstance(template, str) and template in ("auto", "staged", "persistent"),
             "template must be auto, staged, or persistent")
@@ -1447,10 +1443,9 @@ def _build_flash_kda_fwd_arch92_metadata(
     # ABI5 stores word offsets as signed INT32. Apply that bound before
     # allocating metadata or passing the capacity to AICPU.
     require(capacity <= INT32_MAX, "metadata capacity exceeds INT32 representable range")
-    # 查询运行时或读取数据前，检查张量规格。
     validate_length_specs(cu_seqlens, seqused, spec)
     if any(t is not None and t.is_meta for t in (cu_seqlens, seqused)):
-        return torch.empty(capacity, dtype=torch.int32, device="meta")
+        return SimpleNamespace(meta_capacity=capacity, template_id=template_id)
     npu = getattr(torch, "npu", None)
     if npu is None:
         raise RuntimeError("NPU runtime is unavailable")
@@ -1486,6 +1481,75 @@ def _build_flash_kda_fwd_arch92_metadata(
         workspace_slots=WORKSPACE_SLOTS, max_chunk_group=max_chunk_group,
         template_kind=template_id, layout=layout,
     ))
+    return SimpleNamespace(
+        meta_capacity=None, template_id=template_id, max_chunk_group=max_chunk_group,
+        capacity=capacity, device=device, cu_seqlens=cu_seqlens,
+        original_cu_seqlens=original_cu_seqlens, seqused=seqused, lengths=lengths,
+        core_num=core_num, has_cu=has_cu, is_packed=is_packed, spec=spec,
+        batch_size=batch_size, nheads_v=nheads_v, seqlens=seqlens,
+    )
+
+
+def select_forward_template(
+    batch_size: int,
+    nheads_qk: int,
+    nheads_v: int,
+    cu_seqlens: Optional[torch.Tensor] = None,
+    seqused: Optional[torch.Tensor] = None,
+    seqlens: Optional[int] = None,
+    headdim_qk: int = SUPPORTED_HEAD_DIM,
+    headdim_v: int = SUPPORTED_HEAD_DIM,
+    enable_grad: bool = False,
+    layout: str = "TND",
+    *,
+    template: str = "auto",
+) -> int:
+    """返回前向 metadata 将执行的模板编号，不启动 AICPU。"""
+    return _host_forward_route(
+        batch_size, nheads_qk, nheads_v, cu_seqlens, seqused, seqlens,
+        headdim_qk, headdim_v, enable_grad, layout, template,
+    ).template_id
+
+
+def _build_flash_kda_fwd_arch92_metadata(
+    batch_size: int,
+    nheads_qk: int,
+    nheads_v: int,
+    cu_seqlens: Optional[torch.Tensor] = None,
+    seqused: Optional[torch.Tensor] = None,
+    seqlens: Optional[int] = None,
+    headdim_qk: int = SUPPORTED_HEAD_DIM,
+    headdim_v: int = SUPPORTED_HEAD_DIM,
+    enable_grad: bool = False,
+    layout: str = "TND",
+    *,
+    template: str = "auto",
+) -> torch.Tensor:
+    """根据标量存储维度和长度生成经过校验的 A6 ABI5 metadata。
+
+    seqlens 必须显式指定填充长度 S 或紧凑长度 T，有效长度不能确定填充存储容量。
+    无需构造虚拟输入或状态张量。"""
+    route = _host_forward_route(
+        batch_size, nheads_qk, nheads_v, cu_seqlens, seqused, seqlens,
+        headdim_qk, headdim_v, enable_grad, layout, template,
+    )
+    if route.meta_capacity is not None:
+        return torch.empty(route.meta_capacity, dtype=torch.int32, device="meta")
+    template_id = route.template_id
+    max_chunk_group = route.max_chunk_group
+    capacity = route.capacity
+    device = route.device
+    cu_seqlens = route.cu_seqlens
+    original_cu_seqlens = route.original_cu_seqlens
+    seqused = route.seqused
+    lengths = route.lengths
+    core_num = route.core_num
+    has_cu = route.has_cu
+    is_packed = route.is_packed
+    spec = route.spec
+    seqlens = route.seqlens
+    nheads_v = route.nheads_v
+    batch_size = route.batch_size
     metadata = torch.empty(capacity, dtype=torch.int32, device=device)
     device_id = device.index
     with torch.npu.device(device_id), _AICPU_LOCK:
