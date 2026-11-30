@@ -28,6 +28,21 @@ class QuantMode(IntEnum):
     HIF4 = 2
 
 
+def _check_attn_mask_device(q: torch.Tensor, attn_mask: Optional[torch.Tensor]) -> None:
+    """Require a provided attention mask to be on the same device as q."""
+    if attn_mask is None:
+        return
+
+    torch._check(
+        attn_mask.device == q.device,
+        lambda: (
+            "attn_mask must be on the same device as q, "
+            f"but got attn_mask.device={attn_mask.device}, "
+            f"expected device={q.device}."
+        ),
+    )
+
+
 class QuantFlashAttnGradOpBuilder(OpBuilder):
     def __init__(self):
         super(QuantFlashAttnGradOpBuilder, self).__init__(
@@ -198,6 +213,7 @@ def quant_flash_attn_grad(
     """
     quant_mode = quant_mode.value if isinstance(quant_mode, IntEnum) else quant_mode
     mask_mode = mask_mode.value if isinstance(mask_mode, IntEnum) else mask_mode
+    _check_attn_mask_device(q, attn_mask)
     op_module = quant_flash_attn_grad_op_builder.load()  # compiles/loads the .so file
     return op_module.quant_flash_attn_grad(
         q,
