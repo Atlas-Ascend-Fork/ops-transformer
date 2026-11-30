@@ -36,7 +36,7 @@ extern "C" __global__ __aicore__ void generic_block_sparse_attention_grad(
 
 #if __CCE_AICORE__ == 310
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-    // QSAG: 2000/2001 non-deter, 2010/2011 dense private, 2020/2021 sparse-block private.
+    // QSAG: 2000/2001 non-deterministic; 2010/2011 unified deterministic.
     if (TILING_KEY_IS(2000)) {
         GET_TILING_DATA_WITH_STRUCT(QsagTilingDataArch35, qsagData, tiling);
         TPipe pipe;
@@ -66,23 +66,6 @@ extern "C" __global__ __aicore__ void generic_block_sparse_attention_grad(
                cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, &qsagData, &pipe);
         return;
     }
-    if (TILING_KEY_IS(2020)) {
-        GET_TILING_DATA_WITH_STRUCT(QsagTilingDataArch35, qsagData, tiling);
-        TPipe pipe;
-        QSAG::Kernel<bfloat16_t, QsagTilingDataArch35, true, true> op;
-        op.Run(query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, cuSeqLengthsQ,
-               cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, &qsagData, &pipe);
-        return;
-    }
-    if (TILING_KEY_IS(2021)) {
-        GET_TILING_DATA_WITH_STRUCT(QsagTilingDataArch35, qsagData, tiling);
-        TPipe pipe;
-        QSAG::Kernel<half, QsagTilingDataArch35, true, true> op;
-        op.Run(query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, cuSeqLengthsQ,
-               cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, &qsagData, &pipe);
-        return;
-    }
-
     GET_TILING_DATA_WITH_STRUCT(GenericBlockSparseAttentionGradTilingDataArch35, tiling_data_in, tiling);
     const GenericBlockSparseAttentionGradTilingDataArch35* __restrict tilingDataPtr = &tiling_data_in;
     using ARC35_TILING_CLASS = GenericBlockSparseAttentionGradTilingDataArch35;

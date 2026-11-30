@@ -14,7 +14,7 @@
 
 namespace QSAG {
 
-template <typename T, typename Tiling, bool DETERMINISTIC = false, bool SPARSE_KV = false>
+template <typename T, typename Tiling, bool DETERMINISTIC = false>
 class Kernel {
     struct QueryCache {
         uint64_t batch = 0;
@@ -27,7 +27,7 @@ class Kernel {
     } queryCache_;
     ConstInfo<Tiling> info_;
     SharedBuffers<T> shared_;
-    VectorOp<T, Tiling, DETERMINISTIC, SPARSE_KV> vector_;
+    VectorOp<T, Tiling, DETERMINISTIC> vector_;
     CubeOp<T, Tiling, DETERMINISTIC> cube_;
     GlobalTensor<int32_t> counts_, filteredCounts_, usedQ_, usedK_;
     GlobalTensor<int64_t> cuQ_, cuK_;
@@ -44,8 +44,11 @@ class Kernel {
             qlen = info_.tiling->qSeqLen;
             klen = info_.tiling->kvSeqLen;
         } else {
-            // 轮转分核保证本核 token 单调递增；只在跨 batch 时读取序列信息。
+            // Tokens increase within a head, but may rewind at a head boundary.
             auto& cache = queryCache_;
+            if (token < cache.qbase) {
+                cache = {};
+            }
             if (token >= cache.qend) {
                 cache.valid = false;
                 while (cache.batch < info_.tiling->batchNum) {
@@ -127,15 +130,13 @@ class Kernel {
     __aicore__ inline void BuildDetBlockMask()
     {
         const uint64_t queryRows = info_.tq * info_.tiling->kvHeadNum;
-        const uint32_t queryParts = info_.tiling->queryParts;
-        const uint32_t queryGroups = info_.tiling->queryGroups;
-        const uint64_t firstQuery = info_.core < queryGroups * queryParts ? info_.core / queryParts : queryRows;
-        if (info_.sub == 0 && firstQuery < queryRows) {
+        if (info_.sub == 0 && info_.core < Min(queryRows, info_.tiling->cubeCoreNum)) {
             vector_.InitDetBlockMask();
             queryCache_ = {};
-            for (uint64_t work = firstQuery; work < queryRows; work += queryGroups) {
-                const uint64_t token = work / info_.tiling->kvHeadNum;
-                const uint64_t head = work % info_.tiling->kvHeadNum;
+            // Match the deterministic producer's flattened query/head partition.
+            for (uint64_t work = info_.core; work < queryRows; work += info_.tiling->cubeCoreNum) {
+                const uint64_t token = work % info_.tq;
+                const uint64_t head = work / info_.tq;
                 uint64_t batch, qlocal, kbase, qlen, klen;
                 if (!QueryInfo(token, batch, qlocal, kbase, qlen, klen))
                     continue;
@@ -322,7 +323,10 @@ public:
         }
         info_.nzRows = (info_.directResult ? info_.halfCapacity : info_.vectorRows) + 1;
         // Sparse queries gather original K/V directly instead of packing the full KV.
-        info_.pairedKV = !SPARSE_KV && info_.directResult && info_.d == info_.dp;
+        info_.pairedKV = info_.directResult && info_.d == info_.dp;
+        if constexpr (DETERMINISTIC) {
+            info_.pairedKV = info_.pairedKV && info_.tiling->detBlockMaskOffset == 0;
+        }
         info_.cacheQueryIndices =
             info_.directResult && info_.template PlanUb<T>(true, info_.resultSlots, true).topkBytes >
                                       AlignBytes(info_.n / info_.blockSize * sizeof(int32_t));
@@ -338,8 +342,10 @@ public:
                     return;
                 }
             }
-            if constexpr (SPARSE_KV)
-                BuildDetBlockMask();
+            if constexpr (DETERMINISTIC) {
+                if (info_.tiling->detBlockMaskOffset != 0)
+                    BuildDetBlockMask();
+            }
             vector_.Begin(pipe);
             CrossCoreSetFlag<4, PIPE_MTE3>(FILTER_READY + info_.sub * AIV_FLAG_OFFSET);
         }
@@ -379,8 +385,10 @@ public:
         const uint32_t queryPart = info_.core % queryParts;
         queryCache_ = {};
         for (uint64_t work = firstQuery; work < queryRows; work += queryGroups) {
-            const uint64_t token = work / info_.tiling->kvHeadNum;
-            const uint64_t h = work % info_.tiling->kvHeadNum;
+            // Keep each writer's same-head queries consecutive for the ordered
+            // two-AIV scatter protocol; non-deterministic scheduling is unchanged.
+            const uint64_t token = DETERMINISTIC ? work % info_.tq : work / info_.tiling->kvHeadNum;
+            const uint64_t h = DETERMINISTIC ? work / info_.tq : work % info_.tiling->kvHeadNum;
             uint64_t batch, qlocal, kbase, qlen, klen;
             if (!QueryInfo(token, batch, qlocal, kbase, qlen, klen)) {
                 continue;

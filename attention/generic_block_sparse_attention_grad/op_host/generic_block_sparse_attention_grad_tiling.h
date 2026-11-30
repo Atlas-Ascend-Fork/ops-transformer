@@ -56,6 +56,7 @@ TILING_DATA_FIELD_DEF(uint32_t, hasUsedQ);
 TILING_DATA_FIELD_DEF(uint32_t, hasUsedKv);
 TILING_DATA_FIELD_DEF(uint64_t, ubSize);
 TILING_DATA_FIELD_DEF(uint64_t, detBlockMaskOffset);
+TILING_DATA_FIELD_DEF(uint32_t, detBlockMaskShift);
 TILING_DATA_FIELD_DEF(uint32_t, queryParts);
 TILING_DATA_FIELD_DEF(uint32_t, queryGroups);
 END_TILING_DATA_DEF;
@@ -63,8 +64,6 @@ REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_2000, QsagTilingDataA
 REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_2001, QsagTilingDataArch35)
 REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_2010, QsagTilingDataArch35)
 REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_2011, QsagTilingDataArch35)
-REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_2020, QsagTilingDataArch35)
-REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_2021, QsagTilingDataArch35)
 
 BEGIN_TILING_DATA_DEF(QsagTilingDataArch22)
 TILING_DATA_FIELD_DEF(uint64_t, cubeCoreNum);

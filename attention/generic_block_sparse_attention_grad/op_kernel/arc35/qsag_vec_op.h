@@ -213,7 +213,7 @@ __simd_vf__ inline void ReducePrivateWriters(__ubuf__ float* values, uint32_t co
     }
 }
 
-template <typename T, typename Tiling, bool DETERMINISTIC = false, bool SPARSE_KV = false>
+template <typename T, typename Tiling, bool DETERMINISTIC = false>
 class VectorOp {
     struct SparseCursor {
         uint32_t block, offset;
@@ -227,6 +227,7 @@ class VectorOp {
     GlobalTensor<float> lse_, di_, wq_, wk_, wv_, detKv_;
     uint64_t dkvElems_{0};
     GlobalTensor<int32_t> indices_, rawIndices_, filteredCounts_, detPlan_, blockMask_;
+    uint32_t maskShift_ = 0, maskRows_ = 0;
     uint64_t maskChunks_ = 0, maskPlane_ = 0;
     LocalTensor<float> lseCache_[SLOT_COUNT];
     LocalTensor<float> transfer0_, transfer1_;
@@ -252,8 +253,10 @@ public:
             if (info.tiling->detPlanOffset != 0)
                 detPlan_.SetGlobalBuffer((__gm__ int32_t*)(workspace + info.tiling->detPlanOffset));
         }
-        if constexpr (SPARSE_KV) {
-            maskChunks_ = (info.tk + 127) / 128;
+        if (DETERMINISTIC && info_->tiling->detBlockMaskOffset != 0) {
+            maskShift_ = info.tiling->detBlockMaskShift;
+            maskRows_ = 1U << maskShift_;
+            maskChunks_ = (info.tk + maskRows_ - 1) >> maskShift_;
             maskPlane_ = info.tiling->kvHeadNum * maskChunks_;
             blockMask_.SetGlobalBuffer((__gm__ int32_t*)(workspace + info.tiling->detBlockMaskOffset));
         }
@@ -277,13 +280,14 @@ public:
 
         di_.SetGlobalBuffer((__gm__ float*)(workspace + info_->tiling->diOffset));
         wq_.SetGlobalBuffer((__gm__ float*)(workspace + info_->tiling->dqOffset));
-        wk_.SetGlobalBuffer((__gm__ float*)(workspace + info_->tiling->dkOffset));
-        wv_.SetGlobalBuffer((__gm__ float*)(workspace + info_->tiling->dvOffset));
         if constexpr (DETERMINISTIC) {
             if (info.tiling->detKvWorkspaceSize > 0) {
                 dkvElems_ = info.tk * info.tiling->kvHeadNum * info.dp;
                 detKv_.SetGlobalBuffer((__gm__ float*)(workspace + info.tiling->detKvWorkspaceOffset));
             }
+        } else {
+            wk_.SetGlobalBuffer((__gm__ float*)(workspace + info_->tiling->dkOffset));
+            wv_.SetGlobalBuffer((__gm__ float*)(workspace + info_->tiling->dvOffset));
         }
 
         // The same capacity calculation selects the path and sizes its allocation.
@@ -292,7 +296,9 @@ public:
         const uint32_t lseBytes = plan.lseBytes;
         const uint32_t pNzBytes = plan.pNzBytes, dsNzBytes = plan.dsNzBytes, topkBytes = plan.topkBytes;
         const uint32_t transferBytes = info_->transferElements * sizeof(float);
-        pipe->InitBuffer(ub_, plan.totalBytes);
+        // Mask construction runs before Begin(), so it can reuse the compute UB.
+        const uint32_t maskBytes = maskPlane_ * 8 * sizeof(int32_t);
+        pipe->InitBuffer(ub_, plan.totalBytes >= maskBytes ? plan.totalBytes : maskBytes);
         uint32_t ubOffset = 0;
         for (uint32_t slot = 0; slot < SLOT_COUNT; ++slot) {
             shared_->score[slot] = TakeUb<float>(matrixBytes, ubOffset);
@@ -431,7 +437,7 @@ public:
 
     __aicore__ inline void InitDetBlockMask()
     {
-        auto mask = transfer0_.template ReinterpretCast<int32_t>();
+        auto mask = ub_.template GetWithOffset<int32_t>(maskPlane_ * 8, 0);
         Duplicate(mask, 0, maskPlane_ * 8);
         Fence<HardEvent::V_S>();
     }
@@ -439,7 +445,7 @@ public:
     __aicore__ inline void MarkDetBlockMask(uint64_t row, uint64_t head, uint64_t kbase, uint64_t visible,
                                             int32_t rawCount)
     {
-        auto mask = transfer0_.template ReinterpretCast<int32_t>();
+        auto mask = ub_.template GetWithOffset<int32_t>(maskPlane_ * 8, 0);
         const uint64_t complete = visible / info_->blockSize;
         const uint32_t count = rawCount <= 0 ? 0 : Min(static_cast<uint64_t>(rawCount), info_->tiling->topK);
         for (uint32_t i = 0; i < count; ++i) {
@@ -448,19 +454,20 @@ public:
                 continue;
             const uint64_t first = kbase + block * info_->blockSize;
             const uint64_t last = first + info_->blockSize - 1;
-            for (uint64_t chunk = first / 128; chunk <= last / 128; ++chunk)
+            for (uint64_t chunk = first >> maskShift_; chunk <= (last >> maskShift_); ++chunk)
                 mask.SetValue((head * maskChunks_ + chunk) * 8, 1);
         }
         const uint64_t tail = visible % info_->blockSize;
         if (tail != 0) {
-            for (uint64_t chunk = (kbase + visible - tail) / 128; chunk <= (kbase + visible - 1) / 128; ++chunk)
+            for (uint64_t chunk = (kbase + visible - tail) >> maskShift_;
+                 chunk <= ((kbase + visible - 1) >> maskShift_); ++chunk)
                 mask.SetValue((head * maskChunks_ + chunk) * 8, 1);
         }
     }
 
     __aicore__ inline void PublishDetBlockMask()
     {
-        auto mask = transfer0_.template ReinterpretCast<int32_t>();
+        auto mask = ub_.template GetWithOffset<int32_t>(maskPlane_ * 8, 0);
         Fence<HardEvent::S_MTE3>();
         DataCopy(blockMask_[info_->core * maskPlane_ * 8], mask, maskPlane_ * 8);
         Fence<HardEvent::MTE3_S>();
@@ -488,6 +495,7 @@ public:
         SyncAll();
         if constexpr (DETERMINISTIC) {
             VecDeterReduceKv();
+            Fence<HardEvent::MTE3_MTE2>();
         } else if (info_->pairedKV) {
             PostPairedKV(dk_, wk_);
             PostPairedKV(dv_, wk_[info_->dp]);
@@ -797,10 +805,10 @@ private:
         const uint64_t kvElements = info_->tk * info_->tiling->kvHeadNum * info_->dp;
         if constexpr (DETERMINISTIC) {
             if (info_->tiling->detKvWorkspaceSize > 0) {
-                if constexpr (SPARSE_KV)
+                if (info_->tiling->detBlockMaskOffset != 0)
                     ZeroDetKvBlocks();
                 else
-                    ZeroWorkspace(detKv_, static_cast<uint64_t>(DetWriterCount()) * 2 * dkvElems_);
+                    ZeroWorkspace(detKv_, static_cast<uint64_t>(DetHeadWriterCount()) * 2 * dkvElems_);
             }
         } else {
             if (info_->directResult)
@@ -871,21 +879,63 @@ private:
 
     __aicore__ inline uint32_t DetWriterCount() const
     {
-        // Matches tiling active writers: one plane per owned (token, kv-head) row.
         return Min(info_->tq * info_->tiling->kvHeadNum, info_->tiling->cubeCoreNum);
+    }
+
+    // A head contains tq consecutive tasks in the head-major producer schedule.
+    // If tq is shorter than the core count, exactly tq cyclic writer IDs own it.
+    // This is task ownership, independent of D, density and performance gates.
+    __aicore__ inline uint32_t DetHeadWriterCount() const
+    {
+        return Min(info_->tq, info_->tiling->cubeCoreNum);
+    }
+
+    __aicore__ inline uint32_t DetHeadWriterId(uint64_t head, uint32_t ordinal) const
+    {
+        const uint32_t cores = info_->tiling->cubeCoreNum;
+        const uint32_t count = DetHeadWriterCount();
+        if (count == DetWriterCount())
+            return ordinal;
+        const uint32_t first = head * info_->tq % cores;
+        const uint32_t wrap = first + count > cores ? first + count - cores : 0;
+        return ordinal < wrap ? ordinal : first + ordinal - wrap;
+    }
+
+    __aicore__ inline uint64_t DetComponentStride() const
+    {
+        return DetHeadWriterCount() < DetWriterCount() ? info_->tk * info_->dp : dkvElems_;
+    }
+
+    __aicore__ inline uint64_t DetWriterHeadBase(uint64_t head, uint32_t writer) const
+    {
+        const uint32_t writers = DetHeadWriterCount();
+        const uint64_t headElements = info_->tk * info_->dp;
+        if (writers == DetWriterCount())
+            return writer * 2 * dkvElems_ + head * headElements;
+        const uint32_t cores = info_->tiling->cubeCoreNum;
+        const uint32_t first = head * info_->tq % cores;
+        const uint32_t wrap = first + writers > cores ? first + writers - cores : 0;
+        const uint32_t ordinal = writer < wrap ? writer : wrap + writer - first;
+        return (head * writers + ordinal) * 2 * headElements;
     }
 
     __aicore__ inline void LoadDetWriters(LocalTensor<float> values, uint32_t capacity, uint64_t source, uint32_t count)
     {
-        const uint32_t writers = DetWriterCount();
-        const uint64_t stride = 2 * dkvElems_;
+        const uint32_t writers = DetHeadWriterCount();
+        const uint64_t stride = 2 * DetComponentStride();
+        if (writers < DetWriterCount()) {
+            const uint64_t headElements = info_->tk * info_->dp;
+            const uint64_t component = source / dkvElems_;
+            const uint64_t head = source % dkvElems_ / headElements;
+            const uint64_t tokenElements = source % headElements;
+            source = (head * writers * 2 + component) * headElements + tokenElements;
+        }
         if (stride * sizeof(float) <= MAX_FIXPIPE_STRIDE) {
             DataCopyExtParams load{static_cast<uint16_t>(writers), static_cast<uint32_t>(count * sizeof(float)),
                                    static_cast<uint32_t>((stride - count) * sizeof(float)),
                                    static_cast<uint32_t>((capacity - count) * sizeof(float) / BLOCK_BYTES), 0};
             DataCopyPad(values, detKv_[source], load, DataCopyPadExtParams<float>{});
         } else {
-            // DMA strides are uint32; individual addresses remain uint64.
             for (uint32_t writer = 0; writer < writers; ++writer) {
                 DataCopyExtParams load{1, static_cast<uint32_t>(count * sizeof(float)), 0, 0, 0};
                 DataCopyPad(values[writer * capacity], detKv_[source + writer * stride], load,
@@ -898,27 +948,43 @@ private:
     {
         const uint64_t writers = DetWriterCount();
         const auto plan = info_->template PlanUb<T>(info_->directResult, info_->resultSlots, info_->cacheQueryIndices);
-        const uint32_t zeroElements =
-            Min(128 * info_->dp, plan.totalBytes / sizeof(float) / FLOATS_PER_VECTOR * FLOATS_PER_VECTOR);
-        auto zeros = ub_.template GetWithOffset<float>(zeroElements, 0);
+        constexpr uint32_t recordsPerLoad = 32;
+        constexpr uint32_t recordElements = 8;
+        constexpr uint32_t flagsBytes = recordsPerLoad * recordElements * sizeof(int32_t);
+        const uint32_t zeroElements = Min(maskRows_ * info_->dp, (plan.totalBytes - flagsBytes) / sizeof(float) /
+                                                                     FLOATS_PER_VECTOR * FLOATS_PER_VECTOR);
+        auto flags = ub_.template GetWithOffset<int32_t>(recordsPerLoad * recordElements, 0);
+        auto zeros = ub_.template GetWithOffset<float>(zeroElements, flagsBytes);
         Duplicate(zeros, 0.0f, zeroElements);
         Fence<HardEvent::V_MTE3>();
-        for (uint64_t task = info_->vcore; task < writers * maskPlane_;
-             task += info_->tiling->cubeCoreNum * AIV_PER_CUBE) {
-            if (blockMask_.GetValue(task * 8) == 0)
-                continue;
-            const uint64_t writer = task / maskPlane_;
-            const uint64_t head = (task % maskPlane_) / maskChunks_;
-            const uint64_t token = (task % maskChunks_) * 128;
-            const uint32_t elements = Min(static_cast<uint64_t>(128), info_->tk - token) * info_->dp;
-            for (uint32_t component = 0; component < 2; ++component) {
-                const uint64_t base = (2 * writer + component) * dkvElems_ + (head * info_->tk + token) * info_->dp;
-                for (uint32_t first = 0; first < elements; first += zeroElements) {
-                    const uint32_t count = Min(zeroElements, elements - first);
-                    DataCopyExtParams store{1, static_cast<uint32_t>(count * sizeof(float)), 0, 0, 0};
-                    DataCopyPad(detKv_[base + first], zeros, store);
+        const uint64_t total = writers * maskPlane_;
+        const uint64_t aivs = info_->tiling->cubeCoreNum * AIV_PER_CUBE;
+        const uint64_t perAiv = CeilDiv(total, aivs);
+        const uint64_t begin = info_->vcore * perAiv;
+        const uint64_t end = Min(begin + perAiv, total);
+        for (uint64_t firstTask = begin; firstTask < end; firstTask += recordsPerLoad) {
+            const uint32_t countTasks = Min(recordsPerLoad, end - firstTask);
+            DataCopy(flags, blockMask_[firstTask * recordElements], countTasks * recordElements);
+            Fence<HardEvent::MTE2_S>();
+            for (uint32_t i = 0; i < countTasks; ++i) {
+                if (flags.GetValue(i * recordElements) == 0)
+                    continue;
+                const uint64_t task = firstTask + i;
+                const uint64_t writer = task / maskPlane_;
+                const uint64_t head = (task % maskPlane_) / maskChunks_;
+                const uint64_t token = (task % maskChunks_) * maskRows_;
+                const uint32_t elements = Min(static_cast<uint64_t>(maskRows_), info_->tk - token) * info_->dp;
+                for (uint32_t component = 0; component < 2; ++component) {
+                    const uint64_t base =
+                        DetWriterHeadBase(head, writer) + component * DetComponentStride() + token * info_->dp;
+                    for (uint32_t first = 0; first < elements; first += zeroElements) {
+                        const uint32_t count = Min(zeroElements, elements - first);
+                        DataCopyExtParams store{1, static_cast<uint32_t>(count * sizeof(float)), 0, 0, 0};
+                        DataCopyPad(detKv_[base + first], zeros, store);
+                    }
                 }
             }
+            Fence<HardEvent::S_MTE2>();
         }
         Fence<HardEvent::MTE3_V>();
         Fence<HardEvent::MTE3_MTE2>();
@@ -928,8 +994,9 @@ private:
     {
         const uint32_t writers = DetWriterCount();
         const auto plan = info_->template PlanUb<T>(info_->directResult, info_->resultSlots, info_->cacheQueryIndices);
-        const uint32_t idsOffset = AlignBytes(writers * 32);
-        const uint32_t headerBytes = idsOffset + AlignBytes(writers * sizeof(int32_t));
+        const uint32_t runStartsOffset = AlignBytes(writers * 32);
+        const uint32_t runSizesOffset = runStartsOffset + AlignBytes(writers * sizeof(uint32_t));
+        const uint32_t headerBytes = runSizesOffset + AlignBytes(writers * sizeof(uint32_t));
         uint32_t rowAlign = 1;
         while (rowAlign * info_->dp % FLOATS_PER_VECTOR != 0)
             ++rowAlign;
@@ -939,60 +1006,82 @@ private:
             return;
         }
         auto flags = ub_.template GetWithOffset<int32_t>(writers * 8, 0);
-        auto ids = ub_.template GetWithOffset<int32_t>(writers, idsOffset);
-        const uint32_t taskRows = Min(static_cast<uint32_t>(128), info_->transferElements / info_->dp);
-        const uint32_t pieces = (128 + taskRows - 1) / taskRows;
+        auto runStarts = ub_.template GetWithOffset<uint32_t>(writers, runStartsOffset);
+        auto runSizes = ub_.template GetWithOffset<uint32_t>(writers, runSizesOffset);
+        const uint32_t taskRows = Min(maskRows_, info_->transferElements / info_->dp);
+        const uint32_t pieces = (maskRows_ + taskRows - 1) / taskRows;
         for (uint64_t task = info_->vcore; task < maskPlane_ * pieces;
              task += info_->tiling->cubeCoreNum * AIV_PER_CUBE) {
             const uint64_t parent = task / pieces;
             const uint32_t pieceOffset = task % pieces * taskRows;
-            const uint64_t token = parent % maskChunks_ * 128 + pieceOffset;
+            const uint64_t token = parent % maskChunks_ * maskRows_ + pieceOffset;
             if (token >= info_->tk)
                 continue;
             DataCopyExtParams loadFlags{static_cast<uint16_t>(writers), 32,
                                         static_cast<uint32_t>((maskPlane_ - 1) * 32), 0, 0};
             DataCopyPad(flags, blockMask_[parent * 8], loadFlags, DataCopyPadExtParams<int32_t>{});
             Fence<HardEvent::MTE2_S>();
-            uint32_t active = 0;
-            for (uint32_t writer = 0; writer < writers; ++writer)
-                if (flags.GetValue(writer * 8) != 0)
-                    ids.SetValue(active++, writer);
-            const uint64_t row = (parent / maskChunks_) * info_->tk + token;
-            const uint32_t rows = Min(static_cast<uint64_t>(Min(taskRows, 128 - pieceOffset)), info_->tk - token);
-            const uint32_t slots = active == 0 ? 1 : active;
+            // Consecutive writer ranges are shared by both gradients and all row tiles.
+            uint32_t active = 0, runs = 0, runStart = 0, runSize = 0;
+            for (uint32_t writer = 0; writer < writers; ++writer) {
+                if (flags.GetValue(writer * 8) != 0) {
+                    if (runSize == 0)
+                        runStart = writer;
+                    ++runSize;
+                    ++active;
+                } else if (runSize != 0) {
+                    runStarts.SetValue(runs, runStart);
+                    runSizes.SetValue(runs++, runSize);
+                    runSize = 0;
+                }
+            }
+            if (runSize != 0) {
+                runStarts.SetValue(runs, runStart);
+                runSizes.SetValue(runs++, runSize);
+            }
+            const uint64_t head = parent / maskChunks_;
+            const uint64_t row = head * info_->tk + token;
+            const uint32_t rows = Min(static_cast<uint64_t>(Min(taskRows, maskRows_ - pieceOffset)), info_->tk - token);
+            if (active == 0) {
+                auto zeros = transfer1_.template ReinterpretCast<T>();
+                Duplicate(zeros, static_cast<T>(0), rows * info_->dp);
+                Fence<HardEvent::V_MTE3>();
+                StoreDetOutput(dk_, zeros, row, rows);
+                StoreDetOutput(dv_, zeros, row, rows);
+                Fence<HardEvent::MTE3_V>();
+                Fence<HardEvent::MTE3_MTE2>();
+                continue;
+            }
             const uint32_t capacity =
                 Min(rows * info_->dp,
-                    (plan.totalBytes - headerBytes) / (slots * sizeof(float) + sizeof(T)) / quantum * quantum);
+                    (plan.totalBytes - headerBytes) / (active * sizeof(float) + sizeof(T)) / quantum * quantum);
             const uint32_t tileRows = capacity / info_->dp;
-            auto values = ub_.template GetWithOffset<float>(slots * capacity, headerBytes);
-            auto converted = ub_.template GetWithOffset<T>(capacity, headerBytes + slots * capacity * sizeof(float));
+            auto values = ub_.template GetWithOffset<float>(active * capacity, headerBytes);
+            auto converted = ub_.template GetWithOffset<T>(capacity, headerBytes + active * capacity * sizeof(float));
             for (uint32_t component = 0; component < 2; ++component) {
                 auto output = component == 0 ? dk_ : dv_;
                 for (uint32_t first = 0; first < rows; first += tileRows) {
                     const uint32_t countRows = Min(tileRows, rows - first);
                     const uint32_t count = countRows * info_->dp;
-                    if (active == 0) {
-                        Duplicate(values, 0.0f, count);
-                    } else {
-                        for (uint32_t start = 0; start < active;) {
-                            const uint32_t firstWriter = ids.GetValue(start);
-                            uint32_t end = start + 1;
-                            while (end < active && ids.GetValue(end) == firstWriter + end - start)
-                                ++end;
-                            DataCopyExtParams load{
-                                static_cast<uint16_t>(end - start), static_cast<uint32_t>(count * sizeof(float)),
-                                static_cast<uint32_t>((2 * dkvElems_ - count) * sizeof(float)),
-                                static_cast<uint32_t>((capacity - count) * sizeof(float) / BLOCK_BYTES), 0};
-                            DataCopyPad(values[start * capacity],
-                                        detKv_[(2 * firstWriter + component) * dkvElems_ + (row + first) * info_->dp],
-                                        load, DataCopyPadExtParams<float>{});
-                            start = end;
-                        }
-                        Fence<HardEvent::MTE2_V>();
+                    uint32_t slot = 0;
+                    for (uint32_t run = 0; run < runs; ++run) {
+                        const uint32_t firstWriter = runStarts.GetValue(run);
+                        const uint32_t writerCount = runSizes.GetValue(run);
+                        DataCopyExtParams load{
+                            static_cast<uint16_t>(writerCount), static_cast<uint32_t>(count * sizeof(float)),
+                            static_cast<uint32_t>((2 * DetComponentStride() - count) * sizeof(float)),
+                            static_cast<uint32_t>((capacity - count) * sizeof(float) / BLOCK_BYTES), 0};
+                        const uint64_t source = DetWriterHeadBase(head, firstWriter) +
+                                                component * DetComponentStride() + (token + first) * info_->dp;
+                        DataCopyPad(values[slot * capacity], detKv_[source], load, DataCopyPadExtParams<float>{});
+                        slot += writerCount;
+                    }
+                    Fence<HardEvent::MTE2_V>();
+                    if (active > 1) {
                         asc_vf_call<ReducePrivateWriters>((__ubuf__ float*)values.GetPhyAddr(), count, capacity,
                                                           active);
+                        PipeBarrier<PIPE_V>();
                     }
-                    PipeBarrier<PIPE_V>();
                     Cast(converted, values, RoundMode::CAST_RINT, count);
                     Fence<HardEvent::V_MTE3>();
                     StoreDetOutput(output, converted, row + first, countRows);
@@ -1008,29 +1097,32 @@ private:
         const uint32_t writers = DetWriterCount();
         auto flags = ub_.template GetWithOffset<int32_t>(writers * 8, 0);
         auto converted = transfer1_.template ReinterpretCast<T>();
-        const uint32_t tileRows = info_->transferElements / info_->dp;
-        const uint32_t taskRows = Min(static_cast<uint32_t>(128), info_->transferElements / info_->dp);
-        const uint32_t pieces = (128 + taskRows - 1) / taskRows;
+        const uint32_t taskRows = Min(maskRows_, info_->transferElements / info_->dp);
+        const uint32_t pieces = (maskRows_ + taskRows - 1) / taskRows;
         for (uint64_t task = info_->vcore; task < maskPlane_ * pieces;
              task += info_->tiling->cubeCoreNum * AIV_PER_CUBE) {
             const uint64_t parent = task / pieces;
             const uint32_t pieceOffset = task % pieces * taskRows;
-            const uint64_t token = parent % maskChunks_ * 128 + pieceOffset;
+            const uint64_t token = parent % maskChunks_ * maskRows_ + pieceOffset;
             if (token >= info_->tk)
                 continue;
             DataCopyExtParams loadFlags{static_cast<uint16_t>(writers), 32,
                                         static_cast<uint32_t>((maskPlane_ - 1) * 32), 0, 0};
             DataCopyPad(flags, blockMask_[parent * 8], loadFlags, DataCopyPadExtParams<int32_t>{});
             Fence<HardEvent::MTE2_S>();
-            const uint64_t row = (parent / maskChunks_) * info_->tk + token;
-            const uint32_t rows = Min(static_cast<uint64_t>(Min(taskRows, 128 - pieceOffset)), info_->tk - token);
+            const uint64_t head = parent / maskChunks_;
+            const uint64_t row = head * info_->tk + token;
+            const uint32_t rows = Min(static_cast<uint64_t>(Min(taskRows, maskRows_ - pieceOffset)), info_->tk - token);
             for (uint32_t component = 0; component < 2; ++component) {
                 auto output = component == 0 ? dk_ : dv_;
-                for (uint32_t first = 0; first < rows; first += tileRows) {
-                    const uint32_t countRows = Min(tileRows, rows - first);
+                {
+                    const uint32_t countRows = rows;
                     const uint32_t count = countRows * info_->dp;
                     if (flags.GetValue(0) != 0) {
-                        DataCopy(transfer0_, detKv_[component * dkvElems_ + (row + first) * info_->dp], count);
+                        DataCopy(
+                            transfer0_,
+                            detKv_[DetWriterHeadBase(head, 0) + component * DetComponentStride() + token * info_->dp],
+                            count);
                         Fence<HardEvent::MTE2_V>();
                     } else {
                         Duplicate(transfer0_, 0.0f, count);
@@ -1038,7 +1130,9 @@ private:
                     for (uint32_t writer = 1; writer < writers; ++writer) {
                         if (flags.GetValue(writer * 8) == 0)
                             continue;
-                        DataCopy(transfer1_, detKv_[(2 * writer + component) * dkvElems_ + (row + first) * info_->dp],
+                        DataCopy(transfer1_,
+                                 detKv_[DetWriterHeadBase(head, writer) + component * DetComponentStride() +
+                                        token * info_->dp],
                                  count);
                         Fence<HardEvent::MTE2_V>();
                         Add(transfer0_, transfer0_, transfer1_, count);
@@ -1047,7 +1141,7 @@ private:
                     PipeBarrier<PIPE_V>();
                     Cast(converted, transfer0_, RoundMode::CAST_RINT, count);
                     Fence<HardEvent::V_MTE3>();
-                    StoreDetOutput(output, converted, row + first, countRows);
+                    StoreDetOutput(output, converted, row, countRows);
                     Fence<HardEvent::MTE3_V>();
                     Fence<HardEvent::MTE3_MTE2>();
                 }
@@ -1059,19 +1153,29 @@ private:
     {
         const uint64_t totalRows = info_->tk * info_->tiling->kvHeadNum;
         const uint32_t tileRows = info_->transferElements / info_->dp;
-        const uint32_t writers = DetWriterCount();
+        const uint32_t writers = DetHeadWriterCount();
         auto temp = ub_.template GetWithOffset<float>(info_->transferElements, 0);
         auto converted = temp.template ReinterpretCast<T>();
-        for (uint64_t row = info_->vcore * tileRows; row < totalRows;
-             row += info_->tiling->cubeCoreNum * AIV_PER_CUBE * tileRows) {
-            const uint32_t rows = Min(static_cast<uint64_t>(tileRows), totalRows - row);
+        const uint64_t pieces = (info_->tk + tileRows - 1) / tileRows;
+        for (uint64_t task = info_->vcore; task < pieces * info_->tiling->kvHeadNum;
+             task += info_->tiling->cubeCoreNum * AIV_PER_CUBE) {
+            const uint64_t head = task / pieces;
+            const uint64_t token = task % pieces * tileRows;
+            const uint64_t row = head * info_->tk + token;
+            const uint32_t rows = Min(static_cast<uint64_t>(tileRows), info_->tk - token);
             const uint32_t count = rows * info_->dp;
-            DataCopy(transfer0_, detKv_[row * info_->dp], count);
-            DataCopy(transfer1_, detKv_[dkvElems_ + row * info_->dp], count);
+            const uint32_t firstWriter = DetHeadWriterId(head, 0);
+            DataCopy(transfer0_, detKv_[DetWriterHeadBase(head, firstWriter) + token * info_->dp], count);
+            DataCopy(transfer1_,
+                     detKv_[DetWriterHeadBase(head, firstWriter) + DetComponentStride() + token * info_->dp], count);
             Fence<HardEvent::MTE2_V>();
-            for (uint32_t writer = 1; writer < writers; ++writer) {
+            for (uint32_t ordinal = 1; ordinal < writers; ++ordinal) {
+                const uint32_t writer = DetHeadWriterId(head, ordinal);
                 for (uint32_t component = 0; component < 2; ++component) {
-                    DataCopy(temp, detKv_[(2 * writer + component) * dkvElems_ + row * info_->dp], count);
+                    DataCopy(
+                        temp,
+                        detKv_[DetWriterHeadBase(head, writer) + component * DetComponentStride() + token * info_->dp],
+                        count);
                     Fence<HardEvent::MTE2_V>();
                     auto sum = component == 0 ? transfer0_ : transfer1_;
                     Add(sum, sum, temp, count);
@@ -1091,11 +1195,11 @@ private:
     __aicore__ inline void VecDeterReduceKv()
     {
         if constexpr (DETERMINISTIC) {
-            if constexpr (SPARSE_KV) {
+            if (info_->tiling->detBlockMaskOffset != 0) {
                 ReduceDetSparseKv();
                 return;
             }
-            const uint32_t writers = DetWriterCount();
+            const uint32_t writers = DetHeadWriterCount();
             const auto plan =
                 info_->template PlanUb<T>(info_->directResult, info_->resultSlots, info_->cacheQueryIndices);
             uint32_t rowAlign = 1;
@@ -1122,8 +1226,14 @@ private:
                 converted[slot] = ub_.template GetWithOffset<T>(capacity, 2 * stageBytes + slot * capacity * sizeof(T));
             }
             const uint64_t launched = info_->tiling->cubeCoreNum * AIV_PER_CUBE;
-            const uint64_t firstRow = info_->vcore * tileRows;
-            if (firstRow >= totalRows)
+            const bool partialHeads = writers < DetWriterCount();
+            const uint64_t pieces = (info_->tk + tileRows - 1) / tileRows;
+            const uint64_t tasks =
+                partialHeads ? pieces * info_->tiling->kvHeadNum : (totalRows + tileRows - 1) / tileRows;
+            const uint64_t firstRow = partialHeads ?
+                                          info_->vcore / pieces * info_->tk + info_->vcore % pieces * tileRows :
+                                          info_->vcore * tileRows;
+            if (info_->vcore >= tasks)
                 return;
             for (uint32_t component = 0; component < 2; ++component) {
                 auto output = component == 0 ? dk_ : dv_;
@@ -1134,20 +1244,28 @@ private:
                     SetFlag<HardEvent::MTE3_V>(static_cast<event_t>(slot));
                 }
                 WaitFlag<HardEvent::V_MTE2>(EVENT_ID0);
-                LoadDetWriters(values[0], capacity, component * dkvElems_ + firstRow * info_->dp,
-                               Min(tileRows, totalRows - firstRow) * info_->dp);
+                LoadDetWriters(
+                    values[0], capacity, component * dkvElems_ + firstRow * info_->dp,
+                    Min(tileRows, partialHeads ? info_->tk - firstRow % info_->tk : totalRows - firstRow) * info_->dp);
                 SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
                 uint32_t slot = 0;
-                for (uint64_t row = firstRow; row < totalRows; row += launched * tileRows) {
-                    const uint32_t rows = Min(tileRows, totalRows - row);
+                for (uint64_t task = info_->vcore; task < tasks; task += launched) {
+                    const uint64_t row =
+                        partialHeads ? task / pieces * info_->tk + task % pieces * tileRows : task * tileRows;
+                    const uint32_t rows = Min(tileRows, partialHeads ? info_->tk - row % info_->tk : totalRows - row);
                     const uint32_t count = rows * info_->dp;
                     WaitFlag<HardEvent::MTE2_V>(static_cast<event_t>(slot));
-                    const uint64_t nextRow = row + launched * tileRows;
+                    const uint64_t nextTask = task + launched;
+                    const uint64_t nextRow = partialHeads ?
+                                                 nextTask / pieces * info_->tk + nextTask % pieces * tileRows :
+                                                 nextTask * tileRows;
                     const uint32_t nextSlot = 1 - slot;
-                    if (nextRow < totalRows) {
+                    if (nextTask < tasks) {
                         WaitFlag<HardEvent::V_MTE2>(static_cast<event_t>(nextSlot));
-                        LoadDetWriters(values[nextSlot], capacity, component * dkvElems_ + nextRow * info_->dp,
-                                       Min(tileRows, totalRows - nextRow) * info_->dp);
+                        LoadDetWriters(
+                            values[nextSlot], capacity, component * dkvElems_ + nextRow * info_->dp,
+                            Min(tileRows, partialHeads ? info_->tk - nextRow % info_->tk : totalRows - nextRow) *
+                                info_->dp);
                         SetFlag<HardEvent::MTE2_V>(static_cast<event_t>(nextSlot));
                     }
                     WaitFlag<HardEvent::MTE3_V>(static_cast<event_t>(slot));
@@ -1384,8 +1502,8 @@ private:
         const uint32_t begin = info_->sub * half;
         const uint32_t end = Min(task.selected, begin + half);
         const uint32_t slot = task.id % SLOT_COUNT;
-        const uint64_t writerBase = info_->core * 2 * dkvElems_;
-        const uint64_t headBase = (task.kvHead * info_->tk + task.kbase) * info_->dp;
+        const uint64_t writerBase = DetWriterHeadBase(task.kvHead, info_->core);
+        const uint64_t headBase = task.kbase * info_->dp;
         SparseCursor cursor{begin / info_->blockSize, begin % info_->blockSize};
         for (uint32_t first = begin; first < end;) {
             const uint32_t rows =
@@ -1420,7 +1538,7 @@ private:
                                         static_cast<uint32_t>((localStride - info_->dp) * sizeof(float) / BLOCK_BYTES),
                                         0, 0};
                 DataCopyPad(detKv_[target], key[copied * localStride], store);
-                DataCopyPad(detKv_[target + dkvElems_], value[copied * localStride], store);
+                DataCopyPad(detKv_[target + DetComponentStride()], value[copied * localStride], store);
                 copied += run;
             }
             SetAtomicNone();
