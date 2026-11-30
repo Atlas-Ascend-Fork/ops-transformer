@@ -745,10 +745,10 @@ __aicore__ inline void EngramFetchGradUnique::RunScatterCast(uint32_t numRecv, G
                                                              GM_ADDR coreStartGM, GM_ADDR segCountGM,
                                                              GM_ADDR sortCompanionGM)
 {
-    flushEvtVMte3Arr_[0] = static_cast<int32_t>(pipe_->AllocEventID<AscendC::HardEvent::V_MTE3>());
-    flushEvtVMte3Arr_[1] = static_cast<int32_t>(pipe_->AllocEventID<AscendC::HardEvent::V_MTE3>());
-    flushEvtMte3VArr_[0] = static_cast<int32_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE3_V>());
-    flushEvtMte3VArr_[1] = static_cast<int32_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE3_V>());
+    flushEvtVMte3Arr_[0] = static_cast<int32_t>(pipe_->FetchEventID(AscendC::HardEvent::V_MTE3));
+    flushEvtVMte3Arr_[1] = static_cast<int32_t>(pipe_->FetchEventID(AscendC::HardEvent::V_MTE3));
+    flushEvtMte3VArr_[0] = static_cast<int32_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE3_V));
+    flushEvtMte3VArr_[1] = static_cast<int32_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE3_V));
     numRecv_ = numRecv;
     accumIdx_ = 0;
     flushPending_[0] = false;
@@ -2109,15 +2109,15 @@ __aicore__ inline void EngramFetchGradUnique::RunScatterTilesV1(uint32_t batchLe
     event_t evtMte3Mte2_0 = static_cast<event_t>(0);
     event_t evtMte3Mte2_1 = static_cast<event_t>(0);
 
-    evtMte2V_0 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE2_V>());
-    evtMte2V_1 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE2_V>());
-    evtVMte2_0 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::V_MTE2>());
-    evtVMte2_1 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::V_MTE2>());
+    evtMte2V_0 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE2_V));
+    evtMte2V_1 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE2_V));
+    evtVMte2_0 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::V_MTE2));
+    evtVMte2_1 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::V_MTE2));
     if (canDirectCopy) {
-        evtMte2Mte3_0 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE2_MTE3>());
-        evtMte2Mte3_1 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE2_MTE3>());
-        evtMte3Mte2_0 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
-        evtMte3Mte2_1 = static_cast<event_t>(pipe_->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
+        evtMte2Mte3_0 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE2_MTE3));
+        evtMte2Mte3_1 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE2_MTE3));
+        evtMte3Mte2_0 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE3_MTE2));
+        evtMte3Mte2_1 = static_cast<event_t>(pipe_->FetchEventID(AscendC::HardEvent::MTE3_MTE2));
     }
 
     uint32_t tileIdx = 0;

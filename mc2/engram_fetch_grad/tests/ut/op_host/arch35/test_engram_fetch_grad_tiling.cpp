@@ -22,13 +22,17 @@
  *   attr:   num_entries_per_rank, comm_buffer_size
  */
 
+#include <cstring>
 #include <iostream>
 #include <gtest/gtest.h>
+#include "../../../../op_kernel/engram_fetch_grad_tiling_data.h"
 #include "tiling_case_executor.h"
 
 namespace EngramFetchGradUT {
 
 static const std::string OP_NAME = "EngramFetchGrad";
+// 框架 faker 缺省 AIV 核数；显式命名传参，避免裸 64 魔数
+constexpr uint32_t UT_AIV_NUM = 64U;
 
 struct EngramFetchGradTestParam {
     std::string caseName;
@@ -58,6 +62,11 @@ struct EngramFetchGradTestParam {
     int64_t ranksPerSupernode = 128;
     // numRecv 输入独立 shape（缺省空 = 复用 numUniqueShape，保持存量用例行为不变）
     std::initializer_list<int64_t> numRecvShape = {};
+    // UB 总量（较小值用于复刻 chunk 模式预算紧张的现场；默认与框架一致 256KB）
+    uint64_t ubSize = 262144;
+    // chunk 档位看护：非 0 时额外断言 tilingData.chunkElems 恰为此值（结构体偏移 100 处 uint32），
+    // 防「降错档仍全绿」（空 expectTilingData 时执行器跳过 tiling 数据比对）
+    uint32_t expectChunkElems = 0U;
 };
 
 inline std::ostream& operator<<(std::ostream& os, const EngramFetchGradTestParam& param)
@@ -839,6 +848,183 @@ static EngramFetchGradTestParam g_testCases[] = {
      {},
      128,
      {1}},
+
+    // ── chunk 模式 · chunkElems 自适应 ──
+    // 触发条件（满足其一）：整行预算 GRAD_BUF+entry+cast+accum 超出 UB 池；或 hiddenBytes > GRAD_BUF_BYTES
+    // 整行装不下。本组 hidden=32736 bf16（hiddenBytes=65472 ≤ 64KB），走的是预算超池这条入口。
+    // 池 = 平台ubSize − SIMT dCache 64KB − permanentUb(rail≈74976/legacy≈8768)。
+    // 成功：300000−65536−74976=159488 ≥ 126976(2048 档) → 2048 原样（循环不触发）
+    {"success_chunk_rail_default_2048",
+     {12292},
+     ge::DT_INT32,
+     ge::FORMAT_ND,
+     {8, 32736},
+     ge::DT_BF16,
+     ge::FORMAT_ND,
+     {8},
+     ge::DT_INT32,
+     {16384},
+     {2048},
+     {16},
+     {16, 32736},
+     ge::DT_BF16,
+     {16},
+     {1},
+     4,
+     100000000,
+     "3510",
+     ge::GRAPH_SUCCESS,
+     1UL,
+     "",
+     {},
+     128,
+     {},
+     300000,
+     2048},
+
+    // 成功：257536−65536−74976=117024 ∈ [106496,126976) → 恰落 1024 档（expectChunkElems 看护落点）
+    {"success_chunk_rail_adapt_1024",
+     {12292},
+     ge::DT_INT32,
+     ge::FORMAT_ND,
+     {8, 32736},
+     ge::DT_BF16,
+     ge::FORMAT_ND,
+     {8},
+     ge::DT_INT32,
+     {16384},
+     {2048},
+     {16},
+     {16, 32736},
+     ge::DT_BF16,
+     {16},
+     {1},
+     4,
+     100000000,
+     "3510",
+     ge::GRAPH_SUCCESS,
+     1UL,
+     "",
+     {},
+     128,
+     {},
+     257536,
+     1024},
+
+    // 失败：219088−65536−74976=78576 < 88576(下限 128 档预算) → 降至底仍不足报错（EZ1008 首报）
+    {"fail_chunk_rail_floor_exhausted",
+     {12292},
+     ge::DT_INT32,
+     ge::FORMAT_ND,
+     {8, 32736},
+     ge::DT_BF16,
+     ge::FORMAT_ND,
+     {8},
+     ge::DT_INT32,
+     {16384},
+     {2048},
+     {16},
+     {16, 32736},
+     ge::DT_BF16,
+     {16},
+     {1},
+     4,
+     100000000,
+     "3510",
+     ge::GRAPH_FAILED,
+     0UL,
+     "",
+     {},
+     128,
+     {},
+     219088},
+
+    // 成功：230000−65536−74976=89488 ∈ [88576,96256) → 一路降到下限 128 恰好装下（贴边正例：断言 128 落点，
+    // 与上例"远低于下限"的失败口径互补）
+    {"success_chunk_rail_floor_128",
+     {12292},
+     ge::DT_INT32,
+     ge::FORMAT_ND,
+     {8, 32736},
+     ge::DT_BF16,
+     ge::FORMAT_ND,
+     {8},
+     ge::DT_INT32,
+     {16384},
+     {2048},
+     {16},
+     {16, 32736},
+     ge::DT_BF16,
+     {16},
+     {1},
+     4,
+     100000000,
+     "3510",
+     ge::GRAPH_SUCCESS,
+     1UL,
+     "",
+     {},
+     128,
+     {},
+     230000,
+     128},
+
+    // 失败：228000−65536−74976=87488 仅比 128 档需求 88576 低 1088（贴边反例，区别于 78576 的远低）
+    {"fail_chunk_rail_floor_just_below",
+     {12292},
+     ge::DT_INT32,
+     ge::FORMAT_ND,
+     {8, 32736},
+     ge::DT_BF16,
+     ge::FORMAT_ND,
+     {8},
+     ge::DT_INT32,
+     {16384},
+     {2048},
+     {16},
+     {16, 32736},
+     ge::DT_BF16,
+     {16},
+     {1},
+     4,
+     100000000,
+     "3510",
+     ge::GRAPH_FAILED,
+     0UL,
+     "",
+     {},
+     128,
+     {},
+     228000},
+
+    // 成功：老模板（非 rail）194304−65536−8768=120000 ∈ [106496,126976) → 恰落 1024 档
+    {"success_chunk_legacy_adapt_1024",
+     {6146},
+     ge::DT_INT32,
+     ge::FORMAT_ND,
+     {8, 32736},
+     ge::DT_BF16,
+     ge::FORMAT_ND,
+     {8},
+     ge::DT_INT32,
+     {16},
+     {2},
+     {16},
+     {16, 32736},
+     ge::DT_BF16,
+     {16},
+     {1},
+     4,
+     4194304,
+     "3510",
+     ge::GRAPH_SUCCESS,
+     0UL,
+     "",
+     {},
+     0,
+     {},
+     194304,
+     1024},
 };
 
 class EngramFetchGradArch35TilingTest : public testing::TestWithParam<EngramFetchGradTestParam> {
@@ -891,16 +1077,28 @@ static gert::TilingContextPara BuildTilingContextPara(const EngramFetchGradTestP
          {"comm_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.commBufferSize)},
          {"ranks_per_supernode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.ranksPerSupernode)}});
 
-    return gert::TilingContextPara(OP_NAME, inputTensorDesc_, outputTensorDesc_, attrs_, &compileInfo,
-                                   param.socVersion);
+    return gert::TilingContextPara(OP_NAME, inputTensorDesc_, outputTensorDesc_, attrs_, &compileInfo, param.socVersion,
+                                   UT_AIV_NUM, param.ubSize);
 }
 
 TEST_P(EngramFetchGradArch35TilingTest, GeneralCases)
 {
-    auto param = GetParam();
-    auto tilingContextPara = BuildTilingContextPara(param);
-    ExecuteTestCase(tilingContextPara, param.status, param.expectTilingKey, param.expectTilingData,
-                    param.expectWorkspaces);
+    const auto param = GetParam();
+    const auto tilingContextPara = BuildTilingContextPara(param);
+    if (param.expectChunkElems == 0U) {
+        ExecuteTestCase(tilingContextPara, param.status, param.expectTilingKey, param.expectTilingData,
+                        param.expectWorkspaces);
+        return;
+    }
+    // chunk 档位看护：引入算子 tiling data 头、按字段名断言（结构体布局演进由编译器吸收，
+    // 不再依赖裸偏移；写法对齐仓内 mega_moe 的 tiling UT）
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, info));
+    ASSERT_EQ(info.tilingKey, param.expectTilingKey);
+    ASSERT_GE(info.tilingDataSize, sizeof(EngramFetchGradTilingData));
+    EngramFetchGradTilingData tilingData = {};
+    std::memcpy(&tilingData, info.tilingData.get(), sizeof(tilingData));
+    EXPECT_EQ(tilingData.chunkElems, param.expectChunkElems);
 }
 
 INSTANTIATE_TEST_CASE_P(EngramFetchGradTilingUT, EngramFetchGradArch35TilingTest, testing::ValuesIn(g_testCases));
