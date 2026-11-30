@@ -45,26 +45,12 @@ S2_TILE_TOKENS = 256
 OWNER_QUERY_ROWS = 8
 # Bit zero enables LD. Older metadata binaries treat any nonzero value as enabled.
 LD_WITH_OWNER_TILES = 3
-
-
 GROUP_CACHE_FIELDS = 6
-
-
 GROUP_CACHE_ID = 0
-
-
 GROUP_CACHE_BATCH = 1
-
-
 GROUP_CACHE_OFFSET = 2
-
-
 GROUP_CACHE_ACTIVE = 3
-
-
 GROUP_CACHE_TILES = 4
-
-
 GROUP_CACHE_COST = 5
 
 
@@ -102,6 +88,7 @@ class Args:
     ld: U32
     has_offset: U32
     min_shard_tokens: I64
+    token_topk: I64
 
 
 def _packed_query_rows(length, cap):
@@ -160,7 +147,7 @@ def _group_field(args, g, total_q, field):
             )
         if active == 0:
             visible = 0
-        # 仅缓存查询结果，不改变调度成本模型和 LI/LD 输出。
+        # Cache group fields for repeated reads by the scheduler.
         args.scratch[cache + GROUP_CACHE_ID] = g
         args.scratch[cache + GROUP_CACHE_BATCH] = batch_idx
         args.scratch[cache + GROUP_CACHE_OFFSET] = qoff
@@ -171,9 +158,13 @@ def _group_field(args, g, total_q, field):
         args.scratch[cache + GROUP_CACHE_TILES] = (
             visible + tile_width - 1
         ) // tile_width
-        args.scratch[cache + GROUP_CACHE_COST] = (
-            6 * ((active * args.heads + 15) // 16) + 20
-        )
+        tiles = args.scratch[cache + GROUP_CACHE_TILES]
+        tile_cost = 6 * ((active * args.heads + 15) // 16) + 20
+        # A short causal row pays the same group setup and TopK launch as a
+        # full row. Spread that fixed work over its visible K tiles.
+        if args.output[METADATA_ELEMENTS - 1] < 0 and tiles > 0:
+            tile_cost += (tile_cost * 2 + tiles // 2) // tiles
+        args.scratch[cache + GROUP_CACHE_COST] = tile_cost
     if field == 6:
         return args.scratch[cache + GROUP_CACHE_BATCH]
     if field == GROUP_QUERY_OFFSET_FIELD:
@@ -220,11 +211,19 @@ def metadata_kernel(args: Args):
     elif total_q < 0 and args.has_q != 0:
         total_q = args.used_q[0]
     row_width = args.query_rows
+    prefer_whole_rows = False
     native_tiles = args.ld == LD_WITH_OWNER_TILES
+    selection_window = args.min_shard_tokens
     if native_tiles:
         # Up to four pairs of Q reuse each K load. Test alignment per request.
         row_width = OWNER_QUERY_ROWS
         group_tokens = 0
+        complete_block_prefix = (
+            args.token_topk > 0 and selection_window > args.token_topk
+        )
+        groups_of_four = 0
+        groups_of_two = 0
+        wide_groups = 0
         six_aligned = True
         has_work = False
         for bi in range(args.batch):
@@ -241,12 +240,50 @@ def metadata_kernel(args: Args):
                     k_length = args.used_k[bi]
                 elif args.has_cu_k:
                     k_length = args.cu_k[bi + 1] - args.cu_k[bi]
+                if k_length > selection_window:
+                    complete_block_prefix = False
+                wide_groups += groups_for_request
+                groups_of_four += (active + 3) // 4
+                groups_of_two += (active + 1) // 2
                 group_tokens += k_length * groups_for_request
                 if active % args.query_rows != 0:
                     six_aligned = False
-        # Very short local shards leave too little work per emitted TopK list.
-        if group_tokens < args.workers * args.min_shard_tokens:
+        # If all candidate blocks fit, only token TopK needs K shards.
+        if (
+            complete_block_prefix
+            and groups_of_four < args.workers
+            and 2 * group_tokens >= wide_groups * selection_window
+        ):
+            selection_window = args.token_topk
+        shard_budget = args.workers * selection_window
+        short_shards = group_tokens < shard_budget or (
+            group_tokens <= 2 * shard_budget
+            and (
+                groups_of_four >= args.workers or group_tokens <= 2 * args.workers * 512
+            )
+        )
+        short_contiguous_k = (
+            args.has_cu_k
+            and wide_groups < args.workers
+            and 2 * groups_of_two >= args.workers
+            and group_tokens <= 8192 * wide_groups
+        )
+        # Keep the widest query group that fills the workers without a short K split.
+        if wide_groups < args.workers and (short_shards or short_contiguous_k):
             row_width = 2
+            if groups_of_four >= args.workers:
+                row_width = 4
+        prefer_whole_rows = (
+            (short_shards and groups_of_two >= args.workers)
+            or short_contiguous_k
+            or wide_groups >= OWNER_QUERY_ROWS * args.workers
+        )
+        if (
+            2 * groups_of_two < args.workers
+            and group_tokens >= args.workers * 512
+            and group_tokens <= 16384 * wide_groups
+        ):
+            row_width = OWNER_QUERY_ROWS
         # Preserve the fused six-row CV / local TopK schedule for aligned requests.
         if has_work and six_aligned:
             native_tiles = False
@@ -278,27 +315,35 @@ def metadata_kernel(args: Args):
     if native_tiles:
         args.output[METADATA_ELEMENTS - 1] = -row_width
     total_cost = 0
+    total_tiles = 0
+    max_row_cost = 0
     for g in range(groups):
         n = _group_field(args, g, total_q, 8)
         if n == 0:
             all_groups_scheduled = False
-        total_cost += n * _group_field(args, g, total_q, 9)
+        total_tiles += n
+        row_cost = n * _group_field(args, g, total_q, 9)
+        total_cost += row_cost
+        max_row_cost = max(max_row_cost, row_cost)
+    # A short K shard can cost more to merge than it saves in parallel work.
+    can_use_whole_groups = native_tiles and groups < workers and 2 * groups >= workers
+    short_tile_limit = 8 if args.has_cu_k else 4
+    if can_use_whole_groups and (
+        total_tiles <= short_tile_limit * groups
+        or total_tiles * 512 < groups * selection_window
+    ):
+        workers = groups
+    elif native_tiles and 2 * total_tiles <= workers:
+        workers = min(workers, max(1, max(groups, (total_tiles + 1) // 2)))
     if all_groups_scheduled:
         args.output[METADATA_ELEMENTS - 2] = 1
+    prefer_whole_rows = prefer_whole_rows and native_tiles
     # ASC AssignByBatch -> AssignByRow -> AssignByBlock -> ForceAssign.
     # The cursor is a lexicographic (B, M, S2) boundary. No per-query split cap.
     first_group = zeros(I64, workers)
     last_group = zeros(I64, workers)
     first_tile = zeros(I64, workers)
     last_tile = zeros(I64, workers)
-    max_row_cost = 0
-    for g in range(groups):
-        n = _group_field(args, g, total_q, 8)
-        if n > 0:
-            max_row_cost = max(
-                max_row_cost,
-                n * _group_field(args, g, total_q, 9),
-            )
     g = 0
     at = 0
     remaining = total_cost
@@ -309,7 +354,7 @@ def metadata_kernel(args: Args):
         first_group[c] = g
         first_tile[c] = at
         limit = remaining // (workers - c)
-        if args.ld == 0:
+        if args.ld == 0 or prefer_whole_rows:
             limit = max(limit, max_row_cost)
         used = 0
         blocks = 0
@@ -342,14 +387,17 @@ def metadata_kernel(args: Args):
             row_cost = 0
             if n > at:
                 row_cost = (n - at) * _group_field(args, g, total_q, 9)
-            if used + row_cost > limit + _group_field(args, g, total_q, 9) // 2:
+            tolerance = _group_field(args, g, total_q, 9) // 2
+            if prefer_whole_rows:
+                tolerance = row_cost // 2
+            if used + row_cost > limit + tolerance:
                 break
             used += row_cost
             blocks += n - at
             g += 1
             at = 0
         # Assign S2 blocks only when LD is enabled.
-        if args.ld != 0 and g < groups:
+        if args.ld != 0 and not prefer_whole_rows and g < groups:
             n = _group_field(args, g, total_q, 8)
             # Every tile in this group has the same CV cost. This is exactly
             # the former loop's stopping condition, computed without iteration.
@@ -499,6 +547,31 @@ def metadata_kernel(args: Args):
             args.output[c * 8 + 6] = last_tile[c] * abi_stride
         else:
             args.output[c * 8 + 4] = args.batch
+    # Pair the ends of a dense causal sequence so each worker gets short and long rows.
+    single_causal_sequence = args.batch == 1 and native_tiles and args.mask == 3
+    complete_rows = (
+        all_groups_scheduled and total_q == groups * row_width and split_groups == 0
+    )
+    can_pair = single_causal_sequence and complete_rows
+    if can_pair and groups >= 4 * args.workers and groups % (2 * args.workers) == 0:
+        per_core = groups // args.workers
+        used_cores = args.workers
+        args.output[METADATA_ELEMENTS - 3] = 1
+        for c in range(args.workers):
+            first_group[c] = c * per_core
+            last_group[c] = (c + 1) * per_core
+            first_tile[c] = 0
+            last_tile[c] = 0
+            args.output[c * METADATA_FIELDS] = 1
+            args.output[c * METADATA_FIELDS + 1] = 0
+            args.output[c * METADATA_FIELDS + 2] = c * per_core * row_width
+            args.output[c * METADATA_FIELDS + 3] = 0
+            args.output[c * METADATA_FIELDS + 4] = 0
+            args.output[c * METADATA_FIELDS + 5] = (c + 1) * per_core * row_width
+            args.output[c * METADATA_FIELDS + 6] = 0
+            if c + 1 == args.workers:
+                args.output[c * METADATA_FIELDS + 4] = 1
+                args.output[c * METADATA_FIELDS + 5] = 0
     # Record only cross-core rows. Compact workspace slots follow ASC FD order.
     fd_group = zeros(I64, workers)
     fd_parts = zeros(I64, workers)
@@ -623,6 +696,7 @@ def build_metadata(
     ld=True,
     allow_owner_tiles=False,
     min_shard_tokens=0,
+    token_topk=0,
     output_idx_offset=None,
     cu_k=None,
 ):
@@ -673,6 +747,7 @@ def build_metadata(
         ld=LD_WITH_OWNER_TILES if ld and allow_owner_tiles else int(ld),
         has_offset=int(output_idx_offset is not None),
         min_shard_tokens=int(min_shard_tokens),
+        token_topk=int(token_topk),
     )
     stream = torch.npu.current_stream(q.device)
     scratch.record_stream(stream)
@@ -835,15 +910,13 @@ def quant_lightning_indexer_metadata(
             layout_k = "TND"
         batch_size = None
         layout_q = "TND"
-    if not 1 <= int(num_heads_q) <= 32 or (num_heads_k, head_dim) != (1, 128):
-        raise ValueError("QLI metadata requires N1=1..32, N2=1 and logical D=128")
     if candidate_topk_blocks == -1:
         if candidate_block_size != -1:
             raise ValueError("Disabled candidate requires block size -1")
     elif candidate_topk_blocks <= 0 or candidate_block_size != 8:
         raise ValueError("Candidate requires positive capacity and block size 8")
     if layout_k == "TND":
-        return _tnd_metadata(
+        q, batch, max_q, capacity = _tnd_geometry(
             cu_seqlens_q,
             cu_seqlens_k,
             seqused_q,
@@ -859,26 +932,25 @@ def quant_lightning_indexer_metadata(
             mask_mode=mask_mode,
             cmp_ratio=cmp_ratio,
             layout_q=layout_q,
-            candidate_topk_blocks=candidate_topk_blocks,
-            candidate_block_size=candidate_block_size,
         )
-    q, batch, max_q, capacity = metadata_geometry(
-        cu_seqlens_q,
-        seqused_q,
-        seqused_k,
-        cmp_residual_k,
-        batch_size=batch_size,
-        max_seqlen_q=max_seqlen_q,
-        max_seqlen_k=max_seqlen_k,
-        num_heads_q=num_heads_q,
-        num_heads_k=num_heads_k,
-        head_dim=head_dim,
-        topk=topk,
-        mask_mode=mask_mode,
-        cmp_ratio=cmp_ratio,
-        layout_q=layout_q,
-        layout_k=layout_k,
-    )
+    else:
+        q, batch, max_q, capacity = metadata_geometry(
+            cu_seqlens_q,
+            seqused_q,
+            seqused_k,
+            cmp_residual_k,
+            batch_size=batch_size,
+            max_seqlen_q=max_seqlen_q,
+            max_seqlen_k=max_seqlen_k,
+            num_heads_q=num_heads_q,
+            num_heads_k=num_heads_k,
+            head_dim=head_dim,
+            topk=topk,
+            mask_mode=mask_mode,
+            cmp_ratio=cmp_ratio,
+            layout_q=layout_q,
+            layout_k=layout_k,
+        )
     rows = min(6, 256 // num_heads_q)
     tasks = (max_q + rows - 1) // rows if max_q >= 0 else -1
     return build_metadata(
@@ -897,10 +969,12 @@ def quant_lightning_indexer_metadata(
         query_rows=rows,
         allow_owner_tiles=(num_heads_q == 32),
         min_shard_tokens=max(topk, candidate_topk_blocks * candidate_block_size),
+        token_topk=topk,
+        cu_k=cu_seqlens_k,
     )
 
 
-def _tnd_metadata(
+def _tnd_geometry(
     cu_q,
     cu_k,
     used_q,
@@ -917,11 +991,7 @@ def _tnd_metadata(
     mask_mode,
     cmp_ratio,
     layout_q,
-    candidate_topk_blocks,
-    candidate_block_size,
 ):
-    if not 1 <= int(num_heads_q) <= 32 or (num_heads_k, head_dim) != (1, 128):
-        raise ValueError("TND QLI requires Nq=1..32, Nk=1 and logical D=128")
     if batch_size is not None:
         raise ValueError("TND metadata requires batch_size=None")
     if layout_q != "TND" or max_seqlen_q < -1 or max_seqlen_k < -1:
@@ -930,11 +1000,6 @@ def _tnd_metadata(
         raise ValueError("Invalid mask_mode or cmp_ratio")
     if not 1 <= topk <= 8192:
         raise ValueError(f"topk must be in [1, 8192], got {topk}")
-    if candidate_topk_blocks == -1:
-        if candidate_block_size != -1:
-            raise ValueError("Disabled candidate requires block size -1")
-    elif candidate_topk_blocks <= 0 or candidate_block_size != 8:
-        raise ValueError("Candidate requires positive capacity and block size 8")
     tensors = [
         tensor
         for tensor in (cu_q, cu_k, used_q, used_k, residual)
@@ -968,7 +1033,7 @@ def _tnd_metadata(
         raise ValueError("Multiple TND batches require cu_seqlens_k")
     if used_k is None and cu_k is None and max_seqlen_k < 0:
         raise ValueError("K boundaries, used lengths or max_seqlen_k are required")
-    query, batch, max_query, capacity = metadata_geometry(
+    return metadata_geometry(
         cu_q,
         used_q,
         used_k,
@@ -984,24 +1049,4 @@ def _tnd_metadata(
         cmp_ratio=cmp_ratio,
         layout_q=layout_q,
         layout_k="PA_BBND",
-    )
-    rows = 6
-    tasks = (max_query + rows - 1) // rows if max_query >= 0 else -1
-    return build_metadata(
-        query,
-        cu_q,
-        used_q,
-        used_k,
-        residual,
-        None,
-        batch=batch,
-        max_tasks=tasks,
-        capacity=capacity,
-        splits=choose_splits(topk),
-        mask=mask_mode,
-        ratio=cmp_ratio,
-        query_rows=rows,
-        allow_owner_tiles=(num_heads_q == 32),
-        min_shard_tokens=max(topk, candidate_topk_blocks * candidate_block_size),
-        cu_k=cu_k,
     )
