@@ -23,6 +23,13 @@ if("${CONDITION_UNIT}" STREQUAL "ascend950")
         COMPUTE_UNIT Ascend950PR_9599
         OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
     )
+elseif("${CONDITION_UNIT}" STREQUAL "ascend350")
+    set(flash_attention_score_apt_depends attention/common CACHE INTERNAL "Dependencies for flash_attention_score")
+    add_ops_compile_options(
+        OP_NAME FlashAttentionScore
+        COMPUTE_UNIT Ascend350_355e
+        OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
+    )
 elseif("${CONDITION_UNIT}" STREQUAL "ascend960dt")
     set(flash_attention_score_apt_depends attention/common CACHE INTERNAL "Dependencies for flash_attention_score")
 endif()
