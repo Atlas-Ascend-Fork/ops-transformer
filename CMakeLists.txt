@@ -622,12 +622,21 @@ if (BUILD_OPS_RTY_KERNEL)
         endif ()
     endif ()
 
+    if(ENABLE_ASAN)
+        cann_get_asan_real_path(LIB_ASAN_PATH)
+        if(NOT LIB_ASAN_PATH)
+            message(FATAL_ERROR "libasan.so not found, please check asan support of compiler")
+        endif()
+    endif()
+    message(STATUS "libasan.so path: ${LIB_ASAN_PATH}")
+
     if (generate_aclnn_srcs)
         add_custom_command(OUTPUT ${generate_aclnn_srcs} ${generate_aclnn_headers}
                 COMMAND mkdir -p ${base_aclnn_binary_dir}
                 COMMAND OPS_PROTO_SEPARATE=1
                 OPS_ACLNN_GEN=1
                 OPS_PROJECT_NAME=aclnn
+                env LD_PRELOAD=${LIB_ASAN_PATH}
                 ${OP_BUILD_TOOL}
                 $<TARGET_FILE:op_host_aclnn>
                 ${base_aclnn_binary_dir}
@@ -644,6 +653,7 @@ if (BUILD_OPS_RTY_KERNEL)
                 COMMAND OPS_PROTO_SEPARATE=1
                 OPS_ACLNN_GEN=1
                 OPS_PROJECT_NAME=aclnnInner
+                env LD_PRELOAD=${LIB_ASAN_PATH}
                 ${OP_BUILD_TOOL}
                 $<TARGET_FILE:op_host_aclnnInner>
                 ${base_aclnn_binary_dir}/inner
@@ -660,6 +670,7 @@ if (BUILD_OPS_RTY_KERNEL)
                 COMMAND OPS_PROTO_SEPARATE=1
                 OPS_ACLNN_GEN=0
                 OPS_PROJECT_NAME=aclnnExc
+                env LD_PRELOAD=${LIB_ASAN_PATH}
                 ${OP_BUILD_TOOL}
                 $<TARGET_FILE:op_host_aclnnExc>
                 ${base_aclnn_binary_dir}/exc

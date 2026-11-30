@@ -922,14 +922,9 @@ endif ()
 
 # ------------------------------------------------ opbuild ------------------------------------------------
 if(ENABLE_ASAN)
-    execute_process(
-        COMMAND ${CMAKE_C_COMPILER} -print-file-name=libasan.so
-        OUTPUT_VARIABLE LIBASAN_PATH
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        RESULT_VARIABLE result
-    )
-    if(NOT result EQUAL 0)
-        message(FATAL_ERROR "compiler not support asan, please disable asan")
+    cann_get_asan_real_path(LIBASAN_PATH)
+    if(NOT LIBASAN_PATH)
+        message(FATAL_ERROR "libasan.so not found, please check asan support of compiler")
     endif()
 endif()
 message("LIBASAN_PATH = ${LIBASAN_PATH}")

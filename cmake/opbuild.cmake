@@ -30,12 +30,19 @@ function(gen_opbuild_target)
   target_compile_options(gen_op_host_${OPBUILD_PREFIX} PRIVATE
     -fno-common
   )
-
+  if(ENABLE_ASAN)
+      cann_get_asan_real_path(LIB_ASAN_PATH)
+      if(NOT LIB_ASAN_PATH)
+          message(FATAL_ERROR "libasan.so not found, please check asan support of compiler")
+      endif()
+  endif()
+  message(STATUS "libasan.so path: ${LIB_ASAN_PATH}")
   add_custom_command(OUTPUT ${OPBUILD_OUT_SRCS} ${OPBUILD_OUT_HEADERS}
                      COMMAND OPS_PROTO_SEPARATE=1
                              OPS_PROJECT_NAME=${OPBUILD_PREFIX}
                              OPS_ACLNN_GEN=${OPBUILD_GENACLNN}
                              OPS_PRODUCT_NAME=\"${ASCEND_COMPUTE_UNIT}\"
+                             env LD_PRELOAD=${LIB_ASAN_PATH}
                              ${OP_BUILD_TOOL}
                              $<TARGET_FILE:gen_op_host_${OPBUILD_PREFIX}>
                              ${OPBUILD_OUT_DIR}/${OPBUILD_OUT_SUB_DIR}
@@ -399,7 +406,13 @@ function(gen_aicpu_ini_from_opdef)
   if(NOT "${OPBUILD_ACCESS_PREFIX}x" STREQUAL "x")
     list(APPEND opbuild_env "OPS_DIRECT_ACCESS_PREFIX=${OPBUILD_ACCESS_PREFIX}")
   endif()
-
+  if(ENABLE_ASAN)
+      cann_get_asan_real_path(LIB_ASAN_PATH)
+      if(NOT LIB_ASAN_PATH)
+          message(FATAL_ERROR "libasan.so not found, please check asan support of compiler")
+      endif()
+      list(APPEND opbuild_env "LD_PRELOAD=${LIB_ASAN_PATH}")
+  endif()
   add_custom_command(
     OUTPUT ${AICPU_INI}
     COMMAND ${CMAKE_CXX_COMPILER} -g -fPIC -shared -std=c++11 ${OPBUILD_OPS_SRC} -D_GLIBCXX_USE_CXX11_ABI=0
