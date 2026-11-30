@@ -529,7 +529,9 @@ ge::graphStatus QuantChecker::CheckQDescaleShapeHiF4(const QfaTilingInfo& qfaInf
     // HiF4: BNSD 4D shape (B, Q_N, Q_S, D/64)
     std::vector<int64_t> expected = {qfaInfo.bSize, qfaInfo.n1Size, qfaInfo.s1Size, dPerGroup};
     if (dimNum != DIM_NUM_4) {
-        OP_LOGE(qfaInfo.opName, "HiF4 q_descale shape dim %u is unsupported, expected 4D (BNSD).", dimNum);
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(qfaInfo.opName, Q_DESCALE_NAME.c_str(),
+                                              (std::to_string(dimNum) + "D").c_str(),
+                                              "HiF4 q_descale shape must be 4D (BNSD): (B, Q_N, Q_S, D/64)");
         return ge::GRAPH_FAILED;
     }
     return CheckShapeEqual(*shape, expected, Q_DESCALE_NAME, qfaInfo.opName);
@@ -689,7 +691,9 @@ ge::graphStatus QuantChecker::CheckKDescaleShapeHiF4(const QfaTilingInfo& qfaInf
     // HiF4: BNSD 4D shape (B, KV_N, KV_S, D/64)
     std::vector<int64_t> expected = {qfaInfo.bSize, qfaInfo.n2Size, qfaInfo.s2Size, dPerGroup};
     if (dimNum != DIM_NUM_4) {
-        OP_LOGE(qfaInfo.opName, "HiF4 k_descale shape dim %u is unsupported, expected 4D (BNSD).", dimNum);
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(qfaInfo.opName, K_DESCALE_NAME.c_str(),
+                                              (std::to_string(dimNum) + "D").c_str(),
+                                              "HiF4 k_descale shape must be 4D (BNSD): (B, KV_N, KV_S, D/64)");
         return ge::GRAPH_FAILED;
     }
     return CheckShapeEqual(*shape, expected, K_DESCALE_NAME, qfaInfo.opName);
@@ -794,7 +798,9 @@ ge::graphStatus QuantChecker::CheckVDescaleShapeHiF4(const QfaTilingInfo& qfaInf
     // HiF4: BNSD 4D shape (B, KV_N, D, KV_S/64)
     std::vector<int64_t> expected = {qfaInfo.bSize, qfaInfo.n2Size, qfaInfo.vHeadDim, (qfaInfo.s2Size + 63) / 64};
     if (dimNum != DIM_NUM_4) {
-        OP_LOGE(qfaInfo.opName, "HiF4 v_descale shape dim %u is unsupported, expected 4D (BNSD).", dimNum);
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(qfaInfo.opName, V_DESCALE_NAME.c_str(),
+                                              (std::to_string(dimNum) + "D").c_str(),
+                                              "HiF4 v_descale shape must be 4D (BNSD): (B, KV_N, D, KV_S/64)");
         return ge::GRAPH_FAILED;
     }
     return CheckShapeEqual(*shape, expected, V_DESCALE_NAME, qfaInfo.opName);

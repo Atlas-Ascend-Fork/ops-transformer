@@ -17,8 +17,8 @@
 #include <map>
 #include <string>
 #include <vector>
-// 该实现只以隐藏符号编入 libophost_transformer_ut.so, 测试 TU 内直接包含源码以便直接调用
-#include "../../../../../common/op_host/fia_tiling_shape.cpp"
+// 该实现只以隐藏符号编入 libophost_transformer_ut.so, 故由 arch35 的 CMakeLists 以源码编入用例对象库
+#include "../../../../../common/op_host/fia_tiling_shape.h"
 
 namespace QuantFlashMlaUT {
 namespace {
