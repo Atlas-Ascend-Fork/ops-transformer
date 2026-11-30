@@ -474,9 +474,8 @@ bool IFATiling::EnableCubeViewMMFullLoad()
 
     if (antiQuantFlag_) {
         return false;
-    } else {
-        return false;
     }
+    return true;
 }
 
 bool IFATiling::EnableAllVec() const
