@@ -20,7 +20,7 @@ The third-party open-source software that the compilation process of this projec
 | protobuf | 25.1.0 | [protobuf-25.1.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/protobuf/protobuf-25.1.tar.gz) |
 | abseil-cpp | 20230802.1 | [abseil-cpp-20230802.1.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/abseil-cpp/abseil-cpp-20230802.1.tar.gz), [backport-CVE-2025-0838.patch](https://gitcode.com/cann-src-third-party/abseil-cpp/releases/download/20230802.1-h0/backport-CVE-2025-0838.patch) |
 | opbase (download required for CANN 9.0.0 and later) | master | [opbase](https://atomgit.com/cann/opbase) |
-| cann-cmake | master-059 | [cmake-master-059.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/cmake/cmake-master-059.tar.gz) |
+| cann-cmake | master-066 | [cmake-master-066.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/cmake/cmake-master-066.tar.gz) |
 | ops-tensor (download required for CANN 9.1.0 and later) | master | [ops-tensor](https://atomgit.com/cann/ops-tensor) |
 
 If your compilation environment can access the network, refer to [Online Compilation](#online-compilation). The build script will automatically download third-party software. Otherwise, refer to [Offline Compilation](#offline-compilation) to manually download third-party software.
