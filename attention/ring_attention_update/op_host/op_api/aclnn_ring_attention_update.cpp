@@ -203,6 +203,10 @@ static aclnnStatus AnalysisAxis(const aclTensor* prevAttnOut, const aclTensor* p
                 paShape.GetDimNum(), caShape.GetDimNum());
         return ACLNN_ERR_PARAM_INVALID;
     }
+    if (paShape != caShape) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "The shapes of prevAttnOut and curAttnOut must match.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     int headDimIndex = 0;
     if (inputLayoutStr == "SBH" && pMaxShape.GetDimNum() == DIM_NUM_4 && pSumShape.GetDimNum() == DIM_NUM_4 &&
@@ -229,7 +233,21 @@ static aclnnStatus AnalysisAxis(const aclTensor* prevAttnOut, const aclTensor* p
         return ACLNN_ERR_PARAM_INVALID;
     }
 
-    if (inputLayoutStr == "TND") {
+    if (inputLayoutStr == "SBH") {
+        const int64_t headSize = paShape.GetDim(2);
+        const int64_t headNum = pMaxShape.GetDim(1);
+        if (headNum <= 0 || headSize % headNum != 0) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "In SBH layout, H (%ld) must be divisible by a positive N (%ld).",
+                    headSize, headNum);
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+    } else {
+        if (pMaxShape.GetDim(0) != paShape.GetDim(0) || pMaxShape.GetDim(1) != paShape.GetDim(1) ||
+            pSumShape != pMaxShape || cMaxShape != pMaxShape || cSumShape != pMaxShape) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "In TND layout, T and N of all softmax inputs must match attn inputs.");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+
         // 判断prevAttnOut数据类型
         const auto prevAttnDtype = prevAttnOut->GetDataType();
         uint32_t inputDataSize = 0;

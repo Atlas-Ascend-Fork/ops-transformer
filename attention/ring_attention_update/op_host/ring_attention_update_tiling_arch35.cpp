@@ -247,6 +247,13 @@ static ge::graphStatus RingAttentionUpdateRegbaseSBHCheckShape(const gert::Tilin
     gert::Shape curSoftmaxMaxShape = context->GetInputShape(4)->GetStorageShape();
     gert::Shape curSoftmaxSumShape = context->GetInputShape(5)->GetStorageShape();
 
+    if (prevAttnShape != curAttnShape) {
+        std::string shapeMsg = ToString(prevAttnShape) + " and " + ToString(curAttnShape);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context->GetNodeName(), "prev_attn_out and cur_attn_out",
+                                               shapeMsg.c_str(), "The attention input shapes must match");
+        return ge::GRAPH_FAILED;
+    }
+
     if (prevAttnShape.GetDim(CONST_ZERO) != prevSoftmaxMaxShape.GetDim(CONST_TWO) ||
         prevAttnShape.GetDim(CONST_ONE) != prevSoftmaxMaxShape.GetDim(CONST_ZERO)) {
         std::string shapeMsg = ToString(prevAttnShape) + " and " + ToString(prevSoftmaxMaxShape);
@@ -401,6 +408,13 @@ static ge::graphStatus RingAttentionUpdateRegbaseTNDCheckShape(const gert::Tilin
     gert::Shape curAttnShape = context->GetInputShape(3)->GetStorageShape();
     gert::Shape curSoftmaxMaxShape = context->GetInputShape(4)->GetStorageShape();
     gert::Shape curSoftmaxSumShape = context->GetInputShape(5)->GetStorageShape();
+
+    if (prevAttnShape != curAttnShape) {
+        std::string shapeMsg = ToString(prevAttnShape) + " and " + ToString(curAttnShape);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context->GetNodeName(), "prev_attn_out and cur_attn_out",
+                                               shapeMsg.c_str(), "The attention input shapes must match");
+        return ge::GRAPH_FAILED;
+    }
 
     if (prevAttnShape.GetDim(CONST_ZERO) != prevSoftmaxMaxShape.GetDim(CONST_ZERO) ||
         prevAttnShape.GetDim(CONST_ONE) != prevSoftmaxMaxShape.GetDim(CONST_ONE)) {
