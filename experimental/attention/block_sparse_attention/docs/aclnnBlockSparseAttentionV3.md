@@ -48,8 +48,8 @@
 
 - **MXFP4/MXFP8特性说明(仅Ascend 950PR&950DT系列产品支持)**
 
-  本接口支持MXFP4（FLOAT4_E2M1，quantMode=2/3）与MXFP8（FLOAT8_E4M3FN，quantMode=4）输入。MX量化模式下需要提供FLOAT8_E8M0缩放因子用于反量化计算，scale shape 与 MXFP4 一致。
-- <summary><a id="MXFP4量化模式的量化缩放因子"></a><strong>MX量化模式的量化缩放因子（quantMode=2/3/4）</strong></summary>
+  本接口支持MXFP4（quantMode=2/3）、MXFP8（quantMode=4）和MXFP8 QK / MXFP4 PV混合量化（QK8PV4，quantMode=6/7）。这些模式均需传入FLOAT8_E8M0反量化缩放因子。
+- <summary><a id="MXFP4量化模式的量化缩放因子"></a><strong>MX量化模式的量化缩放因子（quantMode=2/3/4/6/7）</strong></summary>
 
   - qDequantScaleOptional：
 
@@ -311,7 +311,8 @@ aclnnStatus aclnnBlockSparseAttentionV3(
         当配置此输入时：
         <ul>
           <li>当quantMode=1，shape为[batch, headNum, ceilDiv(maxQSeqLength, blockShapeX), 1]。</li>
-          <li>quantMode=2/3/4，约束见<a href="#MXFP4量化模式的量化缩放因子">MX量化模式的量化缩放因子。</a></li>
+          <li>quantMode=2/3/4/6/7，约束见<a href="#MXFP4量化模式的量化缩放因子">MX量化模式的量化缩放因子。</a></li>
+          <li>当quantMode=5时，必须传入FLOAT32类型的per-tensor反量化缩放因子，shape为[1]，所有batch、head及token共用一个缩放因子。</li>
         </ul>
       </td>
       <td>FLOAT32、FLOAT8_E8M0</td>
@@ -333,7 +334,8 @@ aclnnStatus aclnnBlockSparseAttentionV3(
         当配置此输入时：
         <ul>
           <li>当quantMode=1，shape为[batch, kvHeadNum, ceilDiv(maxKVSeqLength, blockShapeY), 1]。</li>
-          <li>quantMode=2/3/4，约束见<a href="#MXFP4量化模式的量化缩放因子">MX量化模式的量化缩放因子。</a></li>
+          <li>quantMode=2/3/4/6/7，约束见<a href="#MXFP4量化模式的量化缩放因子">MX量化模式的量化缩放因子。</a></li>
+          <li>当quantMode=5时，必须传入FLOAT32类型的per-tensor反量化缩放因子，shape为[1]，所有batch、head及token共用一个缩放因子。</li>
         </ul>
       </td>
       <td>FLOAT32、FLOAT8_E8M0</td>
@@ -355,7 +357,8 @@ aclnnStatus aclnnBlockSparseAttentionV3(
         当配置此输入时：
         <ul>
           <li>当quantMode=1，shape为[batch, kvHeadNum, ceilDiv(maxKVSeqLength, blockShapeY), 1]。</li>
-         <li>quantMode=2/3/4，约束见<a href="#MXFP4量化模式的量化缩放因子">MX量化模式的量化缩放因子。</a></li>
+         <li>quantMode=2/3/4/6/7，约束见<a href="#MXFP4量化模式的量化缩放因子">MX量化模式的量化缩放因子。</a></li>
+          <li>当quantMode=5时，必须传入FLOAT32类型的per-tensor反量化缩放因子，shape为[1]，所有batch、head及token共用一个缩放因子。</li>
         </ul>
       </td>
       <td>FLOAT32、FLOAT8_E8M0</td>
@@ -442,7 +445,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
         <ul>
           <li>0：表示online softmax和rescale全部采取fp32数据类型，适合追求计算精度的场景使用。</li>
           <li>1：仅支持输入的query、key、value均为fp16数据类型时配置，表示online softmax和rescale全部采取fp16数据类型，性能更好，但精度较低，且可能发生计算时的数值溢出，使用者需根据值域范围自行判断是否使用。</li>
-          <li>4：表示混合精度运算，在性能与精度上取得一个折中。online softmax采取fp16/bf16数据类型（与query、key、value数据类型相同），rescale采取fp32数据类型，在online softmax阶段可能发生数值溢出。mxfp4量化模式（quantMode=2/3）与mxfp8量化模式（quantMode=4）下，online softmax仅支持fp16数据类型。</li>
+          <li>4：表示混合精度运算，在性能与精度上取得一个折中。非量化时，online softmax使用输入的fp16/bf16数据类型，rescale使用fp32，在online softmax阶段可能发生数值溢出。MX量化模式（quantMode=2/3/4/6/7）下，online softmax仅支持fp16数据类型。</li>
         </ul>
       </td>
       <td>INT64</td>
@@ -501,14 +504,17 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>输入</td>
       <td>量化模式选择标志位。</td>
       <td>
-        当前支持传0、1、2、3、4、5和20。
+        当前只支持传0、1、2、3、4、5、6、7、20。
         <ul>
           <li>0：表示非量化。</li>
           <li>1：表示FP8量化。</li>
           <li>2：表示MXFP4 OCP量化(量化scale向下截断)。</li>
           <li>3：表示MXFP4 CX量化(自定义量化量程, 量化scale向上截断)。</li>
           <li>4：表示MXFP8 OCP量化(QKV为FLOAT8_E4M3FN，scale为FLOAT8_E8M0)。</li>
-          <li>5：表示HIF8 per-tensor量化，约束见下文。</li>
+          <li>5：表示HIF8 per-tensor量化，产品支持及输入类型要求详见<a href="#constraint_rule">约束说明</a>。</li>
+          <li>6：表示QK8PV4 OCP，query和key为FLOAT8_E4M3FN，value为FLOAT4_E2M1。</li>
+          <li>7：表示QK8PV4 CX，Q/K/V的数据类型与quantMode=6一致。</li>
+          <li>20：表示FP8 per-head量化，反量化缩放因子见约束说明。</li>
           <li>详见<a href="#constraint_rule">约束说明</a>。</li>
         </ul>
       </td>
@@ -520,9 +526,9 @@ aclnnStatus aclnnBlockSparseAttentionV3(
     <tr>
       <td>dstTypeMax（double）</td>
       <td>输入</td>
-      <td>MXFP4 CX量化时,传入的自定义量化量程。</td>
+      <td>MXFP4 CX或QK8PV4 CX使用的自定义量化量程。</td>
       <td>
-        当前仅当quantMode=2,3时候，支持设置该值0.0，或者[6.0, 12.0]。
+        仅当quantMode=3（MXFP4 CX）或quantMode=7（QK8PV4 CX）时使用，支持设置为0.0或[6.0, 12.0]。其他量化模式不使用该参数，建议传入0.0。
         <ul>
           <li>0.0：代表Amax(DType)为量化结果数据类型的最大值。</li>
           <li>[6.0, 12.0]：取值为6.0-12.0代表Amax(DType)为传入值。</li>
@@ -537,7 +543,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>attentionOut（aclTensor*）</td>
       <td>输出</td>
       <td>公式中的attentionOut。</td>
-      <td>数据类型和shape与query保持一致。</td>
+      <td>shape与query保持一致。非量化模式下，数据类型与query保持一致；量化模式下（quantMode=1/2/3/4/5/6/7/20），数据类型支持FLOAT16或BFLOAT16。</td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
       <td>3/4</td>
@@ -672,11 +678,14 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 - qInputLayout当前仅支持"TND"和"BNSD"和"BSND"。
 - kvInputLayout当前仅支持"TND"和"BNSD"和"BSND"。
 - 当前query、key、value的InputLayout必须保持一致。
-- 输入query、key、value的数据类型必须一致：非量化模式（quantMode=0）支持FLOAT16和BFLOAT16；quantMode=1/20支持FLOAT8_E4M3FN；quantMode=2/3支持FLOAT4_E2M1；quantMode=4支持FLOAT8_E4M3FN（MXFP8）；quantMode=5支持HIFLOAT8。量化模式仅Ascend 950PR&950DT系列产品支持。
-- query、key、value的D轴当前仅支持配置为64或128
+- 非量化模式（quantMode=0）下，query、key、value的数据类型必须一致，支持FLOAT16和BFLOAT16。
+<!-- npu="950" id18 -->
+- 量化模式仅<term>Ascend 950PR&950DT系列产品</term>支持。quantMode=1–5或20时，query、key、value的数据类型必须一致：quantMode=1/4/20支持FLOAT8_E4M3FN，quantMode=2/3支持FLOAT4_E2M1，quantMode=5支持HIFLOAT8。quantMode=6/7要求query和key为FLOAT8_E4M3FN，value为FLOAT4_E2M1。
+<!-- end id18 -->
+- query、key、value的D轴当前仅支持配置为64或128。
 - blockShapeOptional如果传入，则必须包含两个元素[blockShapeX, blockShapeY]，且值必须大于0。blockShapeX/blockShapeY在不同产品上的倍数约束如下：
   <!-- npu="950" id7 -->
-  - 在<term>Ascend 950PR&950DT系列产品</term>上：blockShapeY须为16的倍数；MXFP4量化（quantMode=2/3）与MXFP8量化（quantMode=4）时，blockShapeX和blockShapeY均只支持64的倍数；HIF8量化（quantMode=5）时，blockShapeX和blockShapeY均须为16的倍数。
+  - 在<term>Ascend 950PR&950DT系列产品</term>上：blockShapeY须为16的倍数；MX量化（quantMode=2/3/4/6/7）时，blockShapeX和blockShapeY均只支持64的倍数；HIF8量化（quantMode=5）时，blockShapeX和blockShapeY均须为16的倍数。
   <!-- end id7 -->
   <!-- npu="910b,A3" id8 -->
   - 在<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上：blockShapeY须为128的倍数。
@@ -687,12 +696,12 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 - actualSeqLengthsOptional与actualSeqLengthsKvOptional当前必须同时配置或同时不配置，仅配置其中之一的行为将被算子拦截。
 - blockTableOptional当前只支持传入nullptr，表示不开启PagedAttention特性。
 <!-- npu="950,A3,910b" id9 -->
-- innerPrecise必须为0或1或4，其中，<term>Ascend 950PR&950DT系列产品</term>上，FLOAT16/BFLOAT16输入支持0或4，FP8/MXFP4/MXFP8量化仅支持4，HIF8量化（quantMode=5）仅支持0；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>仅支持配置为0或1。
+- innerPrecise必须为0或1或4，其中，<term>Ascend 950PR&950DT系列产品</term>在FLOAT16/BFLOAT16输入时支持配置为0或4，FP8/MX量化（quantMode=1/2/3/4/6/7/20）时仅支持4，HIF8量化（quantMode=5）时仅支持0；<term>Atlas A2 训练系列产品/Atlas A2 推理系列产品</term>、<term>Atlas A3 训练系列产品/Atlas A3 推理系列产品</term>仅支持配置为0或1。
 <!-- end id9 -->
 - softmaxLseFlag仅支持配置0或1，分别表示不开启/开启softmaxLse输出。
 - qSeqlen和kvSeqlen不需要被blockShape整除，支持非对齐场景，实际分块数通过向上取整计算。
 - 输入query的headNum为N1，输入key和value的headNum为N2，则N1 >= N2 && N1 % N2 == 0。
-- maskType当前只支持输入0，表示不加mask。
+- maskType当前只支持输入0，表示不使用额外的注意力掩码。
 - blockSize当前只支持输入0，表示不支持paged cache。
 - preTokens和nextTokens当前只支持输入2147483647，表示当前token的前后所有token都参与attention运算，即不支持滑窗attention。
 - **quantMode=1(FP8静态量化模式)相关约束**：
@@ -768,6 +777,18 @@ aclnnStatus aclnnBlockSparseAttentionV3(
   - attentionOut的shape与query一致，数据类型支持FLOAT16或BFLOAT16；softmaxLseFlag支持0或1，可选输出FLOAT32类型的softmaxLse。
   - dstTypeMax在此模式下不参与计算，建议传入0.0。
 <!-- end id14 -->
+
+<!-- npu="950" id15 -->
+- **quantMode=6/7（QK8PV4混合量化）相关约束**
+
+  - 仅<term>Ascend 950PR&950DT系列产品</term>支持。
+  - query和key使用FLOAT8_E4M3FN，value使用FLOAT4_E2M1。value张量描述符的最后一维为逻辑维度D，每个D维向量占D/2字节。
+  - Q、K、V必须提供FLOAT8_E8M0反量化缩放因子，形状见[MX量化模式的量化缩放因子](#MXFP4量化模式的量化缩放因子)。
+  - maskType和softmaxLseFlag必须为0。
+  - attenMaskOptional可选，传入时为INT32类型的blockEffRows，形状为[batch, qHeads, maxBlockNum, 2]，且blockShapeY必须为128。QK8PV4使用最后一维的第二项指定KV块有效前缀长度，Q侧按原序列长度切分。
+  - 生成blockSparseMask时，KV有效前缀长度为0的块必须标记为未选中。
+  - 某个Q块没有有效KV块时，其attentionOut对应区域保留调用前的内容。
+<!-- end id15 -->
 
 ## 调用示例
 

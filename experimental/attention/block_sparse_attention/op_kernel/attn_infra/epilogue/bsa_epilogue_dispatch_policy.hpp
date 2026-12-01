@@ -52,6 +52,8 @@ struct EpilogueBsaMask2Idx {
     using ArchTag = Arch::AtlasA5;
 };
 
+struct EpilogueBsaMask2IdxVF : EpilogueBsaMask2Idx {};
+
 template <bool transposedMm1_ = false>
 struct EpilogueOnlineSoftmaxBsa {
     using ArchTag = Arch::AtlasA5;
@@ -65,7 +67,14 @@ struct EpilogueB8FullQuantOnlineSoftmaxBsa {
     static constexpr bool zNOnlineSoftmax = zNOnlineSoftmax_;
 };
 
-template <bool transposedMm1_ = false, MXQuantMode MX_QUANT_MODE_ = MXQuantMode::NONE>
+// Softmax produces and PScale consumes group-max entries in the same ring.
+template <uint32_t GroupTiles_, uint32_t RingTiles_>
+struct BsaMxPScaleSchedule {
+    static constexpr uint32_t GROUP_TILES = GroupTiles_;
+    static constexpr uint32_t RING_TILES = RingTiles_;
+};
+
+template <bool transposedMm1_, MXQuantMode MX_QUANT_MODE_, class PScaleSchedule_>
 struct EpilogueOnlineSoftmaxBsaMX {
     using ArchTag = Arch::AtlasA5;
     static constexpr bool transposedMm1 = transposedMm1_;
@@ -79,7 +88,7 @@ struct EpilogueOnlineSoftmaxBsaMxfp8 {
     static constexpr MXQuantMode MX_QUANT_MODE = MX_QUANT_MODE_;
 };
 
-template <bool transposedMm1_ = false, MXQuantMode MX_QUANT_MODE_ = MXQuantMode::NONE>
+template <bool transposedMm1_, MXQuantMode MX_QUANT_MODE_, class PScaleSchedule_>
 struct EpilogueComputePScaleBsaMX {
     using ArchTag = Arch::AtlasA5;
     static constexpr bool transposedMm1 = transposedMm1_;
@@ -111,7 +120,7 @@ struct EpilogueAtlasA5BsaRescaleO {
     static constexpr bool zNOnlineSoftmax = zNOnlineSoftmax_;
 };
 
-template <LseMode LSE_MODE_ = LseMode::NONE, LseFormat LSE_FORMAT_ = LseFormat::BNS1, bool transposedMm1_ = false>
+template <LseMode LSE_MODE_, LseFormat LSE_FORMAT_, bool transposedMm1_, class PScaleSchedule_>
 struct EpilogueAtlasA5BsaRescaleOMX {
     using ArchTag = Arch::AtlasA5;
     static constexpr LseMode LSE_MODE = LSE_MODE_;

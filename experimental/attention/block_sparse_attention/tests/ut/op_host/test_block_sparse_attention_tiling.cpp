@@ -2734,3 +2734,64 @@ TEST_F(block_sparse_attention_tiling_ut, A5_mxfp8_ocp_lse_two_q_tiles_per_core)
     EXPECT_EQ(words[kCoreTaskNumIndex], kTotalTaskNum / static_cast<uint32_t>(kAicNum));
     EXPECT_GE(words[kCoreTaskNumIndex], 2u);
 }
+
+TEST_F(block_sparse_attention_tiling_ut, A5_qk8pv4_tiling)
+{
+    struct BlockSparseAttentionCompileInfo {
+    } compileInfo;
+    struct TestCase {
+        const char* name;
+        int64_t quantMode;
+        int64_t lseFlag;
+        ge::DataType valueType;
+        ge::graphStatus expectedStatus;
+        uint64_t expectedKey;
+    };
+    const TestCase cases[] = {
+        {"OCP", 6, 0, ge::DT_FLOAT4_E2M1, ge::GRAPH_SUCCESS, 9050000030400073ULL},
+        {"CX", 7, 0, ge::DT_FLOAT4_E2M1, ge::GRAPH_SUCCESS, 9050000030400083ULL},
+        {"invalid quantMode", 8, 0, ge::DT_FLOAT4_E2M1, ge::GRAPH_FAILED, 0},
+        {"LSE enabled", 6, 1, ge::DT_FLOAT4_E2M1, ge::GRAPH_FAILED, 0},
+        {"FP8 value", 7, 0, ge::DT_FLOAT8_E4M3FN, ge::GRAPH_FAILED, 0},
+    };
+    constexpr int64_t dGroups = headDim / 64;
+    constexpr int64_t kvGroups = (kvSeqlen + 63) / 64;
+    for (const auto& test : cases) {
+        SCOPED_TRACE(test.name);
+        gert::TilingContextPara context(
+            "BlockSparseAttention",
+            {{{{tokenQ, numHeads, headDim}, {tokenQ, numHeads, headDim}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND},
+             {{{tokenKv, numKvHeads, headDim}, {tokenKv, numKvHeads, headDim}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND},
+             {{{tokenKv, numKvHeads, headDim}, {tokenKv, numKvHeads, headDim}}, test.valueType, ge::FORMAT_ND},
+             {{{batch, numHeads, qBlockNum, kvBlockNum}, {batch, numHeads, qBlockNum, kvBlockNum}},
+              ge::DT_INT8,
+              ge::FORMAT_ND},
+             {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+             {{{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND, true, blockShapeData},
+             {{{batch}, {batch}}, ge::DT_INT64, ge::FORMAT_ND, true, actualSeqLengthsData},
+             {{{batch}, {batch}}, ge::DT_INT64, ge::FORMAT_ND, true, actualSeqLengthsKvData},
+             {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+             {{{tokenQ, numHeads, dGroups, 2}, {tokenQ, numHeads, dGroups, 2}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND},
+             {{{tokenKv, numKvHeads, dGroups, 2}, {tokenKv, numKvHeads, dGroups, 2}},
+              ge::DT_FLOAT8_E8M0,
+              ge::FORMAT_ND},
+             {{{kvGroups, numKvHeads, headDim, 2}, {kvGroups, numKvHeads, headDim, 2}},
+              ge::DT_FLOAT8_E8M0,
+              ge::FORMAT_ND}},
+            {{{{tokenQ, numHeads, headDim}, {tokenQ, numHeads, headDim}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+             {{{tokenQ, numHeads, 1}, {tokenQ, numHeads, 1}}, ge::DT_FLOAT, ge::FORMAT_ND}},
+            {{"qInputLayout", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+             {"kvInputLayout", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+             {"numKeyValueHeads", Ops::Transformer::AnyValue::CreateFrom<int64_t>(numKvHeads)},
+             {"maskType", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"scaleValue", Ops::Transformer::AnyValue::CreateFrom<float>(scaleValue)},
+             {"innerPrecise", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+             {"blockSize", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"preTokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2147483647)},
+             {"nextTokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2147483647)},
+             {"softmaxLseFlag", Ops::Transformer::AnyValue::CreateFrom<int64_t>(test.lseFlag)},
+             {"quantMode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(test.quantMode)}},
+            &compileInfo, "Ascend950", 56, 262144, 16384);
+        ExecuteTestCase(context, test.expectedStatus, test.expectedKey);
+    }
+}

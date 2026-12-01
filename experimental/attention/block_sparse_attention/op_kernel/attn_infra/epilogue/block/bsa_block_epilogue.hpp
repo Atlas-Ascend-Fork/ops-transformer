@@ -30,6 +30,7 @@ class BlockEpilogue {
 #if (__CCE_AICORE__ == 310)
 #include "../../../attn_infra/epilogue/block/experimental_bsa_block_epilogue_mask2idx_arch35.hpp"
 #include "../../../attn_infra/epilogue/block/experimental_bsa_block_epilogue_rescale_o_arch35_reg_high_prec.hpp"
+#include "bsa_block_epilogue_mask2idx_vf_arch35.hpp"
 #include "../../../attn_infra/epilogue/block/block_epilogue_rescale_o_arch35_reg_high_prec_mxfp4.hpp"
 #include "../../../attn_infra/epilogue/block/block_epilogue_online_softmax_arch35_reg_high_prec_S_trans_hif8.hpp"
 #include "../../../attn_infra/epilogue/block/experimental_block_epilogue_online_softmax_arch35_reg_high_prec_S_trans.hpp"

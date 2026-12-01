@@ -42,11 +42,11 @@ namespace NpuArch::Epilogue::Block {
 
 using namespace MXFP4Kernel;
 
-template <MXQuantMode MX_QUANT_MODE_, class OutputType_, class LayoutS_, class ScaleType_>
-class BlockEpilogue<EpilogueOnlineSoftmaxBsaMX<true, MX_QUANT_MODE_>, OutputType_, Gemm::GemmType<half, LayoutS_>,
-                    ScaleType_> {
+template <MXQuantMode MX_QUANT_MODE_, class OutputType_, class LayoutS_, class ScaleType_, class PScaleSchedule_>
+class BlockEpilogue<EpilogueOnlineSoftmaxBsaMX<true, MX_QUANT_MODE_, PScaleSchedule_>, OutputType_,
+                    Gemm::GemmType<half, LayoutS_>, ScaleType_> {
 public:
-    using DispatchPolicy = EpilogueOnlineSoftmaxBsaMX<true, MX_QUANT_MODE_>;
+    using DispatchPolicy = EpilogueOnlineSoftmaxBsaMX<true, MX_QUANT_MODE_, PScaleSchedule_>;
     static constexpr MXQuantMode MX_QUANT_MODE = DispatchPolicy::MX_QUANT_MODE;
     using ArchTag = typename DispatchPolicy::ArchTag;
     using ElementOutput = typename OutputType_::Element; // P
@@ -58,7 +58,7 @@ public:
     using LayoutPL1 = typename OutputType_::Layout;
     using LayoutPUB = layout::RowMajor;
 
-    __aicore__ inline BlockEpilogue(Arch::Resource<ArchTag> &resource, ElementInput NEG_LOG2_CX, bool useMask)
+    __aicore__ inline BlockEpilogue(Arch::Resource<ArchTag>& resource, ElementInput NEG_LOG2_CX, bool useMask)
     {
         // FIXPIPE<->V 区
         for (uint32_t i = 0; i < MXFP4::UB_S_BUF_CNT; i++) {
@@ -73,7 +73,7 @@ public:
         }
 
         // 常驻 buffer
-        for (uint32_t i = 0; i < MXFP4::UB_LOCAL_GROUP_MAX_CNT; i++) {
+        for (uint32_t i = 0; i < PScaleSchedule_::RING_TILES; i++) {
             localGroupMaxUBTensor[i] = resource.ubBuf.template GetBufferByByte<ElementMax>(
                 MXFP4::UB_LOCAL_GROUP_MAX_BUF_OFFSET + MXFP4::UB_LOCAL_GROUP_MAX_BUF_SIZE * i);
         }
@@ -91,8 +91,8 @@ public:
     __aicore__ inline ~BlockEpilogue() {}
 
     template <class TensorL1P>
-    __aicore__ inline void operator()(TensorL1P &l1PTensorTla, GemmCoord &actualBlockShape, TileInfo const &tileInfo,
-                                      TaskInfo const &taskInfo)
+    __aicore__ inline void operator()(TensorL1P& l1PTensorTla, GemmCoord& actualBlockShape, TileInfo const& tileInfo,
+                                      TaskInfo const& taskInfo)
     {
         uint32_t spBuffIdx = GetSPBufferIdx(tileInfo.loop);
         // 跨 tile 同步: 每个 vec core 都需要一个跨 tile 的同步
@@ -123,8 +123,8 @@ public:
     }
 
     // 无 attenmask（maxBlockNumEff_ == 0）路径
-    __aicore__ inline void OnlineSoftmaxNoMask(uint32_t spBuffIdx, uint32_t actKvsTile, TileInfo const &tileInfo,
-                                               TaskInfo const &taskInfo)
+    __aicore__ inline void OnlineSoftmaxNoMask(uint32_t spBuffIdx, uint32_t actKvsTile, TileInfo const& tileInfo,
+                                               TaskInfo const& taskInfo)
     {
         const uint32_t groupMaxIdx = GetLocalGroupMaxBufIdx(tileInfo.loop);
         if (actKvsTile == MXFP4::KVS_BASE_SIZE) {
@@ -194,8 +194,8 @@ public:
     }
 
     // attenmask 传入（maxBlockNumEff_ > 0）路径：按 validRowsY1/Y2 分 chunk 处理
-    __aicore__ inline void OnlineSoftmaxWithMask(uint32_t spBuffIdx, uint32_t actKvsTile, TileInfo const &tileInfo,
-                                                 TaskInfo const &taskInfo)
+    __aicore__ inline void OnlineSoftmaxWithMask(uint32_t spBuffIdx, uint32_t actKvsTile, TileInfo const& tileInfo,
+                                                 TaskInfo const& taskInfo)
     {
         const uint32_t groupMaxIdx = GetLocalGroupMaxBufIdx(tileInfo.loop);
         // 只有「首 tile」时 global_max 缓冲才是未初始化/轮转残留,
@@ -373,8 +373,8 @@ public:
     }
 
     template <class TensorDst, class TensorSrc>
-    __aicore__ inline void CopyPUBToPL1(TensorDst const &l1PTensorTla, TensorSrc const &ubPTensorTla,
-                                        TileInfo const &tileInfo, TaskInfo const &taskInfo, uint32_t spBuffIdx)
+    __aicore__ inline void CopyPUBToPL1(TensorDst const& l1PTensorTla, TensorSrc const& ubPTensorTla,
+                                        TileInfo const& tileInfo, TaskInfo const& taskInfo, uint32_t spBuffIdx)
     {
         uint32_t pUBTlaMSize = tla::get<0>(ubPTensorTla.shape());
         uint32_t pUBTlaNSize = tla::get<1>(ubPTensorTla.shape());
@@ -461,14 +461,14 @@ public:
 
     __aicore__ inline uint32_t GetLocalGroupMaxBufIdx(uint32_t loop)
     {
-        return loop / 2 * 2 % MXFP4::UB_LOCAL_GROUP_MAX_CNT;
+        return loop / 2 * 2 % PScaleSchedule_::RING_TILES;
     }
 
 private:
     // UB tensors（FIXPIPE<->V 及常驻 buffer）
     AscendC::LocalTensor<ElementInput> sUBTensor[MXFP4::UB_S_BUF_CNT];                       // mm1Res(S)
     AscendC::LocalTensor<ElementDisguiseP> pUBTensor[MXFP4::UB_P_BUF_CNT];                   // vec1Res(P)
-    AscendC::LocalTensor<ElementMax> localGroupMaxUBTensor[MXFP4::UB_LOCAL_GROUP_MAX_CNT];   // LocalGroupMax
+    AscendC::LocalTensor<ElementMax> localGroupMaxUBTensor[PScaleSchedule_::RING_TILES];     // LocalGroupMax
     AscendC::LocalTensor<ElementMax> localGlobalMaxUBTensor[MXFP4::UB_LOCAL_GLOBAL_MAX_CNT]; // LocalGlobalMax
     AscendC::LocalTensor<ElementIndex> indexUBTensor;                                        // Index
     ElementInput NEG_LOG2_CX_;

@@ -12,6 +12,7 @@
 #include <string>
 #include <unordered_map>
 #include <acl/acl.h>
+#include "op_common/log/log.h"
 #include "opdev/common_types.h"
 #include "opdev/op_errno.h"
 #include "opdev/op_executor.h"
@@ -41,17 +42,28 @@ enum QuantMode : int64_t {
     MXFP4_CX_QUANT = 3,
     MXFP8_OCP_QUANT = 4,
     HIF8_PER_TENSOR_QUANT = 5,
+    QK_MXFP8_PV_MXFP4_OCP_QUANT = 6,
+    QK_MXFP8_PV_MXFP4_CX_QUANT = 7,
     // fp8 全量化 + per-head kv 反量化(k/v scale 为 [B, kvHeads] 两维) + blockEffRows
     // per-head 使用较大值 20，避免与 quantMode=4 (mxfp8 OCP) 冲突
     FP8_PERHEAD_QUANT = 20,
 };
 
-static bool CheckDataType(const aclTensor* query, const aclTensor* key, const aclTensor* value)
+static bool IsQk8Pv4Quant(int64_t quantMode)
+{
+    return quantMode == QK_MXFP8_PV_MXFP4_OCP_QUANT || quantMode == QK_MXFP8_PV_MXFP4_CX_QUANT;
+}
+
+static bool CheckDataType(const aclTensor* query, const aclTensor* key, const aclTensor* value, int64_t quantMode)
 {
     const DataType qDtype = query->GetDataType();
     const DataType kDtype = key->GetDataType();
     const DataType vDtype = value->GetDataType();
 
+    if (IsQk8Pv4Quant(quantMode)) {
+        return qDtype == DataType::DT_FLOAT8_E4M3FN && kDtype == DataType::DT_FLOAT8_E4M3FN &&
+               vDtype == DataType::DT_FLOAT4_E2M1;
+    }
     // V3 新增支持 DT_FLOAT4_E2M1 (mxfp4) 数据类型
     static const std::unordered_map<DataType, std::vector<DataType>> validKvType = {
         {DataType::DT_FLOAT16, {DataType::DT_FLOAT16}},
@@ -176,10 +188,20 @@ static bool CheckQuantModeAndDtype(int64_t quantMode, const aclTensor* query, co
         case MXFP8_OCP_QUANT: // quantMode=4: QKV=FP8_E4M3FN, scales=FP8_E8M0 (OCP only)
             return CheckQuantParams(query, key, value, qScale, kScale, vScale, DataType::DT_FLOAT8_E4M3FN,
                                     DataType::DT_FLOAT8_E8M0, quantMode, "FP8_E4M3FN", "FP8_E8M0");
+        case QK_MXFP8_PV_MXFP4_OCP_QUANT:
+        case QK_MXFP8_PV_MXFP4_CX_QUANT:
+            return query->GetDataType() == DataType::DT_FLOAT8_E4M3FN &&
+                   key->GetDataType() == DataType::DT_FLOAT8_E4M3FN &&
+                   value->GetDataType() == DataType::DT_FLOAT4_E2M1 &&
+                   CheckScaleMatchDtype(qScale, DataType::DT_FLOAT8_E8M0) &&
+                   CheckScaleMatchDtype(kScale, DataType::DT_FLOAT8_E8M0) &&
+                   CheckScaleMatchDtype(vScale, DataType::DT_FLOAT8_E8M0);
         case HIF8_PER_TENSOR_QUANT:
             return CheckHif8PerTensorParams(query, key, value, qScale, kScale, vScale, pScale);
         default:
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Invalid quantMode %ld, must be 0/1/2/3/4/5/20.", quantMode);
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnBlockSparseAttentionV3GetWorkspaceSize", "quantMode",
+                                                  std::to_string(quantMode).c_str(),
+                                                  "the supported quantMode values are 0 through 7, or 20");
             return false;
     }
 }
@@ -225,7 +247,7 @@ static aclnnStatus ValidateParams(const aclTensor* query, const aclTensor* key, 
 {
     CHECK_RET(CheckMandatoryTensors(query, key, value) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_NULLPTR);
 
-    if (!CheckDataType(query, key, value)) {
+    if (!CheckDataType(query, key, value, quantMode)) {
         return ACLNN_ERR_PARAM_INVALID;
     }
 
@@ -368,8 +390,9 @@ static aclnnStatus MakeContiguous(const aclTensor*& query, const aclTensor*& key
             return ACLNN_ERR_PARAM_INVALID;
         }
 
-    } else if (quantMode == MXFP4_OCP_QUANT || quantMode == MXFP4_CX_QUANT || quantMode == MXFP8_OCP_QUANT) {
-        // mxfp4(OCP/CX) 与 mxfp8(OCP): scale 维度按 layout 校验, TND=4维, BNSD/BSND=5维
+    } else if (quantMode == MXFP4_OCP_QUANT || quantMode == MXFP4_CX_QUANT || quantMode == MXFP8_OCP_QUANT ||
+               IsQk8Pv4Quant(quantMode)) {
+        // MXFP4、MXFP8 和 QK8PV4: scale 维度按 layout 校验, TND=4维, BNSD/BSND=5维
         qDequantScaleOptional = l0op::Contiguous(qDequantScaleOptional, executor);
         CHECK_RET(qDequantScaleOptional != nullptr, ACLNN_ERR_INNER_NULLPTR);
         kDequantScaleOptional = l0op::Contiguous(kDequantScaleOptional, executor);
@@ -420,7 +443,6 @@ static aclnnStatus ValidateAdditionalParams(int64_t innerPrecise, int64_t quantM
         return ACLNN_ERR_PARAM_INVALID;
     }
 
-    // 只有 quantMode=2/3 (mxfp4 OCP/CX) 需要 dstTypeMax,合法取值:0 或 [6.0, 12.0]
     if (quantMode == MXFP4_CX_QUANT) {
         bool valid = (dstTypeMax == 0.0) || (dstTypeMax >= 6.0 && dstTypeMax <= 12.0);
         if (!valid) {
@@ -430,6 +452,13 @@ static aclnnStatus ValidateAdditionalParams(int64_t innerPrecise, int64_t quantM
         }
     }
 
+    if (quantMode == QK_MXFP8_PV_MXFP4_CX_QUANT && dstTypeMax != 0.0 && !(dstTypeMax >= 6.0 && dstTypeMax <= 12.0)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnBlockSparseAttentionV3GetWorkspaceSize", "dstTypeMax",
+                                              std::to_string(dstTypeMax).c_str(),
+                                              "QK8PV4 CX requires dstTypeMax=0 or a value in [6, 12]");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+
     CHECK_RET(attentionOut != nullptr, ACLNN_ERR_PARAM_NULLPTR);
     CHECK_RET(workspaceSize != nullptr, ACLNN_ERR_PARAM_NULLPTR);
     CHECK_RET(executor != nullptr, ACLNN_ERR_PARAM_NULLPTR);
@@ -437,8 +466,8 @@ static aclnnStatus ValidateAdditionalParams(int64_t innerPrecise, int64_t quantM
     return ACLNN_SUCCESS;
 }
 
-static aclnnStatus ValidateMxfp4Constraints(int64_t quantMode, int64_t softmaxLseFlag, int64_t innerPrecise,
-                                            const aclTensor* attenMaskOptional, const aclTensor* blockTableOptional)
+static aclnnStatus ValidateMxConstraints(int64_t quantMode, int64_t softmaxLseFlag, int64_t innerPrecise,
+                                         const aclTensor* blockTableOptional)
 {
     // mxfp8 OCP：innerPrecise=4，允许 softmaxLseFlag=1 与 attenMask(blockEffRows)；暂不支持 PagedAttention
     if (quantMode == MXFP8_OCP_QUANT) {
@@ -453,23 +482,24 @@ static aclnnStatus ValidateMxfp4Constraints(int64_t quantMode, int64_t softmaxLs
         }
         return ACLNN_SUCCESS;
     }
-    if (quantMode != MXFP4_OCP_QUANT && quantMode != MXFP4_CX_QUANT) {
+    if (quantMode != MXFP4_OCP_QUANT && quantMode != MXFP4_CX_QUANT && !IsQk8Pv4Quant(quantMode)) {
         return ACLNN_SUCCESS;
     }
-    // mxfp4 量化下 innerPrecise 必须为 4
+    // MXFP4 and QK8PV4 require innerPrecise=4.
     if (innerPrecise != 4) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "innerPrecise must be 4 in mxfp4 quantMode(%lld), got %lld.", quantMode,
-                innerPrecise);
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "innerPrecise must be 4 in MXFP4 or QK8PV4 quantMode(%lld), got %lld.",
+                quantMode, innerPrecise);
         return ACLNN_ERR_PARAM_INVALID;
     }
-    // mxfp4 量化场景下暂不支持 LSE、pageAttention; attenMask(blockEffRows) 在 mxfp4 下支持
+    // MXFP4 and QK8PV4 require LSE and PagedAttention to be disabled.
     if (softmaxLseFlag != 0) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "softmaxLseFlag must be 0 in mxfp4 quantMode(%lld), got %lld.", quantMode,
-                softmaxLseFlag);
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "softmaxLseFlag must be 0 in MXFP4 or QK8PV4 quantMode(%lld), got %lld.",
+                quantMode, softmaxLseFlag);
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (blockTableOptional != nullptr) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "blockTableOptional must be nullptr in mxfp4 quantMode(%lld).", quantMode);
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "blockTableOptional must be nullptr in MXFP4 or QK8PV4 quantMode(%lld).",
+                quantMode);
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ACLNN_SUCCESS;
@@ -506,7 +536,7 @@ __attribute__((visibility("default"))) aclnnStatus aclnnBlockSparseAttentionV3Ge
     }
 
     // mxfp4 量化限制检查
-    ret = ValidateMxfp4Constraints(quantMode, softmaxLseFlag, innerPrecise, attenMaskOptional, blockTableOptional);
+    ret = ValidateMxConstraints(quantMode, softmaxLseFlag, innerPrecise, blockTableOptional);
     if (ret != ACLNN_SUCCESS) {
         return ret;
     }
