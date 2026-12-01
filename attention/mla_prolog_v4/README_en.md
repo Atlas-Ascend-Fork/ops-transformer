@@ -17,7 +17,7 @@ Performs Multi-Head Latent Attention (MLA) inference preprocessing, including pr
 
 Q denotes the query, KV the shared low-rank key/value vector, and KR the rotary key segment. QA, QB, and KVA denote the three projections. Wkb maps the non-positional (NoPE) query segment to 512 dimensions. ND is a contiguous linear layout; NZ is the FRACTAL_NZ blocked format. BF16 and FP32 denote bfloat16 and float32. HiF8 uses raw uint8 encodings.
 
-The formulas describe mathematical dependencies; the conversion points below remain part of the numerical path. `T` is the token count, `N` the head count, `Dn` the Wkb reduction width, and `Dr` the rotary dimension. The KV low-rank dimension is fixed at 512. `B` and `S` are the Cache page count and page size.
+The formulas describe mathematical dependencies; the conversion points below remain part of the numerical path. `T` is the token count, `N` the head count, `Dn` the Wkb reduction width, and `Dr` the rotary dimension. The KV low-rank dimension is fixed at 512. `block_num` is the number of Cache blocks. `block_size` is the number of tokens per block.
 
 In the formulas, `wqa`, `wqb`, and `wkva` use the ND weight orientation `(output dimension, input dimension)`. NZ storage represents the same mathematical weights.
 
@@ -53,36 +53,52 @@ Matrix projections accumulate in FP32. The BF16 input implementation retains int
 | `wkb` | Input | Per-head Q-NoPE absorption weight; not used to generate Cache. Shape: `(N,Dn,512)`. | BFLOAT16 | ND |
 | `norm_weight_qa` | Input | Gamma for QA RMSNorm. Shape: `(q_lora,)`. | FLOAT | ND |
 | `norm_weight_kva` | Input | Gamma for KV RMSNorm. Shape: `(512,)`. | FLOAT | ND |
-| `kv_cache` | Input/Output | Combined KV/KR Cache updated in place, only at valid indexed slots. Shape: `(B,S,1,Dcache)`. | mode 0:BFLOAT16; mode 1/2:FLOAT8_E4M3FN; mode 3:UINT8 | ND carrier |
-| `cache_index` | Input | Linear Cache slot for each token; negative values skip Cache writes. Shape: `(T,)`. | INT64 | ND |
-| `qkv_quant_mode` | Required attribute | Q/Cache output mode, specified with this operator's QkvQuantMode enum. Required; no default. See the mode definitions in the PyTorch API. | Enum | - |
-| `quant_scale_kv` | Optional input | Default: None. Required in modes 2/3; must be finite, with zero and negative values allowed. Must be None in modes 0/1. Cache quantization multiplies the value by quant_scale_kv. Shape: `(1,)`. | FLOAT | ND |
+| `kv_cache` | Input/Output | Combined KV/KR Cache updated in place, only at valid indexed slots. Shape: `(block_num,block_size,1,Dcache)`. `block_num` is the total number of pages. Page `p` starts `p * kv_cache.stride(0)` elements from the first element of `kv_cache`, accounting for gaps between pages. | `qkv_quant_mode=0`: BFLOAT16. `qkv_quant_mode=1/2`: FLOAT8_E4M3FN. `qkv_quant_mode=3`: UINT8. | ND carrier |
+| `cache_index` | Input | Linear Cache index for each token. For a nonnegative `cache_index[t]`, the page is `cache_index[t] // block_size` and the token position within the page is `cache_index[t] % block_size`. Negative values skip Cache writes. Shape: `(T,)`. | INT64 | ND |
+| `qkv_quant_mode` | Required attribute | Q and Cache output mode. Pass an integer from 0 to 3 or the corresponding `QkvQuantMode` member. See [Mode values](#mode-values). | int or enum | - |
+| `quant_scale_kv` | Optional input | Default is `None`. For `qkv_quant_mode=2/3`, pass a finite value. Zero and negative values are allowed. For `qkv_quant_mode=0/1`, pass `None`. Cache quantization multiplies the value by quant_scale_kv. Shape: `(1,)`. | FLOAT | ND |
 | `rope_sin` | Optional input | Default: None. Required with rope_cos when RoPE is enabled. Shape: `(T,Dr)`. | BFLOAT16 | ND |
 | `rope_cos` | Optional input | Default: None. RoPE cosine values, paired with rope_sin. Shape: `(T,Dr)`. | BFLOAT16 | ND |
 | `norm_eps` | Optional attribute | Default: 1e-5. Shared by both RMSNorm paths; must be finite and positive after FP32 conversion. Bool is rejected. | FLOAT | - |
-| `cache_mode` | Optional attribute | CacheMode.PA_BSND or CacheMode.PA_NZ; mode 1 supports PA_BSND only. Default: PA_BSND. | Enum | - |
+| `cache_mode` | Optional attribute | The Cache page layout is independent of the weight format. `PA_BSND` (0) stores each token's payload contiguously. `PA_NZ` (1) orders each page as `(32-byte chunk, token, byte within chunk)`. Read a token by gathering its bytes from each chunk in order. The default is `PA_BSND` (0). `qkv_quant_mode=1` requires `PA_BSND`. | Enum | - |
 | `qr_scale` | Optional attribute | Default: 1.0. Multiplier after QA normalization. Must be finite in FP32; zero and negative values are allowed. Bool is rejected. | FLOAT | - |
 | `kvr_scale` | Optional attribute | Default: 1.0. Multiplier after KV normalization; does not scale KR. Same value constraints as qr_scale. | FLOAT | - |
-| `rope_mode` | Optional attribute | Default: RopeMode.ROPE_INTERLEAVE_HALF. Supports NO_ROPE, ROPE_INTERLEAVE_HALF, and ROPE_HALF. | Enum | - |
+| `rope_mode` | Optional attribute | The default is `RopeMode.ROPE_INTERLEAVE_HALF` (1). Supported values are `NO_ROPE` (0), `ROPE_INTERLEAVE_HALF` (1), and `ROPE_HALF` (2). | Enum | - |
 | `return_qr` | Optional attribute | Default: False. Fills the qr output slot when True. | BOOL | - |
-| `q` | Output | Concatenated Q-NoPE and Q-RoPE, with 512+Dr values per head. Shape: `(T,N,512+Dr)`. | mode 0/1:BFLOAT16; mode 2:FLOAT8_E4M3FN; mode 3:UINT8 | ND |
-| `descale_q` | Output | Q dequantization multiplier. Empty in modes 0/1 and mode 3 with empty input. Shape: `mode 2:(T,N,1); mode 3,T>0:(1,); otherwise:(0,)`. | FLOAT | ND |
+| `q` | Output | Concatenated Q-NoPE and Q-RoPE, with 512+Dr values per head. Shape: `(T,N,512+Dr)`. | `qkv_quant_mode=0/1`: BFLOAT16. `qkv_quant_mode=2`: FLOAT8_E4M3FN. `qkv_quant_mode=3`: UINT8. | ND |
+| `descale_q` | Output | Q dequantization multiplier. For `qkv_quant_mode=2`, the shape is `(T,N,1)`, including `(0,N,1)` when `T=0`. For `qkv_quant_mode=3` with `T>0`, the shape is `(1,)`. Otherwise, the shape is `(0,)`. | FLOAT | ND |
 | `qr` | Output | Filled only when return_qr=True. Shape: `return_qr=True:(T,q_lora); otherwise:(0,)`. | BFLOAT16 | ND |
 
 Weight shapes in this table are Python-visible logical shapes (`Tensor.shape`). All three weights must use ND, or all must use FRACTAL_NZ. Pass ND weights as `(output dimension,input dimension)`. For NZ, pass the transposed weights as `(input dimension,output dimension)` with actual FRACTAL_NZ storage. Transpose or reshape alone does not perform NZ format conversion.
 
 Cache uses one combined buffer. Q-NoPE and Q-RoPE form one q output.
 
+## Mode values
+
+| Parameter | Enum member | Integer value |
+| --- | --- | --- |
+| `cache_mode` | `CacheMode.PA_BSND` | 0 |
+| `cache_mode` | `CacheMode.PA_NZ` | 1 |
+| `qkv_quant_mode` | `QkvQuantMode.A16C16` | 0 |
+| `qkv_quant_mode` | `QkvQuantMode.A16C8_KV_NOPE_FP8_E4M3_PER_TOKEN_GROUP_GROUP_SIZE_128_ROPE_BF16_SCALE_FLOAT_KV_CACHE_LAYOUT_N_NOPE_ROPE_SCALE` | 1 |
+| `qkv_quant_mode` | `QkvQuantMode.A8C8_Q_FP8_E4M3_PER_TOKEN_HEAD_KV_FP8_E4M3_PER_TENSOR` | 2 |
+| `qkv_quant_mode` | `QkvQuantMode.A8C8_QKV_HIFLOAT8_PER_TENSOR` | 3 |
+| `rope_mode` | `RopeMode.NO_ROPE` | 0 |
+| `rope_mode` | `RopeMode.ROPE_INTERLEAVE_HALF` | 1 |
+| `rope_mode` | `RopeMode.ROPE_HALF` | 2 |
+
 ## Constraints
 
 - `T >= 0`; `dim` is a multiple of 256 in [1024,8192]; `q_lora` is 640, 1024, 1536, or 2048; `N` is in [1,128]; `(Dn,Dr)` is `(128,64)`, `(192,64)`, or `(256,0)`. The KV low-rank dimension is fixed at 512.
-- `B > 0`; `S` is a multiple of 16 in [16,1024]. Mode 1 supports PA_BSND only; other modes support PA_BSND and PA_NZ. Input must use the merged shape `(T,dim)`; `(B,S,dim)` and PA_BLK are not supported.
-- All inputs must be on the same NPU. All inputs except Cache must be contiguous. Cache inner strides must be `(Dcache,Dcache,1)`, with `stride(0) >= S*Dcache`. Gaps along axis 0 and nonzero storage offsets are supported. Unwritten slots and page gaps remain byte-for-byte unchanged.
-- The caller must ensure that nonnegative Cache indices are unique and less than `B*S`. The operator does not read back or validate index values. A negative index skips only the Cache write; the token still contributes to Q/QR and global quantization statistics.
+- `kv_cache` has shape `(block_num,block_size,1,Dcache)`. `block_num` must be positive and `block_size` must be a multiple of 16 in [16,1024]. `qkv_quant_mode=1` supports PA_BSND (0) only. Values 0, 2, and 3 support PA_BSND and PA_NZ. The input shape is `(T,dim)`.
+- All inputs must be on the same NPU. All inputs except Cache must be contiguous. Cache inner strides must be `(Dcache,Dcache,1)`, with `stride(0) >= block_size*Dcache`. Gaps along axis 0 and nonzero storage offsets are supported. Unwritten slots and page gaps remain byte-for-byte unchanged.
+- With `qkv_quant_mode=1`, the FP8 Cache dtype acts as a byte carrier. Each slot stores 512 bytes of E4M3FN NoPE, `2 * Dr` bytes of BF16 RoPE, and 16 bytes of FP32 descales, in that order. Each group of 128 NoPE elements has one descale. Multiply the decoded FP8 values by their group descale.
+- The caller must ensure that nonnegative Cache indices are unique and less than `block_num*block_size`. The operator does not read back or validate index values. A negative index skips only the Cache write; the token still contributes to Q/QR and global quantization statistics.
 - `Dr=0` requires `NO_ROPE`. RoPE requires paired sin/cos inputs. When disabled, both may be None; supplied tensors still undergo shape and type checks.
-- `norm_eps` must be finite and positive after FP32 conversion. `qr_scale/kvr_scale` must be finite FP32 values; zero and negative values are allowed. All three reject bool. In modes 2/3, `quant_scale_kv` must be finite, allowing zero and negative values; in modes 0/1, it must be None.
-- `T=0` still validates metadata, returns empty outputs according to the interface, launches no computation kernel, and leaves Cache unchanged. Cache width is `512+Dr` in modes 0, 2, and 3, and `512+2*Dr+16` in mode 1.
-- Supports Decode/Prefill inference. Automatic differentiation and functional Cache updates are not provided. Outputs and temporary space reused across stages are allocated internally; there are no external out/workspace parameters. Nonempty calls require valid MIX core resources on the current stream.
+- `ROPE_INTERLEAVE_HALF (1)` pairs indices `(2i, 2i+1)` and writes the two rotated components into the first and second output halves. `ROPE_HALF (2)` pairs indices `(i, i+Dr/2)` and keeps the two-half layout in the output. In both modes, `rope_sin` and `rope_cos` have shape `(T, Dr)`, with coefficient columns corresponding to output columns.
+- `norm_eps` must be finite and positive after FP32 conversion. `qr_scale/kvr_scale` must be finite FP32 values; zero and negative values are allowed. All three reject bool. For `qkv_quant_mode` 2 or 3, the caller must supply a finite `quant_scale_kv`. Zero and negative values are allowed. For `qkv_quant_mode` 0 or 1, the scale must be None. The operator validates tensor metadata only.
+- `T=0` still validates metadata, returns empty outputs according to the interface, launches no computation kernel, and leaves Cache unchanged. Cache width is `512+2*Dr+16` for `qkv_quant_mode=1` and `512+Dr` for `qkv_quant_mode=0/2/3`.
+- Supports Decode and Prefill inference. Eager, ACLGraph, and NPUGraph-EX update the caller's `kv_cache` in place. Automatic differentiation is unavailable. Outputs and temporary space reused across stages are allocated internally; there are no external out/workspace parameters. Nonempty calls require valid MIX core resources on the current stream.
 
 ## Calling the Operator
 
@@ -90,7 +106,13 @@ Cache uses one combined buffer. Q-NoPE and Q-RoPE form one q output.
 | --- | --- | --- |
 | PyTorch API | [Eager/ACLGraph/NPUGraph-EX](docs/torchapi_mla_prolog_v2.md#调用示例) | [mla_prolog_v2](docs/torchapi_mla_prolog_v2.md) |
 
-Call `cann_ops_transformer.ops.mla_prolog_v2` with an explicit `qkv_quant_mode`. Inputs and Cache must be on the same NPU. `kv_cache` is updated in place.
+Call `cann_ops_transformer.mla_prolog_v2` with an explicit `qkv_quant_mode`. Inputs and Cache must be on the same NPU. `kv_cache` is updated in place.
+
+## Argument validation
+
+| Exception | Cause |
+| --- | --- |
+| `cannbotdsl.CANNBotError` | Invalid parameter type, shape, dtype, contiguity, ND/NZ weight layout, mode value or combination, or scalar value. Also raised when a tensor required by the selected mode is missing. |
 
 ## References
 

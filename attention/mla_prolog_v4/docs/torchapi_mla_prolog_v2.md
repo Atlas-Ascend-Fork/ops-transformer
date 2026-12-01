@@ -36,8 +36,8 @@
 
 `mla_prolog_v2`原地更新调用方传入的`kv_cache`，返回`q`、`descale_q`、`qr`。
 
-```python
-cann_ops_transformer.ops.mla_prolog_v2(
+```text
+cann_ops_transformer.mla_prolog_v2(
     x,
     wqa,
     wqb,
@@ -57,7 +57,7 @@ cann_ops_transformer.ops.mla_prolog_v2(
     qr_scale=1.0,
     kvr_scale=1.0,
     rope_mode=RopeMode.ROPE_INTERLEAVE_HALF,
-    return_qr=False,
+    return_qr=False
 ) -> (Tensor, Tensor, Tensor)
 ```
 
@@ -74,41 +74,57 @@ cann_ops_transformer.ops.mla_prolog_v2(
 | `wkb` | Tensor | 必选 | 每头Q-NoPE吸收权重，不参与Cache生成。格式为ND。 | bfloat16 | `(N,Dn,512)` |
 | `norm_weight_qa` | Tensor | 必选 | QA均方根归一化的gamma。格式为ND。 | float32 | `(q_lora,)` |
 | `norm_weight_kva` | Tensor | 必选 | KV均方根归一化的gamma。格式为ND。 | float32 | `(512,)` |
-| `kv_cache` | Tensor | 必选 | 原地更新的KV/KR合并Cache；仅写入有效索引对应的槽位。格式为ND载体。 | mode 0:bfloat16; mode 1/2:float8_e4m3fn; mode 3:uint8 | `(B,S,1,Dcache)` |
-| `cache_index` | Tensor | 必选 | token对应的线性Cache槽位；负值跳过Cache写入。格式为ND。 | int64 | `(T,)` |
-| `qkv_quant_mode` | QkvQuantMode | 必选 | Q/Cache输出模式，取本算子QkvQuantMode枚举，见模式表。必填，无默认值。 | - | - |
-| `quant_scale_kv` | Optional[Tensor] | 可选 | 默认None；模式2/3必填，须为有限值，允许0和负数；模式0/1必须为None。Cache按value*quant_scale_kv量化。格式为ND。 | float32 | `(1,)` |
+| `kv_cache` | Tensor | 必选 | 原地更新的KV/KR合并Cache；仅写入有效索引对应的槽位。格式为ND载体。`block_num` 是 Cache 的总页数。第 `p` 页的起点相对于 `kv_cache` 的首元素偏移 `p * kv_cache.stride(0)` 个元素，包含页间间隙。 | qkv_quant_mode=0:bfloat16; qkv_quant_mode=1/2:float8_e4m3fn; qkv_quant_mode=3:uint8 | `(block_num,block_size,1,Dcache)` |
+| `cache_index` | Tensor | 必选 | 每个 token 对应的线性 Cache 索引。当 `cache_index[t]` 非负时，页号为 `cache_index[t] // block_size`，页内位置为 `cache_index[t] % block_size`。负值跳过 Cache 写入。格式为 ND。 | int64 | `(T,)` |
+| `qkv_quant_mode` | int或QkvQuantMode | 必选 | Q/Cache输出模式，支持整数0/1/2/3或对应QkvQuantMode枚举，见模式表。必填，无默认值。 | - | - |
+| `quant_scale_kv` | Optional[Tensor] | 可选 | 默认None；qkv_quant_mode=2/3必填，须为有限值，允许0和负数；qkv_quant_mode=0/1必须为None。Cache按value*quant_scale_kv量化。格式为ND。 | float32 | `(1,)` |
 | `rope_sin` | Optional[Tensor] | 可选 | 默认None；启用RoPE时必填，与rope_cos成对传入。格式为ND。 | bfloat16 | `(T,Dr)` |
 | `rope_cos` | Optional[Tensor] | 可选 | 默认None；RoPE余弦参数，与rope_sin成对传入。格式为ND。 | bfloat16 | `(T,Dr)` |
 | `norm_eps` | float | 可选 | 默认1e-5；两路RMSNorm共用，转FP32后有限且大于0，拒绝bool。 | - | - |
-| `cache_mode` | CacheMode | 可选 | CacheMode.PA_BSND或CacheMode.PA_NZ；模式1仅支持PA_BSND。默认PA_BSND。 | - | - |
+| `cache_mode` | int或CacheMode | 可选 | Cache 页内布局与权重格式独立。`PA_BSND`（0）按 token 连续存放载荷。`PA_NZ`（1）在页内按 `(32 字节分片, token, 分片内字节)` 排列，读取一个 token 时按分片顺序拼接其字节。默认为 `PA_BSND`（0）。`qkv_quant_mode=1` 仅支持 `PA_BSND`。 | - | - |
 | `qr_scale` | float | 可选 | 默认1.0；QA归一化后的乘子，FP32有限，允许0和负数，拒绝bool。 | - | - |
 | `kvr_scale` | float | 可选 | 默认1.0；KV归一化后的乘子，不缩放KR；数值要求与qr_scale一致。 | - | - |
-| `rope_mode` | RopeMode | 可选 | 默认RopeMode.ROPE_INTERLEAVE_HALF；支持NO_ROPE、ROPE_INTERLEAVE_HALF和ROPE_HALF。 | - | - |
+| `rope_mode` | int或RopeMode | 可选 | 默认RopeMode.ROPE_INTERLEAVE_HALF（1）；支持NO_ROPE（0）、ROPE_INTERLEAVE_HALF（1）和ROPE_HALF（2）。 | - | - |
 | `return_qr` | bool | 可选 | 默认False；为True时填充qr输出槽位。 | - | - |
 
 表中`wqa`、`wqb`、`wkva`的Shape均指Python可见的逻辑形状（`Tensor.shape`），三者须全部使用ND或全部使用FRACTAL_NZ。ND按`(输出维度,输入维度)`传入；NZ按`(输入维度,输出维度)`传入转置后的同一组权重，并采用实际的FRACTAL_NZ存储。仅转置或reshape不能完成NZ格式转换。
 
-T为token数，N为head数，B/S为Cache页数/页大小。Dcache在模式1为512+2*Dr+16，其余为512+Dr。HiF8使用uint8原始编码载体。
+T为token数，N为head数，block_num为Cache块数，block_size为每块容纳的token数。Dcache在qkv_quant_mode=1为512+2*Dr+16，其余为512+Dr。HiF8使用uint8原始编码载体。
 
 ## 返回值说明
 
 | 返回项 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 | --- | --- | --- | --- | --- | --- |
-| q | Tensor | 必选 | Q-NoPE与Q-RoPE拼接，每头512+Dr个值。 | mode 0/1:bfloat16; mode 2:float8_e4m3fn; mode 3:uint8 | `(T,N,512+Dr)` |
-| descale_q | Tensor | 必选 | Q反量化乘子；模式0/1及空输入模式3返回空Tensor。 | float32 | mode 2:(T,N,1); mode 3,T>0:(1,); otherwise:(0,) |
+| q | Tensor | 必选 | Q-NoPE与Q-RoPE拼接，每头512+Dr个值。 | qkv_quant_mode=0/1:bfloat16; qkv_quant_mode=2:float8_e4m3fn; qkv_quant_mode=3:uint8 | `(T,N,512+Dr)` |
+| descale_q | Tensor | 必选 | Q反量化乘子；qkv_quant_mode=2且T=0时返回形状为`(0,N,1)`的空Tensor。qkv_quant_mode=0/1，或qkv_quant_mode=3且T=0时，返回形状为`(0,)`的空Tensor。 | float32 | qkv_quant_mode=2:(T,N,1); qkv_quant_mode=3,T>0:(1,); otherwise:(0,) |
 | qr | Tensor | 必选 | 仅return_qr=True时填充，否则Shape为(0,)。 | bfloat16 | return_qr=True:(T,q_lora); otherwise:(0,) |
+
+## 模式表
+
+| 参数 | 枚举成员 | 实际值 |
+| --- | --- | --- |
+| `cache_mode` | `CacheMode.PA_BSND` | 0 |
+| `cache_mode` | `CacheMode.PA_NZ` | 1 |
+| `qkv_quant_mode` | `QkvQuantMode.A16C16` | 0 |
+| `qkv_quant_mode` | `QkvQuantMode.A16C8_KV_NOPE_FP8_E4M3_PER_TOKEN_GROUP_GROUP_SIZE_128_ROPE_BF16_SCALE_FLOAT_KV_CACHE_LAYOUT_N_NOPE_ROPE_SCALE` | 1 |
+| `qkv_quant_mode` | `QkvQuantMode.A8C8_Q_FP8_E4M3_PER_TOKEN_HEAD_KV_FP8_E4M3_PER_TENSOR` | 2 |
+| `qkv_quant_mode` | `QkvQuantMode.A8C8_QKV_HIFLOAT8_PER_TENSOR` | 3 |
+| `rope_mode` | `RopeMode.NO_ROPE` | 0 |
+| `rope_mode` | `RopeMode.ROPE_INTERLEAVE_HALF` | 1 |
+| `rope_mode` | `RopeMode.ROPE_HALF` | 2 |
 
 ## 约束说明
 
 - `T >= 0`；`dim`为1024～8192内的256倍数；`q_lora`为640、1024、1536或2048；`N`为1～128；`(Dn,Dr)`为`(128,64)`、`(192,64)`或`(256,0)`；KV低秩维度固定为512。
-- `B > 0`；`S`为16～1024内的16倍数。模式1仅支持PA_BSND，其余模式支持PA_BSND/PA_NZ。输入只接受合轴的`(T,dim)`，不接受`(B,S,dim)`或PA_BLK布局。
-- 所有输入位于同一NPU。除Cache外均须连续；Cache内侧stride为`(Dcache,Dcache,1)`，且`stride(0) >= S*Dcache`，支持首轴间隙及非零storage offset。未命中槽位和页间空隙的字节保持不变。
-- 调用方保证非负Cache索引小于`B*S`且唯一；算子不回读或检查索引值。负索引仅跳过Cache写入，对应token仍参与Q/QR及全局量化统计。
+- `kv_cache`的Shape为`(block_num,block_size,1,Dcache)`：`block_num`为Cache块数，须为正整数；`block_size`为每个Cache块容纳的token数，合法取值为16、32、48、…、1024（含两端）。qkv_quant_mode=1仅支持PA_BSND（0），qkv_quant_mode=0/2/3支持PA_BSND/PA_NZ。输入只接受合轴的`(T,dim)`。
+- 所有输入位于同一NPU。除Cache外均须连续；Cache内侧stride为`(Dcache,Dcache,1)`，且`stride(0) >= block_size*Dcache`，支持首轴间隙及非零storage offset。未命中槽位和页间空隙的字节保持不变。
+- `qkv_quant_mode=1` 时，Cache Tensor 的 FP8 dtype 用作字节载体。每个槽位依次存放 512 字节 E4M3FN NoPE、`2 * Dr` 字节 BF16 RoPE 和 16 字节 FP32 descale。NoPE 每 128 个元素为一组，读取时把解码后的 FP8 值乘以对应的组 descale。
+- 调用方保证非负Cache索引小于`block_num*block_size`且唯一；算子不回读或检查索引值。负索引仅跳过Cache写入，对应token仍参与Q/QR及全局量化统计。
 - `Dr=0`必须指定`NO_ROPE`；执行RoPE时sin/cos必须成对传入。禁用时可同时为None，若传入仍检查Shape及类型。
-- `norm_eps`转FP32后须有限且大于0；`qr_scale/kvr_scale`须为有限FP32，允许0和负数，均拒绝bool。模式2/3的`quant_scale_kv`须为有限值，允许0和负数，模式0/1必须为None。
-- `T=0`仍校验元信息，按接口返回空输出，不启动计算Kernel，Cache不变。模式0、2、3的Cache宽度为`512+Dr`，模式1为`512+2*Dr+16`。
-- 支持Decode/Prefill推理，不提供自动求导或功能化Cache更新。输出和按阶段复用的临时空间由内部申请，无外部out/workspace参数；非空调用要求当前Stream具有有效MIX核资源。
+- `ROPE_INTERLEAVE_HALF (1)` 按索引 `(2i, 2i+1)` 配对，旋转后的两个分量分别写入输出的前半区和后半区。`ROPE_HALF (2)` 按索引 `(i, i+Dr/2)` 配对，旋转结果仍按前后半区存放。两种模式的 `rope_sin` 和 `rope_cos` 均为 `(T, Dr)`，系数的列与输出的列对应。
+- `norm_eps`转FP32后须有限且大于0；`qr_scale/kvr_scale`须为有限FP32，允许0和负数，均拒绝bool。qkv_quant_mode=2/3时，调用方须保证`quant_scale_kv`为有限值，允许0和负数。qkv_quant_mode=0/1时必须为None。算子只检查Tensor元数据。
+- `T=0`仍校验元信息，按接口返回空输出，不启动计算Kernel，Cache不变。qkv_quant_mode=0、2、3的Cache宽度为`512+Dr`，qkv_quant_mode=1为`512+2*Dr+16`。
+- 支持 Decode 和 Prefill 推理。Eager、ACLGraph 和 NPUGraph-EX 均原地更新调用方传入的 `kv_cache`。不提供自动求导。输出和按阶段复用的临时空间由内部申请，无外部out/workspace参数；非空调用要求当前Stream具有有效MIX核资源。
 
 ## 确定性计算
 
@@ -123,6 +139,7 @@ T为token数，N为head数，B/S为Cache页数/页大小。Dcache在模式1为51
 ```python
 import torch
 import torch_npu
+import cann_ops_transformer
 from cann_ops_transformer.ops import mla_prolog_v2 as prolog
 
 torch.npu.set_device(0)
@@ -145,7 +162,7 @@ inputs = dict(
     rope_cos=torch.ones((T, Dr), dtype=bf16, device=device),
 )
 attrs = {"qkv_quant_mode": prolog.QkvQuantMode.A16C16}
-q, descale_q, qr = prolog(**inputs, **attrs)
+q, descale_q, qr = cann_ops_transformer.mla_prolog_v2(**inputs, **attrs)
 torch.npu.synchronize()
 print(q.shape, q.dtype)
 ```
@@ -155,6 +172,7 @@ print(q.shape, q.dtype)
 ```python
 import torch
 import torch_npu
+import cann_ops_transformer
 from cann_ops_transformer.ops import mla_prolog_v2 as prolog
 
 torch.npu.set_device(0)
@@ -179,12 +197,12 @@ inputs = dict(
 attrs = {"qkv_quant_mode": prolog.QkvQuantMode.A16C16}
 
 # 在图捕获前完成首次调用。
-prepared_outputs = prolog(**inputs, **attrs)
+prepared_outputs = cann_ops_transformer.mla_prolog_v2(**inputs, **attrs)
 torch.npu.synchronize()
 
 graph = torch.npu.NPUGraph()
 with torch.npu.graph(graph):
-    q, descale_q, qr = prolog(**inputs, **attrs)
+    q, descale_q, qr = cann_ops_transformer.mla_prolog_v2(**inputs, **attrs)
 graph.replay()
 torch.npu.synchronize()
 print(q.shape, q.dtype)
@@ -195,6 +213,7 @@ print(q.shape, q.dtype)
 ```python
 import torch
 import torch_npu
+import cann_ops_transformer
 from cann_ops_transformer.ops import mla_prolog_v2 as prolog
 
 torch.npu.set_device(0)
@@ -219,11 +238,11 @@ inputs = dict(
 attrs = {"qkv_quant_mode": prolog.QkvQuantMode.A16C16}
 
 # 在图捕获前完成首次调用。
-prepared_outputs = prolog(**inputs, **attrs)
+prepared_outputs = cann_ops_transformer.mla_prolog_v2(**inputs, **attrs)
 torch.npu.synchronize()
 
 compiled = torch.compile(
-    prolog,
+    cann_ops_transformer.mla_prolog_v2,
     backend="npugraph_ex",
     fullgraph=True,
     dynamic=False,
@@ -237,9 +256,6 @@ print(q.shape, q.dtype)
 
 ## 异常说明
 
-Python接口参数校验的常见异常如下。
-
 | 异常 | 原因 |
 | --- | --- |
-| TypeError | 模式参数未使用规定的枚举类型、Tensor类型或dtype不符合要求，或标量、布尔属性的类型错误。 |
-| ValueError | Shape、设备、连续性、权重ND/NZ布局、模式组合或标量取值不满足接口约束。 |
+| `cannbotdsl.CANNBotError` | 参数类型、shape、dtype、连续性、权重 ND/NZ 布局、模式取值或组合、标量取值不符合要求，或当前模式所需的 Tensor 缺失。 |
