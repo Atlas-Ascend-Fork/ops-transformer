@@ -103,6 +103,9 @@ constexpr uint32_t MOE_EP_SLOT_META_EXTRA_FIELDS = 2U;
 constexpr uint32_t MOE_EP_RECV_META_FIELDS = 4U;
 constexpr uint32_t SHARED_PHASE_BYTES = 64U * 1024U;
 constexpr uint32_t MOE_EP_BUFFER_NUM = 2U;
+constexpr uint32_t LOCAL_EXPERT_COUNT_BUFFER_NUM = 2U; // ubHitCountBuf_ and ubLocalCursorBuf_.
+constexpr uint32_t RANK_EXPERT_COUNT_BUFFER_NUM = 2U;  // ubRankExpertHitCountBuf_ and ubRankExpertRowStartBuf_.
+constexpr uint32_t LOCAL_EXPERT_INT64_BUFFER_NUM = 2U; // ubRowStartBuf_ and ubHitCountRowI64Buf_.
 constexpr uint32_t SHARED_HALF_BYTES = SHARED_PHASE_BYTES / MOE_EP_BUFFER_NUM;
 constexpr uint32_t MOE_EP_ROUTE_SCRATCH_TABLES = 2U;
 constexpr uint32_t MOE_EP_ROUTE_GROUP_FIELDS = MOE_EP_INT32_PER_BLOCK;
@@ -613,7 +616,8 @@ static ge::graphStatus SetTokenBatch(MoeEpDispatchEpilogueInfo& info, uint32_t x
     uint64_t fixedUbBytes = SHARED_PHASE_BYTES + expertBytes + recvCountBytes + rankOffsetBytes + UB_CONTROL_RESERVE;
     if (!info.cached) {
         // Budget the independent buffers in InitSlotBuffers.
-        fixedUbBytes += 2 * countBytes + 2 * jointCountBytes + 2 * expertBytes + stageBytes;
+        fixedUbBytes += LOCAL_EXPERT_COUNT_BUFFER_NUM * countBytes + RANK_EXPERT_COUNT_BUFFER_NUM * jointCountBytes +
+                        LOCAL_EXPERT_INT64_BUFFER_NUM * expertBytes + stageBytes;
     } else if (hasWeights) {
         fixedUbBytes += stageBytes;
     }

@@ -159,6 +159,14 @@ ascend950:
     - mc2/moe_distribute_dispatch_v2/tests/ut/op_host
     - mc2/moe_distribute_dispatch_v3/op_host
     - mc2/moe_distribute_dispatch_v3/tests/ut/op_host
+    - mc2/moe_ep_combine/op_host
+    - mc2/moe_ep_combine/tests/ut/op_host
+    - mc2/moe_ep_combine_epilogue/op_host
+    - mc2/moe_ep_combine_epilogue/tests/ut/op_host
+    - mc2/moe_ep_dispatch/op_host
+    - mc2/moe_ep_dispatch/tests/ut/op_host
+    - mc2/moe_ep_dispatch_epilogue/op_host
+    - mc2/moe_ep_dispatch_epilogue/tests/ut/op_host
     - mc2/moe_update_expert/op_host
     - mc2/moe_update_expert/tests/ut/op_host
     - mc2/quant_all_reduce/op_host
