@@ -934,3 +934,66 @@ TEST_F(MoeGatingTopKTiling, moe_gating_top_k_tiling_sigmoid_mode_support_a2_a3)
         }
     }
 }
+
+TEST_F(MoeGatingTopKTiling, moe_gating_top_k_tiling_missing_x_input_rejected)
+{
+    // #9024 (mainline path): an uninstantiated x input makes
+    // GetInputShape/GetInputDesc(X_INPUT_INDEX) return nullptr; the mainline
+    // tiling must fail explicitly (no host crash).
+    optiling::MoeGatingTopKCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopK",
+        {
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{16, 8}, {16, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{16, 8}, {16, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{16, 256}, {16, 256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+            {"k_group", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"group_count", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+            {"group_select_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"norm_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"out_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+            {"routed_scaling_factor", Ops::Transformer::AnyValue::CreateFrom<float>(0)},
+            {"eps", Ops::Transformer::AnyValue::CreateFrom<float>(0)},
+        },
+        &compileInfo);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeGatingTopKTiling, moe_gating_top_k_tiling_arch35_missing_x_input_rejected)
+{
+    // #9024: input metadata must exist before dereference. An uninstantiated x
+    // input makes GetInputShape/GetInputDesc(X_INPUT_INDEX) return nullptr; the
+    // arch35 tiling (routed via socVersion Ascend950) must fail explicitly (no
+    // host crash).
+    optiling::MoeGatingTopKCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopK",
+        {
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{16, 8}, {16, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{16, 8}, {16, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{16, 256}, {16, 256}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+            {"k_group", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"group_count", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+            {"group_select_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"norm_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"out_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+            {"routed_scaling_factor", Ops::Transformer::AnyValue::CreateFrom<float>(0)},
+            {"eps", Ops::Transformer::AnyValue::CreateFrom<float>(0)},
+        },
+        &compileInfo, "Ascend950");
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}

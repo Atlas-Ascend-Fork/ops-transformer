@@ -260,6 +260,48 @@ TEST_F(MoeFusedTopkTiling, test_tiling_ascend950_missing_scale_attr_rejected)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
 }
 
+TEST_F(MoeFusedTopkTiling, test_tiling_mainline_missing_scale_attr_rejected)
+{
+    // #7985 (mainline path): same contract as the arch35 case above, routed to
+    // MoeFusedTopkTilingBase (priority 2000) via the default socVersion. Dropping
+    // "scale" makes GetAttrPointer<float>(ATTR_SCALE_INDEX) return nullptr; the
+    // mainline tiling must fail explicitly (no host crash).
+    optiling::MoeFusedTopkCompileInfo compileInfo = {40, 256 * 1024};
+    std::vector<gert::TilingContextPara::OpAttr> attrs = DefaultTopkAttrs();
+    attrs.erase(std::remove_if(attrs.begin(), attrs.end(),
+                               [](const gert::TilingContextPara::OpAttr& a) { return a.attrName_ == "scale"; }),
+                attrs.end());
+    gert::TilingContextPara tilingContextPara("MoeFusedTopk",
+                                              {
+                                                  {{{41, 136}, {41, 136}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{136}, {136}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{41, 8}, {41, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{41, 8}, {41, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              attrs, &compileInfo);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeFusedTopkTiling, test_tiling_mainline_missing_add_num_input_rejected)
+{
+    // #7985 (mainline path): with only x wired (add_num absent),
+    // GetInputShape(ADD_NUM_INPUT_INDEX) returns nullptr; the mainline tiling
+    // must fail explicitly (no host crash).
+    optiling::MoeFusedTopkCompileInfo compileInfo = {40, 256 * 1024};
+    gert::TilingContextPara tilingContextPara("MoeFusedTopk",
+                                              {
+                                                  {{{41, 136}, {41, 136}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{41, 8}, {41, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{41, 8}, {41, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              DefaultTopkAttrs(), &compileInfo);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
 TEST_F(MoeFusedTopkTiling, MoeFusedTopk_tiling_data_field_accessors)
 {
     optiling::MoeFusedTopkTilingData tilingData;

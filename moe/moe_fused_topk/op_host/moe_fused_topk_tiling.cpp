@@ -110,25 +110,48 @@ protected:
 
 ge::graphStatus MoeFusedTopkTiling::Init()
 {
-    auto xShape = tilingContext_->GetInputShape(X_INPUT_INDEX)->GetStorageShape();
-    auto addNumShape = tilingContext_->GetInputShape(ADD_NUM_INPUT_INDEX)->GetStorageShape();
+    auto xShapePtr = tilingContext_->GetInputShape(X_INPUT_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, xShapePtr);
+    auto xShape = xShapePtr->GetStorageShape();
+    auto addNumShapePtr = tilingContext_->GetInputShape(ADD_NUM_INPUT_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, addNumShapePtr);
+    auto addNumShape = addNumShapePtr->GetStorageShape();
     firstDimSize_ = xShape.GetDim(DIM_INDEX0);
     secondDimSize_ = xShape.GetDim(DIM_INDEX1);
     addNumDimSize_ = addNumShape.GetDim(DIM_INDEX0);
 
     auto attrs = tilingContext_->GetAttrs();
-    groupNum_ = *(attrs->GetAttrPointer<uint32_t>(ATTR_GROUP_NUM_INDEX));
-    groupTopk_ = *(attrs->GetAttrPointer<uint32_t>(ATTR_GROUP_TOPK_INDEX));
-    topN_ = *(attrs->GetAttrPointer<uint32_t>(ATTR_TOP_N_INDEX));
-    topK_ = *(attrs->GetAttrPointer<uint32_t>(ATTR_TOP_K_INDEX));
-    activateType_ = *(attrs->GetAttrPointer<uint32_t>(ATTR_ACTIVATE_TYPE_INDEX));
-    isNorm_ = static_cast<uint32_t>(*(attrs->GetAttrPointer<bool>(ATTR_IS_NORM_INDEX)));
-    scale_ = *(attrs->GetAttrPointer<float>(ATTR_SCALE_INDEX));
-    enableExpertMapping_ = *(attrs->GetAttrPointer<bool>(ATTR_ENABLE_EXPERT_MAPPING_INDEX));
+    OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, attrs);
+    auto groupNumPtr = attrs->GetAttrPointer<uint32_t>(ATTR_GROUP_NUM_INDEX);
+    auto groupTopkPtr = attrs->GetAttrPointer<uint32_t>(ATTR_GROUP_TOPK_INDEX);
+    auto topNPtr = attrs->GetAttrPointer<uint32_t>(ATTR_TOP_N_INDEX);
+    auto topKPtr = attrs->GetAttrPointer<uint32_t>(ATTR_TOP_K_INDEX);
+    auto activateTypePtr = attrs->GetAttrPointer<uint32_t>(ATTR_ACTIVATE_TYPE_INDEX);
+    auto isNormPtr = attrs->GetAttrPointer<bool>(ATTR_IS_NORM_INDEX);
+    auto scalePtr = attrs->GetAttrPointer<float>(ATTR_SCALE_INDEX);
+    auto enableExpertMappingPtr = attrs->GetAttrPointer<bool>(ATTR_ENABLE_EXPERT_MAPPING_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, groupNumPtr);
+    OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, groupTopkPtr);
+    OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, topNPtr);
+    OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, topKPtr);
+    OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, activateTypePtr);
+    OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, isNormPtr);
+    OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, scalePtr);
+    OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, enableExpertMappingPtr);
+    groupNum_ = *groupNumPtr;
+    groupTopk_ = *groupTopkPtr;
+    topN_ = *topNPtr;
+    topK_ = *topKPtr;
+    activateType_ = *activateTypePtr;
+    isNorm_ = static_cast<uint32_t>(*isNormPtr);
+    scale_ = *scalePtr;
+    enableExpertMapping_ = *enableExpertMappingPtr;
     groupEles_ = groupNum_ == 0 ? secondDimSize_ : secondDimSize_ / groupNum_;
 
     if (enableExpertMapping_) {
-        auto mappingTableShape = tilingContext_->GetInputShape(MAPPING_TABLE_INPUT_INDEX)->GetStorageShape();
+        auto mappingTableShapePtr = tilingContext_->GetInputShape(MAPPING_TABLE_INPUT_INDEX);
+        OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, mappingTableShapePtr);
+        auto mappingTableShape = mappingTableShapePtr->GetStorageShape();
         expertNum_ = mappingTableShape.GetDim(DIM_INDEX0);
         tableDim_ = mappingTableShape.GetDim(DIM_INDEX1);
     }

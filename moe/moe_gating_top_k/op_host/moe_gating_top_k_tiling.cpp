@@ -447,7 +447,7 @@ ge::graphStatus MoeGatingTopKTilingBase::GetShapeAttrsInfo()
     }
     OP_LOGI(context_, "Attr eps is: %f ", eps_);
 
-    inputDtypeSize_ = static_cast<int64_t>(ge::GetSizeByDataType(context_->GetInputDesc(0)->GetDataType()));
+    inputDtypeSize_ = static_cast<int64_t>(ge::GetSizeByDataType(xDtype));
     return ge::GRAPH_SUCCESS;
 }
 
