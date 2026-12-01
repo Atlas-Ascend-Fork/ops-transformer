@@ -28,14 +28,14 @@
 - 计算公式：
 
   $$
-  Top-k \left\{  \left[ 1 \left] \mathop{{}}\nolimits_{{1 \times \text{ }g}}\text{@} \left[  \left( W\text{@} \left[ 1 \left] \mathop{{}}\nolimits_{{1\text{ } \times \text{ }S\mathop{{}}\nolimits_{{k}}}} \left) \text{ } \odot \text{ }ReLU \left( Q\mathop{{}}\nolimits_{{index}}\text{@}K\mathop{{}}\nolimits_{{T}}^{{index}} \left)  \left]  \right\} \right. \right. \right. \right. \right. \right. \right. \right. \right. \right.
+  Top-k \left\{ \left[ 1 \right] \mathop{{}}\nolimits_{{1 \times \text{ }g}}\text{@} \left[ \left( W\text{@} \left[ 1 \right] \mathop{{}}\nolimits_{{1\text{ } \times \text{ }S\mathop{{}}\nolimits_{{k}}}} \right) \text{ } \odot \text{ }ReLU \left( Q\mathop{{}}\nolimits_{{index}}\text{@}K\mathop{{}}\nolimits_{{T}}^{{index}} \right) \right] \right\}
   $$
 
 - 主要计算过程为：
 
   1. 将某个token对应的输入参数`q`（$Q_{index}\in\R^{g\times d}$）乘以给定上下文`k`（$K_{index}\in\R^{S_{k}\times d}$），得到相关性。
   2. 通过激活函数$ReLU$过滤无效负相关信号后，得到当前Token与所有前序Token的相关性分数向量。
-  3. 将其与权重系数`w`（$W$）相乘后，沿g的方向，选取前$Top-k$个索引值得到输出$sparseIndices$，并输出对应的$sparseValues$，作为Attention的输入。
+  3. 将其与权重系数`w`（$W$）相乘后，沿Key序列方向，选取前$Top-k$个索引值得到输出$sparseIndices$，并输出对应的$sparseValues$，作为Attention的输入。
 
 ## 参数说明
 
@@ -259,7 +259,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>maskMode（int64_t）</td>
     <td>输入</td>
-    <td>表示mask的模式。</td>
+    <td>表示mask的模式，取值范围为0和3，其他取值不支持。</td>
     <td><ul><li>maskMode为0时，代表defaultMask模式。</li><li>maskMode为3时，代表rightDownCausal模式的mask，对应以右顶点为划分的下三角场景。</li><li>建议值是0。</li></ul></td>
     <td>INT64</td>
     <td>-</td>
@@ -446,6 +446,8 @@ aclnnStatus aclnnLightningIndexerV2(
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 ```Cpp
+// 示例说明：构造q、k、w、cmpResidualK、metadata张量，在950平台先生成metadata分核信息，再调用两段式接口aclnnLightningIndexerV2GetWorkspaceSize与aclnnLightningIndexerV2完成计算
+// 输入：q(B,S1,N1,D)等上表参数；输出：sparseIndicesOut（shape为(B,S1,N2,topk)的topk索引），预期打印每个索引值
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -551,7 +553,7 @@ int InitializeTensors(TensorResources& resources)
     int64_t topk = 32;
     int64_t cmpRatio = 4;
     int64_t S2Orig = 130;
-    int64_t S2Compressed = S2Orig / cmpRatio;
+    int64_t S2Compressed = (S2Orig + cmpRatio - 1) / cmpRatio;
     int64_t resK = S2Orig % cmpRatio;
 
     std::vector<int64_t> queryShape = {B, S1, N1, D};
@@ -701,7 +703,7 @@ int ExecuteLightningIndexerV2(TensorResources& resources, aclrtStream stream, vo
     int64_t maxSeqlenQ = -1;
     int64_t maskMode = 3;
     int64_t cmpRatio = 4;
-    int64_t returnValue = 0;
+    int64_t returnValue = 1;
     constexpr const char layoutQueryStr[] = "BSND";
     constexpr const char layoutKeyStr[] = "BSND";
     constexpr size_t layoutQueryLen = sizeof(layoutQueryStr);
@@ -806,6 +808,10 @@ void CleanupResources(TensorResources& resources, void* workspaceAddr, aclrtStre
     }
     if (resources.sparseValuesDeviceAddr) {
         aclrtFree(resources.sparseValuesDeviceAddr);
+    }
+
+    if (resources.metadataDeviceAddr) {
+        aclrtFree(resources.metadataDeviceAddr);
     }
 
     if (workspaceAddr) {

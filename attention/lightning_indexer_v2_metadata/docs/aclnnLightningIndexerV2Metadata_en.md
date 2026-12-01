@@ -28,7 +28,7 @@
 - Description: `aclnnLightningIndexerV2Metadata` is the preceding operator of the `aclnnLightningIndexerV2` operator. It generates a load-balanced task partitioning scheme. This operator does not perform actual LightningIndexer computation. Instead, it computes the start and end of the computation range for each AI Core on the AI CPU based on the input parameters. This maximizes the utilization of computing resources and avoids load imbalance among Cores.
 
   **This operator is not recommended for standalone use. Use it together with the aclnnLightningIndexerV2 operator to form a complete workflow.**
-    1. Accepts the input data shape information of the aclnnLightningIndexerV2 API, including batchSize, qSeqlen, kSeqlen, and mask. It partitions the input and simulates the computation time, then evenly allocates the partitions to the available cores. This reduces the overall computation time of the aclnnLightningIndexerV2 operator and improves hardware utilization.
+    1. Accepts the input data shape information of the aclnnLightningIndexerV2 API, including batchSize, maxSeqlenQ, maxSeqlenK, and maskMode. It partitions the input and simulates the computation time, then evenly allocates the partitions to the available cores. This reduces the overall computation time of the aclnnLightningIndexerV2 operator and improves hardware utilization.
     2. The allocation result is output and then used as input for the aclnnLightningIndexerV2 operator.
     3. The allocation result contains the start and end points of the basic block of each AIC core, and the FD task information of each AIV core. For details, see [Example](#example).
 
@@ -187,7 +187,7 @@ aclnnStatus aclnnLightningIndexerV2Metadata(
       <td>batchSize (int64_t)</td>
       <td>Input</td>
       <td>Indicates the number of batches.</td>
-      <td><ul><li>Supports non-negative values.</li><li>The recommended value is 0.</li></ul></td>
+      <td><ul><li>Supports non-negative values.</li><li>When sequsedQOptional is not passed in and the batch cannot be derived from other inputs, the actual batch count should be passed in. The value 0 is recommended only when sequsedQOptional has been passed in and the batch can be derived.</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -285,6 +285,29 @@ aclnnStatus aclnnLightningIndexerV2Metadata(
     </tr>
   </tbody>
   </table>
+
+- **metadata output layout description:**
+
+  metadata is a 1D INT32 tensor, assembled by concatenating AIC records followed by AIV records. Each record occupies 8 int32 elements. The meanings are as follows:
+
+  - AIC record (one per core, aic_num records in total, recording the BN2/M/S2 start/end range processed by each Cube core):
+    - Index 0: core enable flag (Core Enable).
+    - Index 1: BN2 direction start point (Start BN2).
+    - Index 2: M direction start point (Start M).
+    - Index 3: S2 direction start point (Start S2).
+    - Index 4: BN2 direction end point (End BN2).
+    - Index 5: M direction end point (End M).
+    - Index 6: S2 direction end point (End S2).
+    - Index 7: first LD data workspace index (First Workspace Index).
+  - AIV record (one per core, aiv_num records in total, recording the FD task information of each Vector core):
+    - Index 0: core enable flag (Core Enable).
+    - Index 1: FD task BN2 index (FD Task BN2 Idx).
+    - Index 2: FD task M index (FD Task M Idx).
+    - Index 3: FD task workspace index (FD Task Workspace Idx).
+    - Index 4: FD task workspace count (FD Task Workspace Num).
+    - Index 5: FD subtask M start position (FD Subtask M Start).
+    - Index 6: FD subtask M count (FD Subtask M Num).
+    - Index 7: Reserved.
 
 - **Return value**
 
@@ -406,6 +429,8 @@ The following sample code is for reference only. For the compilation and executi
 #include <vector>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <functional>
 #include <utility>
@@ -545,6 +570,7 @@ aclnnStatus CreateTensor(aclDataType dataType, const std::vector<int64_t> &shape
     // Call aclCreateTensor to create an aclTensor.
     tensor.data = aclCreateTensor(shape.data(), shape.size(), dataType, nullptr, 0, aclFormat::ACL_FORMAT_ND,
         shape.data(), shape.size(), tensor.deviceAddr);
+    CHECK_LOG_RET(tensor.data != nullptr, ACL_ERROR_FAILURE, "aclCreateTensor failed");
 
     // Call aclrtMemcpy to copy data from the host to the device memory.
     ret = aclrtMemcpy(tensor.deviceAddr, size, tensor.hostAddr, size, ACL_MEMCPY_HOST_TO_DEVICE);
@@ -609,12 +635,12 @@ aclnnStatus CreateArgs(const ArgScenario &scenario, ArgContext &context)
     ret = CreateTensor(aclDataType::ACL_INT32, {metadataSize}, context.metadata);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create meta failed. Error: %d", ret);
 
-    context.maskMode = 0;                   // 0: no mask, 3: causal
-    context.cmpRatio = 1;                   // [1, 128], 1: no compress
+    context.maskMode = 0;
+    context.cmpRatio = 1;
     context.layoutQOptional = (char *)malloc(sizeof(char) * 16);
     context.layoutKOptional = (char *)malloc(sizeof(char) * 16);
-    strcpy(context.layoutQOptional, "BSND");                // BSND,TND
-    strcpy(context.layoutKOptional, "BSND");                // BSND,TND,PA_BBND
+    strcpy(context.layoutQOptional, "BSND");
+    strcpy(context.layoutKOptional, "BSND");
 
     if (!scenario.hasCuSeq && !scenario.hasSeqused) {
         context.batchSize = batchSize;

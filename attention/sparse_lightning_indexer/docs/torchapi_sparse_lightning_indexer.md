@@ -89,7 +89,7 @@ cann_ops_transformer.sparse_lightning_indexer(
 
 返回 `(sparse_indices, sparse_values)`：
 
-- `sparse_indices`：INT32，BSND `[B,S1,N2,topk]` / TND `[T,N2,topk]`（无 leak TopK 索引，所有无效槽一律 -1）；
+- `sparse_indices`：INT32，BSND `(b,q_s,k_n,topk)` / TND `(q_t,k_n,topk)`（无 leak TopK 索引，所有无效槽一律 -1）；
 - `sparse_values`：`return_value=0`（或缺省）时恒空 tensor `(0,)`；`return_value=1` 时与
   `sparse_indices` 同 shape，FLOAT32，有效槽为入选位置真实 TopK 分数，-1 槽对应位填 0。
 
@@ -143,7 +143,7 @@ cann_ops_transformer.sparse_lightning_indexer(
   （"Return_value only supports 0 or 1"）。
 - `candidate_block_length` 预留，仅 None 或 numel==0 的空 tensor（非空报错）。
 - `cmp_ratio` 由本算子 host 强校验 (0, 128] 且 2 的幂；上游 source 算子 host 仅校验 (0, 128]，两侧配置需保持一致。
-- seqused_q / output_idx_offset / metadata / max_seqlen_q≠-1 由 arch22 host 侧校验拒绝（保持缺省即可）。
+- `seqused_q` / `output_idx_offset` / `metadata` / `max_seqlen_q`≠-1 由 arch22 host 侧校验拒绝（保持缺省即可）。
 - 其余约束（layout 组合、PA block_table、N2=1、head_dim=128 等）同上游算子 `lightning_indexer`，
   详见 aclnn 文档 [aclnnSparseLightningIndexer.md](aclnnSparseLightningIndexer.md)。
 

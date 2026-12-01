@@ -191,7 +191,7 @@ cann_ops_transformer.pool_key_indexer(
   query = torch.randn(B, S1, N1, D, dtype=torch.float16).npu()
   pool_key = torch.randn(B, S2, N2, D, dtype=torch.float16).npu()
   weights = torch.randn(B, S1, N1, dtype=torch.float16).npu()
-  pool_tail_k = torch.tensor([0, 8], dtype=torch.int64).npu()  # batch0尾块满, batch1尾块8个token
+  pool_tail_k = torch.tensor([0, 8], dtype=torch.int64).npu()  # batch0尾块满，batch1尾块8个token
 
   # 执行pool_key_indexer
   sparse_indices, sparse_values = pool_key_indexer(
@@ -339,6 +339,7 @@ cann_ops_transformer.pool_key_indexer(
 
   from torchair.configs.compiler_config import CompilerConfig
   config = CompilerConfig()
+  # GE图模式：max-autotune 由图编译过程调优；fullgraph=True 要求整个网络编译为一张图
   config.mode = "max-autotune"
   npu_backend = torchair.get_npu_backend(compiler_config=config)
   torch._dynamo.reset()

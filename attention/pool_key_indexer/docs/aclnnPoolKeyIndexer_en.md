@@ -162,7 +162,7 @@ aclnnStatus aclnnPoolKeyIndexer(
   >
   > - Dimension meanings of the query, poolKey, and weights parameters: B (Batch Size) indicates the batch size of input samples, S (Sequence Length) indicates the sequence length of input samples, N (Head Num) indicates the number of heads, D (Head Dim) indicates the dimension of each head, and T indicates the cumulative sum of the sequence lengths of input samples in all batches.
   > - S1 indicates the S in the query shape, S2 indicates the S in the poolKey shape, T1 indicates the T in the query shape, T2 indicates the T in the poolKey shape, N1 indicates the N in the query shape, and N2 indicates the N in the poolKey shape.
-  > - block_num is the total number of blocks in PageAttention, and block_size is the number of tokens in a block.
+  > - block_num is the total number of blocks in PageAttention, and block_size is the number of pools in a block.
   > - poolTailK, actualSeqLengthsQueryOptional, and actualSeqLengthsKeyOptional are host-side value inputs (ValueDepend), which are passed in as aclIntArray (element type INT64) at the API layer instead of aclTensor.
 
   <table style="undefined;table-layout: fixed; width: 1601px"><colgroup>
@@ -291,7 +291,7 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>          <ul>
                 <li>Optional input. A null pointer can be passed in non-PageAttention use cases.</li>
                 <li>Empty tensors are not supported.</li>
-                <li>In PageAttention use cases, block_table must be 2D. The first dimension must equal B, and the second dimension must not be less than maxBlockNumPerSeq (maxBlockNumPerSeq is the number of blocks corresponding to the maximum actual_seq_lengths_key in each batch).</li>
+                <li>In PageAttention use cases, blockTableOptional must be 2D. The first dimension must equal B, and the second dimension must not be less than maxBlockNumPerSeq (maxBlockNumPerSeq is the number of blocks corresponding to the maximum actualSeqLengthsKeyOptional in each batch).</li>
                 <li>Shape is (B, maxBlockNumPerSeq).</li>
           </ul>
       </td>
@@ -787,8 +787,8 @@ int ExecutePoolKeyIndexer(TensorResources& resources, aclrtStream stream,
     int64_t maskMode = 3;
     int64_t quantMode = -1;
     bool returnValue = true;
-    int64_t keyStride0 = -1;  // -1 indicates unspecified. Derive the stride based on the contiguous input.
-    int64_t kDescaleStride0 = -1;  // -1 indicates unspecified. Derive the stride based on the contiguous input (k_descale uses non-contiguous addressing on axis 0 in the quantization scenario).
+    int64_t keyStride0 = -1;
+    int64_t kDescaleStride0 = -1;
     constexpr const char layerOutStr[] = "BSND";
     constexpr size_t layerOutLen = sizeof(layerOutStr);
     char layoutQuery[layerOutLen];
@@ -803,7 +803,6 @@ int ExecutePoolKeyIndexer(TensorResources& resources, aclrtStream stream,
         LOG_PRINT("memcpy_s layoutKey failed. ERROR: %d\n", memcpyRet);
         return -1;
     }
-    // poolTailK is a Host-side value input (ValueDepend), passed in as the aclIntArray type.
     std::vector<int64_t> poolTailKHostData = {0};
     aclIntArray* poolTailK = aclCreateIntArray(poolTailKHostData.data(), poolTailKHostData.size());
     aclOpExecutor* executor;

@@ -64,7 +64,7 @@
   4. The gradient expression of the loss can be obtained by derivation:
 
       $$
-      dI\mathop{{}}\nolimits_{{t,:}}=Softmax \left( I\mathop{{}}\nolimits_{{t,:}} \left) -p\mathop{{}}\nolimits_{{t,:}}\right. \right.
+      dI_{t,:}=\text{Softmax}(I_{t,:})-p_{t,:}
       $$
 
       The gradients of the weights, query, and key matrices can be computed using the chain rule:
@@ -81,12 +81,7 @@
       d\tilde{K}\mathop{{}}\nolimits_{{:t,:}}=\left(dS\mathop{{}}\nolimits_{{t,:}} \left) \mathop{{}}\nolimits^{\top}@\tilde{q}\mathop{{}}\nolimits_{{:t, :}}\right. \right.
       $$
 
-      where $S$ is the result of the matrix multiplication between $\tilde{q}$ and $K$.
-
-<!-- - **NOTE**:
-
-   <blockquote>The query, key, and value data layout can be interpreted from multiple dimensions, where B (Batch) indicates the input batch size, S (Seq-Length) indicates the input sequence length, H (Head-Size) indicates the size of the hidden layer, N (Head-Num) indicates the number of heads, D (Head-Dim) indicates the size of the smallest unit of the hidden layer, D=H/N, and T indicates the cumulative sum of the sequence lengths of all Batch input samples.
-   </blockquote> -->
+      where $S$ is the result of the matrix multiplication between $\tilde{q}$ and $\tilde{K}$.
 
 ## Function Prototype
 
@@ -129,6 +124,11 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
 ```
 
 ## aclnnDenseLightningIndexerGradKLLossGetWorkspaceSize
+
+- **NOTE**:
+
+   <blockquote>The query, key, and other data layout can be interpreted from multiple dimensions, where B (Batch) indicates the input batch size, S1/S2 (Seq-Length) indicate the input sequence length (S1 for the query side and S2 for the key side), N1/N2 (Head-Num) indicate the number of heads (N1 for the query side and N2 for the key side), Nidx1/Nidx2 indicate the number of heads on the query/key side in the lightningIndexer structure, D (Head-Dim) indicates the size of the smallest unit of the hidden layer, Dr indicates the dimension of the RoPE part, G indicates the ratio of N1 to N2 (G=N1/N2), and T1/T2 indicate the cumulative sum of the sequence lengths of all Batch input samples (T1 is the cumulative sum of S1 across multiple batches, and T2 is the cumulative sum of S2 across multiple batches).
+   </blockquote>
 
 - **Parameters:**
 
@@ -261,7 +261,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>keyRope (aclTensor*)</td>
        <td>Input</td>
        <td>MLA rope part: output of Key position encoding.</td>
-       <td><ul><li>Consistent with the layout dimensions of key.</li><li>B: Generalization supported, consistent with the B of query.</li><li>S2: Generalization supported, consistent with S1 of key.</li><li>N2: Equal to N1.</li><li>Dr: 64.</li><li>T2: Cumulative sum of S2 across multiple batches.</li></ul></td>
+       <td><ul><li>Consistent with the layout dimensions of key.</li><li>B: Generalization supported, consistent with the B of query.</li><li>S2: Generalization supported, consistent with S2 of key.</li><li>N2: Equal to N1.</li><li>Dr: 64.</li><li>T2: Cumulative sum of S2 across multiple batches.</li></ul></td>
        <td>FLOAT16, BFLOAT16</td>
        <td>ND</td>
        <td>(B,S2,N2,Dr);(T2,N2,Dr)</td>
@@ -321,7 +321,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>preTokens (int64_t)</td>
        <td>Input</td>
        <td>Used for sparse computation, indicating the number of preceding tokens that Attention needs to compute correlations with.</td>
-        <td>Same as preTokens in Attention. Takes effect when sparseMode = 0 or 4. Default value: 2147483647.</td>
+        <td>Same as preTokens in Attention. Currently only sparseMode = 3 is supported, in which the parameter does not take effect. It takes effect only in modes 0 and 4 (currently not supported). Default value: 2147483647.</td>
        <td>-</td>
        <td>-</td>
        <td>-</td>
@@ -331,7 +331,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>nextTokens (int64_t)</td>
        <td>Input</td>
        <td>Used for sparse computation, indicating the number of subsequent tokens that Attention needs to compute correlations with.</td>
-        <td>Same as nextTokens in Attention. Takes effect when sparseMode = 0 or 4. Default value: 2147483647.</td>
+        <td>Same as nextTokens in Attention. Currently only sparseMode = 3 is supported, in which the parameter does not take effect. It takes effect only in modes 0 and 4 (currently not supported). Default value: 2147483647.</td>
        <td>-</td>
        <td>-</td>
        <td>-</td>
@@ -596,11 +596,11 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>1</td>
        <td>-</td>
       </tr>
-      <tr>
-       <td>D</td>
-       <td>128</td>
-       <td>The D of query is the same as that of query_index.</td>
-      </tr>
+       <tr>
+        <td>D (query/key)</td>
+        <td>128, 192</td>
+        <td>The D of query and key must be the same. When D=192, the two RoPE inputs must be omitted. The D of Indexer is fixed at 128.</td>
+       </tr>
       <tr>
        <td>Drope</td>
        <td>64</td>
@@ -633,7 +633,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
       </tr>
       <tr>
        <td>queryIndex</td>
-       <td>Nidx1 = 64/32/16/8;  D = 128 ; S1 = 64k/128k</td>
+       <td>Nidx1 = 64/32/16/8; D = 128; S1 = 64k/128k</td>
       </tr>
       <tr>
        <td>keyIndex</td>
@@ -686,6 +686,17 @@ void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
   for (int64_t i = 0; i < size; i++) {
     LOG_PRINT("mean result[%ld] is: %f\n", i, aclFloat16ToFloat(resultData[i]));
+  }
+}
+
+void PrintOutResultFloat(std::vector<int64_t> &shape, void** deviceAddr) {
+  auto size = GetShapeSize(shape);
+  std::vector<float> resultData(size, 0);
+  auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
+                         *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+  CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
+  for (int64_t i = 0; i < size; i++) {
+    LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
   }
 }
 
@@ -858,7 +869,6 @@ int main() {
   int64_t preTokens = 2147483647;
   int64_t nextTokens = 2147483647;
   int64_t sparseMode = 3;
-  bool deterministic = false;
 
   char layout[5] = {'T', 'N', 'D', 0};
 
@@ -893,7 +903,7 @@ int main() {
   PrintOutResult(dQIndexShape, &dQIndexDeviceAddr);
   PrintOutResult(dKIndexShape, &dKIndexDeviceAddr);
   PrintOutResult(dWeightShape, &dWeightDeviceAddr);
-  PrintOutResult(lossShape, &lossDeviceAddr);
+  PrintOutResultFloat(lossShape, &lossDeviceAddr);
 
   // 6. Release aclTensor and aclScalar. Modify the code based on the specific API definition.
   aclDestroyTensor(q);
@@ -912,6 +922,9 @@ int main() {
   aclDestroyTensor(dKIndex);
   aclDestroyTensor(dWeight);
   aclDestroyTensor(loss);
+
+  aclDestroyIntArray(acSeqQLen);
+  aclDestroyIntArray(acSeqKvLen);
 
   // 7. Release device resources.
   aclrtFree(qDeviceAddr);

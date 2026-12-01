@@ -205,8 +205,8 @@ int ExecuteSparseLightningIndexer(TensorResources& resources, aclrtStream stream
     int64_t maxSeqlenQ = -1;
     int64_t maskMode = 0;
     int64_t cmpRatio = 1;
-    int64_t returnValue = 0;        // 0=values 恒空；1=输出真实 TopK 分数（无效槽 0）
-    int64_t candidateBlockSize = 8; // [2,64] 2 的幂，默认 8
+    int64_t returnValue = 0; // 0=values 恒空；1=输出真实 TopK 分数（无效槽 0）
+    int64_t candidateBlockSize = 8;
     constexpr const char layoutQueryStr[] = "BSND";
     constexpr const char layoutKeyStr[] = "BSND";
     constexpr size_t layoutQueryLen = sizeof(layoutQueryStr);
@@ -305,12 +305,17 @@ int ExecuteSparseLightningIndexerRv1(TensorResources& resources, aclrtStream str
     }
 
     ret = aclnnSparseLightningIndexer(workspaceAddr, workspaceSize, executor, stream);
-    if (workspaceAddr != nullptr) {
-        aclrtFree(workspaceAddr);
-    }
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         LOG_PRINT("aclnnSparseLightningIndexer(rv=1) failed. ERROR: %d\n", ret);
         return ret;
+    }
+    ret = aclrtSynchronizeStream(stream);
+    if (!CHECK_RET(ret == ACL_SUCCESS)) {
+        LOG_PRINT("aclrtSynchronizeStream(rv=1) failed. ERROR: %d\n", ret);
+        return ret;
+    }
+    if (workspaceAddr != nullptr) {
+        aclrtFree(workspaceAddr);
     }
 
     return ACL_SUCCESS;
@@ -406,10 +411,6 @@ void CleanupResources(TensorResources& resources, void* workspaceAddr, aclrtStre
 
 int main()
 {
-    // 本算子仅注册 ascend910b/ascend910_93（框架级不支持其他 arch）
-    if (op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_2201) {
-        return 0;
-    }
     int32_t deviceId = 0;
     aclrtStream stream = nullptr;
     TensorResources resources = {};
@@ -426,6 +427,15 @@ int main()
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         LOG_PRINT("Init acl failed. ERROR: %d\n", ret);
         return ret;
+    }
+
+    // 本算子仅注册 ascend910b/ascend910_93（框架级不支持其他 arch）。平台信息须在设备初始化
+    // 后读取（设备初始化前 GetCurNpuArch() 返回无效值，门控将恒命中早退导致示例空跑）。
+    if (op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_2201) {
+        LOG_PRINT("skip: requires ascend910b/ascend910_93 (arch22), current arch = %u.\n",
+                  static_cast<uint32_t>(op::GetCurrentPlatformInfo().GetCurNpuArch()));
+        CleanupResources(resources, workspaceAddr, stream, deviceId);
+        return 0;
     }
 
     ret = InitializeTensors(resources);

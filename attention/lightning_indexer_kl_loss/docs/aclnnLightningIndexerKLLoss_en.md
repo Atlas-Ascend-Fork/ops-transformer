@@ -27,13 +27,13 @@
 
 - Description: `lightning_indexer_kl_loss` computes the KL divergence loss between the teacher distribution and the student distribution in the Lightning Indexer.
 
-  - **teacher side** (target_score): unnormalized raw primary attention scores of the compressed segment (sum ≠ 1). `clamp_min` is used to prevent NaN caused by log(0) at y=0.
-  - **student side** (index_probs): probability distribution after indexer softmax. `+eps` is used to preserve the gradient at Y→0.
+  - **teacher side** (targetScore): unnormalized raw primary attention scores of the compressed segment (sum ≠ 1). `clamp_min` is used to prevent NaN caused by log(0) at y=0.
+  - **student side** (indexProbs): probability distribution after indexer softmax. `+eps` is used to preserve the gradient at Y→0.
 
 - Formula:
 
   $$
-  y = \text{target\_score}, \quad Y = \text{index\_probs}
+  y = \text{targetScore}, \quad Y = \text{indexProbs}
   $$
 
   $$
@@ -144,7 +144,7 @@ aclnnStatus aclnnLightningIndexerKLLoss(
       <td>weightType</td>
       <td>Attribute</td>
       <td>Outer weight selection: 'logits' or 'probs'.</td>
-      <td>'logits' uses the raw target_score as the outer weight, and 'probs' uses the normalized probability P = target_score / sum(target_score) as the outer weight.</td>
+      <td>'logits' uses the raw targetScore as the outer weight, and 'probs' uses the normalized probability P = targetScore / (sum(targetScore) + eps) as the outer weight.</td>
       <td>string</td>
       <td>-</td>
       <td>-</td>

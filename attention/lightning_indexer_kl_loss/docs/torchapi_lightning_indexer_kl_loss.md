@@ -64,16 +64,16 @@ lightning_indexer_kl_loss(
 
 | 参数名 | 输入/输出 | 描述 | 数据类型 | 维度 |
 | :--- | :--- | :--- | :--- | :--- |
-| target_score | 必选输入 | teacher 侧压缩段原始未归一化主注意力分数，sum != 1。 | `float16`、`bfloat16`、`float32` | `(B, S, K)` 或 `(T, K)` |
+| target_score | 必选输入 | teacher 侧压缩段原始未归一化主注意力分数，sum ≠ 1。 | `float16`、`bfloat16`、`float32` | `(B, S, K)` 或 `(T, K)` |
 | index_probs | 必选输入 | student 侧 indexer softmax 后的概率分布。 | 与 `target_score` 一致 | 与 `target_score` 一致 |
 | eps | 可选属性 | 数值稳定常数，默认值为1e-9。 | `float` | - |
-| weight_type | 可选属性 | 外层权重选择。`'logits'`（默认）用原始 target_score 作为外层权重；`'probs'` 用归一化概率 P = target_score / sum(target_score) 作为外层权重。 | `str` | - |
+| weight_type | 可选属性 | 外层权重选择。`'logits'`（默认）用原始 target_score 作为外层权重；`'probs'` 用归一化概率 P = target_score / (sum(target_score, dim=-1, keepdim=True) + eps) 作为外层权重。 | `str` | - |
 
 ## 返回值说明
 
 | 输出 | 描述 | 数据类型 | 维度 |
 | :--- | :--- | :--- | :--- |
-| loss | KL 散度标量损失。 | 与输入一致 | `(1,), 标量`|
+| loss | KL 散度标量损失。 | 与输入一致 | `(1,)`（单元素一维张量，非0维标量）|
 
 ## 约束说明
 
@@ -99,10 +99,10 @@ from cann_ops_transformer import lightning_indexer_kl_loss
 torch_npu.npu.set_device(0)
 device = torch.device("npu:0")
 
-B, H, D = 4, 10, 128
+B, S, K = 4, 10, 128
 
-target_score = torch.rand(B, H, D, dtype=torch.float32, device=device)
-index_probs = torch.softmax(torch.randn(B, H, D, dtype=torch.float32, device=device), dim=-1)
+target_score = torch.rand(B, S, K, dtype=torch.float32, device=device)
+index_probs = torch.softmax(torch.randn(B, S, K, dtype=torch.float32, device=device), dim=-1)
 
 # 使用 logits 权重（默认），等价于 loss = sum((log_P - log_Y) * y)
 loss = lightning_indexer_kl_loss(target_score, index_probs)

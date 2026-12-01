@@ -53,6 +53,18 @@ void PrintOutResult(std::vector<int64_t>& shape, void** deviceAddr)
     }
 }
 
+void PrintOutResultFloat(std::vector<int64_t>& shape, void** deviceAddr)
+{
+    auto size = GetShapeSize(shape);
+    std::vector<float> resultData(size, 0);
+    auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), *deviceAddr,
+                           size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
+    for (int64_t i = 0; i < size; i++) {
+        LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+    }
+}
+
 int Init(int32_t deviceId, aclrtContext* context, aclrtStream* stream)
 {
     // 固定写法，AscendCL初始化
@@ -229,7 +241,6 @@ int main()
     int64_t preTokens = 2147483647;
     int64_t nextTokens = 2147483647;
     int64_t sparseMode = 3;
-    bool deterministic = false;
 
     char layout[5] = {'T', 'N', 'D', 0};
 
@@ -266,7 +277,7 @@ int main()
     PrintOutResult(dQIndexShape, &dQIndexDeviceAddr);
     PrintOutResult(dKIndexShape, &dKIndexDeviceAddr);
     PrintOutResult(dWeightShape, &dWeightDeviceAddr);
-    PrintOutResult(lossShape, &lossDeviceAddr);
+    PrintOutResultFloat(lossShape, &lossDeviceAddr);
 
     // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
     aclDestroyTensor(q);
@@ -285,6 +296,9 @@ int main()
     aclDestroyTensor(dKIndex);
     aclDestroyTensor(dWeight);
     aclDestroyTensor(loss);
+
+    aclDestroyIntArray(acSeqQLen);
+    aclDestroyIntArray(acSeqKvLen);
 
     // 7. 释放device资源
     aclrtFree(qDeviceAddr);

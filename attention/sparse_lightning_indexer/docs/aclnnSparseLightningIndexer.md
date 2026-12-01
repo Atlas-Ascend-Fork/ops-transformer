@@ -254,7 +254,7 @@ aclnnStatus aclnnSparseLightningIndexer(
     <tr>
     <td>candidateBlockLengthOptional（const aclTensor*）</td>
     <td>输入</td>
-    <td>预留接口。</td>
+    <td>预留占位参数，当前版本未启用，暂不参与计算。</td>
     <td><ul><li>仅接受nullptr或元素个数为0的空tensor（任意shape，numel==0），非空报错。</li><li>shape为(0,)。</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
@@ -479,9 +479,9 @@ aclnnStatus aclnnSparseLightningIndexer(
 
 ## 跨算子约束
 
-- candidateBlockIndices直接对接 aclnnLightningIndexerV3（开启 candidateTopkBlocks 时）的 candidateBlockIndices 输出，块号为同一 forward 内 batch 相对压缩块号，槽位无序（消费侧按集合消费）；
-- 候选块号不含 output_idx_offset偏移；
-- candidateBlockSize、cmpRatio必须与source侧配置一致；
+- candidateBlockIndices直接对接 aclnnLightningIndexerV3（开启 candidateTopkBlocks 时）的 candidateBlockIndices 输出，块号为同一 forward 内 batch 相对压缩块号，槽位无序（消费侧按集合消费）。
+- 候选块号不含 output_idx_offset偏移。
+- candidateBlockSize、cmpRatio必须与source侧配置一致。
 
 - 候选宽度candBlocks由输入 tensor shape 末维推导。
 
@@ -684,7 +684,7 @@ int ExecuteSparseLightningIndexer(TensorResources& resources, aclrtStream stream
     int64_t maskMode = 0;
     int64_t cmpRatio = 1;
     int64_t returnValue = 0;
-    int64_t candidateBlockSize = 8; // [2, 64] 内的2的幂
+    int64_t candidateBlockSize = 8;
     constexpr const char layoutQueryStr[] = "BSND";
     constexpr const char layoutKeyStr[] = "BSND";
     constexpr size_t layoutQueryLen = sizeof(layoutQueryStr);
@@ -782,12 +782,17 @@ int ExecuteSparseLightningIndexerRv1(TensorResources& resources, aclrtStream str
     }
 
     ret = aclnnSparseLightningIndexer(workspaceAddr, workspaceSize, executor, stream);
-    if (workspaceAddr != nullptr) {
-        aclrtFree(workspaceAddr);
-    }
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         LOG_PRINT("aclnnSparseLightningIndexer(rv=1) failed. ERROR: %d\n", ret);
         return ret;
+    }
+    ret = aclrtSynchronizeStream(stream);
+    if (!CHECK_RET(ret == ACL_SUCCESS)) {
+        LOG_PRINT("aclrtSynchronizeStream(rv=1) failed. ERROR: %d\n", ret);
+        return ret;
+    }
+    if (workspaceAddr != nullptr) {
+        aclrtFree(workspaceAddr);
     }
 
     return ACL_SUCCESS;
@@ -883,10 +888,6 @@ void CleanupResources(TensorResources& resources, void* workspaceAddr, aclrtStre
 
 int main()
 {
-    // 本算子仅注册 ascend910b/ascend910_93（框架级不支持其他 arch）
-    if (op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_2201) {
-        return 0;
-    }
     int32_t deviceId = 0;
     aclrtStream stream = nullptr;
     TensorResources resources = {};
@@ -903,6 +904,15 @@ int main()
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         LOG_PRINT("Init acl failed. ERROR: %d\n", ret);
         return ret;
+    }
+
+    // 本算子仅注册 ascend910b/ascend910_93（框架级不支持其它 arch）。平台信息须在设备初始化
+    // 后读取（设备初始化前 GetCurNpuArch() 返回无效值，门控将恒命中早退导致示例空跑）。
+    if (op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_2201) {
+        LOG_PRINT("skip: requires ascend910b/ascend910_93 (arch22), current arch = %u.\n",
+                  static_cast<uint32_t>(op::GetCurrentPlatformInfo().GetCurNpuArch()));
+        CleanupResources(resources, workspaceAddr, stream, deviceId);
+        return 0;
     }
 
     ret = InitializeTensors(resources);

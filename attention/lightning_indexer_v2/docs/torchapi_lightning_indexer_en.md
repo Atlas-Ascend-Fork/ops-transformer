@@ -33,12 +33,12 @@
 
   1. Multiply the input parameter `q` ($Q_{index}\in\R^{g\times d}$) corresponding to a token by the given context `k` ($K_{index}\in\R^{S_{k}\times d}$) to obtain the correlation.
   2. Filter invalid negative correlation signals through the activation function $ReLU$ to obtain the correlation score vector between the current token and all preceding tokens.
-  3. Multiply it by the weight coefficient `w` ($W$), then along the g direction, select the top $Top-k$ index values to obtain the output $sparseIndices$, and output the corresponding $sparseValues$ as the input of Attention.
+  3. Multiply it by the weight coefficient `w` ($W$), then along the Key sequence direction, select the top $Top-k$ index values to obtain the output $sparseIndices$, and output the corresponding $sparseValues$ as the input of Attention.
 
 - **Formula**:
 
   $$
-  Top-k \left\{  \left[ 1 \left] \mathop{{}}\nolimits_{{1 \times \text{  }g}}\text{@} \left[  \left( W\text{@} \left[ 1 \left] \mathop{{}}\nolimits_{{1\text{ } \times \text{  }S\mathop{{}}\nolimits_{{k}}}} \left) \text{ } \odot \text{ }ReLU \left( Q\mathop{{}}\nolimits_{{index}}\text{@}K\mathop{{}}\nolimits_{{T}}^{{index}} \left)  \left]  \right\} \right. \right. \right. \right. \right. \right. \right. \right. \right. \right.
+  Top-k \left\{ \left[ 1 \right] \mathop{{}}\nolimits_{{1 \times \text{ }g}}\text{@} \left[ \left( W\text{@} \left[ 1 \right] \mathop{{}}\nolimits_{{1\text{ } \times \text{ }S\mathop{{}}\nolimits_{{k}}}} \right) \text{ } \odot \text{ }ReLU \left( Q\mathop{{}}\nolimits_{{index}}\text{@}K\mathop{{}}\nolimits_{{T}}^{{index}} \right) \right] \right\}
   $$
 
 ## Function Prototype
@@ -115,7 +115,7 @@ cann_ops_transformer.lightning_indexer(
 | max_seqlen_k | int | Optional | Maximum Sequence Length of k. When layout_k is BSND, the value must be positive and equal to S2, and -1 is not allowed; when layout_k is TND, -1 is recommended and the sequence length is derived from cu_seqlens_k; when layout_k is PA_BBND, -1 can be passed and the sequence length is given by the elements of seqused_k. The default value is -1. | int64 | - |
 | layout_q | str | Optional | Layout format of q. Supported values: BSND and TND. The default value is BSND. | string | - |
 | layout_k | str | Optional | Layout format of k. Supported values: BSND, TND, and PA_BBND. The default value is BSND. | string | - |
-| mask_mode | int | Optional | Sparse mode. 0 indicates No mask, and 3 indicates the rightDownCausal mode. The default value is 0. | int64 | - |
+| mask_mode | int | Optional | Mask mode. 0 indicates the defaultMask mode, and 3 indicates the rightDownCausal mode. The default value is 0. | int64 | - |
 | cmp_ratio | int | Optional | Compression ratio of k. Value range: [1, 128]. The default value is 1, indicating no compression. | int64 | - |
 
 ### lightning_indexer
@@ -166,7 +166,7 @@ cann_ops_transformer.lightning_indexer(
 - The values of seqused_q and seqused_k indicate the number of valid tokens in each batch.
 - cmp_residual_k must satisfy cmp_residual_k\[i\] < cmp_ratio.
 - For details about the mask mode indicated by mask_mode, see [sparseMode Introduction](../../../docs/en/context/sparse_mode_introduction.md).
-- pa_kv_cache supports non-contiguous data on axis 0; pa_block_size supports [16, 1024] and must be a multiple of 16.
+- k (in the PA_BBND scenario) supports non-contiguous data on axis 0; block_size supports [16, 1024] and must be a multiple of 16.
 - The data types of q and k must be consistent.
 - The TopK sorting process of this API exhibits undefined behavior when sorting NaN values.
 - When layout_q is BSND, passing cu_seqlens_q is not supported; when layout_k is BSND or PA_BBND, passing cu_seqlens_k is not supported.
@@ -281,8 +281,8 @@ cann_ops_transformer.lightning_indexer(
         <td>sparse_values</td>
         <td rowspan="1">            <ul>
                 <li>tensor_type supports FLOAT32.</li>
-                <li>If layout_q is BSND, the shape of sparse_indices is (b, q_s, k_n, topk).</li>
-                <li>If layout_q is TND, the shape of sparse_indices is (q_t, k_n, topk).</li>
+                <li>If layout_q is BSND, the shape of sparse_values is (b, q_s, k_n, topk).</li>
+                <li>If layout_q is TND, the shape of sparse_values is (q_t, k_n, topk).</li>
             </ul>
         </td>
     </tr>
@@ -348,13 +348,13 @@ metadata validation
             <td>metadata</td>
             <td>                <ul>
                     <li>tensor_type supports only INT32.</li>
-                    <li>shape is dynamically computed by lightning_indexer_v2_metadata.</li>
+                    <li>shape is dynamically computed by lightning_indexer_metadata.</li>
                     <li>Currently, the parameter cannot be omitted; otherwise, an interception alarm is reported.</li>
                 </ul>
             </td>
             <td>Optional parameter</td>
             <td>None</td>
-            <td>Must be consistent with the result generated by lightning_indexer_v2_metadata when passed in.</td>
+            <td>Must be consistent with the result generated by lightning_indexer_metadata when passed in.</td>
         </tr>
     </tbody>
 </table>
@@ -440,9 +440,9 @@ mask_mode parameter description
                     <li>Values must be non-decreasing (greater than or equal to the previous value), with the first element being 0 and the last element equal to q_t</li>
                 </ul>
             </td>
-            <td>                <ul>
+             <td>                <ul>
                     <li>Required when layout_q is TND</li>
-                    <li>Not supported when layout_q is not TND</li>
+                    <li>When layout_q is BSND, passing it in is optional on Atlas A2 series products and Atlas A3 series products, and is not supported on Ascend 950PR&950DT series products</li>
                 </ul>
             </td>
         </tr>
@@ -644,6 +644,8 @@ Deterministic computation is supported by default.
   config.mode = "reduce-overhead"
   npu_backend = torchair.get_npu_backend(compiler_config=config)
   torch._dynamo.reset()
+  # Compile the entire network with the TorchAir graph-mode backend: fullgraph=True requires full-graph conversion,
+  # and dynamic=False fixes the input shape to reduce recompilation.
   npu_mode = torch.compile(LightningIndexerNetwork(), fullgraph=True, backend=npu_backend, dynamic=False)
   sparse_indices, sparse_values = npu_mode(q, k, w, cmp_residual_k)
   print(f"sparse_indices shape: {sparse_indices.shape}")

@@ -33,7 +33,7 @@
   $$
 
   $$
-  Y = Dy*Weights
+  Y = dy*Weights
   $$
 
   $$
@@ -133,7 +133,7 @@ aclnnStatus aclnnLightningIndexerGrad(
     <tr>
       <td>dy</td>
       <td>输入</td>
-      <td>公式中的value。</td>
+      <td>公式中的dy。</td>
       <td>shape支持[B, S1, K]/[T1, K]，K为sparseCount（topk），不含N1头维。</td>
       <td>BFLOAT16、FLOAT16</td>
       <td>ND</td>
@@ -213,7 +213,7 @@ aclnnStatus aclnnLightningIndexerGrad(
     <tr>
       <td>preTokens</td>
       <td>输入</td>
-      <td>用于稀疏计算，表示slides window的左边界。</td>
+      <td>用于稀疏计算，表示sliding window的左边界。</td>
       <td>-</td>
       <td>INT64</td>
       <td>-</td>
@@ -223,7 +223,7 @@ aclnnStatus aclnnLightningIndexerGrad(
     <tr>
       <td>nextTokens</td>
       <td>输入</td>
-      <td>用于稀疏计算，表示slides window的右边界。</td>
+      <td>用于稀疏计算，表示sliding window的右边界。</td>
       <td>-</td>
       <td>INT64</td>
       <td>-</td>
@@ -273,7 +273,7 @@ aclnnStatus aclnnLightningIndexerGrad(
     <tr>
       <td>workspaceSize</td>
       <td>输出</td>
-      <td>返回需要在Device侧申请的workspace大小。</td>
+      <td>返回需要在Host侧申请的workspace大小。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -328,7 +328,7 @@ aclnnStatus aclnnLightningIndexerGrad(
       <td>sparseIndices的数据类型不在支持的范围内。</td>
     </tr>
     <tr>
-      <td>input_layout输入的类型不在支持的范围内。</td>
+      <td>inputLayout输入的类型不在支持的范围内。</td>
     </tr>
     <tr>
       <td>query的维度不在支持的范围内。</td>
@@ -358,7 +358,7 @@ aclnnStatus aclnnLightningIndexerGrad(
     <tr>
       <td>workspace</td>
       <td>输入</td>
-      <td>在Device侧申请的workspace内存地址。</td>
+      <td>在Device侧申请的workspace存储地址。</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -393,8 +393,8 @@ aclnnStatus aclnnLightningIndexerGrad(
   - B（Batch）：取值范围为1\~1024。
   - N（Head-Num）：取值为1\~64。
   - G（Group）：取值为N。
-  - S1（Seq-LengthQ）：取值范围为1\~128K。
-  - S2（Seq-LengthK）：取值范围为topK\~128K。
+  - S1（Seq-LengthQ）：取值范围为1\~128k。
+  - S2（Seq-LengthK）：取值范围为topK\~128k。
   - D（Head-Dim）：取值为128。
   - TopK：取值为2048。
 

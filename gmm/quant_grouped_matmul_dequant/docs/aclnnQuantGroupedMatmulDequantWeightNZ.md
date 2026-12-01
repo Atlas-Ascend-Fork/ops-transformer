@@ -63,7 +63,7 @@
     $$
     x^{*}_{quantized} = x_{quantized}[group[i-1]:group[i]] \\
     out^{*}_{quantized} = out_{quantized}[group[i-1]:group[i]] \\
-    scale_{weight} = torch.tensor(np.frombuffer(scale_{weight}.numpy().astype(np.int32).\\tobytes(), dtype=np.float32)).reshape(scale_{weight}) \\
+    scale_{weight} = torch.tensor(np.frombuffer(scale_{weight}.numpy().astype(np.int32).tobytes(), dtype=np.float32)).reshape(scale_{weight}.shape) \\
     out^{*}_{quantized} = (x^{*}_{quantized}@weight_{quantized}[i] + bias) * scale_{weight}[i]
     $$
 
@@ -71,7 +71,7 @@
 
     $$
     scale_{weight} = scale_{weight} * scale_{x} \\
-    scale_{weight} = torch.tensor(np.frombuffer(scale_{weight}.numpy().astype(np.float32). \\tobytes(), dtype=np.int32).astype(np.int64)).reshape(scale_{weight})
+    scale_{weight} = torch.tensor(np.frombuffer(scale_{weight}.numpy().astype(np.float32).tobytes(), dtype=np.int32).astype(np.int64)).reshape(scale_{weight}.shape)
     $$
 
 ## 函数原型
@@ -350,7 +350,7 @@ aclnnStatus aclnnQuantGroupedMatmulDequantWeightNZ(
 - 确定性计算：
   - aclnnQuantGroupedMatmulDequantWeightNZ默认确定性实现。
 
-- n、k都需要是16的整数倍。
+- n需要是16的整数倍，k需要是32的整数倍。
 - 当weightScale数据类型为INT64时，必须要求xScaleOptional数据类型为FLOAT16，且xQuantMode值为pertensor；当xScaleOptional数据类型为FLOAT16时，必须要求weightScale数据类型为INT64，且xQuantMode值为pertensor。
 
 ## 调用示例
@@ -358,6 +358,8 @@ aclnnStatus aclnnQuantGroupedMatmulDequantWeightNZ(
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 ```Cpp
+// 示例演示aclnnQuantGroupedMatmulDequantWeightNZ算子调用流程：构造x、weight等输入张量并设置数据类型与数据格式，
+// 调用两段式接口获取workspace后执行计算，最后打印结果
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"
@@ -385,12 +387,12 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape) {
 
 void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
   auto size = GetShapeSize(shape);
-  std::vector<float> resultData(size, 0);
+  std::vector<aclFloat16> resultData(size, 0);
   auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
                          *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+    LOG_PRINT("out result[%ld] is: %f\n", i, aclFloat16ToFloat(resultData[i]));
   }
 }
 

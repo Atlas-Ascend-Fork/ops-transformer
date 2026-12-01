@@ -66,16 +66,16 @@ lightning_indexer_kl_loss(
 
 | Name | Input/Output | Description | Data Type | Dimension |
 | :--- | :--- | :--- | :--- | :--- |
-| target_score | Required input | Raw unnormalized main attention scores from the teacher side for the compressed segment, with sum != 1. | `float16`, `bfloat16`, `float32` | `(B, S, K)` or `(T, K)` |
+| target_score | Required input | Raw unnormalized main attention scores from the teacher side for the compressed segment, with sum ≠ 1. | `float16`, `bfloat16`, `float32` | `(B, S, K)` or `(T, K)` |
 | index_probs | Required input | Probability distribution after indexer softmax on the student side. | Consistent with `target_score` | Consistent with `target_score` |
 | eps | Optional attribute | Numerical stability constant, with a default value of 1e-9. | `float` | - |
-| weight_type | Optional attribute | Outer weight selection. `'logits'` (default) uses the raw target_score as the outer weight; `'probs'` uses the normalized probability P = target_score / sum(target_score) as the outer weight. | `str` | - |
+| weight_type | Optional attribute | Outer weight selection. `'logits'` (default) uses the raw target_score as the outer weight; `'probs'` uses the normalized probability P = target_score / (sum(target_score, dim=-1, keepdim=True) + eps) as the outer weight. | `str` | - |
 
 ## Return Values
 
 | Output | Description | Data Type | Dimension |
 | :--- | :--- | :--- | :--- |
-| loss | KL divergence scalar loss. | Consistent with input | `(1,), scalar`|
+| loss | KL divergence scalar loss. | Consistent with input | `(1,)` (single-element 1D tensor, not a 0D scalar)|
 
 ## Constraints
 
@@ -101,10 +101,10 @@ from cann_ops_transformer import lightning_indexer_kl_loss
 torch_npu.npu.set_device(0)
 device = torch.device("npu:0")
 
-B, H, D = 4, 10, 128
+B, S, K = 4, 10, 128
 
-target_score = torch.rand(B, H, D, dtype=torch.float32, device=device)
-index_probs = torch.softmax(torch.randn(B, H, D, dtype=torch.float32, device=device), dim=-1)
+target_score = torch.rand(B, S, K, dtype=torch.float32, device=device)
+index_probs = torch.softmax(torch.randn(B, S, K, dtype=torch.float32, device=device), dim=-1)
 
 # Use logits weight (default), equivalent to loss = sum((log_P - log_Y) * y)
 loss = lightning_indexer_kl_loss(target_score, index_probs)

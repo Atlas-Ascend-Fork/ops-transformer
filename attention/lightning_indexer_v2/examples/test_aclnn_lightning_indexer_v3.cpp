@@ -115,7 +115,7 @@ int InitializeTensors(TensorResources& resources)
     int64_t S2Orig = 130;
     int64_t S2Compressed = S2Orig / cmpRatio;
     int64_t resK = S2Orig % cmpRatio;
-    constexpr int64_t CAND_TOPK_BLOCKS = 64; // (0, 2048] 且 64 的倍数
+    constexpr int64_t CAND_TOPK_BLOCKS = 64;
 
     std::vector<int64_t> queryShape = {B, S1, N1, D};
     std::vector<int64_t> keyShape = {B, S2Compressed, N2, D};
@@ -197,9 +197,9 @@ int ExecuteLightningIndexerV3CandidateSource(TensorResources& resources, aclrtSt
     int64_t maxSeqlenQ = -1;
     int64_t maskMode = 3;
     int64_t cmpRatio = 4;
-    int64_t returnValue = 0; // candidate 模式已放开 rv：0=恒空占位；1=输出位置级 topk 真实分
-    int64_t candidateTopkBlocks = 64; // source on：(0, 2048] 且 64 的倍数
-    int64_t candidateBlockSize = 8;   // [2, 64] 且 2 的幂（缺省 8）
+    int64_t returnValue = 0;
+    int64_t candidateTopkBlocks = 64;
+    int64_t candidateBlockSize = 8;
     constexpr const char layoutQueryStr[] = "BSND";
     constexpr const char layoutKeyStr[] = "BSND";
     constexpr size_t layoutQueryLen = sizeof(layoutQueryStr);
@@ -220,10 +220,10 @@ int ExecuteLightningIndexerV3CandidateSource(TensorResources& resources, aclrtSt
 
     int ret = aclnnLightningIndexerV3GetWorkspaceSize(
         resources.queryTensor, resources.keyTensor, resources.weightsTensor, nullptr, nullptr, nullptr, nullptr,
-        resources.cmpResidualKTensor, nullptr, nullptr, nullptr /* metadata: arch22 kernel 不消费，传 nullptr 即可 */,
+        resources.cmpResidualKTensor, nullptr, nullptr, nullptr /* metadata: arch22 kernel 不消费,传 nullptr 即可 */,
         topk, maxSeqlenQ, layoutQuery, layoutKey, maskMode, cmpRatio, returnValue, candidateTopkBlocks,
         candidateBlockSize, resources.sparseIndicesTensor, resources.sparseValuesTensor,
-        resources.candidateSrcIndicesTensor, nullptr /* candidate_block_length: 预留，可传 nullptr */, workspaceSize,
+        resources.candidateSrcIndicesTensor, nullptr /* candidate_block_length: 预留,可传 nullptr */, workspaceSize,
         &executor);
 
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
@@ -333,7 +333,7 @@ int main()
     int64_t S1 = 64;
     int64_t N2 = 1;
     int64_t topk = 32;
-    int64_t candidateTopkBlocks = 64; // source 示例：(0, 2048] 且 64 的倍数
+    int64_t candidateTopkBlocks = 64;
     std::vector<int64_t> sparseIndicesShape = {B, S1, N2, topk};
     std::vector<int64_t> candidateIndicesShape = {B, S1, N2, candidateTopkBlocks};
     int ret = ACL_SUCCESS;
