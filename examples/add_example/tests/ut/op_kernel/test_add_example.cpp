@@ -90,6 +90,6 @@ TEST_F(AddExampleTest, test_case_0)
     AscendC::GmFree(workspace);
     AscendC::GmFree(tiling);
 
-    system("cd ./add_example_data/ && python3 compare_data.py 'float32'");
     free(path_);
+    EXPECT_EQ(system("cd ./add_example_data/ && python3 compare_data.py 'float32'"), 0);
 }

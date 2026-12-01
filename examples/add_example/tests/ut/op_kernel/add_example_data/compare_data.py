@@ -22,10 +22,22 @@ def compare_data(golden_file_lists, output_file_lists, d_type):
     d_type_dict = {"float32": np.float32, "float16": np.float16}
     np_dtype = d_type_dict[d_type]
 
+    if not golden_file_lists or len(golden_file_lists) != len(output_file_lists):
+        print(
+            f"FAILED! Expected equal nonzero file counts, got {len(golden_file_lists)} golden and "
+            f"{len(output_file_lists)} output files"
+        )
+        return False
+
     data_same = True
     for gold, out in zip(golden_file_lists, output_file_lists):
         tmp_out = np.fromfile(out, np_dtype)
         tmp_gold = np.fromfile(gold, np_dtype)
+        if not tmp_gold.size or tmp_gold.size != tmp_out.size:
+            print(
+                f"FAILED! {out}: expected {tmp_gold.size} elements, got {tmp_out.size}"
+            )
+            return False
         diff_res = np.isclose(tmp_out, tmp_gold, 0, 0, True)
         diff_idx = np.where(diff_res != True)[0]
         if len(diff_idx) == 0:
