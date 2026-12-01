@@ -65,7 +65,7 @@
     $$
     x^{*}_{quantized} = x_{quantized}[group[i-1]:group[i]] \\
     out^{*}_{quantized} = out_{quantized}[group[i-1]:group[i]] \\
-    scale_{weight} = torch.tensor(np.frombuffer(scale_{weight}.numpy().astype(np.int32).\\tobytes(), dtype=np.float32)).reshape(scale_{weight}) \\
+    scale_{weight} = torch.tensor(np.frombuffer(scale_{weight}.numpy().astype(np.int32).tobytes(), dtype=np.float32)).reshape(scale_{weight}.shape) \\
     out^{*}_{quantized} = (x^{*}_{quantized}@weight_{quantized}[i] + bias) * scale_{weight}[i]
     $$
 
@@ -73,7 +73,7 @@
 
     $$
     scale_{weight} = scale_{weight} * scale_{x} \\
-    scale_{weight} = torch.tensor(np.frombuffer(scale_{weight}.numpy().astype(np.float32). \\tobytes(), dtype=np.int32).astype(np.int64)).reshape(scale_{weight})
+    scale_{weight} = torch.tensor(np.frombuffer(scale_{weight}.numpy().astype(np.float32).tobytes(), dtype=np.int32).astype(np.int64)).reshape(scale_{weight}.shape)
     $$
 
 ## Function Prototype
@@ -352,7 +352,7 @@ aclnnStatus aclnnQuantGroupedMatmulDequantWeightNZ(
 - Deterministic computation:
   - aclnnQuantGroupedMatmulDequantWeightNZ defaults to a deterministic implementation.
 
-- n and k must both be integer multiples of 16.
+- n must be an integer multiple of 16, and k must be an integer multiple of 32.
 - If the data type of weightScale is INT64, the data type of xScaleOptional must be FLOAT16 and the value of xQuantMode must be pertensor; if the data type of xScaleOptional is FLOAT16, the data type of weightScale must be INT64 and the value of xQuantMode must be pertensor.
 
 ## Example
@@ -360,6 +360,9 @@ aclnnStatus aclnnQuantGroupedMatmulDequantWeightNZ(
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
 ```Cpp
+// This example demonstrates the calling flow of the aclnnQuantGroupedMatmulDequantWeightNZ operator: construct input
+// tensors such as x and weight, set the data types and formats, call the two-phase API to obtain the workspace and
+// then execute the computation, and finally print the result.
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"
@@ -387,12 +390,12 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape) {
 
 void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
   auto size = GetShapeSize(shape);
-  std::vector<float> resultData(size, 0);
+  std::vector<aclFloat16> resultData(size, 0);
   auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
                          *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+    LOG_PRINT("out result[%ld] is: %f\n", i, aclFloat16ToFloat(resultData[i]));
   }
 }
 

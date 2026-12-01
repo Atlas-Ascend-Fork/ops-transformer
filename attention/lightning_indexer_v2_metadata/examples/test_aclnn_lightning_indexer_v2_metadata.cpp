@@ -15,6 +15,8 @@
 #include <vector>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <functional>
 #include <utility>
@@ -156,6 +158,7 @@ aclnnStatus CreateTensor(aclDataType dataType, const std::vector<int64_t>& shape
     // 调用aclCreateTensor接口创建aclTensor
     tensor.data = aclCreateTensor(shape.data(), shape.size(), dataType, nullptr, 0, aclFormat::ACL_FORMAT_ND,
                                   shape.data(), shape.size(), tensor.deviceAddr);
+    CHECK_LOG_RET(tensor.data != nullptr, ACL_ERROR_FAILURE, "aclCreateTensor failed");
 
     // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
     ret = aclrtMemcpy(tensor.deviceAddr, size, tensor.hostAddr, size, ACL_MEMCPY_HOST_TO_DEVICE);
@@ -218,12 +221,12 @@ aclnnStatus CreateArgs(const ArgScenario& scenario, ArgContext& context)
     ret = CreateTensor(aclDataType::ACL_INT32, {metadataSize}, context.metadata);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create meta failed. Error: %d", ret);
 
-    context.maskMode = 0; // 0: no mask, 3: causal
-    context.cmpRatio = 1; // [1, 128], 1: no compress
+    context.maskMode = 0;
+    context.cmpRatio = 1;
     context.layoutQOptional = (char*)malloc(sizeof(char) * 16);
     context.layoutKOptional = (char*)malloc(sizeof(char) * 16);
-    strcpy(context.layoutQOptional, "BSND"); // BSND,TND
-    strcpy(context.layoutKOptional, "BSND"); // BSND,TND,PA_BBND
+    strcpy(context.layoutQOptional, "BSND");
+    strcpy(context.layoutKOptional, "BSND");
 
     if (!scenario.hasCuSeq && !scenario.hasSeqused) {
         context.batchSize = batchSize;

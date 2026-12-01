@@ -30,14 +30,14 @@
 - Formula:
 
   $$
-  Top-k \left\{  \left[ 1 \left] \mathop{{}}\nolimits_{{1 \times \text{ }g}}\text{@} \left[  \left( W\text{@} \left[ 1 \left] \mathop{{}}\nolimits_{{1\text{ } \times \text{ }S\mathop{{}}\nolimits_{{k}}}} \left) \text{ } \odot \text{ }ReLU \left( Q\mathop{{}}\nolimits_{{index}}\text{@}K\mathop{{}}\nolimits_{{T}}^{{index}} \left)  \left]  \right\} \right. \right. \right. \right. \right. \right. \right. \right. \right. \right.
+  Top-k \left\{ \left[ 1 \right] \mathop{{}}\nolimits_{{1 \times \text{ }g}}\text{@} \left[ \left( W\text{@} \left[ 1 \right] \mathop{{}}\nolimits_{{1\text{ } \times \text{ }S\mathop{{}}\nolimits_{{k}}}} \right) \text{ } \odot \text{ }ReLU \left( Q\mathop{{}}\nolimits_{{index}}\text{@}K\mathop{{}}\nolimits_{{T}}^{{index}} \right) \right] \right\}
   $$
 
 - The computation process is as follows:
 
   1. Multiply the input parameter `q` ($Q_{index}\in\R^{g\times d}$) corresponding to a token by the given context `k` ($K_{index}\in\R^{S_{k}\times d}$) to obtain the relevance.
   2. After filtering invalid negative relevance signals through the activation function $ReLU$, obtain the relevance score vector of the current token against all preceding tokens.
-  3. After multiplying it with the weight coefficient `w` ($W$), select the top $Top-k$ index values along the g direction to obtain the output $sparseIndices$, and output the corresponding $sparseValues$ as the input of Attention.
+  3. After multiplying it with the weight coefficient `w` ($W$), select the top $Top-k$ index values along the Key sequence direction to obtain the output $sparseIndices$, and output the corresponding $sparseValues$ as the input of Attention.
 
 ## Parameters
 
@@ -258,8 +258,8 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>maskMode (int64_t)</td>
     <td>Input</td>
-    <td>Indicates the mask mode.</td>
-    <td><ul><li>When mask_mode is 0, defaultMask mode is used.</li><li>When mask_mode is 3, the mask in rightDownCausal mode is used, corresponding to the lower triangle use case with the right vertex as the dividing point.</li><li>The recommended value is 0.</li></ul></td>
+    <td>Indicates the mask mode, with the value range being 0 and 3. Other values are not supported.</td>
+    <td><ul><li>When maskMode is 0, defaultMask mode is used.</li><li>When maskMode is 3, the mask in rightDownCausal mode is used, corresponding to the lower triangle use case with the right vertex as the dividing point.</li><li>The recommended value is 0.</li></ul></td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -329,7 +329,7 @@ aclnnStatus aclnnLightningIndexerV2(
     </table>
 
   - Dimension meanings of parameters q, k, and w: B (Batch Size) indicates the batch size of input samples, S (Sequence Length) indicates the sequence length of input samples, H (Head Size) indicates the size of the hidden layer, N (Head Num) indicates the number of heads, D (Head Dim) indicates the size of the smallest unit of the hidden layer, and D = H/N. T indicates the sum of the sequence lengths of input samples in all batches.
-  - S1 and S2 respectively represent the sequence lengths of the input samples of q and k, N1 and N2 respectively represent the numbers of heads corresponding to q and k, and k indicates the number of indexes finally selected. The values of D in parameters q and k are both 128. T1 and T2 respectively represent the sums of the sequence lengths of the input samples of q and k.
+  - S1 and S2 respectively represent the sequence lengths of the input samples of q and k, N1 and N2 respectively represent the numbers of heads corresponding to q and k, and topk indicates the number of indexes finally selected. The values of D in parameters q and k are both 128. T1 and T2 respectively represent the sums of the sequence lengths of the input samples of q and k.
 
 - **Return value**
 
@@ -410,7 +410,7 @@ aclnnStatus aclnnLightningIndexerV2(
   - aclnnLightningIndexerV2 defaults to a deterministic implementation.
 - The N of q supports 1-64. The N of k supports 1.
 - headdim supports 128.
-- pa_kv_cache supports non-contiguous axis 0; pa_block_size supports 1-1024, with the block size aligned to 32 bytes.
+- k (in the PA_BBND scenario) supports non-contiguous axis 0; block_size (the block dimension of k) supports 1-1024, aligned to 32 bytes by block size.
 - The data types of q and k must be the same.
 - The invalid part of sparseIndices is filled with -1; the invalid part of sparseValues is filled with -inf.
 - Each element in the passed cmpResidualKOptional must be smaller than the compression ratio cmpRatio.
@@ -437,6 +437,11 @@ aclnnStatus aclnnLightningIndexerV2(
 The following sample code is for reference only. For details about the compilation and execution process, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
 ```Cpp
+// Example description: construct the q, k, w, cmpResidualK, and metadata tensors, generate the metadata split-core
+// information first on the 950 platform, and then call the two-phase APIs aclnnLightningIndexerV2GetWorkspaceSize and
+// aclnnLightningIndexerV2 to complete the computation.
+// Input: q(B,S1,N1,D) and other parameters in the table above; output: sparseIndicesOut (topk indexes with the shape
+// (B,S1,N2,topk)); each index value is expected to be printed.
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -542,7 +547,7 @@ int InitializeTensors(TensorResources &resources)
     int64_t topk = 32;
     int64_t cmpRatio = 4;
     int64_t S2Orig = 130;
-    int64_t S2Compressed = S2Orig / cmpRatio;
+    int64_t S2Compressed = (S2Orig + cmpRatio - 1) / cmpRatio;
     int64_t resK = S2Orig % cmpRatio;
 
     std::vector<int64_t> queryShape = {B, S1, N1, D};
@@ -692,7 +697,7 @@ int ExecuteLightningIndexerV2(TensorResources &resources, aclrtStream stream, vo
     int64_t maxSeqlenQ = -1;
     int64_t maskMode = 3;
     int64_t cmpRatio = 4;
-    int64_t returnValue = 0;
+    int64_t returnValue = 1;
     constexpr const char layoutQueryStr[] = "BSND";
     constexpr const char layoutKeyStr[] = "BSND";
     constexpr size_t layoutQueryLen = sizeof(layoutQueryStr);
@@ -798,6 +803,10 @@ void CleanupResources(TensorResources &resources, void *workspaceAddr, aclrtStre
         aclrtFree(resources.sparseValuesDeviceAddr);
     }
 
+    if (resources.metadataDeviceAddr) {
+        aclrtFree(resources.metadataDeviceAddr);
+    }
+
     if (workspaceAddr) {
         aclrtFree(workspaceAddr);
     }
@@ -833,8 +842,14 @@ int main()
         return ret;
     }
 
-    if (op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_3510) {
-        LOG_PRINT("This example requires Ascend 950.\n");
+    // The operator supports ascend950 (arch35, metadata pre-partitioning flow) and
+    // ascend910b/ascend910_93 (arch22). Platform info must be read after device
+    // initialization (GetCurNpuArch() returns an invalid value before that, which
+    // would make the gate always hit and the example exit silently).
+    const NpuArch npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    if (npuArch != NpuArch::DAV_3510 && npuArch != NpuArch::DAV_2201) {
+        LOG_PRINT("skip: requires DAV_3510 (ascend950) or DAV_2201 (ascend910b/ascend910_93), current arch = %u.\n",
+                  static_cast<uint32_t>(npuArch));
         CleanupResources(resources, workspaceAddr, stream, deviceId);
         return 0;
     }
@@ -845,11 +860,15 @@ int main()
         CleanupResources(resources, workspaceAddr, stream, deviceId);
         return ret;
     }
-    ret = GenerateMetadata(resources, stream, B, S1, S2, N1, N2, D, topk, 3, 4);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) {
-        LOG_PRINT("GenerateMetadata failed. ERROR: %d\n", ret);
-        CleanupResources(resources, workspaceAddr, stream, deviceId);
-        return ret;
+    if (npuArch == NpuArch::DAV_3510) {
+        // ascend950 (arch35): the metadata pre-operator is mandatory to generate core-partition
+        // info before the two-phase call. ascend910b/ascend910_93 (arch22) keeps the original flow.
+        ret = GenerateMetadata(resources, stream, B, S1, S2, N1, N2, D, topk, 3, 4);
+        if (!CHECK_RET(ret == ACL_SUCCESS)) {
+            LOG_PRINT("GenerateMetadata failed. ERROR: %d\n", ret);
+            CleanupResources(resources, workspaceAddr, stream, deviceId);
+            return ret;
+        }
     }
     ret = ExecuteLightningIndexerV2(resources, stream, &workspaceAddr, &workspaceSize);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {

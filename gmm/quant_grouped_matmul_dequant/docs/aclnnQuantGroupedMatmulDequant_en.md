@@ -65,7 +65,7 @@
     $$
     x^{*}_{quantized} = x_{quantized}[group[i-1]:group[i]] \\
     out^{*}_{quantized} = out_{quantized}[group[i-1]:group[i]] \\
-    scale_{weight} = torch.tensor(np.frombuffer(scale_{weight}.numpy().astype(np.int32).\\tobytes(), dtype=np.float32)).reshape(scale_{weight}) \\
+    scale_{weight} = torch.tensor(np.frombuffer(scale_{weight}.numpy().astype(np.int32).tobytes(), dtype=np.float32)).reshape(scale_{weight}.shape) \\
     out^{*}_{quantized} = (x^{*}_{quantized}@weight_{quantized}[i] + bias) * scale_{weight}[i]
     $$
 
@@ -73,7 +73,7 @@
 
     $$
     scale_{weight} = scale_{weight} * scale_{x} \\
-    scale_{weight} = torch.tensor(np.frombuffer(scale_{weight}.numpy().astype(np.float32). \\tobytes(), dtype=np.int32).astype(np.int64)).reshape(scale_{weight})
+    scale_{weight} = torch.tensor(np.frombuffer(scale_{weight}.numpy().astype(np.float32).tobytes(), dtype=np.int32).astype(np.int64)).reshape(scale_{weight}.shape)
     $$
 
 ## Function Prototype
@@ -391,12 +391,12 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape) {
 
 void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
   auto size = GetShapeSize(shape);
-  std::vector<float> resultData(size, 0);
+  std::vector<aclFloat16> resultData(size, 0);
   auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
                          *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+    LOG_PRINT("out result[%ld] is: %f\n", i, aclFloat16ToFloat(resultData[i]));
   }
 }
 
@@ -504,7 +504,7 @@ int main() {
   ret = CreateAclTensor(outHostData, outShape, &outDeviceAddr, aclDataType::ACL_FLOAT16, &out);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-  // 3. Call the CANN operator library API, and replace it with the specific API name
+  // 3. Call the aclnnQuantGroupedMatmulDequant operator API. The input parameter sequence is the same as that of the function prototype.
   uint64_t workspaceSize = 0;
   aclOpExecutor* executor;
 

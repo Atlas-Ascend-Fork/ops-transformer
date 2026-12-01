@@ -11,6 +11,7 @@
 /*!
  * \file test_aclnn_lightning_indexer.cpp
  * \brief
+ * aclnnLightningIndexer算子两段式接口调用示例：构造query、key、weights输入，调用GetWorkspaceSize与执行接口完成Top-k稀疏索引计算，并打印indices与value结果
  */
 #include <iostream>
 #include <vector>

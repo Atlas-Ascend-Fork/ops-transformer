@@ -26,7 +26,7 @@
 - 算子功能：`aclnnLightningIndexerV2Metadata`是`aclnnLightningIndexerV2`算子的前置算子，用于生成负载均衡的任务划分方案。本算子不执行实际的LightningIndexer计算，而是根据输入参数在AI CPU计算出每个AI Core应处理的计算起止范围，从而最大化计算资源的利用率，避免各Core间负载不均衡的问题。
 
   **该算子不建议单独使用，建议与aclnnLightningIndexerV2算子配合使用，形成完整的工作流。**
-    1. 接收aclnnLightningIndexerV2算子接口输入数据shape信息，包含batchSize、qSeqlen、kSeqlen、mask。通过对输入分块并模拟计算耗时，均匀分配分块到可用核上，以降低aclnnLightningIndexerV2算子的整体计算耗时，并提高硬件利用率。
+    1. 接收aclnnLightningIndexerV2算子接口输入数据shape信息，包含batchSize、maxSeqlenQ、maxSeqlenK、maskMode。通过对输入分块并模拟计算耗时，均匀分配分块到可用核上，以降低aclnnLightningIndexerV2算子的整体计算耗时，并提高硬件利用率。
     2. 分配结果输出后，后续作为输入供aclnnLightningIndexerV2算子使用。
     3. 分配结果包含每个AIC核基本块的起始点和终止点，以及每个AIV核的FD任务信息。详细内容可以参考[调用示例](#调用示例)。
 
@@ -185,7 +185,7 @@ aclnnStatus aclnnLightningIndexerV2Metadata(
       <td>batchSize（int64_t）</td>
       <td>输入</td>
       <td>表示Batch数量。</td>
-      <td><ul><li>支持非负数。</li><li>建议值为0。</li></ul></td>
+      <td><ul><li>支持非负数。</li><li>当sequsedQOptional未传入且无法通过其他输入推导Batch时，应传入实际Batch数量；仅当sequsedQOptional已传入可推导Batch时建议为0。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -283,6 +283,29 @@ aclnnStatus aclnnLightningIndexerV2Metadata(
     </tr>
   </tbody>
   </table>
+
+- **metadata输出布局说明：**
+
+  metadata为一维INT32张量，由AIC记录与AIV记录顺序拼接组成，AIC记录在前、AIV记录紧随其后，每条记录固定占用8个int32元素，含义如下：
+
+  - AIC记录（每核一条，共aic_num条，记录Cube核处理的BN2/M/S2方向起止范围）：
+    - 索引0：核使能标志（Core Enable）。
+    - 索引1：BN2方向起始点（Start BN2）。
+    - 索引2：M方向起始点（Start M）。
+    - 索引3：S2方向起始点（Start S2）。
+    - 索引4：BN2方向终止点（End BN2）。
+    - 索引5：M方向终止点（End M）。
+    - 索引6：S2方向终止点（End S2）。
+    - 索引7：首个LD数据workspace索引（First Workspace Index）。
+  - AIV记录（每核一条，共aiv_num条，记录Vector核的FD任务信息）：
+    - 索引0：核使能标志（Core Enable）。
+    - 索引1：FD任务BN2索引（FD Task BN2 Idx）。
+    - 索引2：FD任务M索引（FD Task M Idx）。
+    - 索引3：FD任务workspace索引（FD Task Workspace Idx）。
+    - 索引4：FD任务workspace数量（FD Task Workspace Num）。
+    - 索引5：FD子任务M起始位置（FD Subtask M Start）。
+    - 索引6：FD子任务M数量（FD Subtask M Num）。
+    - 索引7：预留。
 
 - **返回值：**
 
@@ -404,6 +427,8 @@ aclnnStatus aclnnLightningIndexerV2Metadata(
 #include <vector>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <functional>
 #include <utility>
@@ -543,6 +568,7 @@ aclnnStatus CreateTensor(aclDataType dataType, const std::vector<int64_t> &shape
     // 调用aclCreateTensor接口创建aclTensor
     tensor.data = aclCreateTensor(shape.data(), shape.size(), dataType, nullptr, 0, aclFormat::ACL_FORMAT_ND,
         shape.data(), shape.size(), tensor.deviceAddr);
+    CHECK_LOG_RET(tensor.data != nullptr, ACL_ERROR_FAILURE, "aclCreateTensor failed");
 
     // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
     ret = aclrtMemcpy(tensor.deviceAddr, size, tensor.hostAddr, size, ACL_MEMCPY_HOST_TO_DEVICE);
@@ -605,12 +631,12 @@ aclnnStatus CreateArgs(const ArgScenario &scenario, ArgContext &context)
     ret = CreateTensor(aclDataType::ACL_INT32, {metadataSize}, context.metadata);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create meta failed. Error: %d", ret);
 
-    context.maskMode = 0;                   // 0: no mask, 3: causal
-    context.cmpRatio = 1;                   // [1, 128], 1: no compress
+    context.maskMode = 0;
+    context.cmpRatio = 1;
     context.layoutQOptional = (char *)malloc(sizeof(char) * 16);
     context.layoutKOptional = (char *)malloc(sizeof(char) * 16);
-    strcpy(context.layoutQOptional, "BSND");                // BSND,TND
-    strcpy(context.layoutKOptional, "BSND");                // BSND,TND,PA_BBND
+    strcpy(context.layoutQOptional, "BSND");
+    strcpy(context.layoutKOptional, "BSND");
 
     if (!scenario.hasCuSeq && !scenario.hasSeqused) {
         context.batchSize = batchSize;

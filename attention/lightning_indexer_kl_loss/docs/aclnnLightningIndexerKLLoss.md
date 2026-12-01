@@ -25,13 +25,13 @@
 
 - 接口功能：`lightning_indexer_kl_loss` 计算Lightning Indexer中teacher分布与student分布之间的KL散度损失函数。
 
-  - **teacher 侧**（target_score）：压缩段的未归一化原始主注意力分数（sum ≠ 1），用 `clamp_min` 防止y=0处log(0)导致NaN。
-  - **student 侧**（index_probs）：indexer softmax后的概率分布，用 `+eps` 保持 Y→0 处的梯度。
+  - **teacher 侧**（targetScore）：压缩段的未归一化原始主注意力分数（sum ≠ 1），用 `clamp_min` 防止y=0处log(0)导致NaN。
+  - **student 侧**（indexProbs）：indexer softmax后的概率分布，用 `+eps` 保持 Y→0 处的梯度。
 
 - 计算公式：
 
   $$
-  y = \text{target\_score}, \quad Y = \text{index\_probs}
+  y = \text{targetScore}, \quad Y = \text{indexProbs}
   $$
 
   $$
@@ -112,7 +112,7 @@ aclnnStatus aclnnLightningIndexerKLLoss(
       <td>targetScore</td>
       <td>输入</td>
       <td>teacher未归一化的原始主注意力分数。</td>
-      <td>shape 支持 (T, K) 或 (B, S, K)。</td>
+      <td>shape支持(T, K)或(B, S, K)。</td>
       <td>FLOAT16、BFLOAT16、FLOAT</td>
       <td>ND</td>
       <td>2-3</td>
@@ -142,7 +142,7 @@ aclnnStatus aclnnLightningIndexerKLLoss(
       <td>weightType</td>
       <td>属性</td>
       <td>外层权重选择，'logits' 或 'probs'。</td>
-      <td>'logits'用原始 target_score 作为外层权重，'probs'用归一化概率P = target_score / sum(target_score)作为外层权重。</td>
+      <td>'logits'用原始 targetScore 作为外层权重，'probs'用归一化概率P = targetScore / (sum(targetScore) + eps)作为外层权重。</td>
       <td>string</td>
       <td>-</td>
       <td>-</td>
@@ -233,7 +233,7 @@ aclnnStatus aclnnLightningIndexerKLLoss(
 - 确定性计算：
   - aclnnLightningIndexerKLLoss默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
 - 输入shape限制：
-  - 支持 shape 为 (B, S, K) 或 (T, K)，B的取值范围为1\~512，最后一维 K 的取值范围为 1\~8192。
+  - 支持shape为(B, S, K)或(T, K)，B的取值范围为1\~512，最后一维K的取值范围为1\~8192。
 - `eps` 必须大于0。
 - `weightType` 必须为 `'logits'` 或 `'probs'`。
 

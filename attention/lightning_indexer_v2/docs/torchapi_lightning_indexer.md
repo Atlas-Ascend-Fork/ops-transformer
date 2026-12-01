@@ -31,14 +31,14 @@
 
   1. 将某个token对应的输入参数`q`（$Q_{index}\in\R^{g\times d}$）乘以给定上下文`k`（$K_{index}\in\R^{S_{k}\times d}$），得到相关性。
   2. 通过激活函数$ReLU$过滤无效负相关信号后，得到当前Token与所有前序Token的相关性分数向量。
-  3. 将其与权重系数`w`（$W$）相乘后，沿g的方向，选取前$Top-k$个索引值得到输出$sparse\_indices$，并输出对应的$sparse\_values$，作为Attention的输入。
+  3. 将其与权重系数`w`（$W$）相乘后，沿Key序列方向，选取前$Top-k$个索引值得到输出$sparse\_indices$，并输出对应的$sparse\_values$，作为Attention的输入。
 
   `lightning_indexer`接口同时承载两级TopK候选源（source）模式：当可选参数`candidate_topk_blocks`传入非None（含显式-1关闭）时，接口额外返回候选块索引`candidate_block_indices`（batch内相对块号，无效槽填-1，供`sparse_lightning_indexer`消费）与预留输出`candidate_block_length`（恒空），即返回4元组；未传入`candidate_topk_blocks`时保持返回2元组。`return_value`在candidate路径下已放开（值域{0,1}）：rv=1时`sparse_values`输出位置级topk真实分数（shape与`sparse_indices`相同），rv=0时恒为空tensor (0,)。candidate模式仅Atlas A2系列产品、Atlas A3系列产品支持开启，Ascend 950PR&950DT系列产品上开启会被host侧校验拒绝。
 
 - **计算公式**：
 
   $$
-  Top-k \left\{  \left[ 1 \left] \mathop{{}}\nolimits_{{1 \times \text{ }g}}\text{@} \left[  \left( W\text{@} \left[ 1 \left] \mathop{{}}\nolimits_{{1\text{ } \times \text{ }S\mathop{{}}\nolimits_{{k}}}} \left) \text{ } \odot \text{ }ReLU \left( Q\mathop{{}}\nolimits_{{index}}\text{@}K\mathop{{}}\nolimits_{{T}}^{{index}} \left)  \left]  \right\} \right. \right. \right. \right. \right. \right. \right. \right. \right. \right.
+  Top-k \left\{ \left[ 1 \right] \mathop{{}}\nolimits_{{1 \times \text{ }g}}\text{@} \left[ \left( W\text{@} \left[ 1 \right] \mathop{{}}\nolimits_{{1\text{ } \times \text{ }S\mathop{{}}\nolimits_{{k}}}} \right) \text{ } \odot \text{ }ReLU \left( Q\mathop{{}}\nolimits_{{index}}\text{@}K\mathop{{}}\nolimits_{{T}}^{{index}} \right) \right] \right\}
   $$
 
 ## 函数原型
@@ -145,7 +145,7 @@ cann_ops_transformer.lightning_indexer(
 | cmp_ratio | int | 可选 | 用于稀疏计算，表示k的压缩倍数。支持1-128，默认值为1。 | int64 | - |
 | return_value | int | 可选 | 代表是否需要返回Indices对应的Values值。0代表不返回，1代表返回值（rv=1时输出位置级topk真实分数），默认值为0。值域{0,1}。 | int64 | - |
 | candidate_topk_blocks | int | 可选 | 两级TopK候选源模式的候选块数量。未传入（None）时走兼容路径返回2元组；传入-1（关闭）时返回4元组且后两个输出为空占位；开启时支持(0, 2048]且必须是64的倍数，并要求topk≤2048 | int64 | - |
-| candidate_block_size | int | 可选 | 候选块大小，即压缩后K空间中每个候选块包含的位置数。支持[2, 64]内的2的幂，默认值为8；candidate关闭时同样校验。需与下游消费算子sparse_lightning_indexer的配置保持一致。 | int64 | - |
+| candidate_block_size | int | 可选 | 候选块大小，即压缩后K空间中每个候选块包含的位置数。支持[2, 64]内的2的幂，默认值为8；仅candidate路径下生效。需与下游消费算子sparse_lightning_indexer的配置保持一致。 | int64 | - |
 
 ## 返回值说明
 
@@ -188,7 +188,7 @@ cann_ops_transformer.lightning_indexer(
 - 参数seqused_q、seqused_k要求其值表示每个batch中的有效token数。
 - 参数cmp_residual_k需满足cmp_residual_k\[i\] < cmp_ratio。
 - mask_mode所表示的mask模式的详细介绍见[sparse_mode参数说明](../../../docs/zh/context/sparse_mode_introduction.md)。
-- pa_kv_cache支持0轴非连续；pa_block_size支持[16, 1024]，且是16的倍数。
+- k（PA_BBND场景）支持0轴非连续；block_size支持[16, 1024]，且是16的倍数。
 - 参数q、k的数据类型应保持一致。
 - 该接口的TopK排序过程对NaN排序是未定义行为。
 - 当layout_q为BSND时，<term>Ascend 950PR&950DT系列产品</term>不支持传入cu_seqlens_q；当layout_k为BSND或PA_BBND时，<term>Ascend 950PR&950DT系列产品</term>不支持传入cu_seqlens_k。
@@ -207,7 +207,7 @@ cann_ops_transformer.lightning_indexer(
   - K为TND时，cu_seqlens_k必传，使用累计长度，相邻值之差为样本长度。
   - cmp_ratio支持[1, 128]。
   - 支持return_value功能，0代表不返回对应值，1代表返回FLOAT32类型的sparse_values。
-  - 两级TopK候选源（source）模式仅在本系列产品上支持开启：`lightning_indexer`传入`candidate_topk_blocks`非-1即开启（返回4元组）；开启时topk仅支持[1, 2048]；return_value已放开（值域{0,1}，rv=1时sparse_values输出位置级topk真实分数）；未传入`candidate_topk_blocks`时行为与既有版本完全一致（返回2元组）。
+  - 两级TopK候选源（source）模式仅在本系列产品上支持开启：`lightning_indexer`传入`candidate_topk_blocks`非None即返回4元组（传-1时后两个输出为空占位，非-1时开启备选源模式）；开启时topk仅支持[1, 2048]；return_value已放开（值域{0,1}，rv=1时sparse_values输出位置级topk真实分数）；未传入`candidate_topk_blocks`时行为与既有版本完全一致（返回2元组）。
 <!-- end id7 -->
 <!-- npu="950" id8 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
@@ -318,8 +318,8 @@ cann_ops_transformer.lightning_indexer(
         <td rowspan="1">
             <ul>
                 <li>tensor_type支持FLOAT32</li>
-                <li>layout_q为BSND时，sparse_indices的shape为(b, q_s, k_n, topk)</li>
-                <li>layout_q为TND时，sparse_indices的shape为(q_t, k_n, topk)</li>
+                <li>layout_q为BSND时，sparse_values的shape为(b, q_s, k_n, topk)</li>
+                <li>layout_q为TND时，sparse_values的shape为(q_t, k_n, topk)</li>
             </ul>
         </td>
     </tr>
@@ -390,12 +390,12 @@ metadata校验
                     <li>tensor_type仅支持INT32</li>
                     <li>shape由lightning_indexer_metadata按设备核数计算。</li>
                     <li><term>Ascend 950PR&950DT系列产品</term>：必须传入，未传入将被host侧校验拦截</li>
-                    <li><term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：可选传入，kernel不消费，传None即可（如传入需与lightning_indexer_v2_metadata生成的结果一致）</li>
+                    <li><term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：可选传入，kernel不消费，传None即可（如传入需与lightning_indexer_metadata生成的结果一致）</li>
                 </ul>
             </td>
             <td>可选参数</td>
             <td>无</td>
-            <td>传入时需与lightning_indexer_v2_metadata生成的结果一致</td>
+            <td>传入时需与lightning_indexer_metadata生成的结果一致</td>
         </tr>
     </tbody>
 </table>
@@ -485,12 +485,12 @@ mask_mode参数解释
                     <li>其值应非递减（大于等于前一个值）排列，第一个元素为0且最后一个元素等于q_t</li>
                 </ul>
             </td>
-            <td>
-                <ul>
-                    <li>当layout_q为TND时，必须传入</li>
-                    <li>当layout_q不为TND时，不支持传入</li>
-                </ul>
-            </td>
+             <td>
+                 <ul>
+                     <li>当layout_q为TND时，必须传入</li>
+                     <li>当layout_q为BSND时，Atlas A2系列产品、Atlas A3系列产品可选传入，Ascend 950PR&950DT系列产品不支持传入</li>
+                 </ul>
+             </td>
         </tr>
         <tr>
             <td>cu_seqlens_k</td>
@@ -659,7 +659,7 @@ mask_mode参数解释
   w = torch.randn(B, S1, N1, dtype=torch.float32).npu()
   cmp_residual_k = torch.tensor([res_k] * B, dtype=torch.int32).npu()
 
-  # 传入candidate_topk_blocks返回4元组：sparse_indices, sparse_values(rv=0恒空(0,)；rv=1为位置级topk真实分), candidate_block_indices, candidate_block_length(恒空)
+  # 传入candidate_topk_blocks返回4元组：sparse_indices, sparse_values(rv=0恒空(0,)；rv=1为位置级topk真实分数), candidate_block_indices, candidate_block_length(恒空)
   sparse_indices, sparse_values, candidate_block_indices, candidate_block_length = \
       lightning_indexer(
           q, k, w, topk,
@@ -738,6 +738,7 @@ mask_mode参数解释
   config.mode = "reduce-overhead"
   npu_backend = torchair.get_npu_backend(compiler_config=config)
   torch._dynamo.reset()
+  # 使用TorchAir图模式后端整网编译：fullgraph=True要求整图转图，dynamic=False固定输入shape以减少重编译
   npu_mode = torch.compile(LightningIndexerNetwork(), fullgraph=True, backend=npu_backend, dynamic=False)
   sparse_indices, sparse_values = npu_mode(q, k, w, cmp_residual_k)
   print(f"sparse_indices shape: {sparse_indices.shape}")

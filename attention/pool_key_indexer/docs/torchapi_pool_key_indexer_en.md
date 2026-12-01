@@ -337,6 +337,7 @@ Deterministic computation is supported by default.
 
   from torchair.configs.compiler_config import CompilerConfig
   config = CompilerConfig()
+  # GE graph mode: max-autotune is tuned by the graph compilation process; fullgraph=True requires the entire network to be compiled into a single graph.
   config.mode = "max-autotune"
   npu_backend = torchair.get_npu_backend(compiler_config=config)
   torch._dynamo.reset()

@@ -31,7 +31,11 @@ $$
 Indices=\text{Top-}k\left\{[1]_{1\times g}@\left[(W@[1]_{1\times S_{k}})\odot\text{ReLU}\left(Q_{index}@K_{index}^T\right)\right]\right\}
 $$
 
-对于某个token对应的Index Query $Q_{index}\in\R^{g\times d}$，给定上下文Index Key $K_{index}\in\R^{S_{k}\times d},W\in\R^{g\times 1}$，其中$g$为GQA对应的group size，$d$为每一个头的维度，$S_{k}$是上下文的长度。
+$$
+Values=\text{Top-}k\left\{[1]_{1\times g}@\left[(W@[1]_{1\times S_{k}})\odot\text{ReLU}\left(Q_{index}@K_{index}^T\right)\right]\right\}
+$$
+
+对于某个token对应的Index Query $Q_{index}\in\R^{g\times d}$，给定上下文Index Key $K_{index}\in\R^{S_{k}\times d},W\in\R^{g\times 1}$，其中$g$为GQA对应的group size，$d$为每一个头的维度，$S_{k}$是上下文的长度。$Values$为与$Indices$一一对应的分数值，即Top-$k$选中位置上的注意力分数。
 
 ## 函数原型
 
@@ -173,7 +177,7 @@ aclnnStatus aclnnLightningIndexer(
           <ul>
                 <li>不支持空tensor。</li>
                 <li>如果不指定seqlen可传入None，表示和key的shape的S长度相同。</li>
-                <li> 该参数中每个Batch的有效token数不超过`key/value`中的维度S大小且不小于0，支持长度为B的一维tensor。</li>
+                <li> 该参数中每个Batch的有效token数不超过`key`中的维度S大小且不小于0，支持长度为B的一维tensor。</li>
                 <li>当`layoutKeyOptional`为TND或PA_BSND时，该入参必须传入，`layoutKeyOptional`为TND，该参数中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值。</li>
           </ul>
       </td>
@@ -230,7 +234,7 @@ aclnnStatus aclnnLightningIndexer(
     <tr>
       <td>sparseCount</td>
       <td>输入</td>
-      <td>topK阶段需要保留的block数量。</td>
+      <td>topK阶段每个token需要保留的位置（token索引）数量。</td>
       <td>支持[1, 2048]，以及3072、4096、5120、6144、7168、8192。</td>
       <td>INT32</td>
       <td>-</td>
@@ -305,7 +309,7 @@ aclnnStatus aclnnLightningIndexer(
     <tr>
       <td>sparseValuesOut</td>
       <td>输出</td>
-      <td>公式中的Indices输出对应的value值。</td>
+      <td>公式中Indices对应的稀疏权重值（即Top-k选中位置上的注意力分数）。</td>
       <td>不支持空tensor。</td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
@@ -448,10 +452,9 @@ aclnnStatus aclnnLightningIndexer(
  */
 
 /*!
- * \file test_incre_flash_attention_v4.cpp
- * \brief
+ * \file test_lightning_indexer.cpp
+ * \brief aclnnLightningIndexer算子两段式接口调用示例：构造query、key、weights输入，调用GetWorkspaceSize与执行接口完成Top-k稀疏索引计算，并打印indices与value结果
  */
-//testci
 #include <iostream>
 #include <vector>
 #include <cmath>

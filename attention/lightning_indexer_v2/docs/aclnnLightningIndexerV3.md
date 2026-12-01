@@ -186,7 +186,7 @@ aclnnStatus aclnnLightningIndexerV3(
     <td>blockTableOptional（aclTensor*）</td>
     <td>输入</td>
     <td>表示PageAttention中KV存储使用的block映射表。</td>
-    <td><ul><li>不支持空tensor。</li><li>PageAttention场景下，block_table必须为二维，第一维长度需要等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大的序列长度对应的block数量）</li></ul></td>
+    <td><ul><li>不支持空tensor。</li><li>PageAttention场景下，blockTableOptional必须为二维，第一维长度需要等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大的序列长度对应的block数量）</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>2</td>
@@ -206,8 +206,8 @@ aclnnStatus aclnnLightningIndexerV3(
     <tr>
     <td>metadataOptional（aclTensor*）</td>
     <td>输入</td>
-    <td>LightningIndexerV2Metadata算子传入的分核信息，包含使用核数、分块大小以及每个核处理数据的起始点等内容。shape固定为[2048]。</td>
-    <td><ul><li>不支持空tensor。</li></ul></td>
+     <td>LightningIndexerV2Metadata算子传入的分核信息，包含使用核数、分块大小以及每个核处理数据的起始点等内容。shape固定为[2048]。</td>
+     <td><ul><li>Ascend 950PR&950DT系列产品必须传入，不支持空tensor。</li><li>Atlas A3系列、Atlas A2系列产品kernel不消费该参数，可传nullptr。</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>1</td>
@@ -398,7 +398,7 @@ aclnnStatus aclnnLightningIndexerV3(
       <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td><ul><li>q、k、w、cuSeqlensQ、cuSeqlensK、sequsedQ、sequsedK、cmpResidualK、blockTable、outputIdxOffset、metadata、sparseIndices、sparseValues、candidateBlockIndices、candidateBlockLength的数据类型和数据格式不在支持的范围内。</li><li>属性取值非法，如：topk、cmpRatio、maskMode、returnValue、maxSeqlenQ超出支持范围（returnValue仅支持0或1）；candidateTopkBlocks开启时不在(0, 2048]内或不是64的倍数；candidateTopkBlocks开启时topk大于2048；candidateBlockSize不为[2, 64]内的2的幂。</li></ul></td>
+      <td><ul><li>q、k、w、cuSeqlensQOptional、cuSeqlensKOptional、sequsedQOptional、sequsedKOptional、cmpResidualKOptional、blockTableOptional、outputIdxOffsetOptional、metadataOptional、sparseIndices、sparseValues、candidateBlockIndices、candidateBlockLength的数据类型和数据格式不在支持的范围内。</li><li>属性取值非法，如：topk、cmpRatio、maskMode、returnValue、maxSeqlenQ超出支持范围（returnValue仅支持0或1）；candidateTopkBlocks开启时不在(0, 2048]内或不是64的倍数；candidateTopkBlocks开启时topk大于2048；candidateBlockSize不为[2, 64]内的2的幂。</li></ul></td>
       </tr>
       </tbody>
     </table>
@@ -452,7 +452,7 @@ aclnnStatus aclnnLightningIndexerV3(
   - aclnnLightningIndexerV3默认确定性实现。
 - 参数q的N支持1~64，k的N支持1。
 - headdim支持128。
-- pa_kv_cache支持0轴非连续；pa_block_size支持[16, 1024]，且是16的倍数。
+- k（PA_BBND场景）支持0轴非连续；block_size支持[16, 1024]，且是16的倍数。
 - 参数q、k的数据类型应保持一致。
 - sparseIndices无效部分填-1；sparseValues无效部分填-inf；candidateBlockIndices无效槽位填-1。
 - 传入的cmpResidualKOptional中每一个元素的值都应小于压缩率cmpRatio。
@@ -594,7 +594,7 @@ int InitializeTensors(TensorResources& resources)
     int64_t S2Orig = 130;
     int64_t S2Compressed = S2Orig / cmpRatio;
     int64_t resK = S2Orig % cmpRatio;
-    constexpr int64_t CAND_TOPK_BLOCKS = 64; // (0, 2048] 且 64 的倍数
+    constexpr int64_t CAND_TOPK_BLOCKS = 64;
 
     std::vector<int64_t> queryShape = {B, S1, N1, D};
     std::vector<int64_t> keyShape = {B, S2Compressed, N2, D};
@@ -676,9 +676,9 @@ int ExecuteLightningIndexerV3CandidateSource(TensorResources& resources, aclrtSt
     int64_t maxSeqlenQ = -1;
     int64_t maskMode = 3;
     int64_t cmpRatio = 4;
-    int64_t returnValue = 0; // candidate 模式已放开 rv：0=恒空占位；1=输出位置级 topk 真实分
-    int64_t candidateTopkBlocks = 64; // source on：(0, 2048] 且 64 的倍数
-    int64_t candidateBlockSize = 8;   // [2, 64] 且 2 的幂（缺省 8）
+    int64_t returnValue = 0;
+    int64_t candidateTopkBlocks = 64;
+    int64_t candidateBlockSize = 8;
     constexpr const char layoutQueryStr[] = "BSND";
     constexpr const char layoutKeyStr[] = "BSND";
     constexpr size_t layoutQueryLen = sizeof(layoutQueryStr);
@@ -699,10 +699,10 @@ int ExecuteLightningIndexerV3CandidateSource(TensorResources& resources, aclrtSt
 
     int ret = aclnnLightningIndexerV3GetWorkspaceSize(
         resources.queryTensor, resources.keyTensor, resources.weightsTensor, nullptr, nullptr, nullptr, nullptr,
-        resources.cmpResidualKTensor, nullptr, nullptr, nullptr /* metadata: arch22 kernel 不消费，传 nullptr 即可 */,
+        resources.cmpResidualKTensor, nullptr, nullptr, nullptr /* metadata: arch22 kernel 不消费,传 nullptr 即可 */,
         topk, maxSeqlenQ, layoutQuery, layoutKey, maskMode, cmpRatio, returnValue, candidateTopkBlocks,
         candidateBlockSize, resources.sparseIndicesTensor, resources.sparseValuesTensor,
-        resources.candidateSrcIndicesTensor, nullptr /* candidate_block_length: 预留，可传 nullptr */, workspaceSize,
+        resources.candidateSrcIndicesTensor, nullptr /* candidate_block_length: 预留,可传 nullptr */, workspaceSize,
         &executor);
 
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
@@ -812,7 +812,7 @@ int main()
     int64_t S1 = 64;
     int64_t N2 = 1;
     int64_t topk = 32;
-    int64_t candidateTopkBlocks = 64; // source 示例：(0, 2048] 且 64 的倍数
+    int64_t candidateTopkBlocks = 64;
     std::vector<int64_t> sparseIndicesShape = {B, S1, N2, topk};
     std::vector<int64_t> candidateIndicesShape = {B, S1, N2, candidateTopkBlocks};
     int ret = ACL_SUCCESS;

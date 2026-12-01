@@ -35,7 +35,7 @@
 
   1. 将某个token对应的输入参数`q`（$Q_{index}\in\R^{g\times d}$）乘以给定上下文`k`（$K_{index}\in\R^{S_{k}\times d}$），得到相关性。
   2. 通过激活函数$ReLU$过滤无效负相关信号后，得到当前Token与所有前序Token的相关性分数向量。
-  3. 将其与权重系数`w`（$W$）相乘后，沿g的方向，选取前$Top-k$个索引值得到输出$sparseIndices$，并输出对应的$sparseValues$，作为Attention的输入。
+  3. 将其与权重系数`w`（$W$）相乘后，沿Key序列方向，选取前$Top-k$个索引值得到输出$sparseIndices$，并输出对应的$sparseValues$，作为Attention的输入。
 
 - 两级TopK候选源（source）模式（可选，缺省关闭）：
 
@@ -264,7 +264,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>maskMode（int64_t）</td>
     <td>输入</td>
-    <td>表示mask的模式。</td>
+    <td>表示mask的模式，取值范围为0和3，其他取值不支持。</td>
     <td><ul><li>mask_mode为0时，代表defaultMask模式。</li><li>mask_mode为3时，代表rightDownCausal模式的mask，对应以右顶点为划分的下三角场景。</li><li>建议值是0。</li></ul></td>
     <td>INT64</td>
     <td>-</td>
@@ -375,7 +375,7 @@ aclnnStatus aclnnLightningIndexerV2(
     </table>
 
   - q、k、w参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、N（Head Num）表示多头数、D（Head Dim）表示hidden层最小的单元尺寸，且满足D=H/N、T表示所有Batch输入样本序列长度的累加和。
-  - 使用S1和S2分别表示q和k的输入样本序列长度，N1和N2分别表示q和k对应的多头数，k表示最后选取的索引个数。参数q中的D和参数k中的D值相等为128。T1和T2分别表示q和k的输入样本序列长度的累加和。
+  - 使用S1和S2分别表示q和k的输入样本序列长度，N1和N2分别表示q和k对应的多头数，topk表示最后选取的索引个数。参数q中的D和参数k中的D值相等为128。T1和T2分别表示q和k的输入样本序列长度的累加和。
 
 - **返回值：**
 
@@ -610,7 +610,7 @@ int InitializeTensors(TensorResources &resources)
     int64_t topk = 32;
     int64_t cmpRatio = 4;
     int64_t S2Orig = 130;
-    int64_t S2Compressed = S2Orig / cmpRatio;
+    int64_t S2Compressed = (S2Orig + cmpRatio - 1) / cmpRatio;
     int64_t resK = S2Orig % cmpRatio;
 
     std::vector<int64_t> queryShape = {B, S1, N1, D};
@@ -704,7 +704,7 @@ int ExecuteLightningIndexerV2(TensorResources &resources, aclrtStream stream, vo
     int64_t maxSeqlenQ = -1;
     int64_t maskMode = 3;
     int64_t cmpRatio = 4;
-    int64_t returnValue = 0;
+    int64_t returnValue = 1;
     constexpr const char layoutQueryStr[] = "BSND";
     constexpr const char layoutKeyStr[] = "BSND";
     constexpr size_t layoutQueryLen = sizeof(layoutQueryStr);
@@ -899,11 +899,8 @@ void CleanupResources(TensorResources &resources, void *workspaceAddr, aclrtStre
 
 int main()
 {
-    // experimental 版仅支持 DAV_2201（ascend910b/ascend910_93）
-    const NpuArch npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
-    if (npuArch != NpuArch::DAV_2201) {
-        return 0;
-    }
+    // experimental 版仅支持 DAV_2201（ascend910b/ascend910_93）。平台信息须在设备初始化后
+    // 读取（设备初始化前 GetCurNpuArch() 返回无效值，门控将恒命中早退导致示例空跑）。
     int32_t deviceId = 0;
     aclrtStream stream = nullptr;
     TensorResources resources = {};
@@ -925,6 +922,14 @@ int main()
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         LOG_PRINT("Init acl failed. ERROR: %d\n", ret);
         return ret;
+    }
+
+    const NpuArch npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    if (npuArch != NpuArch::DAV_2201) {
+        LOG_PRINT("skip: requires ascend910b/ascend910_93 (arch22), current arch = %u.\n",
+                  static_cast<uint32_t>(npuArch));
+        CleanupResources(resources, workspaceAddr, stream, deviceId);
+        return 0;
     }
 
     ret = InitializeTensors(resources);

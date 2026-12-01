@@ -160,7 +160,7 @@ aclnnStatus aclnnPoolKeyIndexer(
   >
   > - query、poolKey、weights参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、N（Head Num）表示多头数、D（Head Dim）表示每个头的维度、T表示所有Batch输入样本序列长度的累加和。
   > - S1表示query shape中的S，S2表示poolKey shape中的S，T1表示query shape中的T，T2表示poolKey shape中的T，N1表示query shape中的N，N2表示poolKey shape中的N。
-  > - block_num为PageAttention时block总数，block_size为一个block的token数。
+  > - block_num为PageAttention时block总数，block_size为一个block的pool数。
   > - poolTailK、actualSeqLengthsQueryOptional、actualSeqLengthsKeyOptional为Host侧取值输入（ValueDepend），接口层以aclIntArray类型传入（元素类型INT64），非aclTensor。
 
   <table style="undefined;table-layout: fixed; width: 1601px"><colgroup>
@@ -300,7 +300,7 @@ aclnnStatus aclnnPoolKeyIndexer(
           <ul>
                 <li>可选输入，非PageAttention场景可传入空指针。</li>
                 <li>不支持空Tensor。</li>
-                <li>PageAttention场景下，block_table必须为二维，第一维长度需要等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大actual_seq_lengths_key对应的block数量）。</li>
+                <li>PageAttention场景下，blockTableOptional必须为二维，第一维长度需要等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大actualSeqLengthsKeyOptional对应的block数量）。</li>
                 <li>shape为(B, maxBlockNumPerSeq)。</li>
           </ul>
       </td>
@@ -816,8 +816,8 @@ int ExecutePoolKeyIndexer(TensorResources& resources, aclrtStream stream,
     int64_t maskMode = 3;
     int64_t quantMode = -1;
     bool returnValue = true;
-    int64_t keyStride0 = -1;  // -1表示未指定，按连续输入推导stride
-    int64_t kDescaleStride0 = -1;  // -1表示未指定，按连续输入推导stride(量化场景k_descale 0轴非连续寻址)
+    int64_t keyStride0 = -1;
+    int64_t kDescaleStride0 = -1;
     constexpr const char layerOutStr[] = "BSND";
     constexpr size_t layerOutLen = sizeof(layerOutStr);
     char layoutQuery[layerOutLen];
@@ -832,7 +832,6 @@ int ExecutePoolKeyIndexer(TensorResources& resources, aclrtStream stream,
         LOG_PRINT("memcpy_s layoutKey failed. ERROR: %d\n", memcpyRet);
         return -1;
     }
-    // poolTailK为Host侧取值输入（ValueDepend），以aclIntArray类型传入
     std::vector<int64_t> poolTailKHostData = {0};
     aclIntArray* poolTailK = aclCreateIntArray(poolTailKHostData.data(), poolTailKHostData.size());
     aclOpExecutor* executor;

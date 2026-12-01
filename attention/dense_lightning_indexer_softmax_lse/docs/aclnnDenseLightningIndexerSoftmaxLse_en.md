@@ -34,11 +34,11 @@
   $$
 
   $$
-  \text{maxIndex}=\text{max}\left(res\right)
+  \text{maxIndex}=\text{max}\left(\text{res}\right)
   $$
 
   $$
-  \text{sumIndex}=\text{ReduceSum}\left(\text{exp}\left(res-maxIndex\right)\right)
+  \text{sumIndex}=\text{ReduceSum}\left(\text{exp}\left(\text{res}-\text{maxIndex}\right)\right)
   $$
 
   maxIndex and sumIndex are passed as outputs to the DenseLightningIndexerGradKlLoss operator as inputs for Softmax computation.
@@ -103,7 +103,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLse(
       <td>queryIndex (aclTensor*)</td>
       <td>Input</td>
       <td>Input queryIndex of the lightningIndexer structure.</td>
-      <td><ul><li>B: supports generalization and keeps consistent with B of query.</li><li>Nidx1: 64, 32, 16, 8.</li><li>D: 128.</li><li>T1: sum of S1 accumulated over multiple batches.</li></ul></td>
+      <td><ul><li>B: supports generalization.</li><li>Nidx1: 64, 32, 16, 8.</li><li>D: 128.</li><li>T1: sum of S1 accumulated over multiple batches.</li></ul></td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>(B,S1,Nidx1,D);(T1,Nidx1,D)</td>
@@ -173,7 +173,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLse(
        <td>preTokens (int64_t)</td>
        <td>Input</td>
        <td>Used for sparse computation. Indicates the number of preceding tokens with which Attention needs to compute correlation.</td>
-       <td>Same definition as preTokens in Attention. Takes effect when sparseMode = 0 or 4. Only 2^63-1 is supported.</td>
+       <td>Same definition as preTokens in Attention. Currently only sparseMode = 3 is supported, and the value can only be 2^63-1.</td>
        <td>-</td>
        <td>-</td>
        <td>-</td>
@@ -183,7 +183,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLse(
        <td>nextTokens (int64_t)</td>
        <td>Input</td>
        <td>Used for sparse computation. Indicates the number of subsequent tokens that Attention needs to compute correlation with.</td>
-       <td>Same definition as nextTokens in Attention. Takes effect when sparseMode = 0 or 4. Only 2^63-1 is supported.</td>
+       <td>Same definition as nextTokens in Attention. Currently only sparseMode = 3 is supported, and the value can only be 2^63-1.</td>
        <td>-</td>
        <td>-</td>
        <td>-</td>
@@ -203,7 +203,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLse(
       <td>softmaxSumOut(aclTensor*)</td>
       <td>Output</td>
       <td>Sum value used in softmax computation.</td>
-      <td><ul><li>B: Supports generalization and keeps consistent with the B of query.</li><li>Nidx2: Keeps consistent with the Nidx2 of keyIndex.</li><li>S1: Supports generalization and keeps consistent with the S1 of queryIndex.</li><li>T1: Sum of S1 accumulated across multiple batches.</li></ul></td>
+      <td><ul><li>B: Supports generalization and keeps consistent with the B of queryIndex.</li><li>Nidx2: Keeps consistent with the Nidx2 of keyIndex.</li><li>S1: Supports generalization and keeps consistent with the S1 of queryIndex.</li><li>T1: Sum of S1 accumulated across multiple batches.</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>(B,Nidx2,S1);(Nidx2,T1)</td>
@@ -448,11 +448,11 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLse(
     <tbody>
     <tr>
       <td>queryIndex</td>
-      <td>N1 = 64/32;  D = 128 ; S1 = 64k/128k</td>
+      <td>N1 = 64/32; D = 128; S1 = 64k/128k</td>
     </tr>
     <tr>
       <td>keyIndex</td>
-      <td>D = 128.</td>
+      <td>D = 128</td>
     </tr>
     </tbody>
     </table>
@@ -491,12 +491,12 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape) {
 
 void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
   auto size = GetShapeSize(shape);
-  std::vector<aclFloat16> resultData(size, 0);
-  auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
-                         *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+  std::vector<float> resultData(size, 0);
+  auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(float),
+                         *deviceAddr, size * sizeof(float), ACL_MEMCPY_DEVICE_TO_HOST);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %f\n", i, aclFloat16ToFloat(resultData[i]));
+    LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
   }
 }
 

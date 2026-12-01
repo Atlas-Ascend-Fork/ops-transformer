@@ -33,11 +33,11 @@
   $$
 
   $$
-  \text{maxIndex}=\text{max}\left(res\right)
+  \text{maxIndex}=\text{max}\left(\text{res}\right)
   $$
 
   $$
-  \text{sumIndex}=\text{ReduceSum}\left(\text{exp}\left(res-maxIndex\right)\right)
+  \text{sumIndex}=\text{ReduceSum}\left(\text{exp}\left(\text{res}-\text{maxIndex}\right)\right)
   $$
 
   maxIndex、sumIndex作为输出传递给算子DenseLightningIndexerGradKlLoss作为输入计算Softmax使用。
@@ -172,7 +172,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLse(
        <td>preTokens（int64_t）</td>
        <td>输入</td>
        <td>用于稀疏计算，表示Attention需要和前几个token计算关联</td>
-       <td>和Attention中的preTokens定义相同，在sparseMode = 0和4的时候生效，仅支持2^63-1。</td>
+       <td>和Attention中的preTokens定义相同，当前仅支持sparseMode = 3，取值仅支持2^63-1。</td>
        <td>-</td>
        <td>-</td>
        <td>-</td>
@@ -182,7 +182,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLse(
        <td>nextTokens（int64_t）</td>
        <td>输入</td>
        <td>用于稀疏计算，表示Attention需要和后几个token计算关联</td>
-       <td>和Attention中的nextTokens定义相同，在sparseMode = 0和4的时候生效，仅支持2^63-1。</td>
+       <td>和Attention中的nextTokens定义相同，当前仅支持sparseMode = 3，取值仅支持2^63-1。</td>
        <td>-</td>
        <td>-</td>
        <td>-</td>
@@ -455,7 +455,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLse(
     </tr>
     <tr>
       <td>keyIndex</td>
-      <td>D = 128。</td>
+      <td>D = 128</td>
     </tr>
     </tbody>
     </table>
@@ -494,12 +494,12 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape) {
 
 void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
   auto size = GetShapeSize(shape);
-  std::vector<aclFloat16> resultData(size, 0);
-  auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
-                         *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+  std::vector<float> resultData(size, 0);
+  auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(float),
+                         *deviceAddr, size * sizeof(float), ACL_MEMCPY_DEVICE_TO_HOST);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %f\n", i, aclFloat16ToFloat(resultData[i]));
+    LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
   }
 }
 

@@ -164,8 +164,8 @@ int ExecutePoolKeyIndexer(TensorResources& resources, aclrtStream stream, void**
     int64_t maskMode = 3;
     int64_t quantMode = -1;
     bool returnValue = true;
-    int64_t keyStride0 = -1; // -1表示未指定，按连续输入推导stride
-    int64_t kDescaleStride0 = -1; // -1表示未指定，按连续输入推导stride(量化场景k_descale 0轴非连续寻址)
+    int64_t keyStride0 = -1;
+    int64_t kDescaleStride0 = -1;
     constexpr const char layerOutStr[] = "BSND";
     constexpr size_t layerOutLen = sizeof(layerOutStr);
     char layoutQuery[layerOutLen];
@@ -180,7 +180,6 @@ int ExecutePoolKeyIndexer(TensorResources& resources, aclrtStream stream, void**
         LOG_PRINT("memcpy_s layoutKey failed. ERROR: %d\n", memcpyRet);
         return -1;
     }
-    // poolTailK为Host侧取值输入（ValueDepend），以aclIntArray类型传入
     std::vector<int64_t> poolTailKHostData = {0};
     aclIntArray* poolTailK = aclCreateIntArray(poolTailKHostData.data(), poolTailKHostData.size());
     aclOpExecutor* executor;

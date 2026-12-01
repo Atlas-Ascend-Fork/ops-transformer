@@ -8,6 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+// 示例说明：构造q、k、w、cmpResidualK、metadata张量，在950平台先生成metadata分核信息，再调用两段式接口aclnnLightningIndexerV2GetWorkspaceSize与aclnnLightningIndexerV2完成计算
+// 输入：q(B,S1,N1,D)等上表参数；输出：sparseIndicesOut（shape为(B,S1,N2,topk)的topk索引），预期打印每个索引值
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -113,7 +115,7 @@ int InitializeTensors(TensorResources& resources)
     int64_t topk = 32;
     int64_t cmpRatio = 4;
     int64_t S2Orig = 130;
-    int64_t S2Compressed = S2Orig / cmpRatio;
+    int64_t S2Compressed = (S2Orig + cmpRatio - 1) / cmpRatio;
     int64_t resK = S2Orig % cmpRatio;
 
     std::vector<int64_t> queryShape = {B, S1, N1, D};
@@ -263,7 +265,7 @@ int ExecuteLightningIndexerV2(TensorResources& resources, aclrtStream stream, vo
     int64_t maxSeqlenQ = -1;
     int64_t maskMode = 3;
     int64_t cmpRatio = 4;
-    int64_t returnValue = 0;
+    int64_t returnValue = 1;
     constexpr const char layoutQueryStr[] = "BSND";
     constexpr const char layoutKeyStr[] = "BSND";
     constexpr size_t layoutQueryLen = sizeof(layoutQueryStr);
@@ -368,6 +370,10 @@ void CleanupResources(TensorResources& resources, void* workspaceAddr, aclrtStre
     }
     if (resources.sparseValuesDeviceAddr) {
         aclrtFree(resources.sparseValuesDeviceAddr);
+    }
+
+    if (resources.metadataDeviceAddr) {
+        aclrtFree(resources.metadataDeviceAddr);
     }
 
     if (workspaceAddr) {

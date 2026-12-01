@@ -35,7 +35,7 @@
   $$
 
   $$
-  Y = Dy*Weights
+  Y = dy*Weights
   $$
 
   $$
@@ -135,7 +135,7 @@ aclnnStatus aclnnLightningIndexerGrad(
     <tr>
       <td>dy</td>
       <td>Input</td>
-      <td>value in the formula.</td>
+      <td>dy in the formula.</td>
       <td>The shape is [B, S1, K]/[T1, K], where K is sparseCount (topk); there is no N1 head dimension.</td>
       <td>BFLOAT16, FLOAT16</td>
       <td>ND</td>
@@ -215,7 +215,7 @@ aclnnStatus aclnnLightningIndexerGrad(
     <tr>
       <td>preTokens</td>
       <td>Input</td>
-      <td>Used for sparse computation. Indicates the left boundary of the slides window.</td>
+      <td>Used for sparse computation. Indicates the left boundary of the sliding window.</td>
       <td>-</td>
       <td>INT64</td>
       <td>-</td>
@@ -225,7 +225,7 @@ aclnnStatus aclnnLightningIndexerGrad(
     <tr>
       <td>nextTokens</td>
       <td>Input</td>
-      <td>Used for sparse computation. Indicates the right boundary of the slides window.</td>
+      <td>Used for sparse computation. Indicates the right boundary of the sliding window.</td>
       <td>-</td>
       <td>INT64</td>
       <td>-</td>
@@ -275,7 +275,7 @@ aclnnStatus aclnnLightningIndexerGrad(
     <tr>
       <td>workspaceSize</td>
       <td>Output</td>
-      <td>Returns the workspace size to be requested on the Device side.</td>
+      <td>Returns the workspace size to be requested on the Host side.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -330,7 +330,7 @@ aclnnStatus aclnnLightningIndexerGrad(
       <td>The data type of sparseIndices is not within the supported range.</td>
     </tr>
     <tr>
-      <td>The input type of input_layout is not within the supported range.</td>
+      <td>The input type of inputLayout is not within the supported range.</td>
     </tr>
     <tr>
       <td>The dimension of query is not within the supported range.</td>
@@ -395,8 +395,8 @@ aclnnStatus aclnnLightningIndexerGrad(
   - B (Batchsize): The value range is 1 to 1024.
   - N (Head-Num): The value is 1\~64.
   - G (Group): The value is N.
-  - S1 (Seq-LengthQ): Value range is 1 to 128K.
-  - S2 (Seq-LengthK): Value Range is topK to 128K.
+  - S1 (Seq-LengthQ): Value range is 1 to 128k.
+  - S2 (Seq-LengthK): Value Range is topK to 128k.
   - D (Head-Dim): Value is 128.
   - TopK: value 2048.
 

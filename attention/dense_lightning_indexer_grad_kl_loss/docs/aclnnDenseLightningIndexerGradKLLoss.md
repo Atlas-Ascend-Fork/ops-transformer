@@ -62,7 +62,7 @@
   4. 通过求导可得Loss的梯度表达式：
 
       $$
-      dI\mathop{{}}\nolimits_{{t,:}}=Softmax \left( I\mathop{{}}\nolimits_{{t,:}} \left) -p\mathop{{}}\nolimits_{{t,:}}\right. \right.
+      dI_{t,:}=\text{Softmax}(I_{t,:})-p_{t,:}
       $$
 
       利用链式法则可以进行weight、query和key矩阵的梯度计算：
@@ -79,12 +79,7 @@
       d\tilde{K}\mathop{{}}\nolimits_{{:t,:}}=\left(dS\mathop{{}}\nolimits_{{t,:}} \left) \mathop{{}}\nolimits^{\top}@\tilde{q}\mathop{{}}\nolimits_{{:t, :}}\right. \right.
       $$
 
-      其中，$S$为$\tilde{q}$和$K$矩阵乘的结果。
-
-<!-- - **说明**：
-
-   <blockquote>query、key、value数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Head-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N、T表示所有Batch输入样本序列长度的累加和。
-   </blockquote> -->
+      其中，$S$为$\tilde{q}$和$\tilde{K}$矩阵乘的结果。
 
 ## 函数原型
 
@@ -127,6 +122,11 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
 ```
 
 ## aclnnDenseLightningIndexerGradKLLossGetWorkspaceSize
+
+- **说明**：
+
+   <blockquote>query、key等数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S1/S2（Seq-Length）表示输入样本序列长度（S1为query侧序列长度，S2为key侧序列长度）、N1/N2（Head-Num）表示多头数（N1为query侧头数，N2为key侧头数）、Nidx1/Nidx2表示lightningIndexer结构中query侧/key侧的头数、D（Head-Dim）表示隐藏层最小的单元尺寸、Dr表示RoPE部分的维度、G表示N1与N2的比值（G=N1/N2）、T1/T2表示所有Batch输入样本序列长度的累加和（T1为多个Batch的S1累加，T2为多个Batch的S2累加）。
+   </blockquote>
 
 - **参数说明：**
 
@@ -259,7 +259,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>keyRopeOptional（aclTensor*）</td>
        <td>输入</td>
        <td>MLA RoPE部分：Key位置编码的输出</td>
-       <td><ul><li>与key的layout维度保持一致。</li><li>B: 支持泛化且与query的B保持一致。</li><li>S2: 支持泛化且与key的S1保持一致。</li><li>N2: 等于N1。</li><li>Dr: 64。</li><li>T2: 多个Batch的S2累加。</li></ul></td>
+       <td><ul><li>与key的layout维度保持一致。</li><li>B: 支持泛化且与query的B保持一致。</li><li>S2: 支持泛化且与key的S2保持一致。</li><li>N2: 等于N1。</li><li>Dr: 64。</li><li>T2: 多个Batch的S2累加。</li></ul></td>
        <td>FLOAT16、BFLOAT16</td>
        <td>ND</td>
        <td>(B,S2,N2,Dr);(T2,N2,Dr)</td>
@@ -319,7 +319,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>preTokens（int64_t）</td>
        <td>输入</td>
        <td>用于稀疏计算，表示Attention需要和前几个token计算关联</td>
-        <td>和Attention中的preTokens定义相同，在sparseMode = 0和4的时候生效，默认值2147483647。</td>
+        <td>和Attention中的preTokens定义相同，当前仅支持sparseMode = 3，该模式下不生效，仅在模式0和4（当前不支持）下生效，默认值2147483647。</td>
        <td>-</td>
        <td>-</td>
        <td>-</td>
@@ -329,7 +329,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>nextTokens（int64_t）</td>
        <td>输入</td>
        <td>用于稀疏计算，表示Attention需要和后几个token计算关联</td>
-        <td>和Attention中的nextTokens定义相同，在sparseMode = 0和4的时候生效，默认值2147483647。</td>
+        <td>和Attention中的nextTokens定义相同，当前仅支持sparseMode = 3，该模式下不生效，仅在模式0和4（当前不支持）下生效，默认值2147483647。</td>
        <td>-</td>
        <td>-</td>
        <td>-</td>
@@ -689,6 +689,17 @@ void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
   }
 }
 
+void PrintOutResultFloat(std::vector<int64_t> &shape, void** deviceAddr) {
+  auto size = GetShapeSize(shape);
+  std::vector<float> resultData(size, 0);
+  auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
+                         *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+  CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
+  for (int64_t i = 0; i < size; i++) {
+    LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+  }
+}
+
 int Init(int32_t deviceId, aclrtContext* context, aclrtStream* stream) {
   // 固定写法，AscendCL初始化
   auto ret = aclInit(nullptr);
@@ -858,7 +869,6 @@ int main() {
   int64_t preTokens = 2147483647;
   int64_t nextTokens = 2147483647;
   int64_t sparseMode = 3;
-  bool deterministic = false;
 
   char layout[5] = {'T', 'N', 'D', 0};
 
@@ -893,7 +903,7 @@ int main() {
   PrintOutResult(dQIndexShape, &dQIndexDeviceAddr);
   PrintOutResult(dKIndexShape, &dKIndexDeviceAddr);
   PrintOutResult(dWeightShape, &dWeightDeviceAddr);
-  PrintOutResult(lossShape, &lossDeviceAddr);
+  PrintOutResultFloat(lossShape, &lossDeviceAddr);
 
   // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
   aclDestroyTensor(q);
@@ -912,6 +922,9 @@ int main() {
   aclDestroyTensor(dKIndex);
   aclDestroyTensor(dWeight);
   aclDestroyTensor(loss);
+
+  aclDestroyIntArray(acSeqQLen);
+  aclDestroyIntArray(acSeqKvLen);
 
   // 7. 释放device资源
   aclrtFree(qDeviceAddr);

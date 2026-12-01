@@ -33,7 +33,11 @@ $$
 Indices=\text{Top-}k\left\{[1]_{1\times g}@\left[(W@[1]_{1\times S_{k}})\odot\text{ReLU}\left(Q_{index}@K_{index}^T\right)\right]\right\}
 $$
 
-For the Index Query $Q_{index}\in\R^{g\times d}$ corresponding to a token, given the context Index Key $K_{index}\in\R^{S_{k}\times d},W\in\R^{g\times 1}$, where $g$ is the group size of GQA, $d$ is the dimension of each head, and $S_{k}$ is the context length.
+$$
+Values=\text{Top-}k\left\{[1]_{1\times g}@\left[(W@[1]_{1\times S_{k}})\odot\text{ReLU}\left(Q_{index}@K_{index}^T\right)\right]\right\}
+$$
+
+For the Index Query $Q_{index}\in\R^{g\times d}$ corresponding to a token, given the context Index Key $K_{index}\in\R^{S_{k}\times d},W\in\R^{g\times 1}$, where $g$ is the group size of GQA, $d$ is the dimension of each head, and $S_{k}$ is the context length. $Values$ are the score values paired one-to-one with $Indices$, that is, the attention scores of the Top-$k$ selected positions.
 
 ## Function Prototype
 
@@ -169,7 +173,7 @@ aclnnStatus aclnnLightningIndexer(
       <td>          <ul>
                 <li>Does not support empty tensors.</li>
                 <li>If seqlen is not specified, None can be passed in, indicating that the length is the same as the S length in the shape of key.</li>
-                <li> In this parameter, the number of valid tokens for each Batch must not exceed the size of the S dimension in `key/value` and must not be less than 0. The parameter supports a one-dimensional tensor of length B.</li>
+                <li> In this parameter, the number of valid tokens for each Batch must not exceed the size of the S dimension in `key` and must not be less than 0. The parameter supports a one-dimensional tensor of length B.</li>
                 <li>This parameter is mandatory when `layoutKeyOptional` is TND or PA_BSND. When `layoutKeyOptional` is TND, the value of each element in this parameter indicates the total number of tokens in the current batch and all previous batches, that is, the prefix sum. Therefore, the value of each element must be greater than or equal to that of the previous element.</li>
           </ul>
       </td>
@@ -223,7 +227,7 @@ aclnnStatus aclnnLightningIndexer(
     <tr>
       <td>sparseCount</td>
       <td>Input</td>
-      <td>Number of blocks to be retained in the topK phase.</td>
+      <td>Number of positions (token indices) to be retained for each token in the topK phase.</td>
       <td>Supports [1, 2048], 3072, 4096, 5120, 6144, 7168, and 8192</td>
       <td>INT32</td>
       <td>-</td>
@@ -295,7 +299,7 @@ aclnnStatus aclnnLightningIndexer(
     <tr>
       <td>sparseValuesOut</td>
       <td>Output</td>
-      <td>The value corresponding to the Indices output in the formula.</td>
+      <td>Sparse weight values corresponding to Indices in the formula (that is, the attention scores of the Top-k selected positions).</td>
       <td>Does not support empty tensors.</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
@@ -438,10 +442,9 @@ The following sample code is for reference only. For details about the compilati
  */
 
 /*!
- * \file test_incre_flash_attention_v4.cpp
- * \brief
+ * \file test_lightning_indexer.cpp
+ * \brief Two-phase API invocation example of the aclnnLightningIndexer operator: construct the query, key, and weights inputs, call GetWorkspaceSize and the execution API to complete the Top-k sparse index computation, and print the indices and value results
  */
-//testci
 #include <iostream>
 #include <vector>
 #include <cmath>
