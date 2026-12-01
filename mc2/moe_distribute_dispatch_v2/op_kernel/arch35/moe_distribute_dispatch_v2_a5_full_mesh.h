@@ -3118,11 +3118,11 @@ __aicore__ inline void MoeDistributeDispatchV2A5FullMesh<TemplateMC2A5FullMeshTy
         PipeBarrier<PIPE_V>();
 
         SumParams axisKSumParams{rows, innerAlign, axisK_};
-        Sum(tokenTargetTensor[rowStart], tempTensor, axisKSumParams);
+        Sum(tokenTargetTensor[rowStart - sliceRowStart], tempTensor, axisKSumParams);
         PipeBarrier<PIPE_V>();
         SyncFunc<AscendC::HardEvent::V_MTE2>();
     }
-    Mins(maskTempTensor, tokenTargetTensor[sliceRowStart], static_cast<half>(1), sliceRows);
+    Mins(maskTempTensor, tokenTargetTensor, static_cast<half>(1), sliceRows);
     PipeBarrier<PIPE_V>();
 
     CompareScalar(maskTensor, maskTempTensor, static_cast<half>(1), AscendC::CMPMODE::EQ, calCnt);
