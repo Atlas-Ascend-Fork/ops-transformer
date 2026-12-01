@@ -314,6 +314,8 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMapGrad(
 
 ## 约束说明
 
+- 当permutedTokenOutputGrad或tokensGradOut为空Tensor时，接口返回成功并跳过计算，tokensGradOut和probsGradOutOptional保持传入内容不变。
+
 - 确定性计算：
   - aclnnMoeTokenPermuteWithRoutingMapGrad默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
 
