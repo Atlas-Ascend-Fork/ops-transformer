@@ -85,15 +85,15 @@ English | [简体中文](./README.md)
     <td>attnRankTableOptional</td>
     <td>Optional input</td>
     <td>Maps each Attention Worker to its card ID.
-    <br>Attention Workers must be deployed consecutively starting from card 0.
-    <br>If a null pointer is passed, the default policy is used: the ID of each card is used as the ID of the corresponding Attention Worker, with the value range [0, attnRankNum-1].</td>
+    <br>If the mapping table is provided, the target card ID is attnRankTableOptional[sessionId].
+    <br>If a null pointer is passed, the target card ID is sessionId, and Attention Workers must be deployed consecutively starting from card 0, with card IDs in [0, attnRankNum-1].</td>
     <td>INT32</td>
     <td>ND (non-contiguous Tensors supported)</td>
     </tr>
     <tr>
     <td>group</td>
     <td>Attribute</td>
-    <td>Communicator name (expert parallelism). The string length is [1, 128).</td>
+    <td>Communicator name (expert parallelism). The string length is in [1, 128).</td>
     <td>STRING</td>
     <td>-</td>
     </tr>
@@ -121,7 +121,7 @@ English | [简体中文](./README.md)
     <tr>
     <td>cclBufferSize</td>
     <td>Attribute</td>
-    <td>Total size of the CCL communication buffer (Bytes). The value must be >= the landing area written by this operator into the attention-side window (per-token flag area + single-session FP16/BF16 write-back data area, aligned up to 2 MB); the <code>get_ffn_to_attention_ccl_buffer_size</code> API returns a conservative capacity that covers the receive areas dispatched by attention_to_ffn and always satisfies this lower bound.</td>
+    <td>Total size of the CCL communication buffer (Bytes). The value must be >= the size of the landing area written by this operator into the attention-side window (per-token flag area + single-session FP16/BF16 write-back data area, aligned up to 2 MB); the <code>get_ffn_to_attention_ccl_buffer_size</code> API returns a conservative capacity that covers the receive area for data dispatched by attention_to_ffn and always satisfies this lower bound.</td>
     <td>INT64</td>
     <td>-</td>
     </tr>
@@ -132,13 +132,14 @@ English | [简体中文](./README.md)
 ## Constraints
 
 - The `group`, `worldSize`, `tokenInfoTableShape`, `tokenDataShape`, and `cclBufferSize` values used by all ranks must be consistent.
-- This operator shares the same rank communication window with `attention_to_ffn` (identical registered tag). This operator writes back only the window slots of each attention worker itself: the per-token flag area + the single-session compact FP16/BF16 write-back data area, and the write offsets are independent of the number of attention workers; the attention-side window must accommodate this landing area (the attention-side window size is computed by `get_buffer_for_attention_to_ffn`, and its tiling has been validated). The receive areas of the N sessions dispatched by `attention_to_ffn` are laid out in the FFN-side window, and their size depends on the peer `quant_mode` (1B for quantization and 2B for non-quantization), which is validated by the tiling of `attention_to_ffn_v2` itself; this operator no longer conservatively mirrors at the non-quantized width. When `attnRankTable` is passed, its dim0 (the number of attention workers `N`) must satisfy `0 < N < worldSize`.
+- This operator shares the same rank communication window with `attention_to_ffn` (identical registered tag). This operator writes back only the window slots of each attention worker itself: the per-token flag area + the single-session compact FP16/BF16 write-back data area, and the write offsets are independent of the number of attention workers; the attention-side window must accommodate this landing area (the attention-side window size is computed by `get_buffer_for_attention_to_ffn` and has been validated by its tiling). The receive areas of the N sessions dispatched by `attention_to_ffn` are laid out in the FFN-side window, and their size depends on the peer `quant_mode` (1B for quantization and 2B for non-quantization), which is validated by the tiling of `attention_to_ffn_v2` itself; this operator no longer conservatively mirrors at the non-quantized width. When `attnRankTable` is passed, its dim0 (the number of attention workers `N`) must satisfy `0 < N < worldSize`.
 - All ranks must complete MC2 context initialization first. While the FFN Worker executes the operator, the Attention Worker must keep the context, communication window, and communicator valid.
 - The communication memory must be destroyed only after the receiving operator finishes execution. Otherwise, the source and destination addresses of the URMA write become invalid, causing data loss, write exceptions, or service hangs. This operator asynchronously writes token data and flags into the window on the Attention side through a one-way URMA write. The return of the operator on the sending side does not indicate that the peer has finished consuming the data.
 - The shape values must satisfy the following constraints:
     - `Y` indicates the maximum number of tokens that the current rank needs to dispatch.
     - `tokenInfoTableShape` is `[microBatchNum, BS, expertNumPerToken]`, and `tokenDataShape` is `[microBatchNum, BS, expertNumPerToken, HS]`. The first three dimensions of the two shapes must be identical.
     - The value range of `BS` is `[1, 512]`.
+    - `expertNumPerToken` indicates the total number of experts per token (including shared experts), with the value range `[1, 20]`.
     - `H` indicates the hidden size, with the value range `[1024, 8192]`.
     - `HS` indicates the length of each token slot in the communication window, which must satisfy `H <= HS <= 8320`.
     - The value range of `MicroBatchNum` is `[1, 3]`.
@@ -155,7 +156,7 @@ where:
   - `flagSize = microBatchNum × BS × expertNumPerToken × 4B` (the per-token flag area written by this operator into the attention-side window)
   - `returnDataSize = microBatchNum × BS × expertNumPerToken × HS × 2B` (the single-session compact FP16/BF16 write-back data area written by this operator into the attention-side window; the write offsets are independent of the number of attention workers)
 
-The token copies, flag sources, address tables, and count rows reside in a separate persistent payload region allocated by the context. They do not occupy the communication window or the operator workspace. The payload region reserves three microbatch slots with an initial token capacity of `3 × BS × expertNumPerToken`. In each slot, the token row stride is `HS × 2 bytes` rounded up to a multiple of 32 bytes. The Python wrapper grows the payload region as needed before sending, while tiling computes the slot layout required for the current invocation. Communication from a previous invocation may still be reading a payload slot, so the caller must coordinate slot reuse.
+The payload region does not occupy the communication window, and the Python wrapper grows it as needed before sending. Communication from a previous invocation may still be reading a payload slot, so the caller must coordinate slot reuse.
 
 The receive areas of the N sessions dispatched by `attention_to_ffn` are laid out in the FFN-side window, and their size depends on the peer `quant_mode` (1B for quantization and 2B for non-quantization dispatch), which is validated by the tiling of `attention_to_ffn_v2` based on the actual element width; this operator does not conservatively mirror at the non-quantized width.
 

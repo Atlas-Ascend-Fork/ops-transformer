@@ -122,20 +122,20 @@ ffn_to_attention(buffer, x, session_ids, micro_batch_ids, token_ids, expert_offs
         <td>window_addr</td>
         <td>int</td>
         <td>可选</td>
-        <td>本卡（FFN侧）通信窗口内存的设备地址，与<code>window_size</code>必须成对传入。传入后该内存替代框架内部分配的通信窗口：框架会将其清零一次并注册进通信域，不会分配或释放该内存；调用方需保证该内存在buffer销毁前持续有效。默认值为None，表示由框架内部分配。</td>
+        <td>本卡（FFN侧）通信窗口内存的设备地址，与<code>window_size</code>成对传入，须满足下文自定义通信窗口约束。默认值为None，表示由框架内部分配。</td>
     </tr>
     <tr>
         <td>window_size</td>
         <td>int</td>
         <td>可选</td>
-        <td>本卡通信窗口内存大小（Byte），即ffn侧内存大小，同时作为算子<code>ccl_buffer_size</code>（等于实际注册的窗口大小），需不小于FFN侧窗口所需大小（承接<code>attention_to_ffn</code>的下发接收区，按对侧实际quant_mode；无法感知量化时可按保守容量<code>world_size - 1</code>个会话、非量化宽度估算）。算子tiling仅校验本算子attention侧落地区（单会话FP16/BF16回写数据区+flag区），不满足时算子执行报错。默认值为None，表示由框架按保守容量（覆盖<code>world_size - 1</code>个会话）内部分配。</td>
+        <td>本卡（FFN侧）通信窗口大小，单位为Bytes，须满足下文自定义通信窗口约束。与<code>window_addr</code>成对传入，默认值为None，表示由框架内部分配。</td>
     </tr>
 </tbody>
 </table>
 
-初始`max_token_num`为`3 × BS × expertNumPerToken`，其中`BS`和`expertNumPerToken`来自`token_data_shape`。payload固定预留3个microbatch槽位，不随创建时`microBatchNum`的取值变化；`microBatchNum`仍须为1、2或3，且两个shape的前三维必须一致。每个槽位按当前token容量预留token行，以及地址表、count行和flag发送源的容量，token行跨度为`HS × 2B`向上对齐到32B。调用`ffn_to_attention`时，若本卡`x.shape[0]`超过当前容量，buffer会在发送前扩容context的payload区。每个token根据输入`micro_batch_ids[i]`写入对应槽位；一次调用可以包含多个microbatch。固定预留3个槽位不改变创建时的窗口shape，槽位复用前仍须由调用方确认上一轮通信不再读取该槽位。若直接调用底层`torch.ops.cann_ops_transformer.npu_ffn_to_attention`（例如图模式），需在捕获或发送前调用`buffer.ensure_payload_capacity(x.shape[0])`。
+`microBatchNum`须为1、2或3，且两个shape的前三维必须一致。每个token根据输入`micro_batch_ids[i]`写入对应槽位；一次调用可以包含多个microbatch。槽位复用前须由调用方确认上一轮通信不再读取该槽位。公开Python接口自动扩容；仅直接调用底层`torch.ops.cann_ops_transformer.npu_ffn_to_attention`时，需在捕获或发送前调用`buffer.ensure_payload_capacity(x.shape[0])`。
 
-该接口返回<code>FFNToAttentionBuffer</code>对象，内部自动计算FFN侧CCL通信缓冲区大小（覆盖<code>attention_to_ffn</code>的下发接收区，作为算子<code>ccl_buffer_size</code>属性，等于实际注册的窗口大小；本算子的token副本、flag发送源、地址表和count行位于context申请的独立payload区，不占用窗口），并创建通信上下文，供<code>ffn_to_attention</code>使用；传入<code>window_addr</code>和<code>window_size</code>时，本卡通信窗口以该地址和大小注册。本接口与<code>attention_to_ffn</code>共用注册tag以便对端rank查询本卡窗口。
+该接口返回<code>FFNToAttentionBuffer</code>对象，内部自动计算FFN侧CCL通信缓冲区大小（覆盖<code>attention_to_ffn</code>的下发接收区，作为算子<code>ccl_buffer_size</code>属性，等于实际注册的窗口大小；payload区不占用窗口），并创建通信上下文，供<code>ffn_to_attention</code>使用；传入<code>window_addr</code>和<code>window_size</code>时，本卡通信窗口以该地址和大小注册。本接口与<code>attention_to_ffn</code>共用注册tag以便对端rank查询本卡窗口。
 
 ### ffn_to_attention
 
@@ -164,7 +164,7 @@ ffn_to_attention(buffer, x, session_ids, micro_batch_ids, token_ids, expert_offs
         <td>buffer</td>
         <td>FFNToAttentionBuffer</td>
         <td>必选</td>
-        <td>由<a href="#get_buffer_for_ffn_to_attention">get_buffer_for_ffn_to_attention</a>创建的通信buffer，内部封装了<code>context</code>、<code>group</code>、<code>world_size</code>、<code>token_info_table_shape</code>、<code>token_data_shape</code>及<code>ccl_buffer_size</code>。</td>
+        <td>由<a href="#get_buffer_for_ffn_to_attention">get_buffer_for_ffn_to_attention</a>创建的通信buffer。</td>
         <td>int32</td>
         <td>ND</td>
         <td>(contextSize,)</td>
@@ -244,7 +244,7 @@ ffn_to_attention(buffer, x, session_ids, micro_batch_ids, token_ids, expert_offs
 - 调用算子过程中使用的`group`、`world_size`、`token_info_table_shape`、`token_data_shape`参数及`ccl_buffer_size`取值所有卡需保持一致，网络中不同层中也需保持一致。其中`group`、`world_size`、`token_info_table_shape`、`token_data_shape`及`ccl_buffer_size`由`get_buffer_for_ffn_to_attention`创建的buffer封装，调用`ffn_to_attention`时无需单独传入。
 - 本算子与`attention_to_ffn`共用同一rank通信窗口（注册tag相同）。本算子仅回写各attention worker自身窗口槽位：per-token flag区 + 单会话紧凑FP16/BF16回写数据区，写入偏移与attention worker数量无关。`attention_to_ffn`下发的N会话接收区布局在FFN侧窗口，其大小依赖对侧`quant_mode`（量化按1B、非量化按2B下发），由`attention_to_ffn_v2`的tiling按实际元素宽度校验，本算子不再按非量化宽度保守镜像。调用`ffn_to_attention`传入`attn_rank_table`时其dim0（attention worker数`N`）须满足`0 < N < world_size`且与对侧一致。
 
-- `ccl_buffer_size`为HBM上分配的CCL通信缓冲区**总大小**（Bytes），等于实际注册的窗口大小：自定义内存时为`window_size`，否则由`get_buffer_for_ffn_to_attention`内部按保守容量自动计算，需满足：
+- `ccl_buffer_size`为HBM上分配的CCL通信缓冲区**总大小**（Bytes），等于实际注册的窗口大小：自定义内存时为`window_size`，否则由`get_buffer_for_ffn_to_attention`内部按保守容量自动计算。以下为本算子tiling检查的attention侧回写区下界，不是FFN本卡完整接收窗口的分配公式：
 
 $$ccl\_buffer\_size \ge \mathrm{CeilAlign}\big(\mathrm{CeilAlign}(\mathrm{flagSize},\,512) + \mathrm{CeilAlign}(\mathrm{returnDataSize},\,512),\ 2\,\mathrm{MB}\big)$$
 
@@ -253,13 +253,19 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}\big(\mathrm{CeilAlign}(\mathrm{flagSi
   - `flagSize = microBatchNum × BS × expertNumPerToken × 4B`（本算子写入attention侧窗口的per-token flag区）
   - `returnDataSize = microBatchNum × BS × expertNumPerToken × HS × 2B`（本算子写入attention侧窗口的单会话紧凑FP16/BF16回写数据区，写入偏移与attention worker数量无关）
 
-本算子的token副本、flag发送源、地址表和count行使用context申请的独立payload区，按microbatch划分槽位。上一轮通信可能尚在读取某槽位，复用前须由外部协调。
+框架默认分配FFN本卡窗口时，设`W = world_size - 1`、`M = microBatchNum`、`B = BS`、`E = expertNumPerToken`，`align_n`表示向上对齐到n字节，保守容量（单位：Byte）为：
+
+- 信息区：`I = align_512(W × M × (B × E + 2) × 4)`。
+- 数据区：`D = align_512(W × M × B × E × HS × 2)`。
+- 注册容量：`align_2097152(I + D)`。其中`+2`为信息表保留项；自定义窗口仍需覆盖对端实际下发的接收布局。
+
+payload区不占用通信窗口。上一轮通信可能尚在读取某槽位，复用前须由调用方协调。
 
 对端attention卡通信窗口大小由attention侧`get_buffer_for_attention_to_ffn`计算；量化模式下其结果（按1B/元素）即为本算子可接受的下限之上，tiling只校验上述落地区，因此两侧可共用同一窗口大小。
 
 - 自定义通信窗口约束（`window_addr`和`window_size`）：
-  - 两个参数必须成对传入，`window_size`为本卡窗口内存的实际大小（Bytes），同时作为算子`ccl_buffer_size`。
-  - FFN卡上传入的为ffn侧内存大小，需不小于FFN侧窗口所需大小（承接`attention_to_ffn`的下发接收区，按对侧实际quant_mode：量化按1B、非量化按2B。
+  - 两个参数必须成对传入，且`window_addr > 0`、`window_size > 0`，`window_size`为本卡窗口内存的实际大小（Bytes），同时作为算子`ccl_buffer_size`。
+  - FFN卡上传入的为ffn侧内存大小，需不小于FFN侧窗口所需大小（承接`attention_to_ffn`的下发接收区，按对侧实际quant_mode：量化按1B、非量化按2B）。无法确定对侧量化模式时，可采用上述默认分配的保守容量估算。
   - 窗口内存由调用方管理，需在`buffer.destroy()`之前保持有效；框架仅负责清零一次，不负责分配与释放。
   - 同一进程同一group下只应创建一个通信buffer（attn卡创建`attention_to_ffn`的buffer，FFN卡创建`ffn_to_attention`的buffer）。
 
@@ -267,9 +273,9 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}\big(\mathrm{CeilAlign}(\mathrm{flagSi
   - `Y`：表示本卡需要分发的最大token数量。
   - `BS`：表示各Attention节点上的token数，取值范围为0 < `BS` ≤ 512。
   - `H`：表示hidden size（隐藏层大小），取值范围为1024 ≤ `H` ≤ 8192。
-  - `HS`：表示hidden与scale隐藏层大小，取值范围为1152 ≤ `HS` ≤ 8320，满足`HS` ≥ `H`。
-  - `microBatchNum`：表示micro batch数量，取值范围为1 ≤ `H` ≤ 3。
-  - `expertNumPerToken`：表示每个token对应的专家总数（含共享专家）。
+  - `HS`：表示通信窗口中每个token槽位的长度，需满足`H ≤ HS ≤ 8320`。
+  - `microBatchNum`：表示micro batch数量，取值范围为1 ≤ `microBatchNum` ≤ 3。
+  - `expertNumPerToken`：表示每个token对应的专家总数（含共享专家），取值范围为1 ≤ `expertNumPerToken` ≤ 20。
   - `attnRankNum`：表示Attention Worker数量，取值范围为0 < `attnRankNum` < `worldSize`。
   - `ffnRankNum`：表示FFN Worker数量，取值范围为0 < `ffnRankNum` < `worldSize`。
   - `sharedExpertNum`：表示共享专家数量，取值范围为0 ≤ `sharedExpertNum` ≤ 4。
@@ -338,26 +344,22 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}\big(\mathrm{CeilAlign}(\mathrm{flagSi
       token_data_shape = [microBatchNum, BS, expertNumPerToken, HS]
 
       # 步骤1：准备本卡通信窗口内存并创建通信buffer。
-      # attention卡窗口需覆盖attention_to_ffn自身的token信息表和token数据区（其staging和flag区
-      # 已迁至算子workspace；本示例中该窗口同时接收ffn_to_attention的回传数据：单会话紧凑
-      # FP16/BF16数据区+flag区，写入偏移与attention worker数量无关）；
-      # FFN卡窗口需覆盖attention_to_ffn的下发接收区（每会话一个info表区+数据区，宽度按对侧
-      # quant_mode：量化1B、非量化2B；本算子flag source和地址表区已迁至算子workspace，不占用
-      # 窗口）。算子tiling仅校验attention侧落地区；此处为演示window_addr和window_size用法，
-      # FFN卡按保守容量（world_size - 1个会话、非量化宽度）手工计算。
+      # attention卡窗口需容纳ffn_to_attention的回传数据：单会话FP16/BF16数据区和flag区。
+      # FFN卡窗口需容纳attention_to_ffn的下发接收区，此处按保守容量
+      # （world_size - 1个会话、非量化宽度）手工计算。
       if rank < ATTENTION_WORKER_NUM:
-          window_size = microBatchNum * BS * expertNumPerToken * (4 + HS * 2)
+          info_size = microBatchNum * BS * expertNumPerToken * 4
+          data_size = microBatchNum * BS * expertNumPerToken * HS * 2
       else:
-          # 保守容量：最大会话数 = world_size - 1；infoTableLastDim与attention_to_ffn的
-          # ffn_token_info_table_shape最后一维一致；数据区按HS（2B元素）取保守上界，最终
-          # 按2MB向上对齐（flag source和地址表区由算子workspace申请，无需计入窗口大小）。
+          # infoTableLastDim与attention_to_ffn的ffn_token_info_table_shape最后一维一致。
           max_sessions = WORLD_SIZE - 1
           info_table_last_dim = 2 + BS * expertNumPerToken
-          window_size = (
-              max_sessions
-              * microBatchNum
-              * (info_table_last_dim * 4 + BS * expertNumPerToken * HS * 2)
-          )
+          info_size = max_sessions * microBatchNum * info_table_last_dim * 4
+          data_size = max_sessions * microBatchNum * BS * expertNumPerToken * HS * 2
+      # 信息区和数据区分别按512B向上对齐，再将总量按2MiB向上对齐。
+      info_size = (info_size + 511) // 512 * 512
+      data_size = (data_size + 511) // 512 * 512
+      window_size = info_size + data_size
       window_size = (
           (window_size + 2 * 1024 * 1024 - 1) // (2 * 1024 * 1024) * (2 * 1024 * 1024)
       )

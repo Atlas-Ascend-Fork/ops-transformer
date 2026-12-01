@@ -50,7 +50,9 @@
 
     **数据路由**
 
-    对于Attention Worker上的每个token $\text{token}_i$（$i \in \{0, 1, \dots, \text{BS}-1\}$），根据其选择的第 $k$ 个专家 $e_{i,k} = \mathbf{E}[\text{microBatchId}, i, k]$（$k \in \{0, \dots, \text{K}-1\}$），通过专家到FFN卡的映射表 $\mathbf{R}$ 查找到该专家所在的FFN卡 $\text{toRankId}_{i,k}$。
+    对于Attention Worker上的每个token $\text{token}_i$（$i \in \{0, 1, \dots, \text{BS}-1\}$），根据其选择的第 $k$ 个专家 $e_{i,k} = \mathbf{E}[0, i, k]$（$k \in \{0, \dots, \text{K}-1\}$），通过专家到FFN卡的映射表 $\mathbf{R}$ 查找到该专家所在的FFN卡 $\text{toRankId}_{i,k}$。
+
+    对本层该专家的部署记录，选择第`session_id % rankCnt`对`(toRankId, localExpId)`（从0计）。
 
     <details>
     <summary> 非量化场景（quantMode=0）</summary>
@@ -68,11 +70,11 @@
 
     对token $\text{token}_i$，计算其逐token缩放因子：
 
-    $$s^{X}_i = \frac{\max(|\mathbf{X}[\text{microBatchId}, i, :]|)}{127} \in \mathbb{R}$$
+    $$s^{X}_i = \frac{\max(|\mathbf{X}[0, i, :]|)}{127} \in \mathbb{R}$$
 
     然后量化得到INT8表示：
 
-    $$\mathbf{q}_i = \left\lfloor \frac{\mathbf{X}[\text{microBatchId}, i, :]}{s^{X}_i} \right\rceil \quad \in \left(\mathbb{Z}_8^{\text{sym}}\right)^{1 \times \text{H}}$$
+    $$\mathbf{q}_i = \left\lfloor \frac{\mathbf{X}[0, i, :]}{s^{X}_i} \right\rceil \quad \in \left(\mathbb{Z}_8^{\text{sym}}\right)^{1 \times \text{H}}$$
 
     将量化后的数据 $\mathbf{q}_i$ 和缩放因子 $s^{X}_i$ 一并发送至目标FFN卡。
 
@@ -178,13 +180,13 @@ attention_to_ffn(buffer, x, session_id, micro_batch_id, layer_id, expert_ids, ex
         <td>ffn_token_info_table_shape</td>
         <td>List[int]</td>
         <td>必选</td>
-        <td>FFN节点上token信息表格的shape，长度为3，格式为<code>[attnWorkerNum, microBatchNum, infoTableLastDim]</code>。其中<code>infoTableLastDim</code>为信息表最后一维长度，等于<code>2 + BS × expertNumPerToken</code>（<code>expertNumPerToken = K + sharedExpertNum</code>）：前2个int32为保留表项，其余<code>BS × expertNumPerToken</code>个int32为每个token按专家存放的信息表项。<code>BS</code>、<code>K</code>、<code>sharedExpertNum</code>的取值需与<code>ffn_token_data_shape</code>中对应维度（<code>[attnWorkerNum, microBatchNum, BS, K+sharedExpertNum, H]</code>）一致。</td>
+        <td>FFN节点上token信息表格的shape，长度为3，格式为<code>[attnWorkerNum, microBatchNum, infoTableLastDim]</code>，各维度须满足下文约束。</td>
     </tr>
     <tr>
         <td>ffn_token_data_shape</td>
         <td>List[int]</td>
         <td>必选</td>
-        <td>FFN节点上token数据表格的shape，长度为5，格式为<code>[attnWorkerNum, microBatchNum, BS, K+sharedExpertNum, H]</code>。</td>
+        <td>FFN节点上token数据表格的shape，长度为5，格式为<code>[attnWorkerNum, microBatchNum, BS, K+sharedExpertNum, HS]</code>。</td>
     </tr>
     <tr>
         <td>quant_mode</td>
@@ -196,13 +198,13 @@ attention_to_ffn(buffer, x, session_id, micro_batch_id, layer_id, expert_ids, ex
         <td>window_addr</td>
         <td>int</td>
         <td>可选</td>
-        <td>本卡（attention侧）通信窗口内存的设备地址，与<code>window_size</code>必须成对传入。传入后该内存替代框架内部分配的通信窗口：框架会将其清零一次并注册进通信域，不会分配或释放该内存；调用方需保证该内存在buffer销毁前持续有效。默认值为None，表示由框架内部分配。</td>
+        <td>本卡（attention侧）通信窗口内存的设备地址，与<code>window_size</code>成对传入，须满足下文自定义通信窗口约束。默认值为None，表示由框架内部分配。</td>
     </tr>
     <tr>
         <td>window_size</td>
         <td>int</td>
         <td>可选</td>
-        <td>本卡通信窗口内存大小（Bytes），即attention侧内存大小，需不小于attention侧接收<code>ffn_to_attention</code>回传token数据所需的窗口大小（按<code>[microBatchNum, BS, expertNumPerToken]</code>与<code>[microBatchNum, BS, expertNumPerToken, HS]</code>计算token信息表与token数据大小并按2MB向上对齐）。FFN侧内存大小由本接口内部根据<code>ffn_token_info_table_shape</code>、<code>ffn_token_data_shape</code>及<code>quant_mode</code>自动计算，作为算子<code>ccl_buffer_size</code>（对端FFN卡窗口大小），并可从返回buffer的<code>ccl_buffer_size</code>属性读取。默认值为None，表示由框架内部分配。</td>
+        <td>本卡（attention侧）通信窗口大小，单位为Bytes，须满足下文自定义通信窗口约束。与<code>window_addr</code>成对传入，默认值为None，表示由框架内部分配。</td>
     </tr>
 </tbody>
 </table>
@@ -236,7 +238,7 @@ attention_to_ffn(buffer, x, session_id, micro_batch_id, layer_id, expert_ids, ex
         <td>buffer</td>
         <td>AttentionToFfnBuffer</td>
         <td>必选</td>
-        <td>由<a href="#get_buffer_for_attention_to_ffn">get_buffer_for_attention_to_ffn</a>创建的通信buffer，内部封装了<code>context</code>、<code>group</code>、<code>world_size</code>、<code>ffn_token_info_table_shape</code>、<code>ffn_token_data_shape</code>、<code>quant_mode</code>及<code>ccl_buffer_size</code>。</td>
+        <td>由<a href="#get_buffer_for_attention_to_ffn">get_buffer_for_attention_to_ffn</a>创建的通信buffer。</td>
         <td>int32</td>
         <td>ND</td>
         <td>(contextSize,)</td>
@@ -344,7 +346,7 @@ attention_to_ffn(buffer, x, session_id, micro_batch_id, layer_id, expert_ids, ex
         <td>active_mask</td>
         <td>Tensor</td>
         <td>可选</td>
-        <td>表示token是否参与通信。默认值为None。</td>
+        <td>表示有效token前缀，有效token须前置，mask须为连续True后接连续False（允许全True或全False）。默认值为None。</td>
         <td>bool</td>
         <td>ND</td>
         <td>(X, BS)</td>
@@ -369,9 +371,21 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}(\mathrm{CeilAlign}(\mathrm{tokenInfoS
   - `tokenInfoSize = attnWorkerNum × microBatchNum × infoTableLastDim × 4B`
   - `tokenDataSize = attnWorkerNum × microBatchNum × BS × (K+shared) × HS × bytesPerElem`
   - `infoTableLastDim`：FFN侧token信息表最后一维长度，即`ffn_token_info_table_shape`的最后一维，等于`2 + BS × expertNumPerToken`（`expertNumPerToken = K + sharedExpertNum`；前2个int32为保留表项，其余为每个token按专家存放的信息表项，每项4 Byte）。
+  - 计算`infoTableLastDim`所用的`BS`、`K`、`sharedExpertNum`须与`ffn_token_data_shape`中的对应维度一致。
   - `bytesPerElem`：token数据每个元素的传输字节数，由`quant_mode`决定：非量化模式（quantMode=0）为2 Byte（FP16/BF16按原始精度传输）；量化模式（quantMode=2~7，含INT8/FP8/FP4）为1 Byte，其中FP4模式下2个元素打包为1 Byte，`HS`为按打包折算后的字节数。
 
 该大小由`get_buffer_for_attention_to_ffn`内部自动计算，用户无需自行计算或设置`ccl_buffer_size`。`ccl_buffer_size`描述对端FFN卡通信窗口大小；本卡（attention侧）通信窗口大小由`window_size`指定。窗口内仅保留token信息表与token数据区。
+
+- 通信槽位的对齐与容量约束：令`b = bytesPerElem`，每槽字节数`HS × b`须同时满足以下两个独立条件：为32的倍数（创建buffer时检查），且不小于下表的完整payload字节数（URMA tiling检查）。
+
+| 模式 | b（Byte） | 最小payload字节数 |
+| :--- | :---: | :--- |
+| 非量化（quantMode=0） | 2 | `2 × H` |
+| PERTOKEN INT8（quantMode=2） | 1 | `H + 128` |
+| MX / MX_CLIP FP8（quantMode=3/4/6/7） | 1 | `align_256(H) + align_2(ceil(H / 32))` |
+| MX FP4（quantMode=5） | 1 | `align_256(ceil(H / 2)) + align_2(ceil(H / 32))`，且H为偶数 |
+
+其中`align_n(x) = ceil(x / n) × n`，表示向上对齐到n的倍数。量化payload包含数据和scale及其填充，HS须按对应模式计算。例如`H=1024`时，PERTOKEN INT8的`HS=1024`虽满足32字节对齐，但小于所需的1152字节；MX FP4的`HS=544`则同时满足对齐和容量要求。
 
 - 常驻payload区的生命周期约束：
     - relay WQE（含data/flag/layer-flag WQE）在kernel返回后仍会异步读取payload区，因此该区域必须常驻（由buffer持有，`destroy()`前有效），不能使用每次调用自动分配的workspace（框架会在算子返回后复用）。
@@ -381,8 +395,9 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}(\mathrm{CeilAlign}(\mathrm{tokenInfoS
 - 与`ffn_to_attention`共用窗口的交叉约束：`ffn_to_attention`回传数据（单会话、2 Byte元素）落在本卡窗口头部（token数据区内）。非量化模式下N会话数据区恒可覆盖回传区；量化模式下需满足`attnWorkerNum × 1B ≥ 2B`（即`attnWorkerNum ≥ 2`），否则tiling将拒绝该配置（单会话量化下发时数据区无法容纳回传数据区）。
 
 - 自定义通信窗口约束（`window_addr`/`window_size`）：
-  - 两个参数必须成对传入，`window_size`为本卡窗口内存的实际大小（Bytes）。
+  - 两个参数必须成对传入，且`window_addr > 0`、`window_size > 0`，`window_size`为本卡窗口内存的实际大小（Bytes）。
   - attention卡上传入的为attention侧内存大小，需不小于attention侧接收`ffn_to_attention`回传数据所需的窗口大小；FFN侧内存大小（FFN卡需注册的窗口大小）由本接口内部计算，可通过返回buffer的`ccl_buffer_size`属性获取。
+  - 回传窗口的信息区大小为`microBatchNum × BS × expertNumPerToken × 4B`，数据区大小为`microBatchNum × BS × expertNumPerToken × HS × 2B`；两区分别按512字节向上对齐，相加后再按2MB向上对齐。
   - 窗口内存由调用方管理，需在`buffer.destroy()`之前保持有效；框架仅负责清零一次，不负责分配与释放。
   - 同一进程同一group下只应创建一个通信buffer（attn卡创建`attention_to_ffn`的buffer，FFN卡创建`ffn_to_attention`的buffer）。
 
@@ -403,12 +418,15 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}(\mathrm{CeilAlign}(\mathrm{tokenInfoS
   - FP4输出（quantMode=5）时H维度需为偶数。
   - MX_CLIP模式（quantMode 6/7）仅支持FP8输出（E5M2/E4M3），不支持FP4。
 
+- 专家部署约束：每行须满足`M ≥ 1 + 2 × rankCnt`；所有会命中的专家（含启用的共享专家）须有有效部署且`rankCnt > 0`，不能通过`rankCnt=0`跳过路由。
+
 - 参数说明里shape格式说明：
   - `X`：表示micro batch sequence size（token组数），当前版本只支持`X` = 1。
   - `microBatchNum`：表示通信窗口布局中的micro batch数量，即`ffn_token_data_shape`第1维（与`ffn_token_info_table_shape`第1维、`attn_token_info_table_shape`第0维相等），取值范围为[1, 3]；运行时`micro_batch_id`取值需位于`[0, microBatchNum)`内。
   - `BS`：表示batch sequence size（本卡最终输出的token数量），取值范围为0 < `BS` ≤ 512。
   - `K`：表示选取topK个专家，取值范围为0 < `K` ≤ 16且满足0 < `K` ≤ moeExpertNum。
   - `H`：表示hidden size（隐藏层维度），取值范围为1024 ≤ `H` ≤ 8192。
+  - `HS`：表示通信槽位最后一维，即`ffn_token_data_shape[4]`，须满足上述通信槽位的对齐与容量约束。
   - `L`：表示模型层数，取值范围为[1, 43]，且运行时`LayerId`取值需小于`L`。
   - `M`：表示expertRankTable最后一维的长度，具体体现为部署在FFN节点上数量最多的专家部署信息列表的长度，取值范围为0 < `M` ≤ 2049（每行布局为`[rankCnt, (toRankId, localExpId) × rankCnt]`，rankCnt不超过worldSize）。
   - `moeExpertNum`：表示MoE路由专家数量，取值范围为0 < `moeExpertNum` ≤ 1024。
@@ -494,12 +512,16 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}(\mathrm{CeilAlign}(\mathrm{tokenInfoS
       # 步骤1：创建通信buffer。所有卡（含FFN卡）都需调用以完成窗口注册与地址交换。
       if is_attention_rank:
           # attention侧准备本卡通信窗口内存并创建通信buffer。
-          # attention侧窗口大小 = CeilAlign(tokenInfoSize + tokenDataSize, 2MB)，其中
+          # 信息区、数据区分别向上对齐512字节，相加后再向上对齐2MB，其中
           #   tokenInfoSize = microBatchNum × BS × expertNumPerToken × 4B
           #   tokenDataSize = microBatchNum × BS × expertNumPerToken × HS × 2B
           # window_addr/window_size仅attention卡上传入（需成对传入），
           # 本卡窗口内存由调用方管理，需在buffer销毁前保持有效。
-          attn_window_size = X * BS * expertNumPerToken * (4 + H * 2)
+          info_size = X * BS * expertNumPerToken * 4
+          data_size = X * BS * expertNumPerToken * H * 2
+          info_size = (info_size + 511) // 512 * 512
+          data_size = (data_size + 511) // 512 * 512
+          attn_window_size = info_size + data_size
           attn_window_size = (
               attn_window_size + 2 * 1024 * 1024 - 1
           ) // (2 * 1024 * 1024) * (2 * 1024 * 1024)
