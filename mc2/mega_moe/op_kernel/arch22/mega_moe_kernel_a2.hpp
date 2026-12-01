@@ -86,6 +86,7 @@ public:
     using BlockEpilogue2 = BlockEpilogue2_;
     using ElementD1 = typename BlockEpilogue1::ElementD;
     using LayoutD1 = typename BlockEpilogue1::LayoutD;
+    using ElementTopkWeights = DTYPE_TOPK_WEIGHTS;
     using ElementD2 = typename BlockEpilogue2::ElementD;
     using LayoutD2 = typename BlockEpilogue2::LayoutD;
     using ElementABefore = std::conditional_t<IsInt8_, int8_t, ElementA>;
@@ -1532,10 +1533,11 @@ private:
             MoeTokenUnpermuteTilingData tilingData;
             MoeTokenUnpermuteTiling(chunkTokens * topK, n2, topK, tilingData,
                                     useAllVectorCore ? coreNum : coreNum / AIV_PER_AIC);
-            KernelMoeTokenUnpermute<ElementD2, int32_t, float, true> kernelMoeTokenUnpermuteOp;
+            KernelMoeTokenUnpermute<ElementD2, int32_t, ElementTopkWeights, true> kernelMoeTokenUnpermuteOp;
             kernelMoeTokenUnpermuteOp.Init(
                 shmem() + peermemInfo.offsetD, workspaceInfo.expandedRowIdx,
-                reinterpret_cast<GM_ADDR>(reinterpret_cast<__gm__ float*>(params.probs) + tokenBase * topK),
+                reinterpret_cast<GM_ADDR>(reinterpret_cast<__gm__ ElementTopkWeights*>(params.probs) +
+                                          tokenBase * topK),
                 reinterpret_cast<GM_ADDR>(params.ptrOutput + tokenBase * hidden), &tilingData, useAllVectorCore);
             kernelMoeTokenUnpermuteOp.Process();
         }
