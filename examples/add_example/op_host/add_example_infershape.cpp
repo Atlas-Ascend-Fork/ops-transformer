@@ -22,15 +22,16 @@ static constexpr int64_t IDX_0 = 0;
 
 static ge::graphStatus InferShapeAddExample(gert::InferShapeContext* context)
 {
+    const char* opName = context->GetNodeName() == nullptr ? "AddExample" : context->GetNodeName();
     OP_LOGD(context->GetNodeName(), "Begin to do InferShapeAddExample");
 
     // get input shapes
     const gert::Shape* xShape = context->GetInputShape(IDX_0);
-    OP_CHECK_NULL_WITH_CONTEXT(context, xShape);
+    OP_CHECK_IF(xShape == nullptr, OP_LOGE_WITHOUT_REPORT(opName, "xShape is nullptr"), return GRAPH_FAILED);
 
     // get output shapes
     gert::Shape* yShape = context->GetOutputShape(IDX_0);
-    OP_CHECK_NULL_WITH_CONTEXT(context, yShape);
+    OP_CHECK_IF(yShape == nullptr, OP_LOGE_WITHOUT_REPORT(opName, "yShape is nullptr"), return GRAPH_FAILED);
 
     // 填充输出shape大小
     auto xShapeSize = xShape->GetDimNum();

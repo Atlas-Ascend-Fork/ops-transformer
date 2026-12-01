@@ -125,7 +125,7 @@ aclnnStatus aclnnAllGatherAdd(void* workspace, uint64_t workspaceSize, aclOpExec
     }
     auto ret = aclnnInnerAllGatherAdd(workspace, workspaceSize, executor, stream);
     if (ret != 0) {
-        OP_LOGE(ACLNN_ERR_INNER, "This is an error in launch aicore,ret = %d.", ret);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "This is an error in launch aicore,ret = %d.", ret);
         return ret;
     }
     return ret;

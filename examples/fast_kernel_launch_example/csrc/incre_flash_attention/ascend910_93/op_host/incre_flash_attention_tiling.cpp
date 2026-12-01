@@ -120,7 +120,7 @@ custom::graphStatus IFATiling::GetNpuInfo()
     aivNum_ = ascendcPlatform->GetCoreNumAiv();
     aicNum_ = ascendcPlatform->GetCoreNumAic();
 
-    OP_CHECK_IF(aicNum_ == 0 || aivNum_ == 0, OP_LOGE(ifaContext_->opName, "num of core obtained is 0."),
+    OP_CHECK_IF(aicNum_ == 0 || aivNum_ == 0, OP_LOGE_WITHOUT_REPORT(ifaContext_->opName, "num of core obtained is 0."),
                 return custom::graphStatus::GRAPH_FAILED);
 
     if (ascendcPlatform->GetSocVersion() == platform_ascendc::SocVersion::ASCEND310P) {
@@ -130,7 +130,8 @@ custom::graphStatus IFATiling::GetNpuInfo()
 
         cvRatio_ = aivNum_ / aicNum_;
         OP_CHECK_IF((cvRatio_ != 1U) && (cvRatio_ != 2U),
-                    OP_LOGE(ifaContext_->opName, "aicNum(%u):aivNum(%u) only support 1:1 or 1:2.", aicNum_, aivNum_),
+                    OP_LOGE_WITHOUT_REPORT(ifaContext_->opName, "aicNum(%u):aivNum(%u) only support 1:1 or 1:2.",
+                                           aicNum_, aivNum_),
                     return custom::graphStatus::GRAPH_FAILED);
     }
 
@@ -142,84 +143,112 @@ custom::graphStatus IFATiling::GetNpuInfo()
 // 该demo支持输入参数的强校验
 custom::graphStatus IFATiling::PreCheck()
 {
-    OP_CHECK_IF(ifaContext_->pseShift.hasValue, OP_LOGE(ifaContext_->opName, "this FA demo does not support pseShift"),
+    OP_CHECK_IF(ifaContext_->pseShift.hasValue,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "pse_shift",
+                                                         "this FA demo does not support pseShift"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->actualSeqLengthsQ.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support actualSeqLengthsQ"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "actual_seq_qlen",
+                                                         "this FA demo does not support actualSeqLengthsQ"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->deqScale1.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support deqScale1"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "deqScale1",
+                                                         "this FA demo does not support deqScale1"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->quantScale1.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support quantScale1"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "quantScale1",
+                                                         "this FA demo does not support quantScale1"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->deqScale2.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support deqScale2"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "deqScale2",
+                                                         "this FA demo does not support deqScale2"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->quantScale2.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support quantScale2"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "quant_scale_out",
+                                                         "this FA demo does not support quantScale2"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->antiquantScale.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support antiquantScale"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "antiquantScale",
+                                                         "this FA demo does not support antiquantScale"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->antiquantOffset.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support antiquantOffset"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "antiquantOffset",
+                                                         "this FA demo does not support antiquantOffset"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->queryPaddingSize.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support queryPaddingSize"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "queryPaddingSize",
+                                                         "this FA demo does not support queryPaddingSize"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->kvPaddingSize.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support kvPaddingSize"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "kvPaddingSize",
+                                                         "this FA demo does not support kvPaddingSize"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->keyAntiquantOffset.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support keyAntiquantOffset"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "dequant_offset_key",
+                                                         "this FA demo does not support keyAntiquantOffset"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->valueAntiquantOffset.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support valueAntiquantOffset"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "dequant_offset_value",
+                                                         "this FA demo does not support valueAntiquantOffset"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->keySharedPrefix.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support keySharedPrefix"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "keySharedPrefix",
+                                                         "this FA demo does not support keySharedPrefix"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->valueSharedPrefix.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support valueSharedPrefix"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "valueSharedPrefix",
+                                                         "this FA demo does not support valueSharedPrefix"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->actualSharedPrefixLen.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support actualSharedPrefixLen"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "actualSharedPrefixLen",
+                                                         "this FA demo does not support actualSharedPrefixLen"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->queryRope.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support queryRope"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "query_rope",
+                                                         "this FA demo does not support queryRope"),
                 return custom::graphStatus::GRAPH_FAILED);
-    OP_CHECK_IF(ifaContext_->keyRope.hasValue, OP_LOGE(ifaContext_->opName, "this FA demo does not support keyRope"),
+    OP_CHECK_IF(ifaContext_->keyRope.hasValue,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "key_rope",
+                                                         "this FA demo does not support keyRope"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->keyRopeAntiquantScale.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support keyRopeAntiquantScale"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "dequant_scale_key_rope",
+                                                         "this FA demo does not support keyRopeAntiquantScale"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->dequantScaleQuery.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support dequantScaleQuery"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "dequant_scale_query",
+                                                         "this FA demo does not support dequantScaleQuery"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->qStartIdx.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support qStartIdx"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "qStartIdx",
+                                                         "this FA demo does not support qStartIdx"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->kvStartIdx.hasValue,
-                OP_LOGE(ifaContext_->opName, "this FA demo does not support kvStartIdx"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "kvStartIdx",
+                                                         "this FA demo does not support kvStartIdx"),
                 return custom::graphStatus::GRAPH_FAILED);
-    OP_CHECK_IF(ifaContext_->blockSize != 128 && ifaContext_->blockSize != 512,
-                OP_LOGE(ifaContext_->opName, "this FA demo only support blockSize = 128/512"),
-                return custom::graphStatus::GRAPH_FAILED);
+    OP_CHECK_IF(
+        ifaContext_->blockSize != 128 && ifaContext_->blockSize != 512,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "block_size", std::to_string(ifaContext_->blockSize),
+                                              "supported values are 128 and 512"),
+        return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(ifaContext_->innerPrecise != 1,
-                OP_LOGE(ifaContext_->opName, "this FA demo only support innerPrecise = 1"),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "inner_precise",
+                                                      std::to_string(ifaContext_->innerPrecise), "only 1 is supported"),
                 return custom::graphStatus::GRAPH_FAILED);
-    OP_CHECK_IF(ifaContext_->sparseMode != 0 && ifaContext_->sparseMode != 3,
-                OP_LOGE(ifaContext_->opName, "this FA demo only support sparseMode = 0/3"),
-                return custom::graphStatus::GRAPH_FAILED);
+    OP_CHECK_IF(
+        ifaContext_->sparseMode != 0 && ifaContext_->sparseMode != 3,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "sparse_mode",
+                                              std::to_string(ifaContext_->sparseMode), "supported values are 0 and 3"),
+        return custom::graphStatus::GRAPH_FAILED);
 
     OP_CHECK_IF(!ifaContext_->keyAntiquantScale.hasValue,
-                OP_LOGE(ifaContext_->opName, "keyAntiquantScale must be provided"),
+                OP_LOGE_WITH_INVALID_INPUT(ifaContext_->opName, "dequant_scale_key"),
                 return custom::graphStatus::GRAPH_FAILED);
     OP_CHECK_IF(!ifaContext_->valueAntiquantScale.hasValue,
-                OP_LOGE(ifaContext_->opName, "valueAntiquantScale must be provided"),
+                OP_LOGE_WITH_INVALID_INPUT(ifaContext_->opName, "dequant_scale_value"),
                 return custom::graphStatus::GRAPH_FAILED);
-    OP_CHECK_IF(!ifaContext_->blockTable.hasValue, OP_LOGE(ifaContext_->opName, "blockTable must be provided"),
+    OP_CHECK_IF(!ifaContext_->blockTable.hasValue, OP_LOGE_WITH_INVALID_INPUT(ifaContext_->opName, "block_table"),
                 return custom::graphStatus::GRAPH_FAILED);
     return custom::graphStatus::GRAPH_SUCCESS;
 }
@@ -405,8 +434,8 @@ custom::graphStatus IFATiling::SetL2CacheFlag()
     auto kDType = ifaContext_->key.dType;
     uint32_t kvTypeSize = GetTypeSize(kDType);
     if (kvTypeSize == NUM_BYTES_UNDEF) {
-        OP_LOGE(ifaContext_->opName, "Data type %s is not currently supported.",
-                DataTypeToSerialString(kDType).c_str());
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(ifaContext_->opName, "key", DataTypeToSerialString(kDType),
+                                              "data type is not supported");
         return custom::graphStatus::GRAPH_FAILED;
     }
 
@@ -445,7 +474,10 @@ custom::graphStatus IFATiling::SetL2CacheFlag()
 custom::graphStatus IFATiling::QKVPreProcess()
 {
     OP_CHECK_IF(ifaContext_->key.dType != ifaContext_->value.dType,
-                OP_LOGE(ifaContext_->opName, "datatype of k tensor and value tensor is different"),
+                OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(ifaContext_->opName, "key,value",
+                                                       DataTypeToSerialString(ifaContext_->key.dType) + "," +
+                                                           DataTypeToSerialString(ifaContext_->value.dType),
+                                                       "key and value must have the same dtype"),
                 return custom::graphStatus::GRAPH_FAILED);
     batchSizeQ_ = batchSize_ = ifaContext_->query.shape[0];
     inputQType_ = ifaContext_->query.dType;
@@ -458,16 +490,18 @@ custom::graphStatus IFATiling::QKVPreProcess()
     blockSize_ = ifaContext_->blockSize;
 
     OP_LOGI(ifaContext_->opName, "scaleValue_ is %f.", scaleValue_);
-    OP_CHECK_IF(numHeads_ == 0U, OP_LOGE(ifaContext_->opName, "the query's heads num is zero"),
-                return custom::graphStatus::GRAPH_FAILED);
+    OP_CHECK_IF(
+        numHeads_ == 0U,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "num_query_heads", "0", "must be greater than zero"),
+        return custom::graphStatus::GRAPH_FAILED);
     if (numKvHeads_ == 0U) {
         numKvHeads_ = numHeads_;
     }
-    OP_CHECK_IF(
-        ((numKvHeads_ > numHeads_) || (numHeads_ % numKvHeads_ != 0U)),
-        OP_LOGE(ifaContext_->opName, "Attr num_key_value_heads is invalid, n: %u, the key/value's heads num: %u",
-                numHeads_, numKvHeads_),
-        return custom::graphStatus::GRAPH_FAILED);
+    OP_CHECK_IF(((numKvHeads_ > numHeads_) || (numHeads_ % numKvHeads_ != 0U)),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    ifaContext_->opName, "num_key_value_heads", std::to_string(numKvHeads_),
+                    "must not exceed numHeads and must divide numHeads=" + std::to_string(numHeads_)),
+                return custom::graphStatus::GRAPH_FAILED);
     nNumOfQInOneGroup_ = numHeads_ / numKvHeads_;
     groupSplitSize_ = nNumOfQInOneGroup_;
     gOuter_ = 1U;
@@ -529,7 +563,8 @@ custom::graphStatus IFATiling::GetInOutLayoutAndProcessQInfo(const std::string l
         headDim_ = ifaContext_->query.shape[2];   // 3, dim of D
         sOfQuery = ifaContext_->query.shape[0];   // 1, dim of T, S == 1, D = T / S = T
     } else {
-        OP_LOGE(ifaContext_->opName, "Only support input_layout(BSH, BNSD, BSND, TND), actually is %s", layout.c_str());
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "input_layout", layout,
+                                              "supported layouts are BSH, BNSD, BSND and TND");
         return custom::graphStatus::GRAPH_FAILED;
     }
 
@@ -541,9 +576,11 @@ custom::graphStatus IFATiling::GetInOutLayout4BSH(const std::string layout, uint
 {
     inputLayout_ = IfaLayout::BSH_BSND;
     outputLayout_ = (layout == "BSH") ? inputLayout_ : IfaLayout::NBSD;
-    OP_CHECK_IF(ifaContext_->query.shape[2] % numHeads_ != 0U,
-                OP_LOGE(ifaContext_->opName, "H should be an interger multiple of numHeads"),
-                return custom::graphStatus::GRAPH_FAILED);
+    OP_CHECK_IF(
+        ifaContext_->query.shape[2] % numHeads_ != 0U,
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(ifaContext_->opName, "query", std::to_string(ifaContext_->query.shape[2]),
+                                              "H must be a multiple of numHeads"),
+        return custom::graphStatus::GRAPH_FAILED);
     sOfQuery = ifaContext_->query.shape[1];
     headDim_ = ifaContext_->query.shape[2] / numHeads_; // 2, QK dim of H
     int32_t tmpWindowSize = -1;
@@ -568,7 +605,8 @@ custom::graphStatus IFATiling::GetRopeAndGqaFlag(const uint32_t sOfQuery, const 
 {
     bool prefixFlag = ifaContext_->keySharedPrefix.hasValue || ifaContext_->valueSharedPrefix.hasValue;
     if (numHeads_ != sOfHeadnum && !prefixFlag) {
-        OP_LOGE(ifaContext_->opName, "the query's heads num should be equal to qOfHeadnum");
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(ifaContext_->opName, "query", std::to_string(sOfHeadnum),
+                                              "head dimension must equal numHeads");
         return custom::graphStatus::GRAPH_FAILED;
     }
 
@@ -579,14 +617,14 @@ custom::graphStatus IFATiling::GetRopeAndGqaFlag(const uint32_t sOfQuery, const 
     headDimAlign_ = Align(headDim_, BYTE_BLOCK);
     headDimVAlign_ = Align(headDimV_, BYTE_BLOCK);
 
-    OP_CHECK_IF(
-        (ifaContext_->queryRope.hasValue && !ifaContext_->keyRope.hasValue),
-        OP_LOGE(ifaContext_->opName, "KeyRope is null, but queryRope exists, they should be both null or exist. "),
-        return custom::graphStatus::GRAPH_FAILED);
-    OP_CHECK_IF(
-        (!ifaContext_->queryRope.hasValue && ifaContext_->keyRope.hasValue),
-        OP_LOGE(ifaContext_->opName, "QueryRope is null, but keyRope exists, they should be both null or exist. "),
-        return custom::graphStatus::GRAPH_FAILED);
+    OP_CHECK_IF((ifaContext_->queryRope.hasValue && !ifaContext_->keyRope.hasValue),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "key_rope",
+                                                         "queryRope and keyRope must both be present or absent"),
+                return custom::graphStatus::GRAPH_FAILED);
+    OP_CHECK_IF((!ifaContext_->queryRope.hasValue && ifaContext_->keyRope.hasValue),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "query_rope",
+                                                         "queryRope and keyRope must both be present or absent"),
+                return custom::graphStatus::GRAPH_FAILED);
 
     if (ifaContext_->keyRope.hasValue && ifaContext_->queryRope.hasValue) {
         ropeFlag_ = true;
@@ -600,18 +638,18 @@ custom::graphStatus IFATiling::GetRopeAndGqaFlag(const uint32_t sOfQuery, const 
     }
     if (!ropeFlag_ && !gqaMtpFlag_) {
         OP_CHECK_IF(sOfQuery != 1U,
-                    OP_LOGE(ifaContext_->opName,
-                            "In case where MLA is not applied, S of Query:%u is invalid. It should be in range [1, 16]",
-                            sOfQuery),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(ifaContext_->opName, "query", std::to_string(sOfQuery),
+                                                          "sequence length must equal 1 when MLA is disabled"),
                     return custom::graphStatus::GRAPH_FAILED);
     } else if (layout != "TND" && layout != "TND_NTD") {
         OP_CHECK_IF(sOfQuery > 16,
-                    OP_LOGE(ifaContext_->opName, "QueryS(%u) should not be bigger than 16 in MLA.", sOfQuery),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(ifaContext_->opName, "query", std::to_string(sOfQuery),
+                                                          "sequence length must not exceed 16 in MLA"),
                     return custom::graphStatus::GRAPH_FAILED);
     }
     OP_CHECK_IF(layout == "TND" && headDim_ == 512 && !ropeFlag_,
-                OP_LOGE(ifaContext_->opName, "When D is 512, inputlayout %s q_rope and k_rope should not be null!",
-                        layout.c_str()),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "query_rope,key_rope",
+                                                         "must be present for TND layout when head dimension is 512"),
                 return custom::graphStatus::GRAPH_FAILED);
     return custom::graphStatus::GRAPH_SUCCESS;
 }
@@ -621,35 +659,39 @@ custom::graphStatus IFATiling::QKVPreProcess4TND(const std::string layout)
     auto qType = ifaContext_->query.dType;
     uint32_t qTypeSize = GetTypeSize(qType);
     if (qTypeSize == NUM_BYTES_UNDEF) {
-        OP_LOGE(ifaContext_->opName, "Data type %s is not currently supported.", DataTypeToSerialString(qType).c_str());
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(ifaContext_->opName, "query", DataTypeToSerialString(qType),
+                                              "data type is not supported");
         return custom::graphStatus::GRAPH_FAILED;
     }
 
     if (isWorkspace_) { // TND+tiling下沉场景，不做校验
         tSeqSize_ = qSeqSize_ = ifaContext_->query.shape[0];
         OP_CHECK_IF((tSeqSize_ > 1024U * 1024U / qTypeSize), // T不大于1M
-                    OP_LOGE(ifaContext_->opName, "%s query T should <= 1M", layout.c_str()),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(ifaContext_->opName, "query", std::to_string(tSeqSize_),
+                                                          "sequence length exceeds the TND limit"),
                     return custom::graphStatus::GRAPH_FAILED);
     } else {
         actualLenQDims_ = ifaContext_->actualSeqLengthsQ.GetShapeSize();
         actualLenDims_ = ifaContext_->actualSeqLengths.GetShapeSize();
 
         OP_CHECK_IF((actualLenQDims_ <= 0U),
-                    OP_LOGE(ifaContext_->opName, "%s the query's actual sequence lengths shape size(%u) should > 0",
-                            layout.c_str(), actualLenQDims_),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(ifaContext_->opName, "actual_seq_qlen",
+                                                              std::to_string(actualLenQDims_),
+                                                              "shape size must be greater than zero"),
                     return custom::graphStatus::GRAPH_FAILED);
-        OP_CHECK_IF((actualLenQDims_ != actualLenDims_),
-                    OP_LOGE(ifaContext_->opName,
-                            "%s the query's actual sequence lengths shape size(%u) should equal the key/value's actual "
-                            "sequence lengths shape size(%u)",
-                            layout.c_str(), actualLenQDims_, actualLenDims_),
-                    return custom::graphStatus::GRAPH_FAILED);
+        OP_CHECK_IF(
+            (actualLenQDims_ != actualLenDims_),
+            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                ifaContext_->opName, "actual_seq_qlen,actual_seq_kvlen",
+                std::to_string(actualLenQDims_) + "," + std::to_string(actualLenDims_), "shape sizes must match"),
+            return custom::graphStatus::GRAPH_FAILED);
 
         batchSizeQ_ = batchSize_ = ifaContext_->actualSeqLengthsQ.GetShapeSize();
         tSeqSize_ = ifaContext_->query.shape[0];
         uint32_t tKVSeqSize = ifaContext_->key.shape[0];
         OP_CHECK_IF((tSeqSize_ > 1024U * 1024U / qTypeSize), // T不大于1M
-                    OP_LOGE(ifaContext_->opName, "%s query T should <= 1M", layout.c_str()),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(ifaContext_->opName, "query", std::to_string(tSeqSize_),
+                                                          "sequence length exceeds the TND limit"),
                     return custom::graphStatus::GRAPH_FAILED);
     }
     return custom::graphStatus::GRAPH_SUCCESS;
@@ -659,7 +701,8 @@ custom::graphStatus IFATiling::InputAttrsPreProcess()
 {
     innerPrecise_ = ifaContext_->innerPrecise; // 默认高性能
     OP_CHECK_IF(((innerPrecise_ != IFA_HIGH_PERFORMANCE) && (innerPrecise_ != IFA_HIGH_PRECISION)),
-                OP_LOGE(ifaContext_->opName, "precision mode[%u] should be 0 or 1", innerPrecise_),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "inner_precise",
+                                                      std::to_string(innerPrecise_), "supported values are 0 and 1"),
                 return custom::graphStatus::GRAPH_FAILED); // 当前只支持高精度0和高性能1
     OP_LOGD(ifaContext_->opName, "innerPrecise is %u", innerPrecise_);
 
@@ -675,16 +718,16 @@ custom::graphStatus IFATiling::InputAttrsPreProcess()
         OP_LOGI(ifaContext_->opName, "pageAttentionFlag_ is true. The shape of blockTable is [%u, %u].", blockTableDim0,
                 blockTableDim1);
         OP_CHECK_IF(ifaContext_->blockTable.GetShapeSize() == 0,
-                    OP_LOGE(ifaContext_->opName, "check blockTable shape failed, blockTable shapeSize is zero."),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(ifaContext_->opName, "block_table", "0",
+                                                              "shape size must be greater than zero"),
                     return custom::graphStatus::GRAPH_FAILED);
         if (inputLayout_ == IfaLayout::TND && !isWorkspace_) {
-            OP_CHECK_IF(
-                blockTableDim0 != actualLenQDims_,
-                OP_LOGE(
-                    ifaContext_->opName,
-                    "The actual sequence length dimension for Q[%u] in TND must match the B-axis of block table[%u].",
-                    actualLenQDims_, blockTableDim0),
-                return custom::graphStatus::GRAPH_FAILED);
+            OP_CHECK_IF(blockTableDim0 != actualLenQDims_,
+                        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                            ifaContext_->opName, "actual_seq_qlen,block_table",
+                            std::to_string(actualLenQDims_) + "," + std::to_string(blockTableDim0),
+                            "sequence length dimension and block table B dimension must match in TND"),
+                        return custom::graphStatus::GRAPH_FAILED);
         }
     }
     // achieve windowSize when sliding
@@ -709,8 +752,8 @@ custom::graphStatus IFATiling::SetQuantFlag()
     if (inputQType_ == at::ScalarType::Char) {
         OP_CHECK_IF(
             !pageAttentionFlag_ || inputKvLayout_ != IfaLayout::NZ,
-            OP_LOGE(ifaContext_->opName,
-                    "when the dtype of query is int8 in MLA, PageAttetion should be enabled and KV layout must be NZ"),
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "block_table,key,value",
+                                                     "int8 query in MLA requires page attention and NZ KV layout"),
             return custom::graphStatus::GRAPH_FAILED);
     }
     return custom::graphStatus::GRAPH_SUCCESS;
@@ -800,7 +843,8 @@ custom::graphStatus IFATiling::ProcessPageAttentionFlag()
             } else if (kDimNum == 5U) { // NZ: block_num, N, D/(32/sizeof(KV_T)), block_size, (32/sizeof(KV_T))
                 inputKvLayout_ = IfaLayout::NZ;
             } else {
-                OP_LOGE(ifaContext_->opName, "The dim of keyShape[%u] should be one of 3,4,5.", kDimNum);
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(ifaContext_->opName, "key", std::to_string(kDimNum),
+                                                         "rank must be 3, 4 or 5");
                 return custom::graphStatus::GRAPH_FAILED;
             }
         } else {
@@ -818,13 +862,15 @@ custom::graphStatus IFATiling::ProcessPageAttentionFlag()
     if (inputQType_ == at::ScalarType::Char && inputKvType_ == at::ScalarType::Char && ifaContext_->keyRope.hasValue &&
         ifaContext_->queryRope.hasValue && headDim_ == 512) { // 512 : for MLA
         OP_CHECK_IF((kDimNum == DIM_BNSD),
-                    OP_LOGE(ifaContext_->opName, "when the dtype of query is int8 in MLA, KV layout must be NZ"),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "key,value",
+                                                             "KV layout must be NZ for int8 query in MLA"),
                     return custom::graphStatus::GRAPH_FAILED);
     } else {
-        OP_CHECK_IF((kDimNum == DIM_BNSD && isPAinputLayoutStr),
-                    OP_LOGE(ifaContext_->opName, "when Page Attention scene, kvcache is BNBD, query layout must be "
-                                                 "BNSD, BNSD_NBSD, TND, TND_NTD or BNSD_BSND"),
-                    return custom::graphStatus::GRAPH_FAILED);
+        OP_CHECK_IF(
+            (kDimNum == DIM_BNSD && isPAinputLayoutStr),
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "input_layout", inputLayoutStr,
+                                                  "BNBD KV cache requires BNSD, BNSD_NBSD, TND, TND_NTD or BNSD_BSND"),
+            return custom::graphStatus::GRAPH_FAILED);
     }
     return custom::graphStatus::GRAPH_SUCCESS;
 }
@@ -844,15 +890,17 @@ custom::graphStatus IFATiling::KvShapePostProcess()
         auto valueShape = ifaContext_->vCache[i];
 
         if ((keyShape.empty()) || (valueShape.empty())) {
-            OP_LOGE(ifaContext_->opName,
-                    "kv tensor list length should be greater than or equal to q batch, "
-                    "kv tensor list index[%lu] is null, q batch: %ld",
-                    i, batchOfQuery);
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "key,value",
+                                                     "KV tensor list contains an empty entry at index " +
+                                                         std::to_string(i) + " for query batch " +
+                                                         std::to_string(batchOfQuery));
             return custom::graphStatus::GRAPH_FAILED;
         }
 
         if (!ShapeEqual(keyShape, valueShape)) {
-            OP_LOGE(ifaContext_->opName, "k v shape shoud be same ");
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(ifaContext_->opName, "key,value",
+                                                   GetTensorDimString(keyShape) + "," + GetTensorDimString(valueShape),
+                                                   "key and value shapes must match");
             return custom::graphStatus::GRAPH_FAILED;
         }
 
@@ -919,15 +967,17 @@ custom::graphStatus IFATiling::InitInOutMode()
     } else if (inputQType_ == at::ScalarType::Char && outputType_ == at::ScalarType::Half) {
         inOutMode_ = TilingInOutMode::INT8_BF16;
     } else {
-        OP_LOGE(ifaContext_->opName, "input dtype %d with output dtype %d is not currently supported.", inputQType_,
-                outputType_);
+        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+            ifaContext_->opName, "query,output",
+            DataTypeToSerialString(inputQType_) + "," + DataTypeToSerialString(outputType_),
+            "dtype combination is not supported");
         return custom::graphStatus::GRAPH_FAILED;
     }
     if ((socVersion_ == IfaSocVersion::SOC_ASCEND_310P) && (inOutMode_ != TilingInOutMode::FP16_FP16)) {
-        OP_LOGE(ifaContext_->opName,
-                "input dtype float16 with output dtype float16 is currently supported when 310P, but "
-                "current input dtype is %d and output dtype is %d",
-                inputQType_, outputType_);
+        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+            ifaContext_->opName, "query,output",
+            DataTypeToSerialString(inputQType_) + "," + DataTypeToSerialString(outputType_),
+            "310P supports float16 query and output");
         return custom::graphStatus::GRAPH_FAILED;
     }
     return custom::graphStatus::GRAPH_SUCCESS;
@@ -983,8 +1033,8 @@ custom::graphStatus IFATiling::ProcessActualSeqLen()
             // actualSeqLengths会被强制置None，需要跳过校验
             OP_LOGD(ifaContext_->opName, "isWorkspace: %d", isWorkspace_);
             if (pageAttentionFlag_ && (!isWorkspace_)) {
-                OP_LOGE(ifaContext_->opName,
-                        "the key/value's actual sequence lengths is null, it must exist in pageAttention scene");
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "actual_seq_kvlen",
+                                                         "must be present in page attention");
                 return custom::graphStatus::GRAPH_FAILED;
             }
             return custom::graphStatus::GRAPH_SUCCESS;
@@ -1006,13 +1056,11 @@ custom::graphStatus IFATiling::ProcessActualSeqLen()
             return custom::graphStatus::GRAPH_SUCCESS;
         }
 
-        OP_CHECK_IF(
-            actualLenDims_ != 1U && actualLenDims_ < batchSize_,
-            OP_LOGE(
-                ifaContext_->opName,
-                "the key/value's actual sequence lengths size[%u] should be greater than q batch[%u] or equal to 1.",
-                actualLenDims_, batchSize_),
-            return custom::graphStatus::GRAPH_FAILED);
+        OP_CHECK_IF(actualLenDims_ != 1U && actualLenDims_ < batchSize_,
+                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                        ifaContext_->opName, "actual_seq_kvlen", std::to_string(actualLenDims_),
+                        "must equal 1 or be at least query batch " + std::to_string(batchSize_)),
+                    return custom::graphStatus::GRAPH_FAILED);
 
         actualLenDims_ = std::min(actualLenDims_, batchSize_);
     }
@@ -1028,23 +1076,27 @@ custom::graphStatus IFATiling::CheckActualSeqLens()
 {
     // Q的actual_seq要求非空
     if (!ifaContext_->actualSeqLengthsQ.hasValue) {
-        OP_LOGE(ifaContext_->opName, "TND the query's actual sequence lengths should not be null!");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "actual_seq_qlen",
+                                                 "must be present in TND layout");
         return custom::graphStatus::GRAPH_FAILED;
     }
     actualLenQDims_ = static_cast<uint32_t>(ifaContext_->actualSeqLengthsQ.GetShapeSize());
     if (actualLenQDims_ == 0U) {
-        OP_LOGE(ifaContext_->opName, "TND actualLenQDims_ is 0!");
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(ifaContext_->opName, "actual_seq_qlen", "0",
+                                                  "shape size must be greater than zero in TND layout");
         return custom::graphStatus::GRAPH_FAILED;
     }
 
     // KV的actual_seq要求非空
     if (!ifaContext_->actualSeqLengths.hasValue) {
-        OP_LOGE(ifaContext_->opName, "TND the key/value's actual sequence lengths should not be null!");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "actual_seq_kvlen",
+                                                 "must be present in TND layout");
         return custom::graphStatus::GRAPH_FAILED;
     }
     actualLenDims_ = static_cast<uint32_t>(ifaContext_->actualSeqLengths.GetShapeSize());
     if (actualLenDims_ == 0U) {
-        OP_LOGE(ifaContext_->opName, "TND actualLenDims_ is 0!");
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(ifaContext_->opName, "actual_seq_kvlen", "0",
+                                                  "shape size must be greater than zero in TND layout");
         return custom::graphStatus::GRAPH_FAILED;
     }
 
@@ -1068,13 +1120,16 @@ custom::graphStatus IFATiling::ProcessQuant1() const
 {
     if (inputQType_ != at::ScalarType::Char) {
         OP_CHECK_IF(ifaContext_->deqScale1.hasValue,
-                    OP_LOGE(ifaContext_->opName, "when input type is not int8, dqtScale1 should be null"),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "deqScale1",
+                                                             "must be absent when query dtype is not int8"),
                     return custom::graphStatus::GRAPH_FAILED);
         OP_CHECK_IF(ifaContext_->quantScale1.hasValue,
-                    OP_LOGE(ifaContext_->opName, "when input type is not int8, qtScale1 should be null"),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "quantScale1",
+                                                             "must be absent when query dtype is not int8"),
                     return custom::graphStatus::GRAPH_FAILED);
         OP_CHECK_IF(ifaContext_->deqScale2.hasValue,
-                    OP_LOGE(ifaContext_->opName, "when input type is not int8, dqtScale2 should be null"),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "deqScale2",
+                                                             "must be absent when query dtype is not int8"),
                     return custom::graphStatus::GRAPH_FAILED);
     }
 
@@ -1085,49 +1140,53 @@ custom::graphStatus IFATiling::ProcessQuant()
 {
     if (inputQType_ != at::ScalarType::Char) {
         OP_CHECK_IF(ifaContext_->dequantScaleQuery.hasValue,
-                    OP_LOGE(ifaContext_->opName,
-                            "when the dtype of query is not int8, the query's dequant scale should be null"),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "dequant_scale_query",
+                                                             "must be absent when query dtype is not int8"),
                     return custom::graphStatus::GRAPH_FAILED);
         return custom::graphStatus::GRAPH_SUCCESS;
     }
 
-    OP_CHECK_IF(
-        !ropeFlag_,
-        OP_LOGE(ifaContext_->opName, "when the dtype of query is int8, query_rope and key rope should not be null"),
-        return custom::graphStatus::GRAPH_FAILED);
+    OP_CHECK_IF(!ropeFlag_,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "query_rope,key_rope",
+                                                         "must be present when query dtype is int8"),
+                return custom::graphStatus::GRAPH_FAILED);
 
-    OP_CHECK_IF(
-        (inputLayout_ == IfaLayout::BNSD),
-        OP_LOGE(ifaContext_->opName, "when the dtype of query is int8 in MLA, layout BNSD/BNSD_NBSD is not support"),
-        return custom::graphStatus::GRAPH_FAILED);
+    OP_CHECK_IF((inputLayout_ == IfaLayout::BNSD),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "input_layout",
+                                                      std::to_string(static_cast<uint32_t>(inputLayout_)),
+                                                      "BNSD and BNSD_NBSD are unsupported for int8 query in MLA"),
+                return custom::graphStatus::GRAPH_FAILED);
 
     // 全量化暂不支持quantScale1/deqScale1/deqScale2
     OP_CHECK_IF(
         (ifaContext_->quantScale1.hasValue || ifaContext_->deqScale1.hasValue || ifaContext_->deqScale2.hasValue),
-        OP_LOGE(ifaContext_->opName, "when the dtype of query is int8, quantScale1/deqScale1/deqScale2 should be null"),
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "quantScale1,deqScale1,deqScale2",
+                                                 "must be absent when query dtype is int8"),
         return custom::graphStatus::GRAPH_FAILED);
 
     // 全量化暂不支持atiquantScale/antiquantOffset
     OP_CHECK_IF((ifaContext_->antiquantScale.hasValue || ifaContext_->antiquantOffset.hasValue),
-                OP_LOGE(ifaContext_->opName,
-                        "when the dtype of query is int8 in MLA, antiquantScale/antiquantOffset should be null"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "antiquantScale,antiquantOffset",
+                                                         "must be absent for int8 query in MLA"),
                 return custom::graphStatus::GRAPH_FAILED);
 
     // 全量化暂不支持keyAntiquantOffset/valueAntiquantOffset
     OP_CHECK_IF((ifaContext_->keyAntiquantOffset.hasValue || ifaContext_->valueAntiquantOffset.hasValue),
-                OP_LOGE(ifaContext_->opName,
-                        "when the dtype of query is int8 in MLA, the key's/value's dequant offset should be null"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "dequant_offset_key,dequant_offset_value",
+                                                         "must be absent for int8 query in MLA"),
                 return custom::graphStatus::GRAPH_FAILED);
 
     OP_CHECK_IF((!ifaContext_->queryRope.hasValue || !ifaContext_->keyRope.hasValue),
-                OP_LOGE(ifaContext_->opName,
-                        "when the dtype of query is int8, query_rope and key rope desc should not be null"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "query_rope,key_rope",
+                                                         "must be present for int8 query"),
                 return custom::graphStatus::GRAPH_FAILED);
-    OP_CHECK_IF(
-        (ifaContext_->queryRope.dType != at::ScalarType::BFloat16 ||
-         ifaContext_->keyRope.dType != at::ScalarType::BFloat16),
-        OP_LOGE(ifaContext_->opName, "when the dtype of query is int8, query_rope and key rope dtype should be bf16"),
-        return custom::graphStatus::GRAPH_FAILED);
+    OP_CHECK_IF((ifaContext_->queryRope.dType != at::ScalarType::BFloat16 ||
+                 ifaContext_->keyRope.dType != at::ScalarType::BFloat16),
+                OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(ifaContext_->opName, "query_rope,key_rope",
+                                                       DataTypeToSerialString(ifaContext_->queryRope.dType) + "," +
+                                                           DataTypeToSerialString(ifaContext_->keyRope.dType),
+                                                       "both must be bf16 when query dtype is int8"),
+                return custom::graphStatus::GRAPH_FAILED);
 
     quantFlag_ = true;
 
@@ -1138,39 +1197,45 @@ custom::graphStatus IFATiling::ProcessQuant2Dtype()
 {
     if (outputType_ == at::ScalarType::Char) {
         OP_CHECK_IF(!ifaContext_->quantScale2.hasValue,
-                    OP_LOGE(ifaContext_->opName,
-                            "output data type is int8, but input tensor of the output's dequant scale is null"),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "quant_scale_out",
+                                                             "must be present when output dtype is int8"),
                     return custom::graphStatus::GRAPH_FAILED);
         OP_CHECK_IF(!ifaContext_->quantScale2.hasValue,
-                    OP_LOGE(ifaContext_->opName, "Desc of the output's dequant scale input tensor is null."),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "quant_scale_out",
+                                                             "must be present when output dtype is int8"),
                     return custom::graphStatus::GRAPH_FAILED);
         OP_CHECK_IF(ifaContext_->quantScale2.dType != at::ScalarType::BFloat16 &&
                         ifaContext_->quantScale2.dType != at::ScalarType::Float,
-                    OP_LOGE(ifaContext_->opName, "the output's dequant scale type(%d) should be bf16 or fp32",
-                            ifaContext_->quantScale2.dType),
+                    OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(ifaContext_->opName, "quant_scale_out",
+                                                          DataTypeToSerialString(ifaContext_->quantScale2.dType),
+                                                          "must be bf16 or fp32"),
                     return custom::graphStatus::GRAPH_FAILED);
         OP_CHECK_IF(
             ifaContext_->quantOffset2.hasValue && ifaContext_->quantScale2.dType != ifaContext_->quantOffset2.dType,
-            OP_LOGE(ifaContext_->opName, "the output's dequant scale dtype(%d) and offset dtype(%d) are not the same",
-                    ifaContext_->quantScale2.dType, ifaContext_->quantOffset2.dType),
+            OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(ifaContext_->opName, "quant_scale_out,quant_offset_out",
+                                                   DataTypeToSerialString(ifaContext_->quantScale2.dType) + "," +
+                                                       DataTypeToSerialString(ifaContext_->quantOffset2.dType),
+                                                   "dtypes must match"),
             return custom::graphStatus::GRAPH_FAILED);
         OP_CHECK_IF(
             inputQType_ != at::ScalarType::BFloat16 && ifaContext_->quantScale2.dType == at::ScalarType::BFloat16,
-            OP_LOGE(ifaContext_->opName, "the output's dequant scale and offset support bf16 when inputQ type is bf16"),
+            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(ifaContext_->opName, "quant_scale_out",
+                                                  DataTypeToSerialString(ifaContext_->quantScale2.dType),
+                                                  "bf16 is only supported when query dtype is bf16"),
             return custom::graphStatus::GRAPH_FAILED);
         if (ifaContext_->quantScale2.dType == at::ScalarType::BFloat16) {
             isOutQuantTypeBf16_ = true;
         }
     } else {
         OP_CHECK_IF(ifaContext_->quantScale2.hasValue,
-                    OP_LOGE(ifaContext_->opName,
-                            "the output's dequant scale exist, output data type should be INT8, but now it's %s",
-                            DataTypeToSerialString(outputType_).c_str()),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        ifaContext_->opName, "quant_scale_out",
+                        "must be absent when output dtype is " + DataTypeToSerialString(outputType_)),
                     return custom::graphStatus::GRAPH_FAILED);
         OP_CHECK_IF(ifaContext_->quantOffset2.hasValue,
-                    OP_LOGE(ifaContext_->opName,
-                            "the output's dequant offset exist, output data type should be INT8, but now it's %s",
-                            DataTypeToSerialString(outputType_).c_str()),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        ifaContext_->opName, "quant_offset_out",
+                        "must be absent when output dtype is " + DataTypeToSerialString(outputType_)),
                     return custom::graphStatus::GRAPH_FAILED);
     }
     return custom::graphStatus::GRAPH_SUCCESS;
@@ -1196,7 +1261,10 @@ custom::graphStatus IFATiling::ProcessQuant2()
         // for offset optional
         if (qtOffset2.hasValue && qtScale2.hasValue) {
             if (qtScale2.dType != qtOffset2.dType) {
-                OP_LOGE(ifaContext_->opName, "the output's dequant scale and offset should have the same data type.");
+                OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+                    ifaContext_->opName, "quant_scale_out,quant_offset_out",
+                    DataTypeToSerialString(qtScale2.dType) + "," + DataTypeToSerialString(qtOffset2.dType),
+                    "dtypes must match");
                 return custom::graphStatus::GRAPH_FAILED;
             }
             if (qtOffset2.GetShapeSize() == 1) {
@@ -1230,32 +1298,32 @@ custom::graphStatus IFATiling::ProcessDequant2() const
 custom::graphStatus IFATiling::CheckKVAntiQuantParamsShapeInPagedAttention(const at::IntArrayRef& inputParaShape) const
 {
     if (antiquantPerHeadFlag_ != 0U) { // per-token-head, [block_num, kv_head_num, block_size]
-        OP_CHECK_IF(
-            (inputParaShape[0] != totalBlockNum_),
-            OP_LOGE(ifaContext_->opName, "The 1st dim of antiquant parameter should be %u instead of the current %ld",
-                    totalBlockNum_, inputParaShape[0]),
-            return custom::graphStatus::GRAPH_FAILED);
-        OP_CHECK_IF(
-            (inputParaShape[1] != numKvHeads_),
-            OP_LOGE(ifaContext_->opName, "The 2nd dim of antiquant parameter should be %u instead of the current %ld",
-                    numKvHeads_, inputParaShape[1]),
-            return custom::graphStatus::GRAPH_FAILED);
-        OP_CHECK_IF(
-            (inputParaShape[2] != blockSize_),
-            OP_LOGE(ifaContext_->opName, "The 3rd dim of antiquant parameter should be %u instead of the current %ld",
-                    blockSize_, inputParaShape[2]),
-            return custom::graphStatus::GRAPH_FAILED);
+        OP_CHECK_IF((inputParaShape[0] != totalBlockNum_),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        ifaContext_->opName, "antiquant parameter", std::to_string(inputParaShape[0]),
+                        "first dimension must equal " + std::to_string(totalBlockNum_)),
+                    return custom::graphStatus::GRAPH_FAILED);
+        OP_CHECK_IF((inputParaShape[1] != numKvHeads_),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(ifaContext_->opName, "antiquant parameter",
+                                                          std::to_string(inputParaShape[1]),
+                                                          "second dimension must equal " + std::to_string(numKvHeads_)),
+                    return custom::graphStatus::GRAPH_FAILED);
+        OP_CHECK_IF((inputParaShape[2] != blockSize_),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(ifaContext_->opName, "antiquant parameter",
+                                                          std::to_string(inputParaShape[2]),
+                                                          "third dimension must equal " + std::to_string(blockSize_)),
+                    return custom::graphStatus::GRAPH_FAILED);
     } else { // per-token, [block_num, block_size]
-        OP_CHECK_IF(
-            (inputParaShape[0] != totalBlockNum_),
-            OP_LOGE(ifaContext_->opName, "The 1st dim of antiquant parameter should be %u instead of the current %ld",
-                    totalBlockNum_, inputParaShape[0]),
-            return custom::graphStatus::GRAPH_FAILED);
-        OP_CHECK_IF(
-            (inputParaShape[1] != blockSize_),
-            OP_LOGE(ifaContext_->opName, "The 2nd dim of antiquant parameter should be %u instead of the current %ld",
-                    blockSize_, inputParaShape[1]),
-            return custom::graphStatus::GRAPH_FAILED);
+        OP_CHECK_IF((inputParaShape[0] != totalBlockNum_),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        ifaContext_->opName, "antiquant parameter", std::to_string(inputParaShape[0]),
+                        "first dimension must equal " + std::to_string(totalBlockNum_)),
+                    return custom::graphStatus::GRAPH_FAILED);
+        OP_CHECK_IF((inputParaShape[1] != blockSize_),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(ifaContext_->opName, "antiquant parameter",
+                                                          std::to_string(inputParaShape[1]),
+                                                          "second dimension must equal " + std::to_string(blockSize_)),
+                    return custom::graphStatus::GRAPH_FAILED);
     }
     return custom::graphStatus::GRAPH_SUCCESS;
 }
@@ -1280,18 +1348,20 @@ custom::graphStatus IFATiling::CheckKVAntiQuantParamsInPagedAttention() const
 custom::graphStatus IFATiling::CheckKVAntiQuantMode()
 {
     if (gqaKvNZFlag_ && (antiquantMode_ != DEQUANT_PER_CHANNEL_MODE) && (antiquantMode_ != DEQUANT_PER_TOKEN_MODE)) {
-        OP_LOGE(ifaContext_->opName, "antiquantMode value[%u] should be 0 or 1 in GQA KV NZ", antiquantMode_);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "antiquantMode", std::to_string(antiquantMode_),
+                                              "GQA KV NZ supports 0 or 1");
         return custom::graphStatus::GRAPH_FAILED;
     }
     OP_CHECK_IF(
         gqaKvNZFlag_ && inputLayout_ == IfaLayout::TND && antiquantMode_ == DEQUANT_PER_TOKEN_MODE,
-        OP_LOGE(ifaContext_->opName, "Per token antiquant mode is not supported when layout is TND in GQA KV NZ."),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "antiquantMode", std::to_string(antiquantMode_),
+                                              "per-token mode is not supported with TND layout in GQA KV NZ"),
         return custom::graphStatus::GRAPH_FAILED);
     if ((antiquantMode_ != DEQUANT_PER_CHANNEL_MODE) && (antiquantMode_ != DEQUANT_PER_TOKEN_MODE) &&
         (antiquantMode_ != DEQUANT_PER_TENSOR_HEAD_MODE) && (antiquantMode_ != DEQUANT_PER_TOKEN_HEAD_MODE) &&
         (antiquantMode_ != DEQUANT_PER_TOKEN_PA_MODE) && (antiquantMode_ != DEQUANT_PER_TOKEN_HEAD_PA_MODE)) {
-        OP_LOGE(ifaContext_->opName, "antiquantMode value:%u is invalid, it should be 0、1、2、3、4 or 5",
-                antiquantMode_);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "antiquantMode", std::to_string(antiquantMode_),
+                                              "supported values are 0, 1, 2, 3, 4 and 5");
         return custom::graphStatus::GRAPH_FAILED;
     }
 
@@ -1312,10 +1382,11 @@ custom::graphStatus IFATiling::CheckKVAntiQuantMode()
         antiquantPerHeadFlag_ = 1U;
         antiquantParamsInPagedAttentionFlag_ = 1U;
     }
-    OP_CHECK_IF((antiquantParamsInPagedAttentionFlag_ != 0U) && !pageAttentionFlag_,
-                OP_LOGE(ifaContext_->opName, "the key/value's quant mode 4 and 5 use page attention to manage "
-                                             "scale/offset, must be used in page attention scene"),
-                return custom::graphStatus::GRAPH_FAILED);
+    OP_CHECK_IF(
+        (antiquantParamsInPagedAttentionFlag_ != 0U) && !pageAttentionFlag_,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "antiquantMode", std::to_string(antiquantMode_),
+                                              "modes 4 and 5 require page attention"),
+        return custom::graphStatus::GRAPH_FAILED);
     return custom::graphStatus::GRAPH_SUCCESS;
 }
 
@@ -1334,7 +1405,8 @@ custom::graphStatus IFATiling::ProcessAntiQuant()
           keyAntiquantOffsetTensor.hasValue || valueAntiquantScaleTensor.hasValue ||
           valueAntiquantOffsetTensor.hasValue || keyRopeAntiquantScaleTensor.hasValue)) &&
         !quantFlag_) {
-        OP_LOGE(ifaContext_->opName, "KV antiquant is unenabled, but antiquant antiquantScale/antiquantOffset exist");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "antiquantScale,antiquantOffset",
+                                                 "must be absent when KV antiquantization is disabled");
         return custom::graphStatus::GRAPH_FAILED;
     }
 
@@ -1380,30 +1452,35 @@ custom::graphStatus IFATiling::CheckKeyAndValueAntiquantScaleOffset()
 
     kvAntiParamSplitFlag_ = false;
     if (keyAntiquantScaleTensor.hasValue && !valueAntiquantScaleTensor.hasValue) {
-        OP_LOGE(ifaContext_->opName, "the value's dequant scale is null, but the key's dequant scale exist");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "dequant_scale_value",
+                                                 "must be present when keyAntiquantScale is present");
         return custom::graphStatus::GRAPH_FAILED;
     }
     if (valueAntiquantScaleTensor.hasValue && !keyAntiquantScaleTensor.hasValue) {
-        OP_LOGE(ifaContext_->opName, "the key's dequant scale is null, but the value's dequant scale exist");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "dequant_scale_key",
+                                                 "must be present when valueAntiquantScale is present");
         return custom::graphStatus::GRAPH_FAILED;
     }
     if (keyAntiquantOffsetTensor.hasValue && !valueAntiquantOffsetTensor.hasValue) {
-        OP_LOGE(ifaContext_->opName, "value's dequant offset is null, but the key's dequant offset exist");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "dequant_offset_value",
+                                                 "must be present when keyAntiquantOffset is present");
         return custom::graphStatus::GRAPH_FAILED;
     }
     if (valueAntiquantOffsetTensor.hasValue && !keyAntiquantOffsetTensor.hasValue) {
-        OP_LOGE(ifaContext_->opName, "the key's dequant offset is null, but the value's dequant offset exist");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "dequant_offset_key",
+                                                 "must be present when valueAntiquantOffset is present");
         return custom::graphStatus::GRAPH_FAILED;
     }
     if (!keyAntiquantScaleTensor.hasValue && keyAntiquantOffsetTensor.hasValue) {
-        OP_LOGE(ifaContext_->opName, "the key's dequant scale is null, but the key's dequant offset exist");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "dequant_scale_key",
+                                                 "must be present when keyAntiquantOffset is present");
         return custom::graphStatus::GRAPH_FAILED;
     }
 
     if (ropeFlag_) {
         if (keyAntiquantScaleTensor.hasValue && !keyRopeAntiquantScaleTensor.hasValue) {
-            OP_LOGE(ifaContext_->opName, "Mla mode: the tensor of the key_rope's dequant scale is null, but the tensor "
-                                         "of the key's dequant scale exist");
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "dequant_scale_key_rope",
+                                                     "must be present in MLA when keyAntiquantScale is present");
             return custom::graphStatus::GRAPH_FAILED;
         }
     }
@@ -1422,12 +1499,16 @@ custom::graphStatus IFATiling::CheckKeyAndValueAntiquantOffset(const uint32_t ke
         if (keyAntiquantModeKvSep != 0U || valueAntiquantModeKvSep != 1U) {
             OP_CHECK_IF(
                 (keyAntiquantOffsetTensor.dType != valueAntiquantOffsetTensor.dType),
-                OP_LOGE(ifaContext_->opName,
-                        "the description of the key's and the value's dequant offset should have the same data type"),
+                OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(ifaContext_->opName, "dequant_offset_key,dequant_offset_value",
+                                                       DataTypeToSerialString(keyAntiquantOffsetTensor.dType) + "," +
+                                                           DataTypeToSerialString(valueAntiquantOffsetTensor.dType),
+                                                       "dtypes must match"),
                 return custom::graphStatus::GRAPH_FAILED);
             if (!ShapeEqual(keyAntiquantOffsetTensor.shape, valueAntiquantOffsetTensor.shape)) {
-                OP_LOGE(ifaContext_->opName,
-                        "the tensor of the key's and the value's dequant offset should have the same shape");
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(ifaContext_->opName, "dequant_offset_key,dequant_offset_value",
+                                                       GetTensorDimString(keyAntiquantOffsetTensor.shape) + "," +
+                                                           GetTensorDimString(valueAntiquantOffsetTensor.shape),
+                                                       "shapes must match");
                 return custom::graphStatus::GRAPH_FAILED;
             }
         }
@@ -1436,8 +1517,10 @@ custom::graphStatus IFATiling::CheckKeyAndValueAntiquantOffset(const uint32_t ke
     if (keyAntiquantScaleTensor.hasValue && valueAntiquantScaleTensor.hasValue) {
         if (keyAntiquantModeKvSep != 0U || valueAntiquantModeKvSep != 1U) {
             if (!ShapeEqual(keyAntiquantScaleTensor.shape, valueAntiquantScaleTensor.shape)) {
-                OP_LOGE(ifaContext_->opName,
-                        "The tensor of the key's and the value's dequant scale should have the same shape");
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(ifaContext_->opName, "dequant_scale_key,dequant_scale_value",
+                                                       GetTensorDimString(keyAntiquantScaleTensor.shape) + "," +
+                                                           GetTensorDimString(valueAntiquantScaleTensor.shape),
+                                                       "shapes must match");
                 return custom::graphStatus::GRAPH_FAILED;
             }
         }
@@ -1454,7 +1537,10 @@ custom::graphStatus IFATiling::CheckKvAntiquant4SplitMode() const
     uint32_t valueAntiquantMode = static_cast<uint32_t>(ifaContext_->valueAntiquantMode);
     if (keyAntiquantMode != valueAntiquantMode) {
         if (keyAntiquantMode != 0U || valueAntiquantMode != 1U) {
-            OP_LOGE(ifaContext_->opName, "the key's quant mode and the value's quant mode should be the same");
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                ifaContext_->opName, "keyAntiquantMode,valueAntiquantMode",
+                std::to_string(keyAntiquantMode) + "," + std::to_string(valueAntiquantMode),
+                "modes must match except for the supported 0,1 combination");
             return custom::graphStatus::GRAPH_FAILED;
         }
     }
@@ -1488,18 +1574,16 @@ custom::graphStatus IFATiling::ProcessBlockTable()
     // gm到l1，copynd2nz的srcDValue最大支持65535
     if (inputLayout_ == IfaLayout::BSH_BSND) { // 0: BSH
         if ((numKvHeads_ * headDim_ > COPYND2NZ_SRC_STRIDE_LIMITATION)) {
-            OP_LOGE(ifaContext_->opName,
-                    "When input kvcache layout is BSH, the N * D of kvcache is %u, "
-                    "exceeds the maximum limit (%u) of the datacopy instruction.",
-                    numKvHeads_ * headDim_, COPYND2NZ_SRC_STRIDE_LIMITATION);
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                ifaContext_->opName, "key", std::to_string(numKvHeads_ * headDim_),
+                "N * D exceeds datacopy limit " + std::to_string(COPYND2NZ_SRC_STRIDE_LIMITATION));
             return custom::graphStatus::GRAPH_FAILED;
         }
 
         if (slidingFlag_ && (numKvHeads_ * headDimV_ > COPYND2NZ_SRC_STRIDE_LIMITATION)) {
-            OP_LOGE(ifaContext_->opName,
-                    "When input kvcache layout is BSH, the N * D of vcache is %u, "
-                    "exceeds the maximum limit (%u) of the datacopy instruction.",
-                    numKvHeads_ * headDimV_, COPYND2NZ_SRC_STRIDE_LIMITATION);
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                ifaContext_->opName, "value", std::to_string(numKvHeads_ * headDimV_),
+                "N * D exceeds datacopy limit " + std::to_string(COPYND2NZ_SRC_STRIDE_LIMITATION));
             return custom::graphStatus::GRAPH_FAILED;
         }
     }
@@ -1510,10 +1594,10 @@ custom::graphStatus IFATiling::ProcessBlockTable()
 
     totalBlockNum_ = ifaContext_->kCache[0][0];
     OP_CHECK_IF(maxActualseq_ > blockSize_ * maxBlockNumPerBatch_,
-                OP_LOGE(ifaContext_->opName,
-                        "Invalid actual seq length for PA, max actual seq length(%u) "
-                        "is larger than blocksize(%u) * max block num per batch(%u)",
-                        maxActualseq_, blockSize_, maxBlockNumPerBatch_),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    ifaContext_->opName, "actual_seq_kvlen", std::to_string(maxActualseq_),
+                    "maximum sequence length must not exceed blockSize * max blocks per batch = " +
+                        std::to_string(blockSize_ * maxBlockNumPerBatch_)),
                 return custom::graphStatus::GRAPH_FAILED);
 
     if (antiquantParamsInPagedAttentionFlag_ != 0U) {
@@ -1607,7 +1691,8 @@ custom::graphStatus IFATiling::ProcessSharedPrefixLen()
     auto actulLenShape = ifaContext_->actualSharedPrefixLen.shape;
 
     OP_CHECK_IF((actulLenShape.size() != 1U || actulLenShape[0] != 1U),
-                OP_LOGE(ifaContext_->opName, "actual shared prefix shape[%lu] must be 1", actulLenShape.size()),
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(ifaContext_->opName, "actualSharedPrefixLen",
+                                                      GetTensorDimString(actulLenShape), "shape must be [1]"),
                 return custom::graphStatus::GRAPH_FAILED);
 
     return custom::graphStatus::GRAPH_SUCCESS;
@@ -1617,8 +1702,8 @@ custom::graphStatus IFATiling::ProcessCvRatio()
 {
     // CV1:1 只支持MLA 全量化和非量化
     if ((cvRatio_ == 1) && (!quantFlag_ || !ropeFlag_)) {
-        OP_LOGE(ifaContext_->opName, "when CV 1:1, only support MLA non-quantization(QKV type both are FP16 or BF16) "
-                                     "and MLA fully quantization(QKV type both are int8)");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ifaContext_->opName, "query,key,value",
+                                                 "CV 1:1 supports only MLA with fp16/bf16 or fully quantized int8 QKV");
         return custom::graphStatus::GRAPH_FAILED;
     }
     return custom::graphStatus::GRAPH_SUCCESS;
@@ -2463,7 +2548,8 @@ custom::graphStatus IFATiling::GetKvLayoutInfo(KvLayoutInfo& kvLayoutInfo) const
             kvLayoutInfo.kvLayoutVal = 0U;
             break;
         default:
-            OP_LOGE(ifaContext_->opName, "not support inputKvLayout%u", kvLayoutInfo.kvLayoutVal);
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "inputKvLayout",
+                                                  std::to_string(kvLayoutInfo.kvLayoutVal), "layout is not supported");
             return custom::graphStatus::GRAPH_FAILED;
     }
     return custom::graphStatus::GRAPH_SUCCESS;
@@ -2482,7 +2568,9 @@ custom::graphStatus IFATiling::GetInputLayoutVal(uint8_t& layoutVal) const
             layoutVal = 1U;
             break;
         default:
-            OP_LOGE(ifaContext_->opName, "not support inputLayout%u", static_cast<uint32_t>(inputLayout_));
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ifaContext_->opName, "input_layout",
+                                                  std::to_string(static_cast<uint32_t>(inputLayout_)),
+                                                  "layout is not supported");
             return custom::graphStatus::GRAPH_FAILED;
     }
     return custom::graphStatus::GRAPH_SUCCESS;
@@ -2501,7 +2589,8 @@ custom::graphStatus IFATiling::GetInputQueryVal(uint8_t& inputQVal) const
             inputQVal = 3U;
             break;
         default:
-            OP_LOGE(ifaContext_->opName, "not support inputQType%d", inputQType_);
+            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(ifaContext_->opName, "query", DataTypeToSerialString(inputQType_),
+                                                  "data type is not supported");
             return custom::graphStatus::GRAPH_FAILED;
     }
     return custom::graphStatus::GRAPH_SUCCESS;
@@ -2520,7 +2609,8 @@ custom::graphStatus IFATiling::GetInputKvVal(uint8_t& inputKvVal) const
             inputKvVal = 3U;
             break;
         default:
-            OP_LOGE(ifaContext_->opName, "not support inputKvType%d", inputKvType_);
+            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(ifaContext_->opName, "key,value",
+                                                  DataTypeToSerialString(inputKvType_), "data type is not supported");
             return custom::graphStatus::GRAPH_FAILED;
     }
     return custom::graphStatus::GRAPH_SUCCESS;
@@ -2539,7 +2629,8 @@ custom::graphStatus IFATiling::GetOutputVal(uint8_t& outputVal) const
             outputVal = 3U;
             break;
         default:
-            OP_LOGE(ifaContext_->opName, "not support outputType %d", outputType_);
+            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(ifaContext_->opName, "output", DataTypeToSerialString(outputType_),
+                                                  "data type is not supported");
             return custom::graphStatus::GRAPH_FAILED;
     }
     return custom::graphStatus::GRAPH_SUCCESS;
@@ -2746,7 +2837,7 @@ std::string DataTypeToSerialString(at::ScalarType type)
         case at::ScalarType::Bool:
             return "DT_BOOL";
         default:
-            OP_LOGE("IncreFlashAttention", "scalar type %d not support", static_cast<int>(type));
+            OP_LOGE_WITHOUT_REPORT("IncreFlashAttention", "scalar type %d not support", static_cast<int>(type));
             return "UNDEFINED";
     }
 }

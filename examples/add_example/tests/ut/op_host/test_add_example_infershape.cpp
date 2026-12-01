@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 #include <iostream>
+#include "base/registry/op_impl_space_registry_v2.h"
 #include "infer_shape_context_faker.h"
 #include "infer_shape_case_executor.h"
 
@@ -41,4 +42,33 @@ TEST_F(AddExampleInfershape, add_example_infershape_test1)
         {1, -1, -1, 64},
     };
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+TEST_F(AddExampleInfershape, RejectsMissingOutputShape)
+{
+    auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(registry, nullptr);
+    const auto impl = registry->GetOpImpl("AddExample");
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->infer_shape, nullptr);
+
+    gert::StorageShape shape;
+    shape.MutableOriginShape() = gert::Shape({1, 2, 8, 16});
+    shape.MutableStorageShape() = shape.GetOriginShape();
+    gert::Tensor input(shape, gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+                       gert::TensorPlacement::kOnHost, ge::DT_FLOAT, nullptr);
+    gert::InferShapeContextFaker faker;
+    faker.SetOpType("AddExample").NodeIoNum(2, 1).NodeOutputTd(0, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND);
+    faker.InputTensors({&input, &input});
+    auto holder = faker.Build();
+    auto* context = holder.GetContext();
+    ASSERT_NE(context, nullptr);
+    ASSERT_NE(context->GetInputShape(0), nullptr);
+    ASSERT_NE(context->GetOutputShape(0), nullptr);
+    ASSERT_EQ(impl->infer_shape(context), ge::GRAPH_SUCCESS);
+    auto* output = reinterpret_cast<gert::KernelContext*>(context)->GetOutput(0);
+    ASSERT_NE(output, nullptr);
+    output->Set(nullptr, nullptr);
+    ASSERT_EQ(context->GetOutputShape(0), nullptr);
+    EXPECT_EQ(impl->infer_shape(context), ge::GRAPH_FAILED);
 }

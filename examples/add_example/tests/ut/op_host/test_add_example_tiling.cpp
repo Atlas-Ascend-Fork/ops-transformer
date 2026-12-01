@@ -77,3 +77,40 @@ TEST_F(AddExampleTiling, add_example_1)
     std::vector<size_t> expectWorkspaces = {1024 * 1024 * 16};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
+
+TEST_F(AddExampleTiling, RejectsInvalidRankForEachTensor)
+{
+    using TensorDescription = gert::TilingContextPara::TensorDescription;
+    const TensorDescription valid({{1, 2, 8, 16}, {1, 2, 8, 16}}, ge::DT_FLOAT, ge::FORMAT_ND);
+    const TensorDescription invalid({{1, 2, 16}, {1, 2, 16}}, ge::DT_FLOAT, ge::FORMAT_ND);
+    struct AddExampleCompileInfo {
+    } compileInfo;
+    for (int invalidIndex = 0; invalidIndex < 3; ++invalidIndex) {
+        SCOPED_TRACE(invalidIndex);
+        std::vector<TensorDescription> inputs = {valid, valid};
+        std::vector<TensorDescription> outputs = {valid};
+        if (invalidIndex < 2) {
+            inputs[invalidIndex] = invalid;
+        } else {
+            outputs[0] = invalid;
+        }
+        gert::TilingContextPara tilingContextPara("AddExample", inputs, outputs, {}, &compileInfo);
+        ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(AddExampleTiling, RejectsUnsupportedInputDtype)
+{
+    struct AddExampleCompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("AddExample",
+                                              {
+                                                  {{{1, 2, 8, 16}, {1, 2, 8, 16}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{1, 2, 8, 16}, {1, 2, 8, 16}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{1, 2, 8, 16}, {1, 2, 8, 16}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {}, &compileInfo);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}

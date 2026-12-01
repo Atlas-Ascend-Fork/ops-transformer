@@ -21,6 +21,7 @@
 #include "tiling/platform/platform_ascendc.h"
 #include "platform/platform_info.h"
 #include "../../op_kernel/all_gather_add_tiling.h"
+#include <string>
 
 using namespace AscendC;
 using namespace ge;
@@ -37,16 +38,22 @@ static ge::graphStatus AllGatherParamsCheck(const gert::TilingContext* context)
     const gert::StorageShape* aShape = context->GetInputShape(0);
     uint64_t inputDim0 = aShape->GetStorageShape().GetDim(0);
     uint64_t inputDim1 = aShape->GetStorageShape().GetDim(1);
+    const char* opName = context->GetNodeName() == nullptr ? "AllGatherAdd" : context->GetNodeName();
 
-    OP_CHECK_IF(inputDim0 == 0 || inputDim1 == 0, OP_LOGE(context->GetNodeName(), "the value is invalid"),
+    OP_CHECK_IF(inputDim0 == 0 || inputDim1 == 0,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    opName, "a", ("[" + std::to_string(inputDim0) + ", " + std::to_string(inputDim1) + "]"),
+                    "both dimensions must be greater than zero"),
                 return ge::GRAPH_FAILED);
 
     if (context->GetAttrs() == nullptr) {
-        OP_LOGE(context->GetNodeName(), "get attrs failed");
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "get attrs failed");
         return ge::GRAPH_FAILED;
     }
     auto group = context->GetAttrs()->GetAttrPointer<char>(static_cast<int>(0));
-    OP_CHECK_IF(group == nullptr, OP_LOGE(context->GetNodeName(), "group is nullptr. "), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(group == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "group", "required group attribute is missing"),
+                return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -69,8 +76,8 @@ static void InitHcclParam(AllGatherAddTilingData* tilingData, const char* group,
 static ge::graphStatus AllGatherAddTilingFunc(gert::TilingContext* context)
 {
     // 1.对参数进行校验
-    OP_CHECK_IF(AllGatherParamsCheck(context) != ge::GRAPH_SUCCESS, OP_LOGE(context->GetNodeName(), "param is invalid"),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(AllGatherParamsCheck(context) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "param is invalid"), return ge::GRAPH_FAILED);
 
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     context->SetBlockDim(ascendcPlatform.GetCoreNumAiv());
@@ -79,12 +86,14 @@ static ge::graphStatus AllGatherAddTilingFunc(gert::TilingContext* context)
 
     // 2.获取WorkspaceSize信息
     size_t* currentWorkspace = context->GetWorkspaceSizes(1);
-    OP_CHECK_NULL_WITH_CONTEXT(context, currentWorkspace);
+    OP_CHECK_IF(currentWorkspace == nullptr,
+                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "currentWorkspace is nullptr"), return ge::GRAPH_FAILED);
     currentWorkspace[0] = WS_SYS_SIZE;
 
     // 3.设置TilingData
     AllGatherAddTilingData* tilingData = context->GetTilingData<AllGatherAddTilingData>();
-    OP_CHECK_NULL_WITH_CONTEXT(context, tilingData);
+    OP_CHECK_IF(tilingData == nullptr, OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "tilingData is nullptr"),
+                return ge::GRAPH_FAILED);
 
     tilingData->commTurn =
         COMM_TURN; // 通信轮次（A2/A3 高层 Hccl 按轮次通算；A5 MTE 单轮发送，仅参与 blockElemNum 换算）

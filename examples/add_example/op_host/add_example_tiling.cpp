@@ -13,6 +13,9 @@
  * \brief
  */
 
+#include <set>
+#include <string>
+
 #include "log/log.h"
 #include "util/math_util.h"
 #include "op_host/tiling_util.h"
@@ -28,6 +31,7 @@ const uint32_t BLOCK_DIM = 8;
 const int64_t TILE_NUM = 8;
 const uint32_t WS_SYS_SIZE = 16U * 1024U * 1024U;
 const int32_t DIMS_LIMIT = 4;
+constexpr char SUPPORTED_DTYPE_NAMES[] = "DT_FLOAT or DT_INT32";
 constexpr int32_t ATTRPOS0 = 0;
 constexpr uint32_t INDEXZERO = 0;
 constexpr uint32_t INDEXONE = 1;
@@ -39,38 +43,48 @@ struct AddExampleCompileInfo {};
 // 获取平台信息如ubSize, coreNum
 static ge::graphStatus GetPlatformInfo(gert::TilingContext* context, uint64_t& ubSize, int64_t& coreNum)
 {
+    const char* opName = context->GetNodeName() == nullptr ? "AddExample" : context->GetNodeName();
     // 获取ubsize coreNum
     fe::PlatFormInfos* platformInfoPtr = context->GetPlatformInfo();
-    OP_CHECK_NULL_WITH_CONTEXT(context, platformInfoPtr);
+    OP_CHECK_IF(platformInfoPtr == nullptr, OP_LOGE_WITHOUT_REPORT(opName, "platformInfoPtr is nullptr"),
+                return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
     coreNum = ascendcPlatform.GetCoreNumAiv();
-    OP_CHECK_IF(coreNum == 0, OP_LOGE(context, "coreNum is 0"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(coreNum == 0, OP_LOGE_WITHOUT_REPORT(opName, "coreNum is 0"), return ge::GRAPH_FAILED);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
-    OP_CHECK_IF(ubSize == 0, OP_LOGE(context, "ubSize is 0"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(ubSize == 0, OP_LOGE_WITHOUT_REPORT(opName, "ubSize is 0"), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
 // 获取属性，shape信息
 ge::graphStatus GetShapeAttrsInfo(gert::TilingContext* context, int64_t& totalIdx, ge::DataType& dataType)
 {
+    const char* opName = context->GetNodeName() == nullptr ? "AddExample" : context->GetNodeName();
     // 获取输入shape信息
     auto inputX = context->GetInputShape(0);
-    OP_CHECK_NULL_WITH_CONTEXT(context, inputX);
+    OP_CHECK_IF(inputX == nullptr, OP_LOGE_WITHOUT_REPORT(opName, "inputX is nullptr"), return ge::GRAPH_FAILED);
     // 如果输入shape 是标量 转换为{1}，否则保持原 shape 不变
     auto inputShapeX = EnsureNotScalar(inputX->GetStorageShape());
     auto inputY = context->GetInputShape(1);
-    OP_CHECK_NULL_WITH_CONTEXT(context, inputY);
+    OP_CHECK_IF(inputY == nullptr, OP_LOGE_WITHOUT_REPORT(opName, "inputY is nullptr"), return ge::GRAPH_FAILED);
     auto inputShapeY = EnsureNotScalar(inputY->GetStorageShape());
     auto outZ = context->GetOutputShape(0);
-    OP_CHECK_NULL_WITH_CONTEXT(context, outZ);
+    OP_CHECK_IF(outZ == nullptr, OP_LOGE_WITHOUT_REPORT(opName, "outZ is nullptr"), return ge::GRAPH_FAILED);
     auto outShapeZ = EnsureNotScalar(outZ->GetStorageShape());
 
     // shape校验
-    OP_CHECK_IF(inputShapeX.GetDimNum() != DIMS_LIMIT || inputShapeY.GetDimNum() != DIMS_LIMIT ||
-                    outShapeZ.GetDimNum() != DIMS_LIMIT,
-                OP_LOGE(context, "AddExample: inputx,inputy,outputz shape dim = %zu, %zu, %zu, should be equal 4",
-                        inputShapeX.GetDimNum(), inputShapeY.GetDimNum(), outShapeZ.GetDimNum()),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        inputShapeX.GetDimNum() != DIMS_LIMIT,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(opName, "x1", std::to_string(inputShapeX.GetDimNum()), std::to_string(DIMS_LIMIT)),
+        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        inputShapeY.GetDimNum() != DIMS_LIMIT,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(opName, "x2", std::to_string(inputShapeY.GetDimNum()), std::to_string(DIMS_LIMIT)),
+        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        outShapeZ.GetDimNum() != DIMS_LIMIT,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(opName, "y", std::to_string(outShapeZ.GetDimNum()), std::to_string(DIMS_LIMIT)),
+        return ge::GRAPH_FAILED);
 
     // 获取shape dim值
     auto nDim = inputShapeX.GetDim(INDEXZERO);
@@ -81,10 +95,10 @@ ge::graphStatus GetShapeAttrsInfo(gert::TilingContext* context, int64_t& totalId
     // dtype校验
     const std::set<ge::DataType> supportedDtype = {ge::DT_FLOAT, ge::DT_INT32};
     auto inputDesc = context->GetInputDesc(0);
-    OP_CHECK_NULL_WITH_CONTEXT(context, inputDesc);
+    OP_CHECK_IF(inputDesc == nullptr, OP_LOGE_WITHOUT_REPORT(opName, "inputDesc is nullptr"), return ge::GRAPH_FAILED);
     dataType = inputDesc->GetDataType();
     if (supportedDtype.count(dataType) == 0) {
-        OP_LOGE(context, "invalid dtype");
+        OP_LOGE_FOR_INVALID_DTYPE(opName, "x1", std::to_string(static_cast<int>(dataType)), SUPPORTED_DTYPE_NAMES);
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -92,8 +106,10 @@ ge::graphStatus GetShapeAttrsInfo(gert::TilingContext* context, int64_t& totalId
 
 ge::graphStatus GetWorkspaceSize(gert::TilingContext* context)
 {
+    const char* opName = context->GetNodeName() == nullptr ? "AddExample" : context->GetNodeName();
     size_t* currentWorkspace = context->GetWorkspaceSizes(1);
-    OP_CHECK_NULL_WITH_CONTEXT(context, currentWorkspace);
+    OP_CHECK_IF(currentWorkspace == nullptr, OP_LOGE_WITHOUT_REPORT(opName, "currentWorkspace is nullptr"),
+                return ge::GRAPH_FAILED);
     currentWorkspace[0] = WS_SYS_SIZE;
     return ge::GRAPH_SUCCESS;
 }
@@ -101,26 +117,27 @@ ge::graphStatus GetWorkspaceSize(gert::TilingContext* context)
 // tiling 分发入口
 static ge::graphStatus AddExampleTilingFunc(gert::TilingContext* context)
 {
+    const char* opName = context->GetNodeName() == nullptr ? "AddExample" : context->GetNodeName();
     // 1、获取平台运行信息
     uint64_t ubSize;
     int64_t coreNum;
     OP_CHECK_IF(GetPlatformInfo(context, ubSize, coreNum) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context, "GetPlatformInfo error"), return ge::GRAPH_FAILED);
+                OP_LOGE_WITHOUT_REPORT(opName, "GetPlatformInfo error"), return ge::GRAPH_FAILED);
     // 2、获取shape、属性信息
     int64_t totalIdx;
     ge::DataType dataType;
 
     OP_CHECK_IF(GetShapeAttrsInfo(context, totalIdx, dataType) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context, "GetShapeAttrsInfo error"), return ge::GRAPH_FAILED);
+                OP_LOGE_WITHOUT_REPORT(opName, "GetShapeAttrsInfo error"), return ge::GRAPH_FAILED);
     // 3、获取WorkspaceSize信息
-    OP_CHECK_IF(GetWorkspaceSize(context) != ge::GRAPH_SUCCESS, OP_LOGE(context, "GetWorkspaceSize error"),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(GetWorkspaceSize(context) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(opName, "GetWorkspaceSize error"), return ge::GRAPH_FAILED);
 
     // 4、设置tiling信息
     AddExampleTilingData* tiling = context->GetTilingData<AddExampleTilingData>();
-    OP_CHECK_NULL_WITH_CONTEXT(context, tiling);
+    OP_CHECK_IF(tiling == nullptr, OP_LOGE_WITHOUT_REPORT(opName, "tiling is nullptr"), return ge::GRAPH_FAILED);
     OP_CHECK_IF(memset_s(tiling, sizeof(AddExampleTilingData), 0, sizeof(AddExampleTilingData)) != EOK,
-                OP_LOGE(context, "set tiling data error"), return ge::GRAPH_FAILED);
+                OP_LOGE_WITHOUT_REPORT(opName, "set tiling data error"), return ge::GRAPH_FAILED);
     tiling->totalLength = totalIdx;
     tiling->tileNum = TILE_NUM;
 
@@ -134,7 +151,7 @@ static ge::graphStatus AddExampleTilingFunc(gert::TilingContext* context)
         tilingKey = GET_TPL_TILING_KEY(ELEMENTWISE_TPL_SCH_MODE_1);
         context->SetTilingKey(tilingKey);
     } else {
-        OP_LOGE(context, "get dtype error");
+        OP_LOGE_FOR_INVALID_DTYPE(opName, "x1", std::to_string(static_cast<int>(dataType)), SUPPORTED_DTYPE_NAMES);
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
