@@ -139,6 +139,7 @@ aclnnStatus aclnnMoeDistributeDispatchGetWorkspaceSize(
     aclTensor* tpRecvCounts, aclTensor* expandScales, uint64_t* workspaceSize, aclOpExecutor** executor)
 {
     const char* groupTpEmptyWord = ""; // TP group is unused.
+    (void)groupTp;
     aclnnStatus distributeDispatchRet = MoeDistributeDispatchGetWorkspaceSize(
         x, expertIds, scales, xActiveMask, expertScales, groupEp, epWorldSize, epRankId, moeExpertNum, groupTpEmptyWord,
         tpWorldSize, tpRankId, expertShardType, sharedExpertNum, sharedExpertRankNum, quantMode, globalBs,
