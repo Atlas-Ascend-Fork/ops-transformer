@@ -45,10 +45,10 @@ class DualLevelGroupedMatmulTorchTestSpec:
         x_level1_scale,
         weight_level0_scale,
         weight_level1_scale,
+        group_list,
+        *,
         level0_group_size=512,
         level1_group_size=32,
-        *,
-        group_list,
         **kwargs,
     ):
         import torch_npu
@@ -72,21 +72,14 @@ class DualLevelGroupedMatmulTorchTestSpec:
         x_level1_scale,
         weight_level0_scale,
         weight_level1_scale,
+        group_list,
+        *,
         level0_group_size=512,
         level1_group_size=32,
-        *,
-        group_list=None,
         bias=None,
-        offset=None,
-        antiquant_scale=None,
-        antiquant_offset=None,
-        activation_input=None,
-        activation_quant_scale=None,
-        activation_quant_offset=None,
         split_item=3,
         group_type=0,
         group_list_type=0,
-        act_type=0,
         tuning_config=None,
         output_dtype=None,
         x_dtype=None,
@@ -95,28 +88,8 @@ class DualLevelGroupedMatmulTorchTestSpec:
         per_token_scale_dtype=None,
         **kwargs,
     ):
-        for name, value in (
-            ("offset", offset),
-            ("antiquant_scale", antiquant_scale),
-            ("antiquant_offset", antiquant_offset),
-            ("activation_input", activation_input),
-            ("activation_quant_scale", activation_quant_scale),
-            ("activation_quant_offset", activation_quant_offset),
-        ):
-            if value is not None:
-                raise ValueError(
-                    f"{name} is not supported by dual-level MXFP4 grouped matmul."
-                )
-        if "scale" in kwargs or "per_token_scale" in kwargs:
-            raise ValueError(
-                "Use weight_level1_scale and x_level1_scale; duplicate scale names are not exposed."
-            )
         if split_item not in (2, 3) or group_type != 0:
             raise ValueError("split_item must be 2 or 3 and group_type must be 0.")
-        if act_type not in (None, 0):
-            raise ValueError(
-                "act_type currently supports only no activation (0 or None)."
-            )
         # The documented default None selects FP4/E8M0. Explicit hints use
         # TorchNPU's named semantic types rather than opaque integer codes.
         hints = (
