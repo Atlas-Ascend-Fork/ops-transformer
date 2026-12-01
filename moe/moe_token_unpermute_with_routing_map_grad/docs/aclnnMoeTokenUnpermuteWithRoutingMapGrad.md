@@ -70,8 +70,16 @@
 
   (2) probs为None：
 
+    - dropAndPad为true时：
+
   $$
   permutedTokensGradOut[outIndex[i]] = unpermutedTokensGrad[permuteTokenId[i]]
+  $$
+
+    - dropAndPad为false时：
+
+  $$
+  permutedTokensGradOut[outIndex[i]] = unpermutedTokensGrad[\lfloor i / TopK \rfloor]
   $$
 
   1. hidden_size指unpermutedTokensGrad的第1维大小。

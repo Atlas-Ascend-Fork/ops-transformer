@@ -72,8 +72,16 @@
 
     (2) probs is None:
 
+    - When dropAndPad is true:
+
   $$
   permutedTokensGradOut[outIndex[i]] = unpermutedTokensGrad[permuteTokenId[i]]
+  $$
+
+    - When dropAndPad is false:
+
+  $$
+  permutedTokensGradOut[outIndex[i]] = unpermutedTokensGrad[\lfloor i / TopK \rfloor]
   $$
 
   1. hidden_size refers to the size of the first dimension of unpermutedTokensGrad.
