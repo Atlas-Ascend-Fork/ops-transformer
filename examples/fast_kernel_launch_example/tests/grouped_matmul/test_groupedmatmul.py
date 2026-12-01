@@ -151,7 +151,7 @@ def test_grouped_matmul_operator(config, data_type):
     max_diff = torch.max(abs_diff).item()
 
     assert max_diff < EPS, (
-        f"Grouped matmul failed for config {config}, dtype {dtype}. "
+        f"Grouped matmul failed for config {config}, dtype {data_type}. "
         f"Max diff: {max_diff:.6f}, threshold: {EPS:.6f}"
     )
 
