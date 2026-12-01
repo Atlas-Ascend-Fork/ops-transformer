@@ -23,10 +23,10 @@ extern "C" {
  * 算子功能：实现quant grouped matmul + alltoallv 融合计算
  * @brief aclnnGroupedMatMulAlltoAllv的第一段接口，根据具体的计算流程，计算workspace大小。
  * @domain aclnn_ops_infer
- * @param [in] gmmX: 计算输入，Tensor。该输入进行AllToAll通信，仅支持二维,
- * 数据格式支持ND，通信后结果作为GroupedMatMul计算的左矩阵    // GroupedMatMul计算的左矩阵输入
- * @param [in] gmmWeight: 计算输入，Tensor，类型需与gmmX保持一致，仅支持三维,
- * 数据格式支持ND，GroupedMatMul计算的右矩阵
+ * @param [in] gmmX: 计算输入，Tensor, 该输入作为GroupedMatMul计算的左矩阵，仅支持二维，
+ * 数据格式支持ND。
+ * @param [in] gmmWeight: 计算输入，Tensor，GroupedMatMul计算的右矩阵，仅支持三维,
+ * 数据格式支持ND。
  * @param [in] gmmXScale: 左矩阵的量化参数，数据类型为FLOAT32。
  * @param [in] gmmWeightScale: 右矩阵的量化参数，数据类型为FLOAT32。
  * @param [in] sendCountsTensorOptional: 可选入参，计算输入，Tensor，数据类型支持int32,
@@ -62,7 +62,7 @@ extern "C" {
  * 当任一分量为0时，该方向的量化分组值由接口根据输入shape推导；仅当量化参数
  * 输入均为2维及以上时groupSize取值有效，其他场景需传入0。
  * @param [in] group: 计算输入，str。ep通信域名称，专家并行的通信域，字符串长度要求(0,128)。
- * @param [in] epWorldSize: 计算输入，int。ep通信域size，支持4、8、16、32、64。
+ * @param [in] epWorldSize: 计算输入，int。ep通信域size，支持2、4、8、16、32、64、128、256。
  * @param [in] sendCounts:
  * 计算输入，表示发送给其他卡的token数，数据类型支持INT64，取值大小为e*epWorldSize，最大为256。输入类型需为list。
  * @param [in] recvCounts:
