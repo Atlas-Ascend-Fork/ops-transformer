@@ -164,8 +164,11 @@ PROCESS_FIFO="/tmp/process_fifo_$$"
 PROCESS_ERROR_FILE="/tmp/process_errors_$$"
 > "$PROCESS_ERROR_FILE"
 
-TARGET_KERNEL_DIR="$HOST_EXTRACT_DIR/${OPP_PREFIX}/built-in/op_impl/ai_core/tbe/kernel/$SOC/$PKG_NAME/"
-TARGET_CONFIG_DIR="$HOST_EXTRACT_DIR/${OPP_PREFIX}/built-in/op_impl/ai_core/tbe/kernel/config/$SOC/ops_transformer"
+KERNEL_PATH="${OPP_PREFIX}/built-in/op_impl/ai_core/tbe/kernel"
+TARGET_KERNEL_DIR="$HOST_EXTRACT_DIR/$KERNEL_PATH/$SOC/$PKG_NAME/"
+TARGET_CONFIG_DIR="$HOST_EXTRACT_DIR/$KERNEL_PATH/config/$SOC/ops_transformer"
+shard_dirs=()
+declare -A shard_names
 ensure_dir "$TARGET_KERNEL_DIR"
 ensure_dir "$TARGET_CONFIG_DIR"
 
@@ -176,17 +179,21 @@ if [[ ${#kernel_run_files[@]} -gt 0 ]]; then
     for ((i=1;i<=PARALLEL_EXTRACT_NUM;i++)); do echo >&8; done
 
     for runfile in "${kernel_run_files[@]}"; do
+        parent_dir=$(basename "$(dirname "$runfile")")
+        runfile_basename=$(basename "$runfile" .run)
+        base_name="kernel_${parent_dir}_${runfile_basename}"
+        # Keep the legacy merge order unless two inputs have the same name.
+        if [[ -n "${shard_names[$base_name]}" ]]; then
+            base_name+="~${#shard_dirs[@]}"
+        fi
+        shard_names[$base_name]=1
+        extract_dir="./$base_name"
+        shard_dirs+=("$extract_dir")
         read -u8
         {
             if [[ ! -x "$runfile" ]]; then
                 chmod +x "$runfile"
             fi
-
-            # 提取唯一标识：父目录名_文件序号
-            parent_dir=$(basename "$(dirname "$runfile")")
-            runfile_basename=$(basename "$runfile" .run)
-            base_name="kernel_${parent_dir}_${runfile_basename}"
-            extract_dir="./$base_name"
 
             log "Extracting and processing $runfile"
             "$runfile" --extract="$extract_dir" --noexec || {
@@ -203,9 +210,8 @@ if [[ ${#kernel_run_files[@]} -gt 0 ]]; then
                 exit 1
             fi
 
-            kernel_dir_name=$(basename "$full_path")
-            kernel_src_dir="$extract_dir/packages/vendors/$kernel_dir_name/op_impl/ai_core/tbe/kernel/${SOC}"
-            config_src_dir="$extract_dir/packages/vendors/$kernel_dir_name/op_impl/ai_core/tbe/kernel/config/${SOC}"
+            kernel_src_dir="$full_path/op_impl/ai_core/tbe/kernel/${SOC}"
+            config_src_dir="$full_path/op_impl/ai_core/tbe/kernel/config/${SOC}"
 
             [[ -d "$kernel_src_dir" && -d "$config_src_dir" ]] || { echo >&8; exit 0; }
 
@@ -257,143 +263,12 @@ merge_all_jsons() {
         [[ "$base" =~ ^(binary_info_config|relocatable_kernel_info_config)$ ]] && { script="$binary_script"; priority="first"; }
 
         log "  $base: $n files"
-        python3 "$script" --input-files "${files[@]}" --output-file "${TARGET_CONFIG_DIR}/${base}.json" --priority "$priority"
+        python3 "$script" --input-files "${files[@]}" --output-file "${TARGET_CONFIG_DIR}/${base}.json" --priority "$priority" || die "Failed to merge $base"
         rm -f "${files[@]}"
     done
 }
 
 merge_all_jsons "$MERGE_SCRIPT" "$MERGE_OPS_SCRIPT"
-
-# Check DSL keys against the original shards before cleaning up their files.
-python3 - "$SOC" "$TARGET_CONFIG_DIR" "${kernel_run_files[@]}" <<'PYTHON' || die "Failed to validate DSL binary configs"
-import json
-import re
-import sys
-from filecmp import cmp
-from fnmatch import fnmatchcase
-from pathlib import Path
-
-soc = sys.argv[1]
-config, *runs = map(Path, sys.argv[2:])
-summary = "binary_info_config.json"
-# Mode 2 is also used by ASC. OpKit keys end in a SHA-256 digest.
-pattern = re.compile(r"[A-Za-z][A-Za-z0-9]*/d=[0-9]+,p=[0-9]+/[0-9a-f]{64}")
-shards = {}
-
-
-def read(index):
-    return json.loads(index.read_text(encoding="utf-8"))
-
-
-def summaries(table):
-    return (
-        group
-        for group in table.values()
-        if isinstance(group, dict) and group.get("simplifiedKeyMode") == 2
-    )
-
-
-def unique(rows, index, seen, root=None):
-    result = []
-    for row in rows:
-        keys = row.get("simplifiedKey") if isinstance(row, dict) else None
-        keys = keys if isinstance(keys, list) else []
-        matching = [
-            key
-            for key in keys
-            if isinstance(key, str)
-            and (pattern.fullmatch(key) if root else key in shards)
-        ]
-        if not matching:
-            result.append(row)
-            continue
-        paths = [Path(row[field]) for field in ("binPath", "jsonPath")] if root else []
-        for path in paths:
-            if (
-                not path.parts
-                or path.parts[0] != soc
-                or ".." in path.parts
-                or not (root / path).is_file()
-            ):
-                sys.exit(
-                    f"{index}: invalid or missing DSL resource {path} for {matching[0]}"
-                )
-        # Keep the whole alias list in sync with the device description.
-        for key in matching:
-            if key not in seen:
-                continue
-            previous, other_index, other_root = seen[key]
-            if previous != row or any(
-                not cmp(other_root / p, root / p, shallow=False) for p in paths
-            ):
-                sys.exit(
-                    f"Conflicting DSL device key {key}: {other_index} {previous} and {index} {row}"
-                )
-            break
-        else:
-            seen.update(dict.fromkeys(matching, (row, index, root)))
-            result.append(row)
-    return result
-
-
-for run in runs:
-    vendors = Path(f"kernel_{run.parent.name}_{run.stem}/packages/vendors")
-    vendor = next(
-        (
-            path
-            for path in vendors.iterdir()
-            if fnmatchcase(path.name, "custom_*_transformer")
-            and path.is_dir()
-            and not path.is_symlink()
-        ),
-        None,
-    )
-    if vendor is None:
-        sys.exit(f"{run}: kernel_dir not found")
-    root = vendor / "op_impl/ai_core/tbe/kernel"
-    if not (root / soc).is_dir():
-        continue
-    index = root / "config" / soc / summary
-    if index.is_file():
-        for group in summaries(read(index)):
-            unique(group.get("binaryList", []), index, shards, root)
-
-if shards:
-    names = {
-        Path(row["jsonPath"]).parent.name + ".json" for row, _, _ in shards.values()
-    }
-    updates = {}
-    for name in sorted(names | {summary}):
-        index = config / name
-        if not index.is_file():
-            continue
-        table = read(index)
-        groups, field = (
-            (summaries(table), "binaryList")
-            if name == summary
-            else ([table], "binList")
-        )
-        for group in groups:
-            rows = group.get(field, [])
-            normalized = unique(rows, index, {})
-            if len(normalized) != len(rows):
-                group[field] = normalized
-                updates[index] = table
-    for index, table in updates.items():
-        index.write_text(json.dumps(table, indent=2) + "\n", encoding="utf-8")
-PYTHON
-
-# 7. 清理解压目录
-for runfile in "${kernel_run_files[@]}"; do
-    [[ -f "$runfile" ]] || continue
-    parent_dir=$(basename "$(dirname "$runfile")")
-    runfile_basename=$(basename "$runfile" .run)
-    base_name="kernel_${parent_dir}_${runfile_basename}"
-    extract_dir="./$base_name"
-    if [[ -d "$extract_dir" ]]; then
-        rm -rf "$extract_dir"
-    fi
-done
 
 filelist_src_path="$HOST_EXTRACT_DIR/share/info/ops_transformer/script/filelist.csv"
 rm -f "$filelist_src_path"
@@ -404,6 +279,23 @@ cp -rf "$HOST_EXTRACT_DIR"/* "../$RUNFILE_TARGET_DIR"/ || \
     die "Failed to copy host content to makeself directory"
 
 log "Host content copied to $RUNFILE_TARGET_DIR"
+
+# Validate original DSL resources and the index that will be archived.
+kernel_roots=()
+for extract_dir in "${shard_dirs[@]}"; do
+    vendor_dir=$(find "$extract_dir/packages/vendors" -maxdepth 1 -type d -name 'custom_*_transformer' | head -n 1)
+    if [[ -n "$vendor_dir" && -d "$vendor_dir/op_impl/ai_core/tbe/kernel/$SOC" ]]; then
+        kernel_roots+=("$vendor_dir/op_impl/ai_core/tbe/kernel")
+    fi
+done
+python3 "${WORKDIR}/cmake/scripts/util/ascendc_ops_config.py" \
+    --normalize-delivery -p "../$RUNFILE_TARGET_DIR/$KERNEL_PATH" -s "$SOC" \
+    --shard-kernel-roots "${kernel_roots[@]}" || die "Failed to validate staged DSL binary configs"
+
+# 7. 清理解压目录
+for extract_dir in "${shard_dirs[@]}"; do
+    rm -rf -- "$extract_dir"
+done
 
 # 9. 执行打包脚本
 cd "../" || echo "Failed to go back to workdir"
