@@ -467,7 +467,7 @@ aclnnStatus aclnnGroupedMatmulV3(
 
       |groupType| x dtype     | x shape | weight dtype |weight shape| biasOptional dtype |biasOptional shape| scaleOptional dtype |scaleOptional shape| out dtype    |out shape|
       |:-------:|:-------:|:-------:|:-------:|:-------:| :------      | :------      |:-------       | :------ |:-------       | :------ |
-      |0|INT8     |(M,K)|INT8     |(g,K,N)/(g,N,K)|INT32/null    | (g,N)|UINT64/INT64  |(g,N)/null|INT8|(M,N)|
+      |0|INT8     |(M,K)|INT8     |(g,K,N)/(g,N,K)|INT32/null    | (g,N)/null|UINT64/INT64  |(g,N)|INT8|(M,N)|
 
   </details>
 
