@@ -338,6 +338,10 @@ inline bool DenseLightningIndexerKLLossGradMetadataCpuKernelArch35::GenMetadata(
     gradMetadataPtr->gradMetadata[optiling::REMAIN_CORE_PROCESS_NUM] = remainCoreProcessNum;
     gradMetadataPtr->gradMetadata[optiling::REMAIN_CORE_NUM] = remainCoreNum;
     gradMetadataPtr->gradMetadata[optiling::USED_CORE_NUM] = usedCoreNum;
+    auto* metadataData = static_cast<optiling::DLIKG_METADATA_T*>(metadata_->GetData());
+    for (uint32_t i = optiling::USED_CORE_NUM + 1; i < optiling::DLIKG_METADATA_SIZE; ++i) {
+        metadataData[i] = 0;
+    }
     return true;
 }
 

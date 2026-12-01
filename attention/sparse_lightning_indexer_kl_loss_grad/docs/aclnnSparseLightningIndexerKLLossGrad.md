@@ -193,6 +193,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGrad(
                 <td>
                     <ul>
                         <li>每行有效值排列在前，无效值排列在后；有效key下标从最后一维第0列开始连续存放，无效位置仅在尾部填充-1。</li>
+                        <li>同一行（最后一维）内的有效key下标不得重复，尾部填充的-1可以重复。</li>
                         <li>不支持空Tensor。</li>
                     </ul>
                 </td>
@@ -479,6 +480,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGrad(
   - seqUsedQOptional、seqUsedKOptional存在时，每个值必须大于等于0，且不得超过对应batch的分配长度。BSND的分配长度分别为S1、S2；TND中须满足0 <= seqUsedQOptional[b] <= cuSeqLensQOptional[b+1] - cuSeqLensQOptional[b]、0 <= seqUsedKOptional[b] <= cuSeqLensKOptional[b+1] - cuSeqLensKOptional[b]。
   - cmpResidualKOptional存在时，每个值必须满足0 <= cmpResidualKOptional[b] < cmpRatio。
   - sparseIndices的值必须为-1，或满足0 <= index < 当前batch的有效key个数。有效key个数为seqUsedKOptional[b]（传入时），否则为S2（BSND）或cuSeqLensKOptional[b+1] - cuSeqLensKOptional[b]（TND）。下标为当前batch内的局部下标。每行有效key下标从最后一维第0列开始连续存放，无效位置仅在尾部使用-1填充，不支持在有效位置之前或之间填充-1。
+  - sparseIndices同一行（最后一维）内的有效key下标不得重复，尾部填充的-1可以重复。
   - attnSoftmaxL1Norm的无效top-k位置建议置零，并与sparseIndices的有效位置保持一致。
 
     <table style="undefined;table-layout: fixed; width: 942px">

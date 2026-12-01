@@ -473,13 +473,8 @@ aclnnStatus aclnnDenseLightningIndexerKLLossGradMetadata(
         <td>主算子实际使用的cube core数量。</td>
         </tr>
         <tr>
-        <td>maxSeqK</td>
-        <td>5</td>
-        <td>key的最大sequence length。</td>
-        </tr>
-        <tr>
         <td>reserved</td>
-        <td>6-63</td>
+        <td>5-63</td>
         <td>预留字段，当前置0。</td>
         </tr>
     </tbody>
@@ -511,16 +506,15 @@ aclnnStatus aclnnDenseLightningIndexerKLLossGradMetadata(
         }                                           \
     } while (0)
 
-constexpr uint32_t DLI_METADATA_MAX_CORE_NUM = 25;
-constexpr uint32_t DLI_METADATA_HEADER_SIZE = 8;
 constexpr uint32_t DLI_METADATA_SIZE = 64;
 
 struct DliGradKLLossMetaData {
-    int32_t coreNum;
     int32_t totalSize;
-    int32_t splitFactorSize;
-    int32_t reserved[DLI_METADATA_HEADER_SIZE - 3];
-    int32_t bS1Index[DLI_METADATA_MAX_CORE_NUM];
+    int32_t formerCoreSize;
+    int32_t remainCoreSize;
+    int32_t remainCoreNum;
+    int32_t usedCoreNum;
+    int32_t reserved[DLI_METADATA_SIZE - 5];
 };
 
 struct ScopeGuard
@@ -695,12 +689,11 @@ aclnnStatus CreateArgs(const ArgScenario &scenario, ArgContext &context)
 
 void PrintMetadata(const DliGradKLLossMetaData &metadata)
 {
-    printf("coreNum          : %d\n", metadata.coreNum);
-    printf("totalSize        : %d\n", metadata.totalSize);
-    printf("splitFactorSize  : %d\n", metadata.splitFactorSize);
-    for (uint32_t i = 0; i < std::min<uint32_t>(metadata.coreNum, DLI_METADATA_MAX_CORE_NUM); ++i) {
-        printf("bS1Index[%u]      : %d\n", i, metadata.bS1Index[i]);
-    }
+    printf("totalSize       : %d\n", metadata.totalSize);
+    printf("formerCoreSize  : %d\n", metadata.formerCoreSize);
+    printf("remainCoreSize  : %d\n", metadata.remainCoreSize);
+    printf("remainCoreNum   : %d\n", metadata.remainCoreNum);
+    printf("usedCoreNum     : %d\n", metadata.usedCoreNum);
 }
 
 int main() {
