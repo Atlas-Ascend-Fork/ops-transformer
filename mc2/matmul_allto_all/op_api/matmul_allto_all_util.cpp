@@ -20,6 +20,7 @@
 #include "opdev/op_executor.h"
 #include "opdev/op_log.h"
 #include "mc2_log_compat.h"
+#include "common/op_api/mc2_aclnn_util.h"
 #include "opdev/platform.h"
 #include "op_host/util/op_const_def.h"
 #include "common/utils/hccl_util.h"
@@ -305,5 +306,34 @@ aclTensor* TransX2Tensor(const aclTensor* x2)
     aclFormat format = aclFormat::ACL_FORMAT_ND;
     return aclCreateTensor(viewDim.data(), viewShapeDimNum, dataType, stride.data(), offset, format, storageDim.data(),
                            storageShapeDimNum, x2->GetTensor()->GetAddr());
+}
+
+// 处理x2物理排布不连续：David架构转连续并置transposeX2，非David架构要求连续
+aclnnStatus HandleNonContiguousX2(const char* opName, const aclTensor* x2, bool isDavidArch, bool& transposeX2,
+                                  const aclTensor*& transX2)
+{
+    if (isDavidArch) {
+        bool notContiguous = IsTransposeLastTwoDims(x2);
+        OP_LOGI("The notContiguous is: %d, and transposeX2 is: %d", notContiguous, transposeX2);
+        if (notContiguous && transposeX2) {
+            OP_LOGE_FOR_INVALID_VALUE(opName, "x2", "non-contiguous and transposed", "contiguous or not transposed");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (notContiguous) {
+            transposeX2 = true;
+            transX2 = TransX2Tensor(x2);
+            if (transX2 == nullptr) {
+                return ACLNN_ERR_INNER_NULLPTR;
+            }
+            OP_LOGD("X2 is a non-contiguous tensor. The original dim0 is %ld, and dim1 is %ld. "
+                    "After processing, transX2 dim0 is %ld, and dim1 is %ld.",
+                    x2->GetViewShape().GetDim(0), x2->GetViewShape().GetDim(1), transX2->GetViewShape().GetDim(0),
+                    transX2->GetViewShape().GetDim(1));
+        }
+    } else if (!MC2Aclnn::IsTensorContiguous(x2)) {
+        OP_LOGE_FOR_INVALID_VALUE(opName, "x2", "non-contiguous", "contiguous");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    return ACLNN_SUCCESS;
 }
 } // namespace matmul_allto_all_check

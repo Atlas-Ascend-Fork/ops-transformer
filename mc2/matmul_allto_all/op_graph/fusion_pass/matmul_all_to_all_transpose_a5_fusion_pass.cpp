@@ -32,12 +32,12 @@ const int64_t MMALL2ALL_CAPTURE_IDX = 0l;
 const int64_t TRANSPOSE_CAPTURE_IDX = 1l;
 const int64_t TRANSPOSE_PERM_IDX = 1l;
 const int64_t X2_INPUT_IDX = 1l; // IR: x1 / x2 / ...
-const size_t INPUT_NUM_NO_BIAS = 4;
-const size_t INPUT_NUM_HAS_BIAS = 5;
-const size_t ONE_DIM_SIZE = 1;
 const size_t PERM_SIZE_ONE = 1;
 const size_t PERM_SIZE_TWO = 2;
 const size_t PERM_SIZE_THREE = 3;
+const size_t INPUT_NUM_NO_BIAS = 4;
+const size_t INPUT_NUM_HAS_BIAS = 5;
+const size_t ONE_DIM_SIZE = 1;
 // Pattern 中 Bitcast 的 type 仅占位；默认 matcher 不校验 IR attr，Replacement 用真实 MC2 输入 dtype
 const ge::DataType BITCAST_PATTERN_DTYPE = ge::DT_HIFLOAT8;
 
@@ -186,7 +186,6 @@ static bool GetTransposePerm(const ge::GNode& transposeNode, std::vector<int64_t
         return false;
     }
 
-    ge::DataType permDType = permDesc.GetDataType();
     uint8_t* permData = permTensor.GetData();
     if (permData == nullptr) {
         OPS_LOG_D(FUSION_PASS_NAME.c_str(), "Transpose permutation data is nullptr.");
@@ -194,17 +193,18 @@ static bool GetTransposePerm(const ge::GNode& transposeNode, std::vector<int64_t
     }
 
     size_t size = 0;
-    if (permDType == ge::DT_INT32) {
-        size = permTensor.GetSize() / sizeof(int32_t);
-        const int32_t* permInt32 = static_cast<int32_t*>(static_cast<void*>(permData));
-        for (size_t i = 0; i < size; ++i) {
-            permValue.emplace_back(static_cast<int64_t>(permInt32[i]));
-        }
-    } else if (permDType == ge::DT_INT64) {
+    ge::DataType permDType = permDesc.GetDataType();
+    if (permDType == ge::DT_INT64) {
         size = permTensor.GetSize() / sizeof(int64_t);
         const int64_t* permInt64 = static_cast<int64_t*>(static_cast<void*>(permData));
         for (size_t i = 0; i < size; ++i) {
             permValue.emplace_back(permInt64[i]);
+        }
+    } else if (permDType == ge::DT_INT32) {
+        size = permTensor.GetSize() / sizeof(int32_t);
+        const int32_t* permInt32 = static_cast<int32_t*>(static_cast<void*>(permData));
+        for (size_t i = 0; i < size; ++i) {
+            permValue.emplace_back(static_cast<int64_t>(permInt32[i]));
         }
     } else {
         OPS_LOG_D(FUSION_PASS_NAME.c_str(), "Transpose permutation dtype must be int32 or int64.");
@@ -234,8 +234,8 @@ static bool IsTransposePermValid(const std::unique_ptr<ge::fusion::MatchResult>&
     }
 
     // x2 路径：最后两维必须互换，即 2维 [1,0] / 3维 [0,2,1]
-    if ((permValue[permSize - PERM_SIZE_ONE] != static_cast<int64_t>(permSize - PERM_SIZE_TWO)) ||
-        (permValue[permSize - PERM_SIZE_TWO] != static_cast<int64_t>(permSize - PERM_SIZE_ONE))) {
+    if ((permValue[permSize - PERM_SIZE_TWO] != static_cast<int64_t>(permSize - PERM_SIZE_ONE)) ||
+        (permValue[permSize - PERM_SIZE_ONE] != static_cast<int64_t>(permSize - PERM_SIZE_TWO))) {
         OPS_LOG_D(FUSION_PASS_NAME.c_str(), "Transpose permutation last 2 dims must be swapped.");
         return false;
     }
@@ -246,8 +246,8 @@ static bool CollectSubgraphInputsInfo(const std::vector<ge::fusion::SubgraphInpu
                                       std::vector<ge::Shape>& inputShapes, std::vector<ge::DataType>& inputDTypes,
                                       std::vector<ge::Format>& inputFormats)
 {
-    inputShapes.clear();
     inputDTypes.clear();
+    inputShapes.clear();
     inputFormats.clear();
     for (const auto& subGraphInput : subGraphInputs) {
         auto matchNodes = subGraphInput.GetAllInputs();
@@ -261,18 +261,19 @@ static bool CollectSubgraphInputsInfo(const std::vector<ge::fusion::SubgraphInpu
             OPS_LOG_E(FUSION_PASS_NAME.c_str(), "CollectSubgraphInputsInfo: GetInputDesc failed.");
             return false;
         }
-        inputShapes.emplace_back(tmpDesc.GetShape());
         inputDTypes.emplace_back(tmpDesc.GetDataType());
+        inputShapes.emplace_back(tmpDesc.GetShape());
         inputFormats.emplace_back(tmpDesc.GetOriginFormat());
     }
     return true;
 }
+
 static bool CreateReplaceGraphInputs(ReplaceGraphInputs& inputs, ge::es::EsGraphBuilder& replaceGraphBuilder,
                                      const std::vector<ge::fusion::SubgraphInput>& subgraphInputs,
                                      const std::string& patternNameStr)
 {
-    std::vector<ge::Shape> inputShapes;
     std::vector<ge::DataType> inputDTypes;
+    std::vector<ge::Shape> inputShapes;
     std::vector<ge::Format> inputFormats;
     if (!CollectSubgraphInputsInfo(subgraphInputs, inputShapes, inputDTypes, inputFormats)) {
         OPS_LOG_E(FUSION_PASS_NAME.c_str(), "CollectSubgraphInputsInfo failed in CreateReplaceGraphInputs.");
@@ -307,11 +308,12 @@ static bool CreateReplaceGraphInputs(ReplaceGraphInputs& inputs, ge::es::EsGraph
     ++inputIdx;
     inputs.rX2Scale = replaceGraphBuilder.CreateInput(inputIdx, "x2_scale", inputDTypes[inputIdx],
                                                       inputFormats[inputIdx], inputShapes[inputIdx].GetDims());
-    inputs.rCommScale = nullptr;
     inputs.rX1Offset = nullptr;
     inputs.rX2Offset = nullptr;
+    inputs.rCommScale = nullptr;
     return true;
 }
+
 // 吸掉 Transpose，保留 Bitcast，dtype 取自原 MC2 该口输入
 static ge::es::EsTensorHolder MaybeKeepBitcast(const ge::GNode& mc2Node, int64_t inputIdx,
                                                const ge::es::EsTensorHolder& x, bool keepBitcast)
@@ -328,30 +330,10 @@ static ge::es::EsTensorHolder MaybeKeepBitcast(const ge::GNode& mc2Node, int64_t
     return ge::es::Bitcast(x, inDesc.GetDataType());
 }
 
-static ge::fusion::GraphUniqPtr BuildReplaceGraph(const std::vector<ge::fusion::SubgraphInput>& subgraphInputs,
-                                                  const std::unique_ptr<ge::fusion::MatchResult>& matchResult)
+static ge::fusion::GraphUniqPtr BuildReplaceGraphNode(ge::es::EsGraphBuilder& replaceGraphBuilder,
+                                                      const ReplaceGraphInputs& inputTensors, bool keepX2Bitcast,
+                                                      const ge::GNode& mc2Node)
 {
-    auto replaceGraphBuilder = ge::es::EsGraphBuilder("replacement");
-
-    std::string patternNameStr;
-    if (!ops::GetPatternNameStr(matchResult, patternNameStr, FUSION_PASS_NAME.c_str())) {
-        OPS_LOG_E(FUSION_PASS_NAME.c_str(), "Get pattern graph name failed in BuildReplaceGraph.");
-        return nullptr;
-    }
-
-    ReplaceGraphInputs inputTensors;
-    if (!CreateReplaceGraphInputs(inputTensors, replaceGraphBuilder, subgraphInputs, patternNameStr)) {
-        OPS_LOG_E(FUSION_PASS_NAME.c_str(), "CreateReplaceGraphInputs failed.");
-        return nullptr;
-    }
-
-    ge::GNode mc2Node;
-    if (!ops::GetCapturedMc2Node(matchResult, mc2Node, MMALL2ALL_CAPTURE_IDX, FUSION_PASS_NAME.c_str(),
-                                 "Capture MatmulAlltoAll node failed.")) {
-        return nullptr;
-    }
-
-    const bool keepX2Bitcast = patternNameStr.find(PATTERN_BITCAST) != std::string::npos;
     auto x2In = MaybeKeepBitcast(mc2Node, X2_INPUT_IDX, inputTensors.rX2, keepX2Bitcast);
 
     ge::AscendString group;
@@ -412,6 +394,33 @@ static ge::fusion::GraphUniqPtr BuildReplaceGraph(const std::vector<ge::fusion::
     return replaceGraphBuilder.BuildAndReset({mc2});
 }
 
+static ge::fusion::GraphUniqPtr BuildReplaceGraph(const std::vector<ge::fusion::SubgraphInput>& subgraphInputs,
+                                                  const std::unique_ptr<ge::fusion::MatchResult>& matchResult)
+{
+    auto replaceGraphBuilder = ge::es::EsGraphBuilder("replacement");
+
+    std::string patternNameStr;
+    if (!ops::GetPatternNameStr(matchResult, patternNameStr, FUSION_PASS_NAME.c_str())) {
+        OPS_LOG_E(FUSION_PASS_NAME.c_str(), "Get pattern graph name failed in BuildReplaceGraph.");
+        return nullptr;
+    }
+
+    ReplaceGraphInputs inputTensors;
+    if (!CreateReplaceGraphInputs(inputTensors, replaceGraphBuilder, subgraphInputs, patternNameStr)) {
+        OPS_LOG_E(FUSION_PASS_NAME.c_str(), "CreateReplaceGraphInputs failed.");
+        return nullptr;
+    }
+
+    ge::GNode mc2Node;
+    if (!ops::GetCapturedMc2Node(matchResult, mc2Node, MMALL2ALL_CAPTURE_IDX, FUSION_PASS_NAME.c_str(),
+                                 "Capture MatmulAlltoAll node failed.")) {
+        return nullptr;
+    }
+
+    const bool keepX2Bitcast = patternNameStr.find(PATTERN_BITCAST) != std::string::npos;
+    return BuildReplaceGraphNode(replaceGraphBuilder, inputTensors, keepX2Bitcast, mc2Node);
+}
+
 static bool InferShapeReplaceGraph(const ge::fusion::GraphUniqPtr& replaceGraph,
                                    const std::vector<ge::fusion::SubgraphInput>& subgraphInputs)
 {
@@ -422,8 +431,8 @@ static bool InferShapeReplaceGraph(const ge::fusion::GraphUniqPtr& replaceGraph,
             OPS_LOG_D(FUSION_PASS_NAME.c_str(), "InferShapeReplaceGraph: matchNodes is empty.");
             continue;
         }
-        auto matchNode = matchNodes.at(0);
         ge::TensorDesc tmpDesc;
+        auto matchNode = matchNodes.at(0);
         if (matchNode.node.GetInputDesc(matchNode.index, tmpDesc) != ge::GRAPH_SUCCESS) {
             OPS_LOG_D(FUSION_PASS_NAME.c_str(), "GetInputDesc failed.");
             continue;
@@ -480,11 +489,11 @@ bool MatmulAllToAllTransposeA5FusionPass::MeetRequirements(const std::unique_ptr
         return false;
     }
 
-    if (!IsMXQuantMode(matchResult)) {
+    if (!IsTransposePermValid(matchResult)) {
         return false;
     }
 
-    if (!IsTransposePermValid(matchResult)) {
+    if (!IsMXQuantMode(matchResult)) {
         return false;
     }
 

@@ -223,8 +223,8 @@ static bool IsContain(const std::vector<uint32_t>& list, uint32_t value)
  * @param opName  算子名称
  * @return ge::graphStatus
  */
-ge::graphStatus AllToAllMxQuantMatmulTilingBase::CheckMxQuantTensorDataType(const gert::TilingContext* context,
-                                                                            const char* opName)
+ge::graphStatus AllToAllMxQuantMatmulTilingBase::CheckX1X2DataType(const gert::TilingContext* context,
+                                                                   const char* opName)
 {
     // 获取并校验输入张量描述符
     auto x1TensorDesc = context->GetInputDesc(INPUT_X1_INDEX);
@@ -235,8 +235,6 @@ ge::graphStatus AllToAllMxQuantMatmulTilingBase::CheckMxQuantTensorDataType(cons
     ge::DataType x1Dtype = x1TensorDesc->GetDataType();
     ge::DataType x2Dtype = x2TensorDesc->GetDataType();
     const std::vector<uint32_t> MX_QUANT_X_DTYPE_LIST = {ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E5M2, ge::DT_FLOAT4_E2M1};
-    const std::vector<uint32_t> MX_QUANT_Y_DTYPE_LIST = {ge::DT_FLOAT16, ge::DT_BF16, ge::DT_FLOAT};
-    const std::vector<uint32_t> HIF4_QUANT_Y_DTYPE_LIST = {ge::DT_FLOAT16, ge::DT_BF16};
     // HiF4 量化场景: x1/x2 必须均为 DT_HIFLOAT4; MX 量化场景不允许出现 hifloat4
     if (!isHiF4_) {
         OP_TILING_CHECK(!IsContain(MX_QUANT_X_DTYPE_LIST, x1Dtype),
@@ -261,19 +259,22 @@ ge::graphStatus AllToAllMxQuantMatmulTilingBase::CheckMxQuantTensorDataType(cons
                                                   "The dtype of x2 must be hifloat4 in HIFLOAT4 quant mode."),
             return ge::GRAPH_FAILED);
     }
-    // 校验 bias 数据类型（如果存在）; HiF4 量化场景不支持 bias，仅允许为 None
-    auto biasTensorDesc = context->GetOptionalInputDesc(INPUT_BIAS_INDEX);
-    if (biasTensorDesc != nullptr) {
+    if (x1Dtype == ge::DT_FLOAT4_E2M1 || x2Dtype == ge::DT_FLOAT4_E2M1) {
+        isMxFp4_ = true;
+        matmulQuantType_ = QuantType::MXFP4_QUANT;
         OP_TILING_CHECK(
-            isHiF4_,
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "bias", "In HIFLOAT4 quant mode, bias must be None"),
+            (x1Dtype != x2Dtype),
+            OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+                opName, "x1 and x2", (Ops::Base::ToString(x1Dtype) + " and " + Ops::Base::ToString(x2Dtype)).c_str(),
+                "If mxfp4 quant mode is used, the dtypes of x1 and x2 must be float4_e2m1."),
             return ge::GRAPH_FAILED);
-        ge::DataType biasDtype = biasTensorDesc->GetDataType();
-        OP_TILING_CHECK((biasDtype != ge::DT_FLOAT),
-                        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, "bias", Ops::Base::ToString(biasDtype).c_str(),
-                                                              "The dtype of bias must be FLOAT."),
-                        return ge::GRAPH_FAILED);
     }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AllToAllMxQuantMatmulTilingBase::CheckScaleDataType(const gert::TilingContext* context,
+                                                                    const char* opName)
+{
     auto x1ScaleTensorDesc = context->GetOptionalInputDesc(INPUT_X1_SCALE_INDEX);
     OP_TILING_CHECK((x1ScaleTensorDesc == nullptr), OP_LOGE_WITH_INVALID_INPUT(opName, "x1Scale"),
                     return ge::GRAPH_FAILED);
@@ -295,10 +296,37 @@ ge::graphStatus AllToAllMxQuantMatmulTilingBase::CheckMxQuantTensorDataType(cons
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, "x2Scale", Ops::Base::ToString(x2scaleDtype).c_str(),
                                               std::string("The dtype of x2Scale must be ") + expectScaleDtypeStr + "."),
         return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AllToAllMxQuantMatmulTilingBase::CheckMxQuantTensorDataType(const gert::TilingContext* context,
+                                                                            const char* opName)
+{
+    if (CheckX1X2DataType(context, opName) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    // 校验 bias 数据类型（如果存在）; HiF4 量化场景不支持 bias，仅允许为 None
+    auto biasTensorDesc = context->GetOptionalInputDesc(INPUT_BIAS_INDEX);
+    if (biasTensorDesc != nullptr) {
+        OP_TILING_CHECK(
+            isHiF4_,
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "bias", "In HIFLOAT4 quant mode, bias must be None"),
+            return ge::GRAPH_FAILED);
+        ge::DataType biasDtype = biasTensorDesc->GetDataType();
+        OP_TILING_CHECK((biasDtype != ge::DT_FLOAT),
+                        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, "bias", Ops::Base::ToString(biasDtype).c_str(),
+                                                              "The dtype of bias must be FLOAT."),
+                        return ge::GRAPH_FAILED);
+    }
+    if (CheckScaleDataType(context, opName) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     // 校验输出张量数据类型
     auto yDesc = context->GetOutputDesc(OUTPUT_Y_INDEX);
     OP_TILING_CHECK((yDesc == nullptr), OP_LOGE_WITH_INVALID_INPUT(opName, "y"), return ge::GRAPH_FAILED);
     ge::DataType yDtype = yDesc->GetDataType();
+    const std::vector<uint32_t> MX_QUANT_Y_DTYPE_LIST = {ge::DT_FLOAT16, ge::DT_BF16, ge::DT_FLOAT};
+    const std::vector<uint32_t> HIF4_QUANT_Y_DTYPE_LIST = {ge::DT_FLOAT16, ge::DT_BF16};
     if (!isHiF4_) {
         OP_TILING_CHECK(!IsContain(MX_QUANT_Y_DTYPE_LIST, yDtype),
                         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
@@ -311,16 +339,6 @@ ge::graphStatus AllToAllMxQuantMatmulTilingBase::CheckMxQuantTensorDataType(cons
             !IsContain(HIF4_QUANT_Y_DTYPE_LIST, yDtype),
             OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, "y", Ops::Base::ToString(yDtype).c_str(),
                                                   "The dtype of y must be float16 or bfloat16 in HIFLOAT4 quant mode."),
-            return ge::GRAPH_FAILED);
-    }
-    if (x1Dtype == ge::DT_FLOAT4_E2M1 || x2Dtype == ge::DT_FLOAT4_E2M1) {
-        isMxFp4_ = true;
-        matmulQuantType_ = QuantType::MXFP4_QUANT;
-        OP_TILING_CHECK(
-            (x1Dtype != x2Dtype),
-            OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
-                opName, "x1 and x2", (Ops::Base::ToString(x1Dtype) + " and " + Ops::Base::ToString(x2Dtype)).c_str(),
-                "If mxfp4 quant mode is used, the dtypes of x1 and x2 must be float4_e2m1."),
             return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
@@ -978,44 +996,52 @@ void AllToAllMxQuantMatmulTilingBase::PrintAlltoAllMxQuantMatmulTilingData(Allto
  *
  * @return ge::graphStatus
  */
+ge::graphStatus AllToAllMxQuantMatmulTilingBase::PostTilingForHcomm()
+{
+    const size_t tilingBufCap = context_->GetRawTilingData()->GetCapacity();
+    // hcomm 路径: 输出 HcommQuantTilingData
+    SetHcommTilingInfo(hcommTilingData_);
+    Apace::HcommQuantTilingData* outTilingData = context_->GetTilingData<Apace::HcommQuantTilingData>();
+#if MC2_DFX_ENABLE
+    hcommTilingData_.dumpInfo.workspaceLayout = workspaceLayout_;
+#endif
+    OP_TILING_CHECK((outTilingData == nullptr), OP_LOGE(opName_, "Fail to get hcomm tiling data from context"),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK((tilingBufCap < sizeof(hcommTilingData_)),
+                    OP_LOGE(opName_, "TilingBuffer capacity is too small, capacity = %zu, need = %zu.", tilingBufCap,
+                            sizeof(hcommTilingData_)),
+                    return ge::GRAPH_FAILED);
+    errno_t ret = memcpy_s(outTilingData, tilingBufCap, &hcommTilingData_, sizeof(hcommTilingData_));
+    if (ret != EOK) {
+        OP_LOGE(opName_, "AlltoAllMxQuantMatmul postTiling: memcpy_s hcomm tiling data failed, ret=%d.", ret);
+        return ge::GRAPH_FAILED;
+    }
+    OP_LOGD(opName_, "Final hcomm tiling data size=%zu, context capacity size=%zu, rankDim=%u.",
+            sizeof(Apace::HcommQuantTilingData), context_->GetRawTilingData()->GetCapacity(), hcommTilingData_.rankDim);
+    const size_t registeredMaxTilingSize = sizeof(AlltoAllQuantMatmulTilingData);
+    if (tilingBufCap >= registeredMaxTilingSize && registeredMaxTilingSize > sizeof(hcommTilingData_)) {
+        errno_t zeroRet =
+            memset_s(reinterpret_cast<uint8_t*>(outTilingData) + sizeof(hcommTilingData_),
+                     tilingBufCap - sizeof(hcommTilingData_), 0, registeredMaxTilingSize - sizeof(hcommTilingData_));
+        if (zeroRet != EOK) {
+            OP_LOGE(opName_, "AlltoAllMxQuantMatmul postTiling: memset_s hcomm tiling padding failed, ret=%d.",
+                    zeroRet);
+            return ge::GRAPH_FAILED;
+        }
+        context_->GetRawTilingData()->SetDataSize(registeredMaxTilingSize);
+    } else {
+        context_->GetRawTilingData()->SetDataSize(sizeof(Apace::HcommQuantTilingData));
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus AllToAllMxQuantMatmulTilingBase::PostTiling()
 {
     context_->SetScheduleMode(1);
     size_t tilingBufCap = context_->GetRawTilingData()->GetCapacity();
     if (usingApaceImpl_) {
-        // hcomm 路径: 输出 HcommQuantTilingData
-        SetHcommTilingInfo(hcommTilingData_);
-        Apace::HcommQuantTilingData* outTilingData = context_->GetTilingData<Apace::HcommQuantTilingData>();
-#if MC2_DFX_ENABLE
-        hcommTilingData_.dumpInfo.workspaceLayout = workspaceLayout_;
-#endif
-        OP_TILING_CHECK((outTilingData == nullptr), OP_LOGE(opName_, "Fail to get hcomm tiling data from context"),
-                        return ge::GRAPH_FAILED);
-        OP_TILING_CHECK((tilingBufCap < sizeof(hcommTilingData_)),
-                        OP_LOGE(opName_, "TilingBuffer capacity is too small, capacity = %zu, need = %zu.",
-                                tilingBufCap, sizeof(hcommTilingData_)),
-                        return ge::GRAPH_FAILED);
-        errno_t ret = memcpy_s(outTilingData, tilingBufCap, &hcommTilingData_, sizeof(hcommTilingData_));
-        if (ret != EOK) {
-            OP_LOGE(opName_, "AlltoAllMxQuantMatmul postTiling: memcpy_s hcomm tiling data failed, ret=%d.", ret);
+        if (PostTilingForHcomm() != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
-        }
-        OP_LOGD(opName_, "Final hcomm tiling data size=%zu, context capacity size=%zu, rankDim=%u.",
-                sizeof(Apace::HcommQuantTilingData), context_->GetRawTilingData()->GetCapacity(),
-                hcommTilingData_.rankDim);
-        const size_t registeredMaxTilingSize = sizeof(AlltoAllQuantMatmulTilingData);
-        if (tilingBufCap >= registeredMaxTilingSize && registeredMaxTilingSize > sizeof(hcommTilingData_)) {
-            errno_t zeroRet = memset_s(reinterpret_cast<uint8_t*>(outTilingData) + sizeof(hcommTilingData_),
-                                       tilingBufCap - sizeof(hcommTilingData_), 0,
-                                       registeredMaxTilingSize - sizeof(hcommTilingData_));
-            if (zeroRet != EOK) {
-                OP_LOGE(opName_, "AlltoAllMxQuantMatmul postTiling: memset_s hcomm tiling padding failed, ret=%d.",
-                        zeroRet);
-                return ge::GRAPH_FAILED;
-            }
-            context_->GetRawTilingData()->SetDataSize(registeredMaxTilingSize);
-        } else {
-            context_->GetRawTilingData()->SetDataSize(sizeof(Apace::HcommQuantTilingData));
         }
     } else {
         // arch35 主线路径: 输出 AlltoAllQuantMatmulTilingData

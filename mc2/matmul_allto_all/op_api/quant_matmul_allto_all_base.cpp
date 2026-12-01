@@ -594,34 +594,10 @@ aclnnStatus aclnnQuantMatmulAlltoAllBaseGetWorkspaceSize(
     // 处理非连续Tensor，目前只有支持转置的x2涉及该处理
     aclnnStatus checkX2Ret = CheckX2Valid("quant_matmul_allto_all", x2);
     CHECK_RET(checkX2Ret == ACLNN_SUCCESS, checkX2Ret); // 先检查x2是否合法，避免非法操作
-    auto transX2 = x2;                                  // 复制一个x2
-    if (IsDavidArch()) {                                // 只有当非连续时，才会涉及到转连续等情况
-        bool notContiguous =
-            IsTransposeLastTwoDims(x2); // notContiguous标识x2是否是非连续的，通常在pytorch经过.t()会导致x2非连续
-        OP_LOGI("The notContiguous is: %d , and transposeX2 is: %d", notContiguous, transposeX2);
-        if (notContiguous && transposeX2) { // 当非连续和转置同时生效时，判断为错误用法，直接报错
-            OP_LOGE_FOR_INVALID_VALUE("aclnnQuantMatmulAlltoAllBaseGetWorkspaceSize", "x2",
-                                      "non-contiguous and transposed", "contiguous or not transposed");
-            return ACLNN_ERR_PARAM_INVALID;
-        }
-        if (notContiguous) {
-            transposeX2 = true;
-            // 把非连续x2转成连续
-            transX2 = TransX2Tensor(x2);
-            CHECK_RET(transX2 != nullptr, ACLNN_ERR_INNER_NULLPTR);
-            OP_LOGD("X2 is a non-contiguous tensor. The original dim0 is %ld, and dim1 is %ld. "
-                    "After processing, transX2 dim0 is %ld, and dim1 is %ld.",
-                    x2->GetViewShape().GetDim(0), x2->GetViewShape().GetDim(1), transX2->GetViewShape().GetDim(0),
-                    transX2->GetViewShape().GetDim(1));
-        }
-    } else {
-        // 对于 A2 和 A3，非连续则报错
-        OP_API_CHECK(!MC2Aclnn::IsTensorContiguous(x2), {
-            OP_LOGE_FOR_INVALID_VALUE("aclnnQuantMatmulAlltoAllBaseGetWorkspaceSize", "x2", "non-contiguous",
-                                      "contiguous");
-            return ACLNN_ERR_PARAM_INVALID;
-        });
-    }
+    const aclTensor* transX2 = x2;                      // 复制一个x2
+    aclnnStatus x2Ret = matmul_allto_all_check::HandleNonContiguousX2("aclnnQuantMatmulAlltoAllBaseGetWorkspaceSize",
+                                                                      x2, IsDavidArch(), transposeX2, transX2);
+    CHECK_RET(x2Ret == ACLNN_SUCCESS, x2Ret);
     aclnnStatus retParam =
         CheckAndHandleParams(x1, transX2, biasOptional, x1Scale, x2Scale, group, commMode, alltoAllAxesOptional,
                              x1QuantMode, x2QuantMode, transposeX1, transposeX2, output);
