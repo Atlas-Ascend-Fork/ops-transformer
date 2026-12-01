@@ -68,13 +68,13 @@ struct AlltoAllvQuantGroupedMatMulV2ApiUtParam {
         this->mmXQuantMode = stoll(ReadMap(csvMap, "mmx_quant_mode"));
         this->mmWeightQuantMode = stoll(ReadMap(csvMap, "gmmx_quant_mode"));
         this->transGmmWeight = stol(ReadMap(csvMap, "trans_gmm_weight"));
-        this->transGmmWeight = stol(ReadMap(csvMap, "trans_mm_weight"));
+        this->transMmWeight = stol(ReadMap(csvMap, "trans_mm_weight"));
         this->permuteOutFlag = stol(ReadMap(csvMap, "permuteout_flag"));
         auto sendCountsShape = GetShapeArr(ReadMap(csvMap, "send_counts"));
         std::vector<int64_t> sendCountsList(sendCountsShape[0], sendCountsShape[1]);
         this->sendCounts = aclCreateIntArray(sendCountsList.data(), sendCountsList.size());
         auto recvCountsShape = GetShapeArr(ReadMap(csvMap, "recv_counts"));
-        std::vector<int64_t> recvCountsList(sendCountsShape[0], sendCountsShape[1]);
+        std::vector<int64_t> recvCountsList(recvCountsShape[0], recvCountsShape[1]);
         this->recvCounts = aclCreateIntArray(recvCountsList.data(), recvCountsList.size());
         this->commMode = ReadMap(csvMap, "comm_mode", "");
         this->soc = GetCaseSocVersion(csvMap, "soc");

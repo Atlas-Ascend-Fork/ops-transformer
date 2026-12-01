@@ -51,7 +51,7 @@ and should match that of mm_x; the format supports ND.
 float16 or bfloat16; the format supports ND.
 * @li mm_y: A matrix tensor of shape [BS, N2] containing result of matmul. The data type of elements supports float16 or
 bfloat16; the format supports ND.
-* @li permute_out: A matrix tensor of shape [BSK, H1] containing result of permutation if permute_out_flag == true. The
+* @li permute_out: A matrix tensor of shape [A, H1] containing result of permutation if permute_out_flag == true. The
 data type of elements supports float16 or bfloat16; the format supports ND.
 */
 REG_OP(AlltoAllvGroupedMatMul)
