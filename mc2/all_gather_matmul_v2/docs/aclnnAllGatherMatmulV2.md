@@ -72,7 +72,7 @@
         gatherOut=AllGather(x1)
         $$
 
-    - 情形4：如果x1和x2数据类型为FLOAT8_E4M3FN/FLOAT8_E5M2/FLOAT4_E2M1的mx量化场景，x1为(m, k)、x2非转置场景下为(k, n)，转置场景下为(n, k)，且x1Scale为(m, ceilDiv(k, 64), 2)、x2Scale非转置场景时(ceilDiv(k, 64), n, 2)，转置场景为(n, ceilDiv(k, 64), 2)，入参x1和x1Scale进行AllGather后，对x1、x2进行MatMul计算，然后进行dequant操作。
+    - 情形4：如果x1和x2数据类型为FLOAT8_E4M3FN/FLOAT8_E5M2/FLOAT4_E2M1的mx量化场景，x1为(m, k)、x2为(k, n)，转置场景下x2通过存储(n, k)连续、视图shape仍为(k, n)的两轴转置非连续Tensor表达，且x1Scale为(m, ceilDiv(k, 64), 2)、x2Scale非转置场景时(ceilDiv(k, 64), n, 2)，转置场景为(n, ceilDiv(k, 64), 2)，入参x1和x1Scale进行AllGather后，对x1、x2进行MatMul计算，然后进行dequant操作。
 
         $$
         output=\sum_{0}^{\left \lfloor \frac{k}{blockSize=32} \right \rfloor} (AllGather(x1)_{pr}@x2_{rq}*(AllGather(x1Scale)_{pr}*x2Scale_{rq}))
@@ -295,7 +295,7 @@ aclnnStatus aclnnAllGatherMatmulV2(
         <td>amaxOut (aclTensor*)</td>
         <td>输出</td>
         <td>MM计算的最大值结果，即公式中的amaxOut。</td>
-        <td>当前版本仅支持nullptr或空Tensor。</td>
+        <td>当前版本不返回实际amax值；x1为FLOAT16/BFLOAT16时仅支持传入nullptr，其余输入类型（FP8/HIFLOAT8/FLOAT4等量化场景）支持传入nullptr或空Tensor。</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>1</td>
@@ -388,6 +388,11 @@ aclnnStatus aclnnAllGatherMatmulV2(
     <tr>
         <td>传入的x1、x2、output、bias、gatherOut或amaxOut的format不为ND，x1Scale、x2Scale的format不为ND/NCL（x2为INT4时format不支持FRACTAL_NZ），或量化场景下x1Scale、x2Scale为空指针，FLOAT16/BFLOAT16场景下amaxOut不为空指针。</td>
     </tr>
+    <tr>
+        <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+        <td>561002</td>
+        <td>Tiling阶段校验失败，例如：gatherIndex、commTurn取值非法（当前版本仅支持0），blockSize取值与量化场景不匹配，perblock量化场景下m轴不为128的倍数，mx量化场景下groupSize取值不为4295032864（即[1, 1, 32]），或output、gatherOut的shape与输入shape不匹配。</td>
+    </tr>
     </tbody></table>
 
 ## aclnnAllGatherMatmulV2
@@ -453,10 +458,10 @@ aclnnStatus aclnnAllGatherMatmulV2(
     - 当x1、x2数据类型为FLOAT8_E4M3FN/FLOAT8_E5M2时，x1和x2数据类型可以为其中一种。
     - 当x1、x2数据类型为FLOAT16/BFLOAT16/HIFLOAT8/FLOAT8_E4M3FN/FLOAT8_E5M2时，x2矩阵支持转置/不转置场景，x1矩阵只支持不转置场景。
     - 当x1、x2数据类型为FLOAT4_E2M1时，x2矩阵支持转置/不转置场景，x1矩阵只支持不转置场景，k轴需要为偶数，且当x2矩阵非转置时，n轴也需要为偶数。
-    - 当groupSize取值为549764202624，bias必须为空。
+    - 当groupSize取值为549764202624（perblock量化场景），bias必须为空，且m轴需为128的倍数。
+    - mx量化场景（x1Scale、x2Scale为3维FLOAT8_E8M0）下，groupSize推导为[1, 1, 32]，对应取值4295032864。
     - 支持2、4、8、16、32、64卡。
     - 支持CCU通信引擎和AI CPU通信引擎，CCU仅支持单机UB域内互联，AICPU可支持跨机UB域内互联。
-    - 使用CCU通信引擎时，可参考调用示例在初始化前设置环境变量`HCCL_OP_EXPANSION_MODE=CCU_SCHED`。
     - 使用CCU通信引擎时，单个通信域内AllGather(x1)集合通信数据总量不能超过63 \* 256MB，集合通信数据总量计算方式为：m \* k \* sizeof(x1_dtype) \* 卡数。由于shape不同，算子内部实现可能存在差异，实际支持的总通信量可能略小于该值。
 
 <!-- end id11 -->
@@ -978,6 +983,8 @@ aclnnStatus aclnnAllGatherMatmulV2(
             char saved_[256] = {0};
         };
 
+        // 说明：本示例通过HcclCommInitAll自行创建通信域，此处设置环境变量仅用于确认建域时为CCU调度模式；
+        // 算子自身不依赖该环境变量（ccu通信引擎由算子tiling直接下发）。
         EnvGuard envGuard("HCCL_OP_EXPANSION_MODE", "CCU_SCHED", strcmp(COMM_MODE, "ccu") == 0);
 
         int ret = aclInit(nullptr);

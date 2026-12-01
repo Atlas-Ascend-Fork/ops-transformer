@@ -39,7 +39,8 @@ extern "C" {
  * @param [in] commMode: 通信模式。当前支持两种模式: ccu/aiv/ai_cpu。
  * @param [out] output: 计算+通信的结果，数据类型支持：float16, bfloat16, float32。
  * @param [out] gatherOut: 仅gather通信操作的结果，数据类型：同输入。
- * @param [out] amaxOut: matmul输出的最大值，数据类型：float32。
+ * @param [out] amaxOut:
+ * matmul输出的最大值，数据类型：float32。当前版本不返回实际amax值；x1为FLOAT16/BFLOAT16时仅支持传入nullptr，其余输入类型（FP8/HIFLOAT8/FLOAT4等量化场景）支持传入nullptr或空tensor。
  * @param [out] workspaceSize: 返回需要在npu device侧申请的workspace大小。
  * @param [out] executor: 返回op执行器，包含了算子计算流程。
  * @return aclnnStatus: 返回状态码

@@ -593,7 +593,23 @@ aclnnStatus allGatherMatmulV2GetWorkspaceSizeCCUMode(const aclTensor* x1, const 
     bool transposeX2 = IsTransposeLastTwoDims(x2);
 
     CHECK_RET(CheckShape(x1, x2, output, transposeX1), ACLNN_ERR_PARAM_INVALID);
+    // 校验非连续入参合法性：非转置x2必须连续，出参不支持非连续
+    if (!transposeX2 && !MC2Aclnn::IsTensorContiguous(x2)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnAllGatherMatmulV2", "x2", "non-contiguous",
+                                              "The value of x2 must be contiguous when not transposed.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (!MC2Aclnn::IsTensorContiguous(output)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnAllGatherMatmulV2", "output", "non-contiguous",
+                                              "The value of output must be contiguous.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     bool isGatherOut = IsGatherOut(gatherOut);
+    if (isGatherOut && !MC2Aclnn::IsTensorContiguous(gatherOut)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnAllGatherMatmulV2", "gatherOut", "non-contiguous",
+                                              "The value of gatherOut must be contiguous.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     bool isAMaxOut = IsAMaxOut(amaxOut);
     // 如果为bf16/fp16的,不能输入amaxout, 如果为低精度，amaxout 数据类型只能为float类型且维度为1维
     CHECK_RET(CheckAMaxOutVaild(x1, amaxOut), ACLNN_ERR_PARAM_INVALID);

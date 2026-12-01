@@ -57,7 +57,7 @@ English | [简体中文](./README.md)
         gatherOut=AllGather(x1)
         $$
 
-    - Case 4: In the mx quantization scenario where the data types of x1 and x2 are FLOAT8_E4M3FN/FLOAT8_E5M2/FLOAT4_E2M1, with x1 being (m, k), x2 being (k, n) in the non-transposed scenario and (n, k) in the transposed scenario, x1Scale being (m, ceilDiv(k, 64), 2), and x2Scale being (ceilDiv(k, 64), n, 2) in the non-transposed scenario and (n, ceilDiv(k, 64), 2) in the transposed scenario, after the inputs x1 and x1Scale undergo AllGather, MatMul is performed on x1 and x2, and then the dequant operation is performed;
+    - Case 4: In the mx quantization scenario where the data types of x1 and x2 are FLOAT8_E4M3FN/FLOAT8_E5M2/FLOAT4_E2M1, with x1 being (m, k) and x2 being (k, n). In the transposed scenario, x2 is expressed as a non-contiguous tensor with both axes transposed, whose storage is (n, k) contiguous and whose view shape is still (k, n). x1Scale is (m, ceilDiv(k, 64), 2), and x2Scale is (ceilDiv(k, 64), n, 2) in the non-transposed scenario and (n, ceilDiv(k, 64), 2) in the transposed scenario. After the inputs x1 and x1Scale undergo AllGather, MatMul is performed on x1 and x2, and then the dequant operation is performed;
 
         $$
         output=\sum_{0}^{\left \lfloor \frac{k}{blockSize=32} \right \rfloor} (AllGather(x1)_{pr}@x2_{rq}*(AllGather(x1Scale)_{pr}*x2Scale_{rq}))
@@ -144,7 +144,7 @@ English | [简体中文](./README.md)
     <tr>
         <td>amaxOut </td>
         <td>Optional output</td>
-        <td>Maximum value result of the MM computation, that is, amaxOut in the formula.</td>
+        <td>Maximum value result of the MM computation, that is, amaxOut in the formula. In the current version, no actual amax value is returned. When x1 is FLOAT16/BFLOAT16, only nullptr is supported; for other input dtypes (FP8/HIFLOAT8/FLOAT4 quantization scenarios), nullptr or an empty tensor is supported.</td>
         <td>FLOAT</td>
         <td>ND</td>
     </tr>

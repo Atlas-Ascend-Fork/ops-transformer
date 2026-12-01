@@ -74,7 +74,7 @@
         gatherOut=AllGather(x1)
         $$
 
-    - Case 4: If x1 and x2 are of the data type FLOAT8_E4M3FN/FLOAT8_E5M2/FLOAT4_E2M1 in the mx quantization scenario, x1 is (m, k), x2 is (k, n) in the non-transpose scenario and (n, k) in the transpose scenario, x1Scale is (m, ceilDiv(k, 64), 2), and x2Scale is (ceilDiv(k, 64), n, 2) in the non-transpose scenario and (n, ceilDiv(k, 64), 2) in the transpose scenario. After AllGather is performed on the input parameters x1 and x1Scale, MatMul is performed on x1 and x2, followed by the dequant operation;
+    - Case 4: If x1 and x2 are of the data type FLOAT8_E4M3FN/FLOAT8_E5M2/FLOAT4_E2M1 in the mx quantization scenario, x1 is (m, k), and x2 is (k, n). In the transpose scenario, x2 is expressed as a non-contiguous tensor with both axes transposed, whose storage is (n, k) contiguous and whose view shape is still (k, n). x1Scale is (m, ceilDiv(k, 64), 2), and x2Scale is (ceilDiv(k, 64), n, 2) in the non-transpose scenario and (n, ceilDiv(k, 64), 2) in the transpose scenario. After AllGather is performed on the input parameters x1 and x1Scale, MatMul is performed on x1 and x2, followed by the dequant operation;
 
         $$
         output=\sum_{0}^{\left \lfloor \frac{k}{blockSize=32} \right \rfloor} (AllGather(x1)_{pr}@x2_{rq}*(AllGather(x1Scale)_{pr}*x2Scale_{rq}))
@@ -297,7 +297,7 @@ aclnnStatus aclnnAllGatherMatmulV2(
         <td>amaxOut (aclTensor*)</td>
         <td>Output</td>
         <td>Maximum value result of the MM computation, that is, amaxOut in the formula.</td>
-        <td>The current version supports only nullptr or an empty tensor.</td>
+        <td>In the current version, no actual amax value is returned. When x1 is FLOAT16/BFLOAT16, only nullptr is supported; for other input dtypes (FP8/HIFLOAT8/FLOAT4 quantization scenarios), nullptr or an empty tensor is supported.</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>1</td>
@@ -389,6 +389,11 @@ aclnnStatus aclnnAllGatherMatmulV2(
     <tr>
         <td>The format of the input x1, x2, output, bias, gatherOut, or amaxOut is not ND, the format of x1Scale or x2Scale is not ND/NCL (the FRACTAL_NZ format is not supported when x2 is INT4), or x1Scale and x2Scale are null pointers in quantization scenarios, or amaxOut is not a null pointer in fp16/bf16 scenarios.</td>
     </tr>
+    <tr>
+        <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+        <td>561002</td>
+        <td>Tiling check fails, for example: gatherIndex or commTurn is invalid (only 0 is supported in the current version), blockSize does not match the quantization scenario, the m axis is not a multiple of 128 in the perblock quantization scenario, groupSize is not 4295032864 ([1, 1, 32]) in the mx quantization scenario, or the shapes of output or gatherOut do not match the input shapes.</td>
+    </tr>
     </tbody></table>
 
 ## aclnnAllGatherMatmulV2
@@ -454,10 +459,10 @@ aclnnStatus aclnnAllGatherMatmulV2(
     - When the data types of x1 and x2 are FLOAT8_E4M3FN or FLOAT8_E5M2, the data types of x1 and x2 can be either one.
     - When the data types of x1 and x2 are FLOAT16, BFLOAT16, HIFLOAT8, FLOAT8_E4M3FN, or FLOAT8_E5M2, the x2 matrix supports both transpose and non-transpose scenarios, while the x1 matrix supports only the non-transpose scenario.
     - When the data type of x1 and x2 is FLOAT4_E2M1, the x2 matrix supports the transpose/non-transpose scenario, the x1 matrix supports only the non-transpose scenario, the k axis must be even, and the n axis must also be even when the x2 matrix is non-transposed.
-    - When groupSize is set to 549764202624, bias must be empty.
+    - When groupSize is set to 549764202624 (perblock quantization scenario), bias must be empty, and the m axis must be a multiple of 128.
+    - In the mx quantization scenario (x1Scale and x2Scale are 3-dimensional FLOAT8_E8M0), groupSize is derived as [1, 1, 32], corresponding to the value 4295032864.
     - Supports 2, 4, 8, 16, 32, or 64 cards.
     - Both the CCU communication engine and the AICPU communication engine are supported. The CCU communication engine supports interconnection only within a UB domain on a single device, and the AICPU communication engine supports interconnection across UB domains on multiple devices.
-    - When using the CCU communication engine, you can set `HCCL_OP_EXPANSION_MODE=CCU_SCHED` before initialization, as shown in the example.
     - When the CCU communication engine is used, the total amount of allgather(x1) collective communication data in a single communicator cannot exceed 63 \* 256MB. The total amount of collective communication data is calculated as follows: m \* k \* sizeof(x1_dtype) \* number of devices. Due to different shapes, the internal implementation of the operator may vary, and the total communication volume actually supported may be slightly less than this value.
 
 <!-- end id11 -->
@@ -979,6 +984,9 @@ The following sample code is for reference only. For details about the compilati
             char saved_[256] = {0};
         };
 
+        // Note: This example creates the communication domain itself via HcclCommInitAll. The environment
+        // variable is set here only to confirm that the domain is created in CCU scheduling mode; the
+        // operator itself does not depend on it (the ccu communication engine is selected by operator tiling).
         EnvGuard envGuard("HCCL_OP_EXPANSION_MODE", "CCU_SCHED", strcmp(COMM_MODE, "ccu") == 0);
 
         int ret = aclInit(nullptr);
