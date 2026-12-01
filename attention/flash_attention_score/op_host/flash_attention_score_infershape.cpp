@@ -210,10 +210,11 @@ ge::graphStatus InferDataTypeFlashAttentionScore(gert::InferDataTypeContext* con
         auto outDtypePtr = attrs->GetAttrPointer<int64_t>(INDEX_OUTDTYPE);
         OP_CHECK_NULL_WITH_CONTEXT(context, outDtypePtr);
         int64_t outDtype = *outDtypePtr;
+        auto outputDtype = (outDtype == 0) ? ge::DT_FLOAT16 : ge::DT_BF16;
         // softmax_out, outidx:2
-        context->SetOutputDataType(INDEX_2, ge::DT_BF16);
+        context->SetOutputDataType(INDEX_2, outputDtype);
         // attention_out, outidx:3
-        context->SetOutputDataType(INDEX_3, ge::DT_BF16);
+        context->SetOutputDataType(INDEX_3, outputDtype);
         return GRAPH_SUCCESS;
     }
 
