@@ -270,7 +270,10 @@ static aclnnStatus CheckParams(const aclTensor* permutedTokenOutputGrad,
     // 4. 检查输入张量的格式是否为 ND 格式
     CheckFormatValid(permutedTokenOutputGrad, permutedProbsOutputGradOptional, sortedIndices, routingMapOptional);
 
-    (void)dropAndPad;
+    if (!dropAndPad && permutedTokenOutputGrad->GetViewShape().GetDim(0) % tokensNum != 0) {
+        OP_LOGW("In non-dropAndPad mode, permutedTokenOutputGrad dim0 is not divisible by tokensNum. "
+                "This is a warning only; trailing slots may not participate in computation.");
+    }
     return ACLNN_SUCCESS;
 }
 static void ViewDataType(const aclTensor* input, const op::DataType dtype)

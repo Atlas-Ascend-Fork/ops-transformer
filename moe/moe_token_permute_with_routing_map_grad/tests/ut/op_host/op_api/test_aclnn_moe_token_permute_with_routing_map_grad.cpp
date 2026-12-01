@@ -336,3 +336,18 @@ TEST(l2_moe_token_permute_with_routing_map_grad_phase2_test, phase2_null_executo
     aclnnStatus ret = aclnnMoeTokenPermuteWithRoutingMapGrad(nullptr, 0, nullptr, nullptr);
     EXPECT_NE(ret, ACLNN_SUCCESS);
 }
+
+TEST_F(l2_moe_token_permute_with_routing_map_grad_test, Ascend910B2_non_divisible_slots_warn_only)
+{
+    auto tokenGrad = TensorDesc({16, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+    auto probGrad = TensorDesc({16}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+    auto indices = TensorDesc({16}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 14);
+    auto routingMap = TensorDesc({5, 4}, ACL_BOOL, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto tokensOut = TensorDesc({5, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto probsOut = TensorDesc({5, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnMoeTokenPermuteWithRoutingMapGrad,
+                        INPUT(tokenGrad, probGrad, indices, routingMap, int64_t{4}, int64_t{5}, false),
+                        OUTPUT(tokensOut, probsOut));
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_SUCCESS);
+}
