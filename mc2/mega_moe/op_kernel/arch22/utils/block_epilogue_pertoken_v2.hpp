@@ -451,7 +451,9 @@ public:
 
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(event_id);
         AscendC::Cast<ElementD, float, false>(ubD, ubCFp32, AscendC::RoundMode::CAST_RINT, -1, repeat, {1, 1, 4, 8});
-        AscendC::SetFlag<AscendC::HardEvent::S_MTE2>(event_id_2);
+        if constexpr (!MASK_ROUTING_) {
+            AscendC::SetFlag<AscendC::HardEvent::S_MTE2>(event_id_2);
+        }
         AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(event_id_2);
         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(event_id);
 
@@ -464,6 +466,10 @@ public:
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(event_id);
         CopyRoutedTile(ubD, blockCoord, actualBlockShape, groupIdx, preSrcExpertSum, preSumBeforeRank, stTile, edTile,
                        preSumRankInExpert, tileOffset);
+        if constexpr (MASK_ROUTING_) {
+            // The scalar route lookahead is the last reader of this stage's index buffer.
+            AscendC::SetFlag<AscendC::HardEvent::S_MTE2>(event_id_2);
+        }
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(event_id);
     }
 

@@ -209,7 +209,6 @@ private:
     AscendC::LocalTensor<ElementSrc> tokenInList[UB_STAGES];
     AscendC::LocalTensor<ElementDst> tokenOutList[UB_STAGES];
     AscendC::LocalTensor<float> tmpBuffer;
-    AscendC::DataCopyExtParams countCopyParams;
     // x_active_mask（只读输入），hasXActiveMask=false 时 gmXActiveMask 不访问
     bool hasXActiveMask = false;
     AscendC::GlobalTensor<bool> gmXActiveMask;
@@ -286,10 +285,13 @@ private:
         AscendC::PipeBarrier<PIPE_V>();
         AccumulateExpertCount(totalExpertCount, expertCountPerCore, coreIdx, coreNum);
 
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-        countCopyParams = AscendC::DataCopyExtParams{1, params_.alignedNumExpertsBytes, 0, 0, 0};
-        AscendC::DataCopyPad(gmTokenPerExpert, totalExpertCount, countCopyParams);
+        // Every core computes the same totals. Publish the shared GM copy once.
+        if (coreIdx == 0) {
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+            AscendC::DataCopyExtParams countCopyParams{1, params_.alignedNumExpertsBytes, 0, 0, 0};
+            AscendC::DataCopyPad(gmTokenPerExpert, totalExpertCount, countCopyParams);
+        }
         // SyncAll also synchronizes the pipelines before scalar offset construction.
         AscendC::SyncAll<true>();
     }
@@ -459,8 +461,9 @@ private:
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::Cast(dstTensor, halfTmpTensor, AscendC::RoundMode::CAST_TRUNC, count);
         AscendC::PipeBarrier<PIPE_V>();
-        dstTensor.template ReinterpretCast<float>().SetValue(count / static_cast<uint32_t>(sizeof(float)),
-                                                             1.0f / dynamicScale);
+        // The transfer includes a full scale block after the quantized row.
+        AscendC::Duplicate(dstTensor.template ReinterpretCast<float>()[count / static_cast<uint32_t>(sizeof(float))],
+                           1.0f / dynamicScale, Catlass::BYTE_PER_BLK / sizeof(float));
     }
 };
 

@@ -196,7 +196,10 @@ private:
         if (copySize > MAX_DUMP_TILING_SIZE) {
             copySize = MAX_DUMP_TILING_SIZE;
         }
-        LocalTensor<uint8_t> tilingLocal{TPosition::LCM, 0, static_cast<uint32_t>(copySize)};
+        // DataCopyPad rounds the UB destination up to one complete data block.
+        constexpr uint32_t blockBytes = 32;
+        const uint32_t ubBytes = (static_cast<uint32_t>(copySize) + blockBytes - 1) / blockBytes * blockBytes;
+        LocalTensor<uint8_t> tilingLocal{TPosition::LCM, 0, ubBytes};
         GlobalTensor<uint8_t> dumpTilingGlobal;
         GlobalTensor<uint8_t> tilingGlobal;
         dumpTilingGlobal.SetGlobalBuffer(dumpAddr, copySize);

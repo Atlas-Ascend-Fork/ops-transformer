@@ -389,23 +389,6 @@ public:
     // Dense shared-expert variant. Bias already points at one expert tensor, so
     // no routed cumsum/group lookup is required.
     CATLASS_DEVICE
-    ElementPerTokenScale ReadSharedSwigluScale(AscendC::GlobalTensor<ElementPerTokenScale> const& gmPerTokenScale1,
-                                               uint32_t loopIdx, uint32_t loopStartIdx, uint32_t tasksForIdx)
-    {
-        uint32_t scaleOffsetInBatch = (loopIdx - loopStartIdx) % SCALE_INPUT_COUNT;
-        if (scaleOffsetInBatch == 0) {
-            const uint32_t remain = tasksForIdx - (loopIdx - loopStartIdx);
-            const uint32_t copyCount = remain < SCALE_INPUT_COUNT ? remain : SCALE_INPUT_COUNT;
-            AscendC::DataCopyPad(ubPerTokenScaleInput, gmPerTokenScale1[loopIdx],
-                                 {1U, static_cast<uint32_t>(copyCount * sizeof(ElementPerTokenScale)), 0U, 0U, 0U},
-                                 {false, 0U, 0U, 0.0f});
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(0);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(0);
-        }
-        return ubPerTokenScaleInput.GetValue(scaleOffsetInBatch);
-    }
-
-    CATLASS_DEVICE
     void RunSharedSwigluRows(AscendC::GlobalTensor<ElementC> const& gmC, AscendC::GlobalTensor<ElementD> const& gmD,
                              AscendC::GlobalTensor<ElementPerTokenScale> const& gmPerTokenScale1,
                              AscendC::GlobalTensor<ElementPerTokenScale> const& gmPerTokenScale2,
@@ -423,7 +406,8 @@ public:
             auto gmTileC = gmC[loopIdx * gmmOutPreRowStride * 2];
             auto gmTileD = gmD[loopIdx * branchLength];
             ElementPerTokenScale perTokenScale =
-                ReadSharedSwigluScale(gmPerTokenScale1, loopIdx, loopStartIdx, tasksForIdx);
+                ::Catlass::Epilogue::Block::detail::ReadSwigluInputScale<SCALE_INPUT_COUNT>(
+                    ubPerTokenScaleInput, gmPerTokenScale1, loopIdx, loopStartIdx, tasksForIdx);
             uint32_t tileCount = TileCount(branchLength);
             AccumulateSwigluRowMax(gmTileC, branchLength, gmmOutPreRowStride, tileCount, perTokenScale, activationClamp,
                                    weightAux, DEFAULT_MUL_SCALE);

@@ -82,20 +82,10 @@ FORCE_INLINE_AICORE int64_t gm_signal_wait_until_eq_for_barrier(__gm__ int64_t* 
 
 FORCE_INLINE_AICORE void gm_signal_wait_until_ne(__gm__ int32_t* sig_addr, int32_t cmp_val)
 {
+    // The caller can still be using UB while the peer publishes the flag.
     do {
-        AscendC::LocalTensor<int32_t> ub;
-        ub.address_.logicPos = static_cast<uint8_t>(AscendC::TPosition::VECIN);
-        ub.address_.bufferAddr = 0;
-        AscendC::GlobalTensor<int32_t> sig;
-        sig.SetGlobalBuffer(sig_addr);
-        AscendC::DataCopy(ub, sig, 8);
-        AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
-        if (ub(0) != cmp_val) {
-            return;
-        }
-    } while (true);
-    return;
+        gm_dcci(sig_addr);
+    } while (gm_load(sig_addr) == cmp_val);
 }
 
 FORCE_INLINE_AICORE void FillRdmaSendWqe(GM_ADDR srcDmaAddr, GM_ADDR destDmaAddr, uint64_t destRankId,
@@ -388,6 +378,7 @@ public:
         uint64_t flag_offset = ((m_segmentSize - m_tailReservedSize)) / sizeof(int64_t);
         __gm__ int64_t* sync_counter = (__gm__ int64_t*)(*this)() + flag_offset;
         __gm__ int64_t* sync_base = (__gm__ int64_t*)(*this)() + flag_offset + m_rankSize * 8;
+        gm_dcci(reinterpret_cast<__gm__ uint8_t*>(sync_base));
         int64_t count = gm_load(sync_base) + 1;
         int vec_id = AscendC::GetBlockIdx();
         int vec_size = AscendC::GetBlockNum() * AscendC::GetTaskRation();
@@ -399,8 +390,7 @@ public:
             gm_signal_wait_until_eq_for_barrier(sync_check, count);
         }
 
-        AscendC::SyncAll<true>();
-        gm_store(sync_base, count);
+        PublishLocalSyncCount(sync_base, count, vec_id);
     }
 
     FORCE_INLINE_AICORE
@@ -409,6 +399,7 @@ public:
         uint64_t flag_offset = (m_segmentSize - m_tailReservedSize) / sizeof(int64_t);
         __gm__ int64_t* sync_counter = (__gm__ int64_t*)(*this)() + flag_offset;
         __gm__ int64_t* sync_base = (__gm__ int64_t*)(*this)() + flag_offset + m_rankSize * 8;
+        gm_dcci(reinterpret_cast<__gm__ uint8_t*>(sync_base));
         int64_t count = gm_load(sync_base) + 1;
         int vec_id = AscendC::GetBlockIdx();
         int vec_size = AscendC::GetBlockNum() * AscendC::GetTaskRation();
@@ -428,8 +419,7 @@ public:
             auto sync_check = sync_counter + i * 8;
             gm_signal_wait_until_eq_for_barrier(sync_check, count);
         }
-        AscendC::SyncAll<true>();
-        gm_store(sync_base, count);
+        PublishLocalSyncCount(sync_base, count, vec_id);
     }
 
     // Cross-server-capable overload of CrossRankSync.
@@ -772,6 +762,17 @@ public:
     }
 
 private:
+    FORCE_INLINE_AICORE void PublishLocalSyncCount(__gm__ int64_t* syncBase, int64_t count, int vecId)
+    {
+        // All AIVs must finish reading the previous count before the owner advances it.
+        AscendC::SyncAll<true>();
+        if (vecId == 0) {
+            gm_store(syncBase, count);
+            gm_dcci(reinterpret_cast<__gm__ uint8_t*>(syncBase));
+        }
+        // The A3 caller synchronizes all AIVs at the chunk boundary before the next use.
+    }
+
     GM_ADDR symmetricPtr;
     int32_t m_rank;
     int32_t m_rankSize;

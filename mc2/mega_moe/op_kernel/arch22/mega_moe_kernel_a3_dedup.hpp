@@ -427,6 +427,7 @@ CATLASS_DEVICE auto MegaMoeKernel<
     // 片末读毕即补发下下片（与行计算重叠）
     const bool lastRowOfSlice = (inSlice == DEDUP_COMBINE_SLICE_ROWS - 1) || (rowIdx + 1 == coreLenG);
     if (lastRowOfSlice && issued < totalSlices) {
+        SyncEvent<AscendC::HardEvent::S_MTE2>();
         DedupIssueRowMetaSlice(rowMetaGm, preGroupSumG, coreOffsetG, coreLenG, DEDUP_COMBINE_SLICE_ROWS, issued,
                                ubRowMetaSl, ubScale2Sl, sliceParamsRM, sliceParamsS2);
         issued++;
@@ -589,6 +590,8 @@ CATLASS_DEVICE void MegaMoeKernel<BlockMmad_, BlockScheduler_, ElementGroupList_
             const uint32_t nextTotal = (nextLen + DEDUP_COMBINE_SLICE_ROWS - 1) / DEDUP_COMBINE_SLICE_ROWS;
             const int32_t nextPreSum = static_cast<int32_t>(nextPre);
             if (nextLen > 0) {
+                // Both stage indices restart at zero in the next group.
+                SyncEvent<AscendC::HardEvent::S_MTE2>();
                 DedupIssueRowMetaSlice(rowMetaGm, nextPreSum, nextOffset, nextLen, DEDUP_COMBINE_SLICE_ROWS, 0,
                                        ubRowMetaSl, ubScale2Sl, sliceParamsRM, sliceParamsS2);
                 if (nextTotal > 1) {
