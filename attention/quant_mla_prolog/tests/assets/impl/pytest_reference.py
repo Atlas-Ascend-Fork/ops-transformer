@@ -225,7 +225,9 @@ def _e8m0_from_raw(raw: torch.Tensor) -> torch.Tensor:
     return raw.view(native) if native is not None else raw
 
 
-def _hif8_decode_raw(raw_tensor: torch.Tensor) -> torch.Tensor:
+def _hif8_decode_raw(
+    raw_tensor: torch.Tensor, *, saturate: bool = False
+) -> torch.Tensor:
     raw = _raw_u8(raw_tensor).to(torch.int64)
     magnitude = raw & 0x7F
     sign = torch.where((raw & 0x80) != 0, -1.0, 1.0)
@@ -280,8 +282,10 @@ def _hif8_decode_raw(raw_tensor: torch.Tensor) -> torch.Tensor:
     value = torch.where(d11, normal, value)
 
     value = value * sign
-    value = torch.where(magnitude == 111, sign * float("inf"), value)
-    value = torch.where(raw == 128, torch.full_like(value, float("nan")), value)
+    limit = HIF8_QMAX if saturate else float("inf")
+    invalid = 0.0 if saturate else float("nan")
+    value = torch.where(magnitude == 111, sign * limit, value)
+    value = torch.where(raw == 128, torch.full_like(value, invalid), value)
     return value
 
 
@@ -428,7 +432,10 @@ def _hif8_matmul_dequant(
     接口使用全局激活 descale，不按 token 独立缩放。
     """
     logical = weight if weight_format == "ND" else _unpack_nz_weight(weight)
-    coded_result = _hif8_decode_raw(activation) @ _hif8_decode_raw(logical).T
+    coded_result = (
+        _hif8_decode_raw(activation, saturate=True)
+        @ _hif8_decode_raw(logical, saturate=True).T
+    )
     channel_dequant = coded_result * weight_descale.to(torch.float32).reshape(1, -1)
     return channel_dequant * activation_descale.to(torch.float32).reshape(1, 1)
 
@@ -1036,9 +1043,11 @@ def quant_mla_prolog_golden(
                 )
             ]
         else:
-            x_real = _hif8_decode_raw(x) * descale_x.float()
+            x_real = _hif8_decode_raw(x, saturate=True) * descale_x.float()
             weights_real = [
-                _hif8_decode_raw(w if weight_format == "ND" else _unpack_nz_weight(w))
+                _hif8_decode_raw(
+                    w if weight_format == "ND" else _unpack_nz_weight(w), saturate=True
+                )
                 * scale.float().reshape(-1, 1)
                 for w, scale in (
                     (wqa, descale_wqa),
@@ -1091,6 +1100,11 @@ def quant_mla_prolog_golden(
     if not high_precision:
         q_nope = q_nope.to(torch.bfloat16).to(torch.float32)
     q_nope = torch.einsum("tnd,ndk->tnk", q_nope, wkb.to(torch.float32))
+    if w_qr_quant_mode == 2 and qkv_quant_mode == 0:
+        # Match the BF16 WKB Cube result before Q NoPE is written out.
+        limit = torch.finfo(torch.bfloat16).max
+        q_nope = torch.nan_to_num(q_nope, nan=0.0, posinf=limit, neginf=-limit)
+        q_nope = q_nope.clamp(min=-limit, max=limit)
     if not high_precision:
         q_nope = q_nope.to(torch.bfloat16).to(torch.float32)
     q_rope = _apply_rope(

@@ -262,6 +262,9 @@ def _dynamic_q(value, mode, *, high_precision=False):
 def _cache_payload(ckv, kr, mode, quant_scale_kv, *, high_precision=False):
     if high_precision:
         return torch.cat((ckv, kr), dim=-1).float()
+    if mode in (0, 1):
+        limit = torch.finfo(torch.bfloat16).max
+        kr = kr.nan_to_num(nan=0.0, posinf=limit, neginf=-limit).clamp(-limit, limit)
     if mode == 0:
         return torch.cat((ckv, kr), dim=-1).to(torch.bfloat16)
     if mode == 1:
@@ -323,6 +326,37 @@ def cache_to_logical(cache, cache_mode):
         .contiguous()
     )
     return raw.reshape(-1).view(cache.dtype).reshape(cache.shape)
+
+
+def _kr_projection_for_bf16_cache(x, weight, projected):
+    if not weight.numel():
+        return projected
+    min_weight, max_weight = weight.aminmax()
+    weight_peak = max(abs(min_weight.item()), abs(max_weight.item()))
+    min_x, max_x = x.aminmax()
+    bound = max(abs(min_x.item()), abs(max_x.item())) * weight_peak * x.shape[-1]
+    accumulator_limit = torch.finfo(torch.float32).max
+    if not math.isfinite(bound) or bound <= accumulator_limit:
+        return projected
+
+    # FP32 overflow in an A5 BF16 Cube reduction persists past the first K=16 group.
+    row_peak = x.abs().amax(dim=-1).double()
+    risky_rows = row_peak > accumulator_limit / (weight_peak * x.shape[-1])
+    indices = risky_rows.nonzero().flatten()
+    group_width = 16
+    weight = weight.double()
+    result = projected.clone()
+    for rows in indices.split(16):
+        values = x[rows].double()
+        products = values[:, None, :] * weight[None, :, :]
+        partials = products.unflatten(-1, (-1, group_width)).sum(dim=-1).cumsum(dim=-1)
+        partials = partials.float()
+        overflow = partials.isinf()
+        first = overflow.to(torch.int64).argmax(dim=-1, keepdim=True)
+        sticky = partials.gather(-1, first).squeeze(-1)
+        dot = torch.where(overflow.any(dim=-1), sticky, partials[..., -1])
+        result[rows] = dot.to(torch.bfloat16).float()
+    return result
 
 
 def high_precision_projection(x, weight, *, rows_per_chunk=8192):
@@ -525,7 +559,10 @@ def golden_mla_prolog(
     else:
         kva_raw = (x.float() @ kva.float().T).to(torch.bfloat16).float()
     ckv = _scale(_rms_norm(kva_raw[:, :_KV_LORA], norm_weight_kva, norm_eps), kvr_scale)
-    kr = _rope(kva_raw[:, _KV_LORA:], rope_sin, rope_cos, rope_mode)
+    kr_projection = kva_raw[:, _KV_LORA:]
+    if not high_precision and qkv_quant_mode in (0, 1):
+        kr_projection = _kr_projection_for_bf16_cache(x, kva[_KV_LORA:], kr_projection)
+    kr = _rope(kr_projection, rope_sin, rope_cos, rope_mode)
     payload = _cache_payload(
         ckv, kr, qkv_quant_mode, quant_scale_kv, high_precision=high_precision
     )
@@ -1359,7 +1396,7 @@ def compare_outputs(cpu, actual, attrs, outputs, before):
     return report
 
 
-_FROZEN_NUMERIC_AST = "f4358d59496c90e10031b9e17eaddfd8975b96e9c668beef2bf74732380df965"
+_FROZEN_NUMERIC_AST = "ab7f6c9421e5d7d070f3e87c6717e34e3652ef96320a9977f60d8ce648445dab"
 
 
 _FROZEN_NUMERIC_NAMES = (
@@ -1387,6 +1424,7 @@ _FROZEN_NUMERIC_NAMES = (
     "_dynamic_descale",
     "_dynamic_q",
     "_cache_payload",
+    "_kr_projection_for_bf16_cache",
     "_write_cache",
     "cache_to_logical",
     "golden_mla_prolog",
