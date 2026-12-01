@@ -61,7 +61,7 @@
   $$
   O=\mathbf{0}_{S\times T\times D},\qquad
   M=m_{\min}\mathbf{1}_{S\times T},\qquad
-  L=\mathbf{0}_{S\times T},\qquad
+  L=\mathbf{1}_{S\times T},\qquad
   m_{\min}=-3.4028234663852886\times10^{38}
   $$
 
@@ -144,7 +144,7 @@ aclnnStatus aclnnBlockAttnResPrepare(
           <ul>
             <li>不支持空Tensor，shape为[1]。</li>
             <li>仅前min(validBlocks[0], N)个历史残差块参与计算。</li>
-            <li>值为0时，numerator和expSum返回全0Tensor，logitMax的所有元素均为FLOAT32最小有限值。</li>
+            <li>值为0时，numerator返回全0，logitMax的所有元素均为FLOAT32最小有限值，expSum返回全1。</li>
           </ul>
         </td>
         <td>UINT64</td>

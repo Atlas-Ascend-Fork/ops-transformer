@@ -59,7 +59,7 @@
   $$
   O=\mathbf{0}_{S\times T\times D},\qquad
   M=m_{\min}\mathbf{1}_{S\times T},\qquad
-  L=\mathbf{0}_{S\times T},\qquad
+  L=\mathbf{1}_{S\times T},\qquad
   m_{\min}=-3.4028234663852886\times10^{38}
   $$
 

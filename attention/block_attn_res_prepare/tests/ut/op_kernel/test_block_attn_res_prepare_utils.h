@@ -226,6 +226,15 @@ public:
         ASSERT_TRUE(KERNEL_RUN_KF(kernelFunc, launchBlocks, blockResGm.Get(), validBlocksGm.Get(), pseudoQueryGm.Get(),
                                   numeratorGm.Get(), logitMaxGm.Get(), expSumGm.Get(), nullptr, tilingGm.Get()))
             << "case=" << param.caseName << ", kernel CPU simulation failed";
+        if (param.validBlocks == 0U) {
+            for (size_t index = 0U; index < statsElements; ++index) {
+                float expSum = 0.0F;
+                ASSERT_EQ(memcpy_s(&expSum, sizeof(expSum), expSumGm.Get() + index * sizeof(expSum), sizeof(expSum)),
+                          EOK)
+                    << "expSum[" << index << "]";
+                EXPECT_EQ(expSum, 1.0F) << "expSum[" << index << "]";
+            }
+        }
     }
 #endif
 

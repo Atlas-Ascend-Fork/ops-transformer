@@ -97,7 +97,7 @@ __simd_vf__ inline void InitializeEmptyOnlineSoftmax(__ubuf__ float* statAddr)
     MaskReg scalarMask = CreateMask<float, MaskPattern::VL1>();
 
     Duplicate(logitMaxReg, FP32_LOWEST_FINITE, scalarMask);
-    Duplicate(expSumReg, 0.0F, scalarMask);
+    Duplicate(expSumReg, 1.0F, scalarMask);
     StoreAlign<float, StoreDist::DIST_FIRST_ELEMENT_B32>(statAddr + LOGIT_MAX_OFFSET, logitMaxReg, scalarMask);
     StoreAlign<float, StoreDist::DIST_FIRST_ELEMENT_B32>(statAddr + EXP_SUM_OFFSET, expSumReg, scalarMask);
 }

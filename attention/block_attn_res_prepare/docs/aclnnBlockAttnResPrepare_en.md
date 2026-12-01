@@ -61,7 +61,7 @@
   $$
   O=\mathbf{0}_{S\times T\times D},\qquad
   M=m_{\min}\mathbf{1}_{S\times T},\qquad
-  L=\mathbf{0}_{S\times T},\qquad
+  L=\mathbf{1}_{S\times T},\qquad
   m_{\min}=-3.4028234663852886\times10^{38}
   $$
 
@@ -142,7 +142,7 @@ aclnnStatus aclnnBlockAttnResPrepare(
         <td>
           <ul>
             <li>Empty tensors are not supported; shape is [1].</li>
-            <li>When the value in the tensor is N_v, only the first N_v values along the N dimension of blockRes participate in the computation. If the value is 0, numerator returns an all-zero tensor, logitMax returns a tensor with all elements set to the minimum finite value of FLOAT32, and expSum returns an all-zero tensor; if the value is greater than N, it is treated as N.</li>
+            <li>When the value in the tensor is N_v, only the first N_v values along the N dimension of blockRes participate in the computation. If the value is 0, numerator returns all zeros, every logitMax element is the minimum finite FLOAT32 value, and expSum returns all ones. Values greater than N are treated as N.</li>
           </ul>
         </td>
         <td>UINT64</td>
