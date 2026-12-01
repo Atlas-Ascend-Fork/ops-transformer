@@ -10,7 +10,7 @@
 add_op_to_compiled_list()
 
 if (BUILD_OPEN_PROJECT)
-    target_sources(op_host_aclnn PRIVATE
+    target_sources(op_host_aclnnInner PRIVATE
         sparse_lightning_indexer_kl_loss_grad_def.cpp
     )
 endif()
@@ -59,7 +59,7 @@ else()
     )
     add_modules_sources(
         OPTYPE sparse_lightning_indexer_kl_loss_grad
-        ACLNNTYPE aclnn
+        ACLNNTYPE aclnn_inner
     )
 endif()
 
