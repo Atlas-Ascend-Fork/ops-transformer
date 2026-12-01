@@ -53,7 +53,7 @@ Buffer(
 
 接口约束：
 
-- `S >= 1`、`H >= 1`、`Hp >= 1` 且 `W` 为 64 的倍数；`K >= 1`。
+- `S >= 1`、`1 <= H <= 8192`、`Hp >= 1` 且 `W` 为 64 的倍数；`1 <= K <= 32`，且 `K <= E`。
 - `num_ep_ranks` 取值 2–128，且须等于 `group` 的 world size；`E <= 1024`、`E % R == 0`（R 即 `num_ep_ranks`）。
 - `group` 为必选参数，仅接受 `ProcessGroup`。
 - `num_sms` 为预留参数，当前仅支持 `None`（按设备全部 AIV 核运行）；传其他值会被拒绝。
@@ -281,7 +281,7 @@ gate_up_rb, down_rb = reduce_grad(
 
 - **环境**：构造前完成 `dist.init_process_group(backend="hccl")`；一进程一卡并绑定 `torch.npu.set_device(local_rank)`；单机 ≥ 2 卡。
 - **通信域**：`group` 为必选参数，单个 `ProcessGroup`，同时用于 MoonEP 上下文与 ElasticBuffer。数据面不占通信域 HCCL 外部 buffer，`hccl_buffer_size` 由创建方自理。
-- **规模与形状**：`2 <= num_ep_ranks <= 128` 且等于通信组 world size；`E <= 1024`、`E % R == 0`、`S >= 1`、`K >= 1`；各 rank 的 S 一致。
+- **规模与形状**：`2 <= num_ep_ranks <= 128` 且等于通信组 world size；`E <= 1024`、`E % R == 0`、`S >= 1`、`1 <= K <= 32` 且 `K <= E`；`H <= 8192`（与 `moe_ep_dispatch` / `moe_ep_combine` 的 `H_MAX` 对齐），各 rank 的 S 一致。
 - **数据类型**：`tokens_per_expert` / `topk_experts_sk` / `experts_to_copy` 为 int32；权重支持 bf16 / fp16 / e4m3 / e5m2，组间一致；梯度支持 bf16 / fp16 / fp32 且等于构造定型值；`dispatch` / `combine` 的 token 支持 bf16 / fp16。
 - **分组与行宽**：权重/梯度支持 3 组形态（常见等宽 `(W, W, W)`）或 W13 交织形态（`(2W, W)`），总宽上限 `3W`（`W = H × Hp`）；`W` 须为 64 的倍数。
 - **窗口**：权重窗口固定为单窗口；`num_sms`、`token_padding` 为预留参数，当前分别只接受 `None` 与缺省值。
