@@ -72,6 +72,9 @@ from moonep_context import (
 )
 from moonep_plan import MoonepPlan
 
+# 与 mc2/moe_ep_dispatch / moe_ep_combine 的 H_MAX / K_MAX 同源
+MAX_H = 8192
+MAX_K = 32
 # reduce VL=64 尾块约束（moonep_context VL 同源）：W 非 64 倍数时尾块越界 UB
 _W_ALIGN = 64
 _UE8M0_BLOCK = 32  # mxfp8 block scale 粒度（每 32 权重元素 1 个 ue8m0 字节）
@@ -181,6 +184,54 @@ def _scale_upper_bytes(w_elems):
     return (raw + SCALE_ALIGN_BYTES - 1) // SCALE_ALIGN_BYTES * SCALE_ALIGN_BYTES
 
 
+def _validate_group(group, num_ep_ranks):
+    """校验通信组与 EP rank 数，返回通信组 world size。"""
+    if not isinstance(group, torch.distributed.ProcessGroup):
+        raise TypeError(
+            f"group 须为 torch.distributed.ProcessGroup，got {type(group).__name__}"
+        )
+    rank_size = dist.get_world_size(group)
+    if rank_size > MAX_R:
+        raise ValueError(f"EP 组规模 {rank_size} 超过 MAX_R={MAX_R}")
+    if (
+        not isinstance(num_ep_ranks, int)
+        or isinstance(num_ep_ranks, bool)
+        or not 2 <= num_ep_ranks <= MAX_R
+    ):
+        raise ValueError(f"num_ep_ranks 须为 2–{MAX_R} 的整数，got {num_ep_ranks!r}")
+    if num_ep_ranks != rank_size:
+        raise ValueError(
+            f"num_ep_ranks={num_ep_ranks} 与 group world size={rank_size} 不符"
+        )
+    return rank_size
+
+
+def _validate_shape(S, H, Hp, K, E, rank_size):
+    """校验 MoonEP 形状参数，返回权重行宽 W。"""
+    if S < 1:
+        raise ValueError(f"S 须 >= 1，got {S}")
+    if not 1 <= K <= MAX_K:
+        raise ValueError(f"K 须在 [1, {MAX_K}]（moe_ep 算子 topK 上限），got {K}")
+    if not 1 <= E <= MAX_E:
+        raise ValueError(f"E 须在 [1, {MAX_E}]（MoonEP 使用 2E 虚拟专家空间），got {E}")
+    if E % rank_size != 0:
+        raise ValueError(
+            f"E={E} 必须能被 rank_size={rank_size} 整除（epn = E // rank_size）"
+        )
+    if K > E:
+        raise ValueError(
+            f"K={K} 不能大于 E={E}（moe_ep 算子要求 top_k <= num_experts）"
+        )
+    if not 1 <= H <= MAX_H:
+        raise ValueError(f"H 须在 [1, {MAX_H}]（moe_ep 算子 H_MAX），got {H}")
+    if Hp < 1:
+        raise ValueError(f"Hp 须 >= 1，got {Hp}")
+    w = int(H) * int(Hp)
+    if w % _W_ALIGN != 0:
+        raise ValueError(f"W={w} 须为 {_W_ALIGN} 的倍数（reduce VL=64 尾块越界防护）")
+    return w
+
+
 class Buffer:
     """MoonEP 对外接口统一封装宿主（dispatch / prefetch_weight / combine /
     reduce_grad；plan 在 dispatch 内部完成）。
@@ -229,27 +280,7 @@ class Buffer:
             weight_dtype: 权重 dtype（bf16/fp16/e4m3fn/e5m2）。
             grad_dtype: 梯度 dtype（bf16/fp16/fp32）。
         """
-        if not isinstance(group, torch.distributed.ProcessGroup):
-            raise TypeError(
-                f"group 须为 torch.distributed.ProcessGroup，got {type(group).__name__}"
-            )
-        rank_size = dist.get_world_size(group)
-        if rank_size > MAX_R:
-            raise ValueError(f"EP 组规模 {rank_size} 超过 MAX_R={MAX_R}")
-        if E > MAX_E:
-            raise ValueError(f"E={E} 超过 MAX_E={MAX_E}")
-        if (
-            not isinstance(num_ep_ranks, int)
-            or isinstance(num_ep_ranks, bool)
-            or not 2 <= num_ep_ranks <= MAX_R
-        ):
-            raise ValueError(
-                f"num_ep_ranks 须为 2–{MAX_R} 的整数，got {num_ep_ranks!r}"
-            )
-        if num_ep_ranks != rank_size:
-            raise ValueError(
-                f"num_ep_ranks={num_ep_ranks} 与 group world size={rank_size} 不符"
-            )
+        rank_size = _validate_group(group, num_ep_ranks)
         if num_sms is not None:
             raise NotImplementedError(
                 f"num_sms 为预留参数，当前仅支持 None，got {num_sms!r}"
@@ -260,27 +291,9 @@ class Buffer:
             or token_padding <= 0
         ):
             raise ValueError(f"token_padding 须为正整数，got {token_padding!r}")
-        if S < 1:
-            raise ValueError(f"S 须 >= 1，got {S}")
-        if K < 1:
-            raise ValueError(f"K 须 >= 1，got {K}")
-        if E < 1:
-            raise ValueError(f"E 须 >= 1，got {E}")
-        if E % rank_size != 0:
-            raise ValueError(
-                f"E={E} 必须能被 rank_size={rank_size} 整除（epn = E // rank_size）"
-            )
-        if H < 1:
-            raise ValueError(f"H 须 >= 1，got {H}")
-        if Hp < 1:
-            raise ValueError(f"Hp 须 >= 1，got {Hp}")
-        w = int(H) * int(Hp)
+        w = _validate_shape(S, H, Hp, K, E, rank_size)
         gdtype = _normalize_grad_dtype(grad_dtype)
         wdtype = _normalize_weight_dtype(weight_dtype)
-        if w % _W_ALIGN != 0:
-            raise ValueError(
-                f"W={w} 须为 {_W_ALIGN} 的倍数（reduce VL=64 尾块越界防护）"
-            )
         pick_weight_chunk(w, _CHUNK_TRIAL_UB)
         epn = E // rank_size
         heap_need = _workspace_need(epn, w, gdtype, wdtype)

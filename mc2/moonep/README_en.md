@@ -57,7 +57,7 @@ All EP ranks must call it with the same parameters in the same order.
 
 Interface constraints:
 
-- `S >= 1`, `H >= 1`, `Hp >= 1`, and `W` must be a multiple of 64; `K >= 1`.
+- `S >= 1`, `1 <= H <= 8192`, `Hp >= 1`, and `W` must be a multiple of 64; `1 <= K <= 32` and `K <= E`.
 - `num_ep_ranks` must be in 2–128 and equal the `group` world size; `E <= 1024`, `E % R == 0` (R is `num_ep_ranks`).
 - `group` is required and only accepts a `ProcessGroup`.
 - `num_sms` is reserved and currently only accepts `None` (run on all device AIV cores); other values are rejected.
@@ -297,7 +297,7 @@ Interface constraints:
   one process per card bound with `torch.npu.set_device(local_rank)`; at least 2 cards.
 - **Communication domain**: `group` is required and is a single `ProcessGroup` shared by the MoonEP context and the ElasticBuffer.
   The data path does not consume the communication domain's external HCCL buffer; `hccl_buffer_size` is managed by the creator.
-- **Scale and shapes**: `2 <= num_ep_ranks <= 128` and equal to the communication group world size; `E <= 1024`, `E % R == 0`, `S >= 1`, `K >= 1`; `S` must be identical on all ranks.
+- **Scale and shapes**: `2 <= num_ep_ranks <= 128` and equal to the communication group world size; `E <= 1024`, `E % R == 0`, `S >= 1`, `1 <= K <= 32` and `K <= E`; `H <= 8192` (aligned with `moe_ep_dispatch` / `moe_ep_combine` `H_MAX`), and `S` must be identical on all ranks.
 - **Data types**: `tokens_per_expert` / `topk_experts_sk` / `experts_to_copy` are int32;
   weights support bf16 / fp16 / e4m3 / e5m2 and must be consistent across groups;
   gradients support bf16 / fp16 / fp32 and must equal the constructor specialization;
