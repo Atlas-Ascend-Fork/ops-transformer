@@ -462,6 +462,7 @@ __aicore__ inline void SFAVectorService<SFAT>::ElewiseCompute(const RunInfo& sfa
 {
     Muls(mmResUb, mmResUb, static_cast<T>(tilingData->baseParams.scaleValue), sfaDealRows * sfaColumns);
     if constexpr (TEMPLATE_MODE == V_TEMPLATE) {
+        PipeBarrier<PIPE_V>();
         // v0的无效值判断
         uint64_t s2ValidSizeFirstPart = v0ValidSizeUb_.GetValue(128 + sfaVecInfo.loop % MERGE_CACHE_GM_BUF_NUM);
         uint64_t s2ValidSizeSecondPart = v0ValidSizeUb_.GetValue(256 + sfaVecInfo.loop % MERGE_CACHE_GM_BUF_NUM);
