@@ -43,11 +43,11 @@
 
   - 根据`comm_alg`计算dispatch阶段每个token所需大小：
 
-        若`comm_alg`为“fullmesh_v2”：
+        若`comm_alg`为“fullmesh_v2”，或在<term>Ascend 950PR&950DT系列产品</term>上为“”：
 
         $$token\_need\_size\_dispatch = Align480(token\_actual\_len) / full\_mesh\_data\_align * win\_addr\_align$$
 
-        若`comm_alg`为“fullmesh_v1”或“”：
+        若`comm_alg`为“fullmesh_v1”，或在其他平台上为“”：
 
         $$token\_need\_size\_dispatch = Align512(token\_actual\_len)$$
 
@@ -132,7 +132,7 @@ MoeDistributeBuffer.get_low_latency_ccl_buffer_size(world_size, num_max_dispatch
         <td>topk</td>
         <td>int</td>
         <td>必选</td>
-        <td>表示选取topK个专家，取值范围为0 < K ≤ 16，同时满足0 < K ≤ num_experts + zero_expert_num + copy_expert_num + const_expert_num。</td>
+        <td>表示选取topK个专家。对于<term>Ascend 950PR&950DT系列产品</term>，`comm_alg`为“fullmesh_v2”或“”时，取值范围为0 < K ≤ 32。其余情况取值范围为0 < K ≤ 16。配套算子调用还需满足0 < K ≤ num_experts + zero_expert_num + copy_expert_num + const_expert_num。</td>
         <td>int</td>
         <td>-</td>
     </tr>
@@ -201,7 +201,7 @@ MoeDistributeBuffer.get_low_latency_ccl_buffer_size(world_size, num_max_dispatch
 - 该接口支持单算子模式和torchair图模式调用。
 - get_low_latency_ccl_buffer_size、low_latency_dispatch和low_latency_combine必须配套使用。
 - 本文公式中的“/”表示整除。
-- 对于<term>Ascend 950PR&950DT系列产品</term>，local_moe_expert_num * world_size应满足0 < local_moe_expert_num * world_size ≤ 4096；其余产品应满足0 < local_moe_expert_num * world_size ≤ 2048。
+- 对于<term>Ascend 950PR&950DT系列产品</term>，local_moe_expert_num * world_size应满足0 < local_moe_expert_num * world_size ≤ 4096；其他平台应满足0 < local_moe_expert_num * world_size ≤ 2048。
 
 变量说明：
 

@@ -498,7 +498,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
     <!-- npu="950" id11 -->
     - <term>Ascend 950DT系列产品</term>：
         - `dynamicScalesOut`quantMode取值为2、3、4、5时有输出；quantMode取值为0且<code>x</code>的数据类型为<code>HIFLOAT8</code>、`FLOAT8_E5M2`、`FLOAT8_E4M3FN`、`FLOAT4_E2M1`、`FLOAT4_E1M2`时也有输出。
-        - commAlg支持""、"fullmesh_v1"、"fullmesh_v2"和"hierarchy"；"hierarchy"使用域内 UB Memory、域间 RoCE 通信。
+        - commAlg支持""、"fullmesh_v1"、"fullmesh_v2"和"hierarchy"。""为默认值。通信窗口满足`fullmesh_v2`的容量要求时选择`fullmesh_v2`，否则选择`fullmesh_v1`。"hierarchy"使用域内UB Memory、域间RoCE通信。
         - `xActiveMaskOptional`要求为1D或2D Tensor（1D时shape为(BS, )，2D时shape为(BS, K)）；1D时true需排在false前（例：{true, false, true}非法），2D时token对应K个值全为false则不参与通信。
         - `expertScalesOptional`可传有效Tensor或空指针。传有效Tensor时使能expertScales专家权重功能，有效Tensor为2D Tensor，shape为(BS, K)；传空指针时不使能expertScales专家权重功能。不支持空Tensor。
         - `epWorldSize`取值范围[2, 1024]。

@@ -902,6 +902,16 @@ static bool CheckSharedAttrs(const char* nodeName, const MoeDistributeDispatchV2
     return true;
 }
 
+static bool IsA5DefaultCommAlg(const gert::TilingContext* context, const DispatchV2Config& config, bool isLayered)
+{
+    if (mc2tiling::GetNpuArch(context) != Ops::Base::DAV_3510 || isLayered || config.isRoce) {
+        return false;
+    }
+    // attrs 的空指针已在 GetAttrAndSetTilingData 中检查。
+    const auto* commAlg = context->GetAttrs()->GetAttrPointer<char>(config.attrCommAlgIndex);
+    return commAlg != nullptr && commAlg[0] == '\0';
+}
+
 static bool CheckCommAlgAttrs(const gert::TilingContext* context, const char* nodeName,
                               const MoeDistributeDispatchV2TilingData& tilingData, bool isSetFullMeshV2,
                               DispatchV2Config& config, bool isLayered)
@@ -920,9 +930,9 @@ static bool CheckCommAlgAttrs(const gert::TilingContext* context, const char* no
     const int64_t expertIdsDim1 = expertIdStorageShape->GetStorageShape().GetDim(1);
     uint32_t k = static_cast<uint32_t>(expertIdsDim1);
 
-    const bool isA5FullMeshV2 =
+    const bool isA5ExplicitFullMeshV2 =
         mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510 && isSetFullMeshV2 && !isLayered && !config.isRoce;
-    OP_TILING_CHECK(k > K_MAX && !isA5FullMeshV2,
+    OP_TILING_CHECK(k > K_MAX && !isA5ExplicitFullMeshV2 && !IsA5DefaultCommAlg(context, config, isLayered),
                     OP_LOGE(nodeName, "topK above %ld requires A5 fullmesh_v2, but got %u.", K_MAX, k), return false);
 
     int64_t fullMeshBsUpperBound = FULLMESH_BS_UPPER_BOUND_A3;
@@ -1704,14 +1714,10 @@ static uint32_t CalcA5TokenOutAlignSize(const gert::TilingContext* context, cons
                                         const char* nodeName);
 
 static ge::graphStatus CheckAndCalWinSize(const gert::TilingContext* context,
-                                          MoeDistributeDispatchV2TilingData& tilingData, const char* nodeName,
-                                          const bool isSetFullMeshV2, uint32_t localMoeExpertNum, bool isLayered,
-                                          DispatchV2Config& config)
+                                          const MoeDistributeDispatchV2TilingData& tilingData, const char* nodeName,
+                                          CheckWinSizeData& winSizeData, bool selectFullMeshByWindow)
 {
-    // win区的数据结构
-    CheckWinSizeData winSizeData{};
     winSizeData.sharedExpertRankNum = tilingData.moeDistributeDispatchV2Info.sharedExpertRankNum;
-    winSizeData.localMoeExpertNum = localMoeExpertNum;
     winSizeData.sharedExpertNum = tilingData.moeDistributeDispatchV2Info.sharedExpertNum;
     winSizeData.a = static_cast<uint64_t>(tilingData.moeDistributeDispatchV2Info.a);
     winSizeData.h = static_cast<uint64_t>(tilingData.moeDistributeDispatchV2Info.h);
@@ -1720,27 +1726,31 @@ static ge::graphStatus CheckAndCalWinSize(const gert::TilingContext* context,
     winSizeData.epWorldSize = static_cast<uint64_t>(tilingData.moeDistributeDispatchV2Info.epWorldSize);
     winSizeData.globalBs = static_cast<uint64_t>(tilingData.moeDistributeDispatchV2Info.globalBs);
     winSizeData.moeExpertNum = static_cast<uint64_t>(tilingData.moeDistributeDispatchV2Info.moeExpertNum);
-    winSizeData.isSetFullMeshV2 = isSetFullMeshV2;
-    winSizeData.isLayered = isLayered;
-    winSizeData.isMc2Context = config.isMc2Context;
+
     const auto& info = tilingData.moeDistributeDispatchV2Info;
     uint64_t dispatchTokenBytes = 0UL;
     const auto npuArch = mc2tiling::GetNpuArch(context);
     if (npuArch != Ops::Base::DAV_2201 && info.quantMode == static_cast<uint32_t>(QuantModeA5::NON_QUANT) &&
         info.scalesCol != 0U) {
-        dispatchTokenBytes = (npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) && !isLayered ?
-                                 CalcA5TokenOutAlignSize(context, info, nodeName) :
-                                 CalcA5DispatchTokenBytes(info);
+        dispatchTokenBytes =
+            (npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) && !winSizeData.isLayered ?
+                CalcA5TokenOutAlignSize(context, info, nodeName) :
+                CalcA5DispatchTokenBytes(info);
     }
     const bool useRuntimeWinSize =
-        !isLayered && !config.isMc2Context && mc2tiling::GetSocVersion(context) == "Ascend910_93";
-    const auto ret = useRuntimeWinSize ? CalcMinWinSizeA3(context, nodeName, winSizeData) :
-                                         CheckWinSize(context, nodeName, winSizeData, dispatchTokenBytes);
+        !winSizeData.isLayered && !winSizeData.isMc2Context && mc2tiling::GetSocVersion(context) == "Ascend910_93";
+    const auto ret = useRuntimeWinSize ?
+                         CalcMinWinSizeA3(context, nodeName, winSizeData) :
+                         CheckWinSize(context, nodeName, winSizeData, dispatchTokenBytes, selectFullMeshByWindow);
     OP_TILING_CHECK(ret != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "Get WinSize failed."), return ge::GRAPH_FAILED);
-    // 总的win区大小
-    tilingData.moeDistributeDispatchV2Info.totalWinSizeEp = winSizeData.totalWinSizeEp;
-    tilingData.moeDistributeDispatchV2Info.rswBufferSize = winSizeData.rswBufferSize;
-    return SetRecvSlotAndRSWBufferIdx(context, tilingData.moeDistributeDispatchV2Info, nodeName, winSizeData);
+    OP_TILING_CHECK(selectFullMeshByWindow && !winSizeData.isSetFullMeshV2 && winSizeData.k > K_MAX,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "topK", std::to_string(winSizeData.k).c_str(),
+                        ("commAlg is chosen as fullmesh_v1 based on the EP window size. Required topK <= " +
+                         std::to_string(K_MAX) + ", but got " + std::to_string(winSizeData.k))
+                            .c_str()),
+                    return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
 }
 
 static uint32_t CeilAlign(uint32_t dividend, uint32_t divisor, const char* nodeName)
@@ -2124,7 +2134,7 @@ static ge::graphStatus CheckSerialReceiveUbSizeA5(const gert::TilingContext* con
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubRealSize);
     uint32_t cumsumUbBudget = 0;
     OP_TILING_CHECK(CalcA5CumsumUbBudget(ubRealSize, nodeName, cumsumUbBudget) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Calc cumsum UB budget failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Calc cumsum UB budget failed."), return ge::GRAPH_FAILED);
     uint32_t moeExpertNumPerRank = info.moeExpertNum / (info.epWorldSize - info.sharedExpertRankNum);
     uint32_t recvStatusNum = info.epWorldSize * moeExpertNumPerRank;
     uint32_t recvStatusPerCore = CeilAlign(recvStatusNum, aivNum, nodeName) / aivNum;
@@ -2249,11 +2259,12 @@ static ge::graphStatus CheckCumSumUbSizeA5(const gert::TilingContext* context, c
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubRealSize);
     uint32_t cumsumUbBudget = 0;
     OP_TILING_CHECK(CalcA5CumsumUbBudget(ubRealSize, nodeName, cumsumUbBudget) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Calc cumsum UB budget failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Calc cumsum UB budget failed."), return ge::GRAPH_FAILED);
     const auto& info = tilingData.moeDistributeDispatchV2Info;
     if (IsFullMeshSerialMode(context, info)) {
         OP_TILING_CHECK(CheckSerialReceiveUbSizeA5(context, nodeName, tilingData, config) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(nodeName, "Check serial receive UB size failed."), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Check serial receive UB size failed."),
+                        return ge::GRAPH_FAILED);
         if (!info.hasElasticInfo) {
             return ge::GRAPH_SUCCESS;
         }
@@ -2791,7 +2802,7 @@ static ge::graphStatus CheckUBSize(const gert::TilingContext* context, MoeDistri
     if (!isArch22) {
         OP_TILING_CHECK(CheckCumSumUbSizeA5(context, nodeName, tilingData, expertIdsBufSize, maxSizeForUbBuffer,
                                             config) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(nodeName, "Check cumsum core UB size failed."), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Check cumsum core UB size failed."), return ge::GRAPH_FAILED);
     }
     ubDetail += "; total:" + std::to_string(ubSize);
 
@@ -2943,41 +2954,6 @@ ge::graphStatus CheckInputParam(gert::TilingContext* context, const char* nodeNa
                         OP_LOGE(nodeName, "CheckExpertScales failed."), return ge::GRAPH_FAILED);
         OP_TILING_CHECK(CheckExpandScales(context, nodeName, aVal) != ge::GRAPH_SUCCESS,
                         OP_LOGE(nodeName, "CheckExpandScales failed."), return ge::GRAPH_FAILED);
-    }
-
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus CheckSizeAndSetRelevantCfg(gert::TilingContext* context, MoeDistributeDispatchV2TilingData* tilingData,
-                                           const char* nodeName, const uint32_t localMoeExpertNum,
-                                           const std::string groupEp, const bool isLayered, const bool isSetFullMeshV2,
-                                           DispatchV2Config& config)
-{
-    // 校验UB大小
-    if (isSetFullMeshV2) {
-        OP_TILING_CHECK(CheckUBSize(context, *tilingData, nodeName, config) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(nodeName, "Tiling check UB size failed."), return ge::GRAPH_FAILED);
-    } else if (mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510 && !isLayered) {
-        OP_TILING_CHECK(CheckMteUbSizeA5(context, nodeName, *tilingData, config) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(nodeName, "fullmesh_v1 UB size check failed."), return ge::GRAPH_FAILED);
-    }
-
-    // 校验win区大小
-    tilingData->moeDistributeDispatchV2Info.rswBufferSize = 0UL;
-    tilingData->moeDistributeDispatchV2Info.rswBufferIdx = RSW_BUFFER_TIER_COUNT;
-    tilingData->moeDistributeDispatchV2Info.tokenNumPerSlot = 0U;
-    OP_TILING_CHECK(!config.isRoce && CheckAndCalWinSize(context, *tilingData, nodeName, isSetFullMeshV2,
-                                                         localMoeExpertNum, isLayered, config) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Tiling check window size failed. "
-                                      "The buffer size may be unavailable or too small. See the plog for details."),
-                    return ge::GRAPH_FAILED);
-
-    OP_TILING_CHECK(SetWorkSpace(context, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Tiling set workspace failed."), return ge::GRAPH_FAILED);
-
-    if (!config.isMc2Context) {
-        OP_TILING_CHECK(SetHcommCfg(context, tilingData, groupEp, isLayered) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(nodeName, "Tiling set hcomm cfg failed."), return ge::GRAPH_FAILED);
     }
 
     return ge::GRAPH_SUCCESS;
@@ -3329,10 +3305,41 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::CheckA3TilingInputs(
                                     state.isPerformance, state.quantMode, state.localMoeExpertNum, state.isLayered,
                                     state.isSetFullMeshV2, &tilingData, config) != ge::GRAPH_SUCCESS,
                     OP_LOGE(nodeName, "Tiling check input param failed."), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckSizeAndSetRelevantCfg(context, &tilingData, nodeName, state.localMoeExpertNum, state.groupEp,
-                                               state.isLayered, state.isSetFullMeshV2, config) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check UB/window size or set workspace/hcomm cfg failed."),
-                    return ge::GRAPH_FAILED);
+    const bool selectFullMeshByWindow = IsA5DefaultCommAlg(context, config, state.isLayered);
+    tilingData.moeDistributeDispatchV2Info.rswBufferSize = 0UL;
+    tilingData.moeDistributeDispatchV2Info.rswBufferIdx = RSW_BUFFER_TIER_COUNT;
+    tilingData.moeDistributeDispatchV2Info.tokenNumPerSlot = 0U;
+    if (!config.isRoce) {
+        CheckWinSizeData winSizeData{};
+        winSizeData.localMoeExpertNum = state.localMoeExpertNum;
+        winSizeData.isSetFullMeshV2 = state.isSetFullMeshV2;
+        winSizeData.isLayered = state.isLayered;
+        winSizeData.isMc2Context = config.isMc2Context;
+        OP_TILING_CHECK(
+            CheckAndCalWinSize(context, tilingData, nodeName, winSizeData, selectFullMeshByWindow) != ge::GRAPH_SUCCESS,
+            OP_LOGE_WITHOUT_REPORT(nodeName, "Check window size failed."), return ge::GRAPH_FAILED);
+        if (selectFullMeshByWindow) {
+            state.isSetFullMeshV2 = winSizeData.isSetFullMeshV2;
+        }
+        tilingData.moeDistributeDispatchV2Info.totalWinSizeEp = winSizeData.totalWinSizeEp;
+        tilingData.moeDistributeDispatchV2Info.rswBufferSize = winSizeData.rswBufferSize;
+        OP_TILING_CHECK(SetRecvSlotAndRSWBufferIdx(context, tilingData.moeDistributeDispatchV2Info, nodeName,
+                                                   winSizeData) != ge::GRAPH_SUCCESS,
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Set receive slot and RSW buffer index failed."),
+                        return ge::GRAPH_FAILED);
+    }
+    if (state.isSetFullMeshV2) {
+        OP_TILING_CHECK(CheckUBSize(context, tilingData, nodeName, config) != ge::GRAPH_SUCCESS,
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Check UB size failed."), return ge::GRAPH_FAILED);
+    } else if (mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510 && !state.isLayered) {
+        OP_TILING_CHECK(CheckMteUbSizeA5(context, nodeName, tilingData, config) != ge::GRAPH_SUCCESS,
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Check UB size failed."), return ge::GRAPH_FAILED);
+    }
+    OP_TILING_CHECK(SetWorkSpace(context, nodeName) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Set workspace failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        !config.isMc2Context && SetHcommCfg(context, &tilingData, state.groupEp, state.isLayered) != ge::GRAPH_SUCCESS,
+        OP_LOGE_WITHOUT_REPORT(nodeName, "Set HCCL configuration failed."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 

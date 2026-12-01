@@ -442,8 +442,23 @@ inline bool CheckRswWinSize(const gert::TilingContext* context, const char* node
                                           tokenNumPerSlot, dispatchTokenBytes) != 0U;
 }
 
+inline void SelectA5DefaultFullMesh(const char* nodeName, CheckWinSizeData& winSizeData, uint64_t dispatchTokenBytes)
+{
+    const uint64_t maxWindowSizeEp = winSizeData.totalWinSizeEp;
+    uint64_t tokenNeedSizeDispatch = 0;
+    uint64_t tokenNeedSizeCombine = 0;
+    winSizeData.isSetFullMeshV2 = true;
+    const uint64_t requiredBytesByV2 = CalcMinWinSize(winSizeData, tokenNeedSizeDispatch, tokenNeedSizeCombine,
+                                                      FULL_MESH_DATA_ALIGN, dispatchTokenBytes) +
+                                       winSizeData.epWorldSize * EP_RANK_OFFSET_STEP;
+    winSizeData.isSetFullMeshV2 = requiredBytesByV2 <= maxWindowSizeEp;
+    OP_LOGI(nodeName, "Default commAlg will be selected as fullmesh_v%u, fullmesh_v2 requires %lu B, available %lu B.",
+            winSizeData.isSetFullMeshV2 ? 2U : 1U, requiredBytesByV2, maxWindowSizeEp);
+}
+
 inline ge::graphStatus CheckWinSize(const gert::TilingContext* context, const char* nodeName,
-                                    CheckWinSizeData& winSizeData, uint64_t dispatchTokenBytes = 0UL)
+                                    CheckWinSizeData& winSizeData, uint64_t dispatchTokenBytes = 0UL,
+                                    bool selectFullMeshByWindow = false)
 {
     auto attrs = context->GetAttrs();
     uint64_t hcclBufferSizeEp = 0;
@@ -472,7 +487,9 @@ inline ge::graphStatus CheckWinSize(const gert::TilingContext* context, const ch
     winSizeData.rswBufferIdx = RSW_BUFFER_TIER_COUNT;
     winSizeData.tokenNumPerSlot = 0;
     const auto npuArch = mc2tiling::GetNpuArch(context);
-    if ((npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) && !winSizeData.isLayered) {
+    if (selectFullMeshByWindow && npuArch == Ops::Base::DAV_3510) {
+        SelectA5DefaultFullMesh(nodeName, winSizeData, dispatchTokenBytes);
+    } else if ((npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) && !winSizeData.isLayered) {
         if (CheckRswWinSize(context, nodeName, winSizeData, winSizeData.rswBufferIdx, winSizeData.tokenNumPerSlot)) {
             winSizeData.rswBufferSize = GetRswBufferSize(winSizeData.h);
             return ge::GRAPH_SUCCESS;

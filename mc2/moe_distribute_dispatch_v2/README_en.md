@@ -433,7 +433,7 @@ For details, see the following parameter description.
         - `moeExpertNum`: Value range: (0, 2048].
         - `sharedExpertNum`: Supported value range: [0, 4].
         - `commAlg`: The current version supports three input methods: "", "fullmesh_v1", and "fullmesh_v2".
-            - "": Default value. Enables the fullmesh_v1 template.
+            - "": Default. Selects `fullmesh_v2` when the communication window has enough capacity, and `fullmesh_v1` otherwise.
             - "fullmesh_v1": Enables the fullmesh_v1 template.
             - "fullmesh_v2": Enables the fullmesh_v2 template.
         - `epRecvCountsOut`: The shape must be (`epWorldSize` * `localExpertNum`,).

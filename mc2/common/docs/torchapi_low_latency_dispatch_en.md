@@ -290,7 +290,13 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
         <td>comm_alg</td>
         <td>str</td>
         <td>Optional</td>
-        <td>Communication affinity memory layout algorithm. The current version supports three input values: "", "fullmesh_v1", and "fullmesh_v2". The default value "" enables the fullmesh_v1 template; "fullmesh_v1" enables the fullmesh_v1 template; "fullmesh_v2" enables the fullmesh_v2 template.</td>
+        <td>
+            Communication affinity memory layout algorithm. Set "fullmesh_v1" or "fullmesh_v2" to enable the corresponding template. The default value is "", which selects a template based on the platform.
+            <ul>
+                <li>On Ascend 950PR and 950DT, select "fullmesh_v2" when the communication window has enough capacity for it, or "fullmesh_v1" otherwise.</li>
+                <li>On other platforms, select "fullmesh_v1".</li>
+            </ul>
+        </td>
         <td>str</td>
         <td>-</td>
     </tr>
@@ -599,16 +605,16 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
         <!-- end id13 -->
 
   - K: number of experts selected by topK. Value range: 0<K≤16. In addition, 0 < K ≤ num\_experts + zero_expert_num + copy_expert_num + const_expert_num must be satisfied.
-    - When `comm_alg` is set to "fullmesh_v2":
+    - Product-specific K limits
         <!-- npu="A3" id11 -->
 
-        - <term>Atlas A3 products</term>: K value range is 0<K≤12.
+        - <term>Atlas A3 products</term> support 0<K≤12 when `comm_alg` is set to "fullmesh_v2".
 
         <!-- end id11 -->
 
         <!-- npu="950" id14 -->
 
-        - <term>Ascend 950PR&950DT products</term>: K value range is 0<K≤<b>32</b>.
+        - <term>Ascend 950PR&950DT products</term> support 0<K≤<b>32</b> when "fullmesh_v2" is selected explicitly or automatically based on window capacity. When "fullmesh_v1" is selected, 0<K≤16 is supported.
 
         <!-- end id14 -->
 
