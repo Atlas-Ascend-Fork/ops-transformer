@@ -18,7 +18,7 @@
 
 #include <cstdint>
 #include "kernel_tiling/kernel_tiling.h"
-#include "../../common/op_kernel/moe_ep_exception_dump_defs.h"
+#include "../../common/moe/op_kernel/moe_ep_exception_dump_defs.h"
 
 constexpr uint32_t UB_ALIGN = 32U;
 constexpr uint32_t WIN_ADDR_ALIGN = 512U;

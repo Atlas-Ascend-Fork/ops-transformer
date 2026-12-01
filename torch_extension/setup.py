@@ -132,11 +132,12 @@ _op_cpp_files = [
         ),
     ),
     (
-        os.path.join("common", "moe_shared_jetty_context.h"),
+        os.path.join("common", "moe", "moe_shared_jetty_context.h"),
         os.path.join(
             OPS_TRANSFORMER_ROOT,
             "mc2",
             "common",
+            "moe",
             "op_kernel",
             "moe_shared_jetty_context.h",
         ),

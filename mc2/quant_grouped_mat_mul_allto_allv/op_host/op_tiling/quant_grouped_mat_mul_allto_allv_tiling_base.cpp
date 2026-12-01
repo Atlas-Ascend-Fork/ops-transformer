@@ -15,7 +15,7 @@
 
 #include "common/utils/op_mc2.h"
 #include "mc2_log.h"
-#include "mc2_comm_algo_selector.h"
+#include "../../../common/matmul/utils/mc2_comm_algo_selector.h"
 #include "quant_grouped_mat_mul_allto_allv_tiling_base.h"
 
 using namespace Mc2Log;

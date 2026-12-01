@@ -17,9 +17,9 @@
 
 #pragma once
 #include "matmul_formulaic_tiling.h"
-#include "hccl_performance_arch35.h"
+#include "../../matmul/op_host/op_tiling/hccl_performance_arch35.h"
 #include "matmul_performance_arch35.h"
-#include "hccl_formulaic_tiling.h"
+#include "../../matmul/op_host/op_tiling/hccl_formulaic_tiling.h"
 
 constexpr static double CALC_COMM_RATIO = 2.0;
 

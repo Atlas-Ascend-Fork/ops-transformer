@@ -32,7 +32,7 @@
 #include "all_gather_hccl_utils.h"
 #include "graph/utils/type_utils.h"
 #include "mc2_hcom_topo_info.h"
-#include "mc2_comm_utils.h"
+#include "../../../../common/matmul/utils/mc2_comm_utils.h"
 #include "mc2_log.h"
 #include "op_host/op_tiling/matmul_formulaic_tiling.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"

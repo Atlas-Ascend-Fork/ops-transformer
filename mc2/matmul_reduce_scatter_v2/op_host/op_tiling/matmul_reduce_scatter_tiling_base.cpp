@@ -25,9 +25,9 @@
 #include <cstdlib>
 #include "mc2_hcom_topo_info.h"
 #include "op_host/op_tiling/matmul_formulaic_tiling.h"
-#include "op_host/op_tiling/hccl_performance_arch35.h"
+#include "../../../common/matmul/op_host/op_tiling/hccl_performance_arch35.h"
 #include "graph/utils/type_utils.h"
-#include "ops_utils.h"
+#include "../../../common/matmul/utils/ops_utils.h"
 #include "register/op_def_registry.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "matmul_reduce_scatter_tiling_base_v2.h"

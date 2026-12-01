@@ -39,7 +39,7 @@
 #include "ffn_to_attention_v2_tiling.h"
 
 #include "../../common/op_kernel/moe_distribute_base.h"
-#include "../../common/op_kernel/attention_ffn_context.h"
+#include "../../common/moe/op_kernel/attention_ffn_context.h"
 #include "../../common/op_kernel/mc2_kernel_utils.h"
 
 #include "utils/debug/asc_printf.h"

@@ -11,7 +11,7 @@
 #include <gtest/gtest.h>
 #include "../../../op_api/aclnn_matmul_allto_all.h"
 #include "../../../op_api/aclnn_quant_matmul_allto_all.h"
-#include "../../../../common/tests/ut/api_pointer_error_assertions.h"
+#include "../../../../common/matmul/tests/ut/api_pointer_error_assertions.h"
 
 TEST(MatmulAlltoAllPointerErrors, MissingExecutorReportsOnceThroughPublicApi)
 {

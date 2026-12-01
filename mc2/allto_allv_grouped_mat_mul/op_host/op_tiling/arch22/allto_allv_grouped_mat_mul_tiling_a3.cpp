@@ -24,7 +24,7 @@
 #include <string>
 
 #include "platform/platform_infos_def.h"
-#include "mc2_comm_utils.h"
+#include "../../../../common/matmul/utils/mc2_comm_utils.h"
 
 namespace {
 const char* A_INNER_DEBUG = "AlltoAllvGroupedMatMul Tiling";

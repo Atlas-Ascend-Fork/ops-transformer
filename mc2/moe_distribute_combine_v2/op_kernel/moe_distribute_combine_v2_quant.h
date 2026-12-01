@@ -20,7 +20,7 @@
 #include "../../moe_distribute_dispatch_v2/op_kernel/moe_distribute_v2_base.h"
 #if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 3510) || (__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 #include "../../moe_distribute_dispatch_v2/op_kernel/moe_distribute_dispatch_v2_common.h"
-#include "../../common/op_kernel/quantize_functions.h"
+#include "../../common/moe/op_kernel/quantize_functions.h"
 #endif
 
 namespace Mc2Kernel {

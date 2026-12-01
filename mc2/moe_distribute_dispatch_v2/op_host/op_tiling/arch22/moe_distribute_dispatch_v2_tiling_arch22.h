@@ -16,7 +16,7 @@
 #ifndef MOE_DISTRIBUTE_DISPATCH_V2_TILING_ARCH22_H
 #define MOE_DISTRIBUTE_DISPATCH_V2_TILING_ARCH22_H
 
-#include "op_host/op_tiling/moe_tiling_base.h"
+#include "../../../../common/moe/op_host/op_tiling/moe_tiling_base.h"
 #include "../moe_distribute_dispatch_tiling_helper.h"
 #include "../moe_distribute_dispatch_tiling_v2.h"
 

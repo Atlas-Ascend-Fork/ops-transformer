@@ -17,7 +17,7 @@
 
 #pragma once
 #include "op_host/op_tiling/mc2_fit_based_balance_tiling.h"
-#include "mc2_comm_utils.h"
+#include "../../../../common/matmul/utils/mc2_comm_utils.h"
 
 class MMAllReduceFitBalanceTiling : public Mc2FitBasedBalanceTiling {
 public:

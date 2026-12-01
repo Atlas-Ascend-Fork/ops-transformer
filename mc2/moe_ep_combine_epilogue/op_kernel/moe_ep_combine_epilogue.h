@@ -40,9 +40,9 @@
 #include "../../common/op_kernel/moe_distribute_base.h"
 #include "../../common/op_kernel/mc2_kernel_utils.h"
 #include "../../common/op_kernel/mc2_moe_context.h"
-#include "../../common/op_kernel/moe_ep_exception_dump_writer.h"
-#include "../../common/op_kernel/moe_shared_jetty_context.h"
-#include "../../common/op_kernel/moe_ep_send_completion.h"
+#include "../../common/moe/op_kernel/moe_ep_exception_dump_writer.h"
+#include "../../common/moe/op_kernel/moe_shared_jetty_context.h"
+#include "../../common/moe/op_kernel/moe_ep_send_completion.h"
 
 #include "moe_ep_combine_epilogue_tiling_key.h"
 #include "moe_ep_combine_epilogue_tiling.h"

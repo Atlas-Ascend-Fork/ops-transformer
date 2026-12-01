@@ -23,7 +23,7 @@
 #include "opdev/platform.h"
 #include "op_host/util/op_const_def.h"
 #include "common/utils/hccl_util.h"
-#include "mc2_comm_utils.h"
+#include "../../common/matmul/utils/mc2_comm_utils.h"
 
 // 量化与非量化共用的方法和常量、枚举值
 namespace matmul_allto_all_check {

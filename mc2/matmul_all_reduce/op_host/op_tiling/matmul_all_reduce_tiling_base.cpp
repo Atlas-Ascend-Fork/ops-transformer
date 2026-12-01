@@ -30,8 +30,8 @@
 #include "util/math_util.h"
 
 #include "op_host/tiling_type.h"
-#include "mc2/common/utils/mc2_comm_utils.h"
-#include "mc2_comm_algo_selector.h"
+#include "../../../common/matmul/utils/mc2_comm_utils.h"
+#include "../../../common/matmul/utils/mc2_comm_algo_selector.h"
 
 using namespace AscendC;
 using namespace ge;

@@ -39,12 +39,12 @@
 #include "adv_api/index/arithprogression.h"
 #include "attention_to_ffn_v2_tiling.h"
 
-#include "../../common/op_kernel/attention_ffn_context.h"
+#include "../../common/moe/op_kernel/attention_ffn_context.h"
 #include "../../common/op_kernel/mc2_kernel_utils.h"
 
 #include "utils/debug/asc_printf.h"
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-#include "../../common/op_kernel/quantize_functions.h"
+#include "../../common/moe/op_kernel/quantize_functions.h"
 #endif
 
 #ifndef FLOAT_OVERFLOW_MODE_CTRL

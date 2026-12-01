@@ -36,7 +36,7 @@
 #include "register/op_def_registry.h"
 #include "platform/platform_infos_def.h"
 
-#include "op_host/op_tiling/moe_tiling_base.h"
+#include "../../../common/moe/op_host/op_tiling/moe_tiling_base.h"
 #include "moe_distribute_combine_tiling_base.h"
 #include "mc2_hcom_topo_info.h"
 

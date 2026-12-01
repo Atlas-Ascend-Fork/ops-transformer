@@ -23,7 +23,7 @@
 #include "experiment/metadef/common/util/error_manager/error_manager.h"
 
 #include "mc2_tiling_case_executor.h"
-#include "mc2/common/op_host/op_tiling/mc2_calc_num_blocks.h"
+#include "../../../../../common/matmul/op_host/op_tiling/mc2_calc_num_blocks.h"
 
 using namespace std;
 

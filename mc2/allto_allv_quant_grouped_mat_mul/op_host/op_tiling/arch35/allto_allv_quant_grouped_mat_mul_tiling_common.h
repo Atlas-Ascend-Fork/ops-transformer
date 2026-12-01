@@ -21,7 +21,7 @@
 #include "mc2_hcom_topo_info.h"
 #include "mc2_log.h"
 #include "context_util.h"
-#include "op_host/op_tiling/hccl_formulaic_tiling.h"
+#include "../../../../common/matmul/op_host/op_tiling/hccl_formulaic_tiling.h"
 #include "graph/utils/type_utils.h"
 #include "register/op_def_registry.h"
 #include "register/op_impl_registry.h"

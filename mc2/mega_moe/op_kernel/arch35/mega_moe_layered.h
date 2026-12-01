@@ -26,7 +26,7 @@
 #include "mega_moe_vf/mega_moe_vf.h"
 
 #include "../../../common/op_kernel/mc2_kernel_utils.h"
-#include "../../../common/op_kernel/quantize_functions.h"
+#include "../../../common/moe/op_kernel/quantize_functions.h"
 
 #include "../arch35_92/common/mega_moe_types.h"
 #include "../arch35_92/common/mega_moe_gm_layout.h"

@@ -21,7 +21,7 @@
 #include "kernel_tiling/kernel_tiling.h"
 #include "../moe_distribute_dispatch_setup_tiling.h"
 #include "../moe_distribute_dispatch_setup_base.h"
-#include "../../../common/op_kernel/quantize_functions.h"
+#include "../../../common/moe/op_kernel/quantize_functions.h"
 #include "../../../common/op_kernel/mc2_kernel_utils.h"
 #include "../../../common/op_kernel/mc2_moe_context.h"
 #include "../moe_distribute_dispatch_setup_common.h"

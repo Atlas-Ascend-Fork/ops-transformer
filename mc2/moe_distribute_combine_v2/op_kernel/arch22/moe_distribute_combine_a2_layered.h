@@ -26,9 +26,9 @@
 #include "../../../moe_distribute_dispatch_v2/op_kernel/arch22/moe_distribute_a2_adump.h"
 #include "../../../moe_distribute_dispatch_v2/op_kernel/arch22/moe_distribute_a2_constant.h"
 
-#include "../../../common/op_kernel/mc2_combine_math.h"
+#include "../../../common/moe/op_kernel/mc2_combine_math.h"
 
-#include "../../../common/op_kernel/mc2_combine_type_traits.h"
+#include "../../../common/moe/op_kernel/mc2_combine_type_traits.h"
 
 namespace MoeDistributeCombineA2Impl {
 

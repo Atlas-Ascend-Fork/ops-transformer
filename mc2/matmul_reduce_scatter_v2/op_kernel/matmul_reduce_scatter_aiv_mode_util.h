@@ -14,9 +14,9 @@
  */
 #ifndef MATMUL_REDUCE_SCATTER_AIV_MODE_UTIL
 #define MATMUL_REDUCE_SCATTER_AIV_MODE_UTIL
-#include "../../common/op_kernel/mc2_aiv_data_copy_common.h"
-#include "../../common/op_kernel/mc2_aiv_sync_common.h"
-#include "../../common/op_kernel/mc2_matmul_aiv_kernel_common.h"
+#include "../../common/matmul/op_kernel/mc2_aiv_data_copy_common.h"
+#include "../../common/matmul/op_kernel/mc2_aiv_sync_common.h"
+#include "../../common/matmul/op_kernel/mc2_matmul_aiv_kernel_common.h"
 #include "matmul_reduce_scatter_v2_aiv_mode_tiling.h"
 
 using namespace AscendC;

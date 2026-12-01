@@ -18,8 +18,8 @@
 #include "lib/matmul_intf.h"
 #include "reduce_scatter_nd_to_nz.h"
 
-#include "../../common/op_kernel/mc2_nd_to_nz.h"
-#include "../../common/op_kernel/mc2_matmul_compute.h"
+#include "../../common/matmul/op_kernel/mc2_nd_to_nz.h"
+#include "../../common/matmul/op_kernel/mc2_matmul_compute.h"
 
 namespace AscendC {
 constexpr uint8_t MC2_DEBUG_ONLY_CUBE = 1;  // 只计算不通信

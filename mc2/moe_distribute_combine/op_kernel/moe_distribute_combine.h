@@ -24,7 +24,7 @@
 #include "../../common/op_kernel/moe_distribute_base.h"
 #include "../../common/op_kernel/mc2_kernel_utils.h"
 #include "../../moe_distribute_combine_v2/op_kernel/moe_distribute_combine_tiling.h"
-#include "../../common/op_kernel/mc2_combine_math.h"
+#include "../../common/moe/op_kernel/mc2_combine_math.h"
 
 namespace MoeDistributeCombineImpl {
 constexpr uint8_t BUFFER_NUM = 2;            // 多buf

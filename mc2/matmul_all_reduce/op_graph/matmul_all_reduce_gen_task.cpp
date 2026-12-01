@@ -15,12 +15,12 @@
 #include <vector>
 
 #include "op_graph/mc2_gen_task_ops_utils.h"
-#include "op_graph/matmul_all_reduce_gen_task_ops_utils.h" //in transformer dev
+#include "../../common/matmul/op_graph/matmul_all_reduce_gen_task_ops_utils.h" //in transformer dev
 #include "op_graph/mc2_gen_task_ops_utils_arch35.h"
 #include "register/op_impl_registry.h"
 #include "mc2_log.h"
 #include "mc2_platform_info.h"
-#include "mc2_comm_utils.h"
+#include "../../common/matmul/utils/mc2_comm_utils.h"
 #include "common/utils/op_mc2.h"
 
 namespace ops {

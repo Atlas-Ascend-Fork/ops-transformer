@@ -14,11 +14,7 @@
 #include "../common/mega_moe_sync.h"
 #include "../common/mega_moe_utils.h"
 #include "../common/mega_moe_copy.h"
-#if __has_include("../../../common/quantize_functions.h")
-#include "../../../common/quantize_functions.h"
-#else
-#include "../../../../common/op_kernel/quantize_functions.h"
-#endif
+#include "../../../../common/moe/op_kernel/quantize_functions.h"
 
 namespace MegaMoeImpl {
 

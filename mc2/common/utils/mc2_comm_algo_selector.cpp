@@ -8,7 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "mc2_comm_algo_selector.h"
+#include "../matmul/utils/mc2_comm_algo_selector.h"
 #include "mc2_log_compat.h"
 #include <algorithm>
 

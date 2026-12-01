@@ -16,7 +16,7 @@
 #ifndef MOE_DISTRIBUTE_COMBINE_TILING_BASE_H
 #define MOE_DISTRIBUTE_COMBINE_TILING_BASE_H
 
-#include "op_host/op_tiling/moe_tiling_base.h"
+#include "../../../common/moe/op_host/op_tiling/moe_tiling_base.h"
 #include "../../../moe_distribute_combine_v2/op_host/op_tiling/moe_distribute_combine_tiling_helper.h"
 #include "../../../moe_distribute_combine_v2/op_kernel/moe_distribute_combine_tiling.h"
 #include "../../op_kernel/moe_distribute_combine_tiling_key_decl.h"

@@ -19,7 +19,7 @@
 #include "op_host/op_tiling/mc2_fit_based_balance_tiling.h"
 #include "../common/matmul_allto_all_util_tiling.h"
 #include "../common/allto_all_formulaic_tiling.h"
-#include "mc2_comm_utils.h"
+#include "../../../../common/matmul/utils/mc2_comm_utils.h"
 
 namespace MC2Tiling {
 

@@ -8,7 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "mc2/common/op_api/mc2_api_error.h"
+#include "../../common/matmul/op_api/mc2_api_error.h"
 #include "aclnn_all_gather_matmul_v2.h"
 #include "securec.h"
 #include "acl/acl.h"
@@ -28,7 +28,7 @@
 #include "common/utils/hccl_util.h"
 #include "common/op_api/mc2_aclnn_util.h"
 #include "aclnnInner_all_gather_matmul_v2.h"
-#include "mc2_comm_utils.h"
+#include "../../common/matmul/utils/mc2_comm_utils.h"
 
 using namespace op;
 using namespace Ops::Transformer;

@@ -28,7 +28,7 @@
 #include "../../op_kernel/all_gather_matmul_v2_apt_tiling_key.h"
 #include "graph/utils/type_utils.h"
 #include "common/include/op_host/op_const_def_transformer.h"
-#include "mc2_comm_utils.h"
+#include "../../../common/matmul/utils/mc2_comm_utils.h"
 #include "mc2_hcom_topo_info.h"
 #include "mc2_log.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"

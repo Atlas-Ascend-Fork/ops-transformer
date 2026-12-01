@@ -18,11 +18,11 @@
 
 #include "lib/hccl/hccl.h"
 #include "../common_def.h"
-#include "../../../common/op_kernel/mc2_common_def.h"
+#include "../../../common/matmul/op_kernel/mc2_common_def.h"
 #include "../../../3rd/quant_batch_matmul_v3/op_kernel/arch35/qbmm_mix_perblock.h"
 #include "../../../3rd/quant_batch_matmul_v3/op_kernel/arch35/qbmm_cube_on_the_fly.h"
-#include "../../../common/op_kernel/mc2_quant_batch_matmul.h"
-#include "../../../common/op_kernel/qbmm_mix_perblock_noncontiguous.h"
+#include "../../../common/matmul/op_kernel/mc2_quant_batch_matmul.h"
+#include "../../../common/matmul/op_kernel/qbmm_mix_perblock_noncontiguous.h"
 #include "../../../common/op_kernel/apace/utils/op_state_dump.h"
 #include "../matmul_reduce_scatter_v2_c_tiling.h"
 

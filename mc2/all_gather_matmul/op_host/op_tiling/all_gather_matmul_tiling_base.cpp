@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 #include "all_gather_matmul_tiling_base.h"
-#include "ops_utils.h"
+#include "../../../common/matmul/utils/ops_utils.h"
 
 using namespace AscendC;
 using namespace ge;

@@ -133,6 +133,8 @@ set(OPAPI_INCLUDE
    ${OPS_TRANSFORMER_DIR}/mc2/common/utils
    ${OPS_TRANSFORMER_DIR}/mc2/common/op_host/op_tiling
    ${OPS_TRANSFORMER_DIR}/mc2/common/op_kernel
+   ${OPS_TRANSFORMER_DIR}/mc2/common/matmul
+   ${OPS_TRANSFORMER_DIR}/mc2/common/moe
    ${OPS_TRANSFORMER_DIR}/mc2/3rd
    ${OPS_TRANSFORMER_DIR}/mc2
 )
@@ -183,6 +185,8 @@ set(OP_TILING_INCLUDE
    ${OPS_TRANSFORMER_DIR}/mc2/common
    ${OPS_TRANSFORMER_DIR}/mc2/common/utils
    ${OPS_TRANSFORMER_DIR}/mc2/common/op_host/op_tiling
+   ${OPS_TRANSFORMER_DIR}/mc2/common/matmul
+   ${OPS_TRANSFORMER_DIR}/mc2/common/moe
    ${OPS_TRANSFORMER_DIR}/mc2/common/op_kernel
    ${OPS_TRANSFORMER_DIR}/mc2/common/op_host
    ${OPS_TRANSFORMER_DIR}/mc2/common/op_graph

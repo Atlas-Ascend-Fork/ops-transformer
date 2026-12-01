@@ -11,7 +11,7 @@
 #include <torch/extension.h>
 #include "hccl_common.h"
 #include "moe_shared_jetty_adapter.h"
-#include "moe_shared_jetty_context.h"
+#include "moe/moe_shared_jetty_context.h"
 #include "torch_npu/csrc/aten/common/from_blob.h"
 
 #include <algorithm>

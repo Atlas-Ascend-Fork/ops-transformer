@@ -20,7 +20,7 @@
 #include "all_gather_hccl_utils.h"
 #include "common/utils/op_mc2.h"
 #include "common/include/op_host/op_const_def_transformer.h"
-#include "mc2_comm_utils.h"
+#include "../../../../common/matmul/utils/mc2_comm_utils.h"
 #include "mc2_log.h"
 #include "../../../op_kernel/all_gather_matmul_v2_apt_tiling_key.h"
 

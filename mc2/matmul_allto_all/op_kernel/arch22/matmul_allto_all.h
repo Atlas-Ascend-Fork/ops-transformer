@@ -25,7 +25,7 @@ using namespace AscendC;
 #endif
 #include "adv_api/hccl/hccl.h"
 #include "kernel_tiling/kernel_tiling.h"
-#include "../../../common/op_kernel/moe_distribute_base_a2.h"
+#include "../../../common/matmul/op_kernel/moe_distribute_base_a2.h"
 #include "matmul_allto_all_util_arch22.h"
 
 #include "../../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/tla_catlass.hpp"
@@ -37,7 +37,7 @@ using namespace AscendC;
 #include "../../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/gemm/tla_gemm_gemm_type.hpp"
 #include "../../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/tla_gemm_coord.hpp"
 #include "../../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/epilogue/tile/tla_epilogue_copy_gm_to_ub.hpp"
-#include "../../../common/op_kernel/mc2_block_epilogue_per_token_dequant.h"
+#include "../../../common/matmul/op_kernel/mc2_block_epilogue_per_token_dequant.h"
 #include "../../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/epilogue/tla_epilogue_dispatch_policy.hpp"
 #include "../../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/epilogue/tile/tla_epilogue_tile_broadcast_mul.hpp"
 #include "matmul_allto_all_tile_broadcast_add.hpp"

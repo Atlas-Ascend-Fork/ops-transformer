@@ -16,7 +16,7 @@
 #include "allto_allv_mx_quant_grouped_mat_mul_tiling.h"
 #include <algorithm>
 #include "mc2_tiling_utils.h"
-#include "mc2_comm_utils.h"
+#include "../../../../common/matmul/utils/mc2_comm_utils.h"
 #include "../../../op_kernel/allto_allv_quant_grouped_mat_mul_tiling_key.h"
 #include "securec.h"
 

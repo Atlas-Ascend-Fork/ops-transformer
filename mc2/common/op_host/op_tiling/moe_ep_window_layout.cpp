@@ -8,7 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "moe_ep_window_layout.h"
+#include "../../moe/op_host/op_tiling/moe_ep_window_layout.h"
 
 #include <cstring>
 

@@ -21,7 +21,7 @@
 #include "op_graph/mc2_gen_task_ops_utils_arch35.h"
 #include "mc2_log.h"
 #include "mc2_platform_info.h"
-#include "mc2_comm_utils.h"
+#include "../../common/matmul/utils/mc2_comm_utils.h"
 
 namespace ops {
 

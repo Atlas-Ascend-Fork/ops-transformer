@@ -12,7 +12,7 @@
  * \file matmul_all_reduce_gen_task_utils.cpp
  * \brief
  */
-#include "matmul_all_reduce_gen_task_ops_utils.h"
+#include "../matmul/op_graph/matmul_all_reduce_gen_task_ops_utils.h"
 
 #include "mc2_common_log.h"
 #include "platform/platform_info.h"

@@ -14,7 +14,7 @@
  */
 
 #include "register/op_def_registry.h"
-#include "../../common/op_host/mc2_moe_input_registration.h"
+#include "../../common/moe/op_host/mc2_moe_input_registration.h"
 
 namespace ops {
 class MoeDistributeCombineV3 : public OpDef {

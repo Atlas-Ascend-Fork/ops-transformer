@@ -13,8 +13,8 @@
  * \brief
  */
 #include "allto_allv_quant_grouped_mat_mul_tiling_base.h"
-#include "mc2_comm_algo_selector.h"
-#include "mc2_comm_utils.h"
+#include "../../../common/matmul/utils/mc2_comm_algo_selector.h"
+#include "../../../common/matmul/utils/mc2_comm_utils.h"
 #include <numeric>
 #include "mc2_tiling_failure_report.h"
 

@@ -17,8 +17,8 @@
 #include <iostream>
 #include <gtest/gtest.h>
 #include "tiling_case_executor.h"
-#include "../../../../../common/op_kernel/moe_shared_jetty_context.h"
-#include "../../../../../common/op_api/moe_ep_comm_alg.h"
+#include "../../../../../common/moe/op_kernel/moe_shared_jetty_context.h"
+#include "../../../../../common/moe/op_api/moe_ep_comm_alg.h"
 
 namespace MoeEpDispatchUT {
 

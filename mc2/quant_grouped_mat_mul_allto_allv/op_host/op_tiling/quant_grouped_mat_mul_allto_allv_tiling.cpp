@@ -20,7 +20,7 @@
 #include "graph/utils/type_utils.h"
 #include "register/op_def_registry.h"
 #include "op_host/op_tiling/matmul_formulaic_tiling.h"
-#include "op_host/op_tiling/hccl_formulaic_tiling.h"
+#include "../../../common/matmul/op_host/op_tiling/hccl_formulaic_tiling.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "op_host/tiling_templates_registry.h"
 #include "mc2_hcom_topo_info.h"

@@ -14,7 +14,7 @@
  */
 #include "allto_all_kc_quant_matmul_tiling_base.h"
 
-#include "common/utils/mc2_comm_utils.h"
+#include "../../../../common/matmul/utils/mc2_comm_utils.h"
 #include "common/utils/op_mc2.h"
 #include "mc2/matmul_allto_all/op_host/op_tiling/common/allto_all_comm_algo_table.h"
 #include "mc2_log.h"

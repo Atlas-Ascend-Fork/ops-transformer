@@ -28,14 +28,14 @@
 #include <cstdint>
 #include <string>
 
-#include "op_host/op_tiling/mc2_tiling_common_var.h"
+#include "../../../common/matmul/op_host/op_tiling/mc2_tiling_common_var.h"
 #include "mc2_log.h"
 #include "graph/utils/type_utils.h"
 #include "register/op_def_registry.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "allto_all_all_gather_formulaic_tiling.h"
 #include "common/utils/op_mc2.h"
-#include "mc2_moe_utils.h"
+#include "../../../common/moe/utils/mc2_moe_utils.h"
 
 using namespace AscendC;
 using namespace ge;

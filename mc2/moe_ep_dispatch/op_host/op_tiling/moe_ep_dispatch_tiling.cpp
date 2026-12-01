@@ -22,15 +22,15 @@
 #include "mc2_log.h"
 #include "graph/utils/type_utils.h"
 #include "mc2_tiling_utils.h"
-#include "moe_ep_window_layout.h"
-#include "../../../common/utils/moe_ep_exception_dump.h"
+#include "../../../common/moe/op_host/op_tiling/moe_ep_window_layout.h"
+#include "../../../common/moe/utils/moe_ep_exception_dump.h"
 #include "register/op_def_registry.h"
 #include "register/tilingdata_base.h"
 #include "tiling/tiling_api.h"
 #include "../../op_kernel/moe_ep_dispatch_tiling.h"
 #include "../../op_kernel/moe_ep_dispatch_tiling_key.h"
-#include "../../../common/op_kernel/moe_shared_jetty_context.h"
-#include "../../../common/op_api/moe_ep_comm_alg.h"
+#include "../../../common/moe/op_kernel/moe_shared_jetty_context.h"
+#include "../../../common/moe/op_api/moe_ep_comm_alg.h"
 
 using namespace AscendC;
 using namespace ge;

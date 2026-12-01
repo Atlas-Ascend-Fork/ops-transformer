@@ -15,7 +15,7 @@
 #include "all_gather_formulaic_tiling_a5.h"
 #include "all_gather_matmul_tiling_a5.h"
 #include "mc2/all_gather_matmul_v2/op_host/op_tiling/arch35/all_gather_comm_algo_table.h"
-#include "mc2_comm_utils.h"
+#include "../../../../common/matmul/utils/mc2_comm_utils.h"
 
 namespace optiling {
 

@@ -15,7 +15,7 @@
 #include <cmath>
 
 #include "mc2_log.h"
-#include "hccl_formulaic_tiling.h"
+#include "../../matmul/op_host/op_tiling/hccl_formulaic_tiling.h"
 
 void FormPartition::SetMinLenByMax(uint64_t newLen)
 {

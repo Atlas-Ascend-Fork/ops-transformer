@@ -12,7 +12,7 @@
  * \file quant_matmul_allto_all_base.cpp
  * \brief
  */
-#include "mc2/common/op_api/mc2_api_error.h"
+#include "../../common/matmul/op_api/mc2_api_error.h"
 #include "quant_matmul_allto_all_base.h"
 #include "securec.h"
 #include "matmul_allto_all_util.h"
@@ -32,7 +32,7 @@
 #include "opdev/format_utils.h"
 #include "aclnn_kernels/transdata.h"
 #include "common/utils/hccl_util.h"
-#include "mc2_comm_utils.h"
+#include "../../common/matmul/utils/mc2_comm_utils.h"
 #include "common/include/op_host/op_const_def_transformer.h"
 
 namespace {

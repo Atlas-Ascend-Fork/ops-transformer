@@ -13,7 +13,7 @@
  * \brief
  */
 
-#include "mc2_moe_utils.h"
+#include "../moe/utils/mc2_moe_utils.h"
 #include <algorithm>
 
 namespace Mc2Moe {

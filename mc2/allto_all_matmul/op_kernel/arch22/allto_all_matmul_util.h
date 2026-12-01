@@ -15,8 +15,8 @@
 #ifndef ALL_TO_ALL_MATMUL_UTIL
 #define ALL_TO_ALL_MATMUL_UTIL
 
-#include "../../../common/op_kernel/mc2_aiv_data_copy_common.h"
-#include "../../../common/op_kernel/mc2_aiv_sync_common.h"
+#include "../../../common/matmul/op_kernel/mc2_aiv_data_copy_common.h"
+#include "../../../common/matmul/op_kernel/mc2_aiv_sync_common.h"
 #include "allto_all_matmul_tiling.h"
 #include "adv_api/hccl/hccl.h"
 #include "../../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/tla_numeric_size.hpp"

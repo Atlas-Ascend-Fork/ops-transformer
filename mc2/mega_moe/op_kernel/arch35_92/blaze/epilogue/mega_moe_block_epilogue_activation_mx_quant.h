@@ -24,7 +24,7 @@
 #endif
 #include "../../common/mega_moe_sync.h"
 #include "../../common/mega_moe_copy.h"
-#include "../../../../../common/op_kernel/quantize_functions.h"
+#include "../../../../../common/moe/op_kernel/quantize_functions.h"
 #include "../../common/mega_moe_constants.h"
 #include "../../common/mega_moe_utils.h"
 #include "activation/activation_common.h"

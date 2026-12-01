@@ -13,7 +13,7 @@
 #include "opdev/op_log.h"
 #include "opdev/common_types.h"
 #include "aclnnInner_moe_ep_combine.h"
-#include "../../common/op_api/moe_ep_comm_alg.h"
+#include "../../common/moe/op_api/moe_ep_comm_alg.h"
 
 using namespace op;
 

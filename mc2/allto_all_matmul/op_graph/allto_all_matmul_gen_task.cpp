@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "common/utils/op_mc2.h"
-#include "mc2_comm_utils.h"
+#include "../../common/matmul/utils/mc2_comm_utils.h"
 #include "mc2_log.h"
 #include "mc2_platform_info.h"
 #include "op_graph/mc2_gen_task_ops_utils.h"

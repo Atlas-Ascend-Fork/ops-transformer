@@ -14,7 +14,7 @@
 #include "aclnnInner_matmul_all_reduce.h"
 #include "opdev/tensor_view_utils.h"
 #include "matmul_all_reduce_util.h"
-#include "mc2_comm_utils.h"
+#include "../../common/matmul/utils/mc2_comm_utils.h"
 #include "mc2_log_compat.h"
 
 using namespace op;

@@ -14,7 +14,7 @@
  */
 
 #include "allto_allv_quant_grouped_mat_mul_tiling_common.h"
-#include "mc2_comm_utils.h"
+#include "../../../../common/matmul/utils/mc2_comm_utils.h"
 
 using namespace ge;
 using namespace AscendC;

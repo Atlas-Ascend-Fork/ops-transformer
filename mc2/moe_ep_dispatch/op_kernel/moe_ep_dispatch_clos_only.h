@@ -47,8 +47,8 @@
 #include "../../common/op_kernel/moe_distribute_base.h"
 #include "../../common/op_kernel/mc2_kernel_utils.h"
 #include "../../common/op_kernel/mc2_moe_context.h"
-#include "../../common/op_kernel/moe_ep_exception_dump_writer.h"
-#include "../../common/op_kernel/moe_shared_jetty_context.h"
+#include "../../common/moe/op_kernel/moe_ep_exception_dump_writer.h"
+#include "../../common/moe/op_kernel/moe_shared_jetty_context.h"
 
 namespace MoeEpDispatchClosOnlyImpl {
 

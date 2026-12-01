@@ -15,7 +15,7 @@
 #ifndef _CONTEXT_TRANSFER_CC_
 #define _CONTEXT_TRANSFER_CC_
 
-#include "context_transfer.h"
+#include "../matmul/utils/context_transfer.h"
 #include "mc2_log.h"
 #include "op_mc2.h"
 

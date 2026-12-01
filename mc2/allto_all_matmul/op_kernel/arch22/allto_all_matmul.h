@@ -23,7 +23,7 @@
 #endif
 #include "allto_all_matmul_tiling.h"
 #include "allto_all_matmul_util.h"
-#include "../../../common/op_kernel/mc2_block_epilogue_per_token_dequant.h"
+#include "../../../common/matmul/op_kernel/mc2_block_epilogue_per_token_dequant.h"
 #include "allto_all_matmul_tile_broadcast_add.hpp"
 
 #include "../../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/tla_catlass.hpp"

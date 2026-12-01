@@ -17,7 +17,7 @@
 #include "opdev/common_types.h"
 #include "aclnn_grouped_mat_mul_allto_allv.h"
 #include "aclnnInner_grouped_mat_mul_allto_allv.h"
-#include "mc2_comm_utils.h"
+#include "../../common/matmul/utils/mc2_comm_utils.h"
 
 using namespace op;
 

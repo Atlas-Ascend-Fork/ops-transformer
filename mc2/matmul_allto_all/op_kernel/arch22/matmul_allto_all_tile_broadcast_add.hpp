@@ -11,6 +11,6 @@
 #ifndef CATLASS_MATMUL_ALLTO_ALL_TILE_BROADCAST_ADD_HPP
 #define CATLASS_MATMUL_ALLTO_ALL_TILE_BROADCAST_ADD_HPP
 
-#include "../../../common/op_kernel/mc2_tile_broadcast_add.hpp"
+#include "../../../common/matmul/op_kernel/mc2_tile_broadcast_add.hpp"
 
 #endif

@@ -14,7 +14,7 @@
  */
 #include "register/op_def_registry.h"
 #include "common/include/op_host/op_const_def_transformer.h"
-#include "../../common/op_host/mc2_matmul_v2_op_def_common.h"
+#include "../../common/matmul/op_host/mc2_matmul_v2_op_def_common.h"
 
 // 旧版 CANN(如 9.2.0)的 op_build 生成器不支持 DT_HIFLOAT4/Ascend960,
 // 通过 devkit 版本宏守卫整段 960 配置: CANN >= 9.3 才注册(参照 allto_all_matmul 同型守卫)

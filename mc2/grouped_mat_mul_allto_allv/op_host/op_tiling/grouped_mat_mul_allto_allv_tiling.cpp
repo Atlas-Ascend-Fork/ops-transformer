@@ -18,7 +18,7 @@
 #include "mc2_tiling_failure_report.h"
 #include "op_host/tiling_templates_registry.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
-#include "mc2_comm_utils.h"
+#include "../../../common/matmul/utils/mc2_comm_utils.h"
 #include "register/op_def_registry.h"
 #include "register/tilingdata_base.h"
 #include "graph/utils/type_utils.h"

@@ -16,7 +16,7 @@
 #define COMMON_ADD_RMS_NORM_H_
 
 #include "add_rms_norm/op_host/add_rms_norm_tiling.h"
-#include "context_transfer.h"
+#include "../../../../common/matmul/utils/context_transfer.h"
 #include "register/op_def_registry.h"
 #include "tiling/tiling_api.h"
 #include "util/math_util.h"

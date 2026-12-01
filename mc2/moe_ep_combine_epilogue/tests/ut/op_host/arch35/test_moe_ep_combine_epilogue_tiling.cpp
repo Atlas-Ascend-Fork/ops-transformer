@@ -17,7 +17,7 @@
 #include <iostream>
 #include <gtest/gtest.h>
 #include "tiling_case_executor.h"
-#include "../../../../../common/op_kernel/moe_shared_jetty_context.h"
+#include "../../../../../common/moe/op_kernel/moe_shared_jetty_context.h"
 
 namespace MoeEpCombineEpilogueUT {
 

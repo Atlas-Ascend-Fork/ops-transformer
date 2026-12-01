@@ -13,7 +13,7 @@
 
 #include <cstdint>
 #include <string>
-#include "mc2_comm_algo_selector.h"
+#include "../../../../common/matmul/utils/mc2_comm_algo_selector.h"
 #include "op_host/util/op_const_def.h"
 namespace Mc2Tiling {
 

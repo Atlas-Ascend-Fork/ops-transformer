@@ -28,7 +28,7 @@
 #include "op_host/op_tiling/matmul_formulaic_tiling.h"
 #include "mat_mul_v3/op_kernel/arch35/mat_mul_tiling_data.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
-#include "context_transfer.h"
+#include "../../../common/matmul/utils/context_transfer.h"
 #include "op_host/tiling_base.h"
 #include "op_host/tiling_templates_registry.h"
 #include "../../op_kernel/unquant_matmul_all_reduce_tiling_data.h"

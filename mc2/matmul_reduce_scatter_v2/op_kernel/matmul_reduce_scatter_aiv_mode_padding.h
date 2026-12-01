@@ -11,7 +11,7 @@
 #ifndef MATMUL_REDUCE_SCATTER_AIV_MODE_PADDING_H
 #define MATMUL_REDUCE_SCATTER_AIV_MODE_PADDING_H
 
-#include "../../common/op_kernel/mc2_matmul_aiv_padding_common.h"
+#include "../../common/matmul/op_kernel/mc2_matmul_aiv_padding_common.h"
 #include "matmul_reduce_scatter_aiv_mode_util.h"
 
 using namespace AscendC;

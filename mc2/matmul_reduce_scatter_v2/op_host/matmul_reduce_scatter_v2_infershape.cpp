@@ -12,7 +12,7 @@
  * \file matmul_reduce_scatter_v2_infershape.cc
  * \brief
  */
-#include "ops_utils.h"
+#include "../../common/matmul/utils/ops_utils.h"
 #include "mc2_log.h"
 #include "register/op_impl_registry.h"
 #include "mc2_hcom_topo_info.h"

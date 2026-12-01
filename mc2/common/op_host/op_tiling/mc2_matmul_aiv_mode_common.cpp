@@ -8,7 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "mc2_matmul_aiv_mode_common.h"
+#include "../../matmul/op_host/op_tiling/mc2_matmul_aiv_mode_common.h"
 
 #include "platform/platform_ascendc.h"
 

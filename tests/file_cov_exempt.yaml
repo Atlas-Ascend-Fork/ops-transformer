@@ -48,6 +48,8 @@ components:
       - mc2/quant_grouped_mat_mul_allto_allv/op_kernel/
       - mc2/quant_reduce_scatter/op_kernel/
       - mc2/common/op_kernel/
+      - mc2/common/matmul/op_kernel/
+      - mc2/common/moe/op_kernel/
       - mc2/all_gather_matmul/op_graph/
       - mc2/all_gather_matmul_v2/op_graph/
       - mc2/allto_all_all_gather_batch_mat_mul/op_graph/

@@ -14,7 +14,7 @@
 #include "es_AlltoAllvQuantGroupedMatMul.h" // es autogen header
 #include "es_math_ops.h"                    // math ops stub
 #include "mc2_platform_info.h"
-#include "mc2_fusion_pass_utils.h"
+#include "../../../common/matmul/utils/mc2_fusion_pass_utils.h"
 #include "mc2_common_log.h"
 #include "ge/ge_utils.h"
 #include <dlfcn.h>      // dlopen 动态加载

@@ -10,7 +10,7 @@
 
 #include <gtest/gtest.h>
 #include "../../../op_api/aclnn_all_gather_matmul_v2.h"
-#include "../../../../common/tests/ut/api_pointer_error_assertions.h"
+#include "../../../../common/matmul/tests/ut/api_pointer_error_assertions.h"
 
 TEST(AllGatherMatmulV2PointerErrors, MissingCommModeReportsOnce)
 {

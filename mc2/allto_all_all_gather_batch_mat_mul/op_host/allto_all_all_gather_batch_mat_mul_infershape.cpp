@@ -17,7 +17,7 @@
 #include "mc2_log.h"
 #include "register/op_impl_registry.h"
 #include "common/utils/op_mc2.h"
-#include "mc2_moe_utils.h"
+#include "../../common/moe/utils/mc2_moe_utils.h"
 
 using namespace ge;
 using namespace Mc2Moe;

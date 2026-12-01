@@ -34,7 +34,7 @@
 #include "../arch35_92/stage/mega_moe_token_dispatch_dedup.h"
 #include "../arch35_92/stage/mega_moe_gmm2_combine_dedup.h"
 #include "../arch35_92/stage/mega_moe_unpermute.h"
-#include "../../../common/op_kernel/quantize_functions.h"
+#include "../../../common/moe/op_kernel/quantize_functions.h"
 #include "stage/mega_moe_gmm1_activation_arch35.h"
 #include "stage/mega_moe_gmm2_combine_arch35.h"
 #include "stage/mega_moe_gmm_bf16.h"

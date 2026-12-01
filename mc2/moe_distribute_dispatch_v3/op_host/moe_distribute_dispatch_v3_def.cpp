@@ -14,7 +14,7 @@
  */
 
 #include "register/op_def_registry.h"
-#include "../../common/op_host/mc2_moe_input_registration.h"
+#include "../../common/moe/op_host/mc2_moe_input_registration.h"
 #include "common/include/op_host/op_const_def_transformer.h"
 
 // 旧版 CANN(如 9.2.0)的 op_build 生成器不支持 DT_HIFLOAT4/Ascend960,

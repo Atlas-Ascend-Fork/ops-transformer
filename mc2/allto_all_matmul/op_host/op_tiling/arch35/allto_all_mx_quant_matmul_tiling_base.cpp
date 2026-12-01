@@ -16,7 +16,7 @@
 
 #include "../allto_all_matmul_tiling_base.h"
 #include "common/include/op_host/op_const_def_transformer.h"
-#include "common/utils/mc2_comm_utils.h"
+#include "../../../../common/matmul/utils/mc2_comm_utils.h"
 #include "common/utils/op_mc2.h"
 #include "mc2/matmul_allto_all/op_host/op_tiling/common/allto_all_comm_algo_table.h"
 #include "mc2/matmul_allto_all/op_host/op_tiling/common/matmul_allto_all_util_tiling.h"

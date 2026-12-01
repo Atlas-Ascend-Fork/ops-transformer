@@ -12,7 +12,7 @@
 #define MEGA_MOE_ARCH35_ROWWISE_MX_QUANT_H
 
 #if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 3510) || (__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
-#include "../../../../../common/op_kernel/quantize_functions.h"
+#include "../../../../../common/moe/op_kernel/quantize_functions.h"
 #include "basic_api/reg_compute/kernel_reg_compute_intf.h"
 #if __NPU_ARCH__ == 3510
 #include "c_api/asc_simd.h"

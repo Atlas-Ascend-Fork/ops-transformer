@@ -15,7 +15,7 @@
 #ifndef MATMUL_REDUCE_SCATTER_AIV_MODE_DEQUANT_H
 #define MATMUL_REDUCE_SCATTER_AIV_MODE_DEQUANT_H
 
-#include "../../common/op_kernel/mc2_matmul_aiv_mode_dequant_common.h"
+#include "../../common/matmul/op_kernel/mc2_matmul_aiv_mode_dequant_common.h"
 #include "../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/arch/tla_arch_cross_core_sync.hpp"
 #include "../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/epilogue/tile/tla_epilogue_tile_broadcast_mul.hpp"
 #include "../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/epilogue/tile/tla_epilogue_tile_broadcast_one_blk.hpp"

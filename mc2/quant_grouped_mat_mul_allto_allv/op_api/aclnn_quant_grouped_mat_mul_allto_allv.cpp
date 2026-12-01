@@ -31,7 +31,7 @@
 namespace {
 using namespace op;
 
-#include "mc2_comm_utils.h"
+#include "../../common/matmul/utils/mc2_comm_utils.h"
 
 enum class QuantModeType : int64_t {
     NO_QUANT = 0,

@@ -42,7 +42,7 @@
 #include "moe_ep_combine_tiling_key.h"
 #include "../../common/op_kernel/moe_distribute_base.h"
 #include "../../common/op_kernel/mc2_kernel_utils.h"
-#include "../../common/op_kernel/moe_ep_exception_dump_writer.h"
+#include "../../common/moe/op_kernel/moe_ep_exception_dump_writer.h"
 
 #include "moe_ep_combine_base.h"
 #include "moe_ep_combine_tiling.h"

@@ -18,7 +18,7 @@
 #endif
 #include "mega_moe_constants.h"
 #include "mega_moe_utils.h"
-#include "../../../../common/op_kernel/quantize_functions.h"
+#include "../../../../common/moe/op_kernel/quantize_functions.h"
 
 namespace MegaMoeImpl {
 

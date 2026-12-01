@@ -30,7 +30,7 @@
 #include "../common/mega_moe_copy.h"
 #include "../common/mega_moe_mxfp8_utils.h"
 #include "../../../../common/op_kernel/mc2_kernel_utils.h"
-#include "../../../../common/op_kernel/quantize_functions.h"
+#include "../../../../common/moe/op_kernel/quantize_functions.h"
 #ifdef MEGA_MOE_ARCH92_DEVICE
 #include "../../arch92/common/mega_moe_comm_packet.h"
 #endif

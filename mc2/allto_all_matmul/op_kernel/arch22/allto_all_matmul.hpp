@@ -16,7 +16,7 @@
 #ifndef CATLASS_GEMM_KERNEL_ALLTOALL_ALLTO_ALL_MATMUL_HPP
 #define CATLASS_GEMM_KERNEL_ALLTOALL_ALLTO_ALL_MATMUL_HPP
 
-#include "../../../common/op_kernel/mc2_matmul_aiv_kernel_common.h"
+#include "../../../common/matmul/op_kernel/mc2_matmul_aiv_kernel_common.h"
 #include "../../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/tla_catlass.hpp"
 #include "../../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/tla_coord.hpp"
 #include "../../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/tla_gemm_coord.hpp"

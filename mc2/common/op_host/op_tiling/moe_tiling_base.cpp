@@ -13,7 +13,7 @@
  * \brief
  */
 
-#include "moe_tiling_base.h"
+#include "../../moe/op_host/op_tiling/moe_tiling_base.h"
 
 // Default implementation
 // Every thing is done by DoOptiling.
