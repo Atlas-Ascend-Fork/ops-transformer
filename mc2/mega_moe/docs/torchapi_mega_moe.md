@@ -1642,75 +1642,163 @@ sym_buffer.update_group(group) -> None
             </tr>
         </tfoot>
         </table>
-    - **共享专家独立量化的支持组合**：启用共享专家（shared_expert_num_per_rank > 0）时，MoE专家与共享专家的量化场景**各自独立确定**，可以取不同场景（例如MoE专家走A8W4-FP、共享专家走A8W8-FP）。**两组取不同量化配置仅在topo_type = 0（MTE拓扑）下支持**，topo_type = 1或2下两组的量化场景与量化输出类型必须完全相同，否则算子在tiling阶段报错。每一组的场景由该组自己的「量化输出类型 + 权重数据类型 + 两层权重format」三者共同决定，对应关系见下表；在上述拓扑前提下两组各自按下表任取一行，算子不再对组合本身做额外限制，但仍须同时满足表下方的五条跨组约束。**A16W16是例外：该场景下两组必须同时取A16W16行，不在「任取一行」的范围内。**
+    - **共享专家独立量化的支持组合**：启用共享专家（shared_expert_num_per_rank > 0）时，MoE专家与共享专家各自是一个独立的「权重签名」——由该组的量化输出类型、两层权重数据类型与两层权重format共同确定。下面第一张表给出单组所有合法签名并编号，第二张表给出两组之间的全部合法配对。
+
+        **单组签名定义表**（MoE专家看l1_weights、l2_weights与dispatch_quant_out_dtype；共享专家看shared_l1_weights、shared_l2_weights与shared_expert_quant_out_dtype）：
+
         <table>
         <thead>
             <tr>
+            <th>编号</th>
             <th>量化场景</th>
-            <th>量化输出类型<br>MoE专家取dispatch_quant_out_dtype<br>共享专家取shared_expert_quant_out_dtype</th>
-            <th>权重数据类型<br>MoE专家取l1_weights/l2_weights<br>共享专家取shared_l1_weights/shared_l2_weights</th>
+            <th>量化输出类型</th>
+            <th>两层权重数据类型</th>
             <th>第一层权重format</th>
             <th>第二层权重format</th>
+            <th>该组的权重量化缩放因子</th>
             </tr>
         </thead>
         <tbody>
             <tr>
-            <td><strong>A16W16</strong></td>
-            <td>torch.bfloat16（或缺省None）</td>
+            <td><strong>Q1</strong></td>
+            <td>A8W8-FP</td>
+            <td>FLOAT8_E5M2</td>
+            <td>FLOAT8_E5M2</td>
+            <td>ND</td>
+            <td>ND</td>
+            <td>两层均必选，FLOAT8_E8M0</td>
+            </tr>
+            <tr>
+            <td><strong>Q2</strong></td>
+            <td>A8W8-FP</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>ND</td>
+            <td>ND</td>
+            <td>两层均必选，FLOAT8_E8M0</td>
+            </tr>
+            <tr>
+            <td><strong>Q3</strong></td>
+            <td>A8W8-FP</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FRACTAL_NZ</td>
+            <td>FRACTAL_NZ</td>
+            <td>两层均必选，FLOAT8_E8M0</td>
+            </tr>
+            <tr>
+            <td><strong>Q4</strong></td>
+            <td>A8W4-FP</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT4_E2M1</td>
+            <td>FORMAT_FRACTAL_NZ_C0_32</td>
+            <td>FORMAT_FRACTAL_NZ_C0_32</td>
+            <td>两层均必选，FLOAT8_E8M0</td>
+            </tr>
+            <tr>
+            <td><strong>Q5</strong></td>
+            <td>A4W4-FP</td>
+            <td>FLOAT4_E2M1</td>
+            <td>FLOAT4_E2M1</td>
+            <td>FRACTAL_NZ</td>
+            <td>FORMAT_FRACTAL_NZ_C0_32</td>
+            <td>两层均必选，FLOAT8_E8M0</td>
+            </tr>
+            <tr>
+            <td><strong>B1</strong></td>
+            <td>A16W16</td>
+            <td>torch.bfloat16或缺省None（两者等效）</td>
             <td>bfloat16</td>
-            <td>ND 或 FRACTAL_NZ</td>
-            <td>与第一层权重相同</td>
+            <td>ND</td>
+            <td>ND</td>
+            <td>两层均必须传None</td>
             </tr>
             <tr>
-            <td><strong>A8W8-FP</strong></td>
-            <td>FLOAT8_E5M2</td>
-            <td>FLOAT8_E5M2</td>
-            <td>ND</td>
-            <td>ND</td>
-            </tr>
-            <tr>
-            <td><strong>A8W8-FP</strong></td>
-            <td>FLOAT8_E4M3FN</td>
-            <td>FLOAT8_E4M3FN</td>
-            <td>ND</td>
-            <td>ND</td>
-            </tr>
-            <tr>
-            <td><strong>A8W8-FP</strong></td>
-            <td>FLOAT8_E4M3FN</td>
-            <td>FLOAT8_E4M3FN</td>
+            <td><strong>B2</strong></td>
+            <td>A16W16</td>
+            <td>torch.bfloat16或缺省None（两者等效）</td>
+            <td>bfloat16</td>
             <td>FRACTAL_NZ</td>
             <td>FRACTAL_NZ</td>
-            </tr>
-            <tr>
-            <td><strong>A8W4-FP</strong></td>
-            <td>FLOAT8_E4M3FN</td>
-            <td>FLOAT4_E2M1</td>
-            <td>FORMAT_FRACTAL_NZ_C0_32</td>
-            <td>FORMAT_FRACTAL_NZ_C0_32</td>
-            </tr>
-            <tr>
-            <td><strong>A4W4-FP</strong></td>
-            <td>FLOAT4_E2M1</td>
-            <td>FLOAT4_E2M1</td>
-            <td>FRACTAL_NZ</td>
-            <td>FORMAT_FRACTAL_NZ_C0_32</td>
+            <td>两层均必须传None</td>
             </tr>
         </tbody>
         <tfoot>
             <tr>
-                <td colspan="5">同一组内第一层与第二层权重的数据类型必须一致；不在上表之内的「量化输出类型 + 权重数据类型 + format」组合，算子在tiling阶段报错。</td>
+                <td colspan="7">同一组内两层权重的数据类型必须一致。签名由「量化输出类型 + 权重数据类型 + 两层format」整体确定，不在上表之内的组合算子在tiling阶段报错，不做静默回退。</td>
             </tr>
         </tfoot>
         </table>
 
-        跨组约束（五条，均在tiling阶段校验）：
+        **配对矩阵**：行为MoE专家组签名、列为共享专家组签名，格内标出该配对支持的dispatch_quant_mode取值。`0/4`表示预量化直通（dispatch_quant_mode = 0，x已是量化数据）与算子内MX量化（dispatch_quant_mode = 4，x为bfloat16）都支持；`4`表示仅算子内MX量化支持——因为预量化直通要求两组的量化输出类型相同，而该格两组的量化输出类型不同。**量化签名与A16W16签名不可互相搭配**，任何混搭算子都会在tiling阶段报错。
 
-        - 两组的GMM配置不同时，仅支持topo_type = 0（MTE拓扑）；topo_type = 1或2（Layered拓扑，含UB跨机）下两组的GMM配置必须完全相同。这里的GMM配置由**dispatch量化输出类型、权重数据类型、两层权重的format**三者共同决定，因此两组仅权重format不同（例如MoE专家组两层权重为ND、共享专家组为FRACTAL_NZ）在Layered拓扑下同样会被拦截——这不是量化配置问题，算子在tiling阶段报错时会点明两组实际不同的是哪几项。
-        - 预量化直通（dispatch_quant_mode = 0）时，shared_expert_quant_out_dtype只能取None或与dispatch_quant_out_dtype相同，即此时两组的**量化输出类型必须一致**，仅**权重类型**仍可不同。
-        - 共享专家的权重类型由shared_weight1_type、shared_weight2_type指定，省略时从shared_l1_weights、shared_l2_weights的数据类型推导；W4场景（权重为FLOAT4_E2M1）下必须显式指定为float4_e2m1fn_x2对应的类型枚举，且两者一致。
-        - shared_expert_quant_out_dtype默认值None表示与dispatch_quant_out_dtype保持一致；两组的权重format各自按本组场景取值，可以不同（例如MoE专家为FORMAT_FRACTAL_NZ_C0_32、共享专家为ND）。
-        - A16W16场景下两组必须同时为A16W16：l1_weights、l2_weights、shared_l1_weights、shared_l2_weights全部为bfloat16，不允许一侧A16W16、另一侧量化；此时shared_expert_quant_out_dtype取None或torch.bfloat16均可。
+        <table>
+        <thead>
+            <tr>
+            <th>MoE专家组 ＼ 共享专家组</th>
+            <th>Q1<br>A8W8-FP E5M2 ND</th>
+            <th>Q2<br>A8W8-FP E4M3FN ND</th>
+            <th>Q3<br>A8W8-FP E4M3FN NZ</th>
+            <th>Q4<br>A8W4-FP</th>
+            <th>Q5<br>A4W4-FP</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+            <td><strong>Q1</strong>　A8W8-FP E5M2 ND</td>
+            <td>0/4</td>
+            <td>4</td>
+            <td>4</td>
+            <td>4</td>
+            <td>4</td>
+            </tr>
+            <tr>
+            <td><strong>Q2</strong>　A8W8-FP E4M3FN ND</td>
+            <td>4</td>
+            <td>0/4</td>
+            <td>0/4</td>
+            <td>0/4</td>
+            <td>4</td>
+            </tr>
+            <tr>
+            <td><strong>Q3</strong>　A8W8-FP E4M3FN NZ</td>
+            <td>4</td>
+            <td>0/4</td>
+            <td>0/4</td>
+            <td>0/4</td>
+            <td>4</td>
+            </tr>
+            <tr>
+            <td><strong>Q4</strong>　A8W4-FP</td>
+            <td>4</td>
+            <td>0/4</td>
+            <td>0/4</td>
+            <td>0/4</td>
+            <td>4</td>
+            </tr>
+            <tr>
+            <td><strong>Q5</strong>　A4W4-FP</td>
+            <td>4</td>
+            <td>4</td>
+            <td>4</td>
+            <td>4</td>
+            <td>0/4</td>
+            </tr>
+        </tbody>
+        <tfoot>
+            <tr>
+                <td colspan="6">上表25格全部支持，没有空格；两组的权重数据类型与format可以各自独立取值，<strong>不要求相同</strong>（例如MoE专家组取Q4、共享专家组取Q3，即MoE走A8W4-FP的FORMAT_FRACTAL_NZ_C0_32、共享走A8W8-FP的FRACTAL_NZ）。</td>
+            </tr>
+        </tfoot>
+        </table>
+
+        A16W16（dispatch_quant_mode = 0且x为bfloat16）单独成一组，两组各自取B1或B2，**4种配对全部支持**：B1-B1、B1-B2、B2-B1、B2-B2。即两组的权重format可以不同，但两组必须同时是A16W16。
+
+        跨组约束（均在tiling阶段校验，不做静默回退）：
+
+        - **两组签名不同时仅支持topo_type = 0（MTE拓扑）**；topo_type = 1或2（Layered拓扑，含UB跨机）下两组必须取同一个签名，即量化输出类型、两层权重数据类型与两层format全部相同。另外预量化直通与A16W16本身也只支持topo_type = 0。
+        - **shared_expert_quant_out_dtype取None表示与dispatch_quant_out_dtype相同**；要让共享专家组取与MoE专家组不同的签名时，须按该签名的量化输出类型显式指定（Q1取torch.float8_e5m2，Q2/Q3/Q4取torch.float8_e4m3fn，Q5取torch_npu.float4_e2m1fn_x2，B1/B2取None或torch.bfloat16）。
+        - 共享专家的权重类型由shared_weight1_type、shared_weight2_type指定，省略时从shared_l1_weights、shared_l2_weights的数据类型推导；W4场景（Q4、Q5，权重为FLOAT4_E2M1）下必须显式指定为float4_e2m1fn_x2对应的类型枚举，且两者一致。
 
   <!-- end id18 -->
 
