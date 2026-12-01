@@ -24,6 +24,7 @@
 #ifndef ENGRAM_FETCH_TRAIN_RAILALIGNED_ARCH35_H
 #define ENGRAM_FETCH_TRAIN_RAILALIGNED_ARCH35_H
 
+#include "../../../../common/op_kernel/engram_oom.h"
 #include "../../engram_fetch_tiling_data.h"
 #ifndef ASCENDC_ENGRAM_FETCH_GRAD_TILING_H
 #define ASCENDC_ENGRAM_FETCH_GRAD_TILING_H
@@ -592,6 +593,12 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::Init(
     }
 
     LoadTilingData(tilingData);
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    RegisterEngramTrainingTables<HasSf>(localStorageAddr_, reinterpret_cast<uint64_t>(sfTableGM_), numEntriesPerRank_,
+                                        hiddenBytes_, sfBytes_);
+    RegisterEngramWindows(reinterpret_cast<__gm__ uint64_t*>(commContext + RAIL_CTX_WIN_OFF), myLocal,
+                          topo_.writerSlots, tilingData->commBufferSize);
+#endif
     CalcWorkSpaceOffset(tilingData);
     tiling_ = tilingData;
     InitPipeAndBuffers();

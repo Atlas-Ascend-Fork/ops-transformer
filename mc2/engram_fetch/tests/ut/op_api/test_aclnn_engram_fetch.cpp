@@ -90,7 +90,7 @@ TEST_F(AclnnEngramFetchTest, dav3510_training_success)
     auto localStorageAddr_desc = TensorDesc({1}, ACL_INT64, ACL_FORMAT_ND);
     auto fetched_desc = TensorDesc({8, 512}, ACL_BF16, ACL_FORMAT_ND);
     auto permOut_desc = TensorDesc({8}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 7);
-    auto sendCountsOut_desc = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto sendCountsOut_desc = TensorDesc({16}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
     auto recvCountsOut_desc = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 16);
     auto recvLocalEntryOut_desc = TensorDesc({16}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 3);
     auto numRecvOut_desc = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);

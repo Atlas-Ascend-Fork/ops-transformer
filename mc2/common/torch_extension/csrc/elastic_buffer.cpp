@@ -3560,11 +3560,18 @@ void ElasticBuffer::EngramWrite(const at::Tensor& storage, const c10::optional<a
     engramWriteCalled_ = true;
 }
 
+static int32_t ToEngramHiddenSize(int64_t hiddenSize)
+{
+    TORCH_CHECK(hiddenSize > 0 && hiddenSize <= INT32_MAX, "hidden_size must be in [1, INT32_MAX], got ", hiddenSize);
+    return static_cast<int32_t>(hiddenSize);
+}
+
 // EngramFetch - stateless static method for torch CustomOp registration (graph-mode compatible).
 ElasticBuffer::EngramFetchOutput ElasticBuffer::EngramFetch(const at::Tensor& context, const at::Tensor& indices,
                                                             int64_t hiddenSize, int64_t numEntries, int64_t dtypeEnum,
                                                             const at::Tensor& sfTable, int64_t hybridMode)
 {
+    const int32_t aclnnHiddenSize = ToEngramHiddenSize(hiddenSize);
     auto dtype = static_cast<at::ScalarType>(dtypeEnum);
     int64_t numTokens = indices.size(0);
     auto fetched = at::empty({numTokens, hiddenSize}, at::TensorOptions().dtype(dtype).device(indices.device()));
@@ -3577,7 +3584,7 @@ ElasticBuffer::EngramFetchOutput ElasticBuffer::EngramFetch(const at::Tensor& co
     aclTensor* nullTensor = nullptr;
     int64_t zero = 0;
     ACLNN_CMD(aclnnEngramFetch, context, indices, nullTensor, sfTable, fetched, nullTensor, nullTensor, nullTensor,
-              nullTensor, nullTensor, fetchedSf, hiddenSize, numEntries, zero, zero, zero, hybridMode, zero);
+              nullTensor, nullTensor, fetchedSf, aclnnHiddenSize, numEntries, zero, zero, zero, hybridMode, zero);
     return {fetched, fetchedSf};
 }
 
@@ -3590,6 +3597,7 @@ ElasticBuffer::EngramFetchTrainOutput ElasticBuffer::EngramFetchTrain(
     const at::Tensor& localStorageAddr, at::ScalarType sfDtype, int64_t sfPacks, const at::Tensor& sfTableAddr,
     int64_t numMaxTokensPerRank, int64_t commBufferSize, int64_t rankSize, int64_t ranksPerSupernode)
 {
+    const int32_t aclnnHiddenSize = ToEngramHiddenSize(hiddenSize);
     auto dtype = static_cast<at::ScalarType>(dtypeEnum);
     TORCH_CHECK(rankSize > 0 && numMaxTokensPerRank <= INT64_MAX / rankSize,
                 "numMaxTokensPerRank * rankSize overflow, got numMaxTokensPerRank=", numMaxTokensPerRank,
@@ -3613,7 +3621,7 @@ ElasticBuffer::EngramFetchTrainOutput ElasticBuffer::EngramFetchTrain(
         constexpr int64_t withGrad = 1;
         int64_t zeroHybridMode = 0; // 训练不走推理分轨（hybrid_mode=0）
         ACLNN_CMD(aclnnEngramFetch, context, indices, localStorageAddr, sfTableAddr, fetched, perm, sendCounts,
-                  recvCounts, recvLocalEntry, numRecv, fetchedSf, hiddenSize, numEntries, numMaxTokensPerRank,
+                  recvCounts, recvLocalEntry, numRecv, fetchedSf, aclnnHiddenSize, numEntries, numMaxTokensPerRank,
                   commBufferSize, withGrad, zeroHybridMode, ranksPerSupernode);
     }
     return std::make_tuple(fetched, fetchedSf, perm, sendCounts, recvCounts, recvLocalEntry, numRecv);

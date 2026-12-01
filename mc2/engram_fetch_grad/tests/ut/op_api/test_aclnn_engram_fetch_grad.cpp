@@ -19,7 +19,7 @@
  * aclnnEngramFetchGrad 接口签名:
  *   input:  commContext, gradFetched, perm, sendCounts, recvCounts, recvLocalEntry, numRecv
  *   output: gradUniqueOut, uniqueLocalEntryOut, numUniqueOut
- *   attr:   numEntriesPerRank, commBufferSize
+ *   attr:   numEntriesPerRank, commBufferSize, ranksPerSupernode
  */
 
 #include <gtest/gtest.h>
@@ -30,13 +30,11 @@
 #include "aclnn/aclnn_base.h"
 
 extern "C" {
-aclnnStatus aclnnEngramFetchGradGetWorkspaceSize(const aclTensor* commContext, const aclTensor* gradFetched,
-                                                 const aclTensor* perm, const aclTensor* sendCounts,
-                                                 const aclTensor* recvCounts, const aclTensor* recvLocalEntry,
-                                                 const aclTensor* numRecv, aclTensor* gradUniqueOut,
-                                                 aclTensor* uniqueLocalEntryOut, aclTensor* numUniqueOut,
-                                                 int64_t numEntriesPerRank, int64_t commBufferSize,
-                                                 uint64_t* workspaceSize, aclOpExecutor** executor);
+aclnnStatus aclnnEngramFetchGradGetWorkspaceSize(
+    const aclTensor* commContext, const aclTensor* gradFetched, const aclTensor* perm, const aclTensor* sendCounts,
+    const aclTensor* recvCounts, const aclTensor* recvLocalEntry, const aclTensor* numRecv, aclTensor* gradUniqueOut,
+    aclTensor* uniqueLocalEntryOut, aclTensor* numUniqueOut, int64_t numEntriesPerRank, int64_t commBufferSize,
+    int64_t ranksPerSupernode, uint64_t* workspaceSize, aclOpExecutor** executor);
 
 aclnnStatus aclnnEngramFetchGrad(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor, aclrtStream stream);
 }
@@ -46,6 +44,8 @@ using namespace std;
 
 class AclnnEngramFetchGradTest : public testing::Test {
 protected:
+    static constexpr int64_t RANKS_PER_SUPERNODE = 0;
+
     static void SetUpTestCase()
     {
         op::SetPlatformNpuArch(Ops::Base::DAV_3510);
@@ -75,11 +75,11 @@ TEST_F(AclnnEngramFetchGradTest, dav3510_success)
     int64_t numEntriesPerRank = 4;
     int64_t commBufferSize = 4194304;
 
-    auto ut = OP_API_UT(
-        aclnnEngramFetchGrad,
-        INPUT(commContext_desc, gradFetched_desc, perm_desc, sendCounts_desc, recvCounts_desc, recvLocalEntry_desc,
-              numRecv_desc, gradUnique_desc, uniqueLocalEntry_desc, numUnique_desc, numEntriesPerRank, commBufferSize),
-        OUTPUT());
+    auto ut = OP_API_UT(aclnnEngramFetchGrad,
+                        INPUT(commContext_desc, gradFetched_desc, perm_desc, sendCounts_desc, recvCounts_desc,
+                              recvLocalEntry_desc, numRecv_desc, gradUnique_desc, uniqueLocalEntry_desc, numUnique_desc,
+                              numEntriesPerRank, commBufferSize, RANKS_PER_SUPERNODE),
+                        OUTPUT());
 
     uint64_t workspace_size = 0;
     aclOpExecutor* executor = nullptr;
@@ -103,11 +103,11 @@ TEST_F(AclnnEngramFetchGradTest, dav3510_nullptr_commContext)
     int64_t numEntriesPerRank = 4;
     int64_t commBufferSize = 4194304;
 
-    auto ut = OP_API_UT(
-        aclnnEngramFetchGrad,
-        INPUT(nullptr, gradFetched_desc, perm_desc, sendCounts_desc, recvCounts_desc, recvLocalEntry_desc, numRecv_desc,
-              gradUnique_desc, uniqueLocalEntry_desc, numUnique_desc, numEntriesPerRank, commBufferSize),
-        OUTPUT());
+    auto ut = OP_API_UT(aclnnEngramFetchGrad,
+                        INPUT(nullptr, gradFetched_desc, perm_desc, sendCounts_desc, recvCounts_desc,
+                              recvLocalEntry_desc, numRecv_desc, gradUnique_desc, uniqueLocalEntry_desc, numUnique_desc,
+                              numEntriesPerRank, commBufferSize, RANKS_PER_SUPERNODE),
+                        OUTPUT());
 
     uint64_t workspace_size = 0;
     aclOpExecutor* executor = nullptr;
@@ -130,11 +130,11 @@ TEST_F(AclnnEngramFetchGradTest, dav3510_nullptr_gradFetched)
     int64_t numEntriesPerRank = 4;
     int64_t commBufferSize = 4194304;
 
-    auto ut = OP_API_UT(
-        aclnnEngramFetchGrad,
-        INPUT(commContext_desc, nullptr, perm_desc, sendCounts_desc, recvCounts_desc, recvLocalEntry_desc, numRecv_desc,
-              gradUnique_desc, uniqueLocalEntry_desc, numUnique_desc, numEntriesPerRank, commBufferSize),
-        OUTPUT());
+    auto ut = OP_API_UT(aclnnEngramFetchGrad,
+                        INPUT(commContext_desc, nullptr, perm_desc, sendCounts_desc, recvCounts_desc,
+                              recvLocalEntry_desc, numRecv_desc, gradUnique_desc, uniqueLocalEntry_desc, numUnique_desc,
+                              numEntriesPerRank, commBufferSize, RANKS_PER_SUPERNODE),
+                        OUTPUT());
 
     uint64_t workspace_size = 0;
     aclOpExecutor* executor = nullptr;
@@ -157,11 +157,11 @@ TEST_F(AclnnEngramFetchGradTest, dav3510_nullptr_gradUniqueOut)
     int64_t numEntriesPerRank = 4;
     int64_t commBufferSize = 4194304;
 
-    auto ut = OP_API_UT(
-        aclnnEngramFetchGrad,
-        INPUT(commContext_desc, gradFetched_desc, perm_desc, sendCounts_desc, recvCounts_desc, recvLocalEntry_desc,
-              numRecv_desc, nullptr, uniqueLocalEntry_desc, numUnique_desc, numEntriesPerRank, commBufferSize),
-        OUTPUT());
+    auto ut = OP_API_UT(aclnnEngramFetchGrad,
+                        INPUT(commContext_desc, gradFetched_desc, perm_desc, sendCounts_desc, recvCounts_desc,
+                              recvLocalEntry_desc, numRecv_desc, nullptr, uniqueLocalEntry_desc, numUnique_desc,
+                              numEntriesPerRank, commBufferSize, RANKS_PER_SUPERNODE),
+                        OUTPUT());
 
     uint64_t workspace_size = 0;
     aclOpExecutor* executor = nullptr;

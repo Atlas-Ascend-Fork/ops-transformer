@@ -77,7 +77,7 @@ private:
     __aicore__ inline uint32_t LoadGradChunk(int64_t pos, int64_t end, LocalTensor<uint8_t>& buf, int32_t bufIdx,
                                              LocalTensor<int32_t>& idxUb, uint32_t tokensPerBuf);
     __aicore__ inline void StoreGradChunk(int64_t base, uint32_t count, LocalTensor<uint8_t>& buf, int32_t bufIdx);
-    __aicore__ inline void InitFlagsAndDispls();
+    __aicore__ inline void InitFlagsAndDispls(uint32_t numRecv);
     __aicore__ inline void LoadTilingData(const EngramFetchGradTilingData* tilingData);
     __aicore__ inline void CalcWorkSpaceOffset(const EngramFetchGradTilingData* tilingData);
     __aicore__ inline void InitBuffers();
@@ -205,6 +205,7 @@ private:
     static constexpr uint32_t SOFT_BARRIER_SPIN_PAUSE_ITERS = 64U; // 软屏障自旋等待的单轮空转拍数(降低GM轮询总线压力)
     static constexpr uint32_t RADIX_TRIM_MIN_ACTIVE_CORES = 12U; // 活跃核数低于此值不裁radix轮(小场景裁轮无收益)
     static constexpr uint32_t RADIX_BITS_PER_ROUND = 8U; // 每轮LSD排序按1字节=8bit
+
     uint32_t softBarrierGen_{0};
     uint32_t softBarrierPageInts_{0};
     GM_ADDR sortBarrierGM_{nullptr};
@@ -538,7 +539,8 @@ __aicore__ inline void EngramFetchGradArch35::SetAllToAllvConfig()
     // [nr*32, 2*nr*32) = forward 的 count-flag 区 —— 两者原本都挤在偏移0, 组合跑下
     // rank 间偏斜使 fwd/bwd 在别的 rank 窗口上并发写同一片字节, 互擦导致 forward
     // GatherRecvCounts 60s 超时(ne7239680_h256 偶发卡死根因), 分区后互不再踩。
-    config.headReserveBytes = static_cast<uint64_t>(CROSS_KERNEL_RESERVED_SLOTS) * numRanks_ * STATE_OFFSET;
+    static_assert(STATE_OFFSET == EngramWindow::COUNTER_BYTES, "Gradient barrier stride must match the window reserve");
+    config.headReserveBytes = EngramWindow::ReservedBytes(numRanks_);
     config.srcGM = gradSortedGM_;
     config.dstGM = recvGradGM_;
     config.sendCountsGM = sendCountsGM_;
@@ -579,13 +581,15 @@ __aicore__ inline void EngramFetchGradArch35::Init(GM_ADDR commContext, GM_ADDR 
     rankId_ = ctxPtr_->rankId;
     numRanks_ = ctxPtr_->rankSize;
     // 必须一致性校验，否则 workspace 的 displs 区按 Host rankSize 规划而 Kernel 按 numRanks_ 写入会越界
-    ascendc_assert(numRanks_ != 0U && numRanks_ <= Mc2Kernel::MAX_QP_SIZE && numRanks_ == tilingData->rankSize,
-                   "invalid rankSize: commContext=%u, tiling=%u", numRanks_, tilingData->rankSize);
+    CheckEngramRanks(rankId_, numRanks_, tilingData->rankSize, Mc2Kernel::MAX_QP_SIZE);
     channelsPerRank_ = (ctxPtr_->channelsPerRank == 0U) ? 1U : ctxPtr_->channelsPerRank;
 
     // 加载tilingdata及相关参数设置
     LoadTilingData(tilingData);
 
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    RegisterEngramWindows(ctxPtr_->commBuffer, rankId_, numRanks_, winSize_);
+#endif
     // pingpong同步id获取
     eventMte2ToMte3_[0] = static_cast<int32_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_MTE3));
     eventMte2ToMte3_[1] = static_cast<int32_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_MTE3));
@@ -808,7 +812,7 @@ __aicore__ inline void EngramFetchGradArch35::UnsortGrad()
     UnsortGradAligned(start, end);
 }
 
-__aicore__ inline void EngramFetchGradArch35::InitFlagsAndDispls()
+__aicore__ inline void EngramFetchGradArch35::InitFlagsAndDispls(uint32_t numRecv)
 {
     if (aivId_ != 0) {
         return;
@@ -847,13 +851,14 @@ __aicore__ inline void EngramFetchGradArch35::InitFlagsAndDispls()
     for (uint32_t r = 0; r < numRanks_; r++) {
         int32_t sCount = countsBuf.GetValue(sendUbIdx * SENDCOUNT_STRIDE_RATIO + r * SENDCOUNT_STRIDE_RATIO);
         int32_t rCount = countsBuf.GetValue(r);
+        CheckEngramGradCounts(sCount, rCount, r == rankId_);
         sdisplUb.SetValue(r * (UB_ALIGN / sizeof(int64_t)), sAccum);
         rdisplUb.SetValue(r * (UB_ALIGN / sizeof(int64_t)), rAccum);
         sAccum += sCount;
         rAccum += rCount;
     }
-    // 接收区间上界可证：rdispls 前缀和末值即接收总行数，不得超出 recvGrad/collectRows 的 tiling 预算
-    ascendc_assert(rAccum <= totalRecv_, "recv displs overflow: rAccum=%lld totalRecv=%lld", rAccum, totalRecv_);
+    CheckEngramRowTotal(sAccum, numTokens_);
+    CheckEngramRowTotal(rAccum, numRecv);
     // 两张表各一次 MTE3 落到 GM 的 displs 区, a2a 模块按槽索引读
     EngramFetchGradSyncFunc<HardEvent::S_MTE3>();
     DataCopyParams displParams = {1U, static_cast<uint16_t>(numRanks_ * UB_ALIGN), 0U, 0U};
@@ -1318,13 +1323,14 @@ __aicore__ inline void EngramFetchGradArch35::Process()
         GlobalTensor<int32_t> numRecvGM;
         numRecvGM.SetGlobalBuffer((__gm__ int32_t*)numRecvGM_);
         DataCacheCleanAndInvalid<int32_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(numRecvGM);
-        uint32_t numRecv = static_cast<uint32_t>(numRecvGM.GetValue(0));
+        const int32_t numRecv = numRecvGM.GetValue(0);
+        CheckEngramReceiveRows(numRecv, totalRecv_);
 
         // 初始化核预算/核角色/pipelinesPerRank（每rank分核数）/窗口布局
         InitCorePartition();
         PrepareGradientPayload(numRecv);
 
-        InitFlagsAndDispls();
+        InitFlagsAndDispls(numRecv);
         // write/read计数器清零
         allToAllv_.ClearCounters(entryBuf_.Get<int32_t>());
         SyncAll<true>();

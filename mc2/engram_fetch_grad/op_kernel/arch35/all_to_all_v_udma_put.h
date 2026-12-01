@@ -18,6 +18,8 @@
 
 #include "kernel_operator.h"
 #include "adv_api/hccl/hccl.h"
+#include "../../../common/op_kernel/engram_checks.h"
+#include "../../../common/op_kernel/engram_window.h"
 
 namespace Mc2Kernel {
 
@@ -26,10 +28,10 @@ using namespace AscendC;
 struct AllToAllvConfig {
     uint32_t rankId{0};
     uint32_t rankSize{0};
-    uint32_t channelsPerRank{1}; // 到每个 peer 预建的通信通道数
-    uint64_t winSize{0};         // 通信窗口总容量(字节)
-    uint32_t numSlots{8};        // 每 rank 窗口槽数(发送窗口深度单位)
-    uint64_t rowBytes{0};        // 单行字节数
+    uint32_t channelsPerRank{1};                 // 到每个 peer 预建的通信通道数
+    uint64_t winSize{0};                         // 通信窗口总容量(字节)
+    uint32_t numSlots{EngramWindow::GRAD_SLOTS}; // 每 rank 窗口槽数(发送窗口深度单位)
+    uint64_t rowBytes{0};                        // 单行字节数
 
     GM_ADDR srcGM{0};        // 发送源(本 rank 已就绪的变长数据, 按 sdispl 索引)
     GM_ADDR dstGM{0};        // 接收目的(按 rdispl 索引落盘)
@@ -46,17 +48,13 @@ struct AllToAllvConfig {
     uint64_t headReserveBytes{0};
 };
 
-static constexpr uint32_t ALLTOALLV_COUNTER_SLOT_BYTES = 32U; // 计数器槽步长
-static constexpr uint32_t ALLTOALLV_EQUAL_REGION_COUNT = 3U; // 窗口等宽计数区数(barrier标志/write计数/read credit)
-static constexpr uint32_t ALLTOALLV_UB_ALIGN = 32U;          // UB/窗口 32B 对齐单位
+static constexpr uint32_t ALLTOALLV_COUNTER_SLOT_BYTES = EngramWindow::COUNTER_BYTES;
+static constexpr uint32_t ALLTOALLV_UB_ALIGN = 32U; // UB/窗口 32B 对齐单位
 static constexpr int32_t ALLTOALLV_CREDIT_SENTINEL = -1;
 static constexpr uint32_t ALLTOALLV_MAX_PENDING = 8U; // 每 job 暂存未排空句柄的上限(攒满一批再统一 Drain)
 static constexpr uint32_t ALLTOALLV_MAX_COPY_BYTES = 65504U; // 单次 DataCopy 块上限
 static constexpr uint32_t ALLTOALLV_RETRY_COUNT = 3U;        // NBI 写失败重试
-// a2a job 份额: 每个 rank 1 个 send job, 其余 (rankSize-1) 个 rank 各 1 个 recv job
-static constexpr uint32_t ALLTOALLV_SEND_JOBS_PER_RANK = 1U;
-static constexpr uint32_t ALLTOALLV_RECV_JOBS_PER_PEER = 1U;
-static constexpr uint32_t ALLTOALLV_SELF_RANK_COUNT = 1U;
+
 // a2a 槽写 WQE 配置, 必须与 hcomm 默认(URMA_DEFAULT_CFG)一致: odr=5(RO)+fence=1+cqe=1。
 // cqe=1: hcomm URMA 的 SQ 环槽位仅随 CQE 消费释放(PollCqImpl 中 sqTail 只按 CQE 的
 // entryIdx 前跳), cqe=0 时 outstanding 只增不减, PollCqWhenSqOverflow 失去背压, 大流量下
@@ -108,25 +106,16 @@ public:
 
     __aicore__ inline void InitJobs(uint32_t jobBudget, uint32_t jobIndex)
     {
+        CheckEngramJobBudget(jobBudget);
         // jobBudget a2a 总 job 数(= 参与 a2a 的核数)
         // jobIndex 本核在 a2a 域内的编号(发送 job 为前缀 [0, sendCnt), 接收为其后)
         jobIndex_ = jobIndex;
         uint32_t maxPipelinesPerRank =
             (config_.numSlots < config_.channelsPerRank) ? config_.numSlots : config_.channelsPerRank;
         // a2a 总 job 数 = rankSize 个 send job + (rankSize-1) 个 recv job
-        uint32_t totalJobSlots = config_.rankSize * ALLTOALLV_SEND_JOBS_PER_RANK +
-                                 (config_.rankSize - ALLTOALLV_SELF_RANK_COUNT) * ALLTOALLV_RECV_JOBS_PER_PEER;
+        const uint32_t totalJobSlots = EngramWindow::GradJobSlots(config_.rankSize);
         // 每 rank 的 核份额 = 预算 / (R + (R-1))
-        pipelinesPerRank_ = jobBudget / totalJobSlots;
-        // 控核场景需要，否则例如4send核8rank会出现sendperank为0
-        if (pipelinesPerRank_ < 1U) {
-            pipelinesPerRank_ = 1U;
-        }
-        if (pipelinesPerRank_ > maxPipelinesPerRank) {
-            pipelinesPerRank_ = maxPipelinesPerRank;
-        }
-        // 至少需要2个任务，分给send一个，recv一个
-        ascendc_assert(jobBudget >= 2U, "invalid jobBudget=%u (need >= 2: 1 send + 1 recv)", jobBudget);
+        pipelinesPerRank_ = EngramWindow::GradPipelines(jobBudget, config_.rankSize, maxPipelinesPerRank);
         uint32_t sendJobs = jobBudget * config_.rankSize / totalJobSlots;
         // 整除floor，故需要再判断下是否真的大于，否则限制
         if (sendJobs > pipelinesPerRank_ * config_.rankSize) {
@@ -472,23 +461,14 @@ private:
     // 窗口(commBuffer): barrier 标志区 -> write 计数器区 -> read credit 区 -> 数据槽区
     __aicore__ inline void DeriveLayout()
     {
-        uint64_t totalCounterEntries =
-            static_cast<uint64_t>(config_.rankSize) * static_cast<uint64_t>(pipelinesPerRank_);
-        uint64_t totalRanksOffset =
-            totalCounterEntries * ALLTOALLV_COUNTER_SLOT_BYTES; // 每 rank 32B  rankSize×pipelines×32B
-        // 设置了3个区域等宽，barrier 标志区，write 计数器区，read credit 区
-        // 头部保留区(headReserveBytes, 如调用方的跨kernel屏障槽)不计入本模块布局
-        tokenWriteOffset_ = config_.headReserveBytes + totalRanksOffset;
-        tokenReadOffset_ = tokenWriteOffset_ + totalRanksOffset;
-        tokenDataOffset_ = config_.headReserveBytes + ALLTOALLV_EQUAL_REGION_COUNT * totalRanksOffset;
-
-        uint64_t tokenAreaRaw = (config_.winSize > tokenDataOffset_) ? (config_.winSize - tokenDataOffset_) : 0U;
-        uint64_t tokenArea = tokenAreaRaw / config_.rowBytes * config_.rowBytes;
-        tokenSlotSize_ = tokenArea / config_.rankSize / config_.numSlots;
-        maxTokensPerSlot_ = static_cast<uint32_t>(tokenSlotSize_ / config_.rowBytes); // 一个slot最多装多少token
-        if (maxTokensPerSlot_ == 0U) {
-            maxTokensPerSlot_ = 1U;
-        }
+        const auto layout = EngramWindow::GradLayout(config_.winSize, config_.rankSize, pipelinesPerRank_,
+                                                     config_.headReserveBytes, config_.numSlots, config_.rowBytes);
+        tokenWriteOffset_ = config_.headReserveBytes + layout.counterRegionBytes;
+        tokenReadOffset_ = tokenWriteOffset_ + layout.counterRegionBytes;
+        tokenDataOffset_ = layout.dataOffset;
+        tokenSlotSize_ = layout.tokenSlotBytes;
+        maxTokensPerSlot_ = layout.rowsPerSlot;
+        CheckEngramGradSlots(maxTokensPerSlot_);
     }
 
     __aicore__ inline GM_ADDR GetRemoteWinAddr(uint32_t dstRank, uint64_t offset)

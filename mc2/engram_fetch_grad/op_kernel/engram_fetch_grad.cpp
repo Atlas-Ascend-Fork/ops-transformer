@@ -46,6 +46,9 @@ __global__ __aicore__ void engram_fetch_grad(GM_ADDR commContext, GM_ADDR gradFe
                                              GM_ADDR workspaceGM, GM_ADDR tilingGM)
 {
     REGISTER_TILING_DEFAULT(EngramFetchGradTilingData);
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    AscendC::OOMCheckAddrRange<uint8_t>(tilingGM, sizeof(EngramFetchGradTilingData));
+#endif
     GET_TILING_DATA_WITH_STRUCT(EngramFetchGradTilingData, tilingData, tilingGM);
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
 

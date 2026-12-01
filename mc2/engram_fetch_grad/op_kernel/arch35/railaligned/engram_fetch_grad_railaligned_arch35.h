@@ -109,8 +109,8 @@ private:
     __aicore__ inline uint32_t LoadGradChunk(int64_t pos, int64_t end, LocalTensor<uint8_t>& buf, int32_t bufIdx,
                                              LocalTensor<int32_t>& idxUb, uint32_t tokensPerBuf);
     __aicore__ inline void StoreGradChunk(int64_t base, uint32_t count, LocalTensor<uint8_t>& buf, int32_t bufIdx);
-    __aicore__ inline void BuildSendPrefix(); // 全核并行两遍（segCount/coreStart 作 scratch）
-    __aicore__ inline void BuildRecvPrefix();
+    template <bool Send>
+    __aicore__ inline void BuildCountPrefix(int64_t expectedRows);
     __aicore__ inline void MarkOwnerSorted(); // 二分 sendPrefix + 区间填充
     __aicore__ inline void BucketClassify();  // 全核条带段表（dst 升序 → 行天然连续段）
     __aicore__ inline uint32_t ScanStrips(int64_t start, int64_t end, GM_ADDR strip); // 条带扫描 → 条带数
@@ -282,7 +282,9 @@ __aicore__ inline uint32_t EngramFetchGradRailAlignedArch35::ReadNumRecv()
     numRecvGM.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(numRecvGM_));
     AscendC::DataCacheCleanAndInvalid<int32_t, AscendC::CacheLine::SINGLE_CACHE_LINE, AscendC::DcciDst::CACHELINE_OUT>(
         numRecvGM);
-    return static_cast<uint32_t>(numRecvGM.GetValue(0));
+    const int32_t numRecv = numRecvGM.GetValue(0);
+    CheckEngramReceiveRows(numRecv, cap_);
+    return static_cast<uint32_t>(numRecv);
 }
 
 /// @brief tilingData 装载与运行期派生：拓扑、WIN 布局、批行数钳制
@@ -628,6 +630,10 @@ __aicore__ inline void EngramFetchGradRailAlignedArch35::Init(GM_ADDR commContex
     localWin_ = reinterpret_cast<GM_ADDR>(NodeWinAt(reinterpret_cast<GM_ADDR>(ctxHead_), myLocal)); // node 表自槽
 
     LoadTilingData(tilingData);
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    RegisterEngramWindows(reinterpret_cast<__gm__ uint64_t*>(commContext + RAIL_CTX_WIN_OFF), myLocal,
+                          topo_.writerSlots, tilingData->commBufferSize);
+#endif
     CalcWorkSpaceOffset(tilingData);
     InitBuffers(tilingData);
 
@@ -837,8 +843,12 @@ __aicore__ inline void EngramFetchGradRailAlignedArch35::ClearRecvAreas()
 }
 
 // 并行两遍前缀（segCount/coreStart 作 scratch）：counts[p] 源（int32 紧排），prefix[r] 目的
-__aicore__ inline void EngramFetchGradRailAlignedArch35::BuildRecvPrefix()
+template <bool Send>
+__aicore__ inline void EngramFetchGradRailAlignedArch35::BuildCountPrefix(int64_t expectedRows)
 {
+    GM_ADDR counts = Send ? sendCountsGM_ : recvCountsGM_;
+    GM_ADDR prefix = Send ? sendPrefixGM_ : recvPrefixGM_;
+    constexpr uint32_t stride = Send ? RAIL_SEND_CNT_STRIDE : RAIL_I32_BYTES;
     int64_t world = static_cast<int64_t>(topo_.world);
     int64_t per = (world + totalBlocks_ - 1) / totalBlocks_;
     int64_t r0 = static_cast<int64_t>(aivId_) * per;
@@ -850,7 +860,9 @@ __aicore__ inline void EngramFetchGradRailAlignedArch35::BuildRecvPrefix()
     // pass1：段内和
     int64_t segSum = 0;
     for (int64_t r = r0; r < r1; ++r) {
-        segSum += Rd32(recvCountsGM_ + r * RAIL_I32_BYTES);
+        const int32_t count = Rd32(counts + r * stride);
+        segSum += count;
+        CheckEngramCountPrefix(count, segSum, INT32_MAX);
     }
     Wr32(segCountGM_ + aivId_ * RAIL_I32_BYTES, static_cast<int32_t>(segSum)); // 空段写 0（核0 pass2 读全核段和）
     AscendC::SyncAll<true>();
@@ -860,53 +872,23 @@ __aicore__ inline void EngramFetchGradRailAlignedArch35::BuildRecvPrefix()
         for (uint32_t c = 0; c < totalBlocks_; ++c) {
             Wr32(coreStartGM_ + c * RAIL_I32_BYTES, static_cast<int32_t>(base));
             base += Rd32(segCountGM_ + c * RAIL_I32_BYTES);
+            CheckEngramReceiveRows(base, INT32_MAX);
         }
+        CheckEngramRowTotal(base, expectedRows);
     }
     AscendC::SyncAll<true>();
     // pass3：段内前缀落表
     int64_t base = Rd32(coreStartGM_ + aivId_ * RAIL_I32_BYTES);
     // 逐条 Wr32：连续复用同一 creditBuf_ 时需尾部反向同步，防 MTE3 积压下源字未读走致前缀错表
     for (int64_t r = r0; r < r1; ++r) {
-        Wr32(recvPrefixGM_ + r * RAIL_I32_BYTES, static_cast<int32_t>(base));
-        base += Rd32(recvCountsGM_ + r * RAIL_I32_BYTES);
+        Wr32(prefix + r * RAIL_I32_BYTES, static_cast<int32_t>(base));
+        base += Rd32(counts + r * stride);
     }
-    // 不补写 recvPrefix[world]：该位无读者（numRecv 从前向输出读取），越段补写会覆盖紧邻段首
-}
-
-// 同 BuildRecvPrefix，源换 sendCounts（32B 槽距），含 sendPrefix[world]=T
-__aicore__ inline void EngramFetchGradRailAlignedArch35::BuildSendPrefix()
-{
-    int64_t world = static_cast<int64_t>(topo_.world);
-    int64_t per = (world + totalBlocks_ - 1) / totalBlocks_;
-    int64_t r0 = static_cast<int64_t>(aivId_) * per;
-    int64_t r1 = (r0 + per > world) ? world : r0 + per;
-    if (r0 >= world) {
-        // 空段不可早退（同 BuildRecvPrefix：SyncAll 要求全核到达）
-        r0 = world;
-        r1 = world;
-    }
-    int64_t segSum = 0;
-    for (int64_t r = r0; r < r1; ++r) {
-        segSum += Rd32(sendCountsGM_ + r * RAIL_SEND_CNT_STRIDE); // sendCounts 每项 32B 槽距
-    }
-    Wr32(segCountGM_ + aivId_ * RAIL_I32_BYTES, static_cast<int32_t>(segSum));
-    AscendC::SyncAll<true>();
-    if (aivId_ == 0) {
-        int64_t base = 0;
-        for (uint32_t c = 0; c < totalBlocks_; ++c) {
-            Wr32(coreStartGM_ + c * RAIL_I32_BYTES, static_cast<int32_t>(base));
-            base += Rd32(segCountGM_ + c * RAIL_I32_BYTES);
+    // 仅发送前缀数组分配了存放末尾总数的槽位。
+    if constexpr (Send) {
+        if (r0 < world && r1 == world) {
+            Wr32(prefix + world * RAIL_I32_BYTES, static_cast<int32_t>(base));
         }
-    }
-    AscendC::SyncAll<true>();
-    int64_t base = Rd32(coreStartGM_ + aivId_ * RAIL_I32_BYTES);
-    // 逐条 Wr32：连续复用同一 creditBuf_ 时需尾部反向同步，防 MTE3 积压下源字未读走致前缀错表
-    for (int64_t r = r0; r < r1; ++r) {
-        Wr32(sendPrefixGM_ + r * RAIL_I32_BYTES, static_cast<int32_t>(base));
-        base += Rd32(sendCountsGM_ + r * RAIL_SEND_CNT_STRIDE);
-    }
-    if (r0 < world && r1 == world) { // 末段核补 T 总量（r0<world 防空段核误写）
-        Wr32(sendPrefixGM_ + world * RAIL_I32_BYTES, static_cast<int32_t>(base));
     }
 }
 
@@ -1673,13 +1655,13 @@ __aicore__ inline void EngramFetchGradRailAlignedArch35::FwdLoopF()
 __aicore__ inline void EngramFetchGradRailAlignedArch35::CollectOneRow(GM_ADDR rowDataGM, int32_t srcRank,
                                                                        uint32_t& cursor)
 {
+    CheckEngramSourceRank(srcRank, topo_.world);
     int64_t arrive = Rd32(srcArriveGM_ + static_cast<uint64_t>(srcRank) * RAIL_I32_BYTES);
-    Wr32(srcArriveGM_ + static_cast<uint64_t>(srcRank) * RAIL_I32_BYTES, static_cast<int32_t>(arrive + 1));
     int64_t pos = Rd32(recvPrefixGM_ + static_cast<uint64_t>(srcRank) * RAIL_I32_BYTES) + arrive;
     // 每源到达数不得超记账（超发 = 上游路由/对账错）——fail-fast，防错位滑入邻源段静默污染
     int32_t cnt = Rd32(recvCountsGM_ + static_cast<uint64_t>(srcRank) * RAIL_I32_BYTES);
-    ascendc_assert(arrive < cnt, "rail per-src overflow: core=%u src=%d arrive=%lld cnt=%d", aivId_, srcRank, arrive,
-                   cnt);
+    CheckEngramGradientRow(arrive, cnt, pos, cap_);
+    Wr32(srcArriveGM_ + static_cast<uint64_t>(srcRank) * RAIL_I32_BYTES, static_cast<int32_t>(arrive + 1));
     int32_t entry = Rd32(recvLocalEntryGM_ + static_cast<uint64_t>(pos) * RAIL_I32_BYTES);
     Wr32(collectEntryGM_ + static_cast<uint64_t>(pos) * RAIL_I32_BYTES, entry);
     WinLocalCopy(collectRowsGM_ + static_cast<uint64_t>(pos) * hiddenBytes_, rowDataGM,
@@ -1914,8 +1896,8 @@ __aicore__ inline void EngramFetchGradRailAlignedArch35::Process()
 
     // ── 阶段 A：全核 ──
     UnsortGradRail();
-    BuildSendPrefix();
-    BuildRecvPrefix();
+    BuildCountPrefix<true>(numTokens_);
+    BuildCountPrefix<false>(numRecv);
     if (numRecv > 0) {
         InitSoftBarrierArea();
     }

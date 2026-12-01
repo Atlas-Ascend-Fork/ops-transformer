@@ -147,6 +147,7 @@ __aicore__ inline void EngramFetchRailArch35::Init(GM_ADDR commContext, GM_ADDR 
     ctxPtr_ = (__gm__ EngramCommContext*)commContext;
     rankId_ = ctxPtr_->rankId;
     numRanks_ = ctxPtr_->rankSize;
+    CheckEngramSfRows(tilingData->numSfPacks, tilingData->sfTableRows, numRanks_, tilingData->numEntriesPerRank);
     channelsPerRank_ = ctxPtr_->channelsPerRank;
     ranksPerMachine_ = (ctxPtr_->ranksPerMachine != 0U) ? ctxPtr_->ranksPerMachine : numRanks_;
     machineStartRank_ = (rankId_ / ranksPerMachine_) * ranksPerMachine_;
@@ -165,6 +166,31 @@ __aicore__ inline void EngramFetchRailArch35::Init(GM_ADDR commContext, GM_ADDR 
     numTokens_ = tilingData->numTokens;
     hiddenBytes_ = tilingData->hiddenBytes;
     ubSize_ = tilingData->ubSize;
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    const uint64_t tableBytes = static_cast<uint64_t>(numEntriesPerRank_) * hiddenBytes_;
+    // 本机条目指向各 rank 的槽位，远端条目指向对应机器的基址。
+    const uint32_t localNode = superStartMachine_ + rankId_ - supernodeStartRank_;
+    RegisterEngramRange(ctxPtr_->commBuffer[localNode], tableBytes);
+    for (uint32_t owner = 0; owner < numRanks_; ++owner) {
+        if (owner == rankId_) {
+            continue;
+        }
+        const uint32_t machine = owner / ranksPerMachine_;
+        const bool inSupernode = owner >= supernodeStartRank_ && owner < supernodeStartRank_ + ranksPerSupernode_;
+        uint32_t node = machine;
+        if (inSupernode) {
+            node = superStartMachine_ + owner - supernodeStartRank_;
+        } else if (machine >= superStartMachine_) {
+            node += ranksPerSupernode_ - machinesPerSupernode_;
+        }
+        const uint64_t base = ctxPtr_->commBuffer[node];
+        if (base != 0U) {
+            const uint64_t offset =
+                (machine == rankId_ / ranksPerMachine_) ? 0U : (owner % ranksPerMachine_) * rankSlotStride_;
+            RegisterEngramRange(base + offset, tableBytes);
+        }
+    }
+#endif
 
     numSfPacks_ = tilingData->numSfPacks;
     sfElemSize_ = tilingData->sfElemSize;

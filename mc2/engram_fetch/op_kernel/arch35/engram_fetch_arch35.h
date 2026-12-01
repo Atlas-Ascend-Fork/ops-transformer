@@ -194,10 +194,15 @@ __aicore__ inline void EngramFetchArch35::InitContext(GM_ADDR commContext)
 
 __aicore__ inline void EngramFetchArch35::InitTilingMembers(const EngramFetchTilingData* tilingData)
 {
+    CheckEngramSfRows(tilingData->numSfPacks, tilingData->sfTableRows, numRanks_, tilingData->numEntriesPerRank);
     numEntriesPerRank_ = tilingData->numEntriesPerRank;
     numTokens_ = tilingData->numTokens;
     hiddenBytes_ = tilingData->hiddenBytes;
     ubSize_ = tilingData->ubSize;
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    const uint64_t tableBytes = static_cast<uint64_t>(numEntriesPerRank_) * hiddenBytes_;
+    RegisterEngramWindows(ctxPtr_->commBuffer, rankId_, numRanks_, tableBytes);
+#endif
 
     numSfPacks_ = tilingData->numSfPacks;
     sfElemSize_ = tilingData->sfElemSize;
