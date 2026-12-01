@@ -38,3 +38,38 @@ TEST(TextGatedResidualApi, ValidOutputsBothDtypesAndCacheModes)
         }
     }
 }
+
+TEST(TextGatedResidualApi, InjectValidationBeforeEmptyReturn)
+{
+    for (auto dtype : {ACL_FLOAT16, ACL_BF16}) {
+        for (int mode = 0; mode < 3; ++mode) {
+            const int64_t b = mode == 0 ? 0 : 1;
+            const int64_t seq = mode == 1 ? 0 : 4;
+            for (int variant = 0; variant < 5; ++variant) {
+                auto x = TensorDesc({b, seq, 2048}, dtype, ACL_FORMAT_ND);
+                auto down = TensorDesc({64, 2048}, dtype, ACL_FORMAT_ND);
+                auto up = TensorDesc({2048, 64}, dtype, ACL_FORMAT_ND);
+                auto gate = TensorDesc({4, 2048}, dtype, ACL_FORMAT_ND);
+                auto mixed = TensorDesc({b, seq, 512}, dtype, ACL_FORMAT_ND);
+                auto shape = variant == 2 ? std::vector<int64_t>{4} :
+                             variant == 3 ? std::vector<int64_t>{b, seq, 1} :
+                                            std::vector<int64_t>{b, seq, 4};
+                auto inject = TensorDesc(shape, variant == 4 ? ACL_FLOAT : dtype, ACL_FORMAT_ND);
+                uint64_t workspace = 0;
+                aclOpExecutor* executor = nullptr;
+                if (variant == 1) {
+                    auto ut =
+                        OP_API_UT(aclnnTextGatedResidual, INPUT(x, down, up, gate, nullptr, int64_t{4}, 1e-6, false),
+                                  OUTPUT(mixed, nullptr, nullptr, nullptr, nullptr));
+                    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace, executor), ACLNN_ERR_PARAM_NULLPTR);
+                } else {
+                    auto ut =
+                        OP_API_UT(aclnnTextGatedResidual, INPUT(x, down, up, gate, nullptr, int64_t{4}, 1e-6, false),
+                                  OUTPUT(mixed, inject, nullptr, nullptr, nullptr));
+                    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace, executor),
+                              variant == 0 ? ACLNN_SUCCESS : ACLNN_ERR_PARAM_INVALID);
+                }
+            }
+        }
+    }
+}
