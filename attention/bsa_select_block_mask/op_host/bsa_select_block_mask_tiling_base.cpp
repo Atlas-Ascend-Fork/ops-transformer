@@ -289,6 +289,7 @@ bool BSASelectBlockMaskTilingBase::CrossShapeVerify()
 {
     auto& queryShape = context_->GetInputShape(QUERY_INPUT_INDEX)->GetStorageShape();
     auto& keyShape = context_->GetInputShape(KEY_INPUT_INDEX)->GetStorageShape();
+    auto& maskShape = context_->GetOutputShape(MASK_OUTPUT_INDEX)->GetStorageShape();
 
     if (tilingKeyLayoutQ == LayoutType::LAYOUT_BNSD) {
         OP_CHECK_IF(keyShape.GetDim(0) != static_cast<int64_t>(batchSize),
@@ -299,6 +300,18 @@ bool BSASelectBlockMaskTilingBase::CrossShapeVerify()
         keyShape.GetDim(1) != static_cast<int64_t>(numHeads),
         OP_LOGE(opName, "N mismatch (GQA not supported): query N[%u] vs key N[%ld].", numHeads, keyShape.GetDim(1)),
         return false);
+
+    // 出参总容量不得小于内核写出量, 偏小会越出声明缓冲; 仅校验总量, 偏大声明放行
+    uint32_t expectedX = usePostBlockShape ? postXBlocks : xBlocks;
+    uint32_t expectedY = usePostBlockShape ? postYBlocks : yBlocks;
+    uint64_t requiredElems = static_cast<uint64_t>(batchSize) * numHeads * expectedX * expectedY;
+    int64_t declaredElems = maskShape.GetShapeSize();
+    OP_CHECK_IF(declaredElems >= 0 && static_cast<uint64_t>(declaredElems) < requiredElems,
+                OP_LOGE(opName,
+                        "blockSparseMaskOut element count[%ld] is smaller than required[%lu]; output must cover "
+                        "[B, N, Xblocks, Yblocks] grid per doc.",
+                        declaredElems, requiredElems),
+                return false);
 
     // actual_seq_lengths/actual_seq_lengths_kv取值范围与actual_block_len元素数量校验,
     // 防止kernel按非法长度/下标越界读GM; kernel按batchIdx<batchSize逐元素读长度表,
@@ -381,8 +394,9 @@ bool BSASelectBlockMaskTilingBase::CrossShapeVerify()
         }
 
         const int64_t actualCount = actualBlockLenTensor->GetShape().GetStorageShape().GetShapeSize();
-        OP_CHECK_IF(actualCount < 0 || static_cast<uint64_t>(actualCount) != requiredCount,
-                    OP_LOGE(opName, "%s element count[%ld] must equal required block count[%lu].", inputName,
+        // 仅拒绝偏小: 短数组会被 kernel 越界读; 偏大放行, kernel 只读前 requiredCount 个元素
+        OP_CHECK_IF(actualCount < 0 || static_cast<uint64_t>(actualCount) < requiredCount,
+                    OP_LOGE(opName, "%s element count[%ld] is smaller than required block count[%lu].", inputName,
                             actualCount, requiredCount),
                     return false);
         return true;

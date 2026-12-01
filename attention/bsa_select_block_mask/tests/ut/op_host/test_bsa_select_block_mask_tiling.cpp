@@ -282,7 +282,7 @@ TEST_F(BSASelectBlockMaskTilingTest, tiling_tnd_case)
 }
 
 // ============================================================================
-// 负向用例: 非法 sparsity 应向上层传播失败 (#6479)
+// 负向用例: 非法 sparsity 应向上层传播失败
 // ============================================================================
 TEST_F(BSASelectBlockMaskTilingTest, tiling_invalid_sparsity)
 {
@@ -327,7 +327,7 @@ TEST_F(BSASelectBlockMaskTilingTest, tiling_invalid_sparsity)
 }
 
 // ============================================================================
-// 负向用例: BNSD 下 actual_seq_lengths 超 S 维应拒绝 (#8783)
+// 负向用例: BNSD 下 actual_seq_lengths 超 S 维应拒绝
 // ============================================================================
 TEST_F(BSASelectBlockMaskTilingTest, rejects_actual_seq_exceeds_s_bnsd)
 {
@@ -372,7 +372,7 @@ TEST_F(BSASelectBlockMaskTilingTest, rejects_actual_seq_exceeds_s_bnsd)
 }
 
 // ============================================================================
-// 负向用例: TND 下缺 actual_seq_lengths_kv 应拒绝 (#8390)
+// 负向用例: TND 下缺 actual_seq_lengths_kv 应拒绝
 // ============================================================================
 TEST_F(BSASelectBlockMaskTilingTest, rejects_tnd_missing_actual_seq_kv)
 {
@@ -453,6 +453,85 @@ TEST_F(BSASelectBlockMaskTilingTest, rejects_key_n_mismatch_tnd)
 }
 
 // ============================================================================
+// 负向用例: 出参总容量小于内部网格写出量应拒绝
+// ============================================================================
+TEST_F(BSASelectBlockMaskTilingTest, rejects_mask_size_smaller_than_grid_bnsd)
+{
+    optiling::BSASelectBlockMaskCompileInfo compileInfo;
+
+    // 内部网格 4x4(B=1,N=2 -> 需 32 元素), 声明 [1,2,3,3]=18 偏小应拒绝
+    int64_t b = 1, n = 2, s = 512, s_kv = 512, d = 128;
+    int64_t blockShapeData[2] = {128, 128};
+
+    gert::TilingContextPara tilingContextPara(
+        "BSASelectBlockMask",
+        {// 0: query
+         {{{b, n, s, d}, {b, n, s, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 1: key
+         {{{b, n, s_kv, d}, {b, n, s_kv, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 2: block_shape
+         {{{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)blockShapeData},
+         // 3: post_block_shape (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         // 4-7: seq lens / block lens (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND}},
+        {// block_sparse_mask_out: 3x3 偏小, 内部需 4x4
+         {{{b, n, 3, 3}, {b, n, 3, 3}}, ge::DT_INT8, ge::FORMAT_ND}},
+        {{"q_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"kv_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"num_key_value_heads", Ops::Transformer::AnyValue::CreateFrom<int64_t>(n)},
+         {"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
+         {"sparsity", Ops::Transformer::AnyValue::CreateFrom<float>(0.5f)}},
+        &compileInfo);
+
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// ============================================================================
+// 正向用例: 出参总容量足够(偏大/维度重排)应放行
+// ============================================================================
+TEST_F(BSASelectBlockMaskTilingTest, allows_mask_size_oversized_bnsd)
+{
+    optiling::BSASelectBlockMaskCompileInfo compileInfo;
+
+    // 内部网格 4x4(B=1,N=2 -> 需 32 元素), 声明 [1,2,5,5]=50 偏大应放行
+    int64_t b = 1, n = 2, s = 512, s_kv = 512, d = 128;
+    int64_t blockShapeData[2] = {128, 128};
+    int64_t seqLensData[1] = {s};
+    int64_t seqLensKvData[1] = {s_kv};
+
+    gert::TilingContextPara tilingContextPara(
+        "BSASelectBlockMask",
+        {// 0: query
+         {{{b, n, s, d}, {b, n, s, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 1: key
+         {{{b, n, s_kv, d}, {b, n, s_kv, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 2: block_shape
+         {{{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)blockShapeData},
+         // 3: post_block_shape (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         // 4-5: seq lens (provided)
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)seqLensData},
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)seqLensKvData},
+         // 6-7: block lens (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND}},
+        {// block_sparse_mask_out: 5x5 偏大, 总量足够应放行
+         {{{b, n, 5, 5}, {b, n, 5, 5}}, ge::DT_INT8, ge::FORMAT_ND}},
+        {{"q_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"kv_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"num_key_value_heads", Ops::Transformer::AnyValue::CreateFrom<int64_t>(n)},
+         {"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
+         {"sparsity", Ops::Transformer::AnyValue::CreateFrom<float>(0.5f)}},
+        &compileInfo);
+
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 17UL);
+}
+
+// ============================================================================
 // 负向用例: BNSD 下 B=2 但 actual_seq_lengths 只传 1 项应拒绝
 // (kernel 按 batchIdx<batchSize 读长度表, 元素数不足会读越界)
 // ============================================================================
@@ -497,7 +576,49 @@ TEST_F(BSASelectBlockMaskTilingTest, rejects_short_seq_lens_table_bnsd)
 }
 
 // ============================================================================
-// 负向用例: actual_block_len_query 元素数不足应拒绝 (#6434)
+// 正向用例: actual_block_len 元素数偏大(模型侧按上界预分配)应放行
+// ============================================================================
+TEST_F(BSASelectBlockMaskTilingTest, allows_block_len_oversized_bnsd)
+{
+    optiling::BSASelectBlockMaskCompileInfo compileInfo;
+
+    // 内部网格: B=2, xBlocks=ceil(256/128)=2 -> required=4; 声明 6 个元素(尾部冗余)应放行
+    int64_t b = 2, n = 2, s = 256, s_kv = 256, d = 128;
+    int64_t blockShapeData[2] = {128, 128};
+    int64_t seqLensData[2] = {s, s};
+    int64_t seqLensKvData[2] = {s_kv, s_kv};
+    int64_t oversizedBlockLen[6] = {128, 128, 128, 128, 128, 128};
+
+    gert::TilingContextPara tilingContextPara(
+        "BSASelectBlockMask",
+        {// 0: query
+         {{{b, n, s, d}, {b, n, s, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 1: key
+         {{{b, n, s_kv, d}, {b, n, s_kv, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 2: block_shape
+         {{{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)blockShapeData},
+         // 3: post_block_shape (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         // 4-5: seq lens (provided)
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)seqLensData},
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)seqLensKvData},
+         // 6-7: block lens (provided, 6 elements > required 4)
+         {{{6}, {6}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)oversizedBlockLen},
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND}},
+        {// block_sparse_mask_out
+         {{{b, n, 2, 2}, {b, n, 2, 2}}, ge::DT_INT8, ge::FORMAT_ND}},
+        {{"q_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"kv_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"num_key_value_heads", Ops::Transformer::AnyValue::CreateFrom<int64_t>(n)},
+         {"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
+         {"sparsity", Ops::Transformer::AnyValue::CreateFrom<float>(0.5f)}},
+        &compileInfo);
+
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 17UL);
+}
+
+// ============================================================================
+// 负向用例: actual_block_len_query 元素数不足应拒绝
 // ============================================================================
 TEST_F(BSASelectBlockMaskTilingTest, rejects_short_actual_block_len_query_bnsd)
 {
