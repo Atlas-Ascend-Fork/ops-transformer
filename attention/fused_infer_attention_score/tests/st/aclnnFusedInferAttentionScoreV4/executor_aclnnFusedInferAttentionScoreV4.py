@@ -7185,25 +7185,6 @@ def kvantiquantmode(flagList, torch_tensor_list, params, v_end_index, numKeyValu
     return k_antiquant_scale, v_antiquant_scale, k_antiquant_offset, v_antiquant_offset
 
 
-def get_attention_mask_batch_num(npu_m_shape, q_bnsd_shape):
-    batch, numhead = None, None
-    if len(npu_m_shape) == 2:
-        s1 = npu_m_shape[0]
-        s2 = npu_m_shape[1]
-        return batch, numhead, s1, s2
-    if len(npu_m_shape) == 3:
-        batch = npu_m_shape[0]
-        s1 = npu_m_shape[1]
-        s2 = npu_m_shape[2]
-        return batch, numhead, s1, s2
-    if len(npu_m_shape) == 4:
-        batch = npu_m_shape[0]
-        numhead = npu_m_shape[1]
-        s1 = npu_m_shape[2]
-        s2 = npu_m_shape[3]
-        return batch, numhead, s1, s2
-
-
 def _trans_2h_to_2n1d(shape, tensor, numKeyValueHeads):
     if len(shape) == 4:  # 2N1D
         print("2N1D")
@@ -7379,57 +7360,6 @@ def gen_outshape(layout, qshape, vshape, numKeyValueHeads, numHeads):
     else:
         outshape[-1] = vshape[-1]
         return outshape
-
-
-def concat_tensor(tensor1, shape1, tensor2, shape2, n, tnd_flag=False):
-    if len(shape1) != len(shape2):
-        print(
-            f"[ERROR]concat_tensor: 相加的两个tensor 维数不同! shape1 = {shape1}, shape2 =  {shape2}"
-        )
-        return None, None
-    elif len(shape1) == 2:
-        # 量化参数1h
-        if shape1[0] != shape2[0]:
-            print(
-                f"[ERROR]concat_tensor: 相加的两个tensor 维度非法! shape1 = {shape1}, shape2 =  {shape2}"
-            )
-            return None, None
-        d1 = int(shape1[1] / n)
-        d2 = int(shape2[1] / n)
-        tensor1_1nd = tensor1.reshape(shape1[0], n, d1)
-        tensor2_1nd = tensor2.reshape(shape2[0], n, d2)
-        concatenated_tensor = np.concatenate((tensor1_1nd, tensor2_1nd), axis=2)
-        concatenated_shape = [shape1[0], shape1[1] + shape2[1]]
-        concatenated_tensor = concatenated_tensor.reshape(concatenated_shape)
-    elif len(shape1) == 3:
-        if shape1[0] != shape2[0] or shape1[1] != shape2[1]:
-            print(
-                f"[ERROR]concat_tensor: 相加的两个tensor 维度非法! shape1 = {shape1}, shape2 =  {shape2}"
-            )
-            return None, None
-        if tnd_flag:
-            concatenated_tensor = np.concatenate((tensor1, tensor2), axis=2)
-            concatenated_shape = [shape1[0], shape1[1], shape1[2] + shape2[2]]
-        else:
-            d1 = int(shape1[2] / n)
-            d2 = int(shape2[2] / n)
-            tensor1_bsnd = tensor1.reshape(shape1[0], shape1[1], n, d1)
-            tensor2_bsnd = tensor2.reshape(shape2[0], shape2[1], n, d2)
-            concatenated_tensor = np.concatenate((tensor1_bsnd, tensor2_bsnd), axis=3)
-            concatenated_shape = [shape1[0], shape1[1], shape1[2] + shape2[2]]
-            concatenated_tensor = concatenated_tensor.reshape(concatenated_shape)
-    elif len(shape1) == 4:
-        if shape1[0] != shape2[0] or shape1[1] != shape2[1] or shape1[2] != shape2[2]:
-            print(
-                f"[ERROR]concat_tensor: 相加的两个tensor 维度非法! shape1 = {shape1}, shape2 =  {shape2}"
-            )
-            return None, None
-        concatenated_tensor = np.concatenate((tensor1, tensor2), axis=3)
-        concatenated_shape = [shape1[0], shape1[1], shape1[2], shape1[3] + shape2[3]]
-    else:
-        print(f"[ERROR]concat_tensor: shape1 维度非法! shape1 = {shape1}")
-        return None, None
-    return concatenated_tensor, concatenated_shape
 
 
 def deepseek_ds_pa_preprocessing(pfa_param, params, torch_tensor_list):
@@ -9224,54 +9154,6 @@ def get_attention_mask_batch_num(npu_m_shape, is_bs):
         s1 = npu_m_shape[2]
         s2 = npu_m_shape[3]
         return batch, numhead, s1, s2
-
-
-def _np_broadcast_mask_n(m_tensor, m_shape, cpu_m_shape, numheads, q_batch):
-    print(
-        f"broadcast_mask_n:mask shape:{m_shape} with numheads:{numheads} q_batch:{q_batch}"
-    )
-    mask_cur_shape = cpu_m_shape
-    if len(m_shape) == 4:
-        # b1ss
-        B_m = m_shape[0]
-        if B_m != 1:
-            B = B_m
-        else:
-            B = q_batch
-        m_res = []
-        for i in range(B):
-            # mask_cur_shape = [m_shape[2], m_shape[3]]
-            if B_m == 1:
-                mask_cur = m_tensor[:, :, :].reshape(mask_cur_shape)
-            else:
-                mask_cur = m_tensor[i : i + 1, :, :, :].reshape(mask_cur_shape)
-            m_res.append(mask_cur)
-        return m_res
-    elif len(m_shape) == 3:
-        # bss
-        B_m = m_shape[0]
-        if B_m != 1:
-            B = B_m
-        else:
-            B = q_batch
-        m_res = []
-        for i in range(B):
-            # mask_cur_shape = [m_shape[1], m_shape[2]]
-            if B_m == 1:
-                mask_cur = m_tensor[:, :, :].reshape(mask_cur_shape)
-            else:
-                mask_cur = m_tensor[i : i + 1, :, :].reshape(mask_cur_shape)
-            m_res.append(mask_cur)
-        return m_res
-    elif len(m_shape) == 2:
-        # ss
-        B = q_batch
-        m_res = []
-        for i in range(B):
-            m_res.append(m_tensor)
-        return m_res
-    else:
-        return m_tensor
 
 
 def quant(x, qscale, qoffset):
