@@ -39,6 +39,27 @@ static constexpr UrmaWqeEntry LAYERED_RELAXED_WRITE_WQE_CONFIG = {
 static constexpr UrmaWqeEntry LAYERED_STRONG_COMPLETION_WRITE_WQE_CONFIG = {
     .odr = 6, .fence = 1, .se = 0, .cqe = 1, .inlineEn = 0};
 
+namespace CombineImpl {
+
+template <typename CommPolicy>
+struct LayeredCombineBatchState {
+    // 实际接收卡：普通模式为 token 原始输入卡，Server 去重模式为本 Server 中继卡。
+    uint32_t dstRankId = 0U;
+    typename CommPolicy::BatchHandle batchHandle{};
+    uint32_t pendingTokenCount = 0U;
+
+    __aicore__ inline void CountTokenAndCommitIfFull(CommPolicy& comm)
+    {
+        constexpr uint32_t BATCH_TOKENS = 256U;
+        if (++pendingTokenCount == BATCH_TOKENS) {
+            comm.BatchCommit(batchHandle);
+            pendingTokenCount = 0U;
+        }
+    }
+};
+
+} // namespace CombineImpl
+
 // 封装 Layered 路径使用的 URMA 通信接口。
 class LayeredUrmaComm {
 public:

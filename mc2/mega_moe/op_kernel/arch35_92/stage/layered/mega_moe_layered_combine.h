@@ -32,7 +32,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::InitCombi
 {
     if constexpr (g_coreType == AIV) {
         // Combine 仅在当前 AIV1 完成 Dispatch 张量使用后启动，并从 UB 首地址重建视图。
-        // Hcomm 使用前 512 字节；Combine metadata 和计算临时区从其后开始复用 UB。
+        // Hcomm 使用前 512 字节，随后依次放置专家累计行、metadata 和 token 临时区。
         uint32_t nAlign32 = Ops::Base::CeilAlign(k_, static_cast<uint32_t>(ALIGN_32));
         uint32_t quantTokenSizeBytes = static_cast<uint32_t>(CalcCombineTokenBytes(k_, sizeof(bfloat16_t), true));
         uint32_t singleTokenBytes = nAlign32 * sizeof(bfloat16_t) + quantTokenSizeBytes;
@@ -40,31 +40,16 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::InitCombi
     }
 }
 
-template <TemplateMegaMoeLayeredTypeClass>
-__aicore__ inline bool MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::GetCombineRankRange(uint32_t expertIdx,
-                                                                                           uint32_t originRank,
-                                                                                           uint32_t& rowStart,
-                                                                                           uint32_t& tokenCount)
+// 首个专家的各来源卡累计值从 rankCounts[0] 开始。其余专家从 rankCounts[1] 开始，
+// rankCounts[0] 保存前一专家最后一个来源卡的累计值，用于换算当前专家内的行号。
+__aicore__ inline WorkRange GetCombineRankRange(uint32_t expertIdx, uint32_t originRank,
+                                                __ubuf__ const int32_t* rankCounts)
 {
-    // originRank 指 token 原始输入卡，用于查询结果行范围；实际发送目标由 batchState 保存。
-    uint64_t expertBegin = static_cast<uint64_t>(expertIdx) * worldSize_;
-    uint64_t rankEndIndex = expertBegin + originRank;
-    CleanInvalidateGmCache();
-    int32_t rankEnd = cumsumGm_[rankEndIndex];
-
-    int32_t expertStart = 0;
-    if (expertBegin != 0U) {
-        CleanInvalidateGmCache();
-        expertStart = *(cumsumGm_ + (expertBegin - 1U));
-    }
-    int32_t rankStart = expertStart;
-    if (originRank != 0U) {
-        CleanInvalidateGmCache();
-        rankStart = cumsumGm_[rankEndIndex - 1U];
-    }
-    rowStart = static_cast<uint32_t>(rankStart - expertStart);
-    tokenCount = static_cast<uint32_t>(rankEnd - rankStart);
-    return tokenCount != 0U;
+    const uint32_t rankCountsOffset = expertIdx == 0U ? 0U : 1U;
+    const int32_t expertStart = expertIdx == 0U ? 0 : rankCounts[0];
+    const int32_t rankStart = originRank == 0U ? expertStart : rankCounts[rankCountsOffset + originRank - 1U];
+    const int32_t rankEnd = rankCounts[rankCountsOffset + originRank];
+    return {static_cast<uint32_t>(rankStart - expertStart), static_cast<uint32_t>(rankEnd - rankStart)};
 }
 
 /* 处理当前专家的一段结果行，等待对应 GMM2 分组完成，再构造普通写或去重贡献请求。 */
@@ -74,7 +59,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CombineTo
     const GMMAddrInfo& gmmAddrInfo, const ExpertLoopState& gmm2State, uint32_t expertIdx, const WorkRange& rowRange,
     CombineBatchState& batchState)
 {
-    const uint8_t CombineQuantMode = params_.tilingData->combineQuantMode;
+    const uint8_t combineQuantMode = params_.tilingData->combineQuantMode;
     const auto& workspace = params_.workspace.layout;
     const auto& buffer = params_.workspace.base;
 
@@ -91,7 +76,17 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CombineTo
         uint32_t syncSlotCount = 0;
         GetGroupSyncSlotRange(targetGroup, slotLayout, firstSyncSlot, syncSlotCount);
         __gm__ int32_t* counterAddr = GetCombineSyncCounterAddress(expertCounterBase, firstSyncSlot);
-        WaitUntilGmFlagAtLeast(counterAddr, static_cast<int32_t>(nTilesPerGroup));
+        const int32_t readyCount = static_cast<int32_t>(nTilesPerGroup);
+        if constexpr (CombineServerDedup) {
+            WaitUntilGmFlagAtLeast(counterAddr, readyCount);
+        } else if (GmRead(counterAddr) < readyCount) {
+            // 计算尚未就绪时先发出已积累的远端写，清零后组满和范围末尾都不会重复提交。
+            if (batchState.pendingTokenCount != 0U) {
+                comm_.BatchCommit(batchState.batchHandle);
+                batchState.pendingTokenCount = 0U;
+            }
+            WaitUntilGmFlagAtLeast(counterAddr, readyCount);
+        }
 
         uint32_t groupEndRow = (targetGroup + 1U) * L1_TILE_M_256;
         groupEndRow = groupEndRow < mExpert ? groupEndRow : mExpert;
@@ -108,42 +103,44 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CombineTo
                                                       gmmAddrInfo.gmm2OutGlobal, metaInfoAddr, params_, comm_,
                                                       batchState);
         } else {
-            CombineImpl::CombineTokenGroup<bfloat16_t>(CombineQuantMode, currentRow, batchCount, k_, expertIdx, rankId_,
-                                                       gmmAddrInfo.gmm2OutGlobal, metaInfoAddr, combineUbTensorSize_,
-                                                       params_, comm_, batchState);
+            CombineImpl::CombineTokenGroup(combineQuantMode, currentRow, batchCount, k_, rankId_,
+                                           gmmAddrInfo.gmm2OutGlobal, metaInfoAddr, combineUbTensorSize_, params_,
+                                           comm_, batchState);
         }
         processedCount += batchCount;
     }
 }
 
 /*
- * 处理当前专家发往实际 targetRank 的结果，expertRowRange 限定当前通信 Wave 的专家行范围。
+ * 处理当前专家发往实际 targetRank 的结果，waveExpertRows 为本次 wave 覆盖的专家内行范围。
  * 普通模式处理该输入卡；Server 去重模式处理各 Server 中与中继同编号的原始输入卡。
  */
 template <TemplateMegaMoeLayeredTypeClass>
 template <bool CombineServerDedup>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CombineTokensOfExpert(
     const GMMAddrInfo& gmmAddrInfo, const ExpertLoopState& gmm2State, uint32_t expertIdx,
-    const WorkRange& expertRowRange, CombineBatchState& batchState)
+    const WorkRange& waveExpertRows, CombineBatchState& batchState)
 {
+    auto* rankCounts = reinterpret_cast<__ubuf__ int32_t*>(ALIGN_512);
+    const uint64_t firstCount = static_cast<uint64_t>(expertIdx) * worldSize_;
+    const uint32_t previousCount = expertIdx == 0U ? 0U : 1U;
+    // 同一目标、同一专家的所有来源卡共用此行，覆盖前等待上个专家的标量读取结束。
+    PipeFence<PIPE_S, PIPE_MTE2, SYNC_EVENT_ID1>();
+    CopyGmToUb(rankCounts, cumsumGm_ + (firstCount - previousCount),
+               (worldSize_ + previousCount) * static_cast<uint32_t>(sizeof(int32_t)),
+               GmLoadCacheMode::NORMAL_FIRST_VICTIM, true);
+    PipeFence<PIPE_MTE2, PIPE_S, SYNC_EVENT_ID1>();
+
     const uint32_t targetRank = batchState.dstRankId;
     // 处理当前专家中属于一张原始输入卡的结果，共用当前实际目标通道的批次。
     auto combineTokensFromRank = [&](uint32_t originRank) __attribute__((cce_aicore))
     {
-        WorkRange rowRange;
-        if (!GetCombineRankRange(expertIdx, originRank, rowRange.start, rowRange.count)) {
-            return;
+        // 两个范围都从当前专家的第 0 行计数，仅发送本 wave 中属于该来源卡的行。
+        const WorkRange originRankRows = GetCombineRankRange(expertIdx, originRank, rankCounts);
+        const WorkRange rowsToSend = IntersectWorkRanges(originRankRows, waveExpertRows);
+        if (rowsToSend.count != 0U) {
+            CombineTokensInRange<CombineServerDedup>(gmmAddrInfo, gmm2State, expertIdx, rowsToSend, batchState);
         }
-        // 一个专家可能跨多个通信 Wave；仅发送来源卡范围与本 Wave 的交集。
-        const uint32_t rowEnd = rowRange.start + rowRange.count;
-        const uint32_t waveEnd = expertRowRange.start + expertRowRange.count;
-        const uint32_t begin = rowRange.start > expertRowRange.start ? rowRange.start : expertRowRange.start;
-        const uint32_t end = rowEnd < waveEnd ? rowEnd : waveEnd;
-        if (begin >= end) {
-            return;
-        }
-        CombineTokensInRange<CombineServerDedup>(gmmAddrInfo, gmm2State, expertIdx, WorkRange{begin, end - begin},
-                                                 batchState);
     };
     if constexpr (!CombineServerDedup) {
         combineTokensFromRank(targetRank);
@@ -161,8 +158,8 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CombineTo
 }
 
 /*
- * 向实际 targetRank 处理一个通信 Wave 的 Combine；保留完整专家状态，并逐专家裁剪行范围。
- * 跨计算 Wave、专家和输入卡积累同一通道的请求，满批提交，通信 Wave 结束时提交尾批。
+ * 向实际 targetRank 提交指定范围的 Combine；保留完整专家状态，并逐专家裁剪行范围。
+ * 同一通道的请求可跨专家和输入卡积累，满批提交，范围结束时提交尾批。
  */
 template <TemplateMegaMoeLayeredTypeClass>
 template <bool CombineServerDedup>
@@ -175,6 +172,8 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ProcessCo
         Channel channel = comm_.GetChannel(targetRank);
         batchState.batchHandle = comm_.MakeBatchHandle(channel, GetRankWinAddrWithOffset(targetRank, 0));
     }
+    // 复用 Dispatch 或激活的 UB 前，等待上阶段的搬出完成。
+    PipeFence<PIPE_MTE3, PIPE_MTE2, SYNC_EVENT_ID1>();
     ExpertLoopState combineState = waveBeginState;
     GMMAddrInfo combineAddrInfo{};
     const uint32_t expertBegin = range.begin.expertIdx;
@@ -209,7 +208,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ProcessCo
     }
 }
 
-/* 按实际目标卡分配通信 Wave 的 Combine；去重模式的目标为本 Server 内中继，普通模式为源卡。 */
+/* 按实际目标卡分配当前范围的 Combine；去重模式的目标为本 Server 内中继，普通模式为源卡。 */
 template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ProcessCombineTokenRange(
     const ExpertLoopState& waveBeginState, const ExpertTokenRange& range)
@@ -220,7 +219,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ProcessCo
         return;
     }
 
-    // 每个实际目标卡在一个通信 Wave 中共用批次；普通模式回源卡，去重模式发往本 Server 中继。
+    // 每个实际目标卡在当前范围内共用批次；普通模式回源卡，去重模式发往本 Server 中继。
     const bool combineServerDedup = IsCombineServerDedupEnabled();
     const WorkRange targetRange =
         combineServerDedup ? WorkRange{serverId_ * rankNumPerServer_, rankNumPerServer_} : WorkRange{0U, worldSize_};

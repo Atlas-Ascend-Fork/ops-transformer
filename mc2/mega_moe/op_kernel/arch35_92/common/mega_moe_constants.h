@@ -76,6 +76,7 @@ constexpr uint32_t RANK_ID = 0U;
 constexpr uint32_t TOKEN_ID = 1U;
 constexpr uint32_t TOPK_INDEX = 2U;
 constexpr uint32_t WEIGHT_INDEX = 3U;
+constexpr uint32_t LAYERED_ROUTE_INDEX = 7U; // Layered Dispatch 保存的原始展平下标，供普通 Combine 直接定位输出行。
 constexpr uint32_t SYNC_EVENT_ID0 = 0;
 constexpr uint32_t SYNC_EVENT_ID1 = 1;
 constexpr uint32_t SYNC_EVENT_ID2 = 2;

@@ -261,6 +261,16 @@ __aicore__ inline uint32_t GetWaveEndRowOffsetInExpert(uint64_t expertRowCount, 
     return static_cast<uint32_t>(expertRowCount < maxWaveEndRowOffset ? expertRowCount : maxWaveEndRowOffset);
 }
 
+// 取两个任务范围的交集，不相交时 count 为 0。
+__aicore__ inline WorkRange IntersectWorkRanges(const WorkRange& left, const WorkRange& right)
+{
+    const uint32_t start = left.start > right.start ? left.start : right.start;
+    const uint32_t leftEnd = left.start + left.count;
+    const uint32_t rightEnd = right.start + right.count;
+    const uint32_t end = leftEnd < rightEnd ? leftEnd : rightEnd;
+    return {start, end > start ? end - start : 0U};
+}
+
 // 连续均衡分配工作项，前 totalWorkItems % job.totalJobs 个任务各多处理一项。
 __aicore__ inline WorkRange GetBalancedWorkRange(uint32_t totalWorkItems, const AivJobContext& job)
 {

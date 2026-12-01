@@ -288,11 +288,9 @@ private:
     template <bool IsShared = false>
     __aicore__ inline void GroupMatmulWithCombine(const GMMAddrInfo& gmmAddrInfo, const ExpertLoopState& state,
                                                   uint32_t expertTokenCount, uint32_t rowOffsetInExpert = 0U);
-    __aicore__ inline bool GetCombineRankRange(uint32_t expertIdx, uint32_t dstRank, uint32_t& rowStart,
-                                               uint32_t& tokenCount);
     template <bool CombineServerDedup>
     __aicore__ inline void CombineTokensOfExpert(const GMMAddrInfo& gmmAddrInfo, const ExpertLoopState& gmm2State,
-                                                 uint32_t expertIdx, const WorkRange& expertRowRange,
+                                                 uint32_t expertIdx, const WorkRange& waveExpertRows,
                                                  CombineBatchState& batchState);
     template <bool CombineServerDedup>
     __aicore__ inline void ProcessCombineToTargetRank(ExpertLoopState waveBeginState, const ExpertTokenRange& range,

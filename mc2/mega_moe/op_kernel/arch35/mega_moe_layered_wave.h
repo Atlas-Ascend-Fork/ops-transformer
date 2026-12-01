@@ -173,86 +173,41 @@ __aicore__ inline void MegaMoeLayeredWave<TemplateMegaMoeLayeredWaveTypeFunc>::P
     }
 }
 
-// =================================================================================================
-// ProcessMoeExpertWaveLoop：按“计算 wave + 通信 wave”两层结构滚动执行 GMM1/GMM2/Combine。
-//   - 计算 wave（GMM wave）：一次 GMM1 + GMM2，消费一个 ExpertTokenRange；
-//   - 通信 wave：固定每个 comm wave 承载 gmmWavesPerCommunicationWave = ceil(gmmWaveCount /
-//     MAX_COMMUNICATION_WAVES) 个计算 wave；最后不足的部分作为尾块；
-//     每个 comm wave 执行一次 Dispatch 接收、gmmWavesPerCommunicationWave 个计算 wave、一次 Combine 提交；
-//   - currentWave：下一个待执行的计算 wave；communicationWave：当前通信 wave 已覆盖的范围；
-//   - combineWaveBeginState：通信 wave 起点处的 GMM2 游标；
-//   - gmmWavesPerCommunicationWave 只在 AIV1 上计算，AIC/AIV0 固定为 1；
-//   - AIV1 是唯一通信/Combine 角色；AIC/AIV0 只执行计算 wave。
-// =================================================================================================
+// AIV1 在首个计算 wave 前预取至多两段 Dispatch，所有核按计算 wave 遍历 GMM1 和 GMM2。
+// AIV1 在每次 GMM2 之后提交当前 wave 的 Combine。
 template <TemplateMegaMoeLayeredWaveTypeClass>
 __aicore__ inline void MegaMoeLayeredWave<TemplateMegaMoeLayeredWaveTypeFunc>::ProcessMoeExpertWaveLoop(
     ExpertLoopState& gmm1State, ExpertLoopState& gmm2State, GMMAddrInfo& gmm1AddrInfo, GMMAddrInfo& gmm2AddrInfo,
     int32_t& vecSetSyncCom, ExpertTokenRange currentWave)
 {
-    constexpr uint32_t MAX_COMMUNICATION_WAVES = 2U;
-    uint64_t gmmWavesPerCommunicationWave = 1U;
     if constexpr (g_coreType == AIV) {
-        if (subBlockIdx_ == 1U) {
-            // 固定每个 comm wave 承载 gmmWavesPerCommunicationWave = ceil(gmmWaveCount / MAX_COMMUNICATION_WAVES)，
-            // 最后不足的部分作为尾块。
-            gmmWavesPerCommunicationWave =
-                gmmWaveCount_ == 0U ? 1U : (gmmWaveCount_ - 1U) / MAX_COMMUNICATION_WAVES + 1U;
+        if (subBlockIdx_ == 1U && currentWave.begin.expertIdx < moeExpertPerRank_) {
+            constexpr uint64_t MAX_DISPATCH_WAVES = 2U;
+            const uint64_t wavesPerDispatch = Ops::Base::CeilDiv(gmmWaveCount_, MAX_DISPATCH_WAVES);
+            const uint32_t dispatchGroups = static_cast<uint32_t>(wavesPerDispatch * mGroupsPerWave_);
+            const ExpertTokenRange firstDispatch = PlanTokenWave(currentWave.begin, dispatchGroups);
+            ReceiveDispatchTokenRange(firstDispatch);
+            if (firstDispatch.end.expertIdx < moeExpertPerRank_) {
+                ReceiveDispatchTokenRange(PlanTokenWave(firstDispatch.end, dispatchGroups));
+            }
         }
     }
-    // [prefetch] 通信预取：AIV1 在第 1 段计算期间就把第 2 段的 Dispatch 接收发起，隐藏远端到达延迟。
-    // dispatchRevData 按 maxOutputSize 整块分配，提前接收不增加内存占用。
-    bool dispatchPrefetched = false;
+
     while (currentWave.begin.expertIdx < moeExpertPerRank_) {
-        // 外层通信 wave：AIV1 一次性接收一个 comm wave 的 gmmWavesPerCommunicationWave 个计算 wave 范围；
-        // AIC/AIV0 固定按 1 个计算 wave 处理。
-        ExpertTokenRange communicationWave = currentWave;
-        ExpertLoopState combineWaveBeginState = gmm2State;
+        // GMM2 跨专家时会推进专家基址，Combine 从本 wave 的起点重新遍历。
+        const ExpertLoopState combineWaveBeginState = gmm2State;
+        const uint32_t waveStartBlockIdx = startBlockIdx_;
+        ProcessGmmTokenRange<AddrUpdateMode::GMM1>(currentWave, gmm1State, gmm1AddrInfo, vecSetSyncCom);
+        const uint32_t gmm1EndBlockIdx = startBlockIdx_;
+        ProcessGmmTokenRange<AddrUpdateMode::GMM2>(currentWave, gmm2State, gmm2AddrInfo, vecSetSyncCom);
         if constexpr (g_coreType == AIV) {
             if (subBlockIdx_ == 1U) {
-                // 整个 comm wave 的 M-group 预算 = gmmWavesPerCommunicationWave * mGroupsPerWave_；
-                // 该值受 maxOutputSize/256 约束，uint32 足够。
-                const uint64_t groupTarget64 = gmmWavesPerCommunicationWave * static_cast<uint64_t>(mGroupsPerWave_);
-                if (!dispatchPrefetched) {
-                    ExpertTokenRange dispatchWave =
-                        PlanTokenWave(currentWave.begin, static_cast<uint32_t>(groupTarget64));
-                    ReceiveDispatchTokenRange(dispatchWave);
-                    // 预取下一通信 wave 的范围：从本段起点按计算 wave 推进 gmmWavesPerCommunicationWave 次。
-                    ExpertTokenRange nextWaveBegin = currentWave;
-                    for (uint64_t i = 0U; i < gmmWavesPerCommunicationWave; ++i) {
-                        nextWaveBegin = PlanTokenWave(nextWaveBegin.end, mGroupsPerWave_);
-                    }
-                    if (nextWaveBegin.begin.expertIdx < moeExpertPerRank_) {
-                        ExpertTokenRange nextDispatch =
-                            PlanTokenWave(nextWaveBegin.begin, static_cast<uint32_t>(groupTarget64));
-                        ReceiveDispatchTokenRange(nextDispatch);
-                        dispatchPrefetched = true;
-                    }
-                }
+                ProcessCombineTokenRange(combineWaveBeginState, currentWave);
             }
         }
-
-        // 内层计算 wave：满 comm wave 预算的 gmmWavesPerCommunicationWave 个走正常路径，
-        // 最后不足的部分作为尾块处理。
-        for (uint64_t gmmWaveIdx = 0U;
-             gmmWaveIdx < gmmWavesPerCommunicationWave && currentWave.begin.expertIdx < moeExpertPerRank_;
-             ++gmmWaveIdx) {
-            // 单个计算 wave：GMM1、GMM2 使用同一 token 区间；GMM1 结束后的 block 游标用于固定角色共振。
-            const uint32_t waveStartBlockIdx = startBlockIdx_;
-            ProcessGmmTokenRange<AddrUpdateMode::GMM1>(currentWave, gmm1State, gmm1AddrInfo, vecSetSyncCom);
-            const uint32_t gmm1EndBlockIdx = startBlockIdx_;
-            ProcessGmmTokenRange<AddrUpdateMode::GMM2>(currentWave, gmm2State, gmm2AddrInfo, vecSetSyncCom);
-            communicationWave.end = currentWave.end;
-            AdjustStartBlockIdxForNextWave(currentWave, waveStartBlockIdx, gmm1EndBlockIdx);
-            // 当前计算 wave 的 GMM 调用结束后，再推进下一计算 wave 的边界。
-            currentWave = PlanTokenWave(currentWave.end, mGroupsPerWave_);
-        }
-
-        // 通信 wave 尾：以当前通信 wave 范围执行 Combine；WQE 可跨计算 wave 累积，尾批在此提交。
-        if constexpr (g_coreType == AIV) {
-            if (subBlockIdx_ == 1U) {
-                ProcessCombineTokenRange(combineWaveBeginState, communicationWave);
-            }
-        }
+        AdjustStartBlockIdxForNextWave(currentWave, waveStartBlockIdx, gmm1EndBlockIdx);
+        // 当前计算 wave 的 GMM 调用结束后，再推进下一计算 wave 的边界。
+        currentWave = PlanTokenWave(currentWave.end, mGroupsPerWave_);
     }
 }
 

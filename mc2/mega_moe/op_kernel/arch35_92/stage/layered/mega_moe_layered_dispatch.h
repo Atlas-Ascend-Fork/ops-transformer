@@ -1240,10 +1240,11 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CopyLocal
 
     for (int32_t i = 0; i < tokenCount; ++i) {
         int32_t topkIndex = validTopkIndexTensor_[tokenOffset + i];
-        int32_t tokenIndex = topkIndex / topK_;
-        (metaInfoTensor_ + (i * INT32_PER_256B))[RANK_ID] = srcRank;
-        (metaInfoTensor_ + (i * INT32_PER_256B))[TOKEN_ID] = tokenIndex;
-        (metaInfoTensor_ + (i * INT32_PER_256B))[TOPK_INDEX] = topkIndex % topK_;
+        auto* record = metaInfoTensor_ + i * INT32_PER_256B;
+        record[RANK_ID] = srcRank;
+        record[TOKEN_ID] = topkIndex / topK_;
+        record[TOPK_INDEX] = topkIndex % topK_;
+        record[LAYERED_ROUTE_INDEX] = topkIndex;
     }
 
     CopyTokensFromLocalRelay(dstRow, srcServer, tokenCount, widthA, widthAScale, copyInNum);
@@ -1375,6 +1376,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::AppendRem
         record[DISPATCH_BATCH_DST_ROW] = dstRow;
         record[DISPATCH_BATCH_EXPERT_ID] = static_cast<int32_t>(expertIdx);
         record[DISPATCH_BATCH_SRC_SERVER] = static_cast<int32_t>(srcServer);
+        record[LAYERED_ROUTE_INDEX] = topkIndex;
         ++remoteBatchTokenCount;
         if (remoteBatchTokenCount == DISPATCH_RECEIVE_BATCH_TOKEN_CAPACITY) {
             ReceiveRemoteDispatchBatch(relayRank, remoteBatchTokenCount);
