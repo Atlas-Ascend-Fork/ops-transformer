@@ -19,7 +19,6 @@
 #define GROUPED_MATMUL_FINALIZE_ROUTING_A8W4_BLAZE_H
 
 #include "blaze/epilogue/block/block_epilogue_finalize_routing.h"
-#include "blaze/gemm/block/block_scheduler_wqgmm_n_resplit.h"
 #include "blaze/gemm/block/block_mmad_weight_prologue_mx.h"
 #include "blaze/gemm/kernel/kernel_wqgmm_mx_mix_finalize_routing.h"
 #include "blaze/gemm/policy/dispatch_policy.h"
