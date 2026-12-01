@@ -280,3 +280,260 @@ TEST_F(BSASelectBlockMaskTilingTest, tiling_tnd_case)
 
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey);
 }
+
+// ============================================================================
+// 负向用例: 非法 sparsity 应向上层传播失败 (#6479)
+// ============================================================================
+TEST_F(BSASelectBlockMaskTilingTest, tiling_invalid_sparsity)
+{
+    optiling::BSASelectBlockMaskCompileInfo compileInfo;
+
+    int64_t b = 1, n = 4, s = 256, s_kv = 256, d = 128;
+    int64_t blockX = 128, blockY = 128;
+    int64_t ceilQ = (s + blockX - 1) / blockX;
+    int64_t ceilKv = (s_kv + blockY - 1) / blockY;
+
+    int64_t blockShapeData[2] = {blockX, blockY};
+    int64_t actualSeqData[1] = {s};
+    int64_t actualSeqKvData[1] = {s_kv};
+
+    gert::TilingContextPara tilingContextPara(
+        "BSASelectBlockMask",
+        {// 0: query [B, N, S, D]
+         {{{b, n, s, d}, {b, n, s, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 1: key [B, N, S_kv, D]
+         {{{b, n, s_kv, d}, {b, n, s_kv, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 2: block_shape
+         {{{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)blockShapeData},
+         // 3: post_block_shape (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         // 4: actual_seq_lengths
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)actualSeqData},
+         // 5: actual_seq_lengths_kv
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)actualSeqKvData},
+         // 6-7: actual block lengths (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND}},
+        {// block_sparse_mask_out
+         {{{b, n, ceilQ, ceilKv}, {b, n, ceilQ, ceilKv}}, ge::DT_INT8, ge::FORMAT_ND}},
+        {{"q_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"kv_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"num_key_value_heads", Ops::Transformer::AnyValue::CreateFrom<int64_t>(n)},
+         {"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
+         {"sparsity", Ops::Transformer::AnyValue::CreateFrom<float>(0.0f)}},
+        &compileInfo);
+
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// ============================================================================
+// 负向用例: BNSD 下 actual_seq_lengths 超 S 维应拒绝 (#8783)
+// ============================================================================
+TEST_F(BSASelectBlockMaskTilingTest, rejects_actual_seq_exceeds_s_bnsd)
+{
+    optiling::BSASelectBlockMaskCompileInfo compileInfo;
+
+    int64_t b = 1, n = 4, s = 256, s_kv = 256, d = 128;
+    int64_t blockX = 128, blockY = 128;
+    int64_t ceilQ = (s + blockX - 1) / blockX;
+    int64_t ceilKv = (s_kv + blockY - 1) / blockY;
+
+    int64_t blockShapeData[2] = {blockX, blockY};
+    int64_t badSeqData[1] = {2048}; // > S(256)
+    int64_t actualSeqKvData[1] = {s_kv};
+
+    gert::TilingContextPara tilingContextPara(
+        "BSASelectBlockMask",
+        {// 0: query [B, N, S, D]
+         {{{b, n, s, d}, {b, n, s, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 1: key [B, N, S_kv, D]
+         {{{b, n, s_kv, d}, {b, n, s_kv, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 2: block_shape
+         {{{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)blockShapeData},
+         // 3: post_block_shape (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         // 4: actual_seq_lengths (超界: 2048 > S=256)
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)badSeqData},
+         // 5: actual_seq_lengths_kv
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)actualSeqKvData},
+         // 6-7: actual block lengths (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND}},
+        {// block_sparse_mask_out
+         {{{b, n, ceilQ, ceilKv}, {b, n, ceilQ, ceilKv}}, ge::DT_INT8, ge::FORMAT_ND}},
+        {{"q_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"kv_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"num_key_value_heads", Ops::Transformer::AnyValue::CreateFrom<int64_t>(n)},
+         {"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
+         {"sparsity", Ops::Transformer::AnyValue::CreateFrom<float>(0.5f)}},
+        &compileInfo);
+
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// ============================================================================
+// 负向用例: TND 下缺 actual_seq_lengths_kv 应拒绝 (#8390)
+// ============================================================================
+TEST_F(BSASelectBlockMaskTilingTest, rejects_tnd_missing_actual_seq_kv)
+{
+    optiling::BSASelectBlockMaskCompileInfo compileInfo;
+
+    int64_t totalQ = 512, totalKv = 512, b = 2, n = 2, d = 128;
+    int64_t blockShapeData[2] = {128, 128};
+    int64_t actualSeqData[2] = {256, 256};
+
+    gert::TilingContextPara tilingContextPara(
+        "BSASelectBlockMask",
+        {// 0: query [T, N, D]
+         {{{totalQ, n, d}, {totalQ, n, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 1: key [T, N, D]
+         {{{totalKv, n, d}, {totalKv, n, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 2: block_shape
+         {{{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)blockShapeData},
+         // 3: post_block_shape (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         // 4: actual_seq_lengths
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)actualSeqData},
+         // 5: actual_seq_lengths_kv (TND 下缺失, 应拒绝)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         // 6-7: actual block lengths (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND}},
+        {// block_sparse_mask_out
+         {{{b, n, 2, 2}, {b, n, 2, 2}}, ge::DT_INT8, ge::FORMAT_ND}},
+        {{"q_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+         {"kv_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+         {"num_key_value_heads", Ops::Transformer::AnyValue::CreateFrom<int64_t>(n)},
+         {"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
+         {"sparsity", Ops::Transformer::AnyValue::CreateFrom<float>(0.5f)}},
+        &compileInfo);
+
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// ============================================================================
+// 负向用例: key 的 N 与 query 的 N 不一致应拒绝 (TND 布局)
+// ============================================================================
+TEST_F(BSASelectBlockMaskTilingTest, rejects_key_n_mismatch_tnd)
+{
+    optiling::BSASelectBlockMaskCompileInfo compileInfo;
+
+    int64_t totalQ = 512, totalKv = 512, b = 2, n = 2, kvN = 4, d = 128;
+    int64_t blockShapeData[2] = {128, 128};
+    int64_t actualSeqData[2] = {256, 256};
+    int64_t actualSeqKvData[2] = {256, 256};
+
+    gert::TilingContextPara tilingContextPara(
+        "BSASelectBlockMask",
+        {// 0: query [T, N, D]
+         {{{totalQ, n, d}, {totalQ, n, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 1: key [T, kvN, D] (N != query N, 应拒绝)
+         {{{totalKv, kvN, d}, {totalKv, kvN, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 2: block_shape
+         {{{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)blockShapeData},
+         // 3: post_block_shape (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         // 4: actual_seq_lengths
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)actualSeqData},
+         // 5: actual_seq_lengths_kv
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)actualSeqKvData},
+         // 6-7: actual block lengths (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND}},
+        {// block_sparse_mask_out
+         {{{b, n, 2, 2}, {b, n, 2, 2}}, ge::DT_INT8, ge::FORMAT_ND}},
+        {{"q_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+         {"kv_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+         {"num_key_value_heads", Ops::Transformer::AnyValue::CreateFrom<int64_t>(n)},
+         {"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
+         {"sparsity", Ops::Transformer::AnyValue::CreateFrom<float>(0.5f)}},
+        &compileInfo);
+
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// ============================================================================
+// 负向用例: BNSD 下 B=2 但 actual_seq_lengths 只传 1 项应拒绝
+// (kernel 按 batchIdx<batchSize 读长度表, 元素数不足会读越界)
+// ============================================================================
+TEST_F(BSASelectBlockMaskTilingTest, rejects_short_seq_lens_table_bnsd)
+{
+    optiling::BSASelectBlockMaskCompileInfo compileInfo;
+
+    // Q/K 均为 [2,2,256,128]; Q 长度表只传 [256](1 项, 取值在范围内), KV 侧 [256,256]
+    int64_t b = 2, n = 2, s = 256, s_kv = 256, d = 128;
+    int64_t blockShapeData[2] = {128, 128};
+
+    int64_t shortSeqData[1] = {s};
+    int64_t actualSeqKvData[2] = {s_kv, s_kv};
+
+    gert::TilingContextPara tilingContextPara(
+        "BSASelectBlockMask",
+        {// 0: query [B, N, S, D]
+         {{{b, n, s, d}, {b, n, s, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 1: key [B, N, S_kv, D]
+         {{{b, n, s_kv, d}, {b, n, s_kv, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 2: block_shape
+         {{{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)blockShapeData},
+         // 3: post_block_shape (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         // 4: actual_seq_lengths (元素数 1 != batchSize 2)
+         {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)shortSeqData},
+         // 5: actual_seq_lengths_kv (合法: 2 项)
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)actualSeqKvData},
+         // 6-7: actual block lengths (not provided)
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND}},
+        {// block_sparse_mask_out
+         {{{b, n, 2, 2}, {b, n, 2, 2}}, ge::DT_INT8, ge::FORMAT_ND}},
+        {{"q_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"kv_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"num_key_value_heads", Ops::Transformer::AnyValue::CreateFrom<int64_t>(n)},
+         {"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
+         {"sparsity", Ops::Transformer::AnyValue::CreateFrom<float>(0.5f)}},
+        &compileInfo);
+
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// ============================================================================
+// 负向用例: actual_block_len_query 元素数不足应拒绝 (#6434)
+// ============================================================================
+TEST_F(BSASelectBlockMaskTilingTest, rejects_short_actual_block_len_query_bnsd)
+{
+    optiling::BSASelectBlockMaskCompileInfo compileInfo;
+    int64_t b = 2, n = 2, s = 256, s_kv = 256, d = 128;
+    int64_t blockShapeData[2] = {128, 128};
+    int64_t actualSeqData[2] = {s, s};
+    int64_t actualSeqKvData[2] = {s_kv, s_kv};
+    int64_t shortActualBlockLen[1] = {128};
+
+    gert::TilingContextPara tilingContextPara(
+        "BSASelectBlockMask",
+        {// 0: query
+         {{{b, n, s, d}, {b, n, s, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 1: key
+         {{{b, n, s_kv, d}, {b, n, s_kv, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         // 2: block_shape
+         {{{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)blockShapeData},
+         // 3: post_block_shape
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+         // 4: actual_seq_lengths
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)actualSeqData},
+         // 5: actual_seq_lengths_kv
+         {{{b}, {b}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)actualSeqKvData},
+         // 6: actual_block_len_query (不足: 需要 B * Xblocks = 4)
+         {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND, true, (void*)shortActualBlockLen},
+         // 7: actual_block_len_key
+         {{{-1}, {-1}}, ge::DT_UNDEFINED, ge::FORMAT_ND}},
+        {// 0: block_sparse_mask_out
+         {{{b, n, 2, 2}, {b, n, 2, 2}}, ge::DT_INT8, ge::FORMAT_ND}},
+        {{"q_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"kv_input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+         {"num_key_value_heads", Ops::Transformer::AnyValue::CreateFrom<int64_t>(n)},
+         {"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
+         {"sparsity", Ops::Transformer::AnyValue::CreateFrom<float>(0.5f)}},
+        &compileInfo);
+
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}

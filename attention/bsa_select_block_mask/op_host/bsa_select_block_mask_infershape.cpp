@@ -220,5 +220,7 @@ ge::graphStatus InferDataTypeBSASelectBlockMask(gert::InferDataTypeContext* cont
     return GRAPH_SUCCESS;
 }
 
-IMPL_OP(BSASelectBlockMask).InferShape(InferShapeBSASelectBlockMask).InferDataType(InferDataTypeBSASelectBlockMask);
+IMPL_OP_INFERSHAPE(BSASelectBlockMask)
+    .InferShape(InferShapeBSASelectBlockMask)
+    .InferDataType(InferDataTypeBSASelectBlockMask);
 } // namespace ops
