@@ -275,6 +275,7 @@ struct CommonConstInfo {
     /* 输出shape */
     FA_LAYOUT outputLayout;
     bool needInitOutput;
+    bool disableKvL2;
     bool enableFlashDecode;
 };
 

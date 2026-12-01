@@ -131,7 +131,9 @@ public:
         metadataAicNum_ = ((__gm__ uint32_t*)fiaMetaData)[METADATA_HEADER_AIC_NUM_INDEX];
         metadataAivNum_ = ((__gm__ uint32_t*)fiaMetaData)[METADATA_HEADER_AIV_NUM_INDEX];
         constInfo_.enableFlashDecode = static_cast<bool>(((__gm__ uint32_t*)fiaMetaData)[METADATA_HEADER_HAS_FD_INDEX]);
-        const uint32_t skipInitOutput = ((__gm__ uint32_t*)fiaMetaData)[METADATA_HEADER_SKIP_INIT_OUTPUT_INDEX];
+        const uint32_t flags = ((__gm__ uint32_t*)fiaMetaData)[METADATA_HEADER_FORWARD_FLAGS_INDEX];
+        constInfo_.disableKvL2 = (flags & DISABLE_KV_L2_MASK) != 0U;
+        const uint32_t skipInitOutput = flags & ~DISABLE_KV_L2_MASK;
         constInfo_.needInitOutput = skipInitOutput != 1U;
         if constexpr (LAYOUT_T != FA_LAYOUT::TND) {
             if (skipInitOutput == 2U) {

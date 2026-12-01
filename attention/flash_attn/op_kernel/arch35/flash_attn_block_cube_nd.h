@@ -194,6 +194,9 @@ public:
                                         __gm__ uint8_t* gm, uint64_t bnStride = 0, uint64_t n2Stride = 0)
     {
         kvGmTensor.gmTensor.SetGlobalBuffer((__gm__ KV_T*)gm);
+        if (constInfo_.disableKvL2) {
+            kvGmTensor.gmTensor.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
+        }
 
         if constexpr (GmLayoutParams<KV_FORMAT>::CATEGORY == FormatCategory::GM_KV_PA_BNBD) {
             kvGmTensor.offsetCalculator.Init(n2Size, kvCacheBlockSize, headDim, blockTableGm_,
