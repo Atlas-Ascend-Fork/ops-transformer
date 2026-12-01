@@ -30,7 +30,7 @@ using namespace ge;
 using namespace AscendC;
 namespace optiling {
 namespace mixed_quant_flash_attn {
-constexpr uint64_t PRE_LOAD_NUM_GQA_ARCH35 = 3;
+constexpr uint64_t PRE_LOAD_NUM_GQA = 3;
 
 constexpr uint64_t ATTEN_MASK_2D_DIM_NUM = 2;
 constexpr uint64_t ATTEN_MASK_S1_DIM_OFFSET = 2;

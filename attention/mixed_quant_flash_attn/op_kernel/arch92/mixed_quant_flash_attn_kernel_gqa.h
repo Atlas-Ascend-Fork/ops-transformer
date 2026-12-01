@@ -26,7 +26,7 @@
 #include "mixed_quant_flash_attn_block_cube_gqa.h"
 #include "mixed_quant_flash_attn_block_vec_gqa.h"
 #include "mixed_quant_flash_attn_block_vec_flashdecode.h"
-#include "memory_copy_arch35_mixed_quant_flash_attn.h"
+#include "memory_copy_arch92_mixed_quant_flash_attn.h"
 #include "../../../common/op_kernel/const_def.h"
 
 using namespace AscendC;

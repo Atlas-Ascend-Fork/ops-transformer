@@ -27,7 +27,7 @@
 #include "../utils/mqfa_attenmask_gs1.h"
 #include "../../../common/op_kernel/vector_common.h"
 #include "../../../common/op_kernel/attn_sink_gs1.h"
-#include "memory_copy_arch35_mixed_quant_flash_attn.h"
+#include "memory_copy_arch92_mixed_quant_flash_attn.h"
 #include "mqfa_init_output.h"
 #include "../../../common/op_kernel/arch35/flash_attention_score_common_regbase_arch35.h"
 
@@ -580,19 +580,19 @@ public:
             uint64_t bN2Offset = runInfo.bIdx * constInfo.n2Size * constInfo.gSize * constInfo.s1Size +
                                  runInfo.n2Idx * constInfo.gSize * constInfo.s1Size;
             uint64_t qActSeqLens = qActSeqLensParser.GetActualSeqLength(runInfo.bIdx);
-            DataCopySoftmaxLseBSNDArch35<T, ConstInfoX>(softmaxLseGm, lseUb, bN2Offset, vecMIdx, runInfo.actVecMSize,
-                                                        constInfo, 0U);
+            DataCopySoftmaxLseBSND<T, ConstInfoX>(softmaxLseGm, lseUb, bN2Offset, vecMIdx, runInfo.actVecMSize,
+                                                  constInfo, 0U);
         } else if constexpr (layout == LayOutTypeEnum::LAYOUT_TND) {
             uint64_t bN2Offset = qActSeqLensParser.GetTBase(runInfo.bIdx) * constInfo.n2Size * constInfo.gSize +
                                  runInfo.n2Idx * constInfo.gSize;
-            DataCopySoftmaxLseTNDArch35<T, ConstInfoX>(softmaxLseGm, lseUb, bN2Offset, vecMIdx, runInfo.actVecMSize,
-                                                       constInfo);
+            DataCopySoftmaxLseTND<T, ConstInfoX>(softmaxLseGm, lseUb, bN2Offset, vecMIdx, runInfo.actVecMSize,
+                                                 constInfo);
         } else { // BNSD
             uint64_t bN2Offset = runInfo.bIdx * constInfo.n2Size * constInfo.gSize * constInfo.s1Size +
                                  runInfo.n2Idx * constInfo.gSize * constInfo.s1Size;
             uint64_t qActSeqLens = qActSeqLensParser.GetActualSeqLength(runInfo.bIdx);
-            DataCopySoftmaxLseBNSDArch35<T, ConstInfoX>(softmaxLseGm, lseUb, bN2Offset, vecMIdx, runInfo.actVecMSize,
-                                                        constInfo, qActSeqLens, 0U);
+            DataCopySoftmaxLseBNSD<T, ConstInfoX>(softmaxLseGm, lseUb, bN2Offset, vecMIdx, runInfo.actVecMSize,
+                                                  constInfo, qActSeqLens, 0U);
         }
 
         Mutex::Unlock<PIPE_MTE3>(LSE_EVENT);

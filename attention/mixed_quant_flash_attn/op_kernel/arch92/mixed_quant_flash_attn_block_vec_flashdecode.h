@@ -19,7 +19,7 @@
 #include "../../../common/op_kernel/arch35/infer_flash_attention_comm_arch35.h"
 #include "../../../common/op_kernel/arch35/vf/vf_flash_decode_arch35.h"
 #include "../utils/mixed_quant_flash_attn_utils.h"
-#include "memory_copy_arch35_mixed_quant_flash_attn.h"
+#include "memory_copy_arch92_mixed_quant_flash_attn.h"
 
 // using namespace MQFA;
 namespace BaseApi {
@@ -530,21 +530,19 @@ public:
                     uint64_t bN2Offset = taskInfo.bIdx * constInfo.gSize * constInfo.n2Size * constInfo.s1Size +
                                          taskInfo.n2Idx * constInfo.gSize * constInfo.s1Size;
                     uint64_t qActSeqLens = qActSeqLensParser.GetActualSeqLength(taskInfo.bIdx);
-                    DataCopySoftmaxLseBSNDArch35(softmaxLseGm, maxLseUb, bN2Offset, mOffset, actualGSplitSize,
-                                                 constInfo);
+                    DataCopySoftmaxLseBSND(softmaxLseGm, maxLseUb, bN2Offset, mOffset, actualGSplitSize, constInfo);
                 } else if constexpr (layout == LayOutTypeEnum::LAYOUT_TND) {
                     // lse为(T, N2*G) 2D: token基址查cu表(GetTBase=cu[b]), 行内头连续
                     uint64_t bN2Offset =
                         qActSeqLensParser.GetTBase(taskInfo.bIdx) * constInfo.n2Size * constInfo.gSize +
                         taskInfo.n2Idx * constInfo.gSize;
-                    DataCopySoftmaxLseTNDArch35(softmaxLseGm, maxLseUb, bN2Offset, mOffset, actualGSplitSize,
-                                                constInfo);
+                    DataCopySoftmaxLseTND(softmaxLseGm, maxLseUb, bN2Offset, mOffset, actualGSplitSize, constInfo);
                 } else { // BNSD
                     uint64_t bN2Offset = taskInfo.bIdx * constInfo.gSize * constInfo.n2Size * constInfo.s1Size +
                                          taskInfo.n2Idx * constInfo.gSize * constInfo.s1Size;
                     uint64_t qActSeqLens = qActSeqLensParser.GetActualSeqLength(taskInfo.bIdx);
-                    DataCopySoftmaxLseBNSDArch35(softmaxLseGm, maxLseUb, bN2Offset, mOffset, actualGSplitSize,
-                                                 constInfo, qActSeqLens);
+                    DataCopySoftmaxLseBNSD(softmaxLseGm, maxLseUb, bN2Offset, mOffset, actualGSplitSize, constInfo,
+                                           qActSeqLens);
                 }
                 Mutex::Unlock<PIPE_MTE3>(SYNC_LSEOUTPUT_BUF_FLAG);
             }

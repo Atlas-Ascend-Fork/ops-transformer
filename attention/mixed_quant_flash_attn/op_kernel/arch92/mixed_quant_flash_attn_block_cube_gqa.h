@@ -17,7 +17,7 @@
 #include "kernel_operator_list_tensor_intf.h"
 #include "util.h"
 #include "../../../common/op_kernel/matmul.h"
-#include "memory_copy_arch35_mixed_quant_flash_attn.h"
+#include "memory_copy_arch92_mixed_quant_flash_attn.h"
 #include "../utils/mixed_quant_flash_attn_utils.h"
 #include "../../../common/op_kernel/arch35/util_regbase.h"
 

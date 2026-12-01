@@ -8,8 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef MEMORY_COPY_ARCH35_MIXED_QUANT_FLASH_ATTN_H
-#define MEMORY_COPY_ARCH35_MIXED_QUANT_FLASH_ATTN_H
+#ifndef MEMORY_COPY_ARCH92_MIXED_QUANT_FLASH_ATTN_H
+#define MEMORY_COPY_ARCH92_MIXED_QUANT_FLASH_ATTN_H
 
 #include "../../../common/op_kernel/vector_common.h"
 #include "../../../common/op_kernel/memcopy/gm_layout.h"
@@ -280,9 +280,9 @@ __aicore__ void CopyParamsGmToUb(LocalTensor<PARAM_T>& dstUb, FaGmTensor<PARAM_T
 }
 
 template <typename T, typename CONST_INFO_T = AttentionCommon::ConstInfo>
-__aicore__ inline void DataCopySoftmaxLseBSNDArch35(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
-                                                    uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
-                                                    const CONST_INFO_T& constInfo, uint64_t s1LeftPaddingSize = 0)
+__aicore__ inline void DataCopySoftmaxLseBSND(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
+                                              uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
+                                              const CONST_INFO_T& constInfo, uint64_t s1LeftPaddingSize = 0)
 {
     uint32_t startS1Idx = mOffset / constInfo.gSize;
     uint32_t startGIdx = mOffset % constInfo.gSize;
@@ -311,10 +311,10 @@ __aicore__ inline void DataCopySoftmaxLseBSNDArch35(GlobalTensor<float> softmaxL
 }
 
 template <typename T, typename CONST_INFO_T = AttentionCommon::ConstInfo>
-__aicore__ inline void DataCopySoftmaxLseBNSDArch35(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
-                                                    uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
-                                                    const CONST_INFO_T& constInfo, uint64_t qActSeqLens,
-                                                    uint64_t s1LeftPaddingSize = 0)
+__aicore__ inline void DataCopySoftmaxLseBNSD(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
+                                              uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
+                                              const CONST_INFO_T& constInfo, uint64_t qActSeqLens,
+                                              uint64_t s1LeftPaddingSize = 0)
 {
     uint64_t gOffset = mOffset / qActSeqLens * constInfo.s1Size;
     uint64_t seqOffset = mOffset % qActSeqLens;
@@ -367,9 +367,9 @@ __aicore__ inline void DataCopySoftmaxLseBNSDArch35(GlobalTensor<float> softmaxL
 }
 
 template <typename T, typename CONST_INFO_T = AttentionCommon::ConstInfo>
-__aicore__ inline void DataCopySoftmaxLseTNDArch35(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
-                                                   uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
-                                                   const CONST_INFO_T& constInfo)
+__aicore__ inline void DataCopySoftmaxLseTND(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
+                                             uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
+                                             const CONST_INFO_T& constInfo)
 {
     uint32_t startS1Idx = mOffset / constInfo.gSize;
     uint32_t startGIdx = mOffset % constInfo.gSize;
@@ -398,9 +398,9 @@ __aicore__ inline void DataCopySoftmaxLseTNDArch35(GlobalTensor<float> softmaxLs
 }
 
 template <typename T, typename CONST_INFO_T = AttentionCommon::ConstInfo>
-__aicore__ inline void DataCopySoftmaxLseTNDArch35NoGS1Merge(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
-                                                             uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
-                                                             const CONST_INFO_T& constInfo)
+__aicore__ inline void DataCopySoftmaxLseTNDNoGS1Merge(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
+                                                       uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
+                                                       const CONST_INFO_T& constInfo)
 {
     uint32_t startS1Idx = mOffset / constInfo.realGSize;
     uint32_t startGIdx = mOffset % constInfo.realGSize;
@@ -429,9 +429,9 @@ __aicore__ inline void DataCopySoftmaxLseTNDArch35NoGS1Merge(GlobalTensor<float>
 }
 
 template <typename T, typename CONST_INFO_T = AttentionCommon::ConstInfo>
-__aicore__ inline void DataCopySoftmaxLseTNDtoNTArch35(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
-                                                       uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
-                                                       const CONST_INFO_T& constInfo)
+__aicore__ inline void DataCopySoftmaxLseTNDtoNT(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
+                                                 uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
+                                                 const CONST_INFO_T& constInfo)
 {
     uint32_t startS1Idx = mOffset / constInfo.gSize;
     uint32_t startGIdx = mOffset % constInfo.gSize;
@@ -459,9 +459,9 @@ __aicore__ inline void DataCopySoftmaxLseTNDtoNTArch35(GlobalTensor<float> softm
     }
 }
 template <typename T, typename CONST_INFO_T = AttentionCommon::ConstInfo>
-__aicore__ inline void DataCopySoftmaxLseNTDArch35(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
-                                                   uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
-                                                   const CONST_INFO_T& constInfo, uint32_t s1Size)
+__aicore__ inline void DataCopySoftmaxLseNTD(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
+                                             uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
+                                             const CONST_INFO_T& constInfo, uint32_t s1Size)
 {
     uint32_t startS1Idx = mOffset % s1Size;
     uint32_t startGIdx = mOffset / s1Size;
@@ -489,163 +489,4 @@ __aicore__ inline void DataCopySoftmaxLseNTDArch35(GlobalTensor<float> softmaxLs
     }
 }
 
-// ----------------------------------------------Copy LSE UB To Gm arch22--------------------------------
-template <typename T, ActualSeqLensMode Q_MODE>
-__aicore__ inline void DataCopySoftmaxLseBSND(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
-                                              uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
-                                              const AttentionCommon::ConstInfo& constInfo,
-                                              ActualSeqLensParser<Q_MODE> qActSeqLensParser, uint64_t bIdx)
-{
-    uint32_t startS1Idx = mOffset / constInfo.gSize;
-    uint32_t startGIdx = mOffset % constInfo.gSize;
-    uint32_t endS1Idx = (mOffset + dealCount - 1) / constInfo.gSize;
-    uint32_t endGIdx = (mOffset + dealCount - 1) % constInfo.gSize;
-    uint64_t outOffset = 0;
-    uint64_t ubOffset = 0;
-    uint32_t curDealRowCount = 0;
-    uint64_t s1LeftPaddingSize = 0;
-    if (constInfo.isQHasLeftPadding) {
-        s1LeftPaddingSize =
-            constInfo.qSeqSize - constInfo.qLeftPaddingSize - qActSeqLensParser.GetActualSeqLength(bIdx);
-    }
-
-    for (uint32_t s1Idx = startS1Idx; s1Idx <= endS1Idx; s1Idx++) {
-        outOffset = bN2Offset + startGIdx * constInfo.qSeqSize + s1Idx + s1LeftPaddingSize;
-        if (s1Idx != endS1Idx) {
-            curDealRowCount = constInfo.gSize - startGIdx;
-        } else {
-            curDealRowCount = endGIdx + 1 - startGIdx;
-        }
-        DataCopyExtParams dataCopyParams;
-        dataCopyParams.blockCount = curDealRowCount;
-        dataCopyParams.blockLen = sizeof(float);
-        dataCopyParams.srcStride = 0;
-        dataCopyParams.dstStride = (constInfo.qSeqSize - 1) * sizeof(float);
-        DataCopyPad(softmaxLseGm[outOffset], lseSrc[ubOffset], dataCopyParams);
-        startGIdx = 0;
-        ubOffset += curDealRowCount * AttentionCommon::FP32_BLOCK_ELEMENT_NUM;
-    }
-}
-
-template <typename T, ActualSeqLensMode Q_MODE>
-__aicore__ inline void DataCopySoftmaxLseBNSD(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
-                                              uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
-                                              const AttentionCommon::ConstInfo& constInfo,
-                                              ActualSeqLensParser<Q_MODE> qActSeqLensParser, uint64_t bIdx)
-{
-    uint64_t gOffset = mOffset / qActSeqLensParser.GetActualSeqLength(bIdx) * constInfo.qSeqSize;
-    uint64_t seqOffset = mOffset % qActSeqLensParser.GetActualSeqLength(bIdx);
-    uint64_t s1LeftPaddingSize = 0;
-    if (constInfo.isQHasLeftPadding) {
-        s1LeftPaddingSize =
-            constInfo.qSeqSize - constInfo.qLeftPaddingSize - qActSeqLensParser.GetActualSeqLength(bIdx);
-    }
-    uint64_t outOffset = bN2Offset + gOffset + seqOffset + s1LeftPaddingSize;
-    uint64_t ubOffset = 0;
-    // dealCount ≤ 当前actQs剩余部分，则直接搬运全部dealCount
-    if ((qActSeqLensParser.GetActualSeqLength(bIdx) - seqOffset) >= dealCount) {
-        DataCopyExtParams dataCopyParams;
-        dataCopyParams.blockCount = dealCount;
-        dataCopyParams.blockLen = sizeof(float);
-        dataCopyParams.srcStride = 0;
-        dataCopyParams.dstStride = 0;
-        DataCopyPad(softmaxLseGm[outOffset], lseSrc[ubOffset], dataCopyParams);
-        return;
-    }
-    // dealCount > 当前actQs剩余部分，分块搬运dealCount
-    // dealCount首块
-    uint64_t headActSeq = qActSeqLensParser.GetActualSeqLength(bIdx) - seqOffset;
-    DataCopyExtParams dataCopyParams;
-    dataCopyParams.blockCount = headActSeq;
-    dataCopyParams.blockLen = sizeof(float);
-    dataCopyParams.srcStride = 0;
-    dataCopyParams.dstStride = 0;
-    DataCopyPad(softmaxLseGm[outOffset], lseSrc[ubOffset], dataCopyParams);
-    outOffset += constInfo.qSeqSize - qActSeqLensParser.GetActualSeqLength(bIdx) + headActSeq;
-    ubOffset += headActSeq * AttentionCommon::FP32_BLOCK_ELEMENT_NUM;
-    // dealCount中间块
-    uint64_t pendingCount = dealCount - headActSeq;
-    while (pendingCount > qActSeqLensParser.GetActualSeqLength(bIdx)) {
-        DataCopyExtParams dataCopyParams;
-        dataCopyParams.blockCount = qActSeqLensParser.GetActualSeqLength(bIdx);
-        dataCopyParams.blockLen = sizeof(float);
-        dataCopyParams.srcStride = 0;
-        dataCopyParams.dstStride = 0;
-        DataCopyPad(softmaxLseGm[outOffset], lseSrc[ubOffset], dataCopyParams);
-        outOffset += constInfo.qSeqSize;
-        ubOffset += qActSeqLensParser.GetActualSeqLength(bIdx) * AttentionCommon::FP32_BLOCK_ELEMENT_NUM;
-        pendingCount -= qActSeqLensParser.GetActualSeqLength(bIdx);
-    }
-    // dealCount尾块
-    if (pendingCount > 0) {
-        DataCopyExtParams dataCopyParams;
-        dataCopyParams.blockCount = pendingCount;
-        dataCopyParams.blockLen = sizeof(float);
-        dataCopyParams.srcStride = 0;
-        dataCopyParams.dstStride = 0;
-        DataCopyPad(softmaxLseGm[outOffset], lseSrc[ubOffset], dataCopyParams);
-    }
-}
-
-template <typename T>
-__aicore__ inline void DataCopySoftmaxLseTND(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
-                                             uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
-                                             const AttentionCommon::ConstInfo& constInfo)
-{
-    uint32_t startS1Idx = mOffset / constInfo.gSize;
-    uint32_t startGIdx = mOffset % constInfo.gSize;
-    uint32_t endS1Idx = (mOffset + dealCount - 1) / constInfo.gSize;
-    uint32_t endGIdx = (mOffset + dealCount - 1) % constInfo.gSize;
-    uint64_t outOffset = 0;
-    uint64_t ubOffset = 0;
-    uint32_t curDealRowCount = 0;
-
-    for (uint32_t s1Idx = startS1Idx; s1Idx <= endS1Idx; s1Idx++) {
-        outOffset = bN2Offset + s1Idx * constInfo.kvHeadNum * constInfo.gSize + startGIdx;
-        if (s1Idx != endS1Idx) {
-            curDealRowCount = constInfo.gSize - startGIdx;
-        } else {
-            curDealRowCount = endGIdx + 1 - startGIdx;
-        }
-        DataCopyExtParams dataCopyParams;
-        dataCopyParams.blockCount = curDealRowCount;
-        dataCopyParams.blockLen = sizeof(float);
-        dataCopyParams.srcStride = 0;
-        dataCopyParams.dstStride = 0;
-        DataCopyPad(softmaxLseGm[outOffset], lseSrc[ubOffset], dataCopyParams);
-        startGIdx = 0;
-        ubOffset += curDealRowCount * AttentionCommon::FP32_BLOCK_ELEMENT_NUM;
-    }
-}
-
-template <typename T>
-__aicore__ inline void DataCopySoftmaxLseNTD(GlobalTensor<float> softmaxLseGm, LocalTensor<T> lseSrc,
-                                             uint64_t bN2Offset, uint32_t mOffset, uint32_t dealCount,
-                                             const AttentionCommon::ConstInfo& constInfo, uint32_t s1Size)
-{
-    uint32_t startS1Idx = mOffset % s1Size;
-    uint32_t startGIdx = mOffset / s1Size;
-    uint32_t endS1Idx = (mOffset + dealCount - 1) % s1Size;
-    uint32_t endGIdx = (mOffset + dealCount - 1) / s1Size;
-    uint64_t outOffset = 0;
-    uint64_t ubOffset = 0;
-    uint32_t curDealRowCount = 0;
-
-    for (uint32_t gIdx = startGIdx; gIdx <= endGIdx; gIdx++) {
-        outOffset = bN2Offset + startS1Idx * constInfo.kvHeadNum * constInfo.gSize + gIdx;
-        if (gIdx != endGIdx) {
-            curDealRowCount = s1Size - startS1Idx;
-        } else {
-            curDealRowCount = endS1Idx + 1 - startS1Idx;
-        }
-        DataCopyExtParams dataCopyParams;
-        dataCopyParams.blockCount = curDealRowCount;
-        dataCopyParams.blockLen = sizeof(float);
-        dataCopyParams.srcStride = 0;
-        dataCopyParams.dstStride = (constInfo.gSize * constInfo.kvHeadNum - 1) * sizeof(float);
-        DataCopyPad(softmaxLseGm[outOffset], lseSrc[ubOffset], dataCopyParams);
-        startS1Idx = 0;
-        ubOffset += curDealRowCount * AttentionCommon::FP32_BLOCK_ELEMENT_NUM;
-    }
-}
 #endif
