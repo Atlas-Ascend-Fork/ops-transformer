@@ -97,6 +97,7 @@ private:
     void PrintMxQuantMMV3TilingData(const std::string& opName,
                                     DequantBmm::Mc2QuantBatchMatmulV3TilingDataParams& tiling);
     void PrintExtendMatmulTiling(const std::string& opName, DequantBmm::Mc2QuantBatchMatmulV3TilingDataParams& tiling);
+    ge::graphStatus CheckX1X2DataType(const gert::TilingContext* context, const char* opName);
 };
 
 class MxQuantMatmulAlltoAllHelper : public Mc2AdaptiveSlidingWindowTiling {

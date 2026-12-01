@@ -104,6 +104,7 @@ protected:
     void SetHcommTilingInfo(Apace::HcommQuantTilingData& tilingData) const;
     ge::graphStatus DoHcommMxQuantMMTiling();
     void PrintAlltoAllMxQuantMatmulTilingData(AlltoAllQuantMatmulTilingData& outTilingData);
+    ge::graphStatus PostTilingForHcomm();
 
 private:
     AlltoAllQuantMatmulTilingData localTilingData_;
@@ -117,6 +118,8 @@ private:
     void PrintMxQuantMMV3TilingData(const std::string& opName,
                                     DequantBmm::Mc2QuantBatchMatmulV3TilingDataParams& tiling);
     void PrintExtendMatmulTiling(const std::string& opName, DequantBmm::Mc2QuantBatchMatmulV3TilingDataParams& tiling);
+    ge::graphStatus CheckX1X2DataType(const gert::TilingContext* context, const char* opName);
+    ge::graphStatus CheckScaleDataType(const gert::TilingContext* context, const char* opName);
 };
 
 class AlltoAllMxQuantMatmulHelper : public Mc2AdaptiveSlidingWindowTiling {

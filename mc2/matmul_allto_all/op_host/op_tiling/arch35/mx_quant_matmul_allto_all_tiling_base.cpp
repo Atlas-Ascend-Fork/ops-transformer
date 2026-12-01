@@ -236,8 +236,8 @@ ge::graphStatus MxQuantMatmulAllToAllTilingBase::GetWorkspaceSize()
  * @param runInfo 过程信息
  * @return ge::graphStatus
  */
-ge::graphStatus MxQuantMatmulAllToAllTilingBase::CheckMxQuantTensorDataType(const gert::TilingContext* context,
-                                                                            const char* opName)
+ge::graphStatus MxQuantMatmulAllToAllTilingBase::CheckX1X2DataType(const gert::TilingContext* context,
+                                                                   const char* opName)
 {
     // 获取并校验输入张量描述符
     auto x1TensorDesc = context->GetInputDesc(INPUT_X1_INDEX);
@@ -278,6 +278,15 @@ ge::graphStatus MxQuantMatmulAllToAllTilingBase::CheckMxQuantTensorDataType(cons
                 opName, "x1,x2", (Ops::Base::ToString(x1Dtype) + "," + Ops::Base::ToString(x2Dtype)).c_str(),
                 "The dtype of x1 and x2 must be the same in mxfp4 quant mode"),
             return ge::GRAPH_FAILED);
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus MxQuantMatmulAllToAllTilingBase::CheckMxQuantTensorDataType(const gert::TilingContext* context,
+                                                                            const char* opName)
+{
+    if (CheckX1X2DataType(context, opName) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
     }
     // 校验 bias 数据类型（如果存在）
     auto biasTensorDesc = context->GetOptionalInputDesc(INPUT_BIAS_INDEX);
@@ -1143,6 +1152,23 @@ void MxQuantMatmulAllToAllTilingBase::SetHcommTilingInfo(hcommMatmulAllToAllTili
         static_cast<uint64_t>(mc2tiling::ConvertGeTypeToHcclType(opName_, contextInfo.args_.geCType));
 }
 
+namespace {
+template <mm::DataType DT>
+void FillMMTilingParams(const gert::TilingContext* context, bool hasBias, bool transB, uint64_t rankN, uint64_t kValue,
+                        const TilingInferredInfo& inferredInfo, hcommMatmulAllToAllTilingData& hcommTilingData)
+{
+    QuantMatmulTilingSwat<DT, DT, mm::BiasDataType::DT_FLOAT> tilingSwat;
+    tilingSwat.SetPlatformInfoPtr(context->GetPlatformInfo());
+    tilingSwat.SetBiasInfo(hasBias);
+    if (inferredInfo.tileCnt > 0) {
+        tilingSwat.GetTilingData(inferredInfo.tileM, rankN, kValue, false, transB, hcommTilingData.tileQbmmTilingData);
+    }
+    if (inferredInfo.tailCnt > 0) {
+        tilingSwat.GetTilingData(inferredInfo.tailM, rankN, kValue, false, transB, hcommTilingData.tailQbmmTilingData);
+    }
+}
+} // namespace
+
 ge::graphStatus MxQuantMatmulAllToAllTilingBase::DoHcommMxQuantMMTiling()
 {
     const bool transB = contextInfo.args_.isBTrans;
@@ -1150,18 +1176,8 @@ ge::graphStatus MxQuantMatmulAllToAllTilingBase::DoHcommMxQuantMMTiling()
     const bool hasBias = contextInfo.args_.isBias;
     if (isHiF4_) {
         // HiF4: x1/x2 均为 hifloat4, scale 为 [M, K/64, 1] 的 hif4_scale 元素; 不支持 bias(SetBiasInfo 恒 false)
-        QuantMatmulTilingSwat<mm::DataType::DT_HIFLOAT4, mm::DataType::DT_HIFLOAT4, mm::BiasDataType::DT_FLOAT>
-            tilingSwat;
-        tilingSwat.SetPlatformInfoPtr(context_->GetPlatformInfo());
-        tilingSwat.SetBiasInfo(false);
-        if (inferredInfo.tileCnt > 0) {
-            tilingSwat.GetTilingData(inferredInfo.tileM, rankN, contextInfo.args_.kValue, false, transB,
-                                     hcommTilingData_.tileQbmmTilingData);
-        }
-        if (inferredInfo.tailCnt > 0) {
-            tilingSwat.GetTilingData(inferredInfo.tailM, rankN, contextInfo.args_.kValue, false, transB,
-                                     hcommTilingData_.tailQbmmTilingData);
-        }
+        FillMMTilingParams<mm::DataType::DT_HIFLOAT4>(context_, false, transB, rankN, contextInfo.args_.kValue,
+                                                      inferredInfo, hcommTilingData_);
         // HiF4 非转置: SWAT 的 N 向尾切(nTailTile>1)可能切出奇数n，导致 mm 库读取非转置 B 的 scale 出错
         // 强制 nTailTile=1 不切 N 尾(M 向尾切保留), 仅限非转置场景, 转置不受影响。
         if (!transB) {
@@ -1169,32 +1185,11 @@ ge::graphStatus MxQuantMatmulAllToAllTilingBase::DoHcommMxQuantMMTiling()
             hcommTilingData_.tailQbmmTilingData.nTailTile = 1;
         }
     } else if (isMxfp4_) {
-        QuantMatmulTilingSwat<mm::DataType::DT_FLOAT4_E2M1, mm::DataType::DT_FLOAT4_E2M1, mm::BiasDataType::DT_FLOAT>
-            tilingSwat;
-        tilingSwat.SetPlatformInfoPtr(context_->GetPlatformInfo());
-        tilingSwat.SetBiasInfo(hasBias);
-        if (inferredInfo.tileCnt > 0) {
-            tilingSwat.GetTilingData(inferredInfo.tileM, rankN, contextInfo.args_.kValue, false, transB,
-                                     hcommTilingData_.tileQbmmTilingData);
-        }
-        if (inferredInfo.tailCnt > 0) {
-            tilingSwat.GetTilingData(inferredInfo.tailM, rankN, contextInfo.args_.kValue, false, transB,
-                                     hcommTilingData_.tailQbmmTilingData);
-        }
+        FillMMTilingParams<mm::DataType::DT_FLOAT4_E2M1>(context_, hasBias, transB, rankN, contextInfo.args_.kValue,
+                                                         inferredInfo, hcommTilingData_);
     } else {
-        QuantMatmulTilingSwat<mm::DataType::DT_FLOAT8_E4M3FN, mm::DataType::DT_FLOAT8_E4M3FN,
-                              mm::BiasDataType::DT_FLOAT>
-            tilingSwat;
-        tilingSwat.SetPlatformInfoPtr(context_->GetPlatformInfo());
-        tilingSwat.SetBiasInfo(hasBias);
-        if (inferredInfo.tileCnt > 0) {
-            tilingSwat.GetTilingData(inferredInfo.tileM, rankN, contextInfo.args_.kValue, false, transB,
-                                     hcommTilingData_.tileQbmmTilingData);
-        }
-        if (inferredInfo.tailCnt > 0) {
-            tilingSwat.GetTilingData(inferredInfo.tailM, rankN, contextInfo.args_.kValue, false, transB,
-                                     hcommTilingData_.tailQbmmTilingData);
-        }
+        FillMMTilingParams<mm::DataType::DT_FLOAT8_E4M3FN>(context_, hasBias, transB, rankN, contextInfo.args_.kValue,
+                                                           inferredInfo, hcommTilingData_);
     }
     OP_LOGD(opName_,
             "Apace pure-AIC direct MX tiling: tileM=%u tileCnt=%u tailM=%u tailCnt=%u "
