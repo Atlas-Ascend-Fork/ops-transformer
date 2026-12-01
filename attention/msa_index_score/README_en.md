@@ -57,8 +57,13 @@ English | [简体中文](./README.md)
 | local_blocks | Attribute | Length of the window with forced retention near the current query. The default value is 1. Set it to 0 to align with the raw score. | INT64 | - |
 | layout_query | Attribute | `TND` / `BSND` / `BNSD`. The default value is `TND`. (The aclnnMsaIndexScore API does not support setting it, and it is fixed to `TND`; the aclnnMsaIndexScoreV2 API supports setting it) | STRING | - |
 | pool_block_size | Attribute | Number of tokens reduced for each score. Only 16 / 128 are allowed. The default value is 128. (The aclnnMsaIndexScore API does not support setting it, and it is fixed to 128; the aclnnMsaIndexScoreV2 API supports setting it) | INT64 | - |
+| return_choice | Attribute | Defaults to 0, which returns `score` only. 1 returns `sparse_indices` and `sparse_count`. 2 also returns `sparse_values`. | INT64 | - |
+| topk | Attribute | Number of TopK slots per row. Applies when `return_choice` is 1 or 2. For block length 128, the default is 16 and the range is 1 to 128. Block length 16 requires 128. | INT64 | - |
 | compress_factor | Attribute | Key compression factor. 1 means no compression and is the default. 4 means four tokens are already packed into one row. Reserved. | INT64 | - |
-| score | Output | Per-block importance score. For block length 128, the shape is $[N1, T1, RoundUp(maxBlockNumPerSeq, 16)]$; for block length 16, after the inter-head max is computed, the head dimension is 1, and the shape is $[1, T1, RoundUp(maxBlockNumPerSeq, 16)]$. | FLOAT | ND |
+| score | Output | Per-block importance score. Returned only when `return_choice=0`. For block length 128, the shape is $[N1, T1, RoundUp(maxBlockNumPerSeq, 16)]$. For block length 16, the max across heads produces shape $[1, T1, RoundUp(maxBlockNumPerSeq, 16)]$. | FLOAT (block length 128), FLOAT16 (block length 16) | ND |
+| sparse_indices | Output | Logical block indices selected by TopK. Returned when `return_choice` is 1 or 2. The shape is $[N1, T1, topk]$ for block length 128 and $[1, T1, 128]$ for block length 16. Unused slots are filled with `-1`. | INT32 | ND |
+| sparse_values | Output | Scores corresponding to `sparse_indices`, with the same shape. Returned only when `return_choice=2`. Unused slots are filled with `-inf`. | FLOAT | ND |
+| sparse_count | Output | Number of non-negative indices per row. Returned when `return_choice` is 1 or 2. The shape is $[N1, T1]$ for block length 128 and $[1, T1]$ for block length 16. | INT32 | ND |
 
 `layout_query` and `pool_block_size` are fixed to `TND` and 128 by this API and are not in the parameter table of `aclnnMsaIndexScore`. The API that allows configuring these two items is [aclnnMsaIndexScoreV2](./docs/aclnnMsaIndexScoreV2.md).
 
@@ -70,11 +75,11 @@ English | [简体中文](./README.md)
 - V2 aclnn API (`aclnnMsaIndexScoreV2`): query can be TND / BSND / BNSD. BSND/BNSD sequential K uses block16 with a matching Q layout, or block128 with TND Q; these batch layouts require <term>Ascend 950PR&950DT products</term>. `actual_seq_klen` is the $[B+1]$ prefix sum for sequential K.
 - PageAttention must pass `block_table`, and `actual_seq_klen` is the visible length $[B]$. TND / BSND / BNSD must not pass `block_table`, and `actual_seq_klen` is the $[B+1]$ prefix sum.
 - In the non-quantized scenario, key has the same dtype as query, and `query_scale` / `key_scale` are empty except for MXFP4. <term>Ascend 950PR&950DT products</term> support FLOAT8_E5M2 and FLOAT8_E4M3FN.
-- The following dtype combinations are reserved in the prototype and are rejected by the current implementation: on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, FLOAT16 `score` / `sparse_values` for the existing combinations, and INT8 query with INT8 key; on <term>Ascend 950PR&950DT products</term>, FLOAT16 outputs for bf16/fp16, and FLOAT8_E4M3FN query with FLOAT4_E2M1 key (`key_scale` is FLOAT8_E4M3FN). Implemented paths still use FLOAT `score` and `sparse_values`.
+- FLOAT16 `sparse_values` and FLOAT16 `score` for block length 128 are reserved in the prototype. On <term>Ascend 950PR&950DT products</term>, the combination of FLOAT8_E4M3FN query and FLOAT4_E2M1 key with FLOAT8_E4M3FN `key_scale` is also reserved.
 - `sparse_mode` supports only 0 or 3. When it is 3, `atten_mask` must be a $[2048, 2048]$ placeholder; when it is 0, pass `nullptr`/`None`.
 - `init_blocks` and `local_blocks` must be $\ge 0$ and must not exceed the number of logical blocks. When both are 0, $local\_mask$ is not written.
 - `q_len` / `kv_len` can be 0. The score with empty KV is filled with `-inf`.
-- `return_choice` defaults to 0 and keeps the original score-only behavior. 1 writes `sparse_indices` and `sparse_count`. 2 also writes `sparse_values`. `sparse_count` is `[N1, T1]` int32, the number of indices in that row that are greater than or equal to 0. A non-zero value requires `pool_block_size=128`. <term>Ascend 950PR&950DT products</term> support TopK for fp16, bf16, fp8, and MXFP4. <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support TopK for fp16 and bf16 only. The score goes through GM workspace and is not moved from L0C to UB.
+- TopK with block length 128 supports fp16 and bf16 on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, and fp16, bf16, fp8, and MXFP4 on <term>Ascend 950PR&950DT products</term>. For A8C8 on Atlas A2/A3 or TopK with block length 16 on Ascend 950PR/950DT, see [aclnnMsaIndexScoreV2](./docs/aclnnMsaIndexScoreV2.md). On Atlas A2/A3, intermediate scores go through GM workspace.
 - Deterministic computation: with the same inputs and attributes, the output is consistent with the reference implementation.
 
 ## Invocation Description

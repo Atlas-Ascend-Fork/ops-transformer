@@ -96,6 +96,13 @@ protected:
     aclnnStatus Workspace(int64_t mode, const aclTensor* mask, const char* layout = "BBND", int64_t initBlocks = 0,
                           int64_t localBlocks = 0, int64_t choice = 0)
     {
+        return WorkspaceForOutput(&workspaceSize, mode, mask, layout, initBlocks, localBlocks, choice);
+    }
+
+    aclnnStatus WorkspaceForOutput(uint64_t* workspaceSizeOut, int64_t mode, const aclTensor* mask,
+                                   const char* layout = "BBND", int64_t initBlocks = 0, int64_t localBlocks = 0,
+                                   int64_t choice = 0)
+    {
         // Keep all unrelated tensor ranks and axis sizes valid for each layout.
         std::string layoutBuffer = layout == nullptr ? "" : layout;
         const std::string keyLayout = layoutBuffer.empty() ? "BBND" : layoutBuffer;
@@ -119,7 +126,7 @@ protected:
             query.get(), key.get(), startLoc.get(), sequential ? nullptr : table.get(), nullptr, nullptr, mask,
             qlen.get(), klen.get(), layout == nullptr ? nullptr : layoutBuffer.data(), mode, initBlocks, localBlocks,
             choice, 1, 1, choice == 0 ? score.get() : nullptr, choice == 0 ? nullptr : indices.get(),
-            choice == TOPK_WITH_VALUES ? values.get() : nullptr, choice == 0 ? nullptr : count.get(), &workspaceSize,
+            choice == TOPK_WITH_VALUES ? values.get() : nullptr, choice == 0 ? nullptr : count.get(), workspaceSizeOut,
             &executor);
     }
 
@@ -283,6 +290,27 @@ TEST_F(MsaIndexScoreOpapiUt, RightDownMaskRemainsValid)
 {
     auto mask = TensorDesc({MASK_EXTENT, MASK_EXTENT}, ACL_INT8, ACL_FORMAT_ND).ToAclType();
     ExpectSuccess(Workspace(RIGHT_DOWN_SPARSE_MODE, mask.get(), "BBND", PAGED_LOGICAL_BLOCKS, PAGED_LOGICAL_BLOCKS));
+}
+
+TEST_F(MsaIndexScoreOpapiUt, RejectsNonInt8Mask)
+{
+    auto mask = TensorDesc({MASK_EXTENT, MASK_EXTENT}, ACL_FLOAT16, ACL_FORMAT_ND).ToAclType();
+    ASSERT_NE(mask.get(), nullptr);
+    ExpectInvalid(Workspace(RIGHT_DOWN_SPARSE_MODE, mask.get()));
+}
+
+TEST_F(MsaIndexScoreOpapiUt, RankZeroMaskRemainsAbsent)
+{
+    auto placeholder = TensorDesc({}, ACL_FLOAT16, ACL_FORMAT_ND).ToAclType();
+    ASSERT_NE(placeholder.get(), nullptr);
+    ExpectSuccess(Workspace(0, placeholder.get()));
+}
+
+TEST_F(MsaIndexScoreOpapiUt, RejectsNullWorkspaceSize)
+{
+    ExpectSuccess(Workspace(0, nullptr));
+    EXPECT_EQ(WorkspaceForOutput(nullptr, 0, nullptr), ACLNN_ERR_PARAM_NULLPTR);
+    EXPECT_EQ(executor, nullptr);
 }
 
 TEST_F(MsaIndexScoreOpapiUt, SequenceScoreBoundaryRemainsValid)

@@ -53,6 +53,10 @@ bool CheckSparseModeAndMask(int64_t sparseMode, const aclTensor* attenMask)
                  "attenMaskOptional must be absent for sparseMode 0 and present for sparseMode 3; "
                  "a rank-zero placeholder is absent"),
              return false);
+    OP_CHECK(!hasMask || attenMask->GetDataType() == op::DataType::DT_INT8,
+             OP_LOGE_FOR_INVALID_DTYPE(OP_NAME, "attenMaskOptional", op::ToString(attenMask->GetDataType()).GetString(),
+                                       "INT8"),
+             return false);
     return true;
 }
 
@@ -136,6 +140,8 @@ aclnnStatus aclnnMsaIndexScoreGetWorkspaceSize(
     const aclTensor* sparseValuesOptional, const aclTensor* sparseCountOptional, uint64_t* workspaceSize,
     aclOpExecutor** executor)
 {
+    OP_CHECK(workspaceSize != nullptr, OP_LOGE_WITH_INVALID_INPUT(OP_NAME, "workspaceSize"),
+             return ACLNN_ERR_PARAM_NULLPTR);
     aclDataType queryType = ACL_DT_UNDEFINED;
     OP_CHECK(
         query == nullptr || aclGetDataType(query, &queryType) != ACL_SUCCESS || queryType != ACL_INT8,
