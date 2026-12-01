@@ -110,7 +110,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2GetWorkspaceSize(
 ```
 
 ```c++
-aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
+aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
     void             *workspace,
     uint64_t          workspaceSize,
     aclOpExecutor    *executor,
