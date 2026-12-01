@@ -15,6 +15,7 @@
 #include "../../../arch35_92/common/mega_moe_copy.h"
 #include "../../../arch35_92/common/mega_moe_types.h"
 #include "../../../arch35_92/blaze/epilogue/activation/activation_assign.h"
+#include "activation/situglu_bf16_activation.h"
 
 namespace MegaMoeImpl {
 
@@ -99,9 +100,21 @@ private:
             context.outputRowStrideElements = outputStride;
             context.rowLoopCount = static_cast<uint16_t>(rows);
             Activation::ConfigureGatedActivationTail(context, static_cast<uint16_t>(columns));
-            Activation::RunGatedActivation<bfloat16_t, TopkWeightsPrefetch>(
-                context, params_.actMode, params_.actSubMode, params_.clampLimit, params_.activationAlpha,
-                params_.activationBeta);
+            if (params_.actMode == static_cast<uint8_t>(MegaMoeActMode::SITU)) {
+                const float beta = params_.activationBeta;
+                const float invBeta = 1.0F / beta;
+                if (params_.actSubMode == static_cast<uint8_t>(MegaMoeActSubMode::LINEAR)) {
+                    const float linearBeta = params_.activationAlpha;
+                    Activation::RunSiTUGluBf16<TopkWeightsPrefetch, true>(context, beta, invBeta, linearBeta,
+                                                                          1.0F / linearBeta);
+                } else {
+                    Activation::RunSiTUGluBf16<TopkWeightsPrefetch, false>(context, beta, invBeta, 1.0F, 1.0F);
+                }
+            } else {
+                Activation::RunGatedActivation<bfloat16_t, TopkWeightsPrefetch>(
+                    context, params_.actMode, params_.actSubMode, params_.clampLimit, params_.activationAlpha,
+                    params_.activationBeta);
+            }
         }
     }
 
