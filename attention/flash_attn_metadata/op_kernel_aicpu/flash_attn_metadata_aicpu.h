@@ -447,6 +447,7 @@ private:
     bool BalanceSchedule(load_balance::SectionStreamKResult& splitRes);
     bool GenMetadata(load_balance::SectionStreamKResult& splitRes);
 
+    bool ShouldDisableKvL2() const;
     bool CheckNeedInitOutput(uint32_t& uniformQLen) const;
     bool ParamsCheck();
     bool CheckActualQuerySeq();

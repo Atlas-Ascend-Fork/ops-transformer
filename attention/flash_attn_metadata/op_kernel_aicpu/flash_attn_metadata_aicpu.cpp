@@ -692,6 +692,27 @@ bool FlashAttnMetadataCpuKernel::CheckNeedInitOutput(uint32_t& uniformQLen) cons
     return false;
 }
 
+bool FlashAttnMetadataCpuKernel::ShouldDisableKvL2() const
+{
+    // Unmerged query heads reuse the same K/V across separate tasks.
+    if (param.kernelSplitMode != load_balance::KernelSplitMode::BN2_S1G_S2) {
+        return false;
+    }
+    const uint32_t group = baseInfo.GetGroupSize();
+    bool hasWork = false;
+    for (uint32_t b = 0; b < baseInfo.batchSize; ++b) {
+        const auto qLen = baseInfo.GetQuerySeqSize(b);
+        if (qLen == 0 || baseInfo.GetKvSeqSize(b) == 0) {
+            continue;
+        }
+        if (static_cast<uint64_t>(qLen) * group > mBaseSize_) {
+            return false;
+        }
+        hasWork = true;
+    }
+    return hasWork;
+}
+
 void FlashAttnMetadataCpuKernel::SetMetadataHead(const load_balance::SectionStreamKResult& splitRes,
                                                  optiling::detail::FaMetadata& faMetadata)
 {
@@ -702,7 +723,9 @@ void FlashAttnMetadataCpuKernel::SetMetadataHead(const load_balance::SectionStre
         // Mode 2 requires a physical-Q check in the kernel; older kernels conservatively initialize.
         skipInitOutput = (layoutQ_ != "TND" && !actualSeqlenQ_.empty()) ? 2U : 1U;
     }
-    faMetadata.SetHeadMetadata(HEAD_SKIP_INIT_OUTPUT_INDEX, skipInitOutput);
+    // head[8]: bits 0-1 encode the output initialization mode; bit 2 disables L2 caching for K/V.
+    const uint32_t flags = skipInitOutput | (ShouldDisableKvL2() ? DISABLE_KV_L2_MASK : 0U);
+    faMetadata.SetHeadMetadata(HEAD_FORWARD_FLAGS_INDEX, flags);
     faMetadata.SetHeadMetadata(HEAD_UNIFORM_Q_LEN_INDEX, skipInitOutput == 2U ? uniformQLen : 0U);
     faMetadata.SetHeadMetadata(HEAD_M_BASE_SIZE_INDEX, mBaseSize_);
     faMetadata.SetHeadMetadata(HEAD_S2_BASE_SIZE_INDEX, s2BaseSize_);

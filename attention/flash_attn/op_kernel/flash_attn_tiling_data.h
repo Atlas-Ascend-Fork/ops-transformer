@@ -27,7 +27,9 @@ constexpr uint32_t METADATA_HEADER_SECTION_NUM_INDEX = 0;
 constexpr uint32_t METADATA_HEADER_HAS_FD_INDEX = 1;
 constexpr uint32_t METADATA_HEADER_AIC_NUM_INDEX = 4;
 constexpr uint32_t METADATA_HEADER_AIV_NUM_INDEX = 5;
-constexpr uint32_t METADATA_HEADER_SKIP_INIT_OUTPUT_INDEX = 8;
+constexpr uint32_t METADATA_HEADER_FORWARD_FLAGS_INDEX = 8;
+// Bits 0-1 encode output initialization. Older metadata leaves the cache hint clear.
+constexpr uint32_t DISABLE_KV_L2_MASK = 1U << 2;
 constexpr uint32_t METADATA_HEADER_UNIFORM_Q_LEN_INDEX = 9;
 
 // No CORE_ENABLE field in AICPU format; inactive cores have all-zero data.
