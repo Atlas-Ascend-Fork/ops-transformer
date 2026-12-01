@@ -264,8 +264,9 @@ def _mask_unrequested_qkv(outs, is_output_qkv):
     才写这三路。TTK 的 None 语义 = 该输出不比较(golden None → SUPPRESSED+PASS,
     见 ttk/core_modules/common/comparison/comparison.py:109-110),不是 FAIL。
 
-    ⚠️ 只在**返回 6 路**的 kernel/aclnn 外壳上做;TorchSpec 只返回 3 路且取的
-    是 outs[0]/[4]/[5](逐 token 投影值,恒产出),不能在这里被置 None。
+    ⚠️ 只在**按 kernel/aclnn 输出序返回 6 路**的外壳上做;e2e 的 TorchSpec 不调它
+    —— e2e 的槽序是「接口返回值 + 原地槽」,false 时由 TorchSpec.golden 自己把
+    前 3 槽置 None 再拼上原地必选输出(3/4/5 是 cache 而非 before-quant)。
     """
     if _as_bool(is_output_qkv):
         return outs  # true:6 路全比较,算子真实能力不降级
@@ -353,6 +354,13 @@ def _fill_optional(tensors, dtypes):
             out.append(t)
     return out
 
+
+# e2e CSV 的张量槽序(与下面 _COMPOSE_INPUT_ALIASES 同序),供按声明 dtype 取用:
+#   0 qkv, 1 q_gamma, 2 k_gamma, 3 cos, 4 sin, 5 index,
+#   6 q_out, 7 k_cache, 8 v_cache, 9 k_scale, 10 v_scale, 11 k_offset, 12 v_offset
+_E2E_SLOT_Q_OUT = 6
+_E2E_SLOT_K_CACHE = 7
+_E2E_SLOT_V_CACHE = 8
 
 # `_Compose.__call__` 的入参名兼容表,顺序 = `_impl` 的形参序。
 #
@@ -583,6 +591,35 @@ class _Compose:
             self._compiled = self._impl
             outs = self._impl(*args)
         return outs
+
+
+class _ComposeE2e(_Compose):
+    """e2e 通路的三方标杆:槽位与 TTK 的 result 拼装序对齐。
+
+    计算/量化/散射完全复用 `_Compose`,只重排返回槽位——e2e 的 result 是
+    「接口返回值 + inplace_input_indexes 声明的原地槽」:
+      · is_output_qkv=true  → [q_rows, k_rows, v_rows, q_out, k_cache, v_cache]
+      · is_output_qkv=false → [None, None, None, q_out, k_cache, v_cache]
+    与 `QkvRmsNormRopeCacheTorchSpec.golden` 同一口径,否则 cross_check 会拿
+    golden 的行值去比三方 cache 或反之(尺寸 16384 vs 65536)。
+    """
+
+    def __call__(self, *tensors, **kwargs):
+        # _compute 的 6 路按语义命名,调用方不再写魔法下标;此处已按 od 完成 cast。
+        (
+            q_out_rows,  # 0: q 行值(未量化)
+            k_cache_out,  # 1: k 的 PA_NZ cache(4D)
+            v_cache_out,  # 2: v 的 PA_NZ cache(4D)
+            _q_before_quant,  # 3: q before-quant(与 0 同值,三方不比)
+            k_rows_before_quant,  # 4: k 的量化前逐 token 行值(2D)
+            v_rows_before_quant,  # 5: v 的量化前逐 token 行值(2D)
+        ) = super().__call__(*tensors, **kwargs)
+        # e2e result 序:接口返回值(行值 3 路)在前,原地输出(cache 3 路)在后。
+        api_returns = [q_out_rows, k_rows_before_quant, v_rows_before_quant]
+        inplace_outs = [q_out_rows, k_cache_out, v_cache_out]
+        if not self.is_output_qkv:
+            api_returns = [None, None, None]  # 接口不产出 → 对应槽 SUPPRESSED
+        return api_returns + inplace_outs
 
 
 def _to_npu_array(a):
@@ -990,23 +1027,16 @@ class QkvRmsNormRopeCacheTorchSpec:
             v_offset,
         ]
         # 与 KernelSpec.golden 同一守卫:cache 缺省/零元素时 _scatter_pa_nz 无从推导。
-        # 注意 e2e 只返回 3 路(torch schema),占位也按 3 路给。
         prepared = _prepare(tensors, **kwargs)
         if _numel(prepared[7]) == 0 or _numel(prepared[8]) == 0:
-            return [None] * 3
+            return [None] * 6
         # e2e 通路 TTK **不传 output_dtypes**(只有 kernel/aclnn 传),不补的话
         # _compute 因向上兜底把 q_out 留在 fp32,而算子实际输出是 fp16/bf16 ->
         # 比对时 dtype 不对等(实测 Golden Dtypes 首项为 float32)。
         # 输出 dtype 由输入推:q_out 同 qkv;k_cache/v_cache 同各自的输入 cache。
         out_dtypes = kwargs.get("output_dtypes")
         if not out_dtypes:
-            # ⚠️ 三个输出都用 **qkv 的 dtype**,不是各自输入 cache 的 dtype。
-            # torch 绑定返回的是量化**前**的逐 token k/v(见下方返回索引说明),
-            # 其 dtype 与 qkv 一致;早先按输入 cache 取 dtype,会在 v 量化(输入 int8)
-            # 的用例上把 golden 定成 int8、去比 NPU 的 float16 —— 实测匹配率骤降到 25%。
-            # 与 _Compose 共用同一条推导:_derive_out_dtypes 的第 0/4/5 项即 qkv 的 dtype。
-            derived = _derive_out_dtypes(qkv)
-            out_dtypes = [derived[i] for i in (0, 4, 5)]
+            out_dtypes = [_derive_out_dtypes(qkv)[0]] * 3
         outs = _compute(
             *prepared,
             qkv_size=qkv_size,
@@ -1016,18 +1046,40 @@ class QkvRmsNormRopeCacheTorchSpec:
             is_output_qkv=bool(is_output_qkv),
             output_dtypes=out_dtypes,
         )
-        # ⚠️ 取 outs[0]/[4]/[5],**不是** outs[:3]。
-        # `_compute` 返回 [q_rows, k_final, v_final, q_rows.clone(), k_rows, v_rows]:
-        #   · k_final / v_final = PA_NZ 缓存(4D [bn, nk*D/D0, bs, D0])
-        #   · k_rows  / v_rows  = 逐 token 的投影值(2D [T, nk*D])
-        # torch_npu 绑定返回的是**后者**:实测即便显式传 cache_mode='PA_NZ'、且传入 PA_NZ 4D
-        # 的原地缓冲,返回仍是 2D([T, Nk*D] / [T, Nv*D])。对照实测(b2 s8 q4 k1 v1 D128):
-        #   NPU [(16,512),(16,128),(16,128)]
-        #   golden q_rows(16,512) / k_rows(16,128) / v_rows(16,128)   ← 逐项吻合
-        # 早先取 outs[:3] 会拿 PA_NZ 4D 去比 2D,直接报尺寸不符(133120 vs 180224),全例 FAIL。
-        return [
-            outs[i].to(_torch_dtype(out_dtypes[j])) for j, i in enumerate((0, 4, 5))
-        ]  # torch schema 只返回 3 个(q_out / k / v)
+        # _compute 的 6 路按语义命名,避免调用方写 outs[0]/[4]/[5] 这类魔法下标。
+        (
+            q_out_rows,  # 0: q 行值(未量化) —— 对应原地 q_out 缓冲
+            k_cache_out,  # 1: k 的 PA_NZ cache(4D) —— 对应原地 k_cache 缓冲
+            v_cache_out,  # 2: v 的 PA_NZ cache(4D) —— 对应原地 v_cache 缓冲
+            _q_before_quant,  # 3: q before-quant(与 0 同值,这里不用)
+            k_rows_before_quant,  # 4: k 的量化前逐 token 行值(2D)
+            v_rows_before_quant,  # 5: v 的量化前逐 token 行值(2D)
+        ) = outs
+        declared = kwargs.get("tensor_dtypes") or ()
+
+        def _declared(idx, fallback):
+            raw = declared[idx] if idx < len(declared) else None
+            raw = raw[0] if isinstance(raw, (list, tuple)) else raw
+            return str(raw) if raw is not None else fallback
+
+        api_returns = [
+            q_out_rows.to(_torch_dtype(out_dtypes[0])),
+            k_rows_before_quant.to(_torch_dtype(out_dtypes[1])),
+            v_rows_before_quant.to(_torch_dtype(out_dtypes[2])),
+        ]
+        inplace_outs = [
+            q_out_rows.to(_torch_dtype(_declared(_E2E_SLOT_Q_OUT, _dtype_name(qkv)))),
+            k_cache_out.to(
+                _torch_dtype(_declared(_E2E_SLOT_K_CACHE, _dtype_name(k_cache)))
+            ),
+            v_cache_out.to(
+                _torch_dtype(_declared(_E2E_SLOT_V_CACHE, _dtype_name(v_cache)))
+            ),
+        ]
+        if not _as_bool(is_output_qkv):
+            # 接口不产出 before-quant 三路 → 前 3 槽 SUPPRESSED;必选输出照常参与比对。
+            return [None, None, None] + inplace_outs
+        return api_returns + inplace_outs  # 返回值 3 路 + 原地必选输出 3 路
 
     def customize_inputs(*inputs, **kwargs):
         """e2e 通路:与 aclnn 同理,index 需原地改写。
@@ -1043,7 +1095,8 @@ class QkvRmsNormRopeCacheTorchSpec:
             index.copy_(new[5])
         return None
 
-    third_party = {"torch": _Compose}
+    # e2e 的 result 序是「接口返回值 + 原地槽」,三方标杆须同序(见 _ComposeE2e)。
+    third_party = {"torch": _ComposeE2e}
     tolerance = _TOL
 
 
