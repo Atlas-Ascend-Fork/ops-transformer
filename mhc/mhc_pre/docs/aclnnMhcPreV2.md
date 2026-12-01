@@ -443,7 +443,7 @@ aclnnStatus aclnnMhcPreV2(
         </tr>
         <tr>
             <td>D</td>
-            <td>D支持100000范围以内，需满足D为128对齐。</td>
+            <td>D支持1~100000范围以内，需满足D为128对齐。</td>
         </tr>
         <tr>
             <td>opImplMode</td>

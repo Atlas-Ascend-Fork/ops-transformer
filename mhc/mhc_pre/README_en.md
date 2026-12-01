@@ -176,7 +176,7 @@ English | [简体中文](./README.md)
 - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
   - The parameter `op_impl_mode` supports only the value 0.
   - n currently supports 4.
-  - D must be within 100000 and aligned to 128.
+  - D must bbe in the range of 1 to 100000 and aligned to 128.
 
 ## Calling Instructions
 
