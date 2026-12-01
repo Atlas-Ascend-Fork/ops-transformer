@@ -42,7 +42,7 @@ Output dimension constraints
     grad_bias:      [N²+2N]                    (Gradient with respect to bias)
     grad_pre_mix:   optional, same shape as pre_mix
 
-Kernel and ACLNN register through __spec__ and share _compute.
+Kernel, ACLNN and Torch V2 E2E register through __spec__ and share _compute.
 Import ml_dtypes only for NumPy bf16 conversions, allowing third_party to run remotely without the dependency installed.
 """
 
@@ -53,6 +53,8 @@ __spec__ = {
     "mhc_pre_sinkhorn_backward": "MhcPreSinkhornBackwardTestSpec",
     "aclnnMhcPreSinkhornBackward": "AclnnMhcPreSinkhornBackwardTestSpec",
     "aclnnMhcPreSinkhornBackwardV2": "AclnnMhcPreSinkhornBackwardV2TestSpec",
+    "torch.ops.cann_ops_transformer.mhc_pre_sinkhorn_backward_v2": "TorchMhcPreSinkhornBackwardV2TestSpec",
+    "cann_ops_transformer.mhc_pre_sinkhorn_backward_v2": "TorchMhcPreSinkhornBackwardV2TestSpec",
 }
 
 
@@ -219,12 +221,14 @@ def _torch_backward(
         pre_mix_t,
         grad_pre_t,
     ):
-
-        def _zeros(t):
-            return torch.zeros(t.shape, dtype=torch.float32, device=t.device)
-
-        grad_pre_mix = _zeros(pre_mix_t) if pre_mix_t is not None else None
-        return _zeros(x_t), _zeros(phi_t), _zeros(alpha_t), _zeros(bias_t), grad_pre_mix
+        grad_pre_mix = torch.zeros_like(pre_mix_t) if pre_mix_t is not None else None
+        return (
+            torch.zeros_like(x_t),
+            torch.zeros_like(phi_t),
+            torch.zeros_like(alpha_t),
+            torch.zeros_like(bias_t),
+            grad_pre_mix,
+        )
 
     if is_3d:
         x_t = x_t.unsqueeze(0)
@@ -324,7 +328,7 @@ def _compute(
     pre_mix=None,
     grad_pre=None,
 ):
-    """Analytic backward shared by Kernel and ACLNN.
+    """Analytic backward shared by Kernel, ACLNN and Torch V2 E2E.
 
     Compute in fp64 when any input is fp64; otherwise use fp32.
     grad_x follows x's dtype; other outputs retain the computation precision.
@@ -354,7 +358,7 @@ def _compute(
     )
     grad_x = grad_x.to(_torch_dtype_of(x))
     if grad_pre_mix is not None:
-        grad_pre_mix = grad_pre_mix.to(torch.float32)
+        grad_pre_mix = grad_pre_mix.to(_torch_dtype_of(pre_mix))
     return grad_x, grad_phi, grad_alpha, grad_bias, grad_pre_mix
 
 
@@ -936,4 +940,53 @@ class AclnnMhcPreSinkhornBackwardV2TestSpec:
 
     golden = aclnn_mhc_pre_sinkhorn_backward_v2_golden
     third_party = {"torch": AclnnMhcPreSinkhornBackwardV2TorchImpl}
+    tolerance = _CROSS_CHECK_TOLERANCE
+
+
+def _torch_v2_outputs(result):
+    grad_x, grad_phi, grad_alpha, grad_bias, grad_pre_mix = result
+    if grad_pre_mix is None:
+        # The dispatcher uses phi.options() for the empty fifth tensor.
+        grad_pre_mix = grad_phi.new_empty(0)
+    return grad_x, grad_phi, grad_alpha, grad_bias, grad_pre_mix
+
+
+class TorchMhcPreSinkhornBackwardV2TestSpec:
+    """The twelve required tensors match ACLNN. Torch names its keyword-only options in snake_case."""
+
+    @staticmethod
+    def golden(
+        *inputs, pre_mix=None, grad_pre=None, hc_eps=1e-6, enable_hf32=True, **kwargs
+    ):
+        result = aclnn_mhc_pre_sinkhorn_backward_v2_golden(
+            *inputs,
+            preMix=pre_mix,
+            gradPre=grad_pre,
+            hcEps=hc_eps,
+            enableHf32=enable_hf32,
+            **kwargs,
+        )
+        return _torch_v2_outputs(result)
+
+    class ThirdPartyImpl(AclnnMhcPreSinkhornBackwardV2TorchImpl):
+        def __call__(
+            self,
+            *inputs,
+            pre_mix=None,
+            grad_pre=None,
+            hc_eps=1e-6,
+            enable_hf32=True,
+            **kwargs,
+        ):
+            result = super().__call__(
+                *inputs,
+                preMix=pre_mix,
+                gradPre=grad_pre,
+                hcEps=hc_eps,
+                enableHf32=enable_hf32,
+                **kwargs,
+            )
+            return _torch_v2_outputs(result)
+
+    third_party = {"torch": ThirdPartyImpl}
     tolerance = _CROSS_CHECK_TOLERANCE

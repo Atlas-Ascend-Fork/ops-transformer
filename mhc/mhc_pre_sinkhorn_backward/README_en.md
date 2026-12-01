@@ -16,10 +16,9 @@ English | [简体中文](./README.md)
 ## Function Description
 
 - **Operator function**: `MhcPreSinkhornBackward` is the backward operator of `MhcPreSinkhorn` and computes backward gradient propagation of the Sinkhorn transformation in the mHC (Manifold-Constrained Hyper-Connections) structure.
-  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: The API uses the HF32 computation mode in the Cube.
-  - <term>Ascend 950PR&950DT products</term>: The API uses the FP32 computation mode in the Cube.
+  - Cube uses HF32 by default and uses FP32 when `enable_hf32=false`.
 
-- **Main outputs**: `gradX`, `gradPhi`, `gradAlpha`, and `gradBias`.
+- **Main outputs**: `gradX`, `gradPhi`, `gradAlpha`, `gradBias`, and `grad_pre_mix`.
 - **Forward cache dependency**: `hPre`, `hcBeforeNorm`, `invRms`, `sumOut`, and `normOut`.
 - **Computation formula**:
 
@@ -130,10 +129,31 @@ English | [简体中文](./README.md)
         <td>ND</td>
       </tr>
       <tr>
+        <td>pre_mix</td>
+        <td>Optional input</td>
+        <td>Weights used to compute h_in in the forward pass.</td>
+        <td>FLOAT32</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>grad_pre</td>
+        <td>Optional input</td>
+        <td>Gradient with respect to h_pre propagated from downstream.</td>
+        <td>FLOAT32</td>
+        <td>ND</td>
+      </tr>
+      <tr>
         <td>hcEps</td>
         <td>Attribute</td>
         <td>Numerical stability parameter. The default value is 1e-6.</td>
         <td>DOUBLE</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>enable_hf32</td>
+        <td>Attribute</td>
+        <td>Whether Cube uses HF32. The default value is true.</td>
+        <td>BOOL</td>
         <td>-</td>
       </tr>
       <tr>
@@ -164,6 +184,13 @@ English | [简体中文](./README.md)
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
+      <tr>
+        <td>grad_pre_mix</td>
+        <td>Output</td>
+        <td>Gradient with respect to pre_mix. Valid when pre_mix is provided.</td>
+        <td>FLOAT32</td>
+        <td>ND</td>
+      </tr>
     </tbody>
   </table>
 
@@ -187,7 +214,10 @@ English | [简体中文](./README.md)
   | invRms | (B,S,1) | (T,1) |
   | sumOut | (2*sk_iter_count,B,S,N) | (2*sk_iter_count,T,N) |
   | normOut | (2*sk_iter_count,B,S,N,N) | (2*sk_iter_count,T,N,N) |
+  | pre_mix | (B,S,N) | (T,N) |
+  | grad_pre | (B,S,N) | (T,N) |
   | gradX | (B,S,N,C) | (T,N,C) |
+  | grad_pre_mix | (B,S,N) | (T,N) |
 
   The shapes of phi and gradPhi are (2N+N^2, N*C) and are not affected by the dimension format.
 
@@ -203,6 +233,7 @@ English | [简体中文](./README.md)
   - The data type of gradHin must be the same as that of x. FLOAT16 and BFLOAT16 are supported.
   - The shape of gradX must be the same as that of x, and the data type must be the same as that of gradHin.
   - The shapes of gradPhi, gradAlpha, and gradBias must be the same as those of phi, alpha, and bias, respectively.
+  - Provide both pre_mix and grad_pre or omit both. When provided, each must have the same shape as hPre.
   - The data types of the other input and output tensors must be FLOAT32.
 
 ## Calling Instructions
