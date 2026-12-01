@@ -189,8 +189,8 @@ cann_ops_transformer.quant_sparse_flash_mla(
 | quant_mode | int | 必选 | 表示量化模式，当前仅支持1。1表示Q、K、V为per-tensor量化，数据类型为hifloat8。 | int32 | - | -|
 | ori_kv | tensor | 可选 | 表示原始量化KV输入，Key和Value共享同一份数据 | hifloat8 | ND | <ul><li>(b, ori_kv_s, kv_n, kv_d)</li><li>(ori_kv_t, kv_n, kv_d)</li><li>(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li></ul>|
 | cmp_kv | tensor | 可选 | 表示压缩量化KV输入，Key和Value共享同一份数据 | hifloat8 | ND | <ul><li>(b, cmp_kv_s, kv_n, kv_d)</li><li>(cmp_kv_t, kv_n, kv_d)</li><li>(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li></ul>|
-| q_descale | tensor | 可选 | q对应的量化参数 | float32 | ND | <ul><li>[1]</li></ul>|
-| ori_kv_descale | tensor | 可选 | ori_kv对应的量化参数 | float32 | ND | <ul><li>[1]</li></ul>|
+| q_descale | tensor | 可选 | q对应的量化参数，当前量化模式1必传 | float32 | ND | <ul><li>[1]</li></ul>|
+| ori_kv_descale | tensor | 可选 | ori_kv对应的量化参数，当前量化模式1必传 | float32 | ND | <ul><li>[1]</li></ul>|
 | cmp_kv_descale | tensor | 可选 | cmp_kv对应的量化参数 | float32 | ND | <ul><li>[1]</li></ul> |
 | ori_sparse_indices | tensor | 可选 | 表示原始KV topK索引，无效位置填-1 | int32 | ND | <ul><li>(q_t, kv_n, ori_kv_k)</li><li>(b, q_s, kv_n, ori_kv_k)</li></ul>|
 | cmp_sparse_indices | tensor | 可选 | 表示压缩KV topK索引，无效位置填-1 | int32 | ND | <ul><li>(q_t, kv_n, cmp_kv_k)</li><li>(b, q_s, kv_n, cmp_kv_k)</li></ul>|
@@ -231,7 +231,7 @@ cann_ops_transformer.quant_sparse_flash_mla(
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度|
 | :--- | :--- | :--- | :--- | :--- | :--- | :---|
 | attention_out | tensor | 必选 | quant_sparse_flash_mla的计算输出 | bfloat16 | ND | <ul><li>(b, q_s, q_n, q_d)</li><li>(q_t, q_n, q_d)</li></ul>|
-| softmax_lse | tensor | 可选 | 对query乘key的结果先取max得到softmax_max，query乘key的结果减去softmax_max后取exp再取sum得到softmax_sum，最后对softmax_sum取log再加上softmax_max得到的结果。 | float32 | ND | <ul><li>(b, kv_n, q_s, q_n/kv_n)</li><li>(kv_n, q_t, q_n/kv_n)</li></ul>|
+| softmax_lse | tensor | 必选 | 开启LSE时为softmax的log-sum-exp结果；关闭时为占位Tensor。 | float32 | ND | <ul><li>开启LSE且layout_q为BSND时：(b, kv_n, q_s, q_n/kv_n)</li><li>开启LSE且layout_q为TND时：(kv_n, q_t, q_n/kv_n)</li><li>直接调用且return_softmax_lse为False时：(0,)</li></ul>|
 
 ## 约束说明
 
@@ -241,8 +241,8 @@ cann_ops_transformer.quant_sparse_flash_mla(
   - ori_topk_length、cmp_topk_length分别表示ori_sparse_indices、cmp_sparse_indices实际参与计算的长度。在对应的ori_mask_mode或cmp_mask_mode为0的稀疏计算场景，有效q位置的长度值须非负；实际计算长度取该值与对应索引Tensor最后一维大小的较小值，超出索引宽度的部分不参与计算。
   - 调用quant_sparse_flash_mla_metadata时，若主算子传入ori_sparse_indices或cmp_sparse_indices，对应的ori_topk或cmp_topk须等于该索引Tensor的最后一维大小，保证分核与主算子使用相同的索引宽度。
   - cmp_residual_kv配合cmp_ratio使用，可恢复压缩前KV长度，且每个batch的值需要小于cmp_ratio。仅当cmp_mask_mode=3且cmp_ratio!=1时允许传入；当cmp_mask_mode=0或cmp_ratio=1时不允许传入。
-  - attention_out：tensor类型，公式中的输出，数据类型支持bfloat16。数据格式支持ND。限制：该输出参数的shape与入参q的shape保持一致，dtype与q一致。
-  - return_softmax_lse=False时返回shape为[1]的值为0的tensor；return_softmax_lse=True时返回float32的log-sum-exp结果。
+  - attention_out的dtype为bfloat16，数据格式为ND，shape与入参q一致。
+  - 主算子始终返回`(attention_out, softmax_lse)`。return_softmax_lse=False时不计算LSE，直接调用的第二个返回值为float32空Tensor，shape为`(0,)`。Meta形状推导使用shape为`()`的标量占位，不作为图执行的输出形状约定。
   - cu_seqlens_q、cu_seqlens_ori_kv、cu_seqlens_cmp_kv须满足首元素为0，且序列整体呈非递减排列，即任一元素不小于其前一个元素。
   - 当layout_kv为PA_BBND时，ori_kv和cmp_kv支持0轴非连续。
   <!-- npu="950" id7 -->
@@ -261,7 +261,7 @@ cann_ops_transformer.quant_sparse_flash_mla(
 |      Mask参数组      | ori_mask_mode、cmp_mask_mode、ori_win_left、ori_win_right |
 |   SeqLens参数组   | cu_seqlens_q、cu_seqlens_ori_kv、cu_seqlens_cmp_kv、seqused_q、seqused_ori_kv、seqused_cmp_kv |
 |   稀疏压缩参数组    | cmp_ratio、cmp_residual_kv、ori_sparse_indices、cmp_sparse_indices、ori_topk_length、cmp_topk_length、topk_value_mode |
-| Paged Attention参数组 | ori_block_table、cmp_block_table |
+| PagedAttention参数组 | ori_block_table、cmp_block_table |
 |   Sinks参数组   | sinks |
 |   SoftmaxLse参数组   | return_softmax_lse、softmax_lse |
 
@@ -743,7 +743,7 @@ metadata校验：
             <td>
                 <ul>
                     <li>data_type支持int32</li>
-                    <li>表示cmp_kv相对于压缩前KV长度的压缩倍率，需大于0</li>
+                    <li>表示cmp_kv相对于压缩前KV长度的压缩倍率，取值范围为1-128</li>
                     <li>默认值为1</li>
                 </ul>
             </td>
@@ -892,7 +892,7 @@ metadata校验：
     </tbody>
 </table>
 
-#### Paged Attention参数组
+#### PagedAttention参数组
 
 当layout_kv为PA_BBND时，开启PagedAttention。
 <table style="undefined;table-layout: fixed; width:1625px">
@@ -919,7 +919,7 @@ metadata校验：
                 <ul>
                     <li>dtype仅支持int32</li>
                     <li>shape为(b, ceil(ori_kv_s_max/ori_kv_block_size))</li>
-                    <li>值只能为正整数</li>
+                    <li>有效块号为对应KV缓存中从0开始的物理块索引</li>
                 </ul>
             </td>
             <td>可选</td>
@@ -936,8 +936,8 @@ metadata校验：
             <td>
                 <ul>
                     <li>dtype仅支持int32</li>
-                    <li>shape为(b, cmp_kv_s_max/cmp_kv_block_size)</li>
-                    <li>值只能为正整数</li>
+                    <li>shape为(b, ceil(cmp_kv_s_max/cmp_kv_block_size))</li>
+                    <li>有效块号为对应KV缓存中从0开始的物理块索引</li>
                 </ul>
             </td>
             <td>
@@ -1017,14 +1017,14 @@ metadata校验：
             <td>
                 <ul>
                     <li>data_type仅支持bool</li>
-                    <li>true代表开启softmax_lse，false代表关闭softmax_lse</li>
+                    <li>True代表计算LSE，False代表不计算LSE；两种情况均返回softmax_lse</li>
                 </ul>
             </td>
-            <td>可选，默认值为false</td>
+            <td>可选，默认值为False</td>
             <td rowspan="2">
                 <ul>
-                     <li>当return_softmax_lse为false时，输出shape为[1]的值为0的tensor</li>
-                    <li>当return_softmax_lse为true时，softmax_lse的shape与layout_q的关系如下：<ul><li>layout_q为BSND时，softmax_lse的shape为(b, kv_n, q_s, q_n/kv_n)</li><li>layout_q为TND时，softmax_lse的shape为(kv_n, q_t, q_n/kv_n)</li></ul></li>
+                    <li>当return_softmax_lse为False时，不计算LSE；直接调用返回shape为(0,)的float32空Tensor</li>
+                    <li>当return_softmax_lse为True时，softmax_lse的shape与layout_q的关系如下：<ul><li>layout_q为BSND时，softmax_lse的shape为(b, kv_n, q_s, q_n/kv_n)</li><li>layout_q为TND时，softmax_lse的shape为(kv_n, q_t, q_n/kv_n)</li></ul></li>
                 </ul>
             </td>
             <td>无</td>
@@ -1257,6 +1257,8 @@ torch.npu.synchronize()
 
 ### CSA、TND输入
 
+本例在TND布局下为压缩KV生成受因果范围限制的TopK索引，先计算分核信息，再通过图模式调用主算子。示例只读取形状为(16, 64, 512)的BFLOAT16注意力输出。
+
 ```python
 import torch
 import torch_npu
@@ -1320,6 +1322,7 @@ K = 512
 quant_mode = 1
 cmp_ratio = 128
 
+# 按batch构造Q和原始KV长度；压缩KV长度为原始长度整除压缩倍率。
 q_seqlens = [S1] * B
 ori_kv_seqlens = [S2] * B
 
@@ -1336,6 +1339,7 @@ seqused_ori_kv = torch.tensor(ori_kv_seqlens, dtype=torch.int32, device="npu")
 seqused_cmp_kv = torch.tensor([s // cmp_ratio for s in ori_kv_seqlens], dtype=torch.int32, device="npu")
 cmp_residual_kv = torch.tensor([s % cmp_ratio for s in ori_kv_seqlens], dtype=torch.int32, device="npu")
 
+# 按TND形状构造HIFLOAT8输入的字节存储，反量化系数按tensor传入。
 q = torch.full((total_q, N1, Dq), 8, dtype=qDtype, device="npu") # uint8的8 等于hifloat8的1.0
 ori_kv = torch.full((total_ori_kv, N2, Dkv), 8, dtype=kvDtype, device="npu")
 cmp_kv = torch.full((total_cmp_kv, N2, Dkv), 8, dtype=kvDtype, device="npu")
@@ -1343,6 +1347,7 @@ q_descale = torch.tensor([2.0], dtype=torch.float32, device="npu")
 ori_kv_descale = torch.tensor([2.0], dtype=torch.float32, device="npu")
 cmp_kv_descale = torch.tensor([2.0], dtype=torch.float32, device="npu")
 
+# TopK索引的三个维度依次为Q token总数、KV头数、索引宽度；未填入有效索引的位置保留-1。
 cmp_sparse_indices = torch.full((total_q, N2, K), fill_value=-1, dtype=torch.int32, device="npu")
 for i_B in range(B):
     cur_act_q = seqused_q[i_B].item()
@@ -1350,6 +1355,7 @@ for i_B in range(B):
     cur_ori_kv = seqused_ori_kv[i_B].item()
     for i_N2 in range(N2):
         for i_S1 in range(cur_act_q):
+            # 只从当前Q位置可见的压缩KV范围内抽取不重复的序列索引。
             cur_valid_s2_max = math.floor((cur_ori_kv - cur_act_q + i_S1 + 1) / cmp_ratio)
             valid_blocks_max = max(0, cur_valid_s2_max)
             block_indices = torch.randperm(valid_blocks_max, device="npu").to(torch.int32)
@@ -1361,6 +1367,7 @@ sinks = torch.zeros(N1, dtype=torch.float32, device="npu")
 layout_q = "TND"
 layout_kv = "TND"
 
+# Metadata和主算子使用同一组布局、序列长度、压缩倍率和掩码。
 print("quant_sparse_flash_mla_metadata...")
 metadata = torch.ops.cann_ops_transformer.quant_sparse_flash_mla_metadata(
     num_heads_q = N1,
