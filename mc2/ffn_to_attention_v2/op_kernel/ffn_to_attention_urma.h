@@ -255,6 +255,21 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::I
         tpipe_->InitBuffer(rankTableBuf_,
                            Ceil(static_cast<uint64_t>(axisA_) * sizeof(int32_t), URMA_UB_ALIGN) * URMA_UB_ALIGN);
     }
+
+    // Win区OOM检测适配，注册本卡实际访问的合法地址范围：
+    // 1. payload区（独立device buffer，非kernel入参，框架不自动登记）
+    // 2. 通信window（epHcclBuffer_）
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    if (mc2Context_->payloadBufferAddr != 0U && mc2Context_->payloadBufferSize > 0U) {
+        OOMCheckAddrRange<uint8_t>((GM_ADDR)mc2Context_->payloadBufferAddr, mc2Context_->payloadBufferSize);
+    }
+    if (worldSize_ > 0U) {
+        const uint64_t winSize = tilingData->ffnToAttentionV2Info.cclBufferSize;
+        for (uint32_t curRankId = 0; curRankId < worldSize_; ++curRankId) {
+            OOMCheckAddrRange<uint8_t>((GM_ADDR)mc2Context_->epHcclBuffer_[curRankId], winSize);
+        }
+    }
+#endif
 }
 
 template <TemplateFFNToAttentionUrmaTypeClass>
