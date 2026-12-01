@@ -1,8 +1,6 @@
 # MhcPreSinkhorn
 
-English | [简体中文](./README.md)
-
-## Product Support
+## Applicable Products
 
 | Product                                                     | Supported |
 | :------------------------------------------------------- | :------: |
@@ -13,9 +11,9 @@ English | [简体中文](./README.md)
 | <term>Atlas inference products</term>                          |    ×    |
 | <term>Atlas training products</term>                          |    ×    |
 
-## Function Description
+## Description
 
-- **Operator function**: The operator obtains the $\mathbf{H}'_{\text{res}}$ and $\mathbf{H}_{\text{post}}$ projection matrices of the hidden layer in the MHC architecture and the input matrix $\mathbf{h}_{\text{in}}$ of the Attention or MLP layer through a series of computations. It performs the Sinkhorn iterative normalization transformation on the $\mathbf{H}'_{\text{res}}$ matrix to obtain the doubly stochastic matrix $\mathbf{H}_{\text{res}}$. The operator can output intermediate computation results for backward gradient computation, including the $\mathbf{H^{pre}_l}$ matrix after the sigmoid computation, the result of the matrix multiplication between $\vec{x^{'}_{l}}$ and $\mathbf{\varphi}$, the RmsNorm result of input x $\mathbf{\vec{x^{'}_{l}}}$, the intermediate normalization result $\mathbf{normOut}$ and the summation result $\mathbf{sumOut}$ generated during the iteration. The operator uses the HF32 computation mode in the Cube.
+- **Operator function**: The operator computes the projection matrices $\mathbf{H}'_{\text{res}}$ and $\mathbf{H}_{\text{post}}$ for the hidden layer in the MHC architecture. It also computes the input matrix $\mathbf{h}_{\text{in}}$ for the Attention or MLP layer. It applies Sinkhorn iterative normalization to $\mathbf{H}'_{\text{res}}$ to obtain the doubly stochastic matrix $\mathbf{H}_{\text{res}}$. The operator supports intermediate outputs for backward gradient computation. These include the post-sigmoid matrix $\mathbf{H^{pre}_l}$, the matrix product of $\vec{x^{'}_{l}}$ and $\mathbf{\varphi}$, and the RmsNorm result $\mathbf{\vec{x^{'}_{l}}}$ of input x. They also include the intermediate normalization result $\mathbf{normOut}$ and the summation result $\mathbf{sumOut}$ from the iterations. The optional input `premix` replaces $\mathbf{H^{pre}_l}$ as the weighting coefficients for $\mathbf{h}_{\text{in}}$ and usually contains the previous layer's h_pre output. When `premix` is provided, even if `need_backward` is false, the operator outputs valid `h_pre` values. The Cube uses HF32 computation by default. The optional attribute `enable_hf32` controls this mode only on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> (false selects FP32). This attribute has no effect on <term>Ascend 950PR&950DT products</term>.
 
 - **Computation formula**:
 
@@ -31,7 +29,13 @@ English | [简体中文](./README.md)
   \end{aligned}
   $$
 
-  - With $\mathbf{H^{res}_l}$ as the input, the Sinkhorn transformation performs $\mathbf{numIters}$ iterations in total. During the iterations, the intermediate normalization result $\mathbf{normOut}[k]$ and the summation result $\mathbf{sumOut}[k]$ are generated. Finally, the $\mathbf{normOut}$ of the last iteration is output as the transformation result.
+  When the optional input `premix` is provided, `premix` replaces the weighting coefficients for $\mathbf{h}_{\text{in}}$ (the remaining formulas are unchanged):
+
+  $$
+  h_{in} =\vec{x_{l}}{premix}_{l}
+  $$
+
+  - With $\mathbf{H^{res}_l}$ as the input, the Sinkhorn transformation performs $\mathbf{num\_iters}$ iterations in total. During the iterations, the intermediate normalization result $\mathbf{normOut}[k]$ and the summation result $\mathbf{sumOut}[k]$ are generated. Finally, the $\mathbf{normOut}$ of the last iteration is output as the transformation result.
 
     The first iteration (initialization):
 
@@ -64,7 +68,7 @@ English | [简体中文](./README.md)
   \mathbf{sumOut}[2 \times \mathbf{num\_iters} - 1]
   $$
 
-## Parameter Description
+## Parameters
 
   <table style="table-layout: auto; width: 100%">
     <thead>
@@ -106,93 +110,107 @@ English | [简体中文](./README.md)
         <td>ND</td>
       </tr>
       <tr>
-        <td>hcMult</td>
+        <td>premix</td>
+        <td>Optional input</td>
+        <td>premix weighting coefficients, usually the previous layer's h_pre output. When provided, premix replaces the internally computed h_pre for the weighted reduction that produces h_in. Otherwise, the behavior matches the API without premix. Its shape must match x.shape[:-1].</td>
+        <td>FLOAT32</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>hc_mult</td>
         <td>Optional attribute</td>
         <td>Number of residual streams, that is, the size of the HC dimension. Currently, only 4 is supported.</td>
         <td>INT32</td>
         <td>-</td>
       </tr>
       <tr>
-        <td>numIters</td>
+        <td>num_iters</td>
         <td>Optional attribute</td>
         <td>Number of iterations of the Sinkhorn algorithm. Currently, only 20 is supported.</td>
         <td>INT32</td>
         <td>-</td>
       </tr>
       <tr>
-        <td>hcEps</td>
+        <td>hc_eps</td>
         <td>Optional attribute</td>
         <td>eps parameter added after the sigmoid of h_pre.</td>
-        <td>DOUBLE</td>
+        <td>FLOAT32</td>
         <td>-</td>
       </tr>
       <tr>
-        <td>normEps</td>
+        <td>norm_eps</td>
         <td>Optional attribute</td>
         <td>Parameter that prevents division by zero in RmsNorm.</td>
-        <td>DOUBLE</td>
+        <td>FLOAT32</td>
         <td>-</td>
       </tr>
       <tr>
-        <td>needBackward</td>
+        <td>need_backward</td>
         <td>Optional attribute</td>
-        <td>Whether to output additional attributes.</td>
+        <td>Whether to output intermediate results required for backward computation.</td>
         <td>BOOL</td>
         <td>-</td>
       </tr>
       <tr>
-        <td>hIn</td>
+        <td>enable_hf32</td>
+        <td>Optional attribute</td>
+        <td>Cube computation precision mode. True selects HF32 mode (the default), and false selects FP32 mode.</td>
+        <td>BOOL</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>hin</td>
         <td>Output</td>
         <td>The output h_in is used as the input of the Attention/MLP layer. The data type is the same as that of input x.</td>
         <td>BFLOAT16, FLOAT16</td>
         <td>ND</td>
       </tr>
       <tr>
-        <td>hPost</td>
+        <td>h_post</td>
         <td>Output</td>
         <td>Output h_post transformation matrix of mHC.</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
-        <td>hRes</td>
+        <td>h_res</td>
         <td>Output</td>
         <td>Output h_res transformation matrix of mHC.</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
-        <td>hPre</td>
+        <td>h_pre</td>
         <td>Output</td>
-        <td>Output when backward computation is required: the hPre matrix after the sigmoid computation. If needBackward is false, the output is invalid.</td>
+        <td>The h_pre matrix after the sigmoid computation. The output contains valid values when need_backward is true or premix is provided. When need_backward is false and premix is absent, the output is empty and its contents are invalid.</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
-        <td>hcBeforeNorm</td>
+        <td>hc_before_norm</td>
         <td>Output</td>
-        <td>Output when backward computation is required: the result of the matrix multiplication between x and phi. If needBackward is false, the output is invalid.</td>
+        <td>The result of the matrix multiplication between x and phi. The output contains valid values when need_backward is true. When need_backward is false, the output is empty and its contents are invalid.</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
-        <td>invRms</td>
+        <td>inv_rms</td>
         <td>Output</td>
-        <td>Output when backward computation is required: 1/r computed by RmsNorm. If needBackward is false, the output is invalid.</td>
+        <td>The value 1/r computed by RmsNorm. The output contains valid values when need_backward is true. When need_backward is false, the output is empty and its contents are invalid.</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
-        <td>sumOut</td>
+        <td>sum_out</td>
         <td>Output</td>
-        <td>Output when backward computation is required: the colSum/rowSum result of each iteration. If needBackward is false, the output is invalid.</td>
+        <td>The colSum/rowSum result of each iteration. The output contains valid values when need_backward is true. When need_backward is false, the output is empty and its contents are invalid.</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
-        <td>normOut</td>
+        <td>norm_out</td>
         <td>Output</td>
-        <td>Output when backward computation is required: the comb result after each colSum/rowSum iteration. If needBackward is false, the output is invalid.</td>
+        <td>The comb result after each colSum/rowSum iteration. The output contains valid values when need_backward is true. When need_backward is false, the output is empty and its contents are invalid.</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
@@ -201,8 +219,8 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-- Currently, n supports 4.
-- Currently, numIters supports only 20.
+- Currently, hc_mult (n) supports 4.
+- Currently, num_iters supports only 20.
 
 - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
   - Input x supports only the 4D BSND format, with the shape (bs, seq_len, n, c).
@@ -212,11 +230,13 @@ English | [简体中文](./README.md)
   - In the TND format, t indicates the cumulative sum of the sequence lengths of all batches.
   - The last dimension c of input x must be aligned to 128, and its value range is [1, 100000].
   - The data range of input phi is limited to $\pm \frac{1}{\sqrt{nc}}$, and eps is limited to 1e-6. This range provides good numerical stability.
+  - The enable_hf32 attribute has no effect. The Cube uses HF32 computation by default.
 
 ## Calling Instructions
 
 | Calling Method      | Calling Sample                 | Description                                                         |
 |--------------|-------------------------|--------------------------------------------------------------|
 | aclnn API | [test_aclnn_mhc_pre_sinkhorn](examples/test_aclnn_mhc_pre_sinkhorn.cpp) | Calls the MhcPreSinkhorn operator through the [aclnnMhcPreSinkhorn](docs/aclnnMhcPreSinkhorn_en.md) API. |
-| aclnn API | [test_aclnn_mhc_pre_sinkhorn_v2](examples/test_aclnn_mhc_pre_sinkhorn_v2.cpp) | Calls the MhcPreSinkhorn operator through the aclnnMhcPreSinkhornV2 API. |
+| aclnn API | [test_aclnn_mhc_pre_sinkhorn_v2](examples/test_aclnn_mhc_pre_sinkhorn_v2.cpp) | Calls the MhcPreSinkhorn operator through the [aclnnMhcPreSinkhornV2](docs/aclnnMhcPreSinkhornV2_en.md) API. |
+| Graph mode | [test_geir_mhc_pre_sinkhorn](examples/test_geir_mhc_pre_sinkhorn.cpp) | Calls the MhcPreSinkhorn operator by building a graph using the [operator IR](op_graph/mhc_pre_sinkhorn_proto.h). |
 | PyTorch API | - | Calls the MhcPreSinkhorn operator through the [cann_ops_transformer.mhc_pre_sinkhorn](docs/torchapi_mhc_pre_sinkhorn_en.md) API. |
