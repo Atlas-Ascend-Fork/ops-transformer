@@ -57,7 +57,9 @@ Default: "0". The block_size only supports 0 in current version.
 coefficient. \n Default: "0". Reserved attribute. The block_size only supports 549764202624 in the per_block scenario.
 The block_size only supports 0 in the other scenario. \n
 * @li is_gather_out: A bool. If True, output gather_out matrix. Default: "true".
-* @li is_amax_out: A bool. If True, output amax matrix. Default: "false".
+* @li is_amax_out: A bool. Reserved attribute. In the current version, no actual amax value is output. When x1 is
+fp16/bf16, amaxOut only supports nullptr; for other input dtypes (quantization scenarios), amaxOut supports nullptr
+or an empty tensor. Default: "false".
 * @li y_dtype: An int. Type of the matmul output. Default: "0". \n
 *
 * @par Outputs:
@@ -66,7 +68,9 @@ example (M*rank_size, N).
 * @li gather_out: A matrix tensor. All data returned from communication. The type of gather_out is consistent with that
 of x1. The type support float16, bfloat16, float8_e4m3fn, float8_e5m2, hifloat8, float4_e2m1. The format support ND.
 * @li amax_out: A matrix tensor. Maximum value of output matrix. The type support float32. The format support ND. The
-amax_out is 1 dimension and only one element, for example (1,). The amax_out only support nullptr in current version. \n
+amax_out is 1 dimension and only one element, for example (1,). In the current version, no actual amax value is
+output. When x1 is fp16/bf16, only nullptr is supported; for other input dtypes (quantization scenarios), nullptr or
+an empty tensor is supported. \n
 * @li comm_mode: A string. Communication mode. Default: "ai_cpu". The comm_mode only supports "ccu" , "ai_cpu" or "aiv"
 in current version. \n
 */

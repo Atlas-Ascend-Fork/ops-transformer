@@ -105,7 +105,7 @@ aclnnStatus aclnnAllGatherMatmul(
         <td>x2</td>
         <td>Input</td>
         <td>Corresponds to x2 in the formula.</td>
-        <td><ul><li>Supports empty tensors.</li><li>The data type must be the same as x1.</li><li>The current version supports only 2D inputs, in both transposed and non-transposed use cases.</li><li>Only non-contiguous tensors with two axes transposed are supported; <a href="../../../docs/en/context/non_contiguous_tensor.md">[non-contiguous tensors]</a> in other use cases are not supported.</li></ul></td>
+        <td><ul><li>Supports empty tensors.</li><li>The data type must be the same as x1.</li><li>The current version supports only 2D inputs with shape (k, n), in both transposed and non-transposed use cases. In the transposed use case, x2 is expressed as a non-contiguous tensor with both axes transposed, whose storage is (n, k) contiguous and whose view shape is still (k, n).</li><li>Only non-contiguous tensors with two axes transposed are supported; <a href="../../../docs/en/context/non_contiguous_tensor.md">[non-contiguous tensors]</a> in other use cases are not supported.</li></ul></td>
         <td>FLOAT16, BFLOAT16</td>
         <td>ND</td>
         <td>2</td>

@@ -255,6 +255,8 @@ int main(int argc, char* argv[])
         char saved_[256] = {0};
     };
 
+    // 说明：本示例通过HcclCommInitAll自行创建通信域，此处设置环境变量仅用于确认建域时为CCU调度模式；
+    // 算子自身不依赖该环境变量（ccu通信引擎由算子tiling直接下发）。
     EnvGuard envGuard("HCCL_OP_EXPANSION_MODE", "CCU_SCHED", strcmp(COMM_MODE, "ccu") == 0);
 
     int ret = aclInit(nullptr);

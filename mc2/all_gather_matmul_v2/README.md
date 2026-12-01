@@ -55,7 +55,7 @@
         gatherOut=AllGather(x1)
         $$
 
-    - 情形4：如果x1和x2数据类型为FLOAT8_E4M3FN/FLOAT8_E5M2/FLOAT4_E2M1的mx量化场景，x1为(m, k)、x2非转置场景下为(k, n)，转置场景下为(n, k)，且x1Scale为(m, ceilDiv(k, 64), 2)、x2Scale非转置场景时(ceilDiv(k, 64), n, 2)，转置场景为(n, ceilDiv(k, 64), 2)，入参x1和x1Scale进行AllGather后，对x1、x2进行MatMul计算，然后进行dequant操作；
+    - 情形4：如果x1和x2数据类型为FLOAT8_E4M3FN/FLOAT8_E5M2/FLOAT4_E2M1的mx量化场景，x1为(m, k)、x2为(k, n)，转置场景下x2通过存储(n, k)连续、视图shape仍为(k, n)的两轴转置非连续Tensor表达，且x1Scale为(m, ceilDiv(k, 64), 2)、x2Scale非转置场景时(ceilDiv(k, 64), n, 2)，转置场景为(n, ceilDiv(k, 64), 2)，入参x1和x1Scale进行AllGather后，对x1、x2进行MatMul计算，然后进行dequant操作；
 
         $$
         output=\sum_{0}^{\left \lfloor \frac{k}{blockSize=32} \right \rfloor} (AllGather(x1)_{pr}@x2_{rq}*(AllGather(x1Scale)_{pr}*x2Scale_{rq}))
@@ -142,7 +142,7 @@
     <tr>
         <td>amaxOut </td>
         <td>可选输出</td>
-        <td>MM计算的最大值结果，即公式中的amaxOut。</td>
+        <td>MM计算的最大值结果，即公式中的amaxOut。当前版本不返回实际amax值；x1为FLOAT16/BFLOAT16时仅支持传入nullptr，其余输入类型（FP8/HIFLOAT8/FLOAT4等量化场景）支持传入nullptr或空Tensor。</td>
         <td>FLOAT</td>
         <td>ND</td>
     </tr>
