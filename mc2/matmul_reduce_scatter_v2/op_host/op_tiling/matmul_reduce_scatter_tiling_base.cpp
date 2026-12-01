@@ -57,7 +57,7 @@ constexpr uint64_t FIT_BALANCE_RANK_SIZE_8 = 8;
 constexpr double MXFP4_COMPUTES_PER_CYCLE_960DT = 16384;
 constexpr double MXFP8_COMPUTES_PER_CYCLE_960DT = 8192;
 const std::set<int> SUPPORT_RANK_SIZE{2, 4, 8, 16, 32, 64};
-const std::set<std::string> SUPPORT_COMM_MODE_A5{"ai_cpu", "ccu", "ccu_peer_only"};
+const std::set<std::string> SUPPORT_COMM_MODE_A5{"ai_cpu", "ccu"};
 
 uint32_t MatmulReduceScatterTilingBase::ReduceScatterSpliteM(mc2tiling::TilingArgs& args, uint32_t maxTileCnt) const
 {
