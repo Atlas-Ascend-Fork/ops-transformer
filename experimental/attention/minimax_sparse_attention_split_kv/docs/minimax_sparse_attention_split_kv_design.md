@@ -509,7 +509,7 @@ Phase 2 必须全在 Vector 侧完成，不再触发 Cube 计算。
 
 ## 8. CPU Golden 参考实现
 
-`tests/test_minimax_sparse_attention_split_kv_golden.py` 与 kernel **任务划分、CSR 消费、MSA coord 步进、causal 规则、Phase2 combine** 对齐：
+[tests/test_minimax_sparse_attention_split_kv_golden.py](../tests/test_minimax_sparse_attention_split_kv_golden.py) 与 kernel **任务划分、CSR 消费、MSA coord 步进、causal 规则、Phase2 combine** 对齐：
 
 | 项 | Kernel | CPU Golden |
 | --- | --- | --- |
