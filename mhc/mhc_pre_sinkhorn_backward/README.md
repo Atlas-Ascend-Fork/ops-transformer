@@ -14,10 +14,9 @@
 ## 功能说明
 
 - **算子功能**：`MhcPreSinkhornBackward`是`MhcPreSinkhorn`的反向算子，用于计算mHC（Manifold-Constrained Hyper-Connections）结构中Sinkhorn变换的反向梯度传播。
-  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：该接口在Cube中使用的计算模式为HF32。
-  - <term>Ascend 950PR&950DT系列产品</term>：该接口在Cube中使用的计算模式为FP32。
+  - Cube默认使用HF32计算，设置`enable_hf32=false`时使用FP32。
 
-- **主要输出**：`gradX`、`gradPhi`、`gradAlpha`、`gradBias`。
+- **主要输出**：`gradX`、`gradPhi`、`gradAlpha`、`gradBias`，以及`grad_pre_mix`。
 - **前向缓存依赖**：`hPre`、`hcBeforeNorm`、`invRms`、`sumOut`、`normOut`。
 - **计算公式**：
 
@@ -128,10 +127,31 @@
         <td>ND</td>
       </tr>
       <tr>
+        <td>pre_mix</td>
+        <td>可选输入</td>
+        <td>前向计算h_in时使用的加权系数。</td>
+        <td>FLOAT32</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>grad_pre</td>
+        <td>可选输入</td>
+        <td>下游传回的h_pre梯度。</td>
+        <td>FLOAT32</td>
+        <td>ND</td>
+      </tr>
+      <tr>
         <td>hcEps</td>
         <td>属性</td>
         <td>数值稳定性参数，默认值1e-6。</td>
         <td>DOUBLE</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>enable_hf32</td>
+        <td>属性</td>
+        <td>是否启用Cube的HF32计算模式，默认值为true。</td>
+        <td>BOOL</td>
         <td>-</td>
       </tr>
       <tr>
@@ -162,6 +182,13 @@
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
+      <tr>
+        <td>grad_pre_mix</td>
+        <td>输出</td>
+        <td>pre_mix的梯度，传入pre_mix时有效。</td>
+        <td>FLOAT32</td>
+        <td>ND</td>
+      </tr>
     </tbody>
   </table>
 
@@ -185,7 +212,10 @@
   | invRms | (B,S,1) | (T,1) |
   | sumOut | (2*sk_iter_count,B,S,N) | (2*sk_iter_count,T,N) |
   | normOut | (2*sk_iter_count,B,S,N,N) | (2*sk_iter_count,T,N,N) |
+  | pre_mix | (B,S,N) | (T,N) |
+  | grad_pre | (B,S,N) | (T,N) |
   | gradX | (B,S,N,C) | (T,N,C) |
+  | grad_pre_mix | (B,S,N) | (T,N) |
 
   phi和gradPhi的shape记为（2N+N^2，N*C），不受维度格式影响。
 
@@ -201,6 +231,7 @@
   - gradHin与x的数据类型须保持一致，支持FLOAT16、BFLOAT16。
   - gradX的shape须与x保持一致，数据类型须与gradHin保持一致。
   - gradPhi、gradAlpha、gradBias的shape须分别与phi、alpha、bias保持一致。
+  - pre_mix与grad_pre须同时传入或同时省略。传入时，二者的shape须与hPre一致。
   - 其余输入、输出tensor的数据类型须为FLOAT32。
 
 ## 调用说明
