@@ -161,6 +161,15 @@ aclnnStatus aclnnTextGatedResidualGetWorkspaceSize(const aclTensor* x, const acl
                        "gamma must be FLOAT32.");
         }
     }
+    if (useCombine) {
+        CHECK_COND(injectOptional != nullptr, ACLNN_ERR_PARAM_NULLPTR, "inject is required when w_gate is provided.");
+        CHECK_COND(injectOptional->GetDataType() == x->GetDataType() &&
+                       injectOptional->GetViewShape().GetDimNum() == HC_ACTIVATION_RANK &&
+                       injectOptional->GetViewShape().GetDim(0) == x->GetViewShape().GetDim(0) &&
+                       injectOptional->GetViewShape().GetDim(1) == x->GetViewShape().GetDim(1) &&
+                       injectOptional->GetViewShape().GetDim(HC_FEATURE_DIM) == channels,
+                   ACLNN_ERR_PARAM_INVALID, "inject must match x dtype and shape [B,S,C].");
+    }
     if (x->GetViewShape().GetDim(0) == 0) {
         auto uniqueExecutor = CREATE_EXECUTOR();
         CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
@@ -176,15 +185,6 @@ aclnnStatus aclnnTextGatedResidualGetWorkspaceSize(const aclTensor* x, const acl
         return ACLNN_SUCCESS;
     }
     CHECK_COND(mixed != nullptr, ACLNN_ERR_PARAM_NULLPTR, "mixed must not be nullptr.");
-    if (useCombine) {
-        CHECK_COND(injectOptional != nullptr, ACLNN_ERR_PARAM_NULLPTR, "inject is required when w_gate is provided.");
-        CHECK_COND(injectOptional->GetDataType() == x->GetDataType() &&
-                       injectOptional->GetViewShape().GetDimNum() == HC_ACTIVATION_RANK &&
-                       injectOptional->GetViewShape().GetDim(0) == x->GetViewShape().GetDim(0) &&
-                       injectOptional->GetViewShape().GetDim(1) == x->GetViewShape().GetDim(1) &&
-                       injectOptional->GetViewShape().GetDim(HC_FEATURE_DIM) == channels,
-                   ACLNN_ERR_PARAM_INVALID, "inject must match x dtype and shape [B,S,C].");
-    }
 
     const auto& xShape = x->GetViewShape();
     const int64_t m = xShape.GetDim(0) * xShape.GetDim(1);
