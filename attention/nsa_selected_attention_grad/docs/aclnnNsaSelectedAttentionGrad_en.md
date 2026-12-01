@@ -442,6 +442,7 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
   - selectedBlockSize supports ≤ 128 and must be an integer multiple of 16.
   - selectedBlockCount: Supported range is [1-128]. The total selected size `selectedBlockCount * selectedBlockSize` < 128*64(8K)
   - When Layout is TND, S2 of each batch must be greater than the total selected size `selectedBlockCount * selectedBlockSize`.
+  - When sparseMode=2 (left-up causal) and `s1Index + 1 < selectedBlockCount * selectedBlockSize` (i.e. `S1` does not exceed the total selected length), the backward operator attends densely and causally to the physical prefix `key[0..s1Index]` instead of gathering blocks by `topkIndices` (dq is independent of `topkIndices`, while dk/dv are still written back to physical blocks by `topkIndices`). Therefore `topkIndices` must be filled in block order as `[0,1,2,...,selectedBlockCount-1]`, i.e. the i-th entry equals i (`topkIndices[t][n][i] == i`), with no duplicated, reversed or skipped blocks. This restriction does not apply to sparseMode=0.
 - Constraints on the shape of the softmaxMax and softmaxSum parameters: [T1, N1, 8].
 - Constraints on the shape of the topkIndices parameter: [T1, N2, selectedBlockCount].
 
