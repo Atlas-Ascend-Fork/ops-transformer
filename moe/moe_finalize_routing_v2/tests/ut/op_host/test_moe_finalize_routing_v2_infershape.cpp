@@ -325,6 +325,92 @@ TEST_F(MoeFinalizeRoutingV2Proto, moe_finalize_routing_v2_infershape_mode3)
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
+// MXFP8 infershape regression: dynamic/unknown dims (-1) for 3D droppad must be
+// accepted, not rejected as E*C overflow. Covers the OP_CHECK_IF at L421 where
+// dim0 > 0 && dim1 > 0 distinguishes "unknown dims" from "real overflow".
+// Mode 3 (drop pad, row), E=4, C=5, H=128, R=E*C=20, k=1, N=10.
+TEST_F(MoeFinalizeRoutingV2Proto, moe_finalize_routing_v2_infershape_mx8_mode3)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "MoeFinalizeRoutingV2",
+        {
+            {{{4, 5, 128}, {4, 5, 128}}, ge::DT_FLOAT8_E5M2, ge::FORMAT_ND},
+            {{{10}, {10}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{20, 4}, {20, 4}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND},
+        },
+        {
+            {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},
+        },
+        DropPadModeAttr(3));
+    std::vector<std::vector<int64_t>> expectOutputShape = {{10, 128}};
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+// Exercise the unknown-dims path of the mode 3 branch: dim0 or dim1 is -1,
+// making rows = UNKNOWN_DIM_VALUE_ (-1). The scale's R matches at -1.
+// Output stays (10, 128) since it only depends on indexCount/k and H,
+// not on E or C.
+TEST_F(MoeFinalizeRoutingV2Proto, moe_finalize_routing_v2_infershape_mx8_mode3_e_unknown)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "MoeFinalizeRoutingV2",
+        {
+            {{{-1, 5, 128}, {-1, 5, 128}}, ge::DT_FLOAT8_E5M2, ge::FORMAT_ND},
+            {{{10}, {10}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{-1, 4}, {-1, 4}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND},
+        },
+        {
+            {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},
+        },
+        DropPadModeAttr(3));
+    std::vector<std::vector<int64_t>> expectOutputShape = {{10, 128}};
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+TEST_F(MoeFinalizeRoutingV2Proto, moe_finalize_routing_v2_infershape_mx8_mode3_c_unknown)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "MoeFinalizeRoutingV2",
+        {
+            {{{4, -1, 128}, {4, -1, 128}}, ge::DT_FLOAT8_E5M2, ge::FORMAT_ND},
+            {{{10}, {10}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND},
+            {{{-1, 4}, {-1, 4}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND},
+        },
+        {
+            {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},
+        },
+        DropPadModeAttr(3));
+    std::vector<std::vector<int64_t>> expectOutputShape = {{10, 128}};
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
 TEST_F(MoeFinalizeRoutingV2Proto, moe_finalize_routing_v2_unknown_row_idx)
 {
     gert::InfershapeContextPara infershapeContextPara("MoeFinalizeRoutingV2",
