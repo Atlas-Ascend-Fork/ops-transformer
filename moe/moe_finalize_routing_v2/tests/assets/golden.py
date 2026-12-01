@@ -21,6 +21,28 @@ __spec__ = {
 }
 
 
+def _tensor_numel(t):
+    """Element count for both torch.Tensor (numel method) and numpy.ndarray (size property)."""
+    if hasattr(t, "numel"):
+        return t.numel()
+    return t.size
+
+
+def _to_byte_tensor(value):
+    """Convert FP4/FP8/E8M0 payloads to a uint8 Torch tensor.
+
+    Native torch.float4/float8/float8_e8m0 tensors have no NumPy equivalent
+    and cannot pass through numpy.ascontiguousarray; reinterpret their bytes
+    via view(torch.uint8) instead. NumPy payloads keep the existing byte-view
+    path so the close-mode (NumPy) golden is unchanged.
+    """
+    import torch
+
+    if isinstance(value, torch.Tensor):
+        return value.detach().contiguous().view(torch.uint8)
+    return torch.from_numpy(numpy.ascontiguousarray(value).view(numpy.uint8))
+
+
 def _to_numpy(value):
     if hasattr(value, "cpu") and hasattr(value, "numpy"):
         value = value.detach().cpu()
@@ -118,7 +140,8 @@ class _MoeFinalizeRoutingV2TorchImpl:
         zero_expert_range = zero_expert_range or []
         copy_expert_range = copy_expert_range or []
         constant_expert_range = constant_expert_range or []
-        if str(expanded_x.dtype) == "float4_e2m1":
+        _ex_dtype = str(expanded_x.dtype).replace("torch.", "")
+        if _ex_dtype == "float4_e2m1":
             return self._mxfp4(
                 expanded_x,
                 expanded_row_idx,
@@ -138,7 +161,7 @@ class _MoeFinalizeRoutingV2TorchImpl:
                 copy_expert_range,
                 constant_expert_range,
             )
-        if str(expanded_x.dtype) in ("float8_e4m3fn", "float8_e5m2"):
+        if _ex_dtype in ("float8_e4m3fn", "float8_e5m2"):
             return self._mxfp8(
                 expanded_x,
                 expanded_row_idx,
@@ -244,13 +267,10 @@ class _MoeFinalizeRoutingV2TorchImpl:
         # storage. Decode and compute with independent Torch ops on the GPU.
         device = expanded_row_idx.device
         width = expanded_x.shape[-1]
-        rows = expanded_x.size // width
+        rows = _tensor_numel(expanded_x) // width
         num_rows = expanded_row_idx.numel() // int(k)
         codes = (
-            torch.from_numpy(numpy.ascontiguousarray(expanded_x).view(numpy.uint8))
-            .to(device=device)
-            .reshape(rows, width)
-            .long()
+            _to_byte_tensor(expanded_x).to(device=device).reshape(rows, width).long()
             & _E2M1_CODE_MASK
         )
         # Decode sign/exponent/mantissa, independently of the CPU golden LUT.
@@ -267,11 +287,7 @@ class _MoeFinalizeRoutingV2TorchImpl:
         )
         values = torch.where((codes & _E2M1_SIGN_MASK) != 0, -values, values)
         scale_codes = (
-            torch.from_numpy(
-                numpy.ascontiguousarray(expanded_x_scale).view(numpy.uint8)
-            )
-            .to(device=device)
-            .reshape(rows, -1)
+            _to_byte_tensor(expanded_x_scale).to(device=device).reshape(rows, -1)
         )
         factors = torch.ldexp(
             torch.ones_like(scale_codes, dtype=torch.float32),
@@ -371,22 +387,14 @@ class _MoeFinalizeRoutingV2TorchImpl:
         # (same row as the data, matching moe_init_routing_v3 output). Decode
         # and accumulate with independent Torch ops on the GPU.
         device = expanded_row_idx.device
-        is_e5m2 = str(expanded_x.dtype) == "float8_e5m2"
+        is_e5m2 = str(expanded_x.dtype).replace("torch.", "") == "float8_e5m2"
         width = expanded_x.shape[-1]
-        rows = expanded_x.size // width
+        rows = _tensor_numel(expanded_x) // width
         num_rows = expanded_row_idx.numel() // int(k)
-        codes = (
-            torch.from_numpy(numpy.ascontiguousarray(expanded_x).view(numpy.uint8))
-            .to(device=device)
-            .reshape(rows, width)
-        )
+        codes = _to_byte_tensor(expanded_x).to(device=device).reshape(rows, width)
         values = cls._decode_mxfp8(codes, is_e5m2)
         scale_codes = (
-            torch.from_numpy(
-                numpy.ascontiguousarray(expanded_x_scale).view(numpy.uint8)
-            )
-            .to(device=device)
-            .reshape(rows, -1)
+            _to_byte_tensor(expanded_x_scale).to(device=device).reshape(rows, -1)
         )
         factors = torch.ldexp(
             torch.ones_like(scale_codes, dtype=torch.float32),
@@ -475,12 +483,27 @@ class MoeFinalizeRoutingV2TestSpec:
         k=1,
         **kwargs,
     ):
-        if str(expanded_x.dtype) == "float4_e2m1":
+        # master TTK passes torch tensors; opstest passes numpy. Normalize to
+        # numpy first so the dtype decode paths below always see numpy arrays.
+        expanded_x = _to_numpy(expanded_x)
+        expanded_row_idx = _to_numpy(expanded_row_idx)
+        x1 = _to_numpy(x1)
+        x2 = _to_numpy(x2)
+        bias = _to_numpy(bias)
+        scales = _to_numpy(scales)
+        expert_idx = _to_numpy(expert_idx)
+        x = _to_numpy(x)
+        alpha1 = _to_numpy(alpha1)
+        alpha2 = _to_numpy(alpha2)
+        v = _to_numpy(v)
+        expanded_x_scale = _to_numpy(expanded_x_scale)
+        _ex_dtype = str(expanded_x.dtype).replace("torch.", "")
+        if _ex_dtype == "float4_e2m1":
             import ml_dtypes
 
             h = expanded_x.shape[-1]
-            rows = expanded_x.size // h
-            n = expanded_row_idx.size // k
+            rows = _tensor_numel(expanded_x) // h
+            n = _tensor_numel(expanded_row_idx) // k
             codes = expanded_x.view(numpy.uint8).reshape(rows, h) & _E2M1_CODE_MASK
             lut = numpy.array(
                 [0, 0.5, 1, 1.5, 2, 3, 4, 6, -0.0, -0.5, -1, -1.5, -2, -3, -4, -6],
@@ -547,13 +570,13 @@ class MoeFinalizeRoutingV2TestSpec:
                     out[row] += value
             return [out.astype(ml_dtypes.bfloat16)]
 
-        if str(expanded_x.dtype) in ("float8_e4m3fn", "float8_e5m2"):
+        if _ex_dtype in ("float8_e4m3fn", "float8_e5m2"):
             import ml_dtypes
 
-            is_e5m2 = str(expanded_x.dtype) == "float8_e5m2"
+            is_e5m2 = _ex_dtype == "float8_e5m2"
             h = expanded_x.shape[-1]
-            rows = expanded_x.size // h
-            n = expanded_row_idx.size // k
+            rows = _tensor_numel(expanded_x) // h
+            n = _tensor_numel(expanded_row_idx) // k
             # Decode FP8 payloads through the dtype library, independent of the
             # kernel's decode path.
             values = (
@@ -695,11 +718,12 @@ class MoeFinalizeRoutingV2TestSpec:
         expanded_x_scale=None,
         **kwargs,
     ):
-        if str(expanded_x.dtype) == "float4_e2m1":
+        _ex_dtype = str(expanded_x.dtype).replace("torch.", "")
+        if _ex_dtype == "float4_e2m1":
             # Reproduce the shared 16 scenarios without external data files.
             profiles = ("resident", "kh_full", "k_batch", "h_partial")
             name = kwargs.get("testcase_name", "")
-            mode = kwargs.get("drop_pad_mode", 0)
+            mode = kwargs.get("drop_pad_mode", kwargs.get("dropPadMode", 0))
             profile = next(
                 (
                     i
@@ -712,17 +736,18 @@ class MoeFinalizeRoutingV2TestSpec:
                 _MXFP4_TEST_SEED + profile * _ROUTING_MODE_COUNT + mode
             )
             h = expanded_x.shape[-1]
-            rows = expanded_x.size // h
+            rows = _tensor_numel(expanded_x) // h
             k = kwargs.get("k", 1)
-            n = expanded_row_idx.size // k
-            expanded_x.view(numpy.uint8)[...] = (
+            n = _tensor_numel(expanded_row_idx) // k
+            codes_e2m1 = (
                 (
-                    numpy.arange(expanded_x.size, dtype=numpy.uint32)
+                    numpy.arange(_tensor_numel(expanded_x), dtype=numpy.uint32)
                     % (_E2M1_CODE_MASK + 1)
                 )
                 .astype(numpy.uint8)
                 .reshape(expanded_x.shape)
             )
+            _ttk_write_u8view(expanded_x, codes_e2m1)
             scale_bytes = rng.integers(
                 _E8M0_EXPONENT_BIAS - _MXFP4_TEST_SCALE_EXPONENT_RADIUS,
                 _E8M0_EXPONENT_BIAS + _MXFP4_TEST_SCALE_EXPONENT_RADIUS,
@@ -731,7 +756,7 @@ class MoeFinalizeRoutingV2TestSpec:
             )
             scale_bytes.flat[::_MXFP4_TEST_MIN_SCALE_STRIDE] = 0
             scale_bytes.flat[1::_MXFP4_TEST_NEXT_SCALE_STRIDE] = 1
-            expanded_x_scale.view(numpy.uint8)[...] = scale_bytes
+            _ttk_write_u8view(expanded_x_scale, scale_bytes)
             routes = rng.integers(0, rows, (n, k), dtype=numpy.int32)
             if n > 0:
                 routes[0, -1] = -1
@@ -742,15 +767,19 @@ class MoeFinalizeRoutingV2TestSpec:
                 routes[1, 0] = rows
                 if k > 1:
                     routes[1, 1] = 0
-            expanded_row_idx[...] = (
-                routes.T if mode < _FIRST_ROW_ROUTING_MODE else routes
-            ).reshape(-1)
+            _ttk_write_tensor(
+                expanded_row_idx,
+                (routes.T if mode < _FIRST_ROW_ROUTING_MODE else routes).reshape(-1),
+            )
             for tensor in (x1, x2, bias, x, alpha1, alpha2, v):
                 if tensor is not None:
-                    tensor[...] = rng.normal(size=tensor.shape).astype(tensor.dtype)
+                    _ttk_write_tensor(
+                        tensor, rng.normal(size=tensor.shape).astype(numpy.float32)
+                    )
             if expert_idx is not None and bias is not None:
-                expert_idx[...] = rng.integers(
-                    0, bias.shape[0], expert_idx.shape, dtype=numpy.int32
+                _ttk_write_tensor(
+                    expert_idx,
+                    rng.integers(0, bias.shape[0], expert_idx.shape, dtype=numpy.int32),
                 )
                 if n > 0 and k > 1:
                     expert_idx[0, 1] = -1
@@ -766,8 +795,9 @@ class MoeFinalizeRoutingV2TestSpec:
                     )
                 ]
                 experts = max([bounds[1] for bounds in ranges] + [1])
-                expert_idx[...] = (
-                    numpy.arange(n * k, dtype=numpy.int32).reshape(n, k) % experts
+                _ttk_write_tensor(
+                    expert_idx,
+                    numpy.arange(n * k, dtype=numpy.int32).reshape(n, k) % experts,
                 )
             return (
                 expanded_x,
@@ -784,11 +814,11 @@ class MoeFinalizeRoutingV2TestSpec:
                 expanded_x_scale,
             )
 
-        if str(expanded_x.dtype) in ("float8_e4m3fn", "float8_e5m2"):
+        if _ex_dtype in ("float8_e4m3fn", "float8_e5m2"):
             # Reproduce deterministic MXFP8 scenarios without external files.
             profiles = ("resident", "kh_full", "k_batch", "h_partial")
             name = kwargs.get("testcase_name", "")
-            mode = kwargs.get("drop_pad_mode", 0)
+            mode = kwargs.get("drop_pad_mode", kwargs.get("dropPadMode", 0))
             profile = next(
                 (
                     i
@@ -800,11 +830,11 @@ class MoeFinalizeRoutingV2TestSpec:
             rng = numpy.random.default_rng(
                 _MXFP8_TEST_SEED + profile * _ROUTING_MODE_COUNT + mode
             )
-            is_e5m2 = str(expanded_x.dtype) == "float8_e5m2"
+            is_e5m2 = _ex_dtype == "float8_e5m2"
             h = expanded_x.shape[-1]
-            rows = expanded_x.size // h
+            rows = _tensor_numel(expanded_x) // h
             k = kwargs.get("k", 1)
-            n = expanded_row_idx.size // k
+            n = _tensor_numel(expanded_row_idx) // k
             codes = rng.integers(0, 256, expanded_x.shape, dtype=numpy.uint8)
             if is_e5m2:
                 # Avoid Inf/NaN exponents so accumulation stays finite.
@@ -815,7 +845,7 @@ class MoeFinalizeRoutingV2TestSpec:
                 codes = numpy.where((codes & 0x7F) == 0x7F, 0x3F, codes).astype(
                     numpy.uint8
                 )
-            expanded_x.view(numpy.uint8)[...] = codes
+            _ttk_write_u8view(expanded_x, codes)
             scale_bytes = rng.integers(
                 _E8M0_EXPONENT_BIAS - _MXFP8_TEST_SCALE_EXPONENT_RADIUS,
                 _E8M0_EXPONENT_BIAS + _MXFP8_TEST_SCALE_EXPONENT_RADIUS,
@@ -824,7 +854,7 @@ class MoeFinalizeRoutingV2TestSpec:
             )
             scale_bytes.flat[::_MXFP8_TEST_MIN_SCALE_STRIDE] = 0
             scale_bytes.flat[1::_MXFP8_TEST_NEXT_SCALE_STRIDE] = 1
-            expanded_x_scale.view(numpy.uint8)[...] = scale_bytes
+            _ttk_write_u8view(expanded_x_scale, scale_bytes)
             routes = rng.integers(0, rows, (n, k), dtype=numpy.int32)
             if n > 0:
                 routes[0, -1] = -1
@@ -835,22 +865,28 @@ class MoeFinalizeRoutingV2TestSpec:
                 routes[1, 0] = rows
                 if k > 1:
                     routes[1, 1] = 0
-            expanded_row_idx[...] = (
-                routes.T if mode < _FIRST_ROW_ROUTING_MODE else routes
-            ).reshape(-1)
+            _ttk_write_tensor(
+                expanded_row_idx,
+                (routes.T if mode < _FIRST_ROW_ROUTING_MODE else routes).reshape(-1),
+            )
             for tensor in (x1, x2, bias):
                 if tensor is not None:
-                    tensor[...] = rng.normal(size=tensor.shape).astype(tensor.dtype)
+                    _ttk_write_tensor(
+                        tensor, rng.normal(size=tensor.shape).astype(numpy.float32)
+                    )
             if expert_idx is not None and bias is not None:
-                expert_idx[...] = rng.integers(
-                    0, bias.shape[0], expert_idx.shape, dtype=numpy.int32
+                _ttk_write_tensor(
+                    expert_idx,
+                    rng.integers(0, bias.shape[0], expert_idx.shape, dtype=numpy.int32),
                 )
                 if n > 0 and k > 1:
                     expert_idx[0, 1] = -1
                     if k > 2:
                         expert_idx[0, 2] = bias.shape[0]
             if scales is not None:
-                scales[...] = rng.uniform(0.5, 2.0, scales.shape).astype(scales.dtype)
+                _ttk_write_tensor(
+                    scales, rng.uniform(0.5, 2.0, scales.shape).astype(numpy.float32)
+                )
             return (
                 expanded_x,
                 expanded_row_idx,
@@ -878,7 +914,7 @@ class MoeFinalizeRoutingV2TestSpec:
         if bias is not None:
             e = bias.shape[0]
             expert_idx = (
-                numpy.random.randint(0, e, size=expert_idx.size)
+                numpy.random.randint(0, e, size=int(numpy.prod(expert_idx.shape)))
                 .reshape(expert_idx.shape)
                 .astype(numpy.int32)
             )
@@ -894,6 +930,7 @@ class MoeFinalizeRoutingV2TestSpec:
             alpha1,
             alpha2,
             v,
+            expanded_x_scale,
         )
 
 
@@ -1369,6 +1406,19 @@ def moe_finalize_routing_v2_input(*arrays, **kwargs):
     return arrays
 
 
+def _ttk_write_u8view(tensor, values):
+    """Bit-exact uint8-storage write for torch.Tensor or numpy.ndarray inputs."""
+    import torch
+
+    if tensor is None:
+        return
+    data = numpy.ascontiguousarray(values, dtype=numpy.uint8).reshape(tensor.shape)
+    if isinstance(tensor, torch.Tensor):
+        tensor.view(torch.uint8).copy_(torch.from_numpy(data))
+    else:
+        tensor.view(numpy.uint8)[...] = data
+
+
 def _ttk_write_tensor(tensor, values):
     """Overwrite a TTK input tensor (torch or numpy as_strided) in place."""
     import torch
@@ -1400,12 +1450,9 @@ def _ttk_write_tensor(tensor, values):
 def _ttk_row_idx(tensor, rows, drop_pad_mode):
     if tensor is None or rows <= 0:
         return
-    values = numpy.random.randint(
-        0, rows, tensor.numel() if hasattr(tensor, "numel") else tensor.size
-    )
-    values = values.astype(numpy.int32).reshape(
-        tensor.shape if hasattr(tensor, "shape") else tensor.size
-    )
+    numel = int(numpy.prod(tensor.shape))
+    values = numpy.random.randint(0, rows, numel)
+    values = values.astype(numpy.int32).reshape(tensor.shape)
     if drop_pad_mode in (1, 3) and values.size > 0:
         values.reshape(-1)[0] = -1
     _ttk_write_tensor(tensor, values)
@@ -1417,7 +1464,7 @@ def _ttk_expert_idx(tensor, bias):
     bias_rows = bias.shape[0]
     if bias_rows <= 0:
         return
-    numel = tensor.numel() if hasattr(tensor, "numel") else tensor.size
+    numel = int(numpy.prod(tensor.shape))
     values = numpy.random.randint(0, bias_rows, numel).astype(numpy.int32)
     _ttk_write_tensor(tensor, values)
 

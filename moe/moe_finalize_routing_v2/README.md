@@ -148,7 +148,6 @@
 - 量化输入（`FLOAT4_E2M1`、`FLOAT8_E4M3FN`、`FLOAT8_E5M2`）时：expandedRowIdx 为 `[NUM_ROWS*K]`，k 为必填项且必须大于 0，索引长度必须能被 k 整除；NUM_ROWS 由索引长度除以 k 得到，k 不从 scale 形状推导。x1/x2/bias 仅支持 BFLOAT16；x2 依赖 x1，bias 依赖 expertIdx。无效路由整路跳过，包括 bias。不支持输出再量化。
 - 量化输入不支持零计算专家、拷贝专家和常量专家。x、alpha1、alpha2、v 和三个特殊专家区间必须传空。
 - 输入为 `FLOAT8_E4M3FN` 或 `FLOAT8_E5M2` 时，H 必须为 32 的正整数倍。dropPadMode 为 0/2 时 expandedX 为 `[R,H]`（R 为 expandedX 物理行数，可小于 NUM_ROWS*K），为 1/3 时为 `[E,C,H]`（R=E*C）。expandedXScaleOptional 的 shape 为 `[R,CeilAlign(CeilDiv(H,32),2)]`，数据与 scale 同物理行（与 `moe_init_routing_v3` 的 MXFP8 scale 输出布局一致），每个反量化系数对应一行中 32 个连续元素；指向超出 R 的路由整路跳过。expandedX 与 expandedXScaleOptional 必须为连续 ND Tensor。
-- PyTorch API 中，`expanded_x` 使用 `torch.float4_e2m1fn_x2` 或存储 E2M1 编码的 `torch.uint8`，最后一维为打包宽度 H/2；`FLOAT8_E4M3FN`/`FLOAT8_E5M2` 输入使用 `torch.float8_e4m3fn` 或 `torch.float8_e5m2`。`expanded_x_scale` 使用 `torch.float8_e8m0fnu` 或存储 E8M0 编码的 `torch.uint8`。执行及 Meta/FakeTensor 推导结果均为 BFLOAT16。
 - 详细类型、布局及接口限制见 [ACLNN V5 文档](docs/aclnnMoeFinalizeRoutingV5.md)。
 
 ## 调用说明

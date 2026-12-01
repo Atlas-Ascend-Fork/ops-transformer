@@ -422,7 +422,9 @@ static ge::graphStatus InferMx8Shape(const gert::InferShapeContext* context, con
                 rows = (dim0 < 0 || dim1 < 0) ?
                            UNKNOWN_DIM_VALUE_ :
                            (dim0 != 0 && dim1 != 0 && dim0 * dim1 / dim0 != dim1 ? UNKNOWN_DIM_VALUE_ : dim0 * dim1);
-                OP_CHECK_IF(dim0 != 0 && dim1 != 0 && rows == UNKNOWN_DIM_VALUE_,
+                // Dynamic graphs pass -1 for unknown dims; rows == -1 then means
+                // "unknown", not overflow. Only known positive dims can overflow.
+                OP_CHECK_IF(dim0 > 0 && dim1 > 0 && rows == UNKNOWN_DIM_VALUE_,
                             OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context->GetNodeName(), "expanded_x", "invalid",
                                                                    "MXFP8 expanded_x E*C overflow."),
                             return ge::GRAPH_FAILED);

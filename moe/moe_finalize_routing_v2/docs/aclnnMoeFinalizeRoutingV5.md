@@ -26,21 +26,21 @@
 - **接口功能**：MoE计算中，最后处理合并MoE FFN的输出结果。相比[aclnnMoeFinalizeRoutingV4](aclnnMoeFinalizeRoutingV4.md)，本接口新增expandedXScaleOptional，用于传入expandedX的反量化系数。
 - **计算公式**：
 
-输入为 FLOAT16、BFLOAT16、FLOAT32 时：
+输入为FLOAT16、BFLOAT16、FLOAT32时：
 
 $$
 \begin{aligned} &\mathrm{expertId} = \mathrm{expertIdx}[i,k] \\ &\text{if } \mathrm{expertId} \in \mathrm{zero\_expert\_range}:\\&\quad \text{skip}; \\&\text{elif } \mathrm{expertId} \in \mathrm{copy\_expert\_range}: \\ &\quad x = x[i] \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_{\mathrm{expertId},j}\right) \\ &\text{elif } \mathrm{expertId} \in \mathrm{constant\_expert\_range}: \\&\quad x = \alpha_1 \cdot x[i] + \alpha_2 \cdot v \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_\mathrm{expertId},j\right) \\ &\text{else}: \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=0}^{K}\mathrm{scales}_{i,k} \cdot\big(\mathrm{expandedX}_{\mathrm{expandedRowIdx}_{i\cdot K+k},j} + \mathrm{bias}_{\mathrm{expertid}_{i\cdot K+k},j}\big) \end{aligned}
 $$
 
-量化输入的反量化计算公式（t 为逻辑路由序号 t = i*K+k，r = expandedRowIdx[t] 为物理行号，j 为逻辑列，X 表示按输入格式解码：FLOAT4_E2M1 按 E2M1、FLOAT8_E4M3FN/FLOAT8_E5M2 按对应 FP8 格式，S(r,q) 为 expandedXScaleOptional 中第 r 行第 q 个 32 元素块的 E8M0 系数）：
+量化输入的反量化计算公式（t为逻辑路由序号t = i*K+k，r = expandedRowIdx[t] 为物理行号，j为逻辑列，X表示按输入格式解码：FLOAT4_E2M1按E2M1、FLOAT8_E4M3FN/FLOAT8_E5M2按对应FP8格式，S(r,q) 为expandedXScaleOptional中第r行第q个32元素块的E8M0系数）：
 
 $$
 \mathrm{dequant}(t,j)=\mathrm{X}(\mathrm{expandedX}[r,j])\cdot \mathrm{E8M0}(S(r,\lfloor j/32\rfloor))
 $$
 
-输入为 FLOAT4_E2M1 时，使用 expandedXScaleOptional 对 expandedX 反量化。传入 scalesOptional 时，每路在反量化并叠加可选 bias 后乘以对应的路由权重。路由贡献及共享专家输出使用 FLOAT32 累加，最后转换为 BFLOAT16。
+输入为FLOAT4_E2M1时，使用expandedXScaleOptional对expandedX反量化。传入scalesOptional时，每路在反量化并叠加可选bias后乘以对应的路由权重。路由贡献及共享专家输出使用FLOAT32累加，最后转换为BFLOAT16。
 
-输入为 FLOAT8_E4M3FN 或 FLOAT8_E5M2 时，使用 expandedXScaleOptional 对 expandedX 按 32 元素块反量化，每块对应一个 FLOAT8_E8M0 系数，系数与 expandedX 同物理行（与 moe_init_routing_v3 的 MXFP8 scale 输出布局一致）。传入 scalesOptional 时，每路在反量化并叠加可选 bias 后乘以对应的路由权重。路由贡献使用 FLOAT32 累加，最后转换为 BFLOAT16。FLOAT8_E4M3FN/FLOAT8_E5M2 输入不支持零计算专家、拷贝专家和常量专家。
+输入为FLOAT8_E4M3FN或FLOAT8_E5M2时，使用expandedXScaleOptional对expandedX按32元素块反量化，每块对应一个FLOAT8_E8M0系数，系数与expandedX同物理行（与moe_init_routing_v3的MXFP8 scale输出布局一致）。传入scalesOptional时，每路在反量化并叠加可选bias后乘以对应的路由权重。路由贡献使用FLOAT32累加，最后转换为BFLOAT16。FLOAT8_E4M3FN/FLOAT8_E5M2输入不支持零计算专家、拷贝专家和常量专家。
 
 ## 函数原型
 
@@ -107,12 +107,12 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
   <tr>
     <td>expandedX(aclTensor*)</td>
     <td>输入</td>
-    <td>公式中的expandedX ，MoE的FFN输出。</td>
+    <td>公式中的expandedX，MoE的FFN输出。</td>
     <td>-</td>
     <td>FLOAT16、BFLOAT16、FLOAT32、FLOAT4_E2M1、FLOAT8_E4M3FN、FLOAT8_E5M2</td>
     <td>ND</td>
-    <td>drop less场景：(NUM_ROWS * K, H)，<br>drop pad场景：(E, C, H)。<br>输入为 FLOAT4_E2M1 时，dropPadMode 为 0/2 时为 (R, H)，为 1/3 时为 (E, C, H)，R=E*C。输入为 FLOAT8_E4M3FN/FLOAT8_E5M2 时，dropPadMode 为 0/2 时为 (R, H)（R 为物理行数，可小于 NUM_ROWS*K），为 1/3 时为 (E, C, H)（R=E*C）。</td>
-    <td>√；FLOAT4_E2M1 和 FLOAT8_E4M3FN/FLOAT8_E5M2 输入必须连续</td>
+    <td>drop less场景：(NUM_ROWS * K, H)，<br>drop pad场景：(E, C, H)。<br>输入为FLOAT4_E2M1时，dropPadMode为0/2时为 (R, H)，为1/3时为 (E, C, H)，R=E*C。输入为FLOAT8_E4M3FN/FLOAT8_E5M2时，dropPadMode为0/2时为 (R, H)（R为物理行数，可小于NUM_ROWS*K），为1/3时为 (E, C, H)（R=E*C）。</td>
+    <td>√；FLOAT4_E2M1和FLOAT8_E4M3FN/FLOAT8_E5M2输入必须连续</td>
   </tr>
   <tr>
     <td>expandedRowIdx(aclTensor*)</td>
@@ -129,7 +129,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输入</td>
     <td>公式中的x1，表示第一个共享专家。</td>
     <td>-</td>
-    <td>与expandedX一致。 输入为 FLOAT4_E2M1、FLOAT8_E4M3FN 或 FLOAT8_E5M2 时为 BFLOAT16。</td>
+    <td>与expandedX一致。 输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
     <td>ND</td>
     <td>与out一致。</td>
     <td>√</td>
@@ -139,7 +139,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输入</td>
     <td>公式中的x2，表示第二个共享专家。</td>
     <td>-</td>
-    <td>与expandedX一致。 输入为 FLOAT4_E2M1、FLOAT8_E4M3FN 或 FLOAT8_E5M2 时为 BFLOAT16。</td>
+    <td>与expandedX一致。 输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
     <td>ND</td>
     <td>与out一致。</td>
     <td>√</td>
@@ -149,7 +149,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输入</td>
     <td>公式中的bias，表示偏置量。</td>
     <td>-</td>
-    <td>与expandedX一致。 输入为 FLOAT4_E2M1、FLOAT8_E4M3FN 或 FLOAT8_E5M2 时为 BFLOAT16。</td>
+    <td>与expandedX一致。 输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
     <td>ND</td>
     <td>(E, H)</td>
     <td>√</td>
@@ -159,7 +159,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输入</td>
     <td>公式中的路由权重。</td>
     <td>可选参数。</td>
-    <td>FLOAT16、BFLOAT16、FLOAT32。当 expandedX 输入为 FLOAT4_E2M1、FLOAT8_E4M3FN 或 FLOAT8_E5M2 时，路由权重仅支持 FLOAT32。</td>
+    <td>FLOAT16、BFLOAT16、FLOAT32。当expandedX输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时，路由权重仅支持FLOAT32。</td>
     <td>ND</td>
     <td>(NUM_ROWS, K)</td>
     <td>√</td>
@@ -177,9 +177,9 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
   <tr>
     <td>xOptional(aclTensor*)</td>
     <td>输入</td>
-    <td>拷贝专家和常量专家使用的原始 token 输入。</td>
-    <td>MXFP4（FLOAT4_E2M1）和 FLOAT8_E4M3FN/FLOAT8_E5M2 输入时必须传入 <code>nullptr</code>。</td>
-    <td>非量化输入时与 expandedX 一致。</td>
+    <td>拷贝专家和常量专家使用的原始token输入。</td>
+    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入 <code>nullptr</code>。</td>
+    <td>非量化输入时与expandedX一致。</td>
     <td>ND</td>
     <td>(NUM_ROWS, H)</td>
     <td>√</td>
@@ -187,9 +187,9 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
   <tr>
     <td>alpha1Optional(aclTensor*)</td>
     <td>输入</td>
-    <td>常量专家对原始 token 输入的缩放系数。</td>
-    <td>MXFP4（FLOAT4_E2M1）和 FLOAT8_E4M3FN/FLOAT8_E5M2 输入时必须传入 <code>nullptr</code>。</td>
-    <td>非量化输入时与 expandedX 一致。</td>
+    <td>常量专家对原始token输入的缩放系数。</td>
+    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入 <code>nullptr</code>。</td>
+    <td>非量化输入时与expandedX一致。</td>
     <td>ND</td>
     <td>(constantExpertEnd - constantExpertStart, H)</td>
     <td>√</td>
@@ -198,8 +198,8 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>alpha2Optional(aclTensor*)</td>
     <td>输入</td>
     <td>常量专家对偏移向量的缩放系数。</td>
-    <td>MXFP4（FLOAT4_E2M1）和 FLOAT8_E4M3FN/FLOAT8_E5M2 输入时必须传入 <code>nullptr</code>。</td>
-    <td>非量化输入时与 expandedX 一致。</td>
+    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入 <code>nullptr</code>。</td>
+    <td>非量化输入时与expandedX一致。</td>
     <td>ND</td>
     <td>(constantExpertEnd - constantExpertStart, H)</td>
     <td>√</td>
@@ -208,8 +208,8 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>vOptional(aclTensor*)</td>
     <td>输入</td>
     <td>常量专家的偏移向量。</td>
-    <td>MXFP4（FLOAT4_E2M1）和 FLOAT8_E4M3FN/FLOAT8_E5M2 输入时必须传入 <code>nullptr</code>。</td>
-    <td>非量化输入时与 expandedX 一致。</td>
+    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入 <code>nullptr</code>。</td>
+    <td>非量化输入时与expandedX一致。</td>
     <td>ND</td>
     <td>(constantExpertEnd - constantExpertStart, H)</td>
     <td>√</td>
@@ -221,13 +221,13 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>-</td>
     <td>FLOAT8_E8M0</td>
     <td>ND</td>
-    <td>FLOAT4_E2M1：(R, ceil(H/64), 2)。<br>FLOAT8_E4M3FN/FLOAT8_E5M2：(R, CeilAlign(CeilDiv(H, 32), 2))（R 为 expandedX 物理行数），数据与 scale 同物理行，每行 scale 对应一行中 32 个连续元素。</td>
+    <td>FLOAT4_E2M1：(R, ceil(H/64), 2)。<br>FLOAT8_E4M3FN/FLOAT8_E5M2：(R, CeilAlign(CeilDiv(H, 32), 2))（R为expandedX物理行数），数据与scale同物理行，每行scale对应一行中32个连续元素。</td>
     <td>×</td>
   </tr>
   <tr>
     <td>dropPadMode(int64_t)</td>
     <td>输入</td>
-    <td>可选参数，默认值为0。表示是否支持丢弃模式，expandedRowIdx的排列方式。</td>
+    <td>表示是否支持丢弃模式，expandedRowIdx的排列方式。</td>
     <td>取值范围为[0, 3]。</td>
     <td>-</td>
     <td>-</td>
@@ -238,7 +238,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>zeroExpertRange(aclIntArray*)</td>
     <td>输入</td>
     <td>可选参数。表示zero expert的范围，数组内的值为[zeroExpertStart, zeroExpertEnd]，左闭右开，要求值大于0，并且zeroExpertEnd大于zeroExpertStart，zeroExpertEnd不大于expertIdxOptional的最大值。</td>
-    <td>MXFP4（FLOAT4_E2M1）和 FLOAT8_E4M3FN/FLOAT8_E5M2 输入时必须传入 <code>nullptr</code> 或空数组。非量化输入时取值范围与 expertIdxOptional 一致。</td>
+    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入 <code>nullptr</code> 或空数组。非量化输入时取值范围与expertIdxOptional一致。</td>
     <td>-</td>
     <td>2</td>
     <td>-</td>
@@ -248,7 +248,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>copyExpertRange(aclIntArray*)</td>
     <td>输入</td>
     <td>可选参数。表示copy expert的范围。数组内的值为[copyExpertStart, copyExpertEnd]，左闭右开，要求值大于0，并且copyExpertEnd大于copyExpertStart，copyExpertEnd不大于expertIdxOptional的最大值。</td>
-    <td>MXFP4（FLOAT4_E2M1）和 FLOAT8_E4M3FN/FLOAT8_E5M2 输入时必须传入 <code>nullptr</code> 或空数组。非量化输入时取值范围与 expertIdxOptional 一致。</td>
+    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入 <code>nullptr</code> 或空数组。非量化输入时取值范围与expertIdxOptional一致。</td>
     <td>-</td>
     <td>2</td>
     <td>-</td>
@@ -258,7 +258,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>constantExpertRange(aclIntArray*)</td>
     <td>输入</td>
     <td>可选参数。表示constant expert的范围。数组内的值为[constantExpertStart, constantExpertEnd]，左闭右开，要求值大于0，并且constantExpertEnd大于constantExpertStart，constantExpertEnd不大于expertIdxOptional的最大值。</td>
-    <td>MXFP4（FLOAT4_E2M1）和 FLOAT8_E4M3FN/FLOAT8_E5M2 输入时必须传入 <code>nullptr</code> 或空数组。非量化输入时取值范围与 expertIdxOptional 一致。</td>
+    <td>MXFP4（FLOAT4_E2M1）和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须传入 <code>nullptr</code> 或空数组。非量化输入时取值范围与expertIdxOptional一致。</td>
     <td>-</td>
     <td>2</td>
     <td>-</td>
@@ -267,8 +267,8 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
   <tr>
     <td>k(int64_t)</td>
     <td>输入</td>
-    <td>可选参数，默认值为1。表示每个token选出的top-K专家个数。</td>
-    <td>expandedX为非量化类型且scalesOptional不为空时，若k>1则校验k必须与scalesOptional的shape第二维一致；scalesOptional为空时，直接使用k推导输出shape。 输入为 FLOAT4_E2M1、FLOAT8_E4M3FN 或 FLOAT8_E5M2 时，k 为必填项且必须大于 0，NUM_ROWS 由索引长度除以 k 得到，不从反量化系数形状推导 K。</td>
+    <td>表示每个token选出的top-K专家个数。</td>
+    <td>expandedX为非量化类型且scalesOptional不为空时，若k>1则校验k必须与scalesOptional的shape第二维一致；scalesOptional为空时，直接使用k推导输出shape。 输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时，k为必填项且必须大于0，NUM_ROWS由索引长度除以k得到，不从反量化系数形状推导K。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -279,7 +279,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输出</td>
     <td>公式中的输出。</td>
     <td>-</td>
-    <td>与expandedX一致。 输入为 FLOAT4_E2M1、FLOAT8_E4M3FN 或 FLOAT8_E5M2 时为 BFLOAT16。</td>
+    <td>与expandedX一致。 输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
     <td>ND</td>
     <td>(NUM_ROWS, H)</td>
     <td>×</td>
@@ -309,7 +309,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
   <!-- npu="A3,910b" id7 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
     - expandedX要求是一个2D/3D的Tensor，支持的数据类型为FLOAT16、BFLOAT16、FLOAT32，支持drop less和drop pad场景。
-    - scalesOptional：混合精度模式下，支持expandedX为BFLOAT16 时scalesOptional为FLOAT32；非混合精度模式下，数据类型要求与expandedX一致。
+    - scalesOptional：混合精度模式下，支持expandedX为BFLOAT16时scalesOptional为FLOAT32；非混合精度模式下，数据类型要求与expandedX一致。
     - xOptional、alpha1Optional、alpha2Optional、vOptional、zeroExpertRange、copyExpertRange、constantExpertRange仅支持传入nullptr。
   <!-- end id7 -->
   <!-- npu="950" id8 -->
@@ -423,7 +423,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
 
 4. 在x1Optional参数未输入的情况下，x2Optional参数也不能输入。
 
-5. expandedX 为非量化类型时，scalesOptional不存在时，K由属性k决定，默认值为1。scalesOptional存在时，若显式传入k（k > 1），则校验k必须与scalesOptional的shape第二维一致。
+5. expandedX为非量化类型时，scalesOptional不存在时，K由属性k决定。scalesOptional存在时，若k大于1，则校验k必须与scalesOptional的shape第二维一致。
 
 6. biasOptional存在时，expertIdxOptional必须同时存在。
 
@@ -438,23 +438,23 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <!-- end id10 -->
 
 9. 输入为 `FLOAT4_E2M1` 时：
-    - 当前不支持零计算专家、拷贝专家和常量专家。xOptional、alpha1Optional、alpha2Optional、vOptional 必须传入 nullptr，zeroExpertRange、copyExpertRange、constantExpertRange 必须传入 nullptr 或空数组。
-    - H 为逻辑元素数，必须为正偶数；每字节低 4 bit 对应偶数列，高 4 bit 对应奇数列。R 为实际物理行数，裁剪后可小于 NUM_ROWS*K。expandedX 和 expandedXScaleOptional 必须为连续 ND Tensor。
-    - expandedXScaleOptional 为 `(R,ceil(H/64),2)`，行尾无对应数据的预留 scale 不参与计算；每个 scale 对应同一物理行中的 32 个元素。
-    - k 必须大于 0，索引长度必须能被 k 整除，NUM_ROWS 由索引长度除以 k 得到。dropPadMode 为 0/1 时按 `expandedRowIdx[i+t*NUM_ROWS]` 取索引，为 2/3 时按 `expandedRowIdx[i*K+t]` 取索引；超出 `[0,R)` 的路由整路跳过，包括 bias。
-    - x1Optional/x2Optional 为 `(NUM_ROWS,H)`，biasOptional 为 `(E,H)`，均使用 BFLOAT16。biasOptional 依赖 INT32 的 expertIdxOptional `(NUM_ROWS,K)`，有效专家索引在 `[0,E)`。out 为连续 ND Tensor，shape 为 `(NUM_ROWS,H)`，固定输出 BFLOAT16。
+    - 当前不支持零计算专家、拷贝专家和常量专家。xOptional、alpha1Optional、alpha2Optional、vOptional必须传入nullptr，zeroExpertRange、copyExpertRange、constantExpertRange必须传入nullptr或空数组。
+    - H为逻辑元素数，必须为正偶数；每字节低4 bit对应偶数列，高4 bit对应奇数列。R为实际物理行数，裁剪后可小于NUM_ROWS*K。expandedX和expandedXScaleOptional必须为连续ND Tensor。
+    - expandedXScaleOptional为 `(R,ceil(H/64),2)`，行尾无对应数据的预留scale不参与计算；每个scale对应同一物理行中的32个元素。
+    - k必须大于0，索引长度必须能被k整除，NUM_ROWS由索引长度除以k得到。dropPadMode为0/1时按 `expandedRowIdx[i+t*NUM_ROWS]` 取索引，为2/3时按 `expandedRowIdx[i*K+t]` 取索引；超出 `[0,R)` 的路由整路跳过，包括bias。
+    - x1Optional/x2Optional为 `(NUM_ROWS,H)`，biasOptional为 `(E,H)`，均使用BFLOAT16。biasOptional依赖INT32的expertIdxOptional `(NUM_ROWS,K)`，有效专家索引在 `[0,E)`。out为连续ND Tensor，shape为 `(NUM_ROWS,H)`，固定输出BFLOAT16。
 
 10. 输入为 `FLOAT8_E4M3FN` 或 `FLOAT8_E5M2` 时：
-    - 当前不支持零计算专家、拷贝专家和常量专家。xOptional、alpha1Optional、alpha2Optional、vOptional 必须传入 nullptr，zeroExpertRange、copyExpertRange、constantExpertRange 必须传入 nullptr 或空数组。
-    - H 必须为 32 的正整数倍。expandedX 和 expandedXScaleOptional 必须为连续 ND Tensor。
-    - expandedXScaleOptional 为 `(R, CeilAlign(CeilDiv(H, 32), 2))`（R 为 expandedX 物理行数：dropless 2D 为 dim0，drop/pad 3D 为 E*C），数据与 scale 同物理行（与 moe_init_routing_v3 的 MXFP8 scale 输出布局一致），每行 scale 对应一行中 32 个连续元素，末尾不足 32 的块单独占一个 scale；R 小于 NUM_ROWS*K 时，指向超出 R 的路由整路跳过。
-    - k 必须大于 0，索引长度必须能被 k 整除，NUM_ROWS 由索引长度除以 k 得到。dropPadMode 为 0/1 时按 `expandedRowIdx[i+t*NUM_ROWS]` 取索引，为 2/3 时按 `expandedRowIdx[i*K+t]` 取索引；无效路由整路跳过，包括 bias。
-    - x1Optional/x2Optional 为 `(NUM_ROWS,H)`，biasOptional 为 `(E,H)`，均使用 BFLOAT16。biasOptional 依赖 INT32 的 expertIdxOptional `(NUM_ROWS,K)`，有效专家索引在 `[0,E)`。out 为连续 ND Tensor，shape 为 `(NUM_ROWS,H)`，固定输出 BFLOAT16。
+    - 当前不支持零计算专家、拷贝专家和常量专家。xOptional、alpha1Optional、alpha2Optional、vOptional必须传入nullptr，zeroExpertRange、copyExpertRange、constantExpertRange必须传入nullptr或空数组。
+    - H必须为32的正整数倍。expandedX和expandedXScaleOptional必须为连续ND Tensor。
+    - expandedXScaleOptional为 `(R, CeilAlign(CeilDiv(H, 32), 2))`（R为expandedX物理行数：dropless 2D为dim0，drop/pad 3D为E*C），数据与scale同物理行（与moe_init_routing_v3的MXFP8 scale输出布局一致），每行scale对应一行中32个连续元素，末尾不足32的块单独占一个scale；R小于NUM_ROWS*K时，指向超出R的路由整路跳过。
+    - k必须大于0，索引长度必须能被k整除，NUM_ROWS由索引长度除以k得到。dropPadMode为0/1时按 `expandedRowIdx[i+t*NUM_ROWS]` 取索引，为2/3时按 `expandedRowIdx[i*K+t]` 取索引；无效路由整路跳过，包括bias。
+    - x1Optional/x2Optional为 `(NUM_ROWS,H)`，biasOptional为 `(E,H)`，均使用BFLOAT16。biasOptional依赖INT32的expertIdxOptional `(NUM_ROWS,K)`，有效专家索引在 `[0,E)`。out为连续ND Tensor，shape为 `(NUM_ROWS,H)`，固定输出BFLOAT16。
 
 
 ## 调用示例
 
-以下示例使用 FLOAT4_E2M1 输入和 FLOAT8_E8M0 反量化系数。具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
+以下示例使用FLOAT4_E2M1输入和FLOAT8_E8M0反量化系数。具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 ```cpp
 #include "acl/acl.h"
@@ -601,7 +601,7 @@ int main() {
 }
 ```
 
-以下示例使用 FLOAT8_E4M3FN 输入和 FLOAT8_E8M0 反量化系数，H=32，K=2，NUM_ROWS=1，反量化系数 shape 为 `(R, CeilAlign(CeilDiv(H, 32), 2)) = (2, 2)`，其中 R 为 expandedX 的物理行数。
+以下示例使用FLOAT8_E4M3FN输入和FLOAT8_E8M0反量化系数，H=32，K=2，NUM_ROWS=1，反量化系数shape为 `(R, CeilAlign(CeilDiv(H, 32), 2)) = (2, 2)`，其中R为expandedX的物理行数。
 
 ```cpp
 int main() {
