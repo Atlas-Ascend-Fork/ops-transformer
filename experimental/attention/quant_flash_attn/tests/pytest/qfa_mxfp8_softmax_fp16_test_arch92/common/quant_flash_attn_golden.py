@@ -625,12 +625,12 @@ def cpu_mxfp8_golden(
     #      (1,8,10) 硬件格式截断标量（softmax_scale_hw）→ 标准 RNE fp16 舍入，
     #      此后 S/max/k/Sub/Exp 全程 fp16 tensor
     #   ② k 链：k_i = max(accMax, ceil(max(S16)·INV_LN2))——fp16 域 Muls+CEIL，
-    #      subLoop(128 KV) 粒度、跨块累积（kernel softmaxMaxUB half 域同构）
+    #      subLoop 粒度(D=128:256 KV / D=256:128 KV)、跨块累积（kernel softmaxMaxUB half 域同构）
     #   ③ P：x = S16 - k·LN2；P16 = exp(x)——fp16 域 Sub+Exp（kernel V1 ③段同构）
     #   ④ 量化：P8 = e4m3(P16)·pscale——pscale 经 e8m0 编码-解码往返（VfCalcPScale→
     #      L1 网格→Mmad e8m0 字面链），在 fp32 域施加（不做重量化）
     #   ⑤ 分子用 P8、分母用未量化 P16·pscale（kernel V1 在线 row_sum 同款）；
-    #      累积/跨块因子在 fp32（kernel stage2Out/softmaxSum fp32 域同构）
+    #      累积/缩放用 fp32(分母输入为 fp16 的 P16; kernel row_sum 为 fp16 逐 lane 累加, 两者有 <1ulp 差异)
     # fp16 常量镜像 kernel vf_common_def 的 half 常量（同一 double 的 fp16 舍入）：
     #   LN2_half = half(0.6931471806)，INV_LN2_half = half(1.4426950409)
     LN2 = math.log(2.0)
@@ -638,9 +638,14 @@ def cpu_mxfp8_golden(
     LN2_F16 = torch.tensor(LN2, dtype=F16)
     INV_LN2_F16 = torch.tensor(1.0 / LN2, dtype=F16)
     Q_BLOCK = 128  # S1 基本块(mBaseSize)
-    BASE_BLOCK = 512  # S2 基本块(s2BaseSize): 每块内 2 个 256-KV subLoop
-    SUBLOOP = 256  # s2SplitSize: V1 子环粒度
-    MM2_KSEG = 128  # C2 每次 Mmad 的 K 段(mm2BaseK)
+    # 按 kernel 的 dBaseSize = align64(head_dim) 取 S2 分块:
+    #   dBase=128 -> s2Base=512, s2Split=256, mm2BaseK=256
+    #   dBase=256 -> s2Base=256, s2Split=128, mm2BaseK=128
+    _d_base = (int(q_t.shape[-1]) + 63) // 64 * 64
+    _is_d256 = _d_base == 256
+    BASE_BLOCK = 256 if _is_d256 else 512  # S2 基本块(s2BaseSize)
+    SUBLOOP = 128 if _is_d256 else 256  # s2SplitSize: V1 子环粒度
+    MM2_KSEG = 128 if _is_d256 else 256  # C2 每次 Mmad 的 K 段(mm2BaseK)
     # 外部 pScale（headroom 因子）：fp32 → half（kernel InitInput 同款舍入），
     # 在 exp 之后、fp8 量化之前乘入 P（kernel VfSoftmax 的 Muls(r0,r0,pScale) 同位）。
     # 分子分母同乘自消（attention 输出不变），但 fp8 量化网格因 pScale 偏移而不同；
@@ -655,6 +660,14 @@ def cpu_mxfp8_golden(
     ln_p_scale_f16 = torch.tensor(
         math.log(pScale_val), dtype=F16
     )  # half 域(LSE 与 Sub 用)
+    # 参数合法性: 用例表/框架传错参数时必须立刻失败, 否则 golden 会静默算出错结果
+    assert 0.0 < pScale_val <= 1.0, f"p_scale={pScale_val} 超出 kernel 支持范围 (0,1]"
+    assert SPARSE_MODE in (0, 3), f"mask_mode={SPARSE_MODE} 非法(仅支持 0/3)"
+    assert INPUT_LAYOUT in ("BNSD", "TND"), f"input_layout={INPUT_LAYOUT} 非法"
+    assert len(SEQUSED_Q) == len(SEQUSED_KV) == int(q_t.shape[0]), (
+        "seqused 长度与 B 不一致"
+    )
+    # causal 允许每 batch 的 KV < Q：前 Q-KV 行无可见 key，输出按 0、LSE 按 +inf 处理
 
     # mask_mode=3(CAUSAL)：右下对齐三角遮挡，与 kernel 的 maskLine 同义——
     # 行 q(批内 0 基) 可见 KV 列为 [0, q + (skv_b - sq_b)]；全遮挡行按 kernel 语义输出 0、LSE +inf。
@@ -715,6 +728,7 @@ def cpu_mxfp8_golden(
                         k_cur = torch.where(vis_sub > 0, k_cur, torch.zeros_like(k_cur))
 
                     k_i = k_cur if m_acc is None else torch.maximum(m_acc, k_cur)
+                    assert bool((k_i == torch.round(k_i)).all()), "k_i 非整数"
                     m_acc = k_i
                     # ③ half 域 Sub+Exp（对齐 kernel fp16 VF 的 FusedExpSub: 输入/输出都是 FP16）
                     #    注意: 传给 exp 的 x 必须是 FP16(half - half), 不能先转 fp32, 否则舍入域不同.
@@ -723,6 +737,7 @@ def cpu_mxfp8_golden(
                     norm_ps = (norm - ln_p_scale_f16).half()  # fp16 - fp16 -> fp16
                     x = (s_sub - norm_ps).half()  # fp16 - fp16 -> fp16
                     p16 = _exp16(x)  # fp16 exp(优先查全表) -> fp16
+                    assert torch.isfinite(p16.float()).all(), "p16 出现 inf/nan"
                     sub_ps.append((p16, k_i, s0, s1_))
                 k_final = m_acc
                 # ④⑤ 本块分子/分母（累积 fp32）
@@ -943,23 +958,9 @@ def npu_mxfp8_fa(
         if save_to_file and case_name:
             save_metadata(case_name, metadata)
 
-    try:
-        _sec = int(metadata.reshape(-1)[0].item())
-    except Exception:
-        _sec = -1
-    logger.info(
-        "[QFA-MD] case=%s layout_q=%s layout_kv=%s mask=%s B=%s seq_kv_max=%s sectionNum=%d",
-        case_name,
-        _eff_layout_io(),
-        _eff_kv_layout(),
-        SPARSE_MODE,
-        len(SEQUSED_KV or []),
-        (max(SEQUSED_KV) if SEQUSED_KV else 0),
-        _sec,
-    )
-
     # mask_mode=3(CAUSAL)：host 校验要求传入 (2048,2048) int8 attn_mask；
     # kernel 侧遮挡由 maskLine 计算、不读 mask 内容，这里传全 0 占位。
+
     attn_mask_npu = None
     if SPARSE_MODE != 0:
         attn_mask_npu = torch.zeros((2048, 2048), dtype=torch.int8).npu()
@@ -997,6 +998,7 @@ def npu_mxfp8_fa(
             return_softmax_lse=ENABLE_LSE,
         )
     torch.npu.synchronize()
+
     return atten_out, lse_out
 
 

@@ -110,9 +110,9 @@ inline void AdjustSinnerAndSouterArch92(uint32_t vHeadDim, int64_t maxSeqQ, int6
         winRight = MAX_SEQ_LEN_DEFAULT;
     }
     if (quantMode == 3) {
-        // SOFTMAX_FP16 (quantMode=3): 仅 BNSD/无 mask/无 PA, 基本块固定 128*512, D=128
+        // SOFTMAX_FP16: D=128 用 128*512, D=256 用 128*256
         sOuterFactor = SOUTER_128;
-        sInnerFactor = SINNER_512;
+        sInnerFactor = (vHeadDim == DSIZE_256) ? SINNER_256 : SINNER_512;
     } else {
         // prefill，其余 dim：128x256
         sOuterFactor = SOUTER_128;

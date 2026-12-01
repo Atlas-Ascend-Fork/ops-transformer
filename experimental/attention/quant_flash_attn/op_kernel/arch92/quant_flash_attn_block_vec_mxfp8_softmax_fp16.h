@@ -44,9 +44,14 @@ public:
     static constexpr uint32_t mBaseSize = (uint32_t)s1TemplateType;
     static constexpr uint32_t s2BaseSize = (uint32_t)s2TemplateType;
     static constexpr uint32_t dTemplateAlign64 = Align64Func((uint16_t)dVTemplateType);
+    // D=256 时 O 按 128 列一组分两次搬出: 第一组 [0, 128), 第二组 [128, 256)
+    static constexpr uint32_t outGroupD = 128U;
+    static constexpr uint32_t outRowPad = 16U; // 转置输出行尾 padding(bf16), 避免相邻行 bank 冲突
+    static constexpr uint32_t outRowStride = outGroupD + outRowPad;
     static constexpr uint32_t DB = 2;
-    static constexpr uint32_t PRELOAD_N = 2;      // C1 C1 C2
-    static constexpr uint32_t s2SplitSize = 256U; // 仅支持d=128, 无需按d=256缩小split
+    static constexpr uint32_t PRELOAD_N = 2; // C1 C1 C2
+    static constexpr uint32_t s2SplitSize =
+        ((uint32_t)dTemplateType == 256U) ? 128U : 256U; // s2Split 按 D 取值: D=256 为 128, D=128 为 256
     static constexpr uint32_t MXFP_GROUP_SIZE = 32U;
 
     static constexpr bool FLASH_DECODE = isFd;
@@ -90,8 +95,8 @@ public:
     TBuf<> softmaxSumBuf_[PRELOAD_N + 1]; // V1 在线 row_sum 终值(每 mloop 一份, fp16 x128)
     TBuf<> sumF32Buf_;                    // 消费侧 fp16 -> fp32 转换暂存(除法/LSE)
     TBuf<> preLoopMaxBuf_;
-    TBuf<> preLoopSumBuf_;   // 子环0的历史累积和快照(供子环1重缩放)
-    TBuf<> firstLoopSumBuf_; // 子环0的原始和(供子环1乘 corr)
+    TBuf<> preLoopSumBuf_;
+    TBuf<> firstLoopSumBuf_;
     TBuf<> vselrIndexesBuf_[4];
     TBuf<> expF32Buf_;
     TBuf<> lseTmpBuf_;                             // LSE 的 max(half->float) 暂存
@@ -235,7 +240,7 @@ public:
     {
         if constexpr (HAS_MASK) {
             if (unlikely(runInfo.skipSubLoop1 && (subLoop == 1U))) {
-                // 子环1 整段不可见: P 段跳过, 只补两处跨核手势
+                // subloop1 整段不可见: P 段跳过, 只补两处跨核同步
                 bmm1ResBuf.SetCrossCore();
                 outputBuf.SetCrossCore();
                 return;
@@ -256,7 +261,8 @@ public:
         // C1 FIXPIPE随路cast FP16: bmm1结果直接为half, softmaxscale已随路乘完
         LocalTensor<half> mmRes = bmm1ResBuf.template GetTensor<half>();
         auto stage1CastTensor = this->stage1OutQue_[stage1Offset].template AllocTensor<INPUT_T>();
-        constexpr int32_t pScaleByteOffset = 2 * 16640; // 2*16640: P区域(2-way打包)的softmax res UB size
+        // P 占 8 平面 x 32B x ((s2BaseCur>>1)+1) 字节: D=256(s2Split=128) 为 16640B, D=128 为 33280B
+        constexpr int32_t pScaleByteOffset = (s2SplitSize == 128U) ? 16640 : 2 * 16640;
         LocalTensor<fp8_e8m0_t> pScaleSubLoop0Tensor =
             stage1CastTensor.template ReinterpretCast<fp8_e8m0_t>()[pScaleByteOffset];
 
@@ -268,13 +274,13 @@ public:
 
         constexpr uint32_t vfM = mBaseSize;
         // 遮挡在 VF 内完成: 求行 max 前用前缀 mask 写 minValue
-        // maskLine >= 本子环列数时走无遮挡实例
+        // maskLine >= 本 subloop 列数时走无遮挡实例
         int64_t maskLine = 0;
         bool needMask = false;
-        uint32_t originNVf = s2CalcSize; // VF 尾部填充起点(0=整子环写 minValue)
+        uint32_t originNVf = s2CalcSize; // VF 尾部填充起点(0=整个 subloop 写 minValue)
         if constexpr (HAS_MASK) {
             maskLine = ComputeMaskLineDN(runInfo, subLoop);
-            // 全子环不可见: 从第 0 列起连续 StoreAlign 写 minValue
+            // 整个 subloop 不可见: 从第 0 列起连续 StoreAlign 写 minValue
             if (unlikely(maskLine <= -static_cast<int64_t>(vfM))) {
                 // 整段遮挡: 尾部填充从第 0 列开始, 整段写 minValue
                 originNVf = 0U;
@@ -315,18 +321,19 @@ public:
         this->stage1OutQue_[stage1Offset].template DeQue<INPUT_T>();
         uint64_t pScaleL1Offset = mBaseSize * s2BaseSize; // PScale在L1的偏移量（单位：元素）
         LocalTensor<fp8_e8m0_t> mm2AScaleL1Tensor = outputBuf.GetTensor<fp8_e8m0_t>(pScaleL1Offset);
-        // P scale 区(每 subloop 1024B = 32 个 32B 块)布局:
+        // P scale 每 subloop 1024B(32 个 32B 块), 布局:
         //   VF 按 2B/行 输出 128 行的修正因子 -> 256B = 8 个源块(每块 16 行, 32B);
         // L1 侧每个源块重复 4 次(对应 4 个 k-group), 8 源块 x 4 = 32 块 = 1024B
-        //   因此分 4 次搬, 每次把全部 8 个源块按"目标块间隔 4 块(块内 32B 连续)"落位:
+        //   分 4 次搬, 每次把全部 8 个源块按"目标块间隔 4 块(块内 32B 连续)"落位:
         //     i=0 -> 目标块 0,4,8,...,28   i=1 -> 1,5,9,...,29   依此类推
         constexpr uint16_t scaleBlockBytes = 32;                                              // 一个 32B 块
         constexpr uint16_t scaleBytesPerRow = 2;                                              // VF 输出每行 2B
         constexpr uint16_t scaleSrcBlockNum = mBaseSize * scaleBytesPerRow / scaleBlockBytes; // 8 个源块
-        constexpr uint16_t scaleRepeatTimes = 4; // 每个源块重复 4 次
-        constexpr uint16_t scaleRegionBlocks =
-            mBaseSize * (s2SplitSize / MXFP_GROUP_SIZE) / scaleBlockBytes;        // 32 块 = 1024B
-        constexpr uint16_t scaleCopyTimes = scaleRegionBlocks / scaleSrcBlockNum; // 4 次
+        // scale 大小 = m x (s2Split/32) 字节: D128 1024B(32 块), D256 512B(16 块)
+        constexpr uint16_t scaleRegionBlocks = mBaseSize * (s2SplitSize / MXFP_GROUP_SIZE) / scaleBlockBytes;
+        // 8 个源块重复铺的次数: D128 4 次, D256 2 次
+        constexpr uint16_t scaleCopyTimes = scaleRegionBlocks / scaleSrcBlockNum;
+        constexpr uint16_t scaleRepeatTimes = scaleCopyTimes; // 每个源块重复次数 = k-group 数
         if ((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % 2 == 1)) {
             for (uint16_t i = 0; i < scaleCopyTimes; i++) {
                 DataCopy(mm2AScaleL1Tensor[i * scaleBlockBytes], pScaleSubLoop0Tensor,
@@ -437,10 +444,11 @@ public:
         }
         uint32_t rows =
             invalidRowCount >= static_cast<int64_t>(vecMSize) ? vecMSize : static_cast<uint32_t>(invalidRowCount);
-        constexpr uint32_t outRowStride = 144U;
         LocalTensor<uint16_t> outU16 = outputT.template ReinterpretCast<uint16_t>();
         for (uint32_t row = 0; row < rows; row++) {
-            Duplicate(outU16[row * outRowStride], static_cast<uint16_t>(0), static_cast<int32_t>(constInfo_.dSizeV));
+            // 每组输出宽度: D=256 时 O 分两组各 128 列, 其它按实际 dV
+            const uint32_t zeroCols = (dTemplateAlign64 == 256U) ? outGroupD : static_cast<uint32_t>(constInfo_.dSizeV);
+            Duplicate(outU16[row * outRowStride], static_cast<uint16_t>(0), static_cast<int32_t>(zeroCols));
         }
     }
 
@@ -460,13 +468,13 @@ public:
         WaitFlag<HardEvent::MTE3_V>(mte3ToVId_[0]);
         // 跨S2分块累积: 首块纯拷贝起步(无需exp), 后续乘加
         if (unlikely(runInfo.isFirstS2Loop)) {
-            FaVectorApi::VfFlashUpdateAcc<false>(stage2OutUb, mmRes, expF32Ub);
+            FaVectorApi::VfFlashUpdateAcc<false, dTemplateAlign64>(stage2OutUb, mmRes, expF32Ub);
         } else {
             CastExpToF32(expF32Ub, runInfo);
-            FaVectorApi::VfFlashUpdateAcc<true>(stage2OutUb, mmRes, expF32Ub);
+            FaVectorApi::VfFlashUpdateAcc<true, dTemplateAlign64>(stage2OutUb, mmRes, expF32Ub);
         }
 
-        // 末块: 除cast转置带pad输出(mm2Res别名区) + GM搬出
+        // 末块: 除 cast 转置带 pad 输出(mm2Res 别名块) + GM 搬出
         if (unlikely(runInfo.isLastS2Loop)) {
             PipeBarrier<PIPE_V>();
             LocalTensor<bfloat16_t> outputT = mmRes.template ReinterpretCast<bfloat16_t>();
@@ -479,14 +487,15 @@ public:
             SetFlag<HardEvent::V_MTE3>(vToMte3Id_[0]);
             WaitFlag<HardEvent::V_MTE3>(vToMte3Id_[0]);
 
-            FaUbTensor<OUTPUT_T, !isDAligned> ubTensor{.tensor = outputT, .rowCount = vecMSize, .colCount = 144U};
+            FaUbTensor<OUTPUT_T, !isDAligned> ubTensor{
+                .tensor = outputT, .rowCount = vecMSize, .colCount = outRowStride};
             GmCoordS1Only gmCoord{.bIdx = runInfo.bIdx,
                                   .n2Idx = runInfo.realN2Idx,
                                   .gIdx = 0,
                                   .s1Idx = runInfo.gS1Idx,
                                   .dIdx = 0,
                                   .s1DealSize = vecMSize,
-                                  .dDealSize = (uint32_t)constInfo_.dSizeV};
+                                  .dDealSize = outGroupD};
             if constexpr (outLayout == LayOutTypeEnum::LAYOUT_TND) {
                 // TND: token-major, 偏移按 cu_seqlens 前缀
                 constexpr GmFormat OUT_FORMAT = GmFormat::TNGD;
@@ -506,6 +515,35 @@ public:
                 copyAttenOutUbToGm(outGmTensor, ubTensor, gmCoord);
             }
 
+            if constexpr (dTemplateAlign64 == 256U) {
+                // 第二组 128 列: 复用 [m][144] 布局, 源偏移 128*128, GM 列偏移 +128
+                // 复用 outputT 前必须等第一组的 MTE3 拷贝读完
+                SetFlag<HardEvent::MTE3_V>(vToMte3Id_[0]);
+                WaitFlag<HardEvent::MTE3_V>(vToMte3Id_[0]);
+                FaVectorApi::VfDivAndCast(outputT, stage2OutUb[outGroupD * mBaseSize], sumUb);
+                if constexpr (HAS_MASK) {
+                    ZeroInvalidRows(outputT, runInfo, vecMSize);
+                }
+                SetFlag<HardEvent::V_MTE3>(vToMte3Id_[0]);
+                WaitFlag<HardEvent::V_MTE3>(vToMte3Id_[0]);
+                if constexpr (outLayout == LayOutTypeEnum::LAYOUT_TND) {
+                    constexpr GmFormat OUT_FORMAT = GmFormat::TNGD;
+                    FaGmTensor<OUTPUT_T, OUT_FORMAT, int32_t, true> outGmTensor2;
+                    outGmTensor2.gmTensor = attentionOutGm_[outGroupD];
+                    outGmTensor2.offsetCalculator.Init(constInfo_.realN2Size, constInfo_.realGSize, constInfo_.dSizeV,
+                                                       *qActSeqLensParser_);
+                    CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMAT, UbFormat::S1_ONLY> copyG2;
+                    copyG2(outGmTensor2, ubTensor, gmCoord);
+                } else {
+                    constexpr GmFormat OUT_FORMAT = GmFormat::BNGSD;
+                    FaGmTensor<OUTPUT_T, OUT_FORMAT, int32_t> outGmTensor2;
+                    outGmTensor2.gmTensor = attentionOutGm_[outGroupD];
+                    outGmTensor2.offsetCalculator.Init(constInfo_.bSize, constInfo_.realN2Size, constInfo_.realGSize,
+                                                       constInfo_.s1Size, constInfo_.dSizeV, *qActSeqLensParser_);
+                    CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMAT, UbFormat::S1_ONLY> copyG2;
+                    copyG2(outGmTensor2, ubTensor, gmCoord);
+                }
+            }
             // LSE 在本任务(晚 PRELOAD_N 轮)写: 届时 max/row_sum 已写完且 slot 未被覆盖(ring=3)。
 
             SetFlag<HardEvent::MTE3_V>(mte3ToVId_[0]);
@@ -536,10 +574,12 @@ public:
     {
         SoftmaxInitBuffer();
         tPipe_->InitBuffer(stage2OutBuf_, mBaseSize * dTemplateAlign64 * sizeof(T));
-        // P(FP8 2-way打包)区域33280B + pScale(E8M0 x128)256B对齐
-        tPipe_->InitBuffer(stage1OutQue_[0], 1, 2 * 16640 + 256);
-        tPipe_->InitBuffer(stage1OutQue_[1], 1, 2 * 16640 + 256);
-        // V1 在线 row_sum: 每 mloop 一份 fp16 终值, 另需子环0的快照/原始和
+        // P(FP8 2-way 打包) 33280B + pScale(E8M0 x128) 256B 对齐
+        // P + scale: D=128(256 列) 33280+256, D=256(128 列) 16640+256
+        constexpr uint32_t stage1BufSize = (s2SplitSize == 128U) ? (16640U + 256U) : (2U * 16640U + 256U);
+        tPipe_->InitBuffer(stage1OutQue_[0], 1, stage1BufSize);
+        tPipe_->InitBuffer(stage1OutQue_[1], 1, stage1BufSize);
+        // V1 在线 row_sum: 每 mloop 一份 fp16 终值
         tPipe_->InitBuffer(softmaxSumBuf_[0], mBaseSize * sizeof(half));
         tPipe_->InitBuffer(softmaxSumBuf_[1], mBaseSize * sizeof(half));
         tPipe_->InitBuffer(softmaxSumBuf_[2], mBaseSize * sizeof(half));
@@ -548,7 +588,7 @@ public:
         tPipe_->InitBuffer(sumF32Buf_, mBaseSize * sizeof(float));
         tPipe_->InitBuffer(expF32Buf_, mBaseSize * sizeof(float));
         tPipe_->InitBuffer(lseTmpBuf_, mBaseSize * sizeof(float));
-        // LSE 输出槽: 2*mBaseSize 个 float(结果 + WriteLseInf 的 FLOAT_INF 填充块)
+        // LSE 输出 buffer: 2*mBaseSize 个 float(结果 + WriteLseInf 的 FLOAT_INF 填充块)
         tPipe_->InitBuffer(softmaxLseQueue_, 1, 2 * mBaseSize * sizeof(float));
 
         // DN->NZ 重排索引表(预留参数, 当前未使用): 位置 128i+j 取值 i+2j,

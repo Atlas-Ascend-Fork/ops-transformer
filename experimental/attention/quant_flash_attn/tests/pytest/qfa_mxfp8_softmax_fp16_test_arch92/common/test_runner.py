@@ -63,7 +63,16 @@ def apply_params(params):
             setattr(golden, golden_attr, params[param_key])
 
 
-def execute_test(params, mode, cdir=None):
+def _empty_npu_cache():
+    """大用例之间释放 NPU 缓存块, 避免缓存分配器碎片累积."""
+    try:
+        if torch.npu.is_available():
+            torch.npu.empty_cache()
+    except Exception:
+        pass
+
+
+def execute_test(params, mode, cdir=None, save_npu=True):
     apply_params(params)
     case_name = params["name"]
 
@@ -213,11 +222,14 @@ def execute_test(params, mode, cdir=None):
                 metadata_source="npu_meta" if "npu_meta" in mode else "metadata",
                 save_to_file=("metadata" in mode),
             )
-        golden_cache.save_npu_output(case_name, npu_out, lse_out, cache_dir=cdir)
+        if save_npu:
+            golden_cache.save_npu_output(case_name, npu_out, lse_out, cache_dir=cdir)
     else:
         npu_out, lse_out = golden_cache.load_npu_output(case_name, cache_dir=cdir)
 
     if "npu" in mode and "compare" not in mode:
+        del npu_out, lse_out
+        _empty_npu_cache()
         return None, None
 
     # PA 只改变 KV 物理寻址, 输出布局仍跟随 input_layout

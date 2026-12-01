@@ -148,6 +148,9 @@ static constexpr ConfigParams ConfigValue[] = {
     // SOFTMAX_FP16: 基本块 128*512, D=128
     {inferS1TemplateType::Aligned128, inferS2TemplateType::Aligned512, inferDTemplateType::Aligned128,
      inferDTemplateType::Aligned128},
+    // SOFTMAX_FP16: 基本块 128*256, D=256
+    {inferS1TemplateType::Aligned128, inferS2TemplateType::Aligned256, inferDTemplateType::Aligned256,
+     inferDTemplateType::Aligned256},
 };
 
 #define Config_S1Aligned128_S2Aligned256_DAligned64_DVAligned64 0
@@ -159,6 +162,7 @@ static constexpr ConfigParams ConfigValue[] = {
 #define Config_S1Aligned64_S2Aligned512_DAligned128_DVAligned128 6
 #define Config_S1Aligned64_S2Aligned512_DAligned256_DVAligned256 7
 #define Config_S1Aligned128_S2Aligned512_DAligned128_DVAligned128 8
+#define Config_S1Aligned128_S2Aligned256_DAligned256_DVAligned256 9
 
 #define QFA_MXFP8_FP32_PREFILL 1
 #define QFA_MXFP8_FP32_DECODE 2
@@ -178,7 +182,7 @@ struct FDparamsX {
 };
 
 struct RunInfoX {
-    bool skipSubLoop1 = false; // 子环1整段不可见(P 全 0): MM2 跳过第二个 K 段
+    bool skipSubLoop1 = false; // subloop1 整段不可见(P 全 0): MM2 跳过第二个 K 段
     uint32_t loop = 0;
     uint32_t mloop = 0;
     bool isValid = false;

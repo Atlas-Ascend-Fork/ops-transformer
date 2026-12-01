@@ -24,7 +24,7 @@ namespace FaVectorApi {
 using namespace AscendC;
 using namespace AscendC::Reg;
 
-template <bool isUpdate>
+template <bool isUpdate, uint32_t N = 128>
 __simd_vf__ inline void VfFlashUpdateAccVF(__ubuf__ float* dstOut, __ubuf__ float* cur, __ubuf__ float* factor)
 {
     RegTensor<float> vreg_factor_a;
@@ -35,7 +35,7 @@ __simd_vf__ inline void VfFlashUpdateAccVF(__ubuf__ float* dstOut, __ubuf__ floa
 
     // 首块：纯 Load→Store 拷贝起步（消费者统一 V 管道）
     if constexpr (!isUpdate) {
-        for (uint16_t row = 0; row < 128; row += 4) {
+        for (uint16_t row = 0; row < N; row += 4) {
             uint16_t base0 = row * 128;
             uint16_t base1 = (row + 1) * 128;
             uint16_t base2 = (row + 2) * 128;
@@ -65,8 +65,8 @@ __simd_vf__ inline void VfFlashUpdateAccVF(__ubuf__ float* dstOut, __ubuf__ floa
     LoadAlign(vreg_factor_b, factor + 64);
 
     // V2 只做 O 的乘加累积（row_sum 在末块除 cast 时使用）
-    // dstOut = dstOut × factor + cur，128行×2列半，4路行展开
-    for (uint16_t row = 0; row < 128; row += 4) {
+    // dstOut = dstOut × factor + cur，N 行(dV=128/256)×2 列半，4 路行展开
+    for (uint16_t row = 0; row < N; row += 4) {
         uint16_t base0 = row * 128;
         uint16_t base1 = (row + 1) * 128;
         uint16_t base2 = (row + 2) * 128;
@@ -116,19 +116,19 @@ __simd_vf__ inline void VfFlashUpdateAccVF(__ubuf__ float* dstOut, __ubuf__ floa
     }
 }
 
-template <bool isUpdate>
+template <bool isUpdate, uint32_t N = 128>
 __aicore__ inline void VfFlashUpdateAcc(const LocalTensor<float>& stage2Out, const LocalTensor<float>& mm2Res,
                                         const LocalTensor<float>& expF32)
 {
     __ubuf__ float* dstOutPtr = reinterpret_cast<__ubuf__ float*>(stage2Out.GetPhyAddr());
     __ubuf__ float* curPtr = reinterpret_cast<__ubuf__ float*>(mm2Res.GetPhyAddr());
     __ubuf__ float* factorPtr = reinterpret_cast<__ubuf__ float*>(expF32.GetPhyAddr());
-    VfFlashUpdateAccVF<isUpdate>(dstOutPtr, curPtr, factorPtr);
+    VfFlashUpdateAccVF<isUpdate, N>(dstOutPtr, curPtr, factorPtr);
 }
 
 /* **************************************************************************************************
  * VfDivAndCast — V2 末块：逐元素除 rowsum + cast bf16 + 转置带 pad 写
- * dst = bf16(src / rowsum)，融合转置输出到 mm2Res 别名区
+ * dst = bf16(src / rowsum)，融合转置输出到 mm2Res 别名块
  * rowsum 沿 S1 列方向逐元素（[DV,S1] 行主序红利：rowsum 分 2 regs 全程复用）
  * ************************************************************************************************* */
 __simd_vf__ inline void VfDivAndCastVF(__ubuf__ bfloat16_t* dstT, __ubuf__ float* src, __ubuf__ float* rowsum)
@@ -146,7 +146,7 @@ __simd_vf__ inline void VfDivAndCastVF(__ubuf__ bfloat16_t* dstT, __ubuf__ float
 
     Duplicate(vreg_ones, 1.0f);
 
-    // 按列分成前后两半（每半 64 列）
+    // 按列分成前后两段（每段 64 列）
     for (uint16_t colHalf = 0; colHalf < 2; colHalf++) {
         LoadAlign(vreg_recip, rowsum + colHalf * 64);
         Div(vreg_recip, vreg_ones, vreg_recip, preg_f32);

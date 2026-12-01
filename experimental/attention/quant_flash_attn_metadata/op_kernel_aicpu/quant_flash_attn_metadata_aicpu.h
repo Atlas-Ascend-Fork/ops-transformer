@@ -52,6 +52,7 @@ public:
 private:
     bool Prepare(CpuKernelContext& ctx);
     bool BalanceSchedule(SectionStreamKResult& splitRes);
+    bool BalanceScheduleMxfp8SoftmaxFp16(SectionStreamKResult& splitRes);
     bool GenMetaData(SectionStreamKResult& splitRes);
     bool GenMetaDataDefault(SectionStreamKResult& splitRes);
     bool GenMetaDataMxfp8SoftmaxFp16(SectionStreamKResult& splitRes);

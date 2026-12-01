@@ -14,17 +14,17 @@
  *
  * 设计要点:
  * 1. 基本块 128*512, m=128 一次处理完整的 128 行 S1, 一行 S1(128 个 FP16=256B)占一个寄存器;
- * 2. 流水为 C1V1C1V1C2V2, 保留 subLoop, 每次 VF 调用处理一个子环的 ubN=256 列;
+ * 2. 流水为 C1V1C1V1C2V2, 保留 subLoop, 每次 VF 调用处理一个 subloop 的 ubN=256 列;
  * 3. softmax 全程 FP16(T=half): S 输入/行 max/exp 均在 FP16 域计算;
- * 4. 在线累积 row_sum: 全程 FP16 域累加/合并/存储, 跨子环/跨 S2 块按 max 差因子(2 的幂)重缩放,
- *    终值按 mloop 槽位存放(softmaxSumBuf_), 供 V2 末块除法与 LSE 使用;
+ * 4. 在线累积 row_sum: 全程 FP16 域累加/合并/存储, 跨 subloop/跨 S2 块按 max 差因子(2 的幂)重缩放,
+ *    终值按 mloop 对应 slot 存放(softmaxSumBuf_), 供 V2 末块除法与 LSE 使用;
  * 5. 不乘 softmaxscale(含 Q/K descale): 由 C1 阶段 FIXPIPE 随路完成。
  *
  * 调用侧契约:
  * - m 必须为 128(寄存器一次放下一行 S1), 输入 S 为 FP16, DN 列主序: 第 c 列起始地址为 input + c*m;
  * - softmaxMax/softmaxExp/preLoopMax 状态 tensor 为 FP16, 每个 m=128 个元素;
- * - rowSum 状态 tensor 为 FP16, 每个 m=128 个元素, 与 softmaxMax 同槽位(mloop%(PRELOAD_N+1));
- *   另需 preLoopSum/firstLoopSum 两个 FP16 临时槽(m=128), 用于子环0→子环1重缩放;
+ * - rowSum 状态 tensor 为 FP16, 每个 m=128 个元素, 与 softmaxMax 同一 slot(mloop%(PRELOAD_N+1));
+ *   另需 preLoopSum/firstLoopSum 两个 FP16 临时 slot(m=128), 用于 subloop0→subloop1 重缩放;
  * - P 输出 FP8 按 2-way 打包(2 列 x 128B): 每个 pack 寄存器 = [列A|列B] 各 128B,
  *   由两个 RintZero cast(各列落偶字节)加一条 DeInterleave 拼成, 不使用 Gather 索引表;
  * - P store 的 blockStride/repeatStride 取 (ubN>>2|1, 2), pack 间指针间隔 +32B
@@ -51,8 +51,8 @@ static constexpr Reg::CastTrait castTraitU8One = {Reg::RegLayout::ONE, Reg::SatM
 
 /*
  * NoUpdate: 首个mLoop(isFirstS2Loop), 无历史全局max状态, 仅维护new_global_max。
- * 子环0: 计算本块行max(ln2对齐)后存new_global_max, 以对齐max为基数量化P;
- * 子环1: 与子环0的max合并, 冻结的P0通过pScaleSubLoop0(E8M0)做scale修正。
+ * subloop0: 计算本块行max(ln2对齐)后存new_global_max, 以对齐max为基数量化P;
+ * subloop1: 与 subloop0 的max合并, 冻结的P0通过pScaleSubLoop0(E8M0)做scale修正。
  */
 template <typename T, typename T2, uint16_t ubN = 256, bool NEED_MASK = false>
 __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf__ T* input_x_local_UB,
@@ -66,9 +66,9 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubu
     RegTensor<T> src0, src1, src2, src3;
     RegTensor<T> local_max;    // running行max: 每次迭代树形归约并入(对齐mainline vmax求法)
     RegTensor<T> max01, max23; // 树形归约中间寄存器: max_01 = max(src0, src1), max_23 = max(src2, src3)
-    RegTensor<T> vreg_x_max_b; // 子环1: 子环0存储的max及exp(旧max-新max)修正因子
+    RegTensor<T> vreg_x_max_b; // subloop1: subloop0 存储的max及exp(旧max-新max)修正因子
     RegTensor<T> vreg_min;
-    // 全遮挡行的 max = minValue, 乘 INV_LN2 会溢出(-94439)成 -inf/NaN, 用有限下限兜底
+    // 全遮挡行的 max = minValue, 乘 INV_LN2 会溢出(-94439)成 -inf/NaN, 取有限下限
     RegTensor<T> vreg_clamp_floor;
     RegTensor<T> vreg_x_0, vreg_x_1, vreg_x_2, vreg_x_3;
     RegTensor<T> vreg_x_exp_0, vreg_x_exp_1, vreg_x_exp_2, vreg_x_exp_3;
@@ -88,7 +88,7 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubu
 
     // row_sum: 全部在 fp16 域累加/合并，直接以 fp16 存 buffer
     RegTensor<T> sum_h;  // fp16 全累加器: 整段 subloop 累加
-    RegTensor<T> sum_h2; // fp16 合并临时: 历史累积和 / 子环0和
+    RegTensor<T> sum_h2; // fp16 合并临时: 本 subloop 和 / 之前 mloop 累积和
     // 四路独立累加器: 打破循环内 4 个 Add 的串行依赖, 循环外再合并
     RegTensor<T> sum_a, sum_b, sum_c, sum_d;
 
@@ -207,7 +207,7 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubu
     Muls(local_max, local_max, static_cast<T>(LN2), preg_108);
 
     if (subLoop == 1) {
-        // 与子环0的 max 合并; vreg_x_max_b 留作子环0 row_sum 的重缩放因子
+        // 与 subloop0 的 max 合并; vreg_x_max_b 留作 subloop0 row_sum 的重缩放因子
         LoadAlign(vreg_x_max_b, new_global_max);
         Max(local_max, local_max, vreg_x_max_b, preg_108);
         // ps 字节 = 127 + Δk: max 是 k*LN2 的整数倍, Δk 为精确整数(≤0)
@@ -226,8 +226,8 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubu
     uint16_t loopNum = ubN / 4;
 
     for (uint16_t i0 = 0; i0 < loopNum; ++i0) {
-        // 每次 4 列: 下半区 2*i0, 2*i0+1; 上半区 ubN/2+2*i0, +1
-        // pack_k = [下半区列c | 上半区列ubN/2+c], c=2*i0+k
+        // 每次 4 列: 前半列 2*i0, 2*i0+1; 后半列 ubN/2+2*i0, +1
+        // pack_k = [前半列 c | 后半列 ubN/2+c], c=2*i0+k
         LoadAlign(vreg_x_0, input_x_local_UB + i0 * m * 2);
         LoadAlign(vreg_x_1, input_x_local_UB + ubN * m / 2 + i0 * m * 2);
         LoadAlign(vreg_x_2, input_x_local_UB + i0 * m * 2 + m);
@@ -265,12 +265,12 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubu
     Add(sum_c, sum_c, sum_d, preg_135);
     Add(sum_h, sum_a, sum_c, preg_135);
 
-    // —— row_sum 收尾：直接以 fp16 存储/合并（corr 是 2 的幂, fp16 下无损） ——
+    // row_sum 最终存储: 直接 fp16 存储/合并(corr 是 2 的幂, fp16 无损)
     if (subLoop == 0) {
-        // 首个 S2 loop 的子环0：本子环和即当前累积和
+        // 首个 S2 loop 的 subloop0：本 subloop 和即当前累积和
         StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(new_global_sum, sum_h, preg_135);
     } else {
-        // 子环1：子环0的和按 exp(子环0 max - 新 max) 缩放后与本子环和合并
+        // subloop1：subloop0 的和按 exp(subloop0 max - 新 max) 缩放后与本 subloop 和合并
         LoadAlign(sum_h2, new_global_sum);
         Mul(sum_h2, sum_h2, vreg_x_max_b, preg_135);
         Add(sum_h, sum_h, sum_h2, preg_135);
@@ -316,11 +316,11 @@ __aicore__ inline void ProcessVec1DnNoUpdateMxfp8V2(const LocalTensor<T2>& dstTe
 
 /*
  * Update: 非首个mLoop, 行max需与历史全局max合并, 并维护三类修正状态:
- * - pre_loop_max: 子环0时保存历史全局max, 供子环1计算O重缩放因子;
+ * - pre_loop_max: subloop0 时保存历史全局max, 供 subloop1 计算O重缩放因子;
  * - expMax: O重缩放因子exp(历史max - 新max), V2阶段重缩放已累积的O; sum 在 V1 同步重缩放;
- * - pScaleSubLoop0(E8M0): 本mLoop冻结P0的scale修正因子exp(子环0合并max - 新max),
+ * - pScaleSubLoop0(E8M0): 本mLoop冻结P0的scale修正因子exp(subloop0 合并max - 新max),
  *   MM2读P0时随路乘。
- * 子环0: P0以max(本块, 历史)为基数量化; 子环1: P1以max(本块, 子环0, 历史)为基数量化。
+ * subloop0: P0以max(本块, 历史)为基数量化; subloop1: P1以max(本块, subloop0, 历史)为基数量化。
  */
 template <typename T, typename T2, uint16_t ubN = 256, bool NEED_MASK = false>
 __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf__ T* input_x_local_UB,
@@ -337,9 +337,9 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf_
     RegTensor<T> local_max;           // running行max: 每次迭代树形归约并入(对齐mainline vmax求法)
     RegTensor<T> max01, max23;        // 树形归约中间寄存器: max_01 = max(src0, src1), max_23 = max(src2, src3)
     RegTensor<T> vreg_x_max_b;        // 历史max/exp修正因子
-    RegTensor<T> vreg_subloop_update; // 子环1: P0的scale修正因子exp(子环0合并max - 新max)
+    RegTensor<T> vreg_subloop_update; // subloop1: P0的scale修正因子exp(subloop0 合并max - 新max)
     RegTensor<T> vreg_min;
-    // 全遮挡行的 max = minValue, 乘 INV_LN2 会溢出(-94439)成 -inf/NaN, 用有限下限兜底
+    // 全遮挡行的 max = minValue, 乘 INV_LN2 会溢出(-94439)成 -inf/NaN, 取有限下限
     RegTensor<T> vreg_clamp_floor;
     RegTensor<T> vreg_x_0, vreg_x_1, vreg_x_2, vreg_x_3;
     RegTensor<T> vreg_x_exp_0, vreg_x_exp_1, vreg_x_exp_2, vreg_x_exp_3;
@@ -360,7 +360,7 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf_
 
     // row_sum: 全部在 fp16 域累加/合并，直接以 fp16 存 buffer
     RegTensor<T> sum_h;  // fp16 全累加器: 整段 subloop 累加
-    RegTensor<T> sum_h2; // fp16 合并临时: 历史累积和 / 子环0和
+    RegTensor<T> sum_h2; // fp16 合并临时: 本 subloop 和 / 之前 mloop 累积和
     // 四路独立累加器: 打破循环内 4 个 Add 的串行依赖, 循环外再合并
     RegTensor<T> sum_a, sum_b, sum_c, sum_d;
 
@@ -481,7 +481,7 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf_
     // 与历史 max 合并(两者都对齐到 ln2 倍数)
     Max(local_max, local_max, vreg_x_max_b, preg_108);
     if (subLoop == 0) {
-        // 保存历史 max, 供子环1算 O 重缩放因子
+        // 保存历史 max, 供 subloop1 算 O 重缩放因子
         StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>((__ubuf__ T*&)pre_loop_max, vreg_x_max_b, preg_108);
         // exp(历史max - 合并max): O 重缩放因子
         FusedExpSub(vreg_x_max_b, vreg_x_max_b, local_max, preg_135);
@@ -491,7 +491,7 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf_
         Muls(vreg_ps_k1, local_max, static_cast<T>(INV_LN2), preg_108);
         Sub(vreg_ps_dk, vreg_ps_k0, vreg_ps_k1, preg_108);
         Adds(vreg_ps_dk, vreg_ps_dk, static_cast<T>(127), preg_108);
-        // 子环0 row_sum 的重缩放因子 exp(子环0 max - 新max)
+        // subloop0 row_sum 的重缩放因子 exp(subloop0 max - 新max)
         FusedExpSub(vreg_subloop_update, vreg_x_max_b, local_max, preg_135);
         LoadAlign(vreg_x_max_b, pre_loop_max);
         // exp(历史max - 新max): O 重缩放因子
@@ -506,8 +506,8 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf_
     uint16_t loopNum = ubN / 4;
 
     for (uint16_t i0 = 0; i0 < loopNum; ++i0) {
-        // 每次 4 列: 下半区 2*i0, 2*i0+1; 上半区 ubN/2+2*i0, +1
-        // pack_k = [下半区列c | 上半区列ubN/2+c], c=2*i0+k
+        // 每次 4 列: 前半列 2*i0, 2*i0+1; 后半列 ubN/2+2*i0, +1
+        // pack_k = [前半列 c | 后半列 ubN/2+c], c=2*i0+k
         LoadAlign(vreg_x_0, input_x_local_UB + i0 * m * 2);
         LoadAlign(vreg_x_1, input_x_local_UB + ubN * m / 2 + i0 * m * 2);
         LoadAlign(vreg_x_2, input_x_local_UB + i0 * m * 2 + m);
@@ -545,9 +545,9 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf_
     Add(sum_c, sum_c, sum_d, preg_135);
     Add(sum_h, sum_a, sum_c, preg_135);
 
-    // row_sum 收尾: 直接 fp16 存储/合并(corr/factor 均为 2 的幂, 无损)
+    // row_sum 最终存储: 直接 fp16 存储/合并(corr/factor 均为 2 的幂, 无损)
     if (subLoop == 0) {
-        // 保存历史累积和(供子环1重缩放)与本子环和
+        // subloop0: 存本 subloop 和、之前 mloop 累积和, subloop1 重缩放要用
         LoadAlign(sum_h2, new_global_sum);
         StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(pre_loop_sum, sum_h2, preg_135);
         StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(first_loop_sum, sum_h, preg_135);
@@ -555,7 +555,7 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf_
         Add(sum_h, sum_h, sum_h2, preg_135);
         StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(new_global_sum, sum_h, preg_135);
     } else {
-        // 子环1: 本子环和 + 子环0和 x corr + 历史累积和 x factor
+        // subloop1: 本 subloop 和 + subloop0 和 x corr + 之前 mloop 累积和 x factor
         LoadAlign(sum_h2, first_loop_sum);
         Mul(sum_h2, sum_h2, vreg_subloop_update, preg_135);
         Add(sum_h, sum_h, sum_h2, preg_135);
@@ -612,7 +612,7 @@ __aicore__ inline void ProcessVec1DnUpdateMxfp8V2(const LocalTensor<T2>& dstTens
  * @ingroup ProcessVec1VfDnMxfp8V2
  * @brief MXFP8场景DN布局softmax VF入口: S(FP16) -> P(FP8) + max状态 + E8M0 scale
  * @param [out] dstTensor, P输出LocalTensor(FP8, L1)
- * @param [out] maxTensor, new_global_max(本子环合并后的ln2对齐行max)
+ * @param [out] maxTensor, new_global_max(本 subloop 合并后的ln2对齐行max)
  * @param [in] srcTensor, 输入S LocalTensor(FP16, DN列主序, 第c列起始地址为 + c*m)
  * @param [out] expMaxTensor, O重缩放因子exp(历史max - 新max), 仅Update使用
  * @param [in] vselrIndexesBuf, 预留参数, 当前未使用
@@ -620,8 +620,8 @@ __aicore__ inline void ProcessVec1DnUpdateMxfp8V2(const LocalTensor<T2>& dstTens
  * @param [in] m, 输入行数, 必须为128(一行S1恰好占满一个寄存器)
  * @param [in] originN, 输入原始列数, 0 < originN <= ubN
  * @param [in] pScale, P量化的scale余量
- * @param [in] preLoopMaxTensor, 历史max快照, 仅Update使用
- * @param [in] subLoop, 子环编号(0/1), 对应C1V1C1V1C2V2中的两次V1
+ * @param [in] preLoopMaxTensor, 之前 mloop 的 max, 仅 Update 使用
+ * @param [in] subLoop, subloop 编号(0/1), 对应C1V1C1V1C2V2中的两次V1
  */
 template <typename T, typename T2, bool isUpdate = false, uint16_t ubN = 256, bool NEED_MASK = false>
 __aicore__ inline void ProcessVec1VfDnMxfp8V2(

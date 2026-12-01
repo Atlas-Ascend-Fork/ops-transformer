@@ -55,13 +55,13 @@ public:
     static constexpr uint32_t s2BaseSize = (uint32_t)s2TemplateType;
     static constexpr uint32_t dBaseSize = (uint32_t)dTemplateType;
     static constexpr uint32_t dVBaseSize = (uint32_t)dVTemplateType;
-    static constexpr uint32_t s2SplitSize = 256U;
+    // s2Split 按 D 取值: D=256 为 128, D=128 为 256
+    static constexpr uint32_t s2SplitSize = (dBaseSize == 256U) ? 128U : 256U;
     static constexpr uint32_t MXFP_GROUP_SIZE = 32U;
     static constexpr uint32_t MXFP_DIVISOR_SIZE = 64U;
     static constexpr uint32_t MXFP_MULTI_BASE_SIZE = 2U;
     /* ============MM2 (FP16 softmax) DN方案参数============= */
-    // S2 基本块 512 按 K 分成两段(每段 K=256)进 MM2: A=V^T(d×256), B=P(256×S1), 输出 d×S1(128×128)
-    static constexpr uint32_t mm2BaseK = 256U;
+    static constexpr uint32_t mm2BaseK = (dBaseSize == 256U) ? 128U : 256U;
     // V 在 L1 未转置: s2 行 x d 列, L1->L0 时转置为 d x K
     static constexpr uint32_t mm2VtMSize = dVBaseSize;
     // 每块缓冲放一个 K=256 段: v(128×256) + vscale(128×8) = mm2VtSegSize(33792B); 3 块缓冲按 k 段轮转
@@ -71,7 +71,7 @@ public:
     static constexpr uint32_t mm2VtSegScaleSize = mm2VtSegDataSize / MXFP_GROUP_SIZE; // 128×8   = 1024
     static constexpr uint32_t mm2VtSegSize = mm2VtSegDataSize + mm2VtSegScaleSize;    // 33792
     static constexpr LayOutTypeEnum LAYOUT = layout;
-    // Q 按 S1_ONLY 布局(G 与 S1 折叠), gIdx 恒为 0
+    // Q 按 S1_ONLY 布局(G 并入 M 维), gIdx 恒为 0
     static constexpr InnerMLayout Q_M_LAYOUT = InnerMLayout::S1_ONLY_LAYOUT;
 
     static constexpr FixpipeConfig BMM2_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, true};
@@ -298,7 +298,7 @@ public:
 
     __aicore__ inline void AllocEventID()
     {
-        // InitBuffers阶段已完成eventId申请和SetFlag，这里为空实现
+        // InitBuffers 阶段已完成 eventId 申请与 SetFlag, 本函数为空实现
     }
 
     __aicore__ inline void FreeEventID()
@@ -402,8 +402,8 @@ public:
     }
 
     /* MM1: K * Q^T, Q驻留L1(首个S2 loop搬入, isLastS2Loop释放), K按subLoop搬入 */
-    // 子环1整段不可见: 不做 C1(不搬 K/Q、不做 MMAD/FIXP), 只补齐 IterateBmm1 的两处手势:
-    //   1) Q 的 L1 buffer 只在该行最后一个子环释放, 漏了下一行 Wait 会永久阻塞;
+    // subloop1 整段不可见: 不做 C1(不搬 K/Q、不做 MMAD/FIXP), 只补齐 IterateBmm1 的两处同步:
+    //   1) Q 的 L1 buffer 只在该行最后一个 subloop 释放, 少一次 Wait 会永久阻塞;
     //   2) bmm1 的跨核 Wait/Set 必须与 vec 侧一一对应。
     __aicore__ inline void SkipBmm1(MM1_DBUF_T& outputBuf, const RunInfoX& runInfo)
     {
@@ -539,14 +539,14 @@ public:
         MM2_PBUF_T mm2P = inputBuf.Get();
         mm2P.WaitCrossCore();
 
-        // 2. P 的 scale 区初始化为 E8M0 1.0(vec 只在 subLoop1 写 P0 修正); 每个 P buffer 用前初始化
+        // 2. P 的 scale 块初始化为 E8M0 1.0(vec 只在 subLoop1 写 P0 修正); 每个 P buffer 用前初始化
         InitPScaleRegion(mm2P, runInfo);
 
         // 按段搬运 + Mmad: 每个 K=256 段独占一块 L1 缓冲(3buff 轮转), 搬完即算, 相邻段可重叠
         Buffer<BufferType::L0C> mm2ResL0C = mmL0CBuffers_.Get();
 
         uint32_t kLoops = (runInfo.actSingleLoopS2Size + mm2BaseK - 1) / mm2BaseK;
-        // 子环1整段不可见(P 全 0)时跳过第二个 K 段; 末段标记(unitFlag=3)随之后移到实际末段
+        // subloop1 整段不可见(P 全 0)时跳过第二个 K 段; 末段标记(unitFlag=3)随之后移到实际末段
         const bool skipK1 = runInfo.skipSubLoop1 && (kLoops == 2U);
         const uint32_t lastExecK = skipK1 ? 0U : (kLoops - 1U);
         for (uint32_t k = 0; k < kLoops; k++) {
@@ -571,16 +571,16 @@ public:
     }
 
     // 双 subLoop(>s2SplitSize): vec 在 subLoop1 写前半的 P0 修正, 此处初始化后半
-    // 单 subLoop(<=s2SplitSize): vec 不写修正, 此处初始化前半(本 loop 实际占用的 scale 区)
+    // 单 subLoop(<=s2SplitSize): vec 不写修正, 此处初始化前半(本 loop 实际占用的 scale 块)
     __aicore__ inline void InitPScaleRegion(MM2_PBUF_T& mm2P, RunInfoX& runInfo)
     {
         constexpr uint32_t pScaleOffset = mBaseSize * s2BaseSize; // PScale在L1的偏移量(元素)
         constexpr uint32_t sizeOfInt16 = 2;
-        // 前半scale个数(subLoop0的k列对应区域)
+        // 前半 scale 个数(subLoop0 的 k 列对应部分)
         constexpr uint32_t halfScaleNum = mBaseSize * s2SplitSize / MXFP_GROUP_SIZE;
         constexpr uint32_t initBlockNum = halfScaleNum * sizeof(SCALE_T) / blockBytes; // 1KB=32块
-        // 双子环且未跳过: vec 在 subLoop1 写前半(段0)的修正, 此处只初始化后半;
-        // 单子环, 或子环1 被整段跳过(vec 不写): 初始化前半。
+        // 两个 subloop 且未跳过: vec 在 subLoop1 写前半(段0)的修正, 此处只初始化后半;
+        // 单个 subloop, 或 subloop1 被整段跳过(vec 不写): 初始化前半。
         uint32_t initOffsetInt16 = (runInfo.actSingleLoopS2Size > s2SplitSize && !runInfo.skipSubLoop1) ?
                                        pScaleOffset / sizeOfInt16 + halfScaleNum / sizeOfInt16 :
                                        pScaleOffset / sizeOfInt16;
@@ -626,7 +626,7 @@ public:
 
         constexpr uint32_t pScaleOffset = mBaseSize * s2BaseSize;
         constexpr uint32_t pScaleKSegOffset = mm2BaseK * mBaseSize / MXFP_GROUP_SIZE;
-        uint32_t pScaleK = k; // K=256: 一段对应一个 V1 子环(k=0 读 P0 修正区, k=1 读 1.0 区)
+        uint32_t pScaleK = k; // K=256: 一段对应一个 V1 subloop(k=0 读 P0 修正块, k=1 读 1.0 块)
         LocalTensor<SCALE_T> pScaleFakeTensor = mm2P.GetTensor<SCALE_T>(pScaleOffset);
 
         // K 取 mm2BaseK(=256), 与物理 tile(A=256 行 / P=256 宽)一致
@@ -667,6 +667,7 @@ public:
     static constexpr uint32_t s2BaseSize = (uint32_t)s2TemplateType;
     static constexpr uint32_t dBaseSize = (uint32_t)dTemplateType;
     static constexpr uint32_t dVBaseSize = (uint32_t)dVTemplateType;
+    static constexpr uint32_t s2SplitSize = (dBaseSize == 256U) ? 128U : 256U;
     static constexpr LayOutTypeEnum LAYOUT = layout;
     static constexpr GmFormat Q_FORMAT = GetQueryGmFormat<layout>();
     static constexpr GmFormat KV_FORMAT = GetKVGmFormat<layout, KvLayoutType>();

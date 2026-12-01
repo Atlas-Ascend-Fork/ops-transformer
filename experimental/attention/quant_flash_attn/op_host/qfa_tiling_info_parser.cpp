@@ -654,10 +654,15 @@ ge::graphStatus QfaInfoParser::ParseAxisInfo()
             return ge::GRAPH_FAILED;
         }
     } else if (quantMode_ == QM::A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP16) {
-        if (qDescaleDimNum != 5) {
+        // prefill/TND: [T, N1, D/64, 2] 4D; decode/BNSD: 5D
+        const bool isTndQDescale = (layoutQDescale_ == QfaLayout::TND) || (layoutQ_ == QfaLayout::TND);
+        const uint32_t expectQDescaleDimNum = isTndQDescale ? 4U : 5U;
+        if (qDescaleDimNum != expectQDescaleDimNum) {
             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
                 opName_, Q_DESCALE_NAME.c_str(), (std::to_string(qDescaleDimNum) + "D").c_str(),
-                "In MxFP8 SOFTMAX_FP16 scenario, the shape dim of q_descale must be 5D");
+                isTndQDescale ?
+                    "In MxFP8 prefill scenario(layout_q_descale=TND), the shape dim of q_descale must be 4D" :
+                    "In MxFP8 SOFTMAX_FP16 scenario, the shape dim of q_descale must be 5D");
             return ge::GRAPH_FAILED;
         }
     } else {

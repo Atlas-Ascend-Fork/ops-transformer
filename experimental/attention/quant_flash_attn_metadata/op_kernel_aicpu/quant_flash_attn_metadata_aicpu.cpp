@@ -356,13 +356,14 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInitMxfp8SoftmaxFp16()
     }
     param.mBaseSize = mBaseSize_;
     param.s2BaseSize = s2BaseSize_;
-    // L2 预切(预算 128 MiB): 仅 arch92 的 TND/NTD 连续 KV 开启; 分页 KV 重切开销大于复用收益
+    // L2 预取: arch92, bN>=128; D256 仅 dense(含 PA), D128 为 TND 且非 PA
     param.l2Byte = 0U;
     if (socVersion_.find("Ascend960") != std::string::npos) {
         const bool isTndLayout =
             (baseInfo.layoutQuery == load_balance::Layout::TND || baseInfo.layoutQuery == load_balance::Layout::NTD);
         const bool isPagedKv = layoutKv_.rfind("PA_", 0) == 0;
-        if (isTndLayout && !isPagedKv && baseInfo.batchSize * baseInfo.kvHeadNum >= 128U) {
+        const bool useSection = (headDim_ == 256) ? (baseInfo.sparseMode == 0U) : (isTndLayout && !isPagedKv);
+        if (useSection && baseInfo.batchSize * baseInfo.kvHeadNum >= 128U) {
             param.l2Byte = 128U * 1024U * 1024U;
         }
     }
@@ -427,8 +428,86 @@ uint32_t QuantFlashAttnMetadataCpuKernel::GetS2SeqSize(uint32_t bIdx)
     return static_cast<uint32_t>(maxSeqlenKv_);
 }
 
+static uint64_t SectionRowScore(uint64_t totalRows, uint64_t sectionNum, uint64_t cores)
+{
+    if (totalRows == 0U || sectionNum == 0U || cores == 0U) {
+        return 0U;
+    }
+    const uint64_t rowsPerSection = totalRows / sectionNum;
+    const uint64_t perCore = (rowsPerSection + cores - 1U) / cores;
+    return (perCore == 0U) ? 0U : rowsPerSection * 1000U / (perCore * cores);
+}
+
 bool QuantFlashAttnMetadataCpuKernel::BalanceSchedule(SectionStreamKResult& splitRes)
 {
+    if (quantMode_ == QFA_QUANT_MODE_MXFP8_SOFTMAX_FP16 && socVersion_.find("Ascend960") != std::string::npos) {
+        return BalanceScheduleMxfp8SoftmaxFp16(splitRes);
+    }
+    return load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS;
+}
+
+bool QuantFlashAttnMetadataCpuKernel::BalanceScheduleMxfp8SoftmaxFp16(SectionStreamKResult& splitRes)
+{
+    const uint32_t origL2Byte = param.l2Byte;
+    if (load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) != SECTION_STREAM_K_SUCCESS) {
+        return false;
+    }
+    if (baseInfo.sparseMode != 0U || baseInfo.kvHeadNum != numHeadsQ_ || splitRes.sectionNum <= 1U ||
+        aicCoreNum_ == 0U) {
+        return true;
+    }
+    const uint32_t g = (numHeadsKv_ > 0) ? static_cast<uint32_t>(numHeadsQ_ / numHeadsKv_) : 1U;
+    uint64_t totalRows = 0U;
+    for (int32_t b = 0; b < batchSize_; ++b) {
+        const uint64_t mSize = static_cast<uint64_t>(GetS1SeqSize(static_cast<uint32_t>(b))) * g;
+        totalRows += (mSize + mBaseSize_ - 1U) / mBaseSize_ * static_cast<uint64_t>(numHeadsKv_);
+    }
+    const uint64_t cores = static_cast<uint64_t>(aicCoreNum_);
+    const uint64_t rowsPerSection = totalRows / splitRes.sectionNum;
+    // 每核不足 2 行时切分的同步开销大于收益, 关闭切分
+    if (rowsPerSection < 2U * cores) {
+        param.l2Byte = 0U;
+        splitRes.sectionFaResult.clear();
+        splitRes.sectionFdResult.clear();
+        return load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS;
+    }
+    // 段数只能取 ceil(单元数/每段单元数), 枚举每段单元数找"每核整行"利用率最高的档位
+    const uint64_t units = static_cast<uint64_t>(baseInfo.batchSize) * static_cast<uint64_t>(baseInfo.kvHeadNum);
+    const uint64_t curU = (splitRes.sectionNum > 0U) ? ((units + splitRes.sectionNum / 2U) / splitRes.sectionNum) : 1U;
+    if (curU < 2U) {
+        return true;
+    }
+    const uint64_t origScore = SectionRowScore(totalRows, splitRes.sectionNum, cores);
+    uint64_t bestU = curU;
+    uint64_t bestScore = origScore;
+    // 只增加段数(缩小 l2Byte), 不放大 L2 预算
+    for (uint64_t u = 2U; u < curU; ++u) {
+        const uint64_t secs = (units + u - 1U) / u;
+        if (secs < 2U || totalRows / secs < 2U * cores) {
+            continue;
+        }
+        const uint64_t score = SectionRowScore(totalRows, secs, cores);
+        if (score > bestScore) {
+            bestScore = score;
+            bestU = u;
+        }
+    }
+    if (bestU == curU || bestScore * 100U < origScore * 102U) {
+        return true;
+    }
+    uint64_t newL2Byte = origL2Byte * bestU / curU;
+    newL2Byte = (newL2Byte < (1U << 20U)) ? (1U << 20U) : newL2Byte;
+    newL2Byte = (newL2Byte > (1U << 31U)) ? (1U << 31U) : newL2Byte;
+    param.l2Byte = static_cast<uint32_t>(newL2Byte);
+    splitRes.sectionFaResult.clear();
+    splitRes.sectionFdResult.clear();
+    if (load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS &&
+        splitRes.sectionNum > 1U && SectionRowScore(totalRows, splitRes.sectionNum, cores) > origScore) {
+        return true;
+    }
+    param.l2Byte = static_cast<uint32_t>(origL2Byte);
+    splitRes.sectionFaResult.clear();
+    splitRes.sectionFdResult.clear();
     return load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, param, splitRes) == SECTION_STREAM_K_SUCCESS;
 }
 
@@ -441,7 +520,7 @@ bool QuantFlashAttnMetadataCpuKernel::CheckNeedInitOutput()
     const uint32_t bSize = static_cast<uint32_t>(batchSize_);
     const bool hasVarlen = hasCuQ || hasCuKv || hasSeqQ || hasSeqKv;
     if (!hasVarlen || bSize == 0) {
-        // 无 varlen 信息时用全局长度兜底
+        // 无 varlen 信息时取全局长度
         return maskMode_ == 3 && baseInfo.querySeqSize > baseInfo.kvSeqSize;
     }
     // 直接读原始 varlen 数据 (cu_seqlens 长度为 b+1 且首元素为 0, seqused 长度为 b),
@@ -782,7 +861,7 @@ bool QuantFlashAttnMetadataCpuKernel::GenMetaDataMxfp8SoftmaxFp16(SectionStreamK
         }
     }
 
-    // 容量与维度校验: FA/FD 调度区需求 16 + sectionNum*(aic+aiv)*16 不得超过单行长度
+    // 容量与维度校验: FA/FD 调度数据 16 + sectionNum*(aic+aiv)*16 不得超过单行长度
     // (2D 为 dim1, 1D 为 dim0); shape 信息完全不可用时跳过校验(兼容旧调用方)
     if (dimNum > 0 && rowSize > 0) {
         int64_t needSize = optiling::METADATA_STRIDE + static_cast<int64_t>(splitRes.sectionNum) *

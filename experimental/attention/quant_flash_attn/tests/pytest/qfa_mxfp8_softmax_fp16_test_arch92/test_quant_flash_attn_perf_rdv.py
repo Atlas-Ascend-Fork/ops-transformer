@@ -42,7 +42,7 @@ def _build_parametrize_args():
 def test_quant_flash_attn_mxfp8_softmax_fp16(params, golden_mode, cache_dir):
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(
-            test_runner.execute_test, params, golden_mode, cache_dir
+            test_runner.execute_test, params, golden_mode, cache_dir, save_npu=False
         )
         atten_result, lse_result = future.result()
     test_runner.check_results(atten_result, lse_result)

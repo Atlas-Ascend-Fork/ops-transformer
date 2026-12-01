@@ -43,7 +43,7 @@ public:
     static constexpr uint32_t mBaseSize = CubeBlockType::mBaseSize;
     static constexpr uint32_t s2BaseSize = CubeBlockType::s2BaseSize;
     static constexpr uint32_t dVBaseSize = CubeBlockType::dVBaseSize;
-    static constexpr uint32_t s2SplitSize = 256U; // 仅支持d=128, 无需按d=256缩小split
+    static constexpr uint32_t s2SplitSize = CubeBlockType::s2SplitSize; // 与 cube 的 sub-step 一致
 
     static constexpr uint32_t PRELOAD_N = 2; // C1 C1 C1 C2
     static constexpr uint32_t PRELOAD_TASK_CACHE_SIZE = PRELOAD_N + 1;
@@ -515,7 +515,7 @@ public:
             uint32_t c1v1Loop = CeilDiv(runInfo0.actSingleLoopS2Size, s2SplitSize);
             for (uint32_t subLoop = 0; subLoop < c1v1Loop; ++subLoop) {
                 if (unlikely(runInfo0.skipSubLoop1 && (subLoop == 1U))) {
-                    // 子环1整段不可见: AIC 不做 C1(只补 Q 释放与 bmm1 握手),
+                    // subloop1 整段不可见: AIC 不做 C1(只补 Q 释放与 bmm1 的同步),
                     // AIV 走精简的 skip 分支(不跑 VF、不搬 P, 只留 P0 scale 与 O 重缩放因子)
                     if ASCEND_IS_AIC {
                         cubeBlock_.SkipBmm1(this->bmm1Buffers_.Get(), runInfo0);
@@ -617,7 +617,7 @@ public:
         if constexpr (HAS_MASK) {
             GetPreNextTokenLeftUp(static_cast<int64_t>(actSeqLensQ_), static_cast<int64_t>(actSeqLensKv_),
                                   info.preTokensLeftUp, info.nextTokensLeftUp);
-            // 双子环任务: 子环1整段不可见时 P 全 0, MM2 可跳过第二个 K 段
+            // 两个 subloop 的任务: subloop1 整段不可见时 P 全 0, MM2 可跳过第二个 K 段
             constexpr uint32_t s2BaseSizeCur = s2BaseSize >> 1;
             if (info.actSingleLoopS2Size > s2SplitSize) {
                 int64_t maskLine1 = info.nextTokensLeftUp + static_cast<int64_t>(info.gS1Idx) -
@@ -628,7 +628,7 @@ public:
     }
 
     // causal 且 S1>S2 时, 前 (S1-S2)/mBaseSize 行没有任何可见 key; 逐行走 SKIP 会白花时间,
-    // 这里按解析式直接前跳. 只在 mask 模板 + sparse3 + 输出已预置零时生效.
+    // 按解析式直接前跳. 只在 mask 模板 + sparse3 + 输出已预置零时生效.
     __aicore__ inline void SkipEmptyRows(uint32_t bN2Cur, uint32_t& gS1Cur, uint32_t& s2Cur)
     {
         if constexpr (HAS_MASK) {
