@@ -219,7 +219,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV4(
         <td>softmaxMaxOptional</td>
         <td>可选输入</td>
         <td>正向softmax的中间输出。</td>
-        <td>-</td>
+        <td>正常 TND 反向计算时，传入前向的 softmaxMaxOut，并同时提供 softmaxSumOptional。softmaxInLayout 为空字符串时也须提供这两个张量。</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>[T,N,8]、[N,T,8]</td>
@@ -229,7 +229,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV4(
         <td>softmaxSumOptional</td>
         <td>可选输入</td>
         <td>正向softmax的中间输出。</td>
-        <td>-</td>
+        <td>正常 TND 反向计算时，传入前向的 softmaxSumOut，并同时提供 softmaxMaxOptional。softmaxInLayout 为空字符串时也须提供这两个张量。</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>[T,N,8]、[N,T,8]</td>
@@ -548,6 +548,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV4(
 - 部分场景下，如果计算量过大可能会导致算子执行超时（AI Core error类型报错，errorStr为：timeout or trap error），此时建议做轴切分处理，注：这里的计算量会受B、S、N、D等参数的影响，值越大计算量越大。
 - prefixOptional稀疏计算仅支持压缩场景，sparseMode=6，当Sq > Skv时，prefix的N值取值范围\[0, Skv\]，当Sq <= Skv时，prefix的N值取值范围\[Skv-Sq, Skv\]。
 - actualSeqQLenOptional输入支持某个Batch上的S长度为0，此时不支持可选输入pseShiftOptional。
+- 当 dqOut、dkOut、dvOut 均为空张量，且 dpseOut 为 nullptr 或空张量时，softmaxMaxOptional 和 softmaxSumOptional 可同时传入 nullptr。
 - 关于softmaxMax与softmaxSum参数的约束：输入格式固定为\[B, N, S, 8\]，TND的输入格式除外，此时为\[T, N, 8\]，注：T=B*S。
 - headNum的取值必须和传入的Query中的N值保持一致。
 - softmaxSum、softmaxMax数据排布为NTD时，softmaxInLayout需要为"same_as_input"。
