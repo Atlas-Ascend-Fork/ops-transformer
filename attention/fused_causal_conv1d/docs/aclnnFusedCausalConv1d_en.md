@@ -650,7 +650,7 @@ aclnnStatus aclnnFusedCausalConv1d(
     - convStates must be 3-D [..., K-1, dim]. The size of dimension 0 is not fixed and must be greater than or equal to the count of batches involved in the computation (that is, the count of batches whose cacheIndices is not equal to padSlotId).
     - queryStartLoc must exist.
     - cacheIndices is 1-D [batch, ] or 2-D [batch, maxNumBlocks], where 1-D indicates that APC is disabled and 2-D indicates that APC is enabled.
-    - cuSeqLen: range [batch, 1024 * 1024]; dim: range [64, 16384] and must be a multiple of 16; the product of the two must be within [64 * batch, 4G]; batch: range [1, 256].
+    - cuSeqLen: range [batch, 1024 \* 1024]; dim: range [64, 16384] and must be a multiple of 16; the product of the two must be within [64 \* batch, 4G]; batch: range [1, 256].
     - maxNumBlocks >= ceil(maxQueryLen, blockSize).
     - maxQueryLen > 8.
   - Mixed prefill and decode scenario:
@@ -659,7 +659,7 @@ aclnnStatus aclnnFusedCausalConv1d(
     - convStates must be 3D [..., K-1+m, dim], where the size of dimension 0 is not fixed and must be greater than or equal to the count of batches participating in the computation (that is, the count of batches whose cacheIndices is not equal to padSlotId).
     - queryStartLoc must exist.
     - cacheIndices is 1D [batch, ] or 2D [batch, maxNumBlocks], where 1D indicates that APC is disabled and 2D indicates that APC is enabled.
-    - cuSeqLen: range [batch, 1024 * 1024]; dim: range [64, 16384] and must be a multiple of 16; the product of the two must be in [64 * batch, 4G]; batch: range [1, 256].
+    - cuSeqLen: range [batch, 1024 \* 1024]; dim: range [64, 16384] and must be a multiple of 16; the product of the two must be in [64 \* batch, 4G]; batch: range [1, 256].
     - maxNumBlocks >= ceil(maxQueryLen, blockSize).
     - maxQueryLen > 8.
   - decode scenario (variable-length sequences):

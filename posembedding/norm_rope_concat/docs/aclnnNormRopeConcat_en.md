@@ -1,5 +1,3 @@
-Disclaimer: This document is licensed under the [Creative Commons License version 4.0](https://creativecommons.org/licenses/by/4.0/legalcode). Any reproduction, citation, modification, or other use must comply with this license.
-
 # aclnnNormRopeConcat
 
 <!-- md-trans-meta sourceCommit=unknown translatedAt=2026-09-22T15:51:02.811Z -->

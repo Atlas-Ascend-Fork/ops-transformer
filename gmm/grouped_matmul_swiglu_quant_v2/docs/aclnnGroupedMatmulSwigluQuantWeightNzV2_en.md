@@ -828,6 +828,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
         | Quantization Scenario | x | weight | weight_scale | x_scale | output | output_scale |
         | --- | --- | --- | --- | --- | --- | --- |
         | Per-token quantization (K-C) | (M, K) | weight supports transposed and non-transposed input. Both use the view shape (E, K, N).<br>Non-transposed input uses a contiguous stride and the FRACTAL_NZ storage shape (E, ceil(N/32), ceil(K/16), 16, 32).<br>Transposed input uses the stride (K * N, 1, K) and the FRACTAL_NZ storage shape (E, ceil(K/32), ceil(N/16), 16, 32). | Shape {(E, N)} | (M, ) | (M, N / 2) | (M, ) |
+
       - N must be positive and a multiple of 64.
 
     - The following constraints must be met in the MX quantization scenario:

@@ -654,7 +654,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
     - convStates must be 3D [..., K-1, dim]. The size of dimension 0 is not fixed and must be greater than or equal to the count of batches involved in the calculation (that is, the count of batches where cacheIndicesOptional is not equal to padSlotId).
     - queryStartLocOptional must exist.
     - cacheIndicesOptional is 1D [batch, ] or 2D [batch, maxNumBlocks], where 1D indicates that APC is not enabled and 2D indicates that APC is enabled.
-    - cuSeqLen range [batch, 1024 * 1024], dim range [64, 16384] and dim must be a multiple of 16, and their product must be within [64 * batch, 4G]. batch range [1, 256].
+    - cuSeqLen range [batch, 1024 \* 1024], dim range [64, 16384] and dim must be a multiple of 16, and their product must be within [64 \* batch, 4G]. batch range [1, 256].
     - maxNumBlocks >= ceil(maxQueryLen, blockSize).
     - maxQueryLen > maxDraftTokens + 1.
   - Mixed prefill and decode use case:
@@ -663,7 +663,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
     - convStates must be 3D [..., K-1+m, dim], where the size of dimension 0 is not fixed and must be greater than or equal to the batch count participating in the calculation (that is, the batch count where cacheIndicesOptional is not equal to padSlotId).
     - queryStartLocOptional must exist.
     - cacheIndicesOptional is 1D [batch, ] or 2D [batch, maxNumBlocks], where 1D indicates that APC is not enabled and 2D indicates that APC is enabled.
-    - cuSeqLen is in the range [batch, 1024 * 1024]; dim is in the range [64, 16384] and must be a multiple of 16; the product of the two must be within [64 * batch, 4G]; batch is in the range [1, 256].
+    - cuSeqLen is in the range [batch, 1024 \* 1024]; dim is in the range [64, 16384] and must be a multiple of 16; the product of the two must be within [64 \* batch, 4G]; batch is in the range [1, 256].
     - maxNumBlocks >= ceil(maxQueryLen, blockSize).
     - maxQueryLen > maxDraftTokens + 1.
   - Decode scenario (variable-length sequences):

@@ -149,7 +149,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>ND</td>
       <td>1 ($[B]$)</td>
     </tr>
-<tr>
+    <tr>
       <td>blockTableOptional</td>
       <td>Input</td>
       <td>Block mapping table for PageAttention storage.</td>

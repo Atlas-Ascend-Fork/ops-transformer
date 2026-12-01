@@ -586,7 +586,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
         - offsetOptional不为空。非对称量化offsetOptional为计算过程中离线计算的辅助结果，即$antiquantOffset \times scale$，shape要求为$[E, quantGroupNum, N]$，dtype为FLOAT32。
         - Bias为计算过程中离线计算的辅助结果，值要求为$8\times weight \times scale$，并在第1维累加，shape要求为$[E, N]$。
         - 要求N为8的整数倍。
-        - 不支持使能tuningConfigOptional第二位。
+        - 不支持启用tuningConfigOptional第二位。
 
       - tuningConfigOptional数组第二个元素可置1，以开启S8S4（A8W4）场景的weight特殊格式模板，仅支持perchannel量化。此时weight须按`[E,N,K]`排布后进行ND2NZ转换，再作为算子输入。性能优势的shape范围参考：K >= 2048且N >= 2048。
 

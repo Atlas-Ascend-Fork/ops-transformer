@@ -1,6 +1,6 @@
 # aclnnMsaIndexScoreV2
 
-[📄 查看源码](https://atomgit.com/cann/ops-transformer/tree/master/attention/msa_index_score)
+[📄 查看源码](https://atomgit.com/cann/ops-transformer/tree/9.3.0-beta.2/attention/msa_index_score)
 
 ## 产品支持情况
 
@@ -48,7 +48,7 @@
 
 ## 函数原型
 
-每个算子分为[两段式接口](https://atomgit.com/cann/ops-transformer/blob/master/docs/zh/context/two_phase_api.md)，必须先调用`aclnnMsaIndexScoreV2GetWorkspaceSize`接口获取入参并计算所需workspace大小，再调用`aclnnMsaIndexScoreV2`接口执行计算。
+每个算子分为[两段式接口](https://atomgit.com/cann/ops-transformer/blob/9.3.0-beta.2/docs/zh/context/two_phase_api.md)，必须先调用`aclnnMsaIndexScoreV2GetWorkspaceSize`接口获取入参并计算所需workspace大小，再调用`aclnnMsaIndexScoreV2`接口执行计算。
 
 ```cpp
 aclnnStatus aclnnMsaIndexScoreV2GetWorkspaceSize(
@@ -453,6 +453,7 @@ aclnnStatus aclnnMsaIndexScoreV2(
 ## 调用示例
 
 示例代码如下：query为TND，key为BBND PageAttention，经`aclnnMsaIndexScoreV2`调用；TND key：`layoutKeyOptional="TND"`，`key`为$[T2, N2, D]$，`blockTableOptional`传`nullptr`，`actualSeqKlenOptional`为$[B+1]$前缀和。BNBD：`layoutKeyOptional="BNBD"`，`key`为$[block\_num, N2, block\_size, D]$。query改成BSND / BNSD时把`layoutQueryOptional`设成对应名字；非分页key必须用同一个名字。含TND/BNBD的精度自验证见[test_aclnn_msa_index_score_v2.cpp](../examples/test_aclnn_msa_index_score_v2.cpp)。
+
 ```cpp
 #include <iostream>
 #include <vector>
@@ -803,6 +804,7 @@ int main() {
 ```
 
 TND/BNBD与上面BBND示例的差异如下：
+
 ```cpp
 // BNBD PageAttention：layoutKey="BNBD"，key 为 [block_num, N2, page_size, D]
 char layoutKeyBnbd[] = "BNBD";

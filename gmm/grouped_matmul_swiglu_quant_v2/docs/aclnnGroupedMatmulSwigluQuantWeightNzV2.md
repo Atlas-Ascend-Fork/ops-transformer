@@ -827,6 +827,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
         | 量化场景 | x | weight | weight_scale | x_scale | output | output_scale |
         | --- | --- | --- | --- | --- | --- | --- |
         | pertoken量化（K-C） | (M, K) | 支持非转置和转置，view shape统一为(E, K, N)，<br>非转置使用连续stride，FRACTAL_NZ storage shape为(E, ceil(N/32), ceil(K/16), 16, 32)；<br>转置使用stride (K * N, 1, K)，FRACTAL_NZ storage shape为(E, ceil(K/32), ceil(N/16), 16, 32)。 | shape形如{(E, N)} | (M, ) | (M, N / 2) | (M, ) |
+
       - N必须大于0且为64的整数倍。
 
     - MX量化场景下需满足以下约束条件：

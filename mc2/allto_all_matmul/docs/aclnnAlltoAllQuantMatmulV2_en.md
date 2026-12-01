@@ -576,8 +576,8 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
         | INT4 | INT4 | FLOAT32 | BFLOAT16 |
 
     - Dimension Constraints:
-      - For A16W8, rankSize * H must be divisible by 16; value range of rankSize * H: [1, 35000].
-      - For A16W4, rankSize * H must be divisible by 16; N must be even; value range of rankSize * H: [1, 35000].
+      - For A16W8, rankSize \* H must be divisible by 16; value range of rankSize \* H: [1, 35000].
+      - For A16W4, rankSize \* H must be divisible by 16; N must be even; value range of rankSize \* H: [1, 35000].
       - For A4W4, H and N must be even numbers. Value range of rankSize * H: [1, 35000].
   <!-- end id16 -->
   <!-- npu="950" id17 -->

@@ -65,7 +65,7 @@
 
 ## 函数原型
 
-每个算子分为[两段式接口](https://atomgit.com/cann/ops-transformer/blob/master/docs/zh/context/two_phase_api.md)，必须先调用`aclnnMsaIndexScoreGetWorkspaceSize`接口获取入参并计算所需workspace大小，再调用`aclnnMsaIndexScore`接口执行计算。
+每个算子分为[两段式接口](https://atomgit.com/cann/ops-transformer/blob/9.3.0-beta.2/docs/zh/context/two_phase_api.md)，必须先调用`aclnnMsaIndexScoreGetWorkspaceSize`接口获取入参并计算所需workspace大小，再调用`aclnnMsaIndexScore`接口执行计算。
 
 ```cpp
 aclnnStatus aclnnMsaIndexScoreGetWorkspaceSize(
@@ -149,7 +149,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>ND</td>
       <td>1（$[B]$）</td>
     </tr>
-<tr>
+    <tr>
       <td>blockTableOptional</td>
       <td>输入</td>
       <td>表示当前传入的使用PageAttention存储的block映射表。</td>
@@ -288,7 +288,7 @@ aclnnStatus aclnnMsaIndexScore(
   <!-- end id7 -->
   - 原型另预留、当前实现会拒绝的组合：A2/A3的FLOAT16 `score`/`sparseValues`、INT8 query+INT8 key；Ascend 950的bf16/fp16的FLOAT16输出，以及FLOAT8_E4M3FN query配FLOAT4_E2M1 key。已实现路径的score与sparse values仍为FLOAT。
 
-- **返回值：**
+  - **返回值：**
 
   aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
 

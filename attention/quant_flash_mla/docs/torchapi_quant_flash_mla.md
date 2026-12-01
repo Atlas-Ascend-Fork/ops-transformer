@@ -156,7 +156,7 @@ cann_ops_transformer.quant_flash_mla(
 > [!NOTE]
 >
 > `quant_mode=0` 时为 HIF8 场景，`quant_mode=1` 时为 FP8_E4M3 场景，对应 q/k_cache 的数据类型分别为 hifloat8 与 float8_e4m3fn。
-> `quant_mode=2` 时为 INT8 全量化场景（仅 Atlas A2 系列产品），q/k_cache 数据类型为 int8，rope 通过 `q_rope`/`k_rope` 分离传入（bfloat16），K/V 的反量化 scale 统一由 `k_descale` 传入（FP32、shape (1,)）。
+> `quant_mode=2` 时为 INT8 全量化场景（仅 Atlas A2系列产品），q/k_cache 数据类型为 int8，rope 通过 `q_rope`/`k_rope` 分离传入（bfloat16），K/V 的反量化 scale 统一由 `k_descale` 传入（FP32、shape (1,)）。
 
 ### mask_mode 枚举
 

@@ -449,7 +449,7 @@ aclnnStatus aclnnBSASelectBlockMask(
 - Based on the input layouts supported by the operator, the size of the head dimension in the query tensor shape is denoted as N1, and the size of the head dimension in the key tensor shape is denoted as N2. N1 = N2 must be satisfied (only MHA is supported).
 - headDim = 128.
 - blockShapeX and blockShapeY must be a multiple of 8.
-- After query and key compression, the Xblocks and Yblocks corresponding to query and key must satisfy Xblocks * Yblocks > 1; when postBlockShape is not null, the BNSD scenario further requires postXBlocks * postYBlocks > 1 (when the coarse-grained grid collapses to 1×1, no TopK selection semantics exists and the host side rejects it; the TND variable-length scenario is allowed).
+- After query and key compression, the Xblocks and Yblocks corresponding to query and key must satisfy Xblocks \* Yblocks > 1; when postBlockShape is not null, the BNSD scenario further requires postXBlocks \* postYBlocks > 1 (when the coarse-grained grid collapses to 1×1, no TopK selection semantics exists and the host side rejects it; the TND variable-length scenario is allowed).
 - The data types of query and key must be the same; only FLOAT16 and BFLOAT16 are supported.
 - The data type of blockSparseMaskOut is INT8 (binary: 0 or 1).
 - postBlockShape is an optional input. Passing nullptr disables secondary pooling (backward compatible). Passing `[postBlockShapeX, postBlockShapeY]` enables secondary pooling; postBlockShapeX/postBlockShapeY must be a multiple of 8, indicating the number of block groups.

@@ -461,7 +461,7 @@ aclnnStatus aclnnCompressor(
   - cacheMode=2：刷新本次有效输入末尾min(seqused, block_size)个token（seqused未指定时取每个batch的序列长度）。
 
 <!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT系列产品</term>：保持压缩尾部刷新[alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) * cmp_ratio, start_pos + seqused)，需满足block_size >= S + coff * cmp_ratio - 1。
+- <term>Ascend 950PR&950DT系列产品</term>：保持压缩尾部刷新[alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) \* cmp_ratio, start_pos + seqused)，需满足block_size >= S + coff \* cmp_ratio - 1。
 <!-- end id8 -->
 - 输出有效范围：compressed_tokens[n]=(start_pos[n]+Seqlen[n])/cmp_ratio-start_pos[n]/cmp_ratio，其中，Seqlen表示不同Batch中的有效token数。BS非合轴时，每batch的有效结果位于输出的前compressed_tokens[n]行；BS合轴时，按batch顺序连续拼接，总有效范围为前sum(compressed_tokens[n])行。输出分配容量中其余尾行算子不写入。
 - 输入值域限制：

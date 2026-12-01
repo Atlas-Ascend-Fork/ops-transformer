@@ -327,7 +327,6 @@ aclnnStatus aclnnGroupedMatmulV5(
   - In full quantization, the data type of x and weight is INT8, and the data type of out is BFLOAT16/FLOAT16. The value can be 0, 1, 2, 4, or 5 when the static T-C, dynamic K-C, or scale data type is FLOAT32/BFLOAT16. (Note that 3 is not supported.) In other scenarios, only 0 is supported.
 - The input parameters x and weight and the output parameter out support a maximum of 1024 tensors in non-quantization scenarios, a maximum of 128 tensors in fake-quantization scenarios, and only one tensor in full quantization scenarios.
 
-
 #### Scenarios supported by groupType
 
 > x. The inputs x, weight, and y are of the aclTensorList type. "single" = single-element TensorList, "multiple" = multi-element TensorList.
@@ -454,7 +453,7 @@ aclnnStatus aclnnGroupedMatmulV5(
 | groupType | shape |
 |:---:|:---|
 | 0 | (g, N, ceil(K/64), 2) (weight transposed) / (g, ceil(K/64), N, 2) (weight not transposed)|
-| 2 | (K/64 + g, N, 2), scale_i start address offset is ((K_0 + K_1 +... + K_{i-1}) / 64 + g_i) * N * 2 ($g_i$ indicates the ith group, and the subscript starts from 0). That is, scale_0 offset is 0, scale_1 offset is (K_0 / 64 + 1) * N * 2, scale_2 offset is ((K_0 + K_1) / 64 + 2) * N * 2, and so on.|
+| 2 | (K/64 + g, N, 2), scale_i start address offset is ((K_0 + K_1 +... + K_{i-1}) / 64 + g_i) \* N \* 2 ($g_i$ indicates the ith group, and the subscript starts from 0). That is, scale_0 offset is 0, scale_1 offset is (K_0 / 64 + 1) \* N \* 2, scale_2 offset is ((K_0 + K_1) / 64 + 2) \* N \* 2, and so on.|
 
 - perTokenScaleOptional shape:
 
@@ -487,14 +486,14 @@ aclnnStatus aclnnGroupedMatmulV5(
 | groupType | shape |
 |:---:|:---|
 | 0 | (g, ceil(N/gsN), ceil(K/gsK)) (weight transposed) / (g, ceil(K/gsK), ceil(N/gsN)) (weight not transposed)|
-| 2 | (K/gsK + g, ceil(N/gsN)), scale_i address offset is ((K_0 + K_1 +... + K_{i-1}) / gsK + g_i) * ceil(N / gsN) ($g_i$ is the ith group, and the subscript starts from 0). That is, the scale_0 offset is 0, the scale_1 offset is (K_0 / gsK + 1) * ceil(N / gsN), the scale_2 offset is ((K_0 + K_1) / gsK + 2) * ceil(N / gsN), and so on.|
+| 2 | (K/gsK + g, ceil(N/gsN)), scale_i address offset is ((K_0 + K_1 +... + K_{i-1}) / gsK + g_i) \* ceil(N / gsN) ($g_i$ is the ith group, and the subscript starts from 0). That is, the scale_0 offset is 0, the scale_1 offset is (K_0 / gsK + 1) \* ceil(N / gsN), the scale_2 offset is ((K_0 + K_1) / gsK + 2) \* ceil(N / gsN), and so on.|
 
 - perTokenScaleOptional shape:
 
 | groupType | shape |
 |:---:|:---|
 | 0 | (M, ceil(K/gsK)) |
-| 2 | (K/gsK + g, M), per_token_scale_i address offset is ((K_0 + K_1 +... + K_{i-1}) / gsK + g_i) * M ($g_i$ indicates the ith group, and the subscript starts from 0). That is, the offset of per_token_scale_0 is 0, the offset of per_token_scale_1 is (K_0 / gsK + 1) * M, the offset of per_token_scale_2 is ((K_0 + K_1) / gsK + 2) * M, and so on.|
+| 2 | (K/gsK + g, M), per_token_scale_i address offset is ((K_0 + K_1 +... + K_{i-1}) / gsK + g_i) \* M ($g_i$ indicates the ith group, and the subscript starts from 0). That is, the offset of per_token_scale_0 is 0, the offset of per_token_scale_1 is (K_0 / gsK + 1) \* M, the offset of per_token_scale_2 is ((K_0 + K_1) / gsK + 2) \* M, and so on.|
 
 - Special scenarios of dynamic quantization::
   - In the M-group or K-group dynamic quantization scenario, when N is equal to 1 and the shape of scaleOptional is (g, 1), the weight can be pertensor quantization or perchannel quantization. In this case, the pertensor quantization mode is preferred.

@@ -30,7 +30,7 @@
   - 如果isSeqLensCumsum为false，则seqLens中所有值的累加和即为keyRef/valueRef的第一个维度大小：keyRef[dim0] = sum(seqLens)
 
   关于**keyRef**、**valueRef**的一些限制条件如下：
-  - 每个token大小控制在148KB以内，例如，对于FP16/BF16类型，num_heads * head_size(keyRef/valueRef)取128*576。
+  - 每个token大小控制在148KB以内，例如，对于FP16/BF16类型，num_heads \* head_size(keyRef/valueRef)取128\*576。
   - 为保证keyRef/valueRef全部来自Cache中的实际元素，blockTables需满足覆盖条件：对每个batch `i`，设该batch的请求序列长度`length[i]`（isSeqLensCumsum为false时，`length[i] = seqLens[i]`；isSeqLensCumsum为true时，`length[i] = seqLens[i + 1] - seqLens[i]`），并设表列起始偏移`tableStart[i]`（不传入seqOffsetOptional时为0；传入时为`seqOffsetOptional[i] / block_size`，整数除法取商），需满足`tableStart[i] >= 0`且`tableStart[i] + ceil(length[i] / block_size) <= block_indices`。
 
 - 示例：

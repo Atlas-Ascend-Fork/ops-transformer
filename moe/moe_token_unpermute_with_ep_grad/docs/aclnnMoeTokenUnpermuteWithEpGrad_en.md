@@ -339,7 +339,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEpGrad(
 
 - Effective topK constraint: when probsOptional is passed in, the effective topK is the 2nd dimension of probsOptional; when probsOptional is not passed in, the effective topK is topkNum (default 1). The effective topK is in the range of [1, 512].
 
-- rangeOptional constraint: nullptr (no effect, but processed throughout) or an aclIntArray of length 2 is supported. When passed in, negative values are supported (normalized by tokens_num * topK) and are clipped to the range [0, tokens_num* topK], which represents a left-closed and right-open interval [start, end). After normalization, start <= end is required, and only sortedIndices elements within this range participate in the write.
+- rangeOptional constraint: nullptr (no effect, but processed throughout) or an aclIntArray of length 2 is supported. When passed in, negative values are supported (normalized by tokens_num \* topK) and are clipped to the range [0, tokens_num\* topK], which represents a left-closed and right-open interval [start, end). After normalization, start <= end is required, and only sortedIndices elements within this range participate in the write.
 
 - Empty tensor constraint: The empty tensor use case occurs when tokens_num, hidden_size, or valid topK is 0.
 

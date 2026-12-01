@@ -36,19 +36,19 @@
   Routing computation is a step in MoE models. A MoE model mainly consists of a group of expert models and a gating model. During computation, the input data is first processed by the Gating Network (which includes the MoeGatingTopKSoftmax operator) to obtain the k experts with the highest weights for each data element. The result is then input to the MoeInitRouting operator to generate the Routing matrix. Each expert in the model then processes the data it should handle based on the Routing matrix and generates the corresponding output. The outputs of all experts are finally weighted and summed to form the final prediction result.
 - **Formula**:
 
-  1) Flatten the input expertIdx with shape [numRows, k] or [numRows] into one row and sort it, obtaining the sorted result sortedExpertIdx and the corresponding indices sortedRowIdx, where numRows is the number of tokens, k indicates the k experts with the highest weights corresponding to each token data element, and k is set to 1 when expertIdx is 1-dimensional:
+  1.Flatten the input expertIdx with shape [numRows, k] or [numRows] into one row and sort it, obtaining the sorted result sortedExpertIdx and the corresponding indices sortedRowIdx, where numRows is the number of tokens, k indicates the k experts with the highest weights corresponding to each token data element, and k is set to 1 when expertIdx is 1-dimensional:
 
   $$
   sortedExpertIdx, sortedRowIdx=keyValueSort(\text{flatten}(expertIdx))
   $$
 
-  2) Perform position mapping using sortedRowIdx to obtain expandedRowIdxOut:
+  2.Perform position mapping using sortedRowIdx to obtain expandedRowIdxOut:
 
   $$
   expandedRowIdxOut[sortedRowIdx[i]]=i
   $$
 
-  3) Arrange tokens by expert order according to sortedRowIdx. When dropPadMode is 1, perform count alignment so that the number of tokens to be processed by each expert is aligned to expertCapacity. Tokens exceeding expertCapacity are dropped, and the insufficient ones are padded with 0. Obtain expandedXOut:
+  3.Arrange tokens by expert order according to sortedRowIdx. When dropPadMode is 1, perform count alignment so that the number of tokens to be processed by each expert is aligned to expertCapacity. Tokens exceeding expertCapacity are dropped, and the insufficient ones are padded with 0. Obtain expandedXOut:
 
   $$
   expandedXOut[expandedRowIdxOut[i]]=x[i//k]

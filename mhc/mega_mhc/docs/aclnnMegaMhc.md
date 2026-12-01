@@ -34,8 +34,8 @@
      $$
      \begin{aligned}
      x\_fp32_{b,s,d} &= \operatorname{FP32}(x_{b,s,d}), \\
-     inv\_rms\_0_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{D}\sum_{i=0}^{D-1}x\_fp32_{b,s,i}^{2}+rms\_norm\_eps\right), \\
-     x\_1_{b,s,d} &= \operatorname{Cast}_{dtype(x)}\left(x\_fp32_{b,s,d}\cdot inv\_rms\_0_{b,s}\cdot rms\_norm\_0\_weight_d\right).
+     inv\_rms\_0_{b,s} &= \operatorname{rsqrt}\left(\fr      {1}{D}\sum_{i=0}^{D-1}x\_fp32_{b,s,i}^{      +rms\_norm\_eps\right), \\
+     x\_1_{b,s,d} &= \operatorname{Cast}_{dtype(x)}\le     (x\_fp32_{b,s,d}\cdot inv\_rms\_0_{b,s}\cdo      rms\_norm\_0\_weight_d\right).
      \end{aligned}
      $$
 

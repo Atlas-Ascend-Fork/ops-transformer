@@ -30,7 +30,7 @@
 
   令 `[gate | up] = x @ weight (+ bias)`，沿最后一维对半切分，则
 
-  ```
+  ```text
   y = SiLU(gate) * up,   SiLU(g) = g * sigmoid(g) = g / (1 + e^{-g})
   ```
 

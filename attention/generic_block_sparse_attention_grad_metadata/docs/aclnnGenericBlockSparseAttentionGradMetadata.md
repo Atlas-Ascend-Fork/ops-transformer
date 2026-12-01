@@ -298,7 +298,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
         <td>winLeft</td>
         <td>输入</td>
         <td>滑窗向前包含token数。</td>
-        <td>不使能时必须为-1。</td>
+        <td>不启用时必须为-1。</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -308,7 +308,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
         <td>winRight</td>
         <td>输入</td>
         <td>滑窗向后包含token数。</td>
-        <td>不使能时必须为-1。</td>
+        <td>不启用时必须为-1。</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -471,7 +471,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
 - blockShape：blockShapeX仅支持1，blockShapeY须≥128且为64的倍数；layoutSparsePattern当前仅支持1；maskType当前仅支持1。
 - layoutQ与layoutKv须相同，取值"TND"/"BNSD"/"BSND"；TND布局下cuSeqLengthsQOptional/cuSeqLengthsKvOptional必选。
 - sequsedQOptional/sequsedKvOptional仅在TND时生效；BNSD/BSND须传nullptr，实际序列长度取自maxQSeqlen/maxKvSeqlen（须与Q/K的S维一致）。
-- winLeft和winRight不使能时必须为-1。
+- winLeft和winRight不启用时必须为-1。
 - sparseBlockIdx最后一维maxS1须≥maxQSeqlen；J = ceilDiv(maxKvSeqlen, blockShapeY)须与sparseBlockIdx第3维一致。
 - 任务数上界B × numQHeads × J ≤ 1048576。
 

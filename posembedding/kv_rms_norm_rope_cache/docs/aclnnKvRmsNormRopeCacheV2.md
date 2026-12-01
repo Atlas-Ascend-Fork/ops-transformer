@@ -628,9 +628,9 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
     * 当cacheModeOptional为PA_BNSD、PA_NZ时，shape为1维[Bkv \* Skv]，要求index的value值范围为[-1,block_num \* block_size)。value数值不能重复。
     * 当cacheModeOptional为PA_BLK_BNSD、PA_BLK_NZ时，shape为1维[Bkv \* ceil_div(Skv,block_size)]，要求index的value的数值范围为[-1,block_num \* block_size)。value/block_size的值不能重复。
   * isOutputKv约束：
-    * 作用是输出具体场景的中间处理结果，使能kRopeOut和cKvOut两项输出。
+    * 作用是输出具体场景的中间处理结果，启用kRopeOut和cKvOut两项输出。
     * 在cacheModeOptional为PA、PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ模式时有效。
-    * 在cacheModeOptional为Norm时，仅在V2场景中使能量化模式时有效。
+    * 在cacheModeOptional为Norm时，仅在V2场景中启用量化模式时有效。
 
   * 输入组合约束：
 

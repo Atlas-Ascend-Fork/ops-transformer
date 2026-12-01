@@ -133,7 +133,7 @@ cann_ops_transformer.block_sparse_attention(
 | inner_precise | int | 可选 | Softmax计算采取的精度级别，默认1，支持0、1、4 | int64 | - | - | - |
 | actual_seq_lengths | list[int] | TND时必选/其余可选 | 每个batch对应的query实际序列长度 | int64 | - | 长度为B | - |
 | actual_seq_lengths_kv | list[int] | TND时必选/其余可选 | 每个batch对应的key/value实际序列长度 | int64 | - | 长度为B | - |
-| return_softmax_lse | bool | 可选 | 是否使能softmaxLse输出，默认False | BOOL | - | - | - |
+| return_softmax_lse | bool | 可选 | 是否启用softmaxLse输出，默认False | BOOL | - | - | - |
 | mask_type | int | 可选 | attention计算中的掩码类型，默认0，当前仅支持0 | int64 | - | - | - |
 | quant_mode | int/QuantMode/str | 可选 | 量化模式，默认 `NO_QUANT`（0）。支持传入枚举名、枚举或对应 int 值，枚举定义见「quant_mode 枚举」。量化公式见「约束说明」 | int64 | - | - | - |
 | block_size | int | 可选 | PagedAttention的block大小，默认0，当前不支持PagedAttention，仅支持0 | int64 | - | - | - |

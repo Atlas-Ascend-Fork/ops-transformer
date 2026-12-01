@@ -167,7 +167,7 @@ With the build.sh script in the project root directory, you can quickly invoke t
 
 - **Run the operator sample**
 
-    - Currently, this example operator only supports invoking the operator based on the single-operator API execution mode, that is, the [two-phase aclnn interface](../../../docs/zh/context/two_phase_api_en.md) invocation. The aclnn interface of this example is defined in the [op_api](../all_gather_add/op_host/op_api) path.
+    - Currently, this example operator only supports invoking the operator based on the single-operator API execution mode, that is, the [two-phase aclnn interface](../../../docs/en/context/two_phase_api.md) invocation. The aclnn interface of this example is defined in the [op_api](../all_gather_add/op_host/op_api) path.
 
       To run this sample operator, perform the following steps:
 

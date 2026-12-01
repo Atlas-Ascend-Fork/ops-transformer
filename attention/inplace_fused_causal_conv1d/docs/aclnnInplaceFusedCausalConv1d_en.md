@@ -641,7 +641,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1d(
     - convStates must be 3D [..., K-1, dim]. The size of dimension 0 is not fixed and must be greater than or equal to the number of batches involved in the calculation (that is, the number of batches whose cacheIndices is not equal to padSlotId).
     - queryStartLoc must exist.
     - cacheIndices is 1D [batch, ] or 2D [batch, maxNumBlocks], where the 1D dimension indicates APC is not enabled and the 2D dimension indicates APC is enabled.
-    - The range of cuSeqLen is [batch, 1024 * 1024]. The range of dim is [64, 16384] and dim must be a multiple of 16. The product of the two must be in the range [64 * batch, 4G]. The range of batch is [1, 256].
+    - The range of cuSeqLen is [batch, 1024 \* 1024]. The range of dim is [64, 16384] and dim must be a multiple of 16. The product of the two must be in the range [64 \* batch, 4G]. The range of batch is [1, 256].
     - maxNumBlocks >= ceil(maxQueryLen, blockSize).
     - maxQueryLen > 8.
   - Mixed prefill and decode scenario:
@@ -650,7 +650,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1d(
     - convStates must be 3-dimensional [..., K-1+m, dim]. The size of dimension 0 is not fixed and is greater than or equal to the number of batches involved in the calculation (that is, the number of batches whose cacheIndices is not equal to padSlotId).
     - queryStartLoc must exist.
     - cacheIndices is 1-dimensional [batch, ] or 2-dimensional [batch, maxNumBlocks], where 1 dimension indicates that APC is not enabled and 2 dimensions indicate that APC is enabled.
-    - cuSeqLen: range [batch, 1024 * 1024]. dim: range [64, 16384] and a multiple of 16. The product of the two must be within [64 * batch, 4G]. batch: range [1, 256].
+    - cuSeqLen: range [batch, 1024 \* 1024]. dim: range [64, 16384] and a multiple of 16. The product of the two must be within [64 \* batch, 4G]. batch: range [1, 256].
     - maxNumBlocks >= ceil(maxQueryLen, blockSize).
     - maxQueryLen > 8.
   - decode scenario (variable-length sequences):

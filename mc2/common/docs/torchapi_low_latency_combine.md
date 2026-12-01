@@ -446,7 +446,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
   <!-- end id7 -->
   <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
-    - `topk_weights`可传有效Tensor或None或空Tensor，传有效Tensor时使能topK专家权重功能，传None或空Tensor时不使能并直接对专家输出求和
+    - `topk_weights`可传有效Tensor或None或空Tensor，传有效Tensor时启用topK专家权重功能，传None或空Tensor时不启用并直接对专家输出求和
   <!-- end id8 -->
 - HCCL通信域缓存区大小：
 

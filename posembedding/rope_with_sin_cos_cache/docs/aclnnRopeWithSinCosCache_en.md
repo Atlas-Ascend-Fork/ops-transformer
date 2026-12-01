@@ -28,125 +28,125 @@
 - Description: To improve performance, inference networks pass sin and cos inputs through the cache and perform rotary position encoding computation.
 - Formula:
 
-    1, **mrope mode**: The input shape of positions is [m, numTokens], where m is the number of elements in mropeSection. Supported values are 3 or 4:
-
-    $$
-    cosSin[i] = cosSinCache[positions[i]]
-    $$
-
-    $$
-    cos, sin = cosSin.chunk(2, dim=-1)
-    $$
-
-    - mropeSection contains 3 elements:
+    1. **mrope mode**: The input shape of positions is [m, numTokens], where m is the number of elements in mropeSection. Supported values are 3 or 4:
 
       $$
-      cos0 = cos[0, :, :mropeSection[0]]
+      cosSin[i] = cosSinCache[positions[i]]
       $$
 
       $$
-      cos1 = cos[1, :, mropeSection[0]:(mropeSection[0] + mropeSection[1])]
+      cos, sin = cosSin.chunk(2, dim=-1)
+      $$
+
+      - mropeSection contains 3 elements:
+
+        $$
+        cos0 = cos[0, :, :mropeSection[0]]
+        $$
+
+        $$
+        cos1 = cos[1, :, mropeSection[0]:(mropeSection[0] + mropeSection[1])]
+        $$
+
+        $$
+        cos2 = cos[2, :, (mropeSection[0] + mropeSection[1]):(mropeSection[0] + mropeSection[1] + mropeSection[2])]
+        $$
+
+        $$
+        cos = torch.cat((cos0, cos1, cos2), dim=-1)
+        $$
+
+        $$
+        sin0 = sin[0, :, :mropeSection[0]]
+        $$
+
+        $$
+        sin1 = sin[1, :, mropeSection[0]:(mropeSection[0] + mropeSection[1])]
+        $$
+
+        $$
+        sin2 = sin[2, :, (mropeSection[0] + mropeSection[1]):(mropeSection[0] + mropeSection[1] + mropeSection[2])]
+        $$
+
+        $$
+        sin= torch.cat((sin0, sin1, sin2), dim=-1)
+        $$
+
+        $$
+        queryRot = query[..., :rotaryDim]
+        $$
+
+        $$
+        queryPass = query[..., rotaryDim:]
+        $$
+
+      - The number of elements in mropeSection is 4:
+
+        $$
+        cos = torch.cat([m[i]\ for\ i, m\ in\ enumerate(cos.split(mropeSection, dim=-1))], dim=-1)
+        $$
+
+        $$
+        sin = torch.cat([m[i]\ for\ i, m\ in\ enumerate(sin.split(mropeSection, dim=-1))], dim=-1)
+        $$
+
+        $$
+        queryRot = query[..., :rotaryDim]
+        $$
+
+        $$
+        queryPass = query[..., rotaryDim:]
+        $$
+
+      (1) rotate\_half (GPT-NeoX style) computation mode:
+
+      $$
+      x1, x2 = torch.chunk(queryRot, 2, dim=-1)
       $$
 
       $$
-      cos2 = cos[2, :, (mropeSection[0] + mropeSection[1]):(mropeSection[0] + mropeSection[1] + mropeSection[2])]
+      o1[i] = x1[i] * cos[i] - x2[i] * sin[i]
       $$
 
       $$
-      cos = torch.cat((cos0, cos1, cos2), dim=-1)
+      o2[i] = x2[i] * cos[i] + x1[i] * sin[i]
       $$
 
       $$
-      sin0 = sin[0, :, :mropeSection[0]]
+      queryRot = torch.cat((o1, o2), dim=-1)
       $$
 
       $$
-      sin1 = sin[1, :, mropeSection[0]:(mropeSection[0] + mropeSection[1])]
+      query = torch.cat((queryRot, queryPass), dim=-1)
+      $$
+
+      (2) rotate\_interleaved (GPT-J style) computation mode:
+
+      $$
+      x1 = queryRot[..., ::2]
       $$
 
       $$
-      sin2 = sin[2, :, (mropeSection[0] + mropeSection[1]):(mropeSection[0] + mropeSection[1] + mropeSection[2])]
+      x2 = queryRot[..., 1::2]
       $$
 
       $$
-      sin= torch.cat((sin0, sin1, sin2), dim=-1)
+      o1[i] = x1[i] * cos[i] - x2[i] * sin[i]
       $$
 
       $$
-      queryRot = query[..., :rotaryDim]
+      o2[i] = x2[i] * cos[i] + x1[i] * sin[i]
       $$
 
       $$
-      queryPass = query[..., rotaryDim:]
-      $$
-
-    - The number of elements in mropeSection is 4:
-
-      $$
-      cos = torch.cat([m[i]\ for\ i, m\ in\ enumerate(cos.split(mropeSection, dim=-1))], dim=-1)
+      queryRot = torch.stack((o1, o2), dim=-1)
       $$
 
       $$
-      sin = torch.cat([m[i]\ for\ i, m\ in\ enumerate(sin.split(mropeSection, dim=-1))], dim=-1)
+      query = torch.cat((queryRot, queryPass), dim=-1)
       $$
 
-      $$
-      queryRot = query[..., :rotaryDim]
-      $$
-
-      $$
-      queryPass = query[..., rotaryDim:]
-      $$
-
-    (1) rotate\_half (GPT-NeoX style) computation mode:
-
-    $$
-    x1, x2 = torch.chunk(queryRot, 2, dim=-1)
-    $$
-
-    $$
-    o1[i] = x1[i] * cos[i] - x2[i] * sin[i]
-    $$
-
-    $$
-    o2[i] = x2[i] * cos[i] + x1[i] * sin[i]
-    $$
-
-    $$
-    queryRot = torch.cat((o1, o2), dim=-1)
-    $$
-
-    $$
-    query = torch.cat((queryRot, queryPass), dim=-1)
-    $$
-
-    (2) rotate\_interleaved (GPT-J style) computation mode:
-
-    $$
-    x1 = queryRot[..., ::2]
-    $$
-
-    $$
-    x2 = queryRot[..., 1::2]
-    $$
-
-    $$
-    o1[i] = x1[i] * cos[i] - x2[i] * sin[i]
-    $$
-
-    $$
-    o2[i] = x2[i] * cos[i] + x1[i] * sin[i]
-    $$
-
-    $$
-    queryRot = torch.stack((o1, o2), dim=-1)
-    $$
-
-    $$
-    query = torch.cat((queryRot, queryPass), dim=-1)
-    $$
-
-    2) **rope mode**: The input shape of positions is [numTokens]:
+   2. **rope mode**: The input shape of positions is [numTokens]:
 
     $$
     cosSin[i] = cosSinCache[positions[i]]

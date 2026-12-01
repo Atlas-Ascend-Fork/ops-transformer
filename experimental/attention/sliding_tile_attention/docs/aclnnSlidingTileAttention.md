@@ -54,7 +54,7 @@ aclnnStatus aclnnSlidingTileAttention(
 | key（const aclTensor*） | 输入 | Key，对应公式中的 K。 | 约束同 query。 | 与 query 一致 | ND（BNSD） | 与 query 一致 | √ |
 | value（const aclTensor*） | 输入 | Value，对应公式中的 V。 | 约束同 query。 | 与 query 一致 | ND（BNSD） | 与 query 一致 | √ |
 | output（aclTensor*） | 输出 | Attention 输出。 | shape、dtype 与 query 一致。 | 与 query 一致 | ND（BNSD） | 与 query 一致 | - |
-| windowSize（const aclIntArray* const*） | 输入 | 三维窗口数组。 | 每项恰含 3 个正整数（tile 数），顺序为 `(Kt,Kh,Kw)`；与 FastVideo 一致，偶数值实际覆盖 `k+1` 个 tile。 | INT64 | - | `windowSizeLen × 3` | - |
+| windowSize（const aclIntArray\* const\*） | 输入 | 三维窗口数组。 | 每项恰含 3 个正整数（tile 数），顺序为 `(Kt,Kh,Kw)`；与 FastVideo 一致，偶数值实际覆盖 `k+1` 个 tile。 | INT64 | - | `windowSizeLen × 3` | - |
 | windowSizeLen（uint64_t） | 输入 | `windowSize` 的项数。 | 取 1 时广播到所有 head；否则必须等于 N。 | UINT64 | - | - | - |
 | textLength（int64_t） | 输入 | 有效文本 KV 数。 | `hasText=true` 时范围 `[0,384]`；false 时按 0 处理。 | INT64 | - | - | - |
 | hasText（bool） | 输入 | 是否存在文本区。 | true 时 S 可包含最多 384 个文本预留槽。 | BOOL | - | - | - |

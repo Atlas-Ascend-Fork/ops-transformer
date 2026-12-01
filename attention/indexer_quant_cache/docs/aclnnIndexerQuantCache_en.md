@@ -40,7 +40,7 @@
   - Use case 3 (quantMode=2, HiFloat8): the output is hifloat8 after $x \times xScale$.
   - Use case 4 (quantMode=3, MX-FP4): quantization to FP4 is performed by standard MX block (32 elements per block) (`uint8` packs 2 fp4 values per byte), and scale is stored as `float8_e8m0`.
 
-- Example:
+  - Example:
 
   ```python
   # cache/cache_scale are both 4D [blockNum, blockSize, 1, headDim]; num_slots = blockNum*blockSize = 2048

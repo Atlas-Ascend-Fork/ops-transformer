@@ -581,6 +581,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
 ## Constraints
 
 - A4C4 (quantType=4) on <term>Ascend 950PR&950DT products</term>: D=192/256, blockShape=[1,Y] with Y in {4,8,16,32,64,128}, GQA group size 1–16, maskType=0/1, residualBlockMode=0/1, and softmaxPrecision=0. Q/K/V use FLOAT4_E2M1 with E8M0 scales; FP16/BF16 output and optional FP32 LSE are supported. [A4C4 API constraints](#a4c4quanttype4).
+
 ### Baseline Description
 
 The common fields in the constraints are defined as follows:

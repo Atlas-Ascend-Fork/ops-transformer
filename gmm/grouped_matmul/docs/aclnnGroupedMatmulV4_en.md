@@ -940,7 +940,7 @@ aclnnStatus aclnnGroupedMatmulV4(
         |groupType| usage scenario | Shape Constraint |
         |:---------:|:---------:| :------ |
         |0|Single weight tensor|Each tensor is 3D. When weight is transposed, the shape is (g, ceil(N / gsN), ceil(K / gsK)). When weight is not transposed, the shape is (g, ceil(K / gsK), ceil(N / gsN)).|
-        |2|Single weight tensor|Each tensor is 2-dimensional, with shape (K / gsK + g, ceil(N / gsN)). The address offset of scale\_i is ((K\_0 + K\_1 + ...+   K\_{i-1})/ gsK + g\_i)*ceil(N /  gsN). That is, the start address offset of scale\_0 is 0, the start address offset of scale\_1 is (K\_0 / gsK + 1) * ceil(N / gsN), and the start address offset of scale_2 is ((K\_0 + K\_1) / gsK + 2) * ceil(N / gsN), and so on.|
+        |2|Single weight tensor|Each tensor is 2-dimensional, with shape (K / gsK + g, ceil(N / gsN)). The address offset of scale\_i is ((K\_0 + K\_1 + ...+   K\_{i-1})/ gsK + g\_i)\*ceil(N /  gsN). That is, the start address offset of scale\_0 is 0, the start address offset of scale\_1 is (K\_0 / gsK + 1) \* ceil(N / gsN), and the start address offset of scale_2 is ((K\_0 + K\_1) / gsK + 2) \* ceil(N / gsN), and so on.|
 
     - perTokenScaleOptional must meet the following table:
 

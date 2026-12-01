@@ -84,7 +84,7 @@ text_gated_residual(
 - `x` 为三维 Tensor，最后一维必须可被 `channels` 整除；各输入 shape 必须符合参数表，同名维度的大小必须一致。
 - `x`、`w_down`、`w_up`、`w_gate` 的 dtype 必须一致；所有已提供的 Tensor 必须位于同一 NPU 设备。
 - `eps` 必须为非负有限数，且可表示为 float32。
-- 支持部分输入求导，不要求所有输入都设置 `requires_grad=True`。求导时还要求 $R\le640$，且 $13H\le K$、$3H+8R\le K$、$7H+6R\le K$。Ascend 950PR&950DT 系列产品取 $K=62448-16\lceil C/8\rceil$；Atlas A2、Atlas A3 系列产品取 $K=39664-16\lceil C/8\rceil$。
+- 支持部分输入求导，不要求所有输入都设置 `requires_grad=True`。求导时还要求 $R\le640$，且 $13H\le K$、$3H+8R\le K$、$7H+6R\le K$。Ascend 950PR&950DT 系列产品取 $K=62448-16\lceil C/8\rceil$；Atlas A2、Atlas A3系列产品取 $K=39664-16\lceil C/8\rceil$。
 - `torch.no_grad()` 下仅执行前向。不支持高阶求导。
 
 ## 确定性/Batch一致性

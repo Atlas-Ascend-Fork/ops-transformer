@@ -463,7 +463,7 @@ aclnnStatus aclnnCompressor(
   - cacheMode=2: the last min(seqused, block_size) tokens of the current input are refreshed (seqused defaults to each batch's sequence length).
 
 <!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT products</term>: the compression-tail window [alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) * cmp_ratio, start_pos + seqused) is kept, and block_size >= S + coff * cmp_ratio - 1 is required.
+- <term>Ascend 950PR&950DT products</term>: the compression-tail window [alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) \* cmp_ratio, start_pos + seqused) is kept, and block_size >= S + coff \* cmp_ratio - 1 is required.
 <!-- end id8 -->
 - Valid output range: compressed_tokens[n]=(start_pos[n]+Seqlen[n])/cmp_ratio-start_pos[n]/cmp_ratio, where Seqlen indicates the number of valid tokens in each batch. For the non-BS-merged layout, the valid results of each batch occupy the first compressed_tokens[n] rows; for the BS-merged layout, valid results are concatenated in batch order and the total valid range is the first sum(compressed_tokens[n]) rows. The remaining tail rows in the allocated capacity are not written by the operator.
 - Input value range restrictions:

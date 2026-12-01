@@ -461,7 +461,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     <!-- end id8 -->
     <!-- npu="950" id9 -->
     - <term>Ascend 950DT系列产品</term>：
-        - `expertScales`可选择是否使能专家权重功能；`expertScales`传形状为(BS, K)的有效Tensor时使能并进行加权，传空Tensor时不使能并直接对专家输出求和。
+        - `expertScales`可选择是否启用专家权重功能；`expertScales`传形状为(BS, K)的有效Tensor时启用并进行加权，传空Tensor时不启用并直接对专家输出求和。
         - `commAlg`当前版本不支持，传空指针即可。
         - `epSendCounts`的shape为(epWorldSize \* max(tpWorldSize, 1) \* localExpertNum, )。
         - `tpSendCountsOptional`当前版本不支持，传空指针即可。

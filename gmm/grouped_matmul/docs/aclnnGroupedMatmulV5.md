@@ -786,8 +786,8 @@ aclnnGroupedMatmulV5默认确定性实现。
   - offset不为空时
     - scale为pergroup与perchannel离线融合后的结果，shape要求为 $[E, quantGroupNum, N]$，其中 $quantGroupNum = k \div quantGroupSize$，当前支持quantGroupSize=64/128/256
     - 该场景下offsetOptional不为空。非对称量化offsetOptional为计算过程中离线计算辅助结果，即 $antiquantOffset \times scale$，shape要求为 $[E, quantGroupNum, N]$，dtype为FLOAT32
-    - 该场景不支持使能tuningConfigOptional第二位
-  - tuningConfigOptional数组第二个元素可置1，以使能A8W4场景（仅支持perchannel）中weight的特殊格式模板，以优化算子性能（性能优势的shape范围参考：K >= 2048 && N >= 2048）。需要说明的是，该模板要求weight的shape为（E，N，K），然后再对其进行ND2NZ转换后作为算子输入
+    - 该场景不支持启用tuningConfigOptional第二位
+  - tuningConfigOptional数组第二个元素可置1，以启用A8W4场景（仅支持perchannel）中weight的特殊格式模板，以优化算子性能（性能优势的shape范围参考：K >= 2048 && N >= 2048）。需要说明的是，该模板要求weight的shape为（E，N，K），然后再对其进行ND2NZ转换后作为算子输入
 
 </details>
 

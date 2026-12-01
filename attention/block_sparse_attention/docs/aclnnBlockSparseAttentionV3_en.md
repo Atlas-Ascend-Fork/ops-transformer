@@ -46,11 +46,11 @@
   - qInputLayout: "TND" "BNSD" "BSND"
   - kvInputLayout: "TND" "BNSD" "BSND"
 
-- **MXFP4 feature description (supported only on Ascend 950PR&950DT products)**
+  - **MXFP4 feature description (supported only on Ascend 950PR&950DT products)**
 
   This API supports inputs of the MXFP4 data type (FLOAT4_E2M1) to improve computing efficiency and reduce memory usage. When MXFP4 inputs are used, provide the corresponding quantization scale factor for dequantization.
 
-- <summary><a id="quantization-scale-factor-of-the-mxfp4-quantization-mode"></a><strong>Quantization Scale Factor of the MXFP4 Quantization Mode</strong></summary>
+  - <summary><a id="quantization-scale-factor-of-the-mxfp4-quantization-mode"></a><strong>Quantization Scale Factor of the MXFP4 Quantization Mode</strong></summary>
 
   - qDequantScaleOptional:
 

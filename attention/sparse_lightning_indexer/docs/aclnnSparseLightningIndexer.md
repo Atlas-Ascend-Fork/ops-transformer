@@ -55,7 +55,7 @@
   - $\mathrm{DoReduce}$：沿g（多头）方向的加权求和。
   - $W$：多头权重投影矩阵；$\odot$：逐元素乘法；@：矩阵乘法。
 
-- 候选块语义：候选块 j 表示该行可达前缀在压缩后 K 位置空间上的区间 [j×candidateBlockSize, (j+1)×candidateBlockSize)；块号按 batch 内相对编号消费，每行的块总数 numBlocks = ceil(actS2 / candidateBlockSize)，actS2 为由 sequsedKOptional/cuSeqlensKOptional/k shape 与 cmpRatio（含 cmpResidualKOptional 余数）推算的该 batch 压缩后 K 有效长度。
+  - 候选块语义：候选块 j 表示该行可达前缀在压缩后 K 位置空间上的区间 [j×candidateBlockSize, (j+1)×candidateBlockSize)；块号按 batch 内相对编号消费，每行的块总数 numBlocks = ceil(actS2 / candidateBlockSize)，actS2 为由 sequsedKOptional/cuSeqlensKOptional/k shape 与 cmpRatio（含 cmpResidualKOptional 余数）推算的该 batch 压缩后 K 有效长度。
 
 ## 函数原型
 

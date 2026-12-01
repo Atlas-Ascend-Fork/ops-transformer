@@ -386,7 +386,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
   - BSK: The number of tokens received by the current card, which is the cumulative sum of the recvCounts parameter. Value range: (0, 52428800].
   - H1: Indicates the hidden size of the routed expert. Value range: (0, 65536).
   - H2: Indicates the hidden size of the shared expert. Value range: (0, 12288].
-  - e: Number of experts on a single device. AIV communication requires e > 0 and supports a maximum e * epWorldSize of 1024. Other communication engines require e<=32 and support a maximum e * epWorldSize of 256.
+  - e: Number of experts on a single device. AIV communication requires e > 0 and supports a maximum e \* epWorldSize of 1024. Other communication engines require e<=32 and support a maximum e \* epWorldSize of 256.
   - N1: Indicates the head_num of the routed expert. Value range: (0, 65536).
   - N2: Indicates the head_num of the shared expert. Value range: (0, 65536).
   - BS: batch sequence size.

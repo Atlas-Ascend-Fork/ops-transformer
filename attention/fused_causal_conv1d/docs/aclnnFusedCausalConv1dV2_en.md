@@ -663,7 +663,7 @@ aclnnStatus aclnnFusedCausalConv1dV2(
     - convStates must be 3D [..., K-1, dim]. The size of dimension 0 is not fixed and must be greater than or equal to the number of batches participating in the calculation (that is, the number of batches whose cacheIndicesOptional is not equal to padSlotId).
     - queryStartLocOptional must exist.
     - cacheIndicesOptional is 1D [batch, ] or 2D [batch, maxNumBlocks], where 1D indicates that APC is not enabled and 2D indicates that APC is enabled.
-    - The value range of cuSeqLen is [batch, 1024 * 1024]. The value range of dim is [64, 16384], and dim is a multiple of 16. The product of the two must be in the range [64 * batch, 4G]. The value range of batch is [1, 256].
+    - The value range of cuSeqLen is [batch, 1024 \* 1024]. The value range of dim is [64, 16384], and dim is a multiple of 16. The product of the two must be in the range [64 \* batch, 4G]. The value range of batch is [1, 256].
     - maxNumBlocks >= ceil(maxQueryLen, blockSize).
     - maxQueryLen > maxDraftTokens + 1.
   - mixed prefill and decode use case:
@@ -672,7 +672,7 @@ aclnnStatus aclnnFusedCausalConv1dV2(
     - convStates must be 3D [..., K-1+m, dim]. The size of dim 0 is not fixed and must be greater than or equal to the number of batches participating in the calculation (that is, the number of batches where cacheIndicesOptional is not equal to padSlotId).
     - queryStartLocOptional must exist.
     - cacheIndicesOptional is 1D [batch, ] or 2D [batch, maxNumBlocks], where 1D indicates that APC is not enabled and 2D indicates that APC is enabled.
-    - The range of cuSeqLen is [batch, 1024 * 1024]. The range of dim is [64, 16384] and dim is a multiple of 16. The product of the two must be in the range [64 * batch, 4G]. The range of batch is [1, 256].
+    - The range of cuSeqLen is [batch, 1024 \* 1024]. The range of dim is [64, 16384] and dim is a multiple of 16. The product of the two must be in the range [64 \* batch, 4G]. The range of batch is [1, 256].
     - maxNumBlocks >= ceil(maxQueryLen, blockSize).
     - maxQueryLen > maxDraftTokens + 1.
   - decode use case (variable-length sequences):

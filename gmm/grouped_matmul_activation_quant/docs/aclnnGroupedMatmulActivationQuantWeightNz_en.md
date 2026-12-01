@@ -611,10 +611,10 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
        </tbody>
        </table>
 
-     - In the table, the last dimension of the shapes of xScale, weightScale, and outputScale is 2, indicating that each 64-element storage block contains 2 MX quantization groups, and each group covers 32 elements.
+    - In the table, the last dimension of the shapes of xScale, weightScale, and outputScale is 2, indicating that each 64-element storage block contains 2 MX quantization groups, and each group covers 32 elements.
 
-     - In non-empty use cases, N must be a multiple of 64 and at least 64.
-     - In non-empty use cases, K must be greater than 0. In MXFP4 use cases, x and weight must both be FLOAT4, and each can be FLOAT4_E2M1 or FLOAT4_E1M2. K must be an even number and cannot be 2.
+    - In non-empty use cases, N must be a multiple of 64 and at least 64.
+    - In non-empty use cases, K must be greater than 0. In MXFP4 use cases, x and weight must both be FLOAT4, and each can be FLOAT4_E2M1 or FLOAT4_E1M2. K must be an even number and cannot be 2.
 
 ## Example
 
