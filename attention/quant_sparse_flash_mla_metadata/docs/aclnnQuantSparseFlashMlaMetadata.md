@@ -26,7 +26,7 @@
 - 接口功能：`aclnnQuantSparseFlashMlaMetadata`是`aclnnQuantSparseFlashMla`算子的前置算子，用于后续Attention计算生成负载均衡的任务划分方案。本算子不执行实际的Attention计算，而是根据输入参数在AI CPU计算出每个AI Core应处理的Attention计算起止范围，从而最大化计算资源的利用率，避免各Core间负载不均衡的问题。
 
   **该算子不建议单独使用，建议与aclnnQuantSparseFlashMla算子配合使用，形成完整的工作流。**
-    1. 接受aclnnQuantSparseFlashMla算子接口输入数据shape信息，包含batchSize、qSeqlen、kvSeqlen、mask。通过对输入分块并模拟计算耗时，均匀分配分块到可用核上，以降低aclnnQuantSparseFlashMla算子的整体计算耗时，并提高硬件利用率。
+    1. 接收与主算子一致的形状和掩码信息，例如batchSize、maxSeqlenQ、maxSeqlenOriKv、maxSeqlenCmpKv、oriMaskMode和cmpMaskMode。通过对输入分块并模拟计算耗时，均匀分配分块到可用核上，以降低aclnnQuantSparseFlashMla算子的整体计算耗时，并提高硬件利用率。
     2. 分配结果输出后，后续作为输入供aclnnQuantSparseFlashMla算子使用。
     3. 分配结果包含每个AIC核基本块的起始点和终止点，以及每个AIV核的FD任务信息。详细内容可以参考[调用示例](#调用示例)。
 
@@ -176,11 +176,11 @@ aclnnStatus aclnnQuantSparseFlashMlaMetadata(
     <tr>
       <td>oriTopkLengthOptional（aclTensor*）</td>
       <td>输入</td>
-      <td>用于标识oriSparseIndicesOptional实际参与计算的长度。</td>
+      <td>表示各Q位置和KV头在原始KV侧的有效稀疏长度。</td>
       <td>
         <ul>
           <li>支持空Tensor。</li>
-          <li>oriTopk!=0且oriMaskMode=0的场景下必传。</li>
+          <li>hasOriKv为true、oriTopk非0且oriMaskMode为0时必传。</li>
           <li>layoutQOptional为BSND时：(B, S1, N2)</li>
           <li>layoutQOptional为TND时：(T1, N2)</li>
         </ul>
@@ -193,11 +193,11 @@ aclnnStatus aclnnQuantSparseFlashMlaMetadata(
     <tr>
       <td>cmpTopkLengthOptional（aclTensor*）</td>
       <td>输入</td>
-      <td>用于标识cmpSparseIndicesOptional实际参与计算的长度。</td>
+      <td>表示各Q位置和KV头在压缩KV侧的有效稀疏长度。</td>
       <td>
         <ul>
           <li>支持空Tensor。</li>
-          <li>cmpTopk!=0且cmpMaskMode=0的场景下必传。</li>
+          <li>hasCmpKv为true、cmpTopk非0且cmpMaskMode为0时必传。</li>
           <li>layoutQOptional为BSND时：(B, S1, N2)</li>
           <li>layoutQOptional为TND时：(T1, N2)</li>
         </ul>
@@ -251,7 +251,7 @@ aclnnStatus aclnnQuantSparseFlashMlaMetadata(
       <td>batchSize（int64_t）</td>
       <td>输入</td>
       <td>表示Batch数量。</td>
-      <td><ul><li>支持非负数。</li><li>建议值为0。</li></ul></td>
+      <td><ul><li>支持非负数。</li><li>Q或已启用的KV无法从序列长度张量推导Batch时，传入实际Batch数量。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -261,7 +261,7 @@ aclnnStatus aclnnQuantSparseFlashMlaMetadata(
       <td>maxSeqlenQ（int64_t）</td>
       <td>输入</td>
       <td>表示Query的最长Sequence Length。</td>
-      <td><ul><li>支持非负数。</li><li>建议值为0。</li></ul></td>
+      <td><ul><li>支持非负数。</li><li>Q为BSND布局时，传入Q的第2维大小（大于0）。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -271,7 +271,7 @@ aclnnStatus aclnnQuantSparseFlashMlaMetadata(
       <td>maxSeqlenOriKv（int64_t）</td>
       <td>输入</td>
       <td>表示oriKvOptional的最长Sequence Length。</td>
-      <td><ul><li>支持非负数。</li><li>建议值为0。</li></ul></td>
+      <td><ul><li>支持非负数。</li><li>hasOriKv为true且KV为BSND布局时，传入原始KV的第2维大小（大于0）。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -281,7 +281,7 @@ aclnnStatus aclnnQuantSparseFlashMlaMetadata(
       <td>maxSeqlenCmpKv（int64_t）</td>
       <td>输入</td>
       <td>表示cmpKvOptional的最长Sequence Length。</td>
-      <td><ul><li>支持非负数。</li><li>建议值为0。</li></ul></td>
+      <td><ul><li>支持非负数。</li><li>hasCmpKv为true且KV为BSND布局时，传入压缩KV的第2维大小（大于0）。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -321,7 +321,7 @@ aclnnStatus aclnnQuantSparseFlashMlaMetadata(
       <td>oriMaskMode（int64_t）</td>
       <td>输入</td>
       <td>表示q和oriKvOptional计算的mask模式。仅当hasOriKv为true时生效。</td>
-      <td><ul><li>当前支持：<br/>0: No Mask。<br/>3: RightDownCausal模式。<br/>4: Band模式。</li><li>建议值为0。</li></ul></td>
+      <td><ul><li>当前支持：<br/>0: No Mask。<br/>3: RightDownCausal模式。<br/>4: SlidingWindow模式。</li><li>建议值为0。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -456,7 +456,7 @@ aclnnStatus aclnnQuantSparseFlashMlaMetadata(
       <tr>
         <td>ACLNN_ERR_INNER_NULLPTR</td>
         <td>561103</td>
-        <td>参数workspaceSize、executor是空指针，或参数cuSeqlensQOptional、cuSeqlensOriKvOptional、cuSeqlensCmpKvOptional、sequsedQOptional、sequsedOriKvOptional、sequsedCmpKvOptional、cmpResidualKvOptional、oriTopkLengthOptional、cmpTopkLengthOptional进行Contiguous处理后为空指针。</td>
+        <td>参数workspaceSize或executor是空指针，或已传入的可选张量经Contiguous处理后返回空指针。未传入且允许省略的可选张量不会因此报错。</td>
       </tr>
       <tr>
         <td rowspan="1">ACLNN_ERR_PARAM_INVALID</td>
@@ -517,22 +517,22 @@ aclnnStatus aclnnQuantSparseFlashMlaMetadata(
   - Batch取值规则
     - 优先获取sequsedQOptional中的Batch信息。
     - 如果未传入sequsedQOptional，且layoutQOptional为TND和传入了cuSeqlensQOptional，则获取cuSeqlensQOptional中的Batch信息。
-    - 除上所述，使用batchSize。
+    - 除上所述，使用batchSize；已启用的原始KV和压缩KV分别按各自的布局和序列长度张量使用相同的规则。
   - Query Sequence Length取值规则
     - 优先获取sequsedQOptional中的Sequence Length信息。
     - 如果未传入sequsedQOptional，且layoutQOptional为TND和传入了cuSeqlensQOptional，则获取cuSeqlensQOptional中的Sequence Length信息。
     - 除上所述，使用maxSeqlenQ。
     - oriKvOptional、cmpKvOptional Sequence Length与Query的获取规则一致。
   - BSND场景
-    - 当传入的layoutQOptional为"BSND"时，在未传入sequsedQOptional的情况下，必传maxSeqlenQ参数。
-    - 当传入的layoutKvOptional为"BSND"时，若hasOriKv为true，在未传入sequsedOriKvOptional的情况下，必传maxSeqlenOriKv参数；若hasCmpKv为true，在未传入sequsedCmpKvOptional的情况下，必传maxSeqlenCmpKv参数。
+    - 当layoutQOptional为"BSND"时，maxSeqlenQ须等于Q的第2维大小且大于0。传入sequsedQOptional时，按该张量获取各batch的实际长度。
+    - 当layoutKvOptional为"BSND"时，对应hasOriKv或hasCmpKv为true时，maxSeqlenOriKv或maxSeqlenCmpKv须等于该KV的第2维大小且大于0。
   - TND场景
     - 当传入的layoutQOptional为"TND"时，必传cuSeqlensQOptional参数。
     - 当传入的layoutKvOptional为"TND"时，若hasOriKv为true，必传cuSeqlensOriKvOptional；若hasCmpKv为true，必传cuSeqlensCmpKvOptional参数。
   - TopkLength参数
-    - oriTopkLengthOptional、cmpTopkLengthOptional表示ori/cmp sparseIndices实际参与计算的长度。其值不能大于sparseIndices的最后一维大小，且当sequsedQOptional传入时，topkLength对应有效部分的值需要大于等于0。
-    - 当oriMaskMode=0且oriSparseIndicesOptional不为空时，oriTopkLengthOptional必须传入。
-    - 当cmpMaskMode=0且cmpSparseIndicesOptional不为空时，cmpTopkLengthOptional必须传入。
+    - oriTopkLengthOptional和cmpTopkLengthOptional表示两类KV的有效稀疏长度。长度值必须非负，分核按该值与对应oriTopk或cmpTopk的较小值计算。
+    - 当hasOriKv为true、oriTopk非0且oriMaskMode为0时，oriTopkLengthOptional必须传入。
+    - 当hasCmpKv为true、cmpTopk非0且cmpMaskMode为0时，cmpTopkLengthOptional必须传入。
 
 ## 调用示例
 
@@ -771,8 +771,8 @@ aclnnStatus CreateArgs(const ArgScenario &scenario, ArgContext &context)
     context.layoutKvOptional = (char *)malloc(sizeof(char) * 16);
     CHECK_LOG_RET(context.layoutQOptional != nullptr, ACL_ERROR_FAILURE, "Create layoutQOptional failed");
     CHECK_LOG_RET(context.layoutKvOptional != nullptr, ACL_ERROR_FAILURE, "Create layoutKvOptional failed");
-    strcpy(context.layoutQOptional, "BSND");  // BSND,TND
-    strcpy(context.layoutKvOptional, "BSND"); // BSND,TND,PA_BBND
+    strcpy(context.layoutQOptional, "BSND");
+    strcpy(context.layoutKvOptional, "BSND");
     context.hasOriKv = true;
     context.hasCmpKv = true;
 
@@ -893,7 +893,7 @@ int main()
         printf("    Core Enable             : %u\n", fdRecords[i * FD_METADATA_SIZE + FD_CORE_ENABLE_INDEX]);
         printf("    FD Task BN2 Idx         : %u\n", fdRecords[i * FD_METADATA_SIZE + FD_BN2_IDX_INDEX]);
         printf("    FD Task M Idx           : %u\n", fdRecords[i * FD_METADATA_SIZE + FD_M_IDX_INDEX]);
-        printf("    FD Task S2 Idx          : %u\n", fdRecords[i * FD_METADATA_SIZE + FD_WORKSPACE_IDX_INDEX]);
+        printf("    FD Task Workspace Idx   : %u\n", fdRecords[i * FD_METADATA_SIZE + FD_WORKSPACE_IDX_INDEX]);
         printf("    FD Task Workspace Num   : %u\n", fdRecords[i * FD_METADATA_SIZE + FD_WORKSPACE_NUM_INDEX]);
         printf("    FD Subtask M Start      : %u\n", fdRecords[i * FD_METADATA_SIZE + FD_M_START_INDEX]);
         printf("    FD Subtask M Num        : %u\n", fdRecords[i * FD_METADATA_SIZE + FD_M_NUM_INDEX]);

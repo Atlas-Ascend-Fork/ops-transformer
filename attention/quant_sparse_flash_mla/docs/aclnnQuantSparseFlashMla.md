@@ -35,7 +35,7 @@
   **该算子不建议单独使用，建议与aclnnQuantSparseFlashMlaMetadata算子配合使用，形成完整的工作流。**
 
   1. 根据调用场景准备对应输入。
-  2. 调用`aclnnQuantSparseFlashMlaMetadata`生成`metaData`，作为`aclnnQuantSparseFlashMla`的`metadataOptional`入参。
+  2. 调用`aclnnQuantSparseFlashMlaMetadata`生成`metadata`，作为`aclnnQuantSparseFlashMla`的`metadataOptional`入参。
   3. 调用`aclnnQuantSparseFlashMla`，生成计算结果。
 
 - 计算公式：
@@ -46,7 +46,7 @@
 
   其中$\tilde{K} = \tilde{V}$（共享KV），$\tilde{K}$由滑动窗口内的原始KV和因果边界内的压缩KV拼接而成，具体参与计算的KV范围由模板模式和mask参数决定：
 
-  - 滑动窗口部分（oriKvOptional）：对第$i_{S1}$个Query token，其因果对角线位置为$\text{oriThreshold} = S2_{act} - S1_{act} + i_{S1} + 1$，窗口范围为$[\max(\text{oriThreshold} - \text{oriWinLeft} - 1, 0), \text{ori\_threshold} + \text{ori\_win\_right})$。
+  - 滑动窗口部分（oriKvOptional）：对第$i_{S1}$个Query token，其因果对角线位置为$\text{oriThreshold} = S2_{act} - S1_{act} + i_{S1} + 1$，窗口范围为$[\max(\text{oriThreshold} - \text{oriWinLeft} - 1, 0), \text{oriThreshold} + \text{oriWinRight})$。
 
   - 压缩KV部分（cmpKvOptional）：因果边界阈值为$\text{cmpThreshold} = \lfloor \frac{\text{oriThreshold}}{\text{cmpRatio}} \rfloor$。HCA场景取$[0, \text{cmpThreshold})$内的连续压缩KV；CSA场景通过TopK索引从压缩KV中按需收集，仅保留$\text{beginIdx} < \text{cmpThreshold}$的块。
 
@@ -294,7 +294,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
     <tr>
       <td>oriBlockTableOptional（aclTensor*）</td>
       <td>输入</td>
-      <td>PageAttention中oriKvCache存储使用的block映射表。</td>
+      <td>PagedAttention中oriKvCache存储使用的block映射表。</td>
       <td>layoutKvOptional为PA_BBND时必须传入。第二维长度不小于所有batch中最大的S2对应的block数量。</td>
       <td>INT32</td>
       <td>ND</td>
@@ -304,7 +304,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
     <tr>
       <td>cmpBlockTableOptional（aclTensor*）</td>
       <td>输入</td>
-      <td>PageAttention中cmpKvCache存储使用的block映射表。</td>
+      <td>PagedAttention中cmpKvCache存储使用的block映射表。</td>
       <td>传入cmpKvOptional场景且layoutKvOptional为PA_BBND时必须传入。</td>
       <td>INT32</td>
       <td>ND</td>
@@ -465,7 +465,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>oriMaskMode（int64_t）</td>
       <td>输入</td>
       <td>q和oriKvOptional计算的mask模式。</td>
-      <td>支持：<br/>0: No Mask。<br/>3: RightDownCausal模式。<br/>4: Band模式。</td>
+      <td>支持：<br/>0: No Mask。<br/>3: RightDownCausal模式。<br/>4: SlidingWindow模式。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -556,14 +556,14 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>softmaxLseOutOptional（aclTensor*）</td>
       <td>输出</td>
       <td>softmax的log-sum-exp结果。</td>
-      <td>returnSoftmaxLse为false时返回占位Tensor；returnSoftmaxLse为true时返回softmax的log-sum-exp结果。</td>
+      <td>returnSoftmaxLse为false时不计算LSE；为true时将结果写入调用方提供的Tensor。</td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>
         <ul>
-          <li>layoutQOptional为BSND时：(b, kvN, qS, qN/kvN)</li>
-          <li>layoutQOptional为TND时：(kvN, qT, qN/kvN)</li>
-          <li>returnSoftmaxLse为false时：占位Tensor</li>
+          <li>returnSoftmaxLse为true且layoutQOptional为BSND时：(b, kvN, qS, qN/kvN)</li>
+          <li>returnSoftmaxLse为true且layoutQOptional为TND时：(kvN, qT, qN/kvN)</li>
+          <li>returnSoftmaxLse为false时，示例由调用方传入shape为[0]的空Tensor作为占位</li>
         </ul>
       </td>
       <td>×</td>
@@ -705,7 +705,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
   - 调用aclnnQuantSparseFlashMlaMetadata时，若主算子传入oriSparseIndicesOptional或cmpSparseIndicesOptional，对应的oriTopk或cmpTopk须等于该索引Tensor的最后一维大小，保证分核与主算子使用相同的索引宽度。
   - cmpResidualKvOptional配合cmpRatio使用，可恢复压缩前KV长度，且每个batch的值需要小于cmpRatio。仅当cmpMaskMode为3且cmpRatio!=1时允许传入；cmpMaskMode为0或cmpRatio等于1时不允许传入。
   - attnOutOut：tensor类型，公式中的输出，数据类型支持BFLOAT16。数据格式支持ND。限制：该输出参数的shape与入参q的shape保持一致。
-  - returnSoftmaxLse=False时返回shape为[1]的值为0的tensor；returnSoftmaxLse=True时返回FLOAT32的log-sum-exp结果。
+  - returnSoftmaxLse=false时不计算LSE，示例由调用方构造shape为[0]的FLOAT32空Tensor，并通过softmaxLseOutOptional传入；为true时将FLOAT32结果写入调用方提供的输出Tensor。
   - cuSeqlensQOptional、cuSeqlensOriKvOptional、cuSeqlensCmpKvOptional须满足首元素为0，且序列整体呈非递减排列，即任一元素不小于其前一个元素。
   - 当layoutKvOptional为PA_BBND时，oriKvOptional和cmpKvOptional支持0轴非连续，非连续Tensor的每一维的stride均不能为0。不支持其他非连续。
   - 各参数shape中以相同符号表示的维度，其对应轴的实际数值需保持一致。
@@ -718,7 +718,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
 |      Mask参数组      | oriMaskMode、cmpMaskMode、oriWinLeft、oriWinRight |
 |   SeqLens参数组   | cuSeqlensQOptional、cuSeqlensOriKvOptional、cuSeqlensCmpKvOptional、sequsedQOptional、sequsedOriKvOptional、sequsedCmpKvOptional |
 |   稀疏压缩参数组    | cmpRatio、cmpResidualKvOptional、oriSparseIndicesOptional、cmpSparseIndicesOptional、oriTopkLengthOptional、cmpTopkLengthOptional、topkValueMode |
-| Paged Attention参数组 | oriBlockTableOptional、cmpBlockTableOptional |
+| PagedAttention参数组 | oriBlockTableOptional、cmpBlockTableOptional |
 |   Sinks参数组   | sinksOptional |
 |   SoftmaxLse参数组   | returnSoftmaxLse、softmaxLseOutOptional |
 
@@ -968,7 +968,7 @@ metadataOptional校验
             <td>oriMaskMode</td>
             <td>
                 <ul>
-                    <li>dtype支持INT32</li>
+                    <li>dtype支持INT64</li>
                     <li>支持输入范围仅为0、3、4，默认值为0</li>
                 </ul>
             </td>
@@ -988,7 +988,7 @@ metadataOptional校验
              <td>cmpMaskMode</td>
              <td>
                  <ul>
-                     <li>dtype支持INT32</li>
+                     <li>dtype支持INT64</li>
                      <li>支持输入范围仅为0、3，默认值为0</li>
                  </ul>
              </td>
@@ -1008,7 +1008,7 @@ metadataOptional校验
             <td>oriWinLeft/oriWinRight</td>
             <td>
                 <ul>
-                    <li>dtype支持INT32</li>
+                    <li>dtype支持INT64</li>
                     <li>支持输入范围仅为-1，>=0</li>
                 </ul>
             </td>
@@ -1068,7 +1068,7 @@ metadataOptional校验
                     <li>dtype支持INT32</li>
                     <li>shape为(b,)</li>
                     <li>取值仅支持非负整数</li>
-                    <li>sequsedOriKvOptional中的值需小于等于kvS</li>
+                    <li>sequsedOriKvOptional中的值需小于等于oriKvS</li>
                 </ul>
             </td>
             <td >
@@ -1088,7 +1088,7 @@ metadataOptional校验
                     <li>dtype支持INT32</li>
                     <li>shape为(b,)</li>
                     <li>取值仅支持非负整数</li>
-                    <li>sequsedCmpKvOptional中的值需小于等于kvS</li>
+                    <li>sequsedCmpKvOptional中的值需小于等于cmpKvS</li>
                 </ul>
             </td>
             <td >
@@ -1185,8 +1185,8 @@ metadataOptional校验
             <td>cmpRatio</td>
             <td>
                 <ul>
-                    <li>dtype支持INT32</li>
-                    <li>表示cmpKvOptional相对于压缩前KV长度的压缩倍率，需大于0</li>
+                    <li>dtype支持INT64</li>
+                    <li>表示cmpKvOptional相对于压缩前KV长度的压缩倍率，取值范围为1-128</li>
                     <li>默认值为1</li>
                 </ul>
             </td>
@@ -1313,7 +1313,7 @@ metadataOptional校验
             <td>topkValueMode</td>
             <td>
                 <ul>
-                    <li>dtype支持INT32</li>
+                    <li>dtype支持INT64</li>
                     <li>支持1和2</li>
                 </ul>
             </td>
@@ -1324,9 +1324,9 @@ metadataOptional校验
     </tbody>
 </table>
 
-#### Paged Attention参数组
+#### PagedAttention参数组
 
-当layoutKvOptional为PA_BBND时，开启Paged Attention：
+当layoutKvOptional为PA_BBND时，开启PagedAttention：
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
         <col style="width: 147px">
@@ -1351,7 +1351,7 @@ metadataOptional校验
                 <ul>
                     <li>dtype仅支持INT32</li>
                     <li>shape为(b, Ceil(oriKvSMax/oriKvBlockSize))</li>
-                    <li>值只能为正整数</li>
+                    <li>有效块号为对应KV缓存中从0开始的物理块索引</li>
                 </ul>
             </td>
             <td>可选</td>
@@ -1368,8 +1368,8 @@ metadataOptional校验
             <td>
                 <ul>
                     <li>dtype仅支持INT32</li>
-                    <li>shape为(b, cmpKvSMax/cmpKvBlockSize)</li>
-                    <li>值只能为正整数</li>
+                    <li>shape为(b, Ceil(cmpKvSMax/cmpKvBlockSize))</li>
+                    <li>有效块号为对应KV缓存中从0开始的物理块索引</li>
                 </ul>
             </td>
             <td>
@@ -1449,13 +1449,13 @@ metadataOptional校验
             <td>
                 <ul>
                     <li>dtype仅支持BOOL</li>
-                    <li>true代表开启softmaxLseOutOptional，false代表关闭softmaxLseOutOptional</li>
+                    <li>true代表计算LSE，false代表不计算LSE</li>
                 </ul>
             </td>
             <td>可选，默认值为false</td>
             <td rowspan="2">
                 <ul>
-                     <li>当returnSoftmaxLse为false时，输出shape为[1]的值为0的tensor</li>
+                    <li>当returnSoftmaxLse为false时，示例由调用方传入shape为[0]的FLOAT32空Tensor作为占位</li>
                     <li>当returnSoftmaxLse为true时，softmaxLseOutOptional的shape与layoutQOptional的关系如下：<ul><li>layoutQOptional为BSND时，softmaxLseOutOptional的shape为(b, kvN, qS, qN/kvN)</li><li>layoutQOptional为TND时，softmaxLseOutOptional的shape为(kvN, qT, qN/kvN)</li></ul></li>
                 </ul>
             </td>
@@ -1476,10 +1476,15 @@ metadataOptional校验
 
 调用示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
+本例使用TND布局的Q和PA_BBND布局的KV演示CSA：对原始KV使用滑动窗口，对压缩KV按TopK索引计算。SWA、HCA所需的入参组合见[计算模式说明](#计算模式说明)。
+
+成功执行后，示例打印形状为(1, 64, 512)的BFLOAT16注意力输出的前10个元素；本例关闭LSE，不打印LSE结果。
+
 ```cpp
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <numeric>
@@ -1487,7 +1492,7 @@ metadataOptional校验
 #include <vector>
 #include "acl/acl.h"
 #include "aclnnop/aclnn_quant_sparse_flash_mla.h"
-#include "aclnnop/aclnn_mixed_quant_sparse_flash_mla_metadata.h"
+#include "aclnnop/aclnn_quant_sparse_flash_mla_metadata.h"
 
 #define CHECK_RET(cond, return_expr)                                                                                   \
     do {                                                                                                               \
@@ -1619,7 +1624,6 @@ int main()
     int64_t oriMaskMode = 4;
     int64_t cmpMaskMode = 3;
     int64_t quantMode = 1;
-    int64_t ropeHeadDim = 64;
     double softmaxScale = 1.0 / sqrt(static_cast<double>(D));
 
     int64_t kvD = D;
@@ -1629,6 +1633,7 @@ int main()
     int64_t oriBlockNum = ((s2Act + oriBlockSize - 1) / oriBlockSize) * B;
     int64_t cmpBlockNum = ((cmpKvLen + cmpBlockSize - 1) / cmpBlockSize) * B;
 
+    // TND的Q将各batch沿T轴拼接，PA_BBND的KV按block存储，块表宽度向上取整。
     std::vector<int64_t> qShape = {T1, N1, D};
     std::vector<int64_t> oriKvShape = {oriBlockNum, oriBlockSize, N2, kvD};
     std::vector<int64_t> cmpKvShape = {cmpBlockNum, cmpBlockSize, N2, kvD};
@@ -1640,6 +1645,7 @@ int main()
     std::vector<int64_t> seqUsedCmpKvShape = {B};
     std::vector<int64_t> cmpResidualKvShape = {B};
     std::vector<int64_t> sinksShape = {N1};
+    // Metadata输出按当前线程可用的Cube、Vector核数计算长度，再对齐到1024个元素。
     uint32_t aicNum = 0;
     uint32_t aivNum = 0;
     if (aclrtGetResInCurrentThread(ACL_RT_DEV_RES_CUBE_CORE, &aicNum) != ACL_SUCCESS ||
@@ -1651,7 +1657,8 @@ int main()
     std::vector<int64_t> metadataShape = {(elements + metadataAlignment - 1) / metadataAlignment * metadataAlignment};
     std::vector<int64_t> descaleShape = {1};
     std::vector<int64_t> attnOutShape = {T1, N1, D};
-    std::vector<int64_t> softmaxLseShape = {T1, N1, 1};
+    // 本例returnSoftmaxLse为false，使用空Tensor作为LSE输出占位。
+    std::vector<int64_t> softmaxLseShape = {0};
     std::vector<int64_t> emptyShape = {0};
 
     void *qDeviceAddr = nullptr;
@@ -1705,6 +1712,7 @@ int main()
     int64_t attnOutSize = GetShapeSize(attnOutShape);
     int64_t softmaxLseSize = GetShapeSize(softmaxLseShape);
 
+    // Q和两类KV用固定的HIFLOAT8编码0x08填充，per-tensor反量化系数均为1。
     std::vector<uint8_t> qHostData = MakeHif8Data(qSize);
     std::vector<uint8_t> oriKvHostData = MakeHif8Data(oriKvSize);
     std::vector<uint8_t> cmpKvHostData = MakeHif8Data(cmpKvSize);
@@ -1712,6 +1720,7 @@ int main()
     std::vector<float> oriKvDescaleHostData = {1.0f};
     std::vector<float> cmpKvDescaleHostData = {1.0f};
     std::vector<int32_t> cmpSparseIndicesHostData(cmpSparseIndicesSize);
+    // 块表按顺序映射物理块，Q累积长度和KV实际长度由上述示例形状推导。
     std::vector<int32_t> oriBlockTableHostData(oriBlockTableSize);
     std::iota(oriBlockTableHostData.begin(), oriBlockTableHostData.end(), 0);
     std::vector<int32_t> cmpBlockTableHostData(cmpBlockTableSize);
@@ -1732,6 +1741,7 @@ int main()
     std::vector<uint16_t> attnOutHostData = MakeBf16Data(attnOutSize, 0.0f);
     std::vector<float> softmaxLseHostData(softmaxLseSize, 0.0f);
 
+    // 固定随机种子，为每个Q token和KV头生成压缩KV序列范围内的K个索引。
     std::mt19937 gen(42);
     for (int64_t t = 0; t < T1; t++) {
         for (int64_t n = 0; n < N2; n++) {
@@ -1797,15 +1807,16 @@ int main()
     char layoutQ[] = "TND";
     char layoutKv[] = "PA_BBND";
 
+    // 先查询Metadata算子的workspace大小，按需申请设备内存并执行分核。
     uint64_t metadataWorkspaceSize = 0;
     aclOpExecutor *metadataExecutor = nullptr;
 
-    ret = aclnnMixedQuantSparseFlashMlaMetadataGetWorkspaceSize(
+    ret = aclnnQuantSparseFlashMlaMetadataGetWorkspaceSize(
         cuSeqLensQ, cuSeqLensOriKv, cuSeqLensCmpKv, seqUsedQ, seqUsedOriKv, seqUsedCmpKv, cmpResidualKv, nullptr,
-        nullptr, N1, N2, D, quantMode, B, S1, S2, cmpKvLen, 0, K, ropeHeadDim, cmpRatio, oriMaskMode, cmpMaskMode,
+        nullptr, N1, N2, D, quantMode, B, S1, S2, cmpKvLen, 0, K, cmpRatio, oriMaskMode, cmpMaskMode,
         oriWinLeft, oriWinRight, layoutQ, layoutKv, true, true, metadata, &metadataWorkspaceSize, &metadataExecutor);
     CHECK_RET(ret == ACL_SUCCESS,
-              LOG_PRINT("aclnnMixedQuantSparseFlashMlaMetadataGetWorkspaceSize failed. ERROR: %d\n", ret);
+              LOG_PRINT("aclnnQuantSparseFlashMlaMetadataGetWorkspaceSize failed. ERROR: %d\n", ret);
               return ret);
 
     void *metadataWorkspaceAddr = nullptr;
@@ -1814,14 +1825,15 @@ int main()
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate metadata workspace failed. ERROR: %d\n", ret); return ret);
     }
 
-    ret = aclnnMixedQuantSparseFlashMlaMetadata(metadataWorkspaceAddr, metadataWorkspaceSize, metadataExecutor, stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMixedQuantSparseFlashMlaMetadata failed. ERROR: %d\n", ret);
+    ret = aclnnQuantSparseFlashMlaMetadata(metadataWorkspaceAddr, metadataWorkspaceSize, metadataExecutor, stream);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnQuantSparseFlashMlaMetadata failed. ERROR: %d\n", ret);
               return ret);
 
     ret = aclrtSynchronizeStream(stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream after metadata failed. ERROR: %d\n", ret);
               return ret);
 
+    // 将分核结果传给主算子，查询主算子的workspace大小，再申请内存并执行注意力计算。
     uint64_t workspaceSize = 0;
     aclOpExecutor *executor = nullptr;
 
@@ -1845,6 +1857,7 @@ int main()
     ret = aclrtSynchronizeStream(stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
+    // 流同步后，将注意力输出拷回主机并打印前10个元素。
     PrintOutResult(attnOutShape, &attnOutDeviceAddr);
 
     aclDestroyTensor(q);
@@ -1880,6 +1893,15 @@ int main()
     if (cuSeqLensQDeviceAddr != nullptr) {
         aclrtFree(cuSeqLensQDeviceAddr);
     }
+    if (cuSeqLensOriKvDeviceAddr != nullptr) {
+        aclrtFree(cuSeqLensOriKvDeviceAddr);
+    }
+    if (cuSeqLensCmpKvDeviceAddr != nullptr) {
+        aclrtFree(cuSeqLensCmpKvDeviceAddr);
+    }
+    if (seqUsedQDeviceAddr != nullptr) {
+        aclrtFree(seqUsedQDeviceAddr);
+    }
     if (seqUsedOriKvDeviceAddr != nullptr) {
         aclrtFree(seqUsedOriKvDeviceAddr);
     }
@@ -1892,7 +1914,9 @@ int main()
     aclrtFree(sinksDeviceAddr);
     aclrtFree(metadataDeviceAddr);
     aclrtFree(attnOutDeviceAddr);
-    aclrtFree(softmaxLseDeviceAddr);
+    if (softmaxLseDeviceAddr != nullptr) {
+        aclrtFree(softmaxLseDeviceAddr);
+    }
     if (metadataWorkspaceSize > 0) {
         aclrtFree(metadataWorkspaceAddr);
     }
