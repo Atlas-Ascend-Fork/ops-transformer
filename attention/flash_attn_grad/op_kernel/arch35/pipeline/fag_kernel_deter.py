@@ -12,7 +12,7 @@ preload3 / preload2 GS1S2 deterministic。循环里不再判断 ``deter``。
 ``physicalRound`` / ``readyRound`` / drain 仍是循环本地标量。
 """
 
-import inspect
+from pipeline.fag_bindings import bind_codegen_helpers as _bind_codegen_helpers
 
 import pypto_pro.language as pl
 
@@ -40,36 +40,39 @@ _PINGPONG_LISTS = frozenset(
         "SYNC_C2_TO_V2_FLAG",
         "SYNC_V2_TO_C1_FLAG",
         "SYNC_V2_TO_C2_FLAG",
+        "SYNC_C1_TO_V2_FLAG_bn2s2",
+        "SYNC_C2_TO_V2_FLAG_bn2s2",
+        "SYNC_V2_TO_C1_FLAG_bn2s2",
+        "SYNC_V2_TO_C2_FLAG_bn2s2",
+        "SYNC_C4_TO_V6_PP_FLAG_bn2s2",
+        "SYNC_DKV_RELEASE_PP_FLAG_bn2s2",
     }
 )
 
 
 def _bind_helpers():
-    g = globals()
-    for mod in (
-        fag_block_cube,
-        fag_block_vec,
-        fag_buffers,
-        fag_common,
-        fag_deter_formulas,
-        fag_deter_legacy,
-        fag_deter_state,
-        fag_deter_fixed,
-        fag_deter_baseline,
-        fag_deter_band_owner,
-        fag_deter_band_plan,
-        fag_deter_tnd_dense,
-        fag_deter_tnd_sparse,
-        fag_deter_tnd_plan,
-        fag_deter_tnd_normalized,
-        fag_schedule,
-    ):
-        for name, val in vars(mod).items():
-            if name.startswith("_") or inspect.ismodule(val):
-                continue
-            if isinstance(val, list) and name not in _PINGPONG_LISTS:
-                continue
-            g[name] = val
+    _bind_codegen_helpers(
+        globals(),
+        (
+            fag_block_cube,
+            fag_block_vec,
+            fag_buffers,
+            fag_common,
+            fag_deter_formulas,
+            fag_deter_legacy,
+            fag_deter_state,
+            fag_deter_fixed,
+            fag_deter_baseline,
+            fag_deter_band_owner,
+            fag_deter_band_plan,
+            fag_deter_tnd_dense,
+            fag_deter_tnd_sparse,
+            fag_deter_tnd_plan,
+            fag_deter_tnd_normalized,
+            fag_schedule,
+        ),
+        _PINGPONG_LISTS,
+    )
 
 
 _bind_helpers()
@@ -88,6 +91,19 @@ def _run_preload3_cube_deter(
     valid task can lie beyond empty rounds; only its Q/dO are loaded early.
     Three live Q/dO tasks (next/current/previous) fit the D192 L1 allocation.
     """
+    alignFixedDense = (
+        template == Tmpl.BN2GS1S2
+        and d_align == 192
+        and dv_align == 128
+        and layout == 0
+        and mask_mode == 0
+        and sink == 0
+        and deter == 1
+        and (
+            (swizzle == 1 and deter_family == 1)
+            or (swizzle == 0 and deter_family == 21)
+        )
+    )
     cBlockIdx = sched.cBlockIdx
     metadata_tensor = sched.meta
     coreNum = sched.coreNum
@@ -122,6 +138,7 @@ def _run_preload3_cube_deter(
         and dv_align == 128
         and (
             swizzle == 0
+            or alignFixedDense
             or (swizzle == 1 and deter == 1 and layout == 1 and deter_family == 12)
         )
     ):
@@ -133,8 +150,11 @@ def _run_preload3_cube_deter(
     ds_l1 = buf.ds_l1
     ds_t_l1 = buf.ds_t_l1
     p_t_l1 = buf.p_t_l1
+    slotState = 0
+    if alignFixedDense:
+        slotState = make_cube_manual_slot_state()
     pipelineDelay = 2
-    if swizzle == 0:
+    if swizzle == 0 or alignFixedDense:
         # Current-task cursors share the prefetch/late-reader storage.
         q_for_mm = make_q_l1()
         do_for_mm = make_do_l1()
@@ -173,7 +193,7 @@ def _run_preload3_cube_deter(
         tndPlan,
         metadata_tensor,
     )
-    if swizzle == 0:
+    if swizzle == 0 or alignFixedDense:
         if nextValidGIdx >= 0:
             firstInfo = runInfos[0]
             set_run_info(
@@ -190,9 +210,10 @@ def _run_preload3_cube_deter(
             )
             q_first = q_l1.next()
             do_first = do_l1.next()
-            prefetch_qdo_l1(
-                constInfo, firstInfo, tensor_q, tensor_dy, q_first, do_first
-            )
+            if not alignFixedDense:
+                prefetch_qdo_l1(
+                    constInfo, firstInfo, tensor_q, tensor_dy, q_first, do_first
+                )
     if syncDq == 1:
         pl.system.set_cross_core(
             pipe=pl.PipeType.FIX,
@@ -240,7 +261,7 @@ def _run_preload3_cube_deter(
             mm2_cur = mm2_res.next()
             mm1_cur = mm1_res.next()
             curInfo = runInfos[taskId % PRELOAD_TIMES]
-            if swizzle == 0:
+            if swizzle == 0 or alignFixedDense:
                 # The lookup above advances only when this valid task is
                 # consumed. Reserve/decode its successor once. Family13
                 # D192/Dv128 issues its loads inside C1/C2 after current V/K.
@@ -260,7 +281,7 @@ def _run_preload3_cube_deter(
                     )
                     q_next = q_l1.next()
                     do_next = do_l1.next()
-                    if not (
+                    if not alignFixedDense and not (
                         template == Tmpl.BN2GS1S2
                         and d_align == 192
                         and dv_align == 128
@@ -272,8 +293,12 @@ def _run_preload3_cube_deter(
                         prefetch_qdo_l1(
                             constInfo, nextInfo, tensor_q, tensor_dy, q_next, do_next
                         )
-                q_cur = q_for_mm.next()
-                do_cur = do_for_mm.next()
+                if alignFixedDense:
+                    q_cur = q_for_mm[taskId % PRELOAD_TIMES]
+                    do_cur = do_for_mm[taskId % PRELOAD_TIMES]
+                else:
+                    q_cur = q_for_mm.next()
+                    do_cur = do_for_mm.next()
             else:
                 q_cur = q_l1.next()
                 do_cur = do_l1.next()
@@ -295,7 +320,73 @@ def _run_preload3_cube_deter(
                 constInfo, curInfo, prevValidGIdx, gIdx, nextValidGIdx
             )
             prevValidGIdx = gIdx
-            if swizzle == 0:
+            if alignFixedDense:
+                # The writer reserves i+1, while independent views retain i
+                # and i-1. Two K slots retain current/previous owners;
+                # the three Q/dO slots hold next/current/late.
+                if curInfo.loadKV == 1:
+                    slotState.k_writer_slot = (slotState.k_writer_slot + 1) % 2
+                currentKSlot = slotState.k_writer_slot
+                slotState.k_slots[taskId % PRELOAD_TIMES] = currentKSlot
+                if taskId > 1:
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.FIX,
+                        event_id=SYNC_V2_TO_C1_FLAG[taskId % 2],
+                    )
+                iterate_mm_dyv(
+                    constInfo,
+                    curInfo,
+                    tensor_dy,
+                    tensor_v,
+                    do_cur,
+                    v_l1,
+                    left,
+                    right,
+                    acc,
+                    mm1_cur,
+                    curInfo.loadKV,
+                    taskId == 0,
+                    nextValidGIdx >= 0,
+                    nextInfo,
+                    do_l1[(taskId + 1) % PRELOAD_TIMES],
+                    slotState,
+                    taskId % PRELOAD_TIMES,
+                    currentKSlot,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX,
+                    event_id=SYNC_C1_TO_V2_FLAG[taskId % 2],
+                )
+                if taskId > 1:
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.FIX,
+                        event_id=SYNC_V2_TO_C2_FLAG[taskId % 2],
+                    )
+                iterate_mm_qk(
+                    constInfo,
+                    curInfo,
+                    tensor_q,
+                    tensor_k,
+                    q_cur,
+                    k_l1,
+                    left,
+                    right,
+                    acc,
+                    mm2_cur,
+                    curInfo.loadKV,
+                    taskId == 0,
+                    nextValidGIdx >= 0,
+                    nextInfo,
+                    q_l1[(taskId + 1) % PRELOAD_TIMES],
+                    slotState,
+                    taskId % PRELOAD_TIMES,
+                    currentKSlot,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX,
+                    event_id=SYNC_C2_TO_V2_FLAG[taskId % 2],
+                )
+            elif swizzle == 0:
                 if (
                     template == Tmpl.BN2GS1S2
                     and d_align == 192
@@ -418,33 +509,64 @@ def _run_preload3_cube_deter(
             fixInfo = runInfos[fixTaskId % PRELOAD_TIMES]
             if fixInfo.readyRound <= physicalRound:
                 doFix = 1
-                q_fix = q_l1_dk.next()
-                do_fix = do_l1_dv.next()
+                if alignFixedDense:
+                    q_fix = q_l1_dk[fixTaskId % PRELOAD_TIMES]
+                    do_fix = do_l1_dv[fixTaskId % PRELOAD_TIMES]
+                else:
+                    q_fix = q_l1_dk.next()
+                    do_fix = do_l1_dv.next()
         if doFix == 1:
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.MTE1, event_id=SYNC_V3_TO_C3_FLAG
             )
+            if alignFixedDense:
+                # ASC waits for both operands before the three ordered
+                # gradient matmuls. Resolve resident Final before C4/C5.
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG
+                )
+                if fixTaskId == nFetched - 1 and nextValidGIdx < 0:
+                    fixInfo.flushDkv = 1
             if dqWait == 1:
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.FIX,
                     event_id=SYNC_DQ_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-            iterate_mm_dsk(
-                constInfo,
-                fixInfo,
-                tensor_k_nt,
-                tensor_dq_ws,
-                fixInfo.loadKV,
-                ds_l1.current(),
-                k_l1_n,
-                left,
-                right,
-                acc,
-                mm1_cur,
-                cBlockIdx,
-                acc_n64,
-            )
+            if alignFixedDense:
+                iterate_mm_dsk(
+                    constInfo,
+                    fixInfo,
+                    tensor_k_nt,
+                    tensor_dq_ws,
+                    fixInfo.loadKV,
+                    ds_l1.current(),
+                    k_l1_n,
+                    left,
+                    right,
+                    acc,
+                    mm1_cur,
+                    cBlockIdx,
+                    acc_n64,
+                    slotState,
+                    slotState.k_slots[fixTaskId % PRELOAD_TIMES],
+                )
+            else:
+                iterate_mm_dsk(
+                    constInfo,
+                    fixInfo,
+                    tensor_k_nt,
+                    tensor_dq_ws,
+                    fixInfo.loadKV,
+                    ds_l1.current(),
+                    k_l1_n,
+                    left,
+                    right,
+                    acc,
+                    mm1_cur,
+                    cBlockIdx,
+                    acc_n64,
+                )
             if dqSet == 1:
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.FIX,
@@ -457,7 +579,23 @@ def _run_preload3_cube_deter(
                     event_id=SYNC_DK_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-            if d_align <= 128 or (
+            if alignFixedDense:
+                iterate_mm_dsq(
+                    constInfo,
+                    fixInfo,
+                    ds_t_l1.current(),
+                    q_fix,
+                    left,
+                    right,
+                    dk_acc0,
+                    dk_acc1,
+                    fixInfo.dkvAcc,
+                    None,
+                    None,
+                    slotState,
+                    fixTaskId % PRELOAD_TIMES,
+                )
+            elif d_align <= 128 or (
                 template == Tmpl.BN2GS1S2
                 and d_align == 192
                 and dv_align == 128
@@ -498,17 +636,21 @@ def _run_preload3_cube_deter(
                     tensor_q,
                 )
             needFlush = fixInfo.flushDkv
-            if d_align <= 128 or (
-                template == Tmpl.BN2GS1S2
-                and d_align == 192
-                and dv_align == 128
-                and (
-                    swizzle == 0
-                    or (
-                        swizzle == 1
-                        and deter == 1
-                        and layout == 1
-                        and deter_family == 12
+            if (
+                alignFixedDense
+                or d_align <= 128
+                or (
+                    template == Tmpl.BN2GS1S2
+                    and d_align == 192
+                    and dv_align == 128
+                    and (
+                        swizzle == 0
+                        or (
+                            swizzle == 1
+                            and deter == 1
+                            and layout == 1
+                            and deter_family == 12
+                        )
                     )
                 )
             ):
@@ -526,27 +668,50 @@ def _run_preload3_cube_deter(
                     event_id=SYNC_DK_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-            pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG)
-            pl.system.wait_cross_core(
-                pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG
-            )
+            if not alignFixedDense:
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG
+                )
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG
+                )
             if syncKv == 1:
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.FIX,
                     event_id=SYNC_DV_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-            iterate_mm_pdy(
-                constInfo,
-                fixInfo,
-                p_t_l1.current(),
-                do_fix,
-                left,
-                right,
-                dv_acc0,
-                dv_acc1,
-                fixInfo.dkvAcc,
-            )
+            if alignFixedDense:
+                # Keep the DV ordering wait before dS-free, as in NEW_DETER.
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG
+                )
+                iterate_mm_pdy(
+                    constInfo,
+                    fixInfo,
+                    p_t_l1.current(),
+                    do_fix,
+                    left,
+                    right,
+                    dv_acc0,
+                    dv_acc1,
+                    fixInfo.dkvAcc,
+                    None,
+                    None,
+                    slotState,
+                )
+            else:
+                iterate_mm_pdy(
+                    constInfo,
+                    fixInfo,
+                    p_t_l1.current(),
+                    do_fix,
+                    left,
+                    right,
+                    dv_acc0,
+                    dv_acc1,
+                    fixInfo.dkvAcc,
+                )
             if needFlush == 1:
                 flush_dv(
                     constInfo,
@@ -604,7 +769,7 @@ def _run_preload3_cube_deter(
                         event_id=SYNC_DV_DETER_FIX_FLAG,
                         sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                     )
-        if swizzle != 0:
+        if swizzle != 0 and not alignFixedDense:
             if gIdx >= 0:
                 # Preserve readyRound/lag2 and all token edges, while consuming
                 # the old C3 before the current C2 reuses a shared K slot.
@@ -709,6 +874,19 @@ def _run_preload3_vector_deter(
     runInfos,
     sink,
 ):
+    alignFixedDense = (
+        template == Tmpl.BN2GS1S2
+        and d_align == 192
+        and dv_align == 128
+        and layout == 0
+        and mask_mode == 0
+        and sink == 0
+        and deter == 1
+        and (
+            (swizzle == 1 and deter_family == 1)
+            or (swizzle == 0 and deter_family == 21)
+        )
+    )
     cBlockIdx = sched.cBlockIdx
     metadata_tensor = sched.meta
     coreNum = sched.coreNum
@@ -740,8 +918,11 @@ def _run_preload3_vector_deter(
     ds_l1 = buf.ds_l1
     p_l1 = buf.p_l1
     pipelineDelay = 2
-    if swizzle == 0:
+    if swizzle == 0 or alignFixedDense:
         pipelineDelay = 1
+    if alignFixedDense:
+        lse_for_vec = make_lse_ub(v1w)
+        sfmg_for_vec = make_sfmg_prefetch_ub(v1w)
     taskId = 0
     vecTaskId = 0
     localIdx = 0
@@ -818,6 +999,22 @@ def _run_preload3_vector_deter(
                     constInfo, curInfo, prevValidGIdx, gIdx, nextValidGIdx
                 )
                 prevValidGIdx = gIdx
+                if alignFixedDense:
+                    # Issue current statistics before consuming the previous
+                    # task. Independent reader cursors follow valid tasks only.
+                    prefetch_vec_lse(constInfo, curInfo, tensor_lse, lse_ub.next())
+                    process_vec1(
+                        constInfo,
+                        curInfo,
+                        subIdx,
+                        tensor_y,
+                        tensor_dy,
+                        tensor_sfmg_ws,
+                        y_ub,
+                        dy_ub,
+                        sfmg_ub.next(),
+                        v1w,
+                    )
                 taskId = taskId + 1
                 localIdx = localIdx + 1
             vecInfo = runInfos[0]
@@ -836,24 +1033,45 @@ def _run_preload3_vector_deter(
             if doVec == 1:
                 mm2_t = mm2_res.next()
                 mm1_t = mm1_res.next()
-                lse_t = lse_ub.next()
-                process_vec1(
-                    constInfo,
-                    vecInfo,
-                    subIdx,
-                    tensor_y,
-                    tensor_dy,
-                    tensor_sfmg_ws,
-                    y_ub,
-                    dy_ub,
-                    sfmg_ub.current(),
-                    v1w,
-                )
+                if alignFixedDense:
+                    lse_t = lse_for_vec.next()
+                    sfmg_t = sfmg_for_vec.next()
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.V,
+                        event_id=SYNC_C1_TO_V2_FLAG[vecEventTaskId % 2],
+                    )
+                else:
+                    lse_t = lse_ub.next()
+                    process_vec1(
+                        constInfo,
+                        vecInfo,
+                        subIdx,
+                        tensor_y,
+                        tensor_dy,
+                        tensor_sfmg_ws,
+                        y_ub,
+                        dy_ub,
+                        sfmg_ub.current(),
+                        v1w,
+                    )
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.V,
                     event_id=SYNC_C2_TO_V2_FLAG[vecEventTaskId % 2],
                 )
-                if mask_mode != 0:
+                if alignFixedDense:
+                    process_vec2(
+                        constInfo,
+                        vecInfo,
+                        subIdx,
+                        tensor_lse,
+                        mm2_t,
+                        lse_t,
+                        tensor_lse,
+                        mask_ub.current(),
+                        mask_pre_ub.current(),
+                        True,
+                    )
+                elif mask_mode != 0:
                     process_vec2(
                         constInfo,
                         vecInfo,
@@ -877,39 +1095,67 @@ def _run_preload3_vector_deter(
                         mask_ub.current(),
                         mask_pre_ub.current(),
                     )
-                pl.system.wait_cross_core(
-                    pipe=pl.PipeType.V,
-                    event_id=SYNC_C1_TO_V2_FLAG[vecEventTaskId % 2],
-                )
-                if needSyncDkMM == 1:
-                    pl.system.wait_cross_core(
-                        pipe=pl.PipeType.MTE3, event_id=SYNC_C5_TO_V4_FLAG
+                if alignFixedDense:
+                    if needSyncDkMM == 1:
+                        pl.system.wait_cross_core(
+                            pipe=pl.PipeType.MTE3, event_id=SYNC_C4_TO_V3_FLAG
+                        )
+                    process_vec3(
+                        constInfo,
+                        vecInfo,
+                        subIdx,
+                        ds_l1.current(),
+                        mm1_t,
+                        mm2_t,
+                        sfmg_t,
+                        ds_out_ub.current(),
                     )
-                process_vec4(
-                    constInfo,
-                    vecInfo,
-                    subIdx,
-                    p_l1.current(),
-                    mm2_t,
-                    p_out_ub.current(),
-                )
-                pl.system.set_cross_core(
-                    pipe=pl.PipeType.MTE3, event_id=SYNC_V4_TO_C5_FLAG
-                )
-                if needSyncDkMM == 1:
-                    pl.system.wait_cross_core(
-                        pipe=pl.PipeType.MTE3, event_id=SYNC_C4_TO_V3_FLAG
+                    if needSyncDkMM == 1:
+                        pl.system.wait_cross_core(
+                            pipe=pl.PipeType.MTE3, event_id=SYNC_C5_TO_V4_FLAG
+                        )
+                    process_vec4(
+                        constInfo,
+                        vecInfo,
+                        subIdx,
+                        p_l1.current(),
+                        mm2_t,
+                        p_out_ub.current(),
                     )
-                process_vec3(
-                    constInfo,
-                    vecInfo,
-                    subIdx,
-                    ds_l1.current(),
-                    mm1_t,
-                    mm2_t,
-                    sfmg_ub.current(),
-                    ds_out_ub.current(),
-                )
+                else:
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.V,
+                        event_id=SYNC_C1_TO_V2_FLAG[vecEventTaskId % 2],
+                    )
+                    if needSyncDkMM == 1:
+                        pl.system.wait_cross_core(
+                            pipe=pl.PipeType.MTE3, event_id=SYNC_C5_TO_V4_FLAG
+                        )
+                    process_vec4(
+                        constInfo,
+                        vecInfo,
+                        subIdx,
+                        p_l1.current(),
+                        mm2_t,
+                        p_out_ub.current(),
+                    )
+                    pl.system.set_cross_core(
+                        pipe=pl.PipeType.MTE3, event_id=SYNC_V4_TO_C5_FLAG
+                    )
+                    if needSyncDkMM == 1:
+                        pl.system.wait_cross_core(
+                            pipe=pl.PipeType.MTE3, event_id=SYNC_C4_TO_V3_FLAG
+                        )
+                    process_vec3(
+                        constInfo,
+                        vecInfo,
+                        subIdx,
+                        ds_l1.current(),
+                        mm1_t,
+                        mm2_t,
+                        sfmg_ub.current(),
+                        ds_out_ub.current(),
+                    )
                 # GS1S2 C3/C4 read L1 and write GM/L0C, not mm1/mm2 UB.
                 # dsink is computed here before the set_cross_core, consistent with BN2.
                 if sink == 1:
@@ -938,6 +1184,10 @@ def _run_preload3_vector_deter(
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.MTE3, event_id=SYNC_V3_TO_C3_FLAG
                 )
+                if alignFixedDense:
+                    pl.system.set_cross_core(
+                        pipe=pl.PipeType.MTE3, event_id=SYNC_V4_TO_C5_FLAG
+                    )
                 vecTaskId = vecTaskId + 1
         if isLastLoop == 1:
             drainDone = drainDone + 1
@@ -1536,3 +1786,607 @@ def _run_preload2_vector_gs_deter(
                         pipe=pl.PipeType.MTE3, event_id=SYNC_C4_TO_V3_FLAG
                     )
                 break
+
+
+# BN2S2 entry/pipeline: separate resource and synchronization semantics.
+
+
+def plan_load_next_query_bn2s2(h, cuq, state, tensor_l, l_t, dimSize):
+    """Prefetch one next validated task into the third Q/dY L1 slot."""
+    if mask_mode == 0 and d_align == 192 and dv_align == 192 and h.fixedSq > 0:
+        qb = h.fixedQBase
+        sq = h.fixedSq
+    else:
+        qb = seq_i64_bn2s2(cuq, state.nextBatch)
+        sq = seq_i64_bn2s2(cuq, state.nextBatch + 1) - qb
+    rows = pl.min(128, sq - state.nextRow * 128)
+    pl.set_validshape(l_t, [rows, dimSize])
+    pl.load(
+        l_t, tensor_l, [0, qb + state.nextRow * 128, state.nextHead, 0], order=[1, 3]
+    )
+
+
+def run_plan_cube_bn2s2(ci, words, h, cuq, cuk, core, policy, gm, buf, slots):
+    state = plan_pipeline_state_bn2s2()
+    prefetch_query = d_align <= 192
+    if d_align == 768:
+        # ASC commonL1.Get alternates globally. Each score takes two banks;
+        # dQ and dK together take an even number. Hoist window parity once.
+        common_slot = pl.astype(0, pl.DT_INT64)
+        dq_parity = ((ci.dSize + 511) // 512) & 1
+        dv_parity = ((ci.dvSize + 511) // 512) & 1
+    for physical_round in pl.range(-1, h.maxRound + 1):
+        plan_pipeline_step_bn2s2(
+            words, h, cuq, cuk, core, 0, state, slots, physical_round, mask_mode
+        )
+        current = slots[state.issueSlot]
+        if state.issue != 0:
+            if (d_align == 64 and dv_align == 64) or (
+                d_align == 128 and dv_align == 128
+            ):
+                if current.directPending != 0:
+                    pl.system.wait_cross_core(
+                        pipe=pl.PipeType.FIX,
+                        event_id=SYNC_DKV_RELEASE_PP_FLAG_bn2s2[state.issueSlot],
+                    )
+                    current.directPending = pl.astype(0, pl.DT_INT64)
+            if d_align == 768:
+                iterate_mm_k_bn2s2(
+                    ci,
+                    current,
+                    gm.dy,
+                    gm.v,
+                    buf.q[common_slot],
+                    buf.k,
+                    buf.left,
+                    buf.right,
+                    buf.acc,
+                    buf.mm1.next(),
+                    current.loadKV,
+                    ci.dvSize,
+                    current.s1RealSize,
+                    False,
+                    1 - common_slot,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX,
+                    event_id=SYNC_C1_TO_V2_FLAG_bn2s2[state.issueSlot],
+                )
+                iterate_mm_k_bn2s2(
+                    ci,
+                    current,
+                    gm.q,
+                    gm.k,
+                    buf.q[common_slot],
+                    buf.k,
+                    buf.left,
+                    buf.right,
+                    buf.acc,
+                    buf.mm2.next(),
+                    current.loadKV,
+                    ci.dSize,
+                    current.s1RealSize,
+                    False,
+                    1 - common_slot,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX,
+                    event_id=SYNC_C2_TO_V2_FLAG_bn2s2[state.issueSlot],
+                )
+            else:
+                # Keep DyV then QK compute order, but issue both operand pairs first.
+                dy_current = buf.dy.current()
+                q_current = buf.q.current()
+                if prefetch_query:
+                    if current.taskId == 0:
+                        dy_current = buf.dy.next()
+                        q_current = buf.q.next()
+                        pl.set_validshape(dy_current, [current.s1RealSize, ci.dvSize])
+                        pl.set_validshape(q_current, [current.s1RealSize, ci.dSize])
+                        pl.load(
+                            dy_current,
+                            gm.dy,
+                            [current.idx0Q, current.queryOffset, current.idx2Q, 0],
+                            order=[1, 3],
+                        )
+                        pl.load(
+                            q_current,
+                            gm.q,
+                            [current.idx0Q, current.queryOffset, current.idx2Q, 0],
+                            order=[1, 3],
+                        )
+                    if current.loadKV != 0:
+                        if d_align == 192:
+                            buf.k.next()
+                        v_current = buf.v.current()
+                        k_current = buf.k.current()
+                        pl.set_validshape(v_current, [ci.dvSize, current.s2RealSize])
+                        pl.set_validshape(k_current, [ci.dSize, current.s2RealSize])
+                        pl.load(
+                            v_current,
+                            gm.v,
+                            [current.idx0KV, current.keyOffset, current.idx2KV, 0],
+                            order=[3, 1],
+                        )
+                        pl.load(
+                            k_current,
+                            gm.k,
+                            [current.idx0KV, current.keyOffset, current.idx2KV, 0],
+                            order=[3, 1],
+                        )
+                    # The older generation i-2 has retired before issue i; i+1 uses
+                    # that free third slot while current i and retire i-1 remain live.
+                    if state.nextBatch >= 0:
+                        plan_load_next_query_bn2s2(
+                            h, cuq, state, gm.dy, buf.dy.next(), ci.dvSize
+                        )
+                        plan_load_next_query_bn2s2(
+                            h, cuq, state, gm.q, buf.q.next(), ci.dSize
+                        )
+                else:
+                    dy_current = buf.dy.next()
+                    q_current = buf.q.next()
+                iterate_mm_k_bn2s2(
+                    ci,
+                    current,
+                    gm.dy,
+                    gm.v,
+                    dy_current,
+                    buf.v,
+                    buf.left,
+                    buf.right,
+                    buf.acc,
+                    buf.mm1.next(),
+                    current.loadKV,
+                    ci.dvSize,
+                    current.s1RealSize,
+                    prefetch_query,
+                    0,
+                    (d_align == 192 and dv_align == 128),
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX,
+                    event_id=SYNC_C1_TO_V2_FLAG_bn2s2[state.issueSlot],
+                )
+                if d_align == 192 and dv_align != 128 and dv_align != 192:
+                    if current.loadKV != 0:
+                        buf.k.next()
+                iterate_mm_k_bn2s2(
+                    ci,
+                    current,
+                    gm.q,
+                    gm.k,
+                    q_current,
+                    buf.k,
+                    buf.left,
+                    buf.right,
+                    buf.acc,
+                    buf.mm2.next(),
+                    current.loadKV,
+                    ci.dSize,
+                    current.s1RealSize,
+                    prefetch_query,
+                )
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX,
+                    event_id=SYNC_C2_TO_V2_FLAG_bn2s2[state.issueSlot],
+                )
+        previous = slots[state.retireSlot]
+        if d_align != 768:
+            q_fix = buf.qLag.current()
+            dy_fix = buf.dyLag.current()
+        mm2_fix = buf.mm2Lag.current()
+        if state.retire != 0:
+            if d_align != 768:
+                q_fix = buf.qLag.next()
+                dy_fix = buf.dyLag.next()
+            # Advance every valid retire, not only when a column flushes.
+            mm2_fix = buf.mm2Lag.next()
+            pl.system.wait_cross_core(
+                pipe=pl.PipeType.MTE1, event_id=SYNC_V3_TO_C3_FLAG_bn2s2
+            )
+            pl.system.wait_cross_core(
+                pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG_bn2s2
+            )
+        if h.logicalSplit == PlanSplit_bn2s2.GS and physical_round == 0:
+            pl.system.set_cross_core(
+                pipe=pl.PipeType.FIX,
+                event_id=SYNC_DQ_DETER_FIX_FLAG_bn2s2,
+                sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+            )
+            pl.system.set_cross_core(
+                pipe=pl.PipeType.FIX,
+                event_id=SYNC_DK_DETER_FIX_FLAG_bn2s2,
+                sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+            )
+            pl.system.set_cross_core(
+                pipe=pl.PipeType.FIX,
+                event_id=SYNC_DV_DETER_FIX_FLAG_bn2s2,
+                sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+            )
+        gs_round = h.logicalSplit == PlanSplit_bn2s2.GS and physical_round > 0
+        if gs_round:
+            pl.system.wait_cross_core(
+                pipe=pl.PipeType.FIX,
+                event_id=SYNC_DQ_DETER_FIX_FLAG_bn2s2,
+                sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+            )
+        if state.retire != 0:
+            if d_align == 768:
+                plan_wide_dq_bn2s2(
+                    ci,
+                    previous,
+                    gm.k,
+                    gm.dqWorkspace,
+                    buf.ds.current(),
+                    buf.q,
+                    buf.left,
+                    buf.right,
+                    buf.acc,
+                    common_slot,
+                    True,
+                    buf.leftRead,
+                )
+            else:
+                if d_align == 192:
+                    if previous.loadKV != 0:
+                        buf.kNormal.next()
+                iterate_mm_dsk_bn2s2(
+                    ci,
+                    previous,
+                    gm.k,
+                    gm.dqWorkspace,
+                    previous.loadKV,
+                    buf.ds.current(),
+                    buf.kNormal,
+                    buf.left,
+                    buf.right,
+                    buf.acc,
+                    buf.mm1.current(),
+                    core,
+                    (d_align == 192),
+                    buf.leftRead,
+                )
+        if gs_round:
+            pl.system.set_cross_core(
+                pipe=pl.PipeType.FIX,
+                event_id=SYNC_DQ_DETER_FIX_FLAG_bn2s2,
+                sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+            )
+            pl.system.wait_cross_core(
+                pipe=pl.PipeType.FIX,
+                event_id=SYNC_DK_DETER_FIX_FLAG_bn2s2,
+                sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+            )
+        if state.retire != 0:
+            if d_align == 768:
+                plan_wide_kv_bn2s2(
+                    policy,
+                    previous,
+                    buf.dsT.current(),
+                    buf.q,
+                    buf.left,
+                    buf.right,
+                    buf.acc,
+                    gm.workspace,
+                    gm.dk,
+                    gm.q,
+                    mm2_fix,
+                    ci.dSize,
+                    False,
+                    common_slot ^ dq_parity,
+                    True,
+                    buf.leftRead,
+                )
+            else:
+                iterate_plan_dk_bn2s2(
+                    ci,
+                    policy,
+                    previous,
+                    buf.dsT.current(),
+                    q_fix,
+                    buf.left,
+                    buf.right,
+                    buf.acc,
+                    buf.dk0,
+                    buf.dk1,
+                    gm.workspace,
+                    gm.dk,
+                    gm.q,
+                    mm2_fix,
+                    buf.leftRead,
+                )
+            if (
+                h.logicalSplit == PlanSplit_bn2s2.BN2S2
+                and previous.specialIndex < 0
+                and previous.flushDkv != 0
+            ):
+                if (d_align == 64 and dv_align == 64) or (
+                    d_align == 128 and dv_align == 128
+                ):
+                    previous.directPending = pl.astype(1, pl.DT_INT64)
+                    pl.system.set_cross_core(
+                        pipe=pl.PipeType.FIX,
+                        event_id=SYNC_C4_TO_V6_PP_FLAG_bn2s2[state.retireSlot],
+                    )
+                else:
+                    pl.system.set_cross_core(
+                        pipe=pl.PipeType.FIX, event_id=SYNC_C4_TO_V6_FLAG_bn2s2
+                    )
+        if gs_round:
+            pl.system.set_cross_core(
+                pipe=pl.PipeType.FIX,
+                event_id=SYNC_DK_DETER_FIX_FLAG_bn2s2,
+                sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+            )
+            pl.system.wait_cross_core(
+                pipe=pl.PipeType.FIX,
+                event_id=SYNC_DV_DETER_FIX_FLAG_bn2s2,
+                sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+            )
+        if state.retire != 0:
+            pl.system.set_cross_core(
+                pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG_bn2s2
+            )
+            if d_align == 768:
+                plan_wide_kv_bn2s2(
+                    policy,
+                    previous,
+                    buf.pT.current(),
+                    buf.q,
+                    buf.left,
+                    buf.right,
+                    buf.acc,
+                    gm.workspace,
+                    gm.dv,
+                    gm.dy,
+                    mm2_fix,
+                    ci.dvSize,
+                    True,
+                    common_slot,
+                    True,
+                    buf.leftRead,
+                )
+                common_slot = common_slot ^ dv_parity
+            else:
+                iterate_plan_dv_bn2s2(
+                    ci,
+                    policy,
+                    previous,
+                    buf.pT.current(),
+                    dy_fix,
+                    buf.left,
+                    buf.right,
+                    buf.acc,
+                    buf.dv0,
+                    buf.dv1,
+                    gm.workspace,
+                    gm.dv,
+                    gm.dy,
+                    mm2_fix,
+                )
+            if (
+                h.logicalSplit == PlanSplit_bn2s2.BN2S2
+                and previous.specialIndex < 0
+                and previous.flushDkv != 0
+            ):
+                if d_align > 128:
+                    pl.system.set_cross_core(
+                        pipe=pl.PipeType.FIX, event_id=SYNC_C3_TO_V5_FLAG_bn2s2
+                    )
+            pl.system.set_cross_core(
+                pipe=pl.PipeType.MTE1, event_id=SYNC_C5_TO_V4_FLAG_bn2s2
+            )
+            state.retired = state.retired + 1
+        if gs_round:
+            pl.system.set_cross_core(
+                pipe=pl.PipeType.FIX,
+                event_id=SYNC_DV_DETER_FIX_FLAG_bn2s2,
+                sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+            )
+        if h.logicalSplit == PlanSplit_bn2s2.BN2S2 and physical_round > 0:
+            if plan_needs_bn_sync_bn2s2(words, physical_round) != 0:
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.FIX,
+                    event_id=SYNC_DETER_FIX_FLAG_bn2s2,
+                    sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+                )
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.FIX,
+                    event_id=SYNC_DETER_FIX_FLAG_bn2s2,
+                    sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+                )
+    if h.logicalSplit == PlanSplit_bn2s2.GS:
+        pl.system.wait_cross_core(
+            pipe=pl.PipeType.FIX,
+            event_id=SYNC_DQ_DETER_FIX_FLAG_bn2s2,
+            sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+        )
+        pl.system.wait_cross_core(
+            pipe=pl.PipeType.FIX,
+            event_id=SYNC_DK_DETER_FIX_FLAG_bn2s2,
+            sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+        )
+        pl.system.wait_cross_core(
+            pipe=pl.PipeType.FIX,
+            event_id=SYNC_DV_DETER_FIX_FLAG_bn2s2,
+            sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
+        )
+    if (d_align == 64 and dv_align == 64) or (d_align == 128 and dv_align == 128):
+        for slot in pl.range(0, 2):
+            if slots[slot].directPending != 0:
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.FIX, event_id=SYNC_DKV_RELEASE_PP_FLAG_bn2s2[slot]
+                )
+                slots[slot].directPending = pl.astype(0, pl.DT_INT64)
+
+
+def run_plan_vector_bn2s2(
+    ci, words, h, cuq, cuk, core, sub, policy, gm, buf, slots, v1w
+):
+    state = plan_pipeline_state_bn2s2()
+    exact_192_rows = (
+        d_align == 192
+        and dv_align == 192
+        and mask_mode == 0
+        and sink != 0
+        and pre_sfmg == 0
+        and input_dtype == pl.DT_BF16
+        and h.fixedSq > 0
+        and h.dimV % 16 == 0
+    )
+    saved = pl.struct(
+        "FagPlanSpecialOwner",
+        rows=pl.astype(0, pl.DT_INT64),
+        keyToken=pl.astype(0, pl.DT_INT64),
+        head=pl.astype(0, pl.DT_INT64),
+    )
+    for physical_round in pl.range(-1, h.maxRound + 1):
+        plan_pipeline_step_bn2s2(
+            words, h, cuq, cuk, core, sub, state, slots, physical_round, mask_mode
+        )
+        if state.issue != 0:
+            issue_info = slots[state.issueSlot]
+            plan_load_lse_bn2s2(h, issue_info, gm.lse, buf.lse[state.issueSlot])
+        if state.retire != 0:
+            info = slots[state.retireSlot]
+            mm1 = buf.mm1.next()
+            mm2 = buf.mm2.next()
+            lse = buf.lse[state.retireSlot]
+            if pre_sfmg != 0:
+                plan_load_sfmg_bn2s2(h, info, gm.sfmg, buf.sfmg.current(), sub)
+            else:
+                if (d_align == 64 and dv_align == 64) or (
+                    d_align == 192 and dv_align == 128
+                ):
+                    process_plan_vec1_bn2s2(
+                        ci,
+                        info,
+                        sub,
+                        gm.y,
+                        gm.dy,
+                        buf.y.current(),
+                        buf.dy.current(),
+                        buf.sfmg.current(),
+                        v1w,
+                    )
+                else:
+                    process_vec1_bn2s2(
+                        ci,
+                        info,
+                        sub,
+                        gm.y,
+                        gm.dy,
+                        buf.y.current(),
+                        buf.dy.current(),
+                        buf.sfmg.current(),
+                        v1w,
+                        exact_192_rows,
+                    )
+            pl.system.wait_cross_core(
+                pipe=pl.PipeType.V, event_id=SYNC_C1_TO_V2_FLAG_bn2s2[state.retireSlot]
+            )
+            pl.system.wait_cross_core(
+                pipe=pl.PipeType.V, event_id=SYNC_C2_TO_V2_FLAG_bn2s2[state.retireSlot]
+            )
+            plan_vec2_bn2s2(
+                ci,
+                h,
+                info,
+                sub,
+                mm2,
+                lse,
+                gm.mask,
+                buf.mask.current(),
+                buf.maskPre.current(),
+            )
+            if sink != 0:
+                plan_sink_task_bn2s2(
+                    info, gm.sinks, gm.sinkPartial, mm2, mm1, lse, buf.sink.current()
+                )
+            if state.retired > 0:
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.MTE3, event_id=SYNC_C4_TO_V3_FLAG_bn2s2
+                )
+            plan_vec3_bn2s2(
+                ci,
+                info,
+                sub,
+                buf.ds.current(),
+                mm1,
+                mm2,
+                buf.sfmg.current(),
+                buf.nzp.current(),
+            )
+            if state.retired > 0:
+                pl.system.wait_cross_core(
+                    pipe=pl.PipeType.MTE3, event_id=SYNC_C5_TO_V4_FLAG_bn2s2
+                )
+            plan_vec4_bn2s2(info, sub, buf.p.current(), mm2, buf.pNzp.current())
+            # ASC waits for both transfers before entering the gradient matmuls.
+            pl.system.set_cross_core(
+                pipe=pl.PipeType.MTE3, event_id=SYNC_V3_TO_C3_FLAG_bn2s2
+            )
+            pl.system.set_cross_core(
+                pipe=pl.PipeType.MTE3, event_id=SYNC_V4_TO_C5_FLAG_bn2s2
+            )
+            if h.logicalSplit == PlanSplit_bn2s2.BN2S2:
+                if info.specialIndex == core:
+                    saved.rows = info.s2RealSize
+                    saved.keyToken = info.keyOffset
+                    saved.head = info.idx2KV
+                if info.specialIndex < 0 and info.flushDkv != 0:
+                    if (d_align == 64 and dv_align == 64) or (
+                        d_align == 128 and dv_align == 128
+                    ):
+                        pl.system.wait_cross_core(
+                            pipe=pl.PipeType.V,
+                            event_id=SYNC_C4_TO_V6_PP_FLAG_bn2s2[state.retireSlot],
+                        )
+                        plan_direct_dk_bn2s2(
+                            ci, info, gm.dk, mm2, buf.cast.current(), sub
+                        )
+                        pl.system.set_cross_core(
+                            pipe=pl.PipeType.MTE3,
+                            event_id=SYNC_DKV_RELEASE_PP_FLAG_bn2s2[state.retireSlot],
+                        )
+                    else:
+                        pl.system.wait_cross_core(
+                            pipe=pl.PipeType.MTE2, event_id=SYNC_C4_TO_V6_FLAG_bn2s2
+                        )
+                        plan_ordinary_column_bn2s2(
+                            ci,
+                            policy,
+                            info,
+                            gm.workspace,
+                            gm.dk,
+                            buf.column.current(),
+                            buf.cast.current(),
+                            sub,
+                            False,
+                            v1w,
+                        )
+                        pl.system.wait_cross_core(
+                            pipe=pl.PipeType.MTE2, event_id=SYNC_C3_TO_V5_FLAG_bn2s2
+                        )
+                        plan_ordinary_column_bn2s2(
+                            ci,
+                            policy,
+                            info,
+                            gm.workspace,
+                            gm.dv,
+                            buf.column.current(),
+                            buf.cast.current(),
+                            sub,
+                            True,
+                            v1w,
+                        )
+            state.retired = state.retired + 1
+    if state.retired > 0:
+        pl.system.wait_cross_core(
+            pipe=pl.PipeType.MTE3, event_id=SYNC_C4_TO_V3_FLAG_bn2s2
+        )
+        pl.system.wait_cross_core(
+            pipe=pl.PipeType.MTE3, event_id=SYNC_C5_TO_V4_FLAG_bn2s2
+        )
+    return saved
