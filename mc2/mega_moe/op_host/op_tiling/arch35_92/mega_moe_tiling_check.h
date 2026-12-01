@@ -588,10 +588,18 @@ static ge::graphStatus CheckAndSetExpertGmmModes(const gert::TilingContext* cont
 
     bool hasDifferentExpertGmmConfigs =
         params.shared.gmmMode != params.moe.gmmMode || params.shared.quantOutDtype != params.moe.quantOutDtype;
+    // gmmMode 由 quant output dtype、weight dtype 与两层 weight format 共同解析（见 ResolveExpertGmmMode），
+    // 故"配置不同"不止量化配置；topo_type 的裸数值对调用方无意义，报错里连同实际组网一起给出。
     OP_TILING_CHECK(
         topoType != TOPO_TYPE_MTE && hasDifferentExpertGmmConfigs,
-        OP_LOGE_FOR_INVALID_VALUE(nodeName, "topo_type", std::to_string(topoType).c_str(),
-                                  "MTE when MoE and shared experts use different quantization configurations"),
+        OP_LOGE_FOR_INVALID_VALUE(
+            nodeName, "topo_type",
+            (std::to_string(topoType) + (topoType == TOPO_TYPE_URMA      ? " (URMA)" :
+                                         topoType == TOPO_TYPE_URMA_ROCE ? " (UBX, cross-node)" :
+                                                                           " (UBoE)"))
+                .c_str(),
+            "0 (MTE) when the MoE and shared expert groups use different GMM configurations, i.e. different quant "
+            "output dtype, weight dtype or weight format"),
         return ge::GRAPH_FAILED);
 
     tilingData->moeGmmMode = params.moe.gmmMode;
