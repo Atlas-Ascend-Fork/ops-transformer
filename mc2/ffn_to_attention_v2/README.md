@@ -83,8 +83,8 @@
     <td>attnRankTableOptional</td>
     <td>可选输入</td>
     <td>映射每一个Attention Worker对应的卡Id。
-    <br>Attention Worker必须从0卡开始连续部署；
-    <br>若输入空指针，采用默认策略：每张卡的Id作为对应Attention Worker的Id，取值区间为[0, attnRankNum-1]。</td>
+    <br>提供映射表时，目标卡Id为attnRankTableOptional[sessionId]；
+    <br>若输入空指针，目标卡Id为sessionId，Attention Worker须从0卡开始连续部署，取值区间为[0, attnRankNum-1]。</td>
     <td>INT32</td>
     <td>ND（支持非连续Tensor）</td>
     </tr>
@@ -137,6 +137,7 @@
     - `Y`表示本rank需要分发的最大token数量。
     - `tokenInfoTableShape`为`[microBatchNum, BS, expertNumPerToken]`，`tokenDataShape`为`[microBatchNum, BS, expertNumPerToken, HS]`，两个shape的前三维必须相同。
     - `BS`取值范围为`[1, 512]`。
+    - `expertNumPerToken`表示每个token对应的专家总数（含共享专家），取值范围为`[1, 20]`。
     - `H`表示hidden size，取值范围为`[1024, 8192]`。
     - `HS`表示通信window中每个token槽位的长度，需满足`H <= HS <= 8320`。
     - `MicroBatchNum`取值范围为`[1, 3]`。
@@ -153,7 +154,7 @@ $$cclBufferSize \ge \mathrm{CeilAlign}\big(\mathrm{CeilAlign}(\mathrm{flagSize},
   - `flagSize = microBatchNum × BS × expertNumPerToken × 4B`（本算子写入attention侧窗口的per-token flag区）
   - `returnDataSize = microBatchNum × BS × expertNumPerToken × HS × 2B`（本算子写入attention侧窗口的单会话紧凑FP16/BF16回写数据区，写入偏移与attention worker数量无关）
 
-本算子的token副本、flag发送源、地址表和count行位于context申请的独立持久payload区，不占用通信window，也不从算子workspace申请。payload区固定预留3个microbatch槽位，初始token容量为`3 × BS × expertNumPerToken`；各槽位的token行按`HS × 2B`向上对齐到32B。Python封装在发送前按需扩容payload区，tiling计算本次调用所需的槽位布局。上一轮通信可能仍在读取payload槽位，复用前须由调用方协调。
+payload区不占用通信window，Python封装在发送前按需扩容。上一轮通信可能仍在读取payload槽位，复用前须由调用方协调。
 
 `attention_to_ffn`下发的N会话接收区布局在FFN侧窗口，其大小依赖对侧`quant_mode`（量化按1B、非量化按2B下发），由`attention_to_ffn_v2`的tiling按实际元素宽度校验，本算子不按非量化宽度保守镜像。
 

@@ -89,14 +89,14 @@ English | [简体中文](./README.md)
     <tr>
     <td style="white-space: nowrap">activeMaskOptional</td>
     <td style="white-space: nowrap">Input</td>
-    <td style="white-space: nowrap">Optional parameter. Indicates whether a token participates in communication. Valid data or a null pointer can be passed. A 2D tensor with the shape <code>(X, Bs)</code>.</td>
+    <td style="white-space: nowrap">Optional parameter indicating the valid token prefix. Valid data or a null pointer can be passed. A 2D tensor with the shape <code>(X, Bs)</code>. Valid tokens must come first, and the mask must contain consecutive True values followed by consecutive False values (all True or all False is allowed).</td>
     <td style="white-space: nowrap">BOOL</td>
     <td style="white-space: nowrap">ND</td>
     </tr>
     <tr>
     <td style="white-space: nowrap">group</td>
     <td style="white-space: nowrap">Attribute</td>
-    <td style="white-space: nowrap">Communicator name (expert parallelism). The string length is [1, 128).</td>
+    <td style="white-space: nowrap">Communicator name (expert parallelism). The string length is in [1, 128).</td>
     <td style="white-space: nowrap">STRING</td>
     <td style="white-space: nowrap">-</td>
     </tr>
@@ -159,7 +159,7 @@ English | [简体中文](./README.md)
     <tr>
     <td style="white-space: nowrap">cclBufferSize</td>
     <td style="white-space: nowrap">Attribute</td>
-    <td style="white-space: nowrap">Total size of the CCL communication buffer (Bytes), automatically computed inside the <code>get_buffer_for_attention_to_ffn</code> API. The value must be >= token_info_size + token_data_size (aligned up to 2 MB). The staging area and the resident flag area have been changed to a resident payload area allocated through CommContextManager (via the <code>payloadBufferSize</code>/<code>payloadSlotNum</code> parameters) at buffer creation time (delivered with the context and slotted by microBatchId), which does not occupy the window.</td>
+    <td style="white-space: nowrap">Total size of the CCL communication buffer (Bytes), automatically computed inside the <code>get_buffer_for_attention_to_ffn</code> API. The capacity must satisfy the window size constraints below.</td>
     <td style="white-space: nowrap">INT64</td>
     <td style="white-space: nowrap">-</td>
     </tr>
@@ -168,19 +168,17 @@ English | [简体中文](./README.md)
 
 ## Quantization Mode Description
 
-The `quantMode` value encodes both the quantization algorithm and the output data type (aligned with the mega_moe dispatch quant encoding):
+The `quantMode` value encodes both the quantization algorithm and the output data type:
 
 | quantMode | Algorithm | Output Type | Description |
 | :--------: | :--: | :------: | :---: |
 | 0 | Non-quantization | Same as input | FP16/BF16 data is directly transmitted |
-| 2 | PERTOKEN | INT8 | The scale is dynamically computed for each token and quantized to INT8 |
+| 2 | PERTOKEN | INT8 | The scale is dynamically computed for each token, and the token is quantized to INT8 |
 | 3 | MX | FP8_E5M2 | The MX scale (E8M0 format) is computed for each group of 32 elements, and the output is FP8_E5M2 |
 | 4 | MX | FP8_E4M3 | The MX scale (E8M0 format) is computed for each group of 32 elements, and the output is FP8_E4M3 |
 | 5 | MX | FP4_E2M1 | The MX scale (E8M0 format) is computed for each group of 32 elements, and the output is FP4_E2M1 |
 | 6 | MX_CLIP | FP8_E5M2 | The MX scale is computed for each group of 32 elements (with 1e-4 lower-bound clipping), and the output is FP8_E5M2 |
 | 7 | MX_CLIP | FP8_E4M3 | The MX scale is computed for each group of 32 elements (with 1e-4 lower-bound clipping), and the output is FP8_E4M3 |
-
-> **Internal implementation note**: The tiling layer splits quantMode into two fields of the tiling key: `QUANT_MODE` (algorithm: 0=NO_QUANT, 2=PERTOKEN, 3=MX, 4=MX_CLIP) and `OUT_DTYPE` (output type: 0=INT8, 1=E5M2, 2=E4M3, 3=E2M1). You do not need to be aware of this split.
 
 ## Constraints
 
@@ -204,6 +202,9 @@ This size is automatically computed inside the `get_buffer_for_attention_to_ffn`
   - When the output is FP4 (quantMode=5), the H dimension must be an even number.
   - The MX_CLIP modes (quantMode 6/7) support only FP8 output (E5M2/E4M3) and do not support FP4.
 
+- Expert deployment constraints: Each row must satisfy `M ≥ 1 + 2 × rankCnt`; all experts that may be selected (including enabled shared experts) must have valid deployments with `rankCnt > 0`. Setting `rankCnt=0` cannot be used to skip routing.
+  From the deployment record of the expert in the current layer, select the `(toRankId, localExpId)` pair at index `sessionId % rankCnt` (counting from 0).
+
 - Shape format description in the parameter description:
     - `X`: Indicates the micro batch sequence size (number of token groups). Only `X` = 1 is supported in the current version.
     - `microBatchNum`: Indicates the number of micro batches in the communication window layout, that is, dimension 1 of `ffnTokenDataShape` (equal to dimension 1 of `ffnTokenInfoTableShape` and dimension 0 of `attnTokenInfoTableShape`). The value range is [1, 3]; the value of `microBatchId` at runtime must be in the range `[0, microBatchNum)`.
@@ -211,7 +212,7 @@ This size is automatically computed inside the `get_buffer_for_attention_to_ffn`
     - `K`: Indicates that topK experts are selected. The value range is 0 < `K` ≤ 16, and 0 < `K` ≤ moeExpertNum must be satisfied.
     - `H`: Indicates the hidden size. The value range is 1024 ≤ `H` ≤ 8192.
     - `L`: Indicates the number of model layers. The value range is [1, 43], and the value of `LayerId` at runtime must be less than `L`.
-    - `M`: Indicates the length of the last dimension of expertRankTable, which is the length of the deployment information list of the experts most deployed on an FFN node. The value range is 0 < `M` ≤ 2049 (each row is laid out as `[rankCnt, (toRankId, localExpId) × rankCnt]`, and rankCnt does not exceed worldSize).
+    - `M`: Indicates the length of the last dimension of expertRankTable, which is the length of the deployment information list of the expert with the most deployments on FFN nodes. The value range is 0 < `M` ≤ 2049 (each row is laid out as `[rankCnt, (toRankId, localExpId) × rankCnt]`, and rankCnt does not exceed worldSize).
     - `moeExpertNum`: Indicates the number of MoE experts. The value range is 0 < `moeExpertNum` ≤ 1024.
 
 - Communicator usage constraints:

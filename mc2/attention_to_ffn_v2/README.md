@@ -87,7 +87,7 @@
     <tr>
     <td style="white-space: nowrap">activeMaskOptional</td>
     <td style="white-space: nowrap">输入</td>
-    <td style="white-space: nowrap">可选参数，表示token是否参与通信，可传有效数据或空指针，2D Tensor，shape为 <code>(X, Bs)</code>。</td>
+    <td style="white-space: nowrap">可选参数，表示有效token前缀，可传有效数据或空指针，2D Tensor，shape为 <code>(X, Bs)</code>，有效token须前置，mask须为连续True后接连续False（允许全True或全False）。</td>
     <td style="white-space: nowrap">BOOL</td>
     <td style="white-space: nowrap">ND</td>
     </tr>
@@ -157,7 +157,7 @@
     <tr>
     <td style="white-space: nowrap">cclBufferSize</td>
     <td style="white-space: nowrap">属性</td>
-    <td style="white-space: nowrap">CCL通信缓冲区总大小（Bytes），由 <code>get_buffer_for_attention_to_ffn</code> 接口内部自动计算。需 >= token_info_size + token_data_size（按2MB向上对齐）。staging区与flag常驻区已改为buffer创建时经CommContextManager（<code>payloadBufferSize</code>/<code>payloadSlotNum</code>参数）分配的常驻payload区（随context下发，按microBatchId分槽），不占用窗口。</td>
+    <td style="white-space: nowrap">CCL通信缓冲区总大小（Bytes），由 <code>get_buffer_for_attention_to_ffn</code> 接口内部自动计算。容量须满足下文窗口大小约束。</td>
     <td style="white-space: nowrap">INT64</td>
     <td style="white-space: nowrap">-</td>
     </tr>
@@ -166,7 +166,7 @@
 
 ## 量化模式说明
 
-`quantMode` 值同时编码量化算法和输出数据类型（与 mega_moe dispatch quant 编码对齐）：
+`quantMode` 值同时编码量化算法和输出数据类型：
 
 | quantMode | 算法 | 输出类型 | 说明 |
 | :--------: | :--: | :------: | :---: |
@@ -177,8 +177,6 @@
 | 5 | MX | FP4_E2M1 | 每32个元素为一组计算MX scale（E8M0格式），输出FP4_E2M1 |
 | 6 | MX_CLIP | FP8_E5M2 | 每32个元素为一组计算MX scale（带1e-4下限clipping），输出FP8_E5M2 |
 | 7 | MX_CLIP | FP8_E4M3 | 每32个元素为一组计算MX scale（带1e-4下限clipping），输出FP8_E4M3 |
-
-> **内部实现说明**：tiling 层将 quantMode 拆分为 tiling key 的两个字段——`QUANT_MODE`（算法：0=NO_QUANT, 2=PERTOKEN, 3=MX, 4=MX_CLIP）和 `OUT_DTYPE`（输出类型：0=INT8, 1=E5M2, 2=E4M3, 3=E2M1）。用户侧无需感知此拆分。
 
 ## 约束说明
 
@@ -201,6 +199,9 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}(\mathrm{CeilAlign}(\mathrm{tokenInfoS
   - MX模式（quantMode 3/4/5）及MX_CLIP模式（quantMode 6/7）不支持传入scales参数。
   - FP4输出（quantMode=5）时H维度需为偶数。
   - MX_CLIP模式（quantMode 6/7）仅支持FP8输出（E5M2/E4M3），不支持FP4。
+
+- 专家部署约束：每行须满足`M ≥ 1 + 2 × rankCnt`；所有会命中的专家（含启用的共享专家）须有有效部署且`rankCnt > 0`，不能通过`rankCnt=0`跳过路由。
+  对本层该专家的部署记录，选择第`sessionId % rankCnt`对`(toRankId, localExpId)`（从0计）。
 
 - 参数说明里shape格式说明：
     - `X`：表示micro batch sequence size（token组数），当前版本只支持`X` = 1。
