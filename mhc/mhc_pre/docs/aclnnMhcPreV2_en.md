@@ -61,6 +61,8 @@
   \end{aligned}
   $$
 
+  n! denotes the factorial of n.
+
 ## Function Prototype
 
 Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). Call "aclnnMhcPreV2GetWorkspaceSize" first to obtain the workspace size required for computation and the executor that contains the operator computation process. Then call "aclnnMhcPreV2" to perform the computation.
