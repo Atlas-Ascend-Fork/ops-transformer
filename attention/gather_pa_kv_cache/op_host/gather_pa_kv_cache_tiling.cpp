@@ -94,7 +94,7 @@ bool CommonGatherPaKvCacheTiling(gert::TilingContext* context)
     OP_CHECK_IF(
         (strcmp(mode, "PA_NZ") != 0 && strcmp(mode, "Norm") != 0),
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "cache_mode", mode, "Unsupported cache mode"),
-        return ge::GRAPH_FAILED);
+        return false);
     int32_t blockSize;
     int32_t tokenSizeK;
     int32_t tokenSizeV;
@@ -126,27 +126,27 @@ bool CommonGatherPaKvCacheTiling(gert::TilingContext* context)
     OP_CHECK_IF((blockSize <= 0 || blockSize > INT_MAX),
                 OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "blockSize", std::to_string(blockSize),
                                           "greater than 0 and no greater than INT_MAX"),
-                return ge::GRAPH_FAILED);
+                return false);
     OP_CHECK_IF((numTokens <= 0 || numTokens > INT_MAX),
                 OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "numTokens", std::to_string(numTokens),
                                           "greater than 0 and no greater than INT_MAX"),
-                return ge::GRAPH_FAILED);
+                return false);
     OP_CHECK_IF((numblkTabCol <= 0 || numblkTabCol > INT_MAX),
                 OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "numblkTabCol", std::to_string(numblkTabCol),
                                           "greater than 0 and no greater than INT_MAX"),
-                return ge::GRAPH_FAILED);
+                return false);
     OP_CHECK_IF((tokenSizeK <= 0 || tokenSizeK > INT_MAX),
                 OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "tokenSizeK", std::to_string(tokenSizeK),
                                           "greater than 0 and no greater than INT_MAX"),
-                return ge::GRAPH_FAILED);
+                return false);
     OP_CHECK_IF((tokenSizeV <= 0 || tokenSizeV > INT_MAX),
                 OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "tokenSizeV", std::to_string(tokenSizeV),
                                           "greater than 0 and no greater than INT_MAX"),
-                return ge::GRAPH_FAILED);
+                return false);
     OP_CHECK_IF((typeByte <= 0 || typeByte > INT_MAX),
                 OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "key_cache", Ops::Base::ToString(inDtype),
                                                       "Failed to get the element size for this dtype"),
-                return ge::GRAPH_FAILED);
+                return false);
     GatherPaKvCacheTilingData tilingData;
 
     int32_t hasSeqStarts;

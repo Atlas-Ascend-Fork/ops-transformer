@@ -80,15 +80,101 @@ English | [简体中文](./README.md)
         <td>ND</td>
       </tr>
       <tr>
+        <td>atten_mask</td>
+        <td>Input (optional)</td>
+        <td>Attention mask. Reserved for future use.</td>
+        <td>BOOL, UINT8</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>block_table</td>
+        <td>Input (optional)</td>
+        <td>Block mapping table for the KV cache in paged attention.</td>
+        <td>INT32</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>actual_q_seq_lengths</td>
+        <td>Input (optional)</td>
+        <td>Actual query sequence lengths. See Constraints for the length requirements.</td>
+        <td>INT64</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>actual_kv_seq_lengths</td>
+        <td>Input (optional)</td>
+        <td>Actual key and value sequence lengths. See Constraints for the length requirements.</td>
+        <td>INT64</td>
+        <td>ND</td>
+      </tr>
+      <tr>
         <td style="white-space: nowrap;">output</td>
         <td>Output</td>
         <td>Output of attention in the formula.</td>
         <td>FLOAT16, BFLOAT16</td>
         <td>ND</td>
       </tr>
+      <tr>
+        <td>input_layout</td>
+        <td>Attribute (required)</td>
+        <td>Input layout. Supported values are BSH, BSND, and TND.</td>
+        <td>STRING</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>num_heads</td>
+        <td>Attribute (required)</td>
+        <td>Number of query heads. Must be a multiple of num_key_value_heads.</td>
+        <td>INT64</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>num_key_value_heads</td>
+        <td>Attribute (required)</td>
+        <td>Number of key and value heads.</td>
+        <td>INT64</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>selected_block_size</td>
+        <td>Attribute (required)</td>
+        <td>Block size for Selected Attention. Use a positive multiple of 16, up to 128.</td>
+        <td>INT64</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>selected_block_count</td>
+        <td>Attribute (required)</td>
+        <td>Number of blocks retained by TopK. See selectBlockCount under Constraints for the upper limit.</td>
+        <td>INT64</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>block_size</td>
+        <td>Attribute (required)</td>
+        <td>KV cache block size for paged attention. Supported values are 64 and 128.</td>
+        <td>INT64</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>scale_value</td>
+        <td>Attribute (required)</td>
+        <td>Scaling factor for the attention scores.</td>
+        <td>FLOAT</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>sparse_mode</td>
+        <td>Attribute (required)</td>
+        <td>Sparse mode. Reserved for future use.</td>
+        <td>INT64</td>
+        <td>-</td>
+      </tr>
     </tbody>
   </table>
 </div>
+
+- The table marks parameters as optional or required according to the OpDef. Calls through aclnn require non-null values for `blockTableOptional`, `actualQSeqLenOptional`, and `actualKvSeqLenOptional`.
 
 - <term>Kirin X90 processor products</term> and <term>Kirin 9030 processor products</term>: BFLOAT16 is not supported.
 
