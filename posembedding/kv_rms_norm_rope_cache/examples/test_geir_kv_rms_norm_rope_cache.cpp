@@ -18,6 +18,7 @@
 #include <cerrno>
 #include <string.h>
 #include <stdint.h>
+#include <cstring>
 #include <vector>
 #include <string>
 #include <map>
@@ -113,6 +114,36 @@ string GetTime()
     char tmp[64];
     strftime(tmp, sizeof(tmp), "%Y-%m-%d %H:%M:%S,000", localtime(&timep));
     return tmp;
+}
+
+// FP16 位模式转 float（仅用于结果打印，展示数值；原始编码以十六进制一并输出）
+static float Fp16BitsToFloat(uint16_t h)
+{
+    uint32_t sign = (uint32_t)(h >> 15) & 0x1U;
+    uint32_t exp = (uint32_t)(h >> 10) & 0x1FU;
+    uint32_t frac = (uint32_t)h & 0x3FFU;
+    uint32_t bits = 0U;
+    if (exp == 0U) {
+        if (frac == 0U) {
+            bits = sign << 31U;
+        } else {
+            exp = 127U - 15U + 1U;
+            while ((frac & 0x400U) == 0U) {
+                frac <<= 1U;
+                exp--;
+            }
+            frac &= 0x3FFU;
+            bits = (sign << 31U) | (exp << 23U) | (frac << 13U);
+        }
+    } else if (exp == 0x1FU) {
+        bits = (sign << 31U) | (0xFFU << 23U) | (frac << 13U);
+    } else {
+        bits = (sign << 31U) | ((exp - 15U + 127U) << 23U) | (frac << 13U);
+    }
+    static_assert(sizeof(float) == sizeof(uint32_t), "float must be 32-bit");
+    float value = 0.0F;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
 }
 
 uint32_t GetDataTypeSize(DataType dt)
@@ -249,8 +280,6 @@ int main(int argc, char* argv[])
     std::vector<Operator> inputs{};
     std::vector<Operator> outputs{};
 
-    char* endptr;
-
     DataType inDtype = DT_FLOAT16;
 
     std::cout << inDtype << std::endl;
@@ -283,6 +312,12 @@ int main(int argc, char* argv[])
     };
     uint32_t graph_id = 0;
     ret = session->AddGraph(graph_id, graph, graph_options);
+    if (ret != SUCCESS) {
+        printf("%s - ERROR - [XIR]: Add graph to session failed\n", GetTime().c_str());
+        delete session;
+        GEFinalize();
+        return FAILED;
+    }
 
     printf("%s - INFO - [XIR]: Session add ir compute graph to ir session success\n", GetTime().c_str());
     printf("%s - INFO - [XIR]: dump graph to txt\n", GetTime().c_str());
@@ -327,9 +362,12 @@ int main(int argc, char* argv[])
             dumpOk = false;
         }
 
-        int16_t* resultData = (int16_t*)output_data_i;
-        for (int64_t j = 0; j < output_shape; j += 64) {
-            LOG_PRINT("result[%ld] is: %d\n", j, resultData[j]);
+        const uint16_t* resultData = (const uint16_t*)output_data_i;
+        if (resultData != nullptr) {
+            for (int64_t j = 0; j < output_shape; j += 64) {
+                LOG_PRINT("result[%ld] is: %f (fp16 bits 0x%04x)\n", j, Fp16BitsToFloat(resultData[j]),
+                          static_cast<uint32_t>(resultData[j]));
+            }
         }
     }
 
