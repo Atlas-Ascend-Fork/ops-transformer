@@ -83,19 +83,19 @@ int main()
     int64_t headNum = 1;
     int64_t seqSize = 2;
     int64_t headDim = 64;
-    int64_t headSize = headNum * headDim;
+    int64_t totalTokens = batchNum * seqSize;
 
-    std::vector<int64_t> prevAttnOutShape = {seqSize, batchNum, headSize};
-    std::vector<int64_t> prevSoftmaxMaxShape = {batchNum * seqSize, headNum, 8};
-    std::vector<int64_t> prevSoftmaxSumShape = {batchNum * seqSize, headNum, 8};
-    std::vector<int64_t> curAttnOutShape = {seqSize, batchNum, headSize};
-    std::vector<int64_t> curSoftmaxMaxShape = {batchNum * seqSize, headNum, 8};
-    std::vector<int64_t> curSoftmaxSumShape = {batchNum * seqSize, headNum, 8};
-    std::vector<int64_t> actualSeqQlenOptionalShape = {seqSize};
+    std::vector<int64_t> prevAttnOutShape = {totalTokens, headNum, headDim};
+    std::vector<int64_t> prevSoftmaxMaxShape = {totalTokens, headNum, 8};
+    std::vector<int64_t> prevSoftmaxSumShape = {totalTokens, headNum, 8};
+    std::vector<int64_t> curAttnOutShape = {totalTokens, headNum, headDim};
+    std::vector<int64_t> curSoftmaxMaxShape = {totalTokens, headNum, 8};
+    std::vector<int64_t> curSoftmaxSumShape = {totalTokens, headNum, 8};
+    std::vector<int64_t> actualSeqQlenOptionalShape = {batchNum + 1};
 
-    std::vector<int64_t> attnOutShape = {seqSize, batchNum, headSize};
-    std::vector<int64_t> softmaxMaxShape = {batchNum * seqSize, headNum, 8};
-    std::vector<int64_t> softmaxSumShape = {batchNum * seqSize, headNum, 8};
+    std::vector<int64_t> attnOutShape = {totalTokens, headNum, headDim};
+    std::vector<int64_t> softmaxMaxShape = {totalTokens, headNum, 8};
+    std::vector<int64_t> softmaxSumShape = {totalTokens, headNum, 8};
 
     void* prevAttnOutDeviceAddr = nullptr;
     void* prevSoftmaxMaxDeviceAddr = nullptr;
@@ -121,20 +121,23 @@ int main()
     aclTensor* softmaxMax = nullptr;
     aclTensor* softmaxSum = nullptr;
 
-    std::vector<float> prevAttnOutHostData(seqSize * batchNum * headSize, 1);
-    std::vector<float> prevSoftmaxMaxHostData(batchNum * headNum * seqSize * 8, 1);
-    std::vector<float> prevSoftmaxSumHostData(batchNum * headNum * seqSize * 8, 1);
-    std::vector<float> curAttnOutHostData(seqSize * batchNum * headSize, 1);
-    std::vector<float> curSoftmaxMaxHostData(batchNum * headNum * seqSize * 8, 1);
-    std::vector<float> curSoftmaxSumHostData(batchNum * headNum * seqSize * 8, 1);
-    std::vector<int64_t> actualSeqQlenOptionalHostData = {0, seqSize};
+    std::vector<float> prevAttnOutHostData(totalTokens * headNum * headDim, 1);
+    std::vector<float> prevSoftmaxMaxHostData(totalTokens * headNum * 8, 1);
+    std::vector<float> prevSoftmaxSumHostData(totalTokens * headNum * 8, 1);
+    std::vector<float> curAttnOutHostData(totalTokens * headNum * headDim, 1);
+    std::vector<float> curSoftmaxMaxHostData(totalTokens * headNum * 8, 1);
+    std::vector<float> curSoftmaxSumHostData(totalTokens * headNum * 8, 1);
+    std::vector<int64_t> actualSeqQlenOptionalHostData(batchNum + 1, 0);
+    for (int64_t batch = 1; batch <= batchNum; ++batch) {
+        actualSeqQlenOptionalHostData[batch] = batch * seqSize;
+    }
 
-    std::vector<float> attnOutHostData(seqSize * batchNum * headSize, 1);
-    std::vector<float> softmaxMaxHostData(batchNum * headNum * seqSize * 8, 1);
-    std::vector<float> softmaxSumHostData(batchNum * headNum * seqSize * 8, 1);
+    std::vector<float> attnOutHostData(totalTokens * headNum * headDim, 1);
+    std::vector<float> softmaxMaxHostData(totalTokens * headNum * 8, 1);
+    std::vector<float> softmaxSumHostData(totalTokens * headNum * 8, 1);
 
-    char* inputLayoutOptional = "TND";
-    char* inputSoftmaxLayoutOptional = "TND";
+    char inputLayoutOptional[] = "TND";
+    char inputSoftmaxLayoutOptional[] = "TND";
     // 创建prevAttnOut aclTensor
     ret = CreateAclTensor(prevAttnOutHostData, prevAttnOutShape, &prevAttnOutDeviceAddr, aclDataType::ACL_FLOAT,
                           &prevAttnOut);

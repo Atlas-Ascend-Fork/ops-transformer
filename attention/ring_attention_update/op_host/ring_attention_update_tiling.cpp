@@ -352,11 +352,18 @@ static ge::graphStatus RingAttentionUpdateInitShapeInfo(const gert::TilingContex
     int64_t batchSize = prevAttnOutShape.GetDim(1);
     int64_t headSize = prevAttnOutShape.GetDim(2);
     int64_t headNum = prevSoftmaxMaxShape.GetDim(1);
-    if (SafeDivisionCheck(headNum) != ge::GRAPH_SUCCESS) {
+    if (headNum <= 0) {
         std::string shapeStr = ToString(prevSoftmaxMaxShape);
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), "prev_softmax_max", shapeStr.c_str(),
-                                              "The head number of prev_softmax_max can not be 0, "
+                                              "The head number of prev_softmax_max must be positive, "
                                               "where head number refers to the 1st dim of input prev_softmax_max");
+        return ge::GRAPH_FAILED;
+    }
+    if (headSize % headNum != 0) {
+        std::string shapeMsg = ToString(prevAttnOutShape) + " and " + ToString(prevSoftmaxMaxShape);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            context->GetNodeName(), "prev_attn_out and prev_softmax_max", shapeMsg.c_str(),
+            "The H axis of prev_attn_out must be divisible by the N axis of prev_softmax_max");
         return ge::GRAPH_FAILED;
     }
     int64_t headDim = headSize / headNum;
@@ -595,6 +602,26 @@ static ge::graphStatus Tiling4RingAttentionUpdateTND(const gert::TilingContext* 
                                                          "required shape, descriptor or attribute is missing"),
                 return ge::GRAPH_FAILED);
     gert::Shape prevSoftmaxMaxShape = prevSoftmaxMaxShapePtr->GetStorageShape();
+
+    if (prevAttnOutShape.GetDimNum() != CONST_THREE || prevSoftmaxMaxShape.GetDimNum() != CONST_THREE ||
+        prevSoftmaxMaxShape.GetDim(0) != prevAttnOutShape.GetDim(0) ||
+        prevSoftmaxMaxShape.GetDim(1) != prevAttnOutShape.GetDim(1) ||
+        prevSoftmaxMaxShape.GetDim(CONST_TWO) != SOFTMAX_TAIL) {
+        std::string shapeMsg = ToString(prevAttnOutShape) + " and " + ToString(prevSoftmaxMaxShape);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            context->GetNodeName(), "prev_attn_out and prev_softmax_max", shapeMsg.c_str(),
+            "TND requires prev_attn_out [T,N,D] and prev_softmax_max [T,N,8] with the same T and N");
+        return ge::GRAPH_FAILED;
+    }
+    if (IfShapeSupport(context, prevAttnOutShape, 3, -1, "cur_attn_out", "prev_attn_out") != ge::GRAPH_SUCCESS ||
+        IfShapeSupport(context, prevSoftmaxMaxShape, 2, -1, "prev_softmax_sum", "prev_softmax_max") !=
+            ge::GRAPH_SUCCESS ||
+        IfShapeSupport(context, prevSoftmaxMaxShape, 4, -1, "cur_softmax_max", "prev_softmax_max") !=
+            ge::GRAPH_SUCCESS ||
+        IfShapeSupport(context, prevSoftmaxMaxShape, 5, -1, "cur_softmax_sum", "prev_softmax_max") !=
+            ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
 
     auto prevActualSeqQlenShapePtr = context->GetInputShape(6);
     OP_CHECK_IF(

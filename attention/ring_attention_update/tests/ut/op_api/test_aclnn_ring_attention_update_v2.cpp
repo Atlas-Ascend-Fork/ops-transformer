@@ -8,8 +8,11 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <array>
+#include <vector>
 #include <gtest/gtest.h>
 #include "../../../op_host/op_api/aclnn_ring_attention_update.h"
+#include "opdev/op_errno.h"
 #include "op_api_ut_common/tensor_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
 
@@ -74,4 +77,63 @@ TEST_F(RingAttentionUpdateApiTest, aclnn_ring_attention_update_v2_sbh_fp16)
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
     EXPECT_EQ(aclRet, ACLNN_SUCCESS);
+}
+
+TEST_F(RingAttentionUpdateApiTest, aclnn_ring_attention_update_v2_rejects_invalid_sbh_shapes)
+{
+    char inputLayout[] = "SBH";
+    char softmaxLayout[] = "";
+    auto softmax = TensorDesc({1, 4, 4, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+    const auto checkShapes = [&](int64_t prevH, int64_t curH) {
+        auto prevAttn = TensorDesc({4, 1, prevH}, ACL_FLOAT16, ACL_FORMAT_ND);
+        auto curAttn = TensorDesc({4, 1, curH}, ACL_FLOAT16, ACL_FORMAT_ND);
+        auto attnOut = TensorDesc({4, 1, prevH}, ACL_FLOAT16, ACL_FORMAT_ND);
+        auto ut =
+            OP_API_UT(aclnnRingAttentionUpdateV2,
+                      INPUT(prevAttn, softmax, softmax, curAttn, softmax, softmax, nullptr, inputLayout, softmaxLayout),
+                      OUTPUT(attnOut, softmax, softmax));
+        uint64_t workspaceSize = 0;
+        return ut.TestGetWorkspaceSize(&workspaceSize);
+    };
+
+    EXPECT_EQ(checkShapes(128, 128), ACLNN_SUCCESS);
+    EXPECT_EQ(checkShapes(130, 130), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(checkShapes(128, 64), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(RingAttentionUpdateApiTest, aclnn_ring_attention_update_v2_rejects_invalid_tnd_shapes)
+{
+    char inputLayout[] = "TND";
+    char softmaxLayout[] = "TND";
+    const std::vector<int64_t> validSoftmaxShape{64, 2, 8};
+    const std::array<std::vector<int64_t>, 4> validSoftmaxShapes{validSoftmaxShape, validSoftmaxShape,
+                                                                 validSoftmaxShape, validSoftmaxShape};
+    auto prevAttn = TensorDesc({64, 2, 64}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto seqLen = TensorDesc({2}, ACL_INT64, ACL_FORMAT_ND).Value(std::vector<int64_t>{0, 64});
+    auto attnOut = TensorDesc({64, 2, 64}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto softmaxOut = TensorDesc(validSoftmaxShape, ACL_FLOAT, ACL_FORMAT_ND);
+    const auto checkShapes = [&](int64_t curD, const std::array<std::vector<int64_t>, 4>& softmaxShapes) {
+        auto curAttn = TensorDesc({64, 2, curD}, ACL_FLOAT16, ACL_FORMAT_ND);
+        auto prevMax = TensorDesc(softmaxShapes[0], ACL_FLOAT, ACL_FORMAT_ND);
+        auto prevSum = TensorDesc(softmaxShapes[1], ACL_FLOAT, ACL_FORMAT_ND);
+        auto curMax = TensorDesc(softmaxShapes[2], ACL_FLOAT, ACL_FORMAT_ND);
+        auto curSum = TensorDesc(softmaxShapes[3], ACL_FLOAT, ACL_FORMAT_ND);
+        auto ut =
+            OP_API_UT(aclnnRingAttentionUpdateV2,
+                      INPUT(prevAttn, prevMax, prevSum, curAttn, curMax, curSum, seqLen, inputLayout, softmaxLayout),
+                      OUTPUT(attnOut, softmaxOut, softmaxOut));
+        uint64_t workspaceSize = 0;
+        return ut.TestGetWorkspaceSize(&workspaceSize);
+    };
+
+    EXPECT_EQ(checkShapes(64, validSoftmaxShapes), ACLNN_SUCCESS);
+    EXPECT_EQ(checkShapes(128, validSoftmaxShapes), ACLNN_ERR_PARAM_INVALID);
+    for (size_t index = 0; index < validSoftmaxShapes.size(); ++index) {
+        auto softmaxShapes = validSoftmaxShapes;
+        softmaxShapes[index][0] += 1;
+        EXPECT_EQ(checkShapes(64, softmaxShapes), ACLNN_ERR_PARAM_INVALID) << "T mismatch at input " << index;
+        softmaxShapes[index] = validSoftmaxShape;
+        softmaxShapes[index][1] += 1;
+        EXPECT_EQ(checkShapes(64, softmaxShapes), ACLNN_ERR_PARAM_INVALID) << "N mismatch at input " << index;
+    }
 }
