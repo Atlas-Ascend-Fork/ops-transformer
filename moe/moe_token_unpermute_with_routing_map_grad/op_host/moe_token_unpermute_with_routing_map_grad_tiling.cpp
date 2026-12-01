@@ -44,6 +44,7 @@ constexpr size_t INPUT_SORTED_TWICE_INDICES_IDX = 2;
 constexpr size_t INPUT_ROUTING_MAP_IDX = 3;
 constexpr size_t INPUT_PERMUTED_TOKENS_IDX = 4;
 constexpr size_t INPUT_PROB_IDX = 5;
+constexpr size_t OUTPUT_PERMUTED_TOKENS_GRAD_IDX = 0;
 constexpr size_t OUTPUT_PROBS_GRAD_IDX = 1;
 constexpr size_t ATTR_PADDEDMODE_IDX = 0;
 constexpr size_t DIM_0 = 0;
@@ -501,6 +502,17 @@ static ge::graphStatus Tiling4MoeTokenUnpermuteWithRoutingMapGrad(gert::TilingCo
     auto attrPtr = context->GetAttrs();
     const bool* paddedModePtr = attrPtr->GetAttrPointer<bool>(ATTR_PADDEDMODE_IDX);
     bool paddedMode = *paddedModePtr;
+    if (!paddedMode) {
+        const auto* outputShape = context->GetOutputShape(OUTPUT_PERMUTED_TOKENS_GRAD_IDX);
+        if (outputShape != nullptr && outputShape->GetStorageShape().GetDimNum() == UNPERMUTE_GRAD_DIM_NUM) {
+            const int64_t outputRows = outputShape->GetStorageShape().GetDim(DIM_0);
+            const int64_t expectedRows = tiling.get_numOutTokens();
+            if (outputRows < expectedRows) {
+                OP_LOGW(context->GetNodeName(), "permutedTokensGradOut requires at least %ld rows, but got %ld.",
+                        expectedRows, outputRows);
+            }
+        }
+    }
     OP_LOGD(context->GetNodeName(), ">>> [MoeTokenUnpermuteWithRoutingMapGradTiling] paddedMode: %d", paddedMode);
     if (probTensor == nullptr) {
         OP_CHECK_IF(ge::GRAPH_SUCCESS != TilingForProbIsNone(context, tiling, paddedMode),

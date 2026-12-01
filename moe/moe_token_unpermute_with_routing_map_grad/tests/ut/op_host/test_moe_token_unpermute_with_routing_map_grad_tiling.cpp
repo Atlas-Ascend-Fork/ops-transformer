@@ -47,7 +47,7 @@ void InitParsePlatformInfo(fe::PlatFormInfos& platformInfo)
     platformInfo.SetPlatformRes("version", versions);
 }
 
-ge::graphStatus RunTilingWithOutputBufferState(bool hasTilingData, bool hasWorkspace)
+ge::graphStatus RunTilingWithOutputBufferState(bool hasTilingData, bool hasWorkspace, int64_t outputRows = 30)
 {
     optiling::MoeTokenUnpermuteWithRoutingMapGradCompileInfo compileInfo = {};
     fe::PlatFormInfos platformInfo;
@@ -71,7 +71,7 @@ ge::graphStatus RunTilingWithOutputBufferState(bool hasTilingData, bool hasWorks
     addTensor(inputs, gert::StorageShape({30, 64}, {30, 64}), ge::DT_INT8);
     addTensor(inputs, gert::StorageShape({30, 64}, {30, 64}), ge::DT_BF16);
     addTensor(inputs, gert::StorageShape({30, 64}, {30, 64}), ge::DT_BF16);
-    addTensor(outputs, gert::StorageShape({30, 64}, {30, 64}), ge::DT_BF16);
+    addTensor(outputs, gert::StorageShape({outputRows, 64}, {outputRows, 64}), ge::DT_BF16);
     addTensor(outputs, gert::StorageShape({30, 64}, {30, 64}), ge::DT_BF16);
 
     auto tilingData = gert::TilingData::CreateCap(4096);
@@ -152,6 +152,12 @@ TEST_F(MoeTokenUnpermuteWithRoutingMapGradTiling, test_tiling_null_raw_tiling_da
 TEST_F(MoeTokenUnpermuteWithRoutingMapGradTiling, test_tiling_null_workspace)
 {
     EXPECT_EQ(RunTilingWithOutputBufferState(true, false), ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeTokenUnpermuteWithRoutingMapGradTiling, test_tiling_continues_with_undersized_output_rows)
+{
+    ASSERT_EQ(RunTilingWithOutputBufferState(true, true, 30), ge::GRAPH_SUCCESS);
+    EXPECT_EQ(RunTilingWithOutputBufferState(true, true, 29), ge::GRAPH_SUCCESS);
 }
 
 TEST_F(MoeTokenUnpermuteWithRoutingMapGradTiling, test_tiling_prob_not_none_bf16_tilingkey_11)
