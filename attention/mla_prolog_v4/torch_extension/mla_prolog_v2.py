@@ -6,6 +6,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
+import reprlib
 from enum import IntEnum
 from typing import Optional, Tuple, Union
 
@@ -33,9 +34,105 @@ class RopeMode(IntEnum):
     ROPE_HALF = 2
 
 
+def _mode_label(mode):
+    return f"{mode.name} ({mode.value})"
+
+
+def _mode_options(enum_type):
+    return ", ".join(_mode_label(mode) for mode in enum_type)
+
+
 _QKV_QUANT_MODE_VALUES = tuple((_m.value for _m in QkvQuantMode))
 _CACHE_MODE_VALUES = tuple((_m.value for _m in CacheMode))
 _ROPE_MODE_VALUES = tuple((_m.value for _m in RopeMode))
+
+
+def _describe_received_value(value):
+    if value is None:
+        return "None"
+    kind = type(value)
+    if isinstance(value, torch.Tensor):
+        return f"type {kind.__name__}, shape={tuple(value.shape)}, dtype={value.dtype}"
+    if isinstance(value, IntEnum):
+        label = _mode_label(value) if type(value.value) is int else value.name
+        return f"{kind.__name__}.{label}"
+    scalar_types = (type(None), bool, int, float, complex, str, bytes)
+    if kind is int and value.bit_length() > 4096:
+        return f"type int, bit_length={value.bit_length()}"
+    if kind in scalar_types:
+        return f"type {kind.__name__}, value={reprlib.repr(value)}"
+    if kind in (list, tuple):
+        sample = kind(
+            item
+            if type(item) in scalar_types
+            and (type(item) is not int or item.bit_length() <= 4096)
+            else f"<{type(item).__name__}>"
+            for item in value[:4]
+        )
+        suffix = f" (first 4 of {len(value)})" if len(value) > 4 else ""
+        return f"type {kind.__name__}, value={reprlib.repr(sample)}{suffix}"
+    return f"type {kind.__name__}"
+
+
+def _dfx_text(value):
+    if type(value) is float or (type(value) is int and value.bit_length() <= 4096):
+        return repr(value)
+    if not isinstance(value, str):
+        return f"{_describe_received_value(value)} (converted to text for DFX)"
+    compatible = value.encode("utf-8", errors="backslashreplace").decode("utf-8")
+    if compatible != value:
+        compatible += " (invalid Unicode escaped for DFX)"
+    if "\x00" in compatible:
+        compatible = compatible.replace("\x00", "<NUL>")
+        compatible += " (contains a NUL character)"
+    return compatible
+
+
+def _validation_error(error_type, message, *, parameter="inputs", diagnostic=None):
+    try:
+        from cannbotdsl import log
+
+        parameter = _dfx_text(parameter)
+        if diagnostic is not None:
+            template, *fields = diagnostic
+            report = getattr(log, template, None)
+            if report is not None:
+                fields = [_dfx_text(value) for value in fields]
+                try:
+                    report("mla_prolog_v4", parameter, *fields, tag="mla_prolog_v4")
+                except (TypeError, ValueError):
+                    pass
+                else:
+                    return error_type(message)
+        log.error_for_invalid_argument_with_reason(
+            "mla_prolog_v4", parameter, _dfx_text(message), tag="mla_prolog_v4"
+        )
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
+        # Preserve the original exception if the framework logger is unavailable.
+        pass
+    return error_type(message)
+
+
+def _require_rank(name, value, rank, shape_description):
+    if not isinstance(value, torch.Tensor):
+        raise _validation_error(
+            ValueError,
+            f"{name} must be a rank-{rank} Tensor {shape_description}, "
+            f"got {_describe_received_value(value)}",
+            parameter=name,
+        )
+    if value.ndim != rank:
+        raise _validation_error(
+            ValueError,
+            f"{name} must have rank {rank} {shape_description}, "
+            f"got rank {value.ndim} with shape {tuple(value.shape)}",
+            parameter=name,
+            diagnostic=(
+                "error_for_invalid_shapedim_with_reason",
+                str(value.ndim),
+                f"expected rank {rank} {shape_description}, got shape {tuple(value.shape)}",
+            ),
+        )
 
 
 def _mode_value(name, value, enum_type):
@@ -43,7 +140,12 @@ def _mode_value(name, value, enum_type):
         return value.value
     if type(value) is int:
         return value
-    raise TypeError(f"{name} must be an int or {enum_type.__name__} enum")
+    raise _validation_error(
+        TypeError,
+        f"{name} must be an int or {enum_type.__name__} enum, got {_describe_received_value(value)}. "
+        f"Use one of {_mode_options(enum_type)}",
+        parameter=name,
+    )
 
 
 def _cache_mode_value(value):
@@ -51,7 +153,11 @@ def _cache_mode_value(value):
         try:
             return CacheMode[value.strip().upper()].value
         except KeyError as error:
-            raise ValueError("cache_mode must be PA_BSND or PA_NZ") from error
+            raise _validation_error(
+                ValueError,
+                f"cache_mode must be one of {_mode_options(CacheMode)}, got {value!r}",
+                parameter="cache_mode",
+            ) from error
     return _mode_value("cache_mode", value, CacheMode)
 
 
@@ -62,22 +168,42 @@ def _validate_scalar_types(norm_eps, qr_scale, kvr_scale):
         ("kvr_scale", kvr_scale),
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise TypeError(f"{name} must be a finite float")
+            raise _validation_error(
+                TypeError,
+                f"{name} must be a real scalar (int or float), got {_describe_received_value(value)}",
+                parameter=name,
+                diagnostic=(
+                    "error_for_invalid_value_with_reason",
+                    _describe_received_value(value),
+                    "expected a real scalar (int or float)",
+                ),
+            )
 
 
 _TORCH_SCHEMA = "mla_prolog_v2(Tensor x, Tensor wqa, Tensor wqb, Tensor wkva, Tensor wkb, Tensor norm_weight_qa, Tensor norm_weight_kva, Tensor(a!) kv_cache, Tensor cache_index, int qkv_quant_mode, *, Tensor? quant_scale_kv=None, Tensor? rope_sin=None, Tensor? rope_cos=None, float norm_eps=1e-5, int cache_mode=0, float qr_scale=1.0, float kvr_scale=1.0, int rope_mode=1, bool return_qr=False) -> (Tensor, Tensor, Tensor)"
 
 
 def _validate_schema_modes(qkv_quant_mode, cache_mode, rope_mode):
-    for name, value, allowed in (
-        ("qkv_quant_mode", qkv_quant_mode, _QKV_QUANT_MODE_VALUES),
-        ("cache_mode", cache_mode, _CACHE_MODE_VALUES),
-        ("rope_mode", rope_mode, _ROPE_MODE_VALUES),
+    for name, value, enum_type, allowed in (
+        ("qkv_quant_mode", qkv_quant_mode, QkvQuantMode, _QKV_QUANT_MODE_VALUES),
+        ("cache_mode", cache_mode, CacheMode, _CACHE_MODE_VALUES),
+        ("rope_mode", rope_mode, RopeMode, _ROPE_MODE_VALUES),
     ):
         if type(value) is not int:
-            raise TypeError(f"{name} schema value must be int")
+            raise _validation_error(
+                TypeError,
+                f"{name} schema value must be int, got {_describe_received_value(value)}. "
+                f"Use one of {_mode_options(enum_type)}",
+                parameter=name,
+            )
         if value not in allowed:
-            raise ValueError(f"{name} has unsupported schema value {value}")
+            expected = _mode_options(enum_type)
+            raise _validation_error(
+                ValueError,
+                f"{name} has unsupported schema value {_dfx_text(value)}, expected one of {expected}",
+                parameter=name,
+                diagnostic=("error_with_invalid_attr", _dfx_text(value), expected),
+            )
 
 
 def mla_prolog_v2_fake(
@@ -104,7 +230,11 @@ def mla_prolog_v2_fake(
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Describe fixed output slots without reading device data or launching DSL."""
     _validate_schema_modes(qkv_quant_mode, cache_mode, rope_mode)
-    (t, heads, dr) = (x.shape[0], wkb.shape[0], 0 if wkb.shape[1] == 256 else 64)
+    _require_rank("x", x, 2, "(T, dim)")
+    _require_rank("wkb", wkb, 3, "(N, Dn, 512)")
+    if return_qr:
+        _require_rank("norm_weight_qa", norm_weight_qa, 1, "(q_lora,)")
+    t, heads, dr = x.shape[0], wkb.shape[0], 0 if wkb.shape[1] == 256 else 64
     q_dtype = (
         torch.bfloat16
         if qkv_quant_mode < 2
@@ -168,7 +298,12 @@ def mla_prolog_v2(
     rope_mode = _mode_value("rope_mode", rope_mode, RopeMode)
     _validate_schema_modes(qkv_quant_mode, cache_mode, rope_mode)
     if type(return_qr) is not bool:
-        raise TypeError("return_qr must be bool")
+        raise _validation_error(
+            TypeError,
+            "Pass True to return QR or False to omit it. "
+            f"return_qr must be bool, got {_describe_received_value(return_qr)}",
+            parameter="return_qr",
+        )
     _validate_scalar_types(norm_eps, qr_scale, kvr_scale)
     dispatch = (
         torch.ops.cann_ops_transformer._mla_prolog_v2_graph.default
@@ -220,7 +355,9 @@ impl(get_as_library(), "_mla_prolog_v2_graph", "Meta")(mla_prolog_v2_fake)
 def _dispatch_eager(*values, **attributes):
     from .op_dsl import mla_prolog_v4 as implementation
 
-    return implementation.mla_prolog_v2_npu(*values, **attributes)
+    return implementation.call_torch_with_dfx(
+        implementation.mla_prolog_v2_npu, *values, **attributes
+    )
 
 
 @impl(get_as_library(), "mla_prolog_v2.cache_layout", "Meta")
@@ -241,7 +378,9 @@ def _dispatch_cache_layout(*values, cache_mode, **attributes):
 def _dispatch_graph(*values, **attributes):
     from .op_dsl import mla_prolog_v4 as implementation
 
-    return implementation.mla_prolog_v2_graph_npu(*values, **attributes)
+    return implementation.call_torch_with_dfx(
+        implementation.mla_prolog_v2_graph_npu, *values, **attributes
+    )
 
 
 # The package root exposes the dispatcher handle, while .ops exports the wrapper.
