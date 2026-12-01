@@ -111,9 +111,14 @@ class MoeDistributeBuffer:
                 f"num_moe_expert only support in [1, {max_moe_expert}], but got {num_moe_expert=}."
             ),
         )
+        # A5 默认按 fullmesh_v2 预估窗口，实际模板由 Tiling 选择。
+        estimate_fullmesh_v2_window = comm_alg == "fullmesh_v2" or (
+            is_a5 and comm_alg == ""
+        )
+        max_topk = 32 if is_a5 and estimate_fullmesh_v2_window else 16
         torch._check(
-            ((topk >= 1) and (topk <= 16)),  # topk当前仅支持[1,16]
-            lambda: (f"topk only support in [1, 16], but got {topk=}."),
+            1 <= topk <= max_topk,
+            lambda: f"topk only support in [1, {max_topk}], but got {topk=}.",
         )
         torch._check(
             (
@@ -172,7 +177,7 @@ class MoeDistributeBuffer:
                 + expert_scale_bytes
             )
             token_actual_len = max(token_actual_len, dispatch_token_bytes)
-        if comm_alg == "fullmesh_v2":
+        if estimate_fullmesh_v2_window:
             token_need_size_dispatch = (
                 inline_align(token_actual_len, full_mesh_data_align)
                 // full_mesh_data_align

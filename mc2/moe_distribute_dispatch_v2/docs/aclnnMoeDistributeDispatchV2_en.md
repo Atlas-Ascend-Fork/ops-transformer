@@ -499,7 +499,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
     <!-- npu="950" id11 -->
     - <term>Ascend 950PR&950DT products</term>:
         - `dynamicScalesOut` has an output when quantMode is 2, 3, 4, or 5. It also has an output when quantMode is 0 and the data type of `x` is `HIFLOAT8`, `FLOAT8_E5M2`, `FLOAT8_E4M3FN`, `FLOAT4_E2M1`, or `FLOAT4_E1M2`.
-        - commAlg supports "", "fullmesh_v1", "fullmesh_v2", and "hierarchy". "hierarchy" uses intra-server UB Memory and inter-server RoCE communication.
+        - commAlg supports "", "fullmesh_v1", "fullmesh_v2", and "hierarchy". "" is the default. It selects `fullmesh_v2` when the communication window has enough capacity, and `fullmesh_v1` otherwise. "hierarchy" uses intra-server UB Memory and inter-server RoCE communication.
         - `xActiveMaskOptional` must be a 1D or 2D tensor (1D shape: (BS,); 2D shape: (BS, K)). In the 1D case, true must be placed before false (for example, {true, false, true} is invalid). In the 2D case, if all K values corresponding to a token are false, the token does not participate in communication.
         - `expertScalesOptional` accepts a valid tensor or a null pointer. When a valid tensor is passed, the expertScales expert weight function is enabled, and the valid tensor is a 2D tensor with shape (BS, K). When a null pointer is passed, the expertScales expert weight function is disabled. Empty tensors are not supported.
         - `epWorldSize` value range: [2, 1024].

@@ -351,6 +351,20 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncA5::CheckQuantModePtr(const int
     return ge::GRAPH_SUCCESS;
 }
 
+static ge::graphStatus CheckDispatchV2CommAlg(const char* nodeName, const char* commAlg, bool isA5)
+{
+    const bool isNullOrEmpty = commAlg == nullptr || commAlg[0] == '\0';
+    if (isNullOrEmpty && !isA5) {
+        OP_LOGI(nodeName, "Parameter 'commAlg' is nullptr/empty, defaulting to 'fullmesh_v1'.");
+    }
+    if (isNullOrEmpty || std::strcmp(commAlg, "fullmesh_v1") == 0 || std::strcmp(commAlg, "fullmesh_v2") == 0) {
+        return ge::GRAPH_SUCCESS;
+    }
+    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "comm_alg", commAlg,
+                                          "Expected an empty string, fullmesh_v1, or fullmesh_v2");
+    return ge::GRAPH_FAILED;
+}
+
 ge::graphStatus MoeDistributeDispatchV2TilingFuncA5::MoeDistributeDispatchTilingFuncImpl(gert::TilingContext* context)
 {
     OP_TILING_CHECK(context == nullptr, OP_LOGE(OP_NAME, "Fail to get tiling context."), return ge::GRAPH_FAILED);
@@ -363,23 +377,10 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncA5::MoeDistributeDispatchTiling
     if (commAlgPtr != nullptr) {
         OP_LOGD(nodeName, "Set 'commAlg' as '%s'", commAlgPtr);
     }
-    // 检查 commAlg 参数合法性校验
-    bool isNullOrEmpty = (commAlgPtr == nullptr) || (std::strlen(commAlgPtr) == 0);
+    const bool isA5 = mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510;
+    OP_TILING_CHECK(CheckDispatchV2CommAlg(nodeName, commAlgPtr, isA5) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check commAlg failed."), return ge::GRAPH_FAILED);
 
-    bool isFullmeshV1 = (!isNullOrEmpty) && (std::strcmp(commAlgPtr, "fullmesh_v1") == 0);
-    bool isFullmeshV2 = (!isNullOrEmpty) && (std::strcmp(commAlgPtr, "fullmesh_v2") == 0);
-    bool isMte = isFullmeshV1 || isFullmeshV2;
-    OP_TILING_CHECK(!(isNullOrEmpty || isMte),
-                    OP_LOGE(nodeName,
-                            "Invalid parameter: 'commAlg'='%s'. "
-                            "Only 'fullmesh_v1' and 'fullmesh_v2' are supported. "
-                            "Nullptr and empty char* are also allowed but will be interpreted as 'fullmesh_v1'.",
-                            commAlgPtr),
-                    return ge::GRAPH_FAILED);
-
-    if (isNullOrEmpty) {
-        OP_LOGI(nodeName, "Parameter 'commAlg' is nullptr/empty, defaulting to 'fullmesh_v1'.");
-    }
     DispatchV2Config config;
     config.xIndex = 0U;                      // 0: 根据dispatchV2算子原型标志位初始化groupEp索引
     config.expertIdsIndex = 1U;              // 1: 根据dispatchV2算子原型标志位初始化expertIds索引

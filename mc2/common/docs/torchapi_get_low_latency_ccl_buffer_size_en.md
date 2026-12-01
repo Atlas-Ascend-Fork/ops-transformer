@@ -41,19 +41,25 @@
 
         where max_out_dtype_size is the size of the token data type in bytes, and scale_expand_index_buffer is scale (32B) + expand_idx (3 × 4B)
 
+        For <term>Ascend 950PR&950DT products</term>, use the larger of the result above and `Align32(Align32(hidden * max_out_dtype_size) + hidden * 4) + 12B(expand_idx) + 4B(expert scale)`.
+
   - Compute the size required for each token in the dispatch phase based on `comm_alg`:
 
-        If `comm_alg` is "fullmesh_v2":
+        Use this formula when `comm_alg` is "fullmesh_v2" or when it is "" on <term>Ascend 950PR&950DT products</term>.
 
         $$token\_need\_size\_dispatch = Align480(token\_actual\_len) / full\_mesh\_data\_align * win\_addr\_align$$
 
-        If `comm_alg` is "fullmesh_v1" or "":
+        Use this formula when `comm_alg` is "fullmesh_v1" or when it is "" on other platforms.
 
         $$token\_need\_size\_dispatch = Align512(token\_actual\_len)$$
 
   - Compute the size required for each token in the combine phase:
 
         $$token\_need\_size\_combine = Align512(hidden * max\_out\_dtype\_size)$$
+
+        For <term>Ascend 950PR&950DT products</term>, use 480B data alignment in the combine phase.
+
+        $$token\_need\_size\_combine = Align480(hidden * max\_out\_dtype\_size) / full\_mesh\_data\_align * win\_addr\_align$$
 
         where full_mesh_data_align is 480B alignment and win_addr_align is 512B alignment
 
@@ -62,6 +68,8 @@
         $$dispatch\_buffer\_size = 2 * num\_max\_dispatch\_tokens\_per\_rank * token\_need\_size\_dispatch * world\_size * local\_moe\_expert\_num$$
         $$combine\_buffer\_size = 2 * num\_max\_dispatch\_tokens\_per\_rank * token\_need\_size\_combine * (topk + num\_shared\_expert)$$
         $$ccl\_buffer\_size = Align2(Align1MB(dispatch\_buffer\_size + combine\_buffer\_size + 1MB) / 1MB) / 2$$
+
+        For <term>Ascend 950PR&950DT products</term>, add `world_size * 1024B` to the total before rounding to reserve space for rank offsets.
 
 ## Function Prototype
 
@@ -126,7 +134,7 @@ MoeDistributeBuffer.get_low_latency_ccl_buffer_size(world_size, num_max_dispatch
         <td>topk</td>
         <td>int</td>
         <td>Required</td>
-        <td>Indicates the number of topK experts to select. Value range: 0 < K ≤ 16 and 0 < K ≤ num_experts + zero_expert_num + copy_expert_num + const_expert_num.</td>
+        <td>Number of experts selected by topK. On <term>Ascend 950PR&950DT products</term>, 0 < K ≤ 32 when `comm_alg` is "fullmesh_v2" or "". In other cases, 0 < K ≤ 16. Calls to the paired operators also require 0 < K ≤ num_experts + zero_expert_num + copy_expert_num + const_expert_num.</td>
         <td>int</td>
         <td>-</td>
     </tr>

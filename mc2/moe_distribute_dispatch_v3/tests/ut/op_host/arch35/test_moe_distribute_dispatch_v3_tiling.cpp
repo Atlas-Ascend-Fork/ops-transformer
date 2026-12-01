@@ -15,6 +15,7 @@
 
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -127,6 +128,60 @@ TEST_F(MoeDistributeDispatchV3Arch35TilingTest, Arch35_Test1_SharedExpertWithTp_
 
     Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
     Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues);
+}
+
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5DefaultFullMeshWindowBoundary)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    constexpr int64_t v2RequiredBytesK16 = 157687808; // 含双缓冲、状态区和 rank 偏移。
+    constexpr int64_t extraCombineBytesPerExpert = 2 * 40 * 7680;
+    constexpr int64_t v2RequiredBytesK17 = v2RequiredBytesK16 + extraCombineBytesPerExpert;
+    auto run = [&](int64_t k, int64_t windowBytes, const char* commAlg, ge::graphStatus expectedStatus,
+                   uint64_t expectedKey) {
+        const int64_t maxRecvTokens = 320 * k;
+        const int64_t assistElements = maxRecvTokens * 128;
+        const std::vector<gert::TilingContextPara::TensorDescription> inputs = {
+            {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{40, 3584}, {40, 3584}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{40, k}, {40, k}}, ge::DT_INT32, ge::FORMAT_ND},
+        };
+        const std::vector<gert::TilingContextPara::TensorDescription> outputs = {
+            {{{maxRecvTokens, 3584}, {maxRecvTokens, 3584}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{maxRecvTokens}, {maxRecvTokens}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{assistElements}, {assistElements}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{28}, {28}}, ge::DT_INT64, ge::FORMAT_ND},
+            {{{224}, {224}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+        };
+        gert::TilingContextPara params(
+            "MoeDistributeDispatchV3", inputs, outputs,
+            {{"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+             {"ep_rank_id", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(224)},
+             {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(windowBytes)},
+             {"tp_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+             {"tp_rank_id", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"expert_shard_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"shared_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"shared_expert_rank_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"global_bs", Ops::Transformer::AnyValue::CreateFrom<int64_t>(320)},
+             {"expert_token_nums_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+             {"comm_alg", Ops::Transformer::AnyValue::CreateFrom<std::string>(commAlg)},
+             {"zero_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"copy_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"const_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"y_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ge::DT_BF16)}},
+            &compileInfo, "3510", 64, 256 * 1024);
+        Mc2ExecuteTestCase(params, {{"rankNum", 8}}, expectedStatus, expectedKey);
+    };
+    run(16, v2RequiredBytesK16, "", ge::GRAPH_SUCCESS, 1056U);
+    run(16, v2RequiredBytesK16 - 1, "", ge::GRAPH_SUCCESS, 1024U);
+    run(16, v2RequiredBytesK16 - 1, "fullmesh_v2", ge::GRAPH_FAILED, 0U);
+    run(16, v2RequiredBytesK16, "fullmesh_v1", ge::GRAPH_SUCCESS, 1024U);
+    run(17, v2RequiredBytesK17, "", ge::GRAPH_SUCCESS, 1056U);
+    run(17, v2RequiredBytesK17 - 1, "", ge::GRAPH_FAILED, 0U);
 }
 
 TEST_F(MoeDistributeDispatchV3Arch35TilingTest, Arch35_TestTilingParse)

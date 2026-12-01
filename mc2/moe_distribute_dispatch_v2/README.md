@@ -431,7 +431,7 @@ $$
         - `moeExpertNum`：取值范围(0, 2048]。
         - `sharedExpertNum`：取值支持[0, 4]。
         - `commAlg`：当前版本仅支持""，"fullmesh_v1"，"fullmesh_v2"三种输入方式。
-            - ""：默认值，开启fullmesh_v1模板。
+            - ""：默认值。通信窗口满足 `fullmesh_v2` 的容量要求时选择 `fullmesh_v2`，否则选择 `fullmesh_v1`。
             - "fullmesh_v1"：开启fullmesh_v1模板。
             - "fullmesh_v2"：开启fullmesh_v2模板。
         - `epRecvCountsOut`：要求shape为(`epWorldSize` * `localExpertNum`,)。
