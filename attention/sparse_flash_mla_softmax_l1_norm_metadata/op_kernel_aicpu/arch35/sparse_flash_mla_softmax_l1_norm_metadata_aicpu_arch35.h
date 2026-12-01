@@ -33,21 +33,29 @@ inline T CeilDiv(T x, T y)
     return (x + y - 1) / y;
 }
 
-inline int64_t SparseFlashMlaSoftmaxL1NormMetadataCpuKernel::CalcTotalSize() const
+inline bool SparseFlashMlaSoftmaxL1NormMetadataCpuKernel::CalcTotalSize(int64_t& total) const
 {
     if (IsTensorValid(seqUsedQuery_)) {
         auto* data = reinterpret_cast<const int32_t*>(seqUsedQuery_->GetData());
-        int64_t total = 0;
+        total = 0;
         for (int64_t i = 0; i < bSize_; ++i) {
+            if (data[i] < 0) {
+                KERNEL_LOG_ERROR("seqused_q[%ld]=%d must be nonnegative", i, data[i]);
+                return false;
+            }
             total += static_cast<int64_t>(data[i]);
         }
-        return total;
-    }
-    if (layoutType_ == SmlaLayout::TND && IsTensorValid(cuSeqLensQuery_)) {
+    } else if (layoutType_ == SmlaLayout::TND && IsTensorValid(cuSeqLensQuery_)) {
         auto* data = reinterpret_cast<const int32_t*>(cuSeqLensQuery_->GetData());
-        return static_cast<int64_t>(data[bSize_]);
+        total = static_cast<int64_t>(data[bSize_]);
+    } else {
+        total = bSize_ * s1Size_;
     }
-    return bSize_ * s1Size_;
+    if (total < 0) {
+        KERNEL_LOG_ERROR("Total valid sequence should be >= 0, but got %ld", total);
+        return false;
+    }
+    return true;
 }
 
 inline bool SparseFlashMlaSoftmaxL1NormMetadataCpuKernel::BuildMetadata()
@@ -89,9 +97,8 @@ inline bool SparseFlashMlaSoftmaxL1NormMetadataCpuKernel::BuildMetadata()
         }
     }
 
-    int64_t totalNum = CalcTotalSize();
-    if (totalNum < 0) {
-        KERNEL_LOG_ERROR("Total valid sequence should be >= 0, but got %ld", totalNum);
+    int64_t totalNum = 0;
+    if (!CalcTotalSize(totalNum)) {
         return false;
     }
 
