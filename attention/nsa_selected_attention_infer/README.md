@@ -78,15 +78,101 @@
         <td>ND</td>
       </tr>
       <tr>
+        <td>atten_mask</td>
+        <td>输入（可选）</td>
+        <td>Attention 掩码，预留参数，暂未使用。</td>
+        <td>BOOL、UINT8</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>block_table</td>
+        <td>输入（可选）</td>
+        <td>Paged Attention 中 KV Cache 的块映射表。</td>
+        <td>INT32</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>actual_q_seq_lengths</td>
+        <td>输入（可选）</td>
+        <td>Query 的实际序列长度，长度要求见约束说明。</td>
+        <td>INT64</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>actual_kv_seq_lengths</td>
+        <td>输入（可选）</td>
+        <td>Key 和 Value 的实际序列长度，长度要求见约束说明。</td>
+        <td>INT64</td>
+        <td>ND</td>
+      </tr>
+      <tr>
         <td style="white-space: nowrap;">output</td>
         <td>输出</td>
         <td>公式中attention的输出。</td>
         <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
       </tr>
+      <tr>
+        <td>input_layout</td>
+        <td>属性（必选）</td>
+        <td>输入数据布局，支持 BSH、BSND 和 TND。</td>
+        <td>STRING</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>num_heads</td>
+        <td>属性（必选）</td>
+        <td>Query 的头数，须为 num_key_value_heads 的整数倍。</td>
+        <td>INT64</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>num_key_value_heads</td>
+        <td>属性（必选）</td>
+        <td>Key 和 Value 的头数。</td>
+        <td>INT64</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>selected_block_size</td>
+        <td>属性（必选）</td>
+        <td>Selected Attention 的块大小，取 16 的正整数倍，最大为 128。</td>
+        <td>INT64</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>selected_block_count</td>
+        <td>属性（必选）</td>
+        <td>TopK 保留的块数，上限见约束说明中的 selectBlockCount。</td>
+        <td>INT64</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>block_size</td>
+        <td>属性（必选）</td>
+        <td>Paged Attention 的 KV Cache 块大小，取值为 64 或 128。</td>
+        <td>INT64</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>scale_value</td>
+        <td>属性（必选）</td>
+        <td>计算 Attention 分数时使用的缩放系数。</td>
+        <td>FLOAT</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>sparse_mode</td>
+        <td>属性（必选）</td>
+        <td>稀疏模式，预留属性，暂未使用。</td>
+        <td>INT64</td>
+        <td>-</td>
+      </tr>
     </tbody>
   </table>
 </div>
+
+- 表中的可选性按 OpDef 声明填写。使用 aclnn 接口时，`blockTableOptional`、`actualQSeqLenOptional` 和 `actualKvSeqLenOptional` 必须传入非空参数。
 
 - <term>Kirin X90处理器系列产品</term>、<term>Kirin 9030处理器系列产品</term>: 不支持BFLOAT16。
 
