@@ -367,6 +367,16 @@ aclnnStatus aclnnFlashAttentionScoreGradV2(
         <td>-</td>
       </tr>
       <tr>
+        <td>pseType</td>
+        <td>可选输入</td>
+        <td>控制mul与add计算顺序，支持配置值为0、1、2、3。</td>
+        <td>-</td>
+        <td>INT64</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+      </tr>
+      <tr>
         <td>dqOut</td>
         <td>输出</td>
         <td>公式中的dQ，query的梯度。</td>

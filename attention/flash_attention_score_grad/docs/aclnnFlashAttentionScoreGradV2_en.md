@@ -369,6 +369,16 @@ aclnnStatus aclnnFlashAttentionScoreGradV2(
         <td>-</td>
       </tr>
       <tr>
+        <td>pseType</td>
+        <td>Optional input</td>
+        <td>Controls the computation order of mul and add. The value can be 0, 1, 2, or 3.</td>
+        <td>-</td>
+        <td>INT64</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+      </tr>
+      <tr>
         <td>dqOut</td>
         <td>Output</td>
         <td>dQ in the Formula, the gradient of query.</td>

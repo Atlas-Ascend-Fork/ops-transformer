@@ -520,11 +520,31 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
         <td>√</td>
       </tr>
       <tr>
+        <td>dqRopeOut</td>
+        <td>Output</td>
+        <td>Rope gradient of Q.</td>
+        <td>-</td>
+        <td>BFLOAT16</td>
+        <td>ND</td>
+        <td>[TND]</td>
+        <td>√</td>
+      </tr>
+      <tr>
         <td>dkOut</td>
         <td>Output</td>
         <td>dK in the formula, the Key gradient.</td>
         <td>-</td>
         <td>FLOAT16, BFLOAT16</td>
+        <td>ND</td>
+        <td>[TND]</td>
+        <td>√</td>
+      </tr>
+      <tr>
+        <td>dkRopeOut</td>
+        <td>Output</td>
+        <td>Rope gradient of K.</td>
+        <td>-</td>
+        <td>BFLOAT16</td>
         <td>ND</td>
         <td>[TND]</td>
         <td>√</td>

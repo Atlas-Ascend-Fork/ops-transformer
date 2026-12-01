@@ -518,11 +518,31 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
         <td>√</td>
       </tr>
       <tr>
+        <td>dqRopeOut</td>
+        <td>输出</td>
+        <td>Q的Rope梯度。</td>
+        <td>-</td>
+        <td>BFLOAT16</td>
+        <td>ND</td>
+        <td>[TND]</td>
+        <td>√</td>
+      </tr>
+      <tr>
         <td>dkOut</td>
         <td>输出</td>
         <td>公式中的dK，Key梯度。</td>
         <td>-</td>
         <td>FLOAT16、BFLOAT16</td>
+        <td>ND</td>
+        <td>[TND]</td>
+        <td>√</td>
+      </tr>
+      <tr>
+        <td>dkRopeOut</td>
+        <td>输出</td>
+        <td>K的Rope梯度。</td>
+        <td>-</td>
+        <td>BFLOAT16</td>
         <td>ND</td>
         <td>[TND]</td>
         <td>√</td>
