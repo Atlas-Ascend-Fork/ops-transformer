@@ -322,6 +322,24 @@ int main()
     CHECK_RET(aclrtSynchronizeStream(stream) == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed\n"); return -1);
 
     LOG_PRINT("MhcPreSinkhorn compute success!\n");
+    LOG_PRINT("Output tensor hin (first 10 elements):\n");
+    PrintTensorDataBfloat16(hin_shape, tensors.hin_addr);
+    LOG_PRINT("Output tensor h_post (first 10 elements):\n");
+    PrintTensorDataFloat(h_post_shape, tensors.h_post_addr);
+    LOG_PRINT("Output tensor h_res (first 10 elements):\n");
+    PrintTensorDataFloat(h_res_shape, tensors.h_res_addr);
+    if (need_backward) {
+        LOG_PRINT("Output tensor h_pre (first 10 elements):\n");
+        PrintTensorDataFloat(h_pre_shape, tensors.h_pre_addr);
+        LOG_PRINT("Output tensor hc_before_norm (first 10 elements):\n");
+        PrintTensorDataFloat(hc_before_norm_shape, tensors.hc_before_norm_addr);
+        LOG_PRINT("Output tensor inv_rms (first 10 elements):\n");
+        PrintTensorDataFloat(inv_rms_shape, tensors.inv_rms_addr);
+        LOG_PRINT("Output tensor sum_out (first 10 elements):\n");
+        PrintTensorDataFloat(sum_out_shape, tensors.sum_out_addr);
+        LOG_PRINT("Output tensor norm_out (first 10 elements):\n");
+        PrintTensorDataFloat(norm_out_shape, tensors.norm_out_addr);
+    }
 
     DestroyTensors(tensors);
     FreeDeviceMemory(tensors);
