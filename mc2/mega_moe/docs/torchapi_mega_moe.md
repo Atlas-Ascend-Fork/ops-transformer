@@ -742,7 +742,7 @@ sym_buffer.update_group(group) -> None
         <td>dispatch_quant_out_dtype</td>
         <td>torch.dtype 或 int</td>
         <td>可选</td>
-        <td>dispatch量化后输出的数据类型。支持torch.int8、torch.bfloat16、torch.float8_e5m2、torch.float8_e4m3fn、torch_npu.float4_e2m1fn_x2。其中FLOAT4_E2M1只能传类型枚举torch_npu.float4_e2m1fn_x2（int，取值296），不能传torch.dtype。dispatch_quant_mode为4时该参数表示算子内量化的输出类型；预量化直通场景（dispatch_quant_mode为0且该参数为torch.float8_e5m2、torch.float8_e4m3fn或torch_npu.float4_e2m1fn_x2）下表示预量化x的逻辑类型，此时必须与x的实际数据类型一致；各产品支持的取值、该参数是否必须显式指定、以及A16W16非量化场景（dispatch_quant_mode为0且x为bfloat16）下该参数怎么传，均见约束说明。默认值为None。</td>
+        <td>dispatch量化后输出的数据类型。支持torch.int8、torch.bfloat16、torch.float8_e5m2、torch.float8_e4m3fn、torch_npu.float4_e2m1fn_x2。其中FLOAT4_E2M1只能传类型枚举torch_npu.float4_e2m1fn_x2（int，取值296），不能传torch.dtype。dispatch_quant_mode为4时该参数表示算子内量化的输出类型；预量化直通场景（dispatch_quant_mode为0且该参数为torch.float8_e5m2、torch.float8_e4m3fn或torch_npu.float4_e2m1fn_x2）下表示预量化x的逻辑类型，此时必须与x的实际数据类型一致；各产品支持的取值、该参数是否必须显式指定，均见约束说明。默认值为None，表示不显式指定dispatch量化输出类型；在A16W16非量化场景（dispatch_quant_mode为0且x为bfloat16）下，该默认值表示不进行量化，dispatch直通x的原始数据，通信容量也按该口径计算。</td>
     </tr>
     <tr>
         <td>combine_quant_mode</td>
@@ -782,9 +782,9 @@ sym_buffer.update_group(group) -> None
 <!-- end id33 -->
 
 <!-- npu="950" id29 -->
-- <term>Ascend 950PR&950DT系列产品</term>：`dispatch_quant_out_dtype`在两处的要求相反，不要混用。
-  - **算子属性层：不用传。** A16W16非量化场景（`dispatch_quant_mode` = 0且`x`为bfloat16）下算子属性要求为DT_UNDEFINED，`mega_moe`会按`x`的实际类型自动置为缺省，调用方不需要、也不应显式传入。
-  - **容量查询层：必须传。** `get_symm_buffer_for_mega_moe`创建`sym_buffer`的阶段还没有`x`可供推导类型，该参数是通信容量计算中唯一的类型来源——它决定dispatch记录的存储位宽（BF16为16bit、FP8为8bit、FP4为4bit）；容量查询按安全上界兜底的只是此刻尚未知的特征（核数、共享专家数、权重模式），并不包含该类型。因此A16W16场景必须显式传入torch.bfloat16（容量按BF16口径计算），保持默认值None会被参数校验直接拒绝。
+- <term>Ascend 950PR&950DT系列产品</term>：`dispatch_quant_out_dtype`的合法取值为torch.float8_e5m2（23）、torch.float8_e4m3fn（24）、torch_npu.float4_e2m1fn_x2（296）与默认值None。
+  - `dispatch_quant_mode` = 4（算子内MX量化）时必须显式指定23、24或296之一，表示算子内量化的输出类型。
+  - `dispatch_quant_mode` = 0时，取23、24或296表示预量化直通，该值是预量化`x`的逻辑类型、必须与`x`的实际数据类型一致；**保持默认值None即表示A16W16非量化直通**（`x`为bfloat16），创建`sym_buffer`时不需要、也不应显式传入该参数，通信容量按BF16口径计算，`mega_moe`下发算子属性时自动置为DT_UNDEFINED，调用方无需额外处理。
 <!-- end id29 -->
 
 ### mega_moe
@@ -847,7 +847,7 @@ sym_buffer.update_group(group) -> None
         <td>topk_ids</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>专家索引矩阵，表示每个token选择的num_topk个专家。元素取值范围为<code>[0, num_experts)</code>，且同一token选择的num_topk个专家不能重复。</td>
+        <td>专家索引矩阵，表示每个token选择的num_topk个专家。元素取值范围为<code>[0, num_experts)</code>，且同一token选择的num_topk个<b>有效</b>专家不能重复。部分产品与通信拓扑额外支持取-1表示该位置的路由被关闭，-1不受上述不重复约束、可在同一token内重复出现；支持-1的产品与拓扑在约束说明中单独列出，未列出即为不支持。</td>
         <td>int32</td>
         <td>ND</td>
         <td>(num_tokens, num_topk)</td>
@@ -1016,7 +1016,7 @@ sym_buffer.update_group(group) -> None
         <td>activation</td>
         <td>str</td>
         <td>可选</td>
-        <td>激活函数类型，默认值为"swiglu"。可选值为"swiglu"、"swiglustep"、"swigluoai"、"situglu"和"gelu"。</td>
+        <td>激活函数类型，默认值为"swiglu"。可选值为"swiglu"、"swiglustep"、"swigluoai"、"situglu"和"gelu"。各产品及各通信拓扑支持的取值、以及activation_clamp与activation_params的配套关系，详见约束说明。</td>
         <td>str</td>
         <td>不涉及</td>
         <td>不涉及</td>
@@ -1203,7 +1203,7 @@ sym_buffer.update_group(group) -> None
         <td>y</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>本卡收到的token数据，对应公式中的Y。要求为2维张量，数据格式为ND，支持非连续的Tensor。数据类型见约束说明。</td>
+        <td>本卡收到的token数据，对应公式中的Y。要求为2维张量，数据格式为ND。数据类型见约束说明。</td>
         <td>bfloat16</td>
         <td>(num_tokens, hidden)</td>
     </tr>
@@ -1211,7 +1211,7 @@ sym_buffer.update_group(group) -> None
         <td>expert_token_nums</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>本卡每个专家实际收到的token数量。要求为1维张量，数据格式为ND，支持非连续的Tensor。</td>
+        <td>本卡每个MoE专家实际收到的token数量：按专家各自独立计数（不是前缀和），不包含共享专家。`topk_ids`中取-1的位置不参与dispatch发送，因此不计入该计数。要求为1维张量，数据格式为ND。</td>
         <td>int32</td>
         <td>(local_moe_expert_num,)</td>
     </tr>
@@ -1472,16 +1472,16 @@ sym_buffer.update_group(group) -> None
 
   <!-- end id17 -->
   <!-- npu="910b" id26 -->
-  - <term>Atlas A2系列产品</term>：不支持combine阶段通信去重，`combine_comm_mode`必须保持默认值0；`scales`为预留输入，当前必须传入None；输出`y`的数据类型与`x`一致。
+  - <term>Atlas A2系列产品</term>：不支持combine阶段通信去重，`combine_comm_mode`必须保持默认值0；`scales`为预留输入，当前必须传入None；输出`y`的数据类型与`x`一致；`activation`不支持"gelu"，其余四个取值均支持。
   <!-- end id26 -->
   <!-- npu="A3" id35 -->
-  - <term>Atlas A3系列产品</term>：`scales`为预留输入，当前必须传入None；输出`y`的数据类型与`x`一致。combine阶段通信去重仅`A8W4-INT`量化场景支持（`combine_comm_mode` = 1），其余场景必须保持默认值0，取值1时算子在tiling阶段报错。
+  - <term>Atlas A3系列产品</term>：`scales`为预留输入，当前必须传入None；输出`y`的数据类型与`x`一致；`activation`不支持"gelu"，其余四个取值均支持。combine阶段通信去重仅`A8W4-INT`量化场景支持（`combine_comm_mode` = 1），其余场景必须保持默认值0，取值1时算子在tiling阶段报错。
     - `combine_comm_mode` = 1时实际开启需同时满足能力约束与收益门控：`max_recv_token_num`不满足单轮接收约束（手动配置过小）时算子自动回退（不开启去重）并打日志说明原因；通信buffer不满足去重最小窗口需求时算子报错并给出建议值；收益门控不达标（小batch等低收益形状）时静默回退并打一条decision日志，不报错。
     - 能力约束：`max_recv_token_num` ≥ min(num_tokens, 1024) × `ep_world_size` × min(`num_topk`, `num_experts_per_rank`)（保持缺省值0时由接口自动计算的取值恰好满足；不满足时自动回退）；通信buffer需满足去重布局的最小窗口需求，通过`get_symm_buffer_for_mega_moe`申请时（`combine_comm_mode` = 1）会自动按该需求计算，手动配置不满足时算子报错并给出建议值。
     - 开启去重时要求各卡的num_tokens（`x`.dim0）完全一致；num_tokens不一致（即使均不小于1024）会因各卡通信chunk轮次或尾chunk布局步长不一致导致算子挂起或结果错位。
     - `combine_comm_mode` = 1时，同一token在同一张卡上命中的多个专家输出改为在该卡按FP32加权累加后合并为一行再发送：与关闭态相比，除跨专家累加顺序外，加权位置与中间舍入次数也发生变化（关闭态：各专家输出先量化为BF16再乘以topk权重；开启态：FP32全程加权累加、末端一次舍入），因此即使`num_topk` = 1结果也可能不同；`y`与`combine_comm_mode` = 0不逐位相同属正常差异，且开启态通常更接近参考值；需要与关闭态逐位一致时请使用`combine_comm_mode` = 0。
     - 适用场景：`num_topk`较大、同一token命中同卡多个专家的比例较高、性能瓶颈在通信的形状，开启后收益明显；小batch等低收益形状由收益门控自动回退（不开启去重），无需调用方逐形状判断，门控边界附近的边缘形状建议实测后再决定。
-    - 每个 rank 支持 0～2 个本地共享专家。未传共享权重时仅计算路由专家。启用共享专家时，`combine_comm_mode` 必须为 0。共享专家对本 rank 的全部 token 执行 FFN，无需跨卡 Dispatch。结果直接累加到路由专家输出，不乘路由权重。`x_active_mask` 仅筛选路由 token。
+    - 每个 rank 支持 0～2 个本地共享专家。未传共享权重时仅计算路由专家。启用共享专家时，`combine_comm_mode` 必须为 0。共享专家对本 rank 的全部 token 执行 FFN，无需跨卡 Dispatch。结果直接累加到路由专家输出，不乘路由权重。`x_active_mask` 仅筛选路由 token：元素取 0 的 token 不参与 dispatch 发送、不参与专家 GMM 计算、不参与 combine 加权累加，其 `topk_weights` 对应位置的权重不参与计算，也不计入 `expert_token_nums`；该 token 在 `y` 中对应的行仍会被算子写入（不保留调用方传入的原值），其中路由部分为 0，因此未启用共享专家时该行为全 0，启用共享专家时该行等于各共享专家 FFN 输出之和（共享专家不受 `x_active_mask` 约束）。
     - 共享专家权重与量化参数按下表配套。UINT64 scale 用于矩阵乘反量化。仅当两层共享权重均为 INT4 时，必须通过 `shared_l1_bias` 和 `shared_l2_bias` 分别传入两层的 FLOAT32 W4A8 量化补偿，定义与路由专家相同。
 
       | 路由专家权重 | 共享 W1 / W2 | W1 / W2 格式 | 共享量化参数 |
@@ -1502,18 +1502,18 @@ sym_buffer.update_group(group) -> None
     - `num_max_tokens_per_rank`取值范围[1, UINT32_MAX]，所有Rank取值必须一致，建议设置为`sym_buffer`复用期间所有Rank可能出现的最大单卡token数。超过原上界时需使用更大的上界重新创建`sym_buffer`。
     - hidden为逻辑隐藏维，范围[1024, 8192]，且各量化场景、各通信拓扑均要求hidden为64的倍数（topo_type = 0的MTE拓扑与topo_type = 1、2的Layered拓扑口径一致）。非打包类型下hidden = x.dim1，float4_e2m1以uint8打包传入时x.dim1 = hidden / 2。A4W4-FP场景仅支持l1_weights为FRACTAL_NZ格式。
     - num_topk（topk_ids.dim1）支持[1, 32]。
-    - topk_ids的元素除[0, num_experts)外还支持-1，表示该位置的路由被关闭：该位置不参与dispatch发送、也不参与combine加权累加，topk_weights中对应位置的权重不参与计算、取值任意（建议填0），无需对剩余有效权重重新归一化；某个token的num_topk个位置全为-1时该token的输出为全0，且不叠加共享专家输出。topk_weights_type = 1（topk_weights前移）下同样不发送关闭位置。仅topo_type = 0（MTE拓扑）支持-1，Layered拓扑（topo_type = 1或2）不支持。算子不校验topk_ids的元素值，取值合法性由调用方保证。
+    - topk_ids的元素除[0, num_experts)外还支持-1，表示该位置的路由被关闭：该位置不参与dispatch发送、也不参与combine加权累加，topk_weights中对应位置的权重不参与计算、取值任意（建议填0），无需对剩余有效权重重新归一化；某个token的num_topk个位置全为-1时该token的输出为全0，且不叠加共享专家输出。topk_weights_type = 1（topk_weights前移）下同样不发送关闭位置。仅topo_type = 0（MTE拓扑）支持-1，Layered拓扑（topo_type = 1或2）不支持。算子不校验topk_ids的元素值，取值合法性由调用方保证。算子只把**精确的 -1** 识别为路由关闭，其余越界值（如 -5 或 ≥ num_experts）在dispatch阶段被丢弃、在combine阶段却会被当作有效槽去读未写入的返回行，结果不可预期。
     - local_moe_expert_num（= num_experts / ep_world_size）范围 [1, 1024]；shared_expert_num_per_rank 另按 [0, 4] 单独约束，不计入该上限。
     - intermediate_hidden为l1_weights的Linear1输出宽度的一半，范围[256, 4096]且128对齐（即该输出宽度为2 × intermediate_hidden，范围[512, 8192]且256对齐），取值范围与`activation`无关。门控激活将该宽度按gate、up各分一半，激活输出宽度为intermediate_hidden；"gelu"为逐元素激活、不拆分，激活输出宽度即2 × intermediate_hidden。
     - ep_world_size范围 [2, 1024]。
     - num_experts范围 [ep_world_size, 2048]，且num_experts % ep_world_size == 0。
     - max_recv_token_num范围 [0, num_max_tokens_per_rank × ep_world_size × min(num_topk, local_moe_expert_num)]；建议保持默认值0，由接口自动计算接收容量。实际生效的接收行数（取默认值0时为自动计算结果）必须不超过UINT32_MAX，超出时算子在tiling阶段报错，不做静默截断。
-    - dispatch_quant_out_dtype支持torch.float8_e5m2、torch.float8_e4m3fn、torch_npu.float4_e2m1fn_x2（该值是整型枚举，取值296；FLOAT4_E2M1只能以该整型枚举传入，不能传torch.dtype），以及A16W16场景的torch.bfloat16。
+    - dispatch_quant_out_dtype支持torch.float8_e5m2、torch.float8_e4m3fn、torch_npu.float4_e2m1fn_x2（该值是整型枚举，取值296；FLOAT4_E2M1只能以该整型枚举传入，不能传torch.dtype），以及表示A16W16非量化直通的默认值None。
     - dispatch_quant_mode取值为0或4。4表示算子内部对bfloat16的x做MX逐组量化（group size = 32，量化缩放因子类型为FLOAT8_E8M0），对应A8W8-FP、A8W4-FP、A4W4-FP场景；0表示预量化直通，即x已经是量化后的数据、算子内部不再量化，缩放因子由scales入参给出。
     - 预量化直通（dispatch_quant_mode = 0且dispatch_quant_out_dtype为FLOAT8_E5M2、float8_e4m3fn或torch_npu.float4_e2m1fn_x2）的约束：x的数据类型必须与dispatch_quant_out_dtype指定的逻辑类型一致；scales为必选；仅支持topo_type = 0（MTE拓扑），Layered拓扑（topo_type = 1或2）均不支持；shared_expert_quant_out_dtype只能取None或与dispatch_quant_out_dtype相同。
     - x_active_mask当前版本必须传入None，不支持非空输入。
     - scales仅在预量化直通（dispatch_quant_mode = 0且dispatch_quant_out_dtype为FLOAT8_E5M2、float8_e4m3fn或torch_npu.float4_e2m1fn_x2）场景为必选，数据类型为FLOAT8_E8M0，shape为(num_tokens, CeilDiv(hidden, 32))；其余场景必须传入None。
-    - A16W16非量化直通（dispatch_quant_mode = 0且x为bfloat16）的约束：创建`sym_buffer`时dispatch_quant_out_dtype传torch.bfloat16（下发算子时自动改为缺省）；l1_weights、l2_weights必须同为bfloat16，启用共享专家时shared_l1_weights、shared_l2_weights也必须同为bfloat16，不允许MoE专家与共享专家一侧为A16W16、另一侧为量化场景；l1_weights_sf、l2_weights_sf、shared_l1_weights_sf、shared_l2_weights_sf与scales均必须传入None；shared_expert_quant_out_dtype取None或torch.bfloat16均可，两者等效；同一专家组内两层权重的format必须同为ND或同为FRACTAL_NZ，MoE专家组与共享专家组的format可以不同，共ND/ND、ND/NZ、NZ/ND、NZ/NZ四种组合；仅支持topo_type = 0（MTE拓扑），combine_quant_mode必须为0。以上任一条不满足，算子在tiling阶段报错，不做静默回退。
+    - A16W16非量化直通（dispatch_quant_mode = 0且x为bfloat16）的约束：创建`sym_buffer`时dispatch_quant_out_dtype保持默认值None（该默认值表示不进行量化，dispatch直通x的原始数据，通信容量也按该口径计算），下发算子属性时自动置为缺省；l1_weights、l2_weights必须同为bfloat16，启用共享专家时shared_l1_weights、shared_l2_weights也必须同为bfloat16，不允许MoE专家与共享专家一侧为A16W16、另一侧为量化场景；l1_weights_sf、l2_weights_sf、shared_l1_weights_sf、shared_l2_weights_sf与scales均必须传入None；shared_expert_quant_out_dtype取None或torch.bfloat16均可，两者等效；权重format**按专家组取值**——同一专家组内l1_weights与l2_weights的format必须相同（同为ND或同为FRACTAL_NZ），MoE专家组与共享专家组各自独立选择，因此按「MoE专家组/共享专家组」计有ND/ND、ND/NZ、NZ/ND、NZ/NZ四种组合（不是指同一组内两层权重可以一个ND一个NZ）；仅支持topo_type = 0（MTE拓扑），combine_quant_mode必须为0。以上任一条不满足，算子在tiling阶段报错，不做静默回退。
     - combine_quant_mode当前支持0（非量化）、3（MX模式FLOAT8_E5M2类型）、4（MX模式float8_e4m3类型）。
     - comm_alg为预留参数，保持默认空字符串""即可。
     - y的数据类型固定为bfloat16。
@@ -1525,7 +1525,7 @@ sym_buffer.update_group(group) -> None
             - **combine量化**：combine_quant_mode必须为0（combine不量化）。combine_comm_mode = 1不支持与combine侧MX量化（combine_quant_mode = 3或4）叠加。
             - **预量化x**：combine_comm_mode = 1、topk_weights_type = 0、预量化x，这三者不能同时成立。此处的预量化x指预量化直通场景（dispatch_quant_mode = 0且dispatch_quant_out_dtype为FLOAT8_E5M2、float8_e4m3fn或torch_npu.float4_e2m1fn_x2）下传入的已量化x。开启combine卡内去重又要用预量化x时，请把topk_weights_type置为1（topk_weights_type = 1叠加预量化x是支持的，被拦截的只有topk_weights_type = 0这一种组合）。
             - **单卡token数上限**：num_max_tokens_per_rank ≤ 128 × min(512, ⌊4608 / num_topk⌋)。该上限来自去重预处理（prepass）在UB上的分块容量，num_topk越大上限越小。常用取值：num_topk ≤ 9时上限65536，num_topk = 16时上限36864，num_topk = 32时上限18432。超限时报错会直接给出当前num_topk下的具体上限值。
-        - combine_comm_mode = 1时，同一token在同一张卡上的多个专家输出改为在该卡按float32累加后一次转bfloat16发送，累加顺序与中间取整次数均与关闭态不同，因此y与combine_comm_mode = 0的结果不逐位相同。偏差来源是bfloat16累加顺序与中间取整次数的差异，在存在数值抵消的元素上相对偏差可能明显放大；需要与关闭态逐位一致时请使用combine_comm_mode = 0，切换该开关后请按目标形状重新做精度验证。
+        - combine_comm_mode = 1时，同一token在同一张卡上的多个专家输出改为在该卡按float32累加后一次转bfloat16发送，累加顺序与中间取整次数均与关闭态不同，因此y与combine_comm_mode = 0的结果不逐位相同。偏差来源是bfloat16累加顺序与中间取整次数的差异，在存在数值抵消的元素上相对偏差可能明显放大；需要与关闭态逐位一致时请使用combine_comm_mode = 0，切换该开关后请按目标形状重新做精度验证。**该开关不影响确定性计算**：卡内合并的累加次序由去重表的成员次序（即专家号升序）唯一确定，源卡再按topk槽号升序累加，全程不使用浮点原子累加，不随核数、波次或数据到达先后变化；输入与配置不变时重复执行，y逐位一致。combine_comm_mode = 2同理。
     - 门控激活下l1_weights的Linear1输出维等于2 × intermediate_hidden、l2_weights的输入维等于intermediate_hidden；"gelu"下l1_weights的Linear1输出维等于2 × intermediate_hidden、l2_weights的输入维等于2 × intermediate_hidden。不满足时算子在tiling阶段报错。
     - A8W8-FP、A8W4-FP、A4W4-FP场景下l1_weights_sf和l2_weights_sf不可为None；A16W16场景下两者必须传入None，传入非空张量时算子在tiling阶段报错。
     - local_moe_expert_num = num_experts / ep_world_size；启用共享专家时，shared_expert_num_per_rank = shared_l1_weights.dim0；num_experts_per_rank = num_experts / ep_world_size，num_experts_per_rank 与 local_moe_expert_num 同值，且不含共享专家，未启用共享专家时 shared_expert_num_per_rank = 0。
@@ -1706,7 +1706,7 @@ sym_buffer.update_group(group) -> None
 
         跨组约束（五条，均在tiling阶段校验）：
 
-        - 两组量化配置不同（场景不同或量化输出类型不同）时，仅支持topo_type = 0（MTE拓扑）；topo_type = 1或2下两组的量化配置必须完全相同。
+        - 两组的GMM配置不同时，仅支持topo_type = 0（MTE拓扑）；topo_type = 1或2（Layered拓扑，含UB跨机）下两组的GMM配置必须完全相同。这里的GMM配置由**dispatch量化输出类型、权重数据类型、两层权重的format**三者共同决定，因此两组仅权重format不同（例如MoE专家组两层权重为ND、共享专家组为FRACTAL_NZ）在Layered拓扑下同样会被拦截——这不是量化配置问题，算子在tiling阶段报错时会点明两组实际不同的是哪几项。
         - 预量化直通（dispatch_quant_mode = 0）时，shared_expert_quant_out_dtype只能取None或与dispatch_quant_out_dtype相同，即此时两组的**量化输出类型必须一致**，仅**权重类型**仍可不同。
         - 共享专家的权重类型由shared_weight1_type、shared_weight2_type指定，省略时从shared_l1_weights、shared_l2_weights的数据类型推导；W4场景（权重为FLOAT4_E2M1）下必须显式指定为float4_e2m1fn_x2对应的类型枚举，且两者一致。
         - shared_expert_quant_out_dtype默认值None表示与dispatch_quant_out_dtype保持一致；两组的权重format各自按本组场景取值，可以不同（例如MoE专家为FORMAT_FRACTAL_NZ_C0_32、共享专家为ND）。
