@@ -14,6 +14,7 @@
  */
 #pragma once
 
+#include "blaze/gemm/block/block_scheduler_gmm_swat_with_tail_split.h"
 #include "kernel_tiling/kernel_tiling.h"
 #include "blaze/gemm/block/block_mmad_weight_prologue_mx.h"
 #include "blaze/gemm/kernel/kernel_wqgmm_mix_weight_prologue.h"
