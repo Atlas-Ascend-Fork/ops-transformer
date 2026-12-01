@@ -1326,7 +1326,11 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ProcessInt8Kv(
                                      static_cast<uint32_t>((info.isOriOnly ? 0U : 512U) + candidate + 1))) *
                                  RECORD_BYTES;
             int64_t gap = (offset > nextOffset ? offset - nextOffset : nextOffset - offset) - RECORD_BYTES;
-            if (gap >= 0 && gap < 0x7FFFFFFFLL) {
+            // The two-block forward copy writes rows in ascending source order,
+            // so it is only valid when the logical order (offset, nextOffset)
+            // matches ascending physical addresses. Descending transitions fall
+            // back to the ordered pair copy below.
+            if (gap >= 0 && gap < 0x7FFFFFFFLL && offset < nextOffset) {
                 DataCopyExtParams copy;
                 copy.blockCount = 2U;
                 copy.blockLen = RECORD_BYTES;
