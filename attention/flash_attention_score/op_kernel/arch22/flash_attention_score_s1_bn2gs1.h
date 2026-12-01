@@ -942,6 +942,7 @@ __aicore__ inline void FlashAttentionScoreS1Bn2gs1<FA_S1BN2GS1_FUNCTION_PARAMS_T
     }
     // 计算sparse场景下s1的循环范围
     this->GetS1LoopRange(multiCoreInnerOffset, multiCoreInnerLimit);
+    const int64_t realTaskLimit = multiCoreInnerLimit;
     SplitS1dExtraInfo extraInfo[3];
     int64_t taskId = 0;
     event_t eventIdMte3ToMte2 = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_MTE2));
@@ -983,10 +984,15 @@ __aicore__ inline void FlashAttentionScoreS1Bn2gs1<FA_S1BN2GS1_FUNCTION_PARAMS_T
         if (multiCoreInnerIdx + 1 == multiCoreInnerLimit - 4) {
             lastNotPair = unPair;
         }
-        this->ComputeAxisIdx(multiCoreInnerIdx);
+
+        if (notLastTwoLoop) {
+            this->ComputeAxisIdx(Min(multiCoreInnerIdx, realTaskLimit - 1));
+        }
 
         // s2轴循环计数, 支持sparse和非sparse场景
-        this->GetS2LoopRange();
+        if (notLastTwoLoop) {
+            this->GetS2LoopRange();
+        }
         if (taskId >= 1 && notLast) {
             WaitBmm1Result();
         }
@@ -1274,6 +1280,7 @@ __aicore__ inline void FlashAttentionScoreS1Bn2gs1<FA_S1BN2GS1_FUNCTION_PARAMS_T
                 }
             }
         }
+        AscendC::PipeBarrier<PIPE_V>();
         this->GetBmm1Result(extraInfo, actualUseTensor, loopIdx);
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::SetFlag<HardEvent::MTE2_V>(eventIdMte2ToV);

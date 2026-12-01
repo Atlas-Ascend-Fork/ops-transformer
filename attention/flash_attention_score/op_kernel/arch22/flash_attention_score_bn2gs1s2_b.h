@@ -842,6 +842,7 @@ __aicore__ inline void FlashAttentionScoreBn2gs1s2B<FA_BN2GS1S2B_FUNCTION_PARAMS
                 AscendC::SetFlag<HardEvent::MTE3_MTE2>(eventIdMte3ToMte2);
                 AscendC::WaitFlag<HardEvent::MTE3_MTE2>(eventIdMte3ToMte2);
             }
+            LocalTensor<T> pseTensor;
             if constexpr (hasPse == true) {
                 this->pseInfo.s2AlignedSize = extraInfo.s2AlignSize;
                 this->pseInfo.vec1S1RealSize = extraInfo.vecS1BaseSize;
@@ -853,6 +854,7 @@ __aicore__ inline void FlashAttentionScoreBn2gs1s2B<FA_BN2GS1S2B_FUNCTION_PARAMS
                 this->pseInfo.s2SizeAcc = this->pseInfo.boIdx * this->bBaseSize * this->s2Size;
                 this->pseInfo.needCast = true;
                 stage1PingTensor.SetSize(extraInfo.vecS1BaseSize * extraInfo.s2AlignSize);
+                pseTensor = stage1PingTensor;
                 if constexpr (hasDrop == true && !IsSameType<INPUT_T, T>::value) {
                     if (loopIdxNew > 0) {
                         AscendC::WaitFlag<HardEvent::V_MTE2>(eventIdPseDropVToMte2A);
@@ -863,7 +865,8 @@ __aicore__ inline void FlashAttentionScoreBn2gs1s2B<FA_BN2GS1S2B_FUNCTION_PARAMS
                     PseSlopeCopyIn<T, hasPse>(stage1PingTensor, pseUb, this->pseSlope, this->pseAlibiGm, this->pseInfo);
                 } else {
                     LocalTensor<INPUT_T> pseUb = this->maskTBufPong.template Get<INPUT_T>();
-                    PseCopyIn<INPUT_T, T, layOutType, hasPse>(stage1PingTensor, pseUb, this->pseGm, this->pseInfo);
+                    AscendC::PipeBarrier<PIPE_V>();
+                    PseCopyIn<INPUT_T, T, layOutType, hasPse>(pseTensor, pseUb, this->pseGm, this->pseInfo);
                     // FP32场景，需要等PSE输入搬完再启动计算
                     if constexpr (IsSameType<INPUT_T, float>::value) {
                         AscendC::SetFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
@@ -883,7 +886,7 @@ __aicore__ inline void FlashAttentionScoreBn2gs1s2B<FA_BN2GS1S2B_FUNCTION_PARAMS
             }
             if constexpr (hasPse == true) {
                 AscendC::PipeBarrier<PIPE_V>();
-                PseCompute<T, hasPse>(stage1PongTensor, stage1PingTensor, this->pseInfo);
+                PseCompute<T, hasPse>(stage1PongTensor, pseTensor, this->pseInfo);
             }
             this->CopyInAttenMask(extraInfo, -1);
             if (this->tilingData->inputParams.pseType == (uint32_t)PseTypeEnum::PSE_OUTER_ADD_MUL_TYPE) {
