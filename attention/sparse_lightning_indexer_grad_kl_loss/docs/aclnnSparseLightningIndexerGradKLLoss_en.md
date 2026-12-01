@@ -270,6 +270,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
             <td>Input</td>
             <td>Number of valid Query tokens in each batch.</td>
             <td>            <ul>
+                <li>For TND layout, this parameter is required and the array must not be empty. For BSND layout, it can be a null pointer.</li>
                 <li>Value dependency.</li>
                 <li>The length is the same as B.</li>
                 <li>The accumulated sum is the same as T1.</li>
@@ -286,6 +287,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
             <td>Input</td>
             <td>Number of valid Key tokens in each batch.</td>
             <td>            <ul>
+                <li>For TND layout, this parameter is required and the array must not be empty. For BSND layout, it can be a null pointer.</li>
                 <li>Value dependency.</li>
                 <li>Length consistent with B.</li>
                 <li>Accumulated sum consistent with T2.</li>
@@ -458,6 +460,11 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
                 <td>ACLNN_ERR_PARAM_INVALID</td>
                 <td>161002</td>
                 <td>The data types and data formats of input variables such as query, key, queryIndex, keyIndex, weights, sparseIndices, and softmaxMax are out of the supported range.</td>
+            </tr>
+            <tr>
+                <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+                <td>561002</td>
+                <td>Validation fails during tiling because input parameter values, tensor shapes, or the presence or absence of optional parameters do not meet the constraints. For details, see the parameter descriptions.</td>
             </tr>
             <tr>
                 <td>ACLNN_ERR_RUNTIME_ERROR</td>

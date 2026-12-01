@@ -264,9 +264,8 @@ void SparseLightningIndexerGradKLLossTilingBaseRegbase::GetActualSeqLenData(int6
         return;
     }
     auto& actualSeqLenShape = actualSeqLenTensor->GetShape().GetStorageShape();
-    if (actualSeqLenShape.GetDimNum() != 1) {
-        OP_LOGW(context_, "[%s]actualSeqLenShape is invalid %lu %ld", templateName, actualSeqLenShape.GetDimNum(),
-                actualSeqLenShape.GetDim(0));
+    if (actualSeqLenShape.GetDimNum() != 1 || actualSeqLenShape.GetDim(0) <= 0) {
+        OP_LOGW(context_, "[%s]actualSeqLenShape must be a non-empty one-dimensional tensor", templateName);
         return;
     }
     /* Get Data from tensor. */
@@ -305,10 +304,13 @@ bool SparseLightningIndexerGradKLLossTilingBaseRegbase::AnalyzeDimLayout(
             int64_t t2Size = keyShape.GetDim(0);
             this->t1Size = t1Size;
             this->t2Size = t2Size;
-            std::fill(actualSeqLenData.begin(), actualSeqLenData.end(), 0);
-            std::fill(actualSeqLenKData.begin(), actualSeqLenKData.end(), 0);
+            actualSeqLenData.clear();
+            actualSeqLenKData.clear();
             GetActualSeqLenData(ACTUAL_SEQ_LENGTHS_QUERY_INPUT_INDEX, actualSeqLenData, actualSeqQLen);
             GetActualSeqLenData(ACTUAL_SEQ_LENGTHS_KEY_INPUT_INDEX, actualSeqLenKData, actualSeqKLen);
+            OP_CHECK_IF(actualSeqLenData.empty() || actualSeqLenKData.empty(),
+                        OP_LOGE(opName, "TND layout requires non-empty actual sequence length data for query and key."),
+                        return false);
             OP_CHECK_IF(actualSeqQLen != actualSeqKLen,
                         OP_LOGE(opName, "VarLen scene, q[%ld] is not equal k[%ld].", actualSeqQLen, actualSeqKLen),
                         return false);

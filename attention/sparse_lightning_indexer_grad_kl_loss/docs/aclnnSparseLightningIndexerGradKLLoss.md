@@ -275,6 +275,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
             <td>每个Batch中，Query的有效token数。</td>
             <td>
             <ul>
+                <li>TND布局下必须传入且数组长度不能为0；BSND布局下允许传入空指针。</li>
                 <li>值依赖。</li>
                 <li>长度与B保持一致。</li>
                 <li>累加和与T1保持一致。</li>
@@ -292,6 +293,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
             <td>每个Batch中，Key的有效token数。</td>
             <td>
             <ul>
+                <li>TND布局下必须传入且数组长度不能为0；BSND布局下允许传入空指针。</li>
                 <li>值依赖。</li>
                 <li>长度与B保持一致。</li>
                 <li>累加和与T2保持一致。</li>
@@ -472,6 +474,11 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
                 <td>ACLNN_ERR_PARAM_INVALID</td>
                 <td>161002</td>
                 <td>query、key、queryIndex、keyIndex、weight、sparseIndices、softmaxMax等输入变量的数据类型和数据格式不在支持的范围内。</td>
+            </tr>
+            <tr>
+                <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+                <td>561002</td>
+                <td>tiling阶段校验失败：输入参数的取值、Tensor的shape或可选参数的传入情况不符合约束要求（详见参数说明）。</td>
             </tr>
             <tr>
                 <td>ACLNN_ERR_RUNTIME_ERROR</td>
