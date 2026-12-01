@@ -322,6 +322,33 @@ ge::graphStatus ApplyRotaryPosEmbRegbaseTilingBaseClass::CheckShape()
         OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "key(output)", dimNumStr.c_str(), "3D or 4D");
         return ge::GRAPH_FAILED;
     }
+    if (layout_ == ApplyRotaryPosEmbLayout::TND) {
+        if (qShape_.GetDimNum() != DIM_NUM_TND || kShape_.GetDimNum() != DIM_NUM_TND ||
+            cosShape_.GetDimNum() != DIM_NUM_TND || sinShape_.GetDimNum() != DIM_NUM_TND ||
+            qOutShape_.GetDimNum() != DIM_NUM_TND || kOutShape_.GetDimNum() != DIM_NUM_TND) {
+            std::string shapeMsg = ToString(qShape_) + ", " + ToString(kShape_) + ", " + ToString(cosShape_) + ", " +
+                                   ToString(sinShape_) + ", " + ToString(qOutShape_) + " and " + ToString(kOutShape_);
+            std::string reasonMsg = "The shape dims of input query, key, cos, sin and output query, key should be " +
+                                    std::to_string(DIM_NUM_TND) + "D when the attr layout is 4 (TND)";
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(),
+                                                   "query, key, cos, sin, query(output) and key(output)",
+                                                   shapeMsg.c_str(), reasonMsg.c_str());
+            return ge::GRAPH_FAILED;
+        }
+    } else {
+        if (qShape_.GetDimNum() != DIM_NUM || kShape_.GetDimNum() != DIM_NUM || cosShape_.GetDimNum() != DIM_NUM ||
+            sinShape_.GetDimNum() != DIM_NUM || qOutShape_.GetDimNum() != DIM_NUM ||
+            kOutShape_.GetDimNum() != DIM_NUM) {
+            std::string shapeMsg = ToString(qShape_) + ", " + ToString(kShape_) + ", " + ToString(cosShape_) + ", " +
+                                   ToString(sinShape_) + ", " + ToString(qOutShape_) + " and " + ToString(kOutShape_);
+            std::string reasonMsg = "The shape dims of input query, key, cos, sin and output query, key should be " +
+                                    std::to_string(DIM_NUM) + "D when the attr layout is not 4 (TND)";
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(),
+                                                   "query, key, cos, sin, query(output) and key(output)",
+                                                   shapeMsg.c_str(), reasonMsg.c_str());
+            return ge::GRAPH_FAILED;
+        }
+    }
 
     return CheckShapeRelation();
 }
@@ -462,6 +489,16 @@ ge::graphStatus ApplyRotaryPosEmbRegbaseTilingBaseClass::GetShapeAttrsInfo()
     dtype_ = qDataType_;
     ConvertRotaryMode();
     SetBsnd();
+    // partial rope 时 cos/sin 的旋转长度必须能被 dSplitCoef_ 整除且非退化，
+    // 否则 dAlign_/baseBufferSize 为 0，后续 tiling 分块会触发整数除零（SIGFPE）
+    if (isPartialRope_ && (reald_ % dSplitCoef_ != 0 || reald_ / dSplitCoef_ < 1)) {
+        std::string cosShapeStr = ToString(cosShape_);
+        std::string reasonMsg = "The D axis of input cos should be divisible by " + std::to_string(dSplitCoef_) +
+                                " and no less than " + std::to_string(dSplitCoef_) + " when the attr rotary_mode is " +
+                                rotaryModeStr_ + " and the D axis of input cos is less than the D axis of input query";
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "cos", cosShapeStr.c_str(), reasonMsg.c_str());
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 } // namespace optiling

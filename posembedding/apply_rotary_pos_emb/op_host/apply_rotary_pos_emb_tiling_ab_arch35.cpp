@@ -76,6 +76,10 @@ ge::graphStatus ApplyRotaryPosEmbTilingAB::DoOpTiling()
 
     int64_t total_n = qn_ + kn_;
     int64_t baseBufferSize = dAlign_ * typeSize;
+    if (baseBufferSize <= 0) {
+        OP_LOGE(context_->GetNodeName(), "baseBufferSize can't be 0.");
+        return ge::GRAPH_FAILED;
+    }
     int64_t qkUbSize = aicoreParams_.ubSize / CONST_TWO / DB_FLAG;
     int64_t baseBlockInUb = Ops::Base::FloorAlign(qkUbSize, blockSize_) / baseBufferSize;
     OP_CHECK_IF(baseBlockInUb < 2, OP_LOGE(context_->GetNodeName(), "ubSize can't load 8 d size, d = %ld.", d_),

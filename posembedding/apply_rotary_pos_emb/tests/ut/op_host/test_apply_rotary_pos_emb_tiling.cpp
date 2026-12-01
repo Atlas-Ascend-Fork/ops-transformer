@@ -1804,23 +1804,24 @@ TEST_F(ApplyRotaryPosEmbTiling, arpe_fp16_small_BNSD_Ascend950)
 TEST_F(ApplyRotaryPosEmbTiling, arpe_fp32_compute_ab_BNSD_Ascend950)
 {
     optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
-    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
-                                              {
-                                                  // input info
-                                                  {{{1024, 20, 128}, {1024, 20, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
-                                                  {{{1024, 20, 128}, {1024, 20, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
-                                                  {{{1024, 1, 128}, {1024, 1, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
-                                                  {{{1024, 1, 128}, {1024, 1, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
-                                              },
-                                              {
-                                                  // output info
-                                                  {{{1024, 20, 128}, {1024, 20, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
-                                                  {{{1024, 20, 128}, {1024, 20, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
-                                              },
-                                              {// attr
-                                               {"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
-                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
-                                              &compileInfo, "Ascend950", 40, 196608);
+    gert::TilingContextPara tilingContextPara(
+        "ApplyRotaryPosEmb",
+        {
+            // input info
+            {{{1024, 20, 1, 128}, {1024, 20, 1, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1024, 20, 1, 128}, {1024, 20, 1, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1024, 1, 1, 128}, {1024, 1, 1, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1024, 1, 1, 128}, {1024, 1, 1, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            // output info
+            {{{1024, 20, 1, 128}, {1024, 20, 1, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1024, 20, 1, 128}, {1024, 20, 1, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {// attr
+         {"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+         {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+        &compileInfo, "Ascend950", 40, 196608);
     uint64_t expectTilingKey = 20010;
     std::vector<size_t> expectWorkspaces = {optiling::DEFAULT_WORKSPACE_SIZE};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, "", expectWorkspaces);
@@ -1829,23 +1830,24 @@ TEST_F(ApplyRotaryPosEmbTiling, arpe_fp32_compute_ab_BNSD_Ascend950)
 TEST_F(ApplyRotaryPosEmbTiling, arpe_bf16_compute_ab_cast_BNSD_Ascend950)
 {
     optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
-    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
-                                              {
-                                                  // input info
-                                                  {{{4096, 16, 128}, {4096, 16, 128}}, ge::DT_BF16, ge::FORMAT_ND},
-                                                  {{{4096, 16, 128}, {4096, 16, 128}}, ge::DT_BF16, ge::FORMAT_ND},
-                                                  {{{4096, 1, 128}, {4096, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
-                                                  {{{4096, 1, 128}, {4096, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
-                                              },
-                                              {
-                                                  // output info
-                                                  {{{4096, 16, 128}, {4096, 16, 128}}, ge::DT_BF16, ge::FORMAT_ND},
-                                                  {{{4096, 16, 128}, {4096, 16, 128}}, ge::DT_BF16, ge::FORMAT_ND},
-                                              },
-                                              {// attr
-                                               {"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
-                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
-                                              &compileInfo, "Ascend950", 40, 196608);
+    gert::TilingContextPara tilingContextPara(
+        "ApplyRotaryPosEmb",
+        {
+            // input info
+            {{{4096, 16, 1, 128}, {4096, 16, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{4096, 16, 1, 128}, {4096, 16, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{4096, 1, 1, 128}, {4096, 1, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{4096, 1, 1, 128}, {4096, 1, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
+        },
+        {
+            // output info
+            {{{4096, 16, 1, 128}, {4096, 16, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{4096, 16, 1, 128}, {4096, 16, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
+        },
+        {// attr
+         {"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+         {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+        &compileInfo, "Ascend950", 40, 196608);
     uint64_t expectTilingKey = 20010;
     std::vector<size_t> expectWorkspaces = {optiling::DEFAULT_WORKSPACE_SIZE};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, "", expectWorkspaces);
@@ -1891,6 +1893,75 @@ TEST_F(ApplyRotaryPosEmbTiling, arpe_fp16_kd_not_equal_qd_fail)
                                                   // output info
                                                   {{{24, 1, 11, 64}, {24, 1, 11, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
                                                   {{{24, 1, 1, 32}, {24, 1, 1, 32}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {// attr
+                                               {"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(ApplyRotaryPosEmbTiling, arpe_fp16_tnd_4d_fail)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  // input info
+                                                  {{{4, 1, 2, 64}, {4, 1, 2, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{4, 1, 2, 64}, {4, 1, 2, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{4, 1, 1, 64}, {4, 1, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{4, 1, 1, 64}, {4, 1, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  // output info
+                                                  {{{4, 1, 2, 64}, {4, 1, 2, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{4, 1, 2, 64}, {4, 1, 2, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {// attr
+                                               {"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(ApplyRotaryPosEmbTiling, arpe_fp16_bnsd_3d_fail)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  // input info
+                                                  {{{1024, 20, 128}, {1024, 20, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{1024, 20, 128}, {1024, 20, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{1024, 1, 128}, {1024, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{1024, 1, 128}, {1024, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  // output info
+                                                  {{{1024, 20, 128}, {1024, 20, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{1024, 20, 128}, {1024, 20, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {// attr
+                                               {"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(ApplyRotaryPosEmbTiling, arpe_fp16_cos_lastdim_degenerate_fail)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  // input info
+                                                  {{{2, 16, 8, 64}, {2, 16, 8, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{2, 16, 1, 64}, {2, 16, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{2, 16, 1, 1}, {2, 16, 1, 1}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{2, 16, 1, 1}, {2, 16, 1, 1}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  // output info
+                                                  {{{2, 16, 8, 64}, {2, 16, 8, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{2, 16, 1, 64}, {2, 16, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
                                               },
                                               {// attr
                                                {"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
