@@ -237,14 +237,12 @@ __aicore__ inline void KernelMoeTokenUnpermute<T1, T2, T3, PROBS>::CalPartOutTok
         this->token_tensor0 = this->outque.template AllocTensor<T1>();
     }
     int64_t end_token = start_token + this->top_k;
-    bool needCopyIn = false;
     float prob_value = 0;
     T2 acl_token_idx = this->indicesLocal.GetValue(start_token);
+    bool needCopyIn = acl_token_idx >= 0 && acl_token_idx < this->num_out_tokens;
     if constexpr (PROBS) {
         prob_value = this->probs_tensor.GetValue(start_token);
-        needCopyIn = acl_token_idx < this->num_out_tokens && prob_value != 0;
-    } else {
-        needCopyIn = acl_token_idx < this->num_out_tokens;
+        needCopyIn = needCopyIn && prob_value != 0;
     }
     // 处理第一个Token数据
     if (needCopyIn) {
@@ -258,11 +256,10 @@ __aicore__ inline void KernelMoeTokenUnpermute<T1, T2, T3, PROBS>::CalPartOutTok
     // 处理剩余的Token数据
     for (int64_t token_index = start_token + 1; token_index < end_token; ++token_index) {
         acl_token_idx = this->indicesLocal.GetValue(token_index);
+        needCopyIn = acl_token_idx >= 0 && acl_token_idx < this->num_out_tokens;
         if constexpr (PROBS) {
             prob_value = this->probs_tensor.GetValue(token_index);
-            needCopyIn = acl_token_idx < this->num_out_tokens && prob_value != 0;
-        } else {
-            needCopyIn = acl_token_idx < this->num_out_tokens;
+            needCopyIn = needCopyIn && prob_value != 0;
         }
         if (needCopyIn) {
             CopyTokenIn(acl_token_idx, h_index, h_length);

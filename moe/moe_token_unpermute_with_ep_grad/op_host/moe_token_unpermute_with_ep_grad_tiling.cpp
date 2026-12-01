@@ -564,7 +564,16 @@ static ge::graphStatus SetTilingForTiling4MoeTokenUnpermuteWithEpGrad(gert::Tili
                                                      "The dim number of sort_indices should be 1.");
             return ge::GRAPH_FAILED;
         }
-        topK = (probShape == nullptr) ? topK : probShape->GetStorageShape().GetDim(DIM_1);
+        if (probShape != nullptr) {
+            const auto& probs = probShape->GetStorageShape();
+            OP_CHECK_IF(probs.GetDimNum() != DIM_NUM_TWO, OP_LOGE(context->GetNodeName(), "probs must be a 2D tensor."),
+                        return ge::GRAPH_FAILED);
+            const int64_t probsRows = probs.GetDim(DIM_0);
+            if (probsRows != tokensNum) {
+                OP_LOGW(context->GetNodeName(), "probs has %ld rows, expected %ld rows.", probsRows, tokensNum);
+            }
+            topK = probs.GetDim(DIM_1);
+        }
         totalNum = rowMap->GetStorageShape().GetDim(DIM_0);
         if (topK > 0 &&
             (tokensNum < 0 || tokensNum > std::numeric_limits<int64_t>::max() / topK || totalNum != tokensNum * topK)) {

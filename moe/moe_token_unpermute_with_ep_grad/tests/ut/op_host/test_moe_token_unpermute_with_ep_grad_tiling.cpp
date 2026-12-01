@@ -781,6 +781,7 @@ struct EpShapeCase {
     int64_t outputHidden = 64;
     int64_t probsOutputK = 3;
     bool success = true;
+    int64_t probsRows = 10;
 };
 
 void CheckEpShapeCase(const EpShapeCase& test, bool hasProbs, const string& soc)
@@ -791,9 +792,9 @@ void CheckEpShapeCase(const EpShapeCase& test, bool hasProbs, const string& soc)
     gert::StorageShape grad = {{10, 64}, {10, 64}};
     gert::StorageShape indices = {{30}, {30}};
     gert::StorageShape tokens = {{test.inputRows, 64}, {test.inputRows, 64}};
-    gert::StorageShape probs = {{10, 3}, {10, 3}};
+    gert::StorageShape probs = {{test.probsRows, 3}, {test.probsRows, 3}};
     gert::StorageShape out = {{test.outputRows, test.outputHidden}, {test.outputRows, test.outputHidden}};
-    gert::StorageShape probOut = {{10, test.probsOutputK}, {10, test.probsOutputK}};
+    gert::StorageShape probOut = {{test.probsRows, test.probsOutputK}, {test.probsRows, test.probsOutputK}};
     vector<gert::TilingContextPara::TensorDescription> inputs = {{grad, ge::DT_FLOAT16, ge::FORMAT_ND},
                                                                  {indices, ge::DT_INT32, ge::FORMAT_ND},
                                                                  {tokens, ge::DT_FLOAT16, ge::FORMAT_ND}};
@@ -852,5 +853,14 @@ TEST_F(MoeTokenUnpermuteWithEpGradTiling, effective_topk_compatibility)
             }
         }
         CheckEpShapeCase({"probs_output_mismatch", 12, 12, {5, 17}, 3, 64, 2, false}, true, soc);
+    }
+}
+
+TEST_F(MoeTokenUnpermuteWithEpGradTiling, probs_rows_compatibility)
+{
+    for (const string soc : {"Ascend910B", "Ascend910_93"}) {
+        for (const int64_t rows : {9, 10, 11}) {
+            CheckEpShapeCase({"probs_rows", 30, 30, {0, 30}, 3, 64, 3, true, rows}, true, soc);
+        }
     }
 }
