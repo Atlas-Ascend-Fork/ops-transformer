@@ -22,6 +22,13 @@ constexpr uint16_t AIV_SUB_BLOCK_FLAG_OFFSET = 16;
 constexpr uint16_t GRAD_H_RES_FIX_TO_MTE2_FLAG_BASE = 0;
 constexpr uint16_t GRAD_H_RES_MTE2_TO_FIX_FLAG_BASE = 2;
 
+#if (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
+#define MHC_POST_BACKWARD_AIV_PER_AIC 1U
+#else
+#define MHC_POST_BACKWARD_AIV_PER_AIC 2U
+#endif
+constexpr uint16_t MHC_POST_BACKWARD_TWO_AIV_PER_AIC = 2U;
+
 struct MhcPostBackwardCubeParams {
     uint32_t headCount, hiddenSize, mergeBatch, l1TileK, l0TileK;
     uint32_t inputL1Offsets[2], gradYL1Offsets[2];
@@ -96,8 +103,10 @@ public:
         constexpr bool segmented = SEGMENTED;
         if (USE_RESULT_WORKSPACE && processedGroupCount_ >= 2) {
             CrossCoreWaitFlag<4, PIPE_FIX>(GRAD_H_RES_MTE2_TO_FIX_FLAG_BASE + l0cPingPongIndex);
-            CrossCoreWaitFlag<4, PIPE_FIX>(GRAD_H_RES_MTE2_TO_FIX_FLAG_BASE + AIV_SUB_BLOCK_FLAG_OFFSET +
-                                           l0cPingPongIndex);
+            if constexpr (MHC_POST_BACKWARD_AIV_PER_AIC == MHC_POST_BACKWARD_TWO_AIV_PER_AIC) {
+                CrossCoreWaitFlag<4, PIPE_FIX>(GRAD_H_RES_MTE2_TO_FIX_FLAG_BASE + AIV_SUB_BLOCK_FLAG_OFFSET +
+                                               l0cPingPongIndex);
+            }
         }
         WaitFlag<HardEvent::FIX_M>(eventIdFixToM_[l0cPingPongIndex]);
         uint32_t partStart = 0;
@@ -122,8 +131,10 @@ public:
             }
 
             CrossCoreWaitFlag<4, PIPE_MTE1>(GRAD_Y_MTE3_TO_MTE1_FLAG_BASE + l1PingPongIndex);
-            CrossCoreWaitFlag<4, PIPE_MTE1>(GRAD_Y_MTE3_TO_MTE1_FLAG_BASE + AIV_SUB_BLOCK_FLAG_OFFSET +
-                                            l1PingPongIndex);
+            if constexpr (MHC_POST_BACKWARD_AIV_PER_AIC == MHC_POST_BACKWARD_TWO_AIV_PER_AIC) {
+                CrossCoreWaitFlag<4, PIPE_MTE1>(GRAD_Y_MTE3_TO_MTE1_FLAG_BASE + AIV_SUB_BLOCK_FLAG_OFFSET +
+                                                l1PingPongIndex);
+            }
 
             const uint32_t stepK =
                 SEGMENTED ? Min(cubeParams_.l0TileK, cubeParams_.kPartitionSize) : cubeParams_.l0TileK;
@@ -142,8 +153,10 @@ public:
                 if (b + stepK >= realK) {
                     SetFlag<HardEvent::MTE1_MTE2>(eventIdMte1ToMte2_[l1PingPongIndex]);
                     CrossCoreSetFlag<4, PIPE_MTE1>(GRAD_Y_MTE1_TO_MTE3_FLAG_BASE + l1PingPongIndex);
-                    CrossCoreSetFlag<4, PIPE_MTE1>(GRAD_Y_MTE1_TO_MTE3_FLAG_BASE + AIV_SUB_BLOCK_FLAG_OFFSET +
-                                                   l1PingPongIndex);
+                    if constexpr (MHC_POST_BACKWARD_AIV_PER_AIC == MHC_POST_BACKWARD_TWO_AIV_PER_AIC) {
+                        CrossCoreSetFlag<4, PIPE_MTE1>(GRAD_Y_MTE1_TO_MTE3_FLAG_BASE + AIV_SUB_BLOCK_FLAG_OFFSET +
+                                                       l1PingPongIndex);
+                    }
                 }
 
                 SetFlag<HardEvent::MTE1_M>(eventIdMte1ToM_[l0PingPongIndex]);
@@ -191,8 +204,10 @@ public:
 
         if constexpr (USE_RESULT_WORKSPACE) {
             CrossCoreSetFlag<4, PIPE_FIX>(GRAD_H_RES_FIX_TO_MTE2_FLAG_BASE + l0cPingPongIndex);
-            CrossCoreSetFlag<4, PIPE_FIX>(GRAD_H_RES_FIX_TO_MTE2_FLAG_BASE + AIV_SUB_BLOCK_FLAG_OFFSET +
-                                          l0cPingPongIndex);
+            if constexpr (MHC_POST_BACKWARD_AIV_PER_AIC == MHC_POST_BACKWARD_TWO_AIV_PER_AIC) {
+                CrossCoreSetFlag<4, PIPE_FIX>(GRAD_H_RES_FIX_TO_MTE2_FLAG_BASE + AIV_SUB_BLOCK_FLAG_OFFSET +
+                                              l0cPingPongIndex);
+            }
         } else if constexpr (!SEGMENTED) {
             SetFlag<HardEvent::M_FIX>(eventIdMToFix_[l0cPingPongIndex]);
             WaitFlag<HardEvent::M_FIX>(eventIdMToFix_[l0cPingPongIndex]);

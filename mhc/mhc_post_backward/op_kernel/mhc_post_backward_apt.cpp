@@ -28,7 +28,11 @@ __global__ __aicore__ void mhc_post_backward(GM_ADDR gradOutput, GM_ADDR x, GM_A
                                              GM_ADDR gradX, GM_ADDR gradHRes, GM_ADDR gradHOut, GM_ADDR gradHPost,
                                              GM_ADDR workspace, GM_ADDR tiling)
 {
+#if (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
+#else
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
+#endif
     REGISTER_TILING_DEFAULT(MhcPostBackwardTilingDataArch35);
     REGISTER_TILING_FOR_TILINGKEY(MHC_POST_BACKWARD_MERGE_BATCH_KEY_PATTERN, MhcPostBackwardOptimizedTilingDataArch35);
     TPipe pipe;

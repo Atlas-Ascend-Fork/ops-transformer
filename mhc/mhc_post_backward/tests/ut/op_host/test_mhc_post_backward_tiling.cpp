@@ -388,7 +388,8 @@ TEST_P(MhcPostBackwardMergeBatchTilingTest, case_large_batch_supported_dimension
     }
 }
 
-// Ascend950 uses merge-batch (key 5); Ascend960DT/PR keep high-level Matmul (key 4).
+// Ascend950 and Ascend960DT/PR both dispatch to merge-batch (key 5); MIX raster is
+// MIX_AIC_1_2 on 3510 and MIX_AIC_1_1 on 9201/9202.
 INSTANTIATE_TEST_SUITE_P(PlatformDispatch, MhcPostBackwardMergeBatchTilingTest,
-                         testing::Values(MhcPostBackwardDispatchCase{"3510", 5}, MhcPostBackwardDispatchCase{"9201", 4},
-                                         MhcPostBackwardDispatchCase{"9202", 4}));
+                         testing::Values(MhcPostBackwardDispatchCase{"3510", 5}, MhcPostBackwardDispatchCase{"9201", 5},
+                                         MhcPostBackwardDispatchCase{"9202", 5}));

@@ -56,7 +56,7 @@ public:
         coreIndex_ = GetBlockIdx();
 
         if ASCEND_IS_AIV {
-            coreIndex_ /= 2;
+            coreIndex_ /= MHC_POST_BACKWARD_AIV_PER_AIC;
         }
         const uint32_t groupsPerCore = batchGroupCount_ / tilingData_->usedAic;
         const uint32_t remainingGroups = batchGroupCount_ % tilingData_->usedAic;
@@ -111,8 +111,10 @@ public:
             if constexpr (USE_RESULT_WORKSPACE) {
                 for (uint32_t bufferIndex = 0; bufferIndex < Min(2, taskCount_); ++bufferIndex) {
                     CrossCoreWaitFlag<4, PIPE_FIX>(GRAD_H_RES_MTE2_TO_FIX_FLAG_BASE + bufferIndex);
-                    CrossCoreWaitFlag<4, PIPE_FIX>(GRAD_H_RES_MTE2_TO_FIX_FLAG_BASE + AIV_SUB_BLOCK_FLAG_OFFSET +
-                                                   bufferIndex);
+                    if constexpr (MHC_POST_BACKWARD_AIV_PER_AIC == MHC_POST_BACKWARD_TWO_AIV_PER_AIC) {
+                        CrossCoreWaitFlag<4, PIPE_FIX>(GRAD_H_RES_MTE2_TO_FIX_FLAG_BASE + AIV_SUB_BLOCK_FLAG_OFFSET +
+                                                       bufferIndex);
+                    }
                 }
             }
         }
@@ -169,10 +171,10 @@ private:
 
     __aicore__ inline void InitVec()
     {
-        batchPerAiv_ = cubeParams_.mergeBatch / 2;
+        batchPerAiv_ = cubeParams_.mergeBatch / MHC_POST_BACKWARD_AIV_PER_AIC;
         tileKCount_ = DivUp(cubeParams_.hiddenSize, cubeParams_.l1TileK);
         vecTaskCount_ = taskCount_ * batchPerAiv_;
-        subBlockIndex_ = GetBlockIdx() % 2;
+        subBlockIndex_ = GetBlockIdx() % MHC_POST_BACKWARD_AIV_PER_AIC;
         vecStartToken_ = firstGroup_ * cubeParams_.mergeBatch + subBlockIndex_ * batchPerAiv_;
 
         gradYL1_ = LocalTensor<T>{TPosition::A1, 0, TOTAL_L1_SIZE / sizeof(T)};

@@ -733,7 +733,8 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeTiling()
     auto platformInfo = context_->GetPlatformInfo();
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     uint32_t coreNum = static_cast<uint32_t>(ascendcPlatform.GetCoreNumAic());
-    usedCores_ = (totalItems_ < (coreNum * 2)) ? totalItems_ : (coreNum * 2);
+    uint32_t aivCoreNum = static_cast<uint32_t>(ascendcPlatform.GetCoreNumAiv());
+    usedCores_ = (totalItems_ < aivCoreNum) ? totalItems_ : aivCoreNum;
     itemsPerCore_ = totalItems_ / usedCores_;
     remainderItems_ = totalItems_ % usedCores_;
     usedAic_ = (totalItems_ < coreNum) ? totalItems_ : coreNum;
@@ -818,6 +819,8 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeOptimizedTiling()
     // ASCEND950 + DAV_3510; any other platform keeps the conservative V1 tile.
     const bool useA5CostModel = platform.GetSocVersion() == platform_ascendc::SocVersion::ASCEND950 &&
                                 platform.GetCurNpuArch() == NpuArch::DAV_3510;
+    const auto npuArch = platform.GetCurNpuArch();
+    const uint32_t aivPerGroup = (npuArch == NpuArch::DAV_9201 || npuArch == NpuArch::DAV_9202) ? 1U : 2U;
     const uint32_t cores = static_cast<uint32_t>(platform.GetCoreNumAic());
     uint64_t l1 = 0, l0a = 0, l0b = 0, l0c = 0;
     platform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, l1);
@@ -831,7 +834,7 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeOptimizedTiling()
     constexpr uint64_t GRAD_H_POST_ACCUMULATOR_ELEMENTS = 128;
     const bool increaseParallelism = totalItems_ <= cores / 2 && (totalItems_ > 1 || D_ >= 4096);
     const uint32_t group = increaseParallelism ? 2 : 16 / n_ / 2 * 2;
-    const uint32_t batchPerAiv = group / 2;
+    const uint32_t batchPerAiv = group / aivPerGroup;
     const uint64_t weights = align(n_ * n_, FLOAT_BLOCK_ELEMENTS) + align(n_, FLOAT_BLOCK_ELEMENTS);
     // Preserve the previous AIC K chunk as the initial control value.
     const uint64_t previousFixedUb = (2 * weights + 2 * n_ * 128) * sizeof(float);
@@ -970,22 +973,23 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::DoOpTiling()
     }
 
     auto platform = platform_ascendc::PlatformAscendC(context_->GetPlatformInfo());
-    const bool isMergeBatchSupportedPlatform = platform.GetSocVersion() == platform_ascendc::SocVersion::ASCEND950 &&
-                                               platform.GetCurNpuArch() == Ops::Base::DAV_3510;
+    const auto npuArch = platform.GetCurNpuArch();
+    const bool isMergeBatchSupportedArch =
+        npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202;
     const uint32_t aicCores = static_cast<uint32_t>(platform.GetCoreNumAic());
     // Four tokens fill one 16x16 Cube tile for n=4. Enable the fused path once
     // every AIC can receive a group, avoiding per-token high-level Matmul setup.
-    // Only Ascend950 uses merge-batch; Ascend960 keeps the high-level template.
+    // Other platforms retain the original, board-validated dispatch range.
     constexpr uint32_t MERGE_BATCH_TOKENS_PER_GROUP = 4;
-    const uint32_t mergeBatchLowerInclusive =
-        aicCores != 0 ? std::min<uint32_t>(2048, MERGE_BATCH_TOKENS_PER_GROUP * aicCores) : 2048;
+    const uint32_t mergeBatchLowerInclusive = isMergeBatchSupportedArch && aicCores != 0 ?
+                                                  std::min<uint32_t>(2048, MERGE_BATCH_TOKENS_PER_GROUP * aicCores) :
+                                                  2048;
     const uint32_t mergeBatchUpperInclusive = 49152;
     const uint32_t mergeBatchHeadCount = 4;
     const bool mergeBatchDimSupported =
         D_ == 2560 || D_ == 3584 || D_ == 4096 || D_ == 5120 || D_ == 6144 || D_ == 7168;
-    useOptimized_ = isMergeBatchSupportedPlatform && totalItems_ >= mergeBatchLowerInclusive &&
-                    totalItems_ <= mergeBatchUpperInclusive && n_ == mergeBatchHeadCount && mergeBatchDimSupported &&
-                    isHResActive_;
+    useOptimized_ = totalItems_ >= mergeBatchLowerInclusive && totalItems_ <= mergeBatchUpperInclusive &&
+                    n_ == mergeBatchHeadCount && mergeBatchDimSupported && isHResActive_;
     OP_LOGI(context_, "Template dispatch: BS=%u, n=%u, D=%u, hRes=%u, optimized=%u", totalItems_, n_, D_, isHResActive_,
             useOptimized_);
     return useOptimized_ ? ComputeOptimizedTiling() : ComputeTiling();
