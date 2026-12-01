@@ -250,9 +250,6 @@ static aclnnStatus AnalysisAxis(const aclTensor* query, const aclTensor* key, co
             shapeInfo.axes.s1 = qShape[1];
             shapeInfo.axes.s2 = kShape[1];
         }
-        shapeInfo.axes.n2 = kShape[INDEX_2] / dSize;
-        shapeInfo.axes.s1 = qShape[1];
-        shapeInfo.axes.s2 = kShape[1];
         shapeInfo.axes.d = dSize;
         shapeInfo.axes.dV = dSizeV;
         shapeInfo.inputLayout = InputLayout::BSH;
