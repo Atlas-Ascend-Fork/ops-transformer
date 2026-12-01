@@ -24,8 +24,7 @@ namespace optiling {
 static ge::graphStatus BSASelectBlockMaskTilingFunc(gert::TilingContext* context)
 {
     BSASelectBlockMaskTilingBase bsaTiling(context);
-    bsaTiling.DoTiling();
-    return ge::GRAPH_SUCCESS;
+    return bsaTiling.DoTiling();
 }
 
 static ge::graphStatus TilingParseForBSASelectBlockMask(gert::TilingParseContext* context)

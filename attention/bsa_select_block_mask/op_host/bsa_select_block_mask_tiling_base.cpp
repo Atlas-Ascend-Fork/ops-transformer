@@ -118,12 +118,15 @@ bool BSASelectBlockMaskTilingBase::AnalyzeAttrs()
 
     auto actualBlockLenQTensor = context_->GetOptionalInputTensor(ACTUAL_BLOCK_LEN_Q_INPUT_INDEX);
     useActualBlockLenQ =
-        (actualBlockLenQTensor != nullptr && actualBlockLenQTensor->GetShape().GetStorageShape().GetDimNum() != 0) ? 1 :
-                                                                                                                     0;
+        (actualBlockLenQTensor != nullptr && actualBlockLenQTensor->GetShape().GetStorageShape().GetDimNum() != 0 &&
+         actualBlockLenQTensor->GetShape().GetStorageShape().GetShapeSize() > 0) ?
+            1 :
+            0;
 
     auto actualBlockLenKVTensor = context_->GetOptionalInputTensor(ACTUAL_BLOCK_LEN_KV_INPUT_INDEX);
     useActualBlockLenK =
-        (actualBlockLenKVTensor != nullptr && actualBlockLenKVTensor->GetShape().GetStorageShape().GetDimNum() != 0) ?
+        (actualBlockLenKVTensor != nullptr && actualBlockLenKVTensor->GetShape().GetStorageShape().GetDimNum() != 0 &&
+         actualBlockLenKVTensor->GetShape().GetStorageShape().GetShapeSize() > 0) ?
             1 :
             0;
 
@@ -205,15 +208,16 @@ bool BSASelectBlockMaskTilingBase::AnalyzeLayout()
         tilingKeyLayoutQ = LayoutType::LAYOUT_TND;
 
         auto actualSeqLensQTensor = context_->GetOptionalInputTensor(ACTUAL_SEQ_LENS_Q_INPUT_INDEX);
-        if (actualSeqLensQTensor != nullptr && actualSeqLensQTensor->GetShape().GetStorageShape().GetDimNum() != 0) {
-            batchSize = actualSeqLensQTensor->GetShape().GetStorageShape().GetDim(0);
-            auto seqLensQ = actualSeqLensQTensor->GetData<int64_t>();
-            if (batchSize > 0) {
-                maxQSeqlen = static_cast<uint32_t>(seqLensQ[0]);
-                for (uint32_t i = 1; i < batchSize; i++) {
-                    maxQSeqlen = std::max(maxQSeqlen, static_cast<uint32_t>(seqLensQ[i]));
-                }
-            }
+        OP_CHECK_IF(
+            actualSeqLensQTensor == nullptr || actualSeqLensQTensor->GetShape().GetStorageShape().GetDimNum() == 0,
+            OP_LOGE(opName, "actual_seq_lengths is required when qInputLayout is TND."), return false);
+        batchSize = actualSeqLensQTensor->GetShape().GetStorageShape().GetDim(0);
+        auto seqLensQ = actualSeqLensQTensor->GetData<int64_t>();
+        OP_CHECK_IF(seqLensQ == nullptr || batchSize == 0, OP_LOGE(opName, "actual_seq_lengths data is unavailable."),
+                    return false);
+        maxQSeqlen = static_cast<uint32_t>(seqLensQ[0]);
+        for (uint32_t i = 1; i < batchSize; i++) {
+            maxQSeqlen = std::max(maxQSeqlen, static_cast<uint32_t>(seqLensQ[i]));
         }
     } else {
         OP_LOGE(opName, "Unsupported query layout[%s].", queryLayout);
@@ -227,17 +231,16 @@ bool BSASelectBlockMaskTilingBase::AnalyzeLayout()
         tilingKeyLayoutKV = LayoutType::LAYOUT_TND;
         maxKvSeqlen = 0;
         auto actualSeqLensKVTensor = context_->GetOptionalInputTensor(ACTUAL_SEQ_LENS_KV_INPUT_INDEX);
-        if (actualSeqLensKVTensor != nullptr && actualSeqLensKVTensor->GetShape().GetStorageShape().GetDimNum() != 0) {
-            uint32_t kvBatch = actualSeqLensKVTensor->GetShape().GetStorageShape().GetDim(0);
-            auto seqLensKV = actualSeqLensKVTensor->GetData<int64_t>();
-            if (kvBatch > 0) {
-                maxKvSeqlen = static_cast<uint32_t>(seqLensKV[0]);
-                for (uint32_t i = 1; i < kvBatch; i++) {
-                    maxKvSeqlen = std::max(maxKvSeqlen, static_cast<uint32_t>(seqLensKV[i]));
-                }
-            }
-        } else {
-            maxKvSeqlen = keyShape.GetDim(0);
+        OP_CHECK_IF(
+            actualSeqLensKVTensor == nullptr || actualSeqLensKVTensor->GetShape().GetStorageShape().GetDimNum() == 0,
+            OP_LOGE(opName, "actual_seq_lengths_kv is required when kvInputLayout is TND."), return false);
+        uint32_t kvBatch = actualSeqLensKVTensor->GetShape().GetStorageShape().GetDim(0);
+        auto seqLensKV = actualSeqLensKVTensor->GetData<int64_t>();
+        OP_CHECK_IF(seqLensKV == nullptr || kvBatch == 0, OP_LOGE(opName, "actual_seq_lengths_kv data is unavailable."),
+                    return false);
+        maxKvSeqlen = static_cast<uint32_t>(seqLensKV[0]);
+        for (uint32_t i = 1; i < kvBatch; i++) {
+            maxKvSeqlen = std::max(maxKvSeqlen, static_cast<uint32_t>(seqLensKV[i]));
         }
     } else {
         OP_LOGE(opName, "Unsupported kv layout[%s].", kvLayout);
@@ -286,16 +289,126 @@ bool BSASelectBlockMaskTilingBase::CrossShapeVerify()
 {
     auto& queryShape = context_->GetInputShape(QUERY_INPUT_INDEX)->GetStorageShape();
     auto& keyShape = context_->GetInputShape(KEY_INPUT_INDEX)->GetStorageShape();
+    auto& maskShape = context_->GetOutputShape(MASK_OUTPUT_INDEX)->GetStorageShape();
 
     if (tilingKeyLayoutQ == LayoutType::LAYOUT_BNSD) {
         OP_CHECK_IF(keyShape.GetDim(0) != static_cast<int64_t>(batchSize),
                     OP_LOGE(opName, "B mismatch between query[%u] and key[%ld].", batchSize, keyShape.GetDim(0)),
                     return false);
-        OP_CHECK_IF(
-            keyShape.GetDim(1) != static_cast<int64_t>(numHeads),
-            OP_LOGE(opName, "N mismatch (GQA not supported): query N[%u] vs key N[%ld].", numHeads, keyShape.GetDim(1)),
-            return false);
     }
+    OP_CHECK_IF(
+        keyShape.GetDim(1) != static_cast<int64_t>(numHeads),
+        OP_LOGE(opName, "N mismatch (GQA not supported): query N[%u] vs key N[%ld].", numHeads, keyShape.GetDim(1)),
+        return false);
+
+    // 出参总容量不得小于内核写出量, 偏小会越出声明缓冲; 仅校验总量, 偏大声明放行
+    uint32_t expectedX = usePostBlockShape ? postXBlocks : xBlocks;
+    uint32_t expectedY = usePostBlockShape ? postYBlocks : yBlocks;
+    uint64_t requiredElems = static_cast<uint64_t>(batchSize) * numHeads * expectedX * expectedY;
+    int64_t declaredElems = maskShape.GetShapeSize();
+    OP_CHECK_IF(declaredElems >= 0 && static_cast<uint64_t>(declaredElems) < requiredElems,
+                OP_LOGE(opName,
+                        "blockSparseMaskOut element count[%ld] is smaller than required[%lu]; output must cover "
+                        "[B, N, Xblocks, Yblocks] grid per doc.",
+                        declaredElems, requiredElems),
+                return false);
+
+    // actual_seq_lengths/actual_seq_lengths_kv取值范围与actual_block_len元素数量校验,
+    // 防止kernel按非法长度/下标越界读GM; kernel按batchIdx<batchSize逐元素读长度表,
+    // 故已提供的长度表必须为1维且元素个数等于batchSize
+    auto verifySeqLensRange = [&](uint32_t inputIndex, LayoutType layout, int64_t seqLimit,
+                                  const char* inputName) -> bool {
+        auto seqLensTensor = context_->GetOptionalInputTensor(inputIndex);
+        if (seqLensTensor == nullptr || seqLensTensor->GetShape().GetStorageShape().GetDimNum() == 0) {
+            return true;
+        }
+        const int64_t* seqLensData = seqLensTensor->GetData<int64_t>();
+        int64_t seqLensCount = seqLensTensor->GetShape().GetStorageShape().GetShapeSize();
+        OP_CHECK_IF(seqLensData == nullptr || seqLensCount <= 0,
+                    OP_LOGE(opName, "%s data or shape is unavailable.", inputName), return false);
+        OP_CHECK_IF(seqLensTensor->GetShape().GetStorageShape().GetDimNum() != 1,
+                    OP_LOGE(opName, "%s rank must be 1.", inputName), return false);
+        OP_CHECK_IF(
+            seqLensCount != static_cast<int64_t>(batchSize),
+            OP_LOGE(opName, "%s element count[%ld] must equal batch size[%u].", inputName, seqLensCount, batchSize),
+            return false);
+        int64_t seqLensSum = 0;
+        for (int64_t i = 0; i < seqLensCount; ++i) {
+            OP_CHECK_IF(
+                seqLensData[i] < 0 || seqLensData[i] > seqLimit,
+                OP_LOGE(opName, "%s[%ld]=%ld is out of range [0, %ld].", inputName, i, seqLensData[i], seqLimit),
+                return false);
+            seqLensSum += seqLensData[i];
+        }
+        if (layout == LayoutType::LAYOUT_TND) {
+            OP_CHECK_IF(seqLensSum > seqLimit,
+                        OP_LOGE(opName, "%s sum[%ld] exceeds total length[%ld] in TND layout.", inputName, seqLensSum,
+                                seqLimit),
+                        return false);
+        }
+        return true;
+    };
+    OP_CHECK_IF(
+        !verifySeqLensRange(ACTUAL_SEQ_LENS_Q_INPUT_INDEX, tilingKeyLayoutQ,
+                            tilingKeyLayoutQ == LayoutType::LAYOUT_BNSD ? queryShape.GetDim(2) : queryShape.GetDim(0),
+                            "actual_seq_lengths") ||
+            !verifySeqLensRange(ACTUAL_SEQ_LENS_KV_INPUT_INDEX, tilingKeyLayoutKV,
+                                tilingKeyLayoutKV == LayoutType::LAYOUT_BNSD ? keyShape.GetDim(2) : keyShape.GetDim(0),
+                                "actual_seq_lengths_kv"),
+        OP_LOGE(opName, "actual_seq_lengths is out of range."), return false);
+
+    auto verifyActualBlockLenCount =
+        [&](bool enabled, uint32_t inputIndex, uint32_t seqLenInputIndex, bool useActualSeqLen, LayoutType layout,
+            uint64_t blockSize, uint32_t maxBlocks, const char* inputName, const char* seqLenInputName) -> bool {
+        if (!enabled) {
+            return true;
+        }
+        auto actualBlockLenTensor = context_->GetOptionalInputTensor(inputIndex);
+        if (actualBlockLenTensor == nullptr) {
+            OP_LOGE(opName, "%s is enabled but its input tensor is null.", inputName);
+            return false;
+        }
+
+        uint64_t requiredCount = static_cast<uint64_t>(batchSize) * maxBlocks;
+        if (layout == LayoutType::LAYOUT_TND && useActualSeqLen) {
+            auto seqLenTensor = context_->GetOptionalInputTensor(seqLenInputIndex);
+            if (seqLenTensor == nullptr) {
+                OP_LOGE(opName, "%s is required to calculate %s element count.", seqLenInputName, inputName);
+                return false;
+            }
+            const auto& seqLenShape = seqLenTensor->GetShape().GetStorageShape();
+            const int64_t seqLenCount = seqLenShape.GetShapeSize();
+            const int64_t* seqLenData = seqLenTensor->GetData<int64_t>();
+            if (seqLenCount < 0 || seqLenData == nullptr) {
+                OP_LOGE(opName, "%s data or shape is unavailable.", seqLenInputName);
+                return false;
+            }
+            requiredCount = 0;
+            for (int64_t i = 0; i < seqLenCount; ++i) {
+                if (seqLenData[i] < 0) {
+                    OP_LOGE(opName, "%s[%ld] must be non-negative, got[%ld].", seqLenInputName, i, seqLenData[i]);
+                    return false;
+                }
+                requiredCount += BSACeilDivision(static_cast<uint64_t>(seqLenData[i]), blockSize);
+            }
+        }
+
+        const int64_t actualCount = actualBlockLenTensor->GetShape().GetStorageShape().GetShapeSize();
+        // 仅拒绝偏小: 短数组会被 kernel 越界读; 偏大放行, kernel 只读前 requiredCount 个元素
+        OP_CHECK_IF(actualCount < 0 || static_cast<uint64_t>(actualCount) < requiredCount,
+                    OP_LOGE(opName, "%s element count[%ld] is smaller than required block count[%lu].", inputName,
+                            actualCount, requiredCount),
+                    return false);
+        return true;
+    };
+
+    OP_CHECK_IF(!verifyActualBlockLenCount(useActualBlockLenQ, ACTUAL_BLOCK_LEN_Q_INPUT_INDEX,
+                                           ACTUAL_SEQ_LENS_Q_INPUT_INDEX, useActualSeqLenQ, tilingKeyLayoutQ,
+                                           blockShapeX, xBlocks, "actual_block_len_query", "actual_seq_lengths") ||
+                    !verifyActualBlockLenCount(useActualBlockLenK, ACTUAL_BLOCK_LEN_KV_INPUT_INDEX,
+                                               ACTUAL_SEQ_LENS_KV_INPUT_INDEX, useActualSeqLenK, tilingKeyLayoutKV,
+                                               blockShapeY, yBlocks, "actual_block_len_key", "actual_seq_lengths_kv"),
+                OP_LOGE(opName, "actual block length element count is invalid."), return false);
 
     return true;
 }
