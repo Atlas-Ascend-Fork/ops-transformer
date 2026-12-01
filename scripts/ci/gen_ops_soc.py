@@ -194,7 +194,6 @@ def grouped_back(gen_path, soc, group_size, dsl_ops=()):
     sh_files = get_sh_files(gen_path) if os.path.isdir(gen_path) else []
     op_counts = count_opnames(sh_files)
     dsl_ops = set(dsl_ops)
-    remaining_dsl_ops = dsl_ops.copy()
     dsl_groups = dsl_group_op_dict.get(soc, {})
     asc_groups = group_op_dict.get(soc, {})
 
@@ -209,7 +208,6 @@ def grouped_back(gen_path, soc, group_size, dsl_ops=()):
         if op_name.endswith(("_a2", "_a3", "_apt")):
             op_name_real = op_name.rsplit("_", 1)[0]
 
-        remaining_dsl_ops.discard(op_name_real)
         if op_name_real in black_list:
             continue
         if op_name_real in op_level_list:
@@ -227,11 +225,9 @@ def grouped_back(gen_path, soc, group_size, dsl_ops=()):
                 added_op_levels.add(op_name_real)
                 special_task_parts_barrier.append(str(op_name_real))
             continue
-        if op_name_real in dsl_ops and (
-            op_name_real in asc_groups or op_name_real in dsl_groups
-        ):
-            # An ASC task owns this name; only split ASC if it has its own count.
-            count = min(count, asc_groups.get(op_name_real, 1))
+        if op_name_real in dsl_ops and op_name_real in asc_groups:
+            # Only an ASC group limit can cap the ASC tasks.
+            count = min(count, asc_groups[op_name_real])
         if count >= group_size:
             for i in range(group_size):
                 row_string = f"{op_name_real},{group_size}-{i}"
@@ -255,15 +251,21 @@ def grouped_back(gen_path, soc, group_size, dsl_ops=()):
         special_task_barrier = ",".join(special_task_parts_barrier)
         result[current_group_index].append(special_task_barrier)
 
-    for op_name in sorted(remaining_dsl_ops.difference(black_list)):
+    if not dsl_ops:
+        return result
+
+    # Internal backend markers travel through the existing operator-list argument.
+    asc_batches = [["__asc_device__", *batch] for batch in result if batch]
+    dsl_batches: list[list[str]] = [[] for _ in range(group_size)]
+    current_group_index = 0
+    for op_name in sorted(dsl_ops.difference(black_list)):
         count = min(dsl_groups.get(op_name, 1), group_size)
         for index in range(count):
             group = (current_group_index + index) % group_size
-            task = f"{op_name},{count}-{index}" if count > 1 else op_name
-            result[group].append(task)
+            dsl_batches[group].append(f"{op_name},{count}-{index}")
         current_group_index = (current_group_index + 1) % group_size
 
-    return result
+    return asc_batches + [["__dsl_device__", *batch] for batch in dsl_batches if batch]
 
 
 # Configure logging
@@ -575,8 +577,6 @@ def get_dsl_ops(repository_path, soc):
             continue
         dirs.remove("op_dsl")
         op_dir = Path(root)
-        # Either build path can own an op for this SoC. The grouping code
-        # filters out DSL ops already covered by ASC entries.
         entry = op_dir / "op_dsl" / "CMakeLists.txt"
         if has_dsl_registration(op_dir):
             ops.add(op_dir.name)

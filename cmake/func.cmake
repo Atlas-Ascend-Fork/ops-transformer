@@ -419,6 +419,9 @@ function(op_add_depend_directory)
 endfunction()
 
 function(add_compile_cmd_target)
+    if(_ci_dsl_device_only)
+        return()
+    endif()
     cmake_parse_arguments(CMD "" "COMPUTE_UNIT" "" ${ARGN})
 
     if(ADD_OPS_COMPILE_OPTION_V2)
@@ -843,6 +846,9 @@ endfunction()
 
 # Build PIC Host archives and publish devices into the existing ASC kernel tree.
 function(enable_cannbotdsl_kernel op_name source_dir)
+    if(_ci_asc_device_only)
+        return()
+    endif()
     # Unit-test targets do not publish DSL Host archives or device resources.
     if(UT_TEST_ALL OR OP_HOST_UT OR OP_API_UT OR OP_KERNEL_UT OR OP_GRAPH_UT)
         return()
@@ -976,40 +982,39 @@ function(enable_cannbotdsl_kernel op_name source_dir)
     endif()
     set(_kernel_groups ungrouped)
     set(_has_explicit_group FALSE)
-    set(_asc_group_owner FALSE)
-    if(ENABLE_OPS_KERNEL AND _dsl_native)
+    if(ENABLE_OPS_KERNEL AND (_dsl_native OR _ci_dsl_device_only))
         list(FIND ASCEND_OP_NAME "${op_name}" _op_index)
         list(LENGTH ASCEND_OP_NAME _op_count)
         math(EXPR _group_index "${_op_index} + 1")
         if(_op_index GREATER_EQUAL 0 AND _group_index LESS _op_count)
             list(GET ASCEND_OP_NAME ${_group_index} _group)
             if(_group MATCHES "^([1-9][0-9]*)-([0-9]+)$")
-                set(_gen "${ASCEND_BINARY_OUT_DIR}/${CANNBOTDSL_COMPUTE_UNIT}/gen")
-                file(GLOB _asc_commands "${_gen}/*-${op_name}-*.sh"
-                    "${_gen}/*-${op_name}_a2-*.sh" "${_gen}/*-${op_name}_a3-*.sh"
-                    "${_gen}/*-${op_name}_apt-*.sh" "${_gen}/*-${op_name}_a6-*.sh")
-                if(_asc_commands)
-                    # The scheduler emits one set of tasks for a name shared
-                    # with ASC. Only its first shard owns the independent DSL build.
-                    if(NOT _group MATCHES "-0$")
+                if(NOT _ci_dsl_device_only)
+                    set(_gen "${ASCEND_BINARY_OUT_DIR}/${CANNBOTDSL_COMPUTE_UNIT}/gen")
+                    file(GLOB _asc_commands "${_gen}/*-${op_name}-*.sh"
+                        "${_gen}/*-${op_name}_a2-*.sh" "${_gen}/*-${op_name}_a3-*.sh"
+                        "${_gen}/*-${op_name}_apt-*.sh" "${_gen}/*-${op_name}_a6-*.sh")
+                    # An unmarked explicit ASC shard has no DSL ownership.
+                    if(_asc_commands)
                         return()
                     endif()
-                    set(_asc_group_owner TRUE)
-                else()
-                    set(_has_explicit_group TRUE)
-                    if(NOT _group STREQUAL "1-0")
-                        if(NOT _prepare_enabled)
-                            message(FATAL_ERROR "DSL Device groups require OpKit group and out_dir support: ${op_name}")
-                        endif()
-                        set(_kernel_groups "${_group}")
+                endif()
+                set(_has_explicit_group TRUE)
+                if(NOT _group STREQUAL "1-0")
+                    if(NOT _prepare_enabled)
+                        message(FATAL_ERROR "DSL Device groups require OpKit group and out_dir support: ${op_name}")
                     endif()
+                    set(_kernel_groups "${_group}")
                 endif()
             endif()
+        endif()
+        if(_ci_dsl_device_only AND NOT _has_explicit_group)
+            message(FATAL_ERROR "DSL Device task requires COUNT-INDEX: ${op_name}")
         endif()
         # The distributed PR entry point may supply only operator names. In
         # that case schedule all configured DSL groups in the current build.
         if(_prepare_enabled AND NOT _has_explicit_group
-            AND (ENABLE_OP_KERNEL OR _asc_group_owner OR "$ENV{CANNBOTDSL_CI_GROUPS}" STREQUAL "1"))
+            AND (ENABLE_OP_KERNEL OR "$ENV{CANNBOTDSL_CI_GROUPS}" STREQUAL "1"))
             set(_group_config "${OPS_ADV_DIR}/scripts/ci/gen_ops_soc.py")
             set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_group_config}")
             get_property(_group_config_json GLOBAL PROPERTY CANNBOTDSL_GROUP_CONFIG)
@@ -1063,8 +1068,12 @@ function(enable_cannbotdsl_kernel op_name source_dir)
         add_custom_target(${_prepare_target} DEPENDS "${_prepare_stamp}")
     endif()
 
+    set(_enable_dsl_host ${ENABLE_OPS_HOST})
+    if(_ci_dsl_device_only)
+        set(_enable_dsl_host FALSE)
+    endif()
     # A build selecting a single Device shard leaves the complete archive to the Host job.
-    if(ENABLE_OPS_HOST AND _dsl_native AND
+    if(_enable_dsl_host AND _dsl_native AND
         (_kernel_groups STREQUAL "ungrouped" OR
          (_prepare_target AND NOT _has_explicit_group AND NOT ENABLE_OP_KERNEL)))
         set(_job "${op_name}_cannbotdsl_native_host")
@@ -1079,7 +1088,7 @@ function(enable_cannbotdsl_kernel op_name source_dir)
         set_property(GLOBAL APPEND PROPERTY CANNBOTDSL_NATIVE_BUILD_TARGETS "${_job}")
         set_property(GLOBAL APPEND PROPERTY CANNBOTDSL_NATIVE_BUILD_STAMPS "${_OPKIT_NATIVE_OUTPUT}.built")
     endif()
-    if(ENABLE_OPS_HOST AND _kernel_groups STREQUAL "ungrouped" AND _dsl_aclnn)
+    if(_enable_dsl_host AND _kernel_groups STREQUAL "ungrouped" AND _dsl_aclnn)
         # ACLNN and Native Host packages have different ABIs and independent caches.
         set(_aclnn_host "${_root}/aclnn/host")
         set(_aclnn_inputs "${_root}/aclnn/inputs.json")
@@ -1232,8 +1241,9 @@ function(add_bin_compile_target)
 
     set(_ops_target_list)
     set(compile_scripts)
-    file(GLOB scripts_list ${GEN_OUT_DIR}/*.sh)
-    list(APPEND compile_scripts ${scripts_list})
+    if(NOT _ci_dsl_device_only)
+        file(GLOB compile_scripts ${GEN_OUT_DIR}/*.sh)
+    endif()
 
     foreach(bin_script ${compile_scripts})
         get_filename_component(bin_file ${bin_script} NAME_WE)

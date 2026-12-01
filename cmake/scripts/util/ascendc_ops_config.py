@@ -15,8 +15,10 @@ import glob
 import json
 import sys
 import argparse
+import re
+from filecmp import cmp
+from pathlib import Path
 from typing import NamedTuple, Dict
-import const_var
 
 
 class OpConfig(NamedTuple):
@@ -27,10 +29,107 @@ class OpConfig(NamedTuple):
     obj_file: str
 
 
+# ASC also uses simplifiedKeyMode 2. OpKit device keys have a SHA-256 suffix.
+DSL_DEVICE_KEY = re.compile(r"[A-Za-z][A-Za-z0-9]*/d=[0-9]+,p=[0-9]+/[0-9a-f]{64}")
+
+
 def load_json(json_file: str):
     with open(json_file, encoding="utf-8") as file:
         json_content = json.load(file)
     return json_content
+
+
+def dsl_keys(row):
+    keys = row.get("simplifiedKey") if isinstance(row, dict) else None
+    if not isinstance(keys, list):
+        return set()
+    return {
+        key for key in keys if isinstance(key, str) and DSL_DEVICE_KEY.fullmatch(key)
+    }
+
+
+def unique_dsl_rows(rows, index):
+    seen = {}
+    unique = []
+    for row in rows:
+        keys = dsl_keys(row)
+        for key in keys & seen.keys():
+            if seen[key] != row:
+                raise ValueError(f"{index}: conflicting DSL device key {key}")
+        if keys and keys <= seen.keys():
+            continue
+        seen.update(dict.fromkeys(keys, row))
+        unique.append(row)
+    return unique
+
+
+def iter_binary_indexes(config_dir):
+    for index in sorted(config_dir.rglob("*.json")):
+        if not index.is_file():
+            continue
+        config = load_json(index)
+        if not isinstance(config, dict):
+            continue
+        groups = {
+            op: group
+            for op, group in config.items()
+            if isinstance(group, dict) and isinstance(group.get("binaryList"), list)
+        }
+        if groups:
+            yield index, config, groups
+
+
+def validate_dsl_shards(kernel_roots, soc):
+    seen = {}
+    for root in map(Path, kernel_roots):
+        config_dir = root / "config" / soc
+        for index, _, groups in iter_binary_indexes(config_dir):
+            scope = index.relative_to(config_dir)
+            for op, group in groups.items():
+                for row in group["binaryList"]:
+                    keys = dsl_keys(row)
+                    if not keys:
+                        continue
+                    paths = [Path(row[field]) for field in ("binPath", "jsonPath")]
+                    for path in paths:
+                        if (
+                            not path.parts
+                            or path.parts[0] != soc
+                            or ".." in path.parts
+                            or not (root / path).is_file()
+                        ):
+                            raise ValueError(f"{index}: invalid DSL resource {path}")
+                    for key in keys:
+                        previous, previous_root = seen.setdefault(
+                            (scope, op, key), (row, root)
+                        )
+                        if previous != row or (
+                            previous_root != root
+                            and any(
+                                not cmp(
+                                    previous_root / path, root / path, shallow=False
+                                )
+                                for path in paths
+                            )
+                        ):
+                            raise ValueError(
+                                f"{index}: conflicting DSL device key {key} from {previous_root}"
+                            )
+
+
+def normalize_dsl_delivery(kernel_root, soc):
+    config_dir = Path(kernel_root) / "config" / soc
+    for index, config, groups in iter_binary_indexes(config_dir):
+        removed = 0
+        for group in groups.values():
+            rows = group["binaryList"]
+            unique = unique_dsl_rows(rows, index)
+            if len(unique) != len(rows):
+                group["binaryList"] = unique
+                removed += len(rows) - len(unique)
+        if removed:
+            index.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+            print(f"{index}: removed {removed} duplicate DSL rows")
 
 
 def get_specified_suffix_file(root_dir, suffix):
@@ -253,6 +352,8 @@ def check_single_op_is_void(root_dir):
 
 
 def write_jsons(out_dir, file_list, config):
+    import const_var
+
     for json_name in file_list:
         json_file = os.path.join(out_dir, json_name)
         with os.fdopen(
@@ -376,11 +477,29 @@ def args_prase():
         help="all operators/normal operators/relocatable operators.",
     )
 
+    parser.add_argument(
+        "--normalize-delivery",
+        action="store_true",
+        help="Deduplicate DSL Device indexes under the staged kernel root.",
+    )
+    parser.add_argument(
+        "--shard-kernel-roots",
+        nargs="*",
+        default=[],
+        help="Validate DSL Device resources against the original shards.",
+    )
     return parser.parse_args()
 
 
 def main():
     args = args_prase()
+    if args.normalize_delivery:
+        try:
+            validate_dsl_shards(args.shard_kernel_roots, args.soc)
+            normalize_dsl_delivery(args.path, args.soc)
+        except ValueError as error:
+            sys.exit(str(error))
+        return
     if args.out is None:
         out_dir = args.path
     else:
