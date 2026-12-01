@@ -13,6 +13,7 @@ from __future__ import annotations
 import cannbotdsl
 import torch
 from cannbotdsl import TensorSpec, dtypes
+from cannbotdsl.aot import compile_cache
 from cannbotdsl.lang.host import host
 from cannbotdsl.lang.kernel import kernel
 from cannbotdsl.ops.sync import onchip_rewind
@@ -321,19 +322,20 @@ def compiled_sequence(heads, target=None):
     target = target or _platform.architecture()
     key = (target.directory, heads, target.aiv_per_aic)
     if key not in _SEQUENCE_COMPILED:
-        program = VariableLengthKDAKernel(target.aiv_per_aic)
-        _SEQUENCE_COMPILED[key] = cannbotdsl.compile(
-            program.run, *_sequence_specification(heads)
-        )
+        _SEQUENCE_COMPILED[key] = _compile_sequence(heads, target.aiv_per_aic)
     return _SEQUENCE_COMPILED[key]
 
 
 def export_sequence(heads=6):
     target = _platform.architecture()
-    handle = cannbotdsl.compile(
-        VariableLengthKDAKernel(target.aiv_per_aic).run, *_sequence_specification(heads)
+    _compile_sequence(heads, target.aiv_per_aic)
+
+
+@compile_cache
+def _compile_sequence(heads, aiv_per_aic):
+    return cannbotdsl.compile(
+        VariableLengthKDAKernel(aiv_per_aic).run, *_sequence_specification(heads)
     )
-    handle.close()
 
 
 def execute_sequence(a, prefix, cores, heads):
