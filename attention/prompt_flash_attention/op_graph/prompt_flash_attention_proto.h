@@ -27,8 +27,11 @@ namespace ge {
 * @li value: A matrix Tensor. The type support float16, bf16, int8.
 * @li pse_shift: A matrix Tensor. The type support float16, bf16.
 * @li atten_mask: A matrix Tensor. The type support float16, bool, int8, uint8.
-* @li actual_seq_lengths: A Tensor. The type support int64.
-* @li actual_seq_lengths_kv: A Tensor. The type support int64.
+* @li actual_seq_lengths: A 1-D int64 Tensor. Required and non-empty for TND; elements are cumulative query
+sequence lengths (non-negative and non-decreasing), ending at the total number of query tokens.
+* @li actual_seq_lengths_kv: A 1-D int64 Tensor. Required and non-empty for TND; values must be non-negative.
+For non-paged KV, values are cumulative key/value sequence lengths and must be non-decreasing, ending at the total
+number of key/value tokens. For paged KV, each value is a per-sequence length, not a cumulative length.
 * @li deq_scale1: A Tensor. The type support uint64, float32.
 * @li quant_scale1: A Tensor. The type support float32.
 * @li deq_scale2: A Tensor. The type support uint64, float32.
@@ -40,8 +43,8 @@ namespace ge {
 * @li scale_value: A float. The scale value. Default: 1.0.
 * @li pre_tokens: An int. Previous tokens. Default: 214748647.
 * @li next_tokens: An int. Next tokens. Default: 0.
-* @li input_layout: A string. Specifies the layout of `query`, the value must be one of ["BSH", "BNSD", "BSND",
-"BNSD_BSND"]. Default: "BSH".
+* @li input_layout: A string. Specifies the layout of `query`; supported values are ["BSH", "BNSD", "BSND",
+"BNSD_BSND", "TND"]. TND is supported on Atlas A2 products. Default: "BSH".
 * @li num_key_value_heads: Key value num heads. Default: 0.
 * @li sparse_mode: Sparse mode. Default: 0.
 * @li inner_precise: An int. 0, float16 high precision. 1, high performance. Default: 1.
