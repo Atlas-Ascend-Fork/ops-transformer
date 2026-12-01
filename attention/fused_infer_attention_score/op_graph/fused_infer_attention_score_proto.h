@@ -58,12 +58,12 @@ namespace ge {
  * Whether the data in each batch of query is right-aligned, and the number of right-aligned entries.
  * @li kv_padding_size: A matrix tensor. The type support int64.
  * Whether the data in each batch of key/value is right-aligned, and the number of right-aligned entries.
- * @li key_antiquant_scale: A matrix tensor. The type support float16, bfloat16, float32.
+ * @li key_antiquant_scale: A matrix tensor. The type support float16, bfloat16, float32, float8_e8m0 (MXFP8 fullquant).
  * The dequantization factor of key when separating the KV antiquantization parameters.
  * @li key_antiquant_offset: A matrix tensor. The type support float16, bfloat16, float32.
  * The dequantization offset of key when separating the KV antiquantization parameters.
- * @li value_antiquant_scale: A matrix tensor. The type support float16, bfloat16, float32.
- * The dequantization factor of value when separating the KV antiquantization parameters.
+ * @li value_antiquant_scale: A matrix tensor. The type support float16, bfloat16, float32, float8_e8m0 (MXFP8
+ * fullquant). The dequantization factor of value when separating the KV antiquantization parameters.
  * @li value_antiquant_offset: A matrix tensor. The type support float16, bfloat16, float32.
  * The dequantization offset of value when separating the KV antiquantization parameters.
  * @li key_shared_prefix: A matrix tensor. The type support int8, float16, bfloat16.
@@ -78,7 +78,7 @@ namespace ge {
  * The rope information of key in the MLA structure.
  * @li key_rope_antiquant_scale: A matrix tensor. The type support float16, bfloat16.
  * The dequantization factor of the rope information of key in the MLA structure.
- * @li dequant_scale_query: A matrix tensor. The type support float32.
+ * @li dequant_scale_query: A matrix tensor. The type support float32, float8_e8m0 (MXFP8 fullquant).
  * The dequantization factor of query.
  * @li learnable_sink: A matrix tensor. The type support bfloat16.
  * The sink token factor of attention score.
@@ -164,9 +164,9 @@ REG_OP(FusedInferAttentionScore)
     .OPTIONAL_INPUT(block_table, TensorType({DT_INT32}))
     .OPTIONAL_INPUT(query_padding_size, TensorType({DT_INT64}))
     .OPTIONAL_INPUT(kv_padding_size, TensorType({DT_INT64}))
-    .OPTIONAL_INPUT(key_antiquant_scale, TensorType({DT_FLOAT16, DT_BF16, DT_FLOAT32}))
+    .OPTIONAL_INPUT(key_antiquant_scale, TensorType({DT_FLOAT16, DT_BF16, DT_FLOAT32, DT_FLOAT8_E8M0}))
     .OPTIONAL_INPUT(key_antiquant_offset, TensorType({DT_FLOAT16, DT_BF16, DT_FLOAT32}))
-    .OPTIONAL_INPUT(value_antiquant_scale, TensorType({DT_FLOAT16, DT_BF16, DT_FLOAT32}))
+    .OPTIONAL_INPUT(value_antiquant_scale, TensorType({DT_FLOAT16, DT_BF16, DT_FLOAT32, DT_FLOAT8_E8M0}))
     .OPTIONAL_INPUT(value_antiquant_offset, TensorType({DT_FLOAT16, DT_BF16, DT_FLOAT32}))
     .OPTIONAL_INPUT(key_shared_prefix, TensorType({DT_INT8, DT_FLOAT16, DT_BF16}))
     .OPTIONAL_INPUT(value_shared_prefix, TensorType({DT_INT8, DT_FLOAT16, DT_BF16}))
@@ -174,7 +174,7 @@ REG_OP(FusedInferAttentionScore)
     .OPTIONAL_INPUT(query_rope, TensorType({DT_INT8, DT_FLOAT16, DT_BF16}))
     .OPTIONAL_INPUT(key_rope, TensorType({DT_INT8, DT_FLOAT16, DT_BF16}))
     .OPTIONAL_INPUT(key_rope_antiquant_scale, TensorType({DT_FLOAT16, DT_BF16}))
-    .OPTIONAL_INPUT(dequant_scale_query, TensorType({DT_FLOAT32}))
+    .OPTIONAL_INPUT(dequant_scale_query, TensorType({DT_FLOAT32, DT_FLOAT8_E8M0}))
     .OPTIONAL_INPUT(learnable_sink, TensorType({DT_BF16}))
     .OPTIONAL_INPUT(q_start_idx, TensorType({DT_INT64}))
     .OPTIONAL_INPUT(kv_start_idx, TensorType({DT_INT64}))
