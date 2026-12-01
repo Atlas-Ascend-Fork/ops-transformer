@@ -10,7 +10,7 @@
 # -----------------------------------------------------------------------------------------------------------
 # =====================================================================
 # 一键离线三方件下载脚本
-#   仓库: ops-transformer    CANN_CMAKE_TAG: master-059
+#   仓库: ops-transformer    CANN_CMAKE_TAG: master-066
 #   适用: Linux 及 Windows(已安装 Git Bash)
 #   用法: bash scripts/download_3rd_party.sh [--cann_3rd_lib_path <目录>|--cann_3rd_lib_path=<目录>] [-f] [-h]
 # 说明:
@@ -18,12 +18,12 @@
 #     所有下载的 patch 统一存放于 <三方件目录>/patch 下;
 #   - 每个文件均带 SHA256 校验: 二次调用时先做缓存校验, hash 一致则直接复用, 无需重复下载;
 #   - 下载失败或校验失败时保留临时文件、响应头和 curl 日志, 便于排查代理/认证问题;
-#   - 本脚本的 URL/SHA256 与本地构建(cann-cmake master-059 third_party/*.cmake)保持一致。
+#   - 本脚本的 URL/SHA256 与本地构建(cann-cmake master-066 third_party/*.cmake)保持一致。
 # =====================================================================
 set -euo pipefail
 
 REPO="ops-transformer"
-CANN_CMAKE_TAG="master-059"
+CANN_CMAKE_TAG="master-066"
 CMAKE_TAR_URL="https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/cmake/cmake-${CANN_CMAKE_TAG}.tar.gz"
 
 # ---- 定位业务仓根目录(本脚本位于 scripts/ 下) ----
@@ -183,9 +183,9 @@ mkdir -p "$CANN_3RD_LIB_PATH/patch"
 
 # ---- cann-cmake 构建框架 ----
 echo "==> 下载 cann-cmake ${CANN_CMAKE_TAG}"
-fetch "${CMAKE_TAR_URL}" "." "9e59939b5c97c9498293969df22ab2dd40e450700c51f84f117d065880f40d25"
+fetch "${CMAKE_TAR_URL}" "." "dc3b4b2af23dfac66cf39760efc475181fc2d57844312d846c1dab5818c9e509"
 
-# ---- 三方件源码包(URL 与 cann-cmake master-059 third_party/*.cmake 一致) ----
+# ---- 三方件源码包(URL 与 cann-cmake master-066 third_party/*.cmake 一致) ----
 fetch "https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/json/json-3.12.0.tar.gz" "." "4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187"
 fetch "https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz" "." "8ad598c73ad796e0d8280b082cebd82a630d73e73cd3c70057938a6501bba5d7"
 fetch "https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/eigen/eigen-5.0.0.tar.gz" "." "93f7f0462988b934e632a9fba58af55192ffceae38e8f46233f4f62cb1e79370"
