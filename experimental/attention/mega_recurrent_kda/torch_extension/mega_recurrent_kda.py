@@ -9,26 +9,33 @@
 
 """Torch registration and checked eager API for the DSL implementation."""
 
+from importlib import import_module
+from pathlib import Path
+
 import torch
 from cann_ops_transformer.op_builder import get_as_library
-from .op_dsl.arch35 import mega_recurrent_kda as _implementation
-
-InputValidation = _implementation.InputValidation
 
 
 def _implementation_for_device(hidden_states):
-    if hidden_states.device.type not in ("npu", "privateuseone"):
-        return _implementation
+    arch = "arch35"
+    if hidden_states.device.type in ("npu", "privateuseone"):
+        import cannbotdsl
 
-    import cannbotdsl
+        stream = torch.npu.current_stream(hidden_states.device)
+        if cannbotdsl.get_platform_info(stream=stream).npu_arch == "dav-9201":
+            arch = "arch92"
+    return _load_implementation(arch)
 
-    stream = torch.npu.current_stream(hidden_states.device)
-    arch = cannbotdsl.get_platform_info(stream=stream).npu_arch
-    if arch == "dav-9201":
-        from .op_dsl.arch92 import mega_recurrent_kda as arch92
 
-        return arch92
-    return _implementation
+def _load_implementation(arch):
+    prefix = ".op_dsl" if (Path(__file__).parent / "op_dsl").is_dir() else "..op_dsl"
+    return import_module(f"{prefix}.{arch}.mega_recurrent_kda", __package__)
+
+
+def __getattr__(name):
+    if name == "InputValidation":
+        return _load_implementation("arch35").InputValidation
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 _GRAPH_LIBRARY = get_as_library()
@@ -68,7 +75,7 @@ def _mega_recurrent_kda_meta(
     rms_norm_eps=1e-5,
     cu_seqlens=None,
 ):
-    InputValidation.mega_metadata(locals())
+    _implementation_for_device(hidden_states).InputValidation.mega_metadata(locals())
     return (
         torch.empty_like(hidden_states, device="meta"),
         conv_state,

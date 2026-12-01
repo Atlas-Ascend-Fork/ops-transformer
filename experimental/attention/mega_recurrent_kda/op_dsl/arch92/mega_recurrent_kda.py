@@ -20,9 +20,11 @@ import torch
 if __package__:
     from . import _kda_platform as _platform
     from . import mega_recurrent_kda_arch92 as _variant
+    from ._mega_kda_common import _compile_sequence
 else:
     import _kda_platform as _platform
     import mega_recurrent_kda_arch92 as _variant
+    from _mega_kda_common import _compile_sequence
 
 from cannbotdsl.aot import export
 
@@ -601,6 +603,6 @@ def mega_recurrent_kda(
 
 @export("mega_recurrent_kda")
 def export_mega_recurrent_kda():
-    """按架构导出三个 TP 的全部可达主程序。"""
+    """Export every TP through the OpKit batchable factory."""
     for heads in SUPPORTED_HEAD_COUNTS:
-        implementation(heads).export_kernels()
+        _compile_sequence(heads, _platform.architecture().aiv_per_aic)

@@ -18,7 +18,7 @@ import sys
 import threading
 import torch
 from cannbotdsl import MemLoc, PIPE, Tensor, TensorSpec, dtypes, make_layout
-from cannbotdsl.aot import export
+from cannbotdsl.aot import compile_cache, export
 from cannbotdsl.buffer import Buffer
 from cannbotdsl.lang.constexpr import const_expr
 from cannbotdsl.lang.host import host
@@ -2192,6 +2192,10 @@ class FullKFaProjectionKernel:
 
 @functools.lru_cache(None)
 def _fullk_fa_handle(device):
+    return _compile_variant("fullk_fa", 0, 0)
+
+
+def _build_fullk_fa():
     rows = cannbotdsl.Dim("fa_rows", min=TILE, multiple_of=TILE)
     return cannbotdsl.compile(
         FullKFaProjectionKernel().run,
@@ -5965,13 +5969,7 @@ class _TPImplementation:
         self._workspaces = {}
 
     def _compile(self, sequence):
-        if sequence:
-            run = self.optimized_kernel(sequence).run
-            spec = _optimized_specification(sequence, self.heads, self.tp)
-        else:
-            run = self.variable_kernel().run
-            spec = _variable_specification(self.heads)
-        return cannbotdsl.compile(run, *spec)
+        return _compile_variant("mega", self.heads, sequence)
 
     def compiled_handle(self, sequence, device):
         return _compiled_handle(self, sequence, device)
@@ -6158,7 +6156,7 @@ class _TPImplementation:
 
     def export_kernels(self):
         for sequence in (S8_SEQUENCE_LENGTH, S4_SEQUENCE_LENGTH, 0):
-            self._compile(sequence).close()
+            _compile_variant("mega", self.heads, sequence)
 
 
 def _make_implementation_lookup():
@@ -6284,9 +6282,36 @@ def mega_recurrent_kda(
     return out, conv_state, replay_u, replay_k, replay_decay
 
 
+def _build_mega_variant(heads, sequence):
+    variant = implementation(heads)
+    if sequence:
+        run = variant.optimized_kernel(sequence).run
+        spec = _optimized_specification(sequence, heads, variant.tp)
+    else:
+        run = variant.variable_kernel().run
+        spec = _variable_specification(heads)
+    return cannbotdsl.compile(run, *spec)
+
+
+@compile_cache
+def _compile_variant(kind, heads, sequence):
+    """Compile one scalar-configured variant for eager execution and OpKit."""
+    if kind == "fullk_fa":
+        return _build_fullk_fa()
+    if kind == "mega":
+        return _build_mega_variant(heads, sequence)
+    raise ValueError(f"Unsupported Mega KDA kernel kind: {kind}")
+
+
+def _variant_calls():
+    yield "fullk_fa", 0, 0
+    for heads in SUPPORTED_HEAD_COUNTS:
+        for sequence in (S8_SEQUENCE_LENGTH, S4_SEQUENCE_LENGTH, 0):
+            yield "mega", heads, sequence
+
+
 @export("mega_recurrent_kda")
 def export_mega_recurrent_kda():
-    """Export S4, S8 and variable-length Native kernels for every TP."""
-    _fullk_fa_handle("export").close()
-    for heads in SUPPORTED_HEAD_COUNTS:
-        implementation(heads).export_kernels()
+    """Export every specialization through the OpKit batchable factory."""
+    for config in _variant_calls():
+        _compile_variant(*config)
