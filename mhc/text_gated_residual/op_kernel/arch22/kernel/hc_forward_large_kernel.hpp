@@ -32,9 +32,34 @@ struct HcForwardLargeKernel : HcForwardCommon<Element, C1SwizzleDir, false, Arch
                                           TensorBDown const& tensorBDown, TensorBGate const& tensorBGate,
                                           TensorC const& tensorC0, TensorGate const& tensorGate, uint32_t row,
                                           uint32_t actualM, uint32_t rDim, uint32_t channels, uint32_t kDim,
-                                          bool useCombine, uint32_t rowC0 = 0)
+                                          bool useCombine, uint32_t rowC0, bool partialMerge)
     {
         if constexpr (MergeC0) {
+            // Keep the 128-row task and fuse gate only into the last down tile.
+            if (partialMerge && actualM == 128u) {
+                constexpr uint32_t firstN = 256u;
+                constexpr uint32_t tailN = 64u;
+                auto a = GetTile(tensorA, tla::MakeCoord(row, 0), tla::MakeShape(actualM, kDim));
+                {
+                    auto b = GetTile(tensorBDown, tla::MakeCoord(0, 0), tla::MakeShape(kDim, firstN));
+                    auto d = GetTile(tensorC0, tla::MakeCoord(rowC0, 0), tla::MakeShape(actualM, firstN));
+                    BlockMmadC0 block(resource);
+                    block(a, b, d, GemmCoord{actualM, firstN, kDim});
+                }
+                AscendC::PipeBarrier<PIPE_ALL>();
+                using TailPolicy = Gemm::MmadHcC0Merged<ArchTag, false, false, 1, false, 2, 2, 2, 2>;
+                using TailL1 = tla::Shape<tla::Int<128>, tla::Int<80>, tla::Int<256>>;
+                using TailL0 = tla::Shape<tla::Int<128>, tla::Int<80>, tla::Int<64>>;
+                using TailMmad = Gemm::Block::BlockMmadTla<TailPolicy, TailL1, TailL0, Element, Element, Element, void,
+                                                           typename Base::TileCopyC0>;
+                auto b = GetTile(tensorBDown, tla::MakeCoord(0, firstN), tla::MakeShape(kDim, tailN));
+                auto g = GetTile(tensorBGate, tla::MakeCoord(0, 0u), tla::MakeShape(kDim, channels));
+                auto d = GetTile(tensorC0, tla::MakeCoord(rowC0, firstN), tla::MakeShape(actualM, tailN));
+                auto o = GetTile(tensorGate, tla::MakeCoord(0u, 0u), tla::MakeShape(actualM, channels));
+                TailMmad block(resource);
+                block(a, b, d, GemmCoord{actualM, tailN + channels, kDim}, EmptyClass{}, g, o, tailN);
+                return;
+            }
             using Policy = Gemm::MmadHcC0Merged<ArchTag, false, false, 1, false, 2, 2, 2, 2>;
             using L1 = tla::Shape<tla::Int<64>, tla::Int<512>, tla::Int<128>>;
             using L0 = tla::Shape<tla::Int<64>, tla::Int<512>, tla::Int<32>>;
@@ -110,6 +135,8 @@ struct HcForwardLargeKernel : HcForwardCommon<Element, C1SwizzleDir, false, Arch
         // c0 每核 2 槽。c0 槽内 down 段在前、gate 段紧随，两段交错不能并成单张量，按槽各建。
         // wave 循环内 C0/C1 只用坐标偏移寻址，不再逐 wave 重复 SetGlobalBuffer+MakeTensor。
         const bool c0DpLarge = params.ptrDownPreAct != nullptr;
+        const bool partialMerge = mTask == 128u && d == 10240u && r == 320u && channels == 4u && hidden == 2560u &&
+                                  std::is_same_v<Element, bfloat16_t>;
         GlobalTensor<Element> gmXnRing;
         gmXnRing.SetGlobalBuffer(
             reinterpret_cast<__gm__ Element*>(ptrXn + static_cast<int64_t>(blockIdx) * 3u * xnSlotBytes));
@@ -170,7 +197,8 @@ struct HcForwardLargeKernel : HcForwardCommon<Element, C1SwizzleDir, false, Arch
                     auto const& tensorC0 = c0DpLarge ? tensorC0Dpa : (slot == 0 ? tensorC0S0 : tensorC0S1);
                     auto const& tensorGate = slot == 0 ? tensorGateS0 : tensorGateS1;
                     RunLargeC0NConcat(resource, tensorXnRing, tensorWDown, tensorWGate, tensorC0, tensorGate,
-                                      (wave % 3u) * mTask, actualM, r, channels, d, useCombine, c0DpLarge ? row : 0u);
+                                      (wave % 3u) * mTask, actualM, r, channels, d, useCombine, c0DpLarge ? row : 0u,
+                                      partialMerge);
                     AscendC::PipeBarrier<PIPE_ALL>();
                     HcAicSet(slot == 0 ? FLAG_C0_0 : FLAG_C0_1);
                 }
