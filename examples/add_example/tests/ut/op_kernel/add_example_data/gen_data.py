@@ -11,6 +11,7 @@
 # ----------------------------------------------------------------------------
 
 import sys
+import glob
 import os
 import numpy as np
 
@@ -32,6 +33,8 @@ def gen_data_and_golden(shape_str, d_type="float32"):
     tmp_input = tmp_input.reshape(shape).astype(np_type)
     tmp_golden = np.add(tmp_input, tmp_input)
 
+    for bin_file in glob.glob("*.bin"):
+        os.remove(bin_file)
     tmp_input.astype(np_type).tofile(f"{d_type}_input_add_example.bin")
     tmp_golden.astype(np_type).tofile(f"{d_type}_golden_add_example.bin")
 
@@ -40,6 +43,4 @@ if __name__ == "__main__":
     if len(sys.argv) != 3:
         print("Param num must be 3.")
         exit(1)
-    # 清理bin文件
-    os.system("rm -rf *.bin")
     gen_data_and_golden(sys.argv[1], sys.argv[2])
