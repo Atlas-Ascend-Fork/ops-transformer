@@ -315,6 +315,8 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMapGrad(
 
 ## Constraints
 
+- If permutedTokenOutputGrad or tokensGradOut is an empty tensor, the interface returns success and skips computation. The contents of tokensGradOut and probsGradOutOptional remain unchanged.
+
 - Deterministic computation:
   - aclnnMoeTokenPermuteWithRoutingMapGrad defaults to a non-deterministic implementation. Deterministic computation can be enabled through aclrtSetSysParamOpt.
 
