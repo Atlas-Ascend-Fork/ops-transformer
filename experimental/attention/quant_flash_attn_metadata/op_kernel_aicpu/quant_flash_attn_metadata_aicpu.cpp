@@ -257,7 +257,6 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInitMxfp8SoftmaxFp16()
 {
     deviceInfo.aicCoreMaxNum = aicCoreNum_;
     deviceInfo.aivCoreMaxNum = aivCoreNum_;
-    deviceInfo.aicCoreMinNum = aicCoreNum_;
     deviceInfo.aicCoreMinNum = 1;
     baseInfo.querySeqSize = maxSeqlenQ_;
     baseInfo.kvSeqSize = maxSeqlenKv_;
