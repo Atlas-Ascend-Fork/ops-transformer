@@ -2511,18 +2511,20 @@ TEST_F(generic_block_sparse_attention_tiling_ut, int8_rejects_legacy_quant_type_
 namespace {}
 
 namespace {
-std::vector<gert::TilingContextPara::TensorDescription> MakeMxfp8Inputs(int64_t headDim = kD, bool withPScale = false)
+std::vector<gert::TilingContextPara::TensorDescription> MakeMxfp8Inputs(int64_t headDim = kD, bool withPScale = false,
+                                                                        bool bnbd = false)
 {
     auto inputs = MakeInputs(ge::DT_FLOAT8_E4M3FN, headDim);
-    inputs[7] = {
-        {{kT, kN1, (headDim + 63) / 64, 2}, {kT, kN1, (headDim + 63) / 64, 2}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND};
-    inputs[8] = {
-        {{kMaxBlocks, kBlockSize, kN2, (headDim + 63) / 64, 2}, {kMaxBlocks, kBlockSize, kN2, (headDim + 63) / 64, 2}},
-        ge::DT_FLOAT8_E8M0,
-        ge::FORMAT_ND};
-    inputs[9] = {{{kMaxBlocks, kBlockSize / 64, kN2, headDim, 2}, {kMaxBlocks, kBlockSize / 64, kN2, headDim, 2}},
-                 ge::DT_FLOAT8_E8M0,
-                 ge::FORMAT_ND};
+    const int64_t first = bnbd ? kN2 : kBlockSize;
+    const int64_t second = bnbd ? kBlockSize : kN2;
+    constexpr int64_t pairs = kBlockSize / 64;
+    const int64_t scalePairs = (headDim + 63) / 64;
+    inputs[1] = MakeTensorDescription({kMaxBlocks, first, second, headDim}, ge::DT_FLOAT8_E4M3FN);
+    inputs[2] = inputs[1];
+    inputs[7] = MakeTensorDescription({kT, kN1, scalePairs, 2}, ge::DT_FLOAT8_E8M0);
+    inputs[8] = MakeTensorDescription({kMaxBlocks, first, second, scalePairs, 2}, ge::DT_FLOAT8_E8M0);
+    inputs[9] =
+        MakeTensorDescription({kMaxBlocks, bnbd ? kN2 : pairs, bnbd ? pairs : kN2, headDim, 2}, ge::DT_FLOAT8_E8M0);
     if (withPScale) {
         inputs[10] = {{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND};
     }
@@ -2532,15 +2534,15 @@ std::vector<gert::TilingContextPara::TensorDescription> MakeMxfp8Inputs(int64_t 
 bool RunMxfp8Validation(const std::vector<gert::TilingContextPara::TensorDescription>& inputs,
                         std::vector<gert::TilingContextPara::TensorDescription> outputs = MakeOutputs(ge::DT_BF16,
                                                                                                       false, 256),
-                        bool returnLse = false)
+                        bool returnLse = false, const char* layoutKv = "PA_BBND", TilingInfo* result = nullptr)
 {
     outputs[0].shape_ = inputs[0].shape_;
     GenericBlockSparseAttentionCompileInfo compileInfo;
     gert::TilingContextPara context("GenericBlockSparseAttention", inputs, outputs,
-                                    MakeAttrs(0, 6, 0, returnLse, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {1, 4}),
+                                    MakeAttrs(0, 6, 0, returnLse, 0.0f, -1, -1, 4, "TND", layoutKv, 0, false, {1, 4}),
                                     &compileInfo, "Ascend950", 28, 262144);
     TilingInfo info;
-    return ExecuteTiling(context, info);
+    return ExecuteTiling(context, result ? *result : info);
 }
 } // namespace
 
@@ -2560,30 +2562,56 @@ TEST_F(generic_block_sparse_attention_tiling_ut, mxfp8_scale_validation_errors)
                 inputs[index] = {{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
             } else if (error == 1) {
                 inputs[index].dtype_ = ge::DT_UINT8;
-            } else if (error == 2) {
-                auto& shape = inputs[index].shape_.MutableStorageShape();
-                shape.SetDimNum(2);
-                shape.SetDim(1, 1);
             } else {
-                auto& shape = inputs[index].shape_.MutableStorageShape();
-                const size_t axis = shape.GetDimNum() - 1U;
-                shape.SetDim(axis, shape.GetDim(axis) + 1);
+                auto& shape = (index == 8 || index == 9) ? inputs[index].shape_.MutableOriginShape() :
+                                                           inputs[index].shape_.MutableStorageShape();
+                if (error == 2) {
+                    shape.SetDimNum(2);
+                    shape.SetDim(1, 1);
+                } else {
+                    const size_t axis = shape.GetDimNum() - 1U;
+                    shape.SetDim(axis, shape.GetDim(axis) + 1);
+                }
             }
             EXPECT_FALSE(RunMxfp8Validation(inputs));
         }
     }
 }
 
-TEST_F(generic_block_sparse_attention_tiling_ut, mxfp8_rejects_noncontiguous_paged_kv_stride)
+TEST_F(generic_block_sparse_attention_tiling_ut, mxfp8_paged_independent_strides)
 {
-    constexpr int64_t pageElements = kBlockSize * kN2 * 256;
-    ASSERT_TRUE(RunMxfp8Validation(MakeMxfp8Inputs(256)));
-    for (int index : {1, 2}) {
-        SCOPED_TRACE(index);
-        auto inputs = MakeMxfp8Inputs(256);
-        inputs[index].hasStride_ = true;
-        inputs[index].stride_ = gert::Stride({2 * pageElements, kN2 * 256, 256, 1});
-        EXPECT_FALSE(RunMxfp8Validation(inputs));
+    constexpr std::array<size_t, 4> slots{1, 2, 8, 9};
+    constexpr std::array<size_t, 4> pitchOffsets{104, 112, 280, 288};
+    for (const bool bnbd : {false, true}) {
+        const char* layout = bnbd ? "PA_BNBD" : "PA_BBND";
+        SCOPED_TRACE(layout);
+        const int64_t dim = bnbd ? 256 : 192;
+        const int64_t row = kN2 * dim;
+        const int64_t page = kBlockSize * row;
+        const std::array<int64_t, 4> pitches{page + row, page + 2 * row, (page + 3 * row) / 32, page / 32 + 2 * row};
+        auto inputs = MakeMxfp8Inputs(dim, false, bnbd);
+        auto outputs = MakeOutputs(ge::DT_BF16, false, dim);
+        TilingInfo compact, strided;
+        ASSERT_TRUE(RunMxfp8Validation(inputs, outputs, false, layout, &compact));
+        for (size_t i = 0; i < slots.size(); ++i) {
+            SetPageStride(inputs[slots[i]], pitches[i]);
+        }
+        ASSERT_TRUE(RunMxfp8Validation(inputs, outputs, false, layout, &strided));
+        ASSERT_GE(strided.tilingDataSize, pitchOffsets.back() + sizeof(uint64_t));
+        EXPECT_EQ(strided.tilingKey, compact.tilingKey);
+        for (size_t i = 0; i < slots.size(); ++i) {
+            SCOPED_TRACE(slots[i]);
+            EXPECT_EQ(ReadTilingU64(strided, pitchOffsets[i]), pitches[i]);
+            auto invalid = inputs;
+            for (const int64_t badPitch : {int64_t{0}, int64_t{1}, pitches[i] + 1}) {
+                invalid[slots[i]].stride_.SetStride(0, badPitch);
+                EXPECT_FALSE(RunMxfp8Validation(invalid, outputs, false, layout));
+            }
+            auto& stride = invalid[slots[i]].stride_;
+            stride.SetStride(0, pitches[i]);
+            stride.SetStride(stride.GetDimNum() - 1, 2);
+            EXPECT_FALSE(RunMxfp8Validation(invalid, outputs, false, layout));
+        }
     }
 }
 

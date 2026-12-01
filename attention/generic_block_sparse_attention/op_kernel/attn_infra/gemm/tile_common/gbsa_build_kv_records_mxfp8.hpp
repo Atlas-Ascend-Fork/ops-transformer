@@ -24,7 +24,7 @@ constexpr uint32_t RUNTIME_TOKEN_BYTES = 0xFFFFFFFFU;
 // registers and write it only after its length and optional second matrix are
 // known. The descriptor format and selected-token order remain unchanged.
 struct KvRecordsOnly {
-    __aicore__ inline void Record(uint64_t, uint32_t, uint64_t, uint32_t) {}
+    __aicore__ inline void Record(uint64_t, uint32_t, uint64_t, uint32_t, uint64_t = 0U) {}
     template <uint32_t BlockRows>
     __aicore__ inline void Record(uint64_t, uint32_t, uint64_t, uint32_t)
     {}
@@ -110,7 +110,7 @@ __aicore__ inline uint32_t BuildFullKvRecords(Indices indices, Records records, 
     return BuildFullKvRecordsRuntime<>(indices, records, blocks, runtimeRows, consumer, TokenBytes);
 }
 
-// MXFP8_FULL PA uses identical K/V page strides and a shared page table, so a
+// For MXFP8 PA caches with shared page geometry and a common page table, a
 // complete block needs one relative offset and one meta word. Keep pending
 // runs in registers until they are final; cache only equal logical pages,
 // without assuming that the sparse block list is sorted.

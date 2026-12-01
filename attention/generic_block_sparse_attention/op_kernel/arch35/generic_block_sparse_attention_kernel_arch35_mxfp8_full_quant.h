@@ -311,6 +311,13 @@ private:
         uint32_t tileId;
     };
 
+    struct TndQBatchCursor {
+        BatchSeqInfo seq{};
+        uint32_t nextBatch = 0U;
+        uint32_t actualBegin = 0U;
+        uint32_t actualEnd = 0U;
+    };
+
     __aicore__ inline void Run(const Mxfp8Full::KernelParams& params,
                                const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData& tiling,
                                __gm__ const GbsaMetadata::Metadata* meta, bool flashDecode)
@@ -441,7 +448,7 @@ private:
         offsetsLayout.kvOffsetUbBufNum = descriptor.LOCAL_DESC_SLOTS;
         EpiloguePrepareOffsets prepareOffsets(resource, offsetsLayout, KV, descriptor.ROWS, tiling.blockShapeY,
                                               tiling.blockSize, tokenStrideBytes, tiling.kStride0, tiling.vStride0,
-                                              HeadDim);
+                                              tiling.kScaleStride0, HeadDim);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(EVENT_ID5);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(EVENT_ID6);
         InitializeVectorMailboxes();
@@ -478,12 +485,14 @@ private:
 #endif
         using Tile = FdPipelineTile;
         Tile pending[P_STAGES];
+        // Task IDs increase within each core, including FlashDecode schedules.
+        TndQBatchCursor qBatchCursor{};
         uint32_t sequence = 0U;
         for (uint32_t taskId = taskStart; taskId < taskEnd; taskId += taskStep) {
             TaskInfo task{};
             uint32_t visible = 0U;
             if (!DecodeTask(taskId, params, tiling, cuQ, cuKv, gSequsedQ, gSequsedKv, gSparseIdx, gSparseCount,
-                            gBlockTable, task, visible, flashDecode)) {
+                            gBlockTable, qBatchCursor, task, visible, flashDecode)) {
                 continue;
             }
             int32_t partialId = -1;
@@ -786,23 +795,26 @@ private:
                                       AscendC::GlobalTensor<int32_t>& gSequsedKv,
                                       AscendC::GlobalTensor<int32_t>& gSparseIdx,
                                       AscendC::GlobalTensor<int32_t>& gSparseCount,
-                                      AscendC::GlobalTensor<int32_t>& blockTable, TaskInfo& task, uint32_t& visible,
-                                      bool flashDecode)
+                                      AscendC::GlobalTensor<int32_t>& blockTable, TndQBatchCursor& qBatchCursor,
+                                      TaskInfo& task, uint32_t& visible, bool flashDecode)
     {
         BatchSeqInfo qSeq{}, kvSeq{};
         task.kvHead = taskId % tiling.kvHeads;
         const uint32_t qToken = taskId / tiling.kvHeads;
         if constexpr (QFormat == Format::TND) {
-            uint32_t prefix = 0U;
-            for (uint32_t batch = 0U; batch < tiling.batch; ++batch) {
-                ReadBatchSeqInfo<QFormat>(cuQ, gSequsedQ, params.sequsedQ != nullptr, batch, qSeq);
-                if (qToken < prefix + qSeq.actualLen) {
-                    task.batch = batch;
-                    task.qTokenInBatch = qToken - prefix;
-                    break;
+            while (qToken >= qBatchCursor.actualEnd) {
+                if (qBatchCursor.nextBatch >= tiling.batch) {
+                    return false;
                 }
-                prefix += qSeq.actualLen;
+                qBatchCursor.actualBegin = qBatchCursor.actualEnd;
+                ReadBatchSeqInfo<QFormat>(cuQ, gSequsedQ, params.sequsedQ != nullptr, qBatchCursor.nextBatch,
+                                          qBatchCursor.seq);
+                qBatchCursor.actualEnd += qBatchCursor.seq.actualLen;
+                ++qBatchCursor.nextBatch;
             }
+            task.batch = qBatchCursor.nextBatch - 1U;
+            task.qTokenInBatch = qToken - qBatchCursor.actualBegin;
+            qSeq = qBatchCursor.seq;
         } else {
             DecodeBatchedQToken(qToken, tiling.batch, tiling.qSeqCapacity, gSequsedQ, task.batch, task.qTokenInBatch,
                                 qSeq);
@@ -831,9 +843,8 @@ private:
             task.vScalePairs = tiling.blockSize / 64U;
             if (kvSeq.actualLen != 0U) {
                 const uint64_t page = blockTable.GetValue(static_cast<uint64_t>(task.batch) * tiling.maxBlocksPerBatch);
-                task.vScaleOffset = (page * task.vScalePairs * tiling.kvHeads +
-                                     task.kvHead * (KvFormat == Format::BNSD ? task.vScalePairs : 1U)) *
-                                    HeadDim * 2U;
+                const uint32_t head = task.kvHead * (KvFormat == Format::BNSD ? task.vScalePairs : 1U);
+                task.vScaleOffset = page * tiling.vScaleStride0 + static_cast<uint64_t>(head) * HeadDim * 2U;
             }
         } else {
             task.kvByteOffset = GetTensorOffset<KvFormat>(kvSeq, 0, task.kvHead, tiling.kvHeads, HeadDim);

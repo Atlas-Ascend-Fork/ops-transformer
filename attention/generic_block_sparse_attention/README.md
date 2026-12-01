@@ -304,7 +304,7 @@
 - layoutKv为"PA_BBND"/"PA_BNBD"时须传`sequsedKvOptional`，不传`cuSeqLengthsKvOptional`。
 - quantType=8 时 Q 使用 FLOAT8_E4M3FN，K/V 使用 FLOAT4_E2M1。其他模式要求 Q/K/V 的数据类型一致。
 - 输入query的head数为qHeadNum，输入key和value的head数为kvHeadNum，则qHeadNum >= kvHeadNum且qHeadNum % kvHeadNum == 0；groupSize=qHeadNum/kvHeadNum当前须≤128。
-- PA_BBND/PA_BNBD下key/value仅dim0（物理页轴）可非连续；页内元素须连续（PA_BBND为blockSize×kvHeadNum×D，PA_BNBD为kvHeadNum×blockSize×D）。
+- PA_BBND/PA_BNBD下key/value仅dim0（物理页轴）可非连续；页内元素须连续（PA_BBND为blockSize×kvHeadNum×D，PA_BNBD为kvHeadNum×blockSize×D）。MXFP8（quantType=6）的 K、V 和两份 E8M0 scale 支持独立的物理页步长。
 
 ### 产品差异约束
 

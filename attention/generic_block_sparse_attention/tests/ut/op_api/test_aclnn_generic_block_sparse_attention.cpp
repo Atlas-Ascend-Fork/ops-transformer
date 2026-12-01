@@ -132,11 +132,11 @@ TensorDesc MakePagedView(const vector<int64_t>& logical, aclDataType dtype, int6
                       {offset + (logical.front() - 1) * strides[0] + pageSpan});
 }
 
-aclnnStatus QueryMxfp4PaWorkspace(string layoutKv, int64_t dim, bool strided)
+aclnnStatus QueryMxPaWorkspace(string layoutKv, int64_t dim, bool strided, int64_t quantType = 4)
 {
     constexpr int64_t kvHeads = 2;
     constexpr int64_t qHeads = kN1 * kvHeads;
-    constexpr int64_t mxfp4Mode = 4;
+    const aclDataType dtype = quantType == 4 ? ACL_FLOAT4_E2M1 : ACL_FLOAT8_E4M3FN;
     const bool bnbd = layoutKv == "PA_BNBD";
     const int64_t first = bnbd ? kvHeads : kBlockSize;
     const int64_t second = bnbd ? kBlockSize : kvHeads;
@@ -144,9 +144,9 @@ aclnnStatus QueryMxfp4PaWorkspace(string layoutKv, int64_t dim, bool strided)
     const vector<int64_t> kvShape{kMaxBlocks, first, second, dim};
     const vector<int64_t> kScaleShape{kMaxBlocks, first, second, dim / 64, 2};
     const vector<int64_t> vScaleShape{kMaxBlocks, bnbd ? kvHeads : pairs, bnbd ? pairs : kvHeads, dim, 2};
-    const auto query = TensorDesc({kT, qHeads, dim}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND).ToAclType();
-    const auto key = MakePagedView(kvShape, ACL_FLOAT4_E2M1, strided ? kvHeads * dim : 0).ToAclType();
-    const auto value = MakePagedView(kvShape, ACL_FLOAT4_E2M1, strided ? 2 * kvHeads * dim : 0).ToAclType();
+    const auto query = TensorDesc({kT, qHeads, dim}, dtype, ACL_FORMAT_ND).ToAclType();
+    const auto key = MakePagedView(kvShape, dtype, strided ? kvHeads * dim : 0).ToAclType();
+    const auto value = MakePagedView(kvShape, dtype, strided ? 2 * kvHeads * dim : 0).ToAclType();
     const auto qScale = TensorDesc({kT, qHeads, dim / 64, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND).ToAclType();
     const auto kScale = MakePagedView(kScaleShape, ACL_FLOAT8_E8M0, strided ? 3 * kvHeads * dim / 32 : 0).ToAclType();
     const auto vScale = MakePagedView(vScaleShape, ACL_FLOAT8_E8M0, strided ? kvHeads * dim * 2 : 0).ToAclType();
@@ -166,7 +166,7 @@ aclnnStatus QueryMxfp4PaWorkspace(string layoutKv, int64_t dim, bool strided)
     const auto ret = aclnnGenericBlockSparseAttentionGetWorkspaceSize(
         query.get(), key.get(), value.get(), indices.get(), counts.get(), metadata.get(), nullptr, qScale.get(),
         kScale.get(), vScale.get(), nullptr, cuQ.get(), nullptr, nullptr, usedKv.get(), pageTable.get(),
-        blockShape.get(), layoutQ, layoutKv.data(), kLayoutSparse, 1.0 / sqrt(static_cast<double>(dim)), 0, mxfp4Mode,
+        blockShape.get(), layoutQ, layoutKv.data(), kLayoutSparse, 1.0 / sqrt(static_cast<double>(dim)), 0, quantType,
         0.0, 0, -1, -1, 0, 0, false, output.get(), nullptr, &workspace, &executor);
     if (ret == ACLNN_SUCCESS) {
         EXPECT_NE(executor, nullptr);
@@ -184,10 +184,16 @@ TEST_F(aclnn_generic_block_sparse_attention_ut, mxfp4_paged_workspace_with_indep
     for (const char* layout : {"PA_BBND", "PA_BNBD"}) {
         for (const int64_t dim : {192, 256}) {
             SCOPED_TRACE(testing::Message() << layout << ", D=" << dim);
-            EXPECT_EQ(QueryMxfp4PaWorkspace(layout, dim, false), ACLNN_SUCCESS);
-            EXPECT_EQ(QueryMxfp4PaWorkspace(layout, dim, true), ACLNN_SUCCESS);
+            EXPECT_EQ(QueryMxPaWorkspace(layout, dim, false), ACLNN_SUCCESS);
+            EXPECT_EQ(QueryMxPaWorkspace(layout, dim, true), ACLNN_SUCCESS);
         }
     }
+}
+
+TEST_F(aclnn_generic_block_sparse_attention_ut, mxfp8_paged_workspace_with_independent_strides)
+{
+    EXPECT_EQ(QueryMxPaWorkspace("PA_BBND", 192, true, 6), ACLNN_SUCCESS);
+    EXPECT_EQ(QueryMxPaWorkspace("PA_BNBD", 256, true, 6), ACLNN_SUCCESS);
 }
 
 namespace {

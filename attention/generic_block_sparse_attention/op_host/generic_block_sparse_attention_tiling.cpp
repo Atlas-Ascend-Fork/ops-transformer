@@ -587,9 +587,8 @@ ge::graphStatus GBSATiling::ParseKvCacheStride0(gert::TilingContext* context)
         return ge::GRAPH_FAILED;
     }
 
-    // Packed MXFP4 keeps independent physical page pitches. Validate the
-    // supplied stride descriptor before the shared parser supplies defaults.
-    if (IsMxfp4()) {
+    // Packed MX caches consume each physical page pitch directly.
+    if (IsMxfp4() || quantType_ == GBSA_QUANT_TYPE_MXFP8) {
         for (const int index : {KEY_INDEX, VALUE_INDEX}) {
             const auto* stride = context->GetRequiredInputStride(index);
             const auto& shape = context->GetInputShape(index)->GetOriginShape();
@@ -597,11 +596,10 @@ ge::graphStatus GBSATiling::ParseKvCacheStride0(gert::TilingContext* context)
                 (stride->GetDimNum() != shape.GetDimNum() || (shape.GetDim(0) > 1 && stride->GetStride(0) <= 0))) {
                 OP_LOGE_FOR_INVALID_STRIDE(
                     context->GetNodeName(), index == KEY_INDEX ? "key" : "value",
-                    ("strideRank=" + std::to_string(stride->GetDimNum()) +
-                     ", shapeRank=" + std::to_string(shape.GetDimNum()) +
-                     ", dim0 stride=" + std::to_string(stride->GetStride(0)))
+                    ("strideRank=" + std::to_string(stride->GetDimNum()) + ", shapeRank=" +
+                     std::to_string(shape.GetDimNum()) + ", dim0 stride=" + std::to_string(stride->GetStride(0)))
                         .c_str(),
-                    "MXFP4 PA key/value require a stride rank matching the page shape and a positive dim0 page stride");
+                    "paged MX key/value require a stride rank matching the page shape and a positive dim0 page stride");
                 return ge::GRAPH_FAILED;
             }
         }
@@ -623,15 +621,6 @@ ge::graphStatus GBSATiling::ParseKvCacheStride0(gert::TilingContext* context)
     vStride0_ = (valueStrides != nullptr && valueStrides->GetDimNum() > 0 && valueStrides->GetStride(0) > 0) ?
                     static_cast<uint64_t>(valueStrides->GetStride(0)) :
                     pageElems;
-
-    // Packed MXFP8 shares physical offsets between K/V and KScale. ACLNN
-    // makes these caches contiguous; direct GE callers must provide that layout.
-    if (quantType_ == GBSA_QUANT_TYPE_MXFP8 && (kStride0_ != pageElems || vStride0_ != pageElems)) {
-        OP_LOGE_FOR_INVALID_STRIDE(context->GetNodeName(), "key/value dim0",
-                                   (std::to_string(kStride0_) + "/" + std::to_string(vStride0_)).c_str(),
-                                   (std::to_string(pageElems) + " elements for contiguous A8C8 pages").c_str());
-        return ge::GRAPH_FAILED;
-    }
 
     const uint64_t rowElems = static_cast<uint64_t>(kvHeads_) * static_cast<uint64_t>(embeddingSize_);
     if (kStride0_ < pageElems || (rowElems > 0 && (kStride0_ % rowElems) != 0)) {
@@ -1354,6 +1343,39 @@ ge::graphStatus GBSATiling::CheckReservedOptionalInputs(gert::TilingContext* con
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus GBSATiling::ParseMxPagedScaleStrides(gert::TilingContext* context)
+{
+    for (const int index : {K_DEQUANT_SCALE_INDEX, V_DEQUANT_SCALE_INDEX}) {
+        const bool isKey = index == K_DEQUANT_SCALE_INDEX;
+        const char* name = isKey ? "kDequantScale" : "vDequantScale";
+        const auto& shape = context->GetOptionalInputShape(index)->GetOriginShape();
+        const auto* stride = context->GetOptionalInputStride(index);
+        if (ValidatePagedDim0OnlyNonContig(context, stride, shape, name) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
+        // K has D/32 E8M0 bytes per head and token. V has D pairs per head and 64 tokens.
+        const uint64_t rowBytes =
+            static_cast<uint64_t>(kvHeads_) * (isKey ? embeddingSize_ / 32U : embeddingSize_ * 2U);
+        const uint64_t pageBytes = rowBytes * (isKey ? blockSize_ : blockSize_ / 64U);
+        uint64_t pitch = pageBytes;
+        if (stride != nullptr && stride->GetDimNum() != 0 && shape.GetDim(0) > 1) {
+            const int64_t stride0 = stride->GetStride(0);
+            if (stride0 <= 0 || static_cast<uint64_t>(stride0) < pageBytes ||
+                static_cast<uint64_t>(stride0) % rowBytes != 0U) {
+                OP_LOGE_FOR_INVALID_STRIDE(context->GetNodeName(), name, std::to_string(stride0).c_str(),
+                                           ("at least " + std::to_string(pageBytes) + " bytes, aligned to the " +
+                                            std::to_string(rowBytes) + "-byte scale row")
+                                               .c_str());
+                return ge::GRAPH_FAILED;
+            }
+            pitch = static_cast<uint64_t>(stride0);
+        }
+        // MXFP4 uses zero to select its compact descriptor tiling key.
+        (isKey ? kScaleStride0_ : vScaleStride0_) = IsMxfp4() && pitch == pageBytes ? 0U : pitch;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus GBSATiling::CheckMxfp8Scales(gert::TilingContext* context)
 {
     const auto& qShape = context->GetInputShape(QUERY_INDEX)->GetStorageShape();
@@ -1414,7 +1436,8 @@ ge::graphStatus GBSATiling::CheckMxfp8Scales(gert::TilingContext* context)
                 dtype == ge::DT_FLOAT ? "A8C8 requires FLOAT32" : "A8C8 requires FLOAT8_E8M0");
             return false;
         }
-        return checkShape(name, shape->GetStorageShape(), dimensions);
+        const bool pagedScale = isPaged_ && (index == K_DEQUANT_SCALE_INDEX || index == V_DEQUANT_SCALE_INDEX);
+        return checkShape(name, pagedScale ? shape->GetOriginShape() : shape->GetStorageShape(), dimensions);
     };
     const auto packedDimensions = [this](const gert::Shape& shape) {
         std::vector<int64_t> dimensions;
@@ -1440,7 +1463,7 @@ ge::graphStatus GBSATiling::CheckMxfp8Scales(gert::TilingContext* context)
         !checkScale(P_QUANT_SCALE_INDEX, "p_quant_scale", ge::DT_FLOAT, {1})) {
         return ge::GRAPH_FAILED;
     }
-    return ge::GRAPH_SUCCESS;
+    return isPaged_ ? ParseMxPagedScaleStrides(context) : ge::GRAPH_SUCCESS;
 }
 
 namespace {
@@ -1719,48 +1742,8 @@ ge::graphStatus GBSATiling::CheckMxfp4Config(gert::TilingContext* context)
                                                "physical cache pages.");
         return ge::GRAPH_FAILED;
     }
-    if (isPaged_) {
-        for (const int index : {K_DEQUANT_SCALE_INDEX, V_DEQUANT_SCALE_INDEX}) {
-            const bool isKeyScale = index == K_DEQUANT_SCALE_INDEX;
-            const auto& shape = context->GetOptionalInputShape(index)->GetOriginShape();
-            const auto* stride = context->GetOptionalInputStride(index);
-            // E8M0 elements are bytes. K/V tiling pitches remain logical FP4
-            // elements and are converted to packed bytes only by the kernel.
-            const uint64_t rowBytes =
-                static_cast<uint64_t>(kvHeads_) * (isKeyScale ? embeddingSize_ / 32U : embeddingSize_ * 2U);
-            const uint64_t pageBytes = rowBytes * (isKeyScale ? blockSize_ : blockSize_ / 64U);
-            uint64_t pageStride = pageBytes;
-            if (stride != nullptr && stride->GetDimNum() != 0) {
-                if (stride->GetDimNum() != shape.GetDimNum() ||
-                    ValidatePagedDim0OnlyNonContig(
-                        context, stride, shape, isKeyScale ? "kDequantScale" : "vDequantScale") != ge::GRAPH_SUCCESS) {
-                    OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(
-                        context->GetNodeName(), isKeyScale ? "kDequantScale" : "vDequantScale",
-                        ("strideRank=" + std::to_string(stride->GetDimNum()) +
-                         ", shapeRank=" + std::to_string(shape.GetDimNum()))
-                            .c_str(),
-                        "MXFP4 PA scale strides must match their rank and be dense inside a page");
-                    return ge::GRAPH_FAILED;
-                }
-                if (shape.GetDim(0) > 1) {
-                    const int64_t stride0 = stride->GetStride(0);
-                    if (stride0 <= 0 || static_cast<uint64_t>(stride0) < pageBytes ||
-                        static_cast<uint64_t>(stride0) % rowBytes != 0U) {
-                        OP_LOGE_FOR_INVALID_STRIDE(
-                            context->GetNodeName(), isKeyScale ? "kDequantScale" : "vDequantScale",
-                            ("dim0 stride=" + std::to_string(stride0) + ", pageBytes=" + std::to_string(pageBytes) +
-                             ", rowBytes=" + std::to_string(rowBytes))
-                                .c_str(),
-                            ("a page stride of at least " + std::to_string(pageBytes) +
-                             " bytes aligned to the scale row of " + std::to_string(rowBytes) + " bytes")
-                                .c_str());
-                        return ge::GRAPH_FAILED;
-                    }
-                    pageStride = static_cast<uint64_t>(stride0);
-                }
-            }
-            (isKeyScale ? kScaleStride0_ : vScaleStride0_) = pageStride == pageBytes ? 0U : pageStride;
-        }
+    if (isPaged_ && ParseMxPagedScaleStrides(context) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
     }
     fdStaticEnabled_ = topK_ >= 12U;
     if (groupSize_ <= 16U && (embeddingSize_ == 128U || embeddingSize_ == 256U) &&

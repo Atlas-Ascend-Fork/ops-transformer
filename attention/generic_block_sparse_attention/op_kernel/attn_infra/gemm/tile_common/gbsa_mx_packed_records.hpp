@@ -27,6 +27,12 @@ __aicore__ inline void PreloadMxfp8FullDescriptorHeader(const AscendC::GlobalTen
     AscendC::DataCachePreload(descriptor[8], static_cast<int64_t>(0));
 }
 
+template <bool Paged>
+__aicore__ inline uint32_t Mxfp8RecordWords(const __gm__ uint64_t* header)
+{
+    return Paged ? static_cast<uint32_t>(header[1]) : GbsaKernelArch35::Mxfp8Descriptor::RECORD_WORDS;
+}
+
 template <bool Paged = false, bool HeaderReady = false>
 __aicore__ inline void RefreshMxfp8FullDescriptor(const AscendC::GlobalTensor<uint64_t>& descriptor,
                                                   uint32_t groupWords)
@@ -35,10 +41,9 @@ __aicore__ inline void RefreshMxfp8FullDescriptor(const AscendC::GlobalTensor<ui
         PreloadMxfp8FullDescriptorHeader(descriptor);
     }
     const __gm__ uint64_t* records = descriptor.GetPhyAddr();
-    // MXFP8 dense and PA both store [offset, meta]; reserved slot spans stay unchanged.
-    const uint32_t end =
-        min(groupWords, GbsaKernelArch35::Mxfp8Descriptor::HEADER_WORDS +
-                            static_cast<uint32_t>(records[0]) * GbsaKernelArch35::Mxfp8Descriptor::RECORD_WORDS);
+    // Refresh every cache line occupied by this generation, including separate K/V records.
+    const uint32_t end = min(groupWords, GbsaKernelArch35::Mxfp8Descriptor::HEADER_WORDS +
+                                             static_cast<uint32_t>(records[0]) * Mxfp8RecordWords<Paged>(records));
     for (uint32_t word = 16; word < end; word += 8) {
         AscendC::DataCacheCleanAndInvalid<uint64_t, AscendC::CacheLine::SINGLE_CACHE_LINE,
                                           AscendC::DcciDst::CACHELINE_OUT>(descriptor[word]);
@@ -157,7 +162,6 @@ private:
                                 const AscendC::LocalTensor<uint8_t>& dstScale,
                                 const AscendC::GlobalTensor<uint8_t>& srcScale, uint32_t firstToken = 0U) const
     {
-        constexpr uint32_t recordWords = GbsaKernelArch35::Mxfp8Descriptor::RECORD_WORDS;
         // Fix the logical position before the descriptor loop, as in the
         // non-quantized Block. DataCopy can then select L1 at compile time.
         const AscendC::LocalTensor<uint8_t> l1Base(AscendC::TPosition::A1, 0, Arch::AtlasA5::L1_SIZE);
@@ -187,10 +191,14 @@ private:
                               dstRow, GroupRows, D);
                 }
             }
-            const __gm__ uint64_t* record = records + GbsaKernelArch35::Mxfp8Descriptor::HEADER_WORDS;
+            const uint32_t recordWords = Mxfp8RecordWords<Paged>(records);
+            // A shared record is [offset, meta]. Independent pitches use [kOffset, vOffset, kMeta, vMeta].
+            const uint32_t metaWord = recordWords / 2U;
+            const uint32_t operand = Value ? metaWord - 1U : 0U;
+            const __gm__ uint64_t* record = records + GbsaKernelArch35::Mxfp8Descriptor::HEADER_WORDS + operand;
             for (uint32_t index = 0; index < count; ++index, record += recordWords) {
                 const uint64_t offset = record[0];
-                const uint64_t meta = record[1];
+                const uint64_t meta = record[metaWord];
                 const uint32_t rows = static_cast<uint32_t>(meta) >> 1;
                 const uint32_t matrices = 1 + static_cast<uint32_t>(meta & 1);
                 const uint32_t stride = static_cast<uint32_t>(meta >> 32);

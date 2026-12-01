@@ -317,8 +317,7 @@ static const aclTensor* NormalizeDim0KvTensor(const aclTensor* tensor, const cha
 // Contiguous non-KV inputs for aclnn L0 InferShape (torch_npu often has view=ND, storage=1D;
 // GetInputShape may return storage unless Contiguous/CreateView normalizes the descriptor).
 // Keep Contiguous even when OpDef has AutoContiguous.
-// Do NOT Contiguous key/value here — dim0-strided KV is handled by NormalizeDim0KvTensor
-// (CreateView + SetStorageShape(viewShape)). Paged A8C4/MXFP4 and INT8 K/V scales reuse this view.
+// Paged K/V and their strided scales use views that preserve the physical page pitch.
 static aclnnStatus MakeContiguous(const aclTensor*& query, const aclTensor*& sparseBlockIdx,
                                   const aclTensor*& sparseBlockCount, const aclTensor*& metadataOptional,
                                   const aclTensor*& attenMaskOptional, const aclTensor*& qDequantScaleOptional,
@@ -384,7 +383,7 @@ static aclnnStatus MakeContiguous(const aclTensor*& query, const aclTensor*& spa
     return ACLNN_SUCCESS;
 }
 
-// Only dim0 may be non-contiguous for PA_BBND KV.
+// Both paged layouts support gaps between physical pages.
 static bool IsFirstAxisOnlyNonContiguous(const aclTensor* tensor, const char* name)
 {
     if (tensor == nullptr || IsContiguous(tensor)) {
@@ -600,8 +599,8 @@ __attribute__((visibility("default"))) aclnnStatus aclnnGenericBlockSparseAttent
     auto* executorImpl = uniqueExecutor.get();
 
     const bool keepPagedKvScaleStride =
-        isPaged &&
-        (quantType == GBSA_QUANT_TYPE_INT8 || quantType == GBSA_QUANT_TYPE_A8C4 || quantType == GBSA_QUANT_TYPE_A4C4);
+        isPaged && (quantType == GBSA_QUANT_TYPE_INT8 || quantType == GBSA_QUANT_TYPE_A8C4 ||
+                    quantType == GBSA_QUANT_TYPE_A4C4 || quantType == MXFP8_QUANT_TYPE);
     ret = MakeContiguous(query, sparseBlockIdx, sparseBlockCount, metadataOptional, attenMaskOptional,
                          qDequantScaleOptional, kDequantScaleOptional, vDequantScaleOptional, pQuantScaleOptional,
                          cuSeqLengthsQOptional, cuSeqLengthsKvOptional, sequsedQOptional, sequsedKvOptional,
@@ -613,14 +612,11 @@ __attribute__((visibility("default"))) aclnnStatus aclnnGenericBlockSparseAttent
     std::string layoutQStr = ConvertLayoutString(layoutQ);
     std::string layoutKvStr = ConvertLayoutString(layoutKv);
 
-    // MXFP8 shares the physical page geometry of contiguous K/V and KScale.
-    // Preserve the existing dim0-hole support for the other quantization modes.
-    const bool isMxfp8 = quantType == MXFP8_QUANT_TYPE;
     const aclTensor* keyFinal =
-        isPaged && !isMxfp8 ? NormalizeDim0KvTensor(key, "key", executorImpl) : l0op::Contiguous(key, executorImpl);
+        isPaged ? NormalizeDim0KvTensor(key, "key", executorImpl) : l0op::Contiguous(key, executorImpl);
     CHECK_RET(keyFinal != nullptr, ACLNN_ERR_INNER_NULLPTR);
-    const aclTensor* valueFinal = isPaged && !isMxfp8 ? NormalizeDim0KvTensor(value, "value", executorImpl) :
-                                                        l0op::Contiguous(value, executorImpl);
+    const aclTensor* valueFinal =
+        isPaged ? NormalizeDim0KvTensor(value, "value", executorImpl) : l0op::Contiguous(value, executorImpl);
     CHECK_RET(valueFinal != nullptr, ACLNN_ERR_INNER_NULLPTR);
 
     auto outputs = l0op::GenericBlockSparseAttention(

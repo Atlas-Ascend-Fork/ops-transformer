@@ -293,7 +293,8 @@ public:
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(static_cast<event_t>(inputSlot));
     }
 
-    __aicore__ inline void Record(uint64_t offset, uint32_t rows, uint64_t stride, uint32_t matrices)
+    __aicore__ inline void Record(uint64_t offset, uint32_t rows, uint64_t stride, uint32_t matrices,
+                                  uint64_t scalePageOffset = 0U)
     {
         if (!Paged && tokenStrideBytes == D && rows == descriptor.ROWS && matrices == 1 && offset % 32 == 0 &&
             (reinterpret_cast<uint64_t>(gScale.GetPhyAddr()) + offset / 32) % 32 == 0) {
@@ -301,17 +302,18 @@ public:
             return;
         }
         auto input = inputScaleUBTensor[RawOffset(inputSlot)];
+        auto scale = gScale[scalePageOffset];
         if (blockRows == 4) {
-            copyKScale.template CopyRecord<4>(input, gScale, offset, rows, stride, matrices, copiedRows, sourceBytes,
+            copyKScale.template CopyRecord<4>(input, scale, offset, rows, stride, matrices, copiedRows, sourceBytes,
                                               tokenStrideBytes);
         } else if (blockRows == 8) {
-            copyKScale.template CopyRecord<8>(input, gScale, offset, rows, stride, matrices, copiedRows, sourceBytes,
+            copyKScale.template CopyRecord<8>(input, scale, offset, rows, stride, matrices, copiedRows, sourceBytes,
                                               tokenStrideBytes);
         } else if (blockRows == 16) {
-            copyKScale.template CopyRecord<16>(input, gScale, offset, rows, stride, matrices, copiedRows, sourceBytes,
+            copyKScale.template CopyRecord<16>(input, scale, offset, rows, stride, matrices, copiedRows, sourceBytes,
                                                tokenStrideBytes);
         } else {
-            copyKScale.template CopyRecord<1>(input, gScale, offset, rows, stride, matrices, copiedRows, sourceBytes,
+            copyKScale.template CopyRecord<1>(input, scale, offset, rows, stride, matrices, copiedRows, sourceBytes,
                                               tokenStrideBytes);
         }
         copiedRows += rows * matrices;

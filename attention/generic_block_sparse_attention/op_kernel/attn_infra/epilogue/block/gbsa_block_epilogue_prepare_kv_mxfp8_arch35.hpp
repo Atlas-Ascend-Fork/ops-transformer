@@ -33,7 +33,7 @@ public:
     __aicore__ inline PrepareMxfp8FullOffsets(Arch::Resource<ArchTag>& resource, UBufTileHelper& uBufTileHelper,
                                               uint32_t tileSize, uint32_t l1TileN, uint32_t blockY, uint32_t pageSize,
                                               uint64_t tokenStride, uint64_t kPageStride, uint64_t vPageStride,
-                                              uint32_t runtimeTokenBytes = 0U)
+                                              uint64_t kScalePageStride, uint32_t runtimeTokenBytes)
         : tileSize_(tileSize),
           l1TileN_(l1TileN),
           blockY_(blockY),
@@ -41,6 +41,7 @@ public:
           tokenStride_(tokenStride),
           kPageStride_(kPageStride),
           vPageStride_(vPageStride),
+          kScalePageStride_(kScalePageStride),
           tokenBytes_(runtimeTokenBytes)
     {
         // The mask reservation is unused by the current sparse softmax path.
@@ -68,12 +69,23 @@ public:
                                       uint32_t tileTokens, uint32_t explicitCount, uint32_t residualId,
                                       Consumer& consumer)
     {
-        // Meta packs (sourceStride << 32) | (length << 1) | (ndNum - 1).
-        // MXFP8 requires equal K/V shapes and contiguous PA page strides, so
-        // both matrices share [offset, meta]. Non-quantized PA still permits
-        // distinct page strides and retains [K offset, V offset, K meta, V meta].
-        // Keep groupWords_ and the reserved workspace/UB slot sizes unchanged.
-        constexpr bool compactPaged = PAGED_CACHE_FLAG && TOKEN_BYTES_ != 0U;
+        if constexpr (PAGED_CACHE_FLAG) {
+            if (kPageStride_ != vPageStride_ || kPageStride_ / 32U != kScalePageStride_) {
+                Build<false>(info, sparseIdx, blockTable, tileIdx, tileTokens, explicitCount, residualId, consumer);
+                return;
+            }
+        }
+        Build<PAGED_CACHE_FLAG>(info, sparseIdx, blockTable, tileIdx, tileTokens, explicitCount, residualId, consumer);
+    }
+
+private:
+    template <bool compactPaged, class Consumer>
+    __aicore__ inline void Build(AscendC::GlobalTensor<uint64_t> info, const __gm__ int32_t* __restrict__ sparseIdx,
+                                 const __gm__ int32_t* __restrict__ blockTable, uint32_t tileIdx, uint32_t tileTokens,
+                                 uint32_t explicitCount, uint32_t residualId, Consumer& consumer)
+    {
+        // Independent page pitches use [K offset, V offset, K meta, V meta].
+        // With shared addressing one [offset, meta] describes both operands.
         constexpr uint32_t recordWords = PAGED_CACHE_FLAG && !compactPaged ?
                                              GbsaKernelArch35::Mxfp8Descriptor::CAPACITY_RECORD_WORDS :
                                              GbsaKernelArch35::Mxfp8Descriptor::RECORD_WORDS;
@@ -228,13 +240,25 @@ public:
                                 records[word - 1U] = (vStride << 32U) | (static_cast<uint64_t>(len) << 1U) | 1U;
                             }
                             if constexpr (TOKEN_BYTES_ != 0U) {
-                                consumer.Record(reverse ? kOffset : previousOffset, len, kStride, 2U);
+                                if constexpr (compactPaged) {
+                                    consumer.Record(reverse ? kOffset : previousOffset, len, kStride, 2U);
+                                } else {
+                                    // Follow the exact ND2NZ order, including a reversed pair of physical pages.
+                                    RecordPageScale(consumer, reverse ? page : previousPage,
+                                                    reverse ? kOffset : previousOffset, len);
+                                    RecordPageScale(consumer, reverse ? previousPage : page,
+                                                    reverse ? previousOffset : kOffset, len);
+                                }
                             }
                             previousLen = 0;
                         } else {
                             if constexpr (TOKEN_BYTES_ != 0U) {
                                 if (previousLen != 0U) {
-                                    consumer.Record(previousOffset, previousLen, 0U, 1U);
+                                    if constexpr (compactPaged) {
+                                        consumer.Record(previousOffset, previousLen, 0U, 1U);
+                                    } else {
+                                        RecordPageScale(consumer, previousPage, previousOffset, previousLen);
+                                    }
                                 }
                             }
                             records[word] = kOffset;
@@ -277,8 +301,13 @@ public:
             }
             if constexpr (PAGED_CACHE_FLAG && TOKEN_BYTES_ != 0U) {
                 if (previousLen != 0U) {
-                    consumer.Record(previousOffset, previousLen, 0U, 1U);
+                    if constexpr (compactPaged) {
+                        consumer.Record(previousOffset, previousLen, 0U, 1U);
+                    } else {
+                        RecordPageScale(consumer, previousPage, previousOffset, previousLen);
+                    }
                 }
+                records[1] = recordWords;
                 fullRecords = true; // Every finalized K record has already issued its scale copy.
             }
             consumer.EndGroup(records, count, fullRecords);
@@ -299,6 +328,14 @@ public:
         }
     }
 
+    template <class Consumer>
+    __aicore__ inline void RecordPageScale(Consumer& consumer, uint32_t page, uint64_t kOffset, uint32_t rows)
+    {
+        const uint64_t withinPage = kOffset - static_cast<uint64_t>(page) * kPageStride_;
+        consumer.Record(withinPage, rows, 0U, 1U, static_cast<uint64_t>(page) * kScalePageStride_);
+    }
+
+public:
     // The most recently produced local group stays valid until this producer
     // reuses its slot. Consumers may read it while MTE3 publishes the same data.
     __aicore__ inline AscendC::LocalTensor<uint64_t> GetLocalRecords(uint32_t previous = 0) const
@@ -318,6 +355,7 @@ private:
     uint64_t tokenStride_;
     uint64_t kPageStride_;
     uint64_t vPageStride_;
+    uint64_t kScalePageStride_;
     uint32_t tokenBytes_; // Per-head width D, not the uint64_t interleaved token stride.
 };
 

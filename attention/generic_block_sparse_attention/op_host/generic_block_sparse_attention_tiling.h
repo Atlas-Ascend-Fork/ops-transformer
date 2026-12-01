@@ -110,7 +110,7 @@ TILING_DATA_FIELD_DEF(uint64_t, updateSize);
 TILING_DATA_FIELD_DEF(uint64_t, workSpaceSize);
 TILING_DATA_FIELD_DEF(uint64_t, tilingKey);
 TILING_DATA_FIELD_DEF(uint32_t, groupSize);
-// PA_BBND page base stride in elements (dim0). Allows first-axis non-contiguous KV cache.
+// Physical page strides in K/V elements for PA_BBND and PA_BNBD.
 TILING_DATA_FIELD_DEF(uint64_t, kStride0);
 TILING_DATA_FIELD_DEF(uint64_t, vStride0);
 TILING_DATA_FIELD_DEF(uint32_t, fdStaticEnabled);
@@ -195,6 +195,7 @@ private:
     ge::graphStatus CheckReservedOptionalInputs(gert::TilingContext* context);
     ge::graphStatus CheckMxfp8Scales(gert::TilingContext* context);
     ge::graphStatus ParseKvCacheStride0(gert::TilingContext* context);
+    ge::graphStatus ParseMxPagedScaleStrides(gert::TilingContext* context);
     ge::graphStatus ParseInt8KvScaleStride0(gert::TilingContext* context, uint32_t index);
     void CalcBaseTileTilingParams950();
     void CalcMatmulPhaseL1TileInfo950();

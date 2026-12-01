@@ -442,7 +442,7 @@ cann_ops_transformer.generic_block_sparse_attention(
                 <li>PA_BNBD -> (num_blocks, KV_N, block_size, D)</li>
                 <li>PA的block_size固定为128，与稀疏block_shape[1]独立</li>
                 <li>TND -> (KV_T, KV_N, D)，适用范围见<a href="#产品差异约束">产品差异约束</a></li>
-                <li>非连续Tensor约束：模式0/5的PA_BBND/PA_BNBD仅dim0支持非连续；模式4/6会整理为连续输入；模式4的布局组合见A4C4契约</li>
+                <li>非连续Tensor约束：PA_BBND/PA_BNBD 的分页 K/V 支持首轴非连续。模式 6 的两份 KV scale 也支持独立的首轴步长。模式 4 的布局见 A4C4 契约</li>
             </ul>
         </td>
     </tr>
@@ -1054,6 +1054,8 @@ quant_mode参数解释见「quant_mode 枚举」。
     ```
 
 ### A8C8 的精度及 LSE
+
+在 `PA_BBND` 和 `PA_BNBD` 下，A8C8 的 K、V、K scale 和 V scale 共用物理页表。四个张量可各自设置首轴步长，页内各轴须连续。步长按各自张量的元素计，至少覆盖一页。K/V 的步长须按 `Nkv × D` 对齐，K scale 按 `Nkv × D/32` 对齐，V scale 按 `Nkv × D × 2` 对齐。
 
 `quant_mode=6` 仅接受 `softmax_precision=0`；Metadata 与 Attention 均须显式指定 0。Python 通用接口的默认值仍为 1，以保持其他模式的接口行为；不会为 A8C8 静默转换。`return_softmax_lse=True` 可返回 FP32 LSE，TND 为 `[Tq,Nq,1]`，BSND/BNSD 为 `[B,Nq,Sq,1]`。LSE 基于反量化 Q/K、在 P 量化之前计算，空行及 padding 输出 `-FLT_MAX`；关闭时仍返回空 Tensor。输入约束见 [A8C8 量化契约](./aclnnGenericBlockSparseAttention.md#a8c8quanttype6)。
 

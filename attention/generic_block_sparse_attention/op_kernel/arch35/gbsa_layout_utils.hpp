@@ -49,7 +49,7 @@ GBSA_LAYOUT_INLINE constexpr uint32_t GroupWords(uint32_t rows, uint32_t blockY,
     if (paged) {
         spans = spans * 2U < rows ? spans * 2U : rows;
     }
-    // Both dense and PA use two-word records; preserve four-word capacity.
+    // Paged K/V may require separate offsets and matrix strides (four words).
     return (HEADER_WORDS + spans * CAPACITY_RECORD_WORDS + 7U) / 8U * 8U;
 }
 

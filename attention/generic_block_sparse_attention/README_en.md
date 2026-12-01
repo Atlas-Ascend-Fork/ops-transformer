@@ -311,7 +311,7 @@ For INT8 shapes, qHeadNum denotes the Q head count, kvHeadNum the KV head count,
 - When layoutKv is "PA_BBND"/"PA_BNBD", `sequsedKvOptional` must be passed and `cuSeqLengthsKvOptional` must not be passed.
 - When quantType=8, Q uses FLOAT8_E4M3FN and K/V use FLOAT4_E2M1. Other modes require matching Q/K/V data types.
 - If the number of query heads in the input is N1 and the number of key and value heads is N2, then N1 >= N2 and N1 % N2 == 0; currently groupSize=N1/N2 must be less than or equal to 128.
-- For PA_BBND/PA_BNBD, only dim0 (the physical page axis) of key/value can be non-contiguous; elements within a page must be contiguous (blockSize×N2×D for PA_BBND and N2×blockSize×D for PA_BNBD).
+- For PA_BBND/PA_BNBD, only dim0 (the physical page axis) of key/value can be non-contiguous; elements within a page must be contiguous (blockSize×N2×D for PA_BBND and N2×blockSize×D for PA_BNBD). MXFP8 (quantType=6) supports independent physical page strides for K, V and both E8M0 scales.
 
 ### Product-Specific Constraints
 
