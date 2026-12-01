@@ -10,7 +10,7 @@
 
 /*!
  * \file apace_common_utils.h
- * \brief Host-side argument parsing, shape helpers, and error utilities for matmul examples.
+ * \brief brief Host-side argument parsing, shape helpers, and error utilities for matmul examples.
  */
 
 #pragma once
@@ -51,6 +51,19 @@ constexpr uint64_t GetBiasDataSize()
     }
 }
 } // namespace mm
+
+// Non-quant matmul element dtypes for the GMM no-quant tiling engine (fp16/bf16 = 2B, fp32 = 4B).
+enum class GmmNoQuantDType : uint8_t {
+    DT_FLOAT16,
+    DT_BFLOAT16,
+    DT_FLOAT,
+};
+
+template <GmmNoQuantDType dtype>
+constexpr uint64_t GetNoQuantDataSize()
+{
+    return dtype == GmmNoQuantDType::DT_FLOAT ? 4UL : 2UL;
+}
 
 #define ERROR_LOG(fmt, args...) fprintf(stdout, "[ERROR]  " fmt "\n", ##args)
 #define CHECK_COND(cond, msg) \
