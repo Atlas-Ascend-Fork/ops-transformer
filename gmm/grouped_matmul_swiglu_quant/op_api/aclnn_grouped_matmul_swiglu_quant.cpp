@@ -580,6 +580,12 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZGetWorkspaceSize(const aclTenso
         return RouteToSwigluQuantWeightNzV2GetWorkspaceSize(x, weight, bias, offset, weightScale, xScale, groupList,
                                                             output, outputScale, outputOffset, workspaceSize, executor);
     }
+    if (xScale != nullptr && GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_2201 &&
+        xScale->GetDataType() != DataType::DT_FLOAT) {
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON("aclnnGroupedMatmulSwigluQuantWeightNZGetWorkspaceSize", "xScale",
+                                              op::ToString(xScale->GetDataType()).GetString(), "xScale must be FLOAT");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     // weight在该场景下强制绑定StorageFormat 和 ViewFormat 为NZ
     CHECK_RET(weight != nullptr, ACLNN_ERR_PARAM_NULLPTR);
     auto storgeShape = weight->GetStorageShape();
