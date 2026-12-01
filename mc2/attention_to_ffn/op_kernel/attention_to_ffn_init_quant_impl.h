@@ -51,6 +51,7 @@ __aicore__ inline void AttentionToFFN<TemplateAttentionToFFNTypeFunc>::InitByTin
     axisHS_ = tilingData->attentionToFFNInfo.HS;
     aivNum_ = tilingData->attentionToFFNInfo.aivNum;
     worldSize_ = tilingData->attentionToFFNInfo.worldSize;
+    totalWinSize_ = tilingData->attentionToFFNInfo.totalWinSize;
     quantMode_ = tilingData->attentionToFFNInfo.quantMode;
     isScales_ = tilingData->attentionToFFNInfo.isScales;
     ffnStartRankId_ = tilingData->attentionToFFNInfo.ffnStartRankId;
@@ -89,6 +90,26 @@ __aicore__ inline void AttentionToFFN<TemplateAttentionToFFNTypeFunc>::InitWindo
     winTokenDataOffset_ =
         (sessionId_ * microBatchNum_ * axisBS_ * (axisK_ + sharedExpertNum_) * axisHS_) +
         (microBatchId_ * axisBS_ * (axisK_ + sharedExpertNum_) * axisHS_); // tokenData上attnWorkId以及microBatchId偏移
+
+    // Win区OOM检测适配，读写对端通信window前，注册各rank通信window的合法地址范围（含本卡window及零拷贝内存）
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    for (uint32_t curRankId = 0; curRankId < worldSize_; ++curRankId) {
+        GM_ADDR winAddr;
+        uint64_t winSize = totalWinSize_;
+        if (winContext_->userMemType == 0) {
+            winAddr =
+                (curRankId == rankId_) ?
+                    (GM_ADDR)(winContext_->localWindowsIn) :
+                    (GM_ADDR)(((HcclRankRelationResV2*)(winContext_->remoteRes[curRankId].nextDevicePtr))->windowsIn);
+        } else if (curRankId == rankId_) { // 本卡window仍走localWindowsIn（SetFlagInAttn写入）
+            winAddr = (GM_ADDR)(winContext_->localWindowsIn);
+        } else { // 零拷贝场景对端走userMemRes
+            winAddr = (GM_ADDR)(winContext_->userMemRes[curRankId].addr);
+            winSize = winContext_->userMemRes[curRankId].size;
+        }
+        OOMCheckAddrRange<uint8_t>((__gm__ uint8_t*)(winAddr), winSize);
+    }
+#endif
 }
 
 template <TemplateAttentionToFFNTypeClass>

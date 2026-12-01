@@ -149,6 +149,7 @@ private:
     uint64_t axisHS_{0};
     uint64_t hCommuSize_{0};
     uint64_t ffnNumAlignSize_{0};
+    uint64_t totalWinSize_{0};
     uint64_t layIdsExpRankTableOffset_{0};
     uint64_t preExpRankTableOffset_{0};
     uint64_t winTokenDataOffset_{0};

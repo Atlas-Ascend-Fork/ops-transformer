@@ -182,6 +182,7 @@ private:
     GM_ADDR layerFlagAddr_{nullptr};
     GM_ADDR syncStatusWorkspaceGM_{nullptr};
     GM_ADDR payloadBufferAddr_{nullptr};
+    uint64_t payloadBufferSize_{0};
     uint64_t payloadSlotStride_{0};
     GM_ADDR packedBaseAddr_{nullptr};
     GM_ADDR countMatrixBase_{nullptr};
@@ -370,6 +371,7 @@ __aicore__ inline void AttentionToFfnUrma<TemplateAttentionToFfnUrmaTypeFunc>::I
         DataCopyPad(tailTensor, ctxTailGM, tailCopyParams, tailPadParams);
         SyncFunc<HardEvent::MTE2_S>();
         payloadBufferAddr_ = reinterpret_cast<GM_ADDR>(tailTensor.GetValue(0));
+        payloadBufferSize_ = tailTensor.GetValue(1);
         payloadSlotStride_ = tailTensor.GetValue(2);
     }
     uint32_t expertRankResolveBytes = Ceil(RANK_RESOLVE_STRIDE * expertNum_ * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
@@ -470,6 +472,33 @@ __aicore__ inline void AttentionToFfnUrma<TemplateAttentionToFfnUrmaTypeFunc>::I
         localFlagAddr_ = slotBaseAddr + packedRegionAlignSize;
         layerFlagAddr_ = localFlagAddr_ + flagSpansBytes;
     }
+
+    // Win区OOM检测适配，注册本卡实际访问的合法地址范围：
+    // 1. payload区（独立device buffer，非kernel入参，框架不自动登记）
+    // 2. 通信window（epHcclBuffer_）
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    if (payloadBufferAddr_ != nullptr && payloadBufferSize_ > 0U) {
+        OOMCheckAddrRange<uint8_t>(payloadBufferAddr_, payloadBufferSize_);
+    }
+    if (worldSize_ > 0U) {
+        // 数据区按attentionWorkerNum_计算：winTokenDataOffset_按全局sessionId_（范围[0, attentionWorkerNum_)）索引，
+        // axisX_（每卡session数，典型为1）远小于实际访问范围，会导致合法写入被误判为OOM越界
+        const uint64_t dataRegionBytes = Ceil(static_cast<uint64_t>(attentionWorkerNum_) * microBatchNum_ * axisBS_ *
+                                                  (axisK_ + sharedExpertNum_) * axisHS_ * elementSize,
+                                              static_cast<uint64_t>(WIN_ALIGN)) *
+                                         WIN_ALIGN;
+        const uint64_t winBytes = winTokenDataRegionBytes + dataRegionBytes;
+        const uint32_t ffnEndRankId = ffnStartRankId_ + ffnNum_;
+        for (uint32_t curRankId = 0; curRankId < worldSize_; ++curRankId) {
+            const bool isFfnRank = (curRankId >= ffnStartRankId_) && (curRankId < ffnEndRankId);
+            const bool isSelfRank = (curRankId == rankId_);
+            if (!isFfnRank && !isSelfRank) {
+                continue;
+            }
+            OOMCheckAddrRange<uint8_t>((GM_ADDR)mc2Context_->epHcclBuffer_[curRankId], winBytes);
+        }
+    }
+#endif
 }
 
 template <TemplateAttentionToFfnUrmaTypeClass>

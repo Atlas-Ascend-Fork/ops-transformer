@@ -83,6 +83,7 @@ private:
     uint64_t perExpertOffset_{0};
     uint64_t hSize_{0};
     uint64_t winTokenInfoTableSize_{0};
+    uint64_t totalWinSize_{0};
     uint8_t windowType_{0};
     __gm__ HcclOpResParam* winContext_{nullptr};
 };
@@ -105,6 +106,7 @@ __aicore__ inline void FFNToAttention<TemplateFFNToAttentionTypeFunc>::Init(
     expertNumPerToken_ = tilingData->ffnToAttentionInfo.expertNumPerToken; // 专家总数
     aivNum_ = tilingData->ffnToAttentionInfo.aivNum;
     worldSize_ = tilingData->ffnToAttentionInfo.worldSize;
+    totalWinSize_ = tilingData->ffnToAttentionInfo.totalWinSize;
     windowType_ = tilingData->ffnToAttentionInfo.windowType;
 
     xGMTensor_.SetGlobalBuffer((__gm__ xType*)x);
@@ -130,6 +132,24 @@ __aicore__ inline void FFNToAttention<TemplateFFNToAttentionTypeFunc>::Init(
     perExpertOffset_ = expertNumPerToken_ * axisHS_;
     winTokenInfoTableSize_ = Ceil(microBatchNum_ * batchSizeSendCnt_ * sizeof(int32_t), WIN_ADDR_ALIGN) *
                              WIN_ADDR_ALIGN; // win区划分token_info_table在前, 偏移向上取整
+
+    // Win区OOM检测适配，写对端通信window前，注册各rank通信window的合法地址范围（本算子仅写对端window，无本卡window访问）
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    for (uint32_t curRankId = 0; curRankId < worldSize_; ++curRankId) {
+        if (curRankId == winContext_->localUsrRankId) { // 跳过本卡，与GetWindowAddr仅走remoteRes/userMemRes保持一致
+            continue;
+        }
+        GM_ADDR winAddr;
+        uint64_t winSize = totalWinSize_;
+        if (winContext_->userMemType == 0) {
+            winAddr = (GM_ADDR)(((HcclRankRelationResV2*)(winContext_->remoteRes[curRankId].nextDevicePtr))->windowsIn);
+        } else { // 零拷贝场景对端走userMemRes
+            winAddr = (GM_ADDR)(winContext_->userMemRes[curRankId].addr);
+            winSize = winContext_->userMemRes[curRankId].size;
+        }
+        OOMCheckAddrRange<uint8_t>((__gm__ uint8_t*)(winAddr), winSize);
+    }
+#endif
 }
 
 template <TemplateFFNToAttentionTypeClass>
