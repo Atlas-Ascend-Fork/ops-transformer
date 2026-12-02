@@ -48,10 +48,10 @@ English | [简体中文](./README.md)
   </tr>
   <tr>
    <td>xRef</td>
-   <td>Input</td>
+   <td>Input/Output</td>
    <td>Has no service semantics. It is used only to build a Tensor dependency, and the API performs no operation on it.</td>
    <td>BFLOAT16, FLOAT16, FLOAT32, BOOL, INT8, INT16, INT32, INT64, UINT8, UINT16, UINT32, UINT64, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E1M2, FLOAT4_E2M1, HIFLOAT8, INT4</td>
-   <td>ND</td>
+   <td>ND (contiguous tensors only)</td>
   </tr>
   <tr>
    <td>timeOut</td>
@@ -86,6 +86,8 @@ English | [简体中文](./README.md)
   - <term>Ascend 950PR&950DT products</term>: The timeout unit of the timeOut parameter is us. A value of 5000000us is recommended. The minimum timeout may vary depending on the actual environment.
 
 ## Constraints
+
+- xRef must be contiguous; otherwise, public GetWorkspaceSize returns ACLNN_ERR_PARAM_INVALID. The framework handles non-contiguous context, timeOut, and elasticInfo inputs.
 
 - Communicator usage constraints:
     - aclnnDistributeBarrier in a model must use a dedicated communicator, and no other operators are allowed in this communicator.

@@ -83,13 +83,13 @@ aclnnStatus aclnnDistributeBarrierV2(
     <tbody>
     <tr>
     <td>xRef</td>
-    <td>Input</td>
+    <td>Input/Output</td>
     <td>No business semantics. Used only for building input Tensor dependencies. No operation is performed inside the API.</td>
-    <td>None</td>
+    <td>Must be contiguous.</td>
     <td>BFLOAT16, FLOAT16, FLOAT32, BOOL, INT8, INT16, INT32, INT64, UINT8, UINT16, UINT32, UINT64, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E1M2, FLOAT4_E2M1, HIFLOAT8, INT4</td>
     <td>ND</td>
     <td>0-8, of which 2-3 is supported for INT4.</td>
-    <td>√</td>
+    <td>×</td>
     </tr>
     <tr>
     <td>timeOutOptional</td>
@@ -190,12 +190,14 @@ aclnnStatus aclnnDistributeBarrierV2(
     <td>The xRef, group, or worldSize is a null pointer.</td>
     </tr>
     <tr>
-    <td rowspan="3" align="left">ACLNN_ERR_PARAM_INVALID</td>
-    <td rowspan="3" align="left">161002</td>
+    <td rowspan="5" align="left">ACLNN_ERR_PARAM_INVALID</td>
+    <td rowspan="5" align="left">161002</td>
     <td align="left">The data type of the input xRef, timeOut, elasticInfo, group, or worldSize is not supported.</td>
     </tr>
     <tr><td align="left">The data format of the input xRef, timeOut, elasticInfo, group, or worldSize is not supported.</td></tr>
     <tr><td align="left">The shapes of the input xRef, timeOut, elasticInfo, group, and worldSize do not match.</td></tr>
+    <tr><td align="left">xRef is non-contiguous.</td></tr>
+    <tr><td align="left">group is empty or has a length of 128 or more bytes.</td></tr>
     </tbody></table>
 
 ## aclnnDistributeBarrierV2

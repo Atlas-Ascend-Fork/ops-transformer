@@ -48,6 +48,9 @@ uint32_t g_extendSecondCalls = 0;
 uint32_t g_contextBuildCalls = 0;
 const aclTensor* g_builtContext = nullptr;
 aclnnStatus g_contextStatus = ACLNN_SUCCESS;
+int32_t g_graphSupport = BARRIER_GRAPH_SUPPORTED;
+uint32_t g_graphQueries = 0;
+bool g_mixedProtocols = false;
 
 struct BarrierCaptureRuntime;
 thread_local BarrierCaptureRuntime* g_barrierCaptureRuntime = nullptr;
@@ -96,6 +99,18 @@ extern "C" aclError aclrtMemset(void* memory, size_t capacity, int32_t value, si
 }
 
 namespace Mc2Aclnn {
+bool Mc2Context::SupportsBarrierStaticGraph(const char*, int64_t, std::string& reason, bool allowMixedProtocols,
+                                            bool& commUnavailable)
+{
+    ++g_graphQueries;
+    g_mixedProtocols = allowMixedProtocols;
+    commUnavailable = g_graphSupport == BARRIER_GRAPH_DEFERRED;
+    reason = g_graphSupport == BARRIER_GRAPH_SUPPORTED ?
+                 "" :
+                 (commUnavailable ? "HCCL communication handle is unavailable" : "Unsupported communication topology");
+    return g_graphSupport == BARRIER_GRAPH_SUPPORTED;
+}
+
 aclnnStatus Mc2Context::GetBarrierContextTensor(const char*, int64_t, aclTensor*& mc2Context)
 {
     static auto context = TensorDesc({Mc2Barrier::ContextElems(16, 1)}, ACL_INT32, ACL_FORMAT_ND).ToAclType();
@@ -139,6 +154,9 @@ protected:
         g_extendSecondCalls = 0;
         g_contextBuildCalls = 0;
         g_contextStatus = ACLNN_SUCCESS;
+        g_graphSupport = BARRIER_GRAPH_SUPPORTED;
+        g_graphQueries = 0;
+        g_mixedProtocols = false;
     }
 
     void TearDown() override
@@ -349,6 +367,23 @@ protected:
     bool fallback_ = true;
 };
 
+TEST_F(Mc2BarrierContextTest, CachedGraphSupportFollowsPublishedCommunicatorContext)
+{
+    MockContextStorage();
+    Builder builder{owner_, this};
+    EXPECT_FALSE(builder.SupportsCachedStaticGraph("ready", 4));
+    auto& state = InitCachedState("ready", 4, 1);
+    EXPECT_FALSE(builder.SupportsCachedStaticGraph("ready", 4));
+    state.context = &owner_;
+    EXPECT_TRUE(builder.SupportsCachedStaticGraph("ready", 4));
+    EXPECT_FALSE(builder.SupportsCachedStaticGraph("ready", 8));
+    state.railSize = 2;
+    EXPECT_FALSE(builder.SupportsCachedStaticGraph("ready", 4));
+    storage_.clear();
+    EXPECT_FALSE(builder.SupportsCachedStaticGraph("ready", 4));
+    EXPECT_EQ(layerQueries_, 0U);
+}
+
 TEST_F(Mc2BarrierContextTest, SelectsNativeStaticGraphForSingleUbDomainWithoutAllocatingChannels)
 {
     fallback_ = false;
@@ -359,7 +394,9 @@ TEST_F(Mc2BarrierContextTest, SelectsNativeStaticGraphForSingleUbDomainWithoutAl
         ranks_.resize(size);
         std::iota(ranks_.begin(), ranks_.end(), 0U);
         Builder builder{owner_, this};
-        EXPECT_TRUE(builder.SupportsStaticGraph(size));
+        std::string reason = "previous failure";
+        EXPECT_TRUE(builder.SupportsStaticGraph(size, reason));
+        EXPECT_TRUE(reason.empty());
         EXPECT_EQ(builder.local.size(), size);
         EXPECT_EQ(builder.rail.size(), 1U);
         EXPECT_EQ(acquireCalls_, 0U);
@@ -372,12 +409,16 @@ TEST_F(Mc2BarrierContextTest, KeepsIncompleteTopologyOffNativeStaticGraph)
     localSize_ = rankSize_;
     missingPeer_ = 1;
     Builder incomplete{owner_, this};
-    EXPECT_FALSE(incomplete.SupportsStaticGraph(rankSize_));
+    std::string reason;
+    EXPECT_FALSE(incomplete.SupportsStaticGraph(rankSize_, reason));
+    EXPECT_NE(reason.find("Failed to discover"), std::string::npos);
     Builder mismatch{owner_, this};
-    EXPECT_FALSE(mismatch.SupportsStaticGraph(rankSize_ - 1));
+    EXPECT_FALSE(mismatch.SupportsStaticGraph(rankSize_ - 1, reason));
+    EXPECT_NE(reason.find("communicator ranks=8, world_size=7"), std::string::npos);
     rankStatus_ = HCCL_E_INTERNAL;
     Builder unavailable{owner_, this};
-    EXPECT_FALSE(unavailable.SupportsStaticGraph(rankSize_));
+    EXPECT_FALSE(unavailable.SupportsStaticGraph(rankSize_, reason));
+    EXPECT_NE(reason.find("Failed to query HCCL communicator rank information"), std::string::npos);
 }
 
 TEST_F(Mc2BarrierContextTest, InitializesRealHostRankSizeWithoutLegacyLimit)
@@ -791,6 +832,101 @@ TEST_F(L2AclnnDistributeBarrierTest, TestBarrierCheckParamsValidGroupLengthBound
         std::string group(groupLength, 'a');
         EXPECT_EQ(BarrierCheckParams(xRef.get(), group.c_str()), ACLNN_SUCCESS);
     }
+}
+
+TEST_F(L2AclnnDistributeBarrierTest, RejectsNonContiguousXRefBeforeDispatch)
+{
+    const vector<TensorDesc> inputs = {
+        TensorDesc({3, 4}, ACL_FLOAT16, ACL_FORMAT_ND, {1, 3}),
+        TensorDesc({3, 4}, ACL_FLOAT16, ACL_FORMAT_ND, {8, 2}, 0, {3, 8}),
+        TensorDesc({3, 4}, ACL_FLOAT16, ACL_FORMAT_ND, {0, 1}, 0, {4}),
+    };
+    for (auto soc : {op::SocVersion::ASCEND910_93, op::SocVersion::ASCEND950}) {
+        op::SetPlatformSocVersion(soc);
+        for (const auto& input : inputs) {
+            auto xRef = input.ToAclType();
+            uint64_t workspaceSize = 1234;
+            aclOpExecutor* executor = nullptr;
+            EXPECT_EQ(aclnnDistributeBarrierGetWorkspaceSize(xRef.get(), "barrier", 16, &workspaceSize, &executor),
+                      ACLNN_ERR_PARAM_INVALID);
+            EXPECT_EQ(aclnnDistributeBarrierV2GetWorkspaceSize(xRef.get(), nullptr, nullptr, "barrier", 16,
+                                                               &workspaceSize, &executor),
+                      ACLNN_ERR_PARAM_INVALID);
+            EXPECT_EQ(workspaceSize, 1234U);
+            EXPECT_EQ(executor, nullptr);
+        }
+    }
+    EXPECT_EQ(g_contextBuildCalls, 0U);
+    EXPECT_EQ(g_extendCalls, 0U);
+}
+
+TEST_F(L2AclnnDistributeBarrierTest, AcceptsContiguousXRefLayouts)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    const vector<TensorDesc> inputs = {
+        TensorDesc({}, ACL_FLOAT16, ACL_FORMAT_ND),
+        TensorDesc({3, 4}, ACL_FLOAT16, ACL_FORMAT_ND),
+        TensorDesc({3, 1, 4}, ACL_FLOAT16, ACL_FORMAT_ND, {4, 99, 1}),
+        TensorDesc({3, 4}, ACL_FLOAT16, ACL_FORMAT_ND, {4, 1}, 4, {4, 4}),
+    };
+    for (const auto& input : inputs) {
+        auto xRef = input.ToAclType();
+        uint64_t workspaceSize = 0;
+        aclOpExecutor* executor = nullptr;
+        ASSERT_EQ(aclnnDistributeBarrierGetWorkspaceSize(xRef.get(), "barrier", 16, &workspaceSize, &executor),
+                  ACLNN_SUCCESS);
+        EXPECT_EQ(g_forwardedX, xRef.get());
+        ASSERT_EQ(aclnnDistributeBarrierV2GetWorkspaceSize(xRef.get(), nullptr, nullptr, "barrier", 16, &workspaceSize,
+                                                           &executor),
+                  ACLNN_SUCCESS);
+        EXPECT_EQ(g_forwardedX, xRef.get());
+    }
+    EXPECT_EQ(g_contextBuildCalls, 8U);
+    EXPECT_EQ(g_extendCalls, 8U);
+}
+
+TEST_F(L2AclnnDistributeBarrierTest, A3GraphCheckUsesTargetArchAndClearsReason)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    char reason[] = "previous failure";
+    EXPECT_EQ(BarrierCheckGraphSupportForArch("barrier", 16, static_cast<uint32_t>(Ops::Base::DAV_2201), reason,
+                                              sizeof(reason)),
+              BARRIER_GRAPH_SUPPORTED);
+    EXPECT_STREQ(reason, "");
+    EXPECT_EQ(g_graphQueries, 0U);
+}
+
+TEST_F(L2AclnnDistributeBarrierTest, A5GraphCheckDistinguishesDeferredAndUnsupported)
+{
+    constexpr size_t reasonCapacity = 512U;
+    char reason[reasonCapacity]{};
+    for (auto status : {BARRIER_GRAPH_SUPPORTED, BARRIER_GRAPH_DEFERRED, BARRIER_GRAPH_UNSUPPORTED}) {
+        g_graphSupport = status;
+        EXPECT_EQ(BarrierCheckGraphSupportForArch("barrier", 16, static_cast<uint32_t>(Ops::Base::DAV_3510), reason,
+                                                  sizeof(reason)),
+                  status);
+        if (status == BARRIER_GRAPH_SUPPORTED) {
+            EXPECT_STREQ(reason, "");
+        } else {
+            EXPECT_NE(std::string(reason).find("npuArch=3510, group=barrier, world_size=16"), std::string::npos);
+            EXPECT_NE(std::string(reason).find(status == BARRIER_GRAPH_DEFERRED ? "handle is unavailable" :
+                                                                                  "Unsupported communication topology"),
+                      std::string::npos);
+        }
+    }
+    EXPECT_EQ(g_graphQueries, 3U);
+    EXPECT_TRUE(g_mixedProtocols);
+}
+
+TEST_F(L2AclnnDistributeBarrierTest, GraphCheckBoundsDiagnosticBuffer)
+{
+    g_graphSupport = BARRIER_GRAPH_UNSUPPORTED;
+    char reason[2] = {'x', 'y'};
+    EXPECT_EQ(BarrierCheckGraphSupportForArch("barrier", 16, static_cast<uint32_t>(Ops::Base::DAV_9201), reason, 1),
+              BARRIER_GRAPH_UNSUPPORTED);
+    EXPECT_EQ(reason[0], '\0');
+    EXPECT_EQ(reason[1], 'y');
+    EXPECT_FALSE(g_mixedProtocols);
 }
 
 TEST_F(L2AclnnDistributeBarrierTest, TestAclnnDistributeBarrierV2FirstApiTimeOut)

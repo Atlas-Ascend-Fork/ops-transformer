@@ -14,12 +14,15 @@
  */
 #include <algorithm>
 #include <cstring>
+#include <string>
 
 #include "aclnn_distribute_barrier_v2.h"
 #include "aclnn_kernels/common/op_error_check.h"
+#include "common/utils/hccl_util.h"
 #include "common/utils/op_mc2_def.h"
 #include "opdev/common_types.h"
 #include "opdev/op_log.h"
+#include "opdev/tensor_view_utils.h"
 #include "mc2_log_compat.h"
 #include "common/op_host/op_api/mc2_3rd_matmul_util.h"
 #include "aclnnInner_distribute_barrier.h"
@@ -59,6 +62,11 @@ bool BarrierCheckNullStatus(const aclTensor* xRef, const char* group)
 aclnnStatus BarrierCheckParams(const aclTensor* xRef, const char* group)
 {
     CHECK_RET(BarrierCheckNullStatus(xRef, group), ACLNN_ERR_PARAM_NULLPTR);
+    OP_API_CHECK(!IsContiguous(xRef), {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnDistributeBarrier", "xRef", "non-contiguous",
+                                              "xRef is also an output tensor and must be contiguous.");
+        return ACLNN_ERR_PARAM_INVALID;
+    });
     auto groupStrnLen = strnlen(group, HCCL_GROUP_NAME_MAX);
     if ((groupStrnLen >= HCCL_GROUP_NAME_MAX) || (groupStrnLen == 0)) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnDistributeBarrier", "group", std::to_string(groupStrnLen).c_str(),
@@ -84,6 +92,33 @@ bool BarrierSupportsStaticGraph(const char* group, int64_t worldSize)
 #else
     return false;
 #endif
+}
+
+int32_t BarrierCheckGraphSupportForArch(const char* group, int64_t worldSize, uint32_t npuArch, char* reason,
+                                        size_t capacity)
+{
+    std::string cause;
+    bool commUnavailable = false;
+    bool supported = npuArch != static_cast<uint32_t>(Ops::Base::DAV_3510) &&
+                     npuArch != static_cast<uint32_t>(Ops::Base::DAV_9201) &&
+                     npuArch != static_cast<uint32_t>(Ops::Base::DAV_9202);
+    if (!supported) {
+#if HCOMM_VERSION_NUM >= HCCL_CHANNEL_SUPPORT_VERSION
+        supported = Mc2Aclnn::Mc2Context::SupportsBarrierStaticGraph(
+            group, worldSize, cause, npuArch == static_cast<uint32_t>(Ops::Base::DAV_3510), commUnavailable);
+#else
+        cause = "HCOMM_VERSION_NUM=" + std::to_string(HCOMM_VERSION_NUM) + " < required " +
+                std::to_string(HCCL_CHANNEL_SUPPORT_VERSION) + "; upgrade CANN/HCOMM";
+#endif
+    }
+    if (!supported) {
+        cause = "npuArch=" + std::to_string(npuArch) + ", group=" + (group == nullptr ? "<null>" : group) +
+                ", world_size=" + std::to_string(worldSize) + ": " + cause;
+    }
+    if (reason != nullptr && capacity > 0U) {
+        (void)strncpy_s(reason, capacity, cause.c_str(), capacity - 1U);
+    }
+    return supported ? BARRIER_GRAPH_SUPPORTED : (commUnavailable ? BARRIER_GRAPH_DEFERRED : BARRIER_GRAPH_UNSUPPORTED);
 }
 
 aclnnStatus aclnnDistributeBarrierGetWorkspaceSizeBase(const aclTensor* xRef, const aclTensor* timeOut,

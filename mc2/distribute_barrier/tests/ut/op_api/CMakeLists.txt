@@ -27,4 +27,12 @@ if(UT_TEST_ALL OR OP_API_UT)
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../op_api/aclnn_distribute_barrier_v2.cpp
         TARGET_DIRECTORY ${OP_API_MODULE_NAME}_cases_obj APPEND PROPERTY
         COMPILE_DEFINITIONS BUILD_OPEN_PROJECT_API=1 OP_LOG_LIBOPAPI_ONLY)
+    if(CMAKE_DL_LIBS)
+        if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
+            cmake_language(DEFER DIRECTORY ${PROJECT_SOURCE_DIR}
+                CALL target_link_libraries ${PKG_NAME}_op_api_ut PRIVATE ${CMAKE_DL_LIBS})
+        else()
+            set_property(DIRECTORY ${PROJECT_SOURCE_DIR} APPEND PROPERTY LINK_LIBRARIES ${CMAKE_DL_LIBS})
+        endif()
+    endif()
 endif()

@@ -13,10 +13,7 @@
  * \brief
  */
 
-#include <dlfcn.h>
-#include <fcntl.h>
 #include <sys/types.h>
-#include <unistd.h>
 
 #include <cmath>
 #include <algorithm>
@@ -29,7 +26,6 @@
 #include <vector>
 
 #include "../../op_kernel/distribute_barrier_tiling.h"
-// #include "graph/utils/op_desc_utils.h"   // 依赖 ge
 #include "graph/utils/type_utils.h"
 #include "mc2/common/utils/mc2_hccl_tiling_report.h"
 #include "mc2_hcom_topo_info.h"
@@ -38,7 +34,6 @@
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "distribute_barrier_tiling_helper.h"
 #include "../../../common/op_kernel/mc2_moe_context.h"
-#include "fallback/fallback.h"
 
 using namespace AscendC;
 using namespace ge;
@@ -292,7 +287,7 @@ constexpr uint64_t CalcDistributeBarrierWinSize(uint32_t aivNum)
 static ge::graphStatus SetContextBufferSize(const gert::TilingContext* context, DistributeBarrierTilingData* tilingData,
                                             uint32_t numBlocks)
 {
-    auto& info = tilingData->distributeBarrierInfo;
+    const auto& info = tilingData->distributeBarrierInfo;
     if (info.isAuto) {
         const uint32_t required = Mc2Barrier::AutoUbBytes(info.worldSize, numBlocks - 1U, info.isInputElasticInfo);
         OP_TILING_CHECK(info.totalUbSize < required,
@@ -305,7 +300,7 @@ static ge::graphStatus SetContextBufferSize(const gert::TilingContext* context, 
             static_cast<uint64_t>(BARRIER_STATE_OFFSET) * info.worldSize > BARRIER_STATE_WIN_OFFSET,
             Mc2Error::ReportTilingFailure(context->GetNodeName(), "State region exceeds the flag window offset"),
             return ge::GRAPH_FAILED);
-        info.totalWinSize = CalcDistributeBarrierWinSize(info.aivNum);
+        tilingData->distributeBarrierInfo.totalWinSize = CalcDistributeBarrierWinSize(info.aivNum);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -393,8 +388,7 @@ ge::graphStatus DistributeBarrierTilingFunc(gert::TilingContext* context)
 
 struct DistributeBarrierCompileInfo {};
 
-static ge::graphStatus SelectBarrierFormat(ge::DataType dtype, const char* group, int64_t worldSize,
-                                           ge::AscendString& result)
+static ge::graphStatus SelectBarrierFormat(ge::DataType dtype, bool native, ge::AscendString& result)
 {
     constexpr size_t dtypePrefixLength = sizeof("DT_") - 1U;
     std::string type = ge::TypeUtils::DataTypeToSerialString(dtype);
@@ -403,11 +397,6 @@ static ge::graphStatus SelectBarrierFormat(ge::DataType dtype, const char* group
     }
     type = type.substr(dtypePrefixLength);
     std::transform(type.begin(), type.end(), type.begin(), [](unsigned char c) { return std::tolower(c); });
-    using SupportsStatic = bool (*)(const char*, int64_t);
-    static auto supportsStatic =
-        reinterpret_cast<SupportsStatic>(fallback::GetOpApiFuncAddr("BarrierSupportsStaticGraph"));
-    const bool native = group != nullptr && worldSize >= MIN_WORLD_SIZE && worldSize <= MAX_WORLD_SIZE_A5 &&
-                        supportsStatic != nullptr && supportsStatic(group, worldSize);
     const std::string json = "{\"input0\":{\"name\":\"x_ref\",\"format\":\"ND\",\"dtype\":\"" + type +
                              "\"},\"input1\":{\"name\":\"time_out\",\"format\":\"ND\",\"dtype\":\"int32\"},"
                              "\"input2\":{\"name\":\"elastic_info\",\"format\":\"ND\",\"dtype\":\"int32\"},"
@@ -415,17 +404,16 @@ static ge::graphStatus SelectBarrierFormat(ge::DataType dtype, const char* group
                              type + "\"},\"fallback\":{\"enable\":\"" + (native ? "false" : "true") +
                              "\",\"unknownshape_enable\":\"true\"}}";
     result = ge::AscendString(json.c_str());
-    OP_LOGD("DistributeBarrier", "Graph selection: world=%ld, native=%d", worldSize, native);
     return ge::GRAPH_SUCCESS;
 }
 
 static ge::graphStatus DistributeBarrierSelectFormat(const ge::Operator& op, ge::AscendString& result)
 {
-    ge::AscendString group;
-    int64_t worldSize = 0;
-    (void)op.GetAttr("group", group);
-    (void)op.GetAttr("world_size", worldSize);
-    return SelectBarrierFormat(op.GetInputDescByName("x_ref").GetDataType(), group.GetString(), worldSize, result);
+    bool native = false;
+    if (op.GetAttr("_barrier_native_graph", native) != ge::GRAPH_SUCCESS) {
+        OP_LOGD(op.GetName().c_str(), "Barrier graph mode attribute is unavailable; use ACLNN fallback");
+    }
+    return SelectBarrierFormat(op.GetInputDescByName("x_ref").GetDataType(), native, result);
 }
 
 static const OpCheckFuncHelper g_barrierSelectFormat(FUNC_OP_SELECT_FORMAT, "DistributeBarrier",

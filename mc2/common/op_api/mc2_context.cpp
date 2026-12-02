@@ -37,6 +37,7 @@ constexpr uint32_t GET_LOCAL_SERVER_RANK_SIZE_LAYER = 0;
 constexpr uint32_t EP_RANK_OFFSET_STEP = 1024;
 
 constexpr uint32_t GROUP_RANK_NUM = 4U;
+constexpr const char* BARRIER_CONTEXT_SUFFIX = "_distribute_barrier_ccl_context_v6";
 
 #if HCOMM_VERSION_NUM >= HCOMM_BARRIER_RTP_MIN_VERSION
 constexpr std::array g_barrierProtocols = {CommProtocol::COMM_PROTOCOL_UB_MEM, CommProtocol::COMM_PROTOCOL_UB_CTP,
@@ -1705,23 +1706,83 @@ aclnnStatus Mc2Context::BarrierContext::BuildChannels(Mc2Barrier::Context& conte
 
 bool Mc2Context::BarrierContext::SupportsStaticGraph(int64_t worldSize)
 {
-    return Init(worldSize) == ACLNN_SUCCESS && Discover() == ACLNN_SUCCESS &&
-           local.size() == static_cast<size_t>(worldSize) && rail.size() == 1;
+    std::string reason;
+    return SupportsStaticGraph(worldSize, reason);
+}
+
+bool Mc2Context::BarrierContext::SupportsStaticGraph(int64_t worldSize, std::string& reason)
+{
+    reason.clear();
+    const auto ret = Init(worldSize);
+    if (ret != ACLNN_SUCCESS) {
+        reason = ret == ACLNN_ERR_PARAM_INVALID ?
+                     "Invalid rank size: communicator ranks=" + std::to_string(owner.epRankSize_) +
+                         ", world_size=" + std::to_string(worldSize) + "; expected matching sizes in [" +
+                         std::to_string(Mc2Barrier::MIN_RANKS) + ", " + std::to_string(Mc2Barrier::MAX_RANKS) + "]" :
+                     "Failed to query HCCL communicator rank information; check the initialized communication group";
+        return false;
+    }
+    if (Discover() != ACLNN_SUCCESS) {
+        reason = "Failed to discover HCCL communication topology; check the HCCL diagnostics";
+        return false;
+    }
+    if (local.size() != static_cast<size_t>(worldSize) || rail.size() != 1U) {
+        reason = "GE graph is not supported for this communication topology: local=" + std::to_string(local.size()) +
+                 ", rail=" + std::to_string(rail.size()) +
+                 "; expected local=world_size and rail=1; "
+                 "use ACL Graph (npugraph_ex)";
+        return false;
+    }
+    return true;
+}
+
+bool Mc2Context::BarrierContext::SupportsCachedStaticGraph(const std::string& tag, int64_t worldSize)
+{
+    void* state = nullptr;
+    uint64_t bytes = 0;
+    if (owner.HcclEngineCtxGet(comm, tag.c_str(), CommEngine::COMM_ENGINE_CPU, &state, &bytes) != HCCL_SUCCESS ||
+        state == nullptr || bytes != sizeof(State)) {
+        return false;
+    }
+    const auto& cached = *static_cast<const State*>(state);
+    return cached.context != nullptr && cached.localSize == static_cast<uint64_t>(worldSize) && cached.railSize == 1U;
 }
 
 bool Mc2Context::SupportsBarrierStaticGraph(const char* groupEp, int64_t worldSize)
 {
+    std::string reason;
+    bool commUnavailable = false;
+    return SupportsBarrierStaticGraph(groupEp, worldSize, reason,
+                                      op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510,
+                                      commUnavailable);
+}
+
+bool Mc2Context::SupportsBarrierStaticGraph(const char* groupEp, int64_t worldSize, std::string& reason,
+                                            bool allowMixedProtocols, bool& commUnavailable)
+{
+    commUnavailable = false;
     Mc2Context instance;
-    if (groupEp == nullptr || instance.LoadCommonHcclSymbols() != ACLNN_SUCCESS) {
+    if (groupEp == nullptr) {
+        reason = "HCCL group is null; provide an initialized communication group";
+        return false;
+    }
+    if (instance.LoadCommonHcclSymbols() != ACLNN_SUCCESS) {
+        reason = "Required HCCL channel symbols are unavailable; check the CANN/HCCL installation";
         return false;
     }
     HcclComm comm;
     if (instance.GetCommHandle(groupEp, comm) != ACLNN_SUCCESS) {
+        commUnavailable = true;
+        reason = "HCCL communication handle is unavailable; initialize the communication group before GE execution";
         return false;
     }
     BarrierContext barrier{instance, comm};
-    barrier.allowMixedProtocols = op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510;
-    return barrier.SupportsStaticGraph(worldSize);
+    barrier.allowMixedProtocols = allowMixedProtocols;
+    if (barrier.SupportsCachedStaticGraph(std::string(groupEp) + BARRIER_CONTEXT_SUFFIX, worldSize)) {
+        reason.clear();
+        return true;
+    }
+    return barrier.SupportsStaticGraph(worldSize, reason);
 }
 
 aclnnStatus Mc2Context::GetBarrierContextTensor(const char* groupEp, int64_t worldSize, aclTensor*& mc2Context)
@@ -1738,7 +1799,7 @@ aclnnStatus Mc2Context::GetBarrierContextTensor(const char* groupEp, int64_t wor
     barrier.allowMixedProtocols = op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510;
     ret = barrier.Init(worldSize);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
-    const std::string tag = std::string(groupEp) + "_distribute_barrier_ccl_context_v6";
+    const std::string tag = std::string(groupEp) + BARRIER_CONTEXT_SUFFIX;
     ret = instance.ValidateContextTag(tag);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     void* ctx = nullptr;

@@ -81,13 +81,13 @@ aclnnStatus aclnnDistributeBarrierV2(
     <tbody>
     <tr>
     <td>xRef</td>
-    <td>输入</td>
+    <td>输入/输出</td>
     <td>无业务语义，仅用于输入Tensor依赖，接口内不做任何操作。</td>
-    <td>无</td>
+    <td>仅支持连续Tensor。</td>
     <td>BFLOAT16、FLOAT16、FLOAT32、BOOL、INT8、INT16、INT32、INT64、UINT8、UINT16、UINT32、UINT64、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E1M2、FLOAT4_E2M1、HIFLOAT8、INT4</td>
     <td>ND</td>
     <td>0-8，其中INT4支持2-3</td>
-    <td>√</td>
+    <td>×</td>
     </tr>
     <tr>
     <td>timeOut</td>
@@ -188,13 +188,14 @@ aclnnStatus aclnnDistributeBarrierV2(
     <td>传入的xRef或group是空指针。</td>
     </tr>
     <tr>
-    <td rowspan="4" align="left">ACLNN_ERR_PARAM_INVALID</td>
-    <td rowspan="4" align="left">161002</td>
+    <td rowspan="5" align="left">ACLNN_ERR_PARAM_INVALID</td>
+    <td rowspan="5" align="left">161002</td>
     <td align="left">传入的xRef、timeOut、elasticInfo、group、worldSize的数据类型不在支持的范围内。</td>
     </tr>
     <tr><td align="left">传入的xRef、timeOut、elasticInfo、group、worldSize的数据格式不在支持的范围内。</td></tr>
     <tr><td align="left">传入的xRef、timeOut、elasticInfo、group、worldSize的shape不匹配。</td></tr>
     <tr><td align="left">group为空字符串或长度大于等于HCCL_GROUP_NAME_MAX（128）。</td></tr>
+    <tr><td align="left">xRef为非连续Tensor。</td></tr>
     </tbody></table>
 
 ## aclnnDistributeBarrierV2

@@ -15,7 +15,8 @@
 #ifndef DISTRIBUTE_BARRIER_BASE_H_
 #define DISTRIBUTE_BARRIER_BASE_H_
 
-#include <string>
+#include <cstddef>
+#include <cstdint>
 
 #include "aclnn/aclnn_base.h"
 
@@ -34,6 +35,15 @@ __attribute__((visibility("default"))) bool BarrierCheckNullStatus(const aclTens
 __attribute__((visibility("default"))) aclnnStatus BarrierCheckParams(const aclTensor* xRef, const char* group);
 
 __attribute__((visibility("default"))) bool BarrierSupportsStaticGraph(const char* group, int64_t worldSize);
+enum BarrierGraphSupport : int32_t {
+    BARRIER_GRAPH_UNSUPPORTED = 0,
+    BARRIER_GRAPH_SUPPORTED = 1,
+    BARRIER_GRAPH_DEFERRED = 2
+};
+
+__attribute__((visibility("default"))) int32_t BarrierCheckGraphSupportForArch(const char* group, int64_t worldSize,
+                                                                               uint32_t npuArch, char* reason,
+                                                                               size_t capacity);
 
 __attribute__((visibility("default"))) aclnnStatus aclnnDistributeBarrierGetWorkspaceSizeBase(
     const aclTensor* xRef, const aclTensor* timeOut, const aclTensor* elasticInfo, const char* group, int64_t worldSize,
