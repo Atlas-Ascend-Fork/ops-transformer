@@ -31,7 +31,7 @@ MoonEP 是面向 EP（Expert Parallelism）的通信库：用动态冗余专家�
 Buffer(
     S, H, Hp, K, E, num_ep_ranks, group,
     num_sms=None, token_padding=128,
-    *, weight_dtype="bf16", grad_dtype="bf16",
+    *, weight_dtype="bf16", grad_dtype="bf16", comm_model="URMA",
 )
 ```
 
@@ -48,17 +48,19 @@ Buffer(
 | `token_padding` | 可选输入 | 预留参数，当前不生效 | int | ND |
 | `weight_dtype` | 可选输入 | 权重数据类型定型值 | str 或 torch.dtype | ND |
 | `grad_dtype` | 可选输入 | 梯度数据类型定型值，缺省 `bf16` | str 或 torch.dtype | ND |
+| `comm_model` | 可选输入 | 通信模型：有效值 `URMA` / `UBMEM`，默认为 `URMA` | str | ND |
 
 构造是集体调用：内含 workspace 注册与 UbMem 建连；ElasticBuffer 在首次 `dispatch` / `combine` 时懒构造。全 EP rank 须以相同参数、相同顺序执行。
 
 接口约束：
 
-- `S >= 1`、`1 <= H <= 8192`、`Hp >= 1` 且 `W` 为 64 的倍数；`1 <= K <= 32`，且 `K <= E`。
+- `S >= 1`、`1 <= H <= 8192`、`Hp >= 1`且`W`为512的倍数；`1 <= K <= 32`，且`K <= E`。
 - `num_ep_ranks` 取值 2–128，且须等于 `group` 的 world size；`E <= 1024`、`E % R == 0`（R 即 `num_ep_ranks`）。
 - `group` 为必选参数，仅接受 `ProcessGroup`。
 - `num_sms` 为预留参数，当前仅支持 `None`（按设备全部 AIV 核运行）；传其他值会被拒绝。
 - `token_padding` 为预留参数，当前不生效。
 - `weight_dtype` 取 `bf16` / `fp16` / `e4m3fn` / `e5m2`；`grad_dtype` 取 `bf16` / `fp16` / `fp32`。
+- `comm_model` 取 `URMA` / `UBMEM`（不区分大小写），默认为 `URMA`。
 
 ### dispatch
 
@@ -267,7 +269,7 @@ gate_up_rb, down_rb = reduce_grad(
 接口约束：
 
 - 梯度为 2 或 3 组 full-dW：前 `epn` 行 home 种子、后 `epn` 行副本 dW，行序与 `prefetch_weight` 视图一致。
-- 组间 dtype 一致且等于构造期 `grad_dtype`；`Wg` 须为 64 的倍数。
+- 组间dtype一致且等于构造期`grad_dtype`；`Wg`须为512的倍数。
 - 精度界：副本梯度在片上以 fp32 累加（16 位梯度归并期转 fp32）后单次写回原 dtype——bf16（尾数 7 位）误差 <= 2^-8；fp16（尾数 10 位）误差 <= 2^-11；fp32（尾数 23 位）误差 <= (R-1)·2^-24，即 R-1 次 fp32 加法的舍入累积。固定输入下逐元素加法序列恒定，输出逐位可重复。
 - 时序：晚于本层权重最后一次读、早于下一层 `prefetch_weight`；`async_finish=True` 时在最外层追加发起流事件。
 
@@ -281,9 +283,12 @@ gate_up_rb, down_rb = reduce_grad(
 
 - **环境**：构造前完成 `dist.init_process_group(backend="hccl")`；一进程一卡并绑定 `torch.npu.set_device(local_rank)`；单机 ≥ 2 卡。
 - **通信域**：`group` 为必选参数，单个 `ProcessGroup`，同时用于 MoonEP 上下文与 ElasticBuffer。数据面不占通信域 HCCL 外部 buffer，`hccl_buffer_size` 由创建方自理。
-- **规模与形状**：`2 <= num_ep_ranks <= 128` 且等于通信组 world size；`E <= 1024`、`E % R == 0`、`S >= 1`、`1 <= K <= 32` 且 `K <= E`；`H <= 8192`（与 `moe_ep_dispatch` / `moe_ep_combine` 的 `H_MAX` 对齐），各 rank 的 S 一致。
+- **通信模型** 由 `Buffer` 的 `comm_model` 参数控制，全EP rank须一致：
+  - `URMA`（默认）：网络语义形态——通过单jetty多对端支持批量读写远端rank的数据，reduce_grad远端梯度免拷贝直读；默认通过layer1层进行建链，若layer1建链失败则自动回退为layer0，调用方无感。
+  - `UBMEM`：内存语义形态——直接通过内存语义读写远端Rank的数据，reduce_grad远端梯度需拷贝到通信窗口中，不支持免拷贝。
+- **规模与形状**：`2 <= num_ep_ranks <= 128`且等于通信组world size；`E <= 1024`、`E % R == 0`、`S >= 1`、`1 <= K <= 32`且`K <= E`；`H <= 8192`（与`moe_ep_dispatch` / `moe_ep_combine`的`H_MAX`对齐），各rank的S一致。URMA形态的reduce落点环按两规范形态最坏单块需求预留（R=128时环预算约4 GiB/rank，workspace随之增大）；变宽组（W13交织/不等宽多组）在URMA形态下走按组环子区布局（组子区互不重叠、组内独立计数），等宽组为块私有单区。
 - **数据类型**：`tokens_per_expert` / `topk_experts_sk` / `experts_to_copy` 为 int32；权重支持 bf16 / fp16 / e4m3 / e5m2，组间一致；梯度支持 bf16 / fp16 / fp32 且等于构造定型值；`dispatch` / `combine` 的 token 支持 bf16 / fp16。
-- **分组与行宽**：权重/梯度支持 3 组形态（常见等宽 `(W, W, W)`）或 W13 交织形态（`(2W, W)`），总宽上限 `3W`（`W = H × Hp`）；`W` 须为 64 的倍数。
+- **分组与行宽**：权重/梯度支持3组形态（常见等宽`(W, W, W)`）或W13交织形态（`(2W, W)`），总宽上限`3W`（`W = H × Hp`）；`W`须为512的倍数。
 - **窗口**：权重窗口固定为单窗口；`num_sms`、`token_padding` 为预留参数，当前分别只接受 `None` 与缺省值。
 - **生命周期**：视图和 `plan` 返回的张量须在 `destroy()` 前用完；`destroy` 可重复调用。
 

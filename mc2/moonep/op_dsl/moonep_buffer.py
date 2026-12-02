@@ -6,13 +6,13 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Buffer：MoonEP 对外接口的统一门面。
+"""Buffer：MoonEP 对外接口统一封装（dispatch / prefetch_weight / combine /
+reduce_grad）；plan 在 dispatch 内部完成，不单独对外。
 
-它把 MoonEP 通信上下文和 ElasticBuffer 收在一处，对外只露 dispatch /
-prefetch_weight / combine / reduce_grad 四个接口：构造时按形状算好
-workspace、建好 UbMem 连接、定好窗口与 dtype；前向 dispatch 顺手把
-plan 算出来，prefetch_weight / combine / reduce_grad 拿着同一份 plan 干活，
-反向 dispatch 把 plan 递回来就能复用，不必重算。
+一个 ``Buffer`` 同时持有 MoonEP 通信上下文与 ElasticBuffer：构造时按形状
+精算 workspace、建立 UbMem 连接、定型窗口与 dtype；``dispatch`` 前向
+内部生成 plan，后续 ``prefetch_weight`` / ``combine`` / ``reduce_grad``
+复用同一 plan，反向 ``dispatch`` 直接传 ``plan=`` 免重规划。
 
 用法：
 
@@ -43,8 +43,9 @@ plan 算出来，prefetch_weight / combine / reduce_grad 拿着同一份 plan �
     )
     buf.destroy()
 
-W13 交织形态用 `local_gate_up_weight` + `local_down_weight`；prefetch 返回
-`(views, scales)`，views 为 `(gate_up, down)`，`local_*_scales` 成对传入。
+W13 交织形态用 ``local_gate_up_weight`` + ``local_down_weight``（prefetch
+返回 ``(views, scales)``，其中 views 为 ``(gate_up, down)``）；``local_*_scales``
+同理成对传入。
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ import prefetch_weight
 import reduce_grad
 import torch
 import torch.distributed as dist
+from moonep_comm import URMA_MAX_ROW_SLICES, URMA_MAX_WRITE_BYTES
 from moonep_context import (
     HEAP_BASE,
     LAYOUT_TAIL_BYTES,
@@ -67,33 +69,40 @@ from moonep_context import (
     create_moonep_context,
     pick_weight_chunk,
     reduce_region_end,
+    reduce_urma_region_end,
     sym_barrier,
     sync_transport_stream,
+    urma_reduce_ring_plan,
+    urma_ring_budget,
 )
 from moonep_plan import MoonepPlan
 
 # 与 mc2/moe_ep_dispatch / moe_ep_combine 的 H_MAX / K_MAX 同源
 MAX_H = 8192
 MAX_K = 32
-# reduce VL=64 尾块约束（moonep_context VL 同源）：W 非 64 倍数时尾块越界 UB
-_W_ALIGN = 64
+# W 行宽对齐约束（与归并合并 chunk 下限 512 对齐——合并组整除前提）
+_W_ALIGN = 512
 _UE8M0_BLOCK = 32  # mxfp8 block scale 粒度（每 32 权重元素 1 个 ue8m0 字节）
 # UB 分块 fail-fast 试算界（fp32 更严口径——bf16 更宽，取严者构造期报错）
 _CHUNK_TRIAL_UB = 16384
 
 
-def _workspace_need(epn, w, gdtype, wdtype):
-    """moonep workspace（通信 buffer）实际容量唯一真源。
+def _workspace_need(epn, w, gdtype, wdtype, rank_size, comm_model):
+    """moonep workspace（通信 buffer）实际容量唯一真源（分通信模型）。
 
-    ``HEAP_BASE + reduce_region_end(...) + LAYOUT_TAIL_BYTES``：权重+scale
-    发布区 + 梯度副本区 [epn, Wg] × 组 + 尾部对齐（副本区无 R 维度）。
-    3 组等宽与 W13 交织的窗口步长不同，按两者较大者预留。
+    - ``"UBMEM"``：``HEAP_BASE + reduce_region_end(...) +
+      LAYOUT_TAIL_BYTES``——权重+scale 发布区 + 梯度副本区
+      ``[epn, Wg] × 组``（sender host 拷入供 owner 映射远读）+ 尾部对齐。
+    - ``"URMA"``（缺省）：``HEAP_BASE + reduce_urma_region_end(...) +
+      LAYOUT_TAIL_BYTES``——公共区（发布区）偏移逐字节同 UBMEM，副本
+      发布区不预留，替换为 reduce 直读控制面（``RING_HEAD_BYTES``）+
+      落点环预算（满块域预留；贡献段留在用户张量原位免拷贝直读）。
+    3 组等宽与 W13 交织的窗口步长不同（LCM 对齐），按两者较大者预留。
     """
     grad_elem = 2 if gdtype in (torch.bfloat16, torch.float16) else 4
     weight_elem = int(wdtype.itemsize)
     scale_upper = _scale_upper_bytes(w)
     fp8 = prefetch_weight._is_fp8_weight(wdtype)
-    # 3 组等宽与 W13 交织的窗口步长不同（LCM 对齐），按两者较大者预留
     if fp8:
         layouts = [
             ((w, w, w), (scale_upper,) * 3),
@@ -101,12 +110,22 @@ def _workspace_need(epn, w, gdtype, wdtype):
         ]
     else:
         layouts = [((w, w, w), None), ((2 * w, w), None)]
+    urma = str(comm_model).strip().upper() in ("URMA", "URMA_PAIR")
     need = 0
     for widths, scale_widths in layouts:
-        need = max(
-            need,
-            HEAP_BASE
-            + reduce_region_end(
+        if urma:
+            region_end = reduce_urma_region_end(
+                epn,
+                w,
+                len(widths),
+                grad_bytes_per_elem=grad_elem,
+                rank_size=rank_size,
+                widths=widths,
+                scale_widths=scale_widths,
+                weight_bytes=weight_elem,
+            )
+        else:
+            region_end = reduce_region_end(
                 epn,
                 w,
                 len(widths),
@@ -115,8 +134,7 @@ def _workspace_need(epn, w, gdtype, wdtype):
                 scale_widths=scale_widths,
                 weight_bytes=weight_elem,
             )
-            + LAYOUT_TAIL_BYTES,
-        )
+        need = max(need, HEAP_BASE + region_end + LAYOUT_TAIL_BYTES)
     return need
 
 
@@ -173,6 +191,7 @@ def _normalize_weight_dtype(weight_dtype):
 
 
 def _fp8_scale_width(hidden: int, dtype: torch.dtype) -> int:
+    """dispatch FP8 透传形态的 scales 行宽（H1）。"""
     if dtype == torch.float32:
         return (int(hidden) + 127) // 128
     return ((int(hidden) + 31) // 32 + 1) // 2 * 2
@@ -228,7 +247,7 @@ def _validate_shape(S, H, Hp, K, E, rank_size):
         raise ValueError(f"Hp 须 >= 1，got {Hp}")
     w = int(H) * int(Hp)
     if w % _W_ALIGN != 0:
-        raise ValueError(f"W={w} 须为 {_W_ALIGN} 的倍数（reduce VL=64 尾块越界防护）")
+        raise ValueError(f"W={w} 须为 {_W_ALIGN} 的倍数（行宽对齐约束）")
     return w
 
 
@@ -261,6 +280,7 @@ class Buffer:
         *,
         weight_dtype: str | torch.dtype = "bf16",
         grad_dtype: str | torch.dtype = "bf16",
+        comm_model: str = "URMA",
     ) -> None:
         """构造（集体调用）。
 
@@ -279,6 +299,16 @@ class Buffer:
             token_padding: 预留参数（当前不生效）。
             weight_dtype: 权重 dtype（bf16/fp16/e4m3fn/e5m2）。
             grad_dtype: 梯度 dtype（bf16/fp16/fp32）。
+            comm_model: 通信模型（不区分大小写）。``"URMA"``（缺省）——
+                网络语义形态：共享单连接批路径 + 免拷贝直读，workspace
+                容量按 URMA 形态公式（副本发布区不预留，替换为直读控制
+                面 + 落点环预算）；``"UBMEM"``——内存语义形态：发送侧
+                host 拷贝副本行入 workspace 副本区、owner 映射远读，
+                容量公式按副本发布区预留。传输选择的唯一真源——构造期
+                绑定（连接注册内存不可变），全 rank 须一致（调用方保
+                证）。共享建连被端点一致性结构性拒绝（fullmesh-only 拓
+                扑）时建连层自动降级 per-pair mesh 形态（经
+                ``effective_comm_model`` 对算子可见）。
         """
         rank_size = _validate_group(group, num_ep_ranks)
         if num_sms is not None:
@@ -296,10 +326,51 @@ class Buffer:
         wdtype = _normalize_weight_dtype(weight_dtype)
         pick_weight_chunk(w, _CHUNK_TRIAL_UB)
         epn = E // rank_size
-        heap_need = _workspace_need(epn, w, gdtype, wdtype)
+        comm_model = str(comm_model).strip().upper()
+        if comm_model not in ("UBMEM", "URMA"):
+            raise ValueError(
+                f"comm_model 仅支持 'UBMEM'/'URMA'（不区分大小写），实得 {comm_model!r}"
+            )
+        if comm_model == "URMA":
+            # 单笔写上限防御位：组行宽超 URMA 单笔写上限由行内切片路径
+            # 覆盖（urma_fill_write_row 编译期展开）；切片数超展开上限时
+            # 构造期报错——超限行静默发射超限 WQE 属引擎未定义行为。
+            # 构造期按等宽三组最宽行（W）校验；W13 交织（2W 行）在
+            # prefetch 按实际组形态校验（用户可能不用 W13，不得按 2W
+            # 提前拒绝）
+            row_bytes = w * wdtype.itemsize
+            slices = (row_bytes + URMA_MAX_WRITE_BYTES - 1) // URMA_MAX_WRITE_BYTES
+            if slices > URMA_MAX_ROW_SLICES:
+                raise ValueError(
+                    f"URMA 权重行宽 {row_bytes} B 需 {slices} 片行内切片，"
+                    f"超编译期展开上限 {URMA_MAX_ROW_SLICES} 片"
+                    f"（单笔写上限 {URMA_MAX_WRITE_BYTES} B）——"
+                    "请缩小 H/Hp 或改用 UBMEM 通信模型"
+                )
+            # 构造期预校验（URMA 形态 reduce 落点环契约——urma_reduce_
+            # ring_plan 单一真源）：两规范形态（等宽 3 组 / W13 交织——
+            # 含变宽组的按组环子区布局）的单块环需求对构造期预留预算
+            # 复核（预算按最坏形态预留恒过，防御性——真源公式漂移即报
+            # 错）。W13 形态行宽不可整除分块（窄奇行）时该形态不可用，
+            # 跳过预校验（reduce 首调按实形报错）。
+            grad_16bit = gdtype in (torch.bfloat16, torch.float16)
+            grad_elem = 2 if grad_16bit else 4
+            ring_budget = urma_ring_budget(rank_size, grad_elem, w_elems=w)
+            urma_reduce_ring_plan(
+                (w, w, w), rank_size, grad_16bit, budget_bytes=ring_budget
+            )
+            try:
+                urma_reduce_ring_plan(
+                    (2 * w, w), rank_size, grad_16bit, budget_bytes=ring_budget
+                )
+            except ValueError:
+                pass
+        heap_need = _workspace_need(epn, w, gdtype, wdtype, rank_size, comm_model)
 
         self._group = group
-        self._ctx = create_moonep_context(group=self._group, workspace_bytes=heap_need)
+        self._ctx = create_moonep_context(
+            group=self._group, workspace_bytes=heap_need, comm_model=comm_model
+        )
         self._ctx.weight_dtype = wdtype
         self._ctx.grad_dtype = gdtype
         check_heap_capacity(self._ctx, heap_need, "Buffer 构造")
@@ -324,9 +395,9 @@ class Buffer:
         self._handle_bwd_plan = None
         self._destroyed = False
 
-    # --------------------------------------------------------------------------
+    # ------------------------------------------------------------------
     # 内部守卫
-    # --------------------------------------------------------------------------
+    # ------------------------------------------------------------------
 
     def _require_alive(self):
         if self._destroyed or self._ctx is None:
@@ -353,9 +424,9 @@ class Buffer:
                 num_topk=self._K,
             )
 
-    # --------------------------------------------------------------------------
+    # ------------------------------------------------------------------
     # 公开接口
-    # --------------------------------------------------------------------------
+    # ------------------------------------------------------------------
 
     def _plan(
         self, tokens_per_expert: torch.Tensor, topk_experts_sk: torch.Tensor
@@ -855,14 +926,20 @@ class Buffer:
         return (out, event) if async_finish else out
 
     def barrier(self) -> None:
-        """workspace flag 自旋 barrier：返回即全组此前流上工作全部完成。"""
+        """workspace flag 自旋 barrier：返回即全组此前流上工作全部完成。
+
+        多流场景：流 A 上还有未落地的异步算子时，切到流 B 调用本方法会
+        先经 ``sync_transport_stream`` 等待流 A 汇合再发射屏障——否则本
+        rank 的到达标志会先于流 A 的工作落地，对端看到标志先行、读到
+        流 A 的旧数据。
+        """
         ctx = self._require_alive()
         sync_transport_stream(ctx)
         sym_barrier(ctx)
 
-    # --------------------------------------------------------------------------
+    # ------------------------------------------------------------------
     # 只读 property
-    # --------------------------------------------------------------------------
+    # ------------------------------------------------------------------
 
     @property
     def rank(self) -> int:
@@ -917,7 +994,12 @@ class Buffer:
 
     @property
     def heap_required_bytes(self) -> int:
-        """构造期布局需求（HEAP_BASE + reduce_region_end + LAYOUT_TAIL）。"""
+        """构造期布局需求（分通信模型，与 ``_workspace_need`` 两分支同式）。
+
+        UBMEM：``HEAP_BASE + reduce_region_end(...) + LAYOUT_TAIL_BYTES``；
+        URMA：``HEAP_BASE + reduce_urma_region_end(...) +
+        LAYOUT_TAIL_BYTES``。
+        """
         return self._heap_need
 
     @property
@@ -930,15 +1012,15 @@ class Buffer:
         """是否已显式销毁。"""
         return self._destroyed
 
-    # --------------------------------------------------------------------------
+    # ------------------------------------------------------------------
     # 生命周期
-    # --------------------------------------------------------------------------
+    # ------------------------------------------------------------------
 
     def destroy(self, *, release_group: bool = False, release_eb: bool = False) -> None:
         """显式释放逻辑资源（幂等）。
 
-        通信组由调用方创建与销毁，本方法不会销毁它（release_group 仅为兼容保留）；
-        ``release_eb=False`` 不销毁 EB（其 Destroy 有分钟级屏障，缺省跳过），``True`` 才显式回收。
+        ``release_group=False`` 不销毁通信组（池化保活；WORLD 始终不销毁）；``release_eb=False``
+        不销毁 EB（其 Destroy 有分钟级屏障，缺省跳过），``True`` 才显式回收。
         """
         if self._destroyed:
             return

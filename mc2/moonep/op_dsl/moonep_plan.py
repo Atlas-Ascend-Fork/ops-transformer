@@ -6,9 +6,9 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""moonep_plan：MoonEP 的均衡规划算子。
+"""moonep_plan：MoonEP 均衡规划算子。
 
-吃进本 rank 的 tokens_per_expert[E] 和 topk[S,K]，吐出 MoonepPlan 五件套：
+输入本 rank 的 tokens_per_expert[E] 与 topk[S,K]，输出 MoonepPlan 五件套：
 
     dst_n[N] / src_n[N]         零占位（vtopk-only 快路径不计算）
     cu_seqlens[2*epn]           本 rank 接收区各槽位累计行数
@@ -17,7 +17,10 @@
 
 约束：E <= 1024、R <= MAX_R（128）、E % R == 0；N = S*K 任意规模。
 
-plan 固定分两个 launch：
+通信形态：``URMA`` 走共享单连接批路径；``URMA_PAIR`` 走 fullmesh-only
+逐 peer 连接路径（``urma_open``），用于无共享全覆盖层的机型。
+
+plan 固定分两个 launch（块角色由 block_idx 决定）：
 
     阶段 0  交换计数 + 贪心均衡 + 副本清单/段查找表
     阶段 1  token 落位
@@ -75,13 +78,24 @@ from moonep_context import (
 from moonep_layout import NOTIFY_STRIDE
 from moonep_comm import (
     MoonepCommCtx,
+    URMA_FLAG_FINAL,
+    URMA_FLAG_INNER,
+    check_urma_block_limit,
+    make_urma_pack_table,
+    make_wqe_rb,
     make_xfer_rb,
     spin_u32_ge,
     tensor_address,
     ub_flag_write_snapshot,
     ub_write,
-    xfer_open,
     _gm_view,
+    urma_ctx_open,
+    urma_drain_cover,
+    urma_fill_write,
+    urma_flush,
+    urma_pack_peers,
+    urma_submit,
+    xfer_open,
 )
 
 try:
@@ -92,12 +106,14 @@ except ImportError:
 
 _HAS_LEGACY_SQUEEZE_STORE = vstore_unalign_begin is not None
 
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 # 常量
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 _MAX_PLAN_BLOCKS = 64  # 单次启动 block 上限，实际取 min(AIV 核数, cap)
 # 编译期烘焙的块数上限（_get_plan_program 锁内按实际机型核数覆写）
 _PLAN_BLOCK_LIMIT = _MAX_PLAN_BLOCKS
+# 编译期烘焙的通信模型（_get_plan_program 锁内覆写；URMA = 批路径形态位）
+_TRANSPORT = "UBMEM"
 _CHUNK_MIN = 128  # chunk 下限（token/块），再小则每块 O(E) 重建占比过高
 _VF_SAFE_CHUNK = 2048
 _PLAN_UB_BUDGET = 192 * 1024  # Greedy 的 dem+order 两个 R*E 表的 UB 预算
@@ -129,9 +145,9 @@ _SLOTS_PER_RANK = 2  # 每 rank 两组槽位：本地专家 + 预取副本
 _WS_ALIGN = 16  # workspace 每段按 16 元素（64B）对齐
 
 
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 # 纯整数原语
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 def ceil_div(x, y):
     """向上取整除法。"""
     return (x + y - 1) // y
@@ -147,15 +163,15 @@ def ceil_pow2(x):
     return 1 << max(x - 1, 0).bit_length()
 
 
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 # 运行期状态
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 _RANK_SIZE = 1  # 组内 R（编译锁内写入，参与编译缓存键）
 
 
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 # plan 单 kernel：跨卡交换、规划与 token 落位
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 @kernel
 class _PlanKernel:
     """plan kernel：跨卡交换 → 贪心均衡 → 表生成 → token 落位.
@@ -172,8 +188,9 @@ class _PlanKernel:
         token_blocks,
         pfx_blocks,
         phase,
+        transport,
     ):
-        """绑定编译期形状参数。"""
+        """绑定编译期形状参数（transport 为通信模型形态位，进编译键）。"""
         self._phase = int(phase)
         self._rank_size = int(rank_size)
         self._num_experts = int(num_experts)
@@ -182,6 +199,11 @@ class _PlanKernel:
         self._num_chunks = int(num_chunks)
         self._token_blocks = int(token_blocks)
         self._pfx_blocks = int(pfx_blocks)
+        # 通信模型（编译期常量——"URMA" = 共享单连接批路径形态位；
+        # "URMA_PAIR" = fullmesh-only 逐 peer 连接形态位）
+        normalized_transport = str(transport).strip().upper()
+        self._urma = normalized_transport in ("URMA", "URMA_PAIR")
+        self._urma_pair = normalized_transport == "URMA_PAIR"
 
     def __call__(
         self,
@@ -278,36 +300,135 @@ class _PlanKernel:
         """块并行发射 tpe 行 + 哨兵：按实际块数跨步覆盖全部 peer（B<R 安全）。"""
         world_size, num_experts = self._rank_size, self._num_experts
         my_rank_u64 = dtypes.uint64(ctx.rankId)
-        xfer_rb = make_xfer_rb()
-        tpe_addr = tensor_address(gm_tpe)
-        epoch_addr = tensor_address(gm_flag)
-        epoch_ub = Buffer(MemLoc.UB, dtypes.uint32, make_layout((1,)))
-        mem_copy(epoch_ub, _gm_view(epoch_addr, 1, dtypes.uint32))
-        num_blocks = get_block_num()
-        for peer in cannbotdsl.range(
-            dtypes.int64(block_id), dtypes.int64(world_size), num_blocks
-        ):
-            if dtypes.uint64(peer) != my_rank_u64:
-                peer_idx = dtypes.uint32(dtypes.uint64(peer))
-                if dtypes.uint64(peer) > my_rank_u64:
-                    peer_idx = peer_idx - dtypes.uint32(1)
-                peerh = xfer_open(ctx, peer_idx)
-                # ① tpe 行 → 对端 dem_all[my_rank]
-                ub_write(
-                    peerh,
-                    dtypes.uint64(HEAP_BASE + DEM_ALL_OFF)
-                    + my_rank_u64 * dtypes.uint64(MAX_E * _INT32_BYTES),
-                    tpe_addr,
-                    num_experts * _INT32_BYTES,
-                    xfer_rb,
+        if const_expr(self._urma and not self._urma_pair):
+            self._exchange_put_batch(ctx, gm_tpe, gm_flag, block_id)
+        else:
+            # 非批形态（UBMEM / URMA_PAIR）共用本分支——plan 交换走
+            # UbMem 基础连接（全部 comm_model 形态常驻，交换量小）
+            xfer_rb = make_xfer_rb()
+            tpe_addr = tensor_address(gm_tpe)
+            epoch_addr = tensor_address(gm_flag)
+            # 同一轮 epoch 只在每个 block 做一次 UB 快照，各 peer 复用
+            # （避免逐 peer 重复 GM→UB flag 读取）
+            epoch_ub = Buffer(MemLoc.UB, dtypes.uint32, make_layout((1,)))
+            mem_copy(epoch_ub, _gm_view(epoch_addr, 1, dtypes.uint32))
+            num_blocks = get_block_num()
+            for peer in cannbotdsl.range(
+                dtypes.int64(block_id), dtypes.int64(world_size), num_blocks
+            ):
+                if dtypes.uint64(peer) != my_rank_u64:
+                    peer_idx = dtypes.uint32(dtypes.uint64(peer))
+                    if dtypes.uint64(peer) > my_rank_u64:
+                        peer_idx = peer_idx - dtypes.uint32(1)
+                    peerh = xfer_open(ctx, peer_idx)
+                    # ① tpe 行 → 对端 dem_all[my_rank]
+                    ub_write(
+                        peerh,
+                        dtypes.uint64(HEAP_BASE + DEM_ALL_OFF)
+                        + my_rank_u64 * dtypes.uint64(MAX_E * _INT32_BYTES),
+                        tpe_addr,
+                        num_experts * _INT32_BYTES,
+                        xfer_rb,
+                    )
+                    # ② epoch 哨兵 → 对端到达槽[my_rank]（ub_flag_write_snapshot
+                    #    首尾 fence——MTE3 同通道保序：哨兵到达即此前数据
+                    #    全部落地）
+                    ub_flag_write_snapshot(
+                        peerh,
+                        my_rank_u64 * dtypes.uint64(NOTIFY_STRIDE),
+                        epoch_ub,
+                    )
+
+    @jit
+    def _exchange_put_batch(self, ctx, gm_tpe, gm_flag, block_id):
+        """共享单连接批发射（urmaConnection 形态）：tpe 行 + 4B epoch flag。
+
+        每 peer 两笔 WQE：tpe 表笔 INNER（Relax+compOrder）；flag 笔在本
+        block 分管序列的末个 peer 上取 FINAL（Strong+fence+CQE——其 CQE
+        蕴含本批全部前序 Relax WQE 已完成，flag 与 payload 同 SQ 引擎内
+        保序），其余 INNER。全部 WQE 入列后单次 flush（整交换一次
+        doorbell）+ 单次批口径 drain（1 CQE 收尾，sq_tail 跳到批末
+        head）。head GM 由本函数写回——fill/submit 不落 head，跨
+        launch 的 urma_ctx_open 续读 head 依赖该写回。
+        """
+        world_size, num_experts = self._rank_size, self._num_experts
+        my_rank_u64 = dtypes.uint64(ctx.rankId)
+        if const_expr(world_size > 1):
+            my_rank = dtypes.int64(ctx.rankId)
+            jq, head, cq_tail, sq_tail = urma_ctx_open(ctx)
+            pack_table = make_urma_pack_table()
+            urma_pack_peers(ctx, pack_table, world_size)
+            wqe_rb = make_wqe_rb()
+            tpe_addr = tensor_address(gm_tpe)
+            epoch_addr = tensor_address(gm_flag)
+            tpe_off = dtypes.uint64(
+                HEAP_BASE + DEM_ALL_OFF
+            ) + my_rank_u64 * dtypes.uint64(MAX_E * _INT32_BYTES)
+            flag_off = my_rank_u64 * dtypes.uint64(NOTIFY_STRIDE)
+            tpe_bytes = num_experts * _INT32_BYTES
+            num_blocks = get_block_num()
+            # 分管序列末项（block_id 起跨 num_blocks 步至 world_size）；
+            # 末项为本 rank 时回退一项（本 rank 不发射，前一项成为末笔）
+            last_peer = (
+                block_id
+                + (
+                    (dtypes.int64(world_size) - dtypes.int64(1) - block_id)
+                    // num_blocks
                 )
-                # ② epoch 哨兵 → 对端到达槽[my_rank]（ub_flag_write 首尾 fence
-                #    ——MTE3 同通道保序：哨兵到达即此前数据全部落地）
-                ub_flag_write_snapshot(
-                    peerh,
-                    my_rank_u64 * dtypes.uint64(NOTIFY_STRIDE),
-                    epoch_ub,
-                )
+                * num_blocks
+            )
+            if last_peer == my_rank:
+                last_peer = last_peer - num_blocks
+            head_start = head
+            for peer in cannbotdsl.range(
+                dtypes.int64(block_id), dtypes.int64(world_size), num_blocks
+            ):
+                if dtypes.uint64(peer) != my_rank_u64:
+                    wqe = wqe_rb.next_write()
+                    slot_head = head
+                    head = urma_fill_write(
+                        wqe,
+                        pack_table,
+                        peer,
+                        tpe_off,
+                        tpe_addr,
+                        tpe_bytes,
+                        head,
+                        jq,
+                        URMA_FLAG_INNER,
+                    )
+                    urma_submit(jq, wqe, slot_head)
+                    wqe = wqe_rb.next_write()
+                    slot_head = head
+                    if peer == last_peer:
+                        head = urma_fill_write(
+                            wqe,
+                            pack_table,
+                            peer,
+                            flag_off,
+                            epoch_addr,
+                            4,
+                            head,
+                            jq,
+                            URMA_FLAG_FINAL,
+                        )
+                    else:
+                        head = urma_fill_write(
+                            wqe,
+                            pack_table,
+                            peer,
+                            flag_off,
+                            epoch_addr,
+                            4,
+                            head,
+                            jq,
+                            URMA_FLAG_INNER,
+                        )
+                    urma_submit(jq, wqe, slot_head)
+            if head != head_start:
+                urma_flush(jq[4], head)
+                cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
+                cannbotdsl.scalar.vec_store_bypass(jq[3].ptr(0), head)
 
     # ---- 阶段 0：Count ----
     @jit
@@ -474,8 +595,10 @@ class _PlanKernel:
             simt.syncthreads()
             for r in cannbotdsl.range(thread_id, world_size, num_threads):
                 if epn == 1:
-                    # epn=1 时内层循环会被折叠成直写；这里直接发射
-                    # 直写形态，避免编译校验误报控制路径变化
+                    # epn=1 时内层 range 恰为单次迭代，会被 canonicalize
+                    # 折叠成直写；事件从内层循环移到外层后
+                    # verify-target-buffer-sync 会误报控制路径变更
+                    # （R=E 形态）。trace 期直接发射直写形态。
                     ub_loads[dtypes.int64(r)] = ub_aux[dtypes.int64(r)]
                 else:
                     load = dtypes.int32(0)
@@ -966,9 +1089,9 @@ class _PlanKernel:
         return vid, segment_index
 
 
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 # host 入口
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 
 
 def _plan_chunking(num_rows, block_limit=None):
@@ -1039,6 +1162,7 @@ def _moonep_plan_host(
         blocks.token_blocks,
         blocks.pfx_blocks,
         0,
+        _TRANSPORT,
     )[
         min(
             max(blocks.token_blocks, blocks.pfx_blocks),
@@ -1060,6 +1184,7 @@ def _moonep_plan_host(
         blocks.token_blocks,
         blocks.pfx_blocks,
         1,
+        _TRANSPORT,
     )[blocks.token_blocks](gm_tpe, gm_flag, gm_ws, gm_topk, gm_io, ctx)
 
 
@@ -1175,21 +1300,39 @@ def _get_plan_program(
     num_experts,
     world_size,
     block_limit=None,
+    *,
+    transport,
 ):
     """按 (S,K,E,R,块数) 键控的编译产物缓存。"""
     limit = (
         resident_blocks(_MAX_PLAN_BLOCKS) if block_limit is None else int(block_limit)
     )
     # 块数也是编译期常量（角色分派），核数不同的机器不能复用同一 program
-    key = (num_tokens, top_k, num_experts, world_size, limit)
+    transport = str(transport).strip().upper()
+    key = (
+        num_tokens,
+        top_k,
+        num_experts,
+        world_size,
+        limit,
+        transport,
+    )
     with _PLAN_LOCK:
         program = _PLAN_PROGRAMS.get(key)
         if program is not None:
             return program
-        global _PLAN_BLOCK_LIMIT
+        global _PLAN_BLOCK_LIMIT, _TRANSPORT
         _PLAN_BLOCK_LIMIT = limit
+        _TRANSPORT = transport
         num_rows = num_tokens * top_k
         blocks = _plan_blocks(num_rows, num_experts, limit)
+        if transport in ("URMA", "URMA_PAIR"):
+            # 共享单连接 / per-pair 连接 jetty 上限（block i 独占 jetty i）
+            # ——launch 断言
+            check_urma_block_limit(
+                min(max(blocks.token_blocks, blocks.pfx_blocks), limit),
+                "plan launch blocks",
+            )
         ws_total = _ws_layout(world_size, num_experts, blocks.num_chunks)["total"]
         global _RANK_SIZE
         _RANK_SIZE = world_size
@@ -1197,9 +1340,9 @@ def _get_plan_program(
         i32 = dtypes.int32
         program = cannbotdsl.compile(
             _moonep_plan_host,
-            TensorSpec((num_experts,), i32),  # 每专家 token 数
-            TensorSpec((1,), i32),  # epoch 标志
-            TensorSpec((ws_total,), i32),  # dem 与打包 workspace
+            TensorSpec((num_experts,), i32),  # tokens_per_expert
+            TensorSpec((1,), i32),  # epoch flag
+            TensorSpec((ws_total,), i32),  # dem + 打包 workspace
             TensorSpec((num_rows,), i32),  # topk 扁平视图
             TensorSpec(
                 (_SLOTS_PER_RANK * epn + world_size * epn + num_rows,), i32
@@ -1259,6 +1402,23 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
             f"tpe/topk 须为 int32（bincount/topk 默认 int64，需 .to(torch.int32)）："
             f"got {tokens_per_expert.dtype} / {topk_experts_sk.dtype}"
         )
+    if context.effective_comm_model == "URMA" and context.rank_size > 1:
+        # 批路径 kernel 侧 urma_ctx_open 只认共享单连接（ctx.urmaConnection）；
+        # 逐 peer 表 / 分组兜底形态（connectionTable 承载）与其不兼容。
+        # URMA_PAIR（含拓扑自适应降级）不触发本守卫——其 plan 交换走
+        # UbMem 基础连接分支（_exchange_put_peer 的 else 支），不经
+        # ctx.urmaConnection 批路径；会触发 raise 的唯一形态为
+        # 「effective=URMA 且建连为分组兜底」
+        shared_form = (
+            context.connection_table is None
+            and len(context.urma_connections or ()) == 1
+        )
+        if not shared_form:
+            raise RuntimeError(
+                "URMA 形态仅支持共享单连接建连（ctx.urmaConnection "
+                "承载全部 peers）；当前建连为分组兜底形态——请确认共享"
+                "建连成功或改用 UBMEM 形态"
+            )
     cur_stream = sync_transport_stream(context)  # 跨流护栏（握手状态机要求调用按序）
     world_size = context.rank_size
     # 硬约束：R ≤ MAX_R（dem/rhome 表维度；MAX_R=128 时 dem_all 区 512KB）
@@ -1319,6 +1479,7 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
         dims.num_experts,
         dims.world_size,
         block_limit,
+        transport=context.effective_comm_model,
     )(
         tokens_per_expert,
         gm_flag,
