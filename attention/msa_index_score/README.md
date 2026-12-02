@@ -61,7 +61,7 @@
 | block_table | 可选输入 | PA的逻辑block到物理page映射，shape $[B, maxBlockNumPerSeq]$。TND / BSND / BNSD不传。 | INT32 | ND |
 | query_scale | 可选输入 | MXFP4必填的独立Q E8M0 group32系数；其他类型为空。 | FLOAT8_E8M0 | ND |
 | key_scale | 可选输入 | MXFP4必填的独立K E8M0 group32系数；原生浮点为空，原有FLOAT预留不变。 | FLOAT、FLOAT8_E8M0 | ND |
-| atten_mask | 可选输入 | `sparse_mode=3`时必传，shape $[2048, 2048]$。1表示不参与计算，0表示参与。 | INT8 | ND |
+| atten_mask | 可选输入 | `sparse_mode=3`时必传shape为$[2048, 2048]$的占位张量；固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码。`sparse_mode=0`时传`nullptr`/`None`。 | INT8 | ND |
 | actual_seq_qlen | 可选输入 | query前缀和，shape $[B+1]$。 | INT32 | ND |
 | actual_seq_klen | 可选输入 | TND / BSND / BNSD为key前缀和$[B+1]$。PA为各请求可见长度$[B]$。BSND/BNSD每个请求的长度差不超过$S2$。 | INT32 | ND |
 | layout_key | 属性 | `TND` / `BSND` / `BNSD` / `BBND` / `BNBD`。默认`BBND`。 | STRING | - |
@@ -70,13 +70,13 @@
 | local_blocks | 属性 | 当前query附近强制保留的窗口长度，默认1。与raw score对齐时置0。 | INT64 | - |
 | layout_query | 属性 | `TND` / `BSND` / `BNSD`。默认`TND`。（aclnnMsaIndexScore接口不支持设置，固定为`TND`；aclnnMsaIndexScoreV2接口支持设置） | STRING | - |
 | pool_block_size | 属性 | 每个score归约的token数，只允许16 / 128，默认128。（aclnnMsaIndexScore接口不支持设置，固定为128；aclnnMsaIndexScoreV2接口支持设置） | INT64 | - |
-| return_choice | 属性 | 0只输出score，默认0。1输出`sparse_indices`和`sparse_count`。2再输出`sparse_values`。TopK要求块长128。<term>Ascend 950PR&950DT系列产品</term>支持fp16、bf16、fp8与MXFP4；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>只支持fp16和bf16。 | INT64 | - |
-| topk | 属性 | TopK的k，默认16，仅`return_choice`非0时生效，范围1到128。 | INT64 | - |
+| return_choice | 属性 | 默认0，只输出`score`。1输出`sparse_indices`和`sparse_count`。2再输出`sparse_values`。 | INT64 | - |
+| topk | 属性 | 每行TopK输出槽数。仅`return_choice`为1或2时生效。块长128时默认16，范围1到128。块长16时必须为128。 | INT64 | - |
 | compress_factor | 属性 | key的压缩倍数。1表示不压缩，默认1。4表示输入时已把4个token压成一行，当前仅预留。 | INT64 | - |
-| score | 输出 | 逐block重要性分数。仅`return_choice=0`。块长128的shape为$[N1, T1, RoundUp(maxBlockNumPerSeq, 16)]$；块长16做完head间max后head维为1，shape为$[1, T1, RoundUp(maxBlockNumPerSeq, 16)]$。 | FLOAT | ND |
-| sparse_indices | 输出 | TopK选中的逻辑block列号。`return_choice`为1或2。shape为$[N1, T1, topk]$。不足k为-1。 | INT32 | ND |
+| score | 输出 | 逐block重要性分数。仅`return_choice=0`时输出。块长128的shape为$[N1, T1, RoundUp(maxBlockNumPerSeq, 16)]$；块长16做完head间max后head维为1，shape为$[1, T1, RoundUp(maxBlockNumPerSeq, 16)]$。 | FLOAT（块长128）、FLOAT16（块长16） | ND |
+| sparse_indices | 输出 | TopK选中的逻辑block列号。`return_choice`为1或2时输出。块长128的shape为$[N1, T1, topk]$，块长16的shape为$[1, T1, 128]$。未用槽位填`-1`。 | INT32 | ND |
 | sparse_values | 输出 | 与`sparse_indices`对应的分数。仅`return_choice=2`。shape与indices相同。不足k为`-inf`。 | FLOAT | ND |
-| sparse_count | 输出 | 每行有效块个数，等于该行`sparse_indices`中大于等于0的个数。`return_choice`为1或2。shape为`[N1, T1]`。 | INT32 | ND |
+| sparse_count | 输出 | 每行有效块个数，等于该行`sparse_indices`中大于等于0的个数。`return_choice`为1或2时输出。块长128的shape为$[N1, T1]$，块长16的shape为$[1, T1]$。 | INT32 | ND |
 
 `layout_query`与`pool_block_size`由本接口固定为`TND`与128，不在`aclnnMsaIndexScore`参数表中。可配置这两项的是[aclnnMsaIndexScoreV2](./docs/aclnnMsaIndexScoreV2.md)。
 
@@ -88,11 +88,11 @@
 - V2 aclnn接口（`aclnnMsaIndexScoreV2`）：query可为TND / BSND / BNSD。BSND/BNSD顺序K配同布局Q时`pool_block_size`为16，配TND Q时为128，仅支持<term>Ascend 950PR&950DT系列产品</term>，`actual_seq_klen`为$[B+1]$前缀和。
 - PageAttention必须传`block_table`，`actual_seq_klen`为$[B]$可见长度。TND / BSND / BNSD不得传`block_table`，`actual_seq_klen`为$[B+1]$前缀和。
 - 非量化时key与query同dtype，`key_scale`为空（MXFP4除外）。<term>Ascend 950PR&950DT系列产品</term>支持FLOAT8_E5M2与FLOAT8_E4M3FN。
-- 以下数据类型组合只在原型中预留，当前计算会拒绝：<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上原组合的`score`/`sparse_values`为FLOAT16，以及query/key均为INT8；<term>Ascend 950PR&950DT系列产品</term>上bf16/fp16的FLOAT16输出，以及query为FLOAT8_E4M3FN、key为FLOAT4_E2M1（`key_scale`为FLOAT8_E4M3FN）。已实现路径的`score`与`sparse_values`仍为FLOAT。
-- `sparse_mode`仅0或3。为3时`atten_mask`必须是$[2048, 2048]$。
+- FLOAT16 `sparse_values` 和块长128的FLOAT16 `score` 仅在原型中预留。<term>Ascend 950PR&950DT系列产品</term>还预留了FLOAT8_E4M3FN query与FLOAT4_E2M1 key的组合（`key_scale`为FLOAT8_E4M3FN）。
+- `sparse_mode`仅0或3。为3时`atten_mask`必须是$[2048, 2048]$的占位张量；为0时传`nullptr`/`None`。
 - `init_blocks`、`local_blocks`必须$\ge 0$，且不超过逻辑block数。两者都为0时不写$local\_mask$。
 - `q_len` / `kv_len`允许为0。空KV的score填`-inf`。
-- `return_choice`默认0，与原先只输出score的行为一致。非0时要求`pool_block_size=128`。<term>Ascend 950PR&950DT系列产品</term>支持fp16、bf16、fp8与MXFP4的TopK。<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>只支持fp16和bf16的TopK，score经GM workspace，不走L0C到UB。
+- 块长128的TopK在<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上支持fp16和bf16，在<term>Ascend 950PR&950DT系列产品</term>上支持fp16、bf16、fp8和MXFP4。Atlas A2/A3的A8C8及Ascend 950PR/950DT的块长16 TopK约束见[aclnnMsaIndexScoreV2](./docs/aclnnMsaIndexScoreV2.md)。Atlas A2/A3的中间分数经GM workspace。
 - 确定性计算：相同输入与属性下，输出与参考实现一致。
 
 ## 调用说明

@@ -79,7 +79,7 @@ cann_ops_transformer.msa_index_score_v2(
 | block_table | 分页必选 | 逻辑页到物理页的映射，值为 key 第 0 维的下标。非分页传 `None`。 | int32 | `[B, MB]` |
 | query_scale | A8C8、MXFP4 必选 | A8C8 为逐 token、逐 head 的 Q 反量化系数，MXFP4 为每 32 个元素一组的缩放系数，其他类型传 `None`。 | A8C8 为 float32，MXFP4 为 `torch.float8_e8m0fnu` 或 `torch.uint8`（E8M0 编码） | A8C8 为 `[Tq,Hq]`；MXFP4 与 query 同布局，末维为 `D/32` |
 | key_scale | A8C8、MXFP4 必选 | A8C8 为逐 K token 的反量化系数，MXFP4 为每 32 个元素一组的缩放系数，其他类型传 `None`。分页时按物理页紧凑存储。 | A8C8 为 float32，MXFP4 为 `torch.float8_e8m0fnu` 或 `torch.uint8`（E8M0 编码） | A8C8 分页为 `[NP,1,128]`，TND 为 `[Tk,1]` 或 `[Tk]`；MXFP4 与 key 同布局，末维为 `D/32` |
-| atten_mask | `sparse_mode=3` 必选 | 因果模板，0 表示可见，1 表示屏蔽。取 `sparse_mode=0` 时传 `None`。 | int8 | `[2048, 2048]` |
+| atten_mask | `sparse_mode=3` 必选 | 占位张量；固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码。取 `sparse_mode=0` 时传 `None`。 | int8 | `[2048, 2048]` |
 | actual_seq_qlen | 必选 | query 有效长度的前缀和，从 0 开始，单调不减。 | int32 张量或 Python 整数列表、元组 | `[B+1]` |
 | actual_seq_klen | 必选 | 按压缩前的 KV token 数计。分页传各请求的可见长度，非分页传从 0 开始且单调不减的前缀和。 | int32 张量或 Python 整数列表、元组 | 分页 `[B]`；非分页 `[B+1]` |
 | layout_key | 可选 | 支持 `TND` / `BSND` / `BNSD` / `BBND` / `BNBD`，默认 `BBND`。 | str | - |

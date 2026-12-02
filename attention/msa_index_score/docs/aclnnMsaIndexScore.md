@@ -186,8 +186,8 @@ aclnnStatus aclnnMsaIndexScore(
     <tr>
       <td>attenMaskOptional</td>
       <td>输入</td>
-      <td>控制因果可见的mask。</td>
-      <td>仅在sparseMode=3时使用，作为base mask控制causal可见；取值为1代表该位不参与计算，为0代表该位参与计算。</td>
+      <td>因果模式的占位张量。</td>
+      <td>sparseMode=3时必传，固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码；sparseMode=0时传nullptr。</td>
       <td>INT8</td>
       <td>ND</td>
       <td>2（[2048, 2048]）</td>
@@ -431,6 +431,8 @@ aclnnStatus aclnnMsaIndexScore(
 
 ## 约束说明
 
+- 对FLOAT16或BFLOAT16输入，query和key的D须相同，且D为16到128之间的16的倍数；N2须大于0，N1须能被N2整除。
+
 - MXFP4仅支持Ascend 950：Q/K均为FLOAT4_E2M1，逻辑D为64或128，N2=1；Q/K分别使用E8M0 group32系数，先逐组还原再点积。原公式中的点积后标量scale不适用于MXFP4分组缩放。
 
 - 直接调用 ACLNN 时，所有传入的 Tensor 数据地址（包括实际序列长度）必须位于当前设备，不会自动搬运普通 Host 内存。
@@ -440,7 +442,7 @@ aclnnStatus aclnnMsaIndexScore(
 - PageAttention必须传入`blockTableOptional`。TND / BSND / BNSD不传`blockTableOptional`，`actualSeqKlenOptional`统一为$[B+1]$前缀和。
 - `sparseMode`当前仅支持0、3：
     - 为0时，代表defaultMask模式，`attenMaskOptional`传入`nullptr`。
-    - 为3时，代表rightDownCausal模式，`attenMaskOptional`必须传入，shape为$[2048, 2048]$，取值为1代表该位不参与计算，为0代表该位参与计算。
+    - 为3时，代表rightDownCausal模式，`attenMaskOptional`必须传入shape为$[2048, 2048]$的占位张量；固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码。
 - `initBlocks`、`localBlocks`必须$\ge 0$且不超过逻辑block数（PA为`blockTableOptional`第二维；TND为score末维对齐宽度）。两者均为0时跳过$local\_mask$。
 - `q_len` / `kv_len`允许为0。空KV的score填$-inf$。
 - `returnChoice`默认0，与原先只输出score一致。为1时写`sparseIndicesOptional`和`sparseCountOptional`，为2时再写`sparseValuesOptional`。`topk`默认16，范围是1到128，只在非0时生效。

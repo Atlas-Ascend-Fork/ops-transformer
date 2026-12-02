@@ -130,7 +130,7 @@ cann_ops_transformer.msa_index_score(
   <tr>
     <td>atten_mask</td>
     <td>Required for mode=3</td>
-    <td>Compressed lower triangular template.</td>
+    <td>Placeholder tensor. Fixed right-down causal rules determine visibility independently of its contents; custom masks are unsupported. Pass None for mode=0.</td>
     <td>int8</td>
     <td>[2048,2048]</td>
   </tr>
@@ -187,6 +187,10 @@ cann_ops_transformer.msa_index_score(
 - <term>Ascend 950PR&950DT products</term>:
     - query and key: In addition to fp16/bf16, fp8_e4m3fn / fp8_e5m2 are supported.
 <!-- end id7 -->
+
+## Constraints
+
+- For FLOAT16 or BFLOAT16 inputs, query and key must have the same D, which must be a multiple of 16 in [16, 128]. N2 must be 1.
 
 ## Output
 

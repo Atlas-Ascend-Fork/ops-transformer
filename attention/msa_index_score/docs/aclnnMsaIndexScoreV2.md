@@ -185,8 +185,8 @@ aclnnStatus aclnnMsaIndexScoreV2(
     <tr>
       <td>attenMaskOptional</td>
       <td>输入</td>
-      <td>控制因果可见的mask掩码。</td>
-      <td>sparseMode=3 时必选，禁止传入nullptr。模板中 1 表示屏蔽、0 表示可见。sparseMode=0 时传nullptr。</td>
+      <td>因果模式的占位张量。</td>
+      <td>sparseMode=3 时必选，固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码。sparseMode=0 时传 nullptr。</td>
       <td>INT8</td>
       <td>ND</td>
       <td>2（[2048, 2048]）</td>
@@ -619,7 +619,7 @@ int InitializeTensors(TensorResources& resources) {
   std::vector<uint16_t> queryHostData(GetShapeSize(queryShape), 0x3C00);  // fp16 1.0
   std::vector<uint16_t> keyHostData(GetShapeSize(keyShape), 0x3C00);
   std::vector<int32_t> blockTableHostData = {0, 1};
-  std::vector<int8_t> attenMaskHostData(GetShapeSize(attenMaskShape), 0);  // 0: 参与计算
+  std::vector<int8_t> attenMaskHostData(GetShapeSize(attenMaskShape), 0);  // 占位张量
   std::vector<int32_t> actualSeqQlenHostData = {0, static_cast<int32_t>(T1)};
   std::vector<int32_t> actualSeqKlenHostData = {static_cast<int32_t>(S2)};
   std::vector<int32_t> startLocHostData = {1};  // 当前 query 所在逻辑 block 索引

@@ -186,8 +186,8 @@ aclnnStatus aclnnMsaIndexScore(
     <tr>
       <td>attenMaskOptional</td>
       <td>Input</td>
-      <td>Mask that controls causal visibility.</td>
-      <td>Used only when sparseMode=3, as the base mask for causal visibility. A value of 1 means the position is excluded from the computation. A value of 0 means it is included.</td>
+      <td>Placeholder tensor for causal mode.</td>
+      <td>Required for sparseMode=3. Fixed right-down causal rules determine visibility independently of its contents; custom masks are unsupported. Pass nullptr for sparseMode=0.</td>
       <td>INT8</td>
       <td>ND</td>
       <td>2 ([2048, 2048])</td>
@@ -430,6 +430,8 @@ aclnnStatus aclnnMsaIndexScore(
 
 ## Constraints
 
+- For FLOAT16 or BFLOAT16 inputs, query and key must have the same D, which must be a multiple of 16 in [16, 128]. N2 must be greater than 0 and N1 must be divisible by N2.
+
 - MXFP4 requires matching FLOAT4_E2M1 Q/K on Ascend 950, logical D=64 or 128, and N2=1. Apply each independent E8M0 group32 scale before the dot product; the original scalar post-matmul scale formula does not describe MXFP4 group scaling.
 
 - When calling ACLNN directly, all tensor data addresses, including sequence lengths, must be on the current device. Ordinary host memory is not copied automatically.
@@ -439,7 +441,7 @@ aclnnStatus aclnnMsaIndexScore(
 - PageAttention requires `blockTableOptional`. TND / BSND / BNSD do not pass `blockTableOptional`, and `actualSeqKlenOptional` is consistently a $[B+1]$ prefix sum.
 - `sparseMode` supports only 0 and 3:
     - 0 is defaultMask. Pass `attenMaskOptional` as `nullptr`.
-    - 3 is rightDownCausal. `attenMaskOptional` is required, with shape $[2048, 2048]$. A value of 1 means the position is excluded. A value of 0 means it is included.
+    - 3 is rightDownCausal. `attenMaskOptional` is a required placeholder with shape $[2048, 2048]$. Fixed right-down causal rules determine visibility independently of its contents; custom masks are unsupported.
 - `initBlocks` and `localBlocks` must be $\ge 0$ and must not exceed the number of logical blocks (the second dimension of `blockTableOptional` for PageAttention; the aligned last dimension of score for TND). When both are 0, $local\_mask$ is skipped.
 - `q_len` / `kv_len` may be 0. The score of an empty KV request is $-inf$.
 - `returnChoice` defaults to 0 and keeps the score-only behavior. 1 writes `sparseIndicesOptional` and `sparseCountOptional`. 2 also writes `sparseValuesOptional`. `topk` defaults to 16 and must be in [1, 128]. TopK requires `pool_block_size=128`. Ascend 950PR&950DT supports fp16, bf16, fp8 and MXFP4. Atlas A2/A3 supports fp16 and bf16 only, with the score kept in GM workspace.
