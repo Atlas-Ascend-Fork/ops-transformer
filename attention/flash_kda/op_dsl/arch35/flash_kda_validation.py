@@ -156,8 +156,25 @@ def validate_inputs(
         require(isinstance(value, torch.Tensor), f"{name} must be Tensor")
     for name, value in (("q", q), ("k", k), ("v", v)):
         tensor_spec(name, value, rank=rank, dtypes=(torch.bfloat16,))
-    tensor_spec("g", g, rank=rank, dtypes=(torch.bfloat16, torch.float32))
-    tensor_spec("beta", beta, rank=rank - 1, dtypes=(torch.bfloat16, torch.float32))
+    # 普通执行与 Meta 共用类型校验：融合开启时接受 BF16/FP32，关闭时仅接受 FP32。
+    gate_dtypes = (
+        (torch.bfloat16, torch.float32) if use_gate_in_kernel else (torch.float32,)
+    )
+    beta_dtypes = (
+        (torch.bfloat16, torch.float32)
+        if use_beta_sigmoid_in_kernel
+        else (torch.float32,)
+    )
+    require(
+        g.dtype in gate_dtypes,
+        f"g must have dtype in {gate_dtypes} for use_gate_in_kernel={use_gate_in_kernel}",
+    )
+    require(
+        beta.dtype in beta_dtypes,
+        f"beta must have dtype in {beta_dtypes} for use_beta_sigmoid_in_kernel={use_beta_sigmoid_in_kernel}",
+    )
+    tensor_spec("g", g, rank=rank, dtypes=gate_dtypes)
+    tensor_spec("beta", beta, rank=rank - 1, dtypes=beta_dtypes)
     if layout == "TND":
         require(cu_seqlens is not None, "cu_seqlens is required for TND")
         tensor_spec("cu_seqlens", cu_seqlens, rank=1, dtypes=(torch.int32,))

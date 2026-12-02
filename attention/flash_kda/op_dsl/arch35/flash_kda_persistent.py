@@ -118,8 +118,11 @@ def load_sequence_tile(dst, src, tile_idx, column_idx, sequence_length, has_tail
                 for offset in range(0, rows * cols, D_HALF):
                     lane_mask, _ = update_mask(rows * cols - offset, elem_bits=32)
                     zero_fp32 = vdups(0.0, dtypes.float32, mask=lane_mask)
-                    zero_bf16 = vcast(zero_fp32, dtypes.bfloat16, mask=lane_mask)
-                    vstore_pack(dst, offset, zero_bf16, lane_mask, pack_mode=PackMode.B32_TO_B16)
+                    if const_expr(dst.dtype == dtypes.float32):
+                        vstore(dst, offset, zero_fp32, lane_mask)
+                    else:
+                        zero_bf16 = vcast(zero_fp32, dtypes.bfloat16, mask=lane_mask)
+                        vstore_pack(dst, offset, zero_bf16, lane_mask, pack_mode=PackMode.B32_TO_B16)
             if first_row < sequence_length:
                 valid_rows = sequence_length - first_row
                 mem_copy(
@@ -146,7 +149,7 @@ def pack_score_operand_nz(destination, source):
 class L2NormAndActivate:
     """交换 Q/K 的 L2 范数，激活 gate/beta，并发布递推操作数。"""
 
-    def __init__(self, subblock_idx):
+    def __init__(self, subblock_idx, gate_dtype, beta_dtype):
         self.subblock_idx = subblock_idx
         self.ub_q = [
             Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((HALF_CHUNK_SIZE, D_HALF)))
@@ -156,9 +159,9 @@ class L2NormAndActivate:
             Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((HALF_CHUNK_SIZE, D_HALF)))
             for _ in range(2)
         ]
-        self.ub_g_raw = Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((CHUNK_SIZE, D_HALF)))
+        self.ub_g_raw = Buffer(MemLoc.UB, gate_dtype, make_layout((CHUNK_SIZE, D_HALF)))
         self.ub_v_raw = Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((CHUNK_SIZE, D_HALF)))
-        self.ub_beta_raw = Buffer(MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE, 1)))
+        self.ub_beta_raw = Buffer(MemLoc.UB, beta_dtype, make_layout((CHUNK_SIZE, 1)))
         self.ub_dt_bias = RingBuffer(MemLoc.UB, dtypes.float32, make_layout((D_HALF,)), depth=1).next_write()
         self.ub_neg_exp_a = RingBuffer(MemLoc.UB, dtypes.float32, make_layout((1,)), depth=1).next_write()
         self.ub_g_cumsum = Buffer(MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE, D_HALF)))
@@ -377,7 +380,10 @@ class L2NormAndActivate:
                 if const_expr(has_dt_bias):
                     dt_bias = vload(self.ub_dt_bias, 0)
             prefix = vdups(0.0, dtypes.float32, mask=lane_mask)
-            beta_value = vload(raw_beta, 0)
+            if const_expr(raw_beta.dtype == dtypes.float32):
+                beta_value = vload(raw_beta, 0)
+            else:
+                beta_value = vcast(vload_unpack(raw_beta, 0, unpack_mode=UnpackMode.B16_TO_B32), dtypes.float32, mask=beta_mask)
             activated_beta = beta_value
             if const_expr(beta_mode != 0):
                 activated_beta = vdiv(
@@ -393,10 +399,14 @@ class L2NormAndActivate:
                 )
             vstore(self.ub_beta, 0, activated_beta, beta_mask)
             for row in dsl_range(0, valid_rows, 1, unroll=2):
-                gate_value = vcast(
-                    vload_unpack(raw_gate, row * D_HALF, unpack_mode=UnpackMode.B16_TO_B32), dtypes.float32,
-                    mask=lane_mask,
-                )
+                if const_expr(raw_gate.dtype == dtypes.float32):
+                    # Preserve the original BF16 rounding before gate computation.
+                    gate_value = vcast(vcast(vload(raw_gate, row * D_HALF), dtypes.bfloat16, mask=lane_mask), dtypes.float32, mask=lane_mask)
+                else:
+                    gate_value = vcast(
+                        vload_unpack(raw_gate, row * D_HALF, unpack_mode=UnpackMode.B16_TO_B32), dtypes.float32,
+                        mask=lane_mask,
+                    )
                 gate = gate_value
                 if const_expr(gate_mode != 0):
                     biased_gate = vadd(gate_value, dt_bias, mask=lane_mask)
@@ -1790,10 +1800,19 @@ class TrainingCacheWriter:
     @jit
     def store_entry_state(self, recurrent_state, chunk_idx):
         if self.save_intermediate_state != 0:
-            mem_copy(
-                tile_slice(self.h[0, 0, chunk_idx, None, None], (SUPPORTED_HEAD_DIM, D_HALF), (0, self.subblock_idx)),
-                recurrent_state.ub_state_fp32, options=copy_options(l2_cache_ctl=4),
-            )
+            # 直接从片上 FP32 入口状态生成公开 BF16 缓存，避免先写 GM 再全量回读。
+            # 复用缓存写回缓冲区，分两次处理完整状态，不改变 FP32 递推和最终状态。
+            for row_tile in range(SUPPORTED_HEAD_DIM // CHUNK_SIZE):
+                with vf(mode="simd"):
+                    lane_mask, _ = update_mask(D_HALF, elem_bits=32)
+                    for row in dsl_range(0, CHUNK_SIZE, 1, unroll=4):
+                        value = vload(recurrent_state.ub_state_fp32, (row_tile * CHUNK_SIZE + row) * D_HALF)
+                        low = vcast(value, dtypes.bfloat16, mask=lane_mask)
+                        vstore_pack(self.ub_cast_bf16, row * D_HALF, low, lane_mask, pack_mode=PackMode.B32_TO_B16)
+                mem_copy(
+                    tile_slice(self.h[0, 0, chunk_idx, None, None], (CHUNK_SIZE, D_HALF), (row_tile, self.subblock_idx)),
+                    self.ub_cast_bf16, options=copy_options(l2_cache_ctl=4),
+                )
 
     @jit
     def store_causal_qkt(self, scores, chunk_idx):
@@ -1938,7 +1957,7 @@ def _run_persistent_training_tasks(
     block_idx = get_block_idx()
     subblock_idx = get_subblock_id()
     head_group_size = gm_V.shape[1] // gm_Q.shape[1]
-    preprocessing = L2NormAndActivate(subblock_idx)
+    preprocessing = L2NormAndActivate(subblock_idx, gm_g.dtype, gm_beta.dtype)
     preprocessing.scale = scale_value
     preprocessing.lower_bound = lower_bound
     preprocessing.use_qk_l2norm_in_kernel = use_qk_l2norm_in_kernel
@@ -2146,6 +2165,8 @@ def persistent_flash_kda_fwd(
 def export_persistent_flash_kda():
     """收集直接模板编译请求，不启动 Provider。"""
     try:
-        fwd._get_compiled_kernel(TEMPLATE_PERSISTENT)
+        for gate_fp32 in (False, True):
+            for beta_fp32 in (False, True):
+                fwd._get_compiled_kernel(TEMPLATE_PERSISTENT, gate_fp32, beta_fp32)
     finally:
         fwd.clear_caches()
