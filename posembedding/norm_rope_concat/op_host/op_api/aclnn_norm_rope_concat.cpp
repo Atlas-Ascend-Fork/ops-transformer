@@ -20,6 +20,44 @@
 
 using namespace op;
 
+namespace {
+constexpr int64_t NORM_TYPE_LAYER_NORM = 1;
+constexpr int64_t NORM_TYPE_LAYER_NORM_AFFINE = 2;
+
+static bool IsLayerNormType(int64_t normType)
+{
+    return normType == NORM_TYPE_LAYER_NORM || normType == NORM_TYPE_LAYER_NORM_AFFINE;
+}
+
+static aclnnStatus CheckTrainingStatsOutputs(bool isTraining, int64_t normType, int64_t normAddedType,
+                                             const aclTensor* normQueryMean, const aclTensor* normQueryRstd,
+                                             const aclTensor* normKeyMean, const aclTensor* normKeyRstd,
+                                             const aclTensor* normAddedQueryMean, const aclTensor* normAddedQueryRstd,
+                                             const aclTensor* normAddedKeyMean, const aclTensor* normAddedKeyRstd)
+{
+    if (!isTraining) {
+        return ACLNN_SUCCESS;
+    }
+    if (IsLayerNormType(normType) &&
+        (normQueryMean == nullptr || normQueryRstd == nullptr || normKeyMean == nullptr || normKeyRstd == nullptr)) {
+        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR,
+                "aclnnNormRopeConcat: normType=%ld with isTraining=true requires normQueryMean, normQueryRstd, "
+                "normKeyMean and normKeyRstd, but at least one of them is nullptr.",
+                normType);
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
+    if (IsLayerNormType(normAddedType) && (normAddedQueryMean == nullptr || normAddedQueryRstd == nullptr ||
+                                           normAddedKeyMean == nullptr || normAddedKeyRstd == nullptr)) {
+        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR,
+                "aclnnNormRopeConcat: normAddedType=%ld with isTraining=true requires normAddedQueryMean, "
+                "normAddedQueryRstd, normAddedKeyMean and normAddedKeyRstd, but at least one of them is nullptr.",
+                normAddedType);
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
+    return ACLNN_SUCCESS;
+}
+} // namespace
+
 // 文档口径：非连续输入由接口内部转为连续，非连续输出不支持；按issue要求仅告警不拦截，保持原有调用方式可用
 static void WarnIfOutputNonContiguous(const aclTensor* queryOutput, const aclTensor* keyOutput,
                                       const aclTensor* valueOutput, const aclTensor* normQueryMean,
@@ -74,6 +112,12 @@ aclnnStatus aclnnNormRopeConcatGetWorkspaceSize(
     const aclTensor* normAddedKeyMean, const aclTensor* normAddedKeyRstd, uint64_t* workspaceSize,
     aclOpExecutor** executor)
 {
+    aclnnStatus checkRet = CheckTrainingStatsOutputs(isTraining, normType, normAddedType, normQueryMean, normQueryRstd,
+                                                     normKeyMean, normKeyRstd, normAddedQueryMean, normAddedQueryRstd,
+                                                     normAddedKeyMean, normAddedKeyRstd);
+    if (checkRet != ACLNN_SUCCESS) {
+        return checkRet;
+    }
     WarnIfOutputNonContiguous(queryOutput, keyOutput, valueOutput, normQueryMean, normQueryRstd, normKeyMean,
                               normKeyRstd, normAddedQueryMean, normAddedQueryRstd, normAddedKeyMean, normAddedKeyRstd);
     return aclnnInnerNormRopeConcatGetWorkspaceSize(
