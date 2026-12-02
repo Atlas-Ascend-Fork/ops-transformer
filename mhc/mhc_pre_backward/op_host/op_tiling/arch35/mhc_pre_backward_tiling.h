@@ -44,6 +44,7 @@ TILING_DATA_FIELD_DEF(uint64_t, totalLength);
 TILING_DATA_FIELD_DEF(uint64_t, nD);
 TILING_DATA_FIELD_DEF(uint64_t, N);
 TILING_DATA_FIELD_DEF(uint64_t, D);
+TILING_DATA_FIELD_DEF(uint32_t, dReciprocal);
 TILING_DATA_FIELD_DEF(uint64_t, fusionSize); // N ^ 2 + 2 * N
 TILING_DATA_FIELD_DEF(float, hcEps);
 TILING_DATA_FIELD_DEF(uint32_t, implMode);
@@ -62,6 +63,31 @@ TILING_DATA_FIELD_DEF(uint32_t, c0NBlock);
 TILING_DATA_FIELD_DEF(uint32_t, c1KBlock);
 TILING_DATA_FIELD_DEF(uint32_t, c0ToV2Rows);
 TILING_DATA_FIELD_DEF(uint32_t, v2ToC1Rows);
+TILING_DATA_FIELD_DEF(uint32_t, hmixCachePitch);
+TILING_DATA_FIELD_DEF(uint32_t, hmixCacheEnabled);
+TILING_DATA_FIELD_DEF(uint32_t, hmixPhiOffsetElems);
+TILING_DATA_FIELD_DEF(uint32_t, hmixScratchRows);
+TILING_DATA_FIELD_DEF(uint32_t, hmixScratchOffsetElems);
+TILING_DATA_FIELD_DEF(uint32_t, phiWaveSlots);
+TILING_DATA_FIELD_DEF(uint32_t, phiWaveTileElems);
+TILING_DATA_FIELD_DEF(uint32_t, fullWaveRoute);
+TILING_DATA_FIELD_DEF(uint32_t, compensatePreBias);
+TILING_DATA_FIELD_DEF(uint32_t, vecDealChunk);
+TILING_DATA_FIELD_DEF(uint32_t, carryWaveBias);
+TILING_DATA_FIELD_DEF(uint32_t, keepWaveCoefficients);
+TILING_DATA_FIELD_DEF(uint32_t, gammaStateOffset);
+TILING_DATA_FIELD_DEF(uint32_t, bsMajorMaxTiles);
+TILING_DATA_FIELD_DEF(uint32_t, v0XQueueBytes);
+TILING_DATA_FIELD_DEF(uint32_t, v0GradQueueBytes);
+TILING_DATA_FIELD_DEF(uint32_t, v2OutputSlotBytes);
+TILING_DATA_FIELD_DEF(uint32_t, v2C0ResultBytes);
+TILING_DATA_FIELD_DEF(uint32_t, v0v1ScratchBytes);
+TILING_DATA_FIELD_DEF(uint32_t, splitV3);
+TILING_DATA_FIELD_DEF(uint32_t, packedV3);
+TILING_DATA_FIELD_DEF(uint32_t, v3FullQueues);
+TILING_DATA_FIELD_DEF(uint32_t, v3InputOffset);
+TILING_DATA_FIELD_DEF(uint32_t, v3InputElements);
+TILING_DATA_FIELD_DEF(uint32_t, hf32GammaInputOffset);
 END_TILING_DATA_DEF;
 
 REGISTER_TILING_DATA_CLASS(MhcPreBackward, MhcPreBackwardTilingData);
@@ -116,27 +142,28 @@ protected:
     void PrintTilingData();
     ge::graphStatus ParseInputAndAttr();
     void FillTilingData();
+    uint32_t PlanL1WorkingSet(const uint32_t ndColumnsPerCore);
+    void PlanUbWorkingSet(const uint32_t phiCapacityElems, const uint32_t ndColumnsPerCore);
     ge::graphStatus TilingProcess();
 
-    static uint64_t CalculateWorkspaceSize(uint64_t totalLength, uint64_t fusionSize, uint64_t cubeCoreNum,
-                                           uint64_t vecCoreNum, uint64_t elementSize);
+    static uint64_t CalculateWorkspaceSize(uint64_t totalLength, uint64_t fusionSize, uint64_t vecCoreNum,
+                                           uint64_t elementSize);
 
 private:
-    uint64_t SelectC1TilingMode(uint32_t c1L1K) const;
+    void PlanWaveWorkingSet(const bool withGamma);
+    void PlanV3WorkingSet(const uint32_t outputSlotBytes, const bool withGamma, const bool withPost);
 
     MhcPreBackwardTilingData tilingData_;
-    uint32_t blockDim_{0};   // AIC
-    uint32_t vecCoreNum_{0}; // AIV
+    uint32_t blockDim_{0};   // Cube核数
+    uint32_t vecCoreNum_{0}; // Vector核数
     uint64_t totalLength_{0};
     uint64_t N_{0};
     uint64_t D_{0};
     float hcEps_{0.0f};
     uint32_t implMode_{0U};
     uint64_t fusionSize_{0};
-    uint64_t c1TilingMode_{0U};
     uint64_t ubSize_{0};
     uint64_t l1Size_{0};
-    uint64_t l2Size_{0};
     uint64_t l0ASize_{0};
     uint64_t l0BSize_{0};
     uint64_t l0CSize_{0};

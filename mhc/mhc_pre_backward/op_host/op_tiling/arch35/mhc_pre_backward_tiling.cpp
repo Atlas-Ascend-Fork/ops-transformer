@@ -14,6 +14,7 @@
  */
 #include "mhc_pre_backward_tiling.h"
 #include "../../../op_kernel/arch35/mhc_pre_backward_tiling_key.h"
+#include "../../../op_kernel/arch35/mhc_pre_backward_schedule_constants.h"
 #include "op_host/tiling_templates_registry.h"
 #include "register/op_def_registry.h"
 #include "platform/platform_infos_def.h"
@@ -22,6 +23,8 @@
 namespace optiling {
 
 using namespace Ops::Transformer::OpTiling;
+using MhcPreBackward::BS_BLOCK_SIZE;
+using MhcPreBackward::MAX_PHI_ACCUMULATION_SLICES;
 const constexpr int64_t BSD_DIM_NUM = 3;
 const constexpr int64_t BSNN_DIM_NUM = 4;
 const constexpr int64_t TD_DIM_NUM = 2;
@@ -34,7 +37,6 @@ const constexpr uint32_t GRAD_H_RES_INDEX = 5;
 const constexpr int64_t INDEX_B = 0;
 const constexpr int64_t INDEX_S = 1;
 const constexpr int64_t INDEX_D = 2;
-const constexpr int64_t INDEX_D_TAIL = 3;
 
 const constexpr int64_t INDEX_T = 0;
 const constexpr int64_t INDEX_N = 1;
@@ -45,29 +47,24 @@ const constexpr uint32_t MAX_D_LENGTH = 16384;
 const constexpr uint32_t D_ALIGN = 64;
 
 const constexpr uint32_t DEFAULT_TILING_PRIORITY = 1000;
-const constexpr uint32_t LEGAL_N_VALUES[] = {4, 6, 8};
-const constexpr uint32_t LEGAL_N_COUNT = 3;
 const constexpr float DEFAULT_HC_EPS = 1e-6f;
 const constexpr int64_t IMPL_MODE_FP32 = 0;
 const constexpr int64_t IMPL_MODE_HF32 = 1;
 const constexpr uint32_t IMPL_MODE_ATTR_INDEX = 1;
 const constexpr uint32_t HMIX_LINEAR_TERM = 2U;
 
-const constexpr uint32_t ALPHA_GRAD_CORE_FACTOR = 24;
-const constexpr uint32_t BUFFER_NUM = 2;
-const constexpr uint32_t EXTRA_BUFFER_SIZE = 2 * 1024 * 1024;
-const constexpr uint32_t WORKSPACE_ALIGN_SIZE = 32;
-const constexpr uint32_t MAX_PHI_ACCUMULATION_SLICES = 512U;
+const constexpr uint32_t ALPHA_GRAD_CORE_FACTOR = MhcPreBackward::ALPHA_PARTIAL_ELEMENTS;
 const constexpr uint64_t SYSTEM_WORKSPACE_SIZE = 40 * 1024 * 1024;
 const constexpr int32_t SCHEDULE_MODE = 1;
 
-const constexpr uint32_t C0_SET_SHAPE_M = 512U;
-const constexpr uint32_t C0_SET_SHAPE_N = 128U;
-const constexpr uint32_t C1_SET_SHAPE_K = 512U;
-const constexpr uint32_t C0_TO_V2_ROWS = 128U;
-const constexpr uint32_t V2_TO_C1_ROWS = 512U;
+const constexpr uint32_t C0_SET_SHAPE_N = MhcPreBackward::DIRECT_CV_TILE_COLS;
+const constexpr uint32_t C0_TO_V2_ROWS = MhcPreBackward::DIRECT_CV_TILE_ROWS;
 
-const constexpr uint32_t C0_BASE_M = 128U;
+constexpr uint32_t WAVE_INPUT_SLOT_BYTES = 16U * 1024U;
+constexpr uint32_t WAVE_OUTPUT_SLOT_BYTES = 8U * 1024U;
+constexpr uint32_t WAVE_BIAS_STATE_BYTES = 2U * ALPHA_GRAD_CORE_FACTOR * sizeof(float);
+
+const constexpr uint32_t C0_BASE_M = 256U;
 const constexpr uint32_t C0_BASE_N = 128U;
 const constexpr uint32_t C0_BASE_K = 32U;
 const constexpr uint32_t C0_L1_K = 64U;
@@ -86,6 +83,23 @@ const constexpr uint32_t C1_DEPTH_B1 = 2U;
 const constexpr uint32_t C1_DB_L0A = 2U;
 const constexpr uint32_t C1_DB_L0B = 2U;
 const constexpr uint32_t C1_DB_L0C = 2U;
+
+static constexpr bool IsC0PanelRowsSupported(uint32_t baseM)
+{
+    return baseM >= C0_TO_V2_ROWS && baseM % C0_TO_V2_ROWS == 0U && BS_BLOCK_SIZE % baseM == 0U;
+}
+
+struct DirectCvWorkBytes {
+    uint64_t vectorBytes;
+    uint64_t rowBytes;
+};
+
+static constexpr DirectCvWorkBytes GetDirectCvWorkBytes(uint64_t heads)
+{
+    const uint64_t preBytes = heads * MhcPreBackward::DIRECT_CV_PRE_BYTES_PER_HEAD;
+    return {MhcPreBackward::DIRECT_CV_VECTOR_FIXED_BYTES + preBytes,
+            MhcPreBackward::DIRECT_CV_ROW_FIXED_BYTES + preBytes};
+}
 
 REGISTER_OPS_TILING_TEMPLATE(MhcPreBackward, MhcPreBackwardTiling, DEFAULT_TILING_PRIORITY);
 
@@ -118,7 +132,7 @@ ge::graphStatus MhcPreBackwardTiling::GetPlatformInfo()
     };
     ubSize_ = getMemorySize(compileInfo->ubSize, platform_ascendc::CoreMemType::UB);
     l1Size_ = getMemorySize(compileInfo->l1Size, platform_ascendc::CoreMemType::L1);
-    l2Size_ = getMemorySize(compileInfo->l2Size, platform_ascendc::CoreMemType::L2);
+    const uint64_t l2Size = getMemorySize(compileInfo->l2Size, platform_ascendc::CoreMemType::L2);
     l0ASize_ = getMemorySize(compileInfo->l0ASize, platform_ascendc::CoreMemType::L0_A);
     l0BSize_ = getMemorySize(compileInfo->l0BSize, platform_ascendc::CoreMemType::L0_B);
     l0CSize_ = getMemorySize(compileInfo->l0CSize, platform_ascendc::CoreMemType::L0_C);
@@ -127,7 +141,7 @@ ge::graphStatus MhcPreBackwardTiling::GetPlatformInfo()
                         ubSize_, l1Size_, l0ASize_, l0BSize_, l0CSize_),
                 return ge::GRAPH_FAILED);
     OP_LOGI(context_->GetNodeName(), "platform info: aic=%u, aiv=%u, ub=%lu, l1=%lu, l2=%lu, l0a=%lu, l0b=%lu, l0c=%lu",
-            blockDim_, vecCoreNum_, ubSize_, l1Size_, l2Size_, l0ASize_, l0BSize_, l0CSize_);
+            blockDim_, vecCoreNum_, ubSize_, l1Size_, l2Size, l0ASize_, l0BSize_, l0CSize_);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -262,8 +276,7 @@ ge::graphStatus MhcPreBackwardTiling::ParseTNDFormat(const gert::Tensor* gradHIn
 
 ge::graphStatus MhcPreBackwardTiling::ValidateShapeParams()
 {
-    static const std::vector<uint64_t> legalN(LEGAL_N_VALUES, LEGAL_N_VALUES + LEGAL_N_COUNT);
-    if (std::find(legalN.begin(), legalN.end(), N_) == legalN.end()) {
+    if (N_ != 4U && N_ != 6U && N_ != 8U) {
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", std::to_string(N_).c_str(),
                                               "N in x shape must be 4, 6 or 8");
         return ge::GRAPH_FAILED;
@@ -281,19 +294,19 @@ ge::graphStatus MhcPreBackwardTiling::ValidateShapeParams()
 
 void MhcPreBackwardTiling::SetMmConfig()
 {
-    // 根据工作集选择更大的 K 分块，同时计入共享的 V2→C1 分块。
     constexpr uint64_t elementBytes = sizeof(float);
     constexpr uint64_t fastL1Bytes =
         (C1_DEPTH_A1 + C1_DEPTH_B1) * static_cast<uint64_t>(C1_BASE_M) * C1_L1_K * elementBytes;
-    constexpr uint64_t sharedL1Bytes = static_cast<uint64_t>(C1_SET_SHAPE_K) * C1_BASE_N * elementBytes;
-    constexpr uint64_t fastL0ABytes = static_cast<uint64_t>(C1_DB_L0A) * C1_BASE_M * C1_BASE_K * elementBytes;
-    constexpr uint64_t fastL0BBytes = static_cast<uint64_t>(C1_DB_L0B) * C1_BASE_N * C1_BASE_K * elementBytes;
+    constexpr uint64_t sharedL1Bytes = static_cast<uint64_t>(BS_BLOCK_SIZE) * C1_BASE_N * elementBytes;
+    constexpr uint64_t fastL0ABytes = static_cast<uint64_t>(C1_DB_L0A) * C1_BASE_N * C1_BASE_K * elementBytes;
+    constexpr uint64_t fastL0BBytes = static_cast<uint64_t>(C1_DB_L0B) * C1_BASE_M * C1_BASE_K * elementBytes;
     constexpr uint64_t fastL0CBytes = static_cast<uint64_t>(C1_DB_L0C) * C1_BASE_M * C1_BASE_N * elementBytes;
-    // 根据精度对应的 D 阈值选择 K64。现有的 L1/L0
-    // 容量检查仍然是最终的安全保护。
-    bool k64Workload = (implMode_ == IMPL_MODE_HF32 && D_ >= 1024U) || (implMode_ != IMPL_MODE_HF32 && D_ >= 2560U);
-    bool fastC1 = fusionSize_ <= C1_BASE_M && k64Workload && fastL1Bytes + sharedL1Bytes <= l1Size_ &&
-                  fastL0ABytes <= l0ASize_ && fastL0BBytes <= l0BSize_ && fastL0CBytes <= l0CSize_;
+    // 保持L1K128的原D范围及精度策略，MMAD粒度由C1_BASE_K决定。
+    // C1按逻辑[F, ND]计算；当前baseM/baseN相等，共享L0按最大工作集分配。
+    const bool useC1L1K128Workload =
+        (implMode_ == IMPL_MODE_HF32 && D_ >= 1024U) || (implMode_ != IMPL_MODE_HF32 && D_ >= 2560U);
+    const bool fastC1 = fusionSize_ <= C1_BASE_M && useC1L1K128Workload && fastL1Bytes + sharedL1Bytes <= l1Size_ &&
+                        fastL0ABytes <= l0ASize_ && fastL0BBytes <= l0BSize_ && fastL0CBytes <= l0CSize_;
     tilingData_.mmConfigC0.set_baseM(C0_BASE_M);
     tilingData_.mmConfigC0.set_baseN(C0_BASE_N);
     tilingData_.mmConfigC0.set_baseK(C0_BASE_K);
@@ -337,9 +350,9 @@ ge::graphStatus MhcPreBackwardTiling::ValidateMmConfig()
     uint64_t c0B2SingleBufferBytes =
         static_cast<uint64_t>(mmConfigC0_.get_baseN()) * mmConfigC0_.get_baseK() * elementSize;
     uint64_t c1A2SingleBufferBytes =
-        static_cast<uint64_t>(mmConfigC1_.get_baseM()) * mmConfigC1_.get_baseK() * elementSize;
-    uint64_t c1B2SingleBufferBytes =
         static_cast<uint64_t>(mmConfigC1_.get_baseN()) * mmConfigC1_.get_baseK() * elementSize;
+    uint64_t c1B2SingleBufferBytes =
+        static_cast<uint64_t>(mmConfigC1_.get_baseM()) * mmConfigC1_.get_baseK() * elementSize;
     uint64_t l0ABSingleBufferBytes = std::max(std::max(c0A2SingleBufferBytes, c0B2SingleBufferBytes),
                                               std::max(c1A2SingleBufferBytes, c1B2SingleBufferBytes));
 
@@ -356,32 +369,28 @@ ge::graphStatus MhcPreBackwardTiling::ValidateMmConfig()
     uint64_t l1UsedBytes = (depthA1 + depthB1) * l1SingleBufferBytes;
     uint64_t l0ABUsedBytes = dbL0 * l0ABSingleBufferBytes;
     uint64_t l0CUsedBytes = dbL0C * l0CSingleBufferBytes;
-    // 保留 C0 原有的双缓冲，并为 C1 预留独立的归约分块。
-    // 当平台容量允许时，每个 ND 结果在多个 BS 分块之间保留在 L0C 中。
-    if (fusionSize_ <= mmConfigC1_.get_baseM() && totalLength_ > C1_SET_SHAPE_K &&
-        l0CUsedBytes + l0CSingleBufferBytes <= l0CSize_) {
-        l0CUsedBytes += l0CSingleBufferBytes;
-    }
-    // 以 BS 为主序的 wave 会先访问多个 ND 输出，再回到同一输出。
-    // 按实际 M 行数为 C1 累加器分配紧凑且互不重叠的空间。
-    if (implMode_ == IMPL_MODE_FP32 && totalLength_ > C1_SET_SHAPE_K && totalLength_ % C1_SET_SHAPE_K == 0U &&
-        fusionSize_ <= mmConfigC1_.get_baseM() && blockDim_ > 0U) {
-        constexpr uint64_t cubeAlign = 16U;
-        constexpr uint64_t ndAlign = C0_BASE_N / 2U;
-        uint64_t ndPerCore = ((N_ * D_ / blockDim_ + ndAlign - 1U) / ndAlign) * ndAlign;
-        uint64_t ndTiles = (ndPerCore + C1_BASE_N - 1U) / C1_BASE_N;
-        uint64_t compactRows = ((fusionSize_ + cubeAlign - 1U) / cubeAlign) * cubeAlign;
-        uint64_t waveBytes = dbL0C * l0CSingleBufferBytes + compactRows * C1_BASE_N * elementSize * ndTiles;
-        if (ndTiles > 0U && waveBytes <= l0CSize_) {
-            l0CUsedBytes = std::max(l0CUsedBytes, waveBytes);
-        }
-    }
     OP_CHECK_IF(l1UsedBytes > l1Size_ || l0ABUsedBytes > l0ASize_ || l0ABUsedBytes > l0BSize_ ||
                     l0CUsedBytes > l0CSize_ || l1UsedBytes > UINT32_MAX || l0ABUsedBytes > UINT32_MAX ||
                     l0CUsedBytes > UINT32_MAX,
                 OP_LOGE(context_->GetNodeName(),
                         "MM config exceeds platform memory: L1=%lu/%lu, L0A/B=%lu/%lu/%lu, L0C=%lu/%lu", l1UsedBytes,
                         l1Size_, l0ABUsedBytes, l0ASize_, l0BSize_, l0CUsedBytes, l0CSize_),
+                return ge::GRAPH_FAILED);
+    const auto directCvWork = GetDirectCvWorkBytes(N_);
+    const uint64_t sharedL1Bytes = static_cast<uint64_t>(BS_BLOCK_SIZE) * C1_BASE_N * elementSize;
+    const bool directLayout = totalLength_ > 0U && (N_ * D_) % C1_BASE_N == 0U && D_ % D_ALIGN == 0U &&
+                              IsC0PanelRowsSupported(mmConfigC0_.get_baseM()) &&
+                              mmConfigC0_.get_baseN() == C0_SET_SHAPE_N &&
+                              (mmConfigC1_.get_l1K() == C1_L1_K || mmConfigC1_.get_l1K() == C0_L1_K) &&
+                              fusionSize_ <= mmConfigC1_.get_baseM();
+    OP_CHECK_IF(!directLayout || ubSize_ < MhcPreBackward::DIRECT_CV_UB_BYTES ||
+                    directCvWork.vectorBytes > MhcPreBackward::DIRECT_CV_SCRATCH_BYTES ||
+                    directCvWork.rowBytes > MhcPreBackward::DIRECT_CV_SCRATCH_BYTES ||
+                    l1UsedBytes + sharedL1Bytes > l1Size_,
+                OP_LOGE(context_->GetNodeName(),
+                        "Direct CV layout exceeds host contract: valid=%d, UB=%lu/%u, work=%lu/%lu, L1=%lu/%lu",
+                        directLayout, ubSize_, MhcPreBackward::DIRECT_CV_UB_BYTES, directCvWork.vectorBytes,
+                        directCvWork.rowBytes, l1UsedBytes + sharedL1Bytes, l1Size_),
                 return ge::GRAPH_FAILED);
     maxBufferDepth_ = static_cast<uint32_t>(std::max(std::max(depthA1, depthB1), std::max(dbL0, dbL0C)));
     l1UsedBytes_ = static_cast<uint32_t>(l1UsedBytes);
@@ -459,6 +468,207 @@ ge::graphStatus MhcPreBackwardTiling::ParseInputAndAttr()
     return ge::GRAPH_SUCCESS;
 }
 
+uint32_t MhcPreBackwardTiling::PlanL1WorkingSet(const uint32_t ndColumnsPerCore)
+{
+    auto& c0 = tilingData_.mmConfigC0;
+    auto& c1 = tilingData_.mmConfigC1;
+    const uint32_t pitch = static_cast<uint32_t>((fusionSize_ + 15U) / 16U * 16U);
+    const uint64_t capacity = l1UsedBytes_ / sizeof(float);
+    const uint64_t cacheElems = MhcPreBackward::HMIX_CACHE_SLOT_COUNT * uint64_t(BS_BLOCK_SIZE) * pitch;
+    const uint64_t phiElems = uint64_t(c0.get_baseN()) * c0.get_l1K();
+    const bool repartition = cacheElems > l1BOffsetElems_ && cacheElems + phiElems <= capacity;
+    const uint64_t cacheBOffset = std::max(cacheElems, uint64_t(l1BOffsetElems_));
+    uint32_t scratchRows = c0.get_baseM();
+    if (cacheBOffset + phiElems + uint64_t(scratchRows) * pitch > capacity) {
+        scratchRows = C0_TO_V2_ROWS;
+    }
+    const uint32_t tailRows = static_cast<uint32_t>(totalLength_ % BS_BLOCK_SIZE);
+    const bool hasTail = tailRows != 0U;
+    const bool tailFits =
+        totalLength_ > BS_BLOCK_SIZE && cacheBOffset + phiElems + uint64_t(scratchRows) * pitch <= capacity;
+    const bool panelsSupported = IsC0PanelRowsSupported(c0.get_baseM()) && c1.get_l1K() == C0_TO_V2_ROWS &&
+                                 fusionSize_ <= c1.get_baseM() && fusionSize_ <= c0.get_l1K() &&
+                                 c0.get_depthA1() == c1.get_depthA1();
+    const bool cacheEnabled =
+        panelsSupported && (cacheElems <= l1BOffsetElems_ || repartition) && (!hasTail || tailFits);
+    const uint32_t bOffset = cacheEnabled && repartition ? static_cast<uint32_t>(cacheElems) : l1BOffsetElems_;
+    const uint32_t tiles = (ndColumnsPerCore + c0.get_baseN() - 1U) / c0.get_baseN();
+    const uint32_t phiTile = c0.get_baseN() * pitch;
+    uint32_t scratchOffset = bOffset + static_cast<uint32_t>(phiElems);
+    const bool shortTail = tailRows <= C0_TO_V2_ROWS;
+    if (cacheEnabled && hasTail && (shortTail || scratchRows == c0.get_baseM())) {
+        const uint64_t phiRequiredEnd = bOffset + uint64_t(tiles) * phiTile;
+        // 整组数超过缓存槽数时，BS主序能避免跨ND重复搬入hMixGrad。
+        const bool smallerScratchForPhi = implMode_ == IMPL_MODE_HF32 &&
+                                          totalLength_ / BS_BLOCK_SIZE > MhcPreBackward::HMIX_CACHE_SLOT_COUNT &&
+                                          phiRequiredEnd + uint64_t(scratchRows) * pitch > capacity &&
+                                          phiRequiredEnd + uint64_t(C0_TO_V2_ROWS) * pitch <= capacity;
+        scratchRows = shortTail || smallerScratchForPhi ? C0_TO_V2_ROWS : scratchRows;
+        scratchOffset = static_cast<uint32_t>(capacity - uint64_t(scratchRows) * pitch);
+    }
+    const uint32_t phiEnd = cacheEnabled && hasTail ? scratchOffset : static_cast<uint32_t>(capacity);
+    const uint32_t phiCapacity = phiEnd - bOffset;
+    const uint32_t phiSlots =
+        fusionSize_ <= c0.get_l1K() && tiles > 0U && tiles <= 64U && uint64_t(tiles) * phiTile <= phiCapacity ? tiles :
+                                                                                                                0U;
+    tilingData_.set_hmixCachePitch(pitch);
+    tilingData_.set_hmixCacheEnabled(cacheEnabled);
+    tilingData_.set_hmixPhiOffsetElems(bOffset);
+    tilingData_.set_hmixScratchRows(scratchRows);
+    tilingData_.set_hmixScratchOffsetElems(scratchOffset);
+    tilingData_.set_phiWaveSlots(phiSlots);
+    tilingData_.set_phiWaveTileElems(phiTile);
+    return phiCapacity;
+}
+
+void MhcPreBackwardTiling::PlanV3WorkingSet(const uint32_t outputSlotBytes, const bool withGamma, const bool withPost)
+{
+    using namespace MhcPreBackward;
+    constexpr uint32_t workBytes = sizeof(float);
+    const uint64_t vectorRows = MhcPreBackward::V0RowsPerCore(totalLength_, vecCoreNum_, implMode_ == IMPL_MODE_HF32);
+    const uint32_t usedVectors =
+        static_cast<uint32_t>(std::min(uint64_t(vecCoreNum_), (totalLength_ + vectorRows - 1U) / vectorRows));
+    const uint64_t v3Bytes =
+        uint64_t(usedVectors) * std::max(fusionSize_, uint64_t(ALPHA_GRAD_CORE_FACTOR)) * workBytes;
+    const bool phiPartials = implMode_ == IMPL_MODE_FP32 &&
+                             (totalLength_ + tilingData_.mmConfigC1.get_l1K() - 1U) / tilingData_.mmConfigC1.get_l1K() >
+                                 MAX_PHI_ACCUMULATION_SLICES;
+    const bool allowEarlyBias = totalLength_ == 2U * BS_BLOCK_SIZE || totalLength_ == 4U * BS_BLOCK_SIZE ||
+                                (totalLength_ > 4U * BS_BLOCK_SIZE && !phiPartials);
+    const bool splitV3 = implMode_ == IMPL_MODE_FP32 && !withGamma && !withPost && allowEarlyBias && blockDim_ > 1U &&
+                         vecCoreNum_ == 2U * blockDim_ && usedVectors == vecCoreNum_ && v3Bytes <= outputSlotBytes;
+    const uint32_t v3InputElements = usedVectors * (ALPHA_GRAD_CORE_FACTOR + fusionSize_);
+    const uint32_t biasScratchBytes = V3BiasScratchBytes(N_, fusionSize_);
+    const uint32_t v3InputOffset = (biasScratchBytes + 31U) / 32U * 32U;
+    const bool v3FullQueues = v3Bytes > outputSlotBytes;
+    // alpha 区按全核分配，全部 AIV 参与时才与 bias 有效数据连续。
+    const bool packedV3 = implMode_ == IMPL_MODE_FP32 && !withGamma && !withPost &&
+                          totalLength_ == 2U * BS_BLOCK_SIZE && usedVectors == vecCoreNum_ &&
+                          v3InputOffset + uint64_t(v3InputElements) * workBytes <= DIRECT_CV_SCRATCH_BYTES;
+    tilingData_.set_splitV3(splitV3);
+    tilingData_.set_packedV3(packedV3);
+    tilingData_.set_v3FullQueues(v3FullQueues);
+    tilingData_.set_v3InputOffset(v3InputOffset);
+    tilingData_.set_v3InputElements(v3InputElements);
+}
+
+void MhcPreBackwardTiling::PlanWaveWorkingSet(const bool withGamma)
+{
+    using namespace MhcPreBackward;
+    constexpr uint32_t workBytes = sizeof(float);
+    constexpr uint32_t inputBytes = 2U;
+    constexpr uint32_t scratchReserve = 16U * 1024U;
+    const uint64_t nD = N_ * D_;
+    const uint32_t producerRows = BS_BLOCK_SIZE / vecCoreNum_;
+    const uint32_t waveAlphaElements = N_ == 4U ? ALPHA_GRAD_CORE_FACTOR : fusionSize_;
+    const uint64_t producerPreInputOffset =
+        (producerRows * N_ + 31U) / 32U * 32U * workBytes + (waveAlphaElements * workBytes + 31U) / 32U * 32U;
+    const uint64_t producerScratch =
+        producerRows * fusionSize_ * workBytes * 4U + producerPreInputOffset + V0_VECTOR_STORE_SLACK_BYTES;
+    const uint32_t fullTileColumns = blockDim_ * C0_SET_SHAPE_N;
+    const bool evenHalfTiles = nD >= fullTileColumns && blockDim_ % 4U == 0U && nD % (fullTileColumns / 2U) == 0U;
+    const bool noGammaWave = !withGamma && D_ % C0_SET_SHAPE_N == 0U && (nD % fullTileColumns == 0U || evenHalfTiles);
+    // 非整组复用逐 token 残差分组，保持其核数和长度范围。
+    const bool useResidualGroupsForTail = N_ == 4U && vecCoreNum_ == MhcPreBackward::FP32_WAVE_RESIDUAL_CORES &&
+                                          totalLength_ >= MhcPreBackward::FP32_WAVE_RESIDUAL_MIN_TOKENS &&
+                                          totalLength_ <= MhcPreBackward::FP32_WAVE_RESIDUAL_MAX_TOKENS;
+    // N=6/8 使用通用 dual 收尾，尾组复用已有的有效行搬运与空生产者通知。
+    const bool waveRowsSupported = N_ != 4U || useResidualGroupsForTail || totalLength_ % BS_BLOCK_SIZE == 0U;
+    const bool fullWave = implMode_ == IMPL_MODE_FP32 && totalLength_ > BS_BLOCK_SIZE && waveRowsSupported &&
+                          (withGamma || noGammaWave) && producerRows > 0U && BS_BLOCK_SIZE % vecCoreNum_ == 0U &&
+                          D_ * inputBytes <= WAVE_INPUT_SLOT_BYTES &&
+                          producerRows * fusionSize_ * workBytes <= WAVE_OUTPUT_SLOT_BYTES &&
+                          producerScratch <= DIRECT_CV_SCRATCH_BYTES - scratchReserve;
+    const auto directCvWork = GetDirectCvWorkBytes(N_);
+    const uint64_t packedVectorBytes = directCvWork.vectorBytes + C0_SET_SHAPE_N * workBytes;
+    const uint32_t biasScratchBytes = DIRECT_CV_SCRATCH_BYTES - WAVE_BIAS_STATE_BYTES;
+    const bool compensateBias = fullWave && N_ == 4U && totalLength_ / BS_BLOCK_SIZE >= 64U &&
+                                producerPreInputOffset + nD * inputBytes <= biasScratchBytes &&
+                                producerScratch <= biasScratchBytes - scratchReserve &&
+                                packedVectorBytes <= biasScratchBytes && directCvWork.rowBytes <= biasScratchBytes;
+    uint32_t chunk = N_ > 6U ? 32U : 64U;
+    if (fullWave) {
+        chunk = 1U;
+        while ((chunk * N_ * workBytes) % 32U != 0U) {
+            chunk *= 2U;
+        }
+        if (chunk * 2U <= producerRows) {
+            chunk *= 2U;
+        }
+    }
+    const uint64_t rawXOffset = WAVE_BIAS_STATE_BYTES + (chunk * N_ + 31U) / 32U * 32U * workBytes;
+    const bool carryBias = fullWave && !withGamma && !compensateBias && chunk == 4U &&
+                           rawXOffset + nD * inputBytes <= DIRECT_CV_SCRATCH_BYTES;
+    tilingData_.set_fullWaveRoute(fullWave);
+    tilingData_.set_compensatePreBias(compensateBias);
+    tilingData_.set_vecDealChunk(chunk);
+    tilingData_.set_carryWaveBias(carryBias);
+}
+
+void MhcPreBackwardTiling::PlanUbWorkingSet(const uint32_t phiCapacityElems, const uint32_t ndColumnsPerCore)
+{
+    using namespace MhcPreBackward;
+    constexpr uint32_t workBytes = sizeof(float);
+    constexpr uint32_t inputBytes = 2U;
+    const uint32_t coefficientBytes = BS_BLOCK_SIZE * (N_ + 1U) * workBytes;
+    const uint32_t coefficientInputSlotBytes = WAVE_INPUT_SLOT_BYTES - coefficientBytes / 2U;
+    const bool withGamma = context_->GetOptionalInputDesc(10) != nullptr;
+    const bool withPost = context_->GetOptionalInputDesc(11) != nullptr;
+    PlanWaveWorkingSet(withGamma);
+    const bool fullWave = tilingData_.get_fullWaveRoute() != 0U;
+    const bool compensateBias = tilingData_.get_compensatePreBias() != 0U;
+    const uint32_t chunk = tilingData_.get_vecDealChunk();
+    const uint64_t nD = N_ * D_;
+    const bool keepCoefficients = fullWave && !withGamma && !withPost && D_ * inputBytes <= coefficientInputSlotBytes &&
+                                  V2_CHUNK_ELEMENTS * inputBytes <= coefficientInputSlotBytes;
+    // 普通 ND/BS 主序的系数与 gamma 部分和。
+    const uint32_t ordinaryOffset =
+        V2CoefficientOffset(C0_SET_SHAPE_N, workBytes) + BS_BLOCK_SIZE * (N_ + 1U) * workBytes;
+    const uint64_t ndTiles = (ndColumnsPerCore + C0_SET_SHAPE_N - 1U) / C0_SET_SHAPE_N;
+    uint32_t maxTiles = 0U;
+    const bool ordinaryPhiLayout =
+        tilingData_.get_hmixPhiOffsetElems() == l1BOffsetElems_ || tilingData_.get_phiWaveSlots() != 0U;
+    // 整组数超过 hMixGrad 槽数时，重载单块 Phi 比在每个 ND 块重载整组 hMixGrad 更省搬运。
+    const bool reuseHmixWithSinglePhi = implMode_ == IMPL_MODE_HF32 && tilingData_.get_phiWaveSlots() == 0U &&
+                                        totalLength_ / BS_BLOCK_SIZE > HMIX_CACHE_SLOT_COUNT && ndTiles > 1U &&
+                                        phiCapacityElems >= C0_SET_SHAPE_N * tilingData_.mmConfigC0.get_l1K();
+    if (!fullWave && totalLength_ > BS_BLOCK_SIZE && tilingData_.get_hmixCacheEnabled() != 0U &&
+        (ordinaryPhiLayout || reuseHmixWithSinglePhi) && ordinaryOffset <= DIRECT_CV_SCRATCH_BYTES) {
+        const uint32_t phiTiles = reuseHmixWithSinglePhi ? static_cast<uint32_t>(ndTiles) :
+                                                           phiCapacityElems / tilingData_.get_phiWaveTileElems();
+        maxTiles = std::min(64U, phiTiles);
+        // 只有 FP32 在 V2 中为每个 ND 块保留 gamma 部分和。
+        if (implMode_ == IMPL_MODE_FP32 && withGamma) {
+            maxTiles =
+                std::min(maxTiles, (DIRECT_CV_SCRATCH_BYTES - ordinaryOffset) / (2U * C0_SET_SHAPE_N * workBytes));
+        }
+    }
+    const uint32_t scratchBytes = DIRECT_CV_SCRATCH_BYTES - (compensateBias ? WAVE_BIAS_STATE_BYTES : 0U);
+    tilingData_.set_keepWaveCoefficients(keepCoefficients);
+    tilingData_.set_gammaStateOffset(fullWave ? 0U : ordinaryOffset);
+    tilingData_.set_bsMajorMaxTiles(maxTiles);
+    tilingData_.set_v2C0ResultBytes(BS_BLOCK_SIZE * (C0_SET_SHAPE_N / 2U) * workBytes);
+    const bool keepGammaInput = implMode_ == IMPL_MODE_HF32 && withGamma && !withPost && maxTiles >= ndTiles &&
+                                ordinaryOffset + uint64_t(ndColumnsPerCore) * workBytes <= scratchBytes;
+    tilingData_.set_hf32GammaInputOffset(keepGammaInput ? ordinaryOffset : 0U);
+    // V0/V1 输入输出队列与共同 scratch 容量。
+    const uint64_t v0RowBytes = nD * inputBytes;
+    // 普通路径进入 V2 时会重建队列，V0/V1 的输出槽只需容纳一批 hMixGrad。
+    const uint32_t packedOutputBytes =
+        static_cast<uint32_t>(std::max(uint64_t(WAVE_OUTPUT_SLOT_BYTES), uint64_t(chunk) * fusionSize_ * workBytes));
+    const bool packHf32V0Row = implMode_ == IMPL_MODE_HF32 && v0RowBytes > UB_MAIN_QUEUE_SLOT_BYTES &&
+                               v0RowBytes + packedOutputBytes <= 2U * UB_MAIN_QUEUE_SLOT_BYTES;
+    const uint32_t ordinaryXSlotBytes = packHf32V0Row ? static_cast<uint32_t>(v0RowBytes) : UB_MAIN_QUEUE_SLOT_BYTES;
+    const uint32_t v0XSlotBytes = fullWave ? WAVE_INPUT_SLOT_BYTES : ordinaryXSlotBytes;
+    tilingData_.set_v0XQueueBytes(keepCoefficients ? coefficientInputSlotBytes : v0XSlotBytes);
+    tilingData_.set_v0GradQueueBytes(fullWave ? WAVE_OUTPUT_SLOT_BYTES : UB_MAIN_QUEUE_SLOT_BYTES);
+    tilingData_.set_v2OutputSlotBytes(fullWave ? WAVE_OUTPUT_SLOT_BYTES :
+                                                 (packHf32V0Row ? packedOutputBytes : UB_MAIN_QUEUE_SLOT_BYTES));
+    tilingData_.set_v0v1ScratchBytes(scratchBytes);
+    // V3 归约的输入布局只在独立规划函数内计算。
+    PlanV3WorkingSet(WAVE_OUTPUT_SLOT_BYTES, withGamma, withPost);
+}
+
 void MhcPreBackwardTiling::FillTilingData()
 {
     tilingData_.set_coreNum(blockDim_);
@@ -468,6 +678,7 @@ void MhcPreBackwardTiling::FillTilingData()
     tilingData_.set_fusionSize(fusionSize_);
     tilingData_.set_N(N_);
     tilingData_.set_D(D_);
+    tilingData_.set_dReciprocal(static_cast<uint32_t>(((1ULL << 32U) + D_ - 1U) / D_));
     tilingData_.set_hcEps(hcEps_);
     tilingData_.set_implMode(implMode_);
     tilingData_.set_maxBufferDepth(maxBufferDepth_);
@@ -478,34 +689,30 @@ void MhcPreBackwardTiling::FillTilingData()
     tilingData_.set_l0ABSingleBufferElems(l0ABSingleBufferElems_);
     tilingData_.set_l0CUsedBytes(l0CUsedBytes_);
     tilingData_.set_l0CSingleBufferElems(l0CSingleBufferElems_);
-    tilingData_.set_c0MBlock(C0_SET_SHAPE_M);
+    tilingData_.set_c0MBlock(BS_BLOCK_SIZE);
     tilingData_.set_c0NBlock(C0_SET_SHAPE_N);
-    tilingData_.set_c1KBlock(C1_SET_SHAPE_K);
+    tilingData_.set_c1KBlock(BS_BLOCK_SIZE);
     tilingData_.set_c0ToV2Rows(C0_TO_V2_ROWS);
-    tilingData_.set_v2ToC1Rows(V2_TO_C1_ROWS);
+    tilingData_.set_v2ToC1Rows(BS_BLOCK_SIZE);
+    const uint32_t ndColumnsPerCore = MhcPreBackward::NdColumnsPerCore(static_cast<uint32_t>(N_ * D_), blockDim_);
+    const uint32_t phiCapacityElems = PlanL1WorkingSet(ndColumnsPerCore);
+    PlanUbWorkingSet(phiCapacityElems, ndColumnsPerCore);
 }
 
-uint64_t MhcPreBackwardTiling::CalculateWorkspaceSize(uint64_t totalLength, uint64_t fusionSize, uint64_t cubeCoreNum,
-                                                      uint64_t vecCoreNum, uint64_t elementSize)
+uint64_t MhcPreBackwardTiling::CalculateWorkspaceSize(uint64_t totalLength, uint64_t fusionSize, uint64_t vecCoreNum,
+                                                      uint64_t elementSize)
 {
-    uint64_t v1Elements = totalLength * fusionSize +            // h_mix_grad
-                          ALPHA_GRAD_CORE_FACTOR * vecCoreNum + // alpha_grad
-                          vecCoreNum * fusionSize +             // bias_grad
-                          totalLength;                          // inv_rms_grad
-
-    uint64_t v2Elements = C0_SET_SHAPE_M * C0_SET_SHAPE_N * cubeCoreNum * BUFFER_NUM + // x_rs_grad_mm
-                          C0_SET_SHAPE_M * C0_SET_SHAPE_N * cubeCoreNum * BUFFER_NUM + // x_rs
-                          EXTRA_BUFFER_SIZE;
-    uint64_t totalElements =
-        ((v1Elements + WORKSPACE_ALIGN_SIZE - 1) / WORKSPACE_ALIGN_SIZE * WORKSPACE_ALIGN_SIZE) + v2Elements;
+    const uint64_t totalElements = MhcPreBackward::WorkspaceBaseElements(totalLength, fusionSize, vecCoreNum) +
+                                   MhcPreBackward::WORKSPACE_RESERVE_ELEMENTS;
     return totalElements * elementSize;
 }
 
 ge::graphStatus MhcPreBackwardTiling::TilingProcess()
 {
-    size_t userWorkspaceSize = CalculateWorkspaceSize(totalLength_, fusionSize_, blockDim_, vecCoreNum_, sizeof(float));
+    size_t userWorkspaceSize = CalculateWorkspaceSize(totalLength_, fusionSize_, vecCoreNum_, sizeof(float));
     size_t systemWorkspaceSize = SYSTEM_WORKSPACE_SIZE;
     if (implMode_ != IMPL_MODE_HF32) {
+        userWorkspaceSize += 2U * N_ * D_ * sizeof(float);
         const uint64_t planes =
             (totalLength_ + tilingData_.mmConfigC1.get_l1K() - 1U) / tilingData_.mmConfigC1.get_l1K();
         if (planes > MAX_PHI_ACCUMULATION_SLICES) {
@@ -538,7 +745,6 @@ ge::graphStatus MhcPreBackwardTiling::DoOpTiling()
     }
 
     FillTilingData();
-    c1TilingMode_ = SelectC1TilingMode(tilingData_.mmConfigC1.get_l1K());
 
     PrintTilingData();
 
@@ -547,6 +753,8 @@ ge::graphStatus MhcPreBackwardTiling::DoOpTiling()
 
 void MhcPreBackwardTiling::PrintTilingData()
 {
+    OP_LOGD(context_->GetNodeName(), "tilingKey: [%lu], useHf32: [%u]", GetTilingKey(),
+            static_cast<uint32_t>(implMode_ == IMPL_MODE_HF32));
     OP_LOGD(context_->GetNodeName(), "blockDim: [%u]", tilingData_.get_coreNum());
     OP_LOGD(context_->GetNodeName(), "totalLength: [%lu]", tilingData_.get_totalLength());
     OP_LOGD(context_->GetNodeName(), "nD: [%lu]", tilingData_.get_nD());
@@ -565,21 +773,9 @@ void MhcPreBackwardTiling::PrintTilingData()
             tilingData_.get_v2ToC1Rows());
 }
 
-uint64_t MhcPreBackwardTiling::SelectC1TilingMode(uint32_t c1L1K) const
-{
-    // 完整 ND 分块使每个 K 分片上的两个 AIV 就绪计数保持一致。
-    if (c1L1K != C1_L1_K || (N_ * D_) % C1_BASE_N != 0U || totalLength_ < C0_SET_SHAPE_M) {
-        return MHC_PRE_BACKWARD_DEFAULT;
-    }
-    if (totalLength_ % C0_SET_SHAPE_M >= C0_TO_V2_ROWS) {
-        return MHC_PRE_BACKWARD_C1_STREAM_TAIL;
-    }
-    return MHC_PRE_BACKWARD_C1_STREAM;
-}
-
 uint64_t MhcPreBackwardTiling::GetTilingKey() const
 {
-    return GET_TPL_TILING_KEY(c1TilingMode_, implMode_ == IMPL_MODE_HF32);
+    return GET_TPL_TILING_KEY(implMode_ == IMPL_MODE_HF32);
 }
 
 ge::graphStatus MhcPreBackwardTiling::PostTiling()
@@ -589,6 +785,11 @@ ge::graphStatus MhcPreBackwardTiling::PostTiling()
         OP_LOGE(context_->GetNodeName(), "tiling data size[%zu] is not aligned to 8", tilingData_.GetDataSize()),
         return ge::GRAPH_FAILED);
     OP_CHECK_NULL_WITH_CONTEXT(context_, context_->GetRawTilingData());
+    const auto capacity = context_->GetRawTilingData()->GetCapacity();
+    OP_CHECK_IF(tilingData_.GetDataSize() > capacity,
+                OP_LOGE(context_->GetNodeName(), "tiling data size[%zu] exceeds capacity[%zu]",
+                        tilingData_.GetDataSize(), capacity),
+                return ge::GRAPH_FAILED);
     tilingData_.SaveToBuffer(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity());
     context_->GetRawTilingData()->SetDataSize(tilingData_.GetDataSize());
     context_->SetBlockDim(tilingData_.get_coreNum());

@@ -28,13 +28,29 @@ constexpr uint32_t N = 4;
 constexpr uint32_t D = 64;
 constexpr uint32_t FUSION_SIZE = N * N + 2 * N;
 
+optiling::MhcPreBackwardCompileInfo MakeA5CompileInfo()
+{
+    // The generic UT platform defaults to 128 KiB L0C and does not declare AIVs.
+    // Model the A5 resources explicitly, as the runtime tiling-parse stage does.
+    optiling::MhcPreBackwardCompileInfo info{};
+    info.aicNum = 32;
+    info.aivNum = 64;
+    info.ubSize = 248U * 1024U;
+    info.l1Size = 512U * 1024U;
+    info.l2Size = 128U * 1024U * 1024U;
+    info.l0ASize = 64U * 1024U;
+    info.l0BSize = 64U * 1024U;
+    info.l0CSize = 256U * 1024U;
+    return info;
+}
+
 class MhcPreBackwardA5CoverageTilingTest : public testing::Test {};
 
 TEST_F(MhcPreBackwardA5CoverageTilingTest, TndDenseResidual)
 {
     constexpr uint32_t T = 8;
     constexpr uint32_t ND = N * D;
-    optiling::MhcPreBackwardCompileInfo compileInfo = {};
+    auto compileInfo = MakeA5CompileInfo();
     gert::TilingContextPara context("MhcPreBackward",
                                     {
                                         {{{T, N, D}, {T, N, D}}, ge::DT_BF16, ge::FORMAT_ND},
@@ -102,7 +118,7 @@ void CheckTiling(uint32_t T, uint32_t N, uint32_t D, int64_t mode, int mutation,
 {
     const uint32_t ND = N * D;
     const uint32_t FUSION_SIZE = N * N + 2 * N;
-    optiling::MhcPreBackwardCompileInfo compileInfo = {};
+    auto compileInfo = MakeA5CompileInfo();
     gert::TilingContextPara context("MhcPreBackward",
                                     {
                                         {{{T, N, D}, {T, N, D}}, ge::DT_BF16, ge::FORMAT_ND},
@@ -152,6 +168,13 @@ void CheckTiling(uint32_t T, uint32_t N, uint32_t D, int64_t mode, int mutation,
         context.inputTensorDesc_[4].shape_ = {{2, T, N}, {2, T, N}};
         context.inputTensorDesc_[5].shape_ = {{2, T + 1, N, N}, {2, T + 1, N, N}};
     }
+    if (mutation == 8) {
+        compileInfo.l0CSize = 128U * 1024U;
+    }
+    if (mutation == 9 || mutation == 10) {
+        optiling::MhcPreBackwardTilingData schema;
+        context.tilingDataSize_ = schema.GetDataSize() - (mutation == 9 ? 1U : 0U);
+    }
     if (expected == ge::GRAPH_SUCCESS) {
         ASSERT_NE(expectedKey, UINT64_MAX);
     }
@@ -165,6 +188,23 @@ void CheckTiling(uint32_t T, uint32_t N, uint32_t D, int64_t mode, int mutation,
     ASSERT_TRUE(ExecuteTiling(context, serialized));
     optiling::MhcPreBackwardTilingData schema;
     ASSERT_EQ(serialized.tilingDataSize, schema.GetDataSize());
+    // 核对实际分配结果，覆盖基础区、FP32 状态和长序列 Phi 追加区。
+    const uint64_t tokens = mutation == 5 ? 2U * T : T;
+    const uint64_t elements =
+        tokens * FUSION_SIZE + (N == 4U ? tokens * 16U : 0U) + 64U * 64U + 64U * FUSION_SIZE + tokens;
+    uint64_t expectedWorkspace =
+        ((elements + 31U) / 32U * 32U + 2U * 1024U * 1024U) * sizeof(float) + 40U * 1024U * 1024U;
+    if (mode == 0) {
+        const uint64_t l1K = D >= 2560U ? 128U : 64U;
+        const uint64_t planes = (tokens + l1K - 1U) / l1K;
+        expectedWorkspace += 2U * ND * sizeof(float);
+        if (planes > 512U) {
+            expectedWorkspace += planes * FUSION_SIZE * ND * sizeof(float);
+        }
+    }
+    ASSERT_EQ(serialized.workspaceSizes.size(), 1U);
+    EXPECT_EQ(serialized.workspaceSizes[0], expectedWorkspace);
+
     std::vector<uint8_t> buffer(serialized.tilingData.get(), serialized.tilingData.get() + serialized.tilingDataSize);
     optiling::MhcPreBackwardTilingData restored;
     // SDK的getter读取成员；绑定buffer不会反序列化成员，因此按schema解码后重建。
@@ -214,27 +254,24 @@ void CheckTiling(uint32_t T, uint32_t N, uint32_t D, int64_t mode, int mutation,
 
 TEST_F(MhcPreBackwardA5CoverageTilingTest, SupportedShapesAndModes)
 {
-    // 模板参数按列表下标编码，HF32位在4位策略字段之后。
-    constexpr uint64_t defaultKey = 0;
-    constexpr uint64_t streamKey = 1;
-    constexpr uint64_t tailKey = 2;
-    constexpr uint64_t hf32Bit = 16;
+    // Direct CV has one publication protocol. Only Cube precision selects a key.
+    constexpr uint64_t fp32Key = 0;
+    constexpr uint64_t hf32Key = 1;
     for (auto n : {4U, 6U, 8U}) {
         for (auto mode : {0, 1}) {
             for (auto t : {1U, 128U, 1024U, 3072U, 8192U, 65568U}) {
                 SCOPED_TRACE(::testing::Message() << n << "/" << mode << "/" << t);
-                uint64_t key = t < 512 ? defaultKey : streamKey;
-                CheckTiling(t, n, 2560, mode, 0, ge::GRAPH_SUCCESS, key | (mode == 1 ? hf32Bit : 0));
+                CheckTiling(t, n, 2560, mode, 0, ge::GRAPH_SUCCESS, mode == 1 ? hf32Key : fp32Key);
             }
         }
     }
-    CheckTiling(512, 4, 512, 1, 0, ge::GRAPH_SUCCESS, defaultKey | hf32Bit);
-    CheckTiling(640, 4, 512, 0, 0, ge::GRAPH_SUCCESS, defaultKey);
-    CheckTiling(1024, 4, 1536, 0, 0, ge::GRAPH_SUCCESS, defaultKey);
-    CheckTiling(1024, 4, 1536, 1, 0, ge::GRAPH_SUCCESS, streamKey | hf32Bit);
-    CheckTiling(2304, 4, 5120, 0, 0, ge::GRAPH_SUCCESS, tailKey);
-    CheckTiling(2304, 4, 5120, 1, 0, ge::GRAPH_SUCCESS, tailKey | hf32Bit);
-    CheckTiling(127, 4, 64, 0, 5, ge::GRAPH_SUCCESS, defaultKey);
+    CheckTiling(512, 4, 512, 1, 0, ge::GRAPH_SUCCESS, hf32Key);
+    CheckTiling(640, 4, 512, 0, 0, ge::GRAPH_SUCCESS, fp32Key);
+    CheckTiling(1024, 4, 1536, 0, 0, ge::GRAPH_SUCCESS, fp32Key);
+    CheckTiling(1024, 4, 1536, 1, 0, ge::GRAPH_SUCCESS, hf32Key);
+    CheckTiling(2304, 4, 5120, 0, 0, ge::GRAPH_SUCCESS, fp32Key);
+    CheckTiling(2304, 4, 5120, 1, 0, ge::GRAPH_SUCCESS, hf32Key);
+    CheckTiling(127, 4, 64, 0, 5, ge::GRAPH_SUCCESS, fp32Key);
 }
 
 TEST_F(MhcPreBackwardA5CoverageTilingTest, RejectInvalidDimensionsAndMode)
@@ -248,6 +285,22 @@ TEST_F(MhcPreBackwardA5CoverageTilingTest, RejectInvalidDimensionsAndMode)
         SCOPED_TRACE(mutation);
         CheckTiling(8, 4, 64, 0, mutation, ge::GRAPH_FAILED);
     }
+}
+
+TEST_F(MhcPreBackwardA5CoverageTilingTest, TilingCapacityAndWorkspaceBoundaries)
+{
+    CheckTiling(8, 4, 64, 0, 9, ge::GRAPH_FAILED);
+    CheckTiling(8, 4, 64, 0, 10, ge::GRAPH_SUCCESS, 0);
+    for (auto heads : {4U, 6U, 8U}) {
+        CheckTiling(65536, heads, 3584, 0, 0, ge::GRAPH_SUCCESS, 0);
+        CheckTiling(65537, heads, 3584, 0, 0, ge::GRAPH_SUCCESS, 0);
+        CheckTiling(65537, heads, 16384, 0, 0, ge::GRAPH_SUCCESS, 0);
+    }
+}
+
+TEST_F(MhcPreBackwardA5CoverageTilingTest, RejectInsufficientL0C)
+{
+    CheckTiling(8, 4, 64, 0, 8, ge::GRAPH_FAILED);
 }
 
 // 通过公开工厂验证本算子的主tiling数据和嵌套MMConfig注册可创建。

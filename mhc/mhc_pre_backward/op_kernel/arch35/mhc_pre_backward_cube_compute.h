@@ -12,6 +12,7 @@
 #include "kernel_operator.h"
 #include "lib/matmul_intf.h"
 #include "mhc_pre_backward_utils.h"
+#include "mhc_pre_backward_schedule_constants.h"
 
 namespace MhcPreBackward {
 using namespace AscendC;
@@ -20,93 +21,102 @@ using namespace MhcPreBackwardUtils;
 constexpr uint32_t CUBE_L0_EVENT_BASE = 3U;
 constexpr uint32_t CUBE_BLOCK_BYTES = 32U;
 constexpr FixpipeConfig C0_ROW_MAJOR_UB = {CO2Layout::ROW_MAJOR, true};
+enum class MhcPreMatmulStage : uint8_t {
+    C0,
+    C1
+};
 
 template <bool USE_HF32>
 class MhcPreBackwardCubeCompute {
 public:
-    __aicore__ inline void Init(TPipe* pipe, const MhcPreBackwardTilingData* tiling, bool allC1BFromSharedL1,
-                                bool rowPartitionV2);
+    __aicore__ inline void Init(TPipe* pipe, const MhcPreBackwardTilingData* tiling);
 
     __aicore__ inline void ProcessC0(const MMConfig& config, const GlobalTensor<float>& a, const GlobalTensor<float>& b,
-                                     const GlobalTensor<float>& c, uint32_t m, uint32_t n, uint32_t k,
-                                     uint32_t bGmStride, bool packedOutput, bool directUb = false,
-                                     bool explicitSync = false, bool reuseWaveA = false, uint32_t waveTile = 0U,
-                                     bool rowPartitionTile = false);
+                                     uint32_t m, uint32_t n, uint32_t k, uint32_t bGmStride, bool reuseWaveA = false,
+                                     uint32_t waveTile = 0U);
 
-    __aicore__ inline void ProcessC1(const MMConfig& config, const GlobalTensor<float>& a, const GlobalTensor<float>& b,
-                                     const GlobalTensor<float>& c, uint32_t m, uint32_t n, uint32_t k,
-                                     uint32_t aGmStride, uint32_t bGmStride, uint32_t cGmStride, bool atomicAdd,
-                                     bool directB, uint32_t directBOffset, bool streamB, bool sliceRecycle = false,
-                                     bool lastBS = true, bool independentBS = false, uint32_t waveTile = 0U,
-                                     uint32_t waveTiles = 0U, bool retainC1Accumulator = true,
-                                     bool precisionPartials = false);
+    __aicore__ inline void ProcessC1(const MMConfig& config, const GlobalTensor<float>& a, const GlobalTensor<float>& c,
+                                     uint32_t m, uint32_t n, uint32_t k, uint32_t cGmStride, bool atomicAdd,
+                                     uint32_t sharedBOffset, bool precisionPartials);
+
+    __aicore__ inline uint32_t PreparePhiForC0(const MMConfig& config, const GlobalTensor<float>& b, uint32_t n,
+                                               uint32_t k, uint32_t bGmStride, bool reuseWaveA, uint32_t waveTile);
 
     __aicore__ inline void End();
 
-private:
-    uint64_t c1PartialPlaneElements_{0U};
+    __aicore__ inline bool HasCachedHmixGrad(const GlobalTensor<float>& hmixGrad) const
+    {
+        return FindHmixCacheSlot(reinterpret_cast<uint64_t>(hmixGrad.GetPhyAddr())) != INVALID_HMIX_SLOT;
+    }
 
-    __aicore__ inline void InitPhiWaveState(const MhcPreBackwardTilingData* tiling, bool allC1BFromSharedL1,
-                                            uint32_t bOffset);
+private:
+    static constexpr uint32_t INVALID_HMIX_SLOT = HMIX_CACHE_SLOT_COUNT;
+    struct HmixC0Access {
+        uint32_t slot{INVALID_HMIX_SLOT};
+        bool needsLoad{true};
+    };
+    struct C0InputPanels {
+        HmixC0Access hmix;
+        uint32_t phiOffset;
+    };
 
     __aicore__ inline void InitCubeBuffers(const MhcPreBackwardTilingData* tiling);
 
     __aicore__ inline void InitEventTokens();
 
-    __aicore__ inline void PrepareHmixCache(const GlobalTensor<float>& a, bool reuseWaveA);
+    __aicore__ inline HmixC0Access PrepareHmixCache(const MMConfig& config, const GlobalTensor<float>& a,
+                                                    uint32_t tokens, bool reuseAcrossNd);
 
-    __aicore__ inline void PreparePhiForC0(const MMConfig& config, const GlobalTensor<float>& b, uint32_t n, uint32_t k,
-                                           uint32_t bGmStride, bool reuseWaveA, uint32_t waveTile);
-
-    __aicore__ inline void ProcessC0Tiles(const MMConfig& config, const GlobalTensor<float>& a,
-                                          const GlobalTensor<float>& c, uint32_t m, uint32_t n, uint32_t k,
-                                          bool packedOutput);
+    __aicore__ inline uint32_t FindHmixCacheSlot(uint64_t address) const;
 
     __aicore__ inline void EmitDirectC0Tile(const LocalTensor<float>& currentC, uint32_t m, uint32_t n,
-                                            uint32_t cBufferIndex);
+                                            uint32_t cBufferIndex, uint32_t rowOffset);
 
-    __aicore__ inline void ComputeTileC0(const MMConfig& config, const GlobalTensor<float>& a,
-                                         const GlobalTensor<float>& c, uint32_t m, uint32_t n, uint32_t k,
-                                         uint32_t aGmStride, uint32_t cGmStride, bool packedOutput);
+    __aicore__ inline void ComputeTileC0(const MMConfig& config, const GlobalTensor<float>& a, uint32_t m, uint32_t n,
+                                         uint32_t k, uint32_t rowOffset, const C0InputPanels& inputs);
 
-    __aicore__ inline void ComputeTileC1(const MMConfig& config, const GlobalTensor<float>& a,
-                                         const GlobalTensor<float>& b, const GlobalTensor<float>& c, uint32_t m,
-                                         uint32_t n, uint32_t k, uint32_t aGmStride, uint32_t bGmStride,
-                                         uint32_t cGmStride, bool atomicAdd, bool directB, uint32_t directBOffset,
-                                         bool streamB, bool accumulateC1, bool lastBS, uint32_t accumulatorOffset,
-                                         bool waveAccumulate);
+    struct C0L1Panel {
+        LocalTensor<float> a;
+        LocalTensor<float> b;
+        uint32_t channel;
+    };
+
+    __aicore__ inline C0L1Panel PrepareC0L1Panel(const MMConfig& config, const GlobalTensor<float>& a, uint32_t m,
+                                                 uint32_t currentK, uint32_t gmStride, uint32_t offsetK,
+                                                 uint32_t rowOffset, const C0InputPanels& inputs);
+
+    __aicore__ inline void ComputeC0PacketPanel(const MMConfig& config, const GlobalTensor<float>& a, uint32_t m,
+                                                uint32_t n, uint32_t k, uint32_t rowOffset,
+                                                const C0InputPanels& inputs);
 
     __aicore__ inline void ProcessKRangeC0(const MMConfig& config, const LocalTensor<float>& currentC,
                                            const GlobalTensor<float>& a, uint32_t m, uint32_t n, uint32_t k,
-                                           uint32_t aGmStride);
+                                           uint32_t rowOffset, const C0InputPanels& inputs);
 
     __aicore__ inline void ProcessKRangeC1(const MMConfig& config, const LocalTensor<float>& currentC,
-                                           const GlobalTensor<float>& a, const GlobalTensor<float>& b, uint32_t m,
-                                           uint32_t n, uint32_t k, uint32_t aGmStride, uint32_t bGmStride, bool directB,
-                                           uint32_t directBOffset, bool streamB, bool initC,
-                                           const GlobalTensor<float>& c, uint32_t cGmStride, bool atomicAdd,
-                                           uint32_t cBufferIndex, bool splitKOutput);
+                                           const GlobalTensor<float>& a, uint32_t m, uint32_t n, uint32_t k,
+                                           uint32_t sharedBOffset, uint32_t hmixSlot, const GlobalTensor<float>& c,
+                                           uint32_t cGmStride, bool atomicAdd, uint32_t cBufferIndex, bool splitKOutput,
+                                           uint64_t partialPlaneElements);
 
+    template <MhcPreMatmulStage STAGE>
     __aicore__ inline void ProcessL0KRange(const MMConfig& config, const LocalTensor<float>& currentC,
                                            const LocalTensor<float>& currentA1, const LocalTensor<float>& currentB1,
-                                           uint32_t m, uint32_t n, uint32_t currentKL1, bool transA, bool initC,
-                                           bool unitSync = false, bool lastL1 = false);
+                                           uint32_t m, uint32_t n, uint32_t currentKL1, uint32_t aL1Rows,
+                                           uint32_t bL1Rows, bool initC, bool unitSync, bool lastL1);
 
     __aicore__ inline void FinishTile(const GlobalTensor<float>& c, const LocalTensor<float>& currentC, uint32_t m,
                                       uint32_t n, uint32_t cGmStride, bool atomicAdd, uint32_t cBufferIndex,
-                                      bool packedOutput = false);
+                                      bool unitSync = false);
 
     __aicore__ inline void PreloadB1(const MMConfig& config, const GlobalTensor<float>& b, uint32_t n, uint32_t k,
-                                     uint32_t bGmStride);
-
-    __aicore__ inline void CopyInA1(const LocalTensor<float>& dst, const GlobalTensor<float>& src, uint32_t m,
-                                    uint32_t k, uint32_t gmStride);
+                                     uint32_t bGmStride, uint32_t phiOffset);
 
     __aicore__ inline void CopyInL1Nz(const LocalTensor<float>& dst, const GlobalTensor<float>& src, uint32_t cols,
-                                      uint32_t k, uint32_t gmStride);
+                                      uint32_t k, uint32_t gmStride, uint32_t colAlignment = BLOCK_CUBE);
 
     __aicore__ inline void CopyInA2(const LocalTensor<float>& dst, const LocalTensor<float>& src, uint32_t m,
-                                    uint32_t k);
+                                    uint32_t k, uint32_t sourceRows);
 
     __aicore__ inline void CopyInL0Trans(const LocalTensor<float>& dst, const LocalTensor<float>& src, uint32_t cols,
                                          uint32_t k, uint32_t kL1);
@@ -116,37 +126,28 @@ private:
                                    uint8_t unitFlag = 0);
 
     __aicore__ inline void CopyOut(const GlobalTensor<float>& dst, const LocalTensor<float>& src, uint32_t m,
-                                   uint32_t n, uint32_t dstStride);
+                                   uint32_t n, uint32_t dstStride, uint8_t unitFlag = 0U);
 
-    bool rowPartitionV2_{false};
-    bool c1AccEnabled_{false};
-    uint32_t c1AccSlot_{0};
-    uint32_t c1AccPoolElems_{0};
-    bool hmixCacheAllowed_{false};
-    bool hmixCacheC0_{false};
-    bool hmixCacheC0Hit_{false};
-    bool hmixCacheC1_{false};
+    __aicore__ inline bool UseC0UnitFlag(uint32_t rows) const
+    {
+        return USE_HF32 && rows <= C0UbTileRows();
+    }
+
+    bool hmixCacheEnabled_{false};
+    bool hmixTailScratch_{false};
+    uint32_t hmixScratchOffset_{0};
+    uint32_t hmixScratchRows_{MATMUL_WRITE_OFFSET_M};
+    struct HmixCacheSlot {
+        uint64_t address{0U};
+        uint32_t panelRows{0U}; // 为零表示槽无效。
+    };
+    HmixCacheSlot hmixCacheSlots_[HMIX_CACHE_SLOT_COUNT]{};
     uint32_t hmixCachePitch_{0};
-    uint32_t hmixCacheDepth_{0};
     uint32_t hmixCacheNext_{0};
-    uint32_t hmixCacheWrite_{0};
-    uint32_t hmixCacheRead_{0};
-    uint64_t hmixCacheAddress_[2]{0, 0};
-    bool hmixCacheValid_[2]{false, false};
-    bool recycleC1Slices_{false};
-    bool directC0_{false};
-    bool explicitC0Sync_{false};
-    uint32_t directSlot_{0};
-    bool phiResident_{false};
     uint64_t phiAddress_{0};
-    uint32_t phiN_{0};
-    uint32_t phiK_{0};
-    uint32_t phiStride_{0};
-    uint32_t phiL1K_{0};
-    uint32_t phiDepth_{0};
+    uint32_t phiColumns_{0};
     uint32_t phiWaveSlots_{0};
     uint32_t phiWaveTileElems_{0};
-    uint32_t phiWaveOffset_{0};
     uint64_t phiWaveValid_{0};
     TBuf<TPosition::A1> l1Buf_;
     LocalTensor<float> aL1Local_;
@@ -164,61 +165,24 @@ private:
 };
 
 template <bool USE_HF32>
-__aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::Init(TPipe* pipe, const MhcPreBackwardTilingData* tiling,
-                                                                 bool allC1BFromSharedL1, bool rowPartitionV2)
+__aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::Init(TPipe* pipe, const MhcPreBackwardTilingData* tiling)
 {
-    rowPartitionV2_ = rowPartitionV2;
     maxBufferDepth_ = tiling->maxBufferDepth;
     l1SingleBufferElems_ = tiling->l1SingleBufferElems;
-    hmixCachePitch_ = MhcPreBackwardUtils::CeilAlign<uint64_t>(static_cast<uint32_t>(tiling->fusionSize), BLOCK_CUBE);
-    hmixCacheDepth_ = tiling->mmConfigC0.depthA1;
-    uint64_t cacheElems = static_cast<uint64_t>(DOUBLE_BUFFER) * BS_BLOCK_SIZE * hmixCachePitch_;
-    uint64_t phiElems = static_cast<uint64_t>(tiling->mmConfigC0.baseN) * tiling->mmConfigC0.l1K;
-    // 所有 C1 的 B 分块都位于独立的共享区域。C0 只需要一个 phi
-    // K 面板，因此普通 A/B 分区可以同时容纳两个 Gmix bank 和 phi。
-    bool repartitionL1 = allC1BFromSharedL1 && tiling->nD % ND_BLOCK_SIZE == 0U &&
-                         cacheElems > tiling->l1BOffsetElems &&
-                         cacheElems + phiElems <= tiling->l1UsedBytes / sizeof(float);
-    hmixCacheAllowed_ =
-        tiling->mmConfigC0.baseM == MATMUL_WRITE_OFFSET_M && tiling->mmConfigC1.l1K == MATMUL_WRITE_OFFSET_M &&
-        tiling->fusionSize <= tiling->mmConfigC1.baseM && tiling->fusionSize <= tiling->mmConfigC0.l1K &&
-        tiling->mmConfigC0.depthA1 == tiling->mmConfigC1.depthA1 && tiling->totalLength % BS_BLOCK_SIZE == 0U &&
-        (cacheElems <= tiling->l1BOffsetElems || repartitionL1);
+    hmixCachePitch_ = tiling->hmixCachePitch;
+    hmixCacheEnabled_ = tiling->hmixCacheEnabled != 0U;
+    hmixScratchRows_ = tiling->hmixScratchRows;
+    hmixScratchOffset_ = tiling->hmixScratchOffsetElems;
+    hmixTailScratch_ = hmixCacheEnabled_ && tiling->totalLength % BS_BLOCK_SIZE != 0U;
+    phiWaveSlots_ = tiling->phiWaveSlots;
+    phiWaveTileElems_ = tiling->phiWaveTileElems;
     l0ABSingleBufferElems_ = tiling->l0ABSingleBufferElems;
     l0CSingleBufferElems_ = tiling->l0CSingleBufferElems;
     pipe->InitBuffer(l1Buf_, tiling->l1UsedBytes);
     aL1Local_ = l1Buf_.Get<float>();
-    uint32_t bOffset = hmixCacheAllowed_ && repartitionL1 ? static_cast<uint32_t>(cacheElems) : tiling->l1BOffsetElems;
-    bL1Local_ = aL1Local_[bOffset];
-    InitPhiWaveState(tiling, allC1BFromSharedL1, bOffset);
+    bL1Local_ = aL1Local_[tiling->hmixPhiOffsetElems];
     InitCubeBuffers(tiling);
     InitEventTokens();
-}
-
-template <bool USE_HF32>
-__aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::InitPhiWaveState(const MhcPreBackwardTilingData* tiling,
-                                                                             bool allC1BFromSharedL1, uint32_t bOffset)
-{
-    if constexpr (!USE_HF32) {
-        // 以 BS 为主序的 wave 会重复访问本核的全部 phi 分块；仅当普通 B1
-        // 有足够空间且 C1 不会覆盖时，才固定保存完整工作集。
-        uint32_t ndPerCube = tiling->nD / GetBlockNum();
-        if (ndPerCube == 0U) {
-            ndPerCube = tiling->nD;
-        } else {
-            const uint32_t ndAlign =
-                tiling->nD > GetBlockNum() * ND_BLOCK_SIZE ? ND_BLOCK_SIZE / NUMBER_TWO : ND_BLOCK_SIZE;
-            ndPerCube = MhcPreBackwardUtils::CeilAlign<uint64_t>(ndPerCube, ndAlign);
-        }
-        const uint32_t tiles = MhcPreBackwardUtils::CeilDiv<uint64_t>(ndPerCube, tiling->mmConfigC0.baseN);
-        // CopyInB1 按实际 K 分片打包，而不是按配置的最大 l1K 打包。
-        phiWaveTileElems_ =
-            tiling->mmConfigC0.baseN * MhcPreBackwardUtils::CeilAlign<uint64_t>(tiling->fusionSize, BLOCK_CUBE);
-        if (allC1BFromSharedL1 && tiling->fusionSize <= tiling->mmConfigC0.l1K && tiles > 0U && tiles <= 64U &&
-            static_cast<uint64_t>(tiles) * phiWaveTileElems_ <= tiling->l1UsedBytes / sizeof(float) - bOffset) {
-            phiWaveSlots_ = tiles;
-        }
-    }
 }
 
 template <bool USE_HF32>
@@ -227,21 +191,12 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::InitCubeBuffers(cons
     aL0Local_ = LocalTensor<float>(TPosition::A2, 0, tiling->l0ABUsedBytes / sizeof(float));
     bL0Local_ = LocalTensor<float>(TPosition::B2, 0, tiling->l0ABUsedBytes / sizeof(float));
     cL0Local_ = LocalTensor<float>(TPosition::CO1, 0, tiling->l0CUsedBytes / sizeof(float));
-    c1AccSlot_ =
-        tiling->mmConfigC0.dbL0C > tiling->mmConfigC1.dbL0C ? tiling->mmConfigC0.dbL0C : tiling->mmConfigC1.dbL0C;
-    c1AccEnabled_ = c1AccSlot_ >= maxBufferDepth_ &&
-                    tiling->l0CUsedBytes / sizeof(float) >= (c1AccSlot_ + 1U) * l0CSingleBufferElems_;
-    c1AccPoolElems_ = tiling->l0CUsedBytes / sizeof(float) - c1AccSlot_ * l0CSingleBufferElems_;
-    if (c1AccEnabled_) {
-        SetFlag<HardEvent::FIX_M>(c1AccSlot_);
-    }
 }
 
 template <bool USE_HF32>
 __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::InitEventTokens()
 {
     for (uint32_t bufferIndex = 0; bufferIndex < maxBufferDepth_; ++bufferIndex) {
-        // 三组初始令牌分别表示L1、L0A/B和L0C对应缓冲区可写。
         SetFlag<HardEvent::MTE1_MTE2>(bufferIndex);
         SetFlag<HardEvent::M_MTE1>(CUBE_L0_EVENT_BASE + bufferIndex);
         SetFlag<HardEvent::FIX_M>(bufferIndex);
@@ -249,177 +204,122 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::InitEventTokens()
 }
 
 template <bool USE_HF32>
-__aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ProcessC0(
-    const MMConfig& config, const GlobalTensor<float>& a, const GlobalTensor<float>& b, const GlobalTensor<float>& c,
-    uint32_t m, uint32_t n, uint32_t k, uint32_t bGmStride, bool packedOutput, bool directUb, bool explicitSync,
-    bool reuseWaveA, uint32_t waveTile, bool rowPartitionTile)
+__aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ProcessC0(const MMConfig& config,
+                                                                      const GlobalTensor<float>& a,
+                                                                      const GlobalTensor<float>& b, uint32_t m,
+                                                                      uint32_t n, uint32_t k, uint32_t bGmStride,
+                                                                      bool reuseWaveA, uint32_t waveTile)
 {
-    // C0和V2按有效列宽选择同一分行布局，跨N分组块保留原路径。
-    rowPartitionV2_ = rowPartitionTile;
-    directC0_ = directUb;
-    explicitC0Sync_ = explicitSync;
-    hmixCacheC0_ = hmixCacheAllowed_ && m == BS_BLOCK_SIZE;
-    PrepareHmixCache(a, reuseWaveA);
-    PreparePhiForC0(config, b, n, k, bGmStride, reuseWaveA, waveTile);
-    ProcessC0Tiles(config, a, c, m, n, k, packedOutput);
-}
-
-template <bool USE_HF32>
-__aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::PrepareHmixCache(const GlobalTensor<float>& a,
-                                                                             bool reuseWaveA)
-{
-    hmixCacheC0Hit_ = false;
-    if (hmixCacheC0_ && reuseWaveA) {
-        const uint64_t address = reinterpret_cast<uint64_t>(a.GetPhyAddr());
-        for (uint32_t slot = 0U; slot < DOUBLE_BUFFER; ++slot) {
-            if (hmixCacheValid_[slot] && hmixCacheAddress_[slot] == address) {
-                hmixCacheWrite_ = slot;
-                hmixCacheC0Hit_ = true;
-                break;
-            }
-        }
+    const auto hmix = PrepareHmixCache(config, a, m, reuseWaveA);
+    const C0InputPanels inputs{hmix, PreparePhiForC0(config, b, n, k, bGmStride, reuseWaveA, waveTile)};
+    uint32_t tileM = config.baseM;
+    if (hmixTailScratch_ && hmix.slot == INVALID_HMIX_SLOT && tileM > hmixScratchRows_) {
+        tileM = hmixScratchRows_;
     }
-    if (hmixCacheC0_ && !hmixCacheC0Hit_) {
-        // 两个原有的 L1 A 通道在复用前都必须完成最后一次 LoadData。
-        for (uint32_t channel = 0; channel < hmixCacheDepth_; ++channel) {
-            WaitFlag<HardEvent::MTE1_MTE2>(channel);
-        }
-        // 完成依赖闭环后再重新发出槽位 token。
-        SetFlag<HardEvent::MTE2_MTE1>(0);
-        WaitFlag<HardEvent::MTE2_MTE1>(0);
-        for (uint32_t channel = 0; channel < hmixCacheDepth_; ++channel) {
-            SetFlag<HardEvent::MTE1_MTE2>(channel);
-        }
-        hmixCacheWrite_ = hmixCacheNext_++ % DOUBLE_BUFFER;
-        hmixCacheAddress_[hmixCacheWrite_] = reinterpret_cast<uint64_t>(a.GetPhyAddr());
-        hmixCacheValid_[hmixCacheWrite_] = true;
+    for (uint32_t row = 0U; row < m; row += tileM) {
+        ComputeTileC0(config, a[row * k], Min(tileM, m - row), n, k, row, inputs);
     }
 }
 
 template <bool USE_HF32>
-__aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::PreparePhiForC0(const MMConfig& config,
-                                                                            const GlobalTensor<float>& b, uint32_t n,
-                                                                            uint32_t k, uint32_t bGmStride,
-                                                                            bool reuseWaveA, uint32_t waveTile)
+__aicore__ inline uint32_t MhcPreBackwardCubeCompute<USE_HF32>::FindHmixCacheSlot(uint64_t address) const
 {
-    // C0为[M=BS块,K=fusionSize]×[K=fusionSize,N=ND块]；仅在工作集可驻留时复用 phi。
-    uint64_t phiAddress = reinterpret_cast<uint64_t>(b.GetPhyAddr());
-    phiWaveOffset_ = 0U;
+    // 同一次 tiling 中，BS 起点唯一确定有效行数和缓存面板行距。
+    for (uint32_t slot = 0U; slot < HMIX_CACHE_SLOT_COUNT; ++slot) {
+        const auto& tag = hmixCacheSlots_[slot];
+        if (tag.panelRows != 0U && tag.address == address) {
+            return slot;
+        }
+    }
+    return INVALID_HMIX_SLOT;
+}
+
+template <bool USE_HF32>
+__aicore__ inline typename MhcPreBackwardCubeCompute<USE_HF32>::HmixC0Access
+MhcPreBackwardCubeCompute<USE_HF32>::PrepareHmixCache(const MMConfig& config, const GlobalTensor<float>& a,
+                                                      uint32_t tokens, bool reuseAcrossNd)
+{
+    // HF32 仅在 BS 主序缓存短尾，避免挤掉下一 ND 块要读的整组。
+    const bool cacheShortTail = USE_HF32 && reuseAcrossNd && tokens <= C0UbTileRows();
+    if (!hmixCacheEnabled_ || (tokens != BS_BLOCK_SIZE && !cacheShortTail)) {
+        return {};
+    }
+    const uint64_t address = reinterpret_cast<uint64_t>(a.GetPhyAddr());
+    const uint32_t slot = FindHmixCacheSlot(address);
+    if (slot != INVALID_HMIX_SLOT) {
+        return {slot, false};
+    }
+    // 覆盖缓存前等待所有 L1 A 通道完成 LoadData。
+    for (uint32_t channel = 0; channel < config.depthA1; ++channel) {
+        WaitFlag<HardEvent::MTE1_MTE2>(channel);
+    }
+    SetFlag<HardEvent::MTE2_MTE1>(0);
+    WaitFlag<HardEvent::MTE2_MTE1>(0);
+    for (uint32_t channel = 0; channel < config.depthA1; ++channel) {
+        SetFlag<HardEvent::MTE1_MTE2>(channel);
+    }
+    const uint32_t replacement = hmixCacheNext_++ % HMIX_CACHE_SLOT_COUNT;
+    const uint32_t panelRows =
+        cacheShortTail ? MhcPreBackwardUtils::CeilAlign(tokens, uint32_t(BLOCK_CUBE)) : config.baseM;
+    hmixCacheSlots_[replacement] = {address, panelRows};
+    return {replacement, true};
+}
+
+template <bool USE_HF32>
+__aicore__ inline uint32_t MhcPreBackwardCubeCompute<USE_HF32>::PreparePhiForC0(const MMConfig& config,
+                                                                                const GlobalTensor<float>& b,
+                                                                                uint32_t n, uint32_t k,
+                                                                                uint32_t bGmStride, bool reuseWaveA,
+                                                                                uint32_t waveTile)
+{
     const bool wavePhi = reuseWaveA && waveTile < phiWaveSlots_ && n <= config.baseN && k <= config.l1K;
     if (wavePhi) {
-        const uint32_t slot = waveTile;
-        phiWaveOffset_ = slot * phiWaveTileElems_;
-        const uint64_t mask = 1ULL << slot;
+        const uint32_t phiOffset = waveTile * phiWaveTileElems_;
+        const uint64_t mask = 1ULL << waveTile;
         if ((phiWaveValid_ & mask) == 0U) {
-            PreloadB1(config, b, n, k, bGmStride);
+            PreloadB1(config, b, n, k, bGmStride, phiOffset);
             phiWaveValid_ |= mask;
         }
-        phiResident_ = false;
-        return;
+        phiColumns_ = 0U;
+        return phiOffset;
     }
 
+    const uint64_t phiAddress = reinterpret_cast<uint64_t>(b.GetPhyAddr());
     phiWaveValid_ = 0U;
-    bool fitsB1 = static_cast<uint64_t>(k) <= static_cast<uint64_t>(config.l1K) * config.depthB1;
-    bool samePhi = phiResident_ && phiAddress_ == phiAddress && phiN_ == n && phiK_ == k && phiStride_ == bGmStride &&
-                   phiL1K_ == config.l1K && phiDepth_ == config.depthB1;
+    const bool fitsB1 = static_cast<uint64_t>(k) <= static_cast<uint64_t>(config.l1K) * config.depthB1;
+    // K、GM 行距和 C0 的 L1 分片配置由同一次 tiling 固定，列宽为零表示单槽失效。
+    const bool samePhi = phiColumns_ == n && phiAddress_ == phiAddress;
     if (!fitsB1 || !samePhi) {
-        PreloadB1(config, b, n, k, bGmStride);
+        PreloadB1(config, b, n, k, bGmStride, 0U);
         phiAddress_ = phiAddress;
-        phiN_ = n;
-        phiK_ = k;
-        phiStride_ = bGmStride;
-        phiL1K_ = config.l1K;
-        phiDepth_ = config.depthB1;
     }
-    phiResident_ = fitsB1;
-}
-
-template <bool USE_HF32>
-__aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ProcessC0Tiles(const MMConfig& config,
-                                                                           const GlobalTensor<float>& a,
-                                                                           const GlobalTensor<float>& c, uint32_t m,
-                                                                           uint32_t n, uint32_t k, bool packedOutput)
-{
-    for (uint32_t offsetM = 0; offsetM < m; offsetM += config.baseM) {
-        uint32_t remainM = m - offsetM;
-        uint32_t currentM = remainM < config.baseM ? remainM : config.baseM;
-        for (uint32_t offsetN = 0; offsetN < n; offsetN += config.baseN) {
-            uint32_t remainN = n - offsetN;
-            uint32_t currentN = remainN < config.baseN ? remainN : config.baseN;
-            directSlot_ = offsetM;
-            uint32_t dstRowStride = packedOutput ? ND_BLOCK_SIZE / 2U : ND_BLOCK_SIZE;
-            ComputeTileC0(config, a[offsetM * k], c[offsetM * dstRowStride + offsetN], currentM, currentN, k, k,
-                          dstRowStride, packedOutput);
-        }
-        if (!directC0_) {
-            if (explicitC0Sync_) {
-                C0PublishReady<PIPE_FIX>();
-            } else {
-                CrossCoreSetFlag<CROSS_CORE_FLAG_INDEX, PIPE_FIX>(CROSS_CORE_WAIT_FLAG_C0);
-            }
-        }
-    }
+    phiColumns_ = fitsB1 ? n : 0U;
+    return 0U;
 }
 
 template <bool USE_HF32>
 __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ProcessC1(
-    const MMConfig& config, const GlobalTensor<float>& a, const GlobalTensor<float>& b, const GlobalTensor<float>& c,
-    uint32_t m, uint32_t n, uint32_t k, uint32_t aGmStride, uint32_t bGmStride, uint32_t cGmStride, bool atomicAdd,
-    bool directB, uint32_t directBOffset, bool streamB, bool sliceRecycle, bool lastBS, bool independentBS,
-    uint32_t waveTile, uint32_t waveTiles, bool retainC1Accumulator, bool precisionPartials)
+    const MMConfig& config, const GlobalTensor<float>& a, const GlobalTensor<float>& c, uint32_t m, uint32_t n,
+    uint32_t k, uint32_t cGmStride, bool atomicAdd, uint32_t sharedBOffset, bool precisionPartials)
 {
-    c1PartialPlaneElements_ = !USE_HF32 && precisionPartials ? uint64_t(m) * cGmStride : 0U;
-    recycleC1Slices_ = sliceRecycle;
-    hmixCacheC1_ = false;
-    if (hmixCacheAllowed_ && k == BS_BLOCK_SIZE && config.l1K == MATMUL_WRITE_OFFSET_M) {
-        uint64_t address = reinterpret_cast<uint64_t>(a.GetPhyAddr());
-        for (uint32_t slot = 0; slot < DOUBLE_BUFFER; ++slot) {
-            if (hmixCacheValid_[slot] && address == hmixCacheAddress_[slot]) {
-                hmixCacheRead_ = slot;
-                hmixCacheC1_ = true;
-                break;
-            }
-        }
-    }
-    if (!hmixCacheC1_) {
-        hmixCacheValid_[0] = false;
-        hmixCacheValid_[1] = false;
-    }
-    if (!directB) {
-        // GM C1 路径会覆盖存放 phi 的普通 B1 槽位。
-        phiResident_ = false;
-        phiWaveValid_ = 0U;
-    }
-    // 每个 ND 输出在 BS wave 期间使用独立的 compact L0C 区域。
-    // 如果本核完整工作集无法容纳，则保留 GM 部分输出。
-    const uint32_t compactStride =
-        static_cast<uint32_t>(MhcPreBackwardUtils::CeilAlign<uint64_t>(m, BLOCK_CUBE)) * config.baseN;
-    const bool waveAccumulate = retainC1Accumulator && independentBS && c1AccEnabled_ && m <= config.baseM &&
-                                n <= config.baseN && waveTiles > 0U && waveTile < waveTiles &&
-                                static_cast<uint64_t>(compactStride) * waveTiles <= c1AccPoolElems_;
-    // 长序列按 BS 分段输出部分和，再合并各段结果。
-    bool accumulateC1 = retainC1Accumulator && c1AccEnabled_ && (!independentBS || waveAccumulate) &&
-                        m <= config.baseM && n <= config.baseN;
-    const uint32_t accumulatorOffset = waveAccumulate ? waveTile * compactStride : 0U;
-    for (uint32_t offsetM = 0; offsetM < m; offsetM += config.baseM) {
-        uint32_t remainM = m - offsetM;
-        uint32_t currentM = remainM < config.baseM ? remainM : config.baseM;
-        for (uint32_t offsetN = 0; offsetN < n; offsetN += config.baseN) {
-            uint32_t remainN = n - offsetN;
-            uint32_t currentN = remainN < config.baseN ? remainN : config.baseN;
-            ComputeTileC1(config, a[offsetM], b[offsetN], c[offsetM * cGmStride + offsetN], currentM, currentN, k,
-                          aGmStride, bGmStride, cGmStride, atomicAdd, directB, directBOffset, streamB, accumulateC1,
-                          lastBS, accumulatorOffset, waveAccumulate);
-        }
+    // 缓存开启时，整组在 C1 读取前仍有效，未命中的尾组使用独立暂存。
+    const uint32_t hmixSlot = FindHmixCacheSlot(reinterpret_cast<uint64_t>(a.GetPhyAddr()));
+    const uint64_t partialPlaneElements = !USE_HF32 && precisionPartials ? uint64_t(m) * cGmStride : 0U;
+    const uint32_t slot = cl0PingPongID_ % config.dbL0C;
+    auto currentC = cL0Local_[slot * l0CSingleBufferElems_];
+    WaitFlag<HardEvent::FIX_M>(slot);
+    // FP32保留每个L1K分段的部分和；HF32整组BS累加后写回。
+    const bool splitKOutput = !USE_HF32 && k > config.l1K;
+    ProcessKRangeC1(config, currentC, a, m, n, k, sharedBOffset, hmixSlot, c, cGmStride, atomicAdd, slot, splitKOutput,
+                    partialPlaneElements);
+    if (!splitKOutput) {
+        FinishTile(c, currentC, m, n, cGmStride, atomicAdd, slot);
     }
 }
 
 template <bool USE_HF32>
 __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::End()
 {
-    if (c1AccEnabled_) {
-        WaitFlag<HardEvent::FIX_M>(c1AccSlot_);
-    }
     for (uint32_t bufferIndex = 0; bufferIndex < maxBufferDepth_; ++bufferIndex) {
         WaitFlag<HardEvent::MTE1_MTE2>(bufferIndex);
         WaitFlag<HardEvent::M_MTE1>(CUBE_L0_EVENT_BASE + bufferIndex);
@@ -429,83 +329,51 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::End()
 
 template <bool USE_HF32>
 __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ComputeTileC0(const MMConfig& config,
-                                                                          const GlobalTensor<float>& a,
-                                                                          const GlobalTensor<float>& c, uint32_t m,
-                                                                          uint32_t n, uint32_t k, uint32_t aGmStride,
-                                                                          uint32_t cGmStride, bool packedOutput)
+                                                                          const GlobalTensor<float>& a, uint32_t m,
+                                                                          uint32_t n, uint32_t k, uint32_t rowOffset,
+                                                                          const C0InputPanels& inputs)
 {
-    uint32_t cDepth = config.dbL0C;
-    uint32_t cBufferIndex = cl0PingPongID_ % cDepth;
-    LocalTensor<float> currentC = cL0Local_[cBufferIndex * l0CSingleBufferElems_];
-    WaitFlag<HardEvent::FIX_M>(cBufferIndex);
-
-    ProcessKRangeC0(config, currentC, a, m, n, k, aGmStride);
-    if (directC0_) {
-        EmitDirectC0Tile(currentC, m, n, cBufferIndex);
+    if (m > C0UbTileRows() && k <= config.l1K) {
+        ComputeC0PacketPanel(config, a, m, n, k, rowOffset, inputs);
         return;
     }
-    FinishTile(c, currentC, m, n, cGmStride, false, cBufferIndex, packedOutput);
+    const uint32_t slot = cl0PingPongID_ % config.dbL0C;
+    auto currentC = cL0Local_[slot * l0CSingleBufferElems_];
+    WaitFlag<HardEvent::FIX_M>(slot);
+    ProcessKRangeC0(config, currentC, a, m, n, k, rowOffset, inputs);
+    EmitDirectC0Tile(currentC, MhcPreBackwardUtils::CeilAlign(m, DIRECT_TOKEN_ALIGNMENT), n, slot, rowOffset);
 }
 
 template <bool USE_HF32>
 __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::EmitDirectC0Tile(const LocalTensor<float>& currentC,
                                                                              uint32_t m, uint32_t n,
-                                                                             uint32_t cBufferIndex)
+                                                                             uint32_t cBufferIndex, uint32_t rowOffset)
 {
-    if (rowPartitionV2_ && !USE_HF32) {
-        // FP32 两次输出等待完整 L0C；HF32 的 M 双目标搬运使用 unitFlag。
+    const bool unitSync = UseC0UnitFlag(m);
+    if (!unitSync) {
         SetFlag<HardEvent::M_FIX>(cBufferIndex);
         WaitFlag<HardEvent::M_FIX>(cBufferIndex);
     }
-    uint32_t tileRows = C0UbTileRows();
-    uint32_t firstSlot = (directSlot_ / tileRows) % C0UbSlotCount();
-    // MMAD 通过 unitFlag 发布 L0C 就绪状态。Fixpipe 可以消费已就绪的部分。
+    const uint32_t tileRows = C0UbTileRows();
+    const uint32_t firstSlot = (rowOffset / tileRows) % C0_UB_SLOT_COUNT;
     FixpipeParamsC310<CO2Layout::ROW_MAJOR> p;
     p.nSize = n;
     p.mSize = tileRows;
     p.srcStride = MhcPreBackwardUtils::CeilAlign<uint64_t>(m, BLOCK_CUBE);
-    p.dstStride = ND_BLOCK_SIZE / 2U;
-    // 硬件在成对的 AIV 之间拆分 N，与 V2 的列拆分保持一致。
-    p.dualDstCtl = n == ND_BLOCK_SIZE ? static_cast<uint8_t>(McgShfMode::DUAL_DST_SPLIT_N) : 0;
+    p.dstStride = n;
+    p.dualDstCtl = static_cast<uint8_t>(McgShfMode::DUAL_DST_SPLIT_M);
+    p.subBlockId = 0;
     p.quantPre = QuantMode_t::NoQuant;
-    p.unitFlag = 3;
+    p.unitFlag = unitSync ? 3U : 0U;
     p.params.ndNum = 1;
     p.params.srcNdStride = 0;
     p.params.dstNdStride = 0;
-
-    for (uint32_t slot = 0; slot < m / tileRows; ++slot) {
-        uint32_t ringSlot = (firstSlot + slot) % C0UbSlotCount();
-        C0WaitFreeSlot<PIPE_FIX>(ringSlot);
-        LocalTensor<float> dst(TPosition::VECIN, C0UbSlotOffset(ringSlot), C0UbSlotBytes() / sizeof(float));
-        // L0C NZ 为每组行保存一个 16 列片段。
-        uint32_t rowOffset = slot * tileRows * BLOCK_CUBE;
-        // 64 列尾块由一个 AIV 负责：前后各处理 256 行。
-        p.subBlockId = n != ND_BLOCK_SIZE && directSlot_ + slot * tileRows >= BS_BLOCK_SIZE / NUMBER_TWO;
-        if (rowPartitionV2_) {
-            if constexpr (USE_HF32) {
-                // M 双目标一次搬运，将两半行分别写入两个 AIV；V2 继续消费相同的行分片。
-                p.dualDstCtl = static_cast<uint8_t>(McgShfMode::DUAL_DST_SPLIT_M);
-                p.mSize = tileRows;
-                p.dstStride = n;
-                p.subBlockId = 0;
-                p.unitFlag = 3;
-                Fixpipe<float, float, C0_ROW_MAJOR_UB>(dst, currentC[rowOffset], p);
-            } else {
-                // FP32 保留原有的两次按行输出路径。
-                p.dualDstCtl = 0;
-                p.mSize = tileRows / NUMBER_TWO;
-                p.dstStride = n;
-                p.subBlockId = 0;
-                p.unitFlag = 0;
-                Fixpipe<float, float, C0_ROW_MAJOR_UB>(dst, currentC[rowOffset], p);
-                p.subBlockId = 1;
-                p.unitFlag = 0;
-                Fixpipe<float, float, C0_ROW_MAJOR_UB>(dst, currentC[rowOffset + (tileRows / NUMBER_TWO) * BLOCK_CUBE],
-                                                       p);
-            }
-        } else {
-            Fixpipe<float, float, C0_ROW_MAJOR_UB>(dst, currentC[rowOffset], p);
-        }
+    for (uint32_t packet = 0U; packet < CeilDiv(m, tileRows); ++packet) {
+        p.mSize = Min(tileRows, m - packet * tileRows);
+        const uint32_t slot = (firstSlot + packet) % C0_UB_SLOT_COUNT;
+        C0WaitFreeSlot<PIPE_FIX>(slot);
+        LocalTensor<float> dst(TPosition::VECIN, C0UbSlotOffset(slot), C0UbSlotBytes() / sizeof(float));
+        Fixpipe<float, float, C0_ROW_MAJOR_UB>(dst, currentC[packet * tileRows * BLOCK_CUBE], p);
         C0PublishReady<PIPE_FIX>();
     }
     SetFlag<HardEvent::FIX_M>(cBufferIndex);
@@ -513,55 +381,22 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::EmitDirectC0Tile(con
 }
 
 template <bool USE_HF32>
-__aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ComputeTileC1(
-    const MMConfig& config, const GlobalTensor<float>& a, const GlobalTensor<float>& b, const GlobalTensor<float>& c,
-    uint32_t m, uint32_t n, uint32_t k, uint32_t aGmStride, uint32_t bGmStride, uint32_t cGmStride, bool atomicAdd,
-    bool directB, uint32_t directBOffset, bool streamB, bool accumulateC1, bool lastBS, uint32_t accumulatorOffset,
-    bool waveAccumulate)
-{
-    uint32_t cDepth = config.dbL0C;
-    uint32_t cBufferIndex = accumulateC1 ? c1AccSlot_ : cl0PingPongID_ % cDepth;
-    LocalTensor<float> currentC = cL0Local_[cBufferIndex * l0CSingleBufferElems_ + accumulatorOffset];
-    if (!waveAccumulate && (!accumulateC1 || !atomicAdd)) {
-        WaitFlag<HardEvent::FIX_M>(cBufferIndex);
-    }
-
-    // FP32 的每个 L1 K 分片独立求和，再合并分片结果。
-    const bool splitKOutput = !USE_HF32 && !accumulateC1 && k > config.l1K;
-    ProcessKRangeC1(config, currentC, a, b, m, n, k, aGmStride, bGmStride, directB, directBOffset, streamB,
-                    !accumulateC1 || !atomicAdd, c, cGmStride, atomicAdd, cBufferIndex, splitKOutput);
-    if (!splitKOutput && (!accumulateC1 || lastBS)) {
-        if (waveAccumulate) {
-            // 共享事件用于保证最后的 Fixpipe 写入；每个 ND 累加器
-            // 存储互不重叠，最后一个 wave 前没有 Fixpipe 读取方。
-            WaitFlag<HardEvent::FIX_M>(cBufferIndex);
-        }
-        FinishTile(c, currentC, m, n, cGmStride, accumulateC1 ? false : atomicAdd, cBufferIndex);
-    }
-}
-
-template <bool USE_HF32>
 __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::FinishTile(const GlobalTensor<float>& c,
                                                                        const LocalTensor<float>& currentC, uint32_t m,
                                                                        uint32_t n, uint32_t cGmStride, bool atomicAdd,
-                                                                       uint32_t cBufferIndex, bool packedOutput)
+                                                                       uint32_t cBufferIndex, bool unitSync)
 {
-    SetFlag<HardEvent::M_FIX>(cBufferIndex);
-    WaitFlag<HardEvent::M_FIX>(cBufferIndex);
+    if (!unitSync) {
+        SetFlag<HardEvent::M_FIX>(cBufferIndex);
+        WaitFlag<HardEvent::M_FIX>(cBufferIndex);
+    }
     if (atomicAdd) {
         // 后续C1分段写同一gradPhi前仅等待上一条Fixpipe完成，固定AtomicAdd顺序；
         // 等待发生在当前MMAD结束后，继续保留L0C双槽和MMAD/Fixpipe重叠。
         PipeBarrier<PIPE_FIX>();
         SetAtomicAdd<float>();
     }
-    if (packedOutput) {
-        constexpr uint32_t HALF_N = ND_BLOCK_SIZE / 2U;
-        CopyOut(c, currentC, m, HALF_N, HALF_N);
-        CopyOut(c[BS_BLOCK_SIZE * HALF_N], currentC[MhcPreBackwardUtils::CeilAlign<uint64_t>(m, BLOCK_CUBE) * HALF_N],
-                m, HALF_N, HALF_N);
-    } else {
-        CopyOut(c, currentC, m, n, cGmStride);
-    }
+    CopyOut(c, currentC, m, n, cGmStride, unitSync ? 3U : 0U);
     if (atomicAdd) {
         SetAtomicNone();
     }
@@ -570,96 +405,121 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::FinishTile(const Glo
 }
 
 template <bool USE_HF32>
+__aicore__ inline typename MhcPreBackwardCubeCompute<USE_HF32>::C0L1Panel
+MhcPreBackwardCubeCompute<USE_HF32>::PrepareC0L1Panel(const MMConfig& config, const GlobalTensor<float>& a, uint32_t m,
+                                                      uint32_t currentK, uint32_t gmStride, uint32_t offsetK,
+                                                      uint32_t rowOffset, const C0InputPanels& inputs)
+{
+    const auto& hmix = inputs.hmix;
+    const bool cached = hmix.slot != INVALID_HMIX_SLOT;
+    const bool scratchInput = hmixTailScratch_ && !cached;
+    // 单临时面板的所有K片固定使用事件通道0，避免切换通道导致过早覆盖。
+    uint32_t l1BufferIndex = scratchInput ? 0U : (offsetK / config.l1K) % config.depthA1;
+    const uint32_t aOffset = scratchInput ? hmixScratchOffset_ : l1BufferIndex * l1SingleBufferElems_;
+    LocalTensor<float> currentA1 = aL1Local_[aOffset];
+    LocalTensor<float> currentB1 = bL1Local_[inputs.phiOffset + l1BufferIndex * l1SingleBufferElems_];
+
+    WaitFlag<HardEvent::MTE1_MTE2>(l1BufferIndex);
+    if (cached) {
+        currentA1 = aL1Local_[(hmix.slot * BS_BLOCK_SIZE + rowOffset) * hmixCachePitch_];
+    }
+    if (hmix.needsLoad) {
+        const uint32_t colAlignment = cached ? BLOCK_CUBE : AuxGetC0Size<float>();
+        CopyInL1Nz(currentA1, a[offsetK], currentK, m, gmStride, colAlignment);
+        SetFlag<HardEvent::MTE2_MTE1>(l1BufferIndex);
+        WaitFlag<HardEvent::MTE2_MTE1>(l1BufferIndex);
+    }
+    return {currentA1, currentB1, l1BufferIndex};
+}
+
+template <bool USE_HF32>
+__aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ComputeC0PacketPanel(const MMConfig& config,
+                                                                                 const GlobalTensor<float>& a,
+                                                                                 uint32_t m, uint32_t n, uint32_t k,
+                                                                                 uint32_t rowOffset,
+                                                                                 const C0InputPanels& inputs)
+{
+    const auto panel = PrepareC0L1Panel(config, a, m, k, k, 0U, rowOffset, inputs);
+    const uint32_t physicalRows = MhcPreBackwardUtils::CeilAlign(m, DIRECT_TOKEN_ALIGNMENT);
+    for (uint32_t row = 0U; row < physicalRows; row += C0UbTileRows()) {
+        const uint32_t rows = Min(C0UbTileRows(), physicalRows - row);
+        const uint32_t slot = cl0PingPongID_ % config.dbL0C;
+        auto currentC = cL0Local_[slot * l0CSingleBufferElems_];
+        WaitFlag<HardEvent::FIX_M>(slot);
+        // A1保留面板物理行距，A2只打包当前发布包。
+        ProcessL0KRange<MhcPreMatmulStage::C0>(config, currentC, panel.a[row * AuxGetC0Size<float>()], panel.b, rows, n,
+                                               k, physicalRows, k, true, UseC0UnitFlag(rows), true);
+        EmitDirectC0Tile(currentC, rows, n, slot, rowOffset + row);
+    }
+    SetFlag<HardEvent::MTE1_MTE2>(panel.channel);
+    ++l1PingPongID_;
+}
+
+template <bool USE_HF32>
 __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ProcessKRangeC0(const MMConfig& config,
                                                                             const LocalTensor<float>& currentC,
                                                                             const GlobalTensor<float>& a, uint32_t m,
-                                                                            uint32_t n, uint32_t k, uint32_t aGmStride)
+                                                                            uint32_t n, uint32_t k, uint32_t rowOffset,
+                                                                            const C0InputPanels& inputs)
 {
     uint32_t l1K = config.l1K;
-    uint32_t l1Depth = config.depthA1;
     for (uint32_t offsetKL1 = 0; offsetKL1 < k; offsetKL1 += l1K) {
         uint32_t remainKL1 = k - offsetKL1;
         uint32_t currentKL1 = remainKL1 < l1K ? remainKL1 : l1K;
-        uint32_t l1BufferIndex = (offsetKL1 / l1K) % l1Depth;
-        LocalTensor<float> currentA1 = aL1Local_[l1BufferIndex * l1SingleBufferElems_];
-        LocalTensor<float> currentB1 = bL1Local_[phiWaveOffset_ + l1BufferIndex * l1SingleBufferElems_];
+        const auto panel = PrepareC0L1Panel(config, a, m, currentKL1, k, offsetKL1, rowOffset, inputs);
+        // FP32 分行写回使用 M_FIX；其他直达 UB 路径使用 unitFlag。
+        // CopyInA1仅读取m个有效行并清零对齐行；Fixpipe将偶数物理行均分给两个AIV。
+        const uint32_t computeM = MhcPreBackwardUtils::CeilAlign(m, DIRECT_TOKEN_ALIGNMENT);
+        ProcessL0KRange<MhcPreMatmulStage::C0>(config, currentC, panel.a, panel.b, computeM, n, currentKL1, computeM,
+                                               currentKL1, offsetKL1 == 0U, UseC0UnitFlag(computeM),
+                                               offsetKL1 + currentKL1 == k);
 
-        WaitFlag<HardEvent::MTE1_MTE2>(l1BufferIndex);
-        if (hmixCacheC0_) {
-            currentA1 = aL1Local_[(hmixCacheWrite_ * BS_BLOCK_SIZE + directSlot_) * hmixCachePitch_];
-            // 相同的 [128,F] ND 输入同时按 C1 转置 LoadData 的要求补齐。
-            if (!hmixCacheC0Hit_) {
-                CopyInL1Nz(currentA1, a[offsetKL1], currentKL1, m, aGmStride);
-            }
-        } else {
-            CopyInA1(currentA1, a[offsetKL1], m, currentKL1, aGmStride);
-        }
-        // 命中同一 wave 的 A-cache 时，本次迭代无需执行 MTE2 搬运。
-        // PreloadB1 已完成 phi 的就绪，下面保留 MTE1_MTE2 的占用令牌，
-        // 确保后续 phi/A 刷新仍等待当前读取完成。
-        if (!hmixCacheC0Hit_) {
-            SetFlag<HardEvent::MTE2_MTE1>(l1BufferIndex);
-            WaitFlag<HardEvent::MTE2_MTE1>(l1BufferIndex);
-        }
-
-        // HF32 的 M 双目标 Fixpipe 依赖 Mmad 的 unitFlag 细粒度就绪；FP32 两次搬运继续等待完整 L0C。
-        ProcessL0KRange(config, currentC, currentA1, currentB1, m, n, currentKL1, false, offsetKL1 == 0U,
-                        directC0_ && (!rowPartitionV2_ || USE_HF32), offsetKL1 + currentKL1 == k);
-
-        // MTE1完成该L1半区的最后一次读取后，允许MTE2复用此半区。
-        SetFlag<HardEvent::MTE1_MTE2>(l1BufferIndex);
+        SetFlag<HardEvent::MTE1_MTE2>(panel.channel);
         ++l1PingPongID_;
     }
 }
 
 template <bool USE_HF32>
 __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ProcessKRangeC1(
-    const MMConfig& config, const LocalTensor<float>& currentC, const GlobalTensor<float>& a,
-    const GlobalTensor<float>& b, uint32_t m, uint32_t n, uint32_t k, uint32_t aGmStride, uint32_t bGmStride,
-    bool directB, uint32_t directBOffset, bool streamB, bool initC, const GlobalTensor<float>& c, uint32_t cGmStride,
-    bool atomicAdd, uint32_t cBufferIndex, bool splitKOutput)
+    const MMConfig& config, const LocalTensor<float>& currentC, const GlobalTensor<float>& a, uint32_t m, uint32_t n,
+    uint32_t k, uint32_t sharedBOffset, uint32_t hmixSlot, const GlobalTensor<float>& c, uint32_t cGmStride,
+    bool atomicAdd, uint32_t cBufferIndex, bool splitKOutput, uint64_t partialPlaneElements)
 {
-    uint32_t l1K = config.l1K;
-    uint32_t l1Depth = config.depthA1;
+    const uint32_t l1K = config.l1K;
+    const uint32_t publishedRows = MATMUL_WRITE_OFFSET_M;
+    const uint32_t nzBlock = AuxGetC0Size<float>();
+    const bool cachedHmix = hmixSlot != INVALID_HMIX_SLOT;
+    const uint32_t cacheRows = cachedHmix ? hmixCacheSlots_[hmixSlot].panelRows : 0U;
+    const bool scratchInput = hmixTailScratch_ && !cachedHmix;
+    // 24 行对应四头融合宽度 N*(N+2)，单元标志只用于已验证的完整组双缓冲写出。
+    const bool unitSync = !USE_HF32 && splitKOutput && partialPlaneElements == 0U && m == 24U && k == BS_BLOCK_SIZE &&
+                          config.dbL0C == DOUBLE_BUFFER;
     for (uint32_t offsetKL1 = 0; offsetKL1 < k; offsetKL1 += l1K) {
-        if (streamB) {
+        if (offsetKL1 % publishedRows == 0U) {
             CrossCoreWaitFlag(CROSS_CORE_WAIT_FLAG_C1);
         }
-        uint32_t remainKL1 = k - offsetKL1;
-        uint32_t currentKL1 = remainKL1 < l1K ? remainKL1 : l1K;
-        uint32_t l1BufferIndex = l1PingPongID_ % l1Depth;
-        LocalTensor<float> currentA1 = aL1Local_[l1BufferIndex * l1SingleBufferElems_];
-        LocalTensor<float> currentB1;
-        if (directB) {
-            // V2 已在 MM L1 缓冲区之后将该 K 分片放置为 NZ 布局。
-            // UB→L1 NZ 为 64 列 ND 尾块保留物理 128 列步长。
-            currentB1 = LocalTensor<float>(TPosition::A1, directBOffset + offsetKL1 * ND_BLOCK_SIZE * sizeof(float),
-                                           currentKL1 * n);
-        } else {
-            currentB1 = bL1Local_[l1BufferIndex * l1SingleBufferElems_];
-        }
+        const uint32_t currentKL1 = Min(k - offsetKL1, l1K);
+        const uint32_t l1BufferIndex = scratchInput ? 0U : l1PingPongID_ % config.depthA1;
+        const uint32_t bOffset =
+            (offsetKL1 / publishedRows) * publishedRows * ND_BLOCK_SIZE + (offsetKL1 % publishedRows) * nzBlock;
+        const uint32_t bSpan = ((n + nzBlock - 1U) / nzBlock - 1U) * publishedRows * nzBlock + currentKL1 * nzBlock;
+        LocalTensor<float> currentB1(TPosition::A1, sharedBOffset + bOffset * sizeof(float), bSpan);
 
-        // 两个操作数都常驻时，本次迭代既不写入也不借用
-        // 普通 L1 ping-pong 槽位，因此保持其事件 token 不变。
-        // 缓存的 A 已由 C0 准备就绪；direct B 由 C1 生产者标志保护。
-        bool residentInputs = hmixCacheC1_ && directB;
-        if (!residentInputs) {
-            WaitFlag<HardEvent::MTE1_MTE2>(l1BufferIndex);
-        }
-        if (hmixCacheC1_) {
-            currentA1 = aL1Local_[(hmixCacheRead_ * BS_BLOCK_SIZE + offsetKL1) * hmixCachePitch_];
+        LocalTensor<float> currentA1;
+        if (cachedHmix) {
+            // 命中时按 C0 面板的物理行距读取。
+            const uint32_t cacheOffset =
+                (offsetKL1 / cacheRows) * cacheRows * hmixCachePitch_ + (offsetKL1 % cacheRows) * nzBlock;
+            currentA1 = aL1Local_[hmixSlot * BS_BLOCK_SIZE * hmixCachePitch_ + cacheOffset];
         } else {
-            CopyInL1Nz(currentA1, a[offsetKL1 * aGmStride], m, currentKL1, aGmStride);
-        }
-        if (!directB) {
-            CopyInL1Nz(currentB1, b[offsetKL1 * bGmStride], n, currentKL1, bGmStride);
-        }
-        if (!residentInputs) {
+            const uint32_t aOffset = scratchInput ? hmixScratchOffset_ : l1BufferIndex * l1SingleBufferElems_;
+            currentA1 = aL1Local_[aOffset];
+            WaitFlag<HardEvent::MTE1_MTE2>(l1BufferIndex);
+            CopyInL1Nz(currentA1, a[offsetKL1 * m], m, currentKL1, m);
             SetFlag<HardEvent::MTE2_MTE1>(l1BufferIndex);
             WaitFlag<HardEvent::MTE2_MTE1>(l1BufferIndex);
         }
 
-        // 部分和交替使用现有 L0C 双槽，让本次 MMAD 与上次 Fixpipe 重叠。
         uint32_t partialSlot = cBufferIndex;
         LocalTensor<float> partialC = currentC;
         if (splitKOutput && offsetKL1 != 0U) {
@@ -667,23 +527,23 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ProcessKRangeC1(
             partialC = cL0Local_[partialSlot * l0CSingleBufferElems_];
             WaitFlag<HardEvent::FIX_M>(partialSlot);
         }
-        ProcessL0KRange(config, partialC, currentA1, currentB1, m, n, currentKL1, true,
-                        splitKOutput || (initC && offsetKL1 == 0U));
-        if (directB && recycleC1Slices_) {
+        ProcessL0KRange<MhcPreMatmulStage::C1>(config, partialC, currentA1, currentB1, m, n, currentKL1,
+                                               cachedHmix ? cacheRows : currentKL1, publishedRows,
+                                               splitKOutput || offsetKL1 == 0U, unitSync, unitSync);
+        if ((offsetKL1 + currentKL1) % publishedRows == 0U || offsetKL1 + currentKL1 == k) {
             // 该 L1 分片的所有 LoadData 读取都已在 MTE1 上发出。
             // 生产者获准覆盖该分片后，MMAD 仍可继续执行。
-            C1PublishSliceFree<PIPE_MTE1>(offsetKL1 / l1K);
+            C1PublishSliceFree<PIPE_MTE1>(offsetKL1 / publishedRows);
         }
 
-        if (!residentInputs) {
+        if (!cachedHmix) {
             SetFlag<HardEvent::MTE1_MTE2>(l1BufferIndex);
         }
         if (splitKOutput) {
-            if (c1PartialPlaneElements_ != 0U) {
-                FinishTile(c[(offsetKL1 / l1K) * c1PartialPlaneElements_], partialC, m, n, cGmStride, false,
-                           partialSlot);
+            if (partialPlaneElements != 0U) {
+                FinishTile(c[(offsetKL1 / l1K) * partialPlaneElements], partialC, m, n, cGmStride, false, partialSlot);
             } else {
-                FinishTile(c, partialC, m, n, cGmStride, atomicAdd || offsetKL1 != 0U, partialSlot);
+                FinishTile(c, partialC, m, n, cGmStride, atomicAdd || offsetKL1 != 0U, partialSlot, unitSync);
             }
         }
         ++l1PingPongID_;
@@ -691,10 +551,11 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ProcessKRangeC1(
 }
 
 template <bool USE_HF32>
+template <MhcPreMatmulStage STAGE>
 __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ProcessL0KRange(
     const MMConfig& config, const LocalTensor<float>& currentC, const LocalTensor<float>& currentA1,
-    const LocalTensor<float>& currentB1, uint32_t m, uint32_t n, uint32_t currentKL1, bool transA, bool initC,
-    bool unitSync, bool lastL1)
+    const LocalTensor<float>& currentB1, uint32_t m, uint32_t n, uint32_t currentKL1, uint32_t aL1Rows,
+    uint32_t bL1Rows, bool initC, bool unitSync, bool lastL1)
 {
     uint32_t baseK = config.baseK;
     uint32_t l0Depth = config.dbL0A;
@@ -707,13 +568,13 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ProcessL0KRange(
         LocalTensor<float> currentB2 = bL0Local_[l0Offset];
 
         WaitFlag<HardEvent::M_MTE1>(CUBE_L0_EVENT_BASE + l0BufferIndex);
-        if (transA) {
-            CopyInL0Trans(currentA2, currentA1[offsetKL0 * AuxGetC0Size<float>()], m, currentKL0, currentKL1);
+        if constexpr (STAGE == MhcPreMatmulStage::C1) {
+            CopyInL0Trans(currentA2, currentA1[offsetKL0 * AuxGetC0Size<float>()], m, currentKL0, aL1Rows);
         } else {
-            CopyInA2(currentA2, currentA1[offsetKL0 * MhcPreBackwardUtils::CeilAlign<uint64_t>(m, BLOCK_CUBE)], m,
-                     currentKL0);
+            CopyInA2(currentA2, currentA1[offsetKL0 * MhcPreBackwardUtils::CeilAlign<uint64_t>(aL1Rows, BLOCK_CUBE)], m,
+                     currentKL0, aL1Rows);
         }
-        CopyInL0Trans(currentB2, currentB1[offsetKL0 * AuxGetC0Size<float>()], n, currentKL0, currentKL1);
+        CopyInL0Trans(currentB2, currentB1[offsetKL0 * AuxGetC0Size<float>()], n, currentKL0, bL1Rows);
         SetFlag<HardEvent::MTE1_M>(l0BufferIndex);
         WaitFlag<HardEvent::MTE1_M>(l0BufferIndex);
 
@@ -727,13 +588,14 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::ProcessL0KRange(
 template <bool USE_HF32>
 __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::PreloadB1(const MMConfig& config,
                                                                       const GlobalTensor<float>& b, uint32_t n,
-                                                                      uint32_t k, uint32_t bGmStride)
+                                                                      uint32_t k, uint32_t bGmStride,
+                                                                      uint32_t phiOffset)
 {
     for (uint32_t offsetKL1 = 0; offsetKL1 < k; offsetKL1 += config.l1K) {
         uint32_t remainKL1 = k - offsetKL1;
         uint32_t currentKL1 = remainKL1 < config.l1K ? remainKL1 : config.l1K;
         uint32_t l1BufferIndex = (offsetKL1 / config.l1K) % config.depthB1;
-        LocalTensor<float> currentB1 = bL1Local_[phiWaveOffset_ + l1BufferIndex * l1SingleBufferElems_];
+        LocalTensor<float> currentB1 = bL1Local_[phiOffset + l1BufferIndex * l1SingleBufferElems_];
 
         WaitFlag<HardEvent::MTE1_MTE2>(l1BufferIndex);
         CopyInL1Nz(currentB1, b[offsetKL1 * bGmStride], n, currentKL1, bGmStride);
@@ -744,38 +606,25 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::PreloadB1(const MMCo
 }
 
 template <bool USE_HF32>
-__aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::CopyInA1(const LocalTensor<float>& dst,
-                                                                     const GlobalTensor<float>& src, uint32_t m,
-                                                                     uint32_t k, uint32_t gmStride)
-{
-    uint32_t alignedM = MhcPreBackwardUtils::CeilAlign<uint64_t>(m, BLOCK_CUBE);
-    uint32_t alignedK = MhcPreBackwardUtils::CeilAlign<uint64_t>(k, AuxGetC0Size<float>());
-    if (alignedM != m || alignedK != k) {
-        uint16_t blockNum = static_cast<uint16_t>(alignedM * alignedK * sizeof(float) / CUBE_BLOCK_BYTES);
-        InitConstValueParams<float> zeroParams(1, blockNum, 0, 0.0f);
-        InitConstValue(dst, zeroParams);
-        PipeBarrier<PIPE_MTE2>();
-    }
-    Nd2NzParams p;
-    p.ndNum = 1;
-    p.nValue = m;
-    p.dValue = k;
-    p.srcNdMatrixStride = 1;
-    p.srcDValue = gmStride;
-    p.dstNzC0Stride = MhcPreBackwardUtils::CeilAlign<uint64_t>(m, BLOCK_CUBE);
-    p.dstNzNStride = 1;
-    p.dstNzMatrixStride = 1;
-    DataCopy(dst, src, p);
-}
-
-template <bool USE_HF32>
 __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::CopyInL1Nz(const LocalTensor<float>& dst,
                                                                        const GlobalTensor<float>& src, uint32_t cols,
-                                                                       uint32_t k, uint32_t gmStride)
+                                                                       uint32_t k, uint32_t gmStride,
+                                                                       uint32_t colAlignment)
 {
-    uint32_t alignedCols = MhcPreBackwardUtils::CeilAlign<uint64_t>(cols, BLOCK_CUBE);
+    uint32_t alignedCols = MhcPreBackwardUtils::CeilAlign<uint64_t>(cols, colAlignment);
     uint32_t alignedK = MhcPreBackwardUtils::CeilAlign<uint64_t>(k, BLOCK_CUBE);
-    if (alignedCols != cols || alignedK != k) {
+    constexpr uint32_t NZ_C0 = CUBE_BLOCK_BYTES / sizeof(float);
+    if (alignedCols == cols && alignedK != k) {
+        InitConstValueParams<float> padding(static_cast<uint16_t>(cols / NZ_C0), static_cast<uint16_t>(alignedK - k),
+                                            static_cast<uint16_t>(k), 0.0f);
+        Fill(dst[k * NZ_C0], padding);
+        PipeBarrier<PIPE_MTE2>();
+    } else if (alignedK == k && cols % NZ_C0 == 0U && alignedCols != cols) {
+        const uint16_t blocks = static_cast<uint16_t>((alignedCols - cols) * alignedK / NZ_C0);
+        InitConstValueParams<float> padding(1, blocks, 0, 0.0f);
+        InitConstValue(dst[cols * alignedK], padding);
+        PipeBarrier<PIPE_MTE2>();
+    } else if (alignedCols != cols || alignedK != k) {
         uint16_t blockNum = static_cast<uint16_t>(alignedCols * alignedK * sizeof(float) / CUBE_BLOCK_BYTES);
         InitConstValueParams<float> zeroParams(1, blockNum, 0, 0.0f);
         InitConstValue(dst, zeroParams);
@@ -787,7 +636,7 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::CopyInL1Nz(const Loc
     p.dValue = cols;
     p.srcNdMatrixStride = 1;
     p.srcDValue = gmStride;
-    p.dstNzC0Stride = MhcPreBackwardUtils::CeilAlign<uint64_t>(k, BLOCK_CUBE);
+    p.dstNzC0Stride = alignedK;
     p.dstNzNStride = 1;
     p.dstNzMatrixStride = 1;
     DataCopy(dst, src, p);
@@ -796,14 +645,14 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::CopyInL1Nz(const Loc
 template <bool USE_HF32>
 __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::CopyInA2(const LocalTensor<float>& dst,
                                                                      const LocalTensor<float>& src, uint32_t m,
-                                                                     uint32_t k)
+                                                                     uint32_t k, uint32_t sourceRows)
 {
     LoadData2DParamsV2 p;
     p.mStartPosition = 0;
     p.kStartPosition = 0;
     p.mStep = MhcPreBackwardUtils::CeilDiv<uint64_t>(m, BLOCK_CUBE);
     p.kStep = MhcPreBackwardUtils::CeilDiv<uint64_t>(k, AuxGetC0Size<float>());
-    p.srcStride = MhcPreBackwardUtils::CeilDiv<uint64_t>(m, BLOCK_CUBE);
+    p.srcStride = MhcPreBackwardUtils::CeilDiv<uint64_t>(sourceRows, BLOCK_CUBE);
     p.dstStride = p.mStep;
     p.ifTranspose = false;
     LoadData<float>(dst, src, p);
@@ -838,8 +687,7 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::Compute(const LocalT
     p.disableGemv = true;
     p.cmatrixInitVal = initC;
     p.cmatrixSource = false;
-    // direct C0 对中间 K 使用 2，对最终累加使用 3。
-    // C1 和 GM 回退路径保留原有的显式事件协议。
+    // 使用 unitFlag 时，中间 K 使用 2，分片最终累加使用 3。
     p.unitFlag = unitFlag;
     Mmad(c, a, b, p);
 }
@@ -847,7 +695,7 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::Compute(const LocalT
 template <bool USE_HF32>
 __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::CopyOut(const GlobalTensor<float>& dst,
                                                                     const LocalTensor<float>& src, uint32_t m,
-                                                                    uint32_t n, uint32_t dstStride)
+                                                                    uint32_t n, uint32_t dstStride, uint8_t unitFlag)
 {
     DataCopyCO12DstParams p;
     p.nSize = n;
@@ -856,9 +704,10 @@ __aicore__ inline void MhcPreBackwardCubeCompute<USE_HF32>::CopyOut(const Global
     p.srcStride = MhcPreBackwardUtils::CeilAlign<uint64_t>(m, BLOCK_CUBE);
     p.quantPre = QuantMode_t::NoQuant;
     p.nz2ndEn = true;
-    p.unitFlag = 0;
+    p.unitFlag = unitFlag;
     SetFixpipeNz2ndFlag(1, 1, 1);
     DataCopy(dst, src, p);
 }
+
 } // namespace MhcPreBackward
 #endif
