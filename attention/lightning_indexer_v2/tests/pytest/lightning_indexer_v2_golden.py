@@ -25,6 +25,7 @@ import ctypes
 import copy
 import ast
 import re
+import os
 from liv2_parameter_normalization import normalize_liv2_params
 
 try:
@@ -155,6 +156,61 @@ def canonicalize_nan_f32(scores):
     if nan_mask.any():
         scores[nan_mask] = _CANONICAL_NAN_TORCH
     return scores
+
+
+def _is_ascend950():
+    soc = os.getenv("SOC_VERSION")
+    if not soc:
+        try:
+            soc = torch.npu.get_device_properties().name
+        except (AttributeError, RuntimeError):
+            return False
+    return "ascend950" in soc.lower()
+
+
+def _cube_bmm_950(query, key):
+    """Model the 950 FP16/BF16 Cube's 16-product groups with bounded CPU scratch."""
+    output_tiny = torch.finfo(torch.float32).tiny
+    result = query.new_zeros((query.shape[0], query.shape[1], key.shape[2]))
+    for row in range(0, query.shape[1], 16):
+        for col in range(0, key.shape[2], 256):
+            tile = result[:, row : row + 16, col : col + 256]
+            for d in range(0, query.shape[-1], 16):
+                q = query[:, row : row + 16, d : d + 16].double().unsqueeze(-2)
+                k = key[:, d : d + 16, col : col + 256].double().transpose(-1, -2)
+                products = q * k.unsqueeze(-3)
+                _, exponent = torch.frexp(products.abs().amax(dim=-1))
+                shift = 29 - exponent
+                aligned = torch.trunc(torch.ldexp(products, shift.unsqueeze(-1)))
+                partial = torch.ldexp(aligned.sum(dim=-1), -shift)
+                tile.copy_((tile.double() + partial).float())
+                tile.masked_fill_(tile.abs() < output_tiny, 0.0)
+    return result
+
+
+def _ordered_weighted_sum(weights, scores):
+    result = scores.new_zeros((scores.shape[0], 1, scores.shape[-1]))
+    for head in range(scores.shape[1]):
+        result.addcmul_(weights[:, :, head : head + 1], scores[:, head : head + 1, :])
+    return result
+
+
+def _weighted_sum_950(weights, scores, sparse_count, unpaired_rows=None):
+    # Above G=32 a two-query tile gives each AIV one row. Otherwise only tail rows are unpaired.
+    unpaired = (
+        weights.shape[0]
+        if weights.shape[-1] > 32 or sparse_count > 2048
+        else (0, 1, 2, 1)[weights.shape[0] % 4]
+    )
+    if unpaired_rows is not None and weights.shape[-1] <= 32 and sparse_count <= 2048:
+        unpaired = unpaired_rows
+    if not unpaired:
+        return _ordered_weighted_sum(weights, scores)
+    paired = weights.shape[0] - unpaired
+    ordered = _ordered_weighted_sum(weights[:paired], scores[:paired])
+    even = _ordered_weighted_sum(weights[paired:, :, ::2], scores[paired:, ::2, :])
+    odd = _ordered_weighted_sum(weights[paired:, :, 1::2], scores[paired:, 1::2, :])
+    return torch.cat((ordered, even + odd))
 
 
 class GeneralizedLIV2:
@@ -292,6 +348,8 @@ class GeneralizedLIV2:
             self.cur_actseq_q = curr_actualSeq_q
             self.cur_actseq_k = curr_actualSeq_k
             self.cur_b_idx = b_idx
+            tail_rows = (0, 1, 2, 1)[curr_actualSeq_q % 4]
+            self._reference_unpaired_rows = tail_rows
             if self.split_s1:
                 # 切分S1轴以减小中间结果内存占用
                 # Split S1 axis to reduce intermediate result memory usage
@@ -304,6 +362,9 @@ class GeneralizedLIV2:
                     s1_start = s1_chunk_idx * self.s1size
                     s1_end = min(s1_start + self.s1size, curr_actualSeq_q)
                     cur_chunk_s1 = s1_end - s1_start
+                    self._reference_unpaired_rows = max(
+                        0, s1_end - max(s1_start, curr_actualSeq_q - tail_rows)
+                    )
 
                     self.cur_q = q_bnsd_tensor[
                         b_idx : (b_idx + 1), :, s1_start:s1_end, :
@@ -577,79 +638,101 @@ class GeneralizedLIV2:
         return list_new
 
     def cal_atten_per_batch_fp16(self, b_idx):
-        cur_q = self.cur_q
-        cur_k = self.cur_k
-        cur_w = self.cur_wt.to(dtype=torch.float32)
-        sparse_count = self.topk
-        sparse_mode = self.mask_mode
-        cmp_ratio = self.cmp_ratio
-        qk_bmm_res = torch.bmm(
-            cur_q.to(dtype=torch.float32).squeeze(0),
-            cur_k.to(dtype=torch.float32).permute(0, 1, 3, 2).squeeze(0),
-        ).unsqueeze(0)
-        qk_relu_out = (qk_bmm_res.to(dtype=torch.float32)).clamp_min(0.0)
-        brc_vmul = torch.bmm(
-            cur_w.permute(0, 2, 3, 1).to(dtype=torch.float32).squeeze(0),
-            qk_relu_out.permute(0, 2, 1, 3).to(dtype=torch.float32).squeeze(0),
-        ).unsqueeze(0)
-        temp_b, temp_s1, temp_n1, temp_s2 = brc_vmul.shape
-        temp_g = self.group_size
-        temp_n2 = self.k_head_num
-        temp_b_idx = self.cur_b_idx
-        actual_selected_count = min(temp_s2, sparse_count)
-        reduce_sum = brc_vmul.reshape(temp_b, temp_n2, temp_s1, temp_s2)
-
-        if sparse_mode == 3:
-            cur_m = self.cur_m
-            cur_m_broadcasted = cur_m.reshape(1, 1, temp_s1, temp_s2)
-            cur_m_broadcasted = torch.broadcast_to(
-                cur_m_broadcasted, (1, temp_n2, temp_s1, temp_s2)
-            )
-            # 根据布尔矩阵置-inf
-            reduce_sum[cur_m_broadcasted.to(dtype=torch.bool)] = -torch.inf
-        to_be_sort_ele = reduce_sum.clone()
-        to_be_sort_ele = to_be_sort_ele.to(torch.float32)
-        # INF/NAN 用例：NaN 样例转化为 canonical 正 NaN，对齐 NPU 排序语义
-        to_be_sort_ele = canonicalize_nan_f32(to_be_sort_ele)
-        # 稳定排序
-        b_sorted_indices = torch.full(to_be_sort_ele.shape, -1, dtype=torch.int32)
-        if sparse_mode == 3:
-            for i in range(temp_s1):
-                row_mask = cur_m_broadcasted[0, 0, i, :].to(dtype=torch.bool)
-                true_indices = torch.where(~row_mask)[0]
-                row_ele = to_be_sort_ele[0, 0, i, true_indices]
-                # 按 NPU sortable key 稳定降序排序
-                order = torch.from_numpy(stable_desc_order_by_key(row_ele.numpy()))
-                b_sorted_indices[0, 0, i, true_indices] = true_indices[order].to(
-                    torch.int32
-                )
-        else:
-            for i in range(temp_s1):
-                row_ele = to_be_sort_ele[0, 0, i, :]
-                # 按 NPU LiTopkVF 两段式选点
-                order = topk_order_by_key(row_ele.numpy(), actual_selected_count)
-                b_sorted_indices[0, 0, i, :actual_selected_count] = torch.from_numpy(
-                    order
-                ).to(torch.int32)
-        topk_indices = b_sorted_indices[..., :actual_selected_count]
-        return topk_indices, to_be_sort_ele
+        return self._cal_atten_per_batch_float(b_idx)
 
     def cal_atten_per_batch_bf16(self, b_idx):
+        return self._cal_atten_per_batch_float(b_idx)
+
+    def _cal_atten_per_batch_float(self, b_idx):
         cur_q = self.cur_q
         cur_k = self.cur_k
         cur_w = self.cur_wt.to(dtype=torch.float32)
         sparse_count = self.topk
         sparse_mode = self.mask_mode
         cmp_ratio = self.cmp_ratio
-        qk_bmm_res = torch.bmm(
-            cur_q.to(dtype=torch.float32).squeeze(0),
-            cur_k.to(dtype=torch.float32).permute(0, 1, 3, 2).squeeze(0),
-        ).unsqueeze(0)
+        normal_950 = (
+            self.k_head_num == 1
+            and self.head_dim == 128
+            and cur_k.shape[-2] > 0
+            and _is_ascend950()
+        )
+        query = cur_q.to(dtype=torch.float32).squeeze(0)
+        key = cur_k.to(dtype=torch.float32).permute(0, 1, 3, 2).squeeze(0)
+        qk_bmm_res = torch.bmm(query, key)
+        if normal_950:
+            q_abs, k_abs = query.abs(), key[0].abs()
+            product_max = q_abs.amax(dim=(0, 2)).double() * k_abs.amax().double()
+            q_min = q_abs.masked_fill(q_abs == 0, torch.inf).amin(dim=(0, 2))
+            k_min = k_abs.masked_fill(k_abs == 0, torch.inf).amin()
+            product_min = q_min.double() * k_min.double()
+            # Screen for overflow, flushed subnormals and small terms near the alignment cutoff.
+            fp32 = torch.finfo(torch.float32)
+            cube_risk = (
+                ~torch.isfinite(product_max)
+                | (product_max * self.head_dim > fp32.max)
+                | (product_min < fp32.tiny)
+            )
+            # A wide input range matters here only when the dot product nearly cancels.
+            alignment_gap = 22 if cur_q.dtype == torch.float16 else 26
+            near_zero = (
+                qk_bmm_res.abs()
+                <= (product_max * 2**-alignment_gap).float()[None, :, None]
+            )
+            alignment_risk = (product_max >= product_min * 2**alignment_gap)[
+                None, :, None
+            ] & near_zero
+            # The row bounds can combine extrema from different head/key pairs.
+            # Confirm the spread against the products of each candidate dot.
+            alignment_risk &= ~cube_risk[None, :, None]
+            for candidates in alignment_risk.nonzero().split(512):
+                h, q_idx, k_idx = candidates.unbind(dim=1)
+                products = (query[h, q_idx].double() * key[h, :, k_idx].double()).abs()
+                largest = products.amax(dim=1)
+                smallest = products.masked_fill(products == 0, torch.inf).amin(dim=1)
+                alignment_risk[h, q_idx, k_idx] = largest >= smallest * 2**alignment_gap
+            cube_risk = cube_risk[None, :, None] | alignment_risk
+            cube_rows = cube_risk.any(dim=(0, 2))
+            if cube_rows.any():
+                cube_result = _cube_bmm_950(query[:, cube_rows], key)
+                qk_bmm_res[:, cube_rows] = torch.where(
+                    cube_risk[:, cube_rows], cube_result, qk_bmm_res[:, cube_rows]
+                )
+        qk_bmm_res = qk_bmm_res.unsqueeze(0)
         qk_relu_out = (qk_bmm_res.to(dtype=torch.float32)).clamp_min(0.0)
-        brc_vmul = torch.bmm(
-            cur_w.permute(0, 2, 3, 1).to(dtype=torch.float32).squeeze(0),
-            qk_relu_out.permute(0, 2, 1, 3).to(dtype=torch.float32).squeeze(0),
-        ).unsqueeze(0)
+        weights = cur_w.permute(0, 2, 3, 1).to(dtype=torch.float32).squeeze(0)
+        scores = qk_relu_out.permute(0, 2, 1, 3).to(dtype=torch.float32).squeeze(0)
+        brc_vmul = torch.bmm(weights, scores)
+        if normal_950:
+            w_abs = weights.abs().squeeze(1)
+            w_max = w_abs.amax(dim=1).double()
+            w_min = w_abs.masked_fill(w_abs == 0, torch.inf).amin(dim=1).double()
+            weighted_bound = w_max * scores.amax(dim=(1, 2)).double()
+            contribution_max = w_abs.double() * scores.amax(dim=2).double()
+            largest_contribution = contribution_max.amax(dim=1)
+            smallest_contribution = contribution_max.masked_fill(
+                contribution_max == 0, torch.inf
+            ).amin(dim=1)
+            mixed_signs = (weights > 0).any(dim=(1, 2)) & (weights < 0).any(dim=(1, 2))
+            # A small term can round away before opposite-signed heads cancel.
+            weight_risk = (
+                ~torch.isfinite(weighted_bound)
+                | (weighted_bound * self.group_size > torch.finfo(torch.float32).max)
+                | (
+                    mixed_signs
+                    & (
+                        (w_max >= w_min * 2**24)
+                        | (largest_contribution >= smallest_contribution * 2**24)
+                    )
+                )
+            )
+            if weight_risk.any():
+                brc_vmul[weight_risk] = _weighted_sum_950(
+                    weights,
+                    scores,
+                    sparse_count,
+                    unpaired_rows=getattr(self, "_reference_unpaired_rows", None),
+                )[weight_risk]
+        brc_vmul = brc_vmul.unsqueeze(0)
         temp_b, temp_s1, temp_n1, temp_s2 = brc_vmul.shape
         temp_g = self.group_size
         temp_n2 = self.k_head_num

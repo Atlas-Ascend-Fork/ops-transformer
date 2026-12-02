@@ -111,6 +111,7 @@ HIF4_E6M2_MIN = 2.0 ** (-48)  # E6M2 最小可表示值
 HIF4_SCALE_PACK_DTYPE = torch.uint32  # scale 比特打包 dtype
 HIF4_SCALE_FAKE_DTYPE = torch.float32  # 传 NPU 的伪装 dtype (view as)
 
+QUANT_MODE_FP8 = 1
 QUANT_MODE_INT8 = 2
 QUANT_MODE_MXFP8 = 3
 QUANT_MODE_HIFLOAT8 = 4
@@ -293,6 +294,62 @@ def reduce_mxfp8_weighted_qk(weight_matrix, qk_matrix):
         fma_fp64 = acc_fp32.to(torch.float64) + weight_fp64 * qk_fp64
         acc_fp32 = fma_fp64.to(torch.float32)
     return acc_fp32
+
+
+def _reduce_fp8_weighted_qk_950(
+    weights, scores, sparse_count, fast=False, unpaired_rows=None
+):
+    # The normal four-query tile gives the unpaired tail rows their own even/odd head sums.
+    if sparse_count > 6144:
+        unpaired = weights.shape[0]
+    elif unpaired_rows is not None:
+        unpaired = unpaired_rows
+    else:
+        unpaired = (0, 1, 2, 1)[weights.shape[0] % 4]
+    if fast or not unpaired:
+        return reduce_mxfp8_weighted_qk(weights, scores)
+    paired = weights.shape[0] - unpaired
+    ordered = reduce_mxfp8_weighted_qk(weights[:paired], scores[:paired])
+    even = reduce_mxfp8_weighted_qk(weights[paired:, :, ::2], scores[paired:, ::2, :])
+    odd = reduce_mxfp8_weighted_qk(weights[paired:, :, 1::2], scores[paired:, 1::2, :])
+    return torch.cat((ordered, even + odd))
+
+
+def _reduce_950_cube_products(products, quant_mode):
+    if quant_mode == QUANT_MODE_MXFP4:
+        partial = products.unflatten(-1, (-1, 64)).sum(dim=-1)
+    else:
+        groups = products.unflatten(-1, (-1, 16))
+        largest = groups.abs().amax(dim=-1, keepdim=True)
+        _, exponent = torch.frexp(largest)
+        # For FP8 and HiFloat8 each 16-product group has an effective 19-bit alignment window.
+        unit = torch.ldexp(torch.ones_like(largest), exponent - 19)
+        aligned = torch.trunc(groups / unit) * unit
+        partial = torch.where(torch.isfinite(largest), aligned, groups).sum(dim=-1)
+        if quant_mode == QUANT_MODE_MXFP8:
+            # Two 16-product sums share one pair of E8M0 scales.
+            partial = partial.unflatten(-1, (-1, 2)).sum(dim=-1)
+    result = torch.zeros(products.shape[0], dtype=torch.float32)
+    tiny = torch.finfo(torch.float32).tiny
+    for group in partial.unbind(dim=-1):
+        # Round the accumulator after adding the unrounded partial.
+        result = (result.double() + group).float()
+        result.masked_fill_(result.abs() < tiny, 0)
+    return result
+
+
+def _read_950_fast_metadata(metadata):
+    get_cores = ctypes.CDLL("libascendcl.so").aclrtGetResInCurrentThread
+    get_cores.argtypes = (ctypes.c_int, ctypes.POINTER(ctypes.c_uint32))
+    get_cores.restype = ctypes.c_int
+    aic, aiv = ctypes.c_uint32(), ctypes.c_uint32()
+    if get_cores(0, ctypes.byref(aic)) or get_cores(1, ctypes.byref(aiv)):
+        raise RuntimeError(
+            "Unable to obtain the Ascend 950 core counts for QLI v2 metadata"
+        )
+    # Each AIC and AIV record is eight int32 words. The fast flag starts the extension.
+    offset = 8 * (aic.value + aiv.value)
+    return offset < metadata.numel() and metadata.flatten()[offset].item() == 1
 
 
 def get_qk_physical_head_dim(head_dim, quant_mode, qk_dtype=None):
@@ -491,6 +548,21 @@ class GeneralizedQLIV2:
         self.cmp_ratio = cmp_ratio
         self.w_dtype = weight_dtype
         self.return_value = return_value
+        self._fast_reference = False
+        self._reference_unpaired_rows = None
+        self._reference_950 = (
+            self.quant_mode
+            in (
+                QUANT_MODE_FP8,
+                QUANT_MODE_INT8,
+                QUANT_MODE_MXFP8,
+                QUANT_MODE_HIFLOAT8,
+                QUANT_MODE_MXFP4,
+            )
+            and self.k_head_num == 1
+            and self.head_dim == 128
+            and "ascend950" in _qliv2_soc_name().lower()
+        )
         self.split_s1 = split_s1  # 是否切分S1轴 / Whether to split the S1 axis
         self.s1size = s1size  # S1轴切分块大小 / S1 axis chunk size
 
@@ -514,6 +586,14 @@ class GeneralizedQLIV2:
         elif layout_query == "TND":
             self.out_shape = [q_t_size, k_head_num, sparse_count]
             self.output_idx_offset_shape = [q_t_size, k_head_num]
+
+    def _sort_reference_values(self, scores, count):
+        ranked = -np.sort(-scores)
+        if self._reference_950:
+            nan_rows = np.isnan(scores).any(axis=-1)
+            if nan_rows.any():
+                ranked[nan_rows] = np.sort(scores[nan_rows])[:, ::-1]
+        return ranked[..., :count]
 
     def cal_atten_bnsd(self, output_idx_offset):
         batch_size = self.batch_size
@@ -576,6 +656,8 @@ class GeneralizedQLIV2:
             self.cur_actseq_k = curr_actualSeq_k
 
             self.cur_b_idx = b_idx
+            tail_rows = (0, 1, 2, 1)[curr_actualSeq_q % 4]
+            self._reference_unpaired_rows = tail_rows
 
             if self.split_s1:
                 # 切分S1轴以减小中间结果内存占用
@@ -589,6 +671,9 @@ class GeneralizedQLIV2:
                     s1_start = s1_chunk_idx * self.s1size
                     s1_end = min(s1_start + self.s1size, curr_actualSeq_q)
                     cur_chunk_s1 = s1_end - s1_start
+                    self._reference_unpaired_rows = max(
+                        0, s1_end - max(s1_start, curr_actualSeq_q - tail_rows)
+                    )
 
                     self.cur_q = q_bnsd_tensor[
                         b_idx : (b_idx + 1), :, s1_start:s1_end, :
@@ -734,12 +819,10 @@ class GeneralizedQLIV2:
                             :,
                             s1_start:s1_end,
                             :actual_selected_count,
-                        ] = -np.sort(-y_value.numpy())[
-                            b_idx : (b_idx + 1),
-                            :,
-                            s1_start:s1_end,
-                            :actual_selected_count,
-                        ]
+                        ] = self._sort_reference_values(
+                            y_value[b_idx : (b_idx + 1), :, s1_start:s1_end].numpy(),
+                            actual_selected_count,
+                        )
                 y[
                     b_idx : (b_idx + 1),
                     :,
@@ -893,12 +976,10 @@ class GeneralizedQLIV2:
                         :,
                         :curr_actualSeq_q,
                         :actual_selected_count,
-                    ] = -np.sort(-y_value.numpy())[
-                        b_idx : (b_idx + 1),
-                        :,
-                        :curr_actualSeq_q,
-                        :actual_selected_count,
-                    ]
+                    ] = self._sort_reference_values(
+                        y_value[b_idx : (b_idx + 1), :, :curr_actualSeq_q].numpy(),
+                        actual_selected_count,
+                    )
                 else:
                     pass
             if self.layout_query == "TND":
@@ -1000,6 +1081,135 @@ class GeneralizedQLIV2:
                 )
         return list_new
 
+    def _replace_risky_head_reduction(self, weights, scores, previous):
+        w_abs = weights.abs().squeeze(1).double()
+        w_max = w_abs.amax(dim=1)
+        w_min = w_abs.masked_fill(w_abs == 0, torch.inf).amin(dim=1)
+        head_max = w_abs * scores.amax(dim=2).double()
+        largest = head_max.amax(dim=1)
+        smallest = head_max.masked_fill(head_max == 0, torch.inf).amin(dim=1)
+        mixed = (weights > 0).any(dim=(1, 2)) & (weights < 0).any(dim=(1, 2))
+        # A much larger FP32 term can distort an INT8 residual before it disappears completely.
+        gap = 22 if self.quant_mode == QUANT_MODE_INT8 else 24
+        risk = (
+            ~torch.isfinite(largest)
+            | (largest * scores.shape[1] > torch.finfo(torch.float32).max)
+            | (mixed & ((w_max >= w_min * 2**gap) | (largest >= smallest * 2**gap)))
+        )
+        if risk.any():
+            fast = self._select_950_fast_reference()
+            corrected = _reduce_fp8_weighted_qk_950(
+                weights,
+                scores,
+                self.sparse_count,
+                fast=fast,
+                unpaired_rows=self._reference_unpaired_rows,
+            )
+            previous[risk] = corrected[risk]
+        return previous
+
+    def _select_950_fast_reference(self):
+        if self._fast_reference is not None:
+            return self._fast_reference
+        args, q_scale, k_scale, key_lengths = self._fast_reference_inputs
+        self._fast_reference = False
+        if self.quant_mode == QUANT_MODE_FP8:
+            logical_scales = [q_scale] + [
+                k_scale[b, :, : int(length)] for b, length in enumerate(key_lengths)
+            ]
+            # The device can fall back to the normal template even when metadata enables fast.
+            if any(
+                not (torch.isfinite(scale) & (scale >= 0)).all()
+                for scale in logical_scales
+            ):
+                return False
+        # Use device tiling only to select the CPU arithmetic path.
+        metadata = torch.ops.cann_ops_transformer.quant_lightning_indexer_metadata(
+            **{
+                name: value.npu() if torch.is_tensor(value) else value
+                for name, value in args.items()
+            }
+        )
+        self._fast_reference = _read_950_fast_metadata(metadata)
+        return self._fast_reference
+
+    def _recompute_950_qk(self, qk, query, key, scales=None):
+        if not qk.numel():
+            return qk
+        query_abs, key_abs = query[0].abs(), key[0, 0].abs()
+        risk = ~torch.isfinite(qk)
+        if scales is not None:
+            fp32 = torch.finfo(torch.float32)
+            magnitude = qk.abs()
+            risk |= (magnitude > 0) & (magnitude < fp32.tiny * 256)
+            group_size = (
+                64 if self.quant_mode == QUANT_MODE_MXFP4 else MX_SCALE_GROUP_SIZE
+            )
+            limit = fp32.max / group_size
+            # Screen finite bmm results that can hide a Cube partial overflow.
+            q_max = query_abs.amax(dim=-1).double().nan_to_num(nan=0)
+            k_max = key_abs.amax(dim=-1).double().nan_to_num(nan=0)
+            if q_max.max() * k_max.max() > limit:
+                risk |= q_max[..., None] * k_max > limit
+        candidates = risk.clone()
+        if self.quant_mode != QUANT_MODE_MXFP4:
+            # Nonfinite dots are already selected. Exclude nonfinite keys from
+            # the bounds so they cannot hide cancellation in other dots.
+            key_abs = key_abs.masked_fill(~key_abs.isfinite(), 0)
+            largest = query_abs.amax(dim=-1).double() * key_abs.amax().double()
+            smallest = (
+                query_abs.masked_fill(query_abs == 0, torch.inf).amin(dim=-1).double()
+            )
+            smallest *= key_abs.masked_fill(key_abs == 0, torch.inf).amin().double()
+            wide_range = largest >= smallest * 2**17
+            if wide_range.any():
+                candidates |= wide_range[..., None] & (
+                    qk.abs() <= (largest * 2**-14).float()[..., None]
+                )
+
+        for block in candidates.nonzero().split(512):
+            if block.numel() == 0:
+                continue
+            head, q_index, k_index = block.unbind(dim=1)
+            if scales is None:
+                products = (
+                    query[0, head, q_index].double() * key[0, 0, k_index].double()
+                )
+            else:
+                raw_q, raw_k, q_scale, k_scale = scales
+                products = (
+                    raw_q[0, head, q_index].double() * raw_k[0, 0, k_index].double()
+                )
+                products *= (
+                    q_scale[0, head, q_index].double() * k_scale[0, 0, k_index].double()
+                )
+            needs_recompute = risk[head, q_index, k_index]
+            if self.quant_mode != QUANT_MODE_MXFP4:
+                magnitude = products.abs().reshape(products.shape[0], -1, 16)
+                largest = magnitude.amax(dim=-1)
+                smallest = magnitude.masked_fill(magnitude == 0, torch.inf).amin(dim=-1)
+                needs_recompute |= (largest >= smallest * 2**17).any(dim=-1)
+            if needs_recompute.any():
+                updated = _reduce_950_cube_products(
+                    products[needs_recompute], self.quant_mode
+                )
+                qk[
+                    head[needs_recompute],
+                    q_index[needs_recompute],
+                    k_index[needs_recompute],
+                ] = updated
+        return qk
+
+    def _calculate_mx_qk(self, query, key, query_scale, key_scale):
+        scaled_q, scaled_k = query * query_scale, key * key_scale
+        qk = torch.bmm(scaled_q.squeeze(0), scaled_k.squeeze(0).transpose(1, 2))
+        if self._reference_950:
+            # Keep full-range operand products in FP64 until the Cube's intermediate FP32 casts.
+            qk = self._recompute_950_qk(
+                qk, scaled_q, scaled_k, (query, key, query_scale, key_scale)
+            )
+        return qk.unsqueeze(0)
+
     def cal_atten_per_batch_mx(self, b_idx):
         cur_q = self.cur_q.to(dtype=torch.float32)
         cur_k = self.cur_k.to(dtype=torch.float32)
@@ -1008,34 +1218,31 @@ class GeneralizedQLIV2:
         cur_k_scale = self.cur_k_scale.to(dtype=torch.float32)
         sparse_count = self.sparse_count
         sparse_mode = self.sparse_mode
-        if is_mxfp4_quant_mode(self.quant_mode):
+        is_mxfp4 = is_mxfp4_quant_mode(self.quant_mode)
+        if is_mxfp4:
             head_dim = cur_q.shape[-1]
             if head_dim % MX_SCALE_GROUP_SIZE != 0:
                 raise ValueError(
                     f"MXFP4 head_dim must be divisible by {MX_SCALE_GROUP_SIZE}, but got {head_dim}"
                 )
 
-            cur_q = cur_q * cur_q_scale
-            cur_k = cur_k * cur_k_scale
-            qk_bmm_res = torch.bmm(
-                cur_q.squeeze(0), cur_k.permute(0, 1, 3, 2).squeeze(0)
-            ).unsqueeze(0)
-
+        qk_bmm_res = self._calculate_mx_qk(cur_q, cur_k, cur_q_scale, cur_k_scale)
+        if is_mxfp4:
             qk_relu_out = qk_bmm_res.clamp_min(0.0).to(torch.bfloat16)
             weight_matrix = cur_wt.to(torch.bfloat16).permute(0, 2, 3, 1).squeeze(0)
             qk_matrix = qk_relu_out.permute(0, 2, 1, 3).squeeze(0)
             brc_vmul_matrix = reduce_mxfp4_weighted_qk(weight_matrix, qk_matrix)
             brc_vmul = brc_vmul_matrix.unsqueeze(0)
         else:
-            cur_q = cur_q * cur_q_scale
-            cur_k = cur_k * cur_k_scale
-            qk_bmm_res = torch.bmm(
-                cur_q.squeeze(0), cur_k.permute(0, 1, 3, 2).squeeze(0)
-            ).unsqueeze(0)
             qk_relu_out = qk_bmm_res.to(dtype=torch.float32).clamp_min(0.0)
             weight_matrix = cur_wt.permute(0, 2, 3, 1).squeeze(0)
             qk_matrix = qk_relu_out.permute(0, 2, 1, 3).squeeze(0)
-            brc_vmul = reduce_mxfp8_weighted_qk(weight_matrix, qk_matrix).unsqueeze(0)
+            brc_vmul = reduce_mxfp8_weighted_qk(weight_matrix, qk_matrix)
+            if "ascend950" in _qliv2_soc_name().lower():
+                brc_vmul = self._replace_risky_head_reduction(
+                    weight_matrix, qk_matrix, brc_vmul
+                )
+            brc_vmul = brc_vmul.unsqueeze(0)
         temp_b, temp_s1, temp_n1, temp_s2 = brc_vmul.shape
         temp_n2 = self.k_head_num
         actual_selected_count = min(temp_s2, sparse_count)
@@ -1055,6 +1262,12 @@ class GeneralizedQLIV2:
                 row_mask = cur_m_broadcasted[0, 0, i, :].to(dtype=torch.bool)
                 true_indices = torch.where(~row_mask)[0]
                 row_ele = to_be_sort_ele[0, 0, i, true_indices]
+                if self._reference_950 and torch.isnan(row_ele).any():
+                    order = torch.argsort(row_ele, descending=True, stable=True)
+                    b_sorted_indices[0, 0, i, true_indices] = true_indices[order].to(
+                        torch.int32
+                    )
+                    continue
                 indices = torch.arange(len(row_ele), device=row_ele.device)
                 sorted_vals, sorted_idx = torch.sort(
                     torch.stack([-row_ele, indices], dim=1), dim=0, stable=True
@@ -1065,6 +1278,11 @@ class GeneralizedQLIV2:
         else:
             for i in range(temp_s1):
                 row_ele = to_be_sort_ele[0, 0, i, :]
+                if self._reference_950 and torch.isnan(row_ele).any():
+                    b_sorted_indices[0, 0, i, :] = torch.argsort(
+                        row_ele, descending=True, stable=True
+                    )
+                    continue
                 indices = torch.arange(len(row_ele), device=row_ele.device)
                 sorted_vals, sorted_idx = torch.sort(
                     torch.stack([-row_ele, indices], dim=1), dim=0, stable=True
@@ -1084,15 +1302,18 @@ class GeneralizedQLIV2:
         cmp_ratio = self.cmp_ratio
         cur_q = trans_hifuint8_tensor_to_float(cur_q)
         cur_k = trans_hifuint8_tensor_to_float(cur_k)
-        qk_bmm_res = torch.bmm(
-            cur_q.squeeze(0), cur_k.permute(0, 1, 3, 2).squeeze(0)
-        ).unsqueeze(0)
+        qk = torch.bmm(cur_q.squeeze(0), cur_k.permute(0, 1, 3, 2).squeeze(0))
+        if self._reference_950:
+            qk = self._recompute_950_qk(qk, cur_q, cur_k)
+        qk_bmm_res = qk.unsqueeze(0)
         cur_w = cur_wt * cur_q_scale
         qk_relu_out = (qk_bmm_res.to(dtype=torch.float32)).clamp_min(0.0)
-        brc_vmul = torch.bmm(
-            cur_w.permute(0, 2, 3, 1).to(dtype=torch.float32).squeeze(0),
-            qk_relu_out.permute(0, 2, 1, 3).to(dtype=torch.float32).squeeze(0),
-        ).unsqueeze(0)
+        weights = cur_w.permute(0, 2, 3, 1).to(dtype=torch.float32).squeeze(0)
+        scores = qk_relu_out.permute(0, 2, 1, 3).to(dtype=torch.float32).squeeze(0)
+        brc_vmul = torch.bmm(weights, scores)
+        if "ascend950" in _qliv2_soc_name().lower():
+            brc_vmul = self._replace_risky_head_reduction(weights, scores, brc_vmul)
+        brc_vmul = brc_vmul.unsqueeze(0)
         temp_b, temp_s1, temp_n1, temp_s2 = brc_vmul.shape
         temp_g = self.group_size
         temp_n2 = self.k_head_num
@@ -1117,6 +1338,12 @@ class GeneralizedQLIV2:
                 row_mask = cur_m_broadcasted[0, 0, i, :].to(dtype=torch.bool)
                 true_indices = torch.where(~row_mask)[0]
                 row_ele = to_be_sort_ele[0, 0, i, true_indices]
+                if self._reference_950 and torch.isnan(row_ele).any():
+                    order = torch.argsort(row_ele, descending=True, stable=True)
+                    b_sorted_indices[0, 0, i, true_indices] = true_indices[order].to(
+                        torch.int32
+                    )
+                    continue
                 indices = torch.arange(len(row_ele), device=row_ele.device)
 
                 sorted_vals, sorted_idx = torch.sort(
@@ -1128,6 +1355,11 @@ class GeneralizedQLIV2:
         else:
             for i in range(temp_s1):
                 row_ele = to_be_sort_ele[0, 0, i, :]
+                if self._reference_950 and torch.isnan(row_ele).any():
+                    b_sorted_indices[0, 0, i, :] = torch.argsort(
+                        row_ele, descending=True, stable=True
+                    )
+                    continue
                 indices = torch.arange(len(row_ele), device=row_ele.device)
                 sorted_vals, sorted_idx = torch.sort(
                     torch.stack([-row_ele, indices], dim=1), dim=0, stable=True
@@ -1227,16 +1459,25 @@ class GeneralizedQLIV2:
         sparse_count = self.sparse_count
         sparse_mode = self.sparse_mode
         cmp_ratio = self.cmp_ratio
-        qk_bmm_res = torch.bmm(
-            cur_q.to(dtype=torch.float32).squeeze(0),
-            cur_k.to(dtype=torch.float32).permute(0, 1, 3, 2).squeeze(0),
-        ).unsqueeze(0)
+        cur_q, cur_k = cur_q.float(), cur_k.float()
+        qk = torch.bmm(cur_q.squeeze(0), cur_k.permute(0, 1, 3, 2).squeeze(0))
+        if self._reference_950:
+            qk = self._recompute_950_qk(qk, cur_q, cur_k)
+        qk_bmm_res = qk.unsqueeze(0)
         cur_w = cur_wt * cur_q_scale
         qk_relu_out = (qk_bmm_res.to(dtype=torch.float32)).clamp_min(0.0)
-        brc_vmul = torch.bmm(
-            cur_w.permute(0, 2, 3, 1).to(dtype=torch.float32).squeeze(0),
-            qk_relu_out.permute(0, 2, 1, 3).to(dtype=torch.float32).squeeze(0),
-        ).unsqueeze(0)
+        normal_950 = (
+            self.k_head_num == 1
+            and cur_q.shape[-1] == 128
+            and cur_k.shape[-2] > 0
+            and "ascend950" in _qliv2_soc_name().lower()
+        )
+        weights = cur_w.permute(0, 2, 3, 1).to(dtype=torch.float32).squeeze(0)
+        scores = qk_relu_out.permute(0, 2, 1, 3).to(dtype=torch.float32).squeeze(0)
+        brc_vmul = torch.bmm(weights, scores)
+        if normal_950:
+            brc_vmul = self._replace_risky_head_reduction(weights, scores, brc_vmul)
+        brc_vmul = brc_vmul.unsqueeze(0)
         temp_b, temp_s1, temp_n1, temp_s2 = brc_vmul.shape
         temp_g = self.group_size
         temp_n2 = self.k_head_num
@@ -1261,6 +1502,12 @@ class GeneralizedQLIV2:
                 row_mask = cur_m_broadcasted[0, 0, i, :].to(dtype=torch.bool)
                 true_indices = torch.where(~row_mask)[0]
                 row_ele = to_be_sort_ele[0, 0, i, true_indices]
+                if normal_950 and torch.isnan(row_ele).any():
+                    order = torch.argsort(row_ele, descending=True, stable=True)
+                    b_sorted_indices[0, 0, i, true_indices] = true_indices[order].to(
+                        torch.int32
+                    )
+                    continue
                 indices = torch.arange(len(row_ele), device=row_ele.device)
 
                 sorted_vals, sorted_idx = torch.sort(
@@ -1272,6 +1519,12 @@ class GeneralizedQLIV2:
         else:
             for i in range(temp_s1):
                 row_ele = to_be_sort_ele[0, 0, i, :]
+                if normal_950 and torch.isnan(row_ele).any():
+                    # Device sortable keys place NaN ahead of positive infinity.
+                    b_sorted_indices[0, 0, i, :] = torch.argsort(
+                        row_ele, descending=True, stable=True
+                    )
+                    continue
                 indices = torch.arange(len(row_ele), device=row_ele.device)
                 sorted_vals, sorted_idx = torch.sort(
                     torch.stack([-row_ele, indices], dim=1), dim=0, stable=True
@@ -1299,10 +1552,12 @@ class GeneralizedQLIV2:
             .clamp_min(0.0)
             .to(torch.float16)
         )
-        brc_vmul = torch.bmm(
-            cur_w.permute(0, 2, 3, 1).to(dtype=torch.float32).squeeze(0),
-            qk_relu_out.permute(0, 2, 1, 3).to(dtype=torch.float32).squeeze(0),
-        ).unsqueeze(0)
+        weights = cur_w.permute(0, 2, 3, 1).to(dtype=torch.float32).squeeze(0)
+        scores = qk_relu_out.permute(0, 2, 1, 3).to(dtype=torch.float32).squeeze(0)
+        brc_vmul = torch.bmm(weights, scores)
+        if "ascend950" in _qliv2_soc_name().lower():
+            brc_vmul = self._replace_risky_head_reduction(weights, scores, brc_vmul)
+        brc_vmul = brc_vmul.unsqueeze(0)
         temp_b, temp_s1, temp_n1, temp_s2 = brc_vmul.shape
         temp_g = self.group_size
         temp_n2 = self.k_head_num
@@ -1328,6 +1583,12 @@ class GeneralizedQLIV2:
                 row_mask = cur_m_broadcasted[0, 0, i, :].to(dtype=torch.bool)
                 true_indices = torch.where(~row_mask)[0]
                 row_ele = to_be_sort_ele[0, 0, i, true_indices]
+                if self._reference_950 and torch.isnan(row_ele).any():
+                    order = torch.argsort(row_ele, descending=True, stable=True)
+                    b_sorted_indices[0, 0, i, true_indices] = true_indices[order].to(
+                        torch.int32
+                    )
+                    continue
                 indices = torch.arange(len(row_ele), device=row_ele.device)
 
                 sorted_vals, sorted_idx = torch.sort(
@@ -1339,6 +1600,11 @@ class GeneralizedQLIV2:
         else:
             for i in range(temp_s1):
                 row_ele = to_be_sort_ele[0, 0, i, :]
+                if self._reference_950 and torch.isnan(row_ele).any():
+                    b_sorted_indices[0, 0, i, :] = torch.argsort(
+                        row_ele, descending=True, stable=True
+                    )
+                    continue
                 indices = torch.arange(len(row_ele), device=row_ele.device)
                 sorted_vals, sorted_idx = torch.sort(
                     torch.stack([-row_ele, indices], dim=1), dim=0, stable=True
@@ -1696,6 +1962,49 @@ class GeneralizedQLIV2:
         else:
             raise ValueError("unsupported sparse_mode!")
         self.m_tensor = m_tensor
+        self._fast_reference = False
+        if (
+            self.quant_mode in (QUANT_MODE_FP8, QUANT_MODE_MXFP8)
+            and layout_query == "TND"
+            and layout_key in ("TND", "PA_BBND")
+            and cu_seqlens_q is not None
+            and seqused_q is None
+            and (
+                layout_key != "TND" or (cu_seqlens_k is not None and seqused_k is None)
+            )
+            and output_idx_offset is None
+            and cmp_ratio == 1
+            and q_head_num <= 32
+            and k_head_num == 1
+            and head_dim == 128
+            and sparse_count <= 2048
+            and query.shape[0] >= 1024
+            and min(actualSeqLengths_k) >= 16384
+            and "ascend950" in _qliv2_soc_name().lower()
+        ):
+            self._fast_reference = None
+            self._fast_reference_inputs = (
+                dict(
+                    cu_seqlens_q=cu_seqlens_q,
+                    cu_seqlens_k=cu_seqlens_k,
+                    seqused_k=seqused_k,
+                    batch_size=batch_size,
+                    max_seqlen_q=int(max(actualSeqLengths_q)),
+                    max_seqlen_k=int(max(actualSeqLengths_k)),
+                    num_heads_q=q_head_num,
+                    num_heads_k=k_head_num,
+                    head_dim=head_dim,
+                    topk=sparse_count,
+                    quant_mode=self.quant_mode,
+                    mask_mode=sparse_mode,
+                    layout_q=layout_query,
+                    layout_k=layout_key,
+                    cmp_ratio=cmp_ratio,
+                ),
+                query_dequant_scale,
+                k_scale_bnsd_tensor,
+                actualSeqLengths_k,
+            )
         y, y_value, y_value_np = self.cal_atten_bnsd(output_idx_offset)
         sparse_value = torch.from_numpy(y_value_np)
 
