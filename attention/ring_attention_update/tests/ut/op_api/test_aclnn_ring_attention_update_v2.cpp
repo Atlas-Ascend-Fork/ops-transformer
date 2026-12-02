@@ -137,3 +137,86 @@ TEST_F(RingAttentionUpdateApiTest, aclnn_ring_attention_update_v2_rejects_invali
         EXPECT_EQ(checkShapes(64, softmaxShapes), ACLNN_ERR_PARAM_INVALID) << "N mismatch at input " << index;
     }
 }
+// 六个 softmax 张量（四个输入、两个输出）里只要有一个不是 fp32，第一段就必须返回 161002。
+// 参数 0..3 依次把 prevMax/prevSum/curMax/curSum 输入改成 INT32，4/5 把两个输出改成 INT32；
+// 修复前要求「全部非 fp32」才报错，单个非法 dtype 会漏到执行段并返回 561000。
+class RingAttentionUpdateSoftmaxDtypeTest : public testing::TestWithParam<int> {};
+
+TEST_P(RingAttentionUpdateSoftmaxDtypeTest, rejects_each_non_fp32_softmax_tensor)
+{
+    const int bad = GetParam();
+    const auto softmax_dtype = [bad](int index) { return bad == index ? ACL_INT32 : ACL_FLOAT; };
+    auto prev_attn_out = TensorDesc({1024, 2, 1536}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto prev_softmax_max = TensorDesc({2, 12, 1024, 8}, softmax_dtype(0), ACL_FORMAT_ND).ValueRange(0, 1);
+    auto prev_softmax_sum = TensorDesc({2, 12, 1024, 8}, softmax_dtype(1), ACL_FORMAT_ND).ValueRange(0, 1);
+    auto cur_attn_out = TensorDesc({1024, 2, 1536}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto cur_softmax_max = TensorDesc({2, 12, 1024, 8}, softmax_dtype(2), ACL_FORMAT_ND).ValueRange(0, 1);
+    auto cur_softmax_sum = TensorDesc({2, 12, 1024, 8}, softmax_dtype(3), ACL_FORMAT_ND).ValueRange(0, 1);
+    char input_layout[] = "SBH";
+    char input_softmax_layout[] = "SBH";
+
+    auto attn_out = TensorDesc({1024, 2, 1536}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto softmax_max = TensorDesc({2, 12, 1024, 8}, softmax_dtype(4), ACL_FORMAT_ND);
+    auto softmax_sum = TensorDesc({2, 12, 1024, 8}, softmax_dtype(5), ACL_FORMAT_ND);
+
+    auto ut = OP_API_UT(aclnnRingAttentionUpdateV2,
+                        INPUT(prev_attn_out, prev_softmax_max, prev_softmax_sum, cur_attn_out, cur_softmax_max,
+                              cur_softmax_sum, nullptr, input_layout, input_softmax_layout),
+                        OUTPUT(attn_out, softmax_max, softmax_sum));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID) << "softmax tensor index " << bad;
+}
+
+INSTANTIATE_TEST_SUITE_P(SixSoftmaxTensors, RingAttentionUpdateSoftmaxDtypeTest, testing::Range(0, 6));
+
+// inputLayoutOptional 传空指针时必须在第一段返回 161001，而不是在库内构造 std::string
+// 抛 std::logic_error 并以 SIGABRT 终止进程。
+TEST_F(RingAttentionUpdateApiTest, aclnn_ring_attention_update_v2_null_input_layout)
+{
+    auto prev_attn_out = TensorDesc({1024, 2, 1536}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto prev_softmax_max = TensorDesc({2, 12, 1024, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto prev_softmax_sum = TensorDesc({2, 12, 1024, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto cur_attn_out = TensorDesc({1024, 2, 1536}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto cur_softmax_max = TensorDesc({2, 12, 1024, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto cur_softmax_sum = TensorDesc({2, 12, 1024, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    char input_softmax_layout[] = "SBH";
+
+    auto attn_out = TensorDesc({1024, 2, 1536}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto softmax_max = TensorDesc({2, 12, 1024, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto softmax_sum = TensorDesc({2, 12, 1024, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+
+    auto ut = OP_API_UT(aclnnRingAttentionUpdateV2,
+                        INPUT(prev_attn_out, prev_softmax_max, prev_softmax_sum, cur_attn_out, cur_softmax_max,
+                              cur_softmax_sum, nullptr, static_cast<char*>(nullptr), input_softmax_layout),
+                        OUTPUT(attn_out, softmax_max, softmax_sum));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_NULLPTR);
+}
+
+// V1 入口接收同一个 inputLayoutOptional，同样必须在第一段返回 161001。
+TEST_F(RingAttentionUpdateApiTest, aclnn_ring_attention_update_v1_null_input_layout)
+{
+    auto prev_attn_out = TensorDesc({1024, 2, 1536}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto prev_softmax_max = TensorDesc({2, 12, 1024, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto prev_softmax_sum = TensorDesc({2, 12, 1024, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto cur_attn_out = TensorDesc({1024, 2, 1536}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto cur_softmax_max = TensorDesc({2, 12, 1024, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+    auto cur_softmax_sum = TensorDesc({2, 12, 1024, 8}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 1);
+
+    auto attn_out = TensorDesc({1024, 2, 1536}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto softmax_max = TensorDesc({2, 12, 1024, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto softmax_sum = TensorDesc({2, 12, 1024, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+
+    auto ut = OP_API_UT(aclnnRingAttentionUpdate,
+                        INPUT(prev_attn_out, prev_softmax_max, prev_softmax_sum, cur_attn_out, cur_softmax_max,
+                              cur_softmax_sum, nullptr, static_cast<char*>(nullptr)),
+                        OUTPUT(attn_out, softmax_max, softmax_sum));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_NULLPTR);
+}

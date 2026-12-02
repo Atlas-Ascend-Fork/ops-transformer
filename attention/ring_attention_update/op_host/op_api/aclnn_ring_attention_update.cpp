@@ -76,6 +76,17 @@ static aclnnStatus CheckUpdateParam(const aclTensor* prevAttnOut, const aclTenso
     return ACLNN_SUCCESS;
 }
 
+// V1/V2 入口共用：inputLayoutOptional 会在 AnalysisAxis/InputFormatCheck 中直接构造
+// std::string，空指针会抛 std::logic_error 并终止进程，按 aclnn 约定统一返回 161001。
+static aclnnStatus CheckInputLayoutOptional(const char* inputLayoutOptional)
+{
+    if (inputLayoutOptional == nullptr) {
+        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "The inputLayoutOptional is nullptr.");
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
+    return ACLNN_SUCCESS;
+}
+
 static aclnnStatus InputDtypeCheck(const aclTensor* prevAttnOut, const aclTensor* prevSoftmaxMax,
                                    const aclTensor* prevSoftmaxSum, const aclTensor* curAttnOut,
                                    const aclTensor* curSoftmaxMax, const aclTensor* curSoftmaxSum,
@@ -106,9 +117,11 @@ static aclnnStatus InputDtypeCheck(const aclTensor* prevAttnOut, const aclTensor
         return ACLNN_ERR_PARAM_INVALID;
     }
 
-    if (!(prevMaxDtype == op::DataType::DT_FLOAT || prevSumDtype == op::DataType::DT_FLOAT ||
-          curMaxDtype == op::DataType::DT_FLOAT || curSumDtype == op::DataType::DT_FLOAT ||
-          maxDtype == op::DataType::DT_FLOAT || sumDtype == op::DataType::DT_FLOAT)) {
+    // 六个 softmax 张量必须全部是 fp32；此前用 || 连接，取反后变成「全部非 fp32 才报错」，
+    // 任意 1~5 个张量 dtype 非法都会漏到执行段并由 tiling 返回 561000。
+    if (!(prevMaxDtype == op::DataType::DT_FLOAT && prevSumDtype == op::DataType::DT_FLOAT &&
+          curMaxDtype == op::DataType::DT_FLOAT && curSumDtype == op::DataType::DT_FLOAT &&
+          maxDtype == op::DataType::DT_FLOAT && sumDtype == op::DataType::DT_FLOAT)) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
                 "The data type of prevSoftmaxMax[%s]/prevSoftmaxSum[%s]/curSoftmaxMax[%s]/"
                 "curSoftmaxSum[%s]/softmaxMaxOut[%s]/softmaxSumOut[%s] should all be fp32.",
@@ -334,6 +347,7 @@ aclnnStatus aclnnRingAttentionUpdateGetWorkspaceSize(const aclTensor* prevAttnOu
     CHECK_RET(CheckUpdateParam(prevAttnOut, prevSoftmaxMax, prevSoftmaxSum, curAttnOut, curSoftmaxMax, curSoftmaxSum,
                                attnOutOut, softmaxMaxOut, softmaxSumOut, workspaceSize, executor) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_NULLPTR);
+    CHECK_RET(CheckInputLayoutOptional(inputLayoutOptional) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_NULLPTR);
     L2_DFX_PHASE_1(aclnnRingAttentionUpdate,
                    DFX_IN(prevAttnOut, prevSoftmaxMax, prevSoftmaxSum, curAttnOut, curSoftmaxMax, curSoftmaxSum,
                           actualSeqQlenOptional, inputLayoutOptional),
@@ -402,6 +416,7 @@ aclnnStatus aclnnRingAttentionUpdateV2GetWorkspaceSize(const aclTensor* prevAttn
     CHECK_RET(CheckUpdateParam(prevAttnOut, prevSoftmaxMax, prevSoftmaxSum, curAttnOut, curSoftmaxMax, curSoftmaxSum,
                                attnOutOut, softmaxMaxOut, softmaxSumOut, workspaceSize, executor) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_NULLPTR);
+    CHECK_RET(CheckInputLayoutOptional(inputLayoutOptional) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_NULLPTR);
     L2_DFX_PHASE_1(aclnnRingAttentionUpdateV2,
                    DFX_IN(prevAttnOut, prevSoftmaxMax, prevSoftmaxSum, curAttnOut, curSoftmaxMax, curSoftmaxSum,
                           actualSeqQlenOptional, inputLayoutOptional, inputSoftmaxOutLayout),

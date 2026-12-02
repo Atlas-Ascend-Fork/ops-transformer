@@ -30,12 +30,14 @@ namespace ge {
 * @li cur_attn_out: A matrix Tensor. An optional input parameter. The type support float16, bf16, float32.
 * @li cur_softmax_max: A matrix Tensor. An optional input parameter. The type support float32.
 * @li cur_softmax_sum: A matrix Tensor. An optional input parameter. The type support float32.
-* @li actual_seq_qlen: A matrix Tensor. An optional input parameter. The type support int64. If used,
-* layout need to be setted TND. ex. If the attn_out seqlen is [2,2,2,2,2], this parameter need be setted [2,4,6,8,10].
+* @li actual_seq_qlen: A matrix Tensor. An optional input parameter. The type support int64. Required when
+* input_layout is TND: a one-dimensional INT64 tensor of shape [B+1] holding the cumulative query sequence
+* lengths, starting from 0 and ending with the total token count T. ex. If the attn_out seqlen is [2,2,2,2,2],
+* this parameter need be setted [0,2,4,6,8,10].
 
 * @par Attributes:
 * @li input_layout: A string. A optional attribute. Specifies the layout of `attn_out`,
-* the value must be one of ["SBH"]. Default: "SBH".
+* the value must be one of ["SBH", "TND"]. Default: "SBH".
 
 * @par Outputs:
 * @li attn_out: A matrix Tensor. The type support float16, bf16, float32.
