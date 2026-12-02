@@ -171,7 +171,6 @@ private:
     AscendC::LocalTensor<float> probsSlice;
     AscendC::LocalTensor<int32_t> rowIdxRun; // 去重行索引表 staging（token 序）
     AscendC::GlobalTensor<int32_t> gmRowIdx; // workspace expandedRowIdx 段
-    AscendC::DataCopyExtParams countCopyParams;
     // hasXActiveMask=false 时 gmXActiveMask 不访问
     bool hasXActiveMask = false;
     AscendC::GlobalTensor<bool> gmXActiveMask;
@@ -271,10 +270,12 @@ private:
         AscendC::PipeBarrier<PIPE_V>();
         AccumulateCoreCounts(totalExpertCount, expertCountPerCore, coreIdx, coreNum);
 
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-        countCopyParams = AscendC::DataCopyExtParams{1, params_.alignedNumExpertsBytes, 0, 0, 0};
-        AscendC::DataCopyPad(gmTokenPerExpert, totalExpertCount, countCopyParams);
+        if (coreIdx == 0) {
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+            AscendC::DataCopyExtParams countCopyParams{1, params_.alignedNumExpertsBytes, 0, 0, 0};
+            AscendC::DataCopyPad(gmTokenPerExpert, totalExpertCount, countCopyParams);
+        }
         // SyncAll 自带全流水同步，此处无需额外的 PipeBarrier
         AscendC::SyncAll<true>();
 
@@ -365,8 +366,8 @@ private:
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::Cast(dstTensor, halfTmpTensor, AscendC::RoundMode::CAST_TRUNC, count);
         AscendC::PipeBarrier<PIPE_V>();
-        dstTensor.template ReinterpretCast<float>().SetValue(count / static_cast<uint32_t>(sizeof(float)),
-                                                             1.0f / dynamicScale);
+        AscendC::Duplicate(dstTensor.template ReinterpretCast<float>()[count / static_cast<uint32_t>(sizeof(float))],
+                           1.0f / dynamicScale, Catlass::BYTE_PER_BLK / sizeof(float));
     }
 
     // 按源序打包并按专家桶直写 GM。rankOrdinal 是同一 token 按 topK 展开顺序去重后，

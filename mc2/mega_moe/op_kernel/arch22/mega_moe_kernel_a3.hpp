@@ -694,8 +694,16 @@ private:
             }
 
             AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID);
-            int64_t dataLen = rowNum * copyInNum;
-            AscendC::DataCopy(buf, src[inputOffset], dataLen);
+            // Each row publishes its payload and the first scale block of the padding.
+            if constexpr (routingPadding_ == BYTE_PER_BLK) {
+                AscendC::DataCopy(buf, src[inputOffset], rowNum * copyInNum);
+            } else {
+                constexpr uint16_t gapBlocks = routingPadding_ / BYTE_PER_BLK - 1;
+                const uint16_t payloadBlocks = static_cast<uint16_t>(hiddenSize / BYTE_PER_BLK + 1);
+                const AscendC::DataCopyParams copyParams{static_cast<uint16_t>(rowNum), payloadBlocks, gapBlocks,
+                                                         gapBlocks};
+                AscendC::DataCopy(buf, src[inputOffset], copyParams);
+            }
 
             AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(EVENT_ID);
             AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(EVENT_ID);

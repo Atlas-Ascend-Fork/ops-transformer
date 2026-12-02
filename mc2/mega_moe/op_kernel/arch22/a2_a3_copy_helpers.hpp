@@ -88,7 +88,7 @@ CATLASS_DEVICE float QuantizeSharedInputRow(SharedInputQuantBuffers<ElementD2>& 
     AscendC::Muls(buffers.tempFp32, buffers.inputFp32, quantScale, k);
     AscendC::PipeBarrier<PIPE_V>();
     // Match routed quantization: round in FP32 before narrowing.
-    auto quantInt32 = buffers.tempFp32.template ReinterpretCast<int32_t>();
+    auto quantInt32 = buffers.inputFp32.template ReinterpretCast<int32_t>();
     auto quantHalf = buffers.tempFp32.template ReinterpretCast<half>();
     AscendC::Cast(quantInt32, buffers.tempFp32, AscendC::RoundMode::CAST_RINT, k);
     AscendC::SetDeqScale(static_cast<half>(1.0F));
@@ -559,7 +559,7 @@ void PreprocessInt4Rows(AscendC::GlobalTensor<int8_t>& gmA1I4_I8, uint64_t gmOff
 
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(eventId);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(eventId);
-        AscendC::DataCopy(buf, src[inputOffset], copyInNum);
+        AscendC::DataCopy(buf, src[inputOffset], hiddenSize + BYTE_PER_BLK);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(eventId);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(eventId);
         // 远端 scale 拷贝到GM

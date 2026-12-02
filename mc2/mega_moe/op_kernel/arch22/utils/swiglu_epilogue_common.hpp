@@ -41,11 +41,10 @@ ReadSwigluInputScale(AscendC::LocalTensor<ElementPerTokenScale> ubPerTokenScaleI
     uint32_t scaleOffsetInBatch = (loopIdx - loopStartIdx) % SCALE_INPUT_COUNT;
     if (scaleOffsetInBatch == 0) {
         uint32_t remain = tasksForIdx - (loopIdx - loopStartIdx);
-        uint32_t copyCount = remain >= SCALE_INPUT_COUNT ? SCALE_INPUT_COUNT :
-                                                           (remain + BYTE_PER_BLK / sizeof(ElementPerTokenScale) - 1) /
-                                                               (BYTE_PER_BLK / sizeof(ElementPerTokenScale)) *
-                                                               (BYTE_PER_BLK / sizeof(ElementPerTokenScale));
-        AscendC::DataCopy(ubPerTokenScaleInput, gmPerTokenScale1[loopIdx], copyCount);
+        uint32_t copyCount = remain < SCALE_INPUT_COUNT ? remain : SCALE_INPUT_COUNT;
+        AscendC::DataCopyPad(ubPerTokenScaleInput, gmPerTokenScale1[loopIdx],
+                             {1U, static_cast<uint32_t>(copyCount * sizeof(ElementPerTokenScale)), 0U, 0U, 0U},
+                             {false, 0U, 0U, 0.0f});
         AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(0);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(0);
     }
