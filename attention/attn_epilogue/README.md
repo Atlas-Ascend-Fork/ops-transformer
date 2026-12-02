@@ -41,9 +41,11 @@
 
     实现使用 DSL 0.8 的显式 layout、RingBuffer 和 copy_options，并显式开启 MX Matmul。构造接口的 layout/shape 差异在导入时识别一次，不在 forward 中反复检查。Fixpipe 按完整 tile 的两个半帧交付 AIV，每个 AIV 独立裁剪有效行；空分片仍消费接收槽，完成所有权交接，但不写入 GM。尾块不依赖按 T 或平台枚举的配置。
 
+    MM2 经 Fixpipe 按完整 `(base_m, base_n)` tile 写出 `out`，因此输出缓冲和四个工作区的行数按 `ceil(T/base_m)*base_m` 对齐；T 为 base_m 整数倍时与 16 行对齐一致，额外开销不足一个 tile。
+
     M/N/K tiling 根据 T、矩阵维度、当前 stream 核配额及 ARCH 3510 的 L0/L1/UB 容量推导，没有按 T 或设备名称列举配置。MM1 的 N 分块对齐完整 MX scale 字节对；满足生产者覆盖条件时，QuantA 和 MM1 按 K slab 流水。Cube 缓冲复用和 QuantY → MM2 的数据/scale 就绪依赖保留显式同步。
 
-    编译缓存命中后直接复用 handle，不再重复计算 tiling。普通执行的工作区按设备、stream、T、NG 缓存，图捕获使用图内存池；跨 stream 的依赖由调用方建立。首次调用包含编译开销，应先预热。当前提供前向实现，不提供反向。
+    编译缓存命中后直接复用 handle，不再重复计算 tiling。普通执行的工作区按设备、stream、T、NG 和行 pad 缓存，图捕获使用图内存池；跨 stream 的依赖由调用方建立。首次调用包含编译开销，应先预热。当前提供前向实现，不提供反向。
 
 ## 参数说明
 
@@ -69,6 +71,7 @@
 ## 约束说明
 
 - `T >= 1`，`NG` 仅支持 1、2、8，`x` 的 shape 必须为 `[T,NG*8,512]`。
+- `T` 不是 `base_m` 整数倍时，输出缓冲和工作区按完整 Cube tile 对齐，多占不足一个 tile 的行（最多 255 行）；返回值仍为 `[T,5120]`。
 - 所有输入须连续、位于同一 NPU，并符合参数表中的 shape、dtype；两级权重可以分别选择 ND/NZ，scale 始终为 ND。
 - NZ 指通过 `torch_npu.npu_format_cast(weight_kn,29)` 生成的私有张量，保留逻辑 `(K,N)` 轴；不是显式增加打包维度的普通 ND 张量。
 - 入口仅检查激活的有效维度，用权重逻辑轴识别布局，不逐项扫描张量的 dtype、device、stride 或私有格式。调用方应在加载权重时保证这些契约，不能依赖入口发现全部错误输入。
@@ -147,7 +150,7 @@ out = compiled_op(x, woa, wob, descale_woa, descale_wob, rope_sin, rope_cos)
 
 ### 测试
 
-仓内测试为 [test_attn_epilogue_dsl.py](tests/pytest/test_attn_epilogue_dsl.py)：6 个 NPU 精度用例覆盖三种 NG 和 ND/NZ、尾块、NPUGraph 和一个 npugraph_ex 回归，另有 2 个 Meta 用例。不包含性能采集、大 T 扫描、外部 `cann_ops_*` 依赖或全量编译任务，不修改公共 CI 配置。
+仓内测试为 [test_attn_epilogue_dsl.py](tests/pytest/test_attn_epilogue_dsl.py)：12 个 NPU 精度用例覆盖三种 NG 和 ND/NZ、小尾块、大 T（T=257~6953）下的 MM2 M 尾块、NPUGraph 和一个 npugraph_ex 回归；另有 host 侧的输出行 pad 检查（MM2 Fixpipe 整 tile 写出不越界，含 tiling 扫描）和 2 个 Meta 用例。不包含性能采集、大 T 精度扫描、外部 `cann_ops_*` 依赖或全量编译任务，不修改公共 CI 配置。
 
 ```bash
 # 使用仓库公共 marker 选择 CPU / NPU 阶段。
