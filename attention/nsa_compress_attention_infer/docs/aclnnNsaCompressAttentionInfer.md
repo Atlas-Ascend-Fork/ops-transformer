@@ -295,7 +295,7 @@ aclnnStatus aclnnNsaCompressAttentionInfer(
     <tr>
       <td>layoutOptional</td>
       <td>输入</td>
-      <td>输入query、key、value的数据排布格式。</td>
+      <td>指定query的数据排布格式，支持TND（三维）和BSND（四维）。key和value均使用参数表所列的三维paged KV cache形状，不随query的布局变为四维。</td>
       <td>当前支持取值“TND”和“BSND”。</td>
       <td>STRING</td>
       <td>-</td>
