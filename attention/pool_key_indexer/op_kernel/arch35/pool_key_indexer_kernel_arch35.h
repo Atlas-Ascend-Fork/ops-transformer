@@ -149,7 +149,6 @@ protected:
     // ================================Split Core================================
     __aicore__ inline void SplitCore(uint32_t curCoreIdx, uint32_t& coreNum, PkiCommon::SplitCoreInfo& info);
     __aicore__ inline uint32_t GetTotalBaseBlockNum();
-    __aicore__ inline bool HasBlockGradient();
     __aicore__ inline uint32_t GetS2BaseBlockNumOnMask(uint32_t s1gIdx, uint32_t actS1Size, uint32_t actS2SizeOrig);
     // ================================Process functions================================
     __aicore__ inline void ProcessMain();
@@ -169,6 +168,7 @@ protected:
                                                bool appendTail = false);
     // S2 跨核切分启用判定((bN2,gS1) 并行单元静态上界 < 核对数)
     __aicore__ inline uint32_t CalcS1ParallelUnitUpperBound();
+    __aicore__ inline void RefineLDBenefitGate();
 
 protected:
     // isLD 核(跨核段段首)暂存的段末块信息——ProcessTopK 消费的
@@ -299,6 +299,46 @@ __aicore__ inline uint32_t PoolKeyIndexerKernel<LIT>::CalcS1ParallelUnitUpperBou
     }
 }
 
+// LD 收益精判: 零池批次关 LD; 开墙(含 chunk 固定开销) < 关墙 ×10/9 才开启
+template <typename LIT>
+__aicore__ inline void PoolKeyIndexerKernel<LIT>::RefineLDBenefitGate()
+{
+    if (!constInfo.isLDOpen) {
+        return; // 静态候选未过(并行单元充足 / over2K), 维持关闭
+    }
+    const uint64_t coreNum = static_cast<uint64_t>(usedCoreNum);
+    if (coreNum == 0ULL) {
+        constInfo.isLDOpen = false;
+        return;
+    }
+    uint64_t uClosed = 0;
+    uint64_t uOpen = 0;
+    uint64_t pClosed = 0;
+    uint64_t pOpen = 0;
+    uint32_t zeroPoolBatches = 0;
+    for (uint32_t bIdx = 0; bIdx < constInfo.batchSize; bIdx++) {
+        uint32_t actS1Size;
+        uint32_t actS2Size;
+        uint32_t actS2SizeOrig;
+        GetS1S2ActualSeqLen(bIdx, actS1Size, actS2Size, actS2SizeOrig);
+        uint32_t gS1Num = CeilDiv(actS1Size * constInfo.gSize, constInfo.mBaseSize);
+        uint32_t rowsPerG = CeilDiv(actS1Size, gS1Num);
+        uint32_t chunks = CeilDiv(actS2Size, constInfo.s2BaseSize);
+        if (actS2Size == 0U) {
+            zeroPoolBatches++;
+        }
+        uClosed += static_cast<uint64_t>(gS1Num) * constInfo.kHeadNum;
+        uOpen += static_cast<uint64_t>(gS1Num) * chunks * constInfo.kHeadNum;
+        pClosed = Max(pClosed, static_cast<uint64_t>(rowsPerG) * actS2Size);
+        pOpen = Max(pOpen, static_cast<uint64_t>(rowsPerG) * Min(constInfo.s2BaseSize, actS2Size));
+    }
+    constexpr uint64_t LD_CHUNK_OVERHEAD_POOL_ROWS = 20000ULL; // 每 chunk 固定开销(pool-row 当量)
+    const uint64_t uOpenRounds = (uOpen + coreNum - 1ULL) / coreNum;
+    const uint64_t uClosedRounds = (uClosed + coreNum - 1ULL) / coreNum;
+    constInfo.isLDOpen = (zeroPoolBatches == 0U) && (pOpen > 0ULL) &&
+                         (uOpenRounds * (pOpen + LD_CHUNK_OVERHEAD_POOL_ROWS) * 9ULL < uClosedRounds * pClosed * 10ULL);
+}
+
 template <typename LIT>
 __aicore__ inline void PoolKeyIndexerKernel<LIT>::InitBuffers()
 {
@@ -372,34 +412,12 @@ __aicore__ inline uint32_t PoolKeyIndexerKernel<LIT>::GetS2BaseBlockNumOnMask(ui
     return (validS2Len + constInfo.s2BaseSize - 1) / constInfo.s2BaseSize;
 }
 
-// E7: 仅当 mask 场景下各组 valid S2 块数存在梯度(首组 != 末组)时, 加权分核才有
-// 收益; 均匀场景(非 mask / 块数相同)回退原始按组计数, 避免纯记账开销
-template <typename LIT>
-__aicore__ inline bool PoolKeyIndexerKernel<LIT>::HasBlockGradient()
-{
-    if (!constInfo.attenMaskFlag || constInfo.isLDOpen) {
-        return false;
-    }
-    uint32_t actS1Size, actS2Size, actS2SizeOrig;
-    for (uint32_t bIdx = 0; bIdx < constInfo.batchSize; bIdx++) {
-        GetS1S2ActualSeqLen(bIdx, actS1Size, actS2Size, actS2SizeOrig);
-        uint32_t s1GBaseNum = CeilDiv(actS1Size, constInfo.s1BaseSize);
-        if (s1GBaseNum > 1 && actS2Size > 0 &&
-            GetS2BaseBlockNumOnMask(0, actS1Size, actS2SizeOrig) !=
-                GetS2BaseBlockNumOnMask(s1GBaseNum - 1, actS1Size, actS2SizeOrig)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 template <typename LIT>
 __aicore__ inline uint32_t PoolKeyIndexerKernel<LIT>::GetTotalBaseBlockNum()
 {
     uint32_t totalBlockNum = 0;
     uint32_t actS1Size, actS2Size, actS2SizeOrig;
     uint32_t s1GBaseNum, s2BaseNum;
-    const bool weighted = HasBlockGradient(); // E7: 梯度检测提升到循环外(仅一次)
     for (uint32_t bIdx = 0; bIdx < constInfo.batchSize; bIdx++) {
         GetS1S2ActualSeqLen(bIdx, actS1Size, actS2Size, actS2SizeOrig);
         s1GBaseNum = CeilDiv(actS1Size, constInfo.s1BaseSize);
@@ -409,9 +427,8 @@ __aicore__ inline uint32_t PoolKeyIndexerKernel<LIT>::GetTotalBaseBlockNum()
             continue;
         }
         for (uint32_t s1gIdx = 0; s1gIdx < s1GBaseNum; s1gIdx++) {
-            // E7: 计数单位从"1组"改为"组内 valid S2 128块数"(仅梯度场景启用; isLDOpen=false
-            // 时组仍原子归一核), 消除 mask_mode=3 下晚 s1 组工作量递增造成的长尾
-            s2BaseNum = (constInfo.isLDOpen || weighted) ?
+            // LD 场景按组内 valid S2 块数记账, 其余场景按"1 组 1 块"均分
+            s2BaseNum = constInfo.isLDOpen ?
                             (actS2Size > 0 ? GetS2BaseBlockNumOnMask(s1gIdx, actS1Size, actS2SizeOrig) : 0U) :
                             (actS2Size > 0 ? 1U : 0U);
             totalBlockNum += s2BaseNum * constInfo.kHeadNum;
@@ -426,7 +443,6 @@ __aicore__ void inline PoolKeyIndexerKernel<LIT>::SplitCore(uint32_t curCoreIdx,
                                                             PkiCommon::SplitCoreInfo& info)
 {
     uint32_t totalBlockNum = GetTotalBaseBlockNum();
-    const bool weighted = HasBlockGradient(); // E7: 与 GetTotalBaseBlockNum 同判, 仅算一次
     uint32_t minBlockPerCore = totalBlockNum / coreNum;
     uint32_t deal1MoreBlockCoreNum = totalBlockNum % coreNum;
     uint32_t coreIdx = 0;
@@ -437,8 +453,7 @@ __aicore__ void inline PoolKeyIndexerKernel<LIT>::SplitCore(uint32_t curCoreIdx,
         coreNum = 1U;
         deal1MoreBlockCoreNum = 1U;
     }
-    // E7: 加权记账下边界可少量超配; 末核不设上限, 吃掉全部剩余组(防止尾部组
-    // 落入幻影核导致输出缺失)
+    // 末核不设上限, 吃掉全部剩余组(防止尾部组落入幻影核导致输出缺失)
     uint32_t coreDealBlockCnt = (coreIdx >= coreNum - 1) ?
                                     totalBlockNum :
                                     (coreIdx < deal1MoreBlockCoreNum ? minBlockPerCore + 1 : minBlockPerCore);
@@ -453,7 +468,7 @@ __aicore__ void inline PoolKeyIndexerKernel<LIT>::SplitCore(uint32_t curCoreIdx,
     bool findLastCoreEnd = true;
     uint32_t actS1Size, actS2Size, actS2SizeOrig;
     uint32_t s1GBaseNum, s2BaseNum, s2Loop;
-    // E7: 记录最后一个非空组坐标, 供末核在边界永不触发时(吃满剩余)补全终点
+    // 记录最后一个非空组坐标, 供末核在边界永不触发时(吃满剩余)补全终点
     uint32_t lastBn2 = 0, lastGS1 = 0, lastS2End = 0;
     bool hasLastGroup = false;
     for (uint32_t bN2Idx = 0; bN2Idx < constInfo.batchSize * constInfo.kHeadNum; bN2Idx++) {
@@ -495,11 +510,9 @@ __aicore__ void inline PoolKeyIndexerKernel<LIT>::SplitCore(uint32_t curCoreIdx,
                     info.s2Start = s2Idx;
                     findLastCoreEnd = false;
                 }
-                // E7: 组原子归一核(isLDOpen=false 时 s2Loop=1), 梯度场景分核记账按
-                // 组内 valid S2 块数(s2BaseNum)计权, 与 GetTotalBaseBlockNum 一致
-                uint32_t s2RemainBaseNum = (constInfo.isLDOpen || weighted) ?
-                                               (constInfo.isLDOpen ? (s2Loop - s2Idx) : s2BaseNum) :
-                                               (s2Loop - s2Idx);
+                // 组内剩余块数记账(非 LD 场景 s2Loop=1 组原子归核), 与
+                // GetTotalBaseBlockNum 一致
+                uint32_t s2RemainBaseNum = s2Loop - s2Idx;
                 if (lastGS1RemainBlockCnt + s2RemainBaseNum >= coreDealBlockCnt) {
                     info.bN2End = bN2Idx;
                     info.gS1End = gS1Idx;
@@ -533,14 +546,8 @@ __aicore__ void inline PoolKeyIndexerKernel<LIT>::SplitCore(uint32_t curCoreIdx,
             }
         }
     }
-    // E7: 末核吃满剩余但边界从未触发 -> 终点补全为最后一个非空组。
-    // 加权记账缺陷修复: 组原子归核使边界触发可超配(crossing 组整权重计入当前核),
-    // 尾部剩余组权重不足以触发中间核边界时, 该核 start 已记录但 end 保持结构体
-    // 初始 0 -> 区间倒置(bN2Start > bN2End)零迭代, 尾部组(末 batch)无人处理输出
-    // (缺陷场景复现: B=53/S1=8/513 池/28 核下 batch52 整批丢失; B=3/S1=223/696 池/
-    // topk=8192 下末 batch 尾部 6 组丢失)。终点补全放宽到任意"已找到 start 且
-    // 边界未触发"的核: 均匀/LD 记账无超配(块粒度累计恰触配额), 中间核边界必
-    // 触发, 该分支不改变其行为; 仅加权场景由此核兜底全部剩余组(等价末核语义)。
+    // 末核吃满剩余但边界从未触发 -> 终点补全为最后一个非空组, 防止尾部组
+    // 区间倒置(start 已记录而 end 保持初始值)零迭代导致输出缺失。
     if (totalBlockNum == 0U && splitCoreInfo.isCoreEnable) {
         // 0 池兜底: 区间覆盖全部 (bN2) 组, 由 ProcessMain 的 curActSeqLenIsZero
         // 路径逐批清理并追加尾 token
@@ -645,6 +652,8 @@ __aicore__ inline void PoolKeyIndexerKernel<LIT>::Init(
         poolTailKGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t*>(poolTailK), constInfo.batchSize);
         hasPoolTailK_ = true;
     }
+
+    RefineLDBenefitGate();
 
     // 获取分核信息
     SplitCore(aiCoreIdx, usedCoreNum, splitCoreInfo);
@@ -979,6 +988,11 @@ __aicore__ inline void PoolKeyIndexerKernel<LIT>::ProcessMain()
         matmulService.FreeEventID();
         CrossCoreWaitFlag<PkiCommon::ConstInfo::PKI_SYNC_MODE4, PIPE_FIX>(PkiCommon::ConstInfo::CROSS_VC_EVENT + 0);
         CrossCoreWaitFlag<PkiCommon::ConstInfo::PKI_SYNC_MODE4, PIPE_FIX>(PkiCommon::ConstInfo::CROSS_VC_EVENT + 1);
+        // 补齐 AIV1 槽对称消费
+        CrossCoreWaitFlag<PkiCommon::ConstInfo::PKI_SYNC_MODE4, PIPE_FIX>(PkiCommon::ConstInfo::CROSS_VC_EVENT +
+                                                                          PkiCommon::ConstInfo::AIV0_AIV1_OFFSET + 0);
+        CrossCoreWaitFlag<PkiCommon::ConstInfo::PKI_SYNC_MODE4, PIPE_FIX>(PkiCommon::ConstInfo::CROSS_VC_EVENT +
+                                                                          PkiCommon::ConstInfo::AIV0_AIV1_OFFSET + 1);
     }
 }
 

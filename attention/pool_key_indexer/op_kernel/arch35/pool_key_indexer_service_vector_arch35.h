@@ -158,19 +158,22 @@ private:
         SetFlag<HardEvent::S_MTE3>(eventID);
         WaitFlag<HardEvent::S_MTE3>(eventID);
     }
-    // LD 段搬运中转的跨搬运流水同步(MTE2 读 GM→UB 与 MTE3 写
-    // UB→GM 为不同 pipe, 无隐式有序性, 须显式硬同步)
-    __aicore__ inline void Mte2ToMte3Sync()
+    // LD 搬运同步专用事件 id: 各调用点独占取号, 不与 ProcessTopK 入口的动态取号
+    // 冲突, 保证同(HardEvent, id) 的 Set/Wait 严格交替。
+    static constexpr uint32_t LD_SAVELD_M2M3_EVENT = EVENT_ID0; // M2M3 池无其他占用者
+    static constexpr uint32_t LD_SAVELD_M3M2_EVENT = EVENT_ID1; // M3M2 池避开 TopK 入口的 id0
+    static constexpr uint32_t LD_CPSEG_M2M3_EVENT = EVENT_ID1;  // 调用时序可与 SaveLdTail 交叠, 不共用其 id
+    static constexpr uint32_t LD_CPSEG_M3M2_EVENT = EVENT_ID2;  // 同上
+
+    __aicore__ inline void Mte2ToMte3Sync(uint32_t evtId)
     {
-        event_t eventID = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_MTE3));
-        SetFlag<HardEvent::MTE2_MTE3>(eventID);
-        WaitFlag<HardEvent::MTE2_MTE3>(eventID);
+        SetFlag<HardEvent::MTE2_MTE3>(evtId);
+        WaitFlag<HardEvent::MTE2_MTE3>(evtId);
     }
-    __aicore__ inline void Mte3ToMte2Sync()
+    __aicore__ inline void Mte3ToMte2Sync(uint32_t evtId)
     {
-        event_t eventID = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_MTE2));
-        SetFlag<HardEvent::MTE3_MTE2>(eventID);
-        WaitFlag<HardEvent::MTE3_MTE2>(eventID);
+        SetFlag<HardEvent::MTE3_MTE2>(evtId);
+        WaitFlag<HardEvent::MTE3_MTE2>(evtId);
     }
 
 protected:
@@ -251,6 +254,14 @@ private:
 
     TBuf<TPosition::VECCALC> expandOutBuf_;
     LocalTensor<int32_t> expandOutLocal_;
+    // 零池批次行模板缓存: 同批(同 tailFirstTok/tailVisible)零池输出行逐行相同, 按批
+    // 构建一次整行模板后每行单次 DataCopyPad 直出(替代逐行标量尾写 + VToS/SToMTE3
+    // 双硬同步, 零池场景相对 9.2.0 的劣化主因); 模板驻留专用缓冲, 正常路径不经本
+    // 路径无失效需求
+    TBuf<TPosition::VECCALC> rowTplBuf_;
+    LocalTensor<int32_t> rowTplLocal_;
+    int32_t tailCachedFirstTok_ = -1;
+    int32_t tailCachedVisible_ = -1;
     TBuf<TPosition::VECCALC> workBuf_;
     LocalTensor<int32_t> workLocal_;
 
@@ -346,6 +357,8 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::InitBuffers(TPipe* pipe
         uint32_t expandOutLen = PkiCommon::Align(static_cast<uint64_t>(outputLen_ + 64), (uint64_t)8);
         pipe->InitBuffer(expandOutBuf_, expandOutLen * sizeof(uint32_t));
         expandOutLocal_ = expandOutBuf_.Get<int32_t>();
+        pipe->InitBuffer(rowTplBuf_, expandOutLen * sizeof(int32_t));
+        rowTplLocal_ = rowTplBuf_.Get<int32_t>();
         // workLocal_ 布局(段起始均 256B 对齐): [0,64)=r/ps 与 [64,128)=r%ps 为
         // pow2 ps gather 模板, [128,128+ps) 为非 pow2 ps 的 offsetTpl 回退模板
         uint32_t workSize = 128 + PkiCommon::Align(static_cast<uint64_t>(poolSize_ + 64), (uint64_t)8);
@@ -494,9 +507,9 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::SaveLdTail(uint32_t s2L
         for (int64_t r = 0; r < curAivS1ProcNum; r++) {
             uint64_t segOffset = halfBase + static_cast<uint64_t>(r) * kSeqSizeAlign + colLo + colDone;
             AscendC::DataCopyPad(ldStageLocal_, scoreGm[segOffset], copyInParams, padParams);
-            Mte2ToMte3Sync();
+            Mte2ToMte3Sync(LD_SAVELD_M2M3_EVENT);
             AscendC::DataCopyPad(ldTailGm_[tailBase + segOffset], ldStageLocal_, copyOutParams);
-            Mte3ToMte2Sync();
+            Mte3ToMte2Sync(LD_SAVELD_M3M2_EVENT);
         }
     }
 }
@@ -619,18 +632,39 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::CleanInvalidOutput(int6
     WaitFlag<HardEvent::MTE3_V>(TOPK_MTE3_V_EVENT);
     if (poolSize_ > 1) {
         Duplicate(expandOutLocal_, constInfo_.INVALID_IDX, PkiCommon::Align(outputLen_, (uint32_t)8));
-        if (tailVisible > 0) {
-            // V→S: 尾写入需在 -1 铺满落地后(与 ExpandAndAppendIndices 尾块同款次序)
-            VToSSync();
-            for (int32_t t = 0; t < tailVisible; t++) {
-                expandOutLocal_.SetValue(tailPos + t, tailFirstTok + t);
+        if (tailFirstTok != tailCachedFirstTok_ || tailVisible != tailCachedVisible_) {
+            // 零池行模板按 (tailFirstTok, tailVisible) 每批构建一次, 每行单次
+            // DataCopyPad 直出; 模板语义与逐行标量版一致: 全行 -1 预填, 尾段写
+            // 连续 token 索引, 负槽(首 -tailFirstTok 个)保持 -1。向量写仅用于
+            // off/count 均 8 对齐(掩码存储按 32B 块粒度, 尾块不足 8 会越过 count
+            // 覆写铺底), 否则回退标量循环并逐点夹断(每批一次, 不再逐行)
+            Duplicate(rowTplLocal_, constInfo_.INVALID_IDX, PkiCommon::Align(outputLen_, (uint32_t)8));
+            int32_t nNeg = tailFirstTok < 0 ? PkiCommon::Min(-tailFirstTok, tailVisible) : 0;
+            if (tailVisible > nNeg) {
+                uint32_t off = tailPos + static_cast<uint32_t>(nNeg);
+                uint32_t count = static_cast<uint32_t>(tailVisible - nNeg);
+                // V→S: 尾写入需在 -1 铺满落地后(与 ExpandAndAppendIndices 尾块同款次序)
+                VToSSync();
+                if (off % 8 == 0 && count % 8 == 0) {
+                    PipeBarrier<PIPE_V>();
+                    AscendC::CreateVecIndex(rowTplLocal_[off], tailFirstTok + nNeg, count);
+                    PipeBarrier<PIPE_V>();
+                } else {
+                    for (int32_t t = nNeg; t < tailVisible; t++) {
+                        int32_t v = tailFirstTok + t;
+                        rowTplLocal_.SetValue(tailPos + static_cast<uint32_t>(t),
+                                              v < constInfo_.INVALID_IDX ? constInfo_.INVALID_IDX : v);
+                    }
+                }
+                // SCALAR(SetValue) 写 UB 后由 MTE3(DataCopyPad) 读出, 需硬同步
+                SToMTE3Sync();
             }
-            // SCALAR(SetValue) 写 UB 后由 MTE3(DataCopyPad) 读出, 需硬同步
-            SToMTE3Sync();
+            tailCachedFirstTok_ = tailFirstTok;
+            tailCachedVisible_ = tailVisible;
         }
         SetFlag<HardEvent::V_MTE3>(TOPK_V_MTE3_EVENT);
         WaitFlag<HardEvent::V_MTE3>(TOPK_V_MTE3_EVENT);
-        AscendC::DataCopyPad(indiceOutGm[invalidS1Offset], expandOutLocal_, copyOutParams);
+        AscendC::DataCopyPad(indiceOutGm[invalidS1Offset], rowTplLocal_, copyOutParams);
     } else {
         Duplicate(indicesOutLocal_.ReinterpretCast<int32_t>(), constInfo_.INVALID_IDX, topkCount_);
         SetFlag<HardEvent::V_MTE3>(TOPK_V_MTE3_EVENT);
@@ -733,10 +767,26 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ExpandAndAppendIndices(
         if (visibleTailK > 0) {
             // V→S: -1 向量填充先落地, 再标量精确写尾 token(不可对齐写, 防越出尾区容量)
             VToSSync();
-            for (int32_t t = 0; t < visibleTailK; t++) {
-                tokenIndices.SetValue(tailPos + t, L_orig - poolTailK + t);
+            // L_orig < poolTailK 边界: 首 -firstTok 个槽值为负(无效索引)保持铺底 -1。
+            // 向量写仅用于 off/count 均 8 对齐(尾块不足 8 会越过 count 覆写铺底),
+            // 否则回退标量循环
+            int32_t firstTok = L_orig - poolTailK;
+            int32_t nNeg = firstTok < 0 ? PkiCommon::Min(-firstTok, visibleTailK) : 0;
+            if (visibleTailK > nNeg) {
+                uint32_t off = tailPos + static_cast<uint32_t>(nNeg);
+                uint32_t count = static_cast<uint32_t>(visibleTailK - nNeg);
+                if (off % 8 == 0 && count % 8 == 0) {
+                    PipeBarrier<PIPE_V>();
+                    AscendC::CreateVecIndex(tokenIndices[off], firstTok + nNeg, count);
+                    PipeBarrier<PIPE_V>();
+                } else {
+                    for (int32_t t = nNeg; t < visibleTailK; t++) {
+                        int32_t v = firstTok + t;
+                        tokenIndices.SetValue(tailPos + static_cast<uint32_t>(t),
+                                              v < constInfo_.INVALID_IDX ? constInfo_.INVALID_IDX : v);
+                    }
+                }
             }
-            // SCALAR(SetValue) 写 UB 后由 MTE3(DataCopyPad) 读出, 需硬同步
             SToMTE3Sync();
         }
         return;
@@ -757,11 +807,25 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ExpandAndAppendIndices(
                 }
             }
         }
-        // 紧凑布局: tail 紧跟有效展开(标量写无对齐约束), 其余保持铺底 -1
-        for (int32_t t = 0; t < visibleTailK; t++) {
-            tokenIndices.SetValue(tailPos + static_cast<uint32_t>(t), L_orig - poolTailK + t);
+        // 紧凑布局: tail 紧跟有效展开; 负值槽保持铺底 -1。ps%8!=0 时 tailPos
+        // 非 8 对齐, 向量写跨 32B 边界, 回退标量循环
+        int32_t firstTokNZ = L_orig - poolTailK;
+        int32_t nNegNZ = firstTokNZ < 0 ? PkiCommon::Min(-firstTokNZ, visibleTailK) : 0;
+        if (visibleTailK > nNegNZ) {
+            uint32_t offNZ = tailPos + static_cast<uint32_t>(nNegNZ);
+            uint32_t countNZ = static_cast<uint32_t>(visibleTailK - nNegNZ);
+            if (offNZ % 8 == 0 && countNZ % 8 == 0) {
+                PipeBarrier<PIPE_V>();
+                AscendC::CreateVecIndex(tokenIndices[offNZ], firstTokNZ + nNegNZ, countNZ);
+                PipeBarrier<PIPE_V>();
+            } else {
+                for (int32_t t = nNegNZ; t < visibleTailK; t++) {
+                    int32_t v = firstTokNZ + t;
+                    tokenIndices.SetValue(tailPos + static_cast<uint32_t>(t),
+                                          v < constInfo_.INVALID_IDX ? constInfo_.INVALID_IDX : v);
+                }
+            }
         }
-        // SCALAR(SetValue) 写 UB 后由 MTE3(DataCopyPad) 读出, 需硬同步
         SToMTE3Sync();
         return;
     }
@@ -797,8 +861,24 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ExpandAndAppendIndices(
         Duplicate<int32_t>(tokenIndices[tailPos], -1, PkiCommon::Align(totalOut - tailPos, (uint32_t)8));
         // V→S: -1 向量填充必须先于标量 SetValue 落地
         VToSSync();
-        for (int32_t t = 0; t < visibleTailK; t++) {
-            tokenIndices.SetValue(tailPos + t, L_orig - poolTailK + t);
+        // 尾 token 连续序列向量化; 负槽保持铺底 -1。tailPos 为 ps 倍数且 ps%8==0
+        // 恒 8 对齐, 对齐性取决于 nNegZ 与 count; 任一非 8 对齐时回退标量循环
+        int32_t firstTokZ = L_orig - poolTailK;
+        int32_t nNegZ = firstTokZ < 0 ? PkiCommon::Min(-firstTokZ, visibleTailK) : 0;
+        if (visibleTailK > nNegZ) {
+            uint32_t countZ = static_cast<uint32_t>(visibleTailK - nNegZ);
+            if (nNegZ % 8 == 0 && countZ % 8 == 0) {
+                PipeBarrier<PIPE_V>();
+                AscendC::CreateVecIndex(tokenIndices[tailPos + static_cast<uint32_t>(nNegZ)].ReinterpretCast<int32_t>(),
+                                        firstTokZ + nNegZ, countZ);
+                PipeBarrier<PIPE_V>();
+            } else {
+                for (int32_t t = nNegZ; t < visibleTailK; t++) {
+                    int32_t v = firstTokZ + t;
+                    tokenIndices.SetValue(tailPos + static_cast<uint32_t>(t),
+                                          v < constInfo_.INVALID_IDX ? constInfo_.INVALID_IDX : v);
+                }
+            }
         }
         // SCALAR(SetValue) 写 UB 后由 MTE3(DataCopyPad) 读出, 需硬同步
         SToMTE3Sync();
@@ -1321,9 +1401,9 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::CopyScoreSegFromCore(ui
         for (int64_t r = 0; r < curAivS1ProcNum; r++) {
             uint64_t segOffset = halfBase + static_cast<uint64_t>(r) * kSeqSizeAlign + colLo + colDone;
             AscendC::DataCopyPad(ldStageLocal_, followerGm[segOffset], copyInParams, padParams);
-            Mte2ToMte3Sync(); // staging(MTE2 写)对 MTE3 读可见
+            Mte2ToMte3Sync(LD_CPSEG_M2M3_EVENT); // staging(MTE2 写)对 MTE3 读可见
             AscendC::DataCopyPad(scoreGm[segOffset], ldStageLocal_, copyOutParams);
-            Mte3ToMte2Sync(); // staging 可被下一行/下一 chunk 的 MTE2 覆写
+            Mte3ToMte2Sync(LD_CPSEG_M3M2_EVENT); // staging 可被下一行/下一 chunk 的 MTE2 覆写
         }
     }
 }

@@ -140,6 +140,9 @@ constexpr uint32_t BT_BATCH_ELEMS = 16;
 constexpr uint32_t EVENTID_V_TO_MTE2_PING = 0;
 constexpr uint32_t EVENTID_V_TO_MTE2_PONG = 1;
 constexpr uint32_t EVENTID_V_TO_MTE2_TMPUB = 2;
+// WROW/KSCALE 专用事件 id(静态分配, 禁止动态取号或占用跨核握手别名 id)
+constexpr uint32_t EVENTID_V_TO_MTE2_WROW = 3;
+constexpr uint32_t EVENTID_V_TO_MTE2_KSCALE = 6;
 
 // 主模板：Q_T必选，W_T可选（默认void），无论W_T传什么，默认weightsType=Q_T
 template <typename Q_T, typename W_T = void>
@@ -963,12 +966,13 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::GetKeyScaleHalf(const P
                 btCopyParams.dstStride = 0;
                 btCopyParams.rsv = 0;
                 AscendC::DataCopyPadExtParams<int32_t> btPadParams{false, 0, 0, 0};
+                // S→MTE2 边: 保证跨调用复用的 btTabUb_ 对本次拷入可见
+                SetWaitFlag<HardEvent::S_MTE2>(HardEvent::S_MTE2);
                 // 重要约束: 本行起 blockTableGm 同时存在 DMA 读(已打 tag 的
                 // address_)与标量读(oriAddress_, 截断分支/回退路径)两条路 ⇒ 任何
                 // 对其施加的 SetL2CacheHint 都会让两条路访问不同地址语义(静默错值)。
                 AscendC::DataCopyPad(btTabUb_, blockTableGm[btStart], btCopyParams, btPadParams);
                 SetWaitFlag<HardEvent::MTE2_S>(HardEvent::MTE2_S); // 批量拷贝落地后才能 S 读 UB(MTE2→S)
-                SetWaitFlag<HardEvent::S_MTE2>(HardEvent::S_MTE2); // 环前保留 1 次排干(16→1, 保守档)
                 for (int32_t i = 0; i < getLoopNum; i++) {
                     if (i == getLoopNum - 1) {
                         copyInParams.blockLen = (getLen - i * kCacheBlockSize_) * sizeof(half);
@@ -1012,6 +1016,15 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::AllocEventID()
     SetFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_PING);
     SetFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_PONG);
     SetFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_TMPUB);
+    // WROW 初始预置位
+    if (wRowCopyOn_) {
+        SetFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_WROW);
+    }
+#if PKI_KDESCALE_HOIST
+    if constexpr (LIT::isInt8) {
+        SetFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_KSCALE);
+    }
+#endif
 }
 
 template <typename LIT>
@@ -1020,6 +1033,15 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::FreeEventID()
     WaitFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_PING);
     WaitFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_PONG);
     WaitFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_TMPUB);
+    // 排干 WROW
+    if (wRowCopyOn_) {
+        WaitFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_WROW);
+    }
+#if PKI_KDESCALE_HOIST
+    if constexpr (LIT::isInt8) {
+        WaitFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_KSCALE);
+    }
+#endif
 }
 
 #if PKI_EXPAND_VEC
@@ -1198,8 +1220,12 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ExpandAndAppendIndices(
         if (tDone == 0 && visibleTailK > 0) {
             // tail token 固定在区首(tailPos == tailStart)
             VToSSync(); // -1 填充先落地, 防迟到 V 写覆盖标量写
-            for (int32_t t = 0; t < visibleTailK; t++) {
-                tailTok.SetValue(t, L_orig - poolTailK + t);
+            // L_orig < poolTailK: 负槽保持铺底 -1, 仅非负段写入;
+            // 尾 token 连续序列向量化替代标量循环
+            int32_t firstTok = L_orig - poolTailK;
+            int32_t nNeg = firstTok < 0 ? PkiCommon::Min(-firstTok, visibleTailK) : 0;
+            if (visibleTailK > nNeg) {
+                AscendC::CreateVecIndex(tailTok[nNeg], firstTok + nNeg, visibleTailK - nNeg);
             }
             SToMTE3Sync();
         }
@@ -1257,8 +1283,13 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::CleanInvalidOutput(int6
                 uint32_t hi = PkiCommon::Min(segDone + segLen, tailPos + static_cast<uint32_t>(tailVisible));
                 if (lo < hi) {
                     VToSSync(); // Duplicate 的 -1 铺底落地后, 标量写才可见
+                    // L_orig < poolTailK 边界: 槽值 tailFirstTok+(p-tailPos)
+                    // 为负的槽是无效索引, 无效槽恒 -1 —— 负值槽保持铺底 -1
                     for (uint32_t p = lo; p < hi; p++) {
-                        segBuf.SetValue(p - segDone, tailFirstTok + static_cast<int32_t>(p - tailPos));
+                        int32_t tok = tailFirstTok + static_cast<int32_t>(p - tailPos);
+                        if (tok >= 0) {
+                            segBuf.SetValue(p - segDone, tok);
+                        }
                     }
                     SToMTE3Sync(); // UB 标量写落地后, MTE3 才能读出
                 }
@@ -1339,9 +1370,12 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ProcessVec(const PkiCom
     // 的两条 DataCopyPad 共用 weights_gmoffset), 故复用同一 cpW 参数一次整块搬入
     // qScaleRowBuf_(布局/行距与 weightsRowBuf_ 同构 ⇒ 消费侧同一 preOff 寻址)。
     // 同步语义与 weights 完全一致: 同一 MTE2 队列按序入队, 到达性同由迭代 0 的
-    // SetFlag/WaitFlag<MTE2_V>(pingpong) 覆盖, WAR 同由块首 PipeBarrier<PIPE_V> 覆盖
+    // SetFlag/WaitFlag<MTE2_V>(pingpong) 覆盖, WAR 由预取前 SetWaitFlag<V_MTE2>
+    // 显式排干保证(块首 PipeBarrier 只排干 V 队列, 不约束 MTE2)
     // (预取区在本块内全程只读 —— wq 落 wqRowBuf_ 独立副本, 不回写预取区)。
     if (wRowCopyOn_) {
+        // 预取 WAR: Wait 消费上块行环尾 Set
+        WaitFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_WROW);
         uint32_t wRowBytes = PkiCommon::Align(static_cast<uint64_t>(gSize_) * sizeof(W_T), (uint64_t)32);
         uint32_t wRowNum = static_cast<uint32_t>(cuS1ProcNumPerAiv);
         if ((gSize_ * sizeof(W_T)) % 32 == 0) {
@@ -1422,7 +1456,7 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ProcessVec(const PkiCom
     //      重新求值, 结构上不可能跨 base block 复用);
     //   ④ SetWaitFlag<MTE2_V> 保持无 id 全排干语义不变(本改动不削同步)。
     // 提升点位于块首 PipeBarrier<PIPE_V> 之后 ⇒ 上一块行内 Mul 对 kScaleFp32Ub 的
-    // 读已完成(WAR 安全); int8Tail(tmpUb_ 尾部专属区)与行循环的 dbTmpUb 双缓冲区
+    // kScale 提升区 WAR 由拷入前 SetWaitFlag<V_MTE2> 保证
     // [0, (groupInner*s2Base+s2Base)*2) 不重叠 ⇒ 跨行常驻安全, UB 零追加。
     bool kScaleHoisted = false;
     if constexpr (LIT::isInt8) {
@@ -1435,6 +1469,10 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ProcessVec(const PkiCom
             int32_t cuS2LenMax =
                 cuBaseS2Idx + s2BaseSize_ >= cuRealAcSeqLast ? cuRealAcSeqLast - cuBaseS2Idx : s2BaseSize_;
             if (cuS2LenMax > 0) {
+                // int8Tail 跨块复用: 上一块 Cast/Mul 对 kScale 区的 V 读与本次
+                // GetKeyScaleHalf 的 MTE2 写之间补事件边。协议: 上一块行环尾
+                // Set<KSCALE> → 此处 Wait 消费; 初始 set 由 AllocEventID 预置。
+                WaitFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_KSCALE);
                 LocalTensor<float> int8TailH = tmpUb_[(groupInner_ * s2BaseSize_ + s2BaseSize_) * 2];
                 LocalTensor<half> kScaleHalfUbH = int8TailH.template ReinterpretCast<half>();
                 LocalTensor<float> kScaleFp32UbH = int8TailH[s2BaseSize_ / 2];
@@ -1651,6 +1689,10 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ProcessVec(const PkiCom
                 PipeBarrier<PIPE_V>();
             }
 
+            // 溢出 -Inf 与哨兵(-Inf,-1)并列不可区分, 夹断使真实池恒大于哨兵
+            AscendC::Maxs(sortScoreUb, sortScoreUb, PkiServiceVec::NEG_FINITE_MAX, cuS2Len);
+            PipeBarrier<PIPE_V>();
+
             LocalTensor<float> tmpSortBuf = outQueue_.AllocTensor<float>();
             if (info.actS1Size > 4 || constInfo_.isSparseCountOver2K) {
                 // info.actS1Size > 4 则单个vector核内处理的 s1>2，缓存方案无法处理
@@ -1775,6 +1817,8 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ProcessVec(const PkiCom
                                            constInfo_.sparseCount, poolSize_, validS2Len, info.poolTailK,
                                            static_cast<int32_t>(info.actS2SizeOrig), static_cast<uint32_t>(cuS1Idx),
                                            info.actS1Size, expandPPOn_ && (info.actS1Size > 4));
+                    // 行间 WAR 补 S→V 边
+                    SetWaitFlag<HardEvent::S_V>(HardEvent::S_V);
                     SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
                 } else {
                     for (int64_t i = 0; i < copyNum; i++) {
@@ -1860,6 +1904,18 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ProcessVec(const PkiCom
             CleanInvalidOutput(info.indiceOutOffset + cuS1Idx * idxStride);
         }
     }
+    // 行环尾 arm(0 行块也须触发); KSCALE 仅在实际发生 hoist 时 arm, 与块首
+    // Wait 收支严格 1:1, 初始预置位 + 各次 arm 恰被块首 Wait 与 FreeEventID 消费
+    if (wRowCopyOn_) {
+        SetFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_WROW);
+    }
+#if PKI_KDESCALE_HOIST
+    if constexpr (LIT::isInt8) {
+        if (kScaleHoisted) {
+            SetFlag<HardEvent::V_MTE2>(EVENTID_V_TO_MTE2_KSCALE);
+        }
+    }
+#endif
 
     // BNSD场景无效S1 输出-1
     if (LAYOUT_T == PkiLayout::BSND) {
@@ -2123,6 +2179,8 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::ProcessLD()
                     PipeBarrier<PIPE_V>();
                     Muls(outValueUb, outValueUb, constInfo_.qkScale, static_cast<int32_t>(constInfo_.sparseCount));
                     PipeBarrier<PIPE_V>();
+                    // 补 V→MTE3: Muls 写在 V_MTE3 Set 之后
+                    SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
                 }
             }
             DataCopyPad(valueOutGm[valueOutOffsetLd], outValueUb,

@@ -23,6 +23,9 @@ using namespace AscendC;
 
 constexpr int32_t NEG_INF = 0xFF800000;
 constexpr int32_t INVALID_INDEX = -1;
+// 最小有限 float(-FLT_MAX)。填充槽哨兵分数为 -Inf, 合法分数溢出 -Inf 时与哨兵
+// 并列; 有效分数入排序前夹到该值, 真实池恒高于填充槽(夹断点见 service_vector_arch22.h)。
+constexpr float NEG_FINITE_MAX = -3.4028234663852886e+38F;
 constexpr uint8_t VEC_REPEAT_MAX = 255;
 constexpr uint8_t B32_VEC_ELM_NUM = 64;
 constexpr uint8_t B32_BLOCK_ALIGN_NUM = 8;
