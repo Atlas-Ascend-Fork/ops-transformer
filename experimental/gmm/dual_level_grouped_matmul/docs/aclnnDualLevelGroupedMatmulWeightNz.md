@@ -23,52 +23,64 @@
 
 ## 功能说明
 
-当前支持根据 `groupListOptional` 沿输入矩阵的行维度分组。每组输入与对应专家的 FRACTAL_NZ 权重相乘，跨 K 段累加后加入可选偏置。
+- 接口功能：本接口根据`groupListOptional`沿`x`的行维度分组。每组`x`与`weight`中对应专家的FRACTAL_NZ矩阵相乘，跨K段累加后加入可选的`biasOptional`。
 
-先用两侧 level1 缩放因子还原输入和权重，再计算每个 level0 K 段的部分和。
+- 计算公式
 
-$$
-P_{h,i,j} = \sum_{k \in G_h}
-  \left(X_{i,k} \cdot S^{X,1}_{i,k}\right)
-  \left(W_{e,k,j} \cdot S^{W,1}_{e,k,j}\right)
-$$
+  先分别用`perTokenScaleOptional`和`scaleOptional`还原`x`和`weight`，再计算每个level0 K段的部分和。
 
-将各段部分和乘以相应的 level0 缩放因子，以 FP32 累加后加入偏置，再转换为输出类型。
+  $$
+  P_{h,i,j} = \sum_{k \in G_h}
+    \left(X_{i,k} \cdot S^{X,1}_{i,k}\right)
+    \left(W_{e,k,j} \cdot S^{W,1}_{e,k,j}\right)
+  $$
 
-$$
-Y_{i,j} = \operatorname{Cast}_{\mathrm{RINT}}\left(
-  \sum_h P_{h,i,j} \cdot S^{X,0}_{i,h} \cdot S^{W,0}_{e,h,j} + B_{e,j}
-\right)
-$$
+  将各段部分和乘以`xLevel0Scale`和`weightLevel0Scale`中对应的值，以FP32累加后加入`biasOptional`，再转换为`out`的元素类型。
 
-$i$ 和 $j$ 分别索引输入行和输出列，$e$ 是该行对应的专家。$G_h$ 是第 $h$ 个 level0 分组的 K 范围，由 `level0GroupSize` 决定。$S^{X,1}_{i,k}$ 和 $S^{W,1}_{e,k,j}$ 分别取两侧覆盖位置 $k$ 的 level1 缩放因子，分组大小由 `level1GroupSize` 决定。输出公式中的 $S^{X,0}$ 和 $S^{W,0}$ 按 K 段索引。省略偏置时，$B_{e,j}$ 取 0。RINT 表示舍入到最近可表示值，等距时取偶数。
+  $$
+  Y_{i,j} = \operatorname{Cast}_{\mathrm{RINT}}\left(
+    \sum_h P_{h,i,j} \cdot S^{X,0}_{i,h} \cdot S^{W,0}_{e,h,j} + B_{e,j}
+  \right)
+  $$
+
+  $i$和$j$分别索引输入行和输出列，$e$是该行对应的专家。$G_h$是第$h$个level0分组的K范围，由`level0GroupSize`决定。$S^{X,1}_{i,k}$和$S^{W,1}_{e,k,j}$分别取`perTokenScaleOptional`和`scaleOptional`中覆盖位置$k$的值，分组大小由`level1GroupSize`决定。输出公式中的$S^{X,0}$和$S^{W,0}$分别取`xLevel0Scale`和`weightLevel0Scale`中对应K段的值。省略`biasOptional`时，$B_{e,j}$取0。RINT表示舍入到最近可表示值，等距时取偶数。
 
 ## 函数原型
 
-本接口采用[两段式调用](../../../../docs/zh/context/two_phase_api.md)。先调用 `aclnnDualLevelGroupedMatmulWeightNzGetWorkspaceSize` 获取工作空间大小和执行器，再调用 `aclnnDualLevelGroupedMatmulWeightNz` 执行计算。
+本接口采用[两段式调用](../../../../docs/zh/context/two_phase_api.md)。先调用`aclnnDualLevelGroupedMatmulWeightNzGetWorkspaceSize`获取工作空间大小和执行器，再调用`aclnnDualLevelGroupedMatmulWeightNz`执行计算。
 
-```c++
+```cpp
 aclnnStatus aclnnDualLevelGroupedMatmulWeightNzGetWorkspaceSize(
-    const aclTensorList *x, const aclTensorList *weight, const aclTensorList *biasOptional,
-    const aclTensorList *scaleOptional, const aclTensorList *perTokenScaleOptional,
-    const aclTensor *groupListOptional, const aclTensorList *xLevel0Scale,
-    const aclTensorList *weightLevel0Scale, int64_t level0GroupSize, int64_t level1GroupSize,
-    int64_t splitItem, int64_t groupType, int64_t groupListType,
-    aclIntArray *tuningConfigOptional, aclTensorList *out,
-    uint64_t *workspaceSize, aclOpExecutor **executor);
+    const aclTensorList *x,
+    const aclTensorList *weight,
+    const aclTensorList *biasOptional,
+    const aclTensorList *scaleOptional,
+    const aclTensorList *perTokenScaleOptional,
+    const aclTensor     *groupListOptional,
+    const aclTensorList *xLevel0Scale,
+    const aclTensorList *weightLevel0Scale,
+    int64_t             level0GroupSize,
+    int64_t             level1GroupSize,
+    int64_t             splitItem,
+    int64_t             groupType,
+    int64_t             groupListType,
+    aclIntArray         *tuningConfigOptional,
+    aclTensorList       *out,
+    uint64_t            *workspaceSize,
+    aclOpExecutor       **executor)
 ```
 
-```c++
+```cpp
 aclnnStatus aclnnDualLevelGroupedMatmulWeightNz(
     void          *workspace,
-    uint64_t       workspaceSize,
+    uint64_t      workspaceSize,
     aclOpExecutor *executor,
-    aclrtStream    stream);
+    aclrtStream   stream)
 ```
 
 ## aclnnDualLevelGroupedMatmulWeightNzGetWorkspaceSize
 
-  - **参数说明：**
+- **参数说明**
 
     <table style="table-layout: fixed; width: 1483px;">
     <colgroup>
@@ -97,88 +109,88 @@ aclnnStatus aclnnDualLevelGroupedMatmulWeightNz(
     <tr>
     <td>x（const aclTensorList *）</td>
     <td>输入</td>
-    <td>公式中的输入<code>x</code>。</td>
-    <td>TensorList 长度为 1，按 M 轴分组。</td>
+    <td>输入矩阵，对应公式中的<code>X</code>。</td>
+    <td>TensorList长度为1，按M轴分组。</td>
     <td>FLOAT4_E2M1</td>
     <td>ND</td>
     <td>(M, K)</td>
-    <td>不支持</td>
+    <td>×</td>
     </tr>
     <tr>
     <td>weight（const aclTensorList *）</td>
     <td>输入</td>
-    <td>各专家的右矩阵。</td>
-    <td>按逻辑 view、stride 和物理存储描述识别转置。</td>
+    <td>各专家的权重矩阵，对应公式中的<code>W</code>。</td>
+    <td>根据传入形状、stride和存储排列识别转置。转置布局须满足约束说明。</td>
     <td>FLOAT4_E2M1</td>
     <td>FRACTAL_NZ</td>
-    <td>逻辑 view 为 (E,K,N)，原始布局见约束说明。</td>
-    <td>支持规定的转置 view</td>
+    <td>传入形状为 (E,K,N)，原始布局见约束说明。</td>
+    <td>√</td>
     </tr>
     <tr>
     <td>biasOptional（const aclTensorList *）</td>
-    <td>输入</td>
-    <td>各专家的偏置。</td>
-    <td>可选，传入 <code>nullptr</code> 时按 0 处理。组内各行共享该专家的偏置。</td>
+    <td>可选输入</td>
+    <td>各专家的偏置，对应公式中的<code>B</code>。</td>
+    <td>可选，传入<code>nullptr</code>时按0处理。组内各行共享该专家的偏置。</td>
     <td>FLOAT32</td>
     <td>ND</td>
     <td>(E, N)</td>
-    <td>不支持</td>
+    <td>×</td>
     </tr>
     <tr>
     <td>scaleOptional（const aclTensorList *）</td>
     <td>输入</td>
-    <td>右矩阵 level1 量化系数。</td>
-    <td>必传。每专家、每输出列、每个 level1 分组一个系数。转置布局须与 weight 一致。</td>
+    <td>权重level1缩放因子，对应公式中的<code>S^{W,1}</code>。</td>
+    <td>须传入有效指针。每专家、每输出列、每个level1分组一个系数。仅在与<code>weight</code>同步转置且符合约束说明时，支持非连续排列。</td>
     <td>FLOAT8_E8M0</td>
     <td>ND</td>
-    <td>逻辑 view 为 (E,ceil(K/(2×level1GroupSize)),N,2)，转置存储形状为 (E,N,ceil(K/(2×level1GroupSize)),2)。</td>
-    <td>支持规定的转置 view</td>
+    <td>传入形状为 (E,ceil(K/(2×level1GroupSize)),N,2)，转置存储形状为 (E,N,ceil(K/(2×level1GroupSize)),2)。</td>
+    <td>√</td>
     </tr>
     <tr>
     <td>perTokenScaleOptional（const aclTensorList *）</td>
     <td>输入</td>
-    <td>左矩阵 level1 量化系数。</td>
-    <td>必传。每行每个 level1 分组一个系数。</td>
+    <td>输入level1缩放因子，对应公式中的<code>S^{X,1}</code>。</td>
+    <td>须传入有效指针。每行每个level1分组一个系数。</td>
     <td>FLOAT8_E8M0</td>
     <td>ND</td>
     <td>(M, ceil(K/(2×level1GroupSize)), 2)</td>
-    <td>不支持</td>
+    <td>×</td>
     </tr>
     <tr>
     <td>groupListOptional（const aclTensor *）</td>
     <td>输入</td>
-    <td>沿 M 轴的分组信息。</td>
-    <td>必传。type=0/1 每专家一个元素；type=2 每行为 [expert_id, row_count]，按列表顺序划分输入行。</td>
+    <td>沿M轴的分组信息。</td>
+    <td>须传入有效指针。<code>groupListType=0</code>或<code>groupListType=1</code>每专家一个元素；<code>groupListType=2</code>每行为 [expert_id, row_count]，按列表顺序划分输入行。</td>
     <td>INT64</td>
     <td>ND</td>
-    <td>type=0/1 为 (E,)，type=2 为 (E,2)。</td>
-    <td>不支持</td>
+    <td><code>groupListType=0</code>或<code>groupListType=1</code>为 (E,)，<code>groupListType=2</code>为 (E,2)。</td>
+    <td>×</td>
     </tr>
     <tr>
     <td>xLevel0Scale（const aclTensorList *）</td>
     <td>输入</td>
-    <td>左矩阵 level0 量化系数。</td>
-    <td>每行每个 level0 分组一个系数。</td>
+    <td>输入level0缩放因子，对应公式中的<code>S^{X,0}</code>。</td>
+    <td>每行每个level0分组一个系数。</td>
     <td>FLOAT32</td>
     <td>ND</td>
     <td>(M, ceil(K/level0GroupSize))</td>
-    <td>不支持</td>
+    <td>×</td>
     </tr>
     <tr>
     <td>weightLevel0Scale（const aclTensorList *）</td>
     <td>输入</td>
-    <td>右矩阵 level0 量化系数。</td>
-    <td>每专家、每个 level0 分组、每输出列一个系数，维度与权重是否转置无关。</td>
+    <td>权重level0缩放因子，对应公式中的<code>S^{W,0}</code>。</td>
+    <td>每专家、每个level0分组、每输出列一个系数，维度与权重是否转置无关。</td>
     <td>FLOAT32</td>
     <td>ND</td>
     <td>(E, ceil(K/level0GroupSize), N)</td>
-    <td>不支持</td>
+    <td>×</td>
     </tr>
     <tr>
     <td>level0GroupSize（int64_t）</td>
     <td>输入</td>
-    <td>每组 FP32 level0 scale 覆盖的 K 元素数。</td>
-    <td>当前版本支持 512。调用时显式传入。</td>
+    <td><code>xLevel0Scale</code>和<code>weightLevel0Scale</code>中每个系数覆盖的K元素数。</td>
+    <td>当前版本支持512。调用时显式传入。</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -187,8 +199,8 @@ aclnnStatus aclnnDualLevelGroupedMatmulWeightNz(
     <tr>
     <td>level1GroupSize（int64_t）</td>
     <td>输入</td>
-    <td>每组 E8M0 level1 scale 覆盖的 K 元素数。</td>
-    <td>当前版本支持 32。调用时显式传入。</td>
+    <td><code>perTokenScaleOptional</code>和<code>scaleOptional</code>中每个系数覆盖的K元素数。</td>
+    <td>当前版本支持32。调用时显式传入。</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -198,7 +210,7 @@ aclnnStatus aclnnDualLevelGroupedMatmulWeightNz(
     <td>splitItem（int64_t）</td>
     <td>输入</td>
     <td>输出配置。</td>
-    <td>调用时显式传入 2 或 3，示例取 3。输入和输出 TensorList 长度均为 1，两种取值等价。</td>
+    <td>调用时显式传入2或3，示例取3。输入和输出TensorList长度均为1，两种取值等价。</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -208,7 +220,7 @@ aclnnStatus aclnnDualLevelGroupedMatmulWeightNz(
     <td>groupType（int64_t）</td>
     <td>输入</td>
     <td>分组轴。</td>
-    <td>固定为 0，沿 M 分组。</td>
+    <td>固定为0，沿M分组。</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -218,7 +230,7 @@ aclnnStatus aclnnDualLevelGroupedMatmulWeightNz(
     <td>groupListType（int64_t）</td>
     <td>输入</td>
     <td>分组信息的表示方式。</td>
-    <td>0 表示累计结束位置，1 表示各组行数，2 表示 [专家编号, 行数] 稀疏列表。</td>
+    <td>0表示累计结束位置，1表示各组行数，2表示 [专家编号, 行数] 稀疏列表。</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -226,9 +238,9 @@ aclnnStatus aclnnDualLevelGroupedMatmulWeightNz(
     </tr>
     <tr>
     <td>tuningConfigOptional（aclIntArray *）</td>
-    <td>输入</td>
+    <td>可选输入</td>
     <td>性能调优配置。</td>
-    <td>支持 <code>{0}</code>。传入 <code>nullptr</code> 时使用默认值 <code>{0}</code>。</td>
+    <td>支持<code>{0}</code>。传入<code>nullptr</code>等同于传入<code>{0}</code>。</td>
     <td>INT64</td>
     <td>-</td>
     <td>(1,)</td>
@@ -237,17 +249,17 @@ aclnnStatus aclnnDualLevelGroupedMatmulWeightNz(
     <tr>
     <td>out（aclTensorList *）</td>
     <td>输出</td>
-    <td>分组矩阵乘的输出矩阵。</td>
-    <td>必传，TensorList 长度为 1。调用方预分配 Device 内存，元素类型决定输出类型。</td>
+    <td>分组矩阵乘的输出矩阵，对应公式中的<code>Y</code>。</td>
+    <td>必传，TensorList长度为1。调用方预分配Device内存，元素类型决定输出类型。</td>
     <td>FLOAT16、BFLOAT16</td>
     <td>ND</td>
     <td>(M, N)</td>
-    <td>不支持</td>
+    <td>×</td>
     </tr>
     <tr>
     <td>workspaceSize（uint64_t *）</td>
     <td>输出</td>
-    <td>Device 侧所需的 workspace 大小，单位为字节。</td>
+    <td>Device侧所需的workspace大小，单位为字节。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -267,15 +279,17 @@ aclnnStatus aclnnDualLevelGroupedMatmulWeightNz(
     </tbody>
     </table>
 
-  - **返回值：**
+- **返回值**
 
     aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../../docs/zh/context/aclnn_return_code.md)。
+
+    第一段接口在以下参数校验失败时返回对应错误码。
 
     <table>
     <thead>
     <tr>
-    <th style="width: 250px">返回值</th>
-    <th style="width: 130px">错误码</th>
+    <th style="width: 250px">返回码</th>
+    <th style="width: 130px">码值</th>
     <th style="width: 850px">描述</th>
     </tr>
     </thead>
@@ -283,87 +297,85 @@ aclnnStatus aclnnDualLevelGroupedMatmulWeightNz(
     <tr>
     <td rowspan="2">ACLNN_ERR_PARAM_NULLPTR</td>
     <td rowspan="2">161001</td>
-    <td>1. 传入的必选张量参数、<code>workspaceSize</code> 或 <code>executor</code> 为空指针。</td>
+    <td>1. <code>x</code>、<code>weight</code>、<code>xLevel0Scale</code>、<code>perTokenScaleOptional</code>、<code>weightLevel0Scale</code>、<code>scaleOptional</code>、<code>groupListOptional</code>、<code>out</code>、<code>workspaceSize</code>或<code>executor</code>为空指针。</td>
     </tr>
     <tr>
-    <td>2. 已传入且长度为 1 的 TensorList 中，元素为空指针。</td>
+    <td>2. <code>x</code>、<code>weight</code>、<code>xLevel0Scale</code>、<code>perTokenScaleOptional</code>、<code>weightLevel0Scale</code>、<code>scaleOptional</code>、<code>out</code>、<code>biasOptional</code>中，已传入的TensorList长度为1，但其元素为空指针。</td>
     </tr>
     <tr>
     <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
     <td rowspan="3">161002</td>
-    <td>1. 已传入的 TensorList 长度不为 1。</td>
+    <td>1. <code>x</code>、<code>weight</code>、<code>xLevel0Scale</code>、<code>perTokenScaleOptional</code>、<code>weightLevel0Scale</code>、<code>scaleOptional</code>、<code>out</code>、<code>biasOptional</code>中，已传入的TensorList长度不为1。</td>
     </tr>
     <tr>
-    <td>2. 张量的数据类型、秩、形状、格式、步长、存储偏移或存储范围不符合约束。</td>
+    <td>2. <code>x</code>、<code>weight</code>、<code>xLevel0Scale</code>、<code>perTokenScaleOptional</code>、<code>weightLevel0Scale</code>、<code>scaleOptional</code>、<code>out</code>、<code>biasOptional</code>或<code>groupListOptional</code>中的张量违反适用的数据类型、秩、形状、格式、步长、存储偏移或存储范围约束。</td>
     </tr>
     <tr>
-    <td>3. 两级分组大小、分组模式、调优配置或其他控制参数取值不符合约束。</td>
-    </tr>
-    <tr>
-    <td>ACLNN_ERR_INNER_CREATE_EXECUTOR</td>
-    <td>561101</td>
-    <td>创建算子执行器失败。</td>
+    <td>3. <code>level0GroupSize</code>、<code>level1GroupSize</code>、<code>groupType</code>、<code>groupListType</code>、<code>splitItem</code>或<code>tuningConfigOptional</code>的取值不符合约束。</td>
     </tr>
     </tbody>
     </table>
 
 ## aclnnDualLevelGroupedMatmulWeightNz
 
-  - **参数说明：**
+- **参数说明**
 
-    |参数名|输入/输出|描述|
-    |---|---|---|
-    |workspace|输入|在 Device 侧申请的 workspace 内存地址。workspaceSize 为 0 时可传入 nullptr。|
-    |workspaceSize|输入|由第一段接口 aclnnDualLevelGroupedMatmulWeightNzGetWorkspaceSize 获取的 workspace 大小。|
-    |executor|输入|由第一段接口获取的算子执行器。|
-    |stream|输入|指定执行任务的 Stream。|
+    | 参数名 | 输入/输出 | 描述 |
+    | --- | --- | --- |
+    | workspace | 输入 | 在Device侧申请的`workspace`内存地址。`workspaceSize`为0时，`workspace`可传入`nullptr`。 |
+    | workspaceSize | 输入 | 由第一段接口`aclnnDualLevelGroupedMatmulWeightNzGetWorkspaceSize`获取的工作空间大小。 |
+    | executor | 输入 | 由第一段接口获取的算子执行器。 |
+    | stream | 输入 | 指定执行任务的Stream。 |
 
-  - **返回值：**
+- **返回值**
 
-    返回 aclnnStatus 状态码，具体参见[aclnn返回码](../../../../docs/zh/context/aclnn_return_code.md)。
+    aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../../docs/zh/context/aclnn_return_code.md)。
 
 ## 约束说明
 
-- 确定性计算：
-  - `aclnnDualLevelGroupedMatmulWeightNz` 默认采用确定性实现。
+- 确定性说明：`aclnnDualLevelGroupedMatmulWeightNz`默认采用确定性实现。
 
-- level1 scale 的最内层两个元素分别对应连续的两个 level1 分组。
-- 矩阵、缩放因子和输出均使用长度为 1 的 TensorList，且其中的张量须有效。`biasOptional` 提供时遵循相同的 TensorList 约束。`groupListOptional` 传入单个张量。各专家的 K 和 N 分别相同。
-- E 须大于 0，K 须为偶数，weight 不转置时 N 也须为偶数。当 `M > 0` 且 `N > 0` 时，要求 `K > 2`、`N > 1`。
-- 支持 M 为 0 或 N 为 0 的空 Tensor 场景，此时允许 K 为 0。参数校验通过后，第一段接口返回 `ACLNN_SUCCESS`，`workspaceSize` 为 0。当 M 和 N 均不为 0 时，K 为 0 将使第一段接口返回 `ACLNN_ERR_PARAM_INVALID`。
-- E、M、K、N 均不得超过 `INT32_MAX - 1`。用于张量寻址的维度乘积及权重补齐后的元素数须可用 `int64_t` 表示。
-- 张量的存储偏移须为 0。ND 参数须使用实际 ND 存储，除规定的转置权重 level1 scale 视图外，ND 张量须连续。
-- `out` 须为形状和存储形状均为 `(M,N)` 的 ND 张量。当 `M > 0` 且 `N > 0` 时，步长须为 `(N,1)`。
-- 分组列表按 `groupListType` 填写。允许专家的行数为 0。
-  - `0` 表示累计结束位置，各项须非负且非递减，最后一项须等于 M。
-  - `1` 表示各组行数，各项须非负，总和须等于 M。
-  - `2` 表示稀疏分组，形状为 `(E,2)`，每行为 `[expert_id, row_count]`。专家编号须在 `[0,E)` 内，行数须非负且总和等于 M。非零行组在前，零行组在后，两类分组内部均按专家编号递增排列。输入和输出按列表顺序分段，权重、权重缩放因子和偏置按专家编号选取。
-- 调用方须保证分组列表中的值合法。无效分组值会导致输出无效，接口不会同步返回该错误。
+- `perTokenScaleOptional`和`scaleOptional`的最内层两个元素分别对应连续的两个level1分组。
+- `x`、`weight`、`xLevel0Scale`、`perTokenScaleOptional`、`weightLevel0Scale`、`scaleOptional`、`out`均须为长度为1的TensorList，且其中的张量须有效。传入`biasOptional`时，`biasOptional`也须为长度为1的TensorList，且其中的张量须有效。`groupListOptional`传入单个张量。
+- E须大于0，K须为偶数，`weight`不转置时N也须为偶数。当`M > 0`且`N > 0`时，要求`K > 2`、`N > 1`。
+- 支持M为0或N为0的空Tensor场景，此时允许K为0。参数校验通过后，第一段接口返回`ACLNN_SUCCESS`，`workspaceSize`为0。当M和N均不为0时，K为0将使第一段接口返回`ACLNN_ERR_PARAM_INVALID`。
+- E、M、K、N均不得超过`INT32_MAX - 1`。用于张量寻址的维度乘积及权重补齐后的元素数须可用`int64_t`表示。
+- `groupListOptional`按`groupListType`填写。允许专家的行数为0。`out`仍为`(M,N)`。
+  - `groupListType=0`表示累计结束位置，各项须非负且非递减，最后一项不得超过M。
+  - `groupListType=1`表示各组行数，各项须非负，总和不得超过M。
+  - `groupListType=2`表示稀疏分组，形状为`(E,2)`，每行为`[expert_id, row_count]`。专家编号须在`[0,E)`内，行数须非负且总和不得超过M。非零行组在前，零行组在后，两类分组内部均按专家编号递增排列。`x`和`out`按`groupListOptional`的行顺序分段，`weight`、`weightLevel0Scale`、`scaleOptional`、`biasOptional`按专家编号选取。
 
-- MXFP4 E2M1 二级量化场景支持权重转置和非转置，偏置可省略。
+- MXFP4 E2M1二级量化场景支持`weight`转置和非转置，`biasOptional`可省略。
   - 非空参数支持的数据类型组合见下表。
 
-    | 场景 | x、weight | xLevel0Scale、weightLevel0Scale | perTokenScaleOptional、scaleOptional | biasOptional | groupListOptional | out |
-    | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-    | MXFP4 E2M1 二级量化，FP16 输出 | FLOAT4_E2M1 | FLOAT32 | FLOAT8_E8M0 | FLOAT32 | INT64 | FLOAT16 |
-    | MXFP4 E2M1 二级量化，BF16 输出 | FLOAT4_E2M1 | FLOAT32 | FLOAT8_E8M0 | FLOAT32 | INT64 | BFLOAT16 |
+    | 场景 | x | weight | xLevel0Scale | weightLevel0Scale | perTokenScaleOptional | scaleOptional | biasOptional | groupListOptional | out |
+    | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+    | MXFP4 E2M1二级量化，FP16输出 | FLOAT4_E2M1 | FLOAT4_E2M1 | FLOAT32 | FLOAT32 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT32 | INT64 | FLOAT16 |
+    | MXFP4 E2M1二级量化，BF16输出 | FLOAT4_E2M1 | FLOAT4_E2M1 | FLOAT32 | FLOAT32 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT32 | INT64 | BFLOAT16 |
 
-  - `x` 和 `weight` 使用 FP4 打包。每个字节存储两个相邻的物理元素，低半字节在前。ACL 张量描述符的 shape 和 stride 按逻辑元素数填写，Device 缓冲区大小按实际打包字节数分配。
-  - `weight` 的逻辑视图固定为 `(E,K,N)`，按以下 NZ 存储形状分配并填充 FP4 权重。
-    - 非转置时，原始形状为 `(E,K,N)`，NZ 存储形状为 `(E,ceil(N/64),ceil(K/16),16,64)`，逻辑视图步长为 `(K×N,N,1)`。
-    - 转置时，原始形状为 `(E,N,K)`，NZ 存储形状为 `(E,ceil(K/64),ceil(N/16),16,64)`，逻辑视图步长为 `(K×N,1,K)`。
-  - `scaleOptional` 的逻辑视图固定为 `(E,ceil(K/(2×level1GroupSize)),N,2)`，步长与权重的转置状态一致。
-    - 非转置时，步长为 `(ceil(K/(2×level1GroupSize))×N×2,N×2,2,1)`。
-    - 转置时，步长为 `(N×ceil(K/(2×level1GroupSize))×2,2,ceil(K/(2×level1GroupSize))×2,1)`。
+  - 各张量参数支持的传入形状如下。对于TensorList参数，表中列出的是列表中唯一张量的形状。
+
+    | 参数名 | `x` | `weight` | `biasOptional` | `scaleOptional` | `perTokenScaleOptional` | `groupListOptional` | `xLevel0Scale` | `weightLevel0Scale` | `out` |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | 数据格式与形状 | ND，`(M,K)` | FRACTAL_NZ，`(E,K,N)` | ND，`(E,N)`，传入`nullptr`时省略 | ND，`(E,ceil(K/(2×level1GroupSize)),N,2)` | ND，`(M,ceil(K/(2×level1GroupSize)),2)` | ND，`groupListType=0`或`groupListType=1`时为`(E,)`，`groupListType=2`时为`(E,2)` | ND，`(M,ceil(K/level0GroupSize))` | ND，`(E,ceil(K/level0GroupSize),N)` | ND，`(M,N)` |
+
+  - 按下表的NZ存储形状为`weight`分配空间并填充FP4数据。`scaleOptional`的转置状态须与`weight`一致。
+
+    | 布局 | weight的stride | weight的storage shape | scaleOptional的stride |
+    | --- | --- | --- | --- |
+    | 非转置 | `(K×N,N,1)` | `(E,ceil(N/64),ceil(K/16),16,64)` | `(ceil(K/(2×level1GroupSize))×N×2,N×2,2,1)` |
+    | 转置 | `(K×N,1,K)` | `(E,ceil(K/64),ceil(N/16),16,64)` | `(N×ceil(K/(2×level1GroupSize))×2,2,ceil(K/(2×level1GroupSize))×2,1)` |
+
+    非转置时，`weight`转NZ前的形状为`(E,K,N)`，`scaleOptional`的ND存储形状为`(E,ceil(K/(2×level1GroupSize)),N,2)`。转置时，`weight`转NZ前的形状为`(E,N,K)`，`scaleOptional`的ND存储形状为`(E,N,ceil(K/(2×level1GroupSize)),2)`。
 
 ## 调用示例
 
-调用示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../../docs/zh/context/compile_and_run_sample.md)。算子包安装和仓内示例命令见[示例说明](../examples/README.md#运行-aclnn-示例)。
+调用示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../../docs/zh/context/compile_and_run_sample.md)。算子包安装和仓内示例命令见[示例说明](../examples/README.md#运行aclnn示例)。
 
 <!-- npu="950" id12 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
 
-  以下示例使用两个专家，构造 MXFP4 E2M1 输入、FRACTAL_NZ 权重和两级 scale，调用两段式 ACLNN 接口并校验 BF16 输出。完整源码见[仓内示例](../examples/arch35/test_aclnn_dual_level_grouped_matmul_weight_nz.cpp)。
+  以下示例使用两个专家，使用MXFP4 E2M1格式的`x`和FRACTAL_NZ格式的`weight`，传入`xLevel0Scale`、`perTokenScaleOptional`、`weightLevel0Scale`、`scaleOptional`，调用两段式ACLNN接口并校验BF16类型的`out`。完整源码见[仓内示例](../examples/arch35/test_aclnn_dual_level_grouped_matmul_weight_nz.cpp)。
 
   ```cpp
   /**

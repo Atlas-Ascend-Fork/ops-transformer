@@ -22,7 +22,8 @@ extern "C" {
  * @param perTokenScaleOptional Required one-element TensorList: E8M0 ND (M,ceil(K/64),2).
  * @param groupListOptional Required INT64 ND: (E,) for types 0/1, (E,2) for type 2.
  *        Type 0 holds cumulative end rows, type 1 row counts, type 2 [expert_id,row_count].
- *        Row counts sum to M. For type 2, nonzero groups precede zero groups, with ascending expert IDs within each.
+ *        The last cumulative end row or the sum of row counts must not exceed M.
+ *        For type 2, nonzero groups precede zero groups, with ascending expert IDs within each.
  * @param xLevel0Scale Required one-element TensorList: FP32 ND (M,ceil(K/512)).
  * @param weightLevel0Scale Required one-element TensorList: FP32 ND (E,ceil(K/512),N).
  * @param level0GroupSize Number of K elements per FP32 scale group; must be 512.

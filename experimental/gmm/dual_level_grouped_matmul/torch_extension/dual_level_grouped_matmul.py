@@ -19,20 +19,6 @@ BFLOAT16_SCHEMA_TYPE = 15
 
 def _normalize_gmm_inputs(values):
     values = dict(values)
-    for name in (
-        "offset",
-        "antiquant_scale",
-        "antiquant_offset",
-        "activation_input",
-        "activation_quant_scale",
-        "activation_quant_offset",
-    ):
-        if values[name] is not None:
-            raise ValueError(
-                f"{name} is not supported by dual-level MXFP4 grouped matmul."
-            )
-    if values["act_type"] not in (None, 0):
-        raise ValueError("act_type currently supports only no activation (0 or None).")
     if values["group_list"] is None:
         raise ValueError("group_list must be provided.")
     if values["split_item"] is None or values["group_type"] is None:
@@ -70,12 +56,10 @@ class DualLevelGroupedMatmulOpBuilder(OpBuilder):
             "dual_level_grouped_matmul(Tensor[] x, Tensor[] weight, "
             "Tensor[] x_level0_scale, Tensor[] x_level1_scale, "
             "Tensor[] weight_level0_scale, Tensor[] weight_level1_scale, "
-            f"int level0_group_size={LEVEL0_GROUP_SIZE}, int level1_group_size={LEVEL1_GROUP_SIZE}, *, "
-            "Tensor? group_list=None, Tensor[]? bias=None, Tensor[]? offset=None, "
-            "Tensor[]? antiquant_scale=None, Tensor[]? antiquant_offset=None, "
-            "Tensor[]? activation_input=None, Tensor[]? activation_quant_scale=None, "
-            f"Tensor[]? activation_quant_offset=None, int? split_item={DEFAULT_SPLIT_ITEM}, int? group_type=0, "
-            "int? group_list_type=0, int? act_type=0, int[]? tuning_config=None, "
+            "Tensor group_list, *, "
+            f"int level0_group_size={LEVEL0_GROUP_SIZE}, int level1_group_size={LEVEL1_GROUP_SIZE}, "
+            f"Tensor[]? bias=None, int? split_item={DEFAULT_SPLIT_ITEM}, int? group_type=0, "
+            "int? group_list_type=0, int[]? tuning_config=None, "
             f"ScalarType? output_dtype={BFLOAT16_SCHEMA_TYPE}, int? x_dtype=None, int? weight_dtype=None, "
             "int? scale_dtype=None, int? per_token_scale_dtype=None) -> Tensor[]"
         )
@@ -89,21 +73,14 @@ class DualLevelGroupedMatmulOpBuilder(OpBuilder):
             x_level1_scale,
             weight_level0_scale,
             weight_level1_scale,
+            group_list,
+            *,
             level0_group_size=LEVEL0_GROUP_SIZE,
             level1_group_size=LEVEL1_GROUP_SIZE,
-            *,
-            group_list=None,
             bias=None,
-            offset=None,
-            antiquant_scale=None,
-            antiquant_offset=None,
-            activation_input=None,
-            activation_quant_scale=None,
-            activation_quant_offset=None,
             split_item=DEFAULT_SPLIT_ITEM,
             group_type=0,
             group_list_type=0,
-            act_type=0,
             tuning_config=None,
             output_dtype=torch.bfloat16,
             x_dtype=None,
@@ -132,21 +109,14 @@ def _dual_level_grouped_matmul(
     x_level1_scale,
     weight_level0_scale,
     weight_level1_scale,
+    group_list,
+    *,
     level0_group_size=LEVEL0_GROUP_SIZE,
     level1_group_size=LEVEL1_GROUP_SIZE,
-    *,
-    group_list=None,
     bias=None,
-    offset=None,
-    antiquant_scale=None,
-    antiquant_offset=None,
-    activation_input=None,
-    activation_quant_scale=None,
-    activation_quant_offset=None,
     split_item=DEFAULT_SPLIT_ITEM,
     group_type=0,
     group_list_type=0,
-    act_type=0,
     tuning_config=None,
     output_dtype=torch.bfloat16,
     x_dtype=None,
@@ -162,9 +132,9 @@ def _dual_level_grouped_matmul(
         values["x_level1_scale"],
         values["weight_level0_scale"],
         values["weight_level1_scale"],
+        values["group_list"],
         values["level0_group_size"],
         values["level1_group_size"],
-        values["group_list"],
         values["bias"],
         values["split_item"],
         values["group_type"],
@@ -185,21 +155,14 @@ def dual_level_grouped_matmul(
     x_level1_scale: List[torch.Tensor],
     weight_level0_scale: List[torch.Tensor],
     weight_level1_scale: List[torch.Tensor],
+    group_list: torch.Tensor,
+    *,
     level0_group_size: int = LEVEL0_GROUP_SIZE,
     level1_group_size: int = LEVEL1_GROUP_SIZE,
-    *,
-    group_list: Optional[torch.Tensor] = None,
     bias: Optional[List[torch.Tensor]] = None,
-    offset: Optional[List[torch.Tensor]] = None,
-    antiquant_scale: Optional[List[torch.Tensor]] = None,
-    antiquant_offset: Optional[List[torch.Tensor]] = None,
-    activation_input: Optional[List[torch.Tensor]] = None,
-    activation_quant_scale: Optional[List[torch.Tensor]] = None,
-    activation_quant_offset: Optional[List[torch.Tensor]] = None,
     split_item: Optional[int] = DEFAULT_SPLIT_ITEM,
     group_type: Optional[int] = 0,
     group_list_type: Optional[int] = 0,
-    act_type: Optional[int] = 0,
     tuning_config: Optional[List[int]] = None,
     output_dtype: Optional[torch.dtype] = torch.bfloat16,
     x_dtype: Optional[int] = None,
@@ -215,20 +178,13 @@ def dual_level_grouped_matmul(
         x_level1_scale,
         weight_level0_scale,
         weight_level1_scale,
-        level0_group_size,
-        level1_group_size,
+        group_list,
+        level0_group_size=level0_group_size,
+        level1_group_size=level1_group_size,
         bias=bias,
-        offset=offset,
-        antiquant_scale=antiquant_scale,
-        antiquant_offset=antiquant_offset,
-        group_list=group_list,
-        activation_input=activation_input,
-        activation_quant_scale=activation_quant_scale,
-        activation_quant_offset=activation_quant_offset,
         split_item=split_item,
         group_type=group_type,
         group_list_type=group_list_type,
-        act_type=act_type,
         tuning_config=tuning_config,
         output_dtype=output_dtype,
         x_dtype=x_dtype,

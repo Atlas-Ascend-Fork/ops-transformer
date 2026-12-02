@@ -153,7 +153,7 @@ std::vector<at::Tensor> dual_level_grouped_matmul(
     const std::vector<at::Tensor>& x, const std::vector<at::Tensor>& weight,
     const std::vector<at::Tensor>& x_level0_scale, const std::vector<at::Tensor>& x_level1_scale,
     const std::vector<at::Tensor>& weight_level0_scale, const std::vector<at::Tensor>& weight_level1_scale,
-    int64_t level0_group_size, int64_t level1_group_size, const at::Tensor& group_list,
+    const at::Tensor& group_list, int64_t level0_group_size, int64_t level1_group_size,
     const c10::optional<std::vector<at::Tensor>>& bias, int64_t split_item, int64_t group_type, int64_t group_list_type,
     const c10::optional<std::vector<int64_t>>& tuning_config, at::ScalarType output_dtype,
     const c10::optional<int64_t>& x_dtype, const c10::optional<int64_t>& weight_dtype,
