@@ -616,28 +616,7 @@ __aicore__ inline void MulWeightAndReduceSumWithScaleInt8(
         AscendC::Reg::Mul(regSum[0], regSum[0], regKScale[0], maskAll);
         AscendC::Reg::Mul(regSum[1], regSum[1], regKScale[1], maskAll);
 
-        // 非有限分数消毒(仅 NaN, PR#15559 意见2): dot 溢出 ±inf 再乘 0 可成 NaN
-        // (键位型 0xFFFF 抢占 TopK), 须置 -inf 沉底; 判据收紧为幅值位型 > +inf 位型
-        // (即指数域全 1 且尾数≠0, 符号位已掩除) —— ±inf 是契约正确值(如
-        // wq=256×256=65536 fp16 NO_SAT 上溢的有效池分数)须保留自然排序位,
-        // 垃圾 lane 治理走 lane 有效性而非值判别。
-        {
-            auto& s0u = (AscendC::Reg::RegTensor<uint32_t>&)regSum[0];
-            auto& s1u = (AscendC::Reg::RegTensor<uint32_t>&)regSum[1];
-            AscendC::Reg::RegTensor<uint32_t> regMagMask, regMag0, regMag1, regInfBits, regNegInf;
-            AscendC::Reg::MaskReg regSel0, regSel1;
-            AscendC::Reg::MaskReg maskAll32 = AscendC::Reg::CreateMask<uint32_t, AscendC::Reg::MaskPattern::ALL>();
-            AscendC::Reg::Duplicate(regMagMask, 0x7FFFFFFFu, maskAll32); // 幅值位(去符号)
-            AscendC::Reg::Duplicate(regInfBits, 0x7F800000u, maskAll32); // +inf 位型
-            AscendC::Reg::Duplicate(regNegInf, 0xFF800000u, maskAll32);  // -inf
-            AscendC::Reg::And(regMag0, s0u, regMagMask, maskAll32);
-            AscendC::Reg::And(regMag1, s1u, regMagMask, maskAll32);
-            // 幅值 > +inf 位型 <=> 指数全 1 且尾数≠0 <=> NaN; ±inf(尾数 0)不命中
-            AscendC::Reg::Compare<uint32_t, CMPMODE::GT>(regSel0, regMag0, regInfBits, maskAll32);
-            AscendC::Reg::Compare<uint32_t, CMPMODE::GT>(regSel1, regMag1, regInfBits, maskAll32);
-            AscendC::Reg::Select(s0u, regNegInf, s0u, regSel0);
-            AscendC::Reg::Select(s1u, regNegInf, s1u, regSel1);
-        }
+        // NaN 经 FloatToSortableKey 恢复步骤映射到排序最大端
 
         // [键宽契约] 排序键域不含 ×qkScale(1024/√d) 物理缩放(见上注), scale 不参与排序键
         if constexpr (sizeof(KEY_T) == 4) {

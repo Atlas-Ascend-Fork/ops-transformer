@@ -87,6 +87,10 @@ __simd_callee__ inline void FloatToSortableKey(AscendC::Reg::RegTensor<typename 
     // 4. xor mask
     AscendC::Reg::Select(regMask, ctx.allOne, ctx.signMask, regSelectSign);
     AscendC::Reg::Xor(outKey, outKey, regMask, maskAll);
+
+    // 5. NaN -> ALL_ONE (排序最大端)
+    AscendC::Reg::Compare<FloatT, CMPMODE::NE>(regSelectNan, inVal, inVal, maskAll);
+    AscendC::Reg::Select(outKey, ctx.allOne, outKey, regSelectNan);
 }
 
 template <typename FloatT>
@@ -126,6 +130,12 @@ __simd_callee__ inline void FloatX2ToSortableKey(
     AscendC::Reg::Select(regMask[1], ctx.allOne, ctx.signMask, regSelectSign[1]);
     AscendC::Reg::Xor(outKey0, outKey0, regMask[0], maskAll);
     AscendC::Reg::Xor(outKey1, outKey1, regMask[1], maskAll);
+
+    // 5. NaN -> ALL_ONE
+    AscendC::Reg::Compare<FloatT, CMPMODE::NE>(regSelectNan[0], inVal0, inVal0, maskAll);
+    AscendC::Reg::Compare<FloatT, CMPMODE::NE>(regSelectNan[1], inVal1, inVal1, maskAll);
+    AscendC::Reg::Select(outKey0, ctx.allOne, outKey0, regSelectNan[0]);
+    AscendC::Reg::Select(outKey1, ctx.allOne, outKey1, regSelectNan[1]);
 }
 
 template <typename T, size_t N>
