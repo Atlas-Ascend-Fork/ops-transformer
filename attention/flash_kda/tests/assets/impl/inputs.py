@@ -126,6 +126,22 @@ OPERATOR_DEFAULTS = {
 }
 
 
+def _resolve_int_attr(attributes, name, default):
+    raw = attributes.get(name)
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise TypeError(f"{name} must be an int, got {type(raw).__name__}")
+    return raw
+
+
+def _lengths_from_cu_seqlens(cu_seqlens_value):
+    cu = [int(x) for x in cu_seqlens_value]
+    if len(cu) < 2 or cu[0] != 0 or any(b < a for a, b in zip(cu, cu[1:])):
+        raise ValueError(f"invalid cu_seqlens_value: {cu_seqlens_value!r}")
+    return [b - a for a, b in zip(cu, cu[1:])]
+
+
 def _derive_tnd_batch(state, cu_seqlens, attributes):
     if state is not None:
         return int(state.shape[0])
@@ -149,11 +165,24 @@ def configuration(inputs, attributes):
     dt_bias = inputs[8] if len(inputs) > 8 else None
     layout = attributes.get("layout", "TND")
     packed = layout == "TND"
-    batch = (
-        _derive_tnd_batch(state, cu_seqlens, attributes) if packed else int(q.shape[0])
+    if attributes.get("batch_size") is not None:
+        batch = _resolve_int_attr(attributes, "batch_size", None)
+    else:
+        batch = (
+            _derive_tnd_batch(state, cu_seqlens, attributes)
+            if packed
+            else int(q.shape[0])
+        )
+    length = _resolve_int_attr(
+        attributes,
+        "seqlens",
+        int(q.shape[0] if packed else q.shape[2 if layout == "BNSD" else 1]),
     )
-    length = int(q.shape[0] if packed else q.shape[2 if layout == "BNSD" else 1])
     head_axis = 1 if layout in ("BNSD", "TND") else 2
+    nheads_qk = _resolve_int_attr(attributes, "nheads_qk", int(q.shape[head_axis]))
+    nheads_v = _resolve_int_attr(attributes, "nheads_v", int(v.shape[head_axis]))
+    headdim_qk = _resolve_int_attr(attributes, "headdim_qk", int(q.shape[-1]))
+    headdim_v = _resolve_int_attr(attributes, "headdim_v", int(v.shape[-1]))
     test = json.loads(attributes.get("test_config", "{}"))
     kind = test.get("kind", "accuracy")
     omitted = set(filter(None, attributes.get("omitted_attributes", "").split(",")))
@@ -162,14 +191,35 @@ def configuration(inputs, attributes):
         for key, default in OPERATOR_DEFAULTS.items()
         if key not in omitted
     }
+    raw_cu = attributes.get("cu_seqlens_value")
+    raw_seqused = attributes.get("seqused_value")
+    raw_valid = attributes.get("valid_lengths")
     # 以实际输入槽判断 None，不能把“未指定生成值”误当作省略张量。
     seqused_none = not packed and inputs[10] is None
-    valid_lengths = list(attributes.get("valid_lengths") or [length] * batch)
     if seqused_none:
+        if raw_seqused is not None:
+            raise ValueError("seqused=None conflicts with seqused_value")
+        valid_lengths = [length] * batch if raw_valid is None else list(raw_valid)
         if valid_lengths != [length] * batch:
             raise ValueError("seqused=None requires full storage lengths for BNSD/BSND")
-        if attributes.get("seqused_value") is not None:
-            raise ValueError("seqused=None conflicts with seqused_value")
+    elif packed:
+        # 显式给出接口参数 cu_seqlens_value 时直接生效，自造字段 valid_lengths 失效。
+        if raw_cu is not None:
+            valid_lengths = _lengths_from_cu_seqlens(raw_cu)
+        elif raw_valid is not None:
+            valid_lengths = list(raw_valid)
+        else:
+            valid_lengths = [length] * batch
+    else:
+        # 显式给出接口参数 seqused_value 时直接生效，自造字段 valid_lengths 失效。
+        if raw_seqused is not None:
+            valid_lengths = [int(x) for x in raw_seqused]
+        elif raw_cu is not None:
+            valid_lengths = _lengths_from_cu_seqlens(raw_cu)
+        elif raw_valid is not None:
+            valid_lengths = list(raw_valid)
+        else:
+            valid_lengths = [length] * batch
     inference = bool(attributes.get("inference", False))
     raw_enable_grad = attributes.get("enable_grad")
     enable_grad = (not inference) if raw_enable_grad is None else raw_enable_grad
@@ -180,9 +230,11 @@ def configuration(inputs, attributes):
         omit_seqused="seqused" in omitted,
         seqused_none=seqused_none,
         batch_size=batch,
-        nheads_qk=int(q.shape[head_axis]),
-        nheads_v=int(v.shape[head_axis]),
+        nheads_qk=nheads_qk,
+        nheads_v=nheads_v,
         seqlens=length,
+        headdim_qk=headdim_qk,
+        headdim_v=headdim_v,
         g_dtype=str(g.dtype).removeprefix("torch."),
         beta_dtype=str(beta.dtype).removeprefix("torch."),
         kwargs=operator,
@@ -199,8 +251,8 @@ def configuration(inputs, attributes):
         seed=_resolve_seed(attributes),
         distribution=attributes.get("distribution", 1.0),
         input_dist=_resolve_input_dist(attributes),
-        cu_seqlens_value=attributes.get("cu_seqlens_value"),
-        seqused_value=attributes.get("seqused_value"),
+        cu_seqlens_value=raw_cu,
+        seqused_value=raw_seqused,
         valid_lengths=valid_lengths,
         test=test,
         suite=(
@@ -257,15 +309,17 @@ def materialize_optional_inputs(inputs, c, *, arch=None):
     """Fill None optional tensor slots with canonical zero/default CPU tensors."""
     out = list(inputs)
     b, nv = c["batch_size"], c["nheads_v"]
+    dqk = c.get("headdim_qk", 128)
+    dv = c.get("headdim_v", 128)
     lengths = c["valid_lengths"]
     if out[5] is None:
         out[5] = _offline_metadata(c, arch=arch)
     if out[6] is None:
-        out[6] = torch.zeros((b, nv, 128, 128), dtype=torch.float32)
+        out[6] = torch.zeros((b, nv, dqk, dv), dtype=torch.float32)
     if out[7] is None:
         out[7] = torch.linspace(-0.25, 0.25, nv, dtype=torch.float32)
     if out[8] is None:
-        bias = torch.zeros((nv, 128), dtype=torch.float32)
+        bias = torch.zeros((nv, dv), dtype=torch.float32)
         out[8] = bias.reshape(-1) if c.get("dt_bias_flat", False) else bias
     if out[9] is None:
         cu = c["cu_seqlens_value"] or [0] + list(
@@ -333,11 +387,13 @@ def make(c, input_ranges=(), *, include_metadata=True, arch=None):
             return _draw_normal(shape, -0.1, 0.1)
         return torch.rand(shape, generator=gen) * 0.2 - 0.1
 
-    q, k = [sample(name, (b, nq, s, 128), rand).bfloat16() for name in ("q", "k")]
-    v = sample("v", (b, nv, s, 128), rand).bfloat16()
-    g = sample("g", (b, nv, s, 128), rand).to(getattr(torch, c["g_dtype"]))
+    dqk = c.get("headdim_qk", 128)
+    dv = c.get("headdim_v", 128)
+    q, k = [sample(name, (b, nq, s, dqk), rand).bfloat16() for name in ("q", "k")]
+    v = sample("v", (b, nv, s, dv), rand).bfloat16()
+    g = sample("g", (b, nv, s, dv), rand).to(getattr(torch, c["g_dtype"]))
     beta = sample("beta", (b, nv, s), rand).to(getattr(torch, c["beta_dtype"]))
-    state_shape = (b, nv, 128, 128)
+    state_shape = (b, nv, dqk, dv)
     state = (
         sample("initial_state", state_shape, small_rand)
         if c["initial_state_mode"] == "random"
@@ -347,12 +403,12 @@ def make(c, input_ranges=(), *, include_metadata=True, arch=None):
     if c["dt_bias_mode"] == "normal":
         # Reproduce the same bias independently of other input RNG consumption.
         bias_gen = torch.Generator(device="cpu").manual_seed(c["seed"])
-        bias = torch.randn(nv, 128, generator=bias_gen, dtype=torch.float32)
+        bias = torch.randn(nv, dv, generator=bias_gen, dtype=torch.float32)
     else:
         bias = (
-            sample("dt_bias", (nv, 128), small_rand)
+            sample("dt_bias", (nv, dv), small_rand)
             if c["dt_bias_mode"] == "random"
-            else torch.zeros(nv, 128)
+            else torch.zeros(nv, dv)
         )
     f = effective(c)
     if "raw_g" in c:

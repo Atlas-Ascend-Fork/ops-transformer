@@ -162,35 +162,36 @@ def _reference_lower_matmul(
 def _npu_neumann_inverse_from_negative_t(negative_t: torch.Tensor) -> torch.Tensor:
     """从 NPU ``-T`` 交接重建驻留逆矩阵（packed64：16→32→64 块下三角组合）。"""
     inverse = torch.zeros_like(negative_t, dtype=torch.float32)
+    eye16 = torch.eye(16, dtype=torch.float32, device=negative_t.device)
     for block_idx in range(0, CHUNK_SIZE, 16):
         block = _to_fp16_to_fp32(
-            negative_t[block_idx : block_idx + 16, block_idx : block_idx + 16]
+            negative_t[..., block_idx : block_idx + 16, block_idx : block_idx + 16]
         )
-        diag_inv = torch.eye(16, dtype=torch.float32, device=negative_t.device) + block
+        diag_inv = eye16 + block
         diag_power2 = block @ block
         diag_inv = diag_inv + _to_fp16_to_fp32(diag_inv) @ _to_fp16_to_fp32(diag_power2)
         diag_power4 = _to_fp16_to_fp32(diag_power2) @ _to_fp16_to_fp32(diag_power2)
         diag_inv = diag_inv + _to_fp16_to_fp32(diag_inv) @ _to_fp16_to_fp32(diag_power4)
         diag_power8 = _to_fp16_to_fp32(diag_power4) @ _to_fp16_to_fp32(diag_power4)
         diag_inv = diag_inv + _to_fp16_to_fp32(diag_inv) @ _to_fp16_to_fp32(diag_power8)
-        inverse[block_idx : block_idx + 16, block_idx : block_idx + 16] = diag_inv
+        inverse[..., block_idx : block_idx + 16, block_idx : block_idx + 16] = diag_inv
 
     for block_idx in range(0, CHUNK_SIZE, 32):
         even = slice(block_idx, block_idx + 16)
         odd = slice(block_idx + 16, block_idx + 32)
-        odd_lower_even = _to_fp16_to_fp32(negative_t[odd, even])
-        lower_tmp = odd_lower_even @ _to_fp16_to_fp32(inverse[even, even])
-        inverse[odd, even] = _to_fp16_to_fp32(inverse[odd, odd]) @ _to_fp16_to_fp32(
-            lower_tmp
-        )
+        odd_lower_even = _to_fp16_to_fp32(negative_t[..., odd, even])
+        lower_tmp = odd_lower_even @ _to_fp16_to_fp32(inverse[..., even, even])
+        inverse[..., odd, even] = _to_fp16_to_fp32(
+            inverse[..., odd, odd]
+        ) @ _to_fp16_to_fp32(lower_tmp)
 
     even32 = slice(0, 32)
     odd32 = slice(32, 64)
-    odd32_lower_even32 = _to_fp16_to_fp32(negative_t[odd32, even32])
-    lower32_tmp = odd32_lower_even32 @ _to_fp16_to_fp32(inverse[even32, even32])
-    inverse[odd32, even32] = _to_fp16_to_fp32(inverse[odd32, odd32]) @ _to_fp16_to_fp32(
-        lower32_tmp
-    )
+    odd32_lower_even32 = _to_fp16_to_fp32(negative_t[..., odd32, even32])
+    lower32_tmp = odd32_lower_even32 @ _to_fp16_to_fp32(inverse[..., even32, even32])
+    inverse[..., odd32, even32] = _to_fp16_to_fp32(
+        inverse[..., odd32, odd32]
+    ) @ _to_fp16_to_fp32(lower32_tmp)
     return _to_bf16_to_fp32(inverse)
 
 
@@ -317,7 +318,7 @@ def _stage1_cpu(K, V, Q, beta_brc, g, *, scale_value) -> _StageOneGolden:
 def _stage1_npu(
     K, V, Q, beta_brc, g, *, scale_value, safe_diagonal=True, shared_references=False
 ) -> _StageOneGolden:
-    """Stage1 NPU-oriented golden：显式 batch/head/chunk 循环 + bf16/fp16 交接。"""
+    """Stage1 NPU-oriented golden：批量向量化计算 + bf16/fp16 交接。"""
     if V.shape[1] != K.shape[1]:
         rep = V.shape[1] // K.shape[1]
         K = K.repeat_interleave(rep, dim=1)
@@ -328,90 +329,50 @@ def _stage1_npu(
     beta = _chunk_major(beta_brc).to(torch.float32)
     g_i = _chunk_major(g).to(torch.float32)
 
-    batch, heads, chunks, _, dim = K_i.shape
-    gamma = torch.empty_like(K_i)
-    K_decayed_beta = torch.empty_like(K_i)
-    K_decayed = torch.empty_like(K_i)
-    Q_decayed = torch.empty_like(K_i)
-    inverse_out = torch.empty(
-        batch,
-        heads,
-        chunks,
-        CHUNK_SIZE,
-        CHUNK_SIZE,
-        dtype=torch.float32,
-        device=K.device,
+    g_cumsum = torch.cumsum(g_i, dim=-2)  # AIV 全程 fp32
+    gamma = torch.exp(g_cumsum)
+    K_decayed_prepare = gamma * K_i
+    K_decayed = _to_bf16_to_fp32(K_decayed_prepare)
+    Q_decayed = _to_bf16_to_fp32(gamma * Q_i * scale_value)
+
+    T = (
+        _reference_lower_matmul(
+            K_i,
+            K_i,
+            g_cumsum,
+            diagonal=-1,
+            cast_operand=_to_bf16_to_fp32,
+            safe_diagonal=safe_diagonal,
+            shared_references=shared_references,
+        )
+        * beta
     )
-    U_pre = torch.empty_like(K_i)
-    W = torch.empty_like(K_i)
-    Mqk = torch.empty_like(inverse_out)
-    K_restored = torch.empty_like(K_i)
-    gamma_C = torch.empty(
-        batch, heads, chunks, dim, 1, dtype=torch.float32, device=K.device
+    Mqk = _to_bf16_to_fp32(
+        _reference_lower_matmul(
+            Q_i if shared_references else Q_i * scale_value,
+            K_i,
+            g_cumsum,
+            diagonal=0,
+            left_scale=scale_value if shared_references else 1.0,
+            cast_operand=_to_bf16_to_fp32,
+            safe_diagonal=safe_diagonal,
+            shared_references=shared_references,
+        )
     )
-    for b in range(batch):
-        for h in range(heads):
-            for c in range(chunks):
-                K_c = K_i[b, h, c]
-                V_c = V_i[b, h, c]
-                Q_c = Q_i[b, h, c]
-                beta_c = beta[b, h, c]
-                g_c = g_i[b, h, c]
 
-                g_cumsum = torch.cumsum(g_c, dim=0)  # AIV 全程 fp32
-                gamma_c = torch.exp(g_cumsum)
-                K_decayed_prepare = gamma_c * K_c
-                K_decayed_c = _to_bf16_to_fp32(K_decayed_prepare)
-                Q_decayed_c = _to_bf16_to_fp32(gamma_c * Q_c * scale_value)
+    negative_t = _to_fp16_to_fp32(-T)
+    inverse_out = _npu_neumann_inverse_from_negative_t(negative_t)
 
-                T = (
-                    _reference_lower_matmul(
-                        K_c,
-                        K_c,
-                        g_cumsum,
-                        diagonal=-1,
-                        cast_operand=_to_bf16_to_fp32,
-                        safe_diagonal=safe_diagonal,
-                        shared_references=shared_references,
-                    )
-                    * beta_c
-                )
-                Mqk_c = _to_bf16_to_fp32(
-                    _reference_lower_matmul(
-                        Q_c if shared_references else Q_c * scale_value,
-                        K_c,
-                        g_cumsum,
-                        diagonal=0,
-                        left_scale=scale_value if shared_references else 1.0,
-                        cast_operand=_to_bf16_to_fp32,
-                        safe_diagonal=safe_diagonal,
-                        shared_references=shared_references,
-                    )
-                )
-
-                negative_t = _to_fp16_to_fp32(-T)
-                resident_inv = _npu_neumann_inverse_from_negative_t(negative_t)
-
-                K_decayed_beta_c = _to_bf16_to_fp32(beta_c * K_decayed_prepare)
-                V_beta = _to_bf16_to_fp32(beta_c * V_c)
-                # Keep the FP32 Cube accumulator for the persistent recurrence.
-                U_pre_c = _to_bf16_to_fp32(resident_inv) @ V_beta
-                workspace_w = _to_bf16_to_fp32(
-                    _to_bf16_to_fp32(resident_inv) @ _to_bf16_to_fp32(-K_decayed_beta_c)
-                )
-                gamma_c_last = gamma_c[-1].reshape(K_c.shape[-1], 1)
-                K_restored_c = _to_bf16_to_fp32(K_c * (g_cumsum[-1:] - g_cumsum).exp())
-
-                gamma[b, h, c] = gamma_c
-                K_decayed[b, h, c] = K_decayed_c
-                K_decayed_beta[b, h, c] = K_decayed_beta_c
-                Q_decayed[b, h, c] = Q_decayed_c
-                inverse_out[b, h, c] = resident_inv
-                U_pre[b, h, c] = U_pre_c
-                W[b, h, c] = -workspace_w
-                Mqk[b, h, c] = Mqk_c
-                gamma_C[b, h, c] = gamma_c_last
-                K_restored[b, h, c] = K_restored_c
+    K_decayed_beta = _to_bf16_to_fp32(beta * K_decayed_prepare)
+    V_beta = _to_bf16_to_fp32(beta * V_i)
+    # Keep the FP32 Cube accumulator for the persistent recurrence.
+    U_pre = _to_bf16_to_fp32(inverse_out) @ V_beta
+    workspace_w = _to_bf16_to_fp32(
+        _to_bf16_to_fp32(inverse_out) @ _to_bf16_to_fp32(-K_decayed_beta)
+    )
+    W = -workspace_w
+    gamma_C = gamma[..., -1, :, None].contiguous()
+    K_restored = _to_bf16_to_fp32(K_i * (g_cumsum[..., -1:, :] - g_cumsum).exp())
     return _StageOneGolden(
         gamma,
         K_decayed_beta,
@@ -457,7 +418,7 @@ def _stage2_cpu(stage1: _StageOneGolden, initial_state) -> _StageTwoGolden:
 def _stage2_npu(
     stage1: _StageOneGolden, initial_state, *, direct_u=False
 ) -> _StageTwoGolden:
-    """Stage2 NPU-oriented golden：显式 chunk 递推 + bf16 交接。"""
+    """Stage2 NPU-oriented golden：批量 head 维 + chunk 递推 + bf16 交接。"""
     batch, heads, chunks, _, _ = stage1.U_pre.shape
     U = torch.zeros_like(stage1.U_pre, dtype=torch.float32)
     O_state = torch.zeros_like(stage1.U_pre, dtype=torch.float32)
@@ -476,23 +437,18 @@ def _stage2_npu(
         dtype=torch.float32,
         device=state.device,
     )
-    for b in range(batch):
-        for h in range(heads):
-            state_bh = state[b, h]
-            for c in range(chunks):
-                H[b, h, c] = state_bh
-                w_s = _to_bf16_to_fp32(W_neg[b, h, c]) @ _to_bf16_to_fp32(state_bh)
-                U_c = _to_bf16_to_fp32(U_pre[b, h, c] + w_s)
-                O_c = _to_bf16_to_fp32(Q_decayed[b, h, c]) @ _to_bf16_to_fp32(state_bh)
-                kr_u = _to_bf16_to_fp32(
-                    K_restored[b, h, c].transpose(-1, -2)
-                ) @ _to_bf16_to_fp32(U_c)
-                # Current DSL retains the recurrent accumulator in FP32.
-                scaled_state = gamma_C[b, h, c] * state_bh
-                state_bh = scaled_state + kr_u
-                U[b, h, c] = U_c
-                O_state[b, h, c] = O_c
-            state[b, h] = state_bh
+    for c in range(chunks):
+        H[:, :, c] = state
+        state_bf16 = _to_bf16_to_fp32(state)
+        w_s = W_neg[:, :, c] @ state_bf16
+        U_c = _to_bf16_to_fp32(U_pre[:, :, c] + w_s)
+        O_c = Q_decayed[:, :, c] @ state_bf16
+        kr_u = K_restored[:, :, c].transpose(-1, -2) @ U_c
+        # Current DSL retains the recurrent accumulator in FP32.
+        scaled_state = gamma_C[:, :, c] * state
+        state = scaled_state + kr_u
+        U[:, :, c] = U_c
+        O_state[:, :, c] = O_c
     return _StageTwoGolden(U=U, O_state=O_state, S=state, H=H)
 
 
@@ -508,18 +464,13 @@ def _stage3_cpu(stage1: _StageOneGolden, stage2: _StageTwoGolden) -> _StageThree
 
 
 def _stage3_npu(stage1: _StageOneGolden, stage2: _StageTwoGolden) -> _StageThreeGolden:
-    """Stage3 NPU-oriented golden：显式 chunk 合成 + bf16 交接。"""
+    """Stage3 NPU-oriented golden：批量 chunk 合成 + bf16 交接。"""
     batch, heads, chunks, chunk, dim = stage2.O_state.shape
-    O_i = torch.empty_like(stage2.O_state, dtype=torch.float32)
     # Q@state and Mqk@U accumulate into one FP32 L0C tile.
     O_state = stage2.O_state.float()
     Mqk = _to_bf16_to_fp32(stage1.Mqk)
     U = _to_bf16_to_fp32(stage2.U)
-    for b in range(batch):
-        for h in range(heads):
-            for c in range(chunks):
-                mqk_u = _to_bf16_to_fp32(Mqk[b, h, c]) @ _to_bf16_to_fp32(U[b, h, c])
-                O_i[b, h, c] = _to_bf16_to_fp32(O_state[b, h, c] + mqk_u)
+    O_i = _to_bf16_to_fp32(O_state + Mqk @ U)
     return _StageThreeGolden(
         output=O_i.reshape(batch, heads, chunks * chunk, dim).contiguous()
     )
@@ -701,10 +652,11 @@ def reference(inputs, c, kind, *, arch=None, device_mode=None, backend=None):
         if (c["inference"] and f["return_intermediate_states"]) or (
             not c["inference"] and f["disable_recompute"]
         ):
-            # 公开 chunk 状态在 FP32 递推完成后转存为 BF16。
-            result[2].append(
-                chain.stage2.H[0].permute(1, 0, 3, 2).bfloat16().float().flatten()
-            )
+            chunk_h = chain.stage2.H[0].permute(1, 0, 3, 2)
+            if kind == "npu_chunk":
+                # 公开 chunk 状态在 FP32 递推完成后转存为 BF16；cpu_chunk 保留 FP32 真值。
+                chunk_h = chunk_h.bfloat16().float()
+            result[2].append(chunk_h.flatten())
         if not c["inference"]:
             stage = chain.stage1
             for slot, matrix in ((3, stage.Mqk), (4, stage.inverse)):
@@ -757,22 +709,24 @@ def select_reference(outputs, c, *, forward=False):
     return [outputs[slot] for slot in slots]
 
 
-def materialize_public_outputs(flat_outputs, config):
-    """Reconstruct exact ``flash_kda`` schema outputs ``(out, final_state, chunk_states)``.
+def materialize_public_outputs(flat_outputs, config, *, promote_low_precision=False):
+    """Reconstruct public ``flash_kda`` outputs ``(out, final_state, chunk_states)``.
 
-    Matches ``torch.ops.cann_ops_transformer.flash_kda`` shapes, layouts, and dtypes:
-    - ``out``: ``(S, Nv, 128)`` (TND) or ``(B, S, Nv, 128)`` (BSND/BNSD), ``bfloat16``
+    Matches ``torch.ops.cann_ops_transformer.flash_kda`` shapes and layouts:
+    - ``out``: ``(S, Nv, 128)`` (TND) or ``(B, S, Nv, 128)`` (BSND/BNSD),
+      ``float32`` when ``promote_low_precision=True`` else ``bfloat16``
     - ``final_state``: ``(B, Nv, 128, 128)`` ``float32`` if ``output_final_state`` else ``None``
     - ``chunk_states``: ``(J, Nv, 128, 128)`` (TND) or ``(B, J, Nv, 128, 128)`` (BSND/BNSD),
-      ``bfloat16`` if enabled else ``None``
+      ``float32`` when ``promote_low_precision=True`` else ``bfloat16`` if enabled else ``None``
     """
     f = effective(config)
     b, nv, s = config["batch_size"], config["nheads_v"], config["seqlens"]
     packed = config["layout"] == "TND"
     device = flat_outputs[0].device
+    low_dtype = torch.float32 if promote_low_precision else torch.bfloat16
 
     if packed:
-        out = torch.zeros((s, nv, 128), dtype=torch.bfloat16, device=device)
+        out = torch.zeros((s, nv, 128), dtype=low_dtype, device=device)
         pos = 0
         offset = 0
         for n in config["valid_lengths"]:
@@ -782,11 +736,11 @@ def materialize_public_outputs(flat_outputs, config):
                 .reshape(nv, n, 128)
                 .transpose(0, 1)
             )
-            out[pos : pos + n] = seq_val.to(dtype=torch.bfloat16, device=device)
+            out[pos : pos + n] = seq_val.to(dtype=low_dtype, device=device)
             pos += n
             offset += numel
     else:
-        out = torch.zeros((b, s, nv, 128), dtype=torch.bfloat16, device=device)
+        out = torch.zeros((b, s, nv, 128), dtype=low_dtype, device=device)
         offset = 0
         for bi, n in enumerate(config["valid_lengths"]):
             numel = nv * n * 128
@@ -795,7 +749,7 @@ def materialize_public_outputs(flat_outputs, config):
                 .reshape(nv, n, 128)
                 .transpose(0, 1)
             )
-            out[bi, :n] = seq_val.to(dtype=torch.bfloat16, device=device)
+            out[bi, :n] = seq_val.to(dtype=low_dtype, device=device)
             offset += numel
 
     final_state = (
@@ -814,7 +768,7 @@ def materialize_public_outputs(flat_outputs, config):
     if expect_chunks:
         j = (s + 63) // 64 + (b if packed else 0)
         cshape = (j, nv, 128, 128) if packed else (b, j, nv, 128, 128)
-        chunk_states = torch.zeros(cshape, dtype=torch.bfloat16, device=device)
+        chunk_states = torch.zeros(cshape, dtype=low_dtype, device=device)
         start = 0
         offset = 0
         for bi, n in enumerate(config["valid_lengths"]):
@@ -823,7 +777,7 @@ def materialize_public_outputs(flat_outputs, config):
             val = (
                 flat_outputs[2][offset : offset + numel]
                 .reshape(count, nv, 128, 128)
-                .to(dtype=torch.bfloat16, device=device)
+                .to(dtype=low_dtype, device=device)
             )
             if packed:
                 base = start // 64 + bi
@@ -1023,7 +977,7 @@ def op_golden(
         device_mode=kwargs.get("device_mode"),
         backend=kwargs.get("backend"),
     )
-    return materialize_public_outputs(flat_ref, config)
+    return materialize_public_outputs(flat_ref, config, promote_low_precision=True)
 
 
 def op_third_party(
