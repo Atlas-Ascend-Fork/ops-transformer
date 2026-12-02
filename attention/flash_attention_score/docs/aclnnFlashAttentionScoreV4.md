@@ -589,6 +589,12 @@ aclnnStatus aclnnFlashAttentionScoreV4(
 
 ## 约束说明
 
+<!-- npu="950" id8 -->
+对于<term>Ascend 950PR&950DT系列产品</term>，`flash_attention_score` 的输入规格以所调用接口文档中的参数要求和约束为准。调用方需自行确保输入满足这些要求和约束。超出文档规格的输入即使未触发报错，也可能导致未定义行为。
+
+新业务的非量化 GQA 场景推荐使用 [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/9.3.0/attention/flash_attn/docs/torchapi_flash_attn.md)，非量化 MLA 场景推荐使用 [`flash_mla`](https://gitcode.com/cann/ops-transformer/blob/9.3.0/attention/flash_mla/docs/torchapi_flash_mla.md)。迁移前请确认输入及功能满足对应接口的适用范围和约束。
+<!-- end id8 -->
+
 - 确定性计算：
   - aclnnFlashAttentionScoreV4默认确定性实现。
 - 输入query、key、value需满足以下约束：约束如下：

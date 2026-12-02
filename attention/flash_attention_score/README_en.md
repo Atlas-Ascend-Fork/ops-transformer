@@ -372,6 +372,10 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
+On Ascend 950PR and Ascend 950DT products, the supported input specifications for `flash_attention_score` are those documented for the interface you call. Callers must ensure that their inputs meet these requirements and constraints. Inputs outside the documented specifications may result in undefined behavior even if the call succeeds.
+
+For new applications, use [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/9.3.0/attention/flash_attn/docs/torchapi_flash_attn_en.md) for non-quantized GQA and [`flash_mla`](https://gitcode.com/cann/ops-transformer/blob/9.3.0/attention/flash_mla/docs/torchapi_flash_mla_en.md) for non-quantized MLA. Before migrating, check that the inputs and features meet the scope and constraints of the corresponding interface.
+
 - The data types of the inputs query, key, value, and realShiftOptional must be consistent.
 - The inputLayout of the inputs query, key, and value must be consistent.
 - For constraints on the data shape, take BSND and BNSD of inputLayout as an example (H=N\*D for BSH and SBH):

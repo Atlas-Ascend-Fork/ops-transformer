@@ -86,6 +86,10 @@
 
 ## 约束说明
 
+对于<term>Ascend 950PR&950DT系列产品</term>，`aclnnFusedInferAttentionScoreV5` 的输入规格以[V5 接口文档](https://gitcode.com/cann/ops-transformer/blob/9.3.0/attention/fused_infer_attention_score/docs/aclnnFusedInferAttentionScoreV5.md)中的参数要求和约束为准。调用方需自行确保输入满足这些要求和约束。超出文档规格的输入即使未触发报错，也可能导致未定义行为。
+
+新业务的非量化 GQA 场景推荐使用 [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/9.3.0/attention/flash_attn/docs/torchapi_flash_attn.md)，非量化 MLA 场景推荐使用 [`flash_mla`](https://gitcode.com/cann/ops-transformer/blob/9.3.0/attention/flash_mla/docs/torchapi_flash_mla.md)。迁移前请确认输入及功能满足对应接口的适用范围和约束。
+
 - 该接口与PyTorch配合使用时，需要保证CANN相关包与PyTorch相关包的版本匹配。
 
 - 入参为空的处理：算子内部需要判断参数query是否为空，如果是空则直接返回。参数query不为空Tensor，参数key、value为空tensor(即S2为0)，则attentionOut填充为全零。attentionOut为空Tensor时，AscendCLNN框架会处理。其余在上述参数说明中标注了“可传入nullptr”的入参为空指针时，不进行处理。

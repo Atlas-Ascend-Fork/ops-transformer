@@ -504,6 +504,12 @@ REG_OP(FlashAttentionScore)
 
 ## Constraints
 
+<!-- npu="950" id9 -->
+On Ascend 950PR and Ascend 950DT products, the supported input specifications for `flash_attention_score` are those documented for the interface you call. Callers must ensure that their inputs meet these requirements and constraints. Inputs outside the documented specifications may result in undefined behavior even if the call succeeds.
+
+For new applications using non-quantized GQA, use [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/9.3.0/attention/flash_attn/docs/torchapi_flash_attn_en.md) when its documented scope and constraints support your use case.
+<!-- end id9 -->
+
 - Deterministic computation:
   - Ascendir_FlashAttentionScore uses a deterministic implementation by default.
 - Constraints on the input query, key, and value:
