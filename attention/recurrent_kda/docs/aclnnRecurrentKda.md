@@ -74,7 +74,7 @@
   | H_v         | Value/Gate 头数（要求 H_v 能被 H_k 整除）                                          |
   | K_dim       | Key 每一个头的维度                                                                 |
   | V_dim       | Value 每一个头的维度                                                               |
-  | seq_num     | 逻辑序列数（定长时等于 B，变长时等于 `cuSeqlensOptional` 长度减 1）                |
+  | seq_num     | 逻辑序列数。传入 `cuSeqlensOptional` 时，等于其长度减 1。未传入时，BSND 布局下等于 `B`，TND 布局下等于 `1`。 |
   | scale       | 缩放系数，通常为 K_dim**-0.5                                                       |
   | gate        | gate 张量。`useGateInKernel=true` 时为 raw gate 输入，由算子内部转换为 step log gate $\ell_t$；`useGateInKernel=false` 时为外部已预计算好的 step log gate |
   | $d_t$       | 递归衰减系数，$d_t=\exp(\ell_t)$，沿状态矩阵的 K 维广播                           |
