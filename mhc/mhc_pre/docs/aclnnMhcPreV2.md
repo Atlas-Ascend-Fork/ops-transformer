@@ -480,17 +480,25 @@ int CreateAclTensorFloat32(const std::vector<float> &host_data, const std::vecto
 {
     int64_t size = GetShapeSize(shape) * sizeof(float);
 
+    // 调用aclrtMalloc申请device侧内存
+    // 调用aclrtMalloc申请device侧内存
     aclError ret = aclrtMalloc(&device_addr, size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed, error: %d\n", ret); return -1);
 
+    // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
+    // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
     ret = aclrtMemcpy(device_addr, size, host_data.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed, error: %d\n", ret); return -1);
 
+    // 计算连续tensor的strides
+    // 计算连续tensor的strides
     std::vector<int64_t> strides(shape.size(), 1);
     for (int64_t i = shape.size() - 2; i >= 0; --i) {
         strides[i] = strides[i + 1] * shape[i + 1];
     }
 
+    // 调用aclCreateTensor接口创建aclTensor
+    // 调用aclCreateTensor接口创建aclTensor
     tensor = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT, strides.data(), 0, ACL_FORMAT_ND, shape.data(),
                              shape.size(), device_addr);
     CHECK_RET(tensor != nullptr, LOG_PRINT("aclCreateTensor failed\n"); return -1);
@@ -504,23 +512,33 @@ int CreateAclTensorFloat16(const std::vector<float> &host_data, const std::vecto
 {
     int64_t size = GetShapeSize(shape);
     std::vector<aclFloat16> host_data_fp16(size);
+    // 将Host侧float数据转换为aclFloat16类型
+    // 将Host侧float数据转换为aclFloat16类型
     for (int64_t i = 0; i < size; ++i) {
         host_data_fp16[i] = aclFloatToFloat16(host_data[i]);
     }
 
     int64_t byte_size = size * sizeof(aclFloat16);
 
+    // 调用aclrtMalloc申请device侧内存
+    // 调用aclrtMalloc申请device侧内存
     aclError ret = aclrtMalloc(&device_addr, byte_size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed, error: %d\n", ret); return -1);
 
+    // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
+    // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
     ret = aclrtMemcpy(device_addr, byte_size, host_data_fp16.data(), byte_size, ACL_MEMCPY_HOST_TO_DEVICE);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed, error: %d\n", ret); return -1);
 
+    // 计算连续tensor的strides
+    // 计算连续tensor的strides
     std::vector<int64_t> strides(shape.size(), 1);
     for (int64_t i = shape.size() - 2; i >= 0; --i) {
         strides[i] = strides[i + 1] * shape[i + 1];
     }
 
+    // 调用aclCreateTensor接口创建aclTensor
+    // 调用aclCreateTensor接口创建aclTensor
     tensor = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT16, strides.data(), 0, ACL_FORMAT_ND, shape.data(),
                              shape.size(), device_addr);
     CHECK_RET(tensor != nullptr, LOG_PRINT("aclCreateTensor failed\n"); return -1);
@@ -534,9 +552,13 @@ int CreateAclTensorFloat16Output(const std::vector<int64_t> &shape, void *&devic
     int64_t size = GetShapeSize(shape);
     int64_t byte_size = size * sizeof(aclFloat16);
 
+    // 调用aclrtMalloc申请device侧内存
+    // 调用aclrtMalloc申请device侧内存
     aclError ret = aclrtMalloc(&device_addr, byte_size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed, error: %d\n", ret); return -1);
 
+    // 调用aclCreateTensor接口创建aclTensor
+    // 调用aclCreateTensor接口创建aclTensor
     tensor = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT16, nullptr, 0, ACL_FORMAT_ND, shape.data(),
                              shape.size(), device_addr);
     CHECK_RET(tensor != nullptr, LOG_PRINT("aclCreateTensor failed\n"); return -1);
@@ -550,9 +572,13 @@ int CreateAclTensorFloat32Output(const std::vector<int64_t> &shape, void *&devic
     int64_t size = GetShapeSize(shape);
     int64_t byte_size = size * sizeof(float);
 
+    // 调用aclrtMalloc申请device侧内存
+    // 调用aclrtMalloc申请device侧内存
     aclError ret = aclrtMalloc(&device_addr, byte_size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed, error: %d\n", ret); return -1);
 
+    // 调用aclCreateTensor接口创建aclTensor
+    // 调用aclCreateTensor接口创建aclTensor
     tensor = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT, nullptr, 0, ACL_FORMAT_ND, shape.data(),
                              shape.size(), device_addr);
     CHECK_RET(tensor != nullptr, LOG_PRINT("aclCreateTensor failed\n"); return -1);
@@ -569,6 +595,8 @@ struct Tensors {
     aclTensor *h_mix = nullptr, *h_pre = nullptr;
 };
 
+// 构造算子输入Tensor（含Host侧数据填充与Device侧内存申请）
+// 构造算子输入Tensor（含Host侧数据填充与Device侧内存申请）
 int CreateInputTensors(const std::vector<int64_t> &x_shape, const std::vector<int64_t> &phi_shape,
                        const std::vector<int64_t> &alpha_shape, const std::vector<int64_t> &bias_shape,
                        const std::vector<int64_t> &gamma_shape, Tensors &tensors)
@@ -592,6 +620,8 @@ int CreateInputTensors(const std::vector<int64_t> &x_shape, const std::vector<in
     return 0;
 }
 
+// 构造算子输出Tensor（仅申请Device侧内存）
+// 构造算子输出Tensor（仅申请Device侧内存）
 int CreateOutputTensors(const std::vector<int64_t> &hin_shape, const std::vector<int64_t> &h_post_shape,
                         const std::vector<int64_t> &h_res_shape, const std::vector<int64_t> &inv_rms_shape,
                         const std::vector<int64_t> &h_mix_shape, const std::vector<int64_t> &h_pre_shape,
@@ -612,6 +642,8 @@ int CreateOutputTensors(const std::vector<int64_t> &hin_shape, const std::vector
     return 0;
 }
 
+// 释放aclTensor对象
+// 释放aclTensor对象
 void DestroyTensors(Tensors &tensors)
 {
     aclDestroyTensor(tensors.x);
@@ -627,6 +659,8 @@ void DestroyTensors(Tensors &tensors)
     aclDestroyTensor(tensors.h_pre);
 }
 
+// 释放Device侧内存
+// 释放Device侧内存
 void FreeDeviceMemory(Tensors &tensors)
 {
     aclrtFree(tensors.x_addr);
@@ -644,10 +678,16 @@ void FreeDeviceMemory(Tensors &tensors)
 
 int main()
 {
+    // 1.（固定写法）device/stream初始化，参考acl API手册
+    // 根据自己的实际device填写deviceId
+    // 1.（固定写法）device/stream初始化，参考acl API手册
+// 根据自己的实际device填写deviceId
     int32_t device_id = 0;
     aclrtContext context = nullptr;
     aclrtStream stream = nullptr;
     Tensors tensors;
+    // 2. 构造输入与输出，需要根据API的接口自定义构造
+    // 2. 构造输入与输出，需要根据API的接口自定义构造
     int B = 1, S = 2048, n = 4, D = 2560;
     std::vector<int64_t> x_shape = {B * S, n, D}, phi_shape = {n * n + 2 * n, n * D}, alpha_shape = {3},
                          bias_shape = {n * n + 2 * n}, gamma_shape = {n, D};
@@ -659,22 +699,34 @@ int main()
     CHECK_RET(ret == 0, return -1);
     ret = CreateOutputTensors(hin_shape, h_post_shape, h_res_shape, inv_rms_shape, h_mix_shape, h_pre_shape, tensors);
     CHECK_RET(ret == 0, return -1);
+    // 3. 调用CANN算子库API，需要修改为具体的API名称
+    // 3. 调用CANN算子库API，需要修改为具体的API名称
     uint64_t workspace_size = 0;
     aclOpExecutor *executor = nullptr;
     int64_t opImplMode = 1;
+    // 调用aclnnMhcPreV2第一段接口
+// 调用aclnnMhcPreV2第一段接口
     aclnnStatus aclnn_ret = aclnnMhcPreV2GetWorkspaceSize(
         tensors.x, tensors.phi, tensors.alpha, tensors.bias, tensors.gamma, 1e-6, 1e-6, opImplMode, tensors.hin,
         tensors.h_post, tensors.h_res, tensors.inv_rms, tensors.h_mix, tensors.h_pre, &workspace_size, &executor);
     CHECK_RET(aclnn_ret == ACL_SUCCESS, LOG_PRINT("aclnnMhcPreV2GetWorkspaceSize failed, error: %d\n", aclnn_ret);
               return -1);
+    // 根据第一段接口计算出的workspaceSize申请device内存
+    // 根据第一段接口计算出的workspaceSize申请device内存
     void *workspace_addr = nullptr;
     if (workspace_size > 0) {
         ret = aclrtMalloc(&workspace_addr, workspace_size, ACL_MEM_MALLOC_HUGE_FIRST);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc workspace failed, error: %d\n", ret); return -1);
     }
+    // 调用aclnnMhcPreV2第二段接口
+// 调用aclnnMhcPreV2第二段接口
     aclnn_ret = aclnnMhcPreV2(workspace_addr, workspace_size, executor, stream);
     CHECK_RET(aclnn_ret == ACL_SUCCESS, LOG_PRINT("aclnnMhcPreV2 failed, error: %d\n", aclnn_ret); return -1);
+    // 4.（固定写法）同步等待任务执行结束
+    // 4.（固定写法）同步等待任务执行结束
     CHECK_RET(aclrtSynchronizeStream(stream) == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed\n"); return -1);
+    // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
+    // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
     LOG_PRINT("MhcPre compute success!\nOutput tensor data: \n");
     PrintTensorDataFloat16(hin_shape, tensors.hin_addr);
     PrintTensorDataFloat(h_post_shape, tensors.h_post_addr);
@@ -682,7 +734,11 @@ int main()
     PrintTensorDataFloat(inv_rms_shape, tensors.inv_rms_addr);
     PrintTensorDataFloat(h_mix_shape, tensors.h_mix_addr);
     PrintTensorDataFloat(h_pre_shape, tensors.h_pre_addr);
+    // 6. 释放aclTensor，需要根据具体API的接口定义修改
+    // 6. 释放aclTensor，需要根据具体API的接口定义修改
     DestroyTensors(tensors);
+    // 7. 释放device资源
+    // 7. 释放device资源
     FreeDeviceMemory(tensors);
     if (workspace_size > 0)
         aclrtFree(workspace_addr);
