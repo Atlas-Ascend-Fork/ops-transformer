@@ -270,7 +270,7 @@ aclnnStatus aclnnKvRmsNormRopeCache(
       <td>isOutputKv</td>
       <td>属性</td>
       <td>kRopeOut和cKvOut输出控制标记。</td>
-      <td>当isOutputKv为true时，表示需输出kRopeOut和cKvOut。建议设为false。</td>
+      <td>当isOutputKv为true时，表示需输出kRopeOut和cKvOut；为false时表示不输出。建议设为false。</td>
       <td>bool</td>
       <td>-</td>
       <td>-</td>
@@ -279,7 +279,7 @@ aclnnStatus aclnnKvRmsNormRopeCache(
     <tr>
       <td>kRopeOut</td>
       <td>输出</td>
-      <td>由isOutputKv控制，对应interleaveRope计算公式中的`y`。<br>当isOutputKv为true时，需输出。数据类型与输入kv一致。</td>
+      <td>由isOutputKv控制，对应interleaveRope计算公式中的`y`。<br>当isOutputKv为true时，需输出。数据类型与输入kv一致。<br>不可传入nullptr。当isOutputKv为false时，算子不写入该输出，内容无效。</td>
       <td>shape为4维[Bkv,N,Skv,Dk]。</td>
       <td>BFLOAT16、FLOAT16</td>
       <td>ND</td>
@@ -289,7 +289,7 @@ aclnnStatus aclnnKvRmsNormRopeCache(
     <tr>
       <td>cKvOut</td>
       <td>输出</td>
-      <td>由isOutputKv控制，对应rmsNorm计算公式中的`y`。<br>当isOutputKv为true时，需输出。数据类型与输入kv一致。</td>
+      <td>由isOutputKv控制，对应rmsNorm计算公式中的`y`。<br>当isOutputKv为true时，需输出。数据类型与输入kv一致。<br>不可传入nullptr。当isOutputKv为false时，算子不写入该输出，内容无效。</td>
       <td>shape为4维[Bkv,N,Skv,Dv]。</td>
       <td>BFLOAT16、FLOAT16</td>
       <td>ND</td>
@@ -340,7 +340,7 @@ aclnnStatus aclnnKvRmsNormRopeCache(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>输入和输出Tensor是空指针。</td>
+      <td>输入和输出Tensor是空指针。isOutputKv为false时，kRopeOut和cKvOut传入nullptr也会报此错误。</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
