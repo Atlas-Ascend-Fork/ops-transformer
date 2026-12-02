@@ -50,7 +50,7 @@
     进入项目根目录，执行如下编译命令：
 
     ```bash
-    bash build.sh --pkg --soc=${soc_version} [--vendor_name=${vendor_name}] [--ops=${op_list}] [--opkernel_aicpu] [--kernel_template_input=${kernel_template_input}]
+    bash build.sh --pkg --soc=${soc_version} [--vendor_name=${vendor_name}] [--ops=${op_list}] [--opkernel_aicpu] [--kernel_template_input=${kernel_template_input} | --tiling_key=${tiling_key}]
     # 以FlashAttentionScore算子编译为例
     # bash build.sh --pkg --soc=ascend910b --ops=flash_attention_score
     # A6 PR：编译已注册 ascend960pr 配置的算子
@@ -59,6 +59,8 @@
     # bash build.sh --pkg --experimental --soc=ascend910b --ops=${experimental_op}
     # 指定tilingKey模板，仅编译模板参数匹配的kernel变体（以add_example为例，仅编译float变体）
     # bash build.sh --pkg --soc=ascend910b --ops=add_example --kernel_template_input="schMode=0"
+    # 指定tiling key，仅编译对应的kernel变体（以add_example的int32变体为例）
+    # bash build.sh --pkg --soc=ascend910b --ops=add_example --tiling_key="1"
     ```
 
     - --soc：\$\{soc\_version\}表示NPU型号。Atlas A2系列产品使用"ascend910b"（默认），Atlas A3系列产品使用"ascend910_93"，Ascend 950PR&950DT系列产品使用"ascend950"，A6 DT使用"ascend960dt"，A6 PR使用"ascend960pr"（对应Ascend960PR_969A1）。A6编译需要安装支持相应型号的CANN工具链，算子支持范围以其SoC注册配置为准。
@@ -67,6 +69,8 @@
     - --experimental（可选）：表示编译experimental贡献目录下的算子，${experimental_op}为新贡献算子目录名。
     - --opkernel_aicpu（可选）：开启ENABLE_AICPU_KERNEL，编译kernel_aicpu。
     - --kernel_template_input（可选）：\$\{kernel\_template\_input\}表示编译kernel时指定的tilingKey模板，仅编译模板参数匹配的kernel变体。格式形如"参数名=值"，多组参数之间用英文逗号","分隔，布尔类型参数取值为false/true；模板参数名及取值范围来源于算子op_kernel目录下`*_tiling_key.h`文件中`ASCENDC_TPL_ARGS_DECL`的声明，其中每个`ASCENDC_TPL_*_DECL`宏的第一个入参为参数名，`ASCENDC_TPL_SEL`中列出各参数的实例化取值。该选项必须与--ops同时使用，且此时--ops仅支持指定单个算子（不支持英文逗号","分隔的多算子），否则编译报错"--kernel_template_input must be used with --ops= and can only specify a single operator"；同时不会编译该算子所依赖的其他算子二进制文件。
+
+    - --tiling_key（可选）：指定需要编译的tiling key，仅编译对应的kernel变体；多个tiling key使用英文分号“;”分隔，例如`--tiling_key="0;1"`。查找方法参见[如何查找算子的 Tiling Key](https://gitcode.com/cann/ops-transformer/wiki/%E5%A6%82%E4%BD%95%E6%9F%A5%E6%89%BE%E7%AE%97%E5%AD%90%E7%9A%84TilingKey.md)。`--tiling_key`与`--kernel_template_input`不能同时使用，请根据需要选择其中一个。裁剪后的算子包仅包含指定变体，运行其他场景可能因缺少对应kernel二进制而报错。
 
     > **说明**：编译纯AI CPU算子（仅含op_kernel_aicpu目录的算子）时，必须添加--opkernel_aicpu选项，否则会报"OpFileNotExistsError: File aic-*-ops-info.ini does not exist"错误，详见下方FAQ章节。
     >
