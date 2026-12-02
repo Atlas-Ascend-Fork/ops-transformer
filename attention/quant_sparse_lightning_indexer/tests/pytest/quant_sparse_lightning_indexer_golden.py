@@ -21,21 +21,27 @@ import torch
 NEG_INF = float("-inf")
 
 
-def topk_golden(score_row, topk):
+def topk_golden(score_row, topk, valid_mask=None):
     """
     参与池 = 可达位置 (score != -inf); 候选外位置在调用方已置 -inf, 与不可达位置同样排除。
     有效数 < topk 时输出 -1 补齐 (对齐模型 masked_fill(~candidates, -inf) + where(..., -1))。
     排序键 (-score, index) 稳定排序: 按真实分降序, tie 取小索引。
+    A5 提供显式有效掩码，允许候选内的真实 -inf 分数参与排序。
     """
     n = score_row.shape[-1]
     indices = torch.arange(n)
-    valid = score_row != NEG_INF
+    valid = score_row != NEG_INF if valid_mask is None else valid_mask
     v_idx = indices[valid]
     if v_idx.numel() == 0:
         return torch.full((topk,), -1, dtype=torch.int32)
-    stacked = torch.stack([-score_row[v_idx], v_idx.to(torch.float32)], dim=1)
-    _, sorted_idx = torch.sort(stacked, dim=0, stable=True)
-    order = sorted_idx[:, 0]  # 有效位置降序 (tie 取小索引)
+    valid_scores = score_row[v_idx]
+    if valid_mask is None:
+        stacked = torch.stack([-valid_scores, v_idx.to(torch.float32)], dim=1)
+        _, sorted_idx = torch.sort(stacked, dim=0, stable=True)
+        order = sorted_idx[:, 0]
+    else:
+        # The A5 sortable key places its positive canonical NaN first.
+        order = torch.argsort(valid_scores, descending=True, stable=True)
     out = torch.full((topk,), -1, dtype=torch.int32)
     actual = min(order.numel(), topk)
     out[:actual] = v_idx[order[:actual]].to(torch.int32)
@@ -139,24 +145,60 @@ def round_fp32_to_bf16_cast_round(value):
     return torch.where(torch.isfinite(value), rounded, value).to(torch.bfloat16)
 
 
+def _recompute_mxfp4_qk(qk, query, key, scales, operand_max):
+    """Model the A5 Cube's FP32 accumulation of two 64-element partials."""
+    if not qk.numel():
+        return qk
+    query_scale, key_scale = scales
+    query_max, key_max = operand_max
+    fp32 = torch.finfo(torch.float32)
+    overflow_limit = fp32.max / 64
+    check_overflow = query_max.max() * key_max.max() > overflow_limit
+    for start in range(0, qk.shape[-1], 2048):
+        tile = qk[..., start : start + 2048]
+        magnitude = tile.abs()
+        # A subnormal first partial can influence rounding of small normal results.
+        risk = ~tile.isfinite() | ((magnitude > 0) & (magnitude < fp32.tiny * 256))
+        if check_overflow:
+            risk |= (
+                query_max[..., None] * key_max[start : start + 2048] > overflow_limit
+            )
+        for block in risk.nonzero().split(512):
+            if not block.numel():
+                continue
+            head, row, column = block.unbind(dim=1)
+            key_index = column + start
+            products = query[row, head].double() * key[key_index].double()
+            products *= query_scale[row, head].double() * key_scale[key_index].double()
+            partials = products.unflatten(-1, (-1, 64)).sum(dim=-1)
+            first = partials[:, 0].float()
+            first.masked_fill_(first.abs() < fp32.tiny, 0)
+            result = (first.double() + partials[:, 1]).float()
+            tile[head, row, column] = result.masked_fill(result.abs() < fp32.tiny, 0)
+    return qk
+
+
 def mxfp4_scores(query, key, weights, query_scale, key_scale):
-    query = decode_fp4(query) * decode_scale(query_scale)
-    key = decode_fp4(key) * decode_scale(key_scale)
-    qk = (
-        torch.bmm(
-            query.permute(1, 0, 2),
-            key[:, 0].t().unsqueeze(0).expand(query.shape[1], -1, -1),
-        )
-        .clamp_min(0)
-        .bfloat16()
-        .permute(1, 0, 2)
+    query, key = decode_fp4(query), decode_fp4(key)[:, 0]
+    query_scale, key_scale = decode_scale(query_scale), decode_scale(key_scale)[:, 0]
+    scaled_q, scaled_k = query * query_scale, key * key_scale
+    qk = torch.bmm(
+        scaled_q.permute(1, 0, 2),
+        scaled_k.t().unsqueeze(0).expand(query.shape[1], -1, -1),
     )
+    operand_max = (
+        scaled_q.abs().amax(dim=-1).t().double().nan_to_num(nan=0),
+        scaled_k.abs().amax(dim=-1).double().nan_to_num(nan=0),
+    )
+    qk = _recompute_mxfp4_qk(qk, query, key, (query_scale, key_scale), operand_max)
+    qk = qk.clamp_min(0).bfloat16().permute(1, 0, 2)
     weight = weights.bfloat16()
     score = torch.zeros((query.shape[0], key.shape[0]), dtype=torch.bfloat16)
     for head in range(query.shape[1]):
         score = round_fp64_to_bf16(
             score.double() + weight[:, head : head + 1].double() * qk[:, head].double()
         )
+    score.view(torch.int16).masked_fill_(score.isnan(), 0x7FFF)
     return score.float()
 
 
@@ -520,6 +562,7 @@ def golden_run_ext(inputs, case, cand_blocks_in=None, need_rows=None):
                 row = _golden_row_score(q_l[bi], i, w_l[bi], qs_l[bi], k_b, ks_l[bi])
             if case.get("round_score_bf16", False):
                 row = round_fp32_to_bf16_cast_round(row).float()
+            valid_mask = torch.arange(s2) < valid_lens[i] if quant_mode == 5 else None
             if valid_lens[i] < 0:
                 row = torch.full_like(row, NEG_INF)
             elif valid_lens[i] < s2:
@@ -527,7 +570,7 @@ def golden_run_ext(inputs, case, cand_blocks_in=None, need_rows=None):
             row_off = offsets[row_global + i] if (row_global + i) < len(offsets) else 0
             # sparse_indices golden (output_idx_offset: R13 语义 — 仅有效槽加偏移, -1 槽保持 -1,
             # 对齐模型 where(idxs < compress_lens, idxs + offset, -1) 与官方比对器 offset 处理)
-            idx_row = topk_golden(row, case["topk"])
+            idx_row = topk_golden(row, case["topk"], valid_mask)
             if row_off:
                 idx_row = torch.where(idx_row >= 0, idx_row + row_off, idx_row).to(
                     torch.int32
@@ -556,7 +599,11 @@ def golden_run_ext(inputs, case, cand_blocks_in=None, need_rows=None):
                 # 候选外（含不可达位置）→ -inf: 对齐模型 masked_fill(~candidates, -inf);
                 # 有效数 < topk 时不足槽位输出 -1（不再有候选外填充泄漏）
                 masked = torch.where(pos_mask, row, torch.full_like(row, NEG_INF))
-                m_idx = topk_golden(masked, case["topk"])
+                m_idx = topk_golden(
+                    masked,
+                    case["topk"],
+                    None if valid_mask is None else pos_mask & valid_mask,
+                )
                 if row_off:
                     # R13: 仅有效槽加偏移, -1 槽保持 -1 (对齐模型 where 语义)
                     m_idx = torch.where(m_idx >= 0, m_idx + row_off, m_idx).to(
