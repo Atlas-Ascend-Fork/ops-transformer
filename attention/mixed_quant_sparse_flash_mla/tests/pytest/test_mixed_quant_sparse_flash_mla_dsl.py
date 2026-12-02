@@ -61,11 +61,8 @@ TEST_PARAMS = {
         block_size_cmp=32,
     ),
     "cmp_only_rows": dict(_BASE, q_lengths=[3], zero_ori=True, vary_lengths=True),
-    "omit_ori_length": dict(_BASE, omit_ori_topk_length=True),
-    "omit_cmp_length": dict(_BASE, omit_cmp_topk_length=True),
-    "omit_both_lengths": dict(
-        _BASE, omit_ori_topk_length=True, omit_cmp_topk_length=True
-    ),
+    "full_ori_length": dict(_BASE, vary_lengths=True, full_topk_sides=("ori",)),
+    "full_cmp_length": dict(_BASE, vary_lengths=True, full_topk_sides=("cmp",)),
     "multirow_42": dict(_BASE, q_lengths=[42], vary_lengths=True),
     "multirow_64": dict(_BASE, q_lengths=[64], vary_lengths=True),
     "multi_batch_72": dict(_BASE, q_lengths=[6] * 12, s_cmp=769, k_cmp=512),
@@ -189,7 +186,7 @@ def gen_data(params):
                 indices[:, start : start + 16] = torch.arange(16, dtype=torch.int32)
                 indices[:, start + 7] = indices[:, start + 6]
         lengths = torch.full((rows,), width, dtype=torch.int32)
-        if p.get("vary_lengths", False):
+        if p.get("vary_lengths", False) and side not in p.get("full_topk_sides", ()):
             lengths = torch.tensor(
                 ([0, 1, min(127, width), width] * ((rows + 3) // 4))[:rows],
                 dtype=torch.int32,
@@ -204,8 +201,6 @@ def gen_data(params):
             inactive = torch.ones(rows, dtype=torch.bool)
             inactive[p["active_rows"]] = False
             lengths[inactive] = 0
-        if p.get(f"omit_{side}_topk_length", False):
-            lengths.fill_(width)
         # Invalid unused indices catch reads beyond each valid prefix.
         indices[torch.arange(width)[None, :] >= lengths[:, None]] = -1
         case[f"idx_{side}"] = indices
@@ -357,9 +352,10 @@ def _call_public(
     *,
     api=OPS,
 ):
-    """Exercise the public metadata producer and the mode-4 attention route."""
+    """Run mode-4 attention with supplied or library-generated metadata."""
     kwargs = dict(kwargs)
-    kwargs["metadata"] = _library_metadata(kwargs, api)
+    if kwargs.get("metadata") is None:
+        kwargs["metadata"] = _library_metadata(kwargs, api)
     assert kwargs["metadata"].shape == (_mixed_mla._get_smla_metadata_size(None),)
     frontend = import_module(
         f"{api.__name__}.ops.attention.mixed_quant_sparse_flash_mla.mixed_quant_sparse_flash_mla"
@@ -381,14 +377,7 @@ def _call_public(
     return output, lse
 
 
-def run_prepared(
-    p,
-    case,
-    expected,
-    expected_lse,
-    api=OPS,
-):
-    """Execute locally generated inputs against the independent CPU reference."""
+def _prepared_kwargs(p, case):
     mode = case["mode"]
     quant_mode = case["quant_mode"]
     pa_ori = case.get("pa")
@@ -402,7 +391,7 @@ def run_prepared(
         else None
     )
     pa_cmp = case["pa_cmp"]
-    kwargs = {
+    return {
         "q": case["q"].npu(),
         "ori_kv": ori_kv,
         "cmp_kv": _pa_tensor(
@@ -437,6 +426,17 @@ def run_prepared(
         "layout_kv": "PA_BBND",
         "return_softmax_lse": p.get("return_softmax_lse", False),
     }
+
+
+def run_prepared(
+    p,
+    case,
+    expected,
+    expected_lse,
+    api=OPS,
+):
+    """Execute locally generated inputs against the independent CPU reference."""
+    kwargs = _prepared_kwargs(p, case)
     for side in ("ori", "cmp"):
         kv = kwargs[f"{side}_kv"]
         if kv is not None:
@@ -454,9 +454,9 @@ def run_prepared(
     )
     if kwargs["return_softmax_lse"]:
         torch.testing.assert_close(actual_lse, expected_lse, rtol=1e-5, atol=1e-5)
-    if has_ori:
+    if kwargs["ori_kv"] is not None:
         empty_rows = case["len_ori"].reshape(-1) == 0
-        if has_cmp:
+        if kwargs["cmp_kv"] is not None:
             empty_rows &= case["len_cmp"].reshape(-1) == 0
     else:
         empty_rows = case["len_cmp"].reshape(-1) == 0
@@ -486,8 +486,8 @@ def run_prepared(
         max_abs = chunk_max if chunk_max != chunk_max else max(max_abs, chunk_max)
     LOGGER.info(
         "[mqsmla test_case] NPU %s quant%s B=%s T1=%s OK: max_abs=%.6g",
-        mode,
-        quant_mode,
+        case["mode"],
+        kwargs["quant_mode"],
         case["b"],
         case["t1"],
         max_abs,
@@ -633,7 +633,7 @@ def test_dsl_cmp_only_fd():
     )
 
 
-def test_dsl_cmp_only_omit_length_and_sinks():
+def test_dsl_cmp_only_omit_sinks():
     _check_layout(
         "TND",
         "PA_BBND",
@@ -641,7 +641,6 @@ def test_dsl_cmp_only_omit_length_and_sinks():
         heads=17,
         has_sinks=False,
         sink_form="omitted",
-        omit_lengths=True,
         return_lse=False,
     )
 
@@ -807,7 +806,7 @@ def test_dsl_rejects_missing_topk_lengths(side):
 
 @pytest.mark.parametrize("layout_kv", ("TND", "PA_BBND"))
 @pytest.mark.parametrize("has_cmp", (False, True))
-def test_dsl_padding_without_topk_lengths(layout_kv, has_cmp):
+def test_dsl_padding_with_full_topk_lengths(layout_kv, has_cmp):
     _check_layout(
         "TND",
         layout_kv,
@@ -816,7 +815,6 @@ def test_dsl_padding_without_topk_lengths(layout_kv, has_cmp):
         has_sinks=False,
         spans=[4, 0, 3, 5],
         used=[2, 0, 0, 3],
-        omit_lengths=True,
     )
 
 
@@ -835,10 +833,9 @@ def test_dsl_bsnd_padding():
 @pytest.mark.parametrize("layout_q", ("BSND", "TND"))
 @pytest.mark.parametrize(
     "scenario",
-    ("mixed", "ori_only", "empty", "omit_lengths", "no_sinks", "empty_no_sinks"),
+    ("mixed", "ori_only", "empty", "full_lengths", "no_sinks", "empty_no_sinks"),
 )
 def test_dsl_batched_pa(layout_q, scenario):
-    omit_lengths = scenario == "omit_lengths"
     _check_layout(
         layout_q,
         "PA_BBND",
@@ -846,14 +843,11 @@ def test_dsl_batched_pa(layout_q, scenario):
         has_sinks=scenario not in ("no_sinks", "empty_no_sinks"),
         all_empty=scenario in ("empty", "empty_no_sinks"),
         spans=[65, 65] if layout_q == "BSND" else [65, 0, 64],
-        omit_lengths=omit_lengths,
         address_mode="pipe",
         data_params=dict(
             s_cmp=521,
             k_cmp=512,
-            vary_lengths=not omit_lengths,
-            omit_ori_topk_length=omit_lengths,
-            omit_cmp_topk_length=omit_lengths,
+            vary_lengths=scenario != "full_lengths",
         ),
     )
 
@@ -1057,7 +1051,6 @@ def test_dsl_generic_pipe_ori_only(block_size):
         spans=[257],
         has_cmp=False,
         has_sinks=False,
-        omit_lengths=True,
         address_mode="pipe",
         data_params=dict(k_ori=64, block_size_ori=block_size),
     )
@@ -1141,8 +1134,6 @@ def _check_layout(
     used=None,
     all_empty=False,
     axis0_noncontiguous=False,
-    omit_lengths=False,
-    omit_length_sides=(),
     require_fd=False,
     address_mode=None,
     data_params=None,
@@ -1165,9 +1156,6 @@ def _check_layout(
     )
     params.update(data_params or {})
     sides = (("ori",) if has_ori else ()) + (("cmp",) if has_cmp else ())
-    for side in sides:
-        if omit_lengths or side in omit_length_sides:
-            params[f"omit_{side}_topk_length"] = True
     p, case, expected, expected_lse = gen_data(params)
     q = case["q"]
     batch, rows = case["b"], case["t1"]
@@ -1601,20 +1589,116 @@ def test_dsl_padded_strided_pa_prefill(heads, has_cmp, has_sinks):
     )
 
 
+@pytest.fixture
+def deterministic_level3():
+    torch_npu = pytest.importorskip("torch_npu")
+    if not torch_npu.npu.is_available():
+        pytest.skip("NPU unavailable")
+    torch_npu.npu.set_device(int(os.environ.get("MQSMLA_DEVICE", "0")))
+    get_level = getattr(torch_npu.npu, "_get_deterministic_level", None)
+    set_level = getattr(torch_npu.npu, "set_deterministic_level", None)
+    if get_level is None or set_level is None:
+        pytest.skip("torch_npu lacks the deterministic level API")
+    previous = get_level()
+    try:
+        try:
+            set_level(3)
+            # Older torch_npu versions can report 3 before the first NPU op rejects it.
+            torch.ones(1).npu()
+            torch_npu.npu.synchronize()
+        except RuntimeError as error:
+            if "only supports configuring 0/1/2" in str(error):
+                pytest.skip("torch_npu does not support deterministic level 3")
+            raise
+        assert get_level() == 3
+        yield
+    finally:
+        set_level(previous)
+
+
 @pytest.mark.parametrize("has_cmp", (False, True))
-def test_dsl_pa_prefill_sparse_order(has_cmp):
-    dsl = import_module(
-        f"{OPS.__name__}.ops.attention.mixed_quant_sparse_flash_mla.op_dsl.mixed_quant_sparse_flash_mla"
+def test_dsl_pa_prefill_sparse_order(has_cmp, deterministic_level3):
+    _check_layout(
+        "TND",
+        "PA_BBND",
+        spans=[129],
+        has_cmp=has_cmp,
+        data_params=dict(
+            s_cmp=521, k_cmp=512, vary_lengths=True, batch_consistency=True
+        ),
+        address_mode="pipe",
     )
-    # Level 3 retains the caller's sparse order instead of pair-sorted DMA.
-    with patch.object(dsl, "_batch_consistency_enabled", return_value=True):
-        _check_layout(
-            "TND",
-            "PA_BBND",
-            spans=[129],
-            has_cmp=has_cmp,
-            data_params=dict(s_cmp=521, k_cmp=512, vary_lengths=True),
-            address_mode="pipe",
+
+
+@pytest.mark.parametrize("has_ori,heads", ((True, 64), (False, 17)))
+def test_dsl_batch_consistency_across_fd_splits(has_ori, heads, deterministic_level3):
+    params = dict(
+        _BASE,
+        q_lengths=[1, 1],
+        has_ori=has_ori,
+        heads=heads,
+        omit_sinks=not has_ori,
+        k_ori=257,
+        s_cmp=4097,
+        k_cmp=4097,
+        unique_indices=True,
+    )
+    p, case, _, expected_lse = gen_data(params)
+    batched = _prepared_kwargs(p, case)
+    if not has_ori:
+        batched["sinks"] = None
+    full_o, full_lse = _call_public(batched, case["cu_seqlens_q"])
+    torch.testing.assert_close(full_lse, expected_lse, rtol=1e-5, atol=1e-5)
+
+    # Isolate batch 1, relocate its KV pages, and give its row to one core.
+    device = batched["q"].device
+    isolated = dict(batched, q=batched["q"][1:])
+    cu_q = torch.tensor([0, 1], dtype=torch.int32)
+    isolated["cu_seqlens_q"] = cu_q.to(device)
+    for side in ("ori", "cmp"):
+        pool = batched[f"{side}_kv"]
+        if pool is not None:
+            isolated[f"{side}_kv"] = pool.flip(0)
+            isolated[f"{side}_block_table"] = (
+                pool.shape[0] - 1 - batched[f"{side}_block_table"][1:]
+            )
+            for name in ("sparse_indices", "topk_length"):
+                isolated[f"{side}_{name}"] = batched[f"{side}_{name}"][1:]
+    serial_metadata = torch.zeros(
+        _mixed_mla._get_smla_metadata_size(device), dtype=torch.int32
+    )
+    serial_metadata[:9] = torch.tensor([1, 0, 0, 0, 1, 0, 0, 0, 0])
+    isolated["metadata"] = serial_metadata.to(device)
+    serial_o, serial_lse = _call_public(isolated, cu_q)
+
+    # Force a second level-3 plan with two continuation cores. The first
+    # core folds the first three reduction blocks, then FD resumes that fold.
+    # With 256 tokens per block the short ORI tail must end before CMP starts.
+    total_blocks = 17 + (2 if has_ori else 0)
+    split_metadata = torch.zeros_like(serial_metadata)
+    split_metadata[:27] = torch.tensor(
+        [
+            [1, 0, 0, 0, 1, 0, 3, 0, 0],
+            [1, 1, 0, 3, 1, 0, 5, 1, 0],
+            [1, 1, 0, 5, 2, 0, 0, 3, 0],
+        ],
+        dtype=torch.int32,
+    ).flatten()
+    cubes, vectors = _mixed_mla._get_available_core_counts(device)
+    fd_base = min(cubes, max(1, vectors // 2)) * 9
+    split_metadata[fd_base : fd_base + 8] = torch.tensor(
+        [1, 1, 0, 0, 1 + total_blocks - 3, 0, heads, 0]
+    )
+    split_o, split_lse = _call_public(
+        dict(batched, metadata=split_metadata.to(device)),
+        case["cu_seqlens_q"],
+    )
+    for output, lse in ((full_o, full_lse), (split_o, split_lse)):
+        torch.testing.assert_close(
+            output[-heads:].view(torch.int16), serial_o.view(torch.int16)
+        )
+        torch.testing.assert_close(
+            lse[:, 1:].view(torch.int32), serial_lse.view(torch.int32)
         )
 
 
@@ -1645,9 +1729,11 @@ def _check_length_variant_reuse(layout_q, layout_kv, has_cmp, has_sinks, pipe=Fa
         keys.append((args, tuple(sorted(kwargs.items()))))
         return variant(*args, **kwargs)
 
-    omissions = ((), ("ori",), ("cmp",), ("ori", "cmp")) if has_cmp else ((), ("ori",))
+    length_cases = (
+        ((), ("ori",), ("cmp",), ("ori", "cmp")) if has_cmp else ((), ("ori",))
+    )
     with patch.object(dsl, "_get_compiled_variant", side_effect=record):
-        for sides in omissions:
+        for full_sides in length_cases:
             _check_layout(
                 layout_q,
                 layout_kv,
@@ -1655,11 +1741,14 @@ def _check_length_variant_reuse(layout_q, layout_kv, has_cmp, has_sinks, pipe=Fa
                 has_cmp=has_cmp,
                 has_sinks=has_sinks,
                 spans=[129] if pipe else [2, 2],
-                omit_length_sides=sides,
-                data_params=dict(k_cmp=512 if pipe else 129, vary_lengths=True),
+                data_params=dict(
+                    k_cmp=512 if pipe else 129,
+                    vary_lengths=True,
+                    full_topk_sides=full_sides,
+                ),
                 address_mode="pipe" if pipe else None,
             )
-    assert len(keys) == len(omissions) and all(key == keys[0] for key in keys)
+    assert len(keys) == len(length_cases) and all(key == keys[0] for key in keys)
 
 
 @pytest.mark.parametrize("layout_q,layout_kv", LAYOUTS)
@@ -1675,7 +1764,7 @@ def test_dsl_pipe_length_inputs_reuse_variant(has_cmp, has_sinks):
     _check_length_variant_reuse("TND", "PA_BBND", has_cmp, has_sinks, pipe=True)
 
 
-def _check_sink_variant_reuse(layout_q, layout_kv, has_cmp, omit_lengths, pipe=False):
+def _check_sink_variant_reuse(layout_q, layout_kv, has_cmp, vary_lengths, pipe=False):
     dsl = import_module(
         f"{OPS.__name__}.ops.attention.mixed_quant_sparse_flash_mla.op_dsl.mixed_quant_sparse_flash_mla"
     )
@@ -1696,8 +1785,7 @@ def _check_sink_variant_reuse(layout_q, layout_kv, has_cmp, omit_lengths, pipe=F
                 has_sinks=has_sinks,
                 sink_form=form,
                 spans=[129] if pipe else [2, 2],
-                omit_lengths=omit_lengths,
-                data_params=dict(k_cmp=512 if pipe else 129, vary_lengths=True),
+                data_params=dict(k_cmp=512 if pipe else 129, vary_lengths=vary_lengths),
                 address_mode="pipe" if pipe else None,
             )
     assert len(keys) == 3 and keys[0] == keys[1] == keys[2]
@@ -1705,12 +1793,12 @@ def _check_sink_variant_reuse(layout_q, layout_kv, has_cmp, omit_lengths, pipe=F
 
 @pytest.mark.parametrize("layout_q,layout_kv", LAYOUTS)
 @pytest.mark.parametrize("has_cmp", (False, True))
-@pytest.mark.parametrize("omit_lengths", (False, True))
-def test_dsl_sink_inputs_reuse_variant(layout_q, layout_kv, has_cmp, omit_lengths):
-    _check_sink_variant_reuse(layout_q, layout_kv, has_cmp, omit_lengths)
+@pytest.mark.parametrize("vary_lengths", (False, True))
+def test_dsl_sink_inputs_reuse_variant(layout_q, layout_kv, has_cmp, vary_lengths):
+    _check_sink_variant_reuse(layout_q, layout_kv, has_cmp, vary_lengths)
 
 
 @pytest.mark.parametrize("has_cmp", (False, True))
-@pytest.mark.parametrize("omit_lengths", (False, True))
-def test_dsl_pipe_sink_inputs_reuse_variant(has_cmp, omit_lengths):
-    _check_sink_variant_reuse("TND", "PA_BBND", has_cmp, omit_lengths, pipe=True)
+@pytest.mark.parametrize("vary_lengths", (False, True))
+def test_dsl_pipe_sink_inputs_reuse_variant(has_cmp, vary_lengths):
+    _check_sink_variant_reuse("TND", "PA_BBND", has_cmp, vary_lengths, pipe=True)
