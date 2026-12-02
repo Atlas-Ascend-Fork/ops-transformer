@@ -231,6 +231,14 @@
 
   When $a_b=0$, $e_b$ is set to $-127$. $s_b$ is stored as FLOAT8_E8M0, and the raw encoding of a finite scale is $e_b+127$; if a block contains Inf or NaN, the raw encoding of the scale is `0xFF`. This definition corresponds to `scaleAlg=1` of `DynamicMxQuantV3`. The operator name and numeric properties are not the sole specification of the semantics of this API.
 
+  In the implementation, the E8M0 scale encoding follows the integer implementation of cuBLAS MX FP8: with the threshold `0x04600001` (slightly above $448\times 2^{-127}$, about $2.63\times 10^{-36}$), when $a_b$ does not exceed this threshold the raw scale encoding is fixed to 0, i.e. $s_b=2^{-127}$, consistent with the $e_b=-127$ lower bound of the formula above.
+
+  In addition, the FP32 division of the Ascend vector unit treats subnormal inputs as zero. When a block's pre-normalization (before dividing by rms) amax falls below $2^{-126}$ (about $1.18\times 10^{-38}$; BF16 inputs go down to $2^{-133}$), $a_b$ is evaluated as 0, the scale outputs 0, and such subnormal elements themselves quantize to 0.
+
+  When the pre-normalization amax drops below about $1.32\times 10^{-36}$, the combined quantization reciprocal inside the batched execution path overflows, and nonzero block elements saturate in FP8 E4M3FN to $\pm 448$ (raw bytes `0x7E`/`0xFE`).
+
+  Callers implementing their own golden reference with IEEE 754 semantics may observe mismatches against device outputs within these extreme small-input ranges; this is a known implementation behavior aligned with cuBLAS, and keeping inputs at ordinary magnitudes is recommended.
+
   Let $B=\lceil D/32\rceil$. Effective scales are stored along the last axis in the linear order of D32 blocks:
 
   $$
