@@ -43,9 +43,11 @@ English | [简体中文](./README.md)
 
     The implementation uses explicit layout, RingBuffer, and copy_options from DSL 0.8, and explicitly enables MX Matmul. Constructor layout/shape differences are identified once at import time instead of being re-checked in every forward. Fixpipe delivers complete tiles as two half-frames to AIVs; each AIV independently trims the valid rows. Empty shards still consume receive slots to complete ownership handoff but do not write to GM. Tail blocks do not rely on configurations enumerated by T or platform.
 
+    MM2 stores `out` through Fixpipe as complete `(base_m, base_n)` tiles, so the output buffer and the four workspaces are padded to `ceil(T/base_m)*base_m` rows. When T is a multiple of base_m this equals the former 16-row alignment; the extra cost is less than one tile.
+
     M/N/K tiling is derived from T, matrix dimensions, the current stream core quota, and the L0/L1/UB capacities of ARCH 3510; there are no configurations enumerated by T or device name. MM1 N tiles are aligned to complete MX scale byte pairs; when the producer coverage condition is met, QuantA and MM1 are pipelined by K slab. Cube buffer reuse and the QuantY → MM2 data/scale readiness dependencies keep explicit synchronization.
 
-    Once the compilation cache hits, the handle is reused without recomputing tiling. Normal execution caches workspaces by device, stream, T, and NG; graph capture uses the graph memory pool. Cross-stream dependencies are established by the caller. The first call includes compilation overhead and should be warmed up. The current implementation provides forward only, not backward.
+    Once the compilation cache hits, the handle is reused without recomputing tiling. Normal execution caches workspaces by device, stream, T, NG, and row pad; graph capture uses the graph memory pool. Cross-stream dependencies are established by the caller. The first call includes compilation overhead and should be warmed up. The current implementation provides forward only, not backward.
 
 ## Parameter Description
 
@@ -71,6 +73,7 @@ Each group contains 8 heads, with fixed `F=4096`, `O_LORA=1024`, and `DIM=5120`.
 ## Constraints
 
 - `T >= 1`; `NG` supports only 1, 2, and 8; the shape of `x` must be `[T,NG*8,512]`.
+- When `T` is not a multiple of `base_m`, the output buffer and workspaces are padded to complete Cube tiles, occupying less than one extra tile of rows (at most 255). The return value is still `[T,5120]`.
 - All inputs must be contiguous, reside on the same NPU, and match the shapes and dtypes in the parameter table. The two weight stages can independently use ND or NZ, and scales are always ND.
 - NZ refers to a private tensor produced by `torch_npu.npu_format_cast(weight_kn,29)` that keeps the logical `(K,N)` axes; it is not a normal ND tensor with an extra packing dimension.
 - The entry only checks the effective activation dimensions and identifies the layout from the logical weight axes. It does not scan each tensor's dtype, device, stride, or private format. Callers must guarantee these contracts when loading weights and cannot rely on the entry to detect every invalid input.
@@ -151,7 +154,7 @@ In this case, update data through fixed input buffers and keep the storage addre
 
 ### Testing
 
-The in-repo test is [test_attn_epilogue_dsl.py](tests/pytest/test_attn_epilogue_dsl.py): six NPU precision cases cover the three NG values, ND/NZ, tail blocks, NPUGraph, and one npugraph_ex regression, plus two Meta cases. It does not include performance collection, large-T sweeps, external `cann_ops_*` dependencies, or full compilation tasks, and does not modify public CI configuration.
+The in-repo test is [test_attn_epilogue_dsl.py](tests/pytest/test_attn_epilogue_dsl.py): twelve NPU precision cases cover the three NG values, ND/NZ, small tail blocks, MM2 M-tail tiles at large T (T=257 to 6953), NPUGraph, and one npugraph_ex regression; host-side checks verify that the output row pad keeps every full MM2 Fixpipe tile in bounds (including a tiling sweep), plus two Meta cases. It does not include performance collection, large-T precision sweeps, external `cann_ops_*` dependencies, or full compilation tasks, and does not modify public CI configuration.
 
 ```bash
 # Use the repository's common markers to select the CPU / NPU stages.

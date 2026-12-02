@@ -29,18 +29,17 @@ def _projection_shape(x, woa, wob):
     return t, heads // 8, woa.shape[-1] == O_LORA, wob.shape[-1] == DIM
 
 
-def _get_scratch(device, t, capture, ng):
+def _get_scratch(device, t, capture, ng, m):
     """Reuse four byte workspaces per device/stream/shape; capture allocates in its graph pool."""
     from .op_dsl.attn_epilogue import F, O_LORA
 
     stream = torch.npu.current_stream(device)
-    key = (device, stream.npu_stream, t, ng)
+    key = (device, stream.npu_stream, t, ng, m)
     # Capture gets graph-pool storage, independent of eager calls and other graphs.
     with SCRATCH_LOCK:
         if not capture and key in _SCRATCH:
             _SCRATCH.move_to_end(key)
             return _SCRATCH[key]
-        m = (t + 15) // 16 * 16
         k = ng * O_LORA
         rows = ng * m
         specs = [
@@ -97,14 +96,18 @@ def attn_epilogue(
         O_LORA,
         _get_compiled,
         core_budget,
+        padded_tokens,
     )
 
     t, ng, first_nz, second_nz = _projection_shape(x, woa, wob)
-    m = (t + 15) // 16 * 16
+    block_num = core_budget()
+    m = padded_tokens(t, ng, first_nz, second_nz, block_num)
     with torch.npu.device(x.device):
-        scratch = _get_scratch(x.device, t, torch.npu.is_current_stream_capturing(), ng)
+        scratch = _get_scratch(
+            x.device, t, torch.npu.is_current_stream_capturing(), ng, m
+        )
         out = torch.empty((m, DIM), dtype=torch.bfloat16, device=x.device)
-        _get_compiled(t, ng, first_nz, second_nz, m, core_budget())(
+        _get_compiled(t, ng, first_nz, second_nz, m, block_num)(
             x.view(t * ng, F),
             rope_cos,
             rope_sin,

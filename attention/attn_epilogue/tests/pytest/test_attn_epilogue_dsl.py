@@ -6,7 +6,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Bounded CI coverage: six precision cases and two metadata-only cases.
+"""Bounded coverage: precision cases (including MM2 M-tail overflow), tail-pad host checks and two metadata-only cases.
 
 The broader token sweep, intermediate-byte checks, graph stress and profiler
 utilities are maintained outside the repository under local validation/.
@@ -80,6 +80,32 @@ def _torch_extension_module():
 
 
 op = _torch_extension_module()
+
+
+@lru_cache(maxsize=1)
+def _op_dsl_module():
+    """Load the repository DSL module by path; host-side tiling helpers need no device."""
+    pytest.importorskip("cannbotdsl", reason="DSL tiling helpers import cannbotdsl")
+    spec = importlib.util.spec_from_file_location(
+        "attn_epilogue_tiling_test", _OP_DSL / "attn_epilogue.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# MM2 writes every (base_m, base_n) accumulator tile to gm_out through Fixpipe.
+# These T values leave an M-tail tile that exceeded the former 16-row output pad
+# under both MIX launch quotas, so gm_out must own ceil(T / base_m) * base_m rows.
+_MM2_TAIL_CASES = [
+    pytest.param(257, 8, False, id="ng8_nd_tail_t257"),
+    pytest.param(2049, 8, True, id="ng8_nz_tail_t2049"),
+    pytest.param(2570, 2, False, id="ng2_nd_tail_t2570"),
+    pytest.param(4097, 1, False, id="ng1_nd_tail_t4097"),
+    pytest.param(6553, 8, False, id="ng8_nd_tail_t6553"),
+    pytest.param(6953, 2, False, id="ng2_nd_tail_t6953"),
+]
 
 
 def _graph_entry(*args):
@@ -176,6 +202,7 @@ def _as_nz(weights):
         pytest.param(1, 2, True, id="ng2_nz_t1"),
         pytest.param(72, 8, False, id="ng8_nd_t72"),
         pytest.param(17, 8, True, id="ng8_nz_tail"),
+        *_MM2_TAIL_CASES,
     ],
 )
 def test_attn_epilogue(t, ng, nz):
@@ -235,3 +262,44 @@ def test_meta(ng, nz):
     args = [torch.empty(shape, dtype=dt, device="meta") for shape, dt in shapes]
     result = torch.ops.cann_ops_transformer.attn_epilogue(*args)
     assert result.shape == (t, 5120) and result.dtype == torch.bfloat16
+
+
+@pytest.mark.parametrize("block_num", [28, 32])
+@pytest.mark.parametrize("t,ng,nz", _MM2_TAIL_CASES)
+def test_mm2_tail_pad_covers_full_fixpipe_tile(t, ng, nz, block_num):
+    """gm_out must own every row of the last full Fixpipe tile; the old 16-row pad did not."""
+    dsl = _op_dsl_module()
+    base_m = dsl.tiling_for_cores(block_num, t=t, ng=ng, nz=nz)[0]
+    m_pad = dsl.padded_tokens(t, ng, nz, nz, block_num)
+    full_tiles = (t + base_m - 1) // base_m * base_m
+    assert (t + 15) // 16 * 16 < full_tiles
+    assert m_pad % dsl.BASE_M_ALIGN == 0
+    assert full_tiles <= m_pad < full_tiles + base_m
+
+
+def test_mm2_tail_pad_sweep():
+    """Every T keeps all full Fixpipe tiles inside gm_out with less than one tile of slack."""
+    dsl = _op_dsl_module()
+    tokens = [*range(1, 601), *range(608, 8193, 16)]
+    for ng in (1, 2, 8):
+        for nz in (False, True):
+            for block_num in (28, 32):
+                for t in tokens:
+                    base_m = dsl.tiling_for_cores(block_num, t=t, ng=ng, nz=nz)[0]
+                    m_pad = dsl.padded_tokens(t, ng, nz, nz, block_num)
+                    full_tiles = (t + base_m - 1) // base_m * base_m
+                    case = (t, ng, nz, block_num)
+                    assert m_pad % dsl.BASE_M_ALIGN == 0, case
+                    assert full_tiles <= m_pad < full_tiles + base_m, case
+
+
+@pytest.mark.parametrize("block_num", [28, 32])
+def test_aot_default_profiles_pad_unchanged(block_num):
+    """The exported catalogue has no M-tail, so its compiled row pad must not change."""
+    dsl = _op_dsl_module()
+    default_tokens = (1, 72, 128, 256, 512, 1024, 2048, 4096, 8192)
+    for ng in (8, 2, 1):
+        for nz in (False, True):
+            for t in default_tokens if ng == 8 else (1, 16):
+                m_pad = dsl.padded_tokens(t, ng, nz, nz, block_num)
+                assert m_pad == (t + 15) // 16 * 16, (t, ng, nz, block_num)

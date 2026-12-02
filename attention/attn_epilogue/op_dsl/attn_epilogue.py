@@ -1167,6 +1167,12 @@ def tiling_for_cores(block_num, t=72, m_pad=None, ng=NG, nz=False):
     return -negative_m, n1, n2, step
 
 
+def padded_tokens(t, ng, first_nz, second_nz, block_num):
+    """Return the row pad covering every full Cube tile written by Fixpipe."""
+    base_m = tiling_for_cores(block_num, t=t, ng=ng, nz=first_nz or second_nz)[0]
+    return (t + base_m - 1) // base_m * base_m
+
+
 def _matmul_resources(base_m, base_n1, base_n2, k=NG * O_LORA, k_min=None):
     """Use the largest legal K window shared by the two projection stages."""
     width = max(base_n1, base_n2)
@@ -1609,4 +1615,11 @@ def export_attn_epilogue():
                     )
                 )
     for block_num, t, ng, first_nz, second_nz in dict.fromkeys(profiles):
-        _get_compiled(t, ng, first_nz, second_nz, (t + 15) // 16 * 16, block_num)
+        _get_compiled(
+            t,
+            ng,
+            first_nz,
+            second_nz,
+            padded_tokens(t, ng, first_nz, second_nz, block_num),
+            block_num,
+        )
