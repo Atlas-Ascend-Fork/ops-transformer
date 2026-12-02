@@ -143,7 +143,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
                 <li>If layoutKOptional is PA_BBND, the shape is (block_num, block_size, N2, D); if BSND, the shape is (B,S2,N2,D); if TND, the shape is (T2,N2,D).</li>
           </ul>
       </td>
-      <td>Supports non-contiguous tensors on axis 0</td>
+      <td>Only axis 0 may be non-contiguous when layoutKOptional is PA_BBND. For all other layouts, the tensor must be contiguous.</td>
     </tr>
     <tr>
       <td>w</td>
@@ -187,7 +187,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
                 <li>In other use cases, the shapes corresponding to layoutKOptional PA_BBND, BSND, and TND are (block_num,block_size,N2), (B,S2,N2), and (T2,N2), respectively.</li>
           </ul>
       </td>
-      <td>Supports non-contiguity on the 0th axis.</td>
+      <td>Only axis 0 may be non-contiguous when layoutKOptional is PA_BBND. For all other layouts, the tensor must be contiguous.</td>
     </tr>
     <tr>
       <td>cuSeqlensQOptional</td>
@@ -243,7 +243,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>cmpResidualKOptional</td>
       <td>Input</td>
       <td>Residual length of Key in compression use cases.</td>
-      <td>Must satisfy 0 <= cmpResidualKOptional[i] < cmpRatio.</td>
+      <td>Required when maskMode is 3 and cmpRatio is greater than 1. Pass nullptr in all other cases. Each element must satisfy 0 <= cmpResidualKOptional[i] < cmpRatio.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>(B,)</td>

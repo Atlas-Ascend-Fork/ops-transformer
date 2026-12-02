@@ -415,7 +415,7 @@ aclnnStatus aclnnLightningIndexerV2(
 
 - 参数q的N支持1~64，k的N支持1。
 - headdim支持128。
-- k在PA_BBND场景支持0轴非连续；block_size（k的block维度）支持1~1024，满足block大小32Byte对齐。
+- 仅当layoutKOptional为PA_BBND时，k的0轴可以非连续，其余轴必须连续；其他布局下k必须连续；block_size（k的block维度）支持1~1024，满足block大小32Byte对齐。
 - 参数q、k的数据类型应保持一致。
 - sparseIndices无效部分填-1；sparseValues无效部分填-inf。
 - 传入的cmpResidualKOptional中每一个元素的值都应小于压缩率cmpRatio。

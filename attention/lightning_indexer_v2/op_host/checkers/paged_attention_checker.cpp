@@ -31,8 +31,9 @@ ge::graphStatus PagedAttentionChecker::CheckParaExistence(const LightningIndexer
 {
     const bool paged = info.layoutK == CheckerLayout::PA_BBND;
     if (paged != info.blockTable.IsPresent()) {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(info.opName, "block_table",
-                                                 "Block_table must be provided if and only if layout_k is PA_BBND");
+        const char* reason = paged ? "Block_table must be provided when layout_k == PA_BBND" :
+                                     "Block_table must be nullptr when layout_k != PA_BBND";
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(info.opName, "block_table", reason);
         return ge::GRAPH_FAILED;
     }
     if (paged && !info.sequsedK.IsPresent()) {
@@ -82,12 +83,9 @@ ge::graphStatus PagedAttentionChecker::CheckContiguous(const LightningIndexerV2C
     int64_t expected = 1;
     for (int64_t i = static_cast<int64_t>(shape->GetDimNum()) - 1; i >= static_cast<int64_t>(firstCheckedAxis); --i) {
         if (static_cast<uint32_t>(i) < tensor.stride->GetDimNum() && tensor.stride->GetStride(i) != expected) {
-            const std::string actual = std::to_string(tensor.stride->GetStride(i));
-            const std::string reasonPrefix = firstCheckedAxis == 1U ?
-                                                 "Only axis 0 may be non-contiguous in PA_BBND; expected stride " :
-                                                 "The tensor must be contiguous; expected stride ";
-            const std::string reason = reasonPrefix + std::to_string(expected) + " at axis " + std::to_string(i);
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(info.opName, name, actual.c_str(), reason.c_str());
+            const std::string actual = std::to_string(tensor.stride->GetStride(i)) + " at axis " + std::to_string(i);
+            const std::string required = std::to_string(expected) + " with layout_k=" + info.layoutKText;
+            OP_LOGE_FOR_INVALID_STRIDE(info.opName, name, actual.c_str(), required.c_str());
             return ge::GRAPH_FAILED;
         }
         const int64_t dim = shape->GetDim(i);

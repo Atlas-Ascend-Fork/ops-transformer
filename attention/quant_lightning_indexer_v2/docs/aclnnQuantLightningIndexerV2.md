@@ -146,7 +146,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
                 <li>quantMode为7时为INT4打包存储，shape的D轴仍按逻辑值128填写。</li>
           </ul>
       </td>
-      <td>支持0轴非连续</td>
+      <td>仅在layoutKOptional为PA_BBND时允许0轴非连续，其余轴必须连续。其他布局下张量必须连续。</td>
     </tr>
     <tr>
       <td>w</td>
@@ -193,7 +193,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
                 <li>其他场景下，layoutKOptional为PA_BBND、BSND、TND对应的shape分别为(block_num,block_size,N2)、(B,S2,N2)、(T2,N2)。</li>
           </ul>
       </td>
-      <td>支持0轴非连续</td>
+      <td>仅在layoutKOptional为PA_BBND时允许0轴非连续，其余轴必须连续。其他布局下张量必须连续。</td>
     </tr>
     <tr>
       <td>cuSeqlensQOptional</td>
@@ -252,7 +252,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>cmpResidualKOptional</td>
       <td>输入</td>
       <td>压缩场景下Key的残余长度。</td>
-      <td>需满足0 <= cmpResidualKOptional[i] < cmpRatio。</td>
+      <td>当maskMode为3且cmpRatio大于1时必须传入，其余场景传入nullptr。元素取值需满足0 <= cmpResidualKOptional[i] < cmpRatio。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>(B,)</td>

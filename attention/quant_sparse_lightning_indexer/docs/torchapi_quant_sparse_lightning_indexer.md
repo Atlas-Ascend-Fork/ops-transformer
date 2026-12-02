@@ -162,6 +162,9 @@ b表示batch数量，q_s、k_s分别表示Query和Key的序列长度，q_t、k_t
 
 ## 调用示例
 
+<!-- npu="A3,910b" id9 -->
+### Atlas A2/A3系列产品
+
   ```python
   import torch
   import torch_npu
@@ -201,3 +204,99 @@ b表示batch数量，q_s、k_s分别表示Query和Key的序列长度，q_t、k_t
   print(out_idx.shape)  # torch.Size([2, 8, 1, 2048])
   print(out_val.shape)  # torch.Size([0])
   ```
+<!-- end id9 -->
+
+<!-- npu="950" id10 -->
+### Ascend 950PR&950DT系列产品
+
+本示例使用MXFP4（quant_mode=5），Q采用TND布局，K采用PA_BBND布局。`return_value=1`时返回与索引逐项对应的BF16分值。实际业务中，使用第一级算子输出的候选索引和实际有效候选数生成本级metadata，再调用计算接口。
+
+```python
+import torch
+import torch_npu
+from cann_ops_transformer import ops as cot
+
+torch.npu.set_device(0)
+device = "npu:0"
+batch, heads, head_dim = 2, 32, 128
+key_length, page_size, candidate_size = 2048, 128, 8
+pages_per_batch = key_length // page_size
+num_pages = batch * pages_per_batch
+
+# 构造量化输入与独立的物理页映射。
+q = torch.randint(0, 256, (batch, heads, head_dim // 2), dtype=torch.uint8).to(device)
+key_data = torch.randint(
+    0, 256, (num_pages, page_size, 1, head_dim // 2), dtype=torch.uint8
+).to(device)
+key_scale = torch.full(
+    (num_pages, page_size, 1, 2, 2), 127, dtype=torch.uint8, device=device
+)
+# PA_BBND每8个token合并存储512字节Key和32字节scale。
+k = torch.cat(
+    (
+        key_data.reshape(num_pages, page_size // 8, 512),
+        key_scale.reshape(num_pages, page_size // 8, 32),
+    ),
+    dim=-1,
+)
+w = torch.ones((batch, heads), dtype=torch.float32, device=device)
+scale_q = torch.full((batch, heads, 2, 2), 127, dtype=torch.uint8, device=device).view(
+    torch.float8_e8m0fnu
+)
+scale_k = torch.empty((0,), dtype=torch.uint8, device=device)
+cu_q = torch.arange(batch + 1, dtype=torch.int32, device=device)
+used_k = torch.full((batch,), key_length, dtype=torch.int32, device=device)
+block_table = torch.arange(num_pages, dtype=torch.int32, device=device).reshape(
+    batch, pages_per_batch
+)
+
+# 候选容量固定为2048，只有前256个逻辑块有效，其余位置填-1。
+valid_candidates = key_length // candidate_size
+candidates = torch.full((batch, 1, 2048), -1, dtype=torch.int32, device=device)
+candidates[:, 0, :valid_candidates] = torch.arange(
+    valid_candidates, dtype=torch.int32, device=device
+)
+lengths = torch.full((batch, 1), valid_candidates, dtype=torch.int32, device=device)
+attrs = dict(
+    topk=512,
+    quant_mode=5,
+    candidate_block_size=candidate_size,
+    layout_q="TND",
+    layout_k="PA_BBND",
+    mask_mode=0,
+    cmp_ratio=1,
+    max_seqlen_q=1,
+)
+
+# 使用本次候选长度及序列信息生成metadata，再执行计算。
+metadata = cot.quant_sparse_lightning_indexer_metadata(
+    num_heads_q=heads,
+    num_heads_k=1,
+    head_dim=head_dim,
+    cu_seqlens_q=cu_q,
+    seqused_k=used_k,
+    batch_size=batch,
+    max_seqlen_k=key_length,
+    candidate_block_length=lengths,
+    **attrs,
+)
+sparse_indices, sparse_values = cot.quant_sparse_lightning_indexer(
+    q,
+    k,
+    w,
+    scale_q,
+    scale_k,
+    candidate_block_indices=candidates,
+    candidate_block_length=lengths,
+    cu_seqlens_q=cu_q,
+    seqused_k=used_k,
+    block_table=block_table,
+    metadata=metadata,
+    return_value=1,
+    **attrs,
+)
+torch.npu.synchronize()
+print(sparse_indices.shape)  # (2, 1, 512)
+print(sparse_values.shape)  # (2, 1, 512)
+```
+<!-- end id10 -->

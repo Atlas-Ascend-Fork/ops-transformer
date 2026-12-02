@@ -410,7 +410,7 @@ aclnnStatus aclnnLightningIndexerV2(
   - aclnnLightningIndexerV2 defaults to a deterministic implementation.
 - The N of q supports 1-64. The N of k supports 1.
 - headdim supports 128.
-- k (in the PA_BBND scenario) supports non-contiguous axis 0; block_size (the block dimension of k) supports 1-1024, aligned to 32 bytes by block size.
+- Only axis 0 of k may be non-contiguous when layoutKOptional is PA_BBND. For other layouts, k must be contiguous. The block dimension of k (block_size) supports values from 1 to 1024, and each block must be aligned to 32 bytes.
 - The data types of q and k must be the same.
 - The invalid part of sparseIndices is filled with -1; the invalid part of sparseValues is filled with -inf.
 - Each element in the passed cmpResidualKOptional must be smaller than the compression ratio cmpRatio.
