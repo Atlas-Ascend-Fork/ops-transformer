@@ -422,10 +422,10 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
     <tr>
     <td>tpRecvCountsOut</td>
     <td>输出</td>
-    <td>预留输出，当前版本不支持，传空指针即可。</td>
-    <td>预留参数，当前版本不支持，传空指针即可。</td>
+    <td>TP 通信相关的预留输出，当前版本仅用于占位。</td>
+    <td>调用时需传入有效的一维 Tensor，例如 shape 为 <code>(1,)</code> 的 Tensor。</td>
     <td>INT32</td>
-    <td>-</td>
+    <td>ND</td>
     <td>-</td>
     <td>√</td>
     </tr>
@@ -504,7 +504,6 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
     - sharedExpertNum当前取值范围[0, 4]。
     - sharedExpertRankNum取值范围[0, epWorldSize)；为0时需满足sharedExpertNum为0或1，不为0时需满足sharedExpertRankNum % sharedExpertNum = 0。
     - epRecvCountsOut的shape为(epWorldSize \* localExpertNum,)。
-    - tpRecvCountsOut（预留输出，当前版本不支持，传空指针即可）。
     - expandScalesOut当commAlg="hierarchy"场景时，要求为1D Tensor，shape为(A,)；当commAlg=""、"fullmesh_v1"、"fullmesh_v2"场景时暂不支持该输出。
     - quantMode支持0（非量化）、2（动态量化）。
     - elasticInfoOptional当前版本不支持，传空指针即可。
@@ -533,7 +532,6 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
     - sharedExpertNum当前取值范围[0, 4]。
     - sharedExpertRankNum取值范围[0, epWorldSize)；为0时需满足sharedExpertNum为0或1，不为0时需满足sharedExpertRankNum % sharedExpertNum = 0。
     - epRecvCountsOut的shape为(epWorldSize \* localExpertNum,)。
-    - tpRecvCountsOut（预留输出，当前版本不支持，传空指针即可）。
     - expandScalesOut当使能expertScales专家权重功能时，输出有效；不使能时，该输出无效。
     - quantMode支持0（非量化）、1（静态量化）、2（pertoken动态量化）、3（pergroup动态量化）、4（MX_QUANT）、5（MX_QUANT_CLIP）。
     - elasticInfoOptional当前版本不支持，传空指针即可。
@@ -648,7 +646,8 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
 
 - **接口配套约束**：
 
-  - `aclnnMoeDistributeDispatchV4`与CombineV4系列算子必须配套使用，前者输出的`assistInfoForCombineOut`、`epRecvCountsOut`、`tpRecvCountsOut`、`expandScalesOut`需直接传入后者对应参数，业务逻辑不可依赖这些Tensor的具体值。
+  - `aclnnMoeDistributeDispatchV4`与CombineV4系列算子必须配套使用，前者输出的`assistInfoForCombineOut`、`epRecvCountsOut`、`tpRecvCountsOut`需直接传入后者对应参数，业务逻辑不可依赖这些Tensor的具体值。
+  - 前者输出的`expandScalesOut`为有条件传入：仅 RoCE 预聚合使用专家权重时需传入后者的`expandScalesOptional`（要求 FP32 ND 一维、长度至少为A）；默认 UB Memory 模式不支持该输出，传空指针即可。
 
 - **参数一致性约束**：
 

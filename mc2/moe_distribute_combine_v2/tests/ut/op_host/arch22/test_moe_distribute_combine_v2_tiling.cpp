@@ -8,9 +8,12 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <algorithm>
+#include <cstdint>
 #include <iostream>
 #include <cstdlib>
 #include <string>
+#include <vector>
 #include <gtest/gtest.h>
 #include "mc2_tiling_case_executor.h"
 #include "../../../../../common/tests/ut/formal_error_assertions.h"
@@ -878,6 +881,132 @@ TEST_F(MoeDistributeCombineV2Arch22TilingTest, A2CommalgFullmesh)
     Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
     uint64_t expectTilingKey = 0UL;
     Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, expectTilingKey);
+}
+
+namespace {
+// A2 fullmesh 合法基线夹具：形状、属性与拓扑统一维护，负例只改可调属性或在属性表上做截断
+struct CombineA2FullmeshCase {
+    struct CompileInfo {};
+    CompileInfo compileInfo;
+    uint64_t coreNum = 48;
+    uint64_t ubSize = 196608;
+    // 可调属性：缺省为合法基线值，边界用例只改这一项，其余入参保持同一份夹具
+    int64_t zeroExpertNum = 0;
+
+    gert::TilingContextPara Build()
+    {
+        return gert::TilingContextPara("MoeDistributeCombineV2",
+                                       {
+                                           {{{8 * 8 * 32, 7168}, {8 * 8 * 32, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                           {{{8, 8}, {8, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                           {{{8 * 8}, {8 * 8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                           {{{8 * 32}, {8 * 32}}, ge::DT_INT32, ge::FORMAT_ND},
+                                           {{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                           {{{8, 8}, {8, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                       },
+                                       {
+                                           {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                       },
+                                       Attrs(), &compileInfo, "Ascend910B", coreNum, ubSize);
+    }
+
+private:
+    std::vector<gert::TilingContextPara::OpAttr> Attrs() const
+    {
+        return {{"group_ep", Ops::Transformer::AnyValue::CreateFrom<std::string>("ep_group")},
+                {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(32)},
+                {"ep_rank_id", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                {"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(256)},
+                {"group_tp", Ops::Transformer::AnyValue::CreateFrom<std::string>("")},
+                {"tp_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                {"tp_rank_id", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                {"expert_shard_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                {"shared_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                {"shared_expert_rank_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(32)},
+                {"global_bs", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                {"out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                {"comm_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                {"group_list_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                {"comm_alg", Ops::Transformer::AnyValue::CreateFrom<std::string>("fullmesh")},
+                {"zero_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(zeroExpertNum)},
+                {"copy_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                {"const_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}};
+    }
+};
+
+bool HasCombineAttr(const gert::TilingContextPara& para, const std::string& attrName)
+{
+    return std::any_of(para.attrs_.begin(), para.attrs_.end(),
+                       [&attrName](const gert::TilingContextPara::OpAttr& attr) { return attr.attrName_ == attrName; });
+}
+
+// 从指定属性名开始截断属性表；按名字定位，避免属性表末尾追加字段后删错属性
+bool TruncateCombineAttrsFrom(gert::TilingContextPara& para, const std::string& attrName)
+{
+    auto it =
+        std::find_if(para.attrs_.begin(), para.attrs_.end(),
+                     [&attrName](const gert::TilingContextPara::OpAttr& attr) { return attr.attrName_ == attrName; });
+    if (it == para.attrs_.end()) {
+        return false;
+    }
+    para.attrs_.erase(it, para.attrs_.end());
+    return true;
+}
+
+void ExecuteCombineA2Case(const gert::TilingContextPara& para, ge::graphStatus expectResult)
+{
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
+    Mc2ExecuteTestCase(para, hcomTopologyMockValues, expectResult);
+}
+} // namespace
+
+// 基线对照：属性表完整时 tiling 应成功，用于证明下面的失败只由缺属性触发
+TEST_F(MoeDistributeCombineV2Arch22TilingTest, A2FullmeshAttrListControlSucceeds)
+{
+    CombineA2FullmeshCase fixture;
+    ExecuteCombineA2Case(fixture.Build(), ge::GRAPH_SUCCESS);
+}
+
+// 入口 UT：属性列表缺少 zero_expert_num（及其后的属性）时，形状检查阶段即应返回 GRAPH_FAILED，
+// 而不是在首次解引用空属性指针处崩溃。
+TEST_F(MoeDistributeCombineV2Arch22TilingTest, A2MissingZeroExpertNumReturnsFailed)
+{
+    CombineA2FullmeshCase fixture;
+    auto tilingContextPara = fixture.Build();
+    ASSERT_TRUE(TruncateCombineAttrsFrom(tilingContextPara, "zero_expert_num"));
+    ASSERT_FALSE(HasCombineAttr(tilingContextPara, "zero_expert_num"));
+    ASSERT_TRUE(HasCombineAttr(tilingContextPara, "comm_alg"));
+    ExecuteCombineA2Case(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// 入口 UT：属性列表缺少 copy_expert_num（及其后的属性）时，形状检查阶段即应返回 GRAPH_FAILED。
+TEST_F(MoeDistributeCombineV2Arch22TilingTest, A2MissingCopyExpertNumReturnsFailed)
+{
+    CombineA2FullmeshCase fixture;
+    auto tilingContextPara = fixture.Build();
+    ASSERT_TRUE(TruncateCombineAttrsFrom(tilingContextPara, "copy_expert_num"));
+    ASSERT_FALSE(HasCombineAttr(tilingContextPara, "copy_expert_num"));
+    ASSERT_TRUE(HasCombineAttr(tilingContextPara, "zero_expert_num"));
+    ExecuteCombineA2Case(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// 边界回归：zero_expert_num 超出 int32 上限时，应在形状检查阶段被范围校验拒绝。
+// 基线用例已证明同一夹具的其它入参可用，此处只改动该属性，因此失败由它引入
+// （host UT 只暴露 graphStatus，无法断言具体日志，故不校验拒绝原因文案）。
+TEST_F(MoeDistributeCombineV2Arch22TilingTest, A2ZeroExpertNumExceedsInt32ReturnsFailed)
+{
+    CombineA2FullmeshCase fixture;
+    fixture.zeroExpertNum = static_cast<int64_t>(INT32_MAX) + 1;
+    ExecuteCombineA2Case(fixture.Build(), ge::GRAPH_FAILED);
+}
+
+// 边界回归：各项均未超 int32 上限、但总和超限时，形状检查可以通过，最终由 CheckAttrAndSetTiling 中的
+// totalExpertNum 校验拒绝。
+TEST_F(MoeDistributeCombineV2Arch22TilingTest, A2TotalExpertNumExceedsInt32ReturnsFailed)
+{
+    CombineA2FullmeshCase fixture;
+    fixture.zeroExpertNum = static_cast<int64_t>(INT32_MAX);
+    ExecuteCombineA2Case(fixture.Build(), ge::GRAPH_FAILED);
 }
 
 TEST_F(MoeDistributeCombineV2Arch22TilingTest, A2CommalgFullmeshWithEnv)

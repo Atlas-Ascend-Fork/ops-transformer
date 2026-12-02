@@ -36,6 +36,7 @@ aclnnStatus aclnnMoeDistributeDispatchV5GetWorkspaceSize(
     aclOpExecutor** executor)
 {
     OP_LOGD("aclnn_dispatch v5 WorkspaceSize start");
+    OP_CHECK_NULL(expandXOut, return ACLNN_ERR_PARAM_NULLPTR);
     int64_t yDtype = expandXOut->GetDataType();
     aclnnStatus getWorkspaceSizesRes = aclnnInnerMoeDistributeDispatchV3GetWorkspaceSize(
         context, x, expertIds, scalesOptional, xActiveMaskOptional, expertScalesOptional, elasticInfoOptional,

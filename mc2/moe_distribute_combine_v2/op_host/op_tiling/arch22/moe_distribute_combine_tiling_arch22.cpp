@@ -518,6 +518,8 @@ static ge::graphStatus CheckA2PerformanceInfoShape(const gert::TilingContext* co
     auto attrs = context->GetAttrs();
     OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, "attrs"), return ge::GRAPH_FAILED);
     auto epWorldSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_EP_WORLD_SIZE_INDEX);
+    OP_TILING_CHECK(epWorldSizePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "epWorldSize"),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         performanceInfoStorageShape != nullptr &&
             performanceInfoStorageShape->GetStorageShape().GetDim(0) != static_cast<int64_t>(*epWorldSizePtr),
@@ -616,16 +618,38 @@ static ge::graphStatus CheckA2TopKAndExpertShapes(const gert::TilingContext* con
     const gert::StorageShape* constExpertVStorageShape = context->GetOptionalInputShape(config.constExpertVIndex);
 
     auto attrs = context->GetAttrs();
+    OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, "attrs"), return ge::GRAPH_FAILED);
     auto moeExpertNumPtr = attrs->GetAttrPointer<int64_t>(ATTR_MOE_EXPERT_NUM_INDEX);
+    OP_TILING_CHECK(moeExpertNumPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, "moeExpertNum"),
+                    return ge::GRAPH_FAILED);
     auto zeroExpertNumPtr = attrs->GetAttrPointer<int64_t>(static_cast<int>(config.attrZeroExpertNumIndex));
+    OP_TILING_CHECK(zeroExpertNumPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, "zeroExpertNum"),
+                    return ge::GRAPH_FAILED);
     auto copyExpertNumPtr = attrs->GetAttrPointer<int64_t>(static_cast<int>(config.attrCopyExpertNumIndex));
+    OP_TILING_CHECK(copyExpertNumPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, "copyExpertNum"),
+                    return ge::GRAPH_FAILED);
     auto constExpertNumPtr = attrs->GetAttrPointer<int64_t>(static_cast<int>(config.attrConstExpertNumIndex));
-    // 判断是否满足uint32_t及其他限制
-    int32_t moeExpertNum = *moeExpertNumPtr;
-    int32_t zeroExpertNum = static_cast<int32_t>(*zeroExpertNumPtr);
-    int32_t copyExpertNum = static_cast<int32_t>(*copyExpertNumPtr);
-    int32_t constExpertNum = 0;
-    OP_TILING_CHECK(k == 0 || k > MAX_K_VALUE_A2 || k > moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum,
+    // 该检查先于属性范围检查执行，属性为 int64：先逐项校验取值范围，再用 int64 求和比较 k，
+    // 避免收窄为 int32_t 时截断或多项相加溢出
+    int64_t moeExpertNum = *moeExpertNumPtr;
+    OP_TILING_CHECK(
+        moeExpertNum < 0 || moeExpertNum > INT32_MAX,
+        OP_LOGE_FOR_INVALID_VALUE(K_OP_NAME, "moeExpertNum", std::to_string(moeExpertNum).c_str(), "in valid range"),
+        return GRAPH_FAILED);
+    int64_t zeroExpertNum = *zeroExpertNumPtr;
+    OP_TILING_CHECK(
+        zeroExpertNum < 0 || zeroExpertNum > INT32_MAX,
+        OP_LOGE_FOR_INVALID_VALUE(K_OP_NAME, "zeroExpertNum", std::to_string(zeroExpertNum).c_str(), "in valid range"),
+        return GRAPH_FAILED);
+    int64_t copyExpertNum = *copyExpertNumPtr;
+    OP_TILING_CHECK(
+        copyExpertNum < 0 || copyExpertNum > INT32_MAX,
+        OP_LOGE_FOR_INVALID_VALUE(K_OP_NAME, "copyExpertNum", std::to_string(copyExpertNum).c_str(), "in valid range"),
+        return GRAPH_FAILED);
+    int64_t constExpertNum = 0;
+    // 上面已把各项限制在[0, INT32_MAX]，此处 int64 相加不会溢出
+    int64_t totalExpertNum = moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum;
+    OP_TILING_CHECK(k == 0 || k > MAX_K_VALUE_A2 || static_cast<int64_t>(k) > totalExpertNum,
                     OP_LOGE_FOR_INVALID_VALUE(K_OP_NAME, "k", std::to_string(k).c_str(), "in valid range"),
                     return GRAPH_FAILED);
 
@@ -633,7 +657,8 @@ static ge::graphStatus CheckA2TopKAndExpertShapes(const gert::TilingContext* con
         return ge::GRAPH_FAILED;
     }
     if (CheckA2SpecialExpertShapes(oriXStorageShape, constExpertAlpha1StorageShape, constExpertAlpha2StorageShape,
-                                   constExpertVStorageShape, copyExpertNum, constExpertNum, constExpertNumPtr, bs,
+                                   constExpertVStorageShape, static_cast<int32_t>(copyExpertNum),
+                                   static_cast<int32_t>(constExpertNum), constExpertNumPtr, bs,
                                    h) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
@@ -708,11 +733,15 @@ static ge::graphStatus SetA2CommunicationTiling(gert::TilingContext* context,
     const char* nodeName = context->GetNodeName();
     // 3. communication
     auto attrs = context->GetAttrs();
+    OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "attrs"), return ge::GRAPH_FAILED);
     auto group = attrs->GetAttrPointer<char>(static_cast<int>(ATTR_GROUP_EP_INDEX));
+    OP_TILING_CHECK(group == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "groupEp"), return ge::GRAPH_FAILED);
+    auto epWorldSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_EP_WORLD_SIZE_INDEX);
+    OP_TILING_CHECK(epWorldSizePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "epWorldSize"),
+                    return ge::GRAPH_FAILED);
 #if RUNTIME_VERSION_NUM >= EXCEPTION_DUMP_SUPPORT_VERSION && METADEF_VERSION_NUM >= EXCEPTION_DUMP_SUPPORT_VERSION
     Mc2Exception::MC2GroupNameManager::GetInstance().SetGroupName(group);
 #endif
-    auto epWorldSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_EP_WORLD_SIZE_INDEX);
     std::string algConfig = MoeDistributeCombineA2GetAlgConfig(*epWorldSizePtr, isLayered);
     AscendC::Mc2CcTilingConfig mc2CcTilingConfig(group, static_cast<uint32_t>(18), algConfig); // opType=18
     OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(tilingData->mc2InitTiling) != 0,

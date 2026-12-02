@@ -709,7 +709,8 @@ aclnnStatus aclnnMoeDistributeCombineV4(
 
 - **API Compatibility Constraints**:
 
-  - `aclnnMoeDistributeDispatchV4` and `aclnnMoeDistributeCombineV4` must be used together. The `assistInfoForCombineOut`, `epRecvCountsOut`, `tpRecvCountsOut`, and `expandScalesOut` output by the former must be directly passed to the corresponding parameters of the latter. The business logic must not rely on the specific values of these tensors.
+  - `aclnnMoeDistributeDispatchV4` and `aclnnMoeDistributeCombineV4` must be used together. The `assistInfoForCombineOut`, `epRecvCountsOut`, and `tpRecvCountsOut` output by the former must be directly passed to the corresponding parameters of the latter. The business logic must not rely on the specific values of these tensors.
+  - The `expandScalesOut` output by the former is conditional: only when expert weights are used in RoCE pre-aggregation must the FP32 ND 1D `expandScalesOut` (with a length of at least A) be passed to `expandScalesOptional` of the latter. The default UB Memory mode does not support this parameter; pass a null pointer in that case.
 
 - **Parameter Consistency Constraints**:
 

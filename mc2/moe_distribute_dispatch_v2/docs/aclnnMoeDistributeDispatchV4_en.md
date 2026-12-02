@@ -424,10 +424,10 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
     <tr>
     <td>tpRecvCountsOut</td>
     <td>Output</td>
-    <td>Reserved output, not supported in the current version. Pass a null pointer.</td>
-    <td>Reserved parameter, not supported in the current version. Pass a null pointer.</td>
+    <td>Reserved output for TP communication. It serves as a placeholder in the current version.</td>
+    <td>Pass a valid 1D tensor, for example, a tensor with shape <code>(1,)</code>.</td>
     <td>INT32</td>
-    <td>-</td>
+    <td>ND</td>
     <td>-</td>
     <td>√</td>
     </tr>
@@ -506,7 +506,6 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
     - The current value range of sharedExpertNum is [0, 4].
     - The value range of sharedExpertRankNum is [0, epWorldSize). If it is 0, sharedExpertNum must be 0 or 1. If it is not 0, sharedExpertRankNum % sharedExpertNum = 0 must be satisfied.
     - The shape of epRecvCountsOut is (epWorldSize \* localExpertNum,).
-    - tpRecvCountsOut (reserved output, not supported in the current version, pass a null pointer).
     - expandScalesOut must be a 1D tensor with shape (A,) in the commAlg="hierarchy" use case. This output is not supported in the commAlg="", "fullmesh_v1", or "fullmesh_v2" use cases.
     - quantMode supports 0 (no quantization) and 2 (dynamic quantization).
     - elasticInfoOptional is not supported in the current version. Pass a null pointer.
@@ -539,7 +538,6 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
     - sharedExpertNum: current value range [0, 4].
     - sharedExpertRankNum: value range [0, epWorldSize); if it is 0, sharedExpertNum must be 0 or 1; if it is not 0, sharedExpertRankNum % sharedExpertNum = 0 must be satisfied.
     - epRecvCountsOut: shape (epWorldSize \* localExpertNum,).
-    - tpRecvCountsOut (reserved output, not supported in the current version, pass a null pointer).
     - expandScalesOut is valid when the expertScales expert weight function is enabled; otherwise, this output is invalid.
     - quantMode supports 0 (no quantization), 1 (static quantization), 2 (pertoken dynamic quantization), 3 (pergroup dynamic quantization), 4 (MX_QUANT), and 5 (MX_QUANT_CLIP).
     - elasticInfoOptional is not supported in the current version. Pass a null pointer.
@@ -644,7 +642,8 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
 
 - **API Compatibility Constraints**:
 
-  - `aclnnMoeDistributeDispatchV4` must be used together with the CombineV4 series operators. The `assistInfoForCombineOut`, `epRecvCountsOut`, `tpRecvCountsOut`, and `expandScalesOut` output by the former must be directly passed to the corresponding parameters of the latter. The business logic must not depend on the specific values of these tensors.
+  - `aclnnMoeDistributeDispatchV4` must be used together with the CombineV4 series operators. The `assistInfoForCombineOut`, `epRecvCountsOut`, and `tpRecvCountsOut` output by the former must be directly passed to the corresponding parameters of the latter. The business logic must not depend on the specific values of these tensors.
+  - The `expandScalesOut` output by the former is conditional: it must be passed to `expandScalesOptional` of the latter only when expert weights are used in RoCE pre-aggregation (a 1D FP32 ND tensor with a length of at least A). This output is not supported in the default UB Memory mode; pass a null pointer in that case.
 
 - **Parameter Consistency Constraints**:
 

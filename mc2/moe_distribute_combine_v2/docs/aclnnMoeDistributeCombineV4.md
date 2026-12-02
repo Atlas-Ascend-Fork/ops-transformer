@@ -712,7 +712,8 @@ aclnnStatus aclnnMoeDistributeCombineV4(
 
 - **接口配套约束**：
 
-  - `aclnnMoeDistributeDispatchV4`与`aclnnMoeDistributeCombineV4`必须配套使用，前者输出的`assistInfoForCombineOut`、`epRecvCountsOut`、`tpRecvCountsOut`、`expandScalesOut`需直接传入后者对应参数，业务逻辑不可依赖这些Tensor的具体值。
+  - `aclnnMoeDistributeDispatchV4`与`aclnnMoeDistributeCombineV4`必须配套使用，前者输出的`assistInfoForCombineOut`、`epRecvCountsOut`、`tpRecvCountsOut`需直接传入后者对应参数，业务逻辑不可依赖这些Tensor的具体值。
+  - 前者输出的`expandScalesOut`为有条件传入：仅 RoCE 预聚合使用专家权重时，需将 Dispatch 输出的 FP32 ND 一维`expandScalesOut`（长度至少为A）传给后者的`expandScalesOptional`；默认 UB Memory 模式不支持该参数，传空指针即可。
 
 - **参数一致性约束**：
 

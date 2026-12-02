@@ -793,12 +793,17 @@ static ge::graphStatus SetA2RuntimeConfig(gert::TilingContext* context, const Mo
 static ge::graphStatus SetA2CommunicationConfig(gert::TilingContext* context,
                                                 MoeDistributeDispatchA2TilingData* tilingData, bool isLayered)
 {
+    const char* nodeName = context->GetNodeName();
     auto attrs = context->GetAttrs();
+    OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "attrs"), return ge::GRAPH_FAILED);
     auto group = attrs->GetAttrPointer<char>(static_cast<int>(ATTR_GROUP_EP_INDEX));
+    OP_TILING_CHECK(group == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "groupEp"), return ge::GRAPH_FAILED);
+    auto epWorldSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_EP_WORLD_SIZE_INDEX);
+    OP_TILING_CHECK(epWorldSizePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "epWorldSize"),
+                    return ge::GRAPH_FAILED);
 #if RUNTIME_VERSION_NUM >= EXCEPTION_DUMP_SUPPORT_VERSION && METADEF_VERSION_NUM >= EXCEPTION_DUMP_SUPPORT_VERSION
     Mc2Exception::MC2GroupNameManager::GetInstance().SetGroupName(group);
 #endif
-    auto epWorldSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_EP_WORLD_SIZE_INDEX);
     std::string algConfig = MoeDistributeCombineA2GetAlgConfig(*epWorldSizePtr, isLayered);
     AscendC::Mc2CcTilingConfig mc2CcTilingConfig(group, OP_TYPE_BATCH_WRITE, algConfig);
     OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(tilingData->mc2InitTiling) != 0,
@@ -879,6 +884,7 @@ static bool CheckA2InputTensorDataType(const gert::TilingContext* context, const
                                        uint32_t quantMode, const DispatchV2Config& config)
 {
     auto xDesc = context->GetInputDesc(config.xIndex);
+    OP_TILING_CHECK(xDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "xDesc"), return false);
     if ((xDesc->GetDataType() != ge::DT_BF16) && (xDesc->GetDataType() != ge::DT_FLOAT16)) {
         std::string dtypeStr = Ops::Base::ToString(xDesc->GetDataType());
         OP_LOGE_FOR_INVALID_DTYPE(nodeName, "x", dtypeStr.c_str(), "BF16 or FLOAT16");
@@ -898,6 +904,7 @@ static bool CheckA2InputTensorDataType(const gert::TilingContext* context, const
     }
     if (isScales) {
         auto scalesDesc = context->GetOptionalInputDesc(config.scalesIndex);
+        OP_TILING_CHECK(scalesDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "scalesDesc"), return false);
         if (scalesDesc->GetDataType() != ge::DT_FLOAT) {
             std::string dtypeStr = Ops::Base::ToString(scalesDesc->GetDataType());
             OP_LOGE_FOR_INVALID_DTYPE(nodeName, "scales", dtypeStr.c_str(), "FLOAT");
