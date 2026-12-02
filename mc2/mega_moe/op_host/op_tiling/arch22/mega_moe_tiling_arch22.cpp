@@ -36,6 +36,12 @@
 using namespace AscendC;
 using namespace ge;
 using namespace mc2tiling;
+// GET_TPL_TILING_KEY 宏展开引用不带限定的 g_tilingDeclareParams（定义于 mega_moe_tiling_key.h 的 Mc2Tiling 命名空间）
+using Mc2Tiling::g_tilingDeclareParams;
+#if defined(ASCENDC_DEBUG)
+// ASCENDC_DEBUG 模式下 GET_TPL_TILING_KEY 宏还会引用同命名空间下的 g_tilingSelectParams
+using Mc2Tiling::g_tilingSelectParams;
+#endif
 
 namespace MegaMoeA2A3Tiling {
 namespace MaskLayout = Mc2Tiling::MegaMoeMask;

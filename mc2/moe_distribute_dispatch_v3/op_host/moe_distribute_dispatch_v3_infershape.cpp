@@ -286,7 +286,7 @@ struct DispatchV3InferData {
     bool hasExpertScales = false;
 };
 
-static ge::graphStatus GetDispatchV3InputShapes(gert::InferShapeContext* context, DispatchV3InferData& data)
+static ge::graphStatus GetDispatchV3InputShapes(const gert::InferShapeContext* context, DispatchV3InferData& data)
 {
     const char* nodeName = context->GetNodeName();
     data.xShape = context->GetInputShape(DISPATCH_INPUT_X_INDEX);

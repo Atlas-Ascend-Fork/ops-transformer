@@ -178,7 +178,7 @@ struct ExpandShapeAttrs {
     const int64_t* expertShardType;
 };
 
-static ge::graphStatus GetExpandShapeAttrs(gert::InferShapeContext* context, int64_t epWorldSize,
+static ge::graphStatus GetExpandShapeAttrs(const gert::InferShapeContext* context, int64_t epWorldSize,
                                            ExpandShapeAttrs& attrsOut)
 {
     const auto attrs = context->GetAttrs();
@@ -220,7 +220,7 @@ static ge::graphStatus GetExpandShapeAttrs(gert::InferShapeContext* context, int
     return ge::GRAPH_SUCCESS;
 }
 
-static void SetExpandShapeOutputs(gert::InferShapeContext* context, const ExpandShapeOutputs& outputs, int64_t h,
+static void SetExpandShapeOutputs(const gert::InferShapeContext* context, const ExpandShapeOutputs& outputs, int64_t h,
                                   int64_t realA, int64_t a, bool hasExpertScales)
 {
     outputs.expandX->SetDimNum(DIM_TWO);
@@ -288,8 +288,8 @@ static ge::graphStatus GetDispatchInferOutputs(gert::InferShapeContext* context,
     return ge::GRAPH_SUCCESS;
 }
 
-static void SetDispatchInferOutputs(gert::InferShapeContext* context, const DispatchInferOutputs& outputs, int64_t k,
-                                    int64_t localExpertNum, int64_t globalBsReal, int64_t epWorldSize,
+static void SetDispatchInferOutputs(const gert::InferShapeContext* context, const DispatchInferOutputs& outputs,
+                                    int64_t k, int64_t localExpertNum, int64_t globalBsReal, int64_t epWorldSize,
                                     int64_t tpWorldSize)
 {
     outputs.expertTokenNums->SetDimNum(DIM_ONE);

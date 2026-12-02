@@ -285,7 +285,7 @@ struct DispatchV2InferAttrs {
     const int64_t* globalBs;
 };
 
-static ge::graphStatus GetDispatchV2InferAttrs(gert::InferShapeContext* context, DispatchV2InferAttrs& attrsOut)
+static ge::graphStatus GetDispatchV2InferAttrs(const gert::InferShapeContext* context, DispatchV2InferAttrs& attrsOut)
 {
     const auto attrs = context->GetAttrs();
     OPS_CHECK_NULL_WITH_CONTEXT(context, attrs);
