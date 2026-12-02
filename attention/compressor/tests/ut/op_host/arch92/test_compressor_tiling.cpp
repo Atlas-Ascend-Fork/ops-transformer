@@ -196,6 +196,7 @@ TEST_F(CompressorTilingArch92, a6_dt_bsh_c128a_bf16)
 }
 
 // A6 DT, TH layout C4A bf16: T=8, H=4096, B=2, cu_seqlens=[0,4,8].
+// TH output capacity is min(T, T / cmp_ratio + B) = 4, including padding rows.
 // key = 1(layout) + 544 = 545
 TEST_F(CompressorTilingArch92, a6_dt_th_c4a_bf16)
 {
@@ -214,10 +215,10 @@ TEST_F(CompressorTilingArch92, a6_dt_th_c4a_bf16)
             {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
         },
         {
-            {{{2, 512}, {2, 512}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{4, 512}, {4, 512}}, ge::DT_BF16, ge::FORMAT_ND},
             {{{4, 128, 2048}, {4, 128, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND},
-            {{{2, 8, 512}, {2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
-            {{{2, 8, 512}, {2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{4, 8, 512}, {4, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{4, 8, 512}, {4, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
         },
         {
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},

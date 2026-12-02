@@ -86,6 +86,7 @@ TEST_F(CompressorTilingArch35, test1)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     int64_t expectTilingKey = 4640;
@@ -127,6 +128,74 @@ TEST_F(CompressorTilingArch35, test1_no_ape)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey);
 }
 
+TEST_F(CompressorTilingArch35, test_grad_disabled_mid_res_shape_ignored)
+{
+    optiling::CompressorCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "Compressor",
+        {
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wgate
+            {{{4, 128, 2048}, {4, 128, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND}, // state_cache
+            {{{4, 1024}, {4, 1024}}, ge::DT_FLOAT, ge::FORMAT_ND},           // ape
+            {{{2, 8}, {2, 8}}, ge::DT_INT32, ge::FORMAT_ND},                 // state_block_table
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // cu_seqlens
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // seqused
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // start_pos
+        },
+        {
+            {{{2, 2, 512}, {2, 2, 512}}, ge::DT_BF16, ge::FORMAT_ND},        // cmp_kv
+            {{{4, 128, 2048}, {4, 128, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND}, // state_cache (in-place)
+            {{{1, 1, 1, 1}, {1, 1, 1, 1}}, ge::DT_FLOAT, ge::FORMAT_ND},     // softmax_score 形状故意不符
+            {{{1, 1, 1, 1}, {1, 1, 1, 1}}, ge::DT_FLOAT, ge::FORMAT_ND},     // kv 形状故意不符
+        },
+        {
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
+    // 544 = coff(idx1)<<5 | template_id(NORMAL=idx1)<<9；本用例传了 ape，再叠加 master 新增的 bit12 has_ape=1
+    int64_t expectTilingKey = 544 + (1 << 12);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey);
+}
+
+TEST_F(CompressorTilingArch35, test_grad_enabled_mid_res_shape_checked)
+{
+    optiling::CompressorCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "Compressor",
+        {
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wgate
+            {{{4, 128, 2048}, {4, 128, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND}, // state_cache
+            {{{4, 1024}, {4, 1024}}, ge::DT_FLOAT, ge::FORMAT_ND},           // ape
+            {{{2, 8}, {2, 8}}, ge::DT_INT32, ge::FORMAT_ND},                 // state_block_table
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // cu_seqlens
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // seqused
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // start_pos
+        },
+        {
+            {{{2, 2, 512}, {2, 2, 512}}, ge::DT_BF16, ge::FORMAT_ND},        // cmp_kv
+            {{{4, 128, 2048}, {4, 128, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND}, // state_cache (in-place)
+            {{{1, 1, 1, 1}, {1, 1, 1, 1}}, ge::DT_FLOAT, ge::FORMAT_ND},     // softmax_score 形状故意不符
+            {{{1, 1, 1, 1}, {1, 1, 1, 1}}, ge::DT_FLOAT, ge::FORMAT_ND},     // kv 形状故意不符
+        },
+        {
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+        },
+        &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
 // ====================================================================
 // Additional Error Cases — err msg branch coverage (EZ00xx)
 // ====================================================================
@@ -157,6 +226,7 @@ TEST_F(CompressorTilingArch35, test_empty_wkv)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
@@ -188,6 +258,7 @@ TEST_F(CompressorTilingArch35, test_bad_block_size_zero)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
@@ -219,6 +290,7 @@ TEST_F(CompressorTilingArch35, test_ring_blocknum_lt_batch)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)}, // RING_BUFFER
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
@@ -250,6 +322,7 @@ TEST_F(CompressorTilingArch35, test_ring_bad_block_table_dim)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)}, // RING_BUFFER
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
@@ -281,6 +354,7 @@ TEST_F(CompressorTilingArch35, test_linear_bad_block_table_dim)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)}, // LINEAR_BUFFER
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
@@ -312,6 +386,7 @@ TEST_F(CompressorTilingArch35, test_bsh_with_cu_seqlens)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
@@ -343,6 +418,40 @@ TEST_F(CompressorTilingArch35, test_th_without_cu_seqlens)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// TH with cu_seqlens first dim == 0 -> EZ0009（cu_seqlens 首维 = batchSize + 1，不可能为 0；
+// 为 0 时 batchSize 会下溢）
+TEST_F(CompressorTilingArch35, test_th_empty_cu_seqlens_dim0)
+{
+    optiling::CompressorCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "Compressor",
+        {
+            {{{8, 4096}, {8, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // TH layout
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{4, 128, 2048}, {4, 128, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{4, 1024}, {4, 1024}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{2, 8}, {2, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{0}, {0}}, ge::DT_INT32, ge::FORMAT_ND}, // cu_seqlens dim0 = 0
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+        },
+        {
+            {{{4, 512}, {4, 512}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{4, 128, 2048}, {4, 128, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
@@ -374,6 +483,7 @@ TEST_F(CompressorTilingArch35, test_dtype_consistency_wkv)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
@@ -405,6 +515,7 @@ TEST_F(CompressorTilingArch35, test_dimnum_consistency_cmpkv)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
@@ -436,6 +547,7 @@ TEST_F(CompressorTilingArch35, test_shape_consistency_wkv_hidden)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
@@ -467,6 +579,7 @@ TEST_F(CompressorTilingArch35, test_bad_dtype_x)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
@@ -498,6 +611,7 @@ TEST_F(CompressorTilingArch35, test_bad_x_dimnum)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
@@ -529,6 +643,7 @@ TEST_F(CompressorTilingArch35, test_shape_consistency_ape_cmpratio)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
@@ -562,6 +677,7 @@ TEST_F(CompressorTilingArch35, test2)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     int64_t expectTilingKey = 4642;
@@ -596,6 +712,7 @@ TEST_F(CompressorTilingArch35, test3)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     int64_t expectTilingKey = 4640;
@@ -630,6 +747,7 @@ TEST_F(CompressorTilingArch35, test4)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(131072)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     int64_t expectTilingKey = 4608;
@@ -664,6 +782,7 @@ TEST_F(CompressorTilingArch35, test5)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     int64_t expectTilingKey = 4640;
@@ -692,16 +811,17 @@ TEST_F(CompressorTilingArch35, test6)
             {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
         },
         {
-            {{{2, 512}, {2, 512}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{4, 512}, {4, 512}}, ge::DT_BF16, ge::FORMAT_ND},
             {{{4, 128, 2048}, {4, 128, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND},
-            {{{2, 8, 512}, {2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // softmax_score
-            {{{2, 8, 512}, {2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // kv
+            {{{4, 8, 512}, {4, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // softmax_score
+            {{{4, 8, 512}, {4, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // kv
         },
         {
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     int64_t expectTilingKey = 4641;
@@ -740,6 +860,7 @@ TEST_F(CompressorTilingArch35, test7)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     int64_t expectTilingKey = 544;
@@ -774,6 +895,7 @@ TEST_F(CompressorTilingArch35, test8)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     int64_t expectTilingKey = 544;
@@ -808,6 +930,7 @@ TEST_F(CompressorTilingArch35, test9)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     int64_t expectTilingKey = 544;
@@ -842,6 +965,7 @@ TEST_F(CompressorTilingArch35, test10)
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+            {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
         &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
     int64_t expectTilingKey = 544;
@@ -873,8 +997,8 @@ TEST_F(CompressorTilingArch35, ring_no_ape_full_load_fallback)
         {
             {{{2, 1, 512}, {2, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},        // cmp_kv
             {{{4, 8, 2048}, {4, 8, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND},     // state_cache (in-place)
-            {{{2, 1, 4, 512}, {2, 1, 4, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // softmax_score
-            {{{2, 1, 4, 512}, {2, 1, 4, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // kv
+            {{{2, 1, 8, 512}, {2, 1, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // softmax_score
+            {{{2, 1, 8, 512}, {2, 1, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // kv
         },
         {
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
@@ -906,8 +1030,8 @@ TEST_F(CompressorTilingArch35, ring_ape_full_load)
         {
             {{{2, 1, 128}, {2, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
             {{{4, 8, 512}, {4, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
-            {{{2, 1, 4, 128}, {2, 1, 4, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
-            {{{2, 1, 4, 128}, {2, 1, 4, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{2, 1, 8, 128}, {2, 1, 8, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{2, 1, 8, 128}, {2, 1, 8, 128}}, ge::DT_FLOAT, ge::FORMAT_ND},
         },
         {
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},

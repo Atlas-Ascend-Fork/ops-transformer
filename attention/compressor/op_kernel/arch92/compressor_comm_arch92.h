@@ -105,13 +105,14 @@ enum class TEMPLATE_ID : uint8_t {
     FULL_LOAD = 2
 };
 
-template <X_LAYOUT X_L, X_DTYPE X_T, COFF C, CACHE_MODE Cache_Mode, GRAD_ENABLED G, typename... Args>
+template <X_LAYOUT X_LAYOUT_VALUE, X_DTYPE X_DTYPE_VALUE, COFF COFF_VALUE, CACHE_MODE CACHE_MODE_VALUE,
+          GRAD_ENABLED GRAD_VALUE, typename... Args>
 struct COMPType {
-    static constexpr X_LAYOUT xLayout = X_L;
-    static constexpr X_DTYPE xDtype = X_T;
-    static constexpr COFF coff = C;
-    static constexpr CACHE_MODE cacheMode = Cache_Mode;
-    static constexpr GRAD_ENABLED gradEnabled = G;
+    static constexpr X_LAYOUT xLayout = X_LAYOUT_VALUE;
+    static constexpr X_DTYPE xDtype = X_DTYPE_VALUE;
+    static constexpr COFF coff = COFF_VALUE;
+    static constexpr CACHE_MODE cacheMode = CACHE_MODE_VALUE;
+    static constexpr GRAD_ENABLED gradEnabled = GRAD_VALUE;
 };
 
 struct CmpBlockInfo {
@@ -348,16 +349,16 @@ inline constexpr uint32_t BYTE_BLOCK = 32UL;
 inline constexpr uint32_t REPEAT_BLOCK_BYTE = 256U;
 inline constexpr uint32_t COMPRESSOR_K_SPLIT_ALIGNMENT = REPEAT_BLOCK_BYTE / sizeof(uint16_t);
 
-template <typename C>
+template <typename T>
 __aicore__ inline constexpr uint32_t BlockElementNum()
 {
-    return static_cast<uint32_t>(BYTE_BLOCK / sizeof(C));
+    return static_cast<uint32_t>(BYTE_BLOCK / sizeof(T));
 }
 
-template <typename C>
+template <typename T>
 __aicore__ inline constexpr uint32_t RepeatElementNum()
 {
-    return static_cast<uint32_t>(REPEAT_BLOCK_BYTE / sizeof(C));
+    return static_cast<uint32_t>(REPEAT_BLOCK_BYTE / sizeof(T));
 }
 
 // BLOCK和REPEAT的FP32元素数

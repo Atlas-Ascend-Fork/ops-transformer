@@ -17,9 +17,11 @@
 #define QUANT_COMPRESSOR_TILING_DATA_H
 #include <cstdint>
 #include "kernel_tiling/kernel_tiling.h"
-#include "acl/acl.h"
 
-const uint32_t CMP_MAX_AIC_CORE_NUM = aclrtDevAttr::ACL_DEV_ATTR_AICORE_CORE_NUM;
+// arch92 覆盖 SoC 的 AIC 最大核数（与 arch22=24、arch35=36 同一写法：编译期字面量）。
+// 该值只作为 tiling data 里每核切分参数数组的容量上界，实际使用核数由 host 的
+// GetCoreNumAic() 给出，并由 SetBaseInfo 里的 usedCoreNum 上界校验保证不越界。
+const uint32_t CMP_MAX_AIC_CORE_NUM = 80;
 constexpr uint32_t BATCH_CONSISTENCY = 3;
 
 namespace optiling {
@@ -34,7 +36,7 @@ struct QuantCompressorSplitCoreParams {
 
 // 1. 基础参数结构体
 struct QuantCompressorBaseParams {
-    uint32_t batchSize = 0;            // bastch size（批大小）
+    uint32_t batchSize = 0;            // batch size（批大小）
     uint32_t seqSize = 0;              // sequence size（kvs大小）
     uint32_t hiddenSize = 0;           // hidden size（隐藏层大小）
     uint32_t tokenSize = 0;            // token size = batchSize * seqSize(token总数：批大小x序列1长度)

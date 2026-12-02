@@ -19,6 +19,7 @@
 #include "kernel_operator.h"
 #include <cstdint>
 #include "../quant_compressor_comm_arch92.h"
+#include "vf_comm_quant_compressor_arch92.h"
 using namespace AscendC;
 using namespace QuantCompressor;
 
@@ -133,7 +134,7 @@ __simd_vf__ void MulReduceSumbase128VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* score
                                            const uint32_t coff, const uint32_t cmpRatio, const uint32_t scLoopCnt,
                                            const uint32_t baseD)
 {
-    ReduceMulRegList<T> regList[2];
+    ReduceMulRegList<T> regList[VF_REG_GROUP_2];
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
     uint32_t rCnt = coff * cmpRatio;
     for (uint16_t scLoop = 0; scLoop < scLoopCnt; scLoop++) {
@@ -154,7 +155,7 @@ __simd_vf__ void MulReduceSumbase256VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* score
                                            const uint32_t coff, const uint32_t cmpRatio, const uint32_t scLoopCnt,
                                            const uint32_t baseD)
 {
-    ReduceMulRegList<T> regList[4];
+    ReduceMulRegList<T> regList[VF_REG_GROUP_4];
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
     uint32_t rCnt = coff * cmpRatio;
     for (uint16_t scLoop = 0; scLoop < scLoopCnt; scLoop++) {
@@ -181,7 +182,7 @@ __simd_vf__ void MulReduceSumbase512VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* score
                                            const uint32_t coff, const uint32_t cmpRatio, const uint32_t scLoopCnt,
                                            const uint32_t baseD)
 {
-    ReduceMulRegList<T> regList[8];
+    ReduceMulRegList<T> regList[VF_REG_GROUP_8];
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
     uint32_t rCnt = coff * cmpRatio;
     for (uint16_t scLoop = 0; scLoop < scLoopCnt; scLoop++) {

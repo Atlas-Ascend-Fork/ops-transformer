@@ -19,6 +19,7 @@
 #include "kernel_operator.h"
 #include <cstdint>
 #include "../quant_compressor_comm.h"
+#include "vf_comm_quant_compressor.h"
 using namespace AscendC;
 using namespace QuantCompressor;
 
@@ -60,9 +61,9 @@ __simd_vf__ void MulReduceSumbase8VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* scoreAd
     Reg::MaskReg maskL8 = Reg::CreateMask<T, Reg::MaskPattern::VL8>();
     uint32_t offset = 0;
     uint32_t rCnt = coff * cmpRatio;
-    for (uint32_t scLoop = 0; scLoop < scLoopCnt; scLoop++) {
+    for (uint16_t scLoop = 0; scLoop < static_cast<uint16_t>(scLoopCnt); scLoop++) {
         Reg::Duplicate(regList.vregSum, 0, mask);
-        for (uint32_t rLoop = 0; rLoop < rCnt; rLoop++) {
+        for (uint16_t rLoop = 0; rLoop < static_cast<uint16_t>(rCnt); rLoop++) {
             LoadMulAddVFImpl(kvAddr, scoreAddr, regList, offset, baseD);
             offset += baseD;
         }
@@ -80,9 +81,9 @@ __simd_vf__ void MulReduceSumbase16VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* scoreA
     Reg::MaskReg maskL16 = Reg::CreateMask<T, Reg::MaskPattern::VL16>();
     uint32_t offset = 0;
     uint32_t rCnt = coff * cmpRatio;
-    for (uint32_t scLoop = 0; scLoop < scLoopCnt; scLoop++) {
+    for (uint16_t scLoop = 0; scLoop < static_cast<uint16_t>(scLoopCnt); scLoop++) {
         Reg::Duplicate(regList.vregSum, 0, mask);
-        for (uint32_t rLoop = 0; rLoop < rCnt; rLoop++) {
+        for (uint16_t rLoop = 0; rLoop < static_cast<uint16_t>(rCnt); rLoop++) {
             LoadMulAddVFImpl(kvAddr, scoreAddr, regList, offset, baseD);
             offset += baseD;
         }
@@ -100,9 +101,9 @@ __simd_vf__ void MulReduceSumbase32VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* scoreA
     Reg::MaskReg maskL32 = Reg::CreateMask<T, Reg::MaskPattern::VL32>();
     uint32_t offset = 0;
     uint32_t rCnt = coff * cmpRatio;
-    for (uint32_t scLoop = 0; scLoop < scLoopCnt; scLoop++) {
+    for (uint16_t scLoop = 0; scLoop < static_cast<uint16_t>(scLoopCnt); scLoop++) {
         Reg::Duplicate(regList.vregSum, 0, mask);
-        for (uint32_t rLoop = 0; rLoop < rCnt; rLoop++) {
+        for (uint16_t rLoop = 0; rLoop < static_cast<uint16_t>(rCnt); rLoop++) {
             LoadMulAddVFImpl(kvAddr, scoreAddr, regList, offset, baseD);
             offset += baseD;
         }
@@ -119,9 +120,9 @@ __simd_vf__ void MulReduceSumbase64VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* scoreA
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
     uint32_t offset = 0;
     uint32_t rCnt = coff * cmpRatio;
-    for (uint32_t scLoop = 0; scLoop < scLoopCnt; scLoop++) {
+    for (uint16_t scLoop = 0; scLoop < static_cast<uint16_t>(scLoopCnt); scLoop++) {
         Reg::Duplicate(regList.vregSum, 0, mask);
-        for (uint32_t rLoop = 0; rLoop < rCnt; rLoop++) {
+        for (uint16_t rLoop = 0; rLoop < static_cast<uint16_t>(rCnt); rLoop++) {
             LoadMulAddVFImpl(kvAddr, scoreAddr, regList, offset, VF_D_SIZE_64);
             offset += baseD;
         }
@@ -134,14 +135,14 @@ __simd_vf__ void MulReduceSumbase128VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* score
                                            const uint32_t coff, const uint32_t cmpRatio, const uint32_t scLoopCnt,
                                            const uint32_t baseD)
 {
-    ReduceMulRegList<T> regList[2];
+    ReduceMulRegList<T> regList[VF_REG_GROUP_2];
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
     uint32_t offset = 0;
     uint32_t rCnt = coff * cmpRatio;
-    for (uint32_t scLoop = 0; scLoop < scLoopCnt; scLoop++) {
+    for (uint16_t scLoop = 0; scLoop < static_cast<uint16_t>(scLoopCnt); scLoop++) {
         Reg::Duplicate(regList[0].vregSum, 0, mask);
         Reg::Duplicate(regList[1].vregSum, 0, mask);
-        for (uint32_t rLoop = 0; rLoop < rCnt; rLoop++) {
+        for (uint16_t rLoop = 0; rLoop < static_cast<uint16_t>(rCnt); rLoop++) {
             LoadMulAddVFImpl(kvAddr, scoreAddr, regList[0], offset, VF_D_SIZE_64);
             LoadMulAddVFImpl(kvAddr, scoreAddr, regList[1], offset + VF_D_SIZE_64, VF_D_SIZE_64);
             offset += baseD;
@@ -156,16 +157,16 @@ __simd_vf__ void MulReduceSumbase256VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* score
                                            const uint32_t coff, const uint32_t cmpRatio, const uint32_t scLoopCnt,
                                            const uint32_t baseD)
 {
-    ReduceMulRegList<T> regList[4];
+    ReduceMulRegList<T> regList[VF_REG_GROUP_4];
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
     uint32_t offset = 0;
     uint32_t rCnt = coff * cmpRatio;
-    for (uint32_t scLoop = 0; scLoop < scLoopCnt; scLoop++) {
+    for (uint16_t scLoop = 0; scLoop < static_cast<uint16_t>(scLoopCnt); scLoop++) {
         Reg::Duplicate(regList[0].vregSum, 0, mask);
         Reg::Duplicate(regList[1].vregSum, 0, mask);
         Reg::Duplicate(regList[2].vregSum, 0, mask);
         Reg::Duplicate(regList[3].vregSum, 0, mask);
-        for (uint32_t rLoop = 0; rLoop < rCnt; rLoop++) {
+        for (uint16_t rLoop = 0; rLoop < static_cast<uint16_t>(rCnt); rLoop++) {
             LoadMulAddVFImpl(kvAddr, scoreAddr, regList[0], offset, VF_D_SIZE_64);
             LoadMulAddVFImpl(kvAddr, scoreAddr, regList[1], offset + VF_D_SIZE_64, VF_D_SIZE_64);
             LoadMulAddVFImpl(kvAddr, scoreAddr, regList[2], offset + 2 * VF_D_SIZE_64, VF_D_SIZE_64);
@@ -184,11 +185,11 @@ __simd_vf__ void MulReduceSumbase512VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* score
                                            const uint32_t coff, const uint32_t cmpRatio, const uint32_t scLoopCnt,
                                            const uint32_t baseD)
 {
-    ReduceMulRegList<T> regList[8];
+    ReduceMulRegList<T> regList[VF_REG_GROUP_8];
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
     uint32_t offset = 0;
     uint32_t rCnt = coff * cmpRatio;
-    for (uint32_t scLoop = 0; scLoop < scLoopCnt; scLoop++) {
+    for (uint16_t scLoop = 0; scLoop < static_cast<uint16_t>(scLoopCnt); scLoop++) {
         Reg::Duplicate(regList[0].vregSum, 0, mask);
         Reg::Duplicate(regList[1].vregSum, 0, mask);
         Reg::Duplicate(regList[2].vregSum, 0, mask);
@@ -197,7 +198,7 @@ __simd_vf__ void MulReduceSumbase512VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* score
         Reg::Duplicate(regList[5].vregSum, 0, mask);
         Reg::Duplicate(regList[6].vregSum, 0, mask);
         Reg::Duplicate(regList[7].vregSum, 0, mask);
-        for (uint32_t rLoop = 0; rLoop < rCnt; rLoop++) {
+        for (uint16_t rLoop = 0; rLoop < static_cast<uint16_t>(rCnt); rLoop++) {
             LoadMulAddVFImpl(kvAddr, scoreAddr, regList[0], offset, VF_D_SIZE_64);
             LoadMulAddVFImpl(kvAddr, scoreAddr, regList[1], offset + VF_D_SIZE_64, VF_D_SIZE_64);
             LoadMulAddVFImpl(kvAddr, scoreAddr, regList[2], offset + 2 * VF_D_SIZE_64, VF_D_SIZE_64);

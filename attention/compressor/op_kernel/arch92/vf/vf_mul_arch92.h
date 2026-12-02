@@ -18,16 +18,8 @@
 
 #include "kernel_operator.h"
 #include <cstdint>
+#include "compressor_vf_comm_arch92.h"
 using namespace AscendC;
-
-constexpr uint32_t FLOATBYTE = 4;
-constexpr uint32_t baseD8 = 8;
-constexpr uint32_t baseD16 = 16;
-constexpr uint32_t baseD32 = 32;
-constexpr uint32_t baseD64 = 64;
-constexpr uint32_t baseD128 = 128;
-constexpr uint32_t baseD256 = 256;
-constexpr uint32_t baseD512 = 512;
 
 template <typename T>
 struct ReduceMulRegList {
@@ -39,7 +31,7 @@ struct ReduceMulRegList {
 
 /* 8 行窗口（coff*cmpRatio==8）在寄存器内一步完成 softmax 与加权归约，替掉
  * SoftmaxDN(SoftmaxDnVF) + KvMulReduceScore(MulReduceSumbaseVF) 两步，省掉概率写回 UB 再读出的往返。
- * 与旧两步路径的累加顺序对应关系（T=float，dDealSize 为本函数 baseD64 的整数倍）：
+ * 与旧两步路径的累加顺序对应关系（T=float，dDealSize 为本函数 VF_D_SIZE_64 的整数倍）：
  *   1) max：旧路径偶数行链式 max、奇数行链式 max，再取两者 max
  *      （见 SoftmaxDndBase64 的 max00/max01 与 Max(max00, max00, max01)）；
  *      maxEven/maxOdd 同树。max 精确且可结合，与逐行 max 等价。
@@ -56,8 +48,8 @@ __simd_vf__ void SoftmaxMulReduce8VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* scoreAd
 {
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
     for (uint16_t sc = 0; sc < scLoopCnt; ++sc) {
-        for (uint16_t chunk = 0; chunk < baseD / baseD64; ++chunk) {
-            const uint32_t offset = sc * 8 * baseD + chunk * baseD64;
+        for (uint16_t chunk = 0; chunk < baseD / VF_D_SIZE_64; ++chunk) {
+            const uint32_t offset = sc * 8 * baseD + chunk * VF_D_SIZE_64;
             Reg::RegTensor<T> score[8];
             Reg::RegTensor<T> maxEven, maxOdd, sumEven, sumOdd, sum, result, kv, product;
             Reg::Duplicate(maxEven, minValue);
@@ -131,7 +123,7 @@ __simd_vf__ void SoftmaxMulReduce8VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* scoreAd
             Reg::LoadAlign(kv, kvAddr + offset + 7 * baseD);
             Reg::Mul(product, kv, score[7], mask);
             Reg::Add(result, result, product, mask);
-            Reg::StoreAlign(outputAddr + sc * baseD + chunk * baseD64, result, mask);
+            Reg::StoreAlign(outputAddr + sc * baseD + chunk * VF_D_SIZE_64, result, mask);
         }
     }
 }
@@ -228,7 +220,7 @@ __simd_vf__ void MulReduceSumbase64VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* scoreA
         uint32_t offset = scLoop * rCnt * baseD;
         Reg::Duplicate(regList.vregSum, 0, mask);
         for (uint16_t rLoop = 0; rLoop < rCnt; rLoop++) {
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList, offset + rLoop * baseD, baseD64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList, offset + rLoop * baseD, VF_D_SIZE_64);
         }
         Reg::StoreAlign(outputAddr + scLoop * baseD, regList.vregSum, mask);
     }
@@ -239,7 +231,7 @@ __simd_vf__ void MulReduceSumbase128VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* score
                                            const uint32_t coff, const uint32_t cmpRatio, const uint32_t scLoopCnt,
                                            const uint32_t baseD)
 {
-    ReduceMulRegList<T> regList[2];
+    ReduceMulRegList<T> regList[VF_REG_GROUP_2];
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
     uint32_t rCnt = coff * cmpRatio;
     for (uint16_t scLoop = 0; scLoop < scLoopCnt; scLoop++) {
@@ -247,11 +239,11 @@ __simd_vf__ void MulReduceSumbase128VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* score
         Reg::Duplicate(regList[0].vregSum, 0, mask);
         Reg::Duplicate(regList[1].vregSum, 0, mask);
         for (uint16_t rLoop = 0; rLoop < rCnt; rLoop++) {
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[0], offset + rLoop * baseD, baseD64);
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[1], offset + rLoop * baseD + baseD64, baseD64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[0], offset + rLoop * baseD, VF_D_SIZE_64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[1], offset + rLoop * baseD + VF_D_SIZE_64, VF_D_SIZE_64);
         }
         Reg::StoreAlign(outputAddr + scLoop * baseD, regList[0].vregSum, mask);
-        Reg::StoreAlign(outputAddr + scLoop * baseD + baseD64, regList[1].vregSum, mask);
+        Reg::StoreAlign(outputAddr + scLoop * baseD + VF_D_SIZE_64, regList[1].vregSum, mask);
     }
 }
 
@@ -260,7 +252,7 @@ __simd_vf__ void MulReduceSumbase256VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* score
                                            const uint32_t coff, const uint32_t cmpRatio, const uint32_t scLoopCnt,
                                            const uint32_t baseD)
 {
-    ReduceMulRegList<T> regList[4];
+    ReduceMulRegList<T> regList[VF_REG_GROUP_4];
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
     uint32_t rCnt = coff * cmpRatio;
     for (uint16_t scLoop = 0; scLoop < scLoopCnt; scLoop++) {
@@ -270,15 +262,15 @@ __simd_vf__ void MulReduceSumbase256VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* score
         Reg::Duplicate(regList[2].vregSum, 0, mask);
         Reg::Duplicate(regList[3].vregSum, 0, mask);
         for (uint16_t rLoop = 0; rLoop < rCnt; rLoop++) {
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[0], offset + rLoop * baseD, baseD64);
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[1], offset + rLoop * baseD + baseD64, baseD64);
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[2], offset + rLoop * baseD + 2 * baseD64, baseD64);
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[3], offset + rLoop * baseD + 3 * baseD64, baseD64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[0], offset + rLoop * baseD, VF_D_SIZE_64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[1], offset + rLoop * baseD + VF_D_SIZE_64, VF_D_SIZE_64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[2], offset + rLoop * baseD + 2 * VF_D_SIZE_64, VF_D_SIZE_64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[3], offset + rLoop * baseD + 3 * VF_D_SIZE_64, VF_D_SIZE_64);
         }
         Reg::StoreAlign(outputAddr + scLoop * baseD, regList[0].vregSum, mask);
-        Reg::StoreAlign(outputAddr + scLoop * baseD + baseD64, regList[1].vregSum, mask);
-        Reg::StoreAlign(outputAddr + scLoop * baseD + 2 * baseD64, regList[2].vregSum, mask);
-        Reg::StoreAlign(outputAddr + scLoop * baseD + 3 * baseD64, regList[3].vregSum, mask);
+        Reg::StoreAlign(outputAddr + scLoop * baseD + VF_D_SIZE_64, regList[1].vregSum, mask);
+        Reg::StoreAlign(outputAddr + scLoop * baseD + 2 * VF_D_SIZE_64, regList[2].vregSum, mask);
+        Reg::StoreAlign(outputAddr + scLoop * baseD + 3 * VF_D_SIZE_64, regList[3].vregSum, mask);
     }
 }
 
@@ -287,7 +279,7 @@ __simd_vf__ void MulReduceSumbase512VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* score
                                            const uint32_t coff, const uint32_t cmpRatio, const uint32_t scLoopCnt,
                                            const uint32_t baseD)
 {
-    ReduceMulRegList<T> regList[8];
+    ReduceMulRegList<T> regList[VF_REG_GROUP_8];
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
     uint32_t rCnt = coff * cmpRatio;
     for (uint16_t scLoop = 0; scLoop < scLoopCnt; scLoop++) {
@@ -301,23 +293,23 @@ __simd_vf__ void MulReduceSumbase512VFImpl(__ubuf__ T* kvAddr, __ubuf__ T* score
         Reg::Duplicate(regList[6].vregSum, 0, mask);
         Reg::Duplicate(regList[7].vregSum, 0, mask);
         for (uint16_t rLoop = 0; rLoop < rCnt; rLoop++) {
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[0], offset + rLoop * baseD, baseD64);
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[1], offset + rLoop * baseD + baseD64, baseD64);
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[2], offset + rLoop * baseD + 2 * baseD64, baseD64);
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[3], offset + rLoop * baseD + 3 * baseD64, baseD64);
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[4], offset + rLoop * baseD + 4 * baseD64, baseD64);
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[5], offset + rLoop * baseD + 5 * baseD64, baseD64);
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[6], offset + rLoop * baseD + 6 * baseD64, baseD64);
-            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[7], offset + rLoop * baseD + 7 * baseD64, baseD64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[0], offset + rLoop * baseD, VF_D_SIZE_64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[1], offset + rLoop * baseD + VF_D_SIZE_64, VF_D_SIZE_64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[2], offset + rLoop * baseD + 2 * VF_D_SIZE_64, VF_D_SIZE_64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[3], offset + rLoop * baseD + 3 * VF_D_SIZE_64, VF_D_SIZE_64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[4], offset + rLoop * baseD + 4 * VF_D_SIZE_64, VF_D_SIZE_64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[5], offset + rLoop * baseD + 5 * VF_D_SIZE_64, VF_D_SIZE_64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[6], offset + rLoop * baseD + 6 * VF_D_SIZE_64, VF_D_SIZE_64);
+            LoadMulAddVFImpl(kvAddr, scoreAddr, regList[7], offset + rLoop * baseD + 7 * VF_D_SIZE_64, VF_D_SIZE_64);
         }
         Reg::StoreAlign(outputAddr + scLoop * baseD, regList[0].vregSum, mask);
-        Reg::StoreAlign(outputAddr + scLoop * baseD + baseD64, regList[1].vregSum, mask);
-        Reg::StoreAlign(outputAddr + scLoop * baseD + 2 * baseD64, regList[2].vregSum, mask);
-        Reg::StoreAlign(outputAddr + scLoop * baseD + 3 * baseD64, regList[3].vregSum, mask);
-        Reg::StoreAlign(outputAddr + scLoop * baseD + 4 * baseD64, regList[4].vregSum, mask);
-        Reg::StoreAlign(outputAddr + scLoop * baseD + 5 * baseD64, regList[5].vregSum, mask);
-        Reg::StoreAlign(outputAddr + scLoop * baseD + 6 * baseD64, regList[6].vregSum, mask);
-        Reg::StoreAlign(outputAddr + scLoop * baseD + 7 * baseD64, regList[7].vregSum, mask);
+        Reg::StoreAlign(outputAddr + scLoop * baseD + VF_D_SIZE_64, regList[1].vregSum, mask);
+        Reg::StoreAlign(outputAddr + scLoop * baseD + 2 * VF_D_SIZE_64, regList[2].vregSum, mask);
+        Reg::StoreAlign(outputAddr + scLoop * baseD + 3 * VF_D_SIZE_64, regList[3].vregSum, mask);
+        Reg::StoreAlign(outputAddr + scLoop * baseD + 4 * VF_D_SIZE_64, regList[4].vregSum, mask);
+        Reg::StoreAlign(outputAddr + scLoop * baseD + 5 * VF_D_SIZE_64, regList[5].vregSum, mask);
+        Reg::StoreAlign(outputAddr + scLoop * baseD + 6 * VF_D_SIZE_64, regList[6].vregSum, mask);
+        Reg::StoreAlign(outputAddr + scLoop * baseD + 7 * VF_D_SIZE_64, regList[7].vregSum, mask);
     }
 }
 
@@ -341,19 +333,19 @@ __aicore__ inline void MulReduceSumbaseVF(const LocalTensor<T>& kvLocal, const L
     __ubuf__ T* kvAddr = (__ubuf__ T*)kvLocal.GetPhyAddr();
     __ubuf__ T* scoreAddr = (__ubuf__ T*)scoreLocal.GetPhyAddr();
     __ubuf__ T* outputAddr = (__ubuf__ T*)outputLocal.GetPhyAddr();
-    if (baseD == baseD8) {
+    if (baseD == VF_D_SIZE_8) {
         MulReduceSumbase8VFImpl(kvAddr, scoreAddr, outputAddr, coff, cmpRatio, scLoopCnt, baseD);
-    } else if (baseD == baseD16) {
+    } else if (baseD == VF_D_SIZE_16) {
         MulReduceSumbase16VFImpl(kvAddr, scoreAddr, outputAddr, coff, cmpRatio, scLoopCnt, baseD);
-    } else if (baseD == baseD32) {
+    } else if (baseD == VF_D_SIZE_32) {
         MulReduceSumbase32VFImpl(kvAddr, scoreAddr, outputAddr, coff, cmpRatio, scLoopCnt, baseD);
-    } else if (baseD == baseD64) {
+    } else if (baseD == VF_D_SIZE_64) {
         MulReduceSumbase64VFImpl(kvAddr, scoreAddr, outputAddr, coff, cmpRatio, scLoopCnt, baseD);
-    } else if (baseD == baseD128) {
+    } else if (baseD == VF_D_SIZE_128) {
         MulReduceSumbase128VFImpl(kvAddr, scoreAddr, outputAddr, coff, cmpRatio, scLoopCnt, baseD);
-    } else if (baseD == baseD256) {
+    } else if (baseD == VF_D_SIZE_256) {
         MulReduceSumbase256VFImpl(kvAddr, scoreAddr, outputAddr, coff, cmpRatio, scLoopCnt, baseD);
-    } else if (baseD == baseD512) {
+    } else if (baseD == VF_D_SIZE_512) {
         MulReduceSumbase512VFImpl(kvAddr, scoreAddr, outputAddr, coff, cmpRatio, scLoopCnt, baseD);
     }
 }

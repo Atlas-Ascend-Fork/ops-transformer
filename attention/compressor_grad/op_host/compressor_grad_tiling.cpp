@@ -15,14 +15,14 @@
 
 #include <functional>
 #include <algorithm>
-#include <unordered_map>
 #include <graph/utils/type_utils.h>
 #include "log/log.h"
+#include "op_common/op_host/util/math_util.h"
 #include "register/op_def_registry.h"
+#include "tiling/platform/platform_ascendc.h"
 #include "compressor_grad_tiling.h"
 
 using namespace ge;
-using namespace AscendC;
 
 // arch35(PyPTO) tiling 依赖 codegen 生成头（构建侧 force-include，见 op_host/CMakeLists.txt），
 // 仅在 ascend950 参与构建（COMPRESSOR_GRAD_HAS_ARCH35）时编译本实现；arch22 走
@@ -35,6 +35,9 @@ using namespace AscendC;
 #endif
 namespace optiling {
 namespace {
+
+// cu_seqlens 首维恒等于 batchSize + 1，因此至少为 1（为 0 时 batchSize 会下溢）
+constexpr uint32_t CU_SEQLENS_MIN_DIM0 = 1;
 
 template <typename T>
 std::string to_string(const T& value)
@@ -62,56 +65,7 @@ void LogErrorNumberSupport(const std::vector<T>& expectNumberList, const T& actu
                                           subName + " only supports " + oss.str());
 }
 
-template <typename T>
-ge::graphStatus CheckFeatureValueSupport(const T* featureValue, const std::vector<T>& expectFeatureValList,
-                                         const std::string& name, const char* opName)
-{
-    if (std::find(expectFeatureValList.begin(), expectFeatureValList.end(), *featureValue) ==
-        expectFeatureValList.end()) {
-        LogErrorNumberSupport(expectFeatureValList, *featureValue, name, "feature value", opName);
-        return ge::GRAPH_FAILED;
-    }
-    return ge::GRAPH_SUCCESS;
-}
-
-template <typename T>
-ge::graphStatus CheckAttrValueSupportInterval(const T* attrValue, const uint32_t minVal, const uint32_t maxVal,
-                                              const std::string& name, const char* opName)
-{
-    if (attrValue == nullptr) {
-        return ge::GRAPH_SUCCESS;
-    }
-
-    std::string attr_value = "attr value";
-    if (*attrValue < minVal || *attrValue > maxVal) {
-        std::ostringstream oss;
-        oss << "[" << minVal << ", " << maxVal << "]";
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, name, std::to_string(*attrValue),
-                                              "attr value only supports value in range " + oss.str());
-        return ge::GRAPH_FAILED;
-    }
-
-    return ge::GRAPH_SUCCESS;
-}
-
-template <typename T>
-ge::graphStatus CheckAttrValueSupportList(const T* attrValue, const std::vector<T>& expectAttrValList,
-                                          const std::string& name, const char* opName)
-{
-    if (attrValue == nullptr) {
-        return ge::GRAPH_SUCCESS;
-    }
-
-    if (std::find(expectAttrValList.begin(), expectAttrValList.end(), *attrValue) == expectAttrValList.end()) {
-        LogErrorNumberSupport(expectAttrValList, *attrValue, name, "attr value", opName);
-        return ge::GRAPH_FAILED;
-    }
-
-    return ge::GRAPH_SUCCESS;
-}
-
-namespace compressor_grad_tiling {
-std::string LayoutTypeToStr(LayoutType layout)
+std::string CompressorGradLayoutTypeToStr(LayoutType layout)
 {
     switch (layout) {
         case LayoutType::LAYOUT_BSH:
@@ -122,33 +76,18 @@ std::string LayoutTypeToStr(LayoutType layout)
             return "UNKNOWN_LAYOUT";
     }
 }
-} // namespace compressor_grad_tiling
-
-static std::string DataTypeToSerialString(ge::DataType type);
 
 void LogErrorDtypeSupport(const std::vector<ge::DataType>& expectDtypeList, const ge::DataType& actualDtype,
                           const std::string& name, const char* opName)
 {
     std::ostringstream oss;
     for (size_t i = 0; i < expectDtypeList.size(); ++i) {
-        oss << DataTypeToSerialString(expectDtypeList[i]);
+        oss << TypeUtils::DataTypeToSerialString(expectDtypeList[i]);
         if (i < expectDtypeList.size() - 1) {
             oss << ", ";
         }
     }
-    OP_LOGE_FOR_INVALID_DTYPE(opName, name, DataTypeToSerialString(actualDtype), oss.str());
-}
-
-static std::string DataTypeToSerialString(ge::DataType type)
-{
-    const auto it = DATATYPE_TO_STRING_MAP.find(type);
-    if (it != DATATYPE_TO_STRING_MAP.end()) {
-        return it->second;
-    } else {
-        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON("CompressorGrad", "datatype", std::to_string(static_cast<int32_t>(type)),
-                                              "not support");
-        return "UNDEFINED";
-    }
+    OP_LOGE_FOR_INVALID_DTYPE(opName, name, TypeUtils::DataTypeToSerialString(actualDtype), oss.str());
 }
 
 ge::graphStatus LogErrorShapeConsistency(const std::string& name, const gert::StorageShape* shape,
@@ -273,15 +212,16 @@ void CompressorGradTilingImpl::ConvertOptionalParams(gert::TilingContext& contex
     compressorGradContext.startPos.shape = context.GetOptionalInputShape(START_POS_INPUT_INDEX);
 }
 
-ge::graphStatus CompressorGradTilingImpl::ConvertContext(gert::TilingContext& context,
-                                                         CompressorGradContext& compressorGradContext)
+ge::graphStatus CompressorGradTilingImpl::ConvertContext(gert::TilingContext& context)
 {
+    CompressorGradContext& compressorGradContext = *context_;
     if (context.GetNodeName() == nullptr) {
+        // NodeName 为 nullptr，拿不到算子名（传 context 时框架只会打成 nil），此处按注册名硬编码
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("CompressorGrad", "opName", "got from TilingContext is nullptr");
         return ge::GRAPH_FAILED;
     }
 
-    OP_LOGI("Getting Context");
+    OP_LOGI(context.GetNodeName(), "getting context");
 
     compressorGradContext.opName = context.GetNodeName();
     compressorGradContext.opType = context.GetNodeType();
@@ -293,8 +233,14 @@ ge::graphStatus CompressorGradTilingImpl::ConvertContext(gert::TilingContext& co
     OP_CHECK_IF(attrs == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context.GetNodeName(), "attrs", "got from ge is nullptr"),
                 return ge::GRAPH_FAILED);
-    compressorGradContext.coff = attrs->GetAttrPointer<uint32_t>(COFF_ATTR_INDEX);
-    compressorGradContext.cmpRatio = attrs->GetAttrPointer<uint32_t>(CMP_RATIO_ATTR_INDEX);
+    const int64_t* coffPtr = attrs->GetAttrPointer<int64_t>(COFF_ATTR_INDEX);
+    if (coffPtr != nullptr) {
+        coffValue_ = *coffPtr;
+    }
+    const int64_t* cmpRatioPtr = attrs->GetAttrPointer<int64_t>(CMP_RATIO_ATTR_INDEX);
+    OP_CHECK_IF(cmpRatioPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(compressorGradContext.opName, CMP_RATIO_NAME),
+                return ge::GRAPH_FAILED);
+    cmpRatioValue_ = *cmpRatioPtr;
     compressorGradContext.enableApe = attrs->GetAttrPointer<bool>(ENABLE_APE_ATTR_INDEX);
     compressorGradContext.hasApe = (compressorGradContext.enableApe == nullptr || *compressorGradContext.enableApe);
 
@@ -313,14 +259,7 @@ ge::graphStatus CompressorGradTilingImpl::GetNpuInfo()
                 return ge::GRAPH_FAILED);
 
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context_->platformInfo);
-    socVersion_ = ascendcPlatform.GetSocVersion();
-
     libapiSize_ = ascendcPlatform.GetLibApiWorkSpaceSize();
-
-    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize_);
-    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, l1Size_);
-    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, l0cSize_);
-    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_B, l0bSize_);
 
     aivNum_ = ascendcPlatform.GetCoreNumAiv();
     aicNum_ = ascendcPlatform.GetCoreNumAic();
@@ -343,12 +282,11 @@ ge::graphStatus CompressorGradTilingImpl::SetBaseInfo()
         baseParams_.batchSize = context_->cuSeqlens.shape->GetStorageShape().GetDim(COMPRESSOR_GRAD_DIM_INDEX_0) - 1;
         baseParams_.tokenSize = context_->x.shape->GetStorageShape().GetDim(COMPRESSOR_GRAD_DIM_INDEX_0);
         baseParams_.hiddenSize = context_->x.shape->GetStorageShape().GetDim(COMPRESSOR_GRAD_DIM_INDEX_1);
+        // TH 每条序列长度由 cu_seqlens 给出，没有统一的 seqSize：置 0，kernel 侧按 layout 分支取用
+        baseParams_.seqSize = 0;
     }
 
-    coff_ = context_->coff == nullptr ? COFF_VALUE : static_cast<uint8_t>(*context_->coff);
     baseParams_.headDim = context_->wkv.shape->GetStorageShape().GetDim(COMPRESSOR_GRAD_DIM_INDEX_0) / coff_;
-    baseParams_.featureDim = context_->wkv.shape->GetStorageShape().GetDim(COMPRESSOR_GRAD_DIM_INDEX_0);
-    baseParams_.cmpRatio = static_cast<uint32_t>(*context_->cmpRatio);
     baseParams_.usedCoreNum = aicNum_;
     OP_LOGI(context_->opName, "[TILING] bSize:%u  tSize:%u cmpRatio:%u coff:%u", baseParams_.batchSize,
             baseParams_.tokenSize, baseParams_.cmpRatio, coff_);
@@ -360,19 +298,18 @@ ge::graphStatus CompressorGradTilingImpl::CalcWorkSpace()
 {
     constexpr uint32_t MM1_RES_ELEM_SIZE = 4; // 4: fp32（sizeof(float)）
 
-    uint8_t coff = coff_;
     uint32_t cmpRatio = baseParams_.cmpRatio;
     uint32_t headDim = baseParams_.headDim;
     uint32_t hiddenSize = baseParams_.hiddenSize;
     uint32_t cubeCoreNum = aicNum_;
     uint32_t groupSize = headDim / D_BASE_SIZE; // 与 kernel groupSize = headDim // D_BASE_SIZE 一致
     uint32_t groupNum = cubeCoreNum / groupSize;
-    uint32_t cmpSize = coff * cmpRatio * headDim;
-    uint32_t totalHeadDim = coff * headDim;
-    uint32_t coffCoef = COFF_MAX / coff;
+    uint32_t cmpSize = coff_ * cmpRatio * headDim;
+    uint32_t totalHeadDim = coff_ * headDim;
+    uint32_t coffCoef = COFF_MAX / coff_;
     uint32_t dealScNum = D_BASE_SIZE / cmpRatio;
     uint32_t groupDealScNum = dealScNum * coffCoef;
-    uint32_t groupRowStride = groupDealScNum * cmpRatio + (coff - 1) * cmpRatio; // 与 kernel 一致
+    uint32_t groupRowStride = groupDealScNum * cmpRatio + (coff_ - 1) * cmpRatio; // 与 kernel 一致
     uint32_t dbRatio = DB_RATIO;
 
     // 与 kernel 的 workspace 指针链逐分区对齐（元素数，FP32）:
@@ -419,16 +356,14 @@ ge::graphStatus CompressorGradTilingImpl::GenTilingKey() const
         layout = 1;
     }
 
-    uint8_t coff = coff_;
     uint8_t enableApe = context_->hasApe ? 1 : 0;
     // 通过 ASCENDC 宏编码 tilingKey（force-include 的 codegen 生成头
     // CompressorGradTilingKey_tilingkey.h 声明位布局，与 PyPTO 一致：
     // Coff(2bit) | Layout(1bit) | DataType(2bit) | EnableApe(1bit)，UINT 值自动映射为索引）
-    context_->tilingKey = GET_TPL_TILING_KEY(coff, layout, dtype, enableApe);
+    context_->tilingKey = GET_TPL_TILING_KEY(coff_, layout, dtype, enableApe);
 
-    OP_LOGI(context_->opName, "CompressorGrad dtype:%hhu layout:%hhu coff:%hhu enableApe:%hhu", dtype, layout, coff,
-            enableApe);
-    OP_LOGI(context_->opName, "CompressorGrad tilingKey:%lu", context_->tilingKey);
+    OP_LOGI(context_->opName, "dtype:%hhu layout:%hhu coff:%hhu enableApe:%hhu", dtype, layout, coff_, enableApe);
+    OP_LOGI(context_->opName, "tilingKey:%llu", context_->tilingKey);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -459,6 +394,12 @@ ge::graphStatus CompressorGradTilingImpl::CheckDtypeSupport(const gert::CompileT
             std::find(expectDtypeList.begin(), expectDtypeList.end(), desc->GetDataType()) == expectDtypeList.end(),
             LogErrorDtypeSupport(expectDtypeList, desc->GetDataType(), name, context_->opName),
             return ge::GRAPH_FAILED);
+        // 本算子仅支持 ND 格式
+        const ge::Format format = static_cast<ge::Format>(ge::GetPrimaryFormat(desc->GetStorageFormat()));
+        OP_CHECK_IF(format != ge::FORMAT_ND,
+                    OP_LOGE_FOR_INVALID_FORMAT(context_->opName, name, std::string(ge::GetFormatName(format)),
+                                               ge::GetFormatName(ge::FORMAT_ND)),
+                    return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -487,10 +428,18 @@ ge::graphStatus CompressorGradTilingImpl::CheckSingleParaX() const
 {
     if (ge::GRAPH_SUCCESS != CheckDtypeSupport(context_->x.desc, X_NAME) ||
         ge::GRAPH_SUCCESS != CheckDimNumSupport(context_->x.shape, X_NAME) ||
-        ge::GRAPH_SUCCESS != CheckDimNumInLayoutSupport(compressor_grad_tiling::LayoutTypeToStr(context_->layout),
-                                                        context_->x.shape, X_NAME)) {
+        ge::GRAPH_SUCCESS !=
+            CheckDimNumInLayoutSupport(CompressorGradLayoutTypeToStr(context_->layout), context_->x.shape, X_NAME)) {
         return ge::GRAPH_FAILED;
     }
+    const int64_t hiddenSize =
+        context_->x.shape->GetStorageShape().GetDim(context_->x.shape->GetStorageShape().GetDimNum() - 1);
+    OP_CHECK_IF(
+        hiddenSize > MAX_HIDDEN_SIZE || hiddenSize < MIN_HIDDEN_SIZE || hiddenSize % ALIGN_FACTOR_HIDDEN_SIZE != 0,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, "hidden_size", std::to_string(hiddenSize),
+                                              "should be within [" + std::to_string(MIN_HIDDEN_SIZE) + ", " +
+                                                  std::to_string(MAX_HIDDEN_SIZE) + "] and be 512-aligned"),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -500,6 +449,15 @@ ge::graphStatus CompressorGradTilingImpl::CheckSingleParaWkv() const
         ge::GRAPH_SUCCESS != CheckDimNumSupport(context_->wkv.shape, WKV_NAME)) {
         return ge::GRAPH_FAILED;
     }
+    uint32_t headDim = context_->wkv.shape->GetStorageShape().GetDim(COMPRESSOR_GRAD_DIM_INDEX_0) / coff_;
+    OP_CHECK_IF(std::find(HEAD_DIM.begin(), HEAD_DIM.end(), headDim) == HEAD_DIM.end(),
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    context_->opName, WKV_NAME,
+                    "dim " + std::to_string(COMPRESSOR_GRAD_DIM_INDEX_0) + "=" +
+                        std::to_string(context_->wkv.shape->GetStorageShape().GetDim(COMPRESSOR_GRAD_DIM_INDEX_0)),
+                    "headDim (wkv dim0 / coff) should be " + std::to_string(HEAD_DIM[0]) + " or " +
+                        std::to_string(HEAD_DIM[1])),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -633,61 +591,31 @@ ge::graphStatus CompressorGradTilingImpl::CheckSingleParaDApe() const
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus CompressorGradTilingImpl::CheckSingleParaCmpRatio() const
+ge::graphStatus CompressorGradTilingImpl::SetAttrInfo()
 {
-    if (ge::GRAPH_SUCCESS != CheckAttrValueSupportInterval(context_->cmpRatio, MIN_CMP_RATIO, MAX_CMP_RATIO,
-                                                           CMP_RATIO_NAME, context_->opName)) {
-        return ge::GRAPH_FAILED;
-    }
+    coff_ = static_cast<uint8_t>(coffValue_);
+    baseParams_.cmpRatio = static_cast<uint32_t>(cmpRatioValue_);
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus CompressorGradTilingImpl::CheckSingleParaCoff() const
+ge::graphStatus CompressorGradTilingImpl::CheckAttrs() const
 {
-    if (ge::GRAPH_SUCCESS != CheckAttrValueSupportList(context_->coff, COFF, COFF_NAME, context_->opName)) {
-        return ge::GRAPH_FAILED;
-    }
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus CompressorGradTilingImpl::CheckFeature() const
-{
-    if (ge::GRAPH_SUCCESS != CheckFeatureValueSupport(&baseParams_.headDim, HEAD_DIM, "head_dim", context_->opName)) {
-        return ge::GRAPH_FAILED;
-    }
-    OP_CHECK_IF(
-        baseParams_.hiddenSize > MAX_HIDDEN_SIZE || baseParams_.hiddenSize < MIN_HIDDEN_SIZE ||
-            baseParams_.hiddenSize % ALIGN_FACTOR_HIDDEN_SIZE != 0,
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, "hidden_size", std::to_string(baseParams_.hiddenSize),
-                                              "should be within [" + std::to_string(MIN_HIDDEN_SIZE) + ", " +
-                                                  std::to_string(MAX_HIDDEN_SIZE) + "] and be 512-aligned"),
-        return ge::GRAPH_FAILED);
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus CompressorGradTilingImpl::LogErrorShapeConsistency(const std::string& name,
-                                                                   const gert::StorageShape* shape,
-                                                                   const uint32_t& dimNum, const std::string& subName,
-                                                                   const uint32_t& expectNum) const
-{
-    if (shape == nullptr) {
-        return ge::GRAPH_SUCCESS;
-    }
-
-    const uint32_t actualNum = shape->GetStorageShape().GetDim(dimNum);
-    OP_CHECK_IF(actualNum != expectNum,
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                    context_->opName, name, "dim " + std::to_string(dimNum) + "=" + std::to_string(actualNum),
-                    "should be equal to " + subName + ": " + std::to_string(expectNum)),
+    OP_CHECK_IF(cmpRatioValue_ < MIN_CMP_RATIO || cmpRatioValue_ > MAX_CMP_RATIO,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, CMP_RATIO_NAME, std::to_string(cmpRatioValue_),
+                                                      std::string(CMP_RATIO_NAME) + " should be within [" +
+                                                          std::to_string(MIN_CMP_RATIO) + ", " +
+                                                          std::to_string(MAX_CMP_RATIO) + "]"),
                 return ge::GRAPH_FAILED);
-
+    OP_CHECK_IF(coffValue_ != static_cast<int64_t>(COFF_VALUE) && coffValue_ != static_cast<int64_t>(COFF_MAX),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, COFF_NAME, std::to_string(coffValue_),
+                                                      std::string(COFF_NAME) + " should be 1 or 2"),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistency() const
 {
-    uint8_t coff = coff_;
-    auto coffD = baseParams_.headDim * coff;
+    auto coffD = static_cast<uint64_t>(coff_) * baseParams_.headDim;
     const char* opName = context_->opName;
     // 段数维期望值：BSH 为 ceil(S/cmp_ratio)，TH 为 min(T, T/cmp_ratio + B)
     uint32_t compressSeqSize = 0U;
@@ -695,7 +623,7 @@ ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistency() const
         compressSeqSize =
             std::min(baseParams_.tokenSize, baseParams_.tokenSize / baseParams_.cmpRatio + baseParams_.batchSize);
     } else {
-        compressSeqSize = (baseParams_.seqSize + baseParams_.cmpRatio - 1) / baseParams_.cmpRatio;
+        compressSeqSize = Ops::Base::CeilDiv(baseParams_.seqSize, baseParams_.cmpRatio);
     }
     // 公共部分：cuSeqlens/seqUsed/startPos + wkv/wgate 的 hiddenSize 和 coff*headDim
     const ShapeCheckItem commonChecks[] = {
@@ -722,9 +650,9 @@ ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistency() const
             {"kv", context_->kv.shape, COMPRESSOR_GRAD_DIM_INDEX_0, "min(T,T//cmp_ratio+B)", compressSeqSize},
             {"dCmpKv", context_->dCmpKv.shape, COMPRESSOR_GRAD_DIM_INDEX_1, "headDim", baseParams_.headDim},
             {"softmaxScore", context_->softmaxScore.shape, COMPRESSOR_GRAD_DIM_INDEX_1, "coff*cmp_ratio",
-             coff * baseParams_.cmpRatio},
+             coff_ * baseParams_.cmpRatio},
             {"softmaxScore", context_->softmaxScore.shape, COMPRESSOR_GRAD_DIM_INDEX_2, "headDim", baseParams_.headDim},
-            {"kv", context_->kv.shape, COMPRESSOR_GRAD_DIM_INDEX_1, "coff*cmp_ratio", coff * baseParams_.cmpRatio},
+            {"kv", context_->kv.shape, COMPRESSOR_GRAD_DIM_INDEX_1, "coff*cmp_ratio", coff_ * baseParams_.cmpRatio},
             {"kv", context_->kv.shape, COMPRESSOR_GRAD_DIM_INDEX_2, "headDim", baseParams_.headDim},
         };
         if (CheckShapeList(opName, checks2D, sizeof(checks2D) / sizeof(checks2D[0])) != ge::GRAPH_SUCCESS) {
@@ -746,13 +674,64 @@ ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistency() const
             {"softmaxScore", context_->softmaxScore.shape, COMPRESSOR_GRAD_DIM_INDEX_0, "batchSize",
              baseParams_.batchSize},
             {"softmaxScore", context_->softmaxScore.shape, COMPRESSOR_GRAD_DIM_INDEX_2, "coff*cmp_ratio",
-             coff * baseParams_.cmpRatio},
+             coff_ * baseParams_.cmpRatio},
             {"softmaxScore", context_->softmaxScore.shape, COMPRESSOR_GRAD_DIM_INDEX_3, "headDim", baseParams_.headDim},
             {"kv", context_->kv.shape, COMPRESSOR_GRAD_DIM_INDEX_0, "batchSize", baseParams_.batchSize},
-            {"kv", context_->kv.shape, COMPRESSOR_GRAD_DIM_INDEX_2, "coff*cmp_ratio", coff * baseParams_.cmpRatio},
+            {"kv", context_->kv.shape, COMPRESSOR_GRAD_DIM_INDEX_2, "coff*cmp_ratio", coff_ * baseParams_.cmpRatio},
             {"kv", context_->kv.shape, COMPRESSOR_GRAD_DIM_INDEX_3, "headDim", baseParams_.headDim},
         };
         if (CheckShapeList(opName, checks3D, sizeof(checks3D) / sizeof(checks3D[0])) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
+    }
+
+    // 输出维校验：反向输出必须与对应输入同形（与前向 compressor CheckShapeConsistency 的输出维校验口径一致）
+    //   d_wkv / d_wgate : [coff*headDim, hiddenSize]
+    const ShapeCheckItem weightGradChecks[] = {
+        {D_WKV_NAME.c_str(), context_->dWkv.shape, COMPRESSOR_GRAD_DIM_INDEX_0, "coff*headDim",
+         static_cast<uint32_t>(coffD)},
+        {D_WKV_NAME.c_str(), context_->dWkv.shape, COMPRESSOR_GRAD_DIM_INDEX_1, "hiddenSize", baseParams_.hiddenSize},
+        {D_WGATE_NAME.c_str(), context_->dWgate.shape, COMPRESSOR_GRAD_DIM_INDEX_0, "coff*headDim",
+         static_cast<uint32_t>(coffD)},
+        {D_WGATE_NAME.c_str(), context_->dWgate.shape, COMPRESSOR_GRAD_DIM_INDEX_1, "hiddenSize",
+         baseParams_.hiddenSize},
+    };
+    if (CheckShapeList(opName, weightGradChecks, sizeof(weightGradChecks) / sizeof(weightGradChecks[0])) !=
+        ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+
+    // d_ape 按 enable_ape 分类讨论：enable_ape=false 时算子跳过 dApe 计算（dApeOut 仍是必选输出，但内容无效，
+    // 见 aclnnCompressorGrad.md 的 enableApe 说明），调用方可传占位 tensor，因此不校验其 shape；
+    // enable_ape=true（缺省）时才会计算 dApe，要求 [cmp_ratio, coff*headDim]（见 infershape）。
+    if (context_->hasApe) {
+        const ShapeCheckItem dApeChecks[] = {
+            {D_APE_NAME.c_str(), context_->dApe.shape, COMPRESSOR_GRAD_DIM_INDEX_0, "cmp_ratio", baseParams_.cmpRatio},
+            {D_APE_NAME.c_str(), context_->dApe.shape, COMPRESSOR_GRAD_DIM_INDEX_1, "coff*headDim",
+             static_cast<uint32_t>(coffD)},
+        };
+        if (CheckShapeList(opName, dApeChecks, sizeof(dApeChecks) / sizeof(dApeChecks[0])) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
+    }
+
+    if (context_->x.shape->GetStorageShape().GetDimNum() == COMPRESSOR_GRAD_DIM_NUM_3) {
+        // BSH: d_x 同 x = [B, S, H]
+        const ShapeCheckItem dxChecksBsh[] = {
+            {D_X_NAME.c_str(), context_->dX.shape, COMPRESSOR_GRAD_DIM_INDEX_0, "batchSize", baseParams_.batchSize},
+            {D_X_NAME.c_str(), context_->dX.shape, COMPRESSOR_GRAD_DIM_INDEX_1, "seqSize", baseParams_.seqSize},
+            {D_X_NAME.c_str(), context_->dX.shape, COMPRESSOR_GRAD_DIM_INDEX_2, "hiddenSize", baseParams_.hiddenSize},
+        };
+        if (CheckShapeList(opName, dxChecksBsh, sizeof(dxChecksBsh) / sizeof(dxChecksBsh[0])) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
+    } else {
+        // TH: d_x 同 x = [T, H]
+        const ShapeCheckItem dxChecksTh[] = {
+            {D_X_NAME.c_str(), context_->dX.shape, COMPRESSOR_GRAD_DIM_INDEX_0, "tokenSize", baseParams_.tokenSize},
+            {D_X_NAME.c_str(), context_->dX.shape, COMPRESSOR_GRAD_DIM_INDEX_1, "hiddenSize", baseParams_.hiddenSize},
+        };
+        if (CheckShapeList(opName, dxChecksTh, sizeof(dxChecksTh) / sizeof(dxChecksTh[0])) != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
     }
@@ -763,11 +742,11 @@ ge::graphStatus CompressorGradTilingImpl::CheckDtypeConsistencyX(const gert::Com
                                                                  const std::string& name) const
 {
     const auto actualDtype = desc->GetDataType();
-    OP_CHECK_IF(
-        actualDtype != context_->dtype,
-        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context_->opName, name, DataTypeToSerialString(actualDtype),
-                                              "should be same with x: " + DataTypeToSerialString(context_->dtype)),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(actualDtype != context_->dtype,
+                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                    context_->opName, name, TypeUtils::DataTypeToSerialString(actualDtype),
+                    "should be same with x: " + TypeUtils::DataTypeToSerialString(context_->dtype)),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -840,8 +819,7 @@ ge::graphStatus CompressorGradTilingImpl::CheckSinglePara() const
         ge::GRAPH_SUCCESS != CheckSingleParaSoftmaxScore() || ge::GRAPH_SUCCESS != CheckSingleParaCuSeqlens() ||
         ge::GRAPH_SUCCESS != CheckSingleParaSeqused() || ge::GRAPH_SUCCESS != CheckSingleParaStartPos() ||
         ge::GRAPH_SUCCESS != CheckSingleParaDX() || ge::GRAPH_SUCCESS != CheckSingleParaDWkv() ||
-        ge::GRAPH_SUCCESS != CheckSingleParaDWgate() || ge::GRAPH_SUCCESS != CheckSingleParaDApe() ||
-        ge::GRAPH_SUCCESS != CheckSingleParaCmpRatio() || ge::GRAPH_SUCCESS != CheckSingleParaCoff()) {
+        ge::GRAPH_SUCCESS != CheckSingleParaDWgate() || ge::GRAPH_SUCCESS != CheckSingleParaDApe()) {
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -888,17 +866,9 @@ ge::graphStatus CompressorGradTilingImpl::CheckRequiredInOutExistence() const
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus CompressorGradTilingImpl::CheckRequiredAttrExistence() const
-{
-    OP_CHECK_IF(context_->cmpRatio == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->opName, "cmp_ratio", "attr is nullptr"),
-                return ge::GRAPH_FAILED);
-    return ge::GRAPH_SUCCESS;
-}
-
 ge::graphStatus CompressorGradTilingImpl::CheckRequiredParaExistence() const
 {
-    if (CheckRequiredInOutExistence() != ge::GRAPH_SUCCESS || CheckRequiredAttrExistence() != ge::GRAPH_SUCCESS) {
+    if (CheckRequiredInOutExistence() != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -908,20 +878,28 @@ ge::graphStatus CompressorGradTilingImpl::CheckEmptyTensor() const
 {
     // CompressorGrad 不支持空 tensor：与正向不同（正向 x 支持 B/S/T=0 走 EMPTY_X 分支），
     // 反向无空 tensor 分支——所有输入/输出 shapeSize 必须 > 0，空则直接拦截
-    if (context_->x.shape->GetStorageShape().GetShapeSize() == 0 ||
-        context_->wkv.shape->GetStorageShape().GetShapeSize() == 0 ||
-        context_->wgate.shape->GetStorageShape().GetShapeSize() == 0 ||
-        context_->dCmpKv.shape->GetStorageShape().GetShapeSize() == 0 ||
-        context_->softmaxScore.shape->GetStorageShape().GetShapeSize() == 0 ||
-        context_->kv.shape->GetStorageShape().GetShapeSize() == 0 ||
-        context_->dX.shape->GetStorageShape().GetShapeSize() == 0 ||
-        context_->dWkv.shape->GetStorageShape().GetShapeSize() == 0 ||
-        context_->dWgate.shape->GetStorageShape().GetShapeSize() == 0 ||
-        context_->dApe.shape->GetStorageShape().GetShapeSize() == 0) {
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-            context_->opName, "x", "0",
-            "CompressorGrad does not support empty tensor: all inputs/outputs shapeSize must be > 0");
-        return ge::GRAPH_FAILED;
+    struct EmptyTensorItem {
+        std::string name;
+        const gert::StorageShape* shape;
+    };
+    const EmptyTensorItem items[] = {
+        {X_NAME, context_->x.shape},
+        {WKV_NAME, context_->wkv.shape},
+        {WGATE_NAME, context_->wgate.shape},
+        {D_CMP_KV_NAME, context_->dCmpKv.shape},
+        {SOFTMAX_SCORE_NAME, context_->softmaxScore.shape},
+        {KV_NAME, context_->kv.shape},
+        {D_X_NAME, context_->dX.shape},
+        {D_WKV_NAME, context_->dWkv.shape},
+        {D_WGATE_NAME, context_->dWgate.shape},
+        {D_APE_NAME, context_->dApe.shape},
+    };
+    for (const auto& item : items) {
+        OP_CHECK_IF(
+            item.shape->GetStorageShape().GetShapeSize() == 0,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->opName, item.name, "0",
+                                                  item.name + " shape size is 0, does not support empty tensor"),
+            return ge::GRAPH_FAILED);
     }
 
     return ge::GRAPH_SUCCESS;
@@ -929,7 +907,6 @@ ge::graphStatus CompressorGradTilingImpl::CheckEmptyTensor() const
 
 ge::graphStatus CompressorGradTilingImpl::SetTilingData()
 {
-    uint8_t coff = coff_;
     tilingData->batch_size = baseParams_.batchSize;
     tilingData->token_size = baseParams_.tokenSize;
     tilingData->seq_size = baseParams_.seqSize;
@@ -940,14 +917,16 @@ ge::graphStatus CompressorGradTilingImpl::SetTilingData()
     tilingData->cube_core_num = aicNum_;
     tilingData->core_num = aivNum_;
     // ── shape 派生 ──
-    tilingData->total_head_dim = coff * baseParams_.headDim;
-    tilingData->cmp_row_cnt = coff * baseParams_.cmpRatio;
-    tilingData->cmp_size = coff * baseParams_.cmpRatio * baseParams_.headDim;
-    tilingData->cmp_kv_batch_stride = (baseParams_.seqSize + baseParams_.cmpRatio - 1) / baseParams_.cmpRatio;
+    tilingData->total_head_dim = coff_ * baseParams_.headDim;
+    tilingData->cmp_row_cnt = coff_ * baseParams_.cmpRatio;
+    tilingData->cmp_size = coff_ * baseParams_.cmpRatio * baseParams_.headDim;
     if (context_->layout == LayoutType::LAYOUT_BSH) {
+        tilingData->cmp_kv_batch_stride = Ops::Base::CeilDiv(baseParams_.seqSize, baseParams_.cmpRatio);
         tilingData->x_rows = baseParams_.batchSize * baseParams_.seqSize;
         tilingData->cmp_kv_rows = baseParams_.batchSize * tilingData->cmp_kv_batch_stride;
     } else {
+        // TH 压缩块按轮次全局连续编号，不存在每 batch 固定 stride：置 0，kernel 侧不使用该字段
+        tilingData->cmp_kv_batch_stride = 0;
         tilingData->x_rows = baseParams_.tokenSize;
         tilingData->cmp_kv_rows =
             std::min(baseParams_.tokenSize, baseParams_.tokenSize / baseParams_.cmpRatio + baseParams_.batchSize);
@@ -955,19 +934,19 @@ ge::graphStatus CompressorGradTilingImpl::SetTilingData()
     // ── 分核派生 ──
     tilingData->group_size = baseParams_.headDim / D_BASE_SIZE;
     tilingData->group_num = aicNum_ / tilingData->group_size;
-    tilingData->cube_m_base_size = M_BASE_SIZE * (COFF_MAX / coff);
+    tilingData->cube_m_base_size = M_BASE_SIZE * (COFF_MAX / coff_);
     // coff=1 时每 group 每轮只布置 2*dealScNum 块（保证子槽 dealScNum*cmpRatio <= 128，不超 L1/L0 物理行）
     tilingData->deal_sc_num = D_BASE_SIZE / baseParams_.cmpRatio;
-    tilingData->group_deal_sc_num = tilingData->deal_sc_num * (COFF_MAX / coff);
+    tilingData->group_deal_sc_num = tilingData->deal_sc_num * (COFF_MAX / coff_);
     tilingData->total_sc_num_per_round = tilingData->group_num * tilingData->group_deal_sc_num;
     // xArrangeGm 每 group 实际行数 = 数据行(gs 块 × cr) + coff=2 时 1 个 cr 头部（紧凑布局）
     tilingData->group_row_stride =
-        tilingData->group_deal_sc_num * baseParams_.cmpRatio + (coff - 1) * baseParams_.cmpRatio;
+        tilingData->group_deal_sc_num * baseParams_.cmpRatio + (coff_ - 1) * baseParams_.cmpRatio;
     tilingData->db_row_cnt = tilingData->group_num * tilingData->group_row_stride;
     // ── 编译期派生（TilingKey 折叠值，与 kernel 内联算术恒等）──
-    tilingData->coff_coef = COFF_MAX / coff;
-    tilingData->d_deal_size = D_BASE_SIZE / coff;
-    tilingData->m_deal_size = M_BASE_SIZE * coff;
+    tilingData->coff_coef = COFF_MAX / coff_;
+    tilingData->d_deal_size = D_BASE_SIZE / coff_;
+    tilingData->m_deal_size = M_BASE_SIZE * coff_;
     // ── workspace 分区（FP32 元素数；ape/dW 单缓冲，dX/x/dXCache 双缓冲 dbRatio=2）──
     tilingData->dape_ws_size = tilingData->group_num * tilingData->cmp_size * tilingData->coff_coef;
     tilingData->d_x_ws_size = DB_RATIO * tilingData->cube_core_num * (M_BASE_SIZE * COFF_MAX) * baseParams_.hiddenSize;
@@ -983,11 +962,12 @@ ge::graphStatus CompressorGradTilingImpl::RunBigKernelTiling()
     using StatusFunction = std::function<ge::graphStatus()>;
     std::vector<StatusFunction> requiredTilingFuncs{
         std::bind(&CompressorGradTilingImpl::GetNpuInfo, this),
+        std::bind(&CompressorGradTilingImpl::CheckAttrs, this),
+        std::bind(&CompressorGradTilingImpl::SetAttrInfo, this),
         std::bind(&CompressorGradTilingImpl::CheckRequiredParaExistence, this),
         std::bind(&CompressorGradTilingImpl::CheckEmptyTensor, this),
         std::bind(&CompressorGradTilingImpl::CheckSinglePara, this),
         std::bind(&CompressorGradTilingImpl::SetBaseInfo, this),
-        std::bind(&CompressorGradTilingImpl::CheckFeature, this),
         std::bind(&CompressorGradTilingImpl::CheckMultiParaConsistency, this),
         std::bind(&CompressorGradTilingImpl::CheckBlockDimConstrain, this),
         std::bind(&CompressorGradTilingImpl::SetTilingData, this)};
@@ -1007,7 +987,7 @@ ge::graphStatus CompressorGradTilingImpl::RunBigKernelTiling()
 
     context_->blockDim = aicNum_;
 
-    OP_LOGI("Run big kernel");
+    OP_LOGI(context_->opName, "run big kernel");
 
     return ge::GRAPH_SUCCESS;
 }
@@ -1017,17 +997,16 @@ CMP_GRAD_EXTERN_C ge::graphStatus TilingCompressorGradArch35(gert::TilingContext
     OP_CHECK_IF(context == nullptr, OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("CompressorGrad", "context", "is nullptr"),
                 return ge::GRAPH_FAILED);
 
-    OP_LOGI("Getting Tiling");
+    OP_LOGI(context->GetNodeName(), "getting tiling");
 
     CompressorGradContext compressorGradContext{};
-    if (CompressorGradTilingImpl::ConvertContext(*context, compressorGradContext) != ge::GRAPH_SUCCESS) {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context->GetNodeName(), "context",
-            "error occurred while converting tilingContext to CompressorGrad context");
+    CompressorGradTilingImpl compressorGradTiling(&compressorGradContext);
+    if (compressorGradTiling.ConvertContext(*context) != ge::GRAPH_SUCCESS) {
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(),
+                               "error occurred while converting tilingContext to tiling context");
         return ge::GRAPH_FAILED;
     }
 
-    CompressorGradTilingImpl compressorGradTiling(&compressorGradContext);
     compressorGradTiling.tilingData = context->GetTilingData<CompressorGradTiling>();
     OP_CHECK_IF(compressorGradTiling.tilingData == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(compressorGradContext.opName, "tilingData", "is nullptr"),

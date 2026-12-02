@@ -72,31 +72,31 @@ protected:
     __aicore__ inline uint32_t GetStartPos(uint32_t bIdx);
     __aicore__ inline uint32_t GetSeqLength(uint32_t bIdx);
     __aicore__ inline LoopInfo GetLoopInfo(const Vec1SplitInfo& splitInfo);
-    template <typename DST_T, typename SRC_T, typename O>
+    template <typename DST_T, typename SRC_T, typename O_T>
     __aicore__ inline void DataCopyAlign(const DST_T& dst, const SRC_T& src, uint32_t copyRowCount,
                                          uint32_t copyColCount, uint32_t srcSingleRowCount, uint32_t dstSingleRowCount);
-    template <typename O>
-    __aicore__ inline void DataCopyAlignUbToUb(const LocalTensor<O>& dstLocal, const LocalTensor<O>& srcLocal,
+    template <typename O_T>
+    __aicore__ inline void DataCopyAlignUbToUb(const LocalTensor<O_T>& dstLocal, const LocalTensor<O_T>& srcLocal,
                                                uint32_t copyRowCount, uint32_t copyColCount, uint32_t srcSingleRowCount,
                                                uint32_t dstSingleRowCount);
-    template <typename O>
-    __aicore__ inline void DataCopyAlignGmToUb(const LocalTensor<O>& dstLocal, const GlobalTensor<O>& srcGm,
+    template <typename O_T>
+    __aicore__ inline void DataCopyAlignGmToUb(const LocalTensor<O_T>& dstLocal, const GlobalTensor<O_T>& srcGm,
                                                uint32_t copyRowCount, uint32_t copyColCount, uint32_t srcSingleRowCount,
                                                uint32_t dstSingleRowCount);
-    template <typename O>
-    __aicore__ inline void DataCopyAlignUbToGm(const GlobalTensor<O>& dstGm, const LocalTensor<O>& srcLocal,
+    template <typename O_T>
+    __aicore__ inline void DataCopyAlignUbToGm(const GlobalTensor<O_T>& dstGm, const LocalTensor<O_T>& srcLocal,
                                                uint32_t copyRowCount, uint32_t copyColCount, uint32_t srcSingleRowCount,
                                                uint32_t dstSingleRowCount);
-    template <typename O>
-    __aicore__ inline void DataCopyWithOutputQue(const GlobalTensor<O>& dstGm, const LocalTensor<O>& srcLocal,
+    template <typename O_T>
+    __aicore__ inline void DataCopyWithOutputQue(const GlobalTensor<O_T>& dstGm, const LocalTensor<O_T>& srcLocal,
                                                  uint32_t copyRowCount, uint32_t copyColCount,
                                                  uint32_t srcSingleRowCount, uint32_t dstSingleRowCount);
-    template <typename O>
-    __aicore__ inline void DataCopyWithInputQue(const LocalTensor<O>& dstLocal, const GlobalTensor<O>& srcGm,
+    template <typename O_T>
+    __aicore__ inline void DataCopyWithInputQue(const LocalTensor<O_T>& dstLocal, const GlobalTensor<O_T>& srcGm,
                                                 uint32_t copyRowCount, uint32_t copyColCount,
                                                 uint32_t srcSingleRowCount, uint32_t dstSingleRowCount);
-    template <typename O>
-    __aicore__ inline void AddMultiDataToUb(const LocalTensor<O>& dstLocal, const GlobalTensor<O>& srcGm,
+    template <typename O_T>
+    __aicore__ inline void AddMultiDataToUb(const LocalTensor<O_T>& dstLocal, const GlobalTensor<O_T>& srcGm,
                                             uint32_t dealRowCount, uint32_t dealColCount, uint32_t srcSingleRowCount,
                                             uint32_t dstSingleRowCount, uint32_t repeatTimes, uint64_t offset);
     template <bool IS_SINGLE, bool NEED_BARRIER = true>
@@ -147,7 +147,7 @@ protected:
     __aicore__ inline void SoftmaxDN(const LocalTensor<T>& scoreLocal, uint32_t tcDealSize, uint32_t dDealSize);
     __aicore__ inline void KvMulReduceScore(const LocalTensor<T>& kvLocal, const LocalTensor<T>& scoreLocal,
                                             const LocalTensor<T>& dstLocal, uint32_t tcDealSize, uint32_t dDealSize);
-    __aicore__ inline void CopyOutVec1ResToOutput(const LocalTensor<T>& comperssoredUb, const Vec1SliceInfo& sliceInfo,
+    __aicore__ inline void CopyOutVec1ResToOutput(const LocalTensor<T>& compressedUb, const Vec1SliceInfo& sliceInfo,
                                                   uint32_t compressTcSize, uint32_t dStartIdx, uint32_t dDealSize);
     __aicore__ inline void CalcTilingStrategy(Vec1SplitInfo& splitInfo);
 
@@ -193,8 +193,8 @@ template <typename COMP>
 __aicore__ inline void QuantCompressorBlockVector<COMP>::InitParams(const ConstInfo& constInfo,
                                                                     const QuantCompressorTools<COMP>& tools)
 {
-    this->constInfo_ = constInfo;
-    this->tools_ = tools;
+    constInfo_ = constInfo;
+    tools_ = tools;
     coff_ = static_cast<uint32_t>(COMP::coff);
     cmpRatio_ = constInfo.cmpRatio;
 }
@@ -253,10 +253,10 @@ template <typename COMP>
 __aicore__ inline uint32_t QuantCompressorBlockVector<COMP>::GetSeqUsed(uint32_t bIdx)
 {
     if (isExistSeqUsed_) {
-        return (uint32_t)sequsedGm_.GetValue(bIdx);
+        return static_cast<uint32_t>(sequsedGm_.GetValue(bIdx));
     } else {
         if constexpr (COMP::xLayout == X_LAYOUT::TH) {
-            return (uint32_t)(cuSeqlensGm_.GetValue(bIdx + 1) - cuSeqlensGm_.GetValue(bIdx));
+            return static_cast<uint32_t>(cuSeqlensGm_.GetValue(bIdx + 1) - cuSeqlensGm_.GetValue(bIdx));
         } else {
             return constInfo_.sSize;
         }
@@ -299,21 +299,21 @@ __aicore__ inline LoopInfo QuantCompressorBlockVector<COMP>::GetLoopInfo(const V
 template <typename COMP>
 __aicore__ inline void QuantCompressorBlockVector<COMP>::LoadDescale()
 {
-    LocalTensor<T> wDescale = this->inputQue3.template AllocTensor<T>();
-    DataCopy(wDescale, this->wKvDescaleGm_, this->coff_ * this->constInfo_.headDim);
-    DataCopy(wDescale[BUFFER_SIZE_BYTE_8K / sizeof(T)], this->wGateDescaleGm_, this->coff_ * this->constInfo_.headDim);
-    this->inputQue3.template EnQue(wDescale);
-    this->inputQue3.template DeQue<T>();
-    DataCopy(this->xWKvDescaleUb, wDescale, this->coff_ * this->constInfo_.headDim);
-    DataCopy(this->xWGateDescaleUb, wDescale[BUFFER_SIZE_BYTE_8K / sizeof(T)], this->coff_ * this->constInfo_.headDim);
-    this->inputQue3.template FreeTensor(wDescale);
+    LocalTensor<T> wDescale = inputQue3.template AllocTensor<T>();
+    DataCopy(wDescale, wKvDescaleGm_, coff_ * constInfo_.headDim);
+    DataCopy(wDescale[BUFFER_SIZE_BYTE_8K / sizeof(T)], wGateDescaleGm_, coff_ * constInfo_.headDim);
+    inputQue3.template EnQue(wDescale);
+    inputQue3.template DeQue<T>();
+    DataCopy(xWKvDescaleUb, wDescale, coff_ * constInfo_.headDim);
+    DataCopy(xWGateDescaleUb, wDescale[BUFFER_SIZE_BYTE_8K / sizeof(T)], coff_ * constInfo_.headDim);
+    inputQue3.template FreeTensor(wDescale);
     PipeBarrier<PIPE_V>();
-    MulsVF(this->xWKvDescaleUb, this->xWKvDescaleUb, this->xDescale_, this->coff_, this->constInfo_.headDim);
-    MulsVF(this->xWGateDescaleUb, this->xWGateDescaleUb, this->xDescale_, this->coff_, this->constInfo_.headDim);
+    MulsVF(xWKvDescaleUb, xWKvDescaleUb, xDescale_, coff_, constInfo_.headDim);
+    MulsVF(xWGateDescaleUb, xWGateDescaleUb, xDescale_, coff_, constInfo_.headDim);
 }
 
 template <typename COMP>
-template <typename DST_T, typename SRC_T, typename O>
+template <typename DST_T, typename SRC_T, typename O_T>
 __aicore__ inline void QuantCompressorBlockVector<COMP>::DataCopyAlign(const DST_T& dst, const SRC_T& src,
                                                                        uint32_t copyRowCount, uint32_t copyColCount,
                                                                        uint32_t srcSingleRowCount,
@@ -324,56 +324,56 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::DataCopyAlign(const DST
     }
     DataCopyParams intriParams;
     intriParams.blockCount = copyRowCount;
-    intriParams.blockLen = copyColCount / BlockElementNum<O>();
-    intriParams.dstGap = (dstSingleRowCount - copyColCount) / BlockElementNum<O>();
-    intriParams.srcGap = (srcSingleRowCount - copyColCount) / BlockElementNum<O>();
+    intriParams.blockLen = copyColCount / BlockElementNum<O_T>();
+    intriParams.dstGap = (dstSingleRowCount - copyColCount) / BlockElementNum<O_T>();
+    intriParams.srcGap = (srcSingleRowCount - copyColCount) / BlockElementNum<O_T>();
     DataCopy(dst, src, intriParams);
 }
 
 template <typename COMP>
-template <typename O>
+template <typename O_T>
 __aicore__ inline void QuantCompressorBlockVector<COMP>::DataCopyAlignUbToUb(
-    const LocalTensor<O>& dstLocal, const LocalTensor<O>& srcLocal, uint32_t copyRowCount, uint32_t copyColCount,
+    const LocalTensor<O_T>& dstLocal, const LocalTensor<O_T>& srcLocal, uint32_t copyRowCount, uint32_t copyColCount,
     uint32_t srcSingleRowCount, uint32_t dstSingleRowCount)
 {
-    DataCopyAlign<LocalTensor<O>, LocalTensor<O>, O>(dstLocal, srcLocal, copyRowCount, copyColCount, srcSingleRowCount,
-                                                     dstSingleRowCount);
+    DataCopyAlign<LocalTensor<O_T>, LocalTensor<O_T>, O_T>(dstLocal, srcLocal, copyRowCount, copyColCount,
+                                                           srcSingleRowCount, dstSingleRowCount);
 }
 
 template <typename COMP>
-template <typename O>
+template <typename O_T>
 __aicore__ inline void QuantCompressorBlockVector<COMP>::DataCopyAlignGmToUb(
-    const LocalTensor<O>& dstLocal, const GlobalTensor<O>& srcGm, uint32_t copyRowCount, uint32_t copyColCount,
+    const LocalTensor<O_T>& dstLocal, const GlobalTensor<O_T>& srcGm, uint32_t copyRowCount, uint32_t copyColCount,
     uint32_t srcSingleRowCount, uint32_t dstSingleRowCount)
 {
-    DataCopyAlign<LocalTensor<O>, GlobalTensor<O>, O>(dstLocal, srcGm, copyRowCount, copyColCount, srcSingleRowCount,
-                                                      dstSingleRowCount);
+    DataCopyAlign<LocalTensor<O_T>, GlobalTensor<O_T>, O_T>(dstLocal, srcGm, copyRowCount, copyColCount,
+                                                            srcSingleRowCount, dstSingleRowCount);
 }
 
 template <typename COMP>
-template <typename O>
+template <typename O_T>
 __aicore__ inline void QuantCompressorBlockVector<COMP>::DataCopyAlignUbToGm(
-    const GlobalTensor<O>& dstGm, const LocalTensor<O>& srcLocal, uint32_t copyRowCount, uint32_t copyColCount,
+    const GlobalTensor<O_T>& dstGm, const LocalTensor<O_T>& srcLocal, uint32_t copyRowCount, uint32_t copyColCount,
     uint32_t srcSingleRowCount, uint32_t dstSingleRowCount)
 {
-    DataCopyAlign<GlobalTensor<O>, LocalTensor<O>, O>(dstGm, srcLocal, copyRowCount, copyColCount, srcSingleRowCount,
-                                                      dstSingleRowCount);
+    DataCopyAlign<GlobalTensor<O_T>, LocalTensor<O_T>, O_T>(dstGm, srcLocal, copyRowCount, copyColCount,
+                                                            srcSingleRowCount, dstSingleRowCount);
 }
 
 template <typename COMP>
-template <typename O>
+template <typename O_T>
 __aicore__ inline void QuantCompressorBlockVector<COMP>::DataCopyWithOutputQue(
-    const GlobalTensor<O>& dstGm, const LocalTensor<O>& srcLocal, uint32_t copyRowCount, uint32_t copyColCount,
+    const GlobalTensor<O_T>& dstGm, const LocalTensor<O_T>& srcLocal, uint32_t copyRowCount, uint32_t copyColCount,
     uint32_t srcSingleRowCount, uint32_t dstSingleRowCount)
 {
     if (copyRowCount == 0) {
         return;
     }
-    uint32_t singleCopyRowCount = BUFFER_SIZE_BYTE_32K / (copyColCount * sizeof(O));
+    uint32_t singleCopyRowCount = BUFFER_SIZE_BYTE_32K / (copyColCount * sizeof(O_T));
     for (uint32_t rowCount = 0; rowCount < copyRowCount; rowCount += singleCopyRowCount) {
-        LocalTensor<O> outputUb = outputQue1.AllocTensor<O>();
+        LocalTensor<O_T> outputUb = outputQue1.AllocTensor<O_T>();
 
-        uint64_t srcOffset = rowCount * srcSingleRowCount;
+        uint64_t srcOffset = static_cast<uint64_t>(rowCount) * srcSingleRowCount;
         uint64_t dstOffset = rowCount * dstSingleRowCount;
         uint32_t curCopyRowCount = min(singleCopyRowCount, copyRowCount - rowCount);
 
@@ -381,7 +381,7 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::DataCopyWithOutputQue(
                             copyColCount);
 
         outputQue1.EnQue(outputUb);
-        outputQue1.DeQue<O>();
+        outputQue1.DeQue<O_T>();
 
         DataCopyAlignUbToGm(dstGm[dstOffset], outputUb, curCopyRowCount, copyColCount, copyColCount, dstSingleRowCount);
 
@@ -390,26 +390,26 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::DataCopyWithOutputQue(
 }
 
 template <typename COMP>
-template <typename O>
+template <typename O_T>
 __aicore__ inline void QuantCompressorBlockVector<COMP>::DataCopyWithInputQue(
-    const LocalTensor<O>& dstLocal, const GlobalTensor<O>& srcGm, uint32_t copyRowCount, uint32_t copyColCount,
+    const LocalTensor<O_T>& dstLocal, const GlobalTensor<O_T>& srcGm, uint32_t copyRowCount, uint32_t copyColCount,
     uint32_t srcSingleRowCount, uint32_t dstSingleRowCount)
 {
     if (copyRowCount == 0) {
         return;
     }
-    uint32_t singleCopyRowCount = BUFFER_SIZE_BYTE_32K / (copyColCount * sizeof(O));
+    uint32_t singleCopyRowCount = BUFFER_SIZE_BYTE_32K / (copyColCount * sizeof(O_T));
     for (uint32_t rowCount = 0; rowCount < copyRowCount; rowCount += singleCopyRowCount) {
-        LocalTensor<O> inputUb = inputQue2.AllocTensor<O>();
+        LocalTensor<O_T> inputUb = inputQue2.AllocTensor<O_T>();
 
-        uint64_t srcOffset = rowCount * srcSingleRowCount;
+        uint64_t srcOffset = static_cast<uint64_t>(rowCount) * srcSingleRowCount;
         uint64_t dstOffset = rowCount * dstSingleRowCount;
         uint32_t curCopyRowCount = min(singleCopyRowCount, copyRowCount - rowCount);
 
         DataCopyAlignGmToUb(inputUb, srcGm[srcOffset], curCopyRowCount, copyColCount, srcSingleRowCount, copyColCount);
 
         inputQue2.EnQue(inputUb);
-        inputQue2.DeQue<O>();
+        inputQue2.DeQue<O_T>();
 
         DataCopyAlignUbToUb(dstLocal[dstOffset], inputUb, curCopyRowCount, copyColCount, copyColCount,
                             dstSingleRowCount);
@@ -419,44 +419,57 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::DataCopyWithInputQue(
 }
 
 template <typename COMP>
-template <typename O>
+template <typename O_T>
 __aicore__ inline void QuantCompressorBlockVector<COMP>::AddMultiDataToUb(
-    const LocalTensor<O>& dstLocal, const GlobalTensor<O>& srcGm, uint32_t dealRowCount, uint32_t dealColCount,
+    const LocalTensor<O_T>& dstLocal, const GlobalTensor<O_T>& srcGm, uint32_t dealRowCount, uint32_t dealColCount,
     uint32_t srcSingleRowCount, uint32_t dstSingleRowCount, uint32_t repeatTimes, uint64_t offset)
 {
     uint32_t cnt = dealRowCount * dstSingleRowCount;
-    uint32_t groupSize = BUFFER_SIZE_BYTE_32K / (cnt * sizeof(O));
-    uint32_t loopTimes = CeilDivT(repeatTimes, groupSize);
-    uint64_t srcGmOffset = 0;
-    for (uint32_t idx = 0; idx < loopTimes; idx++) {
-        auto& inputQue = idx % 2 == 0 ? inputQue2 : inputQue3;
-        uint32_t curGroupSize = min(groupSize, (repeatTimes - groupSize * idx));
-        LocalTensor<O> splitLocal = inputQue.AllocTensor<O>();
-        if (srcSingleRowCount == dstSingleRowCount && dstSingleRowCount == dealRowCount) {
-            for (uint32_t groupIdx = 0; groupIdx < curGroupSize; groupIdx++) {
-                DataCopy(splitLocal[groupIdx * cnt], srcGm[srcGmOffset], cnt);
-                srcGmOffset += offset;
-            }
-        } else {
-            for (uint32_t groupIdx = 0; groupIdx < curGroupSize; groupIdx++) {
-                DataCopyAlignGmToUb(splitLocal[groupIdx * cnt], srcGm[srcGmOffset], dealRowCount, dealColCount,
-                                    srcSingleRowCount, dstSingleRowCount);
-                srcGmOffset += offset;
-            }
-        }
-
-        inputQue.EnQue(splitLocal);
-        inputQue.DeQue<O>();
-
-        PipeBarrier<PIPE_V>();
-        if (idx == 0) {
-            MultiAddVF<true>(dstLocal, splitLocal, dealRowCount, dealColCount, dstSingleRowCount, curGroupSize, cnt);
-        } else {
-            MultiAddVF<false>(dstLocal, splitLocal, dealRowCount, dealColCount, dstSingleRowCount, curGroupSize, cnt);
-        }
-        inputQue.FreeTensor(splitLocal);
+    if (cnt == 0) {
+        return;
     }
-    PipeBarrier<PIPE_V>();
+    constexpr uint32_t bufElem = BUFFER_SIZE_BYTE_32K / sizeof(O_T);
+    uint32_t rowsPerSplit = bufElem / dstSingleRowCount;
+    uint32_t splitNum = CeilDivT(dealRowCount, rowsPerSplit);
+    for (uint32_t splitIdx = 0; splitIdx < splitNum; splitIdx++) {
+        uint32_t rowStart = splitIdx * rowsPerSplit;
+        uint32_t rowCnt = min(rowsPerSplit, dealRowCount - rowStart);
+        uint32_t splitCnt = rowCnt * dstSingleRowCount;
+        uint32_t groupSize = bufElem / splitCnt;
+        uint32_t loopTimes = CeilDivT(repeatTimes, groupSize);
+        uint64_t srcGmOffset = static_cast<uint64_t>(rowStart) * srcSingleRowCount;
+        for (uint32_t idx = 0; idx < loopTimes; idx++) {
+            auto& inputQue = ((splitIdx * loopTimes + idx) & 1U) == 0 ? inputQue2 : inputQue3;
+            uint32_t curGroupSize = min(groupSize, (repeatTimes - groupSize * idx));
+            LocalTensor<O_T> splitLocal = inputQue.AllocTensor<O_T>();
+            if (srcSingleRowCount == dstSingleRowCount && dstSingleRowCount == dealRowCount) {
+                for (uint32_t groupIdx = 0; groupIdx < curGroupSize; groupIdx++) {
+                    DataCopy(splitLocal[groupIdx * splitCnt], srcGm[srcGmOffset], splitCnt);
+                    srcGmOffset += offset;
+                }
+            } else {
+                for (uint32_t groupIdx = 0; groupIdx < curGroupSize; groupIdx++) {
+                    DataCopyAlignGmToUb(splitLocal[groupIdx * splitCnt], srcGm[srcGmOffset], rowCnt, dealColCount,
+                                        srcSingleRowCount, dstSingleRowCount);
+                    srcGmOffset += offset;
+                }
+            }
+
+            inputQue.EnQue(splitLocal);
+            inputQue.DeQue<O_T>();
+
+            PipeBarrier<PIPE_V>();
+            if (idx == 0) {
+                MultiAddVF<true>(dstLocal[rowStart * dstSingleRowCount], splitLocal, rowCnt, dealColCount,
+                                 dstSingleRowCount, curGroupSize, splitCnt);
+            } else {
+                MultiAddVF<false>(dstLocal[rowStart * dstSingleRowCount], splitLocal, rowCnt, dealColCount,
+                                  dstSingleRowCount, curGroupSize, splitCnt);
+            }
+            inputQue.FreeTensor(splitLocal);
+        }
+        PipeBarrier<PIPE_V>();
+    }
 }
 
 // =================================Dequant=================================
@@ -521,8 +534,9 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::LoadFromWorkSpace(
                              srcSingleRowElemNum, coff_ * dDealSize);
     } else if (sliceInfo.isFirst) { // 从存放MatMul结果的WorkSpace中获取
         uint32_t srcSingleRowElemNum = constInfo_.headDim * coff_;
-        uint64_t srcLocalOffset =
-            (globalSeqIdx + sliceInfo.dealedSeqCnt - copyRowCount) * srcSingleRowElemNum + dStartIdx;
+        uint64_t srcRowBase = static_cast<uint64_t>(globalSeqIdx) + sliceInfo.dealedSeqCnt;
+        srcRowBase = srcRowBase >= copyRowCount ? srcRowBase - copyRowCount : 0U;
+        uint64_t srcLocalOffset = srcRowBase * srcSingleRowElemNum + dStartIdx;
 
         if (constInfo_.kBaseNum == 1) {
             DataCopyWithInputQue(dstLocal[dstLocalOffset], srcGm[srcLocalOffset], copyRowCount, dDealSize,
@@ -540,7 +554,8 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::LoadFromWorkSpace(
         }
     } else { // 从UB中获取
         uint32_t srcSingleRowElemNum = dDealSize * coff_;
-        uint64_t srcLocalOffset = (sliceInfo.dealedSeqCnt - copyRowCount) * srcSingleRowElemNum;
+        uint32_t srcRowBase = sliceInfo.dealedSeqCnt >= copyRowCount ? (sliceInfo.dealedSeqCnt - copyRowCount) : 0U;
+        uint64_t srcLocalOffset = srcRowBase * srcSingleRowElemNum;
         DataCopyAlignUbToUb(dstLocal[dstLocalOffset], srcLocal[srcLocalOffset], copyRowCount, dDealSize,
                             srcSingleRowElemNum, coff_ * dDealSize);
     }
@@ -578,7 +593,7 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::FromWokrSpaceToUb(const
     uint32_t copyColCount = dDealSize;
     uint32_t srcSingleRowCount = srcSingleRowElemNum;
     uint32_t dstSingleRowCount = dDealSize;
-    uint64_t srcGmOffset = (uint64_t)preDealSeqCnt * srcSingleRowElemNum * coff_ + dStartIdx;
+    uint64_t srcGmOffset = static_cast<uint64_t>(preDealSeqCnt) * srcSingleRowElemNum * coff_ + dStartIdx;
     if (constInfo_.kBaseNum == 1) {
         DataCopyAlignGmToUb(dstLocal, srcGm[srcGmOffset], copyRowCount, copyColCount, srcSingleRowCount,
                             dstSingleRowCount);
@@ -595,7 +610,7 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::AccessCacheStateLinear(
     uint32_t batchIdx, uint32_t startSeqIdx, uint32_t endSeqIdx, uint32_t dStartIdx, uint32_t dDealSize,
     uint32_t stateIdx)
 {
-    uint64_t blockTablebaseOffset = batchIdx * constInfo_.maxBlockNumPerBatch;
+    uint64_t blockTablebaseOffset = static_cast<uint64_t>(batchIdx) * constInfo_.maxBlockNumPerBatch;
     uint32_t curSeqIdx = startSeqIdx;
     uint32_t copyFinishRowCnt = 0;
     uint32_t seqCnt = endSeqIdx - startSeqIdx;
@@ -804,8 +819,8 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::SoftmaxDN(const LocalTe
                                                                    uint32_t tcDealSize, uint32_t dDealSize)
 {
     float minValue = SOFTMAX_MIN_NUM;
-    uint32_t ReduceSize = coff_ * cmpRatio_;
-    FaVectorApi::SoftmaxDnVF<T>(scoreLocal, scoreLocal, dDealSize, ReduceSize, tcDealSize, minValue, dDealSize);
+    uint32_t reduceSize = coff_ * cmpRatio_;
+    FaVectorApi::SoftmaxDnVF<T>(scoreLocal, scoreLocal, dDealSize, reduceSize, tcDealSize, minValue, dDealSize);
 }
 
 template <typename COMP>
@@ -818,13 +833,13 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::KvMulReduceScore(const 
 }
 
 template <typename COMP>
-__aicore__ inline void QuantCompressorBlockVector<COMP>::CopyOutVec1ResToOutput(const LocalTensor<T>& comperssoredUb,
+__aicore__ inline void QuantCompressorBlockVector<COMP>::CopyOutVec1ResToOutput(const LocalTensor<T>& compressedUb,
                                                                                 const Vec1SliceInfo& sliceInfo,
                                                                                 uint32_t compressTcSize,
                                                                                 uint32_t dStartIdx, uint32_t dDealSize)
 {
     LocalTensor<O_T> outputUb = outputQue1.AllocTensor<O_T>();
-    Cast(outputUb, comperssoredUb, RoundMode::CAST_ROUND, compressTcSize * dDealSize);
+    Cast(outputUb, compressedUb, RoundMode::CAST_ROUND, compressTcSize * dDealSize);
     outputQue1.EnQue(outputUb);
     outputQue1.DeQue<O_T>();
     if constexpr (COMP::xLayout == X_LAYOUT::BSH) {
@@ -838,7 +853,7 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::CopyOutVec1ResToOutput(
             uint32_t totalScSize = (GetSeqUsed(bIdx) + bStartPos) / cmpRatio_;
             if (preScSize < totalScSize) {
                 uint32_t curScSize = min(compressTcSize, (totalScSize - preScSize));
-                uint64_t padScIdx = (uint64_t)bIdx * bOutputScLen + preScSize - (bStartPos / cmpRatio_);
+                uint64_t padScIdx = static_cast<uint64_t>(bIdx) * bOutputScLen + preScSize - (bStartPos / cmpRatio_);
                 uint64_t outGmOffset = padScIdx * constInfo_.headDim + dStartIdx;
                 DataCopyAlignUbToGm(cmpKvOutGm_[outGmOffset], outputUb[ubOffset], curScSize, dDealSize, dDealSize,
                                     constInfo_.headDim);
@@ -849,7 +864,7 @@ __aicore__ inline void QuantCompressorBlockVector<COMP>::CopyOutVec1ResToOutput(
             sIdx = 0;
         }
     } else {
-        uint64_t outGmOffset = compressedCnt_ * constInfo_.headDim + dStartIdx;
+        uint64_t outGmOffset = static_cast<uint64_t>(compressedCnt_) * constInfo_.headDim + dStartIdx;
         DataCopyAlignUbToGm(cmpKvOutGm_[outGmOffset], outputUb, compressTcSize, dDealSize, dDealSize,
                             constInfo_.headDim);
     }

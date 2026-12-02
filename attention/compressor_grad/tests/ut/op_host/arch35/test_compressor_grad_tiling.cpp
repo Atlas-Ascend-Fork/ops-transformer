@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 #include <iostream>
+#include <limits>
 
 #include "../../../../op_host/compressor_grad_tiling.h"
 #include "tiling_context_faker.h"
@@ -271,6 +272,38 @@ TEST_F(CompressorGradTilingTest, th_c4a_bf16)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey);
 }
 
+// TH with cu_seqlens first dim == 0 -> GRAPH_FAILED
+// （cu_seqlens 首维 = batchSize + 1，不可能为 0；为 0 时 batchSize 会下溢）
+TEST_F(CompressorGradTilingTest, err_th_empty_cu_seqlens_dim0)
+{
+    optiling::CompressorGradCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "CompressorGrad",
+        {
+            {{{8, 4096}, {8, 4096}}, ge::DT_BF16, ge::FORMAT_ND},       // x (T, H)
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // wgate
+            {{{4, 512}, {4, 512}}, ge::DT_BF16, ge::FORMAT_ND},         // d_cmp_kv
+            {{{4, 8, 512}, {4, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},  // softmax_score
+            {{{4, 8, 512}, {4, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},  // kv
+            {{{0}, {0}}, ge::DT_INT32, ge::FORMAT_ND},                  // cu_seqlens dim0 = 0
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                    // seqused
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                    // start_pos
+        },
+        {
+            {{{8, 4096}, {8, 4096}}, ge::DT_BF16, ge::FORMAT_ND},       // d_x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_wgate
+            {{{4, 1024}, {4, 1024}}, ge::DT_FLOAT, ge::FORMAT_ND},      // d_ape
+        },
+        {
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+        },
+        &compileInfo, "Ascend950", CompressorGrad_tiling_A5SocInfo, 4096);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
 // TH C4A fp16: T=8, H=4096, B=2, D=512, coff=2, cmp_ratio=4
 // tiling_key = 1 + 4 + 8 + 32 = 45
 TEST_F(CompressorGradTilingTest, th_c4a_fp16)
@@ -495,6 +528,35 @@ TEST_F(CompressorGradTilingTest, err_empty_x_tensor)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0);
 }
 
+TEST_F(CompressorGradTilingTest, err_empty_wkv_tensor)
+{
+    optiling::CompressorGradCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("CompressorGrad",
+                                              {
+                                                  {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {{{0, 4096}, {0, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {{{2, 2, 512}, {2, 2, 512}}, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {{{4, 1024}, {4, 1024}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+                                                  {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+                                              },
+                                              &compileInfo, "Ascend950", CompressorGrad_tiling_A5SocInfo, 4096);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
 // dCmpKv/softmaxScore/kv 的段数维与 ceil(S/cmp_ratio) 不一致：同步扩大到 3 也应被拒绝
 TEST_F(CompressorGradTilingTest, err_bsh_segment_dim_mismatch)
 {
@@ -524,4 +586,214 @@ TEST_F(CompressorGradTilingTest, err_bsh_segment_dim_mismatch)
         },
         &compileInfo, "Ascend950", CompressorGrad_tiling_A5SocInfo, 4096);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0);
+}
+
+// 输出维校验：d_x 的 hiddenSize 维必须与 x 一致
+TEST_F(CompressorGradTilingTest, err_dx_hidden_mismatch)
+{
+    optiling::CompressorGradCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "CompressorGrad",
+        {
+            // Required inputs
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wgate
+            {{{2, 2, 512}, {2, 2, 512}}, ge::DT_BF16, ge::FORMAT_ND},        // d_cmp_kv
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // softmax_score
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // kv
+                                                                             // Optional inputs (empty for BSH)
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // cu_seqlens
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // seqused
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // start_pos
+        },
+        {
+            {{{2, 8, 3584}, {2, 8, 3584}}, ge::DT_BF16, ge::FORMAT_ND}, // d_x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_wgate
+            {{{4, 1024}, {4, 1024}}, ge::DT_FLOAT, ge::FORMAT_ND},      // d_ape
+        },
+        {
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"enable_ape", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+        },
+        &compileInfo, "Ascend950", CompressorGrad_tiling_A5SocInfo, 4096);
+    int64_t expectTilingKey = 33;
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0UL);
+}
+
+// 输出维校验：d_wkv 的第 0 维必须等于 coff*headDim
+TEST_F(CompressorGradTilingTest, err_dwkv_coff_d_mismatch)
+{
+    optiling::CompressorGradCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "CompressorGrad",
+        {
+            // Required inputs
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wgate
+            {{{2, 2, 512}, {2, 2, 512}}, ge::DT_BF16, ge::FORMAT_ND},        // d_cmp_kv
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // softmax_score
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // kv
+                                                                             // Optional inputs (empty for BSH)
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // cu_seqlens
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // seqused
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // start_pos
+        },
+        {
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_x
+            {{{512, 4096}, {512, 4096}}, ge::DT_BF16, ge::FORMAT_ND},   // d_wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_wgate
+            {{{4, 1024}, {4, 1024}}, ge::DT_FLOAT, ge::FORMAT_ND},      // d_ape
+        },
+        {
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"enable_ape", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+        },
+        &compileInfo, "Ascend950", CompressorGrad_tiling_A5SocInfo, 4096);
+    int64_t expectTilingKey = 33;
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0UL);
+}
+
+// 输出维校验：d_wgate 的第 1 维必须等于 hiddenSize
+TEST_F(CompressorGradTilingTest, err_dwgate_hidden_mismatch)
+{
+    optiling::CompressorGradCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "CompressorGrad",
+        {
+            // Required inputs
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wgate
+            {{{2, 2, 512}, {2, 2, 512}}, ge::DT_BF16, ge::FORMAT_ND},        // d_cmp_kv
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // softmax_score
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // kv
+                                                                             // Optional inputs (empty for BSH)
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // cu_seqlens
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // seqused
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // start_pos
+        },
+        {
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_wkv
+            {{{1024, 8192}, {1024, 8192}}, ge::DT_BF16, ge::FORMAT_ND}, // d_wgate
+            {{{4, 1024}, {4, 1024}}, ge::DT_FLOAT, ge::FORMAT_ND},      // d_ape
+        },
+        {
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"enable_ape", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+        },
+        &compileInfo, "Ascend950", CompressorGrad_tiling_A5SocInfo, 4096);
+    int64_t expectTilingKey = 33;
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0UL);
+}
+
+// 输出维校验：d_ape 的第 0 维必须等于 cmp_ratio
+TEST_F(CompressorGradTilingTest, err_dape_cmp_ratio_mismatch)
+{
+    optiling::CompressorGradCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "CompressorGrad",
+        {
+            // Required inputs
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wgate
+            {{{2, 2, 512}, {2, 2, 512}}, ge::DT_BF16, ge::FORMAT_ND},        // d_cmp_kv
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // softmax_score
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // kv
+                                                                             // Optional inputs (empty for BSH)
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // cu_seqlens
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // seqused
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // start_pos
+        },
+        {
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_wgate
+            {{{8, 1024}, {8, 1024}}, ge::DT_FLOAT, ge::FORMAT_ND},      // d_ape
+        },
+        {
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"enable_ape", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+        },
+        &compileInfo, "Ascend950", CompressorGrad_tiling_A5SocInfo, 4096);
+    int64_t expectTilingKey = 33;
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0UL);
+}
+
+// 输出维校验：d_ape 的第 1 维必须等于 coff*headDim
+TEST_F(CompressorGradTilingTest, err_dape_coff_d_mismatch)
+{
+    optiling::CompressorGradCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "CompressorGrad",
+        {
+            // Required inputs
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wgate
+            {{{2, 2, 512}, {2, 2, 512}}, ge::DT_BF16, ge::FORMAT_ND},        // d_cmp_kv
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // softmax_score
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // kv
+                                                                             // Optional inputs (empty for BSH)
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // cu_seqlens
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // seqused
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // start_pos
+        },
+        {
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_wgate
+            {{{4, 512}, {4, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},        // d_ape
+        },
+        {
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"enable_ape", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+        },
+        &compileInfo, "Ascend950", CompressorGrad_tiling_A5SocInfo, 4096);
+    int64_t expectTilingKey = 33;
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0UL);
+}
+// enable_ape=false：算子跳过 dApe 计算，dApeOut 仍是必选输出但内容无效，
+// 因此 d_ape 允许传占位 shape（此处 [2,512]），tiling 不应因 d_ape shape 报错。
+TEST_F(CompressorGradTilingTest, no_ape_skip_dape_shape_check)
+{
+    optiling::CompressorGradCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "CompressorGrad",
+        {
+            // Required inputs
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},      // wgate
+            {{{2, 2, 512}, {2, 2, 512}}, ge::DT_BF16, ge::FORMAT_ND},        // d_cmp_kv
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // softmax_score
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // kv
+                                                                             // Optional inputs (empty for BSH)
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // cu_seqlens
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // seqused
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // start_pos
+        },
+        {
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND}, // d_wgate
+            {{{2, 512}, {2, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},        // d_ape（占位，内容无效）
+        },
+        {
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"enable_ape", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend950", CompressorGrad_tiling_A5SocInfo, 4096);
+    int64_t expectTilingKey = 33;
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max());
 }

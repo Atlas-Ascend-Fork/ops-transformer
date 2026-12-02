@@ -19,11 +19,6 @@
 #include <cstdint>
 #include <string>
 #include <vector>
-#include <map>
-#include <unordered_map>
-#include <sstream>
-#include "register/tilingdata_base.h"
-#include "tiling/tiling_api.h"
 #include "exe_graph/runtime/tiling_context.h"
 #include "register/op_def_registry.h"
 #include "../../op_kernel/arch35/compressor_template_tiling_key.h"
@@ -83,101 +78,38 @@ constexpr uint32_t MAX_CMPRATIO_SIZE = 128;
 constexpr uint32_t MIN_CMPRATIO_SIZE = 2;
 constexpr uint32_t DB_WORKSPACE_RATIO = 2;
 constexpr uint32_t COFF_VALUE_2 = 2;
+constexpr uint32_t STATE_CACHE_NUM = 2;
 constexpr uint32_t FULL_LOAD_MAX_SEQ_SIZE = 4;
 constexpr uint32_t FULL_LOAD_MAX_TOKEN_SIZE = 256;
-constexpr uint32_t STATE_CACHE_NUM = 2;
 
 constexpr uint32_t BATCH_MODE_SCHEDULE = 1;
 
-static const std::string X_NAME = "x";
-static const std::string WKV_NAME = "wkv";
-static const std::string WGATE_NAME = "wgate";
-static const std::string STATE_CACHE_NAME = "state_cache";
-static const std::string APE_NAME = "ape";
-static const std::string STATE_BLOCK_TABLE_NAME = "state_block_table";
-static const std::string CU_SEQLENS_NAME = "cu_seqlens";
-static const std::string SEQUSED_NAME = "seqused";
-static const std::string START_POS_NAME = "start_pos";
-static const std::string CMP_RATIO_NAME = "cmp_ratio";
-static const std::string COFF_NAME = "coff";
-static const std::string CACHE_MODE_NAME = "cache_mode";
-static const std::string CMP_KV_NAME = "cmp_kv";
-static const std::string SOFTMAX_SCORE_NAME = "softmax_score";
-static const std::string KV_NAME = "kv";
+// 参数名（与 def 注册名一致）：cu_seqlens 的首维恒等于 batchSize + 1
+constexpr char X_NAME[] = "x";
+constexpr char WKV_NAME[] = "wkv";
+constexpr char WGATE_NAME[] = "wgate";
+constexpr char STATE_CACHE_NAME[] = "state_cache";
+constexpr char APE_NAME[] = "ape";
+constexpr char STATE_BLOCK_TABLE_NAME[] = "state_block_table";
+constexpr char CU_SEQLENS_NAME[] = "cu_seqlens";
+constexpr char SEQUSED_NAME[] = "seqused";
+constexpr char START_POS_NAME[] = "start_pos";
+constexpr char CMP_RATIO_NAME[] = "cmp_ratio";
+constexpr char COFF_NAME[] = "coff";
+constexpr char CACHE_MODE_NAME[] = "cache_mode";
+constexpr char STATE_CACHE_STRIDE_DIM0_NAME[] = "state_cache_stride_dim0";
+constexpr char GRAD_ENABLED_NAME[] = "grad_enabled";
+constexpr char CMP_KV_NAME[] = "cmp_kv";
+constexpr char SOFTMAX_SCORE_NAME[] = "softmax_score";
+constexpr char KV_NAME[] = "kv";
 
-static std::string DataTypeToSerialString(ge::DataType type);
-
-const std::map<std::string, std::vector<ge::DataType>> DTYPE_SUPPORT_MAP = {
-    {X_NAME, {ge::DT_BF16, ge::DT_FLOAT16}},
-    {WKV_NAME, {ge::DT_BF16, ge::DT_FLOAT16}},
-    {WGATE_NAME, {ge::DT_BF16, ge::DT_FLOAT16}},
-    {STATE_CACHE_NAME, {ge::DT_FLOAT}},
-    {APE_NAME, {ge::DT_FLOAT}},
-    {STATE_BLOCK_TABLE_NAME, {ge::DT_INT32}},
-    {CU_SEQLENS_NAME, {ge::DT_INT32}},
-    {SEQUSED_NAME, {ge::DT_INT32}},
-    {START_POS_NAME, {ge::DT_INT32}},
-    {CMP_KV_NAME, {ge::DT_BF16, ge::DT_FLOAT16}},
-    {SOFTMAX_SCORE_NAME, {ge::DT_FLOAT}},
-    {KV_NAME, {ge::DT_FLOAT}}};
-
-const std::map<std::string, std::vector<uint32_t>> DIM_NUM_MAP = {
-    {X_NAME, {COMPRESSOR_DIM_NUM_2, COMPRESSOR_DIM_NUM_3}},
-    {WKV_NAME, {COMPRESSOR_DIM_NUM_2}},
-    {WGATE_NAME, {COMPRESSOR_DIM_NUM_2}},
-    {STATE_CACHE_NAME, {COMPRESSOR_DIM_NUM_3}},
-    {APE_NAME, {COMPRESSOR_DIM_NUM_2}},
-    {STATE_BLOCK_TABLE_NAME, {COMPRESSOR_DIM_NUM_2, COMPRESSOR_DIM_NUM_1}},
-    {CU_SEQLENS_NAME, {COMPRESSOR_DIM_NUM_1}},
-    {SEQUSED_NAME, {COMPRESSOR_DIM_NUM_1}},
-    {START_POS_NAME, {COMPRESSOR_DIM_NUM_1}},
-    {CMP_KV_NAME, {COMPRESSOR_DIM_NUM_2, COMPRESSOR_DIM_NUM_3}},
-    {SOFTMAX_SCORE_NAME, {COMPRESSOR_DIM_NUM_3, COMPRESSOR_DIM_NUM_4}},
-    {KV_NAME, {COMPRESSOR_DIM_NUM_3, COMPRESSOR_DIM_NUM_4}}};
-
-static const std::map<std::string, uint32_t> LAYOUT_DIM_MAP = {
-    {"BSH", COMPRESSOR_DIM_NUM_3},
-    {"TH", COMPRESSOR_DIM_NUM_2},
-};
-
-const std::map<ge::DataType, std::string> DATATYPE_TO_STRING_MAP = {
-    {ge::DT_UNDEFINED, "DT_UNDEFINED"},           // Used to indicate a DataType field has not been set.
-    {ge::DT_STRING, "DT_STRING"},                 // string type
-    {ge::DT_STRING_REF, "DT_STRING_REF"},         // string ref type
-    {ge::DT_RESOURCE, "DT_RESOURCE"},             // resource type
-    {ge::DT_VARIANT, "DT_VARIANT"},               // dt_variant type
-    {ge::DT_BOOL, "DT_BOOL"},                     // bool type
-    {ge::DT_INT8, "DT_INT8"},                     // int8 type
-    {ge::DT_INT16, "DT_INT16"},                   // int16 type
-    {ge::DT_INT32, "DT_INT32"},                   // uint32 type
-    {ge::DT_INT64, "DT_INT64"},                   // int64 type
-    {ge::DT_UINT8, "DT_UINT8"},                   // uint8 type
-    {ge::DT_UINT16, "DT_UINT16"},                 // uint16 type
-    {ge::DT_UINT32, "DT_UINT32"},                 // unsigned int32
-    {ge::DT_UINT64, "DT_UINT64"},                 // unsigned int64
-    {ge::DT_INT4, "DT_INT4"},                     // dt_variant type
-    {ge::DT_UINT1, "DT_UINT1"},                   // dt_variant type
-    {ge::DT_INT2, "DT_INT2"},                     // dt_variant type
-    {ge::DT_UINT2, "DT_UINT2"},                   // dt_variant type
-    {ge::DT_QINT8, "DT_QINT8"},                   // qint8 type
-    {ge::DT_QINT16, "DT_QINT16"},                 // qint16 type
-    {ge::DT_QINT32, "DT_QINT32"},                 // qint32 type
-    {ge::DT_QUINT8, "DT_QUINT8"},                 // quint8 type
-    {ge::DT_QUINT16, "DT_QUINT16"},               // quint16 type
-    {ge::DT_BF16, "DT_BFLOAT16"},                 // dt_bfloat16 type
-    {ge::DT_FLOAT16, "DT_FLOAT16"},               // fp16 type
-    {ge::DT_FLOAT, "DT_FLOAT"},                   // float type
-    {ge::DT_DOUBLE, "DT_DOUBLE"},                 // double type
-    {ge::DT_COMPLEX128, "DT_COMPLEX128"},         // complex128 type
-    {ge::DT_COMPLEX64, "DT_COMPLEX64"},           // complex64 type
-    {ge::DT_COMPLEX32, "DT_COMPLEX32"},           // complex32 type
-    {ge::DT_DUAL_SUB_UINT8, "DT_DUAL_SUB_UINT8"}, // dual output uint8 type
-    {ge::DT_DUAL_SUB_INT8, "DT_DUAL_SUB_INT8"},   // dual output int8 type
-    {ge::DT_DUAL, "DT_DUAL"}                      // dual output type
+enum class CACHE_MODE : uint8_t {
+    LINEAR_BUFFER = 1,
+    RING_BUFFER = 2
 };
 
 struct CompressorCompileInfo {
-    int64_t core_num;
+    int64_t coreNum;
 };
 
 struct RequiredParaInfo {
@@ -202,33 +134,20 @@ enum class TemplateId : uint8_t {
     FULL_LOAD = 2
 };
 
-struct CompressorBaseShapeInfo {
-    uint32_t bSize = 0;    // B
-    uint32_t sSize = 0;    // S
-    uint32_t hSize = 0;    // Hidden size
-    uint32_t tSize = 0;    // T
-    uint32_t nSize = 0;    // N
-    uint32_t dSize = 0;    // D
-    uint32_t coffSize = 0; // Coff: 1 or 2
-    uint32_t csSize = 0;   // Compress sequence len
-    uint32_t rSize = 0;    // Compress ratio
-    uint32_t drSize = 0;   // Dr
-};
-
-const std::vector<int> COFF{1, 2};
-const std::vector<uint32_t> HEAD_DIM{128, 512};
-const std::vector<int> CACHE_MODE{1, 2};
-
-enum class CACHE_MODE : uint8_t {
-    LINEAR_BUFFER = 1,
-    RING_BUFFER = 2
+// 跨参数 shape 一致性校验的一条期望：某参数的某一维应等于某个值
+struct DimExpectation {
+    const char* name;
+    const gert::StorageShape* shape;
+    uint32_t dimIdx;
+    uint64_t value;
+    const char* expectName;
 };
 
 struct CompressorContext {
-    const char* opName;
-    const char* opType;
-    fe::PlatFormInfos* platformInfo;
-    int batchConsistency;
+    const char* opName = nullptr;
+    const char* opType = nullptr;
+    fe::PlatFormInfos* platformInfo = nullptr;
+    int batchConsistency = 0;
 
     RequiredParaInfo x;
     RequiredParaInfo wkv;
@@ -243,20 +162,21 @@ struct CompressorContext {
     RequiredParaInfo softmaxScore;
     RequiredParaInfo kv;
 
-    const int* coff;
-    const int* cmpRatio;
-    const int* cacheMode;
-    const int* stateCacheStrideDim0;
-    const bool* gradEnabled;
-    TemplateId templateId;
+    // 属性值：ConvertContext 里一次性读取（判空 + 取值），后续范围校验与使用只读这里
+    int64_t coff = 1;
+    int64_t cmpRatio = 0;
+    int64_t cacheMode = 0;
+    int64_t stateCacheStrideDim0 = 0;
+    bool gradEnabled = false;
+    TemplateId templateId = TemplateId::NORMAL;
 
     ge::DataType dtype = ge::DT_BF16;
     LayoutType layout = LayoutType::LAYOUT_BSH;
     bool hasApe = false;
 
-    size_t* workSpaces;
-    uint64_t tilingKey;
-    uint32_t blockDim;
+    size_t* workSpaces = nullptr;
+    uint64_t tilingKey = 0;
+    uint32_t blockDim = 0;
 };
 
 class CompressorTiling {
@@ -267,6 +187,7 @@ public:
     ~CompressorTiling() = default;
 
     static ge::graphStatus ConvertContext(gert::TilingContext& context, CompressorContext& compressorContext);
+    ge::graphStatus SetAttrInfo();
     ge::graphStatus RunBigKernelTiling(CompressorTilingData* tilingData);
 
 private:
@@ -277,7 +198,6 @@ private:
     ge::graphStatus SetBaseInfo();
     ge::graphStatus SetPageAttentionInfo() const;
     ge::graphStatus SetWorkSpaceInfo() const;
-    ge::graphStatus SetScenarioInfo() const;
     ge::graphStatus SetTemplateId() const;
     ge::graphStatus SetInnerSplitInfo() const;
     ge::graphStatus SetFullLoadSplitInfo() const;
@@ -285,24 +205,12 @@ private:
     ge::graphStatus CalcWorkSpace();
     ge::graphStatus CheckSinglePara() const;
     ge::graphStatus GenTilingKey() const;
-    template <typename T>
-    ge::graphStatus CheckFeatureValueSupport(const T* featureValue, const std::vector<T>& expectFeatureValList,
-                                             const std::string& name) const;
-    template <typename T>
-    ge::graphStatus CheckAttrValueSupport(const T* attrValue, const std::vector<T>& expectAttrValList,
-                                          const std::string& name) const;
-    template <typename T>
-    void LogErrorNumberSupport(const std::vector<T>& expectNumberList, const T& actualValue, const std::string& name,
-                               const std::string subName) const;
     ge::graphStatus CheckDimNumInLayoutSupport(const std::string& layout, const gert::StorageShape* shape,
                                                const std::string& name) const;
     ge::graphStatus CheckDtypeSupport(const gert::CompileTimeTensorDesc* desc, const std::string& name) const;
     void LogErrorDtypeSupport(const std::vector<ge::DataType>& expectDtypeList, const ge::DataType& actualDtype,
                               const std::string& name) const;
     ge::graphStatus CheckDimNumSupport(const gert::StorageShape* shape, const std::string& name) const;
-    ge::graphStatus LogErrorShapeConsistency(const std::string& name, const gert::StorageShape* shape,
-                                             const uint32_t& dimNum, const std::string& subName,
-                                             const uint32_t& expectNum) const;
     ge::graphStatus CheckSingleParaX() const;
     ge::graphStatus CheckSingleParaWkv() const;
     ge::graphStatus CheckSingleParaWgate() const;
@@ -315,13 +223,9 @@ private:
     ge::graphStatus CheckSingleParaCmpKv() const;
     ge::graphStatus CheckSingleParaSoftmaxScore() const;
     ge::graphStatus CheckSingleParaKv() const;
-    ge::graphStatus CheckSingleParaCmpRatio() const;
-    ge::graphStatus CheckSingleParaCoff() const;
-    ge::graphStatus CheckSingleParaCacheMode() const;
+    ge::graphStatus CheckAttrs() const;
     ge::graphStatus CheckRequiredParaExistence() const;
     ge::graphStatus CheckRequiredInOutExistence() const;
-    ge::graphStatus CheckRequiredAttrExistence() const;
-    ge::graphStatus CheckFeature() const;
     ge::graphStatus CheckShapeConsistency() const;
     ge::graphStatus CheckDtypeConsistencyX(const gert::CompileTimeTensorDesc* desc, const std::string& name) const;
     ge::graphStatus CheckDtypeConsistency() const;
@@ -330,23 +234,17 @@ private:
     ge::graphStatus CheckEmptyTensor() const;
     ge::graphStatus CheckBlockDimConstrain() const;
 
-    size_t ubSize_ = 0;
-    size_t l1Size_ = 0;
-    size_t l0cSize_ = 0;
-    size_t l0bSize_ = 0;
-    uint32_t coreNum_ = 0;
     uint32_t aicNum_ = 0;
     uint32_t aivNum_ = 0;
-    platform_ascendc::SocVersion socVersion_ = platform_ascendc::SocVersion::ASCEND910B;
-    NpuArch npuArch_ = NpuArch::DAV_2201;
     size_t libapiSize_ = 0;
     size_t workspaceSize_ = 0;
-    uint8_t coff = 1;
+    // 属性值：SetAttrInfo() 做一次窄化赋值，后续一律使用这些成员
+    uint8_t coff_ = 1;
+    int32_t cmpRatio_ = 0;
+    int32_t cacheMode_ = 0;
+    uint64_t stateCacheStrideDim0_ = 0;
+    bool gradEnabled_ = false;
 
-    uint32_t mBaseSize = 0;
-    uint32_t dbaseSize = 0;
-
-    CompressorBaseShapeInfo baseShapeInfo_;
     CompressorContext* context_ = nullptr;
     CompressorBaseParams* baseParams_ = nullptr;
     CompressorPageAttentionParams* pageAttentionParams_ = nullptr;

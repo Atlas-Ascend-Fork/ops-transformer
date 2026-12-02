@@ -24,7 +24,6 @@
 #include "vf/vf_mul_quant_compressor.h"
 #include "vf/vf_dequant_quant_compressor.h"
 #include <cstdint>
-#include <limits>
 
 using namespace AscendC;
 
@@ -285,11 +284,11 @@ __aicore__ inline void QuantCompressorBlockVectorFullLoad<COMP>::DealVec1BaseBlo
     if (statisticInfo.compressorScCnt > 0) {
         this->SoftmaxDN(scoreLocal, statisticInfo.compressorScCnt, dDealSize);
         PipeBarrier<PIPE_V>();
-        LocalTensor<T> comperssoredUb = scoreLocal;
+        LocalTensor<T> compressedUb = scoreLocal;
         PipeBarrier<PIPE_V>();
-        this->KvMulReduceScore(kvLocal, scoreLocal, comperssoredUb, statisticInfo.compressorScCnt, dDealSize);
+        this->KvMulReduceScore(kvLocal, scoreLocal, compressedUb, statisticInfo.compressorScCnt, dDealSize);
         PipeBarrier<PIPE_V>();
-        this->CopyOutVec1ResToOutput(comperssoredUb, originSliceInfo, statisticInfo.compressorScCnt,
+        this->CopyOutVec1ResToOutput(compressedUb, originSliceInfo, statisticInfo.compressorScCnt,
                                      dStartIdx + dBaseOffset, dDealSize);
     }
     this->compressedCnt_ += statisticInfo.compressorScCnt;

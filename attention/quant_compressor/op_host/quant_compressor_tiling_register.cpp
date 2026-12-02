@@ -30,7 +30,7 @@ CMP_EXTERN_C ge::graphStatus TilingQuantCompressorArch35(gert::TilingContext* co
 CMP_EXTERN_C ge::graphStatus TilingQuantCompressorArch92(gert::TilingContext* context);
 
 struct QuantCompressorCompileInfo {
-    int64_t core_num;
+    int64_t coreNum;
 };
 
 CMP_EXTERN_C ge::graphStatus TilingQuantCompressor(gert::TilingContext* context)
