@@ -46,6 +46,12 @@ LONG_COMPILE_OPS_950=(
     mla_prolog_v3
     grouped_matmul
     mega_moe
+    flash_attn_grad
+    generic_block_sparse_attention
+    text_gated_residual
+    mixed_quant_sparse_flash_mla
+    quant_flash_attn
+    chunk_kda_fwd
 )
 
 usage() {
