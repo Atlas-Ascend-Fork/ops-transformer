@@ -57,8 +57,6 @@ public:
     static constexpr bool FLASH_DECODE = isFd;
     static constexpr bool HAS_MASK = hasAtten;
 
-    static constexpr uint32_t initOutputEventId = 0U; // attenOut和lse刷无效行会用到剩余ub，需加同步
-
     static constexpr ActualSeqLensMode Q_MODE = GetQActSeqMode<layout>();
 
     using mm2ResPos = Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>;
@@ -157,12 +155,11 @@ public:
     __aicore__ inline void ClearOutput()
     {
         if (IsInitAttentionOutGm()) {
-            SetFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId); // 释放剩余ub
             InitOutputSingleCore();
             if (constInfo_.isSoftmaxLseEnable) {
+                SyncAll();
                 InitLseOutputSingleCore();
             }
-            WaitFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
             SyncAll();
         }
     }
@@ -175,31 +172,33 @@ public:
     __aicore__ inline void InitOutputSingleCore()
     {
         int64_t tSize = constInfo_.bSize * constInfo_.s1Size;
+        if constexpr (layout == LayOutTypeEnum::LAYOUT_TND) {
+            tSize = qActSeqLensParser_->GetTSize();
+        }
         int64_t totalOutputSize = tSize * constInfo_.realN2Size * constInfo_.realGSize * constInfo_.dSizeV;
         int64_t singleCoreSize = (totalOutputSize + constInfo_.coreNum - 1) / constInfo_.coreNum;
         int64_t tailSize = totalOutputSize - constInfo_.aivIdx * singleCoreSize;
         int64_t singleInitOutputSize = tailSize < singleCoreSize ? tailSize : singleCoreSize;
 
         if (singleInitOutputSize > 0) {
-            WaitFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
             matmul::InitOutput<OUT_T>(attentionOutGm_[constInfo_.aivIdx * singleCoreSize], singleInitOutputSize, 0);
-            SetFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
         }
     }
 
     __aicore__ inline void InitLseOutputSingleCore()
     {
         int64_t tSize = constInfo_.bSize * constInfo_.s1Size;
+        if constexpr (layout == LayOutTypeEnum::LAYOUT_TND) {
+            tSize = qActSeqLensParser_->GetTSize();
+        }
         int64_t totalOutputSize = tSize * constInfo_.realN2Size * constInfo_.realGSize;
         int64_t singleCoreSize = (totalOutputSize + constInfo_.coreNum - 1) / constInfo_.coreNum;
         int64_t tailSize = totalOutputSize - constInfo_.aivIdx * singleCoreSize;
         int64_t singleInitOutputSize = tailSize < singleCoreSize ? tailSize : singleCoreSize;
 
         if (singleInitOutputSize > 0) {
-            WaitFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
             matmul::InitOutput<float>(softmaxLseGm_[constInfo_.aivIdx * singleCoreSize], singleInitOutputSize,
                                       3e+99); // 无效批填 +inf
-            SetFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
         }
     }
 
