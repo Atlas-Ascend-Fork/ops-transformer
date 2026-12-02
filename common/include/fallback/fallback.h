@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "aclnn/aclnn_base.h"
+#include "op_host/op_const_def_transformer.h"
 #include "fallback/fallback_comm.h"
 #include "mc2_common_log.h"
 #include "runtime/base.h"
@@ -174,22 +175,25 @@ inline aclIntArray* ConvertType(const std::vector<int64_t>& arr)
 
 inline aclDataType GetConvertType(const gert::Tensor* geTensor)
 {
-    static unordered_map<ge::DataType, aclDataType> dataTypeMap = {{DT_FLOAT, aclDataType::ACL_FLOAT},
-                                                                   {DT_BF16, aclDataType::ACL_BF16},
-                                                                   {DT_BOOL, aclDataType::ACL_BOOL},
-                                                                   {DT_INT64, aclDataType::ACL_INT64},
-                                                                   {DT_UINT64, aclDataType::ACL_UINT64},
-                                                                   {DT_INT32, aclDataType::ACL_INT32},
-                                                                   {DT_UINT32, aclDataType::ACL_UINT32},
-                                                                   {DT_INT8, aclDataType::ACL_INT8},
-                                                                   {DT_UINT8, aclDataType::ACL_UINT8},
-                                                                   {DT_INT4, aclDataType::ACL_INT4},
-                                                                   {DT_FLOAT8_E4M3FN, aclDataType::ACL_FLOAT8_E4M3FN},
-                                                                   {DT_FLOAT8_E5M2, aclDataType::ACL_FLOAT8_E5M2},
-                                                                   {DT_FLOAT4_E2M1, aclDataType::ACL_FLOAT4_E2M1},
-                                                                   {DT_FLOAT4_E1M2, aclDataType::ACL_FLOAT4_E1M2},
-                                                                   {DT_FLOAT8_E8M0, aclDataType::ACL_FLOAT8_E8M0},
-                                                                   {DT_HIFLOAT8, aclDataType::ACL_HIFLOAT8}};
+    static unordered_map<ge::DataType, aclDataType> dataTypeMap = {
+        {DT_FLOAT, aclDataType::ACL_FLOAT},
+        {DT_BF16, aclDataType::ACL_BF16},
+        {DT_BOOL, aclDataType::ACL_BOOL},
+        {DT_INT64, aclDataType::ACL_INT64},
+        {DT_UINT64, aclDataType::ACL_UINT64},
+        {DT_INT32, aclDataType::ACL_INT32},
+        {DT_UINT32, aclDataType::ACL_UINT32},
+        {DT_INT8, aclDataType::ACL_INT8},
+        {DT_UINT8, aclDataType::ACL_UINT8},
+        {DT_INT4, aclDataType::ACL_INT4},
+        {DT_FLOAT8_E4M3FN, aclDataType::ACL_FLOAT8_E4M3FN},
+        {DT_FLOAT8_E5M2, aclDataType::ACL_FLOAT8_E5M2},
+        {DT_FLOAT4_E2M1, aclDataType::ACL_FLOAT4_E2M1},
+        {DT_FLOAT4_E1M2, aclDataType::ACL_FLOAT4_E1M2},
+        {DT_FLOAT8_E8M0, aclDataType::ACL_FLOAT8_E8M0},
+        {DT_HIFLOAT8, aclDataType::ACL_HIFLOAT8},
+        {Ops::Transformer::DT_HIFLOAT4, static_cast<aclDataType>(Ops::Transformer::DT_HIFLOAT4)},
+        {Ops::Transformer::DT_HIFLOAT4_SCALE, static_cast<aclDataType>(Ops::Transformer::DT_HIFLOAT4_SCALE)}};
     // convert data type
     auto dataTypeGe = geTensor->GetDataType();
     auto dataTypeIter = dataTypeMap.find(dataTypeGe);
