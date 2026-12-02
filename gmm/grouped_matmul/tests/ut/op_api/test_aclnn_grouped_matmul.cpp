@@ -1230,6 +1230,84 @@ TEST_F(GroupedMatmulOptionalTensorListTest, OtherSocPreservesNullBiasAsAbsent)
     EXPECT_EQ(GetWorkspaceSize(gmm::GMMApiVersion::V5, {nullBias.get()}), ACLNN_SUCCESS);
 }
 
+// Issue #7882: Ascend950 非量化场景 TensorList 长度超过 1024 时，各版本入口均应被
+// AclnnGroupedMatmulNoQuantDAV3510Checker 拦截并返回 161002，报错日志按实际调用版本打印接口名。
+TEST(GroupedMatmulNoQuant950TensorListOverflow, RejectsOverflowPerApiVersion)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    constexpr size_t overflowLength = 1025UL; // 非量化 TensorList 上界为 1024，超 1 触发拦截
+    const std::vector<std::vector<int64_t>> overflowShapes(overflowLength, {1, 1});
+    auto x = BuildAclTensorListDesc(overflowShapes, ACL_BF16, ACL_FORMAT_ND).ToAclType();
+    auto weight = BuildAclTensorListDesc(overflowShapes, ACL_BF16, ACL_FORMAT_ND).ToAclType();
+    auto out = BuildAclTensorListDesc(overflowShapes, ACL_BF16, ACL_FORMAT_ND).ToAclType();
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    for (auto api : {gmm::GMMApiVersion::V1, gmm::GMMApiVersion::V2, gmm::GMMApiVersion::V3, gmm::GMMApiVersion::V4,
+                     gmm::GMMApiVersion::V5, gmm::GMMApiVersion::WeightNz}) {
+        aclnnStatus status = ACLNN_ERR_PARAM_INVALID;
+        switch (api) {
+            case gmm::GMMApiVersion::V1:
+                status = aclnnGroupedMatmulGetWorkspaceSize(x.get(), weight.get(), nullptr, nullptr, nullptr, nullptr,
+                                                            nullptr, nullptr, 0, out.get(), &workspaceSize, &executor);
+                break;
+            case gmm::GMMApiVersion::V2:
+                status =
+                    aclnnGroupedMatmulV2GetWorkspaceSize(x.get(), weight.get(), nullptr, nullptr, nullptr, nullptr,
+                                                         nullptr, nullptr, 0, -1, out.get(), &workspaceSize, &executor);
+                break;
+            case gmm::GMMApiVersion::V3:
+                status =
+                    aclnnGroupedMatmulV3GetWorkspaceSize(x.get(), weight.get(), nullptr, nullptr, nullptr, nullptr,
+                                                         nullptr, nullptr, 0, -1, out.get(), &workspaceSize, &executor);
+                break;
+            case gmm::GMMApiVersion::V4:
+                status = aclnnGroupedMatmulV4GetWorkspaceSize(
+                    x.get(), weight.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                    nullptr, nullptr, 0, -1, 0, 0, out.get(), nullptr, nullptr, &workspaceSize, &executor);
+                break;
+            case gmm::GMMApiVersion::V5:
+                status = aclnnGroupedMatmulV5GetWorkspaceSize(
+                    x.get(), weight.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                    nullptr, nullptr, 0, -1, 0, 0, nullptr, out.get(), nullptr, nullptr, &workspaceSize, &executor);
+                break;
+            case gmm::GMMApiVersion::WeightNz:
+                status = aclnnGroupedMatmulWeightNzGetWorkspaceSize(
+                    x.get(), weight.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                    nullptr, nullptr, 0, -1, 0, 0, nullptr, 0, out.get(), nullptr, nullptr, &workspaceSize, &executor);
+                break;
+            default:
+                ADD_FAILURE() << "Unexpected grouped matmul API";
+                break;
+        }
+        EXPECT_EQ(status, ACLNN_ERR_PARAM_INVALID) << "apiVersion=" << static_cast<int32_t>(api);
+        EXPECT_EQ(executor, nullptr) << "apiVersion=" << static_cast<int32_t>(api);
+    }
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+}
+
+// 上界内（1024）不应触发该拦截，避免边界回归。
+TEST(GroupedMatmulNoQuant950TensorListOverflow, AcceptsBoundaryLength1024)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    constexpr size_t boundaryLength = 1024UL;
+    const std::vector<std::vector<int64_t>> boundaryShapes(boundaryLength, {0, 32});
+    const std::vector<std::vector<int64_t>> boundaryWeights(boundaryLength, {32, 32});
+    auto x = BuildAclTensorListDesc(boundaryShapes, ACL_FLOAT16, ACL_FORMAT_ND).ToAclType();
+    auto weight = BuildAclTensorListDesc(boundaryWeights, ACL_FLOAT16, ACL_FORMAT_ND).ToAclType();
+    auto out = BuildAclTensorListDesc(boundaryShapes, ACL_FLOAT16, ACL_FORMAT_ND).ToAclType();
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    // 零 M 张量仅走 host 侧校验；边界长度下不再因超长返回 161002。
+    aclnnStatus status = aclnnGroupedMatmulV5GetWorkspaceSize(
+        x.get(), weight.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+        0, -1, 0, 0, nullptr, out.get(), nullptr, nullptr, &workspaceSize, &executor);
+    EXPECT_EQ(status, ACLNN_SUCCESS);
+    if (executor != nullptr) {
+        aclDestroyAclOpExecutor(executor);
+    }
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+}
+
 TEST_P(grouped_matmul_opapi_csv_test, run_case)
 {
     GetParam().Run();

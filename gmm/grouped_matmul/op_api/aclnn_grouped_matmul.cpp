@@ -1512,31 +1512,9 @@ bool isActivationAllowed(int64_t act_type)
            act_type == GMMActType::GMM_ACT_TYPE_FAST_GELU || act_type == GMMActType::GMM_ACT_TYPE_SILU;
 }
 
-const char* GetAclnnGetWorkspaceSizeOpName(gmm::GMMApiVersion apiVersion)
-{
-    switch (apiVersion) {
-        case gmm::GMMApiVersion::V1:
-            return "aclnnGroupedMatmulGetWorkspaceSize";
-        case gmm::GMMApiVersion::V2:
-            return "aclnnGroupedMatmulV2GetWorkspaceSize";
-        case gmm::GMMApiVersion::V3:
-            return "aclnnGroupedMatmulV3GetWorkspaceSize";
-        case gmm::GMMApiVersion::V4:
-            return "aclnnGroupedMatmulV4GetWorkspaceSize";
-        case gmm::GMMApiVersion::V5:
-            return "aclnnGroupedMatmulV5GetWorkspaceSize";
-        case gmm::GMMApiVersion::WeightNz:
-            return "aclnnGroupedMatmulWeightNzGetWorkspaceSize";
-        case gmm::GMMApiVersion::QuantGroupedMatmulInplaceAdd:
-            return "aclnnQuantGroupedMatmulInplaceAddGetWorkspaceSize";
-        default:
-            return "aclnnGroupedMatmulGetWorkspaceSize";
-    }
-}
-
 bool CheckScaleForInt8Quant(const gmm::GroupedMatmulParams& gmmParams)
 {
-    const char* aclnnOpName = GetAclnnGetWorkspaceSizeOpName(gmmParams.apiVersion);
+    const char* aclnnOpName = gmm::GetAclnnGetWorkspaceSizeOpName(gmmParams.apiVersion);
     if (gmmParams.scaleOptional == nullptr || gmmParams.scaleOptional->Size() == 0 ||
         (*gmmParams.scaleOptional)[0] == nullptr) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
@@ -1597,7 +1575,7 @@ bool CheckInt8DynamicKCQuant(const gmm::GroupedMatmulParams& gmmParams)
         (*gmmParams.perTokenScaleOptional)[0] == nullptr) {
         return false;
     }
-    const char* aclnnOpName = GetAclnnGetWorkspaceSizeOpName(gmmParams.apiVersion);
+    const char* aclnnOpName = gmm::GetAclnnGetWorkspaceSizeOpName(gmmParams.apiVersion);
     const op::Shape& perTokenScaleShape = (*gmmParams.perTokenScaleOptional)[0]->GetViewShape();
     DataType perTokenScaleDtype = (*gmmParams.perTokenScaleOptional)[0]->GetDataType();
     if (perTokenScaleDtype != DataType::DT_FLOAT) {
@@ -1634,7 +1612,7 @@ bool CheckIsEnabledActive(const gmm::GroupedMatmulParams& gmmParams)
     bool isInt8Input = (xDtype == DataType::DT_INT8 && weightDtype == DataType::DT_INT8);
     if (!isInt8Input) {
         OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
-            GetAclnnGetWorkspaceSizeOpName(gmmParams.apiVersion), "x, weight",
+            gmm::GetAclnnGetWorkspaceSizeOpName(gmmParams.apiVersion), "x, weight",
             std::string(op::ToString(xDtype).GetString()) + ", " + op::ToString(weightDtype).GetString(),
             "When the activation function is enabled, the dtype of x and weight should be DT_INT8");
         return false;
@@ -2621,7 +2599,7 @@ static aclnnStatus TransWeightToNzCheckAlign(gmm::GroupedMatmulParams& gmmParams
     }
     if (unlikely(!k_align || !n_align)) {
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-            GetAclnnGetWorkspaceSizeOpName(gmmParams.apiVersion), "K, N",
+            gmm::GetAclnnGetWorkspaceSizeOpName(gmmParams.apiVersion), "K, N",
             Ops::Transformer::Gmm::FormatString("%lu, %lu", k, n),
             Ops::Transformer::Gmm::FormatString(
                 "the values of K and N must satisfy the FRACTAL_NZ alignment for weight dtype %s "

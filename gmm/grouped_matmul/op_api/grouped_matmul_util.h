@@ -198,5 +198,6 @@ bool CreateContiguousTensorListForMXTypeMScale(const aclTensorList* tensorList, 
 bool CreateContiguousTensorList(const aclTensorList* tensorList, std::vector<aclTensor*>& newTensorList,
                                 aclOpExecutor* executor);
 std::string dTypeToString(const ge::DataType& dtype);
+const char* GetAclnnGetWorkspaceSizeOpName(GMMApiVersion apiVersion);
 } // namespace gmm
 #endif

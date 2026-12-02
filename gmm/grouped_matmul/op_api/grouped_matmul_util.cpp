@@ -174,4 +174,26 @@ std::string dTypeToString(const ge::DataType& dtype)
     }
 }
 
+const char* GetAclnnGetWorkspaceSizeOpName(GMMApiVersion apiVersion)
+{
+    switch (apiVersion) {
+        case GMMApiVersion::V1:
+            return "aclnnGroupedMatmulGetWorkspaceSize";
+        case GMMApiVersion::V2:
+            return "aclnnGroupedMatmulV2GetWorkspaceSize";
+        case GMMApiVersion::V3:
+            return "aclnnGroupedMatmulV3GetWorkspaceSize";
+        case GMMApiVersion::V4:
+            return "aclnnGroupedMatmulV4GetWorkspaceSize";
+        case GMMApiVersion::V5:
+            return "aclnnGroupedMatmulV5GetWorkspaceSize";
+        case GMMApiVersion::WeightNz:
+            return "aclnnGroupedMatmulWeightNzGetWorkspaceSize";
+        case GMMApiVersion::QuantGroupedMatmulInplaceAdd:
+            return "aclnnQuantGroupedMatmulInplaceAddGetWorkspaceSize";
+        default:
+            return "aclnnGroupedMatmulGetWorkspaceSize";
+    }
+}
+
 } // namespace gmm
