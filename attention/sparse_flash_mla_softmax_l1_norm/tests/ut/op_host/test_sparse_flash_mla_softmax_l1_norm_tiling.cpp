@@ -332,6 +332,20 @@ TEST_F(SparseMlaSoftmaxL1NormTiling, Arch22_Tnd_D256_Bf16)
     ExecuteTestCase(para, ge::GRAPH_SUCCESS, UINT64_MAX);
 }
 
+TEST_F(SparseMlaSoftmaxL1NormTiling, Tnd_SequsedQLengthDoesNotMatchCuSeqlensQ)
+{
+    auto para = MakeTndContext(2, 512, 384, 4, 1, 512);
+    para.inputTensorDesc_[6] = {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND};
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(SparseMlaSoftmaxL1NormTiling, Tnd_SequsedKLengthDoesNotMatchCuSeqlensK)
+{
+    auto para = MakeTndContext(2, 512, 384, 4, 1, 512);
+    para.inputTensorDesc_[7] = {{{3}, {3}}, ge::DT_INT32, ge::FORMAT_ND};
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
 // ---------------------------------------------------------------------------
 // 可选输入交互：maskMode=3 + cmpRatio=4 时 cmp_residual_k [B] 必选——提供则成功
 // ---------------------------------------------------------------------------

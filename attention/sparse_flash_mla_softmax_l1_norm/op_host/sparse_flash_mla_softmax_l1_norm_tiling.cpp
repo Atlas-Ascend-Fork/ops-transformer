@@ -487,7 +487,7 @@ static ge::graphStatus ValidateOptionalShapeInputs(gert::TilingContext* context,
             OP_LOGE(opName, "sequsedQ dim num must be 1, but got %zu.", sequsedQInput->GetStorageShape().GetDimNum()),
             return ge::GRAPH_FAILED);
         OP_CHECK_IF(sequsedQInput->GetStorageShape().GetDim(0) != bSize,
-                    OP_LOGE(opName, "sequsedQ shape[0](%lld) must be equal to B(%lld).",
+                    OP_LOGE(opName, "sequsedQ length(%lld) must equal B(%lld); in TND cuSeqlensQ length must be B+1.",
                             sequsedQInput->GetStorageShape().GetDim(0), bSize),
                     return ge::GRAPH_FAILED);
     }
@@ -499,7 +499,7 @@ static ge::graphStatus ValidateOptionalShapeInputs(gert::TilingContext* context,
             OP_LOGE(opName, "sequsedK dim num must be 1, but got %zu.", sequsedKInput->GetStorageShape().GetDimNum()),
             return ge::GRAPH_FAILED);
         OP_CHECK_IF(sequsedKInput->GetStorageShape().GetDim(0) != bSize,
-                    OP_LOGE(opName, "sequsedK shape[0](%lld) must be equal to B(%lld).",
+                    OP_LOGE(opName, "sequsedK length(%lld) must equal B(%lld); in TND cuSeqlensK length must be B+1.",
                             sequsedKInput->GetStorageShape().GetDim(0), bSize),
                     return ge::GRAPH_FAILED);
     }
