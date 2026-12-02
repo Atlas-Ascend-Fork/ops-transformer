@@ -47,7 +47,7 @@ English | [简体中文](./README.md)
     x2 = x[..., 1::2].view(-1, 1)
     $$
     $$
-    x\_rotate = torch.cat((-x2, x1), dim=-1).view(x.shape[0], x.shape[1], x.shape[2], x.shape[3])
+    x\_rotate = torch.stack((-x2, x1), dim=-1).reshape(x.shape)
     $$
     $$
     y = x * cos + x\_rotate * sin
