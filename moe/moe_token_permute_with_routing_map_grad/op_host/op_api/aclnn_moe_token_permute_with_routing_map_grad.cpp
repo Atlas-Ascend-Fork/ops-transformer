@@ -267,6 +267,21 @@ static aclnnStatus CheckParams(const aclTensor* permutedTokenOutputGrad,
             OP_LOGW("The shape of tokensGradOut should be (%ld, %ld).", tokensNum, hiddenSize);
         }
     }
+    if (!permutedTokenOutputGrad->IsEmpty() && !tokensGradOut->IsEmpty()) {
+        if (routingMapOptional != nullptr) {
+            const auto& shape = routingMapOptional->GetViewShape();
+            CHECK_COND(shape.GetDim(0) == tokensNum && shape.GetDim(1) == numExperts, ACLNN_ERR_PARAM_INVALID,
+                       "routingMap must have shape [tokensNum, numExperts].");
+        }
+        if (permutedProbsOutputGradOptional != nullptr && probsGradOutOptional != nullptr) {
+            const auto& shape = probsGradOutOptional->GetViewShape();
+            CHECK_COND(shape.GetDimNum() == TRANSPOSE_SHAPE_SIZE && shape.GetDim(0) == tokensNum &&
+                           shape.GetDim(1) == numExperts,
+                       ACLNN_ERR_PARAM_INVALID, "probsGradOut must have shape [tokensNum, numExperts].");
+        }
+        CHECK_COND(dropAndPad || tokensNum <= permutedTokenOutputGrad->GetViewShape().GetDim(0),
+                   ACLNN_ERR_PARAM_INVALID, "Non-dropAndPad mode requires numOutTokens >= tokensNum.");
+    }
     // 4. 检查输入张量的格式是否为 ND 格式
     CheckFormatValid(permutedTokenOutputGrad, permutedProbsOutputGradOptional, sortedIndices, routingMapOptional);
 

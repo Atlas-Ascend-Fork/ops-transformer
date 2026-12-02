@@ -44,7 +44,7 @@ TEST_F(l2_moe_token_permute_with_routing_map_grad_test,
     auto sortedIndices = TensorDesc({1024}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 0);
     auto routingMapOptional = TensorDesc({512, 512}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-10, 10);
     auto tokensGradOut = TensorDesc({512, 7168}, ACL_FLOAT, ACL_FORMAT_ND);
-    auto probsGradOutOptional = TensorDesc({512, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto probsGradOutOptional = TensorDesc({512, 512}, ACL_FLOAT, ACL_FORMAT_ND);
     int64_t numExperts = 512;
     int64_t tokensNum = 512;
     bool paddedNum = true;
@@ -65,7 +65,7 @@ TEST_F(l2_moe_token_permute_with_routing_map_grad_test,
     auto sortedIndices = TensorDesc({8}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 7);
     auto routingMapOptional = TensorDesc({8, 2}, ACL_BOOL, ACL_FORMAT_ND).ValueRange(0, 1);
     auto tokensGradOut = TensorDesc({8, 64}, ACL_FLOAT, ACL_FORMAT_ND);
-    auto probsGradOutOptional = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto probsGradOutOptional = TensorDesc({8, 2}, ACL_FLOAT, ACL_FORMAT_ND);
     int64_t numExperts = 2;
     int64_t tokensNum = 8;
     bool paddedNum = false;
@@ -105,7 +105,7 @@ TEST_F(l2_moe_token_permute_with_routing_map_grad_test,
     auto sortedIndices = TensorDesc({1024}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 0);
     auto routingMapOptional = TensorDesc({512, 512}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-10, 10);
     auto tokensGradOut = TensorDesc({512, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto probsGradOutOptional = TensorDesc({512, 2}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto probsGradOutOptional = TensorDesc({512, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
     int64_t numExperts = 512;
     int64_t tokensNum = 512;
     bool paddedNum = true;
@@ -126,7 +126,7 @@ TEST_F(l2_moe_token_permute_with_routing_map_grad_test,
     auto sortedIndices = TensorDesc({1024}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 0);
     auto routingMapOptional = TensorDesc({512, 512}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-10, 10);
     auto tokensGradOut = TensorDesc({512, 7168}, ACL_BF16, ACL_FORMAT_ND);
-    auto probsGradOutOptional = TensorDesc({512, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto probsGradOutOptional = TensorDesc({512, 512}, ACL_FLOAT, ACL_FORMAT_ND);
     int64_t numExperts = 512;
     int64_t tokensNum = 512;
     bool paddedNum = true;
@@ -147,7 +147,7 @@ TEST_F(l2_moe_token_permute_with_routing_map_grad_test,
     auto sortedIndices = TensorDesc({8}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 7);
     auto routingMapOptional = TensorDesc({8, 2}, ACL_BOOL, ACL_FORMAT_ND).ValueRange(0, 1);
     auto tokensGradOut = TensorDesc({8, 64}, ACL_BF16, ACL_FORMAT_ND);
-    auto probsGradOutOptional = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto probsGradOutOptional = TensorDesc({8, 2}, ACL_FLOAT, ACL_FORMAT_ND);
     int64_t numExperts = 2;
     int64_t tokensNum = 8;
     bool paddedNum = false;
@@ -168,7 +168,7 @@ TEST_F(l2_moe_token_permute_with_routing_map_grad_test,
     auto sortedIndices = TensorDesc({1024}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 0);
     auto routingMapOptional = TensorDesc({512, 512}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-10, 10);
     auto tokensGradOut = TensorDesc({512, 0}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto probsGradOutOptional = TensorDesc({512, 2}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto probsGradOutOptional = TensorDesc({512, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
     int64_t numExperts = 512;
     int64_t tokensNum = 512;
     bool paddedNum = true;
@@ -246,7 +246,7 @@ TEST_F(l2_moe_token_permute_with_routing_map_grad_test,
     auto sortedIndices = TensorDesc({8}, ACL_INT32, ACL_FORMAT_FRACTAL_NZ).ValueRange(0, 7);
     auto routingMapOptional = TensorDesc({8, 2}, ACL_BOOL, ACL_FORMAT_FRACTAL_NZ).ValueRange(0, 1);
     auto tokensGradOut = TensorDesc({8, 64}, ACL_FLOAT, ACL_FORMAT_ND);
-    auto probsGradOutOptional = TensorDesc({8}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto probsGradOutOptional = TensorDesc({8, 2}, ACL_FLOAT, ACL_FORMAT_ND);
     int64_t numExperts = 2;
     int64_t tokensNum = 8;
     bool paddedNum = false;
@@ -335,6 +335,43 @@ TEST(l2_moe_token_permute_with_routing_map_grad_phase2_test, phase2_null_executo
 {
     aclnnStatus ret = aclnnMoeTokenPermuteWithRoutingMapGrad(nullptr, 0, nullptr, nullptr);
     EXPECT_NE(ret, ACLNN_SUCCESS);
+}
+
+TEST_F(l2_moe_token_permute_with_routing_map_grad_test, Ascend910B2_cross_shape_validation)
+{
+    for (bool pad : {false, true}) {
+        for (int scenario = 0; scenario < 4; ++scenario) {
+            const int64_t tokens = scenario == 3 ? 17 : 8;
+            auto input = TensorDesc({16, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+            auto probInput = TensorDesc({16}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+            auto indices = TensorDesc({16}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 0);
+            auto routing = TensorDesc({tokens, scenario == 1 ? 8 : 4}, ACL_BOOL, ACL_FORMAT_ND).ValueRange(0, 1);
+            auto output = TensorDesc({tokens, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+            auto probs = TensorDesc({tokens, scenario == 2 ? 9 : 4}, ACL_FLOAT, ACL_FORMAT_ND);
+            auto ut =
+                OP_API_UT(aclnnMoeTokenPermuteWithRoutingMapGrad,
+                          INPUT(input, probInput, indices, routing, int64_t{4}, tokens, pad), OUTPUT(output, probs));
+            uint64_t workspaceSize = 0;
+            const auto expected = scenario == 0 || (pad && scenario == 3) ? ACLNN_SUCCESS : ACLNN_ERR_PARAM_INVALID;
+            EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), expected) << pad << ":" << scenario;
+        }
+    }
+}
+
+TEST_F(l2_moe_token_permute_with_routing_map_grad_test, Ascend910B2_unused_probability_output)
+{
+    for (bool pad : {false, true}) {
+        auto input = TensorDesc({16, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+        auto indices = TensorDesc({16}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 0);
+        auto routing = TensorDesc({8, 4}, ACL_BOOL, ACL_FORMAT_ND).ValueRange(0, 1);
+        auto output = TensorDesc({8, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+        auto placeholder = TensorDesc({1}, ACL_FLOAT, ACL_FORMAT_ND);
+        auto ut = OP_API_UT(aclnnMoeTokenPermuteWithRoutingMapGrad,
+                            INPUT(input, nullptr, indices, routing, int64_t{4}, int64_t{8}, pad),
+                            OUTPUT(output, placeholder));
+        uint64_t workspaceSize = 0;
+        EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_SUCCESS);
+    }
 }
 
 TEST_F(l2_moe_token_permute_with_routing_map_grad_test, Ascend910B2_non_divisible_slots_warn_only)
