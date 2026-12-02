@@ -250,7 +250,7 @@ static void InferOutputShape(const gert::Shape* xShape, const gert::Shape* exper
     }
 }
 
-static ge::graphStatus GetMoeInitRoutingV2Attrs(gert::InferShapeContext* context, int64_t& activeNum,
+static ge::graphStatus GetMoeInitRoutingV2Attrs(const gert::InferShapeContext* context, int64_t& activeNum,
                                                 int64_t& expertCapacity, int64_t& expertNum, int64_t& dropPadMode,
                                                 int64_t& expertTokensCountOrCumsumFlag,
                                                 bool& expertTokensBeforeCapacityFlag)
@@ -281,8 +281,8 @@ static ge::graphStatus GetMoeInitRoutingV2Attrs(gert::InferShapeContext* context
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus GetMoeInitRoutingV2InputShapes(gert::InferShapeContext* context, const gert::Shape*& xShape,
-                                                      const gert::Shape*& expertIdxShape)
+static ge::graphStatus GetMoeInitRoutingV2InputShapes(const gert::InferShapeContext* context,
+                                                      const gert::Shape*& xShape, const gert::Shape*& expertIdxShape)
 {
     // 获取输入shape
     xShape = context->GetInputShape(INDEX_INPUT_X);

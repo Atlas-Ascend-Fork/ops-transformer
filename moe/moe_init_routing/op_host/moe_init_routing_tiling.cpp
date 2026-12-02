@@ -33,6 +33,9 @@ const static int64_t MAX_SORT_REPEAT_TIMES = 255;
 const static int64_t MAX_SORT_LOOP_ELEMENT = SORT32_ALIGN_ELEMENT * MAX_SORT_REPEAT_TIMES;
 const static size_t DIM_ONE = 1;
 const static size_t DIM_TWO = 2;
+const static int64_t EXPENDED_X_IDX = 0;
+const static int64_t EXPENDED_ROW_IDX = 1;
+const static int64_t EXPENDED_EXPERT_IDX = 2;
 const static int32_t DEFAULT_WORKSPACE_SIZE = 0;
 const static int32_t LEGACY_DEFAULT_WORKSPACE_SIZE = 16 * 1024 * 1024;
 const static int32_t SIZE_31 = 31;
@@ -149,10 +152,9 @@ ge::graphStatus MoeInitRountingTilingBase::GetPlatformInfo()
 ge::graphStatus MoeInitRountingTilingBase::CheckOutShape()
 {
     // 获取输入shape
-    const gert::Shape expandedXShape = context_->GetOutputShape(0)->GetStorageShape();
-    const gert::Shape expandedRowIdxShape = context_->GetOutputShape(1)->GetStorageShape();
-    const gert::Shape expandedExpertIdxShape = context_->GetOutputShape(2)->GetStorageShape();
-
+    const gert::Shape expandedXShape = context_->GetOutputShape(EXPENDED_X_IDX)->GetStorageShape();
+    const gert::Shape expandedRowIdxShape = context_->GetOutputShape(EXPENDED_ROW_IDX)->GetStorageShape();
+    const gert::Shape expandedExpertIdxShape = context_->GetOutputShape(EXPENDED_EXPERT_IDX)->GetStorageShape();
     if (CheckOutputShapeBase(expandedXShape, expandedRowIdxShape, expandedExpertIdxShape) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }

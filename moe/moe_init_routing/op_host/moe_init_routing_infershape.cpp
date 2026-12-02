@@ -21,9 +21,13 @@ namespace ops {
 static constexpr size_t DIM_ONE = 1;
 static constexpr size_t DIM_TWO = 2;
 static constexpr int64_t NEG_ONE = -1;
+static constexpr int64_t INDEX_INPUT_X = 0;
+static constexpr int64_t INDEX_INPUT_ROW_IDX = 1;
+static constexpr int64_t INDEX_INPUT_EXPERT_IDX = 2;
 static constexpr int64_t EXPENDED_X_IDX = 0;
 static constexpr int64_t EXPENDED_ROW_IDX = 1;
 static constexpr int64_t EXPENDED_EXPERT_IDX = 2;
+static constexpr int64_t ATTR_ACTIVE_ROWS = 0;
 
 static bool isSameDim(int64_t dim1, int64_t dim2)
 {
@@ -160,34 +164,31 @@ static ge::graphStatus GetShapesAndAttrs(gert::InferShapeContext* context, const
                                          gert::Shape*& expandedExpertIdxShape, int64_t& activeNum)
 {
     // 获取输入shape
-    xShape = context->GetInputShape(0);
+    xShape = context->GetInputShape(INDEX_INPUT_X);
     OP_CHECK_IF(xShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "x"), return ge::GRAPH_FAILED);
-    rowIdxShape = context->GetInputShape(1);
+    rowIdxShape = context->GetInputShape(INDEX_INPUT_ROW_IDX);
     OP_CHECK_IF(rowIdxShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "row_idx"),
                 return ge::GRAPH_FAILED);
-    expertIdxShape = context->GetInputShape(2);
+    expertIdxShape = context->GetInputShape(INDEX_INPUT_EXPERT_IDX);
     OP_CHECK_IF(expertIdxShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "expert_idx"),
                 return ge::GRAPH_FAILED);
-    expandedXShape = context->GetOutputShape(0);
+    expandedXShape = context->GetOutputShape(EXPENDED_X_IDX);
     OP_CHECK_IF(
         expandedXShape == nullptr,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context->GetNodeName(), "expandedXShape",
-            "Required expandedXShape metadata is null; context->GetOutputShape(0) must provide a valid object."),
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "expandedXShape",
+                                                 "Output shape of expanded_x is null, framework contract failure."),
         return ge::GRAPH_FAILED);
-    expandedRowIdx = context->GetOutputShape(1);
-    OP_CHECK_IF(
-        expandedRowIdx == nullptr,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context->GetNodeName(), "expandedRowIdx",
-            "Required expandedRowIdx metadata is null; context->GetOutputShape(1) must provide a valid object."),
-        return ge::GRAPH_FAILED);
-    expandedExpertIdxShape = context->GetOutputShape(2);
+    expandedRowIdx = context->GetOutputShape(EXPENDED_ROW_IDX);
+    OP_CHECK_IF(expandedRowIdx == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "expandedRowIdx",
+                    "Output shape of expanded_row_idx is null, framework contract failure."),
+                return ge::GRAPH_FAILED);
+    expandedExpertIdxShape = context->GetOutputShape(EXPENDED_EXPERT_IDX);
     OP_CHECK_IF(expandedExpertIdxShape == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     context->GetNodeName(), "expandedExpertIdxShape",
-                    "Required expandedExpertIdxShape metadata is null; context->GetOutputShape(2) must "
-                    "provide a valid object."),
+                    "Output shape of expanded_expert_idx is null, framework contract failure."),
                 return ge::GRAPH_FAILED);
     // 获取attr
     auto attrs = context->GetAttrs();
@@ -196,7 +197,7 @@ static ge::graphStatus GetShapesAndAttrs(gert::InferShapeContext* context, const
                     context->GetNodeName(), "attrs",
                     "Required attrs metadata is null; context->GetAttrs() must provide a valid object."),
                 return ge::GRAPH_FAILED);
-    const int64_t* activeNumPtr = attrs->GetAttrPointer<int64_t>(0);
+    const int64_t* activeNumPtr = attrs->GetAttrPointer<int64_t>(ATTR_ACTIVE_ROWS);
     OP_CHECK_IF(activeNumPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "active_num"),
                 return ge::GRAPH_FAILED);
     activeNum = *activeNumPtr;
