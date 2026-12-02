@@ -860,6 +860,7 @@ __aicore__ inline void FlashAttentionScoreBn2gs1s2B<FA_BN2GS1S2B_FUNCTION_PARAMS
                         AscendC::WaitFlag<HardEvent::V_MTE2>(eventIdPseDropVToMte2A);
                     }
                 }
+                AscendC::PipeBarrier<PIPE_V>();
                 if (this->pseInfo.pseEndogenous) {
                     LocalTensor<half> pseUb = this->maskTBufPong.template Get<half>();
                     PseSlopeCopyIn<T, hasPse>(stage1PingTensor, pseUb, this->pseSlope, this->pseAlibiGm, this->pseInfo);
