@@ -296,7 +296,21 @@ aclnnStatus aclnnApplyRotaryPosEmbGrad(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>传入的输入输出数据类型和格式不在支持的范围内、shape不满足校验条件、维度不在支持的范围内、queryOptional与keyOptional未同时传入或同时不传、或rotaryMode/layout不符合支持的值。</td>
+      <td>传入的输入输出数据类型和格式不在支持的范围内。</td>
+    </tr>
+    <tr>
+      <td rowspan="4">ACLNN_ERR_INNER_TILING_ERROR</td>
+      <td rowspan="4">561002</td>
+      <td>传入的参数shape、维度不满足约束说明章节中的条件。</td>
+    </tr>
+    <tr>
+      <td>传入的queryOptional与keyOptional未同时传入或同时不传。</td>
+    </tr>
+    <tr>
+      <td>传入的rotaryMode或layout不符合支持的值。</td>
+    </tr>
+    <tr>
+      <td>传入的D轴超出UB容量限制，导致tiling执行失败。</td>
     </tr>
   </tbody>
   </table>
