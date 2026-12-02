@@ -99,7 +99,7 @@ private:
     bool ParamsCheck();
     ValidSocVersion ProcessSocVersion();
     bool BuildMetadata();
-    int64_t CalcTotalSize() const;
+    bool CalcTotalSize(int64_t& total) const;
 
     Tensor* cuSeqLensQuery_ = nullptr;
     Tensor* cuSeqLensKey_ = nullptr;
