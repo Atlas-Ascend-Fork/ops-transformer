@@ -184,7 +184,7 @@ aclnnStatus aclnnChunkKdaFwd(
   | chunkIndicesOptional (aclIntArray*) | Optional input | Chunk indices flattened by `(seq_id, chunk_id)`. | nullptr can be passed in. If passed in, `cuSeqlensOptional` must be passed in at the same time, and every chunk must be included in the sequence-major canonical order. | INT64 | - | [2×NC] | - |
   | layout | Input | Input layout. | Supports `BSND`, `BNSD`, `TND`, and `NTD`, which are case-sensitive. This parameter describes only the layout of `q`, `k`, `v`, `g`, and `beta`. | STRING | - | - | - |
   | scale | Input | Query scaling coefficient. | Usually takes $K^{-0.5}$. | DOUBLE | - | - | - |
-  | chunkSize | Input | Chunk size. | Only supports 64 and 128. | INT64 | - | - | - |
+  | chunkSize | Input | Chunk size. | Only supports 64. | INT64 | - | - | - |
   | safeGate | Input | Whether to use a bounded gate. | Takes the value true or false. | BOOL | - | - | - |
   | lowerBound | Input | Lower bound of the bounded gate. | When `safeGate=true` and `useGateInKernel=true`, the value range is [-5,0). | DOUBLE | - | - | - |
   | useGateInKernel | Input | Whether to compute the activated gate from the raw gate inside the operator. | Takes the value true or false. | BOOL | - | - | - |
@@ -239,8 +239,8 @@ aclnnStatus aclnnChunkKdaFwd(
 - Dimension Constraints:
   - B, S, T, H, HV, K, and V must all be greater than 0. Null tensors are not supported.
   - H and HV must satisfy $0<H\le HV\le128$ and $HV\bmod H=0$.
-  - The value range of K and V is [16,256], and K and V must be multiples of 16.
-  - `chunkSize` only supports 64 and 128.
+  - K and V must both be 64 or both be 128; mixed dimensions and other values are not supported.
+  - `chunkSize` only supports 64.
   - The four-dimensional variable-length input requires B=1.
   - Variable-length inputs support a maximum of 1024 logical sequences.
 - Parameter combination constraints:

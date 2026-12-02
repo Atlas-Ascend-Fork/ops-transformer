@@ -18,6 +18,7 @@ using namespace op;
 
 namespace l0op {
 OP_TYPE_REGISTER(ChunkKdaFwd);
+OP_TYPE_REGISTER(ChunkKdaFwdStage);
 
 KdaCoreOutputs KdaChunkForward(const aclTensor* q, const aclTensor* k, const aclTensor* v, const aclTensor* g,
                                const aclTensor* beta, const aclTensor* aLogOptional, const aclTensor* dtBiasOptional,
@@ -27,17 +28,18 @@ KdaCoreOutputs KdaChunkForward(const aclTensor* q, const aclTensor* k, const acl
                                const aclTensor* attnOut, const aclTensor* finalStateOut, const aclTensor* gkOut,
                                const aclTensor* aqkOut, const aclTensor* akkOut, const aclTensor* wOut,
                                const aclTensor* uOut, const aclTensor* qgOut, const aclTensor* kgOut,
-                               const aclTensor* vNewOut, const aclTensor* hOut, aclOpExecutor* executor)
+                               const aclTensor* vNewOut, const aclTensor* hOut, const aclTensor* qgScaledOut,
+                               const aclTensor* uSeedOut, int64_t stage, aclOpExecutor* executor)
 {
     L0_DFX(KdaChunkForward, q, k, v, g, beta, aLogOptional, dtBiasOptional, initialStateOptional, cuSeqlensOptional,
            chunkIndicesOptional, scale, chunkSize, safeGate, inputSequenceMajor, useGateInKernel, lowerBound, attnOut,
-           finalStateOut, gkOut, aqkOut, akkOut, wOut, uOut, qgOut, kgOut, vNewOut, hOut);
+           finalStateOut, gkOut, aqkOut, akkOut, wOut, uOut, qgOut, kgOut, vNewOut, hOut, qgScaledOut, uSeedOut, stage);
 
     const aclTensor* actualCuSeqlens = nullptr;
     if (cuSeqlensOptional != nullptr) {
         actualCuSeqlens = executor->ConvertToTensor(cuSeqlensOptional, DataType::DT_INT64);
         if (actualCuSeqlens == nullptr) {
-            OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "failed to convert cuSeqlens metadata to tensor.");
+            OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "failed to convert sequence metadata to tensor.");
             return {};
         }
         const_cast<aclTensor*>(actualCuSeqlens)->SetStorageFormat(Format::FORMAT_ND);
@@ -57,15 +59,26 @@ KdaCoreOutputs KdaChunkForward(const aclTensor* q, const aclTensor* k, const acl
         const_cast<aclTensor*>(actualChunkIndices)->SetOriginalFormat(Format::FORMAT_ND);
     }
 
-    auto ret = ADD_TO_LAUNCHER_LIST_AICORE(
-        ChunkKdaFwd,
-        OP_INPUT(q, k, v, g, beta, aLogOptional, dtBiasOptional, initialStateOptional, actualCuSeqlens,
-                 actualChunkIndices),
-        OP_OUTPUT(attnOut, finalStateOut, gkOut, aqkOut, akkOut, wOut, uOut, qgOut, kgOut, vNewOut, hOut),
-        OP_ATTR(inputSequenceMajor ? "BSND" : "BNSD", scale, chunkSize, safeGate, static_cast<float>(lowerBound),
-                useGateInKernel, false));
+    aclnnStatus ret;
+    if (stage < 0) {
+        ret = ADD_TO_LAUNCHER_LIST_AICORE(
+            ChunkKdaFwd,
+            OP_INPUT(q, k, v, g, beta, aLogOptional, dtBiasOptional, initialStateOptional, actualCuSeqlens,
+                     actualChunkIndices),
+            OP_OUTPUT(attnOut, finalStateOut, gkOut, aqkOut, akkOut, wOut, uOut, qgOut, kgOut, vNewOut, hOut),
+            OP_ATTR(inputSequenceMajor ? "BSND" : "BNSD", scale, chunkSize, safeGate, static_cast<float>(lowerBound),
+                    useGateInKernel, false));
+    } else {
+        ret = ADD_TO_LAUNCHER_LIST_AICORE(ChunkKdaFwdStage,
+                                          OP_INPUT(q, k, v, g, beta, aLogOptional, dtBiasOptional, initialStateOptional,
+                                                   actualCuSeqlens, actualChunkIndices),
+                                          OP_OUTPUT(attnOut, finalStateOut, gkOut, aqkOut, akkOut, wOut, uOut, qgOut,
+                                                    kgOut, vNewOut, hOut, qgScaledOut, uSeedOut),
+                                          OP_ATTR(inputSequenceMajor ? "BSND" : "BNSD", scale, chunkSize, safeGate,
+                                                  static_cast<float>(lowerBound), useGateInKernel, false, stage));
+    }
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE_WITHOUT_REPORT(ret, "ADD_TO_LAUNCHER_LIST_AICORE ChunkKdaFwd failed, ret=%d.", ret);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_PARAM_INVALID, "Failed to enqueue ChunkKdaFwd stage %ld.", stage);
         return {};
     }
     return {attnOut, finalStateOut, gkOut, aqkOut, akkOut, wOut, uOut, qgOut, kgOut, vNewOut, hOut};

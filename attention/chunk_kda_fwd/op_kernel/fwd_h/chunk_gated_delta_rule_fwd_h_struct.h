@@ -8,12 +8,25 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef CHUNK_KDA_FWD_H_RUNTIME_TILING_H
-#define CHUNK_KDA_FWD_H_RUNTIME_TILING_H
+/*!
+ * \file chunk_gated_delta_rule_fwd_h_struct.h
+ * \brief Plain tiling data struct for chunk_gated_delta_rule_fwd_h.
+ *
+ * The aclnn/ascendc framework auto-generates a kernel-side tiling struct named
+ * ChunkGatedDeltaRuleFwdHTilingData (global scope) from the BEGIN_TILING_DATA_DEF
+ * macro in chunk_gated_delta_rule_fwd_h_tiling.h. The fast kernel launch extension
+ * compiles the kernel standalone (without that auto-generated header), so it provides
+ * the same plain struct here. The field order/types mirror the macro definition so the
+ * kernel/scheduler can read it the same way, and so the struct can be passed by value
+ * to the kernel via the <<<>>> launch (its address is a valid GM_ADDR on Atlas A2).
+ */
+
+#ifndef CHUNK_GATED_DELTA_RULE_FWD_H_STRUCT_H
+#define CHUNK_GATED_DELTA_RULE_FWD_H_STRUCT_H
 
 #include <cstdint>
 
-struct ChunkKdaFwdHRuntimeTiling {
+struct ChunkGatedDeltaRuleFwdHTilingData {
     int64_t batch;
     int64_t seqlen;
     int64_t kNumHead;
@@ -39,4 +52,4 @@ struct ChunkKdaFwdHRuntimeTiling {
     int64_t numChunksWorkspaceOffset;
 };
 
-#endif // CHUNK_KDA_FWD_H_RUNTIME_TILING_H
+#endif // CHUNK_GATED_DELTA_RULE_FWD_H_STRUCT_H

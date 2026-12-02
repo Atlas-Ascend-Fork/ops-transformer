@@ -1457,7 +1457,7 @@ def _public_kwargs(inputs: _PreparedInputs, spec: dict) -> dict:
 
 
 def _run_positive_npu(inputs: _PreparedInputs, spec: dict):
-    from fla_npu.ops.ascendc import chunk_kda_fwd
+    from cann_ops_transformer.ops import chunk_kda_fwd
 
     args = (
         inputs.q,
@@ -1466,9 +1466,10 @@ def _run_positive_npu(inputs: _PreparedInputs, spec: dict):
         inputs.g,
         inputs.beta,
         float(spec["scale"]),
-        int(spec["chunk_size"]),
     )
-    return chunk_kda_fwd(*args, **_public_kwargs(inputs, spec))
+    return chunk_kda_fwd(
+        *args, chunk_size=int(spec["chunk_size"]), **_public_kwargs(inputs, spec)
+    )
 
 
 @register("executor_chunk_kda_fwd")

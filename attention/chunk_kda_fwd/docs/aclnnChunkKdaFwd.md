@@ -182,7 +182,7 @@ aclnnStatus aclnnChunkKdaFwd(
   | chunkIndicesOptional（aclIntArray*） | 可选输入 | 按`(seq_id, chunk_id)`展平的chunk索引。 | 可以传入nullptr。传入时必须同时传入`cuSeqlensOptional`，并按sequence-major canonical顺序包含每个chunk。 | INT64 | - | [2×NC] | - |
   | layout | 输入 | 输入布局。 | 支持`BSND`、`BNSD`、`TND`、`NTD`，区分大小写。该参数只描述`q`、`k`、`v`、`g`和`beta`的布局。 | STRING | - | - | - |
   | scale | 输入 | Query缩放系数。 | 通常取$K^{-0.5}$。 | DOUBLE | - | - | - |
-  | chunkSize | 输入 | chunk大小。 | 仅支持64、128。 | INT64 | - | - | - |
+  | chunkSize | 输入 | chunk大小。 | 仅支持64。 | INT64 | - | - | - |
   | safeGate | 输入 | 是否使用有界gate。 | 取值为true或false。 | BOOL | - | - | - |
   | lowerBound | 输入 | 有界gate下界。 | `safeGate=true`且`useGateInKernel=true`时，取值范围为[-5,0)。 | DOUBLE | - | - | - |
   | useGateInKernel | 输入 | 是否在算子内由raw gate计算激活后的gate。 | 取值为true或false。 | BOOL | - | - | - |
@@ -237,8 +237,8 @@ aclnnStatus aclnnChunkKdaFwd(
 - 维度约束：
   - B、S、T、H、HV、K和V均必须大于0，不支持空Tensor。
   - H和HV必须满足$0<H\le HV\le128$且$HV\bmod H=0$。
-  - K和V的取值范围为[16,256]，且必须为16的倍数。
-  - `chunkSize`仅支持64、128。
+  - K和V必须同时为64或同时为128，不支持混合维度及其他取值。
+  - `chunkSize`仅支持64。
   - 四维变长输入要求B=1。
   - 变长输入最多支持1024条逻辑序列。
 - 参数组合约束：

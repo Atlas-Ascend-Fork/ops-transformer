@@ -21,7 +21,7 @@ using namespace std;
 
 #define INFER_SHAPE(KERNEL_NAME, op_args...) ACLNN_SUCCESS
 
-#define ADD_TO_LAUNCHER_LIST_AICORE(KERNEL_NAME, op_args...) chunk_kda_ut::ConsumeLauncherStatus()
+#define ADD_TO_LAUNCHER_LIST_AICORE(KERNEL_NAME, op_args...) chunk_kda_ut::ConsumeLauncherStatus(#KERNEL_NAME)
 
 #define ADD_TO_LAUNCHER_LIST_DSA(KERNEL_NAME, op_args...) \
     do { \

@@ -1,5 +1,10 @@
 # ChunkKdaFwd
 
+支持 `K=V=64` 或 `K=V=128`，`chunk_size=64`。
+ACLNN 两段式签名、Python 参数和 12 项返回约定保持不变；原先其他 K/V 或 `chunk_size=128` 的调用现在返回参数错误。
+
+本仓许可证见 [LICENSE](../../LICENSE)。
+
 ## 产品支持情况
 
 | 产品 | 是否支持 |
@@ -143,7 +148,7 @@
 | h | 可选输出 | 公开chunk状态。rank-4输入为(B, NC, HV, K, V)，rank-3输入为(NC, HV, K, V)；`state_v_first=true`时交换末两维。 | FLOAT16、BFLOAT16 | ND |
 | layout | 可选属性 | 输入布局。支持`BSND`、`BNSD`、`TND`、`NTD`，默认值为`BSND`。该属性只描述输入布局。 | STRING | - |
 | scale | 必选属性 | Query缩放系数。通常取$K^{-0.5}$。 | FLOAT | - |
-| chunk_size | 必选属性 | chunk大小。支持64、128，默认值为64。 | INT | - |
+| chunk_size | 必选属性 | chunk大小。仅支持64，默认值为64。 | INT | - |
 | safe_gate | 必选属性 | 是否使用有界gate。默认值为false。 | BOOL | - |
 | lower_bound | 可选属性 | 有界gate下界。`safe_gate=true`且`use_gate_in_kernel=true`时取值范围为[-5, 0)，默认值为-5.0。 | FLOAT | - |
 | use_gate_in_kernel | 必选属性 | 是否在kernel内由raw gate计算激活。默认值为false。 | BOOL | - |
@@ -152,8 +157,8 @@
 ## 约束说明
 
 - H和HV必须为正整数，且满足HV≥H、HV≤128、HV % H=0。
-- K和V取值范围为[16, 256]，且必须为16的倍数。
-- `chunk_size`仅支持64和128。
+- K和V必须同时为64或同时为128，不支持混合维度及其他取值。
+- `chunk_size`仅支持64。
 - `q`、`k`、`v`的数据类型必须相同。
 - `use_gate_in_kernel=true`时，`a_log`必须传入；`dt_bias`可以不传入。
 - `safe_gate=true`且`use_gate_in_kernel=true`时，`lower_bound`取值范围为[-5, 0)。
