@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,8 @@ struct Para {
     int64_t maskMode = 0;
     TD attnMask = TD_DEFAULT;
     uint64_t coreNum = CORE_NUM;
+    int64_t winLeft = -1;
+    int64_t winRight = -1;
 };
 
 gert::TilingContextPara MakePara(const Para& p)
@@ -64,10 +67,10 @@ gert::TilingContextPara MakePara(const Para& p)
     std::vector<gert::TilingContextPara::OpAttr> attrs = {
         {"softmax_scale", AnyValue::CreateFrom<float>(0.125F)},
         {"mask_mode", AnyValue::CreateFrom<int64_t>(p.maskMode)},
-        {"win_left", AnyValue::CreateFrom<int64_t>(-1)},
-        {"win_right", AnyValue::CreateFrom<int64_t>(-1)},
-        {"max_seqlen_q", AnyValue::CreateFrom<int64_t>(-1)},
-        {"max_seqlen_kv", AnyValue::CreateFrom<int64_t>(-1)},
+        {"win_left", AnyValue::CreateFrom<int64_t>(p.winLeft)},
+        {"win_right", AnyValue::CreateFrom<int64_t>(p.winRight)},
+        {"max_seqlen_q", AnyValue::CreateFrom<int64_t>(128)},
+        {"max_seqlen_kv", AnyValue::CreateFrom<int64_t>(256)},
         {"layout_q", AnyValue::CreateFrom<std::string>(p.layoutQ)},
         {"layout_kv", AnyValue::CreateFrom<std::string>(p.layoutKv)},
         {"layout_out", AnyValue::CreateFrom<std::string>(p.layoutOut)},
@@ -105,6 +108,26 @@ TEST(FlashAttnErrorCodeTest, BaselineSucceedsWithoutError)
     (void)ErrorManager::GetInstance().GetRawErrorMessages();
     ExecuteTestCase(MakePara(Para()), ge::GRAPH_SUCCESS, UINT64_MAX, "", {}, 0, true);
     EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
+}
+
+TEST(FlashAttnErrorCodeTest, ValidatesBandWindowInt32UpperBound)
+{
+    constexpr int64_t maxWindow = std::numeric_limits<int32_t>::max();
+    Para p;
+    p.maskMode = 4;
+    p.attnMask = TD(gert::StorageShape({2048, 2048}, {2048, 2048}), ge::DT_INT8, ge::FORMAT_ND);
+    p.winLeft = maxWindow;
+    p.winRight = maxWindow;
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+    ExecuteTestCase(MakePara(p), ge::GRAPH_SUCCESS, UINT64_MAX, "", {}, 0, true);
+    EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
+
+    p.winLeft = maxWindow + 1;
+    RunAndExpect(p, "EZ0024", "win_left");
+
+    p.winLeft = maxWindow;
+    p.winRight = maxWindow + 1;
+    RunAndExpect(p, "EZ0024", "win_right");
 }
 
 // 用户可构造: 某维长度为 0 -> EZ0015 (flash_attn_tiling_info_parser.cpp GetEmptyTensorFlag)

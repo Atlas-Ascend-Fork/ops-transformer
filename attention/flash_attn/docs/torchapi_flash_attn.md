@@ -166,8 +166,8 @@ cann_ops_transformer.flash_attn(
 | seqused_q | Tensor | 可选 | 指定每batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,)|
 | seqused_kv | Tensor | 可选 | 指定每batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,)|
 | batch_size | int | 可选 | batch大小。若未传入，则从cu_seqlens_q或seqused_q推导。默认值为None | int32 | - | - |
-| max_seqlen_q | int | 可选 | 指定查询q序列的长度上限，追求最优性能时需传入 | int32 | - | - |
-| max_seqlen_kv | int | 可选 | 指定键k和值v序列的长度上限，追求最优性能时需传入 | int32 | - | - |
+| max_seqlen_q | int | 可选 | 指定查询q序列的长度上限，追求最优性能时需传入。当layout_q不为TND时，若未传cu_seqlens_q和seqused_q，此参数必须传入且等于Q的物理S维长度。 | int32 | - | - |
+| max_seqlen_kv | int | 可选 | 指定键k和值v序列的长度上限，追求最优性能时需传入。当layout_kv不为TND时，若未传cu_seqlens_kv和seqused_kv，此参数必须传入且等于KV的物理S维长度。 | int32 | - | - |
 | mask_mode | int | 可选 | 掩码模式 | int32 | - | - |
 | win_left | int | 可选 | window左界限 | int32 | - | - |
 | win_right | int | 可选 | window右界限 | int32 | - | - |
@@ -202,8 +202,8 @@ cann_ops_transformer.flash_attn(
 | attn_mask | Tensor | 可选 | 掩码矩阵 | int8 | ND | (2048, 2048)|
 | win_left | int | 可选 | window左界限 | int32 | - | - |
 | win_right | int | 可选 | window右界限 | int32 | - | - |
-| max_seqlen_q | int | 可选 | 指定查询q序列的长度上限，追求最优性能时需传入 | int32 | - | - |
-| max_seqlen_kv | int | 可选 | 指定键k和值v序列的长度上限，追求最优性能时需传入 | int32 | - | - |
+| max_seqlen_q | int | 可选 | 指定查询q序列的长度上限，追求最优性能时需传入。当layout_q不为TND时，若未传cu_seqlens_q和seqused_q，此参数必须传入且等于Q的物理S维长度。 | int32 | - | - |
+| max_seqlen_kv | int | 可选 | 指定键k和值v序列的长度上限，追求最优性能时需传入。当layout_kv不为TND时，若未传cu_seqlens_kv和seqused_kv，此参数必须传入且等于KV的物理S维长度。 | int32 | - | - |
 | layout_q | string | 可选 | 定义输入q张量的布局格式 | string | - | - |
 | layout_kv | string | 可选 | 定义输入k和v张量的布局格式 | string | - | - |
 | layout_out | string | 可选 | 定义输出张量的布局格式 | string | - | - |
@@ -564,7 +564,7 @@ mask_mode参数解释：
                 <ul>
                     <li>data_type支持INT</li>
                     <li>不传或者传入-1，代表该值为正无穷</li>
-                    <li>值需要 >= -1</li>
+                    <li>取值范围为[-1, 2147483647]</li>
                 </ul>
             </td>
         </tr>

@@ -253,12 +253,23 @@ ge::graphStatus ActualSeqLenChecker::CheckFeature(const FaTilingInfo& faInfo)
 
 ge::graphStatus ActualSeqLenChecker::CheckMultiPara(const FaTilingInfo& faInfo)
 {
-    auto& cuSeqlensQTensor = faInfo.opParamInfo.cuSeqlensQ.tensor;
-    if (cuSeqlensQTensor != nullptr && faInfo.qLayout == FaLayout::TND) {
+    const auto& inputs = faInfo.opParamInfo;
+    if (inputs.cuSeqlensQ.tensor == nullptr && inputs.sequsedQ.tensor == nullptr && faInfo.maxSeqQ != faInfo.s1Size) {
+        const std::string reason = "When cu_seqlens_q and seqused_q are absent, max_seqlen_q must equal "
+                                   "the physical sequence length " +
+                                   std::to_string(faInfo.s1Size);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(faInfo.opName, "max_seqlen_q", std::to_string(faInfo.maxSeqQ).c_str(),
+                                              reason.c_str());
+        return ge::GRAPH_FAILED;
     }
-
-    auto& cuSeqlensKvTensor = faInfo.opParamInfo.cuSeqlensKv.tensor;
-    if (cuSeqlensKvTensor != nullptr && faInfo.kvLayout == FaLayout::TND) {
+    if (inputs.cuSeqlensKv.tensor == nullptr && inputs.sequsedKv.tensor == nullptr &&
+        faInfo.maxSeqKv != faInfo.s2Size) {
+        const std::string reason = "When cu_seqlens_kv and seqused_kv are absent, max_seqlen_kv must equal "
+                                   "the physical sequence length " +
+                                   std::to_string(faInfo.s2Size);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(faInfo.opName, "max_seqlen_kv", std::to_string(faInfo.maxSeqKv).c_str(),
+                                              reason.c_str());
+        return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
 }

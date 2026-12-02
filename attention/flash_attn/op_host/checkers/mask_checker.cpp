@@ -81,12 +81,14 @@ ge::graphStatus MaskChecker::CheckSingleParaAttnMask(const FaTilingInfo& faInfo)
 
 ge::graphStatus MaskChecker::CheckSingleParaWindowParams(const FaTilingInfo& faInfo)
 {
-    OP_CHECK_IF(faInfo.winLeft < -1,
-                OP_LOGE_FOR_INVALID_VALUE(faInfo.opName, "win_left", std::to_string(faInfo.winLeft).c_str(), ">= -1"),
+    OP_CHECK_IF(faInfo.winLeft < -1 || faInfo.winLeft > MASK_MODE_INT_MAX,
+                OP_LOGE_FOR_INVALID_VALUE(faInfo.opName, "win_left", std::to_string(faInfo.winLeft).c_str(),
+                                          "[-1, 2147483647]"),
                 return ge::GRAPH_FAILED);
 
-    OP_CHECK_IF(faInfo.winRight < -1,
-                OP_LOGE_FOR_INVALID_VALUE(faInfo.opName, "win_right", std::to_string(faInfo.winRight).c_str(), ">= -1"),
+    OP_CHECK_IF(faInfo.winRight < -1 || faInfo.winRight > MASK_MODE_INT_MAX,
+                OP_LOGE_FOR_INVALID_VALUE(faInfo.opName, "win_right", std::to_string(faInfo.winRight).c_str(),
+                                          "[-1, 2147483647]"),
                 return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
