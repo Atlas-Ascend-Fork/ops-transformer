@@ -12,6 +12,7 @@
 #define ALLTO_ALLV_QUANT_GROUPED_MAT_MUL_API_UT_PARAM_V2_H
 
 #include <sstream>
+#include <memory>
 #include "op_api_csv_case_loader.h"
 
 namespace AlltoAllvQuantGroupedMatMulV2UT {
@@ -64,21 +65,27 @@ struct AlltoAllvQuantGroupedMatMulV2ApiUtParam {
         this->mmYOptional = GetTensorACL(csvMap, "mmy_shape", "mmy_dtype", "mmy_format");
         this->permuteOutOptional = GetTensorACL(csvMap, "permuteout_shape", "permuteout_dtype", "permuteout_format");
         this->gmmXQuantMode = stoll(ReadMap(csvMap, "gmmx_quant_mode"));
-        this->gmmWeightQuantMode = stoll(ReadMap(csvMap, "gmmx_quant_mode"));
+        this->gmmWeightQuantMode = stoll(ReadMap(csvMap, "gmm_weight_quant_mode"));
         this->mmXQuantMode = stoll(ReadMap(csvMap, "mmx_quant_mode"));
-        this->mmWeightQuantMode = stoll(ReadMap(csvMap, "gmmx_quant_mode"));
+        this->mmWeightQuantMode = stoll(ReadMap(csvMap, "mm_weight_quant_mode"));
         this->transGmmWeight = stol(ReadMap(csvMap, "trans_gmm_weight"));
         this->transMmWeight = stol(ReadMap(csvMap, "trans_mm_weight"));
         this->permuteOutFlag = stol(ReadMap(csvMap, "permuteout_flag"));
         auto sendCountsShape = GetShapeArr(ReadMap(csvMap, "send_counts"));
         std::vector<int64_t> sendCountsList(sendCountsShape[0], sendCountsShape[1]);
-        this->sendCounts = aclCreateIntArray(sendCountsList.data(), sendCountsList.size());
+        std::unique_ptr<aclIntArray, void (*)(aclIntArray*)> sendCountsGuard(
+            aclCreateIntArray(sendCountsList.data(), sendCountsList.size()),
+            [](aclIntArray* p) { aclDestroyIntArray(p); });
         auto recvCountsShape = GetShapeArr(ReadMap(csvMap, "recv_counts"));
         std::vector<int64_t> recvCountsList(recvCountsShape[0], recvCountsShape[1]);
-        this->recvCounts = aclCreateIntArray(recvCountsList.data(), recvCountsList.size());
+        std::unique_ptr<aclIntArray, void (*)(aclIntArray*)> recvCountsGuard(
+            aclCreateIntArray(recvCountsList.data(), recvCountsList.size()),
+            [](aclIntArray* p) { aclDestroyIntArray(p); });
         this->commMode = ReadMap(csvMap, "comm_mode", "");
         this->soc = GetCaseSocVersion(csvMap, "soc");
         this->expectResult = GetAclnnRet(csvMap, "expect_result");
+        this->sendCounts = sendCountsGuard.release();
+        this->recvCounts = recvCountsGuard.release();
     }
 };
 

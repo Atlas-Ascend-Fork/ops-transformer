@@ -104,12 +104,41 @@ static bool CheckNotNull(const aclTensor* gmmX, const aclTensor* gmmWeight, cons
 }
 
 // 检查quantMode取值为1或6
-static bool CheckQuantModeValid(int64_t gmmXQuantMode)
+static bool CheckQuantModeValid(int64_t quantMode, const char* quantModeName)
 {
-    if ((gmmXQuantMode != static_cast<int64_t>(QuantModeType::PERTENSOR_QUANT)) &&
-        (gmmXQuantMode != static_cast<int64_t>(QuantModeType::MX_QUANT))) {
-        OP_LOGE_FOR_INVALID_VALUE("aclnnAlltoAllvQuantGroupedMatMulV2", "gmmXQuantMode",
-                                  std::to_string(gmmXQuantMode).c_str(), "1 or 6");
+    if ((quantMode != static_cast<int64_t>(QuantModeType::PERTENSOR_QUANT)) &&
+        (quantMode != static_cast<int64_t>(QuantModeType::MX_QUANT))) {
+        OP_LOGE_FOR_INVALID_VALUE("aclnnAlltoAllvQuantGroupedMatMulV2", quantModeName,
+                                  std::to_string(quantMode).c_str(), "1 or 6");
+        return false;
+    }
+    return true;
+}
+
+// 检查必选输入输出维度，空 shape（0 维张量）返回 PARAM_INVALID
+static bool CheckInputShapeValid(const aclTensor* gmmX, const aclTensor* gmmY, const aclTensor* gmmXScale,
+                                 const aclTensor* gmmWeightScale)
+{
+    if (gmmX->GetViewShape().GetDimNum() != TWO_DIMS) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("aclnnAlltoAllvQuantGroupedMatMulV2GetWorkspaceSize", "gmmX",
+                                                 (std::to_string(gmmX->GetViewShape().GetDimNum()) + "D").c_str(),
+                                                 "The shape of gmmX must be 2D.");
+        return false;
+    }
+    if (gmmY->GetViewShape().GetDimNum() != TWO_DIMS) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("aclnnAlltoAllvQuantGroupedMatMulV2GetWorkspaceSize", "gmmY",
+                                                 (std::to_string(gmmY->GetViewShape().GetDimNum()) + "D").c_str(),
+                                                 "The shape of gmmY must be 2D.");
+        return false;
+    }
+    if (gmmXScale->GetViewShape().GetDimNum() == 0) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("aclnnAlltoAllvQuantGroupedMatMulV2GetWorkspaceSize", "gmmXScale",
+                                                 "0D", "The shape of gmmXScale must not be empty.");
+        return false;
+    }
+    if (gmmWeightScale->GetViewShape().GetDimNum() == 0) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("aclnnAlltoAllvQuantGroupedMatMulV2GetWorkspaceSize", "gmmWeightScale",
+                                                 "0D", "The shape of gmmWeightScale must not be empty.");
         return false;
     }
     return true;
@@ -396,8 +425,15 @@ static aclnnStatus CheckParams(const aclTensor* gmmX, const aclTensor* gmmWeight
               ACLNN_ERR_PARAM_INVALID);
     // 检查参数是否为空
     CHECK_RET(CheckNotNull(gmmX, gmmWeight, gmmY, gmmXScale, gmmWeightScale), ACLNN_ERR_PARAM_NULLPTR);
+    // 检查必选输入输出维度（空 shape/0 维张量返回 PARAM_INVALID）
+    CHECK_RET(CheckInputShapeValid(gmmX, gmmY, gmmXScale, gmmWeightScale), ACLNN_ERR_PARAM_INVALID);
     // 检查quantMode取值
-    CHECK_RET(CheckQuantModeValid(gmmXQuantMode), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckQuantModeValid(gmmXQuantMode, "gmmXQuantMode"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckQuantModeValid(gmmWeightQuantMode, "gmmWeightQuantMode"), ACLNN_ERR_PARAM_INVALID);
+    if (mmXOptional != nullptr) {
+        CHECK_RET(CheckQuantModeValid(mmXQuantMode, "mmXQuantMode"), ACLNN_ERR_PARAM_INVALID);
+        CHECK_RET(CheckQuantModeValid(mmWeightQuantMode, "mmWeightQuantMode"), ACLNN_ERR_PARAM_INVALID);
+    }
     OP_LOGD("AlltoAllvQuantGroupedMatmul checkParams success");
     return ACLNN_SUCCESS;
 }
