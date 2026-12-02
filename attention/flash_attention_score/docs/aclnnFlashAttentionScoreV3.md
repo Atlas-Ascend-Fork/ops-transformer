@@ -485,6 +485,10 @@ aclnnStatus aclnnFlashAttentionScoreV3(
 - 确定性计算：
   - aclnnFlashAttentionScoreV3默认确定性实现。
 - 该接口与PyTorch配合使用时，需要保证CANN相关包与PyTorch相关包的版本匹配。
+  <!-- npu="950" id8 -->
+- 对于<term>Ascend 950PR&950DT系列产品</term>，`flash_attention_score` 的输入规格以所调用接口文档中的参数要求和约束为准。调用方需自行确保输入满足这些要求和约束。超出文档规格的输入即使未触发报错，也可能导致未定义行为。
+- 新业务的非量化 GQA 场景推荐使用 [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_attn/docs/torchapi_flash_attn.md)，具体适用范围及约束请参见该算子文档。
+  <!-- end id8 -->
 - 输入query、key、value的约束如下：
   - 数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Head-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。
   - B：Batch必须相等。

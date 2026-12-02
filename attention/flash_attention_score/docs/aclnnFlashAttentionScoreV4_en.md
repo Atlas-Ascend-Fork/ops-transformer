@@ -581,6 +581,12 @@ aclnnStatus aclnnFlashAttentionScoreV4(
 
 ## Constraints
 
+<!-- npu="950" id8 -->
+On Ascend 950PR and Ascend 950DT products, the supported input specifications for `flash_attention_score` are those documented for the interface you call. Callers must ensure that their inputs meet these requirements and constraints. Inputs outside the documented specifications may result in undefined behavior even if the call succeeds.
+
+For new applications, use [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_attn/docs/torchapi_flash_attn_en.md) for non-quantized GQA and [`flash_mla`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_mla/docs/torchapi_flash_mla_en.md) for non-quantized MLA. Before migrating, check that the inputs and features meet the scope and constraints of the corresponding interface.
+<!-- end id8 -->
+
 - Deterministic computation:
   - aclnnFlashAttentionScoreV4 defaults to a deterministic implementation.
 - The input query, key, and value

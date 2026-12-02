@@ -992,6 +992,12 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
 
 ## Constraints
 
+<!-- npu="950" id9 -->
+On Ascend 950PR and Ascend 950DT products, the supported input specifications for `aclnnFusedInferAttentionScoreV5` are those documented for this interface. Callers must ensure that their inputs meet these requirements and constraints. Inputs outside the documented specifications may result in undefined behavior even if the call succeeds.
+
+For new applications, use [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_attn/docs/torchapi_flash_attn_en.md) for non-quantized GQA and [`flash_mla`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_mla/docs/torchapi_flash_mla_en.md) for non-quantized MLA. Before migrating, check that the inputs and features meet the scope and constraints of the corresponding interface.
+<!-- end id9 -->
+
 ### Constraint Types
 
 The constraints of the FusedInferAttentionScore operator are divided into 4 tiers in ascending order of constraint complexity: single parameter constraint, existence constraint, consistency constraint, and cross-feature constraint. The constraints and examples of each tier are as follows:

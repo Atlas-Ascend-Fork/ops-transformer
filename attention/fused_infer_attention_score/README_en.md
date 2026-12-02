@@ -88,6 +88,10 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
+On Ascend 950PR and Ascend 950DT products, the supported input specifications for `aclnnFusedInferAttentionScoreV5` are those documented in the [V5 API reference](https://gitcode.com/cann/ops-transformer/blob/master/attention/fused_infer_attention_score/docs/aclnnFusedInferAttentionScoreV5_en.md). Callers must ensure that their inputs meet these requirements and constraints. Inputs outside the documented specifications may result in undefined behavior even if the call succeeds.
+
+For new applications, use [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_attn/docs/torchapi_flash_attn_en.md) for non-quantized GQA and [`flash_mla`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_mla/docs/torchapi_flash_mla_en.md) for non-quantized MLA. Before migrating, check that the inputs and features meet the scope and constraints of the corresponding interface.
+
 - When this API is used with PyTorch, ensure that the versions of the CANN-related packages match those of the PyTorch-related packages.
 
 - Handling of empty input parameters: The operator internally checks whether the parameter query is empty. If it is empty, the operator returns directly. If query is not an empty tensor but key and value are empty tensors (that is, S2 is 0), attentionOut is filled with all zeros. When attentionOut is an empty tensor, the AscendCLNN framework handles it. When other input parameters marked as "nullptr can be passed in" in the preceding parameter description are null pointers, they are not processed.

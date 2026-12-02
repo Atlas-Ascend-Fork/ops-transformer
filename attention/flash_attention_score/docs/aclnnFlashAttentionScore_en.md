@@ -408,6 +408,10 @@ aclnnStatus aclnnFlashAttentionScore(
 - Deterministic computation:
   - aclnnFlashAttentionScore defaults to a deterministic implementation.
 - When using this API with PyTorch, ensure that the versions of CANN-related packages and PyTorch-related packages are compatible.
+  <!-- npu="950" id7 -->
+- On Ascend 950PR and Ascend 950DT products, the supported input specifications for `flash_attention_score` are those documented for the interface you call. Callers must ensure that their inputs meet these requirements and constraints. Inputs outside the documented specifications may result in undefined behavior even if the call succeeds.
+- For new applications using non-quantized GQA, use [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_attn/docs/torchapi_flash_attn_en.md) when its documented scope and constraints support your use case.
+  <!-- end id7 -->
 - The constraints on the input query, key, and value are as follows:
   - The data layout supports interpretation from multiple dimensions, where B (Batch) indicates the batch size of input samples, S (Seq-Length) indicates the sequence length of input samples, H (Head-Size) indicates the hidden layer size, N (Head-Num) indicates the number of heads, and D (Head-Dim) indicates the minimum unit size of the hidden layer, satisfying D = H/N.
   - B: The batchsize must be equal.

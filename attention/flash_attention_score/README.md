@@ -370,6 +370,10 @@
 
 ## 约束说明
 
+对于<term>Ascend 950PR&950DT系列产品</term>，`flash_attention_score` 的输入规格以所调用接口文档中的参数要求和约束为准。调用方需自行确保输入满足这些要求和约束。超出文档规格的输入即使未触发报错，也可能导致未定义行为。
+
+新业务的非量化 GQA 场景推荐使用 [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_attn/docs/torchapi_flash_attn.md)，非量化 MLA 场景推荐使用 [`flash_mla`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_mla/docs/torchapi_flash_mla.md)。迁移前请确认输入及功能满足对应接口的适用范围和约束。
+
 - 输入query、key、value、realShiftOptional的数据类型必须一致。
 - 输入query、key、value的inputLayout必须一致。
 - 关于数据shape的约束，以inputLayout的BSND、BNSD为例（BSH、SBH下H=N\*D），其中：
