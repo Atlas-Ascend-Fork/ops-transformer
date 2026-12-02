@@ -168,8 +168,8 @@ cann_ops_transformer.flash_attn(
 | seqused_q | Tensor | Optional | Specifies the actual sequence length used in each batch, to truncate redundant computation | int32 | ND | (B,)
 | seqused_kv | Tensor | Optional | Specifies the actual sequence length used in each batch, to truncate redundant computation | int32 | ND | (B,)
 | batch_size | int | Optional | Batch size. If not passed in, it is derived from cu_seqlens_q or seqused_q. Default value is None | int32 | - | - |
-| max_seqlen_q | int | Optional | Specifies the upper limit of the query q sequence length, and should be passed when seeking optimal performance | int32 | - | - |
-| max_seqlen_kv | int | Optional | Specifies the upper limit of the key k and value v sequence lengths, and should be passed when seeking optimal performance | int32 | - | - |
+| max_seqlen_q | int | Optional | Specifies the upper limit of the query q sequence length, and should be passed when seeking optimal performance. With a non-TND layout_q, if both cu_seqlens_q and seqused_q are omitted, this value must be provided and must equal the physical Q sequence length. | int32 | - | - |
+| max_seqlen_kv | int | Optional | Specifies the upper limit of the key k and value v sequence lengths, and should be passed when seeking optimal performance. With a non-TND layout_kv, if both cu_seqlens_kv and seqused_kv are omitted, this value must be provided and must equal the physical KV sequence length. | int32 | - | - |
 | mask_mode | int | Optional | Mask mode | int32 | - | - |
 | win_left | int | Optional | Left boundary of window | int32 | - | - |
 | win_right | int | Optional | Right boundary of window | int32 | - | - |
@@ -204,8 +204,8 @@ cann_ops_transformer.flash_attn(
 | attn_mask | Tensor | Optional | Mask matrix. | int8 | ND | (2048, 2048)
 | win_left | int | Optional | Left boundary of the window. | int32 | - | - |
 | win_right | int | Optional | Right boundary of the window. | int32 | - | - |
-| max_seqlen_q | int | Optional | Specifies the upper limit of the q sequence length, and should be passed when seeking optimal performance. | int32 | - | - |
-| max_seqlen_kv | int | Optional | Specifies the upper limit of the k and v sequence lengths, and should be passed when seeking optimal performance. | int32 | - | - |
+| max_seqlen_q | int | Optional | Specifies the upper limit of the q sequence length, and should be passed when seeking optimal performance. With a non-TND layout_q, if both cu_seqlens_q and seqused_q are omitted, this value must be provided and must equal the physical Q sequence length. | int32 | - | - |
+| max_seqlen_kv | int | Optional | Specifies the upper limit of the k and v sequence lengths, and should be passed when seeking optimal performance. With a non-TND layout_kv, if both cu_seqlens_kv and seqused_kv are omitted, this value must be provided and must equal the physical KV sequence length. | int32 | - | - |
 | layout_q | string | Optional | Defines input q tensor layout format. | string | - | - |
 | layout_kv | string | Optional | Defines input k and v tensor layout format. | string | - | - |
 | layout_out | string | Optional | Defines output tensor layout format. | string | - | - |
@@ -544,7 +544,7 @@ mask_mode parameter description
             <td rowspan="2">                <ul>
                     <li>data_type supports INT.</li>
                     <li>If this value is not passed in or is set to -1, it indicates positive infinity.</li>
-                    <li>The value must be >= -1.</li>
+                    <li>The valid range is [-1, 2147483647].</li>
                 </ul>
             </td>
         </tr>
