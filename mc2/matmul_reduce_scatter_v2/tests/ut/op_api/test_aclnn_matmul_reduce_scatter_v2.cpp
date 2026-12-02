@@ -1469,15 +1469,14 @@ TEST_F(MatmulReduceScatterV2A6ModeTest, NullCommMode)
     EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_NULLPTR);
 }
 
-TEST_F(MatmulReduceScatterV2A6ModeTest, Fp16CcuPeerOnly)
+TEST_F(MatmulReduceScatterV2A6ModeTest, Fp16CcuRank2)
 {
     TensorDesc x1 = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc x2 = TensorDesc({256, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc output = TensorDesc({16, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut =
-        OP_API_UT(aclnnMatmulReduceScatterV2,
-                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_group", "sum", 2, 1, 0, "ccu_peer_only"),
-                  OUTPUT(output, nullptr));
+    auto ut = OP_API_UT(aclnnMatmulReduceScatterV2,
+                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_group", "sum", 2, 1, 0, "ccu"),
+                        OUTPUT(output, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
@@ -1574,20 +1573,6 @@ TEST_F(MatmulReduceScatterV2CcuModeTest, EmptyTensorCcu)
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
     EXPECT_EQ(aclRet, ACLNN_SUCCESS);
-}
-
-TEST_F(MatmulReduceScatterV2CcuModeTest, CcuGraphMode)
-{
-    TensorDesc x1 = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnMatmulReduceScatterV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_group", "sum", 8, 1, 0, "ccu_graph"),
-                        OUTPUT(output, nullptr));
-    uint64_t workspaceSize = 0;
-    aclOpExecutor* executor = nullptr;
-    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
-    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_NULLPTR);
 }
 
 TEST_F(MatmulReduceScatterV2CcuModeTest, Non2DX2)

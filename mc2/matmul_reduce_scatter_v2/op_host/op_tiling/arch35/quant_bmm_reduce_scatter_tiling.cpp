@@ -35,7 +35,6 @@ using namespace Mc2Tiling;
 namespace optiling {
 namespace {
 const gert::Shape defaultShape = gert::Shape();
-constexpr char ACLNN_CCU_PEER_ONLY_MODE[] = "ccu_peer_only";
 
 constexpr uint32_t DTYPE_ENUM_FLOAT = 0;
 constexpr uint32_t DTYPE_ENUM_FLOAT16 = 1;
@@ -78,7 +77,6 @@ constexpr uint32_t OUTPUT_TYPE_FLOAT = 2;
 constexpr uint32_t BLOCKSIZE_INDEX = 6;
 constexpr uint32_t GROUPSIZE_INDEX = 7;
 constexpr uint32_t TRANSPOSEB_INDEX = 3;
-constexpr uint32_t COMMMODE_INDEX = 10;
 // DataType
 constexpr std::initializer_list<ge::DataType> HIF8FP8FP4DTYPE_SUPPORT_LIST = {
     ge::DataType::DT_FLOAT8_E4M3FN, ge::DataType::DT_FLOAT8_E5M2,  ge::DataType::DT_HIFLOAT8,
@@ -594,12 +592,10 @@ ge::graphStatus QuantBmmReduceScatterTiling::SetMc2Hcomm()
         mc2CcTilingConfig.SetCommEngine(mc2tiling::A5_CCU_ENGINE);
         OP_LOGD(opName_, "[SetCommEngine] Set CommEngine to CCU for quant_bmm_reduce_scatter_tiling.");
     }
-    const auto commMode = context_->GetAttrs()->GetAttrPointer<char>(COMMMODE_INDEX);
     const uint8_t commEngine =
         (commMode_ == TPL_CCU_COMM_MODE) ? mc2tiling::A5_CCU_ENGINE : mc2tiling::A5_AICPU_TS_ENGINE;
-    const bool enablePeerOnly = std::strcmp(commMode, ACLNN_CCU_PEER_ONLY_MODE) == 0;
     // APACE 不使用 PeerOnly 优化，先剔除
-    isPeerOnly_ = enablePeerOnly && !usingApaceImpl_ && !isA2APath_ && commMode_ == TPL_CCU_COMM_MODE &&
+    isPeerOnly_ = !usingApaceImpl_ && !isA2APath_ && commMode_ == TPL_CCU_COMM_MODE &&
                   args_.rankDim == PEER_ONLY_RANK_SIZE && quantMode_ != mc2tiling::Mc2QuantMode::PERBLOCK_MODE &&
                   mc2tiling::Mc2TilingUtils::GetDebugMode() == 0;
     if (isPeerOnly_) {
