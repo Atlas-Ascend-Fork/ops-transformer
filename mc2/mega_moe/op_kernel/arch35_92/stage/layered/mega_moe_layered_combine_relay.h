@@ -443,8 +443,9 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::SendRelay
             const uint32_t tokenIdx = tokenIdsTensor.GetValue(index);
             const uint64_t txSlot = static_cast<uint64_t>(targetServer) * capacity + tokenIdx;
             const uint64_t rxSlot = static_cast<uint64_t>(tokenIdx) * serverNum_ + serverId_;
-            comm_.WriteNbi(
-                batch, GetRankWinAddrWithOffset(targetRank, peermem.combineReceive.offsetBytes + rxSlot * tokenBytes),
+            comm_.WriteNbiWithPeriodicCqe(
+                targetRank, batch,
+                GetRankWinAddrWithOffset(targetRank, peermem.combineReceive.offsetBytes + rxSlot * tokenBytes),
                 peermem.contribution.get_ptr(commBuffer) + txSlot * topK_ * tokenBytes, k_ * sizeof(bfloat16_t));
         }
         comm_.BatchCommit(batch);

@@ -15,6 +15,7 @@
 
 #if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
 #include "adv_api/hcomm/hcomm.h"
+#include "mega_moe_arch_policy.h"
 #include "mega_moe_constants.h"
 #include "../../../../common/op_kernel/mc2_moe_context.h"
 
@@ -24,13 +25,10 @@ using namespace AscendC;
 
 // 本实现的分块长度小于协议上限；中间分块预留 512B，使后续地址保持原有对齐。
 constexpr uint32_t LAYERED_URMA_WRITE_BYTES_LIMIT = 256U * 1024U * 1024U;
-constexpr uint32_t LAYERED_URMA_WRITE_CHUNK_BYTES = LAYERED_URMA_WRITE_BYTES_LIMIT - 512U;
 #if defined(ENABLE_MEGA_MOE_LAYERED_ROCE_KERNEL)
 constexpr uint32_t LAYERED_ROCE_WRITE_BYTES_LIMIT = uint32_t(1) << 31U;
-constexpr uint32_t LAYERED_ROCE_WRITE_CHUNK_BYTES = LAYERED_ROCE_WRITE_BYTES_LIMIT - 512U;
 // UBoE 与 URMA 使用相同的写入分块大小。
 constexpr uint32_t LAYERED_UBOE_WRITE_BYTES_LIMIT = LAYERED_URMA_WRITE_BYTES_LIMIT;
-constexpr uint32_t LAYERED_UBOE_WRITE_CHUNK_BYTES = LAYERED_URMA_WRITE_CHUNK_BYTES;
 #endif
 
 // 两种 Layered 通信策略共用的 URMA 写配置。
@@ -38,6 +36,114 @@ static constexpr UrmaWqeEntry LAYERED_RELAXED_WRITE_WQE_CONFIG = {
     .odr = 5, .fence = 1, .se = 0, .cqe = 0, .inlineEn = 0};
 static constexpr UrmaWqeEntry LAYERED_STRONG_COMPLETION_WRITE_WQE_CONFIG = {
     .odr = 6, .fence = 1, .se = 0, .cqe = 1, .inlineEn = 0};
+
+// 仅关闭完成上报，其余配置跟随底层默认值。
+static constexpr auto LAYERED_URMA_WRITE_WITHOUT_CQE_CONFIG = [] {
+    auto config = URMA_DEFAULT_CFG;
+    config.cqe = 0;
+    return config;
+}();
+#if defined(ENABLE_MEGA_MOE_LAYERED_ROCE_KERNEL)
+static constexpr auto LAYERED_ROCE_WRITE_WITHOUT_CQE_CONFIG = [] {
+    auto config = ROCE_DEFAULT_CFG;
+    config.cqe = 0;
+    return config;
+}();
+#endif
+
+// Arch35 按对端统计已发 WQE，周期性生成 CQE 供 Drain 回收；Arch92 逐次上报完成。
+class LayeredPeriodicCqePolicy {
+public:
+    template <auto const& WithoutCqe, typename Backend, typename Handle>
+    __aicore__ inline int32_t WriteNbi(uint32_t peer, Backend& backend, Handle& batch, GM_ADDR dst, GM_ADDR src,
+                                       uint32_t bytes)
+    {
+        if (ShouldGenerateCqe(peer)) {
+            return backend.WriteNbi(batch, dst, src, bytes);
+        }
+        return backend.template WriteNbi<WithoutCqe>(batch, dst, src, bytes);
+    }
+
+    // Server Combine 仅向本 URMA 域内的对端发送通知。
+    template <typename Backend, typename Handle>
+    __aicore__ inline int32_t WriteWithNotifyNbi(uint32_t peer, Backend& backend, Handle& batch, GM_ADDR dst,
+                                                 GM_ADDR src, uint32_t bytes, GM_ADDR notifyAddr, uint64_t notifyValue)
+    {
+        if (ShouldGenerateCqe(peer)) {
+            return backend.WriteWithNotifyNbi(batch, dst, src, bytes, notifyAddr, notifyValue);
+        }
+        return backend.template WriteWithNotifyNbi<LAYERED_URMA_WRITE_WITHOUT_CQE_CONFIG>(batch, dst, src, bytes,
+                                                                                          notifyAddr, notifyValue);
+    }
+
+private:
+    __aicore__ inline bool ShouldGenerateCqe(uint32_t peer)
+    {
+#if defined(MEGA_MOE_ARCH35_DEVICE)
+        // 跨批次累计请求；切换通道时首个写请求生成 CQE。
+        if (peer != lastPeer_) {
+            const bool switching = lastPeer_ != UINT32_MAX;
+            lastPeer_ = peer;
+            requestCount_ = 0U;
+            if (switching) {
+                return true;
+            }
+        }
+        if (++requestCount_ == 256U) {
+            requestCount_ = 0U;
+            return true;
+        }
+        return false;
+#else
+        return true; // Arch92 使用原有 Drain 协议，每次写入均上报完成。
+#endif
+    }
+
+#if defined(MEGA_MOE_ARCH35_DEVICE)
+    uint32_t lastPeer_ = UINT32_MAX;
+    uint32_t requestCount_ = 0U;
+#endif
+};
+
+struct TransferRegion {
+    GM_ADDR dst;
+    GM_ADDR src;
+    uint64_t bytes;
+};
+
+struct TransferBatchLimits {
+    uint32_t byteLimit;
+    uint32_t wqeCapacity;
+};
+
+// 兼容单笔长度严格小于上限的协议，中间块保持 512B 对齐。
+template <typename Transfer>
+__aicore__ inline void ForEachTransferChunk(TransferRegion region, uint32_t limit, Transfer transfer)
+{
+    while (region.bytes != 0U) {
+        const uint32_t bytes = static_cast<uint32_t>(region.bytes < limit ? region.bytes : limit - ALIGN_512);
+        transfer(region.dst, region.src, bytes);
+        region.dst += bytes;
+        region.src += bytes;
+        region.bytes -= bytes;
+    }
+}
+
+// 满批立即提交，尾批可以继续追加同一对端的下一段数据。
+template <typename Comm, typename Transfer>
+__aicore__ inline void AppendBatchTransfer(Comm& comm, typename Comm::BatchHandle& batch, TransferRegion region,
+                                           uint32_t& pending, Transfer transfer)
+{
+    const auto limits = comm.GetTransferBatchLimits(batch);
+    ForEachTransferChunk(
+        region, limits.byteLimit, [&](GM_ADDR dst, GM_ADDR src, uint32_t bytes) __attribute__((cce_aicore)) {
+            transfer(dst, src, bytes);
+            if (++pending == limits.wqeCapacity) {
+                comm.BatchCommit(batch);
+                pending = 0U;
+            }
+        });
+}
 
 namespace CombineImpl {
 
@@ -117,39 +223,16 @@ public:
     // 自动拆分超长连续写，不等待完成；完成依赖仍由调用方通过 Drain 建立。
     __aicore__ inline void WriteNbiChunked(Channel channel, GM_ADDR dst, GM_ADDR src, uint64_t bytes)
     {
-        constexpr uint64_t bytesLimit = LAYERED_URMA_WRITE_BYTES_LIMIT;
-        constexpr uint32_t maxChunkBytes = LAYERED_URMA_WRITE_CHUNK_BYTES;
-        while (bytes != 0U) {
-            const uint64_t chunkBytes = bytes < bytesLimit ? bytes : maxChunkBytes;
-            WriteNbi(channel, dst, src, chunkBytes);
-            dst += chunkBytes;
-            src += chunkBytes;
-            bytes -= chunkBytes;
-        }
+        ForEachTransferChunk(
+            {dst, src, bytes},
+            LAYERED_URMA_WRITE_BYTES_LIMIT, [&](GM_ADDR to, GM_ADDR from, uint32_t chunk) __attribute__((cce_aicore)) {
+                WriteNbi(channel, to, from, chunk);
+            });
     }
 
-    /*
-     * 与普通 channel 使用相同分段规则，弱保序追加请求并在满批时 Commit；不等待通信完成。
-     * 返回未提交尾批的请求数，可继续追加下一段；调用方负责尾批提交及最终 ready 通知。
-     */
-    __aicore__ inline uint32_t WriteRelaxedNbiChunked(BatchHandle& batch, GM_ADDR dst, GM_ADDR src, uint64_t bytes,
-                                                      uint32_t pendingWqes = 0U)
+    __aicore__ inline TransferBatchLimits GetTransferBatchLimits(const BatchHandle&) const
     {
-        constexpr uint64_t bytesLimit = LAYERED_URMA_WRITE_BYTES_LIMIT;
-        constexpr uint32_t maxChunkBytes = LAYERED_URMA_WRITE_CHUNK_BYTES;
-        const uint32_t maxWqes = batchBufferBytes_ / HCOMM_BATCH_WQE_BYTES;
-        while (bytes != 0U) {
-            const uint32_t chunkBytes = static_cast<uint32_t>(bytes < bytesLimit ? bytes : maxChunkBytes);
-            WriteRelaxedNbi(batch, dst, src, chunkBytes);
-            if (++pendingWqes == maxWqes) {
-                BatchCommit(batch);
-                pendingWqes = 0U;
-            }
-            dst += chunkBytes;
-            src += chunkBytes;
-            bytes -= chunkBytes;
-        }
-        return pendingWqes;
+        return {LAYERED_URMA_WRITE_BYTES_LIMIT, batchBufferBytes_ / HCOMM_BATCH_WQE_BYTES};
     }
 
     __aicore__ inline int32_t WriteNbi(BatchHandle& batch, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
@@ -157,10 +240,17 @@ public:
         return hcomm_.WriteNbi(batch, dst, src, bytes);
     }
 
-    __aicore__ inline int32_t WriteWithNotifyNbi(BatchHandle& batch, GM_ADDR dst, GM_ADDR src, uint32_t bytes,
-                                                 GM_ADDR notifyAddr, uint64_t notifyValue)
+    __aicore__ inline int32_t WriteNbiWithPeriodicCqe(uint32_t peer, BatchHandle& b, GM_ADDR dst, GM_ADDR src,
+                                                      uint32_t bytes)
     {
-        return hcomm_.WriteWithNotifyNbi(batch, dst, src, bytes, notifyAddr, notifyValue);
+        return completion_.WriteNbi<LAYERED_URMA_WRITE_WITHOUT_CQE_CONFIG>(peer, hcomm_, b, dst, src, bytes);
+    }
+
+    __aicore__ inline int32_t WriteWithNotifyNbiWithPeriodicCqe(uint32_t peer, BatchHandle& b, GM_ADDR dst, GM_ADDR src,
+                                                                uint32_t bytes, GM_ADDR notifyAddr,
+                                                                uint64_t notifyValue)
+    {
+        return completion_.WriteWithNotifyNbi(peer, hcomm_, b, dst, src, bytes, notifyAddr, notifyValue);
     }
 
     __aicore__ inline int32_t ReadNbi(ChannelHandle channel, GM_ADDR dst, GM_ADDR src, uint64_t bytes)
@@ -202,6 +292,7 @@ public:
     }
 
 private:
+    LayeredPeriodicCqePolicy completion_;
     __gm__ Mc2Aclnn::Mc2MoeContext* const context_;
     const uint32_t rankId_;
     LocalTensor<uint8_t> batchBuffer_;
@@ -277,39 +368,16 @@ public:
     // 自动拆分超长连续写，不等待完成；完成依赖仍由调用方通过 Drain 建立。
     __aicore__ inline void WriteNbiChunked(Channel channel, GM_ADDR dst, GM_ADDR src, uint64_t bytes)
     {
-        const uint64_t bytesLimit = channel.roce ? LAYERED_ROCE_WRITE_BYTES_LIMIT : LAYERED_URMA_WRITE_BYTES_LIMIT;
-        const uint32_t maxChunkBytes = channel.roce ? LAYERED_ROCE_WRITE_CHUNK_BYTES : LAYERED_URMA_WRITE_CHUNK_BYTES;
-        while (bytes != 0U) {
-            const uint64_t chunkBytes = bytes < bytesLimit ? bytes : maxChunkBytes;
-            WriteNbi(channel, dst, src, chunkBytes);
-            dst += chunkBytes;
-            src += chunkBytes;
-            bytes -= chunkBytes;
-        }
+        ForEachTransferChunk(
+            {dst, src, bytes}, channel.roce ? LAYERED_ROCE_WRITE_BYTES_LIMIT : LAYERED_URMA_WRITE_BYTES_LIMIT,
+            [&](GM_ADDR to, GM_ADDR from, uint32_t chunk)
+                __attribute__((cce_aicore)) { WriteNbi(channel, to, from, chunk); });
     }
 
-    /*
-     * 与普通 channel 使用相同分段规则，弱保序追加请求并在满批时 Commit；不等待通信完成。
-     * 返回未提交尾批的请求数，可继续追加下一段；调用方负责尾批提交及最终 ready 通知。
-     */
-    __aicore__ inline uint32_t WriteRelaxedNbiChunked(BatchHandle& batch, GM_ADDR dst, GM_ADDR src, uint64_t bytes,
-                                                      uint32_t pendingWqes = 0U)
+    __aicore__ inline TransferBatchLimits GetTransferBatchLimits(const BatchHandle& batch) const
     {
-        const uint64_t bytesLimit = batch.roce ? LAYERED_ROCE_WRITE_BYTES_LIMIT : LAYERED_URMA_WRITE_BYTES_LIMIT;
-        const uint32_t maxChunkBytes = batch.roce ? LAYERED_ROCE_WRITE_CHUNK_BYTES : LAYERED_URMA_WRITE_CHUNK_BYTES;
-        const uint32_t maxWqes = batchBufferBytes_ / HCOMM_BATCH_WQE_BYTES;
-        while (bytes != 0U) {
-            const uint32_t chunkBytes = static_cast<uint32_t>(bytes < bytesLimit ? bytes : maxChunkBytes);
-            WriteRelaxedNbi(batch, dst, src, chunkBytes);
-            if (++pendingWqes == maxWqes) {
-                BatchCommit(batch);
-                pendingWqes = 0U;
-            }
-            dst += chunkBytes;
-            src += chunkBytes;
-            bytes -= chunkBytes;
-        }
-        return pendingWqes;
+        return {batch.roce ? LAYERED_ROCE_WRITE_BYTES_LIMIT : LAYERED_URMA_WRITE_BYTES_LIMIT,
+                batchBufferBytes_ / HCOMM_BATCH_WQE_BYTES};
     }
 
     __aicore__ inline int32_t WriteNbi(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
@@ -317,10 +385,19 @@ public:
         return b.roce ? roce_.WriteNbi(b.native, dst, src, bytes) : urma_.WriteNbi(b.native, dst, src, bytes);
     }
     // Server combine contributions target peers inside the local UB domain.
-    __aicore__ inline int32_t WriteWithNotifyNbi(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes,
-                                                 GM_ADDR notifyAddr, uint64_t notifyValue)
+    __aicore__ inline int32_t WriteNbiWithPeriodicCqe(uint32_t peer, BatchHandle& b, GM_ADDR dst, GM_ADDR src,
+                                                      uint32_t bytes)
     {
-        return urma_.WriteWithNotifyNbi(b.native, dst, src, bytes, notifyAddr, notifyValue);
+        return b.roce ?
+                   completion_.WriteNbi<LAYERED_ROCE_WRITE_WITHOUT_CQE_CONFIG>(peer, roce_, b.native, dst, src, bytes) :
+                   completion_.WriteNbi<LAYERED_URMA_WRITE_WITHOUT_CQE_CONFIG>(peer, urma_, b.native, dst, src, bytes);
+    }
+
+    __aicore__ inline int32_t WriteWithNotifyNbiWithPeriodicCqe(uint32_t peer, BatchHandle& b, GM_ADDR dst, GM_ADDR src,
+                                                                uint32_t bytes, GM_ADDR notifyAddr,
+                                                                uint64_t notifyValue)
+    {
+        return completion_.WriteWithNotifyNbi(peer, urma_, b.native, dst, src, bytes, notifyAddr, notifyValue);
     }
     __aicore__ inline int32_t WriteRelaxedNbi(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
     {
@@ -329,8 +406,7 @@ public:
     }
     __aicore__ inline int32_t WriteStrongNbiWithCqe(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
     {
-        // RoCE 提交使用同一 QP/SQ，写入按 FIFO 排序；尾通知设置 fence 并生成 CQE，
-        // 发布就绪状态，同时使最终 Drain 能够回收全部写入。
+        // RoCE 由同一 QP 的发送队列保序，URMA 使用强保序写，尾通知生成 CQE。
         return b.roce ? roce_.WriteNbi(b.native, dst, src, bytes) :
                         urma_.WriteNbi<LAYERED_STRONG_COMPLETION_WRITE_WQE_CONFIG>(b.native, dst, src, bytes);
     }
@@ -357,6 +433,7 @@ public:
     }
 
 private:
+    LayeredPeriodicCqePolicy completion_;
     __gm__ Mc2Aclnn::Mc2MoeContext* ctx_;
     uint32_t rank_;
     const uint32_t rankNumPerServer_;
@@ -431,39 +508,16 @@ public:
     // 自动拆分超长连续写，不等待完成；完成依赖仍由调用方通过 Drain 建立。
     __aicore__ inline void WriteNbiChunked(Channel channel, GM_ADDR dst, GM_ADDR src, uint64_t bytes)
     {
-        const uint64_t bytesLimit = channel.uboe ? LAYERED_UBOE_WRITE_BYTES_LIMIT : LAYERED_URMA_WRITE_BYTES_LIMIT;
-        const uint32_t maxChunkBytes = channel.uboe ? LAYERED_UBOE_WRITE_CHUNK_BYTES : LAYERED_URMA_WRITE_CHUNK_BYTES;
-        while (bytes != 0U) {
-            const uint64_t chunkBytes = bytes < bytesLimit ? bytes : maxChunkBytes;
-            WriteNbi(channel, dst, src, chunkBytes);
-            dst += chunkBytes;
-            src += chunkBytes;
-            bytes -= chunkBytes;
-        }
+        ForEachTransferChunk(
+            {dst, src, bytes}, channel.uboe ? LAYERED_UBOE_WRITE_BYTES_LIMIT : LAYERED_URMA_WRITE_BYTES_LIMIT,
+            [&](GM_ADDR to, GM_ADDR from, uint32_t chunk)
+                __attribute__((cce_aicore)) { WriteNbi(channel, to, from, chunk); });
     }
 
-    /*
-     * 与普通 channel 使用相同分段规则，弱保序追加请求并在满批时 Commit；不等待通信完成。
-     * 返回未提交尾批的请求数，可继续追加下一段；调用方负责尾批提交及最终 ready 通知。
-     */
-    __aicore__ inline uint32_t WriteRelaxedNbiChunked(BatchHandle& batch, GM_ADDR dst, GM_ADDR src, uint64_t bytes,
-                                                      uint32_t pendingWqes = 0U)
+    __aicore__ inline TransferBatchLimits GetTransferBatchLimits(const BatchHandle& batch) const
     {
-        const uint64_t bytesLimit = batch.uboe ? LAYERED_UBOE_WRITE_BYTES_LIMIT : LAYERED_URMA_WRITE_BYTES_LIMIT;
-        const uint32_t maxChunkBytes = batch.uboe ? LAYERED_UBOE_WRITE_CHUNK_BYTES : LAYERED_URMA_WRITE_CHUNK_BYTES;
-        const uint32_t maxWqes = batchBufferBytes_ / HCOMM_BATCH_WQE_BYTES;
-        while (bytes != 0U) {
-            const uint32_t chunkBytes = static_cast<uint32_t>(bytes < bytesLimit ? bytes : maxChunkBytes);
-            WriteRelaxedNbi(batch, dst, src, chunkBytes);
-            if (++pendingWqes == maxWqes) {
-                BatchCommit(batch);
-                pendingWqes = 0U;
-            }
-            dst += chunkBytes;
-            src += chunkBytes;
-            bytes -= chunkBytes;
-        }
-        return pendingWqes;
+        return {batch.uboe ? LAYERED_UBOE_WRITE_BYTES_LIMIT : LAYERED_URMA_WRITE_BYTES_LIMIT,
+                batchBufferBytes_ / HCOMM_BATCH_WQE_BYTES};
     }
 
     __aicore__ inline int32_t WriteNbi(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
@@ -471,10 +525,19 @@ public:
         return b.uboe ? uboe_.WriteNbi(b.native, dst, src, bytes) : urma_.WriteNbi(b.native, dst, src, bytes);
     }
     // Server combine 归并只向域内 peer 写入。
-    __aicore__ inline int32_t WriteWithNotifyNbi(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes,
-                                                 GM_ADDR notifyAddr, uint64_t notifyValue)
+    __aicore__ inline int32_t WriteNbiWithPeriodicCqe(uint32_t peer, BatchHandle& b, GM_ADDR dst, GM_ADDR src,
+                                                      uint32_t bytes)
     {
-        return urma_.WriteWithNotifyNbi(b.native, dst, src, bytes, notifyAddr, notifyValue);
+        return b.uboe ?
+                   completion_.WriteNbi<LAYERED_URMA_WRITE_WITHOUT_CQE_CONFIG>(peer, uboe_, b.native, dst, src, bytes) :
+                   completion_.WriteNbi<LAYERED_URMA_WRITE_WITHOUT_CQE_CONFIG>(peer, urma_, b.native, dst, src, bytes);
+    }
+
+    __aicore__ inline int32_t WriteWithNotifyNbiWithPeriodicCqe(uint32_t peer, BatchHandle& b, GM_ADDR dst, GM_ADDR src,
+                                                                uint32_t bytes, GM_ADDR notifyAddr,
+                                                                uint64_t notifyValue)
+    {
+        return completion_.WriteWithNotifyNbi(peer, urma_, b.native, dst, src, bytes, notifyAddr, notifyValue);
     }
     __aicore__ inline int32_t WriteRelaxedNbi(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
     {
@@ -510,6 +573,7 @@ public:
     }
 
 private:
+    LayeredPeriodicCqePolicy completion_;
     __gm__ Mc2Aclnn::Mc2MoeContext* ctx_;
     uint32_t rank_;
     const uint32_t rankNumPerServer_;

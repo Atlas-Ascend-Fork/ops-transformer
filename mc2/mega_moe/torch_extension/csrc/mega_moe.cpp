@@ -766,11 +766,9 @@ void AccumulateGmmSize(int64_t& cclDataSize, const CclDataBudget& budget)
 void AccumulateRoutingAuxSize(int64_t& cclDataSize, const CclDataBudget& budget)
 {
     if (budget.isUrma) {
-        int64_t alignedRouteCount =
-            CeilAlign(budget.numMaxTokensPerRank * budget.numTopk * static_cast<int64_t>(sizeof(int32_t)), ALIGN_256) /
-            static_cast<int64_t>(sizeof(int32_t));
-        int64_t maskAlignSize = CeilAlign(alignedRouteCount / 8LL, ALIGN_32);
-        cclDataSize += CeilAlign(budget.expertPerRank * budget.epWorldSize * (maskAlignSize + ALIGN_32), ALIGN_512);
+        const int64_t routeSlotBytes =
+            MegaMoeImpl::CalcLayeredRouteSlotBytes(budget.numMaxTokensPerRank, budget.numTopk);
+        cclDataSize += MegaMoeImpl::CalcRouteIndexRecvSize(routeSlotBytes, budget.expertPerRank, budget.epWorldSize);
         cclDataSize += CeilAlign(budget.serverNum * (ALIGN_32 + budget.numMaxTokensPerRank * ALIGN_32), ALIGN_512);
         cclDataSize += budget.aicNum * CeilAlign(ARCH35_TILE_M * static_cast<int64_t>(sizeof(uint64_t)), ALIGN_512);
         if (budget.reserveServerCombine) {

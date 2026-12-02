@@ -32,8 +32,9 @@ enum class GmmEventPair : uint16_t {
     SHARED_GMM1 = 12,
 };
 
-// 轮询 GM 中的 int32 flag 直至等于期望值，并在两次读取之间加入短暂退避。
-__aicore__ inline void WaitUntilGmFlagEquals(__gm__ int32_t* flagAddr, int32_t expectedValue,
+// 轮询 GM 标志直至等于期望值，两次读取之间短暂退避。
+template <typename T>
+__aicore__ inline void WaitUntilGmFlagEquals(__gm__ T* flagAddr, T expectedValue,
                                              int64_t pollBackoffCycles = GM_FLAG_POLL_BACKOFF_CYCLES)
 {
     while (GmRead(flagAddr) != expectedValue) {

@@ -80,15 +80,21 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::Unpermute
 template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::Unpermute()
 {
-    if (IsCombineServerDedupEnabled()) {
-        UnpermuteServerCombine();
-        return;
-    }
-    const auto bufferConfig = UnpermuteBuffInit();
     const WorkRange tokenRange = GetBalancedWorkRange(m_, {.jobIndex = aivCoreIdx_, .totalJobs = blockAivNum_});
-    if (tokenRange.count == 0U) {
-        return;
+    if (tokenRange.count > 0U) {
+        WaitForCombineResultsReady(tokenRange);
+        if (IsCombineServerDedupEnabled()) {
+            UnpermuteServerCombine(tokenRange);
+        } else {
+            UnpermuteRankCombine(tokenRange);
+        }
     }
+}
+
+template <TemplateMegaMoeLayeredTypeClass>
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::UnpermuteRankCombine(const WorkRange& tokenRange)
+{
+    const auto bufferConfig = UnpermuteBuffInit();
     const uint32_t tokenEnd = tokenRange.start + tokenRange.count;
     const uint32_t batchTokens = bufferConfig.tokensPerBatch;
     // 普通专家、共享专家和后续 token 共用游标，跨权重 chunk 也不重置。

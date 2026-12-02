@@ -202,7 +202,8 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::Accumulat
 }
 
 template <TemplateMegaMoeLayeredTypeClass>
-__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::UnpermuteServerCombine()
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::UnpermuteServerCombine(
+    const WorkRange& tokenRange)
 {
     const auto& workspace = params_.workspace.layout;
     const auto& buffer = params_.workspace.base;
@@ -220,7 +221,6 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::Unpermute
     combineResultsGlobalTensor = reinterpret_cast<__gm__ bfloat16_t*>(peermem.combineReceive.get_ptr(commBuffer));
     __gm__ bfloat16_t* sharedResultsGlobalTensor = nullptr;
     sharedResultsGlobalTensor = reinterpret_cast<__gm__ bfloat16_t*>(workspace.shared.gmm2Output.get_ptr(buffer));
-    const WorkRange tokenRange = GetBalancedWorkRange(m_, {.jobIndex = aivCoreIdx_, .totalJobs = blockAivNum_});
     uint32_t readySharedGroup = UINT32_MAX; // 每次调用重新开始，不复用上轮就绪状态。
     for (uint32_t tokenOffset = 0U; tokenOffset < tokenRange.count; ++tokenOffset) {
         const uint32_t token = tokenRange.start + tokenOffset;

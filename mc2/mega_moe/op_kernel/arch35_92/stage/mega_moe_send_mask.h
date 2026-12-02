@@ -12,14 +12,27 @@
 #define MEGA_MOE_SEND_MASK_H
 
 #include "../common/mega_moe_sync.h"
-#include <type_traits>
-
 #include "../common/mega_moe_utils.h"
 #include "../common/mega_moe_copy.h"
+#if defined(MEGA_MOE_ARCH92_DEVICE)
+#include "../../arch92/common/mega_moe_comm_packet.h"
+#else
+#include "../../arch35/mega_moe_vf/mega_moe_vf.h"
+#endif
 
 namespace MegaMoeImpl {
 
 using namespace AscendC;
+
+__aicore__ inline void CreateTopkIndexBatch(uint32_t indexBytes, __ubuf__ uint8_t* indices, int32_t batchStart,
+                                            uint32_t validLen)
+{
+    if (indexBytes == sizeof(int16_t)) {
+        CreateRouteIndices(reinterpret_cast<__ubuf__ int16_t*>(indices), batchStart, validLen);
+    } else {
+        CreateRouteIndices(reinterpret_cast<__ubuf__ int32_t*>(indices), batchStart, validLen);
+    }
+}
 
 struct SendMaskConfig {
     uint64_t expertCountWinOffset;
@@ -62,101 +75,13 @@ __aicore__ inline SendMaskConfig CreateSendMaskConfig(const Params& params, uint
             .bufferConfig = bufferConfig};
 }
 
-// 加载当前批次的 topkIds，并生成它们在完整数组中的下标。
-template <typename TopkIndexType>
-__aicore__ inline void CreateTopkIndexBatchTyped(__ubuf__ uint8_t* indexBytes, int32_t batchStart, int32_t validLen)
-{
-#if defined(MEGA_MOE_ARCH92_DEVICE)
-    LocalTensor<TopkIndexType> indices(TPosition::VECCALC, reinterpret_cast<uint64_t>(indexBytes), validLen);
-    CreateVecIndex(indices, static_cast<TopkIndexType>(batchStart), validLen);
-#else
-    CreateRouteIndicesVF<TopkIndexType>(reinterpret_cast<__ubuf__ TopkIndexType*>(indexBytes), batchStart,
-                                        static_cast<uint32_t>(validLen));
-#endif
-}
-
 __aicore__ inline void PrepareTopkIdsForCurrentBatch(uint32_t indexBytes, SendMaskScratch& scratch, int32_t batchStart,
                                                      int32_t validLen)
 {
     CopyGmToUb(scratch.topkIdsTensor, scratch.topkIdsGm + batchStart,
                static_cast<uint32_t>(validLen * sizeof(int32_t)));
     PipeFence<PIPE_MTE2, PIPE_V, SYNC_EVENT_ID1>();
-    if (indexBytes == sizeof(int16_t)) {
-        CreateTopkIndexBatchTyped<int16_t>(scratch.topkIdsIndexTensor.data, batchStart, validLen);
-    } else {
-        CreateTopkIndexBatchTyped<int32_t>(scratch.topkIdsIndexTensor.data, batchStart, validLen);
-    }
-}
-
-#ifdef MEGA_MOE_ARCH35_DEVICE
-// 调用方保证 validLen > 0；每个专家、每批只初始化一次压缩状态，比较结果直接用于筛选位置索引。
-// Host 将 batch 容量按 256 条对齐，两个输入均按完整 batch 分配，尾轮完整加载不会越界。
-template <typename TopkIndexType>
-__simd_vf__ inline void SelectExpertIndicesVF(__ubuf__ int32_t* idsUb, __ubuf__ TopkIndexType* indicesUb,
-                                              __ubuf__ TopkIndexType* selectedUb, int32_t expertId, uint32_t validLen)
-{
-    constexpr uint32_t IDS_PER_VECTOR = static_cast<uint32_t>(asc_get_vf_len()) / sizeof(int32_t);
-    constexpr uint32_t INDICES_PER_VECTOR = static_cast<uint32_t>(asc_get_vf_len()) / sizeof(TopkIndexType);
-    using IndexVector =
-        typename std::conditional<std::is_same_v<TopkIndexType, int16_t>, vector_int16_t, vector_int32_t>::type;
-    // int16 总路由量上限和 int32 的单核 UB 容量约束保证循环次数不超过 512。
-    const uint16_t repeatCount = static_cast<uint16_t>((validLen + INDICES_PER_VECTOR - 1U) / INDICES_PER_VECTOR);
-    vector_int32_t idsReg;
-    IndexVector indicesReg;
-    IndexVector packedReg;
-    vector_store_unalign storeState;
-    asc_squeeze_and_storeunalign_init();
-    for (uint16_t i = 0U; i < repeatCount; ++i) {
-        uint32_t offset = static_cast<uint32_t>(i) * INDICES_PER_VECTOR;
-        vector_bool active = asc_update_mask_b32(validLen);
-        vector_bool selectedMask;
-        asc_loadalign(idsReg, idsUb + offset);
-        asc_eq_scalar(selectedMask, idsReg, expertId, active);
-        if constexpr (std::is_same_v<TopkIndexType, int16_t>) {
-            vector_bool upperMask;
-            vector_bool discardedMask;
-            active = asc_update_mask_b32(validLen);
-            asc_loadalign(idsReg, idsUb + offset + IDS_PER_VECTOR);
-            asc_eq_scalar(upperMask, idsReg, expertId, active);
-            // 每个 b32 掩码元素取低 2 bit，依次拼接前后 64 项，转换为 128 项 b16 掩码。
-            asc_deintlv_b16(selectedMask, discardedMask, selectedMask, upperMask);
-        }
-        asc_loadalign(indicesReg, indicesUb + offset);
-        asc_squeeze_and_storeunalign(selectedUb, packedReg, storeState, indicesReg, selectedMask);
-    }
-    // 输出偏移由 AR 管理，所有迭代及收尾均使用同一基址和同一个非对齐存储状态。
-    asc_squeeze_and_storeunalign_finalize(selectedUb, storeState);
-}
-#endif
-
-/**
- * 筛选当前批次中匹配专家号的 topkIds 下标，写入当前 ring 槽并返回命中数量。
- * 调用方须先等待该槽上次搬出完成；返回前完成 V_S，调用方可读取命中数量。
- */
-template <typename TopkIndexType>
-__aicore__ inline void SelectTopkIndexElementsTyped(const SendMaskScratch& scratch, __ubuf__ uint8_t* maskBytes,
-                                                    uint32_t compareMaskBytes, TopkIndexUbView selectedView,
-                                                    int32_t expertId, int32_t validLen, uint64_t& selectedCount)
-{
-#if defined(MEGA_MOE_ARCH92_DEVICE)
-    LocalTensor<uint8_t> mask(TPosition::VECCALC, reinterpret_cast<uint64_t>(maskBytes), compareMaskBytes);
-    LocalTensor<int32_t> ids(TPosition::VECCALC, reinterpret_cast<uint64_t>(scratch.topkIdsTensor), validLen);
-    CompareScalar(mask, ids, expertId, AscendC::CMPMODE::EQ, validLen);
-    using CompareMaskPatternType =
-        typename std::conditional<sizeof(TopkIndexType) == sizeof(int16_t), uint16_t, uint32_t>::type;
-    auto maskPattern = mask.template ReinterpretCast<CompareMaskPatternType>();
-    LocalTensor<TopkIndexType> selected(TPosition::VECCALC, reinterpret_cast<uint64_t>(selectedView.data), validLen);
-    LocalTensor<TopkIndexType> indices(TPosition::VECCALC, reinterpret_cast<uint64_t>(scratch.topkIdsIndexTensor.data),
-                                       validLen);
-    GatherMask(selected, indices, maskPattern, true, static_cast<uint32_t>(validLen), {1, 1, 0, 0}, selectedCount);
-#else
-    (void)maskBytes;
-    (void)compareMaskBytes;
-    (void)selectedCount;
-    SelectExpertIndicesVF<TopkIndexType>(
-        scratch.topkIdsTensor, reinterpret_cast<__ubuf__ TopkIndexType*>(scratch.topkIdsIndexTensor.data),
-        reinterpret_cast<__ubuf__ TopkIndexType*>(selectedView.data), expertId, static_cast<uint32_t>(validLen));
-#endif
+    CreateTopkIndexBatch(indexBytes, scratch.topkIdsIndexTensor.data, batchStart, validLen);
 }
 
 __aicore__ inline uint64_t SelectTopkIdsIndexByExpert(uint32_t indexBytes, const SendMaskConfig& config,
@@ -169,28 +94,17 @@ __aicore__ inline uint64_t SelectTopkIdsIndexByExpert(uint32_t indexBytes, const
     // 保留原 bitmap 预留区和输出偏移，首版不调整 ring 的 Host tiling。
     // 仅匹配非负的合法专家号，topk_ids 中的 -1 自然排除；保留有效项的原始下标位置。
     selectedTopkIdsIndexTensor = {scratch.routeRingTensor + slotOffset + compareMaskBytes, indexBytes};
-    uint64_t selectedTopkIdsIndexCount = 0U;
+#if defined(MEGA_MOE_ARCH92_DEVICE)
+    RouteIndexSelectorArch92 selector{indexBytes, scratch.routeRingTensor + slotOffset, compareMaskBytes};
+#else
+    RouteIndexSelectorArch35 selector{indexBytes};
+#endif
     if (validLen > 0) {
-        if (indexBytes == sizeof(int16_t)) {
-            SelectTopkIndexElementsTyped<int16_t>(scratch, scratch.routeRingTensor + slotOffset, compareMaskBytes,
-                                                  selectedTopkIdsIndexTensor, routeInfo.globalExpertId, validLen,
-                                                  selectedTopkIdsIndexCount);
-        } else {
-            SelectTopkIndexElementsTyped<int32_t>(scratch, scratch.routeRingTensor + slotOffset, compareMaskBytes,
-                                                  selectedTopkIdsIndexTensor, routeInfo.globalExpertId, validLen,
-                                                  selectedTopkIdsIndexCount);
-        }
+        selector.Select(scratch.topkIdsTensor, scratch.topkIdsIndexTensor.data, selectedTopkIdsIndexTensor.data,
+                        routeInfo.globalExpertId, validLen);
     }
     PipeFence<PIPE_V, PIPE_S, SYNC_EVENT_ID2>();
-#if defined(MEGA_MOE_ARCH92_DEVICE)
-    return selectedTopkIdsIndexCount;
-#else
-    // AR 累计压缩输出的字节数；零长度不发射 VF，也不读取上次调用遗留的 AR。
-    if (validLen > 0) {
-        return static_cast<uint64_t>(asc_get_squeeze_status()) / indexBytes;
-    }
-    return 0U;
-#endif
+    return validLen > 0 ? selector.GetCount() : 0U;
 }
 
 // 将筛选出的下标追加到专家所在卡，按剩余容量更新累计发送量。

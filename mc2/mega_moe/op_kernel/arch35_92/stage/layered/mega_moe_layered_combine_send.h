@@ -30,14 +30,11 @@ __aicore__ inline void CombineSendTokenToRelay(uint32_t batchStart, uint32_t n, 
 {
     const auto& peermem = params.communication.layout;
     uint32_t originRank = metaInfoTensor.GetValue(batchStart * META_INFO_SIZE + RANK_ID);
-    uint32_t tokenIdx = metaInfoTensor.GetValue(batchStart * META_INFO_SIZE + TOKEN_ID);
-    uint32_t topkIdx = metaInfoTensor.GetValue(batchStart * META_INFO_SIZE + TOPK_INDEX);
-
+    const uint32_t routeIndex = metaInfoTensor.GetValue(batchStart * META_INFO_SIZE + LAYERED_ROUTE_INDEX);
     const uint32_t originServer = originRank / params.tilingData->rankNumPerServer;
-    const uint64_t slot =
-        (static_cast<uint64_t>(originServer) * params.tilingData->compute.numMaxTokensPerRank + tokenIdx) *
-            params.tilingData->compute.topK +
-        topkIdx;
+    const uint64_t slot = static_cast<uint64_t>(originServer) * params.tilingData->compute.numMaxTokensPerRank *
+                              params.tilingData->compute.topK +
+                          routeIndex;
     const uint64_t tokenBytes = static_cast<uint64_t>(n) * sizeof(bfloat16_t);
     const uint32_t targetRank = batchState.dstRankId;
     const uint64_t dataOffset = peermem.contribution.offsetBytes + slot * tokenBytes;
@@ -58,9 +55,9 @@ __aicore__ inline void CombineSendTokenToRelay(uint32_t batchStart, uint32_t n, 
         PipeFence<PIPE_MTE3, PIPE_S, SYNC_EVENT_ID2>();
         GmWrite(reinterpret_cast<__gm__ uint64_t*>(GetRankWinAddrWithOffset(targetRank, readyOffset)), uint64_t(1));
     } else {
-        comm.WriteWithNotifyNbi(batchState.batchHandle, GetRankWinAddrWithOffset(targetRank, dataOffset), localSrcPtr,
-                                static_cast<uint32_t>(tokenBytes), GetRankWinAddrWithOffset(targetRank, readyOffset),
-                                uint64_t(1));
+        comm.WriteWithNotifyNbiWithPeriodicCqe(
+            targetRank, batchState.batchHandle, GetRankWinAddrWithOffset(targetRank, dataOffset), localSrcPtr,
+            static_cast<uint32_t>(tokenBytes), GetRankWinAddrWithOffset(targetRank, readyOffset), uint64_t(1));
         batchState.CountTokenAndCommitIfFull(comm);
     }
 }
@@ -90,7 +87,8 @@ __aicore__ inline void CombineBf16TokenGroup(uint32_t tokenCount, uint32_t n, __
             CopyUbToGm(reinterpret_cast<__gm__ bfloat16_t*>(dst), tokenUb, tokenBytes);
             asc_unlock(PIPE_MTE3, slot);
         } else {
-            comm.WriteNbi(batchState.batchHandle, dst, reinterpret_cast<GM_ADDR>(src), tokenBytes);
+            comm.WriteNbiWithPeriodicCqe(batchState.dstRankId, batchState.batchHandle, dst,
+                                         reinterpret_cast<GM_ADDR>(src), tokenBytes);
             batchState.CountTokenAndCommitIfFull(comm);
         }
     }
@@ -126,7 +124,7 @@ __aicore__ inline void CombineQuantizedTokenGroup(uint8_t quantMode, uint32_t to
         CopyUbToGm(recordGm, reinterpret_cast<__ubuf__ uint8_t*>(quantUb), recordBytes);
         PipeFence<PIPE_MTE3, PIPE_S, SYNC_EVENT_ID4>();
         if constexpr (!IsLocalTarget) {
-            comm.WriteNbi(batchState.batchHandle, dst, recordGm, recordBytes);
+            comm.WriteNbiWithPeriodicCqe(batchState.dstRankId, batchState.batchHandle, dst, recordGm, recordBytes);
             batchState.CountTokenAndCommitIfFull(comm);
         }
     }

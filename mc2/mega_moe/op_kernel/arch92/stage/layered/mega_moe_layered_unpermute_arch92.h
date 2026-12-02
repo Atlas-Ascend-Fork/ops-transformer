@@ -81,7 +81,7 @@ template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::Unpermute()
 {
     if (IsCombineServerDedupEnabled()) {
-        UnpermuteServerCombine();
+        UnpermuteServerCombine(GetBalancedWorkRange(m_, {.jobIndex = aivCoreIdx_, .totalJobs = blockAivNum_}));
         return;
     }
     const auto bufferConfig = UnpermuteBuffInit();

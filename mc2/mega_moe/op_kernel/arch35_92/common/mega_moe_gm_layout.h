@@ -122,6 +122,11 @@ constexpr int64_t PEERMEM_MTE_COUNT_REGION_SIZE = 512LL * 2048LL;
 constexpr int64_t PEERMEM_SYNC_COUNT_REGION_SIZE = PEERMEM_DATA_OFFSET - PEERMEM_MIN_RANK_SYNC_SIZE;
 constexpr int64_t PEERMEM_SYNC_SLOT_SIZE = static_cast<int64_t>(MemoryLayoutDetail::INT_CACHELINE) * sizeof(int32_t);
 
+// Arch35 Layered 在每张源卡的持久槽内分别保存结果就绪、路由索引就绪和已消费轮次。
+constexpr uint32_t LAYERED_RESULT_EPOCH_OFFSET = 0U;
+constexpr uint32_t LAYERED_ROUTE_INDEX_EPOCH_OFFSET = sizeof(int32_t);
+constexpr uint32_t LAYERED_CONSUMED_EPOCH_OFFSET = 2U * sizeof(int32_t);
+
 // 通信拓扑：决定窗口数据区按 MTE 还是 URMA 布局推进。
 constexpr int64_t TOPO_TYPE_MTE = 0U;
 constexpr int64_t TOPO_TYPE_URMA = 1U;
@@ -166,17 +171,6 @@ HOST_DEVICE constexpr int64_t CalcUrmaRankSyncSize(int64_t epWorldSize)
 
 // ============================ 各区尺寸（host / device 共用） ============================
 
-// URMA layered 路径仍使用 mask 槽；MTE WAVE 不再经过该布局。
-HOST_DEVICE constexpr int64_t CalcDispatchMaskAlignSize(int64_t numMaxTokensPerRank, int64_t topK)
-{
-    int64_t sendTotalNum = numMaxTokensPerRank * topK;
-    int64_t alignedRouteCount = MemoryLayoutDetail::CeilAlign(sendTotalNum * static_cast<int64_t>(sizeof(int32_t)),
-                                                              MemoryLayoutDetail::ALIGN_256) /
-                                static_cast<int64_t>(sizeof(int32_t));
-    return MemoryLayoutDetail::CeilAlign(alignedRouteCount / static_cast<int64_t>(MemoryLayoutDetail::BITS_PER_BYTE),
-                                         MemoryLayoutDetail::ALIGN_32);
-}
-
 // 所有 Rank 使用一致的 numMaxTokensPerRank，因此可据此统一选择 int16 或 int32 编码。
 HOST_DEVICE constexpr bool UseInt16TopkIndex(int64_t numMaxTokensPerRank, int64_t topK)
 {
@@ -190,14 +184,6 @@ HOST_DEVICE constexpr int64_t CalcTopkIndexTypeBytes(int64_t numMaxTokensPerRank
                                                           static_cast<int64_t>(sizeof(int32_t));
 }
 
-// 保留 MTE 的原索引宽度阈值；分层通信固定使用 int32 路由索引。
-HOST_DEVICE constexpr int64_t CalcTopkIndexTypeBytesForTopology(int64_t topoType, int64_t numMaxTokensPerRank,
-                                                                int64_t topK)
-{
-    return topoType == TOPO_TYPE_MTE ? CalcTopkIndexTypeBytes(numMaxTokensPerRank, topK) :
-                                       static_cast<int64_t>(sizeof(int32_t));
-}
-
 // 每个 (localExpert, srcRank) 槽直接保存有序 topkIndex。
 // 同一 token 的 topK expert id 不重复，因此单专家从一张源卡最多接收 numMaxTokensPerRank 个 index。
 // route index 接收区不携带槽尾 count；MTE count 使用独立的 512B 间隔表。
@@ -208,10 +194,19 @@ HOST_DEVICE constexpr int64_t CalcRouteIndexRecvSize(int64_t routeIndexAlignSize
                                          MemoryLayoutDetail::ALIGN_512);
 }
 
-HOST_DEVICE constexpr int64_t CalcMaskRecvSize(int64_t maskAlignSize, int64_t moeExpertPerRank, int64_t epWorldSize)
+// 按 32B 对齐的索引载荷，供 MTE 接收区和 Layered 槽位共用。
+HOST_DEVICE constexpr int64_t CalcRouteIndexPayloadBytes(int64_t numMaxTokensPerRank, int64_t topK)
 {
-    int64_t maskSlotSize = maskAlignSize + MemoryLayoutDetail::ALIGN_32;
-    return MemoryLayoutDetail::CeilAlign(moeExpertPerRank * epWorldSize * maskSlotSize, MemoryLayoutDetail::ALIGN_512);
+    return MemoryLayoutDetail::CeilAlign(numMaxTokensPerRank * CalcTopkIndexTypeBytes(numMaxTokensPerRank, topK),
+                                         MemoryLayoutDetail::ALIGN_32);
+}
+
+// Layered 槽头的首个 int32_t 存放计数，索引载荷从下一个 32B 块开始。
+constexpr uint32_t LAYERED_ROUTE_COUNT_HEADER_BYTES = MemoryLayoutDetail::ALIGN_32;
+
+HOST_DEVICE constexpr int64_t CalcLayeredRouteSlotBytes(int64_t numMaxTokensPerRank, int64_t topK)
+{
+    return LAYERED_ROUTE_COUNT_HEADER_BYTES + CalcRouteIndexPayloadBytes(numMaxTokensPerRank, topK);
 }
 
 // URMA 的独立 raw count 表仍按 [localExpert][sourceRank] 连续排列；不使用 MTE slot 布局。
@@ -427,7 +422,7 @@ struct ServerCombineBuffers {
 
 struct UrmaBuffers {
     ServerCombineBuffers serverCombine;
-    GmBuffer mask{};
+    GmBuffer routeSend{};
     GmBuffer relaySendQueue{};
     GmBuffer remoteReadySnapshot{};
     UrmaSyncBuffers sync;
@@ -469,9 +464,7 @@ HOST_DEVICE constexpr CclCommLayout CalcMteCclCommLayout(const CclCommLayoutPara
     CclCommLayout sizes{};
     sizes.rankSync = sizes.AppendRegion(PEERMEM_MIN_RANK_SYNC_SIZE);
     sizes.syncCount = sizes.AppendRegion(PEERMEM_SYNC_COUNT_REGION_SIZE);
-    const int64_t routeIndexAlignSize = MemoryLayoutDetail::CeilAlign(
-        params.numMaxTokensPerRank * CalcTopkIndexTypeBytes(params.numMaxTokensPerRank, params.topK),
-        MemoryLayoutDetail::ALIGN_32);
+    const int64_t routeIndexAlignSize = CalcRouteIndexPayloadBytes(params.numMaxTokensPerRank, params.topK);
     const int64_t maskRecvSize =
         CalcRouteIndexRecvSize(routeIndexAlignSize, params.moeExpertPerRank, params.epWorldSize);
     sizes.expertCountRecv = sizes.AppendRegion(PEERMEM_MTE_COUNT_REGION_SIZE);
@@ -499,9 +492,8 @@ HOST_DEVICE constexpr CclCommLayout CalcUrmaCclCommLayout(const CclCommLayoutPar
     sizes.rankSync = sizes.AppendRegion(CalcUrmaRankSyncSize(params.epWorldSize));
     sizes.syncCount = sizes.AppendRegion(PEERMEM_SYNC_COUNT_REGION_SIZE);
     sizes.totalSize = MemoryLayoutDetail::CeilAlign(sizes.totalSize, MemoryLayoutDetail::ALIGN_512);
-    const int64_t maskRecvSize = CalcMaskRecvSize(CalcDispatchMaskAlignSize(params.numMaxTokensPerRank, params.topK),
-                                                  params.moeExpertPerRank, params.epWorldSize);
-    sizes.maskRecv = sizes.AppendRegion(maskRecvSize);
+    const int64_t slotBytes = CalcLayeredRouteSlotBytes(params.numMaxTokensPerRank, params.topK);
+    sizes.maskRecv = sizes.AppendRegion(CalcRouteIndexRecvSize(slotBytes, params.moeExpertPerRank, params.epWorldSize));
     sizes.expertCountRecv = sizes.AppendRegion(CalcExpertCountRecvSize(params.moeExpertPerRank, params.epWorldSize));
     const int64_t tokenScaleBytes = CalcQuantTokenScaleBytes(params.h, params.elemsPerByte, params.topK,
                                                              params.topkWeightsPrefetch || params.serverCombineReduce);
@@ -1101,13 +1093,8 @@ private:
 
     HOST_DEVICE constexpr void InitializeUrmaDispatchBuffers(const CclComputeLayoutParams& params, int64_t serverNum)
     {
-        // 远端 mask 槽的 count 位于全卡共用的容量尾部，本地发送暂存必须使用相同槽宽。
-        const int64_t maskAlignSize = CalcDispatchMaskAlignSize(params.numMaxTokensPerRank, params.topK);
-        int64_t maskSlotSize = maskAlignSize + static_cast<int64_t>(MemoryLayoutDetail::ALIGN_32); // mask + 32B count
-
-        Allocate(urma.mask, MemoryLayoutDetail::CeilAlign(
-                                static_cast<int64_t>(params.moeExpertPerRank) * params.epWorldSize * maskSlotSize,
-                                static_cast<int64_t>(MemoryLayoutDetail::ALIGN_512)));
+        const int64_t slotBytes = CalcLayeredRouteSlotBytes(params.numMaxTokensPerRank, params.topK);
+        Allocate(urma.routeSend, CalcRouteIndexRecvSize(slotBytes, params.moeExpertPerRank, params.epWorldSize));
 
         int64_t serverWorkspaceBytes = static_cast<int64_t>(MemoryLayoutDetail::ALIGN_32) +
                                        static_cast<int64_t>(params.bs) * MemoryLayoutDetail::ALIGN_32;

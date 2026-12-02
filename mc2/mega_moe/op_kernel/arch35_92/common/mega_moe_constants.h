@@ -28,7 +28,7 @@ constexpr uint8_t AIC_SINGLE_AIV_SYNC_MODE = 4;
 // mode 0：共享 W4 的本卡 Combine 收尾完成；同编号 mode 4 的 GMM 事件独立计数。
 constexpr uint16_t COMBINE_COMM_DONE_FLAG = 6;
 // Layered 全部 mask/count 已写回；与 token 量化完成及通用全 AIV 会合分开计数。
-constexpr uint16_t EXPERT_MASK_READY_FLAG = 7;
+constexpr uint16_t EXPERT_ROUTE_READY_FLAG = 7;
 // token 数据就绪事件编号：count 发送前等待全部 AIV 完成 token 数据及 scale 写回。
 constexpr uint16_t TOKEN_DATA_READY_FLAG = 8;
 // count 表读取完成事件编号：count 表清零前等待所有读取结束。

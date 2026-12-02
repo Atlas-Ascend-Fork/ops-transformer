@@ -674,8 +674,8 @@ static ge::graphStatus CheckAndSetMaxTokensPerRankAttr(const gert::TilingContext
                 .c_str()),
         return ge::GRAPH_FAILED);
     tilingData->compute.numMaxTokensPerRank = static_cast<uint32_t>(numMaxTokensPerRank);
-    tilingData->topkIndexTypeBytes = static_cast<uint32_t>(CalcTopkIndexTypeBytesForTopology(
-        tilingData->compute.topoType, tilingData->compute.numMaxTokensPerRank, tilingData->compute.topK));
+    tilingData->topkIndexTypeBytes = static_cast<uint32_t>(
+        CalcTopkIndexTypeBytes(tilingData->compute.numMaxTokensPerRank, tilingData->compute.topK));
     return ge::GRAPH_SUCCESS;
 }
 

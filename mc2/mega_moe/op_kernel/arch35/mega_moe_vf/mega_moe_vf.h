@@ -41,7 +41,7 @@ __simd_vf__ inline void FillUbVF(__ubuf__ T* destination, T value, uint32_t elem
 }
 
 template <typename T>
-__simd_vf__ inline void CreateRouteIndicesVF(__ubuf__ T* destination, int32_t firstIndex, uint32_t elementCount)
+__simd_vf__ inline void CreateRouteIndices(__ubuf__ T* destination, int32_t firstIndex, uint32_t elementCount)
 {
     static_assert(std::is_same_v<T, int16_t> || std::is_same_v<T, int32_t>);
     using IndexVector = std::conditional_t<std::is_same_v<T, int16_t>, vector_int16_t, vector_int32_t>;
@@ -55,6 +55,69 @@ __simd_vf__ inline void CreateRouteIndicesVF(__ubuf__ T* destination, int32_t fi
         asc_storealign(destination + offset, indicesReg, active);
     }
 }
+
+/*
+ * 调用方保证 validLen > 0；每个专家、每批只初始化一次压缩状态，比较结果直接用于筛选位置索引。
+ * 调用方将 batch 容量按 256 条对齐，两个输入均按完整 batch 分配，尾轮完整加载不会越界。
+ */
+template <typename TopkIndexType>
+__simd_vf__ inline void SelectExpertIndicesVF(__ubuf__ int32_t* idsUb, __ubuf__ TopkIndexType* indicesUb,
+                                              __ubuf__ TopkIndexType* selectedUb, int32_t expertId, uint32_t validLen)
+{
+    constexpr uint32_t IDS_PER_VECTOR = static_cast<uint32_t>(asc_get_vf_len()) / sizeof(int32_t);
+    constexpr uint32_t INDICES_PER_VECTOR = static_cast<uint32_t>(asc_get_vf_len()) / sizeof(TopkIndexType);
+    using IndexVector =
+        typename std::conditional<std::is_same_v<TopkIndexType, int16_t>, vector_int16_t, vector_int32_t>::type;
+    // int16 总路由量上限和 int32 的单核 UB 容量约束保证循环次数不超过 512。
+    const uint16_t repeatCount = static_cast<uint16_t>((validLen + INDICES_PER_VECTOR - 1U) / INDICES_PER_VECTOR);
+    vector_int32_t idsReg;
+    IndexVector indicesReg;
+    IndexVector packedReg;
+    vector_store_unalign storeState;
+    asc_squeeze_and_storeunalign_init();
+    for (uint16_t i = 0U; i < repeatCount; ++i) {
+        uint32_t offset = static_cast<uint32_t>(i) * INDICES_PER_VECTOR;
+        vector_bool active = asc_update_mask_b32(validLen);
+        vector_bool selectedMask;
+        asc_loadalign(idsReg, idsUb + offset);
+        asc_eq_scalar(selectedMask, idsReg, expertId, active);
+        if constexpr (std::is_same_v<TopkIndexType, int16_t>) {
+            vector_bool upperMask;
+            vector_bool discardedMask;
+            active = asc_update_mask_b32(validLen);
+            asc_loadalign(idsReg, idsUb + offset + IDS_PER_VECTOR);
+            asc_eq_scalar(upperMask, idsReg, expertId, active);
+            // 每个 b32 掩码元素取低 2 bit，依次拼接前后 64 项，转换为 128 项 b16 掩码。
+            asc_deintlv_b16(selectedMask, discardedMask, selectedMask, upperMask);
+        }
+        asc_loadalign(indicesReg, indicesUb + offset);
+        asc_squeeze_and_storeunalign(selectedUb, packedReg, storeState, indicesReg, selectedMask);
+    }
+    // 输出偏移由 AR 管理，所有迭代及收尾均使用同一基址和同一个非对齐存储状态。
+    asc_squeeze_and_storeunalign_finalize(selectedUb, storeState);
+}
+
+struct RouteIndexSelectorArch35 {
+    uint32_t indexBytes;
+
+    __aicore__ inline void Select(__ubuf__ int32_t* ids, __ubuf__ uint8_t* indices, __ubuf__ uint8_t* selected,
+                                  int32_t expertId, uint32_t count) const
+    {
+        if (indexBytes == sizeof(int16_t)) {
+            SelectExpertIndicesVF(ids, reinterpret_cast<__ubuf__ int16_t*>(indices),
+                                  reinterpret_cast<__ubuf__ int16_t*>(selected), expertId, count);
+        } else {
+            SelectExpertIndicesVF(ids, reinterpret_cast<__ubuf__ int32_t*>(indices),
+                                  reinterpret_cast<__ubuf__ int32_t*>(selected), expertId, count);
+        }
+    }
+
+    // 调用方完成 V 到 S 的同步后，将压缩状态的字节数换算为索引个数。
+    __aicore__ inline uint64_t GetCount() const
+    {
+        return static_cast<uint64_t>(asc_get_squeeze_status()) / indexBytes;
+    }
+};
 
 // 源和目的均32B对齐且不重叠；尾段只读取有效BF16，支持只有32B/64B的TopK权重槽。
 __simd_callee__ inline void ConvertBf16ToFp32(__ubuf__ float* destination, __ubuf__ bfloat16_t* source,

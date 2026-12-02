@@ -312,15 +312,15 @@ TEST_F(MegaMoeArch35TilingTest, GmBuffersPreserveTopologyOrder)
     params.rankNumPerServer = 8;
     FinalizeTestLayoutParams(params);
     const PeermemInfo urma(params.comm);
-    const GmBuffer urmaExpected[] = {{0, 65536}, {65536, 12288},     {77824, 655360},    {733184, 16384},
-                                     {-1, 0},    {749568, 75497472}, {76247040, 131072}, {76378112, 8388608}};
+    const GmBuffer urmaExpected[] = {{0, 65536}, {65536, 12288},      {77824, 1179648},   {1257472, 16384},
+                                     {-1, 0},    {1273856, 75497472}, {76771328, 131072}, {76902400, 8388608}};
     const GmBuffer urmaRegions[] = {urma.rankSync,        urma.syncCount,       urma.maskRecv,     urma.expertCountRecv,
                                     urma.quantTokenScale, urma.dispatchReceive, urma.dispatchFlag, urma.combineSend};
     for (uint32_t index = 0; index < 8U; ++index) {
         EXPECT_EQ(urmaRegions[index].offsetBytes, urmaExpected[index].offsetBytes);
         EXPECT_EQ(urmaRegions[index].sizeBytes, urmaExpected[index].sizeBytes);
     }
-    EXPECT_EQ(urma.totalSize, 84766720LL);
+    EXPECT_EQ(urma.totalSize, 85291008LL);
     EXPECT_EQ(urma.syncCount.offsetBytes, 1024 * PEERMEM_SYNC_SLOT_SIZE);
     EXPECT_EQ(urma.maskRecv.offsetBytes, urma.syncCount.offsetBytes + urma.syncCount.sizeBytes);
     EXPECT_EQ(urma.expertCountRecv.offsetBytes, urma.maskRecv.offsetBytes + urma.maskRecv.sizeBytes);
@@ -463,19 +463,15 @@ static bool RunMteCclBufferCase(int64_t cclBufferSize, TilingInfo& tilingInfo, i
     return tilingSucceeded;
 }
 
-TEST_F(MegaMoeArch35TilingTest, RuntimeTopkIndexWidthKeepsInt16BoundaryAndLayeredInt32)
+TEST_F(MegaMoeArch35TilingTest, RuntimeTopkIndexWidthUsesSymmetricCapacity)
 {
     using namespace MegaMoeImpl;
     for (const int64_t topK : {1LL, 2LL, 4LL, 8LL, 16LL, 32LL}) {
         const int64_t narrowLimit = 32768LL / topK;
-        EXPECT_EQ(CalcTopkIndexTypeBytesForTopology(TOPO_TYPE_MTE, narrowLimit - 1, topK), 2);
+        EXPECT_EQ(CalcTopkIndexTypeBytes(narrowLimit - 1, topK), 2);
         // 路由数为 32768 时，最大有效索引为 32767。
-        EXPECT_EQ(CalcTopkIndexTypeBytesForTopology(TOPO_TYPE_MTE, narrowLimit, topK), 2);
-        EXPECT_EQ(CalcTopkIndexTypeBytesForTopology(TOPO_TYPE_MTE, narrowLimit + 1, topK), 4);
-        for (const int64_t topology : {TOPO_TYPE_URMA, TOPO_TYPE_URMA_ROCE}) {
-            EXPECT_EQ(CalcTopkIndexTypeBytesForTopology(topology, narrowLimit - 1, topK), 4);
-            EXPECT_EQ(CalcTopkIndexTypeBytesForTopology(topology, narrowLimit + 1, topK), 4);
-        }
+        EXPECT_EQ(CalcTopkIndexTypeBytes(narrowLimit, topK), 2);
+        EXPECT_EQ(CalcTopkIndexTypeBytes(narrowLimit + 1, topK), 4);
     }
 }
 
@@ -1239,7 +1235,7 @@ TEST_F(MegaMoeArch35TilingTest, H4096_MaxRecvTokenNumAboveCapacity_FP8E4M3FN_URM
     RunUrmaVariableBsCase(128, 256, 4097, ge::GRAPH_FAILED);
 }
 
-TEST_F(MegaMoeArch35TilingTest, BS128_NumMaxTokens256_URMA_WorkspaceUsesCapacityMaskAndAllServers)
+TEST_F(MegaMoeArch35TilingTest, BS128_NumMaxTokens256_URMA_WorkspaceUsesCapacityRouteSlotsAndAllServers)
 {
     MegaMoeTilingData tilingData{};
     tilingData.compute.bs = 128;
@@ -1257,14 +1253,13 @@ TEST_F(MegaMoeArch35TilingTest, BS128_NumMaxTokens256_URMA_WorkspaceUsesCapacity
 
     FinalizeTestLayoutParams(tilingData);
     MegaMoeImpl::WorkspaceLayout workspaceLayout(tilingData.compute);
-    const int64_t actualMaskWorkspaceBytes =
-        workspaceLayout.urma.relaySendQueue.offsetBytes - workspaceLayout.urma.mask.offsetBytes;
-    const int64_t capacityMaskSlotBytes =
-        MegaMoeImpl::CalcDispatchMaskAlignSize(tilingData.compute.numMaxTokensPerRank, tilingData.compute.topK) +
-        MegaMoeImpl::ALIGN_32;
-    const int64_t expectedMaskWorkspaceBytes =
+    const int64_t actualRouteWorkspaceBytes =
+        workspaceLayout.urma.relaySendQueue.offsetBytes - workspaceLayout.urma.routeSend.offsetBytes;
+    const int64_t capacityRouteSlotBytes =
+        MegaMoeImpl::CalcLayeredRouteSlotBytes(tilingData.compute.numMaxTokensPerRank, tilingData.compute.topK);
+    const int64_t expectedRouteWorkspaceBytes =
         Ops::Base::CeilAlign(static_cast<int64_t>(tilingData.compute.moeExpertPerRank) *
-                                 tilingData.compute.epWorldSize * capacityMaskSlotBytes,
+                                 tilingData.compute.epWorldSize * capacityRouteSlotBytes,
                              static_cast<int64_t>(MegaMoeImpl::ALIGN_512));
     const int64_t actualRelayQueueBytes =
         workspaceLayout.urma.remoteReadySnapshot.offsetBytes - workspaceLayout.urma.relaySendQueue.offsetBytes;
@@ -1272,16 +1267,16 @@ TEST_F(MegaMoeArch35TilingTest, BS128_NumMaxTokens256_URMA_WorkspaceUsesCapacity
     const int64_t expectedRelayQueueBytes = Ops::Base::CeilAlign(
         serverNum * (MegaMoeImpl::ALIGN_32 + static_cast<int64_t>(tilingData.compute.bs) * MegaMoeImpl::ALIGN_32),
         static_cast<int64_t>(MegaMoeImpl::ALIGN_512));
-    const int64_t localBsMaskSlotBytes =
-        MegaMoeImpl::CalcDispatchMaskAlignSize(tilingData.compute.bs, tilingData.compute.topK) + MegaMoeImpl::ALIGN_32;
-    const int64_t localBsMaskWorkspaceBytes =
+    const int64_t localBsRouteSlotBytes =
+        MegaMoeImpl::CalcLayeredRouteSlotBytes(tilingData.compute.bs, tilingData.compute.topK);
+    const int64_t localBsRouteWorkspaceBytes =
         Ops::Base::CeilAlign(static_cast<int64_t>(tilingData.compute.moeExpertPerRank) *
-                                 tilingData.compute.epWorldSize * localBsMaskSlotBytes,
+                                 tilingData.compute.epWorldSize * localBsRouteSlotBytes,
                              static_cast<int64_t>(MegaMoeImpl::ALIGN_512));
 
-    EXPECT_EQ(actualMaskWorkspaceBytes, expectedMaskWorkspaceBytes);
+    EXPECT_EQ(actualRouteWorkspaceBytes, expectedRouteWorkspaceBytes);
     EXPECT_EQ(actualRelayQueueBytes, expectedRelayQueueBytes);
-    EXPECT_NE(actualMaskWorkspaceBytes, localBsMaskWorkspaceBytes);
+    EXPECT_NE(actualRouteWorkspaceBytes, localBsRouteWorkspaceBytes);
 }
 
 static void RunA8W4FormatCase(ge::Format weightOneFormat, ge::Format weightTwoFormat, ge::graphStatus expectedStatus,
@@ -1922,7 +1917,7 @@ static void ExpectRoutedBufferRows(MegaMoeTilingData tilingData, int64_t rows)
     }
     const int64_t afterGmm2 = layout.mte.dedupRowDescriptors.offsetBytes >= 0 ?
                                   layout.mte.dedupRowDescriptors.offsetBytes :
-                              layout.urma.mask.offsetBytes >= 0         ? layout.urma.mask.offsetBytes :
+                              layout.urma.routeSend.offsetBytes >= 0    ? layout.urma.routeSend.offsetBytes :
                               layout.shared.gmm2Output.offsetBytes >= 0 ? layout.shared.gmm2Output.offsetBytes :
                                                                           layout.workspaceSize;
     const int64_t gmm2Rows = MegaMoeImpl::IsCombineDedupOn(tilingData.compute.dedupMode) ?
@@ -2443,7 +2438,7 @@ static void ExpectSharedMemoryBudgetCoversExact(MegaMoeTilingData tilingData)
                                          budgetParams.maxOutputSize;
     const int64_t afterGmm2 = budget.mte.dedupRowDescriptors.offsetBytes >= 0 ?
                                   budget.mte.dedupRowDescriptors.offsetBytes :
-                              budget.urma.mask.offsetBytes >= 0         ? budget.urma.mask.offsetBytes :
+                              budget.urma.routeSend.offsetBytes >= 0    ? budget.urma.routeSend.offsetBytes :
                               budget.shared.gmm2Output.offsetBytes >= 0 ? budget.shared.gmm2Output.offsetBytes :
                                                                           budget.workspaceSize;
     EXPECT_GE(budget.routed.gmm2Output.offsetBytes, 0);

@@ -128,15 +128,15 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CrossRank
     }
 }
 
-/* mask 发送核交还通道锁，供首次跨卡同步重新分配 owner。 */
+// 索引发送核交还通道锁，供首次跨卡同步重新分配 owner。
 template <TemplateMegaMoeLayeredTypeClass>
-__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::DrainAndUnlockMaskChannels(
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::DrainAndUnlockRouteChannels(
     const AivJobContext& job)
 {
     for (uint32_t rankIndex = job.jobIndex; rankIndex < worldSize_; rankIndex += job.totalJobs) {
         if (rankIndex != rankId_) {
             Channel channel = comm_.GetChannel(rankIndex);
-            comm_.Drain(channel);  // 等待该通道的 mask 写请求完成。
+            comm_.Drain(channel);  // 等待该通道的索引写请求完成。
             comm_.Unlock(channel); // 交还通道，供同步核重新持锁。
         }
     }

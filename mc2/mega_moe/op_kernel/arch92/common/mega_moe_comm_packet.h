@@ -17,6 +17,51 @@
 #include "mega_moe_layout_arch92.h"
 
 namespace MegaMoeImpl {
+template <typename Index>
+__aicore__ inline void CreateRouteIndices(__ubuf__ Index* destination, int32_t firstIndex, uint32_t count)
+{
+    AscendC::LocalTensor<Index> indices(AscendC::TPosition::VECCALC, reinterpret_cast<uint64_t>(destination), count);
+    AscendC::CreateVecIndex(indices, static_cast<Index>(firstIndex), count);
+}
+
+struct RouteIndexSelectorArch92 {
+    uint32_t indexBytes;
+    __ubuf__ uint8_t* maskUb;
+    uint32_t maskBytes;
+    uint64_t selectedCount = 0U;
+
+    template <typename Index>
+    __aicore__ inline void Gather(__ubuf__ uint8_t* indicesUb, __ubuf__ uint8_t* selectedUb,
+                                  AscendC::LocalTensor<uint8_t>& mask, uint32_t count)
+    {
+        using Pattern = std::conditional_t<sizeof(Index) == sizeof(int16_t), uint16_t, uint32_t>;
+        auto pattern = mask.template ReinterpretCast<Pattern>();
+        AscendC::LocalTensor<Index> indices(AscendC::TPosition::VECCALC, reinterpret_cast<uint64_t>(indicesUb), count);
+        AscendC::LocalTensor<Index> selected(AscendC::TPosition::VECCALC, reinterpret_cast<uint64_t>(selectedUb),
+                                             count);
+        AscendC::GatherMask(selected, indices, pattern, true, count, {1, 1, 0, 0}, selectedCount);
+    }
+
+    __aicore__ inline void Select(__ubuf__ int32_t* idsUb, __ubuf__ uint8_t* indices, __ubuf__ uint8_t* selected,
+                                  int32_t expertId, uint32_t count)
+    {
+        AscendC::LocalTensor<uint8_t> mask(AscendC::TPosition::VECCALC, reinterpret_cast<uint64_t>(maskUb), maskBytes);
+        AscendC::LocalTensor<int32_t> ids(AscendC::TPosition::VECCALC, reinterpret_cast<uint64_t>(idsUb), count);
+        AscendC::CompareScalar(mask, ids, expertId, AscendC::CMPMODE::EQ, count);
+        selectedCount = 0U;
+        if (indexBytes == sizeof(int16_t)) {
+            Gather<int16_t>(indices, selected, mask, count);
+        } else {
+            Gather<int32_t>(indices, selected, mask, count);
+        }
+    }
+
+    __aicore__ inline uint64_t GetCount() const
+    {
+        return selectedCount;
+    }
+};
+
 namespace CommPacketArch92 {
 
 #if MEGA_MOE_ENABLE_ARCH92_4K_PACKET

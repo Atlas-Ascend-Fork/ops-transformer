@@ -53,7 +53,7 @@ private:
     using Base::GroupMatmulWithActivationQuant;
     using Base::GroupMatmulWithCombine;
     using Base::InitCombineBuffers;
-    using Base::LockOwnedRemoteChannels;
+    using Base::WaitForRouteIndicesReady;
     using Base::PrepareExpertTokenCountTable;
     using Base::ProcessCombineTokenRange;
     using Base::ReceiveDispatchTokenRange;
@@ -220,7 +220,6 @@ __aicore__ inline void MegaMoeLayeredWave<TemplateMegaMoeLayeredWaveTypeFunc>::P
     DispatchBuffInit();
     InitCombineBuffers();
     InitDispatchSourceReadyCache();
-    LockOwnedRemoteChannels();
     ExpertLoopState gmm1State = CreateExpertLoopState(commonConfig_);
     ExpertLoopState gmm2State = CreateExpertLoopState(commonConfig_);
     GMMAddrInfo gmm1AddrInfo{};
@@ -232,9 +231,9 @@ __aicore__ inline void MegaMoeLayeredWave<TemplateMegaMoeLayeredWaveTypeFunc>::P
     int32_t vecSetSyncCom = 0;
     if constexpr (g_coreType == AIV) {
         if (subBlockIdx_ == 1U) {
-            // 量化和 Combine 元数据已准备完成，一级通信异步提交，
-            // 使本 Server 的二级接收能够与其重叠。
+            // 一级 Dispatch 的 token 写入已提交，先发布中继就绪标志，再等待各源卡的路由索引。
             StartInterServerDispatch();
+            WaitForRouteIndicesReady();
             PrepareExpertTokenCountTable();
         }
     }

@@ -661,8 +661,8 @@ __aicore__ inline void LoadAndComputeExpertCountTable(const MoeStageCommonConfig
     // expertTokenNumsOutTensor 尚未保存输出，首项暂存整表检查结果，不增加 UB 分配。
     WaitForCountTable(peerCountsGm, scratch.cumsumInfoTensor, scratch.expertTokenNumsOutTensor, rawCountElementCount,
                       expectedSyncRoundTag);
-    ComputeExpertCountTables(scratch.cumsumInfoTensor, scratch.expertTokenNumsOutTensor, common.moeExpertPerRank,
-                             common.worldSize, static_cast<uint32_t>(params.tilingData->compute.maxOutputSize));
+    ComputeExpertCountTablesVF(scratch.cumsumInfoTensor, scratch.expertTokenNumsOutTensor, common.moeExpertPerRank,
+                               common.worldSize, static_cast<uint32_t>(params.tilingData->compute.maxOutputSize));
     // 后续只使用 UB 结果及 workspace 副本，不再读取 peermem 原始 count 表。
     SyncInterArrive<PIPE_V>(COUNT_TABLE_READ_DONE_FLAG);
     PipeFence<PIPE_V, PIPE_S, SYNC_EVENT_ID2>();

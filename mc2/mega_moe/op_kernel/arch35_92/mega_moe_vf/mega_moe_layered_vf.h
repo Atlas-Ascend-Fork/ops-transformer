@@ -27,6 +27,131 @@ using namespace AscendC;
 static constexpr Reg::CastTrait UNPERMUTE_BF16_TO_FP32_CAST_TRAIT = {
     Reg::RegLayout::ZERO, Reg::SatMode::UNKNOWN, Reg::MaskMergeMode::ZEROING, AscendC::RoundMode::UNKNOWN};
 
+#ifdef MEGA_MOE_ARCH35_DEVICE
+// 每张源卡一个完整 uint32 epoch；pending 为零表示整表均属于当前调用。
+__simd_vf__ inline void CheckLayeredEpochsVF(__ubuf__ uint32_t* epochs, __ubuf__ uint32_t* pending, uint32_t rankCount,
+                                             uint32_t expectedEpoch)
+{
+    constexpr uint32_t ELEMENTS_PER_VECTOR = AscendC::GetVecLen() / sizeof(uint32_t);
+    AscendC::Reg::RegTensor<uint32_t> epochReg;
+    AscendC::Reg::RegTensor<uint32_t> pendingReg;
+    AscendC::Reg::RegTensor<uint32_t> oneReg;
+    AscendC::Reg::RegTensor<uint32_t> resultReg;
+    AscendC::Reg::MaskReg fullMask = AscendC::Reg::CreateMask<uint32_t, AscendC::Reg::MaskPattern::ALL>();
+    AscendC::Reg::MaskReg firstLaneMask = AscendC::Reg::CreateMask<uint32_t, AscendC::Reg::MaskPattern::VL1>();
+    AscendC::Reg::Duplicate(pendingReg, 0U, fullMask);
+    AscendC::Reg::Duplicate(oneReg, 1U, fullMask);
+    for (uint32_t offset = 0U; offset < rankCount; offset += ELEMENTS_PER_VECTOR) {
+        uint32_t remaining = rankCount - offset;
+        AscendC::Reg::MaskReg activeMask = AscendC::Reg::UpdateMask<uint32_t>(remaining);
+        AscendC::Reg::MaskReg mismatchMask;
+        AscendC::Reg::LoadAlign(epochReg, epochs + offset);
+        AscendC::Reg::Compares<uint32_t, AscendC::CMPMODE::NE>(mismatchMask, epochReg, expectedEpoch, activeMask);
+        AscendC::Reg::Select(pendingReg, oneReg, pendingReg, mismatchMask);
+    }
+    AscendC::Reg::Reduce<AscendC::Reg::ReduceType::MAX>(resultReg, pendingReg, fullMask);
+    AscendC::Reg::StoreAlign(pending, resultReg, firstLaneMask);
+}
+
+// 按连续专家区间合并本核 token 的依赖，普通模式每组一张卡，Server 去重模式每组一个 Server。
+template <bool FirstBatch>
+__simd_vf__ inline void CollectCombineDependenciesVF(__ubuf__ int32_t* expertIds, __ubuf__ uint32_t* requiredGroups,
+                                                     uint32_t idCount, uint32_t groupCount, int32_t expertsPerGroup,
+                                                     int32_t expertCount, uint32_t localGroup)
+{
+    constexpr uint32_t ELEMENTS_PER_VECTOR = AscendC::GetVecLen() / sizeof(uint32_t);
+    AscendC::Reg::RegTensor<int32_t> expertReg, laneReg;
+    AscendC::Reg::RegTensor<uint32_t> requiredReg, hitReg, oneReg, zeroReg, resultReg;
+    AscendC::Reg::MaskReg fullMask = AscendC::Reg::CreateMask<uint32_t, AscendC::Reg::MaskPattern::ALL>();
+    AscendC::Reg::Arange(laneReg, 0);
+    AscendC::Reg::Duplicate(oneReg, 1U, fullMask);
+    AscendC::Reg::Duplicate(zeroReg, 0U, fullMask);
+    for (uint32_t groupStart = 0U; groupStart < groupCount; groupStart += ELEMENTS_PER_VECTOR) {
+        if constexpr (FirstBatch) {
+            AscendC::Reg::Duplicate(requiredReg, 0U, fullMask);
+        } else {
+            AscendC::Reg::LoadAlign(requiredReg, requiredGroups + groupStart);
+        }
+        const uint32_t remainingGroups = groupCount - groupStart;
+        const uint32_t groups = remainingGroups < ELEMENTS_PER_VECTOR ? remainingGroups : ELEMENTS_PER_VECTOR;
+        for (uint32_t groupOffset = 0U; groupOffset < groups; ++groupOffset) {
+            const uint32_t group = groupStart + groupOffset;
+            const int32_t expertBegin = static_cast<int32_t>(group) * expertsPerGroup;
+            const int32_t groupExpertEnd = expertBegin + expertsPerGroup;
+            const int32_t expertEnd = groupExpertEnd < expertCount ? groupExpertEnd : expertCount;
+            AscendC::Reg::Duplicate(hitReg, 0U, fullMask);
+            for (uint32_t offset = 0U; offset < idCount; offset += ELEMENTS_PER_VECTOR) {
+                uint32_t remaining = idCount - offset;
+                AscendC::Reg::MaskReg activeMask = AscendC::Reg::UpdateMask<uint32_t>(remaining);
+                AscendC::Reg::MaskReg lowerMask, hitMask;
+                AscendC::Reg::LoadAlign(expertReg, expertIds + offset);
+                AscendC::Reg::Compares<int32_t, AscendC::CMPMODE::GE>(lowerMask, expertReg, expertBegin, activeMask);
+                AscendC::Reg::Compares<int32_t, AscendC::CMPMODE::LT>(hitMask, expertReg, expertEnd, lowerMask);
+                AscendC::Reg::Select(hitReg, oneReg, hitReg, hitMask);
+            }
+            AscendC::Reg::Reduce<AscendC::Reg::ReduceType::MAX>(resultReg, hitReg, fullMask);
+            AscendC::Reg::Duplicate(resultReg, resultReg, fullMask);
+            AscendC::Reg::MaskReg groupMask;
+            AscendC::Reg::Compares<int32_t, AscendC::CMPMODE::EQ>(groupMask, laneReg, static_cast<int32_t>(groupOffset),
+                                                                  fullMask);
+            AscendC::Reg::Select(resultReg, resultReg, zeroReg, groupMask);
+            AscendC::Reg::Or(requiredReg, requiredReg, resultReg, fullMask);
+        }
+        // 用向量 mask 清除本地组，本地结果已由入口处的本卡会合保证就绪。
+        AscendC::Reg::MaskReg remoteMask;
+        AscendC::Reg::Compares<int32_t, AscendC::CMPMODE::NE>(
+            remoteMask, laneReg, static_cast<int32_t>(localGroup) - static_cast<int32_t>(groupStart), fullMask);
+        AscendC::Reg::Select(requiredReg, requiredReg, zeroReg, remoteMask);
+        AscendC::Reg::StoreAlign(requiredGroups + groupStart, requiredReg, fullMask);
+    }
+}
+
+// 全量模式只构建等待目标，不扫描 topk；本卡来源由前置本卡会合保证就绪。
+__simd_vf__ inline void BuildAllRemoteCombineDependenciesVF(__ubuf__ uint32_t* requiredGroups, uint32_t groupCount,
+                                                            uint32_t localGroup)
+{
+    constexpr uint32_t ELEMENTS_PER_VECTOR = AscendC::GetVecLen() / sizeof(uint32_t);
+    AscendC::Reg::RegTensor<int32_t> groupReg;
+    AscendC::Reg::RegTensor<uint32_t> requiredReg, oneReg, zeroReg;
+    AscendC::Reg::MaskReg fullMask = AscendC::Reg::CreateMask<uint32_t, AscendC::Reg::MaskPattern::ALL>();
+    AscendC::Reg::Duplicate(oneReg, 1U, fullMask);
+    AscendC::Reg::Duplicate(zeroReg, 0U, fullMask);
+    for (uint32_t offset = 0U; offset < groupCount; offset += ELEMENTS_PER_VECTOR) {
+        AscendC::Reg::MaskReg remoteMask;
+        AscendC::Reg::Arange(groupReg, static_cast<int32_t>(offset));
+        AscendC::Reg::Compares<int32_t, AscendC::CMPMODE::NE>(remoteMask, groupReg, static_cast<int32_t>(localGroup),
+                                                              fullMask);
+        AscendC::Reg::Select(requiredReg, oneReg, zeroReg, remoteMask);
+        AscendC::Reg::StoreAlign(requiredGroups + offset, requiredReg, fullMask);
+    }
+}
+
+// 按等待目标表统一检查当前轮次；无关来源不影响就绪判断。
+__simd_vf__ inline void CheckCombineResultsReadyVF(__ubuf__ uint32_t* epochs, __ubuf__ uint32_t* requiredGroups,
+                                                   __ubuf__ uint32_t* pending, uint32_t groupCount,
+                                                   uint32_t expectedEpoch)
+{
+    constexpr uint32_t ELEMENTS_PER_VECTOR = AscendC::GetVecLen() / sizeof(uint32_t);
+    AscendC::Reg::RegTensor<uint32_t> epochReg, requiredReg, pendingReg, oneReg, resultReg;
+    AscendC::Reg::MaskReg fullMask = AscendC::Reg::CreateMask<uint32_t, AscendC::Reg::MaskPattern::ALL>();
+    AscendC::Reg::MaskReg firstLaneMask = AscendC::Reg::CreateMask<uint32_t, AscendC::Reg::MaskPattern::VL1>();
+    AscendC::Reg::Duplicate(pendingReg, 0U, fullMask);
+    AscendC::Reg::Duplicate(oneReg, 1U, fullMask);
+    for (uint32_t offset = 0U; offset < groupCount; offset += ELEMENTS_PER_VECTOR) {
+        uint32_t remaining = groupCount - offset;
+        AscendC::Reg::MaskReg activeMask = AscendC::Reg::UpdateMask<uint32_t>(remaining);
+        AscendC::Reg::MaskReg requiredMask, mismatchMask;
+        AscendC::Reg::LoadAlign(requiredReg, requiredGroups + offset);
+        AscendC::Reg::Compares<uint32_t, AscendC::CMPMODE::NE>(requiredMask, requiredReg, 0U, activeMask);
+        AscendC::Reg::LoadAlign(epochReg, epochs + offset);
+        AscendC::Reg::Compares<uint32_t, AscendC::CMPMODE::NE>(mismatchMask, epochReg, expectedEpoch, requiredMask);
+        AscendC::Reg::Select(pendingReg, oneReg, pendingReg, mismatchMask);
+    }
+    AscendC::Reg::Reduce<AscendC::Reg::ReduceType::MAX>(resultReg, pendingReg, fullMask);
+    AscendC::Reg::StoreAlign(pending, resultReg, firstLaneMask);
+}
+#endif
+
 // 普通 Unpermute 按专家槽累加；转换、乘权结果只保留在寄存器中。
 // 首项直接初始化，不读取旧累加值；权重已预乘时不访问 weightUb。
 template <typename InputType, bool ApplyWeight, bool InitAccum>
@@ -64,47 +189,6 @@ __simd_vf__ inline void AccumulateUnpermuteExpertVF(__ubuf__ float* accumUb, __u
         }
         AscendC::Reg::StoreAlign(accumUb + offset, valueReg, activeMask);
     }
-}
-
-/*
- * 复用同一个比较 mask：打包输出位图，并通过 0/1 向量累加统计命中数量。
- * 全程在 V 流水内更新 UB count，不使用 AR、Scalar 取数或废弃压缩输出。
- * topkIds 容量按 256 个 int32 对齐；mask 输出按 32B 补齐，尾部无效位置写零。
- * count 指向一个 32B 对齐槽，仅首个 int32 有效，首轮前由调用方初始化为零。
- */
-__simd_vf__ inline void ComputeExpertMaskVF(__ubuf__ int32_t* topkIds, __ubuf__ uint8_t* mask, __ubuf__ int32_t* count,
-                                            int32_t expertId, uint32_t validCount)
-{
-    constexpr uint32_t ELEMENTS_PER_VECTOR = AscendC::GetVecLen() / sizeof(int32_t);
-    constexpr uint32_t BITS_PER_BLOCK = ALIGN_32 * 8U;
-    const uint32_t paddedCount = (validCount + BITS_PER_BLOCK - 1U) / BITS_PER_BLOCK * BITS_PER_BLOCK;
-    AscendC::Reg::RegTensor<int32_t> expertReg, oneReg, zeroReg, hitReg, sumReg, previousCountReg;
-    AscendC::Reg::MaskReg fullMask = AscendC::Reg::CreateMask<int32_t, AscendC::Reg::MaskPattern::ALL>();
-    AscendC::Reg::MaskReg firstLaneMask = AscendC::Reg::CreateMask<int32_t, AscendC::Reg::MaskPattern::VL1>();
-    AscendC::Reg::MaskReg activeMask, matchedMask;
-    AscendC::Reg::UnalignReg outputState;
-    __ubuf__ int32_t* output = reinterpret_cast<__ubuf__ int32_t*>(mask);
-    AscendC::Reg::Duplicate(oneReg, 1, fullMask);
-    AscendC::Reg::Duplicate(zeroReg, 0, fullMask);
-    AscendC::Reg::Duplicate(sumReg, 0, fullMask);
-
-    uint32_t remaining = validCount;
-    for (uint32_t offset = 0U; offset < paddedCount; offset += ELEMENTS_PER_VECTOR) {
-        activeMask = AscendC::Reg::UpdateMask<int32_t>(remaining);
-        AscendC::Reg::LoadAlign(expertReg, topkIds + offset);
-        AscendC::Reg::Compares<int32_t, AscendC::CMPMODE::EQ>(matchedMask, expertReg, expertId, activeMask);
-        AscendC::Reg::And(matchedMask, matchedMask, activeMask, fullMask);
-        // 与 CompareScalar 的 packed-bit 输出保持一致，每个有效 topk 位置占 1 bit。
-        AscendC::Reg::StoreUnAlign(output, matchedMask, outputState);
-        AscendC::Reg::Select(hitReg, oneReg, zeroReg, matchedMask);
-        AscendC::Reg::Add(sumReg, sumReg, hitReg, fullMask);
-    }
-    AscendC::Reg::StoreUnAlignPost<int32_t, AscendC::Reg::PostLiteral::POST_MODE_NORMAL>(output, outputState, 0);
-    AscendC::Reg::Reduce<AscendC::Reg::ReduceType::SUM>(sumReg, sumReg, fullMask);
-
-    AscendC::Reg::LoadAlign<int32_t, AscendC::Reg::LoadDist::DIST_BRC_B32>(previousCountReg, count);
-    AscendC::Reg::Add(sumReg, previousCountReg, sumReg, firstLaneMask);
-    AscendC::Reg::StoreAlign(count, sumReg, firstLaneMask);
 }
 
 // 计算 layered 规划所需的专家计数元数据：

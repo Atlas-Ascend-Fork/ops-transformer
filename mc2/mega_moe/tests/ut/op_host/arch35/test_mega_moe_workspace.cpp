@@ -127,7 +127,7 @@ static void ExpectDisjointBoundedRegionsForModes(bool quantized)
                                               w.mte.sync.sharedGmm2Tiles,
                                               w.mte.sync.dedupReady,
                                               w.mte.dedupRowDescriptors,
-                                              w.urma.mask,
+                                              w.urma.routeSend,
                                               w.urma.relaySendQueue,
                                               w.urma.remoteReadySnapshot,
                                               w.urma.sync.combineCounters,
