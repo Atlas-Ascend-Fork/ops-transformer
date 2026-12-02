@@ -135,7 +135,7 @@ cann_ops_transformer.compressor(
 ## 约束说明
 
 - 该接口支持推理场景下使用。
-- 该接口支持单算子模式和TorchAir图模式（aclgraph）调用。
+- 该接口支持单算子模式和npugraph_ex图模式（aclgraph）调用。
 - x参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、D（Head Dim）表示hidden层的最小单元大小、T表示所有Batch输入样本序列长度的累加和。
 - 该接口支持B、S泛化，且存在如下场景限制：
   - 部分长序列场景下，如果计算量过大可能会导致出现超过NPU存储的报错，注：这里计算量会受x输入shape的影响，值越大计算量越大。典型的长序列（即B、S的乘积或T较大）场景包括但不限于：
@@ -205,6 +205,7 @@ cann_ops_transformer.compressor(
     import torch_npu
     import numpy as np
     import cann_ops_transformer
+    from cann_ops_transformer.ops.attention.compressor.compressor import CacheMode
 
     # 参数设置
     B = 1
@@ -213,7 +214,7 @@ cann_ops_transformer.compressor(
     D = 512
     coff = 1  # 1: no overlap  2: overlap
     cmp_ratio = 128
-    cache_mode = cann_ops_transformer.compressor.CacheMode.LINEAR_BUFFER
+    cache_mode = CacheMode.LINEAR_BUFFER
     block_size = 128
 
     # block_table构造：cache_mode=1时shape为[B, ceil(Smax/block_size)]
@@ -253,15 +254,14 @@ cann_ops_transformer.compressor(
     print(f"cmp_kv shape: {cmp_kv.shape}")
     ```
 
-- TorchAir图模式调用：
+- npugraph_ex图模式调用：
 
     ```python
     import torch
     import torch_npu
     import numpy as np
-    import torchair
     import cann_ops_transformer
-    from torchair.configs.compiler_config import CompilerConfig
+    from cann_ops_transformer.ops.attention.compressor.compressor import CacheMode
 
     # 参数设置
     B = 1
@@ -270,7 +270,7 @@ cann_ops_transformer.compressor(
     D = 512
     coff = 1
     cmp_ratio = 128
-    cache_mode = cann_ops_transformer.compressor.CacheMode.LINEAR_BUFFER
+    cache_mode = CacheMode.LINEAR_BUFFER
     block_size = 128
 
     block_num = (S + block_size - 1) // block_size
@@ -308,11 +308,8 @@ cann_ops_transformer.compressor(
             )
 
 
-    config = CompilerConfig()
-    config.mode = "reduce-overhead"
-    npu_backend = torchair.get_npu_backend(compiler_config=config)
     torch._dynamo.reset()
-    npu_mode = torch.compile(CompressorNetwork(), fullgraph=True, backend=npu_backend, dynamic=False)
+    npu_mode = torch.compile(CompressorNetwork(), fullgraph=True, backend="npugraph_ex", dynamic=False)
     cmp_kv = npu_mode(x, wkv, wgate, state_cache, ape, block_table, start_pos)
     print(f"cmp_kv shape: {cmp_kv.shape}")
     ```

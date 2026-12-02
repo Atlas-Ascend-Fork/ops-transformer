@@ -122,7 +122,7 @@ cann_ops_transformer.compressor_v2(
 
 ## Constraints
 
-- This API supports both the single-operator mode and the TorchAir graph mode (aclgraph).
+- This API supports both the single-operator mode and the npugraph_ex graph mode (aclgraph).
 - Dimensions of parameter x: B (Batch Size) denotes the batch size of input samples, S (Sequence Length) denotes the sequence length of input samples, H (Head Size) denotes the size of the hidden layer, D (Head Dim) denotes the size of the minimum unit of the hidden layer, and T denotes the accumulated sum of sequence lengths of input samples across all batches.
 - This API supports generalized values of B and S, with the following use case restrictions:
   - In some long-sequence use cases, an error indicating that NPU memory is exceeded may be reported if the computation load is too high. Note: the computation load is affected by the shape of input x; the larger the values, the higher the computation load. Typical long-sequence use cases (that is, a large product of B and S, or a large T) include but are not limited to:
@@ -201,6 +201,7 @@ cann_ops_transformer.compressor_v2(
     import torch
     import torch_npu
     import cann_ops_transformer
+    from cann_ops_transformer.ops.attention.compressor.compressor import CacheMode
 
     # Parameter settings
     B = 1
@@ -209,7 +210,7 @@ cann_ops_transformer.compressor_v2(
     D = 512
     coff = 1
     cmp_ratio = 128
-    cache_mode = cann_ops_transformer.compressor_v2.CacheMode.LINEAR_BUFFER
+    cache_mode = CacheMode.LINEAR_BUFFER
     block_size = 128
 
     block_num = (S + block_size - 1) // block_size
@@ -244,18 +245,17 @@ cann_ops_transformer.compressor_v2(
     print(f"cmp_kv shape: {cmp_kv.shape}")
     ```
 
-- TorchAir graph mode call:
+- npugraph_ex graph mode call:
 
     ```python
     import torch
     import torch_npu
-    import torchair
     import cann_ops_transformer
-    from torchair.configs.compiler_config import CompilerConfig
+    from cann_ops_transformer.ops.attention.compressor.compressor import CacheMode
 
     B, S, H, D = 1, 128, 4096, 512
     coff, cmp_ratio, block_size = 1, 128, 128
-    cache_mode = cann_ops_transformer.compressor_v2.CacheMode.LINEAR_BUFFER
+    cache_mode = CacheMode.LINEAR_BUFFER
     block_num = (S + block_size - 1) // block_size
 
     x = torch.randn((B, S, H), dtype=torch.bfloat16).npu()
@@ -277,11 +277,8 @@ cann_ops_transformer.compressor_v2(
                 cache_mode=cache_mode)
 
 
-    config = CompilerConfig()
-    config.mode = "reduce-overhead"
-    npu_backend = torchair.get_npu_backend(compiler_config=config)
     torch._dynamo.reset()
-    npu_mode = torch.compile(CompressorV2Network(), fullgraph=True, backend=npu_backend, dynamic=False)
+    npu_mode = torch.compile(CompressorV2Network(), fullgraph=True, backend="npugraph_ex", dynamic=False)
     cmp_kv = npu_mode(x, wkv, wgate, state_cache, block_table, start_pos)
     print(f"cmp_kv shape: {cmp_kv.shape}")
     ```

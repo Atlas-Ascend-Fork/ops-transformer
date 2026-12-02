@@ -138,7 +138,7 @@ cann_ops_transformer.quant_compressor(
 
 - 该接口支持推理场景下使用。
 
-- 该接口支持单算子模式和TorchAir图模式（aclgraph）调用。
+- 该接口支持单算子模式和npugraph_ex图模式（aclgraph）调用。
 
 - x参数维度含义：B（Batch Size）表示输入样本批量大小；S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、D（Head Dim）表示hidden层的最小单元大小、T表示所有Batch输入样本序列长度的累加和。
 
@@ -208,6 +208,7 @@ cann_ops_transformer.quant_compressor(
     import torch_npu
     import numpy as np
     from cann_ops_transformer import quant_compressor
+    from cann_ops_transformer.ops.attention.quant_compressor.quant_compressor import CacheMode, QuantMode
 
     # 参数设置
     B = 1
@@ -216,9 +217,9 @@ cann_ops_transformer.quant_compressor(
     D = 512
     coff = 1  # 1: no overlap  2: overlap
     cmp_ratio = 128
-    cache_mode = quant_compressor.CacheMode.LINEAR_BUFFER
+    cache_mode = CacheMode.LINEAR_BUFFER
     block_size = 128
-    quant_mode = quant_compressor.QuantMode.A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL
+    quant_mode = QuantMode.A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL
 
     # block_table构造：cache_mode=1时shape为[B, ceil(Smax/block_size)]
     block_num = (S + block_size - 1) // block_size
@@ -264,15 +265,14 @@ cann_ops_transformer.quant_compressor(
     print(f"cmp_kv shape: {cmp_kv.shape}")
     ```
 
-- TorchAir图模式调用：
+- npugraph_ex图模式调用：
 
     ```python
     import torch
     import torch_npu
     import numpy as np
-    import torchair
     from cann_ops_transformer import quant_compressor
-    from torchair.configs.compiler_config import CompilerConfig
+    from cann_ops_transformer.ops.attention.quant_compressor.quant_compressor import CacheMode, QuantMode
 
     # 参数设置
     B = 1
@@ -281,9 +281,9 @@ cann_ops_transformer.quant_compressor(
     D = 512
     coff = 1
     cmp_ratio = 128
-    cache_mode = quant_compressor.CacheMode.LINEAR_BUFFER
+    cache_mode = CacheMode.LINEAR_BUFFER
     block_size = 128
-    quant_mode = quant_compressor.QuantMode.A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL
+    quant_mode = QuantMode.A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL
 
     block_num = (S + block_size - 1) // block_size
     block_table = torch.zeros(size=(B, block_num), dtype=torch.int32)
@@ -328,11 +328,8 @@ cann_ops_transformer.quant_compressor(
             )
 
 
-    config = CompilerConfig()
-    config.mode = "reduce-overhead"
-    npu_backend = torchair.get_npu_backend(compiler_config=config)
     torch._dynamo.reset()
-    npu_mode = torch.compile(QuantCompressorNetwork(), fullgraph=True, backend=npu_backend, dynamic=False)
+    npu_mode = torch.compile(QuantCompressorNetwork(), fullgraph=True, backend="npugraph_ex", dynamic=False)
     cmp_kv = npu_mode(x, wkv, wgate, state_cache, ape, block_table,
                      x_descale, wkv_descale, wgate_descale, start_pos)
     print(f"cmp_kv shape: {cmp_kv.shape}")

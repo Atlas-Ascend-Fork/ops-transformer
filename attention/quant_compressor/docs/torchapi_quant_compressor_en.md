@@ -140,7 +140,7 @@ cann_ops_transformer.quant_compressor(
 
 - This API supports use in inference scenarios.
 
-- This API can be called in single-operator mode and TorchAir graph mode (aclgraph).
+- This API can be called in single-operator mode and npugraph_ex graph mode (aclgraph).
 
 - Meaning of the dimensions of parameter x: B (Batch Size) indicates the batch size of input samples, S (Sequence Length) indicates the sequence length of input samples, H (Head Size) indicates the size of the hidden layer, D (Head Dim) indicates the minimum unit size of the hidden layer, and T indicates the sum of sequence lengths of input samples across all batches.
 
@@ -210,6 +210,7 @@ cann_ops_transformer.quant_compressor(
     import torch_npu
     import numpy as np
     from cann_ops_transformer import quant_compressor
+    from cann_ops_transformer.ops.attention.quant_compressor.quant_compressor import CacheMode, QuantMode
 
     # Parameter settings
     B = 1
@@ -218,9 +219,9 @@ cann_ops_transformer.quant_compressor(
     D = 512
     coff = 1  # 1: no overlap  2: overlap
     cmp_ratio = 128
-    cache_mode = quant_compressor.CacheMode.LINEAR_BUFFER
+    cache_mode = CacheMode.LINEAR_BUFFER
     block_size = 128
-    quant_mode = quant_compressor.QuantMode.A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL
+    quant_mode = QuantMode.A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL
 
     # block_table construction: when cache_mode=1, the shape is [B, ceil(Smax/block_size)]
     block_num = (S + block_size - 1) // block_size
@@ -266,15 +267,14 @@ cann_ops_transformer.quant_compressor(
     print(f"cmp_kv shape: {cmp_kv.shape}")
     ```
 
-- Call in TorchAir graph mode:
+- Call in npugraph_ex graph mode:
 
     ```python
     import torch
     import torch_npu
     import numpy as np
-    import torchair
     from cann_ops_transformer import quant_compressor
-    from torchair.configs.compiler_config import CompilerConfig
+    from cann_ops_transformer.ops.attention.quant_compressor.quant_compressor import CacheMode, QuantMode
 
     # Parameter settings
     B = 1
@@ -283,9 +283,9 @@ cann_ops_transformer.quant_compressor(
     D = 512
     coff = 1
     cmp_ratio = 128
-    cache_mode = quant_compressor.CacheMode.LINEAR_BUFFER
+    cache_mode = CacheMode.LINEAR_BUFFER
     block_size = 128
-    quant_mode = quant_compressor.QuantMode.A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL
+    quant_mode = QuantMode.A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL
 
     block_num = (S + block_size - 1) // block_size
     block_table = torch.zeros(size=(B, block_num), dtype=torch.int32)
@@ -330,11 +330,8 @@ cann_ops_transformer.quant_compressor(
             )
 
 
-    config = CompilerConfig()
-    config.mode = "reduce-overhead"
-    npu_backend = torchair.get_npu_backend(compiler_config=config)
     torch._dynamo.reset()
-    npu_mode = torch.compile(QuantCompressorNetwork(), fullgraph=True, backend=npu_backend, dynamic=False)
+    npu_mode = torch.compile(QuantCompressorNetwork(), fullgraph=True, backend="npugraph_ex", dynamic=False)
     cmp_kv = npu_mode(x, wkv, wgate, state_cache, ape, block_table,
                      x_descale, wkv_descale, wgate_descale, start_pos)
     print(f"cmp_kv shape: {cmp_kv.shape}")
