@@ -138,3 +138,150 @@ TEST_F(prompt_flash_attention_v3_opapi_ut, prompt_flash_attention_v3_aclnn_1)
     aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
     EXPECT_EQ(aclRet, ACL_SUCCESS);
 }
+
+namespace {
+class PfaV3ValidationTest : public prompt_flash_attention_v3_opapi_ut {
+protected:
+    using Tensor = decltype(TensorDesc().ToAclType());
+    Tensor fp16_ = TensorDesc({1, 2, 16, 64}, ACL_FLOAT16, ACL_FORMAT_ND).ToAclType();
+    Tensor int8_ = TensorDesc({1, 2, 16, 64}, ACL_INT8, ACL_FORMAT_ND).ToAclType();
+    Tensor fp32Scale_ = TensorDesc({1}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+    Tensor bf16Scale_ = TensorDesc({1}, ACL_BF16, ACL_FORMAT_ND).ToAclType();
+    Tensor uint64Scale_ = TensorDesc({1}, ACL_UINT64, ACL_FORMAT_ND).ToAclType();
+    const aclTensor* query_ = fp16_.get();
+    const aclTensor* key_ = fp16_.get();
+    const aclTensor* value_ = fp16_.get();
+    const aclTensor* output_ = fp16_.get();
+    const aclTensor* deq1_ = nullptr;
+    const aclTensor* quant1_ = nullptr;
+    const aclTensor* deq2_ = nullptr;
+    const aclTensor* quant2_ = nullptr;
+    const aclIntArray* seq_ = nullptr;
+    const aclIntArray* kvSeq_ = nullptr;
+    char* layout_ = const_cast<char*>("BNSD");
+    int64_t heads_ = 2;
+    int64_t kvHeads_ = 2;
+    int64_t precise_ = 1;
+    int64_t sparse_ = 0;
+    uint64_t workspace_ = 0;
+    aclOpExecutor* executor_ = nullptr;
+
+    void SetUp() override
+    {
+        ASSERT_NE(fp16_.get(), nullptr);
+        ASSERT_NE(int8_.get(), nullptr);
+        ASSERT_NE(fp32Scale_.get(), nullptr);
+        ASSERT_NE(bf16Scale_.get(), nullptr);
+        ASSERT_NE(uint64Scale_.get(), nullptr);
+    }
+
+    aclnnStatus Run(uint64_t* workspace, aclOpExecutor** executor)
+    {
+        return aclnnPromptFlashAttentionV3GetWorkspaceSize(
+            query_, key_, value_, nullptr, nullptr, seq_, kvSeq_, deq1_, quant1_, deq2_, quant2_, nullptr, heads_,
+            0.125, INT64_MAX, 0, layout_, kvHeads_, sparse_, precise_, output_, workspace, executor);
+    }
+
+    aclnnStatus Run()
+    {
+        return Run(&workspace_, &executor_);
+    }
+};
+} // namespace
+
+TEST_F(PfaV3ValidationTest, required_pointers_return_param_nullptr)
+{
+    EXPECT_EQ(Run(nullptr, &executor_), ACLNN_ERR_PARAM_NULLPTR);
+    EXPECT_EQ(Run(&workspace_, nullptr), ACLNN_ERR_PARAM_NULLPTR);
+    for (auto pointer : {&query_, &key_, &value_, &output_}) {
+        *pointer = nullptr;
+        EXPECT_EQ(Run(), ACLNN_ERR_PARAM_NULLPTR);
+        *pointer = fp16_.get();
+    }
+    layout_ = nullptr;
+    EXPECT_EQ(Run(), ACLNN_ERR_PARAM_NULLPTR);
+    EXPECT_EQ(executor_, nullptr);
+}
+
+TEST_F(PfaV3ValidationTest, invalid_attributes_return_param_invalid)
+{
+    for (int64_t mode : {-1, 4, 5}) {
+        precise_ = mode;
+        EXPECT_EQ(Run(), ACLNN_ERR_PARAM_INVALID) << mode;
+    }
+    precise_ = 1;
+    for (int64_t mode : {-1, 5}) {
+        sparse_ = mode;
+        EXPECT_EQ(Run(), ACLNN_ERR_PARAM_INVALID) << mode;
+    }
+    op::ScopedPlatformNpuArch guard(NpuArch::DAV_2002);
+    sparse_ = 1;
+    EXPECT_EQ(Run(), ACLNN_ERR_PARAM_INVALID);
+    sparse_ = 0;
+    precise_ = 5;
+    EXPECT_EQ(Run(), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor_, nullptr);
+}
+
+TEST_F(PfaV3ValidationTest, tnd_requires_nonempty_equal_length_arrays)
+{
+    const int64_t lengths[] = {8, 12};
+    using IntArray = std::unique_ptr<aclIntArray, decltype(&aclDestroyIntArray)>;
+    IntArray seq(aclCreateIntArray(lengths, 2), aclDestroyIntArray);
+    IntArray shorter(aclCreateIntArray(lengths, 1), aclDestroyIntArray);
+    IntArray empty(aclCreateIntArray(lengths, 0), aclDestroyIntArray);
+    ASSERT_NE(seq.get(), nullptr);
+    ASSERT_NE(shorter.get(), nullptr);
+    ASSERT_NE(empty.get(), nullptr);
+    layout_ = const_cast<char*>("TND");
+    seq_ = seq.get();
+    EXPECT_EQ(Run(), ACLNN_ERR_PARAM_NULLPTR);
+    seq_ = nullptr;
+    kvSeq_ = seq.get();
+    EXPECT_EQ(Run(), ACLNN_ERR_PARAM_NULLPTR);
+    seq_ = empty.get();
+    kvSeq_ = empty.get();
+    EXPECT_EQ(Run(), ACLNN_ERR_PARAM_INVALID);
+    seq_ = seq.get();
+    kvSeq_ = shorter.get();
+    EXPECT_EQ(Run(), ACLNN_ERR_PARAM_INVALID);
+
+    // Valid length arrays must preserve the existing numHeads validation.
+    auto tnd = TensorDesc({12, 8, 192}, ACL_BF16, ACL_FORMAT_ND).ToAclType();
+    ASSERT_NE(tnd.get(), nullptr);
+    query_ = key_ = value_ = output_ = tnd.get();
+    kvSeq_ = seq.get();
+    kvHeads_ = 8;
+    heads_ = 0;
+    EXPECT_EQ(Run(), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor_, nullptr);
+}
+
+TEST_F(PfaV3ValidationTest, quantization_types_and_required_scales)
+{
+    query_ = key_ = value_ = output_ = int8_.get();
+    deq1_ = quant1_ = deq2_ = quant2_ = fp32Scale_.get();
+    for (auto pointer : {&deq1_, &quant1_, &deq2_}) {
+        *pointer = bf16Scale_.get();
+        EXPECT_EQ(Run(), ACLNN_ERR_PARAM_INVALID);
+        *pointer = fp32Scale_.get();
+    }
+    for (auto pointer : {&deq1_, &quant1_, &deq2_, &quant2_}) {
+        *pointer = nullptr;
+        EXPECT_EQ(Run(), ACLNN_ERR_PARAM_NULLPTR);
+        *pointer = fp32Scale_.get();
+    }
+    query_ = key_ = value_ = fp16_.get();
+    deq1_ = quant1_ = deq2_ = quant2_ = nullptr;
+    EXPECT_EQ(Run(), ACLNN_ERR_PARAM_NULLPTR);
+
+    // Supported scale types must not bypass the existing numHeads validation.
+    query_ = key_ = value_ = int8_.get();
+    quant1_ = quant2_ = fp32Scale_.get();
+    heads_ = 0;
+    for (auto scale : {fp32Scale_.get(), uint64Scale_.get()}) {
+        deq1_ = deq2_ = scale;
+        EXPECT_EQ(Run(), ACLNN_ERR_PARAM_INVALID);
+    }
+    EXPECT_EQ(executor_, nullptr);
+}
