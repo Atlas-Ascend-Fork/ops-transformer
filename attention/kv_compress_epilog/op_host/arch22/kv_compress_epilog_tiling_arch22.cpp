@@ -276,8 +276,8 @@ ge::graphStatus KvCompressEpilogTilingArch22::DoOpTiling()
     // d 全载, 通过二分查找尝试搬入更多的 bs; INT8 每行 UB 预算 (与 kernel_arch22.h 实际布局一致):
     //   x 搬入(双缓冲) 512x2Bx2 = 2048B | f32 工作区 1408x4B = 5632B | q 值 int16 中间 448x2B(32B 对齐) = 896B
     //   amax 槽位 128x8x4B = 4096B | 行组装输出(双缓冲) 608Bx2 = 1216B | ReduceMax tmpBuffer 固定 256B
-    // 每行合计 13888B (+256B 固定), rowFactor 上限 7 (7x13888+256 = 97472B <= 192KB UB)
-    int64_t rowFactorUpper = std::min(rowOfFormerBlock_, static_cast<int64_t>(7));
+    // 每行合计 13888B (+256B 固定)，rowFactor 上限 13 (13x13888+256 = 180800B <= 192KB UB)
+    int64_t rowFactorUpper = std::min(rowOfFormerBlock_, static_cast<int64_t>(13));
     rowFactor_ = rowOnceLoop;
     int64_t lo = rowOnceLoop;
     int64_t hi = rowFactorUpper;
