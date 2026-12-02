@@ -22,6 +22,7 @@
 #include "../../../op_host/op_api/aclnn_sparse_flash_attention_v2.h"
 #include "../../../op_host/op_api/aclnn_sparse_flash_attention_v3.h"
 #include "op_api_ut_common/tensor_desc.h"
+#include "opdev/op_dfx.h"
 #include "opdev/platform.h"
 using namespace std;
 using namespace op;
@@ -41,6 +42,36 @@ static_assert(std::is_same<decltype(&aclnnSparseFlashAttentionGetWorkspaceSize),
               "SparseFlashAttention V1 ABI changed");
 static_assert(std::is_same<decltype(&aclnnSparseFlashAttentionV2GetWorkspaceSize), SfaV2WorkspaceSignature>::value,
               "SparseFlashAttention V2 ABI changed");
+
+// The Host UT stubs workspace execution, but the real executor still looks up
+// the operator's binary metadata. This placeholder kernel is never launched.
+void EnsureSfaUtResourceRegistered()
+{
+    static const bool registered = [] {
+        static const char opDesc[] = R"({
+            "binList": [{
+                "simplifiedKey": ["SparseFlashAttention/d=0,p=0/1,2"],
+                "binInfo": {"jsonFilePath": "sparse_flash_attention_opapi_ut.json"}
+            }]
+        })";
+        static const char binDesc[] = R"({
+            "coreType": "AiCore",
+            "filePath": "sparse_flash_attention_opapi_ut.json",
+            "supportInfo": {"simplifiedKey": ["SparseFlashAttention/d=0,p=0/1,2"]}
+        })";
+        static const uint8_t binary[] = {0};
+        const auto* opBegin = reinterpret_cast<const uint8_t*>(opDesc);
+        const auto* binBegin = reinterpret_cast<const uint8_t*>(binDesc);
+        const op::OP_BINARY_RES binaryResource = {{opBegin, opBegin + sizeof(opDesc) - 1},
+                                                  {binBegin, binBegin + sizeof(binDesc) - 1},
+                                                  {binary, binary + sizeof(binary)}};
+        const op::OP_RESOURCES resources = {
+            {"SparseFlashAttention", {op::OP_HOST_FUNC_HANDLE{}, binaryResource, op::OP_RUNTIME_KB_RES{}}}};
+        op::GenOpTypeId("SparseFlashAttention", resources);
+        return true;
+    }();
+    (void)registered;
+}
 
 void DestroyAclTensor(aclTensor* tensor)
 {
@@ -212,9 +243,10 @@ TEST_F(sparse_flash_attention_opapi_ut, sparse_flash_attention_aclnn_1)
     EXPECT_EQ(executor, nullptr);
 }
 
-// V1: value is null, key is used as value and the call succeeds with a valid executor
+// V1: a null value behaves the same as passing key explicitly
 TEST_F(sparse_flash_attention_opapi_ut, sparse_flash_attention_v1_aclnn_value_null_passthrough)
 {
+    EnsureSfaUtResourceRegistered();
     char layoutQ[] = "TND";
     char layoutKv[] = "TND";
     auto query = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
@@ -237,19 +269,28 @@ TEST_F(sparse_flash_attention_opapi_ut, sparse_flash_attention_v1_aclnn_value_nu
         TensorDesc({1, 1, 16}, ACL_FLOAT, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
     auto attentionOut = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
         TensorDesc({1, 16, 512}, ACL_FLOAT16, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
+    auto getWorkspaceSize = [&](const aclTensor* valueInput, uint64_t* workspaceSize, aclOpExecutor** executor) {
+        return aclnnSparseFlashAttentionGetWorkspaceSize(
+            query.get(), key.get(), valueInput, sparseIndices.get(), nullptr, actualSeqLengthsQuery.get(),
+            actualSeqLengthsKv.get(), queryRope.get(), keyRope.get(), 0.0416666666666667, 1, layoutQ, layoutKv, 0,
+            INT64_MAX, INT64_MAX, 2, false, attentionOut.get(), softmaxMax.get(), softmaxSum.get(), workspaceSize,
+            executor);
+    };
+
+    uint64_t explicitWorkspaceSize = 0;
+    aclOpExecutor* explicitExecutor = nullptr;
+    const aclnnStatus explicitRet = getWorkspaceSize(key.get(), &explicitWorkspaceSize, &explicitExecutor);
+
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
+    const aclnnStatus aclRet = getWorkspaceSize(nullptr, &workspaceSize, &executor);
 
-    aclnnStatus aclRet = aclnnSparseFlashAttentionGetWorkspaceSize(
-        query.get(), key.get(), nullptr, sparseIndices.get(), nullptr, actualSeqLengthsQuery.get(),
-        actualSeqLengthsKv.get(), queryRope.get(), keyRope.get(), 0.0416666666666667, 1, layoutQ, layoutKv, 0,
-        INT64_MAX, INT64_MAX, 2, false, attentionOut.get(), softmaxMax.get(), softmaxSum.get(), &workspaceSize,
-        &executor);
-
-    // The inner api rejects a null value with ACLNN_ERR_PARAM_NULLPTR; any other status proves the
-    // wrapper substituted value with key before the call. Success also requires a valid executor.
-    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_NULLPTR);
+    // The Host UT runtime can return an error after accepting the inputs.
+    // Passing a null value must have the same result as passing key explicitly.
+    ASSERT_TRUE(explicitRet == ACL_SUCCESS || explicitRet == ACLNN_ERR_RUNTIME_ERROR) << explicitRet;
+    ASSERT_EQ(aclRet, explicitRet);
     if (aclRet == ACL_SUCCESS) {
+        EXPECT_NE(explicitExecutor, nullptr);
         EXPECT_NE(executor, nullptr);
     }
 }
@@ -337,9 +378,10 @@ TEST_F(sparse_flash_attention_opapi_ut, sparse_flash_attention_v2_aclnn_lse_fals
     EXPECT_EQ(executor, nullptr);
 }
 
-// V2: value is null, key is used as value and the call succeeds with a valid executor
+// V2: a null value behaves the same as passing key explicitly
 TEST_F(sparse_flash_attention_opapi_ut, sparse_flash_attention_v2_aclnn_value_null_passthrough)
 {
+    EnsureSfaUtResourceRegistered();
     char layoutQ[] = "TND";
     char layoutKv[] = "TND";
     auto query = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
@@ -362,19 +404,28 @@ TEST_F(sparse_flash_attention_opapi_ut, sparse_flash_attention_v2_aclnn_value_nu
         TensorDesc({1, 1, 16}, ACL_FLOAT, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
     auto attentionOut = unique_ptr<aclTensor, decltype(&DestroyAclTensor)>(
         TensorDesc({1, 16, 512}, ACL_FLOAT16, ACL_FORMAT_ND).ToAclTypeRawPtr(), DestroyAclTensor);
+    auto getWorkspaceSize = [&](const aclTensor* valueInput, uint64_t* workspaceSize, aclOpExecutor** executor) {
+        return aclnnSparseFlashAttentionV2GetWorkspaceSize(
+            query.get(), key.get(), valueInput, sparseIndices.get(), nullptr, actualSeqLengthsQuery.get(),
+            actualSeqLengthsKv.get(), queryRope.get(), keyRope.get(), nullptr, 0.0416666666666667, 1, layoutQ, layoutKv,
+            0, INT64_MAX, INT64_MAX, 2, false, attentionOut.get(), softmaxMax.get(), softmaxSum.get(), workspaceSize,
+            executor);
+    };
+
+    uint64_t explicitWorkspaceSize = 0;
+    aclOpExecutor* explicitExecutor = nullptr;
+    const aclnnStatus explicitRet = getWorkspaceSize(key.get(), &explicitWorkspaceSize, &explicitExecutor);
+
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
+    const aclnnStatus aclRet = getWorkspaceSize(nullptr, &workspaceSize, &executor);
 
-    aclnnStatus aclRet = aclnnSparseFlashAttentionV2GetWorkspaceSize(
-        query.get(), key.get(), nullptr, sparseIndices.get(), nullptr, actualSeqLengthsQuery.get(),
-        actualSeqLengthsKv.get(), queryRope.get(), keyRope.get(), nullptr, 0.0416666666666667, 1, layoutQ, layoutKv, 0,
-        INT64_MAX, INT64_MAX, 2, false, attentionOut.get(), softmaxMax.get(), softmaxSum.get(), &workspaceSize,
-        &executor);
-
-    // The inner api rejects a null value with ACLNN_ERR_PARAM_NULLPTR; any other status proves the
-    // wrapper substituted value with key before the call. Success also requires a valid executor.
-    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_NULLPTR);
+    // The Host UT runtime can return an error after accepting the inputs.
+    // Passing a null value must have the same result as passing key explicitly.
+    ASSERT_TRUE(explicitRet == ACL_SUCCESS || explicitRet == ACLNN_ERR_RUNTIME_ERROR) << explicitRet;
+    ASSERT_EQ(aclRet, explicitRet);
     if (aclRet == ACL_SUCCESS) {
+        EXPECT_NE(explicitExecutor, nullptr);
         EXPECT_NE(executor, nullptr);
     }
 }
