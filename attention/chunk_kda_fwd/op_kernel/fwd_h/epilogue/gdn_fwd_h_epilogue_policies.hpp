@@ -8,21 +8,29 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef CATLASS_EPILOGUE_KDA_FWD_H_EPILOGUE_POLICIES_HPP
-#define CATLASS_EPILOGUE_KDA_FWD_H_EPILOGUE_POLICIES_HPP
+#ifndef CATLASS_EPILOGUE_GDN_FWD_H_EPILOGUE_POLICIES_HPP
+#define CATLASS_EPILOGUE_GDN_FWD_H_EPILOGUE_POLICIES_HPP
 
 #include "catlass/catlass.hpp"
 
 namespace Catlass::Epilogue {
 
-struct EpilogueAtlasKdaFwdHVnew {
-    using ArchTag = Arch::Ascend950;
+struct EpilogueAtlasGDNFwdHVnew {
+    using ArchTag = Arch::AtlasA2;
 };
 
-struct EpilogueAtlasKdaFwdHUpdate {
-    using ArchTag = Arch::Ascend950;
+struct EpilogueAtlasGDNFwdHUpdate {
+    using ArchTag = Arch::AtlasA2;
+};
+
+struct EpilogueAtlasGDNFwdHVnewPreload {
+    using ArchTag = Arch::AtlasA2;
+};
+
+struct EpilogueAtlasGDNFwdHUpdatePreload {
+    using ArchTag = Arch::AtlasA2;
 };
 
 } // namespace Catlass::Epilogue
 
-#endif // CATLASS_EPILOGUE_KDA_FWD_H_EPILOGUE_POLICIES_HPP
+#endif // CATLASS_EPILOGUE_GDN_FWD_H_EPILOGUE_POLICIES_HPP

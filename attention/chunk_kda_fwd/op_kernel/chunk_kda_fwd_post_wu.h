@@ -288,7 +288,7 @@ private:
 
     __aicore__ inline uint64_t HOffset(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t d, uint64_t r) const
     {
-        return (((b * HV_ + hv) * NT_ + chunkIdx) * K_ + d) * V_ + r;
+        return (((b * NT_ + chunkIdx) * HV_ + hv) * K_ + d) * V_ + r;
     }
 
     __aicore__ inline uint64_t WScratchOffset(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t t, uint64_t d) const
@@ -547,25 +547,19 @@ private:
             LayoutTagC tagC = LayoutTagC::template MakeLayout<float>(BT_, K_);
             auto layoutB = tla::MakeLayoutFromTag(tagB);
             auto layoutC = tla::MakeLayoutFromTag(tagC);
+            Catlass::GemmCoord shape{static_cast<uint32_t>(curT), static_cast<uint32_t>(K_),
+                                     static_cast<uint32_t>(curT)};
             auto tensorB =
                 tla::MakeTensor(preparedQG_[KVOffset(b, hv, start, 0, K_)], layoutB, Catlass::Arch::PositionGM{});
             auto tensorC =
                 tla::MakeTensor(h_[WScratchOffset(b, hv, chunkIdx, 0, 0)], layoutC, Catlass::Arch::PositionGM{});
-            constexpr uint32_t columnsPerTile = tla::get<1>(PostL1TileShape128{});
-            for (uint32_t col = 0; col < K_; col += columnsPerTile) {
-                uint32_t columns = static_cast<uint32_t>(K_) - col;
-                if (columns > columnsPerTile) {
-                    columns = columnsPerTile;
-                }
-                Catlass::GemmCoord shape{static_cast<uint32_t>(curT), columns, static_cast<uint32_t>(curT)};
-                auto blockA = GetTile(tensorA, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.k()));
-                auto blockB = GetTile(tensorB, tla::MakeCoord(0, col), tla::MakeShape(shape.k(), shape.n()));
-                auto blockC = GetTile(tensorC, tla::MakeCoord(0, col), tla::MakeShape(shape.m(), shape.n()));
-                Catlass::Arch::Resource<KdaArchTag> wResource;
-                WBlockMmad wBlockMmad(wResource);
-                wBlockMmad(blockA, blockB, blockC, shape);
-                PipeBarrier<PIPE_ALL>();
-            }
+            auto blockA = GetTile(tensorA, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.k()));
+            auto blockB = GetTile(tensorB, tla::MakeCoord(0, 0), tla::MakeShape(shape.k(), shape.n()));
+            auto blockC = GetTile(tensorC, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.n()));
+            Catlass::Arch::Resource<KdaArchTag> wResource;
+            WBlockMmad wBlockMmad(wResource);
+            wBlockMmad(blockA, blockB, blockC, shape);
+            PipeBarrier<PIPE_ALL>();
         }
 
         {
@@ -687,7 +681,7 @@ private:
     template <typename SrcTensor, typename DstTensor>
     __aicore__ inline void ComputeTailWuRow(GlobalTensor<SrcTensor>& src, GlobalTensor<DstTensor>& dst,
                                             uint64_t akkBase, uint64_t srcBase, uint64_t dstBase, uint64_t curT,
-                                            uint64_t dim)
+                                            uint64_t dim, uint64_t rowStride)
     {
         LocalTensor<float> acc = vecBuf_.Get<float>();
         LocalTensor<float> value = vecBuf_.Get<float>()[512];
@@ -702,7 +696,7 @@ private:
         SetFlag<HardEvent::V_S>(EXP2_EVENT_ID);
         WaitFlag<HardEvent::V_S>(EXP2_EVENT_ID);
         for (uint64_t j = 0; j < curT; ++j) {
-            LoadAsFloatVector(src, srcBase + j * dim, value, typed, dim);
+            LoadAsFloatVector(src, srcBase + j * rowStride, value, typed, dim);
             float coefficient = coefficients.GetValue(j);
             SetFlag<HardEvent::S_V>(EXP2_EVENT_ID);
             WaitFlag<HardEvent::S_V>(EXP2_EVENT_ID);
@@ -723,18 +717,25 @@ private:
         StoreFloatRow(dst, dstBase, acc, dim);
     }
 
-    __aicore__ inline void ComputeTailWuVector(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start,
-                                               uint64_t curT, uint64_t subBlockIdx, uint64_t subBlockNum)
+    __aicore__ inline void ComputeTailWuVector(uint64_t b, uint64_t hv, uint64_t start, uint64_t curT,
+                                               uint64_t subBlockIdx, uint64_t subBlockNum)
     {
+        // preparedQG_ and w_ alias. Each subblock owns disjoint columns and
+        // writes rows from last to first, so every lower-triangular source row
+        // remains live through its final use without desynchronizing the AIVs.
+        uint64_t colBegin = (K_ * subBlockIdx) / subBlockNum;
+        uint64_t colEnd = (K_ * (subBlockIdx + 1)) / subBlockNum;
+        for (uint64_t row = curT; row > 0; --row) {
+            uint64_t rowIdx = row - 1;
+            ComputeTailWuRow(preparedQG_, w_, AOffset(b, hv, start + rowIdx, 0), KVOffset(b, hv, start, colBegin, K_),
+                             KVOffset(b, hv, start + rowIdx, colBegin, K_), curT, colEnd - colBegin, K_);
+        }
+
         uint64_t rowBegin = (curT * subBlockIdx) / subBlockNum;
         uint64_t rowEnd = (curT * (subBlockIdx + 1)) / subBlockNum;
         for (uint64_t row = rowBegin; row < rowEnd; ++row) {
-            // W aliases its seed. Preserve every seed row until both AIVs have
-            // finished reading it, using the existing FP32 W scratch as output.
-            ComputeTailWuRow(preparedQG_, h_, AOffset(b, hv, start + row, 0), KVOffset(b, hv, start, 0, K_),
-                             WScratchOffset(b, hv, chunkIdx, row, 0), curT, K_);
             ComputeTailWuRow(propagatedVNew_, u_, AOffset(b, hv, start + row, 0), KVOffset(b, hv, start, 0, V_),
-                             KVOffset(b, hv, start + row, 0, V_), curT, V_);
+                             KVOffset(b, hv, start + row, 0, V_), curT, V_, V_);
         }
     }
 
@@ -772,8 +773,9 @@ private:
             return;
         }
         if (curT < BT_) {
-            ComputeTailWuVector(b, hv, chunkIdx, start, curT, subBlockIdx, subBlockNum);
-            Catlass::Arch::CrossCoreSetFlagWithReverse<0x2, PIPE_MTE3>(syncReadyFlag_);
+            ComputeTailWuVector(b, hv, start, curT, subBlockIdx, subBlockNum);
+            CopyScratchWAndFinalizeKg(b, h, hv, chunkIdx, start, curT, subBlockIdx, subBlockNum, false);
+            return;
         }
         Catlass::Arch::CrossCoreWaitFlagWithReverse<0x2, PIPE_MTE2>(syncDoneFlag_);
         CopyScratchWAndFinalizeKg(b, h, hv, chunkIdx, start, curT, subBlockIdx, subBlockNum, true);
@@ -794,11 +796,9 @@ private:
             return;
         }
         if (curT < BT_) {
-            // Join both AIV readers before either overwrites the aliased seed.
-            Catlass::Arch::CrossCoreWaitFlagWithReverse<0x2, PIPE_FIX>(syncReadyFlag_);
-        } else {
-            ComputePostWuCube(b, hv, chunkIdx, start, curT);
+            return;
         }
+        ComputePostWuCube(b, hv, chunkIdx, start, curT);
         Catlass::Arch::CrossCoreSetFlagWithReverse<0x2, PIPE_FIX>(syncDoneFlag_);
     }
 

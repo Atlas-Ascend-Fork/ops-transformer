@@ -9,13 +9,14 @@
  */
 
 #include "chunk_kda_fwd_tiling.h"
+#include "../op_kernel/chunk_kda_fwd_template_tiling_key.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include "platform/soc_spec.h"
 #include <register/op_impl_registry.h>
 #include "arch35/chunk_kda_fwd_tiling_impl.h"
-#include "platform/soc_spec.h"
 #include "tiling/platform/platform_ascendc.h"
 
 namespace optiling {
@@ -44,6 +45,9 @@ constexpr size_t ATTR_CHUNK_SIZE_IDX = 2;
 constexpr size_t ATTR_SAFE_GATE_IDX = 3;
 constexpr size_t ATTR_LOWER_BOUND_IDX = 4;
 constexpr size_t ATTR_USE_GATE_IDX = 5;
+constexpr size_t ATTR_STAGE_IDX = 7;
+constexpr int64_t KDA_STAGE_FULL = -1;
+constexpr int64_t KDA_STAGE_FINALIZE = 3;
 
 constexpr uint64_t KDA_ALIGN = 512;
 constexpr uint64_t KDA_SOLVE_SCRATCH_SLOTS = 5;
@@ -162,9 +166,8 @@ bool ResolveSequenceInfo(gert::TilingContext* context, int64_t seqlen, int64_t c
     }
     return totalChunks > 0;
 }
-} // namespace
 
-ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
+ge::graphStatus TileChunkKdaFwd(gert::TilingContext* context, int64_t stage)
 {
     const auto qDesc = context->GetInputDesc(INPUT_Q_IDX);
     const auto gDesc = context->GetInputDesc(INPUT_G_IDX);
@@ -179,7 +182,7 @@ ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
     const bool safeGate = *attrs->GetAttrPointer<bool>(ATTR_SAFE_GATE_IDX);
     const float lowerBound = *attrs->GetAttrPointer<float>(ATTR_LOWER_BOUND_IDX);
     const bool useGateInKernel = *attrs->GetAttrPointer<bool>(ATTR_USE_GATE_IDX);
-    if (chunkSize <= 0) {
+    if (chunkSize <= 0 || stage < KDA_STAGE_FULL || stage > KDA_STAGE_FINALIZE) {
         return ge::GRAPH_FAILED;
     }
 
@@ -207,16 +210,8 @@ ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
     const bool storeH = HasOutput(context, OUTPUT_H_IDX);
 
     const auto platform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
-    // Detect the Ascend950 SoC by NPU arch (DAV_3510) instead of the SoC version
-    // enum. The arch enum is stable across CANN releases, whereas the version
-    // enum only gained ASCEND950 in newer toolkits (CANN 8.5.2 only has
-    // ASCEND910_95), which would break host compilation on older CANN.
+    const uint32_t blockDim = std::max<uint32_t>(platform.GetCoreNumAic(), 1);
     const bool isAscend950 = platform.GetCurNpuArch() == NpuArch::DAV_3510;
-    const uint32_t physicalCoreNum = std::max<uint32_t>(platform.GetCoreNumAic(), 1);
-    const uint64_t fwdHTaskCount = static_cast<uint64_t>(isVarLen ? seqNum : shape.batch) * shape.vHeads;
-    const uint32_t blockDim =
-        isAscend950 ? static_cast<uint32_t>(std::min<uint64_t>(physicalCoreNum, std::max<uint64_t>(fwdHTaskCount, 1))) :
-                      physicalCoreNum;
     const bool useChunk64K128V128Template = chunkSize == 64 && shape.kDim == 128 && shape.vDim == 128;
     const auto arch35Options = arch35::ConfigureChunkKdaFwdArch35(
         isAscend950, qDesc->GetDataType() == ge::DT_BF16, gDesc->GetDataType() == ge::DT_FLOAT, hasALog,
@@ -266,7 +261,25 @@ ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
 
     const uint64_t postWuScratchOffset = AlignWorkspace(cursor);
     if (!arch35Options.fusePostWu && !arch35Options.fusePostWuIntoFwdH) {
-        cursor = postWuScratchOffset + tokenHeads * shape.kDim * sizeof(float);
+        // kernel 侧 WScratchOffset 按 (b, hv, flatChunk, BT_, K_) 索引，元素数上界是
+        // B*HV*totalChunks*chunkSize*K：varLen 每个序列的尾块都会补足到 chunkSize，
+        // 因此不能按 tokenHeads*K 分配，否则尾块场景会越界写到后面的 workspace。
+        const uint64_t chunkAlignedTokens = static_cast<uint64_t>(hChunkCount) * chunkSize;
+        const uint64_t postWuScratchElements = chunkAlignedTokens * shape.vHeads * shape.kDim;
+        // 不变式一：补齐到整块后的 token 数必须覆盖真实 token 数。totalChunks 由 host
+        // 侧按 cu_seqlens 算出，一旦与实际序列长度口径分叉，这里就会退化成尾块越界。
+        if (chunkAlignedTokens < tokenHeads / shape.vHeads) {
+            return ge::GRAPH_FAILED;
+        }
+        // 不变式二：保留区间必须覆盖 kernel 侧 WScratchOffset 的最坏下标。该表达式
+        // 与 kernel 索引口径一一对应，防止后续把分配公式改回按 token 计数。
+        const uint64_t postWuScratchBytes = postWuScratchElements * sizeof(float);
+        const uint64_t postWuKernelRequiredBytes =
+            static_cast<uint64_t>(hChunkCount) * shape.vHeads * chunkSize * shape.kDim * sizeof(float);
+        if (postWuScratchBytes < postWuKernelRequiredBytes) {
+            return ge::GRAPH_FAILED;
+        }
+        cursor = postWuScratchOffset + postWuScratchBytes;
     }
 
     const uint64_t fwdHWorkspaceBaseOffset = AlignWorkspace(cursor);
@@ -288,7 +301,7 @@ ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
     const uint64_t totalWorkspace = AlignWorkspace(cursor);
 
     context->SetBlockDim(blockDim);
-    context->SetTilingKey(useChunk64K128V128Template ? 2 : 1);
+    context->SetTilingKey(GET_TPL_TILING_KEY(useChunk64K128V128Template));
     context->SetScheduleMode(KDA_BATCH_MODE);
     context->GetWorkspaceSizes(1)[0] = platform.GetLibApiWorkSpaceSize() + totalWorkspace;
 
@@ -324,6 +337,7 @@ ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
     tiling.set_storeKg(storeKg);
     tiling.set_storeVNew(storeVNew);
     tiling.set_storeH(storeH);
+    tiling.set_stage(stage);
     tiling.set_gateDataType(gDesc->GetDataType() == ge::DT_FLOAT ? 2 : (gDesc->GetDataType() == ge::DT_BF16 ? 1 : 0));
     tiling.set_gateUsedCoreNum(static_cast<int64_t>(blockDim) * 2);
     tiling.set_prepareUsedCoreNum(blockDim);
@@ -355,6 +369,22 @@ ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus Tiling4ChunkKdaFwd(gert::TilingContext* context)
+{
+    return TileChunkKdaFwd(context, KDA_STAGE_FULL);
+}
+
+ge::graphStatus Tiling4ChunkKdaFwdStage(gert::TilingContext* context)
+{
+    const auto* attrs = context->GetAttrs();
+    const auto* stage = attrs == nullptr ? nullptr : attrs->GetAttrPointer<int64_t>(ATTR_STAGE_IDX);
+    if (stage == nullptr || *stage < 0) {
+        return ge::GRAPH_FAILED;
+    }
+    return TileChunkKdaFwd(context, *stage);
+}
+} // namespace
+
 ge::graphStatus TilingPrepare4ChunkKdaFwd(gert::TilingParseContext* context)
 {
     (void)context;
@@ -362,4 +392,7 @@ ge::graphStatus TilingPrepare4ChunkKdaFwd(gert::TilingParseContext* context)
 }
 
 IMPL_OP_OPTILING(ChunkKdaFwd).Tiling(Tiling4ChunkKdaFwd).TilingParse<ChunkKdaFwdCompileInfo>(TilingPrepare4ChunkKdaFwd);
+IMPL_OP_OPTILING(ChunkKdaFwdStage)
+    .Tiling(Tiling4ChunkKdaFwdStage)
+    .TilingParse<ChunkKdaFwdCompileInfo>(TilingPrepare4ChunkKdaFwd);
 } // namespace optiling

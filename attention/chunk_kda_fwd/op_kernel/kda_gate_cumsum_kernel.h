@@ -11,7 +11,7 @@
 #pragma once
 
 #include "kernel_operator.h"
-#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
 #ifndef FLA_NPU_REGBASE_HPP_INCLUDED
 #define FLA_NPU_REGBASE_HPP_INCLUDED
 #include "kernel_utils/vector/regbase.hpp"
@@ -29,11 +29,11 @@ constexpr uint32_t GATE_BULK_ROWS = 64;
 constexpr uint32_t GATE_BULK_COLS = 128;
 constexpr uint32_t GATE_BULK_ELEMENTS = GATE_BULK_ROWS * GATE_BULK_COLS;
 
-#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
 static __simd_vf__ inline void AccumulateGateRowRegbase(__ubuf__ float* input, __ubuf__ float* acc,
                                                         __ubuf__ float* output, uint16_t count)
 {
-    using namespace AscendC::Reg;
+    using namespace AscendC::MicroAPI;
     constexpr uint16_t FLOAT_ELEMENTS_PER_REG = AscendC::VECTOR_REG_WIDTH / sizeof(float);
     constexpr uint16_t ELEMENTS_PER_PAIR = 2 * FLOAT_ELEMENTS_PER_REG;
 
@@ -64,7 +64,7 @@ static __simd_vf__ inline void AccumulateGateRowRegbase(__ubuf__ float* input, _
 static __simd_vf__ inline void AccumulateGateChunk128Regbase(__ubuf__ float* input, __ubuf__ float* output,
                                                              uint16_t rows)
 {
-    using namespace AscendC::Reg;
+    using namespace AscendC::MicroAPI;
     constexpr uint16_t FLOAT_ELEMENTS_PER_REG = AscendC::VECTOR_REG_WIDTH / sizeof(float);
     constexpr uint16_t ROW_ELEMENTS = 2 * FLOAT_ELEMENTS_PER_REG;
 
@@ -93,7 +93,7 @@ static __simd_vf__ inline void AccumulateSafeGateChunk128Regbase(__ubuf__ float*
                                                                  __ubuf__ float* output, uint16_t rows, float expA,
                                                                  float lowerBound)
 {
-    using namespace AscendC::Reg;
+    using namespace AscendC::MicroAPI;
     constexpr uint16_t FLOAT_ELEMENTS_PER_REG = AscendC::VECTOR_REG_WIDTH / sizeof(float);
     constexpr uint16_t ROW_ELEMENTS = 2 * FLOAT_ELEMENTS_PER_REG;
 
@@ -182,6 +182,7 @@ public:
         pipe_->InitBuffer(chunkBuf_, 2 * GATE_BULK_ELEMENTS * sizeof(float));
         pipe_->InitBuffer(scalarBuf_, 32);
         pipe_->InitBuffer(scalarI64Buf_, 32);
+        pipe_->InitBuffer(gateResidualBuf_, GATE_ROW_ELEMENTS * sizeof(float));
         AllocEvents();
     }
 
@@ -206,6 +207,8 @@ private:
         }
         auxMte2ToVEvent_ = pipe_->AllocEventID<HardEvent::MTE2_V>();
         scalarVToSEvent_ = pipe_->AllocEventID<HardEvent::V_S>();
+        scalarSToVEvent_ = pipe_->AllocEventID<HardEvent::S_V>();
+        scalarSToMte2Event_ = pipe_->AllocEventID<HardEvent::S_MTE2>();
         bulkMte3ToMte2Event_ = pipe_->AllocEventID<HardEvent::MTE3_MTE2>();
     }
 
@@ -219,6 +222,8 @@ private:
         }
         pipe_->ReleaseEventID<HardEvent::MTE2_V>(auxMte2ToVEvent_);
         pipe_->ReleaseEventID<HardEvent::V_S>(scalarVToSEvent_);
+        pipe_->ReleaseEventID<HardEvent::S_V>(scalarSToVEvent_);
+        pipe_->ReleaseEventID<HardEvent::S_MTE2>(scalarSToMte2Event_);
         pipe_->ReleaseEventID<HardEvent::MTE3_MTE2>(bulkMte3ToMte2Event_);
     }
 
@@ -324,7 +329,13 @@ private:
         SetFlag<HardEvent::V_S>(scalarVToSEvent_);
         WaitFlag<HardEvent::V_S>(scalarVToSEvent_);
         __ubuf__ float* ptr = (__ubuf__ float*)scalar.GetPhyAddr();
-        return ptr[0];
+        const float value = ptr[0];
+        // scalarBuf_ 是 ReadFloat/ExpScalar 共用的 32B 暂存区：读走标量后必须与
+        // 后续写同一地址的向量指令建立 S->V 依赖，否则下一次 Duplicate/Adds 可能在
+        // 标量读完成前就把暂存区改写掉（racecheck 报 UB WAR hazard）。
+        SetFlag<HardEvent::S_V>(scalarSToVEvent_);
+        WaitFlag<HardEvent::S_V>(scalarSToVEvent_);
+        return value;
     }
 
     __aicore__ inline int64_t ReadInt64(GlobalTensor<int64_t>& tensor, uint64_t offset)
@@ -338,7 +349,13 @@ private:
         SetFlag<HardEvent::V_S>(scalarVToSEvent_);
         WaitFlag<HardEvent::V_S>(scalarVToSEvent_);
         __ubuf__ int64_t* ptr = (__ubuf__ int64_t*)scalar.GetPhyAddr();
-        return ptr[0];
+        const int64_t value = ptr[0];
+        // scalarI64Buf_ 会被下一次 ReadInt64 的 DataCopyPad 复用：读走标量后必须
+        // 与后续写同一地址的 MTE2 建立 S->MTE2 依赖，否则下一次搬运可能在标量读
+        // 完成前就覆盖该暂存区（racecheck 报 UB WAR hazard）。
+        SetFlag<HardEvent::S_MTE2>(scalarSToMte2Event_);
+        WaitFlag<HardEvent::S_MTE2>(scalarSToMte2Event_);
+        return value;
     }
 
     __aicore__ inline float ExpScalar(float x)
@@ -351,7 +368,11 @@ private:
         SetFlag<HardEvent::V_S>(scalarVToSEvent_);
         WaitFlag<HardEvent::V_S>(scalarVToSEvent_);
         __ubuf__ float* ptr = (__ubuf__ float*)scalar.GetPhyAddr();
-        return ptr[0];
+        const float value = ptr[0];
+        // 与 ReadFloat 同理：ExpScalar 之后还会继续复用 scalarBuf_。
+        SetFlag<HardEvent::S_V>(scalarSToVEvent_);
+        WaitFlag<HardEvent::S_V>(scalarSToVEvent_);
+        return value;
     }
 
     __aicore__ inline void PrepareGate(uint64_t hv)
@@ -397,18 +418,34 @@ private:
             } else {
                 LocalTensor<float> positive = oneBuf_.Get<float>();
                 LocalTensor<float> tmp = tmpBuf_.Get<float>();
-                Maxs(positive, row, 0.0f, static_cast<uint32_t>(k_));
+                LocalTensor<float> residual = gateResidualBuf_.Get<float>();
+                // log1p(u) = Ln(1+u) + r/(1+u)，r = u - (fl(1+u) - 1)。
+                // 直接把 Ln(1+u) 当作 log1p 会把 1+u 的舍入按 1/u 放大，
+                // 小 u（门控接近 0）时相对误差可达 1e-4~1e-2；补偿项正好
+                // 补回这半个 ULP 的残差。
                 Abs(tmp, row, static_cast<uint32_t>(k_));
                 PipeBarrier<PIPE_V>();
                 Muls(tmp, tmp, -1.0f, static_cast<uint32_t>(k_));
                 PipeBarrier<PIPE_V>();
-                Exp(tmp, tmp, static_cast<uint32_t>(k_));
+                Exp(tmp, tmp, static_cast<uint32_t>(k_)); // u
                 PipeBarrier<PIPE_V>();
-                Adds(tmp, tmp, 1.0f, static_cast<uint32_t>(k_));
+                Adds(positive, tmp, 1.0f, static_cast<uint32_t>(k_)); // s=1+u
                 PipeBarrier<PIPE_V>();
-                Ln(tmp, tmp, static_cast<uint32_t>(k_));
+                Adds(residual, positive, -1.0f, static_cast<uint32_t>(k_));
                 PipeBarrier<PIPE_V>();
-                Add(row, positive, tmp, static_cast<uint32_t>(k_));
+                Sub(residual, tmp, residual, static_cast<uint32_t>(k_)); // r
+                PipeBarrier<PIPE_V>();
+                Adds(tmp, positive, 0.0f, static_cast<uint32_t>(k_));
+                PipeBarrier<PIPE_V>();
+                Ln(tmp, tmp, static_cast<uint32_t>(k_)); // Ln(s)
+                PipeBarrier<PIPE_V>();
+                Div(residual, residual, positive, static_cast<uint32_t>(k_));
+                PipeBarrier<PIPE_V>();
+                Add(tmp, tmp, residual, static_cast<uint32_t>(k_)); // log1p
+                PipeBarrier<PIPE_V>();
+                Maxs(row, row, 0.0f, static_cast<uint32_t>(k_));
+                PipeBarrier<PIPE_V>();
+                Add(row, row, tmp, static_cast<uint32_t>(k_));
                 PipeBarrier<PIPE_V>();
                 Muls(row, row, -expA_, static_cast<uint32_t>(k_));
                 PipeBarrier<PIPE_V>();
@@ -445,7 +482,7 @@ private:
 
     __aicore__ inline void ProcessChunk(uint64_t b, uint64_t hv, uint64_t start, uint64_t end)
     {
-#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 220
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 2201)
         if constexpr (USE_GATE_IN_KERNEL && SAFE_GATE && IsSameType<T, float>::value) {
             if (k_ == GATE_BULK_COLS && chunkSize_ == GATE_BULK_ROWS && end - start == GATE_BULK_ROWS) {
                 ProcessChunkBulkFp32SafeVec(b, hv, start);
@@ -453,7 +490,7 @@ private:
             }
         }
 #endif
-#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
         if constexpr (USE_GATE_IN_KERNEL && SAFE_GATE && IsSameType<T, float>::value) {
             if (k_ == GATE_BULK_COLS && chunkSize_ == GATE_BULK_ROWS) {
                 ProcessChunkBulkFp32Safe(b, hv, start, end);
@@ -497,7 +534,7 @@ private:
             }
             LocalTensor<float> output = outBuf_.Get<float>()[outputSlot * GATE_ROW_ELEMENTS];
 
-#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
             if constexpr (!USE_GATE_IN_KERNEL && IsSameType<T, float>::value) {
                 if ((k_ % 128) == 0) {
                     LocalTensor<float> input = inBuf_.Get<float>()[slot * GATE_ROW_ELEMENTS];
@@ -547,7 +584,7 @@ private:
         }
     }
 
-#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 220
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 2201)
     __aicore__ inline void ScanGateChunk64x128(LocalTensor<float> input, LocalTensor<float> output)
     {
         constexpr uint32_t rowElements = GATE_BULK_COLS;
@@ -615,7 +652,7 @@ private:
     }
 #endif
 
-#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
     __aicore__ inline void ProcessChunkBulkFp32Safe(uint64_t b, uint64_t hv, uint64_t start, uint64_t end)
     {
         uint64_t rows = end - start;
@@ -688,12 +725,17 @@ private:
     TBuf<TPosition::VECCALC> chunkBuf_;
     TBuf<TPosition::VECCALC> scalarBuf_;
     TBuf<TPosition::VECCALC> scalarI64Buf_;
+    // raw softplus 分段使用的比较 mask（k_ 至多 128，16 字节足够）。
+    // raw softplus 的 log1p 补偿残差缓冲（一行 k_ 个 FP32）。
+    TBuf<TPosition::VECCALC> gateResidualBuf_;
     TEventID inputMte2ToVEvent_[GATE_PIPELINE_DEPTH];
     TEventID inputVToMte2Event_[GATE_PIPELINE_DEPTH];
     TEventID outputVToMte3Event_[GATE_PIPELINE_DEPTH];
     TEventID outputMte3ToVEvent_[GATE_PIPELINE_DEPTH];
     TEventID auxMte2ToVEvent_;
     TEventID scalarVToSEvent_;
+    TEventID scalarSToVEvent_;
+    TEventID scalarSToMte2Event_;
     TEventID bulkMte3ToMte2Event_;
     uint64_t batch_ = 0;
     uint64_t t_ = 0;

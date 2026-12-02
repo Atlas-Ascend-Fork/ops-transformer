@@ -93,10 +93,6 @@ constexpr uint32_t KDA_AIV_UB_BUDGET_BYTES = 192 * 1024;
 using KdaArchTag = Catlass::Arch::AtlasA2;
 using KdaDispatchPolicy = Catlass::Gemm::MmadPingpong<KdaArchTag, true, false>;
 using KdaScoreDispatchPolicy = Catlass::Gemm::MmadPingpongTlaMulti<KdaArchTag, true, false, 1, true, 2, 1, 2, 2>;
-// A second K tile is prefetched before the current tile is consumed. It must
-// have a distinct L1 B slot; the single-slot resident policy is only safe when
-// K fits in one L1 tile. Both slots remain resident across the Aqk/Akk products.
-using KdaWideScoreDispatchPolicy = Catlass::Gemm::MmadPingpongTlaMulti<KdaArchTag, true, false, 1, true, 2, 2, 2, 2>;
 static_assert(KdaScoreDispatchPolicy::ENABLE_L1_RESIDENT,
               "KDA Aqk/Akk score MMAD must keep the shared right matrix resident in L1");
 static_assert(KdaScoreDispatchPolicy::L1B_STAGES == 1,
@@ -168,7 +164,12 @@ class ChunkKdaFwdPrepareKernel {
 public:
     using OUT_T = T;
     using AKK_T = float;
-    using SCORE_T = std::conditional_t<SAFE_GATE && IsSameType<T, half>::value, bfloat16_t, T>;
+    // 计分因子（QG/KG）按 fp16 存放时指数跨度裕度不足：raw gate（safe_gate=false）
+    // 的累计门控可以远超 fp16 的可用范围，跨度超过约 2^5 后对角项
+    // q*2^(g-ref) 与 k*2^(ref-g) 不再能精确对消，Aqk/attn_out 出现成块偏差。
+    // 三算子路径与同精度标杆模型都以 bf16 存放这些因子，这里统一为
+    // “fp16 输入即用 bf16 存放”，使融合路径与二者一致。
+    using SCORE_T = std::conditional_t<IsSameType<T, half>::value, bfloat16_t, T>;
     template <typename TilingData>
     __aicore__ inline void Init(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR gk, GM_ADDR beta, GM_ADDR initialState,
                                 GM_ADDR cuSeqlens, GM_ADDR chunkIndices, GM_ADDR preparedQG, GM_ADDR preparedAqk,
@@ -329,7 +330,7 @@ private:
 
     __aicore__ inline uint64_t HOffset(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t d, uint64_t r) const
     {
-        return (((b * HV_ + hv) * NT_ + chunkIdx) * K_ + d) * V_ + r;
+        return (((b * NT_ + chunkIdx) * HV_ + hv) * K_ + d) * V_ + r;
     }
 
     __aicore__ inline uint64_t WScratchOffset(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t t, uint64_t d) const
@@ -1049,20 +1050,6 @@ private:
                                                      bool readScoreScratch = false, uint64_t scoreSlot = 0,
                                                      uint64_t colCount = 0)
     {
-        if (K_ > static_cast<uint64_t>(tla::get<2>(KdaL1TileShape{}))) {
-            ComputeRawAqkAkkCubeBlockImpl<KdaWideScoreDispatchPolicy>(b, hv, start, curT, rowBegin, rowCount,
-                                                                      readScoreScratch, scoreSlot, colCount);
-        } else {
-            ComputeRawAqkAkkCubeBlockImpl<KdaScoreDispatchPolicy>(b, hv, start, curT, rowBegin, rowCount,
-                                                                  readScoreScratch, scoreSlot, colCount);
-        }
-    }
-
-    template <typename ScoreDispatchPolicy>
-    __aicore__ inline void ComputeRawAqkAkkCubeBlockImpl(uint64_t b, uint64_t hv, uint64_t start, uint64_t curT,
-                                                         uint64_t rowBegin, uint64_t rowCount, bool readScoreScratch,
-                                                         uint64_t scoreSlot, uint64_t colCount)
-    {
         using ElementA = SCORE_T;
         using ElementB = SCORE_T;
         using ElementC = float;
@@ -1071,7 +1058,7 @@ private:
         using LayoutTagC = Catlass::layout::RowMajor;
         using TileCopy = Catlass::Gemm::Tile::PackedTileCopyTla<KdaArchTag, ElementA, LayoutTagA, ElementB, LayoutTagB,
                                                                 ElementC, LayoutTagC>;
-        using BlockMmad = Catlass::Gemm::Block::BlockMmadTla<ScoreDispatchPolicy, KdaL1TileShape, KdaL0TileShape,
+        using BlockMmad = Catlass::Gemm::Block::BlockMmadTla<KdaScoreDispatchPolicy, KdaL1TileShape, KdaL0TileShape,
                                                              ElementA, ElementB, ElementC, void, TileCopy>;
 
         Catlass::Arch::Resource<KdaArchTag> resource;
@@ -1916,6 +1903,7 @@ private:
             LocalTensor<float> arena = vecBuf_.Get<float>();
             LocalTensor<float> aqkLocal = arena;
             LocalTensor<float> akkLocal = arena[matrixElems];
+            LocalTensor<float> qgLocal = arena[2 * matrixElems];
             const uint64_t typedOffset = (2 * matrixElems + qgElems) * sizeof(float) / sizeof(T);
             LocalTensor<T> typedBase = vecBuf_.Get<T>()[typedOffset];
             LocalTensor<T> aqkTyped = typedBase;
@@ -1929,13 +1917,16 @@ private:
             WaitFlag<HardEvent::MTE2_V>(mte2ToVEvent_);
 
             Muls(aqkLocal, aqkLocal, scale_, static_cast<uint32_t>(matrixElems));
-            // Clamp/Cast consume the scaled UB values. In particular, a short
-            // second-AIV tail can otherwise read and overwrite unscaled data.
+            Cast(qgLocal, qgTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(qgElems));
+            PipeBarrier<PIPE_V>();
+            Muls(qgLocal, qgLocal, scale_, static_cast<uint32_t>(qgElems));
             PipeBarrier<PIPE_V>();
             ClampFp32ToOutputType(aqkLocal, static_cast<uint32_t>(matrixElems));
             ClampFp32ToOutputType(akkLocal, static_cast<uint32_t>(matrixElems));
+            ClampFp32ToOutputType(qgLocal, static_cast<uint32_t>(qgElems));
             Cast(aqkTyped, aqkLocal, RoundMode::CAST_RINT, static_cast<uint32_t>(matrixElems));
             Cast(akkTyped, akkLocal, RoundMode::CAST_RINT, static_cast<uint32_t>(matrixElems));
+            Cast(qgTyped, qgLocal, RoundMode::CAST_RINT, static_cast<uint32_t>(qgElems));
             PipeBarrier<PIPE_V>();
 
             SetFlag<HardEvent::V_MTE3>(vToMte3Event_);

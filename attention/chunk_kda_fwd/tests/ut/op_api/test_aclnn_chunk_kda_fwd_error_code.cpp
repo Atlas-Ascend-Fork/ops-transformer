@@ -207,10 +207,10 @@ TEST_F(ChunkKdaFwdErrorCodeTest, launcher_failure_returns_null_outputs_without_e
     auto executor = CREATE_EXECUTOR();
     ASSERT_NE(executor.get(), nullptr);
 
-    const auto result =
-        l0op::KdaChunkForward(q.get(), k.get(), v.get(), g.get(), beta.get(), nullptr, nullptr, nullptr, nullptr,
-                              nullptr, 1.0, 64, false, true, false, -5.0, attn.get(), nullptr, nullptr, aqk.get(),
-                              akk.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, executor.get());
+    const auto result = l0op::KdaChunkForward(q.get(), k.get(), v.get(), g.get(), beta.get(), nullptr, nullptr, nullptr,
+                                              nullptr, nullptr, 1.0, 64, false, true, false, -5.0, attn.get(), nullptr,
+                                              nullptr, aqk.get(), akk.get(), nullptr, nullptr, nullptr, nullptr,
+                                              nullptr, nullptr, nullptr, nullptr, -1, executor.get());
 
     if (chunk_kda_ut::HasPendingLauncherStatus()) {
         GTEST_SKIP() << "Launcher test hook is inactive for the linked KdaChunkForward implementation.";
@@ -233,14 +233,20 @@ TEST_F(ChunkKdaFwdErrorCodeTest, launcher_success_preserves_output_aliases)
     auto executor = CREATE_EXECUTOR();
     ASSERT_NE(executor.get(), nullptr);
 
-    const auto result =
-        l0op::KdaChunkForward(q.get(), k.get(), v.get(), g.get(), beta.get(), nullptr, nullptr, nullptr, nullptr,
-                              nullptr, 1.0, 64, false, true, false, -5.0, outputs[0].get(), outputs[1].get(),
-                              outputs[2].get(), outputs[3].get(), outputs[4].get(), outputs[5].get(), outputs[6].get(),
-                              outputs[7].get(), outputs[8].get(), outputs[9].get(), outputs[10].get(), executor.get());
-
-    for (size_t index = 0; index < outputs.size(); ++index) {
-        EXPECT_EQ(result[index], outputs[index].get());
+    auto qgScaled = MakeTensor({1}, ACL_BF16);
+    auto uSeed = MakeTensor({1}, ACL_BF16);
+    for (int64_t stage = -1; stage < 4; ++stage) {
+        SCOPED_TRACE(stage);
+        const auto result = l0op::KdaChunkForward(
+            q.get(), k.get(), v.get(), g.get(), beta.get(), nullptr, nullptr, nullptr, nullptr, nullptr, 1.0, 64, false,
+            true, false, -5.0, outputs[0].get(), outputs[1].get(), outputs[2].get(), outputs[3].get(), outputs[4].get(),
+            outputs[5].get(), outputs[6].get(), outputs[7].get(), outputs[8].get(), outputs[9].get(), outputs[10].get(),
+            stage < 0 ? nullptr : qgScaled.get(), stage < 0 ? nullptr : uSeed.get(), stage, executor.get());
+        EXPECT_STREQ(std::getenv(chunk_kda_ut::LAST_LAUNCHER_ENV), stage < 0 ? "ChunkKdaFwd" : "ChunkKdaFwdStage");
+        ASSERT_EQ(result.size(), outputs.size());
+        for (size_t index = 0; index < outputs.size(); ++index) {
+            EXPECT_EQ(result[index], outputs[index].get());
+        }
     }
     EXPECT_TRUE(DrainErrorItems().empty());
 }
@@ -264,10 +270,10 @@ TEST_F(ChunkKdaFwdErrorCodeTest, metadata_conversion_success_preserves_output_al
     auto executor = CREATE_EXECUTOR();
     ASSERT_NE(executor.get(), nullptr);
 
-    const auto result =
-        l0op::KdaChunkForward(q.get(), k.get(), v.get(), g.get(), beta.get(), nullptr, nullptr, nullptr, cuSeqlens,
-                              chunkIndices, 1.0, 64, false, true, false, -5.0, attn.get(), nullptr, nullptr, aqk.get(),
-                              akk.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, executor.get());
+    const auto result = l0op::KdaChunkForward(q.get(), k.get(), v.get(), g.get(), beta.get(), nullptr, nullptr, nullptr,
+                                              cuSeqlens, chunkIndices, 1.0, 64, false, true, false, -5.0, attn.get(),
+                                              nullptr, nullptr, aqk.get(), akk.get(), nullptr, nullptr, nullptr,
+                                              nullptr, nullptr, nullptr, nullptr, nullptr, -1, executor.get());
 
     EXPECT_EQ(result[0], attn.get());
     EXPECT_EQ(result[3], aqk.get());
@@ -294,10 +300,10 @@ TEST_F(ChunkKdaFwdErrorCodeTest, cu_seqlens_conversion_failure_preserves_lower_e
     ASSERT_NE(executor.get(), nullptr);
     chunk_kda_ut::SetConvertToTensorFailCall(1);
 
-    const auto result =
-        l0op::KdaChunkForward(q.get(), k.get(), v.get(), g.get(), beta.get(), nullptr, nullptr, nullptr, cuSeqlens,
-                              nullptr, 1.0, 64, false, true, false, -5.0, attn.get(), nullptr, nullptr, aqk.get(),
-                              akk.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, executor.get());
+    const auto result = l0op::KdaChunkForward(q.get(), k.get(), v.get(), g.get(), beta.get(), nullptr, nullptr, nullptr,
+                                              cuSeqlens, nullptr, 1.0, 64, false, true, false, -5.0, attn.get(),
+                                              nullptr, nullptr, aqk.get(), akk.get(), nullptr, nullptr, nullptr,
+                                              nullptr, nullptr, nullptr, nullptr, nullptr, -1, executor.get());
 
     EXPECT_TRUE(std::all_of(result.begin(), result.end(), [](const aclTensor* tensor) { return tensor == nullptr; }));
     const auto errors = DrainErrorItems();
@@ -327,10 +333,10 @@ TEST_F(ChunkKdaFwdErrorCodeTest, chunk_indices_conversion_failure_preserves_lowe
     ASSERT_NE(executor.get(), nullptr);
     chunk_kda_ut::SetConvertToTensorFailCall(2);
 
-    const auto result =
-        l0op::KdaChunkForward(q.get(), k.get(), v.get(), g.get(), beta.get(), nullptr, nullptr, nullptr, cuSeqlens,
-                              chunkIndices, 1.0, 64, false, true, false, -5.0, attn.get(), nullptr, nullptr, aqk.get(),
-                              akk.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, executor.get());
+    const auto result = l0op::KdaChunkForward(q.get(), k.get(), v.get(), g.get(), beta.get(), nullptr, nullptr, nullptr,
+                                              cuSeqlens, chunkIndices, 1.0, 64, false, true, false, -5.0, attn.get(),
+                                              nullptr, nullptr, aqk.get(), akk.get(), nullptr, nullptr, nullptr,
+                                              nullptr, nullptr, nullptr, nullptr, nullptr, -1, executor.get());
 
     EXPECT_TRUE(std::all_of(result.begin(), result.end(), [](const aclTensor* tensor) { return tensor == nullptr; }));
     const auto errors = DrainErrorItems();

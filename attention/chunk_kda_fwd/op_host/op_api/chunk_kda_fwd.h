@@ -7,7 +7,6 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
-
 #ifndef OP_API_INC_LEVEL0_OP_CHUNK_KDA_FWD_OP_H
 #define OP_API_INC_LEVEL0_OP_CHUNK_KDA_FWD_OP_H
 
@@ -25,7 +24,8 @@ KdaCoreOutputs KdaChunkForward(const aclTensor* q, const aclTensor* k, const acl
                                const aclTensor* attnOut, const aclTensor* finalStateOut, const aclTensor* gkOut,
                                const aclTensor* aqkOut, const aclTensor* akkOut, const aclTensor* wOut,
                                const aclTensor* uOut, const aclTensor* qgOut, const aclTensor* kgOut,
-                               const aclTensor* vNewOut, const aclTensor* hOut, aclOpExecutor* executor);
+                               const aclTensor* vNewOut, const aclTensor* hOut, const aclTensor* qgScaledOut,
+                               const aclTensor* uSeedOut, int64_t stage, aclOpExecutor* executor);
 } // namespace l0op
 
 #endif

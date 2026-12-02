@@ -14,12 +14,12 @@
 #include "catlass/arch/cross_core_sync.hpp"
 #include "catlass/arch/resource.hpp"
 #include "catlass/catlass.hpp"
-#include "../block/block_scheduler_kda_fwd_h_arch35.hpp"
+#include "../block/block_scheduler_gdn_fwd_h.hpp"
 #include "catlass/epilogue/block/block_epilogue.hpp"
-#include "../../epilogue/block/block_epilogue_kda_fwdh_update_arch35.hpp"
-#include "../../epilogue/block/block_epilogue_kda_fwdh_vnew_arch35.hpp"
+#include "../../epilogue/block/block_epilogue_gdn_fwdh_update.hpp"
+#include "../../epilogue/block/block_epilogue_gdn_fwdh_vnew.hpp"
 #include "catlass/gemm/block/block_mmad.hpp"
-#include "../../../../kernel_utils/block/block_mmad_pingpong_tla_kernel_utils.hpp"
+#include "../../../../kernel_utils/block/block_mmad_pingpong_tla.hpp"
 #include "../../../../kernel_utils/block/block_mmad_pingpong_tla_multi.hpp"
 #include "../../../../kernel_utils/block/block_mmad_pingpong_tla_preloadA_l1B.hpp"
 #include "catlass/gemm/block/block_swizzle.hpp"
@@ -56,31 +56,31 @@ using namespace tla;
 
 namespace Catlass::Gemm::Kernel {
 
-struct KdaFwdHTileShapes128 {
+struct GDNFwdHTileShapes128 {
     using L1TileShape = tla::Shape<_128, _128, _128>;
     using L0TileShape = L1TileShape;
 };
 
-struct KdaFwdHTileShapes256 {
+struct GDNFwdHTileShapes256 {
     using L1TileShape = tla::Shape<_128, _256, _128>;
     using L0TileShape = tla::Shape<_128, _256, _64>;
 };
 
 template <bool KGated, bool ScalarGated, bool UseExp2>
-struct KdaFwdHGateTag {
+struct GDNFwdHGateTag {
     static constexpr bool value = KGated;
     static constexpr bool scalarGated = ScalarGated;
     static constexpr bool useExp2 = UseExp2;
 };
 
 template <typename INPUT_TYPE, typename G_TYPE, typename STATE_TYPE, typename WORKSPACE_TYPE,
-          typename TileShapes = KdaFwdHTileShapes128, bool kGated = false, bool scalarGated = true,
+          typename TileShapes = GDNFwdHTileShapes128, bool kGated = false, bool scalarGated = true,
           bool useExp2 = false>
-class KdaFwdHKernel {
+class GDNFwdHKernel {
 public:
     using ArchTag = Arch::Ascend950;
-    using CubeScheduler = typename Catlass::Gemm::Block::BlockSchedulerKdaFwdHCube;
-    using VecScheduler = typename Catlass::Gemm::Block::BlockSchedulerKdaFwdHVec;
+    using CubeScheduler = typename Catlass::Gemm::Block::BlockSchedulerGdnFwdHCube;
+    using VecScheduler = typename Catlass::Gemm::Block::BlockSchedulerGdnFwdHVec;
 
     using DispatchPolicyTlaMulti = Gemm::MmadPingpongTlaMulti<ArchTag, false, false, 2>;
     using DispatchPolicyTlaTail = Gemm::MmadPingpongTlaMulti<ArchTag, true, false, 1>;
@@ -128,17 +128,17 @@ public:
                                                      INPUT_TYPE, INPUT_TYPE, WORKSPACE_TYPE, void, TileCopyKVDirectUb>;
 
     // vec 1
-    using DispatchPolicyKdaFwdHVnew = Epilogue::EpilogueAtlasKdaFwdHVnew;
-    using GateTag = KdaFwdHGateTag<kGated, scalarGated, useExp2>;
-    using EpilogueKdaFwdHVnew = Epilogue::Block::BlockEpilogue<DispatchPolicyKdaFwdHVnew, VType, GType, UType,
+    using DispatchPolicyGDNFwdHVnew = Epilogue::EpilogueAtlasGDNFwdHVnew;
+    using GateTag = GDNFwdHGateTag<kGated, scalarGated, useExp2>;
+    using EpilogueGDNFwdHVnew = Epilogue::Block::BlockEpilogue<DispatchPolicyGDNFwdHVnew, VType, GType, UType,
                                                                VworkType, VUpdateType, FinalStateType, GateTag>;
 
     // vec 2
-    using DispatchPolicyKdaFwdHUpdate = Epilogue::EpilogueAtlasKdaFwdHUpdate;
-    using EpilogueKdaFwdHUpdate = Epilogue::Block::BlockEpilogue<DispatchPolicyKdaFwdHUpdate, HType, GType, HType,
+    using DispatchPolicyGDNFwdHUpdate = Epilogue::EpilogueAtlasGDNFwdHUpdate;
+    using EpilogueGDNFwdHUpdate = Epilogue::Block::BlockEpilogue<DispatchPolicyGDNFwdHUpdate, HType, GType, HType,
                                                                  HworkType, FinalStateType, GateTag>;
 
-    using KdaFwdHOffsets = Catlass::Gemm::Block::KdaFwdHOffsets;
+    using GDNFwdHOffsets = Catlass::Gemm::Block::GDNFwdHOffsets;
 
     using ElementK = INPUT_TYPE;
     using ElementW = INPUT_TYPE;
@@ -215,36 +215,37 @@ public:
 
     Arch::Resource<ArchTag> resource;
 
-    __aicore__ inline KdaFwdHKernel() {}
+    __aicore__ inline GDNFwdHKernel() {}
 
     __aicore__ inline void Init(GM_ADDR k, GM_ADDR w, GM_ADDR u, GM_ADDR g, GM_ADDR gk, GM_ADDR inital_state,
                                 GM_ADDR cu_seqlens, GM_ADDR chunk_indices, GM_ADDR h, GM_ADDR v_new,
                                 GM_ADDR final_state, GM_ADDR tiling, GM_ADDR user)
     {
-        __gm__ ChunkKdaFwdHRuntimeTiling* __restrict kdaFwdHTilingData =
-            reinterpret_cast<__gm__ ChunkKdaFwdHRuntimeTiling* __restrict>(tiling);
+        __gm__ ChunkGatedDeltaRuleFwdHTilingData* __restrict gdnFwdHTilingData =
+            reinterpret_cast<__gm__ ChunkGatedDeltaRuleFwdHTilingData* __restrict>(tiling);
 
-        batch = kdaFwdHTilingData->batch;
-        seqlen = kdaFwdHTilingData->seqlen;
-        kNumHead = kdaFwdHTilingData->kNumHead;
-        vNumHead = kdaFwdHTilingData->vNumHead;
-        kHeadDim = kdaFwdHTilingData->kHeadDim;
-        vHeadDim = kdaFwdHTilingData->vHeadDim;
-        chunkSize = kdaFwdHTilingData->chunkSize;
-        useInitialState = kdaFwdHTilingData->useInitialState;
-        storeFinalState = kdaFwdHTilingData->storeFinalState;
-        isVariedLen = kdaFwdHTilingData->isVariedLen;
-        shapeBatch = kdaFwdHTilingData->shapeBatch;
-        tokenBatch = kdaFwdHTilingData->tokenBatch;
-        vWorkspaceOffset = kdaFwdHTilingData->vWorkspaceOffset;
-        vUpdateWorkspaceOffset = kdaFwdHTilingData->vUpdateWorkspaceOffset;
-        hWorkspaceOffset = kdaFwdHTilingData->hWorkspaceOffset;
-        numSeqWorkspaceOffset = kdaFwdHTilingData->numSeqWorkspaceOffset;
-        numChunksWorkspaceOffset = kdaFwdHTilingData->numChunksWorkspaceOffset;
-        kDecayWorkspaceOffset = kdaFwdHTilingData->kDecayWorkspaceOffset;
-        uint64_t effectiveTaskCount = static_cast<uint64_t>(isVariedLen ? tokenBatch : shapeBatch) * vNumHead;
-        useDirectFp32Ub = std::is_same<ElementVWork, float>::value && chunkSize <= 64 && kHeadDim == 128 &&
-                          vHeadDim == 128 && effectiveTaskCount >= AscendC::GetBlockNum();
+        batch = gdnFwdHTilingData->batch;
+        seqlen = gdnFwdHTilingData->seqlen;
+        kNumHead = gdnFwdHTilingData->kNumHead;
+        vNumHead = gdnFwdHTilingData->vNumHead;
+        kHeadDim = gdnFwdHTilingData->kHeadDim;
+        vHeadDim = gdnFwdHTilingData->vHeadDim;
+        chunkSize = gdnFwdHTilingData->chunkSize;
+        useInitialState = gdnFwdHTilingData->useInitialState;
+        storeFinalState = gdnFwdHTilingData->storeFinalState;
+        isVariedLen = gdnFwdHTilingData->isVariedLen;
+        shapeBatch = gdnFwdHTilingData->shapeBatch;
+        tokenBatch = gdnFwdHTilingData->tokenBatch;
+        vWorkspaceOffset = gdnFwdHTilingData->vWorkspaceOffset;
+        vUpdateWorkspaceOffset = gdnFwdHTilingData->vUpdateWorkspaceOffset;
+        hWorkspaceOffset = gdnFwdHTilingData->hWorkspaceOffset;
+        numSeqWorkspaceOffset = gdnFwdHTilingData->numSeqWorkspaceOffset;
+        numChunksWorkspaceOffset = gdnFwdHTilingData->numChunksWorkspaceOffset;
+        kDecayWorkspaceOffset = gdnFwdHTilingData->kDecayWorkspaceOffset;
+        uint64_t denseTaskCount = static_cast<uint64_t>(shapeBatch) * vNumHead;
+        useDirectFp32Ub = std::is_same<ElementVWork, float>::value && !isVariedLen && chunkSize <= 64 &&
+                          seqlen % chunkSize == 0 && kHeadDim == 128 && vHeadDim == 128 &&
+                          denseTaskCount >= AscendC::GetBlockNum();
 
         gmK.SetGlobalBuffer((__gm__ ElementK*)k);
         gmW.SetGlobalBuffer((__gm__ ElementW*)w);
@@ -304,9 +305,10 @@ public:
         numSeqWorkspaceOffset = tilingData.numSeqWorkspaceOffset;
         numChunksWorkspaceOffset = tilingData.numChunksWorkspaceOffset;
         kDecayWorkspaceOffset = tilingData.kDecayWorkspaceOffset;
-        uint64_t effectiveTaskCount = static_cast<uint64_t>(isVariedLen ? tokenBatch : shapeBatch) * vNumHead;
-        useDirectFp32Ub = std::is_same<ElementVWork, float>::value && chunkSize <= 64 && kHeadDim == 128 &&
-                          vHeadDim == 128 && effectiveTaskCount >= AscendC::GetBlockNum();
+        uint64_t denseTaskCount = static_cast<uint64_t>(shapeBatch) * vNumHead;
+        useDirectFp32Ub = std::is_same<ElementVWork, float>::value && !isVariedLen && chunkSize <= 64 &&
+                          seqlen % chunkSize == 0 && kHeadDim == 128 && vHeadDim == 128 &&
+                          denseTaskCount >= AscendC::GetBlockNum();
 
         gmK.SetGlobalBuffer((__gm__ ElementK*)k);
         gmW.SetGlobalBuffer((__gm__ ElementW*)w);
@@ -342,7 +344,7 @@ public:
     }
 
     // Tail helpers borrow the stream's V_MTE2 free token and restore it before returning.
-    __aicore__ inline void ComputeTailVWorkspace(const KdaFwdHOffsets& offsets, uint32_t tailEventId)
+    __aicore__ inline void ComputeTailVWorkspace(const GDNFwdHOffsets& offsets, uint32_t tailEventId)
     {
         uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
         uint32_t subBlockNum = AscendC::GetSubBlockNum();
@@ -354,38 +356,6 @@ public:
         }
         AscendC::ResetMask();
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(tailEventId);
-
-        if (offsets.vBlockDim == vHeadDim && vHeadDim <= 256) {
-            constexpr uint32_t TAIL_H_INPUT_OFFSET = 0;
-            constexpr uint32_t TAIL_W_INPUT_OFFSET = 166 * 1024;
-            constexpr uint32_t TAIL_OUTPUT_OFFSET = 168 * 1024;
-            uint32_t rowCount = rowEnd - rowBegin;
-            AscendC::LocalTensor<ElementH> hInputUb =
-                resource.ubBuf.template GetBufferByByte<ElementH>(TAIL_H_INPUT_OFFSET);
-            AscendC::LocalTensor<ElementW> wInputUb =
-                resource.ubBuf.template GetBufferByByte<ElementW>(TAIL_W_INPUT_OFFSET);
-            AscendC::LocalTensor<float> outputUb = resource.ubBuf.template GetBufferByByte<float>(TAIL_OUTPUT_OFFSET);
-            AscendC::DataCopy(hInputUb, gmH[offsets.hSrcOffset], kHeadDim * offsets.vBlockDim);
-            AscendC::DataCopy(wInputUb, gmW[offsets.wOffset + rowBegin * kHeadDim], rowCount * kHeadDim);
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(tailEventId);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(tailEventId);
-            __ubuf__ float* outputAddr = reinterpret_cast<__ubuf__ float*>(outputUb.GetPhyAddr());
-            __ubuf__ ElementW* wInputAddr = reinterpret_cast<__ubuf__ ElementW*>(wInputUb.GetPhyAddr());
-            __ubuf__ ElementH* hInputAddr = reinterpret_cast<__ubuf__ ElementH*>(hInputUb.GetPhyAddr());
-            AscendC::VF_CALL<
-                Catlass::Epilogue::Block::detail::ComputeKdaTailVWorkspaceRegbaseDualIssue<ElementW, ElementH>>(
-                outputAddr, wInputAddr, hInputAddr, static_cast<uint16_t>(rowCount),
-                static_cast<uint16_t>(offsets.vBlockDim), static_cast<uint16_t>(kHeadDim));
-            AscendC::PipeBarrier<PIPE_V>();
-            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(tailEventId);
-            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(tailEventId);
-            AscendC::DataCopy(gmVWorkspace[offsets.vWorkOffset + rowBegin * offsets.vBlockDim], outputUb,
-                              rowCount * offsets.vBlockDim);
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(tailEventId);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(tailEventId);
-            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(tailEventId);
-            return;
-        }
 
         constexpr uint32_t TAIL_INPUT_OFFSET = 166 * 1024;
         constexpr uint32_t TAIL_FLOAT_OFFSET = 167 * 1024;
@@ -439,7 +409,7 @@ public:
         AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(tailEventId);
     }
 
-    __aicore__ inline void ComputeTailHWorkspace(const KdaFwdHOffsets& offsets, uint32_t tailEventId)
+    __aicore__ inline void ComputeTailHWorkspace(const GDNFwdHOffsets& offsets, uint32_t tailEventId)
     {
         uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
         uint32_t subBlockNum = AscendC::GetSubBlockNum();
@@ -501,82 +471,6 @@ public:
         AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(tailEventId);
     }
 
-    __aicore__ inline void ComputeKdaTailFinalState(const KdaFwdHOffsets& offsets, uint32_t tailEventId)
-    {
-        static_assert(kGated && !scalarGated && useExp2 && std::is_same<ElementFinalState, float>::value,
-                      "The fused tail state path is specific to FP32 KDA state");
-        constexpr uint32_t TAIL_STATE_OFFSET = 0;
-        constexpr uint32_t TAIL_K_INPUT_OFFSET = 166 * 1024;
-        constexpr uint32_t TAIL_V_INPUT_OFFSET = 170 * 1024;
-        constexpr uint32_t TAIL_GATE_INPUT_OFFSET = 174 * 1024;
-        constexpr uint32_t TAIL_GATE_SCALE_OFFSET = 175 * 1024;
-
-        uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
-        uint32_t subBlockNum = AscendC::GetSubBlockNum();
-        uint32_t rowsPerSubBlock = CeilDiv(kHeadDim, subBlockNum);
-        uint32_t rowBegin = subBlockIdx * rowsPerSubBlock;
-        uint32_t rowEnd = Min(rowBegin + rowsPerSubBlock, kHeadDim);
-        if (rowBegin >= rowEnd) {
-            return;
-        }
-
-        AscendC::ResetMask();
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(tailEventId);
-        AscendC::LocalTensor<float> stateUb = resource.ubBuf.template GetBufferByByte<float>(TAIL_STATE_OFFSET);
-        AscendC::LocalTensor<ElementK> kInputUb =
-            resource.ubBuf.template GetBufferByByte<ElementK>(TAIL_K_INPUT_OFFSET);
-        AscendC::LocalTensor<ElementV> vInputUb =
-            resource.ubBuf.template GetBufferByByte<ElementV>(TAIL_V_INPUT_OFFSET);
-        AscendC::LocalTensor<ElementG> gateInputUb =
-            resource.ubBuf.template GetBufferByByte<ElementG>(TAIL_GATE_INPUT_OFFSET);
-        AscendC::LocalTensor<float> gateScaleUb =
-            resource.ubBuf.template GetBufferByByte<float>(TAIL_GATE_SCALE_OFFSET);
-
-        uint32_t gateOffset = offsets.gkOffset + (offsets.blockTokens - 1) * kHeadDim + rowBegin;
-        uint32_t rowCount = rowEnd - rowBegin;
-        uint32_t stateElements = rowCount * offsets.vBlockDim;
-        uint32_t kElements = offsets.blockTokens * kHeadDim;
-        uint32_t vElements = offsets.blockTokens * offsets.vBlockDim;
-
-        if (offsets.isInitialState) {
-            if (useInitialState) {
-                AscendC::DataCopy(stateUb, gmInitialState[offsets.initialStateOffset + rowBegin * offsets.vBlockDim],
-                                  stateElements);
-            } else {
-                AscendC::Duplicate(stateUb, 0.0f, stateElements);
-            }
-        } else {
-            AscendC::DataCopy(stateUb, gmFinalState[offsets.finalStateOffset + rowBegin * offsets.vBlockDim],
-                              stateElements);
-        }
-        AscendC::DataCopy(kInputUb, gmK[offsets.wkOffset], kElements);
-        AscendC::DataCopy(vInputUb, gmV[offsets.uvOffset], vElements);
-        AscendC::DataCopy(gateInputUb, gmGk[gateOffset], rowCount);
-        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(tailEventId);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(tailEventId);
-
-        __ubuf__ float* stateAddr = reinterpret_cast<__ubuf__ float*>(stateUb.GetPhyAddr());
-        __ubuf__ ElementK* kInputAddr = reinterpret_cast<__ubuf__ ElementK*>(kInputUb.GetPhyAddr());
-        __ubuf__ ElementV* vInputAddr = reinterpret_cast<__ubuf__ ElementV*>(vInputUb.GetPhyAddr());
-        __ubuf__ ElementG* gateInputAddr = reinterpret_cast<__ubuf__ ElementG*>(gateInputUb.GetPhyAddr());
-        __ubuf__ float* gateScaleAddr = reinterpret_cast<__ubuf__ float*>(gateScaleUb.GetPhyAddr());
-        AscendC::VF_CALL<Catlass::Epilogue::Block::detail::PrepareKGateRegbase<ElementG, true>>(
-            gateScaleAddr, gateInputAddr, static_cast<uint16_t>(rowCount));
-        AscendC::VF_CALL<
-            Catlass::Epilogue::Block::detail::ComputeKdaTailFinalStateRegbaseDualIssue<ElementK, ElementV>>(
-            stateAddr, kInputAddr, vInputAddr, gateScaleAddr, static_cast<uint16_t>(rowCount),
-            static_cast<uint16_t>(offsets.vBlockDim), static_cast<uint16_t>(offsets.blockTokens),
-            static_cast<uint16_t>(kHeadDim), static_cast<uint16_t>(rowBegin));
-        AscendC::PipeBarrier<PIPE_V>();
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(tailEventId);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(tailEventId);
-        AscendC::DataCopy(gmFinalState[offsets.finalStateOffset + rowBegin * offsets.vBlockDim], stateUb,
-                          stateElements);
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(tailEventId);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(tailEventId);
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(tailEventId);
-    }
-
     __aicore__ inline void Process()
     {
         // FwdH can run after another stage in a megakernel. Start its AIC/AIV
@@ -622,7 +516,7 @@ public:
                                 continue;
                             }
 
-                            const KdaFwdHOffsets& cube1Offsets = cubeBlockScheduler.GetCurTaskOffsets(stream);
+                            const GDNFwdHOffsets& cube1Offsets = cubeBlockScheduler.GetCurTaskOffsets(stream);
                             Arch::CrossCoreWaitFlag(cubeBlockScheduler.vec2Done[streamId]);
                             if (cube1Offsets.blockTokens < 16) {
                                 Arch::CrossCoreSetFlag<0x2, PIPE_MTE2>(cubeBlockScheduler.cube1Done[streamId]);
@@ -660,9 +554,10 @@ public:
                                 continue;
                             }
 
-                            const KdaFwdHOffsets& cube1Offsets = cubeBlockScheduler.GetCurTaskOffsets(stream);
+                            const GDNFwdHOffsets& cube1Offsets = cubeBlockScheduler.GetCurTaskOffsets(stream);
                             Arch::CrossCoreWaitFlag(cubeBlockScheduler.vec2Done[streamId]);
                             if (cube1Offsets.blockTokens < 16) {
+                                // Vector side owns short chunks; only signal.
                                 Arch::CrossCoreSetFlag<0x2, PIPE_MTE2>(cubeBlockScheduler.cube1Done[streamId]);
                                 continue;
                             }
@@ -682,9 +577,16 @@ public:
                             auto tensorBlockV =
                                 GetTile(tensorV, tla::MakeCoord(0, 0), tla::MakeShape(cube1Shape.m(), cube1Shape.n()));
 
-                            blockMmadWHTail.preSetFlags();
-                            blockMmadWHTail(tensorBlockW, tensorBlockH, tensorBlockV, cube1Shape, EmptyClass{}, true);
-                            blockMmadWHTail.finalWaitFlags();
+                            if (cube1Offsets.blockTokens < chunkSize) {
+                                blockMmadWHTail.preSetFlags();
+                                blockMmadWHTail(tensorBlockW, tensorBlockH, tensorBlockV, cube1Shape, EmptyClass{},
+                                                true);
+                                blockMmadWHTail.finalWaitFlags();
+                            } else {
+                                blockMmadWH.preSetFlags();
+                                blockMmadWH(tensorBlockW, tensorBlockH, tensorBlockV, cube1Shape);
+                                blockMmadWH.finalWaitFlags();
+                            }
                             AscendC::PipeBarrier<PIPE_ALL>();
                             Arch::CrossCoreSetFlag<0x2, PIPE_FIX>(cubeBlockScheduler.cube1Done[streamId]);
                         }
@@ -697,7 +599,7 @@ public:
                                 continue;
                             }
 
-                            const KdaFwdHOffsets& cube1Offsets = cubeBlockScheduler.GetCurTaskOffsets(stream);
+                            const GDNFwdHOffsets& cube1Offsets = cubeBlockScheduler.GetCurTaskOffsets(stream);
                             Arch::CrossCoreWaitFlag(cubeBlockScheduler.vec2Done[streamId]);
                             if (cube1Offsets.blockTokens < 16) {
                                 Arch::CrossCoreSetFlag<0x2, PIPE_MTE2>(cubeBlockScheduler.cube1Done[streamId]);
@@ -736,7 +638,7 @@ public:
                             if (cubeBlockScheduler.StreamIsDone(stream)) {
                                 continue;
                             }
-                            const KdaFwdHOffsets& cube2Offsets = cubeBlockScheduler.GetCurTaskOffsets(stream);
+                            const GDNFwdHOffsets& cube2Offsets = cubeBlockScheduler.GetCurTaskOffsets(stream);
                             Arch::CrossCoreWaitFlag(cubeBlockScheduler.vec1Done[streamId]);
 
                             if (cubeBlockScheduler.NeedProcessStage2(stream)) {
@@ -785,14 +687,10 @@ public:
                             if (cubeBlockScheduler.StreamIsDone(stream)) {
                                 continue;
                             }
-                            const KdaFwdHOffsets& cube2Offsets = cubeBlockScheduler.GetCurTaskOffsets(stream);
+                            const GDNFwdHOffsets& cube2Offsets = cubeBlockScheduler.GetCurTaskOffsets(stream);
                             Arch::CrossCoreWaitFlag(cubeBlockScheduler.vec1Done[streamId]);
 
                             if (cubeBlockScheduler.NeedProcessStage2(stream)) {
-                                if (cube2Offsets.blockTokens < 16) {
-                                    Arch::CrossCoreSetFlag<0x2, PIPE_MTE2>(cubeBlockScheduler.cube2Done[streamId]);
-                                    continue;
-                                }
                                 int64_t cube2OffsetK = kGated ? cube2Offsets.kDecayWorkOffset : cube2Offsets.wkOffset;
                                 auto tensorK =
                                     kGated ? tla::MakeTensor(gmKDecayWorkspace[cube2OffsetK], kLayout,
@@ -812,10 +710,16 @@ public:
                                 auto tensorBlockHwork = GetTile(tensorHwork, tla::MakeCoord(0, 0),
                                                                 tla::MakeShape(cube2Shape.m(), cube2Shape.n()));
 
-                                blockMmadKVTail.preSetFlags();
-                                blockMmadKVTail(tensorBlockK, tensorBlockVwork, tensorBlockHwork, cube2Shape,
-                                                EmptyClass{}, true);
-                                blockMmadKVTail.finalWaitFlags();
+                                if (cube2Offsets.blockTokens < chunkSize) {
+                                    blockMmadKVTail.preSetFlags();
+                                    blockMmadKVTail(tensorBlockK, tensorBlockVwork, tensorBlockHwork, cube2Shape,
+                                                    EmptyClass{}, true);
+                                    blockMmadKVTail.finalWaitFlags();
+                                } else {
+                                    blockMmadKV.preSetFlags();
+                                    blockMmadKV(tensorBlockK, tensorBlockVwork, tensorBlockHwork, cube2Shape);
+                                    blockMmadKV.finalWaitFlags();
+                                }
                                 AscendC::PipeBarrier<PIPE_ALL>();
                             }
                             Arch::CrossCoreSetFlag<0x2, PIPE_FIX>(cubeBlockScheduler.cube2Done[streamId]);
@@ -828,7 +732,7 @@ public:
                             if (cubeBlockScheduler.StreamIsDone(stream)) {
                                 continue;
                             }
-                            const KdaFwdHOffsets& cube2Offsets = cubeBlockScheduler.GetCurTaskOffsets(stream);
+                            const GDNFwdHOffsets& cube2Offsets = cubeBlockScheduler.GetCurTaskOffsets(stream);
                             Arch::CrossCoreWaitFlag(cubeBlockScheduler.vec1Done[streamId]);
 
                             if (cubeBlockScheduler.NeedProcessStage2(stream)) {
@@ -877,6 +781,7 @@ public:
         }
 
         if ASCEND_IS_AIV {
+            bool useBoundedMmad = isVariedLen || (seqlen % chunkSize != 0);
             uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
             uint32_t subBlockNum = AscendC::GetSubBlockNum();
             uint32_t coreIdx = AscendC::GetBlockIdx() / subBlockNum;
@@ -909,9 +814,36 @@ public:
                     uint32_t chunkOffset = isVariedLen ? vecBlockScheduler.GetVarlenChunkOffset(batchIdx) : 0;
                     uint32_t shapeBatchIdx = isVariedLen ? 0 : batchIdx;
                     uint32_t hBaseOffset =
-                        (shapeBatchIdx * vNumHead * totalChunks + vHeadIdx * totalChunks + chunkOffset) *
-                        stateBlockSize;
+                        ((shapeBatchIdx * totalChunks + chunkOffset) * vNumHead + vHeadIdx) * stateBlockSize;
                     uint32_t initialStateBaseOffset = taskIdx * stateBlockSize;
+                    if (isVariedLen && vecBlockScheduler.GetVarlenBatchChunks(batchIdx) == 0) {
+                        // 空序列没有 chunk：h/v_new 没有对应槽位，直接把初始状态写回 final_state。
+                        if (storeFinalState && std::is_same<ElementFinalState, float>::value) {
+                            for (uint32_t rowOffset = rowBegin; rowOffset < rowEnd; rowOffset += rowsPerTile) {
+                                uint32_t rowsThisTile = Min(rowsPerTile, rowEnd - rowOffset);
+                                uint32_t stateTileElems = rowsThisTile * vHeadDim;
+                                uint32_t stateOffset = initialStateBaseOffset + rowOffset * vHeadDim;
+                                AscendC::LocalTensor<ElementInitialState> stateUbTensor =
+                                    pingpongFlag ? stateUbTensorPing : stateUbTensorPong;
+                                auto eventId = pingpongFlag ? EVENT_ID1 : EVENT_ID0;
+                                AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(eventId);
+                                if (useInitialState) {
+                                    AscendC::DataCopy(stateUbTensor, gmInitialState[stateOffset], stateTileElems);
+                                    AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(eventId);
+                                    AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(eventId);
+                                } else {
+                                    AscendC::Duplicate(stateUbTensor, static_cast<ElementInitialState>(0),
+                                                       stateTileElems);
+                                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(eventId);
+                                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(eventId);
+                                }
+                                AscendC::DataCopy(gmFinalState[stateOffset], stateUbTensor, stateTileElems);
+                                AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(eventId);
+                                pingpongFlag = 1 - pingpongFlag;
+                            }
+                        }
+                        continue;
+                    }
                     for (uint32_t rowOffset = rowBegin; rowOffset < rowEnd; rowOffset += rowsPerTile) {
                         uint32_t rowsThisTile = Min(rowsPerTile, rowEnd - rowOffset);
                         uint32_t stateTileElems = rowsThisTile * vHeadDim;
@@ -955,15 +887,14 @@ public:
 
             if (useDirectFp32Ub) {
                 for (uint32_t slot = 0; slot < DIRECT_UB_STAGES; ++slot) {
-                    uint64_t flagOffset = slot + subBlockIdx * DIRECT_UB_FLAG_STRIDE;
-                    AscendC::CrossCoreSetFlag<0x4, PIPE_V>(DIRECT_UB_FREE_FLAG_BEGIN + flagOffset);
+                    AscendC::CrossCoreSetFlag<0x4, PIPE_V>(DIRECT_UB_FREE_FLAG_BEGIN + slot);
                 }
             }
             Arch::CrossCoreSetFlag<0x2, PIPE_MTE3>(vecBlockScheduler.vec2Done[0]);
             Arch::CrossCoreSetFlag<0x2, PIPE_MTE3>(vecBlockScheduler.vec2Done[1]);
 
-            EpilogueKdaFwdHVnew epilogueKdaFwdHVnew(resource);
-            EpilogueKdaFwdHUpdate epilogueKdaFwdHUpdate(resource);
+            EpilogueGDNFwdHVnew epilogueGDNFwdHVnew(resource);
+            EpilogueGDNFwdHUpdate epilogueGDNFwdHUpdate(resource);
             uint32_t pongBaseEvent = 4;
 
             if (storeFinalState && std::is_same<ElementFinalState, float>::value) {
@@ -1005,8 +936,10 @@ public:
                         if (vecBlockScheduler.StreamIsDone(stream)) {
                             continue;
                         }
-                        const KdaFwdHOffsets& vec1Offsets = vecBlockScheduler.GetCurTaskOffsets(stream);
+                        const GDNFwdHOffsets& vec1Offsets = vecBlockScheduler.GetCurTaskOffsets(stream);
                         AscendC::LocalTensor<ElementV> l1VUpdate = (i == 0) ? l1VUpdatePing : l1VUpdatePong;
+                        // Short chunks are computed by the vector side;
+                        // the cube-side tail mmad object is not reusable.
                         bool tailVectorPath = vec1Offsets.blockTokens < 16;
                         if (tailVectorPath) {
                             Arch::CrossCoreWaitFlag(vecBlockScheduler.cube1Done[streamId]);
@@ -1015,15 +948,15 @@ public:
                         bool waitWsFromMte3 = storeFinalState && std::is_same<ElementFinalState, float>::value &&
                                               event0FromMte3[streamId];
                         bool useDirectForTask = useDirectFp32Ub && !tailVectorPath;
-                        epilogueKdaFwdHVnew(
-                            gmV[vec1Offsets.uvOffset], gmVUpdateWorkspace[vec1Offsets.vWorkOffset], l1VUpdate,
-                            gmG[vec1Offsets.gOffset], gmU[vec1Offsets.uvOffset], gmVWorkspace[vec1Offsets.vWorkOffset],
-                            gmGk[vec1Offsets.gkOffset], gmK[vec1Offsets.wkOffset],
-                            gmKDecayWorkspace[vec1Offsets.kDecayWorkOffset], vec1Offsets.blockTokens, kHeadDim,
-                            vec1Offsets.vBlockDim, vHeadDim, vecBlockScheduler.cube1Done[streamId],
-                            vecBlockScheduler.vec1Done[streamId], vec1Offsets.isInitialState, vec1Offsets.isFinalState,
-                            storeFinalState, waitWsFromMte3, (i == 0), tailVectorPath, useDirectForTask,
-                            DIRECT_UB_FREE_FLAG_BEGIN, DIRECT_UB_READY_FLAG_BEGIN, DIRECT_UB_FLAG_STRIDE);
+                        epilogueGDNFwdHVnew(gmV[vec1Offsets.uvOffset], gmVUpdateWorkspace[vec1Offsets.vWorkOffset],
+                                            l1VUpdate, gmG[vec1Offsets.gOffset], gmU[vec1Offsets.uvOffset],
+                                            gmVWorkspace[vec1Offsets.vWorkOffset], gmGk[vec1Offsets.gkOffset],
+                                            gmK[vec1Offsets.wkOffset], gmKDecayWorkspace[vec1Offsets.kDecayWorkOffset],
+                                            vec1Offsets.blockTokens, kHeadDim, vec1Offsets.vBlockDim, vHeadDim,
+                                            vecBlockScheduler.cube1Done[streamId], vecBlockScheduler.vec1Done[streamId],
+                                            vec1Offsets.isInitialState, vec1Offsets.isFinalState, storeFinalState,
+                                            waitWsFromMte3, (i == 0), tailVectorPath, useDirectForTask,
+                                            DIRECT_UB_FREE_FLAG_BEGIN, DIRECT_UB_READY_FLAG_BEGIN);
                         if (storeFinalState && std::is_same<ElementFinalState, float>::value) {
                             event0FromMte3[streamId] = false;
                         }
@@ -1036,45 +969,29 @@ public:
                         if (vecBlockScheduler.StreamIsDone(stream)) {
                             continue;
                         }
-                        const KdaFwdHOffsets& vec2Offsets = vecBlockScheduler.GetCurTaskOffsets(stream);
+                        const GDNFwdHOffsets& vec2Offsets = vecBlockScheduler.GetCurTaskOffsets(stream);
                         if (vecBlockScheduler.NeedProcessStage2(stream)) {
-                            bool tailVectorPath = vec2Offsets.blockTokens < 16;
-                            bool fuseTailFinalState = false;
-                            if constexpr (kGated && !scalarGated && useExp2 &&
-                                          std::is_same<ElementFinalState, float>::value) {
-                                fuseTailFinalState = tailVectorPath && vec2Offsets.isFinalState && storeFinalState;
-                            }
+                            bool tailVectorPath = vec2Offsets.blockTokens < 16 && !useBoundedMmad;
                             if (tailVectorPath) {
                                 Arch::CrossCoreWaitFlag(vecBlockScheduler.cube2Done[streamId]);
-                                if (fuseTailFinalState) {
-                                    ComputeKdaTailFinalState(vec2Offsets, EVENT_ID3 + (i == 0 ? 0 : pongBaseEvent));
-                                } else {
-                                    ComputeTailHWorkspace(vec2Offsets, EVENT_ID3 + (i == 0 ? 0 : pongBaseEvent));
-                                }
+                                ComputeTailHWorkspace(vec2Offsets, EVENT_ID3 + (i == 0 ? 0 : pongBaseEvent));
                             }
-                            if (!fuseTailFinalState) {
-                                if (storeFinalState && std::is_same<ElementFinalState, float>::value) {
-                                    if (vec2Offsets.isInitialState && event2FromMte3[streamId]) {
-                                        uint32_t event2Id = EVENT_ID2 + (i == 0 ? 0 : pongBaseEvent);
-                                        AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(event2Id);
-                                        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(event2Id);
-                                        event2FromMte3[streamId] = false;
-                                    }
-                                    // Update always writes the FP32 state through MTE3,
-                                    // including intermediate chunks.
-                                    event0FromMte3[streamId] = true;
-                                    event2FromMte3[streamId] = !vec2Offsets.isFinalState;
-                                }
-                                epilogueKdaFwdHUpdate(
-                                    gmH[vec2Offsets.hDstOffset], gmFinalState[vec2Offsets.finalStateOffset],
-                                    gmG[vec2Offsets.gOffset], gmH[vec2Offsets.hSrcOffset],
-                                    gmHWorkspace[vec2Offsets.hWorkOffset], gmGk[vec2Offsets.gkOffset],
-                                    gmInitialState[vec2Offsets.initialStateOffset], vec2Offsets.blockTokens, kHeadDim,
-                                    vec2Offsets.vBlockDim, vHeadDim, vecBlockScheduler.cube2Done[streamId],
-                                    vec2Offsets.isInitialState, vec2Offsets.isFinalState, storeFinalState,
-                                    useInitialState, (i == 0), tailVectorPath, useDirectFp32Ub && !tailVectorPath,
-                                    DIRECT_UB_FREE_FLAG_BEGIN, DIRECT_UB_READY_FLAG_BEGIN, DIRECT_UB_FLAG_STRIDE);
+                            if (storeFinalState && std::is_same<ElementFinalState, float>::value) {
+                                // Update always writes the FP32 state through MTE3,
+                                // including intermediate chunks.
+                                event0FromMte3[streamId] = true;
+                                event2FromMte3[streamId] = !vec2Offsets.isFinalState;
                             }
+                            // step 4:  h[i+1] += h_work if i < num_chunks - 1 else None
+                            epilogueGDNFwdHUpdate(
+                                gmH[vec2Offsets.hDstOffset], gmFinalState[vec2Offsets.finalStateOffset],
+                                gmG[vec2Offsets.gOffset], gmH[vec2Offsets.hSrcOffset],
+                                gmHWorkspace[vec2Offsets.hWorkOffset], gmGk[vec2Offsets.gkOffset],
+                                gmInitialState[vec2Offsets.initialStateOffset], vec2Offsets.blockTokens, kHeadDim,
+                                vec2Offsets.vBlockDim, vHeadDim, vecBlockScheduler.cube2Done[streamId],
+                                vec2Offsets.isInitialState, vec2Offsets.isFinalState, storeFinalState, useInitialState,
+                                (i == 0), tailVectorPath, useDirectFp32Ub && !tailVectorPath, DIRECT_UB_FREE_FLAG_BEGIN,
+                                DIRECT_UB_READY_FLAG_BEGIN);
                         } else {
                             if (!useDirectFp32Ub) {
                                 Arch::CrossCoreWaitFlag(vecBlockScheduler.cube2Done[streamId]);
@@ -1085,6 +1002,7 @@ public:
                 }
                 currStage ^= 0x01;
             }
+
             if (storeFinalState && std::is_same<ElementFinalState, float>::value) {
                 if (event0FromMte3[0]) {
                     AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
