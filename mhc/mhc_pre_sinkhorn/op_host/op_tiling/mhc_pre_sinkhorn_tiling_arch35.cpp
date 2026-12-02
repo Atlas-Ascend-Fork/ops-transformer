@@ -94,6 +94,7 @@ constexpr int64_t NUM_ITERS_VALUE = 20;
 constexpr size_t X_DIM_NUM_3 = 3;
 constexpr size_t X_DIM_NUM_4 = 4;
 constexpr int32_t BATCH_CONSISTENCY_LEVEL = 3; // batch一致性开关使能的确定性级别
+constexpr int64_t BATCH_CONSISTENCY_KUB_SIZE = 64;
 constexpr uint32_t BATCH_MODE = 1;
 constexpr uint64_t TILING_KEY_NO_GRAD_K_SPLIT = 1000;
 constexpr uint64_t TILING_KEY_NO_GRAD_M_SPLIT = 1001;
@@ -262,18 +263,19 @@ int64_t CalcMKPremixPhase1UbSize(int64_t kUbSize, int64_t mUbSize, int64_t maxMR
 
 // Solves the stage-1 vector UB tiling for both ratios.
 bool CalcCvUbTiling(int64_t kL1Size, int64_t mL1Size, uint64_t ubSize, uint64_t cvRatio, bool isKSplit, int64_t hcMix,
-                    int64_t hcMult, int64_t hcMultAlign, PremixUbTiling& ubTiling)
+                    int64_t hcMult, int64_t hcMultAlign, bool batchConsistency, PremixUbTiling& ubTiling)
 {
     if (kL1Size <= 0 || mL1Size <= 0 || (cvRatio != CV_RATIO_ONE && cvRatio != CV_RATIO_TWO)) {
         return false;
     }
     if (cvRatio == CV_RATIO_TWO) {
-        ubTiling.kUbSize = CeilDiv(kL1Size, static_cast<int64_t>(cvRatio));
+        ubTiling.kUbSize =
+            batchConsistency ? BATCH_CONSISTENCY_KUB_SIZE : CeilDiv(kL1Size, static_cast<int64_t>(cvRatio));
         ubTiling.mUbSize = CeilDiv(mL1Size, static_cast<int64_t>(cvRatio));
         return true;
     }
 
-    ubTiling.kUbSize = kL1Size;
+    ubTiling.kUbSize = batchConsistency ? BATCH_CONSISTENCY_KUB_SIZE : kL1Size;
     const int64_t vectorMSize = mL1Size;
     int64_t temporaryUbSize = 0;
     if (isKSplit) {
@@ -417,8 +419,9 @@ void SelectPremixUbCandidates(const PremixUbConfig& config, int64_t availableSiz
 void SelectPremixUbFallback(const PremixUbConfig& config, int64_t availableSize, PremixUbTiling& ubTiling)
 {
     const int64_t initialK = config.initialKUbSize > 0 ? config.initialKUbSize : config.kL1Size;
-    for (int64_t kUbSize = std::min(initialK, config.kL1Size); kUbSize >= PREMIX_MIN_KUB_SIZE;
-         kUbSize -= PREMIX_MIN_KUB_SIZE) {
+    const int64_t firstK = std::min(initialK, config.kL1Size);
+    const int64_t minK = config.batchConsistency ? firstK : PREMIX_MIN_KUB_SIZE;
+    for (int64_t kUbSize = firstK; kUbSize >= minK; kUbSize -= PREMIX_MIN_KUB_SIZE) {
         if (!config.isKSplit && config.d % kUbSize != 0) {
             continue;
         }
@@ -435,6 +438,11 @@ void SelectPremixUbFallback(const PremixUbConfig& config, int64_t availableSize,
 
 void SelectPremixPhase1Tiling(const PremixUbConfig& config, int64_t availableSize, PremixUbTiling& selected)
 {
+    if (config.batchConsistency) {
+        // Keep the reduction window fixed; only temporary M buffers may shrink.
+        SelectPremixUbFallback(config, availableSize, selected);
+        return;
+    }
     if (!config.isKSplit && !config.batchConsistency) {
         SelectPremixUbCandidates(config, availableSize, true, selected);
     }
@@ -668,7 +676,8 @@ int64_t MhcPreSinkhornTilingRegbase::CalcPrePostCoreNum(bool withGradOut, bool i
     int64_t prePostCoreNum = static_cast<int64_t>(aivCoreNum_);
     tilingData_.set_sinkhornCoreNum(0);
     tilingData_.set_sinkhornRowFactor(0);
-    if (isKSplit && !withGradOut && bs_ >= 128 && aivCoreNum_ >= 4) {
+    if (isKSplit && !withGradOut && bs_ >= 128 && aivCoreNum_ >= 4 &&
+        context_->GetDeterministicLevel() != BATCH_CONSISTENCY_LEVEL) {
         // MPMD follows A3: reserve a separate AIV group for Sinkhorn. The
         // group consumes compact [K, rows, 16] residual tiles from workspace.
         const int64_t sinkhornCoreNum = std::min(CeilDiv(bs_, 32), prePostCoreNum / 4);
@@ -693,13 +702,14 @@ int64_t MhcPreSinkhornTilingRegbase::CalcPrePostCoreNum(bool withGradOut, bool i
 ge::graphStatus MhcPreSinkhornTilingRegbase::InitUbTiling(bool isKSplit, PremixUbTiling& ubTiling)
 {
     const int64_t hcMultAlign = RoundUp(hcMult_, BLOCK_SIZE / sizeof(float));
-    OP_CHECK_IF(!CalcCvUbTiling(tilingData_.get_kL1Size(), tilingData_.get_mL1Size(), ubSize_, cvRatio_, isKSplit,
-                                hcMix_, hcMult_, hcMultAlign, ubTiling),
-                OP_LOGE_WITHOUT_REPORT(
-                    context_->GetNodeName(),
-                    "Invalid CV UB tiling: kL1Size=%ld, mL1Size=%ld, ubSize=%lu, cvRatio=%lu, isKSplit=%d",
-                    tilingData_.get_kL1Size(), tilingData_.get_mL1Size(), ubSize_, cvRatio_, isKSplit ? 1 : 0),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        !CalcCvUbTiling(tilingData_.get_kL1Size(), tilingData_.get_mL1Size(), ubSize_, cvRatio_, isKSplit, hcMix_,
+                        hcMult_, hcMultAlign, context_->GetDeterministicLevel() == BATCH_CONSISTENCY_LEVEL, ubTiling),
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(),
+                               "Invalid CV UB tiling: kL1Size=%ld, mL1Size=%ld, ubSize=%lu, cvRatio=%lu, isKSplit=%d",
+                               tilingData_.get_kL1Size(), tilingData_.get_mL1Size(), ubSize_, cvRatio_,
+                               isKSplit ? 1 : 0),
+        return ge::GRAPH_FAILED);
     const int64_t vectorMSize = CeilDiv(tilingData_.get_mL1Size(), static_cast<int64_t>(cvRatio_));
     ubTiling.bufferPool0Size = static_cast<int64_t>(ubSize_);
     ubTiling.bufferPool1Size =
@@ -853,7 +863,7 @@ ge::graphStatus MhcPreSinkhornTilingRegbase::CalcRegbaseCommonTiling(GradOutMode
     }
     if (hasPremix_ && tilingData_.get_premixStage1() != 0 &&
         SelectPremixUbTiling(isKSplit, ubTiling) != ge::GRAPH_SUCCESS) {
-        OP_CHECK_IF(!isKSplit || withGradOut,
+        OP_CHECK_IF(!isKSplit || withGradOut || context_->GetDeterministicLevel() == BATCH_CONSISTENCY_LEVEL,
                     OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "UB is insufficient for premix stage-1 fusion."),
                     return ge::GRAPH_FAILED);
         // Retain inference support when fusion exceeds UB.
@@ -911,20 +921,20 @@ ge::graphStatus MhcPreSinkhornTilingRegbase::CalcOpTiling()
 {
     uint64_t kSize = hcMult_ * d_;
     tilingData_.set_k(kSize);
+    const int32_t deterministicLevel = context_->GetDeterministicLevel();
+    const bool batchConsistency = deterministicLevel == BATCH_CONSISTENCY_LEVEL;
     // 计算bs_轴切核
-    const uint64_t mDimNum = std::min(aicCoreNum_, static_cast<uint64_t>(CeilDiv(bs_, M_L1_MAX_SIZE)));
+    const uint64_t mDimNum =
+        batchConsistency ? 1 : std::min(aicCoreNum_, static_cast<uint64_t>(CeilDiv(bs_, M_L1_MAX_SIZE)));
     uint64_t singleCoreM = RoundUp(CeilDiv(bs_, mDimNum), AscendC::BLOCK_CUBE);
     uint64_t kDimNum = aicCoreNum_ / mDimNum;
     uint64_t originalKDimNum = kDimNum;
 
-    // 如果开启了batch一致性开关，则强制走M分核模板
-    int32_t deterministicLevel = context_->GetDeterministicLevel();
     OP_LOGD(context_->GetNodeName(), "ops: MhcPreSinkhorn, deterministic_level=%d", deterministicLevel);
-    if (deterministicLevel == BATCH_CONSISTENCY_LEVEL) {
+    if (batchConsistency) {
         OP_LOGI(context_->GetNodeName(),
-                "MhcPreSinkhorn batch consistency enabled: deterministicLevel=%d, force kDimNum from %lu to 1.",
-                deterministicLevel, originalKDimNum);
-        kDimNum = 1;
+                "MhcPreSinkhorn batch consistency enabled: deterministicLevel=%d, M partitions=1, K partitions=%lu.",
+                deterministicLevel, kDimNum);
     }
 
     uint64_t splitKSize = RoundUp(CeilDiv(kSize, kDimNum), K_MULIT_CORE_SPLIT_BASE_SIZE);
@@ -934,8 +944,8 @@ ge::graphStatus MhcPreSinkhornTilingRegbase::CalcOpTiling()
     tilingData_.set_cubeBlockDimK(actualKBlockNum);
     tilingData_.set_mL1Size(std::min(M_L1_MAX_SIZE, singleCoreM));
     tilingData_.set_multCoreSplitKSize(splitKSize);
-    // 开启batch一致性开关时mL1Size固定取M_L1_MAX_SIZE，使kL1Size不随实际bs_切分结果变化，保证在不同batch下切分一致
-    uint64_t mSizeForKL1 = (deterministicLevel == BATCH_CONSISTENCY_LEVEL) ? M_L1_MAX_SIZE : tilingData_.get_mL1Size();
+    // Use a fixed M capacity to keep the K window independent of BS; the actual M tile may be smaller.
+    uint64_t mSizeForKL1 = batchConsistency ? M_L1_MAX_SIZE : tilingData_.get_mL1Size();
     tilingData_.set_kL1Size(std::min(A_L1_SIZE / mSizeForKL1, K_L1_MAX_SIZE) / K_L1_ALIGN_SIZE * K_L1_ALIGN_SIZE);
 
     const bool isKSplit = kDimNum != 1;
