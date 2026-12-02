@@ -16,6 +16,8 @@
 #ifndef GMM_WEIGHT_QUANT_TENSOR_API_MX_KERNEL_H
 #define GMM_WEIGHT_QUANT_TENSOR_API_MX_KERNEL_H
 
+#include "blaze/epilogue/block/block_epilogue_empty.h"
+#include "blaze/gemm/block/block_scheduler_wqgmm_n_resplit.h"
 #include "blaze/gemm/kernel/kernel_wqgmm_mix_weight_prologue.h"
 #include "../../grouped_matmul_utils.h"
 #include "../grouped_matmul_tiling_data_apt.h"
@@ -117,22 +119,20 @@ __aicore__ inline void GmmWeightQuantTensorApiMxKernel(
 template <uint32_t Mode, bool ColumnFirst, class XType, class WeightType, class ScaleType, class BiasType, class YType,
           bool IsSingleMultiSingle>
 struct MxKernelTypes {
-    using DispatchPolicy = Blaze::Gemm::MxWeightPipelineConfig<Mode, XType, BiasType>;
-    using BlockScheduler = Blaze::Gemm::Kernel::MxPipeline::BlockSchedulerWqgmmNResplit<
-        decltype(asc::te::make_shape(0UL, 0UL, 0UL)), ColumnFirst,
-        Mode != static_cast<uint32_t>(Blaze::Gemm::MxPipelineMode::ParameterDriven)>;
+    using DispatchPolicy = Blaze::Gemm::GroupedMatmulWithWeightQuantMxPipeline<Mode, IsSingleMultiSingle>;
+    using BlockScheduler =
+        Blaze::Gemm::Block::BlockSchedulerWqgmmNResplit<decltype(asc::te::make_shape(0UL, 0UL, 0UL)), ColumnFirst,
+                                                        Mode != static_cast<uint32_t>(
+                                                                    Blaze::Gemm::MxPipelineMode::ParameterDriven)>;
     using BlockMmad =
         Blaze::Gemm::Block::BlockMmad<DispatchPolicy, AscendC::Std::tuple<XType, ScaleType>,
                                       AscendC::Std::tuple<asc::te::nd_ext_layout_ptn, asc::te::scalea_nd_layout_ptn>,
                                       AscendC::Std::tuple<WeightType, ScaleType>,
                                       AscendC::Std::tuple<asc::te::zn_layout_ptn, asc::te::scaleb_dn_layout_ptn>, YType,
                                       asc::te::nd_ext_layout_ptn, BiasType, asc::te::nd_ext_layout_ptn>;
-    using BlockPrologue = Blaze::Gemm::Kernel::MxPipeline::GroupedWeightPrologueMx<XType, WeightType, BiasType, Mode>;
-    using Kernel =
-        Blaze::Gemm::Kernel::MxPipeline::GmmWeightQuantMxKernel<decltype(asc::te::make_shape(0UL, 0UL, 0UL, 0UL)),
-                                                                BlockMmad, BlockScheduler, void, BlockPrologue,
-                                                                IsSingleMultiSingle, Mode>;
-    using Config = Blaze::Gemm::MxWeightPipelineConfig<Mode, XType, BiasType>;
+    using Kernel = Blaze::Gemm::Kernel::GemmUniversal<decltype(asc::te::make_shape(0UL, 0UL, 0UL, 0UL)), BlockMmad,
+                                                      Blaze::Epilogue::Block::BlockEpilogueEmpty, BlockScheduler>;
+    using Config = typename BlockMmad::PipelineConfig;
 };
 
 // Keep list interpretation identical for all pipeline adapters; SMS descriptors stay unresolved.
