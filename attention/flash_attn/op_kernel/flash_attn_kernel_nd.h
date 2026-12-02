@@ -339,8 +339,13 @@ public:
         if (s2Cur < curS2Start_ && curS2Start_ < curS2End_) {
             return TASK_DEAL_MODE::NOT_START;
         }
-        // 该行无有效块(curS2Start_>=curS2End_)或s2Cur已越过有效区间, 跳过当前行
+        // 空 M 块可以尝试跳过后续连续的空块。
         if (s2Cur < curS2Start_ || s2Cur >= curS2End_) {
+            if constexpr (HAS_MASK) {
+                if (curS2Start_ >= curS2End_) {
+                    return TASK_DEAL_MODE::SKIP;
+                }
+            }
             return TASK_DEAL_MODE::SKIP_REMAINING_S2;
         }
 
@@ -349,6 +354,36 @@ public:
         }
 
         return TASK_DEAL_MODE::CREATE_TASK;
+    }
+
+    __aicore__ inline uint64_t CalcNextGS1AfterEmpty(uint32_t gS1Cur)
+    {
+        const uint64_t nextBlock = static_cast<uint64_t>(gS1Cur) + 1U;
+        const auto maskMode = static_cast<FAMaskMode>(constInfo_.maskMode);
+        if (maskMode != FAMaskMode::CAUSAL && maskMode != FAMaskMode::BAND) {
+            return nextBlock;
+        }
+
+        int64_t preTokenLeftUp = 0;
+        int64_t nextTokenLeftUp = 0;
+        GetPreNextTokenLeftUp(actSeqLensQ_, actSeqLensKv_, preTokenLeftUp, nextTokenLeftUp);
+        if (nextTokenLeftUp >= 0) {
+            return nextBlock;
+        }
+
+        const uint64_t qLen = actSeqLensQ_;
+        const uint64_t emptyPrefix = AttentionCommon::Min(static_cast<uint64_t>(-nextTokenLeftUp), qLen);
+        uint64_t firstValidRow;
+        if constexpr (GetOutUbFormat<LAYOUT_T>() == UbFormat::S1G) {
+            firstValidRow = emptyPrefix * constInfo_.gSize;
+        } else {
+            // GS1 的每个 G 都有独立的空前缀，且 G 边界可能落在 M 块内部。
+            const uint64_t curRow = static_cast<uint64_t>(gS1Cur) * mBaseSize;
+            const uint64_t groupStartRow = (curRow / qLen) * qLen;
+            firstValidRow = groupStartRow + emptyPrefix;
+        }
+        // 向下取整，保留包含首个有效 Q 行的 M 块。
+        return AttentionCommon::Max(nextBlock, firstValidRow / mBaseSize);
     }
 
     __aicore__ inline void GetPreNextTokenLeftUp(int64_t actSeqLensQ, int64_t actSeqLensKv, int64_t& preTokenLeftUp,
@@ -577,6 +612,20 @@ public:
         uint64_t s2LoopTimes = (actSeqLensKv_ + s2BaseSize - 1) / s2BaseSize;
         uint64_t gS1Size = actSeqLensQ_ * constInfo_.gSize;
         uint64_t gS1LoopTimes = (gS1Size + mBaseSize - 1) / mBaseSize;
+
+        if constexpr (HAS_MASK) {
+            if (taskDealMode == TASK_DEAL_MODE::SKIP) {
+                const uint64_t nextGS1 = CalcNextGS1AfterEmpty(gS1Cur);
+                s2Cur = 0U;
+                if (nextGS1 < gS1LoopTimes) {
+                    gS1Cur = static_cast<uint32_t>(nextGS1);
+                } else {
+                    gS1Cur = 0U;
+                    ++bN2Cur;
+                }
+                return;
+            }
+        }
 
         // 尚未到达有效区间, 快进s2Cur到curS2Start, 不跳行
         if (taskDealMode == TASK_DEAL_MODE::NOT_START) {
