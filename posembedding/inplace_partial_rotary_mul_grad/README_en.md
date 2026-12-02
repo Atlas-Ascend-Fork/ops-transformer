@@ -168,7 +168,7 @@ English | [简体中文](./README.md)
 ## Constraints
 
 - This operator supports only the Ascend 950 AI Processor.
-- This operator supports only contiguous tensors and does not support non-contiguous tensors.
+- Input tensor dy supports only contiguous tensors. Non-contiguous tensors are not supported (dy is written back in place in Inplace mode; a non-contiguous dy cannot be written back correctly). cos and sin support non-contiguous tensors.
 - The current version of this operator supports only the interleave mode (`rotary_mode=1`). Other modes are not supported yet.
 - In-place execution: the input dy and the output share the same tensor, and the computation result is written back to the input dy directly.
 - The input dy currently supports only the BSND layout, and the shapes of the input cos/sin must satisfy the broadcast relationship with dy on the B/S/N dimensions (such as BSND, 111D, 1SND, B1ND, BS1D, 11ND, B11D, 1S1D, and so on). The shape constraints on each parameter are described as follows:

@@ -66,12 +66,6 @@ class InplacePartialRotaryMulBackwardOpBuilder(OpBuilder):
                 raise ValueError(
                     f"partial_slice end must be <= D ({grad_output.shape[-1]}), got end={end}."
                 )
-            if not grad_output.is_contiguous():
-                raise ValueError("grad_output must be a contiguous tensor.")
-            if not r1.is_contiguous():
-                raise ValueError("r1 must be a contiguous tensor.")
-            if not r2.is_contiguous():
-                raise ValueError("r2 must be a contiguous tensor.")
             return
 
 
