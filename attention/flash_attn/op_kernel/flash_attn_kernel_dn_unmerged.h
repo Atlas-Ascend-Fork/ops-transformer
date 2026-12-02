@@ -327,8 +327,11 @@ public:
         if (s2Cur < curS2Start_ && curS2Start_ < curS2End_) {
             return TASK_DEAL_MODE::NOT_START;
         }
-        // 该行无有效块(curS2Start_>=curS2End_)或s2Cur已越过有效区间, 跳过当前行
-        if (s2Cur < curS2Start_ || s2Cur >= curS2End_) {
+
+        if (curS2Start_ >= curS2End_) {
+            return TASK_DEAL_MODE::SKIP;
+        }
+        if (s2Cur >= curS2End_) {
             return TASK_DEAL_MODE::SKIP_REMAINING_S2;
         }
 
@@ -337,6 +340,19 @@ public:
         }
 
         return TASK_DEAL_MODE::CREATE_TASK;
+    }
+
+    __aicore__ inline uint32_t CalcFirstValidS1Cur()
+    {
+        if (static_cast<FAMaskMode>(constInfo_.maskMode) != FAMaskMode::CAUSAL) {
+            return 0U;
+        }
+        int64_t pre = 0, next = 0;
+        GetPreNextTokenLeftUp(actSeqLensQ_, actSeqLensKv_, pre, next);
+        if (next >= 0) {
+            return 0U;
+        }
+        return static_cast<uint32_t>((-next) / static_cast<int64_t>(mBaseSize));
     }
 
     __aicore__ inline void GetPreNextTokenLeftUp(int64_t actSeqLensQ, int64_t actSeqLensKv, int64_t& preTokenLeftUp,
@@ -546,6 +562,18 @@ public:
         uint64_t s2LoopTimes = (actSeqLensKv_ + s2BaseSize - 1) / s2BaseSize;
         uint64_t s1LoopTimes = (actSeqLensQ_ + mBaseSize - 1) / mBaseSize;
 
+        if (taskDealMode == TASK_DEAL_MODE::SKIP) {
+            uint32_t firstValid = CalcFirstValidS1Cur();
+            uint32_t nextS1 = s1Cur + 1;
+            if (firstValid > nextS1) {
+                nextS1 = firstValid;
+            }
+            if (nextS1 < s1LoopTimes) {
+                s2Cur = 0;
+                s1Cur = nextS1;
+                return;
+            }
+        }
         // 尚未到达有效区间, 快进s2Cur到curS2Start, 不跳行
         if (taskDealMode == TASK_DEAL_MODE::NOT_START) {
             s2Cur = curS2Start_;
