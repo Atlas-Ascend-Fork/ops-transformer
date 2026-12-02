@@ -47,7 +47,12 @@ constexpr int64_t GMM_SPLIT_M = 0L;
 constexpr int64_t GMM_SPLIT_N = 1L;
 constexpr int64_t GMM_SPLIT_K = 2L;
 
+constexpr int64_t GMM_OUT_DTYPE_DEFAULT = -1L;
+constexpr int64_t GMM_OUT_DTYPE_FLOAT16 = 0L;
+constexpr int64_t GMM_OUT_DTYPE_BF16 = 1L;
 constexpr int64_t GMM_OUT_DTYPE_INT32 = 2L;
+constexpr int64_t GMM_OUT_DTYPE_FLOAT = 3L;
+constexpr int64_t GMM_OUT_DTYPE_INT8 = 4L;
 
 constexpr int64_t GMM_MAX_GROUP_LIST_SIZE_ARRAY = 128L;
 constexpr int64_t GMM_MAX_GROUP_LIST_SIZE_TENSOR = 1024L;
@@ -94,11 +99,11 @@ struct GMMInputParamsInfo {
     size_t numAntiquantOffset;
 };
 
-const std::map<int64_t, ge::DataType> GMM_OUTPUT_DTYPE_MAP = {{0, ge::DataType::DT_FLOAT16},
-                                                              {1, ge::DataType::DT_BF16},
-                                                              {2, ge::DataType::DT_INT32},
-                                                              {3, ge::DataType::DT_FLOAT},
-                                                              {-1, ge::DataType::DT_INT8}};
+const std::map<int64_t, ge::DataType> GMM_OUTPUT_DTYPE_MAP = {
+    {GMM_OUT_DTYPE_FLOAT16, ge::DataType::DT_FLOAT16}, {GMM_OUT_DTYPE_BF16, ge::DataType::DT_BF16},
+    {GMM_OUT_DTYPE_INT32, ge::DataType::DT_INT32},     {GMM_OUT_DTYPE_FLOAT, ge::DataType::DT_FLOAT},
+    {GMM_OUT_DTYPE_INT8, ge::DataType::DT_INT8},       {GMM_OUT_DTYPE_DEFAULT, ge::DataType::DT_INT8},
+};
 
 enum class GMMActType : int64_t {
     GMM_ACT_TYPE_NONE,

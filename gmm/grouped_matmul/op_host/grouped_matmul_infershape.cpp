@@ -2323,8 +2323,8 @@ static graphStatus CheckQuantParamsDtype(const gert::InferDataTypeContext* conte
     auto perTokenScale0Dtype = context->GetDynamicInputDataType(GMM_INDEX_IN_PERTOKEN_SCALE, 0);
     bool isPerTokenQuant = perTokenScale0Dtype != ge::DT_UNDEFINED;
     if (isPerTokenQuant) {
-        bool isOutputBF16 = scale0Dtype == DataType::DT_BF16 && outputDtype == 1;
-        bool isOutputFloat16 = scale0Dtype == DataType::DT_FLOAT && outputDtype == 0;
+        bool isOutputBF16 = scale0Dtype == DataType::DT_BF16 && outputDtype == GMM_OUT_DTYPE_BF16;
+        bool isOutputFloat16 = scale0Dtype == DataType::DT_FLOAT && outputDtype == GMM_OUT_DTYPE_FLOAT16;
         OP_CHECK_IF(
             !isOutputBF16 && !isOutputFloat16,
             OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
@@ -2336,9 +2336,10 @@ static graphStatus CheckQuantParamsDtype(const gert::InferDataTypeContext* conte
                     .c_str()),
             return GRAPH_FAILED);
     } else {
-        bool isOutputInt8 = scale0Dtype == DataType::DT_UINT64 && outputDtype == -1;
-        bool isOutputBF16 = scale0Dtype == DataType::DT_BF16 && outputDtype == 1;
-        bool isOutputFP16 = scale0Dtype == DataType::DT_FLOAT && outputDtype == 0;
+        bool isOutputInt8 = scale0Dtype == DataType::DT_UINT64 &&
+                            (outputDtype == GMM_OUT_DTYPE_DEFAULT || outputDtype == GMM_OUT_DTYPE_INT8);
+        bool isOutputBF16 = scale0Dtype == DataType::DT_BF16 && outputDtype == GMM_OUT_DTYPE_BF16;
+        bool isOutputFP16 = scale0Dtype == DataType::DT_FLOAT && outputDtype == GMM_OUT_DTYPE_FLOAT16;
         OP_CHECK_IF(
             !isOutputInt8 && !isOutputBF16 && !isOutputFP16,
             OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
@@ -2417,8 +2418,10 @@ static graphStatus InferDataType4GroupedMatmul(gert::InferDataTypeContext* conte
     if (isQuantCase && outputDtype != nullptr) {
         auto it = GMM_OUTPUT_DTYPE_MAP.find(*outputDtype);
         OP_CHECK_IF(it == GMM_OUTPUT_DTYPE_MAP.end(),
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "dtype", std::to_string(*outputDtype),
-                                                          "value of attr dtype only supports -1/0/1/2"),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        context->GetNodeName(), "dtype", std::to_string(*outputDtype),
+                        "value of attr dtype only supports -1 (default, maps to INT8), 0 (FP16), 1 (BF16), "
+                        "2 (INT32), 3 (FP32), and 4 (INT8)."),
                     return GRAPH_FAILED);
         yDtype = it->second;
         if (*outputDtype != GMM_OUT_DTYPE_INT32) { // output dtype is int32, this scene does not need scale
@@ -2431,8 +2434,10 @@ static graphStatus InferDataType4GroupedMatmul(gert::InferDataTypeContext* conte
     if (isA8W4 && outputDtype != nullptr) {
         auto it = GMM_OUTPUT_DTYPE_MAP.find(*outputDtype);
         OP_CHECK_IF(it == GMM_OUTPUT_DTYPE_MAP.end(),
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "dtype", std::to_string(*outputDtype),
-                                                          "value of attr dtype only supports -1/0/1/2"),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        context->GetNodeName(), "dtype", std::to_string(*outputDtype),
+                        "value of attr dtype only supports -1 (default, maps to INT8), 0 (FP16), 1 (BF16), "
+                        "2 (INT32), 3 (FP32), and 4 (INT8)."),
                     return GRAPH_FAILED);
         yDtype = it->second;
     }

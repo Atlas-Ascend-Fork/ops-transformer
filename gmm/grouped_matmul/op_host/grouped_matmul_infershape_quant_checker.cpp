@@ -584,6 +584,10 @@ but the actual x dim num is [%zu], actual weight dim num is [%zu].",
             !IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_SCALE, 0)),
         OP_LOGE(context->GetNodeName(), "When output dtype is not int32, the 1st tensor of scale cannot be empty."),
         return ge::GRAPH_FAILED);
+    OP_CHECK_IF((gmmAttrs.outputDtype == GMM_OUT_DTYPE_DEFAULT || gmmAttrs.outputDtype == GMM_OUT_DTYPE_INT8) &&
+                    IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_PERTOKEN_SCALE, 0)),
+                OP_LOGE(context->GetNodeName(), "per_token_scale must be empty when the output dtype is INT8."),
+                return ge::GRAPH_FAILED);
     OP_CHECK_IF(CheckShapeForQuantParam(context, gmmAttrs) != ge::GRAPH_SUCCESS,
                 OP_LOGE(context->GetNodeName(), "CheckShapeForQuantParam failed."), return ge::GRAPH_FAILED);
 
