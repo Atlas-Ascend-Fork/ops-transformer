@@ -69,6 +69,8 @@ def rejection_target(kwargs, config):
             for key in ("batch_size", "nheads_qk", "nheads_v", "seqlens", "layout")
         }
         params.update(
+            headdim_qk=config.get("headdim_qk", 128),
+            headdim_v=config.get("headdim_v", 128),
             cu_seqlens=kwargs.get("cu_seqlens"),
             seqused=kwargs.get("seqused"),
             enable_grad=config["enable_grad"],
@@ -149,8 +151,8 @@ def produce(inputs, c, *, template=None, length_overrides=None):
         nheads_qk=c["nheads_qk"],
         nheads_v=c["nheads_v"],
         seqlens=c["seqlens"],
-        headdim_qk=128,
-        headdim_v=128,
+        headdim_qk=c.get("headdim_qk", 128),
+        headdim_v=c.get("headdim_v", 128),
         enable_grad=c["enable_grad"],
         layout=c["layout"],
         **options,
