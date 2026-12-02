@@ -27,9 +27,9 @@ ge::graphStatus CompressionChecker::CheckParaExistence(const LightningIndexerV2C
 {
     const bool needResidual = info.cmpRatio != 1 && info.maskMode != 0;
     if (needResidual != info.cmpResidualK.IsPresent()) {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            info.opName, "cmp_residual_k",
-            "Cmp_residual_k must be provided if and only if cmp_ratio is not 1 and mask_mode is not 0");
+        const char* reason = needResidual ? "Cmp_residual_k must be provided when cmp_ratio != 1 and mask_mode != 0" :
+                                            "Cmp_residual_k must be nullptr when cmp_ratio == 1 or mask_mode == 0";
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(info.opName, "cmp_residual_k", reason);
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
