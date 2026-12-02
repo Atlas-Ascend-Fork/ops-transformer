@@ -23,6 +23,10 @@
 
 namespace NpuArch::Epilogue::Block {
 
+// E4M3FN 静态量化上界 448.0f，其编码为 0x7E；0x7F 是 NaN（越界码），故钳位取 0x7E。
+constexpr float kFp8E4M3Max = 448.0f;
+constexpr uint8_t kFp8E4M3MaxCode = 0x7E;
+
 template <class OutputType_, class LayoutS_>
 class BlockEpilogue<EpilogueB8FullQuantOnlineSoftmaxBsa<false, true>, OutputType_, Gemm::GemmType<half, LayoutS_>> {
 public:
@@ -127,7 +131,7 @@ public:
         uint32_t tailSizePerB16Fractal = colNumCurSubCore % 16; // zN fractal size of b16 is 16
         uint32_t tailSizePerB8Fractal = colNumCurSubCore % 32;  // zN fractal size of b8 is 32
         ElementInput minValue = -65504.0f;
-        float pScale = 448.0f; // per tensor static quant
+        float pScale = kFp8E4M3Max; // per tensor static quant
 
         // wait QK fixPipe finsh
         WaitCrossCoreSync<4, PIPE_V>(mm1ToSmFlag);
@@ -457,6 +461,9 @@ private:
                    (RegTensor<uint8_t>&)vreg_exp_merge_tmp_f8_1_2, preg_all_b8);
 
                 LoadAlign(vreg_exp_merge_f8_indexes, gatherPIdxUbAddr);
+                Mins((RegTensor<uint8_t>&)vreg_exp_merge_f8_1, (RegTensor<uint8_t>&)vreg_exp_merge_f8_1,
+                     kFp8E4M3MaxCode,
+                     preg_all_b8); // NaN(0x7F) -> 448(0x7E)
                 Gather(vreg_exp_merge_f8_1, vreg_exp_merge_f8_1, vreg_exp_merge_f8_indexes);
                 StoreAlign(pUbAddr + i * 16 * 32 + j * rowAligned16 * 32, vreg_exp_merge_f8_1, preg_all_b8);
 
@@ -473,6 +480,9 @@ private:
                 Or((RegTensor<uint8_t>&)vreg_exp_merge_f8_2, (RegTensor<uint8_t>&)vreg_exp_merge_tmp_f8_2_1,
                    (RegTensor<uint8_t>&)vreg_exp_merge_tmp_f8_2_2, preg_all_b8);
 
+                Mins((RegTensor<uint8_t>&)vreg_exp_merge_f8_2, (RegTensor<uint8_t>&)vreg_exp_merge_f8_2,
+                     kFp8E4M3MaxCode,
+                     preg_all_b8); // NaN(0x7F) -> 448(0x7E)
                 Gather(vreg_exp_merge_f8_2, vreg_exp_merge_f8_2, vreg_exp_merge_f8_indexes);
                 StoreAlign(pUbAddr + i * 16 * 32 + j * rowAligned16 * 32 + 8 * 32, vreg_exp_merge_f8_2, preg_all_b8);
             }
@@ -692,6 +702,9 @@ private:
                    (RegTensor<uint8_t>&)vreg_exp_merge_tmp_f8_1_2, preg_all_b8);
 
                 LoadAlign(vreg_exp_merge_f8_indexes, gatherPIdxUbAddr);
+                Mins((RegTensor<uint8_t>&)vreg_exp_merge_f8_1, (RegTensor<uint8_t>&)vreg_exp_merge_f8_1,
+                     kFp8E4M3MaxCode,
+                     preg_all_b8); // NaN(0x7F) -> 448(0x7E)
                 Gather(vreg_exp_merge_f8_1, vreg_exp_merge_f8_1, vreg_exp_merge_f8_indexes);
                 StoreAlign(pUbAddr + i * 16 * 32 + j * rowAligned16 * 32, vreg_exp_merge_f8_1, preg_all_b8);
 
@@ -708,6 +721,9 @@ private:
                 Or((RegTensor<uint8_t>&)vreg_exp_merge_f8_2, (RegTensor<uint8_t>&)vreg_exp_merge_tmp_f8_2_1,
                    (RegTensor<uint8_t>&)vreg_exp_merge_tmp_f8_2_2, preg_all_b8);
 
+                Mins((RegTensor<uint8_t>&)vreg_exp_merge_f8_2, (RegTensor<uint8_t>&)vreg_exp_merge_f8_2,
+                     kFp8E4M3MaxCode,
+                     preg_all_b8); // NaN(0x7F) -> 448(0x7E)
                 Gather(vreg_exp_merge_f8_2, vreg_exp_merge_f8_2, vreg_exp_merge_f8_indexes);
                 StoreAlign(pUbAddr + i * 16 * 32 + j * rowAligned16 * 32 + 8 * 32, vreg_exp_merge_f8_2, preg_all_b8);
             }
@@ -773,6 +789,8 @@ private:
                (RegTensor<uint8_t>&)vreg_exp_merge_tmp_f8_1_2, preg_all_b8);
 
             LoadAlign(vreg_exp_merge_f8_indexes, gatherPIdxUbAddr);
+            Mins((RegTensor<uint8_t>&)vreg_exp_merge_f8_1, (RegTensor<uint8_t>&)vreg_exp_merge_f8_1, kFp8E4M3MaxCode,
+                 preg_all_b8); // NaN(0x7F) -> 448(0x7E)
             Gather(vreg_exp_merge_f8_1, vreg_exp_merge_f8_1, vreg_exp_merge_f8_indexes);
             StoreAlign(pUbAddr + i * 16 * 32 + colMainLoopNum32 * rowAligned16 * 32, vreg_exp_merge_f8_1, preg_all_b8);
 
@@ -789,6 +807,8 @@ private:
             Or((RegTensor<uint8_t>&)vreg_exp_merge_f8_2, (RegTensor<uint8_t>&)vreg_exp_merge_tmp_f8_2_1,
                (RegTensor<uint8_t>&)vreg_exp_merge_tmp_f8_2_2, preg_all_b8);
 
+            Mins((RegTensor<uint8_t>&)vreg_exp_merge_f8_2, (RegTensor<uint8_t>&)vreg_exp_merge_f8_2, kFp8E4M3MaxCode,
+                 preg_all_b8); // NaN(0x7F) -> 448(0x7E)
             Gather(vreg_exp_merge_f8_2, vreg_exp_merge_f8_2, vreg_exp_merge_f8_indexes);
             StoreAlign(pUbAddr + i * 16 * 32 + colMainLoopNum32 * rowAligned16 * 32 + 8 * 32, vreg_exp_merge_f8_2,
                        preg_all_b8);
