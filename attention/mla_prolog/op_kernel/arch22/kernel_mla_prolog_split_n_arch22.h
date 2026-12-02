@@ -554,10 +554,14 @@ __aicore__ inline void MlaPrologVecS1CubS2<MLAPT>::VectorBufferInit()
 
     if constexpr (std::is_same<krCacheType, int8_t>::value) {
         uint64_t quantScaleCkrSize = baseParams_->dimHeadRope * sizeof(float);
-        if (quantScaleCkrSize == 0) {
-            quantScaleCkrSize = 32; // Dr=0 时不读取 quantScaleCkr
+        if constexpr (MLAPT::enableRope) {
+            pipe_->InitBuffer(quantScaleCkrBuffer_, baseParams_->dimHeadRope * sizeof(float));
+        } else {
+            if (quantScaleCkrSize == 0) {
+                quantScaleCkrSize = ALIGN_BLOCK_SIZE; // Dr=0 时不读取 quantScaleCkr
+            }
+            pipe_->InitBuffer(quantScaleCkrBuffer_, quantScaleCkrSize);
         }
-        pipe_->InitBuffer(quantScaleCkrBuffer_, quantScaleCkrSize); // [1, Dr]
         usedBytes += quantScaleCkrSize;
         quantScaleCkrLocal_ = quantScaleCkrBuffer_.Get<float>();
     }
@@ -583,6 +587,7 @@ __aicore__ inline void MlaPrologVecS1CubS2<MLAPT>::VectorBufferInit()
     usedBytes += deQuantScaleCqSize;
     dequantTool_.dequantScaleCqLocal_ = dequantTool_.dequantScaleCqBuffer_.template Get<dequantScaleType>();
 
+    // Dr=0 由 host 选择关闭 RoPE 的模板。开启 RoPE 时保留原来的 InitBuffer 路径。
     uint64_t sincosSize = 0;
     if constexpr (MLAPT::enableDequantOpt) {
         // 在ropeQr进行切N处理后，会复用shareBuffer的内存，不需要额外申请
@@ -590,14 +595,22 @@ __aicore__ inline void MlaPrologVecS1CubS2<MLAPT>::VectorBufferInit()
         // 需要2倍的空间分别存储sin和cos
         sincosSize = sizeof(ropeComputType) * 2 * baseParams_->dimHeadRope *
                      ((baseParams_->stepBatchSize + cvRatio_ - 1) / cvRatio_);
+        if constexpr (MLAPT::enableRope) {
+            pipe_->InitBuffer(sincosBuffer_, sincosSize);
+        }
     } else {
         // 需要2倍的空间分别存储sin和cos
         sincosSize = sizeof(ropeComputType) * 2 * baseParams_->dimHeadRope * curVecTokenMax_;
+        if constexpr (MLAPT::enableRope) {
+            pipe_->InitBuffer(sincosBuffer_, sincosSize);
+        }
     }
-    if (sincosSize == 0) {
-        sincosSize = 32; // Dr=0 时不读取 sin/cos，避免 InitBuffer(0)
+    if constexpr (!MLAPT::enableRope) {
+        if (sincosSize == 0) {
+            sincosSize = ALIGN_BLOCK_SIZE; // Dr=0 时不读取 sin/cos，避免 InitBuffer(0)
+        }
+        pipe_->InitBuffer(sincosBuffer_, sincosSize);
     }
-    pipe_->InitBuffer(sincosBuffer_, sincosSize);
     usedBytes += sincosSize;
 
     if constexpr (!MLAPT::enableDequantOpt) {
