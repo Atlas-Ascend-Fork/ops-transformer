@@ -167,7 +167,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
         <td>actualSeqLengths</td>
         <td>Input</td>
         <td>Effective sequence length of the query in each batch.</td>
-        <td><ul><li>Input nullptr if the sequence length is not specified.</li>
+        <td><ul><li>For non-TND layouts, pass nullptr if the sequence length is not specified. This input is required for TND.</li>
             <li>For comprehensive constraints, see <a href="#constraints">Constraints</a>.</li></ul></td>
         <td>INT64</td>
         <td>ND</td>
@@ -178,7 +178,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
         <td>actualSeqLengthsKv</td>
         <td>Input</td>
         <td>Effective sequence length of key/value in different batches.</td>
-        <td><ul><li>If the sequence length is not specified, nullptr can be passed.</li></ul>
+        <td><ul><li>For non-TND layouts, pass nullptr if the sequence length is not specified. This input is required for TND.</li></ul>
             <ul><li>For comprehensive constraints, see <a href="#constraints">Constraints</a>.</li></ul></td>
         <td>INT64</td>
         <td>ND</td>
@@ -377,17 +377,22 @@ aclnnStatus aclnnPromptFlashAttentionV3(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>If the input parameter is a required input, output, or required attribute and is a null pointer, 161001 is returned.</td>
+      <td>A required input, output, or attribute is a null pointer. This includes missing actualSeqLengths or actualSeqLengthsKv for TND, or missing required scales for quantization.</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>The data types and data formats of query, key, value, pseShift, attenMask, and attentionOut are not in the supported range.</td>
+      <td>An input/output data type, format, shape, or attribute is unsupported. Examples include out-of-range innerPrecise or sparseMode, unsupported quantization scale types, and empty TND sequence length arrays or different array lengths.</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_RUNTIME_ERROR</td>
       <td>361001</td>
       <td>An exception occurs when the API calls the npu runtime API for memory operations.</td>
+    </tr>
+    <tr>
+      <td>ACLNN_ERR_INNER_NULLPTR</td>
+      <td>561103</td>
+      <td>An internal API operation returns a null pointer, for example during graph construction or operator preparation. This code does not indicate that the input combination is supported. Check the error log for details.</td>
     </tr>
   </tbody>
   </table>
@@ -551,10 +556,10 @@ aclnnStatus aclnnPromptFlashAttentionV3(
 
 - actualSeqLengths and actualSeqLengthsKv inputs have the following function usage restrictions:
 
-  - For actualSeqLengths, if the sequence length is not specified, nullptr can be passed, indicating that the valid sequence length is the same as the S length in the query shape. Note that the valid sequence length of each batch in this parameter must not exceed the sequence length of the corresponding batch in the query.
-  - For actualSeqLengthsKv, if the sequence length is not specified, nullptr can be passed, indicating that the valid sequence length is the same as the S length in the key/value shape. Note that the valid sequence length of each batch in this parameter must not exceed the sequence length of the corresponding batch in the key/value.
+  - For actualSeqLengths, when inputLayout is not TND, nullptr can be passed if the sequence length is not specified, indicating that the valid sequence length is the same as the S length in the query shape. Note that the valid sequence length of each batch in this parameter must not exceed the sequence length of the corresponding batch in the query.
+  - For actualSeqLengthsKv, when inputLayout is not TND, nullptr can be passed if the sequence length is not specified, indicating that the valid sequence length is the same as the S length in the key/value shape. Note that the valid sequence length of each batch in this parameter must not exceed the sequence length of the corresponding batch in the key/value.
   - The input length of seqlen is subject to the following rules: If the input length is 1, all batches use the same seqlen; if the input length is greater than or equal to the number of batches, the first batch values of seqlen are used; input of other lengths is not supported.
-  - When the inputLayout of query is TND, this input is required, and the number of elements in this input is used as the batch value. Each element value indicates the sum of the Sequence Length values of the current batch and all preceding batches. Therefore, the value of an element must be greater than or equal to that of the preceding element, and negative values are not allowed.
+  - When inputLayout is TND, both actualSeqLengths and actualSeqLengthsKv are required. The arrays must be nonempty and have the same number of elements, which is used as the batch size. Each array contains cumulative query or key/value sequence lengths, respectively. Values must be nonnegative and nondecreasing. A missing pointer returns 161001. Empty arrays or different element counts return 161002. Nonnegative and nondecreasing array values are checked by the lower layer.
 
   <!-- npu="910b" id12 -->
   - <term>Atlas A2 products</term>: The data type INT64 is supported, and the TND format is supported.
@@ -563,15 +568,15 @@ aclnnStatus aclnnPromptFlashAttentionV3(
 
 - deqScale1 and deqScale2 inputs, function usage restrictions as follows:
 
-  <!-- npu="910b" id14 -->
-  - <term>Atlas A2 products</term>: The data types UINT64 and FLOAT32 are supported.
+  <!-- npu="A3,910b" id14 -->
+  - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: The data types UINT64 and FLOAT32 are supported.
   <!-- end id14 -->
   - <term>Atlas inference products</term>: Only nullptr is supported.
 
 - quantScale1 input, function usage restrictions as follows:
 
-  <!-- npu="910b" id15 -->
-  - <term>Atlas A2 products</term>: The data type FLOAT32 is supported.
+  <!-- npu="A3,910b" id15 -->
+  - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: The data type FLOAT32 is supported.
   <!-- end id15 -->
   - <term>Atlas inference products</term>: Only nullptr is supported.
 
@@ -671,6 +676,15 @@ aclnnStatus aclnnPromptFlashAttentionV3(
 
   - BFLOAT16 and INT8 do not distinguish between High Precision and High Performance. The invalid row correction takes effect on FLOAT16, BFLOAT16, and INT8. Currently, 0 and 1 are reserved configuration values. When the "mask portion that participates in the computation" contains an entire row of all 1s, precision loss may occur. In this case, set this parameter to 2 or 3 to enable the invalid row function to improve precision. However, this configuration degrades performance. If the operator can identify invalid row use cases, invalid row computation is automatically enabled. For example, sparse_mode is 3 and Sq > Skv.
 
+  - Product-specific innerPrecise restrictions:
+
+    <!-- npu="A3,910b" id13 -->
+    - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Only 0, 1, 2, and 3 are supported. Negative values and values greater than 3 (including 4 and 5) return 161002; low bits are not used to accept an invalid value.
+    <!-- end id13 -->
+    <!-- npu="310p" id24 -->
+    - <term>Atlas inference products</term>: Values 0, 1, 2, 3, and 4 are supported; 4 enables approximate computation with FP16 softmax accumulation. Base-API scenarios only support 1. Negative values and values greater than 4 return 161002.
+    <!-- end id24 -->
+
 - The attentionOut output has the following function usage restrictions:
 
   - When inputLayout is BNSD_BSND, the shape of the input query is BNSD and the output shape is BSND. In other cases, the shape of this parameter must keep consistent with the shape of the input query.
@@ -681,6 +695,8 @@ aclnnStatus aclnnPromptFlashAttentionV3(
   - <term>Atlas inference products</term>: Only FLOAT16 is supported.
 
 - Comprehensive constraints on the number of int8 quantization-related input parameters and the input/output data formats:
+
+  > Note: Output quantization uses AscendQuant: multiply the attention result by quantScale2, add quantOffset2 (0 if omitted), then convert to INT8. The per-tensor/per-channel paths include intermediate precision conversions and are not guaranteed to be bitwise identical to external FP32 multiplication/addition followed by round(). This API does not expose a configurable rounding mode.
 
   - When both input and output are INT8: The input parameters deqScale1, quantScale1, deqScale2, and quantScale2 must all be present. quantOffset2 is optional and defaults to 0 if not passed.
   - Use case where the input is INT8 and the output is FLOAT16: input parameters deqScale1, quantScale1, and deqScale2 must be input at the same time. If input parameter quantOffset2 or quantScale2 exists (that is, not nullptr), an error is reported and returned.

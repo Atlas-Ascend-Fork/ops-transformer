@@ -165,7 +165,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
         <td>actualSeqLengths</td>
         <td>输入</td>
         <td>不同Batch中query的有效序列长度。</td>
-        <td><ul><li>不指定序列长度可传入nullptr。</li>
+        <td><ul><li>非TND布局下，不指定序列长度可传入nullptr；TND布局下必须传入。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>INT64</td>
         <td>ND</td>
@@ -176,7 +176,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
         <td>actualSeqLengthsKv</td>
         <td>输入</td>
         <td>不同Batch中key/value的有效序列长度。</td>
-        <td><ul><li>不指定序列长度可传入nullptr。</li></ul>
+        <td><ul><li>非TND布局下，不指定序列长度可传入nullptr；TND布局下必须传入。</li></ul>
             <ul><li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>INT64</td>
         <td>ND</td>
@@ -375,17 +375,22 @@ aclnnStatus aclnnPromptFlashAttentionV3(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>如果传入参数是必选输入，输出或者必选属性，且是空指针，则返回161001。</td>
+      <td>必选输入、输出或属性为空指针，包括TND布局下缺少actualSeqLengths或actualSeqLengthsKv，以及量化场景缺少必需的scale。</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>query、key、value、pseShift、attenMask、attentionOut的数据类型和数据格式不在支持的范围内。</td>
+      <td>输入或输出的数据类型、数据格式、shape或属性值不在支持范围内，包括innerPrecise或sparseMode越界、量化scale类型不支持，以及TND序列长度数组为空或元素个数不同。</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_RUNTIME_ERROR</td>
       <td>361001</td>
       <td>API内部调用NPU runtime的接口异常。</td>
+    </tr>
+    <tr>
+      <td>ACLNN_ERR_INNER_NULLPTR</td>
+      <td>561103</td>
+      <td>API内部处理返回空指针，例如内部建图或算子准备失败。该错误码不表示对应输入组合受支持，应结合错误日志定位。</td>
     </tr>
   </tbody>
   </table>
@@ -550,10 +555,10 @@ aclnnStatus aclnnPromptFlashAttentionV3(
 
 - actualSeqLengths、actualSeqLengthsKv输入，功能使用限制如下：
 
-  - 对于actualSeqLengths，如果不指定序列长度，可以传入nullptr，这表示有效序列长度与query的shape中的S长度相同。需要注意的是，该参数中每个batch的有效序列长度不应超过query中对应batch的序列长度。
-  - 对于actualSeqLengthsKv，如果不指定序列长度，可以传入nullptr，这表示有效序列长度与key/value的shape中的S长度相同。需要注意的是，该参数中每个batch的有效序列长度不应超过key/value中对应batch的序列长度。
+  - 对于actualSeqLengths，当inputLayout不是TND时，如果不指定序列长度，可以传入nullptr，这表示有效序列长度与query的shape中的S长度相同。需要注意的是，该参数中每个batch的有效序列长度不应超过query中对应batch的序列长度。
+  - 对于actualSeqLengthsKv，当inputLayout不是TND时，如果不指定序列长度，可以传入nullptr，这表示有效序列长度与key/value的shape中的S长度相同。需要注意的是，该参数中每个batch的有效序列长度不应超过key/value中对应batch的序列长度。
   - 关于seqlen的传入长度有以下规则：当传入长度为1时，所有Batch将使用相同的seqlen；当传入长度大于或等于Batch数量时，将取seqlen的前Batch个数值；其他长度的传入将不被支持。
-  - 当query的inputLayout为TND时，该入参必须传入，且以该入参元素的数量作为Batch值。该入参中每个元素的值表示当前Batch与之前所有Batch的Sequence Length和，因此后一个元素的值必须大于等于前一个元素的值，且不能出现负值。
+  - 当query的inputLayout为TND时，actualSeqLengths和actualSeqLengthsKv必须同时传入，且数组非空、元素个数相同，以元素个数作为Batch值。两组数组的每个元素分别表示当前Batch与之前所有Batch的query、key/value序列长度之和，必须非负且单调不减。缺少任一指针返回161001；空数组或元素个数不同返回161002。数组内容的非负、单调性检查由下层完成。
 
   <!-- npu="910b" id12 -->
   - <term>Atlas A2系列产品</term>：数据类型支持INT64，支持TND格式。
@@ -562,15 +567,15 @@ aclnnStatus aclnnPromptFlashAttentionV3(
 
 - deqScale1、deqScale2输入，功能使用限制如下：
 
-  <!-- npu="910b" id14 -->
-  - <term>Atlas A2系列产品</term>：数据类型支持UINT64、FLOAT32。
+  <!-- npu="A3,910b" id14 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：数据类型支持UINT64、FLOAT32。
   <!-- end id14 -->
   - <term>Atlas推理系列产品</term>：仅支持nullptr。
 
 - quantScale1输入，功能使用限制如下：
 
-  <!-- npu="910b" id15 -->
-  - <term>Atlas A2系列产品</term>：数据类型支持FLOAT32。
+  <!-- npu="A3,910b" id15 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：数据类型支持FLOAT32。
   <!-- end id15 -->
   - <term>Atlas推理系列产品</term>：仅支持nullptr。
 
@@ -672,11 +677,11 @@ aclnnStatus aclnnPromptFlashAttentionV3(
 
   - 各芯片型号对innerPrecise的取值约束如下：
 
-    <!-- npu="910b" id13 -->
-    - <term>Atlas A2系列产品</term>：支持0、1、2、3；不支持4（近似计算APPROXIMATE_COMPUTATION），传入4会校验报错。
+    <!-- npu="A3,910b" id13 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持0、1、2、3；不支持4（近似计算APPROXIMATE_COMPUTATION）。传入负值或大于3的值（例如4、5）返回161002，不按低位解释为合法配置。
     <!-- end id13 -->
     <!-- npu="310p" id24 -->
-    - <term>Atlas推理系列产品</term>：支持0、1、2、3，额外支持4（近似计算，softmax累加采用FP16）；base-api场景下仅支持1（高性能），其余取值会校验报错。
+    - <term>Atlas推理系列产品</term>：支持0、1、2、3，额外支持4（近似计算，softmax累加采用FP16）；base-api场景下仅支持1（高性能），其余取值会校验报错。负值或大于4的值返回161002。
     <!-- end id24 -->
 
 - attentionOut输出，功能使用限制如下：
@@ -689,6 +694,8 @@ aclnnStatus aclnnPromptFlashAttentionV3(
   - <term>Atlas推理系列产品</term>：仅支持FLOAT16。
 
 - int8量化相关入参数量与输入、输出数据格式的综合限制：
+
+  > 说明：输出后量化使用AscendQuant，将attention计算结果乘以quantScale2，再加上quantOffset2（未传入时为0），最后转换为INT8。per-tensor/per-channel路径包含中间精度转换，不保证与在接口外直接用FP32乘加并调用round()的结果逐位一致。接口不提供可配置的取整模式。
 
   - 输入为INT8，输出为INT8的场景：入参deqScale1、quantScale1、deqScale2、quantScale2需要同时存在，quantOffset2可选，不传时默认为0。
   - 输入为INT8，输出为FLOAT16的场景：入参deqScale1、quantScale1、deqScale2需要同时存在，若存在入参quantOffset2或quantScale2（即不为nullptr），则报错并返回。
