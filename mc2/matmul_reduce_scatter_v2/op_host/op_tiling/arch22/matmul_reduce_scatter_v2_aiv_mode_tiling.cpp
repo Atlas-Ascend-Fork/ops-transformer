@@ -909,7 +909,7 @@ void SetTilingData_SmallM(CoCTiling& cocTilingData, MatmulReduceScatterV2AivMode
     cocTilingData.commDataSplit = Tiling_Small_M::DEFAULT_COMMDATASPLIT;
 }
 
-static ge::graphStatus CheckTilingParams_SmallM(const CoCTiling& cocTilingData, gert::TilingContext* context)
+static ge::graphStatus CheckTilingParams_SmallM(const CoCTiling& cocTilingData, const gert::TilingContext* context)
 {
     OP_TILING_CHECK(
         cocTilingData.m0 != 128 && cocTilingData.m0 != 256,
@@ -1145,7 +1145,8 @@ static ge::graphStatus InitTilingData(gert::TilingContext* context, MatmulReduce
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus CheckHcclBufferAndRankSize(gert::TilingContext* context, const char* group, int64_t& rankSize)
+static ge::graphStatus CheckHcclBufferAndRankSize(const gert::TilingContext* context, const char* group,
+                                                  int64_t& rankSize)
 {
     const char* opName = context->GetNodeName();
     // 校验HCCL BUFF空间大小
@@ -1250,8 +1251,8 @@ static ge::graphStatus SetWorkspaceTiling(gert::TilingContext* context, MatmulRe
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus SetCommTiling(gert::TilingContext* context, MatmulReduceScatterV2AivModeTilingData* tilingData,
-                                     const char* group, bool is910C)
+static ge::graphStatus SetCommTiling(const gert::TilingContext* context,
+                                     MatmulReduceScatterV2AivModeTilingData* tilingData, const char* group, bool is910C)
 {
     // 6. communication
     if (is910C) {

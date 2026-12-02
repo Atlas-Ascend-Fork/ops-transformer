@@ -22,6 +22,7 @@
 
 #include <cstdint>
 
+#include "graph/ge_error_codes.h"
 #include "tiling/tiling_api.h"
 
 namespace MegaMoeDedup {

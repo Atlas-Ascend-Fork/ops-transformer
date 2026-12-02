@@ -20,7 +20,6 @@
 #endif
 #include "lib/hccl/hccl.h"
 #include "../common/a2av_common_tiling.h"
-#include "a2av_comm_guard.h"
 #include "a2av_comm_params.h"
 
 using namespace AscendC;
@@ -179,7 +178,14 @@ template <typename hcclDataType, bool commBeforeComputeFlag, int commMode>
 __aicore__ inline void HcclA2avOp<hcclDataType, commBeforeComputeFlag, commMode>::LaunchCommScale(
     uint32_t startExpertIdx, uint32_t expertNum)
 {
-    A2AV_AIV_ONLY();
+    if ASCEND_IS_AIC {
+        return;
+    }
+    if ASCEND_IS_AIV {
+        if (GetBlockIdx() != 0) {
+            return;
+        }
+    }
     uint64_t axis = CeilDiv(H1_, SCALE_ALIGNMENT_BLOCK_SIZE) * 2;
     CalcA2avCommBeforeParams(commParams_, sendCounts_, recvCounts_, rankDim_, e_, startExpertIdx, expertNum, axis,
                              scaleSendOffsetLastSum_, scaleRecvOffsetLastSum_);
@@ -193,7 +199,14 @@ template <typename hcclDataType, bool commBeforeComputeFlag, int commMode>
 __aicore__ inline void HcclA2avOp<hcclDataType, commBeforeComputeFlag, commMode>::LaunchCommData(
     uint32_t startExpertIdx, uint32_t expertNum)
 {
-    A2AV_AIV_ONLY();
+    if ASCEND_IS_AIC {
+        return;
+    }
+    if ASCEND_IS_AIV {
+        if (GetBlockIdx() != 0) {
+            return;
+        }
+    }
     if constexpr (commBeforeComputeFlag) {
         uint64_t axis = CeilDiv(H1_, PACK_FACTOR);
         CalcA2avCommBeforeParams(commParams_, sendCounts_, recvCounts_, rankDim_, e_, startExpertIdx, expertNum, axis,
@@ -224,14 +237,28 @@ __aicore__ inline void HcclA2avOp<hcclDataType, commBeforeComputeFlag, commMode>
 template <typename hcclDataType, bool commBeforeComputeFlag, int commMode>
 __aicore__ inline void HcclA2avOp<hcclDataType, commBeforeComputeFlag, commMode>::WaitScale(uint32_t startExpertIdx)
 {
-    A2AV_AIV_ONLY();
+    if ASCEND_IS_AIC {
+        return;
+    }
+    if ASCEND_IS_AIV {
+        if (GetBlockIdx() != 0) {
+            return;
+        }
+    }
     hccl_.Wait(alltoAllvScaleHandleId_[startExpertIdx]);
 }
 
 template <typename hcclDataType, bool commBeforeComputeFlag, int commMode>
 __aicore__ inline void HcclA2avOp<hcclDataType, commBeforeComputeFlag, commMode>::Wait(uint32_t startExpertIdx)
 {
-    A2AV_AIV_ONLY();
+    if ASCEND_IS_AIC {
+        return;
+    }
+    if ASCEND_IS_AIV {
+        if (GetBlockIdx() != 0) {
+            return;
+        }
+    }
     hccl_.Wait(alltoAllvHandleId_[startExpertIdx]);
 }
 
@@ -239,7 +266,14 @@ template <typename hcclDataType, bool commBeforeComputeFlag, int commMode>
 __aicore__ inline void HcclA2avOp<hcclDataType, commBeforeComputeFlag, commMode>::WaitAll(uint32_t allNum,
                                                                                           uint32_t step)
 {
-    A2AV_AIV_ONLY();
+    if ASCEND_IS_AIC {
+        return;
+    }
+    if ASCEND_IS_AIV {
+        if (GetBlockIdx() != 0) {
+            return;
+        }
+    }
     for (uint32_t i = 0U; i < allNum; i += step) {
         hccl_.Wait(alltoAllvHandleId_[i]);
     }
@@ -250,7 +284,9 @@ __aicore__ inline void HcclA2avOp<hcclDataType, commBeforeComputeFlag, commMode>
                                                                                               uint32_t expertNum,
                                                                                               GM_ADDR dstBuffer)
 {
-    A2AV_AIV_ALL();
+    if ASCEND_IS_AIC {
+        return;
+    }
     if (!permuteBufInitialized_) {
         TPipe* pipe = GetTPipePtr();
         pipe->InitBuffer(permuteTBuf_, PERMUTE_BUF_SIZE);

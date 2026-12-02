@@ -16,9 +16,6 @@
 #ifndef MATMUL_ALL_REDUCE_ADD_RMS_NORM_TILING_DATA_H
 #define MATMUL_ALL_REDUCE_ADD_RMS_NORM_TILING_DATA_H
 
-#include "kernel_tiling/kernel_tiling.h"
-
-#include "../../common/op_kernel/mc2_tiling_struct.h"
 #include "../../matmul_all_reduce/op_kernel/quant_matmul_all_reduce_tiling_data.h"
 #include "../../matmul_all_reduce/op_kernel/unquant_matmul_all_reduce_tiling_data.h"
 #include "../../matmul_all_reduce/op_kernel/weight_quant_matmul_all_reduce_tiling_data.h"

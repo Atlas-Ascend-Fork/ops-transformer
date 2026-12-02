@@ -694,7 +694,7 @@ static ge::graphStatus TilingAIVModeGetWorkspaceSizes(gert::TilingContext* conte
     return ge::GRAPH_SUCCESS;
 }
 
-static void TilingAIVModeSet910CFlag(gert::TilingContext* context, AllGatherMatmulAIVModeInfo& info)
+static void TilingAIVModeSet910CFlag(const gert::TilingContext* context, AllGatherMatmulAIVModeInfo& info)
 {
     info.is910C = false;
     fe::PlatFormInfos* platformInfoPtr = context->GetPlatformInfo();

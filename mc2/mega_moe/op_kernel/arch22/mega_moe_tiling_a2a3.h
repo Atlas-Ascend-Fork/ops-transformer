@@ -70,8 +70,6 @@ constexpr uint32_t A2_DISPATCH_PEER_WORKERS = 4;
 
 #undef MEGA_MOE_POLICY_HOST_DEVICE
 
-using namespace Mc2Tiling;
-
 #define MEGA_MOE_QUANT_MODE_NO_QUANT 0
 #define MEGA_MOE_QUANT_MODE_PER_TOKEN 1
 

@@ -597,7 +597,7 @@ ge::graphStatus AllGatherMatmulTilingBase::InitHcclParam(const gert::TilingConte
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus GetCommInputParams(gert::TilingContext* context, const char* group, int32_t& isTransA,
+static ge::graphStatus GetCommInputParams(const gert::TilingContext* context, const char* group, int32_t& isTransA,
                                           int32_t& isTransB, int64_t& gatherIndex, int64_t& commTurn,
                                           uint32_t& rankSize)
 {
