@@ -40,8 +40,6 @@ _OUTPUT_NAMES = [
     "score_state_origin",
 ]
 
-_BATCH_CONSISTENCY_CACHE = {}
-
 
 def as_numpy(value):
     if hasattr(value, "detach"):
@@ -402,6 +400,7 @@ def _batch_consistency_check(npu_cmp_kv, kwargs):
     if not valid_slices:
         return
 
+    _BATCH_CONSISTENCY_CACHE = {}
     # Internal mode: 2+ slices in the same testcase call. Clear cache for
     # affected dl keys before processing so external bases don't pollute.
     is_internal = len(valid_slices) >= 2
