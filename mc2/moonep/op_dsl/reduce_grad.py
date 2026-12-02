@@ -83,6 +83,7 @@ from moonep_comm import (
     ub_flag_write,
     xfer_open,
 )
+from npu_blob import npu_from_blob
 
 # _VL：fp32 归并步进（vf 寄存器 256B//4 = 64）。
 _VL = 64
@@ -876,13 +877,21 @@ def _copy_grads_to_ws(
 
     dst 视图 1 槽缓存（同 shape/dtype/copy_off 复用——每拍
     narrow/view/view × 组的 aten 派发是 host 段 ~70 ops/拍的
-    削减项之一；源侧 local_grads 每拍新张量不可缓存）。
+    削减项之一；源侧 local_grads 每拍新张量不可缓存）。dst 以
+    npu_from_blob 按裸地址直构（零 storage_offset）；缓存槽第三元
+    pin 住 workspace 张量——blob 视图不持 storage 引用，防 workspace
+    换代悬垂。
     """
     dt = (
         torch.float16 if grad_fp16 else (torch.bfloat16 if grad_bf16 else torch.float32)
     )
     elem = 2 if (grad_bf16 or grad_fp16) else 4
     ws = context.workspace
+    blob_dt = {
+        torch.float16: "fp16",
+        torch.bfloat16: "bf16",
+        torch.float32: "fp32",
+    }[dt]
     key = (
         tuple(int(w) for w in widths),
         bool(grad_bf16),
@@ -894,11 +903,16 @@ def _copy_grads_to_ws(
     if cached is None or cached[0] != key:
         views = []
         base = HEAP_BASE + int(copy_off)
+        if base % elem:
+            raise ValueError(
+                f"reduce 副本区偏移 {base}B 非 {elem}B 对齐（blob 直构要求元素对齐）"
+            )
+        ws_addr = int(ws.data_ptr())
         for w in widths:
             region = epn * w * elem
-            views.append(ws.narrow(0, base, region).view(dt).view(epn, w))
+            views.append(npu_from_blob(ws_addr + base, (epn, w), blob_dt))
             base += region
-        cached = (key, views)
+        cached = (key, views, ws)
         context._pull_ws_copy_views = cached
 
     index_cache = getattr(context, "_pull_ws_copy_indices", None)
