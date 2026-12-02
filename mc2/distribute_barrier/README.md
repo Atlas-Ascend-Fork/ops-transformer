@@ -35,10 +35,10 @@
  <tbody>
   <tr>
    <td>xRef</td>
-   <td>输入</td>
+   <td>输入/输出</td>
    <td>无业务语义，仅用于输入Tensor依赖，接口内不做任何操作。</td>
    <td>BFLOAT16, FLOAT16、FLOAT32、BOOL、INT8、INT16、INT32、INT64、UINT8、UINT16、UINT32、UINT64、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E1M2、FLOAT4_E2M1、HIFLOAT8、INT4</td>
-   <td>ND</td>
+   <td>ND（仅支持连续Tensor）</td>
   </tr>
   <tr>
    <td>timeOut</td>
@@ -74,6 +74,8 @@
   - <term>Ascend 950DT系列产品</term>：timeOut参数里的超时时间单位为us，建议配置5000000us，根据实际环境不同超时时间下限可能不同。
 
 ## 约束说明
+
+- xRef非连续、group为空字符串或长度不小于128时，返回ACLNN_ERR_PARAM_INVALID。
 
 - 通信域使用约束：
     - 一个模型中的aclnnDistributeBarrier需要使用单独通信域，该通信域中不允许有其他算子。

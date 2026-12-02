@@ -45,6 +45,8 @@ public:
     static aclnnStatus GetMc2RankSize(const char* groupEp, uint32_t& rankSize);
     static aclnnStatus GetBarrierContextTensor(const char* groupEp, int64_t worldSize, aclTensor*& mc2Context);
     static bool SupportsBarrierStaticGraph(const char* groupEp, int64_t worldSize);
+    static bool SupportsBarrierStaticGraph(const char* groupEp, int64_t worldSize, std::string& reason,
+                                           bool allowMixedProtocols, bool& commUnavailable);
 
 private:
     struct BarrierContext {
@@ -72,6 +74,8 @@ private:
         aclnnStatus CheckReverseLinks(const std::vector<uint32_t>& layers);
         aclnnStatus Discover();
         bool SupportsStaticGraph(int64_t worldSize);
+        bool SupportsStaticGraph(int64_t worldSize, std::string& reason);
+        bool SupportsCachedStaticGraph(const std::string& tag, int64_t worldSize);
         aclnnStatus CheckTransportSupport(uint32_t railSize);
         aclnnStatus InitWindow(const std::string& tag, Mc2Barrier::Context& context);
         aclnnStatus GetWindowAddress(const void* buffer, uint64_t capacity, uint64_t required, uint64_t& window) const;

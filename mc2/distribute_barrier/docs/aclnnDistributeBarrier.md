@@ -74,13 +74,13 @@ aclnnStatus aclnnDistributeBarrier(
     <tbody>
     <tr>
     <td>xRef(aclTensor*)</td>
-    <td>输入</td>
+    <td>输入/输出</td>
     <td>无业务语义，仅用于输入Tensor依赖，接口内不做任何操作。</td>
-    <td>无</td>
+    <td>仅支持连续Tensor。</td>
     <td>BFLOAT16、FLOAT16、FLOAT32、BOOL、INT8、INT16、INT32、INT64、UINT8、UINT16、UINT32、UINT64、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E1M2、FLOAT4_E2M1、HIFLOAT8、INT4</td>
     <td>ND</td>
     <td>0-8</td>
-    <td>√</td>
+    <td>×</td>
     </tr>
     <tr>
     <td>group(char*)</td>
@@ -150,7 +150,7 @@ aclnnStatus aclnnDistributeBarrier(
     <tr>
     <td>ACLNN_ERR_PARAM_INVALID</td>
     <td>161002</td>
-    <td>group为空字符串或长度大于等于HCCL_GROUP_NAME_MAX（128）。</td>
+    <td>xRef为非连续Tensor，或group为空字符串或长度大于等于HCCL_GROUP_NAME_MAX（128）。</td>
     </tr>
     <tr>
     <td>ACLNN_ERR_INNER_TILING_ERROR</td>

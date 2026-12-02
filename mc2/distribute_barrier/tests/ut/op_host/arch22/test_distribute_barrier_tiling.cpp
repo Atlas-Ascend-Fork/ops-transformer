@@ -116,6 +116,26 @@ TEST_F(DistributeBarrierArch22TilingTest, TestTilingWorldSize385)
     ASSERT_FALSE(ExecuteTiling(tilingContextPara, tilingInfo));
 }
 
+TEST_F(DistributeBarrierArch22TilingTest, TestTilingEmptyGroup)
+{
+    struct DistributeBarrierCompileInfo {
+    } compileInfo;
+    uint64_t coreNum = 20;
+    uint64_t ubSize = 196608;
+    gert::TilingContextPara tilingContextPara("DistributeBarrier",
+                                              {
+                                                  {{{3, 4}, {3, 4}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{3, 4}, {3, 4}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("")},
+                                               {"world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)}},
+                                              &compileInfo, "Ascend910_93", coreNum, ubSize);
+    TilingInfo tilingInfo;
+    ASSERT_FALSE(ExecuteTiling(tilingContextPara, tilingInfo));
+}
+
 TEST_F(DistributeBarrierArch22TilingTest, TestTilingTimeOut)
 {
     struct DistributeBarrierCompileInfo {

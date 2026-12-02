@@ -76,13 +76,13 @@ aclnnStatus aclnnDistributeBarrier(
     <tbody>
     <tr>
     <td>xRef(aclTensor*)</td>
-    <td>Input</td>
+    <td>Input/Output</td>
     <td>No business semantics. Used only for input Tensor dependency. No operation is performed in the API.</td>
-    <td>None</td>
+    <td>Must be contiguous.</td>
     <td>BFLOAT16, FLOAT16, FLOAT32, BOOL, INT8, INT16, INT32, INT64, UINT8, UINT16, UINT32, UINT64, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E1M2, FLOAT4_E2M1, HIFLOAT8, INT4</td>
     <td>ND</td>
     <td>0-8</td>
-    <td>√</td>
+    <td>×</td>
     </tr>
     <tr>
     <td>group(char*)</td>
@@ -148,6 +148,11 @@ aclnnStatus aclnnDistributeBarrier(
     <td>ACLNN_ERR_PARAM_NULLPTR</td>
     <td>161001</td>
     <td>The required input parameter tensor is a null pointer.</td>
+    </tr>
+    <tr>
+    <td>ACLNN_ERR_PARAM_INVALID</td>
+    <td>161002</td>
+    <td>xRef is non-contiguous, or group is empty or has a length of 128 or more bytes.</td>
     </tr>
     <tr>
     <td>ACLNN_ERR_INNER_TILING_ERROR</td>

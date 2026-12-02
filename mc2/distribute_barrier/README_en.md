@@ -37,10 +37,10 @@ Operator function: Performs synchronization across all cards within the communic
  <tbody>
   <tr>
    <td>xRef</td>
-   <td>Input</td>
+   <td>Input/Output</td>
    <td>No business semantics. Used only as the input tensor dependency; the API does not perform any operation on it.</td>
    <td>BFLOAT16, FLOAT16, FLOAT32, BOOL, INT8, INT16, INT32, INT64, UINT8, UINT16, UINT32, UINT64, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E1M2, FLOAT4_E2M1, HIFLOAT8, INT4</td>
-   <td>ND</td>
+   <td>ND (contiguous tensors only)</td>
   </tr>
   <tr>
    <td>timeOut</td>
@@ -76,6 +76,8 @@ Operator function: Performs synchronization across all cards within the communic
   - <term>Ascend 950DT products</term>: The unit of the timeout in the timeOut parameter is us. A value of 5000000us is recommended. The lower limit of the timeout may differ depending on the actual environment.
 
 ## Constraints
+
+- Non-contiguous xRef or an empty group name or a group name of 128 or more bytes returns ACLNN_ERR_PARAM_INVALID.
 
 - Communicator usage constraint:
     - aclnnDistributeBarrier in a model needs to use a dedicated communicator, and other operators are not allowed in this communicator.
