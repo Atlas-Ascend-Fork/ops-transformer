@@ -9,7 +9,6 @@
 import math
 import os
 import threading
-from inspect import signature
 from itertools import product
 from types import SimpleNamespace
 
@@ -47,24 +46,9 @@ from cannbotdsl.ops.sync import (
     vec_sync_block_wait,
     vec_sync_all,
     vec_sync_intra_arrive,
-    vec_sync_notify,
-    vec_sync_wait,
 )
 from cannbotdsl.ops.sync import onchip_rewind
 from cannbotdsl.ops import reg as rr
-
-# Released DSL and the PR API expose the same compacting store through
-# different Python signatures.
-if "mask" in signature(rr.vsqueeze_and_storeunalign).parameters:
-    _squeeze_begin = rr.vsqueeze_and_storeunalign_init
-    _squeeze_store = rr.vsqueeze_and_storeunalign
-else:
-    _squeeze_begin = rr.vstore_unalign_begin
-
-    def _squeeze_store(dst, offset, value, cursor, *, mask):
-        selected = rr.vsqueeze_and_storeunalign_init(value, mask=mask)
-        rr.vsqueeze_and_storeunalign(dst, offset, selected, cursor)
-
 
 # Consume the existing library metadata layout (smla_metadata_common.h).
 # The serialized capacity is independent of the 36-core DSL launch limit.
@@ -289,47 +273,13 @@ FD_SLOTS_PER_CORE = 2
 FD_O_ELEMS = N1 * D  # FP32 output elements per slot.
 FD_MS_ELEMS = 2 * N1  # FP32 max[64] and sum[64] per slot.
 FD_SLOT_ELEMS = FD_O_ELEMS + FD_MS_ELEMS  # 32896 fp32 = 131584 B
-FD_SLOT_BYTES = FD_SLOT_ELEMS * 4
-WS_BYTES_PER_CORE = FD_SLOTS_PER_CORE * FD_SLOT_BYTES
+FD_BYTES_PER_CORE = FD_SLOTS_PER_CORE * FD_SLOT_ELEMS * 4  # 263168
+WS_BYTES_PER_CORE = FD_BYTES_PER_CORE  # 263168
 
-# Match the level-3 metadata planner: rounding ORI and CMP separately can
-# produce one extra reduction block. Reserve one more slot per core for its
-# running intra-core fold, separate from the metadata's cross-core slots.
-_MAX_REDUCTION_PARTS = 32
-_BATCH_WS_BYTES_PER_CORE = (_MAX_REDUCTION_PARTS + 2) * FD_SLOT_BYTES
-_BATCH_MERGE_ROWS = 4
-
-
-def _workspace_bytes_per_core(batch_consistency):
-    return _BATCH_WS_BYTES_PER_CORE if batch_consistency else WS_BYTES_PER_CORE
-
-
-@jit
-def _reduction_block_tiles(ori_length, cmp_length):
-    width = _MAX_REDUCTION_PARTS * TILE_N
-    return max(1, (ori_length + cmp_length + width - 1) // width)
-
-
-@jit
-def _reduction_tile_boundary(block, ori_tiles, cmp_tiles, block_tiles):
-    # The serialized boundary counts reduction blocks, with the ORI tail
-    # ending its block before any CMP tile is processed.
-    ori_blocks = (ori_tiles + block_tiles - 1) // block_tiles
-    return min(ori_tiles, block * block_tiles) + min(
-        cmp_tiles, max(0, block - ori_blocks) * block_tiles
-    )
-
-
-@jit
-def _tile_in_reduction_block(n, ori_tiles, block_tiles):
-    pool_tile = n if n < ori_tiles else n - ori_tiles
-    return pool_tile % block_tiles
-
-
-# Cross-core FD is selected by runtime metadata. Reduction storage reuses
-# main-loop UB after the global barrier.
+# FD is selected solely by runtime metadata. Partial O is written directly
+# from res_o; reduction storage reuses UB after the global barrier.
 _FD_NEG_INF = -1.0e38
-_FD_MP_SLOTS = AIC_CORE_MAX_NUM  # Covers 36 ordinary parts or 33 level-3 blocks.
+_FD_MP_SLOTS = AIC_CORE_MAX_NUM  # One row may span every launched Cube core.
 
 # Dequantized KV is written directly from UB to the shared L1 ring.
 
@@ -789,10 +739,8 @@ class Vector:
         full_heads=True,
         num_heads=64,
         has_sinks=True,
-        batch_consistency=False,
     ):
         self.has_sinks = has_sinks
-        self.batch_consistency = batch_consistency
         self.full_heads = full_heads
         self.num_heads = num_heads
         self.sinks_span = sinks_span
@@ -926,7 +874,7 @@ class Vector:
                 invalid_odd = rr.vges(
                     odd_index_reg, dtypes.int32(valid_tile_kv_rows), mask=mask
                 )
-            max_tail = _squeeze_begin(sm_max)
+            max_tail = rr.vsqueeze_and_storeunalign_init(sm_max)
             # Explicit int32 loop values select the VF scalar ABI.
             for query_head_row in cannbotdsl.range(
                 dtypes.int32(0),
@@ -964,7 +912,7 @@ class Vector:
                         sm_max, softmax_state_offset + 2 * query_head_row
                     )
                 row_max_reg = rr.vmax(row_max_reg, prior_max_reg, mask=mask)
-                _squeeze_store(
+                rr.vsqueeze_and_storeunalign(
                     sm_max, softmax_state_offset, row_max_reg, max_tail, mask=two_lanes
                 )
             rr.vsqueeze_and_storeunalign_finalize(
@@ -984,7 +932,7 @@ class Vector:
                     rescale_factor_reg,
                     state_mask,
                 )
-            sum_tail = _squeeze_begin(sm_sum)
+            sum_tail = rr.vsqueeze_and_storeunalign_init(sm_sum)
             for query_head_row in cannbotdsl.range(
                 dtypes.int32(0),
                 dtypes.int32(head_rows),
@@ -1020,7 +968,7 @@ class Vector:
                     mask=mask,
                 )
                 row_sum_reg = rr.vdup(row_sum_reg, mask=mask)
-                _squeeze_store(
+                rr.vsqueeze_and_storeunalign(
                     sm_sum, softmax_state_offset, row_sum_reg, sum_tail, mask=two_lanes
                 )
                 p_even_reg = rr.vcast(
@@ -1290,139 +1238,6 @@ class Vector:
             from_tensor(self.lse_ub, layout=make_layout((self.tile_vec_m,))),
         )
 
-    def setup_intra_core_merge(self):
-        # Only one chunk of the prior FP32 output fits alongside the FA pipeline.
-        self._intra_o_ub = RingBuffer(
-            MemLoc.UB,
-            dtypes.float32,
-            make_layout((_BATCH_MERGE_ROWS, 256)),
-            depth=1,
-        )
-        self._intra_ms_ub = RingBuffer(
-            MemLoc.UB, dtypes.float32, make_layout((2 * N1,)), depth=1
-        )
-        self._setup_merge_weights()
-
-    def _setup_merge_weights(self):
-        self._merge_weights = Buffer(
-            MemLoc.UB, dtypes.float32, make_layout((2, self.tile_vec_m))
-        )
-
-    @jit
-    def _merge_stats(
-        self, max_buf, sum_buf, other, max_offset, sum_offset, state_is_left
-    ):
-        # Both reduction paths fold normalized partials in logical KV order.
-        # Store the merged state as (LSE, 1, normalized O), as in arch35.
-        with vf(mode="simd"):
-            mask, _ = rr.update_mask(self.tile_vec_m, elem_bits=32)
-            state_max = rr.vload(max_buf, 0)
-            state_sum = rr.vload(sum_buf, 0)
-            other_max = rr.vload(other, max_offset)
-            other_sum = rr.vload(other, sum_offset)
-            if const_expr(state_is_left):
-                left_max, left_sum = state_max, state_sum
-                right_max, right_sum = other_max, other_sum
-            else:
-                left_max, left_sum = other_max, other_sum
-                right_max, right_sum = state_max, state_sum
-            maximum = rr.vmax(left_max, right_max, mask=mask)
-            left_mass = rr.vmul(
-                left_sum, rr.vexp_sub(left_max, maximum, mask=mask), mask=mask
-            )
-            right_mass = rr.vmul(
-                right_sum, rr.vexp_sub(right_max, maximum, mask=mask), mask=mask
-            )
-            total = rr.vadd(left_mass, right_mass, mask=mask)
-            rr.vstore(
-                self._merge_weights, 0, rr.vdiv(left_mass, total, mask=mask), mask
-            )
-            rr.vstore(
-                self._merge_weights,
-                self.tile_vec_m,
-                rr.vdiv(right_mass, total, mask=mask),
-                mask,
-            )
-            lse = rr.vadd(rr.vlog(total, mask=mask), maximum, mask=mask)
-            rr.vstore(max_buf, 0, lse, mask)
-            rr.vstore(sum_buf, 0, rr.vdups(1.0, dtypes.float32), mask)
-            rr.vmem_bar("vst_vld")
-
-    @jit
-    def _merge_outputs(self, left, right, merged, head_start, rows, columns):
-        with vf(mode="simd"):
-            mask = rr.full_mask(elem_bits=32)
-            for row in range(rows):
-                head = head_start + row
-                left_weight = rr.vload_broadcast(self._merge_weights, head)
-                right_weight = rr.vload_broadcast(
-                    self._merge_weights, self.tile_vec_m + head
-                )
-                for column in range_constexpr(columns // 64):
-                    offset = row * columns + column * 64
-                    weighted_left = rr.vmul(
-                        rr.vload(left, offset), left_weight, mask=mask
-                    )
-                    value = rr.vmadd(
-                        rr.vload(right, offset), right_weight, weighted_left, mask=mask
-                    )
-                    rr.vstore(merged, offset, value, mask)
-            rr.vmem_bar("vst_vld")
-
-    @jit
-    def merge_intra_core(self, fd_o, fd_ms, slot, sum_idx):
-        # Publish earlier writes to this core's slot before reading them back.
-        vec_sync_notify(PIPE.MTE3, PIPE.MTE2, 0)
-        vec_sync_wait(PIPE.MTE3, PIPE.MTE2, 0)
-        ms_base = slot * FD_MS_ELEMS + self.subblock_idx * self.tile_vec_m
-        ms_ub = self._intra_ms_ub.next_write()
-        for stat in range_constexpr(2):
-            ub_offset = stat * N1
-            offset = ms_base + ub_offset
-            mem_copy(
-                ms_ub[ub_offset : ub_offset + self.tile_vec_m,],
-                fd_ms[offset : offset + self.tile_vec_m,],
-            )
-        self._merge_stats(
-            self.sm_max_tb[sum_idx],
-            self.sm_sum_tb[sum_idx],
-            self._intra_ms_ub.next_read(),
-            0,
-            N1,
-            False,
-        )
-        base = slot * N1 + self.subblock_idx * self.tile_vec_m
-        for half in range_constexpr(2):
-            for chunk in range(self.tile_vec_m // _BATCH_MERGE_ROWS):
-                start = chunk * _BATCH_MERGE_ROWS
-                mem_copy(
-                    self._intra_o_ub.next_write(),
-                    tile_slice(
-                        fd_o,
-                        (_BATCH_MERGE_ROWS, 256),
-                        (base // _BATCH_MERGE_ROWS + chunk, half),
-                    ),
-                )
-                current = tile_slice(
-                    self.result_views[half * 2], (_BATCH_MERGE_ROWS, 256), (chunk, 0)
-                )
-                self._merge_outputs(
-                    self._intra_o_ub.next_read(),
-                    current,
-                    current,
-                    start,
-                    _BATCH_MERGE_ROWS,
-                    256,
-                )
-
-    @jit
-    def _fd_seed_stats(self, ms_buf, stats_offset):
-        with vf(mode="simd"):
-            mask, _ = rr.update_mask(self.tile_vec_m, elem_bits=32)
-            rr.vstore(self.sm_max_tb[0], 0, rr.vload(ms_buf, stats_offset), mask)
-            rr.vstore(self.sm_sum_tb[0], 0, rr.vload(ms_buf, stats_offset + N1), mask)
-            rr.vmem_bar("vst_vld")
-
     @jit
     def fd_reduce(
         self, fd_o, fd_ms, fd_ub, out_gm, lse_gm, row, slot0, k, sub, h0, count
@@ -1430,8 +1245,11 @@ class Vector:
         # Reduce one staged half and copy only the library-assigned head range.
         # M = max(m_p); t_p = exp(m_p-M)*s_p; G = sum(t_p).
         # O = sum((t_p/G)*O_p); LSE = M + log(G).
-        # Level 3 resumes the same left fold used for the first core's prefix.
+        # Accumulate in metadata slot order for deterministic reassociation.
+        # After the barrier, reuse main-loop UB for max/sum and the output accumulator.
+        # weights remain in registers; res_o accumulates, fd_ub receives O parts.
         local_start = h0 - sub * ((self.num_heads + 1) // 2)
+        self._fd_init_acc()
         ms_offset = slot0 * FD_MS_ELEMS
         ms_count = k * FD_MS_ELEMS
         ms_source = fd_ms[ms_offset : ms_offset + ms_count,].view(k, FD_MS_ELEMS)
@@ -1440,48 +1258,10 @@ class Vector:
             tile_slice(ms_source, (_FD_MP_SLOTS, FD_MS_ELEMS), (0, 0)),
         )
         ms_buf = self.fd_ms_ub.next_read()
-        first_o = tile_slice(
-            fd_o,
-            (self.tile_vec_m, self.tile_d),
-            (slot0 * (N1 // self.tile_vec_m) + sub, 0),
-        )
-        stats_offset = sub * self.tile_vec_m
-        if const_expr(self.batch_consistency):
-            self._fd_seed_stats(ms_buf, stats_offset)
-            mem_copy(self.res_o, first_o)
-        else:
-            self._fd_init_acc()
-            for p in range(k):
-                self._fd_acc_max_save(p, ms_buf, sub)
-            for p in range(k):
-                self._fd_acc_sum(p, ms_buf, sub)
-            mem_copy(fd_ub.next_write(), first_o)
-            self._fd_acc_full(fd_ub.next_read(), 0, True)
-        for p in range(1, k):
-            mem_copy(
-                fd_ub.next_write(),
-                tile_slice(
-                    fd_o,
-                    (self.tile_vec_m, self.tile_d),
-                    ((slot0 + p) * (N1 // self.tile_vec_m) + sub, 0),
-                ),
-            )
-            right_o = fd_ub.next_read()
-            if const_expr(self.batch_consistency):
-                offset = p * FD_MS_ELEMS + stats_offset
-                self._merge_stats(
-                    self.sm_max_tb[0],
-                    self.sm_sum_tb[0],
-                    ms_buf,
-                    offset,
-                    offset + N1,
-                    True,
-                )
-                self._merge_outputs(
-                    self.res_o, right_o, self.res_o, 0, self.tile_vec_m, self.tile_d
-                )
-            else:
-                self._fd_acc_full(right_o, p, False)
+        for p in range(k):
+            self._fd_acc_max_save(p, ms_buf, sub)
+        for p in range(k):
+            self._fd_acc_sum(p, ms_buf, sub)
         # Optionally store LSE = M + log(G).
         if const_expr(lse_gm is not None):
             self._fd_lse_to_ub(self.lse_ub.next_write(), local_start, count)
@@ -1492,6 +1272,26 @@ class Vector:
                     self.lse_ub.next_read(), layout=make_layout((self.tile_vec_m,))
                 )[0:count,],
             )
+        # Accumulate normalized partials using cached weights t_p/G.
+        mem_copy(
+            fd_ub.next_write(),
+            tile_slice(
+                fd_o,
+                (self.tile_vec_m, self.tile_d),
+                (slot0 * (N1 // self.tile_vec_m) + sub, 0),
+            ),
+        )
+        self._fd_acc_full(fd_ub.next_read(), 0, True)
+        for p in range(1, k):
+            mem_copy(
+                fd_ub.next_write(),
+                tile_slice(
+                    fd_o,
+                    (self.tile_vec_m, self.tile_d),
+                    ((slot0 + p) * (N1 // self.tile_vec_m) + sub, 0),
+                ),
+            )
+            self._fd_acc_full(fd_ub.next_read(), p, False)
         # Cast the normalized result in place and write its 32-head tile.
         # The pre-reduction barrier drained old MTE3 operations; the following
         # V-to-MTE3 dependency still protects this newly computed output.
@@ -1528,7 +1328,7 @@ class Vector:
             full = rr.full_mask()
             for offset in range(0, self.tile_vec_m * self.tile_d, 64):
                 value = rr.vload(self.res_o, offset)
-                result = rr.vcast(value, dtypes.bfloat16, mask=full, rounding="rn")
+                result = rr.vcast(value, dtypes.bfloat16, mask=full)
                 rr.vstore_pack(
                     self.out_view,
                     offset,
@@ -1678,45 +1478,29 @@ class Vector:
         self.tmp_new_max = Buffer(
             MemLoc.UB, dtypes.float32, make_layout((self.tile_vec_m, 1))
         )
-        if const_expr(self.batch_consistency):
-            self._setup_merge_weights()
-        else:
-            self.fd_mp_tb = Buffer(
-                MemLoc.UB,
-                dtypes.float32,
-                make_layout((_FD_MP_SLOTS * self.tile_vec_m, 1)),
-            )
+        self.fd_mp_tb = Buffer(
+            MemLoc.UB, dtypes.float32, make_layout((_FD_MP_SLOTS * self.tile_vec_m, 1))
+        )
 
 
 @datastruct
 class PipelineRingState:
     clock: CArray[dtypes.int64, 1]
-    metadata: CArray[dtypes.int64, 80]
+    metadata: CArray[dtypes.int64, 64]
 
 
 class SlotMajorDelayLineGroup:
     def __init__(self):
-        self.state = PipelineRingState(clock=[0], metadata=[0] * 80)
-        self.fields = (
-            "m",
-            "n",
-            "t",
-            "last",
-            "first",
-            "sum_slot",
-            "valid",
-            "ori_tiles",
-            "merge_slot",
-            "stage_slot",
-        )
+        self.state = PipelineRingState(clock=[0], metadata=[0] * 64)
+        self.fields = ("m", "n", "t", "last", "first", "sum_slot", "valid", "ori_tiles")
 
     def push(self, **kwargs):
-        metadata_slot_offset = self.state.clock[0] % 8 * len(self.fields)
+        metadata_slot_offset = self.state.clock[0] % 8 * 8
         for i, field in enumerate(self.fields):
             self.state.metadata[metadata_slot_offset + i] = dtypes.int64(kwargs[field])
 
     def tap(self, lag):
-        metadata_slot_offset = (self.state.clock[0] + 8 - lag) % 8 * len(self.fields)
+        metadata_slot_offset = (self.state.clock[0] + 8 - lag) % 8 * 8
         return SimpleNamespace(
             **{
                 field: self.state.metadata[metadata_slot_offset + i]
@@ -1741,7 +1525,6 @@ class MqsmlaKernel:
         layout_kv="PA_BBND",
         full_heads=True,
         has_ori=True,
-        batch_consistency=False,
     ):
         self.full_heads = full_heads
         self.layout_kv = layout_kv
@@ -1751,7 +1534,6 @@ class MqsmlaKernel:
         self.tile_d = D
         self.has_cmp = has_cmp
         self.has_ori = has_ori
-        self.batch_consistency = batch_consistency
         # Cross-core chains: QK (AIC to AIV, depth 1), P (AIV to AIC, depth 1),
         # and PV (AIC to AIV, depth 1). UB shapes cover one AIV; P covers both halves.
 
@@ -1782,6 +1564,7 @@ class MqsmlaKernel:
         cmp_topk_length: Tensor = None,
         metadata_gm: Tensor = None,
         softmax_scale: dtypes.float32 = 1.0,
+        batch_consistency: dtypes.int32 = 0,
         addr_ws_gm: Tensor = None,
         cu_ori_kv: Tensor = None,
         cu_cmp_kv: Tensor = None,
@@ -1791,6 +1574,7 @@ class MqsmlaKernel:
         # Workspace capacity determines the launch grid and FD slot count.
         self._b_rt = cu_seqlens_q.shape[1] - 1
         self._scale = softmax_scale
+        self._batch_consistency = batch_consistency
         if const_expr(self.has_ori):
             self._ori_page_stride = pa_phys_gm.stride[0]
             self._pa_bs_rt = pa_phys_gm.shape[1]
@@ -1798,13 +1582,6 @@ class MqsmlaKernel:
             self._cmp_page_stride = pa_phys_cmp_gm.stride[0]
             self._pa_cmp_bs_rt = pa_phys_cmp_gm.shape[1]
         self._ws = ws_gm
-        self._blocks = ws_gm.shape[0] // _workspace_bytes_per_core(
-            self.batch_consistency
-        )
-        if const_expr(self.batch_consistency):
-            self._intra_slot = (
-                ws_gm.shape[0] // FD_SLOT_BYTES - self._blocks + self.block_idx
-            )
         self._q = q_gm
         self._sinks = sinks_gm
         if const_expr(sinks_gm is None):
@@ -1943,8 +1720,8 @@ class MqsmlaKernel:
 
         # FA metadata follows the AscendC field layout.
         # A core owns rows [m_start,m_end], excluding m_end when s2_end is zero.
-        # S2 boundaries count base tiles normally and reduction blocks in level 3.
-        # Consecutive cores partition a contiguous (row, S2) interval.
+        # Boundary rows use the recorded S2 tile limits; zero denotes a full boundary.
+        # Consecutive cores partition one contiguous (row,tile) interval.
         # Disabled cores have zero rows and only participate in required barriers.
         fa = self.block_idx * FA_METADATA_SIZE
         bn2_start = _i64(metadata_gm, fa + FA_BN2_START_INDEX)
@@ -2015,9 +1792,10 @@ class MqsmlaKernel:
         # Partition empty physical rows independently of FA/FD ownership so
         # every O/LSE row is initialized, including unscheduled padding tails.
         # Drain the pipeline first: finalize_empty reuses its output buffers.
+        blocks = self._ws.shape[0] // WS_BYTES_PER_CORE
         for m_idx in range(
-            self._query_rows * self.block_idx // self._blocks,
-            self._query_rows * (self.block_idx + 1) // self._blocks,
+            self._query_rows * self.block_idx // blocks,
+            self._query_rows * (self.block_idx + 1) // blocks,
         ):
             if self._n_end_rt(m_idx) == 0:
                 o_tile = self.output_view(m_idx)
@@ -2044,7 +1822,7 @@ class MqsmlaKernel:
 
         # The library packs active FD entries from index zero. Its first
         # enable bit is the uniform gate; metadata remains read-only.
-        fd_base = self._blocks * FA_METADATA_SIZE
+        fd_base = blocks * FA_METADATA_SIZE
         fd_any = _i64(metadata_gm, fd_base + FD_CORE_ENABLE_INDEX)
         if fd_any != 0:
             global_sync_all()
@@ -2129,10 +1907,7 @@ class MqsmlaKernel:
             full_heads=self.full_heads,
             num_heads=self.num_heads(),
             has_sinks=(self._sinks is not None),
-            batch_consistency=self.batch_consistency,
         )
-        if const_expr(self.batch_consistency):
-            self.vector.setup_intra_core_merge()
 
         if const_expr(self._sinks is not None):
             self.vector.load_sinks(self._sinks)
@@ -2207,13 +1982,6 @@ class MqsmlaKernel:
         if const_expr(self._cmp_topk_length is not None):
             return min(self._cmp_idx.shape[1], _i64(self._cmp_topk_length, m_idx))
         return dtypes.int64(self._cmp_idx.shape[1])
-
-    @jit
-    def _kv_lengths(self, m_idx):
-        cmp_length = dtypes.int64(0)
-        if const_expr(self.has_cmp):
-            cmp_length = self._cmp_topk_len(m_idx)
-        return self._ori_valid_w(m_idx), cmp_length
 
     def _ori_tiles_rt(self, m_idx: int):
         w = self._ori_valid_w(m_idx)
@@ -2492,10 +2260,10 @@ class MqsmlaKernel:
                         second = max(addr0, addr1)
                         stride = dtypes.uint64(second - first - row_bytes)
                         # Deterministic level 3 preserves the caller's sparse order.
-                        pair_copy = stride <= _DMA_SOURCE_STRIDE_MAX_BYTES
-                        if const_expr(self.batch_consistency):
-                            pair_copy = False
-                        if pair_copy:
+                        if (
+                            stride <= _DMA_SOURCE_STRIDE_MAX_BYTES
+                            and self._batch_consistency == 0
+                        ):
                             mem_copy(
                                 tile_slice(buf, (2, row_bytes), (pair, 0)),
                                 (
@@ -2560,8 +2328,9 @@ class MqsmlaKernel:
                         else dtypes.int32(0)
                     )
                 # Deterministic level 3 requires sparse-index order, so disable pair sorting.
-                if const_expr(self.batch_consistency):
-                    all_pairs_ok = dtypes.int32(0)
+                all_pairs_ok = (
+                    dtypes.int32(0) if self._batch_consistency != 0 else all_pairs_ok
+                )
                 # Fill all 16 rows before publishing the slot. Reorder KV with inline scales;
                 # QK/PV share that order. Duplicate tail addresses use per-row copies.
                 if all_pairs_ok != 0:
@@ -3641,54 +3410,125 @@ class MqsmlaKernel:
             )
 
     @jit
-    def _softmax_tile(self, job, tick, score, actual_n, first, has_sink):
-        if actual_n == self.tile_n:
-            self.vector.softmax_rest_full(
-                job,
-                tick,
-                self._scale,
-                first,
-                True,
-                score,
-                self.p_out,
-                actual_n,
-                has_sink,
-            )
-        else:
-            self.vector.softmax_rest_full(
-                job,
-                tick,
-                self._scale,
-                first,
-                False,
-                score,
-                self.p_out,
-                actual_n,
-                has_sink,
-            )
-
-    @jit
     def stage_softmax(
-        self, tick, m_seq, n, job, is_first, is_last, score, p_l1_write, actual_n
+        self,
+        tick: int,
+        m_seq: int,
+        n,
+        job: int,
+        is_last: int,
+        score,
+        p_l1_write,
+        actual_n,
     ):
-        if const_expr(not self.batch_consistency):
-            # Prefix replay restores the serial running max before an FD part.
-            if m_seq == 0 and self._s2_start > 0 and n == self._s2_start:
-                self.vector.reset_partial_sum(job)
-            is_first = 1 if n == 0 else 0
-        # The sink enters the first block of the row, once.
-        if is_first == 1:
-            if const_expr(self._sinks is not None and self.batch_consistency):
-                if n == 0:
-                    self._softmax_tile(job, tick, score, actual_n, True, True)
+        # A continuation replays preceding tiles to recover the same running
+        # max used by the unsplit online softmax before rounding P to BF16.
+        # Keep that max, but discard the prefix's normalization contribution.
+        if m_seq == 0 and self._s2_start > 0 and n == self._s2_start:
+            self.vector.reset_partial_sum(job)
+        is_first = 1 if n == 0 else 0
+        if const_expr(self._sinks is None):
+            if actual_n == self.tile_n:
+                if is_first == 1:
+                    self.vector.softmax_rest_full(
+                        job,
+                        tick,
+                        self._scale,
+                        True,
+                        True,
+                        score,
+                        self.p_out,
+                        actual_n,
+                        False,
+                    )
                 else:
-                    self._softmax_tile(job, tick, score, actual_n, True, False)
+                    self.vector.softmax_rest_full(
+                        job,
+                        tick,
+                        self._scale,
+                        False,
+                        True,
+                        score,
+                        self.p_out,
+                        actual_n,
+                        False,
+                    )
             else:
-                self._softmax_tile(
-                    job, tick, score, actual_n, True, self._sinks is not None
-                )
+                if is_first == 1:
+                    self.vector.softmax_rest_full(
+                        job,
+                        tick,
+                        self._scale,
+                        True,
+                        False,
+                        score,
+                        self.p_out,
+                        actual_n,
+                        False,
+                    )
+                else:
+                    self.vector.softmax_rest_full(
+                        job,
+                        tick,
+                        self._scale,
+                        False,
+                        False,
+                        score,
+                        self.p_out,
+                        actual_n,
+                        False,
+                    )
         else:
-            self._softmax_tile(job, tick, score, actual_n, False, False)
+            if actual_n == self.tile_n:
+                if is_first == 1:
+                    self.vector.softmax_rest_full(
+                        job,
+                        tick,
+                        self._scale,
+                        True,
+                        True,
+                        score,
+                        self.p_out,
+                        actual_n,
+                        True,
+                    )
+                else:
+                    self.vector.softmax_rest_full(
+                        job,
+                        tick,
+                        self._scale,
+                        False,
+                        True,
+                        score,
+                        self.p_out,
+                        actual_n,
+                        True,
+                    )
+            else:
+                if is_first == 1:
+                    self.vector.softmax_rest_full(
+                        job,
+                        tick,
+                        self._scale,
+                        True,
+                        False,
+                        score,
+                        self.p_out,
+                        actual_n,
+                        True,
+                    )
+                else:
+                    self.vector.softmax_rest_full(
+                        job,
+                        tick,
+                        self._scale,
+                        False,
+                        False,
+                        score,
+                        self.p_out,
+                        actual_n,
+                        True,
+                    )
         source = self.p_out.view(self.tile_n // 16, (self.tile_vec_m + 1) * 16)[
             None, 0 : self.tile_vec_m * 16
         ]
@@ -3742,22 +3582,10 @@ class MqsmlaKernel:
         self.matmul.store_s(self.qk_ub.next_write())
 
     @jit
-    def cube_pv(
-        self,
-        kv_lower_rows_l1,
-        kv_upper_rows_l1,
-        m_seq,
-        n,
-        is_first,
-        ori_tiles,
-        block_tiles,
-    ):
-        if const_expr(self.batch_consistency):
-            is_first = (
-                1 if _tile_in_reduction_block(n, ori_tiles, block_tiles) == 0 else 0
-            )
-        elif m_seq == 0 and self._s2_start > 0 and n == self._s2_start:
-            # Exclude the replayed prefix from the partial PV accumulator.
+    def cube_pv(self, kv_lower_rows_l1, kv_upper_rows_l1, m_seq: int, n, is_first: int):
+        # Prefix values must not enter this part's O accumulator. Both Cube
+        # and Vector restart PV at the original metadata boundary.
+        if m_seq == 0 and self._s2_start > 0 and n == self._s2_start:
             is_first = 1
         self.matmul.compute_pv_fanout(
             self.p_l1.next_read(),
@@ -3769,36 +3597,11 @@ class MqsmlaKernel:
 
     @jit
     def query_tile_range(self, m_seq, row_count, s2_end):
-        m_idx = self._m_idx(m_seq)
-        if const_expr(self.batch_consistency):
-            ori_length, cmp_length = self._kv_lengths(m_idx)
-            ori_tiles = (ori_length + self.tile_n - 1) // self.tile_n
-            cmp_tiles = (cmp_length + self.tile_n - 1) // self.tile_n
-            block_tiles = _reduction_block_tiles(ori_length, cmp_length)
-            begin = dtypes.int64(0)
-            if m_seq == 0 and self._s2_start > 0:
-                begin = _reduction_tile_boundary(
-                    self._s2_start, ori_tiles, cmp_tiles, block_tiles
-                )
-            end = ori_tiles + cmp_tiles
-            if m_seq == row_count - 1 and s2_end > 0:
-                end = _reduction_tile_boundary(
-                    s2_end, ori_tiles, cmp_tiles, block_tiles
-                )
-            if self._has_seqused_q != 0 and not self._query_valid(m_idx):
-                end = dtypes.int64(0)
-        else:
-            tiles = self._n_end_rt(m_idx)
-            # The ordinary FD path replays earlier tiles before its assigned interval.
-            begin = dtypes.int64(0)
-            end = (s2_end if s2_end > 0 else tiles) if m_seq == row_count - 1 else tiles
+        tiles = self._n_end_rt(self._m_idx(m_seq))
+        # Recover the serial running max before the assigned FD interval.
+        begin = dtypes.int64(0)
+        end = (s2_end if s2_end > 0 else tiles) if m_seq == row_count - 1 else tiles
         return begin, end
-
-    @jit
-    def _query_reduction_shape(self, m_seq):
-        ori_length, cmp_length = self._kv_lengths(self._m_idx(m_seq))
-        ori_tiles = (ori_length + self.tile_n - 1) // self.tile_n
-        return ori_tiles, _reduction_block_tiles(ori_length, cmp_length)
 
     @jit
     def next_query(self, m_seq, row_count, s2_end):
@@ -3854,9 +3657,6 @@ class MqsmlaKernel:
                     row_begin, row_end = self.query_tile_range(row, row_count, s2_end)
                     active_rows += 1 if row_end > row_begin else 0
             for _ in range(active_rows):
-                ori_tiles, block_tiles = dtypes.int64(0), dtypes.int64(1)
-                if const_expr(self.batch_consistency):
-                    ori_tiles, block_tiles = self._query_reduction_shape(m_seq)
                 next_m = self.next_query(m_seq + 1, row_count, s2_end)
                 if next_m < row_count:
                     self.matmul.load_q_wide(self.query_view(next_m), job + 1, False)
@@ -3873,8 +3673,6 @@ class MqsmlaKernel:
                         m_seq,
                         n,
                         1 if n == begin else 0,
-                        ori_tiles,
-                        block_tiles,
                     )
                 previous_kv_lower_rows_l1, previous_kv_upper_rows_l1 = (
                     kv_lower_rows_l1,
@@ -3890,8 +3688,6 @@ class MqsmlaKernel:
                     m_seq,
                     end - 1,
                     1 if end - begin == 1 else 0,
-                    ori_tiles,
-                    block_tiles,
                 )
                 m_seq = next_m
                 job = job + 1
@@ -3922,7 +3718,6 @@ class MqsmlaKernel:
                 softmax.m,
                 softmax.n,
                 softmax.sum_slot,
-                softmax.first,
                 softmax.last,
                 score,
                 p_l1_write,
@@ -3943,26 +3738,10 @@ class MqsmlaKernel:
                         mask, _ = rr.update_mask(1, elem_bits=32)
                         value = rr.vload(results[half * 2], 0)
                         rr.vstore(results[half * 2], 0, value, mask)
-            if const_expr(self.batch_consistency):
-                self.stage_batch_consistent_update(
-                    update.t,
-                    update.m,
-                    update.last,
-                    update.first,
-                    update.sum_slot,
-                    update.merge_slot,
-                    update.stage_slot,
+            for half in range_constexpr(2):
+                self.stage_update(
+                    update.t, update.m, update.last, update.first, update.sum_slot, half
                 )
-            else:
-                for half in range_constexpr(2):
-                    self.stage_update(
-                        update.t,
-                        update.m,
-                        update.last,
-                        update.first,
-                        update.sum_slot,
-                        half,
-                    )
         delay.advance()
         return kv_lower_rows_l1, kv_upper_rows_l1
 
@@ -3970,21 +3749,16 @@ class MqsmlaKernel:
     def pipeline_vector(self, row_count, s2_end):
         delay = SlotMajorDelayLineGroup()
         tick = dtypes.int64(0)
-        sum_job = dtypes.int64(0)
-        next_fd_slot = self._first_fd
+        job = dtypes.int64(0)
         kv_lower_rows_l1, kv_upper_rows_l1 = self.next_kv(True)
         for m_seq in range(row_count):
             begin, end = self.query_tile_range(m_seq, row_count, s2_end)
             m_idx = self._m_idx(m_seq)
-            ori_length, cmp_length = self._kv_lengths(m_idx)
+            ori_length = self._ori_valid_w(m_idx)
             ori_tiles = (ori_length + self.tile_n - 1) // self.tile_n
-            block_tiles = dtypes.int64(1)
-            first_block_end = dtypes.int64(0)
-            if const_expr(self.batch_consistency):
-                block_tiles = _reduction_block_tiles(ori_length, cmp_length)
-                first_block_end = (
-                    min(block_tiles, ori_tiles) if ori_tiles > 0 else block_tiles
-                )
+            cmp_length = dtypes.int64(0)
+            if const_expr(self.has_cmp):
+                cmp_length = self._cmp_topk_len(m_idx)
             for n in range(begin, end):
                 valid = min(self.tile_n, ori_length - n * self.tile_n)
                 if const_expr(self.has_cmp):
@@ -3992,106 +3766,31 @@ class MqsmlaKernel:
                         valid = min(
                             self.tile_n, cmp_length - (n - ori_tiles) * self.tile_n
                         )
-                last = 1 if n == end - 1 else 0
-                first = 1 if n == begin or (m_seq == 0 and n == self._s2_start) else 0
-                merge_slot, stage_slot = dtypes.int64(-1), dtypes.int64(-1)
-                if const_expr(self.batch_consistency):
-                    in_block = _tile_in_reduction_block(n, ori_tiles, block_tiles)
-                    first = 1 if in_block == 0 else 0
-                    last = (
-                        1
-                        if in_block == block_tiles - 1
-                        or n + 1 == ori_tiles
-                        or n + 1 == end
-                        else 0
-                    )
-                    if last == 1:
-                        if begin > 0 or (
-                            n + 1 == end and m_seq == self._last_split_row
-                        ):
-                            # Continuations publish each block. The first core
-                            # publishes its folded prefix in one slot.
-                            stage_slot = next_fd_slot
-                            next_fd_slot += 1
-                        elif n + 1 < end:
-                            stage_slot = self._intra_slot
-                        if begin == 0 and n >= first_block_end:
-                            merge_slot = self._intra_slot
                 delay.push(
                     m=m_seq,
                     n=n,
                     t=tick,
-                    last=last,
-                    first=first,
-                    sum_slot=sum_job % 2,
+                    last=1 if n == end - 1 else 0,
+                    first=1
+                    if n == begin or (m_seq == 0 and n == self._s2_start)
+                    else 0,
+                    sum_slot=job % 2,
                     valid=valid,
                     ori_tiles=ori_tiles,
-                    merge_slot=merge_slot,
-                    stage_slot=stage_slot,
                 )
                 kv_lower_rows_l1, kv_upper_rows_l1 = self.run_vector_pipeline_step(
                     delay, tick, False, kv_lower_rows_l1, kv_upper_rows_l1
                 )
                 tick = tick + 1
-                # Stage 1 can start the next block one tick before stage 2
-                # consumes these finalized statistics.
-                sum_job += last
+            job = job + (1 if end > begin else 0)
         for _ in range(4):
             delay.push(
-                m=0,
-                n=-1,
-                t=tick,
-                last=0,
-                first=0,
-                sum_slot=0,
-                valid=0,
-                ori_tiles=0,
-                merge_slot=-1,
-                stage_slot=-1,
+                m=0, n=-1, t=tick, last=0, first=0, sum_slot=0, valid=0, ori_tiles=0
             )
             kv_lower_rows_l1, kv_upper_rows_l1 = self.run_vector_pipeline_step(
                 delay, tick, True, kv_lower_rows_l1, kv_upper_rows_l1
             )
             tick = tick + 1
-
-    @jit
-    def stage_batch_consistent_update(
-        self, tick, m_seq, is_last, is_first, sum_idx, merge_slot, stage_slot
-    ):
-        exp_idx = tick % 2
-        if is_last == 1:
-            for half in range_constexpr(2):
-                if is_first == 1:
-                    self.vector.update_o(half, True, True, exp_idx, sum_idx)
-                else:
-                    self.vector.update_o(half, False, True, exp_idx, sum_idx)
-            if merge_slot >= 0 or stage_slot >= 0:
-                fd_o, fd_ms = self._fd_workspace_views()
-                if merge_slot >= 0:
-                    self.vector.merge_intra_core(fd_o, fd_ms, merge_slot, sum_idx)
-                if stage_slot >= 0:
-                    self.vector.stage_partial(fd_o, fd_ms, stage_slot, sum_idx)
-            if stage_slot < 0:
-                for half in range_constexpr(2):
-                    self.vector.update_o(half, True, False, exp_idx, sum_idx, True)
-                    self._finalize_o(self._m_idx(m_seq), half, sum_idx)
-        elif is_first == 0:
-            for half in range_constexpr(2):
-                self.vector.update_o(half, False, False, exp_idx, sum_idx)
-
-    @jit
-    def _finalize_o(self, m_idx, half, sum_idx):
-        lse_base = None
-        if const_expr(self._lse is not None):
-            if const_expr(self.full_heads):
-                lse_base = m_idx * 2 + self.subblock_idx
-            else:
-                lse_base = m_idx * self.num_heads() + self.subblock_idx * (
-                    (self.num_heads() + 1) // 2
-                )
-        self.vector.finalize_o(
-            self.output_view(m_idx), half, sum_idx, self._lse, lse_base
-        )
 
     @jit
     def stage_update(
@@ -4102,6 +3801,18 @@ class MqsmlaKernel:
         exp_idx = tick % 2
         sum_idx = sum_slot
 
+        m_idx = self._m_idx(m_seq)
+        o_row_tile = m_idx
+        lse_tile_base = (
+            (o_row_tile * (self.tile_cube_m // self.tile_vec_m) + self.subblock_idx)
+            if const_expr(self._lse is not None)
+            else None
+        )
+        if const_expr(self._lse is not None and not self.full_heads):
+            lse_tile_base = m_idx * self.num_heads() + self.subblock_idx * (
+                (self.num_heads() + 1) // 2
+            )
+        # LSE coordinates count 32-element tiles: flat offset m_idx*64 + aiv_id*32.
         if is_last == 1:
             split_count = (
                 dtypes.int64(1) if m_seq == self._first_split_row else dtypes.int64(0)
@@ -4133,7 +3844,10 @@ class MqsmlaKernel:
                     self.vector.update_o(half, True, True, exp_idx, sum_idx, True)
                 else:
                     self.vector.update_o(half, False, True, exp_idx, sum_idx, True)
-                self._finalize_o(self._m_idx(m_seq), half, sum_idx)
+                o_tile_gm = self.output_view(o_row_tile)
+                self.vector.finalize_o(
+                    o_tile_gm, half, sum_idx, lse_gm=self._lse, lse_base=lse_tile_base
+                )
         else:
             if is_first == 1:
                 pass
@@ -4143,7 +3857,8 @@ class MqsmlaKernel:
     @jit
     def _fd_workspace_views(self):
         # FD views are needed only by split-row staging and final reduction.
-        slots = self._ws.shape[0] // FD_SLOT_BYTES
+        blocks = self._ws.shape[0] // WS_BYTES_PER_CORE
+        slots = blocks * FD_SLOTS_PER_CORE
         fd_o0 = dtypes.int64(0)
         ws_f32 = self._ws.view(dtypes.float32)
         fd_o = ws_f32[fd_o0 : fd_o0 + slots * FD_O_ELEMS,].view(slots * N1, D)
@@ -4153,7 +3868,10 @@ class MqsmlaKernel:
 
 
 def _batch_consistency_enabled():
-    """Use the level-3 metadata format and batch-consistent reduction."""
+    """Enable batch consistency at torch_npu deterministic level 3.
+
+    This selects per-row sparse KV copies instead of paired-row DMA.
+    """
     try:
         import torch_npu
 
@@ -4552,14 +4270,14 @@ def _validate_lengths(x, *, name, query_shape):
         )
 
 
-def construct_workspace(metadata, addr_bytes=0, batch_consistency=False):
+def construct_workspace(metadata, addr_bytes=0):
     # Query the same device core count as metadata; workspace capacity determines the launch grid.
     blocks = _get_cube_core_num(metadata.device)
     if not 0 < blocks <= AIC_CORE_MAX_NUM:
         raise ValueError(
             f"Invalid input: core count must be in 1..{AIC_CORE_MAX_NUM}, got {blocks}"
         )
-    ws_bytes = blocks * _workspace_bytes_per_core(batch_consistency)
+    ws_bytes = blocks * WS_BYTES_PER_CORE
     # Allocation only: avoid a zeros device op during ACLGraph capture.
     # FD slots are fully written by their staging core before publication.
     # Append the prepass row-index table to the same device allocation.
@@ -4585,6 +4303,7 @@ def _run_mqsmla(
     cmp_len_gm: Tensor = None,
     lse_gm: Tensor = None,
     softmax_scale: dtypes.float32 = 1.0,
+    batch_consistency: dtypes.int32 = 0,
     addr_ws_gm: Tensor = None,
     cu_ori_kv: Tensor = None,
     cu_cmp_kv: Tensor = None,
@@ -4592,7 +4311,6 @@ def _run_mqsmla(
     has_seqused_q: dtypes.int32 = 0,
     layout_kv: Constexpr[str] = "PA_BBND",
     head_bucket: Constexpr[int] = 64,
-    batch_consistency: Constexpr[bool] = False,
 ):
     """Adapt dynamic tensor views and launch the device kernel from a JIT entry."""
     # Adapt DSL views during tracing without torch data conversions.
@@ -4639,9 +4357,9 @@ def _run_mqsmla(
         layout_kv=layout_kv,
         full_heads=(head_bucket == 64),
         has_ori=(ori_kv_gm is not None),
-        batch_consistency=batch_consistency,
     )
-    blocks = workspace_gm.shape[0] // _workspace_bytes_per_core(batch_consistency)
+    # Each core has two FD staging slots; workspace capacity determines the dynamic launch grid.
+    blocks = workspace_gm.shape[0] // WS_BYTES_PER_CORE
     op[blocks](
         out_flat,
         q_flat,
@@ -4659,6 +4377,7 @@ def _run_mqsmla(
         cmp_len_flat,
         metadata_gm,
         softmax_scale,
+        batch_consistency,
         addr_ws_gm,
         cu_ori_kv,
         cu_cmp_kv,
@@ -4786,7 +4505,6 @@ def _get_compiled_kernel(
     lse=None,
     layout_kv="PA_BBND",
     num_heads=64,
-    batch_consistency=False,
 ):
     """Cache dynamic executables by optional inputs and address representation."""
     if ori_kv is None:
@@ -4797,7 +4515,6 @@ def _get_compiled_kernel(
             layout_kv,
             head_bucket=_head_bucket(num_heads),
             has_ori=False,
-            batch_consistency=batch_consistency,
         )
     addr_mode = _select_addr_mode(
         ori_kv,
@@ -4824,7 +4541,6 @@ def _get_compiled_kernel(
             layout_kv,
         ),
         _head_bucket(num_heads),
-        batch_consistency=batch_consistency,
     )
 
 
@@ -4843,7 +4559,6 @@ def _get_compiled_variant(
     pa_fast=False,
     head_bucket=64,
     has_ori=True,
-    batch_consistency=False,
 ):
     """Share compilation, caching and address-mode lifetime with AOT export."""
     if addr_mode not in (
@@ -4877,7 +4592,6 @@ def _get_compiled_variant(
         pa_fast,
         head_bucket,
         has_ori,
-        batch_consistency,
     )
     with _COMPILE_LOCK:
         global _ADDR_VEC_OVERRIDE, _PA_FAST_OVERRIDE
@@ -4897,7 +4611,6 @@ def _compile_mqsmla(
     pa_fast=False,
     head_bucket=64,
     has_ori=True,
-    batch_consistency=False,
 ):
     """Declare the dynamic signature; the caller holds the compilation lock."""
     rows = Dim("T1", min=1)
@@ -4945,9 +4658,8 @@ def _compile_mqsmla(
     ori_stride = Dim("ORI_STRIDE", min=1)
     cmp_stride = Dim("CMP_STRIDE", min=1)
     # Divisibility lets the kernel recover its runtime launch grid.
-    ws_bytes_per_core = _workspace_bytes_per_core(batch_consistency)
     workspace_bytes = Dim(
-        "WORKSPACE_BYTES", min=ws_bytes_per_core, multiple_of=ws_bytes_per_core
+        "WORKSPACE_BYTES", min=WS_BYTES_PER_CORE, multiple_of=WS_BYTES_PER_CORE
     )
     i32 = dtypes.int32
     # Argument order matches _run_mqsmla, including absent optional tensors.
@@ -5002,6 +4714,7 @@ def _compile_mqsmla(
         TensorSpec((rows, N2), i32) if has_cmp else None,
         TensorSpec((N2, rows, heads), dtypes.float32) if has_lse else None,
         dtypes.float32,
+        i32,
         # The AOT signature must distinguish the local and pipelined prepasses.
         TensorSpec((Dim(f"ADDR_WS_BYTES_{addr_mode.upper()}", min=1),), dtypes.uint8)
         if addr_mode != "off"
@@ -5016,7 +4729,6 @@ def _compile_mqsmla(
         i32,
         layout_kv,
         head_bucket,
-        batch_consistency,
     )
     return cannbotdsl.compile(_run_mqsmla, *specs)
 
@@ -5171,9 +4883,8 @@ def _mixed_quant_sparse_flash_mla_out(
         if addr_mode in ("local", "pipe_rows", "v0", "v0_wide"):
             rows += _get_cube_core_num(q.device)
         addr_bytes = rows * columns * (8 if addr_mode == "v0_wide" else 4)
-    # The metadata producer and attention launch must use the same level.
-    batch_consistency = _batch_consistency_enabled()
-    workspace_full = construct_workspace(metadata, addr_bytes, batch_consistency)
+    # Allocate FD staging and the address table together.
+    workspace_full = construct_workspace(metadata, addr_bytes)
     if addr_bytes:
         workspace = workspace_full[:-addr_bytes]
         addr_ws = workspace_full[-addr_bytes:]
@@ -5206,13 +4917,14 @@ def _mixed_quant_sparse_flash_mla_out(
         lse if return_softmax_lse else None,
         kernel_layout_kv,
         n1,
-        batch_consistency,
     )
     # AOT fixes absent Tensor parameters at compile time and removes them from
     # the runtime signature. Remaining Tensor arguments keep their order.
+    batch_consistency = 1 if _batch_consistency_enabled() else 0
     compiled(
         *(tensor for tensor in tensors if tensor is not None),
         scale,
+        batch_consistency,
         *([addr_ws] if addr_ws is not None else []),
         *(
             (
@@ -5271,7 +4983,6 @@ def mixed_quant_sparse_flash_mla(
     metadata with has_ori_kv and has_cmp_kv matching the supplied pools.
     Non-default masks and non-sparse modes are rejected, not silently ignored.
     Explicit sparse indices determine KV selection, so cmp_ratio is ignored.
-    Batch consistency requires deterministic level 3 for both metadata and attention.
     """
     _validate_api_modes(
         quant_mode,
@@ -5377,5 +5088,4 @@ def _variant_calls():
 def export_mqsmla():
     """Compile all supported configurations for AOT publication."""
     for args, kwargs in _variant_calls():
-        for batch_consistency in (False, True):
-            _get_compiled_variant(*args, **kwargs, batch_consistency=batch_consistency)
+        _get_compiled_variant(*args, **kwargs)

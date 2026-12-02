@@ -3042,7 +3042,15 @@ def _qm4_gather(
     return _qm4_decode_rows(packed, side == "cmp", promote=promote)
 
 
-def _qm4_attention_partial(query, sides, sink, scale):
+def _qm4_attention_row(query, sides, sink, scale, return_softmax_lse, *, promote=False):
+    if promote:
+        values = torch.cat(sides).float()
+        scores = _qk_fp32(query.float(), values) * scale
+        logits = torch.cat((scores, sink[:, None]), dim=-1)
+        weights = torch.softmax(logits, dim=-1)[:, : values.shape[0]]
+        lse = torch.logsumexp(logits, dim=-1) if return_softmax_lse else None
+        return weights @ values, lse
+
     # Match pytest's independent 128-token ORI/CMP tails and BF16 PV weights.
     row_max = sink.clone()
     row_sum = torch.ones_like(sink)
@@ -3059,63 +3067,7 @@ def _qm4_attention_partial(query, sides, sink, scale):
                 accumulator * correction[:, None] + weights.bfloat16().float() @ tile
             )
             row_max = new_max
-    return row_max, row_sum, accumulator / row_sum[:, None]
-
-
-def _qm4_batch_consistent_output(query, sides, sink, scale):
-    # Each pool starts on a reduction-block boundary. Only the first block
-    # includes the sink, and each block rounds its own PV weights to BF16.
-    tokens = sum(map(len, sides))
-    block_width = max(128, math.ceil(tokens / (32 * 128)) * 128)
-    no_sink = torch.full_like(sink, -math.inf)
-    state = None
-    for values in sides:
-        for start in range(0, len(values), block_width):
-            keys = values[start : start + block_width]
-            current = _qm4_attention_partial(
-                query, (keys,), sink if state is None else no_sink, scale
-            )
-            if state is None:
-                state = current
-                continue
-            left_max, left_sum, left_output = state
-            right_max, right_sum, right_output = current
-            maximum = torch.maximum(left_max, right_max)
-            left_mass = left_sum * torch.exp(left_max - maximum)
-            right_mass = right_sum * torch.exp(right_max - maximum)
-            total = left_mass + right_mass
-            output = torch.addcmul(
-                left_output * (left_mass / total)[:, None],
-                right_output,
-                (right_mass / total)[:, None],
-            )
-            state = (maximum + torch.log(total), torch.ones_like(total), output)
-    return state[2] if state is not None else torch.zeros_like(query)
-
-
-def _qm4_attention_row(
-    query,
-    sides,
-    sink,
-    scale,
-    return_softmax_lse,
-    batch_consistency=False,
-    *,
-    promote=False,
-):
-    if promote:
-        values = torch.cat(sides).float()
-        scores = _qk_fp32(query.float(), values) * scale
-        logits = torch.cat((scores, sink[:, None]), dim=-1)
-        weights = torch.softmax(logits, dim=-1)[:, : values.shape[0]]
-        lse = torch.logsumexp(logits, dim=-1) if return_softmax_lse else None
-        return weights @ values, lse
-
-    if batch_consistency:
-        output = _qm4_batch_consistent_output(query, sides, sink, scale)
-    else:
-        _, _, output = _qm4_attention_partial(query, sides, sink, scale)
-    output = output.bfloat16()
+    output = (accumulator / row_sum[:, None]).bfloat16()
     if not return_softmax_lse:
         return output, None
     logits = query.double() @ torch.cat(sides).double().T * scale
@@ -3132,7 +3084,6 @@ def _qm4_golden(
     layout_q="BSND",
     layout_kv="BSND",
     logical_kv=None,
-    batch_consistency=False,
     promote=False,
     **kwargs,
 ):
@@ -3213,13 +3164,7 @@ def _qm4_golden(
                 for side in ("ori", "cmp")
             ]
             output[row], row_lse = _qm4_attention_row(
-                query[row],
-                sides,
-                sink,
-                scale,
-                return_softmax_lse,
-                batch_consistency=batch_consistency,
-                promote=promote,
+                query[row], sides, sink, scale, return_softmax_lse, promote=promote
             )
             if lse is not None:
                 lse[row] = row_lse
