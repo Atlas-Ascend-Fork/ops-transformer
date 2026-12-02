@@ -897,17 +897,17 @@ def _copy_padded_normalized_k(dst, src):
 class StageOneVector:
     """Vector 侧标量、mask、搬运和状态更新封装。"""
 
-    def __init__(self, *, scale_value, subblock_idx):
+    def __init__(self, *, scale_value, subblock_idx, gate_dtype, beta_dtype):
         self.scale_value = scale_value
         self.subblock_idx = subblock_idx
         self.ub_q = [Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((CHUNK_SIZE, D_HALF))) for _ in range(2)]
         self.ub_k = [Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((CHUNK_SIZE, D_HALF))) for _ in range(2)]
         self.ub_qk_exchange = Buffer(MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE, D_HALF)))
-        self.ub_g_raw = RingBuffer(MemLoc.UB, dtypes.bfloat16, make_layout((CHUNK_SIZE, D_HALF)), depth=1).next_write()
+        self.ub_g_raw = RingBuffer(MemLoc.UB, gate_dtype, make_layout((CHUNK_SIZE, D_HALF)), depth=1).next_write()
         self.ub_gate_activated = Buffer(MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE, D_HALF)))
         self.ub_dt_bias = RingBuffer(MemLoc.UB, dtypes.float32, make_layout((D_HALF,)), depth=1).next_write()
         self.ub_alpha = RingBuffer(MemLoc.UB, dtypes.float32, make_layout((1,)), depth=1).next_write()
-        self.ub_beta_raw = RingBuffer(MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE, 1)), depth=1).next_write()
+        self.ub_beta_raw = RingBuffer(MemLoc.UB, beta_dtype, make_layout((CHUNK_SIZE, 1)), depth=1).next_write()
         self.ub_beta = Buffer(MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE, 1)))
         self.ub_v_raw = RingBuffer(MemLoc.UB, dtypes.bfloat16, make_layout((CHUNK_SIZE, D_HALF)), depth=1).next_write()
         self.ub_gamma_c = RingBuffer(MemLoc.UB, dtypes.float32, make_layout((1, D_HALF)), depth=1).next_write()
@@ -1262,8 +1262,11 @@ class StageOneVector:
                 prefix = vdups(0.0, dtypes.float32, mask=lane_mask)
                 for row in dsl_range(0, rows_to_activate, 1, unroll=4):
                     offset = row * D_HALF
-                    unpacked_g = vload_unpack(g_slot, offset, unpack_mode=UnpackMode.B16_TO_B32)
-                    gate = vcast(unpacked_g, dtypes.float32, mask=lane_mask)
+                    if const_expr(g_slot.dtype == dtypes.float32):
+                        gate = vcast(vcast(vload(g_slot, offset), dtypes.bfloat16, mask=lane_mask), dtypes.float32, mask=lane_mask)
+                    else:
+                        unpacked_g = vload_unpack(g_slot, offset, unpack_mode=UnpackMode.B16_TO_B32)
+                        gate = vcast(unpacked_g, dtypes.float32, mask=lane_mask)
                     prefix = vadd(prefix, gate, mask=lane_mask)
                     vstore(gate_cumsum_snapshot, offset, prefix, lane_mask)
                 for row in dsl_range(rows_to_activate, CHUNK_SIZE, 1, unroll=4):
@@ -1596,8 +1599,11 @@ class StageOneVector:
                 dt_bias = vload(self.ub_dt_bias, 0)
             for row in dsl_range(0, rows_to_activate, 1, unroll=4):
                 offset = row * D_HALF
-                unpacked_g = vload_unpack(g_slot, offset, unpack_mode=UnpackMode.B16_TO_B32)
-                raw_g = vcast(unpacked_g, dtypes.float32, mask=lane_mask)
+                if const_expr(g_slot.dtype == dtypes.float32):
+                    raw_g = vcast(vcast(vload(g_slot, offset), dtypes.bfloat16, mask=lane_mask), dtypes.float32, mask=lane_mask)
+                else:
+                    unpacked_g = vload_unpack(g_slot, offset, unpack_mode=UnpackMode.B16_TO_B32)
+                    raw_g = vcast(unpacked_g, dtypes.float32, mask=lane_mask)
                 biased_g = vadd(raw_g, dt_bias, mask=lane_mask)
                 gate_logit = vmul(neg_exp_a, biased_g, mask=lane_mask)
                 exp_gate_logit = vexp(gate_logit, mask=lane_mask)
@@ -1621,8 +1627,11 @@ class StageOneVector:
                 dt_bias = vload(self.ub_dt_bias, 0)
             for row in dsl_range(0, rows_to_activate, 1, unroll=4):
                 offset = row * D_HALF
-                unpacked_g = vload_unpack(g_slot, offset, unpack_mode=UnpackMode.B16_TO_B32)
-                raw_g = vcast(unpacked_g, dtypes.float32, mask=lane_mask)
+                if const_expr(g_slot.dtype == dtypes.float32):
+                    raw_g = vcast(vcast(vload(g_slot, offset), dtypes.bfloat16, mask=lane_mask), dtypes.float32, mask=lane_mask)
+                else:
+                    unpacked_g = vload_unpack(g_slot, offset, unpack_mode=UnpackMode.B16_TO_B32)
+                    raw_g = vcast(unpacked_g, dtypes.float32, mask=lane_mask)
                 biased_g = vadd(raw_g, dt_bias, mask=lane_mask)
                 abs_x = vabs(biased_g, mask=lane_mask)
                 neg_abs_x = vmuls(abs_x, -1.0, mask=lane_mask)
@@ -1643,7 +1652,10 @@ class StageOneVector:
         with vf(mode="simd"):
             lane_mask, _ = update_mask(VL, elem_bits=32)
             one = vdups(1.0, dtypes.float32, mask=lane_mask)
-            raw_beta = vload(beta_slot, 0)
+            if const_expr(beta_slot.dtype == dtypes.float32):
+                raw_beta = vload(beta_slot, 0)
+            else:
+                raw_beta = vcast(vload_unpack(beta_slot, 0, unpack_mode=UnpackMode.B16_TO_B32), dtypes.float32, mask=lane_mask)
             beta = raw_beta
             if const_expr(use_sigmoid):
                 neg_beta = vmuls(raw_beta, -1.0, mask=lane_mask)
@@ -1764,9 +1776,6 @@ class StageOneVector:
             )
         self._write_per_d_full_d_handoff(left_l1_operand, self.ub_safe_left_k)
         self._write_per_d_full_d_handoff(left_l1_operand, self.ub_safe_left_q)
-
-
-
 
 
     @jit
@@ -1899,7 +1908,7 @@ def _run_stage1_body(
     heads_per_key_head = value_head_count // key_head_count
     if block_idx < active_core_num:
         stage1_matmul = StageOneMatmul()
-        vector = StageOneVector(scale_value=scale_value, subblock_idx=subblock_idx)
+        vector = StageOneVector(scale_value=scale_value, subblock_idx=subblock_idx, gate_dtype=gm_g.dtype, beta_dtype=gm_beta_brc.dtype)
         task_indices = Array(dtypes.int64, 2)
         task_valid_row_counts = Array(dtypes.int64, 2)
         identity = stage1_matmul.prepare_packed64_identity_l1(gm_identity16)
@@ -2455,9 +2464,10 @@ class StageTwoVector:
         slot = gamma_ub.next_write()
         mem_copy(slot, gamma_col)
 
-    def store_h(self, gm_h_rows):
+    def store_public_h(self, gm_h_rows):
+        # 复用矩阵计算使用的 BF16 状态快照，避免额外的全局内存回读和类型转换。
         mem_copy(
-            gm_h_rows, self.ub_state_fp32.flatten()[0:self.dv_base * self.half_dk,].reshape((self.dv_base, self.half_dk)),
+            gm_h_rows, self.state_nd,
             options=copy_options(l2_cache_ctl=_SAVED_OUTPUT_L2_CACHE_CTL),
         )
 
@@ -2614,6 +2624,7 @@ def _run_stage2_body(
     gm_u,
     gm_v_new,
     gm_h,
+    gm_h_public,
     gm_O,
     gm_state_in,
     gm_state_out,
@@ -2638,6 +2649,7 @@ def _run_stage2_body(
     has_initial_state,
     save_final_state,
     save_v_new,
+    save_public_state,
 ):
     block_idx = get_block_idx()
     subblock_idx = get_subblock_id()
@@ -2711,10 +2723,6 @@ def _run_stage2_body(
                     gm_v_new[0, seq_idx, None, None], (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (k, 0),
                 )
                 v_new_chunk = tile_slice(v_new_chunk_full, (CHUNK_SIZE, dv_base), (0, dv_idx))
-                h_state = gm_h[
-                    state_batch_idx, seq_idx, state_chunk_base + k, None, None
-                ]
-                h_rows = tile_slice(h_state, (dv_base, half_dk), (dv_idx, subblock_idx))
                 s2_matmul.load_state(state_l1)
                 s2_matmul.compute_w_state(w_l1)
                 s2_matmul.compute_q_state(q_l1)
@@ -2744,8 +2752,12 @@ def _run_stage2_body(
                 s2_matmul.update_state(u_slot, valid_rows)
                 s2_matmul.store_state_delta(tmp_delta)
                 s2_matmul.accumulate_mqk_u(u_slot, valid_rows)
-                if group_start == 0 or chunk_id > 0:
-                    s2_vector.store_h(h_rows)
+                if save_public_state != 0:
+                    h_state = gm_h_public[
+                        state_batch_idx, seq_idx, state_chunk_base + k, None, None
+                    ]
+                    h_rows = tile_slice(h_state, (dv_base, half_dk), (dv_idx, subblock_idx))
+                    s2_vector.store_public_h(h_rows)
                 if chunk_id + 1 < group_count:
                     next_linear = linear + 1
                     next_k_restored_chunk = tile_slice(
@@ -2857,6 +2869,7 @@ def _run_stage2_round(
     gm_u,
     gm_v_new,
     gm_h,
+    gm_h_public,
     gm_o,
     gm_state_in,
     gm_state_out,
@@ -2882,6 +2895,7 @@ def _run_stage2_round(
     has_initial_state,
     save_final_state,
     save_v_new,
+    save_public_state,
 ):
     for active_batch_idx in range(0, active_batch_num):
         prefix_start = gm_metadata[stage2_task_prefix_base + active_batch_idx]
@@ -2918,12 +2932,12 @@ def _run_stage2_round(
         v_new = gm_v_new[storage_batch, None, token_start:token_stop, None]
         workspace_slot_start = gm_metadata[stage1_task_prefix_base + active_batch_idx]
         _run_stage2_body(
-            kg, gm_gamma, gm_q_decayed, saved_w, u, v_new, gm_h, o, gm_state_in, gm_state_out, mqk,
+            kg, gm_gamma, gm_q_decayed, saved_w, u, v_new, gm_h, gm_h_public, o, gm_state_in, gm_state_out, mqk,
             workspace_task_base=workspace_slot_start, dv_base=dv_base, head_base=0, head_count=value_heads,
             chunks_total=chunks_total, seq_len=seq_len, group_start=group_start, group_count=chunk_num_per_group,
             eff_group=chunk_num_per_group, logical_core_num=logical_core_num, item_start=item_start, item_end=item_end,
             resources=resources, state_batch=logical_batch,
-            has_initial_state=has_initial_state, save_final_state=save_final_state, save_v_new=save_v_new,
+            has_initial_state=has_initial_state, save_final_state=save_final_state, save_v_new=save_v_new, save_public_state=save_public_state,
             state_batch_idx=0 if state_is_compact != 0 else logical_batch,
             state_chunk_base=chunk_storage_base if state_is_compact != 0 else 0,
         )
@@ -2938,6 +2952,7 @@ def _run_stage2_dynamic(
     gm_u,
     gm_v_new,
     gm_h,
+    gm_h_public,
     gm_o,
     gm_state_in,
     gm_state_out,
@@ -2962,11 +2977,12 @@ def _run_stage2_dynamic(
     has_initial_state,
     save_final_state,
     save_v_new,
+    save_public_state,
 ):
     resources = _StageTwoResources()
     if dv_splits_num == 1:
         _run_stage2_round(
-            gm_kg, gm_gamma, gm_q_decayed, gm_saved_w, gm_u, gm_v_new, gm_h, gm_o, gm_state_in, gm_state_out, gm_mqk,
+            gm_kg, gm_gamma, gm_q_decayed, gm_saved_w, gm_u, gm_v_new, gm_h, gm_h_public, gm_o, gm_state_in, gm_state_out, gm_mqk,
             gm_metadata, dv_base=128, value_heads=value_heads, active_batch_num=active_batch_num,
             batch_idx_base=batch_idx_base, storage_batch_idx_base=storage_batch_idx_base,
             token_start_base=token_start_base, valid_seq_len_base=valid_seq_len_base, chunk_start_base=chunk_start_base,
@@ -2974,11 +2990,11 @@ def _run_stage2_dynamic(
             stage2_task_prefix_base=stage2_task_prefix_base, stage2_core_start=stage2_core_start,
             stage2_core_end=stage2_core_end, logical_core_num=logical_core_num, resources=resources,
             state_is_compact=state_is_compact, has_initial_state=has_initial_state, save_final_state=save_final_state,
-            save_v_new=save_v_new,
+            save_v_new=save_v_new, save_public_state=save_public_state,
         )
     elif dv_splits_num == 2:
         _run_stage2_round(
-            gm_kg, gm_gamma, gm_q_decayed, gm_saved_w, gm_u, gm_v_new, gm_h, gm_o, gm_state_in, gm_state_out, gm_mqk,
+            gm_kg, gm_gamma, gm_q_decayed, gm_saved_w, gm_u, gm_v_new, gm_h, gm_h_public, gm_o, gm_state_in, gm_state_out, gm_mqk,
             gm_metadata, dv_base=64, value_heads=value_heads, active_batch_num=active_batch_num,
             batch_idx_base=batch_idx_base, storage_batch_idx_base=storage_batch_idx_base,
             token_start_base=token_start_base, valid_seq_len_base=valid_seq_len_base, chunk_start_base=chunk_start_base,
@@ -2986,11 +3002,11 @@ def _run_stage2_dynamic(
             stage2_task_prefix_base=stage2_task_prefix_base, stage2_core_start=stage2_core_start,
             stage2_core_end=stage2_core_end, logical_core_num=logical_core_num, resources=resources,
             state_is_compact=state_is_compact, has_initial_state=has_initial_state, save_final_state=save_final_state,
-            save_v_new=save_v_new,
+            save_v_new=save_v_new, save_public_state=save_public_state,
         )
     elif dv_splits_num == 4:
         _run_stage2_round(
-            gm_kg, gm_gamma, gm_q_decayed, gm_saved_w, gm_u, gm_v_new, gm_h, gm_o, gm_state_in, gm_state_out, gm_mqk,
+            gm_kg, gm_gamma, gm_q_decayed, gm_saved_w, gm_u, gm_v_new, gm_h, gm_h_public, gm_o, gm_state_in, gm_state_out, gm_mqk,
             gm_metadata, dv_base=32, value_heads=value_heads, active_batch_num=active_batch_num,
             batch_idx_base=batch_idx_base, storage_batch_idx_base=storage_batch_idx_base,
             token_start_base=token_start_base, valid_seq_len_base=valid_seq_len_base, chunk_start_base=chunk_start_base,
@@ -2998,11 +3014,11 @@ def _run_stage2_dynamic(
             stage2_task_prefix_base=stage2_task_prefix_base, stage2_core_start=stage2_core_start,
             stage2_core_end=stage2_core_end, logical_core_num=logical_core_num, resources=resources,
             state_is_compact=state_is_compact, has_initial_state=has_initial_state, save_final_state=save_final_state,
-            save_v_new=save_v_new,
+            save_v_new=save_v_new, save_public_state=save_public_state,
         )
     else:
         _run_stage2_round(
-            gm_kg, gm_gamma, gm_q_decayed, gm_saved_w, gm_u, gm_v_new, gm_h, gm_o, gm_state_in, gm_state_out, gm_mqk,
+            gm_kg, gm_gamma, gm_q_decayed, gm_saved_w, gm_u, gm_v_new, gm_h, gm_h_public, gm_o, gm_state_in, gm_state_out, gm_mqk,
             gm_metadata, dv_base=16, value_heads=value_heads, active_batch_num=active_batch_num,
             batch_idx_base=batch_idx_base, storage_batch_idx_base=storage_batch_idx_base,
             token_start_base=token_start_base, valid_seq_len_base=valid_seq_len_base, chunk_start_base=chunk_start_base,
@@ -3010,7 +3026,7 @@ def _run_stage2_dynamic(
             stage2_task_prefix_base=stage2_task_prefix_base, stage2_core_start=stage2_core_start,
             stage2_core_end=stage2_core_end, logical_core_num=logical_core_num, resources=resources,
             state_is_compact=state_is_compact, has_initial_state=has_initial_state, save_final_state=save_final_state,
-            save_v_new=save_v_new,
+            save_v_new=save_v_new, save_public_state=save_public_state,
         )
 
 
@@ -3033,6 +3049,7 @@ def run_staged_flash_kda_fwd(
     gm_g_cumsum: Tensor,
     gm_v_new: Tensor,
     gm_h: Tensor,
+    gm_h_public: Tensor,
     gm_O: Tensor,
     gm_state_in: Tensor,
     gm_state_out: Tensor,
@@ -3144,7 +3161,7 @@ def run_staged_flash_kda_fwd(
             stage2_core_end = gm_metadata[stage2_core_range_word + 1]
             round_dv_splits_num = gm_metadata[dv_splits_num_base]
             _run_stage2_dynamic(
-                gm_kg, gm_gamma, gm_q_decayed, gm_saved_w, gm_u, gm_v_new, gm_h, gm_O, gm_state_in, gm_state_out,
+                gm_kg, gm_gamma, gm_q_decayed, gm_saved_w, gm_u, gm_v_new, gm_h, gm_h_public, gm_O, gm_state_in, gm_state_out,
                 gm_Aqk, gm_metadata, dv_splits_num=round_dv_splits_num, value_heads=gm_V.shape[1],
                 active_batch_num=active_batch_num, batch_idx_base=batch_idx_base,
                 storage_batch_idx_base=storage_batch_idx_base, token_start_base=token_start_base,
@@ -3152,7 +3169,7 @@ def run_staged_flash_kda_fwd(
                 stage1_task_prefix_base=stage1_task_prefix_base, stage2_task_prefix_base=stage2_task_prefix_base,
                 stage2_core_start=stage2_core_start, stage2_core_end=stage2_core_end, logical_core_num=block_num,
                 state_is_compact=state_is_compact, has_initial_state=has_initial_state, save_final_state=save_final_state,
-                save_v_new=save_qg,
+                save_v_new=save_qg, save_public_state=save_intermediate_state,
             )
             if global_round_idx + 1 < stage12_round_num:
                 _stage_boundary_reset(STAGE2_BOUNDARY_FLAG_ID)
@@ -3204,7 +3221,9 @@ def staged_flash_kda_fwd(
 def export_staged_flash_kda():
     """收集直接模板编译请求，不启动 Provider。"""
     try:
-        fwd._get_compiled_kernel(TEMPLATE_STAGED)
+        for gate_fp32 in (False, True):
+            for beta_fp32 in (False, True):
+                fwd._get_compiled_kernel(TEMPLATE_STAGED, gate_fp32, beta_fp32)
     finally:
         fwd.clear_caches()
 
