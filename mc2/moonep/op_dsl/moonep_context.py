@@ -8,8 +8,10 @@
 
 """MoonEP 的通信上下文与对称 workspace。
 
-MoonepContext 手里攥着本 rank 的 workspace（uint8 NPU 张量）、UbMem 连接和
-设备侧上下文字节（StructRef[MoonepCommCtx]，含 connection 地址）。
+MoonepContext 手里攥着本 rank 的 workspace（uint8 NPU 张量）、按通信模型
+建立的传输连接和设备侧上下文字节（StructRef[MoonepCommCtx]）：UBMEM 形态
+持 UbMem 映射连接（connection）；URMA 形态持共享单连接（拓扑自适应降级后
+为 per-pair mesh 连接表），不建 UbMem 通路（两传输不共存）。
 
 全组用同一套公式各自分配，区域偏移一致，moonep_layout 是唯一的尺子。
 workspace 是本 rank 私有的注册内存，不受 HCCL_BUFFSIZE 约束。
@@ -17,8 +19,10 @@ workspace 是本 rank 私有的注册内存，不受 HCCL_BUFFSIZE 约束。
 
 from __future__ import annotations
 
+import os
 import threading
 from collections import deque
+from contextlib import contextmanager
 import warnings
 
 import cannbotdsl
@@ -37,6 +41,7 @@ except Exception:
 from cannbotdsl import TensorSpec, dtypes
 from cannbotdsl.lang.host import host
 from cannbotdsl.lang.kernel import kernel
+from cannbotdsl.ops.arch import get_block_idx, get_block_num
 from cannbotdsl.types.datastruct import StructRef
 
 # --------------------------------------------------------------------------
@@ -52,28 +57,61 @@ from moonep_layout import (  # noqa: F401
     NOTIFY_STRIDE,
     PLAN_REGION_END,
     READY_OFF,
+    RING_HEAD_BYTES,
     ROWS_PER_EXPERT,
     SCALE_ALIGN_BYTES,
+    URMA_FOLD_STAGING_SLOTS,
+    URMA_MAX_BLOCKS,
+    URMA_WQE_MERGE_K,
     WEIGHT_BYTES,
     WEIGHT_DTYPE,
+    XFER_WORKSPACE_BYTES,
+    fold_chunk_limit,
     grad_slot_off,
     group_row_offsets,
     lcm_window_stride,
+    pick_weight_chunk,
     prefetch_weight_off,
     reduce_region_end,
     reduce_stg_off,
+    reduce_urma_region_end,
+    urma_reduce_ring_plan,
+    urma_ring_budget,
     window_stride_bytes,
 )
 from moonep_comm import (
+    DOORBELL_EVERY,
+    URMA_FLAG_FINAL,
+    URMA_FLAG_INNER,
     MoonepCommCtx,
     _unregister_connection,
+    check_urma_block_limit,
     comm_barrier_all,
     connect_moonep_comm,
+    make_urma_pack_table,
+    make_wqe_rb,
     marshal_ctx,
+    spin_u32_ge,
+    tensor_address,
+    urma_cover_nop,
+    urma_ctx_open,
+    urma_drain,
+    urma_drain_cover,
+    urma_ensure_space,
+    urma_fill_write,
+    urma_flush,
+    urma_mesh_open,
+    urma_pack_mesh_peers,
+    urma_pack_peers,
+    urma_submit,
 )
 
+# 公开构造接受的通信模型值（与 moonep_buffer._VALID_COMM_MODELS 同源约定：
+# 测试/冒烟可扩展该集合直达内部形态）
+_VALID_COMM_MODELS = ("UBMEM", "URMA")
 _RESIDENT_BLOCKS = None  # 本机有效 AIV 核数（首次查询后缓存）
 _FALLBACK_BLOCKS = 16  # 平台信息不可用时的保守值（小核数机型也不会卡死在同步屏障）
+_BARRIER_BLOCK_CAP = 64
 
 
 def _device_ready() -> bool:
@@ -205,35 +243,68 @@ def normalize_group_list(context, tensors, op_name, *, min_groups=2, max_groups=
     return tensors, widths
 
 
-def pick_weight_chunk(w_elems: int, ub_limit_elems: int) -> int:
-    """UB 分块粒度：整行单块（W<=ub_limit）或最大 2 的幂因子（保证整除、无尾块）。
+def _parse_alloc_conf(conf_str):
+    """将 PYTORCH_NPU_ALLOC_CONF 解析为 dict。"""
+    result = {}
+    if not conf_str:
+        return result
+    for item in conf_str.split(","):
+        item = item.strip()
+        if not item or ":" not in item:
+            continue
+        k, v = item.split(":", 1)
+        result[k.strip()] = v.strip()
+    return result
 
-    DSL 的 tile_slice 拒绝静态部分宽度尾块与超尺寸 tile，因此分块必须
-    满足 W % chunk == 0。W=H*Hp（H=3584=2^9*7）必能命中；W 非 512 倍数且超
-    上限时抛 ValueError。
+
+@contextmanager
+def _allocator_config_guard(**kwargs):
+    """临时覆盖 NPU allocator 设置（``key: value`` 形式），退出时恢复原值。
+
+    基于 ``PYTORCH_NPU_ALLOC_CONF`` 环境变量读取原值，不依赖
+    ``_get_allocator_settings``（该接口在部分 torch_npu 版本中缺失）。
+
+    workspace 等须注册（UbMem 映射或 URMA 注册内存）供对端访问的张量，
+    分配期间用本守卫强制
+    ``expandable_segments=False``——可扩展段分配的设备虚拟地址无进程间
+    通信能力，注册内存建连会得到不可用的地址。
     """
-    if w_elems <= ub_limit_elems:
-        return w_elems
-    chunk = ub_limit_elems
-    while chunk > 512 and w_elems % chunk != 0:
-        chunk //= 2
-    if w_elems % chunk != 0:
-        raise ValueError(
-            f"W={w_elems} 在 UB 上限 {ub_limit_elems} 下无 2 的幂因子整除方案"
-        )
-    return chunk
+    env_conf = _parse_alloc_conf(os.environ.get("PYTORCH_NPU_ALLOC_CONF", ""))
+    # 记录每个键的原始值；缺失时按 torch_npu 默认值（expandable_segments 默认 False）
+    old = {k: env_conf.get(k, "False") for k in kwargs}
+    try:
+        for k, v in kwargs.items():
+            torch.npu.memory._set_allocator_settings(f"{k}:{v}")
+        yield
+    finally:
+        for k, old_v in old.items():
+            torch.npu.memory._set_allocator_settings(f"{k}:{old_v}")
 
 
 class MoonepContext:
-    """EP 组级通信上下文句柄：workspace + UbMem 连接 + 设备侧上下文字节。
+    """EP 组级通信上下文句柄：workspace + 传输连接 + 设备侧上下文字节。
 
     Attributes:
         ctx_tensor: torch.uint8 NPU 张量，MoonepCommCtx 的设备侧字节（传给
             算子的 ``StructRef[MoonepCommCtx]`` 入参）。
         rank: 本 rank 在 EP 组内的 id。
         rank_size: EP 组 rank 数。
+        group: EP 子通信域 ProcessGroup（WORLD 缺省形态为 None）；建连前
+            组内 barrier 与一致性校验按本字段走组内集合通信。
         workspace: 本 rank 私有 workspace（uint8 NPU 张量；对称布局约定）。
-        connection: cannbotdsl.comm.UbMemConnection（映射内存连接）。
+        connection: cannbotdsl.comm.UbMemConnection（映射内存连接；仅
+            ``comm_model="UBMEM"`` 形态非 None——URMA 形态不建 UbMem
+            通路，跨 rank 读写全部经 URMA 连接）。
+        urma_connections: URMA 传输连接列表——``comm_model="URMA"``
+            时为共享单连接（或分组兜底的多组连接），其余形态为空表。
+        connection_table: URMA 连接地址表张量——逐 peer 表路径为逐
+            peer 连接地址（紧凑序索引）；分组兜底为组连接地址表
+            （原始 rank 索引）；共享单连接形态为 None。
+        mesh_connections: mesh per-pair 连接列表（双平面第二平面；
+            ``MOONEP_URMA_DUALPLANE=1`` 时建，其余形态为空表）。
+        mesh_connection_table: mesh per-pair 连接地址表张量
+            （``(MAX_R,)`` int64，原始 rank 索引）；双平面未启用时为
+            None——prefetch 双平面路径的形态守卫以此判非空。
     """
 
     def __init__(
@@ -244,10 +315,17 @@ class MoonepContext:
         rank=None,
         rank_size=None,
         workspace_bytes=None,
+        comm_model="URMA",
         group=None,
     ):
         self.group_name = group_name
+        # EP 子通信域（EP 为 WORLD 子集时由 create_moonep_context(group=...)
+        # 传入）；建连前组内 barrier 依赖本字段——须在 barrier 前赋值
         self.group = group
+        # 通信模型（传输选择唯一真源：Buffer 构造参数传导；"UBMEM"=内存
+        # 语义 / "URMA"=网络语义批路径）。算子 host 入口与建连层一律读
+        # 本字段，不再读环境变量
+        self.comm_model = str(comm_model).strip().upper()
 
         # rank/rank_size 缺省回退 WORLD；EP 为子通信域时由 create_moonep_context(group=...) 显式传入
         self.rank = dist.get_rank() if rank is None else rank
@@ -258,8 +336,14 @@ class MoonepContext:
             raise ValueError(
                 f"moonep 支持 EP 组 rank 数 <= MAX_R={MAX_R}，当前 {self.rank_size}"
             )
-        # workspace 是本 rank 私有的注册内存，分配多少就用多少；默认只含
-        # plan 交换区下界，权重/梯度区由调用方按形状传进来
+        # workspace：本 rank 私有注册内存（全组对称布局约定）。
+        # 容量：本张量即通信 buffer（本 rank 私有注册内存——分配字节即
+        # 实际容量）。数据面不占通信域 HCCL 外部 buffer——hccl_buffer_size
+        # 由通信域创建方自理（默认/显式值均可），库不感知。
+        # 缺省 = 本 context 自知的唯一硬需求（plan 交换区下界）——不做
+        # 环境变量级粗预留（2048MiB 缺省的额外预留）；reduce/prefetch
+        # 的形状相关区域（权重/scale 发布区 + 梯度副本区）由调用方显式
+        # 传入（Buffer 按形状精算；裸 API 用 _workspace_need() 同式）。
         if workspace_bytes is None:
             workspace_bytes = HEAP_BASE + PLAN_REGION_END
         workspace_bytes = int(workspace_bytes)
@@ -268,28 +352,48 @@ class MoonepContext:
                 f"workspace {workspace_bytes} B 不足以容纳 plan 交换区 "
                 f"（需 >= {HEAP_BASE + PLAN_REGION_END} B）"
             )
-        # 清零是硬要求：到达槽会被按 epoch 轮询，回收页里的旧值会冒充“已到达”
-        self.workspace = torch.zeros(workspace_bytes, dtype=torch.uint8, device="npu")
+        # 清零必做：到达槽/flags 区被轮询（≥ epoch 判定）——未清零的回收页
+        # 垃圾值会造成假到达（2GiB 新页恰好全零会掩盖该缺陷；A5 上小
+        # workspace 必现）。NPU memset ~1TB/s，2GiB ≈ 2ms。
+        # 分配期间强制非可扩展段（注册 UbMem 的地址须具备进程间通信能力，
+        # 见 _allocator_config_guard）。
+        with _allocator_config_guard(expandable_segments=False):
+            self.workspace = torch.zeros(
+                workspace_bytes, dtype=torch.uint8, device="npu"
+            )
         self.workspace_bytes = workspace_bytes
         # 单 rank 无副本可交换：不建连（算子侧 R==1 早退）
         if self.rank_size >= 2:
-            # 建连前先来一次全组 barrier：对端协商要求所有 rank 就绪，
-            # 否则会撞上 HcclChannelAcquire 竞态
+            # 建连前全组 barrier（对端协商要求全 rank 就绪——全 rank 同序
+            # 构造 ⇒ barrier 集体安全）。EP 子组场景只在组内 barrier——组
+            # 外 rank 不参与，WORLD 级 barrier 会挂死子组构造
             if dist.is_available() and dist.is_initialized():
                 if self.group is None:
                     dist.barrier()
                 else:
                     dist.barrier(group=self.group)
-            self.connection, self.ctx_tensor = connect_moonep_comm(
+            (
+                self.connection,
+                self.ctx_tensor,
+                self.urma_connections,
+                self.connection_table,
+                self.mesh_connections,
+                self.mesh_connection_table,
+            ) = connect_moonep_comm(
                 group_name,
                 self.rank,
                 self.rank_size,
                 self.workspace,
                 tag=op_name,
+                comm_model=self.comm_model,
             )
         else:
             self.connection = None
             self.ctx_tensor = marshal_single_rank_ctx(self.rank, self.rank_size)
+            self.urma_connections = []
+            self.connection_table = None
+            self.mesh_connections = []
+            self.mesh_connection_table = None
         self.plan_workspace = None
         self.transport_stream = None
         self.transport_event = None
@@ -302,8 +406,8 @@ class MoonepContext:
         self.grad_dtype = None
         self.pending_overflow = None
         self.weight_views = {}
-        self.bar_epoch_tensors = deque(maxlen=128)
         self.barrier_epoch = 0
+        self.bar_epoch_tensors = deque(maxlen=128)
 
     def close(self):
         """断开连接（幂等；workspace/视图随张量引用回收）。"""
@@ -311,6 +415,34 @@ class MoonepContext:
             self.connection.disconnect()
             _unregister_connection(self.connection)
             self.connection = None
+        for connection in getattr(self, "urma_connections", None) or []:
+            connection.disconnect()
+            _unregister_connection(connection)
+        self.urma_connections = []
+        self.connection_table = None
+        for connection in getattr(self, "mesh_connections", None) or []:
+            connection.disconnect()
+            _unregister_connection(connection)
+        self.mesh_connections = []
+        self.mesh_connection_table = None
+
+    @property
+    def effective_comm_model(self):
+        """实际传输形态（拓扑自适应后的通信模型键，供算子 transport 选择）。
+
+        ``comm_model`` 为用户意图唯一真源；建连层把「URMA 共享建连被端点
+        一致性拒绝 → 降级 per-pair mesh」的连接形态事实记录在
+        mesh_connection_table。本属性把该事实折算回通信模型键：
+        per-pair 形态（显式 URMA_PAIR 或自适应降级）返回 "URMA_PAIR"，
+        算子据此进入逐 peer 连接路径（编译键显式分流），其余原样返回。
+        """
+        if (
+            self.comm_model == "URMA"
+            and self.mesh_connection_table is not None
+            and self.rank_size >= 2
+        ):
+            return "URMA_PAIR"
+        return self.comm_model
 
 
 def marshal_single_rank_ctx(rank, rank_size):
@@ -365,19 +497,24 @@ def check_pending_overflow(context):
         )
 
 
-# --------------------------------------------------------------------------
-# rank 自旋同步屏障（UbMem 直推 flag + 自旋收齐）
-# --------------------------------------------------------------------------
-# kernel 返回即本轮工作完成；epoch 单调防止陈旧 flag 提前放行；
-# flag 与数据同走 MTE3 并加 fence 保序。
-_BAR_EPOCH_MAX = (1 << 31) - 1
+# ---------------------------------------------------------------------------
+# rank 自旋同步屏障（epoch flag 直推全部 peer + 自旋收齐；传输按形态分流）
+# ---------------------------------------------------------------------------
+# 依据链：①流级设备序保证强于 host 侧集合
+# 通信（kernel 返回即全组本轮此前流上工作完成）；②无 host 往返；③epoch
+# 单调防陈旧 flag 提前放行。flag 推送的载体随通信模型分流：UBMEM 走
+# UbMem 映射连接的 MTE3 数据通道（写侧管栅栏 + data_barrier 收敛保序）；
+# URMA / URMA_PAIR 走 URMA Write WQE（同 SQ 引擎内 compOrder + 收尾笔
+# Strong+fence 保序——flag 落地即本批此前 WQE 全部落地）。
+_BAR_EPOCH_MAX = (1 << 31) - 1  # 单 context epoch 上限（int32 正值域）
 _BAR_PROGRAMS = {}
 _BAR_LOCK = threading.Lock()
 
 
 @kernel
 class _MoonepBarrierKernel:
-    """各 rank 把本轮 epoch 直推全部 peer 的 flag 槽，再自旋收齐（单 block）。"""
+    """UBMEM 形态：各 rank 把本轮 epoch 直推全部 peer 的 flag 槽，再自旋
+    收齐（多 block 对称分担：每 block 以 block_id 起步分管一部分 peer）。"""
 
     def __init__(self, rank_size):
         self._r = int(rank_size)
@@ -393,10 +530,135 @@ class _MoonepBarrierKernel:
         )
 
 
-def _make_barrier_host(rank_size):
+@kernel
+class _MoonepUrmaBarrierKernel:
+    """共享单连接形态：epoch flag 经共享 URMA 连接的 Write WQE 直推
+    分管 peer（INNER 批 + NOP 盖帽收批——Strong 单 CQE 覆盖全部前序），
+    再自旋收齐（多 block 对称分担；block i 独占 jetty i）。"""
+
+    def __init__(self, rank_size):
+        self._r = int(rank_size)
+
+    def __call__(self, gm_epoch, ctx: StructRef[MoonepCommCtx]):
+        rank_size = self._r
+        my_rank_u64 = dtypes.uint64(ctx.rankId)
+        epoch = dtypes.uint32(gm_epoch[dtypes.int64(0)])
+        epoch_addr = tensor_address(gm_epoch)
+        block_id = get_block_idx()
+        num_blocks = get_block_num()
+        flag_off = dtypes.uint64(BAR_FLAGS_OFF) + my_rank_u64 * dtypes.uint64(4)
+        jq, head, cq_tail, sq_tail = urma_ctx_open(ctx)
+        pack_table = make_urma_pack_table()
+        urma_pack_peers(ctx, pack_table, rank_size)
+        wqe_rb = make_wqe_rb()
+        head_start = head
+        batched = dtypes.int64(0)
+        for p in cannbotdsl.range(
+            dtypes.int64(block_id), dtypes.int64(rank_size), dtypes.int64(num_blocks)
+        ):
+            if dtypes.uint64(p) != my_rank_u64:
+                wqe = wqe_rb.next_write()
+                slot_head = head
+                head = urma_fill_write(
+                    wqe,
+                    pack_table,
+                    p,
+                    flag_off,
+                    epoch_addr,
+                    4,
+                    head,
+                    jq,
+                    URMA_FLAG_INNER,
+                )
+                urma_submit(jq, wqe, slot_head)
+                batched = batched + dtypes.int64(1)
+                if batched == dtypes.int64(DOORBELL_EVERY):
+                    urma_flush(jq[4], head)
+                    batched = dtypes.int64(0)
+                head, cq_tail, sq_tail = urma_ensure_space(
+                    jq, wqe_rb, head, cq_tail, sq_tail
+                )
+        if head != head_start:
+            head = urma_cover_nop(jq, wqe_rb.next_write(), head)
+            urma_flush(jq[4], head)
+            cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
+            cannbotdsl.scalar.vec_store_bypass(jq[3].ptr(0), head)
+        for p in cannbotdsl.range(
+            dtypes.int64(block_id), dtypes.int64(rank_size), dtypes.int64(num_blocks)
+        ):
+            if dtypes.uint64(p) != my_rank_u64:
+                spin_u32_ge(
+                    ctx,
+                    dtypes.uint64(BAR_FLAGS_OFF) + dtypes.uint64(p) * dtypes.uint64(4),
+                    epoch,
+                )
+
+
+@kernel
+class _MoonepUrmaPairBarrierKernel:
+    """per-pair 连接形态：epoch flag 经各分管 peer 的单 peer 连接直推
+    （FINAL 单笔 + 单 CQE drain + head 写回），再自旋收齐（多 block 对
+    称分担；block i 独占各连接 jetty i）。"""
+
+    def __init__(self, rank_size):
+        self._r = int(rank_size)
+
+    def __call__(self, gm_epoch, ctx: StructRef[MoonepCommCtx]):
+        rank_size = self._r
+        my_rank_u64 = dtypes.uint64(ctx.rankId)
+        epoch = dtypes.uint32(gm_epoch[dtypes.int64(0)])
+        epoch_addr = tensor_address(gm_epoch)
+        block_id = get_block_idx()
+        num_blocks = get_block_num()
+        mesh_pack_table = make_urma_pack_table()
+        urma_pack_mesh_peers(ctx, mesh_pack_table, rank_size)
+        wqe_rb = make_wqe_rb()
+        flag_off = dtypes.uint64(BAR_FLAGS_OFF) + my_rank_u64 * dtypes.uint64(4)
+        for p in cannbotdsl.range(
+            dtypes.int64(block_id), dtypes.int64(rank_size), dtypes.int64(num_blocks)
+        ):
+            if dtypes.uint64(p) != my_rank_u64:
+                jq_p, head_p, cq_p, sq_p = urma_mesh_open(ctx, p)
+                wqe = wqe_rb.next_write()
+                slot_head = head_p
+                head_p = urma_fill_write(
+                    wqe,
+                    mesh_pack_table,
+                    p,
+                    flag_off,
+                    epoch_addr,
+                    4,
+                    head_p,
+                    jq_p,
+                    URMA_FLAG_FINAL,
+                )
+                urma_submit(jq_p, wqe, slot_head)
+                urma_flush(jq_p[4], head_p)
+                cq_p, sq_p = urma_drain(jq_p[4], 1, cq_p, sq_p)
+                cannbotdsl.scalar.vec_store_bypass(jq_p[3].ptr(0), head_p)
+        for p in cannbotdsl.range(
+            dtypes.int64(block_id), dtypes.int64(rank_size), dtypes.int64(num_blocks)
+        ):
+            if dtypes.uint64(p) != my_rank_u64:
+                spin_u32_ge(
+                    ctx,
+                    dtypes.uint64(BAR_FLAGS_OFF) + dtypes.uint64(p) * dtypes.uint64(4),
+                    epoch,
+                )
+
+
+def _make_barrier_host(rank_size, block_count, transport):
+    transport = str(transport).strip().upper()
+    if transport == "URMA":
+        kernel_cls = _MoonepUrmaBarrierKernel
+    elif transport == "URMA_PAIR":
+        kernel_cls = _MoonepUrmaPairBarrierKernel
+    else:
+        kernel_cls = _MoonepBarrierKernel
+
     @host
     def _barrier_host(gm_epoch, ctx: StructRef[MoonepCommCtx]):
-        _MoonepBarrierKernel(rank_size)[1](gm_epoch, ctx)
+        kernel_cls(rank_size)[block_count](gm_epoch, ctx)
 
     return _barrier_host
 
@@ -409,14 +671,32 @@ def record_transport_event(context, stream=None):
     event.record(stream if stream is not None else torch.npu.current_stream())
 
 
-def _get_barrier_program(world_size):
-    """world_size 键控的 rank 同步屏障 program（rank 运行期取自 ctx）。"""
-    key = world_size
+def _barrier_blocks(world_size):
+    """对称屏障的并行写 block 数（封顶常驻核数）。"""
+    count = int(world_size)
+    if count < 1:
+        raise ValueError(
+            f"barrier blocks={count} must be >= 1 for world_size={world_size}"
+        )
+    return min(count, resident_blocks(_BARRIER_BLOCK_CAP))
+
+
+def _get_barrier_program(world_size, transport):
+    """(world/block count/传输形态) 键控的 rank 同步屏障 program。
+
+    URMA 形态 block i 独占 jetty i（共享连接 / 各 peer 连接同款一一对应），
+    block 数不越界经 ``check_urma_block_limit`` 断言。
+    """
+    block_count = _barrier_blocks(world_size)
+    transport = str(transport).strip().upper()
+    if transport in ("URMA", "URMA_PAIR"):
+        check_urma_block_limit(block_count, "barrier blocks")
+    key = (world_size, block_count, transport)
     with _BAR_LOCK:
         prog = _BAR_PROGRAMS.get(key)
         if prog is None:
             prog = cannbotdsl.compile(
-                _make_barrier_host(key),
+                _make_barrier_host(world_size, block_count, transport),
                 TensorSpec((1,), dtypes.int32),
                 StructRef[MoonepCommCtx],
             )
@@ -425,7 +705,13 @@ def _get_barrier_program(world_size):
 
 
 def next_barrier_epoch(context):
-    """推进本轮 epoch 并创建独立设备张量（1 元素 int32）。"""
+    """推进本轮 epoch 并返回 epoch 张量（1 元素 int32）。
+
+    epoch 计数归属 context（per-context）：多个通信组互不消费彼此的
+    次数——新组首轮各 rank 一致从 1 起（全局计数会被先建组的消费量
+    污染，首轮即错位）。每轮独立设备张量：新地址天然隔离在飞轮次
+    （零分配语义外推），``deque`` 仅作在飞张量 keep-alive。
+    """
     epoch = context.barrier_epoch + 1
     if epoch > _BAR_EPOCH_MAX:
         raise RuntimeError("barrier epoch 已达 int32 上限，请重建 MoonEP 上下文")
@@ -438,9 +724,11 @@ def next_barrier_epoch(context):
 def sym_barrier(context, *, sync=True):
     """workspace flag 自旋 barrier：dist.barrier 的流级强化替代。
 
-    单 block kernel 经 UbMem 把 epoch flag 直推全部 peer 的
-    flag 槽（comm_barrier_all），自旋收齐后返回——返回即全组本轮此前流
-    上工作全部完成（flag 与数据同通道保序）。
+    多 block kernel（块数 = world_size，封顶常驻核数）把 epoch flag 直推
+    全部 peer 的 flag 槽（各 block 对称分担 peer），自旋收齐后返回——
+    返回即全组本轮此前流上工作全部完成。flag 推送载体随通信模型分流
+    （``effective_comm_model``）：UBMEM 走 UbMem 映射连接的 MTE3 通道；
+    URMA / URMA_PAIR 走 URMA Write WQE（收尾 Strong+fence 保序）。
 
     sync=False 为"只发射"形态（跨 rank 保序由 kernel 自身
     的自旋协议保证，host 立即返回）。
@@ -449,8 +737,25 @@ def sym_barrier(context, *, sync=True):
         if sync:
             torch.npu.current_stream().synchronize()
         return
+    if context.effective_comm_model == "URMA":
+        # 共享形态 barrier kernel 侧 urma_ctx_open 只认共享单连接
+        # （ctx.urmaConnection）；分组兜底形态（connectionTable 承载、
+        # urmaConnection 为 0）与其不兼容——与 plan/prefetch/reduce 三处
+        # 入口的建连形态守卫同款（URMA_PAIR 形态经 mesh 表，不受本守卫）
+        shared_form = (
+            context.connection_table is None
+            and len(context.urma_connections or ()) == 1
+        )
+        if not shared_form:
+            raise RuntimeError(
+                "URMA 形态仅支持共享单连接建连（ctx.urmaConnection "
+                "承载全部 peers）；当前建连为分组兜底形态——请确认共享"
+                "建连成功或改用 UBMEM 形态"
+            )
     gm_epoch = next_barrier_epoch(context)
-    _get_barrier_program(context.rank_size)(gm_epoch, context.ctx_tensor)
+    _get_barrier_program(context.rank_size, context.effective_comm_model)(
+        gm_epoch, context.ctx_tensor
+    )
     record_transport_event(context)
     if not sync:
         return
@@ -482,8 +787,9 @@ def create_moonep_context(
     *,
     group=None,
     workspace_bytes: int | None = None,
+    comm_model: str = "URMA",
 ) -> MoonepContext:
-    """创建 moonep 通信上下文（workspace + UbMem 连接）。
+    """创建 moonep 通信上下文（workspace + 按通信模型建立的传输连接）。
 
     group_name 缺省时用 torch.distributed 默认组；EP 为子通信域时传 ``group``
     （ProcessGroup），rank/rank_size 与 HCCL comm name 均按组内取值。
@@ -493,7 +799,17 @@ def create_moonep_context(
     构造期已自动注入）。
     裸 API 的形状在首调算子时才确定，按上界预留；Buffer 构造路径
     按形状精算注入。
+    comm_model：通信模型（``"UBMEM"`` 内存语义 / ``"URMA"`` 网络语义批
+    路径——传输选择唯一真源（构造期绑定，连接注册内存不可变，形态生
+    命周期内固定；改模型须重建 context 含建连）。共享建连失败
+    （fullmesh-only 拓扑等）时建连层自动回退 per-pair mesh 形态，实
+    际传输形态经 ``effective_comm_model`` 对算子可见（调用方无感）。
     """
+    comm_model = str(comm_model).strip().upper()
+    if comm_model not in _VALID_COMM_MODELS:
+        raise ValueError(
+            f"comm_model 仅支持 'UBMEM'/'URMA'（不区分大小写），实得 {comm_model!r}"
+        )
     if group is not None:
         rank = dist.get_rank(group)
         rank_size = dist.get_world_size(group)
@@ -504,12 +820,15 @@ def create_moonep_context(
             rank=rank,
             rank_size=rank_size,
             workspace_bytes=workspace_bytes,
+            comm_model=comm_model,
             group=group,
         )
         check_heap_capacity(ctx, HEAP_BASE + PLAN_REGION_END, "plan 交换区")
         return ctx
     if group_name is None:
         group_name = _hccl_comm_name(dist.group.WORLD, dist.get_rank())
-    ctx = MoonepContext(group_name, workspace_bytes=workspace_bytes)
+    ctx = MoonepContext(
+        group_name, workspace_bytes=workspace_bytes, comm_model=comm_model
+    )
     check_heap_capacity(ctx, HEAP_BASE + PLAN_REGION_END, "plan 交换区")
     return ctx

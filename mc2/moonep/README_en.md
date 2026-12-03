@@ -34,7 +34,7 @@ Construction, parameters, and call examples are given below.
 Buffer(
     S, H, Hp, K, E, num_ep_ranks, group,
     num_sms=None, token_padding=128,
-    *, weight_dtype="bf16", grad_dtype="bf16",
+    *, weight_dtype="bf16", grad_dtype="bf16", comm_model="URMA",
 )
 ```
 
@@ -51,18 +51,20 @@ Buffer(
 | `token_padding` | Optional input | Reserved parameter, currently has no effect | int | ND |
 | `weight_dtype` | Optional input | Weight data type used for specialization | str or torch.dtype | ND |
 | `grad_dtype` | Optional input | Gradient data type used for specialization, defaults to `bf16` | str or torch.dtype | ND |
+| `comm_model` | Optional input | Communication model: valid values `URMA` / `UBMEM`, defaulting to `URMA` | str | ND |
 
 Construction is a collective call: it performs workspace registration and UbMem connection setup; the ElasticBuffer is created lazily on the first `dispatch` / `combine`.
 All EP ranks must call it with the same parameters in the same order.
 
 Interface constraints:
 
-- `S >= 1`, `1 <= H <= 8192`, `Hp >= 1`, and `W` must be a multiple of 64; `1 <= K <= 32` and `K <= E`.
+- `S >= 1`, `1 <= H <= 8192`, `Hp >= 1`, and `W` must be a multiple of 512; `1 <= K <= 32` and `K <= E`.
 - `num_ep_ranks` must be in 2–128 and equal the `group` world size; `E <= 1024`, `E % R == 0` (R is `num_ep_ranks`).
 - `group` is required and only accepts a `ProcessGroup`.
 - `num_sms` is reserved and currently only accepts `None` (run on all device AIV cores); other values are rejected.
 - `token_padding` is reserved and currently has no effect.
 - `weight_dtype` accepts `bf16` / `fp16` / `e4m3fn` / `e5m2`; `grad_dtype` accepts `bf16` / `fp16` / `fp32`.
+- `comm_model` accepts `URMA` / `UBMEM` (case-insensitive), defaulting to `URMA`.
 
 ### dispatch
 
@@ -279,15 +281,14 @@ Return shapes (`epn` experts per rank, `Wg` gradient row width per group):
 Interface constraints:
 
 - The gradients are 2 or 3 groups of full-dW: the first `epn` rows are home seeds and the last `epn` rows are replica dW; row order matches the `prefetch_weight` views.
-- All groups share the constructor `grad_dtype`; `Wg` must be a multiple of 64.
+- All groups share the constructor `grad_dtype`; `Wg` must be a multiple of 512.
 - Precision bounds: replica gradients are accumulated on-chip in fp32 (16-bit gradients are converted to fp32 during the merge) and written back once in the original dtype — bf16 (7-bit mantissa) error <= 2^-8; fp16 (10-bit mantissa) error <= 2^-11; fp32 (23-bit mantissa) error <= (R-1)·2^-24, i.e. the rounding accumulation of R-1 fp32 additions. With fixed inputs the per-element addition sequence is constant, so outputs are bit-for-bit reproducible.
 - Ordering: later than the last read of this layer's weights and earlier than the next layer's `prefetch_weight`; with `async_finish=True` the launch stream event is appended at the outermost level.
 
 ### Auxiliary Interfaces
 
 - `barrier()`: group-wide symmetric-heap spin barrier (monotonically increasing epoch, flags ordered on the same channel as the data, without HCCL collectives). When it returns, all work previously launched on each rank's streams has completed. Typical uses: (1) confirming group readiness at phase switches or during debugging; (2) establishing cross-rank ordering before reusing MoonEP buffers that peers may read or write (the symmetric-heap window, `prefetch_weight` replica slots) — e.g. in multi-round weight prefetch, "this rank writes replica slots → `barrier()` → the next round's push" — and aligning the whole group before reusing or verifying windows on the `async_finish=True` path.
-- `destroy(*, release_group=False, release_eb=False)`: idempotent release. The communication group is owned by the caller and is never destroyed here (`release_group` is kept for compatibility only);
-  the ElasticBuffer is not destroyed by default; pass `True` to release it explicitly.
+- `destroy(*, release_group=False, release_eb=False)`: idempotent release. The communication group is owned by the caller and is never destroyed here (`release_group` is kept for compatibility only);  the ElasticBuffer is not destroyed by default; pass `True` to release it explicitly.
 - Query properties: `rank`, `rank_size`, `epn`, `H`, `Hp`, `weight_dtype`, `grad_dtype`, `layout_groups`,
   `heap_required_bytes`, `heap_bytes`, `destroyed`, plus the current values of the reserved parameters `num_sms` and `token_padding`.
 
@@ -297,13 +298,16 @@ Interface constraints:
   one process per card bound with `torch.npu.set_device(local_rank)`; at least 2 cards.
 - **Communication domain**: `group` is required and is a single `ProcessGroup` shared by the MoonEP context and the ElasticBuffer.
   The data path does not consume the communication domain's external HCCL buffer; `hccl_buffer_size` is managed by the creator.
-- **Scale and shapes**: `2 <= num_ep_ranks <= 128` and equal to the communication group world size; `E <= 1024`, `E % R == 0`, `S >= 1`, `1 <= K <= 32` and `K <= E`; `H <= 8192` (aligned with `moe_ep_dispatch` / `moe_ep_combine` `H_MAX`), and `S` must be identical on all ranks.
+- **Communication model** is controlled by the `comm_model` parameter of `Buffer` and must be consistent across all EP ranks:
+  - `URMA` (default): network-semantics form — a single jetty with multiple peers supports batched reads and writes of remote ranks' data, and `reduce_grad` remote gradients are read directly without copying. Link setup uses the layer1 topology by default and automatically falls back to the layer0 connection form under fullmesh-only, transparent to the caller.
+  - `UBMEM`: memory-semantics form — reads and writes remote ranks' data directly through memory semantics; `reduce_grad` remote gradients must be copied into the communication window (copy-free is not supported).
+- **Scale and shapes**: `2 <= num_ep_ranks <= 128` and equal to the communication group world size; `E <= 1024`, `E % R == 0`, `S >= 1`, `1 <= K <= 32` and `K <= E`; `H <= 8192` (aligned with `moe_ep_dispatch` / `moe_ep_combine` `H_MAX`), and `S` must be identical on all ranks. In the URMA form the reduce landing ring is reserved at the worst per-block need of the two canonical forms (about 4 GiB per rank at R=128, with workspace growing accordingly); variable-width groups (W13 interleaved / unequal multi-group) use a per-group ring-subregion layout in the URMA form (group subregions mutually non-overlapping with independent in-group counters), while equal-width groups use a block-private single region.
 - **Data types**: `tokens_per_expert` / `topk_experts_sk` / `experts_to_copy` are int32;
   weights support bf16 / fp16 / e4m3 / e5m2 and must be consistent across groups;
   gradients support bf16 / fp16 / fp32 and must equal the constructor specialization;
   the tokens of `dispatch` / `combine` support bf16 / fp16.
 - **Grouping and row width**: weights and gradients support either the 3-group form (commonly equal width `(W, W, W)`)
-  or the W13 interleaved form (`(2W, W)`), with a total width cap of `3W` (`W = H × Hp`); `W` must be a multiple of 64.
+  or the W13 interleaved form (`(2W, W)`), with a total width cap of `3W` (`W = H × Hp`); `W` must be a multiple of 512.
 - **Window**: the weight window is fixed to a single window; `num_sms` and `token_padding` are reserved and currently only accept `None` and the default value respectively.
 - **Lifetime**: tensors returned as views and by `plan` must be used before `destroy()`; `destroy` may be called repeatedly.
 
