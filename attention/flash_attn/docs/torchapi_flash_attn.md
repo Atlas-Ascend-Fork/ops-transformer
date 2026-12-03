@@ -25,7 +25,7 @@
 
 - **接口功能**：
 
-  `flash_attn`是基于`TorchNPU`的`cann_ops_transformer`扩展接口，用于调用`FlashAttn`算子完成共享KV（Key和Value使用同一份输入）的非量化注意力计算，训练推理归一化。
+  `flash_attn`是基于`TorchNPU`的`cann_ops_transformer`扩展接口，用于调用`FlashAttn`算子完成非量化注意力计算，训练推理归一化。
 
   `flash_attn_metadata`是`flash_attn`的元数据生成接口，用于在主算子执行前生成metadata。metadata记录AI Core/AIV Core的任务切分结果，主算子可选择传入该metadata以优化调度。典型调用流程如下：
 
@@ -181,15 +181,15 @@ cann_ops_transformer.flash_attn(
 
 - 缺省None（内部传 -1）表示 **V的head_dim等于`head_dim`**（QK维），与qk==v的常规场景行为一致。
 - QK与V维度不同（如QK 192 / V 128，MLA非吸收形态）时**必须传入**，且必须与后续`flash_attn`调用中value的head_dim一致——连续布局（BSND/BNSD/TND）即value末维；PA_NZ布局value形状为 (blocks, N2, D/16, block_size, 16)，head_dim = dim2 × dim4。不一致时负载均衡切分与主算子不一致，可能导致结果错误。
-- 主算子`flash_attn`无对应参数：其V的head_dim直接取自value张量末维。当前支持的 (QK D, V DV) 组合以`flash_attn`的校验为准：(64,64)、(72,72)、(128,128)、(256,256)、(192,128)。
+- 主算子 `flash_attn` 从 `v` 的形状推导每个 Value 头的维度 `Dv`。对于 `PA_NZ`，`Dv = v.size(2) * v.size(4)`。对于 `BSND`、`BNSD`、`TND`、`PA_BBND` 和 `PA_BNBD`，`Dv = v.size(-1)`。当前支持的 (QK D, V DV) 组合以`flash_attn`的校验为准：(64,64)、(72,72)、(128,128)、(256,256)、(192,128)。
 
 ### flash_attn
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | q | Tensor | 必选 | 公式中的q | bfloat16/float16 | ND | <ul><li>(B, Q_S, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(Q_T, Q_N, D)</li></ul> |
-| k | Tensor | 必选 | 公式中的k | bfloat16/float16 | ND | <ul><li>(B, KV_S, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(KV_T, KV_N, D)</li><li>(num_blocks, block_size, KV_N, D)</li><li>(num_blocks, KV_N, block_size, D)</li></ul> |
-| v | Tensor | 必选 | 公式中的v | bfloat16/float16 | ND | <ul><li>(B, KV_S, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(KV_T, KV_N, D)</li><li>(num_blocks, block_size, KV_N, D)</li><li>(num_blocks, KV_N, block_size, D)</li></ul> |
+| k | Tensor | 必选 | 公式中的k | bfloat16/float16 | ND | <ul><li>(B, KV_S, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(KV_T, KV_N, D)</li><li>(num_blocks, block_size, KV_N, D)</li><li>(num_blocks, KV_N, block_size, D)</li><li>(num_blocks, KV_N, D//16, block_size, 16)</li></ul> |
+| v | Tensor | 必选 | 公式中的v | bfloat16/float16 | ND | <ul><li>(B, KV_S, KV_N, Dv)</li><li>(B, KV_N, KV_S, Dv)</li><li>(KV_T, KV_N, Dv)</li><li>(num_blocks, block_size, KV_N, Dv)</li><li>(num_blocks, KV_N, block_size, Dv)</li><li>(num_blocks, KV_N, Dv//16, block_size, 16)</li></ul> |
 | block_table | Tensor | 可选 | 用于分块注意力计算中的块索引映射 | int32 | ND | (B, max_num_blocks_per_seq) |
 | cu_seqlens_q | Tensor | 可选 | 累积序列长度，用于处理变长序列，第一个元素必须为0 | int32 | ND | (B+1,) |
 | cu_seqlens_kv | Tensor | 可选 | 累积序列长度，用于处理变长序列，第一个元素必须为0 | int32 | ND | (B+1,) |
@@ -224,7 +224,7 @@ cann_ops_transformer.flash_attn(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| attn_out | Tensor | 必选 | flash_attn的计算输出 | bfloat16/float16 | ND | <ul><li>(B, Q_S, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(Q_T, Q_N, D)</li></ul> |
+| attn_out | Tensor | 必选 | flash_attn的计算输出 | bfloat16/float16 | ND | <ul><li>(B, Q_S, Q_N, Dv)</li><li>(B, Q_N, Q_S, Dv)</li><li>(Q_T, Q_N, Dv)</li></ul> |
 | softmax_lse | Tensor | 可选 | softmax的LSE结果 | float32 | ND | <ul><li>(B, Q_N, Q_S)</li><li>(Q_N, Q_T)</li></ul> |
 
 **说明**
@@ -343,7 +343,7 @@ cann_ops_transformer.flash_attn(
         <td rowspan="4">
             <ul>
                 <li>q、k、v、attn_out的数据类型需相同</li>
-                <li>k、v的shape需相同</li>
+                <li>k 和 v 除 head dim 外的维度必须相等</li>
                 <li>Layout校验规则见layout匹配关系表</li>
             </ul>
         </td>
@@ -357,8 +357,8 @@ cann_ops_transformer.flash_attn(
                 <li>KV_N > 0</li>
                 <li>Q_S > 0</li>
                 <li>KV_S > 0</li>
-                <li>D支持64、72、128、256</li>
-                <li>q与k/v的D维度必须相等</li>
+                <li>q 和 k 的 head dim 必须相等，记为 D。v 的 head dim 记为 Dv</li>
+                <li>支持的 (D, Dv) 组合为 (64, 64), (72, 72), (128, 128), (256, 256), (192, 128)</li>
                 <li>Q_N % KV_N == 0且Q_N / KV_N > 0</li>
             </ul>
         </td>
@@ -374,6 +374,7 @@ cann_ops_transformer.flash_attn(
                 <li>PA_BBND -> (num_blocks, block_size, KV_N, D)</li>
                 <li>PA_BNBD -> (num_blocks, KV_N, block_size, D)</li>
                 <li>PA_NZ -> (num_blocks, KV_N, D//16, block_size, 16)</li>
+                <li>上述布局中的 D 表示当前张量的 head dim。对于 v，该维度取 Dv。</li>
                 <li>1024 >= block_size >= 16, block_size % 16 == 0</li>
                 <li>非连续Tensor约束：
                     <ul>
