@@ -847,10 +847,6 @@ def _gold_cand_from_score(score, vl_rows, cb, s2, det=False):
         old_last = gc.gather(1, pos_last)
         gc = gc.scatter(1, bmini, old_last).scatter(1, pos_last, gc.gather(1, bmini))
         return gc, blocks
-    gc = _gold_idx_det(
-        blocks, cb
-    )  # 确定性 tie-break, 与位置级选择同语义 (块号=索引); 行尾=边界
-    return gc, blocks
     if det:
         gc = _gold_idx_det(
             blocks, cb
