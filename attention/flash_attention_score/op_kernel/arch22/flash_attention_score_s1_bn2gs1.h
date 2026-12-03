@@ -1350,9 +1350,6 @@ __aicore__ inline void FlashAttentionScoreS1Bn2gs1<FA_S1BN2GS1_FUNCTION_PARAMS_T
             }
         }
 
-        if (loopIdx < extraInfo.realSplitN - 1 && !hasSink) {
-            AscendC::SetFlag<HardEvent::V_MTE2>(eventIdVToMte2B);
-        }
         if (loopIdx > 0) {
             AscendC::WaitFlag<HardEvent::V_MTE2>(eventIdVToMte2A);
         }
@@ -1374,10 +1371,6 @@ __aicore__ inline void FlashAttentionScoreS1Bn2gs1<FA_S1BN2GS1_FUNCTION_PARAMS_T
         }
 
         this->SoftMaxCompute(extraInfo, stage1PingTensor, loopIdx);
-        if (loopIdx < extraInfo.realSplitN - 1 && hasSink) {
-            AscendC::SetFlag<HardEvent::V_MTE2>(eventIdVToMte2B);
-        }
-
         if constexpr (hasDrop == true) {
             LocalTensor<uint8_t> apiTmpBuffer = this->commonTBuf.template Get<uint8_t>();
             LocalTensor<uint8_t> dropMaskUb = this->maskTBufPong.template Get<uint8_t>();
@@ -1403,7 +1396,7 @@ __aicore__ inline void FlashAttentionScoreS1Bn2gs1<FA_S1BN2GS1_FUNCTION_PARAMS_T
         if constexpr (!IsSameType<T, INPUT_T>::value) {
             if constexpr (bmm1Format == CubeFormat::NZ) {
                 LocalTensor<INPUT_T> stage1NzTensor = this->vecOut.template Get<INPUT_T>();
-                LocalTensor<INPUT_T> stage1CastTensor = this->stage1PingBuf.template Get<INPUT_T>();
+                LocalTensor<INPUT_T> stage1CastTensor = this->stage1PongBuf.template Get<INPUT_T>();
                 Cast(stage1CastTensor, stage1PingTensor, RoundMode::CAST_ROUND,
                      extraInfo.vecS1TailSize * extraInfo.s2RealSizeAlign64);
                 NdToNz(extraInfo, stage1NzTensor, stage1CastTensor, loopIdx);
@@ -1434,6 +1427,8 @@ __aicore__ inline void FlashAttentionScoreS1Bn2gs1<FA_S1BN2GS1_FUNCTION_PARAMS_T
                      dataCopyParams);
         }
         if (loopIdx < extraInfo.realSplitN - 1) {
+            // Covers mask/PSE and the NZ cast/Pong read before the next MTE2 pass.
+            AscendC::SetFlag<HardEvent::V_MTE2>(eventIdVToMte2B);
             AscendC::SetFlag<HardEvent::MTE3_V>(eventIdMte3ToV);
         }
     }
