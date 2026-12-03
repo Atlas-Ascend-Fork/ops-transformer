@@ -248,7 +248,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>queryRopeOptional（aclTensor*）</td>
        <td>输入</td>
        <td>MLA RoPE部分：Query位置编码的输出。</td>
-       <td><ul><li>与query的layout维度保持一致。</li><li>B: 支持泛化且与query的B保持一致。</li><li>S1: 支持泛化且与query的S1保持一致。</li><li>N1: 8、16、32、64、128。</li><li>Dr: 64。</li><li>T1: 多个Batch的S1累加。</li></ul>
+       <td><ul><li>与query的layout维度保持一致。</li><li>queryRope与keyRope分别与query、key的D轴拼接后参与main-attention score计算，并影响loss及三路梯度。</li><li>B: 支持泛化且与query的B保持一致。</li><li>S1: 支持泛化且与query的S1保持一致。</li><li>N1: 8、16、32、64、128。</li><li>Dr: 64。</li><li>T1: 多个Batch的S1累加。</li></ul>
        </td>
        <td>FLOAT16、BFLOAT16</td>
        <td>ND</td>
@@ -259,7 +259,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>keyRopeOptional（aclTensor*）</td>
        <td>输入</td>
        <td>MLA RoPE部分：Key位置编码的输出</td>
-       <td><ul><li>与key的layout维度保持一致。</li><li>B: 支持泛化且与query的B保持一致。</li><li>S2: 支持泛化且与key的S2保持一致。</li><li>N2: 等于N1。</li><li>Dr: 64。</li><li>T2: 多个Batch的S2累加。</li></ul></td>
+       <td><ul><li>与key的layout维度保持一致。</li><li>queryRope与keyRope分别与query、key的D轴拼接后参与main-attention score计算，并影响loss及三路梯度。</li><li>B: 支持泛化且与query的B保持一致。</li><li>S2: 支持泛化且与key的S2保持一致。</li><li>N2: 等于N1。</li><li>Dr: 64。</li><li>T2: 多个Batch的S2累加。</li></ul></td>
        <td>FLOAT16、BFLOAT16</td>
        <td>ND</td>
        <td>(B,S2,N2,Dr);(T2,N2,Dr)</td>
@@ -369,7 +369,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>lossOut（aclTensor*）</td>
        <td>输出</td>
        <td>损失函数值</td>
-       <td>-</td>
+       <td>输出损失函数值，对全部Batch/Token的loss逐项求和，非按Token平均。</td>
        <td>FLOAT32</td>
        <td>ND</td>
        <td>(1,)</td>
@@ -432,6 +432,16 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>561002</td>
        <td>多个输入tensor之间的shape不匹配（详见参数说明）。</td>
       </tr>
+      <tr>
+       <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+       <td>561002</td>
+       <td>layoutOptional不是BSND或TND（包括非法字符串或空字符串）。</td>
+      </tr>
+      <tr>
+       <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+       <td>561002</td>
+       <td>sparseMode不是3。</td>
+      </tr>
       </tbody>
   </table>
 
@@ -483,6 +493,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
 - 参数query、key、queryIndex、keyIndex的数据类型应保持一致。
 - 参数weight不为float32时，参数query、key、queryIndex、keyIndex、weight的数据类型应保持一致。
 - 输出dQueryIndexOut、dKeyIndexOut、dWeightOut仅支持连续Tensor。如需非连续视图，应先使用连续出参，再将结果拷贝到目标视图。
+- TND布局下，当T1/T2大于actualSeqLengthsQuery/actualSeqLengthsKey的累计和时，无有效Token对应的padding行输出为0。
 
 - 公共约束
 
