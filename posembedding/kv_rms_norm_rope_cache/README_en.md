@@ -398,7 +398,7 @@ English | [简体中文](./README.md)
 
     | cachemode| k_cache Shape | ckv_cache Shape | index Shape | Description |
     | :------: | :------: | :------: | :------: | :------ |
-    |Norm|[Bkv, N, Scache, Dk]|[Bkv, N, Scache, Dv]|[Bkv, Skv]|KV-Cache update mode. index indicates the offset under each batch.<br>The value range of index values is [-1,Scache). Under different Bkv values, the values can be repeated.<br>$Scache \ge Skv$|
+    |Norm|[Bcache, Ncache, Scache, Dk]|[Bcache, Ncache, Scache, Dv]|[Bkv, Skv]|KV-Cache update mode. index indicates the offset under each batch.<br>The value range of index values is [-1,Scache). Under different Bkv values, the values can be repeated.<br>$Scache \ge Skv$|
     |PA/PA_BNSD|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × Skv]|PagedAttention mode. index indicates the offset of each token.<br>The value range of index values is [-1,block_num * block_size). The values cannot be repeated.<br>$block\_size>1,\\ block\_num \ge Ceil(Skv * Bkv / block\_size)$|
     |PA_NZ|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × Skv]|PagedAttention mode where the cache data format is FRACTAL_NZ. index indicates the offset of each token.<br>The value range of index values is [-1,block_num * block_size). The values cannot be repeated.<br>$block\_size>1,\\ block\_num \ge Ceil(Skv * Bkv / block\_size)$|
     |PA_BLK_BNSD|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × ceil(Skv / block_size)]|Special PagedAttention mode. index indicates the start offset of each block (not in one-to-one correspondence with tokens).<br>The value range of index values is [-1,block_num * block_size). The value of value/block_size cannot be repeated.<br>$block\_size>1,\\ block\_num \ge Ceil(Skv / block\_size) * Bkv$|
@@ -414,7 +414,7 @@ English | [简体中文](./README.md)
 
     * When cache_mode is Norm:
       * The shape of index is 2-dimensional [Bkv, Skv]. The value range of index values is [-1, Scache). Under different Bkv values, the values can be repeated.
-      * On Ascend 950, cacheB × cacheN must cover Bkv × N. On Atlas A2/A3, both axes must match individually.
+      * On Atlas A2/A3, Bcache = Bkv and Ncache = N are required. On Ascend 950PR/950DT, Bcache × Ncache ≥ Bkv × N is required.
       * Scache is the sequence length of the input cache. Its size is determined by the user input scenario and has no explicit limit.
     * For FRACTAL_NZ, the table gives logical cache shapes; the blocked shapes below describe storage layout.
     * When cache_mode is PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ, the data layout in the cache is as follows:
