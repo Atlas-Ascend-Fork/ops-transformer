@@ -191,20 +191,6 @@ static bool IsPrivateFormat(ge::Format format)
     return false;
 }
 
-struct FFNCompileInfo {
-    uint32_t blockDim;
-    uint32_t coreNum;
-    uint32_t aivCoreNum;
-    uint32_t aicCoreNum;
-    uint64_t ubSize;
-    uint64_t l1Size;
-    uint64_t l0ASize;
-    uint64_t l0BSize;
-    uint64_t l0CSize;
-    uint64_t sysWorkspaceSize;
-    platform_ascendc::SocVersion socVersion;
-};
-
 class FFNTiling {
 public:
     FFNTilingData tilingData;
@@ -950,7 +936,7 @@ ge::graphStatus FFNTiling::CalMM1TilingBaseMNBasicBlock(const gert::TilingContex
         OP_CHECK_IF(CalMM1BaseM(context, tmpBaseN, l0CSize, mm1VaildUbBytes, baseM) != ge::GRAPH_SUCCESS,
                     OP_LOGW(context, "calculate mm1 baseM failed."), return ge::GRAPH_FAILED);
         uint32_t blockDimN = Ceil(n1, tmpBaseN);
-        uint64_t curBasicBlkOperTimes = Ceil(Ceil(maxTokens, baseM) * blockDimN, coreNum) * coreNum;
+        uint64_t curBasicBlkOperTimes = RoundUpToCoreNum64(CalcBlockCount64(maxTokens, baseM, n1, tmpBaseN), coreNum);
         if (curBasicBlkOperTimes < basicBlkOperTimes) {
             basicBlkOperTimes = curBasicBlkOperTimes;
             lastRatio = 0.0;
@@ -959,7 +945,7 @@ ge::graphStatus FFNTiling::CalMM1TilingBaseMNBasicBlock(const gert::TilingContex
         }
         float nRatio = nCal % tmpBaseN * 1.0f / tmpBaseN;
         for (uint32_t tmpBaseM = baseM; tmpBaseM >= SMALL_TOKEN_BOUND; tmpBaseM -= TINY_TOKEN_BOUND) {
-            uint64_t blockDim = Ceil(maxTokens, tmpBaseM) * blockDimN;
+            uint64_t blockDim = CalcBlockCount64(maxTokens, tmpBaseM, n1, tmpBaseN);
             if (blockDim > basicBlkOperTimes) {
                 break;
             }
@@ -980,17 +966,17 @@ ge::graphStatus FFNTiling::CalMMTilingBaseMNBasicBlock(const uint64_t basicBlkOp
     bool isRecomputed = false; // variable indicates whether baseM/baseN is recomputed
     uint32_t blockDimM = Ceil(maxTokens, baseM);
     uint32_t blockDimN = Ceil(n, baseN);
-    uint64_t blockDim = blockDimM * blockDimN;
+    uint64_t blockDim;
     if (blockDimM == 1) {
-        baseN = Ceil(n, basicBlkOperTimes);
+        baseN = static_cast<uint32_t>(CeilDiv64(n, basicBlkOperTimes));
         baseN = SixteenAlignUp(baseN);
         isRecomputed = true;
     } else if (blockDimN == 1) {
-        baseM = Ceil(maxTokens, basicBlkOperTimes);
+        baseM = static_cast<uint32_t>(CeilDiv64(maxTokens, basicBlkOperTimes));
         baseM = SixteenAlignUp(baseM);
         isRecomputed = true;
     }
-    blockDim = Ceil(maxTokens, baseM) * Ceil(n, baseN);
+    blockDim = CalcBlockCount64(maxTokens, baseM, n, baseN);
     if (blockDim >= basicBlkOperTimes && isRecomputed) {
         return ge::GRAPH_SUCCESS;
     }
@@ -1001,9 +987,8 @@ ge::graphStatus FFNTiling::CalMMTilingBaseMNBasicBlock(const uint64_t basicBlkOp
     float lastRatio = 0.f;
     for (uint32_t tmpBaseM = baseM; tmpBaseM >= TINY_TOKEN_BOUND; tmpBaseM -= TINY_TOKEN_BOUND) {
         float mRatio = mCal % tmpBaseM * 1.0f / tmpBaseM;
-        blockDimM = Ceil(maxTokens, tmpBaseM);
         for (uint32_t tmpBaseN = initialBaseN; tmpBaseN >= TINY_TOKEN_BOUND; tmpBaseN -= TINY_TOKEN_BOUND) {
-            blockDim = blockDimM * Ceil(n, tmpBaseN);
+            blockDim = CalcBlockCount64(maxTokens, tmpBaseM, n, tmpBaseN);
             if (blockDim > basicBlkOperTimes) {
                 break;
             }
@@ -1030,14 +1015,14 @@ ge::graphStatus FFNTiling::CalMM1TilingBaseMNKBasicBlock(const gert::TilingConte
     OP_CHECK_IF(CalMM1BaseM(context, baseN, platInfo.l0CSize, mm1VaildUbBytes, baseM1_) != ge::GRAPH_SUCCESS,
                 OP_LOGW(context, "calculate mm1 baseM failed."), return ge::GRAPH_FAILED);
     uint32_t blockDimM = Ceil(maxTokens, baseM1_);
-    uint64_t blockDim = blockDimM * Ceil(n1, baseN);
-    uint64_t basicBlkOperTimes = Ceil(blockDim, coreNum) * coreNum;
+    uint64_t blockDim = CalcBlockCount64(maxTokens, baseM1_, n1, baseN);
+    uint64_t basicBlkOperTimes = RoundUpToCoreNum64(blockDim, coreNum);
     if (blockDim > coreNum) {
         if (blockDimM == 1) {
-            baseN = Ceil(n1, basicBlkOperTimes);
+            baseN = static_cast<uint32_t>(CeilDiv64(n1, basicBlkOperTimes));
             baseN = SixteenAlignUp(baseN);
         } else if (baseN < baseM1_) {
-            baseM1_ = Ceil(maxTokens, basicBlkOperTimes);
+            baseM1_ = static_cast<uint32_t>(CeilDiv64(maxTokens, basicBlkOperTimes));
             baseM1_ = SixteenAlignUp(baseM1_);
         } else {
             OP_CHECK_IF(CalMM1TilingBaseMNBasicBlock(context, platInfo.l0CSize, mm1VaildUbBytes, basicBlkOperTimes,
@@ -1129,8 +1114,8 @@ ge::graphStatus FFNTiling::CalMM2TilingBaseMNKBasicBlock(const gert::TilingConte
 
     uint32_t baseM = std::min<uint32_t>(maxTokens, platInfo.l0CSize / (baseN * FP32_DATATYPE_SIZE));
     baseM = std::min<uint32_t>(SixteenAlign(baseM), MAX_BASEM);
-    uint64_t blockDim = Ceil(maxTokens, baseM) * Ceil(n2, baseN);
-    uint64_t basicBlkOperTimes = Ceil(blockDim, coreNum) * coreNum;
+    uint64_t blockDim = CalcBlockCount64(maxTokens, baseM, n2, baseN);
+    uint64_t basicBlkOperTimes = RoundUpToCoreNum64(blockDim, coreNum);
     OP_CHECK_IF(CalMMTilingBaseMNBasicBlock(basicBlkOperTimes, n2, baseM, baseN) != ge::GRAPH_SUCCESS,
                 OP_LOGW(context, "mm2 calculate baseMN failed."), return ge::GRAPH_FAILED);
 

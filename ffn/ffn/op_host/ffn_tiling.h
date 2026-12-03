@@ -19,6 +19,7 @@
 #include <vector>
 #include "register/tilingdata_base.h"
 #include "tiling/tiling_api.h"
+#include "platform/platform_info.h"
 
 namespace optiling {
 
@@ -58,6 +59,36 @@ TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, mm2TilingData);
 TILING_DATA_FIELD_DEF_STRUCT(FFNBaseParams, ffnBaseParams);
 END_TILING_DATA_DEF;
 REGISTER_TILING_DATA_CLASS(FFN, FFNTilingData)
+
+struct FFNCompileInfo {
+    uint32_t blockDim;
+    uint32_t coreNum;
+    uint32_t aivCoreNum;
+    uint32_t aicCoreNum;
+    uint64_t ubSize;
+    uint64_t l1Size;
+    uint64_t l0ASize;
+    uint64_t l0BSize;
+    uint64_t l0CSize;
+    uint64_t sysWorkspaceSize;
+    platform_ascendc::SocVersion socVersion;
+};
+
+// 64 位 block 数计算，保持在头文件内联，便于 host UT 在不分配张量的情况下断言精确结果。
+inline uint64_t CeilDiv64(uint64_t a, uint64_t b)
+{
+    return b == 0 ? a : (a + b - 1) / b;
+}
+
+inline uint64_t CalcBlockCount64(uint64_t m, uint64_t baseM, uint64_t n, uint64_t baseN)
+{
+    return CeilDiv64(m, baseM) * CeilDiv64(n, baseN);
+}
+
+inline uint64_t RoundUpToCoreNum64(uint64_t blockDim, uint64_t coreNum)
+{
+    return CeilDiv64(blockDim, coreNum) * coreNum;
+}
 } // namespace optiling
 
 #endif // AIR_CXX_RUNTIME_V2_OP_IMPL_FFN_H_

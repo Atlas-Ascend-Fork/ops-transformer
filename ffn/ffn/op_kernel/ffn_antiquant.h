@@ -470,7 +470,7 @@ protected:
         uint32_t expertIdx = currentExpert;
         uint32_t tilingCoreNum = n1Loops * m1Loops;
         bool isValidCore = (coreIdx < tilingCoreNum && subBlockIdx == 0);
-        uint64_t OffsetTail = n1Idx * singleN1;
+        uint64_t OffsetTail = static_cast<uint64_t>(n1Idx) * singleN1;
         if (isValidCore) {
             if (n1Idx == n1Loops - 1) {
                 curSingleN1 = singleN1Tail;
@@ -479,7 +479,7 @@ protected:
                 curSingleM = singleM1Tail;
             }
             tokensOffsetInner = tokensOffset + m1Idx * singleM1;
-            outOffset = uint64_t(m1Idx * singleM1) * n1 + OffsetTail;
+            outOffset = static_cast<uint64_t>(m1Idx) * singleM1 * n1 + OffsetTail;
 
             mm1.SetOrgShape(tokens, n1, k1);
             mm1.SetSingleShape(curSingleM, curSingleN1, k1);
@@ -515,7 +515,7 @@ protected:
         uint32_t m2Idx = coreIdx / n2Loops;
         uint32_t n2Idx = coreIdx % n2Loops;
         uint32_t curSingleM = singleM2;
-        uint64_t OffsetTail = n2Idx * singleN2;
+        uint64_t OffsetTail = static_cast<uint64_t>(n2Idx) * singleN2;
 
         if (coreIdx < tilingCoreNum) {
             curSingleN2 = singleN2;
@@ -532,8 +532,9 @@ protected:
             // mm2 compute
             mm2.SetOrgShape(tokens, n2, k2);
             mm2.SetSingleShape(curSingleM, curSingleN2, k2);
-            mm2CoreOffset = workspace1Size / dataTypeSize + uint64_t(m2Idx * singleM2) * k2;
-            outOffset = uint64_t(tokensOffset + m2Idx * singleM2) * n2 + OffsetTail;
+            mm2CoreOffset = workspace1Size / dataTypeSize + static_cast<uint64_t>(m2Idx) * singleM2 * k2;
+            outOffset =
+                (static_cast<uint64_t>(tokensOffset) + static_cast<uint64_t>(m2Idx) * singleM2) * n2 + OffsetTail;
             MM2Compute(expertIdx, OffsetTail);
         }
     }
