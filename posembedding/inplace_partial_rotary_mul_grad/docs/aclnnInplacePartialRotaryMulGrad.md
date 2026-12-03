@@ -186,7 +186,7 @@ aclnnStatus aclnnInplacePartialRotaryMulGrad(
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>4</td>
-      <td>×</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>sin</td>
@@ -196,7 +196,7 @@ aclnnStatus aclnnInplacePartialRotaryMulGrad(
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>4</td>
-      <td>×</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>rotaryMode</td>
@@ -335,7 +335,7 @@ aclnnStatus aclnnInplacePartialRotaryMulGrad(
 ## 约束说明
 
 - 该算子仅支持Ascend 950PR&950DT系列产品。
-- 该算子仅支持连续Tensor，不支持非连续Tensor。
+- 输入张量dyRef仅支持连续Tensor，不支持非连续Tensor（dyRef为Inplace模式原地写回，非连续时无法正确写回结果）；cos、sin支持非连续Tensor。
 - **该算子当前版本仅支持interleave模式（`rotary_mode=1`）**。half（0）、quarter（2）、interleave-half（3）模式暂未实现。
 
 - 确定性计算：

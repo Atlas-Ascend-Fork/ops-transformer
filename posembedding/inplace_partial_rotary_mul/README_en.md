@@ -95,7 +95,7 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-- Non-contiguous tensors are not supported.
+- Input tensor xRef supports only contiguous tensors. Non-contiguous tensors are not supported (xRef is written back in place in Inplace mode; a non-contiguous xRef cannot be written back correctly). cos and sin support non-contiguous tensors.
 - The last dimension (D) of the input tensor xRef must not exceed 1024.
 - In interleave mode (rotary_mode = 1), the last dimension (D) of xRef must be a multiple of 2.
 - The last dimensions of the input tensors cos and sin must be the same size, and the size must equal the slice length of partialSlice (that is, partialSlice[1] - partialSlice[0]).
