@@ -192,6 +192,8 @@ import torch
 import torch_npu
 import cann_ops_transformer
 
+# 示例尺寸：B为Batch数，S为序列长度，H为hidden size，D为head dimension。
+# cmp_ratio为压缩率，block_size为分页cache的block大小。
 B = 1
 S = 8
 H = 4096
@@ -200,22 +202,28 @@ cmp_ratio = 4
 block_size = 16
 device = "npu:0"
 
+# 构造BSH输入、K和Gate投影权重，以及组内位置偏置；本例不启用LayerNorm。
 hidden_states = torch.randn((B, S, H), dtype=torch.bfloat16, device=device)
 wk = torch.randn((D, H), dtype=torch.bfloat16, device=device)
 gate_weight = torch.randn((D, H), dtype=torch.bfloat16, device=device)
 ape = torch.randn((cmp_ratio, D), dtype=torch.float32, device=device)
 
+# 计算每个Batch所需的逻辑block数，建立逻辑block到物理block的映射。
+# 物理block 0为保留块，有效映射从1开始。
 block_num = (S + block_size - 1) // block_size
 cache_block_table = torch.arange(
     1, B * block_num + 1, dtype=torch.int32, device=device
 ).reshape(B, block_num)
+# 分配分页cache，额外保留物理block 0；前D列保存K，后D列保存Gate。
 state_cache = torch.zeros(
     (B * block_num + 1, block_size, 2 * D),
     dtype=torch.float32,
     device=device,
 )
+# 每个Batch从逻辑位置0开始，本次调用不需要读取历史token。
 start_pos = torch.zeros((B,), dtype=torch.int32, device=device)
 
+# 每cmp_ratio个token压缩为一个Key，state_cache由算子原地更新。
 pooled_key = cann_ops_transformer.key_pool(
     hidden_states,
     wk,
@@ -227,15 +235,17 @@ pooled_key = cann_ops_transformer.key_pool(
     cmp_ratio=cmp_ratio,
 )
 torch.npu.synchronize()
-print(pooled_key.shape)
+print(pooled_key.shape)  # 预期输出：torch.Size([1, 2, 128])，8个token压缩为2个Key。
 ```
 
 启用 LayerNorm 时，同时传入 `norm_weight` 和 `norm_bias`：
 
 ```python
+# 复用上例的输入、分页cache和尺寸；成对提供FP32的LayerNorm权重与偏置。
 norm_weight = torch.ones((D,), dtype=torch.float32, device=device)
 norm_bias = torch.zeros((D,), dtype=torch.float32, device=device)
 
+# 沿每个token的D维执行LayerNorm后再池化，输出shape与未启用时相同。
 pooled_key = cann_ops_transformer.key_pool(
     hidden_states,
     wk,
@@ -250,6 +260,8 @@ pooled_key = cann_ops_transformer.key_pool(
     rotary_mode=1,
     cmp_ratio=cmp_ratio,
 )
+torch.npu.synchronize()
+print(pooled_key.shape)  # 预期输出：torch.Size([1, 2, 128])。
 ```
 
 ### TorchAir 图模式调用（暂不支持）

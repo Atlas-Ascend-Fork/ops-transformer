@@ -35,15 +35,23 @@
   ```text
   K = hiddenStates @ wk.T
   G = hiddenStates @ gateWeight.T
-  K_norm = LayerNorm(K, dim=-1)  # 提供normWeightOptional/normBiasOptional时
   ```
 
-  对第`q`个全局压缩组：
+  当同时提供`normWeightOptional`和`normBiasOptional`时，沿每个token的
+  最后一维`D`执行LayerNorm；二者均为空指针时，直接使用投影结果，即`K_norm = K`：
+
+  ```text
+  K_norm = LayerNorm(K, dim=-1)
+  ```
+
+  对第`b`个Batch中已完成的第`q`个全局压缩组，组内位置`r`的范围为
+  `0 <= r < cmpRatio`。`q`从`floor(startPos[b]/cmpRatio)`开始，
+  小于`floor((startPos[b]+seqLen[b])/cmpRatio)`：
 
   ```text
   logits[q, r] = G[q * cmpRatio + r] + ape[r]
   weight = softmax(logits, dim=0)
-  pooled[b, q - startPool[b]] = sum(weight[r] * K_norm[q * cmpRatio + r], dim=0)
+  pooled[b, q - floor(startPos[b]/cmpRatio)] = sum(weight[r] * K_norm[q * cmpRatio + r], dim=0)
   ```
 
   历史token通过`cacheBlockTable`从`stateCache`读取，当前输入token的投影
@@ -172,7 +180,7 @@ aclnnStatus aclnnKeyPool(
     <td>cacheBlockTable（aclTensor*）</td>
     <td>输入</td>
     <td>表示逻辑block到物理cache block的映射表。</td>
-    <td><ul><li>不支持空Tensor，每个Batch对应一行逻辑block映射。</li><li>shape为[B,L]。</li><li>二维映射表对应的线性分页缓存路径中，物理block 0为保留块，不写回状态；需保存有效状态的映射应使用[1,block_num-1]，未使用表项可保留0。</li></ul></td>
+    <td><ul><li>BSH场景B=0时支持空Tensor；其他场景不支持空Tensor。每个Batch对应一行逻辑block映射。</li><li>shape为[B,L]。</li><li>二维映射表对应的线性分页缓存路径中，物理block 0为保留块，不写回状态；需保存有效状态的映射应使用[1,block_num-1]，未使用表项可保留0。</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>2</td>
@@ -182,7 +190,7 @@ aclnnStatus aclnnKeyPool(
     <td>startPos（aclTensor*）</td>
     <td>输入</td>
     <td>表示每个Batch当前输入在逻辑序列中的起始位置。</td>
-    <td><ul><li>不支持空Tensor。</li><li>shape为[B]。</li></ul></td>
+    <td><ul><li>BSH场景B=0时支持空Tensor；其他场景不支持空Tensor。</li><li>shape为[B]。</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>1</td>
@@ -252,7 +260,7 @@ aclnnStatus aclnnKeyPool(
     <td>cmpRatio（int64_t）</td>
     <td>输入</td>
     <td>公式中的cmpRatio，表示压缩率，即每组参与池化的token数。</td>
-    <td>取值范围为{2,4,8,16,32,64,128}。</td>
+    <td>默认值为4，取值范围为{2,4,8,16,32,64,128}。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -452,6 +460,8 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
 - `cosOptional`和`sinOptional`必须同时为空，当前不支持RoPE；
   `sequsedOptional`必须为空，当前不支持通过`attention_mask`选择token。
 - 支持BSH场景的`B=0`或`S=0`，以及TH场景的`T=0`。
+  BSH场景的`B=0`时，`startPos`和`cacheBlockTable`分别为shape为`[0]`和`[0,L]`的空Tensor，
+  仍须提供有效的aclTensor指针，不能传空指针。
   当BSH场景的`B=0`或`S=0`，或TH场景的`T=0`，且输出为空Tensor时，接口可直接返回成功，
   不会因`cosOptional`、`sinOptional`或`sequsedOptional`传入Tensor而返回`561002`。
 - `cmpRatio`的默认值为4，取值范围是`2/4/8/16/32/64/128`。
@@ -541,7 +551,7 @@ int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &
     ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
 
-    // 计算连续selfOrResult的strides
+    // 计算连续aclTensor的strides
     std::vector<int64_t> strides(shape.size(), 1);
     for (int64_t i = static_cast<int64_t>(shape.size()) - 2; i >= 0; --i) {
         strides[i] = shape[i + 1] * strides[i + 1];
@@ -736,7 +746,7 @@ int main()
 }
 ```
 
-当前 BSH 示例中 `cosOptional`、`sinOptional`、`cuSeqlensOptional`和
+当前BSH示例中`cosOptional`、`sinOptional`、`cuSeqlensOptional`和
 `sequsedOptional`均传空指针；TH场景需要按输入约束创建并传入
 `cuSeqlensOptional`。示例执行命令如下：
 
