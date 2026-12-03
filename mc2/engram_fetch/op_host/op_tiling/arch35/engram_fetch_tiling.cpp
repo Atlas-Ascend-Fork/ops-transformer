@@ -1713,7 +1713,10 @@ static ge::graphStatus SetRailBaseTilingData(const gert::TilingContext* context,
     tilingData.rankSize = worldSize; // 分轨语义：world
     tilingData.totalRecv = totalRecv;
     tilingData.hiddenDim = hiddenDim;
-    tilingData.numMaxTokensPerRank = 0; // 分轨不读（仅老路径容量口径）
+    // 全局单卡请求数上限（流式生产池 cat 区上界；缺省退化为 cap，与 kernel 同式）
+    auto numMaxTokensPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_MAX_TOKENS_PER_RANK);
+    tilingData.numMaxTokensPerRank =
+        (numMaxTokensPerRankPtr != nullptr && *numMaxTokensPerRankPtr > 0) ? *numMaxTokensPerRankPtr : totalRecv;
     tilingData.numSfPacks = numSfPacks;
 
     auto numEntriesPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_ENTRIES_PER_RANK);
@@ -1872,7 +1875,9 @@ static ge::graphStatus SetRailBatchRows(const gert::TilingContext* context, Engr
 /// @brief 常驻 UB 分段字节数（行块/状态/临时/索引/流状态）
 static void CalcRailUbSegments(const EngramFetchTilingData& tilingData, RailTilingCtx& ctx)
 {
-    ctx.rowBlockBytes = static_cast<uint32_t>(tilingData.batchRowsResp * ctx.rowStrideResp);
+    ctx.rowBlockBytes =
+        static_cast<uint32_t>(std::max<uint64_t>(static_cast<uint64_t>(tilingData.batchRowsReq) * ctx.rowStrideReq,
+                                                 static_cast<uint64_t>(tilingData.batchRowsResp) * ctx.rowStrideResp));
     ctx.statusBytes = static_cast<uint32_t>(
         AlignTo(Mc2Kernel::RAIL_STATUS_SLOT_NUM * Mc2Kernel::STATE_OFFSET +
                     static_cast<int64_t>(tilingData.aivNum) * Mc2Kernel::RAIL_STATUS_PER_CORE_BYTES,
@@ -1889,9 +1894,10 @@ static void CalcRailUbSegments(const EngramFetchTilingData& tilingData, RailTili
         ctx.tempBytes = coreArrayBytes;
     }
     ctx.indicesBytes = Mc2Kernel::IDX_BUF_BYTES;
-    // F 组流状态：每槽滚动 staged（ranksPerSupernode 个 int32）；S 组流状态：5 × 名下目的数 int32
+    // F 组流状态：每槽滚动 staged + 已发布 published（各 ranksPerSupernode 个 int32）；
+    // S 组流状态：7×名下目的 + 2×名下目的×fCoreCnt（drainedLocal/ackedLocal 双块）int32
     ctx.flowBytes = static_cast<uint32_t>(
-        AlignTo(static_cast<int64_t>(ctx.topo.ranksPerSupernode) * sizeof(int32_t), Mc2Kernel::UB_ALIGN));
+        AlignTo(2LL * static_cast<int64_t>(ctx.topo.ranksPerSupernode) * sizeof(int32_t), Mc2Kernel::UB_ALIGN));
 }
 
 /// @brief 常驻 UB 预算账本校验（WinLocalCopy ping/pong 与 SortLib 分时复用，由 ubSize 总量兜底）
@@ -1902,14 +1908,18 @@ static ge::graphStatus CheckRailUbBudget(const gert::TilingContext* context, con
 
     uint32_t sDests = ctx.topo.ranksPerSupernode + ctx.topo.supernodeCnt;
     uint32_t sCnt = (tilingData.sendCoreCnt > 0U) ? tilingData.sendCoreCnt : 1U;
-    uint32_t sFlowBytes = static_cast<uint32_t>(
-        AlignTo(static_cast<int64_t>(Mc2Kernel::SFLOW_SEG_NUM) * ((sDests + sCnt - 1U) / sCnt) * sizeof(int32_t),
-                Mc2Kernel::UB_ALIGN));
+    uint32_t fCnt = (tilingData.fwdCoreCnt > 0U) ? tilingData.fwdCoreCnt : 1U;
+    uint32_t myDests = (sDests + sCnt - 1U) / sCnt;
+    uint64_t sFlowInts = (SFLOW_SEG_LOCAL_CNT + 1ULL) * myDests + SFLOW_SEG_DOUBLED_BLOCKS * myDests * fCnt;
+    uint32_t sFlowBytes =
+        static_cast<uint32_t>(AlignTo(static_cast<int64_t>(sFlowInts) * sizeof(int32_t), Mc2Kernel::UB_ALIGN));
     const uint64_t creditSpinBytes = Mc2Kernel::UB_ALIGN;  // 信用读自旋格
     const uint64_t cursorBytes = 2U * Mc2Kernel::UB_ALIGN; // 游标
+    constexpr uint64_t producerBufBytes = 8U * 1024U;      // 流式生产者 bank（kernel producerBuf_）
     uint64_t permanentUb = Mc2Kernel::HCOMM_INIT_SIZE + ctx.statusBytes + ctx.tempBytes + ctx.indicesBytes +
                            creditSpinBytes + Mc2Kernel::RECV_AREA_HEAD + static_cast<uint64_t>(ctx.rowBlockBytes) +
-                           static_cast<uint64_t>(ctx.flowBytes) + static_cast<uint64_t>(sFlowBytes) + cursorBytes;
+                           static_cast<uint64_t>(ctx.flowBytes) + static_cast<uint64_t>(sFlowBytes) + cursorBytes +
+                           producerBufBytes;
     OP_TILING_CHECK(permanentUb >= tilingData.ubSize,
                     OP_LOGE(nodeName, "permanent UB (%llu) exceeds availUbSize (%llu)", permanentUb, tilingData.ubSize),
                     return ge::GRAPH_FAILED);
@@ -1953,6 +1963,25 @@ static ge::graphStatus SetRailSortLibTilingData(const gert::TilingContext* conte
     return ge::GRAPH_SUCCESS;
 }
 
+/// @brief F 暂存环容量倍率：S 惰性 drain/ack 的在途深度（未 ack 行数 ≤ mult×批行数）。
+///       总量预算内取大（mult 越大 drain 摊得越薄）；上限 4、下限 2——
+///       fCoreCnt×slots×mult×ringStride 超 512MB 预算逐级降到 2
+static void SetRailRelayRingMult(EngramFetchTilingData& tilingData, const RailTilingCtx& ctx)
+{
+    constexpr uint32_t kRelayMultMax = 4U;
+    constexpr uint32_t kRelayMultMin = 2U;
+    constexpr int64_t kRelayTotalBudgetBytes = 512LL * 1024LL * 1024LL;
+    const int64_t ringStride =
+        std::max<int64_t>(tilingData.batchRowsReq * ctx.rowStrideReq, tilingData.batchRowsResp * ctx.rowStrideResp);
+    const int64_t streams =
+        static_cast<int64_t>(tilingData.fwdCoreCnt) * static_cast<int64_t>(ctx.topo.ranksPerSupernode);
+    uint32_t mult = kRelayMultMax;
+    while (mult > kRelayMultMin && streams * static_cast<int64_t>(mult) * ringStride > kRelayTotalBudgetBytes) {
+        --mult;
+    }
+    tilingData.relayRingMult = mult;
+}
+
 /// @brief 分轨 tilingData 落表：拓扑、行距、N 反解、批行数、SortLib 参数、UB 预算校验
 /// @note 行距：req 族恒 32B，resp 族按 hiddenBytes+sf 对齐到 32B；
 ///       N 反解把 commBufferSize 分满，批行数按 65504B 预算（blockLen 为 uint16）
@@ -1982,6 +2011,7 @@ static ge::graphStatus SetRailTilingData(const gert::TilingContext* context, Eng
                                                           "collect cap overflow (cap < 0 or cap > INT64_MAX/8)"),
                     return ge::GRAPH_FAILED);
 
+    SetRailRelayRingMult(tilingData, ctx);
     CalcRailUbSegments(tilingData, ctx);
     OP_TILING_CHECK(CheckRailUbBudget(context, tilingData, ctx) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "CheckRailUbBudget failed."), return ge::GRAPH_FAILED);
@@ -2030,7 +2060,7 @@ static ge::graphStatus PrepareRailWorkspace(const gert::TilingContext* context, 
     return ge::GRAPH_SUCCESS;
 }
 
-/// @brief ①-⑫ 分轨 workspace 分段字节数合计
+/// @brief ①-⑬ 分轨 workspace 分段字节数合计
 static int64_t CalcRailWorkspaceSegs(const EngramFetchTilingData& tilingData, const RailWorkspaceCtx& ws)
 {
     const int64_t world = ws.world;
@@ -2042,8 +2072,10 @@ static int64_t CalcRailWorkspaceSegs(const EngramFetchTilingData& tilingData, co
 
     // ① sortedIndices：SortLib 产物（按 entry 升序）
     int64_t wsSortedIndices = AlignTo(numTokens * 4, Mc2Kernel::UB_ALIGN);
-    // ② srcSorted：recv_local_entry 每行位的来源 src 伴随（B2 S 逐行取行头 dst）
+    // ② srcSorted/token：recv_local_entry 每行位的来源 src 与请求方 token 伴随
+    //    （B2 S 取 dst，RESP 头回带 token 解除行序约束）
     int64_t wsSrcSorted = AlignTo(cap * 4, Mc2Kernel::UB_ALIGN);
+    int64_t wsRecvToken = AlignTo(cap * 4, Mc2Kernel::UB_ALIGN);
     // ③ 桶表：头部(taskCount+每核段数) + 核条带(段(dst,start,cnt)×3 int32) + 任务表((kind,dst,start,cnt)×4)
     //    条带容量 = max(T, world)/核 + 2（B1 按 owner 切段、B2 按 world 切片出非零源条带）
     int64_t stripCap = (numTokens > world ? numTokens : world) / aivNum + 2;
@@ -2051,38 +2083,141 @@ static int64_t CalcRailWorkspaceSegs(const EngramFetchTilingData& tilingData, co
                           static_cast<int64_t>(aivNum) * stripCap * 3 * sizeof(int32_t) +
                           (numTokens + aivNum) * 4 * sizeof(int32_t);
     wsBucketSeg = AlignTo(wsBucketSeg, Mc2Kernel::UB_ALIGN);
-    // ④ F 暂存环（两族分时复用）：fCoreCnt × ranksPerSupernode 槽 × ringStride——每 (F核,owner槽)
-    //    私有环格（SPSC：F 备行/属主 S 核发走；背压 = staged−drained < 批行数(族)）
-    int64_t wsRelay = static_cast<int64_t>(tilingData.fwdCoreCnt) * slots * ringStride;
-    // ⑤ relay 三表：staged/drained/eof 各 align32(fCoreCnt×ranksPerSupernode×4)
+    // ④ F 暂存环（两族分时复用）：fCoreCnt × ranksPerSupernode 槽 × mult×ringStride——每 (F核,owner槽)
+    //    私有环格（SPSC：F 备行/属主 S 核发走；mult = 惰性 drain 在途深度，背压 = staged−acked < mult×批行数）
+    const uint32_t relayRingMult = (tilingData.relayRingMult >= 2U) ? tilingData.relayRingMult : 2U;
+    int64_t wsRelay = static_cast<int64_t>(tilingData.fwdCoreCnt) * slots * relayRingMult * ringStride;
+    // ⑤ relay 三表 + B2 并行消费游标：staged/drained/eof 各 align32(fCoreCnt×ranksPerSupernode×4)
     int64_t relayCtlBytes =
         AlignTo(static_cast<int64_t>(tilingData.fwdCoreCnt) * slots * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
     int64_t wsRelayCtl = 3 * relayCtlBytes;
-    // ⑥ S 拼块 GM 暂存：行块经此转 WriteNbi（每 S 核一格；两子阶段分时复用）
-    int64_t wsSStage = static_cast<int64_t>(tilingData.sendCoreCnt) * ringStride;
-    // ⑦ 收集数组：aivNum × cap × (src,entry) 对——每核独立游标段（B1 记账；C1 稳定散射输入）
-    int64_t wsCollect = AlignTo(static_cast<int64_t>(aivNum) * cap * 8, Mc2Kernel::UB_ALIGN);
+    int64_t wsParallelRead =
+        AlignTo(static_cast<int64_t>(tilingData.fwdCoreCnt) * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
+    // B2 owner 区并行消费游标（O 分组；aivNum 上界，与 relay 三表同段清零）
+    wsParallelRead += AlignTo(static_cast<int64_t>(aivNum) * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
+    // ⑥ S 拼块 GM 暂存：行块经此转 WriteNbi（每 S 核 4 槽流水；两子阶段分时复用）——4 与 kernel
+    //    S_STAGE_SLOTS 同步
+    int64_t wsSStage = static_cast<int64_t>(tilingData.sendCoreCnt) * 4 * ringStride;
+    // ⑥' B2 rail 生产块池 + 就绪位：与 kernel railPoolBlocks_ 同式（ceil(numTokens/batch)+超节点数，
+    //     256MB 预算钳制；池不足时 kernel 回退单核拼发，workspace 仍按钳制值保留）
+    {
+        const int64_t supernodeCnt =
+            (tilingData.ranksPerSupernode > 0U) ? ws.world / static_cast<int64_t>(tilingData.ranksPerSupernode) : 0;
+        int64_t railPool = (numTokens + static_cast<int64_t>(tilingData.batchRowsResp) - 1) /
+                               static_cast<int64_t>(tilingData.batchRowsResp) +
+                           supernodeCnt;
+        const int64_t stride = (ringStride > 0) ? ringStride : 1;
+        const int64_t capBlocks = RAIL_POOL_BUDGET / stride;
+        if (railPool > capBlocks) {
+            railPool = capBlocks;
+        }
+        if (railPool < 1) {
+            railPool = 1;
+        }
+        wsSStage += railPool * ringStride + AlignTo(railPool * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
+    }
+    // ⑦ 收集数组：aivNum × collectCap × 32B 扁平行（= req 行距；B1 run 级整拷；C1 两遍散射输入）。
+    //    collectCap = 本卡请求行总数 cap（各 rank T 可不同，不能按本卡 numTokens 推界；与 kernel 同式）
+    const int64_t collectCap = (cap > 0) ? cap : 1;
+    int64_t wsCollect = AlignTo(static_cast<int64_t>(aivNum) * collectCap * Mc2Kernel::UB_ALIGN, Mc2Kernel::UB_ALIGN);
+    // ⑦' 切片直方图/基址表：aivNum × world × 4B（两遍散射；world > 1024 时 kernel 走回退路径不用本表，
+    //     但 workspace 按上界分配保持布局一致）
+    int64_t wsHistBase = AlignTo(static_cast<int64_t>(aivNum) * world * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
     // ⑧ srcArrive：world×4B（B1 每源到达 / C1 fill / B2 每源响应计数——分时复用）
     int64_t wsSrcArrive = AlignTo(world * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
     // ⑨ 双前缀表：recvPrefix(rdispls)/sendPrefix(sdispls)，各含 [world] 总量位
     int64_t wsRecvPrefix = AlignTo((world + 1) * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
     int64_t wsSendPrefix = AlignTo((world + 1) * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
-    // ⑩ counterScratch：信用读落地格（每核独占 32B）
-    int64_t wsCounterScratch = static_cast<int64_t>(aivNum) * Mc2Kernel::UB_ALIGN;
-    // ⑪ flagScratch：DFX 汇总槽 [0..15] + S 核 ③ 失败快照 [16 + c*4 ..+3]（与 kernel
-    //    CalcWorkSpaceOffset 同宽）
-    int64_t wsFlagScratch = (16 + static_cast<int64_t>(tilingData.sendCoreCnt) * 4) * 4;
-    // ⑫ 前缀两遍 scratch + DFX 进度码
-    int64_t coreArrayAligned = AlignTo(static_cast<int64_t>(aivNum) * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
-    int64_t wsSegCount = coreArrayAligned;
-    int64_t wsCoreStart = coreArrayAligned;
-    int64_t wsDfx = coreArrayAligned;
+    // ⑩ counterScratch：barrier 通告/收尾写暂存格（每核独占 32B）+ S 信用读每目的独占格
+    //    [sendCoreCnt][ceil(dests/sendCoreCnt)]×32B（持久信用：每目的独占格，在途读跨目的不互踩）
+    uint32_t sCoreCnt = (tilingData.sendCoreCnt > 0U) ? tilingData.sendCoreCnt : 1U;
+    uint32_t railDests = static_cast<uint32_t>(ws.world / tilingData.ranksPerSupernode) + tilingData.ranksPerSupernode;
+    uint32_t maxSDests = (railDests + sCoreCnt - 1U) / sCoreCnt;
+    int64_t wsCounterScratch = static_cast<int64_t>(aivNum) * Mc2Kernel::UB_ALIGN +
+                               static_cast<int64_t>(sCoreCnt) * static_cast<int64_t>(maxSDests) * Mc2Kernel::UB_ALIGN;
+    // ⑪ 前缀两遍 scratch（segCount / coreStart，各 [aiv]×4B 对齐）
+    const int64_t coreArrayAligned = AlignTo(static_cast<int64_t>(aivNum) * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
+    const int64_t wsSegCount = coreArrayAligned;
+    const int64_t wsCoreStart = coreArrayAligned;
+    // ⑬ B2 流式生产池：cat 分区（intra(ranksPerSupernode-1) + 远端轨道(snCnt-1)），区槽交织 slot = k×P + p；
+    //     控制段 [collLive(aiv)][collDone(aiv)][fin P×cats][done P] + 池就绪位 + 池块区（与 kernel 同式）
+    //     与 kernel FinalizeStageRing 同式——P/区宽按 tiling 落表组数推导（不一致 kernel 回退任务表路径）
+    int64_t wsStreamPool = 0;
+    {
+        const int64_t supernodeCnt =
+            (tilingData.ranksPerSupernode > 0U) ? ws.world / static_cast<int64_t>(tilingData.ranksPerSupernode) : 0;
+        const int64_t ranksPerSupernode = static_cast<int64_t>(tilingData.ranksPerSupernode);
+        const int64_t tilingAivNum = static_cast<int64_t>(aivNum);
+        const int64_t tilingSendCoreCnt =
+            (tilingData.sendCoreCnt > 0U) ? static_cast<int64_t>(tilingData.sendCoreCnt) : 1;
+        const int64_t tilingFwdCoreCnt = (tilingData.fwdCoreCnt > 0U) ? static_cast<int64_t>(tilingData.fwdCoreCnt) : 1;
+        const int64_t ownerCoreCnt = tilingAivNum - tilingSendCoreCnt - tilingFwdCoreCnt;
+        int64_t cats = (ranksPerSupernode - 1) + (supernodeCnt - 1);
+        if (cats < 0) {
+            cats = 0;
+        }
+        int64_t senders = (tilingSendCoreCnt < ranksPerSupernode + supernodeCnt) ? tilingSendCoreCnt :
+                                                                                   ranksPerSupernode + supernodeCnt;
+        int64_t relayExcl = (supernodeCnt < tilingFwdCoreCnt) ? supernodeCnt : tilingFwdCoreCnt;
+        int64_t oColl = (ranksPerSupernode < ownerCoreCnt) ? ranksPerSupernode : ownerCoreCnt;
+        if (oColl < 0) {
+            oColl = 0;
+        }
+        int64_t producerCandidateCnt = tilingAivNum - senders - relayExcl - oColl;
+        if (producerCandidateCnt < 0) {
+            producerCandidateCnt = 0;
+        }
+        constexpr int64_t producerCap = 16;
+        constexpr int64_t producerBufInts = 8 * 1024 / 4; // 生产者私有 UB（kernel producerBuf_ 8KB）
+        constexpr int64_t producerBufMargin = 16;
+        int64_t producerCnt = (producerCandidateCnt > producerCap) ? producerCap : producerCandidateCnt;
+        const int64_t batch = (tilingData.batchRowsResp > 0U) ? static_cast<int64_t>(tilingData.batchRowsResp) : 1;
+        // 与 kernel CatMaxFlushes 同式：单生产者发射次数 = cat 行均摊 + chunk 轮转量化松弛（128 行 × 承载段数）
+        constexpr int64_t waveChunkRows = 128;
+        int64_t boundBlocks = 0;
+        if (producerCnt > 0 && cats > 0) {
+            // 生产者 bank 容量（与 kernel BankCap 同式）：bank 满即发射，发射次数按 BankCap 计
+            int64_t flushRows = (producerBufInts - 2 * cats - aivNum - producerBufMargin) / (3 * cats);
+            if (flushRows > batch) {
+                flushRows = batch;
+            }
+            if (flushRows < 1) {
+                flushRows = 1;
+            }
+            // cat 行数严格上界（与 kernel CatMaxFlushes 同式）：池行为对端请求本卡的 resp 行，
+            // 超内 cat ≤ maxTokensPerRank、跨超 cat ≤ ranksPerSupernode×maxTokensPerRank，均不超过 cap
+            const int64_t maxTokensPerRank =
+                (tilingData.numMaxTokensPerRank > 0) ? tilingData.numMaxTokensPerRank : cap;
+            for (int64_t c = 0; c < cats; ++c) {
+                const int64_t catCap =
+                    (c < ranksPerSupernode - 1) ? maxTokensPerRank : ranksPerSupernode * maxTokensPerRank;
+                const int64_t rowsBound = ((catCap < cap) ? catCap : cap) + batch;
+                const int64_t segSlack = waveChunkRows * ((c < ranksPerSupernode - 1) ? 1 : ranksPerSupernode);
+                const int64_t rowsPerProducer = rowsBound / producerCnt + segSlack;
+                const int64_t maxK = (rowsPerProducer + flushRows - 1) / flushRows + 1;
+                boundBlocks += maxK * producerCnt + 2;
+            }
+        }
+        const int64_t stride = (ws.ringStride > 0) ? ws.ringStride : 1;
+        int64_t pool = boundBlocks;
+        if (pool > STREAM_POOL_BUDGET / stride) {
+            pool = STREAM_POOL_BUDGET / stride;
+        }
+        if (pool < 1) {
+            pool = 1;
+        }
+        int64_t ctlInts = 2 * static_cast<int64_t>(aivNum) + producerCnt * (cats + 2); // 与 kernel 控制段布局同式
+        wsStreamPool = static_cast<int64_t>(pool) * ws.ringStride +
+                       AlignTo(pool * sizeof(int32_t), Mc2Kernel::UB_ALIGN) +
+                       AlignTo(ctlInts * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
+    }
 
-    return wsSortedIndices + wsSrcSorted + wsBucketSeg + wsRelay + wsRelayCtl + wsSStage + wsCollect + wsSrcArrive +
-           wsRecvPrefix + wsSendPrefix + wsCounterScratch + wsFlagScratch + wsSegCount + wsCoreStart + wsDfx;
+    return wsSortedIndices + wsSrcSorted + wsRecvToken + wsBucketSeg + wsRelay + wsRelayCtl + wsParallelRead +
+           wsSStage + wsCollect + wsHistBase + wsSrcArrive + wsRecvPrefix + wsSendPrefix + wsCounterScratch +
+           wsSegCount + wsCoreStart + wsStreamPool;
 }
 
-/// @brief ⑬ SortLib 六段 workspace（老公式，numTokens 规模；与 kernel InitWorkspaceLayout 逐段一致）
+/// @brief ⑭ SortLib 六段 workspace（numTokens 规模；与 kernel InitWorkspaceLayout 逐段一致）
 static int64_t CalcRailSortWorkspace(const EngramFetchTilingData& tilingData, int64_t numTokens)
 {
     constexpr int64_t kRadixRounds = 4;
@@ -2108,7 +2243,6 @@ static ge::graphStatus SetRailWorkSpace(gert::TilingContext* context, const Engr
     RailWorkspaceCtx ws;
     OP_TILING_CHECK(PrepareRailWorkspace(context, tilingData, ws) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "PrepareRailWorkspace failed."), return ge::GRAPH_FAILED);
-
     int64_t wsTotal = CalcRailWorkspaceSegs(tilingData, ws) + CalcRailSortWorkspace(tilingData, ws.numTokens);
     wsTotal = AlignTo(wsTotal, BUFFER_ALIGNMENT);
     wsTotal += SYSTEM_NEED_WORKSPACE;

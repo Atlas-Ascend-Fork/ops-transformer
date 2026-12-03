@@ -176,25 +176,25 @@ constexpr uint32_t RAIL_I32_BYTES = 4U;             // int32 元素步长字节�
 constexpr uint32_t RAIL_STATUS_SLOT_NUM = 2U;       // 状态区槽数（clr / done 两轮）
 constexpr uint32_t RAIL_STATUS_PER_CORE_INT32 = 2U; // 每核状态计数个数（int32）
 constexpr uint32_t RAIL_STATUS_PER_CORE_BYTES = RAIL_STATUS_PER_CORE_INT32 * RAIL_I32_BYTES; // 每核 8B
-constexpr uint32_t RAIL_RELAY_CTL_TABLES = 3U;  // relay 控制三表：staged / drained / eof
-constexpr uint32_t SFLOW_SEG_NUM = 5U;          // sflow 每目的段数（flowW/flowR/taskIdx/ownOff/fin）
-constexpr uint32_t RAIL_STRIP_ENT_BYTES = 12U;  // 条带表项 (dst, startRow, rowCount)
-constexpr uint32_t RAIL_STRIP_START_OFF = 4U;   // 条带项 startRow 字段偏移
-constexpr uint32_t RAIL_STRIP_LEN_OFF = 8U;     // 条带项 rowCount 字段偏移
-constexpr uint32_t RAIL_TASK_ENT_BYTES = 16U;   // 任务表项 (kind, dstRank, startRow, rowCount)
-constexpr uint32_t RAIL_TASK_DST_OFF = 4U;      // 任务项 dstRank 字段偏移
-constexpr uint32_t RAIL_TASK_START_OFF = 8U;    // 任务项 startRow 字段偏移
-constexpr uint32_t RAIL_TASK_LEN_OFF = 12U;     // 任务项 rowCount 字段偏移
-constexpr uint32_t RAIL_ROWHEAD_SRC_OFF = 4U;   // 拼行 32B 头 src 字段偏移
-constexpr uint32_t RAIL_ROWHEAD_ENTRY_OFF = 8U; // 拼行 32B 头 entry 字段偏移
-constexpr uint32_t RAIL_ROWHEAD_RSVD_OFF = 12U; // 拼行 32B 头保留字段偏移
+constexpr uint32_t RAIL_RELAY_CTL_TABLES = 3U;   // relay 控制三表：staged / drained / eof
+constexpr uint32_t SFLOW_SEG_NUM = 5U;           // grad sflow 每目的段数（flowW/flowR/taskIdx/ownOff/fin）
+constexpr uint32_t RAIL_STRIP_ENT_BYTES = 12U;   // 条带表项 (dst, startRow, rowCount)
+constexpr uint32_t RAIL_STRIP_START_OFF = 4U;    // 条带项 startRow 字段偏移
+constexpr uint32_t RAIL_STRIP_LEN_OFF = 8U;      // 条带项 rowCount 字段偏移
+constexpr uint32_t RAIL_TASK_ENT_BYTES = 16U;    // 任务表项 (kind, dstRank, startRow, rowCount)
+constexpr uint32_t RAIL_TASK_DST_OFF = 4U;       // 任务项 dstRank 字段偏移
+constexpr uint32_t RAIL_TASK_START_OFF = 8U;     // 任务项 startRow 字段偏移
+constexpr uint32_t RAIL_TASK_LEN_OFF = 12U;      // 任务项 rowCount 字段偏移
+constexpr uint32_t RAIL_ROWHEAD_SRC_OFF = 4U;    // 拼行 32B 头 src 字段偏移
+constexpr uint32_t RAIL_ROWHEAD_ENTRY_OFF = 8U;  // 拼行 32B 头 entry 字段偏移
+constexpr uint32_t RAIL_ROWHEAD_TOKEN_OFF = 12U; // 拼行 32B 头 token 字段偏移（train REQ/RESP 回带）
+constexpr uint32_t RAIL_ROWHEAD_SRC_IDX = RAIL_ROWHEAD_SRC_OFF / RAIL_I32_BYTES;     // 行头 src 的 int32 字序
 constexpr uint32_t RAIL_ROWHEAD_ENTRY_IDX = RAIL_ROWHEAD_ENTRY_OFF / RAIL_I32_BYTES; // 行头 entry 的 int32 字序
-constexpr uint32_t RAIL_ROWHEAD_RSVD_IDX = RAIL_ROWHEAD_RSVD_OFF / RAIL_I32_BYTES; // 行头保留字段的 int32 字序
-constexpr uint32_t RAIL_COLLECT_ENT_BYTES = 8U; // 收集段条目 (src, entry) 字节
-constexpr uint32_t RAIL_SEND_CNT_STRIDE = 32U;  // sendCounts 每 rank 32B 槽距（写侧布局）
-constexpr uint32_t RAIL_FLAG_AREA_BYTES = 64U;  // flagScratch 头区字节（[0..31]=collectedCount）
-constexpr uint32_t RAIL_FLAG_SENT_SLOT = 4U;    // flagScratch 槽 1：S 属主流 ΣwriteCnt
-constexpr uint32_t RAIL_FLAG_STAGED_SLOT = 8U;  // flagScratch 槽 2：F 暂存发布数
+constexpr uint32_t RAIL_ROWHEAD_TOKEN_IDX = RAIL_ROWHEAD_TOKEN_OFF / RAIL_I32_BYTES; // 行头 token 的 int32 字序
+constexpr uint32_t RAIL_SEND_CNT_STRIDE = 32U; // sendCounts 每 rank 32B 槽距（写侧布局）
+constexpr uint32_t RAIL_FLAG_AREA_BYTES = 64U; // flagScratch 头区字节（[0..31]=collectedCount）
+constexpr uint32_t RAIL_FLAG_SENT_SLOT = 4U;   // flagScratch 槽 1：S 属主流 ΣwriteCnt
+constexpr uint32_t RAIL_FLAG_STAGED_SLOT = 8U; // flagScratch 槽 2：F 暂存发布数
 
 /// @brief 本 rank 在对端写者枚举里的槽号（关系对称）：同超节点按本地号；轨道按超节点号
 ENGRAM_FETCH_GRAD_ROUTE_AICORE inline uint32_t MySlotInPeer(const RailTopo& topo, const RankCoord& me,
