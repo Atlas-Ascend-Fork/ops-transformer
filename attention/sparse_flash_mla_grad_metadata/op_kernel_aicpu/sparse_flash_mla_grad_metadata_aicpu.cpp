@@ -110,6 +110,7 @@ bool SparseFlashMlaGradMetadataCpuKernel::ParamsCheck()
             (layoutQ_ == "TND" && cuSeqlensQ_ != nullptr && cuSeqlensQ_->GetData() != nullptr) ?
                 static_cast<const int32_t*>(cuSeqlensQ_->GetData()) :
                 nullptr;
+        int64_t totalUsedQ = 0;
         for (int i = 0; i < batchSize; i++) {
             // 校验 seqused_q 元素非负
             if (sequsedQPtr[i] < 0) {
@@ -133,6 +134,11 @@ bool SparseFlashMlaGradMetadataCpuKernel::ParamsCheck()
                     return false;
                 }
             }
+            totalUsedQ += sequsedQPtr[i];
+        }
+        if (totalUsedQ > INT32_MAX && ProcessSocVersion() == ValidSocVersion::ASCEND950) {
+            KERNEL_LOG_ERROR("The total query length must fit in int32, but got %ld", totalUsedQ);
+            return false;
         }
     }
     if (hasOriKv_) {

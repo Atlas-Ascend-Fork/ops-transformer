@@ -77,6 +77,7 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1NormGetWorkspaceSize(
     const aclTensor   *topkLengthOptional,
     const aclTensor   *metadataOptional,
     double             softmaxScale,
+    int64_t            maxSeqlenK,
     int64_t            cmpRatio,
     int64_t            maskMode,
     char              *layoutQOptional,
@@ -269,6 +270,16 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>Scaling factor.</td>
             <td>Recommended value: reciprocal of the square root of d in the formula.</td>
             <td>FLOAT32</td>
+            <td>-</td>
+            <td>-</td>
+            <td>-</td>
+        </tr>
+        <tr>
+            <td>maxSeqlenK (int64_t)</td>
+            <td>Input</td>
+            <td>Maximum sequence length of k.</td>
+            <td>Used for output shape inference only in the TND dense scenario. The default value is 0.</td>
+            <td>INT64</td>
             <td>-</td>
             <td>-</td>
             <td>-</td>

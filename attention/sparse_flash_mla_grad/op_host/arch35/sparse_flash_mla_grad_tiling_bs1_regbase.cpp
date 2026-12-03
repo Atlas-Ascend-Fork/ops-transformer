@@ -778,15 +778,12 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetOriWinToken(int64_t oriMa
 
     auto oriWinLeft = *context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::ORI_WIN_LEFT));
     auto oriWinRight = *context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::ORI_WIN_RIGHT));
+    OP_CHECK_IF((oriWinLeft != -1 && oriWinLeft != 127) || (oriWinRight != -1 && oriWinRight != 0),
+                OP_LOGE(context_, "ori_win_left must be 127 or -1 and ori_win_right must be 0 or -1, got %ld and %ld.",
+                        oriWinLeft, oriWinRight),
+                return ge::GRAPH_FAILED);
     oriWinLeft = oriWinLeft == -1 ? INT32_MAX : oriWinLeft;
     oriWinRight = oriWinRight == -1 ? INT32_MAX : oriWinRight;
-    if (oriWinLeft < 0 || oriWinRight < 0) {
-        OP_LOGE(context_,
-                "ori_win_left and ori_win_right should be greater than or equal to 0 or equal to -1, but got "
-                "ori_win_left: [%ld], ori_win_right: [%ld].",
-                oriWinLeft, oriWinRight);
-        return ge::GRAPH_FAILED;
-    }
     baseParams_->set_oriWinLeft(oriWinLeft);
     baseParams_->set_oriWinRight(oriWinRight);
     return ge::GRAPH_SUCCESS;
@@ -847,6 +844,9 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
             OP_LOGE(context_, "head_dim of Query[%ld] cannot be less than head_dim of ori_kv[%ld].", dimDq, dimDorikv);
             return ge::GRAPH_FAILED;
         }
+        OP_CHECK_IF(oriKVShape.GetDim(dimSize - 2) != 1,
+                    OP_LOGE(context_, "ori_kv requires N2=1, got %ld.", oriKVShape.GetDim(dimSize - 2)),
+                    return ge::GRAPH_FAILED);
         if (strcmp(layoutQ, TND_STR) == 0) {
             tmpData.t2 = oriKVShape.GetDim(DIM_0);
             tmpData.n2 = oriKVShape.GetDim(DIM_1);
@@ -928,6 +928,10 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
 
     auto oriMaskMode = *context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::ORI_MASK_MODE));
     auto cmpMaskMode = *context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::CMP_MASK_MODE));
+    OP_CHECK_IF(oriMaskMode != 0 && oriMaskMode != 3 && oriMaskMode != 4,
+                OP_LOGE(context_, "ori_mask_mode must be 0, 3 or 4, got %ld.", oriMaskMode), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(cmpMaskMode != 0 && cmpMaskMode != 3,
+                OP_LOGE(context_, "cmp_mask_mode must be 0 or 3, got %ld.", cmpMaskMode), return ge::GRAPH_FAILED);
     baseParams_->set_oriSparseMode(oriMaskMode);
     baseParams_->set_cmpSparseMode(cmpMaskMode);
     if (GetOriWinToken(oriMaskMode) != ge::GRAPH_SUCCESS) {
@@ -1012,31 +1016,24 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
         tmpData.s1 = tmpData.t1;
         tmpData.s2 = tmpData.t2;
         tmpData.s3 = tmpData.t3;
-        OP_CHECK_IF(tmpData.n2 == 0, OP_LOGE(context_, "headnum of key and value is 0"), return ge::GRAPH_FAILED);
-        tmpData.g = qShape.GetDim(DIM_1) / tmpData.n2;
         tmpData.layout = static_cast<uint32_t>(InputLayout::TND);
     } else { // BSND
         tmpData.b = qShape.GetDim(DIM_0);
         tmpData.s1 = qShape.GetDim(DIM_1);
-        OP_CHECK_IF(tmpData.n2 == 0, OP_LOGE(context_, "headnum of key and value is 0"), return ge::GRAPH_FAILED);
-        tmpData.g = qShape.GetDim(DIM_2) / tmpData.n2;
         tmpData.layout = static_cast<uint32_t>(InputLayout::BSND);
     }
 
-    if (tmpData.g <= 0) {
-        OP_LOGE(context_, "g (N1 / N2) should be larger than 0, but got g=%ld.", tmpData.g);
-        return ge::GRAPH_FAILED;
-    }
-
-    int64_t n1 = tmpData.n2 * tmpData.g;
+    int64_t n1 = qShape.GetDim(dimSize - 2);
+    OP_CHECK_IF(tmpData.n2 != 1 || n1 < 1 || n1 > 128,
+                OP_LOGE(context_, "SparseFlashMlaGrad requires N2=1 and N1 in [1, 128], got N2=%ld and N1=%ld.",
+                        tmpData.n2, n1),
+                return ge::GRAPH_FAILED);
+    tmpData.g = n1;
     if (CheckUsedSeq(context_, InputIndex::SEQUSED_Q, "seqused_q", tmpData.b, tmpData.usedSeqQ) != ge::GRAPH_SUCCESS ||
         CheckUsedSeq(context_, InputIndex::SEQUSED_CMP_KV, "seqused_cmp_kv", tmpData.b, tmpData.usedSeqCmpKV) !=
             ge::GRAPH_SUCCESS ||
         CheckSinks(context_, n1, tmpData.sinks) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
-    }
-    if (tmpData.n2 != 1 && (n1 != 128 || n1 != 64)) {
-        OP_LOGE(context_, "SparseFlashMlaGrad only support n2=1 and n1=64/128, but got n2=%ld n1=%ld.", tmpData.n2, n1);
     }
 
     baseParams_->set_b(tmpData.b);

@@ -27,6 +27,7 @@
 #include "opdev/op_log.h"
 #include "opdev/tensor_view_utils.h"
 #include "opdev/make_op_executor.h"
+#include "op_host/util/op_const_def.h"
 #include "../sparse_flash_mla_grad_metadata_check.h"
 
 #ifdef __cplusplus
@@ -74,7 +75,7 @@ aclnnStatus aclnnSparseFlashMlaGradMetadataGetWorkspaceSize(
                            cmpTopkLengthOptional, numHeadsQ, numHeadsKv, headDim, batchSize, maxSeqlenQ, maxSeqlenOriKv,
                            maxSeqlenCmpKv, oriTopk, cmpTopk, cmpRatio, oriMaskMode, cmpMaskMode, oriWinLeft,
                            oriWinRight, layoutQOptional, layoutKvOptional, hasOriKv, hasCmpKv, aicCoreNum, aivCoreNum,
-                           socVersion, metaData);
+                           npuInfo.GetCurNpuArch() == Ops::Base::DAV_3510, metaData);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
 
     const aclTensor* cuSeqlensQOptionalContiguous = nullptr;

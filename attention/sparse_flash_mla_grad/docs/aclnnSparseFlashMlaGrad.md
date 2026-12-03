@@ -251,12 +251,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>oriSparseIndicesOptional（aclTensor*）</td>
             <td>输入</td>
             <td>稀疏场景下选择的oriKvOptional中权重较高的注意力索引。</td>
-            <td>
-            <ul>
-                <li><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：oriMaskMode=0时支持对 oriKvOptional 做 Topk 稀疏计算。此时必须传入 oriTopkLengthOptional，且 cmpKvOptional、cmpSparseIndicesOptional、cmpTopkLengthOptional、cmpResidualKvOptional 为空，dOriKvOutOptional 与 oriKvOptional 同 shape。</li>
-                <li>SWA、CFA、SCFA场景不使用该参数，需传空。</li>
-            </ul>
-            </td>
+            <td>SWA、CFA、SCFA场景不使用该参数，需传空。</td>
             <td>INT32</td>
             <td>ND</td>
             <td>(B,S1,N2,K1)、(T1,N2,K1)<br>
@@ -426,9 +421,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>metadataOptional（aclTensor*）</td>
             <td>输入</td>
             <td>表示Tiling下沉的AI CPU算子输出结果。</td>
-            <td>
-            -
-            </td>
+            <td>-</td>
             <td>INT32</td>
             <td>ND</td>
             <td>(x)<br>
@@ -491,12 +484,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         <td>oriWinLeft（int64_t）</td>
             <td>输入</td>
             <td>表示query和oriKvOptional计算中query对过去token计算的数量。</td>
-            <td>
-            <ul>
-                <li>SWA、CFA、SCFA仅支持取值127。</li>
-                <li>ori sparse（oriMaskMode=0）不使用滑窗，不校验该值。</li>
-            </ul>
-            </td>
+            <td>滑窗模式取值为127或-1，具体支持情况见表下说明。ori sparse（oriMaskMode=0）不使用滑窗，不校验该值。</td>
             <td>INT64</td>
             <td>-</td>
             <td>-</td>
@@ -506,12 +494,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         <td>oriWinRight（int64_t）</td>
             <td>输入</td>
             <td>表示query和oriKvOptional计算中query对未来token计算的数量。</td>
-            <td>
-            <ul>
-                <li>SWA、CFA、SCFA仅支持取值0。</li>
-                <li>ori sparse（oriMaskMode=0）不使用滑窗，不校验该值。</li>
-            </ul>
-            </td>
+            <td>滑窗模式取值为0或-1，具体支持情况见表下说明。ori sparse（oriMaskMode=0）不使用滑窗，不校验该值。</td>
             <td>INT64</td>
             <td>-</td>
             <td>-</td>
@@ -597,9 +580,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>oriSoftmaxL1NormOptional（aclTensor*）</td>
             <td>输出</td>
             <td>表示query与oriKvOptional计算得出的softmax L1Norm结果，公式为reduceG(softmax)/G。</td>
-            <td>
-            若存在oriSparseIndicesOptional且不是Atlas A2系列产品、Atlas A3系列产品的ori sparse路径，则该输出不为空；其他场景下该参数输出为空。Atlas A2/A3 ori sparse 不产出该输出，需传空。
-            </td>
+            <td>传入oriSparseIndicesOptional时，除表下列出的例外场景外，该输出不为空。未传入时，该输出为空。</td>
             <td>FLOAT32</td>
             <td>ND</td>
             <td>(B,S1,N2,K1)、(T1,N2,K1)<br>
@@ -622,9 +603,14 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         </tbody>
     </table>
 
+    <!-- npu="950" id14 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：必须传入metadataOptional。oriMaskMode=4时，oriWinLeft支持127或-1，oriWinRight支持0或-1。默认值-1表示对应一侧的窗口无界。
+    <!-- end id14 -->
+
     <!-- npu="A3,910b" id7 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：暂不支持cmpTopkLengthOptional、metadataOptional字段。
-
+    - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：在SWA、CFA、SCFA场景下，oriWinLeft仅支持127，oriWinRight仅支持0。
+    - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：oriMaskMode=0时支持对oriKvOptional做Topk稀疏计算。此时必须传入oriTopkLengthOptional，cmpKvOptional、cmpSparseIndicesOptional、cmpTopkLengthOptional和cmpResidualKvOptional须为空，dOriKvOutOptional与oriKvOptional的shape相同。该场景不产出oriSoftmaxL1NormOptional，需传空。
     <!-- end id7 -->
 
 - **返回值：**

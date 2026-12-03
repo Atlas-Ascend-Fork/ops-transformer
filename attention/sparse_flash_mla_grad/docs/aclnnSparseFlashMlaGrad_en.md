@@ -397,8 +397,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>metadataOptional (aclTensor*)</td>
             <td>Input</td>
             <td>Indicates the output result of the aicpu operator with tiling sinking.</td>
-            <td>            -
-            </td>
+            <td>-</td>
             <td>INT32</td>
             <td>ND</td>
             <td>(x)<br>
@@ -457,10 +456,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         <td>oriWinLeft (int64_t)</td>
             <td>Input</td>
             <td>Indicates the number of past tokens that query attends to in the computation of query and oriKvOptional.</td>
-            <td>            <ul>
-                <li>Supported value: 127</li>
-            </ul>
-            </td>
+            <td>The sliding window accepts 127 or -1, depending on the product. In ori sparse mode (oriMaskMode=0), this parameter is ignored.</td>
             <td>INT64</td>
             <td>-</td>
             <td>-</td>
@@ -470,10 +466,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         <td>oriWinRight (int64_t)</td>
             <td>Input</td>
             <td>Indicate the number of future tokens that query attends to in the computation of query and oriKvOptional.</td>
-            <td>            <ul>
-                <li>Only 0 is supported.</li>
-            </ul>
-            </td>
+            <td>The sliding window accepts 0 or -1, depending on the product. In ori sparse mode (oriMaskMode=0), this parameter is ignored.</td>
             <td>INT64</td>
             <td>-</td>
             <td>-</td>
@@ -576,9 +569,13 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         </tbody>
     </table>
 
+    <!-- npu="950" id14 -->
+    - <term>Ascend 950PR&950DT products</term>: metadataOptional is required. When oriMaskMode=4, oriWinLeft accepts 127 or -1 and oriWinRight accepts 0 or -1. The default value of -1 means the window is unbounded on that side.
+    <!-- end id14 -->
+
     <!-- npu="A3,910b" id7 -->
     - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The oriTopkLengthOptional, cmpTopkLengthOptional, and metadataOptional fields are not supported currently.
-
+    - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: For SWA, CFA, and SCFA, oriWinLeft must be 127 and oriWinRight must be 0.
     <!-- end id7 -->
 
 - **Return value**

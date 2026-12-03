@@ -93,30 +93,29 @@ aclnnStatus CheckSingleParamSmlag(int64_t batchSize, int64_t maxSeqlenQ, int64_t
                                   int64_t cmpTopk, int64_t cmpRatio, int64_t oriMaskMode, int64_t cmpMaskMode,
                                   int64_t oriWinLeft, int64_t oriWinRight, const char* layoutQOptional,
                                   const char* layoutKvOptional, bool hasOriKv, bool hasCmpKv, uint32_t aicCoreNum,
-                                  uint32_t aivCoreNum, const char* socVersion)
+                                  uint32_t aivCoreNum, bool isArch35)
 {
-    // batch_size >= 0
-    if (batchSize < 0) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(SMLAG_ACLNN_OP_NAME, "batch_size", std::to_string(batchSize),
-                                              "The value of batch_size must be greater than or equal to 0");
+    const char* sizeRange = isArch35 ? "Expected a value in [0, 2147483647]" : "Expected a nonnegative value";
+    if (batchSize < 0 || (isArch35 && batchSize > INT32_MAX)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(SMLAG_ACLNN_OP_NAME, "batch_size", std::to_string(batchSize), sizeRange);
         return ACLNN_ERR_PARAM_INVALID;
     }
     // max_seqlen_q >= 0
-    if (maxSeqlenQ < 0) {
+    if (maxSeqlenQ < 0 || (isArch35 && maxSeqlenQ > INT32_MAX)) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(SMLAG_ACLNN_OP_NAME, "max_seqlen_q", std::to_string(maxSeqlenQ),
-                                              "The value of max_seqlen_q must be greater than or equal to 0");
+                                              sizeRange);
         return ACLNN_ERR_PARAM_INVALID;
     }
     // max_seqlen_ori_kv >= 0
-    if (maxSeqlenOriKv < 0) {
+    if (maxSeqlenOriKv < 0 || (isArch35 && maxSeqlenOriKv > INT32_MAX)) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(SMLAG_ACLNN_OP_NAME, "max_seqlen_ori_kv", std::to_string(maxSeqlenOriKv),
-                                              "The value of max_seqlen_ori_kv must be greater than or equal to 0");
+                                              sizeRange);
         return ACLNN_ERR_PARAM_INVALID;
     }
     // max_seqlen_cmp_kv >= 0
-    if (maxSeqlenCmpKv < 0) {
+    if (maxSeqlenCmpKv < 0 || (isArch35 && maxSeqlenCmpKv > INT32_MAX)) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(SMLAG_ACLNN_OP_NAME, "max_seqlen_cmp_kv", std::to_string(maxSeqlenCmpKv),
-                                              "The value of max_seqlen_cmp_kv must be greater than or equal to 0");
+                                              sizeRange);
         return ACLNN_ERR_PARAM_INVALID;
     }
     // num_heads_q [1, 128]
@@ -443,7 +442,7 @@ aclnnStatus CheckConsistencySmlag(const aclTensor* cuSeqlensQOptional, const acl
                                   const char* layoutQOptional, const char* layoutKvOptional, bool hasOriKv,
                                   bool hasCmpKv, int64_t oriTopk, int64_t cmpTopk, int64_t oriMaskMode,
                                   int64_t cmpMaskMode, int64_t maxSeqlenQ, int64_t numHeadsKv,
-                                  const aclTensor* metadata)
+                                  const aclTensor* metadata, bool isArch35)
 {
     aclDataType dataType = aclDataType::ACL_DT_UNDEFINED;
     int64_t dimNum = -1;
@@ -659,6 +658,17 @@ aclnnStatus CheckConsistencySmlag(const aclTensor* cuSeqlensQOptional, const acl
     std::string querySource;
     int64_t queryBatchSize =
         GetQueryBatchSizeSmlag(sequsedQOptional, cuSeqlensQOptional, layoutQOptional, batchSize, &querySource);
+    if (isArch35 && queryBatchSize > INT32_MAX - (strcmp(layoutQOptional, "TND") == 0 ? 1 : 0)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(SMLAG_ACLNN_OP_NAME, querySource, std::to_string(queryBatchSize),
+                                              "The batch dimension and TND prefix sum length must fit in int32");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (isArch35 && querySource == "batch_size" && batchSize * maxSeqlenQ > INT32_MAX) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(SMLAG_ACLNN_OP_NAME, "batch_size * max_seqlen_q",
+                                              std::to_string(batchSize * maxSeqlenQ),
+                                              "The total query length must fit in int32");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     // 校验TND场景q维度一致性
     if (strcmp(layoutQOptional, "TND") == 0 && IsTensorExistSmlag(sequsedQOptional)) {
         int64_t cuSeqlensQBatchSize = cuSeqlensQOptional->GetViewShape().GetDim(0) - 1;
@@ -850,13 +860,12 @@ static aclnnStatus ParamsCheck(const aclTensor* cuSeqlensQOptional, const aclTen
                                int64_t maxSeqlenCmpKv, int64_t oriTopk, int64_t cmpTopk, int64_t cmpRatio,
                                int64_t oriMaskMode, int64_t cmpMaskMode, int64_t oriWinLeft, int64_t oriWinRight,
                                const char* layoutQOptional, const char* layoutKvOptional, bool hasOriKv, bool hasCmpKv,
-                               uint32_t aicCoreNum, uint32_t aivCoreNum, const char* socVersion,
-                               const aclTensor* metaData)
+                               uint32_t aicCoreNum, uint32_t aivCoreNum, bool isArch35, const aclTensor* metaData)
 {
     if (CheckSingleParamSmlag(batchSize, maxSeqlenQ, maxSeqlenOriKv, maxSeqlenCmpKv, numHeadsQ, numHeadsKv, headDim,
                               oriTopk, cmpTopk, cmpRatio, oriMaskMode, cmpMaskMode, oriWinLeft, oriWinRight,
                               layoutQOptional, layoutKvOptional, hasOriKv, hasCmpKv, aicCoreNum, aivCoreNum,
-                              socVersion) == ACLNN_SUCCESS &&
+                              isArch35) == ACLNN_SUCCESS &&
         CheckExistenceSmlag(cuSeqlensQOptional, cuSeqlensOriKvOptional, cuSeqlensCmpKvOptional, sequsedOriKvOptional,
                             sequsedCmpKvOptional, cmpResidualKvOptional, oriTopkLengthOptional, cmpTopkLengthOptional,
                             oriTopk, cmpTopk, cmpRatio, oriMaskMode, cmpMaskMode, hasOriKv, hasCmpKv, layoutQOptional,
@@ -864,8 +873,8 @@ static aclnnStatus ParamsCheck(const aclTensor* cuSeqlensQOptional, const aclTen
         CheckConsistencySmlag(cuSeqlensQOptional, cuSeqlensOriKvOptional, cuSeqlensCmpKvOptional, sequsedQOptional,
                               sequsedOriKvOptional, sequsedCmpKvOptional, cmpResidualKvOptional, oriTopkLengthOptional,
                               cmpTopkLengthOptional, batchSize, layoutQOptional, layoutKvOptional, hasOriKv, hasCmpKv,
-                              oriTopk, cmpTopk, oriMaskMode, cmpMaskMode, maxSeqlenQ, numHeadsKv,
-                              metaData) == ACLNN_SUCCESS) {
+                              oriTopk, cmpTopk, oriMaskMode, cmpMaskMode, maxSeqlenQ, numHeadsKv, metaData,
+                              isArch35) == ACLNN_SUCCESS) {
         return ACLNN_SUCCESS;
     } else {
         return ACLNN_ERR_PARAM_INVALID;
