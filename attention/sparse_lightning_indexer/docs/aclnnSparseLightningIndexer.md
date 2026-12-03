@@ -409,7 +409,18 @@ aclnnStatus aclnnSparseLightningIndexer(
       <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td><ul><li>q、k、w、candidate_block_indices、sparse_indices、sparse_values的数据类型和数据格式不在支持的范围内。</li><li>shape非法，如：q/k/candidate_block_indices/sparse_indices维度或各维取值不在支持的范围内；candidate_block_indices末维不在(0, 2048]内或不是64的倍数。</li><li>属性取值非法，如：topk不在(0, 2048]内；cmp_ratio不在(0, 128]内或不是2的幂；mask_mode不为0或3；return_value不为0或1；max_seqlen_q不为-1；candidate_block_size不为[2, 64]内的2的幂；candidate_block_length非空tensor；seqused_q/output_idx_offset/metadata非空。</li></ul></td>
+      <td>q、k、w、candidate_block_indices、sparse_indices、sparse_values的数据类型和数据格式不在支持的范围内。</td>
+      </tr>
+      <tr>
+      <td rowspan="3">ACLNN_ERR_INNER_TILING_ERROR</td>
+      <td rowspan="3">561002</td>
+      <td>shape非法，如：q/k/candidate_block_indices/sparse_indices维度或各维取值不在支持的范围内（含空tensor）；candidate_block_indices末维不在(0, 2048]内或不是64的倍数。</td>
+      </tr>
+      <tr>
+      <td>输入输出间的数据类型或shape约束不满足，如：q与k的数据类型不一致；q、w、sparse_indices、candidate_block_indices与k的batch、S1、N2、topk相关维度不一致。</td>
+      </tr>
+      <tr>
+      <td>属性取值非法，如：topk不在(0, 2048]内；cmp_ratio不在(0, 128]内或不是2的幂；mask_mode不为0或3；return_value不为0或1；max_seqlen_q不为-1；candidate_block_size不为[2, 64]内的2的幂；candidate_block_length非空tensor；seqused_q/output_idx_offset/metadata非空。</td>
       </tr>
       </tbody>
     </table>
