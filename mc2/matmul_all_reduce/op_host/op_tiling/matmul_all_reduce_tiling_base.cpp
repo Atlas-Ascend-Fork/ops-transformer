@@ -717,8 +717,12 @@ ge::graphStatus MatmulAllReduceTilingBase::CheckInput()
                                                              "The shape dim of x1 must be 2 or 3"),
                     return ge::GRAPH_FAILED);
     // 量化场景下(dequant_scale非空)生效：x2的n维为1时不支持；非量化场景不校验
+    // x2的n维与x2Scale的k分组维为1的场景仅下列架构支持(白名单)，
+    // 其余架构及后续新增架构均不支持，默认拦截，无需为新架构同步维护枚举
+    const bool supportOne = (socVersion_ == platform_ascendc::SocVersion::ASCEND910B) ||
+                            (socVersion_ == platform_ascendc::SocVersion::ASCEND910_93);
     const gert::StorageShape* dequantScaleShape = mmrCtxInfo_.dequant_scale_shape;
-    if (dequantScaleShape != nullptr) {
+    if (dequantScaleShape != nullptr && !supportOne) {
         const gert::StorageShape* x2Shape = mmrCtxInfo_.x2_shape;
         const auto& x2StorageShape = x2Shape->GetStorageShape();
         const bool isTransB = (mmrCtxInfo_.isTransB != nullptr) && (*mmrCtxInfo_.isTransB);
