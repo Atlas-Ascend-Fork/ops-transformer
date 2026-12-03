@@ -1,0 +1,2 @@
+case_name,expectResult,q_shape,q_dtype,q_format,qSeqLens_shape,qSeqLens_dtype,qSeqLens_format,cuSeqLensQ_shape,cuSeqLensQ_dtype,cuSeqLensQ_format,qScale_shape,qScale_dtype,qScale_format,qFlat_shape,qFlat_dtype,qFlat_format,stemBlockSize,stemStride,expect_qFlat_shape,qSeqLens_data
+shape_infershape_basic,SUCCESS,128 2 128,FLOAT8_E4M3FN,ND,1,INT64,ND,2,INT64,ND,128 2,FLOAT,ND,1 2 1 2048,BF16,ND,128,16,1 2 1 2048,128

@@ -1,0 +1,2 @@
+case_name,expectResult,q_dtype,expect_qFlat_dtype,stemBlockSize,stemStride
+dtype_infershape_basic,SUCCESS,FLOAT8_E4M3FN,BF16,128,16

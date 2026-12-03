@@ -34,8 +34,13 @@ TEST_P(StemPrepQInferShapeTest, param)
     std::vector<gert::InfershapeContextPara::TensorDescription> inputTensorDesc;
     if (param.inputInstance[0] == 1)
         inputTensorDesc.emplace_back(param.q);
+    auto qSeqLensDesc = param.qSeqLens;
+    if (!param.qSeqLensData.empty()) {
+        qSeqLensDesc = gert::InfershapeContextPara::TensorDescription(
+            param.qSeqLens.shape_, param.qSeqLens.dtype_, param.qSeqLens.format_, true, param.qSeqLensData.data());
+    }
     if (param.inputInstance[1] == 1)
-        inputTensorDesc.emplace_back(param.qSeqLens);
+        inputTensorDesc.emplace_back(qSeqLensDesc);
     if (param.inputInstance[2] == 1)
         inputTensorDesc.emplace_back(param.cuSeqLensQ);
     if (param.inputInstance.size() > 3 && param.inputInstance[3] == 1)
