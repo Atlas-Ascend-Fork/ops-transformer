@@ -16,8 +16,6 @@
 #include <sys/types.h>
 
 #include <cmath>
-#include <algorithm>
-#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -26,7 +24,6 @@
 #include <vector>
 
 #include "../../op_kernel/distribute_barrier_tiling.h"
-#include "graph/utils/type_utils.h"
 #include "mc2/common/utils/mc2_hccl_tiling_report.h"
 #include "mc2_hcom_topo_info.h"
 #include "mc2_log.h"
@@ -41,10 +38,6 @@ using namespace Ops::Transformer::OpTiling;
 
 namespace optiling {
 const char* A_INNER_DEBUG_BARRIER = "DistributeBarrier Tiling Debug";
-constexpr uint32_t BARRIER_UB_ALIGN = 32U;
-constexpr uint32_t BARRIER_STATE_OFFSET = 512U;
-constexpr uint64_t BARRIER_WIN_STATE_OFFSET = 512UL * 1024UL;
-constexpr uint64_t BARRIER_STATE_WIN_OFFSET = 900UL * 1024UL;
 constexpr int64_t CONTEXT_LAYOUT_PARITY_BASE = 2;
 
 static void PrintTilingDataInfo(DistributeBarrierTilingData& tilingData)
@@ -278,12 +271,6 @@ static ge::graphStatus CheckMc2Context(const gert::TilingContext* context, const
     return CheckMc2ContextShape(context, nodeName, config, tilingData);
 }
 
-constexpr uint64_t CalcDistributeBarrierWinSize(uint32_t aivNum)
-{
-    return BARRIER_WIN_STATE_OFFSET + BARRIER_STATE_WIN_OFFSET +
-           static_cast<uint64_t>(aivNum) * BARRIER_UB_ALIGN * sizeof(float) * 2UL;
-}
-
 static ge::graphStatus SetContextBufferSize(const gert::TilingContext* context, DistributeBarrierTilingData* tilingData,
                                             uint32_t numBlocks)
 {
@@ -296,11 +283,7 @@ static ge::graphStatus SetContextBufferSize(const gert::TilingContext* context, 
                                                                                   std::to_string(required)),
                         return ge::GRAPH_FAILED);
     } else if (info.isMc2Context) {
-        OP_TILING_CHECK(
-            static_cast<uint64_t>(BARRIER_STATE_OFFSET) * info.worldSize > BARRIER_STATE_WIN_OFFSET,
-            Mc2Error::ReportTilingFailure(context->GetNodeName(), "State region exceeds the flag window offset"),
-            return ge::GRAPH_FAILED);
-        tilingData->distributeBarrierInfo.totalWinSize = CalcDistributeBarrierWinSize(info.aivNum);
+        tilingData->distributeBarrierInfo.totalWinSize = Mc2Barrier::LegacyWindowBytes(info.worldSize, info.aivNum);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -387,37 +370,6 @@ ge::graphStatus DistributeBarrierTilingFunc(gert::TilingContext* context)
 }
 
 struct DistributeBarrierCompileInfo {};
-
-static ge::graphStatus SelectBarrierFormat(ge::DataType dtype, bool native, ge::AscendString& result)
-{
-    constexpr size_t dtypePrefixLength = sizeof("DT_") - 1U;
-    std::string type = ge::TypeUtils::DataTypeToSerialString(dtype);
-    if (type == "DT_UNDEFINED" || type.size() <= dtypePrefixLength) {
-        return ge::GRAPH_FAILED;
-    }
-    type = type.substr(dtypePrefixLength);
-    std::transform(type.begin(), type.end(), type.begin(), [](unsigned char c) { return std::tolower(c); });
-    const std::string json = "{\"input0\":{\"name\":\"x_ref\",\"format\":\"ND\",\"dtype\":\"" + type +
-                             "\"},\"input1\":{\"name\":\"time_out\",\"format\":\"ND\",\"dtype\":\"int32\"},"
-                             "\"input2\":{\"name\":\"elastic_info\",\"format\":\"ND\",\"dtype\":\"int32\"},"
-                             "\"output0\":{\"name\":\"x_ref\",\"format\":\"ND\",\"dtype\":\"" +
-                             type + "\"},\"fallback\":{\"enable\":\"" + (native ? "false" : "true") +
-                             "\",\"unknownshape_enable\":\"true\"}}";
-    result = ge::AscendString(json.c_str());
-    return ge::GRAPH_SUCCESS;
-}
-
-static ge::graphStatus DistributeBarrierSelectFormat(const ge::Operator& op, ge::AscendString& result)
-{
-    bool native = false;
-    if (op.GetAttr("_barrier_native_graph", native) != ge::GRAPH_SUCCESS) {
-        OP_LOGD(op.GetName().c_str(), "Barrier graph mode attribute is unavailable; use ACLNN fallback");
-    }
-    return SelectBarrierFormat(op.GetInputDescByName("x_ref").GetDataType(), native, result);
-}
-
-static const OpCheckFuncHelper g_barrierSelectFormat(FUNC_OP_SELECT_FORMAT, "DistributeBarrier",
-                                                     DistributeBarrierSelectFormat);
 
 ge::graphStatus TilingParseForDistributeBarrier(gert::TilingParseContext* context)
 {

@@ -1751,16 +1751,13 @@ bool Mc2Context::BarrierContext::SupportsCachedStaticGraph(const std::string& ta
 bool Mc2Context::SupportsBarrierStaticGraph(const char* groupEp, int64_t worldSize)
 {
     std::string reason;
-    bool commUnavailable = false;
     return SupportsBarrierStaticGraph(groupEp, worldSize, reason,
-                                      op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510,
-                                      commUnavailable);
+                                      op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510);
 }
 
 bool Mc2Context::SupportsBarrierStaticGraph(const char* groupEp, int64_t worldSize, std::string& reason,
-                                            bool allowMixedProtocols, bool& commUnavailable)
+                                            bool allowMixedProtocols)
 {
-    commUnavailable = false;
     Mc2Context instance;
     if (groupEp == nullptr) {
         reason = "HCCL group is null; provide an initialized communication group";
@@ -1772,8 +1769,7 @@ bool Mc2Context::SupportsBarrierStaticGraph(const char* groupEp, int64_t worldSi
     }
     HcclComm comm;
     if (instance.GetCommHandle(groupEp, comm) != ACLNN_SUCCESS) {
-        commUnavailable = true;
-        reason = "HCCL communication handle is unavailable; initialize the communication group before GE execution";
+        reason = "HCCL communication handle is unavailable; initialize the communication group before GE compilation";
         return false;
     }
     BarrierContext barrier{instance, comm};

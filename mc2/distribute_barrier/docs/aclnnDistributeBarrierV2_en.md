@@ -94,8 +94,8 @@ aclnnStatus aclnnDistributeBarrierV2(
     <tr>
     <td>timeOutOptional</td>
     <td>Input</td>
-    <td>Sets the timeout duration in microseconds (us). If the device does not complete all-device synchronization within this duration, the device is considered to have timed out.</td>
-    <td>Valid data or a null pointer can be passed.</td>
+    <td>Sets the timeout duration in microseconds (us). If the device does not complete all-device synchronization within this duration, the device is considered to have timed out. When non-null, the value must be a positive integer within the INT32 range, that is, [1, 2147483647]. 0 and negative values are invalid inputs and report an error during device execution.</td>
+    <td>Valid data or a null pointer can be passed. Passing a null pointer means the operator-internal timeout detection is disabled.</td>
     <td>INT32</td>
     <td>ND</td>
     <td>1</td>

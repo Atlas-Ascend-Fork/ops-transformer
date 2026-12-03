@@ -99,15 +99,11 @@ extern "C" aclError aclrtMemset(void* memory, size_t capacity, int32_t value, si
 }
 
 namespace Mc2Aclnn {
-bool Mc2Context::SupportsBarrierStaticGraph(const char*, int64_t, std::string& reason, bool allowMixedProtocols,
-                                            bool& commUnavailable)
+bool Mc2Context::SupportsBarrierStaticGraph(const char*, int64_t, std::string& reason, bool allowMixedProtocols)
 {
     ++g_graphQueries;
     g_mixedProtocols = allowMixedProtocols;
-    commUnavailable = g_graphSupport == BARRIER_GRAPH_DEFERRED;
-    reason = g_graphSupport == BARRIER_GRAPH_SUPPORTED ?
-                 "" :
-                 (commUnavailable ? "HCCL communication handle is unavailable" : "Unsupported communication topology");
+    reason = g_graphSupport == BARRIER_GRAPH_SUPPORTED ? "" : "Unsupported communication topology";
     return g_graphSupport == BARRIER_GRAPH_SUPPORTED;
 }
 
@@ -896,11 +892,11 @@ TEST_F(L2AclnnDistributeBarrierTest, A3GraphCheckUsesTargetArchAndClearsReason)
     EXPECT_EQ(g_graphQueries, 0U);
 }
 
-TEST_F(L2AclnnDistributeBarrierTest, A5GraphCheckDistinguishesDeferredAndUnsupported)
+TEST_F(L2AclnnDistributeBarrierTest, A5GraphCheckReportsUnsupportedTopology)
 {
     constexpr size_t reasonCapacity = 512U;
     char reason[reasonCapacity]{};
-    for (auto status : {BARRIER_GRAPH_SUPPORTED, BARRIER_GRAPH_DEFERRED, BARRIER_GRAPH_UNSUPPORTED}) {
+    for (auto status : {BARRIER_GRAPH_SUPPORTED, BARRIER_GRAPH_UNSUPPORTED}) {
         g_graphSupport = status;
         EXPECT_EQ(BarrierCheckGraphSupportForArch("barrier", 16, static_cast<uint32_t>(Ops::Base::DAV_3510), reason,
                                                   sizeof(reason)),
@@ -909,12 +905,10 @@ TEST_F(L2AclnnDistributeBarrierTest, A5GraphCheckDistinguishesDeferredAndUnsuppo
             EXPECT_STREQ(reason, "");
         } else {
             EXPECT_NE(std::string(reason).find("npuArch=3510, group=barrier, world_size=16"), std::string::npos);
-            EXPECT_NE(std::string(reason).find(status == BARRIER_GRAPH_DEFERRED ? "handle is unavailable" :
-                                                                                  "Unsupported communication topology"),
-                      std::string::npos);
+            EXPECT_NE(std::string(reason).find("Unsupported communication topology"), std::string::npos);
         }
     }
-    EXPECT_EQ(g_graphQueries, 3U);
+    EXPECT_EQ(g_graphQueries, 2U);
     EXPECT_TRUE(g_mixedProtocols);
 }
 

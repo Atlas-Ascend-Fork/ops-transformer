@@ -98,14 +98,13 @@ int32_t BarrierCheckGraphSupportForArch(const char* group, int64_t worldSize, ui
                                         size_t capacity)
 {
     std::string cause;
-    bool commUnavailable = false;
     bool supported = npuArch != static_cast<uint32_t>(Ops::Base::DAV_3510) &&
                      npuArch != static_cast<uint32_t>(Ops::Base::DAV_9201) &&
                      npuArch != static_cast<uint32_t>(Ops::Base::DAV_9202);
     if (!supported) {
 #if HCOMM_VERSION_NUM >= HCCL_CHANNEL_SUPPORT_VERSION
         supported = Mc2Aclnn::Mc2Context::SupportsBarrierStaticGraph(
-            group, worldSize, cause, npuArch == static_cast<uint32_t>(Ops::Base::DAV_3510), commUnavailable);
+            group, worldSize, cause, npuArch == static_cast<uint32_t>(Ops::Base::DAV_3510));
 #else
         cause = "HCOMM_VERSION_NUM=" + std::to_string(HCOMM_VERSION_NUM) + " < required " +
                 std::to_string(HCCL_CHANNEL_SUPPORT_VERSION) + "; upgrade CANN/HCOMM";
@@ -118,7 +117,7 @@ int32_t BarrierCheckGraphSupportForArch(const char* group, int64_t worldSize, ui
     if (reason != nullptr && capacity > 0U) {
         (void)strncpy_s(reason, capacity, cause.c_str(), capacity - 1U);
     }
-    return supported ? BARRIER_GRAPH_SUPPORTED : (commUnavailable ? BARRIER_GRAPH_DEFERRED : BARRIER_GRAPH_UNSUPPORTED);
+    return supported ? BARRIER_GRAPH_SUPPORTED : BARRIER_GRAPH_UNSUPPORTED;
 }
 
 aclnnStatus aclnnDistributeBarrierGetWorkspaceSizeBase(const aclTensor* xRef, const aclTensor* timeOut,

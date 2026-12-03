@@ -56,7 +56,7 @@ English | [简体中文](./README.md)
   <tr>
    <td>timeOut</td>
    <td>Input</td>
-   <td>Timeout setting. If there is no response within this period, the operation is considered to time out.</td>
+   <td>Timeout setting. If there is no response within this period, the operation is considered to time out. When non-null, the value must be a positive integer within the INT32 range, that is, [1, 2147483647] (unit: microseconds, us). 0 and negative values are invalid inputs and will report an error during device execution. Not passing this parameter or passing a null pointer means the operator-internal timeout detection is disabled.</td>
    <td>INT32</td>
    <td>ND</td>
   </tr>
