@@ -24,7 +24,7 @@
 #include "../../../common/op_kernel/arch35/vf/vf_flash_decode_arch35.h"
 #include "../../../common/op_kernel/const_def.h"
 #include "../../../common/op_kernel/init_output.h"
-#include "../memory_copy_arch35.h"
+#include "../../../common/op_kernel/memcopy/copy_ub_to_gm.h"
 #include "../../../common/op_kernel/attn_sink_gs1.h"
 #include "../utils/attn_softmax_dn_bn1s1s2_vf.h"
 #include "vf_flashupdate_dn.h"
@@ -167,10 +167,11 @@ public:
     static constexpr GmFormat OUT_FORMAT = GetAttentionOutGmFormat<LAYOUT_OUT>();
     using FaGmTensorOut = FaGmTensor<OUTPUT_T, OUT_FORMAT, SEQLEN_T, IS_TND<LAYOUT_OUT>()>;
     FaGmTensorOut outGmTensor_;
+    static constexpr GmFormat LSE_FORMAT = IS_TND<LAYOUT_T>() ? GmFormat::LSE_N2GT : GmFormat::LSE_BN2GS1;
+    FaGmTensor<float, LSE_FORMAT, SEQLEN_T, IS_TND<LAYOUT_T>()> lseGmTensor_;
     // 不合轴 DN: 输出按 (b, n1, s1) 寻址(quant_flash_attn USE_DN 先例用 UbFormat::S1_ONLY)
     CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMAT, UbFormat::S1_ONLY> copyAttenOutUbToGm_;
     GlobalTensor<OUTPUT_T> attentionOutGm_;
-    GlobalTensor<float> softmaxLseGm_;
     GlobalTensor<float> accumOutGm_;
     GlobalTensor<float> softmaxFDSumGm_;
     GlobalTensor<float> softmaxFDMaxGm_;
@@ -201,7 +202,7 @@ public:
                            outGmTensor_, attentionOut);
 
         if (constInfo_.isSoftmaxLseEnable) {
-            softmaxLseGm_.SetGlobalBuffer((__gm__ float*)softmaxLse);
+            InitLseBuffer(softmaxLse);
         }
 
         if (constInfo_.enableFlashDecode) {
@@ -371,15 +372,27 @@ public:
                 if (unlikely(constInfo_.learnableSinkFlag)) {
                     uint64_t seqSize = LAYOUT_T == FA_LAYOUT::TND ? tSize : constInfo_.s1Size;
                     AttentionCommon::InitOutputPerHead<float, EVENT_ID1, LSE_POP_BUF_START_ADDR, LSE_POP_BUF_ELE_SIZE>(
-                        softmaxLseGm_, sinkGm_, lseTotalSize, seqSize, constInfo_.n2Size * constInfo_.gSize,
+                        lseGmTensor_.gmTensor, sinkGm_, lseTotalSize, seqSize, constInfo_.n2Size * constInfo_.gSize,
                         vecCoreNum);
                 } else {
                     AttentionCommon::InitOutput<float, EVENT_ID1, LSE_POP_BUF_START_ADDR, LSE_POP_BUF_ELE_SIZE, true>(
-                        softmaxLseGm_, lseTotalSize, vecCoreNum, LSE_INIT_VAL);
+                        lseGmTensor_.gmTensor, lseTotalSize, vecCoreNum, LSE_INIT_VAL);
                 }
             }
 
             SyncAll();
+        }
+    }
+
+    __aicore__ inline void InitLseBuffer(__gm__ uint8_t* softmaxLse)
+    {
+        lseGmTensor_.gmTensor.SetGlobalBuffer((__gm__ float*)softmaxLse);
+        if constexpr (IS_TND<LAYOUT_T>()) {
+            lseGmTensor_.offsetCalculator.Init(constInfo_.t1Size, constInfo_.n2Size, constInfo_.gSize,
+                                               qSeqLensTool_.cuSeqLensParser);
+        } else {
+            lseGmTensor_.offsetCalculator.Init(constInfo_.bSize, constInfo_.n2Size, constInfo_.gSize, constInfo_.s1Size,
+                                               qSeqLensTool_.seqUsedParser);
         }
     }
 
@@ -427,9 +440,13 @@ public:
                            HAS_MASK ? negativeIntScalar_ : NEGATIVE_MIN_VALUE_FP32);
         Mutex::Unlock<PIPE_V>(UB_OUT_LSE_OUT_EVENT0 + lseOutUbBufId_);
         Mutex::Lock<PIPE_MTE3>(UB_OUT_LSE_OUT_EVENT0 + lseOutUbBufId_);
-        DataCopySoftmaxLseS1Only<LAYOUT_T>(softmaxLseGm_, lseUb, runInfo.bIdx, runInfo.n2Idx, runInfo.gIdx,
-                                           runInfo.s1Idx + runInfo.vecMbaseIdx, runInfo.actVecMSize, constInfo_,
-                                           qSeqLensTool_);
+        GmCoordS1Only coord{.bIdx = runInfo.bIdx,
+                            .n2Idx = runInfo.n2Idx,
+                            .gIdx = runInfo.gIdx,
+                            .s1Idx = runInfo.s1Idx + runInfo.vecMbaseIdx,
+                            .s1DealSize = runInfo.actVecMSize};
+        CopyLseOutUbToGm<float, LSE_FORMAT, UbFormat::S1_ONLY> copyLse;
+        copyLse(lseGmTensor_, lseUb, coord);
         Mutex::Unlock<PIPE_MTE3>(UB_OUT_LSE_OUT_EVENT0 + lseOutUbBufId_);
         lseOutUbBufId_ = (lseOutUbBufId_ + 1) % UB_LSE_OUT_BUFCNT;
     }

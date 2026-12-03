@@ -21,7 +21,7 @@
 #else
 #include "../../common/arch35/vf/vf_flash_decode_arch35.h"
 #endif
-#include "memory_copy_arch35.h"
+#include "../../common/op_kernel/memcopy/copy_ub_to_gm.h"
 #include "../../common/op_kernel/vector_common.h"
 #include "../../common/op_kernel/arch_info.h"
 
@@ -112,7 +112,6 @@ protected:
     GlobalTensor<float> lseSumFdGm_;
     GlobalTensor<float> lseMaxFdGm_;
     GlobalTensor<float> accumOutGm_;
-    GlobalTensor<float> softmaxLseGm_;
 
     static constexpr UbFormat UB_FORMAT = DN_LAYOUT ? UbFormat::S1_ONLY : GetOutUbFormat<LAYOUT_T>();
     int64_t preTokensPerBatch_ = 0;
@@ -131,6 +130,8 @@ protected:
     static constexpr GmFormat OUT_FORMAT = GetAttentionOutGmFormat<LAYOUT_OUT>();
     using FaGmTensorOut = FaGmTensor<OUTPUT_T, OUT_FORMAT, SEQLEN_T, IS_TND<LAYOUT_OUT>()>;
     FaGmTensorOut outGmTensor_;
+    static constexpr GmFormat LSE_FORMAT = IS_TND<LAYOUT_T>() ? GmFormat::LSE_N2GT : GmFormat::LSE_BN2GS1;
+    FaGmTensor<float, LSE_FORMAT, SEQLEN_T, IS_TND<LAYOUT_T>()> lseGmTensor_;
     CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMAT, UB_FORMAT> copyAttenOutUbToGm_;
 
 private:
@@ -171,7 +172,7 @@ public:
                            outGmTensor_, attentionOut);
 
         if (constInfo_.isSoftmaxLseEnable) {
-            softmaxLseGm_.SetGlobalBuffer((__gm__ float*)softmaxLse);
+            InitLseBuffer(softmaxLse);
         }
     }
 
@@ -254,6 +255,18 @@ public:
     }
 
 protected:
+    __aicore__ inline void InitLseBuffer(__gm__ uint8_t* softmaxLse)
+    {
+        lseGmTensor_.gmTensor.SetGlobalBuffer((__gm__ float*)softmaxLse);
+        if constexpr (IS_TND<LAYOUT_T>()) {
+            lseGmTensor_.offsetCalculator.Init(constInfo_.t1Size, constInfo_.n2Size, constInfo_.gSize,
+                                               qSeqLensTool_.cuSeqLensParser);
+        } else {
+            lseGmTensor_.offsetCalculator.Init(constInfo_.bSize, constInfo_.n2Size, constInfo_.gSize, constInfo_.s1Size,
+                                               qSeqLensTool_.seqUsedParser);
+        }
+    }
+
     __aicore__ inline void InitAttenOutBuffer(uint32_t batchSize, uint32_t n2Size, uint32_t gSize, uint32_t qSeqSize,
                                               uint32_t headDim, FaGmTensorOut& outGmTensor, __gm__ uint8_t* gm)
     {
@@ -472,28 +485,20 @@ public:
             if (constInfo_.isSoftmaxLseEnable) {
                 LocalTensor<T> maxLseUb = fdLseUbBuf_;
                 Mutex::Lock<PIPE_MTE3>(SYNC_LSEOUTPUT_BUF_FLAG);
-                uint32_t mOffset = taskInfo_.gS1Idx + startRow;
+                CopyLseOutUbToGm<float, LSE_FORMAT, UB_FORMAT> copyLse;
                 if constexpr (DN_LAYOUT) {
-                    DataCopySoftmaxLseS1Only<LAYOUT_T>(softmaxLseGm_, maxLseUb, taskInfo_.bIdx, taskInfo_.n2Idx,
-                                                       taskInfo_.gIdx, taskInfo_.s1Idx + startRow, actualGSplitSize,
-                                                       constInfo_, qSeqLensTool_);
-                } else if constexpr (LAYOUT_T == FA_LAYOUT::TND) {
-                    uint32_t prefixBS1 = qSeqLensTool_.cuSeqLensParser.GetTBase(taskInfo_.bIdx);
-                    uint64_t bN2Offset = taskInfo_.n2Idx * constInfo_.gSize * constInfo_.t1Size + prefixBS1;
-                    DataCopySoftmaxLseTNDtoNTArch35<T, ConstInfo_t>(softmaxLseGm_, maxLseUb, bN2Offset, mOffset,
-                                                                    actualGSplitSize, constInfo_);
-                } else if constexpr (LAYOUT_T == FA_LAYOUT::BSND) {
-                    uint64_t bN2Offset = taskInfo_.bIdx * constInfo_.gSize * constInfo_.n2Size * constInfo_.s1Size +
-                                         taskInfo_.n2Idx * constInfo_.gSize * constInfo_.s1Size;
-                    uint64_t qActSeqLens = qSeqLensTool_.seqUsedParser.GetActualSeqLength(taskInfo_.bIdx);
-                    DataCopySoftmaxLseBSNDArch35<T, ConstInfo_t>(softmaxLseGm_, maxLseUb, bN2Offset, mOffset,
-                                                                 actualGSplitSize, constInfo_);
-                } else if constexpr (LAYOUT_T == FA_LAYOUT::BNSD) {
-                    uint64_t bN2Offset = taskInfo_.bIdx * constInfo_.gSize * constInfo_.n2Size * constInfo_.s1Size +
-                                         taskInfo_.n2Idx * constInfo_.gSize * constInfo_.s1Size;
-                    uint64_t qActSeqLens = qSeqLensTool_.seqUsedParser.GetActualSeqLength(taskInfo_.bIdx);
-                    DataCopySoftmaxLseBNSDArch35<T, ConstInfo_t>(softmaxLseGm_, maxLseUb, bN2Offset, mOffset,
-                                                                 actualGSplitSize, constInfo_, qActSeqLens);
+                    GmCoordS1Only coord{.bIdx = taskInfo_.bIdx,
+                                        .n2Idx = taskInfo_.n2Idx,
+                                        .gIdx = taskInfo_.gIdx,
+                                        .s1Idx = taskInfo_.s1Idx + startRow,
+                                        .s1DealSize = actualGSplitSize};
+                    copyLse(lseGmTensor_, maxLseUb, coord);
+                } else {
+                    GmCoordGs1Merge coord{.bIdx = taskInfo_.bIdx,
+                                          .n2Idx = taskInfo_.n2Idx,
+                                          .gS1Idx = taskInfo_.gS1Idx + startRow,
+                                          .gS1DealSize = actualGSplitSize};
+                    copyLse(lseGmTensor_, maxLseUb, coord);
                 }
                 Mutex::Unlock<PIPE_MTE3>(SYNC_LSEOUTPUT_BUF_FLAG);
             }

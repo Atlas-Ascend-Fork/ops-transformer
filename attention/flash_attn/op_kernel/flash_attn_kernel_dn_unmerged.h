@@ -26,7 +26,6 @@
 #include "arch92/flash_attn_block_vec_dn_unmerged_arch92.h"
 #endif
 
-#include "memory_copy_arch35.h"
 #include "../../common/op_kernel/vector_common.h"
 #include "flash_attn_block_vec_flashdecode.h"
 
