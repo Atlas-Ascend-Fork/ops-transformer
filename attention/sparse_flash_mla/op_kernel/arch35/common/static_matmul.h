@@ -84,6 +84,10 @@ __aicore__ inline void MatmulKStatic(const LocalTensor<A>& aL1Tensor, const Loca
         }
         Mmad(cL0Tensor, L0ATensor, L0BTensor, mmadParams);
 
+        if ((mmadParams.m / FP16_ONE_FRACTAL_ELEMENT) * (mmadParams.n / FP16_ONE_FRACTAL_ELEMENT) < MMAD_MN_SIZE_10) {
+            AscendC::PipeBarrier<PIPE_M>();
+        }
+
         SetFlag<HardEvent::M_MTE1>(MATMUL_STATIC_L0AB_ID(aBuf.idx)); // M 用完，释放该 AB 槽
     }
 }
