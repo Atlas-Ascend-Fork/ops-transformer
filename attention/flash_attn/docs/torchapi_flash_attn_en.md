@@ -27,7 +27,7 @@
 
 - **Description**:
 
-  `flash_attn` is a `cann_ops_transformer` extension API based on `TorchNPU`. It calls the `FlashAttn` operator to perform non-quantized attention computation with shared KV (Key and Value use the same input), unifying training and inference.
+  `flash_attn` is a `cann_ops_transformer` extension API based on `TorchNPU`. It calls the `FlashAttn` operator to perform non-quantized attention computation, unifying training and inference.
 
   `flash_attn_metadata` is the metadata generation API of `flash_attn`, used to generate metadata before the main operator executes. The metadata records the task splitting results of AICore/AIVCore. The main operator can optionally pass in this metadata to optimize scheduling. The typical call flow is as follows:
 
@@ -183,15 +183,15 @@ cann_ops_transformer.flash_attn(
 
 - Default None (internally -1) indicates that **the head_dim of V equals `head_dim`** (QK dimension), consistent with the behavior in the common use case where qk==v.
 - When the QK and V dimensions differ (e.g., QK 192 / V 128, MLA non-absorbed form), it **must be passed in** and must be consistent with the head_dim of value in the subsequent `flash_attn` call. In contiguous layout (BSND/BNSD/TND), it is the last dimension of value; in PA_NZ layout, the value shape is (blocks, N2, D/16, block_size, 16) and head_dim = dim2 × dim4. If inconsistent, the load balancing split differs from that of the main operator, which may cause incorrect results.
-- The main operator `flash_attn` has no corresponding parameter: the head_dim of its V is taken directly from the last dimension of the value tensor. The currently supported (QK D, V DV) combinations are subject to validation of `flash_attn`: (64,64), (72,72), (128,128), (256,256), (192,128).
+- The main operator `flash_attn` infers the value head dimension (`Dv`) from `v`. For `PA_NZ`, `Dv = v.size(2) * v.size(4)`. For `BSND`, `BNSD`, `TND`, `PA_BBND`, and `PA_BNBD`, `Dv = v.size(-1)`. The currently supported (QK D, V DV) combinations are subject to validation of `flash_attn`: (64,64), (72,72), (128,128), (256,256), (192,128).
 
 ### flash_attn
 
 | Name | Type | Required/Optional | Description | Data Type | Data Format | Dimension |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | q | Tensor | Required | q in the formula. | bfloat16/float16 | ND | <ul><li>(B, Q_S, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(Q_T, Q_N, D)</li></ul> |
-| k | Tensor | Required | k in the formula. | bfloat16/float16 | ND | <ul><li>(B, KV_S, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(KV_T, KV_N, D)</li><li>(num_blocks, block_size, KV_N, D)</li><li>(num_blocks, KV_N, block_size, D)</li></ul> |
-| v | Tensor | Required | v in the formula. | bfloat16/float16 | ND | <ul><li>(B, KV_S, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(KV_T, KV_N, D)</li><li>(num_blocks, block_size, KV_N, D)</li><li>(num_blocks, KV_N, block_size, D)</li></ul> |
+| k | Tensor | Required | k in the formula. | bfloat16/float16 | ND | <ul><li>(B, KV_S, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(KV_T, KV_N, D)</li><li>(num_blocks, block_size, KV_N, D)</li><li>(num_blocks, KV_N, block_size, D)</li><li>(num_blocks, KV_N, D//16, block_size, 16)</li></ul> |
+| v | Tensor | Required | v in the formula. | bfloat16/float16 | ND | <ul><li>(B, KV_S, KV_N, Dv)</li><li>(B, KV_N, KV_S, Dv)</li><li>(KV_T, KV_N, Dv)</li><li>(num_blocks, block_size, KV_N, Dv)</li><li>(num_blocks, KV_N, block_size, Dv)</li><li>(num_blocks, KV_N, Dv//16, block_size, 16)</li></ul> |
 | block_table | Tensor | Optional | Block index mapping for paged attention computation. | int32 | ND | (B, max_num_blocks_per_seq) |
 | cu_seqlens_q | Tensor | Optional | Cumulative sequence length used for variable-length sequences; the first element must be 0. | int32 | ND | (B+1,) |
 | cu_seqlens_kv | Tensor | Optional | Cumulative sequence length used for variable-length sequences; the first element must be 0. | int32 | ND | (B+1,) |
@@ -226,7 +226,7 @@ cann_ops_transformer.flash_attn(
 
 | Name | Type | Required/Optional | Description | Data Type | Data Format | Dimension |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| attn_out | Tensor | Required | Computation output of flash_attn. | bfloat16/float16 | ND | <ul><li>(B, Q_S, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(Q_T, Q_N, D )</li></ul> |
+| attn_out | Tensor | Required | Computation output of flash_attn. | bfloat16/float16 | ND | <ul><li>(B, Q_S, Q_N, Dv)</li><li>(B, Q_N, Q_S, Dv)</li><li>(Q_T, Q_N, Dv)</li></ul> |
 | softmax_lse | Tensor | Optional | LSE result of softmax. | float32 | ND | <ul><li>(B, Q_N, Q_S)</li><li>(Q_N, Q_T)</li></ul> |
 
 **Note**
@@ -338,7 +338,7 @@ In the documentation constraints, the meanings of common fields are as follows:
         </td>
         <td rowspan="4">            <ul>
                 <li>The data types of q, k, v, and attn_out must be the same.</li>
-                <li>k and v must have the same shape.</li>
+                <li>The dimensions of k and v other than the head dimension must match.</li>
                 <li>For layout validation rules, see the layout matching relationship table.</li>
             </ul>
         </td>
@@ -351,8 +351,8 @@ In the documentation constraints, the meanings of common fields are as follows:
                 <li>KV_N > 0</li>
                 <li>Q_S > 0</li>
                 <li>KV_S > 0</li>
-                <li>D supports 64, 72, 128, and 256.</li>
-                <li>q and k/v must have the same D dimension.</li>
+                <li>q and k must have the same head dimension (D). Dv denotes the head dimension of v.</li>
+                <li>Supported (D, Dv) pairs are (64, 64), (72, 72), (128, 128), (256, 256), (192, 128).</li>
                 <li>Q_N % KV_N == 0 and Q_N / KV_N > 0</li>
             </ul>
         </td>
@@ -367,6 +367,7 @@ In the documentation constraints, the meanings of common fields are as follows:
                 <li>PA_BBND -> (num_blocks, block_size, KV_N, D)</li>
                 <li>PA_BNBD -> (num_blocks, KV_N, block_size, D)</li>
                 <li>PA_NZ -> (num_blocks, KV_N, D//16, block_size, 16)</li>
+                <li>In these layouts, D denotes the head dimension of the tensor. For v, use Dv.</li>
                 <li>1024 >= block_size >= 16, block_size % 16 == 0</li>
                 <li>Non-contiguous tensor constraints:
                     <ul>
