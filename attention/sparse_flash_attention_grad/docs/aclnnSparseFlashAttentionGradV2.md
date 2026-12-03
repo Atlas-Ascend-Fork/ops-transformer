@@ -400,8 +400,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>输入</td>
             <td>选择的块的大小。</td>
             <td>
-            <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持1、8、16、32、64<br>
-            <term>Ascend 950PR&950DT系列产品</term>支持1
+            支持1、8、16、32、64。
             </td>
             <td>INT64</td>
             <td>-</td>
@@ -566,6 +565,10 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         </tr>
         </tbody>
     </table>
+
+    <!-- npu="950" id7 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：queryRopeOptional与keyRopeOptional须同时传入或同时省略。对于sparseIndices，设S1、S2为当前batch的实际query、KV序列长度，i为从0开始的query行号。该行可见的KV长度L在sparseMode=0时为S2，在sparseMode=3时为max(0, S2 - S1 + i + 1)。令M = ceil(L / sparseBlockSize)，调用方须保证该行前min(K, M)个索引均为[0, M)内的块号，其余位置为填充项。
+    <!-- end id7 -->
 
 - **返回值**
 

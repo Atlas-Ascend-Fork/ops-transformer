@@ -387,8 +387,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>sparseBlockSize</td>
             <td>Input</td>
             <td>Size of the selected block.</td>
-            <td>            <term>Atlas A2 products</term>, <term>Atlas A3 products</term> support 1, 8, 16, 32, 64<br>
-            <term>Ascend 950PR&950DT products</term> supports 1
+            <td>            Supported values are 1, 8, 16, 32, and 64.
             </td>
             <td>INT64</td>
             <td>-</td>
@@ -537,6 +536,10 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         </tr>
         </tbody>
     </table>
+
+    <!-- npu="950" id7 -->
+    - On <term>Ascend 950PR&950DT products</term>, provide queryRopeOptional and keyRopeOptional together or omit both. For sparseIndices, let S1 and S2 be the actual query and KV lengths for the current batch element, and i the zero-based query row. The visible KV length L is S2 for sparseMode=0 and max(0, S2 - S1 + i + 1) for sparseMode=3. With M = ceil(L / sparseBlockSize), the caller must ensure that the first min(K, M) entries of that row are block indices in [0, M). The remaining entries are padding.
+    <!-- end id7 -->
 
 - **Return Value**
 
