@@ -343,7 +343,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>FLOAT16、BFLOAT16</td>
        <td>ND</td>
        <td>(B,S1,Nidx1,D);(T1,Nidx1,D)</td>
-       <td>√</td>
+       <td>×</td>
       </tr>
       <tr>
        <td>dKeyIndexOut（aclTensor*）</td>
@@ -353,7 +353,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>FLOAT16、BFLOAT16</td>
        <td>ND</td>
        <td>(B,S2,Nidx2,D);(T2,Nidx2,D)</td>
-       <td>√</td>
+       <td>×</td>
       </tr>
       <tr>
        <td>dWeightOut（aclTensor*）</td>
@@ -363,7 +363,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>FLOAT16、BFLOAT16、FLOAT32</td>
        <td>ND</td>
        <td>(B,S1,Nidx1);(T1,Nidx1)</td>
-       <td>√</td>
+       <td>×</td>
       </tr>
       <tr>
        <td>lossOut（aclTensor*）</td>
@@ -482,6 +482,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
 
 - 参数query、key、queryIndex、keyIndex的数据类型应保持一致。
 - 参数weight不为float32时，参数query、key、queryIndex、keyIndex、weight的数据类型应保持一致。
+- 输出dQueryIndexOut、dKeyIndexOut、dWeightOut仅支持连续Tensor。如需非连续视图，应先使用连续出参，再将结果拷贝到目标视图。
 
 - 公共约束
 
