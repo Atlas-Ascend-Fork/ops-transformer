@@ -27,10 +27,9 @@
 #include "ge_api_types.h"
 #include "ge_error_codes.h"
 #include "graph.h"
+#include "operator_factory.h"
 #include "tensor.h"
 #include "types.h"
-
-#include "../op_graph/sparse_flash_attention_proto.h"
 
 #define FAILED (-1)
 #define SUCCESS 0
@@ -218,31 +217,41 @@ int32_t BuildGraph(Graph& graph, vector<Tensor>& inputTensors, vector<Operator>&
     CHECK_RET(AddInput(graph, inputTensors, inputOps, "key_rope", 8, kRopeShape, DT_FLOAT16, kRopeHalf) == SUCCESS,
               return FAILED);
 
-    auto node = op::SparseFlashAttention("sparse_flash_attention");
-    node.set_input_query(inputOps[0]);
-    node.set_input_key(inputOps[1]);
-    node.set_input_value(inputOps[2]);
-    node.set_input_sparse_indices(inputOps[3]);
-    node.set_input_actual_seq_lengths_query(inputOps[4]);
-    node.set_input_actual_seq_lengths_kv(inputOps[5]);
-    node.set_input_query_rope(inputOps[6]);
-    node.set_input_key_rope(inputOps[7]);
-    node.set_attr_scale_value(kScale);
-    node.set_attr_sparse_block_size(1);
-    node.set_attr_layout_query("TND");
-    node.set_attr_layout_kv("TND");
-    node.set_attr_sparse_mode(0);
-    node.set_attr_pre_tokens(9223372036854775807);
-    node.set_attr_next_tokens(9223372036854775807);
-    node.set_attr_attention_mode(2);
-    node.set_attr_return_softmax_lse(false);
+    // Use the installed prototype so the graph inherits the runtime's optional attributes.
+    auto node = OperatorFactory::CreateOperator("sparse_flash_attention", "SparseFlashAttention");
+    CHECK_RET(!node.IsEmpty(), LOG_PRINT("[ERROR] SparseFlashAttention is not registered.\n"); return FAILED);
+    node.SetInput("query", inputOps[0]);
+    node.SetInput("key", inputOps[1]);
+    node.SetInput("value", inputOps[2]);
+    node.SetInput("sparse_indices", inputOps[3]);
+    node.SetInput("actual_seq_lengths_query", inputOps[4]);
+    node.SetInput("actual_seq_lengths_kv", inputOps[5]);
+    node.SetInput("query_rope", inputOps[6]);
+    node.SetInput("key_rope", inputOps[7]);
+    node.SetAttr("scale_value", static_cast<float>(kScale));
+    node.SetAttr("sparse_block_size", int64_t{1});
+    node.SetAttr("layout_query", "TND");
+    node.SetAttr("layout_kv", "TND");
+    node.SetAttr("sparse_mode", int64_t{0});
+    node.SetAttr("pre_tokens", INT64_MAX);
+    node.SetAttr("next_tokens", INT64_MAX);
+    node.SetAttr("attention_mode", int64_t{2});
+    node.SetAttr("return_softmax_lse", false);
 
     TensorDesc attentionOutDesc(Shape(qShape), FORMAT_ND, DT_FLOAT16);
     TensorDesc emptyFp32Desc(Shape({0}), FORMAT_ND, DT_FLOAT);
-    CHECK_RET(node.update_output_desc_attention_out(attentionOutDesc) == GRAPH_SUCCESS, return FAILED);
-    CHECK_RET(node.update_output_desc_softmax_max(emptyFp32Desc) == GRAPH_SUCCESS, return FAILED);
-    CHECK_RET(node.update_output_desc_softmax_sum(emptyFp32Desc) == GRAPH_SUCCESS, return FAILED);
-    CHECK_RET(graph.AddOp(node) == GRAPH_SUCCESS, return FAILED);
+    CHECK_RET(node.UpdateOutputDesc("attention_out", attentionOutDesc) == GRAPH_SUCCESS,
+              LOG_PRINT("[ERROR] Failed to set the attention_out descriptor.\n");
+              return FAILED);
+    CHECK_RET(node.UpdateOutputDesc("softmax_max", emptyFp32Desc) == GRAPH_SUCCESS,
+              LOG_PRINT("[ERROR] Failed to set the softmax_max descriptor.\n");
+              return FAILED);
+    CHECK_RET(node.UpdateOutputDesc("softmax_sum", emptyFp32Desc) == GRAPH_SUCCESS,
+              LOG_PRINT("[ERROR] Failed to set the softmax_sum descriptor.\n");
+              return FAILED);
+    CHECK_RET(graph.AddOp(node) == GRAPH_SUCCESS,
+              LOG_PRINT("[ERROR] Failed to add SparseFlashAttention to the graph.\n");
+              return FAILED);
     outputOps.push_back(node);
     return SUCCESS;
 }

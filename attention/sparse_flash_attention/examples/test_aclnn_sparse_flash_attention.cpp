@@ -13,10 +13,11 @@
  * \brief
  */
 
-#include <iostream>
-#include <vector>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <numeric>
+#include <vector>
 #include "acl/acl.h"
 #include "aclnn/opdev/fp16_t.h"
 #include "aclnnop/aclnn_sparse_flash_attention.h"
@@ -42,16 +43,24 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape)
     return shapeSize;
 }
 
-void PrintOutResult(std::vector<int64_t>& shape, void** deviceAddr)
+int CheckOutput(const std::vector<int64_t>& shape, const void* deviceAddr)
 {
-    auto size = GetShapeSize(shape);
-    std::vector<op::fp16_t> resultData(size, 0);
-    auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), *deviceAddr,
-                           size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
-    for (int64_t i = 0; i < size; i++) {
-        LOG_PRINT("mean result[%ld] is: %e\n", i, static_cast<float>(resultData[i]));
+    std::vector<op::fp16_t> resultData(GetShapeSize(shape), 0);
+    const size_t bytes = resultData.size() * sizeof(resultData[0]);
+    const auto ret = aclrtMemcpy(resultData.data(), bytes, deviceAddr, bytes, ACL_MEMCPY_DEVICE_TO_HOST);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
+              return EXIT_FAILURE);
+    // All selected values are one, so their softmax-weighted sum is one.
+    constexpr float expected = 1.0F;
+    constexpr float tolerance = 0.01F;
+    for (size_t i = 0; i < resultData.size(); ++i) {
+        const float actual = static_cast<float>(resultData[i]);
+        CHECK_RET(std::fabs(actual - expected) <= tolerance,
+                  LOG_PRINT("attention_out[%zu] is %e, expected %e\n", i, actual, expected);
+                  return EXIT_FAILURE);
     }
+    LOG_PRINT("attention_out: %zu elements match the reference.\n", resultData.size());
+    return EXIT_SUCCESS;
 }
 
 int Init(int32_t deviceId, aclrtContext* context, aclrtStream* stream)
@@ -146,7 +155,7 @@ int main()
     std::vector<op::fp16_t> vHostData(2048 * 1 * 512, 1.0);
     std::vector<int32_t> sparseIndicesHostData(2048);
     std::iota(sparseIndicesHostData.begin(), sparseIndicesHostData.end(), 0);
-    std::vector<op::fp16_t> outHostData(1 * 16 * 512, 1.0);
+    std::vector<op::fp16_t> outHostData(1 * 16 * 512, 0.0);
     std::vector<float> softmaxMaxHostData(16, 3.0);
     std::vector<float> softmaxSumHostData(16, 3.0);
     std::vector<int32_t> actSeqQLenHostData(1, 1);
@@ -218,9 +227,12 @@ int main()
 
     // 4. （固定写法）同步等待任务执行结束
     ret = aclrtSynchronizeStream(stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
-
-    PrintOutResult(outShape, &outDeviceAddr);
+    if (ret != ACL_SUCCESS) {
+        const char* errorMessage = aclGetRecentErrMsg();
+        LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n%s\n", ret, errorMessage != nullptr ? errorMessage : "");
+        return EXIT_FAILURE;
+    }
+    const int exitStatus = CheckOutput(outShape, outDeviceAddr);
 
     // 5. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
     aclDestroyTensor(q);
@@ -255,5 +267,5 @@ int main()
     aclrtResetDevice(deviceId);
     aclFinalize();
 
-    return 0;
+    return exitStatus;
 }
