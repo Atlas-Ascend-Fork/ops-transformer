@@ -261,7 +261,12 @@ def _attend_batch(
     n1, s1, _ = q.shape
     dv = dv or v.shape[-1]
     out = torch.zeros(n1, s1, dv, dtype=dtype, device=q.device)
+    sink = sinks[:n1].to(dtype) if sinks is not None else None
+    # 算子契约：带 sink 时 LSE 按 Q head 预置 sink[head]，覆盖 seqused_q
+    # 之外的物理 padding 行；无 sink 时才用 +inf。
     lse = torch.full((n1, s1), float("inf"), dtype=torch.float32, device=q.device)
+    if sink is not None:
+        lse.copy_(sink.float().view(n1, 1).expand(n1, s1))
     if valid_s1 <= 0 or valid_s2 <= 0:
         return out, lse
 
@@ -269,7 +274,6 @@ def _attend_batch(
         k = k[:, :valid_s2, :].to(dtype)
         v = v[:, :valid_s2, :].to(dtype)
         k_t = k.transpose(1, 2).contiguous() if softmax_mode == "full" else None
-        sink = sinks[:n1].to(dtype) if sinks is not None else None
         block = (
             valid_s2
             if softmax_mode == "full"
@@ -279,7 +283,6 @@ def _attend_batch(
         if softmax_mode == "full":
             raise ValueError("full softmax does not support paged KV")
         k = v = k_t = None
-        sink = sinks[:n1].to(dtype) if sinks is not None else None
         block = min(max(softmax_block_size or p_block, 1), valid_s2)
     rows = max(1, chunk_bytes // max(n1 * block * _elem_size(dtype), 1))
 
