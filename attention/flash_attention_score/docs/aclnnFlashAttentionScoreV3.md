@@ -502,6 +502,7 @@ aclnnStatus aclnnFlashAttentionScoreV3(
   - S：取值范围为1\~1M。
   - D：取值范围为1\~768。
 - realShiftOptional：如果Sq大于1024且每个batch的Sq与Skv等长且是sparseMode为0、2、3的下三角掩码场景，可开启alibi位置编码压缩，此时只需要输入原始PSE最后1024行，实现内存优化，即alibi_compress = ori_pse[:, :, -1024:, :]，具体如下：
+  - 当`sparseMode=0`时，传入未压缩的下三角掩码`attenMaskOptional`（保留主对角线及其下方的元素），并设置`preTokens >= Sq`、`nextTokens = 0`。
   - 参数每个batch不相同时，shape为BNHSkv(H=1024)。
   - 每个batch相同时，shape为1NHSkv(H=1024)。
   - 如果pseType为2或3的时候，数据类型需为FLOAT32，对应shape支持范围是[B,N]或[N]。
