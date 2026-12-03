@@ -1,6 +1,6 @@
 #!/usr/bin/python
 # -*- coding: utf-8 -*-
-# Copyright (c) 2025 Huawei Technologies Co., Ltd.
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
 # This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 # CANN Open Software License Agreement Version 2.0 (the "License").
 # Please refer to the License for details. You may not use this file except in compliance with the License.
@@ -187,6 +187,14 @@ def tforward_tnd(q, k, v, pse, **kwargs):
     s1 = max(actual_seq_qlen)
     s2 = max(actual_seq_kvlen)
 
+    if k.numel() == 0 or v.numel() == 0:
+        # 整个 K/V Tensor 为空时走 arch22/arch35 空输入 kernel，输出与统计量均初始化为 0
+        out_golden = torch.zeros([1, n1, s1, d_v], dtype=q.dtype)
+        stat_numel = int(s1) * n1 * 8
+        x_max = torch.zeros(stat_numel, dtype=torch.float)
+        x_sum = torch.zeros(stat_numel, dtype=torch.float)
+        return out_golden, x_max, x_sum
+
     scale = kwargs.get("scale", 1 / (d**0.5))
     pse_type = kwargs.get("pse_type", 1)
     keep_prob = kwargs.get("keep_prob", 1)
@@ -212,72 +220,79 @@ def tforward_tnd(q, k, v, pse, **kwargs):
         )
 
     out_golden = torch.zeros([1, n1, s1, d_v], dtype=q.dtype)
-    x_max = torch.empty(0)
-    x_sum = torch.empty(0)
+    x_max = torch.empty(0, dtype=torch.float)
+    x_sum = torch.empty(0, dtype=torch.float)
     for i in range(b):
-        if seqlen_q_list[i] != 0 and seqlen_q_list[i] != 0:
-            qi = q[:, :, actual_seq_qlen[i] : actual_seq_qlen[i + 1]]
-            ki = k[:, :, actual_seq_kvlen[i] : actual_seq_kvlen[i + 1]]
-            vi = v[:, :, actual_seq_kvlen[i] : actual_seq_kvlen[i + 1]]
+        if seqlen_q_list[i] == 0:
+            continue
+        if seqlen_k_list[i] == 0:
+            # K/V Tensor 非空但当前 batch 的 KV 长度为 0 时，TND varlen kernel 将该段输出与统计量清零
+            zero_stat = torch.zeros(int(seqlen_q_list[i]) * n1 * 8, dtype=torch.float)
+            x_max = torch.cat((x_max, zero_stat))
+            x_sum = torch.cat((x_sum, zero_stat.clone()))
+            continue
+        qi = q[:, :, actual_seq_qlen[i] : actual_seq_qlen[i + 1]]
+        ki = k[:, :, actual_seq_kvlen[i] : actual_seq_kvlen[i + 1]]
+        vi = v[:, :, actual_seq_kvlen[i] : actual_seq_kvlen[i + 1]]
 
-            if n1 != n2:
-                ki = broadcastKV(n1, n2, ki, ki.dtype)
-                vi = broadcastKV(n1, n2, vi, vi.dtype)
+        if n1 != n2:
+            ki = broadcastKV(n1, n2, ki, ki.dtype)
+            vi = broadcastKV(n1, n2, vi, vi.dtype)
 
-            if pse is None:
-                psei = None
-            else:
-                pse_layout = kwargs.get("pse_layout").lower()
-                assert pse_layout in ["bn", "n", "bnhs", "1nhs"]
-                if pse_layout == "bn":
-                    psei = pse[i : i + 1, :, -seqlen_q_list[i] :, -seqlen_k_list[i] :]
-                elif pse_layout == "n":
-                    psei = pse[:, :, -seqlen_q_list[i] :, -seqlen_k_list[i] :]
-                elif pse_layout == "bnhs":
-                    psei = pse[
-                        i : i + 1,
-                        :,
-                        pse_s1 - seqlen_q_list[i] : pse_s1,
-                        max_seqlen_k - seqlen_k_list[i] : max_seqlen_k,
-                    ]
-                elif pse_layout == "1nhs":
-                    psei = pse[
-                        :,
-                        :,
-                        pse_s1 - seqlen_q_list[i] : pse_s1,
-                        max_seqlen_k - seqlen_k_list[i] : max_seqlen_k,
-                    ]
-
-            if drop_mask is None:
-                drop_maski = None
-            else:
-                drop_maski = drop_mask[
-                    (qk_pointer[i] * n1) : (qk_pointer[i + 1] * n1)
-                ].reshape(n1, seqlen_q_list[i], math.ceil(seqlen_k_list[i] / 16) * 16)[
-                    :, :, : seqlen_k_list[i]
+        if pse is None:
+            psei = None
+        else:
+            pse_layout = kwargs.get("pse_layout").lower()
+            assert pse_layout in ["bn", "n", "bnhs", "1nhs"]
+            if pse_layout == "bn":
+                psei = pse[i : i + 1, :, -seqlen_q_list[i] :, -seqlen_k_list[i] :]
+            elif pse_layout == "n":
+                psei = pse[:, :, -seqlen_q_list[i] :, -seqlen_k_list[i] :]
+            elif pse_layout == "bnhs":
+                psei = pse[
+                    i : i + 1,
+                    :,
+                    pse_s1 - seqlen_q_list[i] : pse_s1,
+                    max_seqlen_k - seqlen_k_list[i] : max_seqlen_k,
+                ]
+            elif pse_layout == "1nhs":
+                psei = pse[
+                    :,
+                    :,
+                    pse_s1 - seqlen_q_list[i] : pse_s1,
+                    max_seqlen_k - seqlen_k_list[i] : max_seqlen_k,
                 ]
 
-            if sparse_mode is None:
-                atten_maski = None
-            else:
-                atten_maski = generate_cpu_mask(
-                    1,
-                    seqlen_q_list[i],
-                    seqlen_k_list[i],
-                    sparse_mode,
-                    pre_tokens,
-                    next_tokens,
-                    prefix,
-                    i,
-                    band_index,
-                )
+        if drop_mask is None:
+            drop_maski = None
+        else:
+            drop_maski = drop_mask[
+                (qk_pointer[i] * n1) : (qk_pointer[i + 1] * n1)
+            ].reshape(n1, seqlen_q_list[i], math.ceil(seqlen_k_list[i] / 16) * 16)[
+                :, :, : seqlen_k_list[i]
+            ]
 
-            outi, x_maxi, x_sumi = forward(
-                qi, ki, vi, drop_maski, atten_maski, pse_type, psei, scale, keep_prob
+        if sparse_mode is None:
+            atten_maski = None
+        else:
+            atten_maski = generate_cpu_mask(
+                1,
+                seqlen_q_list[i],
+                seqlen_k_list[i],
+                sparse_mode,
+                pre_tokens,
+                next_tokens,
+                prefix,
+                i,
+                band_index,
             )
-            out_golden[:, :, actual_seq_qlen[i] : actual_seq_qlen[i + 1]] = outi
-            x_max = torch.cat((x_max, x_maxi.contiguous().view(-1)))
-            x_sum = torch.cat((x_sum, x_sumi.contiguous().view(-1)))
+
+        outi, x_maxi, x_sumi = forward(
+            qi, ki, vi, drop_maski, atten_maski, pse_type, psei, scale, keep_prob
+        )
+        out_golden[:, :, actual_seq_qlen[i] : actual_seq_qlen[i + 1]] = outi
+        x_max = torch.cat((x_max, x_maxi.contiguous().view(-1)))
+        x_sum = torch.cat((x_sum, x_sumi.contiguous().view(-1)))
     return out_golden, x_max, x_sum
 
 
