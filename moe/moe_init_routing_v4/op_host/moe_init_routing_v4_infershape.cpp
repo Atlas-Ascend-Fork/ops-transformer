@@ -164,9 +164,14 @@ static ge::graphStatus GetAndCheckAttrExpertCapacity(const gert::RuntimeAttrs* a
         return ge::GRAPH_FAILED;
     }
     expertCapacity = *expertCapacityPtr;
-    if (dropPadMode == DropPadMode::DROP_PAD && xShape->GetDim(0) > 0 && expertCapacity > xShape->GetDim(0)) {
-        OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "expert_capacity", std::to_string(expertCapacity),
-                                  ("between 0 and " + std::to_string(xShape->GetDim(0))));
+    // DropPad 下 expert_capacity 取值范围为 (0, NUM_ROWS]（README 约束）：非正容量会推导出零维/负维输出。
+    // 下界检查不依赖 NUM_ROWS 是否已知（动态 shape 下同样拦截），上限仅在行数已知时校验。
+    if (dropPadMode == DropPadMode::DROP_PAD &&
+        (expertCapacity <= 0 || (xShape->GetDim(0) > 0 && expertCapacity > xShape->GetDim(0)))) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            context->GetNodeName(), "expert_capacity", std::to_string(expertCapacity),
+            (xShape->GetDim(0) > 0 ? ("must be in range (0, " + std::to_string(xShape->GetDim(0)) + "]") :
+                                     std::string("must be greater than 0 in drop_pad mode")));
         return ge::GRAPH_FAILED;
     }
     OP_LOGD(context, "End to do GetAndCheckAttrExpertCapacity.");
@@ -275,7 +280,7 @@ static ge::graphStatus GetAndCheckAttrQuantMode(const gert::RuntimeAttrs* attrs,
 
 static ge::graphStatus GetAndCheckAttrRowIdxType(const gert::RuntimeAttrs* attrs,
                                                  const gert::InferShapeContext* context, int64_t& rowIdxType,
-                                                 int64_t& dropPadMode)
+                                                 const int64_t dropPadMode)
 {
     OP_LOGD(context, "Begin to do GetAndCheckAttrRowIdxType.");
     if (nullptr == attrs) {
@@ -612,10 +617,6 @@ static ge::graphStatus GetAndValidateAttrs(const gert::InferShapeContext* contex
         return ge::GRAPH_FAILED;
     }
     if (GetAndCheckAttrActiveExpertRange(attrs, context, expertStart, expertEnd, expertNum) != ge::GRAPH_SUCCESS) {
-        return ge::GRAPH_FAILED;
-    }
-    if (nullptr == attrs) {
-        OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "attrs");
         return ge::GRAPH_FAILED;
     }
     if (GetAndCheckAttrDropPadMode(attrs, context, dropPadMode) != ge::GRAPH_SUCCESS) {

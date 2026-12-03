@@ -178,9 +178,14 @@ static ge::graphStatus GetAndCheckAttrExpertCapacity(const gert::RuntimeAttrs* a
         return ge::GRAPH_FAILED;
     }
     expertCapacity = *expertCapacityPtr;
-    if (dropPadMode == DropPadMode::DROP_PAD && xShape->GetDim(0) > 0 && expertCapacity > xShape->GetDim(0)) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "expert_capacity", std::to_string(expertCapacity),
-                                              ("must be less than or equal to " + std::to_string(xShape->GetDim(0))));
+    // DropPad 下 expert_capacity 取值范围为 (0, NUM_ROWS]（README 约束）：非正容量会推导出零维/负维输出。
+    // 下界检查不依赖 NUM_ROWS 是否已知（动态 shape 下同样拦截），上限仅在行数已知时校验。
+    if (dropPadMode == DropPadMode::DROP_PAD &&
+        (expertCapacity <= 0 || (xShape->GetDim(0) > 0 && expertCapacity > xShape->GetDim(0)))) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            context->GetNodeName(), "expert_capacity", std::to_string(expertCapacity),
+            (xShape->GetDim(0) > 0 ? ("must be in range (0, " + std::to_string(xShape->GetDim(0)) + "]") :
+                                     std::string("must be greater than 0 in drop_pad mode")));
         return ge::GRAPH_FAILED;
     }
     OP_LOGD(context, "End to do GetAndCheckAttrExpertCapacity.");
@@ -291,19 +296,13 @@ static ge::graphStatus GetAndCheckAttrQuantMode(const gert::RuntimeAttrs* attrs,
 
 static ge::graphStatus GetAndCheckAttrRowIdxType(const gert::RuntimeAttrs* attrs,
                                                  const gert::InferShapeContext* context, int64_t& rowIdxType,
-                                                 int64_t& dropPadMode)
+                                                 const int64_t dropPadMode)
 {
     OP_LOGD(context, "Begin to do GetAndCheckAttrRowIdxType.");
     if (nullptr == attrs) {
         OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "attrs");
         return ge::GRAPH_FAILED;
     }
-    const int64_t* dropPadModePtr = attrs->GetAttrPointer<int64_t>(MOE_INIT_ROUTING_V3_ATTR_DROP_PAD_MODE);
-    if (nullptr == dropPadModePtr) {
-        OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "drop_pad_mode");
-        return ge::GRAPH_FAILED;
-    }
-    dropPadMode = *dropPadModePtr;
 
     const int64_t* rowIdxTypePtr = attrs->GetAttrPointer<int64_t>(MOE_INIT_ROUTING_V3_ATTR_ROW_IDX_TYPE);
     if (nullptr == rowIdxTypePtr) {
@@ -605,37 +604,6 @@ static ge::graphStatus CheckInputShape(const gert::InferShapeContext* context, c
     return ge::GRAPH_SUCCESS;
 }
 
-static void ShowInputShapeAndAttrInfo(const gert::InferShapeContext* context, const gert::Shape* xShape,
-                                      const gert::Shape* expertIdxShape, const gert::Shape* scaleShape,
-                                      const gert::Shape* offsetShape, const int64_t expertStart,
-                                      const int64_t expertEnd, const int64_t quantMode, const int64_t rowIdxType)
-{
-    // input_x and expert_idx are all required.
-    OP_LOGD(context, "x shape is: %s.", Ops::Base::ToString(*xShape).c_str());
-    OP_LOGD(context, "expert_idx shape is: %s.", Ops::Base::ToString(*expertIdxShape).c_str());
-
-    // scale is optional and can be none.
-    if (nullptr == scaleShape) {
-        OP_LOGD(context, "scale_shape is: none.");
-    } else {
-        OP_LOGD(context, "scale_shape is: %s.", Ops::Base::ToString(*scaleShape).c_str());
-    }
-
-    // offset is optional and can be none.
-    OP_LOGD(context, "Begin print offset_shape.");
-    if (nullptr == offsetShape) {
-        OP_LOGD(context, "offset_shape is: none.");
-    } else {
-        OP_LOGD(context, "offset_shape is: %s.", Ops::Base::ToString(*offsetShape).c_str());
-    }
-    OP_LOGD(context, "End print offset_shape.");
-
-    // Attrs are all required.
-    OP_LOGD(context, "active_expert_range is: [%ld, %ld).", expertStart, expertEnd);
-    OP_LOGD(context, "quant_mode is: %ld.", quantMode);
-    OP_LOGD(context, "row_Idx_type is: %ld.", rowIdxType);
-}
-
 static void ShowOutputShapeInfo(const gert::InferShapeContext* context, const gert::Shape* expandedXShape,
                                 const gert::Shape* expandedRowIdxShape,
                                 const gert::Shape* expertTokenCumsumOrCountShape, const gert::Shape* expandedScaleShape)
@@ -666,10 +634,6 @@ static ge::graphStatus GetAndValidateAttrs(const gert::InferShapeContext* contex
         return ge::GRAPH_FAILED;
     }
     if (GetAndCheckAttrActiveExpertRange(attrs, context, expertStart, expertEnd, experNum) != ge::GRAPH_SUCCESS) {
-        return ge::GRAPH_FAILED;
-    }
-    if (nullptr == attrs) {
-        OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "attrs");
         return ge::GRAPH_FAILED;
     }
     if (GetAndCheckAttrDropPadMode(attrs, context, dropPadMode) != ge::GRAPH_SUCCESS) {
@@ -795,7 +759,9 @@ static void SetExpandedScaleShape(gert::Shape* expandedScaleShape, const gert::S
     } else if (QuantMode::FP8_PERBLOCK_E5M2 == quantMode || QuantMode::FP8_PERBLOCK_E4M3FN == quantMode) {
         expandedScaleShape->SetDimNum(DIM_THREE);
         expandedScaleShape->SetDim(0U, outNum);
-        int64_t colsAligned = (cols == NEG_ONE) ? NEG_ONE : Ops::Base::CeilDiv<int64_t>(cols, 256);
+        int64_t colsAligned = (cols == NEG_ONE) ?
+                                  NEG_ONE :
+                                  Ops::Base::CeilDiv<int64_t>(cols, FP8_PERBLOCK_BLOCK_SIZE * SCALE_THIRD_DIM_SIZE);
         expandedScaleShape->SetDim(1U, colsAligned);
         expandedScaleShape->SetDim(DIM_TWO, SCALE_THIRD_DIM_SIZE);
     }
@@ -945,8 +911,7 @@ static ge::graphStatus ValidateInputDtype(const gert::InferDataTypeContext* cont
     return ge::GRAPH_SUCCESS;
 }
 
-static void SetExpandedDtypesByQuantMode(const gert::InferDataTypeContext* context, ge::DataType xDtype,
-                                         int64_t quantMode, ge::DataType& expandedXDtype,
+static void SetExpandedDtypesByQuantMode(ge::DataType xDtype, int64_t quantMode, ge::DataType& expandedXDtype,
                                          ge::DataType& expandedScaleDtype)
 {
     if (QuantMode::STATIC_QUANT == quantMode) {
@@ -1001,7 +966,7 @@ static ge::DataType DetermineOutputDtypes(const gert::InferDataTypeContext* cont
         expandedScaleDtype = ge::DT_FLOAT;
     }
 
-    SetExpandedDtypesByQuantMode(context, xDtype, quantMode, expandedXDtype, expandedScaleDtype);
+    SetExpandedDtypesByQuantMode(xDtype, quantMode, expandedXDtype, expandedScaleDtype);
 
     return expandedXDtype;
 }

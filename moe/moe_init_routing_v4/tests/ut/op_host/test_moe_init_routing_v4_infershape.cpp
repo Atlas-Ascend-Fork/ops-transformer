@@ -459,6 +459,110 @@ TEST_F(MoeInitRoutingV4, moe_init_routing_v4_infer_shape_droppad_with_topkweight
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
+// （修复前仅校验上限，capacity=0 会推导出 [expertNum, 0, H] 的零维输出）。
+TEST_F(MoeInitRoutingV4, moe_init_routing_v4_infer_shape_droppad_zero_capacity_rejected)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "MoeInitRoutingV4",
+        {
+            {{{8, 1024}, {8, 1024}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{8, 512}, {8, 512}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},
+            {{{8, 512}, {8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"expert_capacity", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(256)},
+            {"drop_pad_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"expert_tokens_num_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"expert_tokens_num_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+            {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
+            {"active_expert_range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0, 256})},
+            {"row_idx_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        },
+        {1, 1, 0, 0, 0, 1}, {1, 1, 1, 1, 1});
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_FAILED);
+}
+
+// 动态 shape（dim0=-1）下非正容量同样必须拒绝：下界检查不依赖 NUM_ROWS 是否已知，
+// 不受 "xShape->GetDim(0) > 0" 动态守卫短路（若与上限检查融合进同一守卫，此处会漏过）。
+TEST_F(MoeInitRoutingV4, moe_init_routing_v4_infer_shape_droppad_zero_capacity_dynamic_shape_rejected)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "MoeInitRoutingV4",
+        {
+            {{{-1, -1}, {-1, -1}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{-1, -1}, {-1, -1}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"expert_capacity", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(256)},
+            {"drop_pad_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"expert_tokens_num_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"expert_tokens_num_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+            {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
+            {"active_expert_range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0, 256})},
+            {"row_idx_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        },
+        {1, 1, 0, 0, 0, 0}, {1, 1, 1, 1, 1});
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeInitRoutingV4, moe_init_routing_v4_infer_shape_droppad_capacity_lower_bound)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "MoeInitRoutingV4",
+        {
+            {{{8, 1024}, {8, 1024}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{8, 512}, {8, 512}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},
+            {{{8, 512}, {8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"expert_capacity", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(256)},
+            {"drop_pad_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"expert_tokens_num_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"expert_tokens_num_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+            {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
+            {"active_expert_range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0, 256})},
+            {"row_idx_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        },
+        {1, 1, 0, 0, 0, 1}, {1, 1, 1, 1, 1});
+    // DropPad 合法下边界 expert_capacity=1：expandedXOut=[expertNum, 1, H]
+    std::vector<std::vector<int64_t>> expectOutputShape = {{256, 1, 1024}, {8 * 512}, {256}, {256 * 1}, {256 * 1, 1}};
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
 // BF16, unquant, no scale, no topk_weight
 TEST_F(MoeInitRoutingV4, moe_init_routing_v4_infer_shape_bf16)
 {

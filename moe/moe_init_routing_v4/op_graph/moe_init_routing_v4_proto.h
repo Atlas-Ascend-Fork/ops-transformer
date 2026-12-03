@@ -25,10 +25,13 @@ namespace ge {
 * @li x: A 2D tensor. Shape is: (B*S, H). Type is:Int8, BFloat16, Float16, Float32, Hif8, FLOAT8_E5M2, FLOAT8_E4M3FN
          or FLOAT4_E2M1. Format support ND.
 * @li expert_idx: A 2D tensor. Shape is: (B*S, K). Type is:Int32. Expert index. Format support ND.
-* @li scale: A 1D or 2D tensor. Shape is: (B*S) or (expert_end-expert_start, H) when quant_mode is 1.
-             When quant_mode is 13, scale can be omitted or shape is (1, H). Type is:Float32 or Float8_E8M0.
+* @li scale: A 1D, 2D or 3D tensor. Shape is: (B*S) or (expert_end - expert_start, H) when quant_mode is 1.
+             When quant_mode is 13, scale can be omitted or shape is (1, H). When quant_mode is 0 (static
+             quantization), scale must be input and shape is (1,). When quant_mode is -1 and dtype of input x is
+             FLOAT8_E5M2, FLOAT8_E4M3FN or FLOAT4_E2M1, scale can be additionally input with shape (B*S,
+             CeilDiv(H, 64), 2). Type is:Float32, or Float8_E8M0 for the 3D shape.
              Format support ND.
-* @li offset: A 2D tensor. Shape is: (expert_end - expert_start, 1) or (expert_end - expert_start, H).
+* @li offset: A 1D tensor. Required when quant_mode is 0 (static quantization). Shape is: (1, ).
 *             Type is:Float32. Format support ND.
 * @li active_num: A scalar tensor. Type is:Int64. Identify activate scenario. When provided, the value
                   should equal B*S*K. Default: not provided (equivalent to B*S*K). Format support ND.
@@ -49,10 +52,13 @@ namespace ge {
                   When quant_mode in [16, 17], type is [FLOAT8_E5M2, FLOAT8_E4M3FN].
                   Format support ND.
 * @li expanded_row_idx: A 1D tensor. Shape is: (B*S*K). Type is:Int32. Format support ND.
-* @li expert_tokens_count_or_cumsum: A 1D tensor. represents the number of tokens processed by each expert and the
-                                       cumulative value. The value is controlled by expert_tokens_num_flag to output.
-                                       Type is:Int64. shape is (expert_end - expert_start, ). Format support ND.
-* @li expanded_scale: A 1D tensor when quant_mode in [-1, 0, 1, 13]. Shape is: (B*S*K).
+* @li expert_tokens_count_or_cumsum: A 2D tensor when expert_tokens_num_type is 2 (key-value mode). Shape is:
+                                       (expert_num, 2). Otherwise a 1D tensor. represents the number of tokens
+                                       processed by each expert and the cumulative value. The value is controlled by
+                                       expert_tokens_num_flag to output. Type is:Int64. shape is (expert_end -
+                                       expert_start, ). Format support ND.
+* @li expanded_scale: A 1D tensor when quant_mode in [-1, 0, 1, 13]. Shape is: (B*S*K), or (expert_num *
+                      expert_capacity) when drop_pad_mode is 1.
                       Type is:Float32. The data type must be the same as that of scale.
                       A 2D tensor when quant_mode is 10. Shape is: (B*S*K, H/64), in which H is a multiple of 64.
                       Type is: Float32.
@@ -64,7 +70,7 @@ namespace ge {
                       Shape is: (B*S*K, M, 2), in which M is CeilDiv(H, 256).
                       Type is: Float32 (FP32 Scale).
                       A 3D tensor when quant_mode is -1 and dtype of input x equals FLOAT4_E2M1 or quant_mode is 9.
-                      Shape is: (B*S*K, M, 2), in which M is CeilAlign(CeilDiv(H, 32), 2).
+                      Shape is: (B*S*K, M, 2), in which M is CeilDiv(H, 64).
                       Type is: Float8_E8M0.
                       Format support ND.
 * @li expanded_topk_weight: A 2D tensor. Shape is: (B*S*K, 1) when topk_weight is provided and drop_pad_mode is 0,

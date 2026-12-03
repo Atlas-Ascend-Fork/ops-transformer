@@ -239,8 +239,10 @@ ge::graphStatus MoeInitRoutingV3TilingArch35::GetCountingSortWorkspaceSize()
                             static_cast<int64_t>(sizeof(int32_t));
     }
     coutSortWorkspace += SIZE_16 * LENGTH_1024 * LENGTH_1024;
-    workspaceSize_ = static_cast<uint32_t>(coutSortWorkspace);
-    OP_LOGD(context_, "CountingSort workspace size = %u bytes (pairsPerCore=%ld, stride=%ld)", workspaceSize_,
+    // workspace 保持 64 位宽度下发：CutOrigin 的 pairsWsOffset 等 tiling 偏移按 int64 访问，
+    // 窄化到 uint32 会在需求超过 4 GiB 时回绕，导致分配空间小于 kernel 实际访问范围（越界）。
+    workspaceSize_ = static_cast<uint64_t>(coutSortWorkspace);
+    OP_LOGD(context_, "CountingSort workspace size = %lu bytes (pairsPerCore=%ld, stride=%ld)", workspaceSize_,
             pairsPerCore, expertCountStride);
     auto* wsPtr = context_->GetWorkspaceSizes(1);
     OP_CHECK_NULL_WITH_CONTEXT(context_, wsPtr);
@@ -290,7 +292,7 @@ ge::graphStatus MoeInitRoutingV3TilingArch35::GetNormalWorkspaceSize()
     int64_t frameworkOverhead = SIZE_16 * LENGTH_1024 * LENGTH_1024;
     workspaceSize_ += frameworkOverhead;
 
-    OP_LOGD(context_, "Computed workspace size to allocate is %u bytes", workspaceSize_);
+    OP_LOGD(context_, "Computed workspace size to allocate is %lu bytes", workspaceSize_);
     // 设置workspace
     auto* workspacePtr = context_->GetWorkspaceSizes(1);
     OP_CHECK_NULL_WITH_CONTEXT(context_, workspacePtr);
