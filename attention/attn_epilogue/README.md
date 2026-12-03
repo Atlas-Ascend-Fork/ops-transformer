@@ -76,6 +76,7 @@
 - NZ 指通过 `torch_npu.npu_format_cast(weight_kn,29)` 生成的私有张量，保留逻辑 `(K,N)` 轴；不是显式增加打包维度的普通 ND 张量。
 - 入口仅检查激活的有效维度，用权重逻辑轴识别布局，不逐项扫描张量的 dtype、device、stride 或私有格式。调用方应在加载权重时保证这些契约，不能依赖入口发现全部错误输入。
 - 若从 uint8 文件加载 scale，使用 `.view(torch.float8_e8m0fnu)` 恢复位模式，不能做数值转换。
+- `x`须为有限值且不能过大。`|x|`过大时两级Matmul的结果会超出BF16表示范围，`x`接近BF16最大值时inverse RoPE的中间结果还会溢出；这些情况下输出为未定义行为，不保证正确性，且输出可能是有限值或全0而不是NaN/Inf，不能依赖NaN/Inf检查来发现。实测权重在`[-2, 2]`、scale为1时，`|x| <= 1e34`与原生链路逐bit一致，`|x| = 1e35`起出现偏差。
 - 当前提供前向实现，不提供反向。
 
 ## 调用说明
@@ -158,6 +159,15 @@ python3 -m pytest -q attention/attn_epilogue/tests/pytest -m 'not npu'
 ASCEND_RT_VISIBLE_DEVICES=0 OMP_NUM_THREADS=4 \
   python3 -m pytest -q attention/attn_epilogue/tests/pytest -m npu
 ```
+
+TTK E2E用例位于[tests/assets](tests/assets)：`spec.py`注册`torch.ops.cann_ops_transformer.attn_epilogue`，golden为上板执行的原生五算子链路，共18条用例，覆盖T=1/17/257、NG=1/2/8和ND/NZ。
+
+```bash
+python3 -m ttk e2e -i attention/attn_epilogue/tests/assets/testcase/attn_epilogue_stc.csv \
+    --plugin attention/attn_epilogue/tests/assets
+```
+
+运行前需安装ops-test-kit的e2e依赖和`en-dtypes`（TTK生成`float8_e8m0`类型的scale时需要）。
 
 要求匹配的 CANN、torch_npu 及 DSL 0.8.0；NZ 路径使用 `TensorSpec(storage_format="nz")`。本次 0.8.0 适配在 950DT 上验证，使用 CANN 9.3.0、torch 2.12.0+cpu、torch_npu 2.12.0.post2。950PR 的历史验证记录使用 DSL 0.7.1。完整精度、压力、性能和原始 profiling 由仓外开发验证脚本维护，线上 CI 不收集这些脚本。
 
