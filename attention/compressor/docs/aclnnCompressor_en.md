@@ -530,7 +530,7 @@ The following sample code is for reference only. For details about the compilati
 #include <vector>
 #include "acl/acl.h"
 #include "aclnnop/aclnn_compressor.h"
-#include "opdev/bfloat16.h"
+#include "aclnn/opdev/bfloat16.h"
 
 #define CHECK_RET(cond, return_expr) \
     do { \
