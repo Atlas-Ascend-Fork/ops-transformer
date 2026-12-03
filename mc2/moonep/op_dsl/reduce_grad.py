@@ -16,7 +16,8 @@ kernel 实现按传输拆分（``reduce_grad_ubmem.py`` / ``reduce_grad_urma.py`
 - ``[2*epn, Wg]`` 梯度契约归一化（``_normalize_grad_views``）与编译键
   （``_ReduceSpec``）；
 - UBMEM 侧发送副本区入槽（``_copy_grads_to_ws``）——URMA 侧直读路径免拷贝；
-- 头部屏障写者原语（``_barrier_flags_put``，两 kernel 共享）；
+- 头部屏障写者原语（``_barrier_flags_put``——UBMEM kernel 专用，
+  URMA kernel 的屏障写者经 URMA Write WQE 承载，见 ``reduce_grad_urma.py``）；
 - ``reduce_grad`` 入口：按 ``context.comm_model``（构造期绑定的通信
   模型）派发 kernel program
   并维护调用序守卫；UBMEM 路径缺省 depth16 软件流水，tile 分区 bounds
@@ -132,7 +133,7 @@ def _barrier_flags_put(ctx, blk, my_rank_u64, n_peer, n_writer, per_writer, gm_e
 
     先写完分管 peer 再进自旋（调用方在循环外等全部 peer）——写者块全在
     首波，写先于等，避免分波后互相等待。ub_flag_write 首尾 fence（MTE3
-    同通道保序），无需额外 drain。
+    同通道保序），无需额外 drain。UBMEM kernel 专用。
     """
     for slot in range_constexpr(int(per_writer)):
         p_slot = blk + dtypes.int64(slot * int(n_writer))

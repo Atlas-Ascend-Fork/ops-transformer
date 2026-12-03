@@ -18,7 +18,7 @@
 约束：E <= 1024、R <= MAX_R（128）、E % R == 0；N = S*K 任意规模。
 
 通信形态：``URMA`` 走共享单连接批路径；``URMA_PAIR`` 走 fullmesh-only
-逐 peer 连接路径（``urma_open``），用于无共享全覆盖层的机型。
+逐 peer 连接路径（`_exchange_put_pair`），用于无共享全覆盖层的机型。
 
 plan 固定分两个 launch（块角色由 block_idx 决定）：
 
@@ -93,6 +93,8 @@ from moonep_comm import (
     urma_drain_cover,
     urma_fill_write,
     urma_flush,
+    urma_mesh_open,
+    urma_pack_mesh_peers,
     urma_pack_peers,
     urma_submit,
     xfer_open,
@@ -284,6 +286,12 @@ class _PlanKernel:
         ub_tpe = Buffer(MemLoc.UB, dtypes.int32, make_layout((1, num_experts)))
         mem_copy(ub_tpe, gm_tpe.view(1, num_experts))
         mem_copy(tile_slice(dem_all, (1, num_experts), (my_rank, 0)), ub_tpe)
+        # 本地行写（MTE 写管）落定后再进标量自旋——自旋只观测对端旗标，
+        # 不等 MTE 管完成；跨管序下后续 dem 全矩阵读（MTE2）可越过未
+        # 落地的本地行写，greedy 读到本 rank 行的陈旧零值（dem 总量缺
+        # 一行 → 平衡负载 N×(R-1)/R，副本槽溢出守卫触发）。全管栅栏
+        # 封住写读跨管序。
+        vec_pipe_barrier(PIPE.ALL)
         # 收齐：全部对端到达槽 ≥ epoch（tpe 行落地证明）
         for p in range_constexpr(world_size):
             if dtypes.uint64(p) != my_rank_u64:
@@ -302,9 +310,11 @@ class _PlanKernel:
         my_rank_u64 = dtypes.uint64(ctx.rankId)
         if const_expr(self._urma and not self._urma_pair):
             self._exchange_put_batch(ctx, gm_tpe, gm_flag, block_id)
+        elif const_expr(self._urma_pair):
+            self._exchange_put_pair(ctx, gm_tpe, gm_flag, block_id)
         else:
-            # 非批形态（UBMEM / URMA_PAIR）共用本分支——plan 交换走
-            # UbMem 基础连接（全部 comm_model 形态常驻，交换量小）
+            # UBMEM 形态：plan 交换走 UbMem 基础连接（mem_copy 不支持
+            # GM→GM 含远端 dst，经 UB 环两跳）
             xfer_rb = make_xfer_rb()
             tpe_addr = tensor_address(gm_tpe)
             epoch_addr = tensor_address(gm_flag)
@@ -340,21 +350,76 @@ class _PlanKernel:
                     )
 
     @jit
+    def _exchange_put_pair(self, ctx, gm_tpe, gm_flag, block_id):
+        """per-pair 连接形态发射（URMA_PAIR）：每分管 peer 经其单 peer
+        连接连发两笔 Write WQE——tpe 行在前（INNER）、4B epoch 哨兵在后
+        （FINAL——Strong+compOrder+fence+CQE：同 SQ 引擎内保序，哨兵落地
+        即 tpe 行落地），单次 flush + 批覆盖 drain 收口 + head 写回 GM。"""
+        world_size, num_experts = self._rank_size, self._num_experts
+        my_rank_u64 = dtypes.uint64(ctx.rankId)
+        tpe_addr = tensor_address(gm_tpe)
+        epoch_addr = tensor_address(gm_flag)
+        tpe_off = dtypes.uint64(HEAP_BASE + DEM_ALL_OFF) + my_rank_u64 * (
+            dtypes.uint64(MAX_E * _INT32_BYTES)
+        )
+        flag_off = my_rank_u64 * dtypes.uint64(NOTIFY_STRIDE)
+        tpe_bytes = num_experts * _INT32_BYTES
+        num_blocks = get_block_num()
+        mesh_pack_table = make_urma_pack_table()
+        urma_pack_mesh_peers(ctx, mesh_pack_table, world_size)
+        wqe_rb = make_wqe_rb()
+        for peer in cannbotdsl.range(
+            dtypes.int64(block_id), dtypes.int64(world_size), num_blocks
+        ):
+            if dtypes.uint64(peer) != my_rank_u64:
+                jq_p, head, cq_tail, sq_tail = urma_mesh_open(ctx, peer)
+                wqe = wqe_rb.next_write()
+                slot_head = head
+                head = urma_fill_write(
+                    wqe,
+                    mesh_pack_table,
+                    peer,
+                    tpe_off,
+                    tpe_addr,
+                    tpe_bytes,
+                    head,
+                    jq_p,
+                    URMA_FLAG_INNER,
+                )
+                urma_submit(jq_p, wqe, slot_head)
+                wqe = wqe_rb.next_write()
+                slot_head = head
+                head = urma_fill_write(
+                    wqe,
+                    mesh_pack_table,
+                    peer,
+                    flag_off,
+                    epoch_addr,
+                    4,
+                    head,
+                    jq_p,
+                    URMA_FLAG_FINAL,
+                )
+                urma_submit(jq_p, wqe, slot_head)
+                urma_flush(jq_p[4], head)
+                cq_tail, sq_tail = urma_drain_cover(jq_p, head, cq_tail, sq_tail)
+                cannbotdsl.scalar.vec_store_bypass(jq_p[3].ptr(0), head)
+
+    @jit
     def _exchange_put_batch(self, ctx, gm_tpe, gm_flag, block_id):
         """共享单连接批发射（urmaConnection 形态）：tpe 行 + 4B epoch flag。
 
-        每 peer 两笔 WQE：tpe 表笔 INNER（Relax+compOrder）；flag 笔在本
-        block 分管序列的末个 peer 上取 FINAL（Strong+fence+CQE——其 CQE
-        蕴含本批全部前序 Relax WQE 已完成，flag 与 payload 同 SQ 引擎内
-        保序），其余 INNER。全部 WQE 入列后单次 flush（整交换一次
-        doorbell）+ 单次批口径 drain（1 CQE 收尾，sq_tail 跳到批末
-        head）。head GM 由本函数写回——fill/submit 不落 head，跨
+        每 peer 两笔 WQE（tpe 表笔 INNER + flag 笔 FINAL）+ 逐 peer
+        flush + 单 CQE 批覆盖 drain（sq_tail 跳到该 peer 批末 head）。
+        flag 笔一律 FINAL（Strong+compOrder+fence+CQE）：接收侧 spin 见
+        flag 即该 peer 同 SQ 前序的 tpe 行写已全局可见——Relax 旗标无
+        fence，接收侧可见 flag 而行写仍在途（dem 缺行 → 贪心/落位连锁
+        丢行）。head GM 由本函数写回——fill/submit 不落 head，跨
         launch 的 urma_ctx_open 续读 head 依赖该写回。
         """
         world_size, num_experts = self._rank_size, self._num_experts
         my_rank_u64 = dtypes.uint64(ctx.rankId)
         if const_expr(world_size > 1):
-            my_rank = dtypes.int64(ctx.rankId)
             jq, head, cq_tail, sq_tail = urma_ctx_open(ctx)
             pack_table = make_urma_pack_table()
             urma_pack_peers(ctx, pack_table, world_size)
@@ -367,18 +432,6 @@ class _PlanKernel:
             flag_off = my_rank_u64 * dtypes.uint64(NOTIFY_STRIDE)
             tpe_bytes = num_experts * _INT32_BYTES
             num_blocks = get_block_num()
-            # 分管序列末项（block_id 起跨 num_blocks 步至 world_size）；
-            # 末项为本 rank 时回退一项（本 rank 不发射，前一项成为末笔）
-            last_peer = (
-                block_id
-                + (
-                    (dtypes.int64(world_size) - dtypes.int64(1) - block_id)
-                    // num_blocks
-                )
-                * num_blocks
-            )
-            if last_peer == my_rank:
-                last_peer = last_peer - num_blocks
             head_start = head
             for peer in cannbotdsl.range(
                 dtypes.int64(block_id), dtypes.int64(world_size), num_blocks
@@ -400,34 +453,23 @@ class _PlanKernel:
                     urma_submit(jq, wqe, slot_head)
                     wqe = wqe_rb.next_write()
                     slot_head = head
-                    if peer == last_peer:
-                        head = urma_fill_write(
-                            wqe,
-                            pack_table,
-                            peer,
-                            flag_off,
-                            epoch_addr,
-                            4,
-                            head,
-                            jq,
-                            URMA_FLAG_FINAL,
-                        )
-                    else:
-                        head = urma_fill_write(
-                            wqe,
-                            pack_table,
-                            peer,
-                            flag_off,
-                            epoch_addr,
-                            4,
-                            head,
-                            jq,
-                            URMA_FLAG_INNER,
-                        )
+                    head = urma_fill_write(
+                        wqe,
+                        pack_table,
+                        peer,
+                        flag_off,
+                        epoch_addr,
+                        4,
+                        head,
+                        jq,
+                        URMA_FLAG_FINAL,
+                    )
                     urma_submit(jq, wqe, slot_head)
+                    # 逐 peer 收口：flag 的 Strong+fence 保证接收侧见 flag
+                    # 时该 peer 的 tpe 行已全局可见；单 CQE 批覆盖回收
+                    urma_flush(jq[4], head)
+                    cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
             if head != head_start:
-                urma_flush(jq[4], head)
-                cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
                 cannbotdsl.scalar.vec_store_bypass(jq[3].ptr(0), head)
 
     # ---- 阶段 0：Count ----
@@ -1406,7 +1448,7 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
         # 批路径 kernel 侧 urma_ctx_open 只认共享单连接（ctx.urmaConnection）；
         # 逐 peer 表 / 分组兜底形态（connectionTable 承载）与其不兼容。
         # URMA_PAIR（含拓扑自适应降级）不触发本守卫——其 plan 交换走
-        # UbMem 基础连接分支（_exchange_put_peer 的 else 支），不经
+        # per-pair 连接分支（_exchange_put_pair），不经
         # ctx.urmaConnection 批路径；会触发 raise 的唯一形态为
         # 「effective=URMA 且建连为分组兜底」
         shared_form = (

@@ -14,48 +14,23 @@
   bf16/fp16 不传 scale；
 - 返回 ``(weights, scales)``：前 ``epn`` 行为本地专家，后 ``epn`` 行为预取槽；
   ``async_finish=True`` 时追加完成事件；
-- 推送块加权分区（URMA 批路径形态常量）：host 按
-  etc 每紧凑 peer 的有效槽数把 block 按数据量比例分配（每 peer 至少
-  一块保证到达标志写者不缺位），块内领连续有效行段（段边界是 etc 的
-  纯函数）；多块共伺一个 peer 时到达证明为本地块完成标志 + 首块聚合
-  （对端 per-sender flag 口径不变）。缺省关 = 逐块等数布局行为不变。
-- ``URMA_PAIR``（fullmesh-only 逐 peer 连接形态）复用 per-peer
-  ``urma_open`` 路径；不启用共享单连接批路径。
+- 推送 kernel 按通信模型拆分（``prefetch_weight_ubmem.py`` / ``prefetch_weight_
+  urma.py``，``@kernel`` 元类不支持子类化故两类独立副本）：本模块持有
+  契约归一化（组数/组宽/dtype）、workspace 视图、加权分区 assignment 与
+  编译键（``_PushConfig``）的 host 单一真源，``_get_push_program`` 按
+  ``context.effective_comm_model`` 派发到对应传输的 program 缓存；
+- URMA 形态的推送块加权分区（host 按 etc 每紧凑 peer 的有效槽数把 block
+  按数据量比例分配，每 peer 至少一块保证到达标志写者不缺位，块内领连续
+  有效行段）；多块共伺一个 peer 时到达证明为本地块完成标志 + 首块聚合
+  （对端 per-sender flag 口径不变）。
 """
 
-import threading
 from typing import NamedTuple, Union
 
-import cannbotdsl
 import torch
-from cannbotdsl import TensorSpec, dtypes
+from cannbotdsl import dtypes
 from cannbotdsl.buffer import Buffer
-from cannbotdsl.lang.constexpr import const_expr, range_constexpr
-from cannbotdsl.lang.host import host
-from cannbotdsl.lang.jit import jit
-from cannbotdsl.lang.kernel import kernel
-from cannbotdsl.lang.vf import vf
-from cannbotdsl.ops.arch import get_block_idx, get_vf_len
-from cannbotdsl.ops.memcpy import mem_copy
-from cannbotdsl.ops.reg import (
-    mask_and,
-    mask_counter,
-    update_mask,
-    vadds,
-    vdups,
-    vges,
-    vload,
-    vlts,
-    vselect,
-    vstore,
-)
-from cannbotdsl.ops.sync import PIPE, vec_sync_notify, vec_sync_wait
-from cannbotdsl.tensor import (
-    MemLoc,
-    make_layout,
-    tile_slice,
-)
-from cannbotdsl.types.datastruct import StructRef
+from cannbotdsl.tensor import MemLoc, make_layout
 from moonep_context import (
     HEAP_BASE,
     ROWS_PER_EXPERT,
@@ -71,35 +46,10 @@ from moonep_context import (
     window_stride_bytes,
     workspace_base,
 )
-from moonep_layout import NOTIFY_STRIDE, PREFETCH_SLICE_FLAGS_OFF
 from moonep_comm import (
-    SQE_RB_DEPTH,
-    URMA_FLAG_FINAL,
     URMA_MAX_ROW_SLICES,
     URMA_MAX_WRITE_BYTES,
-    MoonepCommCtx,
-    _gm_view,
     check_urma_block_limit,
-    make_urma_pack_table,
-    make_wqe_rb,
-    make_xfer_rb,
-    make_sqe_rb,
-    spin_u32_ge,
-    tensor_address,
-    ub_flag_write_snapshot,
-    ub_write,
-    urma_ctx_open,
-    urma_cover_nop,
-    urma_drain_all,
-    urma_drain_cover,
-    urma_fill_write,
-    urma_fill_write_row,
-    urma_flush,
-    urma_open,
-    urma_pack_peers,
-    urma_put,
-    urma_submit,
-    xfer_open,
 )
 from npu_blob import npu_from_blob
 
@@ -116,8 +66,9 @@ _MAX_PUSH_BLOCKS = 64
 # 有效行段——等数布局（每 peer 等块数或 block-per-peer）仅在非批形态
 # 使用。模式位进 program 键隔离编译缓存
 _PREFETCH_WEIGHTED = True
-# 行分片上限（与 reduce 归并的行分片同构）——每 peer 最多 8 个 block
-# 并发驱动其链路（跨 supernode 链路单核仅 ~26 GB/s，需多核聚合）。
+# 行分片上限（UBMEM 形态——与 reduce 归并的行分片同构）：每 peer 最多
+# 8 个 block 并发驱动其链路（跨 supernode 链路单核仅 ~26 GB/s，需多核
+# 聚合）。
 _PUSH_SPLIT = 8
 # 加权分区 assignment 张量每块 5 个 int32：紧凑 peer 号、scan 段起、scan
 # 段止（不含）、本 peer 块区间首块号、本 peer 块数
@@ -129,12 +80,6 @@ def _push_block_limit():
     return resident_blocks(_MAX_PUSH_BLOCKS)
 
 
-# UbMem 深环承载在飞量，prefetch 侧 UB 占用小。
-_PREFETCH_XFER_DEPTH = 6
-_MAX_PUSH_PROGRAMS = 64
-_PUSH_EVENT_ID = 4
-_SCAN_EVENT_ID = 5
-_SNAP_EVENT_ID = 6  # epoch 快照 MTE2→S（旗语会合单读）
 _MAX_WEIGHT_GROUPS = 3  # 权重组槽上限（2 组时第 3 槽不参与推送）
 _MAX_SCALE_GROUPS = 3  # scale 组槽上限（fp8 形态每组权重配一个 scale 组）
 _MAX_GROUPS = _MAX_WEIGHT_GROUPS + _MAX_SCALE_GROUPS  # kernel 入口固定 6 张量槽
@@ -319,797 +264,25 @@ def _get_pad_assign(context, blocks, device):
 
 
 # ---------------------------------------------------------------------------
-# 设备侧 kernel
+# 设备侧 UB 构造点（两传输 kernel 模块共用——构造函数留在本模块，
+# kernel trace 期经函数体解析 Buffer 名）
 # ---------------------------------------------------------------------------
-@kernel
-class _MoonepPrefetchPushKernel:
-    """按组推送：窗口是一维 uint8 workspace 视图，每组以“本组一行”为瓦片。
+def make_ub_scan(epn):
+    """(1, epn) int32 UB 扫描缓冲（etc 行与行号映射）。"""
+    return Buffer(MemLoc.UB, dtypes.int32, make_layout((1, int(epn))))
 
-    控制面在算子内：rank 取自 ``MoonepCommCtx``，组
-    起始行号由编译期 ``sizes`` 计算，收尾 barrier 内联在推送 kernel
-    里（flag 与数据同通道保序）。单一入口固定 6 个张量槽（3 权重 + 3
-    scale），``ngroups``（权重组数 + scale 组数，2..6）在 trace 阶段裁剪实际
-    推送组数；缺组槽由 host 填入重复值、不读取（现状 2 组 pad 逻辑的自然
-    延拓）。
 
-    组宽 ``sizes``（元素数）与逐组要素字节宽 ``elem_bytes``（权重 bf16 2B /
-    fp8 1B；scale 恒 1B）均为编译期常量（tile_slice 的瓦片尺寸必须静态）；
-    tile_slice 的坐标是瓦片序号，因此组基址用“本组一行字节宽”为单位的行号
-    表示。各槽区按 (sizes × elem_bytes) 字节前缀和紧密排布，组宽可以不同
-    （交织型 W13=2W、down=W；scale 组 Sg 与权重组 Wg 独立）。
-
-    加权分区模式（``weighted``）下块归属来自 ``gm_assign``（按 etc 每紧
-    凑 peer 数据量比例分配的连续行段），替代等数布局的
-    ``blk % n_rem`` / ``blk // n_rem`` 公式；多块共伺一个 peer 的到达
-    证明为本地块完成标志 + 首块聚合（对端 per-sender flag 口径不变）。
-    """
-
-    def __init__(
-        self,
-        rank_size,
-        epn,
-        sizes,
-        elem_bytes,
-        ngroups,
-        nblk,
-        per_block,
-        transport,
-        n_slices=1,
-        weighted=False,
-    ):
-        self._r = int(rank_size)
-        self._epn = int(epn)
-        # 固定 6 槽，缺省槽用末组占位、不推送
-        self._sizes = tuple(int(s) for s in sizes)
-        self._elem_bytes = tuple(int(b) for b in elem_bytes)
-        self._ngroups = int(ngroups)
-        # 逐组一行字节数
-        self._row_bytes = tuple(s * b for s, b in zip(self._sizes, self._elem_bytes))
-        ngroups = self._ngroups
-        actual = self._row_bytes[:ngroups]
-        self._group_rows = group_row_offsets(self._epn, actual)
-        self._nblk = int(nblk)
-        self._per_block = int(per_block)
-        self._n_slices = int(n_slices)
-        self._weighted = bool(weighted)
-        # 通信模型（编译期常量——"URMA" = 共享单连接批路径形态位；
-        # "URMA_PAIR" = fullmesh-only 逐 peer 连接形态位）
-        normalized_transport = str(transport).strip().upper()
-        self._urma = normalized_transport in ("URMA", "URMA_PAIR")
-        self._urma_pair = normalized_transport == "URMA_PAIR"
-
-    def __call__(
-        self,
-        k0,
-        k1,
-        k2,
-        k3,
-        k4,
-        k5,
-        gm_etc,
-        gm_assign,
-        gm_epoch,
-        ctx: StructRef[MoonepCommCtx],
-    ):
-        world_size = self._r
-        # 真实组在前、pad 槽在后
-        reals = (k0, k1, k2, k3, k4, k5)
-        # rank 从 ctx 读，不进编译键。三态类型分流（值同、类型按用途）：
-        # int64 用于行号/块号等索引算术（与循环变量同型）；int32 用于
-        # UB 表槽写与 int32 比较（ub_etc/ub_row 等窄型存储）；uint64
-        # 用于地址/位打包算术（基址 + rank×stride、SQE word 位域）
-        my_rank = dtypes.int64(ctx.rankId)
-        my_rank_i32 = dtypes.int32(ctx.rankId)
-        my_rank_u64 = dtypes.uint64(ctx.rankId)
-        xfer_rb = make_xfer_rb(_PREFETCH_XFER_DEPTH)
-        epoch_addr = tensor_address(gm_epoch)
-        push_base = dtypes.uint64(HEAP_BASE + prefetch_weight_off())
-
-        blk = dtypes.int64(get_block_idx())
-        n_rem = dtypes.int64(world_size - 1)
-        ub_etc = Buffer(MemLoc.UB, dtypes.int32, make_layout((1, self._epn)))
-        ub_row = Buffer(MemLoc.UB, dtypes.int32, make_layout((1, self._epn)))
-        if const_expr(self._weighted):
-            # 加权分区：块领 gm_assign 五元组（紧凑 peer / scan 段 / peer
-            # 块区间）——分派与消费保持在同一 const_expr 分支（赋值不跨
-            # 分支逃逸）
-            base5 = blk * dtypes.int64(_ASSIGN_COLS)
-            peer_id = dtypes.int64(gm_assign[base5])
-            seg_begin = dtypes.int64(gm_assign[base5 + 1])
-            seg_end = dtypes.int64(gm_assign[base5 + 2])
-            first_blk = dtypes.int64(gm_assign[base5 + 3])
-            peer_blks = dtypes.int64(gm_assign[base5 + 4])
-            if const_expr(self._urma and not self._urma_pair and world_size > 1):
-                # 共享单连接批形态：kernel 级一次 open + pack（block i 独占
-                # jetty i），head/游标 kernel 级携带并写回。world_size>1
-                # 为真守卫（R==1 退化形态无连接，不走批路径）且为编译期
-                # 常量折叠、零运行期开销
-                jq, head, cq_tail, sq_tail = urma_ctx_open(ctx)
-                pack_table = make_urma_pack_table()
-                urma_pack_peers(ctx, pack_table, world_size)
-                wqe_rb = make_wqe_rb()
-                head, cq_tail, sq_tail = self._push_one_urma_weighted(
-                    ctx,
-                    gm_etc,
-                    ub_etc,
-                    ub_row,
-                    my_rank,
-                    my_rank_i32,
-                    my_rank_u64,
-                    epoch_addr,
-                    push_base,
-                    reals,
-                    peer_id,
-                    seg_begin,
-                    seg_end,
-                    first_blk,
-                    peer_blks,
-                    blk,
-                    jq,
-                    pack_table,
-                    wqe_rb,
-                    head,
-                    cq_tail,
-                    sq_tail,
-                )
-                # 批形态 head GM 写回——跨 kernel 的 urma_ctx_open 续读依赖
-                cannbotdsl.scalar.vec_store_bypass(jq[3].ptr(0), head)
-            else:
-                self._push_one_weighted(
-                    ctx,
-                    gm_etc,
-                    ub_etc,
-                    ub_row,
-                    my_rank,
-                    my_rank_i32,
-                    my_rank_u64,
-                    epoch_addr,
-                    push_base,
-                    reals,
-                    xfer_rb,
-                    peer_id,
-                    seg_begin,
-                    seg_end,
-                    first_blk,
-                    peer_blks,
-                    blk,
-                )
-        elif const_expr(self._n_slices > 1):
-            # 行分片模式：每 peer n_slices 个 block 并发驱动同一条链路。
-            self._push_one(
-                ctx,
-                gm_etc,
-                ub_etc,
-                ub_row,
-                my_rank,
-                my_rank_i32,
-                my_rank_u64,
-                epoch_addr,
-                push_base,
-                reals,
-                xfer_rb,
-                blk % n_rem,
-                blk // n_rem,
-            )
-        else:
-            if const_expr(self._urma and not self._urma_pair and world_size > 1):
-                # 共享单连接批形态：kernel 级一次 open + pack，head/游标
-                # 跨 peer 累积（urma_ctx_open 的 block i 独占 jetty i）。
-                # world_size>1 为真守卫（R==1 退化形态无连接，不走批路
-                # 径）且为编译期常量折叠、零运行期开销。
-                # 赋值与消费保持在同一 const_expr 分支（前端不接受跨分支
-                # 变量逃逸——FE201：jq/pack_table 在本分支解包，消费循环
-                # 必须同分支展开）。
-                jq, head, cq_tail, sq_tail = urma_ctx_open(ctx)
-                pack_table = make_urma_pack_table()
-                urma_pack_peers(ctx, pack_table, world_size)
-                wqe_rb = make_wqe_rb()
-                for peer_slot in range_constexpr(self._per_block):
-                    peer_id = blk + dtypes.int64(peer_slot * self._nblk)
-                    if peer_id < n_rem:
-                        head, cq_tail, sq_tail = self._push_one_urma_batch(
-                            ctx,
-                            gm_etc,
-                            ub_etc,
-                            ub_row,
-                            my_rank,
-                            my_rank_i32,
-                            my_rank_u64,
-                            epoch_addr,
-                            push_base,
-                            reals,
-                            peer_id,
-                            blk,
-                            jq,
-                            pack_table,
-                            wqe_rb,
-                            head,
-                            cq_tail,
-                            sq_tail,
-                        )
-                # 批形态 head GM 写回——fill/submit 不落 head，跨 kernel
-                # 的 urma_ctx_open 续读 head 依赖该写回（head 为 uint64，
-                # 直传——head 指针存储型 u32 强转会被前端类型拒绝）
-                cannbotdsl.scalar.vec_store_bypass(jq[3].ptr(0), head)
-            else:
-                for peer_slot in range_constexpr(self._per_block):
-                    peer_id = blk + dtypes.int64(peer_slot * self._nblk)
-                    if peer_id < n_rem:
-                        if const_expr(self._urma):
-                            self._push_one_urma(
-                                ctx,
-                                gm_etc,
-                                ub_etc,
-                                ub_row,
-                                my_rank,
-                                my_rank_i32,
-                                my_rank_u64,
-                                epoch_addr,
-                                push_base,
-                                reals,
-                                peer_id,
-                            )
-                        else:
-                            self._push_one(
-                                ctx,
-                                gm_etc,
-                                ub_etc,
-                                ub_row,
-                                my_rank,
-                                my_rank_i32,
-                                my_rank_u64,
-                                epoch_addr,
-                                push_base,
-                                reals,
-                                xfer_rb,
-                                peer_id,
-                                dtypes.int64(0),
-                            )
-
-    @jit
-    def _push_one_urma(
-        self,
-        ctx,
-        gm_etc,
-        ub_etc,
-        ub_row,
-        my_rank,
-        my_rank_i32,
-        my_rank_u64,
-        epoch_addr,
-        push_base,
-        reals,
-        peer_id,
-    ):
-        epn, ngroups = self._epn, self._ngroups
-        row_bytes = self._row_bytes
-        epn64 = dtypes.int64(epn)
-        peer = peer_id if peer_id < my_rank else peer_id + dtypes.int64(1)
-        jetty, peer_handle, head, cq_tail, sq_tail = urma_open(
-            ctx, dtypes.uint32(dtypes.uint64(peer_id))
-        )
-        sqe_rb = make_sqe_rb()
-        ub_epoch = Buffer(MemLoc.UB, dtypes.uint32, make_layout((1,)))
-        mem_copy(ub_epoch, _gm_view(epoch_addr, 1, dtypes.uint32))
-        vec_sync_notify(PIPE.MTE2, PIPE.S, _SNAP_EVENT_ID)
-        vec_sync_wait(PIPE.MTE2, PIPE.S, _SNAP_EVENT_ID)
-        epoch = dtypes.uint32(ub_epoch[dtypes.int64(0)])
-        self._scan_peer(gm_etc, peer, ub_etc, ub_row, my_rank_i32)
-
-        batched = dtypes.int64(0)
-        for i in cannbotdsl.range(dtypes.int64(0), epn64, dtypes.int64(1)):
-            row = dtypes.int64(ub_row[dtypes.int64(0), i])
-            if row >= dtypes.int64(0):
-                slot_row = epn64 + i
-                for g in range_constexpr(_MAX_GROUPS):
-                    if g < ngroups:
-                        dst = dtypes.int64(self._group_rows[g]) + slot_row
-                        remote_off = push_base + dtypes.uint64(dst) * dtypes.uint64(
-                            row_bytes[g]
-                        )
-                        src_addr = tensor_address(reals[g]) + dtypes.uint64(
-                            row
-                        ) * dtypes.uint64(row_bytes[g])
-                        head = urma_put(
-                            jetty,
-                            peer_handle,
-                            remote_off,
-                            src_addr,
-                            row_bytes[g],
-                            sqe_rb,
-                            head,
-                        )
-                        batched = batched + dtypes.int64(1)
-                        if batched == dtypes.int64(SQE_RB_DEPTH):
-                            urma_flush(jetty, head)
-                            cq_tail, sq_tail = urma_drain_all(
-                                jetty, head, cq_tail, sq_tail
-                            )
-                            batched = dtypes.int64(0)
-        head = urma_put(
-            jetty,
-            peer_handle,
-            my_rank_u64 * dtypes.uint64(NOTIFY_STRIDE),
-            epoch_addr,
-            4,
-            sqe_rb,
-            head,
-        )
-        urma_flush(jetty, head)
-        cq_tail, sq_tail = urma_drain_all(jetty, head, cq_tail, sq_tail)
-        spin_u32_ge(
-            ctx,
-            dtypes.uint64(peer) * dtypes.uint64(NOTIFY_STRIDE),
-            epoch,
-        )
-
-    @jit
-    def _push_one_urma_batch(
-        self,
-        ctx,
-        gm_etc,
-        ub_etc,
-        ub_row,
-        my_rank,
-        my_rank_i32,
-        my_rank_u64,
-        epoch_addr,
-        push_base,
-        reals,
-        peer_id,
-        blk,
-        jq,
-        pack_table,
-        wqe_rb,
-        head,
-        cq_tail,
-        sq_tail,
-    ):
-        """向单个 peer 批量推送本 block 分管的行（共享单连接批形态）。
-
-        与 ``_push_one_urma`` 的差异：jetty/游标由调用方 kernel 级
-        ``urma_ctx_open`` 传入（head 跨 peer 累积），不再逐 peer
-        urma_open；行/组 WQE 全部 INNER，每 ``DOORBELL_EVERY`` 笔只敲
-        doorbell 不 drain（SQ 将满时 ``urma_ensure_space`` 提前封批
-        回收）；末尾 epoch flag 笔取 FINAL（Strong+compOrder+fence+CQE
-        ——其 CQE 蕴含本批全部前序 Relax WQE 已完成，payload→flag 保序
-        由 Strong 盖帽语义承担），单次 flush + 批口径 drain；接收侧
-        ``spin_u32_ge`` 口径不变。返回推进后的 (head, cq_tail,
-        sq_tail) 供调用方跨 peer 续用。
-
-        """
-        epn, ngroups = self._epn, self._ngroups
-        row_bytes = self._row_bytes
-        epn64 = dtypes.int64(epn)
-        peer = peer_id if peer_id < my_rank else peer_id + dtypes.int64(1)
-        ub_epoch = Buffer(MemLoc.UB, dtypes.uint32, make_layout((1,)))
-        mem_copy(ub_epoch, _gm_view(epoch_addr, 1, dtypes.uint32))
-        vec_sync_notify(PIPE.MTE2, PIPE.S, _SNAP_EVENT_ID)
-        vec_sync_wait(PIPE.MTE2, PIPE.S, _SNAP_EVENT_ID)
-        epoch = dtypes.uint32(ub_epoch[dtypes.int64(0)])
-        self._scan_peer(gm_etc, peer, ub_etc, ub_row, my_rank_i32)
-
-        batched = dtypes.int64(0)
-        for i in cannbotdsl.range(dtypes.int64(0), epn64, dtypes.int64(1)):
-            row = dtypes.int64(ub_row[dtypes.int64(0), i])
-            if row >= dtypes.int64(0):
-                slot_row = epn64 + i
-                for g in range_constexpr(_MAX_GROUPS):
-                    if g < ngroups:
-                        dst = dtypes.int64(self._group_rows[g]) + slot_row
-                        remote_off = push_base + dtypes.uint64(dst) * dtypes.uint64(
-                            row_bytes[g]
-                        )
-                        src_addr = tensor_address(reals[g]) + dtypes.uint64(
-                            row
-                        ) * dtypes.uint64(row_bytes[g])
-                        head, cq_tail, sq_tail, batched = urma_fill_write_row(
-                            wqe_rb,
-                            pack_table,
-                            peer,
-                            remote_off,
-                            src_addr,
-                            row_bytes[g],
-                            head,
-                            jq,
-                            batched,
-                            cq_tail,
-                            sq_tail,
-                            URMA_MAX_WRITE_BYTES,
-                        )
-        # 末尾 epoch flag：天然批覆盖笔（FINAL，含 CQE）——独立 flag put
-        # + drain_all + spin 强序口径的批形态等价物
-        wqe = wqe_rb.next_write()
-        slot_head = head
-        head = urma_fill_write(
-            wqe,
-            pack_table,
-            peer,
-            my_rank_u64 * dtypes.uint64(NOTIFY_STRIDE),
-            epoch_addr,
-            4,
-            head,
-            jq,
-            URMA_FLAG_FINAL,
-        )
-        urma_submit(jq, wqe, slot_head)
-        urma_flush(jq[4], head)
-        cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
-        spin_u32_ge(
-            ctx,
-            dtypes.uint64(peer) * dtypes.uint64(NOTIFY_STRIDE),
-            epoch,
-        )
-        return head, cq_tail, sq_tail
-
-    @jit
-    def _push_one_urma_weighted(
-        self,
-        ctx,
-        gm_etc,
-        ub_etc,
-        ub_row,
-        my_rank,
-        my_rank_i32,
-        my_rank_u64,
-        epoch_addr,
-        push_base,
-        reals,
-        peer_id,
-        seg_begin,
-        seg_end,
-        first_blk,
-        peer_blks,
-        blk,
-        jq,
-        pack_table,
-        wqe_rb,
-        head,
-        cq_tail,
-        sq_tail,
-    ):
-        """向单个 peer 推送本块领得的连续有效行段（加权分区批形态）。
-
-        与 ``_push_one_urma_batch`` 的差异：本块只推 ``gm_assign`` 分派的
-        行段（段边界是 etc 的纯函数，段并集恰覆盖该 peer 全部有效槽一次，
-        行单写者）；行/组 WQE 全 INNER + DOORBELL_EVERY 档 doorbell +
-        ``urma_ensure_space`` 流控同款。多块共伺一个 peer 时每块以 NOP
-        盖帽（FINAL 头，单 CQE 覆盖本块全部前序 Relax WQE——CQE 即数据
-        到达）+ 批口径 drain 证明本块行落地，再写本地块完成标志（block
-        号槽）；peer 块区间首块等齐本 peer 全部块标志后写对端 per-sender
-        flag（FINAL WQE + 盖帽 drain）并等对端回执。单块独伺 peer 时该链
-        自写标志自旋即过，与批形态原口径一致。返回推进后的 (head,
-        cq_tail, sq_tail) 供调用方写回。
-
-        """
-        epn, ngroups = self._epn, self._ngroups
-        row_bytes = self._row_bytes
-        epn64 = dtypes.int64(epn)
-        peer = peer_id if peer_id < my_rank else peer_id + dtypes.int64(1)
-        ub_epoch = Buffer(MemLoc.UB, dtypes.uint32, make_layout((1,)))
-        mem_copy(ub_epoch, _gm_view(epoch_addr, 1, dtypes.uint32))
-        vec_sync_notify(PIPE.MTE2, PIPE.S, _SNAP_EVENT_ID)
-        vec_sync_wait(PIPE.MTE2, PIPE.S, _SNAP_EVENT_ID)
-        epoch = dtypes.uint32(ub_epoch[dtypes.int64(0)])
-        self._scan_peer(gm_etc, peer, ub_etc, ub_row, my_rank_i32)
-
-        batched = dtypes.int64(0)
-        for i in cannbotdsl.range(seg_begin, seg_end, dtypes.int64(1)):
-            row = dtypes.int64(ub_row[dtypes.int64(0), i])
-            if row >= dtypes.int64(0):
-                slot_row = epn64 + i
-                for g in range_constexpr(_MAX_GROUPS):
-                    if g < ngroups:
-                        dst = dtypes.int64(self._group_rows[g]) + slot_row
-                        remote_off = push_base + dtypes.uint64(dst) * dtypes.uint64(
-                            row_bytes[g]
-                        )
-                        src_addr = tensor_address(reals[g]) + dtypes.uint64(
-                            row
-                        ) * dtypes.uint64(row_bytes[g])
-                        head, cq_tail, sq_tail, batched = urma_fill_write_row(
-                            wqe_rb,
-                            pack_table,
-                            peer,
-                            remote_off,
-                            src_addr,
-                            row_bytes[g],
-                            head,
-                            jq,
-                            batched,
-                            cq_tail,
-                            sq_tail,
-                            URMA_MAX_WRITE_BYTES,
-                        )
-        # 本块批收尾：NOP 盖帽（FINAL 头单 CQE 覆盖本块前序）+ flush + 批
-        # 口径 drain——drain 返回即本块全部行已落地对端
-        head = urma_cover_nop(jq, wqe_rb.next_write(), head)
-        urma_flush(jq[4], head)
-        cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
-        # 本地块完成标志（drain 已证数据落地；标志值为 epoch 快照）
-        flag_addr = dtypes.uint64(ctx.localWsAddr) + (
-            dtypes.uint64(PREFETCH_SLICE_FLAGS_OFF)
-            + dtypes.uint64(blk) * dtypes.uint64(4)
-        )
-        mem_copy(_gm_view(flag_addr, 1, dtypes.uint32), ub_epoch)
-        if blk == first_blk:
-            for b in cannbotdsl.range(
-                first_blk, first_blk + peer_blks, dtypes.int64(1)
-            ):
-                spin_u32_ge(
-                    ctx,
-                    PREFETCH_SLICE_FLAGS_OFF + dtypes.uint64(b) * dtypes.uint64(4),
-                    epoch,
-                )
-            # 对端 per-sender flag（FINAL WQE）+ 盖帽 drain + 等对端回执
-            wqe = wqe_rb.next_write()
-            slot_head = head
-            head = urma_fill_write(
-                wqe,
-                pack_table,
-                peer,
-                my_rank_u64 * dtypes.uint64(NOTIFY_STRIDE),
-                epoch_addr,
-                4,
-                head,
-                jq,
-                URMA_FLAG_FINAL,
-            )
-            urma_submit(jq, wqe, slot_head)
-            urma_flush(jq[4], head)
-            cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
-            # 对端回执验证：本轮 epoch（kernel 返回即本轮数据到达证明）
-            spin_u32_ge(
-                ctx,
-                dtypes.uint64(peer) * dtypes.uint64(NOTIFY_STRIDE),
-                epoch,
-            )
-        return head, cq_tail, sq_tail
-
-    @jit
-    def _push_one(
-        self,
-        ctx,
-        gm_etc,
-        ub_etc,
-        ub_row,
-        my_rank,
-        my_rank_i32,
-        my_rank_u64,
-        epoch_addr,
-        push_base,
-        reals,
-        xfer_rb,
-        peer_id,
-        slice_id,
-    ):
-        """向单个 peer 推送本 block 分管的行（peer_id 为紧凑序号）。
-
-        分片模式下 ``slice_id`` 为行分片号；slice-0 block 等本 peer 全部分片
-        的本地完成标志后，才向对端写原有的 per-sender flag。
-        """
-        epn, ngroups = self._epn, self._ngroups
-        row_bytes = self._row_bytes
-        epn64 = dtypes.int64(epn)
-        peer = peer_id if peer_id < my_rank else peer_id + dtypes.int64(1)
-        # peer 索引按排序非自身 rank 紧凑编号（peer_id 本身即紧凑序号）
-        peerh = xfer_open(ctx, dtypes.uint32(dtypes.uint64(peer_id)))
-        # epoch 单读快照：自旋阈值、本地分片完成标志与远端 flag 写值
-        # 必须来自同一代。epoch 输入可能跨流异步更新；同一 kernel 内
-        # 分开读 GM 会在读写时点漂移时得到不同代。
-        ub_epoch = Buffer(MemLoc.UB, dtypes.uint32, make_layout((1,)))
-        mem_copy(ub_epoch, _gm_view(epoch_addr, 1, dtypes.uint32))
-        vec_sync_notify(PIPE.MTE2, PIPE.S, _SNAP_EVENT_ID)
-        vec_sync_wait(PIPE.MTE2, PIPE.S, _SNAP_EVENT_ID)
-        epoch = dtypes.uint32(ub_epoch[dtypes.int64(0)])
-        self._scan_peer(gm_etc, peer, ub_etc, ub_row, my_rank_i32)
-
-        # 逐行直推，每行 ngroups 笔（分片模式以 slice_id 起步、n_slices 步进）
-        for i in cannbotdsl.range(slice_id, epn64, dtypes.int64(self._n_slices)):
-            row = dtypes.int64(ub_row[dtypes.int64(0), i])
-            if row >= dtypes.int64(0):
-                # 目的槽行号 = epn + i
-                slot_row = epn64 + i
-                for g in range_constexpr(_MAX_GROUPS):
-                    if g < ngroups:  # 编译期裁剪：缺组槽不发射
-                        dst = dtypes.int64(self._group_rows[g]) + slot_row
-                        remote_off = push_base + dtypes.uint64(dst) * dtypes.uint64(
-                            row_bytes[g]
-                        )
-                        src_addr = tensor_address(reals[g]) + dtypes.uint64(
-                            row
-                        ) * dtypes.uint64(row_bytes[g])
-                        ub_write(
-                            peerh,
-                            remote_off,
-                            src_addr,
-                            self._row_bytes[g],
-                            xfer_rb,
-                        )
-        if const_expr(self._n_slices > 1):
-            # 每个分片完成后写本地 (peer, slice) 标志（MTE3 同 pipe，数据
-            # 先于标志）；slice-0 汇总本 peer 全部分片后再发远端 flag。
-            slice_idx = dtypes.uint64(peer_id) * dtypes.uint64(
-                int(self._n_slices)
-            ) + dtypes.uint64(slice_id)
-            slice_flag_addr = dtypes.uint64(ctx.localWsAddr) + (
-                dtypes.uint64(PREFETCH_SLICE_FLAGS_OFF) + slice_idx * dtypes.uint64(4)
-            )
-            mem_copy(_gm_view(slice_flag_addr, 1, dtypes.uint32), ub_epoch)
-            if slice_id == dtypes.int64(0):
-                for k in range_constexpr(self._n_slices):
-                    k_idx = dtypes.uint64(peer_id) * dtypes.uint64(
-                        int(self._n_slices)
-                    ) + dtypes.uint64(k)
-                    spin_u32_ge(
-                        ctx,
-                        PREFETCH_SLICE_FLAGS_OFF + k_idx * dtypes.uint64(4),
-                        epoch,
-                    )
-                ub_flag_write_snapshot(
-                    peerh,
-                    my_rank_u64 * dtypes.uint64(NOTIFY_STRIDE),
-                    ub_epoch,
-                )
-                spin_u32_ge(
-                    ctx,
-                    dtypes.uint64(peer) * dtypes.uint64(NOTIFY_STRIDE),
-                    epoch,
-                )
-        else:
-            # 尾部 flag 与数据同通道保序（快照写首尾 fence——
-            # MTE3 同 pipe：flag 落地即此前全部行已到对端）
-            ub_flag_write_snapshot(
-                peerh,
-                my_rank_u64 * dtypes.uint64(NOTIFY_STRIDE),
-                ub_epoch,
-            )
-            # 等对端收到本轮 flag
-            spin_u32_ge(
-                ctx,
-                dtypes.uint64(peer) * dtypes.uint64(NOTIFY_STRIDE),
-                epoch,
-            )
-
-    @jit
-    def _push_one_weighted(
-        self,
-        ctx,
-        gm_etc,
-        ub_etc,
-        ub_row,
-        my_rank,
-        my_rank_i32,
-        my_rank_u64,
-        epoch_addr,
-        push_base,
-        reals,
-        xfer_rb,
-        peer_id,
-        seg_begin,
-        seg_end,
-        first_blk,
-        peer_blks,
-        blk,
-    ):
-        """向单个 peer 推送本块领得的连续有效行段（UBMEM 加权分区形态）。
-
-        与 ``_push_one`` 行分片形态的差异：行集来自 ``gm_assign`` 的连续
-        段（段并集恰覆盖该 peer 全部有效槽一次，行单写者；段内无效槽由
-        行过滤跳过）；完成证明为本地块完成标志（block 号槽）+ peer 块区
-        间首块聚合——与行分片的 slice 标志机制同构（MTE3 同 pipe：标志
-        落地即本块全部行已到对端），首块等齐后写远端 per-sender flag 并
-        等对端回执。单块独伺 peer 时自写标志自旋即过。
-        """
-        epn, ngroups = self._epn, self._ngroups
-        row_bytes = self._row_bytes
-        epn64 = dtypes.int64(epn)
-        peer = peer_id if peer_id < my_rank else peer_id + dtypes.int64(1)
-        peerh = xfer_open(ctx, dtypes.uint32(dtypes.uint64(peer_id)))
-        # epoch 单读快照：自旋阈值、本地块标志与远端 flag 写值须同代
-        ub_epoch = Buffer(MemLoc.UB, dtypes.uint32, make_layout((1,)))
-        mem_copy(ub_epoch, _gm_view(epoch_addr, 1, dtypes.uint32))
-        vec_sync_notify(PIPE.MTE2, PIPE.S, _SNAP_EVENT_ID)
-        vec_sync_wait(PIPE.MTE2, PIPE.S, _SNAP_EVENT_ID)
-        epoch = dtypes.uint32(ub_epoch[dtypes.int64(0)])
-        self._scan_peer(gm_etc, peer, ub_etc, ub_row, my_rank_i32)
-
-        # 段内直推，每行 ngroups 笔（段边界已按有效行序切分）
-        for i in cannbotdsl.range(seg_begin, seg_end, dtypes.int64(1)):
-            row = dtypes.int64(ub_row[dtypes.int64(0), i])
-            if row >= dtypes.int64(0):
-                # 目的槽行号 = epn + i
-                slot_row = epn64 + i
-                for g in range_constexpr(_MAX_GROUPS):
-                    if g < ngroups:  # 编译期裁剪：缺组槽不发射
-                        dst = dtypes.int64(self._group_rows[g]) + slot_row
-                        remote_off = push_base + dtypes.uint64(dst) * dtypes.uint64(
-                            row_bytes[g]
-                        )
-                        src_addr = tensor_address(reals[g]) + dtypes.uint64(
-                            row
-                        ) * dtypes.uint64(row_bytes[g])
-                        ub_write(
-                            peerh,
-                            remote_off,
-                            src_addr,
-                            self._row_bytes[g],
-                            xfer_rb,
-                        )
-        # 本地块完成标志（MTE3 同 pipe：行写先于标志落地）
-        flag_addr = dtypes.uint64(ctx.localWsAddr) + (
-            dtypes.uint64(PREFETCH_SLICE_FLAGS_OFF)
-            + dtypes.uint64(blk) * dtypes.uint64(4)
-        )
-        mem_copy(_gm_view(flag_addr, 1, dtypes.uint32), ub_epoch)
-        if blk == first_blk:
-            # 首块汇总本 peer 全部块标志后发远端 flag（快照写自带首尾
-            # fence——flag 到达对端即本 peer 全部行已全局可见）
-            for b in cannbotdsl.range(
-                first_blk, first_blk + peer_blks, dtypes.int64(1)
-            ):
-                spin_u32_ge(
-                    ctx,
-                    PREFETCH_SLICE_FLAGS_OFF + dtypes.uint64(b) * dtypes.uint64(4),
-                    epoch,
-                )
-            ub_flag_write_snapshot(
-                peerh,
-                my_rank_u64 * dtypes.uint64(NOTIFY_STRIDE),
-                ub_epoch,
-            )
-            spin_u32_ge(
-                ctx,
-                dtypes.uint64(peer) * dtypes.uint64(NOTIFY_STRIDE),
-                epoch,
-            )
-
-    @jit
-    def _scan_peer(self, gm_etc, peer, ub_etc, ub_row, my_rank_i32):
-        epn = self._epn
-        # VL 按 int32 lane 数换算
-        vl = (
-            get_vf_len()
-            * dtypes.int64(_BITS_PER_BYTE)
-            // dtypes.int64(dtypes.int32.bits)
-        )
-        # 按 VL 分块，保持硬件循环
-        n_chunks = (dtypes.int64(epn) + vl - 1) // vl
-        lo_e = my_rank_i32 * dtypes.int32(epn)  # 本 rank 负责的专家区间 [lo, hi)
-        hi_e = lo_e + dtypes.int32(epn)
-        mem_copy(
-            tile_slice(ub_etc, (1, epn), (0, 0)),
-            tile_slice(gm_etc, (1, epn), (peer, 0)),
-        )
-        vec_sync_notify(PIPE.MTE2, PIPE.V, _SCAN_EVENT_ID)
-        vec_sync_wait(PIPE.MTE2, PIPE.V, _SCAN_EVENT_ID)
-        with vf(mode="simd"):
-            minus_one = vdups(dtypes.int32(-1), dtypes.int32)
-            remaining = mask_counter(epn)
-            for chunk in cannbotdsl.range(n_chunks):
-                off = chunk * vl
-                lanes, remaining = update_mask(remaining, elem_bits=32)
-                expert = vload(ub_etc, off)
-                in_range = mask_and(
-                    vges(expert, lo_e, mask=lanes),
-                    vlts(expert, hi_e, mask=lanes),
-                    exec_mask=lanes,
-                )
-                row = vadds(expert, -lo_e, mask=lanes)
-                vstore(
-                    ub_row,
-                    off,
-                    vselect(row, minus_one, cond_mask=in_range),
-                    mask=lanes,
-                )
-        vec_sync_notify(PIPE.V, PIPE.S, _PUSH_EVENT_ID)
-        vec_sync_wait(PIPE.V, PIPE.S, _PUSH_EVENT_ID)
+def make_ub_epoch():
+    """(1,) uint32 UB 标量（epoch 单读快照）。"""
+    return Buffer(MemLoc.UB, dtypes.uint32, make_layout((1,)))
 
 
 # ---------------------------------------------------------------------------
-# Host 配置与编译缓存
+# 编译键与派发
 # ---------------------------------------------------------------------------
 class _PushConfig(NamedTuple):
+    """推送程序编译键（纯形状/布局/传输维——rank 不进键）。"""
+
     rank_size: int
     epn: int
     sizes: tuple  # 6 槽元素宽（权重 3 + scale 3，缺省槽复用末组）
@@ -1118,54 +291,9 @@ class _PushConfig(NamedTuple):
     window_bytes: int
     nblk: int
     per_block: int
-    transport: str  # 通信模型（URMA = 批路径形态位，进编译键）
-    n_slices: int = 1  # 每 peer 行分片数（1 = block-per-peer）
+    transport: str  # 通信模型（comm_model 键位）
+    n_slices: int = 1  # 每 peer 行分片数（1 = block-per-peer；UBMEM 形态）
     weighted: bool = False  # 加权分区模式位（块归属来自 gm_assign）
-
-
-def _make_push_host(cfg):
-    @host
-    def _push_host(
-        k0,
-        k1,
-        k2,
-        k3,
-        k4,
-        k5,
-        gm_etc,
-        gm_assign,
-        gm_epoch,
-        ctx: StructRef[MoonepCommCtx],
-    ):
-        _MoonepPrefetchPushKernel(
-            cfg.rank_size,
-            cfg.epn,
-            cfg.sizes,
-            cfg.elem_bytes,
-            cfg.ngroups,
-            cfg.nblk,
-            cfg.per_block,
-            cfg.transport,
-            cfg.n_slices,
-            cfg.weighted,
-        )[cfg.nblk](
-            k0,
-            k1,
-            k2,
-            k3,
-            k4,
-            k5,
-            gm_etc,
-            gm_assign,
-            gm_epoch,
-            ctx,
-        )
-
-    return _push_host
-
-
-_PUSH_PROGRAMS = {}
-_PUSH_LOCK = threading.Lock()
 
 
 def _get_push_program(
@@ -1180,7 +308,12 @@ def _get_push_program(
     weighted=False,
     transport,
 ):
-    """按配置编译/复用推送程序；sizes/elem_bytes 进键，rank 不进键。"""
+    """按配置编译/复用推送程序；sizes/elem_bytes 进键，rank 不进键。
+
+    派发按 ``transport``（``context.effective_comm_model``）二选一：
+    URMA / URMA_PAIR → ``prefetch_weight_urma.get_urma_program``；
+    UBMEM → ``prefetch_weight_ubmem.get_ubmem_program``（延迟导入防环）。
+    """
     n_w = len(weight_sizes)
     n_s = len(scale_sizes)
     ngroups = n_w + n_s
@@ -1218,25 +351,13 @@ def _get_push_program(
         n_slices,
         bool(weighted),
     )
-    with _PUSH_LOCK:
-        cache_key = (cfg, normalized_transport)
-        prog = _PUSH_PROGRAMS.get(cache_key)
-        if prog is None:
-            # 1B 家族统一 uint8 视图入 TensorSpec
-            specs = [
-                TensorSpec((epn, s), _dsl_dtype(b))
-                for s, b in zip(cfg.sizes, cfg.elem_bytes)
-            ]
-            specs.append(TensorSpec((rank_size, epn), dtypes.int32))
-            # 加权分区 assignment（非加权形态传零填充占位，kernel 不读取）
-            specs.append(TensorSpec((_ASSIGN_COLS * nblk,), dtypes.int32))
-            specs.append(TensorSpec((1,), dtypes.int32))  # barrier epoch
-            specs.append(StructRef[MoonepCommCtx])
-            prog = cannbotdsl.compile(_make_push_host(cfg), *specs)
-            if len(_PUSH_PROGRAMS) >= _MAX_PUSH_PROGRAMS:
-                _PUSH_PROGRAMS.pop(next(iter(_PUSH_PROGRAMS)))
-            _PUSH_PROGRAMS[cache_key] = prog
-    return prog
+    if normalized_transport in ("URMA", "URMA_PAIR"):
+        from prefetch_weight_urma import get_urma_program  # 延迟导入防环
+
+        return get_urma_program(cfg)
+    from prefetch_weight_ubmem import get_ubmem_program  # 延迟导入防环
+
+    return get_ubmem_program(cfg)
 
 
 # ---------------------------------------------------------------------------
@@ -1497,7 +618,7 @@ def _normalize_scales(local_scales, epn, num_weight_groups, weight_dtype):
             )
             raise ValueError(
                 f"第 {g} 组 scale 行宽 Sg={s} 须为正且是 {SCALE_ALIGN_BYTES}B"
-                f" 倍数（对齐约束）；请 pad 到 {padded}B"
+                f"倍数（对齐约束）；请 pad 到 {padded}B"
                 f"（消费端按 padded 行宽解）"
             )
         flats.append(sc.reshape(int(epn), s))
@@ -1547,8 +668,8 @@ def prefetch_weight(
     # 后的实际形态经 effective_comm_model 折算——共享建连被端点一致性
     # 拒绝的 fullmesh-only 机型自动转 URMA_PAIR）：批路径仅认共享单连
     # 接形态（urma_batch 为 URMA）；URMA_PAIR（自动降级/内部形态）走
-    # per-pair 非加权路径（_push_one_urma/urma_open），加权分区随批路
-    # 径关闭（weighted_active 要求 urma_batch）
+    # per-pair 批路径（urma_mesh_open + WQE 编码器），加权分区随批路径关闭
+    # （weighted_active 要求 urma_batch）
     urma_batch = context.effective_comm_model == "URMA"
     if urma_batch and context.rank_size > 1:
         # 批路径 kernel 侧 urma_ctx_open 只认共享单连接（ctx.urmaConnection）；

@@ -121,8 +121,12 @@ from moonep_comm import (
     tensor_address,
     urma_cover_nop,
     urma_ctx_open,
+    urma_drain,
     urma_drain_cover,
+    urma_ensure_space,
+    urma_fill_write,
     urma_flush,
+    urma_mesh_open,
     urma_pack_mesh_peers,
     urma_pack_peers,
     urma_pair_doorbell,
@@ -135,7 +139,6 @@ from moonep_comm import (
     urma_submit,
 )
 from reduce_grad import _MAX_GRAD_GROUPS, _VL
-from reduce_grad import _barrier_flags_put
 
 # 副本区头部的直读控制区布局（全 rank 对称——偏移公式一致）：
 #   [copy_off, +32)          本 rank 基址表（4×u64：epoch + 3 组贡献段基址）
@@ -370,21 +373,9 @@ class _UrmaReduceAccKernel:
         blk = dtypes.int64(get_block_idx())
         if blk < dtypes.int64(self._n_read):
             # —— ① 发布本 rank 贡献段基址表（[epn,2epn) 段免拷贝直读的
-            #     寻址真源；先于头部屏障发布——flag 首尾 fence 保证表先于
-            #     flag 全局可见）
+            #     寻址真源；先于头部屏障发布——屏障 WQE 发布前的
+            #     data_barrier 保证表先于 flag 全局可见）
             self._publish_base_table(ctx, reals, epoch)
-            # —— ② 头部屏障写者：my flag 写到本块分管的全部 peer
-            #     （写者块 ≤ 常驻核数，先写完再等，不会分波互等）
-            if blk < dtypes.int64(self._n_writer):
-                _barrier_flags_put(
-                    ctx,
-                    blk,
-                    my_rank_u64,
-                    rank_size - 1,
-                    self._n_writer,
-                    self._per_writer,
-                    gm_epoch,
-                )
             inv_base = tensor_address(gm_etc_inv)
             # —— 加权 tile 分区：块领 gm_block_bounds 连续区间
             #    （host 侧等负载前缀和切分）——行单写者放宽为
@@ -422,6 +413,25 @@ class _UrmaReduceAccKernel:
                     rank_size,
                 )
                 wqe_rb = make_wqe_rb()
+                # —— ② 头部屏障写者（per-pair 形态）：my flag 经各分管
+                #     peer 的连接写（p_slot < n_peer 折叠写者守卫——全部
+                #     启动块安全调用；写者块先写完分管 peer 再进合并等
+                #     待，不会分波互等）
+                self._barrier_flags_put_pair(
+                    ctx,
+                    blk,
+                    my_rank,
+                    my_rank_u64,
+                    rank_size - 1,
+                    self._n_writer,
+                    self._per_writer,
+                    mesh_pack_table,
+                    wqe_rb,
+                    ub_pair_head,
+                    ub_pair_cq_tail,
+                    ub_pair_sq_tail,
+                    gm_epoch,
+                )
                 self._det_merge_tiles_pair(
                     reals,
                     ctx,
@@ -451,6 +461,26 @@ class _UrmaReduceAccKernel:
                 urma_pack_peers(ctx, pack_table, rank_size)
                 wqe_rb = make_wqe_rb()
                 jq, head, cq_tail, sq_tail = urma_ctx_open(ctx)
+                # —— ② 头部屏障写者（共享形态）：my flag 以 INNER 批 +
+                #     NOP 盖帽写到本块分管的全部 peer（p_slot < n_peer
+                #     折叠写者守卫——全部启动块安全调用）；head/游标推
+                #     进后交合并主循环续用
+                head, cq_tail, sq_tail = self._barrier_flags_put_urma(
+                    ctx,
+                    blk,
+                    my_rank,
+                    my_rank_u64,
+                    rank_size - 1,
+                    self._n_writer,
+                    self._per_writer,
+                    pack_table,
+                    wqe_rb,
+                    jq,
+                    head,
+                    cq_tail,
+                    sq_tail,
+                    gm_epoch,
+                )
                 self._det_merge_tiles_wdp(
                     reals,
                     ctx,
@@ -484,9 +514,9 @@ class _UrmaReduceAccKernel:
         （4×u64，32B）：word0 为本轮次标记（单调 epoch——拉取侧的落地
         门），word1..3 为各组贡献段基址（``tensor_address + epn*行宽``）。
 
-        发布序：本表 vec_store_bypass 直写 GM 后，随后的头部屏障
-        ``ub_flag_write`` 自带首尾 fence（vec_pipe_barrier(ALL)+
-        data_barrier）——flag 到达对端即本表已全局可见。
+        发布序：本表 vec_store_bypass 直写 GM 后，随后的头部屏障 flag
+        WQE 发布（urma_flush 的管栅栏 + data_barrier）保证表先于 flag
+        全局可见。
         """
         table = make_tensor(
             make_pointer(
@@ -506,6 +536,121 @@ class _UrmaReduceAccKernel:
                     int(self._epn) * int(self._row_bytes[g])
                 )
                 cbd.scalar.vec_store_bypass(table.ptr(dtypes.int64(g + 1)), base)
+
+    @jit
+    def _barrier_flags_put_urma(
+        self,
+        ctx,
+        blk,
+        my_rank,
+        my_rank_u64,
+        n_peer,
+        n_writer,
+        per_writer,
+        pack_table,
+        wqe_rb,
+        jq,
+        head,
+        cq_tail,
+        sq_tail,
+        gm_epoch,
+    ):
+        """头部屏障写者（共享单连接批形态）：my flag 以批协议写分管 peer。
+
+        每笔 4B Write（INNER）后走 ensure_space 流控，末尾 NOP 盖帽
+        （Strong+fence+CQE）+ 单次 flush + 批覆盖 drain——CQE 即本块全
+        部 flag 笔的到达证明。写者守卫折叠进 ``p_slot < n_peer``（n_writer
+        = min(n_peer, blocks)：块数 ≤ n_peer 时全部块都是写者，块数 >
+        n_peer 时高位块的 p_slot ≥ n_peer 恒跳过）。基址表发布（scalar
+        store）先于本调用，urma_flush 的 data_barrier 保证表先于 WQE
+        发布全局可见。返回推进后的 (head, cq_tail, sq_tail) 供合并主
+        循环续用。
+        """
+        epoch_addr = tensor_address(gm_epoch)
+        flag_off = dtypes.uint64(HEAP_BASE + BAR_FLAGS_OFF) + my_rank_u64 * (
+            dtypes.uint64(4)
+        )
+        head_start = head
+        for slot in range_constexpr(int(per_writer)):
+            p_slot = blk + dtypes.int64(slot * int(n_writer))
+            if p_slot < dtypes.int64(n_peer):
+                peer = p_slot if p_slot < my_rank else p_slot + dtypes.int64(1)
+                wqe = wqe_rb.next_write()
+                slot_head = head
+                head = urma_fill_write(
+                    wqe,
+                    pack_table,
+                    peer,
+                    flag_off,
+                    epoch_addr,
+                    4,
+                    head,
+                    jq,
+                    URMA_FLAG_INNER,
+                )
+                urma_submit(jq, wqe, slot_head)
+                head, cq_tail, sq_tail = urma_ensure_space(
+                    jq, wqe_rb, head, cq_tail, sq_tail
+                )
+        if head != head_start:
+            head = urma_cover_nop(jq, wqe_rb.next_write(), head)
+            urma_flush(jq[4], head)
+            cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
+        return head, cq_tail, sq_tail
+
+    @jit
+    def _barrier_flags_put_pair(
+        self,
+        ctx,
+        blk,
+        my_rank,
+        my_rank_u64,
+        n_peer,
+        n_writer,
+        per_writer,
+        mesh_pack_table,
+        wqe_rb,
+        ub_pair_head,
+        ub_pair_cq_tail,
+        ub_pair_sq_tail,
+        gm_epoch,
+    ):
+        """头部屏障写者（per-pair 连接形态）：my flag 经各分管 peer 的单
+        peer 连接写（FINAL 单笔 + 单 CQE drain）。
+
+        写者守卫折叠进 ``p_slot < n_peer``（与共享形态同式）。head/两
+        tail 写回 GM（跨 kernel 持久化）并同步 UB 表——本块后续发射从
+        推进后的 head 续写（同 jetty 上先 flag 后读请求，不覆写）。
+        """
+        epoch_addr = tensor_address(gm_epoch)
+        flag_off = dtypes.uint64(HEAP_BASE + BAR_FLAGS_OFF) + my_rank_u64 * (
+            dtypes.uint64(4)
+        )
+        for slot in range_constexpr(int(per_writer)):
+            p_slot = blk + dtypes.int64(slot * int(n_writer))
+            if p_slot < dtypes.int64(n_peer):
+                peer = p_slot if p_slot < my_rank else p_slot + dtypes.int64(1)
+                jq_p, head_p, cq_p, sq_p = urma_mesh_open(ctx, peer)
+                wqe = wqe_rb.next_write()
+                slot_head = head_p
+                head_p = urma_fill_write(
+                    wqe,
+                    mesh_pack_table,
+                    peer,
+                    flag_off,
+                    epoch_addr,
+                    4,
+                    head_p,
+                    jq_p,
+                    URMA_FLAG_FINAL,
+                )
+                urma_submit(jq_p, wqe, slot_head)
+                urma_flush(jq_p[4], head_p)
+                cq_p, sq_p = urma_drain(jq_p[4], 1, cq_p, sq_p)
+                cannbotdsl.scalar.vec_store_bypass(jq_p[3].ptr(0), head_p)
+                ub_pair_head[peer] = head_p
+                ub_pair_cq_tail[peer] = cq_p
+                ub_pair_sq_tail[peer] = sq_p
 
     @jit
     def _fetch_peer_bases_batch(

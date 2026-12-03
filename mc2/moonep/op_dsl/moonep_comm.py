@@ -13,26 +13,29 @@
 - Host 控制面（``connect_moonep_comm``）：本 rank 独立分配 workspace 张量
   并注册（``MemoryDesc``），全组以相同布局公式各自分配（对称布局约定——
   本 rank 私有注册内存，不受 HCCL_BUFFSIZE 约束、与 EB 通信域天然隔离）。
-  UbMem 建连优先选「全部 peer 均可达」的最低层单连接；无全覆盖层时按
-  逐 peer 分组诊断，部分可达/多层分组直接拒绝。
-- URMA 辅助传输（``comm_model="URMA"``，Buffer 构造参数——传输选择唯一
+  通信模型二选一且不共存：``UBMEM`` 建 UbMem 映射连接（优先「全部 peer
+  均可达」的最低层单连接；无全覆盖层时按逐 peer 分组诊断，部分可达/多层
+  分组直接拒绝）；``URMA``/``URMA_PAIR`` 只建 URMA 连接、不建 UbMem 通路。
+- URMA 传输（``comm_model="URMA"``，Buffer 构造参数——传输选择唯一
   真源）：共享单连接多 jetty 批形态（jetty_count 连接期固定，kernel
   block i 独占 get_jetty(i)，地址进 ctx.urmaConnection）。全覆盖层逐层
   try-connect，CommError（端点一致性类）回退下一层；无全覆盖层或全层
-  失败时按层分组兜底（组内仍多 jetty，组连接地址表进 connectionTable），
-  共享建连被端点一致性结构性拒绝（fullmesh-only 拓扑）时自动降级
-  per-pair mesh 建连（实际形态经 ``MoonepContext.effective_comm_model``
-  对算子可见）。
+  失败时按层分组兜底（组内仍多 jetty，组连接地址表进 connectionTable）；
+  共享建连失败时自动回退 per-pair mesh 建连（调用方无感，实际形态经
+  ``MoonepContext.effective_comm_model`` 对算子可见）。
 - UbMem 设备写（``ub_write``）：两跳搬运（GM→UB staging 环→对端
   mapped GM；``mem_copy`` 不支持 GM→GM——含远端 dst），
   字节粒度分块编译期展开。
 - 到达信号（sentinel write）：每 (peer, 轮) 的末笔额外一笔 4B epoch 写
   对端的 per-sender 到达槽（fence + 经 MTE3 数据通道写）——"哨兵到达
   ⇒ 同通道此前数据全部落地"。接收侧 ``spin_u32_ge``（scalar load_bypass
-  轮询）等本端到达槽 ≥ epoch。
-- 对称同步屏障（``comm_barrier_all``）：多 block 对称分担 peer——epoch
-  先经 MTE2 入 UB 一份，逐 peer flag 写为 batched mem_copy（MTE3 管栅栏
-  + data_barrier 收敛），自旋收齐；块数取 world_size（封顶常驻核数）。
+  轮询）等本端到达槽 ≥ epoch。URMA 形态的到达信号为批末 FINAL WQE
+  （Strong+compOrder+fence+CQE——同 SQ 引擎内保序），哨兵语义同构。
+- 对称同步屏障（``comm_barrier_all``，UBMEM 形态）：多 block 对称分担
+  peer——epoch 先经 MTE2 入 UB 一份，逐 peer flag 写为 batched mem_copy
+  （MTE3 管栅栏 + data_barrier 收敛），自旋收齐；块数取 world_size
+  （封顶常驻核数）。URMA 形态的屏障 kernel（共享/PAIR 两形态）见
+  moonep_context——flag 经 URMA Write WQE 直推，自旋侧同款。
 
 布局约定（workspace 相对偏移；公式唯一真源 moonep_layout）：
     到达槽（per sender rank）：offset(r) = r * NOTIFY_STRIDE
@@ -187,13 +190,6 @@ def make_xfer_rb(depth=UB_XFER_DEPTH):
     )
 
 
-def make_sqe_rb():
-    """URMA SQE 暂存环（单 scatter-gather 工作请求形态）。"""
-    return RingBuffer(
-        MemLoc.UB, dtypes.uint64, make_layout((SQE_U64_WORDS,)), depth=SQE_RB_DEPTH
-    )
-
-
 def make_wqe_rb():
     """URMA WQE staging ring（fill/submit 解耦——fill 纯 UB 写，submit 单 burst）。
 
@@ -329,37 +325,6 @@ def ub_flag_write(peer, slot_off, src_addr):
     cbd.mem_copy(ub_flag, _gm_view(src_addr, 1, dtypes.uint32))
     cbd.mem_copy(_gm_view(mapped + dtypes.uint64(slot_off), 1, dtypes.uint32), ub_flag)
     _ub_fence()
-
-
-@jit
-def urma_put(jetty, peer, remote_off, src_addr, nbytes, sqe_rb, head):
-    """追加一笔 Write SQE，返回推进后的 SQ head。"""
-    sq_base = dtypes.uint64(jetty.get_sq_base_addr())
-    sq_depth = dtypes.uint64(jetty.get_sq_depth())
-    bb_bytes = dtypes.uint64(jetty.get_wqe_bb_size())
-    slot = sqe_rb.next_write()
-    comm.urma.build_write_sqe(
-        slot,
-        jetty,
-        head,
-        peer,
-        0,
-        remote_off,
-        src_addr,
-        nbytes,
-    )
-    cbd.mem_copy(
-        _gm_view(
-            sq_base + (head % sq_depth) * bb_bytes,
-            SQE_U64_WORDS,
-            dtypes.uint64,
-        ),
-        slot,
-    )
-    next_head = head + dtypes.uint64(SQE_BB)
-    head_tensor = make_tensor(jetty.get_sq_head_ptr(), make_layout((1,)))
-    cbd.scalar.vec_store_bypass(head_tensor.ptr(0), next_head)
-    return next_head
 
 
 @jit
@@ -674,14 +639,6 @@ def urma_cursors(jetty):
 
 
 @jit
-def urma_drain_all(jetty, head, cq_tail, sq_tail):
-    """按 ``head`` 口径回收全部完成项。"""
-    while sq_tail < head:
-        cq_tail, sq_tail = urma_drain(jetty, 1, cq_tail, sq_tail)
-    return cq_tail, sq_tail
-
-
-@jit
 def connection_from_address(addr):
     """构造 UbMem 连接借用视图（kernel 侧从 ctx.connection 取地址后解析）。"""
     return comm.UbMemConnection.from_address(addr)
@@ -695,24 +652,6 @@ def xfer_open(ctx, peer_idx):
     """
     conn = comm.UbMemConnection.from_address(dtypes.uint64(ctx.connection))
     return conn.get_peer(peer_idx)
-
-
-@jit
-def urma_open(ctx, peer_idx):
-    """解析一条 peer 域 URMA 连接及其队列游标。"""
-    table = make_tensor(
-        make_pointer(dtypes.int64, dtypes.int64(ctx.connectionTable), MemLoc.GM),
-        make_layout((MAX_R,)),
-    )
-    connection = comm.UrmaConnection.from_address(
-        dtypes.uint64(table[dtypes.int64(peer_idx)])
-    )
-    jetty = connection.get_jetty(0)
-    peer = connection.get_peer(0)
-    head_tensor = make_tensor(jetty.get_sq_head_ptr(), make_layout((1,)))
-    head = dtypes.uint64(cbd.scalar.load_bypass(head_tensor.ptr(0)))
-    cq_tail, sq_tail = urma_cursors(jetty)
-    return jetty, peer, head, cq_tail, sq_tail
 
 
 def make_urma_pack_table():
@@ -1454,11 +1393,6 @@ def _connect_urma_shared(domain, rank, peers, memories, unique_tag):
     return connections, 0, table, None
 
 
-# 共享建连端点一致性拒绝的错误串签名（fullmesh-only 拓扑判定判据）：
-# 命中即降级 per-pair 建连；非该签名的建连失败保持 fail-fast。
-_ENDPOINT_MISMATCH_SIGNATURE = "different local endpoints"
-
-
 def _compact_connection_table(mesh_table, peers):
     """per-peer 算子路径（urma_open）用的紧凑序连接表。
 
@@ -1548,32 +1482,33 @@ def _connect_urma_mesh_table(domain, rank, peers, memories, unique_tag, exclude_
 def connect_moonep_comm(
     group_name, rank, rank_size, workspace, tag="moonep", comm_model=TRANSPORT_UBMEM
 ):
-    """Register workspace and build the UBMEM connection plus optional URMA transport.
+    """注册 workspace 并按通信模型建连（URMA 与 UbMem 不共存）。
 
-    The default ``UBMEM`` path preserves the verified single-connection API.
-    ``comm_model="URMA"`` keeps that UBMEM connection while attaching the URMA
-    batch transport used by plan/prefetch/reduce: a single shared multi-jetty
-    connection (grouped fallback when no layer covers all peers); 共享建连被
-    端点一致性结构性拒绝（fullmesh-only 拓扑——无共享交换平面）时自动
-    降级 per-pair mesh 建连（comm_model 语义不变，实际传输形态转
-    URMA_PAIR，经 ``MoonepContext.effective_comm_model`` 对算子可见）。
-    ``comm_model="URMA_PAIR"`` 为内部形态入口（非公开构造值——公开
-    构造入口只收 UBMEM/URMA）：直接建 per-pair mesh 表、不尝试共享
-    建连，供测试与强制形态使用。
+    ``comm_model="UBMEM"``：注册 workspace 为映射内存并建单层全覆盖
+    UbMem 连接（``ctx.connection`` 承载全部跨 rank 读写——内存语义
+    形态）。``comm_model="URMA"`` / ``"URMA_PAIR"`` 只建 URMA 连接，
+    **不建 UbMem 通路**（``ctx.connection`` 恒 0，控制面 flag/屏障与本
+    体数据同走 URMA Write）：``"URMA"`` 为共享单连接多 jetty 批形态
+    （jetty_count 连接期固定，kernel block i 独占 get_jetty(i)，地址进
+    ctx.urmaConnection）。共享（clos/L1）建连失败时自动回退 per-pair
+    mesh 建连（调用方无感；comm_model 语义不变，实际传输形态转
+    URMA_PAIR，经 ``MoonepContext.effective_comm_model`` 对算子可见）；
+    ``"URMA_PAIR"`` 直接建 per-pair mesh 表、不尝试共享建连（内部
+    形态——建链层支持值，公开构造缺省不收）。
 
     返回 ``(connection, ctx_tensor, urma_connections, connection_table,
-    mesh_connections, mesh_table)``：URMA_PAIR（含自动降级）时
-    mesh_connections 为 per-pair 连接列表、mesh_table 为连接地址表
-    （原始 rank 序）；其余形态为空表/None。
+    mesh_connections, mesh_table)``：URMA 形态 connection 恒 None；
+    URMA_PAIR（含共享失败自动回退）时 mesh_connections 为 per-pair 连接列表、
+    mesh_table 为连接地址表（原始 rank 序）；其余形态为空表/None。
     """
     global _TAG_SEQ
     comm_model = str(comm_model).strip().upper()
     if comm_model not in (TRANSPORT_UBMEM, TRANSPORT_URMA, TRANSPORT_URMA_PAIR):
         raise ValueError(f"comm_model 仅支持 UBMEM/URMA/URMA_PAIR，实得 {comm_model}")
-    connection, _ubmem_ctx = _connect_moonep_ubmem(
-        group_name, rank, rank_size, workspace, tag=tag
-    )
     if comm_model == TRANSPORT_UBMEM:
+        connection, _ubmem_ctx = _connect_moonep_ubmem(
+            group_name, rank, rank_size, workspace, tag=tag
+        )
         return connection, _ubmem_ctx, [], None, [], None
     ws_addr = int(workspace.data_ptr())
     memories = [comm.MemoryDesc(ws_addr, int(workspace.numel()))]
@@ -1596,18 +1531,16 @@ def connect_moonep_comm(
                     _connect_urma_shared(domain, rank, peers, memories, unique_tag)
                 )
             except comm.CommError as exc:
-                # 拓扑自适应降级：共享建连被端点一致性检查结构性拒绝
-                # （每 peer 本地端点互异——无 Clos 交换平面的 fullmesh-only
-                # 机型，层协议查询不反映该约束故只能试连探测）。错误串
-                # 精确匹配才回退；非该签名的建连失败（链路退化/环境异常）
-                # 保持 fail-fast，不静默吞错。
-                if _ENDPOINT_MISMATCH_SIGNATURE not in str(exc):
-                    raise
+                # 拓扑自适应回退：共享（clos/L1）建连失败——含端点一致
+                # 性结构性拒绝（每 peer 本地端点互异的 fullmesh-only 机型）
+                # 与其余共享层建连失败——一律回退 per-pair mesh 建连
+                # （调用方无感；effective_comm_model 折算为 URMA_PAIR，
+                # 算子派发自动走 per-pair 分支）。per-pair 建连自身的
+                # 失败（peer 不可达等）由其报错原样上抛，不静默吞错。
                 warnings.warn(
-                    f"URMA 共享建连被端点一致性拒绝（{exc}）——判为无共享"
-                    "交换平面的 fullmesh-only 拓扑，自动降级 per-pair mesh "
-                    "建连（comm_model='URMA' 语义不变，传输形态经连接表"
-                    "自适应为 URMA_PAIR）",
+                    f"URMA 共享建连失败（{exc}）——回退 per-pair mesh 建连"
+                    "（comm_model='URMA' 语义不变，传输形态经连接表自适应"
+                    "为 URMA_PAIR）",
                     RuntimeWarning,
                     stacklevel=2,
                 )
@@ -1620,7 +1553,7 @@ def connect_moonep_comm(
     ctx_tensor = marshal_ctx(
         rank,
         rank_size,
-        connection,
+        None,
         ws_addr,
         connection_table=(
             int(connection_table.data_ptr()) if connection_table is not None else 0
@@ -1632,7 +1565,7 @@ def connect_moonep_comm(
         ),
     )
     return (
-        connection,
+        None,
         ctx_tensor,
         urma_connections,
         connection_table,

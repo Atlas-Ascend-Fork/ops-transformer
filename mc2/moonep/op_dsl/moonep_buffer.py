@@ -10,7 +10,8 @@
 reduce_grad）；plan 在 dispatch 内部完成，不单独对外。
 
 一个 ``Buffer`` 同时持有 MoonEP 通信上下文与 ElasticBuffer：构造时按形状
-精算 workspace、建立 UbMem 连接、定型窗口与 dtype；``dispatch`` 前向
+精算 workspace、按 ``comm_model`` 建立传输连接（URMA 连接或 UbMem 映射
+连接——两传输不共存）、定型窗口与 dtype；``dispatch`` 前向
 内部生成 plan，后续 ``prefetch_weight`` / ``combine`` / ``reduce_grad``
 复用同一 plan，反向 ``dispatch`` 直接传 ``plan=`` 免重规划。
 
@@ -85,6 +86,9 @@ _W_ALIGN = 512
 _UE8M0_BLOCK = 32  # mxfp8 block scale 粒度（每 32 权重元素 1 个 ue8m0 字节）
 # UB 分块 fail-fast 试算界（fp32 更严口径——bf16 更宽，取严者构造期报错）
 _CHUNK_TRIAL_UB = 16384
+# 公开构造接受的通信模型值（测试/冒烟可扩展该集合直达内部形态——
+# 如 per-pair 连接形态的测试臂）
+_VALID_COMM_MODELS = ("UBMEM", "URMA")
 
 
 def _workspace_need(epn, w, gdtype, wdtype, rank_size, comm_model):
@@ -302,13 +306,14 @@ class Buffer:
             comm_model: 通信模型（不区分大小写）。``"URMA"``（缺省）——
                 网络语义形态：共享单连接批路径 + 免拷贝直读，workspace
                 容量按 URMA 形态公式（副本发布区不预留，替换为直读控制
-                面 + 落点环预算）；``"UBMEM"``——内存语义形态：发送侧
+                面 + 落点环预算）；``"UBMEM"``——
+                内存语义形态：发送侧
                 host 拷贝副本行入 workspace 副本区、owner 映射远读，
                 容量公式按副本发布区预留。传输选择的唯一真源——构造期
                 绑定（连接注册内存不可变），全 rank 须一致（调用方保
-                证）。共享建连被端点一致性结构性拒绝（fullmesh-only 拓
-                扑）时建连层自动降级 per-pair mesh 形态（经
-                ``effective_comm_model`` 对算子可见）。
+                证）。共享建连失败（fullmesh-only 拓扑等）时建连层自动
+                回退 per-pair mesh 形态（经 ``effective_comm_model`` 对
+                算子可见，调用方无感）。
         """
         rank_size = _validate_group(group, num_ep_ranks)
         if num_sms is not None:
@@ -327,7 +332,7 @@ class Buffer:
         pick_weight_chunk(w, _CHUNK_TRIAL_UB)
         epn = E // rank_size
         comm_model = str(comm_model).strip().upper()
-        if comm_model not in ("UBMEM", "URMA"):
+        if comm_model not in _VALID_COMM_MODELS:
             raise ValueError(
                 f"comm_model 仅支持 'UBMEM'/'URMA'（不区分大小写），实得 {comm_model!r}"
             )
@@ -770,12 +775,6 @@ class Buffer:
                     f"route_weights_nvs.numel()={route_weights_nvs.numel()} "
                     f"!= hidden_nvsh.shape[0]={hidden_nvsh.shape[0]}"
                 )
-        combine_input = hidden_nvsh
-        if route_weights_nvs is not None and self._rank_size >= 16:
-            # 大组 combine 先把路由权重乘进去；gathered 视图仍保留原始权重。
-            combine_input = (hidden_nvsh.float() * route_weights_nvs.unsqueeze(1)).to(
-                hidden_nvsh.dtype
-            )
         have_fwd = self._handle_fwd is not None
         have_bwd = self._handle_bwd is not None
         if route_weights_nvs is not None:
@@ -804,7 +803,7 @@ class Buffer:
                 "（同方向 dispatch→combine 之间不能插另一 plan）"
             )
         out, out_w = self._eb.combine(
-            combine_input, handle, topk_weights=route_weights_nvs
+            hidden_nvsh, handle, topk_weights=route_weights_nvs
         )
         # 用后置空：重复 combine / 旧 handle 复用立即报错
         if fwd:
@@ -863,13 +862,8 @@ class Buffer:
                     f"route_weights_nvs.numel()={route_weights_nvs.numel()} "
                     f"!= hidden_nvsh.shape[0]={hidden_nvsh.shape[0]}"
                 )
-        combine_input = hidden_nvsh
-        if route_weights_nvs is not None and self._rank_size >= 16:
-            combine_input = (hidden_nvsh.float() * route_weights_nvs.unsqueeze(1)).to(
-                hidden_nvsh.dtype
-            )
         out, out_w = self._eb.combine(
-            combine_input, handle, topk_weights=route_weights_nvs
+            hidden_nvsh, handle, topk_weights=route_weights_nvs
         )
         return out, out_w, None
 
