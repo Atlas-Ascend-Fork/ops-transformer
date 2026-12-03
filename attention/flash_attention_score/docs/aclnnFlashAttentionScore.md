@@ -186,7 +186,7 @@ aclnnStatus aclnnFlashAttentionScore(
         <td>scaleValue</td>
         <td>可选输入</td>
         <td>公式中的scale，代表缩放系数。</td>
-        <td>-</td>
+        <td>建议根据模型和计算公式选择 (0, 1] 范围内的值，例如 1/sqrt(d)。较大值、零或负值在某些输入下可能引入数值溢出或精度异常，请结合实际场景验证。</td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
