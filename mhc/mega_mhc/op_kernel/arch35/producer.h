@@ -24,6 +24,8 @@ constexpr uint32_t kProducerCoefficientBufferElements = 128U;
 constexpr uint32_t kProducerInputSlots = 2U;
 constexpr uint32_t kProducerDoubleResidualSlots = 2U;
 constexpr uint32_t kProducerResidualSlots = 3U;
+constexpr uint32_t kMidGammaPrefetchSlots = 2U;
+constexpr uint32_t kMidGammaSlotMask = kMidGammaPrefetchSlots - 1U;
 constexpr uint32_t kProducerStatsElements = 2U;
 constexpr uint32_t kProducerWaveReadyEventBase = 6U;
 constexpr uint32_t kProducerRms0CarryIndex = 4U;
@@ -75,13 +77,15 @@ __aicore__ inline void PrefetchNoMidStagedProducer(Kernel::Tensors<T>& tensors, 
 
 /** Compute one Post row after optional RMS0, preserving the x1 Cast when RMS0 runs and avoiding its UB round trip. */
 template <typename T, bool WITH_RMS0>
-__aicore__ inline void ComputeNoMidProducerRow(LocalTensor<T> input, LocalTensor<T> residual, LocalTensor<float> gamma,
+__aicore__ inline void ComputeNoMidProducerRow(LocalTensor<T> input, LocalTensor<T> residual,
+                                               LocalTensor<Compute::RmsWeightType> gamma,
                                                LocalTensor<float> coefficients, LocalTensor<float> stats,
                                                const MegaMhcTilingData& tiling)
 {
     Compute::ComputeRmsNorm0PostRow<T, false, false, WITH_RMS0>(
-        reinterpret_cast<__ubuf__ T*>(input.GetPhyAddr()), reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()),
-        tiling.normEps, reinterpret_cast<__ubuf__ T*>(residual.GetPhyAddr()),
+        reinterpret_cast<__ubuf__ T*>(input.GetPhyAddr()),
+        reinterpret_cast<__ubuf__ Compute::RmsWeightType*>(gamma.GetPhyAddr()), tiling.normEps,
+        reinterpret_cast<__ubuf__ T*>(residual.GetPhyAddr()),
         reinterpret_cast<__ubuf__ float*>(coefficients.GetPhyAddr()),
         reinterpret_cast<__ubuf__ float*>(coefficients[kProducerCoefficientPlaneOffset].GetPhyAddr()),
         reinterpret_cast<__ubuf__ T*>(residual.GetPhyAddr()), tiling.d,
@@ -103,7 +107,7 @@ __aicore__ inline void RunNoMidSingleRowProducer(Kernel::Tensors<T>& tensors, co
     auto input = inputBuffer.Get<T>();
     auto residual = residualBuffer.Get<T>();
 
-    auto gamma = gammaBuffer.Get<float>();
+    auto gamma = gammaBuffer.Get<Compute::RmsWeightType>();
     auto coefficients = coefficientBuffer.Get<float>();
     auto stats = statsBuffer.Get<float>();
     if constexpr (WITH_RMS0) {
@@ -154,7 +158,7 @@ __aicore__ inline void RunNoMidStagedProducer(Kernel::Tensors<T>& tensors, const
         auto input = inputBuffer.Get<T>();
         auto residual = residualBuffer.Get<T>();
 
-        auto gamma = gammaBuffer.Get<float>();
+        auto gamma = gammaBuffer.Get<Compute::RmsWeightType>();
         auto coefficients = coefficientBuffer.Get<float>();
         auto stats = statsBuffer.Get<float>();
         if constexpr (WITH_RMS0) {
@@ -271,8 +275,8 @@ __aicore__ inline void RunCachedGammaWithMidProducer(Kernel::Tensors<T>& tensors
         Kernel::InitUbBuffer(pipe, statsBuffer, kProducerStatsElements * sizeof(float));
         auto input = inputBuffer.Get<T>();
         auto residual = residualBuffer.Get<T>();
-        auto gamma = gammaBuffer.Get<float>();
-        auto gamma2 = gamma2Buffer.Get<float>();
+        auto gamma = gammaBuffer.Get<Compute::RmsWeightType>();
+        auto gamma2 = gamma2Buffer.Get<Compute::RmsWeightType>();
         auto coefficients = coefficientBuffer.Get<float>();
         auto stats = statsBuffer.Get<float>();
         auto sum = reinterpret_cast<__ubuf__ float*>(stats.GetPhyAddr());
@@ -312,8 +316,9 @@ __aicore__ inline void RunCachedGammaWithMidProducer(Kernel::Tensors<T>& tensors
             auto x1 = reinterpret_cast<__ubuf__ T*>(input[slot * tiling.d].GetPhyAddr());
             if constexpr (WITH_RMS0) {
                 Compute::AccumulateRowSquares<T>(x1, tiling.d, sum + 1U);
-                Compute::ComputeRmsNormFromSquares<T>(x1, reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()),
-                                                      tiling.d, tiling.normEps, sum + 1U, x1);
+                Compute::ComputeRmsNormFromSquares<T>(
+                    x1, reinterpret_cast<__ubuf__ Compute::RmsWeightType*>(gamma.GetPhyAddr()), tiling.d,
+                    tiling.normEps, sum + 1U, x1);
             }
             // Residual DMA can overlap RMS0; Post needs its completion before reading the aliased row.
             WaitFlag<HardEvent::MTE2_V>(residualEvent);
@@ -324,10 +329,10 @@ __aicore__ inline void RunCachedGammaWithMidProducer(Kernel::Tensors<T>& tensors
                     coefficients[slot * kProducerCoefficientSlotStride + kProducerCoefficientPlaneOffset].GetPhyAddr()),
                 reinterpret_cast<__ubuf__ T*>(post.GetPhyAddr()), 1U, tiling.d, 0U, tiling.d, sum);
             SetFlag<HardEvent::V_MTE2>(event);
-            Compute::ComputeRmsNormFromSquares<T>(reinterpret_cast<__ubuf__ T*>(post.GetPhyAddr()),
-                                                  reinterpret_cast<__ubuf__ float*>(gamma2.GetPhyAddr()), tiling.k,
-                                                  tiling.normEps, sum,
-                                                  reinterpret_cast<__ubuf__ T*>(post.GetPhyAddr()));
+            Compute::ComputeRmsNormFromSquares<T>(
+                reinterpret_cast<__ubuf__ T*>(post.GetPhyAddr()),
+                reinterpret_cast<__ubuf__ Compute::RmsWeightType*>(gamma2.GetPhyAddr()), tiling.k, tiling.normEps, sum,
+                reinterpret_cast<__ubuf__ T*>(post.GetPhyAddr()));
             SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
             WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
             DataCopyExtParams params{1U, static_cast<uint32_t>(tiling.k * sizeof(T)), 0U, 0U, 0U};
@@ -351,6 +356,19 @@ __aicore__ inline void RunCachedGammaWithMidProducer(Kernel::Tensors<T>& tensors
     }
 }
 
+/** Independent gamma input slots: Vector releases a chunk before MTE2 overwrites it. */
+template <typename T>
+__aicore__ inline void PrefetchMidGamma(Kernel::Tensors<T>& tensors, const MegaMhcTilingData& tiling,
+                                        const LocalTensor<Compute::RmsWeightType>& gamma, uint32_t chunk)
+{
+    const event_t event = (chunk & kMidGammaSlotMask) == 0U ? EVENT_ID6 : EVENT_ID7;
+    const uint32_t count = chunk + 1U == tiling.midGammaTileCount ? tiling.midGammaLastTile : tiling.midGammaTile;
+    WaitFlag<HardEvent::V_MTE2>(event);
+    Kernel::EnqueueGlobalToUb(gamma[(chunk & kMidGammaSlotMask) * tiling.midGammaTile], tensors.gamma2,
+                              static_cast<uint64_t>(chunk) * tiling.midGammaTile, count);
+    SetFlag<HardEvent::MTE2_V>(event);
+}
+
 template <typename T, bool BS_OWNERSHIP, bool WITH_RMS0>
 __aicore__ inline void RunPrefetchedWithMidProducer(Kernel::Tensors<T>& tensors, const MegaMhcTilingData& tiling,
                                                     TPipe* pipe)
@@ -366,21 +384,21 @@ __aicore__ inline void RunPrefetchedWithMidProducer(Kernel::Tensors<T>& tensors,
         }
     }
     if ASCEND_IS_AIV {
-        const bool prefetchResidual = tiling.producerPrefetch != 0U;
+        const bool chunkedGamma = tiling.midGammaTileCount > 1U;
         TBuf<TPosition::VECCALC> inputBuffer, residualBuffer, gamma2Buffer;
         TBuf<TPosition::VECCALC> gammaBuffer, coefficientBuffer, statsBuffer;
         Kernel::InitUbBuffer(pipe, inputBuffer, kProducerInputSlots * tiling.d * sizeof(T));
-        Kernel::InitUbBuffer(pipe, residualBuffer,
-                             (prefetchResidual ? kProducerDoubleResidualSlots : 1U) * tiling.k * sizeof(T));
-        Kernel::InitUbBuffer(pipe, gamma2Buffer, tiling.midGammaTile * sizeof(float));
+        Kernel::InitUbBuffer(pipe, residualBuffer, kProducerDoubleResidualSlots * tiling.k * sizeof(T));
+        Kernel::InitUbBuffer(pipe, gamma2Buffer,
+                             (chunkedGamma ? kMidGammaPrefetchSlots : 1U) * tiling.midGammaTile * sizeof(float));
         Kernel::InitUbBuffer(pipe, gammaBuffer, tiling.d * sizeof(float));
         Kernel::InitUbBuffer(pipe, coefficientBuffer, Kernel::kCoefficientTileElements * sizeof(float));
         Kernel::InitUbBuffer(pipe, statsBuffer, kProducerStatsElements * sizeof(float));
         auto input = inputBuffer.Get<T>();
         auto residual = residualBuffer.Get<T>();
 
-        auto gamma2 = gamma2Buffer.Get<float>();
-        auto gamma = gammaBuffer.Get<float>();
+        auto gamma2 = gamma2Buffer.Get<Compute::RmsWeightType>();
+        auto gamma = gammaBuffer.Get<Compute::RmsWeightType>();
         auto coefficients = coefficientBuffer.Get<float>();
         auto stats = statsBuffer.Get<float>();
         if constexpr (WITH_RMS0) {
@@ -390,21 +408,14 @@ __aicore__ inline void RunPrefetchedWithMidProducer(Kernel::Tensors<T>& tensors,
             Kernel::CopyGlobalToUb(gamma2, tensors.gamma2, 0U, tiling.k);
         }
         const uint64_t firstRow = WithMidProducerRow<BS_OWNERSHIP>(tiling, 0U);
-        if (prefetchResidual) {
-            SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID4);
-            SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID5);
-        } else {
-            SetFlag<HardEvent::V_MTE2>(EVENT_ID4);
-            SetFlag<HardEvent::V_MTE2>(EVENT_ID5);
-            SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID6);
+        SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID4);
+        SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID5);
+        if (chunkedGamma) {
+            SetFlag<HardEvent::V_MTE2>(EVENT_ID6);
+            SetFlag<HardEvent::V_MTE2>(EVENT_ID7);
         }
         if (firstRow < tiling.totalRows) {
-            if (prefetchResidual) {
-                PrefetchStagedProducer<T, true>(tensors, firstRow, tiling, input, residual, coefficients, EVENT_ID4);
-            } else {
-                PrefetchStagedProducer<T, false, false>(tensors, firstRow, tiling, input, residual, coefficients,
-                                                        EVENT_ID4);
-            }
+            PrefetchStagedProducer<T, true>(tensors, firstRow, tiling, input, residual, coefficients, EVENT_ID4);
         }
         uint32_t slot = 0U;
         for (uint64_t ordinal = 0U, row = firstRow; row < tiling.totalRows;
@@ -413,35 +424,25 @@ __aicore__ inline void RunPrefetchedWithMidProducer(Kernel::Tensors<T>& tensors,
             WaitFlag<HardEvent::MTE2_V>(event);
             const uint32_t next = slot ^ 1U;
             const uint64_t nextRow = WithMidProducerRow<BS_OWNERSHIP>(tiling, ordinal + 1U);
-            if (prefetchResidual) {
-                if (nextRow < tiling.totalRows) {
-                    PrefetchStagedProducer<T, true>(
-                        tensors, nextRow, tiling, input[next * tiling.d], residual[next * tiling.k],
-                        coefficients[next * kProducerCoefficientSlotStride], next == 0U ? EVENT_ID4 : EVENT_ID5);
-                }
-            } else {
-                // Residual aliases Post/Mid output. MTE3 must release it before the next row's MTE2 load.
-                WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID6);
-                Kernel::EnqueueGlobalToUb(residual, tensors.residual, row * tiling.k, tiling.k);
-                SetFlag<HardEvent::MTE2_V>(EVENT_ID6);
-                if (nextRow < tiling.totalRows) {
-                    PrefetchStagedProducer<T, false, false>(tensors, nextRow, tiling, input[next * tiling.d], residual,
-                                                            coefficients[next * kProducerCoefficientSlotStride],
-                                                            next == 0U ? EVENT_ID4 : EVENT_ID5);
-                }
+            if (chunkedGamma) {
+                // Seed both gamma slots before the large next-row residual load.
+                PrefetchMidGamma(tensors, tiling, gamma2, 0U);
+                PrefetchMidGamma(tensors, tiling, gamma2, 1U);
             }
-            auto post = residual[(prefetchResidual ? slot : 0U) * tiling.k];
+            if (nextRow < tiling.totalRows) {
+                PrefetchStagedProducer<T, true>(
+                    tensors, nextRow, tiling, input[next * tiling.d], residual[next * tiling.k],
+                    coefficients[next * kProducerCoefficientSlotStride], next == 0U ? EVENT_ID4 : EVENT_ID5);
+            }
+            auto post = residual[slot * tiling.k];
             // RMS0 statistics depend only on input, so keep them overlapped with residual DMA.
             if constexpr (WITH_RMS0) {
                 Compute::AccumulateRowSquares<T>(reinterpret_cast<__ubuf__ T*>(input[slot * tiling.d].GetPhyAddr()),
                                                  tiling.d, reinterpret_cast<__ubuf__ float*>(stats.GetPhyAddr()));
             }
-            if (!prefetchResidual) {
-                WaitFlag<HardEvent::MTE2_V>(EVENT_ID6);
-            }
             Compute::ComputeRmsNorm0PostRow<T, true, true, WITH_RMS0>(
                 reinterpret_cast<__ubuf__ T*>(input[slot * tiling.d].GetPhyAddr()),
-                reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()), tiling.normEps,
+                reinterpret_cast<__ubuf__ Compute::RmsWeightType*>(gamma.GetPhyAddr()), tiling.normEps,
                 reinterpret_cast<__ubuf__ T*>(post.GetPhyAddr()),
                 reinterpret_cast<__ubuf__ float*>(coefficients[slot * kProducerCoefficientSlotStride].GetPhyAddr()),
                 reinterpret_cast<__ubuf__ float*>(
@@ -450,11 +451,11 @@ __aicore__ inline void RunPrefetchedWithMidProducer(Kernel::Tensors<T>& tensors,
                 reinterpret_cast<__ubuf__ float*>(stats.GetPhyAddr()),
                 reinterpret_cast<__ubuf__ float*>(stats.GetPhyAddr()));
             if (tiling.midGammaTileCount == 1U) {
-                Compute::ComputeRmsNormFromSquares<T>(reinterpret_cast<__ubuf__ T*>(post.GetPhyAddr()),
-                                                      reinterpret_cast<__ubuf__ float*>(gamma2.GetPhyAddr()), tiling.k,
-                                                      tiling.normEps,
-                                                      reinterpret_cast<__ubuf__ float*>(stats.GetPhyAddr()),
-                                                      reinterpret_cast<__ubuf__ T*>(post.GetPhyAddr()));
+                Compute::ComputeRmsNormFromSquares<T>(
+                    reinterpret_cast<__ubuf__ T*>(post.GetPhyAddr()),
+                    reinterpret_cast<__ubuf__ Compute::RmsWeightType*>(gamma2.GetPhyAddr()), tiling.k, tiling.normEps,
+                    reinterpret_cast<__ubuf__ float*>(stats.GetPhyAddr()),
+                    reinterpret_cast<__ubuf__ T*>(post.GetPhyAddr()));
             } else {
                 // invRms uses all K elements once; gamma chunks preserve the same rounding point.
                 auto sum = reinterpret_cast<__ubuf__ float*>(stats.GetPhyAddr());
@@ -463,10 +464,17 @@ __aicore__ inline void RunPrefetchedWithMidProducer(Kernel::Tensors<T>& tensors,
                     const uint32_t offset = chunk * tiling.midGammaTile;
                     const uint32_t count =
                         chunk + 1U == tiling.midGammaTileCount ? tiling.midGammaLastTile : tiling.midGammaTile;
-                    Kernel::CopyGlobalToUb(gamma2, tensors.gamma2, offset, count);
+                    const event_t gammaEvent = (chunk & kMidGammaSlotMask) == 0U ? EVENT_ID6 : EVENT_ID7;
+                    const auto gammaPart = gamma2[(chunk & kMidGammaSlotMask) * tiling.midGammaTile];
+                    WaitFlag<HardEvent::MTE2_V>(gammaEvent);
                     auto rowPart = reinterpret_cast<__ubuf__ T*>(post[offset].GetPhyAddr());
-                    Compute::ApplyRmsNorm<T>(rowPart, reinterpret_cast<__ubuf__ float*>(gamma2.GetPhyAddr()), count,
-                                             sum + 1U, rowPart);
+                    Compute::ApplyRmsNorm<T>(rowPart,
+                                             reinterpret_cast<__ubuf__ Compute::RmsWeightType*>(gammaPart.GetPhyAddr()),
+                                             count, sum + 1U, rowPart);
+                    SetFlag<HardEvent::V_MTE2>(gammaEvent);
+                    if (chunk + kMidGammaPrefetchSlots < tiling.midGammaTileCount) {
+                        PrefetchMidGamma(tensors, tiling, gamma2, chunk + kMidGammaPrefetchSlots);
+                    }
                 }
             }
             // x2[row,k]=post[k]. Publish slot credit on MTE3; only reuse waits for completion.
@@ -474,19 +482,14 @@ __aicore__ inline void RunPrefetchedWithMidProducer(Kernel::Tensors<T>& tensors,
             WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
             DataCopyExtParams params{1U, static_cast<uint32_t>(tiling.k * sizeof(T)), 0U, 0U, 0U};
             DataCopyPad(tensors.x2Out[row * tiling.k], post, params);
-            SetFlag<HardEvent::MTE3_MTE2>(prefetchResidual ? event : EVENT_ID6);
-            if (!prefetchResidual) {
-                SetFlag<HardEvent::V_MTE2>(event);
-            }
+            SetFlag<HardEvent::MTE3_MTE2>(event);
             slot = next;
         }
-        if (prefetchResidual) {
-            WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID4);
-            WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID5);
-        } else {
-            WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID6);
-            WaitFlag<HardEvent::V_MTE2>(EVENT_ID4);
-            WaitFlag<HardEvent::V_MTE2>(EVENT_ID5);
+        WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID4);
+        WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID5);
+        if (chunkedGamma) {
+            WaitFlag<HardEvent::V_MTE2>(EVENT_ID6);
+            WaitFlag<HardEvent::V_MTE2>(EVENT_ID7);
         }
         // Drain both output reads before releasing UB, including unused/empty input slots.
         SetFlag<HardEvent::MTE2_S>(EVENT_ID6);
@@ -539,8 +542,9 @@ __aicore__ inline void RunTiledProducer(Kernel::Tensors<T>& tensors, const MegaM
                 auto gamma = buffer.Gamma(tile);
                 if constexpr (WITH_RMS0) {
                     Compute::ApplyRmsNorm<T>(reinterpret_cast<__ubuf__ T*>(input.GetPhyAddr()),
-                                             reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()), buffer.Count(tile),
-                                             stats + 1U, reinterpret_cast<__ubuf__ T*>(input.GetPhyAddr()));
+                                             reinterpret_cast<__ubuf__ Compute::RmsWeightType*>(gamma.GetPhyAddr()),
+                                             buffer.Count(tile), stats + 1U,
+                                             reinterpret_cast<__ubuf__ T*>(input.GetPhyAddr()));
                 }
                 Compute::ComputePostFourHeads<T>(reinterpret_cast<__ubuf__ T*>(input.GetPhyAddr()),
                                                  reinterpret_cast<__ubuf__ T*>(heads.GetPhyAddr()),
@@ -555,12 +559,8 @@ __aicore__ inline void RunTiledProducer(Kernel::Tensors<T>& tensors, const MegaM
                             reinterpret_cast<__ubuf__ T*>(heads[head * tiling.dTile].GetPhyAddr()), buffer.Count(tile),
                             stats + kProducerMidSumIndex, stats + kProducerMidCarryIndex);
                     }
-                    Kernel::CopyUbToGlobal(tensors.x2Out,
-                                           row * tiling.k + static_cast<uint64_t>(head) * tiling.d +
-                                               static_cast<uint64_t>(tile) * tiling.dTile,
-                                           heads[head * tiling.dTile], buffer.Count(tile));
                 }
-                buffer.Release(tile);
+                buffer.StoreHeads(tensors.x2Out, row * tiling.k + static_cast<uint64_t>(tile) * tiling.dTile, tile);
             }
             if constexpr (WITH_MID) {
                 Compute::FinalizeInverseRms<true>(stats + kProducerMidSumIndex, tiling.k, tiling.normEps,
@@ -596,7 +596,7 @@ public:
         Kernel::InitUbBuffer(pipe, statsBuffer_, kProducerStatsElements * sizeof(float));
         input_ = inputBuffer_.template Get<T>();
         residual_ = residualBuffer_.template Get<T>();
-        gamma_ = gammaBuffer_.template Get<float>();
+        gamma_ = gammaBuffer_.template Get<Compute::RmsWeightType>();
         coefficients_ = coefficientsBuffer_.template Get<float>();
         stats_ = statsBuffer_.template Get<float>();
         if constexpr (WITH_RMS0) {
@@ -715,7 +715,8 @@ private:
     TBuf<TPosition::VECCALC> inputBuffer_, residualBuffer_;
     TBuf<TPosition::VECCALC> gammaBuffer_, coefficientsBuffer_, statsBuffer_;
     LocalTensor<T> input_, residual_;
-    LocalTensor<float> gamma_, coefficients_, stats_;
+    LocalTensor<Compute::RmsWeightType> gamma_;
+    LocalTensor<float> coefficients_, stats_;
     uint64_t row_;
     uint32_t produced_, slot_, nextTick_, rows_;
 };
@@ -740,7 +741,7 @@ __aicore__ inline void RunBsNoMidProducer(Kernel::Tensors<T>& tensors, const Meg
         auto input = inputBuffer.Get<T>();
         auto residual = residualBuffer.Get<T>();
 
-        auto gamma = gammaBuffer.Get<float>();
+        auto gamma = gammaBuffer.Get<Compute::RmsWeightType>();
         auto coefficients = coefficientBuffer.Get<float>();
         auto stats = statsBuffer.Get<float>();
         if constexpr (WITH_RMS0) {

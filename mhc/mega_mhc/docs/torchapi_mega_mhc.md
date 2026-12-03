@@ -37,7 +37,7 @@
      \begin{aligned}
      x\_fp32_{b,s,d} &= \operatorname{FP32}(x_{b,s,d}), \\
      inv\_rms\_0_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{D}\sum_{i=0}^{D-1}x\_fp32_{b,s,i}^{2}+rms\_norm\_eps\right), \\
-     x\_1_{b,s,d} &= \operatorname{Cast}_{dtype(x)}\left(x\_fp32_{b,s,d}\cdot inv\_rms\_0_{b,s}\cdot rms\_norm\_0\_weight_d\right).
+     x\_1_{b,s,d} &= \operatorname{Cast}_{dtype(x)}\left(x\_fp32_{b,s,d}\cdot inv\_rms\_0_{b,s}\cdot \operatorname{FP32}(rms\_norm\_0\_weight_d)\right).
      \end{aligned}
      $$
 
@@ -61,7 +61,7 @@
      \begin{aligned}
      x\_2\_flat &= \operatorname{reshape}(\operatorname{FP32}(x\_2),[B,S,N\cdot D]), \\
      inv\_rms\_mid_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{N D}\sum_{k=0}^{ND-1}x\_2\_flat_{b,s,k}^{2}+rms\_norm\_eps\right), \\
-     x\_2_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(\operatorname{reshape}\left(x\_2\_flat\cdot inv\_rms\_mid\cdot rms\_norm\_mid\_weight,[B,S,N,D]\right)_{b,s,n,d}\right).
+     x\_2_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(\operatorname{reshape}\left(x\_2\_flat\cdot inv\_rms\_mid\cdot \operatorname{FP32}(rms\_norm\_mid\_weight),[B,S,N,D]\right)_{b,s,n,d}\right).
      \end{aligned}
      $$
 
@@ -222,16 +222,16 @@ $N=hc\_mult$，当前为4；$Q=N(N+2)=24$，$K=N\cdot D$。
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 | --- | --- | --- | --- | --- | --- |
 | x | Tensor | 必选 | Attention/MLP输出，对应公式中的x。 | float16、bfloat16 | `[B,S,D]`或`[T,D]` |
-| residual | Tensor | 必选 | MhcPost算子的残差映射阶段的输入，对应公式中的residual。 | float16、bfloat16 | `[B,S,N,D]`或`[T,N,D]` |
+| residual | Tensor | 必选 | MhcPost算子的残差映射阶段的输入，对应公式中的residual。 | 与x相同 | `[B,S,N,D]`或`[T,N,D]` |
 | post_mix | Tensor | 必选 | MhcPost算子的输出融合阶段的输入系数，对应公式中的post_mix。 | float32 | `[B,S,N,1]`或`[T,N,1]` |
 | fn | Tensor | 必选 | MhcPre算子的投影阶段权重，对应公式中的fn；转置后参与矩阵乘，分量顺序为Pre、Post、Res。 | float32 | `[Q,K]` |
 | mix_scales | Tensor | 必选 | MhcPre算子的系数生成阶段的三路缩放系数，对应公式中的mix_scales_0、mix_scales_1、mix_scales_2。 | float32 | `[3]` |
 | mix_bases | Tensor | 必选 | MhcPre算子的Pre、Post和Res分支的系数生成阶段的偏置，对应公式中的mix_bases，按[N,N,N²]切分为bias_pre、bias_post、bias_res。 | float32 | `[Q]` |
-| rms_norm_1_weight | Tensor | 必选 | RmsNorm算子的rms_norm_1阶段的逐通道权重，对应公式中的rms_norm_1_weight。 | float32 | `[D]` |
+| rms_norm_1_weight | Tensor | 必选 | RmsNorm算子的rms_norm_1阶段的逐通道权重，对应公式中的rms_norm_1_weight。 | 与x相同或float32 | `[D]` |
 | comb_res_mix | Optional[Tensor] | 可选 | MhcPost算子的残差映射阶段的变换矩阵，对应公式中的comb_res_mix；接口默认值为None，本版必须非None。 | float32 | `[B,S,N,N]`或`[T,N,N]` |
 | shifted_prev_mix | Optional[Tensor] | 可选 | MhcPre加权合并阶段的外部混合系数，形状与`post_mix`相同；为`None`时使用本次计算的`pre_mix`，非空时使用传入值替代`pre_mix`，与`x_2`相乘并沿head维求和。后续`rms_norm_1`保持执行。 | float32 | `[B,S,N,1]`或`[T,N,1]` |
-| rms_norm_0_weight | Optional[Tensor] | 可选 | RmsNorm算子的rms_norm_0阶段的逐通道权重，对应公式中的rms_norm_0_weight；接口默认值为None，此时跳过rms_norm_0阶段，直接将x送入MhcPost。 | float32 | `[D]` |
-| rms_norm_mid_weight | Optional[Tensor] | 可选 | 默认值为None，RmsNorm算子的rms_norm_mid阶段的逐通道权重，对应公式中的rms_norm_mid_weight；None时跳过本阶段。 | float32 | `[K]` |
+| rms_norm_0_weight | Optional[Tensor] | 可选 | RmsNorm算子的rms_norm_0阶段的逐通道权重，对应公式中的rms_norm_0_weight；接口默认值为None，此时跳过rms_norm_0阶段，直接将x送入MhcPost。 | 与rms_norm_1_weight相同 | `[D]` |
+| rms_norm_mid_weight | Optional[Tensor] | 可选 | 默认值为None，RmsNorm算子的rms_norm_mid阶段的逐通道权重，对应公式中的rms_norm_mid_weight；None时跳过本阶段。 | 与rms_norm_1_weight相同 | `[K]` |
 | rms_norm_eps | float | 可选 | 默认1e-6，对应公式中的rms_norm_eps，用于RmsNorm算子的rms_norm_0、rms_norm_mid和rms_norm_1阶段。转为float32后须有限且大于0。 | - | - |
 | hc_norm_eps | float | 可选 | 默认1e-6，用于计算`x_2`完整N*D行的均方根并缩放投影结果，对应公式中的hc_norm_eps。转为float32后须有限且大于0。 | - | - |
 | hc_pre_eps | float | 可选 | 默认1e-6，对应公式中MhcPre算子的Pre分支Sigmoid阶段的输出附加项hc_pre_eps。转为float32后须有限且大于0。 | - | - |
@@ -252,20 +252,29 @@ $N=hc\_mult$，当前为4；$Q=N(N+2)=24$，$K=N\cdot D$。
 | new_residual | Tensor | 必选 | MhcPost算子的输出融合阶段的残差状态；rms_norm_mid_weight非空时为RmsNorm算子的rms_norm_mid阶段的输出，对应公式中的new_residual，即x_2。 | 与x相同 | `[B,S,N,D]`或`[T,N,D]` |
 | new_post_mix | Tensor | 必选 | MhcPre算子的Post分支系数生成阶段的新系数，对应公式中的new_post_mix。 | float32 | `[B,S,N,1]`或`[T,N,1]` |
 | new_comb_res_mix | Tensor | 必选 | MhcPre算子的Res分支系数生成阶段的新系数，对应公式中的new_comb_res_mix；迭代次数为0时输出comb_logits，为20时输出执行20次Sinkhorn迭代后的归一化结果。 | float32 | `[B,S,N,N]`或`[T,N,N]` |
-| new_prev_mix | Optional[Tensor] | 可选 | `shifted_prev_mix`非空时返回本次计算的`pre_mix`，为空时返回`None`；本次系数与外部系数使用独立UB区域，输出形状与`post_mix`相同。 | float32 | `[B,S,N,1]`或`[T,N,1]` |
+| new_prev_mix | Optional[Tensor] | 可选 | `shifted_prev_mix`非空时返回本次计算的`pre_mix`，为空时返回`None`；本次系数与外部系数使用独立UB区域，输出形状与`post_mix`相同，该输出不回传外部传入的`shifted_prev_mix`。 | float32 | `[B,S,N,1]`或`[T,N,1]` |
 | y | Optional[Tensor] | 可选 | MhcPre算子的加权合并阶段与RmsNorm算子的rms_norm_1阶段计算并应用倍率后的原精度结果，对应公式中的y；`output_mode=0`时返回Tensor，`output_mode=1`时返回`None`。 | 与x相同 | `[B,S,D]`或`[T,D]` |
 | y_quant | Optional[Tensor] | 可选 | MXFP8 E4M3FN量化结果，对应公式中的y_quant，由各组P_i按原顺序组成；`output_mode=1`时返回Tensor，`output_mode=0`时返回`None`。 | float8_e4m3fn | `[B,S,D]`或`[T,D]` |
 | y_scale | Optional[Tensor] | 可选 | 各32元素分组量化尺度mxscale的E8M0编码，对应公式中的y_scale；相邻两组的scale成对存储。`output_mode=1`时返回Tensor，`output_mode=0`时返回`None`。 | float8_e8m0fnu | `[B,S,ceil(D/64),2]`或`[T,ceil(D/64),2]` |
 
 ## 约束说明
 
+- `x`与`residual`的数据类型必须相同，仅支持FLOAT16和BFLOAT16。
+- `rms_norm_1_weight`与非空的`rms_norm_0_weight`、`rms_norm_mid_weight`的数据类型必须一致，且必须与`x`相同或为FLOAT32；权重转为FLOAT32参与归一化计算。
 - `output_mode`仅支持0和1。模式0返回原精度`y`，`y_quant`和`y_scale`为`None`；模式1返回`y_quant`和`y_scale`，`y`为`None`。模式2为预留取值。
 - `shifted_prev_mix`非`None`时返回本次计算的`new_prev_mix`，为`None`时该输出返回`None`；该规则同时适用于两种输出模式。
 - 支持推理场景下的MHC前向计算，暂不支持反向梯度。
-- 支持单算子模式调用，暂不支持TorchAir图模式调用。
+- 支持单算子模式和TorchAir图模式调用。导入`cann_ops_transformer`时自动注册GE Converter；图模式需安装TorchAir和包含MegaMhc的自定义算子包。
 - 输入均位于同一NPU，格式为ND，前导维采用一致的BS或T布局，不支持广播。
 - T、B、S须为正整数，T或B*S不超过UINT32_MAX；本版不支持零元素Tensor。
 - N=4，D的取值范围为[16,16384]，且为16的倍数。
+
+支持的组合如下，RMSNorm权重列表示所有非空RMSNorm权重的统一数据类型：
+
+| x | RMSNorm权重 |
+| --- | --- |
+| FLOAT16 | FLOAT16或FLOAT32 |
+| BFLOAT16 | BFLOAT16或FLOAT32 |
 
 ## 确定性/Batch一致性
 
@@ -293,6 +302,7 @@ $N=hc\_mult$，当前为4；$Q=N(N+2)=24$，$K=N\cdot D$。
   fn = torch.randn(n * (n + 2), n * d, device=device, dtype=torch.float32)
   mix_scales = torch.ones(3, device=device, dtype=torch.float32)
   mix_bases = torch.zeros(n * (n + 2), device=device, dtype=torch.float32)
+  # 本例使用float32权重；所有非空RMSNorm权重也可统一使用x.dtype。
   rms_norm_1_weight = torch.ones(d, device=device, dtype=torch.float32)
   rms_norm_0_weight = torch.ones(d, device=device, dtype=torch.float32)
 
@@ -312,3 +322,35 @@ $N=hc\_mult$，当前为4；$Q=N(N+2)=24$，$K=N\cdot D$。
   assert y_quant is None and y_scale is None
   torch_npu.npu.synchronize()
   ```
+
+- TorchAir图模式调用（沿用上例的输入Tensor）：
+
+  ```python
+  import torchair
+
+  class MegaMhcModel(torch.nn.Module):
+      def forward(self, x, residual, post_mix, fn, mix_scales, mix_bases,
+                  rms_norm_1_weight, comb_res_mix):
+          return mega_mhc(
+              x, residual, post_mix, fn, mix_scales, mix_bases, rms_norm_1_weight,
+              comb_res_mix=comb_res_mix, num_sinkhorn_iters=20,
+              inner_precise=1, output_mode=1,
+          )
+
+  model = MegaMhcModel().eval().npu()
+  compiled_model = torch.compile(
+      model, backend=torchair.get_npu_backend(), fullgraph=True, dynamic=False,
+  )
+  with torch.no_grad():
+      outputs = compiled_model(
+          x, residual, post_mix, fn, mix_scales, mix_bases,
+          rms_norm_1_weight, comb_res_mix,
+      )
+  new_residual, new_post_mix, new_comb_res_mix, new_prev_mix, y, y_quant, y_scale = outputs
+  assert new_prev_mix is None and y is None
+  assert y_quant.dtype == torch.float8_e4m3fn
+  assert y_scale.dtype == torch.float8_e8m0fnu
+  torch_npu.npu.synchronize()
+  ```
+
+  图模式的输入、属性及输出约束与单算子模式一致，支持`num_sinkhorn_iters=0/20`、`output_mode=0/1`以及可选RMSNorm权重和`shifted_prev_mix`。返回值始终为七元组，未启用的输出仍为`None`。`inner_precise`映射到GE算子的`op_impl_mode`属性。

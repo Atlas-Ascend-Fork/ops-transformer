@@ -7,61 +7,112 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
+#include <vector>
 #include "register/op_def_registry.h"
 
 namespace ops {
+// Input and output dtype lists form four signatures by matching their indices.
+// (x, RMS weight): (FLOAT16, FLOAT), (BF16, FLOAT), (FLOAT16, FLOAT16), (BF16, BF16).
+static const std::vector<ge::DataType> kActivationTypes = {ge::DT_FLOAT16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16};
+static const std::vector<ge::DataType> kRmsWeightTypes = {ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_FLOAT16, ge::DT_BF16};
+static const std::vector<ge::DataType> kFloatTypes(4U, ge::DT_FLOAT);
+static const std::vector<ge::DataType> kQuantTypes(4U, ge::DT_FLOAT8_E4M3FN);
+static const std::vector<ge::DataType> kScaleTypes(4U, ge::DT_FLOAT8_E8M0);
+static const std::vector<ge::Format> kFormats(4U, ge::FORMAT_ND);
 class MegaMhc : public OpDef {
 public:
     explicit MegaMhc(const char *name) : OpDef(name)
     {
-        this->Input("x").ParamType(REQUIRED).DataType({ge::DT_FLOAT16, ge::DT_BF16})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
+        this->Input("x")
+            .ParamType(REQUIRED)
+            .DataType(kActivationTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats)
             .AutoContiguous();
-        this->Input("residual").ParamType(REQUIRED).DataType({ge::DT_FLOAT16, ge::DT_BF16})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
+        this->Input("residual")
+            .ParamType(REQUIRED)
+            .DataType(kActivationTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats)
             .AutoContiguous();
-        this->Input("post_mix").ParamType(REQUIRED).DataType({ge::DT_FLOAT, ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
+        this->Input("post_mix")
+            .ParamType(REQUIRED)
+            .DataType(kFloatTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats)
             .AutoContiguous();
-        this->Input("fn").ParamType(REQUIRED).DataType({ge::DT_FLOAT, ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
+        this->Input("fn")
+            .ParamType(REQUIRED)
+            .DataType(kFloatTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats)
             .AutoContiguous();
-        this->Input("mix_scales").ParamType(REQUIRED).DataType({ge::DT_FLOAT, ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
+        this->Input("mix_scales")
+            .ParamType(REQUIRED)
+            .DataType(kFloatTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats)
             .AutoContiguous();
-        this->Input("mix_bases").ParamType(REQUIRED).DataType({ge::DT_FLOAT, ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
+        this->Input("mix_bases")
+            .ParamType(REQUIRED)
+            .DataType(kFloatTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats)
             .AutoContiguous();
-        this->Input("rms_norm_1_weight").ParamType(REQUIRED).DataType({ge::DT_FLOAT, ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
+        this->Input("rms_norm_1_weight")
+            .ParamType(REQUIRED)
+            .DataType(kRmsWeightTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats)
             .AutoContiguous();
-        this->Input("comb_res_mix").ParamType(OPTIONAL).DataType({ge::DT_FLOAT, ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
+        this->Input("comb_res_mix")
+            .ParamType(OPTIONAL)
+            .DataType(kFloatTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats)
             .AutoContiguous();
-        this->Input("shifted_prev_mix").ParamType(OPTIONAL).DataType({ge::DT_FLOAT, ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
+        this->Input("shifted_prev_mix")
+            .ParamType(OPTIONAL)
+            .DataType(kFloatTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats)
             .AutoContiguous();
-        this->Input("rms_norm_0_weight").ParamType(OPTIONAL).DataType({ge::DT_FLOAT, ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
+        this->Input("rms_norm_0_weight")
+            .ParamType(OPTIONAL)
+            .DataType(kRmsWeightTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats)
             .AutoContiguous();
-        this->Input("rms_norm_mid_weight").ParamType(OPTIONAL).DataType({ge::DT_FLOAT, ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
+        this->Input("rms_norm_mid_weight")
+            .ParamType(OPTIONAL)
+            .DataType(kRmsWeightTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats)
             .AutoContiguous();
 
-        this->Output("new_residual").ParamType(REQUIRED).DataType({ge::DT_FLOAT16, ge::DT_BF16})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
-        this->Output("new_post_mix").ParamType(REQUIRED).DataType({ge::DT_FLOAT, ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
-        this->Output("new_comb_res_mix").ParamType(REQUIRED).DataType({ge::DT_FLOAT, ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
-        this->Output("new_prev_mix").ParamType(OPTIONAL).DataType({ge::DT_FLOAT, ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
-        this->Output("y").ParamType(OPTIONAL).DataType({ge::DT_FLOAT16, ge::DT_BF16})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
-        this->Output("y_quant").ParamType(OPTIONAL).DataType({ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E4M3FN})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
-        this->Output("y_scale").ParamType(OPTIONAL).DataType({ge::DT_FLOAT8_E8M0, ge::DT_FLOAT8_E8M0})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
+        this->Output("new_residual")
+            .ParamType(REQUIRED)
+            .DataType(kActivationTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats);
+        this->Output("new_post_mix")
+            .ParamType(REQUIRED)
+            .DataType(kFloatTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats);
+        this->Output("new_comb_res_mix")
+            .ParamType(REQUIRED)
+            .DataType(kFloatTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats);
+        this->Output("new_prev_mix")
+            .ParamType(OPTIONAL)
+            .DataType(kFloatTypes)
+            .Format(kFormats)
+            .UnknownShapeFormat(kFormats);
+        this->Output("y").ParamType(OPTIONAL).DataType(kActivationTypes).Format(kFormats).UnknownShapeFormat(kFormats);
+        this->Output("y_quant").ParamType(OPTIONAL).DataType(kQuantTypes).Format(kFormats).UnknownShapeFormat(kFormats);
+        this->Output("y_scale").ParamType(OPTIONAL).DataType(kScaleTypes).Format(kFormats).UnknownShapeFormat(kFormats);
 
         OpAICoreConfig config;
         config.DynamicCompileStaticFlag(true).DynamicFormatFlag(false).DynamicRankSupportFlag(true)

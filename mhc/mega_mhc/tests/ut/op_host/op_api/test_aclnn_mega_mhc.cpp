@@ -39,6 +39,9 @@ struct Case {
     bool missingQuantOutputs = false;
     bool unexpectedY = false;
     aclDataType type = ACL_FLOAT16;
+    aclDataType weightType = ACL_FLOAT;
+    bool mismatchedRms0 = false;
+    bool mismatchedMid = false;
     int64_t d = 2560;
     int64_t mode = 0;
     int64_t outputMode = 0;
@@ -65,9 +68,12 @@ aclnnStatus Workspace(const Case& c)
     auto fn = TensorDesc({24, 4 * c.d}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-0.01, 0.01);
     auto scales = TensorDesc({3}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0.1, 0.2);
     auto bases = TensorDesc({24}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-0.1, 0.1);
-    auto gamma = TensorDesc({c.d}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(1, 1);
-    auto invalidGamma = TensorDesc({c.d + 16}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(1, 1);
-    auto gammaMid = TensorDesc({4 * c.d}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(1, 1);
+    auto gamma = TensorDesc({c.d}, c.weightType, ACL_FORMAT_ND).ValueRange(1, 1);
+    auto invalidGamma = TensorDesc({c.d + 16}, c.weightType, ACL_FORMAT_ND).ValueRange(1, 1);
+    const auto otherWeightType = c.weightType == ACL_FLOAT ? ACL_FLOAT16 : ACL_FLOAT;
+    auto gamma0 = TensorDesc({c.d}, c.mismatchedRms0 ? otherWeightType : c.weightType, ACL_FORMAT_ND).ValueRange(1, 1);
+    auto gammaMid =
+        TensorDesc({4 * c.d}, c.mismatchedMid ? otherWeightType : c.weightType, ACL_FORMAT_ND).ValueRange(1, 1);
     auto comb = TensorDesc(shape({4, 4}), ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0.25, 0.25);
     auto mixShape = shape({4, c.mixLast});
     mixShape[c.sequence ? 1U : 0U] = c.mixTokens;
@@ -122,9 +128,53 @@ aclnnStatus Workspace(const Case& c)
     if (c.reservedOutput) {
         return run(gamma, nullptr, nullptr, previous);
     }
-    return c.mid ? runMix(gamma, gammaMid) : runMix(gamma, nullptr);
+    return c.mid ? runMix(gamma0, gammaMid) : runMix(gamma0, nullptr);
 }
 } // namespace
+
+TEST(MegaMhcOpApi, RmsWeightsMatchActivationOrUseFloat)
+{
+    for (auto type : {ACL_FLOAT16, ACL_BF16}) {
+        for (auto weightType : {type, ACL_FLOAT}) {
+            for (bool mid : {false, true}) {
+                for (bool missingGamma : {false, true}) {
+                    for (int64_t outputMode : {0, 1}) {
+                        Case c;
+                        c.type = type;
+                        c.weightType = weightType;
+                        c.mid = mid;
+                        c.missingGamma = missingGamma;
+                        c.outputMode = outputMode;
+                        c.iterations = 20;
+                        EXPECT_EQ(Workspace(c), ACLNN_SUCCESS);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(MegaMhcOpApi, RejectCrossActivationAndMismatchedRmsWeightTypes)
+{
+    for (auto type : {ACL_FLOAT16, ACL_BF16}) {
+        Case c;
+        c.type = type;
+        c.weightType = type == ACL_FLOAT16 ? ACL_BF16 : ACL_FLOAT16;
+        EXPECT_EQ(Workspace(c), ACLNN_ERR_PARAM_INVALID);
+        c.weightType = ACL_INT16;
+        EXPECT_EQ(Workspace(c), ACLNN_ERR_PARAM_INVALID);
+        for (auto weightType : {type, ACL_FLOAT}) {
+            c.weightType = weightType;
+            c.mid = true;
+            c.mismatchedRms0 = true;
+            EXPECT_EQ(Workspace(c), ACLNN_ERR_PARAM_INVALID);
+            c.mismatchedRms0 = false;
+            c.mismatchedMid = true;
+            EXPECT_EQ(Workspace(c), ACLNN_ERR_PARAM_INVALID);
+            c.mismatchedMid = false;
+        }
+    }
+}
 
 TEST(MegaMhcOpApi, NoMidAndWithMidBothTypesAndModes)
 {

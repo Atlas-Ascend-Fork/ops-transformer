@@ -28,6 +28,10 @@ constexpr uint32_t kPairedRows = 2U;
 
 using namespace AscendC;
 
+// All supplied RMS weights share one dtype: DTYPE_X or float.
+// UB planning retains FP32-sized weight buffers for either dtype.
+using RmsWeightType = DTYPE_RMS_NORM_1_WEIGHT;
+
 constexpr uint32_t kRegFloatLanes = 64;
 constexpr uint32_t kRegCastVectorLanes = 64;
 
@@ -41,6 +45,19 @@ constexpr Reg::CastTrait kCastInputToFloat = {Reg::RegLayout::ZERO, Reg::SatMode
                                               RoundMode::UNKNOWN};
 constexpr Reg::CastTrait kCastFloatToInput = {Reg::RegLayout::ZERO, Reg::SatMode::NO_SAT, Reg::MaskMergeMode::ZEROING,
                                               RoundMode::CAST_RINT};
+
+/** Load the registered RMS weight dtype and widen B16 weights before FP32 arithmetic. */
+template <typename G>
+__simd_callee__ inline void LoadRmsWeight(Reg::RegTensor<float>& value, __ubuf__ G* weight, Reg::MaskReg& mask)
+{
+    if constexpr (IsSameType<G, float>::value) {
+        Reg::LoadAlign<float>(value, weight);
+    } else {
+        Reg::RegTensor<G> raw;
+        Reg::LoadAlign<G, Reg::LoadDist::DIST_UNPACK_B16>(raw, weight);
+        Reg::Cast<float, G, kCastInputToFloat>(value, raw, mask);
+    }
+}
 
 /** Compute sumOut=sum_i FP32(x[i])^2.
  * Full 128-element pairs use two independent FP32 chains; the tail uses the first chain. */
@@ -279,10 +296,10 @@ __aicore__ inline void FinalizeInverseRms(__ubuf__ float* sumSquares, uint32_t r
 
 namespace RmsNormDetail {
 
-/** Apply y[i]=Cast<T>(FP32(x[i])*invRms*gamma[i]).
+/** Apply y[i]=Cast<T>(FP32(x[i])*invRms*FP32(gamma[i])).
  * FROM_SQUARES computes invRms from sumSquares; otherwise it consumes the precomputed statistic. */
 template <typename T, bool FROM_SQUARES>
-__aicore__ inline void ApplyRow(__ubuf__ T* inputRow, __ubuf__ float* gammaRow, uint32_t rowLength,
+__aicore__ inline void ApplyRow(__ubuf__ T* inputRow, __ubuf__ RmsWeightType* gammaRow, uint32_t rowLength,
                                 __ubuf__ float* invRms, __ubuf__ T* outputRow, float epsilon, uint32_t rowCount = 1U)
 {
     const float meanScale = 1.0f / static_cast<float>(rowLength);
@@ -312,7 +329,7 @@ __aicore__ inline void ApplyRow(__ubuf__ T* inputRow, __ubuf__ float* gammaRow, 
                 const uint32_t offset = repeat * Compute::kRegCastVectorLanes;
                 Reg::LoadAlign<T, Reg::LoadDist::DIST_UNPACK_B16>(input, inputRow + row * rowLength + offset);
                 Reg::Cast<float, T, kCastInputToFloat>(value, input, mask);
-                Reg::LoadAlign<float>(gamma, gammaRow + offset);
+                LoadRmsWeight(gamma, gammaRow + offset, mask);
                 Reg::Mul(scaled, value, inverse, mask);
                 Reg::Mul(scaled, scaled, gamma, mask);
                 Reg::Cast<T, float, kCastFloatToInput>(output, scaled, mask);
@@ -323,7 +340,7 @@ __aicore__ inline void ApplyRow(__ubuf__ T* inputRow, __ubuf__ float* gammaRow, 
                 const uint32_t offset = fullRepeats * Compute::kRegCastVectorLanes;
                 Reg::LoadAlign<T, Reg::LoadDist::DIST_UNPACK_B16>(input, inputRow + row * rowLength + offset);
                 Reg::Cast<float, T, kCastInputToFloat>(value, input, mask);
-                Reg::LoadAlign<float>(gamma, gammaRow + offset);
+                LoadRmsWeight(gamma, gammaRow + offset, mask);
                 Reg::Mul(scaled, value, inverse, mask);
                 Reg::Mul(scaled, scaled, gamma, mask);
                 Reg::Cast<T, float, kCastFloatToInput>(output, scaled, mask);
@@ -337,26 +354,26 @@ __aicore__ inline void ApplyRow(__ubuf__ T* inputRow, __ubuf__ float* gammaRow, 
 
 /** Normalize independent contiguous rows in one VF, preserving each row's inverse and rounding. */
 template <typename T>
-__aicore__ inline void ComputeRmsNormRowsFromSquares(__ubuf__ T* input, __ubuf__ float* weight, uint32_t length,
+__aicore__ inline void ComputeRmsNormRowsFromSquares(__ubuf__ T* input, __ubuf__ RmsWeightType* weight, uint32_t length,
                                                      uint32_t rows, float epsilon, __ubuf__ float* sumSquares)
 {
     RmsNormDetail::ApplyRow<T, true>(input, weight, length, sumSquares, input, epsilon, rows);
 }
 
-/** Normalize using the full-row square sum: y[i]=Cast<T>(FP32(x[i])*rsqrt(sum/length+eps)*weight[i]).
+/** Normalize using the full-row square sum: y[i]=Cast<T>(FP32(x[i])*rsqrt(sum/length+eps)*FP32(weight[i])).
  * The caller supplies squares of the rounded stage input. RMS0/Mid/RMS1 share the same arithmetic. */
 template <typename T>
-__aicore__ inline void ComputeRmsNormFromSquares(__ubuf__ T* input, __ubuf__ float* weight, uint32_t length,
+__aicore__ inline void ComputeRmsNormFromSquares(__ubuf__ T* input, __ubuf__ RmsWeightType* weight, uint32_t length,
                                                  float epsilon, __ubuf__ float* sumSquares, __ubuf__ T* output)
 {
     RmsNormDetail::ApplyRow<T, true>(input, weight, length, sumSquares, output, epsilon);
 }
 
-/** Apply a full-row inverse RMS to the current tile: y[i]=Cast<T>(FP32(x[i])*inverse*weight[i]).
+/** Apply a full-row inverse RMS to the current tile: y[i]=Cast<T>(FP32(x[i])*inverse*FP32(weight[i])).
  * Tile length controls this apply pass only; inverse must use the complete normalization axis. */
 template <typename T>
-__aicore__ inline void ApplyRmsNorm(__ubuf__ T* input, __ubuf__ float* weight, uint32_t length, __ubuf__ float* inverse,
-                                    __ubuf__ T* output)
+__aicore__ inline void ApplyRmsNorm(__ubuf__ T* input, __ubuf__ RmsWeightType* weight, uint32_t length,
+                                    __ubuf__ float* inverse, __ubuf__ T* output)
 {
     RmsNormDetail::ApplyRow<T, false>(input, weight, length, inverse, output, 0.0f);
 }

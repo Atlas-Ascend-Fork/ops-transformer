@@ -256,7 +256,8 @@ template <typename T>
 __aicore__ inline void FinalizeQuantEpilogueBatches(Kernel::Tensors<T>& tensors, const MegaMhcTilingData& tiling,
                                                     uint64_t start, uint32_t rows, const LocalTensor<T>& x2,
                                                     const LocalTensor<T>& hIn, const LocalTensor<T>& hInPrime,
-                                                    const LocalTensor<float>& gamma, const LocalTensor<float>& partial,
+                                                    const LocalTensor<Compute::RmsWeightType>& gamma,
+                                                    const LocalTensor<float>& partial,
                                                     const LocalTensor<float>& coefficients,
                                                     const LocalTensor<float>& statsBuffer, EpilogueOutputSlots& outputs)
 {
@@ -286,9 +287,10 @@ __aicore__ inline void FinalizeQuantEpilogueBatches(Kernel::Tensors<T>& tensors,
             reinterpret_cast<__ubuf__ T*>(input.GetPhyAddr()), tiling.d, 0U, tiling.d,
             reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()), stats, count);
         SetFlag<HardEvent::V_MTE2>(event);
-        Compute::ComputeRmsNormRowsFromSquares<T>(reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()),
-                                                  reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()), tiling.d,
-                                                  count, tiling.normEps, stats);
+        Compute::ComputeRmsNormRowsFromSquares<T>(
+            reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()),
+            reinterpret_cast<__ubuf__ Compute::RmsWeightType*>(gamma.GetPhyAddr()), tiling.d, count, tiling.normEps,
+            stats);
         WaitFlag<HardEvent::MTE3_V>(outputs.Event());
         Kernel::WriteSeparateQuantOutput(tensors, tiling, start + done, output, quant, count * tiling.d, outputSlot);
         outputs.Publish();
@@ -317,7 +319,7 @@ __aicore__ inline void PrefetchEpilogueRow(Kernel::Tensors<T>& tensors, const Me
 template <typename T>
 __aicore__ inline void FinalizeMhcRows(Kernel::Tensors<T>& tensors, const MegaMhcTilingData& tiling, uint64_t start,
                                        uint32_t rows, const LocalTensor<T>& x2, const LocalTensor<T>& hIn,
-                                       const LocalTensor<T>& hInPrime, const LocalTensor<float>& gamma,
+                                       const LocalTensor<T>& hInPrime, const LocalTensor<Compute::RmsWeightType>& gamma,
                                        const LocalTensor<float>& partial, const LocalTensor<float>& coefficients,
                                        const LocalTensor<float>& statsBuffer, EpilogueOutputSlots& outputs)
 {
@@ -359,9 +361,10 @@ __aicore__ inline void FinalizeMhcRows(Kernel::Tensors<T>& tensors, const MegaMh
         if (!doubleInput && row + 1U < rows) {
             PrefetchEpilogueRow(tensors, tiling, start + row + 1U, x2, event);
         }
-        Compute::ComputeRmsNormFromSquares<T>(
-            reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()), reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()),
-            tiling.d, tiling.normEps, stats, reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()));
+        Compute::ComputeRmsNormFromSquares<T>(reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()),
+                                              reinterpret_cast<__ubuf__ Compute::RmsWeightType*>(gamma.GetPhyAddr()),
+                                              tiling.d, tiling.normEps, stats,
+                                              reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()));
         DataCopyExtParams params{1, static_cast<uint32_t>(tiling.d * sizeof(T)), 0, 0, 0};
         if (separateQuant) {
             WaitFlag<HardEvent::MTE3_V>(outputEvent);
@@ -429,7 +432,7 @@ __aicore__ inline void RunEpilogue(Kernel::Tensors<T>& tensors, const MegaMhcTil
         LocalTensor<T> x2 = x2Buffer.Get<T>();
         LocalTensor<T> hIn = hInBuffer.Get<T>();
         LocalTensor<T> hInPrime = hInPrimeBuffer.Get<T>();
-        LocalTensor<float> gamma1 = gamma1Buffer.Get<float>();
+        LocalTensor<Compute::RmsWeightType> gamma1 = gamma1Buffer.Get<Compute::RmsWeightType>();
         LocalTensor<float> partial = partialBuffer.Get<float>();
         LocalTensor<float> rmsPartials = rmsPartialBuffer.Get<float>();
         LocalTensor<float> coefficients = coefficientBuffer.Get<float>();
@@ -443,7 +446,7 @@ __aicore__ inline void RunEpilogue(Kernel::Tensors<T>& tensors, const MegaMhcTil
             SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
             WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
         } else {
-            Kernel::CopyGlobalToUb<float>(gamma1, tensors.gamma1, 0, tiling.d);
+            Kernel::CopyGlobalToUb<Compute::RmsWeightType>(gamma1, tensors.gamma1, 0, tiling.d);
             Kernel::CopyGlobalToUb<float>(alpha, tensors.alpha, 0, kAlphaElements);
             Kernel::CopyGlobalToUb<float>(bias, tensors.bias, 0, kProjectionColumns);
         }
@@ -506,7 +509,7 @@ public:
         x2 = x2Buffer.Get<T>();
         hIn = hInBuffer.Get<T>();
         hInPrime = hInPrimeBuffer.Get<T>();
-        gamma1 = gamma1Buffer.Get<float>();
+        gamma1 = gamma1Buffer.Get<Compute::RmsWeightType>();
         partial = partialBuffer.Get<float>();
         rmsPartials = rmsPartialBuffer.Get<float>();
         coefficients = coefficientBuffer.Get<float>();
@@ -572,9 +575,10 @@ public:
         if (done_ + 1U < count_) {
             PrefetchEpilogueRow(tensors, *plan_, first_ + done_ + 1U, x2, EVENT_ID1);
         }
-        Compute::ComputeRmsNormFromSquares<T>(
-            reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()), reinterpret_cast<__ubuf__ float*>(gamma1.GetPhyAddr()),
-            plan_->d, plan_->normEps, statsPtr, reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()));
+        Compute::ComputeRmsNormFromSquares<T>(reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()),
+                                              reinterpret_cast<__ubuf__ Compute::RmsWeightType*>(gamma1.GetPhyAddr()),
+                                              plan_->d, plan_->normEps, statsPtr,
+                                              reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()));
         DataCopyExtParams copy{1U, static_cast<uint32_t>(plan_->d * sizeof(T)), 0U, 0U, 0U};
         if (separateQuant) {
             WaitFlag<HardEvent::MTE3_V>(outputEvent);
@@ -617,7 +621,8 @@ private:
     TBuf<TPosition::VECCALC> x2Buffer, hInBuffer, hInPrimeBuffer, gamma1Buffer, partialBuffer;
     TBuf<TPosition::VECCALC> rmsPartialBuffer, coefficientBuffer, alphaBuffer, biasBuffer, statsBuffer;
     LocalTensor<T> x2, hIn, hInPrime;
-    LocalTensor<float> gamma1, partial, rmsPartials, coefficients, alpha, bias, stats;
+    LocalTensor<Compute::RmsWeightType> gamma1;
+    LocalTensor<float> partial, rmsPartials, coefficients, alpha, bias, stats;
 };
 
 /** Generate ordered current coefficients, select the internal/external pre plane, then stream hIn through RMS1.
@@ -681,8 +686,8 @@ __aicore__ inline void RunTiledEpilogue(Kernel::Tensors<T>& tensors, const MegaM
                     auto normalized = buffer.Input(tile);
                     auto gamma = buffer.Gamma(tile);
                     Compute::ApplyRmsNorm<T>(reinterpret_cast<__ubuf__ T*>(normalized.GetPhyAddr()),
-                                             reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()), buffer.Count(tile),
-                                             stats + kEpilogueRmsInverseIndex,
+                                             reinterpret_cast<__ubuf__ Compute::RmsWeightType*>(gamma.GetPhyAddr()),
+                                             buffer.Count(tile), stats + kEpilogueRmsInverseIndex,
                                              reinterpret_cast<__ubuf__ T*>(normalized.GetPhyAddr()));
                     Kernel::WriteFinalOutput(tensors, tiling, row, tile * tiling.dTile, normalized, buffer.Count(tile),
                                              true, tile & QuantOutput::kOutputSlotMask);
@@ -775,7 +780,8 @@ template <typename T>
 __aicore__ inline void FinalizeBsHfEpilogueBatches(Kernel::Tensors<T>& tensors, const MegaMhcTilingData& t,
                                                    uint64_t start, uint32_t rows, uint32_t batch,
                                                    const LocalTensor<T>& input, const LocalTensor<T>& hIn,
-                                                   const LocalTensor<T>& hInPrime, const LocalTensor<float>& gamma,
+                                                   const LocalTensor<T>& hInPrime,
+                                                   const LocalTensor<Compute::RmsWeightType>& gamma,
                                                    const LocalTensor<float>& coefficients,
                                                    const LocalTensor<float>& statsBuffer, EpilogueOutputSlots& outputs)
 {
@@ -808,9 +814,10 @@ __aicore__ inline void FinalizeBsHfEpilogueBatches(Kernel::Tensors<T>& tensors, 
                 reinterpret_cast<__ubuf__ float*>(coefficients.GetPhyAddr()) + row * Kernel::kHeadCount,
                 reinterpret_cast<__ubuf__ T*>(input[(inputSlot * batch + batchRow) * t.k].GetPhyAddr()), t.d, 0U, t.d,
                 reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()), stats);
-            Compute::ComputeRmsNormFromSquares<T>(reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()),
-                                                  reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()), t.d, t.normEps,
-                                                  stats, reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()));
+            Compute::ComputeRmsNormFromSquares<T>(
+                reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()),
+                reinterpret_cast<__ubuf__ Compute::RmsWeightType*>(gamma.GetPhyAddr()), t.d, t.normEps, stats,
+                reinterpret_cast<__ubuf__ T*>(output.GetPhyAddr()));
             DataCopyExtParams copy{1U, static_cast<uint32_t>(t.d * sizeof(T)), 0U, 0U, 0U};
             if (separateQuant) {
                 WaitFlag<HardEvent::MTE3_V>(outputEvent);
@@ -871,7 +878,7 @@ __aicore__ inline void RunBsOwnedEpilogue(Kernel::Tensors<T>& tensors, const Meg
         LocalTensor<T> x2 = x2Buffer.Get<T>();
         LocalTensor<T> hIn = hInBuffer.Get<T>();
         LocalTensor<T> hInPrime = hInPrimeBuffer.Get<T>();
-        LocalTensor<float> gamma1 = gamma1Buffer.Get<float>();
+        LocalTensor<Compute::RmsWeightType> gamma1 = gamma1Buffer.Get<Compute::RmsWeightType>();
         LocalTensor<float> partial = partialBuffer.Get<float>();
         LocalTensor<float> rmsPartials = rmsPartialBuffer.Get<float>();
         LocalTensor<float> coefficients = coefficientBuffer.Get<float>();
@@ -882,13 +889,13 @@ __aicore__ inline void RunBsOwnedEpilogue(Kernel::Tensors<T>& tensors, const Meg
             // Immutable parameters occupy independent fresh buffers; load them under one handoff.
             SetFlag<HardEvent::V_MTE2>(EVENT_ID0);
             WaitFlag<HardEvent::V_MTE2>(EVENT_ID0);
-            Kernel::EnqueueGlobalToUb<float>(gamma1, tensors.gamma1, 0, tiling.d);
+            Kernel::EnqueueGlobalToUb<Compute::RmsWeightType>(gamma1, tensors.gamma1, 0, tiling.d);
             Kernel::EnqueueGlobalToUb<float>(alpha, tensors.alpha, 0, kAlphaElements);
             Kernel::EnqueueGlobalToUb<float>(bias, tensors.bias, 0, kProjectionColumns);
             SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
             WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
         } else {
-            Kernel::CopyGlobalToUb<float>(gamma1, tensors.gamma1, 0, tiling.d);
+            Kernel::CopyGlobalToUb<Compute::RmsWeightType>(gamma1, tensors.gamma1, 0, tiling.d);
             Kernel::CopyGlobalToUb<float>(alpha, tensors.alpha, 0, kAlphaElements);
             Kernel::CopyGlobalToUb<float>(bias, tensors.bias, 0, kProjectionColumns);
         }

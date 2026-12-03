@@ -132,25 +132,17 @@ inline uint64_t CalcProducerUbSize(uint32_t d, bool hasMid, bool wavePipeline = 
 {
     const uint64_t k = static_cast<uint64_t>(kHeadCount) * d;
     const uint32_t liveResidualSlots = !hasMid && !wavePipeline ? kTripleBufferSlots : residualSlots;
+    const uint64_t gammaTile = gammaElements == 0U ? k : gammaElements;
+    const uint32_t gammaSlots = gammaTile < k ? kDoubleBufferSlots : 1U;
     return CalcUbAllocSize(static_cast<uint64_t>(kDoubleBufferSlots) * kInputElementBytes * d) +
            CalcUbAllocSize(static_cast<uint64_t>(kInputElementBytes) * liveResidualSlots * k) +
            CalcUbAllocSize(static_cast<uint64_t>(kMemoryFp32Bytes) * d) +
            CalcUbAllocSize(kCoefficientTileElements * kMemoryFp32Bytes) + CalcUbAllocSize(kDmaScratchBytes) +
-           (hasMid ?
-                CalcUbAllocSize(static_cast<uint64_t>(kMemoryFp32Bytes) * (gammaElements == 0U ? k : gammaElements)) :
-                0U);
-}
-
-/** Retain the existing Mid producer residual/gamma capacity tradeoff. */
-inline bool CanUseSingleResidualForMid(uint32_t d, uint64_t availableUb)
-{
-    const uint32_t k = kHeadCount * d;
-    return CalcProducerUbSize(d, true, false, k) > availableUb &&
-           CalcProducerUbSize(d, true, false, k, 1U) <= availableUb;
+           (hasMid ? CalcUbAllocSize(static_cast<uint64_t>(kMemoryFp32Bytes) * gammaSlots * gammaTile) : 0U);
 }
 
 /** BS Mid producer: double inputs, one/two aliased residual slots and in-place RMS0 allow complete gamma2 caching. */
-inline uint64_t CalcCachedGammaProducerUbSize(uint32_t d, uint32_t residualSlots = 1U)
+inline uint64_t CalcCachedGammaProducerUbSize(uint32_t d, uint32_t residualSlots = kDoubleBufferSlots)
 {
     const uint64_t k = static_cast<uint64_t>(kHeadCount) * d;
     return CalcUbAllocSize(static_cast<uint64_t>(kDoubleBufferSlots) * kInputElementBytes * d) +
@@ -190,7 +182,9 @@ inline ProjectionUbTilingInfo CalcProjectionUbTiling(uint32_t l1K, uint32_t rows
     return {stride, slots, CalcProjectionUbSize(l1K, rows, slots, stride)};
 }
 
-/** Choose the fewest gamma loads whose aligned, equal-sized chunks fit: G=align64(ceil(4D/count)). */
+/** Cache complete gamma when it fits; otherwise fit two aligned chunks so MTE2 can prefetch during Mid VF.
+ * G=align64(ceil(4D/count)); both chunks count against the same simultaneous producer UB peak.
+ */
 inline uint32_t CalcMidGammaTile(uint32_t d, uint64_t availableUb)
 {
     const uint32_t k = kHeadCount * d;

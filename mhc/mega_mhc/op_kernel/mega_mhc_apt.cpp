@@ -14,6 +14,8 @@
 #include "arch35/mega_mhc_tiling_key.h"
 #include "arch35/schedule_mk.h"
 #include "arch35/schedule_bs.h"
+#include "arch35/producer_resident_external_mix/mega_mhc_resident_schedule_mk.h"
+#include "arch35/producer_resident_external_mix/mega_mhc_resident_schedule_bs.h"
 
 using namespace AscendC;
 using namespace MegaMhc;
@@ -23,6 +25,8 @@ using namespace MegaMhc;
  * NoMid: optional RMS0 -> complete Post rows -> overlapped m-k projection when wave tiling is selected.
  * WithMid: optional RMS0 -> complete Post/Mid -> barrier -> m-k projection -> barrier.
  * SKIP_RMS0 bypasses RMS0 in both families and passes x directly to Post.
+ * Eligible external-mix rows finish HIn/RMS1 in Producer while x2 remains in UB;
+ * projection and Epilogue still generate and return the current Pre/Post/Res coefficients.
  * MK supports arbitrary M/K grids, including one M lane; BS partitions tokens with full K.
  * All variants reuse the same ordered Pre/RMS1 compute routines.
  */
@@ -46,14 +50,14 @@ __global__ __aicore__ void mega_mhc(GM_ADDR x, GM_ADDR residual, GM_ADDR postMix
     tensors.phi.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(fn));
     tensors.alpha.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(mixScales));
     tensors.bias.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(mixBases));
-    tensors.gamma1.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(rmsNorm1Weight));
+    tensors.gamma1.SetGlobalBuffer(reinterpret_cast<__gm__ Compute::RmsWeightType*>(rmsNorm1Weight));
     tensors.hasShiftedPrevMix = shiftedPrevMix != nullptr;
     if (tensors.hasShiftedPrevMix) {
         tensors.shiftedPrevMix.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(shiftedPrevMix));
         tensors.hPreNew.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(newPrevMix));
     }
     if constexpr (!SKIP_RMS0) {
-        tensors.gamma0.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(rmsNorm0Weight));
+        tensors.gamma0.SetGlobalBuffer(reinterpret_cast<__gm__ Compute::RmsWeightType*>(rmsNorm0Weight));
     }
     tensors.hInPrime.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(y));
     if (tilingData.outputMode == MegaMhc::Kernel::kOutputModeMxFp8) {
@@ -70,7 +74,19 @@ __global__ __aicore__ void mega_mhc(GM_ADDR x, GM_ADDR residual, GM_ADDR postMix
     tensors.partialRms.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWorkspace + tilingData.partialRmsOffset));
     tensors.stage.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWorkspace + tilingData.stageOffset));
     if constexpr (WITH_MID) {
-        tensors.gamma2.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(rmsNormMidWeight));
+        tensors.gamma2.SetGlobalBuffer(reinterpret_cast<__gm__ Compute::RmsWeightType*>(rmsNormMidWeight));
+    }
+
+    if constexpr (!WITH_MID && SKIP_RMS0) {
+        if (tensors.hasShiftedPrevMix && tilingData.d == 5120U && tilingData.k == 4U * tilingData.d &&
+            tilingData.rowTileMode == 0U) {
+            if constexpr (TILING_MODE == MEGA_MHC_SPLIT_M_K) {
+                Schedule::ProducerResidentExternalMix::RunMkSchedule<T, false, USE_HF32, false>(tensors, tilingData);
+            } else if constexpr (TILING_MODE == MEGA_MHC_SPLIT_BS) {
+                Schedule::ProducerResidentExternalMix::RunBsSchedule<T, false, USE_HF32, false>(tensors, tilingData);
+            }
+            return;
+        }
     }
 
     if constexpr (TILING_MODE == MEGA_MHC_SPLIT_M_K) {

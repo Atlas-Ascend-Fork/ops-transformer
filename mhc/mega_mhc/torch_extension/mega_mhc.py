@@ -82,6 +82,21 @@ class MegaMhcOpBuilder(OpBuilder):
                 lambda: "output_mode=2 is reserved in this version",
             )
             torch._check(x.dim() in (2, 3), lambda: "x must be [T,D] or [B,S,D]")
+            torch._check(
+                x.dtype in (torch.float16, torch.bfloat16)
+                and residual.dtype == x.dtype,
+                lambda: "x and residual must have the same float16 or bfloat16 dtype",
+            )
+            torch._check(
+                rms_norm_1_weight.dtype in (x.dtype, torch.float32),
+                lambda: "RMSNorm weights must have the same dtype as x, or float32",
+            )
+            for weight in (rms_norm_0_weight, rms_norm_mid_weight):
+                if weight is not None:
+                    torch._check(
+                        weight.dtype == rms_norm_1_weight.dtype,
+                        lambda: "all provided RMSNorm weights must have the same dtype",
+                    )
             leading = x.shape[:-1]
             return (
                 x.new_empty(residual.shape),
@@ -197,7 +212,7 @@ def mega_mhc(
     Optional[torch.Tensor],
     Optional[torch.Tensor],
 ]:
-    """Compute optional RMSNorm_0 -> Post -> optional Mid -> Pre -> RMSNorm_1.
+    """Fuse MhcPost/MhcPre with RMSNorm, optional Sinkhorn and optional MXFP8 quantization.
 
     Coefficients post_mix/new_post_mix retain a trailing singleton dimension.
     x2 is the rounded Post result after optional Mid. Projection RMS scaling
@@ -206,6 +221,11 @@ def mega_mhc(
     head-wise weighted sum of x2; None uses the current pre_mix.
     The Pre branch's sigmoid and hc_pre_eps apply only to the current pre_mix.
     RMSNorm_1 is still applied to the summed result.
+    x and residual must share the same float16 or bfloat16 dtype. For float16 x,
+    RMSNorm weights may be float16 or float32. For bfloat16 x, they may be
+    bfloat16 or float32.
+    rms_norm_1_weight and any supplied rms_norm_0_weight/rms_norm_mid_weight must
+    share one dtype. Weights are converted to float32 for normalization arithmetic.
     comb_res_mix must be provided in this version.
     rms_norm_0_weight=None skips RMSNorm_0 and sends x directly to Post.
     rms_norm_mid_weight=None skips Mid; the projection RMS scaling still runs.

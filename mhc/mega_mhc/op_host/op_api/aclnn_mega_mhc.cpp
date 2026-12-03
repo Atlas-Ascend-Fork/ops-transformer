@@ -33,6 +33,7 @@ constexpr size_t PRE_OUTPUT_INDEX = 3;
 constexpr size_t MID_INDEX = 10;
 constexpr size_t PRE_MIX_INDEX = 8;
 constexpr size_t RMS0_INDEX = 9;
+constexpr size_t RMS1_INDEX = 6;
 constexpr int64_t HEADS = 4;
 constexpr int64_t PROJECTION = 24;
 // OCP uses one scale per 32 values; the output stores two scales per pair.
@@ -186,12 +187,15 @@ aclnnStatus CheckContract(const Inputs& inputs, const Outputs& outputs, double n
                            "shifted_prev_mix",
                            "rms_norm_0_weight",
                            "rms_norm_mid_weight"};
+    const auto weightType = inputs[RMS1_INDEX]->GetDataType();
+    CHECK_RET(weightType == op::DataType::DT_FLOAT || weightType == dtype, ACLNN_ERR_PARAM_INVALID);
     for (size_t i = 0; i < INPUT_COUNT; ++i) {
         if ((i == PRE_MIX_INDEX || i == RMS0_INDEX || i == MID_INDEX) && inputs[i] == nullptr) {
             continue;
         }
-        CHECK_RET(CheckTensor(inputs[i], names[i], shapes[i], i < 2 ? dtype : op::DataType::DT_FLOAT),
-                  ACLNN_ERR_PARAM_INVALID);
+        const bool rmsWeight = i == RMS1_INDEX || i == RMS0_INDEX || i == MID_INDEX;
+        const auto expectedType = i < 2 ? dtype : (rmsWeight ? weightType : op::DataType::DT_FLOAT);
+        CHECK_RET(CheckTensor(inputs[i], names[i], shapes[i], expectedType), ACLNN_ERR_PARAM_INVALID);
     }
     const size_t outputSources[] = {1, 2, 7, 2, 0, 0, 0};
     const char* outputNames[] = {"new_residual", "new_post_mix", "new_comb_res_mix", "new_prev_mix", "y",

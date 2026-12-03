@@ -49,12 +49,12 @@ struct Tensors {
     GlobalTensor<float> phi;
     GlobalTensor<float> alpha;
     GlobalTensor<float> bias;
-    GlobalTensor<float> gamma1;
+    GlobalTensor<Compute::RmsWeightType> gamma1;
     GlobalTensor<float> shiftedPrevMix;
     GlobalTensor<float> hPreNew;
     bool hasShiftedPrevMix = false;
-    GlobalTensor<float> gamma0;
-    GlobalTensor<float> gamma2;
+    GlobalTensor<Compute::RmsWeightType> gamma0;
+    GlobalTensor<Compute::RmsWeightType> gamma2;
     GlobalTensor<T> hInPrime;
     GlobalTensor<T> rms1Input;
     GlobalTensor<uint8_t> yQuant;
@@ -274,15 +274,17 @@ public:
     }
 
     /** Select the tile weight slot. */
-    __aicore__ inline LocalTensor<float> Gamma(uint32_t tile)
+    __aicore__ inline LocalTensor<Compute::RmsWeightType> Gamma(uint32_t tile)
     {
-        return gammaBuffer_.template Get<float>()[(tile & QuantOutput::kOutputSlotMask) * plan_->dTile];
+        return gammaBuffer_
+            .template Get<Compute::RmsWeightType>()[(tile & QuantOutput::kOutputSlotMask) * plan_->dTile];
     }
 
     /** Enqueue a normalization tile: input=source[base+offset], optionally gamma=weight[weightBase+offset]. */
     template <bool WITH_WEIGHT>
-    __aicore__ inline void PrefetchNorm(const GlobalTensor<T>& source, uint64_t base, const GlobalTensor<float>& weight,
-                                        uint64_t weightBase, uint32_t tile)
+    __aicore__ inline void PrefetchNorm(const GlobalTensor<T>& source, uint64_t base,
+                                        const GlobalTensor<Compute::RmsWeightType>& weight, uint64_t weightBase,
+                                        uint32_t tile)
     {
         const event_t event = Event(tile);
         WaitFlag<HardEvent::V_MTE2>(event);
@@ -395,14 +397,14 @@ private:
 };
 
 /** Apply a completed row statistic to consecutive D tiles and preserve the Cast<T> boundary.
- * Formula: destination[i]=Cast<T>(FP32(source[i])*inverse*weight[i]). Source and destination may alias in GM.
+ * Formula: destination[i]=Cast<T>(FP32(source[i])*inverse*FP32(weight[i])). Source and destination may alias in GM.
  * Alternate tile loads, Vector work and stores overlap; MTE3->MTE2 protects slot reuse and GM rereads.
  */
 template <typename T>
 __aicore__ inline void ApplyTiledNormalization(TiledRowBuffers<T>& buffer, const MegaMhcTilingData& tiling,
                                                const GlobalTensor<T>& source, const GlobalTensor<T>& destination,
-                                               uint64_t base, const GlobalTensor<float>& weight, uint64_t weightBase,
-                                               __ubuf__ float* inverse)
+                                               uint64_t base, const GlobalTensor<Compute::RmsWeightType>& weight,
+                                               uint64_t weightBase, __ubuf__ float* inverse)
 {
     buffer.template PrefetchNorm<true>(source, base, weight, weightBase, 0U);
     for (uint32_t tile = 0U; tile < tiling.dTileCount; ++tile) {
@@ -413,8 +415,8 @@ __aicore__ inline void ApplyTiledNormalization(TiledRowBuffers<T>& buffer, const
         auto input = buffer.Input(tile);
         auto gamma = buffer.Gamma(tile);
         Compute::ApplyRmsNorm<T>(reinterpret_cast<__ubuf__ T*>(input.GetPhyAddr()),
-                                 reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()), buffer.Count(tile), inverse,
-                                 reinterpret_cast<__ubuf__ T*>(input.GetPhyAddr()));
+                                 reinterpret_cast<__ubuf__ Compute::RmsWeightType*>(gamma.GetPhyAddr()),
+                                 buffer.Count(tile), inverse, reinterpret_cast<__ubuf__ T*>(input.GetPhyAddr()));
         buffer.Store(destination, base + static_cast<uint64_t>(tile) * tiling.dTile, tile);
     }
 }

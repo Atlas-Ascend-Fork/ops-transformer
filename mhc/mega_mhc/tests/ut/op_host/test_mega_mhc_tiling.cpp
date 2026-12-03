@@ -42,18 +42,12 @@ static int CheckCubeTilingInvariants()
         CalcProjectionUbTiling(128U, 64U, kUbBudget, CalcProducerUbSize(6144U, false, true), true);
     REQUIRE(doubleWaveUb.rowStride == 65U && doubleWaveUb.stageSlots == 2U);
     REQUIRE(doubleWaveUb.bytes + CalcProducerUbSize(6144U, false, true) <= kUbBudget);
-    REQUIRE(!CanUseSingleResidualForMid(5120U, kUbBudget));
-    REQUIRE(!CanUseSingleResidualForMid(6144U, kUbBudget));
-    REQUIRE(CanUseSingleResidualForMid(7168U, kUbBudget));
-    REQUIRE(!CanUseSingleResidualForMid(7168U, 128U * 1024U));
     REQUIRE(CalcMidGammaTile(6144U, kUbBudget) == 24576U);
-    REQUIRE(CalcMidGammaTile(7168U, kUbBudget) == 14336U);
-    REQUIRE(CalcProducerUbSize(6144U, true, false, 4U * 6144U, 1U) == 197888U);
-    REQUIRE(CalcProducerUbSize(7168U, true, false, 4U * 7168U, 1U) == 230656U);
+    REQUIRE(CalcMidGammaTile(7168U, kUbBudget) == 9600U);
     for (uint32_t d : {5120U, 6144U, 7168U}) {
-        const bool singleResidual = CanUseSingleResidualForMid(d, kUbBudget);
-        const uint32_t gammaTile = singleResidual ? 4U * d : CalcMidGammaTile(d, kUbBudget);
-        REQUIRE(CalcProducerUbSize(d, true, false, gammaTile, singleResidual ? 1U : 2U) <= kUbBudget);
+        const uint32_t gammaTile = CalcMidGammaTile(d, kUbBudget);
+        REQUIRE(gammaTile != 0U);
+        REQUIRE(CalcProducerUbSize(d, true, false, gammaTile, 2U) <= kUbBudget);
     }
     // Wave costs may favor fewer handoffs only when the actual concurrent UB layout permits an epilogue.
     for (uint32_t d : {2560U, 5120U}) {
@@ -536,7 +530,8 @@ gert::TilingContextPara::TensorDescription MakeTensor(const std::vector<int64_t>
 }
 
 gert::TilingContextPara MakeContext(int64_t rows, int64_t d, bool mid, int64_t mode, ge::DataType type = ge::DT_FLOAT16,
-                                    int64_t outputMode = 0, int64_t sinkhornIters = 0, float sinkhornEps = 1.0e-6f)
+                                    int64_t outputMode = 0, int64_t sinkhornIters = 0, float sinkhornEps = 1.0e-6f,
+                                    ge::DataType weightType = ge::DT_FLOAT)
 {
     using Ops::Transformer::AnyValue;
     std::vector<gert::TilingContextPara::TensorDescription> inputs{
@@ -546,11 +541,11 @@ gert::TilingContextPara MakeContext(int64_t rows, int64_t d, bool mid, int64_t m
         MakeTensor({24, 4 * d}, ge::DT_FLOAT),
         MakeTensor({3}, ge::DT_FLOAT),
         MakeTensor({24}, ge::DT_FLOAT),
-        MakeTensor({d}, ge::DT_FLOAT),
+        MakeTensor({d}, weightType),
         MakeTensor({rows, 4, 4}, ge::DT_FLOAT),
         MakeTensor({}, ge::DT_FLOAT),
-        MakeTensor({d}, ge::DT_FLOAT),
-        MakeTensor(mid ? std::vector<int64_t>{4 * d} : std::vector<int64_t>{}, ge::DT_FLOAT)};
+        MakeTensor({d}, weightType),
+        MakeTensor(mid ? std::vector<int64_t>{4 * d} : std::vector<int64_t>{}, weightType)};
     std::vector<gert::TilingContextPara::TensorDescription> outputs{MakeTensor({rows, 4, d}, type),
                                                                     MakeTensor({rows, 4, 1}, ge::DT_FLOAT),
                                                                     MakeTensor({rows, 4, 4}, ge::DT_FLOAT),
@@ -583,6 +578,41 @@ gert::TilingContextPara MakeContext(int64_t rows, int64_t d, bool mid, int64_t m
     return {"MegaMhc", inputs, outputs, attrs, &compileInfo, "Ascend950", 32, 253952, 4096, soc};
 }
 } // namespace
+
+TEST(MegaMhcTiling, RmsWeightsMatchActivationOrUseFloat)
+{
+    for (const auto type : {ge::DT_FLOAT16, ge::DT_BF16}) {
+        for (const auto weightType : {type, ge::DT_FLOAT}) {
+            for (bool mid : {false, true}) {
+                for (int64_t mode : {0, 1}) {
+                    for (int64_t outputMode : {0, 1}) {
+                        auto context = MakeContext(1536, 256, mid, mode, type, outputMode, 20, 1.0e-6f, weightType);
+                        TilingInfo info;
+                        EXPECT_TRUE(ExecuteTiling(context, info));
+                        context.inputTensorDesc_[9] = MakeTensor({}, weightType);
+                        EXPECT_TRUE(ExecuteTiling(context, info));
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, RejectCrossActivationAndMismatchedRmsWeightTypes)
+{
+    for (const auto type : {ge::DT_FLOAT16, ge::DT_BF16}) {
+        const auto otherType = type == ge::DT_FLOAT16 ? ge::DT_BF16 : ge::DT_FLOAT16;
+        ExecuteTestCase(MakeContext(16, 256, true, 1, type, 0, 20, 1.0e-6f, otherType), ge::GRAPH_FAILED);
+        ExecuteTestCase(MakeContext(16, 256, true, 1, type, 0, 20, 1.0e-6f, ge::DT_INT16), ge::GRAPH_FAILED);
+        for (const auto weightType : {type, ge::DT_FLOAT}) {
+            for (size_t index : {9U, 10U}) {
+                auto context = MakeContext(16, 256, true, 1, type, 0, 20, 1.0e-6f, weightType);
+                context.inputTensorDesc_[index] = MakeTensor({index == 9U ? 256 : 1024}, otherType);
+                ExecuteTestCase(context, ge::GRAPH_FAILED);
+            }
+        }
+    }
+}
 
 TEST(MegaMhcTiling, SerializedDataWorkspaceAndDispatch)
 {
@@ -826,6 +856,18 @@ TEST(MegaMhcTiling, QuantModeKeepsNormalizedResultsOffGm)
             }
         }
     }
+}
+
+TEST(MegaMhcTiling, MidGammaPrefetchBudgetIncludesBothChunks)
+{
+    constexpr uint32_t d = 7168U;
+    constexpr uint32_t tile = 9600U;
+    const uint64_t bytes = CalcProducerUbSize(d, true, false, tile);
+    EXPECT_EQ(bytes, 250112U);
+    EXPECT_EQ(CalcMidGammaTile(d, bytes), tile);
+    EXPECT_LT(CalcMidGammaTile(d, bytes - 1U), tile);
+    EXPECT_LT(tile, 4U * d);
+    EXPECT_LE(bytes, 256U * 1024U);
 }
 
 TEST(MegaMhcTiling, QuantScratchTracksPhysicalScaleLoadsAndOptionalTail)

@@ -37,7 +37,7 @@
      \begin{aligned}
      x\_fp32_{b,s,d} &= \operatorname{FP32}(x_{b,s,d}), \\
      inv\_rms\_0_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{D}\sum_{i=0}^{D-1}x\_fp32_{b,s,i}^{2}+rms\_norm\_eps\right), \\
-     x\_1_{b,s,d} &= \operatorname{Cast}_{dtype(x)}\left(x\_fp32_{b,s,d}\cdot inv\_rms\_0_{b,s}\cdot rms\_norm\_0\_weight_d\right).
+     x\_1_{b,s,d} &= \operatorname{Cast}_{dtype(x)}\left(x\_fp32_{b,s,d}\cdot inv\_rms\_0_{b,s}\cdot \operatorname{FP32}(rms\_norm\_0\_weight_d)\right).
      \end{aligned}
      $$
 
@@ -61,7 +61,7 @@
      \begin{aligned}
      x\_2\_flat &= \operatorname{reshape}(\operatorname{FP32}(x\_2),[B,S,N\cdot D]), \\
      inv\_rms\_mid_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{N D}\sum_{k=0}^{ND-1}x\_2\_flat_{b,s,k}^{2}+rms\_norm\_eps\right), \\
-     x\_2_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(\operatorname{reshape}\left(x\_2\_flat\cdot inv\_rms\_mid\cdot rms\_norm\_mid\_weight,[B,S,N,D]\right)_{b,s,n,d}\right).
+     x\_2_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(\operatorname{reshape}\left(x\_2\_flat\cdot inv\_rms\_mid\cdot \operatorname{FP32}(rms\_norm\_mid\_weight),[B,S,N,D]\right)_{b,s,n,d}\right).
      \end{aligned}
      $$
 
@@ -316,7 +316,7 @@ aclnnStatus aclnnMegaMhc(
     <td>输入</td>
     <td>RmsNorm算子的rms_norm_1阶段的逐通道权重，对应公式中的rms_norm_1_weight。</td>
     <td>不支持空Tensor。</td>
-    <td>FLOAT32</td>
+    <td>与x相同或FLOAT32</td>
     <td>ND</td>
     <td>[D]</td>
     <td>√</td>
@@ -346,7 +346,7 @@ aclnnStatus aclnnMegaMhc(
     <td>可选输入</td>
     <td>RmsNorm算子的rms_norm_0阶段的逐通道权重，对应公式中的rms_norm_0_weight。</td>
     <td>nullptr时跳过rms_norm_0阶段，直接将x送入MhcPost；非空时不支持空Tensor。</td>
-    <td>FLOAT32</td>
+    <td>与rmsNorm1Weight相同</td>
     <td>ND</td>
     <td>[D]</td>
     <td>√</td>
@@ -356,7 +356,7 @@ aclnnStatus aclnnMegaMhc(
     <td>可选输入</td>
     <td>RmsNorm算子的rms_norm_mid阶段的逐通道权重，对应公式中的rms_norm_mid_weight。</td>
     <td>nullptr时跳过RmsNorm算子的rms_norm_mid阶段；非空时不支持空Tensor。</td>
-    <td>FLOAT32</td>
+    <td>与rmsNorm1Weight相同</td>
     <td>ND</td>
     <td>[K]</td>
     <td>√</td>
@@ -576,7 +576,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>ACLNN_ERR_PARAM_INVALID</td>
     <td>161002</td>
-    <td>数据类型、格式、shape或输出布局不符合参数规格；系数最后一维不为1；hcMult不为4；opImplMode不为0或1；numSinkhornIters不为0或20；sinkhornEps转换为FLOAT32后非有限或不大于0；参与计算的epsilon转换为FLOAT32后非有限或不大于0；hcPostScale转换为FLOAT32后非有限；预留参数rmsNormScale不为1.0；outputMode不为0或1（2为预留取值）；输出指针组合与outputMode不匹配；shiftedPrevMixOptional为空时newPrevMixOut非空。</td>
+    <td>数据类型、格式、shape或输出布局不符合参数规格；RMSNorm权重的数据类型既不与x相同也非FLOAT32，或非空RMSNorm权重的数据类型不一致；系数最后一维不为1；hcMult不为4；opImplMode不为0或1；numSinkhornIters不为0或20；sinkhornEps转换为FLOAT32后非有限或不大于0；参与计算的epsilon转换为FLOAT32后非有限或不大于0；hcPostScale转换为FLOAT32后非有限；预留参数rmsNormScale不为1.0；outputMode不为0或1（2为预留取值）；输出指针组合与outputMode不匹配；shiftedPrevMixOptional为空时newPrevMixOut非空。</td>
   </tr>
   </tbody>
   </table>
@@ -612,7 +612,16 @@ aclnnStatus aclnnMegaMhc(
 - 输入均位于同一设备，带前导维的Tensor采用相同BS或T布局，不支持广播。
 - T、B、S须为正整数，T或B*S不超过UINT32_MAX。
 - N=4，Q=24，K=4D。D的取值范围为[16,16384]，且为16的倍数。
+- `x`与`residual`的数据类型必须相同，仅支持FLOAT16和BFLOAT16。
+- `rmsNorm1Weight`与非空的`rmsNorm0WeightOptional`、`rmsNormMidWeightOptional`的数据类型必须一致，且必须与`x`相同或为FLOAT32；权重转为FLOAT32参与归一化计算。
 - outputMode仅支持0和1。模式0要求yOut非空，yQuantOut和yScaleOut为nullptr；模式1要求yOut为nullptr，yQuantOut和yScaleOut非空。模式2为预留取值。
+
+支持的组合如下，RMSNorm权重列表示所有非空RMSNorm权重的统一数据类型：
+
+| x | RMSNorm权重 |
+| --- | --- |
+| FLOAT16 | FLOAT16或FLOAT32 |
+| BFLOAT16 | BFLOAT16或FLOAT32 |
 
 ## 调用示例
 

@@ -18,13 +18,13 @@ namespace MegaMhc::Compute {
 using namespace AscendC;
 
 /** Fuse RMSNorm_0 apply and Post without materializing x1 in UB.
- * x1[d]=Cast<T>(FP32(hOut[d])*invRms*gamma0[d]); output[n,d]=Cast<T>(sum_j
+ * x1[d]=Cast<T>(FP32(hOut[d])*invRms*FP32(gamma0[d])); output[n,d]=Cast<T>(sum_j
  * hRes[j,n]*FP32(residual[j,d])+hPost[n]*FP32(x1[d])). Preserve the x1 Cast before Post. Accumulate residual heads
  * 0,1,2,3 first, then add hPost*x1. Residual and output may alias: load all four source heads before each store. The
  * caller ensures MTE2_V readiness. HAS_ROW_SQUARES consumes precomputed RMS0 squares; ACCUMULATE_SQUARES produces
  * rounded Post squares for Mid. WITH_RMS0=false uses hOut directly and never reads gamma0 or RMS0 statistics. */
 template <typename T, bool ACCUMULATE_SQUARES = false, bool HAS_ROW_SQUARES = false, bool WITH_RMS0 = true>
-__aicore__ inline void ComputeRmsNorm0PostRow(__ubuf__ T* hOut, __ubuf__ float* gamma0, float epsilon,
+__aicore__ inline void ComputeRmsNorm0PostRow(__ubuf__ T* hOut, __ubuf__ RmsWeightType* gamma0, float epsilon,
                                               __ubuf__ T* residual, __ubuf__ float* hPost, __ubuf__ float* hRes,
                                               __ubuf__ T* output, uint32_t d, __ubuf__ float* sumScratch,
                                               __ubuf__ float* sumSquares = nullptr)
@@ -114,7 +114,7 @@ __aicore__ inline void ComputeRmsNorm0PostRow(__ubuf__ T* hOut, __ubuf__ float* 
             Reg::LoadAlign<T, Reg::LoadDist::DIST_UNPACK_B16>(input, hOut + column);
             Reg::Cast<float, T, kCastInputToFloat>(value, input, mask);
             if constexpr (WITH_RMS0) {
-                Reg::LoadAlign<float>(gamma, gamma0 + column);
+                LoadRmsWeight(gamma, gamma0 + column, mask);
                 Reg::Mul(value, value, inverse, mask);
                 Reg::Mul(value, value, gamma, mask);
                 Reg::Cast<T, float, kCastFloatToInput>(input, value, mask);

@@ -28,7 +28,7 @@
      \begin{aligned}
      x\_fp32_{b,s,d} &= \operatorname{FP32}(x_{b,s,d}), \\
      inv\_rms\_0_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{D}\sum_{i=0}^{D-1}x\_fp32_{b,s,i}^{2}+rms\_norm\_eps\right), \\
-     x\_1_{b,s,d} &= \operatorname{Cast}_{dtype(x)}\left(x\_fp32_{b,s,d}\cdot inv\_rms\_0_{b,s}\cdot rms\_norm\_0\_weight_d\right).
+     x\_1_{b,s,d} &= \operatorname{Cast}_{dtype(x)}\left(x\_fp32_{b,s,d}\cdot inv\_rms\_0_{b,s}\cdot \operatorname{FP32}(rms\_norm\_0\_weight_d)\right).
      \end{aligned}
      $$
 
@@ -52,7 +52,7 @@
      \begin{aligned}
      x\_2\_flat &= \operatorname{reshape}(\operatorname{FP32}(x\_2),[B,S,N\cdot D]), \\
      inv\_rms\_mid_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{N D}\sum_{k=0}^{ND-1}x\_2\_flat_{b,s,k}^{2}+rms\_norm\_eps\right), \\
-     x\_2_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(\operatorname{reshape}\left(x\_2\_flat\cdot inv\_rms\_mid\cdot rms\_norm\_mid\_weight,[B,S,N,D]\right)_{b,s,n,d}\right).
+     x\_2_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(\operatorname{reshape}\left(x\_2\_flat\cdot inv\_rms\_mid\cdot \operatorname{FP32}(rms\_norm\_mid\_weight),[B,S,N,D]\right)_{b,s,n,d}\right).
      \end{aligned}
      $$
 
@@ -187,15 +187,15 @@
 | fn | 输入 | MhcPre算子的投影阶段权重，对应公式中的fn，分量顺序为Pre、Post、Res；shape为[Q,K]，Q=N*(N+2)、K=N*D。 | FLOAT32 | ND |
 | mix_scales | 输入 | MhcPre算子的系数生成阶段的三路缩放系数，依次对应公式中的mix_scales_0、mix_scales_1、mix_scales_2；shape为[3]。 | FLOAT32 | ND |
 | mix_bases | 输入 | MhcPre算子的系数生成阶段的三路偏置，对应公式中的mix_bases，按[N,N,N²]切分为bias_pre、bias_post、bias_res；shape为[Q]。 | FLOAT32 | ND |
-| rms_norm_1_weight | 输入 | RmsNorm算子的rms_norm_1阶段的逐通道权重，对应公式中的rms_norm_1_weight，shape为[D]。 | FLOAT32 | ND |
+| rms_norm_1_weight | 输入 | RmsNorm算子的rms_norm_1阶段的逐通道权重，对应公式中的rms_norm_1_weight，shape为[D]。 | 与x相同或FLOAT32 | ND |
 | comb_res_mix | 可选输入 | MhcPost算子的残差映射阶段的变换矩阵，对应公式中的comb_res_mix；默认值为空，本版必须非空。shape为[B,S,N,N]或[T,N,N]。 | FLOAT32 | ND |
 | shifted_prev_mix | 可选输入 | MhcPre加权合并阶段的外部混合系数，形状与`post_mix`相同；为空时使用本次计算的`pre_mix`，非空时使用传入值替代`pre_mix`，与`x_2`相乘并沿head维求和。后续`rms_norm_1`保持执行。 | FLOAT32 | ND |
-| rms_norm_0_weight | 可选输入 | RmsNorm算子的rms_norm_0阶段的逐通道权重，对应公式中的rms_norm_0_weight，shape为[D]；默认值为空，此时跳过rms_norm_0阶段，直接将x送入MhcPost。 | FLOAT32 | ND |
-| rms_norm_mid_weight | 可选输入 | 默认值为空，跳过RmsNorm算子的rms_norm_mid阶段；非空时为RmsNorm算子的rms_norm_mid阶段的逐通道权重，对应公式中的rms_norm_mid_weight，shape为[K]。 | FLOAT32 | ND |
+| rms_norm_0_weight | 可选输入 | RmsNorm算子的rms_norm_0阶段的逐通道权重，对应公式中的rms_norm_0_weight，shape为[D]；默认值为空，此时跳过rms_norm_0阶段，直接将x送入MhcPost。 | 与rms_norm_1_weight相同 | ND |
+| rms_norm_mid_weight | 可选输入 | 默认值为空，跳过RmsNorm算子的rms_norm_mid阶段；非空时为RmsNorm算子的rms_norm_mid阶段的逐通道权重，对应公式中的rms_norm_mid_weight，shape为[K]。 | 与rms_norm_1_weight相同 | ND |
 | new_residual | 输出 | 更新后的残差状态，对应公式中的new_residual；未执行rms_norm_mid阶段时为MhcPost算子的输出融合阶段的输出，执行时为RmsNorm算子的rms_norm_mid阶段的输出，shape为[B,S,N,D]或[T,N,D]。 | 与x相同 | ND |
 | new_post_mix | 输出 | MhcPre算子的Post分支系数生成阶段的新系数，对应公式中的new_post_mix；shape为[B,S,N,1]或[T,N,1]。 | FLOAT32 | ND |
 | new_comb_res_mix | 输出 | MhcPre算子的Res分支系数生成阶段的新系数，对应公式中的new_comb_res_mix；迭代次数为0时输出comb_logits，为20时输出执行20次Sinkhorn迭代后的归一化结果。shape为[B,S,N,N]或[T,N,N]。 | FLOAT32 | ND |
-| new_prev_mix | 可选输出 | `shifted_prev_mix`非空时必须输出本次计算的`pre_mix`，形状与`post_mix`相同；为空时不输出。本次系数与外部系数使用独立UB区域，并分别写出和参与加权合并。 | FLOAT32 | ND |
+| new_prev_mix | 可选输出 | `shifted_prev_mix`非空时必须输出本次计算的`pre_mix`，形状与`post_mix`相同；为空时不输出。该输出不回传外部传入的`shifted_prev_mix`。本次系数与外部系数使用独立UB区域，并分别写出和参与加权合并。 | FLOAT32 | ND |
 | y | 可选输出 | MhcPre算子的加权合并阶段与RmsNorm算子的rms_norm_1阶段计算后的原精度结果，对应公式中的y；shape为[B,S,D]或[T,D]。output_mode=0时必须输出，output_mode=1时不输出。 | 与x相同 | ND |
 | y_quant | 可选输出 | output_mode=1时必须输出MXFP8 E4M3FN量化结果，由公式中各组的P_i按原顺序组成，shape与x相同；output_mode=0时不输出。 | FLOAT8_E4M3FN | ND |
 | y_scale | 可选输出 | output_mode=1时必须输出各分组mxscale的E8M0编码，shape为[B,S,ceil(D/64),2]或[T,ceil(D/64),2]；output_mode=0时不输出。 | FLOAT8_E8M0 | ND |
@@ -213,8 +213,17 @@
 ## 约束说明
 
 - 当前N=4，Q=24，K=4D；D的取值范围为[16,16384]，且为16的倍数。
+- `x`与`residual`的数据类型必须相同，仅支持FLOAT16和BFLOAT16。
+- `rms_norm_1_weight`与非空的`rms_norm_0_weight`、`rms_norm_mid_weight`的数据类型必须一致，且必须与`x`相同或为FLOAT32；权重转为FLOAT32参与归一化计算。
 - 当前仅支持`output_mode=0/1`：模式0输出`y`，模式1输出`y_quant`和`y_scale`，不同时输出两种结果。模式2为预留取值。
 - 当前只提供前向计算，不提供反向梯度。
+
+支持的组合如下，RMSNorm权重列表示所有非空RMSNorm权重的统一数据类型：
+
+| x | RMSNorm权重 |
+| --- | --- |
+| FLOAT16 | FLOAT16或FLOAT32 |
+| BFLOAT16 | BFLOAT16或FLOAT32 |
 
 ## 调用说明
 

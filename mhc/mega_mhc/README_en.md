@@ -30,7 +30,7 @@ English | [简体中文](./README.md)
      \begin{aligned}
      x\_fp32_{b,s,d} &= \operatorname{FP32}(x_{b,s,d}), \\
      inv\_rms\_0_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{D}\sum_{i=0}^{D-1}x\_fp32_{b,s,i}^{2}+rms\_norm\_eps\right), \\
-     x\_1_{b,s,d} &= \operatorname{Cast}_{dtype(x)}\left(x\_fp32_{b,s,d}\cdot inv\_rms\_0_{b,s}\cdot rms\_norm\_0\_weight_d\right).
+     x\_1_{b,s,d} &= \operatorname{Cast}_{dtype(x)}\left(x\_fp32_{b,s,d}\cdot inv\_rms\_0_{b,s}\cdot \operatorname{FP32}(rms\_norm\_0\_weight_d)\right).
      \end{aligned}
      $$
 
@@ -54,7 +54,7 @@ English | [简体中文](./README.md)
      \begin{aligned}
      x\_2\_flat &= \operatorname{reshape}(\operatorname{FP32}(x\_2),[B,S,N\cdot D]), \\
      inv\_rms\_mid_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{N D}\sum_{k=0}^{ND-1}x\_2\_flat_{b,s,k}^{2}+rms\_norm\_eps\right), \\
-     x\_2_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(\operatorname{reshape}\left(x\_2\_flat\cdot inv\_rms\_mid\cdot rms\_norm\_mid\_weight,[B,S,N,D]\right)_{b,s,n,d}\right).
+     x\_2_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(\operatorname{reshape}\left(x\_2\_flat\cdot inv\_rms\_mid\cdot \operatorname{FP32}(rms\_norm\_mid\_weight),[B,S,N,D]\right)_{b,s,n,d}\right).
      \end{aligned}
      $$
 
@@ -189,15 +189,15 @@ English | [简体中文](./README.md)
 | fn | Input | Weight of the projection stage of the MhcPre operator, corresponding to fn in the formula. The component order is Pre, Post, and Res. The shape is [Q,K], where Q=N*(N+2) and K=N*D. | FLOAT32 | ND |
 | mix_scales | Input | Three-path scaling coefficients of the coefficient generation stage of the MhcPre operator, corresponding to mix_scales_0, mix_scales_1, and mix_scales_2 in the formula in sequence. The shape is [3]. | FLOAT32 | ND |
 | mix_bases | Input | Three-path biases of the coefficient generation stage of the MhcPre operator, corresponding to mix_bases in the formula, split into bias_pre, bias_post, and bias_res according to [N,N,N²]. The shape is [Q]. | FLOAT32 | ND |
-| rms_norm_1_weight | Input | Per-channel weight of the rms_norm_1 stage of the RmsNorm operator, corresponding to rms_norm_1_weight in the formula. The shape is [D]. | FLOAT32 | ND |
+| rms_norm_1_weight | Input | Per-channel weight of the rms_norm_1 stage of the RmsNorm operator, corresponding to rms_norm_1_weight in the formula. The shape is [D]. | Same as x or FLOAT32 | ND |
 | comb_res_mix | Optional input | Transformation matrix of the residual mapping stage of the MhcPost operator, corresponding to comb_res_mix in the formula. The default value is empty, which must not be empty in this version. The shape is [B,S,N,N] or [T,N,N]. | FLOAT32 | ND |
 | shifted_prev_mix | Optional input | External mixing coefficients for the weighted merge in MhcPre, with the same shape as `post_mix`. When empty, the current `pre_mix` is used. Otherwise, the supplied values replace `pre_mix`, multiply `x_2`, and are summed along the head dimension. The subsequent `rms_norm_1` stage still runs. | FLOAT32 | ND |
-| rms_norm_0_weight | Optional input | Per-channel weight of the rms_norm_0 stage of the RmsNorm operator, corresponding to rms_norm_0_weight in the formula. The shape is [D]. The default value is empty. In this case, the rms_norm_0 stage is skipped, and x is sent directly to MhcPost. | FLOAT32 | ND |
-| rms_norm_mid_weight | Optional input | The default value is empty, which skips the rms_norm_mid stage of the RmsNorm operator. When the value is not empty, it is the per-channel weight of the rms_norm_mid stage of the RmsNorm operator, corresponding to rms_norm_mid_weight in the formula. The shape is [K]. | FLOAT32 | ND |
+| rms_norm_0_weight | Optional input | Per-channel weight of the rms_norm_0 stage of the RmsNorm operator, corresponding to rms_norm_0_weight in the formula. The shape is [D]. The default value is empty. In this case, the rms_norm_0 stage is skipped, and x is sent directly to MhcPost. | Same as rms_norm_1_weight | ND |
+| rms_norm_mid_weight | Optional input | The default value is empty, which skips the rms_norm_mid stage of the RmsNorm operator. When the value is not empty, it is the per-channel weight of the rms_norm_mid stage of the RmsNorm operator, corresponding to rms_norm_mid_weight in the formula. The shape is [K]. | Same as rms_norm_1_weight | ND |
 | new_residual | Output | Updated residual state, corresponding to new_residual in the formula. When the rms_norm_mid stage is not performed, it is the output of the output fusion stage of the MhcPost operator. When the stage is performed, it is the output of the rms_norm_mid stage of the RmsNorm operator. The shape is [B,S,N,D] or [T,N,D]. | Same as x | ND |
 | new_post_mix | Output | New coefficient of the coefficient generation stage of the Post branch of the MhcPre operator, corresponding to new_post_mix in the formula. The shape is [B,S,N,1] or [T,N,1]. | FLOAT32 | ND |
 | new_comb_res_mix | Output | New coefficient of the coefficient generation stage of the Res branch of the MhcPre operator, corresponding to new_comb_res_mix in the formula. Returns comb_logits when no Sinkhorn iterations are performed, and normalized coefficients after 20 Sinkhorn iterations. The shape is [B,S,N,N] or [T,N,N]. | FLOAT32 | ND |
-| new_prev_mix | Optional output | Required when `shifted_prev_mix` is supplied; returns the current `pre_mix` with the same shape as `post_mix`. When the input is empty, this output is absent. The current and external coefficients occupy separate UB regions and are used for output and weighted merging, respectively. | FLOAT32 | ND |
+| new_prev_mix | Optional output | Required when `shifted_prev_mix` is supplied; returns the current `pre_mix` with the same shape as `post_mix`. When the input is empty, this output is absent. This output does not return the supplied `shifted_prev_mix`. The current and external coefficients occupy separate UB regions and are used for output and weighted merging, respectively. | FLOAT32 | ND |
 | y | Optional output | Original-precision result of the weighted merging stage of MhcPre followed by the rms_norm_1 stage of RmsNorm, corresponding to y in the formula. The shape is [B,S,D] or [T,D]. Required when output_mode=0 and absent when output_mode=1. | Same as x | ND |
 | y_quant | Optional output | MXFP8 E4M3FN quantized result formed by each group's P_i in the original order, with the same shape as x. Required when output_mode=1 and absent when output_mode=0. | FLOAT8_E4M3FN | ND |
 | y_scale | Optional output | E8M0 encodings of the per-group mxscale, with shape [B,S,ceil(D/64),2] or [T,ceil(D/64),2]. Required when output_mode=1 and absent when output_mode=0. | FLOAT8_E8M0 | ND |
@@ -215,8 +215,17 @@ English | [简体中文](./README.md)
 ## Constraints
 
 - Currently, N=4, Q=24, and K=4D. The value range of D is [16,16384], and D must be a multiple of 16.
+- `x` and `residual` must share the same FLOAT16 or BFLOAT16 dtype.
+- `rms_norm_1_weight` and any supplied `rms_norm_0_weight` and `rms_norm_mid_weight` must share one dtype, which must match `x` or be FLOAT32. Weight values are converted to FLOAT32 for normalization arithmetic.
 - Only `output_mode=0/1` is supported: mode 0 outputs `y`, and mode 1 outputs `y_quant` and `y_scale`. The two result formats are not returned together. Mode 2 is reserved.
 - Currently, only forward computation is provided, and backward gradients are not provided.
+
+Supported dtype combinations are listed below. The RMSNorm weights column gives the common dtype of all supplied RMSNorm weights:
+
+| x | RMSNorm weights |
+| --- | --- |
+| FLOAT16 | FLOAT16 or FLOAT32 |
+| BFLOAT16 | BFLOAT16 or FLOAT32 |
 
 ## Invocation Description
 

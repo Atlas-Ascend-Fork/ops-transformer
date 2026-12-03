@@ -14,6 +14,9 @@
 extern "C" {
 #endif
 /** Build the seven-output contract; newPrevMixOut is required exactly when shiftedPrevMixOptional is supplied.
+ * x and residual must share the same FLOAT16 or BFLOAT16 dtype.
+ * FLOAT16 x accepts FLOAT16 or FLOAT (FP32) RMS weights; BFLOAT16 x accepts BFLOAT16 or FLOAT RMS weights.
+ * Optional RMS0/Mid weights must match the required rmsNorm1Weight dtype whenever supplied.
  * outputMode=0 requires yOut; yQuantOut and yScaleOut must be null.
  * outputMode=1 requires yQuantOut and yScaleOut; yOut must be null. Mode 2 is reserved and unsupported.
  * numSinkhornIters is the iteration count: 0 returns logits without Sinkhorn iterations;
