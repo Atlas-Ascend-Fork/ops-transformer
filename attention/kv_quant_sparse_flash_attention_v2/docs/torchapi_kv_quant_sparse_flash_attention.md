@@ -106,7 +106,7 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
 | actual_seq_lengths_query | Tensor | 可选 | 表示不同Batch中query的有效token数。不传（None）时表示与query的Q_S长度相同。shape为`(B,)`，每个Batch的有效token数不超过query中的Q_S大小且不小于0。当`layout_query`为`TND`时，该入参必须传入，并以该入参元素的数量作为B值；该入参每个元素的值表示当前batch与之前所有batch的token数总和（前缀和），后一个元素的值必须大于等于前一个元素的值。 | int32 | ND | (B,) |
 | actual_seq_lengths_kv | Tensor | 可选 | 表示不同Batch中key和value的有效token数。不传（None）时表示与KV_S长度相同。shape为`(B,)`，每个Batch的有效token数不超过key/value中的KV_S大小且不小于0。当`layout_kv`为`TND`或`PA_BSND`时，该入参必须传入；`layout_kv`为`TND`时，该参数每个元素的值表示当前batch与之前所有batch的token数总和（前缀和），后一个元素的值必须大于等于前一个元素的值。 | int32 | ND | (B,) |
 | sinks | Tensor | 可选 | 表示attention结构中可学习的sinks信息，用于维持长文本推理时的稳定性。不支持非连续，shape为`(Q_N,)`。 | float32 | ND | (Q_N,) |
-| sparse_block_size | int64 | 可选 | 代表sparse阶段的block大小。sparse_block_size为1时，为Token-wise稀疏化场景；sparse_block_size大于1且小于等于128时，为Block-wise稀疏化场景，块内token共享相同的稀疏化决策。默认值为1。 | int64 | - | - |
+| sparse_block_size | int64 | 可选 | 代表sparse阶段的block大小。仅支持sparse_block_size为1的Token-wise稀疏化场景，默认值为1。 | int64 | - | - |
 | layout_query | string | 可选 | 用于标识输入query的数据排布格式，支持传入`BSND`和`TND`。默认值为`BSND`。 | string | - | - |
 | layout_kv | string | 可选 | 用于标识输入key的数据排布格式，支持传入`BSND`、`TND`和`PA_BSND`，`PA_BSND`在开启PageAttention时使用。默认值为`BSND`。 | string | - | - |
 | sparse_mode | int64 | 可选 | 表示sparse的模式。sparse_mode为0时，代表全部计算；sparse_mode为3时，代表rightDownCausal模式的mask，对应以右下顶点往左上为划分线的下三角场景。默认值为3。 | int64 | - | - |
@@ -148,6 +148,7 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
 
 <!-- npu="A3,910b" id8 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
+  - 参数`sparse_block_size`仅支持1。
   - query的Q_N支持1-128。
   - 参数key、value数据类型仅支持int8数据类型。
   - TQ4 INT4 模式（key\_quant\_mode=value\_quant\_mode=3）支持，key/value的KV_D为386，两个量化模式必须同时为3；TQ4槽位由512个int4值、64个BF16 RoPE值和1个FP16 scale组成。

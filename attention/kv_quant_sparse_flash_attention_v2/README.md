@@ -139,7 +139,7 @@
       <tr>
           <td>sparse_block_size</td>
           <td>可选属性</td>
-          <td>代表sparse阶段的block大小。sparse_block_size为1时，为Token-wise稀疏化场景；sparse_block_size大于1且小于等于128时，为Block-wise稀疏化场景，块内token共享相同的稀疏化决策。默认值为1。</td>
+          <td>代表sparse阶段的block大小。仅支持sparse_block_size为1的Token-wise稀疏化场景，默认值为1。</td>
           <td>INT64</td>
           <td>-</td>
       </tr>
@@ -254,7 +254,7 @@
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - query Q_N支持1-128。
   - 参数key、value数据类型仅支持int8数据类型。
-  - 参数sparse\_block\_size支持[1,16]，且要求是2的幂次方，在PageAttention场景下要求sparse\_block\_size整除block\_size。
+  - 参数sparse\_block\_size仅支持1。
   - 仅在layout_kv为PA_BSND时，key、value支持0轴非连续；其余轴必须连续。非PageAttention场景不支持非连续。
   - TQ4 INT4 模式（key\_quant\_mode=value\_quant\_mode=3）支持，key/value的KV_D为386，两个量化模式必须同时为3；TQ4槽位由512个int4值、64个BF16 RoPE值和1个FP16 scale组成。
   - 当rope\_head\_dim为0时，仅支持key\_quant\_mode=value\_quant\_mode=2、quant\_scale\_repo\_mode=1、tile\_size=128；query的Q_D为512，key/value的KV_D为528，每个槽位由512个INT8值和4个FLOAT32 scale组成。
