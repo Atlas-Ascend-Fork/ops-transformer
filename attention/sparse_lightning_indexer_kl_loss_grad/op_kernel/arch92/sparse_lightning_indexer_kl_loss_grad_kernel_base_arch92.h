@@ -598,10 +598,6 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
     constInfo.cmpRatio = baseInfo.cmpRatio;
     constInfo.sparseBlockSize = 1;
     constInfo.gatherKBaseSize = 128;
-    constInfo.syKBaseSize = 16384 / (constInfo.n2Size * constInfo.gSizeQueryIndex);
-    constInfo.pKBaseSize = 16384 / (constInfo.n2Size * constInfo.gSizeQueryIndex);
-    constInfo.syKBaseSize = Min(1024, constInfo.syKBaseSize);
-    constInfo.pKBaseSize = Min(1024, constInfo.pKBaseSize);
     constInfo.pKBaseSize = VEC_P_BASESIZE;
     constInfo.syKBaseSize = VEC_SY_BASESIZE;
     constInfo.pScaler = 1.0f / static_cast<float>(static_cast<int64_t>(constInfo.gSizeQuery));
