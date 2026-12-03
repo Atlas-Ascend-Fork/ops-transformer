@@ -741,7 +741,14 @@ ge::graphStatus SparseFlashAttentionGradBasicTiling::GetBaseShapeInfo()
     auto selected_block_count = indicesShape.GetDim(dimSize - 1);
 
     auto selected_block_size =
-        *context_->GetAttrs()->GetAttrPointer<int>(static_cast<size_t>(AttrIndex::SELECTED_BLOCK_SIZE));
+        *context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::SELECTED_BLOCK_SIZE));
+    if (selected_block_size != 1 && selected_block_size != 8 && selected_block_size != 16 &&
+        selected_block_size != 32 && selected_block_size != 64) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+            Ops::Base::GetOpInfo(context_).c_str(), "sparse_block_size", std::to_string(selected_block_size).c_str(),
+            "SparseFlashAttentionGrad only supports sparse_block_size in {1, 8, 16, 32, 64}.");
+        return ge::GRAPH_FAILED;
+    }
     auto sparse_mode = *context_->GetAttrs()->GetAttrPointer<int>(static_cast<size_t>(AttrIndex::SPARSE_MODE));
     if (sparse_mode == 0) {
         tmpData.attenEnable = false;

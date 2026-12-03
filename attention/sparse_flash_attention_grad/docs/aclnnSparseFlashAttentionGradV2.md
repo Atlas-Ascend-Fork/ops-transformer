@@ -245,9 +245,9 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         <tr>
             <td>sparseIndices</td>
             <td>输入</td>
-            <td>稀疏场景下选择的权重较高的注意力索引。</td>
+            <td>稀疏场景下选择的KV块索引，块起始token位置为索引值乘以sparseBlockSize。</td>
             <td>
-            不支持空Tensor。
+            不支持空Tensor。取值约束见“约束说明”。
             </td>
             <td>INT32</td>
             <td>ND</td>
@@ -663,6 +663,12 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
     - OSS Sink：传入sinksOptional时未提供dSinksOptional会返回ACLNN_ERR_PARAM_INVALID。
     - OSS Sink：sinksOptional 仅支持 <term>Ascend 950PR&950DT系列产品</term>，其它平台传入sinksOptional返回ACLNN_ERR_RUNTIME_ERROR。
 
+- sparseIndices取值约束
+    - 元素取值范围为`[0, ceil(Lkv / sparseBlockSize))`，其中Lkv为该Query所属Batch的有效KV token数，块数向上取整；Lkv能被sparseBlockSize整除时，上界为Lkv / sparseBlockSize。
+    - BSND布局下Lkv为S2；TND布局下Lkv由actualSeqLengthsKvOptional给出该Batch的有效KV长度，索引相对于该Batch的KV起点，不是全局T2范围内的索引。
+    - 不支持将`-1`或其他负数作为无效位哨兵。
+    - 调用方须保证索引满足上述约束。Host侧不逐元素校验sparseIndices；负数或越界索引的行为未定义，可能导致设备侧异常或错误结果，不能依赖固定返回码或流同步成功判断索引合法。
+
 - Mask
     <table style="undefined;table-layout: fixed; width: 942px"><colgroup>
         <col style="width: 100px">
@@ -939,6 +945,7 @@ int main() {
   std::vector<short> qHostData(1 * 16 * 512, 1.0);
   std::vector<short> kHostData(2048 * 1 * 512, 1.0);
   std::vector<short> vHostData(2048 * 1 * 512, 1.0);
+  // 本例Lkv=2048、sparseBlockSize=1，合法块索引为0~2047。
   std::vector<int32_t> sparseIndicesHostData(2048);
   std::iota(sparseIndicesHostData.begin(), sparseIndicesHostData.end(), 0);
   std::vector<short> outHostData(1 * 16 * 512, 1.0);

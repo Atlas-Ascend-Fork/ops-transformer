@@ -239,8 +239,8 @@ int main()
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy out result dk from device to host failed. ERROR: %d\n", ret);
               return ret);
     auto dvSize = GetShapeSize(dvOutShape);
-    std::vector<aclFloat16> dvResultData(dkSize, 0);
-    ret = aclrtMemcpy(dvResultData.data(), dvResultData.size() * sizeof(dvResultData[0]), dkOutDeviceAddr,
+    std::vector<aclFloat16> dvResultData(dvSize, 0);
+    ret = aclrtMemcpy(dvResultData.data(), dvResultData.size() * sizeof(dvResultData[0]), dvOutDeviceAddr,
                       dvSize * sizeof(dvResultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy out result dv from device to host failed. ERROR: %d\n", ret);
               return ret);

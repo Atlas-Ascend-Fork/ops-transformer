@@ -243,8 +243,9 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         <tr>
             <td>sparseIndices</td>
             <td>Input</td>
-            <td>Attention indices with higher weights selected in sparse use cases.</td>
-            <td>            -
+            <td>KV block indices selected in sparse use cases. The starting token position of a block is the index value multiplied by sparseBlockSize.</td>
+            <td>
+            Empty tensors are not supported. For value constraints, see "Constraints".
             </td>
             <td>INT32</td>
             <td>ND</td>
@@ -636,6 +637,12 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
     - OSS Sink: If sinksOptional is passed in but dSinksOptional is not provided, ACLNN_ERR_PARAM_INVALID is returned.
     - OSS Sink: sinksOptional is supported only on <term>Ascend 950PR&950DT products</term>. Passing in sinksOptional on other platforms returns ACLNN_ERR_RUNTIME_ERROR.
 
+- sparseIndices value constraints
+    - Each element must be in `[0, ceil(Lkv / sparseBlockSize))`, where Lkv is the effective number of KV tokens in the batch containing the query. The block count is rounded up; if Lkv is divisible by sparseBlockSize, the upper bound is Lkv / sparseBlockSize.
+    - For BSND, Lkv is S2. For TND, Lkv is the effective KV length of the batch specified by actualSeqLengthsKvOptional. Indices are relative to the start of that batch's KV sequence, rather than the global T2 dimension.
+    - `-1` and other negative values are not supported as invalid-entry sentinels.
+    - The caller must ensure that indices satisfy these constraints. The host does not validate sparseIndices element by element. Negative or out-of-range indices have undefined behavior and may cause device exceptions or incorrect results. A specific return code or successful stream synchronization must not be used to determine index validity.
+
 - Mask
     <table style="undefined;table-layout: fixed; width: 942px"><colgroup>
         <col style="width: 100px">
@@ -911,6 +918,7 @@ int main() {
   std::vector<short> qHostData(1 * 16 * 512, 1.0);
   std::vector<short> kHostData(2048 * 1 * 512, 1.0);
   std::vector<short> vHostData(2048 * 1 * 512, 1.0);
+  // With Lkv=2048 and sparseBlockSize=1, valid block indices are 0 through 2047.
   std::vector<int32_t> sparseIndicesHostData(2048);
   std::iota(sparseIndicesHostData.begin(), sparseIndicesHostData.end(), 0);
   std::vector<short> outHostData(1 * 16 * 512, 1.0);
