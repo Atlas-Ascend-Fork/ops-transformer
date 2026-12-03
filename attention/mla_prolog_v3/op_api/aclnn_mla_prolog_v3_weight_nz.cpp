@@ -185,6 +185,16 @@ bool CheckQueryQuantModeValidity(int64_t queryQuantMode)
     return true;
 }
 
+bool CheckConditionalInputNotNull(const aclTensor* tensor, const char* paramName, bool required)
+{
+    if (required && tensor == nullptr) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("MlaPrologV3", paramName, "null",
+                                              "this parameter is required under current configuration");
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 #ifdef __cplusplus
@@ -267,6 +277,20 @@ aclnnStatus aclnnMlaPrologV3WeightNzGetWorkspaceSize(
                                                                 weightQuantMode == WEIGHT_QUANT_MODE_FULL_QUANT_HIF8) &&
                                                                kvCacheQuantMode == KV_CACHE_QUANT_MODE_PER_TENSOR)) {
         return ACLNN_ERR_PARAM_INVALID;
+    }
+    const bool isFullQuant =
+        (weightQuantMode == WEIGHT_QUANT_MODE_FULL_QUANT || weightQuantMode == WEIGHT_QUANT_MODE_MXFP8_FULL_QUANT ||
+         weightQuantMode == WEIGHT_QUANT_MODE_FULL_QUANT_FP8 || weightQuantMode == WEIGHT_QUANT_MODE_FULL_QUANT_HIF8);
+    const bool isKvPerTensor = (kvCacheQuantMode == KV_CACHE_QUANT_MODE_PER_TENSOR);
+    const bool isKvPerChannel = (kvCacheQuantMode == KV_CACHE_QUANT_MODE_PER_CHANNEL);
+    if (!CheckConditionalInputNotNull(dequantScaleXOptional, "dequantScaleX", isFullQuant) ||
+        !CheckConditionalInputNotNull(dequantScaleWDqOptional, "dequantScaleWDq", isFullQuant) ||
+        !CheckConditionalInputNotNull(dequantScaleWDkvKrOptional, "dequantScaleWDkvKr", isFullQuant) ||
+        !CheckConditionalInputNotNull(dequantScaleWUqQrOptional, "dequantScaleWUqQr",
+                                      weightQuantMode != WEIGHT_QUANT_MODE_NO_QUANT) ||
+        !CheckConditionalInputNotNull(quantScaleCkvOptional, "quantScaleCkv", isKvPerTensor || isKvPerChannel) ||
+        !CheckConditionalInputNotNull(quantScaleCkrOptional, "quantScaleCkr", isKvPerChannel)) {
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
     return aclnnInnerMlaPrologV3GetWorkspaceSize(
         tokenX, weightDq, weightUqQr, weightUk, weightDkvKr, rmsnormGammaCq, rmsnormGammaCkv, ropeSin, ropeCos,

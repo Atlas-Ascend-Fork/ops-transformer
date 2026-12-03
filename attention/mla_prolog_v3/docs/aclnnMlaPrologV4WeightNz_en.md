@@ -470,7 +470,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
       <tr>
         <td>quantScaleCkvOptional</td>
         <td>Input</td>
-        <td>Parameter for the quantization operation on kvCache output data.</td>
+        <td>Parameter for quantizing the kvCache output data, and also participates in the scaling of queryRopeOut.</td>
         <td>Supports non-empty Tensor (needs to be passed in for the scenario where kvCacheQuantMode=1/2)</td>
         <td>FLOAT</td>
         <td>ND</td>
@@ -779,7 +779,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
   </table>
 
 <!-- npu="A3,910b" id7 -->
-- <term>Atlas A3 products</term>,<term>Atlas A3 products</term>:
+- <term>Atlas A3 products</term>,<term>Atlas A2 products</term>:
   - The FLOAT8_E4M3FN and HIFLOAT8 data types are not supported for tokenX, weightDq, weightUqQr, weightDkvKr, kvCacheRef, queryOut, or queryNormOutOptional.
   - The FLOAT8_E8M0 data type is not supported for dequantScaleXOptional, dequantScaleWDqOptional, dequantScaleWUqQrOptional, dequantScaleWDkvKrOptional, or dequantScaleQNormOutOptional.
 <!-- end id7 -->
@@ -923,12 +923,12 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
       <tr>
         <td>D</td>
         <td>qk dimension excluding position encoding</td>
-        <td>Fixed value: 128, 192</td>
+        <td>When Dr=64, fixed value: 128, 192; when Dr=0, fixed value: 256</td>
       </tr>
       <tr>
         <td>Dr</td>
         <td>qk position encoding dimension</td>
-        <td>Fixed value: 64</td>
+        <td>Fixed value: 0, 64. When Dr=0, D=256, the last dimension of queryRopeOut is 0, and the last dimension of queryOut remains 512</td>
       </tr>
       <tr>
         <td>Nkv</td>
@@ -974,6 +974,13 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
       </tr>
     </tbody>
   </table>
+
+<!-- npu="A3,910b" id8 -->
+  - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Dr=0 is supported, but only when weightQuantMode=2 and kvCacheQuantMode=3; in other scenarios, Dr is fixed at 64.
+<!-- end id8 -->
+<!-- npu="950" id9 -->
+  - <term>Ascend 950PR&950DT products</term>: Dr=0 is not supported, and Dr is fixed at 64.
+<!-- end id9 -->
 </details>
 
   <details>
