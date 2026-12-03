@@ -27,6 +27,8 @@ add_ops_compile_options(
 
 add_modules_sources(OPTYPE sparse_flash_mla ACLNNTYPE aclnn)
 
+include("${CMAKE_CURRENT_LIST_DIR}/../op_dsl/CMakeLists.txt")
+
 include(${CMAKE_CURRENT_SOURCE_DIR}/checkers/checker_sources.cmake)
 set(SPARSE_MLA_CHECKER_SRC_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/checkers/sparse_flash_mla_checker.cpp

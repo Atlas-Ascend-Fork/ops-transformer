@@ -8,12 +8,16 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
+from dataclasses import dataclass
 from typing import Optional
 import torch
 from torch.library import impl
 from cann_ops_transformer.op_builder import OpBuilder, get_as_library
 
 SMLA_METADATA_OP_NAME = "sparse_flash_mla_metadata"
+
+
+_BATCH_CONSISTENCY_LEVEL = 3
 
 
 def _get_metadata_device(*tensors):
@@ -42,8 +46,7 @@ def _get_available_core_counts(device):
     )
 
 
-def _get_smla_metadata_size(device):
-    cubes, vectors = _get_available_core_counts(device)
+def _get_smla_metadata_size(cubes, vectors):
     return ((9 * cubes + 8 * vectors + 1023) // 1024) * 1024
 
 
@@ -133,7 +136,9 @@ class SparseFlashMlaOpBuilder(OpBuilder):
                 cmp_topk_length,
             )
             return torch.empty(
-                (_get_smla_metadata_size(device),), dtype=torch.int32, device=device
+                (_get_smla_metadata_size(*_get_available_core_counts(device)),),
+                dtype=torch.int32,
+                device=device,
             )
 
         @impl(get_as_library(), self.name, "Meta")
@@ -298,7 +303,7 @@ def sparse_flash_mla_metadata(
         layout_kv,
         has_ori_kv,
         has_cmp_kv,
-        _get_smla_metadata_size(device),
+        _get_smla_metadata_size(*_get_available_core_counts(device)),
     )
 
 
@@ -367,6 +372,114 @@ def sparse_flash_mla_metadata_fallback(
 torch.compiler.allow_in_graph(sparse_flash_mla_metadata)
 
 
+@dataclass(frozen=True)
+class SparseFlashMlaArguments:
+    q: object
+    ori_kv: object = None
+    cmp_kv: object = None
+    ori_sparse_indices: object = None
+    cmp_sparse_indices: object = None
+    ori_block_table: object = None
+    cmp_block_table: object = None
+    cu_seqlens_q: object = None
+    cu_seqlens_ori_kv: object = None
+    cu_seqlens_cmp_kv: object = None
+    seqused_q: object = None
+    seqused_ori_kv: object = None
+    seqused_cmp_kv: object = None
+    cmp_residual_kv: object = None
+    ori_topk_length: object = None
+    cmp_topk_length: object = None
+    sinks: object = None
+    metadata: object = None
+    softmax_scale: object = 1.0
+    cmp_ratio: object = 1
+    ori_mask_mode: object = 0
+    cmp_mask_mode: object = 0
+    ori_win_left: object = -1
+    ori_win_right: object = -1
+    layout_q: object = "BSND"
+    layout_kv: object = "BSND"
+    topk_value_mode: object = 1
+    return_softmax_lse: object = False
+
+
+def _smla_kv_dtypes_match(call):
+    return (call.ori_kv is None or call.ori_kv.dtype == call.q.dtype) and (
+        call.cmp_kv is None or call.cmp_kv.dtype == call.q.dtype
+    )
+
+
+def _can_use_smla_dsl(call):
+    supported_query = (
+        call.q.ndim >= 2
+        and 1 <= call.q.shape[-2] <= 64
+        and call.q.dtype in (torch.float16, torch.bfloat16)
+    )
+    if not supported_query:
+        return False
+    matching_dtype = _smla_kv_dtypes_match(call)
+    if not matching_dtype:
+        return False
+    if call.ori_sparse_indices is None and call.cmp_sparse_indices is None:
+        return False
+    if call.topk_value_mode != 1:
+        return False
+    device = torch.device(call.q.device)
+    if device.type != "npu":
+        return False
+    try:
+        device_name = torch.npu.get_device_name(device.index)
+    except (AssertionError, AttributeError, RuntimeError):
+        return False
+    return (
+        "Ascend950" in device_name
+        and torch.npu._get_deterministic_level() != _BATCH_CONSISTENCY_LEVEL
+    )
+
+
+def _dispatch_sparse_flash_mla(call):
+    use_dsl = _can_use_smla_dsl(call)
+    cubes, vectors = _get_available_core_counts(call.q.device) if use_dsl else (0, 0)
+    if cubes > 0 and vectors >= 2:
+        from .op_dsl.sparse_flash_mla import sparse_flash_mla as run_dsl
+
+        kwargs = vars(call).copy()
+        query = kwargs.pop("q")
+        return run_dsl(query, **kwargs, _core_counts=(cubes, vectors))
+    op_module = sparse_flash_mla_op_builder.load()
+    return op_module.sparse_flash_mla(
+        call.q,
+        call.ori_kv,
+        call.cmp_kv,
+        call.ori_sparse_indices,
+        call.cmp_sparse_indices,
+        call.ori_block_table,
+        call.cmp_block_table,
+        call.cu_seqlens_q,
+        call.cu_seqlens_ori_kv,
+        call.cu_seqlens_cmp_kv,
+        call.seqused_q,
+        call.seqused_ori_kv,
+        call.seqused_cmp_kv,
+        call.cmp_residual_kv,
+        call.ori_topk_length,
+        call.cmp_topk_length,
+        call.sinks,
+        call.metadata,
+        call.softmax_scale,
+        call.cmp_ratio,
+        call.ori_mask_mode,
+        call.cmp_mask_mode,
+        call.ori_win_left,
+        call.ori_win_right,
+        call.layout_q,
+        call.layout_kv,
+        call.topk_value_mode,
+        call.return_softmax_lse,
+    )
+
+
 @impl(get_as_library(), sparse_flash_mla_op_builder.name, "PrivateUse1")
 def sparse_flash_mla(
     q,
@@ -398,38 +511,34 @@ def sparse_flash_mla(
     topk_value_mode=1,
     return_softmax_lse=False,
 ):
-    """
-    dispatcher implementation for NPU.
-    'PrivateUse1' is the combine key for custom NPU backends.
-    """
-    op_module = sparse_flash_mla_op_builder.load()
-    return op_module.sparse_flash_mla(
-        q,
-        ori_kv,
-        cmp_kv,
-        ori_sparse_indices,
-        cmp_sparse_indices,
-        ori_block_table,
-        cmp_block_table,
-        cu_seqlens_q,
-        cu_seqlens_ori_kv,
-        cu_seqlens_cmp_kv,
-        seqused_q,
-        seqused_ori_kv,
-        seqused_cmp_kv,
-        cmp_residual_kv,
-        ori_topk_length,
-        cmp_topk_length,
-        sinks,
-        metadata,
-        softmax_scale,
-        cmp_ratio,
-        ori_mask_mode,
-        cmp_mask_mode,
-        ori_win_left,
-        ori_win_right,
-        layout_q,
-        layout_kv,
-        topk_value_mode,
-        return_softmax_lse,
+    call = SparseFlashMlaArguments(
+        q=q,
+        ori_kv=ori_kv,
+        cmp_kv=cmp_kv,
+        ori_sparse_indices=ori_sparse_indices,
+        cmp_sparse_indices=cmp_sparse_indices,
+        ori_block_table=ori_block_table,
+        cmp_block_table=cmp_block_table,
+        cu_seqlens_q=cu_seqlens_q,
+        cu_seqlens_ori_kv=cu_seqlens_ori_kv,
+        cu_seqlens_cmp_kv=cu_seqlens_cmp_kv,
+        seqused_q=seqused_q,
+        seqused_ori_kv=seqused_ori_kv,
+        seqused_cmp_kv=seqused_cmp_kv,
+        cmp_residual_kv=cmp_residual_kv,
+        ori_topk_length=ori_topk_length,
+        cmp_topk_length=cmp_topk_length,
+        sinks=sinks,
+        metadata=metadata,
+        softmax_scale=softmax_scale,
+        cmp_ratio=cmp_ratio,
+        ori_mask_mode=ori_mask_mode,
+        cmp_mask_mode=cmp_mask_mode,
+        ori_win_left=ori_win_left,
+        ori_win_right=ori_win_right,
+        layout_q=layout_q,
+        layout_kv=layout_kv,
+        topk_value_mode=topk_value_mode,
+        return_softmax_lse=return_softmax_lse,
     )
+    return _dispatch_sparse_flash_mla(call)
