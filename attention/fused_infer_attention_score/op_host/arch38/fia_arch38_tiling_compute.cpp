@@ -120,8 +120,6 @@ void FiaArch38PromptTiling::SetTilingDataQuantParams(const FiaArch38ContextParam
     tilingData.fiaArch38AttentionBaseParams.set_isQuant2Perchannel(0);
     tilingData.fiaArch38AttentionBaseParams.set_isQuant2BF16(0);
     tilingData.fiaArch38AttentionBaseParams.set_isQuant2FP16(0);
-    // IFA flag
-    tilingData.fiaArch38AttentionBaseParams.set_isIFA(enableIFA);
     if (enablePostQuant) {
         if (contextKeyParams.scale2Shape->GetStorageShape().GetShapeSize() > 1) {
             tilingData.fiaArch38AttentionBaseParams.set_isQuant2Perchannel(1);

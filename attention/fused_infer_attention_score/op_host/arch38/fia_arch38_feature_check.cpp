@@ -161,8 +161,7 @@ bool FiaArch38PromptTiling::CheckIO(FiaArch38ContextParams& contextKeyParams, PF
     return true;
 }
 
-bool FiaArch38PromptTiling::CheckKV(FiaArch38ContextParams& contextKeyParams, PFAShapeInfo& keyShapeInfo,
-                                    PFAShapeInfo& valueShapeInfo) const
+bool FiaArch38PromptTiling::CheckKV(FiaArch38ContextParams& contextKeyParams, PFAShapeInfo& keyShapeInfo) const
 {
     const gert::StorageShape* keyShape = contextKeyParams.keyInputShape;
     const gert::StorageShape* valueShape = contextKeyParams.valueInputShape;
@@ -175,10 +174,6 @@ bool FiaArch38PromptTiling::CheckKV(FiaArch38ContextParams& contextKeyParams, PF
     // check key shape size and bnsd
     OP_CHECK_IF((!enablePA && !GetAndCheckShape(contextKeyParams, keyShapeInfo, keyShape, "key")),
                 OP_LOGE_WITHOUT_REPORT(contextKeyParams.opName, "Get and check key shape failed."), return false);
-
-    // check value shape size and bnsd
-    OP_CHECK_IF((!enablePA && !GetAndCheckShape(contextKeyParams, valueShapeInfo, valueShape, "value")),
-                OP_LOGE_WITHOUT_REPORT(contextKeyParams.opName, "Get and check value shape failed."), return false);
 
     // check key and value consistency
     OP_CHECK_IF((!CheckKeyValueParamsConsistency(contextKeyParams, keyShape, valueShape)),

@@ -594,12 +594,6 @@ bool FiaArch38PromptTiling::CheckInputDimAndHeadNum(FiaArch38ContextParams& cont
                                                (std::to_string(valueShapeHeadNum) + ", " + std::to_string(nKV)).c_str(),
                                                "numHeads in value shape must match numKeyValueHeads in attr"),
         return false);
-    if (enableIFAMLA || enableIFA) {
-        gSize = nQ / nKV;
-    }
-    if ((nQ / nKV) > pfaMergeGLimit) {
-        enablePFAMerge = false;
-    }
     return true;
 }
 
@@ -661,35 +655,36 @@ bool FiaArch38PromptTiling::SetAndCheckHeadNumRatio(FiaArch38ContextParams& cont
         return false;
     }
 
-    if (nKV == 0) { // Detected that nKV is the default value, which means that the customer did not pass in.
-        tilingData.fiaArch38AttentionBaseParams.set_headNumRatio(1);
-        tilingData.fiaArch38AttentionBaseParams.set_gOfMla(1);
-        return true;
-    }
-
-    if (enableIFAMLA || enableIFA) {
-        tilingData.fiaArch38AttentionBaseParams.set_headNumRatio(1);
-        tilingData.fiaArch38AttentionBaseParams.set_gOfMla(gSize);
-        return true;
-    } else {
-        tilingData.fiaArch38AttentionBaseParams.set_gOfMla(1);
-    }
-
-    if (nQ % nKV != 0) {
+    if (nKV != 0 && nQ % nKV != 0) {
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(contextKeyParams.opName, "num_heads, num_key_value_heads",
                                                (std::to_string(nQ) + ", " + std::to_string(nKV)).c_str(),
                                                "numHeads must be divisible by numKeyValueHeads");
         return false;
-    } else {
-        if (nQ / nKV > 64 && (!enablePFAMLA)) { // G cannot be greater than 64.
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(contextKeyParams.opName, "num_heads / num_key_value_heads",
-                                                  std::to_string(nQ / nKV).c_str(),
-                                                  "numHeads / numKeyValueHeads must not be larger than 64");
-            return false;
-        }
-        tilingData.fiaArch38AttentionBaseParams.set_headNumRatio(nQ / nKV);
+    }
+
+    // Detected that nKV is the default value, which means that the customer did not pass in.
+    // numKeyValueHeads 为 0 时沿用 Query head 数，每组包含一个 Query head。
+    const int64_t headRatio = nKV == 0 ? 1 : nQ / nKV;
+    if (headRatio > pfaMergeGLimit) {
+        enablePFAMerge = false;
+    }
+
+    if (enableIFAMLA || enableIFA) {
+        gSize = headRatio;
+        tilingData.fiaArch38AttentionBaseParams.set_headNumRatio(1);
+        tilingData.fiaArch38AttentionBaseParams.set_gOfMla(gSize);
         return true;
     }
+
+    tilingData.fiaArch38AttentionBaseParams.set_gOfMla(1);
+    if (headRatio > 64 && !enablePFAMLA) { // G cannot be greater than 64.
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(contextKeyParams.opName, "num_heads / num_key_value_heads",
+                                              std::to_string(headRatio).c_str(),
+                                              "numHeads / numKeyValueHeads must not be larger than 64");
+        return false;
+    }
+    tilingData.fiaArch38AttentionBaseParams.set_headNumRatio(headRatio);
+    return true;
 }
 
 } // namespace arch38

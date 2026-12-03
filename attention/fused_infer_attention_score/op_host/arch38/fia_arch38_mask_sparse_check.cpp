@@ -96,7 +96,6 @@ void FiaArch38PromptTiling::SetSparseModeData(FiaArch38ContextParams& contextKey
             isBandMode = true;
         }
         if (enableIFA && !enableIFAMLA) {
-            sparseModeVal = SPARSE_MODE_NO_MASK;
             sparsePreTokens = SPARSE_MODE_INT_MAX;
             sparseNextTokens = SPARSE_MODE_INT_MAX;
         }
@@ -159,7 +158,7 @@ bool FiaArch38PromptTiling::CheckMaskShapeCrossSparse(FiaArch38ContextParams& co
     if ((contextKeyParams.fromTilingSink != 0) || (!enableMask)) {
         return true;
     }
-    if (enableIFA || enableIFAMLA || enablePFAMerge) {
+    if (IsGS1Merged()) {
         sQ /= gSize; // 合轴场景使用原始的seq长度校验
     }
     MaskShapeInfo info;

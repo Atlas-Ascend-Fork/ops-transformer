@@ -49,7 +49,7 @@ namespace optiling {};
         FiaArch38Dummy<half> op; \
         op.Init(attentionOut, tilingData); \
         op.Process(); \
-        return \
+        return; \
     } while (0)
 
 inline __aicore__ void fia_arch38_regbase(

@@ -304,7 +304,7 @@ ge::graphStatus FiaArch38PromptTiling::CheckShapeStage(FiaArch38ContextParams& c
         OP_LOGE_WITHOUT_REPORT(contextKeyParams.opName, "Check query/ouput failed!");
         return ge::GRAPH_FAILED;
     }
-    if (!CheckKV(contextKeyParams, *shapes.key, *shapes.value)) {
+    if (!CheckKV(contextKeyParams, *shapes.key)) {
         OP_LOGE_WITHOUT_REPORT(contextKeyParams.opName, "Check key/value failed!");
         return ge::GRAPH_FAILED;
     }
@@ -515,8 +515,6 @@ ge::graphStatus FiaArch38PromptTiling::ComputeTilingKey(uint64_t& tilingKey, Fia
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
     numBlocksToBeSet = ascendcPlatform.CalcTschBlockDim(aivNum, aicNum, aivNum);
 
-    size_t* workspaces = contextKeyParams.workspaceSize;
-    workspaces[0] = GetPFAWorkSpaceSize(tilingData);
     OP_LOGI(contextKeyParams.opName, "The Tiling key is %lu", tilingKey);
     return ge::GRAPH_SUCCESS;
 }
@@ -576,7 +574,7 @@ ge::graphStatus FiaArch38PromptTiling::RunBigKernelTilingWithParams(FiaArch38Con
         tilingData.fiaArch38AttentionBaseParams.set_headNumRatio(1);
         tilingData.fiaArch38AttentionBaseParams.set_gOfMla(gSize);
     }
-    if (enableIFAMLA || enableIFA || enablePFAMerge) {
+    if (IsGS1Merged()) {
         queryShapeInfo.n = queryShapeInfo.n / gSize;
         queryShapeInfo.s = queryShapeInfo.s * gSize;
     }
@@ -627,10 +625,12 @@ ge::graphStatus FiaArch38PromptTiling::RunBigKernelTilingWithParams(FiaArch38Con
         return ge::GRAPH_FAILED;
     }
 
+    const size_t workspaceSize = GetPFAWorkSpaceSize(tilingData);
     PFATilingDataconvert(tilingData);
     if (SetQKVStartIdx(contextKeyParams) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
+    contextKeyParams.workspaceSize[0] = workspaceSize;
     return ge::GRAPH_SUCCESS;
 }
 
@@ -639,14 +639,18 @@ ge::graphStatus FiaArch38PromptTiling::DoSubOpTiling(FiaArch38FlashAttentionTili
 {
     uint64_t tilingKey = 7;
     uint32_t numBlocksToBeSet;
-    auto ret = RunBigKernelTilingWithParams(contextParamsForPFATiling, tilingKey, numBlocksToBeSet, tilingData);
+    const auto ret = RunBigKernelTilingWithParams(contextParamsForPFATiling, tilingKey, numBlocksToBeSet, tilingData);
+    if (ret != ge::GRAPH_SUCCESS) {
+        return ret;
+    }
+
     tilingKey += BENCHMARK_TILING_KEY;
     context_->SetTilingKey(tilingKey);
     context_->SetBlockDim(numBlocksToBeSet);
     FiaArch38SetTilingData(context_);
     // 使用SyncAll，需要设置为batchmode模式，所有核同时启动，否则多流方式下执行可能会卡死
     context_->SetScheduleMode(BATCH_MODE_SCHEDULE);
-    return ret;
+    return ge::GRAPH_SUCCESS;
 }
 
 } // namespace arch38

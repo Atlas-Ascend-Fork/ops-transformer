@@ -365,7 +365,7 @@ void FiaArch38PromptTiling::SetInputParamsShape(FiaArch38FlashAttentionTilingDat
     auto& inputParams = faTilingAdapter.inputParamsRegbase;
     inputParams.set_bSize(tilingData.fiaArch38AttentionBaseParams.get_batchSize());
     // 将GS1合轴与不合轴场景下，有不同含义的n2Size、gSize与s1Size参数，转化为各自实际的值
-    if (enableIFAMLA || enableIFA || enablePFAMerge) {
+    if (IsGS1Merged()) {
         inputParams.set_n2Size(tilingData.fiaArch38AttentionBaseParams.get_headNumSize());
         inputParams.set_gSize(tilingData.fiaArch38AttentionBaseParams.get_gOfMla());
         inputParams.set_s1Size(tilingData.fiaArch38AttentionBaseParams.get_seqSize() /
@@ -437,7 +437,8 @@ void FiaArch38PromptTiling::SetInputParamsPA(FiaArch38FlashAttentionTilingData& 
     inputParams.set_isKvContinuous(tilingData.fiaArch38AttentionBaseParams.get_isKvContinuous());
     inputParams.set_fromFused(tilingData.fiaArch38AttentionBaseParams.get_fromFused());
     inputParams.set_isBSNDOut(tilingData.fiaArch38AttentionBaseParams.get_isBSNDOut());
-    inputParams.set_isGqa((tilingData.fiaArch38AttentionBaseParams.get_isIFA() != 0) || enablePFAMerge);
+    // 平台校验已拒绝 MLA，输出沿用统一的 GS1 合轴判断。
+    inputParams.set_isGqa(IsGS1Merged());
     inputParams.set_isSoftMaxLseEnable(tilingData.fiaArch38AttentionBaseParams.get_isSoftMaxLseEnable());
     inputParams.set_isActualSharedPrefixLenNull(
         tilingData.fiaArch38AttentionBaseParams.get_isActualSharedPrefixLenNull());

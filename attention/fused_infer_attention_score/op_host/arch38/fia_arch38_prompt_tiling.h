@@ -166,10 +166,23 @@ protected:
                                    const uint64_t sK, const uint32_t batchSize);
     bool CheckMaskCrossIFAMLA(FiaArch38ContextParams& contextKeyParams, const int64_t* sparseMode, uint64_t queryS);
     bool CheckIO(FiaArch38ContextParams& contextKeyParams, PFAShapeInfo& queryShapeInfo, PFAShapeInfo& valueShapeInfo);
-    bool CheckKV(FiaArch38ContextParams& contextKeyParams, PFAShapeInfo& keyShapeInfo,
-                 PFAShapeInfo& valueShapeInfo) const;
+    bool CheckKV(FiaArch38ContextParams& contextKeyParams, PFAShapeInfo& keyShapeInfo) const;
     bool CheckQueryAndKey(FiaArch38ContextParams& contextKeyParams, PFAShapeInfo& queryShapeInfo,
                           PFAShapeInfo& keyShapeInfo, FiaArch38FlashAttentionTilingData& tilingData);
+    /**
+    * GS1 合轴将 Query 的分组轴 G 并入序列轴 S1
+    * - enableIFAMLA 表示带独立 Q/K RoPE 且 Query 头维度为 512 的增量 MLA 场景。
+      arch38 暂时不支持。
+    * - enableIFA 表示单 token 增量场景，原始 Query 序列长度为 1 且未启用 ALiBi 时置位。
+      进入独立 RoPE 分支时清除此标志。
+    * - enablePFAMerge 表示短Q prefill 场景启用合轴，由 CheckPFAMerge 按原始 Query 长度、head 分组数和输入特性判定。
+      实际 Query 长度小于存储长度时，后续校验会清除此标志。
+     */
+    bool IsGS1Merged() const
+    {
+        return enableIFAMLA || enableIFA || enablePFAMerge;
+    }
+
     bool CheckPFAMerge(FiaArch38ContextParams& contextKeyParams, const PFAShapeInfo& queryShapeInfo) const;
     bool CheckRope(FiaArch38ContextParams& contextKeyParams, PFAShapeInfo& queryShapeInfo, PFAShapeInfo& keyShapeInfo,
                    PFAShapeInfo& queryRopeShapeInfo);
