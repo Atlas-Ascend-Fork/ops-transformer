@@ -423,7 +423,7 @@ public:
             return;
         }
         const uint32_t nextIdx = stateIdx_ ^ 1U;
-        // Ping-pong score/P buffers overlap DMA with softmax; D96 publishes P before reduction completes.
+        // Ping-pong score/P buffers overlap DMA with softmax; publish P before row reduction where enabled.
         const uint32_t chunkCount = (rows_ + VecRows() - 1U) / VecRows();
         constexpr uint32_t pBufferCount = P_BUFFER_COUNT;
 
@@ -468,7 +468,7 @@ public:
                 PipeBarrier<PIPE_V>();
 
                 OnlineSoftmaxHalf(chunkRowsAligned, slot, chunk, nextIdx, nSize, isFirst);
-                if constexpr (!D96_PREFILL)
+                if (!PublishPBeforeSum())
                     PublishP(slot, chunk, chunkRows);
             }
         }
@@ -605,6 +605,17 @@ private:
     static constexpr bool D64_OVERLAP_COEFF = (D64_VEC_FEATURES & Int8GqaTnd::QFA_VEC_OVERLAP_COEFF) != 0U;
     static constexpr uint32_t SLOT_COUNT = Int8GqaTnd::QFA_PIPELINE_SLOTS;
     static constexpr uint32_t P_BUFFER_COUNT = 2U;
+    __aicore__ inline bool PublishPBeforeSum() const
+    {
+        if constexpr (D96_PREFILL) {
+            return true;
+        } else if constexpr (PATH == Int8GqaPath::TND && !WINDOWED) {
+            // A full score width has enough reduction work to overlap P DMA; narrower prefixes retain late P.
+            return VectorColumns() == MAX_BLOCK_N;
+        } else {
+            return false;
+        }
+    }
     static constexpr uint32_t ONLINE_STATE_BUFFER_COUNT = 2U; // Alternate previous and current max/sum.
     static constexpr uint32_t FP16_BLOCK_LANES = QFA_INT8_DMA_BLOCK_BYTES / sizeof(half);
     static constexpr uint32_t FP32_BLOCK_LANES = QFA_INT8_DMA_BLOCK_BYTES / sizeof(float);
@@ -719,6 +730,36 @@ private:
         SetFlag<HardEvent::MTE2_V>(EVENT_ID1 + bufId);
     }
 
+    __aicore__ inline bool WholeFp16Pv() const
+    {
+        constexpr bool packedSmallD = PATH == Int8GqaPath::TND && (STATIC_D == Int8GqaTnd::QFA_HEAD_DIM_64 ||
+                                                                   STATIC_D == Int8GqaTnd::QFA_HEAD_DIM_128);
+        constexpr bool denseD96 = D96_PREFILL && STATIC_D == Int8GqaTnd::QFA_HEAD_DIM_96 && PATH == Int8GqaPath::BNSD;
+        if constexpr (!WINDOWED && (packedSmallD || denseD96) && STATIC_M == Int8GqaTnd::QFA_LARGE_QUERY_TILE_ROWS) {
+            constexpr uint32_t layout = PATH == Int8GqaPath::BNSD ? Int8GqaTnd::QFA_LAYOUT_BNSD :
+                                        PATH == Int8GqaPath::BSND ? Int8GqaTnd::QFA_LAYOUT_BSND :
+                                                                    Int8GqaTnd::QFA_LAYOUT_TND;
+            return tiling_.layoutQ == layout && tiling_.layoutKv == layout && tiling_.layoutOut == layout &&
+                   tiling_.blockN == MAX_BLOCK_N && rows_ > PV_OVERLAY_ROWS && tiling_.seqLenKv > MAX_BLOCK_N;
+        }
+        return false;
+    }
+
+    __aicore__ inline void CopyWholePv(const LocalTensor<half>& dst, uint32_t offset, uint32_t rows)
+    {
+        // Consecutive 128-row PV regions are separated by 128 * sourceStride elements.
+        const uint32_t d = HeadDimAlign(), sourceStride = tiling_.blockN / Int8GqaTnd::QFA_VECTOR_CORES_PER_CUBE;
+        if (rows == Int8GqaTnd::QFA_LARGE_QUERY_TILE_ROWS / Int8GqaTnd::QFA_VECTOR_CORES_PER_CUBE) {
+            DataCopyParams copy(Int8GqaTnd::QFA_VECTOR_CORES_PER_CUBE, PV_OVERLAY_ROWS * d / FP16_BLOCK_LANES,
+                                PV_OVERLAY_ROWS * (sourceStride - d) / FP16_BLOCK_LANES, 0U);
+            DataCopy(dst, pvGm_[offset], copy);
+        } else {
+            DataCopy(dst, pvGm_[offset], PV_OVERLAY_ROWS * d);
+            DataCopy(dst[PV_OVERLAY_ROWS * d], pvGm_[offset + PV_OVERLAY_ROWS * sourceStride],
+                     (rows - PV_OVERLAY_ROWS) * d);
+        }
+    }
+
     template <typename T>
     __aicore__ inline void AccumulateOutput(uint32_t slot, bool isLast)
     {
@@ -752,7 +793,28 @@ private:
                           (D64_VEC_FEATURES & Int8GqaTnd::QFA_VEC_D64_TASK_MAP_FEATURES) ==
                               Int8GqaTnd::QFA_VEC_D64_TASK_MAP_FEATURES)
                 brc = brc[FP16_BLOCK_LANES];
+            if (WholeFp16Pv()) {
+                // Whole PV rows use dataBuf. Coefficient casting and row broadcasts use disjoint tmp regions.
+                vec2Rows = MAX_TASK_ROWS;
+                brc = tmpBuf_.Get<T>()[MAX_TASK_ROWS + FP16_BLOCK_LANES];
+            }
         }
+        // M256 keeps its original Vec1 buffers and FP32 accumulator. Reuse those buffers only during Vec2.
+        const bool wideFp32 = !HALF && !WINDOWED && PATH == Int8GqaPath::TND && largeFp32Accumulator_ &&
+                              tiling_.layoutQ == Int8GqaTnd::QFA_LAYOUT_TND &&
+                              BlockM() == Int8GqaTnd::QFA_PV_OVERLAY_MIN_QUERY_TILE &&
+                              HeadDim() == Int8GqaTnd::QFA_HEAD_DIM_256 && dAlign == Int8GqaTnd::QFA_HEAD_DIM_256 &&
+                              tiling_.groupSize > 1U && tiling_.blockN == MAX_BLOCK_N;
+        static_assert(largeDFp32Vec2Rows * Int8GqaTnd::QFA_HEAD_DIM_256 <= LARGE_FP32_VEC_ROWS * MAX_BLOCK_N &&
+                          largeDFp32Vec2Rows * Int8GqaTnd::QFA_HEAD_DIM_256 * sizeof(half) <=
+                              P_BUFFER_COUNT * LARGE_FP32_VEC_ROWS * MAX_BLOCK_N,
+                      "M256 Vec2 must fit the original score and P scratch");
+        const auto savedPvUb = pvUb_;
+        if (wideFp32) {
+            vec2Rows = largeDFp32Vec2Rows;
+            pvUb_ = tmpBuf_.Get<half>();
+        }
+        bool pvPrefetched = false;
         for (uint32_t chunk = 0; chunk < rows_; chunk += vec2Rows) {
             const uint32_t chunkRows = Min32(vec2Rows, rows_ - chunk), elemCount = chunkRows * dAlign;
             const uint32_t pvRow = rowStart_ + chunk;
@@ -762,13 +824,23 @@ private:
                                                            (tiling_.blockN / Int8GqaTnd::QFA_VECTOR_CORES_PER_CUBE) +
                                                        (pvRow % PV_OVERLAY_ROWS) * dAlign :
                                                    slot * tiling_.pvSlotElems + pvRow * dAlign;
-            QfaSyncEvent<HardEvent::V_MTE2>(EVENT_ID0);
             auto accumulator = accBuf_.Get<T>()[chunk * dAlign];
-            if constexpr (HALF && D64_DIRECT_FIRST_PV)
-                DataCopy(!haveAccum_ ? accumulator : pvUb_, pvGm_[pvOffset], elemCount);
-            else
-                DataCopy(pvUb_, pvGm_[pvOffset], elemCount);
-            SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+            if (!pvPrefetched) {
+                QfaSyncEvent<HardEvent::V_MTE2>(EVENT_ID0);
+                if constexpr (HALF) {
+                    if (WholeFp16Pv()) {
+                        CopyWholePv(D64_DIRECT_FIRST_PV && !haveAccum_ ? accumulator : pvUb_, pvOffset, chunkRows);
+                    } else if constexpr (D64_DIRECT_FIRST_PV) {
+                        DataCopy(!haveAccum_ ? accumulator : pvUb_, pvGm_[pvOffset], elemCount);
+                    } else {
+                        DataCopy(pvUb_, pvGm_[pvOffset], elemCount);
+                    }
+                } else {
+                    DataCopy(pvUb_, pvGm_[pvOffset], elemCount);
+                }
+                SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+            }
+            pvPrefetched = false;
             if constexpr (!(HALF && D64_OVERLAP_COEFF))
                 WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
             LocalTensor<T> pv = dataBuf_.Get<T>();
@@ -789,9 +861,18 @@ private:
                     }
                     PipeBarrier<PIPE_V>();
                 }
-                pv = tmpBuf_.Get<T>();
+                pv = wideFp32 ? dataBuf_.Get<T>() : tmpBuf_.Get<T>();
                 Cast(pv, pvUb_, RoundMode::CAST_NONE, elemCount);
                 PipeBarrier<PIPE_V>();
+            }
+            if (wideFp32 && !isLast && chunk + vec2Rows < rows_) {
+                // The cast has retired tmp readers. Prefetch there while FP32 FMA reads data/acc.
+                // D256/N512 has contiguous PV rows even across the 128-row overlay boundary.
+                const uint32_t nextRows = Min32(vec2Rows, rows_ - chunk - vec2Rows);
+                QfaSyncEvent<HardEvent::V_MTE2>(EVENT_ID0);
+                DataCopy(pvUb_, pvGm_[pvOffset + elemCount], nextRows * dAlign);
+                SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+                pvPrefetched = true;
             }
             const bool directOutput = !haveAccum_ && isLast && !(HALF && D64_DIRECT_FIRST_PV);
             auto acc = directOutput ? pv : accumulator;
@@ -847,6 +928,7 @@ private:
                 CopyOut(chunk, chunkRows);
             }
         }
+        pvUb_ = savedPvUb;
     }
 
     __aicore__ inline void PublishP(uint32_t slot, uint32_t chunk, uint32_t validRows)
@@ -927,13 +1009,7 @@ private:
         PipeBarrier<PIPE_V>();
         // Repair fully masked rows before converting their maxima.
         if (NeedsCausalMask(chunk, rowCount, 1U)) {
-            QfaSyncEvent<HardEvent::V_S>(EVENT_ID6);
-            for (uint32_t row = 0; row < rowCount; ++row) {
-                if (CausalColumns(chunk + row, nSize) == 0U) {
-                    rowMaxUb_.SetValue(row, static_cast<half>(-QFA_FP16_MAX_FINITE));
-                }
-            }
-            QfaSyncEvent<HardEvent::S_V>(EVENT_ID6);
+            RepairMaskedMax(chunk, rowCount, nSize);
         }
         Cast(rowMaxFloatUb_, rowMaxUb_, RoundMode::CAST_NONE, rowCount);
         PipeBarrier<PIPE_V>();
@@ -963,19 +1039,22 @@ private:
         BinaryRepeatParams subParams(1, 0, 0, rowStride, 1, 1);
         if constexpr (D64_REUSE_MASK)
             SetVectorMask<half>(FP16_REPEAT_LANES);
-        for (uint32_t seg = 0; seg < segments; ++seg) {
-            if (HeadDimAlign() > Int8GqaTnd::QFA_LARGE_FP32_HEAD_DIM_THRESHOLD) {
-                // Round Q dequantization before max subtraction for the larger-D path. Keeping the two FP16
-                // operations explicit stabilizes the following static INT8 P rounding.
-                BinaryRepeatParams scaleParams = subParams;
-                scaleParams.src0BlkStride = 1;
-                scaleParams.src0RepStride = rowStride;
+        if (HeadDimAlign() > Int8GqaTnd::QFA_LARGE_FP32_HEAD_DIM_THRESHOLD) {
+            // Disjoint segments share one fence. Retain explicit FP16 Mul rounding before Add.
+            BinaryRepeatParams scaleParams = subParams;
+            scaleParams.src0BlkStride = 1;
+            scaleParams.src0RepStride = rowStride;
+            for (uint32_t seg = 0; seg < segments; ++seg) {
                 Mul<half, true>(scoreUb_[seg * FP16_REPEAT_LANES], scoreUb_[seg * FP16_REPEAT_LANES], qBroadcast,
                                 FP16_REPEAT_LANES, static_cast<uint8_t>(rowCount), scaleParams);
-                PipeBarrier<PIPE_V>();
+            }
+            PipeBarrier<PIPE_V>();
+            for (uint32_t seg = 0; seg < segments; ++seg) {
                 Add<half, !D64_REUSE_MASK>(scoreUb_[seg * FP16_REPEAT_LANES], scoreUb_[seg * FP16_REPEAT_LANES],
                                            rowBrcUb_, FP16_REPEAT_LANES, static_cast<uint8_t>(rowCount), scaleParams);
-            } else {
+            }
+        } else {
+            for (uint32_t seg = 0; seg < segments; ++seg) {
                 FusedMulAdd<half, !D64_REUSE_MASK>(scoreUb_[seg * FP16_REPEAT_LANES], qBroadcast, rowBrcUb_,
                                                    FP16_REPEAT_LANES, static_cast<uint8_t>(rowCount), subParams);
             }
@@ -1009,7 +1088,7 @@ private:
         }
         // MulCast must finish reading scores before the in-place row reduction overwrites them.
         PipeBarrier<PIPE_V>();
-        if constexpr (D96_PREFILL)
+        if (PublishPBeforeSum())
             PublishP(slot, chunk, Min32(VecRows(), rows_ - chunk));
 
         // FIA's 512-column row reduction sums four aligned 128-column segments in place and issues only one
@@ -1050,6 +1129,32 @@ private:
             ResetMask();
     }
 
+    __aicore__ inline void RepairMaskedMax(uint32_t chunk, uint32_t rowCount, uint32_t nSize)
+    {
+        if constexpr (!WINDOWED && PATH == Int8GqaPath::TND) {
+            const uint64_t first = static_cast<uint64_t>(mStart_) + rowStart_ + chunk;
+            if (QuantFlashAttnLayoutInt8<PATH>::IsSg(tiling_.layoutQ) && nSize != 0U && nStart_ <= tiling_.seqLenKv &&
+                first + rowCount <= UINT32_MAX) {
+                // Token-major rows are monotone. floor(row/G) < nStart + Sq - Sk is one empty prefix.
+                const int64_t firstValid = static_cast<int64_t>(nStart_) + tiling_.seqLenQ - tiling_.seqLenKv;
+                const uint64_t threshold = firstValid > 0 ? static_cast<uint64_t>(firstValid) * tiling_.groupSize : 0U;
+                const uint64_t empty = threshold > first ? threshold - first : 0U;
+                const uint32_t count = empty < rowCount ? static_cast<uint32_t>(empty) : rowCount;
+                if (count != 0U) {
+                    Duplicate(rowMaxUb_, static_cast<half>(-QFA_FP16_MAX_FINITE), count);
+                    PipeBarrier<PIPE_V>();
+                }
+                return;
+            }
+        }
+        QfaSyncEvent<HardEvent::V_S>(EVENT_ID6);
+        for (uint32_t row = 0; row < rowCount; ++row) {
+            if (CausalColumns(chunk + row, nSize) == 0U)
+                rowMaxUb_.SetValue(row, static_cast<half>(-QFA_FP16_MAX_FINITE));
+        }
+        QfaSyncEvent<HardEvent::S_V>(EVENT_ID6);
+    }
+
     // Apply one FP32 coefficient per row, using the FIA repeat pattern. A2/A3 vmadd computes dst = dst * src0 +
     // src1. Preserve this operand order.
     template <bool DIVIDE, typename T>
@@ -1061,10 +1166,18 @@ private:
         const uint32_t width = sizeof(T) == sizeof(half) ? HeadDimAlign() : HeadDim();
         BinaryRepeatParams params(1, DIVIDE ? 1 : 0, DIVIDE ? 0 : 1, stride, DIVIDE ? stride : 1, DIVIDE ? 1 : stride);
         const uint32_t full = width / REPEAT * REPEAT;
-        for (uint32_t column = 0U; column < full; column += REPEAT)
-            OutputColumnOperation<DIVIDE>(acc[column], pv[column], coefficient, REPEAT, rows, params);
-        if (full < width)
-            OutputColumnOperation<DIVIDE>(acc[full], pv[full], coefficient, width - full, rows, params);
+        // Keep manual repeat counts below 256. Each row retains the original arithmetic and operand order.
+        const uint32_t rowsPerRepeat = WholeFp16Pv() ? PV_OVERLAY_ROWS : rows;
+        for (uint32_t row = 0U; row < rows; row += rowsPerRepeat) {
+            const uint32_t count = Min32(rowsPerRepeat, rows - row), offset = row * HeadDimAlign();
+            auto rowCoefficient = coefficient[row * BLOCK];
+            for (uint32_t column = 0U; column < full; column += REPEAT)
+                OutputColumnOperation<DIVIDE>(acc[offset + column], pv[offset + column], rowCoefficient, REPEAT, count,
+                                              params);
+            if (full < width)
+                OutputColumnOperation<DIVIDE>(acc[offset + full], pv[offset + full], rowCoefficient, width - full,
+                                              count, params);
+        }
     }
     template <bool DIVIDE, typename T>
     __aicore__ inline void OutputColumnOperation(const LocalTensor<T>& acc, const LocalTensor<T>& pv,
@@ -1380,8 +1493,10 @@ private:
         {
             // Only final writeback converts to BF16. Reuse the idle score-buffer tail, disjoint from PV and
             // broadcast scratch; no extra UB allocation.
+            // Whole-AIV PV may fill dataBuf. Broadcasts have retired before CopyOut, so reuse tmp.
             LocalTensor<float> castScratch =
-                dataBuf_.Get<float>()[VecRows() * MAX_BLOCK_N - OUTPUT_CAST_CHUNK_ELEMENTS];
+                WholeFp16Pv() ? tmpBuf_.Get<float>() :
+                                dataBuf_.Get<float>()[VecRows() * MAX_BLOCK_N - OUTPUT_CAST_CHUNK_ELEMENTS];
             const uint32_t castCount = chunkRows * HeadDimAlign();
             for (uint32_t offset = 0; offset < castCount; offset += OUTPUT_CAST_CHUNK_ELEMENTS) {
                 const uint32_t size = Min32(castCount - offset, OUTPUT_CAST_CHUNK_ELEMENTS);
