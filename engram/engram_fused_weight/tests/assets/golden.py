@@ -95,8 +95,40 @@ def golden_engram_fused_weight(x1, x2, dtype_hint="bf16"):
     return _mul_fp32_ieee(x1, x2)
 
 
+def _to_fp32_device(a, dtype_hint="bf16"):
+    """三方实现输入 -> device 上的 torch.float32; torch 张量保持原 device。"""
+    if isinstance(a, torch.Tensor) or hasattr(a, "detach"):
+        return a.detach().contiguous().to(torch.float32)
+    return _to_fp32(a, dtype_hint)
+
+
+def golden_engram_fused_weight_torch(x1, x2, dtype_hint="bf16"):
+    """torch 设备端三方参考 (cross_check 用): y = fp32(x1) * fp32(x2)。"""
+    x1 = _to_fp32_device(x1, dtype_hint)
+    x2 = _to_fp32_device(x2, dtype_hint)
+    if x1.shape != x2.shape:
+        raise ValueError(f"x1 shape {x1.shape} != x2 shape {x2.shape}")
+    return x1 * x2
+
+
+class EngramFusedWeightTorchThirdParty:
+    """kernel/GEIR 三方对照: 参数名同 engram_fused_weight_def.cpp, 输出 torch 张量。"""
+
+    def __call__(self, weight_hidden, weight_embed, **kwargs):
+        return [golden_engram_fused_weight_torch(weight_hidden, weight_embed)]
+
+
+class AclnnEngramFusedWeightTorchThirdParty:
+    """aclnn 三方对照: 参数名同 aclnnEngramFusedWeightGetWorkspaceSize, 输出张量忽略。"""
+
+    def __call__(self, weightHidden, weightEmbed, weightFused=None, **kwargs):
+        return [golden_engram_fused_weight_torch(weightHidden, weightEmbed)]
+
+
 class EngramFusedWeightTestSpec:
     """kernel/geir 流程 (numpy 入参), 参数序同 engram_fused_weight_def.cpp。"""
+
+    third_party = {"torch": EngramFusedWeightTorchThirdParty}
 
     def golden(*args, **kwargs):
         x1, x2 = args[:2]
@@ -108,6 +140,8 @@ class EngramFusedWeightTestSpec:
 
 class AclnnEngramFusedWeightTestSpec:
     """aclnn 流程 (torch 入参), 输出 tensor 作为末位入参传入、被忽略。"""
+
+    third_party = {"torch": AclnnEngramFusedWeightTorchThirdParty}
 
     def golden(*args, **kwargs):
         tensors = [
@@ -124,6 +158,8 @@ class AclnnEngramFusedWeightTestSpec:
 
 class EngramFusedWeightE2ESpec:
     """E2E 流程 (torch 入参), 输出由接口返回。"""
+
+    third_party = {"torch": EngramFusedWeightTorchThirdParty}
 
     def golden(weight_hidden, weight_embed, **kwargs):
         hint = _dtype_hint_from_declared(kwargs, (weight_hidden, weight_embed))

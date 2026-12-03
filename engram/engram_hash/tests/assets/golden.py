@@ -92,8 +92,98 @@ def golden_engram_hash(ids, multipliers, vocab_sizes, offsets):
     return out
 
 
+def _as_device_tensor(t):
+    """torch 三方实现输入: torch.Tensor 保持原 device, numpy 退化为 CPU 张量。"""
+    if isinstance(t, torch.Tensor) or hasattr(t, "detach"):
+        return t.detach().contiguous()
+    return torch.from_numpy(np.ascontiguousarray(t))
+
+
+def golden_engram_hash_torch(ids, multipliers, vocab_sizes, offsets):
+    """torch 设备端三方参考 (cross_check 用), 与 golden_engram_hash 同一契约。
+
+    与 golden 的差别只在执行后端: 全程留在输入 device (GPU) 上, 按 token 分块
+    控制显存; 数学语义 (int64 回绕 / truncmod / V=0 余数 -1 / int32 存储回绕)
+    与 golden 完全一致。
+    """
+    ids = _as_device_tensor(ids).to(torch.int64)
+    mult = _as_device_tensor(multipliers).to(torch.int64)
+    vocab = _as_device_tensor(vocab_sizes).to(torch.int64)
+    offs = _as_device_tensor(offsets).to(torch.int64)
+
+    num_tokens, m = ids.shape
+    layers = mult.shape[0]
+    _, _, tables = vocab.shape
+    num_out_cols = (m - 1) * tables
+
+    out = torch.empty(
+        (layers, num_tokens, num_out_cols), dtype=torch.int32, device=ids.device
+    )
+    if num_tokens == 0 or layers == 0 or num_out_cols == 0:
+        return out
+
+    ngram_idx = torch.arange(num_out_cols, device=ids.device) // tables
+    col_in_table = torch.arange(num_out_cols, device=ids.device) % tables
+
+    for l in range(layers):
+        mult_l = mult[l]
+        offs_l = offs[l]
+        v = vocab[l][ngram_idx, col_in_table]
+        v_abs = torch.where(v >= 0, v, -v)  # 负 V 按 |V| 取模 (truncmod)
+        v_safe = torch.where(v_abs == 0, torch.ones_like(v_abs), v_abs)  # V=0 除零防护
+
+        for t0 in range(0, num_tokens, _TOKEN_CHUNK):
+            t1 = min(t0 + _TOKEN_CHUNK, num_tokens)
+            ids_blk = ids[t0:t1]
+
+            h = torch.empty(
+                (t1 - t0, num_out_cols), dtype=torch.int64, device=ids.device
+            )
+            h[:] = (ids_blk[:, 0] * mult_l[0]).unsqueeze(1)
+            for k in range(1, m):
+                h[:, (k - 1) * tables :] ^= ids_blk[:, k : k + 1] * mult_l[k]
+
+            q = torch.div(h, v_safe.unsqueeze(0), rounding_mode="trunc")
+            r = h - q * v_safe.unsqueeze(0)
+            r = torch.where(v == 0, torch.full_like(r, -1), r)
+            r = torch.where(r < 0, r + v.unsqueeze(0), r)
+
+            out[l, t0:t1] = (
+                r.to(torch.int32).to(torch.int64) + offs_l.unsqueeze(0)
+            ).to(torch.int32)
+    return out
+
+
+class EngramHashTorchThirdParty:
+    """kernel/GEIR 三方对照: 参数名同 engram_hash_def.cpp, 输出 torch 张量。"""
+
+    def __call__(self, ngram_token_ids, multipliers, vocab_sizes, offsets, **kwargs):
+        return [
+            golden_engram_hash_torch(ngram_token_ids, multipliers, vocab_sizes, offsets)
+        ]
+
+
+class AclnnEngramHashTorchThirdParty:
+    """aclnn 三方对照: 参数名同 aclnnEngramHashGetWorkspaceSize, 输出张量忽略。"""
+
+    def __call__(
+        self,
+        ngramTokenIds,
+        multipliers,
+        vocabSizes,
+        offsets,
+        hashIndices=None,
+        **kwargs,
+    ):
+        return [
+            golden_engram_hash_torch(ngramTokenIds, multipliers, vocabSizes, offsets)
+        ]
+
+
 class EngramHashTestSpec:
     """kernel/geir 流程 (numpy 入参), 参数序同 engram_hash_def.cpp。"""
+
+    third_party = {"torch": EngramHashTorchThirdParty}
 
     def golden(*args, **kwargs):
         ids, multipliers, vocab_sizes, offsets = args[:4]
@@ -104,6 +194,8 @@ class EngramHashTestSpec:
 
 class AclnnEngramHashTestSpec:
     """aclnn 流程 (torch 入参), 输出 tensor 作为末位入参传入、被忽略。"""
+
+    third_party = {"torch": AclnnEngramHashTorchThirdParty}
 
     def golden(*args, **kwargs):
         tensors = [
@@ -119,6 +211,8 @@ class AclnnEngramHashTestSpec:
 
 class EngramHashE2ESpec:
     """E2E 流程 (torch 入参), 输出由接口返回。"""
+
+    third_party = {"torch": EngramHashTorchThirdParty}
 
     def golden(ngram_token_ids, multipliers, vocab_sizes, offsets, **kwargs):
         return [golden_engram_hash(ngram_token_ids, multipliers, vocab_sizes, offsets)]
