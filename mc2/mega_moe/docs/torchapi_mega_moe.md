@@ -1507,7 +1507,11 @@ sym_buffer.update_group(group) -> None
     - intermediate_hidden为l1_weights的Linear1输出宽度的一半，范围[256, 4096]且128对齐（即该输出宽度为2 × intermediate_hidden，范围[512, 8192]且256对齐），取值范围与`activation`无关。门控激活将该宽度按gate、up各分一半，激活输出宽度为intermediate_hidden；"gelu"为逐元素激活、不拆分，激活输出宽度即2 × intermediate_hidden。
     - ep_world_size范围 [2, 1024]。
     - num_experts范围 [ep_world_size, 2048]，且num_experts % ep_world_size == 0。
-    - max_recv_token_num范围 [0, num_max_tokens_per_rank × ep_world_size × min(num_topk, local_moe_expert_num)]；建议保持默认值0，由接口自动计算接收容量。实际生效的接收行数（取默认值0时为自动计算结果）必须不超过UINT32_MAX，超出时算子在tiling阶段报错，不做静默截断。
+    - `max_recv_token_num`：取值范围为 `[0, num_max_tokens_per_rank × ep_world_size × min(num_topk, local_moe_expert_num)]`。
+      - **默认值0**：由接口按 `num_max_tokens_per_rank × ep_world_size × min(num_topk, local_moe_expert_num)` 自动计算接收容量，建议保持默认值。其中 `local_moe_expert_num` 表示每个Rank的路由专家数。
+      - **非零值**：所有Rank必须取值一致，且满足 `max_recv_token_num ≥ max_r(recv_rows[r])`。`recv_rows[r]` 为所有源Rank、所有Token的topK路由中，目标专家属于Rank r的路由条目数；同一Token命中本Rank的多个路由专家时按多行计数，共享专家不计入此接收量。`全局Token数 × num_topk ÷ ep_world_size` 仅为均衡路由下的平均接收量，不能作为任意路由分布的安全上界。
+      - **容量不足**：当前实现会截断超额接收行；非去重场景表现为输出精度错误，跨机去重场景可能因归约等待缺失贡献而超时。该参数不提供超额Token丢弃功能。
+      - **数值限制**：手动指定或默认值0自动计算得到的生效容量，均不得超过 `UINT32_MAX`；超过时在tiling阶段报错。
     - dispatch_quant_out_dtype支持torch.float8_e5m2、torch.float8_e4m3fn、torch_npu.float4_e2m1fn_x2（该值是整型枚举，取值296；FLOAT4_E2M1只能以该整型枚举传入，不能传torch.dtype），以及表示A16W16非量化直通的默认值None。
     - dispatch_quant_mode取值为0或4。4表示算子内部对bfloat16的x做MX逐组量化（group size = 32，量化缩放因子类型为FLOAT8_E8M0），对应A8W8-FP、A8W4-FP、A4W4-FP场景；0表示预量化直通，即x已经是量化后的数据、算子内部不再量化，缩放因子由scales入参给出。
     - 预量化直通（dispatch_quant_mode = 0且dispatch_quant_out_dtype为FLOAT8_E5M2、float8_e4m3fn或torch_npu.float4_e2m1fn_x2）的约束：x的数据类型必须与dispatch_quant_out_dtype指定的逻辑类型一致；scales为必选；仅支持topo_type = 0（MTE拓扑），Layered拓扑（topo_type = 1或2）均不支持；shared_expert_quant_out_dtype只能取None或与dispatch_quant_out_dtype相同。
