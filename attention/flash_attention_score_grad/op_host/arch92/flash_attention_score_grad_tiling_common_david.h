@@ -114,6 +114,7 @@ constexpr uint32_t SEED_ATTR_IDX = 9;
 constexpr uint32_t OFFSET_ATTR_IDX = 10;
 constexpr uint32_t OUTDTYPE_ATTR_IDX = 11;
 constexpr uint32_t TND_SOFTMAX_IN_ATTR_IDX = 12;
+constexpr uint32_t DSINKOUT_IDX = 6;
 
 constexpr uint32_t GM_ALIGN = 512;
 
@@ -138,6 +139,7 @@ constexpr uint32_t S2CV_RATIO_DEFAULT = 1;
 constexpr uint32_t WORKSPACE_BUFFER = 20 * 1024 * 1024;
 constexpr uint32_t BIT_NUMS = 8;
 constexpr uint32_t DAVID_CORE_NUM = 64;
+constexpr int64_t ALIGN64 = 64;
 constexpr int64_t ALIGN128 = 128;
 constexpr int64_t ALIGN256 = 256;
 constexpr int64_t BN2_MAX_S = 128;

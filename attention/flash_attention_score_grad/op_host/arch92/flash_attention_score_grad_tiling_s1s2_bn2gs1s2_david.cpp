@@ -16,6 +16,7 @@
 #include "flash_attention_score_grad_tiling_s1s2_bn2gs1s2_david.h"
 #include "op_host/tiling_templates_registry.h"
 #include "op_host/tiling_type.h"
+#include "log/log.h"
 #include "err/ops_err.h"
 
 using namespace optiling::fag;
@@ -153,45 +154,68 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::QuantScaleShapeValid
     auto deqScaleOShape = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::D_SCALE_O));
     if (deqScaleQShape != nullptr && deqScaleKShape != nullptr && deqScaleVShape != nullptr &&
         deqScaleDyShape != nullptr && deqScaleOShape != nullptr) {
+        std::string dScaleShapesMsg = "{" + Ops::Base::ToString(deqScaleQShape->GetStorageShape()) + ", " +
+                                      Ops::Base::ToString(deqScaleDyShape->GetStorageShape()) + ", " +
+                                      Ops::Base::ToString(deqScaleOShape->GetStorageShape()) + "}";
         OP_CHECK_IF(!(deqScaleQShape->GetStorageShape() == deqScaleDyShape->GetStorageShape() &&
                       deqScaleDyShape->GetStorageShape() == deqScaleOShape->GetStorageShape()),
-                    OP_LOGE(context_, "deqScaleQShape, deqScaleDyShape and deqScaleOShape are not equal."),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "dScaleQOptional, dScaleDyOptional, dScaleOOptional",
+                        dScaleShapesMsg.c_str(),
+                        "The shapes of dScaleQOptional, dScaleDyOptional and dScaleOOptional must be the same"),
                     return ge::GRAPH_FAILED);
+        std::string dScaleKVShapesMsg = "{" + Ops::Base::ToString(deqScaleKShape->GetStorageShape()) + ", " +
+                                        Ops::Base::ToString(deqScaleVShape->GetStorageShape()) + "}";
         OP_CHECK_IF(deqScaleKShape->GetStorageShape() != deqScaleVShape->GetStorageShape(),
-                    OP_LOGE(context_, "deqScaleKShape nd deqScaleVShape are not equal."), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "dScaleKOptional, dScaleVOptional", dScaleKVShapesMsg.c_str(),
+                        "The shapes of dScaleKOptional and dScaleVOptional must be the same"),
+                    return ge::GRAPH_FAILED);
 
         int64_t deqScaleQDimNum = deqScaleQShape->GetStorageShape().GetDimNum();
         if (deqScaleQDimNum != 0) {
             OP_CHECK_IF(deqScaleQDimNum != DEQUANT_SCALE_SHAPE_DIM,
-                        OP_LOGE(context_, "Invalid deqScaleQ dimNum [%ld], only support 4 dims.", deqScaleQDimNum),
+                        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("FlashAttentionScoreGrad", "dScaleQOptional",
+                                                                 std::to_string(deqScaleQDimNum).c_str(),
+                                                                 "The shape dim of dScaleQOptional must be 4"),
                         return ge::GRAPH_FAILED);
             int64_t deqScaleQDim0 = deqScaleQShape->GetStorageShape().GetDim(INPUT_DIM_0);
             int64_t deqScaleQDim1 = deqScaleQShape->GetStorageShape().GetDim(INPUT_DIM_1);
             int64_t deqScaleQDim2 = deqScaleQShape->GetStorageShape().GetDim(INPUT_DIM_2);
             int64_t deqScaleQDim3 = deqScaleQShape->GetStorageShape().GetDim(INPUT_DIM_3);
-            OP_CHECK_IF(
-                deqScaleQDim0 != fBaseParams.b || deqScaleQDim1 != fBaseParams.n1 ||
-                    deqScaleQDim2 != (fBaseParams.s1 + QUANT_BLOCK_SIZE - 1) / QUANT_BLOCK_SIZE || deqScaleQDim3 != 1,
-                OP_LOGE(context_, "Invalid deqScaleQ shape [%ld,%ld,%ld,%ld], only support [B,N1,ceil(S1/%u),1].",
-                        deqScaleQDim0, deqScaleQDim1, deqScaleQDim2, deqScaleQDim3, QUANT_BLOCK_SIZE),
-                return ge::GRAPH_FAILED);
+            int64_t deqScaleQs1 = (fBaseParams.s1 + QUANT_BLOCK_SIZE - 1) / QUANT_BLOCK_SIZE;
+            std::string reasonQMsg = "The shape of dScaleQOptional must be [" + std::to_string(fBaseParams.b) + ", " +
+                                     std::to_string(fBaseParams.n1) + ", " + std::to_string(deqScaleQs1) + ", 1]";
+            OP_CHECK_IF(deqScaleQDim0 != fBaseParams.b || deqScaleQDim1 != fBaseParams.n1 ||
+                            deqScaleQDim2 != (fBaseParams.s1 + QUANT_BLOCK_SIZE - 1) / QUANT_BLOCK_SIZE ||
+                            deqScaleQDim3 != 1,
+                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "dScaleQOptional",
+                                                              Ops::Base::ToString(deqScaleQShape->GetStorageShape()),
+                                                              reasonQMsg.c_str()),
+                        return ge::GRAPH_FAILED);
         }
 
         int64_t deqScaleKDimNum = deqScaleKShape->GetStorageShape().GetDimNum();
         if (deqScaleKDimNum != 0) {
             OP_CHECK_IF(deqScaleKDimNum != DEQUANT_SCALE_SHAPE_DIM,
-                        OP_LOGE(context_, "Invalid deqScaleK dimNum [%ld], only support 4 dims.", deqScaleKDimNum),
+                        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("FlashAttentionScoreGrad", "dScaleKOptional",
+                                                                 std::to_string(deqScaleKDimNum).c_str(),
+                                                                 "The shape dim of dScaleKOptional must be 4"),
                         return ge::GRAPH_FAILED);
             int64_t deqScaleKDim0 = deqScaleKShape->GetStorageShape().GetDim(INPUT_DIM_0);
             int64_t deqScaleKDim1 = deqScaleKShape->GetStorageShape().GetDim(INPUT_DIM_1);
             int64_t deqScaleKDim2 = deqScaleKShape->GetStorageShape().GetDim(INPUT_DIM_2);
             int64_t deqScaleKDim3 = deqScaleKShape->GetStorageShape().GetDim(INPUT_DIM_3);
-            OP_CHECK_IF(
-                deqScaleKDim0 != fBaseParams.b || deqScaleKDim1 != fBaseParams.n2 ||
-                    deqScaleKDim2 != (fBaseParams.s2 + QUANT_BLOCK_SIZE - 1) / QUANT_BLOCK_SIZE || deqScaleKDim3 != 1,
-                OP_LOGE(context_, "Invalid deqScaleK shape [%ld,%ld,%ld,%ld], only support [B,N2,ceil(S2/%u),1].",
-                        deqScaleKDim0, deqScaleKDim1, deqScaleKDim2, deqScaleKDim3, QUANT_BLOCK_SIZE),
-                return ge::GRAPH_FAILED);
+            int64_t deqScaleKs2 = (fBaseParams.s2 + QUANT_BLOCK_SIZE - 1) / QUANT_BLOCK_SIZE;
+            std::string reasonKMsg = "The shape of dScaleKOptional must be [" + std::to_string(fBaseParams.b) + ", " +
+                                     std::to_string(fBaseParams.n2) + ", " + std::to_string(deqScaleKs2) + ", 1]";
+            OP_CHECK_IF(deqScaleKDim0 != fBaseParams.b || deqScaleKDim1 != fBaseParams.n2 ||
+                            deqScaleKDim2 != (fBaseParams.s2 + QUANT_BLOCK_SIZE - 1) / QUANT_BLOCK_SIZE ||
+                            deqScaleKDim3 != 1,
+                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "dScaleKOptional",
+                                                              Ops::Base::ToString(deqScaleKShape->GetStorageShape()),
+                                                              reasonKMsg.c_str()),
+                        return ge::GRAPH_FAILED);
         }
     }
     return ge::GRAPH_SUCCESS;
@@ -211,20 +235,44 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::QuantScaleDtypeValid
         auto deqScaleVDtype = deqScaleVInput->GetDataType();
         auto deqScaleDyDtype = deqScaleDyInput->GetDataType();
         auto deqScaleODtype = deqScaleOInput->GetDataType();
+        std::string deqScaleDtype = ge::TypeUtils::DataTypeToSerialString(deqScaleQDtype) + ", " +
+                                    ge::TypeUtils::DataTypeToSerialString(deqScaleKDtype) + ", " +
+                                    ge::TypeUtils::DataTypeToSerialString(deqScaleVDtype) + ", " +
+                                    ge::TypeUtils::DataTypeToSerialString(deqScaleDyDtype) + ", " +
+                                    ge::TypeUtils::DataTypeToSerialString(deqScaleODtype);
         OP_CHECK_IF(deqScaleQDtype != ge::DT_FLOAT || deqScaleKDtype != ge::DT_FLOAT ||
                         deqScaleVDtype != ge::DT_FLOAT || deqScaleDyDtype != ge::DT_FLOAT ||
                         deqScaleODtype != ge::DT_FLOAT,
-                    OP_LOGE(context_,
-                            "Invalid deqScaleDType [deqScaleQDtype:%s, deqScaleKDtype:%s, deqScaleVDtype:%s, "
-                            "deqScaleDyDtype:%s, deqScaleODtype:%s], only support FLOAT32.",
-                            ge::TypeUtils::DataTypeToSerialString(deqScaleQDtype).c_str(),
-                            ge::TypeUtils::DataTypeToSerialString(deqScaleKDtype).c_str(),
-                            ge::TypeUtils::DataTypeToSerialString(deqScaleVDtype).c_str(),
-                            ge::TypeUtils::DataTypeToSerialString(deqScaleDyDtype).c_str(),
-                            ge::TypeUtils::DataTypeToSerialString(deqScaleODtype).c_str()),
+                    OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+                        "FlashAttentionScoreGrad",
+                        "dScaleQOptional, dScaleKOptional, dScaleVOptional, dScaleDyOptional, dScaleOOptional",
+                        deqScaleDtype.c_str(),
+                        "The dtypes of dScaleQOptional, dScaleKOptional, dScaleVOptional, dScaleDyOptional and "
+                        "dScaleOOptional must be FLOAT32"),
                     return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
+}
+
+inline bool IsSameShape(const gert::StorageShape* aShape, const gert::StorageShape* bShape)
+{
+    OP_CHECK_IF((aShape == nullptr) || (bShape == nullptr),
+                OP_LOGW("flash_attention_score_grad_tiling_s1s2_bn2gs1s2_david", "aShape or bShape is nullptr."),
+                return false);
+    uint32_t dimSizeA = aShape->GetStorageShape().GetDimNum();
+    uint32_t dimSizeB = bShape->GetStorageShape().GetDimNum();
+    if (dimSizeA != dimSizeB) {
+        return false;
+    }
+
+    for (uint32_t i = 0; i < dimSizeA; i++) {
+        auto dimA = aShape->GetStorageShape().GetDim(i);
+        auto dimB = bShape->GetStorageShape().GetDim(i);
+        if (dimA != dimB) {
+            return false;
+        }
+    }
+    return true;
 }
 
 ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
@@ -244,8 +292,36 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
     auto keyRope = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::KEY_ROPE_IDX));
     const gert::Shape* keyRopeShape = &keyRope->GetStorageShape();
     bool hasKeyRope = keyRope != nullptr && keyRopeShape->GetDimNum() != 0;
+
+    // get dy/attentionIn
+    auto dy = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::DY));
+    const gert::Shape* dyShape = &dy->GetStorageShape();
+    auto attentionIn = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::ATTENTION_IN));
+    const gert::Shape* attentionInShape = attentionIn == nullptr ? nullptr : &attentionIn->GetStorageShape();
+    const gert::Shape& qShape = queryShape->GetStorageShape();
+    const gert::Shape& kShape = keyShape->GetStorageShape();
+    const gert::Shape& vShape = valueShape->GetStorageShape();
+
+    std::string qdyShapesMsg = "{" + Ops::Base::ToString(qShape) + ", " + Ops::Base::ToString(*dyShape) + "}";
+    std::string kvShapesMsg = "{" + Ops::Base::ToString(kShape) + ", " + Ops::Base::ToString(vShape) + "}";
+    std::string vdyShapesMsg = "{" + Ops::Base::ToString(vShape) + ", " + Ops::Base::ToString(*dyShape) + "}";
+
+    if (!IsSameShape(dy, attentionIn)) {
+        std::string attentionInShapeMsg = attentionInShape == nullptr ? "null" : Ops::Base::ToString(*attentionInShape);
+        std::string shapesMsg = "{" + Ops::Base::ToString(*dyShape) + ", " + attentionInShapeMsg + "}";
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy, attentionInOptional", shapesMsg.c_str(),
+                                               "The shapes of dy and attentionInOptional must be the same");
+        return ge::GRAPH_PARAM_INVALID;
+    }
+
     if (hasQueryRope ^ hasKeyRope) {
-        OP_LOGE(context_, "query_rope and key_rope should be present or absent at the same time, check this.");
+        std::string qrShape = hasQueryRope ? Ops::Base::ToString(*queryRopeShape) : "null";
+        std::string krShape = hasKeyRope ? Ops::Base::ToString(*keyRopeShape) : "null";
+        std::string shapeMsg = "{" + qrShape + ", " + krShape + "}";
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            "FlashAttentionScoreGrad", "queryRopeOptional, keyRopeOptional", shapeMsg.c_str(),
+            "queryRopeOptional, keyRopeOptional cannot be empty tensors, if queryRopeOptional is an "
+            "empty tensor, keyRopeOptional must also be an empty tensor");
         return ge::GRAPH_PARAM_INVALID;
     }
     fBaseParams.hasRope = hasQueryRope && hasKeyRope;
@@ -266,6 +342,33 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         fBaseParams.s2 = keyShape->GetStorageShape().GetDim(INPUT_DIM_0);
         qRopeD = fBaseParams.hasRope ? queryRopeShape->GetDim(INPUT_DIM_2) / headNum : 0;
         kRopeD = fBaseParams.hasRope ? keyRopeShape->GetDim(INPUT_DIM_2) / fBaseParams.n2 : 0;
+
+        std::string hAxisMsg =
+            "When inputLayout is SBH, h axis of dy must be exactly divisible by " + std::to_string(headNum);
+        OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_2) % headNum != 0,
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
+                                                           Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
+                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
+                        (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
+                        "B axis and s axis of dy must be equal to b axis and s axis of query"),
+                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
+                        (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
+                        "B axis and s axis of value must be equal to b axis and s axis of keyIn"),
+                    return ge::GRAPH_PARAM_INVALID);
+        auto dyDDim = dyShape->GetDim(INPUT_DIM_2) / headNum;
+        auto qkDDim = qShape.GetDim(INPUT_DIM_2) / headNum;
+        auto vNdim = kShape.GetDim(INPUT_DIM_2) / qkDDim;
+        auto vDDim = vShape.GetDim(INPUT_DIM_2) / vNdim;
+        OP_CHECK_IF(vDDim != dyDDim,
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
+                                                           "D axis of dy must be equal to d axis of value"),
+                    return ge::GRAPH_PARAM_INVALID);
     } else if (strcmp(inputLayout, "BSH") == 0) {
         OP_LOGD(context_, "inputLayout == BSH queryShape");
         fBaseParams.layoutType = INPUT_FORMAT_BS2N2GD;
@@ -280,6 +383,33 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         fBaseParams.s2 = keyShape->GetStorageShape().GetDim(INPUT_DIM_1);
         qRopeD = fBaseParams.hasRope ? queryRopeShape->GetDim(INPUT_DIM_2) / headNum : 0;
         kRopeD = fBaseParams.hasRope ? keyRopeShape->GetDim(INPUT_DIM_2) / fBaseParams.n2 : 0;
+
+        std::string hAxisMsg =
+            "When inputLayout is BSH, h axis of dy must be exactly divisible " + std::to_string(headNum);
+        OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
+                        (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
+                        "B axis and s axis of dy must be equal to b axis and s axis of query"),
+                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_2) % headNum != 0,
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
+                                                           Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
+                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
+                        (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
+                        "B axis and s axis of value must be equal to b axis and s axis of keyIn"),
+                    return ge::GRAPH_PARAM_INVALID);
+        auto qkDDim = qShape.GetDim(INPUT_DIM_2) / headNum;
+        auto vNdim = kShape.GetDim(INPUT_DIM_2) / qkDDim;
+        auto vDDim = vShape.GetDim(INPUT_DIM_2) / vNdim;
+        auto dyDDim = dyShape->GetDim(INPUT_DIM_2) / headNum;
+        OP_CHECK_IF(vDDim != dyDDim,
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
+                                                           "D axis of dy must be equal to d axis of value"),
+                    return ge::GRAPH_PARAM_INVALID);
     } else if (strcmp(inputLayout, "BNSD") == 0) {
         OP_LOGD(context_, "inputLayout == BNSD queryShape");
         fBaseParams.layoutType = INPUT_FORMAT_BN2GS2D;
@@ -296,6 +426,30 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         OP_LOGD(context_, "inputLayout == BNSD queryShape", "%ld, %ld, %ld, %ld,",
                 queryShape->GetStorageShape().GetDim(INPUT_DIM_0), queryShape->GetStorageShape().GetDim(INPUT_DIM_1),
                 queryShape->GetStorageShape().GetDim(INPUT_DIM_2), queryShape->GetStorageShape().GetDim(INPUT_DIM_3));
+
+        std::string hAxisMsg = "When inputLayout is BNSD, N axis of dy must be equal to " + std::to_string(headNum);
+        OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_1) != headNum,
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
+                                                           Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
+                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
+                        (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)) ||
+                        (qShape.GetDim(INPUT_DIM_2) != dyShape->GetDim(INPUT_DIM_2)),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
+                        "B axis, s axis and n axis of dy must be equal to b axis, s axis and n axis of query"),
+                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
+                        (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)) ||
+                        (kShape.GetDim(INPUT_DIM_2) != vShape.GetDim(INPUT_DIM_2)),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
+                        "B axis, s axis and n axis of value must be equal to b axis, s axis and n axis of keyIn"),
+                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF(vShape.GetDim(INPUT_DIM_3) != dyShape->GetDim(INPUT_DIM_3),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
+                                                           "D axis of dy must be equal to d axis of value"),
+                    return ge::GRAPH_PARAM_INVALID);
     } else if (strcmp(inputLayout, "TND") == 0) {
         OP_LOGD(context_, "inputLayout == TND");
         fBaseParams.layoutType = INPUT_FORMAT_TND;
@@ -304,14 +458,17 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         auto actualSeqKvlenTensor =
             context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_KV_LEN));
         if (actualSeqQlenTensor == nullptr || actualSeqKvlenTensor == nullptr) {
-            OP_LOGE("inputLayout = TND", "actualSeqQlenTensor or actualSeqKvlenTensor is nullptr");
+            OP_LOGE_WITH_INVALID_INPUT("FlashAttentionScoreGrad", "actualSeqQLenOptional, actualSeqKvLenOptional");
             return ge::GRAPH_PARAM_INVALID;
         }
 
         const size_t seqQShapeSize = actualSeqQlenTensor->GetShapeSize();
         const size_t kvSeqShapeSize = actualSeqKvlenTensor->GetShapeSize();
         if (seqQShapeSize != kvSeqShapeSize) {
-            OP_LOGE("inputLayout = TND", "actualSeqQlenTensor shapeSize is not equal actualSeqKvlenTensor");
+            std::string shapeSizeMsg = std::to_string(seqQShapeSize) + ", " + std::to_string(kvSeqShapeSize);
+            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                "FlashAttentionScoreGrad", "actualSeqQLenOptional, actualSeqKvLenOptional", shapeSizeMsg.c_str(),
+                "The shape sizes of actualSeqQLenOptional and actualSeqKvLenOptional must be same");
             return ge::GRAPH_PARAM_INVALID;
         }
 
@@ -377,6 +534,28 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         fBaseParams.d1 = valueShape->GetStorageShape().GetDim(INPUT_DIM_2);
         qRopeD = fBaseParams.hasRope ? queryRopeShape->GetDim(INPUT_DIM_2) : 0;
         kRopeD = fBaseParams.hasRope ? keyRopeShape->GetDim(INPUT_DIM_2) : 0;
+
+        std::string hAxisMsg = "When inputLayout is TND, N axis of dy must be equal to " + std::to_string(headNum);
+        OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_1) != headNum,
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
+                                                           Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
+                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
+                        (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
+                        "T axis and n axis of dy must be equal to t axis and n axis of query"),
+                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
+                        (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
+                        "T axis and n axis of value must be equal to t axis and n axis of keyIn"),
+                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF(vShape.GetDim(INPUT_DIM_2) != dyShape->GetDim(INPUT_DIM_2),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
+                                                           "D axis of dy must be equal to d axis of value"),
+                    return ge::GRAPH_PARAM_INVALID);
     } else {
         OP_LOGD(context_, "inputLayout == BSND queryShape");
         // inputLayout = "BSND"
@@ -392,12 +571,39 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         fBaseParams.s2 = keyShape->GetStorageShape().GetDim(INPUT_DIM_1);
         qRopeD = fBaseParams.hasRope ? queryRopeShape->GetDim(INPUT_DIM_3) : 0;
         kRopeD = fBaseParams.hasRope ? keyRopeShape->GetDim(INPUT_DIM_3) : 0;
+
+        std::string hAxisMsg = "When inputLayout is BSND, N axis of dy must be equal to " + std::to_string(headNum);
+        OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_2) != headNum,
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
+                                                           Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
+                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
+                        (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)) ||
+                        (qShape.GetDim(INPUT_DIM_2) != dyShape->GetDim(INPUT_DIM_2)),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
+                        "B axis, s axis and n axis of dy must be equal to b axis, s axis and n axis of query"),
+                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
+                        (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)) ||
+                        (kShape.GetDim(INPUT_DIM_2) != vShape.GetDim(INPUT_DIM_2)),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
+                        "B axis, s axis and n axis of value must be equal to b axis, s axis and n axis of keyIn"),
+                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF(vShape.GetDim(INPUT_DIM_3) != dyShape->GetDim(INPUT_DIM_3),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
+                                                           "D axis of dy must be equal to d axis of value"),
+                    return ge::GRAPH_PARAM_INVALID);
     }
 
     // check rope
     if (fBaseParams.hasRope) {
         if (qRopeD != kRopeD || qRopeD != ROPE_D_64) {
-            OP_LOGE(context_, "query_rope and key_rope only support 64D, check this.");
+            std::string shapesMsg = Ops::Base::ToString(*queryRopeShape) + ", " + Ops::Base::ToString(*keyRopeShape);
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "queryRopeOptional, keyRopeOptional",
+                                                   shapesMsg.c_str(),
+                                                   "D of queryRopeOptional and keyRopeOptional must be equal to 64");
             return ge::GRAPH_PARAM_INVALID;
         }
     }
@@ -484,8 +690,9 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         } else if (outDType == 1) {
             fBaseParams.outDtype = DtypeEnum::BFLOAT16;
         } else {
-            OP_LOGE("GetOutDType", "outDType value is not valid, got %ld, try setting it to 0(fp16) or 1(bf16)",
-                    outDType);
+            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON("FlashAttentionScoreGrad", "outDtype", "Non-FLOAT16 or Non-BFLOAT16",
+                                                  "When the dtype of query is FLOAT8_E5M2 or FLOAT8_E4M3FN, "
+                                                  "the dtype of outDtype must be FLOAT16 or BFLOAT16");
             return ge::GRAPH_FAILED;
         }
     }
@@ -494,15 +701,17 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
     auto dropMaskShape = context_->GetOptionalInputShape(DROP_MASK_IDX);
     if (dropMask != nullptr && dropMaskShape != nullptr && dropMaskShape->GetStorageShape().GetDimNum() != 0) {
         if (!hasDrop) {
-            OP_LOGE(context_, "DropMask parameter is invalid, please check keepProb value.");
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                "FlashAttentionScoreGrad", "keepProb", std::to_string(fBaseParams.keepProb).c_str(),
+                "When optional parameter dropMaskOptional exists, the value of keepProb must be less than 1");
             return ge::GRAPH_FAILED;
         }
         auto dropMaskDType = dropMask->GetDataType();
-        OP_CHECK_IF(
-            dropMaskDType != ge::DT_UINT8,
-            OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "FAG invalid dropMask dtype[%s], only support uint8.",
-                                        ge::TypeUtils::DataTypeToSerialString(dropMaskDType).c_str()),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(dropMaskDType != ge::DT_UINT8,
+                    OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON("FlashAttentionScoreGrad", "dropMaskOptional",
+                                                          ge::TypeUtils::DataTypeToSerialString(dropMaskDType).c_str(),
+                                                          "The dtype of dropMaskOptional must be uint8"),
+                    return ge::GRAPH_FAILED);
         uint64_t dropMaskDim = dropMaskShape->GetStorageShape().GetDimNum();
         uint64_t dropMaskShapeSize = 1;
         for (uint64_t i = 0; i < dropMaskDim; ++i) {
@@ -511,8 +720,10 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         }
         auto shapeSize = AlignUp(fBaseParams.dropMaskSize, static_cast<uint64_t>(BIT_NUMS)) / BIT_NUMS;
         if (dropMaskShapeSize < shapeSize) {
-            OP_LOGE(context_, "FAG input dropMask shapeSize is invalid, it should not be less than %ld, but got %ld.",
-                    shapeSize, dropMaskShapeSize);
+            std::string reasonMsg =
+                "The shape size of dropMaskOptional cannot be less than " + std::to_string(shapeSize);
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON("FlashAttentionScoreGrad", "dropMaskOptional",
+                                                      std::to_string(dropMaskShapeSize).c_str(), reasonMsg.c_str());
             return ge::GRAPH_FAILED;
         }
         fBaseParams.dropMaskOuter = static_cast<uint8_t>(true);
@@ -2036,13 +2247,40 @@ bool FlashAttentionScoreGradTilingUs1s2Bs2David::SetSparseParams()
 ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessSinkInfo()
 {
     auto sinkShape = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::SINK_IDX));
+    auto dsinkShape = context_->GetOutputShape(DSINKOUT_IDX);
     if (sinkShape == nullptr || sinkShape->GetStorageShape().GetDimNum() == 0) {
         OP_LOGD(context_, "ProcessSinkInfo, sinkShape is null : %d", sinkShape == nullptr);
         fBaseParams.sinkOptional = EMPTY_TENSOR;
         return ge::GRAPH_SUCCESS;
     }
+    std::string sinkReasonMsg = "The shape of sinkInOptional must be [" + std::to_string(fBaseParams.n1) + "]";
+    OP_CHECK_IF(
+        (sinkShape->GetStorageShape().GetDimNum() != 1 || sinkShape->GetStorageShape().GetDim(0) != fBaseParams.n1),
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "sinkInOptional",
+                                               Ops::Base::ToString(sinkShape->GetStorageShape()).c_str(),
+                                               sinkReasonMsg.c_str()),
+        return ge::GRAPH_FAILED);
+    std::string dsinkReasonMsg = "The shape of dsinkOut must be [" + std::to_string(fBaseParams.n1) + "]";
+    OP_CHECK_IF(
+        (dsinkShape->GetStorageShape().GetDimNum() != 1 || dsinkShape->GetStorageShape().GetDim(0) != fBaseParams.n1),
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dsinkOut",
+                                               Ops::Base::ToString(dsinkShape->GetStorageShape()).c_str(),
+                                               dsinkReasonMsg.c_str()),
+        return ge::GRAPH_FAILED);
+    auto sinkInput = context_->GetOptionalInputDesc(static_cast<size_t>(InputIndex::SINK_IDX));
+    if (sinkInput != nullptr) {
+        auto sinkDtype = sinkInput->GetDataType();
+        OP_CHECK_IF(sinkDtype != ge::DT_FLOAT,
+                    OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON("FlashAttention", "sinkInOptional",
+                                                          ge::TypeUtils::DataTypeToSerialString(sinkDtype).c_str(),
+                                                          "The dtype of sinkInOptional must be FLOAT32"),
+                    return ge::GRAPH_FAILED);
+    }
     OP_CHECK_IF(!(fBaseParams.queryType == ge::DT_FLOAT16 || fBaseParams.queryType == ge::DT_BF16),
-                OP_LOGE(context_, "FAG sink, dtype only supports fp16 or bf16."), return ge::GRAPH_FAILED);
+                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                    "FlashAttention", "query", "Non-FLOAT16 or Non-BFLOAT16",
+                    "When optional parameter sinkInOptional exists, the dtype of query must be FLOAT16 or BFLOAT16"),
+                return ge::GRAPH_FAILED);
     fBaseParams.sinkOptional = NORMAL_TENSOR;
     return ge::GRAPH_SUCCESS;
 }
@@ -2052,7 +2290,9 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessPseNormal(con
     auto pseShape = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::PSE_SHIFT));
     auto pseShapeDim = pseShape->GetStorageShape().GetDimNum();
     if (pseShapeDim != PSE_NORMAL_SHAPE_DIM) {
-        OP_LOGE(context_, "The shape of pse is not 4 dimensions, got %ld", pseShapeDim);
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional",
+                                                 std::to_string(pseShapeDim).c_str(),
+                                                 "The shape dim of pseShiftOptional must be 4");
         return ge::GRAPH_PARAM_INVALID;
     }
 
@@ -2089,8 +2329,48 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessPseNormal(con
     } else if (isAlibiBNHS) {
         fBaseParams.pseShapeType = static_cast<uint32_t>(PseShapeType::PSE_SHAPE_TYPE_BNHS);
     } else {
-        OP_LOGE(context_, "The shape of pse[%ld,%ld,%ld,%ld] is invalid or tocken[%ld,%ld] not casual", dim0, dim1,
-                dim2, dim3, fBaseParams.s1Token, fBaseParams.s2Token);
+        if (isTndPse) {
+            std::string shapeMsg = std::to_string(dim0) + ", " + std::to_string(dim1) + ", " + std::to_string(dim2) +
+                                   ", " + std::to_string(dim3);
+            std::string reasonMsg = "The shape of pseShiftOptional must be [1, " + std::to_string(fBaseParams.n1) +
+                                    ", 1024, " + std::to_string(fBaseParams.s2) + "] or [" +
+                                    std::to_string(fBaseParams.b) + ", " + std::to_string(fBaseParams.n1) + ", 1024, " +
+                                    std::to_string(fBaseParams.s2) + "]";
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional", shapeMsg.c_str(),
+                                                  reasonMsg.c_str());
+        } else if (isPse && !isTnd) {
+            std::string shapeMsg = std::to_string(dim0) + ", " + std::to_string(dim1) + ", " + std::to_string(dim2) +
+                                   ", " + std::to_string(dim3);
+            std::string reasonMsg = "The shape of pseShiftOptional must be [1, " + std::to_string(fBaseParams.n1) +
+                                    ", 1024, " + std::to_string(fBaseParams.s2) + "] or [" +
+                                    std::to_string(fBaseParams.b) + ", " + std::to_string(fBaseParams.n1) + ", 1024, " +
+                                    std::to_string(fBaseParams.s2) + "] or [" + std::to_string(fBaseParams.b) + ", " +
+                                    std::to_string(fBaseParams.n1) + ", 1, " + std::to_string(fBaseParams.s2) +
+                                    "] or [" + std::to_string(fBaseParams.b) + ", " + std::to_string(fBaseParams.n1) +
+                                    ", " + std::to_string(fBaseParams.s1) + ", " + std::to_string(fBaseParams.s2) +
+                                    "] or [1, " + std::to_string(fBaseParams.n1) + ", " +
+                                    std::to_string(fBaseParams.s1) + ", " + std::to_string(fBaseParams.s2) + "]";
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional", shapeMsg.c_str(),
+                                                  reasonMsg.c_str());
+        } else if (!isTnd) {
+            std::string shapeMsg = std::to_string(dim0) + ", " + std::to_string(dim1) + ", " + std::to_string(dim2) +
+                                   ", " + std::to_string(dim3);
+            std::string reasonMsg = "The shape of pseShiftOptional must be [" + std::to_string(fBaseParams.b) + ", " +
+                                    std::to_string(fBaseParams.n1) + ", 1, " + std::to_string(fBaseParams.s2) +
+                                    "] or [" + std::to_string(fBaseParams.b) + ", " + std::to_string(fBaseParams.n1) +
+                                    ", " + std::to_string(fBaseParams.s1) + ", " + std::to_string(fBaseParams.s2) +
+                                    "] or [1, " + std::to_string(fBaseParams.n1) + ", " +
+                                    std::to_string(fBaseParams.s1) + ", " + std::to_string(fBaseParams.s2) + "]";
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional", shapeMsg.c_str(),
+                                                  reasonMsg.c_str());
+        } else {
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                "FlashAttentionScoreGrad", "pseShiftOptional", Ops::Base::ToString(pseShape->GetStorageShape()),
+                "When inputLayout is TND, Sq of pseShiftOptional cannot be less than 1024 and must be equal to Skv");
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                "FlashAttentionScoreGrad", "sparseMode", std::to_string(fBaseParams.sparseMode),
+                "When inputLayout is TND and pseShiftOptional is supported, the sparseMode must be 0 or 2 or 3");
+        }
         return ge::GRAPH_PARAM_INVALID;
     }
     return ge::GRAPH_SUCCESS;
@@ -2101,8 +2381,10 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessPseInfo(const
     if (context_->GetAttrs()->GetAttrNum() > static_cast<size_t>(AttrIndex::PSETYPE)) {
         fBaseParams.pseType =
             *(context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::PSETYPE))); // 8
-        if (fBaseParams.pseType >= static_cast<uint32_t>(PseType::PSE_INVALID_TYPE)) {
-            OP_LOGE(context_, "FAG pseType %d is invalid", fBaseParams.pseType);
+        if (fBaseParams.pseType < 0 || fBaseParams.pseType >= static_cast<uint32_t>(PseType::PSE_INVALID_TYPE)) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("FlashAttentionScoreGrad", "pseType",
+                                                  std::to_string(fBaseParams.pseType).c_str(),
+                                                  "The value of pseType must be in [0, 3]");
             return ge::GRAPH_FAILED;
         }
     }
@@ -2117,15 +2399,21 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessPseInfo(const
     auto pse = context_->GetOptionalInputDesc(static_cast<size_t>(InputIndex::PSE_SHIFT));
     if (fBaseParams.pseType == static_cast<uint32_t>(PseType::PSE_OUTER_MUL_ADD_TYPE) ||
         fBaseParams.pseType == static_cast<uint32_t>(PseType::PSE_OUTER_ADD_MUL_TYPE)) {
+        std::string dTypesMsg = ge::TypeUtils::DataTypeToSerialString(pse->GetDataType()) + ", " +
+                                ge::TypeUtils::DataTypeToSerialString(
+                                    context_->GetInputDesc(static_cast<size_t>(InputIndex::QUERY))->GetDataType());
         OP_CHECK_IF(pse->GetDataType() != context_->GetInputDesc(static_cast<size_t>(InputIndex::QUERY))->GetDataType(),
-                    OP_LOGE(context_, "FAG invalid pse dtype[%s], should be same with query's dtype",
-                            ge::TypeUtils::DataTypeToSerialString(pse->GetDataType()).c_str()),
+                    OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON("FlashAttentionScoreGrad", "pseShifOptional, query",
+                                                           dTypesMsg.c_str(),
+                                                           "The dtypes of pseShifOptional and query must be the same"),
                     return ge::GRAPH_FAILED);
     } else {
-        OP_CHECK_IF(pse->GetDataType() != ge::DT_FLOAT,
-                    OP_LOGE(context_, "FAG invalid pse dtype[%s], should be ge::DT_FLOAT",
-                            ge::TypeUtils::DataTypeToSerialString(pse->GetDataType()).c_str()),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            pse->GetDataType() != ge::DT_FLOAT,
+            OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON("FlashAttentionScoreGrad", "pseShifOptional",
+                                                   ge::TypeUtils::DataTypeToSerialString(pse->GetDataType()).c_str(),
+                                                   "The dtype of pseShifOptional must be FLOAT32"),
+            return ge::GRAPH_FAILED);
     }
 
     auto pseShapeDim = pseShape->GetStorageShape().GetDimNum();
@@ -2145,7 +2433,9 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessPseInfo(const
         } else if (isTndPseBNSS) {
             fBaseParams.pseShapeType = static_cast<uint32_t>(PseShapeType::PSE_SHAPE_TYPE_BNSS);
         } else {
-            OP_LOGE(context_, "pse outer mode, tnd, unsupported pse shape");
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                "FlashAttentionScoreGrad", "pseShifOptional", Ops::Base::ToString(pseShape->GetStorageShape()).c_str(),
+                "When pseType is 0 or 1 and inputLayout is TND, the shape of pseShifOptional is unsupported");
             return ge::GRAPH_FAILED;
         }
     } else {
@@ -2234,7 +2524,9 @@ void FlashAttentionScoreGradTilingUs1s2Bs2David::PrintShapeInfo()
 bool FlashAttentionScoreGradTilingUs1s2Bs2David::CheckSparseModeValue()
 {
     if (fBaseParams.sparseMode > static_cast<int64_t>(static_cast<uint32_t>(SparseMode::PREFIX_COMPRESS))) {
-        OP_LOGE("CheckSparseModeValue", "Not support sparse mode %d.", fBaseParams.sparseMode);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("FlashAttentionScoreGrad", "sparseMode",
+                                              std::to_string(fBaseParams.sparseMode).c_str(),
+                                              "the value of sparseMode must be in [0, 6]");
         return false;
     }
     return true;
@@ -2244,7 +2536,9 @@ bool FlashAttentionScoreGradTilingUs1s2Bs2David::CheckVarLenSparseModeValue()
 {
     if (fBaseParams.sparseMode == static_cast<int64_t>(static_cast<uint32_t>(SparseMode::PREFIX)) ||
         fBaseParams.sparseMode > static_cast<int64_t>(static_cast<uint32_t>(SparseMode::BAND_LEFT_UP_CASUAL))) {
-        OP_LOGE("CheckVarLenSparseModeValue", "Var len not support sparse mode %d.", fBaseParams.sparseMode);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            "FlashAttentionScoreGrad", "sparseMode", std::to_string(fBaseParams.sparseMode).c_str(),
+            "When inputLayout is TND, the value of sparseMode must be in [0, 8] and cannot be 5");
         return false;
     }
     return true;
@@ -2375,10 +2669,14 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessTokensInfo()
     if (fBaseParams.layoutType != INPUT_FORMAT_TND &&
         (-fBaseParams.s1Token > int64_t(fBaseParams.s2) || -fBaseParams.s2Token > int64_t(fBaseParams.s1) ||
          (fBaseParams.s1Token + fBaseParams.s2Token) < 0)) {
-        OP_LOGE(
-            "ProcessTokensInfo",
-            "pre_token and next_token is invalid in the pad scene, got s1 %ld, s2 %ld,  pre_token %ld, next_token %ld",
-            fBaseParams.s1, fBaseParams.s2, fBaseParams.s1Token, fBaseParams.s2Token);
+        std::string valueMsg = "{" + std::to_string(fBaseParams.s1Token) + ", " + std::to_string(fBaseParams.s2Token) +
+                               ", " + std::to_string(fBaseParams.s1Token + fBaseParams.s2Token) + "}";
+        std::string reasonMsg = "When inputLayout is TND, the value of nextTokens, preTokens, nextTokens + preTokens "
+                                "cannot be less than {" +
+                                std::to_string(int64_t(-fBaseParams.s2)) + ", " +
+                                std::to_string(int64_t(-fBaseParams.s1)) + ", 0}";
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON("FlashAttentionScoreGrad", "nextTokens, preTokens, nextTokens",
+                                               valueMsg.c_str(), reasonMsg.c_str());
         return ge::GRAPH_FAILED;
     }
 
@@ -2794,19 +3092,56 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::CheckAttenMaskShape(
 {
     // check atten_mask shape when enable atten_mask_compress
     if (fBaseParams.attenMaskCompressMode == 0) {
+        constexpr int64_t BEST_BASIC_BLOCK_NUM = ALIGN64 * ALIGN128;
+        constexpr uint32_t MAX_KV_SEQLEN = 1536;
+        auto bestBasicBlockNum = fBaseParams.s1 >= FP32_BYTES ? (BEST_BASIC_BLOCK_NUM / FP32_BYTES * (FP32_BYTES - 1)) :
+                                                                BEST_BASIC_BLOCK_NUM;
+        bool ngs1s2BIsAble =
+            (fBaseParams.n2 * fBaseParams.g *
+             AlignTo(fBaseParams.s1, static_cast<int64_t>(ConstAxisTemplateNum::NUM16)) *
+             AlignTo(fBaseParams.s2, static_cast<int64_t>(ConstAxisTemplateNum::NUM16))) <= bestBasicBlockNum;
+        bool isBCaple = fBaseParams.attenMaskOptional != EMPTY_TENSOR && fBaseParams.layoutType != INPUT_FORMAT_TND &&
+                        fBaseParams.queryType != ge::DT_FLOAT && fBaseParams.d == fBaseParams.d1 &&
+                        fBaseParams.pseType == static_cast<uint32_t>(PseType::PSE_OUTER_ADD_MUL_TYPE) && ngs1s2BIsAble;
+        int64_t dTypeSize = fBaseParams.queryType == ge::DT_BF16 ?
+                                ge::GetSizeByDataType(static_cast<ge::DataType>(fBaseParams.queryType)) * NUM_TWO :
+                                ge::GetSizeByDataType(static_cast<ge::DataType>(fBaseParams.queryType));
+        int64_t s2Align =
+            AlignTo(fBaseParams.s2 * ge::GetSizeByDataType(static_cast<ge::DataType>(fBaseParams.queryType)),
+                    static_cast<int64_t>(ConstAxisTemplateNum::NUM32)) /
+            ge::GetSizeByDataType(static_cast<ge::DataType>(fBaseParams.queryType));
+        int64_t s2AlignVecSize = AlignTo(s2Align * dTypeSize, static_cast<int64_t>(ConstAxisTemplateNum::NUM32));
+        bool ngs1s2BnIsAble = ((fBaseParams.g * fBaseParams.s1 * s2AlignVecSize) != 0) && (fBaseParams.g == 1) &&
+                              (s2AlignVecSize <= MAX_KV_SEQLEN) &&
+                              ((fBaseParams.g * fBaseParams.s1 * s2AlignVecSize) <= ALIGN64 * ALIGN128 * FP32_BYTES);
+        bool isBNCaple = fBaseParams.attenMaskOptional != EMPTY_TENSOR && fBaseParams.layoutType != INPUT_FORMAT_TND &&
+                         fBaseParams.queryType != ge::DT_FLOAT && fBaseParams.d == fBaseParams.d1 &&
+                         fBaseParams.pseType == static_cast<uint32_t>(PseType::PSE_OUTER_ADD_MUL_TYPE) &&
+                         ngs1s2BnIsAble;
         bool invalid =
-            fBaseParams.attenMaskOptional != EMPTY_TENSOR && fBaseParams.layoutType != INPUT_FORMAT_TND &&
             (static_cast<int64_t>(fBaseParams.attenMaskS1Size) * static_cast<int64_t>(fBaseParams.attenMaskS2Size) <
              static_cast<int64_t>(fBaseParams.s1) * static_cast<int64_t>(fBaseParams.s2));
-        OP_LOGI("CheckAttenMaskShape",
-                "fBaseParams.attenMaskOptional = %d, fBaseParams.layoutType = %d."
-                "attenMaskS1Size * attenMaskS2Size = %d, s1 * s2 = %d.",
-                fBaseParams.attenMaskOptional, fBaseParams.layoutType,
-                (int64_t)fBaseParams.attenMaskS1Size * (int64_t)fBaseParams.attenMaskS2Size,
-                (int64_t)fBaseParams.s1 * (int64_t)fBaseParams.s2);
-        if (invalid) {
-            OP_LOGE("CheckAttenMaskShape", "atten mask shape [%u,%u] is invalid.", fBaseParams.attenMaskS1Size,
-                    fBaseParams.attenMaskS2Size);
+        bool attenMaskInvalid =
+            (static_cast<int64_t>(fBaseParams.attenMaskS1Size) != static_cast<int64_t>(fBaseParams.s1)) ||
+            (static_cast<int64_t>(fBaseParams.attenMaskS2Size) != static_cast<int64_t>(fBaseParams.s2));
+        if ((isBNCaple || isBCaple) && invalid) {
+            std::string shapeSizeMsg =
+                std::to_string(fBaseParams.attenMaskS1Size) + " * " + std::to_string(fBaseParams.attenMaskS2Size);
+            std::string reasonMsg = "When attenMaskOptional is not empty and inputLayout is not TND, "
+                                    "the shape size of attenMaskOptional cannot be less than " +
+                                    std::to_string(fBaseParams.s1) + " * " + std::to_string(fBaseParams.s2);
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON("FlashAttentionScoreGrad", "attenMaskOptional",
+                                                      shapeSizeMsg.c_str(), reasonMsg.c_str());
+            return ge::GRAPH_FAILED;
+        } else if (fBaseParams.attenMaskOptional != EMPTY_TENSOR && fBaseParams.layoutType != INPUT_FORMAT_TND &&
+                   attenMaskInvalid && (!(isBNCaple || isBCaple))) {
+            std::string shapeMsg =
+                std::to_string(fBaseParams.attenMaskS1Size) + ", " + std::to_string(fBaseParams.attenMaskS2Size);
+            std::string reasonMsg = "When attenMaskOptional is not empty tensor and inputLayout is not TND, "
+                                    "the shape of attenMaskOptional must be [" +
+                                    std::to_string(fBaseParams.s1) + ", " + std::to_string(fBaseParams.s2) + "]";
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "attenMaskOptional", shapeMsg.c_str(),
+                                                  reasonMsg.c_str());
             return ge::GRAPH_FAILED;
         }
         return ge::GRAPH_SUCCESS;
@@ -2815,20 +3150,29 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::CheckAttenMaskShape(
     if (fBaseParams.attenMaskCompressMode == static_cast<uint32_t>(AttenMaskCompressMode::PREFIX_COMPRESS_MODE)) {
         if (fBaseParams.attenMaskS1Size != PREFIX_COMPRESS_S1_SIZE ||
             fBaseParams.attenMaskS2Size != ATTEN_MASK_COMPRESS_LIMIT) {
-            OP_LOGE("Atten Mask Compress",
-                    "atten mask shape for prefix compress mode is invalid, try setting it to [3072, 2048].");
+            std::string shapeMsg =
+                std::to_string(fBaseParams.attenMaskS1Size) + ", " + std::to_string(fBaseParams.attenMaskS2Size);
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                "FlashAttentionScoreGrad", "attenMaskOptional", shapeMsg.c_str(),
+                "When sparseMode is 6, the shape of attenMaskOptional must be [3072, 2048]");
             return ge::GRAPH_FAILED;
         }
         return ge::GRAPH_SUCCESS;
     }
 
     if (fBaseParams.attenMaskS1Size != fBaseParams.attenMaskS2Size) {
-        OP_LOGE("Atten Mask Compress", "atten mask shape is not square.");
+        std::string shapeMsg =
+            std::to_string(fBaseParams.attenMaskS1Size) + ", " + std::to_string(fBaseParams.attenMaskS2Size);
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "attenMaskOptional", shapeMsg.c_str(),
+                                              "Sq of attenMaskOptional must be equal to Skv of attenMaskOptional");
         return ge::GRAPH_FAILED;
     }
 
     if (fBaseParams.attenMaskS2Size != ATTEN_MASK_COMPRESS_LIMIT) {
-        OP_LOGE("Atten Mask Compress", "atten mask shape is invalid, try setting it to [2048, 2048].");
+        std::string shapeMsg =
+            std::to_string(fBaseParams.attenMaskS1Size) + ", " + std::to_string(fBaseParams.attenMaskS2Size);
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "attenMaskOptional", shapeMsg.c_str(),
+                                              "Skv of attenMaskOptional must be equal to 2048");
         return ge::GRAPH_FAILED;
     }
 
@@ -2853,29 +3197,39 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::CheckSoftmaxMaxSumTn
     if (softmaxMaxShape != nullptr) {
         auto softmaxMaxShapeDim = softmaxMaxShape->GetStorageShape().GetDimNum();
         if (softmaxMaxShapeDim != DIM_3) { // softmax TND only support 3 dimensions
-            OP_LOGE(context_, "The shape of softmaxMax is invalid, got %lu dimensions", softmaxMaxShapeDim);
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("FlashAttentionScoreGrad", "softmaxMaxOptional",
+                                                     std::to_string(softmaxMaxShapeDim).c_str(),
+                                                     "The shape dim of softmaxMaxOptional must be 3");
             return ge::GRAPH_FAILED;
         }
         auto dim0 = softmaxMaxShape->GetStorageShape().GetDim(DIM_0); // 0:t1
         auto dim1 = softmaxMaxShape->GetStorageShape().GetDim(DIM_1); // 1:n1
         auto dim2 = softmaxMaxShape->GetStorageShape().GetDim(DIM_2); // 2:8
+        std::string reasonMsg = "The shape of softmaxMaxOptional must be [" + std::to_string(fBaseParams.t1) + ", " +
+                                std::to_string(fBaseParams.n1) + ", " + std::to_string(BIT_NUMS) + "]";
         OP_CHECK_IF((dim0 != fBaseParams.t1 || dim1 != fBaseParams.n1 || dim2 != BIT_NUMS),
-                    OP_LOGE(context_, "The shape of softmaxMax is invalid, got (%ld,%ld,%ld), should be (%ld,%ld,%u)",
-                            dim0, dim1, dim2, fBaseParams.t1, fBaseParams.n1, BIT_NUMS),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "softmaxMaxOptional",
+                        Ops::Base::ToString(softmaxMaxShape->GetStorageShape()).c_str(), reasonMsg.c_str()),
                     return ge::GRAPH_FAILED);
     }
     if (softmaxSumShape != nullptr) {
         auto softmaxSumShapeDim = softmaxSumShape->GetStorageShape().GetDimNum();
         if (softmaxSumShapeDim != DIM_3) { // softmax TND only support 3 dimensions
-            OP_LOGE(context_, "The shape of softmaxSum is invalid, got %lu dimensions", softmaxSumShapeDim);
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("FlashAttentionScoreGrad", "softmaxSumOptional",
+                                                     std::to_string(softmaxSumShapeDim).c_str(),
+                                                     "The shape dim of softmaxSumOptional must be 3");
             return ge::GRAPH_FAILED;
         }
         auto dim0 = softmaxSumShape->GetStorageShape().GetDim(DIM_0); // 0:t1
         auto dim1 = softmaxSumShape->GetStorageShape().GetDim(DIM_1); // 1:n1
         auto dim2 = softmaxSumShape->GetStorageShape().GetDim(DIM_2); // 2:8
+        std::string reasonMsg = "The shape of softmaxSumOptional must be [" + std::to_string(fBaseParams.t1) + ", " +
+                                std::to_string(fBaseParams.n1) + ", " + std::to_string(BIT_NUMS) + "]";
         OP_CHECK_IF((dim0 != fBaseParams.t1 || dim1 != fBaseParams.n1 || dim2 != BIT_NUMS),
-                    OP_LOGE(context_, "The shape of softmaxSum is invalid, got (%ld,%ld,%ld), should be (%ld,%ld,%u)",
-                            dim0, dim1, dim2, fBaseParams.t1, fBaseParams.n1, BIT_NUMS),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        "FlashAttentionScoreGrad", "softmaxSumOptional",
+                        Ops::Base::ToString(softmaxSumShape->GetStorageShape()).c_str(), reasonMsg.c_str()),
                     return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
@@ -4255,17 +4609,24 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessPseSparseMode
             if (actualS1Len - actualS2Len + fBaseParams.qStartIdx - fBaseParams.kvStartIdx == 0) {
                 continue;
             } else {
-                OP_LOGE(context_,
-                        "INNER Pse sparse mode 8 is only supported actualSeqQlen %ld + qStartIdx %ld - actualSeqKvlen "
-                        "%ld - kvStartIdx %ld ==0.",
-                        actualS1Len, fBaseParams.qStartIdx, actualS2Len, fBaseParams.kvStartIdx);
+                std::string valuesMsg = "{" + std::to_string(actualS1Len) + ", " + std::to_string(actualS2Len) + ", " +
+                                        std::to_string(fBaseParams.qStartIdx) + ", " +
+                                        std::to_string(fBaseParams.kvStartIdx) + "}";
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                    "FlashAttentionScoreGrad",
+                    "actualSeqQLenOptional, actualSeqKLenOptional, qStartIdxOptional, kvStartIdxOptional",
+                    valuesMsg.c_str(),
+                    "When pseType is 2 or 3 and sparseMode is 8, the value of "
+                    "actualSeqQLenOptional - actualSeqKLenOptional + qStartIdxOptional - kvStartIdxOptional must be 0");
                 return ge::GRAPH_FAILED;
             }
         }
         if (actualS1Len != actualS2Len) {
-            OP_LOGE(context_,
-                    "INNER Pse sparse mode 8 is only supported when actualSeqQlen %ld equal actualSeqKvlen %ld.",
-                    actualS1Len, actualS2Len);
+            std::string valuesMsg = "{" + std::to_string(actualS1Len) + ", " + std::to_string(actualS2Len) + "}";
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                "FlashAttentionScoreGrad", "actualSeqQLenOptional, actualSeqKLenOptional", valuesMsg.c_str(),
+                "When pseType is 2 or 3 and "
+                "sparseMode is 8, the value of actualSeqQLenOptional must be equal to value of actualSeqKLenOptional");
             return ge::GRAPH_FAILED;
         }
     }
@@ -4277,7 +4638,9 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessInnerPseInfo(
     auto pseShape = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::PSE_SHIFT));
     // sparse mode 7 不支持 pse inner
     OP_CHECK_IF(fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CASUAL_BAND),
-                OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "INNER pse does not support sparse mode 7."),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("FlashAttentionScoreGrad", "pseShifOptional",
+                                                      std::to_string(fBaseParams.pseType).c_str(),
+                                                      "When sparseMode is 7, the value of pseType cannot be 2 or 3"),
                 return ge::GRAPH_FAILED);
     // sparse mode 8 支持pse inner的条件
     if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND_LEFT_UP_CASUAL)) {
@@ -4289,23 +4652,28 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessInnerPseInfo(
     // 输入为[N1]或者[B, N1]
     if (pseShapeDim == PSE_DIM_NUM_1) {
         auto dim0 = pseShape->GetStorageShape().GetDim(DIM_0);
-        OP_CHECK_IF(
-            dim0 != fBaseParams.n1,
-            OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(),
-                                        "FAG invalid pse shape %ld, should be same with n1 %ld", dim0, fBaseParams.n1),
-            return ge::GRAPH_FAILED);
+        std::string reasonMsg = "The shape of pseShifOptional must be [" + std::to_string(fBaseParams.n1) + "]";
+        OP_CHECK_IF(dim0 != fBaseParams.n1,
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "pseShifOptional",
+                                                           Ops::Base::ToString(pseShape->GetStorageShape()).c_str(),
+                                                           reasonMsg.c_str()),
+                    return ge::GRAPH_FAILED);
         fBaseParams.pseShapeType = static_cast<uint32_t>(PseShapeType::PSE_1_N2_G_SLOPE);
     } else if (pseShapeDim == PSE_DIM_NUM_2) {
         auto dim0 = pseShape->GetStorageShape().GetDim(DIM_0);
         auto dim1 = pseShape->GetStorageShape().GetDim(DIM_1);
+        std::string reasonMsg = "The shape of pseShifOptional must be [" + std::to_string(fBaseParams.b) + ", " +
+                                std::to_string(fBaseParams.n1) + "]";
         OP_CHECK_IF(dim0 != fBaseParams.b || dim1 != fBaseParams.n1,
-                    OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(),
-                                                "FAG invalid pse shape {%ld, %ld}, should be same with b n1 {%ld, %ld}",
-                                                dim0, dim1, fBaseParams.b, fBaseParams.n1),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "pseShifOptional",
+                                                           Ops::Base::ToString(pseShape->GetStorageShape()).c_str(),
+                                                           reasonMsg.c_str()),
                     return ge::GRAPH_FAILED);
         fBaseParams.pseShapeType = static_cast<uint32_t>(PseShapeType::PSE_B_N2_G_SLOPE);
     } else {
-        OP_LOGE(context_, "pse inner mode, unsupported pse shape");
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("FlashAttentionScoreGrad", "pseShifOptional",
+                                                 std::to_string(pseShapeDim).c_str(),
+                                                 "The shape dim of pseShifOptional must be 1 or 2");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -4342,11 +4710,21 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::SetAttenMaskShapeTyp
         } else if ((dim0 == 1) && (dim1 == 1)) {
             fBaseParams.attenMaskShapeType = static_cast<uint32_t>(AttenMaskShapeType::ATTENMASKS1S2);
         } else {
-            OP_LOGE("FAG attenMask", "dim value error, dim0 = %ld, dim1 = %ld", dim0, dim1);
+            std::string reasonMsg = "The shape of attenMaskOptional must be [" + std::to_string(fBaseParams.b) + ", " +
+                                    std::to_string(fBaseParams.n2 * fBaseParams.g) + ", " +
+                                    std::to_string(fBaseParams.s1) + std::to_string(fBaseParams.s2) + "] or [" +
+                                    std::to_string(fBaseParams.b) + ", 1, " + std::to_string(fBaseParams.s1) +
+                                    std::to_string(fBaseParams.s2) + "] or [1, 1, " + std::to_string(fBaseParams.s1) +
+                                    std::to_string(fBaseParams.s2) + "]";
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "attenMaskOptional",
+                                                   Ops::Base::ToString(attenMaskShape->GetStorageShape()).c_str(),
+                                                   reasonMsg.c_str());
             return ge::GRAPH_FAILED;
         }
     } else {
-        OP_LOGE("FAG attenMask", "dim num error, dimNum = %lu", dimNum);
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("FlashAttentionScoreGrad", "attenMaskOptional",
+                                                 std::to_string(dimNum).c_str(),
+                                                 "The shape dim of attenMaskOptional must be 2 or 4");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -4486,11 +4864,16 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::CheckUnpadTokensInfo
         int64_t actualS2Len = fBaseParams.actualSeqKvlen[fBaseParams.bandIdx];
         if (-fBaseParams.s1Token > actualS1Len || -fBaseParams.s2Token > actualS2Len ||
             (fBaseParams.s1Token + fBaseParams.s2Token) <= 0) {
-            OP_LOGE("ProcessTokensInfo",
-                    "pre_token and next_token is invalid in the unpad scene, got b %u, s1 %ld, s2 %ld,  pre_token %ld, "
-                    "next_token %ld, sparse_mode %u",
-                    fBaseParams.bandIdx, actualS1Len, actualS2Len, fBaseParams.s1Token, fBaseParams.s2Token,
-                    fBaseParams.sparseMode);
+            std::string s1s2ValueMsg = "{" + std::to_string(fBaseParams.s1Token) + ", " +
+                                       std::to_string(fBaseParams.s2Token) + ", " +
+                                       std::to_string(fBaseParams.s1Token + fBaseParams.s2Token) + "}";
+            std::string s1s2ReasonMsg = "When inputLayout is TND and sparseMode is 7 or 8, the values of nextTokens, "
+                                        "preTokens cannot be less than " +
+                                        std::to_string(-actualS1Len) + ", " + std::to_string(-actualS2Len) +
+                                        ", the value of nextTokens + preTokens must be greater than 0";
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON("FlashAttentionScoreGrad",
+                                                   "nextTokens, preTokens, nextTokens+preTokens", s1s2ValueMsg.c_str(),
+                                                   s1s2ReasonMsg.c_str());
             return ge::GRAPH_FAILED;
         }
         return ge::GRAPH_SUCCESS;
@@ -4506,22 +4889,32 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::CheckUnpadTokensInfo
         if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::NO_MASK)) {
             if (-fBaseParams.s1Token > actualS2Len || -fBaseParams.s2Token > actualS1Len ||
                 (fBaseParams.s1Token + fBaseParams.s2Token) <= 0) {
-                OP_LOGE("ProcessTokensInfo",
-                        "pre_token and next_token is invalid in the unpad scene, got b %ld, s1 %ld, s2 %ld,  "
-                        "pre_token %ld, "
-                        "next_token %ld, sparse_mode %u",
-                        i, actualS1Len, actualS2Len, fBaseParams.s1Token, fBaseParams.s2Token, fBaseParams.sparseMode);
+                std::string valuesMsg = "{" + std::to_string(fBaseParams.s1Token) + ", " +
+                                        std::to_string(fBaseParams.s2Token) + ", " +
+                                        std::to_string(fBaseParams.s1Token + fBaseParams.s2Token) + "}";
+                std::string reasonMsg = "When inputLayout is TND and sparseMode is 0, the values of nextTokens, "
+                                        "preTokens cannot be less than " +
+                                        std::to_string(-actualS2Len) + ", " + std::to_string(-actualS1Len) +
+                                        ", the value of nextTokens + preTokens must be greater than 0";
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON("FlashAttentionScoreGrad",
+                                                       "nextTokens, preTokens, nextTokens+preTokens", valuesMsg.c_str(),
+                                                       reasonMsg.c_str());
                 return ge::GRAPH_FAILED;
             }
         }
         if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND)) {
             if (-fBaseParams.s1Token > actualS1Len || -fBaseParams.s2Token > actualS2Len ||
                 (fBaseParams.s1Token + fBaseParams.s2Token) <= 0) {
-                OP_LOGE("ProcessTokensInfo",
-                        "pre_token and next_token is invalid in the unpad scene, got b %ld, s1 %ld, s2 %ld,  "
-                        "pre_token %ld, "
-                        "next_token %ld, sparse_mode %u",
-                        i, actualS1Len, actualS2Len, fBaseParams.s1Token, fBaseParams.s2Token, fBaseParams.sparseMode);
+                std::string valuesMsg = "{" + std::to_string(fBaseParams.s1Token) + ", " +
+                                        std::to_string(fBaseParams.s2Token) + ", " +
+                                        std::to_string(fBaseParams.s1Token + fBaseParams.s2Token) + "}";
+                std::string reasonMsg = "When inputLayout is TND and sparseMode is 4, the values of nextTokens, "
+                                        "preTokens cannot be less than " +
+                                        std::to_string(-actualS1Len) + ", " + std::to_string(-actualS2Len) +
+                                        ", the value of nextTokens + preTokens must be greater than 0";
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON("FlashAttentionScoreGrad",
+                                                       "nextTokens, preTokens, nextTokens+preTokens", valuesMsg.c_str(),
+                                                       reasonMsg.c_str());
                 return ge::GRAPH_FAILED;
             }
         }
