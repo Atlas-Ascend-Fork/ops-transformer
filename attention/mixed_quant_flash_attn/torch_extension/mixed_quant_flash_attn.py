@@ -28,21 +28,16 @@ class QuantMode(IntEnum):
     A16C4_KV_HIF4_SOFTMAX_FP32 = 2
 
 
-_npu_core_cache = None
-
-
 def get_npu_core_count():
-    global _npu_core_cache
-    if _npu_core_cache is not None:
-        return _npu_core_cache
-    try:
-        device_id = torch.npu.current_device()
-        limits = torch.npu.get_device_limit(device_id)
-        _npu_core_cache = (limits["cube_core_num"], limits["vector_core_num"])
-    except Exception:
-        props = torch.npu.get_device_properties()
-        _npu_core_cache = (props.cube_core_num, props.vector_core_num)
-    return _npu_core_cache
+    # Match the effective resources used by metadata and main-op tiling.
+    limits = torch.npu.get_stream_limit(torch.npu.current_stream())
+    aic_num, aiv_num = limits["cube_core_num"], limits["vector_core_num"]
+    if aic_num <= 0 or aiv_num <= 0:
+        raise ValueError(
+            "MixedQuantFlashAttn: available AIC and AIV core counts must both be greater than 0, "
+            f"got AIC={aic_num}, AIV={aiv_num}"
+        )
+    return aic_num, aiv_num
 
 
 def _calculate_batch_size(batch_size, cu_seqlens_q, seqused_q):

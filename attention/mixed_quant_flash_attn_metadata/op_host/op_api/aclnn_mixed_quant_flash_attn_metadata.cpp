@@ -15,6 +15,7 @@
 
 #include "aclnn_mixed_quant_flash_attn_metadata.h"
 #include "l0_mixed_quant_flash_attn_metadata.h"
+#include "acl/acl_rt.h"
 #include "aclnn_kernels/contiguous.h"
 #include "aclnn_kernels/reshape.h"
 #include "aclnn/aclnn_base.h"
@@ -51,8 +52,23 @@ aclnnStatus aclnnMixedQuantFlashAttnMetadataGetWorkspaceSize(
     CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
 
     const op::PlatformInfo& npuInfo = op::GetCurrentPlatformInfo();
-    uint32_t aicCoreNum = npuInfo.GetCubeCoreNum();
-    uint32_t aivCoreNum = npuInfo.GetVectorCoreNum();
+    // Match the effective resources used by ACLNN tiling, including stream core limits.
+    // Keep the same per-resource fallback as opbase InitL2Phase1Context.
+    uint32_t aicCoreNum = 0;
+    uint32_t aivCoreNum = 0;
+    if (aclrtGetResInCurrentThread(ACL_RT_DEV_RES_CUBE_CORE, &aicCoreNum) != ACL_SUCCESS) {
+        aicCoreNum = npuInfo.GetCubeCoreNum();
+    }
+    if (aclrtGetResInCurrentThread(ACL_RT_DEV_RES_VECTOR_CORE, &aivCoreNum) != ACL_SUCCESS) {
+        aivCoreNum = npuInfo.GetVectorCoreNum();
+    }
+    if (aicCoreNum == 0 || aivCoreNum == 0) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "MixedQuantFlashAttnMetadata: available AIC and AIV core counts must both be greater than 0, "
+                "got AIC=%u, AIV=%u.",
+                aicCoreNum, aivCoreNum);
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     const std::string socVersionStr = npuInfo.GetSocLongVersion();
     const char* socVersion = socVersionStr.c_str();
 
