@@ -83,6 +83,10 @@ ge::graphStatus AttentionWorkerCombineTilingBase::PostTiling()
 
 ge::graphStatus Tiling4AttentionWorkerCombine(gert::TilingContext* context)
 {
+    OP_CHECK_IF(context == nullptr,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("AttentionWorkerCombine", "context", "nullptr",
+                                                      "Context should not be null."),
+                return ge::GRAPH_FAILED);
     OP_LOGD(context->GetNodeName(), "TilingForAttentionWorkerCombine running.");
     return Ops::Transformer::OpTiling::TilingRegistry::GetInstance().DoTilingImpl(context);
 }
