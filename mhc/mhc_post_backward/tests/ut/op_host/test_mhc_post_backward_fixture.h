@@ -293,7 +293,8 @@ protected:
      * @brief TNN模式测试夹具
      */
     static void TestMhcPostBackwardTND(const string& caseName, uint32_t T, uint32_t n, uint32_t D, ge::DataType dtype,
-                                       const std::string& socVersion, ErrorType errorType = ErrorType::NONE)
+                                       const std::string& socVersion, ErrorType errorType = ErrorType::NONE,
+                                       int64_t expectTilingKey = 4)
     {
         (void)caseName;
         gert::TilingContextPara tilingContextPara = BuildTilingContextTND(T, n, D, dtype, socVersion);
@@ -302,8 +303,6 @@ protected:
             ApplyErrorModifications(tilingContextPara, errorType, true, n, D, T, 0, 0);
         }
 
-        // arch35 tiling key 将 IS_HRES 编码到 bit1，h_res 生效时 GET_TPL_TILING_KEY(1,1)=2
-        int64_t expectTilingKey = 2;
         string expectTilingDataStr = "";
         ge::graphStatus expectStatus = (errorType == ErrorType::NONE) ? ge::GRAPH_SUCCESS : ge::GRAPH_FAILED;
         std::vector<size_t> expectWorkspaces =
@@ -318,7 +317,7 @@ protected:
      */
     static void TestMhcPostBackwardBSND(const string& caseName, uint32_t B, uint32_t S, uint32_t n, uint32_t D,
                                         ge::DataType dtype, const std::string& socVersion,
-                                        ErrorType errorType = ErrorType::NONE)
+                                        ErrorType errorType = ErrorType::NONE, int64_t expectTilingKey = 4)
     {
         (void)caseName;
         gert::TilingContextPara tilingContextPara = BuildTilingContextBSND(B, S, n, D, dtype, socVersion);
@@ -327,8 +326,6 @@ protected:
             ApplyErrorModifications(tilingContextPara, errorType, false, n, D, 0, B, S);
         }
 
-        // arch35 tiling key 将 IS_HRES 编码到 bit1，h_res 生效时 GET_TPL_TILING_KEY(1,1)=2
-        int64_t expectTilingKey = 2;
         string expectTilingDataStr = "";
         ge::graphStatus expectStatus = (errorType == ErrorType::NONE) ? ge::GRAPH_SUCCESS : ge::GRAPH_FAILED;
         std::vector<size_t> expectWorkspaces =

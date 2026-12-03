@@ -16,70 +16,122 @@
 #include <gtest/gtest.h>
 #include "test_mhc_post_backward_fixture.h"
 
+struct MhcPostBackwardDispatchCase {
+    const char* socVersion;
+    int64_t expectedTilingKey;
+};
+
+class MhcPostBackwardMergeBatchTilingTest : public MhcPostBackwardTilingTest,
+                                            public testing::WithParamInterface<MhcPostBackwardDispatchCase> {};
+
 // ======================== 带fixture的写法 ===========================
 // ======================== 基础用例 网络shape ===========================
 TEST_F(MhcPostBackwardTilingTest, case_normal_network_b1_s1k_n4_d5120_bf16)
 {
-    TestMhcPostBackwardBSND("case_normal_network_b1_s1k_n4_d5120_bf16", 1, 1024, 4, 5120, ge::DT_BF16, kSocVersion950);
+    TestMhcPostBackwardBSND("case_normal_network_b1_s1k_n4_d5120_bf16", 1, 1024, 4, 5120, ge::DT_BF16, kSocVersion950,
+                            ErrorType::NONE, 5);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_network_b1_s2k_n4_d2560_bf16)
 {
-    TestMhcPostBackwardBSND("case_normal_network_b1_s2k_n4_d2560_bf16", 1, 2048, 4, 2560, ge::DT_BF16, kSocVersion950);
+    TestMhcPostBackwardBSND("case_normal_network_b1_s2k_n4_d2560_bf16", 1, 2048, 4, 2560, ge::DT_BF16, kSocVersion950,
+                            ErrorType::NONE, 5);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_network_b1_s4k_n4_d2560_bf16)
 {
-    TestMhcPostBackwardBSND("case_normal_network_b1_s4k_n4_d2560_bf16", 1, 4096, 4, 2560, ge::DT_BF16, kSocVersion950);
+    TestMhcPostBackwardBSND("case_normal_network_b1_s4k_n4_d2560_bf16", 1, 4096, 4, 2560, ge::DT_BF16, kSocVersion950,
+                            ErrorType::NONE, 5);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_network_b1_s1k_n4_d5120_fp16)
 {
     TestMhcPostBackwardBSND("case_normal_network_b1_s1k_n4_d5120_fp16", 1, 1024, 4, 5120, ge::DT_FLOAT16,
-                            kSocVersion950);
+                            kSocVersion950, ErrorType::NONE, 5);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_network_b1_s2k_n4_d2560_fp16)
 {
     TestMhcPostBackwardBSND("case_normal_network_b1_s2k_n4_d2560_fp16", 1, 2048, 4, 2560, ge::DT_FLOAT16,
-                            kSocVersion950);
+                            kSocVersion950, ErrorType::NONE, 5);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_network_b1_s4k_n4_d2560_fp16)
 {
     TestMhcPostBackwardBSND("case_normal_network_b1_s4k_n4_d2560_fp16", 1, 4096, 4, 2560, ge::DT_FLOAT16,
-                            kSocVersion950);
+                            kSocVersion950, ErrorType::NONE, 5);
 }
 
 // ======================== 典型泛化 TND ===========================
 TEST_F(MhcPostBackwardTilingTest, case_normal_typical_t1k_n4_d5120_bf16)
 {
-    TestMhcPostBackwardTND("case_normal_typical_t1k_n4_d5120_bf16", 1024, 4, 5120, ge::DT_BF16, kSocVersion950);
+    TestMhcPostBackwardTND("case_normal_typical_t1k_n4_d5120_bf16", 1024, 4, 5120, ge::DT_BF16, kSocVersion950,
+                           ErrorType::NONE, 5);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_typical_t2k_n4_d2560_bf16)
 {
-    TestMhcPostBackwardTND("case_normal_typical_t2k_n4_d2560_bf16", 2048, 4, 2560, ge::DT_BF16, kSocVersion950);
+    TestMhcPostBackwardTND("case_normal_typical_t2k_n4_d2560_bf16", 2048, 4, 2560, ge::DT_BF16, kSocVersion950,
+                           ErrorType::NONE, 5);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_typical_t4k_n4_d2560_bf16)
 {
-    TestMhcPostBackwardTND("case_normal_typical_t4k_n4_d2560_bf16", 4096, 4, 2560, ge::DT_BF16, kSocVersion950);
+    TestMhcPostBackwardTND("case_normal_typical_t4k_n4_d2560_bf16", 4096, 4, 2560, ge::DT_BF16, kSocVersion950,
+                           ErrorType::NONE, 5);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_typical_t1k_n4_d5120_fp16)
 {
-    TestMhcPostBackwardTND("case_normal_typical_t1k_n4_d5120_fp16", 1024, 4, 5120, ge::DT_FLOAT16, kSocVersion950);
+    TestMhcPostBackwardTND("case_normal_typical_t1k_n4_d5120_fp16", 1024, 4, 5120, ge::DT_FLOAT16, kSocVersion950,
+                           ErrorType::NONE, 5);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_typical_t2k_n4_d2560_fp16)
 {
-    TestMhcPostBackwardTND("case_normal_typical_t2k_n4_d2560_fp16", 2048, 4, 2560, ge::DT_FLOAT16, kSocVersion950);
+    TestMhcPostBackwardTND("case_normal_typical_t2k_n4_d2560_fp16", 2048, 4, 2560, ge::DT_FLOAT16, kSocVersion950,
+                           ErrorType::NONE, 5);
 }
 
 TEST_F(MhcPostBackwardTilingTest, case_normal_typical_t4k_n4_d2560_fp16)
 {
-    TestMhcPostBackwardTND("case_normal_typical_t4k_n4_d2560_fp16", 4096, 4, 2560, ge::DT_FLOAT16, kSocVersion950);
+    TestMhcPostBackwardTND("case_normal_typical_t4k_n4_d2560_fp16", 4096, 4, 2560, ge::DT_FLOAT16, kSocVersion950,
+                           ErrorType::NONE, 5);
+}
+
+// Only Ascend950 uses the fused path, including incomplete four-token groups.
+TEST_P(MhcPostBackwardMergeBatchTilingTest, case_medium_batch_tail_bf16)
+{
+    TestMhcPostBackwardTND("medium_batch_tail_bf16", 1025, 4, 3584, ge::DT_BF16, GetParam().socVersion, ErrorType::NONE,
+                           GetParam().expectedTilingKey);
+}
+
+TEST_P(MhcPostBackwardMergeBatchTilingTest, case_medium_batch_tail_fp16)
+{
+    TestMhcPostBackwardBSND("medium_batch_tail_fp16", 3, 343, 4, 7168, ge::DT_FLOAT16, GetParam().socVersion,
+                            ErrorType::NONE, GetParam().expectedTilingKey);
+}
+
+TEST_P(MhcPostBackwardMergeBatchTilingTest, case_small_batch_keeps_general_path)
+{
+    TestMhcPostBackwardTND("small_batch", 1, 4, 5120, ge::DT_BF16, GetParam().socVersion);
+}
+
+TEST_P(MhcPostBackwardMergeBatchTilingTest, case_medium_batch_other_dimension_keeps_general_path)
+{
+    TestMhcPostBackwardTND("other_dimension", 1024, 4, 384, ge::DT_BF16, GetParam().socVersion);
+}
+
+TEST_P(MhcPostBackwardMergeBatchTilingTest, case_medium_batch_other_head_count_keeps_general_path)
+{
+    TestMhcPostBackwardTND("other_head_count", 1024, 6, 5120, ge::DT_BF16, GetParam().socVersion);
+}
+
+TEST_P(MhcPostBackwardMergeBatchTilingTest, case_medium_batch_without_hres_keeps_general_path)
+{
+    auto context = BuildTilingContextTND(1024, 4, 5120, ge::DT_BF16, GetParam().socVersion);
+    context.inputTensorDesc_[2].shape_ = {{0}, {0}};
+    ExecuteTestCase(context, ge::GRAPH_SUCCESS, 0, "", {16777216});
 }
 
 // ======================== 异常用例 ===========================
@@ -284,3 +336,59 @@ TEST_F(MhcPostBackwardTilingTest, case_error_wrong_shape_bsnd_n_not_4_6_8)
     TestMhcPostBackwardBSND("case_error_wrong_shape_bsnd_n_not_4_6_8", 1, 512, 7, 394, ge::DT_BF16, kSocVersion950,
                             ErrorType::N_NOT_4_6_8);
 }
+
+TEST_P(MhcPostBackwardMergeBatchTilingTest, case_d4096_bf16_target_shapes)
+{
+    for (uint32_t tokens : {4096U, 8192U, 16384U}) {
+        TestMhcPostBackwardBSND("d4096_bf16", 1, tokens, 4, 4096, ge::DT_BF16, GetParam().socVersion, ErrorType::NONE,
+                                GetParam().expectedTilingKey);
+    }
+}
+
+TEST_P(MhcPostBackwardMergeBatchTilingTest, case_d4096_bf16_tail_group)
+{
+    TestMhcPostBackwardTND("d4096_bf16_tail", 4097, 4, 4096, ge::DT_BF16, GetParam().socVersion, ErrorType::NONE,
+                           GetParam().expectedTilingKey);
+}
+
+TEST_P(MhcPostBackwardMergeBatchTilingTest, case_d4096_fp16_dispatch)
+{
+    TestMhcPostBackwardTND("d4096_fp16", 4096, 4, 4096, ge::DT_FLOAT16, GetParam().socVersion, ErrorType::NONE,
+                           GetParam().expectedTilingKey);
+}
+
+TEST_P(MhcPostBackwardMergeBatchTilingTest, case_d4096_above_batch_limit_keeps_general_path)
+{
+    TestMhcPostBackwardTND("d4096_above_batch_limit", 49153, 4, 4096, ge::DT_BF16, GetParam().socVersion);
+}
+
+TEST_P(MhcPostBackwardMergeBatchTilingTest, case_merge_batch_lower_boundary)
+{
+    auto belowBoundary = BuildTilingContextTND(255, 4, 5120, ge::DT_BF16, GetParam().socVersion);
+    belowBoundary.coreNum_ = 64;
+    ExecuteTestCase(belowBoundary, ge::GRAPH_SUCCESS, 4, "", {16777216});
+
+    auto atBoundary = BuildTilingContextTND(256, 4, 5120, ge::DT_BF16, GetParam().socVersion);
+    atBoundary.coreNum_ = 64;
+    ExecuteTestCase(atBoundary, ge::GRAPH_SUCCESS, GetParam().expectedTilingKey, "", {16777216});
+}
+
+TEST_P(MhcPostBackwardMergeBatchTilingTest, case_large_batch_supported_dimensions_dispatch)
+{
+    for (uint32_t tokens : {2048U, 4096U, 49152U}) {
+        for (uint32_t dimension : {2560U, 3584U, 4096U, 5120U, 6144U, 7168U}) {
+            SCOPED_TRACE(testing::Message() << "tokens=" << tokens << ", D=" << dimension);
+            for (ge::DataType dtype : {ge::DT_BF16, ge::DT_FLOAT16}) {
+                TestMhcPostBackwardTND("large_batch_tnd", tokens, 4, dimension, dtype, GetParam().socVersion,
+                                       ErrorType::NONE, GetParam().expectedTilingKey);
+                TestMhcPostBackwardBSND("large_batch_bsnd", 2, tokens / 2, 4, dimension, dtype, GetParam().socVersion,
+                                        ErrorType::NONE, GetParam().expectedTilingKey);
+            }
+        }
+    }
+}
+
+// Ascend950 uses merge-batch (key 5); Ascend960DT/PR keep high-level Matmul (key 4).
+INSTANTIATE_TEST_SUITE_P(PlatformDispatch, MhcPostBackwardMergeBatchTilingTest,
+                         testing::Values(MhcPostBackwardDispatchCase{"3510", 5}, MhcPostBackwardDispatchCase{"9201", 4},
+                                         MhcPostBackwardDispatchCase{"9202", 4}));
