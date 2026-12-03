@@ -273,21 +273,32 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEpGrad(
     <tr>
       <td> ACLNN_ERR_PARAM_INVALID </td>
       <td> 161002 </td>
-      <td>输入和输出的数据类型或数据格式不在支持的范围内。</td>
+      <td>必选输入或必选输出的数据类型或数据格式不在支持的范围内。</td>
     </tr>
     <tr>
-      <td rowspan="3"> ACLNN_ERR_INNER_TILING_ERROR </td>
-      <td rowspan="3"> 561002 </td>
+      <td rowspan="5"> ACLNN_ERR_INNER_TILING_ERROR </td>
+      <td rowspan="5"> 561002 </td>
       <td>有效topK不在[1, 512]范围内。</td>
     </tr>
     <tr>
       <td>输入和输出（包括probsOptional）的shape不符合要求。</td>
     </tr>
     <tr>
+      <td>传入permutedTokensOptional时，其数据类型与unpermutedTokensGrad不一致。</td>
+    </tr>
+    <tr>
       <td>rangeOptional[1] < rangeOptional[0]。</td>
+    </tr>
+    <tr>
+      <td>rangeOptional非空时其size不为2。</td>
     </tr>
   </tbody>
   </table>
+
+- **说明：**
+  - 161001、161002仅适用于必选输入/必选输出；permutedTokensOptional、probsOptional为可选输入，传入空指针属合法用法。
+  - permutedTokensOptional的dtype需与unpermutedTokensGrad一致，不一致时按561002返回；probsOptional的dtype仅支持BFLOAT16、FLOAT16、FLOAT32，该约束由调用侧保证。
+  - permutedTokensGradOut、probsGradOut为必选输出，其dtype或format不支持时返回161002。
 
 ## aclnnMoeTokenUnpermuteWithEpGrad
 

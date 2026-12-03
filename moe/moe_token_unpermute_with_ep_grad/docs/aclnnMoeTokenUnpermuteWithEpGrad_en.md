@@ -275,21 +275,32 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEpGrad(
     <tr>
       <td> ACLNN_ERR_PARAM_INVALID </td>
       <td> 161002 </td>
-      <td>The data type or data format of the input or output is not within the supported range.</td>
+      <td>The data type or data format of a required input or required output is not within the supported range.</td>
     </tr>
     <tr>
-      <td rowspan="3"> ACLNN_ERR_INNER_TILING_ERROR </td>
-      <td rowspan="3"> 561002 </td>
+      <td rowspan="5"> ACLNN_ERR_INNER_TILING_ERROR </td>
+      <td rowspan="5"> 561002 </td>
       <td>Effective topK is outside [1, 512].</td>
     </tr>
     <tr>
       <td>The shape of an input or output, including probsOptional, does not meet the requirements.</td>
     </tr>
     <tr>
+      <td>When permutedTokensOptional is passed in, its data type is inconsistent with that of unpermutedTokensGrad.</td>
+    </tr>
+    <tr>
       <td>rangeOptional[1] < rangeOptional[0].</td>
+    </tr>
+    <tr>
+      <td>The size of rangeOptional is not 2 when rangeOptional is not empty.</td>
     </tr>
   </tbody>
   </table>
+
+- **Notes:**
+  - 161001 and 161002 apply only to required inputs/outputs. permutedTokensOptional and probsOptional are optional inputs; passing nullptr is valid.
+  - The data type of permutedTokensOptional must be the same as that of unpermutedTokensGrad; otherwise, 561002 is returned. probsOptional supports only BFLOAT16, FLOAT16, and FLOAT32; this constraint is the caller's responsibility.
+  - permutedTokensGradOut and probsGradOut are required outputs; if their data type or format is not supported, 161002 is returned.
 
 ## aclnnMoeTokenUnpermuteWithEpGrad
 
