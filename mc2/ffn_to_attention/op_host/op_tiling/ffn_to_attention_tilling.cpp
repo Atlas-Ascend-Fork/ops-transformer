@@ -38,6 +38,7 @@
 #include "../../op_kernel/ffn_to_attention_tilling_key.h"
 #include "platform/platform_infos_def.h"
 #include "mc2_hcom_topo_info.h"
+#include "../../../common/op_kernel/attention_ffn_context.h"
 
 using namespace AscendC;
 using namespace ge;
@@ -58,7 +59,7 @@ constexpr uint64_t CCL_BUFFER_ALIGN_SIZE = 2 * MB_SIZE;
 constexpr uint32_t OP_TYPE_ALL_TO_ALL = 8;
 constexpr int64_t BS_UPPER_BOUND = 512;
 constexpr int64_t MICRO_BATCH_NUM_UPPER_BOUND = static_cast<int64_t>(std::numeric_limits<uint32_t>::max());
-// Per-token expert count upper bound: keeps MB * BS * K * HS products inside uint64 in CalWinSize.
+// ExpertNumPerToken = K + sharedExpertNum, with K <= 16 and sharedExpertNum <= 4.
 constexpr int64_t EXPERT_NUM_PER_TOKEN_UPPER_BOUND = 20;
 constexpr int64_t H_MIN = 1024;
 constexpr int64_t H_MAX = 8192;
@@ -141,6 +142,17 @@ static bool CheckAttrLimits(const char* nodeName, const int64_t worldSize, const
             nodeName, "world_size", std::to_string(worldSize).c_str(),
             (std::string("[") + std::to_string(MIN_WORLD_SIZE) + ", " + std::to_string(MAX_WORLD_SIZE) + "]").c_str()),
         return false);
+    // ExpertNumPerToken is validated on both single and multi micro-batch paths: the window
+    // layout in CalWinSize and the kernel indexing assume it stays within the upper bound.
+    OP_TILING_CHECK(
+        (tokenInfoTableShape[TOKEN_INFO_TABLE_SHAPE_EXPERT_NUM_INDEX] < 1) ||
+            (tokenInfoTableShape[TOKEN_INFO_TABLE_SHAPE_EXPERT_NUM_INDEX] > EXPERT_NUM_PER_TOKEN_UPPER_BOUND),
+        OP_LOGE_FOR_INVALID_VALUE(
+            nodeName, "tokenInfoTableShape",
+            (std::string("dim2=") + std::to_string(tokenInfoTableShape[TOKEN_INFO_TABLE_SHAPE_EXPERT_NUM_INDEX]))
+                .c_str(),
+            (std::string("[1, ") + std::to_string(EXPERT_NUM_PER_TOKEN_UPPER_BOUND) + "]").c_str()),
+        return false);
     if (allowMultiMicroBatch) {
         // Multi micro-batch mode: microBatchNum (= dim0, shared with tokenDataShape[0] via CheckAttrShapes)
         // drives the window layout; it must be positive and must survive the int64 -> uint32 narrowing at the
@@ -151,15 +163,6 @@ static bool CheckAttrLimits(const char* nodeName, const int64_t worldSize, const
                 nodeName, "tokenInfoTableShape",
                 (std::string("dim0=") + std::to_string(tokenInfoTableShape[INDEX_ZERO])).c_str(),
                 (std::string("[1, ") + std::to_string(MICRO_BATCH_NUM_UPPER_BOUND) + "]").c_str()),
-            return false);
-        OP_TILING_CHECK(
-            (tokenInfoTableShape[TOKEN_INFO_TABLE_SHAPE_EXPERT_NUM_INDEX] < 1) ||
-                (tokenInfoTableShape[TOKEN_INFO_TABLE_SHAPE_EXPERT_NUM_INDEX] > EXPERT_NUM_PER_TOKEN_UPPER_BOUND),
-            OP_LOGE_FOR_INVALID_VALUE(
-                nodeName, "tokenInfoTableShape",
-                (std::string("dim2=") + std::to_string(tokenInfoTableShape[TOKEN_INFO_TABLE_SHAPE_EXPERT_NUM_INDEX]))
-                    .c_str(),
-                (std::string("[1, ") + std::to_string(EXPERT_NUM_PER_TOKEN_UPPER_BOUND) + "]").c_str()),
             return false);
     } else {
         OP_TILING_CHECK(tokenInfoTableShape[INDEX_ZERO] != 1,
@@ -703,6 +706,16 @@ static ge::graphStatus CheckMc2Context(const gert::TilingContext* context, const
             "non-FRACTAL_NZ"),
         return ge::GRAPH_FAILED);
 
+    constexpr int64_t contextElements = static_cast<int64_t>(sizeof(Mc2Aclnn::AttentionFFNContext) / sizeof(int32_t));
+    const int64_t actualContextElements = contextStorageShape->GetStorageShape().GetDim(0);
+    OP_TILING_CHECK(actualContextElements < contextElements,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "context", std::to_string(actualContextElements).c_str(),
+                        (std::string("the 1-D INT32 context must contain at least ") + std::to_string(contextElements) +
+                         " elements (sizeof(AttentionFFNContext) / sizeof(int32_t))")
+                            .c_str()),
+                    return ge::GRAPH_FAILED);
+
     return ge::GRAPH_SUCCESS;
 }
 
@@ -809,7 +822,7 @@ ge::graphStatus FFNToAttentionTilingFuncBase(gert::TilingContext* context, const
 
     if (config.isMc2Context) {
         OP_TILING_CHECK(CheckMc2Context(context, nodeName, config) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(nodeName, "Tiling check context failed."), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Tiling check context failed."), return ge::GRAPH_FAILED);
     }
 
     // Function that get check and set Attrs

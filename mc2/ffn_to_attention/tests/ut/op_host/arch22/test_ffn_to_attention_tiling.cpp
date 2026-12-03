@@ -84,6 +84,55 @@ TEST_F(FFNToAttentionArch22TilingTest, RankTable)
     Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, expectTilingKey);
 }
 
+TEST_F(FFNToAttentionArch22TilingTest, AcceptsMaximumExpertNumPerToken)
+{
+    struct FFNToAttentionCompileInfo {
+    } compileInfo;
+
+    gert::TilingContextPara tilingContextPara(
+        "FFNToAttention",
+        {{{{1584, 7168}, {1584, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND}},
+        {{{}, ge::DT_INT64, ge::FORMAT_ND}},
+        {{"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+         {"world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)},
+         {"token_info_table_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({1, 16, 20})},
+         {"token_data_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({1, 16, 20, 7168})}},
+        &compileInfo);
+
+    uint64_t expectTilingKey = 2;
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
+    Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, expectTilingKey);
+}
+
+TEST_F(FFNToAttentionArch22TilingTest, RejectsExpertNumPerTokenAboveMaximum)
+{
+    struct FFNToAttentionCompileInfo {
+    } compileInfo;
+
+    gert::TilingContextPara tilingContextPara(
+        "FFNToAttention",
+        {{{{1584, 7168}, {1584, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND}},
+        {{{}, ge::DT_INT64, ge::FORMAT_ND}},
+        {{"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+         {"world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)},
+         {"token_info_table_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({1, 16, 21})},
+         {"token_data_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({1, 16, 21, 7168})}},
+        &compileInfo);
+
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
+    Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues);
+}
+
 TEST_F(FFNToAttentionArch22TilingTest, RankTableHInvalid)
 {
     struct FFNToAttentionCompileInfo {
