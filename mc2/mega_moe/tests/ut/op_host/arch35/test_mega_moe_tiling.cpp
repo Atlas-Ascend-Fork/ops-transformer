@@ -1749,6 +1749,7 @@ TEST_F(MegaMoeArch35TilingTest, ServerCombineCountAndContributionSlotsStayWithin
                     tiling.compute.topoType = TOPO_TYPE_URMA;
                     tiling.compute.dedupMode = DEDUP_MODE_SERVER_COMBINE;
                     tiling.compute.numMaxTokensPerRank = tokenCapacity;
+                    tiling.compute.maxOutputSize = tokenCapacity;
                     tiling.compute.epWorldSize = serverNum * 2;
                     tiling.rankNumPerServer = 2;
                     tiling.compute.topK = topK;
@@ -1788,7 +1789,8 @@ TEST_F(MegaMoeArch35TilingTest, ServerCombineCountAndContributionSlotsStayWithin
                     prefetchTiling.isTopkWeightsPrefetch = true;
                     FinalizeTestLayoutParams(prefetchTiling);
                     WorkspaceLayout prefetchWorkspace(prefetchTiling.compute);
-                    EXPECT_NE(prefetchWorkspace.routing.tokenWeights.offsetBytes, INVALID_WORKSPACE_OFFSET);
+                    EXPECT_EQ(prefetchWorkspace.routing.tokenWeights.offsetBytes, INVALID_WORKSPACE_OFFSET);
+                    EXPECT_GT(prefetchWorkspace.urma.dispatchRecords.sizeBytes, 0);
                     EXPECT_EQ(workspace.reset.serverCombine.sizeBytes,
                               Ops::Base::CeilAlign(serverNum * INT_CACHELINE * static_cast<int64_t>(sizeof(int32_t)),
                                                    ALIGN_512));
@@ -2057,7 +2059,12 @@ TEST_F(MegaMoeArch35TilingTest, MteRingsDedupKeepPersistentStageInputsAndOtherFa
                                                   urmaData.compute.maxOutputSize),
               32768LL);
     MegaMoeImpl::WorkspaceLayout urma(urmaData.compute);
-    EXPECT_EQ(urma.routed.gmm1Input.scale.offsetBytes - urma.routed.gmm1Input.data.offsetBytes, 32768LL * 4096LL);
+    const auto record = MegaMoeImpl::CalcTokenScaleLayout(urmaData.compute.h, urmaData.compute.dispatchInputStorage,
+                                                          urmaData.compute.topK, urmaData.isTopkWeightsPrefetch);
+    EXPECT_EQ(urma.urma.dispatchRecords.sizeBytes,
+              32768LL * Ops::Base::CeilAlign<int64_t>(record.tokenScaleBytes, 512));
+    EXPECT_EQ(urma.routed.gmm1Input.data.offsetBytes, MegaMoeImpl::INVALID_WORKSPACE_OFFSET);
+    EXPECT_EQ(urma.routed.gmm1Input.scale.offsetBytes, MegaMoeImpl::INVALID_WORKSPACE_OFFSET);
     urmaData.compute.dedupMode = 3;
     ExpectMteDedupLayouts(urmaData);
 
@@ -2424,8 +2431,9 @@ static void ExpectSharedMemoryBudgetCoversExact(MegaMoeTilingData tilingData)
     EXPECT_GE(MegaMoeImpl::CalcCclCommLayout(commBudgetParams).totalSize,
               MegaMoeImpl::CalcCclCommLayout(tilingData.comm).totalSize);
 
-    if (MegaMoeImpl::IsDispatchDedupOn(tilingData.compute.dedupMode) ||
-        MegaMoeImpl::IsCombineDedupOn(tilingData.compute.dedupMode)) {
+    if (tilingData.compute.topoType == MegaMoeImpl::TOPO_TYPE_MTE &&
+        (MegaMoeImpl::IsDispatchDedupOn(tilingData.compute.dedupMode) ||
+         MegaMoeImpl::IsCombineDedupOn(tilingData.compute.dedupMode))) {
         EXPECT_EQ(
             dispatchOnBudget.routed.gmm1Input.scale.offsetBytes - dispatchOnBudget.routed.gmm1Input.data.offsetBytes,
             Ops::Base::CeilAlign(1LL * tilingData.compute.maxOutputSize * tilingData.compute.h, 512LL));

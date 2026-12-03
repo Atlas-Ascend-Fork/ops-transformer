@@ -31,11 +31,21 @@ constexpr uint32_t LAYERED_ROCE_WRITE_BYTES_LIMIT = uint32_t(1) << 31U;
 constexpr uint32_t LAYERED_UBOE_WRITE_BYTES_LIMIT = LAYERED_URMA_WRITE_BYTES_LIMIT;
 #endif
 
-// 两种 Layered 通信策略共用的 URMA 写配置。
-static constexpr UrmaWqeEntry LAYERED_RELAXED_WRITE_WQE_CONFIG = {
-    .odr = 5, .fence = 1, .se = 0, .cqe = 0, .inlineEn = 0};
-static constexpr UrmaWqeEntry LAYERED_STRONG_COMPLETION_WRITE_WQE_CONFIG = {
-    .odr = 6, .fence = 1, .se = 0, .cqe = 1, .inlineEn = 0};
+// 从当前 Hcomm 的配置类型派生，兼容 9.2 的 URMA 和 9.3 的通用 WQE。
+static constexpr auto LAYERED_RELAXED_WQE_WITHOUT_CQE_CONFIG = [] {
+    auto config = URMA_DEFAULT_CFG;
+    config.odr = 5;
+    config.fence = 1;
+    config.cqe = 0;
+    return config;
+}();
+
+static constexpr auto LAYERED_STRONG_CQE_WQE_CONFIG = [] {
+    auto config = LAYERED_RELAXED_WQE_WITHOUT_CQE_CONFIG;
+    config.odr = 6;
+    config.cqe = 1;
+    return config;
+}();
 
 // 仅关闭完成上报，其余配置跟随底层默认值。
 static constexpr auto LAYERED_URMA_WRITE_WITHOUT_CQE_CONFIG = [] {
@@ -44,7 +54,7 @@ static constexpr auto LAYERED_URMA_WRITE_WITHOUT_CQE_CONFIG = [] {
     return config;
 }();
 #if defined(ENABLE_MEGA_MOE_LAYERED_ROCE_KERNEL)
-static constexpr auto LAYERED_ROCE_WRITE_WITHOUT_CQE_CONFIG = [] {
+static constexpr auto LAYERED_ROCE_WITHOUT_CQE_CONFIG = [] {
     auto config = ROCE_DEFAULT_CFG;
     config.cqe = 0;
     return config;
@@ -263,10 +273,20 @@ public:
         return hcomm_.ReadNbi(batch, dst, src, bytes);
     }
 
+    __aicore__ inline int32_t ReadRelaxedNbi(BatchHandle& batch, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
+    {
+        return hcomm_.ReadNbi<LAYERED_RELAXED_WQE_WITHOUT_CQE_CONFIG>(batch, dst, src, bytes);
+    }
+
+    __aicore__ inline int32_t ReadStrongNbiWithCqe(BatchHandle& batch, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
+    {
+        return hcomm_.ReadNbi<LAYERED_STRONG_CQE_WQE_CONFIG>(batch, dst, src, bytes);
+    }
+
     // 弱执行保序写（ODR=5），配置完成保序，不生成 CQE。
     __aicore__ inline int32_t WriteRelaxedNbi(BatchHandle& batch, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
     {
-        return hcomm_.WriteNbi<LAYERED_RELAXED_WRITE_WQE_CONFIG>(batch, dst, src, bytes);
+        return hcomm_.WriteNbi<LAYERED_RELAXED_WQE_WITHOUT_CQE_CONFIG>(batch, dst, src, bytes);
     }
 
     /*
@@ -275,7 +295,7 @@ public:
      */
     __aicore__ inline int32_t WriteStrongNbiWithCqe(BatchHandle& batch, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
     {
-        return hcomm_.WriteNbi<LAYERED_STRONG_COMPLETION_WRITE_WQE_CONFIG>(batch, dst, src, bytes);
+        return hcomm_.WriteNbi<LAYERED_STRONG_CQE_WQE_CONFIG>(batch, dst, src, bytes);
     }
 
     __aicore__ inline int32_t BatchCommit(BatchHandle& batch)
@@ -389,7 +409,7 @@ public:
                                                       uint32_t bytes)
     {
         return b.roce ?
-                   completion_.WriteNbi<LAYERED_ROCE_WRITE_WITHOUT_CQE_CONFIG>(peer, roce_, b.native, dst, src, bytes) :
+                   completion_.WriteNbi<LAYERED_ROCE_WITHOUT_CQE_CONFIG>(peer, roce_, b.native, dst, src, bytes) :
                    completion_.WriteNbi<LAYERED_URMA_WRITE_WITHOUT_CQE_CONFIG>(peer, urma_, b.native, dst, src, bytes);
     }
 
@@ -402,13 +422,13 @@ public:
     __aicore__ inline int32_t WriteRelaxedNbi(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
     {
         return b.roce ? roce_.WriteNbi(b.native, dst, src, bytes) :
-                        urma_.WriteNbi<LAYERED_RELAXED_WRITE_WQE_CONFIG>(b.native, dst, src, bytes);
+                        urma_.WriteNbi<LAYERED_RELAXED_WQE_WITHOUT_CQE_CONFIG>(b.native, dst, src, bytes);
     }
     __aicore__ inline int32_t WriteStrongNbiWithCqe(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
     {
         // RoCE 由同一 QP 的发送队列保序，URMA 使用强保序写，尾通知生成 CQE。
         return b.roce ? roce_.WriteNbi(b.native, dst, src, bytes) :
-                        urma_.WriteNbi<LAYERED_STRONG_COMPLETION_WRITE_WQE_CONFIG>(b.native, dst, src, bytes);
+                        urma_.WriteNbi<LAYERED_STRONG_CQE_WQE_CONFIG>(b.native, dst, src, bytes);
     }
     __aicore__ inline int32_t ReadNbi(Channel ch, GM_ADDR dst, GM_ADDR src, uint64_t bytes)
     {
@@ -417,6 +437,18 @@ public:
     __aicore__ inline int32_t ReadNbi(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
     {
         return b.roce ? roce_.ReadNbi(b.native, dst, src, bytes) : urma_.ReadNbi(b.native, dst, src, bytes);
+    }
+
+    __aicore__ inline int32_t ReadRelaxedNbi(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
+    {
+        // RoCE 保留本协议的 fence，仅批尾读生成 CQE。
+        return b.roce ? roce_.ReadNbi<LAYERED_ROCE_WITHOUT_CQE_CONFIG>(b.native, dst, src, bytes) :
+                        urma_.ReadNbi<LAYERED_RELAXED_WQE_WITHOUT_CQE_CONFIG>(b.native, dst, src, bytes);
+    }
+    __aicore__ inline int32_t ReadStrongNbiWithCqe(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
+    {
+        return b.roce ? roce_.ReadNbi<ROCE_DEFAULT_CFG>(b.native, dst, src, bytes) :
+                        urma_.ReadNbi<LAYERED_STRONG_CQE_WQE_CONFIG>(b.native, dst, src, bytes);
     }
     __aicore__ inline int32_t BatchCommit(BatchHandle& b)
     {
@@ -541,14 +573,14 @@ public:
     }
     __aicore__ inline int32_t WriteRelaxedNbi(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
     {
-        return b.uboe ? uboe_.WriteNbi<LAYERED_RELAXED_WRITE_WQE_CONFIG>(b.native, dst, src, bytes) :
-                        urma_.WriteNbi<LAYERED_RELAXED_WRITE_WQE_CONFIG>(b.native, dst, src, bytes);
+        return b.uboe ? uboe_.WriteNbi<LAYERED_RELAXED_WQE_WITHOUT_CQE_CONFIG>(b.native, dst, src, bytes) :
+                        urma_.WriteNbi<LAYERED_RELAXED_WQE_WITHOUT_CQE_CONFIG>(b.native, dst, src, bytes);
     }
     __aicore__ inline int32_t WriteStrongNbiWithCqe(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
     {
         // 尾写使用强保序并生成 CQE，供 Drain 等待此前的写入完成。
-        return b.uboe ? uboe_.WriteNbi<LAYERED_STRONG_COMPLETION_WRITE_WQE_CONFIG>(b.native, dst, src, bytes) :
-                        urma_.WriteNbi<LAYERED_STRONG_COMPLETION_WRITE_WQE_CONFIG>(b.native, dst, src, bytes);
+        return b.uboe ? uboe_.WriteNbi<LAYERED_STRONG_CQE_WQE_CONFIG>(b.native, dst, src, bytes) :
+                        urma_.WriteNbi<LAYERED_STRONG_CQE_WQE_CONFIG>(b.native, dst, src, bytes);
     }
     __aicore__ inline int32_t ReadNbi(Channel ch, GM_ADDR dst, GM_ADDR src, uint64_t bytes)
     {
@@ -557,6 +589,17 @@ public:
     __aicore__ inline int32_t ReadNbi(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
     {
         return b.uboe ? uboe_.ReadNbi(b.native, dst, src, bytes) : urma_.ReadNbi(b.native, dst, src, bytes);
+    }
+
+    __aicore__ inline int32_t ReadRelaxedNbi(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
+    {
+        return b.uboe ? uboe_.ReadNbi<LAYERED_RELAXED_WQE_WITHOUT_CQE_CONFIG>(b.native, dst, src, bytes) :
+                        urma_.ReadNbi<LAYERED_RELAXED_WQE_WITHOUT_CQE_CONFIG>(b.native, dst, src, bytes);
+    }
+    __aicore__ inline int32_t ReadStrongNbiWithCqe(BatchHandle& b, GM_ADDR dst, GM_ADDR src, uint32_t bytes)
+    {
+        return b.uboe ? uboe_.ReadNbi<LAYERED_STRONG_CQE_WQE_CONFIG>(b.native, dst, src, bytes) :
+                        urma_.ReadNbi<LAYERED_STRONG_CQE_WQE_CONFIG>(b.native, dst, src, bytes);
     }
     __aicore__ inline int32_t BatchCommit(BatchHandle& b)
     {

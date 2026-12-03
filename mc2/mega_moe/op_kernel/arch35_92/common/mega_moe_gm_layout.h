@@ -293,6 +293,11 @@ struct TokenScaleLayout {
     int64_t tokenScaleBytes;
 };
 
+HOST_DEVICE constexpr int64_t CalcRelayRecordStride(int64_t tokenScaleBytes)
+{
+    return MemoryLayoutDetail::CeilAlign(tokenScaleBytes, MemoryLayoutDetail::ALIGN_512);
+}
+
 // TokenScale 统一包含数据、可选 MX scale 和可选 FP32 topK 路由权重。
 HOST_DEVICE constexpr TokenScaleLayout CalcTokenScaleLayout(int64_t h, const TensorStorageSpec& storage, int64_t topK,
                                                             bool carryTopkWeights)
@@ -421,6 +426,8 @@ struct ServerCombineBuffers {
 };
 
 struct UrmaBuffers {
+    GmBuffer dispatchRecords{};    // Layered 的 GMM1 输入，沿用 relay 的交错行布局。
+    GmBuffer dispatchReadEpochs{}; // 每个 M-group 的各本地中继独占一个完成槽。
     ServerCombineBuffers serverCombine;
     GmBuffer routeSend{};
     GmBuffer relaySendQueue{};
@@ -497,7 +504,7 @@ HOST_DEVICE constexpr CclCommLayout CalcUrmaCclCommLayout(const CclCommLayoutPar
     sizes.expertCountRecv = sizes.AppendRegion(CalcExpertCountRecvSize(params.moeExpertPerRank, params.epWorldSize));
     const int64_t tokenScaleBytes = CalcQuantTokenScaleBytes(params.h, params.elemsPerByte, params.topK,
                                                              params.topkWeightsPrefetch || params.serverCombineReduce);
-    const int64_t relayRecordBytes = MemoryLayoutDetail::CeilAlign(tokenScaleBytes, MemoryLayoutDetail::ALIGN_512);
+    const int64_t relayRecordBytes = CalcRelayRecordStride(tokenScaleBytes);
     const int64_t relayDataSize = MemoryLayoutDetail::CeilAlign(
         params.numMaxTokensPerRank * relayRecordBytes * params.serverNum, MemoryLayoutDetail::ALIGN_512);
     const int64_t readyRowBytes = params.serverCombineReduce ?
@@ -783,21 +790,16 @@ struct WorkspaceLayout {
     int64_t workspaceSize{0};
     HOST_DEVICE constexpr WorkspaceLayout() = default;
 
-    struct Options {
-        bool reserveMteExpertGmm2Ready;
-        bool useLayeredUrmaLayout;
-    };
-
     HOST_DEVICE constexpr explicit WorkspaceLayout(const CclComputeLayoutParams& params)
-        : WorkspaceLayout(params, {NeedsMteExpertGmm2Ready(params), true})
+        : WorkspaceLayout(params, NeedsMteExpertGmm2Ready(params))
     {}
 
-    HOST_DEVICE constexpr WorkspaceLayout(const CclComputeLayoutParams& params, Options options)
+    HOST_DEVICE constexpr WorkspaceLayout(const CclComputeLayoutParams& params, bool reserveMteExpertGmm2Ready)
     {
         if (params.topoType == TOPO_TYPE_MTE) {
-            InitializeMte(params, options.reserveMteExpertGmm2Ready);
+            InitializeMte(params, reserveMteExpertGmm2Ready);
         } else {
-            InitializeUrma(params, params.serverNum, options.useLayeredUrmaLayout);
+            InitializeUrma(params, params.serverNum);
         }
     }
 
@@ -813,11 +815,13 @@ private:
     HOST_DEVICE constexpr void InitializeMte(const CclComputeLayoutParams& params, bool reserveExpertGmm2Ready)
     {
         InitializeDispatchBuffers(params);
-        // tkw=0 且 combine 去重：dispatch 把 LAST 行整 token 权重段落 revWeights 区、merge 读回乘权，
-        // MTE 同样依赖本区。漏分配则 dispatchRevWeightsPtr 为 nullptr，首 launch 即 MTE invalid GM。
-        // tkw=1 与去重关闭态在 MTE 下不使用本区，保持既有布局不变。
+        // MTE 未预取权重时，去重 Combine 从 LAST 行对应的槽位读取整条 token 的 topK 权重。
         if (!params.topkWeightsPrefetch && IsCombineDedupOn(params.dedupMode)) {
-            InitializeDispatchRevWeights(params);
+            const uint32_t weightAlignBytes =
+                MemoryLayoutDetail::CeilAlign(static_cast<uint32_t>(params.topK * sizeof(float)),
+                                              static_cast<uint32_t>(MemoryLayoutDetail::ALIGN_32));
+            Allocate(routing.tokenWeights, MemoryLayoutDetail::CeilAlign(params.maxOutputSize * weightAlignBytes,
+                                                                         MemoryLayoutDetail::ALIGN_512));
         }
         // 每个 AIC 的计数跨度，以 int32_t 元素计。
         int64_t expertRecvTokenCountStride = static_cast<int64_t>(MemoryLayoutDetail::CeilAlign(
@@ -839,30 +843,32 @@ private:
         }
     }
 
-    HOST_DEVICE constexpr void InitializeUrma(const CclComputeLayoutParams& params, int64_t serverNum,
-                                              bool useLayeredLayout)
+    HOST_DEVICE constexpr void InitializeUrma(const CclComputeLayoutParams& params, int64_t serverNum)
     {
-        InitializeDispatchBuffers(params);
-        InitializeDispatchRevWeights(params);
+        const bool carryWeights = params.topkWeightsPrefetch || IsServerCombineDedupOn(params.dedupMode);
+        const auto record = CalcTokenScaleLayout(params.h, params.dispatchInputStorage, params.topK, carryWeights);
+        Allocate(urma.dispatchRecords, params.maxOutputSize * CalcRelayRecordStride(record.tokenScaleBytes));
+        // 每个非空专家的首组至少有一行，其余每增加一组至少再占 256 行。
+        const int64_t firstGroups =
+            params.maxOutputSize < params.moeExpertPerRank ? params.maxOutputSize : params.moeExpertPerRank;
+        const int64_t groups = firstGroups + (params.maxOutputSize - firstGroups) / MemoryLayoutDetail::L1_TILE_M_256;
+        const int64_t epochBytes = groups * (params.epWorldSize / serverNum) * PEERMEM_SYNC_SLOT_SIZE;
+        Allocate(urma.dispatchReadEpochs, MemoryLayoutDetail::CeilAlign(epochBytes, MemoryLayoutDetail::ALIGN_512));
         const int64_t expertRecvTokenCountStride =
             MemoryLayoutDetail::CeilAlign(params.moeExpertPerRank, MemoryLayoutDetail::INT_CACHELINE);
         int64_t expertRecvTokenCountBytes = expertRecvTokenCountStride * SIZE_INT_32 * params.aicNum;
         InitializeActivationBuffers(params);
         InitializeRoutingMetadata(params, expertRecvTokenCountBytes);
-        InitializeUrmaSyncFlags(params, useLayeredLayout);
+        InitializeUrmaSyncFlags(params);
         // URMA 所有 GMM 模式均保留 dispatch 累积计数。
         InitializeGmmIntermediateBuffers(params, true, false);
         InitializeDedupRowDesc(params);
         InitializeUrmaDispatchBuffers(params, serverNum);
-        if (useLayeredLayout && IsServerCombineDedupOn(params.dedupMode)) {
+        if (IsServerCombineDedupOn(params.dedupMode)) {
             InitializeServerCombineBuffers(params, serverNum);
         }
         if (params.sharedExpertNum > 0) {
             InitializeSharedExpertGmmOutputs(params);
-            // Layered reads the interleaved local token records directly.
-            if (!useLayeredLayout) {
-                InitializeUrmaSharedExpertInput(params);
-            }
             InitializeSharedExpertActivationBuffers(params);
         }
     }
@@ -901,22 +907,6 @@ private:
             Allocate(routed.gmm1Input.scale,
                      MemoryLayoutDetail::CeilAlign(SIZE_INT_8 * dataRows * dispatchScaleElementsPerToken,
                                                    MemoryLayoutDetail::ALIGN_512));
-        }
-    }
-
-    HOST_DEVICE constexpr void InitializeDispatchRevWeights(const CclComputeLayoutParams& params)
-    {
-        // dispatch 接收侧权重区，两种场景共用、MTE 与 URMA 两条初始化路径都必须调用：
-        // tkw=1 的 topk 权重在激活量化阶段同步计算；tkw=0 且 combine 去重——dispatch 侧把 LAST 行
-        // 整 token 的 topK 权重段落在这里，merge 一次连续读取后按成员 topkIndex 乘权。
-        const bool dedupCombineWeights = !params.topkWeightsPrefetch && IsCombineDedupOn(params.dedupMode);
-        if (params.topkWeightsPrefetch || dedupCombineWeights) {
-            uint32_t weightAlignBytes =
-                MemoryLayoutDetail::CeilAlign(static_cast<uint32_t>(params.topK * sizeof(float)),
-                                              static_cast<uint32_t>(MemoryLayoutDetail::ALIGN_32));
-            Allocate(routing.tokenWeights, MemoryLayoutDetail::CeilAlign(static_cast<int64_t>(params.maxOutputSize) *
-                                                                             static_cast<int64_t>(weightAlignBytes),
-                                                                         MemoryLayoutDetail::ALIGN_512));
         }
     }
 
@@ -1015,7 +1005,7 @@ private:
                                ((workspaceSize - flagRegionBeginOffset) / SIZE_INT_32) * SIZE_INT_32};
     }
 
-    HOST_DEVICE constexpr void InitializeUrmaSyncFlags(const CclComputeLayoutParams& params, bool useLayeredLayout)
+    HOST_DEVICE constexpr void InitializeUrmaSyncFlags(const CclComputeLayoutParams& params)
     {
         // 标量通知区连续分配，保证统一清零范围。
         int64_t flagRegionBeginOffset = workspaceSize;
@@ -1028,7 +1018,7 @@ private:
         InitializeRoutingFlags(params);
         Allocate(urma.sync.combineCounters, static_cast<int64_t>(params.combineSyncSlotCountPerExpert) *
                                                 moeExpertCount * MemoryLayoutDetail::INT_CACHELINE * SIZE_INT_32);
-        if (params.sharedExpertNum > 0 && useLayeredLayout) {
+        if (params.sharedExpertNum > 0) {
             const int64_t tokenGroupCount = MemoryLayoutDetail::CeilDiv(
                 static_cast<int64_t>(params.bs), static_cast<int64_t>(MemoryLayoutDetail::L1_TILE_M_256));
             Allocate(urma.sync.sharedGmm2Tiles,
@@ -1131,20 +1121,6 @@ private:
         Allocate(shared.gmm1Input.data,
                  MemoryLayoutDetail::CeilAlign(static_cast<int64_t>(params.bs) * recordBytes,
                                                static_cast<int64_t>(MemoryLayoutDetail::ALIGN_512)));
-    }
-
-    HOST_DEVICE constexpr void InitializeUrmaSharedExpertInput(const CclComputeLayoutParams& params)
-    {
-        // 保留 Arch92 的连续 data/scale 输入布局。
-        Allocate(shared.gmm1Input.data,
-                 MemoryLayoutDetail::CeilAlign(SIZE_INT_8 * params.bs * params.h, MemoryLayoutDetail::ALIGN_512));
-        Allocate(shared.gmm1Input.scale,
-                 MemoryLayoutDetail::CeilAlign(
-                     SIZE_INT_8 * params.bs *
-                         MemoryLayoutDetail::CeilDiv(static_cast<uint32_t>(params.h),
-                                                     static_cast<uint32_t>(MemoryLayoutDetail::MXFP_SCALE_GROUP_NUM)) *
-                         MemoryLayoutDetail::MXFP_MULTI_BASE_SIZE,
-                     MemoryLayoutDetail::ALIGN_512));
     }
 
     HOST_DEVICE constexpr void InitializeSharedExpertActivationBuffers(const CclComputeLayoutParams& params)

@@ -62,9 +62,13 @@ TEST(MegaMoeArch92UrmaLayout, KeepsFullGmm1AndFp8ActivationForAllExpertModes)
                 auto params = MakeUrmaParams();
                 params.sharedExpertNum = shared;
                 params.activationOutputDivisor = divisor;
-                const auto layout = LayoutArch92::MakeWorkspaceLayout(params, mode, mode, false, true);
-                EXPECT_EQ(layout.routed.gmm1Input.data.sizeBytes,
-                          params.maxOutputSize * params.h / (IsA4W4GmmMode(mode) ? 2 : 1));
+                const auto layout = LayoutArch92::MakeWorkspaceLayout(params, mode, mode);
+                const auto communication = CalcUrmaCclCommLayout(MakeUrmaCommParams(params, IsA4W4GmmMode(mode)));
+                const auto recordStride =
+                    communication.dispatchReceive.sizeBytes / (params.numMaxTokensPerRank * params.serverNum);
+                EXPECT_EQ(layout.urma.dispatchRecords.sizeBytes, params.maxOutputSize * recordStride);
+                EXPECT_EQ(layout.routed.gmm1Input.data.sizeBytes, 0);
+                EXPECT_EQ(layout.routed.gmm1Input.scale.sizeBytes, 0);
                 EXPECT_EQ(layout.routed.gmm1Output.sizeBytes, SIZE_BF_16 * params.maxOutputSize * params.hiddenDim);
                 EXPECT_EQ(layout.routed.gmm2Input.data.sizeBytes, params.maxOutputSize * params.hiddenDim / divisor);
                 EXPECT_EQ(layout.shared.gmm2Input.data.sizeBytes, shared * params.bs * params.hiddenDim / divisor);
@@ -77,18 +81,21 @@ TEST(MegaMoeArch92UrmaLayout, KeepsFullGmm1AndFp8ActivationForAllExpertModes)
     }
 }
 
-TEST(MegaMoeArch92UrmaLayout, A8W4LargeBuffersMatchArch35AtTheSameGeometry)
+TEST(MegaMoeArch92UrmaLayout, A8W4UsesSameLayeredRecordsAndWorkspaceAsArch35)
 {
     auto params = MakeUrmaParams();
     params.sharedExpertNum = 1;
     params.reserveGmm1Output = true;
     const WorkspaceLayout arch35(params);
-    const auto arch92 = LayoutArch92::MakeWorkspaceLayout(params, GMM_MODE_A8W4_NZ, GMM_MODE_A8W4_NZ, false, true);
-    EXPECT_EQ(arch92.routed.gmm1Input.data.sizeBytes, arch35.routed.gmm1Input.data.sizeBytes);
+    const auto arch92 = LayoutArch92::MakeWorkspaceLayout(params, GMM_MODE_A8W4_NZ, GMM_MODE_A8W4_NZ);
+    EXPECT_EQ(arch92.routed.gmm1Input.data.sizeBytes, 0);
+    EXPECT_EQ(arch92.urma.dispatchRecords.sizeBytes, arch35.urma.dispatchRecords.sizeBytes);
     EXPECT_EQ(arch92.routed.gmm1Output.sizeBytes, arch35.routed.gmm1Output.sizeBytes);
     EXPECT_EQ(arch92.routed.gmm2Input.data.sizeBytes, arch35.routed.gmm2Input.data.sizeBytes);
     EXPECT_EQ(arch92.routed.gmm2Output.sizeBytes, arch35.routed.gmm2Output.sizeBytes);
     EXPECT_EQ(arch92.shared.gmm1Output.sizeBytes, arch35.shared.gmm1Output.sizeBytes);
+    EXPECT_GT(arch35.urma.dispatchReadEpochs.sizeBytes, 0);
+    EXPECT_EQ(arch92.urma.dispatchReadEpochs.sizeBytes, arch35.urma.dispatchReadEpochs.sizeBytes);
     EXPECT_EQ(arch92.workspaceSize, arch35.workspaceSize);
 }
 
@@ -102,7 +109,7 @@ TEST(MegaMoeArch92UrmaLayout, ServerCombineMatchesRelayLayoutForFp8AndFp4)
                 params.dedupMode = DEDUP_MODE_SERVER_COMBINE;
                 params.topkWeightsPrefetch = prefetch;
                 const auto comm = MakeUrmaCommParams(params, IsA4W4GmmMode(mode));
-                const auto layout = LayoutArch92::MakeWorkspaceLayout(params, mode, mode, false, true);
+                const auto layout = LayoutArch92::MakeWorkspaceLayout(params, mode, mode);
                 const auto communication = CalcCclCommLayout(comm);
                 const auto relaySlots = serverNum * params.numMaxTokensPerRank;
                 EXPECT_GT(layout.urma.serverCombine.tokenIds.sizeBytes, 0);
@@ -134,15 +141,13 @@ TEST(MegaMoeArch92UrmaLayout, Fp8CapacityBoundCoversNativeW4AndFullWidthGelu)
             capacity.dedupMode = dedupMode;
             capacity.topkWeightsPrefetch = prefetch;
             const auto capacityComm = MakeUrmaCommParams(capacity, false);
-            const auto capacityLayout =
-                LayoutArch92::MakeWorkspaceLayout(capacity, GMM_MODE_A8W8_ND, GMM_MODE_A8W8_ND, false, true);
+            const auto capacityLayout = LayoutArch92::MakeWorkspaceLayout(capacity, GMM_MODE_A8W8_ND, GMM_MODE_A8W8_ND);
             auto actual = capacity;
             actual.hiddenDim = 8192;
             actual.activationOutputDivisor = 1;
             actual.bs = 257;
             const auto actualComm = MakeUrmaCommParams(actual, true);
-            const auto actualLayout =
-                LayoutArch92::MakeWorkspaceLayout(actual, GMM_MODE_A4W4_NZ, GMM_MODE_A4W4_NZ, false, true);
+            const auto actualLayout = LayoutArch92::MakeWorkspaceLayout(actual, GMM_MODE_A4W4_NZ, GMM_MODE_A4W4_NZ);
             EXPECT_GE(CalcCclComputeOffset(capacityComm), CalcCclComputeOffset(actualComm));
             EXPECT_GE(capacityLayout.workspaceSize, actualLayout.workspaceSize);
         }

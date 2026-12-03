@@ -37,10 +37,8 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::UpdateGmm
         gmmAddrInfo.gmm1OutGlobal = workspace.routed.gmm1Output.get_ptr(buffer) + rows * n * sizeof(bfloat16_t);
     }
     gmmAddrInfo.metaInfoGlobal = workspace.routing.receivedTokenMetadata.get_ptr(buffer);
-    gmmAddrInfo.aGlobal =
-        workspace.routed.gmm1Input.data.get_ptr(buffer) + rows * k / A_ELEMS_PER_BYTE * sizeof(ActivationType);
-    gmmAddrInfo.aScaleGlobal =
-        workspace.routed.gmm1Input.scale.get_ptr(buffer) + rows * scaleK * sizeof(QuantScaleOutType);
+    gmmAddrInfo.aGlobal = workspace.urma.dispatchRecords.get_ptr(buffer) + rows * relayRecordBytes_;
+    gmmAddrInfo.aScaleGlobal = gmmAddrInfo.aGlobal + mxQuantTokenAlignBytes_;
     gmmAddrInfo.bGlobal =
         GetExpertWeightAddr<Weight1Type>(params_.bGmAddr, params_.tilingData->isPerExpertWeightTensor, expertIdx,
                                          static_cast<uint64_t>(expertIdx) * (n * k / B_ELEMS_PER_BYTE));

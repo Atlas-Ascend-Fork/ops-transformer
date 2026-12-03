@@ -27,6 +27,21 @@ using namespace AscendC;
 static constexpr Reg::CastTrait UNPERMUTE_BF16_TO_FP32_CAST_TRAIT = {
     Reg::RegLayout::ZERO, Reg::SatMode::UNKNOWN, Reg::MaskMergeMode::ZEROING, AscendC::RoundMode::UNKNOWN};
 
+#ifdef MEGA_MOE_ARCH92_DEVICE
+__simd_vf__ inline void FillUbVF(__ubuf__ int32_t* dst, int32_t value, uint32_t count)
+{
+    constexpr uint32_t ELEMENTS_PER_VECTOR = AscendC::GetVecLen() / sizeof(int32_t);
+    AscendC::Reg::RegTensor<int32_t> values;
+    AscendC::Reg::MaskReg fullMask = AscendC::Reg::CreateMask<int32_t, AscendC::Reg::MaskPattern::ALL>();
+    AscendC::Reg::Duplicate(values, value, fullMask);
+    for (uint32_t offset = 0; offset < count; offset += ELEMENTS_PER_VECTOR) {
+        uint32_t remaining = count - offset;
+        AscendC::Reg::MaskReg mask = AscendC::Reg::UpdateMask<int32_t>(remaining);
+        AscendC::Reg::StoreAlign(dst + offset, values, mask);
+    }
+}
+#endif
+
 #ifdef MEGA_MOE_ARCH35_DEVICE
 // 每张源卡一个完整 uint32 epoch；pending 为零表示整表均属于当前调用。
 __simd_vf__ inline void CheckLayeredEpochsVF(__ubuf__ uint32_t* epochs, __ubuf__ uint32_t* pending, uint32_t rankCount,
@@ -250,11 +265,10 @@ __simd_vf__ inline void ComputeLayeredWaveMetaVF(__ubuf__ int32_t* counts, __ubu
 }
 
 // 每个 token 输出一行 64 个 uint32 位图，对应当前 Server 段；未使用位置写零。
-template <bool CombineServerDedup>
 __simd_vf__ inline void BuildDispatchRelayCandidatesByServerVF(__ubuf__ int32_t* topkIds, __ubuf__ uint32_t* bitmaps,
                                                                uint32_t tokenCount, uint32_t topK, int32_t expertCount,
-                                                               int32_t expertsPerServer, int32_t localServer,
-                                                               uint32_t serverStart, uint32_t serverCount)
+                                                               int32_t expertsPerServer, uint32_t serverStart,
+                                                               uint32_t serverCount)
 {
     constexpr uint32_t ROW_ELEMENTS = AscendC::GetVecLen() / sizeof(int32_t);
     AscendC::Reg::RegTensor<int32_t> expertReg, laneReg;
@@ -272,11 +286,6 @@ __simd_vf__ inline void BuildDispatchRelayCandidatesByServerVF(__ubuf__ int32_t*
         AscendC::Reg::Duplicate(outputReg, 0U, fullMask);
         for (uint32_t index = 0; index < serverCount; ++index) {
             const uint32_t server = serverStart + index;
-            if constexpr (!CombineServerDedup) {
-                if (server == static_cast<uint32_t>(localServer)) {
-                    continue;
-                }
-            }
             int32_t begin = static_cast<int32_t>(static_cast<uint64_t>(server) * expertsPerServer);
             uint64_t end = static_cast<uint64_t>(server + 1U) * expertsPerServer;
             int32_t limit = end < static_cast<uint64_t>(expertCount) ? static_cast<int32_t>(end) : expertCount;

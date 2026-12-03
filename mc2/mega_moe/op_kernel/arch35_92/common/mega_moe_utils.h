@@ -295,8 +295,10 @@ __aicore__ inline WorkRange GetRotatedBalancedWorkRange(uint32_t totalWorkItems,
     return GetBalancedWorkRange(totalWorkItems, {.jobIndex = logicalWorkerIdx, .totalJobs = workerCount});
 }
 
-// 按 strideBytes 字节间距清零 int32；range 以逻辑元素为单位，strideBytes 至少为 4 且为 4 的倍数。
-// 调用方提供已填零、32B 对齐且容量非零的 UB 缓冲区，并保护其 MTE3 生命周期。
+/*
+ * 按 strideBytes 字节间隔写入一个 int32。range 以逻辑元素为单位，strideBytes 为 4 的正整数倍。
+ * 调用方用目标值填充 32 B 对齐的 UB 缓冲区，待 MTE3 读完后再复用。
+ */
 __aicore__ inline void ResetWorkspaceRegionWithStride(const WorkRange& range, GM_ADDR regionPtr, uint64_t strideBytes,
                                                       __ubuf__ int32_t* resetTensor, uint32_t resetElements)
 {

@@ -67,40 +67,17 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::DrainAndU
     }
 }
 
-/* 全部 AIV 每次同步均推进本核轮次，保持参与范围改变时的通知值一致。 */
-template <TemplateMegaMoeLayeredTypeClass>
-__aicore__ inline int32_t MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::AdvanceRankSyncRound()
-{
-    const auto& peermem = params_.communication.layout;
-    const auto& commBuffer = params_.communication.base;
-    auto* syncCount =
-        reinterpret_cast<__gm__ int32_t*>(peermem.syncCount.get_ptr(commBuffer) + aivCoreIdx_ * PEERMEM_SYNC_SLOT_SIZE);
-    const int32_t syncRound = GmRead(syncCount) + 1;
-    GmWrite(syncCount, syncRound);
-    GmDataBarrier(); // 通信引擎读取本核通知槽前，确保旁路 GM 写已完成。
-    return syncRound;
-}
-
-/* 常规入口：推进本核轮次，再执行本核负责的跨卡通信。 */
-template <TemplateMegaMoeLayeredTypeClass>
-template <bool ReuseChannelLock>
-__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CrossRankSync(const AivJobContext& syncJob)
-{
-    const auto syncRound = AdvanceRankSyncRound();
-    CrossRankSync<ReuseChannelLock>(syncJob, syncRound);
-}
-
 /* 按 syncJob 分担跨卡通知和等待；本卡会合及参与核选择由调用处编排。 */
 template <TemplateMegaMoeLayeredTypeClass>
 template <bool ReuseChannelLock>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CrossRankSync(const AivJobContext& syncJob,
-                                                                                     int32_t syncRound)
+                                                                                     uint32_t syncRound)
 {
     const auto& peermem = params_.communication.layout;
     const auto& commBuffer = params_.communication.base;
-    auto* syncRank = reinterpret_cast<__gm__ int32_t*>(peermem.rankSync.get_ptr(commBuffer));
-    auto* syncCount =
-        reinterpret_cast<__gm__ int32_t*>(peermem.syncCount.get_ptr(commBuffer) + aivCoreIdx_ * PEERMEM_SYNC_SLOT_SIZE);
+    auto* syncRank = reinterpret_cast<__gm__ uint32_t*>(peermem.rankSync.get_ptr(commBuffer));
+    auto* syncCount = reinterpret_cast<__gm__ uint32_t*>(peermem.syncCount.get_ptr(commBuffer) +
+                                                         aivCoreIdx_ * PEERMEM_SYNC_SLOT_SIZE);
     // 先向本 AIV 负责的所有 peer 发出通知，再进入等待。256P 场景下可同时维持多个
     // channel 在途，避免原实现逐 peer“写-等-Drain”造成的串行握手。
     for (uint32_t rankIndex = syncJob.jobIndex; rankIndex < worldSize_; rankIndex += syncJob.totalJobs) {
@@ -112,15 +89,16 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CrossRank
             // 同步任务的通道归属可能与 Wave 不同，先由当前通信核取得锁。
             comm_.Lock(channel);
         }
-        __gm__ int32_t* syncRemoteAddr = (__gm__ int32_t*)(g_winRankAddr_[rankIndex]) + rankId_ * 16;
-        comm_.WriteNbi(channel, (GM_ADDR)syncRemoteAddr, (GM_ADDR)syncCount, static_cast<int64_t>(sizeof(int32_t)));
+        GM_ADDR syncRemoteAddr = peermem.rankSync.get_ptr(g_winRankAddr_[rankIndex]) +
+                                 static_cast<uint64_t>(rankId_) * PEERMEM_SYNC_SLOT_SIZE;
+        comm_.WriteNbi(channel, syncRemoteAddr, reinterpret_cast<GM_ADDR>(syncCount), sizeof(uint32_t));
     }
     for (uint32_t rankIndex = syncJob.jobIndex; rankIndex < worldSize_; rankIndex += syncJob.totalJobs) {
         if (rankIndex == rankId_) {
             continue;
         }
         Channel channel = comm_.GetChannel(rankIndex);
-        auto syncCheck = syncRank + rankIndex * 16;
+        auto syncCheck = syncRank + static_cast<uint64_t>(rankIndex) * INT_CACHELINE;
         WaitUntilGmFlagEquals(syncCheck, syncRound);
         // 等待完成后释放通道锁：复用调用方已持有的锁时由本函数统一释放，否则释放本函数取得的锁。
         comm_.Drain(channel);
@@ -139,6 +117,15 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::DrainAndU
             comm_.Drain(channel);  // 等待该通道的索引写请求完成。
             comm_.Unlock(channel); // 交还通道，供同步核重新持锁。
         }
+    }
+}
+
+template <TemplateMegaMoeLayeredTypeClass>
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::WaitForDispatchReadEpochs(__gm__ uint32_t* flags)
+{
+    // 每个 relay 的完成字独占一个 cache line，本组各卡到齐后才可读取记录。
+    for (uint32_t relay = 0; relay < rankNumPerServer_; ++relay) {
+        WaitUntilGmFlagEquals(flags + relay * INT_CACHELINE, roundEpoch_);
     }
 }
 

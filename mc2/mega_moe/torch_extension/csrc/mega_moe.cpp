@@ -1079,8 +1079,7 @@ int64_t GetMegaMoeCclBufferSize(int64_t epWorldSize, int64_t moeExpertNum, int64
                 epWorldSize, moeExpertNum, numMaxTokensPerRank, numTopk, hidden, intermediateHidden, maxRecvTokenNum,
                 topkWeightsType, serverNum, combineQuantMode, combineCommMode, ACL_DT_UNDEFINED, ARCH92_MAX_AIC_NUM);
             constexpr auto mode = MegaMoeImpl::GMM_MODE_A8W8_ND;
-            const auto layout = MegaMoeImpl::LayoutArch92::MakeWorkspaceLayout(
-                budget.compute, mode, mode, /*alignCombineRows=*/false, /*useLayeredUrmaLayout=*/true);
+            const auto layout = MegaMoeImpl::LayoutArch92::MakeWorkspaceLayout(budget.compute, mode, mode);
             return CeilAlign(MegaMoeImpl::CalcCclComputeOffset(budget.comm) + layout.workspaceSize, ALIGN_512);
         }
         // Arch92 沿用主线全量分配和 64 核容量上界，不接入 Arch35 的布局优化。

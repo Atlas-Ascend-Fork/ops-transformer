@@ -76,7 +76,7 @@ TEST(MegaMoeWorkspace, LayoutsSupportConstantEvaluation)
 
 static void ExpectDisjointBoundedRegionsForModes(bool quantized)
 {
-    for (int topo : {0, 1, 2}) {
+    for (auto topo : {TOPO_TYPE_MTE, TOPO_TYPE_URMA, TOPO_TYPE_URMA_ROCE, TOPO_TYPE_UBOE}) {
         for (int mode : {0, 1, 2, 3, 4}) {
             for (bool prefetch : {false, true}) {
                 SCOPED_TRACE(testing::Message() << "topo=" << topo << ", mode=" << mode << ", prefetch=" << prefetch
@@ -127,6 +127,8 @@ static void ExpectDisjointBoundedRegionsForModes(bool quantized)
                                               w.mte.sync.sharedGmm2Tiles,
                                               w.mte.sync.dedupReady,
                                               w.mte.dedupRowDescriptors,
+                                              w.urma.dispatchRecords,
+                                              w.urma.dispatchReadEpochs,
                                               w.urma.routeSend,
                                               w.urma.relaySendQueue,
                                               w.urma.remoteReadySnapshot,
@@ -198,14 +200,13 @@ TEST(MegaMoeWorkspace, SharedGmm1InputKeepsTopologyStorageContract)
     WorkspaceLayout urma(p);
     EXPECT_EQ(urma.shared.gmm1Input.data.offsetBytes, -1);
     EXPECT_EQ(urma.shared.gmm1Input.scale.offsetBytes, -1);
+    const auto arch92 = LayoutArch92::MakeWorkspaceLayout(p, GMM_MODE_A8W8_ND, GMM_MODE_A8W8_ND);
+    EXPECT_EQ(arch92.shared.gmm1Input.data.offsetBytes, -1);
+    EXPECT_EQ(arch92.shared.gmm1Input.scale.offsetBytes, -1);
     p.topoType = TOPO_TYPE_URMA_ROCE;
     WorkspaceLayout ubx(p);
     EXPECT_EQ(ubx.shared.gmm1Input.data.offsetBytes, -1);
     EXPECT_EQ(ubx.shared.gmm1Input.scale.offsetBytes, -1);
-    // 本次仅调整 Arch35 Layered，Arch92 的连续输入布局保留。
-    auto arch92 = LayoutArch92::MakeWorkspaceLayout(p, GMM_MODE_A8W8_ND, GMM_MODE_A8W8_ND);
-    EXPECT_GT(arch92.shared.gmm1Input.data.sizeBytes, 0);
-    EXPECT_GT(arch92.shared.gmm1Input.scale.sizeBytes, 0);
     p.topoType = TOPO_TYPE_MTE;
     p.sharedInputIndependent = false;
     EXPECT_EQ(WorkspaceLayout(p).shared.gmm1Input.data.offsetBytes, -1);
@@ -231,9 +232,10 @@ TEST(MegaMoeWorkspace, UrmaSharedCompletionCountersAreResetPerTokenGroup)
                     EXPECT_EQ(counters.offsetBytes + counters.sizeBytes,
                               layout.reset.flags.offsetBytes + layout.reset.flags.sizeBytes);
                 }
-                // Arch92 的同步布局保持不变，不分配 Arch35 URMA 的完成计数。
-                auto arch92 = LayoutArch92::MakeWorkspaceLayout(p, GMM_MODE_A8W8_ND, GMM_MODE_A8W8_ND);
-                EXPECT_EQ(arch92.urma.sync.sharedGmm2Tiles.offsetBytes, -1);
+                if (topo == TOPO_TYPE_MTE || topo == TOPO_TYPE_URMA) {
+                    const auto arch92 = LayoutArch92::MakeWorkspaceLayout(p, GMM_MODE_A8W8_ND, GMM_MODE_A8W8_ND);
+                    EXPECT_EQ(arch92.urma.sync.sharedGmm2Tiles.sizeBytes, expectedBytes);
+                }
             }
         }
     }
@@ -292,12 +294,13 @@ TEST(MegaMoeWorkspace, Arch92W4ModesKeepFp8Gmm2InputsForBothExpertGroups)
     }
 }
 
-TEST(MegaMoeWorkspace, Arch92UrmaKeepsOptionalGmmOutputAndFp8Activation)
+TEST(MegaMoeWorkspace, Arch92UrmaReservesGmm1OutputAndUsesFp8Activation)
 {
     auto p = MakeLayoutParams();
     p.topoType = TOPO_TYPE_URMA;
+    p.reserveGmm1Output = false;
     auto fp8 = LayoutArch92::MakeWorkspaceLayout(p, GMM_MODE_A8W8_ND, GMM_MODE_A8W8_ND);
-    EXPECT_EQ(fp8.routed.gmm1Output.offsetBytes, -1);
+    EXPECT_EQ(fp8.routed.gmm1Output.sizeBytes, p.maxOutputSize * p.hiddenDim * SIZE_BF_16);
     EXPECT_GT(fp8.routing.recvPrefixBackup.sizeBytes, 0);
     auto fp4 = LayoutArch92::MakeWorkspaceLayout(p, GMM_MODE_A4W4_ND, GMM_MODE_A8W8_ND);
     EXPECT_EQ(fp4.routed.gmm2Input.data.sizeBytes, p.maxOutputSize * p.hiddenDim / 2);

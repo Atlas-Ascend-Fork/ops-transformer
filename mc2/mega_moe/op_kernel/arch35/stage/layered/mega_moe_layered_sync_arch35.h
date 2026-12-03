@@ -45,19 +45,6 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::DrainOwne
     }
 }
 
-template <TemplateMegaMoeLayeredTypeClass>
-__aicore__ inline uint32_t MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::AdvanceRankSyncRound()
-{
-    const auto& peermem = params_.communication.layout;
-    const auto& commBuffer = params_.communication.base;
-    auto* syncCount = reinterpret_cast<__gm__ uint32_t*>(peermem.syncCount.get_ptr(commBuffer) +
-                                                         aivCoreIdx_ * PEERMEM_SYNC_SLOT_SIZE);
-    const uint32_t syncRound = GmRead(syncCount) + 1U;
-    GmWrite(syncCount, syncRound);
-    GmDataBarrier(); // 通信引擎读取本核通知槽前，确保旁路 GM 写已完成。
-    return syncRound;
-}
-
 /*
  * 通过同一个 owner 到同一对端的发送队列发布轮次。URMA/UBoE 用强保序尾写，
  * RoCE 按队列保序。consumed 通知在本卡所有读请求 Drain 后发出。
@@ -231,6 +218,19 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ReleaseCo
         }
     }
     AllCoreBarrier();
+}
+
+template <TemplateMegaMoeLayeredTypeClass>
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::WaitForDispatchReadEpochs(__gm__ uint32_t* flags)
+{
+    // 每个中继写自己独占的 cache line。同一组的各中继相邻，可一次跨步搬入并比较轮次。
+    auto* epochs = reinterpret_cast<__ubuf__ uint32_t*>(metaInfoTensor_);
+    auto* pending = reinterpret_cast<__ubuf__ uint32_t*>(expertTokenNumsOutTensor_);
+    PipeFence<PIPE_MTE3, PIPE_MTE2, SYNC_EVENT_ID3>();
+    PollPeerEpochs<false>(
+        flags,
+        CopyRows{static_cast<uint16_t>(rankNumPerServer_), sizeof(uint32_t), PEERMEM_SYNC_SLOT_SIZE, sizeof(uint32_t)},
+        epochs, pending, nullptr, roundEpoch_);
 }
 
 } // namespace MegaMoeImpl

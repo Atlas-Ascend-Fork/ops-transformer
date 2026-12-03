@@ -597,9 +597,9 @@ static ge::graphStatus CommitTilingResult(gert::TilingContext* context, const Me
                                         l1Size, tilingData->a8w4L1Layout, nodeName) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "calculate A8W4 L1 layout failed"), return ge::GRAPH_FAILED);
 
-    const auto workspaceLayout = LayoutArch92::MakeWorkspaceLayout(
-        tilingData->compute, tilingData->moeGmmMode, tilingData->sharedGmmMode,
-        tilingData->comm.combineRowAlignmentBytes != 0U, tilingData->compute.topoType == TOPO_TYPE_URMA);
+    const auto workspaceLayout =
+        LayoutArch92::MakeWorkspaceLayout(tilingData->compute, tilingData->moeGmmMode, tilingData->sharedGmmMode,
+                                          tilingData->comm.combineRowAlignmentBytes != 0U);
     // Preserve Arch92's existing FP8-sized admission bound for packed FP4 records.
     auto capacityComm = tilingData->comm;
     capacityComm.elemsPerByte = 1U;
