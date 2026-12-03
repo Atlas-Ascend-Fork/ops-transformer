@@ -644,11 +644,11 @@ int CreateAclTensorFloat32Output(const std::vector<int64_t> &shape, void *&devic
 }
 
 struct Tensors {
-  void *x_addr = nullptr, *phi_addr = nullptr, *alpha_addr = nullptr, *bias_addr = nullptr;
+  void *x_addr = nullptr, *phi_addr = nullptr, *alpha_addr = nullptr, *bias_addr = nullptr, *premix_addr = nullptr;
   void *hin_addr = nullptr, *h_post_addr = nullptr, *h_res_addr = nullptr;
   void *h_pre_addr = nullptr, *hc_before_norm_addr = nullptr, *inv_rms_addr = nullptr;
   void *sum_out_addr = nullptr, *norm_out_addr = nullptr;
-  aclTensor *x = nullptr, *phi = nullptr, *alpha = nullptr, *bias = nullptr;
+  aclTensor *x = nullptr, *phi = nullptr, *alpha = nullptr, *bias = nullptr, *premix = nullptr;
   aclTensor *hin = nullptr, *h_post = nullptr, *h_res = nullptr;
   aclTensor *h_pre = nullptr, *hc_before_norm = nullptr, *inv_rms = nullptr;
   aclTensor *sum_out = nullptr, *norm_out = nullptr;
@@ -656,12 +656,14 @@ struct Tensors {
 
 int CreateInputTensors(const std::vector<int64_t> &x_shape, const std::vector<int64_t> &phi_shape,
                        const std::vector<int64_t> &alpha_shape, const std::vector<int64_t> &bias_shape,
-                       Tensors &tensors)
+                       const std::vector<int64_t> &premix_shape, Tensors &tensors)
 {
   std::vector<float> x_host_data(GetShapeSize(x_shape), 1.0f);
   std::vector<float> phi_host_data(GetShapeSize(phi_shape), 1.0f);
   std::vector<float> alpha_host_data(3, 1.0f);
   std::vector<float> bias_host_data(GetShapeSize(bias_shape), 1.0f);
+  // premix 为可选输入（上一轮输出的 hPre），此处填入 0.5 作为示例
+  std::vector<float> premix_host_data(GetShapeSize(premix_shape), 0.5f);
 
   int ret = CreateAclTensorBfloat16(x_host_data, x_shape, tensors.x_addr, tensors.x);
   CHECK_RET(ret == 0, LOG_PRINT("Create x_tensor failed\n"); return -1);
@@ -671,6 +673,8 @@ int CreateInputTensors(const std::vector<int64_t> &x_shape, const std::vector<in
   CHECK_RET(ret == 0, LOG_PRINT("Create alpha_tensor failed\n"); return -1);
   ret = CreateAclTensorFloat32(bias_host_data, bias_shape, tensors.bias_addr, tensors.bias);
   CHECK_RET(ret == 0, LOG_PRINT("Create bias_tensor failed\n"); return -1);
+  ret = CreateAclTensorFloat32(premix_host_data, premix_shape, tensors.premix_addr, tensors.premix);
+  CHECK_RET(ret == 0, LOG_PRINT("Create premix_tensor failed\n"); return -1);
   return 0;
 }
 
@@ -705,6 +709,7 @@ void DestroyTensors(Tensors &tensors)
   aclDestroyTensor(tensors.phi);
   aclDestroyTensor(tensors.alpha);
   aclDestroyTensor(tensors.bias);
+  aclDestroyTensor(tensors.premix);
   aclDestroyTensor(tensors.hin);
   aclDestroyTensor(tensors.h_post);
   aclDestroyTensor(tensors.h_res);
@@ -721,6 +726,7 @@ void FreeDeviceMemory(Tensors &tensors)
   aclrtFree(tensors.phi_addr);
   aclrtFree(tensors.alpha_addr);
   aclrtFree(tensors.bias_addr);
+  aclrtFree(tensors.premix_addr);
   aclrtFree(tensors.hin_addr);
   aclrtFree(tensors.h_post_addr);
   aclrtFree(tensors.h_res_addr);
@@ -758,11 +764,12 @@ int main()
   std::vector<int64_t> inv_rms_shape = {bs, seq_len, 1};
   std::vector<int64_t> sum_out_shape = {num_iters * 2, bs, seq_len, n};
   std::vector<int64_t> norm_out_shape = {num_iters * 2, bs, seq_len, n, n};
+  std::vector<int64_t> premix_shape = {bs, seq_len, n};
 
   int ret = InitAcl(device_id, context, stream);
   CHECK_RET(ret == 0, LOG_PRINT("InitAcl failed, error: %d\n", ret); return -1);
 
-  ret = CreateInputTensors(x_shape, phi_shape, alpha_shape, bias_shape, tensors);
+  ret = CreateInputTensors(x_shape, phi_shape, alpha_shape, bias_shape, premix_shape, tensors);
   CHECK_RET(ret == 0, return -1);
 
   ret = CreateOutputTensors(hin_shape, h_post_shape, h_res_shape, h_pre_shape, hc_before_norm_shape,
@@ -773,7 +780,7 @@ int main()
   aclOpExecutor *executor = nullptr;
 
   aclnnStatus aclnn_ret = aclnnMhcPreSinkhornPremixGetWorkspaceSize(
-      tensors.x, tensors.phi, tensors.alpha, tensors.bias,
+      tensors.x, tensors.phi, tensors.alpha, tensors.bias, tensors.premix,
       hc_mult, num_iters, hc_eps, norm_eps, need_backward,
       tensors.hin, tensors.h_post, tensors.h_res,
       tensors.h_pre, tensors.hc_before_norm, tensors.inv_rms,
