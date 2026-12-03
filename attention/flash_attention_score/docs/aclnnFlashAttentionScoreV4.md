@@ -442,7 +442,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
       <tr>
         <td>offset</td>
         <td>输入</td>
-        <td>生成dropmask的offset。</td>
+        <td>Dropout随机序列偏移量，单位为掩码随机字节；内部将掩码位置与该偏移量相加后，按Philox每次生成16个随机字节的粒度向上对齐。</td>
         <td>如果使能内部生成dropmask，需要传入该参数，否则内部生成dropmask时使用默认值：offset=0。</td>
         <td>INT64</td>
         <td>-</td>

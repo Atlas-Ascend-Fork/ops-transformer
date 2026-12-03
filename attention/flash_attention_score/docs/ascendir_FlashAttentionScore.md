@@ -426,7 +426,7 @@ REG_OP(FlashAttentionScore)
       <td>可选属性</td>
       <td>
         <ul>
-          <li>Dropout偏移量。</li>
+          <li>Dropout随机序列偏移量，单位为掩码随机字节；内部将掩码位置与该偏移量相加后，按Philox每次生成16个随机字节的粒度向上对齐。</li>
           <li>默认值为0。</li>
         </ul>
       </td>

@@ -426,7 +426,7 @@ REG_OP(FlashAttentionScore)
       <td>Optional attribute</td>
       <td>
         <ul>
-          <li>Dropout offset.</li>
+          <li>Dropout random-sequence offset, measured in mask random bytes; internally, the mask position is added to this offset and the result is rounded up to the Philox granularity of 16 random bytes per generation.</li>
           <li>Default value: 0.</li>
         </ul>
       </td>

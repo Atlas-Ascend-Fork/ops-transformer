@@ -444,7 +444,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
       <tr>
         <td>offset</td>
         <td>Input</td>
-        <td>Offset for generating dropmask.</td>
+        <td>Dropout random-sequence offset, measured in mask random bytes; internally, the mask position is added to this offset and the result is rounded up to the Philox granularity of 16 random bytes per generation.</td>
         <td>If internal dropmask generation is enabled, this parameter is required. Otherwise, the default value offset=0 is used.</td>
         <td>INT64</td>
         <td>-</td>
