@@ -47,6 +47,11 @@ _CACHE_MODE_VALUES = tuple((_m.value for _m in CacheMode))
 _ROPE_MODE_VALUES = tuple((_m.value for _m in RopeMode))
 
 
+@torch.compiler.assume_constant_result
+def _diagnostic_repr(value):
+    return reprlib.repr(value)
+
+
 def _describe_received_value(value):
     if value is None:
         return "None"
@@ -60,7 +65,7 @@ def _describe_received_value(value):
     if kind is int and value.bit_length() > 4096:
         return f"type int, bit_length={value.bit_length()}"
     if kind in scalar_types:
-        return f"type {kind.__name__}, value={reprlib.repr(value)}"
+        return f"type {kind.__name__}, value={_diagnostic_repr(value)}"
     if kind in (list, tuple):
         sample = kind(
             item
@@ -70,7 +75,7 @@ def _describe_received_value(value):
             for item in value[:4]
         )
         suffix = f" (first 4 of {len(value)})" if len(value) > 4 else ""
-        return f"type {kind.__name__}, value={reprlib.repr(sample)}{suffix}"
+        return f"type {kind.__name__}, value={_diagnostic_repr(sample)}{suffix}"
     return f"type {kind.__name__}"
 
 
@@ -88,49 +93,65 @@ def _dfx_text(value):
     return compatible
 
 
-def _validation_error(error_type, message, *, parameter="inputs", diagnostic=None):
+def _report_validation(parameter, diagnostic):
     try:
         from cannbotdsl import log
 
-        parameter = _dfx_text(parameter)
-        if diagnostic is not None:
-            template, *fields = diagnostic
-            report = getattr(log, template, None)
-            if report is not None:
-                fields = [_dfx_text(value) for value in fields]
-                try:
-                    report("mla_prolog_v4", parameter, *fields, tag="mla_prolog_v4")
-                except (TypeError, ValueError):
-                    pass
-                else:
-                    return error_type(message)
-        log.error_for_invalid_argument_with_reason(
-            "mla_prolog_v4", parameter, _dfx_text(message), tag="mla_prolog_v4"
-        )
+        template, *fields = diagnostic
+        report = getattr(log, template)
+        fields = [_dfx_text(value) for value in fields]
+        report("mla_prolog_v4", _dfx_text(parameter), *fields, tag="mla_prolog_v4")
     except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
         # Preserve the original exception if the framework logger is unavailable.
         pass
-    return error_type(message)
+
+
+def _make_validation_exception(code, message):
+    # Keep the Torch module importable on Python 3.9 without loading the DSL.
+    try:
+        from cannbotdsl import CANNBotError
+    except ImportError:
+        return RuntimeError(_dfx_text(message))
+    return CANNBotError(code, _dfx_text(message), discover_source=False)
+
+
+@torch.compiler.assume_constant_result
+def _raise_compiling_validation_error(code, message, parameter, diagnostic):
+    # Dynamo runs this error path outside the trace, where the DFX logger can read its context.
+    _report_validation(parameter, diagnostic)
+    raise _make_validation_exception(code, message)
+
+
+def _validation_error(code, *, parameter, diagnostic):
+    template, actual, guidance = diagnostic
+    if not template.endswith("_with_reason"):
+        guidance = f"Expected {guidance}"
+    message = f"{parameter} received {actual}. {guidance}"
+    if torch.compiler.is_compiling():
+        _raise_compiling_validation_error(code, message, parameter, diagnostic)
+    _report_validation(parameter, diagnostic)
+    return _make_validation_exception(code, message)
 
 
 def _require_rank(name, value, rank, shape_description):
     if not isinstance(value, torch.Tensor):
         raise _validation_error(
-            ValueError,
-            f"{name} must be a rank-{rank} Tensor {shape_description}, "
-            f"got {_describe_received_value(value)}",
+            "INVALID_ARGUMENT",
             parameter=name,
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                _describe_received_value(value),
+                f"Expected a rank-{rank} Tensor {shape_description}",
+            ),
         )
     if value.ndim != rank:
         raise _validation_error(
-            ValueError,
-            f"{name} must have rank {rank} {shape_description}, "
-            f"got rank {value.ndim} with shape {tuple(value.shape)}",
+            "INVALID_ARGUMENT",
             parameter=name,
             diagnostic=(
-                "error_for_invalid_shapedim_with_reason",
-                str(value.ndim),
-                f"expected rank {rank} {shape_description}, got shape {tuple(value.shape)}",
+                "error_for_invalid_shape_with_reason",
+                str(tuple(value.shape)),
+                f"Expected a rank-{rank} Tensor {shape_description}",
             ),
         )
 
@@ -140,11 +161,12 @@ def _mode_value(name, value, enum_type):
         return value.value
     if type(value) is int:
         return value
+    actual = _describe_received_value(value)
+    expected = _mode_options(enum_type)
     raise _validation_error(
-        TypeError,
-        f"{name} must be an int or {enum_type.__name__} enum, got {_describe_received_value(value)}. "
-        f"Use one of {_mode_options(enum_type)}",
+        "INVALID_TYPE",
         parameter=name,
+        diagnostic=("error_with_invalid_attr", actual, expected),
     )
 
 
@@ -153,10 +175,15 @@ def _cache_mode_value(value):
         try:
             return CacheMode[value.strip().upper()].value
         except KeyError as error:
+            expected = _mode_options(CacheMode)
             raise _validation_error(
-                ValueError,
-                f"cache_mode must be one of {_mode_options(CacheMode)}, got {value!r}",
+                "INVALID_ARGUMENT",
                 parameter="cache_mode",
+                diagnostic=(
+                    "error_with_invalid_attr",
+                    _describe_received_value(value),
+                    expected,
+                ),
             ) from error
     return _mode_value("cache_mode", value, CacheMode)
 
@@ -169,18 +196,23 @@ def _validate_scalar_types(norm_eps, qr_scale, kvr_scale):
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise _validation_error(
-                TypeError,
-                f"{name} must be a real scalar (int or float), got {_describe_received_value(value)}",
+                "INVALID_TYPE",
                 parameter=name,
                 diagnostic=(
                     "error_for_invalid_value_with_reason",
                     _describe_received_value(value),
-                    "expected a real scalar (int or float)",
+                    "Expected an int or float that converts to a finite FP32 value greater than 0"
+                    if name == "norm_eps"
+                    else (
+                        "Expected an int or float that converts to a finite FP32 value. "
+                        "Zero and negative values are allowed"
+                    ),
                 ),
             )
 
 
-_TORCH_SCHEMA = "mla_prolog_v2(Tensor x, Tensor wqa, Tensor wqb, Tensor wkva, Tensor wkb, Tensor norm_weight_qa, Tensor norm_weight_kva, Tensor(a!) kv_cache, Tensor cache_index, int qkv_quant_mode, *, Tensor? quant_scale_kv=None, Tensor? rope_sin=None, Tensor? rope_cos=None, float norm_eps=1e-5, int cache_mode=0, float qr_scale=1.0, float kvr_scale=1.0, int rope_mode=1, bool return_qr=False) -> (Tensor, Tensor, Tensor)"
+# Preserve bool through Torch dispatch for the shared input validators.
+_TORCH_SCHEMA = "mla_prolog_v2(Tensor x, Tensor wqa, Tensor wqb, Tensor wkva, Tensor wkb, Tensor norm_weight_qa, Tensor norm_weight_kva, Tensor(a!) kv_cache, Tensor cache_index, Scalar qkv_quant_mode, *, Tensor? quant_scale_kv=None, Tensor? rope_sin=None, Tensor? rope_cos=None, Scalar norm_eps=1e-5, Scalar cache_mode=0, Scalar qr_scale=1.0, Scalar kvr_scale=1.0, Scalar rope_mode=1, bool return_qr=False) -> (Tensor, Tensor, Tensor)"
 
 
 def _validate_schema_modes(qkv_quant_mode, cache_mode, rope_mode):
@@ -190,17 +222,21 @@ def _validate_schema_modes(qkv_quant_mode, cache_mode, rope_mode):
         ("rope_mode", rope_mode, RopeMode, _ROPE_MODE_VALUES),
     ):
         if type(value) is not int:
+            actual = _describe_received_value(value)
+            expected = _mode_options(enum_type)
             raise _validation_error(
-                TypeError,
-                f"{name} schema value must be int, got {_describe_received_value(value)}. "
-                f"Use one of {_mode_options(enum_type)}",
+                "INVALID_TYPE",
                 parameter=name,
+                diagnostic=(
+                    "error_with_invalid_attr",
+                    actual,
+                    f"integer from {expected}",
+                ),
             )
         if value not in allowed:
             expected = _mode_options(enum_type)
             raise _validation_error(
-                ValueError,
-                f"{name} has unsupported schema value {_dfx_text(value)}, expected one of {expected}",
+                "INVALID_ARGUMENT",
                 parameter=name,
                 diagnostic=("error_with_invalid_attr", _dfx_text(value), expected),
             )
@@ -230,6 +266,7 @@ def mla_prolog_v2_fake(
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Describe fixed output slots without reading device data or launching DSL."""
     _validate_schema_modes(qkv_quant_mode, cache_mode, rope_mode)
+    _validate_scalar_types(norm_eps, qr_scale, kvr_scale)
     _require_rank("x", x, 2, "(T, dim)")
     _require_rank("wkb", wkb, 3, "(N, Dn, 512)")
     if return_qr:
@@ -289,6 +326,7 @@ def mla_prolog_v2(
     Mode attributes accept integer values or the corresponding enums.
     ``cache_mode`` also accepts the layout names PA_BSND and PA_NZ.
     ``norm_eps``, ``qr_scale`` and ``kvr_scale`` control normalization and output scaling.
+    Callers guarantee that quant_scale_kv contains a finite value.
 
     Returns ``(q, descale_q, qr)``. ``return_qr`` controls whether ``qr`` is empty.
     Cache is updated in place and is not included in the return values.
@@ -299,10 +337,13 @@ def mla_prolog_v2(
     _validate_schema_modes(qkv_quant_mode, cache_mode, rope_mode)
     if type(return_qr) is not bool:
         raise _validation_error(
-            TypeError,
-            "Pass True to return QR or False to omit it. "
-            f"return_qr must be bool, got {_describe_received_value(return_qr)}",
+            "INVALID_TYPE",
             parameter="return_qr",
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                _describe_received_value(return_qr),
+                "return_qr must be bool (True or False)",
+            ),
         )
     _validate_scalar_types(norm_eps, qr_scale, kvr_scale)
     dispatch = (
@@ -341,7 +382,7 @@ def mla_prolog_v2(
 get_as_library().define(_TORCH_SCHEMA)
 get_as_library().define(
     _TORCH_SCHEMA.replace("mla_prolog_v2(", "mla_prolog_v2.cache_layout(", 1).replace(
-        "int cache_mode=0", "str cache_mode", 1
+        "Scalar cache_mode=0", "str cache_mode", 1
     )
 )
 get_as_library().define(
