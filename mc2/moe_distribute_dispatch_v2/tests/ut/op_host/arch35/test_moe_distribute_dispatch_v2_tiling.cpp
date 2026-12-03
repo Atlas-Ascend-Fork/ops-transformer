@@ -1,7 +1,7 @@
 /**
- * Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
- * This file is a part of the CANN Open Software.
- * Licensed under CANN Open Software License Agreement Version 2.0 (the "License").
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+ * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
@@ -74,6 +74,24 @@ INSTANTIATE_TEST_SUITE_P(
     MoeDistributeDispatchV2, MoeDistributeDispatchV2Arch35TilingTest,
     testing::ValuesIn(GetCasesFromCsv<MoeDistributeDispatchV2TilingUtParam>(ReplaceFileExtension2Csv(__FILE__))),
     PrintCaseInfoString<MoeDistributeDispatchV2TilingUtParam>);
+
+TEST_F(MoeDistributeDispatchV2Arch35TilingTest, A5IncompleteTilingAttributes)
+{
+    struct MoeDistributeDispatchV2CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara(
+        "MoeDistributeDispatchV2",
+        {{{{40, 3584}, {40, 3584}}, ge::DT_BF16, ge::FORMAT_ND}, {{{40, 16}, {40, 16}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {{{{5120, 3584}, {5120, 3584}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{5120}, {5120}}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{{655360}, {655360}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{28}, {28}}, ge::DT_INT64, ge::FORMAT_ND},
+         {{{224}, {224}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {{"group_ep", Ops::Transformer::AnyValue::CreateFrom<std::string>("ep_group")}}, &compileInfo, "Ascend950", 64,
+        196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_FAILED);
+}
 
 TEST_F(MoeDistributeDispatchV2Arch35TilingTest, A5SmallWindowCcuFailed)
 {

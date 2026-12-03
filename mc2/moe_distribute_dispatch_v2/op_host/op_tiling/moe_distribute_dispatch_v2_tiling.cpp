@@ -22,6 +22,7 @@
 #include <cstring>
 #include <sys/types.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -77,14 +78,11 @@ constexpr int64_t MOE_EXPERT_MAX_NUM = 1024;
 constexpr int64_t MOE_EXPERT_MAX_NUM_LAYERED = 512;
 constexpr int64_t LOCAL_EXPERT_MAX_SIZE = 2048;
 constexpr int64_t K_MAX = 16;
-constexpr int64_t FULLMESH_K_MAX = 12;
+constexpr int64_t FULLMESH_K_MAX_A5 = K_MAX;
+constexpr int64_t FULLMESH_K_MAX_A3 = 12;
 constexpr size_t SYSTEM_NEED_WORKSPACE = 16UL * 1024UL * 1024UL;
 constexpr uint32_t WORKSPACE_ELEMENT_OFFSET = 512;
-// A5前缀和临时区位于recvCnt工作区之后，分为数据区和同步标记区
-constexpr uint64_t A5_CUMSUM_WS_FLAG_OFFSET = 32UL * 1024UL; // 32*32*32=32KB
-constexpr uint64_t A5_CUMSUM_WORKSPACE_MAX_CORE_NUM = 32U;
 constexpr uint32_t A5_CUMSUM_MAX_CORE_NUM = 8U;
-constexpr uint64_t UB_ALIGN_VAL = 32U;
 constexpr uint32_t RANK_LIST_NUM = 2;
 constexpr int32_t HCCL_BUFFER_SIZE_DEFAULT = 200 * 1024 * 1024; // Bytes
 constexpr int64_t H_MIN = 1024;
@@ -699,7 +697,7 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::CheckOtherAttrParams(cons
         return ge::GRAPH_FAILED;
     }
 
-    isSetFullMeshV2 = ((strcmp(commAlgPtr, "fullmesh_v2") == 0) ? true : false);
+    isSetFullMeshV2 = commAlgPtr != nullptr && strcmp(commAlgPtr, "fullmesh_v2") == 0;
     OP_LOGD(nodeName, "MoeDistributeDispatchV2 isSetFullMeshV2 = %d\n", isSetFullMeshV2);
 
     return ge::GRAPH_SUCCESS;
@@ -906,10 +904,12 @@ static bool CheckCommAlgAttrs(const gert::TilingContext *context, const char *no
                     OP_LOGE(nodeName, "When comm_alg is fullmesh_v2, bs should be between [1, %lld], but got %u.",
                             fullMeshBsUpperBound, bs),
                     return false);
+    int64_t fullMeshKUpperBound =
+        mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510 ? FULLMESH_K_MAX_A5 : FULLMESH_K_MAX_A3;
     // 检查comm_alg和topK是否冲突
-    OP_TILING_CHECK(isSetFullMeshV2 && (k > FULLMESH_K_MAX),
+    OP_TILING_CHECK(isSetFullMeshV2 && (k > fullMeshKUpperBound),
                     OP_LOGE(nodeName, "When comm_alg is fullmesh_v2, topK should be between [1, %lld], but got %u.",
-                            FULLMESH_K_MAX, k),
+                            fullMeshKUpperBound, k),
                     return false);
     // 校验动态缩容和分层不能同时启用
     OP_TILING_CHECK((isLayered && hasElasticInfo),
@@ -1589,7 +1589,7 @@ static ge::graphStatus SetHcommCfg(const gert::TilingContext *context, MoeDistri
 static ge::graphStatus CheckAndCalWinSize(const gert::TilingContext *context,
                                           MoeDistributeDispatchV2TilingData &tilingData, const char *nodeName,
                                           const bool isSetFullMeshV2, uint32_t localMoeExpertNum, bool isLayered,
-                                          DispatchV2Config &config)
+                                          DispatchV2Config &config, uint32_t dispatchTokenBytes)
 {
     CheckWinSizeData winSizeData;
     winSizeData.localMoeExpertNum = localMoeExpertNum;
@@ -1606,8 +1606,8 @@ static ge::graphStatus CheckAndCalWinSize(const gert::TilingContext *context,
     winSizeData.isMc2Context = config.isMc2Context;
     const bool useRuntimeWinSize =
         !isLayered && !config.isMc2Context && mc2tiling::GetSocVersion(context) == "Ascend910_93";
-    const auto ret =
-        useRuntimeWinSize ? CalcMinWinSizeA3(nodeName, winSizeData) : CheckWinSize(context, nodeName, winSizeData);
+    const auto ret = useRuntimeWinSize ? CalcMinWinSizeA3(nodeName, winSizeData) :
+                                         CheckWinSize(context, nodeName, winSizeData, dispatchTokenBytes);
     OP_TILING_CHECK(ret != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "Get WinSize failed."), return ge::GRAPH_FAILED);
     tilingData.moeDistributeDispatchV2Info.totalWinSizeEp = winSizeData.totalWinSizeEp;
     return ge::GRAPH_SUCCESS;
@@ -1654,44 +1654,64 @@ static uint32_t SendToMoeExpertUsedBuffer(const gert::TilingContext *context,
     uint32_t moeUsedAivNum = aivUsedAllToAll - sharedUsedAivNum;
     uint32_t maskSizePerExpert = Ceil((expertIdsBufSize / sizeof(int32_t)) / 8, UB_ALIGN, nodeName); // 8 is 1byte->8bit
     uint32_t expertMaskBufSize = maskSizePerExpert * Ceil(moeExpertNum, moeUsedAivNum, nodeName) / moeUsedAivNum;
-    UbForMoe = UbForMoe + expertMaskBufSize;                                        // expertMaskBuf
-    UbForMoe = UbForMoe + Ceil(moeExpertNum * sizeof(int32_t), UB_ALIGN, nodeName); // tokenNumToExpertBuf
+    if (mc2tiling::GetNpuArch(context) != Ops::Base::DAV_3510) {
+        UbForMoe = UbForMoe + expertMaskBufSize;                                        // expertMaskBuf
+        UbForMoe = UbForMoe + Ceil(moeExpertNum * sizeof(int32_t), UB_ALIGN, nodeName); // tokenNumToExpertBuf
+    }
     return UbForMoe;
 }
 
-static uint32_t AllToAllBasicUsedBuffer(const gert::TilingContext *context,
-                                        const MoeDistributeDispatchV2TilingData &tilingData, uint32_t quantMode,
-                                        uint32_t &expertIdsBufSize, uint32_t hSize, uint32_t expertIdsCnt,
-                                        uint32_t &hOutSizeAlign, const char *nodeName)
+static uint32_t AllToAllBasicUsedBuffer(const MoeDistributeDispatchV2Info &info, uint32_t &expertIdsBufSize,
+                                        uint32_t expertIdsCnt, uint32_t &hOutSizeAlign, const char *nodeName,
+                                        bool isScales, bool isA5Arch, ge::DataType inputType, ge::DataType outputType)
 {
     uint32_t UbForBasic = 0;
-    uint32_t epWorldSize = tilingData.moeDistributeDispatchV2Info.epWorldSize;
-    if (tilingData.moeDistributeDispatchV2Info.hasElasticInfo) {
-        uint32_t elasticInfoSize = (ELASTIC_INFO_OFFSET + RANK_LIST_NUM * epWorldSize) * sizeof(int32_t);
+    if (info.hasElasticInfo) {
+        uint32_t elasticInfoSize = (ELASTIC_INFO_OFFSET + RANK_LIST_NUM * info.epWorldSize) * sizeof(int32_t);
         uint32_t elasticInfoSizeAlign = Ceil(elasticInfoSize, UB_ALIGN, nodeName);
         UbForBasic = UbForBasic + elasticInfoSizeAlign; // elasticInfoBuf_
     }
 
-    uint32_t sizeofX = 2U;
-    uint32_t hAlignSize = Ceil(hSize * sizeofX, UB_ALIGN, nodeName);
-    UbForBasic = UbForBasic + hAlignSize * BUFFER_NUM; // inQueue
-
-    const gert::StorageShape *scalesStorageShape = context->GetOptionalInputShape(SCALES_INDEX);
-    bool isScales = (scalesStorageShape != nullptr);
-    uint32_t hOutSize = (quantMode == static_cast<uint32_t>(QuantModeA5::NON_QUANT)) ? hSize * SIZE_OF_UNQUANT : hSize;
+    const uint32_t hSize = info.h;
+    const uint32_t quantMode = info.quantMode;
+    const bool isNonQuant = quantMode == static_cast<uint32_t>(QuantModeA5::NON_QUANT);
+    const bool isMx = isA5Arch && (quantMode == static_cast<uint32_t>(QuantModeA5::MX_QUANT) ||
+                                   quantMode == static_cast<uint32_t>(QuantModeA5::MX_QUANT_CLIP));
+    const bool isPerGroup = isA5Arch && quantMode == static_cast<uint32_t>(QuantModeA5::PERGROUP_DYNAMIC_QUANT);
+    const uint32_t sizeofX = isA5Arch && inputType != ge::DT_FLOAT16 && inputType != ge::DT_BF16 ? 1U : SIZE_OF_UNQUANT;
+    uint32_t hAlignSize = isMx || isPerGroup ? Ceil(hSize, PERGROUP_BLOCK_SIZE, nodeName) * sizeofX :
+                                               Ceil(hSize * sizeofX, UB_ALIGN, nodeName);
+    const uint32_t outputTypeSize = outputType == ge::DT_FLOAT16 || outputType == ge::DT_BF16 ? SIZE_OF_UNQUANT : 1U;
+    const bool isFp4Output = outputType == ge::DT_FLOAT4_E2M1 || outputType == ge::DT_FLOAT4_E1M2;
+    uint32_t hOutSize = isNonQuant ? hSize * SIZE_OF_UNQUANT : hSize;
+    if (isA5Arch) {
+        hOutSize = isFp4Output ? (hSize + 1U) / 2U : hSize * outputTypeSize;
+    }
     hOutSizeAlign = Ceil(hOutSize, UB_ALIGN, nodeName);
-    if ((quantMode == static_cast<uint32_t>(QuantModeA5::NON_QUANT)) && isScales) {
-        uint32_t scaleInBytes =
-            tilingData.moeDistributeDispatchV2Info.scalesCol * tilingData.moeDistributeDispatchV2Info.scalesTypeSize;
+    if (isNonQuant && isScales) {
+        const uint32_t scaleInBytes = info.scalesCol * info.scalesTypeSize;
         hOutSizeAlign += scaleInBytes;
+        if (isA5Arch) {
+            hAlignSize = Ceil(hAlignSize + scaleInBytes, UB_ALIGN, nodeName);
+        }
     } else if (quantMode == static_cast<uint32_t>(QuantModeA5::PERTOKEN_DYNAMIC_QUANT)) {
         hOutSizeAlign += sizeof(float);
+    } else if (isMx) {
+        const uint32_t scaleCount = Ceil(hSize, MX_BLOCK_SIZE, nodeName) / MX_BLOCK_SIZE;
+        hOutSizeAlign = Ceil(hOutSize, SIZE_ALIGN_256, nodeName) + Ceil(scaleCount, EVEN_ALIGN, nodeName);
+    } else if (isPerGroup) {
+        const uint32_t paddedH = Ceil(hSize, PERGROUP_BLOCK_SIZE, nodeName);
+        hOutSizeAlign = paddedH * outputTypeSize + paddedH / PERGROUP_BLOCK_SIZE * sizeof(float);
     }
     uint32_t hScaleSizeAlign = Ceil(hOutSizeAlign, UB_ALIGN, nodeName);
     uint32_t tokenQuantAlign = hScaleSizeAlign / sizeof(int32_t);
     hOutSizeAlign = tokenQuantAlign * sizeof(int32_t) + UB_ALIGN;
     uint32_t blockCntPerToken = Ceil(hOutSizeAlign, SPLIT_BLOCK_DATA_SIZE, nodeName) / SPLIT_BLOCK_DATA_SIZE;
     uint32_t hCommuSize = blockCntPerToken * SPLIT_BLOCK_SIZE;
+    if (isA5Arch && isNonQuant && inputType == outputType) {
+        hAlignSize = std::max(hAlignSize, blockCntPerToken * SPLIT_BLOCK_DATA_SIZE);
+    }
+    UbForBasic = UbForBasic + hAlignSize * BUFFER_NUM; // inQueue
     UbForBasic = UbForBasic + hCommuSize * BUFFER_NUM; // outBuf
 
     expertIdsBufSize = Ceil(expertIdsCnt * sizeof(int32_t), SIZE_ALIGN_256, nodeName);
@@ -1719,7 +1739,8 @@ static uint32_t SetMaxSizeForUbBuffer(MoeDistributeDispatchV2TilingData &tilingD
 
 static ge::graphStatus CheckUsedUbSize(const gert::TilingContext *context,
                                        const MoeDistributeDispatchV2TilingData &tilingData, const char *nodeName,
-                                       uint32_t ubSize, uint32_t bsSize, uint32_t hSize, uint32_t kSize)
+                                       uint32_t ubSize, uint32_t bsSize, uint32_t hSize, uint32_t kSize,
+                                       const std::string &ubDetail)
 {
     uint64_t ubRealSize = 0;
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
@@ -1727,17 +1748,19 @@ static ge::graphStatus CheckUsedUbSize(const gert::TilingContext *context,
     OP_TILING_CHECK(ubSize > ubRealSize,
                     OP_LOGE(nodeName,
                             "Current scenario is exceeds the size limit, BS = %u, H = %u, topK = %u, moeExpertNum = "
-                            "%u, aivNum available = %u, used UBsize = %u",
+                            "%u, aivNum available = %u, used UBsize = %u, real UBsize = %lu, UB breakdown: %s",
                             bsSize, hSize, kSize, tilingData.moeDistributeDispatchV2Info.moeExpertNum,
-                            ascendcPlatform.GetCoreNumAiv(), ubSize),
+                            ascendcPlatform.GetCoreNumAiv(), ubSize, ubRealSize, ubDetail.c_str()),
                     return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
 static ge::graphStatus CheckUBSize(const gert::TilingContext *context, MoeDistributeDispatchV2TilingData &tilingData,
-                                   const char *nodeName)
+                                   const char *nodeName, const DispatchV2Config &config, uint32_t &dispatchTokenBytes)
 {
     uint32_t ubSize = UB_ALIGN; // dataStateBuf
+    std::string ubDetail = "dataStateBuf:" + std::to_string(UB_ALIGN);
+    const bool isA5Arch = (mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510);
 
     uint32_t quantMode = tilingData.moeDistributeDispatchV2Info.quantMode;
     uint32_t hSize = tilingData.moeDistributeDispatchV2Info.h;
@@ -1746,52 +1769,106 @@ static ge::graphStatus CheckUBSize(const gert::TilingContext *context, MoeDistri
     uint32_t expertIdsCnt = bsSize * kSize;
     uint32_t expertIdsBufSize = 0;
     uint32_t hOutSizeAlign = 0;
-    ubSize = ubSize + AllToAllBasicUsedBuffer(context, tilingData, quantMode, expertIdsBufSize, hSize, expertIdsCnt,
-                                              hOutSizeAlign, nodeName);
+    const uint32_t scalesIndex = isA5Arch ? config.scalesIndex : SCALES_INDEX;
+    const uint32_t maskIndex = isA5Arch ? config.xActiveMaskIndex : X_ACTIVE_MASK_INDEX;
+    bool isScales = (context->GetOptionalInputShape(scalesIndex) != nullptr);
+    bool isActiveMask = (context->GetOptionalInputShape(maskIndex) != nullptr);
+    const auto inputType = context->GetInputDesc(config.xIndex)->GetDataType();
+    const auto outputType = context->GetOutputDesc(OUTPUT_EXPAND_X_INDEX)->GetDataType();
+    uint32_t basicUsedBuffer =
+        AllToAllBasicUsedBuffer(tilingData.moeDistributeDispatchV2Info, expertIdsBufSize, expertIdsCnt, hOutSizeAlign,
+                                nodeName, isScales, isA5Arch, inputType, outputType);
+    if (isA5Arch) {
+        dispatchTokenBytes = hOutSizeAlign;
+    }
+    ubSize = ubSize + basicUsedBuffer; // elasticInfoBuf_ + inQueue + outBuf + expertIdsBuf_
+    ubDetail += "; basic(elastic+inQueue+outBuf+expertIds):" + std::to_string(basicUsedBuffer);
 
-    const gert::StorageShape *xActiveMaskStorageShape = context->GetOptionalInputShape(X_ACTIVE_MASK_INDEX);
-    const gert::StorageShape *scalesStorageShape = context->GetOptionalInputShape(SCALES_INDEX);
-    bool isActiveMask = (xActiveMaskStorageShape != nullptr);
-    bool isScales = (scalesStorageShape != nullptr);
     bool needMaskCalFlag = (isActiveMask || tilingData.moeDistributeDispatchV2Info.zeroComputeExpertNum != 0);
-    ubSize = ubSize + (needMaskCalFlag ? expertIdsBufSize : 0);
+    bool hasExpertMaskOrZeroCompute = (tilingData.moeDistributeDispatchV2Info.isExpertMask ||
+                                       (tilingData.moeDistributeDispatchV2Info.zeroComputeExpertNum != 0));
+    bool reuseValidExpertIndexForTemp = isA5Arch && hasExpertMaskOrZeroCompute;
 
     uint32_t expertIdsSize = Ceil(expertIdsCnt * sizeof(int32_t), UB_ALIGN, nodeName);
     uint32_t xActivateMaskSize = bsSize * Ceil(kSize * sizeof(bool), UB_ALIGN, nodeName) * SIZE_OF_HALF;
     uint32_t maxSizeForUbBuffer =
         SetMaxSizeForUbBuffer(tilingData, hSize, bsSize, kSize, expertIdsCnt, isScales, nodeName);
-    if (quantMode > static_cast<uint32_t>(QuantModeA5::NON_QUANT)) {
-        uint32_t hOutAlignUbSize = Ceil(hOutSizeAlign, UB_ALIGN, nodeName);
-        ubSize = ubSize + hOutAlignUbSize;
+
+    uint32_t calTokenIdxBuffSize = Ceil(expertIdsCnt * sizeof(int32_t), UB_ALIGN, nodeName);
+    uint32_t calTempBufSize = 0;
+    if (isA5Arch && !needMaskCalFlag) {
+        // A5规约只需保存每64个float的中间结果（与 kernel 侧 reduceBytes 公式对齐）
+        calTempBufSize = expertIdsCnt <= 256U ?
+                             UB_ALIGN :
+                             Ceil(Ceil(expertIdsCnt, 64U, nodeName) / 64U * sizeof(float), SIZE_ALIGN_256, nodeName);
+    }
+    uint32_t gatherMaskBufSize = needMaskCalFlag ? expertIdsBufSize : 0;
+    uint32_t maskAndWorkBufSize = gatherMaskBufSize + calTempBufSize;
+    ubSize = ubSize + maskAndWorkBufSize; // gatherMaskTBuf_ / calTempBuf
+    ubDetail += "; gatherMask+calTemp:" + std::to_string(maskAndWorkBufSize);
+
+    uint32_t quantOrMaskBufSize = 0;
+    uint32_t hOutAlignUbSize = 0;
+    bool isDirectCast =
+        isA5Arch && (quantMode == static_cast<uint32_t>(QuantModeA5::NON_QUANT)) && inputType != outputType;
+    if (quantMode > static_cast<uint32_t>(QuantModeA5::NON_QUANT) || isDirectCast) {
+        hOutAlignUbSize = Ceil(hOutSizeAlign, isA5Arch ? SPLIT_BLOCK_DATA_SIZE : UB_ALIGN, nodeName);
+        uint32_t tempBufSize = reuseValidExpertIndexForTemp ? 0 : hOutAlignUbSize;
+        ubSize = ubSize + tempBufSize;
         ubSize = ubSize + BUFFER_NUM * maxSizeForUbBuffer; // receiveDataCastFloatBuf smoothScalesBuf
+        quantOrMaskBufSize = tempBufSize + BUFFER_NUM * maxSizeForUbBuffer;
     } else if (needMaskCalFlag) {
         ubSize = ubSize + BUFFER_NUM * maxSizeForUbBuffer;
+        quantOrMaskBufSize = BUFFER_NUM * maxSizeForUbBuffer;
+    } else if (isA5Arch) {
+        ubSize = ubSize + BUFFER_NUM * calTokenIdxBuffSize; // dstExpBuf_ / subExpBuf_
+        quantOrMaskBufSize = BUFFER_NUM * calTokenIdxBuffSize;
     }
+    ubDetail += "; quantOrMaskBufs:" + std::to_string(quantOrMaskBufSize);
 
-    if (tilingData.moeDistributeDispatchV2Info.isExpertMask ||
-        (tilingData.moeDistributeDispatchV2Info.zeroComputeExpertNum != 0)) {
+    uint32_t validIdxBufSize = 0;
+    if (hasExpertMaskOrZeroCompute) {
         uint32_t axisBSAlign = Ceil(bsSize * sizeof(int32_t), UB_ALIGN, nodeName);
         ubSize = ubSize + axisBSAlign; // validBsIndexTBuf_
         uint32_t validBufferSize = expertIdsSize > xActivateMaskSize ? expertIdsSize : xActivateMaskSize;
+        if (reuseValidExpertIndexForTemp && (hOutAlignUbSize > validBufferSize)) {
+            validBufferSize = hOutAlignUbSize;
+        }
         ubSize = ubSize + validBufferSize; // validExpertIndexBuf_
+        validIdxBufSize = axisBSAlign + validBufferSize;
     }
+    ubDetail += "; validBsIndex+validExpertIndex:" + std::to_string(validIdxBufSize);
 
-    ubSize = ubSize + SendToMoeExpertUsedBuffer(context, tilingData, expertIdsBufSize, kSize, nodeName);
-    return CheckUsedUbSize(context, tilingData, nodeName, ubSize, bsSize, hSize, kSize);
+    uint32_t sendToMoeUsedBuffer = SendToMoeExpertUsedBuffer(context, tilingData, expertIdsBufSize, kSize, nodeName);
+    ubSize = ubSize + sendToMoeUsedBuffer;
+    ubDetail += "; sendToMoeExpertBufs:" + std::to_string(sendToMoeUsedBuffer);
+
+    if (isA5Arch) {
+        ubSize += 2U * UB_ALIGN; // 首尾计量buffer（calBeginBuf_/calEndBuf_）
+        ubDetail += "; metering:" + std::to_string(2U * UB_ALIGN);
+    }
+    ubDetail += "; total:" + std::to_string(ubSize);
+    return CheckUsedUbSize(context, tilingData, nodeName, ubSize, bsSize, hSize, kSize, ubDetail);
 }
 
-static ge::graphStatus SetWorkSpace(gert::TilingContext *context, const char *nodeName)
+static ge::graphStatus SetWorkSpace(gert::TilingContext *context, const char *nodeName,
+                                    const MoeDistributeDispatchV2Info &info, uint32_t localMoeExpertNum,
+                                    bool isSetFullMeshV2)
 {
     size_t *workSpaces = context->GetWorkspaceSizes(1);
     OP_TILING_CHECK(workSpaces == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "workSpaces"), return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
-    workSpaces[0] = SYSTEM_NEED_WORKSPACE + static_cast<size_t>(WORKSPACE_ELEMENT_OFFSET * aivNum * aivNum);
-    if (mc2tiling::GetSocVersion(context) == "Ascend950") {
-        // A5为前缀和同步标记预留空间
-        workSpaces[0] +=
-            A5_CUMSUM_WS_FLAG_OFFSET + static_cast<uint64_t>(aivNum) * A5_CUMSUM_WORKSPACE_MAX_CORE_NUM * UB_ALIGN_VAL;
+    size_t userWorkspaceSize = static_cast<size_t>(WORKSPACE_ELEMENT_OFFSET) * aivNum * aivNum;
+    if (isSetFullMeshV2 && mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510) {
+        // A5 FullMeshV2 为每个 AIV 保存一份接收前缀。
+        const bool isSharedExpert = info.epRankId < info.sharedExpertRankNum;
+        const uint32_t prefixExpertNum = isSharedExpert && !info.hasElasticInfo ? 1U : localMoeExpertNum;
+        const size_t prefixWorkspaceSize =
+            static_cast<size_t>(aivNum) * info.epWorldSize * prefixExpertNum * sizeof(int32_t);
+        userWorkspaceSize = std::max(userWorkspaceSize, prefixWorkspaceSize);
     }
+    workSpaces[0] = SYSTEM_NEED_WORKSPACE + userWorkspaceSize;
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1936,18 +2013,20 @@ ge::graphStatus CheckSizeAndSetRelevantCfg(gert::TilingContext *context, MoeDist
                                            const std::string groupEp, const bool isLayered, const bool isSetFullMeshV2,
                                            DispatchV2Config &config)
 {
+    uint32_t dispatchTokenBytes = 0;
     // 校验UB大小
     if (isSetFullMeshV2) {
-        OP_TILING_CHECK(CheckUBSize(context, *tilingData, nodeName) != ge::GRAPH_SUCCESS,
+        OP_TILING_CHECK(CheckUBSize(context, *tilingData, nodeName, config, dispatchTokenBytes) != ge::GRAPH_SUCCESS,
                         OP_LOGE(nodeName, "Tiling check UB size failed."), return ge::GRAPH_FAILED);
     }
 
     // 校验win区大小
     OP_TILING_CHECK(CheckAndCalWinSize(context, *tilingData, nodeName, isSetFullMeshV2, localMoeExpertNum, isLayered,
-                                       config) != ge::GRAPH_SUCCESS,
+                                       config, dispatchTokenBytes) != ge::GRAPH_SUCCESS,
                     OP_LOGE(nodeName, "Tiling check window size failed."), return ge::GRAPH_FAILED);
 
-    OP_TILING_CHECK(SetWorkSpace(context, nodeName) != ge::GRAPH_SUCCESS,
+    OP_TILING_CHECK(SetWorkSpace(context, nodeName, tilingData->moeDistributeDispatchV2Info, localMoeExpertNum,
+                                 isSetFullMeshV2) != ge::GRAPH_SUCCESS,
                     OP_LOGE(nodeName, "Tiling set workspace failed."), return ge::GRAPH_FAILED);
 
     if (!config.isMc2Context) {

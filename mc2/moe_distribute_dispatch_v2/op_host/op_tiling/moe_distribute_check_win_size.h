@@ -16,6 +16,8 @@
 #ifndef MOE_DISTRIBUTE_CHECK_WIN_SIZE
 #define MOE_DISTRIBUTE_CHECK_WIN_SIZE
 
+#include <algorithm>
+
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "mc2_log_compat.h"
 
@@ -152,7 +154,7 @@ inline ge::graphStatus CheckActualWinSize(const gert::TilingContext *context, co
 }
 
 inline ge::graphStatus CheckWinSize(const gert::TilingContext *context, const char *nodeName,
-                                    CheckWinSizeData &winSizeData)
+                                    CheckWinSizeData &winSizeData, uint64_t dispatchTokenBytes = 0UL)
 {
     auto attrs = context->GetAttrs();
     uint64_t hcclBufferSizeEp = 0;
@@ -177,11 +179,14 @@ inline ge::graphStatus CheckWinSize(const gert::TilingContext *context, const ch
         hcclBufferSizeEp = *cclBuffSizePtr;
     }
     uint64_t h = static_cast<uint64_t>(winSizeData.h);
-    // combine数据区 token首地址对齐512
-    uint64_t tokenNeedSizeCombine = ((h * MAX_OUT_DTYPE_SIZE + WIN_ADDR_ALIGN - 1UL) / WIN_ADDR_ALIGN) * WIN_ADDR_ALIGN;
-    // dispatch数据区 token首对齐512；expertScale复用三元组后的对齐空间，不增加窗口占用
-    uint64_t tokenActualLen =
-        ((h * MAX_OUT_DTYPE_SIZE + UB_ALIGN - 1UL) / UB_ALIGN) * UB_ALIGN + SCALE_EXPAND_IDX_BUFFER;
+    // A5的Combine每个512B块容纳480B数据。
+    const uint64_t combineDataAlign =
+        mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510 ? FULL_MESH_DATA_ALIGN : WIN_ADDR_ALIGN;
+    const uint64_t tokenNeedSizeCombine =
+        ((h * MAX_OUT_DTYPE_SIZE + combineDataAlign - 1UL) / combineDataAlign) * WIN_ADDR_ALIGN;
+    const uint64_t tokenActualLen =
+        std::max<uint64_t>(((h * MAX_OUT_DTYPE_SIZE + UB_ALIGN - 1UL) / UB_ALIGN) * UB_ALIGN + SCALE_EXPAND_IDX_BUFFER,
+                           dispatchTokenBytes);
     if (winSizeData.isSetFullMeshV2) {
         tokenNeedSizeDispatch = ((tokenActualLen + FULL_MESH_DATA_ALIGN - 1UL) / FULL_MESH_DATA_ALIGN) * WIN_ADDR_ALIGN;
     } else {
