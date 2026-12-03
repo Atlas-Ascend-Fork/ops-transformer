@@ -320,7 +320,8 @@ private:
 
     // main
     void SplitFD(SplitResult& splitRes);
-    void CalcSplitPlan(int64_t costLimit, const SplitContext& splitContext, SplitResult& result);
+    void CalcSplitPlan(int64_t costLimit, const SplitContext& splitContext, SplitResult& result,
+                       bool coverEmptyQueryRows);
     bool ShouldUseFd(const SplitResult& nonFdSplitRes, const SplitResult& fdSplitRes) const;
 
 private:

@@ -1416,7 +1416,7 @@ void SparseFlashMlaMetadataCpuKernel::AssignBlocksToCore(const SplitContext& spl
 }
 
 void SparseFlashMlaMetadataCpuKernel::CalcSplitPlan(int64_t costLimit, const SplitContext& splitContext,
-                                                    SplitResult& result)
+                                                    SplitResult& result, bool coverEmptyQueryRows)
 {
     const CostInfo& costInfo = splitContext.costInfo;
     const SplitInfo& splitInfo = splitContext.splitInfo;
@@ -1448,7 +1448,13 @@ void SparseFlashMlaMetadataCpuKernel::CalcSplitPlan(int64_t costLimit, const Spl
         assignContext.curCoreIdx = i;
         AssignBlocksToCore(splitContext, assignContext, result);
     }
-    result.usedCoreNum = assignContext.curCoreIdx + 1;
+    uint32_t lastCore = assignContext.curCoreIdx;
+    result.usedCoreNum = lastCore + 1;
+    // arch35 needs the final whole-row range to cover trailing zero-cost queries.
+    if (coverEmptyQueryRows && assignContext.unassignedCost <= 0 && result.s2End[lastCore] == 0U) {
+        result.bN2End[lastCore] = batchSize_ * numHeadsKv_;
+        result.gS1End[lastCore] = 0U;
+    }
 }
 
 void SparseFlashMlaMetadataCpuKernel::SplitFD(SplitResult& splitRes)
@@ -1509,42 +1515,47 @@ bool SparseFlashMlaMetadataCpuKernel::BalanceSchedule(SplitResult& splitRes)
 
     // 1、划分基本块，统计信息
     CalcSplitInfo(splitContext);
-    // 全空case
-    if (splitContext.splitInfo.isKvSeqAllZero) {
+    const auto socVersion = ProcessSocVersion();
+    const bool coverEmptyQueryRows =
+        socVersion == ValidSocVersion::ASCEND950 || socVersion == ValidSocVersion::ASCEND350;
+    const bool isKvSeqAllZero = splitContext.splitInfo.isKvSeqAllZero;
+    if (!isKvSeqAllZero) {
+        CalcCostInfo(splitContext);
+    }
+    // On arch35, preserve the Q range even if masking or TopK removes all KV blocks.
+    if (isKvSeqAllZero || (coverEmptyQueryRows && splitContext.costInfo.totalBlockNum == 0U)) {
         splitRes.usedCoreNum = 1U;
         splitRes.bN2End[0] = batchSize_ * numHeadsKv_;
         splitRes.gS1End[0] = 0U;
         splitRes.s2End[0] = 0U;
         return true;
     }
-    CalcCostInfo(splitContext);
 
     // 2、获取每个核的分配方案
     splitRes.maxCost = INT64_MAX;
     splitRes.usedCoreNum = 1U;
 
-    if (isBatchConsistency_ || ProcessSocVersion() == ValidSocVersion::ASCEND960) {
+    if (isBatchConsistency_ || socVersion == ValidSocVersion::ASCEND960) {
         supportFd_ = true;
-        CalcSplitPlan(splitRes.maxCost, splitContext, splitRes);
+        CalcSplitPlan(splitRes.maxCost, splitContext, splitRes, coverEmptyQueryRows);
         if (splitRes.numOfFdHead > 0U) {
             SplitFD(splitRes);
         }
-    } else if (ProcessSocVersion() == ValidSocVersion::ASCEND910 || aicCoreNum_ <= 4U ||
-               batchSize_ > aicCoreNum_ - 4U) {
+    } else if (socVersion == ValidSocVersion::ASCEND910 || aicCoreNum_ <= 4U || batchSize_ > aicCoreNum_ - 4U) {
         // A2/A3、核数不足或Batch超过Cube核数减4时关闭FD，直接生成一次不开FD的方案。
         supportFd_ = false;
-        CalcSplitPlan(splitRes.maxCost, splitContext, splitRes);
+        CalcSplitPlan(splitRes.maxCost, splitContext, splitRes, coverEmptyQueryRows);
     } else {
         supportFd_ = false;
         SplitResult nonFdSplitRes(aicCoreNum_, aivCoreNum_);
         nonFdSplitRes.maxCost = INT64_MAX;
         nonFdSplitRes.usedCoreNum = 1U;
-        CalcSplitPlan(nonFdSplitRes.maxCost, splitContext, nonFdSplitRes);
+        CalcSplitPlan(nonFdSplitRes.maxCost, splitContext, nonFdSplitRes, coverEmptyQueryRows);
         supportFd_ = true;
         SplitResult fdSplitRes(aicCoreNum_, aivCoreNum_);
         fdSplitRes.maxCost = INT64_MAX;
         fdSplitRes.usedCoreNum = 1U;
-        CalcSplitPlan(fdSplitRes.maxCost, splitContext, fdSplitRes);
+        CalcSplitPlan(fdSplitRes.maxCost, splitContext, fdSplitRes, coverEmptyQueryRows);
         supportFd_ = ShouldUseFd(nonFdSplitRes, fdSplitRes);
         splitRes = supportFd_ ? fdSplitRes : nonFdSplitRes;
         if (supportFd_) {
