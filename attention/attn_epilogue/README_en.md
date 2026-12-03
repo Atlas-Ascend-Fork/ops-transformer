@@ -78,6 +78,7 @@ Each group contains 8 heads, with fixed `F=4096`, `O_LORA=1024`, and `DIM=5120`.
 - NZ refers to a private tensor produced by `torch_npu.npu_format_cast(weight_kn,29)` that keeps the logical `(K,N)` axes; it is not a normal ND tensor with an extra packing dimension.
 - The entry only checks the effective activation dimensions and identifies the layout from the logical weight axes. It does not scan each tensor's dtype, device, stride, or private format. Callers must guarantee these contracts when loading weights and cannot rely on the entry to detect every invalid input.
 - When loading scales from a uint8 file, use `.view(torch.float8_e8m0fnu)` to restore the bit pattern; do not perform numeric conversion.
+- `x` must be finite and not too large. When `|x|` is too large, the results of the two Matmul stages exceed the BF16 range; when `x` is close to the BF16 maximum, the intermediate result of inverse RoPE also overflows. In these cases the output is undefined and correctness is not guaranteed. The output may be finite values or all zeros instead of NaN/Inf, so NaN/Inf checks cannot detect it. Measured with weights in `[-2, 2]` and unit scales: the output matches the native chain bit-exactly for `|x| <= 1e34` and starts to deviate at `|x| = 1e35`.
 - The current implementation provides forward only, not backward.
 
 ## Calling Instructions
@@ -162,6 +163,15 @@ python3 -m pytest -q attention/attn_epilogue/tests/pytest -m 'not npu'
 ASCEND_RT_VISIBLE_DEVICES=0 OMP_NUM_THREADS=4 \
   python3 -m pytest -q attention/attn_epilogue/tests/pytest -m npu
 ```
+
+The TTK E2E cases live in [tests/assets](tests/assets): `spec.py` registers `torch.ops.cann_ops_transformer.attn_epilogue`, the golden replays the native five-kernel chain on device, and the 18 cases cover T=1/17/257, NG=1/2/8, and ND/NZ.
+
+```bash
+python3 -m ttk e2e -i attention/attn_epilogue/tests/assets/testcase/attn_epilogue_stc.csv \
+    --plugin attention/attn_epilogue/tests/assets
+```
+
+Install the ops-test-kit e2e extras and `en-dtypes` (TTK needs it to generate the `float8_e8m0` scales) before running.
 
 Matching CANN, torch_npu, and DSL 0.8.0 are required; the NZ path uses `TensorSpec(storage_format="nz")`. This 0.8.0 adaptation was verified on 950DT with CANN 9.3.0, torch 2.12.0+cpu, and torch_npu 2.12.0.post2. Historical 950PR validation used DSL 0.7.1. Full precision, stress, performance, and raw profiling are maintained by external development validation scripts; online CI does not collect these scripts.
 
