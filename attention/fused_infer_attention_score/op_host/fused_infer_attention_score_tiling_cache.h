@@ -34,10 +34,10 @@ namespace optiling {
 //
 // Host-side cost model (why this shape): per invocation the cache must pay
 // BuildKey + hash lookup and must stay well below the tiling computation it
-// replaces. The platform descriptor (arch/soc/core counts/memory sizes) is
-// process-invariant, so it is serialized once per platform-info object and
-// appended as a static prefix. The key buffer is reused across invocations by
-// the caller (thread_local) to avoid reallocation.
+// replaces. Cache hardware properties per platform-info object, but read
+// effective AIC/AIV counts on every invocation: device limits may change
+// without changing the platform-info address. Keep the serialization layout
+// unchanged. The caller reuses the key buffer (thread_local).
 class FusedInferAttentionScoreTilingCache {
 public:
     struct TilingResult {
@@ -71,11 +71,12 @@ public:
     }
 
 private:
-    // Serialized platform descriptor plus a cacheable flag (only DAV_2201
+    // Serialized hardware properties plus a cacheable flag (only DAV_2201
     // participates). Platform infos are process-wide singletons owned by the
     // framework, so the pointer is a stable identity.
     struct PlatformKeyInfo {
-        std::string blob;
+        std::string prefix;
+        std::string suffix;
         bool cacheable = false;
     };
 
@@ -89,18 +90,16 @@ private:
         if (platform.GetCurNpuArch() != Ops::Base::DAV_2201) {
             return info;
         }
-        Append<uint32_t>(info.blob, 2); // serialization version
-        Append<int32_t>(info.blob, static_cast<int32_t>(platform.GetCurNpuArch()));
-        Append<int32_t>(info.blob, static_cast<int32_t>(platform.GetSocVersion()));
-        Append<uint32_t>(info.blob, platform.GetCoreNumAic());
-        Append<uint32_t>(info.blob, platform.GetCoreNumAiv());
-        Append<uint64_t>(info.blob, platform.GetLibApiWorkSpaceSize());
+        Append<uint32_t>(info.prefix, 2); // serialization version
+        Append<int32_t>(info.prefix, static_cast<int32_t>(platform.GetCurNpuArch()));
+        Append<int32_t>(info.prefix, static_cast<int32_t>(platform.GetSocVersion()));
+        Append<uint64_t>(info.suffix, platform.GetLibApiWorkSpaceSize());
         for (auto type : {platform_ascendc::CoreMemType::UB, platform_ascendc::CoreMemType::L1,
                           platform_ascendc::CoreMemType::L0_A, platform_ascendc::CoreMemType::L0_B,
                           platform_ascendc::CoreMemType::L0_C, platform_ascendc::CoreMemType::L2}) {
             uint64_t size = 0;
             platform.GetCoreMemSize(type, size);
-            Append(info.blob, size);
+            Append(info.suffix, size);
         }
         info.cacheable = true;
         return info;
@@ -138,7 +137,11 @@ public:
             return false;
         }
         key.clear();
-        key.append(platformKey.blob);
+        const platform_ascendc::PlatformAscendC platform(context->GetPlatformInfo());
+        key.append(platformKey.prefix);
+        Append<uint32_t>(key, platform.GetCoreNumAic());
+        Append<uint32_t>(key, platform.GetCoreNumAiv());
+        key.append(platformKey.suffix);
         Append<int32_t>(key, context->GetDeterministic());
 
         const auto* attrs = context->GetAttrs();
