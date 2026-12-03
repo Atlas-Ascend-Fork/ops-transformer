@@ -41,8 +41,9 @@ class FlashAttnSpec:
         return _load("inputs").customize_inputs(*args, **kwargs)
 
     third_party = {"torch": _load("cross_check").FlashAttnThirdParty}
+    # Keep L2 for explicit --compare cross_check.
     tolerance = {
-        dtype: {"standard": "cross_check", "level": "L2"}
+        dtype: {"standard": "close", "level": "L2"}
         for dtype in ("float16", "bfloat16", "float32")
     }
     pre_compare = staticmethod(_load("cross_check").pre_compare)
