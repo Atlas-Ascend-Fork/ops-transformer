@@ -1,9 +1,5 @@
 # ChunkKdaFwd
 
-ChunkKdaFwd supports `K=V=64` or `K=V=128` with `chunk_size=64`.
-The two-stage ACLNN signatures, Python arguments and 12 returned slots are preserved. Other K/V values and `chunk_size=128`, previously accepted, now return a parameter error.
-
-See the [repository license](../../LICENSE).
 English | [简体中文](./README.md)
 
 ## Product Support Status
@@ -149,7 +145,7 @@ This document uses the following dimension symbols:
 | h | Optional output | Exposed chunk state. rank-4 inputs: (B, NC, HV, K, V); rank-3 inputs: (NC, HV, K, V). The last two dimensions are swapped when `state_v_first=true`. | FLOAT16, BFLOAT16 | ND |
 | layout | Optional attribute | Input layout. `BSND`, `BNSD`, `TND`, and `NTD` are supported, with the default value `BSND`. This attribute only describes the input layout. | STRING | - |
 | scale | Required attribute | Query scale coefficient. Usually $K^{-0.5}$. | FLOAT | - |
-| chunk_size | Required attribute | Chunk size. Only 64 is supported, with the default value 64. | INT | - |
+| chunk_size | Required attribute | Chunk size. 64 and 128 are supported, with the default value 64. | INT | - |
 | safe_gate | Required attribute | Whether to use the bounded gate. The default value is false. | BOOL | - |
 | lower_bound | Optional attribute | Lower bound of the bounded gate. When `safe_gate=true` and `use_gate_in_kernel=true`, the value range is [-5, 0), and the default value is -5.0. | FLOAT | - |
 | use_gate_in_kernel | Required attribute | Whether to compute the activation from the raw gate inside the kernel. The default value is false. | BOOL | - |
@@ -158,8 +154,8 @@ This document uses the following dimension symbols:
 ## Constraints
 
 - H and HV must be positive integers and satisfy HV≥H, HV≤128, and HV % H=0.
-- K and V must both be 64 or both be 128; mixed dimensions and other values are not supported.
-- Only 64 is supported for `chunk_size`.
+- K and V are in the range [16, 256] and must be multiples of 16.
+- Only 64 and 128 are supported for `chunk_size`.
 - The data types of `q`, `k`, and `v` must be the same.
 - When `use_gate_in_kernel=true`, `a_log` must be passed, and `dt_bias` does not need to be passed.
 - When `safe_gate=true` and `use_gate_in_kernel=true`, the value range of `lower_bound` is [-5, 0).
@@ -176,10 +172,3 @@ This document uses the following dimension symbols:
 | PyTorch API | [torchapi_chunk_kda_fwd](./docs/torchapi_chunk_kda_fwd.md) | Calls the ChunkKdaFwd operator through `cann_ops_transformer.ops.chunk_kda_fwd`. |
 
 For stage division, platform templates, and pipeline design, refer to [ChunkKdaFwd Operator Design Introduction](./docs/ChunkKdaFwd_design_en.md).
-
-## Third-party notices
-
-The following two files carry the CANN Open Software License Agreement Version 2.0.
-
-- `op_kernel/kernel_utils/block/block_mmad_pingpong_tla.hpp` — Copyright (c) 2025-2026 Tianjin University, Ltd.
-- `op_kernel/kernel_utils/tile/copy_l0c_to_ub.hpp` — Copyright (c) 2026 Tianjin University, Ltd.

@@ -8,20 +8,21 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef CATLASS_EPILOGUE_BLOCK_BLOCK_EPILOGUE_GDN_FWDH_UPDATE_HPP
-#define CATLASS_EPILOGUE_BLOCK_BLOCK_EPILOGUE_GDN_FWDH_UPDATE_HPP
+#ifndef CATLASS_EPILOGUE_BLOCK_BLOCK_EPILOGUE_KDA_FWDH_UPDATE_ARCH35_HPP
+#define CATLASS_EPILOGUE_BLOCK_BLOCK_EPILOGUE_KDA_FWDH_UPDATE_ARCH35_HPP
 #include "catlass/catlass.hpp"
 #include "catlass/arch/resource.hpp"
-#include "../gdn_fwd_h_epilogue_policies.hpp"
+#include "../kda_fwd_h_epilogue_policies.hpp"
 #include "catlass/gemm_coord.hpp"
 #include "catlass/matrix_coord.hpp"
 #include "catlass/epilogue/tile/tile_copy.hpp"
+#include "block_epilogue_kda_fwdh_regbase.hpp"
 
 namespace Catlass::Epilogue::Block {
 
 template <class HOutputType_, class GInputType_, class HInputType_, class HUpdateInputType_, class FinalStateType_,
           class KGatedTag>
-class BlockEpilogue<EpilogueAtlasGDNFwdHUpdate, HOutputType_, GInputType_, HInputType_, HUpdateInputType_,
+class BlockEpilogue<EpilogueAtlasKdaFwdHUpdate, HOutputType_, GInputType_, HInputType_, HUpdateInputType_,
                     FinalStateType_, KGatedTag> {
     static constexpr bool kGated = KGatedTag::value;
     static constexpr bool scalarGated = KGatedTag::scalarGated;
@@ -29,7 +30,8 @@ class BlockEpilogue<EpilogueAtlasGDNFwdHUpdate, HOutputType_, GInputType_, HInpu
     static constexpr float LN2 = 0.6931471805599453f;
 
 public:
-    using DispatchPolicy = EpilogueAtlasGDNFwdHUpdate;
+    // Type aliases
+    using DispatchPolicy = EpilogueAtlasKdaFwdHUpdate;
     using ArchTag = typename DispatchPolicy::ArchTag;
 
     using HElementOutput = typename HOutputType_::Element;
@@ -50,34 +52,36 @@ public:
         constexpr uint32_t PONG_BUF_1_OFFSET = 112 * 1024;
         constexpr uint32_t PONG_BUF_2_OFFSET = 128 * 1024;
         constexpr uint32_t PONG_BUF_3_OFFSET = 144 * 1024;
-        constexpr uint32_t PING_G_BUF_OFFSET = 160 * 1024;
-        constexpr uint32_t PONG_G_BUF_OFFSET = 161 * 1024;
-        constexpr uint32_t PING_G_SUB_BUF_OFFSET = 162 * 1024;
-        constexpr uint32_t PONG_G_SUB_BUF_OFFSET = 163 * 1024;
-        constexpr uint32_t PING_G_INPUT_BUF_OFFSET = 164 * 1024;
-        constexpr uint32_t PONG_G_INPUT_BUF_OFFSET = 165 * 1024;
-        constexpr uint32_t SHARE_BUF_OFFSET = 166 * 1024;
+        constexpr uint32_t PING_G_BUF_OFFSET = 168 * 1024;
+        constexpr uint32_t PONG_G_BUF_OFFSET = 169 * 1024;
+        constexpr uint32_t PING_G_SUB_BUF_OFFSET = 170 * 1024;
+        constexpr uint32_t PONG_G_SUB_BUF_OFFSET = 171 * 1024;
+        constexpr uint32_t PING_G_INPUT_BUF_OFFSET = 172 * 1024;
+        constexpr uint32_t PONG_G_INPUT_BUF_OFFSET = 173 * 1024;
+        constexpr uint32_t UPDATE_SCRATCH_BUF_OFFSET = 160 * 1024;
+        constexpr uint32_t UPDATE_G_BUF_OFFSET = 176 * 1024;
 
         calcUbTensor = resource.ubBuf.template GetBufferByByte<float>(CALC_BUF_OFFSET);
 
         hUpdateUbTensor_ping = resource.ubBuf.template GetBufferByByte<float>(PING_BUF_0_OFFSET);
-        gkBroadcastUbTensor_ping = resource.ubBuf.template GetBufferByByte<float>(PING_BUF_1_OFFSET);
-        hUbTensor_ping = resource.ubBuf.template GetBufferByByte<HElementOutput>(PING_BUF_3_OFFSET);
-        finalOutputUbTensor_ping = resource.ubBuf.template GetBufferByByte<FinalStateElement>(PING_BUF_3_OFFSET);
-        glastUbTensor_ping = resource.ubBuf.template GetBufferByByte<float>(PING_G_INPUT_BUF_OFFSET);
+        hUbTensor_ping = resource.ubBuf.template GetBufferByByte<HElementOutput>(UPDATE_SCRATCH_BUF_OFFSET);
+        finalOutputUbTensor_ping =
+            resource.ubBuf.template GetBufferByByte<FinalStateElement>(UPDATE_SCRATCH_BUF_OFFSET);
+        glastUbTensor_ping = resource.ubBuf.template GetBufferByByte<float>(UPDATE_G_BUF_OFFSET);
 
         hUpdateUbTensor_pong = resource.ubBuf.template GetBufferByByte<float>(PONG_BUF_0_OFFSET);
-        gkBroadcastUbTensor_pong = resource.ubBuf.template GetBufferByByte<float>(PONG_BUF_1_OFFSET);
-        hUbTensor_pong = resource.ubBuf.template GetBufferByByte<HElementOutput>(PONG_BUF_3_OFFSET);
-        finalOutputUbTensor_pong = resource.ubBuf.template GetBufferByByte<FinalStateElement>(PONG_BUF_3_OFFSET);
-        glastUbTensor_pong = resource.ubBuf.template GetBufferByByte<float>(PONG_G_INPUT_BUF_OFFSET);
+        hUbTensor_pong = resource.ubBuf.template GetBufferByByte<HElementOutput>(UPDATE_SCRATCH_BUF_OFFSET);
+        finalOutputUbTensor_pong =
+            resource.ubBuf.template GetBufferByByte<FinalStateElement>(UPDATE_SCRATCH_BUF_OFFSET);
+        glastUbTensor_pong = resource.ubBuf.template GetBufferByByte<float>(UPDATE_G_BUF_OFFSET);
 
         if constexpr (kGated) {
             gkLastUbTensor_ping = resource.ubBuf.template GetBufferByByte<float>(PING_G_SUB_BUF_OFFSET);
             gkLastUbTensor_pong = resource.ubBuf.template GetBufferByByte<float>(PONG_G_SUB_BUF_OFFSET);
             gkInputUbTensor_ping = resource.ubBuf.template GetBufferByByte<GElementInput>(PING_G_INPUT_BUF_OFFSET);
             gkInputUbTensor_pong = resource.ubBuf.template GetBufferByByte<GElementInput>(PONG_G_INPUT_BUF_OFFSET);
-            shareBufferGk_ = resource.ubBuf.template GetBufferByByte<uint8_t>(SHARE_BUF_OFFSET);
+            gkBrcbUbTensor_ping = resource.ubBuf.template GetBufferByByte<float>(PING_G_INPUT_BUF_OFFSET);
+            gkBrcbUbTensor_pong = resource.ubBuf.template GetBufferByByte<float>(PONG_G_INPUT_BUF_OFFSET);
         }
     }
 
@@ -114,12 +118,48 @@ public:
     }
 
     CATLASS_DEVICE
+    void ApplyRowScale(AscendC::LocalTensor<float> matrix, AscendC::LocalTensor<float> rowScale, uint32_t rows,
+                       uint32_t cols)
+    {
+        __ubuf__ float* matrixAddr = reinterpret_cast<__ubuf__ float*>(matrix.GetPhyAddr());
+        __ubuf__ float* rowScaleAddr = reinterpret_cast<__ubuf__ float*>(rowScale.GetPhyAddr());
+        AscendC::VF_CALL<detail::ApplyRowScaleDualIssue>(matrixAddr, rowScaleAddr, 0, static_cast<uint16_t>(rows),
+                                                         static_cast<uint16_t>(cols));
+        AscendC::PipeBarrier<PIPE_V>();
+    }
+
+    CATLASS_DEVICE
+    void PrepareKGate(AscendC::LocalTensor<float> gateOutput, AscendC::LocalTensor<GElementInput> gateInput,
+                      uint32_t count)
+    {
+        __ubuf__ float* gateOutputAddr = reinterpret_cast<__ubuf__ float*>(gateOutput.GetPhyAddr());
+        __ubuf__ GElementInput* gateInputAddr = reinterpret_cast<__ubuf__ GElementInput*>(gateInput.GetPhyAddr());
+        AscendC::VF_CALL<detail::PrepareKGateRegbase<GElementInput, true>>(gateOutputAddr, gateInputAddr,
+                                                                           static_cast<uint16_t>(count));
+        AscendC::PipeBarrier<PIPE_V>();
+    }
+
+    template <typename StateElement>
+    CATLASS_DEVICE void ApplyKGateUpdate(AscendC::LocalTensor<float> update, AscendC::LocalTensor<StateElement> state,
+                                         AscendC::LocalTensor<float> rowScale, uint32_t rows, uint32_t cols)
+    {
+        __ubuf__ float* updateAddr = reinterpret_cast<__ubuf__ float*>(update.GetPhyAddr());
+        __ubuf__ StateElement* stateAddr = reinterpret_cast<__ubuf__ StateElement*>(state.GetPhyAddr());
+        __ubuf__ float* rowScaleAddr = reinterpret_cast<__ubuf__ float*>(rowScale.GetPhyAddr());
+        AscendC::VF_CALL<detail::ApplyKGateUpdateRegbaseDualIssue<StateElement>>(
+            updateAddr, stateAddr, rowScaleAddr, static_cast<uint16_t>(rows), static_cast<uint16_t>(cols));
+        AscendC::PipeBarrier<PIPE_V>();
+    }
+
+    CATLASS_DEVICE
     void operator()(AscendC::GlobalTensor<HElementOutput> hOutput, AscendC::GlobalTensor<FinalStateElement> finalState,
                     AscendC::GlobalTensor<GElementInput> gInput, AscendC::GlobalTensor<HElementInput> hInput,
                     AscendC::GlobalTensor<float> hUpdateInput, AscendC::GlobalTensor<GElementInput> gkInput,
                     AscendC::GlobalTensor<FinalStateElement> initialState, uint32_t chunkSize, uint32_t kHeadDim,
                     uint32_t vBlockDim, uint32_t vHeadDim, Arch::CrossCoreFlag cube2Done, bool isInitialState,
-                    bool isFinalState, bool storeFinalState, bool useInitialState, bool isPing)
+                    bool isFinalState, bool storeFinalState, bool useInitialState, bool isPing, bool cube2AlreadyWaited,
+                    bool useDirectFp32Ub, uint64_t directUbFreeFlagBegin, uint64_t directUbReadyFlagBegin,
+                    uint64_t directUbFlagStride)
     {
         static constexpr uint32_t ROW_TILE = 16;
         uint32_t mActual = kHeadDim;
@@ -134,7 +174,14 @@ public:
             rowEnd = mActual;
         }
         if (rowBegin >= mActual) {
-            Arch::CrossCoreWaitFlag(cube2Done);
+            if (useDirectFp32Ub) {
+                uint32_t directUbSlot = isPing ? 0 : 1;
+                uint64_t directUbFlagOffset = directUbSlot + AscendC::GetSubBlockIdx() * directUbFlagStride;
+                AscendC::CrossCoreWaitFlag<0x4, PIPE_V>(directUbReadyFlagBegin + directUbFlagOffset);
+                AscendC::CrossCoreSetFlag<0x4, PIPE_V>(directUbFreeFlagBegin + directUbFlagOffset);
+            } else if (!cube2AlreadyWaited) {
+                Arch::CrossCoreWaitFlag(cube2Done);
+            }
             return;
         }
 
@@ -144,16 +191,14 @@ public:
 
         uint32_t pingpongFlag = isPing ? 0 : pongBaseEvent;
         AscendC::LocalTensor<float> hUpdateUbTensor = isPing ? hUpdateUbTensor_ping : hUpdateUbTensor_pong;
-        AscendC::LocalTensor<float> gkBroadcastUbTensor = isPing ? gkBroadcastUbTensor_ping : gkBroadcastUbTensor_pong;
         AscendC::LocalTensor<HElementOutput> hUbTensor = isPing ? hUbTensor_ping : hUbTensor_pong;
         AscendC::LocalTensor<FinalStateElement> finalOutputUbTensor =
             isPing ? finalOutputUbTensor_ping : finalOutputUbTensor_pong;
         AscendC::LocalTensor<float> glastUbTensor = isPing ? glastUbTensor_ping : glastUbTensor_pong;
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0 + pingpongFlag);
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID2 + pingpongFlag);
-        bool useFp32Recurrence =
+        bool useFp32StateUpdate =
             storeFinalState && std::is_same<FinalStateElement, float>::value && (!isInitialState || useInitialState);
-
         float muls = 1.0f;
         if constexpr (scalarGated) {
             GElementInput gLastVal = gInputThisSubBlock.GetValue(chunkSize - 1);
@@ -179,154 +224,24 @@ public:
             muls = glastUbTensor.GetValue(0);
         }
         if constexpr (kGated) {
-            AscendC::SetFlag<AscendC::HardEvent::S_MTE2>(EVENT_ID2 + pingpongFlag);
+            AscendC::SetFlag<AscendC::HardEvent::S_MTE2>(EVENT_ID1 + pingpongFlag);
         }
         if constexpr (scalarGated) {
             AscendC::SetFlag<AscendC::HardEvent::S_V>(EVENT_ID3 + pingpongFlag);
             AscendC::WaitFlag<AscendC::HardEvent::S_V>(EVENT_ID3 + pingpongFlag);
         }
 
-        if (nActual <= 128 && nActual == outputStride) {
-            uint32_t mActualThisSubBlock = rowEnd - rowBegin;
-            AscendC::GlobalTensor<HElementOutput> hOutputThisSubBlock = hOutput[rowBegin * outputStride];
-            AscendC::GlobalTensor<HElementInput> hInputThisSubBlock = hInput[rowBegin * outputStride];
-            AscendC::GlobalTensor<float> hUpdateInputThisSubBlock = hUpdateInput[rowBegin * nActual];
-            AscendC::GlobalTensor<FinalStateElement> finalStateThisSubBlock = finalState[rowBegin * outputStride];
-
-            if (storeFinalState && isInitialState && std::is_same<FinalStateElement, float>::value) {
-                AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID2 + pingpongFlag);
-            } else {
-                AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID2 + pingpongFlag);
-            }
-            if constexpr (std::is_same<FinalStateElement, float>::value) {
-                if (useFp32Recurrence) {
-                    if (isInitialState) {
-                        AscendC::DataCopy(calcUbTensor, initialState[rowBegin * outputStride],
-                                          mActualThisSubBlock * nActual);
-                    } else {
-                        AscendC::DataCopy(calcUbTensor, finalStateThisSubBlock, mActualThisSubBlock * nActual);
-                    }
-                } else {
-                    AscendC::DataCopy(hUbTensor, hInputThisSubBlock, mActualThisSubBlock * nActual);
-                }
-            } else {
-                AscendC::DataCopy(hUbTensor, hInputThisSubBlock, mActualThisSubBlock * nActual);
-            }
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
-
-            if (!useFp32Recurrence) {
-                AscendC::Cast(calcUbTensor, hUbTensor, AscendC::RoundMode::CAST_NONE, mActualThisSubBlock * nActual);
-                AscendC::PipeBarrier<PIPE_V>();
-            }
-            AscendC::Muls(calcUbTensor, calcUbTensor, muls, mActualThisSubBlock * nActual);
-            AscendC::PipeBarrier<PIPE_V>();
-
-            if constexpr (kGated) {
-                AscendC::GlobalTensor<GElementInput> gkLastInput = gkInput[(chunkSize - 1) * kHeadDim + rowBegin];
-                AscendC::LocalTensor<float> gkLastUbTensor = isPing ? gkLastUbTensor_ping : gkLastUbTensor_pong;
-                AscendC::LocalTensor<GElementInput> gkInputUbTensor =
-                    isPing ? gkInputUbTensor_ping : gkInputUbTensor_pong;
-
-                AscendC::WaitFlag<AscendC::HardEvent::S_MTE2>(EVENT_ID2 + pingpongFlag);
-                if constexpr (std::is_same<GElementInput, float>::value) {
-                    AscendC::DataCopy(gkLastUbTensor, gkLastInput, mActualThisSubBlock);
-                } else {
-                    AscendC::DataCopy(gkInputUbTensor, gkLastInput, mActualThisSubBlock);
-                }
-                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
-                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
-                if constexpr (!std::is_same<GElementInput, float>::value) {
-                    AscendC::Cast(gkLastUbTensor, gkInputUbTensor, AscendC::RoundMode::CAST_NONE, mActualThisSubBlock);
-                }
-                AscendC::PipeBarrier<PIPE_V>();
-                AscendC::Muls(gkLastUbTensor, gkLastUbTensor, LN2, mActualThisSubBlock);
-                AscendC::PipeBarrier<PIPE_V>();
-                AscendC::Exp(gkLastUbTensor, gkLastUbTensor, mActualThisSubBlock);
-                AscendC::PipeBarrier<PIPE_V>();
-
-                uint32_t gkBrcReptime = (mActualThisSubBlock + 8 - 1) / 8;
-                uint32_t dstShapeGk[2] = {gkBrcReptime * 8, nActual};
-                uint32_t srcShapeGk[2] = {gkBrcReptime * 8, 1};
-                AscendC::Broadcast<float, 2, 1>(hUpdateUbTensor, gkLastUbTensor, dstShapeGk, srcShapeGk,
-                                                shareBufferGk_);
-                AscendC::PipeBarrier<PIPE_V>();
-                AscendC::Mul(calcUbTensor, calcUbTensor, hUpdateUbTensor, mActualThisSubBlock * nActual);
-                AscendC::PipeBarrier<PIPE_V>();
-                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID1 + pingpongFlag);
-            }
-
+        if (useDirectFp32Ub) {
+            uint32_t directUbSlot = isPing ? 0 : 1;
+            uint64_t directUbFlagOffset = directUbSlot + AscendC::GetSubBlockIdx() * directUbFlagStride;
+            AscendC::CrossCoreWaitFlag<0x4, PIPE_V>(directUbReadyFlagBegin + directUbFlagOffset);
+        } else if (!cube2AlreadyWaited) {
             Arch::CrossCoreWaitFlag(cube2Done);
-
-            if constexpr (kGated) {
-                AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID1 + pingpongFlag);
-            }
-            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0 + pingpongFlag);
-            AscendC::DataCopy(hUpdateUbTensor, hUpdateInputThisSubBlock, mActualThisSubBlock * nActual);
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0 + pingpongFlag);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0 + pingpongFlag);
-            AscendC::Add<float>(hUpdateUbTensor, calcUbTensor, hUpdateUbTensor, mActualThisSubBlock * nActual);
-            AscendC::PipeBarrier<PIPE_V>();
-            if (storeFinalState && isFinalState && std::is_same<FinalStateElement, float>::value) {
-                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID2 + pingpongFlag);
-            }
-
-            if constexpr (std::is_same<FinalStateElement, float>::value) {
-                if (storeFinalState) {
-                    if (!isFinalState) {
-                        AscendC::Cast(hUbTensor, hUpdateUbTensor, AscendC::RoundMode::CAST_RINT,
-                                      mActualThisSubBlock * nActual);
-                        AscendC::PipeBarrier<PIPE_V>();
-                    }
-                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0 + pingpongFlag);
-                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0 + pingpongFlag);
-                    AscendC::DataCopy(finalStateThisSubBlock, hUpdateUbTensor, mActualThisSubBlock * nActual);
-                    AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0 + pingpongFlag);
-                    if (!isFinalState) {
-                        AscendC::DataCopy(hOutputThisSubBlock, hUbTensor, mActualThisSubBlock * nActual);
-                        AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID2 + pingpongFlag);
-                    }
-                } else {
-                    AscendC::Cast(hUbTensor, hUpdateUbTensor, AscendC::RoundMode::CAST_RINT,
-                                  mActualThisSubBlock * nActual);
-                    AscendC::PipeBarrier<PIPE_V>();
-                    AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0 + pingpongFlag);
-                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
-                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
-                    AscendC::DataCopy(hOutputThisSubBlock, hUbTensor, mActualThisSubBlock * nActual);
-                    AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID2 + pingpongFlag);
-                }
-            } else {
-                if (storeFinalState && isFinalState) {
-                    AscendC::Cast(finalOutputUbTensor, hUpdateUbTensor, AscendC::RoundMode::CAST_RINT,
-                                  mActualThisSubBlock * nActual);
-                    AscendC::PipeBarrier<PIPE_V>();
-                    AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0 + pingpongFlag);
-                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
-                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
-                    AscendC::DataCopy(finalStateThisSubBlock, finalOutputUbTensor, mActualThisSubBlock * nActual);
-                } else {
-                    AscendC::Cast(hUbTensor, hUpdateUbTensor, AscendC::RoundMode::CAST_RINT,
-                                  mActualThisSubBlock * nActual);
-                    AscendC::PipeBarrier<PIPE_V>();
-                    AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0 + pingpongFlag);
-                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
-                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
-                    AscendC::DataCopy(hOutputThisSubBlock, hUbTensor, mActualThisSubBlock * nActual);
-                }
-                AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID2 + pingpongFlag);
-            }
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0 + pingpongFlag);
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID2 + pingpongFlag);
-            return;
         }
-
-        Arch::CrossCoreWaitFlag(cube2Done);
-
+        // fix: need to adapt kGated. issue: A5 do not have vdim128 branch.
         bool waitHFromV = storeFinalState && isInitialState && std::is_same<FinalStateElement, float>::value;
         bool waitUpdateFromMte3 = false;
         uint32_t updateReadyEvent = EVENT_ID3 + pingpongFlag;
-        bool waitGkFromScalar = true;
         for (uint32_t rowStart = rowBegin; rowStart < rowEnd; rowStart += ROW_TILE) {
             uint32_t rowsThisTile = rowEnd - rowStart;
             if (rowsThisTile > ROW_TILE) {
@@ -337,6 +252,8 @@ public:
             AscendC::GlobalTensor<HElementInput> hInputThisTile = hInput[rowStart * outputStride];
             AscendC::GlobalTensor<float> hUpdateInputThisTile = hUpdateInput[rowStart * nActual];
             AscendC::GlobalTensor<FinalStateElement> finalStateThisTile = finalState[rowStart * outputStride];
+            AscendC::LocalTensor<float> hUpdateUbTensorThisTile =
+                useDirectFp32Ub ? hUpdateUbTensor[(rowStart - rowBegin) * nActual] : hUpdateUbTensor;
 
             if (waitHFromV) {
                 AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID2 + pingpongFlag);
@@ -344,7 +261,7 @@ public:
                 AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID2 + pingpongFlag);
             }
             if constexpr (std::is_same<FinalStateElement, float>::value) {
-                if (useFp32Recurrence) {
+                if (useFp32StateUpdate) {
                     if (isInitialState) {
                         CopyGmToUb(calcUbTensor, initialState[rowStart * outputStride], rowsThisTile, nActual,
                                    outputStride);
@@ -360,22 +277,22 @@ public:
             AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
             AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
 
-            if (!useFp32Recurrence) {
+            if (!useFp32StateUpdate) {
                 AscendC::Cast(calcUbTensor, hUbTensor, AscendC::RoundMode::CAST_NONE, rowsThisTile * nActual);
                 AscendC::PipeBarrier<PIPE_V>();
             }
-            AscendC::Muls(calcUbTensor, calcUbTensor, muls, rowsThisTile * nActual);
-            AscendC::PipeBarrier<PIPE_V>();
+            if constexpr (scalarGated) {
+                AscendC::Muls(calcUbTensor, calcUbTensor, muls, rowsThisTile * nActual);
+                AscendC::PipeBarrier<PIPE_V>();
+            }
 
             if constexpr (kGated) {
                 AscendC::GlobalTensor<GElementInput> gkLastInput = gkInput[(chunkSize - 1) * kHeadDim + rowStart];
                 AscendC::LocalTensor<float> gkLastUbTensor = isPing ? gkLastUbTensor_ping : gkLastUbTensor_pong;
                 AscendC::LocalTensor<GElementInput> gkInputUbTensor =
                     isPing ? gkInputUbTensor_ping : gkInputUbTensor_pong;
-
-                if (waitGkFromScalar) {
-                    AscendC::WaitFlag<AscendC::HardEvent::S_MTE2>(EVENT_ID2 + pingpongFlag);
-                    waitGkFromScalar = false;
+                if (rowStart == rowBegin) {
+                    AscendC::WaitFlag<AscendC::HardEvent::S_MTE2>(EVENT_ID1 + pingpongFlag);
                 } else {
                     AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID1 + pingpongFlag);
                 }
@@ -386,23 +303,12 @@ public:
                 }
                 AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
-                if constexpr (!std::is_same<GElementInput, float>::value) {
-                    AscendC::Cast(gkLastUbTensor, gkInputUbTensor, AscendC::RoundMode::CAST_NONE, rowsThisTile);
+                if constexpr (std::is_same<GElementInput, float>::value) {
+                    PrepareKGate(gkLastUbTensor, gkLastUbTensor, rowsThisTile);
+                } else {
+                    PrepareKGate(gkLastUbTensor, gkInputUbTensor, rowsThisTile);
                 }
-                AscendC::PipeBarrier<PIPE_V>();
-                AscendC::Muls(gkLastUbTensor, gkLastUbTensor, LN2, rowsThisTile);
-                AscendC::PipeBarrier<PIPE_V>();
-                AscendC::Exp(gkLastUbTensor, gkLastUbTensor, rowsThisTile);
-                AscendC::PipeBarrier<PIPE_V>();
-
-                uint32_t gkBrcReptime = (rowsThisTile + 8 - 1) / 8;
-                uint32_t dstShapeGk[2] = {gkBrcReptime * 8, nActual};
-                uint32_t srcShapeGk[2] = {gkBrcReptime * 8, 1};
-                AscendC::Broadcast<float, 2, 1>(gkBroadcastUbTensor, gkLastUbTensor, dstShapeGk, srcShapeGk,
-                                                shareBufferGk_);
-                AscendC::PipeBarrier<PIPE_V>();
-                AscendC::Mul(calcUbTensor, calcUbTensor, gkBroadcastUbTensor, rowsThisTile * nActual);
-                AscendC::PipeBarrier<PIPE_V>();
+                ApplyRowScale(calcUbTensor, gkLastUbTensor, rowsThisTile, nActual);
                 AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID1 + pingpongFlag);
             }
 
@@ -411,10 +317,12 @@ public:
             } else {
                 AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0 + pingpongFlag);
             }
-            AscendC::DataCopy(hUpdateUbTensor, hUpdateInputThisTile, rowsThisTile * nActual);
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0 + pingpongFlag);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0 + pingpongFlag);
-            AscendC::Add<float>(hUpdateUbTensor, calcUbTensor, hUpdateUbTensor, rowsThisTile * nActual);
+            if (!useDirectFp32Ub) {
+                CopyGmToUb(hUpdateUbTensorThisTile, hUpdateInputThisTile, rowsThisTile, nActual, nActual);
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0 + pingpongFlag);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0 + pingpongFlag);
+            }
+            AscendC::Add<float>(hUpdateUbTensorThisTile, calcUbTensor, hUpdateUbTensorThisTile, rowsThisTile * nActual);
             AscendC::PipeBarrier<PIPE_V>();
             if (storeFinalState && isFinalState && std::is_same<FinalStateElement, float>::value) {
                 AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID2 + pingpongFlag);
@@ -426,14 +334,13 @@ public:
             if constexpr (std::is_same<FinalStateElement, float>::value) {
                 if (storeFinalState) {
                     if (!isFinalState) {
-                        AscendC::Cast(hUbTensor, hUpdateUbTensor, AscendC::RoundMode::CAST_RINT,
+                        AscendC::Cast(hUbTensor, hUpdateUbTensorThisTile, AscendC::RoundMode::CAST_RINT,
                                       rowsThisTile * nActual);
                         AscendC::PipeBarrier<PIPE_V>();
                     }
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0 + pingpongFlag);
                     AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0 + pingpongFlag);
-                    CopyUbToGm(finalStateThisTile, hUpdateUbTensor, rowsThisTile, nActual, outputStride);
-                    // A2 wide-V tiles reuse this UB in the next iteration; retire MTE3 before either writer advances.
+                    CopyUbToGm(finalStateThisTile, hUpdateUbTensorThisTile, rowsThisTile, nActual, outputStride);
                     AscendC::PipeBarrier<PIPE_ALL>();
                     AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(updateReadyEvent);
                     AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(updateReadyEvent);
@@ -444,7 +351,8 @@ public:
                         AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID2 + pingpongFlag);
                     }
                 } else {
-                    AscendC::Cast(hUbTensor, hUpdateUbTensor, AscendC::RoundMode::CAST_RINT, rowsThisTile * nActual);
+                    AscendC::Cast(hUbTensor, hUpdateUbTensorThisTile, AscendC::RoundMode::CAST_RINT,
+                                  rowsThisTile * nActual);
                     AscendC::PipeBarrier<PIPE_V>();
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0 + pingpongFlag);
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
@@ -455,7 +363,7 @@ public:
                 }
             } else {
                 if (storeFinalState && isFinalState) {
-                    AscendC::Cast(finalOutputUbTensor, hUpdateUbTensor, AscendC::RoundMode::CAST_RINT,
+                    AscendC::Cast(finalOutputUbTensor, hUpdateUbTensorThisTile, AscendC::RoundMode::CAST_RINT,
                                   rowsThisTile * nActual);
                     AscendC::PipeBarrier<PIPE_V>();
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0 + pingpongFlag);
@@ -463,7 +371,8 @@ public:
                     AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
                     CopyUbToGm(finalStateThisTile, finalOutputUbTensor, rowsThisTile, nActual, outputStride);
                 } else {
-                    AscendC::Cast(hUbTensor, hUpdateUbTensor, AscendC::RoundMode::CAST_RINT, rowsThisTile * nActual);
+                    AscendC::Cast(hUbTensor, hUpdateUbTensorThisTile, AscendC::RoundMode::CAST_RINT,
+                                  rowsThisTile * nActual);
                     AscendC::PipeBarrier<PIPE_V>();
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0 + pingpongFlag);
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
@@ -474,6 +383,7 @@ public:
                 waitUpdateFromMte3 = false;
             }
         }
+
         if (storeFinalState && std::is_same<FinalStateElement, float>::value) {
             AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(updateReadyEvent);
             AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0 + pingpongFlag);
@@ -488,6 +398,11 @@ public:
         if constexpr (kGated) {
             AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID1 + pingpongFlag);
         }
+        if (useDirectFp32Ub) {
+            uint32_t directUbSlot = isPing ? 0 : 1;
+            uint64_t directUbFlagOffset = directUbSlot + AscendC::GetSubBlockIdx() * directUbFlagStride;
+            AscendC::CrossCoreSetFlag<0x4, PIPE_MTE3>(directUbFreeFlagBegin + directUbFlagOffset);
+        }
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0 + pingpongFlag);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID2 + pingpongFlag);
     }
@@ -498,13 +413,11 @@ private:
     AscendC::LocalTensor<float> calcUbTensor;
 
     AscendC::LocalTensor<float> hUpdateUbTensor_ping;
-    AscendC::LocalTensor<float> gkBroadcastUbTensor_ping;
     AscendC::LocalTensor<HElementOutput> hUbTensor_ping;
     AscendC::LocalTensor<FinalStateElement> finalOutputUbTensor_ping;
     AscendC::LocalTensor<float> glastUbTensor_ping;
 
     AscendC::LocalTensor<float> hUpdateUbTensor_pong;
-    AscendC::LocalTensor<float> gkBroadcastUbTensor_pong;
     AscendC::LocalTensor<HElementOutput> hUbTensor_pong;
     AscendC::LocalTensor<FinalStateElement> finalOutputUbTensor_pong;
     AscendC::LocalTensor<float> glastUbTensor_pong;
@@ -513,7 +426,8 @@ private:
     AscendC::LocalTensor<float> gkLastUbTensor_pong;
     AscendC::LocalTensor<GElementInput> gkInputUbTensor_ping;
     AscendC::LocalTensor<GElementInput> gkInputUbTensor_pong;
-    AscendC::LocalTensor<uint8_t> shareBufferGk_;
+    AscendC::LocalTensor<float> gkBrcbUbTensor_ping;
+    AscendC::LocalTensor<float> gkBrcbUbTensor_pong;
 };
 } // namespace Catlass::Epilogue::Block
 

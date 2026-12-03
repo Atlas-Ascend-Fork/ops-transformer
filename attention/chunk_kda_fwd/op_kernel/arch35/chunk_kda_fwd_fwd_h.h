@@ -15,25 +15,22 @@
 #include "catlass/arch/resource.hpp"
 #include "catlass/gemm/tile/tile_copy.hpp"
 #include "catlass/gemm/tile/tile_mmad.hpp"
-#include "../kernel_utils/tile/copy_l0c_to_ub.hpp"
+#include "../kernel_utils/tile/ckda_copy_l0c_to_ub.hpp"
 
 namespace KdaForward::arch35 {
 
 using namespace AscendC;
 
-// The direct UB is shared by one AIC and its two AIV subblocks. Mode 4
-// addresses each subblock explicitly: the second AIV uses flag + 16.
-constexpr uint64_t KDA_FWD_H_DIRECT_FREE_FLAG = 6;
-constexpr uint64_t KDA_FWD_H_DIRECT_READY_FLAG = 7;
-constexpr uint64_t KDA_FWD_H_SUBBLOCK_FLAG_OFFSET = 16;
-// Prepare is fully drained before FwdH starts. Keep FwdH mode-2 L1
+// Prepare is fully drained before FwdH starts. Keep FwdH mode-2
 // traffic outside Matmul's possible 0..7 range and SyncAll's 11..14 range.
+constexpr uint64_t KDA_FWD_H_DIRECT_FREE_FLAG = 8;
+constexpr uint64_t KDA_FWD_H_DIRECT_READY_FLAG = 8;
 constexpr uint64_t KDA_FWD_H_L1_FREE_FLAG = 9;
 constexpr uint64_t KDA_FWD_H_L1_READY_FLAG = 9;
 constexpr uint64_t KDA_FWD_H_STATE_FREE_FLAG = KDA_FWD_H_L1_FREE_FLAG;
+constexpr uint64_t KDA_FWD_H_VNEW_FREE_FLAG = KDA_FWD_H_L1_FREE_FLAG;
 constexpr uint64_t KDA_FWD_H_STATE_READY_FLAG = KDA_FWD_H_L1_READY_FLAG;
-constexpr uint64_t KDA_FWD_H_VNEW_FREE_FLAG = 10;
-constexpr uint64_t KDA_FWD_H_VNEW_READY_FLAG = 10;
+constexpr uint64_t KDA_FWD_H_VNEW_READY_FLAG = KDA_FWD_H_L1_READY_FLAG;
 
 constexpr TEventID KDA_FWD_H_MTE_W_EVENT = 0;
 constexpr TEventID KDA_FWD_H_MTE_Q_EVENT = 1;
@@ -103,8 +100,8 @@ public:
                                                                  void, Catlass::Gemm::Tile::CopyL0CToUBMode::SPLIT_M>;
 
     __aicore__ inline void Init(GM_ADDR gk, GM_ADDR initialState, GM_ADDR attnOut, GM_ADDR finalState, GM_ADDR aqk,
-                                GM_ADDR akk, GM_ADDR w, GM_ADDR u, GM_ADDR qgScaled, GM_ADDR kg, GM_ADDR vNew,
-                                GM_ADDR h, const TilingData& tiling)
+                                GM_ADDR akk, GM_ADDR w, GM_ADDR u, GM_ADDR qg, GM_ADDR kg, GM_ADDR vNew, GM_ADDR h,
+                                const TilingData& tiling)
     {
         gk_.SetGlobalBuffer(reinterpret_cast<__gm__ GK_T*>(gk));
         if (initialState != nullptr) {
@@ -116,7 +113,7 @@ public:
         akk_.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(akk));
         w_.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(w));
         u_.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(u));
-        qgScaled_.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(qgScaled));
+        qg_.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(qg));
         kg_.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(kg));
         vNew_.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(vNew));
         h_.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(h));
@@ -129,11 +126,14 @@ public:
         storeVNew_ = tiling.storeVNew;
         storeH_ = tiling.storeH;
         fusePostWuIntoFwdH_ = tiling.fusePostWuIntoFwdH;
+        scale_ = tiling.scale;
         coreNum_ = tiling.prepareUsedCoreNum;
         statePublishCount_[0] = 0;
         statePublishCount_[1] = 0;
         vnewPublishCount_[0] = 0;
         vnewPublishCount_[1] = 0;
+        wPublishCount_[0] = 0;
+        wPublishCount_[1] = 0;
     }
 
     __aicore__ inline void Process()
@@ -171,28 +171,6 @@ private:
         CrossCoreWaitFlag(readyFlag);
     }
 
-    __aicore__ inline void WaitDirectFreeAic()
-    {
-        CrossCoreWaitFlag<0x4, PIPE_FIX>(KDA_FWD_H_DIRECT_FREE_FLAG);
-        CrossCoreWaitFlag<0x4, PIPE_FIX>(KDA_FWD_H_DIRECT_FREE_FLAG + KDA_FWD_H_SUBBLOCK_FLAG_OFFSET);
-    }
-
-    __aicore__ inline void SetDirectReadyAic()
-    {
-        CrossCoreSetFlag<0x4, PIPE_FIX>(KDA_FWD_H_DIRECT_READY_FLAG);
-        CrossCoreSetFlag<0x4, PIPE_FIX>(KDA_FWD_H_DIRECT_READY_FLAG + KDA_FWD_H_SUBBLOCK_FLAG_OFFSET);
-    }
-
-    __aicore__ inline void WaitDirectReadyAiv()
-    {
-        CrossCoreWaitFlag<0x4, PIPE_V>(KDA_FWD_H_DIRECT_READY_FLAG);
-    }
-
-    __aicore__ inline void SetDirectFreeAiv()
-    {
-        CrossCoreSetFlag<0x4, PIPE_V>(KDA_FWD_H_DIRECT_FREE_FLAG);
-    }
-
     __aicore__ inline uint64_t MatrixOffset(uint64_t b, uint64_t hv, uint64_t t) const
     {
         return ((b * heads_ + hv) * seqlen_ + t) * KDA_FWD_H_DIM;
@@ -223,7 +201,7 @@ private:
         if (!storeH_) {
             return StateOffset(b, hv);
         }
-        return ((b * totalChunks_ + chunk) * heads_ + hv) * KDA_FWD_H_DIM * KDA_FWD_H_DIM;
+        return ((b * heads_ + hv) * totalChunks_ + chunk) * KDA_FWD_H_DIM * KDA_FWD_H_DIM;
     }
 
     __aicore__ inline uint64_t VNewOffset(uint64_t b, uint64_t hv, uint64_t chunk, uint64_t row = 0) const
@@ -303,11 +281,11 @@ private:
         using CopyL0CToDst = typename DirectTileCopy::template CopyL0CToDst<decltype(tensorUb)>;
         CopyL0CToDst copyL0CToDst;
 
-        WaitDirectFreeAic();
+        CrossCoreWaitFlag(KDA_FWD_H_DIRECT_FREE_FLAG);
         SetFlag<HardEvent::M_FIX>(mToFixEvent);
         WaitFlag<HardEvent::M_FIX>(mToFixEvent);
         copyL0CToDst(tensorUb, tensorL0C);
-        SetDirectReadyAic();
+        CrossCoreSetFlag<0x2, PIPE_FIX>(KDA_FWD_H_DIRECT_READY_FLAG);
         SetFlag<HardEvent::FIX_M>(fixToMEvent);
     }
 
@@ -333,8 +311,7 @@ private:
         auto layoutAqk = tla::MakeLayout<T, LayoutRM>(KDA_FWD_H_CHUNK, KDA_FWD_H_CHUNK);
         auto layoutAkk = tla::MakeLayout<T, LayoutRM>(KDA_FWD_H_CHUNK, KDA_FWD_H_CHUNK);
         auto tensorW = tla::MakeTensor(w_[ChunkMatrixOffset(b, hv, chunk)], layoutToken, Catlass::Arch::PositionGM{});
-        auto tensorQ =
-            tla::MakeTensor(qgScaled_[ChunkMatrixOffset(b, hv, chunk)], layoutToken, Catlass::Arch::PositionGM{});
+        auto tensorQ = tla::MakeTensor(qg_[ChunkMatrixOffset(b, hv, chunk)], layoutToken, Catlass::Arch::PositionGM{});
         auto tensorKg = tla::MakeTensor(kg_[ChunkMatrixOffset(b, hv, chunk)], layoutKg, Catlass::Arch::PositionGM{});
         auto tensorAqk = tla::MakeTensor(aqk_[ChunkScoreOffset(b, hv, chunk)], layoutAqk, Catlass::Arch::PositionGM{});
         auto tensorAkk = tla::MakeTensor(akk_[ChunkScoreOffset(b, hv, chunk)], layoutAkk, Catlass::Arch::PositionGM{});
@@ -492,6 +469,9 @@ private:
         SetFlag<HardEvent::M_MTE1>(stateL0FreeEvent_);
         PublishDirect<DirectTileCopyRM>(l0C, KDA_FWD_H_CHUNK, KDA_FWD_H_DIM, aicMToFixEvent_, aicFixToMEvent_);
         SetL1SlotFlagAicToAiv<PIPE_FIX>(KDA_FWD_H_STATE_FREE_FLAG);
+        if (fusePostWuIntoFwdH_) {
+            SetL1SlotFlagAicToAiv<PIPE_FIX>(KDA_FWD_H_STATE_FREE_FLAG);
+        }
 
         WaitFlag<HardEvent::M_MTE1>(stateL0FreeEvent_);
         WaitFlag<HardEvent::FIX_M>(aicFixToMEvent_);
@@ -602,11 +582,14 @@ private:
                     ComputePostWuAic(chunk);
                 }
                 WaitL1SlotReadyMte1(KDA_FWD_H_STATE_READY_FLAG);
+                if (fusePostWuIntoFwdH_) {
+                    WaitL1SlotReadyMte1(KDA_FWD_H_STATE_READY_FLAG);
+                }
                 ComputeStateProductsAic(b, hv, chunk, fusePostWuIntoFwdH_);
                 WaitL1SlotReadyMte1(KDA_FWD_H_VNEW_READY_FLAG);
                 ComputeVnewProductsAic(b, hv, chunk, chunk + 1 < totalChunks_);
             }
-            WaitDirectFreeAic();
+            CrossCoreWaitFlag(KDA_FWD_H_DIRECT_FREE_FLAG);
         }
         WaitFlag<HardEvent::M_MTE1>(stateL0FreeEvent_);
         for (uint32_t slot = 0; slot < KDA_FWD_H_L1_STAGING_DEPTH; ++slot) {
@@ -666,12 +649,10 @@ private:
         stateCopyParams.srcGap = 0;
         stateCopyParams.dstGap = KDA_FWD_H_DIM - KDA_FWD_H_SUB_DIM;
         DataCopy(l1State[rowBegin * 16], stateTyped, stateCopyParams);
+        SetL1SlotFlagAivToAic<PIPE_MTE3>(KDA_FWD_H_STATE_READY_FLAG);
+        ++statePublishCount_[subBlockIdx];
         SetFlag<HardEvent::MTE3_V>(aivMte3ToVEvent_);
         WaitFlag<HardEvent::MTE3_V>(aivMte3ToVEvent_);
-        if (!fusePostWuIntoFwdH_) {
-            SetL1SlotFlagAivToAic<PIPE_MTE3>(KDA_FWD_H_STATE_READY_FLAG);
-        }
-        ++statePublishCount_[subBlockIdx];
     }
 
     __aicore__ inline void ProcessChunkAiv(uint64_t b, uint64_t hv, uint32_t chunk, uint32_t subBlockIdx,
@@ -683,16 +664,17 @@ private:
         const uint32_t stateRowBegin = subBlockIdx * KDA_FWD_H_SUB_DIM;
         StoreCurrentStateAiv(b, hv, chunk, stateRowBegin, state, stateTyped);
 
-        WaitDirectReadyAiv();
+        CrossCoreWaitFlag(KDA_FWD_H_DIRECT_READY_FLAG);
         WaitFlag<HardEvent::MTE3_MTE2>(aivMte3ToMte2Event_);
         if (fusePostWuIntoFwdH_) {
             Cast(ioTyped, direct, RoundMode::CAST_RINT, KDA_FWD_H_TOKEN_SUB_ELEMS);
             PipeBarrier<PIPE_V>();
-            SetDirectFreeAiv();
+            CrossCoreSetFlag<0x2, PIPE_V>(KDA_FWD_H_DIRECT_FREE_FLAG);
 
             SetFlag<HardEvent::V_MTE3>(aivVToMte3Event_);
             WaitFlag<HardEvent::V_MTE3>(aivVToMte3Event_);
             LocalTensor<T> l1W = resource_.l1Buf.template GetBufferByByte<T>(L1WOffset(chunk & 3));
+            WaitL1SlotFreeMte3(KDA_FWD_H_STATE_FREE_FLAG, wPublishCount_[subBlockIdx]);
             DataCopyParams wCopyParams;
             wCopyParams.blockCount = KDA_FWD_H_SUB_CHUNK;
             wCopyParams.blockLen = 1;
@@ -705,14 +687,15 @@ private:
             SetFlag<HardEvent::MTE3_V>(aivMte3ToVEvent_);
             WaitFlag<HardEvent::MTE3_V>(aivMte3ToVEvent_);
             SetL1SlotFlagAivToAic<PIPE_MTE3>(KDA_FWD_H_STATE_READY_FLAG);
+            ++wPublishCount_[subBlockIdx];
 
-            WaitDirectReadyAiv();
+            CrossCoreWaitFlag(KDA_FWD_H_DIRECT_READY_FLAG);
             Cast(ioTyped, direct, RoundMode::CAST_RINT, KDA_FWD_H_TOKEN_SUB_ELEMS);
             PipeBarrier<PIPE_V>();
             Cast(vnew, ioTyped, RoundMode::CAST_NONE, KDA_FWD_H_TOKEN_SUB_ELEMS);
             PipeBarrier<PIPE_V>();
-            SetDirectFreeAiv();
-            WaitDirectReadyAiv();
+            CrossCoreSetFlag<0x2, PIPE_V>(KDA_FWD_H_DIRECT_FREE_FLAG);
+            CrossCoreWaitFlag(KDA_FWD_H_DIRECT_READY_FLAG);
         } else {
             DataCopy(ioTyped, u_[ChunkMatrixOffset(b, hv, chunk, tokenBegin)], KDA_FWD_H_TOKEN_SUB_ELEMS);
             SetFlag<HardEvent::MTE2_V>(aivMte2ToVEvent_);
@@ -722,7 +705,7 @@ private:
         }
         Sub(vnew, vnew, direct, KDA_FWD_H_TOKEN_SUB_ELEMS);
         PipeBarrier<PIPE_V>();
-        SetDirectFreeAiv();
+        CrossCoreSetFlag<0x2, PIPE_V>(KDA_FWD_H_DIRECT_FREE_FLAG);
         if (storeVNew_) {
             Cast(ioTyped, vnew, RoundMode::CAST_RINT, KDA_FWD_H_TOKEN_SUB_ELEMS);
             PipeBarrier<PIPE_V>();
@@ -756,12 +739,12 @@ private:
         SetL1SlotFlagAivToAic<PIPE_MTE3>(KDA_FWD_H_VNEW_READY_FLAG);
         ++vnewPublishCount_[subBlockIdx];
 
-        WaitDirectReadyAiv();
-        Adds(out1, direct, 0.0f, KDA_FWD_H_TOKEN_SUB_ELEMS);
+        CrossCoreWaitFlag(KDA_FWD_H_DIRECT_READY_FLAG);
+        Muls(out1, direct, scale_, KDA_FWD_H_TOKEN_SUB_ELEMS);
         PipeBarrier<PIPE_V>();
-        SetDirectFreeAiv();
+        CrossCoreSetFlag<0x2, PIPE_V>(KDA_FWD_H_DIRECT_FREE_FLAG);
 
-        WaitDirectReadyAiv();
+        CrossCoreWaitFlag(KDA_FWD_H_DIRECT_READY_FLAG);
         DataCopy(gate, gk_[ChunkMatrixOffset(b, hv, chunk, KDA_FWD_H_CHUNK - 1) + stateRowBegin], KDA_FWD_H_SUB_DIM);
         SetFlag<HardEvent::MTE2_V>(aivMte2ToVEvent_);
         WaitFlag<HardEvent::MTE2_V>(aivMte2ToVEvent_);
@@ -777,8 +760,8 @@ private:
         Adds(state, direct, 0.0f, KDA_FWD_H_STATE_SUB_ELEMS);
         PipeBarrier<PIPE_V>();
 
-        SetDirectFreeAiv();
-        WaitDirectReadyAiv();
+        CrossCoreSetFlag<0x2, PIPE_V>(KDA_FWD_H_DIRECT_FREE_FLAG);
+        CrossCoreWaitFlag(KDA_FWD_H_DIRECT_READY_FLAG);
         Add(direct, direct, out1, KDA_FWD_H_TOKEN_SUB_ELEMS);
         PipeBarrier<PIPE_V>();
         Cast(ioTyped, direct, RoundMode::CAST_RINT, KDA_FWD_H_TOKEN_SUB_ELEMS);
@@ -786,7 +769,7 @@ private:
         SetFlag<HardEvent::V_MTE3>(aivVToMte3Event_);
         WaitFlag<HardEvent::V_MTE3>(aivVToMte3Event_);
         CopyOutputRows(b, hv, chunk * KDA_FWD_H_CHUNK + tokenBegin, ioTyped, KDA_FWD_H_SUB_CHUNK);
-        SetDirectFreeAiv();
+        CrossCoreSetFlag<0x2, PIPE_V>(KDA_FWD_H_DIRECT_FREE_FLAG);
         SetFlag<HardEvent::MTE3_MTE2>(aivMte3ToMte2Event_);
     }
 
@@ -810,7 +793,7 @@ private:
             const uint64_t hv = task % heads_;
             const uint32_t stateRowBegin = subBlockIdx * KDA_FWD_H_SUB_DIM;
             InitializeStateAiv(b, hv, stateRowBegin, state);
-            SetDirectFreeAiv();
+            CrossCoreSetFlag<0x2, PIPE_V>(KDA_FWD_H_DIRECT_FREE_FLAG);
             for (uint32_t chunk = 0; chunk < static_cast<uint32_t>(totalChunks_); ++chunk) {
                 ProcessChunkAiv(b, hv, chunk, subBlockIdx, state, stateTyped, direct, out1, vnew, ioTyped, gate);
             }
@@ -823,6 +806,11 @@ private:
                 WaitFlag<HardEvent::MTE3_V>(aivMte3ToVEvent_);
             }
         }
+        WaitL1SlotFreeMte3(KDA_FWD_H_STATE_FREE_FLAG, statePublishCount_[subBlockIdx]);
+        if (fusePostWuIntoFwdH_) {
+            WaitL1SlotFreeMte3(KDA_FWD_H_STATE_FREE_FLAG, wPublishCount_[subBlockIdx]);
+        }
+        WaitL1SlotFreeMte3(KDA_FWD_H_VNEW_FREE_FLAG, vnewPublishCount_[subBlockIdx]);
         WaitFlag<HardEvent::MTE3_MTE2>(aivMte3ToMte2Event_);
     }
 
@@ -835,12 +823,13 @@ private:
     GlobalTensor<T> akk_;
     GlobalTensor<T> w_;
     GlobalTensor<T> u_;
-    GlobalTensor<T> qgScaled_;
+    GlobalTensor<T> qg_;
     GlobalTensor<T> kg_;
     GlobalTensor<T> vNew_;
     GlobalTensor<T> h_;
     uint32_t statePublishCount_[2] = {0, 0};
     uint32_t vnewPublishCount_[2] = {0, 0};
+    uint32_t wPublishCount_[2] = {0, 0};
     TEventID aicMte2ToMte1Event_ = KDA_FWD_H_MTE_W_EVENT;
     TEventID aicL1ReuseEvents_[KDA_FWD_H_L1_STAGING_DEPTH] = {0, 1, 2, 3};
     TEventID stateL0FreeEvent_ = KDA_FWD_H_M_EVENT;
@@ -863,6 +852,7 @@ private:
     bool storeVNew_ = false;
     bool storeH_ = false;
     bool fusePostWuIntoFwdH_ = false;
+    float scale_ = 1.0f;
 };
 
 } // namespace KdaForward::arch35

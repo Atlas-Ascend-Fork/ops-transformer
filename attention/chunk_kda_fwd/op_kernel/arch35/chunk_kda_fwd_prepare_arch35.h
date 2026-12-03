@@ -11,7 +11,7 @@
 #pragma once
 
 #ifndef CATLASS_ARCH
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
 #define CATLASS_ARCH 3510
 #else
 #define CATLASS_ARCH 2201
@@ -27,20 +27,19 @@
 #include "catlass/gemm/tile/tile_copy.hpp"
 #include "catlass/gemm_coord.hpp"
 #include "../kernel_utils/block/block_mmad_pingpong_tla_multi.hpp"
-#include "../kernel_utils/tile/copy_l0c_to_ub.hpp"
+#include "../kernel_utils/tile/ckda_copy_l0c_to_ub.hpp"
 #include "catlass/layout/layout.hpp"
 #include "kernel_operator.h"
 #include "../chunk_kda_fwd_varlen.h"
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
 #ifndef FLA_NPU_REGBASE_HPP_INCLUDED
 #define FLA_NPU_REGBASE_HPP_INCLUDED
 #include "../kernel_utils/vector/regbase.hpp"
 #endif
-#include "chunk_kda_fwd_regbase_kg.h"
 #endif
 #include "tla/layout.hpp"
 #include "tla/tensor.hpp"
-#include "chunk_kda_fwd_post_wu.h"
+#include "chunk_kda_fwd_post_wu_arch35.h"
 
 using namespace AscendC;
 
@@ -77,8 +76,6 @@ constexpr uint32_t KDA_SOLVE_DIAG_BLOCKS = KDA_SOLVE_BT / KDA_SOLVE_DIAG_BT;
 constexpr uint32_t KDA_SOLVE_DIAG_MCH_ITERS = 3;
 // Keep the local safe-gate exponent span within the BF16 score range while
 // reducing repeated gate-factor work and AIV/AIC handshakes.
-// arch35 的 cube 分形专门按 32 行 score 块特化（见下方 static_assert），
-// 这里保持 32；计分因子的量程问题由 SCORE_T 统一为 bf16 解决。
 constexpr uint32_t KDA_SCORE_REF_BC = 32;
 constexpr uint32_t KDA_SAFE_SCORE_REF_BC = 32;
 constexpr uint32_t KDA_VEC_ARENA_ELEMENTS = 32768;
@@ -135,13 +132,13 @@ constexpr uint16_t KDA_ARCH35_SCORE_EVENT = 3;
 constexpr uint16_t KDA_ARCH35_SCORE_W_EVENT = 4;
 constexpr uint16_t KDA_ARCH35_SOLVE_FIX_EVENT = 7;
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
 template <bool HAS_BIAS>
 static __simd_vf__ inline void AccumulateRawSafeGateChunk128Regbase(__ubuf__ float* input, __ubuf__ float* bias,
                                                                     __ubuf__ float* acc, uint16_t rows, float expA,
                                                                     float lowerBound)
 {
-    using namespace AscendC::MicroAPI;
+    using namespace AscendC::Reg;
     constexpr uint16_t FLOAT_ELEMENTS_PER_REG = AscendC::VECTOR_REG_WIDTH / sizeof(float);
     constexpr uint16_t ROW_ELEMENTS = 2 * FLOAT_ELEMENTS_PER_REG;
 
@@ -194,11 +191,11 @@ static __simd_vf__ inline void AccumulateRawSafeGateChunk128Regbase(__ubuf__ flo
 }
 
 template <typename InputT>
-__simd_callee__ inline void LoadKdaGateRegbasePair(AscendC::MicroAPI::RegTensor<float>& zeroReg,
-                                                   AscendC::MicroAPI::RegTensor<float>& oneReg, __ubuf__ InputT* src,
-                                                   AscendC::MicroAPI::MaskReg& inputMask)
+__simd_callee__ inline void LoadKdaGateRegbasePair(AscendC::Reg::RegTensor<float>& zeroReg,
+                                                   AscendC::Reg::RegTensor<float>& oneReg, __ubuf__ InputT* src,
+                                                   AscendC::Reg::MaskReg& inputMask)
 {
-    using namespace AscendC::MicroAPI;
+    using namespace AscendC::Reg;
     if constexpr (std::is_same<InputT, float>()) {
         LoadAlign<float, LoadDist::DIST_DINTLV_B32>(zeroReg, oneReg, src);
     } else {
@@ -209,11 +206,11 @@ __simd_callee__ inline void LoadKdaGateRegbasePair(AscendC::MicroAPI::RegTensor<
 }
 
 template <typename OutputT>
-__simd_callee__ inline void ClampKdaGateRegbaseOutput(AscendC::MicroAPI::RegTensor<float>& zeroReg,
-                                                      AscendC::MicroAPI::RegTensor<float>& oneReg,
-                                                      AscendC::MicroAPI::MaskReg& floatMask)
+__simd_callee__ inline void ClampKdaGateRegbaseOutput(AscendC::Reg::RegTensor<float>& zeroReg,
+                                                      AscendC::Reg::RegTensor<float>& oneReg,
+                                                      AscendC::Reg::MaskReg& floatMask)
 {
-    using namespace AscendC::MicroAPI;
+    using namespace AscendC::Reg;
     if constexpr (std::is_same<OutputT, half>()) {
         Mins(zeroReg, zeroReg, KDA_FP16_MAX, floatMask);
         Mins(oneReg, oneReg, KDA_FP16_MAX, floatMask);
@@ -223,13 +220,13 @@ __simd_callee__ inline void ClampKdaGateRegbaseOutput(AscendC::MicroAPI::RegTens
 }
 
 template <typename OutputT, bool USE_REF, bool NEGATIVE>
-__simd_callee__ inline void BuildKdaGateRegbaseExp(AscendC::MicroAPI::RegTensor<float>& expZeroReg,
-                                                   AscendC::MicroAPI::RegTensor<float>& expOneReg,
-                                                   AscendC::MicroAPI::RegTensor<float>& gateZeroReg,
-                                                   AscendC::MicroAPI::RegTensor<float>& gateOneReg, __ubuf__ float* ref,
-                                                   AscendC::MicroAPI::MaskReg& floatMask)
+__simd_callee__ inline void BuildKdaGateRegbaseExp(AscendC::Reg::RegTensor<float>& expZeroReg,
+                                                   AscendC::Reg::RegTensor<float>& expOneReg,
+                                                   AscendC::Reg::RegTensor<float>& gateZeroReg,
+                                                   AscendC::Reg::RegTensor<float>& gateOneReg, __ubuf__ float* ref,
+                                                   AscendC::Reg::MaskReg& floatMask)
 {
-    using namespace AscendC::MicroAPI;
+    using namespace AscendC::Reg;
     constexpr float expInputMax = std::is_same<OutputT, bfloat16_t>() ? KDA_SCORE_EXP_INPUT_MAX : KDA_EXP_INPUT_MAX;
     constexpr float expInputMin = std::is_same<OutputT, bfloat16_t>() ? KDA_SCORE_EXP_INPUT_MIN : KDA_EXP_INPUT_MIN;
     if constexpr (USE_REF) {
@@ -257,12 +254,11 @@ __simd_callee__ inline void BuildKdaGateRegbaseExp(AscendC::MicroAPI::RegTensor<
 }
 
 template <typename OutputT>
-__simd_callee__ inline void StoreKdaGateRegbasePair(__ubuf__ OutputT* dst, AscendC::MicroAPI::RegTensor<float>& zeroReg,
-                                                    AscendC::MicroAPI::RegTensor<float>& oneReg,
-                                                    AscendC::MicroAPI::MaskReg& inputMask,
-                                                    AscendC::MicroAPI::MaskReg& floatMask)
+__simd_callee__ inline void StoreKdaGateRegbasePair(__ubuf__ OutputT* dst, AscendC::Reg::RegTensor<float>& zeroReg,
+                                                    AscendC::Reg::RegTensor<float>& oneReg,
+                                                    AscendC::Reg::MaskReg& inputMask, AscendC::Reg::MaskReg& floatMask)
 {
-    using namespace AscendC::MicroAPI;
+    using namespace AscendC::Reg;
     RegTensor<OutputT> outputReg;
     ClampKdaGateRegbaseOutput<OutputT>(zeroReg, oneReg, floatMask);
     CastFloat2Half<OutputT>(outputReg, zeroReg, oneReg, floatMask);
@@ -275,7 +271,7 @@ static __simd_vf__ inline void PrepareKdaGateQwRegbase(__ubuf__ InputT* q, __ubu
                                                        __ubuf__ InputT* kDirect, __ubuf__ GK_T* gate,
                                                        __ubuf__ float* ref, uint16_t rows, uint16_t cols)
 {
-    using namespace AscendC::MicroAPI;
+    using namespace AscendC::Reg;
     constexpr uint16_t ELEMENTS_PER_REG = AscendC::VECTOR_REG_WIDTH / sizeof(InputT);
 
     MaskReg floatMask = CreateMask<float, MaskPattern::ALL>();
@@ -325,7 +321,7 @@ static __simd_vf__ inline void PrepareKdaGateKgRegbase(__ubuf__ OutputT* kg, __u
                                                        __ubuf__ float* ref, uint16_t rows, uint16_t cols,
                                                        uint16_t validRows)
 {
-    using namespace AscendC::MicroAPI;
+    using namespace AscendC::Reg;
     constexpr uint16_t ELEMENTS_PER_REG = AscendC::VECTOR_REG_WIDTH / sizeof(InputT);
 
     MaskReg floatMask = CreateMask<float, MaskPattern::ALL>();
@@ -369,7 +365,7 @@ static __simd_vf__ inline void PrepareKdaGateQwKgRegbase(
     __ubuf__ InputT* finalKgOut, __ubuf__ float* beta, __ubuf__ GK_T* gate, __ubuf__ float* ref,
     __ubuf__ float* finalRef, uint16_t rows, uint16_t cols, uint16_t validRows)
 {
-    using namespace AscendC::MicroAPI;
+    using namespace AscendC::Reg;
     constexpr uint16_t ELEMENTS_PER_REG = AscendC::VECTOR_REG_WIDTH / sizeof(InputT);
     constexpr float scoreExpInputMax =
         std::is_same<OutputT, bfloat16_t>() ? KDA_SCORE_EXP_INPUT_MAX : KDA_EXP_INPUT_MAX;
@@ -505,7 +501,7 @@ static __simd_vf__ inline void PrepareKdaGateQwKgRegbase(
 
 static __simd_vf__ inline void ForwardSubDiag16Regbase(__ubuf__ float* diag, uint16_t valid)
 {
-    using namespace AscendC::MicroAPI;
+    using namespace AscendC::Reg;
     constexpr uint16_t DIAG_SIZE = KDA_SOLVE_DIAG_BT;
     uint32_t activeCount = DIAG_SIZE;
     MaskReg rowMask = UpdateMask<float>(activeCount);
@@ -535,7 +531,7 @@ static __simd_vf__ inline void ForwardSubDiag16Regbase(__ubuf__ float* diag, uin
 static __simd_vf__ inline void SelectCausalRows64Regbase(__ubuf__ float* aqk, __ubuf__ float* akk, uint16_t rowBegin,
                                                          uint16_t rowCount)
 {
-    using namespace AscendC::MicroAPI;
+    using namespace AscendC::Reg;
     constexpr uint16_t ROW_ELEMENTS = 64;
 
     MaskReg fullMask = CreateMask<float, MaskPattern::ALL>();
@@ -564,7 +560,7 @@ static __simd_vf__ inline void SelectCausalRows64Regbase(__ubuf__ float* aqk, __
 static __simd_vf__ inline void ForwardSubDiag16StridedRegbase(__ubuf__ float* matrix, uint16_t rowStride,
                                                               uint16_t rowBegin, uint16_t colBegin, uint16_t valid)
 {
-    using namespace AscendC::MicroAPI;
+    using namespace AscendC::Reg;
     constexpr uint16_t DIAG_SIZE = KDA_SOLVE_DIAG_BT;
     uint32_t activeCount = DIAG_SIZE;
     MaskReg rowMask = UpdateMask<float>(activeCount);
@@ -596,7 +592,7 @@ static __simd_vf__ inline void ForwardSubDiag16PairStridedRegbase(__ubuf__ float
                                                                   uint16_t colBegin, uint16_t firstValid,
                                                                   uint16_t secondValid)
 {
-    using namespace AscendC::MicroAPI;
+    using namespace AscendC::Reg;
     constexpr uint16_t DIAG_SIZE = KDA_SOLVE_DIAG_BT;
     constexpr uint16_t SECOND_LOCAL_ROW = DIAG_SIZE;
     uint32_t activeCount = DIAG_SIZE;
@@ -667,7 +663,7 @@ static __simd_vf__ inline void ForwardSubDiag16PairStridedRegbase(__ubuf__ float
 static __simd_vf__ inline void ApplyKdaRowScaleRegbase(__ubuf__ float* matrix, __ubuf__ float* rowScale, uint16_t rows,
                                                        uint16_t cols)
 {
-    using namespace AscendC::MicroAPI;
+    using namespace AscendC::Reg;
     constexpr uint16_t FP32_PER_REG = AscendC::VECTOR_REG_WIDTH / sizeof(float);
     RegTensor<float> matrixReg0;
     RegTensor<float> matrixReg1;
@@ -707,7 +703,7 @@ static __simd_vf__ inline void ApplyKdaRowScaleRegbase(__ubuf__ float* matrix, _
 }
 #endif
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
 using KdaArchTag = Catlass::Arch::Ascend950;
 #else
 using KdaArchTag = Catlass::Arch::AtlasA2;
@@ -786,9 +782,7 @@ class ChunkKdaFwdPrepareKernel {
 public:
     using OUT_T = T;
     using AKK_T = float;
-    // 与 arch22 一致：计分因子在 fp16 下的指数跨度裕度不足，raw gate 场景会
-    // 在大跨度时失去 q*2^(g-ref) 与 k*2^(ref-g) 的对消精度，统一改存 bf16。
-    using SCORE_T = std::conditional_t<IsSameType<T, half>::value, bfloat16_t, T>;
+    using SCORE_T = std::conditional_t<SAFE_GATE && IsSameType<T, half>::value, bfloat16_t, T>;
     template <typename TilingData>
     __aicore__ inline void Init(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR gk, GM_ADDR rawG, GM_ADDR aLog, GM_ADDR dtBias,
                                 GM_ADDR beta, GM_ADDR initialState, GM_ADDR cuSeqlens, GM_ADDR chunkIndices,
@@ -856,7 +850,7 @@ public:
         lowerBound_ = tiling.lowerBound;
         storeQG_ = storeQG;
         usedCoreNum_ = tiling.prepareUsedCoreNum;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (SAFE_GATE && !IsSameType<T, float>::value) {
             headPairMode_ = KDA_ARCH35_ENABLE_HEAD_PAIR && HV_ % KDA_SCORE_LANES == 0;
         }
@@ -980,7 +974,7 @@ private:
 
     __aicore__ inline uint64_t HOffset(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t d, uint64_t r) const
     {
-        return (((b * NT_ + chunkIdx) * HV_ + hv) * K_ + d) * V_ + r;
+        return (((b * HV_ + hv) * NT_ + chunkIdx) * K_ + d) * V_ + r;
     }
 
     __aicore__ inline uint64_t WScratchOffset(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t t, uint64_t d) const
@@ -1155,7 +1149,7 @@ private:
         constexpr uint64_t fixedBytes = static_cast<uint64_t>(KDA_VEC_ARENA_ELEMENTS) * sizeof(float) + EXP2_UB_BYTES;
         constexpr uint64_t availableBytes = KDA_AIV_UB_BUDGET_BYTES - fixedBytes;
         uint64_t bytesPerRow = K_ * KDA_GATE_PIPELINE_DEPTH * (3 * sizeof(T) + sizeof(GK_T));
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
             bytesPerRow = GateBufferDepth() * (K_ * (4 * sizeof(T) + sizeof(GK_T)) + sizeof(BETA_T));
         }
@@ -1166,7 +1160,7 @@ private:
 
     __aicore__ inline constexpr uint64_t GateBufferDepth() const
     {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
             return 2;
         }
@@ -1176,7 +1170,7 @@ private:
 
     __aicore__ inline uint64_t GateInputSlotBytes() const
     {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
             return GateStageElems() * (3 * sizeof(T) + sizeof(GK_T)) + GatePipelineRows() * sizeof(BETA_T);
         }
@@ -1261,7 +1255,7 @@ private:
         if (!computeGateInPrepare_) {
             CopyVectorIn(gateTyped, gk_, KVOffset(b, hv, token, 0, K_), elems);
         }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
             LocalTensor<T> vTyped = GateVTyped(slot);
             LocalTensor<BETA_T> betaTyped = GateBetaTyped(slot);
@@ -1300,7 +1294,7 @@ private:
 
     __aicore__ inline void MaterializeRawGateChunkArch35(uint64_t b, uint64_t hv, uint64_t start, uint64_t rows)
     {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if (!computeGateInPrepare_) {
             return;
         }
@@ -1392,21 +1386,12 @@ private:
     __aicore__ inline void StorePreparedQG(uint64_t b, uint64_t hv, uint64_t token, LocalTensor<T> directQ,
                                            uint64_t elems)
     {
-        static_assert(KDA_SCALED_QG_FLOAT_OFFSET + KDA_GATE_TILE_ROWS * 128 <= KDA_DIRECT_SCORE_FLOAT_OFFSET);
         const uint64_t offset = KVOffset(b, hv, token, 0, K_);
         if (storeQG_) {
             CopyVectorOut(qg_, offset, directQ, elems);
             SetFlag<HardEvent::MTE3_V>(mte3ToVEvent_);
             WaitFlag<HardEvent::MTE3_V>(mte3ToVEvent_);
         }
-        LocalTensor<float> scaledQG = vecBuf_.Get<float>()[KDA_SCALED_QG_FLOAT_OFFSET];
-        Cast(scaledQG, directQ, RoundMode::CAST_NONE, static_cast<uint32_t>(elems));
-        PipeBarrier<PIPE_V>();
-        Muls(scaledQG, scaledQG, scale_, static_cast<uint32_t>(elems));
-        PipeBarrier<PIPE_V>();
-        ClampFp32ToOutputType(scaledQG, static_cast<uint32_t>(elems));
-        Cast(directQ, scaledQG, RoundMode::CAST_RINT, static_cast<uint32_t>(elems));
-        PipeBarrier<PIPE_V>();
         SetFlag<HardEvent::V_MTE3>(vToMte3Event_);
         WaitFlag<HardEvent::V_MTE3>(vToMte3Event_);
         CopyVectorOut(kg_, offset, directQ, elems);
@@ -1533,7 +1518,7 @@ private:
                                                    uint64_t finalRefToken, uint64_t scoreSlot)
     {
         const bool useDirectScoreL1 =
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             KDA_ARCH35_ENABLE_DIRECT_SCORE_L1 && KDA_ARCH35_ENABLE_DIRECT_SCORE_UB && SAFE_GATE && BT_ == 64 &&
             K_ == 128 && V_ == 128 && subBlockNum == 1 && scoreRowCount == KDA_DIRECT_SCORE_ROWS &&
             finalRefToken == start + BT_ - 1;
@@ -1542,7 +1527,7 @@ private:
 #endif
         LocalTensor<float> refFp32 = exp2Buf_.Get<float>();
         LoadGateScoreRef(refFp32, b, hv, refToken);
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         constexpr bool exportFinalKg = SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128;
         LocalTensor<float> finalRefFp32 = exp2Buf_.Get<float>()[K_];
         if constexpr (exportFinalKg) {
@@ -1573,7 +1558,7 @@ private:
             LocalTensor<SCORE_T> qScore = qTyped.template ReinterpretCast<SCORE_T>();
             LocalTensor<SCORE_T> kScore = kTyped.template ReinterpretCast<SCORE_T>();
             LocalTensor<GK_T> gateTyped = GateScoreTyped(qwSlot, tileRow);
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             LocalTensor<SCORE_T> kgScore = GateKgTyped(qwSlot).template ReinterpretCast<SCORE_T>();
             LocalTensor<T> vTyped = GateVTyped(qwSlot);
             LocalTensor<BETA_T> betaTyped = GateBetaTyped(qwSlot);
@@ -1582,7 +1567,7 @@ private:
             LocalTensor<T> directV = GateDirectV(qwSlot);
             LocalTensor<float> betaFp32 = GateBetaFloat(qwSlot);
 #endif
-#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ != 3510)
+#if !defined(__CCE_AICORE__) || __CCE_AICORE__ != 310
             LocalTensor<float> arena = vecBuf_.Get<float>();
             LocalTensor<float> qFp32 = arena;
             LocalTensor<float> kFp32 = arena[elems];
@@ -1592,7 +1577,7 @@ private:
 #endif
 
             WaitGateInputReady();
-#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ != 3510)
+#if !defined(__CCE_AICORE__) || __CCE_AICORE__ != 310
             Cast(qFp32, qTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(elems));
             Cast(kFp32, kTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(elems));
             if constexpr (IsSameType<GK_T, float>::value) {
@@ -1601,7 +1586,7 @@ private:
                 Cast(gFp32, gateTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(elems));
             }
 #endif
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             if constexpr (IsSameType<BETA_T, float>::value) {
                 Adds(betaFp32, betaTyped, 0.0f, static_cast<uint32_t>(tileRows));
             } else {
@@ -1620,10 +1605,10 @@ private:
                 }
                 PrefetchQKGate(qwSlot ^ 1, b, h, hv, start + nextTileRow, nextRows * K_);
             }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             bool fuseQwKg = SAFE_GATE && BT_ == 64 && K_ == 128 && V_ == 128 && subBlockNum == 1;
             if (fuseQwKg) {
-                PrepareKdaGateQwKgRegbase<T, SCORE_T, GK_T, true, true, false, true>(
+                PrepareKdaGateQwKgRegbase<T, SCORE_T, GK_T, true, true, exportFinalKg, true>(
                     (__ubuf__ T*)reinterpret_cast<uint64_t>(qTyped.GetPhyAddr()),
                     (__ubuf__ T*)reinterpret_cast<uint64_t>(kTyped.GetPhyAddr()),
                     (__ubuf__ SCORE_T*)reinterpret_cast<uint64_t>(qScore.GetPhyAddr()),
@@ -1632,23 +1617,13 @@ private:
                     (__ubuf__ T*)reinterpret_cast<uint64_t>(directQ.GetPhyAddr()),
                     (__ubuf__ T*)reinterpret_cast<uint64_t>(directW.GetPhyAddr()),
                     (__ubuf__ T*)reinterpret_cast<uint64_t>(vTyped.GetPhyAddr()),
-                    (__ubuf__ T*)reinterpret_cast<uint64_t>(directV.GetPhyAddr()), nullptr,
+                    (__ubuf__ T*)reinterpret_cast<uint64_t>(directV.GetPhyAddr()),
+                    (__ubuf__ T*)reinterpret_cast<uint64_t>(vTyped.GetPhyAddr()),
                     (__ubuf__ float*)reinterpret_cast<uint64_t>(betaFp32.GetPhyAddr()),
                     (__ubuf__ GK_T*)reinterpret_cast<uint64_t>(gateTyped.GetPhyAddr()),
-                    (__ubuf__ float*)reinterpret_cast<uint64_t>(refFp32.GetPhyAddr()), nullptr,
+                    (__ubuf__ float*)reinterpret_cast<uint64_t>(refFp32.GetPhyAddr()),
+                    (__ubuf__ float*)reinterpret_cast<uint64_t>(finalRefFp32.GetPhyAddr()),
                     static_cast<uint16_t>(tileRows), static_cast<uint16_t>(K_), static_cast<uint16_t>(tileRows));
-                if constexpr (exportFinalKg) {
-                    // vTyped remains an input to the fused direct-V write. Produce finalKg only
-                    // after that call completes so its writeback cannot race the first V load.
-                    // The typed helper also keeps BF16 finalKg within the score-safe exp range.
-                    PipeBarrier<PIPE_V>();
-                    PrepareKdaGateKgRegbase<T, T, GK_T, true>(
-                        (__ubuf__ T*)reinterpret_cast<uint64_t>(vTyped.GetPhyAddr()),
-                        (__ubuf__ T*)reinterpret_cast<uint64_t>(kTyped.GetPhyAddr()),
-                        (__ubuf__ GK_T*)reinterpret_cast<uint64_t>(gateTyped.GetPhyAddr()),
-                        (__ubuf__ float*)reinterpret_cast<uint64_t>(finalRefFp32.GetPhyAddr()),
-                        static_cast<uint16_t>(tileRows), static_cast<uint16_t>(K_), static_cast<uint16_t>(tileRows));
-                }
             } else {
                 PrepareKdaGateQwRegbase<T, SCORE_T, GK_T, true>(
                     (__ubuf__ T*)reinterpret_cast<uint64_t>(qTyped.GetPhyAddr()),
@@ -1728,7 +1703,7 @@ private:
                 CopyVectorOut(scoreWorkspace_, ScoreScratchOffset(scoreSlot, KDA_SCORE_SCRATCH_W, tileRow), kScore,
                               elems);
             }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             if (fuseQwKg) {
                 CopyVectorOut(scoreWorkspace_, ScoreScratchOffset(scoreSlot, KDA_SCORE_SCRATCH_KG, tileRow), kgScore,
                               elems);
@@ -1750,7 +1725,7 @@ private:
         }
 
         bool fuseQwKg = false;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         fuseQwKg = SAFE_GATE && BT_ == 64 && K_ == 128 && V_ == 128 && subBlockNum == 1;
 #endif
         uint64_t kgRows = fuseQwKg ? scoreRowBegin : validColEnd;
@@ -1775,7 +1750,7 @@ private:
             LocalTensor<T> kTyped = GateQTyped(kgSlot);
             LocalTensor<SCORE_T> kgScore = kTyped.template ReinterpretCast<SCORE_T>();
             LocalTensor<GK_T> gateTyped = GateScoreTyped(kgSlot, tileRow);
-#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ != 3510)
+#if !defined(__CCE_AICORE__) || __CCE_AICORE__ != 310
             LocalTensor<float> arena = vecBuf_.Get<float>();
             LocalTensor<float> kFp32 = arena;
             LocalTensor<float> gFp32 = arena[elems];
@@ -1784,7 +1759,7 @@ private:
 #endif
 
             WaitGateInputReady();
-#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ != 3510)
+#if !defined(__CCE_AICORE__) || __CCE_AICORE__ != 310
             Cast(kFp32, kTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(elems));
             if constexpr (IsSameType<GK_T, float>::value) {
                 gFp32 = gateTyped;
@@ -1803,7 +1778,7 @@ private:
                 }
                 PrefetchKGate(kgSlot ^ 1, b, h, hv, start + nextTileRow, nextRows * K_);
             }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             PrepareKdaGateKgRegbase<T, SCORE_T, GK_T, true>(
                 (__ubuf__ SCORE_T*)reinterpret_cast<uint64_t>(kgScore.GetPhyAddr()),
                 (__ubuf__ T*)reinterpret_cast<uint64_t>(kTyped.GetPhyAddr()),
@@ -1870,7 +1845,7 @@ private:
         if (useRef) {
             LoadGateScoreRef(refFp32, b, hv, refToken);
         }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         const bool fuseScoreWriteback = writeScoreScratch && useRef && K_ * 2 <= EXP2_UB_ELEMENTS;
 #endif
 
@@ -1894,7 +1869,7 @@ private:
             LocalTensor<SCORE_T> wScore = kTyped.template ReinterpretCast<SCORE_T>();
             LocalTensor<SCORE_T> kgScore = kgTyped.template ReinterpretCast<SCORE_T>();
             LocalTensor<GK_T> gateTyped = GateScoreTyped(gateSlot, tileRow);
-#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ != 3510)
+#if !defined(__CCE_AICORE__) || __CCE_AICORE__ != 310
             LocalTensor<float> arena = vecBuf_.Get<float>();
             LocalTensor<float> qFp32 = arena;
             LocalTensor<float> kFp32 = arena[elems];
@@ -1912,7 +1887,7 @@ private:
 
             uint64_t token = start + tileRow;
             WaitGateInputReady();
-#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ != 3510)
+#if !defined(__CCE_AICORE__) || __CCE_AICORE__ != 310
             Cast(qFp32, qTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(elems));
             Cast(kFp32, kTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(elems));
             if constexpr (IsSameType<GK_T, float>::value) {
@@ -1921,7 +1896,7 @@ private:
                 Cast(gFp32, gateTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(elems));
             }
 #endif
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             if constexpr (IsSameType<BETA_T, float>::value) {
                 Adds(betaFp32, betaTyped, 0.0f, static_cast<uint32_t>(tileRows));
             } else {
@@ -1930,7 +1905,7 @@ private:
             PipeBarrier<PIPE_V>();
 #endif
             uint64_t nextTileRow = tileRow + maxRows;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             uint64_t nextGateSlot = (gateSlot + 1) % KDA_GATE_PIPELINE_DEPTH;
             if (nextTileRow < rowEnd) {
                 uint64_t tileIndex = (tileRow - rowBegin) / maxRows;
@@ -1955,7 +1930,7 @@ private:
                 PrefetchQKGate(gateSlot ^ 1, b, h, hv, start + nextTileRow, nextRows * K_);
             }
 #endif
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             uint16_t validRows = static_cast<uint16_t>(tileRows);
             if (useRef && tileRow >= validColEnd) {
                 validRows = 0;
@@ -2105,7 +2080,7 @@ private:
                               elems);
                 CopyVectorOut(scoreWorkspace_, ScoreScratchOffset(scoreSlot, KDA_SCORE_SCRATCH_KG, tileRow), kgScore,
                               elems);
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
                 if (fuseScoreWriteback) {
                     StorePreparedQG(b, hv, token, directQ, elems);
                     CopyVectorOut(w_, KVOffset(b, hv, token, 0, K_), directW, elems);
@@ -2117,19 +2092,19 @@ private:
                 CopyVectorOut(w_, KVOffset(b, hv, token, 0, K_), kTyped, elems);
                 CopyVectorOut(kg_, KVOffset(b, hv, token, 0, K_), kgTyped, elems);
             }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             SignalGateOutputDoneForMte2(gateSlot);
 #else
             SignalGateOutputDone();
 #endif
             outputPending = true;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             gateSlot = (gateSlot + 1) % KDA_GATE_PIPELINE_DEPTH;
 #else
             gateSlot ^= 1;
 #endif
         }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         uint64_t tileCount = (rowEnd - rowBegin + maxRows - 1) / maxRows;
         uint64_t firstPending = tileCount > KDA_GATE_PIPELINE_DEPTH ? tileCount - KDA_GATE_PIPELINE_DEPTH : 0;
         for (uint64_t tile = firstPending; tile < tileCount; ++tile) {
@@ -2196,7 +2171,7 @@ private:
         if (validColEnd == 0 || validColEnd > curT) {
             validColEnd = curT;
         }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if (writeScoreScratch && curT == BT_ && scoreRowBegin == 0 && scoreRowCount == curT && validColEnd == curT) {
             PrepareGateProductsBulk(b, h, hv, start, curT, subBlockIdx, subBlockNum, useRef, refToken, validColEnd,
                                     writeScoreScratch, scoreSlot);
@@ -2220,7 +2195,7 @@ private:
         ComputeRawAqkAkkCubeBlock(b, hv, chunkIdx, start, curT, 0, curT);
     }
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
     template <uint32_t N>
     __aicore__ inline void ComputeRawAqkAkkCubeStableBlockDirectUbArch35(uint64_t b, uint64_t hv, uint64_t start,
                                                                          uint64_t rowBegin, uint64_t scoreSlot,
@@ -2638,7 +2613,7 @@ private:
         if (colCount == 0 || colCount > curT) {
             colCount = curT;
         }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
             if (KDA_ARCH35_ENABLE_MANUAL_SCORE_PIPELINE && fusePostWu_ && rowBegin == 0 && rowCount == 64 &&
                 colCount == 64) {
@@ -2732,25 +2707,10 @@ private:
         constexpr uint32_t diagSize = KDA_SOLVE_DIAG_BT;
         constexpr uint8_t rowBlk = diagSize * sizeof(float) / 32;
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-        if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
-            ForwardSubDiag16Regbase((__ubuf__ float*)reinterpret_cast<uint64_t>(diag.GetPhyAddr()),
-                                    static_cast<uint16_t>(valid));
-            SetFlag<HardEvent::V_S>(EXP2_EVENT_ID);
-            WaitFlag<HardEvent::V_S>(EXP2_EVENT_ID);
-            for (uint32_t i = 0; i < diagSize; ++i) {
-                uint32_t diagOffset = i * diagSize + i;
-                if (i < valid) {
-                    diag.SetValue(diagOffset, diag.GetValue(diagOffset) + 1.0f);
-                } else {
-                    diag.SetValue(diagOffset, 1.0f);
-                }
-            }
-            SetFlag<HardEvent::S_V>(EXP2_EVENT_ID);
-            WaitFlag<HardEvent::S_V>(EXP2_EVENT_ID);
-            return;
-        }
-#endif
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+        ForwardSubDiag16Regbase((__ubuf__ float*)reinterpret_cast<uint64_t>(diag.GetPhyAddr()),
+                                static_cast<uint16_t>(valid));
+#else
         for (uint64_t i = 2; i < valid; ++i) {
             uint32_t rowOffset = static_cast<uint32_t>(i * diagSize);
             DataCopy(row, diag[rowOffset], diagSize);
@@ -2778,6 +2738,7 @@ private:
             DataCopy(diag[rowOffset], row, diagSize);
             PipeBarrier<PIPE_V>();
         }
+#endif
 
         SetFlag<HardEvent::V_S>(EXP2_EVENT_ID);
         WaitFlag<HardEvent::V_S>(EXP2_EVENT_ID);
@@ -2801,40 +2762,37 @@ private:
         constexpr uint32_t diagElements = diagSize * diagSize;
         constexpr uint32_t brcbElements = diagSize * 8;
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-        if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
-            (void)akkMat;
-            (void)arena;
-            (void)scratchBase;
-            uint64_t rowEnd = rowBegin + rowCount;
-            for (uint64_t blockBegin = 0; blockBegin < BT_; blockBegin += diagSize) {
-                if (blockBegin < rowBegin || blockBegin + diagSize > rowEnd) {
-                    continue;
-                }
-                uint64_t localBlockRow = blockBegin - rowBegin;
-                uint64_t valid = blockBegin < curT ? curT - blockBegin : 0;
-                if (valid > diagSize) {
-                    valid = diagSize;
-                }
-                ForwardSubDiag16StridedRegbase((__ubuf__ float*)reinterpret_cast<uint64_t>(xMat.GetPhyAddr()),
-                                               static_cast<uint16_t>(BT_), static_cast<uint16_t>(localBlockRow),
-                                               static_cast<uint16_t>(blockBegin), static_cast<uint16_t>(valid));
-                SetFlag<HardEvent::V_S>(EXP2_EVENT_ID);
-                WaitFlag<HardEvent::V_S>(EXP2_EVENT_ID);
-                for (uint32_t rowIdx = 0; rowIdx < diagSize; ++rowIdx) {
-                    uint32_t diagOffset = static_cast<uint32_t>((localBlockRow + rowIdx) * BT_ + blockBegin + rowIdx);
-                    if (rowIdx < valid) {
-                        xMat.SetValue(diagOffset, xMat.GetValue(diagOffset) + 1.0f);
-                    } else {
-                        xMat.SetValue(diagOffset, 1.0f);
-                    }
-                }
-                SetFlag<HardEvent::S_V>(EXP2_EVENT_ID);
-                WaitFlag<HardEvent::S_V>(EXP2_EVENT_ID);
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+        (void)akkMat;
+        (void)arena;
+        (void)scratchBase;
+        uint64_t rowEnd = rowBegin + rowCount;
+        for (uint64_t blockBegin = 0; blockBegin < BT_; blockBegin += diagSize) {
+            if (blockBegin < rowBegin || blockBegin + diagSize > rowEnd) {
+                continue;
             }
-            return;
+            uint64_t localBlockRow = blockBegin - rowBegin;
+            uint64_t valid = blockBegin < curT ? curT - blockBegin : 0;
+            if (valid > diagSize) {
+                valid = diagSize;
+            }
+            ForwardSubDiag16StridedRegbase((__ubuf__ float*)reinterpret_cast<uint64_t>(xMat.GetPhyAddr()),
+                                           static_cast<uint16_t>(BT_), static_cast<uint16_t>(localBlockRow),
+                                           static_cast<uint16_t>(blockBegin), static_cast<uint16_t>(valid));
+            SetFlag<HardEvent::V_S>(EXP2_EVENT_ID);
+            WaitFlag<HardEvent::V_S>(EXP2_EVENT_ID);
+            for (uint32_t rowIdx = 0; rowIdx < diagSize; ++rowIdx) {
+                uint32_t diagOffset = static_cast<uint32_t>((localBlockRow + rowIdx) * BT_ + blockBegin + rowIdx);
+                if (rowIdx < valid) {
+                    xMat.SetValue(diagOffset, xMat.GetValue(diagOffset) + 1.0f);
+                } else {
+                    xMat.SetValue(diagOffset, 1.0f);
+                }
+            }
+            SetFlag<HardEvent::S_V>(EXP2_EVENT_ID);
+            WaitFlag<HardEvent::S_V>(EXP2_EVENT_ID);
         }
-#endif
+#else
         LocalTensor<float> diag = arena[scratchBase];
         LocalTensor<float> row = diag[diagElements];
         LocalTensor<float> prod = row[diagSize];
@@ -2867,6 +2825,7 @@ private:
             }
             PipeBarrier<PIPE_V>();
         }
+#endif
     }
 
     __aicore__ inline void BuildPrefixMask(LocalTensor<float> dst, uint64_t prefix, uint64_t count)
@@ -2907,7 +2866,7 @@ private:
     __aicore__ inline void SelectCausalRows(LocalTensor<float> aqkMat, LocalTensor<float> akkMat, uint64_t rowBegin,
                                             uint64_t rowCount)
     {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
             SelectCausalRows64Regbase((__ubuf__ float*)reinterpret_cast<uint64_t>(aqkMat.GetPhyAddr()),
                                       (__ubuf__ float*)reinterpret_cast<uint64_t>(akkMat.GetPhyAddr()),
@@ -3067,7 +3026,7 @@ private:
         rowEnd = (curT * (subBlockIdx + 1)) / subBlockNum;
     }
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
     __aicore__ inline void InitializeDirectScoreUbArch35()
     {
         for (uint32_t slot = 0; slot < KDA_DIRECT_SCORE_QUEUE_DEPTH; ++slot) {
@@ -3143,7 +3102,7 @@ private:
         uint64_t token = start + rowBegin;
 
         constexpr bool scoreCanIncludeBeta =
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128;
 #else
             false;
@@ -3178,26 +3137,23 @@ private:
             SetFlag<HardEvent::MTE2_V>(mte2ToVEvent_);
             WaitFlag<HardEvent::MTE2_V>(mte2ToVEvent_);
         }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-        if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
-            if (!scoreIncludesBeta) {
-                ApplyKdaRowScaleRegbase((__ubuf__ float*)reinterpret_cast<uint64_t>(akkMat.GetPhyAddr()),
-                                        (__ubuf__ float*)reinterpret_cast<uint64_t>(betaLocal.GetPhyAddr()),
-                                        static_cast<uint16_t>(rowCount), static_cast<uint16_t>(BT_));
-                PipeBarrier<PIPE_V>();
-            }
-        } else
-#endif
-        {
-            Brcb(betaBrcb, betaLocal, static_cast<uint8_t>((rowCount + 7) / 8), {1, 8});
-            PipeBarrier<PIPE_V>();
-            uint8_t rowStride = static_cast<uint8_t>(BT_ * sizeof(float) / 32);
-            for (uint64_t col = 0; col < BT_; col += 8) {
-                Mul(akkMat[col], akkMat[col], betaBrcb, 8, static_cast<uint8_t>(rowCount),
-                    {1, 1, 0, rowStride, rowStride, 1});
-            }
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+        if (!scoreIncludesBeta) {
+            ApplyKdaRowScaleRegbase((__ubuf__ float*)reinterpret_cast<uint64_t>(akkMat.GetPhyAddr()),
+                                    (__ubuf__ float*)reinterpret_cast<uint64_t>(betaLocal.GetPhyAddr()),
+                                    static_cast<uint16_t>(rowCount), static_cast<uint16_t>(BT_));
             PipeBarrier<PIPE_V>();
         }
+#else
+        Brcb(betaBrcb, betaLocal, static_cast<uint8_t>((rowCount + 7) / 8), {1, 8});
+        PipeBarrier<PIPE_V>();
+        uint8_t rowStride = static_cast<uint8_t>(BT_ * sizeof(float) / 32);
+        for (uint64_t col = 0; col < BT_; col += 8) {
+            Mul(akkMat[col], akkMat[col], betaBrcb, 8, static_cast<uint8_t>(rowCount),
+                {1, 1, 0, rowStride, rowStride, 1});
+        }
+        PipeBarrier<PIPE_V>();
+#endif
         if (validRowCount > 0) {
             SelectCausalRows(aqkMat, akkMat, rowBegin, validRowCount);
         }
@@ -3224,7 +3180,7 @@ private:
 
         uint64_t xBase = SolveScratchOffset(b, hv, chunkIdx, KDA_SOLVE_SCRATCH_X) + rowBegin * BT_;
         uint64_t lBase = SolveScratchOffset(b, hv, chunkIdx, KDA_SOLVE_SCRATCH_Y0) + rowBegin * BT_;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
             LocalTensor<T> aqkTyped = GateQTyped(0);
             if (validElemCount > 0) {
@@ -3297,7 +3253,7 @@ private:
         auto blockC = GetTile(tensorLayoutC, tla::MakeCoord(rowC, colC), tla::MakeShape(shape.m(), shape.n()));
         BlockMmad blockMmad(resource);
         blockMmad(blockA, blockB, blockC, shape);
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         SetFlag<HardEvent::FIX_MTE2>(KDA_ARCH35_SOLVE_FIX_EVENT);
         WaitFlag<HardEvent::FIX_MTE2>(KDA_ARCH35_SOLVE_FIX_EVENT);
 #else
@@ -3501,7 +3457,7 @@ private:
         }
     }
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
     template <uint32_t TILE_SIZE, bool TRANSPOSE>
     __aicore__ inline void LoadSolveTile(LocalTensor<float> dst, LocalTensor<float> src)
     {
@@ -3766,7 +3722,7 @@ private:
 
     __aicore__ inline void ComputeAkkMergeCubeWorkspaceDispatch(uint64_t b, uint64_t hv, uint64_t chunkIdx)
     {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
             ComputeAkkMergeCubeWorkspace(b, hv, chunkIdx);
             return;
@@ -3841,27 +3797,22 @@ private:
             PipeBarrier<PIPE_V>();
         }
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-        if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
-            ApplyKdaRowScaleRegbase((__ubuf__ float*)reinterpret_cast<uint64_t>(matrixLocal.GetPhyAddr()),
-                                    (__ubuf__ float*)reinterpret_cast<uint64_t>(betaLocal.GetPhyAddr()),
-                                    static_cast<uint16_t>(rowCount), static_cast<uint16_t>(dim));
-        } else
-#endif
-        {
-            Brcb(betaBrcb, betaLocal, static_cast<uint8_t>((rowCount + 7) / 8), {1, 8});
-            PipeBarrier<PIPE_V>();
-            uint8_t repeatStride = static_cast<uint8_t>(dim * sizeof(float) / 32);
-            for (uint64_t col = 0; col < dim; col += vecElemsPerRepeat) {
-                uint64_t mask = dim - col;
-                if (mask > vecElemsPerRepeat) {
-                    mask = vecElemsPerRepeat;
-                }
-                Mul(matrixLocal[col], matrixLocal[col], betaBrcb, mask, static_cast<uint8_t>(rowCount),
-                    {1, 1, 0, repeatStride, repeatStride, 1});
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+        ApplyKdaRowScaleRegbase((__ubuf__ float*)reinterpret_cast<uint64_t>(matrixLocal.GetPhyAddr()),
+                                (__ubuf__ float*)reinterpret_cast<uint64_t>(betaLocal.GetPhyAddr()),
+                                static_cast<uint16_t>(rowCount), static_cast<uint16_t>(dim));
+#else
+        uint8_t repeatStride = static_cast<uint8_t>(dim * sizeof(float) / 32);
+        for (uint64_t col = 0; col < dim; col += vecElemsPerRepeat) {
+            uint64_t mask = dim - col;
+            if (mask > vecElemsPerRepeat) {
+                mask = vecElemsPerRepeat;
             }
-            PipeBarrier<PIPE_V>();
+            Mul(matrixLocal[col], matrixLocal[col], betaBrcb, mask, static_cast<uint8_t>(rowCount),
+                {1, 1, 0, repeatStride, repeatStride, 1});
         }
+        PipeBarrier<PIPE_V>();
+#endif
 
         if constexpr (IsSameType<T, float>::value) {
             SetFlag<HardEvent::V_MTE3>(vToMte3Event_);
@@ -3897,7 +3848,7 @@ private:
         LocalTensor<float> betaLocal = arena;
         LocalTensor<float> betaBrcb = arena[KDA_SOLVE_BT];
         LocalTensor<float> matrixLocal = arena[KDA_SOLVE_BT + 512];
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         // Keep each arch35 Cast/regbase panel within an 8K-element UB instruction span.
         constexpr uint64_t maxScaleElements = 8192;
         if (rowCount * K_ > maxScaleElements || rowCount * V_ > maxScaleElements) {
@@ -3917,7 +3868,7 @@ private:
         }
 #endif
         LoadAsFloatRow(beta_, BetaOffset(b, hv, start + rowBegin), betaLocal, rowCount);
-#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ != 3510)
+#if !defined(__CCE_AICORE__) || __CCE_AICORE__ != 310
         Brcb(betaBrcb, betaLocal, static_cast<uint8_t>((rowCount + 7) / 8), {1, 8});
         PipeBarrier<PIPE_V>();
 #endif
@@ -3929,10 +3880,10 @@ private:
     __aicore__ inline void FinalizePrepareIntermediates(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start,
                                                         uint64_t curT, uint64_t subBlockIdx, uint64_t subBlockNum)
     {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-        constexpr bool qgScaledAlreadyStored = SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128;
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+        constexpr bool qgAlreadyStored = SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128;
 #else
-        constexpr bool qgScaledAlreadyStored = false;
+        constexpr bool qgAlreadyStored = false;
 #endif
         constexpr uint64_t tileRows = 32;
         // Keep tail rows on the same AIV that owns their padded solve rows. Splitting by curT would
@@ -3952,14 +3903,13 @@ private:
             LocalTensor<float> arena = vecBuf_.Get<float>();
             LocalTensor<float> aqkLocal = arena;
             LocalTensor<float> akkLocal = arena[matrixElems];
-            LocalTensor<float> qgLocal = arena[2 * matrixElems];
             const uint64_t typedOffset = (2 * matrixElems + qgElems) * sizeof(float) / sizeof(T);
             LocalTensor<T> typedBase = vecBuf_.Get<T>()[typedOffset];
             LocalTensor<T> aqkTyped = typedBase;
             LocalTensor<T> akkTyped = typedBase[matrixElems];
             LocalTensor<T> qgTyped = typedBase[2 * matrixElems];
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
                 const uint64_t xBase = SolveScratchOffset(b, hv, chunkIdx, KDA_SOLVE_SCRATCH_X) + tileRow * BT_;
                 CopyVectorIn(akkLocal, solveWorkspace_, xBase, matrixElems);
@@ -3971,62 +3921,20 @@ private:
             CopyVectorIn(aqkLocal, aqk_, AOffset(b, hv, start + tileRow, 0), matrixElems);
             CopyVectorIn(akkLocal, akk_, AOffset(b, hv, start + tileRow, 0), matrixElems);
 #endif
-            if constexpr (!qgScaledAlreadyStored) {
+            if constexpr (!qgAlreadyStored) {
                 CopyVectorIn(qgTyped, qg_, KVOffset(b, hv, start + tileRow, 0, K_), qgElems);
             }
             SetFlag<HardEvent::MTE2_V>(mte2ToVEvent_);
             WaitFlag<HardEvent::MTE2_V>(mte2ToVEvent_);
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-            if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
-                // 该形态由 prepare 承担 post-Wu 的产出（融合路径），但状态更新消费的
-                // gated K 必须相对 chunk 末行：kg[row] = k[row] * 2^(gk_last - gk[row])。
-                // 计分流水的暂存按计分块参考行组织不能直接复用，这里在收尾阶段按同一
-                // 行覆盖（与本函数已校验的 aqk/akk 导出一致）从 GM 重算后写回。
-                const uint64_t kgHead = hv / (HV_ / H_);
-                LocalTensor<float> kgArena = arena[2 * matrixElems + qgElems];
-                LocalTensor<float> kgGateRows = kgArena;
-                LocalTensor<float> kgRefRow = kgGateRows[qgElems];
-                // typedBase 已按 float 视图偏移，T 与 float 的别名区不能重叠。
-                const uint64_t kgTypedOffset = (3 * qgElems + K_) * (sizeof(float) / sizeof(T));
-                LocalTensor<T> kgTyped = typedBase[kgTypedOffset];
-                CopyVectorIn(kgGateRows, gk_, KVOffset(b, hv, start + tileRow, 0, K_), qgElems);
-                CopyVectorIn(kgRefRow, gk_, KVOffset(b, hv, start + curT - 1, 0, K_), static_cast<uint64_t>(K_));
-                CopyRowsIn(kgTyped, k_, QOffset(b, kgHead, start + tileRow, 0), rows, K_,
-                           inputSequenceMajor_ ? H_ * K_ : K_);
-                SetFlag<HardEvent::MTE2_V>(mte2ToVEvent_);
-                WaitFlag<HardEvent::MTE2_V>(mte2ToVEvent_);
-                // 复用 post-wu 已调优的 regbase 实现（单循环内 load/compute/store），
-                // 取代逐行 Sub + 全局 Exp 链；数值语义（2^(ref-gate)、LN2 缩放、指数夹取、
-                // 输出类型夹取与舍入）与向量展开一致。
-                KdaRegbaseKg::ComputePostKdaKgRegbase<T, float>(
-                    (__ubuf__ T*)reinterpret_cast<uint64_t>(kgTyped.GetPhyAddr()),
-                    (__ubuf__ float*)reinterpret_cast<uint64_t>(kgGateRows.GetPhyAddr()),
-                    (__ubuf__ float*)reinterpret_cast<uint64_t>(kgRefRow.GetPhyAddr()), static_cast<uint16_t>(rows),
-                    static_cast<uint16_t>(K_));
-                PipeBarrier<PIPE_V>();
-                SetFlag<HardEvent::V_MTE3>(vToMte3Event_);
-                WaitFlag<HardEvent::V_MTE3>(vToMte3Event_);
-                CopyVectorOut(finalKg_, KVOffset(b, hv, start + tileRow, 0, K_), kgTyped, qgElems);
-                SetFlag<HardEvent::MTE3_MTE2>(mte3ToMte2Events_[0]);
-                WaitFlag<HardEvent::MTE3_MTE2>(mte3ToMte2Events_[0]);
-            }
-#endif
-
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             if constexpr (!(SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128)) {
                 Muls(aqkLocal, aqkLocal, scale_, static_cast<uint32_t>(matrixElems));
             }
 #else
             Muls(aqkLocal, aqkLocal, scale_, static_cast<uint32_t>(matrixElems));
 #endif
-            if constexpr (!qgScaledAlreadyStored) {
-                Cast(qgLocal, qgTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(qgElems));
-                PipeBarrier<PIPE_V>();
-                Muls(qgLocal, qgLocal, scale_, static_cast<uint32_t>(qgElems));
-                PipeBarrier<PIPE_V>();
-            }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             if constexpr (!(SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128)) {
                 ClampFp32ToOutputType(aqkLocal, static_cast<uint32_t>(matrixElems));
             }
@@ -4034,10 +3942,7 @@ private:
             ClampFp32ToOutputType(aqkLocal, static_cast<uint32_t>(matrixElems));
 #endif
             ClampFp32ToOutputType(akkLocal, static_cast<uint32_t>(matrixElems));
-            if constexpr (!qgScaledAlreadyStored) {
-                ClampFp32ToOutputType(qgLocal, static_cast<uint32_t>(qgElems));
-            }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             if constexpr (!(SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128)) {
                 Cast(aqkTyped, aqkLocal, RoundMode::CAST_RINT, static_cast<uint32_t>(matrixElems));
             }
@@ -4045,14 +3950,11 @@ private:
             Cast(aqkTyped, aqkLocal, RoundMode::CAST_RINT, static_cast<uint32_t>(matrixElems));
 #endif
             Cast(akkTyped, akkLocal, RoundMode::CAST_RINT, static_cast<uint32_t>(matrixElems));
-            if constexpr (!qgScaledAlreadyStored) {
-                Cast(qgTyped, qgLocal, RoundMode::CAST_RINT, static_cast<uint32_t>(qgElems));
-            }
             PipeBarrier<PIPE_V>();
 
             SetFlag<HardEvent::V_MTE3>(vToMte3Event_);
             WaitFlag<HardEvent::V_MTE3>(vToMte3Event_);
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             if constexpr (!(SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128)) {
                 CopyVectorOut(o_, AOffset(b, hv, start + tileRow, 0), aqkTyped, matrixElems);
             }
@@ -4060,7 +3962,7 @@ private:
             CopyVectorOut(o_, AOffset(b, hv, start + tileRow, 0), aqkTyped, matrixElems);
 #endif
             CopyVectorOut(u_, AOffset(b, hv, start + tileRow, 0), akkTyped, matrixElems);
-            if constexpr (!qgScaledAlreadyStored) {
+            if constexpr (!qgAlreadyStored) {
                 CopyVectorOut(kg_, KVOffset(b, hv, start + tileRow, 0, K_), qgTyped, qgElems);
             }
             SetFlag<HardEvent::MTE3_MTE2>(mte3ToMte2Events_[0]);
@@ -4108,7 +4010,7 @@ private:
     __aicore__ inline void JoinAivMte3()
     {
         if constexpr (CORE_TYPE == AscendC::AIV) {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             if (!isAivOnly_) {
                 if (!headPairMode_) {
                     Catlass::Arch::CrossCoreBarrier<0x1, PIPE_MTE3>();
@@ -4192,13 +4094,8 @@ private:
         uint64_t pipelineBlockCount = useFullChunkScore ? scoreBlockCount :
                                                           (scoreBlockCount + KDA_SCORE_QUEUE_DEPTH - 1) /
                                                               KDA_SCORE_QUEUE_DEPTH * KDA_SCORE_QUEUE_DEPTH;
-        // direct-score UB 路径的 UB/L1 槽位和 32/64 行模板都按 K=V=128 固定，
-        // 只有 chunk=64 且 K=V=128 的专用模板真正支持它：该模板才会发布
-        // direct-score 的初始 free flag。通用模板必须回落到逐 lane 的 cube
-        // 计分路径，否则 AIC 会等待 AIV 从未发布过的 direct-score flag 而死锁。
         const bool useDirectScoreUb =
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-            SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128 &&
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             KDA_ARCH35_ENABLE_DIRECT_SCORE_UB && pairHeads && curT == 64 && scoreBlockCount == 2;
 #else
             false;
@@ -4225,7 +4122,7 @@ private:
                     }
                 }
                 Catlass::Arch::CrossCoreWaitFlagWithReverse<0x2, PIPE_MTE2>(scoreDoneFlag_);
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
                 if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
                     if (useDirectScoreUb && useAkkCubeSolve && block == 1) {
                         ProcessDirectScoreSolveRowsArch35(b, hv, chunkIdx, start, 0, 0);
@@ -4243,7 +4140,7 @@ private:
             }
         }
         bool fusedScoreWriteback = false;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         fusedScoreWriteback = SAFE_GATE && BT_ == 64 && K_ == 128 && V_ == 128;
 #endif
         if (!fusedScoreWriteback) {
@@ -4254,7 +4151,7 @@ private:
         if (pipelineBlockCount > 0) {
             Catlass::Arch::CrossCoreWaitFlagWithReverse<0x2, PIPE_MTE2>(scoreDoneFlag_);
         }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if (useDirectScoreUb && useAkkCubeSolve) {
             ProcessDirectScoreSolveRowsArch35(b, hv, chunkIdx, start, KDA_DIRECT_SCORE_ROWS, 1);
         }
@@ -4287,7 +4184,7 @@ private:
                     return;
                 }
                 RunAicAfterBothAivReady(subBlockIdx, subBlockNum);
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
                 if constexpr (!(SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128)) {
                     StoreSolveXRowsToAkk(b, hv, chunkIdx, start, curT, solveRowBegin, solveRowEnd);
                 }
@@ -4311,7 +4208,7 @@ private:
             }
         }
         // Host validation guarantees every accepted shape has enough workspace for this cube path.
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
             if (HV_ % KDA_SCORE_LANES != 0) {
                 PrepareWuCubeInputs(b, hv, start, curT, subBlockIdx, subBlockNum);
@@ -4332,14 +4229,14 @@ private:
         uint64_t solveRowBegin = 0;
         uint64_t solveRowEnd = 0;
         GetSolveRowRange(BT_, subBlockIdx, subBlockNum, solveRowBegin, solveRowEnd);
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (!(SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128)) {
             StoreSolveXRowsToAkk(b, hv, chunkIdx, start, curT, solveRowBegin, solveRowEnd);
         }
 #else
         StoreSolveXRowsToAkk(b, hv, chunkIdx, start, curT, solveRowBegin, solveRowEnd);
 #endif
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
             if (HV_ % KDA_SCORE_LANES != 0) {
                 PrepareWuCubeInputs(b, hv, start, curT, subBlockIdx, subBlockNum);
@@ -4428,9 +4325,9 @@ private:
                 uint64_t rowCount = useFullChunkScore ? curT - rowBegin : ScoreRowBlockCount(curT, rowBegin);
                 uint64_t queueSlot =
                     useFullChunkScore ? localTaskIdx % KDA_SCORE_QUEUE_DEPTH : block % KDA_SCORE_QUEUE_DEPTH;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
                 bool directScoreDispatched = false;
-                if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
+                if constexpr (SAFE_GATE) {
                     if (KDA_ARCH35_ENABLE_DIRECT_SCORE_UB && curT == 64 && rowCount == 32) {
                         uint64_t scoreSlotBase = ScoreScratchSlot(queueSlot, 0, true);
                         if (rowBegin == 0) {
@@ -4512,7 +4409,7 @@ private:
         uint64_t pendingSlot = 0;
         uint64_t localTaskIdx = 0;
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (SAFE_GATE && COMPILE_BT == 64 && COMPILE_K == 128 && COMPILE_V == 128) {
             if (KDA_ARCH35_ENABLE_DIRECT_SCORE_UB) {
                 InitializeDirectScoreUbArch35();
@@ -4651,7 +4548,7 @@ private:
         if constexpr (IsSameType<T, float>::value) {
             isAivOnly_ = true;
         }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (SAFE_GATE && !IsSameType<T, float>::value) {
             if (headPairMode_ && !isAivOnly_) {
                 ProcessPreAivHeadPair();
@@ -4745,7 +4642,7 @@ private:
         if constexpr (IsSameType<T, float>::value) {
             return;
         }
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
         if constexpr (SAFE_GATE) {
             if (headPairMode_) {
                 ProcessPreAicHeadPair();
@@ -4876,7 +4773,7 @@ __aicore__ inline void RunChunkKdaPrepare(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_AD
                 nullptr, aqk, userWorkspace, aqkFp32, akkFp32, wSeed, akk, qg, qgScaled, uSeed, userWorkspace, finalKg,
                 prepareScratch, tiling, &pipe, false, storeQG);
         if (tiling.fusePostWu) {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
             KdaPostWu::ChunkKdaFwdPostWuKernel<T, GK_T, BETA_T> postWu;
             postWu.Init(nullptr, k, nullptr, gk, beta, initialState, cuSeqlens, chunkIndices, wSeed, akk, uSeed,
                         nullptr, userWorkspace, userWorkspace, userWorkspace, akk, wSeed, uSeed, userWorkspace, finalKg,

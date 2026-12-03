@@ -9,10 +9,11 @@
  */
 
 #include "catlass/gemm_coord.hpp"
+#include "../../../../chunk_kda_fwd_h_runtime_tiling.h"
 using namespace Catlass;
 
-#ifndef CATLASS_GEMM_SCHEDULER_GDN_FWD_H_HPP
-#define CATLASS_GEMM_SCHEDULER_GDN_FWD_H_HPP
+#ifndef CATLASS_GEMM_SCHEDULER_KDA_FWD_H_HPP
+#define CATLASS_GEMM_SCHEDULER_KDA_FWD_H_HPP
 
 // constexpr uint32_t PING_PONG_STAGES = 1;
 constexpr uint32_t PING_PONG_STAGES = 2;
@@ -43,7 +44,7 @@ CATLASS_DEVICE T Max(T a, T b)
 
 namespace Catlass::Gemm::Block {
 
-struct GDNFwdHOffsets {
+struct KdaFwdHOffsets {
     uint32_t hSrcOffset;
     uint32_t hDstOffset;
     uint32_t uvOffset;
@@ -68,7 +69,7 @@ struct GDNFwdHOffsets {
     uint32_t chunkIdx;
 };
 
-struct GDNFwdHStream {
+struct KdaFwdHStream {
     uint32_t batchIdx;
     uint32_t chunkIdx{0};
     uint32_t vHeadIdx;
@@ -83,14 +84,14 @@ struct GDNFwdHStream {
     uint32_t nextTaskIdx{0};
     bool active{false};
 
-    GDNFwdHOffsets offset;
+    KdaFwdHOffsets offset;
 };
 
-struct GDNFwdHRunningQ {
-    GDNFwdHStream streams[PING_PONG_STAGES];
+struct KdaFwdHRunningQ {
+    KdaFwdHStream streams[PING_PONG_STAGES];
 };
 
-struct BlockSchedulerGdnFwdH {
+struct BlockSchedulerKdaFwdH {
     uint32_t batch;
     uint32_t seqlen;
     uint32_t kNumHead;
@@ -117,7 +118,7 @@ struct BlockSchedulerGdnFwdH {
     uint32_t totalChunks;
     uint32_t totalTokens;
 
-    GDNFwdHRunningQ runningQ;
+    KdaFwdHRunningQ runningQ;
 
     bool isRunning;
 
@@ -131,29 +132,29 @@ struct BlockSchedulerGdnFwdH {
     Arch::CrossCoreFlag vec2Done[PING_PONG_STAGES] = {6, 7};
 
     CATLASS_DEVICE
-    BlockSchedulerGdnFwdH() {}
+    BlockSchedulerKdaFwdH() {}
 
     CATLASS_DEVICE
     void Init(GM_ADDR cu_seqlens, GM_ADDR chunk_indices, GM_ADDR tiling, GM_ADDR user, uint32_t coreIdx,
               uint32_t coreNum)
     {
-        __gm__ ChunkGatedDeltaRuleFwdHTilingData* __restrict gdnFwdHTilingData =
-            reinterpret_cast<__gm__ ChunkGatedDeltaRuleFwdHTilingData* __restrict>(tiling);
+        __gm__ ChunkKdaFwdHRuntimeTiling* __restrict kdaFwdHTilingData =
+            reinterpret_cast<__gm__ ChunkKdaFwdHRuntimeTiling* __restrict>(tiling);
 
-        batch = gdnFwdHTilingData->batch;
-        seqlen = gdnFwdHTilingData->seqlen;
-        kNumHead = gdnFwdHTilingData->kNumHead;
-        vNumHead = gdnFwdHTilingData->vNumHead;
-        kHeadDim = gdnFwdHTilingData->kHeadDim;
-        vHeadDim = gdnFwdHTilingData->vHeadDim;
-        chunkSize = gdnFwdHTilingData->chunkSize;
-        isVariedLen = gdnFwdHTilingData->isVariedLen;
-        shapeBatch = gdnFwdHTilingData->shapeBatch;
-        tokenBatch = gdnFwdHTilingData->tokenBatch;
-        useInitialState = gdnFwdHTilingData->useInitialState;
-        storeFinalState = gdnFwdHTilingData->storeFinalState;
-        numSeqWorkspaceOffset = gdnFwdHTilingData->numSeqWorkspaceOffset;
-        numChunksWorkspaceOffset = gdnFwdHTilingData->numChunksWorkspaceOffset;
+        batch = kdaFwdHTilingData->batch;
+        seqlen = kdaFwdHTilingData->seqlen;
+        kNumHead = kdaFwdHTilingData->kNumHead;
+        vNumHead = kdaFwdHTilingData->vNumHead;
+        kHeadDim = kdaFwdHTilingData->kHeadDim;
+        vHeadDim = kdaFwdHTilingData->vHeadDim;
+        chunkSize = kdaFwdHTilingData->chunkSize;
+        isVariedLen = kdaFwdHTilingData->isVariedLen;
+        shapeBatch = kdaFwdHTilingData->shapeBatch;
+        tokenBatch = kdaFwdHTilingData->tokenBatch;
+        useInitialState = kdaFwdHTilingData->useInitialState;
+        storeFinalState = kdaFwdHTilingData->storeFinalState;
+        numSeqWorkspaceOffset = kdaFwdHTilingData->numSeqWorkspaceOffset;
+        numChunksWorkspaceOffset = kdaFwdHTilingData->numChunksWorkspaceOffset;
 
         InitRuntime(cu_seqlens, chunk_indices, user, coreIdx, coreNum);
     }
@@ -202,8 +203,8 @@ struct BlockSchedulerGdnFwdH {
                 }
                 prevSeq = currSeq;
             }
-            // 与 arch22 一致：batch/tokenBatch 保持"逻辑序列总数"（含零长度序列），
-            // 否则尾部序列的任务会越界，h 与 final_state 都不会被写入。
+            tokenBatch = actualBatch;
+            batch = actualBatch;
             totalChunks = chunkPrefix;
             totalTokens = prevSeq;
         } else {
@@ -216,23 +217,32 @@ struct BlockSchedulerGdnFwdH {
         vBlockSize = vHeadDim;
         taskNum = batch * vNumHead;
         headGroups = vNumHead / kNumHead;
-        uint32_t maxTaskCntPerLoop = taskNum > cubeCoreNum ? PING_PONG_STAGES : 1;
-        taskStride = cubeCoreNum * maxTaskCntPerLoop;
+        InitTaskWave(0);
+    }
+
+    CATLASS_DEVICE
+    void InitTaskWave(uint32_t waveIdx)
+    {
+        uint32_t firstTaskIdx = waveIdx * cubeCoreNum + cubeCoreIdx;
+        taskStride = taskNum;
         for (uint32_t streamId = 0; streamId < PING_PONG_STAGES; ++streamId) {
             auto& stream = runningQ.streams[streamId];
-            stream.nextTaskIdx =
-                (streamId < maxTaskCntPerLoop) ? (cubeCoreIdx * maxTaskCntPerLoop + streamId) : taskNum;
+            stream.nextTaskIdx = streamId == 0 ? firstTaskIdx : taskNum;
             stream.chunkIdx = 0;
             stream.batchChunks = 0;
             stream.active = false;
         }
-        isRunning = cubeCoreIdx * maxTaskCntPerLoop < taskNum;
+        isRunning = firstTaskIdx < taskNum;
     }
 
     CATLASS_DEVICE
-    // 序列序号与 cu_seqlens 的位置一一对应（空序列也占一个序号），
-    // 与 host 侧 tokenBatch = len(cu_seqlens) - 1 的任务枚举保持一致。
-    void ResolveVarlenSequence(uint32_t seqIdx, GDNFwdHStream& stream)
+    uint32_t GetTaskWaveCount() const
+    {
+        return CeilDiv(taskNum, cubeCoreNum);
+    }
+
+    CATLASS_DEVICE
+    void ResolveVarlenSequence(uint32_t compactBatchIdx, KdaFwdHStream& stream)
     {
         uint32_t actualBatch = 0;
         int64_t chunkPrefix = 0;
@@ -240,16 +250,18 @@ struct BlockSchedulerGdnFwdH {
         for (uint32_t b = 1; b <= inputTokenBatch; ++b) {
             int64_t currSeq = gmSeqlen.GetValue(b);
             int64_t batchTokens = currSeq - prevSeq;
-            int64_t batchChunks = batchTokens > 0 ? (batchTokens + chunkSize - 1) / chunkSize : 0;
-            if (actualBatch == seqIdx) {
-                stream.chunkOffset = static_cast<uint32_t>(chunkPrefix);
-                stream.batchChunks = static_cast<uint32_t>(batchChunks);
-                stream.tokenOffset = static_cast<uint32_t>(prevSeq);
-                stream.batchTokens = static_cast<uint32_t>(batchTokens);
-                return;
+            if (batchTokens > 0) {
+                int64_t batchChunks = (batchTokens + chunkSize - 1) / chunkSize;
+                if (actualBatch == compactBatchIdx) {
+                    stream.chunkOffset = static_cast<uint32_t>(chunkPrefix);
+                    stream.batchChunks = static_cast<uint32_t>(batchChunks);
+                    stream.tokenOffset = static_cast<uint32_t>(prevSeq);
+                    stream.batchTokens = static_cast<uint32_t>(batchTokens);
+                    return;
+                }
+                ++actualBatch;
+                chunkPrefix += batchChunks;
             }
-            ++actualBatch;
-            chunkPrefix += batchChunks;
             prevSeq = currSeq;
         }
         stream.chunkOffset = 0;
@@ -259,23 +271,15 @@ struct BlockSchedulerGdnFwdH {
     }
 
     CATLASS_DEVICE
-    uint32_t GetVarlenChunkOffset(uint32_t seqIdx)
+    uint32_t GetVarlenChunkOffset(uint32_t compactBatchIdx)
     {
-        GDNFwdHStream stream;
-        ResolveVarlenSequence(seqIdx, stream);
+        KdaFwdHStream stream;
+        ResolveVarlenSequence(compactBatchIdx, stream);
         return stream.chunkOffset;
     }
 
     CATLASS_DEVICE
-    uint32_t GetVarlenBatchChunks(uint32_t seqIdx)
-    {
-        GDNFwdHStream stream;
-        ResolveVarlenSequence(seqIdx, stream);
-        return stream.batchChunks;
-    }
-
-    CATLASS_DEVICE
-    void InitNewStream(GDNFwdHStream& newStream)
+    void InitNewStream(KdaFwdHStream& newStream)
     {
         newStream.batchIdx = taskIdx / vNumHead;
         newStream.vHeadIdx = taskIdx % vNumHead;
@@ -297,25 +301,18 @@ struct BlockSchedulerGdnFwdH {
     void AssignNextStream(uint32_t streamId)
     {
         auto& stream = runningQ.streams[streamId];
-        while (true) {
-            taskIdx = stream.nextTaskIdx;
-            if (taskIdx >= taskNum) {
-                stream.active = false;
-                stream.batchChunks = 0;
-                return;
-            }
+        taskIdx = stream.nextTaskIdx;
+        if (taskIdx >= taskNum) {
+            stream.active = false;
+            stream.batchChunks = 0;
+            return;
+        }
 
-            stream.nextTaskIdx += taskStride;
-            InitNewStream(stream);
-            stream.active = stream.batchChunks > 0;
-            if (stream.active) {
-                UpdateTask(streamId);
-                return;
-            }
-            // 零长度序列没有 chunk，也没有对应的 h/v_new 槽位：跳过它的任务槽后必须
-            // 继续推进当前流。若在这里直接返回，该流的 isRunning 会计为 false，
-            // 本核后续任务会被一起丢掉，表现为这些 (序列, head) 的 v_new 未写、
-            // attn_out 缺项。
+        stream.nextTaskIdx += taskStride;
+        InitNewStream(stream);
+        stream.active = stream.batchChunks > 0;
+        if (stream.active) {
+            UpdateTask(streamId);
         }
     }
 
@@ -331,11 +328,11 @@ struct BlockSchedulerGdnFwdH {
         uint32_t vBlockDim = vBlockSize;
         offset.initialStateOffset = (stream.batchIdx * vNumHead + stream.vHeadIdx) * kHeadDim * vHeadDim + vBlockOffset;
         offset.finalStateOffset = (stream.batchIdx * vNumHead + stream.vHeadIdx) * kHeadDim * vHeadDim + vBlockOffset;
-        offset.hSrcOffset =
-            ((stream.shapeBatchIdx * totalChunks + stream.chunkOffset + stream.chunkIdx) * vNumHead + stream.vHeadIdx) *
-                kHeadDim * vHeadDim +
-            vBlockOffset;
-        offset.hDstOffset = offset.hSrcOffset + vNumHead * kHeadDim * vHeadDim;
+        offset.hSrcOffset = (stream.shapeBatchIdx * vNumHead * totalChunks + stream.vHeadIdx * totalChunks +
+                             stream.chunkOffset + stream.chunkIdx) *
+                                kHeadDim * vHeadDim +
+                            vBlockOffset;
+        offset.hDstOffset = offset.hSrcOffset + kHeadDim * vHeadDim;
         if (storeFinalState && offset.isFinalState) {
             offset.hDstOffset = offset.hSrcOffset;
         }
@@ -391,7 +388,7 @@ struct BlockSchedulerGdnFwdH {
     }
 
     CATLASS_DEVICE
-    const GDNFwdHStream& GetStream(uint32_t i) const
+    const KdaFwdHStream& GetStream(uint32_t i) const
     {
         return runningQ.streams[i];
     }
@@ -403,32 +400,32 @@ struct BlockSchedulerGdnFwdH {
     }
 
     CATLASS_DEVICE
-    const GDNFwdHOffsets& GetCurTaskOffsets(const GDNFwdHStream& stream) const
+    const KdaFwdHOffsets& GetCurTaskOffsets(const KdaFwdHStream& stream) const
     {
         return stream.offset;
     }
 
     CATLASS_DEVICE
-    bool StreamIsDone(const GDNFwdHStream& stream) const
+    bool StreamIsDone(const KdaFwdHStream& stream) const
     {
         return !stream.active;
     }
 
     CATLASS_DEVICE
-    bool NeedProcessStage2(const GDNFwdHStream& stream)
+    bool NeedProcessStage2(const KdaFwdHStream& stream)
     {
         return storeFinalState || !stream.offset.isFinalState;
     }
 };
 
-struct BlockSchedulerGdnFwdHCube : public BlockSchedulerGdnFwdH {
+struct BlockSchedulerKdaFwdHCube : public BlockSchedulerKdaFwdH {
     CATLASS_DEVICE
-    BlockSchedulerGdnFwdHCube() {}
+    BlockSchedulerKdaFwdHCube() {}
 
     CATLASS_DEVICE
     void Init(GM_ADDR cu_seqlens, GM_ADDR chunk_indices, GM_ADDR tiling, GM_ADDR user)
     {
-        BlockSchedulerGdnFwdH::Init(cu_seqlens, chunk_indices, tiling, user, AscendC::GetBlockIdx(),
+        BlockSchedulerKdaFwdH::Init(cu_seqlens, chunk_indices, tiling, user, AscendC::GetBlockIdx(),
                                     AscendC::GetBlockNum());
     }
 
@@ -436,19 +433,19 @@ struct BlockSchedulerGdnFwdHCube : public BlockSchedulerGdnFwdH {
     CATLASS_DEVICE void InitFromData(GM_ADDR cu_seqlens, GM_ADDR chunk_indices, const TilingData& tilingData,
                                      GM_ADDR user)
     {
-        BlockSchedulerGdnFwdH::InitFromData(cu_seqlens, chunk_indices, tilingData, user, AscendC::GetBlockIdx(),
+        BlockSchedulerKdaFwdH::InitFromData(cu_seqlens, chunk_indices, tilingData, user, AscendC::GetBlockIdx(),
                                             AscendC::GetBlockNum());
     }
 };
 
-struct BlockSchedulerGdnFwdHVec : public BlockSchedulerGdnFwdH {
+struct BlockSchedulerKdaFwdHVec : public BlockSchedulerKdaFwdH {
     CATLASS_DEVICE
-    BlockSchedulerGdnFwdHVec() {}
+    BlockSchedulerKdaFwdHVec() {}
 
     CATLASS_DEVICE
     void Init(GM_ADDR cu_seqlens, GM_ADDR chunk_indices, GM_ADDR tiling, GM_ADDR user)
     {
-        BlockSchedulerGdnFwdH::Init(cu_seqlens, chunk_indices, tiling, user,
+        BlockSchedulerKdaFwdH::Init(cu_seqlens, chunk_indices, tiling, user,
                                     AscendC::GetBlockIdx() / AscendC::GetSubBlockNum(), AscendC::GetBlockNum());
     }
 
@@ -456,11 +453,11 @@ struct BlockSchedulerGdnFwdHVec : public BlockSchedulerGdnFwdH {
     CATLASS_DEVICE void InitFromData(GM_ADDR cu_seqlens, GM_ADDR chunk_indices, const TilingData& tilingData,
                                      GM_ADDR user)
     {
-        BlockSchedulerGdnFwdH::InitFromData(cu_seqlens, chunk_indices, tilingData, user,
+        BlockSchedulerKdaFwdH::InitFromData(cu_seqlens, chunk_indices, tilingData, user,
                                             AscendC::GetBlockIdx() / AscendC::GetSubBlockNum(), AscendC::GetBlockNum());
     }
 };
 
 } // namespace Catlass::Gemm::Block
 
-#endif // CATLASS_GEMM_SCHEDULER_GDN_FWD_H_HPP
+#endif // CATLASS_GEMM_SCHEDULER_KDA_FWD_H_HPP
