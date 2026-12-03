@@ -84,13 +84,13 @@ cann_ops_transformer.scatter_pa_kv_cache_with_k_scale(
 
 | Name | Type | Required/Optional | Description | Data Type | Dimension (Shape) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| key | Tensor | Required | Key values to be updated, namely the keys of multiple tokens in the current step. Empty tensors are not supported. | float8_e5m2, float8_e4m3fn | (num_tokens, num_head, k_head_size) |
-| value | Tensor | Required | Value values to be updated, namely the values of multiple tokens in the current step. Empty tensors are not supported. | float8_e5m2, float8_e4m3fn | (num_tokens, num_head, v_head_size) |
-| key_cache | Tensor | Required | Key cache that needs update, namely the key cache of the current layer. Empty tensors are not supported. | Same as key | (num_blocks, num_head, block_size, k_head_size) |
-| value_cache | Tensor | Required | Value cache that needs update, namely the value cache of the current layer. Empty tensors are not supported. | Same as value | (num_blocks, num_head, block_size, v_head_size) |
-| slot_mapping | Tensor | Required | Storage offset of each token key or value in the cache. Empty tensors are not supported. | int32, int64 | (num_tokens,) |
-| key_scale | Tensor | Required | Key scale values to be updated, namely the key scale of multiple tokens in the current step. The trailing axis can be non-contiguous. Empty tensors are not supported. | float | (num_tokens, num_head) |
-| key_scale_cache | Tensor | Required | Key scale cache that needs update, namely the key scale cache of the current layer. The last dimension is 1, and the trailing axis must be contiguous. Empty tensors are not supported. | float | (num_blocks, num_head, block_size, 1) |
+| key | Tensor | Required | Key values to be updated, namely the keys of multiple tokens in the current step. Empty tensors are not supported (for exceptions, see Constraints). | float8_e5m2, float8_e4m3fn | (num_tokens, num_head, k_head_size) |
+| value | Tensor | Required | Value values to be updated, namely the values of multiple tokens in the current step. Empty tensors are not supported (for exceptions, see Constraints). | float8_e5m2, float8_e4m3fn | (num_tokens, num_head, v_head_size) |
+| key_cache | Tensor | Required | Key cache that needs update, namely the key cache of the current layer. Empty tensors are not supported (for exceptions, see Constraints). | Same as key | (num_blocks, num_head, block_size, k_head_size) |
+| value_cache | Tensor | Required | Value cache that needs update, namely the value cache of the current layer. Empty tensors are not supported (for exceptions, see Constraints). | Same as value | (num_blocks, num_head, block_size, v_head_size) |
+| slot_mapping | Tensor | Required | Storage offset of each token key or value in the cache. Empty tensors are not supported (for exceptions, see Constraints). | int32, int64 | (num_tokens,) |
+| key_scale | Tensor | Required | Key scale values to be updated, namely the key scale of multiple tokens in the current step. The trailing axis can be non-contiguous. Empty tensors are not supported (for exceptions, see Constraints). | float | (num_tokens, num_head) |
+| key_scale_cache | Tensor | Required | Key scale cache that needs update, namely the key scale cache of the current layer. The last dimension is 1, and the trailing axis must be contiguous. Empty tensors are not supported (for exceptions, see Constraints). | float | (num_blocks, num_head, block_size, 1) |
 | cache_layout | str | Optional | Indicates the memory layout of key_cache and value_cache. If "BNBD" is passed, the format is [num_blocks, num_head, block_size, head_size]. Default value: "BNBD". | STRING | - |
 
 ## Return Values
@@ -111,6 +111,10 @@ No return value. This API updates data in place. After the call, `key_cache`, `v
 - num_tokens indicates the number of tokens to be updated to the cache, and num_tokens = batch * seq_len.
 - num_blocks indicates the total number of KV cache blocks, and block_size indicates the number of tokens in each block.
 - num_head indicates the number of attention heads, and k_head_size and v_head_size indicate the head dimensions of key and value respectively.
+- Empty tensor support: on the premise that preceding checks such as dimensions, dtypes, and cache_layout pass, the workspace query stage of the underlying ACLNN API has the following early-success branches for empty inputs. In these cases, the call returns success without updating the cache contents:
+  - slot_mapping is an empty tensor;
+  - in each of the three groups (key and key_cache, value and value_cache, key_scale and key_scale_cache), at least one of the input or its corresponding cache is an empty tensor.
+  Other empty-tensor combinations do not belong to this success branch and are regarded as not supporting empty tensors.
 
 ## Deterministic Computation
 

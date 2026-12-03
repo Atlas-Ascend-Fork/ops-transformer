@@ -110,7 +110,7 @@ cann_ops_transformer.scatter_pa_kv_cache_with_k_scale(
 - num_tokens表示当前需要更新到cache中的token数量，num_tokens = batch * seq_len。
 - num_blocks表示KV cache分块的总数，block_size表示每个分块包含的token数。
 - num_head表示注意力头数，k_head_size和v_head_size分别表示key和value的头维度大小。
-- 空Tensor支持说明：在维度和dtype等前置检查通过的前提下，底层aclnn接口的workspace查询阶段存在以下空输入提前成功返回分支，此时调用返回成功且不更新缓存内容：
+- 空Tensor支持说明：在维度、dtype、cache_layout等前置检查通过的前提下，底层aclnn接口的workspace查询阶段存在以下空输入提前成功返回分支，此时调用返回成功且不更新缓存内容：
   - slot_mapping为空Tensor；
   - key与key_cache、value与value_cache、key_scale与key_scale_cache三组中，每组输入或对应缓存至少一个为空Tensor。
   其余空Tensor组合不属于该成功分支，将被视为不支持空Tensor。

@@ -122,7 +122,7 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
       <td class="tg-0pky">key (aclTensor*)</td>
       <td class="tg-0pky">Input</td>
       <td class="tg-0pky">Key to be updated, that is, the keys of multiple tokens in the current step.</td>
-      <td class="tg-0pky"><ul><li>Does not support empty tensors.</li></ul></td>
+      <td class="tg-0pky"><ul><li>Does not support empty tensors (for exceptions, see Constraints).</li></ul></td>
       <td class="tg-0pky">FLOAT8_E5M2, FLOAT8_E4M3FN</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">3</td>
@@ -132,7 +132,7 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
       <td class="tg-0pky">value (aclTensor*)</td>
       <td class="tg-0pky">Input</td>
       <td class="tg-0pky">Value to be updated, that is, the values of multiple tokens in the current step.</td>
-      <td class="tg-0pky"><ul><li>Does not support empty tensors.</li></ul></td>
+      <td class="tg-0pky"><ul><li>Does not support empty tensors (for exceptions, see Constraints).</li></ul></td>
       <td class="tg-0pky">FLOAT8_E5M2, FLOAT8_E4M3FN</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">3</td>
@@ -142,7 +142,7 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
       <td class="tg-0pky">keyCacheRef (aclTensor*)</td>
       <td class="tg-0pky">Input/Output</td>
       <td class="tg-0pky">Key cache that needs to be updated, that is, the key cache of the current layer.</td>
-      <td class="tg-0pky"><ul><li>Does not support empty tensors.</li></ul></td>
+      <td class="tg-0pky"><ul><li>Does not support empty tensors (for exceptions, see Constraints).</li></ul></td>
       <td class="tg-0pky">Same as key</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">4</td>
@@ -152,7 +152,7 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
       <td class="tg-0pky">valueCacheRef (aclTensor*)</td>
       <td class="tg-0pky">Input/Output</td>
       <td class="tg-0pky">Value cache that needs to be updated, the value cache of the current layer.</td>
-      <td class="tg-0pky"><ul><li>Does not support empty tensors.</li></ul></td>
+      <td class="tg-0pky"><ul><li>Does not support empty tensors (for exceptions, see Constraints).</li></ul></td>
       <td class="tg-0pky">Consistent with value</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">4</td>
@@ -162,7 +162,7 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
       <td class="tg-0pky">slotMapping (aclTensor*)</td>
       <td class="tg-0pky">Input</td>
       <td class="tg-0pky">Storage offset of the key or value of each token in the cache.</td>
-      <td class="tg-0pky"><ul><li>Does not support empty tensors.</li></ul></td>
+      <td class="tg-0pky"><ul><li>Does not support empty tensors (for exceptions, see Constraints).</li></ul></td>
       <td class="tg-0pky">INT32, INT64</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">1</td>
@@ -172,7 +172,7 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
       <td class="tg-0pky">keyScale (aclTensor*)</td>
       <td class="tg-0pky">Input</td>
       <td class="tg-0pky">Key scale values to be updated, that is, key scales of multiple tokens in the current step.</td>
-      <td class="tg-0pky"><ul><li>Does not support empty tensors.</li><li>Two-dimensional tensor; the last axis can be non-contiguous.</li></ul></td>
+      <td class="tg-0pky"><ul><li>Does not support empty tensors (for exceptions, see Constraints).</li><li>Two-dimensional tensor; the last axis can be non-contiguous.</li></ul></td>
       <td class="tg-0pky">FLOAT</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">2</td>
@@ -182,7 +182,7 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
       <td class="tg-0pky">keyScaleCacheRef (aclTensor*)</td>
       <td class="tg-0pky">Input/Output</td>
       <td class="tg-0pky">Key scale cache that needs to be updated, that is, the key scale cache of the current layer.</td>
-      <td class="tg-0pky"><ul><li>Does not support empty tensors.</li><li>4-D tensor with the last dimension of 1.</li></ul></td>
+      <td class="tg-0pky"><ul><li>Does not support empty tensors (for exceptions, see Constraints).</li><li>4-D tensor with the last dimension of 1.</li></ul></td>
       <td class="tg-0pky">FLOAT</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">4</td>
@@ -315,6 +315,10 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
 - The first two dimensions of key and value must be the same;
 - keyScale is a two-dimensional tensor with shape [batch * seq_len, num_head]. The trailing axis can be non-contiguous;
 - keyScaleCacheRef is a four-dimensional tensor with shape [num_blocks, num_head, block_size, 1]. The last dimension must be 1, and the trailing axis must be contiguous.
+- Empty tensor support: on the premise that all required parameter pointers are non-null, cacheLayoutOptional validation passes, and the executor is created successfully, aclnnScatterPaKvCacheWithKScaleGetWorkspaceSize has the following early-success branches for empty inputs. In these cases, workspaceSize is 0, subsequent shape/dtype validation and operator computation are skipped, and the second-phase API also returns success without updating the cache contents:
+  - slotMapping is an empty tensor.
+  - In each of the three groups (key and keyCacheRef, value and valueCacheRef, keyScale and keyScaleCacheRef), at least one of the input or its corresponding cache is an empty tensor.
+  Other empty-tensor combinations do not belong to this success branch and are treated as unsupported empty tensors.
 
 ## Example
 
