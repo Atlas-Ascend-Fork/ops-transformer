@@ -145,8 +145,9 @@ private:
     uint32_t oriCacheLastQuery = 0U;
     int64_t oriCacheLastBegin = 0;
     int64_t oriCacheLastEnd = 0;
+    uint32_t oriCacheLastAdvance = 1U;
     bool oriCacheValid = false;
-    __aicore__ inline void PlanOriReuse(RunInfo& info, int64_t begin, int64_t end);
+    __aicore__ inline void PlanOriReuse(RunInfo& info, int64_t begin, int64_t end, uint32_t advance = 1U);
 
     KvQuantSparseFlashMlaCsaBlockCube<SAST> cubeBlock;
     KvQuantSparseFlashMlaCsaBlockVector<SAST> vectorBlock;
@@ -720,12 +721,13 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::GetBN2Idx(uint
 
 template <typename SAST>
 __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::PlanOriReuse(RunInfo& info, int64_t begin,
-                                                                               int64_t end)
+                                                                               int64_t end, uint32_t advance)
 {
     uint32_t reuse = 0U;
     if (oriCacheValid && info.bIdx == oriCacheLastBatch && info.n2IdxReal == oriCacheLastHead &&
-        info.s1Idx == oriCacheLastQuery + 1U && begin >= oriCacheLastBegin && begin < oriCacheLastEnd &&
-        end >= oriCacheLastEnd && end - begin == 128 && oriCacheLastEnd - oriCacheLastBegin == 128) {
+        info.s1Idx == oriCacheLastQuery + oriCacheLastAdvance && begin >= oriCacheLastBegin &&
+        begin < oriCacheLastEnd && end >= oriCacheLastEnd && end - begin >= 128 &&
+        oriCacheLastEnd - oriCacheLastBegin >= 128) {
         reuse = static_cast<uint32_t>(oriCacheLastEnd - begin);
     }
     info.oriReuseRows = reuse;
@@ -737,6 +739,7 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::PlanOriReuse(R
     oriCacheLastQuery = info.s1Idx;
     oriCacheLastBegin = begin;
     oriCacheLastEnd = end;
+    oriCacheLastAdvance = advance;
     oriCacheValid = true;
 }
 
@@ -826,11 +829,27 @@ template <typename SAST>
 __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessInt8Balance()
 {
     const auto& p = int8Input.params;
-    const bool qualified = !FLASH_DECODE && LAYOUT_T == SAS_LAYOUT::TND && PAGE_ATTENTION && p.heads == 64U &&
-                           p.topk == 512U && p.oriBlockSize == 128U &&
-                           (p.cmpBlockSize == 64U || p.cmpBlockSize == 128U) && p.oriMask == 4U && p.cmpMask == 3U &&
-                           p.winLeft == 127 && p.winRight == 0 && (p.cmpRatio == 1U || p.cmpRatio == 4U) &&
-                           constInfo.s2BaseSize == 512U && constInfo.bmm2ResUbSize == 64U * 512U;
+    // Two qualified signatures:
+    //  - CSA: full cmp side (topk512, cmpMask3, cmp blocks, cmpRatio 1/4).
+    //  - Pure SWA: every cmp-side field stays zero; only the ori window runs,
+    //    so the same ori-cache ring applies with cmpRows always 0.
+    const bool csaShape = p.topk == 512U && (p.cmpBlockSize == 64U || p.cmpBlockSize == 128U) && p.cmpMask == 3U &&
+                          (p.cmpRatio == 1U || p.cmpRatio == 4U);
+    const bool swaShape = !int8Input.HasCmpKv();
+    // Group append-ahead needs a single ori tile per query: two-tile shapes
+    // (CSA, heads64) would break the span row arithmetic. heads16/32 pure SWA
+    // qualify.
+    const bool groupEligible = swaShape && (p.heads == 16U || p.heads == 32U);
+    // bmm2ResUbSize = align(qkHeadDim,32) * align(heads,16): heads 64/32/16
+    // give 32768/16384/8192, each 512-aligned; a fused group tile doubles it
+    // once more (65536 for heads16). All keep the plan slots inside
+    // vec2ResGm's slot1 region (offset bmm2ResUbSize).
+    const bool bmm2LayoutOk = constInfo.bmm2ResUbSize == 64U * 512U || constInfo.bmm2ResUbSize == 32U * 512U ||
+                              constInfo.bmm2ResUbSize == 16U * 512U || constInfo.bmm2ResUbSize == 128U * 512U;
+    const bool qualified = !FLASH_DECODE && LAYOUT_T == SAS_LAYOUT::TND && PAGE_ATTENTION &&
+                           (p.heads == 64U || p.heads == 16U || p.heads == 32U) && p.oriBlockSize == 128U &&
+                           p.oriMask == 4U && p.winLeft == 127 && p.winRight == 0 && (csaShape || swaShape) &&
+                           constInfo.s2BaseSize == 512U && bmm2LayoutOk;
     uint32_t resumeBatch = constInfo.bN2Start;
     int64_t resumeQuery = constInfo.gS1Start;
     if (qualified) {
@@ -862,20 +881,43 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessInt8Bal
                     vectorBlock.SetInt8SelectionPrepared(false);
                 }
                 bool canPrepare = int8Input.CanPrepareQuery();
-                if (!canPrepare || loop % 2U != 0U) {
+                // CSA (cmp512 + ori128) emits two tiles per query, so its loop
+                // count is even and loop stays 2-aligned. Pure SWA — heads64
+                // included — emits one tile per query (window 128 rows < one
+                // 512-row tile), so loop parity alternates per query. The
+                // ping-pong plan slot (loop%2) stays exclusive either way:
+                // each query publishes exactly one plan before Cube reads it,
+                // and empty queries handshake before the slot is reused.
+                const bool loopAligned = int8Input.HasCmpKv() ? loop % 2U == 0U : true;
+                if (!canPrepare || !loopAligned) {
                     resumeBatch = b;
                     resumeQuery = s;
                     fallback = true;
                     break;
                 }
                 uint32_t oriRows = 0, cmpRows = 0;
+                // Group append-ahead: cap 16 rows per group so the ring's
+                // uint32 index area (MAX_PREPARED_ORI_ROWS + 16) stays within
+                // bounds; the span ends at the batch boundary or when the
+                // sliding window is about to move past the last token.
+                uint32_t memberRows = 0U;
+                if (groupEligible) {
+                    // Cap the group so the fused M (group * heads) stays inside
+                    // the Cube M_SPLIT wave and the selection index span
+                    // (MAX_PREPARED_ORI_ROWS + 16) stays in bounds.
+                    const int64_t group =
+                        Min(int64_t(128U / p.heads), Min(qEnd - s, int8Input.OriLength() - (oriLogicalEnd - 1)));
+                    memberRows = static_cast<uint32_t>(group - 1);
+                }
                 if (canPrepare) {
                     // In this two-tile/query experiment, Vec2 only uses accumulation
                     // slot0. Slot1's first128B hold two 64B plan slots, not QK data.
                     uint64_t planOffset =
                         constInfo.bmm2ResUbSize + static_cast<uint64_t>(loop % dbWorkspaceRatio) * 16U;
+                    uint32_t publishedMembers = 0U;
+                    bool spanOk = true;
                     if ASCEND_IS_AIV {
-                        vectorBlock.PrepareInt8Selection(int8Input, planOffset, oriRows, cmpRows);
+                        spanOk = vectorBlock.PrepareInt8Selection(int8Input, planOffset, oriRows, cmpRows, memberRows);
                         CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(SYNC_INT8_PLAN_READY);
                         // Empty queries do not advance the ring; wait until Cube has
                         // read their counts before the next query reuses this slot.
@@ -888,11 +930,16 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessInt8Bal
                         DataCacheCleanAndInvalid<float, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(plan);
                         oriRows = static_cast<uint32_t>(static_cast<int32_t>(plan.GetValue(0)));
                         cmpRows = static_cast<uint32_t>(static_cast<int32_t>(plan.GetValue(1)));
+                        publishedMembers = static_cast<uint32_t>(static_cast<int32_t>(plan.GetValue(2)));
+                        spanOk = memberRows == 0U || publishedMembers != 0U;
                         if (oriRows + cmpRows == 0U) {
                             CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE2>(SYNC_INT8_EMPTY_PLAN_READ);
                         }
                     }
-                    if (oriRows != 128U || cmpRows != 512U) {
+                    // CSA: full ori128+cmp512. Pure SWA: ori128 and no cmp rows.
+                    const bool countsOk = int8Input.HasCmpKv() ? (oriRows == 128U && cmpRows == 512U) :
+                                                                 (oriRows == 128U && cmpRows == 0U);
+                    if (!countsOk || (memberRows > 0U && !spanOk)) {
                         resumeBatch = b;
                         resumeQuery = s;
                         fallback = true;
@@ -914,14 +961,38 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessInt8Bal
                         const bool hasNext = tileIdx + 1U < tileCount;
                         current.isLastS2Loop = !hasNext;
                         current.curSInnerLoopTimes = current.s2Idx + (hasNext ? 2U : 1U);
+                        if (memberRows > 0U && current.isOriOnly) {
+                            // Fuse the whole group into this one tile: widen the
+                            // KV span over the member rows staged after the base
+                            // ori rows and widen M over every member's heads. The
+                            // V0 decode, selection handshake and Cube wave then
+                            // run once for the fused tile instead of per query.
+                            current.int8End += memberRows;
+                            current.actualSingleProcessSInnerSize += memberRows;
+                            current.actualSingleProcessSInnerSizeAlign =
+                                SASAlign(current.actualSingleProcessSInnerSize, 32U);
+                            current.actMBaseSize = (memberRows + 1U) * p.heads;
+                            // ElewiseCompute derives each query's window from
+                            // this span origin (same formula as the bf16 path).
+                            current.s2StartPoint = static_cast<uint64_t>(oriLogicalBegin);
+                        }
                         if (current.isOriOnly) {
-                            PlanOriReuse(current, oriLogicalBegin, oriLogicalEnd);
+                            PlanOriReuse(current, oriLogicalBegin, oriLogicalEnd + memberRows, memberRows + 1U);
+                        }
+                        if (memberRows > 0U) {
+                            // Stamp the head tile so ElewiseCompute masks each
+                            // query's own window inside the fused span.
+                            current.int8OriBatched = true;
+                            current.int8OriBatchRows = memberRows;
                         }
                         int8NextInfo = current;
                         PreloadPipeline(loop, loop, 0, current.s2Idx, extraInfo);
                         ++loop;
                     }
                     int8Input.FinishPreparedTiles(tileCount);
+                    // The fused head tile already covers every member query;
+                    // their per-query replay tiles are gone.
+                    s += static_cast<int64_t>(memberRows);
                 } else {
                     RunInfo current{}, next{};
                     bool valid = int8Input.NextTile(current, constInfo.s2BaseSize);

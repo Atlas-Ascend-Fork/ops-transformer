@@ -42,6 +42,7 @@ constexpr int64_t kMetadataSize = optiling::GetSmlaMetadataSize(80, 80);
 struct MQSmlaCase {
     std::vector<int64_t> qShape = {512, 64, 512};
     std::vector<int64_t> oriKvShape = {128, 128, 1, 608};
+    int64_t oriKvStride0 = 0;
     std::vector<int64_t> cmpKvShape = {};
     std::vector<int64_t> oriSparseIndicesShape = {};
     std::vector<int64_t> cmpSparseIndicesShape = {};
@@ -108,9 +109,17 @@ void RunMQSmlaTilingCase(const MQSmlaCase& c, ge::graphStatus expect, uint64_t e
     int64_t metadataData[kMetadataSize] = {0};
     smla_ut::InitMetadataGm(reinterpret_cast<int32_t*>(metadataData), static_cast<uint32_t>(kBatchSize),
                             static_cast<uint32_t>(kNumHeadsKv));
+    gert::TilingContextPara::TensorDescription oriKvDesc = Desc(c.oriKvShape, c.kvType);
+    // Non-zero oriKvStride0 injects a full PA stride descriptor so the tiling
+    // reads the first-axis stride via GetDynamicInputStride, like the runtime.
+    if (c.oriKvStride0 != 0) {
+        const int64_t headDim = c.oriKvShape[c.oriKvShape.size() - 1];
+        oriKvDesc.stride_ = gert::Stride({c.oriKvStride0, c.oriKvShape[2] * headDim, headDim, 1});
+        oriKvDesc.hasStride_ = true;
+    }
     gert::TilingContextPara tilingContextPara(
         "MixedQuantSparseFlashMla",
-        {Desc(c.qShape, c.qType), Desc(c.oriKvShape, c.kvType), Desc(c.cmpKvShape, c.cmpKvType),
+        {Desc(c.qShape, c.qType), oriKvDesc, Desc(c.cmpKvShape, c.cmpKvType),
          Desc(c.oriSparseIndicesShape, ge::DT_INT32), Desc(c.cmpSparseIndicesShape, ge::DT_INT32),
          Desc(c.oriBlockTableShape, ge::DT_INT32), Desc(c.cmpBlockTableShape, ge::DT_INT32),
          gert::TilingContextPara::TensorDescription(ToStorageShape(c.cuSeqLensQShape), ge::DT_INT32, ge::FORMAT_ND,
@@ -277,6 +286,117 @@ TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_arch35_quant_mode3_failed)
 TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_arch22_quant_mode1_failed)
 {
     MQSmlaCase c;
+    c.socVersion = "Ascend910B";
+    c.coreNum = 64;
+    RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// arch22 INT8 pure SWA (cmp_kv absent) runs the CSA tiling with grouped queries.
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_arch22_int8_pure_swa_success)
+{
+    MQSmlaCase c;
+    c.kvType = ge::DT_INT8;
+    c.socVersion = "Ascend910B";
+    c.coreNum = 64;
+    RunMQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}
+
+// arch22 INT8 pure SWA must not carry cmp_sparse_indices.
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_arch22_int8_pure_swa_cmp_sparse_failed)
+{
+    MQSmlaCase c;
+    c.kvType = ge::DT_INT8;
+    c.cmpSparseIndicesShape = {512, 1, 512};
+    c.socVersion = "Ascend910B";
+    c.coreNum = 64;
+    RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// arch22 INT8 pure SWA with n1=24 keeps the per-query tiling (heads outside the
+// 16/32 group-fusion gate) and still tiles successfully.
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_arch22_int8_pure_swa_group_fallback_success)
+{
+    MQSmlaCase c;
+    c.qShape = {512, 24, 512};
+    c.sinksShape = {24};
+    c.kvType = ge::DT_INT8;
+    c.socVersion = "Ascend910B";
+    c.coreNum = 64;
+    RunMQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}
+
+// arch22 INT8 pure SWA with n1=32 hits the group-fusion gate (heads 16/32 only):
+// the fused cube M doubles the workspace/UB reservation while tiling succeeds.
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_arch22_int8_pure_swa_group_heads32_success)
+{
+    MQSmlaCase c;
+    c.qShape = {512, 32, 512};
+    c.sinksShape = {32};
+    c.kvType = ge::DT_INT8;
+    c.socVersion = "Ascend910B";
+    c.coreNum = 64;
+    RunMQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}
+
+// arch22 INT8 pure SWA with n1=16 hits the group-fusion gate as well.
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_arch22_int8_pure_swa_group_heads16_success)
+{
+    MQSmlaCase c;
+    c.qShape = {512, 16, 512};
+    c.sinksShape = {16};
+    c.kvType = ge::DT_INT8;
+    c.socVersion = "Ascend910B";
+    c.coreNum = 64;
+    RunMQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}
+
+// arch22 INT8 CSA with TND kv runs the mode-1 CSA tiling and resolves s2 from the kv T axis.
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_arch22_int8_csa_tnd_kv_success)
+{
+    MQSmlaCase c;
+    c.oriKvShape = {512, 1, 608};
+    c.cmpKvShape = {512, 1, 608};
+    c.cmpSparseIndicesShape = {512, 1, 512};
+    c.oriBlockTableShape = {};
+    c.cmpBlockTableShape = {};
+    c.cuSeqLensOriKvShape = {5};
+    c.cuSeqLensCmpKvShape = {5};
+    c.layoutKv = "TND";
+    c.kvType = ge::DT_INT8;
+    c.cmpKvType = ge::DT_INT8;
+    c.cmpMaskMode = 3;
+    c.socVersion = "Ascend910B";
+    c.coreNum = 64;
+    RunMQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}
+
+// arch22 INT8 CSA with BSND kv and non-PA q exercises the BSND s2 branch.
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_arch22_int8_csa_bsnd_kv_success)
+{
+    MQSmlaCase c;
+    c.qShape = {4, 128, 64, 512};
+    c.cuSeqLensQShape = {};
+    c.layoutQ = "BSND";
+    c.oriKvShape = {4, 128, 1, 608};
+    c.cmpKvShape = {4, 128, 1, 608};
+    c.cmpSparseIndicesShape = {4, 128, 1, 512};
+    c.oriBlockTableShape = {};
+    c.cmpBlockTableShape = {};
+    c.layoutKv = "BSND";
+    c.kvType = ge::DT_INT8;
+    c.cmpKvType = ge::DT_INT8;
+    c.cmpMaskMode = 3;
+    c.socVersion = "Ascend910B";
+    c.coreNum = 64;
+    RunMQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}
+
+// PA_BBND INT8 kv with a first-axis stride below one physical block must be rejected.
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_arch22_int8_pure_swa_kv_stride_failed)
+{
+    MQSmlaCase c;
+    c.kvType = ge::DT_INT8;
+    c.oriKvStride0 = 32;
     c.socVersion = "Ascend910B";
     c.coreNum = 64;
     RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);

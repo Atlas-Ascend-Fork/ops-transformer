@@ -21,9 +21,12 @@ logger = logging.getLogger(__name__)
 def check_valid_param(params):
     int8_kv = torch.int8 in (params.get("ori_kv_type"), params.get("cmp_kv_type"))
     if int8_kv:
+        # Pure SWA passes no cmp_kv: the cmp side stays absent instead of int8.
+        has_cmp_kv = params.get("cmp_kv_type") is not None
         if (
             params.get("ori_kv_type") != torch.int8
-            or params.get("cmp_kv_type") != torch.int8
+            or (has_cmp_kv and params.get("cmp_kv_type") != torch.int8)
+            or (not has_cmp_kv and params.get("template_run_mode") != "SWA")
         ):
             raise ValueError("INT8 CSA requires both KV inputs to use int8")
         if params.get("q_type") not in (torch.float16, torch.bfloat16):

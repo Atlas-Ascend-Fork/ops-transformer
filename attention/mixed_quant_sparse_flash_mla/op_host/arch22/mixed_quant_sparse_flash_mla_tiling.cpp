@@ -34,13 +34,14 @@ ge::graphStatus MixedQuantSparseFlashMlaTiling::DoInt8CsaTiling(MQSMLATilingInfo
     data->tqBaseParams.kvQuantMode = QUANT_CONTIGUOUS;
     // Sliding-window attention omits cmp_kv; its empty storage shape leaves no
     // usable cmp dims, so keep the cmp-side parameters at zero there.
-    const bool hasCmpKv = info->cmpKvStorageShape.GetDimNum() > 0;
     auto& p = data->int8Params;
+    const bool hasCmpKv = info->cmpKvStorageShape.GetDimNum() > 0;
     p.batch = info->bSize;
     p.heads = info->gSize;
     p.qSeq = info->s1Size;
     p.qTokens = info->qLayout == MQSMLALayout::TND ? info->qTSize : static_cast<uint64_t>(info->bSize) * info->s1Size;
     p.oriSeq = info->s2Size;
+    // Pure SWA keeps every cmp-side field at zero: the planner treats cmpEnd==0 as "no cmp phase".
     p.cmpSeq = hasCmpKv ? info->cmpS2Size : 0;
     p.oriBlockSize = info->oriBlockSize;
     p.cmpBlockSize = hasCmpKv ? info->cmpBlockSize : 0;
@@ -50,7 +51,7 @@ ge::graphStatus MixedQuantSparseFlashMlaTiling::DoInt8CsaTiling(MQSMLATilingInfo
     p.cmpBlocks = hasCmpKv ? info->cmpKvStorageShape.GetDim(0) : 0;
     p.oriStride = info->oriKvStride;
     p.cmpStride = hasCmpKv ? info->cmpKvStride : 0;
-    p.topk = info->cmpSparseBlockCount;
+    p.topk = hasCmpKv ? info->cmpSparseBlockCount : 0;
     p.cmpRatio = info->cmpRatio;
     p.oriMask = info->oriMaskMode;
     p.cmpMask = info->cmpMaskMode;
@@ -88,8 +89,24 @@ ge::graphStatus MixedQuantSparseFlashMlaTiling::DoTurboQuantTiling(MQSMLATilingI
 
     const uint32_t mBaseSize = tilingInfo->gSize;
     const uint32_t s2BaseSizeAlign = align(S2_BASE_SIZE, BYTE_BLOCK);
+    // Pure-SWA int8 tiles fuse neighboring sliding-window queries into one
+    // prepared tile: their windows overlap except for one entered token, so
+    // the fused group shares the KV block reads and amortizes the per-query
+    // plan/handshake overhead. Keep the fused M inside the Cube M_SPLIT wave
+    // and 16-aligned; every other shape keeps the per-query tiling.
+    uint32_t queryGroupSize = 1U;
+    // Enabled together with the kernel-side group fusion: queryGroupSize sets
+    // the fused cube M used for the workspace/UB size reservation below; the
+    // kernel-side planner re-derives its own group cap per shape. The gate
+    // mirrors the kernel's groupEligible (pure SWA, heads 16/32, win127/0) so
+    // the workspace only pays for fusion when fusion actually runs.
+    if (tilingInfo->quantMode == QUANT_CONTIGUOUS && tilingInfo->opParamInfo.cmpKv.tensor == nullptr &&
+        tilingInfo->oriWinLeft == 127 && tilingInfo->oriWinRight == 0 && (mBaseSize == 16U || mBaseSize == 32U)) {
+        // 128/16=8 and 128/32=4; both fused M widths are 16-aligned already.
+        queryGroupSize = 128U / mBaseSize;
+    }
     // The kernel splits the full TND M dimension into tiles no larger than mBaseSize.
-    const uint32_t cubeMSize = mBaseSize;
+    const uint32_t cubeMSize = mBaseSize * queryGroupSize;
     const uint32_t mmResUbSize = s2BaseSizeAlign * align(cubeMSize, 16U);
     const uint32_t bmm2ResUbSize = align(tilingInfo->qkHeadDim, BYTE_BLOCK) * align(cubeMSize, 16U);
 

@@ -41,7 +41,10 @@ public:
         oriPageBounded = false;
         cmpPageBounded = false;
         oriGm.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(ori));
-        cmpGm.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(cmp));
+        hasCmpKv = cmp != nullptr;
+        if (hasCmpKv) {
+            cmpGm.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(cmp));
+        }
         SetOptional(indicesGm, indices);
         SetOptional(oriTableGm, oriTable);
         SetOptional(cmpTableGm, cmpTable);
@@ -80,6 +83,9 @@ public:
     }
     __aicore__ inline int64_t KvLength(uint32_t b, bool cmp)
     {
+        if (cmp && !hasCmpKv) {
+            return 0; // Pure SWA: no cmp_kv tensor, never touches cmp-side GM handles.
+        }
         if (cmp && hasUsedCmp) {
             return usedCmpGm.GetValue(b);
         }
@@ -161,21 +167,23 @@ public:
             return false;
         }
         uint32_t ob = params.oriBlockSize, cb = params.cmpBlockSize;
-        if (ob == 0 || cb == 0 || (ob & (ob - 1U)) != 0 || (cb & (cb - 1U)) != 0 ||
-            params.oriStride != static_cast<uint64_t>(ob) * RECORD_BYTES ||
-            params.cmpStride != static_cast<uint64_t>(cb) * RECORD_BYTES || params.oriBlocks == 0 ||
-            params.cmpBlocks == 0) {
+        // Pure SWA (no cmp_kv) keeps cb/cmpBlocks/cmpStride at zero by design;
+        // only the ori side is validated in that case.
+        if (ob == 0 || (ob & (ob - 1U)) != 0 || params.oriStride != static_cast<uint64_t>(ob) * RECORD_BYTES ||
+            params.oriBlocks == 0 ||
+            (hasCmpKv && (cb == 0 || (cb & (cb - 1U)) != 0 ||
+                          params.cmpStride != static_cast<uint64_t>(cb) * RECORD_BYTES || params.cmpBlocks == 0))) {
             return false;
         }
         // FP32 is used only for exact integer bounds within its 24-bit range.
         constexpr uint64_t EXACT_LIMIT = 1ULL << 24;
         if (query.actOriS2Size > EXACT_LIMIT || query.cmpS2IdLimit > EXACT_LIMIT ||
-            params.oriBlocks > EXACT_LIMIT / ob || params.cmpBlocks > EXACT_LIMIT / cb) {
+            params.oriBlocks > EXACT_LIMIT / ob || (hasCmpKv && params.cmpBlocks > EXACT_LIMIT / cb)) {
             return false;
         }
         int64_t oriFirst = cursor / ob;
         int64_t oriLast = (oriEnd + ob - 1U) / ob;
-        int64_t cmpPages = (query.cmpS2IdLimit + cb - 1U) / cb;
+        int64_t cmpPages = hasCmpKv ? (query.cmpS2IdLimit + cb - 1U) / cb : 0;
         return Max(0, oriLast - oriFirst) <= ORI_PAGE_CACHE_CAPACITY &&
                Min(cmpPages, params.cmpTableSize) <= CMP_PAGE_SCRATCH_CAPACITY;
     }
@@ -295,8 +303,12 @@ public:
         uint32_t oriFirst = static_cast<uint32_t>(cursor / params.oriBlockSize);
         int64_t oriLast = (oriEnd + params.oriBlockSize - 1) / params.oriBlockSize;
         uint32_t oriPages = static_cast<uint32_t>(Max(0, Min(oriLast, params.oriTableSize) - oriFirst));
-        uint32_t cmpPages = static_cast<uint32_t>(
-            Min(params.cmpTableSize, (query.cmpS2IdLimit + params.cmpBlockSize - 1) / params.cmpBlockSize));
+        uint32_t cmpPages =
+            hasCmpKv ? static_cast<uint32_t>(Min(
+                           params.cmpTableSize, (query.cmpS2IdLimit + params.cmpBlockSize - 1) / params.cmpBlockSize)) :
+                       0U;
+        // cmpEnd is always 0 in pure SWA, so CopyIndexSpan's count==0 guard
+        // already skips the (unset) indicesGm read here.
         CopyIndexSpan(sparse, indicesGm, query.topKBaseOffset, static_cast<uint32_t>(cmpEnd));
         if (!oriPageCached || oriPageBatch != query.bIdx || oriPageFirst != oriFirst || oriPageCount != oriPages) {
             CopyIndexSpan(oriTable, oriTableGm, static_cast<uint64_t>(query.bIdx) * params.oriTableSize + oriFirst,
@@ -308,7 +320,7 @@ public:
             oriPageChecked = false;
             oriPageBounded = false;
         }
-        const bool cacheCmp = cmpEnd <= MAX_PREPARED_CMP_ROWS && cmpPages <= CMP_PAGE_CACHE_CAPACITY;
+        const bool cacheCmp = hasCmpKv && cmpEnd <= MAX_PREPARED_CMP_ROWS && cmpPages <= CMP_PAGE_CACHE_CAPACITY;
         if (cacheCmp) {
             cmpTable = addresses[CMP_PAGE_CACHE_OFFSET].template ReinterpretCast<int32_t>();
             if (!cmpPageCached || cmpPageBatch != query.bIdx || cmpPageCount != cmpPages) {
@@ -319,7 +331,7 @@ public:
                 cmpPageChecked = false;
                 cmpPageBounded = false;
             }
-        } else {
+        } else if (hasCmpKv) {
             // More than512 prepared cmp rows overlap the cache range. Invalidate
             // before any such address write, and retain the original scratch path.
             cmpPageCached = false;
@@ -336,6 +348,12 @@ public:
 #pragma unroll 1
         for (uint32_t stream = 0U; stream < 2U; ++stream) {
             const bool isCmp = stream != 0U;
+            // Pure SWA skips the cmp stream entirely: ResolveRecords would hit
+            // the same guard (count==0) but keep the call explicit for clarity.
+            if (isCmp && !hasCmpKv) {
+                cmpRows = 0U;
+                continue;
+            }
             uint32_t rows = ResolveRecords(
                 isCmp ? cmpTable : oriTable, sparse, work, addresses[isCmp ? 512U : 0U],
                 isCmp ? static_cast<uint32_t>(cmpEnd) : static_cast<uint32_t>(oriEnd - cursor),
@@ -357,7 +375,7 @@ public:
                 }
             }
         }
-        if (cmpRows == 0xFFFFFFFFU) {
+        if (cmpRows == 0xFFFFFFFFU && hasCmpKv) {
             cmpRows = 0;
             for (int64_t i = 0; i < cmpEnd; ++i) {
                 int64_t token = sparse.GetValue(static_cast<uint32_t>(i));
@@ -483,6 +501,44 @@ public:
         return (static_cast<int64_t>(info.bIdx) * (cmp ? params.cmpSeq : params.oriSeq) + token) * RECORD_BYTES;
     }
 
+    // Group append-ahead: validates each member query's new token
+    // [oriEnd, oriEnd+memberRows) against the ori page table and appends
+    // their physical rows after the base ori prepared rows (entry
+    // MAX_PREPARED_ORI_ROWS+m for token oriEnd+m). Call while the raw SWA
+    // window is still live, before UsePreparedSelection. Returns false when
+    // any token is unmapped; the caller then publishes plan[2]==0 so both
+    // sides fall back together.
+    __aicore__ inline bool PrepareSpanRows(LocalTensor<uint32_t> addresses, uint32_t memberRows)
+    {
+        const int64_t first = oriEnd;
+        for (uint32_t m = 0U; m < memberRows; ++m) {
+            int64_t token = first + m;
+            int64_t page = token / params.oriBlockSize;
+            int32_t physicalBlock =
+                page < params.oriTableSize ?
+                    oriTableGm.GetValue(static_cast<uint64_t>(query.bIdx) * params.oriTableSize + page) :
+                    -1;
+            if (physicalBlock < 0 || static_cast<uint32_t>(physicalBlock) >= params.oriBlocks) {
+                return false;
+            }
+            addresses.SetValue(MAX_PREPARED_ORI_ROWS + m, static_cast<uint32_t>(physicalBlock) * params.oriBlockSize +
+                                                              static_cast<uint32_t>(token % params.oriBlockSize));
+        }
+        return true;
+    }
+
+    // True when cmp_kv exists (CSA); false means pure SWA with cmpRows always 0.
+    __aicore__ inline bool HasCmpKv() const
+    {
+        return hasCmpKv;
+    }
+
+    // Ori sequence length of the current query's batch, cached by BeginQuery.
+    __aicore__ inline int64_t OriLength() const
+    {
+        return static_cast<int64_t>(query.actOriS2Size);
+    }
+
 private:
     static constexpr uint32_t CAUSAL_MASK_MODE = 3;
     static constexpr uint32_t SLIDING_WINDOW_MASK_MODE = 4;
@@ -494,7 +550,7 @@ private:
     GlobalTensor<int32_t> indicesGm, oriTableGm, cmpTableGm, cuQGm, cuOriGm, cuCmpGm;
     GlobalTensor<int32_t> usedQGm, usedOriGm, usedCmpGm, residualGm, topkLengthGm;
     bool hasUsedQ = false, hasUsedOri = false, hasUsedCmp = false;
-    bool hasResidual = false, hasTopkLength = false;
+    bool hasResidual = false, hasTopkLength = false, hasCmpKv = false;
     RunInfo query{};
     int64_t cursor = 0, oriEnd = 0, cmpEnd = 0;
     uint32_t block = 0;

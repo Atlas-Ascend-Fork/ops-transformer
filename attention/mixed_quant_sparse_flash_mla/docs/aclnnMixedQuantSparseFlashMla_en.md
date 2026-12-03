@@ -1368,7 +1368,16 @@ On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, enable INT
 - `sinksOptional` retains its optional parameter position, but the current Host implementation requires FLOAT with shape `(qN,)`; it cannot be omitted.
 - Batch consistency is not supported. When the effective KV is empty, attnOut and valid Softmax LSE are both 0. Padding queries also output 0. Physical KV Tensors must still satisfy the non-empty shape constraints.
 
+In the pure SWA scenario, only `oriKvOptional` is passed for sliding-window attention (pure SWA and INT8 CSA are distinguished by whether `cmpKvOptional` is passed: absent means pure SWA, present means INT8 CSA; the metadata must be generated with the same input set, i.e. hasCmpKv=false). The KV record protocol, data types, layout, and stride constraints are the same as those of INT8 CSA. The differences are as follows:
+
+- `cmpKvOptional`, `cmpSparseIndicesOptional`, `cmpBlockSizeOptional`, `cuSeqlensCmpKvOptional`, `sequsedCmpKvOptional`, `cmpBlockTableOptional`, and `cmpResidualKvOptional` must not be passed in.
+- `cmpRatio=1`, `cmpMaskMode=0`, and `layoutKvOptional` supports only PA_BBND.
+- For INT8 input, the presence of `cmpKvOptional` alone determines the routing: omitting `cmpKvOptional` is handled as pure SWA, passing `cmpKvOptional` is handled as INT8 CSA, and mixing other cmp-side parameters across the two paths is not allowed.
+- The constraints on `oriKvOptional`, `oriMaskMode`, and windows are the same as those of INT8 CSA.
+- In the pure SWA scenario, the `cmpKvOptional` record protocol is identical to that of CSA (608 bytes), and the metadata computation for the compressed KV path is automatically skipped. The output semantics with an empty effective KV are the same as those of CSA.
+
 See [INT8 CSA Parameter Constraints in the README](../README_en.md#int8-csa-parameter-constraints) for the complete parameter and byte protocol constraints.
+
 <!-- end id14 -->
 
 ## Example

@@ -131,10 +131,13 @@ def dense_oracle(data, round_kv=True):
     )
     lse = torch.zeros(lse_shape, dtype=torch.float64)
     for batch in range(len(op["seqused_q"])):
-        oq, oc = int(op["seqused_ori_kv"][batch]), int(op["seqused_cmp_kv"][batch])
+        oq = int(op["seqused_ori_kv"][batch])
+        oc = int(op["seqused_cmp_kv"][batch]) if op["cmp_kv"] is not None else 0
         qlen = int(op["seqused_q"][batch])
         caches = {}
-        for stream, length in (("ori", oq), ("cmp", oc)):
+        for stream, length in (
+            (("ori", oq), ("cmp", oc)) if op["cmp_kv"] is not None else (("ori", oq),)
+        ):
             rows = [
                 scalar_decode(physical_record(op, stream, batch, t))
                 for t in range(length)
@@ -163,7 +166,7 @@ def dense_oracle(data, round_kv=True):
                     and (op["ori_win_right"] == -1 or t <= anchor + op["ori_win_right"])
                 ]
             visible = oc
-            if op["cmp_mask_mode"] == 3:
+            if op["cmp_kv"] is not None and op["cmp_mask_mode"] == 3:
                 residual = (
                     int(op["cmp_residual_kv"][batch])
                     if op["cmp_residual_kv"] is not None
@@ -177,18 +180,23 @@ def dense_oracle(data, round_kv=True):
                         // op["cmp_ratio"],
                     ),
                 )
-            indices = op["cmp_sparse_indices"][query_index][0].tolist()
-            count = min(len(indices), visible)
-            if op["cmp_topk_length"] is not None:
-                count = min(count, int(op["cmp_topk_length"][query_index][0]))
             selected = []
-            for value in indices[:count]:
-                if value == -1:
-                    break
-                if 0 <= value < visible:
-                    selected.append(value)
-            keys = np.concatenate(
-                (caches["ori"][positions], caches["cmp"][selected]), axis=0
+            if op["cmp_kv"] is not None:
+                indices = op["cmp_sparse_indices"][query_index][0].tolist()
+                count = min(len(indices), visible)
+                if op["cmp_topk_length"] is not None:
+                    count = min(count, int(op["cmp_topk_length"][query_index][0]))
+                for value in indices[:count]:
+                    if value == -1:
+                        break
+                    if 0 <= value < visible:
+                        selected.append(value)
+            keys = (
+                np.concatenate(
+                    (caches["ori"][positions], caches["cmp"][selected]), axis=0
+                )
+                if op["cmp_kv"] is not None
+                else caches["ori"][positions]
             )
             if len(keys) == 0:
                 continue
@@ -496,6 +504,80 @@ def test_int8_csa_device_multiple_tiles(
     assert_l0_dual_benchmark(actual, expected, high_precision, "multi-tile attention")
     assert_l0_dual_benchmark(
         actual_lse, expected_lse, high_precision_lse, "multi-tile softmax LSE"
+    )
+
+
+@pytest.mark.int8_npu
+@pytest.mark.skipif(
+    os.environ.get("MQSMLA_INT8_NPU") != "1",
+    reason="A2/A3 NPU execution requires MQSMLA_INT8_NPU=1",
+)
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("layout_kv", ["PA_BBND"])
+def test_int8_pure_swa_device_fused_groups(dtype, layout_kv, tmp_path, monkeypatch):
+    """INT8 pure SWA prefill with fused query groups (heads=32, trailing group of 3).
+
+    Pure SWA only supports PA_BBND kv layout. The last group of three queries
+    fuses into one tile (actMBaseSize=96, vecDealM=48), so one AIV starts
+    mid-head-block; the window mask must resolve each row's query from its
+    absolute row index.
+    """
+    from batch.mixed_quant_sparse_flash_mla_process import test_mqsmla_quant_process_ci
+
+    monkeypatch.setenv("ATK_TASK_OUTPUT_PATH", str(tmp_path))
+    params = dict(
+        Testcase_Name=f"int8_pure_swa_fused_group_{layout_kv}_{dtype}",
+        layout_q="TND",
+        layout_kv=layout_kv,
+        q_type=dtype,
+        ori_kv_type=torch.int8,
+        cmp_kv_type=None,
+        B=1,
+        S1=6,
+        S2=160,
+        T1=6,
+        N1=32,
+        N2=1,
+        D=512,
+        K=0,
+        block_num1=2,
+        block_num2=0,
+        block_size1=128,
+        block_size2=128,
+        cu_seqlens_q=[0, 6],
+        seqused_q=[6],
+        seqused_ori_kv=[160],
+        seqused_cmp_kv=None,
+        cu_seqlens_ori_kv=[0, 160],
+        cu_seqlens_cmp_kv=None,
+        cmp_residual_kv=None,
+        softmax_scale=512**-0.5,
+        cmp_ratio=1,
+        ori_mask_mode=4,
+        cmp_mask_mode=0,
+        ori_win_left=127,
+        ori_win_right=0,
+        quant_mode=1,
+        tile_size=64,
+        rope_head_dim=64,
+        template_run_mode="SWA",
+        topk_value_mode=1,
+        return_softmax_lse=True,
+        batch_consistency=False,
+        q_datarange=[-0.25, 0.25],
+        ori_kv_datarange=[-4, 4],
+        cmp_kv_datarange=[-4, 4],
+    )
+    data = golden.gen_data(params)
+    high_precision, high_precision_lse = dense_oracle(data, round_kv=False)
+    actual, expected, expected_lse, actual_lse = test_mqsmla_quant_process_ci(
+        data,
+        device_id=int(os.environ.get("DEVICE_ID", "0")),
+    )
+    assert actual.shape == expected.shape and actual.dtype == dtype
+    assert_l0_dual_benchmark(actual, expected, high_precision, "fused group attention")
+    assert_l0_dual_benchmark(
+        actual_lse, expected_lse, high_precision_lse, "fused group softmax LSE"
     )
 
 

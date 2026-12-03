@@ -55,8 +55,8 @@ public:
     {
         preparedInt8 = prepared;
     }
-    __aicore__ inline void PrepareInt8Selection(Int8CsaInput<SAST>& selection, uint64_t planOffset, uint32_t& oriRows,
-                                                uint32_t& cmpRows);
+    __aicore__ inline bool PrepareInt8Selection(Int8CsaInput<SAST>& selection, uint64_t planOffset, uint32_t& oriRows,
+                                                uint32_t& cmpRows, uint32_t memberRows);
     __aicore__ inline void ProcessVec1L(const RunInfo& mqVecInfo);
     __aicore__ inline void ProcessVec2L(const RunInfo& mqVecInfo);
     __aicore__ inline void InitBuffers(TPipe* pipe);
@@ -495,6 +495,40 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ElewiseCompute
     Muls(mmResUb, mmResUb, static_cast<T>(tilingData->tqBaseParams.softmaxScale), mqDealRows * mqColumns);
     PipeBarrier<PIPE_V>();
 
+    // Fused pure-SWA tiles run several queries in one M block: each row is
+    // one head of a different query, so mask every query's own window inside
+    // the shared span, using the same row mapping as the bf16 path below.
+    if (mqVecInfo.int8OriBatched && mqVecInfo.int8OriBatchRows > 0U) {
+        uint32_t rowBase = mqVecSplitInfo.nBufferStartM + mqVecSplitInfo.vecStartM + startRow;
+        int64_t tileStart = static_cast<int64_t>(mqVecInfo.s2StartPoint) +
+                            static_cast<int64_t>(mqVecInfo.s2Idx) * mqVecConstInfo.s2BaseSize;
+        // Fused tile rows are q-major: every gSize consecutive rows share one
+        // query window. rowBase comes from the AIV row split, which is only
+        // 16-aligned and may fall inside a query's head block, so derive each
+        // row's query from its absolute index instead of stepping by gSize.
+        for (uint32_t row = 0; row < mqDealRows; ++row) {
+            uint32_t qRel = (rowBase + row) / mqVecConstInfo.gSize;
+            int64_t queryPos = static_cast<int64_t>(mqVecInfo.s1Idx) + qRel;
+            int64_t maskRight = static_cast<int64_t>(mqVecInfo.actOriS2Size) -
+                                static_cast<int64_t>(mqVecInfo.actS1Size) + queryPos + mqVecConstInfo.oriWinRight;
+            int64_t maskLeft = maskRight - mqVecConstInfo.oriWinRight - mqVecConstInfo.oriWinLeft;
+            if (maskLeft < 0) {
+                maskLeft = 0;
+            }
+            int64_t localLeft = maskLeft - tileStart;
+            int64_t localRight = maskRight - tileStart;
+            if (localLeft > 0) {
+                int64_t leftMaskEnd = Min(localLeft - 1, static_cast<int64_t>(mqColumns) - 1);
+                SetInfInBlk(mmResUb[row * mqColumns], 1, mqColumns, 0, leftMaskEnd);
+            }
+            if (localRight + 1 < static_cast<int64_t>(mqColumns)) {
+                int64_t rightMaskStart = Max(localRight + 1, static_cast<int64_t>(0));
+                SetInfInBlk(mmResUb[row * mqColumns], 1, mqColumns, rightMaskStart,
+                            static_cast<int64_t>(mqColumns) - 1);
+            }
+        }
+    }
+
     // INT8 input tiles contain only selected, valid tokens. The softmax
     // implementation already masks the aligned tail using the actual N size.
     if constexpr (SAST::int8Kv) {
@@ -563,18 +597,23 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::SetInfInBlk(co
     if (startId > endId) {
         return;
     }
-    int64_t firstBlock = startId / BLOCK_ELEMENT_NUM;
-    int64_t lastBlock = endId / BLOCK_ELEMENT_NUM;
-    for (int64_t block = firstBlock; block <= lastBlock; ++block) {
-        int64_t blockStart = block * BLOCK_ELEMENT_NUM;
-        int64_t begin = startId > blockStart ? startId - blockStart : 0;
-        int64_t finish = endId < blockStart + BLOCK_ELEMENT_NUM - 1 ? endId - blockStart : BLOCK_ELEMENT_NUM - 1;
-        uint64_t maskValue = 0;
-        for (int64_t bit = begin; bit <= finish; ++bit) {
-            maskValue |= (1ULL << static_cast<uint64_t>(bit));
-        }
-        uint64_t mask[2] = {maskValue, 0};
+    int64_t start = startId < 0 ? 0 : startId;
+    int64_t end = endId >= static_cast<int64_t>(mqColumns) ? static_cast<int64_t>(mqColumns) - 1 : endId;
+    if (start > end) {
+        return;
+    }
+    // Same arithmetic mask construction as sparse_flash_mla: no per-bit scalar loop.
+    uint64_t curStart = static_cast<uint64_t>(start);
+    uint64_t curEnd = static_cast<uint64_t>(end);
+    while (curStart <= curEnd) {
+        uint64_t blockStart = curStart / BLOCK_ELEMENT_NUM * BLOCK_ELEMENT_NUM;
+        uint64_t blockEnd = blockStart + BLOCK_ELEMENT_NUM - 1;
+        blockEnd = blockEnd > curEnd ? curEnd : blockEnd;
+        uint64_t preMask = (1LLU << (curStart - blockStart)) - 1;
+        uint64_t postMask = ~((1LLU << (blockEnd - blockStart + 1)) - 1);
+        uint64_t mask[2] = {~(preMask | postMask), 0};
         Duplicate(mmResUb[blockStart], SOFTMAX_MIN_NUM, mask, mqDealRows, 1, mqColumns / BLOCK_ELEMENT_NUM);
+        curStart = blockEnd + 1;
     }
 }
 
@@ -1094,10 +1133,8 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::InitInt8Output
 }
 
 template <typename SAST>
-__aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::PrepareInt8Selection(Int8CsaInput<SAST>& selection,
-                                                                                       uint64_t planOffset,
-                                                                                       uint32_t& oriRows,
-                                                                                       uint32_t& cmpRows)
+__aicore__ inline bool KvQuantSparseFlashMlaCsaBlockVector<SAST>::PrepareInt8Selection(
+    Int8CsaInput<SAST>& selection, uint64_t planOffset, uint32_t& oriRows, uint32_t& cmpRows, uint32_t memberRows)
 {
     // Reuse the arch22 input-buffer events and its allocated page/index buffers.
     static_assert((1024U + 128U + 8192U) * sizeof(int32_t) <= ConstInfo::MQ_BUFFER_BYTES_32K * 2U);
@@ -1106,6 +1143,12 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::PrepareInt8Sel
     // The scheduler has already computed this query's dynamic range. Resolve
     // it once using that same state; the Vector input object only owns KV handles.
     selection.CacheQueryAddresses(inputBuff1.Get<int32_t>(), v0ValidSizeBuff.Get<uint32_t>(), oriRows, cmpRows);
+    // Group append-ahead: map each member query's new token and publish the
+    // physical rows right after the base ori rows. A mapping failure makes
+    // this query publish plan[2]==0 so the scheduler and this AIV both take
+    // the per-query fallback.
+    const bool spanOk =
+        memberRows != 0U ? selection.PrepareSpanRows(v0ValidSizeBuff.Get<uint32_t>(), memberRows) : true;
     SetFlag<HardEvent::V_MTE2>(SYNC_INPUT_BUF1_FLAG);
     SetFlag<HardEvent::V_MTE2>(SYNC_INPUT_BUF1_PONG_FLAG);
     preparedInt8 = true;
@@ -1118,7 +1161,8 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::PrepareInt8Sel
     auto counts = v0ValidSizeBuff.Get<float>()[ConstInfo::MQ_BUFFER_BYTES_8K / sizeof(float) - 8U];
     counts.SetValue(0, static_cast<float>(static_cast<int32_t>(oriRows)));
     counts.SetValue(1, static_cast<float>(static_cast<int32_t>(cmpRows)));
-    for (uint32_t i = 2; i < 8U; ++i) {
+    counts.SetValue(2, spanOk ? static_cast<float>(static_cast<int32_t>(memberRows)) : 0.0f);
+    for (uint32_t i = 3; i < 8U; ++i) {
         counts.SetValue(i, 0.0f);
     }
     SetFlag<HardEvent::S_MTE3>(0);
@@ -1126,6 +1170,7 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::PrepareInt8Sel
     DataCopy(vec2ResGm[planOffset + GetSubBlockIdx() * 8U], counts, 8U);
     SetFlag<HardEvent::MTE3_S>(0);
     WaitFlag<HardEvent::MTE3_S>(0);
+    return spanOk;
 }
 
 template <typename SAST>

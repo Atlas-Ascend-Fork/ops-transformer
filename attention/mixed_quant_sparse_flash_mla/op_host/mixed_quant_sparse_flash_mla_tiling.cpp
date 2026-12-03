@@ -483,11 +483,15 @@ ge::graphStatus MQSMLAInfoParser::GetS2Size()
 {
     if (mqsmlaKvLayout_ == MQSMLALayout::TND) {
         mqsmlaKvSeqSize_ = GetAxisNum(mqsmlaOriKvShape_, MQSMLAAxis::T, mqsmlaKvLayout_);
-        mqsmlaCmpKvSeqSize_ = GetAxisNum(mqsmlaCmpKvShape_, MQSMLAAxis::T, mqsmlaKvLayout_);
+        if (mqsmlaParams_.cmpKv.tensor != nullptr) {
+            mqsmlaCmpKvSeqSize_ = GetAxisNum(mqsmlaCmpKvShape_, MQSMLAAxis::T, mqsmlaKvLayout_);
+        }
         return ge::GRAPH_SUCCESS;
     } else if (mqsmlaKvLayout_ == MQSMLALayout::BSND) {
         mqsmlaKvSeqSize_ = GetAxisNum(mqsmlaOriKvShape_, MQSMLAAxis::S, mqsmlaKvLayout_);
-        mqsmlaCmpKvSeqSize_ = GetAxisNum(mqsmlaCmpKvShape_, MQSMLAAxis::S, mqsmlaKvLayout_);
+        if (mqsmlaParams_.cmpKv.tensor != nullptr) {
+            mqsmlaCmpKvSeqSize_ = GetAxisNum(mqsmlaCmpKvShape_, MQSMLAAxis::S, mqsmlaKvLayout_);
+        }
         return ge::GRAPH_SUCCESS;
     } else if (mqsmlaKvLayout_ == MQSMLALayout::PA_BBND) {
         return GetS2SizeForPageAttention();
@@ -562,6 +566,10 @@ ge::graphStatus MQSMLAInfoParser::GetKvstride()
         if (npuArch_ == NpuArch::DAV_2201) {
             mqsmlaOriKvStrides_.push_back(mqsmlaOriKvStride_);
         }
+    }
+    if (mqsmlaParams_.cmpKv.tensor == nullptr) {
+        // Pure SWA: cmp_kv absent, keep cmp stride members at zero.
+        return ge::GRAPH_SUCCESS;
     }
     if (mqsmlaCmpKvStrides != nullptr && mqsmlaCmpKvStrides->GetDimNum() > 0) {
         for (size_t mqsmlaIndex = 0; mqsmlaIndex < mqsmlaCmpKvStrides->GetDimNum(); mqsmlaIndex++) {
@@ -693,8 +701,9 @@ static ge::graphStatus TilingPrepareForMixedQuantSparseFlashMla(gert::TilingPars
 ge::graphStatus MixedQuantSparseFlashMlaTiling::DoOpTiling(MQSMLATilingInfo* tilingInfo)
 {
     if (tilingInfo->npuArch == NpuArch::DAV_2201) {
-        // Sliding-window INT8 attention may omit cmp_kv, so dispatch on ori_kv alone.
-        if (tilingInfo->quantMode == 1 && tilingInfo->oriKvType == ge::DT_INT8) {
+        // quant_mode=1 + ori_kv INT8: INT8 CSA (cmp_kv present) or pure SWA (cmp_kv absent).
+        if (tilingInfo->quantMode == 1 && tilingInfo->oriKvType == ge::DT_INT8 &&
+            (tilingInfo->cmpKvType == ge::DT_INT8 || tilingInfo->opParamInfo.cmpKv.tensor == nullptr)) {
             return DoInt8CsaTiling(tilingInfo);
         }
         return DoTurboQuantTiling(tilingInfo);

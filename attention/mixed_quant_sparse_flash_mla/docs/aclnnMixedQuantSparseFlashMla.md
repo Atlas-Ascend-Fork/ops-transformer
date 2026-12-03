@@ -1470,7 +1470,16 @@ metadataOptional校验：
 - `sinksOptional`沿用可选参数位置，但当前版本Host要求必传FLOAT、shape为`(qN,)`，不能省略。
 - 本路径不支持batch一致性。空有效KV时attnOut和有效Softmax LSE均为0；padding query也输出0。物理Tensor仍需满足非空shape约束。
 
+纯SWA场景仅传入`oriKvOptional`做滑动窗口注意力（纯SWA与INT8 CSA由是否传入`cmpKvOptional`区分：不传即按纯SWA处理，传入即按INT8 CSA处理；metadata须用相同输入集合即hasCmpKv=false生成），KV记录协议、数据类型、布局与stride约束均与INT8 CSA一致，差异点如下：
+
+- `cmpKvOptional`、`cmpSparseIndicesOptional`、`cmpBlockSizeOptional`、`cuSeqlensCmpKvOptional`、`sequsedCmpKvOptional`、`cmpBlockTableOptional`、`cmpResidualKvOptional`均不传。
+- `cmpRatio=1`、`cmpMaskMode=0`，且`layoutKvOptional`仅支持PA_BBND。
+- INT8输入下`cmpKvOptional`的存在性即决定路由：不传`cmpKvOptional`按纯SWA处理，传入`cmpKvOptional`按INT8 CSA处理，两种路径不允许混传其他cmp侧参数。
+- `oriKvOptional`、`oriMaskMode`及窗口约束与INT8 CSA一致。
+- 纯SWA场景下`cmpKvOptional`记录协议与CSA完全相同（608字节），压缩KV相关的metadata计算自动跳过；空有效KV时输出语义与CSA一致。
+
 完整参数及记录协议见[README中的INT8 CSA参数约束](../README.md#int8-csa参数约束)。
+
 <!-- end id14 -->
 
 <!-- npu="A3,910b" id13 -->
