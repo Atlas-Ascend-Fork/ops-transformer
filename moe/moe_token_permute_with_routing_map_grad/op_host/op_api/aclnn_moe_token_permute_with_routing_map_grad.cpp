@@ -501,6 +501,15 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMapGradGetWorkspaceSize(
         return ACLNN_SUCCESS;
     }
 
+    const auto& indexShape = sortedIndices->GetViewShape();
+    const auto rows = permutedTokenOutputGrad->GetViewShape().GetDim(0);
+    if (GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_2201 &&
+        (indexShape.GetDimNum() != INDEX_SHAPE_1 || indexShape.GetDim(0) != rows)) {
+        OP_LOGW("sortedIndices must be one-dimensional with %ld elements to match permutedTokenOutputGrad. "
+                "Correct its shape before executing the operator.",
+                rows);
+    }
+
     auto permutedTokenOutputGradContiguous = l0op::Contiguous(permutedTokenOutputGrad, uniqueExecutor.get());
     CHECK_RET(permutedTokenOutputGradContiguous != nullptr, ACLNN_ERR_INNER_NULLPTR);
     const aclTensor* permutedProbsOutputGradOptionalContiguous = nullptr;
