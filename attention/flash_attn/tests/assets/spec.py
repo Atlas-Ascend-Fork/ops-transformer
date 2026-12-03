@@ -40,6 +40,10 @@ class FlashAttnSpec:
     def customize_inputs(*args, **kwargs):
         return _load("inputs").customize_inputs(*args, **kwargs)
 
+    tolerance = {
+        dtype: {"standard": "close"} for dtype in ("float16", "bfloat16", "float32")
+    }
+
     compare = (
         staticmethod(_load("cross_check").compare)
         if _load("cross_check").enabled()
