@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include <gtest/gtest.h>
+#include "../../../../../common/moe/op_kernel/attention_ffn_context.h"
 #include "../../../../op_kernel/ffn_to_attention_v2_tiling.h"
 #include "../../../../op_kernel/ffn_to_attention_v2_tilling_key.h"
 #include "mc2_tiling_case_executor.h"
@@ -42,6 +43,7 @@ constexpr int64_t DEFAULT_CCL_BUFFER_SIZE = 4LL * MB_SIZE;
 constexpr int64_t MIN_CCL_BUFFER_SIZE = 2LL * MB_SIZE;
 constexpr int64_t RANK_TABLE_CCL_BUFFER_SIZE = 32LL * MB_SIZE;
 constexpr int64_t MULTI_MICRO_BATCH_CCL_BUFFER_SIZE = 8LL * MB_SIZE;
+constexpr uint32_t CONTEXT_ELEMENTS = static_cast<uint32_t>(sizeof(Mc2Aclnn::AttentionFFNContext) / sizeof(int32_t));
 
 uint64_t AlignUp(uint64_t value, uint64_t alignment)
 {
@@ -58,6 +60,7 @@ enum class InvalidInput {
     ACTUAL_TOKEN_NUM_DTYPE,
     X_FORMAT,
     CONTEXT_SHAPE,
+    CONTEXT_LENGTH,
     CONTEXT_DTYPE,
     CONTEXT_FORMAT,
 };
@@ -65,9 +68,12 @@ enum class InvalidInput {
 std::vector<TensorDescription> BuildInputs(bool rankTableMode, InvalidInput invalidInput = InvalidInput::NONE)
 {
     std::vector<TensorDescription> inputs = {
-        {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},       {{{1584, 7168}, {1584, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
-        {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND}, {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
-        {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND}, {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
+        {{{CONTEXT_ELEMENTS}, {CONTEXT_ELEMENTS}}, ge::DT_INT32, ge::FORMAT_ND},
+        {{{1584, 7168}, {1584, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
+        {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
+        {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
+        {{{1584}, {1584}}, ge::DT_INT32, ge::FORMAT_ND},
         {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
     };
     if (rankTableMode) {
@@ -102,11 +108,16 @@ std::vector<TensorDescription> BuildInputs(bool rankTableMode, InvalidInput inva
         case InvalidInput::CONTEXT_SHAPE:
             inputs[0] = TensorDescription{{{1, 1}, {1, 1}}, ge::DT_INT32, ge::FORMAT_ND};
             break;
+        case InvalidInput::CONTEXT_LENGTH:
+            inputs[0] =
+                TensorDescription{{{CONTEXT_ELEMENTS - 1U}, {CONTEXT_ELEMENTS - 1U}}, ge::DT_INT32, ge::FORMAT_ND};
+            break;
         case InvalidInput::CONTEXT_DTYPE:
-            inputs[0] = TensorDescription{{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND};
+            inputs[0] = TensorDescription{{{CONTEXT_ELEMENTS}, {CONTEXT_ELEMENTS}}, ge::DT_FLOAT, ge::FORMAT_ND};
             break;
         case InvalidInput::CONTEXT_FORMAT:
-            inputs[0] = TensorDescription{{{1}, {1}}, ge::DT_INT32, ge::FORMAT_FRACTAL_NZ};
+            inputs[0] =
+                TensorDescription{{{CONTEXT_ELEMENTS}, {CONTEXT_ELEMENTS}}, ge::DT_INT32, ge::FORMAT_FRACTAL_NZ};
             break;
         case InvalidInput::NONE:
             break;
@@ -265,8 +276,8 @@ INSTANTIATE_TEST_SUITE_P(InvalidInputs, FFNToAttentionV2InvalidInputTest,
                                          InvalidInput::MICRO_BATCH_IDS_SHAPE, InvalidInput::TOKEN_IDS_SHAPE,
                                          InvalidInput::EXPERT_OFFSETS_SHAPE, InvalidInput::ACTUAL_TOKEN_NUM_SHAPE,
                                          InvalidInput::ACTUAL_TOKEN_NUM_DTYPE, InvalidInput::X_FORMAT,
-                                         InvalidInput::CONTEXT_SHAPE, InvalidInput::CONTEXT_DTYPE,
-                                         InvalidInput::CONTEXT_FORMAT));
+                                         InvalidInput::CONTEXT_SHAPE, InvalidInput::CONTEXT_LENGTH,
+                                         InvalidInput::CONTEXT_DTYPE, InvalidInput::CONTEXT_FORMAT));
 
 TEST_F(FFNToAttentionV2Arch35TilingTest, RejectsInvalidBs)
 {

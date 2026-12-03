@@ -12,9 +12,11 @@
 #include <string>
 #include <vector>
 #include <gtest/gtest.h>
+#include "../../../../../common/moe/op_kernel/attention_ffn_context.h"
 #include "../../../../op_kernel/attention_to_ffn_v2_tiling.h"
 #include "../../../../op_kernel/attention_to_ffn_v2_tiling_key.h"
 #include "mc2_tiling_case_executor.h"
+#include "../../../../../common/tests/ut/formal_error_assertions.h"
 
 namespace AttentionToFfnV2UT {
 namespace {
@@ -30,13 +32,14 @@ struct AttentionToFfnV2CompileInfo {};
 
 // 1GB win capacity; the URMA win-layout check only enforces a lower bound.
 constexpr int64_t CCL_BUFFER_SIZE = 1LL << 30;
+constexpr uint32_t CONTEXT_ELEMENTS = static_cast<uint32_t>(sizeof(Mc2Aclnn::AttentionFFNContext) / sizeof(int32_t));
 
-std::vector<TensorDescription> BuildInputs(bool quant, bool activeMask, uint32_t contextDim = 1U,
+std::vector<TensorDescription> BuildInputs(bool quant, bool activeMask, uint32_t contextElements = CONTEXT_ELEMENTS,
                                            ge::DataType contextDtype = ge::DT_INT32,
                                            ge::Format contextFormat = ge::FORMAT_ND)
 {
     const gert::StorageShape contextShape =
-        contextDim == 1U ? gert::StorageShape{{1}, {1}} : gert::StorageShape{{1, 1}, {1, 1}};
+        gert::StorageShape{{static_cast<int64_t>(contextElements)}, {static_cast<int64_t>(contextElements)}};
     std::vector<TensorDescription> inputs = {
         {contextShape, contextDtype, contextFormat},
         {{{1, 16, 7168}, {1, 16, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
@@ -56,6 +59,13 @@ std::vector<TensorDescription> BuildInputs(bool quant, bool activeMask, uint32_t
     if (activeMask) {
         inputs.emplace_back(gert::StorageShape{{1, 16}, {1, 16}}, ge::DT_BOOL, ge::FORMAT_ND);
     }
+    return inputs;
+}
+
+std::vector<TensorDescription> BuildTwoDimContextInputs(bool quant, bool activeMask)
+{
+    std::vector<TensorDescription> inputs = BuildInputs(quant, activeMask);
+    inputs[0] = TensorDescription{gert::StorageShape{{1, 1}, {1, 1}}, ge::DT_INT32, ge::FORMAT_ND};
     return inputs;
 }
 
@@ -126,17 +136,39 @@ class AttentionToFfnV2ContextValidationTest : public testing::Test {};
 
 TEST_F(AttentionToFfnV2ContextValidationTest, RejectsTwoDimensionalContext)
 {
-    ExecuteTilingCase(BuildInputs(false, false, 2U), false, false, ge::GRAPH_FAILED);
+    ExecuteTilingCase(BuildTwoDimContextInputs(false, false), false, false, ge::GRAPH_FAILED);
+}
+
+TEST_F(AttentionToFfnV2ContextValidationTest, RejectsShortContext)
+{
+    Mc2ErrorCodeUT::ExcelErrorReportScope errorReportScope;
+    ExecuteTilingCase(BuildInputs(false, false, 1U), false, false, ge::GRAPH_FAILED);
+    Mc2ErrorCodeUT::ExpectExcelFormalError(
+        "EZ0026", "context", "1",
+        ("the 1-D INT32 context must contain at least " + std::to_string(CONTEXT_ELEMENTS) +
+         " elements (sizeof(AttentionFFNContext) / sizeof(int32_t))")
+            .c_str());
+}
+
+TEST_F(AttentionToFfnV2ContextValidationTest, RejectsBoundaryShortContext)
+{
+    Mc2ErrorCodeUT::ExcelErrorReportScope errorReportScope;
+    ExecuteTilingCase(BuildInputs(false, false, CONTEXT_ELEMENTS - 1U), false, false, ge::GRAPH_FAILED);
+    Mc2ErrorCodeUT::ExpectExcelFormalError(
+        "EZ0026", "context", std::to_string(CONTEXT_ELEMENTS - 1U).c_str(),
+        ("the 1-D INT32 context must contain at least " + std::to_string(CONTEXT_ELEMENTS) +
+         " elements (sizeof(AttentionFFNContext) / sizeof(int32_t))")
+            .c_str());
 }
 
 TEST_F(AttentionToFfnV2ContextValidationTest, RejectsNonInt32Context)
 {
-    ExecuteTilingCase(BuildInputs(false, false, 1U, ge::DT_FLOAT), false, false, ge::GRAPH_FAILED);
+    ExecuteTilingCase(BuildInputs(false, false, CONTEXT_ELEMENTS, ge::DT_FLOAT), false, false, ge::GRAPH_FAILED);
 }
 
 TEST_F(AttentionToFfnV2ContextValidationTest, RejectsFractalNzContext)
 {
-    ExecuteTilingCase(BuildInputs(false, false, 1U, ge::DT_INT32, ge::FORMAT_FRACTAL_NZ), false, false,
+    ExecuteTilingCase(BuildInputs(false, false, CONTEXT_ELEMENTS, ge::DT_INT32, ge::FORMAT_FRACTAL_NZ), false, false,
                       ge::GRAPH_FAILED);
 }
 

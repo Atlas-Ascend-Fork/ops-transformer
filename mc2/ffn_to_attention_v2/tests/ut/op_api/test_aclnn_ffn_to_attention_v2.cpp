@@ -12,6 +12,7 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include "../../../../common/moe/op_kernel/attention_ffn_context.h"
 #include "test_aclnn_ffn_to_attention_v2_helper.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "op_api_ut_common/tensor_desc.h"
@@ -22,6 +23,7 @@ using namespace op;
 using namespace std;
 
 namespace FFNToAttentionV2UT {
+constexpr int64_t CONTEXT_ELEMENTS = static_cast<int64_t>(sizeof(Mc2Aclnn::AttentionFFNContext) / sizeof(int32_t));
 
 class AclnnFfnToAttentionV2Test : public testing::Test {
 protected:
@@ -40,7 +42,7 @@ protected:
 
 TEST_F(AclnnFfnToAttentionV2Test, TestFfnToAttentionV2AttnRankTable)
 {
-    TensorDesc context = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc context = TensorDesc({CONTEXT_ELEMENTS}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc x = TensorDesc({1584, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc sessionIds = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc microBatchIds = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
@@ -68,7 +70,7 @@ TEST_F(AclnnFfnToAttentionV2Test, TestFfnToAttentionV2AttnRankTable)
 
 TEST_F(AclnnFfnToAttentionV2Test, TestFfnToAttentionV2NoAttnRankTable)
 {
-    TensorDesc context = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc context = TensorDesc({CONTEXT_ELEMENTS}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc x = TensorDesc({1584, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc sessionIds = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc microBatchIds = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);

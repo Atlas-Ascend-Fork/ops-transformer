@@ -17,6 +17,7 @@
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
+#include "../../../../common/moe/op_kernel/attention_ffn_context.h"
 #include "op_api_ut_common/tensor_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "opdev/platform.h"
@@ -26,6 +27,7 @@ using namespace op;
 using namespace std;
 
 namespace AttentionToFfnV2UT {
+constexpr int64_t CONTEXT_ELEMENTS = static_cast<int64_t>(sizeof(Mc2Aclnn::AttentionFFNContext) / sizeof(int32_t));
 class AclnnAttentionToFfnV2Test : public testing::Test {
 protected:
     static void SetUpTestCase()
@@ -43,7 +45,7 @@ protected:
 
 TEST_F(AclnnAttentionToFfnV2Test, TestAttentionToFfnV2NoQuant)
 {
-    TensorDesc context = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc context = TensorDesc({CONTEXT_ELEMENTS}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc x = TensorDesc({1, 16, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc sessionId = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc microBatchId = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);
@@ -80,7 +82,7 @@ TEST_F(AclnnAttentionToFfnV2Test, TestAttentionToFfnV2NoQuant)
 
 TEST_F(AclnnAttentionToFfnV2Test, TestAttentionToFfnV2Quant)
 {
-    TensorDesc context = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc context = TensorDesc({CONTEXT_ELEMENTS}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc x = TensorDesc({1, 16, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc sessionId = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc microBatchId = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);

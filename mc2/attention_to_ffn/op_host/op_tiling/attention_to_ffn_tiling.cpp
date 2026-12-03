@@ -36,6 +36,7 @@
 #include "mc2_hcom_topo_info.h"
 #include "attention_to_ffn_tiling_base.h"
 #include "attention_to_ffn_tiling_checks.h"
+#include "../../../common/moe/op_kernel/attention_ffn_context.h"
 #include "../../op_kernel/attention_to_ffn_tiling.h"
 #include "../../op_kernel/attention_to_ffn_tiling_key.h"
 
@@ -978,6 +979,16 @@ static ge::graphStatus CheckMc2Context(const gert::TilingContext* context, const
             "non-FRACTAL_NZ"),
         return ge::GRAPH_FAILED);
 
+    constexpr int64_t contextElements = static_cast<int64_t>(sizeof(Mc2Aclnn::AttentionFFNContext) / sizeof(int32_t));
+    const int64_t actualContextElements = contextStorageShape->GetStorageShape().GetDim(0);
+    OP_TILING_CHECK(actualContextElements < contextElements,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "context", std::to_string(actualContextElements).c_str(),
+                        (std::string("the 1-D INT32 context must contain at least ") + std::to_string(contextElements) +
+                         " elements (sizeof(AttentionFFNContext) / sizeof(int32_t))")
+                            .c_str()),
+                    return ge::GRAPH_FAILED);
+
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1104,7 +1115,7 @@ ge::graphStatus AttentionToFFNTilingFuncBase(gert::TilingContext* context, const
 
     if (config.isMc2Context) {
         OP_TILING_CHECK(CheckMc2Context(context, nodeName, config) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(nodeName, "Tiling check context failed."), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Tiling check context failed."), return ge::GRAPH_FAILED);
     }
 
     OP_TILING_CHECK(context->GetInputShape(config.xIndex) == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "x"),
