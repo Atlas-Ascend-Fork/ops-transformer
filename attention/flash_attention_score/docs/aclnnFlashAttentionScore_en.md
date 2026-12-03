@@ -187,7 +187,7 @@ aclnnStatus aclnnFlashAttentionScore(
         <td>scaleValue</td>
         <td>Optional input</td>
         <td>scale in the formula, representing the scaling factor.</td>
-        <td>-</td>
+        <td>It is recommended to choose a value in (0, 1] based on the model and formula, for example, 1/sqrt(d). Large values, zero, or negative values may cause numerical overflow or accuracy issues for some inputs; validate the value for the actual scenario.</td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
