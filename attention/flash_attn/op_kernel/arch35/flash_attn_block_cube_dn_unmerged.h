@@ -16,6 +16,7 @@
 #define FLASH_ATTN_BLOCK_CUBE_DN_UNMERGED_H_
 
 #include "../utils/flash_attn_type.h"
+#include "../../../common/op_kernel/memcopy/attn_copy_gm_to_l1.h"
 #include "../../../common/op_kernel/arch_info.h"
 
 namespace FlashAttnKernel {

@@ -25,7 +25,7 @@
 #include "../../../common/op_kernel/arch35/vf/vf_flash_decode_arch35.h"
 #include "../../../common/op_kernel/const_def.h"
 #include "../../../common/op_kernel/init_output.h"
-#include "../memory_copy_arch35.h"
+#include "../../../common/op_kernel/memcopy/copy_ub_to_gm.h"
 #include "../utils/attenmask_m_s1.h"
 #include "../../../common/op_kernel/arch_info.h"
 
@@ -134,9 +134,10 @@ public:
     static constexpr GmFormat OUT_FORMAT = GetAttentionOutGmFormat<LAYOUT_OUT>();
     using FaGmTensorOut = FaGmTensor<OUTPUT_T, OUT_FORMAT, SEQLEN_T, IS_TND<LAYOUT_OUT>()>;
     FaGmTensorOut outGmTensor_;
+    static constexpr GmFormat LSE_FORMAT = IS_TND<LAYOUT_T>() ? GmFormat::LSE_N2GT : GmFormat::LSE_BN2GS1;
+    FaGmTensor<float, LSE_FORMAT, SEQLEN_T, IS_TND<LAYOUT_T>()> lseGmTensor_;
     CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMAT, UbFormat::S1_ONLY> copyAttenOutUbToGm_;
     GlobalTensor<OUTPUT_T> attentionOutGm_;
-    GlobalTensor<float> softmaxLseGm_;
     GlobalTensor<uint8_t> attenMaskGmInt_;
     GlobalTensor<float> accumOutGm_;
     GlobalTensor<float> softmaxFDSumGm_;
@@ -165,7 +166,7 @@ public:
                            outGmTensor_, attentionOut);
 
         if (constInfo_.isSoftmaxLseEnable) {
-            softmaxLseGm_.SetGlobalBuffer((__gm__ float*)softmaxLse);
+            InitLseBuffer(softmaxLse);
         }
 
         if constexpr (HAS_MASK) {
@@ -311,15 +312,27 @@ public:
                 if (unlikely(constInfo_.learnableSinkFlag)) {
                     uint64_t seqSize = LAYOUT_T == FA_LAYOUT::TND ? tSize : constInfo_.s1Size;
                     AttentionCommon::InitOutputPerHead<float, EVENT_ID1, LSE_POP_BUF_START_ADDR, LSE_POP_BUF_ELE_SIZE>(
-                        softmaxLseGm_, sinkGm_, lseTotalSize, seqSize, constInfo_.n2Size * constInfo_.gSize,
+                        lseGmTensor_.gmTensor, sinkGm_, lseTotalSize, seqSize, constInfo_.n2Size * constInfo_.gSize,
                         vecCoreNum);
                 } else {
                     AttentionCommon::InitOutput<float, EVENT_ID1, LSE_POP_BUF_START_ADDR, LSE_POP_BUF_ELE_SIZE, true>(
-                        softmaxLseGm_, lseTotalSize, vecCoreNum, LSE_INIT_VAL);
+                        lseGmTensor_.gmTensor, lseTotalSize, vecCoreNum, LSE_INIT_VAL);
                 }
             }
 
             SyncAll();
+        }
+    }
+
+    __aicore__ inline void InitLseBuffer(__gm__ uint8_t* softmaxLse)
+    {
+        lseGmTensor_.gmTensor.SetGlobalBuffer((__gm__ float*)softmaxLse);
+        if constexpr (IS_TND<LAYOUT_T>()) {
+            lseGmTensor_.offsetCalculator.Init(constInfo_.t1Size, constInfo_.n2Size, constInfo_.gSize,
+                                               qSeqLensTool_.cuSeqLensParser);
+        } else {
+            lseGmTensor_.offsetCalculator.Init(constInfo_.bSize, constInfo_.n2Size, constInfo_.gSize, constInfo_.s1Size,
+                                               qSeqLensTool_.seqUsedParser);
         }
     }
 
@@ -367,21 +380,15 @@ public:
         ComputeLseOutputVF(lseUb, softmaxSumTmp, softmaxMaxTmp, runInfo.actVecMSize);
         Mutex::Unlock<PIPE_V>(UB_OUT_LSE_OUT_EVENT0 + lseOutUbBufId_);
         Mutex::Lock<PIPE_MTE3>(UB_OUT_LSE_OUT_EVENT0 + lseOutUbBufId_);
-
-        uint32_t n1Idx = runInfo.n2Idx * constInfo_.gSize + runInfo.gIdx;
-        uint32_t n1Size = constInfo_.n2Size * constInfo_.gSize;
-
-        if constexpr (LAYOUT_T == FA_LAYOUT::TND) {
-            uint32_t prefixBS1 = qSeqLensTool_.cuSeqLensParser.GetTBase(runInfo.bIdx);
-            uint64_t gmBaseOffset = static_cast<uint64_t>(n1Idx) * constInfo_.t1Size + prefixBS1;
-            DataCopySoftmaxLseS1OnlyTNDtoNTArch35<T>(softmaxLseGm_, lseUb, gmBaseOffset, vecMIdx, runInfo.actVecMSize);
-        } else {
-            uint64_t gmBaseOffset = static_cast<uint64_t>(runInfo.bIdx) * n1Size * constInfo_.s1Size +
-                                    static_cast<uint64_t>(n1Idx) * constInfo_.s1Size;
-            uint64_t qActSeqLens = qSeqLensTool_.seqUsedParser.GetActualSeqLength(runInfo.bIdx);
-            DataCopySoftmaxLseS1OnlyBXXDArch35<T>(softmaxLseGm_, lseUb, gmBaseOffset, vecMIdx, runInfo.actVecMSize,
-                                                  qActSeqLens);
+        uint32_t rows = runInfo.actVecMSize;
+        if constexpr (!IS_TND<LAYOUT_T>()) {
+            uint64_t actualS1 = qSeqLensTool_.seqUsedParser.GetActualSeqLength(runInfo.bIdx);
+            rows = vecMIdx < actualS1 ? AttentionCommon::Min(rows, actualS1 - vecMIdx) : 0;
         }
+        GmCoordS1Only coord{
+            .bIdx = runInfo.bIdx, .n2Idx = runInfo.n2Idx, .gIdx = runInfo.gIdx, .s1Idx = vecMIdx, .s1DealSize = rows};
+        CopyLseOutUbToGm<float, LSE_FORMAT, UbFormat::S1_ONLY> copyLse;
+        copyLse(lseGmTensor_, lseUb, coord);
         Mutex::Unlock<PIPE_MTE3>(UB_OUT_LSE_OUT_EVENT0 + lseOutUbBufId_);
         lseOutUbBufId_ = (lseOutUbBufId_ + 1) % UB_LSE_OUT_BUFCNT;
     }

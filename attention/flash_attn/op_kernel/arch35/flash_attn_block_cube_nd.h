@@ -16,6 +16,7 @@
 #define FLASH_ATTN_BLOCK_CUBE_ND_H_
 
 #include "../utils/flash_attn_type.h"
+#include "../../../common/op_kernel/memcopy/attn_copy_gm_to_l1.h"
 #include "../../../common/op_kernel/matmul.h"
 #include "../../../common/op_kernel/const_def.h"
 #include "../../../common/op_kernel/arch_info.h"
