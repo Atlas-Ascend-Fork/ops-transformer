@@ -36,11 +36,19 @@ CMP_GRAD_EXTERN_C ge::graphStatus TilingCompressorGradArch35(gert::TilingContext
 
 CMP_GRAD_EXTERN_C ge::graphStatus TilingCompressorGrad(gert::TilingContext* context)
 {
+    // context 判空分支：此时无 context 可取算子名，按注册名硬编码（日志规范 LOG-2 判空豁免）
     OP_CHECK_IF(context == nullptr, OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("CompressorGrad", "context", "is nullptr"),
                 return ge::GRAPH_FAILED);
+    // GetNodeName() 可能返回 nullptr（ComputeNodeInfo 缺失时框架直接给 nullptr）；后续日志要把算子名
+    // 传给预定义错误码宏，而宏内部用 std::string 构造 entityName，nullptr 会抛异常，故先判空拦截。
+    // 该分支拿不到算子名，按注册名硬编码（日志规范 LOG-2 判空豁免）
+    if (context->GetNodeName() == nullptr) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("CompressorGrad", "opName", "got from TilingContext is nullptr");
+        return ge::GRAPH_FAILED;
+    }
     auto platformInfoPtr = context->GetPlatformInfo();
     OP_CHECK_IF(platformInfoPtr == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("CompressorGrad", "platformInfo", "is nullptr"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "platformInfo", "is nullptr"),
                 return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
 #ifdef COMPRESSOR_GRAD_HAS_ARCH35

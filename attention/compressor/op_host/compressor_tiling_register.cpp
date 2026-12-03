@@ -31,7 +31,7 @@ CMP_EXTERN_C ge::graphStatus TilingCompressorArch35(gert::TilingContext* context
 CMP_EXTERN_C ge::graphStatus TilingCompressorArch92(gert::TilingContext* context);
 
 struct CompressorCompileInfo {
-    int64_t core_num;
+    int64_t coreNum;
 };
 
 CMP_EXTERN_C ge::graphStatus TilingCompressor(gert::TilingContext* context)

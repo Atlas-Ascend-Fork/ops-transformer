@@ -489,18 +489,20 @@ def _get_cmp_block_count(b_idx, s_idx, start_pos, seq_used, cu_seqlens, ctx):
 #  Helper: 将全局 token 索引 tIdx 反向映射为 (bIdx, sIdx)
 # ================================================================
 def _get_pos_from_token_idx(t_idx, cu_seqlens, ctx):
-    result_b = t_idx // ctx.seq_size
-    result_s = t_idx % ctx.seq_size
     if ctx.layout == 1:
         cu_tensor = pl.make_tensor(
             cu_seqlens, [ctx.batch_size + 1], [1], dtype=pl.DT_INT32
         )
         result_b = 0
+        result_s = 0
         while result_b < ctx.batch_size:
             if t_idx < pl.getval(cu_tensor, result_b + 1):
                 result_s = t_idx - pl.getval(cu_tensor, result_b)
                 break
             result_b += 1
+    else:
+        result_b = t_idx // ctx.seq_size
+        result_s = t_idx % ctx.seq_size
     return result_b, result_s
 
 
@@ -1976,13 +1978,13 @@ def _arrange_x_zero_fill(
 ):
     """xArrangeGm 指定区域显式清零（防 mm2 读到未初始化 workspace 的 NaN 位模式）"""
     for hi in pl.range(0, hidden_size, D_BASE_SIZE * 2):
-        mx_tie = move_x_tiles.next()
-        pl.set_validshape(mx_tie, [rows, D_BASE_SIZE * 2])
+        mx_tile = move_x_tiles.next()
+        pl.set_validshape(mx_tile, [rows, D_BASE_SIZE * 2])
         if DataType == 0:
-            _vf_tile_zero_bf16(mx_tie, rows, D_BASE_SIZE * 2)
+            _vf_tile_zero_bf16(mx_tile, rows, D_BASE_SIZE * 2)
         else:
-            _vf_tile_zero_f16(mx_tie, rows, D_BASE_SIZE * 2)
-        pl.store(x_arrange_gm, mx_tie, [intra_group_idx, dst_row, hi])
+            _vf_tile_zero_f16(mx_tile, rows, D_BASE_SIZE * 2)
+        pl.store(x_arrange_gm, mx_tile, [intra_group_idx, dst_row, hi])
 
 
 def _arrange_x_copy_zone(
@@ -1990,10 +1992,10 @@ def _arrange_x_copy_zone(
 ):
     """xArrangeGm 区域拷贝（load src_gm → store dst_gm，源可为 x_gm 或 xArrangeGm）"""
     for hi in pl.range(0, hidden_size, D_BASE_SIZE * 2):
-        mx_tie = move_x_tiles.next()
-        pl.set_validshape(mx_tie, [rows, D_BASE_SIZE * 2])
-        pl.load(mx_tie, src_gm, [src_row, hi])
-        pl.store(dst_gm, mx_tie, [intra_group_idx, dst_row, hi])
+        mx_tile = move_x_tiles.next()
+        pl.set_validshape(mx_tile, [rows, D_BASE_SIZE * 2])
+        pl.load(mx_tile, src_gm, [src_row, hi])
+        pl.store(dst_gm, mx_tile, [intra_group_idx, dst_row, hi])
 
 
 def _arrange_x_copy_zone_self(
@@ -2001,10 +2003,10 @@ def _arrange_x_copy_zone_self(
 ):
     """xArrangeGm 区域拷贝（load src_gm → store dst_gm，源可为 x_gm 或 xArrangeGm）"""
     for hi in pl.range(0, hidden_size, D_BASE_SIZE * 2):
-        mx_tie = move_x_tiles.next()
-        pl.set_validshape(mx_tie, [rows, D_BASE_SIZE * 2])
-        pl.load(mx_tie, src_gm, [intra_group_idx, src_row, hi])
-        pl.store(dst_gm, mx_tie, [intra_group_idx, dst_row, hi])
+        mx_tile = move_x_tiles.next()
+        pl.set_validshape(mx_tile, [rows, D_BASE_SIZE * 2])
+        pl.load(mx_tile, src_gm, [intra_group_idx, src_row, hi])
+        pl.store(dst_gm, mx_tile, [intra_group_idx, dst_row, hi])
 
 
 def _arrange_x_prev_head(
@@ -2863,7 +2865,7 @@ def _init_vec_tile_groups(ivg_io_d_type, ivg_group_size, ivg_d_deal_size):
         compact=0,
     )
 
-    normel_tile_type = pl.TileType(
+    normal_tile_type = pl.TileType(
         shape=[M_BASE_SIZE * Coff, D_BASE_SIZE // Coff],
         dtype=pl.DT_FP32,
         target_memory=pl.MemorySpace.Vec,
@@ -2959,13 +2961,13 @@ def _init_vec_tile_groups(ivg_io_d_type, ivg_group_size, ivg_d_deal_size):
     )  # 16kB = 0x4000
 
     kv_tile_group = pl.make_tile_group(
-        type=normel_tile_type, addrs=[UB_KV_APE_ADDR], mutex_ids=[2]
+        type=normal_tile_type, addrs=[UB_KV_APE_ADDR], mutex_ids=[2]
     )  # 32kB = 0x8000
     softmax_score_tile_group = pl.make_tile_group(
-        type=normel_tile_type, addrs=[UB_SM_DSB_ADDR], mutex_ids=[3]
+        type=normal_tile_type, addrs=[UB_SM_DSB_ADDR], mutex_ids=[3]
     )  # 64kb = 0x10000
     d_kv_tile_group = pl.make_tile_group(
-        type=normel_tile_type, addrs=[UB_DKV_ADDR], mutex_ids=[4]
+        type=normal_tile_type, addrs=[UB_DKV_ADDR], mutex_ids=[4]
     )
 
     d_score_cast_tile_group = pl.make_tile_group(
@@ -2976,7 +2978,7 @@ def _init_vec_tile_groups(ivg_io_d_type, ivg_group_size, ivg_d_deal_size):
     )
 
     ape_tile_group = pl.make_tile_group(
-        type=normel_tile_type, addrs=[UB_KV_APE_ADDR], mutex_ids=[2]
+        type=normal_tile_type, addrs=[UB_KV_APE_ADDR], mutex_ids=[2]
     )
 
     d_score_cast_md_tile_group = pl.make_tile_group(

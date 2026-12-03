@@ -73,10 +73,10 @@ template <typename COMP>
 __aicore__ inline uint32_t CompressorTools<COMP>::GetSeqUsed(uint32_t bIdx)
 {
     if (isExistSeqUsed_) {
-        return (uint32_t)sequsedGm_.GetValue(bIdx);
+        return static_cast<uint32_t>(sequsedGm_.GetValue(bIdx));
     } else {
         if constexpr (COMP::xLayout == X_LAYOUT::TH) {
-            return (uint32_t)(cuSeqlensGm_.GetValue(bIdx + 1) - cuSeqlensGm_.GetValue(bIdx));
+            return static_cast<uint32_t>(cuSeqlensGm_.GetValue(bIdx + 1) - cuSeqlensGm_.GetValue(bIdx));
         } else {
             return toolParams_.seqSize;
         }
@@ -87,7 +87,7 @@ template <typename COMP>
 __aicore__ inline uint32_t CompressorTools<COMP>::GetStartPos(uint32_t bIdx)
 {
     if (isExistStartPos_) {
-        return (uint32_t)startPosGm_.GetValue(bIdx);
+        return static_cast<uint32_t>(startPosGm_.GetValue(bIdx));
     } else {
         return 0;
     }
@@ -107,9 +107,9 @@ template <typename COMP>
 __aicore__ inline uint32_t CompressorTools<COMP>::GetTIdxByBatch(uint32_t bIdx)
 {
     if constexpr (COMP::xLayout == X_LAYOUT::TH) {
-        return (uint32_t)(cuSeqlensGm_.GetValue(bIdx));
+        return static_cast<uint32_t>(cuSeqlensGm_.GetValue(bIdx));
     } else {
-        return (uint32_t)toolParams_.seqSize * bIdx;
+        return static_cast<uint32_t>(toolParams_.seqSize) * bIdx;
     }
 }
 
@@ -227,7 +227,7 @@ public:
 
     __aicore__ inline void Reset(uint32_t bIdx, uint32_t sIdx);
     __aicore__ inline void Reset(uint32_t bIdx, uint32_t sIdx, uint32_t dealedSeqCnt, uint32_t compressoredScCnt);
-    __aicore__ inline void SetMaxBatchSize(uint32_t batch_size);
+    __aicore__ inline void SetMaxBatchSize(uint32_t batchSize);
     __aicore__ inline void SetDealedSeqCnt(uint32_t dealedSeqCnt);
     __aicore__ inline void SetDealedTcCnt(uint32_t dealedTcCnt);
     __aicore__ inline void SetCompressoredScCnt(uint32_t compressoredScCnt);
@@ -250,7 +250,7 @@ private:
     Vec1SliceInfo sliceInfo_{};
     StatisticInfo statisticInfo_{};
     uint32_t needDealTcSize_ = 0U;
-    uint32_t batch_size_ = 0U;
+    uint32_t batchSize_ = 0U;
 };
 
 template <typename COMP>
@@ -260,7 +260,7 @@ __aicore__ inline void CompressorVec1SliceIterator<COMP>::Reset(uint32_t bIdx, u
     sliceInfo_.sIdx = sIdx;
     while (tools_.GetSeqLength(sliceInfo_.bIdx) == 0) {
         sliceInfo_.bIdx++;
-        if (sliceInfo_.bIdx == batch_size_) {
+        if (sliceInfo_.bIdx == batchSize_) {
             sliceInfo_.bIdx = 0;
         }
     }
@@ -280,9 +280,9 @@ __aicore__ inline void CompressorVec1SliceIterator<COMP>::Reset(uint32_t bIdx, u
 }
 
 template <typename COMP>
-__aicore__ inline void CompressorVec1SliceIterator<COMP>::SetMaxBatchSize(uint32_t batch_size)
+__aicore__ inline void CompressorVec1SliceIterator<COMP>::SetMaxBatchSize(uint32_t batchSize)
 {
-    this->batch_size_ = batch_size;
+    this->batchSize_ = batchSize;
 }
 
 template <typename COMP>
@@ -339,9 +339,9 @@ __aicore__ inline void CompressorVec1SliceIterator<COMP>::AdvanceToNextUsedBatch
             return;
         }
         sliceInfo_.bIdx++;
-        if (sliceInfo_.bIdx == batch_size_) {
+        if (sliceInfo_.bIdx == batchSize_) {
             // 终止而非回绕（防死循环；正常遍历不会触发）
-            sliceInfo_.bIdx = batch_size_ - 1;
+            sliceInfo_.bIdx = batchSize_ - 1;
             sliceInfo_.sIdx = 0;
             sliceInfo_.bSeqUsed = 0;
             sliceInfo_.bStartPos = tools_.GetStartPos(sliceInfo_.bIdx);
@@ -463,7 +463,7 @@ __aicore__ inline Vec1SliceInfo& CompressorVec1SliceIterator<COMP>::GetSlice()
             sliceInfo_.validSeqCnt = needDealTcSize_ * cmpRatio - sliceInfo_.headHolderSeqCnt;
         }
         uint64_t globalTotalSeqCnt = sliceInfo_.bStartPos + sliceInfo_.sIdx + sliceInfo_.validSeqCnt;
-        sliceInfo_.tailHolderSeqCnt = Align(globalTotalSeqCnt, (uint64_t)cmpRatio) - globalTotalSeqCnt;
+        sliceInfo_.tailHolderSeqCnt = Align(globalTotalSeqCnt, static_cast<uint64_t>(cmpRatio)) - globalTotalSeqCnt;
 
         // 计算本次可以处理的Tc个数
         sliceInfo_.dealTcSize =

@@ -234,15 +234,13 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::SplitK()
     // 每轮固定不变，预计算后主循环直接复用
     if (constInfo.kBaseNum > 1) {
         kStartIdx_ = constInfo.curGroupIdx % constInfo.kBaseNum;
-        if (kStartIdx_ + 1 < constInfo.kBaseNum) {
-            dealKSize_ = constInfo.kBaseSize;
-        } else {
-            dealKSize_ = constInfo.hSize - kStartIdx_ * constInfo.kBaseSize;
-        }
+        const uint32_t largerSlices =
+            (constInfo.hSize - constInfo.kBaseNum * constInfo.kBaseSize) / COMPRESSOR_K_SPLIT_ALIGNMENT;
+        hStart_ = kStartIdx_ * constInfo.kBaseSize + min(kStartIdx_, largerSlices) * COMPRESSOR_K_SPLIT_ALIGNMENT;
+        dealKSize_ = constInfo.kBaseSize + (kStartIdx_ < largerSlices ? COMPRESSOR_K_SPLIT_ALIGNMENT : 0U);
         if (constInfo.curGroupIdx >= constInfo.mGroupNum * constInfo.kBaseNum) {
             dealKSize_ = 0;
         }
-        hStart_ = kStartIdx_ * constInfo.kBaseSize;
     } else {
         kStartIdx_ = 0;
         dealKSize_ = constInfo.hSize;
@@ -268,12 +266,12 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::SkipInvalidBatch(Ba
     if (batchInfo.bIdx < constInfo.batchSize) {
         batchInfo.bStartPos = tools_.GetStartPos(batchInfo.bIdx);
         batchInfo.sIdx = 0;
-        batchInfo.headHolderSeq = (uint32_t)(batchInfo.bStartPos % constInfo.cmpRatio);
-        batchInfo.tcNum =
-            (uint32_t)((batchInfo.bStartPos + batchInfo.seqCnt + constInfo.cmpRatio - 1) / constInfo.cmpRatio -
-                       batchInfo.bStartPos / constInfo.cmpRatio);
-        batchInfo.compressedTcNum = (uint32_t)((batchInfo.bStartPos + batchInfo.seqUsedCnt) / constInfo.cmpRatio -
-                                               batchInfo.bStartPos / constInfo.cmpRatio);
+        batchInfo.headHolderSeq = static_cast<uint32_t>(batchInfo.bStartPos % constInfo.cmpRatio);
+        batchInfo.tcNum = CeilDivT(batchInfo.bStartPos + batchInfo.seqCnt, constInfo.cmpRatio) -
+                          batchInfo.bStartPos / constInfo.cmpRatio;
+        batchInfo.compressedTcNum =
+            static_cast<uint32_t>((batchInfo.bStartPos + batchInfo.seqUsedCnt) / constInfo.cmpRatio -
+                                  batchInfo.bStartPos / constInfo.cmpRatio);
     }
 }
 
@@ -328,7 +326,7 @@ __aicore__ inline BasicBlockInfo CompressorKernel<COMP, IS_FULL_LOAD>::SkipOneLo
                 uint64_t delta = (batchInfo.bStartPos + batchInfo.sIdx + quota) % constInfo.cmpRatio; // 超出对齐的部分
                 curDealSeq = quota - delta;
                 quota -= curDealSeq;
-                curDealTcNum = (curDealSeq + constInfo.cmpRatio - 1) / constInfo.cmpRatio;
+                curDealTcNum = CeilDivT(curDealSeq, constInfo.cmpRatio);
                 curDealCompressedTcNum = min(curDealTcNum, batchInfo.compressedTcNum);
                 // 更新当前组所需信息
                 UpdateCurGroup(basicBlockInfo, batchInfo, curGroupQuota, curDealSeq);
@@ -517,17 +515,19 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::CalcSplitCoreInfo()
                 (constInfo.kBaseNum > 1 ? constInfo.curGroupIdx / constInfo.kBaseNum : constInfo.curGroupIdx);
     }
 
-    constInfo.mm1ResSize = (uint64_t)constInfo.mBaseSize * constInfo.headDim * constInfo.coreGroupNum;
-    constInfo.vec1ResSize = (uint64_t)constInfo.mBaseSize * constInfo.headDim * constInfo.nSize;
+    constInfo.mm1ResSize = static_cast<uint64_t>(constInfo.mBaseSize) * constInfo.headDim * constInfo.coreGroupNum;
+    constInfo.vec1ResSize = static_cast<uint64_t>(constInfo.mBaseSize) * constInfo.headDim * constInfo.nSize;
 }
 
 template <typename COMP, bool IS_FULL_LOAD>
 __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::InitWorkspace(__gm__ uint8_t* workspace)
 {
-    uint32_t coff = (uint32_t)COMP::coff;
-    constInfo.mm1KvResSize = (uint64_t)constInfo.mGroupNum * constInfo.mBaseSize * constInfo.headDim * coff;
-    constInfo.mm1ScoreResSize = (uint64_t)constInfo.mGroupNum * constInfo.mBaseSize * constInfo.headDim * coff;
-    constInfo.dbSize = (uint64_t)constInfo.coreGroupNum * constInfo.mBaseSize * constInfo.headDim * coff;
+    uint32_t coff = static_cast<uint32_t>(COMP::coff);
+    constInfo.mm1KvResSize =
+        static_cast<uint64_t>(constInfo.mGroupNum) * constInfo.mBaseSize * constInfo.headDim * coff;
+    constInfo.mm1ScoreResSize =
+        static_cast<uint64_t>(constInfo.mGroupNum) * constInfo.mBaseSize * constInfo.headDim * coff;
+    constInfo.dbSize = static_cast<uint64_t>(constInfo.coreGroupNum) * constInfo.mBaseSize * constInfo.headDim * coff;
     if constexpr (IS_FULL_LOAD) {
         constInfo.mRowBase = constInfo.mStart;
     } else {
@@ -539,24 +539,26 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::InitWorkspace(__gm_
     uint32_t kIdx = constInfo.curGroupIdx % constInfo.kBaseNum;
     // mm1KvResGm
     mm1KvResGm.SetGlobalBuffer(
-        (__gm__ MM1_OUT_T*)(workspace + offset + (uint64_t)kIdx * constInfo.mm1KvResSize * sizeof(MM1_OUT_T)));
-    offset += (uint64_t)constInfo.dbWorkspaceRatio * constInfo.dbSize * sizeof(MM1_OUT_T);
+        (__gm__ MM1_OUT_T*)(workspace + offset +
+                            static_cast<uint64_t>(kIdx) * constInfo.mm1KvResSize * sizeof(MM1_OUT_T)));
+    offset += static_cast<uint64_t>(constInfo.dbWorkspaceRatio) * constInfo.dbSize * sizeof(MM1_OUT_T);
 
     uint64_t mm1ScoreResStartOffset = offset;
     // mm1ScoreResGm
     mm1ScoreResGm.SetGlobalBuffer(
-        (__gm__ MM1_OUT_T*)(workspace + offset + (uint64_t)kIdx * constInfo.mm1ScoreResSize * sizeof(MM1_OUT_T)));
-    offset += (uint64_t)constInfo.dbWorkspaceRatio * constInfo.dbSize * sizeof(MM1_OUT_T);
+        (__gm__ MM1_OUT_T*)(workspace + offset +
+                            static_cast<uint64_t>(kIdx) * constInfo.mm1ScoreResSize * sizeof(MM1_OUT_T)));
+    offset += static_cast<uint64_t>(constInfo.dbWorkspaceRatio) * constInfo.dbSize * sizeof(MM1_OUT_T);
 
     Vec1InputKvGm.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + mm1KvResStartOffset));
 
     Vec1InputScoreGm.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + mm1ScoreResStartOffset));
 
     vec1KvCacheGm.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + offset));
-    offset += constInfo.dbWorkspaceRatio * constInfo.vec1TailCacheSize * sizeof(MM1_OUT_T);
+    offset += static_cast<uint64_t>(constInfo.dbWorkspaceRatio) * constInfo.vec1TailCacheSize * sizeof(MM1_OUT_T);
 
     vec1ScoreCacheGm.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + offset));
-    offset += constInfo.dbWorkspaceRatio * constInfo.vec1TailCacheSize * sizeof(MM1_OUT_T);
+    offset += static_cast<uint64_t>(constInfo.dbWorkspaceRatio) * constInfo.vec1TailCacheSize * sizeof(MM1_OUT_T);
 }
 
 template <typename COMP, bool IS_FULL_LOAD>

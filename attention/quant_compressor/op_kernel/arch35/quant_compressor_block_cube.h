@@ -276,9 +276,9 @@ __aicore__ inline void QuantCompressorBlockCube<COMP, IS_FULL_LOAD>::LoadAToL0(c
     LoadData2DParamsV2 loadData2DParamsV2;
     loadData2DParamsV2.mStartPosition = 0;
     loadData2DParamsV2.kStartPosition = 0;
-    loadData2DParamsV2.mStep = mDealSizeAlign / NZ_FRACTAL_DIM;
+    loadData2DParamsV2.mStep = mDealSizeAlign >> 4;
     loadData2DParamsV2.kStep = kBase / NZ_C0_SIZE;
-    loadData2DParamsV2.srcStride = mSizeAlign / NZ_FRACTAL_DIM;
+    loadData2DParamsV2.srcStride = mSizeAlign >> 4;
     loadData2DParamsV2.dstStride = loadData2DParamsV2.mStep;
     loadData2DParamsV2.ifTranspose = false;
     LoadData(aL0Tensor, xL1Tensor[xTensorOffset], loadData2DParamsV2);
@@ -299,9 +299,9 @@ __aicore__ inline void QuantCompressorBlockCube<COMP, IS_FULL_LOAD>::LoadBToL0(L
     LoadData2DParamsV2 loadData2DParamsV2;
     loadData2DParamsV2.mStartPosition = 0;
     loadData2DParamsV2.kStartPosition = 0;
-    loadData2DParamsV2.mStep = nDealSizeAlign / NZ_FRACTAL_DIM;
+    loadData2DParamsV2.mStep = nDealSizeAlign >> 4;
     loadData2DParamsV2.kStep = kBase / NZ_C0_SIZE;
-    loadData2DParamsV2.srcStride = nSizeAlign / NZ_FRACTAL_DIM;
+    loadData2DParamsV2.srcStride = nSizeAlign >> 4;
     loadData2DParamsV2.dstStride = loadData2DParamsV2.mStep;
     loadData2DParamsV2.ifTranspose = false;
     LoadData(bL0Tensor, wL1Tensor[wTensorOffset], loadData2DParamsV2);
@@ -336,8 +336,8 @@ __aicore__ inline void QuantCompressorBlockCube<COMP, IS_FULL_LOAD>::CopyOutMm1R
     // coffId=0, 存左矩阵的数据; coffId=1, 存右矩阵的数据
     FixpipeParamsV220 fixParams;
     fixParams.mSize = mDealSize;
-    fixParams.srcStride = (mDealSize + NZ_FRACTAL_DIM - 1) / NZ_FRACTAL_DIM * NZ_FRACTAL_DIM; // 需要16对齐
-    fixParams.dstStride = (uint32_t)COMP::coff * constInfo_.headDim;
+    fixParams.srcStride = Align(mDealSize, NZ_FRACTAL_DIM); // 需要16对齐
+    fixParams.dstStride = static_cast<uint32_t>(COMP::coff) * constInfo_.headDim;
     fixParams.ndNum = 1;
 
     uint64_t nOffset;
@@ -348,8 +348,8 @@ __aicore__ inline void QuantCompressorBlockCube<COMP, IS_FULL_LOAD>::CopyOutMm1R
     }
     uint64_t dbOffset = info.cubeDbIdx * constInfo_.dbSize;
     uint64_t gmOffset = nOffset + coffId * constInfo_.headDim + mStart * fixParams.dstStride + dbOffset;
-    uint32_t kvOffset = (mDealSize + NZ_FRACTAL_DIM - 1) / NZ_FRACTAL_DIM * NZ_FRACTAL_DIM * nStart;
-    uint32_t scoreOffset = (mDealSize + NZ_FRACTAL_DIM - 1) / NZ_FRACTAL_DIM * NZ_FRACTAL_DIM *
+    uint32_t kvOffset = Align(mDealSize, NZ_FRACTAL_DIM) * nStart;
+    uint32_t scoreOffset = Align(mDealSize, NZ_FRACTAL_DIM) *
                            ((nStart + constInfo_.dBaseSize) % (WEIGHT_MATRIX_NUM * constInfo_.dBaseSize));
     if (nStart < constInfo_.dBaseSize) {
         fixParams.nSize = min(constInfo_.dBaseSize - nStart, nDealSize);
@@ -378,7 +378,7 @@ __aicore__ inline void QuantCompressorBlockCube<COMP, IS_FULL_LOAD>::ComputeMm1(
     static constexpr uint32_t M_L0_BASE = 128;
     static constexpr uint32_t K_L0_BASE = 256;
     static constexpr uint32_t N_L0_BASE = 128;
-    uint32_t nCoff = (uint32_t)COMP::coff;
+    uint32_t nCoff = static_cast<uint32_t>(COMP::coff);
 
     // hSize为K_SIZE=512的倍数
     uint32_t hStart, hSize;
@@ -452,7 +452,7 @@ __aicore__ inline void QuantCompressorBlockCube<COMP, IS_FULL_LOAD>::ComputeMm1(
                         MatrixMmad(cL0Tensor, aL0Tensor, bL0Tensor, actMDealSize, actNDealSize, actKDealSize,
                                    isInitL0C);
                         SetFlag<HardEvent::M_MTE1>(L0AB_EVENT0 + l0abBufId);
-                        l0abBufId = (l0abBufId + 1) % 2;
+                        l0abBufId = ((l0abBufId + 1) & 1U);
                     }
                     if (isLast) {
                         SetFlag<HardEvent::M_FIX>(L0C_EVENT0 + l0cBufId);
@@ -464,10 +464,10 @@ __aicore__ inline void QuantCompressorBlockCube<COMP, IS_FULL_LOAD>::ComputeMm1(
             }
 
             SetFlag<HardEvent::MTE1_MTE2>(W_EVENT0 + wBufId);
-            wBufId = (wBufId + 1) % 2;
+            wBufId = ((wBufId + 1) & 1U);
         }
         SetFlag<HardEvent::MTE1_MTE2>(X_EVENT0 + xBufId);
-        xBufId = (xBufId + 1) % 2;
+        xBufId = ((xBufId + 1) & 1U);
     }
 }
 

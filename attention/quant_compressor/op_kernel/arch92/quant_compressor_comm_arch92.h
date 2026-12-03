@@ -104,13 +104,14 @@ enum class TEMPLATE_ID : uint8_t {
     FULL_LOAD = 2
 };
 
-template <X_LAYOUT X_L, X_DTYPE X_T, COFF C, CACHE_MODE Cache_Mode, QUANT_MODE Quant_Mode, typename... Args>
+template <X_LAYOUT X_LAYOUT_VALUE, X_DTYPE X_DTYPE_VALUE, COFF COFF_VALUE, CACHE_MODE CACHE_MODE_VALUE,
+          QUANT_MODE QUANT_MODE_VALUE, typename... Args>
 struct COMPType {
-    static constexpr X_LAYOUT xLayout = X_L;
-    static constexpr X_DTYPE xDtype = X_T;
-    static constexpr COFF coff = C;
-    static constexpr CACHE_MODE cacheMode = Cache_Mode;
-    static constexpr QUANT_MODE quantMode = Quant_Mode;
+    static constexpr X_LAYOUT xLayout = X_LAYOUT_VALUE;
+    static constexpr X_DTYPE xDtype = X_DTYPE_VALUE;
+    static constexpr COFF coff = COFF_VALUE;
+    static constexpr CACHE_MODE cacheMode = CACHE_MODE_VALUE;
+    static constexpr QUANT_MODE quantMode = QUANT_MODE_VALUE;
 };
 
 struct CmpBlockInfo {
@@ -339,14 +340,6 @@ inline constexpr uint32_t BUFFER_SIZE_BYTE_8K = 8192;
 inline constexpr uint32_t BUFFER_SIZE_BYTE_16K = 16384;
 
 // VF算子公共常量
-inline constexpr uint32_t VF_D_SIZE_8 = 8;
-inline constexpr uint32_t VF_D_SIZE_16 = 16;
-inline constexpr uint32_t VF_D_SIZE_32 = 32;
-inline constexpr uint32_t VF_D_SIZE_64 = 64;
-inline constexpr uint32_t VF_D_SIZE_128 = 128;
-inline constexpr uint32_t VF_D_SIZE_256 = 256;
-inline constexpr uint32_t VF_D_SIZE_512 = 512;
-inline constexpr uint32_t VF_FLOAT_REP_SIZE = 64;
 inline constexpr uint32_t BUFFER_SIZE_BYTE_32K = 32768;
 inline constexpr uint32_t BUFFER_SIZE_BYTE_64K = 65536;
 
@@ -354,16 +347,16 @@ inline constexpr uint32_t BUFFER_SIZE_BYTE_64K = 65536;
 inline constexpr uint32_t BYTE_BLOCK = 32UL;
 inline constexpr uint32_t REPEAT_BLOCK_BYTE = 256U;
 
-template <typename C>
+template <typename T>
 __aicore__ inline constexpr uint32_t BlockElementNum()
 {
-    return (BYTE_BLOCK / sizeof(C));
+    return (BYTE_BLOCK / sizeof(T));
 }
 
-template <typename C>
+template <typename T>
 __aicore__ inline constexpr uint32_t RepeatElementNum()
 {
-    return (REPEAT_BLOCK_BYTE / sizeof(C));
+    return (REPEAT_BLOCK_BYTE / sizeof(T));
 }
 // BLOCK和REPEAT的FP32元素数
 inline constexpr uint32_t FP32_BLOCK_ELEMENT_NUM = BYTE_BLOCK / sizeof(float);         // 8

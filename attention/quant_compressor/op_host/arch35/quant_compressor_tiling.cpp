@@ -17,16 +17,73 @@
 #include <numeric>
 #include <functional>
 #include <algorithm>
-#include <unordered_map>
 #include <graph/utils/type_utils.h>
 #include "log/log.h"
+#include "op_common/op_host/util/math_util.h"
 #include "register/op_def_registry.h"
+#include "tiling/platform/platform_ascendc.h"
 #include "quant_compressor_tiling.h"
 
 using namespace ge;
 using namespace AscendC;
 namespace optiling {
 namespace {
+
+const std::map<std::string, std::vector<ge::DataType>> DTYPE_SUPPORT_MAP = {
+    {X_NAME, {ge::DT_HIFLOAT8}},        {WKV_NAME, {ge::DT_HIFLOAT8}},        {WGATE_NAME, {ge::DT_HIFLOAT8}},
+    {STATE_CACHE_NAME, {ge::DT_FLOAT}}, {APE_NAME, {ge::DT_FLOAT}},           {X_DESCALE_NAME, {ge::DT_FLOAT}},
+    {WKV_DESCALE_NAME, {ge::DT_FLOAT}}, {WGATE_DESCALE_NAME, {ge::DT_FLOAT}}, {STATE_BLOCK_TABLE_NAME, {ge::DT_INT32}},
+    {CU_SEQLENS_NAME, {ge::DT_INT32}},  {SEQUSED_NAME, {ge::DT_INT32}},       {START_POS_NAME, {ge::DT_INT32}},
+    {CMP_KV_NAME, {ge::DT_BF16}}};
+
+const std::map<std::string, std::vector<uint32_t>> DIM_NUM_MAP = {
+    {X_NAME, {COMPRESSOR_DIM_NUM_2, COMPRESSOR_DIM_NUM_3}},
+    {WKV_NAME, {COMPRESSOR_DIM_NUM_2}},
+    {WGATE_NAME, {COMPRESSOR_DIM_NUM_2}},
+    {STATE_CACHE_NAME, {COMPRESSOR_DIM_NUM_3}},
+    {APE_NAME, {COMPRESSOR_DIM_NUM_2}},
+    {X_DESCALE_NAME, {COMPRESSOR_DIM_NUM_1}},
+    {WKV_DESCALE_NAME, {COMPRESSOR_DIM_NUM_1}},
+    {WGATE_DESCALE_NAME, {COMPRESSOR_DIM_NUM_1}},
+    {STATE_BLOCK_TABLE_NAME, {COMPRESSOR_DIM_NUM_2, COMPRESSOR_DIM_NUM_1}},
+    {CU_SEQLENS_NAME, {COMPRESSOR_DIM_NUM_1}},
+    {SEQUSED_NAME, {COMPRESSOR_DIM_NUM_1}},
+    {START_POS_NAME, {COMPRESSOR_DIM_NUM_1}},
+    {CMP_KV_NAME, {COMPRESSOR_DIM_NUM_2, COMPRESSOR_DIM_NUM_3}}};
+
+const std::map<std::string, uint32_t> LAYOUT_DIM_MAP = {
+    {"BSH", COMPRESSOR_DIM_NUM_3},
+    {"TH", COMPRESSOR_DIM_NUM_2},
+};
+
+const std::vector<int64_t> COFF{1, 2};
+const std::vector<uint32_t> HEAD_DIM{128, 512};
+const std::vector<int64_t> CACHE_MODE{1, 2};
+
+// cu_seqlens 首维恒等于 batchSize + 1，因此至少为 1（为 0 时 batchSize 会下溢）
+constexpr uint32_t CU_SEQLENS_MIN_DIM0 = 1;
+
+template <typename T>
+ge::graphStatus GetAttr(const gert::RuntimeAttrs* attrs, size_t index, const std::string& name, const char* opName,
+                        T& out)
+{
+    const T* ptr = attrs->GetAttrPointer<T>(index);
+    OP_CHECK_IF(ptr == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, name), return ge::GRAPH_FAILED);
+    out = *ptr;
+    return ge::GRAPH_SUCCESS;
+}
+
+std::string LayoutTypeToStr(LayoutType layout)
+{
+    switch (layout) {
+        case LayoutType::LAYOUT_BSH:
+            return "BSH";
+        case LayoutType::LAYOUT_TH:
+            return "TH";
+        default:
+            return "UNKNOWN_LAYOUT";
+    }
+}
 
 ge::graphStatus QuantCompressorTiling::ConvertRequiredParams(gert::TilingContext& context,
                                                              QuantCompressorContext& quantCompressorContext)
@@ -88,11 +145,12 @@ ge::graphStatus QuantCompressorTiling::ConvertContext(gert::TilingContext& conte
                                                       QuantCompressorContext& quantCompressorContext)
 {
     if (context.GetNodeName() == nullptr) {
+        // NodeName 为 nullptr，拿不到算子名（传 context 时框架只会打成 nil），此处按注册名硬编码
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "opName", "got from TilingContext is nullptr");
         return ge::GRAPH_FAILED;
     }
 
-    OP_LOGI("Getting Context");
+    OP_LOGI(context.GetNodeName(), "getting context");
 
     quantCompressorContext.opName = context.GetNodeName();
     quantCompressorContext.opType = context.GetNodeType();
@@ -105,11 +163,22 @@ ge::graphStatus QuantCompressorTiling::ConvertContext(gert::TilingContext& conte
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context.GetNodeName(), "attrs",
                                                          "attrs got from TilingContext is nullptr"),
                 return ge::GRAPH_FAILED);
-    quantCompressorContext.quantMode = attrs->GetAttrPointer<int>(QUANT_MODE_ATTR_INDEX);
-    quantCompressorContext.coff = attrs->GetAttrPointer<int>(COFF_ATTR_INDEX);
-    quantCompressorContext.cmpRatio = attrs->GetAttrPointer<int>(CMP_RATIO_ATTR_INDEX);
-    quantCompressorContext.cacheMode = attrs->GetAttrPointer<int>(CACHE_MODE_ATTR_INDEX);
-    quantCompressorContext.stateCacheStrideDim0 = attrs->GetAttrPointer<int>(STATE_CACHE_STRIDE_DIM0_ATTR_INDEX);
+    OP_CHECK_IF(GetAttr(attrs, QUANT_MODE_ATTR_INDEX, QUANT_MODE_NAME, quantCompressorContext.opName,
+                        quantCompressorContext.quantMode) != ge::GRAPH_SUCCESS,
+                , return ge::GRAPH_FAILED);
+    OP_CHECK_IF(GetAttr(attrs, COFF_ATTR_INDEX, COFF_NAME, quantCompressorContext.opName,
+                        quantCompressorContext.coff) != ge::GRAPH_SUCCESS,
+                , return ge::GRAPH_FAILED);
+    OP_CHECK_IF(GetAttr(attrs, CMP_RATIO_ATTR_INDEX, CMP_RATIO_NAME, quantCompressorContext.opName,
+                        quantCompressorContext.cmpRatio) != ge::GRAPH_SUCCESS,
+                , return ge::GRAPH_FAILED);
+    OP_CHECK_IF(GetAttr(attrs, CACHE_MODE_ATTR_INDEX, CACHE_MODE_NAME, quantCompressorContext.opName,
+                        quantCompressorContext.cacheMode) != ge::GRAPH_SUCCESS,
+                , return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        GetAttr(attrs, STATE_CACHE_STRIDE_DIM0_ATTR_INDEX, STATE_CACHE_STRIDE_DIM0_NAME, quantCompressorContext.opName,
+                quantCompressorContext.stateCacheStrideDim0) != ge::GRAPH_SUCCESS,
+        , return ge::GRAPH_FAILED);
     quantCompressorContext.batchConsistency = context.GetDeterministicLevel();
     OP_LOGD(context.GetNodeName(), "deterministic_level=%d", context.GetDeterministicLevel());
     OP_CHECK_IF(context.GetWorkspaceSizes(1) == nullptr,
@@ -127,15 +196,7 @@ ge::graphStatus QuantCompressorTiling::GetNpuInfo()
                 return ge::GRAPH_FAILED);
 
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context_->platformInfo);
-    socVersion_ = ascendcPlatform.GetSocVersion();
-    npuArch_ = ascendcPlatform.GetCurNpuArch();
-
     libapiSize_ = ascendcPlatform.GetLibApiWorkSpaceSize();
-
-    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize_);
-    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, l1Size_);
-    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, l0cSize_);
-    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_B, l0bSize_);
 
     aivNum_ = ascendcPlatform.GetCoreNumAiv();
     aicNum_ = ascendcPlatform.GetCoreNumAic();
@@ -160,15 +221,14 @@ ge::graphStatus QuantCompressorTiling::SetBaseInfo()
         baseParams_->hiddenSize = context_->x.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_1);
     }
 
-    baseParams_->cmpRatio = static_cast<uint32_t>(*context_->cmpRatio);
-    coff = static_cast<uint8_t>(*context_->coff);
-    baseParams_->headDim = context_->wkv.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0) / coff;
-    baseParams_->stateCacheStrideDim0 = static_cast<uint64_t>(*context_->stateCacheStrideDim0);
+    baseParams_->cmpRatio = static_cast<uint32_t>(cmpRatio_);
+    baseParams_->headDim = context_->wkv.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0) / coff_;
+    baseParams_->stateCacheStrideDim0 = stateCacheStrideDim0_;
     baseParams_->nSize = 2; // 2:每个核处理两个基本块后做全核同步
     baseParams_->usedCoreNum = aicNum_;
     baseParams_->batchConsistency = static_cast<uint32_t>(context_->batchConsistency);
     OP_LOGI(context_->opName, "[TILING] bSize:%u  tSize:%u cmpRatio:%u coff:%u, stateCacheStrideDim0:%llu",
-            baseParams_->batchSize, baseParams_->tokenSize, baseParams_->cmpRatio, coff,
+            baseParams_->batchSize, baseParams_->tokenSize, baseParams_->cmpRatio, coff_,
             baseParams_->stateCacheStrideDim0);
 
     return ge::GRAPH_SUCCESS;
@@ -178,7 +238,7 @@ ge::graphStatus QuantCompressorTiling::SetPageAttentionInfo() const
 {
     pageAttentionParams_->blockNum = context_->stateCache.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0);
     pageAttentionParams_->blockSize = context_->stateCache.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_1);
-    if (static_cast<uint8_t>(*context_->cacheMode) == static_cast<uint8_t>(CACHE_MODE::LINEAR_BUFFER)) {
+    if (static_cast<uint8_t>(cacheMode_) == static_cast<uint8_t>(CACHE_MODE::LINEAR_BUFFER)) {
         pageAttentionParams_->maxBlockNumPerBatch =
             context_->stateBlockTable.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_1);
     }
@@ -189,17 +249,12 @@ ge::graphStatus QuantCompressorTiling::SetPageAttentionInfo() const
 ge::graphStatus QuantCompressorTiling::SetWorkSpaceInfo() const
 {
     workspaceParams_->dbWorkspaceRatio = DB_WORKSPACE_RATIO;
-    workspaceParams_->mm1KvResSize = innerSplitParams_->mBaseSize * baseParams_->headDim * coff;
-    workspaceParams_->mm1ScoreResSize = innerSplitParams_->mBaseSize * baseParams_->headDim * coff;
-    if (coff == COFF_VALUE_2) {
+    workspaceParams_->mm1KvResSize = innerSplitParams_->mBaseSize * baseParams_->headDim * coff_;
+    workspaceParams_->mm1ScoreResSize = innerSplitParams_->mBaseSize * baseParams_->headDim * coff_;
+    if (coff_ == COFF_VALUE_2) {
         workspaceParams_->vec1TailCacheSize = baseParams_->cmpRatio * baseParams_->headDim;
     }
 
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus QuantCompressorTiling::SetScenarioInfo() const
-{
     return ge::GRAPH_SUCCESS;
 }
 
@@ -208,31 +263,31 @@ ge::graphStatus QuantCompressorTiling::SetTemplateId() const
     if (context_->templateId == TemplateId::EMPTY_X) {
         return ge::GRAPH_SUCCESS;
     }
-    if (npuArch_ == NpuArch::DAV_3510) {
-        // 设置高性能模板
-        // 4: max S; 256: max tokensize
-        if (context_->layout == LayoutType::LAYOUT_BSH && baseParams_->seqSize <= FULL_LOAD_MAX_SEQ_SIZE &&
-            baseParams_->tokenSize <= FULL_LOAD_MAX_TOKEN_SIZE) {
-            context_->templateId = TemplateId::FULL_LOAD;
-        }
-        return ge::GRAPH_SUCCESS;
+    // 设置高性能模板（arch35 准入阈值；本实现只被 DAV_3510 分发到，不再做运行时架构判定）
+    if (context_->layout == LayoutType::LAYOUT_BSH && baseParams_->seqSize <= FULL_LOAD_MAX_SEQ_SIZE &&
+        baseParams_->tokenSize <= FULL_LOAD_MAX_TOKEN_SIZE) {
+        context_->templateId = TemplateId::FULL_LOAD;
     }
     return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus QuantCompressorTiling::SetFullLoadSplitInfo() const
 {
-    innerSplitParams_->mBaseSize = 256;              // 256:核间切分，M轴基本块大小
-    innerSplitParams_->dBaseSize = 256 / (coff * 2); // nBase = dBase * coff * 2
+    innerSplitParams_->mBaseSize = 256;               // 256:核间切分，M轴基本块大小
+    innerSplitParams_->dBaseSize = 256 / (coff_ * 2); // nBase = dBase * coff * 2
     uint32_t dBaseNum = baseParams_->headDim / innerSplitParams_->dBaseSize;
-    uint32_t mBaseNum = (baseParams_->tokenSize + innerSplitParams_->mBaseSize - 1) / innerSplitParams_->mBaseSize;
+    uint32_t mBaseNum = Ops::Base::CeilDiv(baseParams_->tokenSize, innerSplitParams_->mBaseSize);
     baseParams_->coreGroupNum = baseParams_->usedCoreNum / dBaseNum;
     baseParams_->kBaseNum = 1;
     baseParams_->kBaseSize = baseParams_->hiddenSize;
     if ((dBaseNum * mBaseNum) < baseParams_->usedCoreNum && baseParams_->batchConsistency != BATCH_CONSISTENCY) {
-        baseParams_->kBaseNum = baseParams_->usedCoreNum / dBaseNum;
-        uint32_t kAlignSize = (baseParams_->hiddenSize + baseParams_->kBaseNum - 1) / baseParams_->kBaseNum;
-        baseParams_->kBaseSize = kAlignSize / 32 * 32; // 切k的size需要32对齐(hifloat8)
+        // K 轴最多切 hiddenSize/32 段（hifloat8 块宽 32）：核数多于此值时裁剪，否则
+        // ceil(hiddenSize/kBaseNum) 会被 32 对齐截成 0（如 36 核 + H=1024 -> kAlignSize=29 -> 0），
+        // 只有最后一个核拿到全 K、其余核 K 范围为空，结果全错（与 kernel SplitK 的裁剪口径一致）
+        constexpr uint32_t K_BLOCK_SIZE = 32U; // 32: hifloat8 块宽
+        baseParams_->kBaseNum = std::min(baseParams_->usedCoreNum / dBaseNum, baseParams_->hiddenSize / K_BLOCK_SIZE);
+        uint32_t kAlignSize = Ops::Base::CeilDiv(baseParams_->hiddenSize, baseParams_->kBaseNum);
+        baseParams_->kBaseSize = Ops::Base::FloorAlign(kAlignSize, K_BLOCK_SIZE); // 切k的size需要32对齐(hifloat8)
     }
     for (uint32_t i = 0; i < baseParams_->usedCoreNum; i++) {
         baseParams_->splitCoreParam[i].nStart = (i % dBaseNum) * innerSplitParams_->dBaseSize;
@@ -268,8 +323,8 @@ ge::graphStatus QuantCompressorTiling::SetFullLoadSplitInfo() const
 
 ge::graphStatus QuantCompressorTiling::SetNormalSplitInfo() const
 {
-    innerSplitParams_->mBaseSize = 256;        // 256:核间切分，M轴基本块大小
-    innerSplitParams_->dBaseSize = 128 / coff; // 128：核间切分，D轴基本块大小
+    innerSplitParams_->mBaseSize = 256;         // 256:核间切分，M轴基本块大小
+    innerSplitParams_->dBaseSize = 128 / coff_; // 128：核间切分，D轴基本块大小
     return ge::GRAPH_SUCCESS;
 }
 
@@ -286,12 +341,12 @@ ge::graphStatus QuantCompressorTiling::CalcWorkSpace()
     constexpr uint32_t MM1_RES_ELEM_SIZE = 4; // 4: fp32
     uint32_t maxGroupNum = aicNum_ / (baseParams_->headDim / innerSplitParams_->dBaseSize);
     workspaceSize_ = libapiSize_;
-    workspaceSize_ +=
-        workspaceParams_->mm1KvResSize * maxGroupNum * MM1_RES_ELEM_SIZE * workspaceParams_->dbWorkspaceRatio;
-    workspaceSize_ +=
-        workspaceParams_->mm1ScoreResSize * maxGroupNum * MM1_RES_ELEM_SIZE * workspaceParams_->dbWorkspaceRatio;
-    workspaceSize_ +=
-        workspaceParams_->vec1TailCacheSize * MM1_RES_ELEM_SIZE * workspaceParams_->dbWorkspaceRatio * 2; // 2 kv和score
+    workspaceSize_ += static_cast<uint64_t>(workspaceParams_->mm1KvResSize) * maxGroupNum * MM1_RES_ELEM_SIZE *
+                      workspaceParams_->dbWorkspaceRatio;
+    workspaceSize_ += static_cast<uint64_t>(workspaceParams_->mm1ScoreResSize) * maxGroupNum * MM1_RES_ELEM_SIZE *
+                      workspaceParams_->dbWorkspaceRatio;
+    workspaceSize_ += static_cast<uint64_t>(workspaceParams_->vec1TailCacheSize) * MM1_RES_ELEM_SIZE *
+                      workspaceParams_->dbWorkspaceRatio * 2; // 2 kv和score
 
     if (context_->workSpaces) {
         context_->workSpaces[0] = workspaceSize_;
@@ -346,19 +401,21 @@ ge::graphStatus QuantCompressorTiling::RunBigKernelTiling(QuantCompressorTilingD
     this->innerSplitParams_ = &tilingData->innerSplitParams;
     this->workspaceParams_ = &tilingData->workspaceParams;
     using StatusFunction = std::function<ge::graphStatus()>;
-    std::vector<StatusFunction> requiredTilingFuncs{std::bind(&QuantCompressorTiling::GetNpuInfo, this),
-                                                    std::bind(&QuantCompressorTiling::CheckRequiredParaExistence, this),
-                                                    std::bind(&QuantCompressorTiling::CheckEmptyTensor, this),
-                                                    std::bind(&QuantCompressorTiling::CheckSinglePara, this),
-                                                    std::bind(&QuantCompressorTiling::SetBaseInfo, this),
-                                                    std::bind(&QuantCompressorTiling::SetPageAttentionInfo, this),
-                                                    std::bind(&QuantCompressorTiling::CheckFeature, this),
-                                                    std::bind(&QuantCompressorTiling::CheckMultiParaConsistency, this),
-                                                    std::bind(&QuantCompressorTiling::CheckBlockDimConstrain, this),
-                                                    std::bind(&QuantCompressorTiling::SetTemplateId, this),
-                                                    std::bind(&QuantCompressorTiling::SetInnerSplitInfo, this),
-                                                    std::bind(&QuantCompressorTiling::SetWorkSpaceInfo, this),
-                                                    std::bind(&QuantCompressorTiling::SetScenarioInfo, this)};
+    std::vector<StatusFunction> requiredTilingFuncs{
+        std::bind(&QuantCompressorTiling::GetNpuInfo, this),
+        std::bind(&QuantCompressorTiling::CheckAttrs, this),
+        std::bind(&QuantCompressorTiling::SetAttrInfo, this),
+        std::bind(&QuantCompressorTiling::CheckRequiredParaExistence, this),
+        std::bind(&QuantCompressorTiling::CheckEmptyTensor, this),
+        std::bind(&QuantCompressorTiling::CheckSinglePara, this),
+        std::bind(&QuantCompressorTiling::SetBaseInfo, this),
+        std::bind(&QuantCompressorTiling::SetPageAttentionInfo, this),
+        std::bind(&QuantCompressorTiling::CheckMultiParaConsistency, this),
+        std::bind(&QuantCompressorTiling::CheckBlockDimConstrain, this),
+        std::bind(&QuantCompressorTiling::SetTemplateId, this),
+        std::bind(&QuantCompressorTiling::SetInnerSplitInfo, this),
+        std::bind(&QuantCompressorTiling::SetWorkSpaceInfo, this),
+    };
     for (const auto& func : requiredTilingFuncs) {
         if (func() != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
@@ -384,7 +441,7 @@ ge::graphStatus QuantCompressorTiling::RunBigKernelTiling(QuantCompressorTilingD
 
     context_->blockDim = aicNum_;
 
-    OP_LOGI("Run big kernel");
+    OP_LOGI(context_->opName, "run big kernel");
 
     return ge::GRAPH_SUCCESS;
 }
@@ -396,8 +453,8 @@ ge::graphStatus QuantCompressorTiling::GenTilingKey() const
     // 0: BSH 1:TH
     uint8_t layout = 0;
     uint8_t templateId = static_cast<uint8_t>(context_->templateId);
-    uint8_t cacheMode = static_cast<uint8_t>(*context_->cacheMode);
-    uint8_t quantMode = static_cast<uint8_t>(*context_->quantMode);
+    uint8_t cacheModeVal = static_cast<uint8_t>(cacheMode_);
+    uint8_t quantModeVal = static_cast<uint8_t>(quantMode_);
 
     auto xDimNum = context_->x.shape->GetStorageShape().GetDimNum();
     if (xDimNum == COMPRESSOR_DIM_NUM_3) {
@@ -406,101 +463,53 @@ ge::graphStatus QuantCompressorTiling::GenTilingKey() const
         layout = 1;
     }
 
-    context_->tilingKey = GET_TPL_TILING_KEY(layout, dtype, coff, cacheMode, quantMode, templateId);
-    OP_LOGI(context_->opName,
-            "QuantCompressor dtype:%hhu layout:%hhu coff:%hhu cacheMode:%u quant_mode:%hhu template_id:%hhu", dtype,
-            layout, coff, cacheMode, quantMode, templateId);
-    OP_LOGI(context_->opName, "QuantCompressor tilingKey:%lu", context_->tilingKey);
+    context_->tilingKey = GET_TPL_TILING_KEY(layout, dtype, coff_, cacheModeVal, quantModeVal, templateId);
+    OP_LOGI(context_->opName, "dtype:%hhu layout:%hhu coff:%hhu cacheMode:%u quant_mode:%hhu template_id:%hhu", dtype,
+            layout, coff_, cacheModeVal, quantModeVal, templateId);
+    OP_LOGI(context_->opName, "tilingKey:%llu", context_->tilingKey);
 
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus QuantCompressorTiling::CheckAttrs() const
+{
+    OP_CHECK_IF(context_->quantMode != static_cast<int64_t>(QUANT_MODE::A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->opName, QUANT_MODE_NAME, std::to_string(context_->quantMode),
+                    std::string(QUANT_MODE_NAME) + " should be " +
+                        std::to_string(static_cast<int64_t>(QUANT_MODE::A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL))),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(context_->cmpRatio > MAX_CMPRATIO_SIZE || context_->cmpRatio < MIN_CMPRATIO_SIZE,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->opName, CMP_RATIO_NAME, std::to_string(context_->cmpRatio),
+                    std::string(CMP_RATIO_NAME) + " should be within [" + std::to_string(MIN_CMPRATIO_SIZE) + ", " +
+                        std::to_string(MAX_CMPRATIO_SIZE) + "]"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(std::find(COFF.begin(), COFF.end(), context_->coff) == COFF.end(),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, COFF_NAME, std::to_string(context_->coff),
+                                                      std::string(COFF_NAME) + " should be 1 or 2"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        std::find(CACHE_MODE.begin(), CACHE_MODE.end(), context_->cacheMode) == CACHE_MODE.end(),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, CACHE_MODE_NAME, std::to_string(context_->cacheMode),
+                                              std::string(CACHE_MODE_NAME) + " should be 1 or 2"),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus QuantCompressorTiling::CheckSinglePara() const
 {
-    if (ge::GRAPH_SUCCESS != CheckSingleParaCmpRatio() || ge::GRAPH_SUCCESS != CheckSingleParaCoff() ||
-        ge::GRAPH_SUCCESS != CheckSingleParaCacheMode() || ge::GRAPH_SUCCESS != CheckSingleParaQuantMode() ||
-        ge::GRAPH_SUCCESS != CheckSingleParaX() || ge::GRAPH_SUCCESS != CheckSingleParaWkv() ||
-        ge::GRAPH_SUCCESS != CheckSingleParaWgate() || ge::GRAPH_SUCCESS != CheckSingleParaXDescale() ||
-        ge::GRAPH_SUCCESS != CheckSingleParaWkvDescale() || ge::GRAPH_SUCCESS != CheckSingleParaWgateDescale() ||
-        ge::GRAPH_SUCCESS != CheckSingleParaCuSeqlens() || ge::GRAPH_SUCCESS != CheckSingleParaStateCache() ||
+    // cu_seqlens 放在 state_cache 之前：后者需要由 cu_seqlens 首维推导 batchSize
+    if (ge::GRAPH_SUCCESS != CheckSingleParaX() || ge::GRAPH_SUCCESS != CheckSingleParaCuSeqlens() ||
+        ge::GRAPH_SUCCESS != CheckSingleParaWkv() || ge::GRAPH_SUCCESS != CheckSingleParaWgate() ||
+        ge::GRAPH_SUCCESS != CheckSingleParaXDescale() || ge::GRAPH_SUCCESS != CheckSingleParaWkvDescale() ||
+        ge::GRAPH_SUCCESS != CheckSingleParaWgateDescale() || ge::GRAPH_SUCCESS != CheckSingleParaStateCache() ||
         ge::GRAPH_SUCCESS != CheckSingleParaApe() || ge::GRAPH_SUCCESS != CheckSingleParaStateBlockTable() ||
         ge::GRAPH_SUCCESS != CheckSingleParaSeqused() || ge::GRAPH_SUCCESS != CheckSingleParaStartPos() ||
         ge::GRAPH_SUCCESS != CheckSingleParaCmpKv()) {
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
-}
-
-template <typename T>
-ge::graphStatus QuantCompressorTiling::CheckFeatureValueSupport(const T* featureValue,
-                                                                const std::vector<T>& expectFeatureValList,
-                                                                const std::string& name) const
-{
-    if (std::find(expectFeatureValList.begin(), expectFeatureValList.end(), *featureValue) ==
-        expectFeatureValList.end()) {
-        LogErrorNumberSupport(expectFeatureValList, *featureValue, name, "feature value");
-        return ge::GRAPH_FAILED;
-    }
-    return ge::GRAPH_SUCCESS;
-}
-
-template <typename T>
-ge::graphStatus QuantCompressorTiling::CheckAttrValueSupport(const T* attrValue,
-                                                             const std::vector<T>& expectAttrValList,
-                                                             const std::string& name) const
-{
-    if (attrValue == nullptr) {
-        return ge::GRAPH_SUCCESS;
-    }
-
-    if (std::find(expectAttrValList.begin(), expectAttrValList.end(), *attrValue) == expectAttrValList.end()) {
-        LogErrorNumberSupport(expectAttrValList, *attrValue, name, name);
-        return ge::GRAPH_FAILED;
-    }
-
-    return ge::GRAPH_SUCCESS;
-}
-
-template <typename T>
-std::string to_string(const T& value)
-{
-    if constexpr (std::is_same_v<T, bool>) {
-        return value ? "true" : "false";
-    } else {
-        return std::to_string(value);
-    }
-}
-
-template <typename T>
-void QuantCompressorTiling::LogErrorNumberSupport(const std::vector<T>& expectNumberList, const T& actualValue,
-                                                  const std::string& name, const std::string subName) const
-{
-    std::ostringstream oss;
-    for (size_t i = 0; i < expectNumberList.size(); ++i) {
-        oss << to_string(expectNumberList[i]);
-        const size_t nextOffset = i + 1;
-        const size_t secondOffset = nextOffset + 1;
-        if (secondOffset < expectNumberList.size()) {
-            oss << ", ";
-        } else if (nextOffset < expectNumberList.size()) {
-            oss << " or ";
-        }
-    }
-
-    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, name, to_string(actualValue),
-                                          subName + " only supports " + oss.str());
-}
-
-static std::string LayoutTypeToStr(LayoutType layout)
-{
-    switch (layout) {
-        case LayoutType::LAYOUT_BSH:
-            return "BSH";
-        case LayoutType::LAYOUT_TH:
-            return "TH";
-        default:
-            return "UNKNOWN_LAYOUT";
-    }
 }
 
 ge::graphStatus QuantCompressorTiling::CheckDimNumInLayoutSupport(const std::string& layout,
@@ -529,6 +538,12 @@ ge::graphStatus QuantCompressorTiling::CheckDtypeSupport(const gert::CompileTime
         OP_CHECK_IF(
             std::find(expectDtypeList.begin(), expectDtypeList.end(), desc->GetDataType()) == expectDtypeList.end(),
             LogErrorDtypeSupport(expectDtypeList, desc->GetDataType(), name), return ge::GRAPH_FAILED);
+        // 本算子仅支持 ND 格式
+        const ge::Format format = static_cast<ge::Format>(ge::GetPrimaryFormat(desc->GetStorageFormat()));
+        OP_CHECK_IF(format != ge::FORMAT_ND,
+                    OP_LOGE_FOR_INVALID_FORMAT(context_->opName, name, std::string(ge::GetFormatName(format)),
+                                               ge::GetFormatName(ge::FORMAT_ND)),
+                    return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -538,24 +553,12 @@ void QuantCompressorTiling::LogErrorDtypeSupport(const std::vector<ge::DataType>
 {
     std::ostringstream oss;
     for (size_t i = 0; i < expectDtypeList.size(); ++i) {
-        oss << DataTypeToSerialString(expectDtypeList[i]);
+        oss << TypeUtils::DataTypeToSerialString(expectDtypeList[i]);
         if (i < expectDtypeList.size() - 1) {
             oss << ", ";
         }
     }
-    OP_LOGE_FOR_INVALID_DTYPE(context_->opName, name, DataTypeToSerialString(actualDtype), oss.str());
-}
-
-static std::string DataTypeToSerialString(ge::DataType type)
-{
-    const auto it = DATATYPE_TO_STRING_MAP.find(type);
-    if (it != DATATYPE_TO_STRING_MAP.end()) {
-        return it->second;
-    } else {
-        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON("QuantCompressor", "datatype", std::to_string(static_cast<int32_t>(type)),
-                                              "not support");
-        return "UNDEFINED";
-    }
+    OP_LOGE_FOR_INVALID_DTYPE(context_->opName, name, TypeUtils::DataTypeToSerialString(actualDtype), oss.str());
 }
 
 ge::graphStatus QuantCompressorTiling::CheckDimNumSupport(const gert::StorageShape* shape,
@@ -621,8 +624,7 @@ ge::graphStatus QuantCompressorTiling::CheckSingleParaWkv() const
         ge::GRAPH_SUCCESS != CheckDimNumSupport(context_->wkv.shape, WKV_NAME)) {
         return ge::GRAPH_FAILED;
     }
-    uint32_t coffVal = static_cast<uint32_t>(static_cast<uint8_t>(*context_->coff));
-    uint32_t headDim = context_->wkv.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0) / coffVal;
+    uint32_t headDim = context_->wkv.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0) / coff_;
     OP_CHECK_IF(std::find(HEAD_DIM.begin(), HEAD_DIM.end(), headDim) == HEAD_DIM.end(),
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     context_->opName, WKV_NAME,
@@ -656,7 +658,7 @@ ge::graphStatus QuantCompressorTiling::CheckSingleParaStateCache() const
                                               "state_cache dim 1 should be within [" + std::to_string(MIN_BLOCK_SIZE) +
                                                   ", " + std::to_string(MAX_BLOCK_SIZE) + "]"),
         return ge::GRAPH_FAILED);
-    if (static_cast<uint8_t>(*context_->cacheMode) == static_cast<uint8_t>(CACHE_MODE::RING_BUFFER)) {
+    if (static_cast<uint8_t>(cacheMode_) == static_cast<uint8_t>(CACHE_MODE::RING_BUFFER)) {
         uint32_t blockNum = context_->stateCache.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0);
         uint32_t batchSize = context_->x.shape->GetStorageShape().GetDimNum() == COMPRESSOR_DIM_NUM_3 ?
                                  context_->x.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0) :
@@ -714,7 +716,6 @@ ge::graphStatus QuantCompressorTiling::CheckSingleParaCuSeqlens() const
         ge::GRAPH_SUCCESS != CheckDimNumSupport(context_->cuSeqlens.shape, CU_SEQLENS_NAME)) {
         return ge::GRAPH_FAILED;
     }
-    constexpr uint32_t CU_SEQLENS_MIN_DIM0 = 1;
     // cuSeqlens 首维等于 batchSize + 1，因此不可能为 0：为 0 时 batchSize = 首维 - 1 会下溢，
     // 后续 state_block_table / seqused / start_pos 的 batchSize 一致性校验会报出与入参无关的错误，故在此提前拦截
     const uint32_t cuSeqlensDim0 = context_->cuSeqlens.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0);
@@ -763,34 +764,6 @@ ge::graphStatus QuantCompressorTiling::CheckSingleParaCmpKv() const
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantCompressorTiling::CheckSingleParaCmpRatio() const
-{
-    int32_t cmpRatio = *context_->cmpRatio;
-    OP_CHECK_IF(
-        cmpRatio > MAX_CMPRATIO_SIZE || cmpRatio < MIN_CMPRATIO_SIZE,
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, "cmp_ratio", std::to_string(cmpRatio),
-                                              "cmp_ratio should be within [" + std::to_string(MIN_CMPRATIO_SIZE) +
-                                                  ", " + std::to_string(MAX_CMPRATIO_SIZE) + "]"),
-        return ge::GRAPH_FAILED);
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus QuantCompressorTiling::CheckSingleParaCoff() const
-{
-    if (ge::GRAPH_SUCCESS != CheckAttrValueSupport(context_->coff, COFF, COFF_NAME)) {
-        return ge::GRAPH_FAILED;
-    }
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus QuantCompressorTiling::CheckSingleParaCacheMode() const
-{
-    if (ge::GRAPH_SUCCESS != CheckAttrValueSupport(context_->cacheMode, CACHE_MODE, CACHE_MODE_NAME)) {
-        return ge::GRAPH_FAILED;
-    }
-    return ge::GRAPH_SUCCESS;
-}
-
 ge::graphStatus QuantCompressorTiling::CheckSingleParaXDescale() const
 {
     if (context_->xDescale.desc == nullptr) {
@@ -827,19 +800,9 @@ ge::graphStatus QuantCompressorTiling::CheckSingleParaWgateDescale() const
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantCompressorTiling::CheckSingleParaQuantMode() const
-{
-    const std::vector<int> QUANT_MODE_VAL_LIST{
-        static_cast<int>(QUANT_MODE::A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL)};
-    if (ge::GRAPH_SUCCESS != CheckAttrValueSupport(context_->quantMode, QUANT_MODE_VAL_LIST, QUANT_MODE_NAME)) {
-        return ge::GRAPH_FAILED;
-    }
-    return ge::GRAPH_SUCCESS;
-}
-
 ge::graphStatus QuantCompressorTiling::CheckRequiredParaExistence() const
 {
-    if (CheckRequiredInOutExistence() != ge::GRAPH_SUCCESS || CheckRequiredAttrExistence() != ge::GRAPH_SUCCESS) {
+    if (CheckRequiredInOutExistence() != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -887,7 +850,7 @@ graphStatus QuantCompressorTiling::CheckRequiredInOutExistence() const
         ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    if (static_cast<uint8_t>(*context_->quantMode) ==
+    if (static_cast<uint8_t>(quantMode_) ==
         static_cast<uint8_t>(QUANT_MODE::A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL)) {
         const TensorCheckItem descaleTensors[] = {
             {"x_descale", context_->xDescale.desc, context_->xDescale.shape},
@@ -922,88 +885,89 @@ graphStatus QuantCompressorTiling::CheckRequiredInOutExistence() const
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantCompressorTiling::CheckRequiredAttrExistence() const
+ge::graphStatus QuantCompressorTiling::SetAttrInfo()
 {
-    OP_CHECK_IF(context_->quantMode == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->opName, "quant_mode", "quant_mode attr is nullptr"),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(context_->cmpRatio == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->opName, "cmp_ratio", "cmp_ratio attr is nullptr"),
-                return ge::GRAPH_FAILED);
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus QuantCompressorTiling::CheckFeature() const
-{
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus QuantCompressorTiling::LogErrorShapeConsistency(const std::string& name,
-                                                                const gert::StorageShape* shape, const uint32_t& dimNum,
-                                                                const std::string& subName,
-                                                                const uint32_t& expectNum) const
-{
-    if (shape == nullptr) {
-        return ge::GRAPH_SUCCESS;
-    }
-
-    const uint32_t actualNum = shape->GetStorageShape().GetDim(dimNum);
-    OP_CHECK_IF(actualNum != expectNum,
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->opName, name,
-                                                      "dim " + std::to_string(dimNum) + "=" + std::to_string(actualNum),
-                                                      name + " dim " + std::to_string(dimNum) + " should be equal to " +
-                                                          subName + ": " + std::to_string(expectNum)),
-                return ge::GRAPH_FAILED);
-
+    coff_ = static_cast<uint8_t>(context_->coff);
+    cmpRatio_ = static_cast<int32_t>(context_->cmpRatio);
+    cacheMode_ = static_cast<int32_t>(context_->cacheMode);
+    stateCacheStrideDim0_ = static_cast<uint64_t>(context_->stateCacheStrideDim0);
+    quantMode_ = static_cast<int32_t>(context_->quantMode);
     return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus QuantCompressorTiling::CheckShapeConsistency() const
 {
-    auto coffD = coff * baseParams_->headDim;
-    if (ge::GRAPH_SUCCESS != LogErrorShapeConsistency(STATE_BLOCK_TABLE_NAME, context_->stateBlockTable.shape,
-                                                      COMPRESSOR_DIM_INDEX_0, "batchSize", baseParams_->batchSize) ||
-        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(CU_SEQLENS_NAME, context_->cuSeqlens.shape,
-                                                      COMPRESSOR_DIM_INDEX_0, "batchSize+1",
-                                                      baseParams_->batchSize + COMPRESSOR_DIM_NUM_1) ||
-        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(SEQUSED_NAME, context_->seqUsed.shape, COMPRESSOR_DIM_INDEX_0,
-                                                      "batchSize", baseParams_->batchSize) ||
-        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(START_POS_NAME, context_->startPos.shape, COMPRESSOR_DIM_INDEX_0,
-                                                      "batchSize", baseParams_->batchSize) ||
-        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(X_DESCALE_NAME, context_->xDescale.shape, COMPRESSOR_DIM_INDEX_0,
-                                                      "1", COMPRESSOR_DIM_NUM_1) ||
-        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(WKV_DESCALE_NAME, context_->wkvDescale.shape,
-                                                      COMPRESSOR_DIM_INDEX_0, "coff*headDim",
-                                                      static_cast<uint32_t>(coffD)) ||
-        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(WGATE_DESCALE_NAME, context_->wgateDescale.shape,
-                                                      COMPRESSOR_DIM_INDEX_0, "coff*headDim",
-                                                      static_cast<uint32_t>(coffD)) ||
-        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(WKV_NAME, context_->wkv.shape, COMPRESSOR_DIM_INDEX_1,
-                                                      "x hiddenSize", baseParams_->hiddenSize) ||
-        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(WGATE_NAME, context_->wgate.shape, COMPRESSOR_DIM_INDEX_1,
-                                                      "x hiddenSize", baseParams_->hiddenSize) ||
-        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(WKV_NAME, context_->wkv.shape, COMPRESSOR_DIM_INDEX_0,
-                                                      "coff*headDim", static_cast<uint32_t>(coffD)) ||
-        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(WGATE_NAME, context_->wgate.shape, COMPRESSOR_DIM_INDEX_0,
-                                                      "coff*headDim", static_cast<uint32_t>(coffD)) ||
-        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(STATE_CACHE_NAME, context_->stateCache.shape,
-                                                      COMPRESSOR_DIM_INDEX_2, "2*coff*headDim",
-                                                      COMPRESSOR_DIM_NUM_2 * static_cast<uint32_t>(coffD)) ||
-        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(APE_NAME, context_->ape.shape, COMPRESSOR_DIM_INDEX_1,
-                                                      "coff*headDim", static_cast<uint32_t>(coffD)) ||
-        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(APE_NAME, context_->ape.shape, COMPRESSOR_DIM_INDEX_0,
-                                                      CMP_RATIO_NAME, baseParams_->cmpRatio)) {
-        return ge::GRAPH_FAILED;
+    const uint64_t coffD = static_cast<uint64_t>(coff_) * baseParams_->headDim;
+    // 期望值表：遍历比对，不再手写 || 长链
+    std::vector<DimExpectation> expectList{
+        {STATE_BLOCK_TABLE_NAME, context_->stateBlockTable.shape, COMPRESSOR_DIM_INDEX_0, baseParams_->batchSize,
+         "batchSize"},
+        {CU_SEQLENS_NAME, context_->cuSeqlens.shape, COMPRESSOR_DIM_INDEX_0,
+         static_cast<uint64_t>(baseParams_->batchSize) + COMPRESSOR_DIM_NUM_1, "batchSize+1"},
+        {SEQUSED_NAME, context_->seqUsed.shape, COMPRESSOR_DIM_INDEX_0, baseParams_->batchSize, "batchSize"},
+        {START_POS_NAME, context_->startPos.shape, COMPRESSOR_DIM_INDEX_0, baseParams_->batchSize, "batchSize"},
+        {X_DESCALE_NAME, context_->xDescale.shape, COMPRESSOR_DIM_INDEX_0, COMPRESSOR_DIM_NUM_1, "1"},
+        {WKV_DESCALE_NAME, context_->wkvDescale.shape, COMPRESSOR_DIM_INDEX_0, coffD, "coff*headDim"},
+        {WGATE_DESCALE_NAME, context_->wgateDescale.shape, COMPRESSOR_DIM_INDEX_0, coffD, "coff*headDim"},
+        {WKV_NAME, context_->wkv.shape, COMPRESSOR_DIM_INDEX_1, baseParams_->hiddenSize, "x hiddenSize"},
+        {WGATE_NAME, context_->wgate.shape, COMPRESSOR_DIM_INDEX_1, baseParams_->hiddenSize, "x hiddenSize"},
+        {WKV_NAME, context_->wkv.shape, COMPRESSOR_DIM_INDEX_0, coffD, "coff*headDim"},
+        {WGATE_NAME, context_->wgate.shape, COMPRESSOR_DIM_INDEX_0, coffD, "coff*headDim"},
+        {STATE_CACHE_NAME, context_->stateCache.shape, COMPRESSOR_DIM_INDEX_2,
+         static_cast<uint64_t>(STATE_CACHE_NUM) * coffD, "2*coff*headDim"},
+        {APE_NAME, context_->ape.shape, COMPRESSOR_DIM_INDEX_1, coffD, "coff*headDim"},
+        {APE_NAME, context_->ape.shape, COMPRESSOR_DIM_INDEX_0, static_cast<uint64_t>(baseParams_->cmpRatio),
+         CMP_RATIO_NAME},
+    };
+    if (static_cast<uint8_t>(cacheMode_) == static_cast<uint8_t>(CACHE_MODE::LINEAR_BUFFER)) {
+        expectList.push_back({STATE_CACHE_NAME, context_->stateCache.shape, COMPRESSOR_DIM_INDEX_0,
+                              pageAttentionParams_->blockNum, "blockNum"});
+        expectList.push_back({STATE_CACHE_NAME, context_->stateCache.shape, COMPRESSOR_DIM_INDEX_1,
+                              pageAttentionParams_->blockSize, "blockSize"});
     }
-    if (static_cast<uint8_t>(*context_->cacheMode) == static_cast<uint8_t>(CACHE_MODE::LINEAR_BUFFER) &&
-        (ge::GRAPH_SUCCESS != LogErrorShapeConsistency(STATE_CACHE_NAME, context_->stateCache.shape,
-                                                       COMPRESSOR_DIM_INDEX_0, "blockNum",
-                                                       pageAttentionParams_->blockNum) ||
-         ge::GRAPH_SUCCESS != LogErrorShapeConsistency(STATE_CACHE_NAME, context_->stateCache.shape,
-                                                       COMPRESSOR_DIM_INDEX_1, "blockSize",
-                                                       pageAttentionParams_->blockSize))) {
-        return ge::GRAPH_FAILED;
+
+    // 输出 cmp_kv 维度：BSH [batchSize, Sr, headDim] / TH [Sr, headDim]。
+    // Sr（压缩块数）与 PTA register_fake / infershape 约定一致，可精确推导：
+    //   BSH: ceil(seqSize / cmpRatio)；TH: min(tokenSize, tokenSize / cmpRatio + batchSize)
+    const uint64_t headDimExpect = baseParams_->headDim;
+    uint64_t srExpect = 0;
+    if (context_->layout == LayoutType::LAYOUT_BSH) {
+        srExpect = (static_cast<uint64_t>(baseParams_->seqSize) + baseParams_->cmpRatio - 1U) / baseParams_->cmpRatio;
+        expectList.push_back(
+            {CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_0, baseParams_->batchSize, "batchSize"});
+        expectList.push_back(
+            {CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_1, srExpect, "ceil(seqSize/cmpRatio)"});
+        expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_2, headDimExpect, "headDim"});
+    } else {
+        const uint64_t tokenSize = baseParams_->tokenSize;
+        srExpect = std::min(tokenSize, tokenSize / baseParams_->cmpRatio + baseParams_->batchSize);
+        expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_0, srExpect,
+                              "min(tokenSize, tokenSize/cmpRatio+batchSize)"});
+        expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_1, headDimExpect, "headDim"});
     }
+
+    for (const auto& expect : expectList) {
+        if (expect.shape == nullptr) {
+            continue;
+        }
+        const uint64_t actual = static_cast<uint64_t>(expect.shape->GetStorageShape().GetDim(expect.dimIdx));
+        OP_CHECK_IF(
+            actual != expect.value,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                context_->opName, expect.name, "dim " + std::to_string(expect.dimIdx) + "=" + std::to_string(actual),
+                std::string(expect.name) + " dim " + std::to_string(expect.dimIdx) + " should be equal to " +
+                    expect.expectName + ": " + std::to_string(expect.value)),
+            return ge::GRAPH_FAILED);
+    }
+
+    const int64_t minStateCacheStrideDim0 =
+        static_cast<int64_t>(pageAttentionParams_->blockSize) * STATE_CACHE_NUM * coff_ * baseParams_->headDim;
+    OP_CHECK_IF(context_->stateCacheStrideDim0 < minStateCacheStrideDim0,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->opName, STATE_CACHE_STRIDE_DIM0_NAME, std::to_string(context_->stateCacheStrideDim0),
+                    std::string(STATE_CACHE_STRIDE_DIM0_NAME) + " should not be less than blockSize*2*coff*headDim: " +
+                        std::to_string(minStateCacheStrideDim0)),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1046,13 +1010,12 @@ CMP_EXTERN_C ge::graphStatus TilingQuantCompressorArch35(gert::TilingContext* co
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "context", "is nullptr"),
                 return ge::GRAPH_FAILED);
 
-    OP_LOGI("Getting Tiling");
+    OP_LOGI(context->GetNodeName(), "getting tiling");
 
     QuantCompressorContext quantCompressorContext{};
     if (QuantCompressorTiling::ConvertContext(*context, quantCompressorContext) != ge::GRAPH_SUCCESS) {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context->GetNodeName(), "context",
-            "error occurred while converting tilingContext to QuantCompressor context");
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(),
+                               "error occurred while converting tilingContext to tiling context");
         return ge::GRAPH_FAILED;
     }
     QuantCompressorTiling quantCompressorTiling(&quantCompressorContext);

@@ -19,6 +19,7 @@
 #include "kernel_operator.h"
 #include <cstdint>
 #include "../quant_compressor_comm.h"
+#include "vf_comm_quant_compressor.h"
 using namespace AscendC;
 using namespace QuantCompressor;
 
@@ -29,8 +30,8 @@ struct AddRegList {
 };
 
 template <typename T>
-__simd_callee__ void AddVFImpl(__ubuf__ T* inputAddr, __ubuf__ T* apeAddr, AddRegList<T>& regList, uint32_t row,
-                               uint32_t col, uint64_t offset0, uint64_t offset1)
+__simd_callee__ void AddVFImpl(__ubuf__ T* inputAddr, __ubuf__ T* apeAddr, AddRegList<T>& regList, uint32_t col,
+                               uint64_t offset0, uint64_t offset1)
 {
     uint32_t maskValue = col;
     Reg::MaskReg mask = Reg::UpdateMask<T>(maskValue);
@@ -41,15 +42,15 @@ __simd_callee__ void AddVFImpl(__ubuf__ T* inputAddr, __ubuf__ T* apeAddr, AddRe
 }
 
 template <bool IS_FIRST, typename T>
-__simd_callee__ void MultiAddVFImpl(__ubuf__ T* outputAddr, __ubuf__ T* inputAddr, AddRegList<T>& regList, uint32_t row,
-                                    uint32_t col, uint64_t offset, uint32_t repeatNum, uint64_t repeatOffset)
+__simd_callee__ void MultiAddVFImpl(__ubuf__ T* outputAddr, __ubuf__ T* inputAddr, AddRegList<T>& regList, uint32_t col,
+                                    uint64_t offset, uint32_t repeatNum, uint64_t repeatOffset)
 {
     uint32_t maskValue = col;
     uint32_t initialRepeatIdx = IS_FIRST ? 1 : 0;
     __ubuf__ T* initialAddr = IS_FIRST ? inputAddr : outputAddr;
     Reg::MaskReg mask = Reg::UpdateMask<T>(maskValue);
     Reg::LoadAlign(regList.vreg, initialAddr + offset);
-    for (uint32_t repeatIdx = initialRepeatIdx; repeatIdx < repeatNum; repeatIdx++) {
+    for (uint16_t repeatIdx = initialRepeatIdx; repeatIdx < static_cast<uint16_t>(repeatNum); repeatIdx++) {
         uint64_t addOffset = offset + repeatIdx * repeatOffset;
         Reg::LoadAlign(regList.vregape, inputAddr + addOffset);
         Reg::Add(regList.vreg, regList.vreg, regList.vregape, mask);
@@ -61,29 +62,19 @@ template <typename T>
 __simd_vf__ void Add64VFImpl(__ubuf__ T* inputAddr, __ubuf__ T* apeAddr, uint32_t row, uint32_t col,
                              uint32_t actualCol0, uint32_t actualCol1)
 {
-    AddRegList<T> regList[4];
-    uint32_t loopTimes = row / 4;
-    for (uint32_t idx = 0; idx < loopTimes; idx++) {
+    AddRegList<T> regList[VF_REG_GROUP_4];
+    uint32_t loopTimes = row >> 2;
+    for (uint16_t idx = 0; idx < static_cast<uint16_t>(loopTimes); idx++) {
         uint64_t offset0 = idx * 4 * actualCol0;
         uint64_t offset1 = idx * 4 * actualCol1;
-        AddVFImpl(inputAddr, apeAddr, regList[0], row, col, offset0, offset1);
-        AddVFImpl(inputAddr, apeAddr, regList[1], row, col, offset0 + actualCol0, offset1 + actualCol1);
-        AddVFImpl(inputAddr, apeAddr, regList[2], row, col, offset0 + 2 * actualCol0, offset1 + 2 * actualCol1);
-        AddVFImpl(inputAddr, apeAddr, regList[3], row, col, offset0 + 3 * actualCol0, offset1 + 3 * actualCol1);
+        AddVFImpl(inputAddr, apeAddr, regList[0], col, offset0, offset1);
+        AddVFImpl(inputAddr, apeAddr, regList[1], col, offset0 + actualCol0, offset1 + actualCol1);
+        AddVFImpl(inputAddr, apeAddr, regList[2], col, offset0 + 2 * actualCol0, offset1 + 2 * actualCol1);
+        AddVFImpl(inputAddr, apeAddr, regList[3], col, offset0 + 3 * actualCol0, offset1 + 3 * actualCol1);
     }
 
-    if (row % 4 > 0) {
-        AddVFImpl(inputAddr, apeAddr, regList[0], row, col, loopTimes * 4 * actualCol0, loopTimes * 4 * actualCol1);
-    }
-
-    if (row % 4 > 1) {
-        AddVFImpl(inputAddr, apeAddr, regList[1], row, col, (loopTimes * 4 + 1) * actualCol0,
-                  (loopTimes * 4 + 1) * actualCol1);
-    }
-
-    if (row % 4 > 2) {
-        AddVFImpl(inputAddr, apeAddr, regList[2], row, col, (loopTimes * 4 + 2) * actualCol0,
-                  (loopTimes * 4 + 2) * actualCol1);
+    for (uint16_t rowIdx = static_cast<uint16_t>(loopTimes * 4); rowIdx < static_cast<uint16_t>(row); rowIdx++) {
+        AddVFImpl(inputAddr, apeAddr, regList[0], col, rowIdx * actualCol0, rowIdx * actualCol1);
     }
 }
 
@@ -91,24 +82,25 @@ template <typename T>
 __simd_vf__ void Add128VFImpl(__ubuf__ T* inputAddr, __ubuf__ T* apeAddr, uint32_t row, uint32_t actualCol0,
                               uint32_t actualCol1)
 {
-    AddRegList<T> regList[4];
-    uint32_t loopTimes = row / 2;
-    for (uint32_t idx = 0; idx < loopTimes; idx++) {
+    AddRegList<T> regList[VF_REG_GROUP_4];
+    uint32_t loopTimes = row >> 1;
+    for (uint16_t idx = 0; idx < static_cast<uint16_t>(loopTimes); idx++) {
         uint64_t offset0 = idx * 2 * actualCol0;
         uint64_t offset1 = idx * 2 * actualCol1;
-        AddVFImpl(inputAddr, apeAddr, regList[0], row, VF_FLOAT_REP_SIZE, offset0, offset1);
-        AddVFImpl(inputAddr, apeAddr, regList[1], row, VF_FLOAT_REP_SIZE, offset0 + VF_FLOAT_REP_SIZE,
+        AddVFImpl(inputAddr, apeAddr, regList[0], VF_FLOAT_REP_SIZE, offset0, offset1);
+        AddVFImpl(inputAddr, apeAddr, regList[1], VF_FLOAT_REP_SIZE, offset0 + VF_FLOAT_REP_SIZE,
                   offset1 + VF_FLOAT_REP_SIZE);
-        AddVFImpl(inputAddr, apeAddr, regList[2], row, VF_FLOAT_REP_SIZE, offset0 + actualCol0, offset1 + actualCol1);
-        AddVFImpl(inputAddr, apeAddr, regList[3], row, VF_FLOAT_REP_SIZE, offset0 + actualCol0 + VF_FLOAT_REP_SIZE,
+        AddVFImpl(inputAddr, apeAddr, regList[2], VF_FLOAT_REP_SIZE, offset0 + actualCol0, offset1 + actualCol1);
+        AddVFImpl(inputAddr, apeAddr, regList[3], VF_FLOAT_REP_SIZE, offset0 + actualCol0 + VF_FLOAT_REP_SIZE,
                   offset1 + actualCol1 + VF_FLOAT_REP_SIZE);
     }
 
-    if (row % 2 > 0) {
-        AddVFImpl(inputAddr, apeAddr, regList[0], row, VF_FLOAT_REP_SIZE, loopTimes * 2 * actualCol0,
-                  loopTimes * 2 * actualCol1);
-        AddVFImpl(inputAddr, apeAddr, regList[1], row, VF_FLOAT_REP_SIZE,
-                  loopTimes * 2 * actualCol0 + VF_FLOAT_REP_SIZE, loopTimes * 2 * actualCol1 + VF_FLOAT_REP_SIZE);
+    for (uint16_t rowIdx = static_cast<uint16_t>(loopTimes * 2); rowIdx < static_cast<uint16_t>(row); rowIdx++) {
+        uint64_t offset0 = rowIdx * actualCol0;
+        uint64_t offset1 = rowIdx * actualCol1;
+        AddVFImpl(inputAddr, apeAddr, regList[0], VF_FLOAT_REP_SIZE, offset0, offset1);
+        AddVFImpl(inputAddr, apeAddr, regList[1], VF_FLOAT_REP_SIZE, offset0 + VF_FLOAT_REP_SIZE,
+                  offset1 + VF_FLOAT_REP_SIZE);
     }
 }
 
@@ -116,17 +108,16 @@ template <typename T>
 __simd_vf__ void Add256VFImpl(__ubuf__ T* inputAddr, __ubuf__ T* apeAddr, uint32_t row, uint32_t actualCol0,
                               uint32_t actualCol1)
 {
-    AddRegList<T> regList[4];
-    Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
-    for (uint32_t idx = 0; idx < row; idx++) {
+    AddRegList<T> regList[VF_REG_GROUP_4];
+    for (uint16_t idx = 0; idx < static_cast<uint16_t>(row); idx++) {
         uint64_t offset0 = idx * actualCol0;
         uint64_t offset1 = idx * actualCol1;
-        AddVFImpl(inputAddr, apeAddr, regList[0], row, VF_FLOAT_REP_SIZE, offset0, offset1);
-        AddVFImpl(inputAddr, apeAddr, regList[1], row, VF_FLOAT_REP_SIZE, offset0 + VF_FLOAT_REP_SIZE,
+        AddVFImpl(inputAddr, apeAddr, regList[0], VF_FLOAT_REP_SIZE, offset0, offset1);
+        AddVFImpl(inputAddr, apeAddr, regList[1], VF_FLOAT_REP_SIZE, offset0 + VF_FLOAT_REP_SIZE,
                   offset1 + VF_FLOAT_REP_SIZE);
-        AddVFImpl(inputAddr, apeAddr, regList[2], row, VF_FLOAT_REP_SIZE, offset0 + 2 * VF_FLOAT_REP_SIZE,
+        AddVFImpl(inputAddr, apeAddr, regList[2], VF_FLOAT_REP_SIZE, offset0 + 2 * VF_FLOAT_REP_SIZE,
                   offset1 + 2 * VF_FLOAT_REP_SIZE);
-        AddVFImpl(inputAddr, apeAddr, regList[3], row, VF_FLOAT_REP_SIZE, offset0 + 3 * VF_FLOAT_REP_SIZE,
+        AddVFImpl(inputAddr, apeAddr, regList[3], VF_FLOAT_REP_SIZE, offset0 + 3 * VF_FLOAT_REP_SIZE,
                   offset1 + 3 * VF_FLOAT_REP_SIZE);
     }
 }
@@ -135,25 +126,24 @@ template <typename T>
 __simd_vf__ void Add512VFImpl(__ubuf__ T* inputAddr, __ubuf__ T* apeAddr, uint32_t row, uint32_t actualCol0,
                               uint32_t actualCol1)
 {
-    AddRegList<T> regList[8];
-    Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
-    for (uint32_t idx = 0; idx < row; idx++) {
+    AddRegList<T> regList[VF_REG_GROUP_8];
+    for (uint16_t idx = 0; idx < static_cast<uint16_t>(row); idx++) {
         uint64_t offset0 = idx * actualCol0;
         uint64_t offset1 = idx * actualCol1;
-        AddVFImpl(inputAddr, apeAddr, regList[0], row, VF_FLOAT_REP_SIZE, offset0, offset1);
-        AddVFImpl(inputAddr, apeAddr, regList[1], row, VF_FLOAT_REP_SIZE, offset0 + VF_FLOAT_REP_SIZE,
+        AddVFImpl(inputAddr, apeAddr, regList[0], VF_FLOAT_REP_SIZE, offset0, offset1);
+        AddVFImpl(inputAddr, apeAddr, regList[1], VF_FLOAT_REP_SIZE, offset0 + VF_FLOAT_REP_SIZE,
                   offset1 + VF_FLOAT_REP_SIZE);
-        AddVFImpl(inputAddr, apeAddr, regList[2], row, VF_FLOAT_REP_SIZE, offset0 + 2 * VF_FLOAT_REP_SIZE,
+        AddVFImpl(inputAddr, apeAddr, regList[2], VF_FLOAT_REP_SIZE, offset0 + 2 * VF_FLOAT_REP_SIZE,
                   offset1 + 2 * VF_FLOAT_REP_SIZE);
-        AddVFImpl(inputAddr, apeAddr, regList[3], row, VF_FLOAT_REP_SIZE, offset0 + 3 * VF_FLOAT_REP_SIZE,
+        AddVFImpl(inputAddr, apeAddr, regList[3], VF_FLOAT_REP_SIZE, offset0 + 3 * VF_FLOAT_REP_SIZE,
                   offset1 + 3 * VF_FLOAT_REP_SIZE);
-        AddVFImpl(inputAddr, apeAddr, regList[4], row, VF_FLOAT_REP_SIZE, offset0 + 4 * VF_FLOAT_REP_SIZE,
+        AddVFImpl(inputAddr, apeAddr, regList[4], VF_FLOAT_REP_SIZE, offset0 + 4 * VF_FLOAT_REP_SIZE,
                   offset1 + 4 * VF_FLOAT_REP_SIZE);
-        AddVFImpl(inputAddr, apeAddr, regList[5], row, VF_FLOAT_REP_SIZE, offset0 + 5 * VF_FLOAT_REP_SIZE,
+        AddVFImpl(inputAddr, apeAddr, regList[5], VF_FLOAT_REP_SIZE, offset0 + 5 * VF_FLOAT_REP_SIZE,
                   offset1 + 5 * VF_FLOAT_REP_SIZE);
-        AddVFImpl(inputAddr, apeAddr, regList[6], row, VF_FLOAT_REP_SIZE, offset0 + 6 * VF_FLOAT_REP_SIZE,
+        AddVFImpl(inputAddr, apeAddr, regList[6], VF_FLOAT_REP_SIZE, offset0 + 6 * VF_FLOAT_REP_SIZE,
                   offset1 + 6 * VF_FLOAT_REP_SIZE);
-        AddVFImpl(inputAddr, apeAddr, regList[7], row, VF_FLOAT_REP_SIZE, offset0 + 7 * VF_FLOAT_REP_SIZE,
+        AddVFImpl(inputAddr, apeAddr, regList[7], VF_FLOAT_REP_SIZE, offset0 + 7 * VF_FLOAT_REP_SIZE,
                   offset1 + 7 * VF_FLOAT_REP_SIZE);
     }
 }
@@ -162,19 +152,19 @@ template <bool IS_FIRST, typename T>
 __simd_vf__ void MultiAdd64VFImpl(__ubuf__ T* outputAddr, __ubuf__ T* inputAddr, uint32_t row, uint32_t col,
                                   uint32_t actualCol, uint32_t repeatNum, uint64_t repeatOffset)
 {
-    AddRegList<T> regList[4];
-    uint32_t loopTimes = row / 4;
+    AddRegList<T> regList[VF_REG_GROUP_4];
+    uint32_t loopTimes = row >> 2;
     uint32_t maskValue = col;
     uint32_t initialRepeatIdx = IS_FIRST ? 1 : 0;
     __ubuf__ T* initialAddr = IS_FIRST ? inputAddr : outputAddr;
     Reg::MaskReg mask = Reg::UpdateMask<T>(maskValue);
-    for (uint32_t idx = 0; idx < loopTimes; idx++) {
+    for (uint16_t idx = 0; idx < static_cast<uint16_t>(loopTimes); idx++) {
         uint64_t offset = idx * 4 * actualCol;
         Reg::LoadAlign(regList[0].vreg, initialAddr + offset);
         Reg::LoadAlign(regList[1].vreg, initialAddr + offset + actualCol);
         Reg::LoadAlign(regList[2].vreg, initialAddr + offset + 2 * actualCol);
         Reg::LoadAlign(regList[3].vreg, initialAddr + offset + 3 * actualCol);
-        for (uint32_t repeatIdx = initialRepeatIdx; repeatIdx < repeatNum; repeatIdx++) {
+        for (uint16_t repeatIdx = initialRepeatIdx; repeatIdx < static_cast<uint16_t>(repeatNum); repeatIdx++) {
             uint64_t addOffset = offset + repeatIdx * repeatOffset;
             Reg::LoadAlign(regList[0].vregape, inputAddr + addOffset);
             Reg::LoadAlign(regList[1].vregape, inputAddr + addOffset + actualCol);
@@ -191,19 +181,9 @@ __simd_vf__ void MultiAdd64VFImpl(__ubuf__ T* outputAddr, __ubuf__ T* inputAddr,
         Reg::StoreAlign(outputAddr + offset + 3 * actualCol, regList[3].vreg, mask);
     }
 
-    if (row % 4 > 0) {
-        MultiAddVFImpl<IS_FIRST, T>(outputAddr, inputAddr, regList[0], row, col, loopTimes * 4 * actualCol, repeatNum,
+    for (uint16_t rowIdx = static_cast<uint16_t>(loopTimes * 4); rowIdx < static_cast<uint16_t>(row); rowIdx++) {
+        MultiAddVFImpl<IS_FIRST, T>(outputAddr, inputAddr, regList[0], col, rowIdx * actualCol, repeatNum,
                                     repeatOffset);
-    }
-
-    if (row % 4 > 1) {
-        MultiAddVFImpl<IS_FIRST, T>(outputAddr, inputAddr, regList[1], row, col, (loopTimes * 4 + 1) * actualCol,
-                                    repeatNum, repeatOffset);
-    }
-
-    if (row % 4 > 2) {
-        MultiAddVFImpl<IS_FIRST, T>(outputAddr, inputAddr, regList[2], row, col, (loopTimes * 4 + 2) * actualCol,
-                                    repeatNum, repeatOffset);
     }
 }
 
@@ -211,18 +191,18 @@ template <bool IS_FIRST, typename T>
 __simd_vf__ void MultiAdd128VFImpl(__ubuf__ T* outputAddr, __ubuf__ T* inputAddr, uint32_t row, uint32_t col,
                                    uint32_t actualCol, uint32_t repeatNum, uint64_t repeatOffset)
 {
-    AddRegList<T> regList[4];
-    uint32_t loopTimes = row / 2;
+    AddRegList<T> regList[VF_REG_GROUP_4];
+    uint32_t loopTimes = row >> 1;
     uint32_t initialRepeatIdx = IS_FIRST ? 1 : 0;
     __ubuf__ T* initialAddr = IS_FIRST ? inputAddr : outputAddr;
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
-    for (uint32_t idx = 0; idx < loopTimes; idx++) {
+    for (uint16_t idx = 0; idx < static_cast<uint16_t>(loopTimes); idx++) {
         uint64_t offset = idx * actualCol * 2;
         Reg::LoadAlign(regList[0].vreg, initialAddr + offset);
         Reg::LoadAlign(regList[1].vreg, initialAddr + offset + VF_FLOAT_REP_SIZE);
         Reg::LoadAlign(regList[2].vreg, initialAddr + offset + actualCol);
         Reg::LoadAlign(regList[3].vreg, initialAddr + offset + actualCol + VF_FLOAT_REP_SIZE);
-        for (uint32_t repeatIdx = initialRepeatIdx; repeatIdx < repeatNum; repeatIdx++) {
+        for (uint16_t repeatIdx = initialRepeatIdx; repeatIdx < static_cast<uint16_t>(repeatNum); repeatIdx++) {
             uint64_t addOffset = offset + repeatIdx * repeatOffset;
             Reg::LoadAlign(regList[0].vregape, inputAddr + addOffset);
             Reg::LoadAlign(regList[1].vregape, inputAddr + addOffset + VF_FLOAT_REP_SIZE);
@@ -239,11 +219,11 @@ __simd_vf__ void MultiAdd128VFImpl(__ubuf__ T* outputAddr, __ubuf__ T* inputAddr
         Reg::StoreAlign(outputAddr + offset + actualCol + VF_FLOAT_REP_SIZE, regList[3].vreg, mask);
     }
 
-    if (row % 2 > 0) {
-        MultiAddVFImpl<IS_FIRST, T>(outputAddr, inputAddr, regList[0], row, col, loopTimes * 2 * actualCol, repeatNum,
+    for (uint16_t rowIdx = static_cast<uint16_t>(loopTimes * 2); rowIdx < static_cast<uint16_t>(row); rowIdx++) {
+        uint64_t offset = rowIdx * actualCol;
+        MultiAddVFImpl<IS_FIRST, T>(outputAddr, inputAddr, regList[0], col, offset, repeatNum, repeatOffset);
+        MultiAddVFImpl<IS_FIRST, T>(outputAddr, inputAddr, regList[1], col, offset + VF_FLOAT_REP_SIZE, repeatNum,
                                     repeatOffset);
-        MultiAddVFImpl<IS_FIRST, T>(outputAddr, inputAddr, regList[1], row, col,
-                                    loopTimes * 2 * actualCol + VF_FLOAT_REP_SIZE, repeatNum, repeatOffset);
     }
 }
 
@@ -251,18 +231,18 @@ template <bool IS_FIRST, typename T>
 __simd_vf__ void MultiAdd256VFImpl(__ubuf__ T* outputAddr, __ubuf__ T* inputAddr, uint32_t row, uint32_t actualCol,
                                    uint32_t repeatNum, uint64_t repeatOffset)
 {
-    AddRegList<T> regList[4];
+    AddRegList<T> regList[VF_REG_GROUP_4];
     uint32_t loopTimes = row;
     uint32_t initialRepeatIdx = IS_FIRST ? 1 : 0;
     __ubuf__ T* initialAddr = IS_FIRST ? inputAddr : outputAddr;
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
-    for (uint32_t idx = 0; idx < loopTimes; idx++) {
+    for (uint16_t idx = 0; idx < static_cast<uint16_t>(loopTimes); idx++) {
         uint64_t offset = idx * actualCol;
         Reg::LoadAlign(regList[0].vreg, initialAddr + offset);
         Reg::LoadAlign(regList[1].vreg, initialAddr + offset + VF_FLOAT_REP_SIZE);
         Reg::LoadAlign(regList[2].vreg, initialAddr + offset + 2 * VF_FLOAT_REP_SIZE);
         Reg::LoadAlign(regList[3].vreg, initialAddr + offset + 3 * VF_FLOAT_REP_SIZE);
-        for (uint32_t repeatIdx = initialRepeatIdx; repeatIdx < repeatNum; repeatIdx++) {
+        for (uint16_t repeatIdx = initialRepeatIdx; repeatIdx < static_cast<uint16_t>(repeatNum); repeatIdx++) {
             uint64_t addOffset = offset + repeatIdx * repeatOffset;
             Reg::LoadAlign(regList[0].vregape, inputAddr + addOffset);
             Reg::LoadAlign(regList[1].vregape, inputAddr + addOffset + VF_FLOAT_REP_SIZE);
@@ -284,12 +264,12 @@ template <bool IS_FIRST, typename T>
 __simd_vf__ void MultiAdd512VFImpl(__ubuf__ T* outputAddr, __ubuf__ T* inputAddr, uint32_t row, uint32_t actualCol,
                                    uint32_t repeatNum, uint64_t repeatOffset)
 {
-    AddRegList<T> regList[8];
+    AddRegList<T> regList[VF_REG_GROUP_8];
     uint32_t loopTimes = row;
     uint32_t initialRepeatIdx = IS_FIRST ? 1 : 0;
     __ubuf__ T* initialAddr = IS_FIRST ? inputAddr : outputAddr;
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
-    for (uint32_t idx = 0; idx < loopTimes; idx++) {
+    for (uint16_t idx = 0; idx < static_cast<uint16_t>(loopTimes); idx++) {
         uint64_t offset = idx * actualCol;
         Reg::LoadAlign(regList[0].vreg, initialAddr + offset);
         Reg::LoadAlign(regList[1].vreg, initialAddr + offset + VF_FLOAT_REP_SIZE);
@@ -299,7 +279,7 @@ __simd_vf__ void MultiAdd512VFImpl(__ubuf__ T* outputAddr, __ubuf__ T* inputAddr
         Reg::LoadAlign(regList[5].vreg, initialAddr + offset + 5 * VF_FLOAT_REP_SIZE);
         Reg::LoadAlign(regList[6].vreg, initialAddr + offset + 6 * VF_FLOAT_REP_SIZE);
         Reg::LoadAlign(regList[7].vreg, initialAddr + offset + 7 * VF_FLOAT_REP_SIZE);
-        for (uint32_t repeatIdx = initialRepeatIdx; repeatIdx < repeatNum; repeatIdx++) {
+        for (uint16_t repeatIdx = initialRepeatIdx; repeatIdx < static_cast<uint16_t>(repeatNum); repeatIdx++) {
             uint64_t addOffset = offset + repeatIdx * row * actualCol;
             Reg::LoadAlign(regList[0].vregape, inputAddr + addOffset);
             Reg::LoadAlign(regList[1].vregape, inputAddr + addOffset + VF_FLOAT_REP_SIZE);
@@ -361,18 +341,8 @@ template <typename T>
 __aicore__ inline void AddVF(const LocalTensor<T>& scoreLocal, const LocalTensor<T>& apeLocal, uint32_t row,
                              uint32_t col, uint32_t actualCol)
 {
-    __ubuf__ T* scoreAddr = (__ubuf__ T*)scoreLocal.GetPhyAddr();
-    __ubuf__ T* apeAddr = (__ubuf__ T*)apeLocal.GetPhyAddr();
-
-    if (col <= VF_D_SIZE_64) {
-        Add64VFImpl<T>(scoreAddr, apeAddr, row, col, actualCol, actualCol);
-    } else if (col == VF_D_SIZE_128) {
-        Add128VFImpl<T>(scoreAddr, apeAddr, row, actualCol, actualCol);
-    } else if (col == VF_D_SIZE_256) {
-        Add256VFImpl<T>(scoreAddr, apeAddr, row, actualCol, actualCol);
-    } else if (col == VF_D_SIZE_512) {
-        Add512VFImpl<T>(scoreAddr, apeAddr, row, actualCol, actualCol);
-    }
+    // 两 tensor 行宽相同：直接复用双行宽重载
+    AddVF(scoreLocal, apeLocal, row, col, actualCol, actualCol);
 }
 
 template <bool IS_FIRST, typename T>

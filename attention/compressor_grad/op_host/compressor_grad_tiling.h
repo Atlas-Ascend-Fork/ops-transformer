@@ -17,10 +17,8 @@
 #define COMPRESSOR_GRAD_TILING_H_
 
 #include "exe_graph/runtime/tiling_context.h"
-#include "tiling/platform/platform_ascendc.h"
 #include "register/op_def_registry.h"
 #include "register/tilingdata_base.h"
-#include "tiling/tiling_api.h"
 
 // 前置声明 pypto codegen 生成的 CompressorGradTiling，供 op_host UT 编译使用。
 class CompressorGradTiling;
@@ -34,10 +32,9 @@ constexpr uint32_t WEIGHT_WGATE_INPUT_INDEX = 2;
 constexpr uint32_t D_CMP_KV_INPUT_INDEX = 3;
 
 constexpr uint32_t SOFTMAX_SCORE_INPUT_INDEX = 4;
-
-// INPUT(OPTION)
 constexpr uint32_t KV_INPUT_INDEX = 5;
 
+// INPUT(OPTION)
 constexpr uint32_t CU_SEQ_LEN_INPUT_INDEX = 6;
 constexpr uint32_t SEQ_USED_INPUT_INDEX = 7;
 constexpr uint32_t START_POS_INPUT_INDEX = 8;
@@ -74,7 +71,6 @@ constexpr uint32_t MIN_CMP_RATIO = 2;
 constexpr uint32_t MAX_CMP_RATIO = 128;
 
 constexpr uint32_t BATCH_MODE_SCHEDULE = 1;
-const uint32_t CMP_MAX_AIC_CORE_NUM = 36;
 
 // TILING BLOCK SIZE
 constexpr uint32_t D_BASE_SIZE = 128; // D 方向分块基大小（UB/L1 物理行宽）
@@ -205,7 +201,8 @@ struct CompressorGradContext {
     RequiredParaInfo wgate;
     RequiredParaInfo dCmpKv;
     RequiredParaInfo softmaxScore;
-    OptionalParaInfo kv;
+    // kv 在 op def 中是 REQUIRED（compressor_grad_def.cpp），且按 GetRequiredInputDesc/Shape 读取
+    RequiredParaInfo kv;
     OptionalParaInfo cuSeqlens;
     OptionalParaInfo seqUsed;
     OptionalParaInfo startPos;
@@ -215,10 +212,15 @@ struct CompressorGradContext {
     RequiredParaInfo dApe;
     bool hasApe = true; // enable_ape attr：false 时跳过 dApe 计算
 
-    const uint32_t* coff;
-    const uint32_t* cmpRatio;
-    const bool* enableApe;
-    TemplateId templateId;
+    // coff 为 OPTIONAL（def 默认 COFF_VALUE）：用默认值载体保证指针恒非空，
+    // 避免照搬"必选属性判空即失败"而把未传 coff 的合法调用判错
+    uint32_t coffValue = COFF_VALUE;
+    const uint32_t* coff = &coffValue;
+    // cmpRatio 为 REQUIRED
+    const uint32_t* cmpRatio = nullptr;
+    // enable_ape 为 OPTIONAL（默认 true）：仅用于拼接 tilingKey，需保留原始指针以区分"未传/传 true"
+    const bool* enableApe = nullptr;
+    TemplateId templateId = TemplateId::NORMAL;
 
     ge::DataType dtype = ge::DT_BF16;
     LayoutType layout = LayoutType::LAYOUT_BSH;
@@ -228,45 +230,16 @@ struct CompressorGradContext {
     uint32_t blockDim;
 };
 
-struct CompressorGradSplitCoreParams {
-    uint32_t mStart;
-    uint32_t mEnd;
-    uint32_t nStart;
-    uint32_t nEnd;
-    uint32_t kStart;
-    uint32_t kEnd;
-};
-
 // 1. 基础参数结构体
 struct CompressorGradBaseParams {
-    uint32_t batchSize = 0;            // bastch size（批大小）
-    uint32_t seqSize = 0;              // sequence size（kvs大小）
-    uint32_t hiddenSize = 0;           // hidden size（隐藏层大小）
-    uint32_t tokenSize = 0;            // token size = batchSize * seqSize(token总数：批大小x序列1长度)
-    uint32_t headDim = 0;              // head size of kv
-    uint32_t featureDim = 0;           // head size of kv
-    uint32_t csSize = 0;               // Compress sequence len
-    uint32_t cmpRatio = 4;             // Compress ratio
-    uint32_t usedCoreNum = 0;          // 使用核数
-    uint64_t stateCacheStrideDim0 = 0; // stateCache第0维的stride
-    uint32_t kBaseNum = 0;
-    uint32_t kBaseSize = 0;
-    uint32_t coreGroupNum = 0;
-    uint32_t mLoopNum = 0;
-    CompressorGradSplitCoreParams splitCoreParam[CMP_MAX_AIC_CORE_NUM];
-};
-
-struct CompressorGradInnerSplitParams {
-    uint32_t mBaseSize;
-    uint32_t dBaseSize;
-};
-
-struct CompressorGradWorkspaceParams {
-    uint32_t mm1KvResSize;
-    uint32_t mm1ScoreResSize;
-    uint32_t vec1ResSize;
-    uint32_t vec1TailCacheSize;
-    uint32_t dbWorkspaceRatio = 1;
+    uint32_t batchSize = 0;   // batch size（批大小）
+    uint32_t seqSize = 0;     // sequence size（kvs大小）
+    uint32_t hiddenSize = 0;  // hidden size（隐藏层大小）
+    uint32_t tokenSize = 0;   // token size = batchSize * seqSize(token总数：批大小x序列1长度)
+    uint32_t headDim = 0;     // head size of kv
+    uint32_t featureDim = 0;  // head size of kv
+    uint32_t cmpRatio = 4;    // Compress ratio
+    uint32_t usedCoreNum = 0; // 使用核数
 };
 
 BEGIN_TILING_DATA_DEF(CompressorGradTilingData)
@@ -304,7 +277,7 @@ END_TILING_DATA_DEF
 REGISTER_TILING_DATA_CLASS(CompressorGrad, CompressorGradTilingData)
 
 struct CompressorGradCompileInfo {
-    int64_t core_num;
+    int64_t coreNum;
 };
 
 // 类名不可用 CompressorGradTiling，与 pypto codegen 生成的 tiling data 类重名，
@@ -318,7 +291,8 @@ public:
     {}
     ~CompressorGradTilingImpl() = default;
 
-    static ge::graphStatus ConvertContext(gert::TilingContext& context, CompressorGradContext& compressorGradContext);
+    ge::graphStatus ConvertContext(gert::TilingContext& context);
+    ge::graphStatus SetAttrInfo();
     ge::graphStatus RunBigKernelTiling();
 #ifdef COMPRESSOR_GRAD_HAS_ARCH35
     CompressorGradTiling* tilingData = nullptr;
@@ -338,9 +312,6 @@ private:
                                                const std::string& name) const;
     ge::graphStatus CheckDtypeSupport(const gert::CompileTimeTensorDesc* desc, const std::string& name) const;
     ge::graphStatus CheckDimNumSupport(const gert::StorageShape* shape, const std::string& name) const;
-    ge::graphStatus LogErrorShapeConsistency(const std::string& name, const gert::StorageShape* shape,
-                                             const uint32_t& dimNum, const std::string& subName,
-                                             const uint32_t& expectNum) const;
     ge::graphStatus CheckSingleParaX() const;
     ge::graphStatus CheckSingleParaWkv() const;
     ge::graphStatus CheckSingleParaWgate() const;
@@ -354,12 +325,9 @@ private:
     ge::graphStatus CheckSingleParaDWkv() const;
     ge::graphStatus CheckSingleParaDWgate() const;
     ge::graphStatus CheckSingleParaDApe() const;
-    ge::graphStatus CheckSingleParaCmpRatio() const;
-    ge::graphStatus CheckSingleParaCoff() const;
+    ge::graphStatus CheckAttrs() const;
     ge::graphStatus CheckRequiredParaExistence() const;
     ge::graphStatus CheckRequiredInOutExistence() const;
-    ge::graphStatus CheckRequiredAttrExistence() const;
-    ge::graphStatus CheckFeature() const;
     ge::graphStatus CheckShapeConsistency() const;
     ge::graphStatus CheckDtypeConsistencyX(const gert::CompileTimeTensorDesc* desc, const std::string& name) const;
     ge::graphStatus CheckDtypeConsistency() const;
@@ -368,19 +336,15 @@ private:
     ge::graphStatus CheckEmptyTensor() const;
     ge::graphStatus CheckBlockDimConstrain() const;
 
-    size_t ubSize_ = 0;
-    size_t l1Size_ = 0;
-    size_t l0cSize_ = 0;
-    size_t l0bSize_ = 0;
-    uint32_t coreNum_ = 0;
     uint32_t aicNum_ = 0;
     uint32_t aivNum_ = 0;
-    platform_ascendc::SocVersion socVersion_ = platform_ascendc::SocVersion::ASCEND950;
     size_t libapiSize_ = 0;
     size_t workspaceSize_ = 0;
+    // 属性值：ConvertContext 里一次性读取，SetAttrInfo() 做窄化赋值，后续一律使用这些成员
+    int64_t coffValue_ = COFF_VALUE;
+    int64_t cmpRatioValue_ = 0;
     uint8_t coff_ = 1;
     CompressorGradBaseParams baseParams_;
-    CompressorGradWorkspaceParams workspaceParams_;
     CompressorGradContext* context_ = nullptr;
 };
 

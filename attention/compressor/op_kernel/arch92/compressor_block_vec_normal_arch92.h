@@ -22,7 +22,6 @@
 #include "vf/vf_softmax_arch92.h"
 #include "vf/vf_add_arch92.h"
 #include "vf/vf_mul_arch92.h"
-#include "limits"
 
 using namespace AscendC;
 
@@ -267,12 +266,12 @@ __aicore__ inline void CompressorBlockVectorNormal<COMP>::DealVec1BaseBlock(
 
     if (statisticInfo.compressorScCnt > 0) {
         if constexpr (COMP::gradEnabled == GRAD_ENABLED::DISABLE) {
-            if (this->coff_ * this->cmpRatio_ == 8 && dDealSize >= baseD64 && dDealSize % baseD64 == 0) {
+            if (this->coff_ * this->cmpRatio_ == 8 && dDealSize >= VF_D_SIZE_64 && dDealSize % VF_D_SIZE_64 == 0) {
                 // 快路径是否命中只由 shape 决定，与 batch 分核/循环位置无关：
                 //   窗口 = 一个压缩窗覆盖的行数 coff*cmpRatio，必须恰为 8（VF 一次吃满 8 行，
                 //          在寄存器内完成 softmax 与加权归约）；
-                //   列宽 = 本轮 D 轴处理列数 dDealSize，必须 >= 64 且是 baseD64(64) 的整数倍，
-                //          因为 VF 按 baseD64 分 chunk 处理。
+                //   列宽 = 本轮 D 轴处理列数 dDealSize，必须 >= 64 且是 VF_D_SIZE_64(64) 的整数倍，
+                //          因为 VF 按 VF_D_SIZE_64 分 chunk 处理。
                 // 仅无中间输出场景做这个融合，省掉 softmax 概率写回 UB 再读出的往返。
                 SoftmaxMulReduce8VF(kvLocal, scoreLocal, this->vec1ResUb, dDealSize, statisticInfo.compressorScCnt,
                                     this->SOFTMAX_MIN_NUM);
@@ -290,10 +289,10 @@ __aicore__ inline void CompressorBlockVectorNormal<COMP>::DealVec1BaseBlock(
                                         dDealSize, this->compressedCnt_);
             PipeBarrier<PIPE_V>();
         }
-        LocalTensor<T> comperssoredUb = this->vec1ResUb;
-        this->KvMulReduceScore(kvLocal, scoreLocal, comperssoredUb, statisticInfo.compressorScCnt, dDealSize);
+        LocalTensor<T> compressedUb = this->vec1ResUb;
+        this->KvMulReduceScore(kvLocal, scoreLocal, compressedUb, statisticInfo.compressorScCnt, dDealSize);
         PipeBarrier<PIPE_V>();
-        this->CopyOutVec1ResToOutput(comperssoredUb, originSliceInfo, statisticInfo.compressorScCnt, dStartIdx,
+        this->CopyOutVec1ResToOutput(compressedUb, originSliceInfo, statisticInfo.compressorScCnt, dStartIdx,
                                      dDealSize);
     }
     this->compressedCnt_ += statisticInfo.compressorScCnt;

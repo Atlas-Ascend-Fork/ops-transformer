@@ -18,6 +18,7 @@
 
 #include "kernel_operator.h"
 #include "../quant_compressor_comm_arch92.h"
+#include "vf_comm_quant_compressor_arch92.h"
 using namespace AscendC;
 using namespace QuantCompressor;
 
@@ -45,9 +46,9 @@ __simd_vf__ void DequantVfCoff1BaseImpl(__ubuf__ float* outputAddr, __ubuf__ flo
 __simd_vf__ void DequantVfCoff1D128Impl(__ubuf__ float* outputAddr, __ubuf__ float* inputAddr,
                                         __ubuf__ float* descaleAddr, uint32_t row, uint32_t col, uint32_t actualCol)
 {
-    Reg::RegTensor<float> vregInput[2];
-    Reg::RegTensor<float> vregDescale[2];
-    Reg::RegTensor<float> vregMul[2];
+    Reg::RegTensor<float> vregInput[VF_REG_GROUP_2];
+    Reg::RegTensor<float> vregDescale[VF_REG_GROUP_2];
+    Reg::RegTensor<float> vregMul[VF_REG_GROUP_2];
 
     Reg::MaskReg mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
 
@@ -71,9 +72,9 @@ __simd_vf__ void DequantVfCoff1D128Impl(__ubuf__ float* outputAddr, __ubuf__ flo
 __simd_vf__ void DequantVfCoff1D256Impl(__ubuf__ float* outputAddr, __ubuf__ float* inputAddr,
                                         __ubuf__ float* descaleAddr, uint32_t row, uint32_t col, uint32_t actualCol)
 {
-    Reg::RegTensor<float> vregInput[4];
-    Reg::RegTensor<float> vregDescale[4];
-    Reg::RegTensor<float> vregMul[4];
+    Reg::RegTensor<float> vregInput[VF_REG_GROUP_4];
+    Reg::RegTensor<float> vregDescale[VF_REG_GROUP_4];
+    Reg::RegTensor<float> vregMul[VF_REG_GROUP_4];
 
     Reg::MaskReg mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
 
@@ -107,9 +108,9 @@ __simd_vf__ void DequantVfCoff1D256Impl(__ubuf__ float* outputAddr, __ubuf__ flo
 __simd_vf__ void DequantVfCoff1D512Impl(__ubuf__ float* outputAddr, __ubuf__ float* inputAddr,
                                         __ubuf__ float* descaleAddr, uint32_t row, uint32_t col, uint32_t actualCol)
 {
-    Reg::RegTensor<float> vregInput[8];
-    Reg::RegTensor<float> vregDescale[8];
-    Reg::RegTensor<float> vregMul[8];
+    Reg::RegTensor<float> vregInput[VF_REG_GROUP_8];
+    Reg::RegTensor<float> vregDescale[VF_REG_GROUP_8];
+    Reg::RegTensor<float> vregMul[VF_REG_GROUP_8];
 
     Reg::MaskReg mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
 
@@ -199,12 +200,12 @@ __simd_vf__ void DequantVfCoff2D128Impl(__ubuf__ float* outputAddr, __ubuf__ flo
                                         __ubuf__ float* descaleAddr, uint32_t row, uint32_t col, uint32_t headDim,
                                         uint32_t actualCol)
 {
-    Reg::RegTensor<float> vregInputCoff0[2];
-    Reg::RegTensor<float> vregInputCoff1[2];
-    Reg::RegTensor<float> vregDescaleCoff0[2];
-    Reg::RegTensor<float> vregDescaleCoff1[2];
-    Reg::RegTensor<float> vregMulCoff0[2];
-    Reg::RegTensor<float> vregMulCoff1[2];
+    Reg::RegTensor<float> vregInputCoff0[VF_REG_GROUP_2];
+    Reg::RegTensor<float> vregInputCoff1[VF_REG_GROUP_2];
+    Reg::RegTensor<float> vregDescaleCoff0[VF_REG_GROUP_2];
+    Reg::RegTensor<float> vregDescaleCoff1[VF_REG_GROUP_2];
+    Reg::RegTensor<float> vregMulCoff0[VF_REG_GROUP_2];
+    Reg::RegTensor<float> vregMulCoff1[VF_REG_GROUP_2];
 
     Reg::MaskReg mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
 
@@ -241,12 +242,12 @@ __simd_vf__ void DequantVfCoff2D256Impl(__ubuf__ float* outputAddr, __ubuf__ flo
                                         __ubuf__ float* descaleAddr, uint32_t row, uint32_t col, uint32_t headDim,
                                         uint32_t actualCol)
 {
-    Reg::RegTensor<float> vregInputCoff0[4];
-    Reg::RegTensor<float> vregInputCoff1[4];
-    Reg::RegTensor<float> vregDescaleCoff0[4];
-    Reg::RegTensor<float> vregDescaleCoff1[4];
-    Reg::RegTensor<float> vregMulCoff0[4];
-    Reg::RegTensor<float> vregMulCoff1[4];
+    Reg::RegTensor<float> vregInputCoff0[VF_REG_GROUP_4];
+    Reg::RegTensor<float> vregInputCoff1[VF_REG_GROUP_4];
+    Reg::RegTensor<float> vregDescaleCoff0[VF_REG_GROUP_4];
+    Reg::RegTensor<float> vregDescaleCoff1[VF_REG_GROUP_4];
+    Reg::RegTensor<float> vregMulCoff0[VF_REG_GROUP_4];
+    Reg::RegTensor<float> vregMulCoff1[VF_REG_GROUP_4];
 
     Reg::MaskReg mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
 
@@ -305,12 +306,12 @@ __simd_vf__ void DequantVfCoff2D512Impl(__ubuf__ float* outputAddr, __ubuf__ flo
                                         __ubuf__ float* descaleAddr, uint32_t row, uint32_t col, uint32_t headDim,
                                         uint32_t actualCol)
 {
-    Reg::RegTensor<float> vregInputCoff0[8];
-    Reg::RegTensor<float> vregInputCoff1[8];
-    Reg::RegTensor<float> vregDescaleCoff0[8];
-    Reg::RegTensor<float> vregDescaleCoff1[8];
-    Reg::RegTensor<float> vregMulCoff0[8];
-    Reg::RegTensor<float> vregMulCoff1[8];
+    Reg::RegTensor<float> vregInputCoff0[VF_REG_GROUP_8];
+    Reg::RegTensor<float> vregInputCoff1[VF_REG_GROUP_8];
+    Reg::RegTensor<float> vregDescaleCoff0[VF_REG_GROUP_8];
+    Reg::RegTensor<float> vregDescaleCoff1[VF_REG_GROUP_8];
+    Reg::RegTensor<float> vregMulCoff0[VF_REG_GROUP_8];
+    Reg::RegTensor<float> vregMulCoff1[VF_REG_GROUP_8];
 
     Reg::MaskReg mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
 

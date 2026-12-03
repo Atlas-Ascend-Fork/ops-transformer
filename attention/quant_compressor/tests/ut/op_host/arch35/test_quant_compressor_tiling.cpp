@@ -60,7 +60,7 @@ TEST_F(QuantCompressorTiling, quant_compressor_tiling_bsh_c4li)
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
-            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
         },
         &compileInfo, "Ascend950");
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max());
@@ -102,7 +102,7 @@ TEST_F(QuantCompressorTiling, quant_compressor_tiling_bsh_c128a)
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(128)},
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
-            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
         },
         &compileInfo, "Ascend950");
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max());
@@ -137,7 +137,7 @@ TEST_F(QuantCompressorTiling, quant_compressor_tiling_bsh_full_load)
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
-            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
         },
         &compileInfo, "Ascend950", 8 // 8: corenum
     );
@@ -173,7 +173,7 @@ TEST_F(QuantCompressorTiling, quant_compressor_tiling_th_c4li)
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
-            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
         },
         &compileInfo, "Ascend950");
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max());
@@ -634,6 +634,42 @@ TEST_F(QuantCompressorTiling, quant_compressor_tiling_bsh_with_cu_seqlens)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
 }
 
+// TH with cu_seqlens first dim == 0 -> GRAPH_FAILED
+// （cu_seqlens 首维 = batchSize + 1，不可能为 0；为 0 时 batchSize 会下溢）
+TEST_F(QuantCompressorTiling, quant_compressor_tiling_th_empty_cu_seqlens_dim0)
+{
+    QuantCompressorUtCompileInfo compileInfo{};
+    gert::TilingContextPara tilingContextPara(
+        "QuantCompressor",
+        {
+            {{{128, 4096}, {128, 4096}}, ge::DT_HIFLOAT8, ge::FORMAT_ND},  // x [T,H]
+            {{{256, 4096}, {256, 4096}}, ge::DT_HIFLOAT8, ge::FORMAT_ND},  // wkv
+            {{{256, 4096}, {256, 4096}}, ge::DT_HIFLOAT8, ge::FORMAT_ND},  // wgate
+            {{{1, 128, 512}, {1, 128, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // state_cache
+            {{{4, 256}, {4, 256}}, ge::DT_FLOAT, ge::FORMAT_ND},           // ape
+            {{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND},                     // x_descale
+            {{{256}, {256}}, ge::DT_FLOAT, ge::FORMAT_ND},                 // wkv_descale
+            {{{256}, {256}}, ge::DT_FLOAT, ge::FORMAT_ND},                 // wgate_descale
+            {{{1, 1}, {1, 1}}, ge::DT_INT32, ge::FORMAT_ND},               // state_block_table
+            {{{0}, {0}}, ge::DT_INT32, ge::FORMAT_ND},                     // cu_seqlens dim0 = 0
+            {{}, ge::DT_UNDEFINED, ge::FORMAT_ND},                         // seqused (absent)
+            {{}, ge::DT_UNDEFINED, ge::FORMAT_ND},                         // start_pos (absent)
+        },
+        {
+            {{{33, 128}, {33, 128}}, ge::DT_BF16, ge::FORMAT_ND},          // cmp_kv [Sr,D]
+            {{{1, 128, 512}, {1, 128, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // state_cache out
+        },
+        {
+            {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        },
+        &compileInfo, "Ascend950");
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
 // Invalid blockSize (blockSize=0) -> GRAPH_FAILED.
 TEST_F(QuantCompressorTiling, quant_compressor_tiling_bad_block_size)
 {
@@ -768,7 +804,7 @@ TEST_F(QuantCompressorTiling, quant_compressor_tiling_bsh_full_load_core2)
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
-            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
         },
         &compileInfo, "Ascend950", 2 // 2: corenum
     );

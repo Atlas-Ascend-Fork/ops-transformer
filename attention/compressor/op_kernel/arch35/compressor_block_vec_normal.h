@@ -21,7 +21,6 @@
 #include "vf/compressor_vf_softmax.h"
 #include "vf/compressor_vf_add.h"
 #include "vf/compressor_vf_mul.h"
-#include "limits"
 
 using namespace AscendC;
 
@@ -272,10 +271,10 @@ __aicore__ inline void CompressorBlockVectorNormal<COMP>::DealVec1BaseBlock(
                                         dDealSize, this->compressedCnt_);
             PipeBarrier<PIPE_V>();
         }
-        LocalTensor<T> comperssoredUb = scoreLocal;
-        this->KvMulReduceScore(kvLocal, scoreLocal, comperssoredUb, statisticInfo.compressorScCnt, dDealSize);
+        LocalTensor<T> compressedUb = scoreLocal;
+        this->KvMulReduceScore(kvLocal, scoreLocal, compressedUb, statisticInfo.compressorScCnt, dDealSize);
         PipeBarrier<PIPE_V>();
-        this->CopyOutVec1ResToOutput(comperssoredUb, originSliceInfo, statisticInfo.compressorScCnt, dStartIdx,
+        this->CopyOutVec1ResToOutput(compressedUb, originSliceInfo, statisticInfo.compressorScCnt, dStartIdx,
                                      dDealSize);
     }
     this->compressedCnt_ += statisticInfo.compressorScCnt;

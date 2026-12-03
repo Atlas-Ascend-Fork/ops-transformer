@@ -16,9 +16,7 @@
 #ifndef COMPRESSOR_VF_SOFTMAX_H
 #define COMPRESSOR_VF_SOFTMAX_H
 #include "kernel_tensor.h"
-
-constexpr uint32_t BASE_DEAL_SIZE = 4;
-constexpr uint32_t BASE_REDUCE_SIZE = 2;
+#include "compressor_vf_comm.h"
 
 namespace FaVectorApi {
 using AscendC::LocalTensor;
@@ -26,8 +24,8 @@ using namespace AscendC;
 using namespace Reg;
 
 template <typename T>
-__simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float* outputAddr, const uint32_t RowSize,
-                                          const uint32_t ReduceSize, const uint32_t vScRealSize, const T minValue)
+__simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float* outputAddr, const uint32_t rowSize,
+                                          const uint32_t reduceSize, const uint32_t vScRealSize, const T minValue)
 {
     RegTensor<float> vregSum00;
     RegTensor<float> vregSum10;
@@ -96,30 +94,30 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
         max23, max33;
 
     __ubuf__ float* srcUb00 = outputAddr;
-    __ubuf__ float* srcUb01 = outputAddr + RowSize / 2;
-    __ubuf__ float* srcUb02 = outputAddr + RowSize;
-    __ubuf__ float* srcUb03 = outputAddr + RowSize + RowSize / 2;
-    __ubuf__ float* srcUb10 = srcUb00 + ReduceSize * RowSize;
-    __ubuf__ float* srcUb11 = srcUb00 + ReduceSize * RowSize + RowSize / 2;
-    __ubuf__ float* srcUb12 = srcUb00 + ReduceSize * RowSize + RowSize;
-    __ubuf__ float* srcUb13 = srcUb00 + ReduceSize * RowSize + RowSize + RowSize / 2;
-    __ubuf__ float* srcUb20 = srcUb00 + ReduceSize * RowSize * 2;
-    __ubuf__ float* srcUb21 = srcUb00 + ReduceSize * RowSize * 2 + RowSize / 2;
-    __ubuf__ float* srcUb22 = srcUb00 + ReduceSize * RowSize * 2 + RowSize;
-    __ubuf__ float* srcUb23 = srcUb00 + ReduceSize * RowSize * 2 + RowSize + RowSize / 2;
-    __ubuf__ float* srcUb30 = srcUb00 + ReduceSize * RowSize * 3;
-    __ubuf__ float* srcUb31 = srcUb00 + ReduceSize * RowSize * 3 + RowSize / 2;
-    __ubuf__ float* srcUb32 = srcUb00 + ReduceSize * RowSize * 3 + RowSize;
-    __ubuf__ float* srcUb33 = srcUb00 + ReduceSize * RowSize * 3 + RowSize + RowSize / 2;
+    __ubuf__ float* srcUb01 = outputAddr + (rowSize >> 1);
+    __ubuf__ float* srcUb02 = outputAddr + rowSize;
+    __ubuf__ float* srcUb03 = outputAddr + rowSize + (rowSize >> 1);
+    __ubuf__ float* srcUb10 = srcUb00 + reduceSize * rowSize;
+    __ubuf__ float* srcUb11 = srcUb00 + reduceSize * rowSize + (rowSize >> 1);
+    __ubuf__ float* srcUb12 = srcUb00 + reduceSize * rowSize + rowSize;
+    __ubuf__ float* srcUb13 = srcUb00 + reduceSize * rowSize + rowSize + (rowSize >> 1);
+    __ubuf__ float* srcUb20 = srcUb00 + reduceSize * rowSize * 2;
+    __ubuf__ float* srcUb21 = srcUb00 + reduceSize * rowSize * 2 + (rowSize >> 1);
+    __ubuf__ float* srcUb22 = srcUb00 + reduceSize * rowSize * 2 + rowSize;
+    __ubuf__ float* srcUb23 = srcUb00 + reduceSize * rowSize * 2 + rowSize + (rowSize >> 1);
+    __ubuf__ float* srcUb30 = srcUb00 + reduceSize * rowSize * 3;
+    __ubuf__ float* srcUb31 = srcUb00 + reduceSize * rowSize * 3 + (rowSize >> 1);
+    __ubuf__ float* srcUb32 = srcUb00 + reduceSize * rowSize * 3 + rowSize;
+    __ubuf__ float* srcUb33 = srcUb00 + reduceSize * rowSize * 3 + rowSize + (rowSize >> 1);
 
     __ubuf__ float* inputAddr00 = inputAddr;
-    __ubuf__ float* inputAddr01 = inputAddr + RowSize / 2;
-    __ubuf__ float* inputAddr10 = inputAddr + (ReduceSize * RowSize);
-    __ubuf__ float* inputAddr11 = inputAddr + (ReduceSize * RowSize) + RowSize / 2;
-    __ubuf__ float* inputAddr20 = inputAddr + (ReduceSize * RowSize * 2);
-    __ubuf__ float* inputAddr21 = inputAddr + (ReduceSize * RowSize * 2) + RowSize / 2;
-    __ubuf__ float* inputAddr30 = inputAddr + (ReduceSize * RowSize * 3);
-    __ubuf__ float* inputAddr31 = inputAddr + (ReduceSize * RowSize * 3) + RowSize / 2;
+    __ubuf__ float* inputAddr01 = inputAddr + (rowSize >> 1);
+    __ubuf__ float* inputAddr10 = inputAddr + (reduceSize * rowSize);
+    __ubuf__ float* inputAddr11 = inputAddr + (reduceSize * rowSize) + (rowSize >> 1);
+    __ubuf__ float* inputAddr20 = inputAddr + (reduceSize * rowSize * 2);
+    __ubuf__ float* inputAddr21 = inputAddr + (reduceSize * rowSize * 2) + (rowSize >> 1);
+    __ubuf__ float* inputAddr30 = inputAddr + (reduceSize * rowSize * 3);
+    __ubuf__ float* inputAddr31 = inputAddr + (reduceSize * rowSize * 3) + (rowSize >> 1);
 
     for (uint16_t loopSc = 0; loopSc < uint16_t(vScRealSize / BASE_DEAL_SIZE); ++loopSc) {
         Duplicate(max00, minValue);
@@ -155,42 +153,42 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum13, 0, pregAll);
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum23, 0, pregAll);
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum33, 0, pregAll);
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
             LoadAlign(src00,
-                      srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src01,
-                      srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src02,
-                      srcUb02 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb02 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src03,
-                      srcUb03 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb03 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(src10,
-                      srcUb10 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb10 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src11,
-                      srcUb11 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb11 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src12,
-                      srcUb12 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb12 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src13,
-                      srcUb13 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb13 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(src20,
-                      srcUb20 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb20 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src21,
-                      srcUb21 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb21 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src22,
-                      srcUb22 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb22 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src23,
-                      srcUb23 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb23 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(src30,
-                      srcUb30 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb30 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src31,
-                      srcUb31 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb31 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src32,
-                      srcUb32 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb32 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src33,
-                      srcUb33 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb33 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             Max(max00, max00, src00, pregAll);
             Max(max01, max01, src01, pregAll);
@@ -210,16 +208,16 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
             Max(max33, max33, src33, pregAll);
         }
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-            uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
-            LoadAlign(src00, srcUb00 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src01, srcUb01 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src10, srcUb10 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src11, srcUb11 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src20, srcUb20 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src21, srcUb21 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src30, srcUb30 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src31, srcUb31 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+            uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
+            LoadAlign(src00, srcUb00 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src01, srcUb01 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src10, srcUb10 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src11, srcUb11 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src20, srcUb20 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src21, srcUb21 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src30, srcUb30 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src31, srcUb31 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             Max(max00, max00, src00, pregAll);
             Max(max01, max01, src01, pregAll);
             Max(max10, max10, src10, pregAll);
@@ -239,42 +237,42 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
         Max(max30, max30, max32, pregAll);
         Max(max31, max31, max33, pregAll);
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
             LoadAlign(vregF32_00,
-                      srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_01,
-                      srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_02,
-                      srcUb02 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb02 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_03,
-                      srcUb03 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb03 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(vregF32_10,
-                      srcUb10 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb10 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_11,
-                      srcUb11 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb11 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_12,
-                      srcUb12 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb12 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_13,
-                      srcUb13 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb13 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(vregF32_20,
-                      srcUb20 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb20 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_21,
-                      srcUb21 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb21 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_22,
-                      srcUb22 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb22 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_23,
-                      srcUb23 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb23 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(vregF32_30,
-                      srcUb30 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb30 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_31,
-                      srcUb31 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb31 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_32,
-                      srcUb32 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb32 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_33,
-                      srcUb33 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb33 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             FusedExpSub(vregExp00, vregF32_00, max00, pregAll);
             FusedExpSub(vregExp01, vregF32_01, max01, pregAll);
@@ -310,66 +308,66 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
             Add(vregSum32, vregExp32, vregSum32, pregAll);
             Add(vregSum33, vregExp33, vregSum33, pregAll);
 
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp00, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp01, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb02 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb02 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp02, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb03 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb03 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp03, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb10 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb10 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp10, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb11 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb11 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp11, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb12 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb12 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp12, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb13 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb13 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp13, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb20 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb20 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp20, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb21 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb21 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp21, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb22 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb22 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp22, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb23 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb23 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp23, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb30 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb30 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp30, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb31 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb31 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp31, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb32 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb32 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp32, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb33 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb33 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp33, pregAll);
         }
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-            uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
-            LoadAlign(vregF32_00, srcUb00 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_01, srcUb01 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_10, srcUb10 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_11, srcUb11 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_20, srcUb20 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_21, srcUb21 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_30, srcUb30 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_31, srcUb31 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+            uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
+            LoadAlign(vregF32_00, srcUb00 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_01, srcUb01 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_10, srcUb10 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_11, srcUb11 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_20, srcUb20 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_21, srcUb21 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_30, srcUb30 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_31, srcUb31 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             FusedExpSub(vregExp00, vregF32_00, max00, pregAll);
             FusedExpSub(vregExp01, vregF32_01, max01, pregAll);
@@ -390,28 +388,28 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
             Add(vregSum31, vregExp31, vregSum31, pregAll);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb00 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp00,
+                ((__ubuf__ T*&)srcUb00 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp00,
                 pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb01 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp01,
+                ((__ubuf__ T*&)srcUb01 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp01,
                 pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb10 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp10,
+                ((__ubuf__ T*&)srcUb10 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp10,
                 pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb11 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp11,
+                ((__ubuf__ T*&)srcUb11 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp11,
                 pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb20 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp20,
+                ((__ubuf__ T*&)srcUb20 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp20,
                 pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb21 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp21,
+                ((__ubuf__ T*&)srcUb21 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp21,
                 pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb30 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp30,
+                ((__ubuf__ T*&)srcUb30 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp30,
                 pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb31 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp31,
+                ((__ubuf__ T*&)srcUb31 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp31,
                 pregAll);
         }
 
@@ -425,15 +423,15 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
         Add(vregSum31, vregSum31, vregSum33, pregAll);
 
         LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
-        for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
-            LoadAlign(vregExp00, srcUb00 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp01, srcUb01 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp10, srcUb10 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp11, srcUb11 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp20, srcUb20 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp21, srcUb21 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp30, srcUb30 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp31, srcUb31 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+        for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
+            LoadAlign(vregExp00, srcUb00 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp01, srcUb01 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp10, srcUb10 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp11, srcUb11 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp20, srcUb20 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp21, srcUb21 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp30, srcUb30 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp31, srcUb31 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             Div(vregStore00, vregExp00, vregSum00, pregAll);
             Div(vregStore01, vregExp01, vregSum01, pregAll);
@@ -445,28 +443,28 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
             Div(vregStore31, vregExp31, vregSum31, pregAll);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr00 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr00 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore00, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr01 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr01 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore01, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr10 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr10 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore10, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr11 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr11 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore11, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr20 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr20 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore20, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr21 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr21 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore21, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr30 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr30 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore30, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr31 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr31 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore31, pregAll);
         }
     }
@@ -481,15 +479,15 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum01, 0, pregAll);
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum02, 0, pregAll);
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum03, 0, pregAll);
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
-            LoadAlign(src00, srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
-            LoadAlign(src01, srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
-            LoadAlign(src02, srcUb02 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
-            LoadAlign(src03, srcUb03 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
+            LoadAlign(src00, srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+            LoadAlign(src01, srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+            LoadAlign(src02, srcUb02 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+            LoadAlign(src03, srcUb03 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
 
             Max(max00, max00, src00, pregAll);
             Max(max01, max01, src01, pregAll);
@@ -497,12 +495,12 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
             Max(max03, max03, src03, pregAll);
         }
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-            uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+            uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
             LoadAlign(src00, srcUb00 + remOffset +
-                                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
             LoadAlign(src01, srcUb01 + remOffset +
-                                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
             Max(max00, max00, src00, pregAll);
             Max(max01, max01, src01, pregAll);
         }
@@ -510,15 +508,15 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
         Max(max00, max00, max02, pregAll);
         Max(max01, max01, max03, pregAll);
 
-        for (uint16_t loopM = 0; loopM < ReduceSize / BASE_REDUCE_SIZE; ++loopM) {
-            LoadAlign(vregF32_00, srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                      ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
-            LoadAlign(vregF32_01, srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                      ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
-            LoadAlign(vregF32_02, srcUb02 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                      ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
-            LoadAlign(vregF32_03, srcUb03 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                      ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+        for (uint16_t loopM = 0; loopM < reduceSize / BASE_REDUCE_SIZE; ++loopM) {
+            LoadAlign(vregF32_00, srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                      reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+            LoadAlign(vregF32_01, srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                      reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+            LoadAlign(vregF32_02, srcUb02 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                      reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+            LoadAlign(vregF32_03, srcUb03 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                      reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
 
             FusedExpSub(vregExp00, vregF32_00, max00, pregAll);
             FusedExpSub(vregExp01, vregF32_01, max01, pregAll);
@@ -531,29 +529,29 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
             Add(vregSum03, vregExp03, vregSum03, pregAll);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregExp00, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregExp01, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb02 + loopM * RowSize * BASE_REDUCE_SIZE +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)srcUb02 + loopM * rowSize * BASE_REDUCE_SIZE +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregExp02, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb03 + loopM * RowSize * BASE_REDUCE_SIZE +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)srcUb03 + loopM * rowSize * BASE_REDUCE_SIZE +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregExp03, pregAll);
         }
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-            uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+            uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
             LoadAlign(vregF32_00, srcUb00 + remOffset +
-                                      ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                                      reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
             LoadAlign(vregF32_01, srcUb01 + remOffset +
-                                      ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                                      reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
 
             FusedExpSub(vregExp00, vregF32_00, max00, pregAll);
             FusedExpSub(vregExp01, vregF32_01, max01, pregAll);
@@ -563,11 +561,11 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
                 ((__ubuf__ T*&)srcUb00 + remOffset +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregExp00, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
                 ((__ubuf__ T*&)srcUb01 + remOffset +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregExp01, pregAll);
         }
 
@@ -575,30 +573,30 @@ __simd_vf__ inline void SoftmaxDndBase128(__ubuf__ T* inputAddr, __ubuf__ float*
         Add(vregSum01, vregSum01, vregSum03, pregAll);
 
         LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
-        for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
-            LoadAlign(vregExp00, srcUb00 + loopM * RowSize +
-                                     ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
-            LoadAlign(vregExp01, srcUb01 + loopM * RowSize +
-                                     ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+        for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
+            LoadAlign(vregExp00, srcUb00 + loopM * rowSize +
+                                     reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+            LoadAlign(vregExp01, srcUb01 + loopM * rowSize +
+                                     reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
 
             Div(vregStore00, vregExp00, vregSum00, pregAll);
             Div(vregStore01, vregExp01, vregSum01, pregAll);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr00 + loopM * RowSize +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)inputAddr00 + loopM * rowSize +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregStore00, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr01 + loopM * RowSize +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)inputAddr01 + loopM * rowSize +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregStore01, pregAll);
         }
     }
 }
 
 template <typename T>
-__simd_vf__ inline void SoftmaxDndBase64(__ubuf__ T* inputAddr, __ubuf__ float* outputAddr, const uint32_t RowSize,
-                                         const uint32_t ReduceSize, const uint32_t vScRealSize, const T minValue)
+__simd_vf__ inline void SoftmaxDndBase64(__ubuf__ T* inputAddr, __ubuf__ float* outputAddr, const uint32_t rowSize,
+                                         const uint32_t reduceSize, const uint32_t vScRealSize, const T minValue)
 {
     RegTensor<float> vregSum00;
     RegTensor<float> vregSum10;
@@ -637,18 +635,18 @@ __simd_vf__ inline void SoftmaxDndBase64(__ubuf__ T* inputAddr, __ubuf__ float* 
     RegTensor<float> max00, max10, max20, max30, max01, max11, max21, max31;
 
     __ubuf__ float* srcUb00 = outputAddr;
-    __ubuf__ float* srcUb01 = outputAddr + RowSize;
-    __ubuf__ float* srcUb10 = srcUb00 + ReduceSize * RowSize;
-    __ubuf__ float* srcUb11 = srcUb00 + ReduceSize * RowSize + RowSize;
-    __ubuf__ float* srcUb20 = srcUb00 + ReduceSize * RowSize * 2;
-    __ubuf__ float* srcUb21 = srcUb00 + ReduceSize * RowSize * BASE_REDUCE_SIZE + RowSize;
-    __ubuf__ float* srcUb30 = srcUb00 + ReduceSize * RowSize * 3;
-    __ubuf__ float* srcUb31 = srcUb00 + ReduceSize * RowSize * 3 + RowSize;
+    __ubuf__ float* srcUb01 = outputAddr + rowSize;
+    __ubuf__ float* srcUb10 = srcUb00 + reduceSize * rowSize;
+    __ubuf__ float* srcUb11 = srcUb00 + reduceSize * rowSize + rowSize;
+    __ubuf__ float* srcUb20 = srcUb00 + reduceSize * rowSize * 2;
+    __ubuf__ float* srcUb21 = srcUb00 + reduceSize * rowSize * BASE_REDUCE_SIZE + rowSize;
+    __ubuf__ float* srcUb30 = srcUb00 + reduceSize * rowSize * 3;
+    __ubuf__ float* srcUb31 = srcUb00 + reduceSize * rowSize * 3 + rowSize;
 
     __ubuf__ float* inputAddr0 = inputAddr;
-    __ubuf__ float* inputAddr1 = inputAddr + (ReduceSize * RowSize);
-    __ubuf__ float* inputAddr2 = inputAddr + (ReduceSize * RowSize * 2);
-    __ubuf__ float* inputAddr3 = inputAddr + (ReduceSize * RowSize * 3);
+    __ubuf__ float* inputAddr1 = inputAddr + (reduceSize * rowSize);
+    __ubuf__ float* inputAddr2 = inputAddr + (reduceSize * rowSize * 2);
+    __ubuf__ float* inputAddr3 = inputAddr + (reduceSize * rowSize * 3);
 
     for (uint16_t loopSc = 0; loopSc < uint16_t(vScRealSize / BASE_DEAL_SIZE); ++loopSc) {
         Duplicate(max00, minValue);
@@ -668,26 +666,26 @@ __simd_vf__ inline void SoftmaxDndBase64(__ubuf__ T* inputAddr, __ubuf__ float* 
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum11, 0, pregAll);
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum21, 0, pregAll);
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum31, 0, pregAll);
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
             LoadAlign(src00,
-                      srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src01,
-                      srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(src10,
-                      srcUb10 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb10 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src11,
-                      srcUb11 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb11 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(src20,
-                      srcUb20 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb20 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src21,
-                      srcUb21 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb21 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(src30,
-                      srcUb30 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb30 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src31,
-                      srcUb31 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb31 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             Max(max00, max00, src00, pregAll);
             Max(max01, max01, src01, pregAll);
@@ -699,12 +697,12 @@ __simd_vf__ inline void SoftmaxDndBase64(__ubuf__ T* inputAddr, __ubuf__ float* 
             Max(max31, max31, src31, pregAll);
         }
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-            uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
-            LoadAlign(src00, srcUb00 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src10, srcUb10 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src20, srcUb20 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src30, srcUb30 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+            uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
+            LoadAlign(src00, srcUb00 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src10, srcUb10 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src20, srcUb20 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src30, srcUb30 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             Max(max00, max00, src00, pregAll);
             Max(max10, max10, src10, pregAll);
@@ -717,26 +715,26 @@ __simd_vf__ inline void SoftmaxDndBase64(__ubuf__ T* inputAddr, __ubuf__ float* 
         Max(max20, max20, max21, pregAll);
         Max(max30, max30, max31, pregAll);
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
             LoadAlign(vregF32_00,
-                      srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_01,
-                      srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(vregF32_10,
-                      srcUb10 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb10 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_11,
-                      srcUb11 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb11 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(vregF32_20,
-                      srcUb20 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb20 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_21,
-                      srcUb21 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb21 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(vregF32_30,
-                      srcUb30 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb30 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(vregF32_31,
-                      srcUb31 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb31 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             FusedExpSub(vregExp00, vregF32_00, max00, pregAll);
             FusedExpSub(vregExp01, vregF32_01, max00, pregAll);
@@ -756,38 +754,38 @@ __simd_vf__ inline void SoftmaxDndBase64(__ubuf__ T* inputAddr, __ubuf__ float* 
             Add(vregSum30, vregExp30, vregSum30, pregAll);
             Add(vregSum31, vregExp31, vregSum31, pregAll);
 
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp00, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp01, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb10 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb10 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp10, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb11 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb11 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp11, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb20 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb20 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp20, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb21 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb21 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp21, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb30 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb30 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp30, pregAll);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb31 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb31 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp31, pregAll);
         }
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-            uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
-            LoadAlign(vregF32_00, srcUb00 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_10, srcUb10 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_20, srcUb20 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_30, srcUb30 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+            uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
+            LoadAlign(vregF32_00, srcUb00 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_10, srcUb10 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_20, srcUb20 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_30, srcUb30 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             FusedExpSub(vregExp00, vregF32_00, max00, pregAll);
             FusedExpSub(vregExp10, vregF32_10, max10, pregAll);
@@ -800,16 +798,16 @@ __simd_vf__ inline void SoftmaxDndBase64(__ubuf__ T* inputAddr, __ubuf__ float* 
             Add(vregSum30, vregExp30, vregSum30, pregAll);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb00 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp00,
+                ((__ubuf__ T*&)srcUb00 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp00,
                 pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb10 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp10,
+                ((__ubuf__ T*&)srcUb10 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp10,
                 pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb20 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp20,
+                ((__ubuf__ T*&)srcUb20 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp20,
                 pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb30 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp30,
+                ((__ubuf__ T*&)srcUb30 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp30,
                 pregAll);
         }
 
@@ -819,11 +817,11 @@ __simd_vf__ inline void SoftmaxDndBase64(__ubuf__ T* inputAddr, __ubuf__ float* 
         Add(vregSum30, vregSum30, vregSum31, pregAll);
 
         LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
-        for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
-            LoadAlign(vregExp00, srcUb00 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp10, srcUb10 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp20, srcUb20 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp30, srcUb30 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+        for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
+            LoadAlign(vregExp00, srcUb00 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp10, srcUb10 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp20, srcUb20 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp30, srcUb30 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             Div(vregStore0, vregExp00, vregSum00, pregAll);
             Div(vregStore1, vregExp10, vregSum10, pregAll);
@@ -831,16 +829,16 @@ __simd_vf__ inline void SoftmaxDndBase64(__ubuf__ T* inputAddr, __ubuf__ float* 
             Div(vregStore3, vregExp30, vregSum30, pregAll);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr0 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr0 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore0, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr1 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr1 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore1, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr2 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr2 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore2, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr3 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr3 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore3, pregAll);
         }
     }
@@ -851,30 +849,30 @@ __simd_vf__ inline void SoftmaxDndBase64(__ubuf__ T* inputAddr, __ubuf__ float* 
 
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum00, 0, pregAll);
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum01, 0, pregAll);
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
-            LoadAlign(src00, srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
-            LoadAlign(src01, srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
+            LoadAlign(src00, srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+            LoadAlign(src01, srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
 
             Max(max00, max00, src00, pregAll);
             Max(max01, max01, src01, pregAll);
         }
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-            uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+            uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
             LoadAlign(src00, srcUb00 + remOffset +
-                                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
             Max(max00, max00, src00, pregAll);
         }
 
         Max(max00, max00, max01, pregAll);
 
-        for (uint16_t loopM = 0; loopM < ReduceSize / BASE_REDUCE_SIZE; ++loopM) {
-            LoadAlign(vregF32_00, srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                      ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
-            LoadAlign(vregF32_01, srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                      ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+        for (uint16_t loopM = 0; loopM < reduceSize / BASE_REDUCE_SIZE; ++loopM) {
+            LoadAlign(vregF32_00, srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                      reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+            LoadAlign(vregF32_01, srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                      reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
 
             FusedExpSub(vregExp00, vregF32_00, max00, pregAll);
             FusedExpSub(vregExp01, vregF32_01, max00, pregAll);
@@ -883,46 +881,46 @@ __simd_vf__ inline void SoftmaxDndBase64(__ubuf__ T* inputAddr, __ubuf__ float* 
             Add(vregSum01, vregExp01, vregSum01, pregAll);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregExp00, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregExp01, pregAll);
         }
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-            uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+            uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
             LoadAlign(vregF32_00, srcUb00 + remOffset +
-                                      ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                                      reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
             FusedExpSub(vregExp00, vregF32_00, max00, pregAll);
             Add(vregSum00, vregExp00, vregSum00, pregAll);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
                 ((__ubuf__ T*&)srcUb00 + remOffset +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregExp00, pregAll);
         }
 
         Add(vregSum00, vregSum00, vregSum01, pregAll);
 
         LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
-        for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
-            LoadAlign(vregExp00, srcUb00 + loopM * RowSize +
-                                     ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+        for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
+            LoadAlign(vregExp00, srcUb00 + loopM * rowSize +
+                                     reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
             Div(vregStore0, vregExp00, vregSum00, pregAll);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr0 + loopM * RowSize +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)inputAddr0 + loopM * rowSize +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregStore0, pregAll);
         }
     }
 }
 
 template <typename T, uint32_t HALF_LANES>
-__simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float* outputAddr, const uint32_t RowSize,
-                                           const uint32_t ReduceSize, const uint32_t vScRealSize, const T minValue)
+__simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float* outputAddr, const uint32_t rowSize,
+                                           const uint32_t reduceSize, const uint32_t vScRealSize, const T minValue)
 {
     RegTensor<float> vregSum00;
     RegTensor<float> vregSum10;
@@ -969,18 +967,18 @@ __simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float
     RegTensor<float> max00, max10, max20, max30, max01, max11, max21, max31;
 
     __ubuf__ float* srcUb00 = outputAddr;
-    __ubuf__ float* srcUb01 = outputAddr + RowSize;
-    __ubuf__ float* srcUb10 = srcUb00 + ReduceSize * RowSize;
-    __ubuf__ float* srcUb11 = srcUb00 + ReduceSize * RowSize + RowSize;
-    __ubuf__ float* srcUb20 = srcUb00 + ReduceSize * RowSize * 2;
-    __ubuf__ float* srcUb21 = srcUb00 + ReduceSize * RowSize * 2 + RowSize;
-    __ubuf__ float* srcUb30 = srcUb00 + ReduceSize * RowSize * 3;
-    __ubuf__ float* srcUb31 = srcUb00 + ReduceSize * RowSize * 3 + RowSize;
+    __ubuf__ float* srcUb01 = outputAddr + rowSize;
+    __ubuf__ float* srcUb10 = srcUb00 + reduceSize * rowSize;
+    __ubuf__ float* srcUb11 = srcUb00 + reduceSize * rowSize + rowSize;
+    __ubuf__ float* srcUb20 = srcUb00 + reduceSize * rowSize * 2;
+    __ubuf__ float* srcUb21 = srcUb00 + reduceSize * rowSize * 2 + rowSize;
+    __ubuf__ float* srcUb30 = srcUb00 + reduceSize * rowSize * 3;
+    __ubuf__ float* srcUb31 = srcUb00 + reduceSize * rowSize * 3 + rowSize;
 
     __ubuf__ float* inputAddr0 = inputAddr;
-    __ubuf__ float* inputAddr1 = inputAddr + (ReduceSize * RowSize);
-    __ubuf__ float* inputAddr2 = inputAddr + (ReduceSize * RowSize * 2);
-    __ubuf__ float* inputAddr3 = inputAddr + (ReduceSize * RowSize * 3);
+    __ubuf__ float* inputAddr1 = inputAddr + (reduceSize * rowSize);
+    __ubuf__ float* inputAddr2 = inputAddr + (reduceSize * rowSize * 2);
+    __ubuf__ float* inputAddr3 = inputAddr + (reduceSize * rowSize * 3);
 
     for (uint16_t loopSc = 0; loopSc < uint16_t(vScRealSize / BASE_DEAL_SIZE); ++loopSc) {
         Duplicate(max0, minValue);
@@ -1004,26 +1002,26 @@ __simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum11, 0, pregAll);
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum21, 0, pregAll);
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum31, 0, pregAll);
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
             LoadAlign(src00,
-                      srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src01,
-                      srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(src10,
-                      srcUb10 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb10 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src11,
-                      srcUb11 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb11 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(src20,
-                      srcUb20 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb20 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src21,
-                      srcUb21 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb21 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(src30,
-                      srcUb30 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb30 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
             LoadAlign(src31,
-                      srcUb31 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb31 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             Max(max00, max00, src00, pregLHalf);
             Max(max01, max01, src01, pregLHalf);
@@ -1035,12 +1033,12 @@ __simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float
             Max(max31, max31, src31, pregLHalf);
         }
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-            uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
-            LoadAlign(src00, srcUb00 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src10, srcUb10 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src20, srcUb20 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src30, srcUb30 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+            uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
+            LoadAlign(src00, srcUb00 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src10, srcUb10 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src20, srcUb20 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src30, srcUb30 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             Max(max00, max00, src00, pregLHalf);
             Max(max10, max10, src10, pregLHalf);
@@ -1053,26 +1051,26 @@ __simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float
         Max(max2, max20, max21, pregAll);
         Max(max3, max30, max31, pregAll);
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
             LoadAlign(vregF32_00,
-                      srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_01, (srcUb00 + RowSize) + loopM * RowSize * BASE_REDUCE_SIZE +
-                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_01, (srcUb00 + rowSize) + loopM * rowSize * BASE_REDUCE_SIZE +
+                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(vregF32_10,
-                      srcUb10 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_11, (srcUb10 + RowSize) + loopM * RowSize * BASE_REDUCE_SIZE +
-                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb10 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_11, (srcUb10 + rowSize) + loopM * rowSize * BASE_REDUCE_SIZE +
+                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(vregF32_20,
-                      srcUb20 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_21, (srcUb20 + RowSize) + loopM * RowSize * BASE_REDUCE_SIZE +
-                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb20 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_21, (srcUb20 + rowSize) + loopM * rowSize * BASE_REDUCE_SIZE +
+                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             LoadAlign(vregF32_30,
-                      srcUb30 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_31, (srcUb30 + RowSize) + loopM * RowSize * BASE_REDUCE_SIZE +
-                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                      srcUb30 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_31, (srcUb30 + rowSize) + loopM * rowSize * BASE_REDUCE_SIZE +
+                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             FusedExpSub(vregExp00, vregF32_00, max0, pregLHalf);
             FusedExpSub(vregExp01, vregF32_01, max0, pregLHalf);
@@ -1092,42 +1090,42 @@ __simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float
             Add(vregSum30, vregExp30, vregSum30, pregLHalf);
             Add(vregSum31, vregExp31, vregSum31, pregLHalf);
 
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp00, pregLHalf);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb00 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                 ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)srcUb00 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                 reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregExp01, pregLHalf);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb10 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb10 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp10, pregLHalf);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb10 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                 ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)srcUb10 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                 reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregExp11, pregLHalf);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb20 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb20 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp20, pregLHalf);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb20 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                 ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)srcUb20 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                 reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregExp21, pregLHalf);
-            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb30 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                      ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+            StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb30 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                      reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                      vregExp30, pregLHalf);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb30 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                 ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)srcUb30 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                 reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregExp31, pregLHalf);
         }
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-            uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
-            LoadAlign(vregF32_00, srcUb00 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_10, srcUb10 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_20, srcUb20 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_30, srcUb30 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+            uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
+            LoadAlign(vregF32_00, srcUb00 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_10, srcUb10 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_20, srcUb20 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_30, srcUb30 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             FusedExpSub(vregExp00, vregF32_00, max0, pregLHalf);
             FusedExpSub(vregExp10, vregF32_10, max1, pregLHalf);
@@ -1140,16 +1138,16 @@ __simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float
             Add(vregSum30, vregExp30, vregSum30, pregLHalf);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb00 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp00,
+                ((__ubuf__ T*&)srcUb00 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp00,
                 pregLHalf);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb10 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp10,
+                ((__ubuf__ T*&)srcUb10 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp10,
                 pregLHalf);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb20 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp20,
+                ((__ubuf__ T*&)srcUb20 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp20,
                 pregLHalf);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb30 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp30,
+                ((__ubuf__ T*&)srcUb30 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp30,
                 pregLHalf);
         }
 
@@ -1159,11 +1157,11 @@ __simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float
         Add(vregSum30, vregSum30, vregSum31, pregLHalf);
 
         LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
-        for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
-            LoadAlign(vregExp00, srcUb00 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp10, srcUb10 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp20, srcUb20 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp30, srcUb30 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+        for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
+            LoadAlign(vregExp00, srcUb00 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp10, srcUb10 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp20, srcUb20 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp30, srcUb30 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             Div(vregStore0, vregExp00, vregSum00, pregLHalf);
             Div(vregStore1, vregExp10, vregSum10, pregLHalf);
@@ -1171,16 +1169,16 @@ __simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float
             Div(vregStore3, vregExp30, vregSum30, pregLHalf);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr0 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr0 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore0, pregLHalf);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr1 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr1 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore1, pregLHalf);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr2 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr2 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore2, pregLHalf);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr3 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr3 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore3, pregLHalf);
         }
     }
@@ -1192,20 +1190,20 @@ __simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float
 
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum00, 0, pregAll);
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum01, 0, pregAll);
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
-            LoadAlign(src00, srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
-            LoadAlign(src01, srcUb01 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
+            LoadAlign(src00, srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+            LoadAlign(src01, srcUb01 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
 
             Max(max00, max00, src00, pregLHalf);
             Max(max01, max01, src01, pregLHalf);
         }
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-            uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+            uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
             LoadAlign(src00, srcUb00 + remOffset +
-                                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
             Max(max00, max00, src00, pregLHalf);
         }
 
@@ -1215,11 +1213,11 @@ __simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float
             Max(max0, max00, max01, pregLHalf);
         }
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
-            LoadAlign(vregF32_00, srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                      ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
-            LoadAlign(vregF32_01, (srcUb00 + RowSize) + loopM * RowSize * BASE_REDUCE_SIZE +
-                                      ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
+            LoadAlign(vregF32_00, srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                      reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+            LoadAlign(vregF32_01, (srcUb00 + rowSize) + loopM * rowSize * BASE_REDUCE_SIZE +
+                                      reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
 
             FusedExpSub(vregExp00, vregF32_00, max0, pregLHalf);
             FusedExpSub(vregExp01, vregF32_01, max0, pregLHalf);
@@ -1228,19 +1226,19 @@ __simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float
             Add(vregSum01, vregExp01, vregSum01, pregLHalf);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb00 + loopM * RowSize * BASE_REDUCE_SIZE +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)srcUb00 + loopM * rowSize * BASE_REDUCE_SIZE +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregExp00, pregLHalf);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb00 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)srcUb00 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregExp01, pregLHalf);
         }
 
-        for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-            uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
+        for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+            uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
             LoadAlign(vregF32_00, srcUb00 + remOffset +
-                                      ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                                      reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
 
             FusedExpSub(vregExp00, vregF32_00, max0, pregLHalf);
 
@@ -1248,30 +1246,30 @@ __simd_vf__ inline void SoftmaxDndBaseHalf(__ubuf__ T* inputAddr, __ubuf__ float
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
                 ((__ubuf__ T*&)srcUb00 + remOffset +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregExp00, pregLHalf);
         }
 
         Add(vregSum00, vregSum00, vregSum01, pregLHalf);
 
         LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
-        for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
-            LoadAlign(vregExp00, srcUb00 + loopM * RowSize +
-                                     ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+        for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
+            LoadAlign(vregExp00, srcUb00 + loopM * rowSize +
+                                     reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
 
             Div(vregStore0, vregExp00, vregSum00, pregLHalf);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr0 + loopM * RowSize +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)inputAddr0 + loopM * rowSize +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregStore0, pregLHalf);
         }
     }
 }
 
 template <typename T>
-__simd_vf__ inline void SoftmaxDndBase8(__ubuf__ T* inputAddr, __ubuf__ float* outputAddr, const uint32_t RowSize,
-                                        const uint32_t ReduceSize, const uint32_t vScRealSize, const T minValue)
+__simd_vf__ inline void SoftmaxDndBase8(__ubuf__ T* inputAddr, __ubuf__ float* outputAddr, const uint32_t rowSize,
+                                        const uint32_t reduceSize, const uint32_t vScRealSize, const T minValue)
 {
     RegTensor<float> vregSum0;
     RegTensor<float> vregSum1;
@@ -1299,14 +1297,14 @@ __simd_vf__ inline void SoftmaxDndBase8(__ubuf__ T* inputAddr, __ubuf__ float* o
     RegTensor<float> max0, max1, max2, max3;
 
     __ubuf__ float* srcUb0 = outputAddr;
-    __ubuf__ float* srcUb1 = srcUb0 + ReduceSize * RowSize;
-    __ubuf__ float* srcUb2 = srcUb0 + ReduceSize * RowSize * 2;
-    __ubuf__ float* srcUb3 = srcUb0 + ReduceSize * RowSize * 3;
+    __ubuf__ float* srcUb1 = srcUb0 + reduceSize * rowSize;
+    __ubuf__ float* srcUb2 = srcUb0 + reduceSize * rowSize * 2;
+    __ubuf__ float* srcUb3 = srcUb0 + reduceSize * rowSize * 3;
 
     __ubuf__ float* inputAddr0 = inputAddr;
-    __ubuf__ float* inputAddr1 = inputAddr + (ReduceSize * RowSize);
-    __ubuf__ float* inputAddr2 = inputAddr + (ReduceSize * RowSize * 2);
-    __ubuf__ float* inputAddr3 = inputAddr + (ReduceSize * RowSize * 3);
+    __ubuf__ float* inputAddr1 = inputAddr + (reduceSize * rowSize);
+    __ubuf__ float* inputAddr2 = inputAddr + (reduceSize * rowSize * 2);
+    __ubuf__ float* inputAddr3 = inputAddr + (reduceSize * rowSize * 3);
 
     for (uint16_t loopSc = 0; loopSc < uint16_t(vScRealSize / BASE_DEAL_SIZE); ++loopSc) {
         Duplicate(max0, minValue);
@@ -1319,11 +1317,11 @@ __simd_vf__ inline void SoftmaxDndBase8(__ubuf__ T* inputAddr, __ubuf__ float* o
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum2, 0, pregL8);
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum3, 0, pregL8);
 
-        for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
-            LoadAlign(src0, srcUb0 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src1, srcUb1 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src2, srcUb2 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(src3, srcUb3 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+        for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
+            LoadAlign(src0, srcUb0 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src1, srcUb1 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src2, srcUb2 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(src3, srcUb3 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             Max(max0, max0, src0, pregL8);
             Max(max1, max1, src1, pregL8);
@@ -1331,11 +1329,11 @@ __simd_vf__ inline void SoftmaxDndBase8(__ubuf__ T* inputAddr, __ubuf__ float* o
             Max(max3, max3, src3, pregL8);
         }
 
-        for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
-            LoadAlign(vregF32_0, srcUb0 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_1, srcUb1 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_2, srcUb2 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregF32_3, srcUb3 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+        for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
+            LoadAlign(vregF32_0, srcUb0 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_1, srcUb1 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_2, srcUb2 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregF32_3, srcUb3 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             FusedExpSub(vregExp0, vregF32_0, max0, pregL8);
             FusedExpSub(vregExp1, vregF32_1, max1, pregL8);
@@ -1348,25 +1346,25 @@ __simd_vf__ inline void SoftmaxDndBase8(__ubuf__ T* inputAddr, __ubuf__ float* o
             Add(vregSum3, vregExp3, vregSum3, pregL8);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb0 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp0,
+                ((__ubuf__ T*&)srcUb0 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp0,
                 pregL8);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb1 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp1,
+                ((__ubuf__ T*&)srcUb1 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp1,
                 pregL8);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb2 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp2,
+                ((__ubuf__ T*&)srcUb2 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp2,
                 pregL8);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb3 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp3,
+                ((__ubuf__ T*&)srcUb3 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp3,
                 pregL8);
         }
 
         LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
-        for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
-            LoadAlign(vregExp0, srcUb0 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp1, srcUb1 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp2, srcUb2 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-            LoadAlign(vregExp3, srcUb3 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+        for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
+            LoadAlign(vregExp0, srcUb0 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp1, srcUb1 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp2, srcUb2 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+            LoadAlign(vregExp3, srcUb3 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
             Div(vregStore0, vregExp0, vregSum0, pregL8);
             Div(vregStore1, vregExp1, vregSum1, pregL8);
@@ -1374,16 +1372,16 @@ __simd_vf__ inline void SoftmaxDndBase8(__ubuf__ T* inputAddr, __ubuf__ float* o
             Div(vregStore3, vregExp3, vregSum3, pregL8);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr0 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr0 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore0, pregL8);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr1 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr1 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore1, pregL8);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr2 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr2 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore2, pregL8);
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr3 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                ((__ubuf__ T*&)inputAddr3 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                 vregStore3, pregL8);
         }
     }
@@ -1392,41 +1390,41 @@ __simd_vf__ inline void SoftmaxDndBase8(__ubuf__ T* inputAddr, __ubuf__ float* o
         Duplicate(max0, minValue);
 
         Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum0, 0, pregL8);
-        for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
-            LoadAlign(src0, srcUb0 + loopM * RowSize +
-                                ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+        for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
+            LoadAlign(src0, srcUb0 + loopM * rowSize +
+                                reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
             Max(max0, max0, src0, pregL8);
         }
 
-        for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
-            LoadAlign(vregF32_0, srcUb0 + loopM * RowSize +
-                                     ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+        for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
+            LoadAlign(vregF32_0, srcUb0 + loopM * rowSize +
+                                     reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
             FusedExpSub(vregExp0, vregF32_0, max0, pregL8);
             Add(vregSum0, vregExp0, vregSum0, pregL8);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)srcUb0 + loopM * RowSize +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)srcUb0 + loopM * rowSize +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregExp0, pregL8);
         }
 
         LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
-        for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
-            LoadAlign(vregExp0, srcUb0 + loopM * RowSize +
-                                    ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+        for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
+            LoadAlign(vregExp0, srcUb0 + loopM * rowSize +
+                                    reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
             Div(vregStore0, vregExp0, vregSum0, pregL8);
 
             StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                ((__ubuf__ T*&)inputAddr0 + loopM * RowSize +
-                 ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                ((__ubuf__ T*&)inputAddr0 + loopM * rowSize +
+                 reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                 vregStore0, pregL8);
         }
     }
 }
 
 template <typename T, uint32_t DCHUNK>
-__simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ float* outputAddr, const uint32_t RowSize,
-                                              const uint32_t ReduceSize, const uint32_t vScRealSize, const T minValue)
+__simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ float* outputAddr, const uint32_t rowSize,
+                                              const uint32_t reduceSize, const uint32_t vScRealSize, const T minValue)
 {
     RegTensor<float> vregSum00;
     RegTensor<float> vregSum10;
@@ -1467,16 +1465,16 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
 
     for (uint16_t loopSc = 0; loopSc < uint16_t(vScRealSize / BASE_DEAL_SIZE); ++loopSc) {
         for (uint16_t dChunk = 0; dChunk < DCHUNK; ++dChunk) {
-            uint32_t dOffset = dChunk * 64;
+            uint32_t dOffset = dChunk * VF_FLOAT_REP_SIZE;
             __ubuf__ float* srcUb0 = outputAddr + dOffset;
-            __ubuf__ float* srcUb1 = srcUb0 + ReduceSize * RowSize;
-            __ubuf__ float* srcUb2 = srcUb0 + ReduceSize * RowSize * 2;
-            __ubuf__ float* srcUb3 = srcUb0 + ReduceSize * RowSize * 3;
+            __ubuf__ float* srcUb1 = srcUb0 + reduceSize * rowSize;
+            __ubuf__ float* srcUb2 = srcUb0 + reduceSize * rowSize * 2;
+            __ubuf__ float* srcUb3 = srcUb0 + reduceSize * rowSize * 3;
 
             __ubuf__ float* inputAddr0 = inputAddr + dOffset;
-            __ubuf__ float* inputAddr1 = inputAddr + dOffset + (ReduceSize * RowSize);
-            __ubuf__ float* inputAddr2 = inputAddr + dOffset + (ReduceSize * RowSize * 2);
-            __ubuf__ float* inputAddr3 = inputAddr + dOffset + (ReduceSize * RowSize * 3);
+            __ubuf__ float* inputAddr1 = inputAddr + dOffset + (reduceSize * rowSize);
+            __ubuf__ float* inputAddr2 = inputAddr + dOffset + (reduceSize * rowSize * 2);
+            __ubuf__ float* inputAddr3 = inputAddr + dOffset + (reduceSize * rowSize * 3);
 
             Duplicate(max00, minValue);
             Duplicate(max01, minValue);
@@ -1496,23 +1494,23 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
             Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum21, 0, pregAll);
             Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum31, 0, pregAll);
 
-            for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
+            for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
                 LoadAlign(src00,
-                          srcUb0 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(src01, srcUb0 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                                     ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                          srcUb0 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(src01, srcUb0 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                                     reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
                 LoadAlign(src10,
-                          srcUb1 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(src11, srcUb1 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                                     ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                          srcUb1 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(src11, srcUb1 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                                     reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
                 LoadAlign(src20,
-                          srcUb2 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(src21, srcUb2 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                                     ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                          srcUb2 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(src21, srcUb2 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                                     reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
                 LoadAlign(src30,
-                          srcUb3 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(src31, srcUb3 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                                     ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                          srcUb3 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(src31, srcUb3 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                                     reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
                 Max(max00, max00, src00, pregAll);
                 Max(max01, max01, src01, pregAll);
@@ -1524,12 +1522,12 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
                 Max(max31, max31, src31, pregAll);
             }
 
-            for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-                uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
-                LoadAlign(src00, srcUb0 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(src10, srcUb1 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(src20, srcUb2 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(src30, srcUb3 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+            for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+                uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
+                LoadAlign(src00, srcUb0 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(src10, srcUb1 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(src20, srcUb2 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(src30, srcUb3 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
                 Max(max00, max00, src00, pregAll);
                 Max(max10, max10, src10, pregAll);
                 Max(max20, max20, src20, pregAll);
@@ -1541,23 +1539,23 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
             Max(max20, max20, max21, pregAll);
             Max(max30, max30, max31, pregAll);
 
-            for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
+            for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
                 LoadAlign(vregF32_00,
-                          srcUb0 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(vregF32_01, srcUb0 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                                          ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                          srcUb0 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(vregF32_01, srcUb0 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                                          reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
                 LoadAlign(vregF32_10,
-                          srcUb1 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(vregF32_11, srcUb1 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                                          ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                          srcUb1 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(vregF32_11, srcUb1 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                                          reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
                 LoadAlign(vregF32_20,
-                          srcUb2 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(vregF32_21, srcUb2 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                                          ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                          srcUb2 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(vregF32_21, srcUb2 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                                          reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
                 LoadAlign(vregF32_30,
-                          srcUb3 + loopM * RowSize * BASE_REDUCE_SIZE + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(vregF32_31, srcUb3 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                                          ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+                          srcUb3 + loopM * rowSize * BASE_REDUCE_SIZE + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(vregF32_31, srcUb3 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                                          reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
                 FusedExpSub(vregExp00, vregF32_00, max00, pregAll);
                 FusedExpSub(vregExp01, vregF32_01, max00, pregAll);
@@ -1577,42 +1575,42 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
                 Add(vregSum30, vregExp30, vregSum30, pregAll);
                 Add(vregSum31, vregExp31, vregSum31, pregAll);
 
-                StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb0 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                          ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb0 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                          reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                          vregExp00, pregAll);
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)srcUb0 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                     ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                    ((__ubuf__ T*&)srcUb0 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                     reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                     vregExp01, pregAll);
-                StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb1 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                          ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb1 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                          reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                          vregExp10, pregAll);
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)srcUb1 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                     ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                    ((__ubuf__ T*&)srcUb1 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                     reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                     vregExp11, pregAll);
-                StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb2 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                          ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb2 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                          reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                          vregExp20, pregAll);
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)srcUb2 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                     ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                    ((__ubuf__ T*&)srcUb2 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                     reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                     vregExp21, pregAll);
-                StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb3 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                                          ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                StoreAlign<T, Reg::StoreDist::DIST_NORM>(((__ubuf__ T*&)srcUb3 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                                          reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                                                          vregExp30, pregAll);
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)srcUb3 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                     ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                    ((__ubuf__ T*&)srcUb3 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                     reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                     vregExp31, pregAll);
             }
 
-            for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-                uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
-                LoadAlign(vregF32_00, srcUb0 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(vregF32_10, srcUb1 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(vregF32_20, srcUb2 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(vregF32_30, srcUb3 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+            for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+                uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
+                LoadAlign(vregF32_00, srcUb0 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(vregF32_10, srcUb1 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(vregF32_20, srcUb2 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(vregF32_30, srcUb3 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
                 FusedExpSub(vregExp00, vregF32_00, max00, pregAll);
                 FusedExpSub(vregExp10, vregF32_10, max10, pregAll);
@@ -1625,16 +1623,16 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
                 Add(vregSum30, vregExp30, vregSum30, pregAll);
 
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)srcUb0 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp00,
+                    ((__ubuf__ T*&)srcUb0 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp00,
                     pregAll);
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)srcUb1 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp10,
+                    ((__ubuf__ T*&)srcUb1 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp10,
                     pregAll);
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)srcUb2 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp20,
+                    ((__ubuf__ T*&)srcUb2 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp20,
                     pregAll);
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)srcUb3 + remOffset + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE), vregExp30,
+                    ((__ubuf__ T*&)srcUb3 + remOffset + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE), vregExp30,
                     pregAll);
             }
 
@@ -1644,11 +1642,11 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
             Add(vregSum30, vregSum30, vregSum31, pregAll);
 
             LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
-            for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
-                LoadAlign(vregExp00, srcUb0 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(vregExp10, srcUb1 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(vregExp20, srcUb2 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
-                LoadAlign(vregExp30, srcUb3 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE);
+            for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
+                LoadAlign(vregExp00, srcUb0 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(vregExp10, srcUb1 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(vregExp20, srcUb2 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
+                LoadAlign(vregExp30, srcUb3 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE);
 
                 Div(vregStore0, vregExp00, vregSum00, pregAll);
                 Div(vregStore1, vregExp10, vregSum10, pregAll);
@@ -1656,16 +1654,16 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
                 Div(vregStore3, vregExp30, vregSum30, pregAll);
 
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)inputAddr0 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                    ((__ubuf__ T*&)inputAddr0 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                     vregStore0, pregAll);
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)inputAddr1 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                    ((__ubuf__ T*&)inputAddr1 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                     vregStore1, pregAll);
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)inputAddr2 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                    ((__ubuf__ T*&)inputAddr2 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                     vregStore2, pregAll);
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)inputAddr3 + loopM * RowSize + ReduceSize * RowSize * loopSc * BASE_DEAL_SIZE),
+                    ((__ubuf__ T*&)inputAddr3 + loopM * rowSize + reduceSize * rowSize * loopSc * BASE_DEAL_SIZE),
                     vregStore3, pregAll);
             }
         }
@@ -1673,7 +1671,7 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
 
     for (uint16_t loopSc = 0; loopSc < uint16_t(vScRealSize % BASE_DEAL_SIZE); ++loopSc) {
         for (uint16_t dChunk = 0; dChunk < DCHUNK; ++dChunk) {
-            uint32_t dOffset = dChunk * 64;
+            uint32_t dOffset = dChunk * VF_FLOAT_REP_SIZE;
             __ubuf__ float* srcUb0 = outputAddr + dOffset;
             __ubuf__ float* inputAddr0 = inputAddr + dOffset;
 
@@ -1682,31 +1680,31 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
             Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum00, 0, pregAll);
             Duplicate<T, Reg::MaskMergeMode::ZEROING, T>(vregSum01, 0, pregAll);
 
-            for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
-                LoadAlign(src00, srcUb0 + loopM * RowSize * BASE_REDUCE_SIZE +
-                                     ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
-                LoadAlign(src01, srcUb0 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                                     ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+            for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
+                LoadAlign(src00, srcUb0 + loopM * rowSize * BASE_REDUCE_SIZE +
+                                     reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                LoadAlign(src01, srcUb0 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                                     reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
                 Max(max00, max00, src00, pregAll);
                 Max(max01, max01, src01, pregAll);
             }
 
-            for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-                uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
+            for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+                uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
                 LoadAlign(src00, srcUb0 + remOffset +
-                                     ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                                     reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
                 Max(max00, max00, src00, pregAll);
             }
 
             Max(max00, max00, max01, pregAll);
 
-            for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize / BASE_REDUCE_SIZE); ++loopM) {
+            for (uint16_t loopM = 0; loopM < uint16_t(reduceSize / BASE_REDUCE_SIZE); ++loopM) {
                 LoadAlign(vregF32_00,
-                          srcUb0 + loopM * RowSize * BASE_REDUCE_SIZE +
-                              ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                          srcUb0 + loopM * rowSize * BASE_REDUCE_SIZE +
+                              reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
                 LoadAlign(vregF32_01,
-                          srcUb0 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                              ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                          srcUb0 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                              reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
 
                 FusedExpSub(vregExp00, vregF32_00, max00, pregAll);
                 FusedExpSub(vregExp01, vregF32_01, max00, pregAll);
@@ -1715,40 +1713,40 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
                 Add(vregSum01, vregExp01, vregSum01, pregAll);
 
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)srcUb0 + loopM * RowSize * BASE_REDUCE_SIZE +
-                     ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                    ((__ubuf__ T*&)srcUb0 + loopM * rowSize * BASE_REDUCE_SIZE +
+                     reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                     vregExp00, pregAll);
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)srcUb0 + RowSize + loopM * RowSize * BASE_REDUCE_SIZE +
-                     ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                    ((__ubuf__ T*&)srcUb0 + rowSize + loopM * rowSize * BASE_REDUCE_SIZE +
+                     reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                     vregExp01, pregAll);
             }
 
-            for (uint16_t loopM = 0; loopM < uint16_t(ReduceSize % BASE_REDUCE_SIZE); ++loopM) {
-                uint16_t remOffset = uint16_t(ReduceSize / BASE_REDUCE_SIZE) * RowSize * BASE_REDUCE_SIZE;
+            for (uint16_t loopM = 0; loopM < uint16_t(reduceSize % BASE_REDUCE_SIZE); ++loopM) {
+                uint16_t remOffset = uint16_t(reduceSize / BASE_REDUCE_SIZE) * rowSize * BASE_REDUCE_SIZE;
                 LoadAlign(vregF32_00,
                           srcUb0 + remOffset +
-                              ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                              reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
                 FusedExpSub(vregExp00, vregF32_00, max00, pregAll);
                 Add(vregSum00, vregExp00, vregSum00, pregAll);
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
                     ((__ubuf__ T*&)srcUb0 + remOffset +
-                     ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                     reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                     vregExp00, pregAll);
             }
 
             Add(vregSum00, vregSum00, vregSum01, pregAll);
 
             LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
-            for (uint16_t loopM = 0; loopM < ReduceSize; ++loopM) {
+            for (uint16_t loopM = 0; loopM < reduceSize; ++loopM) {
                 LoadAlign(vregExp00,
-                          srcUb0 + loopM * RowSize +
-                              ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
+                          srcUb0 + loopM * rowSize +
+                              reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE));
                 Div(vregStore0, vregExp00, vregSum00, pregAll);
 
                 StoreAlign<T, Reg::StoreDist::DIST_NORM>(
-                    ((__ubuf__ T*&)inputAddr0 + loopM * RowSize +
-                     ReduceSize * RowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
+                    ((__ubuf__ T*&)inputAddr0 + loopM * rowSize +
+                     reduceSize * rowSize * (loopSc + vScRealSize / BASE_DEAL_SIZE * BASE_DEAL_SIZE)),
                     vregStore0, pregAll);
             }
         }
@@ -1760,8 +1758,8 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
  * @brief compute max = reducemax, exp(x-max)/sum(exp(x-max))
  * @param [out] dstTensor, output LocalTensor
  * @param [in] srcTensor, input LocalTensor
- * @param [in] RowSize, input rows
- * @param [in] ReduceSize, reduce维度大小
+ * @param [in] rowSize, input rows
+ * @param [in] reduceSize, reduce维度大小
  * @param [in] vScRealSize, input origin columns, support range: 0 < originN <= 128
  * @param [in] minValue, minimum value
  * @param [in] dDealSize, d轴切分大小
@@ -1769,25 +1767,25 @@ __simd_vf__ inline void SoftmaxDndBaseChunked(__ubuf__ T* inputAddr, __ubuf__ fl
 
 template <typename T>
 __aicore__ inline void SoftmaxDnVF(const LocalTensor<T>& dstTensor, const LocalTensor<T>& srcTensor,
-                                   const uint32_t RowSize, const uint32_t ReduceSize, const uint32_t vScRealSize,
+                                   const uint32_t rowSize, const uint32_t reduceSize, const uint32_t vScRealSize,
                                    const T minValue, const uint32_t dDealSize)
 {
     __ubuf__ T* inputAddr = (__ubuf__ T*)srcTensor.GetPhyAddr();
     __ubuf__ T* outputAddr = (__ubuf__ T*)dstTensor.GetPhyAddr();
-    if (dDealSize == 8) {
-        SoftmaxDndBase8<T>(inputAddr, outputAddr, RowSize, ReduceSize, vScRealSize, minValue);
-    } else if (dDealSize == 16) {
-        SoftmaxDndBaseHalf<T, 16>(inputAddr, outputAddr, RowSize, ReduceSize, vScRealSize, minValue);
-    } else if (dDealSize == 32) {
-        SoftmaxDndBaseHalf<T, 32>(inputAddr, outputAddr, RowSize, ReduceSize, vScRealSize, minValue);
-    } else if (dDealSize == 64) {
-        SoftmaxDndBase64<T>(inputAddr, outputAddr, RowSize, ReduceSize, vScRealSize, minValue);
-    } else if (dDealSize == 128) {
-        SoftmaxDndBase128<T>(inputAddr, outputAddr, RowSize, ReduceSize, vScRealSize, minValue);
-    } else if (dDealSize == 256) {
-        SoftmaxDndBaseChunked<T, 4>(inputAddr, outputAddr, RowSize, ReduceSize, vScRealSize, minValue);
-    } else if (dDealSize == 512) {
-        SoftmaxDndBaseChunked<T, 8>(inputAddr, outputAddr, RowSize, ReduceSize, vScRealSize, minValue);
+    if (dDealSize == VF_D_SIZE_8) {
+        SoftmaxDndBase8<T>(inputAddr, outputAddr, rowSize, reduceSize, vScRealSize, minValue);
+    } else if (dDealSize == VF_D_SIZE_16) {
+        SoftmaxDndBaseHalf<T, 16>(inputAddr, outputAddr, rowSize, reduceSize, vScRealSize, minValue);
+    } else if (dDealSize == VF_D_SIZE_32) {
+        SoftmaxDndBaseHalf<T, 32>(inputAddr, outputAddr, rowSize, reduceSize, vScRealSize, minValue);
+    } else if (dDealSize == VF_D_SIZE_64) {
+        SoftmaxDndBase64<T>(inputAddr, outputAddr, rowSize, reduceSize, vScRealSize, minValue);
+    } else if (dDealSize == VF_D_SIZE_128) {
+        SoftmaxDndBase128<T>(inputAddr, outputAddr, rowSize, reduceSize, vScRealSize, minValue);
+    } else if (dDealSize == VF_D_SIZE_256) {
+        SoftmaxDndBaseChunked<T, 4>(inputAddr, outputAddr, rowSize, reduceSize, vScRealSize, minValue);
+    } else if (dDealSize == VF_D_SIZE_512) {
+        SoftmaxDndBaseChunked<T, 8>(inputAddr, outputAddr, rowSize, reduceSize, vScRealSize, minValue);
     }
 }
 } // namespace FaVectorApi

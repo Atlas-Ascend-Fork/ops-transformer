@@ -114,31 +114,31 @@ protected:
     __aicore__ inline uint32_t GetStartPos(uint32_t bIdx);
     __aicore__ inline uint32_t GetSeqLength(uint32_t bIdx);
     __aicore__ inline LoopInfo GetLoopInfo(const Vec1SplitInfo& splitInfo);
-    template <typename DST_T, typename SRC_T, typename O>
+    template <typename DST_T, typename SRC_T, typename O_T>
     __aicore__ inline void DataCopyAlign(const DST_T& dst, const SRC_T& src, uint32_t copyRowCount,
                                          uint32_t copyColCount, uint32_t srcSingleRowCount, uint32_t dstSingleRowCount);
-    template <typename O>
-    __aicore__ inline void DataCopyAlignUbToUb(const LocalTensor<O>& dstLocal, const LocalTensor<O>& srcLocal,
+    template <typename O_T>
+    __aicore__ inline void DataCopyAlignUbToUb(const LocalTensor<O_T>& dstLocal, const LocalTensor<O_T>& srcLocal,
                                                uint32_t copyRowCount, uint32_t copyColCount, uint32_t srcSingleRowCount,
                                                uint32_t dstSingleRowCount);
-    template <typename O>
-    __aicore__ inline void DataCopyAlignGmToUb(const LocalTensor<O>& dstLocal, const GlobalTensor<O>& srcGm,
+    template <typename O_T>
+    __aicore__ inline void DataCopyAlignGmToUb(const LocalTensor<O_T>& dstLocal, const GlobalTensor<O_T>& srcGm,
                                                uint32_t copyRowCount, uint32_t copyColCount, uint32_t srcSingleRowCount,
                                                uint32_t dstSingleRowCount);
-    template <typename O>
-    __aicore__ inline void DataCopyAlignUbToGm(const GlobalTensor<O>& dstGm, const LocalTensor<O>& srcLocal,
+    template <typename O_T>
+    __aicore__ inline void DataCopyAlignUbToGm(const GlobalTensor<O_T>& dstGm, const LocalTensor<O_T>& srcLocal,
                                                uint32_t copyRowCount, uint32_t copyColCount, uint32_t srcSingleRowCount,
                                                uint32_t dstSingleRowCount);
-    template <typename O>
-    __aicore__ inline void CopyOutWithSync(const GlobalTensor<O>& dstGm, const LocalTensor<O>& srcLocal,
+    template <typename O_T>
+    __aicore__ inline void CopyOutWithSync(const GlobalTensor<O_T>& dstGm, const LocalTensor<O_T>& srcLocal,
                                            uint32_t copyRowCount, uint32_t copyColCount, uint32_t srcSingleRowCount,
                                            uint32_t dstSingleRowCount, uint32_t bufferId = COMP_MTX_OUT_STAGE);
-    template <typename O>
-    __aicore__ inline void CopyInWithSync(const LocalTensor<O>& dstLocal, const GlobalTensor<O>& srcGm,
+    template <typename O_T>
+    __aicore__ inline void CopyInWithSync(const LocalTensor<O_T>& dstLocal, const GlobalTensor<O_T>& srcGm,
                                           uint32_t copyRowCount, uint32_t copyColCount, uint32_t srcSingleRowCount,
                                           uint32_t dstSingleRowCount, uint32_t bufferId);
-    template <typename O>
-    __aicore__ inline void LoadAndSumPartials(const LocalTensor<O>& dstLocal, const GlobalTensor<O>& srcGm,
+    template <typename O_T>
+    __aicore__ inline void LoadAndSumPartials(const LocalTensor<O_T>& dstLocal, const GlobalTensor<O_T>& srcGm,
                                               uint32_t dealRowCount, uint32_t dealColCount, uint32_t srcSingleRowCount,
                                               uint32_t dstSingleRowCount, uint32_t repeatTimes, uint64_t offset);
     __aicore__ inline void LoadRawFromWorkspace(const LocalTensor<T>& dstLocal, const GlobalTensor<T>& srcGm,
@@ -176,7 +176,7 @@ protected:
     __aicore__ inline void CopyOutMidResToOutput(const LocalTensor<T>& kvLocal, const LocalTensor<T>& scoreLocal,
                                                  const Vec1SliceInfo& sliceInfo, uint32_t compressTcSize,
                                                  uint32_t dStartIdx, uint32_t dDealSize, uint32_t compressedCnt);
-    __aicore__ inline void CopyOutVec1ResToOutput(const LocalTensor<T>& comperssoredUb, const Vec1SliceInfo& sliceInfo,
+    __aicore__ inline void CopyOutVec1ResToOutput(const LocalTensor<T>& compressedUb, const Vec1SliceInfo& sliceInfo,
                                                   uint32_t compressTcSize, uint32_t dStartIdx, uint32_t dDealSize);
     __aicore__ inline void CalcTilingStrategy(Vec1SplitInfo& splitInfo);
     __aicore__ inline void SaveState(const LocalTensor<T>& srcLocal, const GlobalTensor<T>& stateGm,
@@ -226,8 +226,8 @@ __aicore__ inline void CompressorBlockVector<COMP>::InitParams(const ConstInfo& 
                                                                const CompressorTools<COMP>& tools,
                                                                const uint32_t& cvRatio)
 {
-    this->constInfo_ = constInfo;
-    this->tools_ = tools;
+    constInfo_ = constInfo;
+    tools_ = tools;
     coff_ = static_cast<uint32_t>(COMP::coff);
     cmpRatio_ = constInfo.cmpRatio;
     cvRatio_ = cvRatio;
@@ -315,10 +315,10 @@ template <typename COMP>
 __aicore__ inline uint32_t CompressorBlockVector<COMP>::GetSeqUsed(uint32_t bIdx)
 {
     if (isExistSeqUsed_) {
-        return (uint32_t)sequsedGm_.GetValue(bIdx);
+        return static_cast<uint32_t>(sequsedGm_.GetValue(bIdx));
     } else {
         if constexpr (COMP::xLayout == X_LAYOUT::TH) {
-            return (uint32_t)(cuSeqlensGm_.GetValue(bIdx + 1) - cuSeqlensGm_.GetValue(bIdx));
+            return static_cast<uint32_t>(cuSeqlensGm_.GetValue(bIdx + 1) - cuSeqlensGm_.GetValue(bIdx));
         } else {
             return constInfo_.sSize;
         }
@@ -358,7 +358,7 @@ __aicore__ inline LoopInfo CompressorBlockVector<COMP>::GetLoopInfo(const Vec1Sp
 }
 
 template <typename COMP>
-template <typename DST_T, typename SRC_T, typename O>
+template <typename DST_T, typename SRC_T, typename O_T>
 __aicore__ inline void CompressorBlockVector<COMP>::DataCopyAlign(const DST_T& dst, const SRC_T& src,
                                                                   uint32_t copyRowCount, uint32_t copyColCount,
                                                                   uint32_t srcSingleRowCount,
@@ -369,52 +369,52 @@ __aicore__ inline void CompressorBlockVector<COMP>::DataCopyAlign(const DST_T& d
     }
     DataCopyParams intriParams;
     intriParams.blockCount = copyRowCount;
-    intriParams.blockLen = copyColCount / BlockElementNum<O>();
-    intriParams.dstGap = (dstSingleRowCount - copyColCount) / BlockElementNum<O>();
-    intriParams.srcGap = (srcSingleRowCount - copyColCount) / BlockElementNum<O>();
+    intriParams.blockLen = copyColCount / BlockElementNum<O_T>();
+    intriParams.dstGap = (dstSingleRowCount - copyColCount) / BlockElementNum<O_T>();
+    intriParams.srcGap = (srcSingleRowCount - copyColCount) / BlockElementNum<O_T>();
     DataCopy(dst, src, intriParams);
 }
 
 template <typename COMP>
-template <typename O>
-__aicore__ inline void CompressorBlockVector<COMP>::DataCopyAlignUbToUb(const LocalTensor<O>& dstLocal,
-                                                                        const LocalTensor<O>& srcLocal,
+template <typename O_T>
+__aicore__ inline void CompressorBlockVector<COMP>::DataCopyAlignUbToUb(const LocalTensor<O_T>& dstLocal,
+                                                                        const LocalTensor<O_T>& srcLocal,
                                                                         uint32_t copyRowCount, uint32_t copyColCount,
                                                                         uint32_t srcSingleRowCount,
                                                                         uint32_t dstSingleRowCount)
 {
-    DataCopyAlign<LocalTensor<O>, LocalTensor<O>, O>(dstLocal, srcLocal, copyRowCount, copyColCount, srcSingleRowCount,
-                                                     dstSingleRowCount);
+    DataCopyAlign<LocalTensor<O_T>, LocalTensor<O_T>, O_T>(dstLocal, srcLocal, copyRowCount, copyColCount,
+                                                           srcSingleRowCount, dstSingleRowCount);
 }
 
 template <typename COMP>
-template <typename O>
-__aicore__ inline void CompressorBlockVector<COMP>::DataCopyAlignGmToUb(const LocalTensor<O>& dstLocal,
-                                                                        const GlobalTensor<O>& srcGm,
+template <typename O_T>
+__aicore__ inline void CompressorBlockVector<COMP>::DataCopyAlignGmToUb(const LocalTensor<O_T>& dstLocal,
+                                                                        const GlobalTensor<O_T>& srcGm,
                                                                         uint32_t copyRowCount, uint32_t copyColCount,
                                                                         uint32_t srcSingleRowCount,
                                                                         uint32_t dstSingleRowCount)
 {
-    DataCopyAlign<LocalTensor<O>, GlobalTensor<O>, O>(dstLocal, srcGm, copyRowCount, copyColCount, srcSingleRowCount,
-                                                      dstSingleRowCount);
+    DataCopyAlign<LocalTensor<O_T>, GlobalTensor<O_T>, O_T>(dstLocal, srcGm, copyRowCount, copyColCount,
+                                                            srcSingleRowCount, dstSingleRowCount);
 }
 
 template <typename COMP>
-template <typename O>
-__aicore__ inline void CompressorBlockVector<COMP>::DataCopyAlignUbToGm(const GlobalTensor<O>& dstGm,
-                                                                        const LocalTensor<O>& srcLocal,
+template <typename O_T>
+__aicore__ inline void CompressorBlockVector<COMP>::DataCopyAlignUbToGm(const GlobalTensor<O_T>& dstGm,
+                                                                        const LocalTensor<O_T>& srcLocal,
                                                                         uint32_t copyRowCount, uint32_t copyColCount,
                                                                         uint32_t srcSingleRowCount,
                                                                         uint32_t dstSingleRowCount)
 {
-    DataCopyAlign<GlobalTensor<O>, LocalTensor<O>, O>(dstGm, srcLocal, copyRowCount, copyColCount, srcSingleRowCount,
-                                                      dstSingleRowCount);
+    DataCopyAlign<GlobalTensor<O_T>, LocalTensor<O_T>, O_T>(dstGm, srcLocal, copyRowCount, copyColCount,
+                                                            srcSingleRowCount, dstSingleRowCount);
 }
 
 template <typename COMP>
-template <typename O>
-__aicore__ inline void CompressorBlockVector<COMP>::CopyOutWithSync(const GlobalTensor<O>& dstGm,
-                                                                    const LocalTensor<O>& srcLocal,
+template <typename O_T>
+__aicore__ inline void CompressorBlockVector<COMP>::CopyOutWithSync(const GlobalTensor<O_T>& dstGm,
+                                                                    const LocalTensor<O_T>& srcLocal,
                                                                     uint32_t copyRowCount, uint32_t copyColCount,
                                                                     uint32_t srcSingleRowCount,
                                                                     uint32_t dstSingleRowCount, uint32_t bufferId)
@@ -448,11 +448,11 @@ __aicore__ inline void CompressorBlockVector<COMP>::CopyOutWithSync(const Global
         Mutex::Lock<PIPE_V>(bufferId);
         Mutex::Unlock<PIPE_V>(bufferId);
     }
-    uint32_t singleCopyRowCount = BUFFER_SIZE_BYTE_32K / (copyColCount * sizeof(O));
+    uint32_t singleCopyRowCount = BUFFER_SIZE_BYTE_32K / (copyColCount * sizeof(O_T));
     for (uint32_t rowCount = 0; rowCount < copyRowCount; rowCount += singleCopyRowCount) {
-        LocalTensor<O> outputUb = outStageUb.template ReinterpretCast<O>();
+        LocalTensor<O_T> outputUb = outStageUb.template ReinterpretCast<O_T>();
 
-        uint64_t srcOffset = rowCount * srcSingleRowCount;
+        uint64_t srcOffset = static_cast<uint64_t>(rowCount) * srcSingleRowCount;
         uint64_t dstOffset = rowCount * dstSingleRowCount;
         uint32_t curCopyRowCount = min(singleCopyRowCount, copyRowCount - rowCount);
 
@@ -476,10 +476,11 @@ __aicore__ inline void CompressorBlockVector<COMP>::CopyOutWithSync(const Global
 }
 
 template <typename COMP>
-template <typename O>
-__aicore__ inline void CompressorBlockVector<COMP>::CopyInWithSync(const LocalTensor<O>& dstLocal,
-                                                                   const GlobalTensor<O>& srcGm, uint32_t copyRowCount,
-                                                                   uint32_t copyColCount, uint32_t srcSingleRowCount,
+template <typename O_T>
+__aicore__ inline void CompressorBlockVector<COMP>::CopyInWithSync(const LocalTensor<O_T>& dstLocal,
+                                                                   const GlobalTensor<O_T>& srcGm,
+                                                                   uint32_t copyRowCount, uint32_t copyColCount,
+                                                                   uint32_t srcSingleRowCount,
                                                                    uint32_t dstSingleRowCount, uint32_t bufferId)
 {
     if (copyRowCount == 0) {
@@ -501,16 +502,16 @@ __aicore__ inline void CompressorBlockVector<COMP>::CopyInWithSync(const LocalTe
 }
 
 template <typename COMP>
-template <typename O>
+template <typename O_T>
 __aicore__ inline void CompressorBlockVector<COMP>::LoadAndSumPartials(
-    const LocalTensor<O>& dstLocal, const GlobalTensor<O>& srcGm, uint32_t dealRowCount, uint32_t dealColCount,
+    const LocalTensor<O_T>& dstLocal, const GlobalTensor<O_T>& srcGm, uint32_t dealRowCount, uint32_t dealColCount,
     uint32_t srcSingleRowCount, uint32_t dstSingleRowCount, uint32_t repeatTimes, uint64_t offset)
 {
     uint32_t cnt = dealRowCount * dstSingleRowCount;
     if (cnt == 0) {
         return;
     }
-    constexpr uint32_t bufElem = BUFFER_SIZE_BYTE_32K / sizeof(O);
+    constexpr uint32_t bufElem = BUFFER_SIZE_BYTE_32K / sizeof(O_T);
     uint32_t rowsPerSplit = bufElem / dstSingleRowCount;
     uint32_t splitNum = CeilDivT(dealRowCount, rowsPerSplit);
     for (uint32_t splitIdx = 0; splitIdx < splitNum; splitIdx++) {
@@ -521,8 +522,8 @@ __aicore__ inline void CompressorBlockVector<COMP>::LoadAndSumPartials(
         uint32_t loopTimes = CeilDivT(repeatTimes, groupSize);
         uint64_t srcGmOffset = static_cast<uint64_t>(rowStart) * srcSingleRowCount;
         for (uint32_t idx = 0; idx < loopTimes; idx++) {
-            uint32_t stageId = (splitIdx * loopTimes + idx) % 2;
-            LocalTensor<O> splitLocal = partialStageUb[stageId].template ReinterpretCast<O>();
+            uint32_t stageId = (splitIdx * loopTimes + idx) & 1U;
+            LocalTensor<O_T> splitLocal = partialStageUb[stageId].template ReinterpretCast<O_T>();
             uint32_t stageMtx = COMP_MTX_PARTIAL_STAGE0 + stageId;
             uint32_t curGroupSize = min(groupSize, (repeatTimes - groupSize * idx));
             // bufid 同步：MTE2 填 staging -> V 做 MultiAdd
@@ -567,7 +568,7 @@ __aicore__ inline void CompressorBlockVector<COMP>::LoadRawFromWorkspace(const L
     uint32_t copyColCount = dDealSize;
     uint32_t srcSingleRowCount = srcSingleRowElemNum;
     uint32_t dstSingleRowCount = dDealSize;
-    uint64_t srcGmOffset = (uint64_t)preDealSeqCnt * srcSingleRowElemNum * coff_ + dStartIdx;
+    uint64_t srcGmOffset = static_cast<uint64_t>(preDealSeqCnt) * srcSingleRowElemNum * coff_ + dStartIdx;
     if (constInfo_.kBaseNum == 1) {
         DataCopyAlignGmToUb(dstLocal, srcGm[srcGmOffset], copyRowCount, copyColCount, srcSingleRowCount,
                             dstSingleRowCount);
@@ -587,7 +588,7 @@ __aicore__ inline void CompressorBlockVector<COMP>::SaveToWorkSpace(const LocalT
     uint64_t curSeqLen = sliceInfo.bStartPos + sliceInfo.sIdx + sliceInfo.validSeqCnt;
     uint64_t totalSeqLen = sliceInfo.bStartPos + sliceInfo.sIdx + sliceInfo.bSeqUsed;
     if (!loopInfo.isCoreRowLast || !loopInfo.isCoreLoopLast || !sliceInfo.isLast || totalSeqLen < cmpRatio_ ||
-        curSeqLen > Trunc(totalSeqLen, (uint64_t)cmpRatio_) - cmpRatio_) {
+        curSeqLen > Trunc(totalSeqLen, static_cast<uint64_t>(cmpRatio_)) - cmpRatio_) {
         return;
     }
     uint32_t srcSingleRowElemNum = dDealSize * coff_;
@@ -619,8 +620,9 @@ __aicore__ inline void CompressorBlockVector<COMP>::LoadFromWorkSpace(
                        srcSingleRowElemNum, coff_ * dDealSize, bufferId);
     } else if (sliceInfo.isFirst) { // 从存放MatMul结果的WorkSpace中获取
         uint32_t srcSingleRowElemNum = constInfo_.headDim * coff_;
-        uint64_t srcLocalOffset =
-            (globalSeqIdx + sliceInfo.dealedSeqCnt - copyRowCount) * srcSingleRowElemNum + dStartIdx;
+        uint64_t srcRowBase = static_cast<uint64_t>(globalSeqIdx) + sliceInfo.dealedSeqCnt;
+        srcRowBase = srcRowBase >= copyRowCount ? srcRowBase - copyRowCount : 0U;
+        uint64_t srcLocalOffset = srcRowBase * srcSingleRowElemNum + dStartIdx;
 
         if (constInfo_.kBaseNum == 1) {
             CopyInWithSync(dstLocal[dstLocalOffset], srcGm[srcLocalOffset], copyRowCount, dDealSize,
@@ -631,7 +633,8 @@ __aicore__ inline void CompressorBlockVector<COMP>::LoadFromWorkSpace(
         }
     } else { // 从UB中获取
         uint32_t srcSingleRowElemNum = dDealSize * coff_;
-        uint64_t srcLocalOffset = (sliceInfo.dealedSeqCnt - copyRowCount) * srcSingleRowElemNum;
+        uint32_t srcRowBase = sliceInfo.dealedSeqCnt >= copyRowCount ? (sliceInfo.dealedSeqCnt - copyRowCount) : 0U;
+        uint64_t srcLocalOffset = srcRowBase * srcSingleRowElemNum;
         DataCopyAlignUbToUb(dstLocal[dstLocalOffset], srcLocal[srcLocalOffset], copyRowCount, dDealSize,
                             srcSingleRowElemNum, coff_ * dDealSize);
     }
@@ -646,7 +649,7 @@ __aicore__ inline void CompressorBlockVector<COMP>::AccessCacheStateLinear(const
                                                                            uint32_t endSeqIdx, uint32_t dStartIdx,
                                                                            uint32_t dDealSize, uint32_t stateIdx)
 {
-    uint64_t blockTablebaseOffset = batchIdx * constInfo_.maxBlockNumPerBatch;
+    uint64_t blockTablebaseOffset = static_cast<uint64_t>(batchIdx) * constInfo_.maxBlockNumPerBatch;
     uint32_t curSeqIdx = startSeqIdx;
     uint32_t copyFinishRowCnt = 0;
     uint32_t seqCnt = endSeqIdx - startSeqIdx;
@@ -740,14 +743,14 @@ __aicore__ inline void CompressorBlockVector<COMP>::SaveState(const LocalTensor<
     uint64_t srcBaseOffset = sliceInfo.dealedSeqCnt * coff_ * dBaseSize;
 
     if constexpr (COMP::cacheMode == CACHE_MODE::RING_BUFFER) {
-        uint64_t compressSeqIdx = Trunc(sliceInfo.bStartPos + sliceInfo.bSeqUsed, (uint64_t)cmpRatio_);
+        uint64_t compressSeqIdx = Trunc(sliceInfo.bStartPos + sliceInfo.bSeqUsed, static_cast<uint64_t>(cmpRatio_));
         uint32_t writeSeqStartIdx =
             compressSeqIdx > (coff_ - 1) * cmpRatio_ ? compressSeqIdx - (coff_ - 1) * cmpRatio_ : 0;
         if (endSeqIdx <= writeSeqStartIdx) {
             return;
         }
-        srcBaseOffset += (max(startSeqIdx, (uint64_t)writeSeqStartIdx) - startSeqIdx) * coff_ * dBaseSize;
-        startSeqIdx = max(startSeqIdx, (uint64_t)writeSeqStartIdx);
+        srcBaseOffset += (max(startSeqIdx, static_cast<uint64_t>(writeSeqStartIdx)) - startSeqIdx) * coff_ * dBaseSize;
+        startSeqIdx = max(startSeqIdx, static_cast<uint64_t>(writeSeqStartIdx));
     }
 
     if constexpr (COMP::coff == COFF::OVERLAP) {
@@ -795,7 +798,7 @@ __aicore__ inline void CompressorBlockVector<COMP>::ReadState(const LocalTensor<
     // 填充右边
     if (sliceInfo.headHolderSeqCnt > 0) {
         // 整个batch的第一块
-        uint64_t startSeqIdx = Trunc(sliceInfo.bStartPos + sliceInfo.sIdx, (uint64_t)cmpRatio_);
+        uint64_t startSeqIdx = Trunc(sliceInfo.bStartPos + sliceInfo.sIdx, static_cast<uint64_t>(cmpRatio_));
         uint32_t endSeqIdx = sliceInfo.bStartPos;
         uint64_t dstBaseOffset = sliceInfo.compressoredScCnt * cmpRatio_ * coff_ * dDealSize;
         if constexpr (COMP::coff == Compressor::COFF::OVERLAP) {
@@ -815,11 +818,13 @@ __aicore__ inline void CompressorBlockVector<COMP>::ReadState(const LocalTensor<
             DuplicateFirstBlock<IS_SCORE>(dstLocal[dstBaseOffset], cmpRatio_, dDealSize, coff_ * dDealSize);
         }
         if (sliceInfo.sIdx < cmpRatio_ && (!isFirst || sliceInfo.compressTcSize > 1)) {
-            uint32_t startSeqIdx = sliceInfo.bStartPos < cmpRatio_ ?
-                                       0 :
-                                       Trunc(sliceInfo.bStartPos + sliceInfo.sIdx, (uint64_t)cmpRatio_) - cmpRatio_;
+            uint32_t startSeqIdx =
+                sliceInfo.bStartPos < cmpRatio_ ?
+                    0 :
+                    Trunc(sliceInfo.bStartPos + sliceInfo.sIdx, static_cast<uint64_t>(cmpRatio_)) - cmpRatio_;
             uint32_t endSeqIdx = min(
-                Trunc(sliceInfo.bStartPos + sliceInfo.sIdx + sliceInfo.validSeqCnt, (uint64_t)cmpRatio_) - cmpRatio_,
+                Trunc(sliceInfo.bStartPos + sliceInfo.sIdx + sliceInfo.validSeqCnt, static_cast<uint64_t>(cmpRatio_)) -
+                    cmpRatio_,
                 sliceInfo.bStartPos);
             uint64_t dstBaseOffset = sliceInfo.compressoredScCnt * cmpRatio_ * coff_ * dDealSize;
             if (isFirst) {
@@ -835,8 +840,8 @@ template <typename COMP>
 __aicore__ inline void CompressorBlockVector<COMP>::SoftmaxDN(const LocalTensor<T>& scoreLocal, uint32_t tcDealSize,
                                                               uint32_t dDealSize)
 {
-    uint32_t ReduceSize = coff_ * cmpRatio_;
-    FaVectorApi::SoftmaxDnVF<T>(scoreLocal, scoreLocal, dDealSize, ReduceSize, tcDealSize, SOFTMAX_MIN_NUM, dDealSize);
+    uint32_t reduceSize = coff_ * cmpRatio_;
+    FaVectorApi::SoftmaxDnVF<T>(scoreLocal, scoreLocal, dDealSize, reduceSize, tcDealSize, SOFTMAX_MIN_NUM, dDealSize);
 }
 
 template <typename COMP>
@@ -855,28 +860,28 @@ __aicore__ inline void CompressorBlockVector<COMP>::PadAlign(const LocalTensor<T
     //  Tc1_seq02: |--- --D_L--- -|------D_R-----|
     //  Tc1_seq03: |--- --D_L--- -|------D_R-----|
     //  Tc1_seq04: |--- --D_L--- -|------D_R-----|
-    uint32_t srcSingleRowElemNum = dBaseSize * this->coff_;
-    uint32_t copyRowCount = sliceInfo.compressTcSize * this->cmpRatio_ - sliceInfo.headHolderSeqCnt;
+    uint32_t srcSingleRowElemNum = dBaseSize * coff_;
+    uint32_t copyRowCount = sliceInfo.compressTcSize * cmpRatio_ - sliceInfo.headHolderSeqCnt;
     uint32_t copyColCount = dDealSize;
     uint32_t srcSingleRowCount = srcSingleRowElemNum;
-    uint32_t dstSingleRowCount = dDealSize * this->coff_; // left和right在seq方向是交错存储的
+    uint32_t dstSingleRowCount = dDealSize * coff_; // left和right在seq方向是交错存储的
     uint64_t srcLocalOffset = sliceInfo.dealedSeqCnt * srcSingleRowElemNum + dBaseOffset;
 
-    uint64_t dstUbOffset = sliceInfo.compressoredScCnt * this->cmpRatio_ * dstSingleRowCount;
+    uint64_t dstUbOffset = sliceInfo.compressoredScCnt * cmpRatio_ * dstSingleRowCount;
     if constexpr (COMP::coff == COFF::OVERLAP) {
         // 左侧
         uint64_t preSrcLocalOffset = srcLocalOffset;
-        uint64_t preDstUbOffset = dstUbOffset + (sliceInfo.headHolderSeqCnt + this->cmpRatio_) * dstSingleRowCount;
-        this->DataCopyAlignUbToUb(dstLocal[preDstUbOffset], srcLocal[preSrcLocalOffset],
-                                  copyRowCount - min(copyRowCount, this->cmpRatio_), copyColCount, srcSingleRowCount,
-                                  dstSingleRowCount);
+        uint64_t preDstUbOffset = dstUbOffset + (sliceInfo.headHolderSeqCnt + cmpRatio_) * dstSingleRowCount;
+        DataCopyAlignUbToUb(dstLocal[preDstUbOffset], srcLocal[preSrcLocalOffset],
+                            copyRowCount - min(copyRowCount, cmpRatio_), copyColCount, srcSingleRowCount,
+                            dstSingleRowCount);
         dstUbOffset += dDealSize;
         srcLocalOffset += dBaseSize;
     }
     // 右侧
     dstUbOffset += sliceInfo.headHolderSeqCnt * dstSingleRowCount;
-    this->DataCopyAlignUbToUb(dstLocal[dstUbOffset], srcLocal[srcLocalOffset], copyRowCount, copyColCount,
-                              srcSingleRowCount, dstSingleRowCount);
+    DataCopyAlignUbToUb(dstLocal[dstUbOffset], srcLocal[srcLocalOffset], copyRowCount, copyColCount, srcSingleRowCount,
+                        dstSingleRowCount);
 }
 
 template <typename COMP>
@@ -906,7 +911,7 @@ __aicore__ inline void CompressorBlockVector<COMP>::CopyOutMidResToOutput(const 
             uint32_t totalScSize = (GetSeqUsed(bIdx) + bStartPos) / cmpRatio_;
             if (preScSize < totalScSize) {
                 uint32_t curScSize = min(compressTcSize, (totalScSize - preScSize));
-                uint64_t padScIdx = bIdx * bOutputScLen + preScSize - (bStartPos / cmpRatio_);
+                uint64_t padScIdx = static_cast<uint64_t>(bIdx) * bOutputScLen + preScSize - (bStartPos / cmpRatio_);
                 uint64_t outGmOffset = padScIdx * coff_ * cmpRatio_ * constInfo_.headDim + dStartIdx;
                 // ubOffset：跨 batch 时（while 循环多次迭代）scoreLocal/kvLocal 的内容是
                 // 按压缩块连续排布的（PadAlign 的 dstUbOffset = compressoredScCnt×cmpRatio 行），
@@ -925,7 +930,8 @@ __aicore__ inline void CompressorBlockVector<COMP>::CopyOutMidResToOutput(const 
             sIdx = 0;
         }
     } else {
-        uint64_t outGmOffset = compressedCnt * coff_ * cmpRatio_ * constInfo_.headDim + dStartIdx;
+        uint64_t outGmOffset =
+            static_cast<uint64_t>(compressedCnt) * coff_ * cmpRatio_ * constInfo_.headDim + dStartIdx;
         CopyOutWithSync(softmaxScoreOutGm_[outGmOffset], scoreLocal, compressTcSize * coff_ * cmpRatio_, dDealSize,
                         dDealSize, constInfo_.headDim);
         CopyOutWithSync(kvOutGm_[outGmOffset], kvLocal, compressTcSize * coff_ * cmpRatio_, dDealSize, dDealSize,
@@ -934,7 +940,7 @@ __aicore__ inline void CompressorBlockVector<COMP>::CopyOutMidResToOutput(const 
 }
 
 template <typename COMP>
-__aicore__ inline void CompressorBlockVector<COMP>::CopyOutVec1ResToOutput(const LocalTensor<T>& comperssoredUb,
+__aicore__ inline void CompressorBlockVector<COMP>::CopyOutVec1ResToOutput(const LocalTensor<T>& compressedUb,
                                                                            const Vec1SliceInfo& sliceInfo,
                                                                            uint32_t compressTcSize, uint32_t dStartIdx,
                                                                            uint32_t dDealSize)
@@ -942,7 +948,7 @@ __aicore__ inline void CompressorBlockVector<COMP>::CopyOutVec1ResToOutput(const
     // bufid 同步：V 把结果 Cast 成输出类型写 staging，MTE3 再把 staging 搬到 GM
     Mutex::Lock<PIPE_V>(COMP_MTX_OUT_STAGE);
     LocalTensor<X_T> outputUb = outStageUb.template ReinterpretCast<X_T>();
-    Cast(outputUb, comperssoredUb, RoundMode::CAST_ROUND, compressTcSize * dDealSize);
+    Cast(outputUb, compressedUb, RoundMode::CAST_ROUND, compressTcSize * dDealSize);
     Mutex::Unlock<PIPE_V>(COMP_MTX_OUT_STAGE);
 
     Mutex::Lock<PIPE_MTE3>(COMP_MTX_OUT_STAGE);
@@ -957,7 +963,7 @@ __aicore__ inline void CompressorBlockVector<COMP>::CopyOutVec1ResToOutput(const
             uint32_t totalScSize = (GetSeqUsed(bIdx) + bStartPos) / cmpRatio_;
             if (preScSize < totalScSize) {
                 uint32_t curScSize = min(compressTcSize, (totalScSize - preScSize));
-                uint64_t padScIdx = bIdx * bOutputScLen + preScSize - (bStartPos / cmpRatio_);
+                uint64_t padScIdx = static_cast<uint64_t>(bIdx) * bOutputScLen + preScSize - (bStartPos / cmpRatio_);
                 uint64_t outGmOffset = padScIdx * constInfo_.headDim + dStartIdx;
                 DataCopyAlignUbToGm(cmpKvOutGm_[outGmOffset], outputUb[ubOffset], curScSize, dDealSize, dDealSize,
                                     constInfo_.headDim);

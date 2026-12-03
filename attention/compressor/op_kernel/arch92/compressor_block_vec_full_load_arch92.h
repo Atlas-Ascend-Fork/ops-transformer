@@ -21,7 +21,6 @@
 #include "vf/vf_softmax_arch92.h"
 #include "vf/vf_add_arch92.h"
 #include "vf/vf_mul_arch92.h"
-#include "limits"
 
 using namespace AscendC;
 
@@ -256,10 +255,10 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::DealVec1BaseBlock(
                                         dStartIdx + dBaseOffset, dDealSize, this->totalCompressedCnt_);
             PipeBarrier<PIPE_V>();
         }
-        LocalTensor<T> comperssoredUb = this->vec1ResUb;
+        LocalTensor<T> compressedUb = this->vec1ResUb;
         PipeBarrier<PIPE_V>();
-        this->KvMulReduceScore(kvLocal, scoreLocal, comperssoredUb, statisticInfo.compressorScCnt, dDealSize);
-        this->CopyOutVec1ResToOutput(comperssoredUb, originSliceInfo, statisticInfo.compressorScCnt,
+        this->KvMulReduceScore(kvLocal, scoreLocal, compressedUb, statisticInfo.compressorScCnt, dDealSize);
+        this->CopyOutVec1ResToOutput(compressedUb, originSliceInfo, statisticInfo.compressorScCnt,
                                      dStartIdx + dBaseOffset, dDealSize);
     }
     this->compressedCnt_ += statisticInfo.compressorScCnt;
@@ -343,8 +342,8 @@ template <typename COMP>
 __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::ComputeVec1(uint32_t c1v1DbIdx)
 {
     c1v1DbIdx_ = c1v1DbIdx;
-    GlobalTensor<T> scoreDbGm = this->scoreMm1ResGm_[(uint64_t)c1v1DbIdx * this->constInfo_.dbSize];
-    GlobalTensor<T> kvDbGm = this->kvMm1ResGm_[(uint64_t)c1v1DbIdx * this->constInfo_.dbSize];
+    GlobalTensor<T> scoreDbGm = this->scoreMm1ResGm_[static_cast<uint64_t>(c1v1DbIdx) * this->constInfo_.dbSize];
+    GlobalTensor<T> kvDbGm = this->kvMm1ResGm_[static_cast<uint64_t>(c1v1DbIdx) * this->constInfo_.dbSize];
     Vec1SplitInfo splitInfo = SplitCoreV1();
     // 计算当前VecCore的任务量
     if (splitInfo.dealBatchNum == 0) {

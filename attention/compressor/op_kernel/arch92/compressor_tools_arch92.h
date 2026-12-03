@@ -73,7 +73,7 @@ template <typename COMP>
 __aicore__ inline uint32_t CompressorTools<COMP>::GetSeqUsed(uint32_t bIdx)
 {
     if (isExistSeqUsed_) {
-        return (uint32_t)sequsedGm_.GetValue(bIdx);
+        return static_cast<uint32_t>(sequsedGm_.GetValue(bIdx));
     }
     return GetSeqLength(bIdx);
 }
@@ -82,7 +82,7 @@ template <typename COMP>
 __aicore__ inline uint32_t CompressorTools<COMP>::GetStartPos(uint32_t bIdx)
 {
     if (isExistStartPos_) {
-        return (uint32_t)startPosGm_.GetValue(bIdx);
+        return static_cast<uint32_t>(startPosGm_.GetValue(bIdx));
     } else {
         return 0;
     }
@@ -102,9 +102,9 @@ template <typename COMP>
 __aicore__ inline uint32_t CompressorTools<COMP>::GetTIdxByBatch(uint32_t bIdx)
 {
     if constexpr (COMP::xLayout == X_LAYOUT::TH) {
-        return (uint32_t)(cuSeqlensGm_.GetValue(bIdx));
+        return static_cast<uint32_t>(cuSeqlensGm_.GetValue(bIdx));
     } else {
-        return (uint32_t)toolParams_.seqSize * bIdx;
+        return static_cast<uint32_t>(toolParams_.seqSize) * bIdx;
     }
 }
 

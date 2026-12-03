@@ -130,7 +130,7 @@ __aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::Init(
     __gm__ uint8_t* workspace)
 {
     if ASCEND_IS_AIV {
-        constInfo.aiCoreIdx = GetBlockIdx() / 2;
+        constInfo.aiCoreIdx = GetBlockIdx() >> 1;
     } else {
         constInfo.aiCoreIdx = GetBlockIdx();
     }
@@ -288,8 +288,8 @@ __aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::SkipInvalidBat
     if (batchInfo.bIdx < constInfo.batchSize) {
         batchInfo.bStartPos = tools_.GetStartPos(batchInfo.bIdx);
         batchInfo.sIdx = 0;
-        batchInfo.headHolderSeq = (uint32_t)(batchInfo.bStartPos % constInfo.cmpRatio);
-        batchInfo.tcNum = (batchInfo.bStartPos + batchInfo.seqCnt + constInfo.cmpRatio - 1) / constInfo.cmpRatio -
+        batchInfo.headHolderSeq = static_cast<uint32_t>(batchInfo.bStartPos % constInfo.cmpRatio);
+        batchInfo.tcNum = CeilDivT(batchInfo.bStartPos + batchInfo.seqCnt, constInfo.cmpRatio) -
                           batchInfo.bStartPos / constInfo.cmpRatio;
         batchInfo.compressedTcNum = (batchInfo.bStartPos + batchInfo.seqUsedCnt) / constInfo.cmpRatio -
                                     batchInfo.bStartPos / constInfo.cmpRatio;
@@ -349,7 +349,7 @@ __aicore__ inline BasicBlockInfo QuantCompressorKernel<COMP, IS_FULL_LOAD>::Skip
                 uint32_t delta = (batchInfo.bStartPos + batchInfo.sIdx + quota) % constInfo.cmpRatio; // 超出对齐的部分
                 curDealSeq = quota - delta;
                 quota -= curDealSeq;
-                curDealTcNum = (curDealSeq + constInfo.cmpRatio - 1) / constInfo.cmpRatio;
+                curDealTcNum = CeilDivT(curDealSeq, constInfo.cmpRatio);
                 curDealCompressedTcNum = min(curDealTcNum, batchInfo.compressedTcNum);
                 // 更新当前组所需信息
                 UpdateCurGroup(basicBlockInfo, batchInfo, curGroupQuota, curDealSeq);
@@ -423,7 +423,7 @@ __aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::CalcSplitCoreI
 
     constInfo.mm1ResSize = constInfo.mBaseSize * constInfo.headDim * constInfo.coreGroupNum;
 
-    uint32_t coff = (uint32_t)COMP::coff;
+    uint32_t coff = static_cast<uint32_t>(COMP::coff);
     constInfo.mm1KvResSize = constInfo.mBaseSize * constInfo.headDim * coff;
     constInfo.mm1ScoreResSize = constInfo.mBaseSize * constInfo.headDim * coff;
 
@@ -451,10 +451,10 @@ __aicore__ inline void QuantCompressorKernel<COMP, IS_FULL_LOAD>::InitWorkspace(
     Vec1InputScoreGm.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + mm1ScoreResStartOffset));
 
     vec1KvCacheGm.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + offset));
-    offset += constInfo.dbWorkspaceRatio * constInfo.vec1TailCacheSize * sizeof(MM1_OUT_T);
+    offset += static_cast<uint64_t>(constInfo.dbWorkspaceRatio) * constInfo.vec1TailCacheSize * sizeof(MM1_OUT_T);
 
     vec1ScoreCacheGm.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + offset));
-    offset += constInfo.dbWorkspaceRatio * constInfo.vec1TailCacheSize * sizeof(MM1_OUT_T);
+    offset += static_cast<uint64_t>(constInfo.dbWorkspaceRatio) * constInfo.vec1TailCacheSize * sizeof(MM1_OUT_T);
 }
 
 template <typename COMP, bool IS_FULL_LOAD>
