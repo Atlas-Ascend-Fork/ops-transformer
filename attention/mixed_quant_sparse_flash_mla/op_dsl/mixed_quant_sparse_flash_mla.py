@@ -1023,21 +1023,6 @@ class Vector:
             rr.vmem_bar("vst_vld")
 
     @jit
-    def reset_partial_sum(self, job):
-        # Prefix replay contributes only the running maximum. The assigned
-        # FD part must not count any earlier keys or the earlier sink again.
-        sm_sum = self.sm_sum_tb[job % 2]
-        with vf(mode="simd"):
-            mask, _ = rr.update_mask(2 * self.tile_vec_m, elem_bits=32)
-            rr.vstore(
-                sm_sum,
-                0,
-                rr.vdups(0.0, dtypes.float32),
-                mask,
-            )
-            rr.vmem_bar("vst_vld")
-
-    @jit
     def update_o(
         self, half, first, last, exp_idx: int, sum_idx: int, pack_output=False
     ):
@@ -3410,125 +3395,56 @@ class MqsmlaKernel:
             )
 
     @jit
+    def compute_softmax_tile(self, job, tick, first, has_sink, score, actual_n):
+        if actual_n == self.tile_n:
+            self.vector.softmax_rest_full(
+                job,
+                tick,
+                self._scale,
+                first,
+                True,
+                score,
+                self.p_out,
+                actual_n,
+                has_sink,
+            )
+        else:
+            self.vector.softmax_rest_full(
+                job,
+                tick,
+                self._scale,
+                first,
+                False,
+                score,
+                self.p_out,
+                actual_n,
+                has_sink,
+            )
+
+    @jit
     def stage_softmax(
         self,
         tick: int,
-        m_seq: int,
         n,
         job: int,
+        is_first: int,
         is_last: int,
         score,
         p_l1_write,
         actual_n,
     ):
-        # A continuation replays preceding tiles to recover the same running
-        # max used by the unsplit online softmax before rounding P to BF16.
-        # Keep that max, but discard the prefix's normalization contribution.
-        if m_seq == 0 and self._s2_start > 0 and n == self._s2_start:
-            self.vector.reset_partial_sum(job)
-        is_first = 1 if n == 0 else 0
-        if const_expr(self._sinks is None):
-            if actual_n == self.tile_n:
-                if is_first == 1:
-                    self.vector.softmax_rest_full(
-                        job,
-                        tick,
-                        self._scale,
-                        True,
-                        True,
-                        score,
-                        self.p_out,
-                        actual_n,
-                        False,
-                    )
-                else:
-                    self.vector.softmax_rest_full(
-                        job,
-                        tick,
-                        self._scale,
-                        False,
-                        True,
-                        score,
-                        self.p_out,
-                        actual_n,
-                        False,
-                    )
+        # Each FD part starts a fresh online softmax. Only the row's first
+        # KV tile seeds the statistics with the sink.
+        if is_first == 1:
+            if const_expr(self._sinks is None):
+                self.compute_softmax_tile(job, tick, True, False, score, actual_n)
             else:
-                if is_first == 1:
-                    self.vector.softmax_rest_full(
-                        job,
-                        tick,
-                        self._scale,
-                        True,
-                        False,
-                        score,
-                        self.p_out,
-                        actual_n,
-                        False,
-                    )
+                if n == 0:
+                    self.compute_softmax_tile(job, tick, True, True, score, actual_n)
                 else:
-                    self.vector.softmax_rest_full(
-                        job,
-                        tick,
-                        self._scale,
-                        False,
-                        False,
-                        score,
-                        self.p_out,
-                        actual_n,
-                        False,
-                    )
+                    self.compute_softmax_tile(job, tick, True, False, score, actual_n)
         else:
-            if actual_n == self.tile_n:
-                if is_first == 1:
-                    self.vector.softmax_rest_full(
-                        job,
-                        tick,
-                        self._scale,
-                        True,
-                        True,
-                        score,
-                        self.p_out,
-                        actual_n,
-                        True,
-                    )
-                else:
-                    self.vector.softmax_rest_full(
-                        job,
-                        tick,
-                        self._scale,
-                        False,
-                        True,
-                        score,
-                        self.p_out,
-                        actual_n,
-                        True,
-                    )
-            else:
-                if is_first == 1:
-                    self.vector.softmax_rest_full(
-                        job,
-                        tick,
-                        self._scale,
-                        True,
-                        False,
-                        score,
-                        self.p_out,
-                        actual_n,
-                        True,
-                    )
-                else:
-                    self.vector.softmax_rest_full(
-                        job,
-                        tick,
-                        self._scale,
-                        False,
-                        False,
-                        score,
-                        self.p_out,
-                        actual_n,
-                        True,
-                    )
+            self.compute_softmax_tile(job, tick, False, False, score, actual_n)
         source = self.p_out.view(self.tile_n // 16, (self.tile_vec_m + 1) * 16)[
             None, 0 : self.tile_vec_m * 16
         ]
@@ -3582,11 +3498,7 @@ class MqsmlaKernel:
         self.matmul.store_s(self.qk_ub.next_write())
 
     @jit
-    def cube_pv(self, kv_lower_rows_l1, kv_upper_rows_l1, m_seq: int, n, is_first: int):
-        # Prefix values must not enter this part's O accumulator. Both Cube
-        # and Vector restart PV at the original metadata boundary.
-        if m_seq == 0 and self._s2_start > 0 and n == self._s2_start:
-            is_first = 1
+    def cube_pv(self, kv_lower_rows_l1, kv_upper_rows_l1, is_first: int):
         self.matmul.compute_pv_fanout(
             self.p_l1.next_read(),
             self.next_result(True),
@@ -3598,8 +3510,7 @@ class MqsmlaKernel:
     @jit
     def query_tile_range(self, m_seq, row_count, s2_end):
         tiles = self._n_end_rt(self._m_idx(m_seq))
-        # Recover the serial running max before the assigned FD interval.
-        begin = dtypes.int64(0)
+        begin = self._s2_start if m_seq == 0 else dtypes.int64(0)
         end = (s2_end if s2_end > 0 else tiles) if m_seq == row_count - 1 else tiles
         return begin, end
 
@@ -3670,8 +3581,6 @@ class MqsmlaKernel:
                     self.cube_pv(
                         previous_kv_lower_rows_l1,
                         previous_kv_upper_rows_l1,
-                        m_seq,
-                        n,
                         1 if n == begin else 0,
                     )
                 previous_kv_lower_rows_l1, previous_kv_upper_rows_l1 = (
@@ -3685,8 +3594,6 @@ class MqsmlaKernel:
                 self.cube_pv(
                     previous_kv_lower_rows_l1,
                     previous_kv_upper_rows_l1,
-                    m_seq,
-                    end - 1,
                     1 if end - begin == 1 else 0,
                 )
                 m_seq = next_m
@@ -3715,9 +3622,9 @@ class MqsmlaKernel:
         if tick >= 3 and softmax.n >= 0:
             self.stage_softmax(
                 softmax.t,
-                softmax.m,
                 softmax.n,
                 softmax.sum_slot,
+                softmax.first,
                 softmax.last,
                 score,
                 p_l1_write,
@@ -3771,9 +3678,7 @@ class MqsmlaKernel:
                     n=n,
                     t=tick,
                     last=1 if n == end - 1 else 0,
-                    first=1
-                    if n == begin or (m_seq == 0 and n == self._s2_start)
-                    else 0,
+                    first=1 if n == begin else 0,
                     sum_slot=job % 2,
                     valid=valid,
                     ori_tiles=ori_tiles,

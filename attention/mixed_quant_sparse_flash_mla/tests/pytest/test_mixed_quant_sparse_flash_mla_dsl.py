@@ -144,10 +144,11 @@ def gen_data(params):
     if not has_ori:
         mode = "CMP_SPARSE"
     q = (torch.randn((rows, heads, D), generator=generator) * 0.25).bfloat16()
+    sink_value = p.get("sink_value", float("-inf") if p.get("omit_sinks") else None)
     sinks = (
-        torch.full((heads,), float("-inf"))
-        if p.get("omit_sinks")
-        else torch.randn(heads, generator=generator)
+        torch.randn(heads, generator=generator)
+        if sink_value is None
+        else torch.full((heads,), sink_value, dtype=torch.float32)
     )
     cu = torch.tensor([0, *np.cumsum(spans).tolist()], dtype=torch.int32)
     case = {
