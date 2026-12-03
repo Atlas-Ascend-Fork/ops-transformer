@@ -110,7 +110,7 @@ __aicore__ inline void MoeTokenUnpermuteGradProbNone<OriT, IdxT>::Process()
                 int64_t offset = inQueueRowIdMapLocal.GetValue(index);
                 int64_t permutedTokensGradOffset = offset * this->hiddenSize + hiddenLoopOffset;
                 int64_t inOutOffset = index * hiddenSizeUbAlign;
-                if (offset < this->numOutTokens) {
+                if (offset >= 0 && offset < this->numOutTokens) {
                     DataCopyPad(this->permutedTokensGradGm[permutedTokensGradOffset], inOutLocal[inOutOffset],
                                 copyParams);
                 }

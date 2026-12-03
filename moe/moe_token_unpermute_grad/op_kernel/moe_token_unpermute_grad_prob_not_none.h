@@ -236,7 +236,7 @@ __aicore__ inline void MoeTokenUnpermuteGradProbNotNone<OriT, IdxT, ProbT>::Proc
                             (this->inputReserveNum * this->hiddenSizeAlign),
                             (this->inputReserveNum * this->hiddenSizeAlign) * this->inputTypeSize *
                                 pingPongFlagPermuteToken);
-                        if (inputLoopOffset < this->numOutTokens) {
+                        if (inputLoopOffset >= 0 && inputLoopOffset < this->numOutTokens) {
                             copyParams.blockLen = (uint32_t)hiddensizeLoopNum * this->inputTypeSize;
                             DataCopyPad(
                                 inQueuePermutedTokensLocal[inputLoop * this->hiddenSizeAlign],
@@ -282,7 +282,7 @@ __aicore__ inline void MoeTokenUnpermuteGradProbNotNone<OriT, IdxT, ProbT>::Proc
                         SetFlag<HardEvent::V_MTE3>(eventIdVMte3);
                         WaitFlag<HardEvent::V_MTE3>(eventIdVMte3);
                         copyParams.blockLen = (uint32_t)hiddensizeLoopNum * this->inputTypeSize;
-                        if (inputGradOffset < this->numOutTokens) {
+                        if (inputGradOffset >= 0 && inputGradOffset < this->numOutTokens) {
                             DataCopyPad(
                                 this->permutedTokensGradGm[inputGradOffset * this->hiddenSize + hiddensizeLoopOffset],
                                 permutedTokensGradLocal, copyParams);
