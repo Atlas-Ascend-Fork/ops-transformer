@@ -120,12 +120,22 @@ TEST_P(MatmulReduceScatterV2Arch22TilingTest, param)
     Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, param.expectResult, param.expectTilingKey,
                        param.expectTilingDataHash, {}, MC2_TILING_DATA_RESERVED_LEN, true);
     if (!param.expectedErrorId.empty()) {
-        ASSERT_TRUE(param.expectedErrorId == "EZ0004" || param.expectedErrorId == "EZ0020") << param.expectedErrorId;
         const auto reports = ErrorManager::GetInstance().GetRawErrorMessages();
         if (param.expectedErrorId == "EZ0020") {
             CheckFormalReport(reports, param.expectedErrorId, {{"param_name", param.expectedParamName}},
                               {"incorrect_dtype"}, {{"reason", "FLOAT16"}});
+        } else if (param.expectedErrorId == "EZ0014") {
+            ASSERT_TRUE(param.expectedParamName == "x1_scale" || param.expectedParamName == "x2_scale");
+            const bool perChannel = param.expectedParamName == "x2_scale";
+            const auto& scale = perChannel ? param.x2_scale : param.x1_scale;
+            const auto minSize =
+                perChannel ? param.y.shape_.GetStorageShape().GetDim(1) : param.x1.shape_.GetStorageShape().GetDim(0);
+            CheckFormalReport(reports, param.expectedErrorId,
+                              {{"param_name", param.expectedParamName},
+                               {"incorrect_size", std::to_string(scale.shape_.GetStorageShape().GetShapeSize())},
+                               {"correct_size", ">= " + std::to_string(minSize)}});
         } else {
+            ASSERT_EQ(param.expectedErrorId, "EZ0004");
             CheckFormalReport(reports, param.expectedErrorId, {{"param_name", param.expectedParamName}});
         }
     }
