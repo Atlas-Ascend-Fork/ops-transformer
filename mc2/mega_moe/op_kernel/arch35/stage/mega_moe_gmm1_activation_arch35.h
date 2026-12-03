@@ -31,32 +31,18 @@ __aicore__ inline void Gmm1ExecGeneric(Scheduler& scheduler, const Params& param
     using ElementB = typename KernelConfig::ElementBType;
     using ElementMxScaleA = typename KernelConfig::ElementMxScaleAType;
     using ElementMxScaleB = typename KernelConfig::ElementMxScaleBType;
-    auto gmA = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ ElementA*>(gmmAddrInfo.aGlobal)),
-        layouts.a);
-    auto gmB = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ ElementB*>(gmmAddrInfo.bGlobal)),
-        layouts.b);
-    auto gmScaleA = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(
-                                             reinterpret_cast<__gm__ ElementMxScaleA*>(gmmAddrInfo.aScaleGlobal)),
-                                         layouts.scaleA);
-    auto gmScaleB = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(
-                                             reinterpret_cast<__gm__ ElementMxScaleB*>(gmmAddrInfo.bScaleGlobal)),
-                                         layouts.scaleB);
+    auto gmA = MakeGmmGmTensor<ElementA>(gmmAddrInfo.aGlobal, layouts.a);
+    auto gmB = MakeGmmGmTensor<ElementB>(gmmAddrInfo.bGlobal, layouts.b);
+    auto gmScaleA = MakeGmmGmTensor<ElementMxScaleA>(gmmAddrInfo.aScaleGlobal, layouts.scaleA);
+    auto gmScaleB = MakeGmmGmTensor<ElementMxScaleB>(gmmAddrInfo.bScaleGlobal, layouts.scaleB);
     if constexpr (IsWaveFlagGrained && g_coreType == AscendC::AIC) {
         SetWaveWeightL2CacheHint<KernelConfig::IS_WEIGHT_NZ, KernelConfig>(config, allowWeightL2Bypass, gmB, gmScaleB);
     }
-    GM_ADDR cGlobal = 0UL;
-    if (config.topkWeightsPrefetch) {
-        cGlobal = gmmAddrInfo.gmm1OutGlobal;
-    }
-    auto gmC = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ ElementC*>(cGlobal)), layouts.c);
+    GM_ADDR cGlobal = config.topkWeightsPrefetch ? gmmAddrInfo.gmm1OutGlobal : nullptr;
+    auto gmC = MakeGmmGmTensor<ElementC>(cGlobal, layouts.c);
     __gm__ float* metaInfoGm = nullptr;
     if constexpr (g_coreType == AscendC::AIV) {
-        if (config.topkWeightsPrefetch) {
-            metaInfoGm = reinterpret_cast<__gm__ float*>(gmmAddrInfo.metaInfoGlobal);
-        }
+        metaInfoGm = config.topkWeightsPrefetch ? reinterpret_cast<__gm__ float*>(gmmAddrInfo.metaInfoGlobal) : nullptr;
     }
 
     using WorkSetType = Gmm1WorkSet<Scheduler, decltype(gmA), decltype(gmB), decltype(gmScaleA), decltype(gmScaleB),
@@ -279,7 +265,53 @@ __aicore__ inline void RunGmm1A8W4(bool topkWeightsPrefetch, const BlockContext&
         expertBeforeCnt, expertIdx, activationOutputDivisor);
 }
 
-// A5 的地址准备与 Activation 绑定按本架构 AIV 分工执行。
+template <typename ActivationOutType, typename QuantScaleType, bool UseA8W4Gmm1, typename BlockEpilogue>
+__aicore__ inline void BindMoeExpertActivationOutput(BlockEpilogue& epilogueOp, uint64_t physicalTokenStartIndex,
+                                                     uint32_t activationOutputWidth)
+{
+    if constexpr (UseA8W4Gmm1) {
+        if (MegaMoeHardwarePolicy::GetSubBlockIdx() != 1U) {
+            return;
+        }
+    }
+    if constexpr (Std::IsSame<QuantScaleType, void>::value) {
+        epilogueOp.SetOutputRowOffset(physicalTokenStartIndex);
+    } else {
+        constexpr uint32_t outputElementsPerByte = PackedElementTraits<ActivationOutType>::ELEMENTS_PER_BYTE;
+        int64_t scaleN =
+            Ops::Base::CeilDiv(static_cast<int64_t>(activationOutputWidth), static_cast<int64_t>(MXFP_DIVISOR_SIZE)) *
+            MXFP_MULTI_BASE_SIZE;
+        AscendC::Coord<int64_t, int64_t> vecBaseOffset{
+            static_cast<int64_t>(physicalTokenStartIndex) * activationOutputWidth / outputElementsPerByte,
+            static_cast<int64_t>(physicalTokenStartIndex) * scaleN};
+        epilogueOp.UpdateGlobalAddr(vecBaseOffset);
+    }
+}
+
+template <typename QuantScaleType>
+__aicore__ inline void BindMoeExpertGmm1InputScales(const GmmExecutionConfig& gmmConfig,
+                                                    const WorkspaceLayout& workspace, GM_ADDR workspaceBase,
+                                                    const ExpertWeightTensorListAddrs& weights,
+                                                    GMMAddrInfo& gmmAddrInfo, const ExpertLoopState& state,
+                                                    int64_t globalTokenStartIndex, uint64_t dispatchTokenStartIndex)
+{
+    if constexpr (Std::IsSame<QuantScaleType, void>::value) {
+        gmmAddrInfo.aScaleGlobal = nullptr;
+        gmmAddrInfo.bScaleGlobal = nullptr;
+        gmmAddrInfo.metaInfoGlobal += static_cast<uint64_t>(globalTokenStartIndex) * META_INFO_SIZE * sizeof(int32_t);
+    } else {
+        const int64_t n = Get<N_VALUE>(state.problemShape);
+        const int64_t k = Get<K_VALUE>(state.problemShape);
+        int64_t scaleK = Ops::Base::CeilDiv(k, static_cast<int64_t>(MXFP_DIVISOR_SIZE)) * MXFP_MULTI_BASE_SIZE;
+        gmmAddrInfo.aScaleGlobal = workspace.routed.gmm1Input.scale.get_ptr(workspaceBase) +
+                                   dispatchTokenStartIndex * scaleK * sizeof(QuantScaleType);
+        gmmAddrInfo.bScaleGlobal =
+            GetExpertWeightAddr<QuantScaleType>(weights.weightScales1, gmmConfig.isPerExpertWeightTensor,
+                                                state.expertIdx, static_cast<uint64_t>(state.expertIdx) * n * scaleK);
+    }
+}
+
+// 地址准备与 Activation 绑定按本架构 AIV 分工执行。
 template <typename ActivationType, typename WeightType, typename ActivationOutType, typename QuantScaleType,
           uint32_t ActivationElementsPerByte, bool UseA8W4Gmm1, typename BlockEpilogue>
 __aicore__ inline void UpdateMoeExpertGmm1GlobalBuffer(bool topkWeightsPrefetch, const GmmExecutionConfig& gmmConfig,
@@ -320,41 +352,15 @@ __aicore__ inline void UpdateMoeExpertGmm1GlobalBuffer(bool topkWeightsPrefetch,
     gmmAddrInfo.bGlobal =
         GetExpertWeightAddr<WeightType>(weights.weight1, gmmConfig.isPerExpertWeightTensor, state.expertIdx,
                                         static_cast<uint64_t>(state.expertIdx) * n * k / weightElementsPerByte);
-    if constexpr (Std::IsSame<QuantScaleType, void>::value) {
-        gmmAddrInfo.aScaleGlobal = nullptr;
-        gmmAddrInfo.bScaleGlobal = nullptr;
-        gmmAddrInfo.metaInfoGlobal += static_cast<uint64_t>(globalTokenStartIndex) * META_INFO_SIZE * sizeof(int32_t);
-    } else {
-        int64_t scaleK = Ops::Base::CeilDiv(k, static_cast<int64_t>(MXFP_DIVISOR_SIZE)) * MXFP_MULTI_BASE_SIZE;
-        gmmAddrInfo.aScaleGlobal = workspace.routed.gmm1Input.scale.get_ptr(workspaceBase) +
-                                   dispatchTokenStartIndex * scaleK * sizeof(QuantScaleType);
-        gmmAddrInfo.bScaleGlobal =
-            GetExpertWeightAddr<QuantScaleType>(weights.weightScales1, gmmConfig.isPerExpertWeightTensor,
-                                                state.expertIdx, static_cast<uint64_t>(state.expertIdx) * n * scaleK);
-    }
+    BindMoeExpertGmm1InputScales<QuantScaleType>(gmmConfig, workspace, workspaceBase, weights, gmmAddrInfo, state,
+                                                 globalTokenStartIndex, dispatchTokenStartIndex);
     if (UseA8W4Gmm1 || topkWeightsPrefetch) {
         gmmAddrInfo.gmm1OutGlobal =
             workspace.routed.gmm1Output.get_ptr(workspaceBase) + physicalTokenStartIndex * n * sizeof(bfloat16_t);
     }
     if constexpr (g_coreType == AIV) {
-        bool runsActivation = true;
-        if constexpr (UseA8W4Gmm1) {
-            runsActivation = MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U;
-        }
-        if (runsActivation) {
-            if constexpr (Std::IsSame<QuantScaleType, void>::value) {
-                epilogueOp.SetOutputRowOffset(physicalTokenStartIndex);
-            } else {
-                constexpr uint32_t outputElementsPerByte = PackedElementTraits<ActivationOutType>::ELEMENTS_PER_BYTE;
-                int64_t scaleN = Ops::Base::CeilDiv(static_cast<int64_t>(activationOutputWidth),
-                                                    static_cast<int64_t>(MXFP_DIVISOR_SIZE)) *
-                                 MXFP_MULTI_BASE_SIZE;
-                AscendC::Coord<int64_t, int64_t> vecBaseOffset{
-                    static_cast<int64_t>(physicalTokenStartIndex) * activationOutputWidth / outputElementsPerByte,
-                    static_cast<int64_t>(physicalTokenStartIndex) * scaleN};
-                epilogueOp.UpdateGlobalAddr(vecBaseOffset);
-            }
-        }
+        BindMoeExpertActivationOutput<ActivationOutType, QuantScaleType, UseA8W4Gmm1>(
+            epilogueOp, physicalTokenStartIndex, activationOutputWidth);
     }
     if constexpr (g_coreType == AIC) {
         gmmAddrInfo.dispatchToGmm1Flag =

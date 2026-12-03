@@ -31,26 +31,15 @@ __aicore__ inline void Gmm2ExecGeneric(Scheduler& scheduler, const GMMAddrInfo& 
     using BiasType = typename KernelConfig::BiasType;
 
     auto layouts = KernelConfig::BuildLayouts(config);
-    auto gmA = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ ElementA*>(gmmAddrInfo.aGlobal)),
-        layouts.a);
-    auto gmB = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ ElementB*>(gmmAddrInfo.bGlobal)),
-        layouts.b);
-    auto gmScaleA = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(
-                                             reinterpret_cast<__gm__ ElementMxScaleA*>(gmmAddrInfo.aScaleGlobal)),
-                                         layouts.scaleA);
-    auto gmScaleB = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(
-                                             reinterpret_cast<__gm__ ElementMxScaleB*>(gmmAddrInfo.bScaleGlobal)),
-                                         layouts.scaleB);
+    auto gmA = MakeGmmGmTensor<ElementA>(gmmAddrInfo.aGlobal, layouts.a);
+    auto gmB = MakeGmmGmTensor<ElementB>(gmmAddrInfo.bGlobal, layouts.b);
+    auto gmScaleA = MakeGmmGmTensor<ElementMxScaleA>(gmmAddrInfo.aScaleGlobal, layouts.scaleA);
+    auto gmScaleB = MakeGmmGmTensor<ElementMxScaleB>(gmmAddrInfo.bScaleGlobal, layouts.scaleB);
     if constexpr (Config::IS_WAVE_FLAG_GRAINED && g_coreType == AscendC::AIC) {
         SetWaveWeightL2CacheHint<KernelConfig::IS_WEIGHT_NZ, KernelConfig>(config, allowWeightL2Bypass, gmB, gmScaleB);
     }
-    auto gmBias = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ BiasType*>(0UL)), layouts.bias);
-    auto gmC = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ ElementC*>(gmmAddrInfo.gmm2OutGlobal)),
-        layouts.c);
+    auto gmBias = MakeGmmGmTensor<BiasType>(nullptr, layouts.bias);
+    auto gmC = MakeGmmGmTensor<ElementC>(gmmAddrInfo.gmm2OutGlobal, layouts.c);
 
     using WorkSetType = GroupMatmulWorkSet<Scheduler, decltype(gmA), decltype(gmB), decltype(gmScaleA),
                                            decltype(gmScaleB), decltype(gmBias), decltype(gmC)>;
@@ -98,23 +87,12 @@ __aicore__ inline void Gmm2ExecA8W4(Scheduler& scheduler, const MoeStageCommonCo
     using BiasType = typename KernelConfig::BiasType;
 
     auto layouts = KernelConfig::BuildLayouts(config);
-    auto gmC = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ ElementC*>(gmmAddrInfo.gmm2OutGlobal)),
-        layouts.c);
-    auto gmA = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ ElementA*>(gmmAddrInfo.aGlobal)),
-        layouts.a);
-    auto gmB = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ ElementB*>(gmmAddrInfo.bGlobal)),
-        layouts.b);
-    auto gmScaleA = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(
-                                             reinterpret_cast<__gm__ ElementMxScaleA*>(gmmAddrInfo.aScaleGlobal)),
-                                         layouts.scaleA);
-    auto gmScaleB = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(
-                                             reinterpret_cast<__gm__ ElementMxScaleB*>(gmmAddrInfo.bScaleGlobal)),
-                                         layouts.scaleB);
-    auto gmBias = asc::te::make_tensor(
-        asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ BiasType*>(0UL)), layouts.bias);
+    auto gmC = MakeGmmGmTensor<ElementC>(gmmAddrInfo.gmm2OutGlobal, layouts.c);
+    auto gmA = MakeGmmGmTensor<ElementA>(gmmAddrInfo.aGlobal, layouts.a);
+    auto gmB = MakeGmmGmTensor<ElementB>(gmmAddrInfo.bGlobal, layouts.b);
+    auto gmScaleA = MakeGmmGmTensor<ElementMxScaleA>(gmmAddrInfo.aScaleGlobal, layouts.scaleA);
+    auto gmScaleB = MakeGmmGmTensor<ElementMxScaleB>(gmmAddrInfo.bScaleGlobal, layouts.scaleB);
+    auto gmBias = MakeGmmGmTensor<BiasType>(nullptr, layouts.bias);
 
     using WorkSetType = GroupMatmulWorkSet<Scheduler, decltype(gmA), decltype(gmB), decltype(gmScaleA),
                                            decltype(gmScaleB), decltype(gmBias), decltype(gmC)>;
@@ -132,28 +110,26 @@ __aicore__ inline void Gmm2ExecA8W4(Scheduler& scheduler, const MoeStageCommonCo
                         std::remove_reference_t<decltype(workSet.gmC)>, Config>(
             blockMmad, workSet.scheduler, workSet.gmA, workSet.gmScaleA, workSet.gmScaleB, workSet.gmC, gmmAddrInfo,
             config, startLoopIdx, tileNum, expertTokenCount, rowOffsetInExpert);
-    } else {
-        if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 0U) {
-            // 缓存提示只作用于 GM 搬到 UB 的 packed W2。
-            const bool bypassPackedWeightL2 = allowPackedWeightL2Bypass && rowOffsetInExpert == 0U &&
-                                              config.m == expertTokenCount && config.m <= config.tileM;
-            workSet.gmB.set_l2_cache_hint(bypassPackedWeightL2 ? asc::te::cache_mode::disable :
-                                                                 asc::te::cache_mode::normal);
-            Gmm2Aiv0PrologueA8W4(*pipeline.block, workSet.scheduler, workSet.gmB, gmmAddrInfo, config, startLoopIdx,
-                                 tileNum);
-        } else if constexpr (NotifyCombineTileReady) {
-            // 同上：W4 路径去重开关走运行时判断（嵌套模板参数触发编译器代码生成问题）。
-            if (!IsCombineDedupOn(params->tilingData->compute.dedupMode)) {
+    } else if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 0U) {
+        // 缓存提示只作用于 GM 搬到 UB 的 packed W2。
+        const bool bypassPackedWeightL2 = allowPackedWeightL2Bypass && rowOffsetInExpert == 0U &&
+                                          config.m == expertTokenCount && config.m <= config.tileM;
+        workSet.gmB.set_l2_cache_hint(bypassPackedWeightL2 ? asc::te::cache_mode::disable :
+                                                             asc::te::cache_mode::normal);
+        Gmm2Aiv0PrologueA8W4(*pipeline.block, workSet.scheduler, workSet.gmB, gmmAddrInfo, config, startLoopIdx,
+                             tileNum);
+    } else if constexpr (NotifyCombineTileReady) {
+        // W4 路径去重开关走运行时判断（嵌套模板参数触发编译器代码生成问题）。
+        if (!IsCombineDedupOn(params->tilingData->compute.dedupMode)) {
 #ifdef MEGA_MOE_ARCH35_DEVICE
-                if (gmmAddrInfo.gmm2ReadyTileCountByMGroup != nullptr) {
-                    CombineByMGroup(workSet.scheduler, common, *params, gmmAddrInfo, config, startLoopIdx, tileNum);
-                    return;
-                }
-#endif
-                using MakeLayoutC = typename KernelConfig::MakeLayoutC;
-                CombineTokenRange<ElementC, MakeLayoutC>(workSet.scheduler, workSet.gmC, *params, gmmAddrInfo, config,
-                                                         startLoopIdx, tileNum);
+            if (gmmAddrInfo.gmm2ReadyTileCountByMGroup != nullptr) {
+                CombineByMGroup(workSet.scheduler, common, *params, gmmAddrInfo, config, startLoopIdx, tileNum);
+                return;
             }
+#endif
+            using MakeLayoutC = typename KernelConfig::MakeLayoutC;
+            CombineTokenRange<ElementC, MakeLayoutC>(workSet.scheduler, workSet.gmC, *params, gmmAddrInfo, config,
+                                                     startLoopIdx, tileNum);
         }
     }
 }

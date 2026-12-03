@@ -84,6 +84,36 @@ class MegaMoeMteWave<bfloat16_t, bfloat16_t, TopkWeightsType, bfloat16_t, MoeWei
                                SharedWeight2Format> {};
 #endif
 
+#ifdef ENABLE_MEGA_MOE_LAYERED_KERNEL
+template <typename XType, typename OutputType, typename TopkWeightsType, typename MoeWeightType,
+          uint8_t DispatchQuantOutType, int32_t MoeWeight1Format, int32_t MoeWeight2Format, typename RunOp>
+__aicore__ inline void RunLayeredMoeByTopology(GM_ADDR context, int64_t topoType, const RunOp& runOp)
+{
+#ifdef ENABLE_MEGA_MOE_LAYERED_ROCE_KERNEL
+    if (topoType == TOPO_TYPE_UBOE) {
+        MegaMoeLayeredWave<XType, OutputType, TopkWeightsType, MoeWeightType, DispatchQuantOutType, MoeWeight1Format,
+                           MoeWeight2Format, LayeredUboeComm>
+            op(context);
+        runOp(op);
+        return;
+    }
+    if (topoType == TOPO_TYPE_URMA_ROCE) {
+        MegaMoeLayeredWave<XType, OutputType, TopkWeightsType, MoeWeightType, DispatchQuantOutType, MoeWeight1Format,
+                           MoeWeight2Format, LayeredUbxComm>
+            op(context);
+        runOp(op);
+        return;
+    }
+#endif
+    if (topoType == TOPO_TYPE_URMA) {
+        MegaMoeLayeredWave<XType, OutputType, TopkWeightsType, MoeWeightType, DispatchQuantOutType, MoeWeight1Format,
+                           MoeWeight2Format>
+            op(context);
+        runOp(op);
+    }
+}
+#endif
+
 } // namespace MegaMoeImpl
 #endif
 
@@ -119,36 +149,16 @@ __global__ __aicore__ void mega_moe(GM_ADDR context, GM_ADDR x, GM_ADDR topkIds,
     } else if constexpr (CommModeType == TILINGKEY_TPL_URMA) {
 #if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL) && (ORIG_DTYPE_X == DT_BF16)
         if (tilingData.dispatchQuantMode == DISPATCH_QUANT_MODE_MXFP) {
-#if defined(ENABLE_MEGA_MOE_LAYERED_ROCE_KERNEL)
-            if (tilingData.compute.topoType == MegaMoeImpl::TOPO_TYPE_UBOE) {
-                MegaMoeImpl::MegaMoeLayeredWave<DTYPE_X, DTYPE_Y, DTYPE_TOPK_WEIGHTS, DTYPE_WEIGHT1,
-                                                DispatchQuantOutType, FORMAT_WEIGHT1, FORMAT_WEIGHT2,
-                                                MegaMoeImpl::LayeredUboeComm>
-                    op(context);
+            const auto runOp = [&](auto& op) __attribute__((cce_aicore))
+            {
                 op.Init(x, topkIds, topkWeights, weight1, weight2, xActiveMask, weightScales1, weightScales2, scales,
                         sharedWeight1, sharedWeight2, sharedWeightScales1, sharedWeightScales2, yOut,
                         expertTokenNumsOut, workspaceGM, &tilingData);
                 op.Process();
-            } else if (tilingData.compute.topoType == MegaMoeImpl::TOPO_TYPE_URMA_ROCE) {
-                MegaMoeImpl::MegaMoeLayeredWave<DTYPE_X, DTYPE_Y, DTYPE_TOPK_WEIGHTS, DTYPE_WEIGHT1,
-                                                DispatchQuantOutType, FORMAT_WEIGHT1, FORMAT_WEIGHT2,
-                                                MegaMoeImpl::LayeredUbxComm>
-                    op(context);
-                op.Init(x, topkIds, topkWeights, weight1, weight2, xActiveMask, weightScales1, weightScales2, scales,
-                        sharedWeight1, sharedWeight2, sharedWeightScales1, sharedWeightScales2, yOut,
-                        expertTokenNumsOut, workspaceGM, &tilingData);
-                op.Process();
-            } else
-#endif
-                if (tilingData.compute.topoType == MegaMoeImpl::TOPO_TYPE_URMA) {
-                MegaMoeImpl::MegaMoeLayeredWave<DTYPE_X, DTYPE_Y, DTYPE_TOPK_WEIGHTS, DTYPE_WEIGHT1,
-                                                DispatchQuantOutType, FORMAT_WEIGHT1, FORMAT_WEIGHT2>
-                    op(context);
-                op.Init(x, topkIds, topkWeights, weight1, weight2, xActiveMask, weightScales1, weightScales2, scales,
-                        sharedWeight1, sharedWeight2, sharedWeightScales1, sharedWeightScales2, yOut,
-                        expertTokenNumsOut, workspaceGM, &tilingData);
-                op.Process();
-            }
+            };
+            MegaMoeImpl::RunLayeredMoeByTopology<DTYPE_X, DTYPE_Y, DTYPE_TOPK_WEIGHTS, DTYPE_WEIGHT1,
+                                                 DispatchQuantOutType, FORMAT_WEIGHT1, FORMAT_WEIGHT2>(
+                context, tilingData.compute.topoType, runOp);
         }
 #endif
     }

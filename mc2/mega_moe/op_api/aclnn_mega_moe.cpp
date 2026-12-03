@@ -56,6 +56,50 @@ static void CreateEmptyTensorWithFormat(aclDataType dataType, ge::Format format,
     }
 }
 
+static void PrepareOptionalBiasAndScales(const aclTensorList*& bias1, const aclTensorList*& bias2,
+                                         const aclTensorList*& sharedBias1, const aclTensorList*& sharedBias2,
+                                         const aclTensorList*& weightScales1, const aclTensorList*& weightScales2,
+                                         const aclTensorList*& sharedWeightScales1,
+                                         const aclTensorList*& sharedWeightScales2, aclOpExecutor* executor)
+{
+    aclTensorList* tmpBiasList = nullptr;
+    aclTensorList* tmpScaleList = nullptr;
+    aclTensorList* tmpSharedBiasList = nullptr;
+    aclTensorList* tmpSharedScaleList = nullptr;
+    CreateEmptyTensor(ACL_FLOAT, bias1, tmpBiasList, executor);
+    CreateEmptyTensor(ACL_FLOAT, bias2, tmpBiasList, executor);
+    CreateEmptyTensor(ACL_FLOAT, sharedBias1, tmpSharedBiasList, executor);
+    CreateEmptyTensor(ACL_FLOAT, sharedBias2, tmpSharedBiasList, executor);
+
+    // Weight scales use E8M0 on arch35 and UINT64 on arch22.
+    const bool isArch22 = GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_2201;
+    const aclDataType weightScalesDtype = isArch22 ? ACL_UINT64 : ACL_FLOAT8_E8M0;
+    CreateEmptyTensor(weightScalesDtype, weightScales1, tmpScaleList, executor);
+    CreateEmptyTensor(weightScalesDtype, weightScales2, tmpScaleList, executor);
+    CreateEmptyTensor(weightScalesDtype, sharedWeightScales1, tmpSharedScaleList, executor);
+    CreateEmptyTensor(weightScalesDtype, sharedWeightScales2, tmpSharedScaleList, executor);
+}
+
+static void PrepareOptionalSharedWeights(const aclTensorList* weight1, const aclTensorList* weight2,
+                                         const aclTensorList*& sharedWeight1, const aclTensorList*& sharedWeight2,
+                                         aclOpExecutor* executor)
+{
+    // Placeholder shared weights match the corresponding MoE weight dtype and format.
+    const bool hasWeight1 = weight1 != nullptr && weight1->Size() > 0;
+    const bool hasWeight2 = weight2 != nullptr && weight2->Size() > 0;
+    const aclDataType weight1Dtype =
+        hasWeight1 ? static_cast<aclDataType>((*weight1)[0]->GetDataType()) : ACL_FLOAT8_E4M3FN;
+    const aclDataType weight2Dtype =
+        hasWeight2 ? static_cast<aclDataType>((*weight2)[0]->GetDataType()) : ACL_FLOAT8_E4M3FN;
+    const ge::Format weight1Format =
+        hasWeight1 ? static_cast<ge::Format>((*weight1)[0]->GetViewFormat()) : ge::FORMAT_ND;
+    const ge::Format weight2Format =
+        hasWeight2 ? static_cast<ge::Format>((*weight2)[0]->GetViewFormat()) : ge::FORMAT_ND;
+    aclTensorList* tmpSharedWeightList = nullptr;
+    CreateEmptyTensorWithFormat(weight1Dtype, weight1Format, sharedWeight1, tmpSharedWeightList, executor);
+    CreateEmptyTensorWithFormat(weight2Dtype, weight2Format, sharedWeight2, tmpSharedWeightList, executor);
+}
+
 // Activation parameter validation (count, finiteness, non-zero scale, etc.) is performed on the
 // host/tiling side (see mega_moe_tiling_arch22.cpp::CheckActivationParamsAttr and the arch35 tiling
 // checks), which every aclnn path goes through. It is intentionally not duplicated here.
@@ -99,41 +143,10 @@ aclnnStatus aclnnMegaMoeGetWorkspaceSize(
     }
 
     // 可选动态参数为 nullptr 时创建带指定数据类型的空张量列表，以满足原型匹配。
-    aclTensorList* tmpBiasList = nullptr;
-    aclTensorList* tmpScaleList = nullptr;
-    aclTensorList* tmpSharedBiasList = nullptr;
-    aclTensorList* tmpSharedScaleList = nullptr;
-    aclTensorList* tmpSharedWeightList = nullptr;
-    CreateEmptyTensor(ACL_FLOAT, bias1Optional, tmpBiasList, *executor);
-    CreateEmptyTensor(ACL_FLOAT, bias2Optional, tmpBiasList, *executor);
-    CreateEmptyTensor(ACL_FLOAT, sharedBias1Optional, tmpSharedBiasList, *executor);
-    CreateEmptyTensor(ACL_FLOAT, sharedBias2Optional, tmpSharedBiasList, *executor);
-
-    // weight scales dtype: arch35 → E8M0, arch22 → UINT64
-    bool isArch22 = GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_2201;
-    aclDataType weightScalesDtype = isArch22 ? ACL_UINT64 : ACL_FLOAT8_E8M0;
-    CreateEmptyTensor(weightScalesDtype, weightScales1Optional, tmpScaleList, *executor);
-    CreateEmptyTensor(weightScalesDtype, weightScales2Optional, tmpScaleList, *executor);
-    CreateEmptyTensor(weightScalesDtype, sharedWeightScales1Optional, tmpSharedScaleList, *executor);
-    CreateEmptyTensor(weightScalesDtype, sharedWeightScales2Optional, tmpSharedScaleList, *executor);
-
-    // shared weight 为空时，使用 MoE weight 的 dtype/format 创建占位 tensor 以完成原型匹配。
-    aclDataType moeWeight1Dtype = (weight1 != nullptr && weight1->Size() > 0) ?
-                                      static_cast<aclDataType>((*weight1)[0]->GetDataType()) :
-                                      ACL_FLOAT8_E4M3FN;
-    aclDataType moeWeight2Dtype = (weight2 != nullptr && weight2->Size() > 0) ?
-                                      static_cast<aclDataType>((*weight2)[0]->GetDataType()) :
-                                      ACL_FLOAT8_E4M3FN;
-    ge::Format moeWeight1Format = (weight1 != nullptr && weight1->Size() > 0) ?
-                                      static_cast<ge::Format>((*weight1)[0]->GetViewFormat()) :
-                                      ge::FORMAT_ND;
-    ge::Format moeWeight2Format = (weight2 != nullptr && weight2->Size() > 0) ?
-                                      static_cast<ge::Format>((*weight2)[0]->GetViewFormat()) :
-                                      ge::FORMAT_ND;
-    CreateEmptyTensorWithFormat(moeWeight1Dtype, moeWeight1Format, sharedWeight1Optional, tmpSharedWeightList,
-                                *executor);
-    CreateEmptyTensorWithFormat(moeWeight2Dtype, moeWeight2Format, sharedWeight2Optional, tmpSharedWeightList,
-                                *executor);
+    PrepareOptionalBiasAndScales(bias1Optional, bias2Optional, sharedBias1Optional, sharedBias2Optional,
+                                 weightScales1Optional, weightScales2Optional, sharedWeightScales1Optional,
+                                 sharedWeightScales2Optional, *executor);
+    PrepareOptionalSharedWeights(weight1, weight2, sharedWeight1Optional, sharedWeight2Optional, *executor);
 
     std::string commAlgValue = commAlg == nullptr ? std::string() : std::string(commAlg);
     std::string activationValue(activation);

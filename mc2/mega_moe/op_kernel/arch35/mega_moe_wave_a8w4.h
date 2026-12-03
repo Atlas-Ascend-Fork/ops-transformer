@@ -25,6 +25,7 @@ namespace MegaMoeImpl {
 constexpr uint32_t GMM2_LAG_MIN_TOKEN_NUM_A8W4 = 2048U;
 // 未命中实测形状族时沿用上游门槛。
 constexpr uint32_t GMM2_LAG_MIN_TOKEN_NUM_DEFAULT = 4096U;
+constexpr int64_t TAIL_WAVE_SPLIT_PARTS = 2;
 
 #define TemplateMegaMoeA8W4WaveTypeClass \
     typename XType, typename OutputType, typename TopkWeightsType, typename MoeWeightType, int32_t MoeQuantMode, \
@@ -54,8 +55,8 @@ private:
 
     using MegaMoeBase::DispatchBuffInit;
     using MegaMoeBase::InitMoeRingReuseBuffers;
-    using MegaMoeBase::PrepareMoeExpertTokenCountTable;
-    using MegaMoeBase::BuildMoeDedupRowDescTable;
+    using MegaMoeBase::PrepareW4MoeCountAndDedupTables;
+    using MegaMoeBase::InitW4MoeCombineBuffers;
     using MegaMoeBase::ReloadDispatchCumsumRange;
     using MegaMoeBase::EnterSteadyDispatch;
     using MegaMoeBase::RunGmm2CombineForExpert;
@@ -112,8 +113,8 @@ private:
         const int64_t remainMGroups = totalMGroupCount_ - usedMGroups;
         const int64_t capacity = static_cast<int64_t>(mGroupsPerWave_);
         // 只拆最后一个整波：容量/2 < 剩余 <= 容量 且剩余 >= 4 才拆；拆出的后半不再满足条件，不会连续折半。
-        if (remainMGroups >= 4 && remainMGroups <= capacity && remainMGroups * 2 > capacity) {
-            return static_cast<uint32_t>((remainMGroups + 1) / 2);
+        if (remainMGroups >= 4 && remainMGroups <= capacity && remainMGroups * TAIL_WAVE_SPLIT_PARTS > capacity) {
+            return static_cast<uint32_t>((remainMGroups + TAIL_WAVE_SPLIT_PARTS - 1) / TAIL_WAVE_SPLIT_PARTS);
         }
         return mGroupsPerWave_;
     }
@@ -135,7 +136,8 @@ private:
     __aicore__ inline void RunGmm2CombineForWaveRange(const ExpertTokenRange& waveRange, ExpertLoopState& gmm2State,
                                                       GMMAddrInfo& gmm2AddrInfo,
                                                       WaveCombineBufferConfig& combineBufferConfig,
-                                                      uint32_t& combineRowSequence, const BlockContext& pipeline);
+                                                      uint32_t& combineRowSequence, uint64_t& gmm2Count,
+                                                      const BlockContext& pipeline);
     // 按 Init 选定的波序参数分派到对应实例，三角色共用一份分派逻辑。
     __aicore__ inline void RunMoeExpertLoopDispatched(GMMAddrInfo& gmm1AddrInfo, GMMAddrInfo& gmm2AddrInfo,
                                                       ExpertTokenPosition dispatchPosition,
@@ -317,7 +319,8 @@ __aicore__ inline ExpertTokenRange MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFu
 template <TemplateMegaMoeA8W4WaveTypeClass>
 __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::RunGmm2CombineForWaveRange(
     const ExpertTokenRange& waveRange, ExpertLoopState& gmm2State, GMMAddrInfo& gmm2AddrInfo,
-    WaveCombineBufferConfig& combineBufferConfig, uint32_t& combineRowSequence, const BlockContext& pipeline)
+    WaveCombineBufferConfig& combineBufferConfig, uint32_t& combineRowSequence, uint64_t& gmm2Count,
+    const BlockContext& pipeline)
 {
     const uint8_t combineQuantMode = params_.tilingData->combineQuantMode;
     // 去重 combine：进 wave 前预挂事件（与函数尾的 Drain 配对，条件逐字一致）。
@@ -356,6 +359,7 @@ __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::RunGmm2
     } else if (IsCombineDedupOn(params_.tilingData->compute.dedupMode)) {
         DrainCombineRowBuffersDedup(combineRowSequence, combineBufferConfig.rowBufferCount);
     }
+    UpdateGmmLoopCount(gmmLoopCount_, LoopCountIndex::GMM2, ++gmm2Count);
 }
 
 // 由 arch35 在 AIV0 上调用：等待输入准备或共享计算的搬出完成，再由 MoE 复用 UB。
@@ -383,30 +387,8 @@ __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::Process
     // GMM1/GMM2 交错流水只记录一次阶段入口，各 Wave 完成轮次由独立计数记录。
     exceptionDump_.UpdateStage(MegaMoeImpl::Stage::MOE_GMM1_ACTIVATION);
     DispatchBuffInit();
-    this->template PrepareMoeExpertTokenCountTable<true>();
-    if (tokenDispatchConfig_.dedup.dedupMode != 0) {
-        // 去重建表：route 槽到达保证与 count epoch 校验同源；函数尾部含 AIV1 间栅栏。
-        PrepareDedupPrepassAiv0Local(tokenDispatchConfig_.dedup, commonConfig_, params_, tokenDispatchScratch_);
-        if constexpr (g_coreType == AIV) {
-            BuildMoeDedupRowDescTable();
-        }
-    }
-    WaveCombineBufferConfig combineBufferConfig{};
-    if (combineQuantMode != COMBINE_NO_QUANT) {
-        if constexpr (g_coreType == AIV) {
-            if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U) {
-                combineBufferConfig = InitWaveCombineBuffers(combineQuantMode, commonConfig_, waveCombineScratch_);
-            }
-        }
-    } else if (IsCombineDedupOn(params_.tilingData->compute.dedupMode)) {
-        // 非量化 combine 去重：专家粒度独立消费（基类 RunGmm2CombineForExpert 内接入）。
-        if constexpr (g_coreType == AIV) {
-            if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U) {
-                combineBufferConfig =
-                    InitWaveCombineBuffersDedup(commonConfig_, waveCombineScratch_, waveCombineDedupScratch_);
-            }
-        }
-    }
+    PrepareW4MoeCountAndDedupTables();
+    WaveCombineBufferConfig combineBufferConfig = InitW4MoeCombineBuffers(combineQuantMode);
 
     GMMAddrInfo gmm1AddrInfo{};
     GMMAddrInfo gmm2AddrInfo{};
@@ -473,21 +455,18 @@ __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::RunMoeE
         UpdateGmmLoopCount(gmmLoopCount_, LoopCountIndex::GMM1, ++gmm1Count);
         if (!gmm2LagActive) {
             RunGmm2CombineForWaveRange(waveRange, gmm2State, gmm2AddrInfo, combineBufferConfig, combineRowSequence,
-                                       pipeline);
-            UpdateGmmLoopCount(gmmLoopCount_, LoopCountIndex::GMM2, ++gmm2Count);
+                                       gmm2Count, pipeline);
         } else {
             if (hasPendingWave) {
                 RunGmm2CombineForWaveRange(pendingWaveRange, gmm2State, gmm2AddrInfo, combineBufferConfig,
-                                           combineRowSequence, pipeline);
-                UpdateGmmLoopCount(gmmLoopCount_, LoopCountIndex::GMM2, ++gmm2Count);
+                                           combineRowSequence, gmm2Count, pipeline);
             }
             if constexpr (kDirect) {
                 // 首波 GMM2/Combine 当轮直发，不进滞后链（首波 GMM1 之后设备已有可消费的激活，
                 // 直发省掉首波在滞后链上多等一拍）；其余波照旧登记。
                 if (waveRange.begin.paddedTokenIndex == 0U) {
                     RunGmm2CombineForWaveRange(waveRange, gmm2State, gmm2AddrInfo, combineBufferConfig,
-                                               combineRowSequence, pipeline);
-                    UpdateGmmLoopCount(gmmLoopCount_, LoopCountIndex::GMM2, ++gmm2Count);
+                                               combineRowSequence, gmm2Count, pipeline);
                 } else {
                     pendingWaveRange = waveRange;
                     hasPendingWave = true;
@@ -501,8 +480,7 @@ __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::RunMoeE
     // 滞后流水收尾：三角色共同补跑最后一个 Wave 的 GMM2/Combine。
     if (hasPendingWave) {
         RunGmm2CombineForWaveRange(pendingWaveRange, gmm2State, gmm2AddrInfo, combineBufferConfig, combineRowSequence,
-                                   pipeline);
-        UpdateGmmLoopCount(gmmLoopCount_, LoopCountIndex::GMM2, ++gmm2Count);
+                                   gmm2Count, pipeline);
     }
 }
 
