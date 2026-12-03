@@ -828,8 +828,11 @@ ge::graphStatus SparseFlashAttentionGradBasicTiling::GetBaseShapeInfo()
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         opName, "attributes", "When layout is TND, actSeqQLen / actSeqKVLen can not be nullptr"),
                     return ge::GRAPH_FAILED);
-        const gert::Shape& actSeqQLenShape =
-            context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_Q_LEN))->GetStorageShape();
+        OP_CHECK_IF(actSeqQLen->GetDataType() != ge::DT_INT32 || actSeqKVLen->GetDataType() != ge::DT_INT32,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "actual_seq_lengths_query, actual_seq_lengths_kv",
+                                                             "Sequence lengths must have INT32 dtype."),
+                    return ge::GRAPH_FAILED);
+        const gert::Shape& actSeqQLenShape = actSeqQLen->GetStorageShape();
         tmpData.b = actSeqQLenShape.GetDim(DIM_0);
         OP_CHECK_IF(tmpData.b == 0,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context_).c_str(),
