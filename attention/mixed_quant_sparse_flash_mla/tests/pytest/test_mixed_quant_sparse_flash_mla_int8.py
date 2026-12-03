@@ -547,6 +547,55 @@ def test_int8_csa_device_no_valid_kv_returns_zero(
     assert torch.count_nonzero(actual_lse.cpu()).item() == 0
 
 
+@pytest.mark.int8_npu
+@pytest.mark.skipif(
+    os.environ.get("MQSMLA_INT8_NPU") != "1",
+    reason="A2/A3 NPU execution requires MQSMLA_INT8_NPU=1",
+)
+def test_int8_csa_fp16_dequant_midpoints_round_to_even():
+    from batch.mixed_quant_sparse_flash_mla_process import test_mqsmla_quant_process_ci
+
+    params = case_params("TND", "TND", torch.float16)
+    params.update(
+        B=1,
+        S1=1,
+        S2=1,
+        T1=1,
+        K=1,
+        cmp_ratio=1,
+        cmp_residual_kv=None,
+        seqused_q=[1],
+        seqused_ori_kv=[1],
+        seqused_cmp_kv=[1],
+        cu_seqlens_q=[0, 1],
+        cu_seqlens_ori_kv=[0, 1],
+        cu_seqlens_cmp_kv=[0, 1],
+    )
+    data = golden.gen_data(params, generate_golden=False)
+    op = data["op_input"]
+    op["q"].zero_()
+    op["cmp_sparse_indices"].fill_(-1)
+    op["sinks"].fill_(-math.inf)
+    record = physical_record(op, "ori", 0, 0)
+    record.zero_()
+    record[128:132] = torch.tensor([17, -17, 19, -19], dtype=torch.int8)
+    record[576:578] = torch.tensor([129 / 128], dtype=torch.bfloat16).view(torch.int8)
+
+    # A zero query and one visible KV give this record weight one and LSE zero.
+    # At both signs, 17 * scale rounds toward zero and 19 * scale rounds away.
+    expected = torch.zeros_like(op["q"])
+    expected[..., :4] = torch.tensor(
+        [17.125, -17.125, 19.15625, -19.15625], dtype=torch.float16
+    )
+    actual, _, actual_lse, _ = test_mqsmla_quant_process_ci(
+        data, device_id=int(os.environ.get("DEVICE_ID", "0"))
+    )
+    torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=0)
+    torch.testing.assert_close(
+        actual_lse.cpu(), torch.zeros((1, 1, params["N1"])), rtol=0, atol=0
+    )
+
+
 @pytest.mark.parametrize("quant_mode", [2, 3])
 @pytest.mark.int8_npu
 @pytest.mark.skipif(
