@@ -66,6 +66,24 @@ const std::vector<DataType> SMOOTH_SCALE_DTYPE_SUPPORT_LIST = {DataType::DT_FLOA
 
 class GroupedMatmulSwigluQuantBaseHandler : public GroupedMatmulSwigluQuantHandler {
 protected:
+    aclnnStatus CheckParams() override
+    {
+        auto ret = GroupedMatmulSwigluQuantHandler::CheckParams();
+        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (gmmDsqParams_.groupListType != 0 && gmmDsqParams_.groupListType != 1) {
+            OP_LOGW("In op [%s], groupListType should be 0 or 1, but got %ld. Warning only; continuing with existing "
+                    "processing.",
+                    opName_.c_str(), gmmDsqParams_.groupListType);
+        }
+        if (gmmDsqParams_.x->GetDataType() == DataType::DT_INT8 &&
+            (*gmmDsqParams_.weight)[0]->GetDataType() == DataType::DT_INT8 && gmmDsqParams_.quantMode != 0) {
+            OP_LOGW("In op [%s], quantMode should be 0 for A8W8, but got %ld. Warning only; continuing with existing "
+                    "processing.",
+                    opName_.c_str(), gmmDsqParams_.quantMode);
+        }
+        return ACLNN_SUCCESS;
+    }
+
     bool CheckInputOutDimsA8W8()
     {
         OP_CHECK_WRONG_DIMENSION(gmmDsqParams_.x, X_DIM_LIMIT, return false);
