@@ -46,7 +46,7 @@ public:
     static aclnnStatus GetBarrierContextTensor(const char* groupEp, int64_t worldSize, aclTensor*& mc2Context);
     static bool SupportsBarrierStaticGraph(const char* groupEp, int64_t worldSize);
     static bool SupportsBarrierStaticGraph(const char* groupEp, int64_t worldSize, std::string& reason,
-                                           bool allowMixedProtocols, bool& commUnavailable);
+                                           bool allowMixedProtocols);
 
 private:
     struct BarrierContext {

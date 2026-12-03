@@ -70,6 +70,20 @@ constexpr uint32_t WAIT_BATCH_SLOTS = 256U;
 constexpr uint32_t NO_RANK = 0xFFFFFFFFU;
 constexpr uint32_t SLOT_BYTES = 512U;
 constexpr uint32_t CHANNEL_BATCH_SIZE = 512U;
+constexpr uint64_t LEGACY_BANK_BYTES = 512UL * 1024UL;
+constexpr uint64_t LEGACY_MIN_STATE_OFFSET = 900UL * 1024UL;
+
+MC2_BARRIER_FUNC constexpr uint64_t LegacyStateOffset(uint32_t worldSize)
+{
+    const uint64_t flagsEnd = LEGACY_BANK_BYTES + static_cast<uint64_t>(worldSize) * SLOT_BYTES;
+    return flagsEnd > LEGACY_MIN_STATE_OFFSET ? flagsEnd : LEGACY_MIN_STATE_OFFSET;
+}
+
+MC2_BARRIER_FUNC constexpr uint64_t LegacyWindowBytes(uint32_t worldSize, uint32_t aivNum)
+{
+    return LEGACY_BANK_BYTES + LegacyStateOffset(worldSize) +
+           static_cast<uint64_t>(aivNum) * BLOCK_BYTES * sizeof(float) * 2UL;
+}
 
 MC2_BARRIER_FUNC constexpr uint32_t ElasticMaskBytes(uint32_t worldSize, uint32_t workers)
 {

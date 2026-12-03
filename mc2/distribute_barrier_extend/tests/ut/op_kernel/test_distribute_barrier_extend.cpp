@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <thread>
@@ -143,11 +144,17 @@ void DistributeBarrierTrap()
         Mc2BarrierUt::g_commState->trapCore = AscendC::GetBlockIdx();
         __atomic_add_fetch(&Mc2BarrierUt::g_commState->trapCalls, 1U, __ATOMIC_SEQ_CST);
     }
-    _exit(1);
+    _exit(EXIT_FAILURE);
 }
 
 class DistributeBarrierExtendTest : public testing::Test {
 protected:
+    static constexpr size_t LEGACY_GUARD_BYTES = Mc2Barrier::SLOT_BYTES;
+    static constexpr uint8_t LEGACY_GUARD_VALUE = 0xA5;
+    static constexpr uint32_t LEGACY_FLAG_ELEMS = Mc2Barrier::BLOCK_BYTES / sizeof(float);
+    static constexpr uint32_t LEGACY_SELECTOR_STRIDE = Mc2Barrier::BLOCK_BYTES * sizeof(uint32_t);
+    static constexpr uint32_t ELASTIC_HEADER_ELEMS = 4U;
+
     struct ElasticRound {
         uint8_t* info;
         uint32_t participants;
@@ -162,6 +169,9 @@ protected:
     uint8_t* Allocate(size_t bytes)
     {
         auto* memory = static_cast<uint8_t*>(AscendC::GmAlloc(bytes));
+        if (memory == nullptr) {
+            throw std::bad_alloc();
+        }
         std::memset(memory, 0, bytes);
         allocations_.push_back(memory);
         return memory;
@@ -221,6 +231,104 @@ protected:
         info.isAuto = true;
         info.totalUbSize = 256U * 1024U;
         return tiling;
+    }
+
+    void RunLegacyKernel(uint8_t* tiling, uint32_t cores, int32_t* timeout, uint8_t* elastic = nullptr,
+                         int expectedExit = EXIT_SUCCESS)
+    {
+        const uint32_t before = Mc2BarrierUt::g_commState->trapCalls;
+        const pid_t worker = fork();
+        ASSERT_GE(worker, 0);
+        if (worker == 0) {
+            setpgid(0, 0);
+            ICPU_RUN_KF(distribute_barrier_extend, cores, reinterpret_cast<GM_ADDR>(legacy_), nullptr,
+                        reinterpret_cast<GM_ADDR>(timeout), elastic, nullptr, nullptr, tiling);
+            // CPU simulation may isolate Trap in a nested worker.
+            const bool trapped = Mc2BarrierUt::g_commState->trapCalls != before;
+            _exit(trapped ? EXIT_FAILURE : EXIT_SUCCESS);
+        }
+        workers_.push_back(worker);
+        setpgid(worker, worker);
+        ASSERT_NO_FATAL_FAILURE(WaitForWorkers(expectedExit));
+    }
+
+    uint8_t* AllocateLegacyWindow()
+    {
+        auto* memory = Allocate(legacyWindowBytes_ + 2U * LEGACY_GUARD_BYTES);
+        std::fill_n(memory, LEGACY_GUARD_BYTES, LEGACY_GUARD_VALUE);
+        std::fill_n(memory + LEGACY_GUARD_BYTES + legacyWindowBytes_, LEGACY_GUARD_BYTES, LEGACY_GUARD_VALUE);
+        return memory + LEGACY_GUARD_BYTES;
+    }
+
+    uint8_t* InitLegacy(uint32_t world, uint32_t cores)
+    {
+        if (Mc2BarrierUt::g_commState == nullptr) {
+            Mc2BarrierUt::g_commState = new (Allocate(sizeof(Mc2BarrierUt::CommState))) Mc2BarrierUt::CommState;
+        }
+        legacy_ = new (Allocate(sizeof(Mc2Aclnn::Mc2MoeContext))) Mc2Aclnn::Mc2MoeContext{};
+        legacyWindowBytes_ = Mc2Barrier::LegacyWindowBytes(world, cores);
+        legacyWindow_ = AllocateLegacyWindow();
+        auto* remote = AllocateLegacyWindow();
+        for (uint32_t peer = 0; peer < world; ++peer) {
+            legacy_->epHcclBuffer_[peer] = reinterpret_cast<uint64_t>(peer == 0U ? legacyWindow_ : remote);
+        }
+        auto* tiling = Allocate(sizeof(DistributeBarrierTilingData));
+        auto& info = reinterpret_cast<DistributeBarrierTilingData*>(tiling)->distributeBarrierInfo;
+        info.worldSize = world;
+        info.aivNum = cores;
+        info.isMc2Context = true;
+        info.totalWinSize = legacyWindowBytes_;
+        return tiling;
+    }
+
+    void RunLegacyRound(uint8_t* tiling, uint32_t bank, uint8_t* elastic = nullptr)
+    {
+        const auto& info = reinterpret_cast<DistributeBarrierTilingData*>(tiling)->distributeBarrierInfo;
+        const uint32_t active = elastic == nullptr ? info.worldSize : reinterpret_cast<int32_t*>(elastic)[1];
+        for (uint32_t rank = 0; rank < active; ++rank) {
+            auto* flag = reinterpret_cast<float*>(legacyWindow_ + bank * Mc2Barrier::LEGACY_BANK_BYTES +
+                                                  rank * Mc2Barrier::SLOT_BYTES);
+            std::fill(flag, flag + LEGACY_FLAG_ELEMS, 1.0F);
+        }
+        ASSERT_NO_FATAL_FAILURE(RunLegacyKernel(tiling, info.aivNum, nullptr, elastic));
+        for (uint32_t rank = 0; rank < active; ++rank) {
+            const auto* flag = reinterpret_cast<const float*>(legacyWindow_ + bank * Mc2Barrier::LEGACY_BANK_BYTES +
+                                                              rank * Mc2Barrier::SLOT_BYTES);
+            EXPECT_TRUE(std::all_of(flag, flag + LEGACY_FLAG_ELEMS, [](float value) { return value == 0.0F; }));
+        }
+        const uint64_t selectors = Mc2Barrier::LegacyStateOffset(info.worldSize);
+        for (uint32_t core = 0; core < info.aivNum; ++core) {
+            EXPECT_EQ(*reinterpret_cast<const uint32_t*>(legacyWindow_ + selectors + core * LEGACY_SELECTOR_STRIDE),
+                      1U - bank);
+        }
+        const auto* sent =
+            reinterpret_cast<const float*>(legacy_->epHcclBuffer_[1] + bank * Mc2Barrier::LEGACY_BANK_BYTES);
+        EXPECT_TRUE(std::all_of(sent, sent + LEGACY_FLAG_ELEMS, [](float value) { return value == 1.0F; }));
+        CheckLegacyGuards();
+    }
+
+    void CheckLegacyGuards()
+    {
+        for (const auto* window : {legacyWindow_, reinterpret_cast<uint8_t*>(legacy_->epHcclBuffer_[1])}) {
+            for (const auto* guard : {window - LEGACY_GUARD_BYTES, window + legacyWindowBytes_}) {
+                EXPECT_TRUE(std::all_of(guard, guard + LEGACY_GUARD_BYTES,
+                                        [](uint8_t value) { return value == LEGACY_GUARD_VALUE; }));
+            }
+        }
+    }
+
+    void ExpectLegacyRejected(uint8_t* tiling, int32_t* timeout = nullptr, uint8_t* elastic = nullptr)
+    {
+        const uint32_t before = Mc2BarrierUt::g_commState->trapCalls;
+        const auto* local = legacyWindow_ - LEGACY_GUARD_BYTES;
+        const auto* remote = reinterpret_cast<uint8_t*>(legacy_->epHcclBuffer_[1]) - LEGACY_GUARD_BYTES;
+        const size_t bytes = legacyWindowBytes_ + 2U * LEGACY_GUARD_BYTES;
+        const std::vector<uint8_t> localSnapshot(local, local + bytes);
+        const std::vector<uint8_t> remoteSnapshot(remote, remote + bytes);
+        ASSERT_NO_FATAL_FAILURE(RunLegacyKernel(tiling, 1U, timeout, elastic, EXIT_FAILURE));
+        EXPECT_EQ(Mc2BarrierUt::g_commState->trapCalls, before + 1U);
+        EXPECT_TRUE(std::equal(localSnapshot.begin(), localSnapshot.end(), local));
+        EXPECT_TRUE(std::equal(remoteSnapshot.begin(), remoteSnapshot.end(), remote));
     }
 
     void RunRound(uint32_t bank, uint8_t* tiling, uint32_t blockNum = 2U)
@@ -818,7 +926,7 @@ protected:
                   initialized ? 1U : 0U);
     }
 
-    void WaitForWorkers()
+    void WaitForWorkers(int expectedExit = EXIT_SUCCESS)
     {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
         for (pid_t& worker : workers_) {
@@ -833,13 +941,16 @@ protected:
             }
             ASSERT_EQ(result, worker) << "Concurrent barrier test did not finish within 60 seconds";
             ASSERT_TRUE(WIFEXITED(status));
-            ASSERT_EQ(WEXITSTATUS(status), 0);
+            ASSERT_EQ(WEXITSTATUS(status), expectedExit);
             worker = 0;
         }
         workers_.clear();
     }
 
     Mc2Barrier::Context* context_ = nullptr;
+    Mc2Aclnn::Mc2MoeContext* legacy_ = nullptr;
+    uint8_t* legacyWindow_ = nullptr;
+    size_t legacyWindowBytes_ = 0;
     Mc2Barrier::Peer* peers_ = nullptr;
     uint8_t* elasticInfo_ = nullptr;
     std::vector<uint8_t*> allocations_;
@@ -1131,30 +1242,54 @@ TEST_F(DistributeBarrierExtendTest, RtpElasticRailExitPrecedesNextCall)
 
 TEST_F(DistributeBarrierExtendTest, LegacyContextRemainsCompatible)
 {
-    constexpr uint64_t legacyWindowBytes = 2U * 1024U * 1024U;
-    auto* context = new (Allocate(sizeof(Mc2Aclnn::Mc2MoeContext))) Mc2Aclnn::Mc2MoeContext{};
-    for (uint32_t rank = 0; rank < 2; ++rank) {
-        context->epHcclBuffer_[rank] = reinterpret_cast<uint64_t>(Allocate(legacyWindowBytes));
+    for (const auto& config : {std::pair<uint32_t, uint32_t>{2U, 3U}, {384U, 20U}, {777U, 2U}, {1024U, 2U}}) {
+        SCOPED_TRACE(::testing::PrintToString(config));
+        auto* tiling = InitLegacy(config.first, config.second);
+        ASSERT_NO_FATAL_FAILURE(RunLegacyRound(tiling, 0U));
+        ASSERT_NO_FATAL_FAILURE(RunLegacyRound(tiling, 1U));
     }
-    auto* tiling = Allocate(sizeof(DistributeBarrierTilingData));
-    auto& info = reinterpret_cast<DistributeBarrierTilingData*>(tiling)->distributeBarrierInfo;
-    info.worldSize = 2;
-    info.aivNum = 3;
-    info.isMc2Context = true;
-    info.totalWinSize = legacyWindowBytes;
-    for (uint32_t bank = 0; bank < 2; ++bank) {
-        const uint64_t offset = bank * 512U * 1024U;
-        auto* incoming = reinterpret_cast<float*>(context->epHcclBuffer_[0] + offset + 512U);
-        std::fill(incoming, incoming + 8, 1.0F);
-        ICPU_RUN_KF(distribute_barrier_extend, 3, reinterpret_cast<GM_ADDR>(context), nullptr, nullptr, nullptr,
-                    nullptr, nullptr, tiling);
-        EXPECT_TRUE(std::all_of(incoming, incoming + 8, [](float value) { return value == 0.0F; }));
-        EXPECT_EQ(*reinterpret_cast<float*>(context->epHcclBuffer_[1] + offset), 1.0F);
-        for (uint32_t core = 0; core < 3; ++core) {
-            const uint64_t sequence = context->epHcclBuffer_[0] + 900U * 1024U + core * 32U * sizeof(uint32_t);
-            EXPECT_EQ(*reinterpret_cast<uint32_t*>(sequence), 1U - bank);
-        }
+    constexpr uint32_t world = 128U;
+    auto* tiling = InitLegacy(world, 4U);
+    reinterpret_cast<DistributeBarrierTilingData*>(tiling)->distributeBarrierInfo.isInputElasticInfo = true;
+    auto* elastic = MakeElasticInfo(world, {world - 1U});
+    ASSERT_NO_FATAL_FAILURE(RunLegacyRound(tiling, 0U, elastic));
+    auto* next = MakeElasticInfo(world, {1U, world - 1U});
+    std::memcpy(elastic, next, (ELASTIC_HEADER_ELEMS + 2U * world) * sizeof(int32_t));
+    ASSERT_NO_FATAL_FAILURE(RunLegacyRound(tiling, 1U, elastic));
+}
+
+TEST_F(DistributeBarrierExtendTest, LegacyRejectsInvalidElasticValuesBeforeWritingWindow)
+{
+    auto* tiling = InitLegacy(4U, 2U);
+    reinterpret_cast<DistributeBarrierTilingData*>(tiling)->distributeBarrierInfo.isInputElasticInfo = true;
+    auto* elastic = MakeElasticInfo(4U, {3U});
+    auto* values = reinterpret_cast<int32_t*>(elastic);
+    const std::pair<uint32_t, int32_t> invalid[] = {{0U, 2}, {1U, 0}, {1U, 5},  {4U, -1}, {5U, -2},
+                                                    {5U, 3}, {6U, 1}, {6U, -1}, {8U, 4}};
+    for (const auto& change : invalid) {
+        SCOPED_TRACE(::testing::PrintToString(change));
+        const int32_t saved = values[change.first];
+        values[change.first] = change.second;
+        ASSERT_NO_FATAL_FAILURE(ExpectLegacyRejected(tiling, nullptr, elastic));
+        values[change.first] = saved;
     }
+}
+
+TEST_F(DistributeBarrierExtendTest, TimeoutBoundaries)
+{
+    auto* tiling = InitLegacy(2U, 2U);
+    reinterpret_cast<DistributeBarrierTilingData*>(tiling)->distributeBarrierInfo.isInputTimeOut = true;
+    auto* timeout = reinterpret_cast<int32_t*>(Allocate(sizeof(int32_t)));
+    for (int32_t duration : {0, -1}) {
+        SCOPED_TRACE(duration);
+        *timeout = duration;
+        ASSERT_NO_FATAL_FAILURE(ExpectLegacyRejected(tiling, timeout));
+    }
+    *timeout = 1000;
+    const uint32_t before = Mc2BarrierUt::g_commState->trapCalls;
+    ASSERT_NO_FATAL_FAILURE(RunLegacyKernel(tiling, 1U, timeout, nullptr, EXIT_FAILURE));
+    EXPECT_EQ(Mc2BarrierUt::g_commState->trapCalls, before + 1U);
+    EXPECT_EQ(Mc2BarrierUt::g_commState->trapCore, 0U);
 }
 
 #if ASC_DEVKIT_VERSION_NUM >= MC2_BARRIER_HCOMM_MIN_VERSION

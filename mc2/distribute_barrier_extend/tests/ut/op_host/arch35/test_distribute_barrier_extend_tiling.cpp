@@ -9,6 +9,7 @@
  */
 
 #include "../../../../../common/op_kernel/mc2_moe_context.h"
+#include "../../../../../distribute_barrier/op_kernel/distribute_barrier_tiling.h"
 #include <algorithm>
 #include <iostream>
 #include <unordered_set>
@@ -317,6 +318,10 @@ TEST_F(DistributeBarrierExtendArch35TilingTest, ContextLengthParityDisambiguates
         ASSERT_TRUE(ExecuteTiling(para, info));
         const auto* data = reinterpret_cast<const uint32_t*>(info.tilingData.get() + g_mc2TilingDataReservedLen);
         EXPECT_EQ((data[8] & 0xFF000000U) != 0, automatic);
+        if (!automatic) {
+            const auto* tiling = reinterpret_cast<const DistributeBarrierTilingData*>(info.tilingData.get());
+            EXPECT_EQ(tiling->distributeBarrierInfo.totalWinSize, Mc2Barrier::LegacyWindowBytes(1024U, 20U));
+        }
     }
 }
 

@@ -10,5 +10,6 @@
 
 if (UT_TEST_ALL OR OP_KERNEL_UT)
     AddOpTestCase(distribute_barrier "Ascend910_9391"
-                  "-DDTYPE_X_REF=half -include${CMAKE_CURRENT_SOURCE_DIR}/distribute_barrier_tiling_def.h" "")
+                  "-DDTYPE_X_REF=half -include${CMAKE_CURRENT_SOURCE_DIR}/distribute_barrier_tiling_def.h" ""
+                  "${CMAKE_CURRENT_SOURCE_DIR}/../../../op_kernel/arch22/distribute_barrier_a3.cpp")
 endif()

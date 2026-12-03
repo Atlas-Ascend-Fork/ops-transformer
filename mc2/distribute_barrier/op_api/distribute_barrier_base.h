@@ -37,8 +37,7 @@ __attribute__((visibility("default"))) aclnnStatus BarrierCheckParams(const aclT
 __attribute__((visibility("default"))) bool BarrierSupportsStaticGraph(const char* group, int64_t worldSize);
 enum BarrierGraphSupport : int32_t {
     BARRIER_GRAPH_UNSUPPORTED = 0,
-    BARRIER_GRAPH_SUPPORTED = 1,
-    BARRIER_GRAPH_DEFERRED = 2
+    BARRIER_GRAPH_SUPPORTED = 1
 };
 
 __attribute__((visibility("default"))) int32_t BarrierCheckGraphSupportForArch(const char* group, int64_t worldSize,
