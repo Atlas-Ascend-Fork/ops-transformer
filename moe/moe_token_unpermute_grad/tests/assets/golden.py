@@ -84,7 +84,9 @@ class AclnnMoeTokenUnpermuteGradTestSpec:
                     expanded_row_idx_int,
                 )
             add_result = expanded_x_f.index_select(0, expanded_row_idx_int)
-            grad_scales = torch.sum(add_result * grad_y_expanded, dim=1)
+            grad_scales = torch.sum(add_result * grad_y_expanded, dim=1).reshape(
+                scales.shape
+            )
 
             return [grad_expanded_x.to(grad_y_dtype), grad_scales.to(scales_dtype)]
 

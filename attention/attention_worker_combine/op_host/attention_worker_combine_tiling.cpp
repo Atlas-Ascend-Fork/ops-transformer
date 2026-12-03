@@ -95,11 +95,6 @@ ge::graphStatus AttentionWorkerCombineTiling::DoGetPlatformInfo()
 
 ge::graphStatus AttentionWorkerCombineTiling::DoGetShapeAttrsInfo()
 {
-    OP_CHECK_IF(context_ == nullptr,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "context", "nullptr",
-                                                      "Context should not be null."),
-                return ge::GRAPH_FAILED);
-
     const gert::StorageShape* shapePtr = context_->GetInputShape(EXPERT_SCALES_INDEX);
     OP_CHECK_IF(shapePtr == nullptr,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "expert_scales shape", "nullptr",
