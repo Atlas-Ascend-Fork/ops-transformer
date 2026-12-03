@@ -557,6 +557,9 @@ uint64_t SMLAInfoParser::GetOptionalInputStride0(uint32_t inputIndex) const
 }
 ge::graphStatus SMLAInfoParser::GetInOutDataType()
 {
+    if (opParamInfo_.q.desc == nullptr || opParamInfo_.attnOut.desc == nullptr) {
+        return ge::GRAPH_FAILED;
+    }
     qType_ = opParamInfo_.q.desc->GetDataType();
     outputType_ = opParamInfo_.attnOut.desc->GetDataType();
     if (opParamInfo_.oriKv.desc != nullptr) {
