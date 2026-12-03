@@ -503,6 +503,7 @@ aclnnStatus aclnnFlashAttentionScoreV3(
   - S: ranges from 1 to 1M.
   - D: ranges from 1 to 768.
 - realShiftOptional: If Sq is greater than 1024, Sq equals Skv in each batch, and the mask is a lower-triangular mask with sparseMode of 0, 2, or 3, alibi position encoding compression can be enabled. In this case, only the last 1024 rows of the original PSE need to be input to optimize memory usage, that is, alibi_compress = ori_pse[:, :, -1024:, :]. The details are as follows:
+  - For `sparseMode=0`, pass an uncompressed lower-triangular mask in `attenMaskOptional` that keeps the diagonal and the elements below it. Set `preTokens >= Sq` and `nextTokens = 0`.
   - When the parameter differs for each batch, the shape is BNHSkv (H = 1024).
   - When the parameter is the same for each batch, the shape is 1NHSkv (H = 1024).
   - If pseType is 2 or 3, the data type must be FLOAT32, and the supported shapes are [B,N] or [N].
