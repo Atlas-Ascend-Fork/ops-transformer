@@ -15,6 +15,7 @@
 
 #include <graph/utils/type_utils.h>
 #include <register/op_impl_registry.h>
+#include <vector>
 #include "err/ops_err.h"
 
 using namespace ge;
@@ -36,6 +37,16 @@ constexpr uint32_t QSFA_DIM_INDEX_3 = 3;
 constexpr uint32_t QSFA_DIM_NUM_3 = 3;
 constexpr uint32_t QSFA_DIM_NUM_4 = 4;
 constexpr uint32_t DIM_NUM_1 = 1;
+
+namespace {
+void ReportInferShapeFailure(const char* opName, const char* reason)
+{
+    opName = opName == nullptr ? "KvQuantSparseFlashAttentionV2" : opName;
+    OP_LOGE_WITHOUT_REPORT(opName, "%s.", reason);
+    REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                              (std::vector<const char*>{opName, reason}));
+}
+} // namespace
 
 // 设置attention_out的shape: query shape去掉rope_head_dim维度
 inline void SetQSFAAttentionOutShape(const gert::Shape* queryShape, gert::Shape* attentionOutShape,
@@ -62,28 +73,46 @@ inline void SetQSFAAttentionOutShape(const gert::Shape* queryShape, gert::Shape*
 
 ge::graphStatus InferShapeKvQuantSparseFlashAttentionV2(gert::InferShapeContext* context)
 {
-    OP_CHECK_IF(context == nullptr, OP_LOGE("KvQuantSparseFlashAttentionV2", "InferShapeContext is nullptr"),
+    OP_CHECK_IF(context == nullptr,
+                ReportInferShapeFailure("KvQuantSparseFlashAttentionV2", "InferShape context is null"),
                 return ge::GRAPH_FAILED);
     const gert::Shape* queryShape = context->GetInputShape(QSFA_QUERY_INPUT_INDEX);
-    OP_CHECK_NULL_WITH_CONTEXT(context, queryShape);
+    OP_CHECK_IF(queryShape == nullptr, ReportInferShapeFailure(context->GetNodeName(), "The query shape is missing"),
+                return ge::GRAPH_FAILED);
     const gert::Shape* keyShape = context->GetInputShape(KEY_INPUT_INDEX);
-    OP_CHECK_NULL_WITH_CONTEXT(context, keyShape);
+    OP_CHECK_IF(keyShape == nullptr, ReportInferShapeFailure(context->GetNodeName(), "The key shape is missing"),
+                return ge::GRAPH_FAILED);
     gert::Shape* attentionOutShape = context->GetOutputShape(0);
-    OP_CHECK_NULL_WITH_CONTEXT(context, attentionOutShape);
+    OP_CHECK_IF(attentionOutShape == nullptr,
+                ReportInferShapeFailure(context->GetNodeName(), "The attention_out shape is missing"),
+                return ge::GRAPH_FAILED);
     gert::Shape* softmaxMaxShape = context->GetOutputShape(1);
-    OP_CHECK_NULL_WITH_CONTEXT(context, softmaxMaxShape);
+    OP_CHECK_IF(softmaxMaxShape == nullptr,
+                ReportInferShapeFailure(context->GetNodeName(), "The softmax_max shape is missing"),
+                return ge::GRAPH_FAILED);
     gert::Shape* softmaxSumShape = context->GetOutputShape(2);
-    OP_CHECK_NULL_WITH_CONTEXT(context, softmaxSumShape);
+    OP_CHECK_IF(softmaxSumShape == nullptr,
+                ReportInferShapeFailure(context->GetNodeName(), "The softmax_sum shape is missing"),
+                return ge::GRAPH_FAILED);
     auto attrs = context->GetAttrs();
-    OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
+    OP_CHECK_IF(
+        attrs == nullptr,
+        ReportInferShapeFailure(context->GetNodeName(), "The InferShape context is missing the attribute container"),
+        return ge::GRAPH_FAILED);
     const char* inputLayoutQueryPtr = attrs->GetAttrPointer<char>(QSFA_LAYOUT_QUERY_ATTR_INDEX);
-    OP_CHECK_NULL_WITH_CONTEXT(context, inputLayoutQueryPtr);
+    OP_CHECK_IF(inputLayoutQueryPtr == nullptr,
+                ReportInferShapeFailure(context->GetNodeName(), "The layout_query attribute is missing"),
+                return ge::GRAPH_FAILED);
     std::string inputLayoutQueryPtrStr = std::string(inputLayoutQueryPtr);
     const char* inputLayoutKvPtr = attrs->GetAttrPointer<char>(LAYOUT_KV_ATTR_INDEX);
-    OP_CHECK_NULL_WITH_CONTEXT(context, inputLayoutKvPtr);
+    OP_CHECK_IF(inputLayoutKvPtr == nullptr,
+                ReportInferShapeFailure(context->GetNodeName(), "The layout_kv attribute is missing"),
+                return ge::GRAPH_FAILED);
     std::string inputLayoutKvPtrStr = std::string(inputLayoutKvPtr);
     const int64_t* ropeHeadDimPtr = attrs->GetAttrPointer<int64_t>(QSFA_ROPE_HEAD_DIM_ATTR_INDEX);
-    OP_CHECK_NULL_WITH_CONTEXT(context, ropeHeadDimPtr);
+    OP_CHECK_IF(ropeHeadDimPtr == nullptr,
+                ReportInferShapeFailure(context->GetNodeName(), "The rope_head_dim attribute is missing"),
+                return ge::GRAPH_FAILED);
     const int64_t ropeHeadDim = *ropeHeadDimPtr;
     const bool* returnSoftmaxLsePtr = attrs->GetAttrPointer<bool>(RETURN_SOFTMAX_LSE_ATTR_INDEX);
     bool returnSoftmaxLse = (returnSoftmaxLsePtr != nullptr) ? *returnSoftmaxLsePtr : false;
@@ -98,7 +127,9 @@ ge::graphStatus InferShapeKvQuantSparseFlashAttentionV2(gert::InferShapeContext*
             kvHeadNum = keyShape->GetDim(QSFA_DIM_INDEX_2);
         }
         OP_CHECK_IF(kvHeadNum == 0,
-                    OP_LOGE(context->GetNodeName(), "kv head num of key must not be 0 when return_softmax_lse is true"),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context->GetNodeName(), "key", Ops::Base::ToString(*keyShape),
+                        "The number of KV heads must not be 0 when return_softmax_lse is true"),
                     return ge::GRAPH_FAILED);
         int64_t queryHeadNum = (inputLayoutQueryPtrStr == "BSND") ? queryShape->GetDim(QSFA_DIM_INDEX_2) :
                                                                     queryShape->GetDim(QSFA_DIM_INDEX_1);
@@ -141,7 +172,8 @@ ge::graphStatus InferShapeKvQuantSparseFlashAttentionV2(gert::InferShapeContext*
 
 ge::graphStatus InferDataTypeKvQuantSparseFlashAttentionV2(gert::InferDataTypeContext* context)
 {
-    OP_CHECK_IF(context == nullptr, OP_LOGE("KvQuantSparseFlashAttentionV2", "InferShapeContext is nullptr"),
+    OP_CHECK_IF(context == nullptr,
+                ReportInferShapeFailure("KvQuantSparseFlashAttentionV2", "InferDataType context is null"),
                 return ge::GRAPH_FAILED);
     const auto inputDataType = context->GetInputDataType(QSFA_QUERY_INPUT_INDEX);
     context->SetOutputDataType(0, inputDataType);

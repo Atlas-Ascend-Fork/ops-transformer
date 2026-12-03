@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <iostream>
 #include <gtest/gtest.h>
+#include "base/registry/op_impl_space_registry_v2.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
 #include "../../../../sparse_flash_mla/tests/ut/op_host/test_sparse_flash_mla_tiling.h"
@@ -497,4 +498,47 @@ TEST_F(QuantSparseFlashMlaTiling, test_tiling_cmp_topk_length_omit_seqused_succe
     c.cmpRatio = 4;
     c.cmpMaskMode = 0;
     RunQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}
+
+// unsupported layout_q should fail
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_invalid_layout_q_failed)
+{
+    QSmlaCase c;
+    c.layoutQ = "BNSD";
+    RunQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// unsupported layout_kv should fail
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_invalid_layout_kv_failed)
+{
+    QSmlaCase c;
+    c.layoutKv = "BNSD";
+    RunQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// cu_seqlens_q shape size must be greater than 1
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_cu_seqlens_q_shape_too_small_failed)
+{
+    QSmlaCase c;
+    c.cuSeqLensQShape = {1};
+    RunQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// unsupported NPU architecture should fail
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_unsupported_npu_arch_failed)
+{
+    QSmlaCase c;
+    c.socVersion = "Ascend910B";
+    RunQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// tiling entry must reject a null context
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_null_context_failed)
+{
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("QuantSparseFlashMla");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->tiling, nullptr);
+    EXPECT_EQ(opImpl->tiling(nullptr), ge::GRAPH_FAILED);
 }

@@ -1798,7 +1798,10 @@ ge::graphStatus QSFAInfoParser::GetNpuInfo()
     isA6_ = (npuArch_ == NpuArch::DAV_9201) || (npuArch_ == NpuArch::DAV_9202);
     if (npuArch_ != NpuArch::DAV_2201 && npuArch_ != NpuArch::DAV_3510 && npuArch_ != NpuArch::DAV_9201 &&
         npuArch_ != NpuArch::DAV_9202) {
-        OPS_REPORT_VECTOR_INNER_ERR(opName_, "Npu Arch Version[%d] is not support.", static_cast<int32_t>(npuArch_));
+        const auto reason = "NPU architecture " + std::to_string(static_cast<int32_t>(npuArch_)) + " is not supported";
+        REPORT_PREDEFINED_ERR_MSG("EZ1009", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{Ops::Base::GetOpInfo(opName_), reason.c_str()}));
+        OP_LOGE_WITHOUT_REPORT(opName_, "%s.", reason.c_str());
         return GRAPH_FAILED;
     }
     qsfaAscendcPlat.GetCoreMemSize(platform_ascendc::CoreMemType::L2, l2CacheSize_);

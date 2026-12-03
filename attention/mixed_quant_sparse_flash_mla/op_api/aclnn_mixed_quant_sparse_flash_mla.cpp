@@ -15,6 +15,8 @@
 
 #include "aclnn_mixed_quant_sparse_flash_mla.h"
 
+#include <vector>
+#include "base/err_msg.h"
 #include "opdev/common_types.h"
 #include "opdev/make_op_executor.h"
 #include "opdev/op_def.h"
@@ -61,7 +63,10 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaGetWorkspaceSize(
 
     aclnnStatus ret = CheckTensorContiguous(oriKvOptional, cmpKvOptional);
     if (ret != ACLNN_SUCCESS && NnopbaseSupportTensorV2 == nullptr) {
-        OP_LOGE(ACLNN_ERR_INNER, "When tensor is not contiguous, opbase package version check failed");
+        const char* reason = "Non-contiguous ori_kv or cmp_kv requires TensorV2 support in opbase";
+        REPORT_PREDEFINED_ERR_MSG("EZ1009", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{"aclnnMixedQuantSparseFlashMla", reason}));
+        OP_LOGE_WITHOUT_REPORT(ret, "%s.", reason);
         return ret;
     }
     ret = aclnnInnerMixedQuantSparseFlashMlaGetWorkspaceSize(

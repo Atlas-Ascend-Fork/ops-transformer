@@ -23,7 +23,7 @@ ge::graphStatus MixedQuantSparseFlashMlaTiling::DoA6CsaTiling(MQSMLATilingInfo* 
         OP_CHECK_IF(
             tilingInfo->opParamInfo.cmpSparseIndices.tensor != nullptr,
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("MixedQuantSparseFlashMla", "cmp_sparse_indices",
-                                                     "cmpSparseIndices must be empty when cmpKv is not provided"),
+                                                     "cmp_sparse_indices must be omitted when cmp_kv is not provided"),
             return ge::GRAPH_FAILED);
         if (tilingInfo->opParamInfo.oriSparseIndices.tensor == nullptr) {
             perfMode_ = QSMLATemplateMode::SWA_TEMPLATE_MODE;

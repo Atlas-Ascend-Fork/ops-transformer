@@ -105,6 +105,16 @@ TEST_F(KvQuantSparseFlashAttentionV2Proto, KvQuantSparseFlashAttentionV2_infersh
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
+TEST_F(KvQuantSparseFlashAttentionV2Proto, KvQuantSparseFlashAttentionV2_infershape_null_context)
+{
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("KvQuantSparseFlashAttentionV2");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->infer_shape, nullptr);
+    EXPECT_EQ(opImpl->infer_shape(nullptr), ge::GRAPH_FAILED);
+}
+
 TEST_F(KvQuantSparseFlashAttentionV2Proto, KvQuantSparseFlashAttentionV2_inferdtype)
 {
     auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();

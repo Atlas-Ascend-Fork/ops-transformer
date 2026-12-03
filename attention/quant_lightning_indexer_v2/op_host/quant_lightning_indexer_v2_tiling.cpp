@@ -32,6 +32,32 @@ using std::map;
 using std::string;
 namespace optiling {
 
+namespace {
+constexpr char DCP_HEAD_RATIO_REASON[] =
+    "The number of q heads divided by the number of k heads must be 32 or 64 when DCP is enabled";
+
+bool IsDcpRequested(const gert::TypedContinuousVector<int64_t>* dcpParams)
+{
+    return dcpParams != nullptr && dcpParams->GetData() != nullptr &&
+           dcpParams->GetSize() == static_cast<size_t>(DCP_PARAMS_SIZE) && dcpParams->GetData()[DCP_PARAM_CP_WORLD] > 1;
+}
+
+void ReportHeadRatioError(const char* opName, const QLIV2ParaInfo& params, const char* reason)
+{
+    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(opName, "q and k",
+                                           Ops::Base::ToString(params.query.shape->GetStorageShape()) + " and " +
+                                               Ops::Base::ToString(params.key.shape->GetStorageShape()),
+                                           reason);
+}
+
+void ReportTilingFailure(const char* opName, const char* reason)
+{
+    OP_LOGE_WITHOUT_REPORT(opName, "Tiling failed: %s.", reason);
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                              (std::vector<const char*>{Ops::Base::GetOpInfo(opName), reason}));
+}
+} // namespace
+
 static const std::map<ge::DataType, std::string> DATATYPE_TO_STRING_MAP = {
     {Ops::Transformer::DT_COMPLEX128, "DT_COMPLEX128"}, // complex128 type
     {Ops::Transformer::DT_QINT8, "DT_QINT8"},           // qint8 type
@@ -1033,12 +1059,15 @@ ge::graphStatus QLIV2InfoParser::GetGSize()
         const bool candidateOn = (qliV2Params_.candidateTopkBlocks != nullptr) &&
                                  (*qliV2Params_.candidateTopkBlocks != CANDIDATE_TOPK_BLOCKS_OFF);
         const bool fastG = !candidateOn && (gSize_ == GSIZE_FAST_24 || gSize_ == GSIZE_FAST_32);
-        OP_CHECK_IF(gSize_ != G_SIZE_LIMIT && !fastG && !(candidateOn && gSize_ == G_SIZE_LIMIT_CANDIDATE_32),
-                    OP_LOGE(opName_,
-                            "N1 is %u, N2 is %u, N1 divided by N2 must equal 64, or be 24/32 for the fast "
-                            "template (32 is also allowed when candidate is on).",
-                            n1Size_, n2Size_),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            gSize_ != G_SIZE_LIMIT && !fastG && !(candidateOn && gSize_ == G_SIZE_LIMIT_CANDIDATE_32),
+            ReportHeadRatioError(
+                opName_, qliV2Params_,
+                IsDcpRequested(qliV2Params_.dcpParams) ? DCP_HEAD_RATIO_REASON :
+                candidateOn ? "The number of q heads divided by the number of k heads must be 32 or 64" :
+                              "The number of q heads divided by the number of k heads must be 64, or 24 or 32 for "
+                              "the fast template"),
+            return ge::GRAPH_FAILED);
     }
 
     return ge::GRAPH_SUCCESS;
@@ -1920,8 +1949,7 @@ ge::graphStatus QLIV2InfoParser::CheckDcpParams()
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName_, "return_value", "DCP requires return_value=1"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF((gSize_ != G_SIZE_LIMIT) && (gSize_ != G_SIZE_LIMIT_CANDIDATE_32),
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName_, "g", "DCP requires g=64 or g=32"),
-                return ge::GRAPH_FAILED);
+                ReportHeadRatioError(opName_, qliV2Params_, DCP_HEAD_RATIO_REASON), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -2001,7 +2029,7 @@ uint64_t FastTileCountUpper(uint64_t t1Size, uint32_t bSize, uint32_t gSize)
 }
 } // namespace
 
-// arch22 上 gSize 决定模板归属：24/32 只能走 fast，64 只能走 slow；
+// arch22 上，非 DCP、非 candidate 场景的 gSize 为 24/32 时走 fast，64 时走 slow；
 // 若 arch22 芯片集合扩展（见 DoTiling 中的 isArch22 判定），此处需同步
 ge::graphStatus QLIV2InfoParser::CheckTemplateCombinationSupport()
 {
@@ -2010,13 +2038,10 @@ ge::graphStatus QLIV2InfoParser::CheckTemplateCombinationSupport()
     }
     const bool candidateOn = (qliV2Params_.candidateTopkBlocks != nullptr) &&
                              (*qliV2Params_.candidateTopkBlocks != CANDIDATE_TOPK_BLOCKS_OFF);
-    const bool dcpScene = (qliV2Params_.dcpParams != nullptr) && (qliV2Params_.dcpParams->GetData() != nullptr) &&
-                          (qliV2Params_.dcpParams->GetSize() == static_cast<size_t>(DCP_PARAMS_SIZE)) &&
-                          (qliV2Params_.dcpParams->GetData()[DCP_PARAM_CP_WORLD] > 1);
-    if (dcpScene) {
+    if (IsDcpRequested(qliV2Params_.dcpParams)) {
         // DCP 走 slow 模板；g 仅支持 64 或 32
         OP_CHECK_IF((gSize_ != G_SIZE_LIMIT) && (gSize_ != G_SIZE_LIMIT_CANDIDATE_32),
-                    OP_LOGE(opName_, "DCP requires g=64 or g=32, but got g=%ld.", gSize_), return ge::GRAPH_FAILED);
+                    ReportHeadRatioError(opName_, qliV2Params_, DCP_HEAD_RATIO_REASON), return ge::GRAPH_FAILED);
         return ge::GRAPH_SUCCESS;
     }
     if (candidateOn && gSize_ == G_SIZE_LIMIT_CANDIDATE_32) {
@@ -2024,16 +2049,22 @@ ge::graphStatus QLIV2InfoParser::CheckTemplateCombinationSupport()
         return ge::GRAPH_SUCCESS;
     }
     if ((gSize_ == GSIZE_FAST_24) || (gSize_ == GSIZE_FAST_32)) {
-        OP_CHECK_IF(!IsFastTemplateEligible(static_cast<uint32_t>(gSize_), qLayout_, kLayout_, *qliV2Params_.sparseMode,
-                                            static_cast<uint32_t>(*qliV2Params_.cmpRatio),
-                                            (*qliV2Params_.returnValue != 0), true, inputQType_ == ge::DT_INT8),
-                    OP_LOGE(opName_,
-                            "gSize %ld is only supported by the fast template, which requires query dtype int8, "
-                            "layout_q TND, layout_k TND or PA_BBND, sparse_mode 3, cmp_ratio 1, return_value false; "
-                            "now layout_q=%d, layout_k=%d, sparse_mode=%d, cmp_ratio=%ld, return_value=%d.",
-                            gSize_, static_cast<int32_t>(qLayout_), static_cast<int32_t>(kLayout_),
-                            *qliV2Params_.sparseMode, *qliV2Params_.cmpRatio, *qliV2Params_.returnValue),
-                    return ge::GRAPH_FAILED);
+        if (!IsFastTemplateEligible(static_cast<uint32_t>(gSize_), qLayout_, kLayout_, *qliV2Params_.sparseMode,
+                                    static_cast<uint32_t>(*qliV2Params_.cmpRatio), (*qliV2Params_.returnValue != 0),
+                                    true, inputQType_ == ge::DT_INT8)) {
+            const std::string reason =
+                "The q-to-k head ratio " + std::to_string(gSize_) +
+                " is only supported by the fast template, which requires q dtype int8, layout_q=TND, "
+                "layout_k=TND or PA_BBND, mask_mode=3, cmp_ratio=1 and return_value=0; got q dtype " +
+                QLIV2DataTypeToSerialString(inputQType_) + ", layout_q=" + qliV2Params_.layOutQuery +
+                ", layout_k=" + qliV2Params_.layOutKey + ", mask_mode=" + std::to_string(*qliV2Params_.sparseMode) +
+                ", cmp_ratio=" + std::to_string(*qliV2Params_.cmpRatio) +
+                ", return_value=" + std::to_string(*qliV2Params_.returnValue);
+            REPORT_PREDEFINED_ERR_MSG("EZ1009", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{Ops::Base::GetOpInfo(opName_), reason.c_str()}));
+            OP_LOGE_WITHOUT_REPORT(opName_, "%s.", reason.c_str());
+            return ge::GRAPH_FAILED;
+        }
         // fast 模板不支持 TND Padding，seqused_q 传入不会被消费，直接拦截
         OP_CHECK_IF(qliV2Params_.sequsedQ.tensor != nullptr,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
@@ -2043,8 +2074,8 @@ ge::graphStatus QLIV2InfoParser::CheckTemplateCombinationSupport()
                     return ge::GRAPH_FAILED);
     } else if (gSize_ == static_cast<int64_t>(G_SIZE_LIMIT)) {
         OP_CHECK_IF(kLayout_ != DataLayout::PA_BBND,
-                    OP_LOGE(opName_, "layout_k must be PA_BBND when gSize is 64 on arch22, but now layout_k is %d.",
-                            static_cast<int32_t>(kLayout_)),
+                    OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(opName_, "layout_k", qliV2Params_.layOutKey,
+                                                           "layout_k must be PA_BBND when gSize is 64 on arch22"),
                     return ge::GRAPH_FAILED);
     }
     // 其余 gSize 已由 GetGSize 拦截，不会到达这里
@@ -2083,7 +2114,8 @@ ge::graphStatus QuantLightningIndexerV2Tiling::DoTiling(QLIV2TilingInfo* tilingI
         fastTileCountUpper = FastTileCountUpper(tilingInfo->t1Size, tilingInfo->bSize, tilingInfo->gSize);
         const uint64_t workGroupCount = fastTileCountUpper * tilingInfo->n2Size;
         fastTemplateAicNum = static_cast<uint32_t>(std::min<uint64_t>(aicNum, workGroupCount));
-        OP_CHECK_IF(fastTemplateAicNum == 0U, OP_LOGE(tilingInfo->opName, "Fast template has no executable S1 tile"),
+        OP_CHECK_IF(fastTemplateAicNum == 0U,
+                    ReportTilingFailure(tilingInfo->opName, "Fast template has no executable S1 tile"),
                     return ge::GRAPH_FAILED);
         blockDim = ascendcPlatform.CalcTschBlockDim(fastTemplateAicNum * FAST_AIV_PER_GROUP, fastTemplateAicNum,
                                                     fastTemplateAicNum * FAST_AIV_PER_GROUP);
@@ -2163,14 +2195,15 @@ ge::graphStatus QuantLightningIndexerV2Tiling::DoTiling(QLIV2TilingInfo* tilingI
         OP_CHECK_IF(
             (residentStateBytes > std::numeric_limits<uint64_t>::max() - weightWorkspaceBytes) ||
                 (residentStateBytes + weightWorkspaceBytes > std::numeric_limits<uint64_t>::max() - WORKSPACE_RESERVE),
-            OP_LOGE(tilingInfo->opName, "Fast template workspace size overflows uint64"), return ge::GRAPH_FAILED);
+            ReportTilingFailure(tilingInfo->opName, "Fast template workspace size overflows uint64"),
+            return ge::GRAPH_FAILED);
         const uint64_t groupBytes = residentStateBytes + weightWorkspaceBytes + WORKSPACE_RESERVE;
         OP_CHECK_IF(groupBytes > std::numeric_limits<uint64_t>::max() - (GROUP_ALIGN - 1ULL),
-                    OP_LOGE(tilingInfo->opName, "Fast template workspace alignment overflows uint64"),
+                    ReportTilingFailure(tilingInfo->opName, "Fast template workspace alignment overflows uint64"),
                     return ge::GRAPH_FAILED);
         fastWorkspaceGroupStride = ((groupBytes + GROUP_ALIGN - 1ULL) / GROUP_ALIGN) * GROUP_ALIGN;
         OP_CHECK_IF(fastWorkspaceGroupStride > std::numeric_limits<uint64_t>::max() / fastTemplateAicNum,
-                    OP_LOGE(tilingInfo->opName, "Fast template total workspace size overflows uint64"),
+                    ReportTilingFailure(tilingInfo->opName, "Fast template total workspace size overflows uint64"),
                     return ge::GRAPH_FAILED);
         workspaceSize += fastWorkspaceGroupStride * fastTemplateAicNum;
     } else {

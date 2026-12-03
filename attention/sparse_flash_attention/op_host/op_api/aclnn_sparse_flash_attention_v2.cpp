@@ -11,6 +11,7 @@
 #include "log/log.h"
 #include <string>
 #include <cstring>
+#include "base/err_msg.h"
 #include "graph/types.h"
 #include "aclnn_sparse_flash_attention_v2.h"
 
@@ -58,8 +59,10 @@ aclnnStatus aclnnSparseFlashAttentionV2GetWorkspaceSize(
     if (sinksOptional != nullptr && op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_3510 &&
         op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_9201 &&
         op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_9202) {
-        OP_LOGE(ACLNN_ERR_RUNTIME_ERROR,
-                "The sinks input of aclnnSparseFlashAttentionV2 is only supported on Ascend350/Ascend950/Ascend960 .");
+        constexpr const char* reason = "The sinks input is only supported on Ascend350, Ascend950 and Ascend960";
+        REPORT_PREDEFINED_ERR_MSG("EZ1009", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{"aclnnSparseFlashAttentionV2", reason}));
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_RUNTIME_ERROR, "%s.", reason);
         return ACLNN_ERR_RUNTIME_ERROR;
     }
     const aclTensor* valueTensor = (value == nullptr) ? key : value;
