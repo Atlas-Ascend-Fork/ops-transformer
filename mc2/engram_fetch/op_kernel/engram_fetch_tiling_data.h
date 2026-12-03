@@ -18,6 +18,16 @@
 
 #include <cstdint>
 
+// S 核每目的流状态（sflow）布局常量：kernel sFlowBuf_ 与 host UB 预算同源
+constexpr uint32_t SFLOW_SEG_LOCAL_CNT =
+    7U; // 每目的标量段数（flowW/flowR/taskIdx/ownOff/fin/creditInFlight/pendingAck）
+constexpr uint32_t SFLOW_SEG_DOUBLED_BLOCKS = 2U; // drainedLocal/ackedLocal 两块（各 myDests×fCoreCnt）
+
+// 块池字节预算（kernel 钳制判定与 tiling workspace 同源；任一钳制即回退任务表路径）
+constexpr int64_t RAIL_POOL_BUDGET = 256LL * 1024LL * 1024LL; // B2 rail 生产块池
+constexpr int64_t STREAM_POOL_BUDGET =
+    2LL * 1024LL * 1024LL * 1024LL; // B2 流式生产池（cat 区按对端请求数上限严格定尺）
+
 struct EngramFetchTilingData {
     int64_t numTokens;
     int32_t numEntriesPerRank;
@@ -46,5 +56,7 @@ struct EngramFetchTilingData {
     uint32_t fwdCoreCnt;        // F 消费+暂存组核数
     uint32_t ownerCoreCnt;      // O 收集组核数
     int64_t sfTableRows;        // 推理态 SF 表行数，按全局词表 ID 索引。
+    uint32_t relayRingMult; // F 暂存环容量倍率：每槽 = mult×批块字节（S 惰性 drain 的在途深度，
+                            // 总量预算钳制 2..4；批行数 < 环行数时 F 背压永不触发）
 };
 #endif

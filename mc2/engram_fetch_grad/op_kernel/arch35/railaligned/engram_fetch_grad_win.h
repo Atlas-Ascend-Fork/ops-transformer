@@ -77,7 +77,10 @@ constexpr int32_t DFX_PROGRESS_F_DONE = 63;      // F 组 rail 相收齐
 constexpr int32_t DFX_PROGRESS_O_BEGIN = 70;     // O 组 owner 收件区轮转开始
 constexpr int32_t DFX_PROGRESS_O_DONE = 71;      // O 组收集完成
 // 暂存计数步进：每成功暂存一行，本槽累计行数 +1
-constexpr int32_t DFX_STAGED_ROW_STEP = 1;
+// RecvLoop 空转退避：连续无进展轮数超过阈值后插入短暂让出，降低 F/O 多核
+// 忙轮询对 GM 带宽的挤占（写方 S 核的远程写落地因此更快）
+constexpr uint32_t WIN_RECV_BACKOFF_ROUNDS = 64U;
+constexpr uint32_t WIN_RECV_BACKOFF_SPIN = 32U;
 
 __aicore__ inline uint64_t WinNowUs()
 {
@@ -186,6 +189,17 @@ public:
         dfxSeg_ = dfxSeg;
     }
 
+    // 持久信用装载：scratch 为每目的独占格时，在途信用读可跨目的/跨轮存活——调用方持久保存
+    // creditInFlight，轮转装载不再丢弃在途读（initInFlight=true 时上次 ReadNbi 落地格仍然有效）。
+    __aicore__ inline void InitPersist(AscendC::Hcomm<AscendC::COMM_PROTOCOL_UBC_CTP>& comm, GM_ADDR scratch,
+                                       AscendC::TPipe* pipe, AscendC::LocalTensor<int32_t> statusUb, const WinLayout& w,
+                                       uint32_t aivId, uint32_t rankId, uint32_t initWriteCnt, int32_t initRemoteRead,
+                                       bool initInFlight)
+    {
+        Init(comm, scratch, pipe, statusUb, w, aivId, rankId, initWriteCnt, initRemoteRead);
+        creditInFlight_ = initInFlight;
+    }
+
     // ── 多目的轮转的非阻塞信用 API（轮转不因单一目的信用满而停摆）──
     // 信用是否够本批（在途 = writeCnt_ − remoteReadCnt_ 须 ≤ N）
     __aicore__ inline bool HasCredit(uint32_t rows) const
@@ -210,6 +224,36 @@ public:
             remoteReadCnt_ = CompleteCredit();
         }
         return remoteReadCnt_;
+    }
+    // 非阻塞收编（持久信用）：在途读已落地则取走新值并返回 true；未落地返回
+    // false（不等待）。配 InitPersist 使用——scratch 为每目的独占格，未落地的读可留到
+    // 下一轮再收，调用方期间轮转其它目的（信用 RTT 与其它目的的处理重叠）。
+    __aicore__ inline bool TrySyncCredit()
+    {
+        if (!creditInFlight_) {
+            return true; // 无在途：remoteReadCnt_ 即最新
+        }
+        AscendC::GlobalTensor<int32_t> scratchGM;
+        scratchGM.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(scratch_));
+        AscendC::DataCopyExtParams cpParams{1U, UB_ALIGN, 0U, 0U, 0U};
+        AscendC::DataCopyPadExtParams<int32_t> cpPad{false, 0, 0, 0};
+        AscendC::DataCopyPad(statusUb_, scratchGM, cpParams, cpPad);
+        EngramWinSyncFunc<AscendC::HardEvent::MTE2_S>(*pipe_);
+        int32_t value = statusUb_.GetValue(0);
+        if (value == CREDIT_SENTINEL) {
+            return false; // 仍在途——留给下一轮
+        }
+        if (value == CREDIT_CNT_GARBAGE) {
+            TrapCreditStuck(true); // 落地但为垃圾值——与 CompleteCredit 同口径取证
+        }
+        creditInFlight_ = false;
+        remoteReadCnt_ = value;
+        return true;
+    }
+    // 在途标记（调用方持久化保存，配合 InitPersist 装载）
+    __aicore__ inline bool CreditInFlight() const
+    {
+        return creditInFlight_;
     }
     // 等本通道全部在途写落地（WriteNbi 非阻塞，源 GM 被取走前不得复写）
     __aicore__ inline void DrainChannel(uint64_t handle)
@@ -484,10 +528,19 @@ __aicore__ inline void RecvLoop(GM_ADDR area, const WinLayout& w, AscendC::TPipe
                                 GM_ADDR stallSeg = nullptr, uint32_t stallCores = 0U)
 {
     uint32_t readRows = 0;    // 已读行数（累计）
+    uint32_t idleRounds = 0;  // 连续无进展轮数（空转退避）
     uint64_t t0 = WinNowUs(); // 真墙钟 60s
     for (;;) {
         int32_t writeRows = ReadCnt(area, CNT_WRITE_OFF);
-        if (writeRows > static_cast<int32_t>(readRows)) {
+        bool hasNewRows = writeRows > static_cast<int32_t>(readRows);
+        if (!hasNewRows) {
+            int32_t doneRows = ReadCnt(area, CNT_DONE_OFF);
+            if (doneRows > 0 && doneRows - 1 > writeRows) {
+                writeRows = doneRows - 1;
+            }
+            hasNewRows = writeRows > static_cast<int32_t>(readRows);
+        }
+        if (hasNewRows) {
             uint32_t n = static_cast<uint32_t>(writeRows) - readRows;
             uint32_t t0r = readRows % w.numRows; // 跨环尾拆两段
             uint32_t fit = w.numRows - t0r;
@@ -499,12 +552,21 @@ __aicore__ inline void RecvLoop(GM_ADDR area, const WinLayout& w, AscendC::TPipe
             }
             readRows += n;
             WriteLocalReadCnt(area, readRows, pipe, statusUb); // 回写 read 计数（信用）
+            idleRounds = 0;                                    // 有进展——退避计数复位
+            continue;
         }
         if (AreaFinished(area, static_cast<int32_t>(readRows))) {
             break;
         }
         if (WinNowUs() - t0 > WIN_TIMEOUT_US) {
             WinDumpRecvTimeout(area, dfxSeg, stallSeg, stallCores, writeRows, readRows);
+        }
+        // 空转退避：连续无进展超阈值插入短暂自旋让出，避免多核忙轮询挤占 GM 带宽
+        if (++idleRounds >= WIN_RECV_BACKOFF_ROUNDS) {
+            volatile uint32_t spin = WIN_RECV_BACKOFF_SPIN;
+            while (spin--) {
+            }
+            idleRounds = 0;
         }
     }
 }
