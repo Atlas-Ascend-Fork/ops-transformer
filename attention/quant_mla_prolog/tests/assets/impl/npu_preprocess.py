@@ -47,13 +47,16 @@ def run(
     rope_mode=1,
     return_qr=False,
     weight_format=None,
+    dfx_skip_format_validation=False,
+    dfx_preserve_descale=None,
     **kwargs,
 ):
-    """校验并记录张量实际格式，保留绑定的张量对象。"""
+    """Prepare inputs. DFX fixtures may preserve an intentionally invalid input."""
     adapter = _adapter()
-    weight_format = adapter._resolve_weight_format(
-        (wqa, wqb, wkva), kwargs.get("tensor_formats"), weight_format
-    )
+    if not dfx_skip_format_validation:
+        weight_format = adapter._resolve_weight_format(
+            (wqa, wqb, wkva), kwargs.get("tensor_formats"), weight_format
+        )
     import torch
     import torch_npu
 
@@ -74,34 +77,43 @@ def run(
         declared[11] if len(declared) > 11 else None,
     )
     mode = adapter._mode_int("w_qr_quant_mode", w_qr_quant_mode)
-    adapter._validate_device_formats(
-        (wqa, wqb, wkva),
-        (descale_wqa, descale_wqb, descale_wkva),
-        descale_x,
-        mode,
-        weight_format,
-    )
+    if not dfx_skip_format_validation:
+        adapter._validate_device_formats(
+            (wqa, wqb, wkva),
+            (descale_wqa, descale_wqb, descale_wkva),
+            descale_x,
+            mode,
+            weight_format,
+        )
     if mode == 1:
-        for scale in (descale_x, descale_wqa, descale_wqb, descale_wkva):
-            normalized = adapter._as_e8m0(scale)
-            if normalized is not scale:
-                scale.data = normalized
-    _log_inputs(
-        adapter,
-        kwargs.get("testcase_name", "?"),
-        mode,
-        weight_format,
-        (
-            ("x", x),
-            ("wqa", wqa),
-            ("wqb", wqb),
-            ("wkva", wkva),
+        for name, scale in (
             ("descale_x", descale_x),
             ("descale_wqa", descale_wqa),
             ("descale_wqb", descale_wqb),
             ("descale_wkva", descale_wkva),
-        ),
-    )
+        ):
+            if name == dfx_preserve_descale:
+                continue
+            normalized = adapter._as_e8m0(scale)
+            if normalized is not scale:
+                scale.data = normalized
+    if not dfx_skip_format_validation:
+        _log_inputs(
+            adapter,
+            kwargs.get("testcase_name", "?"),
+            mode,
+            weight_format,
+            (
+                ("x", x),
+                ("wqa", wqa),
+                ("wqb", wqb),
+                ("wkva", wkva),
+                ("descale_x", descale_x),
+                ("descale_wqa", descale_wqa),
+                ("descale_wqb", descale_wqb),
+                ("descale_wkva", descale_wkva),
+            ),
+        )
     # MX scale 存储已在计时及捕获前完成规范化。
     import logging
 

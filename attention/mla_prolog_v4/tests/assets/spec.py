@@ -16,7 +16,6 @@
 """
 
 import importlib.util
-import math
 import sys
 from pathlib import Path
 
@@ -71,17 +70,11 @@ class MlaPrologV2TorchSpec:
         _call_torch_hook(_load_impl_module("inputs").customize_inputs, args, kwargs)
 
     @staticmethod
-    def npu_preprocess(
-        *args, quant_scale_kv=None, testcase_name=None, tensor_dtypes=None, **_
-    ):
+    def npu_preprocess(*args, testcase_name=None, tensor_dtypes=None, **_):
         from mla_prolog_v4_ttk_ops import _transport
 
         declared = tensor_dtypes or ()
         cache_dtype = declared[7] if len(declared) > 7 else None
         _transport().prepare_device_cache(args[7], testcase_name, cache_dtype)
-        if quant_scale_kv is not None and not math.isfinite(
-            quant_scale_kv.detach().cpu().item()
-        ):
-            raise ValueError("quant_scale_kv must be finite")
 
     torch_graph = _load_impl_module("graph").MlaPrologV4AclGraph

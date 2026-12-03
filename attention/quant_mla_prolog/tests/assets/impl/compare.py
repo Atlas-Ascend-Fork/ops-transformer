@@ -120,11 +120,15 @@ def _mode_int(value, names):
 def _segment_precision(m):
     """返回单个分段的元素匹配百分比。
 
-    TTK 直接展示 precision 字段，因此使用实际 matched_ratio，不将通过状态简化为 0/100。
-    没有 matched_ratio 的合成验收汇总记录按判定结果显示。
+    优先使用比较器提供的匹配率，其次使用元素计数。合成验收记录按判定结果显示。
     """
+    elements = m.get("elements")
     ratio = m.get("matched_ratio")
-    if isinstance(ratio, (int, float)) and m.get("elements"):
+    if not isinstance(ratio, (int, float)):
+        failed = m.get("failed_elements")
+        if isinstance(elements, int) and elements > 0 and isinstance(failed, int):
+            ratio = (elements - failed) / elements
+    if isinstance(ratio, (int, float)) and elements:
         # 显示四位小数，避免 0.9999984 的匹配率在 method10 失败时被显示为 100.00%。
 
         return round(float(ratio) * 100.0, 4)
@@ -258,10 +262,10 @@ def quant_mla_prolog_compare(
     descale_q_ref,
     qr_ref,
     descale_qr_ref,
-    _legacy_cache_ref=None,
     *,
     compare_context,
 ):
+    """Compare exactly four public outputs against the four Golden outputs."""
     ref, args, attrs = _reference_context(compare_context)
     attrs = (
         dict(

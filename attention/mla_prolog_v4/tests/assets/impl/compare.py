@@ -249,11 +249,10 @@ def mla_prolog_v2_compare(
     q_ref,
     descale_q_ref,
     qr_ref,
-    _legacy_cache_ref=None,
     *,
     compare_context,
 ):
-    """Apply MLA acceptance to three outputs, including replays with a fourth Golden slot."""
+    """Compare exactly three public outputs against the three Golden outputs."""
     ref = _load_sibling("pytest_reference")
     mode = _mode_attr(
         "qkv_quant_mode", compare_context.attributes.get("qkv_quant_mode", 0)

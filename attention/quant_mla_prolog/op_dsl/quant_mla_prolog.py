@@ -19,12 +19,14 @@ import threading as _threading
 from dataclasses import dataclass as _dataclass
 from dataclasses import replace as _replace
 from enum import Enum as _Enum
+from enum import IntEnum as _IntEnum
 from functools import lru_cache as _lru_cache
 from functools import wraps as _wraps
 from itertools import product
 from pathlib import Path as _Path
 from typing import NamedTuple
 from typing import Optional as _Optional
+from typing import Union as _Union
 
 import cannbotdsl as dsl
 import cannbotdsl.aot as _aot
@@ -15318,7 +15320,7 @@ _VALID_PAIRS = ((0, 1), (0, 2), (1, 1), (2, 1), (3, 2))
 _NZ_FORMAT = 29
 
 
-class WQrQuantMode(_Enum):
+class WQrQuantMode(_IntEnum):
     A8W8_MXFP8 = 1
     A8W8_HIFLOAT8_PER_TENSOR = 2
     A4W4_HIFLOAT4 = 3
@@ -15408,19 +15410,28 @@ def _dfx_text(value):
     return compatible
 
 
-def host_validation_error(error_type, message, *, parameter="inputs", diagnostic=None):
-    error = error_type(message)
-    error._mla_input_diagnostic = (parameter, diagnostic)
+def _make_validation_exception(code, message):
+    if code is NotImplementedError:
+        return NotImplementedError(message)
+    return dsl.CANNBotError(code, _dfx_text(message), discover_source=False)
+
+
+def host_validation_error(code, reason=None, *, parameter="inputs", diagnostic=None):
+    if diagnostic is not None and diagnostic[0].endswith("_with_reason"):
+        reason = diagnostic[-1]
+    message = parameter if reason is None else reason
+    error = _make_validation_exception(code, message)
+    error._mla_input_diagnostic = (message, parameter, diagnostic)
     return error
 
 
 def call_torch_with_dfx(function, *args, **kwargs):
     try:
         return function(*args, **kwargs)
-    except (RuntimeError, TypeError, ValueError) as error:
+    except (dsl.CANNBotError, RuntimeError) as error:
         diagnostic = vars(error).pop("_mla_input_diagnostic", None)
         if diagnostic is not None:
-            _report_torch_validation(str(error), *diagnostic)
+            _report_torch_validation(*diagnostic)
         raise
 
 
@@ -15459,18 +15470,30 @@ def _report_torch_validation(message, parameter, diagnostic):
 
 def require(condition, message):
     if not condition:
-        raise host_validation_error(ValueError, message)
+        raise host_validation_error("INVALID_ARGUMENT", message)
 
 
 def mode_value(name, value, enum_type):
-    if not isinstance(value, enum_type):
-        raise host_validation_error(
-            TypeError,
-            f"{name} must be a {enum_type.__name__} enum, got {describe_received_value(value)}. "
-            f"Use one of {_mode_options(enum_type)}",
-            parameter=name,
-        )
-    return value.value
+    if type(value) is int:
+        return value
+    if isinstance(value, enum_type):
+        return value.value
+    # The Torch wrapper defines its own WQrQuantMode for lazy DSL import.
+    if (
+        enum_type is WQrQuantMode
+        and isinstance(value, _IntEnum)
+        and type(value).__name__ == WQrQuantMode.__name__
+        and value.value in _W_QR_QUANT_MODE_VALUES
+        and WQrQuantMode(value.value).name == value.name
+    ):
+        return value.value
+    actual = describe_received_value(value)
+    expected = _mode_options(enum_type)
+    raise host_validation_error(
+        "INVALID_TYPE",
+        parameter=name,
+        diagnostic=("error_with_invalid_attr", actual, expected),
+    )
 
 
 def validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode):
@@ -15481,17 +15504,21 @@ def validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode):
         ("rope_mode", rope_mode, RopeMode, _ROPE_MODE_VALUES),
     ):
         if type(value) is not int:
+            actual = describe_received_value(value)
+            expected = _mode_options(enum_type)
             raise host_validation_error(
-                TypeError,
-                f"{name} schema value must be int, got {describe_received_value(value)}. "
-                f"Use one of {_mode_options(enum_type)}",
+                "INVALID_TYPE",
                 parameter=name,
+                diagnostic=(
+                    "error_with_invalid_attr",
+                    actual,
+                    f"integer from {expected}",
+                ),
             )
         if value not in allowed:
             expected = _mode_options(enum_type)
             raise host_validation_error(
-                ValueError,
-                f"{name} has unsupported schema value {_dfx_text(value)}, expected one of {expected}",
+                "INVALID_ARGUMENT",
                 parameter=name,
                 diagnostic=("error_with_invalid_attr", _dfx_text(value), expected),
             )
@@ -15502,16 +15529,21 @@ def validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode):
             if query_mode == qkv_quant_mode
         )
         if w_qr_quant_mode == WQrQuantMode.A4W4_HIFLOAT4.value:
+            reason = (
+                f"A4W4_HIFLOAT4 is not implemented. Use {allowed} with "
+                f"qkv_quant_mode={_mode_label(QkvQuantMode(qkv_quant_mode))}"
+            )
             raise host_validation_error(
                 NotImplementedError,
-                f"A4W4_HIFLOAT4 is not implemented. Use {allowed} with "
-                f"qkv_quant_mode={_mode_label(QkvQuantMode(qkv_quant_mode))}",
                 parameter="w_qr_quant_mode",
+                diagnostic=(
+                    "error_for_invalid_value_with_reason",
+                    _mode_label(WQrQuantMode.A4W4_HIFLOAT4),
+                    reason,
+                ),
             )
         raise host_validation_error(
-            ValueError,
-            f"unsupported w_qr_quant_mode={_mode_label(WQrQuantMode(w_qr_quant_mode))} "
-            f"for qkv_quant_mode={_mode_label(QkvQuantMode(qkv_quant_mode))}, expected {allowed}",
+            "INVALID_ARGUMENT",
             parameter="w_qr_quant_mode/qkv_quant_mode",
             diagnostic=(
                 "error_for_invalid_values_with_reason",
@@ -15523,9 +15555,7 @@ def validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode):
     grouped_kv_mode = QkvQuantMode.A16C8_KV_NOPE_FP8_E4M3_PER_TOKEN_GROUP_GROUP_SIZE_128_ROPE_BF16_SCALE_FLOAT_KV_CACHE_LAYOUT_N_NOPE_ROPE_SCALE
     if cache_mode == CacheMode.PA_NZ.value and qkv_quant_mode == grouped_kv_mode.value:
         raise host_validation_error(
-            ValueError,
-            f"qkv_quant_mode={_mode_label(grouped_kv_mode)} only supports "
-            f"cache_mode={_mode_label(CacheMode.PA_BSND)}, got cache_mode={_mode_label(CacheMode(cache_mode))}",
+            "INVALID_ARGUMENT",
             parameter="qkv_quant_mode/cache_mode",
             diagnostic=(
                 "error_for_invalid_values_with_reason",
@@ -15569,7 +15599,7 @@ def make_output_specs(T, N, q_lora, Dr, w_qr_quant_mode, qkv_quant_mode, return_
 def require_rank(name, value, rank, shape_description):
     if not isinstance(value, _torch.Tensor):
         raise host_validation_error(
-            ValueError,
+            "INVALID_ARGUMENT",
             f"{name} must be a rank-{rank} Tensor {shape_description}, "
             f"got {describe_received_value(value)}",
             parameter=name,
@@ -15577,9 +15607,7 @@ def require_rank(name, value, rank, shape_description):
     actual_rank = value.ndim
     if actual_rank != rank:
         raise host_validation_error(
-            ValueError,
-            f"{name} must have rank {rank} {shape_description}, "
-            f"got rank {actual_rank} with shape {tuple(value.shape)}",
+            "INVALID_ARGUMENT",
             parameter=name,
             diagnostic=(
                 "error_for_invalid_shapedim_with_reason",
@@ -15600,8 +15628,7 @@ def validate_tensor(
 ):
     if not isinstance(value, _torch.Tensor):
         raise host_validation_error(
-            TypeError,
-            f"{name} must be a Tensor, got {describe_received_value(value)}",
+            "INVALID_TYPE",
             parameter=name,
             diagnostic=(
                 "error_for_invalid_value_with_reason",
@@ -15612,8 +15639,7 @@ def validate_tensor(
     actual_shape = tuple(value.shape)
     if actual_shape != tuple(shape):
         raise host_validation_error(
-            ValueError,
-            f"{name} shape must be {tuple(shape)}, got {actual_shape}",
+            "INVALID_ARGUMENT",
             parameter=name,
             diagnostic=(
                 "error_for_invalid_shape",
@@ -15624,14 +15650,14 @@ def validate_tensor(
     allowed = dtype if isinstance(dtype, tuple) else (dtype,)
     if value.dtype not in allowed:
         raise host_validation_error(
-            TypeError,
-            f"{name} dtype must be {allowed}, got {value.dtype}",
+            "INVALID_TYPE",
             parameter=name,
             diagnostic=("error_for_invalid_dtype", str(value.dtype), str(allowed)),
         )
     if value.device != device:
-        raise ValueError(
-            f"{name} is on {value.device}. Move it to the same device as x ({device})"
+        raise _make_validation_exception(
+            "INVALID_ARGUMENT",
+            f"{name} is on {value.device}. Move it to the same device as x ({device})",
         )
     if cache_axis0:
         width = shape[-1]
@@ -15639,9 +15665,7 @@ def validate_tensor(
         expected_inner_strides = (width, width, 1)
         if tuple(strides[1:]) != expected_inner_strides:
             raise host_validation_error(
-                ValueError,
-                f"{name} inner strides must be {expected_inner_strides} elements, "
-                f"got {tuple(strides[1:])}",
+                "INVALID_ARGUMENT",
                 parameter=name,
                 diagnostic=(
                     "error_for_invalid_stride",
@@ -15652,9 +15676,7 @@ def validate_tensor(
         minimum_stride = shape[1] * width
         if strides[0] < minimum_stride:
             raise host_validation_error(
-                ValueError,
-                f"{name}.stride(0) is {strides[0]} elements, "
-                f"expected at least {minimum_stride} for shape {tuple(shape)}",
+                "INVALID_ARGUMENT",
                 parameter=name,
                 diagnostic=(
                     "error_for_invalid_stride",
@@ -15665,8 +15687,7 @@ def validate_tensor(
     else:
         if not value.is_contiguous():
             raise host_validation_error(
-                ValueError,
-                f"{name} must be contiguous, got shape {actual_shape} and strides {value.stride()}",
+                "INVALID_ARGUMENT",
                 parameter=name,
                 diagnostic=(
                     "error_for_invalid_stride",
@@ -15679,8 +15700,7 @@ def validate_tensor(
         fmt = _torch_npu.get_npu_format(value)
         if fmt not in (0, 2):
             raise host_validation_error(
-                ValueError,
-                f"{name} must use linear ND storage (0 or 2), got {describe_npu_format(fmt)}",
+                "INVALID_ARGUMENT",
                 parameter=name,
                 diagnostic=(
                     "error_for_invalid_format",
@@ -15695,8 +15715,7 @@ def validate_weight_descale(
 ):
     if not isinstance(scale, _torch.Tensor):
         raise host_validation_error(
-            TypeError,
-            f"{name} must be a Tensor, got {describe_received_value(scale)}",
+            "INVALID_TYPE",
             parameter=name,
             diagnostic=(
                 "error_for_invalid_value_with_reason",
@@ -15708,8 +15727,9 @@ def validate_weight_descale(
         validate_tensor(name, scale, (1, outputs), _torch.float32, device)
         return
     if scale.device != device:
-        raise ValueError(
-            f"{name} is on {scale.device}. Move it to the same device as x ({device})"
+        raise _make_validation_exception(
+            "INVALID_ARGUMENT",
+            f"{name} is on {scale.device}. Move it to the same device as x ({device})",
         )
     scale_format = _torch_npu.get_npu_format(scale)
     allowed_formats = (_NZ_FORMAT,) if weight_is_nz else (0, 2)
@@ -15722,14 +15742,12 @@ def validate_weight_descale(
             else describe_npu_format(scale_format)
         )
         raise host_validation_error(
-            ValueError,
-            f"{name} must match weight format for {weight_name}, "
-            f"expected {expected_format}, got {actual_format}",
+            "INVALID_ARGUMENT",
             parameter=name,
             diagnostic=(
                 "error_for_invalid_format_with_reason",
                 actual_format,
-                f"expected {expected_format} to match {weight_name}",
+                f"must match weight format for {weight_name}. Expected {expected_format}",
             ),
         )
     if not weight_is_nz:
@@ -15750,7 +15768,7 @@ def validate_nz_weight_descale_storage(name, scale, outputs, reduction):
     is_view, storage_offset = scale._is_view(), scale.storage_offset()
     if is_view or storage_offset != 0:
         raise host_validation_error(
-            ValueError,
+            "INVALID_ARGUMENT",
             f"{name} format 29 must be an allocation-root MX scale Tensor, "
             f"got is_view={is_view}, storage_offset={storage_offset}",
         )
@@ -15761,7 +15779,7 @@ def validate_nz_weight_descale_storage(name, scale, outputs, reduction):
     storage_bytes = storage.nbytes()
     if not matches_base or storage_size != elements or storage_bytes != elements:
         raise host_validation_error(
-            ValueError,
+            "INVALID_ARGUMENT",
             f"{name} format 29 must use MX scale storage (O/16,K/64,16,2) "
             f"with {elements} bytes and a matching storage base, got "
             f"storage_size={storage_size}, storage_nbytes={storage_bytes}, "
@@ -15786,6 +15804,11 @@ def mx_weight_descale_view(scale):
 
 
 def validate_scalars(norm_eps, qr_scale, kvr_scale):
+    norm_eps_expected = "Expected a finite FP32 value greater than 0"
+    scale_expected = (
+        "Expected a finite FP32 value. Zero and negative values are allowed. "
+        "NaN and infinity are invalid"
+    )
     for name, value in (
         ("norm_eps", norm_eps),
         ("qr_scale", qr_scale),
@@ -15793,49 +15816,46 @@ def validate_scalars(norm_eps, qr_scale, kvr_scale):
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise host_validation_error(
-                TypeError,
-                f"{name} must be a real scalar (int or float), got {describe_received_value(value)}",
+                "INVALID_TYPE",
                 parameter=name,
                 diagnostic=(
                     "error_for_invalid_value_with_reason",
                     describe_received_value(value),
-                    "expected a real scalar (int or float)",
+                    "Expected an int or float that converts to a finite FP32 value greater than 0"
+                    if name == "norm_eps"
+                    else "Expected an int or float that converts to a finite FP32 value. Zero and negative values are allowed",
                 ),
             )
         try:
             fp32_value = _struct.unpack("f", _struct.pack("f", float(value)))[0]
         except (OverflowError, _struct.error) as error:
             raise host_validation_error(
-                ValueError,
-                f"{name} must be finite in FP32, got {_dfx_text(value)}",
+                "INVALID_ARGUMENT",
                 parameter=name,
                 diagnostic=(
                     "error_for_invalid_value_with_reason",
                     _dfx_text(value),
-                    "must be finite in FP32",
+                    norm_eps_expected if name == "norm_eps" else scale_expected,
                 ),
             ) from error
         if not _math.isfinite(fp32_value):
             raise host_validation_error(
-                ValueError,
-                f"{name} must be finite in FP32, got {value!r}",
+                "INVALID_ARGUMENT",
                 parameter=name,
                 diagnostic=(
                     "error_for_invalid_value_with_reason",
                     repr(value),
-                    "must be finite in FP32",
+                    norm_eps_expected if name == "norm_eps" else scale_expected,
                 ),
             )
         if name == "norm_eps" and fp32_value <= 0:
             raise host_validation_error(
-                ValueError,
-                "norm_eps must be strictly positive in FP32, "
-                f"got {value!r} (FP32: {fp32_value!r})",
+                "INVALID_ARGUMENT",
                 parameter=name,
                 diagnostic=(
                     "error_for_invalid_value_with_reason",
                     repr(value),
-                    f"must be positive in FP32, got {fp32_value!r} after conversion",
+                    f"{norm_eps_expected}. FP32 value after conversion is {fp32_value!r}",
                 ),
             )
 
@@ -15844,9 +15864,7 @@ def validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=F
     if rope_sin is None and rope_cos is None:
         if Dr and rope_mode:
             raise host_validation_error(
-                ValueError,
-                f"rope_sin/rope_cos are required for active RoPE "
-                f"(rope_mode={_mode_label(RopeMode(rope_mode))}, Dr={Dr}), got rope_sin=None, rope_cos=None",
+                "INVALID_ARGUMENT",
                 parameter="rope_sin/rope_cos",
                 diagnostic=(
                     "error_for_invalid_values_with_reason",
@@ -15857,9 +15875,7 @@ def validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=F
         return
     if rope_sin is None or rope_cos is None:
         raise host_validation_error(
-            ValueError,
-            f"rope_sin/rope_cos must be supplied together, got rope_sin={describe_received_value(rope_sin)}, "
-            f"rope_cos={describe_received_value(rope_cos)}",
+            "INVALID_ARGUMENT",
             parameter="rope_sin/rope_cos",
             diagnostic=(
                 "error_for_invalid_values_with_reason",
@@ -15872,8 +15888,7 @@ def validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=F
             # Fake tensors expose metadata only; device format is checked at execution.
             if not isinstance(value, _torch.Tensor):
                 raise host_validation_error(
-                    ValueError,
-                    f"{name} must be a Tensor, got {describe_received_value(value)}",
+                    "INVALID_ARGUMENT",
                     parameter=name,
                     diagnostic=(
                         "error_for_invalid_value_with_reason",
@@ -15883,8 +15898,7 @@ def validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=F
                 )
             if tuple(value.shape) != (T, Dr):
                 raise host_validation_error(
-                    ValueError,
-                    f"{name} shape must be {(T, Dr)}, got {tuple(value.shape)}",
+                    "INVALID_ARGUMENT",
                     parameter=name,
                     diagnostic=(
                         "error_for_invalid_shape",
@@ -15894,8 +15908,7 @@ def validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=F
                 )
             if value.dtype != _torch.bfloat16:
                 raise host_validation_error(
-                    ValueError,
-                    f"{name} must be BF16, got {value.dtype}",
+                    "INVALID_ARGUMENT",
                     parameter=name,
                     diagnostic=(
                         "error_for_invalid_dtype",
@@ -15904,13 +15917,13 @@ def validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=F
                     ),
                 )
             if value.device != device:
-                raise ValueError(
-                    f"{name} is on {value.device}. Move it to the same device as x ({device})"
+                raise _make_validation_exception(
+                    "INVALID_ARGUMENT",
+                    f"{name} is on {value.device}. Move it to the same device as x ({device})",
                 )
             if not value.is_contiguous():
                 raise host_validation_error(
-                    ValueError,
-                    f"{name} must be contiguous, got strides {value.stride()}",
+                    "INVALID_ARGUMENT",
                     parameter=name,
                     diagnostic=(
                         "error_for_invalid_stride",
@@ -15935,7 +15948,9 @@ class _ProjectionDimensions(NamedTuple):
 def validate_projection_dimensions(x, wqa, wqb, wkva, wkb, norm_weight_qa, rope_mode):
     require_rank("x", x, 2, "(T, dim)")
     if x.device.type != "npu":
-        raise ValueError(f"x must be on an NPU, got device {x.device}")
+        raise _make_validation_exception(
+            "INVALID_ARGUMENT", f"x must be on an NPU, got device {x.device}"
+        )
     T, dim = x.shape
     require(
         1024 <= dim <= 8192 and dim % 256 == 0, "dim must be [1024,8192], 256-aligned"
@@ -15950,8 +15965,9 @@ def validate_projection_dimensions(x, wqa, wqb, wkva, wkb, norm_weight_qa, rope_
     for name, weight in (("wqa", wqa), ("wqb", wqb), ("wkva", wkva)):
         require_rank(name, weight, 2, "ND (O, K) or NZ (K, O)")
         if weight.device != x.device:
-            raise ValueError(
-                f"{name} is on {weight.device}. Move it to the same device as x ({x.device})"
+            raise _make_validation_exception(
+                "INVALID_ARGUMENT",
+                f"{name} is on {weight.device}. Move it to the same device as x ({x.device})",
             )
     formats = tuple(_torch_npu.get_npu_format(w) for w in (wqa, wqb, wkva))
     if formats not in ((2, 2, 2), (_NZ_FORMAT,) * 3):
@@ -15960,9 +15976,7 @@ def validate_projection_dimensions(x, wqa, wqb, wkva, wkb, norm_weight_qa, rope_
             for name, fmt in zip(("wqa", "wqb", "wkva"), formats)
         )
         raise host_validation_error(
-            ValueError,
-            "wqa/wqb/wkva must all use ND (2) or all use FRACTAL_NZ (29), "
-            f"got {actual_formats}",
+            "INVALID_ARGUMENT",
             parameter="wqa/wqb/wkva",
             diagnostic=(
                 "error_for_invalid_formats_with_reason",
@@ -15974,13 +15988,12 @@ def validate_projection_dimensions(x, wqa, wqb, wkva, wkb, norm_weight_qa, rope_
     Dr = wkva.shape[1 if weight_is_nz else 0] - 512
     if (Dn, Dr) not in ((128, 64), (192, 64), (256, 0)):
         raise host_validation_error(
-            ValueError,
+            "INVALID_ARGUMENT",
             f"unsupported (Dn, Dr)={(Dn, Dr)}, expected (128, 64), (192, 64), or (256, 0)",
         )
     if Dr == 0 and rope_mode != RopeMode.NO_ROPE.value:
         raise host_validation_error(
-            ValueError,
-            f"Dr=0 requires rope_mode={_mode_label(RopeMode.NO_ROPE)}, got {_mode_label(RopeMode(rope_mode))}",
+            "INVALID_ARGUMENT",
             parameter="rope_mode",
             diagnostic=(
                 "error_with_invalid_attr",
@@ -16022,10 +16035,7 @@ def validate_cache_tensors(
     if qkv_quant_mode in (2, 3):
         if quant_scale_kv is None:
             raise host_validation_error(
-                TypeError,
-                f"qkv_quant_mode={_mode_label(QkvQuantMode(qkv_quant_mode))} "
-                "requires quant_scale_kv as an FP32 "
-                "Tensor of shape (1,) on the same device as x, got None",
+                "INVALID_TYPE",
                 parameter="quant_scale_kv",
                 diagnostic=(
                     "error_for_invalid_value_with_reason",
@@ -16036,9 +16046,7 @@ def validate_cache_tensors(
         validate_tensor("quant_scale_kv", quant_scale_kv, (1,), _torch.float32, device)
     elif quant_scale_kv is not None:
         raise host_validation_error(
-            ValueError,
-            f"qkv_quant_mode={_mode_label(QkvQuantMode(qkv_quant_mode))} requires quant_scale_kv=None, "
-            f"got {describe_received_value(quant_scale_kv)}",
+            "INVALID_ARGUMENT",
             parameter="quant_scale_kv",
             diagnostic=(
                 "error_for_invalid_value_with_reason",
@@ -16119,8 +16127,7 @@ def validate_inputs(
     validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode)
     if not isinstance(return_qr, bool):
         raise host_validation_error(
-            ValueError,
-            "Pass True to return QR or False to omit it. "
+            "INVALID_ARGUMENT",
             f"return_qr must be bool, got {describe_received_value(return_qr)}",
             parameter="return_qr",
         )
@@ -16412,27 +16419,6 @@ def get_core_num(device, core_num=None):
             )
         return core_num
     return available_core_num
-
-
-def validate_quant_scale(quant_scale_kv):
-    if _torch.npu.is_current_stream_capturing():
-        raise host_validation_error(
-            RuntimeError,
-            "quant_mla_prolog_precheck cannot read quant_scale_kv during capture; "
-            "precheck quant_scale_kv outside capture",
-        )
-    value = float(quant_scale_kv.detach().cpu().item())
-    if not _math.isfinite(value):
-        reason = (
-            "the scale tensor contains NaN or infinity. Provide a finite scale value. "
-            f"Input shape={tuple(quant_scale_kv.shape)}, dtype={quant_scale_kv.dtype}"
-        )
-        raise host_validation_error(
-            ValueError,
-            f"quant_scale_kv is invalid because {reason}",
-            parameter="quant_scale_kv",
-            diagnostic=("error_for_invalid_argument_with_reason", reason),
-        )
 
 
 def scratch_token_rows(tokens, q_lora, heads, nope_dim, rope_dim, qkv_mode):
@@ -17055,7 +17041,6 @@ def indexed_native_program(source_file, operator, compile_key):
 
 __all__ = [
     "quant_mla_prolog",
-    "quant_mla_prolog_precheck",
     "quant_mla_prolog_native",
     "WQrQuantMode",
     "QkvQuantMode",
@@ -17410,84 +17395,6 @@ _atexit.register(close_programs)
 _program = runtime_program
 
 
-def quant_mla_prolog_precheck(
-    x,
-    wqa,
-    wqb,
-    wkva,
-    wkb,
-    descale_x,
-    descale_wqa,
-    descale_wqb,
-    descale_wkva,
-    norm_weight_qa,
-    norm_weight_kva,
-    kv_cache,
-    cache_index,
-    w_qr_quant_mode: WQrQuantMode,
-    qkv_quant_mode: QkvQuantMode,
-    *,
-    quant_scale_kv=None,
-    rope_sin=None,
-    rope_cos=None,
-    norm_eps=1e-5,
-    cache_mode: CacheMode = CacheMode.PA_BSND,
-    qr_scale=1.0,
-    kvr_scale=1.0,
-    rope_mode: RopeMode = RopeMode.ROPE_INTERLEAVE_HALF,
-    return_qr=False,
-):
-    """Validate inputs explicitly before execution; do not launch or update Cache.
-
-    Callers guarantee valid cache_index values; only its metadata is checked.
-    Nonempty quant_scale_kv checks synchronize with the current stream. Repeat
-    this precheck after changing quant_scale_kv contents.
-    """
-    if not isinstance(return_qr, bool):
-        raise host_validation_error(
-            TypeError,
-            "Pass True to return QR or False to omit it. "
-            f"return_qr must be bool, got {describe_received_value(return_qr)}",
-            parameter="return_qr",
-        )
-    validate_scalars(norm_eps, qr_scale, kvr_scale)
-    w_qr_quant_mode = mode_value("w_qr_quant_mode", w_qr_quant_mode, WQrQuantMode)
-    qkv_quant_mode = mode_value("qkv_quant_mode", qkv_quant_mode, QkvQuantMode)
-    cache_mode = mode_value("cache_mode", cache_mode, CacheMode)
-    rope_mode = mode_value("rope_mode", rope_mode, RopeMode)
-    attributes = dict(
-        quant_scale_kv=quant_scale_kv,
-        rope_sin=rope_sin,
-        rope_cos=rope_cos,
-        norm_eps=norm_eps,
-        w_qr_quant_mode=w_qr_quant_mode,
-        qkv_quant_mode=qkv_quant_mode,
-        cache_mode=cache_mode,
-        qr_scale=qr_scale,
-        kvr_scale=kvr_scale,
-        rope_mode=rope_mode,
-        return_qr=return_qr,
-    )
-    validate_inputs(
-        x,
-        wqa,
-        wqb,
-        wkva,
-        wkb,
-        descale_x,
-        descale_wqa,
-        descale_wqb,
-        descale_wkva,
-        norm_weight_qa,
-        norm_weight_kva,
-        kv_cache,
-        cache_index,
-        **attributes,
-    )
-    if x.shape[0] != 0 and quant_scale_kv is not None:
-        validate_quant_scale(quant_scale_kv)
-
-
 def scratch_reuse_groups(plan, w_qr_quant_mode, qkv_quant_mode, tokens, qa_splits):
     if w_qr_quant_mode == 1:
         # WQB waits for every QR producer before overwriting the QA storage.
@@ -17542,6 +17449,7 @@ def execute_async(
     rope_mode=1,
     return_qr=False,
     core_num=None,
+    functional=False,
 ):
     metadata = _InputMetadata(
         *validate_inputs(
@@ -17571,6 +17479,8 @@ def execute_async(
             return_qr=return_qr,
         )
     )
+    if functional:
+        kv_cache = kv_cache.clone()
     T = metadata.tokens
     dim = metadata.dim
     q_lora = metadata.q_lora
@@ -17597,7 +17507,8 @@ def execute_async(
     )
     q_dtype, qr_dtype, descale_qr_dtype = (output_specs[slot][1] for slot in (0, 2, 3))
     if T == 0:
-        return tuple(empty(shape, dtype) for shape, dtype in output_specs)
+        outputs = tuple(empty(shape, dtype) for shape, dtype in output_specs)
+        return (*outputs, kv_cache) if functional else outputs
     selected_core_num = get_core_num(x.device, core_num)
     descale_x_view = (
         descale_x.view(T, dim // 64, 2) if w_qr_quant_mode == 1 else descale_x
@@ -17754,24 +17665,26 @@ def execute_async(
     program(*launch_arguments(inputs, attributes, buffers, controls))
     if qkv_quant_mode == 2:
         descale_q = descale_q.view(T, N, 1)
-    return (
+    outputs = (
         q.view(output_specs[0][0]),
         descale_q,
         qr if return_qr else empty(*output_specs[2]),
         descale_qr if return_qr else empty(*output_specs[3]),
     )
+    return (*outputs, kv_cache) if functional else outputs
 
 
 # Retain the registration owner across module reloads.
 _LIBRARY = globals().get("_LIBRARY")
+# Preserve bool through Torch dispatch for the shared input validators.
 _TORCH_SCHEMA = (
     "quant_mla_prolog(Tensor x, Tensor wqa, Tensor wqb, Tensor wkva, Tensor wkb, "
     "Tensor descale_x, Tensor descale_wqa, Tensor descale_wqb, Tensor descale_wkva, "
     "Tensor norm_weight_qa, Tensor norm_weight_kva, Tensor(a!) kv_cache, Tensor cache_index, "
-    "int w_qr_quant_mode, int qkv_quant_mode, *, "
+    "Scalar w_qr_quant_mode, Scalar qkv_quant_mode, *, "
     "Tensor? quant_scale_kv=None, Tensor? rope_sin=None, Tensor? rope_cos=None, "
-    "float norm_eps=1e-5, int cache_mode=0, "
-    "float qr_scale=1., float kvr_scale=1., int rope_mode=1, bool return_qr=False) "
+    "Scalar norm_eps=1e-5, Scalar cache_mode=0, "
+    "Scalar qr_scale=1., Scalar kvr_scale=1., Scalar rope_mode=1, bool return_qr=False) "
     "-> (Tensor, Tensor, Tensor, Tensor)"
 )
 
@@ -17812,8 +17725,7 @@ def fake_outputs(
         )
     if not isinstance(return_qr, bool):
         raise host_validation_error(
-            ValueError,
-            "Pass True to return QR or False to omit it. "
+            "INVALID_ARGUMENT",
             f"return_qr must be bool, got {describe_received_value(return_qr)}",
             parameter="return_qr",
         )
@@ -17827,8 +17739,7 @@ def fake_outputs(
     q_lora = norm_weight_qa.shape[0]
     if Dr == 0 and rope_mode != RopeMode.NO_ROPE.value:
         raise host_validation_error(
-            ValueError,
-            f"Dr=0 requires rope_mode={_mode_label(RopeMode.NO_ROPE)}, got {_mode_label(RopeMode(rope_mode))}",
+            "INVALID_ARGUMENT",
             parameter="rope_mode",
             diagnostic=(
                 "error_with_invalid_attr",
@@ -17841,15 +17752,6 @@ def fake_outputs(
         T, N, q_lora, Dr, w_qr_quant_mode, qkv_quant_mode, return_qr
     )
     return tuple(x.new_empty(shape, dtype=dtype) for shape, dtype in specs)
-
-
-def reject_functionalization(*args, **kwargs):
-    raise host_validation_error(
-        RuntimeError,
-        "This graph backend cannot run quant_mla_prolog with in-place KV Cache updates. "
-        "Use eager execution or a graph backend that preserves the in-place update",
-        parameter="graph backend",
-    )
 
 
 def execute_graph(
@@ -17879,15 +17781,20 @@ def execute_graph(
     rope_mode=1,
     return_qr=False,
     core_num=None,
+    functional=False,
 ):
     # E8M0 blocks auto_functionalized_v2 decomposition in Torch 2.12. Byte views
     # are zero-copy; the shared program still receives the original E8M0 dtype.
-    if w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value:
+    mx_scale_bytes = (
+        type(w_qr_quant_mode) is int
+        and w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value
+    )
+    if mx_scale_bytes:
         descale_x, descale_wqa, descale_wqb, descale_wkva = (
             value.view(_E8)
             for value in (descale_x, descale_wqa, descale_wqb, descale_wkva)
         )
-    q, descale_q, qr, descale_qr = execute_async(
+    outputs = execute_async(
         x,
         wqa,
         wqb,
@@ -17913,10 +17820,11 @@ def execute_graph(
         rope_mode=rope_mode,
         return_qr=return_qr,
         core_num=core_num,
+        functional=functional,
     )
-    if w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value:
-        descale_qr = descale_qr.view(_torch.uint8)
-    return q, descale_q, qr, descale_qr
+    if mx_scale_bytes:
+        return (*outputs[:3], outputs[3].view(_torch.uint8), *outputs[4:])
+    return outputs
 
 
 def graph_fake(*args, **attrs):
@@ -17955,9 +17863,6 @@ def register_torch():
         _torch.library.register_fake("cannbotdsl_quant_mla_prolog::" + name)(
             _with_torch_dfx(fake)
         )
-    _LIBRARY.impl(
-        "quant_mla_prolog", _with_torch_dfx(reject_functionalization), "Functionalize"
-    )
 
 
 if hasattr(_torch, "library"):
@@ -17968,21 +17873,17 @@ def validate_mx_scale_dtypes(descales, dtype):
     for name, value in zip(
         ("descale_x", "descale_wqa", "descale_wqb", "descale_wkva"), descales
     ):
-        if not isinstance(value, _torch.Tensor) or value.dtype != dtype:
-            actual = (
-                f"dtype {value.dtype}"
-                if isinstance(value, _torch.Tensor)
-                else describe_received_value(value)
-            )
+        if not isinstance(value, _torch.Tensor):
             raise host_validation_error(
-                TypeError,
-                f"{name} must be a {dtype} Tensor, got {actual}",
+                "INVALID_TYPE",
+                f"expected a {dtype} Tensor, got {describe_received_value(value)}",
                 parameter=name,
-                diagnostic=(
-                    ("error_for_invalid_dtype", str(value.dtype), str(dtype))
-                    if isinstance(value, _torch.Tensor)
-                    else None
-                ),
+            )
+        if value.dtype != dtype:
+            raise host_validation_error(
+                "INVALID_TYPE",
+                parameter=name,
+                diagnostic=("error_for_invalid_dtype", str(value.dtype), str(dtype)),
             )
 
 
@@ -18000,23 +17901,22 @@ def quant_mla_prolog(
     norm_weight_kva: _torch.Tensor,
     kv_cache: _torch.Tensor,
     cache_index: _torch.Tensor,
-    w_qr_quant_mode: WQrQuantMode,
-    qkv_quant_mode: QkvQuantMode,
+    w_qr_quant_mode: _Union[int, WQrQuantMode],
+    qkv_quant_mode: _Union[int, QkvQuantMode],
     *,
     quant_scale_kv: _Optional[_torch.Tensor] = None,
     rope_sin: _Optional[_torch.Tensor] = None,
     rope_cos: _Optional[_torch.Tensor] = None,
     norm_eps: float = 1e-5,
-    cache_mode: CacheMode = CacheMode.PA_BSND,
+    cache_mode: _Union[int, CacheMode] = CacheMode.PA_BSND,
     qr_scale: float = 1.0,
     kvr_scale: float = 1.0,
-    rope_mode: RopeMode = RopeMode.ROPE_INTERLEAVE_HALF,
+    rope_mode: _Union[int, RopeMode] = RopeMode.ROPE_INTERLEAVE_HALF,
     return_qr: bool = False,
 ) -> tuple[_torch.Tensor, _torch.Tensor, _torch.Tensor, _torch.Tensor]:
     if not isinstance(return_qr, bool):
         raise host_validation_error(
-            TypeError,
-            "Pass True to return QR or False to omit it. "
+            "INVALID_TYPE",
             f"return_qr must be bool, got {describe_received_value(return_qr)}",
             parameter="return_qr",
         )
@@ -18091,20 +17991,20 @@ def quant_mla_prolog_native(
     norm_weight_kva: _torch.Tensor,
     kv_cache: _torch.Tensor,
     cache_index: _torch.Tensor,
-    w_qr_quant_mode: WQrQuantMode,
-    qkv_quant_mode: QkvQuantMode,
+    w_qr_quant_mode: _Union[int, WQrQuantMode],
+    qkv_quant_mode: _Union[int, QkvQuantMode],
     *,
     quant_scale_kv: _Optional[_torch.Tensor] = None,
     rope_sin: _Optional[_torch.Tensor] = None,
     rope_cos: _Optional[_torch.Tensor] = None,
     norm_eps: float = 1e-5,
-    cache_mode: CacheMode = CacheMode.PA_BSND,
+    cache_mode: _Union[int, CacheMode] = CacheMode.PA_BSND,
     qr_scale: float = 1.0,
     kvr_scale: float = 1.0,
-    rope_mode: RopeMode = RopeMode.ROPE_INTERLEAVE_HALF,
+    rope_mode: _Union[int, RopeMode] = RopeMode.ROPE_INTERLEAVE_HALF,
     return_qr: bool = False,
 ) -> tuple[_torch.Tensor, _torch.Tensor, _torch.Tensor, _torch.Tensor]:
-    """Async entry: caller guarantees valid indices and prechecks quant_scale_kv.
+    """Async entry. Callers guarantee valid indices and a finite quant_scale_kv when used.
 
     Metadata checks and the shared program remain active. Direct invocation is
     not proof of Native binary installation; require mode must be tested separately.
@@ -18307,11 +18207,8 @@ def export_quant_mla_prolog():
         compile_export_variant(*parameters)
 
 
-for _entry in (quant_mla_prolog, quant_mla_prolog_native, quant_mla_prolog_precheck):
+for _entry in (quant_mla_prolog, quant_mla_prolog_native):
     _entry.WQrQuantMode = WQrQuantMode
     _entry.QkvQuantMode = QkvQuantMode
     _entry.CacheMode = CacheMode
     _entry.RopeMode = RopeMode
-
-
-quant_mla_prolog.precheck = quant_mla_prolog_precheck

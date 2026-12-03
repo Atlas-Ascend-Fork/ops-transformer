@@ -36,7 +36,7 @@
 
 `quant_mla_prolog`原地更新调用方传入的`kv_cache`，返回`q`、`descale_q`、`qr`、`descale_qr`。
 
-```text
+```python
 cann_ops_transformer.quant_mla_prolog(
     x,
     wqa,
@@ -298,7 +298,4 @@ print(q.shape, q.dtype)
 
 ## 异常说明
 
-| 异常 | 原因 |
-| --- | --- |
-| `cannbotdsl.CANNBotError` | 参数类型、shape、dtype、连续性、权重 ND/NZ 布局、模式取值或组合、标量取值不符合要求，或当前模式所需的 Tensor 缺失。 |
-| `NotImplementedError` | 使用尚未实现的`WQrQuantMode.A4W4_HIFLOAT4`（3）。 |
+[CANNBot DSL 官方 DFX 错误码与模板](https://gitcode.com/cann/cannbot-dsl/blob/master/docs/zh/api/diag/error_message.md)

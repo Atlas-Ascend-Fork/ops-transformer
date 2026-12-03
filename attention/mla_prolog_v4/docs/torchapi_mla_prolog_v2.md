@@ -36,7 +36,7 @@
 
 `mla_prolog_v2`原地更新调用方传入的`kv_cache`，返回`q`、`descale_q`、`qr`。
 
-```text
+```python
 cann_ops_transformer.mla_prolog_v2(
     x,
     wqa,
@@ -256,6 +256,4 @@ print(q.shape, q.dtype)
 
 ## 异常说明
 
-| 异常 | 原因 |
-| --- | --- |
-| `cannbotdsl.CANNBotError` | 参数类型、shape、dtype、连续性、权重 ND/NZ 布局、模式取值或组合、标量取值不符合要求，或当前模式所需的 Tensor 缺失。 |
+[CANNBot DSL 官方 DFX 错误码与模板](https://gitcode.com/cann/cannbot-dsl/blob/master/docs/zh/api/diag/error_message.md)

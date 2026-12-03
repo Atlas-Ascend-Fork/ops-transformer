@@ -23,6 +23,7 @@ import os
 import pytest
 import torch
 import torch_npu
+from cannbotdsl import CANNBotError
 
 
 QKV_MODES = {
@@ -54,8 +55,6 @@ def check_enum_contract(module):
         "RopeMode": ROPE_MODES,
     }
     expected["WQrQuantMode"] = WEIGHT_MODES
-    entries.append(module.quant_mla_prolog_precheck)
-    assert operator.precheck is module.quant_mla_prolog_precheck
     attrs = dict(
         qkv_quant_mode=operator.QkvQuantMode.A16C16,
         cache_mode=operator.CacheMode.PA_BSND,
@@ -83,8 +82,8 @@ def check_enum_contract(module):
                 key: member.value for key, member in enum.__members__.items()
             } == members
         for attr in attrs:
-            for bad in (0, 1, 2, 3, True, 1.0, "1", None, foreign):
-                with pytest.raises(TypeError, match=attr):
+            for bad in (-1, 99, True, 1.0, "1", None, foreign):
+                with pytest.raises(CANNBotError, match=attr):
                     entry(*inputs, **dict(attrs, **{attr: bad}))
     namespace = torch.ops.cannbotdsl_quant_mla_prolog
     with (
@@ -127,7 +126,7 @@ def check_enum_contract(module):
                 **dict(attrs, w_qr_quant_mode=operator.WQrQuantMode.A4W4_HIFLOAT4),
             )
     module.validate_modes(1, 0, 0, 2)
-    with pytest.raises(ValueError, match="rope_mode"):
+    with pytest.raises(CANNBotError, match="rope_mode"):
         module.validate_modes(1, 0, 0, 3)
     profiles = module.default_profiles()
     assert {p["rope_mode"] for p in profiles} == {0, 1, 2}
@@ -183,7 +182,7 @@ def check_weight_descale_format_contract(module, torch_npu, device_args, attrs, 
             else:
                 packed = pack_scale(device_args[index].cpu().view(torch.uint8))
                 bad[index] = make_nz_weight_descale(packed, torch_npu)
-            with pytest.raises(ValueError, match="must match weight format"):
+            with pytest.raises(CANNBotError, match="must match weight format"):
                 module.quant_mla_prolog_native(
                     *bad[:13],
                     **public_attributes(module.quant_mla_prolog_native, attrs, bad),
@@ -200,7 +199,7 @@ def check_return_qr_contract(operator):
         torch.ops.cannbotdsl_quant_mla_prolog.quant_mla_prolog, "default"
     ) as dispatch:
         for value in (0, 1, -1, 0.0, 1.0, None, "true", [], torch.tensor(True)):
-            with pytest.raises(TypeError, match="^return_qr must be bool$"):
+            with pytest.raises(CANNBotError, match="return_qr must be bool"):
                 operator(*inputs, **attrs, return_qr=value)
         dispatch.assert_not_called()
         for value in (False, True):

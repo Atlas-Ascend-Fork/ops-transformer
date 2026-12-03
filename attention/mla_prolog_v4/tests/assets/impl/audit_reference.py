@@ -23,6 +23,7 @@ import os
 import pytest
 import torch
 import torch_npu
+from cannbotdsl import CANNBotError
 
 
 QKV_MODES = {
@@ -73,7 +74,7 @@ def check_enum_contract(module):
             } == members
         for attr in attrs:
             for bad in (0, 1, 2, 3, True, 1.0, "1", None, foreign):
-                with pytest.raises(TypeError, match=attr):
+                with pytest.raises(CANNBotError, match=attr):
                     entry(*inputs, **dict(attrs, **{attr: bad}))
     namespace = torch.ops.cannbot_dsl_mla_prolog_v4
     with (
@@ -105,7 +106,7 @@ def check_enum_contract(module):
         for argument in arguments.values():
             assert argument.kwarg_only == argument.has_default_value()
     module.validate_schema_modes(0, 0, 2)
-    with pytest.raises(ValueError, match="rope_mode"):
+    with pytest.raises(CANNBotError, match="rope_mode"):
         module.validate_schema_modes(0, 0, 3)
 
 
