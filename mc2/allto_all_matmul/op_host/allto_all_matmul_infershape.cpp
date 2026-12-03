@@ -157,6 +157,10 @@ static ge::graphStatus GetMatmulAxisInfoForAlltoAllMatmul(const gert::InferShape
                   OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x1 and x2",
                                                            "The K dimensions of x1 and x2 are inconsistent"),
                   return ge::GRAPH_FAILED);
+        OPS_CHECK(shape.m % shape.rankNum != 0,
+                  OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), "x1", std::to_string(shape.m).c_str(),
+                                                        "The first dimension of x1 must be divisible by rankSize"),
+                  return ge::GRAPH_FAILED);
     }
 
     OP_LOGD(INNER_DEBUG, "Matmul m is: %ld, n is: %ld, k1 is: %ld, k2 is: %ld. transX2 is: %d", shape.m, shape.n,
