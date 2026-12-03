@@ -1279,11 +1279,7 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ConvertInt8Bat
     PipeBarrier<PIPE_V>();
     SetFlag<HardEvent::V_MTE2>(slot + SYNC_INPUT_BUF1_FLAG);
     WaitFlag<HardEvent::MTE3_V>(slot);
-    if constexpr (IsSameType<KV_T, bfloat16_t>::value) {
-        Cast(output, values, RoundMode::CAST_RINT, staged * DIM);
-    } else {
-        Cast(output, values, RoundMode::CAST_ROUND, staged * DIM);
-    }
+    Cast(output, values, RoundMode::CAST_RINT, staged * DIM);
     SetFlag<HardEvent::V_MTE3>(slot);
     WaitFlag<HardEvent::V_MTE3>(slot);
     if (!wrapOutput) {
