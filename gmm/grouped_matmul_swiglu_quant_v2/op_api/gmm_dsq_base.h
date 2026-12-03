@@ -758,6 +758,11 @@ protected:
                 }
             } else if (w->GetDataType() == DataType::DT_INT8) {
                 OP_CHECK_DTYPE_NOT_SUPPORT(wScale, WEIGHT_SCALE_DTYPE_SUPPORT_LIST, return false);
+                if (wScale->GetDataType() != DataType::DT_FLOAT) {
+                    OP_LOGW("In op [%s], A2/A3 A8W8 weightScale[%zu] should use FLOAT for correct computation, "
+                            "but got [%s]. Warning only; continuing with existing processing.",
+                            opName_.c_str(), i, op::ToString(wScale->GetDataType()).GetString());
+                }
             }
         }
         OP_CHECK_DTYPE_NOT_SUPPORT(gmmDsqParams_.x, X_DTYPE_SUPPORT_LIST, return false);
