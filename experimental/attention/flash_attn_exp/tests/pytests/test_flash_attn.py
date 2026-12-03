@@ -129,6 +129,7 @@ if __name__ == "__main__":
                 args.perf_cold_thr,
                 out,
                 case_names=run_cases,
+                device_id=args.device_id,
                 one_by_one=True,
             )
         else:
@@ -139,6 +140,7 @@ if __name__ == "__main__":
                 args.perf_runs,
                 args.perf_cold_thr,
                 case_names=run_cases,
+                device_id=args.device_id,
                 output_dir=str(out.resolve()),
             )
             csv_path = run_batch_msprof(script, out)

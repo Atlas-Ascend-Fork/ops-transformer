@@ -18,9 +18,15 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 
-def build_case_script(case: Dict, runs: int, case_name: str, device_id: int = 0) -> str:
+def _is_hot(case: Dict, cold_thr: int) -> bool:
+    return case.get("S1", 9999) > cold_thr
+
+
+def build_case_script(
+    case: Dict, runs: int, case_name: str, device_id: int = 0, *, cold_thr: int = 16
+) -> str:
     """Build a single-case Python script for msprof."""
-    is_hot = case.get("S1", 9999) > 16
+    is_hot = _is_hot(case, cold_thr)
     mode = "hot" if is_hot else "cold"
     params_repr = _serialize_params(case)
 
@@ -32,7 +38,7 @@ def build_case_script(case: Dict, runs: int, case_name: str, device_id: int = 0)
         f"torch.npu.set_device({device_id})",
         "from core.data import flash_attn_inputs",
         "from cann_ops_transformer.ops import flash_attn_exp, flash_attn_exp_metadata",
-        "device = torch.device('npu:0')",
+        f"device = torch.device('npu:{device_id}')",
         f"c = {params_repr}",
         f"print('CASE {case_name}  {mode}  runs={runs}')",
         "",
@@ -196,12 +202,13 @@ def run_all_perf(
     csv_w.writeheader()
 
     for i, (c, name) in enumerate(zip(cases, names)):
-        tag = f"{'hot' if c.get('S1', 9999) > cold_thr else 'cold'}{i}"
+        mode = "hot" if _is_hot(c, cold_thr) else "cold"
+        tag = f"{mode}{i}"
         case_dir_name = name.replace("/", "_")
         case_dir = output_dir / case_dir_name
         case_dir.mkdir(parents=True, exist_ok=True)
 
-        script = build_case_script(c, runs, name, device_id)
+        script = build_case_script(c, runs, name, device_id, cold_thr=cold_thr)
         script_path = case_dir / "_perf_sweep.py"
         script_path.write_text(script)
 
@@ -224,7 +231,6 @@ def run_all_perf(
         crashed = False
         error_msg = ""
         avg_us = 0.0
-        mode = "hot" if c.get("S1", 9999) > cold_thr else "cold"
 
         if result.returncode != 0:
             crashed = True
@@ -349,13 +355,15 @@ def build_batch_script(
     output_dir: str = ".",
 ) -> str:
     """Build a single script with all cases for batch msprof."""
-    hot = [(i, c) for i, c in enumerate(cases) if c.get("S1", 9999) > cold_thr]
-    cold = [(i, c) for i, c in enumerate(cases) if c.get("S1", 9999) <= cold_thr]
     names = case_names or [f"case_{i}" for i in range(len(cases))]
-
-    case_dicts = _serialize_cases(cases)
-    hot_names = repr([names[i] for i, _ in hot])
-    cold_names = repr([names[i] for i, _ in cold])
+    hot, cold = [], []
+    for i, case in enumerate(cases):
+        group = hot if _is_hot(case, cold_thr) else cold
+        group.append((names[i], _serialize_one(case)))
+    hot_names = [name for name, _ in hot]
+    cold_names = [name for name, _ in cold]
+    hot_cases = [case for _, case in hot]
+    cold_cases = [case for _, case in cold]
 
     lines = [
         "import sys, os",
@@ -365,38 +373,24 @@ def build_batch_script(
         f"torch.npu.set_device({device_id})",
         "from core.data import flash_attn_inputs",
         "from cann_ops_transformer.ops import flash_attn_exp, flash_attn_exp_metadata",
-        "device = torch.device('npu:0')",
-        f"_hot_cases = {case_dicts['hot']}",
-        f"_cold_cases = {case_dicts['cold']}",
-        f"_hot_names = {hot_names}",
-        f"_cold_names = {cold_names}",
+        f"device = torch.device('npu:{device_id}')",
+        f"_hot_cases = {hot_cases!r}",
+        f"_cold_cases = {cold_cases!r}",
+        f"_hot_names = {hot_names!r}",
+        f"_cold_names = {cold_names!r}",
         f"_perf_log = open({repr(str(Path(output_dir) / '_perf_log.jsonl'))}, 'w')",
         f"print(f'PERF total={len(cases)} hot={len(hot)} cold={len(cold)} runs={runs}')",
         "",
     ]
 
-    for idx, (orig_i, c) in enumerate(hot):
+    for idx in range(len(hot)):
         lines.extend(_gen_batch_hot(idx, runs, len(hot)))
 
-    for idx, (orig_i, c) in enumerate(cold):
+    for idx in range(len(cold)):
         lines.extend(_gen_batch_cold(idx, runs, len(cold)))
 
     lines.append("print('PERF_DONE')")
     return "\n".join(lines)
-
-
-def _serialize_cases(cases):
-    """For batch mode: serialize only the cases used."""
-    hot_items = []
-    cold_items = []
-    thr = 16
-    for c in cases:
-        s = _serialize_one(c)
-        if c.get("S1", 9999) > thr:
-            hot_items.append(s)
-        else:
-            cold_items.append(s)
-    return {"hot": repr(hot_items), "cold": repr(cold_items)}
 
 
 def _serialize_one(c):
