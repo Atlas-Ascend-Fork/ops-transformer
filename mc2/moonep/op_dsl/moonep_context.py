@@ -18,6 +18,7 @@ workspace 是本 rank 私有的注册内存，不受 HCCL_BUFFSIZE 约束。
 
 from __future__ import annotations
 
+import os
 import threading
 from collections import deque
 from contextlib import contextmanager
@@ -218,15 +219,34 @@ def normalize_group_list(context, tensors, op_name, *, min_groups=2, max_groups=
     return tensors, widths
 
 
+def _parse_alloc_conf(conf_str):
+    """将 PYTORCH_NPU_ALLOC_CONF 解析为 dict。"""
+    result = {}
+    if not conf_str:
+        return result
+    for item in conf_str.split(","):
+        item = item.strip()
+        if not item or ":" not in item:
+            continue
+        k, v = item.split(":", 1)
+        result[k.strip()] = v.strip()
+    return result
+
+
 @contextmanager
 def _allocator_config_guard(**kwargs):
     """临时覆盖 NPU allocator 设置（``key: value`` 形式），退出时恢复原值。
+
+    基于 ``PYTORCH_NPU_ALLOC_CONF`` 环境变量读取原值，不依赖
+    ``_get_allocator_settings``（该接口在部分 torch_npu 版本中缺失）。
 
     workspace 等须注册 UbMem 供对端访问的张量，分配期间用本守卫强制
     ``expandable_segments=False``——可扩展段分配的设备虚拟地址无进程间
     通信能力，注册内存建连会得到不可用的地址。
     """
-    old = torch.npu.memory._get_allocator_settings()
+    env_conf = _parse_alloc_conf(os.environ.get("PYTORCH_NPU_ALLOC_CONF", ""))
+    # 记录每个键的原始值；缺失时按 torch_npu 默认值（expandable_segments 默认 False）
+    old = {k: env_conf.get(k, "False") for k in kwargs}
     try:
         for k, v in kwargs.items():
             torch.npu.memory._set_allocator_settings(f"{k}:{v}")
