@@ -346,7 +346,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
       <tr>
         <td>quantScaleCkvOptional</td>
         <td>Input</td>
-        <td>Parameter for quantizing the kvCache output data.</td>
+        <td>Parameter for quantizing the kvCache output data, and also participates in the scaling of queryRopeOut.</td>
         <td>            Supports non-empty tensor (required only for the INT8 dtype use case).
         </td>
         <td>FLOAT</td>

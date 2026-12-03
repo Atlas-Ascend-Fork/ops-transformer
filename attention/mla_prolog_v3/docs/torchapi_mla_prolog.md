@@ -209,7 +209,7 @@ cann_ops_transformer.mla_prolog(
 | dequant_scale_w_dq | Tensor | 可选 | `weight_dq`的反量化参数，不支持非连续，数据格式支持 ND。`weight_quant_mode=2/4/5`时 shape 为`[1, Hcq]`，`weight_quant_mode=3`时 shape 为`[Hcq, He/32]`，dtype 约束同`dequant_scale_x`。默认值为`None`。 | 同`dequant_scale_x` | weight_quant_mode=2/4/5：`[1, Hcq]`；weight_quant_mode=3：`[Hcq, He/32]` |
 | dequant_scale_w_uq_qr | Tensor | 可选 | `weight_uq_qr`的反量化参数，用于 MatmulQcQr 矩阵乘后反量化操作的 perchannel 参数，不支持非连续，数据格式支持 ND。`weight_quant_mode=1/2/4/5`时 shape 为`[1, N*(D+Dr)]`，`weight_quant_mode=3`时 shape 为`[N*(D+Dr), Hcq/32]`，dtype 约束同`dequant_scale_x`。默认值为`None`。 | 同`dequant_scale_x` | weight_quant_mode=1/2/4/5：`[1, N*(D+Dr)]`；weight_quant_mode=3：`[N*(D+Dr), Hcq/32]` |
 | dequant_scale_w_dkv_kr | Tensor | 可选 | `weight_dkv_kr`的反量化参数，不支持非连续，数据格式支持 ND。`weight_quant_mode=2/4/5`时 shape 为`[1, Hckv+Dr]`，`weight_quant_mode=3`时 shape 为`[Hckv+Dr, He/32]`，dtype 约束同`dequant_scale_x`。默认值为`None`。 | 同`dequant_scale_x` | weight_quant_mode=2/4/5：`[1, Hckv+Dr]`；weight_quant_mode=3：`[Hckv+Dr, He/32]` |
-| quant_scale_ckv | Tensor | 可选 | 用于对 kv_cache 输出数据做量化操作的参数，不支持非连续，数据格式支持 ND。`kv_cache_quant_mode=1`时 shape 为`[1]`；`kv_cache_quant_mode=2`时 shape 为`[1, Hckv]`；`kv_cache_quant_mode=3`时无需赋值。全量化 KV per-tensor 场景（`kv_cache_quant_mode=1`且`weight_quant_mode`为 2/3/4/5）时须传入。默认值为`None`。 | torch.float32 | `kv_cache_quant_mode=1`：`[1]`；`kv_cache_quant_mode=2`：`[1, Hckv]` |
+| quant_scale_ckv | Tensor | 可选 | 用于对kv_cache输出数据做量化操作，也参与query_rope的缩放，不支持非连续，数据格式支持 ND。`kv_cache_quant_mode=1`时 shape 为`[1]`；`kv_cache_quant_mode=2`时 shape 为`[1, Hckv]`；`kv_cache_quant_mode=3`时无需赋值。全量化 KV per-tensor 场景（`kv_cache_quant_mode=1`且`weight_quant_mode`为 2/3/4/5）时须传入。默认值为`None`。 | torch.float32 | `kv_cache_quant_mode=1`：`[1]`；`kv_cache_quant_mode=2`：`[1, Hckv]` |
 | quant_scale_ckr | Tensor | 可选 | 用于对 kr_cache 输出数据做量化操作的参数，不支持非连续，数据格式支持 ND。`kv_cache_quant_mode=2`时 shape 为`[1, Dr]`；`kv_cache_quant_mode=1/3`时无需赋值。默认值为`None`。 | torch.float32 | `[1, Dr]` |
 | smooth_scales_cq | Tensor | 可选 | 用于对 RMSNorm_cq 输出做动态量化操作的参数，不支持非连续，数据格式支持 ND。`weight_quant_mode=1/2/4/5`时 shape 为`[1, Hcq]`。默认值为`None`。 | torch.float32 | `[1, Hcq]` |
 | actual_seq_len | Tensor | 可选 | 表示每个 batch 中的序列长度，以前缀和的形式储存，不支持非连续，数据格式支持 ND，仅 BS 合轴且`cache_mode`为"PA_BLK_BSND"/"PA_BLK_NZ"时需要传入。默认值为`None`。 | torch.int32 | `[B]` |
@@ -262,7 +262,7 @@ cann_ops_transformer.mla_prolog(
     | Hckv | kv 低秩矩阵维度，也是 query 最后一维 | 取值固定为：512 |
     | Dtile | kv_cache 的 D 轴维度 | 取值固定为：pertoken-pergroup 场景（`kv_cache_quant_mode=3`）下为 656，非 pertoken-pergroup 场景下为 512 |
     | D | qk nope head dim | Dr=64 时取值固定为 128、192；Dr=0 时取值固定为 256 |
-    | Dr | qk rope head dim | 取值固定为 64；也可为 0。Dr=0 时 D=256，query_rope 最后一维为 0，query 最后一维仍为 512 |
+    | Dr | qk rope head dim | 取值固定为 0、64。Dr=0 时 D=256，query_rope 最后一维为 0，query 最后一维仍为 512 |
     | Nkv | kv 的 head 数 | 取值固定为：1 |
     | BlockNum | PagedAttention 场景下的块数 | 取值为计算 `B*Skv/BlockSize` 的结果后向上取整（Skv 表示 kv 的序列长度，允许取 0） |
     | BlockSize | PagedAttention 场景下的块大小 | 取值范围：16-1024，且为 16 的倍数 |

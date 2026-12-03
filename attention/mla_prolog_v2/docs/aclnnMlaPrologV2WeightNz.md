@@ -370,7 +370,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
       <tr>
         <td>quantScaleCkvOptional</td>
         <td>输入</td>
-        <td>用于对kvCache输出数据做量化操作的参数。</td>
+        <td>用于对kvCache输出数据做量化操作，也参与queryRopeOut的缩放</td>
         <td>
             支持非空Tensor（仅INT8 dtype场景需传）
         </td>

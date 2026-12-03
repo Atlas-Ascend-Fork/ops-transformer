@@ -468,7 +468,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
       <tr>
         <td>quantScaleCkvOptional</td>
         <td>输入</td>
-        <td>用于对kvCache输出数据做量化操作的参数。</td>
+        <td>用于对kvCache输出数据做量化操作，也参与queryRopeOut的缩放</td>
         <td>支持非空Tensor（kvCacheQuantMode=1/2的场景需传）</td>
         <td>FLOAT</td>
         <td>ND</td>
@@ -923,7 +923,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
       <tr>
         <td>Dr</td>
         <td>qk rope head dim</td>
-        <td>取值固定为64；也可为0。Dr=0时D=256，queryRopeOut最后一维为0，queryOut最后一维仍为512</td>
+        <td>取值固定为0、64。Dr=0时D=256，queryRopeOut最后一维为0，queryOut最后一维仍为512</td>
       </tr>
       <tr>
         <td>Nkv</td>
@@ -969,6 +969,13 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
       </tr>
     </tbody>
   </table>
+
+<!-- npu="A3,910b" id8 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持Dr=0，但仅weightQuantMode=2且kvCacheQuantMode=3时支持；其他场景Dr取值固定为64。
+<!-- end id8 -->
+<!-- npu="950" id9 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：不支持Dr=0，Dr取值固定为64。
+<!-- end id9 -->
 </details>
 
   <details>
