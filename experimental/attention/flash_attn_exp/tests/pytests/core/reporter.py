@@ -11,6 +11,7 @@
 """终端表格 + CSV 报告。"""
 
 import csv
+import math
 from pathlib import Path
 from typing import Dict
 
@@ -137,6 +138,6 @@ class Reporter:
 
 
 def _pct(v) -> str:
-    if v is None or v == float("nan") or v < 0:
+    if v is None or math.isnan(v) or v < 0:
         return ""
     return f"{v * 100:.4f}%"
