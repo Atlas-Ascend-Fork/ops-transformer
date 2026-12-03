@@ -283,7 +283,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
       <td>activeNum（int64_t）</td>
       <td>输入</td>
       <td>表示总的最大处理row数，具体行为依产品而定</td>
-      <td><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：dropPadMode=0时，activeNum支持大于等于-1的值；-1、0表示不限制处理行数，大于0时最多处理min(activeNum, NUM_ROWS*K)行。<term>Ascend 950PR&950DT系列产品</term>：该属性不用于限制处理行数，仅接受-1、0或NUM_ROWS*K。</td>
+      <td>不同产品的参数取值及行为差异详见“不同产品支持情况差异”。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -526,6 +526,15 @@ aclnnStatus aclnnMoeInitRoutingV3(
   </tbody></table>
 
 - **不同产品支持情况差异**
+  - activeNum支持情况差异：
+
+    <!-- npu="A3,910b" id16 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：dropPadMode=0时，activeNum支持大于等于-1的值；-1、0表示不限制处理行数，大于0时最多处理min(activeNum, NUM_ROWS*K)行。
+    <!-- end id16 -->
+    <!-- npu="950" id17 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：该属性不用于限制处理行数，仅接受-1、0或NUM_ROWS*K。
+    <!-- end id17 -->
+
   - quantMode支持情况差异：
 
     <!-- npu="A3,910b" id7 -->
@@ -606,6 +615,10 @@ aclnnStatus aclnnMoeInitRoutingV3(
 
 ## 约束说明
 
+<!-- npu="950" id15 -->
+- 输入`expertIdx`的元素限制：<term>Ascend 950PR&950DT系列产品</term>，元素个数须满足`NUM_ROWS * K ≤ 2147483647`。
+<!-- end id15 -->
+
 - 确定性计算：
   - aclnnMoeInitRoutingV3默认确定性实现。
 
@@ -640,13 +653,15 @@ aclnnStatus aclnnMoeInitRoutingV3(
     </table>
 
 - 空Tensor处理：
+  <!-- npu="A3,910b" id19 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：NUM_ROWS=0时进入空Tensor处理路径。
+  <!-- end id19 -->
+  <!-- npu="950" id20 -->
   - <term>Ascend 950PR&950DT系列产品</term>：NUM_ROWS=0或K=0时没有路由元素，进入空Tensor处理路径，专家计数为0；输出shape仍需满足相应模式的约束。
   - <term>Ascend 950PR&950DT系列产品</term>：NUM_ROWS*K&gt;0且H=0时仍走正常路由流程，生成expandedRowIdxOut和expertTokensCountOrCumsumOut。
+  <!-- end id20 -->
 
 - 不支持输入为inf/-inf/nan。
-
-- expertIdx中-1（无效专家）的支持情况存在产品差异：仅<term>Ascend 950PR&950DT系列产品</term>支持在expertIdx中输入-1；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>不支持，expertIdx的取值范围为[0, expertNum-1]。详见"不同产品支持情况差异"章节。
 
 ## 调用示例
 

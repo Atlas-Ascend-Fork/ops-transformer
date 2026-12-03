@@ -14,6 +14,7 @@
  */
 #include "moe_init_routing_v3_tiling_arch35.h"
 #include "common/include/op_host/op_const_def_transformer.h"
+#include <limits>
 
 namespace optiling {
 constexpr int64_t DIM_VALUE_ONE = 1LL;
@@ -687,6 +688,14 @@ ge::graphStatus MoeInitRoutingV3TilingArch35::CheckInputExpertIdx()
                 OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "expert_idx dim[0]", std::to_string(expertIdxDim0),
                                           std::to_string(xDim0)),
                 return ge::GRAPH_FAILED);
+    const int64_t expertIdxDim1 = expertIdxShape_.GetDim(1);
+    if (expertIdxDim1 > 0) {
+        OP_CHECK_IF(expertIdxDim0 > std::numeric_limits<int32_t>::max() / expertIdxDim1,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        context_->GetNodeName(), "shape of expert_idx", Ops::Base::ToString(expertIdxShape_),
+                        "the number of elements in expert_idx must be less than or equal to INT32_MAX"),
+                    return ge::GRAPH_FAILED);
+    }
 
     return ge::GRAPH_SUCCESS;
 }
