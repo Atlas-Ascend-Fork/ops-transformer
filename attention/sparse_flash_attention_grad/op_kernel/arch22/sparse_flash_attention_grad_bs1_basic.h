@@ -507,12 +507,13 @@ __aicore__ inline void SelectedAttentionGradBasic<SFAGT>::ProcessDeterministic(
             }
         }
 
-        if (cubeBlockIdx < usedCoreNum && task > 0) {
+        if (cubeBlockIdx < usedCoreNum && task > 0 && runInfo[1 - mmPingPongIdx].valid) {
             int64_t taskMod = runInfo[1 - mmPingPongIdx].task & 1;
             CrossCoreWaitFlag<2, PIPE_MTE2>(taskMod == 0 ? CUBE_WAIT_VEC_PING : CUBE_WAIT_VEC_PONG);
             runInfo[1 - mmPingPongIdx].noReload = true;
             cubeOp.cube345Process(runInfo[1 - mmPingPongIdx], lastblkCntOffset, 1 - mmPingPongIdx);
             runInfo[1 - mmPingPongIdx].noReload = false;
+            runInfo[1 - mmPingPongIdx].valid = false;
             CrossCoreSetFlag<0, PIPE_FIX>(SCATTER_CUBE_SYNC_FLAG);
             CrossCoreWaitFlag<0, PIPE_FIX>(SCATTER_CUBE_SYNC_FLAG);
             CrossCoreSetFlag<2, PIPE_FIX>(SCATTER_SYNC_FLAG);
@@ -598,13 +599,17 @@ __aicore__ inline void SelectedAttentionGradBasic<SFAGT>::ProcessDeterministic(
                 scatterRunInfo.changeS1 = false;
             }
 
-            int64_t taskMod1 = runInfo[1 - mmPingPongIdx].task & 1;
-            CrossCoreWaitFlag(taskMod1 == 0 ? VEC_WAIT_CUBE_PING : VEC_WAIT_CUBE_PONG);
-            vecOp.Process(runInfo[1 - mmPingPongIdx]);
-            CrossCoreSetFlag<2, PIPE_MTE3>(taskMod1 == 0 ? CUBE_WAIT_VEC_PING : CUBE_WAIT_VEC_PONG);
+            bool hasPendingTask = runInfo[1 - mmPingPongIdx].valid;
+            if (hasPendingTask) {
+                int64_t taskMod1 = runInfo[1 - mmPingPongIdx].task & 1;
+                CrossCoreWaitFlag(taskMod1 == 0 ? VEC_WAIT_CUBE_PING : VEC_WAIT_CUBE_PONG);
+                vecOp.Process(runInfo[1 - mmPingPongIdx]);
+                runInfo[1 - mmPingPongIdx].valid = false;
+                CrossCoreSetFlag<2, PIPE_MTE3>(taskMod1 == 0 ? CUBE_WAIT_VEC_PING : CUBE_WAIT_VEC_PONG);
+            }
 
             CrossCoreWaitFlag<2, PIPE_MTE2>(SCATTER_SYNC_FLAG);
-            scatterRunInfo = runInfo[1 - mmPingPongIdx];
+            scatterRunInfo = hasPendingTask ? runInfo[1 - mmPingPongIdx] : tmpScatterRunInfoDet;
             ScatterAddByS1(vecOp, actual_seq_qlen, actual_seq_kvlen);
         }
 
