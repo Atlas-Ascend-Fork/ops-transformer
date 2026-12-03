@@ -217,6 +217,9 @@ ge::graphStatus MQSMLAInfoParser::GetOpParaInfo()
 
 ge::graphStatus MQSMLAInfoParser::GetInOutDataType()
 {
+    if (mqsmlaParams_.q.desc == nullptr || mqsmlaParams_.attnOut.desc == nullptr) {
+        return ge::GRAPH_FAILED;
+    }
     mqsmlaQType_ = mqsmlaParams_.q.desc->GetDataType();
     mqsmlaOutputType_ = mqsmlaParams_.attnOut.desc->GetDataType();
     if (mqsmlaParams_.oriKv.desc != nullptr) {
