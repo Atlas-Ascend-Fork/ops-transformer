@@ -39,6 +39,8 @@ constexpr uint32_t SELF_STATE_OFFSET = 256 * 1024;
 // 避免小 EP 场景下仅按 EP * STATE_OFFSET 预留导致访问越过 winSize。
 constexpr uint32_t SELF_STATE_REGION_SIZE = 256 * 1024;
 constexpr uint32_t STATE_OFFSET = 512;
+// A3 W4 V2 status must not alias the W8 int64 barrier counters.
+constexpr uint32_t V2_RANK_STATE_OFFSET = 64 * 1024;
 constexpr uint32_t SYNC_STATE_RESERVED_SIZE = SELF_STATE_OFFSET + SELF_STATE_REGION_SIZE;
 
 template <typename T>
@@ -219,12 +221,8 @@ public:
             // A2 只使用按 rank 分配的 CrossRankSync 状态区。
             m_tailReservedSize = static_cast<size_t>(m_rankSize) * STATE_OFFSET;
         } else {
-            // A3 尾部同时容纳：
-            // 1. [0, rankSize * STATE_OFFSET) 的 per-rank 同步状态；
-            // 2. [SELF_STATE_OFFSET, SELF_STATE_OFFSET + SELF_STATE_REGION_SIZE)
-            //    的 per-block 本轮状态。
-            // 当前支持的最大 rankSize 为 128，per-rank 区最多 64KB，不会与
-            // 256KB 起始的 self-state 区重叠。
+            // A3 尾部先放 CrossRankSync 计数器，再从 V2_RANK_STATE_OFFSET 放 V2 的 per-rank 标志。
+            // EP128 时 V2 标志槽占 [64 KiB, 128 KiB)，per-block 状态从 SELF_STATE_OFFSET（256 KiB）开始。
             m_tailReservedSize =
                 static_cast<size_t>(SYNC_STATE_RESERVED_SIZE) > static_cast<size_t>(m_rankSize) * STATE_OFFSET ?
                     static_cast<size_t>(SYNC_STATE_RESERVED_SIZE) :
@@ -576,7 +574,8 @@ public:
     {
         uint32_t stateOffset_ = STATE_OFFSET;
 
-        uint64_t flag_offset = ((m_segmentSize - m_tailReservedSize)) + m_rank * stateOffset_;
+        uint64_t flag_offset =
+            (m_segmentSize - m_tailReservedSize) + (IS_A2 ? 0U : V2_RANK_STATE_OFFSET) + m_rank * stateOffset_;
         int vec_size = get_block_num();
         int vec_id = get_block_idx();
 
@@ -614,7 +613,8 @@ public:
     FORCE_INLINE_AICORE
     void CrossRankSyncV2SetWithMask(AscendC::LocalTensor<int32_t> ctrBuffer, AscendC::LocalTensor<int32_t> rankMask)
     {
-        uint64_t flag_offset = (m_segmentSize - m_tailReservedSize) + m_rank * STATE_OFFSET;
+        uint64_t flag_offset =
+            (m_segmentSize - m_tailReservedSize) + (IS_A2 ? 0U : V2_RANK_STATE_OFFSET) + m_rank * STATE_OFFSET;
         int vec_size = get_block_num();
         int vec_id = get_block_idx();
         BeginCrossRankSyncV2Set(ctrBuffer);
@@ -634,7 +634,7 @@ public:
                              AscendC::LocalTensor<uint32_t> gatherTmpTensor,
                              AscendC::LocalTensor<float> statusSumOutTensor)
     {
-        uint64_t flag_offset = ((m_segmentSize - m_tailReservedSize));
+        uint64_t flag_offset = (m_segmentSize - m_tailReservedSize) + (IS_A2 ? 0U : V2_RANK_STATE_OFFSET);
         int vec_size = get_block_num();
         int vec_id = get_block_idx();
         uint32_t stateOffset_ = STATE_OFFSET;
@@ -696,7 +696,7 @@ public:
     FORCE_INLINE_AICORE
     void CrossRankSyncV2WaitWithMask(AscendC::LocalTensor<int32_t> rankMask)
     {
-        uint64_t flag_offset = m_segmentSize - m_tailReservedSize;
+        uint64_t flag_offset = (m_segmentSize - m_tailReservedSize) + (IS_A2 ? 0U : V2_RANK_STATE_OFFSET);
         int vec_size = get_block_num();
         int vec_id = get_block_idx();
         AscendC::CrossCoreSetFlag<0x0, PIPE_MTE3>(SEND_SYNC_EVENT_ID);
@@ -724,14 +724,15 @@ public:
     // 将全卡同步函数实际操作的本地 peermem 内存区域通过 exceptionDump 进行 dump。
     // 使用带 stride 的 Dump 跳过空洞，避免 dump 整个 1MB。
     //
-    // 布局参考（相对 flag_offset = m_segmentSize - MB_SIZE）：
+    // 布局参考（相对同步状态区基址 m_segmentSize - m_tailReservedSize）：
     //   CrossRankSync（本 rank peermem 收到所有 rank 的 counter，按 world_size 存）：
-    //     - sync_counter[rank][16] int32_t（每 rank 64B，仅 [0]4B 被读写）
-    //     - sync_base: 1 个 int32_t（位于偏移 2048*4=8192B 处）
+    //     - sync_counter 每 rank 以 64B 为步长，读写槽首的 int64_t
+    //     - sync_base 为槽区之后的一个 int64_t，偏移为 m_rankSize * 64B
     //   CrossRankSyncV2（per-rank status 按 world_size 存，selfStatus 按本 rank AIV 核数存）：
     //     - InitStatusTargetSum 写 selfStatus[GetBlockIdx() * UB_ALIGN]（4B，UB_ALIGN=32）
     //     - CrossRankSyncV2Set 写 per-rank status[m_rank*STATE_OFFSET]（32B）到其他 rank
-    //     - CrossRankSyncV2Wait 读 per-rank status[startRankId*STATE_OFFSET]（4B，stride 64B）
+    //     - CrossRankSyncV2Wait 按 STATE_OFFSET（512B）读取各 rank 标志的首个 int32_t
+    //     - A3 的 per-rank 标志读写均相对于 V2_RANK_STATE_OFFSET
     //
     // 模板参数 ExceptionDumpT 需提供：
     //   void Dump(GM_ADDR dumpAddr, size_t blockCount, size_t blockLen, size_t srcStride)
@@ -751,7 +752,8 @@ public:
 
         // Region 2: CrossRankSyncV2 per-rank status，每 rank 32B（V2Set 写 8 int32_t）
         // 访问模式：[rank*512B, rank*512B+32B)，共 m_rankSize 个 block，stride=STATE_OFFSET
-        exceptionDump.Dump(base, static_cast<size_t>(m_rankSize), UB_ALIGN, static_cast<size_t>(STATE_OFFSET));
+        exceptionDump.Dump(base + (IS_A2 ? 0U : V2_RANK_STATE_OFFSET), static_cast<size_t>(m_rankSize), UB_ALIGN,
+                           static_cast<size_t>(STATE_OFFSET));
 
         // Region 3: CrossRankSyncV2 selfStatus，本 rank 各 AIV 核的 init 状态
         // InitStatusTargetSum 用 GetBlockIdx() 索引，范围 [0, get_block_num())
