@@ -13,6 +13,8 @@
  * \brief
  */
 
+#include <vector>
+
 #include "../../sparse_flash_mla/op_kernel/smla_metadata_common.h"
 #include "quant_sparse_flash_mla_check.h"
 #include "checkers/quant_sparse_flash_mla_checker.h"
@@ -27,6 +29,15 @@ using std::pair;
 using std::pair;
 using std::string;
 namespace optiling {
+
+namespace {
+void ReportTilingFailure(const char* opName, const std::string& reason)
+{
+    OP_LOGE_WITHOUT_REPORT(opName, "Tiling failed: %s.", reason.c_str());
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                              (std::vector<const char*>{Ops::Base::GetOpInfo(opName), reason.c_str()}));
+}
+} // namespace
 
 constexpr int64_t BATCH_CONSISTENCY_LEVEL = 3;
 
@@ -84,19 +95,25 @@ ge::graphStatus QSMLAInfoParser::GetOpName()
 ge::graphStatus QSMLAInfoParser::GetNpuInfo()
 {
     qsmlaPlatformInfo_ = context_->GetPlatformInfo();
-    OP_CHECK_IF(qsmlaPlatformInfo_ == nullptr, OP_LOGE(qsmlaOpName_, "GetPlatformInfo is nullptr."),
+    OP_CHECK_IF(qsmlaPlatformInfo_ == nullptr,
+                ReportTilingFailure(qsmlaOpName_, "The tiling context is missing platform information"),
                 return ge::GRAPH_FAILED);
 
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(qsmlaPlatformInfo_);
     uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
     uint32_t aicNum = ascendcPlatform.GetCoreNumAic();
-    OP_CHECK_IF(aicNum == 0 || aivNum == 0, OP_LOGE(qsmlaOpName_, "num of core obtained is 0."),
+    OP_CHECK_IF(aicNum == 0 || aivNum == 0,
+                ReportTilingFailure(qsmlaOpName_, "Expected positive AIC and AIV core counts, got AIC=" +
+                                                      std::to_string(aicNum) + ", AIV=" + std::to_string(aivNum)),
                 return ge::GRAPH_FAILED);
 
     socVersion_ = ascendcPlatform.GetSocVersion();
     npuArch_ = ascendcPlatform.GetCurNpuArch();
     if (npuArch_ != NpuArch::DAV_3510 && npuArch_ != NpuArch::DAV_9201 && npuArch_ != NpuArch::DAV_9202) {
-        OP_LOGE(qsmlaOpName_, "NpuArch[%d] is not support.", static_cast<int32_t>(npuArch_));
+        const auto reason = "NPU architecture " + std::to_string(static_cast<int32_t>(npuArch_)) + " is not supported";
+        REPORT_PREDEFINED_ERR_MSG("EZ1009", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{Ops::Base::GetOpInfo(qsmlaOpName_), reason.c_str()}));
+        OP_LOGE_WITHOUT_REPORT(qsmlaOpName_, "%s.", reason.c_str());
         return GRAPH_FAILED;
     }
     int64_t deterministicLevel = context_->GetDeterministicLevel();
@@ -146,7 +163,8 @@ void QSMLAInfoParser::GetOutputParaInfo()
 ge::graphStatus QSMLAInfoParser::GetAttrParaInfo()
 {
     auto attrs = context_->GetAttrs();
-    OP_CHECK_IF(attrs == nullptr, OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "attrs got from ge is nullptr"),
+    OP_CHECK_IF(attrs == nullptr,
+                ReportTilingFailure(qsmlaOpName_, "The tiling context is missing the attribute container"),
                 return ge::GRAPH_FAILED);
 
     OP_LOGI(context_->GetNodeName(), "GetAttrParaInfo start");
@@ -207,7 +225,7 @@ ge::graphStatus QSMLAInfoParser::GetQueryAndOutLayout()
         qsmlaQLayout_ = it->second.first;
         qsmlaOutputLayout_ = it->second.second;
     } else {
-        OP_LOGE(qsmlaOpName_, "layout of Q is %s, it is unsupported.", layout.c_str());
+        OP_LOGE_FOR_INVALID_VALUE(qsmlaOpName_, "layout_q", layout.c_str(), "BSND or TND");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -226,7 +244,7 @@ ge::graphStatus QSMLAInfoParser::GetKvLayout()
     if (it != layoutKVMap.end()) {
         qsmlaKvLayout_ = it->second;
     } else {
-        OP_LOGE(qsmlaOpName_, "layoutKV is %s, it is unsupported.", layout.c_str());
+        OP_LOGE_FOR_INVALID_VALUE(qsmlaOpName_, "layout_kv", layout.c_str(), "BSND, PA_BBND or TND");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -306,28 +324,13 @@ ge::graphStatus QSMLAInfoParser::GetGSize()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QSMLAInfoParser::GetActualSeqLenSize(int64_t& size, const gert::Tensor* tensor, QSMLALayout& layout,
-                                                     const std::string& name) const
-{
-    if ((tensor == nullptr)) {
-        OP_LOGE(qsmlaOpName_, "when layout of q is %s, %s must be provided.", QSMLALayoutToSerialString(layout).c_str(),
-                name.c_str());
-        return ge::GRAPH_FAILED;
-    }
-    size = tensor->GetShapeSize();
-    if (size <= 0) {
-        OP_LOGE(qsmlaOpName_, "the shape size of %s is %ld, it should be greater than 0.", name.c_str(), size);
-        return ge::GRAPH_FAILED;
-    }
-    return ge::GRAPH_SUCCESS;
-}
-
 ge::graphStatus QSMLAInfoParser::GetActualSeqLenQSize(int64_t& size)
 {
     if (qsmlaParams_.cuSeqLensQ.tensor != nullptr) {
         int64_t shapeSize = qsmlaParams_.cuSeqLensQ.tensor->GetShapeSize();
         if (shapeSize <= 1) {
-            OP_LOGE(qsmlaOpName_, "the shape size of cuSeqLensQ is %ld, it should be greater than 1.", shapeSize);
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(qsmlaOpName_, "cu_seqlens_q", std::to_string(shapeSize).c_str(),
+                                                      "The shape size must be greater than 1");
             return ge::GRAPH_FAILED;
         }
         size = shapeSize - 1;
@@ -378,8 +381,8 @@ ge::graphStatus QSMLAInfoParser::GetMaxBlockNumPerBatch()
         return ge::GRAPH_SUCCESS;
     }
     if (qsmlaParams_.oriBlockTable.tensor == nullptr) {
-        OP_LOGE(qsmlaOpName_, "the layout_kv is %s, blockTable must be provided.",
-                QSMLALayoutToSerialString(qsmlaKvLayout_).c_str());
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(qsmlaOpName_, "ori_block_table",
+                                                 "ori_block_table must be provided when layout_kv is PA_BBND");
         return ge::GRAPH_FAILED;
     }
     uint32_t oriDimNum = qsmlaParams_.oriBlockTable.tensor->GetStorageShape().GetDimNum();
@@ -587,7 +590,7 @@ void QSMLAInfoParser::GenerateInfo(QSMLATilingInfo& qsmlaInfo)
 ge::graphStatus QSMLAInfoParser::Parse(QSMLATilingInfo& qsmlaInfo)
 {
     if (context_ == nullptr) {
-        OP_LOGE("SparseFlashAttention", "tiling context is nullptr!");
+        ReportTilingFailure("QuantSparseFlashMla", "The tiling context is null");
         return ge::GRAPH_FAILED;
     }
 
@@ -628,9 +631,11 @@ static ge::graphStatus TilingPrepareForQuantSparseFlashMla(gert::TilingParseCont
 ge::graphStatus QuantSparseFlashMlaTiling::DoOpTiling(QSMLATilingInfo* tilingInfo)
 {
     if (tilingInfo->opParamInfo.cmpKv.tensor == nullptr) {
-        OP_CHECK_IF(tilingInfo->opParamInfo.cmpSparseIndices.tensor != nullptr,
-                    OP_LOGE("QuantSparseFlashMla", "cmpSparseIndices must be empty when cmpKv is not provided."),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            tilingInfo->opParamInfo.cmpSparseIndices.tensor != nullptr,
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantSparseFlashMla", "cmp_sparse_indices",
+                                                     "cmp_sparse_indices must be omitted when cmp_kv is not provided"),
+            return ge::GRAPH_FAILED);
         if (tilingInfo->opParamInfo.oriSparseIndices.tensor != nullptr) {
             perfMode_ = QSMLATemplateMode::ORI_SPARSE_TEMPLATE_MODE;
         } else {
@@ -729,7 +734,9 @@ ge::graphStatus QuantSparseFlashMlaTiling::DoOpTiling(QSMLATilingInfo* tilingInf
         workspaceSize += static_cast<uint64_t>(fdStagingSlotNum) * MAX_S2_SPLIT_NUM * combineElemSize * FLOAT_ELEM_SIZE;
     }
     size_t* workSpaces = context_->GetWorkspaceSizes(1);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, workSpaces);
+    OP_CHECK_IF(workSpaces == nullptr,
+                ReportTilingFailure(tilingInfo->opName, "The tiling context is missing the workspace size output"),
+                return ge::GRAPH_FAILED);
     workSpaces[0] = workspaceSize;
 
     // -------------set tilingdata-----------------
@@ -787,7 +794,7 @@ ge::graphStatus QuantSparseFlashMlaTiling::DoOpTiling(QSMLATilingInfo* tilingInf
 // --------------------------Tiling函数定义---------------------------
 ge::graphStatus TilingQuantSparseFlashMla(gert::TilingContext* context)
 {
-    OP_CHECK_IF(context == nullptr, OPS_REPORT_VECTOR_INNER_ERR("QuantSparseFlashMla", "Tiling context is null."),
+    OP_CHECK_IF(context == nullptr, ReportTilingFailure("QuantSparseFlashMla", "The tiling context is null"),
                 return ge::GRAPH_FAILED);
     QSMLATilingInfo qsmlaInfo;
     QSMLAInfoParser qsmlaInfoParser(context);

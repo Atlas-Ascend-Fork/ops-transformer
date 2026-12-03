@@ -72,6 +72,8 @@ struct CaseParam {
     // candidate（两级 TopK source 模式）：只接受 (-1,-1) 关闭或 (2048,8) 开启
     int64_t candidateTopkBlocks = -1;
     int64_t candidateBlockSize = -1;
+    // DCP: [cp_world, cp_rank, cp_kv_cache_interleave_size], empty means not provided
+    std::vector<int64_t> dcpParams;
 };
 
 inline gert::StorageShape ToStorageShape(const std::vector<int64_t>& dims)
@@ -110,6 +112,20 @@ inline void RunTilingCase(const CaseParam& p, ge::graphStatus expect)
 {
     struct QLIV2CompileInfo {
     } compileInfo;
+    std::vector<gert::TilingContextPara::OpAttr> attrs = {
+        {"topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.topk)},
+        {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.quantMode)},
+        {"max_seqlen_q", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.maxSeqlenQ)},
+        {"layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>(p.layoutQ)},
+        {"layout_k", Ops::Transformer::AnyValue::CreateFrom<std::string>(p.layoutK)},
+        {"mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.maskMode)},
+        {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.cmpRatio)},
+        {"return_value", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.returnValue)},
+        {"candidate_topk_blocks", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.candidateTopkBlocks)},
+        {"candidate_block_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.candidateBlockSize)}};
+    if (!p.dcpParams.empty()) {
+        attrs.emplace_back("dcp_params", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(p.dcpParams));
+    }
     gert::TilingContextPara para(
         "QuantLightningIndexerV2",
         {Desc(p.qShape, p.qType), Desc(p.kShape, p.kType), Desc(p.wShape, p.wType), Desc(p.qScaleShape, p.qScaleType),
@@ -118,17 +134,7 @@ inline void RunTilingCase(const CaseParam& p, ge::graphStatus expect)
          Desc(p.blockTable, p.blockTableType), Desc(p.idxOffset, p.idxOffsetType), Desc(p.metadata, ge::DT_INT32)},
         {Desc(p.outShape, p.outType), Desc(p.valuesShape, p.valuesType), Desc(p.candidateShape, p.outType),
          Desc(p.candidateLenShape, p.outType)},
-        {{"topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.topk)},
-         {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.quantMode)},
-         {"max_seqlen_q", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.maxSeqlenQ)},
-         {"layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>(p.layoutQ)},
-         {"layout_k", Ops::Transformer::AnyValue::CreateFrom<std::string>(p.layoutK)},
-         {"mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.maskMode)},
-         {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.cmpRatio)},
-         {"return_value", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.returnValue)},
-         {"candidate_topk_blocks", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.candidateTopkBlocks)},
-         {"candidate_block_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(p.candidateBlockSize)}},
-        &compileInfo, p.soc, p.coreNum, p.ubSize, p.l2Size);
+        attrs, &compileInfo, p.soc, p.coreNum, p.ubSize, p.l2Size);
     SetStride(para.inputTensorDesc_[1], p.kStride);
     SetStride(para.inputTensorDesc_[4], p.kScaleStride);
     ExecuteTestCase(para, expect, SKIP_TILING_KEY);

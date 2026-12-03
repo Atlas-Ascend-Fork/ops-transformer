@@ -10,6 +10,7 @@
 
 #include <iostream>
 #include <gtest/gtest.h>
+#include "base/registry/op_impl_space_registry_v2.h"
 #include "test_quant_lightning_indexer_v2_utils.h"
 
 // 顶层（soc 无关）用例：executor 的平台信息全 mock，可在任意 soc 构建中执行。
@@ -61,4 +62,23 @@ qliv2_ut::CaseParam MakeMocked950TndPaFp8()
 TEST_F(QuantLightningIndexerV2TilingCommon, QuantLightningIndexerV2_mocked_950_tiling_fp8_tnd_pa_success)
 {
     qliv2_ut::RunTilingCase(MakeMocked950TndPaFp8(), ge::GRAPH_SUCCESS);
+}
+
+// explicit non-DCP dcp_params on arch22 should be accepted
+TEST_F(QuantLightningIndexerV2TilingCommon, QuantLightningIndexerV2_arch22_dcp_disabled_success)
+{
+    qliv2_ut::CaseParam p;
+    p.dcpParams = {1, 0, 1};
+    qliv2_ut::RunTilingCase(p, ge::GRAPH_SUCCESS);
+}
+
+// tiling entry must reject a null context
+TEST_F(QuantLightningIndexerV2TilingCommon, QuantLightningIndexerV2_tiling_null_context_failed)
+{
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("QuantLightningIndexerV2");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->tiling, nullptr);
+    EXPECT_EQ(opImpl->tiling(nullptr), ge::GRAPH_FAILED);
 }

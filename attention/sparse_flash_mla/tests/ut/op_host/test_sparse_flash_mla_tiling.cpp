@@ -62,7 +62,7 @@ protected:
 
 namespace {
 void RunA2SwaOnlyOriKvFp16(int64_t topkValueMode, ge::graphStatus expectedStatus,
-                           uint64_t expectedTilingKey = UINT64_MAX)
+                           uint64_t expectedTilingKey = UINT64_MAX, const std::string& socVersion = "Ascend910B")
 {
     SMLACompileInfo compileInfo = {};
     int64_t cuSeqLensQData[] = {0, 128, 256, 384, 512};
@@ -107,7 +107,7 @@ void RunA2SwaOnlyOriKvFp16(int64_t topkValueMode, ge::graphStatus expectedStatus
             {"topk_value_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(topkValueMode)},
             {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
-        &compileInfo, "Ascend910B", 40, 196608);
+        &compileInfo, socVersion, 40, 196608);
     ExecuteTestCase(tilingContextPara, expectedStatus, expectedTilingKey);
 }
 void RunA2DsparkTnd(ge::DataType dtype, bool withSeqUsed, ge::graphStatus expectedStatus,
@@ -232,6 +232,12 @@ TEST_F(SparseFlashMlaTiling, test_tiling_dspark_tnd_tnd_bf16_k_gt_kv)
 TEST_F(SparseFlashMlaTiling, test_tiling_topk_offset_rejected_on_a2)
 {
     RunA2SwaOnlyOriKvFp16(2, ge::GRAPH_FAILED);
+}
+
+// unsupported NPU architecture should fail
+TEST_F(SparseFlashMlaTiling, test_tiling_unsupported_npu_arch_failed)
+{
+    RunA2SwaOnlyOriKvFp16(1, ge::GRAPH_FAILED, UINT64_MAX, "Ascend310P");
 }
 
 TEST_F(SparseFlashMlaTiling, test_tiling_swa_only_ori_kv_bf16_tnd_pa_nd)

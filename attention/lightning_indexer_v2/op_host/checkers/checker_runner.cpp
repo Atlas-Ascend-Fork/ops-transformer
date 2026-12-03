@@ -16,6 +16,7 @@
 #include "checker_runner_lightning_indexer_v2.h"
 
 #include <utility>
+#include <vector>
 
 #include "common_checker_lightning_indexer_v2.h"
 #include "compression_checker_lightning_indexer_v2.h"
@@ -40,7 +41,10 @@ ge::graphStatus CheckerRunner::Run(CheckMethod method, const LightningIndexerV2C
         const auto* checkerPtr = checker.get();
         if (checkerPtr == nullptr) {
             const char* opName = info.opName == nullptr ? CHECKER_RUNNER_NAME : info.opName;
-            OP_LOGE(opName, "Checker must not be null.");
+            const char* reason = "The checker runner contains a null checker";
+            OP_LOGE_WITHOUT_REPORT(opName, "%s.", reason);
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{opName, reason}));
             return ge::GRAPH_FAILED;
         }
         if ((checkerPtr->*method)(info) != ge::GRAPH_SUCCESS) {

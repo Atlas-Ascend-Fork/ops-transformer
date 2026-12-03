@@ -752,3 +752,40 @@ TEST_F(KvQuantSparseFlashAttentionTiling, KvQuantSparseFlashAttention_tiling_dat
     EXPECT_NE(factory.CreateTilingDataInstance("KvQuantSparseFlashAttentionSplitKVParamsMlaOp"), nullptr);
     EXPECT_NE(factory.CreateTilingDataInstance("KvQuantSparseFlashAttentionInnerSplitParamsOp"), nullptr);
 }
+
+// Unsupported NPU architecture must be rejected by GetNpuInfo
+TEST_F(KvQuantSparseFlashAttentionTiling, KvQuantSparseFlashAttention_unsupported_npu_arch_failed)
+{
+    struct KvQuantSparseFlashAttentionCompileInfo {
+    } compileInfo;
+    int32_t actualSeqQuery[] = {32, 64};
+    int32_t actualSeqKv[] = {256, 512};
+    gert::TilingContextPara tilingContextPara(
+        "KvQuantSparseFlashAttention",
+        {{{{2, 64, 8, 576}, {2, 64, 8, 576}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{32, 16, 1, 656}, {32, 16, 1, 656}}, ge::DT_INT8, ge::FORMAT_ND},
+         {{{32, 16, 1, 656}, {32, 16, 1, 656}}, ge::DT_INT8, ge::FORMAT_ND},
+         {{{2, 64, 1, 128}, {2, 64, 1, 128}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{{2, 32}, {2, 32}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true, actualSeqQuery},
+         {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true, actualSeqKv}},
+        {{{{2, 64, 8, 512}, {2, 64, 8, 512}}, ge::DT_BF16, ge::FORMAT_ND}},
+        {{"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.044194173f)},
+         {"key_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"value_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"sparse_block_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)},
+         {"layout_query", Ops::Transformer::AnyValue::CreateFrom<std::string>("BSND")},
+         {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>("PA_BSND")},
+         {"sparse_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+         {"pre_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(INT64_MAX)},
+         {"next_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(INT64_MAX)},
+         {"attention_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"quant_scale_repo_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"tile_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(128)},
+         {"rope_head_dim", Ops::Transformer::AnyValue::CreateFrom<int64_t>(64)}},
+        &compileInfo, "Ascend310P", 64, 262144, 16384);
+
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
