@@ -133,7 +133,7 @@ python3 test_flash_attn.py --device_id 0 --case_id <id>   # 跑单个用例
 python3 test_flash_attn.py --device_id 0 --use_gpu --gpu_device 0   # 用GPU端flash_attn库对照
 ```
 
-pytests框架说明见 [tests/pytests/readme.md](./tests/pytests/readme.md)（functional/redline/perf用例矩阵、结果CSV输出）。
+pytests框架说明见 [tests/pytests/README.md](./tests/pytests/README.md)（functional/redline/perf用例矩阵、结果CSV输出）。
 
 ### 5. 性能测试
 
@@ -735,6 +735,6 @@ common层位于`attention/common/op_kernel/`，按功能分四类基础设施：
 ## 参考资源
 
 - 接口文档：`../../attention/flash_attn/docs/torchapi_flash_attn.md`
-- e2e测试框架：`tests/pytests/readme.md`
+- e2e测试框架：`tests/pytests/README.md`
 - SectionStreamK算法：`../common/op_kernel/load_balance/section_stream_k/`
 - 共享VF公共API：`../common/op_kernel/arch35/flash_attention_score_common_regbase_arch35.h`

@@ -134,7 +134,7 @@ python3 test_flash_attn.py --device_id 0 --case_id <id>   # Run a single case
 python3 test_flash_attn.py --device_id 0 --use_gpu --gpu_device 0   # Compare against the GPU flash_attn library
 ```
 
-For the pytests framework, see [tests/pytests/readme.md](tests/pytests/readme_en.md) (functional/redline/perf case matrix and result CSV output).
+For the pytests framework, see [tests/pytests/README_en.md](tests/pytests/README_en.md) (functional/redline/perf case matrix and result CSV output).
 
 ### 5. Performance Test
 
@@ -735,6 +735,6 @@ In addition:
 ## Reference resources
 
 - Interface documentation: `../../attention/flash_attn/docs/torchapi_flash_attn.md`
-- e2e test framework: `tests/pytests/readme.md`
+- e2e test framework: `tests/pytests/README_en.md`
 - SectionStreamK algorithm: `../common/op_kernel/load_balance/section_stream_k/`
 - Shared VF common APIs: `../common/op_kernel/arch35/flash_attention_score_common_regbase_arch35.h`
