@@ -211,10 +211,11 @@ int main()
     int64_t innerPrecise = 0;
     int64_t sparseMode = 2;
     int64_t pseType = 1;
-    int64_t outDtype = 1;
     int64_t seed = 0;
     int64_t offset = 0;
+    int64_t outDtype = 0;
     char inputlayOut[5] = {'S', 'B', 'H', 0};
+    char softmaxInLayout[] = "";
 
     // 3. 调用CANN算子库API，需要修改为具体的Api名称
     uint64_t workspaceSize = 0;
@@ -224,8 +225,8 @@ int main()
     ret = aclnnFlashAttentionScoreGradV4GetWorkspaceSize(
         q, k, v, dx, pse, dropMask, padding, attenmask, softmaxMax, softmaxSum, softmaxIn, attentionIn, nullptr,
         queryRope, keyRope, dScaleQ, dScaleK, dScaleV, dScaleDy, dScaleO, nullptr, nullptr, nullptr, nullptr, nullptr,
-        scaleValue, keepProb, preTokens, nextTokens, headNum, inputlayOut, nullptr, innerPrecise, sparseMode, outDtype,
-        pseType, seed, offset, dq, dk, dv, dqRope, dkRope, dpse, nullptr, &workspaceSize, &executor);
+        scaleValue, keepProb, preTokens, nextTokens, headNum, inputlayOut, softmaxInLayout, innerPrecise, sparseMode,
+        pseType, seed, offset, outDtype, dq, dk, dv, dqRope, dkRope, dpse, nullptr, &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnFlashAttentionScoreGradV4GetWorkspaceSize failed. ERROR: %d\n", ret);
               return ret);
 

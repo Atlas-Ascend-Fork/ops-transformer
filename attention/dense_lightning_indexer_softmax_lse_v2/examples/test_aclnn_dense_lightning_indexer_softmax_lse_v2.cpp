@@ -119,7 +119,9 @@ int main()
     std::vector<int64_t> kIndexShape = {B, S2, N2, D};
     std::vector<int64_t> weightShape = {B, S1, N1};
     std::vector<int64_t> softmaxLseShape = {B, N2, S1};
-    std::vector<int64_t> metadataShape = {64};
+    // In this BSND example B * S1 = 256, so metadata requires 2184 INT32 elements.
+    const int64_t metadataLength = 136 + 8 * B * S1;
+    std::vector<int64_t> metadataShape = {metadataLength};
 
     void* qIndexDeviceAddr = nullptr;
     void* kIndexDeviceAddr = nullptr;
@@ -139,8 +141,7 @@ int main()
     std::vector<float> weightHostData(B * S1 * N1, 0.005f);
     std::vector<float> softmaxLseHostData(B * N2 * S1, 0.0f);
 
-    // 前置metadata算子输出的分核负载均衡信息，shape (64,)，dtype int32
-    std::vector<int32_t> metadataHostData(64, 0);
+    std::vector<int32_t> metadataHostData(metadataLength, 0);
 
     ret = CreateAclTensor(qIndexHostData, qIndexShape, &qIndexDeviceAddr, aclDataType::ACL_FLOAT16, &qIndex);
     CHECK_RET(ret == ACL_SUCCESS, return ret);

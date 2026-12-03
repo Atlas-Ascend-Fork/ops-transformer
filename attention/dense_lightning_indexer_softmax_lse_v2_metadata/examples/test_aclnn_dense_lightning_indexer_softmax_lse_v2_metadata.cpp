@@ -34,8 +34,6 @@
         } \
     } while (0)
 
-constexpr uint32_t DLI_METADATA_SIZE = 64;
-
 struct DenseLISoftmaxLseV2MetaData {
     int32_t forecore_num;
     int32_t tail_core_num;
@@ -195,7 +193,10 @@ aclnnStatus CreateArgs(const ArgScenario& scenario, ArgContext& context)
     strcpy(context.layoutQ, scenario.hasCuSeq ? "TND" : "BSND");
     strcpy(context.layoutK, scenario.hasCuSeq ? "TND" : "BSND");
 
-    ret = CreateTensor(aclDataType::ACL_INT32, {DLI_METADATA_SIZE}, context.metadata);
+    // With batchSize = 1 and maxSeqLenQ = 16, both layouts require 264 INT32 elements.
+    const int64_t itemBound = scenario.hasCuSeq ? context.maxSeqLenQ : batchSize * context.maxSeqLenQ;
+    const int64_t metadataLength = 136 + 8 * itemBound;
+    ret = CreateTensor(aclDataType::ACL_INT32, {metadataLength}, context.metadata);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create metadata failed. Error: %d", ret);
 
     if (scenario.hasCuSeq) {

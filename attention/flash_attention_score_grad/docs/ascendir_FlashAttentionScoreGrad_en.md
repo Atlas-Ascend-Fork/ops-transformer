@@ -99,7 +99,7 @@ REG_OP(FlashAttentionScoreGrad)
     .INPUT(query, TensorType({DT_FLOAT8_E5M2, DT_FLOAT8_E4M3FN, DT_FLOAT16, DT_BF16, DT_FLOAT32}))
     .INPUT(key, TensorType({DT_FLOAT8_E5M2, DT_FLOAT8_E4M3FN, DT_FLOAT16, DT_BF16, DT_FLOAT32}))
     .INPUT(value, TensorType({DT_FLOAT8_E5M2, DT_FLOAT8_E4M3FN, DT_FLOAT16, DT_BF16, DT_FLOAT32}))
-    .INPUT(dy, TensorType({DT_FLOAT8_E5M2, DT_FLOAT8_E4M3FN, DT_FLOAT16, DT_BF16, DT_FLOAT32}))
+    .INPUT(dy, TensorType({DT_FLOAT16, DT_BF16, DT_FLOAT32}))
     .OPTIONAL_INPUT(pse_shift, TensorType({DT_FLOAT16, DT_BF16, DT_FLOAT32}))
     .OPTIONAL_INPUT(drop_mask, TensorType({DT_UINT8}))
     .OPTIONAL_INPUT(padding_mask, TensorType({DT_FLOAT16, DT_BF16, DT_FLOAT32}))
@@ -200,7 +200,7 @@ REG_OP(FlashAttentionScoreGrad)
       <td>Input</td>
       <td>dY in the formula, which indicates the gradient of the output.</td>
       <td>-</td>
-      <td>float8_e5m2, float8_e4m3fn, float16, bf16, float32</td>
+      <td>float16, bf16, float32</td>
       <td>ND</td>
       <td>[BNSD], [BSND], [BSH], [SBH], [TND]</td>
     </tr>
