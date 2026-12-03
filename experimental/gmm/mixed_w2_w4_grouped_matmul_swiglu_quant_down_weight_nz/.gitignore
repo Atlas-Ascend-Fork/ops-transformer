@@ -1,0 +1,6 @@
+# 运行产物日志，不上库
+*.log
+# 精度数据与测试二进制，不上库
+examples/arch35/mixed_w2_w4_test/precision_runs/
+examples/arch35/test_mixed_w2_w4_dynamic
+examples/arch35/mixed_w2_w4_test/test_mixed_w2_w4_perf
