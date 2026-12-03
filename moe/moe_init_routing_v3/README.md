@@ -257,6 +257,7 @@
 ## 约束说明
 
 - 输入值域限制：
+  - expertIdx：<term>Ascend 950PR&950DT系列产品</term>：元素个数须满足`NUM_ROWS * K ≤ 2147483647`。
   - activeNum：<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：dropPadMode=0时，activeNum支持大于等于-1的值；-1、0表示不限制处理行数，大于0时最多处理min(activeNum, NUM_ROWS*K)行。<term>Ascend 950PR&950DT系列产品</term>：该属性不用于限制处理行数，仅接受-1、0或NUM_ROWS*K。
   - expertCapacity在Dropless场景下不使用该参数；在DropPad场景下必须校验且取值范围为(0, NUM_ROWS]。
   - dropPadMode支持取值为0和1，分别代表Dropless场景和DropPad场景。

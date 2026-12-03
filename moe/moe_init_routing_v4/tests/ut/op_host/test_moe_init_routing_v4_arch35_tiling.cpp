@@ -1212,3 +1212,49 @@ TEST_F(MoeInitRoutingV4Tiling, moe_init_routing_v4_tiling_data_empty_active_rang
     EXPECT_EQ(tilingData->expertEnd, EXPERT_NUM);
     EXPECT_EQ(tilingData->actualExpertNum, EXPERT_NUM);
 }
+
+TEST_F(MoeInitRoutingV4Tiling, expert_idx_element_count_boundary)
+{
+    constexpr int64_t limit = std::numeric_limits<int32_t>::max();
+    auto check = [](int64_t n, int64_t h, int64_t k, ge::graphStatus result) {
+        RunV4Testcase(n, h, k, 0, 0, EXPERT_TOKENS_TYPE_COUNT, false, QUANT_MODE_UNQUANT, ge::DT_FLOAT, {0, EXPERT_NUM},
+                      ROW_IDX_TYPE_GATHER, {}, ge::DT_FLOAT, {}, ge::DT_FLOAT, kExpandedXDtypeAuto, false, 0, false,
+                      result);
+    };
+    check(limit, 0, 1, ge::GRAPH_SUCCESS);
+    check(2, 0, limit / 2 + 1, ge::GRAPH_FAILED);
+    check(limit + 1, 1, 1, ge::GRAPH_FAILED);
+    check(2, (int64_t{1} << 30) + 32, 1, ge::GRAPH_SUCCESS);
+    check(0, 128, limit + 1, ge::GRAPH_SUCCESS);
+    check(3, 0, 8, ge::GRAPH_SUCCESS);
+}
+
+TEST_F(MoeInitRoutingV4Tiling, counting_sort_workspace_above_uint32)
+{
+    constexpr int64_t n = int64_t{1} << 29;
+    optiling::MoeInitRoutingV3CompileInfo compileInfo = {40, 262144, Ops::Base::DAV_3510};
+    auto para = MakeV4TilingContextPara(n, 1, 1, 0, 0, EXPERT_TOKENS_TYPE_COUNT, false, QUANT_MODE_UNQUANT,
+                                        ge::DT_FLOAT16, {0, 4}, ROW_IDX_TYPE_GATHER, {}, ge::DT_FLOAT, {}, ge::DT_FLOAT,
+                                        kExpandedXDtypeAuto, false, 0, false, &compileInfo);
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(para, info));
+    EXPECT_EQ(info.tilingKey, 10000020);
+    ASSERT_EQ(info.workspaceSizes.size(), 1U);
+    EXPECT_GT(info.workspaceSizes[0], static_cast<int64_t>(std::numeric_limits<uint32_t>::max()));
+    EXPECT_GE(info.workspaceSizes[0], n * 4 * static_cast<int64_t>(sizeof(int32_t)));
+}
+
+TEST_F(MoeInitRoutingV4Tiling, expert_idx_element_count_boundary_ascend960)
+{
+    constexpr int64_t n = static_cast<int64_t>(std::numeric_limits<int32_t>::max()) + 1;
+    constexpr int64_t h = 0;
+    constexpr int64_t k = 1;
+    optiling::MoeInitRoutingV3CompileInfo compileInfo = {40, 262144, Ops::Base::DAV_9201};
+    auto inputs = BuildV4Inputs(n, h, k, ge::DT_FLOAT, {}, ge::DT_FLOAT, {}, ge::DT_FLOAT, false, 0, false, n);
+    auto outputs = BuildV4Outputs(n, h, ge::DT_FLOAT, {0}, {{}, ge::DT_FLOAT}, false, n, k, 0, EXPERT_NUM, 0);
+    auto attrs = BuildV4Attrs(0, EXPERT_NUM, 0, EXPERT_TOKENS_TYPE_COUNT, false, QUANT_MODE_UNQUANT, {0, EXPERT_NUM},
+                              ROW_IDX_TYPE_GATHER);
+    gert::TilingContextPara context("MoeInitRoutingV4", inputs, outputs, attrs, &compileInfo, "Ascend960DT", A6SocInfo,
+                                    4096);
+    ExecuteTestCase(context, ge::GRAPH_FAILED);
+}

@@ -127,7 +127,7 @@
       <tr>
         <td>expertIdx</td>
         <td>输入</td>
-        <td>每一行特征对应的K个处理专家，里面元素专家id不能超过专家数。对应公式中expertIdx。</td>
+        <td>每一行特征对应的K个处理专家，里面元素专家id不能超过专家数。对应公式中expertIdx。shape为(NUM_ROWS, K)，元素个数须满足NUM_ROWS * K ≤ 2147483647。</td>
         <td>INT32</td>
         <td>ND</td>
       </tr>

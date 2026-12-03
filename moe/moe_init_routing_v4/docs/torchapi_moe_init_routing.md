@@ -165,7 +165,7 @@ cann_ops_transformer.moe_init_routing(
 |  参数名   | 参数类型 |  可选/必选 |    描述    |     数据类型    |   维度(shape)   |
 |---------|----------|----------|---------------|---------------|------------|
 |  x  |  Tensor |  必选  |  表示MoE的输入即token特征输入，对应公式中x。shape为(NUM_ROWS, H)。数据类型支持float16、bfloat16、float32、int8、hifloat8、float8_e5m2、float8_e4m3fn、float4_e2m1（PyTorch原生dtype无法表达的类型以`torch.uint8`等原生dtype存储，需通过`x_dtype`参数指定）。  |   float16、bfloat16、float32、int8、hifloat8、float8_e5m2、float8_e4m3fn、float4_e2m1   |  2  |
-|  expert_idx  |  Tensor |  必选  |  表示moe_gating_top_k_softmax输出每一行特征对应的K个处理专家，对应公式中expertIdx。shape为(NUM_ROWS, K)，且专家id不能超过专家数。  |  int32   | 2  |
+|  expert_idx  |  Tensor |  必选  |  表示moe_gating_top_k_softmax输出每一行特征对应的K个处理专家，对应公式中expertIdx。shape为(NUM_ROWS, K)，元素个数须满足`NUM_ROWS * K ≤ 2147483647`，且专家id不能超过专家数。  |  int32   | 2  |
 |  scale  |  Tensor |  可选  |  用于计算量化结果的参数，对应公式中scaleOptional。默认值为None，不输入表示计算时不使用scale，且输出`expanded_scale`中的值无意义。不同场景下的输入要求见下方说明。  |  float32、float8_e8m0   | 1-3  |
 |  offset  |  Tensor |  可选  |  用于计算量化结果的偏移值，对应公式中offsetOptional。默认值为None。  |  float32   | 1  |
 |  topk_weight  |  Tensor |  可选  |  表示topk专家的路由权重，用于按排序索引重排以与`expanded_x`一一对应。默认值为None，不输入表示不输出`expanded_topk_weight`。shape为(NUM_ROWS, K)，与`expanded_topk_weight`联动：必须同时传入或同时不传入。  |  float32   | 2  |

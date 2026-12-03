@@ -1353,3 +1353,34 @@ TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_empty_active_r
     EXPECT_EQ(emptyInfo.workspaceSizes, fullInfo.workspaceSizes);
     EXPECT_EQ(emptyInfo.blockNum, fullInfo.blockNum);
 }
+
+TEST_F(MoeInitRoutingV3Tiling, expert_idx_element_count_boundary)
+{
+    constexpr int64_t limit = std::numeric_limits<int32_t>::max();
+    auto check = [](int64_t n, int64_t h, int64_t k, ge::graphStatus result) {
+        RunArch35ExtendedTestcase(n, h, k, 0, 0, EXPERT_TOKENS_TYPE_COUNT, false, QUANT_MODE_UNQUANT, ge::DT_FLOAT,
+                                  {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, {}, ge::DT_FLOAT, {}, ge::DT_FLOAT,
+                                  kExpandedXDtypeAuto, result);
+    };
+    check(limit, 0, 1, ge::GRAPH_SUCCESS);
+    check(2, 0, limit / 2 + 1, ge::GRAPH_FAILED);
+    check(limit + 1, 1, 1, ge::GRAPH_FAILED);
+    check(2, (int64_t{1} << 30) + 32, 1, ge::GRAPH_SUCCESS);
+    check(0, 128, limit + 1, ge::GRAPH_SUCCESS);
+    check(3, 0, 8, ge::GRAPH_SUCCESS);
+}
+
+TEST_F(MoeInitRoutingV3Tiling, counting_sort_workspace_above_uint32)
+{
+    constexpr int64_t n = int64_t{1} << 29;
+    optiling::MoeInitRoutingV3CompileInfo compileInfo = {40, 262144, Ops::Base::DAV_3510};
+    auto para = MakeArch35ExtendedTilingContextPara(n, 1, 1, 0, 0, EXPERT_TOKENS_TYPE_COUNT, false, QUANT_MODE_UNQUANT,
+                                                    ge::DT_FLOAT16, {0, 4}, ROW_IDX_TYPE_GATHER, {}, ge::DT_FLOAT, {},
+                                                    ge::DT_FLOAT, kExpandedXDtypeAuto, &compileInfo);
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(para, info));
+    EXPECT_EQ(info.tilingKey, 10000020);
+    ASSERT_EQ(info.workspaceSizes.size(), 1U);
+    EXPECT_GT(info.workspaceSizes[0], static_cast<int64_t>(std::numeric_limits<uint32_t>::max()));
+    EXPECT_GE(info.workspaceSizes[0], n * 4 * static_cast<int64_t>(sizeof(int32_t)));
+}

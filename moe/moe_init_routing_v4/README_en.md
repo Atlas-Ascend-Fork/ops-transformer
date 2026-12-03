@@ -129,7 +129,7 @@ English | [简体中文](./README.md)
       <tr>
         <td>expertIdx</td>
         <td>Input</td>
-        <td>The K experts that process each row of features. The expert id of each element in it cannot exceed the number of experts. Corresponds to expertIdx in the formula.</td>
+        <td>The K experts that process each row of features. The expert id of each element in it cannot exceed the number of experts. Corresponds to expertIdx in the formula. The shape is (NUM_ROWS, K), and the number of elements must satisfy NUM_ROWS * K &lt;= 2147483647.</td>
         <td>INT32</td>
         <td>ND</td>
       </tr>
