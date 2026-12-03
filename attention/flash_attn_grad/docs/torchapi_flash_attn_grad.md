@@ -128,7 +128,7 @@ cann_ops_transformer.flash_attn_grad(
 | :---: | :--- | :--- | :--- |
 | 0 | Dense，全计算模式（默认值） | 均为-1 | 必须为None |
 | 3 | Causal，右下对齐的因果掩码 | 均为-1 | 必须提供下述压缩掩码模板 |
-| 4 | Sliding Window，右下对齐的滑动窗口 | 每侧为-1或非负整数；-1表示该侧不限 | 任一侧为有限窗口时必须提供下述模板；两侧均为-1时等价于Dense，可不传，传入时不参与掩码计算 |
+| 4 | Sliding Window，右下对齐的滑动窗口 | 每侧为-1或非负整数；-1表示该侧不限 | 必须提供下述压缩掩码模板；两侧均为-1时窗口不做限制（等价Dense几何），但`attn_mask`仍必须传入 |
 
 ### 压缩掩码输入
 
@@ -141,7 +141,9 @@ attn_mask = torch.triu(
 )
 ```
 
-该模板适用于`mask_mode=3`和需要掩码的`mask_mode=4`，不是按实际S1/S2构造的任意业务掩码；窗口范围由`win_left`和`win_right`指定。
+该模板适用于`mask_mode=3`和`mask_mode=4`，不是按实际S1/S2构造的任意业务掩码；窗口范围由`win_left`和`win_right`指定。
+
+`mask_mode=4`时无论窗口取值如何都必须传入该模板：`win_left`、`win_right`均为-1表示两侧都不施加窗口限制（窗口几何等价Dense），但`attn_mask`仍必须提供，不能省略。
 
 ### 有效位置与对齐规则
 
@@ -168,7 +170,7 @@ attn_mask = torch.triu(
 | seqused_q | Tensor | 可选 | 各布局每个batch实际使用的Q前缀长度；不改变物理存储跨度。默认值为None | int32 | ND | (B,) |
 | seqused_kv | Tensor | 可选 | 各布局每个batch实际使用的KV前缀长度；不改变物理存储跨度。默认值为None | int32 | ND | (B,) |
 | sinks | Tensor | 可选 | Sink参数，用于改善自注意力计算的数值稳定性，shape为(N1,)。默认值为None，此时`dsink`内容未定义（不应读取） | float32 | ND | (N1,) |
-| attn_mask | Tensor | 可选 | 压缩掩码模板，默认值为None。是否必传及模板内容见「掩码模式」 | int8 | ND | (2048, 2048) |
+| attn_mask | Tensor | 可选 | 压缩掩码模板，默认值为None。`mask_mode=3`和`mask_mode=4`时必须提供（`mask_mode=4`两侧窗口均为-1时窗口不做限制，但`attn_mask`仍必须传入）；`mask_mode=0`时不支持传入。模板类型与shape见「掩码模式」 | int8 | ND | (2048, 2048) |
 | metadata | Tensor | 实际必选 | 必须传入`flash_attn_metadata(..., is_grad_enabled=True)`的返回值；不能省略或传None | int32 | ND | 一维Tensor，长度由配套接口确定 |
 | softmax_scale | float | 可选 | Softmax缩放系数。默认值为0.0，表示使用$1/\sqrt{D}$ | float32 | - | - |
 | mask_mode | int | 可选 | 掩码模式，支持0、3、4，具体规则见「掩码模式」。默认值为0 | int32 | - | - |
@@ -199,7 +201,7 @@ attn_mask = torch.triu(
   - 接口支持以下组合：
     - 数据类型为float16或bfloat16。
     - `layout_q`、`layout_kv`、`layout_out`支持BSND、BNSD、TND，且必须相同。
-    - Dense、Causal及Sliding Window Attention，即`mask_mode=0/3/4`；窗口和`attn_mask`必须满足「掩码模式」中的对应条件。
+    - Dense、Causal及Sliding Window Attention，即`mask_mode=0/3/4`；`attn_mask`是否必传及窗口取值必须满足「掩码模式」中的对应条件：`mask_mode=0`时不支持传入且窗口均为-1；`mask_mode=3`时必传且窗口均为-1；`mask_mode=4`时必传（两侧窗口均为-1表示不做窗口限制，但`attn_mask`不能省略），窗口每侧为-1或非负整数。
     - TND布局下`cu_seqlens_q`、`cu_seqlens_kv`必须传入；非TND布局下不支持传入。
 - `q`、`k`、`v`、`dout`、`attn_out`的数据类型必须一致。
 - B、N1、N2、D和Dv必须为正数，其中B的取值范围为(0, 65536)。非TND的S1/S2必须为正；TND允许空batch及某侧物理token总数为0。

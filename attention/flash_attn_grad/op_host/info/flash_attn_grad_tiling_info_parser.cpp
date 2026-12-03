@@ -27,8 +27,7 @@ bool OptionalInputExists(gert::TilingContext* context, size_t index)
     return (shape != nullptr) && (shape->GetStorageShape().GetDimNum() > 0);
 }
 
-// 用户 mask=4 且 win=(-1,-1) 先归一成 maskMode=0，再派生 hasAttenMask。
-// useActualCores / EncodeTilingKey / FillSparse 读的都是这份 maskMode。
+// 用户 mask=4 且 win=(-1,-1) 时窗口几何等价 dense，这里归一成 maskMode=0；
 void FillAttenMaskInfo(gert::TilingContext* context, FagParsedInfo& info)
 {
     if (info.maskMode == MASK_MODE_WINDOW && info.winLeft == -1 && info.winRight == -1) {

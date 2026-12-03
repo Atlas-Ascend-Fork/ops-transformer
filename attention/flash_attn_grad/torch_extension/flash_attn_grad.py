@@ -126,12 +126,14 @@ def flash_attn_grad(
         seqused_q: Optional int32 [B] used Q prefix lengths in any layout.
         seqused_kv: Optional int32 [B] used KV prefix lengths in any layout.
         sinks: Sink tensor of shape (N1,), fp32.
-        attn_mask: Attention mask tensor (for mask_mode 3 or 4).
+        attn_mask: Compressed int8 mask template of shape (2048, 2048); mandatory for
+            mask_mode 3 and mask_mode 4 (for mask_mode 4 with both windows -1 no window
+            limit is applied, but the tensor is still mandatory).
         metadata: Precomputed metadata tensor from flash_attn_metadata.
         softmax_scale: Softmax scale factor. 0.0 means 1/sqrt(head_dim).
-        mask_mode: 0 for full compute, 3 for causal, 4 for windoutw.
-        win_left: Left windoutw size for mask_mode 4. -1 means infinite.
-        win_right: Right windoutw size for mask_mode 4. -1 means infinite.
+        mask_mode: 0 for full compute, 3 for causal, 4 for sliding window.
+        win_left: Left window size for mask_mode 4. -1 means unlimited.
+        win_right: Right window size for mask_mode 4. -1 means unlimited.
         max_seqlen_q: Maximum sequence length for Q. -1 means unknown.
         max_seqlen_kv: Maximum sequence length for KV. -1 means unknown.
         layout_q: Layout of Q tensor ("BSND", "TND", or "BNSD").

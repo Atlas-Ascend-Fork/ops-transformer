@@ -16,7 +16,7 @@
  *
  * 易漂移口径：
  *   - mask_mode 只收 0/3/4，其余 sparse 模式本轮不接；
- *   - attn_mask 必须是 [2048, 2048]；
+ *   - attn_mask 必须是 int8、[2048, 2048]；
  *   - layout_q / layout_kv / layout_out 必须三者相同。
  */
 
