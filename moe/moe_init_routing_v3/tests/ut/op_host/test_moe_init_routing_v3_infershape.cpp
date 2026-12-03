@@ -514,6 +514,37 @@ TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infer_shape_15)
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
+// Issue #6021 回归（V3 与 V4 同型缺口）：DropPad 下 expert_capacity 取值范围为 (0, NUM_ROWS]，
+// 非正容量必须在 InferShape 阶段拒绝（修复前仅校验上限，capacity=0 会推导出 [expertNum, 0, H] 的零维输出）。
+TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infer_shape_droppad_zero_capacity_rejected)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "MoeInitRoutingV3",
+        {
+            {{{8, 1024}, {8, 1024}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{8, 2}, {8, 2}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{8}, {8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"active_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"expert_capacity", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"drop_pad_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"expert_tokens_num_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"expert_tokens_num_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+            {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
+            {"active_expert_range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0, 4})},
+            {"row_idx_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        });
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_FAILED);
+}
+
 TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infer_shape_16)
 {
     gert::InfershapeContextPara infershapeContextPara(
