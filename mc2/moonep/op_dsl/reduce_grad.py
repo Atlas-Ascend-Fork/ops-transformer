@@ -900,7 +900,9 @@ def _copy_grads_to_ws(
         int(epn),
     )
     cached = getattr(context, "_pull_ws_copy_views", None)
-    if cached is None or cached[0] != key:
+    # blob 视图的裸地址仅在本 workspace 生命周期内有效——workspace
+    # 身份纳入失效判据（对象更换即随缓存失效重建），防换代后写入旧地址
+    if cached is None or cached[0] != key or cached[2] is not ws:
         views = []
         base = HEAP_BASE + int(copy_off)
         if base % elem:
