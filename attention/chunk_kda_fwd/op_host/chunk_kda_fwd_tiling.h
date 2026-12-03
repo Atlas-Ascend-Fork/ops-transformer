@@ -47,7 +47,6 @@ TILING_DATA_FIELD_DEF(bool, storeQG);
 TILING_DATA_FIELD_DEF(bool, storeKg);
 TILING_DATA_FIELD_DEF(bool, storeVNew);
 TILING_DATA_FIELD_DEF(bool, storeH);
-TILING_DATA_FIELD_DEF(int64_t, stage);
 
 TILING_DATA_FIELD_DEF(int64_t, gateDataType);
 TILING_DATA_FIELD_DEF(int64_t, gateUsedCoreNum);
@@ -80,7 +79,6 @@ TILING_DATA_FIELD_DEF(int64_t, numChunksWorkspaceOffset);
 END_TILING_DATA_DEF;
 
 REGISTER_TILING_DATA_CLASS(ChunkKdaFwd, ChunkKdaFwdTilingData)
-REGISTER_TILING_DATA_CLASS(ChunkKdaFwdStage, ChunkKdaFwdTilingData)
 
 struct ChunkKdaFwdCompileInfo {};
 } // namespace optiling

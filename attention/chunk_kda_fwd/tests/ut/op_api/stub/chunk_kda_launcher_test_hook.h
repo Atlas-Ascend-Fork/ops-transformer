@@ -18,7 +18,6 @@
 
 namespace chunk_kda_ut {
 constexpr const char* LAUNCHER_STATUS_ENV = "CHUNK_KDA_UT_LAUNCHER_STATUS";
-constexpr const char* LAST_LAUNCHER_ENV = "CHUNK_KDA_UT_LAST_LAUNCHER";
 constexpr const char* CONVERT_FAIL_CALL_ENV = "CHUNK_KDA_UT_CONVERT_FAIL_CALL";
 
 inline void SetNextLauncherStatus(aclnnStatus status)
@@ -27,9 +26,8 @@ inline void SetNextLauncherStatus(aclnnStatus status)
     (void)setenv(LAUNCHER_STATUS_ENV, value.c_str(), 1);
 }
 
-inline aclnnStatus ConsumeLauncherStatus(const char* kernelName)
+inline aclnnStatus ConsumeLauncherStatus()
 {
-    (void)setenv(LAST_LAUNCHER_ENV, kernelName, 1);
     const char* value = std::getenv(LAUNCHER_STATUS_ENV);
     if (value == nullptr) {
         return ACLNN_SUCCESS;
@@ -46,7 +44,6 @@ inline bool HasPendingLauncherStatus()
 
 inline void ClearLauncherStatus()
 {
-    (void)unsetenv(LAST_LAUNCHER_ENV);
     (void)unsetenv(LAUNCHER_STATUS_ENV);
 }
 

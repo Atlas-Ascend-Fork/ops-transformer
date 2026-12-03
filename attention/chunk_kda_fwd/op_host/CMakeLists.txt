@@ -17,24 +17,21 @@ endif()
 if (BUILD_OPEN_PROJECT)
     target_sources(op_host_aclnnExc PRIVATE
         chunk_kda_fwd_def.cpp
-        chunk_kda_fwd_def_stage.cpp
     )
 endif()
 
 add_modules_sources(OPTYPE chunk_kda_fwd ACLNNTYPE aclnn_exclude)
 
-foreach(op_name ChunkKdaFwd ChunkKdaFwdStage)
+add_ops_compile_options(
+    OP_NAME ChunkKdaFwd
+    OPTIONS --cce-auto-sync=off
+            -Wno-deprecated-declarations
+            -DCATLASS_EPILOGUE_BLOCK_EPILOGUE_DEQUANT_HPP
+)
+if("${ASCEND_COMPUTE_UNIT}" STREQUAL "ascend950")
     add_ops_compile_options(
-        OP_NAME ${op_name}
-        OPTIONS --cce-auto-sync=off
-                -Wno-deprecated-declarations
-                -DCATLASS_EPILOGUE_BLOCK_EPILOGUE_DEQUANT_HPP
+        OP_NAME ChunkKdaFwd
+        COMPUTE_UNIT Ascend950PR_9599
+        OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
     )
-    if("${ASCEND_COMPUTE_UNIT}" STREQUAL "ascend950")
-        add_ops_compile_options(
-            OP_NAME ${op_name}
-            COMPUTE_UNIT Ascend950PR_9599
-            OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
-        )
-    endif()
-endforeach()
+endif()

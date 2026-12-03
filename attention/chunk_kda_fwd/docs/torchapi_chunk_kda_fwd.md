@@ -1,8 +1,5 @@
 # chunk_kda_fwd
 
-支持 `K=V=64` 或 `K=V=128`，`chunk_size=64`。
-ACLNN 两段式签名、Python 参数和 12 项返回约定保持不变；原先其他 K/V 或 `chunk_size=128` 的调用现在返回参数错误。
-
 ## 产品支持情况
 
 <!-- npu="950" id1 -->
@@ -79,7 +76,7 @@ chunk_kda_fwd(
 | `use_gate_in_kernel` | bool | 可选 | 是否在kernel内由raw gate计算激活后的gate，默认`False`。 | - | - |
 | `A_log` | Tensor | 可选 | gate衰减参数，`use_gate_in_kernel=true`时必选。 | float32 | [HV] |
 | `dt_bias` | Tensor | 可选 | gate偏置。 | float32 | [HV×K] |
-| `chunk_size` | int | 可选 | chunk大小，仅支持64，默认`64`。 | - | - |
+| `chunk_size` | int | 可选 | chunk大小，支持64和128，默认`64`。 | - | - |
 | `disable_recompute` | bool | 可选 | 是否关闭反向重计算并导出全部反向中间量，默认`False`。 | - | - |
 | `return_intermediate_states` | bool | 可选 | 是否返回每个chunk的输入状态，默认`False`。 | - | - |
 | `state_v_first` | bool | 可选 | 状态最后两维是否使用`(V, K)`顺序，默认`False`。 | - | - |
@@ -109,7 +106,7 @@ chunk_kda_fwd(
 ## 约束说明
 
 - `H`和`HV`必须为正整数，满足`HV >= H`、`HV <= 128`且`HV % H == 0`。
-- `K`和`V`必须同时为64或同时为128，不支持混合维度及其他取值。
+- `K`和`V`必须在[16, 256]范围内，且均为16的倍数。
 - `q`、`k`、`v`的数据类型必须相同。
 - `use_gate_in_kernel=true`时`A_log`必须传入，`dt_bias`可选。
 - `safe_gate=true`且`use_gate_in_kernel=true`时，`lower_bound`必须在[-5, 0)范围内。

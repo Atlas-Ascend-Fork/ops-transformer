@@ -8,9 +8,21 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#pragma once
+#ifndef CATLASS_EPILOGUE_KDA_FWD_H_EPILOGUE_POLICIES_HPP
+#define CATLASS_EPILOGUE_KDA_FWD_H_EPILOGUE_POLICIES_HPP
 
-#include "ascendc/host_api/tiling/template_argument.h"
+#include "catlass/catlass.hpp"
 
-ASCENDC_TPL_ARGS_DECL(ChunkKdaFwd, ASCENDC_TPL_BOOL_DECL(FAST_K128, 0, 1));
-ASCENDC_TPL_SEL(ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_BOOL_SEL(FAST_K128, 0, 1)));
+namespace Catlass::Epilogue {
+
+struct EpilogueAtlasKdaFwdHVnew {
+    using ArchTag = Arch::AtlasA2;
+};
+
+struct EpilogueAtlasKdaFwdHUpdate {
+    using ArchTag = Arch::AtlasA2;
+};
+
+} // namespace Catlass::Epilogue
+
+#endif // CATLASS_EPILOGUE_KDA_FWD_H_EPILOGUE_POLICIES_HPP

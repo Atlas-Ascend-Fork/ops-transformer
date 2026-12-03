@@ -112,36 +112,3 @@ def test_state_v_first_layout_contract():
     synchronize()
     assert_close(vk_outputs[0], kv_outputs[0])
     assert_close(vk_outputs[1], kv_outputs[1].transpose(-1, -2).contiguous())
-
-
-@pytest.mark.parametrize(
-    "key_dim,value_dim,chunk_size",
-    [(16, 16, 64), (64, 128, 64), (256, 256, 64), (128, 128, 128)],
-)
-def test_v1_rejects_unsupported_dimensions_and_chunk(key_dim, value_dim, chunk_size):
-    from common import chunk_kda_fwd
-
-    q = torch.zeros((1, 1, 1, key_dim), dtype=torch.bfloat16).npu()
-    k = torch.zeros_like(q)
-    v = torch.zeros((1, 1, 1, value_dim), dtype=torch.bfloat16).npu()
-    g = torch.zeros((1, 1, 1, key_dim), dtype=torch.float32).npu()
-    beta = torch.zeros((1, 1, 1), dtype=torch.float32).npu()
-    # The PyTorch wrapper reports the CANN diagnostic code, not numeric aclnnStatus.
-    with pytest.raises(RuntimeError, match="EZ1001|EZ0026|161002"):
-        chunk_kda_fwd(q, k, v, g, beta, 1.0, chunk_size=chunk_size)
-
-
-def test_v1_does_not_expose_v2_switches():
-    from common import chunk_kda_fwd
-
-    inputs = make_inputs(tokens=1)
-    with pytest.raises(TypeError, match="use_qk_l2norm_in_kernel"):
-        chunk_kda_fwd(
-            inputs.q,
-            inputs.k,
-            inputs.v,
-            inputs.g,
-            inputs.beta,
-            1.0,
-            use_qk_l2norm_in_kernel=True,
-        )

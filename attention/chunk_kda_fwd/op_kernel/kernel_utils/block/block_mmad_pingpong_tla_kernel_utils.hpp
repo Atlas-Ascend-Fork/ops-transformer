@@ -8,8 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef COMMON_BLOCK_MMAD_PINGPONG_TLA_HPP
-#define COMMON_BLOCK_MMAD_PINGPONG_TLA_HPP
+#ifndef COMMON_BLOCK_MMAD_PINGPONG_TLA_KERNEL_UTILS_HPP
+#define COMMON_BLOCK_MMAD_PINGPONG_TLA_KERNEL_UTILS_HPP
 
 #include "catlass/catlass.hpp"
 #include "catlass/arch/resource.hpp"
@@ -19,7 +19,7 @@
 #include "catlass/gemm/helper.hpp"
 #include "catlass/gemm/tile/tile_copy.hpp"
 #include "catlass/gemm/tile/tile_mmad.hpp"
-#include "../tile/copy_l0c_to_ub.hpp"
+#include "../tile/ckda_copy_l0c_to_ub.hpp"
 #include "tla/layout.hpp"
 #include "tla/tensor.hpp"
 
@@ -1011,4 +1011,4 @@ protected:
 
 } // namespace Common
 
-#endif // CATLASS_GEMM_BLOCK_BLOCK_MMAD_PINGPONG_TLA_HPP
+#endif // CATLASS_GEMM_BLOCK_BLOCK_MMAD_PINGPONG_TLA_KERNEL_UTILS_HPP

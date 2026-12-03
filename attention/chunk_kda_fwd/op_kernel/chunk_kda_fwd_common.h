@@ -12,21 +12,20 @@
 
 #include "kernel_operator.h"
 #include "kda_gate_cumsum_kernel.h"
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-#include "arch35/chunk_kda_fwd_prepare.h"
-#include "arch35/chunk_kda_fwd_post_wu.h"
-#include "arch35/chunk_kda_fwd_finalize.h"
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+#include "arch35/chunk_kda_fwd_prepare_arch35.h"
+#include "arch35/chunk_kda_fwd_post_wu_arch35.h"
+#include "arch35/chunk_kda_fwd_finalize_arch35.h"
 #else
 #include "chunk_kda_fwd_prepare.h"
 #include "chunk_kda_fwd_post_wu.h"
 #include "chunk_kda_fwd_finalize.h"
 #endif
 
-#include "fwd_h/chunk_gated_delta_rule_fwd_h_struct.h"
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-#include "fwd_h/arch35/gemm/kernel/gdn_fwd_h_kernel.hpp"
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+#include "arch35/fwd_h/gemm/kernel/kda_fwd_h_kernel_arch35.hpp"
 #else
-#include "fwd_h/gemm/kernel/gdn_fwd_h_kernel.hpp"
+#include "arch22/fwd_h/gemm/kernel/kda_fwd_h_kernel_arch22.hpp"
 #endif
 
 namespace KdaForward {
@@ -89,6 +88,7 @@ struct FwdHTilingView {
 template <typename TilingData>
 __aicore__ inline FwdHTilingView MakeFwdHTiling(const TilingData& tiling)
 {
+    constexpr bool persistFwdHStateInFp32 = true;
     return {
         tiling.isVarLen ? tiling.seqNum : tiling.batch,
         tiling.seqlen,
@@ -98,7 +98,7 @@ __aicore__ inline FwdHTilingView MakeFwdHTiling(const TilingData& tiling)
         tiling.vHeadDim,
         tiling.chunkSize,
         tiling.hasInitialState,
-        tiling.storeFinalState,
+        persistFwdHStateInFp32,
         tiling.isVarLen ? 1 : 0,
         tiling.isVarLen ? 1 : tiling.batch,
         tiling.isVarLen ? tiling.seqNum : 1,
@@ -210,7 +210,7 @@ template <typename T, typename TileShapes, typename TilingData>
 __aicore__ inline void RunFwdH(GM_ADDR initialState, GM_ADDR cuSeqlens, GM_ADDR chunkIndices,
                                const ChunkKdaFwdAddresses& addresses, GM_ADDR userWorkspace, const TilingData& tiling)
 {
-    using FwdHKernel = Catlass::Gemm::Kernel::GDNFwdHKernel<T, float, float, float, TileShapes, true, false, true>;
+    using FwdHKernel = Catlass::Gemm::Kernel::KdaFwdHKernel<T, float, float, float, TileShapes, true, false, true>;
     const auto fwdHTiling = MakeFwdHTiling(tiling);
     FwdHKernel stateOp;
     stateOp.InitFromData(addresses.kg, addresses.w, addresses.u, addresses.gk, addresses.gk, initialState, cuSeqlens,
@@ -226,10 +226,10 @@ __aicore__ inline void RunGenericBackEnd(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADD
                                          const TilingData& tiling)
 {
     if (tiling.vHeadDim > 128) {
-        RunFwdH<T, Catlass::Gemm::Kernel::GDNFwdHTileShapes256>(initialState, cuSeqlens, chunkIndices, addresses,
+        RunFwdH<T, Catlass::Gemm::Kernel::KdaFwdHTileShapes256>(initialState, cuSeqlens, chunkIndices, addresses,
                                                                 userWorkspace, tiling);
     } else {
-        RunFwdH<T, Catlass::Gemm::Kernel::GDNFwdHTileShapes128>(initialState, cuSeqlens, chunkIndices, addresses,
+        RunFwdH<T, Catlass::Gemm::Kernel::KdaFwdHTileShapes128>(initialState, cuSeqlens, chunkIndices, addresses,
                                                                 userWorkspace, tiling);
     }
     SyncAll<false>();
@@ -246,10 +246,10 @@ __aicore__ inline void RunGenericBackEnd(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADD
                                          const TilingData& tiling, TPipe& pipe)
 {
     if (tiling.vHeadDim > 128) {
-        RunFwdH<T, Catlass::Gemm::Kernel::GDNFwdHTileShapes256>(initialState, cuSeqlens, chunkIndices, addresses,
+        RunFwdH<T, Catlass::Gemm::Kernel::KdaFwdHTileShapes256>(initialState, cuSeqlens, chunkIndices, addresses,
                                                                 userWorkspace, tiling);
     } else {
-        RunFwdH<T, Catlass::Gemm::Kernel::GDNFwdHTileShapes128>(initialState, cuSeqlens, chunkIndices, addresses,
+        RunFwdH<T, Catlass::Gemm::Kernel::KdaFwdHTileShapes128>(initialState, cuSeqlens, chunkIndices, addresses,
                                                                 userWorkspace, tiling);
     }
     SyncAll<false>();
@@ -267,7 +267,7 @@ __aicore__ inline void RunGeneric(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR g, GM
                                   const TilingData& tiling)
 {
     const auto addresses = ResolveAddresses(finalState, gk, w, u, qg, kg, vNew, h, userWorkspace, tiling);
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
     TPipe pipe;
     RunFrontEnd<SAFE_GATE, T, float, BETA_T, TilingData, COMPILE_BT, COMPILE_K, COMPILE_V>(
         q, k, v, g, beta, aLog, dtBias, initialState, cuSeqlens, chunkIndices, aqk, akk, addresses, userWorkspace,
