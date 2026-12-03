@@ -369,7 +369,7 @@ aclnnStatus aclnnFlashAttentionScoreV3(
         <td>attentionOutOut</td>
         <td>Output</td>
         <td>Final output of the formula.</td>
-        <td>Data type and shape are the same as those of query.</td>
+        <td>The data type is the same as query. For BNSD and BSND layouts, all dimensions except the last are the same as query, and the last dimension is the value Head-Dim. For BSH and SBH layouts, the output H is determined jointly by the value Head-Dim and the number of heads.</td>
         <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
         <td>[BNSD], [BSND], [BSH], [SBH]</td>
