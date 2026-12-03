@@ -82,8 +82,8 @@ __aicore__ inline void RopeWithSinCosCacheF32<T>::Init(GM_ADDR position_id, GM_A
     }
 
     position_id_GM.SetGlobalBuffer((__gm__ uint64_t*)position_id + blockOffset);
-    query_in_GM.SetGlobalBuffer((__gm__ T*)query_in + blockOffset * this->num_q_heads * this->head_size);
-    key_in_GM.SetGlobalBuffer((__gm__ T*)key_in + blockOffset * this->num_kv_heads * this->head_size);
+    query_in_GM.SetGlobalBuffer((__gm__ T*)query_in + blockOffset * this->q_leading_dimension);
+    key_in_GM.SetGlobalBuffer((__gm__ T*)key_in + blockOffset * this->k_leading_dimension);
     cos_sin_cache_GM.SetGlobalBuffer((__gm__ T*)cos_sin_cache);
 
     queryGM.SetGlobalBuffer((__gm__ T*)query_out + blockOffset * this->num_q_heads * this->head_size);
@@ -263,6 +263,8 @@ __aicore__ inline void RopeWithSinCosCacheF32<T>::Compute(uint64_t index, uint64
     k_size = this->num_kv_heads * this->head_size;
     uint64_t offset = index * this->num_tokens_each_loop_current_core * q_size;
     uint64_t offsetk = index * this->num_tokens_each_loop_current_core * k_size;
+    uint64_t queryInOffset = index * this->num_tokens_each_loop_current_core * this->q_leading_dimension;
+    uint64_t keyInOffset = index * this->num_tokens_each_loop_current_core * this->k_leading_dimension;
     uint64_t offsetCosSin = index * loopN * this->rotary_dim;
 
     uint32_t dstShape_[2] = {static_cast<uint32_t>(this->num_heads_max), static_cast<uint32_t>(this->rotary_dim)};
@@ -287,7 +289,7 @@ __aicore__ inline void RopeWithSinCosCacheF32<T>::Compute(uint64_t index, uint64
             offsetLocal.SetValue(i * 2 + 1, (this->rotary_dim / 2 + i) * 4);
         }
     }
-    DataCopy(inLocal, query_in_GM[offset],
+    DataCopy(inLocal, query_in_GM[queryInOffset],
              {static_cast<uint16_t>(loopN), static_cast<uint16_t>(this->num_q_heads * headBlockLen),
               static_cast<uint16_t>(this->q_leading_dimension / ELE_NUM_FP32 - this->q_size / ELE_NUM_FP32), 0});
     this->MTE2ToVSync();
@@ -369,7 +371,7 @@ __aicore__ inline void RopeWithSinCosCacheF32<T>::Compute(uint64_t index, uint64
     // key的处理
     this->MTE3ToVSync();
     this->VToMTE2Sync();
-    DataCopy(inLocal, key_in_GM[offsetk],
+    DataCopy(inLocal, key_in_GM[keyInOffset],
              {static_cast<uint16_t>(loopN), static_cast<uint16_t>(this->num_kv_heads * headBlockLen),
               static_cast<uint16_t>(this->k_leading_dimension / ELE_NUM_FP32 - this->k_size / ELE_NUM_FP32), 0});
     this->MTE2ToVSync();
@@ -456,8 +458,10 @@ __aicore__ inline void RopeWithSinCosCacheF32<T>::ComputeAlongHeads(uint64_t ind
     k_size = this->num_kv_heads * this->head_size;
     uint64_t offsetQHead = indexHeads * this->num_qheads_each_loop * this->head_size;
     uint64_t offsetKHead = indexHeads * this->num_kheads_each_loop * this->head_size;
-    uint64_t offset = indexToken * q_size + offsetQHead; // 非连续?
+    uint64_t offset = indexToken * q_size + offsetQHead;
     uint64_t offsetk = indexToken * k_size + offsetKHead;
+    uint64_t queryInOffset = indexToken * this->q_leading_dimension + offsetQHead;
+    uint64_t keyInOffset = indexToken * this->k_leading_dimension + offsetKHead;
 
     uint32_t dstShape_[2] = {static_cast<uint32_t>(this->num_heads_each_loop), static_cast<uint32_t>(this->rotary_dim)};
     uint32_t dstShape_4Negone_[2] = {static_cast<uint32_t>(this->num_heads_each_loop - 1),
@@ -486,7 +490,7 @@ __aicore__ inline void RopeWithSinCosCacheF32<T>::ComputeAlongHeads(uint64_t ind
         uint64_t loopNQhead = (indexHeads == this->loop_along_qheads - 1 && this->num_qheads_last_loop != 0) ?
                                   this->num_qheads_last_loop :
                                   this->num_qheads_each_loop;
-        DataCopy(inLocal, query_in_GM[offset], {1, static_cast<uint16_t>(loopNQhead * headBlockLen), 0, 0});
+        DataCopy(inLocal, query_in_GM[queryInOffset], {1, static_cast<uint16_t>(loopNQhead * headBlockLen), 0, 0});
         this->MTE2ToVSync();
         if (this->is_neox_style == 0) {
             DataCopy(temp1Local, inLocal,
@@ -564,7 +568,7 @@ __aicore__ inline void RopeWithSinCosCacheF32<T>::ComputeAlongHeads(uint64_t ind
         uint64_t loopNKhead = (indexHeads == this->loop_along_kheads - 1 && this->num_kheads_last_loop != 0) ?
                                   this->num_kheads_last_loop :
                                   this->num_kheads_each_loop;
-        DataCopy(inLocal, key_in_GM[offsetk], {1, static_cast<uint16_t>(loopNKhead * headBlockLen), 0, 0});
+        DataCopy(inLocal, key_in_GM[keyInOffset], {1, static_cast<uint16_t>(loopNKhead * headBlockLen), 0, 0});
         this->MTE2ToVSync();
         if (this->is_neox_style == 0) {
             DataCopy(temp1Local, inLocal,
