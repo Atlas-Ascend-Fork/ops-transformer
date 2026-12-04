@@ -345,7 +345,7 @@ def _numpy_golden(block_res, valid_blocks, pseudo_query, eps, input_dtypes=None)
 
     if valid == 0 or tokens == 0 or slots == 0:
         # Identity state of the online softmax: zero numerator, FLOAT32 lowest
-        # finite value for logitMax, zero expSum.
+        # finite value for logitMax, unit expSum.
         numerator = numpy.zeros(
             (slots, tokens, hidden_size),
             dtype=numpy.float32,
@@ -355,7 +355,7 @@ def _numpy_golden(block_res, valid_blocks, pseudo_query, eps, input_dtypes=None)
             numpy.finfo(numpy.float32).min,
             dtype=numpy.float32,
         )
-        exp_sum = numpy.zeros_like(logit_max)
+        exp_sum = numpy.ones_like(logit_max)
         return numerator, logit_max, exp_sum
 
     # Slice before conversion, particularly for large N with few valid blocks.
@@ -453,7 +453,7 @@ def _npu_golden(
             dtype=torch.float32,
             device=device,
         )
-        exp_sum = torch.zeros_like(logit_max)
+        exp_sum = torch.ones_like(logit_max)
     else:
         storage_dtype = getattr(block_res, "dtype", None)
         if input_dtypes is not None and len(input_dtypes) > 0:
