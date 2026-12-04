@@ -227,6 +227,7 @@
 |[aclnnNsaSelectedAttention](../../attention/nsa_selected_attention/docs/aclnnNsaSelectedAttention.md)|训练场景下，实现NativeSparseAttention算法中selected-attention（选择注意力）的计算。|默认确定性实现|-|-|
 |[aclnnNsaSelectedAttentionGrad](../../attention/nsa_selected_attention_grad/docs/aclnnNsaSelectedAttentionGrad.md)|根据topkIndices对key和value选取大小为selectedBlockSize的数据重排，接着进行训练场景下计算注意力的反向输出。|默认非确定性实现，支持配置开启|-|-|
 |[aclnnNsaSelectedAttentionInfer](../../attention/nsa_selected_attention_infer/docs/aclnnNsaSelectedAttentionInfer.md)|Native Sparse Attention推理过程中，Selected Attention的计算。|默认确定性实现|默认确定性实现|-|
+|[aclnnPartialRotaryMulQuant](../../posembedding/partial_rotary_mul_quant/docs/aclnnPartialRotaryMulQuant.md)|对输入x最后一维的[start, end)区间执行部分旋转位置编码，再将完整结果乘以可选的标量scale，量化为HiFloat8输出。|-|-|默认确定性实现|
 |[aclnnPoolKeyIndexer](../../attention/pool_key_indexer/docs/aclnnPoolKeyIndexer.md)|将多个连续token打包成一个pool（池），以pool为单位计算注意力相关性分数并选取top-k位置，从而在保持稀疏注意力优势的同时减少索引开销。|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnPoolKeyIndexerV2](../../attention/pool_key_indexer/docs/aclnnPoolKeyIndexerV2.md)|aclnnPoolKeyIndexer的全量原型接口，新增sparseIndicesMode属性控制sparseIndicesOut中尾部token的写入布局（0=legacy，与aclnnPoolKeyIndexer输出一致；1=compact，尾部token紧跟有效展开、-1全部位于行尾），其余功能与aclnnPoolKeyIndexer一致。|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnPromptFlashAttentionV3](../../attention/prompt_flash_attention/docs/aclnnPromptFlashAttentionV3.md)|全量推理场景的FlashAttention算子。|默认确定性实现|默认确定性实现|-|
