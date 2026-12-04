@@ -652,13 +652,35 @@ ge::graphStatus AllGatherQuantBmmTiling::SetMc2Hcomm()
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus AllGatherQuantBmmTiling::CheckScaleCommSize()
+{
+    // x1Scale 为一次性全量 AllGather, 超限无法通过切分修复; 通信量约束仅 CCU 模式存在(per-pair 口径)
+    if (std::strncmp(commMode_, "ccu", CMP_MAX_LEN) != 0) {
+        return ge::GRAPH_SUCCESS;
+    }
+    // scale1kSpaceSize_ = rankDim × 每卡 scale 发送量, per-pair 单轮体积 = scale1kSpaceSize_ / rankDim
+    uint64_t perPairScaleBytes = scale1kSpaceSize_ / args_.rankDim;
+    OP_TILING_CHECK(perPairScaleBytes > mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        opName_, "x1Scale size", std::to_string(perPairScaleBytes).c_str(),
+                        "The value of x1Scale AllGather size must not exceed 256MB (per-pair); reduce M"),
+                    return ge::GRAPH_FAILED);
+    OP_LOGD(opName_, "x1Scale AllGather per-pair size=%lu bytes, limit=%lu bytes.", perPairScaleBytes,
+            mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT);
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus AllGatherQuantBmmTiling::DoOpTiling()
 {
-    MC2_CHECK_LOG_RET(opName_, CheckHCCLSize());
+    OP_TILING_CHECK(CheckHCCLSize(args_, commMode_, opName_) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(opName_, "CheckHCCLSize failed"), return ge::FAILED);
     MC2_CHECK_LOG_RET(opName_, CheckInput());
+    OP_TILING_CHECK(CheckScaleCommSize() != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(opName_, "CheckScaleCommSize failed"), return ge::FAILED);
     SetTilingKeyParams();
     SetRcsTilingData(MutableRCSTilingDataA5());
-    DoSplitMTiling(MutableRCSTilingDataA5());
+    OP_TILING_CHECK(DoSplitMTiling(MutableRCSTilingDataA5()) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(opName_, "DoSplitMTiling failed"), return ge::FAILED);
     if (quantMmMode_ == mc2tiling::Mc2QuantMode::PERBLOCK_MODE) {
         PostDoSplitMTiling(MutableRCSTilingDataA5(), GetQuantScene());
     }
@@ -1065,7 +1087,7 @@ ge::graphStatus AllGatherQuantBmmTiling::PostTiling()
     return ge::GRAPH_SUCCESS;
 }
 
-CutResult AllGatherQuantBmmTiling::GetTilingResult()
+ge::graphStatus AllGatherQuantBmmTiling::GetTilingResult(CutResult& result)
 {
     auto kValue = args_.kValue;
     auto inputDtypeSize = args_.inputDtypeSize;
@@ -1076,7 +1098,7 @@ CutResult AllGatherQuantBmmTiling::GetTilingResult()
     }
 
     return AllGatherFitBalanceTilingByArch(args_, npuArch_, (std::strncmp(commMode_, "ccu", CMP_MAX_LEN) == 0),
-                                           CommSizeInfo{kValue, inputDtypeSize, args_.rankDim}, opName_);
+                                           CommSizeInfo{kValue, inputDtypeSize, args_.rankDim}, opName_, result);
 }
 
 Mc2Tiling::RCSTiling& AllGatherQuantBmmTiling::MutableRCSTilingDataA5()

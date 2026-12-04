@@ -44,8 +44,6 @@ const std::set<int> SUPPORT_RANK_SIZE{2, 4, 8, 16, 32, 64};
 constexpr uint64_t BLOCK_SIZE_INDEX = 6;
 static constexpr int64_t COMM_MODE_RANKSIZE = 8;
 static constexpr int64_t CMP_MAX_LEN = 7;
-static constexpr int GET_SIZE_BY_DATATYPE_THRESHOLD = 1000;
-static constexpr uint64_t SINGLE_BYTE_BIT_LENGTH = 8;
 
 static const std::initializer_list<ge::DataType> FP8_DTYPE_SUPPORT_LIST = {
     ge::DataType::DT_FLOAT8_E4M3FN, ge::DataType::DT_FLOAT8_E5M2, ge::DataType::DT_HIFLOAT8};
@@ -422,41 +420,6 @@ void AllGatherMatmulTilingBase::SetMC2AllGatherDataInfo(Mc2Tiling::RCSTiling& rc
     }
 }
 
-/* *
- * Due to communication constraints:
- * 1. The maximum number of communication attempts is limited to HCCL_MAX_COMM_TILES
- * 2. The data volume of a single communication shall not exceed 256MB in CCU
- * Thus, it is required to pre-intercept the x1 that still exceeds the limit after being evenly split
- */
-ge::graphStatus AllGatherMatmulTilingBase::CheckHCCLSize()
-{
-    uint64_t sizeOfSingleM = 0;
-    if (ge::GetSizeByDataType(args_.geAType) <
-        GET_SIZE_BY_DATATYPE_THRESHOLD) { // ge::GetSizeByDataType对于传入的data_type所占用的内存小于1byte，
-                                          // 返回1000+该数据类型的bit位数，比如DT_INT4数据类型，返回1004。
-        sizeOfSingleM = args_.kValue * ge::GetSizeByDataType(args_.geAType) * args_.rankDim;
-    } else {
-        // 子字节类型返回值为1000+bit位数，先按bit累乘再CeilDiv向上取整换算为字节，避免整数除法截断为0
-        uint64_t bitsPerElem = static_cast<uint64_t>(ge::GetSizeByDataType(args_.geAType)) -
-                               static_cast<uint64_t>(GET_SIZE_BY_DATATYPE_THRESHOLD);
-        sizeOfSingleM = Ops::Base::CeilDiv(args_.kValue * args_.rankDim * bitsPerElem, SINGLE_BYTE_BIT_LENGTH);
-    }
-    OP_TILING_CHECK(sizeOfSingleM > mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT,
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                        opName_, "x1 size", std::to_string(sizeOfSingleM).c_str(),
-                        "The value of x1 size must not exceed 256MB even after splitting into (1, k)"),
-                    return ge::GRAPH_FAILED);
-
-    uint64_t sizeOfSplitM = Ops::Base::CeilDiv(args_.mValue, HCCL_MAX_COMM_TILES) * sizeOfSingleM;
-    OP_TILING_CHECK(sizeOfSplitM > mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT,
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                        opName_, "x1 size", std::to_string(sizeOfSplitM).c_str(),
-                        "The value of x1 size must not exceed 256MB even after splitting M into 62 parts"),
-                    return ge::GRAPH_FAILED);
-
-    return ge::GRAPH_SUCCESS;
-}
-
 void AllGatherMatmulTilingBase::DoAllGatherTiling(Mc2Tiling::RCSTiling& rcsCfg, ::TCubeTiling& mmTiling,
                                                   ::TCubeTiling& tailTiling, uint32_t& debugMode, uint32_t& dataType)
 {
@@ -531,15 +494,16 @@ uint32_t AllGatherMatmulTilingBase::AllGatherSplitM(mc2tiling::TilingArgs& args,
     return args.mValue;
 }
 
-CutResult AllGatherMatmulTilingBase::GetTilingResult()
+ge::graphStatus AllGatherMatmulTilingBase::GetTilingResult(CutResult& result)
 {
     OP_LOGD(opName_, "Start to find proper tileCnt by formulaic tiling.");
     AllGatherPlusMMV2 tileFormulate(args_, args_.rankDim, KernelType::ALL_GATHER, npuArch_);
     tileFormulate.GetTiling();
-    return tileFormulate.tilingM_.cutRes;
+    result = tileFormulate.tilingM_.cutRes;
+    return ge::GRAPH_SUCCESS;
 }
 
-void AllGatherMatmulTilingBase::DoSplitMTiling(Mc2Tiling::RCSTiling& rcfCfg)
+ge::graphStatus AllGatherMatmulTilingBase::DoSplitMTiling(Mc2Tiling::RCSTiling& rcfCfg)
 {
     if (args_.commAlg == mc2tiling::COMM_ALG_DOUBLE_RING) {
         args_.mValue /= DOUBLE_RING_FACTOR;
@@ -568,7 +532,16 @@ void AllGatherMatmulTilingBase::DoSplitMTiling(Mc2Tiling::RCSTiling& rcfCfg)
             tailMValue_ = tileTail;
         }
     } else {
-        CutResult mCutAllgather = GetTilingResult();
+        CutResult mCutAllgather{};
+        const ge::graphStatus tilingResult = GetTilingResult(mCutAllgather);
+        OP_TILING_CHECK(
+            tilingResult != ge::GRAPH_SUCCESS,
+            OP_LOGE_WITHOUT_REPORT(opName_, "GetTilingResult failed, status=%d.", static_cast<int>(tilingResult)),
+            return ge::GRAPH_FAILED);
+        // AdjustCutResultForCCU 失败标记: 无法给出满足约束的切分, 拒绝本次 tiling, 不返回带病切分
+        OP_TILING_CHECK(mCutAllgather.totalTileCnt == 0,
+                        OP_LOGE_WITHOUT_REPORT(opName_, "The CCU per-pair communication adjustment failed."),
+                        return ge::GRAPH_FAILED);
         rcfCfg.tileCnt = mCutAllgather.numLongTile;
         tileMValue_ = mCutAllgather.longTileLen;
         rcfCfg.tailCnt = 0;
@@ -579,6 +552,7 @@ void AllGatherMatmulTilingBase::DoSplitMTiling(Mc2Tiling::RCSTiling& rcfCfg)
             rcfCfg.tailCnt = mCutAllgather.numShortTile;
         }
     }
+    return ge::GRAPH_SUCCESS;
 }
 
 void AllGatherMatmulTilingBase::PostDoSplitMTiling(Mc2Tiling::RCSTiling& rcfCfg, mc2tiling::Mc2QuantMode quantMmMode)

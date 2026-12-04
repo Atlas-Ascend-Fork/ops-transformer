@@ -138,8 +138,9 @@ using AllGatherMMFitBalanceTiling = AllGatherMMFitBalanceTilingBase<MatmulPerfor
 using AllGatherMMFitBalanceTilingA6 = AllGatherMMFitBalanceTilingBase<MatmulPerformance960dt, HCCLPerformance960dt>;
 
 template <typename FitBalanceTiling>
-CutResult RunAllGatherFitBalanceTiling(const mc2tiling::TilingArgs& args, bool isCcuMode,
-                                       const optiling::CommSizeInfo& commSize, const std::string& opName)
+ge::graphStatus RunAllGatherFitBalanceTiling(const mc2tiling::TilingArgs& args, bool isCcuMode,
+                                             const optiling::CommSizeInfo& commSize, const std::string& opName,
+                                             CutResult& result)
 {
     FitBalanceTiling tileFormulate(args, KernelType::ALL_GATHER, TopoType::STANDARD_CARD);
     if constexpr (std::is_same_v<typename FitBalanceTiling::MatmulPerfType, MatmulPerformance960dt>) {
@@ -149,25 +150,26 @@ CutResult RunAllGatherFitBalanceTiling(const mc2tiling::TilingArgs& args, bool i
         // 加载960dt标定表: 命中5_1_0_2/5_1_0_4→实测曲线+factor=1.0; 缺项(8P+)→保留catch-all原配置
         tileFormulate.commPerf_.GetComm960dtParameters();
     }
-    CutResult result = tileFormulate.GetTiling();
+    result = tileFormulate.GetTiling();
 
     if (isCcuMode) {
+        // totalTileCnt = 0 表示重切失败, 转为 GRAPH_FAILED 拒绝本次 tiling
         optiling::AdjustCutResultForCCU(result, args.mValue, commSize, opName);
-    } else {
-        optiling::AdjustCutResultForAICPU(result, args.mValue, tileFormulate.matmulPerf_.GetBaseM(), opName);
+        return (result.totalTileCnt == 0) ? ge::GRAPH_FAILED : ge::GRAPH_SUCCESS;
     }
-
-    return result;
+    optiling::AdjustCutResultForAICPU(result, args.mValue, tileFormulate.matmulPerf_.GetBaseM(), opName);
+    return ge::GRAPH_SUCCESS;
 }
 
 // 按npuArch选择A5/A6性能模型组合
-inline CutResult AllGatherFitBalanceTilingByArch(const mc2tiling::TilingArgs& args, NpuArch npuArch, bool isCcuMode,
-                                                 const optiling::CommSizeInfo& commSize, const std::string& opName)
+inline ge::graphStatus AllGatherFitBalanceTilingByArch(const mc2tiling::TilingArgs& args, NpuArch npuArch,
+                                                       bool isCcuMode, const optiling::CommSizeInfo& commSize,
+                                                       const std::string& opName, CutResult& result)
 {
     if (npuArch == Ops::Base::DAV_9201) {
-        return RunAllGatherFitBalanceTiling<AllGatherMMFitBalanceTilingA6>(args, isCcuMode, commSize, opName);
+        return RunAllGatherFitBalanceTiling<AllGatherMMFitBalanceTilingA6>(args, isCcuMode, commSize, opName, result);
     }
-    return RunAllGatherFitBalanceTiling<AllGatherMMFitBalanceTiling>(args, isCcuMode, commSize, opName);
+    return RunAllGatherFitBalanceTiling<AllGatherMMFitBalanceTiling>(args, isCcuMode, commSize, opName, result);
 }
 
 #endif // __ALL_GATHER_FIT_BALANCE_TILING_H__

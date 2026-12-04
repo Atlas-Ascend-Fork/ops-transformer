@@ -44,7 +44,7 @@ protected:
 #endif
     ge::graphStatus PostTiling() override;
     uint64_t GetTilingKey() const override;
-    CutResult GetTilingResult() override;
+    ge::graphStatus GetTilingResult(CutResult& result) override;
 
     ::TCubeTiling& MutableTCubeLocalTilingData();
     DequantBmm::Mc2QuantBatchMatmulV3DataParams& MutableTCubeLocalTilingParams();
@@ -82,6 +82,7 @@ protected:
     ge::graphStatus SetQuantScene();
     mc2tiling::Mc2QuantMode GetQuantScene();
     ge::graphStatus CheckScaleInvShape();
+    ge::graphStatus CheckScaleCommSize();
     ge::graphStatus CheckInputValid();
     ge::graphStatus CheckX1Input();
     ge::graphStatus CheckInput() override;
