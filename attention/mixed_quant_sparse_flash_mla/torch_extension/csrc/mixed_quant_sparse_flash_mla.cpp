@@ -25,9 +25,20 @@ const int DIM_2 = 2;
 const int DIM_3 = 3;
 const int DIM_4 = 4;
 
+constexpr int64_t QUANT_CONTIGUOUS = 1;
+constexpr int64_t QUANT_NONCONTIGUOUS = 2;
+constexpr int64_t TURBO_QUANT = 3;
+
 inline TensorWrapper MqsmlaMakeWrapper(const at::Tensor& tensor, aclDataType tensorAcltype)
 {
     return {tensor, tensorAcltype};
+}
+
+static void CheckFp8KvDtype(const at::Tensor& kv, const char* name)
+{
+    const auto dtype = kv.scalar_type();
+    TORCH_CHECK(dtype == at::kByte || dtype == at::kFloat8_e4m3fn, name,
+                " must be uint8 or float8_e4m3fn for FP8 KV records, but got ", dtype);
 }
 
 at::Tensor MixedQuantSparseFlashMlaMetadata(
@@ -94,7 +105,8 @@ std::tuple<at::Tensor, at::Tensor> ConstructMixedQuantSparseFlashMlaAttenOutTens
     TORCH_CHECK(layoutQStr == "BSND" || layoutQStr == "TND", "The layout of query only support BSND and TND, but got ",
                 layoutQStr);
     for (auto i = 0; i < q.sizes().size(); i++) {
-        const bool turboQuantEmptyQuery = quantMode == 3 && layoutQStr == "TND" && i == DIM_0 && q.size(i) == 0;
+        const bool turboQuantEmptyQuery =
+            quantMode == TURBO_QUANT && layoutQStr == "TND" && i == DIM_0 && q.size(i) == 0;
         TORCH_CHECK(q.size(i) > 0 || turboQuantEmptyQuery,
                     "All values within query's shape should be greater "
                     "than 0, but shape[",
@@ -162,25 +174,35 @@ std::tuple<at::Tensor, at::Tensor> MixedQuantSparseFlashMla(
 {
     std::string layoutQStr = std::string(layoutQ);
     std::string layoutKvStr = std::string(layoutKv);
-    const bool turboQuantEmptyQuery = quantMode == 3 && layoutQStr == "TND" && q.dim() == DIM_3 && q.size(DIM_0) == 0;
+    const bool turboQuant = quantMode == TURBO_QUANT;
+    const bool turboQuantEmptyQuery = turboQuant && layoutQStr == "TND" && q.dim() == DIM_3 && q.size(DIM_0) == 0;
     TORCH_CHECK(q.numel() > 0 || turboQuantEmptyQuery, "Tensor query is empty.");
     TORCH_CHECK(oriKv.has_value(), "ori_kv must be provided.");
     const at::Tensor& oriKvVal = *oriKv;
     const bool int8GroupQuant =
         oriKvVal.scalar_type() == at::kChar || (cmpKv.has_value() && cmpKv->scalar_type() == at::kChar);
     if (int8GroupQuant) {
-        TORCH_CHECK(quantMode == 1, "INT8 CSA requires quant_mode=1");
+        TORCH_CHECK(quantMode == QUANT_CONTIGUOUS, "INT8 CSA requires quant_mode=1");
         TORCH_CHECK(q.scalar_type() == at::kHalf || q.scalar_type() == at::kBFloat16,
                     "INT8 CSA q must be float16 or bfloat16");
         TORCH_CHECK(oriKvVal.scalar_type() == at::kChar, "INT8 CSA requires ori_kv to be int8 packed records");
         TORCH_CHECK(!cmpKv.has_value() || cmpKv->scalar_type() == at::kChar,
                     "INT8 CSA cmp_kv must be int8 packed records");
-    }
-    if (quantMode == 3 && !int8GroupQuant) {
+    } else if (turboQuant) {
         TORCH_CHECK(q.scalar_type() == at::kHalf || q.scalar_type() == at::kBFloat16,
                     "TurboQuant q must be float16 or bfloat16");
         TORCH_CHECK(oriKvVal.scalar_type() == q.scalar_type(), "ori_kv dtype must match q");
         TORCH_CHECK(cmpKv.has_value() && cmpKv->scalar_type() == at::kByte, "TurboQuant cmp_kv must be uint8");
+    } else if (quantMode == QUANT_CONTIGUOUS || quantMode == QUANT_NONCONTIGUOUS) {
+        TORCH_CHECK(q.scalar_type() == at::kBFloat16, "q must be bfloat16 for FP8 KV records, but got ",
+                    q.scalar_type());
+        CheckFp8KvDtype(oriKvVal, "ori_kv");
+        if (cmpKv.has_value()) {
+            CheckFp8KvDtype(*cmpKv, "cmp_kv");
+            TORCH_CHECK(oriKvVal.scalar_type() == cmpKv->scalar_type(),
+                        "ori_kv and cmp_kv must have the same dtype for FP8 KV records, but got ",
+                        oriKvVal.scalar_type(), " and ", cmpKv->scalar_type());
+        }
     }
     // convert str
     char* layoutQPtr = const_cast<char*>(layoutQStr.c_str());
@@ -198,9 +220,9 @@ std::tuple<at::Tensor, at::Tensor> MixedQuantSparseFlashMla(
     auto cmpKvValue = cmpKv.has_value() ? cmpKv.value() : nullTensor;
     const aclDataType tqOriKvType = q.scalar_type() == at::ScalarType::Half ? ACL_FLOAT16 : ACL_BF16;
     TensorWrapper oriKvWrapper =
-        MqsmlaMakeWrapper(oriKvValue, int8GroupQuant ? ACL_INT8 : (quantMode == 3 ? tqOriKvType : ACL_FLOAT8_E4M3FN));
+        MqsmlaMakeWrapper(oriKvValue, int8GroupQuant ? ACL_INT8 : (turboQuant ? tqOriKvType : ACL_FLOAT8_E4M3FN));
     TensorWrapper cmpKvWrapper =
-        MqsmlaMakeWrapper(cmpKvValue, int8GroupQuant ? ACL_INT8 : (quantMode == 3 ? ACL_UINT8 : ACL_FLOAT8_E4M3FN));
+        MqsmlaMakeWrapper(cmpKvValue, int8GroupQuant ? ACL_INT8 : (turboQuant ? ACL_UINT8 : ACL_FLOAT8_E4M3FN));
     ACLNN_CMD(aclnnMixedQuantSparseFlashMla, q, oriKvWrapper, cmpKvWrapper, oriSparseIndices, cmpSparseIndices,
               oriBlockTable, cmpBlockTable, cuSeqlensQ, cuSeqlensOriKv, cuSeqlensCmpKv, sequsedQ, sequsedOriKv,
               sequsedCmpKv, cmpResidualKv, oriTopkLength, cmpTopkLength, sinks, metadata, quantMode, ropeHeadDim,

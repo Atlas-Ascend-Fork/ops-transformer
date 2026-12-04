@@ -31,6 +31,15 @@ inline TensorWrapper QsmlaMakeWrapper(const at::Tensor& tensor, aclDataType tens
     return {tensor, tensorAcltype};
 }
 
+static void CheckHiFloat8Dtype(const at::Tensor& tensor, const char* name)
+{
+    const auto dtype = tensor.scalar_type();
+    // Torch versions without a native HiFloat8 dtype use uint8 to carry its packed bytes.
+    const c10::string_view dtypeName = c10::toString(dtype);
+    TORCH_CHECK(dtype == at::kByte || dtypeName == "HiFloat8" || dtypeName == "hifloat8", name,
+                " must be hifloat8 or uint8 carrying hifloat8 data, but got ", dtype);
+}
+
 at::Tensor QuantSparseFlashMlaMetadata(
     int64_t numHeadsQ, int64_t numHeadsKv, int64_t headDim, int64_t quantMode,
     const c10::optional<at::Tensor>& cuSeqlensQ, const c10::optional<at::Tensor>& cuSeqlensOriKv,
@@ -167,6 +176,11 @@ std::tuple<at::Tensor, at::Tensor> QuantSparseFlashMla(
     std::string layoutKvStr = std::string(layoutKv);
     TORCH_CHECK(oriKv.has_value(), "ori_kv must be provided.");
     const at::Tensor& oriKvVal = *oriKv;
+    CheckHiFloat8Dtype(q, "q");
+    CheckHiFloat8Dtype(oriKvVal, "ori_kv");
+    if (cmpKv.has_value()) {
+        CheckHiFloat8Dtype(*cmpKv, "cmp_kv");
+    }
     // convert str
     char* layoutQPtr = const_cast<char*>(layoutQStr.c_str());
     char* layoutKvPtr = const_cast<char*>(layoutKvStr.c_str());
