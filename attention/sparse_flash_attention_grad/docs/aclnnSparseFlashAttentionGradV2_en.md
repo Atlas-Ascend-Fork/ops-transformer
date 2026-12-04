@@ -206,7 +206,8 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>query</td>
             <td>Input</td>
             <td>Input Q of the attention structure.</td>
-            <td>            The shape dimensions of query, key, value, sparseIndices, dOut, out, softmaxMax, and softmaxSum must remain consistent.
+            <td>Empty tensors are not supported.<br>
+            The shape dimensions of query, key, value, sparseIndices, dOut, out, softmaxMax, and softmaxSum must remain consistent.
             </td>
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
@@ -220,7 +221,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>key</td>
             <td>Input</td>
             <td>Input K of the attention structure.</td>
-            <td>-</td>
+            <td>Empty tensors are not supported.</td>
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
             <td>(B,S2,N2,D), (T2,N2,D)<br>
@@ -232,7 +233,8 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>value</td>
             <td>Input</td>
             <td>Input v of the attention structure.</td>
-            <td>            Optional item. When a null pointer is passed in, KV merge is enabled and value is processed as key internally. In this case, a null pointer must also be passed in for dValueOut, and dKeyOut returns the merged result of dK+dV.
+            <td>Empty tensors are not supported.<br>
+            Optional item. When a null pointer is passed in, KV merge is enabled and value is processed as key internally. In this case, a null pointer must also be passed in for dValueOut, and dKeyOut returns the merged result of dK+dV.
             </td>
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
@@ -258,7 +260,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>dOut</td>
             <td>Input</td>
             <td>Gradient of the attention output matrix.</td>
-            <td>            -
+            <td>Empty tensors are not supported.
             </td>
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
@@ -270,7 +272,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>out</td>
             <td>Input</td>
             <td>Attention output matrix.</td>
-            <td>            -
+            <td>Empty tensors are not supported.
             </td>
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
@@ -282,7 +284,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>softmaxMax</td>
             <td>Input</td>
             <td>Intermediate output of the attention forward computation.</td>
-            <td>-</td>
+            <td>Empty tensors are not supported.</td>
             <td>FLOAT32</td>
             <td>ND</td>
             <td>(B,N2,S1,G), (N2,T1,G)<br>
@@ -294,7 +296,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>softmaxSum</td>
             <td>Input</td>
             <td>Intermediate output of the forward attention computation.</td>
-            <td>-</td>
+            <td>Empty tensors are not supported.</td>
             <td>FLOAT32</td>
             <td>ND</td>
             <td>(B,N2,S1,G) or (N2,T1,G)
@@ -323,6 +325,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>Input</td>
             <td>Number of valid tokens in Query for each batch.</td>
             <td>            <ul>
+                <li>Empty tensors are not supported.</li>
                 <li>Optional item: exists when layout is TND.</li>
                 <li>The length must remain consistent with B.</li>
                 <li>The cumulative sum must remain consistent with T1 (the cumulative sum can be less than T1 in the EOD scenario).</li>
@@ -339,6 +342,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>Input</td>
             <td>Number of valid tokens for Key and value in each batch.</td>
             <td>            <ul>
+                <li>Empty tensors are not supported.</li>
                 <li>Optional item: This variable exists when layout is TND.</li>
                 <li>The length remains consistent with B.</li>
                 <li>The cumulative sum remains consistent with T2 (in the EOD scenario, the cumulative sum can be less than T2).</li>
@@ -353,7 +357,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>queryRopeOptional</td>
             <td>Input</td>
             <td>MLA rope part: output of Query position encoding.</td>
-            <td>            -
+            <td>Empty tensors are not supported.
             </td>
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
@@ -366,7 +370,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>keyRopeOptional</td>
             <td>Input</td>
             <td>MLA rope part: output of Key position encoding.</td>
-            <td>            -
+            <td>Empty tensors are not supported.
             </td>
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
@@ -463,7 +467,8 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>dQuery</td>
             <td>Output</td>
             <td>Indicates the gradient of query.</td>
-            <td>            The dimensions remain consistent with the Shape of the input query.
+            <td>Empty tensors are not supported.<br>
+            The dimensions remain consistent with the Shape of the input query.
             </td>
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
@@ -475,7 +480,8 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>dKey</td>
             <td>Output</td>
             <td>Indicates the gradient of key.</td>
-            <td>            In the KV merge scenario, indicates the merged gradient of key and value, that is, dK+dV.
+            <td>Empty tensors are not supported.<br>
+            In the KV merge scenario, indicates the merged gradient of key and value, that is, dK+dV.
             </td>
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
@@ -487,7 +493,8 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>dValue</td>
             <td>Output</td>
             <td>Indicates the gradient of value.</td>
-            <td>            Optional item. In the normal scenario, the Shape dimensions remain consistent with those of the input value. In the KV merge scenario, a null pointer must be passed in. dValue is not output separately, and its gradient is merged into dKey (supported by Ascend 950PR&950DT products and Atlas A2 training/inference products; on 950, dValueOut must be passed in as a null pointer).
+            <td>Empty tensors are not supported.<br>
+            Optional item. In the normal scenario, the Shape dimensions remain consistent with those of the input value. In the KV merge scenario, a null pointer must be passed in. dValue is not output separately, and its gradient is merged into dKey (supported by Ascend 950PR&950DT products and Atlas A2 training/inference products; on 950, dValueOut must be passed in as a null pointer).
             </td>
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
@@ -498,7 +505,8 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>dQueryRopeOptional</td>
             <td>Output</td>
             <td>Indicates the gradient of queryRope.</td>
-            <td>            <ul>
+            <td>Empty tensors are not supported.<br>
+            <ul>
                 <li>This variable is output only when the input queryRope exists.</li>
                 <li>The shape dimensions remain consistent with the input query.</li>
             </ul>
@@ -513,7 +521,8 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>dKeyRopeOptional</td>
             <td>Output</td>
             <td>Indicates the gradient of keyRope.</td>
-            <td>            This variable is output only when the input keyRope exists.
+            <td>Empty tensors are not supported.<br>
+            This variable is output only when the input keyRope exists.
             </td>
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
@@ -630,8 +639,6 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
 - Deterministic computation:
   - aclnnSparseFlashAttentionGradV2 defaults to a non-deterministic implementation. To enable deterministic computation, use aclrtSetSysParamOpt.
 - General constraints:
-    - Handling of empty input parameters:
-        - query is an empty tensor: return directly.
     - Currently, only the scenario where value and key are identical is supported.
     - In the KV merge use case (supported by Ascend 950PR&950DT products and Atlas A2 training/inference products), null pointers must be passed in for value and dValueOut. dKeyOut returns dK+dV, and dValue is no longer returned separately.
     - OSS Sink: If sinksOptional is passed in but dSinksOptional is not provided, ACLNN_ERR_PARAM_INVALID is returned.
@@ -760,7 +767,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         </tr>
         <tr>
             <td>K</td>
-            <td>1024, 2048, 2051, 3072, 4096, 5120, 6144, 7168, 8192</td>
+            <td>1024, 2048, 3072, 4096, 5120, 6144, 7168, 8192</td>
             <td>K * sparseBlockSize exceeding 100k is not recommended. Otherwise, OOM may occur due to the hardware limit of the internal algorithm.</td>
         </tr>
         <tr>

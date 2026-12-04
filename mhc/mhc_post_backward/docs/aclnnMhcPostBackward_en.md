@@ -189,7 +189,7 @@ aclnnStatus aclnnMhcPostBackward(
       <td>Output</td>
       <td>Gradient of the MHC layer input data hRes in the network.</td>
       <td>-</td>
-      <td>Data type consistent with hRes</td>
+      <td>Data type consistent with hRes. Must be FLOAT32 if hRes is nullptr.</td>
       <td>ND</td>
       <td>[B,S,N,N], [T,N,N]</td>
       <td>√</td>
@@ -323,6 +323,13 @@ aclnnStatus aclnnMhcPostBackward(
 - <term>Ascend 950PR&950DT products</term>: In the parameter description, the value of dimension N currently only supports 4, 6, and 8.
 
 <!-- end id8 -->
+
+<!-- npu="A3,910b" id9 -->
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: hRes is a required parameter and must not be set to nullptr. If a null pointer is passed, error code 161001 is returned.
+<!-- end id9 -->
+<!-- npu="950" id10 -->
+- <term>Ascend 950PR&950DT products</term>: hRes can be set to nullptr. In this case, gradX equals gradOutput, and gradHRes must be FLOAT32.
+<!-- end id10 -->
 
 ## Example
 

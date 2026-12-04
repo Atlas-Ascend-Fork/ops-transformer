@@ -8,10 +8,10 @@
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Not supported
+- <term>Atlas A3 products</term>: Supported
 <!-- end id2 -->
 <!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Not supported
+- <term>Atlas A2 products</term>: Supported
 <!-- end id3 -->
 <!-- npu="310b" id4 -->
 - <term>Atlas 200I/500 A2 inference products</term>: Not supported
@@ -607,6 +607,68 @@ aclnnStatus aclnnMhcPreBackwardV2(
         </tbody>
     </table>
   <!-- end id8 -->
+
+  <!-- npu="A3,910b" id9 -->
+  - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>:
+
+    <table style="undefined;table-layout: fixed; width: 942px"><colgroup>
+        <col style="width: 100px">
+        <col style="width: 300px">
+        <col style="width: 360px">
+        </colgroup>
+        <thead>
+            <tr>
+                <th>Format</th>
+                <th>gradHRes shape</th>
+            </tr>
+        </thead>
+        <tbody>
+        <tr>
+            <td>BSNN</td>
+            <td>(B, S, N, N)</td>
+        </tr>
+        <tr>
+            <td>BSN!</td>
+            <td>(B, S, N!)</td>
+        </tr>
+        <tr>
+            <td>TNN</td>
+            <td>(T, N, N)</td>
+        </tr>
+        <tr>
+            <td>TN!</td>
+            <td>(T, N!)</td>
+        </tr>
+        </tbody>
+    </table>
+
+    <table style="undefined;table-layout: fixed; width: 942px"><colgroup>
+        <col style="width: 100px">
+        <col style="width: 300px">
+        <col style="width: 360px">
+        </colgroup>
+        <thead>
+            <tr>
+                <th>Item</th>
+                <th>Description</th>
+            </tr>
+        </thead>
+        <tbody>
+        <tr>
+            <td>N</td>
+            <td>N currently only supports 4.</td>
+        </tr>
+        <tr>
+            <td>D</td>
+            <td>D: range within 100000. Requires 128-element alignment.</td>
+        </tr>
+        <tr>
+            <td>fusionSize</td>
+            <td>Supports both N!+2N and N*N+2N.</td>
+        </tr>
+        </tbody>
+    </table>
+  <!-- end id9 -->
 
 ## Example
 

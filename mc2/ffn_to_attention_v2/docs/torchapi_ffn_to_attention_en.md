@@ -70,14 +70,14 @@
 Use the get_buffer_for_ffn_to_attention API to encapsulate the input parameters and create the communication context (buffer). Then call the ffn_to_attention API to send data.
 
 ```python
-get_buffer_for_ffn_to_attention(group, world_size, token_info_table_shape, token_data_shape) -> FFNToAttentionBuffer
+get_buffer_for_ffn_to_attention(group, world_size, token_info_table_shape, token_data_shape, *, window_addr=None, window_size=None) -> FFNToAttentionBuffer
 ```
 
 ```python
 ffn_to_attention(buffer, x, session_ids, micro_batch_ids, token_ids, expert_offsets, actual_token_num, *, attn_rank_table=None) -> None
 ```
 
-## Mandatory
+## Parameters
 
 ### get_buffer_for_ffn_to_attention
 
@@ -120,10 +120,24 @@ ffn_to_attention(buffer, x, session_ids, micro_batch_ids, token_ids, expert_offs
         <td>Required</td>
         <td>Shape of the Token data table. The length is 4. The format is <code>[microBatchNum, BS, expertNumPerToken, HS]</code>.</td>
     </tr>
+    <tr>
+        <td>window_addr</td>
+        <td>int</td>
+        <td>Optional</td>
+        <td>Device address of the communication window memory on the local device (FFN side). It is passed in pairs with <code>window_size</code> and must meet the custom communication window constraints described later. The default value is None, indicating that the framework allocates the memory internally.</td>
+    </tr>
+    <tr>
+        <td>window_size</td>
+        <td>int</td>
+        <td>Optional</td>
+        <td>Size of the communication window on the local device (FFN side), in Bytes. It must meet the custom communication window constraints described later. It is passed in pairs with <code>window_addr</code>. The default value is None, indicating that the framework allocates the memory internally.</td>
+    </tr>
 </tbody>
 </table>
 
-This API returns an <code>FFNToAttentionBuffer</code> object. The object internally and automatically calculates the size of the CCL communication buffer and creates the communication context for <code>ffn_to_attention</code> to use.
+<code>microBatchNum</code> must be 1, 2, or 3, and the first three dimensions of the two shapes must be consistent. Each token is written to the corresponding slot based on the input <code>micro_batch_ids[i]</code>. A single call can contain multiple micro batches. Before reusing a slot, the caller must confirm that the previous round of communication no longer reads that slot. The public Python API automatically expands capacity. Only when directly calling the underlying <code>torch.ops.cann_ops_transformer.npu_ffn_to_attention</code> do you need to call <code>buffer.ensure_payload_capacity(x.shape[0])</code> before capturing or sending.
+
+This API returns an <code>FFNToAttentionBuffer</code> object. It internally and automatically calculates the size of the CCL communication buffer on the FFN side (covering the downlink receive area of <code>attention_to_ffn</code>, serving as the operator's <code>ccl_buffer_size</code> attribute, equal to the actually registered window size; the payload area does not occupy the window) and creates the communication context for <code>ffn_to_attention</code> to use. When <code>window_addr</code> and <code>window_size</code> are passed in, the local communication window is registered with that address and size. This API shares the same registration tag with <code>attention_to_ffn</code> so that the peer rank can query the local window.
 
 ### ffn_to_attention
 
@@ -231,28 +245,42 @@ No return value. Data is sent to the target Attention device through the HCCL wi
 
 - The `group`, `world_size`, `token_info_table_shape`, `token_data_shape` parameters and the `ccl_buffer_size` value used during the operator call must be the same on all devices and across different layers of the network. `group`, `world_size`, `token_info_table_shape`, `token_data_shape`, and `ccl_buffer_size` are encapsulated in the buffer created by `get_buffer_for_ffn_to_attention`. You do not need to pass them separately when calling `ffn_to_attention`.
 
-- `ccl_buffer_size` is the **total size** (Bytes) of the CCL communication buffer allocated on HBM. It is automatically calculated internally by `get_buffer_for_ffn_to_attention` and must satisfy:
+- `ccl_buffer_size` is the **total size** (Bytes) of the CCL communication buffer allocated on HBM, equal to the actually registered window size: it is `window_size` when custom memory is used, and otherwise it is automatically calculated by `get_buffer_for_ffn_to_attention` based on the conservative capacity. The following is the lower bound of the attention-side write-back area checked by the operator tiling. It is not the allocation formula for the complete receive window of the local FFN device:
 
-$$ccl\_buffer\_size \ge \mathrm{CeilAlign}(\mathrm{tokenInfoSize} + \mathrm{tokenDataSize},\ 2\,\mathrm{MB})$$
+$$ccl\_buffer\_size \ge \mathrm{CeilAlign}\big(\mathrm{CeilAlign}(\mathrm{flagSize},\,512) + \mathrm{CeilAlign}(\mathrm{returnDataSize},\,512),\ 2\,\mathrm{MB}\big)$$
 
 Where:
 
-  - `tokenInfoSize = microBatchNum × BS × expertNumPerToken × 4B`
-  - `tokenDataSize = microBatchNum × BS × expertNumPerToken × HS × 2B`
+  - `flagSize = microBatchNum × BS × expertNumPerToken × 4B` (the per-token flag area written by this operator to the attention-side window)
+  - `returnDataSize = microBatchNum × BS × expertNumPerToken × HS × 2B` (the single-session compact FP16/BF16 write-back data area written by this operator to the attention-side window; the write offset is independent of the number of attention workers)
 
-The size is automatically calculated internally by `get_buffer_for_ffn_to_attention`. You do not need to calculate or set `ccl_buffer_size` yourself.
+When the framework allocates the local FFN window by default, let `W = world_size - 1`, `M = microBatchNum`, `B = BS`, `E = expertNumPerToken`, and `align_n` denotes upward alignment to n bytes. The conservative capacity (in Bytes) is:
+
+- Information area: `I = align_512(W × M × (B × E + 2) × 4)`.
+- Data area: `D = align_512(W × M × B × E × HS × 2)`.
+- Registered capacity: `align_2097152(I + D)`. Here `+2` is the reserved item of the information table. A custom window must still cover the receive layout actually delivered by the peer.
+
+The payload area does not occupy the communication window. The previous round of communication may still be reading a slot, so the caller must coordinate before reuse.
+
+The communication window size of the peer attention device is calculated by `get_buffer_for_attention_to_ffn` on the attention side. In quantization mode, its result (1B per element) is above the lower bound acceptable by this operator, and the tiling only checks the landing area described above. Therefore, both sides can share the same window size.
+
+- Custom communication window constraints (`window_addr` and `window_size`):
+  - The two parameters must be passed in pairs, with `window_addr > 0` and `window_size > 0`. `window_size` is the actual size of the local window memory (Bytes), and also serves as the operator's `ccl_buffer_size`.
+  - The value passed in on the FFN device is the FFN-side memory size, which must be no smaller than the required FFN-side window size (to hold the downlink receive area of `attention_to_ffn`, based on the peer's actual quant_mode: 1B for quantization and 2B for non-quantization). When the peer's quantization mode cannot be determined, the conservative capacity estimated by the default allocation above can be used.
+  - The window memory is managed by the caller and must remain valid before `buffer.destroy()`. The framework only clears it once and is not responsible for allocation and release.
+  - Only one communication buffer should be created for the same group in the same process (the attention device creates the buffer of `attention_to_ffn`, and the FFN device creates the buffer of `ffn_to_attention`).
 
 - Description of the shape format in Parameters:
     - `Y`: indicates the maximum quantity of tokens to be dispatched on the local device.
     - `BS`: indicates the token quantity on each Attention node. The value range is 0 < `BS` ≤ 512.
     - `H`: indicates the hidden size (hidden layer size). The value range is 1024 ≤ `H` ≤ 8192.
-    - `HS`: Indicates the hidden layer size of hidden and scale. The value range is 1152 ≤ `HS` ≤ 8320, satisfying `HS` ≥ `H`.
-    - `microBatchNum`: Indicates the quantity of micro batches.
-    - `expertNumPerToken`: Indicates the total quantity of experts corresponding to each token (including shared experts).
+    - `HS`: indicates the length of each token slot in the communication window. It must satisfy `H ≤ HS ≤ 8320`.
+    - `microBatchNum`: Indicates the quantity of micro batches. The value range is 1 ≤ `microBatchNum` ≤ 3.
+    - `expertNumPerToken`: Indicates the total quantity of experts corresponding to each token (including shared experts). The value range is 1 ≤ `expertNumPerToken` ≤ 20.
     - `attnRankNum`: Indicates the quantity of Attention Workers. The value range is 0 < `attnRankNum` < `worldSize`.
     - `ffnRankNum`: Indicates the quantity of FFN Workers. The value range is 0 < `ffnRankNum` < `worldSize`.
     - `sharedExpertNum`: Indicates the quantity of shared experts. The value range is 0 ≤ `sharedExpertNum` ≤ 4.
-    - `worldSize`: Size of the communicator. The value range is [2, 768].
+    - `worldSize`: Size of the communicator. The value range is [2, 1024].
 
 - Communication domain usage constraints:
     - The communicator of the ffn_to_attention operator must not contain other operators.
@@ -283,6 +311,7 @@ Defaults to a deterministic implementation.
   WORLD_SIZE = 8
   ATTENTION_WORKER_NUM = 3
   FFN_WORKER_NUM = WORLD_SIZE - ATTENTION_WORKER_NUM
+  SERVER_NUM = 1
   BS = 8
   H = 7168
   HS = 7168
@@ -293,7 +322,7 @@ Defaults to a deterministic implementation.
 
 
   def set_device(rank):
-      torch_npu.npu.set_device(rank % (WORLD_SIZE // 2))
+      torch_npu.npu.set_device(rank % (WORLD_SIZE // SERVER_NUM))
 
 
   def init_hccl_comm(rank):
@@ -304,41 +333,80 @@ Defaults to a deterministic implementation.
           init_method="tcp://127.0.0.1:50001",
       )
       ep_group = dist.new_group(backend="hccl", ranks=list(range(WORLD_SIZE)))
-      return ep_group
+      ep_hcomm_info = ep_group._get_backend(torch.device("npu")).get_hccl_comm_name(rank)
+      return ep_hcomm_info, ep_group
 
 
   def run_ffn_to_attention(rank):
       set_device(rank)
-      ep_group = init_hccl_comm(rank)
+      _, ep_group = init_hccl_comm(rank)
 
       token_info_table_shape = [microBatchNum, BS, expertNumPerToken]
       token_data_shape = [microBatchNum, BS, expertNumPerToken, HS]
 
-      # Step 1: Create the communication buffer.
+      # Step 1: Prepare the local device communication window memory and create the communication buffer.
+      # The attention device window needs to hold the data returned by ffn_to_attention: the
+      # single-session FP16/BF16 data area and the flag area.
+      # The FFN device window needs to hold the downlink receive area of attention_to_ffn.
+      # Here it is calculated manually based on the conservative capacity
+      # (world_size - 1 sessions, non-quantization width).
+      if rank < ATTENTION_WORKER_NUM:
+          info_size = microBatchNum * BS * expertNumPerToken * 4
+          data_size = microBatchNum * BS * expertNumPerToken * HS * 2
+      else:
+          # infoTableLastDim is consistent with the last dimension of ffn_token_info_table_shape of attention_to_ffn.
+          max_sessions = WORLD_SIZE - 1
+          info_table_last_dim = 2 + BS * expertNumPerToken
+          info_size = max_sessions * microBatchNum * info_table_last_dim * 4
+          data_size = max_sessions * microBatchNum * BS * expertNumPerToken * HS * 2
+      # The information area and the data area are aligned upward to 512B respectively,
+      # and the total size is then aligned upward to 2 MiB.
+      info_size = (info_size + 511) // 512 * 512
+      data_size = (data_size + 511) // 512 * 512
+      window_size = info_size + data_size
+      window_size = (
+          (window_size + 2 * 1024 * 1024 - 1) // (2 * 1024 * 1024) * (2 * 1024 * 1024)
+      )
+      # The local device window memory is managed by the caller and must remain
+      # valid before the buffer is destroyed.
+      window = torch.empty(window_size, dtype=torch.uint8, device="npu")
+      window_addr = window.data_ptr()
       buffer = get_buffer_for_ffn_to_attention(
           ep_group,
           WORLD_SIZE,
           token_info_table_shape,
           token_data_shape,
+          window_addr=window_addr,
+          window_size=window_size,
       )
 
       # The FFN Worker sends token data to the Attention Worker.
       if rank >= ATTENTION_WORKER_NUM:
           # Step 2: Construct the input data.
           tokens_per_rank = (
-              BS * microBatchNum * ATTENTION_WORKER_NUM * expertNumPerToken // FFN_WORKER_NUM
+              BS
+              * microBatchNum
+              * ATTENTION_WORKER_NUM
+              * expertNumPerToken
+              // FFN_WORKER_NUM
           )
           x = torch.randn((tokens_per_rank, H), dtype=torch.bfloat16, device="npu")
           session_ids = torch.randint(
               0, ATTENTION_WORKER_NUM, (tokens_per_rank,), dtype=torch.int32, device="npu"
           )
           micro_batch_ids = torch.zeros(tokens_per_rank, dtype=torch.int32, device="npu")
-          token_ids = torch.randint(0, BS, (tokens_per_rank,), dtype=torch.int32, device="npu")
+          token_ids = torch.randint(
+              0, BS, (tokens_per_rank,), dtype=torch.int32, device="npu"
+          )
           expert_offsets = torch.randint(
               0, expertNumPerToken, (tokens_per_rank,), dtype=torch.int32, device="npu"
           )
-          actual_token_num = torch.tensor([tokens_per_rank], dtype=torch.int64, device="npu")
-          attn_rank_table = torch.arange(ATTENTION_WORKER_NUM, dtype=torch.int32, device="npu")
+          actual_token_num = torch.tensor(
+              [tokens_per_rank], dtype=torch.int64, device="npu"
+          )
+          attn_rank_table = torch.arange(
+              ATTENTION_WORKER_NUM, dtype=torch.int32, device="npu"
+          )
 
           # Step 3: Call ffn_to_attention to send token data.
           ffn_to_attention(
@@ -352,7 +420,8 @@ Defaults to a deterministic implementation.
               attn_rank_table=attn_rank_table,
           )
 
-      torch.npu.synchronize()
+      # Step 4: Clean up. Before destroying the buffer, the caller must ensure
+      # that the payload slot is no longer read by the communication.
       buffer.destroy()
       dist.barrier()
       dist.destroy_process_group()

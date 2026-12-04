@@ -26,11 +26,11 @@
 ## Function
 
 - Description: Performs MoE routing calculation and routes the calculation result of [aclnnMoeGatingTopKSoftmaxV2](../../moe_gating_top_k_softmax_v2/docs/aclnnMoeGatingTopKSoftmaxV2_en.md). Supports non-quantization, static quantization, and dynamic quantization modes. This API has the following function changes compared with the V2 API [aclnnMoeInitRoutingV2](../../moe_init_routing_v2/docs/aclnnMoeInitRoutingV2_en.md). Select an appropriate API based on actual requirements:<br>
-  <ol><li>Adds dynamic and static quantization functions and supports int8 quantization mode output of expandX.</li><li>Removes the output expertTokensBeforeCapacityOut and adds the output expertTokensCountOrCumsumOut.</li><li>Is compatible with the original V2 output mode and adds support for the key_value output format: redefines the original attributes expertTokensBeforeCapacityFlag (bool) and expertTokensCountOrCumsumFlag (int) as expertsTokensNumFlag (bool) and expertTokensNumType (int), respectively. The following table lists the output format mapping:</li></ol>
+  <ol><li>Adds dynamic and static quantization functions, supports the int8 quantization mode output of expandX, and adds various FP8/FP4/INT4/HIFLOAT8 quantization modes.</li><li>Adds the parameter activeExpertRangeOptional to support filtering expertId within the valid range.</li><li>Deletes the attribute expertTokensBeforeCapacityFlag and the output expertTokensBeforeCapacityOut, and adds the output expertTokensCountOrCumsumOut.</li><li>Is compatible with the original V2 output mode and adds support for the key_value output format: redefines the original attributes expertTokensBeforeCapacityFlag (bool) and expertTokensCountOrCumsumFlag (int) as expertTokensNumFlag (bool) and expertTokensNumType (int), respectively. The following table lists the output format mapping:</li></ol>
   <table align="center">
     <tr>
       <th>DropPadMode</th>
-      <th>expertsTokensNumFlag</th>
+      <th>expertTokensNumFlag</th>
       <th>expertTokensNumType</th>
       <th style="text-align: center;">Output Format Description</th>
     </tr>
@@ -150,7 +150,7 @@
       expandedXOut[gatherRowIdx[i]]=quantResult[i // K]
       $$
 
-  6.The number of valid elements in expandedRowIdxOut is availableIdxNum. It is calculated as the number of elements in expertIdx that are within the range specified by activeExpertRangeOptional. -1 is not within the range either, indicating an invalid expert that does not participate in routing calculation:
+  6.The number of valid elements in expandedRowIdxOut is availableIdxNum. It is calculated as the number of elements in expertIdx that are within the range specified by activeExpertRangeOptional. -1 is not within the range either, indicating an invalid expert that does not participate in routing calculation. The support of -1 varies across products. For details, see the "Differences in product support status" section:
 
     $$
     availableIdxNum = |\{x\in expertIdx| expert\_start \le x<expert\_end \ \}|
@@ -234,17 +234,17 @@ aclnnStatus aclnnMoeInitRoutingV3(
         </ul></td>
       <td>ND</td>
       <td>2</td>
-      <td>-</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>expertIdx (aclTensor)</td>
       <td>Input</td>
-      <td>K processing experts corresponding to each row of features. The expert ID of each element cannot exceed the number of experts. -1 indicates an invalid expert (the position does not participate in routing and will be filtered out).</td>
+      <td>K processing experts corresponding to each row of features. The expert ID of each element cannot exceed the number of experts. -1 indicates an invalid expert (the position does not participate in routing and will be filtered out; the support of -1 varies across products. For details, see "Differences in product support status").</td>
       <td>Shape is (NUM_ROWS, K).</td>
       <td>INT32</td>
       <td>ND</td>
       <td>2</td>
-      <td>-</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>scaleOptional (aclTensor)</td>
@@ -266,7 +266,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
       <td>FLOAT32, FLOAT8_E8M0</td>
       <td>ND</td>
       <td>1-3</td>
-      <td>-</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>offsetOptional (aclTensor)</td>
@@ -279,7 +279,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
       <td>FLOAT32</td>
       <td>ND</td>
       <td>-</td>
-      <td>-</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>activeNum (int64_t)</td>
@@ -412,7 +412,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
       <td>FLOAT16, BFLOAT16, FLOAT32, INT8, INT4, FLOAT8_E5M2, FLOAT8_E4M3FN, HIFLOAT8, FLOAT4_E2M1</td>
       <td>ND</td>
       <td>2</td>
-      <td>-</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>expandedRowIdxOut(aclTensor)</td>
@@ -425,7 +425,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>
-      <td>-</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>expertTokensCountOrCumsumOut(aclTensor)</td>
@@ -440,7 +440,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
       <td>INT64</td>
       <td>ND</td>
       <td>1-2</td>
-      <td>-</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>expandedScaleOut (aclTensor)</td>
@@ -463,7 +463,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
       <td>FLOAT32, FLOAT8_E8M0</td>
       <td>ND</td>
       <td>1-3</td>
-      <td>-</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>workspaceSize (uint64_t)</td>
@@ -535,11 +535,20 @@ aclnnStatus aclnnMoeInitRoutingV3(
     - <term>Ascend 950PR&950DT products</term>: The supported values are -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, and 17.
     <!-- end id8 -->
 
+  - Differences in the support of -1 (invalid expert) in expertIdx:
+
+    <!-- npu="A3,910b" id13 -->
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Does not support inputting -1 in expertIdx. The value range of expertIdx is [0, expertNum-1].
+    <!-- end id13 -->
+    <!-- npu="950" id14 -->
+    - <term>Ascend 950PR&950DT products</term>: Supports inputting -1 in expertIdx. -1 is filtered out and does not participate in routing calculation.
+    <!-- end id14 -->
+
   <!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT products</term> support only the values of the following parameters:
     - The activeNum parameter is not used. The supported values are -1, 0, or NUM_ROWS*K.
     - In the Dropless scenario, expertCapacity is not used; in the DropPad scenario, it must be validated, and the value range is (0, NUM_ROWS].
-    - dropPadMode supports the values 0 and 1. The DropPad mode (dropPadMode=1) has the following additional constraints: <ul><li>rowIdxType only supports taking the value 0 (gather index).</li><li>activeExpertRangeOptional must be [0, expertNum].</li><li>expertTokensNumType only supports taking the value 1 (count mode).</li><li>In the DropPad mode, quantMode only supports -1 (non-quantized), and only the data types FLOAT16, BFLOAT16, FLOAT32, INT8, and HIFLOAT8 are supported.</li></ul>
+    - dropPadMode supports the values 0 and 1. The DropPad mode (dropPadMode=1) has the following additional constraints: <ul><li>rowIdxType only supports taking the value 0 (gather index).</li><li>activeExpertRangeOptional must be [0, expertNum].</li><li>expertTokensNumType only supports taking the value 1 (count mode).</li><li>In the DropPad mode, quantMode only supports -1 (non-quantized), and only the data types FLOAT16, BFLOAT16, FLOAT32, INT8, and HIFLOAT8 are supported.</li><li>expandedXOut must be a 3D tensor with the shape [expertNum, expertCapacity, H].</li></ul>
     - expertTokensNumType only supports taking the values 0, 1, and 2.
     - expertTokensNumFlag only supports taking the value true.
   <!-- end id9 -->
@@ -637,6 +646,8 @@ aclnnStatus aclnnMoeInitRoutingV3(
   - <term>Ascend 950PR&950DT products</term>: When NUM_ROWS*K&gt;0 and H=0, the normal routing process is still used, and expandedRowIdxOut and expertTokensCountOrCumsumOut are generated.
 
 - Input values of inf/-inf/nan are not supported.
+
+- The support of -1 (invalid expert) in expertIdx varies across products: only <term>Ascend 950PR&950DT products</term> support inputting -1 in expertIdx; <term>Atlas A2 products</term> and <term>Atlas A3 products</term> do not support it, and the value range of expertIdx is [0, expertNum-1]. For details, see the "Differences in product support status" section.
 
 ## Example
 

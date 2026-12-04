@@ -8,10 +8,10 @@
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Not supported
+- <term>Atlas A3 products</term>: Supported
 <!-- end id2 -->
 <!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Not supported
+- <term>Atlas A2 products</term>: Supported
 <!-- end id3 -->
 <!-- npu="310b" id4 -->
 - <term>Atlas 200I/500 A2 inference products</term>: Not supported
@@ -27,9 +27,14 @@
 
 - **Description**:
 
-    Updates the cache in place through quantization compression in the Epilog phase of the KV Cache. Encapsulates aclnnKvCompressEpilog. Quantizes and compresses bfloat16 activation values x, and scatters them into cache based on slot_mapping. Tokens with a value of -1 in slot_mapping are skipped. The last 64 columns of the trailing axis d of x form the rope segment, and the first d-64 columns form the nope segment. Supports three quantization modes:
+    Updates the cache in place through quantization compression in the Epilog phase of the KV Cache. Encapsulates aclnnKvCompressEpilog. Quantizes and compresses bfloat16 activation values x, and scatters them into cache based on slot_mapping. Tokens with a value of -1 in slot_mapping are skipped, and tokens with out-of-range values are silently skipped. Under quant_mode=0/1/2, the last 64 columns of the trailing axis d of x form the rope segment, and the first d-64 columns form the nope segment; quant_mode=3/4 quantizes the entire row (without rope/nope split). Supports five quantization modes:
   - `"fp8_bf16"`/`"fp8_e8m0"` (internal 0/1): per-group dynamic quantization and compression to FP8 (packed as uint8), with the rope segment remaining bfloat16; the two modes differ only in the representation of each group's scale (bf16 / e8m0);
   - `"hifloat8_fp4"` (internal 2): the rope segment uses hifloat8 **static** quantization (multiplied by x_scale and then cast to hifloat8); the nope segment uses per-group **float4_E2M1 dynamic** quantization (scale = in-group amax/6, written out in bfloat16).
+<!-- npu="A3,910b" id9 -->
+  - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: `"int8_bf16"` (internal 1): the nope segment (first 448 columns, 7 groups of 64 elements each) uses INT8 **symmetric dynamic** quantization (scale = in-group amax/127, written out in bfloat16), and the rope segment remains bfloat16; requires d=512.
+<!-- end id9 -->
+  - `"nope_rope_fp8_bf16"` (internal 3, enumeration NOPE_ROPE_FP8_BF16): performs **MXFP8 full-row** dynamic quantization on the entire row x by quant_group_size (only 32 supported) (cache is float8_e4m3fn/float8_e5m2, scale = in-group amax/FP8_MAX written out in bf16, and when round_scale=True the scale is rounded up to a power of 2), without rope/nope split;
+  - `"nope_rope_fp4_bf16"` (internal 4, enumeration NOPE_ROPE_FP4_BF16): performs **MXFP4 packed full-row** quantization on the entire row x (every two elements share one E2M1 byte, the shared exponent scale is bit-encoded as bf16, quant_group_size supports 16/32, and 16 is the primary scenario).
 
 - Semantics:
 
@@ -66,15 +71,15 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
         <td>cache</td>
         <td>Tensor</td>
         <td>required</td>
-        <td>Paged KV Cache of the current layer. <b>Only four-dimensional shapes are supported</b> (num_slots = blockNum × blockSize). <b>headDim must be ≥ kvCacheCol</b> (see Constraints for the calculation of kvCacheCol). <b>Non-contiguous is supported in the blockNum dimension</b> (paged). The data format is $ND$.</td>
-        <td>uint8</td>
-        <td>(blockNum, blockSize, 1, headDim)</td>
+        <td>KV Cache of the current layer, updated in place. <code>quant_mode=0/1/2</code> supports only four-dimensional paging <code>[blockNum, blockSize, 1, headDim]</code> (num_slots = blockNum × blockSize); <code>quant_mode=3/4</code> supports two-dimensional tiling <code>[N, concatCol]</code> or four-dimensional paging <code>[blockNum, blockSize, 1, cacheCol]</code>. <b>The trailing axis must be ≥ the number of bytes written per row</b> (see Constraints). The paging layout supports non-contiguity only in the blockNum dimension, and the 2D tiling supports non-contiguous row stride. The data format is $ND$.</td>
+        <td>uint8, float8_e4m3fn, float8_e5m2</td>
+        <td>2D (N, concatCol) or 4D (blockNum, blockSize, 1, cacheCol)</td>
     </tr>
     <tr>
         <td>x</td>
         <td>Tensor</td>
         <td>required</td>
-        <td>Activation input to be quantized. d must satisfy d % 64 == 0 and 64 &lt; d ≤ 8192. The data format is $ND$.</td>
+        <td>Activation input to be quantized. For quant_mode=0/1/2, d must satisfy d % 64 == 0 and 64 &lt; d ≤ 8192; for quant_mode=3/4, d must satisfy 0 &lt; d ≤ 8192, d % quant_group_size == 0, and d % 128 == 0. The data format is $ND$.</td>
         <td>bfloat16</td>
         <td>(bs, d)</td>
     </tr>
@@ -90,7 +95,7 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
         <td>quant_group_size</td>
         <td>int</td>
         <td>optional</td>
-        <td>Quantization group size. Default value: 64. When quant_mode=0/1, the kernel uses a fixed value of 64. When quant_mode=2, only 16/32/64 is supported, and (d-64) % quant_group_size == 0 must be satisfied.</td>
+        <td>Quantization group size. Default value: 64. When quant_mode=0/1, the kernel uses a fixed value of 64. When quant_mode=2, only 16/32/64 is supported, and (d-64) % quant_group_size == 0 must be satisfied. On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, quant_mode=1 must be 64.</td>
         <td>INT</td>
         <td>-</td>
     </tr>
@@ -98,13 +103,16 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
         <td>quant_mode</td>
         <td>str</td>
         <td>Optional</td>
-        <td>Quantization mode (string, case-insensitive; TorchNPU internally maps it to the operator-side int via enumeration). The default value is <code>"fp8_e8m0"</code>. Among the three modes, <code>"fp8_bf16"</code> and <code>"fp8_e8m0"</code> use the same per-group FP8 quantization method (nope/rope as a whole is per-group dynamically quantized to FP8(e4m3) and packed into uint8), and differ only in the scale representation. Optional values and meanings:
+        <td>Quantization mode (string, case-insensitive; TorchNPU internally maps it to the operator-side int via enumeration). The default value is <code>"fp8_e8m0"</code>. Among these modes, <code>"fp8_bf16"</code> and <code>"fp8_e8m0"</code> use the same per-group FP8 quantization method (nope/rope as a whole is per-group dynamically quantized to FP8(e4m3) and packed into uint8), and differ only in the scale representation. Optional values and meanings:
             <ul>
                 <li><code>"fp8_bf16"</code> (internal 0): per-group FP8 quantization. The group size is determined by quant_group_size (fixed to 64 in the kernel). Each group has one <b>bf16</b> scale.</li>
                 <li><code>"fp8_e8m0"</code> (internal 1): per-group FP8 quantization. Each group has one <b>e8m0</b> (power-of-2 exponent) scale, that is, MX-FP8 microscaling.</li>
                 <li><code>"hifloat8_fp4"</code> (internal 2): HiFloat8 <b>static</b> quantization for the rope segment (last 64 columns of the tail axis) (cast to HiFloat8 after multiplying by x_scale); per-group <b>float4_E2M1 dynamic</b> quantization for the nope segment (first d-64 columns) (scale = group amax/6, written out in bf16).</li>
+                <li><code>"int8_bf16"</code> (internal 1, carried only by <term>Atlas A2 products</term> and <term>Atlas A3 products</term>): the nope segment (first 448 columns, 7 groups of 64 elements each) uses <b>INT8 symmetric dynamic</b> quantization (scale = in-group amax/127, written out in bf16), and the rope segment retains the original bf16 bit pattern; requires d=512 and headDim≥608, with a fixed length of 608B per token row.</li>
+                <li><code>"nope_rope_fp8_bf16"</code> (internal 3): full-row MXFP8 quantization (enumeration NOPE_ROPE_FP8_BF16=3, covering the entire nope+rope row, x is bf16); cache must be float8_e4m3fn/float8_e5m2, quant_group_size supports only 32, and cache supports 2D tiling/4D paging layout.</li>
+                <li><code>"nope_rope_fp4_bf16"</code> (internal 4): full-row MXFP4 packed quantization (enumeration NOPE_ROPE_FP4_BF16=4); cache must be uint8, quant_group_size supports 16/32, and cache supports 2D tiling/4D paging layout (primary scenario group=16).</li>
             </ul>
-            quant_mode=0/1/2 used in the following Constraints section refers to the corresponding internal int values listed above.</td>
+            quant_mode=0/1/2/3/4 used in the following Constraints section refers to the corresponding internal int values listed above (int8_bf16 and fp8_e8m0 are both 1, and are routed by platform).</td>
         <td>STR</td>
         <td>-</td>
     </tr>
@@ -112,7 +120,7 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
         <td>round_scale</td>
         <td>bool</td>
         <td>optional</td>
-        <td>Whether to round up the scale of each group to a power of 2 in group mode. Default value: True. Not effective when quant_mode=2.</td>
+        <td>Whether to round up the scale of each group to a power of 2 in group mode. Default value: True. Not effective when quant_mode=2/4 or for int8_bf16 on A2/A3.</td>
         <td>BOOL</td>
         <td>-</td>
     </tr>
@@ -120,12 +128,22 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
         <td>x_scale</td>
         <td>float</td>
         <td>optional</td>
-        <td>Scaling factor of static hifloat8 quantization in the rope stage when quant_mode=2. Reserved and unused when quant_mode=0/1. Default value: 1.0.</td>
+        <td>Scaling factor of static hifloat8 quantization in the rope segment when quant_mode=2. Reserved and unused when quant_mode=0/1 (also not effective for int8_bf16 on A2/A3). Default value: 1.0.</td>
         <td>float</td>
         <td>-</td>
     </tr>
 </tbody>
 </table>
+
+<!-- npu="950" id10 -->
+- <term>Ascend 950PR&950DT products</term>:
+  - cache data type: uint8 when quant_mode=0/1/2/4, and float8_e4m3fn or float8_e5m2 when quant_mode=3.
+<!-- end id10 -->
+<!-- npu="A3,910b" id11 -->
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term>:
+  - cache data type supports only uint8.
+  - When quant_mode=1, the last dimension d of x must be 512.
+<!-- end id11 -->
 
 ## Returns
 
@@ -135,16 +153,24 @@ This API has no return value. The computation result is written back to the inpu
 
 - This API supports use in inference scenarios.
 - This API supports calls in both single-operator mode and TorchAir graph mode (the GE converter registered via graph_convert is lowered to the KvCompressEpilog operator, and the results in eager mode and graph mode are consistent).
-- cache supports only the 4D shape `[blockNum, blockSize, 1, headDim]`. The second-to-last dimension is fixed to 1 (one compressed vector per token). Other dimension counts are not supported.
-- cache supports non-contiguous layouts only in the blockNum dimension: blocks do not need to be tightly packed, but data within a block (the blockSize and headDim dimensions) must be contiguous.
+- `quant_mode=0/1/2`: cache supports only the 4D shape `[blockNum, blockSize, 1, headDim]`, and the second-to-last dimension is fixed to 1 (one compressed vector per token). `quant_mode=3/4`: cache supports 2D tiling or 4D paging. See the parameter table above and the Constraints section for details.
+- Non-contiguous cache: for quant_mode=0/1/2, only the blockNum dimension supports non-contiguity, and data within a block (the blockSize and headDim dimensions) must be contiguous. For quant_mode=3/4, the 2D tiling supports non-contiguous row stride, and the 4D paging supports non-contiguity in the blockNum dimension (the inside of a block must be contiguous).
 - headDim constraint: headDim, the last dimension of cache, must be ≥ the number of bytes written per row kvCacheCol = align(concatCol). concatCol is calculated by quantization mode:
   - quant_mode=0/1: concatCol = (d−64) + 128 + ⌈(d−64)/64⌉ × scaleBytes, where scaleBytes is 2 for mode 0 and 1 for mode 1;
   - quant_mode=2: concatCol = 64 + (d−64)/2 + (d−64)/quant_group_size × 2;
-  - Alignment rule: for quant_mode=1, no padding is applied and kvCacheCol = concatCol; for quant_mode=0/2, data is aligned to 32B and kvCacheCol = ⌈concatCol / 32⌉ × 32.
-  - Example: d=512, quant_mode=1 → kvCacheCol=583 → headDim ≥ 583 (640 is used in this example).
+  - quant_mode=1 (A2/A3): kvCacheCol is always 608 (rope 128B | nope 448B | scale 14B | pad 18B);
+  - Alignment rule: for quant_mode=1, no padding is applied and kvCacheCol = concatCol; for quant_mode=0/2, data is aligned to 32 bytes and kvCacheCol = ⌈concatCol / 32⌉ × 32 bytes.
+  - Example: d=512, quant_mode=1 → kvCacheCol=583 → headDim ≥ 583 (640 is used in this example); quant_mode=1 (A2/A3) → kvCacheCol=608 → headDim ≥ 608.
 - The dimension of slot_mapping should be equal to the dimension of x minus 1. That is, slot_mapping is obtained by flattening all dimensions of x except the last one.
 - The last dimension of x (the d axis) must satisfy d % 64 == 0 and 64 < d ≤ 8192. Per-group quantization is performed with every 64 elements as a group.
+- When quant_mode=3/4, the last dimension of x (the d axis) must satisfy 0 < d ≤ 8192, d % quant_group_size == 0, and d % 128 == 0 (whole-row quantization, without rope/nope split).
 - When quant_mode=2, quant_group_size supports only 16/32/64, and the length of the nope segment (d-64) must be divisible by quant_group_size.
+<!-- npu="950" id7 -->
+- On <term>Ascend 950PR&950DT products</term>, quant_mode=1 is group (e8m0) quantization, and quant_mode supports 0/1/2/3/4.
+<!-- end id7 -->
+<!-- npu="A3,910b" id8 -->
+- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, quant_mode supports only 1 (INT8 quantization): d must be 512, quant_group_size must be 64, and headDim must be ≥ 608; round_scale/x_scale are not effective, and other values report an error.
+<!-- end id8 -->
 - Tokens with a value of -1 in slot_mapping are skipped and not processed. Other valid elements take values in the range [0, num_slots - 1], and the element values must be unique. The correctness of results is not guaranteed when values are duplicated.
 
 ## Deterministic Computation

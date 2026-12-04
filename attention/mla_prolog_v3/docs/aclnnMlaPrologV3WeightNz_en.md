@@ -13,6 +13,15 @@
 <!-- npu="910b" id3 -->
 - <term>Atlas A2 products</term>: Supported
 <!-- end id3 -->
+<!-- npu="310b" id4 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- end id4 -->
+<!-- npu="310p" id5 -->
+- <term>Atlas inference products</term>: Not supported
+<!-- end id5 -->
+<!-- npu="910" id6 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id6 -->
 
 ## Function
 
@@ -744,7 +753,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
   </table>
 
 <!-- npu="A3,910b" id4 -->
-- x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+- <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
   - tokenX, weightDq, weightUqQr, weightDkvKr, kvCacheRef, queryOut, and queryNormOutOptional do not support the FLOAT8_E4M3FN or HIFLOAT8 data types.
   - dequantScaleXOptional, dequantScaleWDqOptional, dequantScaleWUqQrOptional, dequantScaleWDkvKrOptional, and dequantScaleQNormOutOptional do not support the FLOAT8_E8M0 data type.
 
@@ -882,7 +891,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
       </tr>
       <tr>
         <td>Hckv</td>
-        <td>Dimension of the kv low-rank matrix</td>
+        <td>Dimension of the kv low-rank matrix, and also the last dimension of queryOut.</td>
         <td>Fixed value: 512</td>
       </tr>
       <tr>

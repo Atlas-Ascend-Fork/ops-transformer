@@ -25,10 +25,10 @@
 
 ## Function
 
-- Description: Updates the key at the specified position in KCache.
+- Description: Updates the key at the specified position in keyCache.
 
 - Formula:
-  - Use case 1:
+  - Scenario 1:
 
     ```python
     key:[batch * seq_len, num_head, k_head_size]
@@ -316,7 +316,9 @@ aclnnStatus aclnnScatterPaCache(
   - k_head_size: Feature dimension of key per attention head (length of a single-head key), which is a positive integer.
   - num_blocks: Total number of pre-allocated blocks in keyCache for storing key data of all sequences, which is a positive integer.
   - block_size: Number of tokens contained in each cache block, which is a positive integer.
-- Input value range restriction: Each element value in seqLensOptional and compressLensOptional must satisfy the formula: reduceSum(seqLensOptional[i] - compressLensOptional[i] + 1) <= num_blocks * block_size (corresponding to scenarios 2 and 3).
+- Input value range restriction (the summation in the following formulas covers all elements corresponding to all batches and heads):
+  - Scenario 2: Each element value in seqLensOptional and compressLensOptional must satisfy the formula: reduceSum(seqLensOptional[i] - compressLensOptional[i] + 1) <= num_blocks * block_size, and each write interval must satisfy: slotMapping[b][h] >= 0, and slotMapping[b][h] + seqLensOptional[b] - compressLensOptional[b][h] + 1 <= num_blocks * block_size.
+  - Scenario 3: Each element value in compressLensOptional must satisfy the formula: reduceSum(compressLensOptional[i]) <= num_blocks * block_size, and each write interval must satisfy: slotMapping[b][h] >= 0, and slotMapping[b][h] + compressLensOptional[b * num_head + h] <= num_blocks * block_size.
 
 ## Example
 
@@ -365,7 +367,11 @@ The sample code is for reference only. For details about compilation and executi
   template <typename T>
   int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& shape, void** deviceAddr,
                       aclDataType dataType, aclTensor** tensor) {
-    auto size = GetShapeSize(shape) * sizeof(T);
+    int64_t shapeSize = GetShapeSize(shape);
+    CHECK_RET(static_cast<int64_t>(hostData.size()) == shapeSize,
+              LOG_PRINT("hostData size[%zu] does not match shape size[%ld]\n", hostData.size(), shapeSize);
+              return 1);
+    auto size = shapeSize * sizeof(T);
     // Call aclrtMalloc to allocate device-side memory.
     auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
@@ -394,12 +400,14 @@ The sample code is for reference only. For details about compilation and executi
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
     // 2. Construct inputs and outputs. Customize the construction as required by the API.
-    std::vector<int64_t> keyShape = {2, 2, 3, 7};
-    std::vector<int64_t> keyCacheShape = {2, 2, 1, 7};
-    std::vector<int64_t> slotMappingShape = {2, 3};
+    // Scenario 2: key is 4-dimensional, and compressLens, compressSeqOffset, and seqLens are passed.
+    // key:[batch, seq_len, num_head, k_head_size], keyCache:[num_blocks, block_size, 1, k_head_size]
+    std::vector<int64_t> keyShape = {2, 4, 2, 7};
+    std::vector<int64_t> keyCacheShape = {4, 4, 1, 7};
+    std::vector<int64_t> slotMappingShape = {2, 2};
 
-    std::vector<int64_t> compressLensShape = {2, 3};
-    std::vector<int64_t> compressSeqOffsetShape = {6};
+    std::vector<int64_t> compressLensShape = {2, 2};
+    std::vector<int64_t> compressSeqOffsetShape = {4};
     std::vector<int64_t> seqLensShape = {2};
     void* keyDeviceAddr = nullptr;
     void* slotMappingDeviceAddr = nullptr;
@@ -416,12 +424,14 @@ The sample code is for reference only. For details about compilation and executi
     aclTensor* seqLens = nullptr;
     char* cacheMode = const_cast<char*>("Norm");
 
-    std::vector<float> hostKey = {1};
-    std::vector<int32_t> hostSlotMapping = {0, 3, 6, 9, 12, 15};
-    std::vector<float> hostKeyCacheRef = {1};
-    std::vector<int32_t> hostCompressLens = {1, 0, 0, 0, 1, 0};
-    std::vector<int32_t> hostCompressSeqOffset = {0, 0, 1, 0, 1, 1};
-    std::vector<int32_t> hostSeqLens = {2, 1};
+    // The write length of each batch/head is seqLens - compressLens + 1, which is 2, 3, 3, and 3, respectively. The write intervals do not overlap and are all within
+    // [0, num_blocks * block_size): [0,2), [2,5), [5,8), and [8,11).
+    std::vector<float> hostKey(GetShapeSize(keyShape), 1.0f);
+    std::vector<int32_t> hostSlotMapping = {0, 2, 5, 8};
+    std::vector<float> hostKeyCacheRef(GetShapeSize(keyCacheShape), 0.0f);
+    std::vector<int32_t> hostCompressLens = {2, 1, 1, 1};
+    std::vector<int32_t> hostCompressSeqOffset = {0, 1, 0, 1};
+    std::vector<int32_t> hostSeqLens = {3, 3};
 
     // Create the key aclTensor.
     ret = CreateAclTensor(hostKey, keyShape, &keyDeviceAddr, aclDataType::ACL_FLOAT, &key);
@@ -463,9 +473,10 @@ The sample code is for reference only. For details about compilation and executi
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
     // 5. Obtain the output value, and copy the result from device memory to host memory. Modify it according to the actual API definition.
-    auto size = GetShapeSize(keyShape);
+    // The operator updates keyCache in place, and the output shape is the same as keyCacheShape.
+    auto size = GetShapeSize(keyCacheShape);
     std::vector<float> resultData(size, 0);
-    ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), keyDeviceAddr,
+    ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), keyCacheDeviceAddr,
                       size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
     for (int64_t i = 0; i < size; i++) {

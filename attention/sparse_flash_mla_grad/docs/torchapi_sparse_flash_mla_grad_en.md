@@ -27,12 +27,22 @@
 
 - **Description**:
 
-  - `sparse_flash_mla_grad`: Computes the backward output of attention in the `SparseFlashMla` training use case. Supports Sliding Window Attention, Compressed Attention, and Sparse Compressed Attention.
+  - `sparse_flash_mla_grad`: Computes the backward output of attention in the `SparseFlashMla` training use case. Supports Sliding Window Attention, Compressed Attention, and Sparse Compressed Attention, as well as Topk sparse on `ori_kv` on Atlas A2/A3.
   - `sparse_flash_mla_grad_metadata`: Generates a task list. The list contains the start and end points of the Attention computation task on each AI Core, including Batch, Head, and Q and K chunk indices, for use by the subsequent `sparse_flash_mla_grad` operator.
 
 - **Formula**:
 
-    Stage 1: Select between input ori_kv and cmp_kv based on different cmp_ratio use cases
+    Stage 1: Select selectedKv based on different use cases
+
+  - ori sparse (`ori_mask_mode=0`, `ori_sparse_indices` is not empty, `cmp_kv` is empty):
+
+    $$
+    selectedKv = Gather(oriKv,\ ori\_sparse\_indices[i]),\quad 0 \le i < actualK
+    $$
+
+    $$
+    actualK = \min(ori\_topk\_length,\ K,\ usedS2)
+    $$
 
   - When cmp_ratio = 1 (SWA):
 
@@ -80,7 +90,7 @@
     dSinks = ReduceSum(-P \text{ }\times\text{ } dP \text{ }\times\text{ } SimpleSoftmax(sinks, lse), dim=-1)
     $$
 
-## Function Prototype
+## Prototype
 
 ```python
 cann_ops_transformer.sparse_flash_mla_grad_metadata(
@@ -161,7 +171,7 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
 - **ori_kv** (`Tensor`): Optional parameter, corresponding to $oriKv$ in the formula. When `layout_kv`="BSND", the shape is `[B, S2, N2, D]`; when `layout_kv`="TND", the shape is `[T2, N2, D]`. B: keep consistent with the B of q; S2: supports generalization; N2: 1; D: 512; T2: B × S2. Support Non-contiguous, the data format supports ND, and the data types support `bfloat16` and `float16`.
 
-- **cmp_kv** (`Tensor`): Optional parameter, corresponding to $cmpkv$ in the formula. When `layout_kv`="BSND", the shape is `[B, S3, N2, D]`; when `layout_kv`="TND", the shape is `[T3, N2, D]`. B: keep consistent with the B of q; S3: supports generalization; N2: 1; D: 512; T3: B × S3. When None is passed, computation is performed in the SWA use case. Support Non-contiguous, the data format supports ND, and the data types support `bfloat16` and `float16`.
+- **cmp_kv** (`Tensor`): Optional parameter, corresponding to $cmpkv$ in the formula. When `layout_kv`="BSND", the shape is `[B, S3, N2, D]`; when `layout_kv`="TND", the shape is `[T3, N2, D]`. B: keep consistent with the B of q; S3: supports generalization; N2: 1; D: 512; T3: B × S3. When None is passed and `ori_sparse_indices` is None, computation is performed in the SWA use case; when None is passed, `ori_sparse_indices` is not empty, and `ori_mask_mode=0`, computation is performed in the ori sparse use case. The ori sparse use case cannot be used together with a non-empty `cmp_kv`. Support Non-contiguous, the data format supports ND, and the data types support `bfloat16` and `float16`.
 
 - **ori_sparse_indices** (`Tensor`): Optional parameter, topk indices corresponding to the oriKv part. When `layout_q`="BSND", the shape is `[B, S1, N2, K1]`; when `layout_q`="TND", the shape is `[T1, N2, K1]`. B: keep consistent with the B of q; S1: keep consistent with the S1 of q; N2: 1; K1: supports generalization; T1: B × S1. Support Non-contiguous, the data format supports ND, and the data types support `int32`.
 
@@ -181,7 +191,7 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
 - **cmp_residual_kv** (`Tensor`): Optional parameter, represents the remainder of S2 // cmpRatio for each batch. Shape is `[B]`. Must pass when cmp_kv is not empty and cmp_mask_mode=3. Supports non-contiguous tensors, ND data format, and `int32` data type.
 
-- **ori_topk_length** (`Tensor`): Optional parameter, indicates the actually optional topk length of ori_kv corresponding to each row of query. Shape is `[B, S1, N2]` (BSND) or `[T1, N2]` (TND). Must pass when ori_mask_mode=0 and ori_sparse_indices is not None, and the value must be accurate. Supports non-contiguous tensors, ND data format, and `int32` data type.
+- **ori_topk_length** (`Tensor`): Optional parameter, indicates the actually optional topk length of ori_kv corresponding to each row of query. Shape is `[B, S1, N2]` (BSND) or `[T1, N2]` (TND). Must pass when ori_mask_mode=0 and ori_sparse_indices is not None, and the value must be accurate. In non-ori-sparse paths, this must be None. Supports non-contiguous tensors, ND data format, and `int32` data type.
 
 - **cmp_topk_length** (`Tensor`): Optional parameter, indicates the actually optional topk length of cmp_kv corresponding to each row of query. Shape is `[B, S1, N2]` (BSND) or `[T1, N2]` (TND). Must pass when cmp_mask_mode=0 and cmp_sparse_indices is not None, and the value must be accurate. Supports non-contiguous tensors, ND data format, and `int32` data type.
 
@@ -197,16 +207,16 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
 - **cmp_mask_mode** (`int`): Optional parameter. Mask mode for the computation between q and cmp_kv. Mode 0: no mask operation; mode 3: rightDownCausal. Data type `int` is supported.
 
-- **ori_win_left** (`int`): Optional parameter. Number of past tokens computed by q in the computation between q and ori_kv. Currently only supports the value 127. Data type `int` is supported.
+- **ori_win_left** (`int`): Optional parameter. Number of past tokens computed by q in the computation between q and ori_kv. For SWA, CFA, and SCFA, only the value 127 is supported. In the ori sparse case (`ori_mask_mode=0`), the sliding window is not used and this value is not checked. Data type `int` is supported.
 
-- **ori_win_right** (`int`): Optional parameter. Number of future tokens computed by q in the computation between q and ori_kv. Currently only supports the value 0. Data type `int` is supported.
+- **ori_win_right** (`int`): Optional parameter. Number of future tokens computed by q in the computation between q and ori_kv. For SWA, CFA, and SCFA, only the value 0 is supported. In the ori sparse case (`ori_mask_mode=0`), the sliding window is not used and this value is not checked. Data type `int` is supported.
 
 - **layout_q** (`str`): Optional parameter. Data layout format of q. Supports "BSND" and "TND". Data type `str` is supported.
 
 - **layout_kv** (`str`): Optional parameter. Data layout format of ori_kv and cmp_kv. Supports "BSND" and "TND". Currently must keep consistent with layout_q. Data type `str` is supported.
 
 <!-- npu="A3,910b" id5 -->
-- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The seqused_q, seqused_ori_kv, seqused_cmp_kv, ori_topk_length, cmp_topk_lengt, and metadata parameters are not supported yet.
+- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The seqused_q, seqused_ori_kv, seqused_cmp_kv, cmp_topk_length, and metadata parameters are not supported yet.
 <!-- end id5 -->
 
 ### sparse_flash_mla_grad_metadata
@@ -242,24 +252,24 @@ cann_ops_transformer.sparse_flash_mla_grad(
 | has_cmp_kv | bool | Optional | Indicates whether cmp_kv is passed in. Default value is true. | bool | - |
 
 <!-- npu="A3,910b" id6 -->
-- <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: seqused_q, seqused_ori_kv, seqused_cmp_kv, ori_topk_length, and cmp_topk_length are not supported. ori_mask_mode only supports 4, cmp_mask_mode only supports 3, ori_win_left only supports 127, and ori_win_right only supports 0.
+- <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: seqused_q, seqused_ori_kv, seqused_cmp_kv, and cmp_topk_length are not supported. For SWA, CFA, and SCFA, ori_mask_mode only supports 4, ori_win_left only supports 127, and ori_win_right only supports 0; for ori sparse, ori_mask_mode only supports 0 and the sliding window is not checked. cmp_mask_mode only supports 3.
 <!-- end id6 -->
 
 ## Return Values
 
 ### sparse_flash_mla_grad
 
-- **dq** (`Tensor`): Corresponds to $dQ$ in the formula. Supports non-contiguous. The data format supports ND. The data type and shape keep consistent with input q.
+- **dq** (`Tensor`): Corresponds to $dQ$ in the formula. Non-contiguous tensors are not supported. The data format supports ND. The data type and shape keep consistent with input q.
 
-- **dori_kv** (`Tensor`): Optional output. Indicates the gradient of input ori_kv. Supports non-contiguous. The data format supports ND. The data type and shape keep consistent with input ori_kv.
+- **dori_kv** (`Tensor`): Optional output. Indicates the gradient of input ori_kv. Non-contiguous tensors are not supported. The data format supports ND. The data type and shape keep consistent with input ori_kv.
 
-- **dcmp_kv** (`Tensor`): Optional output. Indicates the gradient of input cmp_kv. Supports non-contiguous. The data format supports ND. The data type and shape keep consistent with input cmp_kv. If cmp_kv is None, dcmp_kv is also None.
+- **dcmp_kv** (`Tensor`): Optional output. Indicates the gradient of input cmp_kv. Non-contiguous tensors are not supported. The data format supports ND. The data type and shape keep consistent with input cmp_kv. If cmp_kv is None, dcmp_kv is also None.
 
-- **dsinks** (`Tensor`): Optional output. Indicates the gradient of input sinks. Supports non-contiguous. The data format supports ND. The data type supports `float32`. The shape keeps consistent with input sinks.
+- **dsinks** (`Tensor`): Optional output. Indicates the gradient of input sinks. Non-contiguous tensors are not supported. The data format supports ND. The data type supports `float32`. The shape keeps consistent with input sinks.
 
-- **ori_softmax_l1norm** (`Tensor`): Optional output. Indicates the L1Norm result of the softmax computed from q and ori_kv. The formula is reduceG(softmax)/G. The data type is `float32`. The shape is `[B,S1,N2,K1]` when `layout_q` is BSND, and `[T1,N2,K1]` when `layout_q` is TND. This output is not empty when ori_sparse_indices is not None, and is None in other use cases.
+- **ori_softmax_l1norm** (`Tensor`): Optional output. Indicates the L1Norm result of the softmax computed from q and ori_kv. The formula is reduceG(softmax)/G. Non-contiguous tensors are not supported. The data format supports ND. The data type is `float32`. The shape is `[B,S1,N2,K1]` when `layout_q` is BSND, and `[T1,N2,K1]` when `layout_q` is TND. This output is not empty when ori_sparse_indices is not None and the path is not the Atlas A2/A3 ori sparse path. The Atlas A2/A3 ori sparse path does not produce this output and None must be passed. This output is None in other use cases.
 
-- **cmp_softmax_l1norm** (`Tensor`): Optional output. Indicates the L1Norm result of the softmax computed from q and cmp_kv. The formula is reduceG(softmax)/G. This output is not empty when cmp_sparse_indices is not None, and is None in other use cases.
+- **cmp_softmax_l1norm** (`Tensor`): Optional output. Indicates the L1Norm result of the softmax computed from q and cmp_kv. The formula is reduceG(softmax)/G. Non-contiguous tensors are not supported. The data format supports ND. This output is not empty when cmp_sparse_indices is not None, and is None in other use cases.
 
 ### sparse_flash_mla_grad_metadata
 
@@ -271,6 +281,7 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
 - This API can be used in training use cases.
 - This API supports the single-operator mode and aclgraph mode.
+- This API does not support non-contiguous output.
 - The data types of q, dout, attn_out, ori_kv, and cmp_kv must be kept consistent.
 - Handling when the input is empty: the API returns directly if q is an empty tensor.
 - The usage of cmp_kv and cmp_sparse_indices in each use case is described as follows:
@@ -300,14 +311,14 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
   - Support situation for passing None to `ori_kv`/`cmp_kv`:
     <!-- npu="A3,910b" id7 -->
-    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Not supported.
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: ori_kv cannot be None. cmp_kv must be None in the SWA and ori sparse use cases, and cannot be None in the CFA and SCFA use cases.
     <!-- end id7 -->
     <!-- npu="950" id10 -->
     - <term>Ascend 950PR&950DT products</term>: Supported.
     <!-- end id10 -->
   - Support situation for `ori_sparse_indices`:
     <!-- npu="A3,910b" id11 -->
-    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Not supported.
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Supported when ori_mask_mode=0. This parameter is not used in the SWA, CFA, and SCFA use cases and None must be passed.
     <!-- end id11 -->
     <!-- npu="950" id12 -->
     - <term>Ascend 950PR&950DT products</term>: Supported.
@@ -342,7 +353,7 @@ cann_ops_transformer.sparse_flash_mla_grad(
     <!-- end id20 -->
   - Support situation of `ori_mask_mode`:
     <!-- npu="A3,910b" id21 -->
-    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Only supports mode 4.
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: For SWA, CFA, and SCFA, only mode 4 is supported; for ori sparse, only mode 0 is supported.
     <!-- end id21 -->
     <!-- npu="950" id22 -->
     - <term>Ascend 950PR&950DT products</term>: Supports modes 0, 3, and 4.
@@ -359,7 +370,7 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
 Deterministic computation is supported by default.
 
-## Example
+## Examples
 
 - Single-operator mode call
 

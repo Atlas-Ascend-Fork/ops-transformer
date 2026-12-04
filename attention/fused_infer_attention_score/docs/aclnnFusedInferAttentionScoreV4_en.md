@@ -116,6 +116,8 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
     const aclrtStream stream)
 ```
 
+> Note: `aclnnFusedInferAttentionScoreV4GetMaxWorkspaceSize` computes the maximum workspace size based on the computation process in graph mode (aclGraph) and is intended for internal/testing use. This API is not declared in the public header file `aclnn_fused_infer_attention_score_v4.h` and is not recommended for direct calls. Use the public two-phase API described above instead.
+
 ## aclnnFusedInferAttentionScoreV4GetWorkspaceSize
 
 - **Parameter description:**
@@ -581,7 +583,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
             <li>PSE, left padding, common prefix, and post-quantization are not supported.</li>
         </ul>
         </td>
-        <td>BFLOAT16, FLOAT16</td>
+        <td>BFLOAT16</td>
         <td>ND</td>
         <td>(Q_N)</td>
         <td>×</td>
@@ -782,6 +784,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         In the ring attention algorithm, the product of <code>query</code> and <code>key</code> is first processed to obtain <code>softmax_max</code>. Subtract softmax_max from the result of multiplying query by key, obtain exp, and then calculate sum to obtain softmax_sum. Finally, the log of <code>softmax_sum</code> is added back to <code>softmax_max</code> to obtain the final result.</td>
         <td>
         <ul>
+            <li>When <code>softmaxLseFlag</code> is <code>True</code>, <code>softmaxLse</code> is mandatory and cannot be a null pointer.</li>
             <li>When <code>softmaxLseFlag</code> is <code>True</code>, data that is <code>inf</code> is invalid.</li>
             <li>When <code>softmaxLseFlag</code> is <code>False</code>, if the <code>softmaxLse</code> tensor is not <code>nullptr</code>, the tensor data is returned directly. If <code>softmaxLse</code> is <code>nullptr</code>, a tensor of shape <code>{1}</code> filled with zeros is returned.</li>
         </ul>
@@ -835,6 +838,11 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
                 <td>ACLNN_ERR_PARAM_NULLPTR</td>
                 <td>161001</td>
                 <td>The passed <code>query</code>, <code>key</code>, <code>value</code>, or <code>attentionOut</code> is a null pointer.</td>
+            </tr>
+            <tr>
+                <td>ACLNN_ERR_PARAM_NULLPTR</td>
+                <td>161001</td>
+                <td>If <code>softmaxLseFlag</code> is <code>true</code>, a null pointer is passed to <code>softmaxLse</code>.</td>
             </tr>
             <tr>
                 <td>ACLNN_ERR_PARAM_INVALID</td>

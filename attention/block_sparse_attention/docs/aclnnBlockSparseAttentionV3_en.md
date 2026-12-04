@@ -34,7 +34,7 @@
 
   Here, `scale` is the scaling factor controlled by `scaleValue`. `atten_mask` is the attention mask corresponding to `attenMaskOptional`, which currently must be `nullptr`.
 
-  For BlockSparseAttentionV2, the data layout formats of the inputs query, key, and value support interpretation in multiple dimension layouts and can be passed in through qInputLayout and kvInputLayout.
+  For BlockSparseAttentionV3, the data layout formats of the inputs query, key, and value support interpretation in multiple dimension layouts and can be passed in through qInputLayout and kvInputLayout.
 
   - B: Indicates the batch size of the input samples (Batch).
   - T: Indicates the length of B and S concatenated along the axis and tightly packed (Total tokens).
@@ -45,14 +45,14 @@
 
   Currently supported layouts:
 
-  - qInputLayout: "TND" "BNSD" "BSND"
-  - kvInputLayout: "TND" "BNSD" "BSND"
+  - qInputLayout: "TND" and "BNSD"; "BSND" is supported only on <term>Ascend 950PR&950DT products</term>
+  - kvInputLayout: "TND" and "BNSD"; "BSND" is supported only on <term>Ascend 950PR&950DT products</term>
 
-- **MXFP4 feature description (supported only on Ascend 950PR&950DT products)**
+<!-- npu="950" id10 -->
+- **MXFP4/MXFP8 feature description (supported only on <term>Ascend 950PR&950DT products</term>)**
 
-  This API supports inputs of the MXFP4 data type (FLOAT4_E2M1) to improve computing efficiency and reduce memory usage. When MXFP4 inputs are used, provide the corresponding quantization scale factor for dequantization.
-
-- <summary><a id="quantization-scale-factor-of-the-mxfp4-quantization-mode"></a><strong>Quantization Scale Factor of the MXFP4 Quantization Mode</strong></summary>
+  This API supports MXFP4 (quantMode=2/3), MXFP8 (quantMode=4), and MXFP8 QK / MXFP4 PV mixed quantization (QK8PV4, quantMode=6/7). All these modes require passing in the FLOAT8_E8M0 dequantization scale factor.
+- <summary><a id="quantization-scale-factor-of-the-mxfp4-quantization-mode"></a><strong>Quantization Scale Factor of the MX Quantization Mode (quantMode=2/3/4/6/7)</strong></summary>
 
   - qDequantScaleOptional:
 
@@ -78,11 +78,12 @@
 
       - BNSD:[B, Nkv, CeilDiv(Skv, 64), D, 2];
       - BSND:[B, CeilDiv(Skv, 64), Nkv, D, 2];
-      - TND: [BTkv//64, Nkv, D, 2].
+      - TND: [BTkv, Nkv, D, 2].
 
       $$
       BTkv = \sum_{b=0}^{B-1} \left\lceil \frac{Skv_b}{64} \right\rceil
       $$
+<!-- end id10 -->
 
 ## Function Prototype
 
@@ -167,7 +168,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
         <li>BSND: [batch, maxQSeqLength, headNum, headDim].</li>
         </ul>
       </td>
-      <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT4_E2M1 </td>
+      <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT4_E2M1, HIFLOAT8</td>
       <td>ND</td>
       <td>3/4</td>
       <td>×</td>
@@ -183,7 +184,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
           <li>BSND: [batch, maxKvSeqLength, numKeyValueHeads, headDim].</li>
         </ul>
       </td>
-      <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT4_E2M1, </td>
+      <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT4_E2M1, HIFLOAT8</td>
       <td>ND</td>
       <td>3/4</td>
       <td>×</td>
@@ -199,7 +200,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
           <li>BSND: [batch, maxKvSeqLength, numKeyValueHeads, headDim].</li>
         </ul>
       </td>
-      <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT4_E2M1,</td>
+      <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT4_E2M1, HIFLOAT8</td>
       <td>ND</td>
       <td>3/4</td>
       <td>×</td>
@@ -210,9 +211,10 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>Represents the actual sparse pattern.</td>
       <td>        Optional Input (required in the current version)
         <ul>
-          <li>The shape is [batch, headNum, ceilDiv(maxQSeqLength, blockShapeX), ceilDiv(maxKvSeqLength, blockShapeY)].</li>
+          <li>The shape is [batch, headNum, qBlockNum, kvBlockNum]. qBlockNum and kvBlockNum must at least cover the number of blocks of Q and KV after rounding up the division by blockShapeX and blockShapeY.</li>
+          <li>TND uses the maximum value of each of the two groups of actual lengths. BNSD/BSND uses the S dimension of the Q and K tensors. If both groups of actual lengths are passed in at the same time, the maximum value of each of the two groups of actual lengths can also be used.</li>
           <li>Indicates which blocks need to participate in the computation (1) and which blocks do not (0) after block-based division.</li>
-          <li>If nullptr is passed in, block sparse computation is not enabled, that is, the attention scores between all tokens are computed.</li>
+          <li>The current implementation requires a valid blockSparseMaskOptional to be passed in; passing in nullptr will be rejected during the tiling phase.</li>
         </ul>
       </td>
       <td>INT8</td>
@@ -236,8 +238,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>Sparse block shape array.</td>
       <td>        Used together with blockSparseMaskOptional:
         <ul>
-          <li>When blockSparseMaskOptional is configured: If this input is configured, the operator obtains the sparse block size from it. If not, the operator defaults the sparse block size to [128,128].</li>
-          <li>When blockSparseMaskOptional is not configured: This input is ignored regardless of its configuration.</li>
+          <li>When it is passed in, it specifies the sparse block size. When it is omitted, the default value is [128,128].</li>
         </ul>
         When this input is configured: It must contain two elements [blockShapeX, blockShapeY]
         <ul>
@@ -267,7 +268,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>-</td>
     </tr>
     <tr>
-      <td>actualSeqLengthsOptional (aclIntArray*)</td>
+      <td>actualSeqLengthsKvOptional (aclIntArray*)</td>
       <td>Input</td>
       <td>Describes the key/value sequence length of each batch.</td>
       <td>        Optional Input, used for variable-length sequence use cases:
@@ -302,13 +303,14 @@ aclnnStatus aclnnBlockSparseAttentionV3(
         </ul>
         When this input is configured:
         <ul>
-            <li>When quantMode=1, the shape is [batch, headNum, ceilDiv(maxQSeqLength, blockShapeX), 1].</li>
-            <li>quantMode=2/3, see the constraints in <a href="#quantization-scale-factor-of-the-mxfp4-quantization-mode">Quantization Scaling Factor of the MXFP4 Quantization Mode</a>.</li>
+          <li>When quantMode=1, the shape is [batch, headNum, ceilDiv(maxQSeqLength, blockShapeX), 1].</li>
+          <li>For quantMode=2/3/4/6/7, see the constraints in <a href="#quantization-scale-factor-of-the-mxfp4-quantization-mode">Quantization Scale Factor of the MX Quantization Mode.</a></li>
+          <li>When quantMode=5, a FLOAT32 per-tensor dequantization scale factor must be passed in, with shape [1]. All batches, heads, and tokens share one scale factor.</li>
         </ul>
       </td>
       <td>FLOAT32, FLOAT8_E8M0</td>
       <td>ND</td>
-      <td>4/5</td>
+      <td>1/4/5</td>
       <td>×</td>
     </tr>
     <tr>
@@ -322,13 +324,14 @@ aclnnStatus aclnnBlockSparseAttentionV3(
         </ul>
         When this input is configured:
         <ul>
-            <li>When quantMode=1, the shape is [batch, kvHeadNum, ceilDiv(maxKVSeqLength, blockShapeY), 1].</li>
-            <li>For quantMode=2/3, see the constraints in <a href="#quantization-scale-factor-of-the-mxfp4-quantization-mode">Quantization Scaling Factor of the MXFP4 Quantization Mode</a>.</li>
+          <li>When quantMode=1, the shape is [batch, kvHeadNum, ceilDiv(maxKVSeqLength, blockShapeY), 1].</li>
+          <li>For quantMode=2/3/4/6/7, see the constraints in <a href="#quantization-scale-factor-of-the-mxfp4-quantization-mode">Quantization Scale Factor of the MX Quantization Mode.</a></li>
+          <li>When quantMode=5, a FLOAT32 per-tensor dequantization scale factor must be passed in, with shape [1]. All batches, heads, and tokens share one scale factor.</li>
         </ul>
       </td>
       <td>FLOAT32, FLOAT8_E8M0</td>
       <td>ND</td>
-      <td>4/5</td>
+      <td>1/4/5</td>
       <td>×</td>
     </tr>
     <tr>
@@ -343,12 +346,13 @@ aclnnStatus aclnnBlockSparseAttentionV3(
         When this input is configured:
         <ul>
           <li>When quantMode=1, the shape is [batch, kvHeadNum, ceilDiv(maxKVSeqLength, blockShapeY), 1].</li>
-         <li>When quantMode=2/3, see <a href="#quantization-scale-factor-of-the-mxfp4-quantization-mode">Quantization Scale Factor of the MXFP4 Quantization Mode</a> for constraints.</li>
+          <li>For quantMode=2/3/4/6/7, see the constraints in <a href="#quantization-scale-factor-of-the-mxfp4-quantization-mode">Quantization Scale Factor of the MX Quantization Mode.</a></li>
+          <li>When quantMode=5, a FLOAT32 per-tensor dequantization scale factor must be passed in, with shape [1]. All batches, heads, and tokens share one scale factor.</li>
         </ul>
       </td>
       <td>FLOAT32, FLOAT8_E8M0</td>
       <td>ND</td>
-      <td>4/5</td>
+      <td>1/4/5</td>
       <td>×</td>
     </tr>
     <tr>
@@ -357,19 +361,20 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>Quantization scale factor of the softmax result p.</td>
       <td>        Optional input:
         <ul>
-          <li>Reserved parameter, currently not supported, set to nullptr.</li>
+          <li>When quantMode=5, a FLOAT32 per-tensor quantization scale factor can be passed in, with shape [1]. When nullptr is passed in, 16.0 is used by default.</li>
+          <li>When quantMode is not 5, nullptr must be passed in.</li>
         </ul>
       </td>
       <td>FLOAT32</td>
       <td>ND</td>
-      <td>-</td>
+      <td>1</td>
       <td>×</td>
     </tr>
     <tr>
       <td>qInputLayout (char*)</td>
       <td>Input</td>
       <td>Indicates the data layout format of the input query.</td>
-      <td>Currently, only "TND", "BNSD", and "BSND" are supported, and qInputLayout must be the same as kvInputLayout.</td>
+      <td>Currently, "TND" and "BNSD" are supported; "BSND" is supported only on <term>Ascend 950PR&950DT products</term>, and qInputLayout must be the same as kvInputLayout.</td>
       <td>String</td>
       <td>-</td>
       <td>-</td>
@@ -379,7 +384,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>kvInputLayout (char*)</td>
       <td>Input</td>
       <td>Represents the data layout format of the input key and value.</td>
-      <td>Currently only "TND", "BNSD", and "BSND" are supported, and qInputLayout must be consistent with kvInputLayout.</td>
+      <td>Currently, "TND" and "BNSD" are supported; "BSND" is supported only on <term>Ascend 950PR&950DT products</term>, and qInputLayout must be the same as kvInputLayout.</td>
       <td>String</td>
       <td>-</td>
       <td>-</td>
@@ -423,11 +428,11 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>innerPrecise (int64_t)</td>
       <td>Input</td>
       <td>Precision level used for the Softmax computation.</td>
-      <td>        Controls the data type used for the computation in the online softmax phase and rescale phase. Currently, only 0, 1, or 4 can be passed. For values supported by each product, see <a href="#constraint_rule">Constraints</a>.
+      <td>        Controls the data type used for the computation in the online softmax phase and rescale phase. Currently, only 0, 1, or 4 can be passed. The HIF8 quantization mode (quantMode=5) supports only 0. For values supported by each product, see <a href="#constraint_rule">Constraints</a>.
         <ul>
           <li>0: Indicates that both online softmax and rescale use the fp32 data type. Suitable for use cases that require high computation precision.</li>
           <li>1: Can be configured only when the input query, key, and value are all of the fp16 data type. Indicates that both online softmax and rescale use the fp16 data type. This value delivers better performance but lower precision, and numeric overflow may occur during computation. Determine whether to use this value based on the value range.</li>
-          <li>4: Indicates mixed-precision computation, which strikes a balance between performance and precision. online softmax uses the fp16/bf16 data type (the same as the data types of query, key, and value), and rescale uses the fp32 data type. Numeric overflow may occur in the online softmax phase. In MXFP4 quantization mode (quantMode=2/3), online softmax supports only the fp16 data type.</li>
+          <li>4: Indicates mixed-precision computation, which strikes a balance between performance and precision. In the non-quantization case, online softmax uses the fp16/bf16 data type and rescale uses the fp32 data type, and numeric overflow may occur in the online softmax phase. In the MXFP4 quantization mode (quantMode=2/3) and MXFP8 quantization mode (quantMode=4), online softmax supports only the fp16 data type.</li>
         </ul>
       </td>
       <td>INT64</td>
@@ -484,13 +489,16 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>quantMode (int64_t)</td>
       <td>Input</td>
       <td>Flag for selecting the quantization mode.</td>
-      <td>        Currently, only 0, 1, 2, and 3 are supported.
+      <td>        Currently, only 0, 1, 2, 3, 4, 5, 6, and 7 are supported.
         <ul>
           <li>0: no quantization.</li>
           <li>1: FP8 quantization.</li>
           <li>2: MXFP4 OCP quantization (the quantization scale is truncated down).</li>
           <li>3: MXFP4 CX quantization (custom quantization range, the quantization scale is truncated up).</li>
-          <li>For details, see <a href="#constraint_rule">Constraints</a>.</li>
+          <li>4: MXFP8 OCP quantization (QKV is FLOAT8_E4M3FN, and scale is FLOAT8_E8M0).</li>
+          <li>5: HIF8 per-tensor quantization. For product support and input type requirements, see <a href="#constraint_rule">Constraints</a>.</li>
+          <li>6: QK8PV4 OCP. query and key are FLOAT8_E4M3FN, and value is FLOAT4_E2M1.</li>
+          <li>7: QK8PV4 CX. The data types of Q/K/V are the same as those for quantMode=6.</li>
         </ul>
       </td>
       <td>INT64</td>
@@ -501,8 +509,8 @@ aclnnStatus aclnnBlockSparseAttentionV3(
     <tr>
       <td>dstTypeMax (double)</td>
       <td>Input</td>
-      <td>Custom quantization range passed in during MXFP4 CX quantization.</td>
-      <td>        This parameter can be set to 0.0 or [6.0, 12.0] only when quantMode is 2 or 3.
+      <td>Custom quantization range used by MXFP4 CX or QK8PV4 CX.</td>
+      <td>        This parameter is used only when quantMode=3 (MXFP4 CX) or quantMode=7 (QK8PV4 CX). It can be set to 0.0 or [6.0, 12.0]. Other quantization modes do not use this parameter; passing in 0.0 is recommended.
         <ul>
           <li>0.0: indicates that Amax(DType) is the maximum value of the quantization result data type.</li>
           <li>[6.0, 12.0]: a value in the range 6.0 to 12.0 indicates that Amax(DType) is the input value.</li>
@@ -517,7 +525,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>attentionOut (aclTensor*)</td>
       <td>Output</td>
       <td>attentionOut in the formula.</td>
-      <td>The data type and shape are the same as those of query.</td>
+      <td>The shape is the same as that of query. In the non-quantization mode, the data type is the same as that of query; in the quantization mode (quantMode=1/2/3/4/5/6/7), the supported data types are FLOAT16 and BFLOAT16.</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>3/4</td>
@@ -648,25 +656,27 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 
   - aclnnBlockSparseAttentionV3 defaults to a deterministic implementation.
 - When using this API with PyTorch, ensure that the versions of CANN-related packages and PyTorch-related packages are compatible.
-- qInputLayout currently supports only "TND", "BNSD", and "BSND".
-- kvInputLayout currently supports only "TND", "BNSD", and "BSND".
+- qInputLayout and kvInputLayout currently support only the same "TND", "BNSD", or "BSND" layout. "BSND" is supported only on <term>Ascend 950PR&950DT products</term>.
 - Currently, the InputLayout of query, key, and value must be consistent.
-- The data types of the input query, key, and value must be consistent, supporting FLOAT16 and BFLOAT16.
+- In the non-quantization mode (quantMode=0), the data types of query, key, and value must be consistent, supporting FLOAT16 and BFLOAT16.
+<!-- npu="950" id18 -->
+- Quantization modes are supported only on <term>Ascend 950PR&950DT products</term>. When quantMode=1–5, the data types of query, key, and value must be consistent: quantMode=1/4 supports FLOAT8_E4M3FN, quantMode=2/3 supports FLOAT4_E2M1, and quantMode=5 supports HIFLOAT8. quantMode=6/7 requires query and key to be FLOAT8_E4M3FN and value to be FLOAT4_E2M1.
+<!-- end id18 -->
 - The D axis of query, key, and value currently only supports being configured as 64 or 128.
 - If blockShapeOptional is passed in, it must contain two elements [blockShapeX, blockShapeY], and the values must be greater than 0. The multiple constraints on blockShapeX/blockShapeY for different products are as follows:
   <!-- npu="950" id7 -->
-  - On <term>Ascend 950PR&950DT products</term>: blockShapeY must be a multiple of 16; in MXFP4 quantization (quantMode=2/3), both blockShapeX and blockShapeY support only multiples of 64.
+  - On <term>Ascend 950PR&950DT products</term>: blockShapeY must be a multiple of 16; in MX quantization (quantMode=2/3/4/6/7), both blockShapeX and blockShapeY support only multiples of 64; in HIF8 quantization (quantMode=5), both blockShapeX and blockShapeY must be multiples of 16.
   <!-- end id7 -->
   <!-- npu="910b,A3" id8 -->
   - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: blockShapeY must be a multiple of 128.
   <!-- end id8 -->
-- blockSparseMaskOptional currently must be passed in, and its shape must be [batch, headNum, ceilDiv(maxQS, blockShapeX), ceilDiv(maxKVS, blockShapeY)].
-- attentionMaskOptional currently only supports passing nullptr.
+- blockSparseMaskOptional currently must be passed in. For the grid shape, see Parameters.
+- attenMaskOptional currently only supports passing nullptr.
 - actualSeqLengthsOptional is mandatory when qInputLayout is "TND"; actualSeqLengthsKvOptional is mandatory when kvInputLayout is "TND".
 - actualSeqLengthsOptional and actualSeqLengthsKvOptional currently must be configured together or not configured together. Configuring only one of them will be intercepted by the operator.
 - blockTableOptional currently only supports passing nullptr, which indicates that the PagedAttention feature is not enabled.
 <!-- npu="950,A3,910b" id9 -->
-- innerPrecise must be 0, 1, or 4. <term>Ascend 950PR&950DT products</term> supports only the value 4. <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support only the values 0 or 1.
+- innerPrecise must be 0, 1, or 4. On <term>Ascend 950PR&950DT products</term>, 0 or 4 can be configured for FLOAT16/BFLOAT16 inputs, only 4 is supported for FP8/MX quantization (quantMode=1/2/3/4/6/7), and only 0 is supported for HIF8 quantization (quantMode=5). <term>Atlas A2 training products/Atlas A2 inference products</term> and <term>Atlas A3 training products/Atlas A3 inference products</term> support only the values 0 or 1.
 <!-- end id9 -->
 - softmaxLseFlag supports only the values 0 or 1, indicating that the softmaxLse output is disabled or enabled, respectively.
 - qSeqlen and kvSeqlen do not need to be divisible by blockShape. Non-aligned scenarios are supported, and the actual number of blocks is calculated by rounding up.
@@ -674,9 +684,10 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 - maskType currently only supports input 0, which indicates that no mask is applied.
 - blockSize currently only supports input 0, which indicates that paged cache is not supported.
 - preTokens and nextTokens currently only support passing in 2147483647, which indicates that all tokens before and after the current token participate in the attention computation, i.e., sliding window attention is not supported.
+<!-- npu="950" id11 -->
 - **quantMode=1 (FP8 static quantization mode) related constraints**:
 
-  - Supported only on Ascend 950PR&950DT products.
+  - Supported only on <term>Ascend 950PR&950DT products</term>.
   - query, key, and value inputs are of the FLOAT8_E4M3FN data type. The following quantization scale factor parameters must be provided:
     - qDequantScale (query quantization scale factor)
 
@@ -701,9 +712,11 @@ aclnnStatus aclnnBlockSparseAttentionV3(
   - If the data type of any of query, key, and value is not FLOAT8_E4M3FN, qDequantScale, kDequantScale, and vDequantScale must be set to nullptr.
   - blockShapeOptional must be passed in.
   - The quantization block sizes of q and kv must be consistent with the two elements of blockShapeOptional respectively.
+<!-- end id11 -->
+<!-- npu="950" id12 -->
 - **Constraints for quantMode=2/3 (MXFP4 Quantization Mode) (new)**
 
-  - Supported only on Ascend 950PR&950DT products
+  - Supported only on <term>Ascend 950PR&950DT products</term>.
   - D supports only 64/128;
   - attentionOut supports only the FLOAT16 or BFLOAT16 data type;
   - Advanced features such as attenMaskOptional, PagedAttention, and softmaxLse are not supported currently.
@@ -711,11 +724,54 @@ aclnnStatus aclnnBlockSparseAttentionV3(
     - Taking the quantization of P as an example, where $P_{\text{max}}$ is the maximum absolute value of the elements in a group (32 elements).
     - **OCP Quantization Formula**
 
-      $$ P_{\text{Scale}} = 2^{\lfloor \log_2 P_{\text{max}} \rfloor / 4} = 2^{\lfloor \log_2 P_{\text{max}} \rfloor - 2} $$
+      $$ P_{\text{Scale}} = \frac{2^{\lfloor \log_2 P_{\text{max}} \rfloor}}{4} = 2^{\lfloor \log_2 P_{\text{max}} \rfloor - 2} $$
 
     - **CX Quantization Formula**
 
       $$ P_{\text{Scale}} = 2^{\lceil \log_2 \left( P_{\text{max}} / dstTypeMax \right) \rceil} = 2^{\lceil \log_2 P_{\text{max}} - \log_2 dstTypeMax \rceil} $$
+<!-- end id12 -->
+
+<!-- npu="950" id13 -->
+- **Constraints for quantMode=4 (MXFP8 OCP Quantization Mode) (new)**
+
+  - Supported only on <term>Ascend 950PR&950DT products</term>.
+  - The input query/key/value is FLOAT8_E4M3FN, and scale is FLOAT8_E8M0.
+  - Both blockShapeX and blockShapeY support only multiples of 64.
+  - D supports only 64/128.
+  - attentionOut supports only the FLOAT16 or BFLOAT16 data type.
+  - innerPrecise must be 4; attenMaskOptional and PagedAttention are not supported currently. When softmaxLseFlag=1, softmaxLse can be output.
+  - Only the V3 API that explicitly passes in quantMode=4 is supported; V1/V2 do not automatically infer MXFP8.
+  - **Quantization Formula** (emax of e4m3 = 8)
+    - Taking the quantization of P as an example, where $P_{\text{max}}$ is the maximum absolute value of the elements in a group (32 elements).
+    - **OCP Quantization Formula**
+
+      $$ P_{\text{Scale}} = 2^{\lfloor \log_2 P_{\text{max}} \rfloor - 8} $$
+<!-- end id13 -->
+
+<!-- npu="950" id14 -->
+- **Constraints for quantMode=5 (HIF8 per-tensor quantization mode)**:
+
+  - Supported only on <term>Ascend 950PR&950DT products</term>. query, key, and value must all be HIFLOAT8, and HIFLOAT8 inputs must use quantMode=5.
+  - qInputLayout and kvInputLayout must be consistent and support TND, BNSD, and BSND. The D axis supports 64 or 128.
+  - qDequantScaleOptional, kDequantScaleOptional, and vDequantScaleOptional must be passed in, all of the FLOAT32 type, with a one-dimensional shape [1]. Each input tensor shares one dequantization scale factor; per-token or per-channel scale factors are not supported.
+  - pQuantScaleOptional is optional. When passed in, it must be of the FLOAT32 type, with a one-dimensional shape [1] and a finite positive value, used for quantizing the softmax result P. When nullptr is passed in, 16.0 is used by default.
+  - qDequantScaleOptional, kDequantScaleOptional, vDequantScaleOptional, and scaleValue must be finite numbers; the effective scale factor qDequantScaleOptional × kDequantScaleOptional × scaleValue must be a finite non-negative number. The caller is responsible for ensuring the preceding numeric constraints; the host side only validates the type and shape of the scale factors.
+  - innerPrecise must be 0. Both online softmax and rescale use FLOAT32 computation.
+  - blockSparseMaskOptional must be passed in. blockShapeX and blockShapeY must be positive numbers and multiples of 16; when blockShapeOptional is omitted, the default is [128,128]. The Q/KV sequence length does not need to be divisible by the sparse block size.
+  - maskType must be 0, attenMaskOptional and blockTableOptional must be nullptr, blockSize must be 0, and preTokens and nextTokens must be 2147483647.
+  - The shape of attentionOut is the same as that of query, and the supported data types are FLOAT16 and BFLOAT16. softmaxLseFlag supports 0 or 1, and FLOAT32 softmaxLse can be optionally output.
+  - dstTypeMax does not participate in computation in this mode; passing in 0.0 is recommended.
+<!-- end id14 -->
+
+<!-- npu="950" id15 -->
+- **Constraints for quantMode=6/7 (QK8PV4 mixed quantization)**
+
+  - Supported only on <term>Ascend 950PR&950DT products</term>.
+  - query and key use FLOAT8_E4M3FN, and value uses FLOAT4_E2M1. The last dimension of the value tensor descriptor is the logical dimension D, and each D-dimension vector occupies D/2 bytes.
+  - Q, K, and V must provide the FLOAT8_E8M0 dequantization scale factor. For the shapes, see [Quantization Scale Factor of the MX Quantization Mode](#quantization-scale-factor-of-the-mxfp4-quantization-mode).
+  - softmaxLseFlag supports only 0.
+  - When a Q block has no valid KV block, the corresponding region of attentionOut retains the content from before the call.
+<!-- end id15 -->
 
 ## Example
 
@@ -1028,7 +1084,7 @@ int main() {
         nullptr,                  // qDequantScale
         nullptr,                  // kDequantScale
         nullptr,                  // vDequantScale
-        nullptr,                  // pDequantScale
+        nullptr,                  // pQuantScaleOptional
         qLayoutBuffer,            // qInputLayout
         kvLayoutBuffer,           // kvInputLayout
         numKvHeads,               // numKeyValueHeads

@@ -195,7 +195,7 @@ aclnnStatus aclnnScatterPaKvCache(
       <td class="tg-0pky">key (aclTensor*)</td>
       <td class="tg-0pky">Input</td>
       <td class="tg-0pky">Key values to be updated, that is, the keys of multiple tokens at the current step.</td>
-      <td class="tg-0pky">Does not support null tensors.</td>
+      <td class="tg-0pky">Does not support null tensors (see Constraints for exceptions).</td>
       <td class="tg-0pky">FLOAT16, FLOAT, BFLOAT16, INT8, UINT8, INT16, UINT16, INT32, UINT32, HIFLOAT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E1M2, FLOAT4_E2M1</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">3-4</td>
@@ -205,7 +205,7 @@ aclnnStatus aclnnScatterPaKvCache(
       <td class="tg-0pky">keyCacheRef (aclTensor*)</td>
       <td class="tg-0pky">Input/Output</td>
       <td class="tg-0pky">Key cache to be updated, that is, the key cache of the current layer.</td>
-      <td class="tg-0pky">Does not support null Tensor.<br>Only the ND memory layout format is supported when passing a null pointer or "Norm".<br>Only the FRACTAL_NZ memory layout is supported when passing "PA_NZ".</td>
+      <td class="tg-0pky">Does not support null Tensor (see Constraints for exceptions).<br>Only the ND memory layout format is supported when passing a null pointer or "Norm".<br>Only the FRACTAL_NZ memory layout is supported when passing "PA_NZ".</td>
       <td class="tg-0pky">Remain consistent with key</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">4-5</td>
@@ -215,17 +215,17 @@ aclnnStatus aclnnScatterPaKvCache(
       <td class="tg-0pky">slotMapping (aclTensor*)</td>
       <td class="tg-0pky">Input</td>
       <td class="tg-0pky">Storage offset of each token key or value in the cache.</td>
-      <td class="tg-0pky">Does not support null Tensor.<br></td>
+      <td class="tg-0pky">Does not support null Tensor (see Constraints for exceptions).<br>Scenarios 1, 2, 4, 5, 6, and 7 are one-dimensional; scenario 3 is two-dimensional [batch, num_head].</td>
       <td class="tg-0pky">INT32, INT64</td>
       <td class="tg-0pky">ND</td>
-      <td class="tg-0pky">1</td>
+      <td class="tg-0pky">1-2</td>
       <td class="tg-0pky">√</td>
     </tr>
     <tr>
       <td class="tg-0pky">value (aclTensor*)</td>
       <td class="tg-0pky">Input</td>
       <td class="tg-0pky">Value to be updated, that is, the value of multiple tokens in the current step.</td>
-      <td class="tg-0pky">Null tensors are not supported.<br>The shape of dimensions other than 0 must be consistent with that of key.</td>
+      <td class="tg-0pky">Null tensors are not supported (see Constraints for exceptions).<br>For dimensions other than 0, the shape must be the same as the first two dimensions of key (when key is 3D) or the first three dimensions of key (when key is 4D). The last dimension is v_head_size, which can be different from the k_head_size of key.</td>
       <td class="tg-0pky">Consistent with key</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">0, 3, 4</td>
@@ -235,7 +235,7 @@ aclnnStatus aclnnScatterPaKvCache(
       <td class="tg-0pky">valueCacheRef (aclTensor*)</td>
       <td class="tg-0pky">Input/Output</td>
       <td class="tg-0pky">Value cache to be updated, that is, the value cache of the current layer.</td>
-      <td class="tg-0pky">Does not support null tensors.<br>Except for dimension 0, the shape must be consistent with keyCacheRef. When passing a null pointer or "Norm", only the ND memory layout format is supported.<br>When passing "PA_NZ", only the FRACTAL_NZ memory layout is supported.</td>
+      <td class="tg-0pky">Does not support null tensors (see Constraints for exceptions).<br>For dimensions other than 0, the shape must be the same as each dimension of keyCacheRef except the last dimension. The last dimension is v_head_size, which can be different from the k_head_size of keyCacheRef.<br>When passing a null pointer or "Norm", only the ND memory layout format is supported.<br>When passing "PA_NZ", only the FRACTAL_NZ memory layout is supported.</td>
       <td class="tg-0pky">Remain consistent with key</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">0, 4, 5</td>
@@ -245,10 +245,10 @@ aclnnStatus aclnnScatterPaKvCache(
       <td class="tg-0pky">compressLensOptional (aclTensor*)</td>
       <td class="tg-0pky">Optional input</td>
       <td class="tg-0pky">Compression amount.</td>
-      <td class="tg-0pky">-</td>
+      <td class="tg-0pky">Scenario 3 is two-dimensional [batch, num_head]; other scenarios are one-dimensional.</td>
       <td class="tg-0pky">Remain consistent with slotMapping</td>
       <td class="tg-0pky">ND</td>
-      <td class="tg-0pky">1</td>
+      <td class="tg-0pky">1-2</td>
       <td class="tg-0pky">√</td>
     </tr>
     <tr>
@@ -441,12 +441,20 @@ aclnnStatus aclnnScatterPaKvCache(
 - When key and value are all 4-dimensional, slotMapping is 2-dimensional. The first dimension of slotMapping equals the first dimension of key, which is batch, and the second dimension of slotMapping equals the third dimension of key, which is num_head (corresponding to scenario 3);
 - When key and value are all 4-dimensional, seqLensOptional is 1-dimensional, and the value of seqLensOptional equals the first dimension of key, which is batch (corresponding to scenario 3);
 - When key and value are 3-dimensional and seqLensOptional exists, the sum of all values in seqLensOptional equals the first dimension of key, which is num_tokens (corresponding to scenarios 4 and 5);
-- Each element in seqLensOptional and compressLensOptional must satisfy the formula: reduceSum(seqLensOptional[i] - compressLensOptional[i]) <= num_blocks * block_size (corresponding to scenarios 3, 4, and 5).
+- The cache capacity of compression scenarios is calculated separately by mode. The summation in the formulas covers the elements corresponding to all batches and heads; and each write interval must satisfy slotMapping >= 0 and slotMapping + write length <= num_blocks * block_size:
+  - Scenarios 3 and 5 (when scatterModeOptional is "Rope"): the write length of each batch/head is seqLensOptional[i] - compressLensOptional[i] + 1 (including one mean token), and the element values must satisfy the formula: reduceSum(seqLensOptional[i] - compressLensOptional[i] + 1) <= num_blocks * block_size.
+  - Scenario 4 (when scatterModeOptional is "Alibi"): the write length of each batch/head is compressLensOptional[i], and the element values must satisfy the formula: reduceSum(compressLensOptional[i]) <= num_blocks * block_size.
+  - Scenario 5 (when scatterModeOptional is "Omni"): the write length of each batch/head is seqLensOptional[i] - compressLensOptional[i], and the element values must satisfy the formula: reduceSum(seqLensOptional[i] - compressLensOptional[i]) <= num_blocks * block_size.
 - When cacheModeOptional is "PA_NZ", the second-to-last dimension of keyCacheRef and valueCacheRef must be less than UINT16_MAX (corresponding to scenario 1).
-- k_head_size and v_head_size must be 32-byte aligned (corresponding to scenario 7).
+- The 32-byte alignment constraints for k_head_size and v_head_size are as follows:
+  - Scenario 7: must satisfy `(k_head_size * sizeof(dtypeKey)) % 32 == 0` and `(v_head_size * sizeof(dtypeValue)) % 32 == 0`.
+  <!-- npu="A3,910b" id12 -->
+  - Scenarios 4 and 5: <term>Atlas A2 products</term> and <term>Atlas A3 products</term> must satisfy the above 32-byte alignment constraints.
+  <!-- end id12 -->
 - num_head must be less than 4095 (corresponding to scenario 7).
-- block_size *k_head_size and block_size* v_head_size must be less than UINT32_MAX (corresponding to scenario 7).
-- (num_head *k_head_size + num_head* v_head_size) * sizeof(dtypeKey) must be less than 196608 (corresponding to scenario 7).
+- block_size * k_head_size and block_size * v_head_size must be less than UINT32_MAX (corresponding to scenario 7).
+- Empty Tensor support: when all mandatory parameter pointers are non-null and the executor is created successfully, aclnnScatterPaKvCacheGetWorkspaceSize has the following empty-input early-success return branch, in which workspaceSize is 0 and the subsequent shape/dtype validation and operator computation are not performed. The second-phase API also returns success without updating the cache content: at least one of key and keyCacheRef is an empty Tensor, and value is an empty Tensor (or valueCacheRef is an empty Tensor). Other empty Tensor combinations do not belong to this success branch and are regarded as unsupported empty Tensors.
+- (num_head * k_head_size + num_head * v_head_size) * sizeof(dtypeKey) must be less than 196608 (corresponding to scenario 7).
 
 ## Example
 

@@ -472,6 +472,10 @@ aclnnStatus aclnnDenseLightningIndexerKLLossGrad(
   - The data types of cuSeqLensQOptional, cuSeqLensKOptional, seqUsedQOptional, seqUsedKOptional, cmpResidualKOptional, and metadataOptional must be INT32.
   - BSND and TND are currently supported for layoutQ and layoutK.
   - When layoutQ is TND, pass in cuSeqLensQOptional; when layoutK is TND, pass in cuSeqLensKOptional.
+  - The internal value constraints of cuSeqLensQOptional, cuSeqLensKOptional, seqUsedQOptional, seqUsedKOptional, and cmpResidualKOptional cannot be validated. The caller must ensure that the passed values satisfy the constraints. If invalid values are passed, the operator behavior is undefined, and no error code or correct result is guaranteed.
+  - cuSeqLensQOptional and cuSeqLensKOptional indicate the prefix sum of the allocated length of each batch. Each element must be greater than or equal to 0, the first element is fixed to 0, and each subsequent element must be greater than or equal to the previous element.
+  - When seqUsedQOptional and seqUsedKOptional exist, each value must be greater than or equal to 0 and must not exceed the allocated length of the corresponding batch. For BSND, the allocated lengths are S1 and S2 respectively. For TND, the following must be satisfied: 0 <= seqUsedQOptional[b] <= cuSeqLensQOptional[b+1] - cuSeqLensQOptional[b], and 0 <= seqUsedKOptional[b] <= cuSeqLensKOptional[b+1] - cuSeqLensKOptional[b].
+  - When cmpResidualKOptional exists, each value must satisfy 0 <= cmpResidualKOptional[b] < cmpRatio.
   - The dimensions of attnSoftmaxL1Norm are (B,S1,N2,S2) or (T1,N2,maxSeqLenK), covering the target distribution over all keys.
   - softmaxLse is precomputed and provided by the DenseLightningIndexerSoftmaxLse operator, with dimensions of (B,N2,S1) or (N2,T1), for numerically stable computation.
   - The metadata input must be passed in to compute core splitting information.

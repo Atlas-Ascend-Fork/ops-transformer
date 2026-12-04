@@ -325,7 +325,7 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
         <td>gradHin(aclTensor *)</td>
         <td>Input</td>
         <td>Gradient of output h_in.</td>
-        <td>Supports empty tensor.</td>
+        <td>Consistent with the data type of x; supports empty Tensor.</td>
         <td>FLOAT16, BFLOAT16</td>
         <td>ND</td>
         <td>(B,S,C) or (T,C)</td>
@@ -455,7 +455,7 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
         <td>gradX(aclTensor *)</td>
         <td>Output</td>
         <td>Gradient of the input x.</td>
-        <td>-</td>
+        <td>The shape is consistent with x, and the data type is consistent with gradHin.</td>
         <td>FLOAT16, BFLOAT16</td>
         <td>ND</td>
         <td>(B,S,N,C) or (T,N,C)</td>
@@ -465,7 +465,7 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
         <td>gradPhi(aclTensor *)</td>
         <td>Output</td>
         <td>Gradient of parameter phi.</td>
-        <td>-</td>
+        <td>The shape is consistent with phi.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(2N+N^2, N*C)</td>
@@ -475,7 +475,7 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
         <td>gradAlpha(aclTensor *)</td>
         <td>Output</td>
         <td>Gradient of parameter alpha.</td>
-        <td>-</td>
+        <td>The shape is consistent with alpha.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(3)</td>
@@ -485,7 +485,7 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
         <td>gradBias(aclTensor *)</td>
         <td>Output</td>
         <td>Gradient of parameter bias.</td>
-        <td>-</td>
+        <td>The shape is consistent with bias.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(2N+N^2)</td>
@@ -537,8 +537,8 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
                 <td>A required parameter or output is a null pointer.</td>
             </tr>
             <tr>
-                <td rowspan="5">ACLNN_ERR_PARAM_INVALID</td>
-                <td rowspan="5">161002</td>
+                <td rowspan="6">ACLNN_ERR_PARAM_INVALID</td>
+                <td rowspan="6">161002</td>
                 <td>The number of dimensions (dim) of the input or output tensor does not match the description in Parameters.</td>
             </tr>
             <tr>
@@ -546,6 +546,9 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
             </tr>
             <tr>
                 <td>The data type and data format of the input are not within the supported range.</td>
+            </tr>
+            <tr>
+                <td>The data type of gradX is inconsistent with gradHin.</td>
             </tr>
             <tr>
                 <td>The value of N does not meet the constraint requirements.</td>
@@ -628,6 +631,18 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
 
   - C: Greater than 0, less than 100000, and divisible by 128.
   - sk_iter_count: Currently, only 20 Sinkhorn iterations are supported.
+  <!-- npu="950" id15 -->
+  - hcEps (for Ascend 950PR&950DT products): After conversion to FLOAT32, the value must be finite and greater than 0.
+  <!-- end id15 -->
+  - The value range of the input phi is recommended to be within $\pm \frac{1}{\sqrt{nc}}$, and hcEps is recommended to be 1e-6. Within this range, better numerical stability is achieved.
+  - hPre, hcBeforeNorm, invRms, sumOut, and normOut must maintain the correct forward derivation relationship with the forward parameters x, phi, alpha, bias, and hcEps to obtain correct backward results and stable numerical output.
+
+- **Data Type and Shape Constraints**
+
+  - The data types of gradHin and x must be consistent, and FLOAT16 and BFLOAT16 are supported.
+  - The shape of gradX must be consistent with x, and its data type must be consistent with gradHin.
+  - The shapes of gradPhi, gradAlpha, and gradBias must be consistent with phi, alpha, and bias, respectively.
+  - The data types of the remaining input and output tensors must be FLOAT32.
 
 - Deterministic computation
 

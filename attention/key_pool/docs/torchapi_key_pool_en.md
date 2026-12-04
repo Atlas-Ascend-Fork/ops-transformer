@@ -124,7 +124,7 @@ torch.ops.cann_ops_transformer.key_pool(
 | gate_weight | Tensor | Required | Gate projection weight, corresponding to `gate_weight` in the formula. The data format is ND. Does not support non-contiguous tensors. | bfloat16, float16 | `[D,H]` |
 | ape | Tensor | Required | Position bias, corresponding to `ape` in the formula. The data format is ND. Does not support non-contiguous tensors. | float32 | `[cmp_ratio,D]` |
 | state_cache | Tensor | Required | Paged cache that stores historical K and Gate and is updated in place by the operator. The data format is ND. Non-contiguous axis 0 is supported, and the actual stride of axis 0 is passed in by the underlying API. The first `D` columns store K, and the last `D` columns store Gate. | float32 | `[block_num,block_size,2*D]` |
-| cache_block_table | Tensor | Required | Mapping table from logical blocks to physical cache blocks. The data format is ND. Does not support non-contiguous tensors. | int32 | `[B,L]` |
+| cache_block_table | Tensor | Required | Mapping table from logical blocks to physical cache blocks. The data format is ND. Does not support non-contiguous tensors. In the linear paging cache path corresponding to the two-dimensional mapping table, physical block 0 is a reserved block and is not written back with state. Mappings that need to preserve valid state should use `[1,block_num-1]`, and unused entries can remain 0. | int32 | `[B,L]` |
 | start_pos | Tensor | Required | Start position of the current input of each batch in the logical sequence. The data format is ND. Does not support non-contiguous tensors. | int32 | `[B]` |
 | norm_weight | Tensor | Optional | LayerNorm weight. The data format is ND. Does not support non-contiguous tensors. Must be provided together with `norm_bias`, or both must be empty. | float32 | `[D]` |
 | norm_bias | Tensor | Optional | LayerNorm bias. The data format is ND. Does not support non-contiguous tensors. Must be provided together with `norm_weight`, or both must be empty. | float32 | `[D]` |
@@ -132,9 +132,16 @@ torch.ops.cann_ops_transformer.key_pool(
 | sin | Tensor | Optional | RoPE sine parameter. Reserved API in the current version. Must be empty. | bfloat16 | Not applicable in the current version |
 | cu_seqlens | Tensor | Optional | Cumulative token boundaries of each batch on the first axis of `hidden_states` in the TH use case. The data format is ND. Does not support non-contiguous tensors. Must be empty in the BSH use case. | int32 | TH: `[B+1]` |
 | seqused | Tensor | Optional | Reserved parameter for valid sequence length. Must be empty in the current version. | int32 | Reserved |
-| cmp_ratio | int | Optional | Compression ratio, that is, the number of tokens in each pooling group. Default value is `4`. | - | - |
+| cmp_ratio | int | Optional | Compression ratio, that is, the number of tokens in each pooling group. Default value is `4`. The value range is an integer in `[2,128]`. For the supported range on each product, see the note after the table. | - | - |
 | norm_eps | float | Optional | LayerNorm epsilon. Default value is `1e-6`. Must be greater than 0. | - | - |
 | rotary_mode | int | Optional | RoPE mode entry. Default value is `1`. Only supports `0/1`. RoPE is not executed in the current version. | - | - |
+
+<!-- npu="950" id7 -->
+- <term>Ascend 950PR&950DT products</term>: `cmp_ratio` supports integers in `[2,128]`.
+<!-- end id7 -->
+<!-- npu="A3,910b" id8 -->
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: `cmp_ratio` only supports `2/4/8/16/32/64/128`.
+<!-- end id8 -->
 
 ## Return Values
 
@@ -159,9 +166,11 @@ The number of valid outputs for each Batch is `valid_count`, where `valid_count 
 
 ## Constraints
 
+- `D` only supports `128/512`; `H` must be within the range `[1024,10240]` and be an integer multiple of `512`.
+- The `block_size` of `state_cache` must be within the range `[1,1024]`.
+- For the linear paging cache path corresponding to the two-dimensional `cache_block_table`, physical block 0 is a reserved block, and the operator does not write state back to this block. Logical blocks that need to preserve cross-call valid state should map to `[1,block_num-1]`; unused entries can remain 0.
 - When `hidden_states` is BSH, `cu_seqlens` must be empty; when it is TH, a valid
   `[B+1]` prefix sum array must be provided, whose first element is 0, last element is `T`, and values are monotonically non-decreasing.
-- `cmp_ratio` only supports `2/4/8/16/32/64/128`, and the default value is `4`.
 - `norm_eps` must be greater than 0, and the default value is `1e-6`.
 - `rotary_mode` only supports `0/1`; RoPE is not executed in the current version.
 - `norm_weight` and `norm_bias` must be simultaneously provided or empty.
@@ -181,6 +190,8 @@ import torch
 import torch_npu
 import cann_ops_transformer
 
+# Example sizes: B is the number of Batches, S is the sequence length, H is the hidden size, and D is the head dimension.
+# cmp_ratio is the compression ratio, and block_size is the block size of the paged cache.
 B = 1
 S = 8
 H = 4096
@@ -189,22 +200,28 @@ cmp_ratio = 4
 block_size = 16
 device = "npu:0"
 
+# Construct the BSH input, the K and Gate projection weights, and the intra-group position bias. LayerNorm is not enabled in this example.
 hidden_states = torch.randn((B, S, H), dtype=torch.bfloat16, device=device)
 wk = torch.randn((D, H), dtype=torch.bfloat16, device=device)
 gate_weight = torch.randn((D, H), dtype=torch.bfloat16, device=device)
 ape = torch.randn((cmp_ratio, D), dtype=torch.float32, device=device)
 
+# Compute the number of logical blocks required by each Batch and build the mapping from logical blocks to physical blocks.
+# Physical block 0 is a reserved block, and valid mappings start from 1.
 block_num = (S + block_size - 1) // block_size
 cache_block_table = torch.arange(
     1, B * block_num + 1, dtype=torch.int32, device=device
 ).reshape(B, block_num)
+# Allocate the paged cache, additionally reserving physical block 0; the first D columns store K and the last D columns store Gate.
 state_cache = torch.zeros(
     (B * block_num + 1, block_size, 2 * D),
     dtype=torch.float32,
     device=device,
 )
+# Each Batch starts from logical position 0, and this call does not need to read historical tokens.
 start_pos = torch.zeros((B,), dtype=torch.int32, device=device)
 
+# Every cmp_ratio tokens are compressed into one Key, and state_cache is updated in place by the operator.
 pooled_key = cann_ops_transformer.key_pool(
     hidden_states,
     wk,
@@ -216,15 +233,17 @@ pooled_key = cann_ops_transformer.key_pool(
     cmp_ratio=cmp_ratio,
 )
 torch.npu.synchronize()
-print(pooled_key.shape)
+print(pooled_key.shape)  # Expected output: torch.Size([1, 2, 128]), 8 tokens are compressed into 2 Keys.
 ```
 
 When LayerNorm is enabled, pass both `norm_weight` and `norm_bias`:
 
 ```python
+# Reuse the input, paged cache, and sizes from the previous example; provide the FP32 LayerNorm weight and bias in pairs.
 norm_weight = torch.ones((D,), dtype=torch.float32, device=device)
 norm_bias = torch.zeros((D,), dtype=torch.float32, device=device)
 
+# Perform LayerNorm along the D dimension of each token before pooling; the output shape is the same as when it is not enabled.
 pooled_key = cann_ops_transformer.key_pool(
     hidden_states,
     wk,
@@ -239,6 +258,8 @@ pooled_key = cann_ops_transformer.key_pool(
     rotary_mode=1,
     cmp_ratio=cmp_ratio,
 )
+torch.npu.synchronize()
+print(pooled_key.shape)  # Expected output: torch.Size([1, 2, 128]).
 ```
 
 ### TorchAir Graph Mode Call (Not Currently Supported)

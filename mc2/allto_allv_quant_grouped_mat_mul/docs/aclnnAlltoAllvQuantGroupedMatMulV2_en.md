@@ -422,6 +422,13 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
     </tr>
     </tbody></table>
 
+    The product differences are described as follows:
+
+    <!-- npu="950" id9 -->
+    - <term>Ascend 950PR&950DT products</term>:
+      - epWorldSize: supports 2, 4, 8, 16, 32, 64, 128, 256.
+    <!-- end id9 -->
+
 - The relationship between the enumeration values of gmmXQuantMode, gmmWeightQuantMode, mmXQuantMode, and mmWeightQuantMode and the quantization mode is as follows:
   - 0: non-quantization
   - 1: pertensor
@@ -554,7 +561,9 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
 
 The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
 
+<!-- npu="950" id8 -->
 Note: The quantization API supports only <term>Ascend 950PR&950DT products</term>. The following example is implemented based on this series. The sample code uses 2 devices as an example. Modify `EP_WORLD_SIZE` according to the actual number of devices in the environment.
+<!-- end id8 -->
 
 ```cpp
 #include <thread>

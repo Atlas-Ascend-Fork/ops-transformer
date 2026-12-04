@@ -35,7 +35,7 @@ Compared with aclnnGroupedMatmulFinalizeRoutingWeightNz, this API adds the follo
 - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Added support for INT4 weight matrices and the tuningConfigOptional tuning parameter. The first value in the array indicates the expected number of tokens processed by each expert. During operator tiling, the tiling split is performed reasonably based on this expected value, achieving better performance. Select the appropriate API based on the actual situation.
 <!-- end id7 -->
 <!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT products</term>: Adds the Pertoken-perchannel, static pertensor-perchannel, and MxA8W4 quantization use cases. For details, see [Quantization Introduction](../../../docs/en/context/quant_mode_introduction.md).
+- <term>Ascend 950PR&950DT products</term>: Adds the Pertoken-perchannel, static pertensor-perchannel, MxA8W4, MXFP8, and MXFP4 quantization use cases. In the A8W4 (including MxA8W4) use case, dtype supports only 0; in the MXFP8 and MXFP4 use cases, BFLOAT16 output is supported, and dtype supports 0 and 2; 1 is not supported. For details, see [Quantization Introduction](../../../docs/en/context/quant_mode_introduction.md).
 
 <!-- end id8 -->
 
@@ -108,7 +108,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>Input</td>
       <td>Input x (left matrix).</td>
       <td>-</td>
-      <td>INT8, FLOAT8_E4M3FN<sup>1</sup>, HIFLOAT8<sup>1</sup></td>
+      <td>INT8, FLOAT8_E4M3FN<sup>1</sup>, HIFLOAT8<sup>1</sup>, FLOAT4_E2M1<sup>1</sup></td>
       <td>ND</td>
       <td>(m, k)</td>
       <td>✗</td>
@@ -138,7 +138,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>Input</td>
       <td>Matrix bias.</td>
       <td>-</td>
-      <td>BF16, FLOAT</td>
+      <td>BF16, FLOAT<sup>2</sup></td>
       <td>ND</td>
       <td>Shape supports 2D, dimension is (e, n), and e and n are consistent with e and n of x2.</td>
       <td>✗</td>
@@ -177,7 +177,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>pertokenScaleOptional</td>
       <td>Input</td>
       <td>Dequantization parameter for matrix computation.</td>
-      <td>-</td>
+      <td>Optionality depends on the product and quantization use case. For details, see Constraints.</td>
       <td>FLOAT, FLOAT8_E8M0<sup>1</sup></td>
       <td>ND</td>
       <td>Supports 1D and 3D shapes. Dimension is (m), and m is consistent with m of x1; 3D (m, ceil(k/64), 2) in the MxA8W4 use case.</td>
@@ -187,7 +187,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>groupList</td>
       <td>Input</td>
       <td>Distribution of matmul sizes along the group axis for input and output.</td>
-      <td>Input data in different formats according to groupListType. See <a href="#Constraints">Constraints</a> for comprehensive constraints.</td>
+      <td>Required parameter. Null pointer is not supported. Input data in different formats according to groupListType. See <a href="#Constraints">Constraints</a> for comprehensive constraints.</td>
       <td>INT64</td>
       <td>ND</td>
       <td>Supports 1D shape. Dimension is (e), and e is consistent with e of x2.</td>
@@ -197,7 +197,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>sharedInput</td>
       <td>Input</td>
       <td>Output of the shared expert in MoE computation, which needs to be combined with the output of MoE experts.</td>
-      <td>-</td>
+      <td>Optional parameter. Null pointer is supported; when null, the shared expert output is not fused.</td>
       <td>BF16</td>
       <td>ND</td>
       <td>Support 2D, dimension is (bsdp, n). bsdp must be less than or equal to batchSize/e, and n must be consistent with the n of x2.</td>
@@ -207,8 +207,8 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>logit</td>
       <td>Input</td>
       <td>Logit size of moe experts for each token.</td>
-      <td>-</td>
-      <td>FLOAT</td>
+      <td>Required parameter. Null pointer is not supported; it must still be provided when sharedInput is null.</td>
+      <td>FLOAT, BFLOAT16<sup>1</sup></td>
       <td>ND</td>
       <td>Supports 1D shape, dimension is (m), m is consistent with the m of x1</td>
       <td>✗</td>
@@ -217,7 +217,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>rowIndex</td>
       <td>Input</td>
       <td>The moe expert outputs are combined according to this rowIndex, whose values serve as the indices for scatter add in combine.</td>
-      <td>-</td>
+      <td>Required parameter. Null pointer is not supported.</td>
       <td>INT64, INT32</td>
       <td>ND</td>
       <td>Supports 1D shape, dimension is (m), and m is consistent with the m of x1.</td>
@@ -226,7 +226,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     <tr>
       <td>dtype</td>
       <td>Input</td>
-      <td>Output data type of the computation: 0: FLOAT; 1: FLOAT16; 2: BFLOAT16. Currently only 0 is supported.</td>
+      <td>Output data type of the computation: 0: FLOAT; 1: FLOAT16; 2: BFLOAT16. In the A8W4 (including MxA8W4) use case, only 0 is supported; in the MXFP8/MXFP4 use cases, 0 and 2 are supported; 1 is not supported.</td>
       <td>-</td>
       <td>INT64</td>
       <td>-</td>
@@ -286,7 +286,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     <tr>
       <td>tuningConfigOptional</td>
       <td>Input</td>
-      <td>The first element in the array indicates the expected number of tokens processed by each expert. During operator tiling, tiling is split appropriately based on the first element of the array, achieving better performance. If the second element in the array is set to 1, the operator attempts to use a more suitable algorithm based on the actual input during tiling, which may deliver better performance when k<=2048. Elements from the third onward are reserved and need not be filled in by users. Extensions will be supported in the future. For backward compatibility, if you do not use this parameter, simply do not pass it in (that is, set it to nullptr).</td>
+      <td>The first element in the array indicates the expected number of tokens processed by each expert. During operator tiling, tiling is split appropriately based on the first element of the array, achieving better performance. If the second element in the array is set to 1, the operator attempts to use a more suitable algorithm based on the actual input during tiling, which may deliver better performance when k<=2048. Elements from the third onward are reserved and need not be filled in by users. Extensions will be supported in the future. For backward compatibility, if you do not use this parameter, simply do not pass it in (that is, set it to nullptr). For Ascend 950PR&950DT products, elements from the second onward are reserved and need not be filled in by users.</td>
       <td>-</td>
       <td>INT64</td>
       <td>-</td>
@@ -298,7 +298,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>Output</td>
       <td>Output result.</td>
       <td>-</td>
-      <td>FLOAT</td>
+      <td>FLOAT, BFLOAT16<sup>1</sup></td>
       <td>ND</td>
       <td>(batch, n)</td>
       <td>✗</td>
@@ -339,7 +339,9 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
   <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT products</term>:
     - The superscript "2" in the data type column of the preceding table indicates the data types not supported by this series.
-    - When the data types of x1 and x2 are INT8, rowIndex supports the INT64 and INT32 data types; when the data types of x1 and x2 are FLOAT8_E4M3FN, HIFLOAT8, or the MxA8W4 quantization mode, rowIndex supports only the INT64 data type.
+    - When the data types of x1 and x2 are INT8, rowIndex supports the INT64 and INT32 data types; in the Pertoken-perchannel, static pertensor-perchannel, and MxA8W4 quantization modes, it supports only the INT64 data type; in the MXFP8/MXFP4 use cases, it supports only INT64 when the output is FLOAT and only INT32 when the output is BFLOAT16.
+    - In the MXFP8 use case, only x1 and x2 both being FLOAT8_E4M3FN is supported; FLOAT8_E5M2 is not supported. In the MXFP4 use case, only x1 and x2 both being FLOAT4_E2M1 is supported.
+    - In the MXFP8/MXFP4 use cases, the data types of scale and pertokenScaleOptional are both FLOAT8_E8M0. When the output is BFLOAT16, bias must be null, logit supports FLOAT or BFLOAT16, and dtype must be 2; when the output is FLOAT, logit supports only FLOAT, and dtype must be 0.
     - x1, x2, scale, groupList, logit, and rowIndex are required parameters; pertokenScaleOptional, sharedInput, and bias are optional parameters. In the MxA8W4 use case, pertokenScaleOptional is a required parameter. Currently, the offsetOptional parameter is not supported and must be nullptr.
     - When groupListType is 0, groupList must be a non-negative monotonically non-decreasing sequence (cumulative sum), and the last value must not be greater than the first dimension of the tensor in x1; when groupListType is 1, groupList must be a non-negative array (size of each group), and the sum of the values must not be greater than the first dimension of the tensor in x1.
     - The first dimension batch of out must be in [0, m]. sharedInputOffset must be in [0, batch], including when the shared input is null.
@@ -481,6 +483,18 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     - x2 supports a transpose attribute of true or false. The dimension is (e, k, n) for non-transpose and (e, n, k) for transpose.
     - The shape of scale is (e, 1, n). e and n are consistent with e and n of x2.
     - The shape of pertokenScaleOptional is (m). m is consistent with m of x1.
+
+  - The data types supported in the MX full quantization use case are:
+
+    | x1 | x2 | scale | bias | offsetOptional | antiquantScaleOptional | antiquantOffsetOptional | pertokenScaleOptional | groupList | sharedInput | logit | rowIndex | out | tuningConfigOptional |
+    |------|------|------|------|------|------|------|------|------|------|------|------|------|------|
+    | FLOAT8_E4M3FN | FLOAT8_E4M3FN | FLOAT8_E8M0 | null | null | null | null | FLOAT8_E8M0 | INT64 | BFLOAT16/null | FLOAT/BFLOAT16 | INT32 | BFLOAT16 | null |
+    | FLOAT4_E2M1 | FLOAT4_E2M1 | FLOAT8_E8M0 | null | null | null | null | FLOAT8_E8M0 | INT64 | BFLOAT16/null | FLOAT/BFLOAT16 | INT32 | BFLOAT16 | null |
+
+    - x2 supports a transpose attribute of true or false. The dimension is (e, k, n) for non-transpose and (e, n, k) for transpose.
+    - The shape of scale is (e, ceil(k/64), n, 2) when x2 is non-transposed, and (e, n, ceil(k/64), 2) when x2 is transposed.
+    - pertokenScaleOptional is a required parameter with shape (m, ceil(k/64), 2).
+    - When the output is FLOAT, dtype is 0; when the output is BFLOAT16, dtype is 2.
 
   - The data types supported in the pseudo-quantized scenario are:
 

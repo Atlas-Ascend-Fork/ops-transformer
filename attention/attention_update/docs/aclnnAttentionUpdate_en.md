@@ -44,6 +44,20 @@ $$
 O = \sum_i O_i \cdot \text{exp}(lse_i - lse_m)
 $$
 
+## Input Description
+
+The type of `lse` and `localOut` is `aclTensorList*`, and the following two input representations are supported:
+
+| Input representation | lse | localOut | Number of SPs |
+| --- | --- | --- | --- |
+| Shard input | Length is P, and the shape of each Tensor is `[T]` | Length is P, and the shape of each Tensor is `[T,D]` | P |
+| First-axis concatenation input | Length is 1, and the Tensor shape is `[P,T]` | Length is 1, and the Tensor shape is `[P,T,D]` | P |
+
+Here, P indicates the sequence parallelism degree SP, `T = batch * seqLen * headNum`, and `D = headDim`. The P and T of the two inputs must be consistent. Both input representations support P=1.
+
+The `lse` of the first-axis concatenation input must be a contiguous FLOAT32 Tensor, and `localOut` supports a non-contiguous Tensor.
+The shape of the output `out` is `[T,D]`. When `updateType=1`, the shape of `lseOut` is `[T]` and its data type is FLOAT32.
+
 ## Function Prototype
 
 Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). Call the "aclnnAttentionUpdateGetWorkspaceSize" API first to obtain the workspace size required for the computation and the executor that contains the operator computation flow. Then call the "aclnnAttentionUpdate" API to perform the computation.

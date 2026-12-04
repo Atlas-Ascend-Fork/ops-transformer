@@ -12,13 +12,13 @@
 
 <!-- npu="A3" id2 -->
 
-- <term>Atlas A3 products</term>: Not supported
+- <term>Atlas A3 products</term>: Supported
 
 <!-- end id2 -->
 
 <!-- npu="910b" id3 -->
 
-- <term>Atlas A2 products</term>: Not supported
+- <term>Atlas A2 products</term>: Supported
 
 <!-- end id3 -->
 
@@ -44,9 +44,9 @@
 
 - **Description**:
 
-  `generic_block_sparse_attention_grad` is a `cann_ops_transformer` extension API based on `TorchNPU`. It calls the `GenericBlockSparseAttentionGrad` operator to perform backward gradient computation for generic block sparse attention. `sparse_block_idx` specifies each Q block/token index selected by each KV block, and `sparse_block_count` specifies the quantity of Q actually retained by each KV block. `dq`/`dk`/`dv` are computed and returned only on selected sparse blocks.
+  `generic_block_sparse_attention_grad` is a `cann_ops_transformer` extension API based on `TorchNPU`. It calls the `GenericBlockSparseAttentionGrad` operator to perform backward gradient computation for block sparse attention. When `layout_sparse_pattern=1`, `sparse_block_idx` specifies the Q block/token selected by each KV block; when `layout_sparse_pattern=0`, this parameter specifies the complete KV block selected by each Q token. The operator returns `dq`/`dk`/`dv`.
 
-  `generic_block_sparse_attention_grad_metadata` is the metadata generation API of `generic_block_sparse_attention_grad`. It generates `metadata` before the main operator is executed. The `metadata` records the AICore task splitting and load balancing results. The main operator must be passed this `metadata` to optimize scheduling. The typical call flow is as follows:
+  When `layout_sparse_pattern=1`, use `generic_block_sparse_attention_grad_metadata` to generate the AI Core task splitting and load balancing information, and then pass it to the main operator. When `layout_sparse_pattern=0`, this API is not called, and the `metadata` of the main operator must be set to `None`. The typical call flow for `layout_sparse_pattern=1` is as follows:
 
   1. Prepare inputs such as `q`, `k`, `v`, `dout`, `attn_out`, `softmax_lse`, `sparse_block_idx`, `sparse_block_count`, `cu_seqlens_q`, and `cu_seqlens_kv`.
   2. Call `generic_block_sparse_attention_grad_metadata` to generate `metadata`.
@@ -84,11 +84,11 @@
 > [!NOTE]
 > The q, k, and v data layout formats can be interpreted from multiple dimensions, where B (Batch) indicates the input sample batch size, S (Seq-Length) indicates the input sample sequence length, N (Head-Num) indicates the number of heads, and D (Head-Dim) indicates headdim, the smallest unit size of the hidden layer.
 > In TND, when N is the headNum of q, it is denoted as N1 (Q_N); the headNum of k/v is denoted as N2 (KV_N). T1 indicates the cumulative sum of sequence lengths of all q Batch input samples; T2 indicates the cumulative sum of sequence lengths of all kv Batch input samples.
-> $J = \lceil max\_seqlen\_kv / blockShapeY \rceil$. Unlike the forward `generic_block_sparse_attention`, the `sparse_block_idx`/`sparse_block_count` of this backward API is in the **KV→Q** direction (Q tokens selected by each KV block), rather than the forward Q→KV direction.
+> $J = \lceil max\_seqlen\_kv / blockShapeY \rceil$. When `layout_sparse_pattern=1`, the `sparse_block_idx`/`sparse_block_count` is in the **KV→Q** direction; when `layout_sparse_pattern=0`, it is in the **Q→KV** direction.
 
 ## Function Prototype
 
-Before calling the `generic_block_sparse_attention_grad` API, call the prerequisite API `generic_block_sparse_attention_grad_metadata` first to calculate load balancing and core splitting information.
+When `layout_sparse_pattern=1`, `generic_block_sparse_attention_grad_metadata` must be called before calling `generic_block_sparse_attention_grad`; when `layout_sparse_pattern=0`, do not call the `generic_block_sparse_attention_grad_metadata` API.
 
 ```python
 cann_ops_transformer.generic_block_sparse_attention_grad_metadata(
@@ -105,13 +105,15 @@ cann_ops_transformer.generic_block_sparse_attention_grad_metadata(
     seqused_kv=None,
     max_seqlen_q=None,
     max_seqlen_kv=None,
-    is_packed_gqa=True,
     layout_q="TND",
     layout_kv="TND",
+    layout_sparse_pattern=1,
     mask_mode=MaskMode.CAUSAL,
     softmax_precision=0,
     win_left=-1,
     win_right=-1,
+    residual_block_mode=ResidualBlockMode.MARKED_BY_SPARSE_BLK_IDX,
+    is_consistent_topk=False,
 ) -> Tensor
 ```
 
@@ -133,59 +135,73 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
     cu_seqlens_kv=None,
     seqused_q=None,
     seqused_kv=None,
-    is_packed_gqa=True,
     layout_q="TND",
     layout_kv="TND",
+    layout_sparse_pattern=1,
     softmax_scale=1.0,
     mask_mode=MaskMode.CAUSAL,
     softmax_precision=0,
     win_left=-1,
     win_right=-1,
+    residual_block_mode=ResidualBlockMode.MARKED_BY_SPARSE_BLK_IDX,
+    is_consistent_topk=False,
 ) -> (Tensor, Tensor, Tensor)
 ```
 
 ## Enumerations
 
-In the Python API, `mask_mode` supports passing an `IntEnum` enumeration or the corresponding int value. The enumeration is defined in `cann_ops_transformer.ops.generic_block_sparse_attention_grad`:
+Both `MaskMode` and `ResidualBlockMode` are `IntEnum` defined in `cann_ops_transformer.ops.generic_block_sparse_attention_grad`. The Python wrapper API supports passing an enumeration, the corresponding int value, or the enumeration name string.
 
 ### mask_mode Enumeration
 
 | Enumeration Name | Value | Meaning |
 | :--------- | :-: | :-------------------------------- |
-| `CAUSAL` | 1 | Causal mode (currently the default and the only supported mode). |
+| `CAUSAL` | 1 | Causal mode; default value; supported in both modes. |
+| `NO_MASK` | 0 | No mask; supported only when `layout_sparse_pattern=0`. |
 
 > [!NOTE]
-> The enumeration is of type `IntEnum` and can be directly passed to the underlying operator as an int. The API accepts an enumeration, the corresponding int value, or the enumeration name string. The current version only supports `mask_mode = 1` (`CAUSAL`).
+> The enumeration is of type `IntEnum` and can be directly passed to the underlying operator as an int. The API accepts an enumeration, the corresponding int value, or the enumeration name string. For specific value restrictions, see "Constraints".
+
+### residual_block_mode Enumeration
+
+| Enumeration Name | Value | Meaning |
+| :--- | :-: | :--- |
+| `ResidualBlockMode.MARKED_BY_SPARSE_BLK_IDX` | 0 | Whether the trailing incomplete KV block participates in computation is determined by `sparse_block_idx`; used when `layout_sparse_pattern=1`; default value. |
+| `ResidualBlockMode.INCOMPLETE_BLK_KEPT_BUT_NOT_IN_SPARSE_BLK_IDX` | 1 | The trailing incomplete KV block always participates in computation, but is not included in `sparse_block_idx`; used when `layout_sparse_pattern=0`. |
+
+Both the `generic_block_sparse_attention_grad` and `generic_block_sparse_attention_grad_metadata` APIs default to `ResidualBlockMode.MARKED_BY_SPARSE_BLK_IDX`. The main operator uses 0 or 1 depending on the mode; the corresponding integer or the enumeration name string can be passed. String parsing is the same as `mask_mode`: case and leading/trailing spaces are ignored.
 
 ## Parameters
 
 ### generic_block_sparse_attention_grad_metadata
 
-| Name             | Type | Type | Description                                                                                                | Data Type | Data Format | Dimensions                                                |
+| Parameter | Parameter Type | Optional/Required | Description | Data Type | Data Format | Dimension (shape) |
 | :----------------- | :----------- | :-------- | :-------------------------------------------------------------------------------------------------- | :------- | :------- | :-------------------------------------------------------- |
-| sparse_block_idx   | Tensor       | Required      | Sparse block index array, specifying the Q block/token indices selected for each KV block.                                                     | int32    | ND       | TND: `(B, N2, J, maxS1)`; BNSD/BSND: `(B, N2, J, S1)` |
-| sparse_block_count | Tensor       | Required      | Specifies the actual quantity of Q blocks selected for each KV block.                                                                         | int32    | ND       | `(B, N2, J)`                                            |
-| num_heads_q        | int          | Required      | Number of query heads (N1).                                                                                  | int32    | -        | -                                                         |
-| num_heads_kv       | int          | Required      | Number of Key/Value heads (N2).                                                                              | int32    | -        | -                                                         |
-| head_dim           | int          | Required      | Dimension of each attention head, currently fixed to 128.                                                                     | int32    | -        | -                                                         |
-| block_shape        | list[int]    | Required      | Sparse block shape [block_x, block_y]: block_x only supports 1; block_y must be >=128 and a multiple of 64.                    | int64    | -        | Length 2                                                   |
-| cu_seqlens_q       | Tensor       | Optional      | Cumulative sequence length of q. The first element must be 0.                                                                    | int64    | ND       | `(B+1,)`                                                |
-| cu_seqlens_kv      | Tensor       | Optional      | Cumulative sequence length of k/value. The first element must be 0.                                                              | int64    | ND       | `(B+1,)`                                                |
-| seqused_q          | Tensor       | Optional      | Actual sequence length of q used in each batch.                                                                        | int32    | ND       | `(B,)`                                                  |
-| seqused_kv         | Tensor       | Optional      | Actual sequence length of kv used in each batch.                                                                       | int32    | ND       | `(B,)`                                                  |
-| max_seqlen_q       | int          | Optional      | Maximum sequence length of q across all batches; inferred by the extension if omitted (preferring `seqused_q`/`cu_seqlens_q`, otherwise taking the last dimension of `sparse_block_idx`); must be ≥0 if explicitly passed. | int32    | -        | -                                                         |
-| max_seqlen_kv      | int          | Optional      | Maximum sequence length of kv across all batches, used to calculate $J$; inferred by the extension if omitted (preferring `seqused_kv`/`cu_seqlens_kv`, otherwise `J * block_y`); must be ≥0 if explicitly passed. | int32    | -        | -                                                         |
-| is_packed_gqa      | bool         | Optional      | Whether qHeads in the same group share a sparse pattern. Currently only supports `True`. Defaults to `True`.                               | bool     | -        | -                                                         |
-| layout_q           | string       | Optional      | Layout of q. Supports `"TND"`/`"BNSD"`/`"BSND"`. Defaults to `"TND"`.                                           | string   | -        | -                                                         |
-| layout_kv          | string       | Optional      | Layout of k/value. Must be consistent with `layout_q`. Defaults to `"TND"`.                                                    | string   | -        | -                                                         |
-| mask_mode          | int/MaskMode | Optional      | Mask mode. Supports passing an enumeration or the corresponding int value. See "mask_mode enumeration" for the enumeration definition. Currently only supports 1 (`CAUSAL`); defaults to 1. | int32    | -        | -                                                         |
-| softmax_precision  | int          | Optional      | Softmax precision level. Currently only supports 0. Defaults to 0.                                                                   | int32    | -        | -                                                         |
-| win_left           | int          | Optional      | Number of tokens included forward in the sliding window. Must be -1 when disabled. Defaults to -1.                                                       | int32    | -        | -                                                         |
-| win_right          | int          | Optional      | Number of tokens included backward in the sliding window. Must be -1 when disabled. Defaults to -1.                                                      | int32    | -        | -                                                         |
+| sparse_block_idx   | Tensor       | Required      | Sparse block index array, specifying the Q block/token indices selected for each KV block. | int32    | ND       | TND: `(B,N2,J,maxS1)`; BNSD/BSND: `(B,N2,J,S1)` |
+| sparse_block_count | Tensor       | Required      | Specifies the actual quantity of Q selected for each KV block. | int32    | ND       | `(B,N2,J)` |
+| num_heads_q        | int          | Required      | Number of query heads (N1). | int32    | -        | - |
+| num_heads_kv       | int          | Required      | Number of Key/Value heads (N2). | int32    | -        | - |
+| head_dim           | int          | Required      | Dimension of each attention head, currently fixed to 128. | int32    | -        | - |
+| block_shape        | list[int]    | Required      | Sparse block shape [block_x,block_y], the number of tokens in the Q and KV directions respectively; block_x only supports 1; block_y must be ≥128 and a multiple of 64. | int64    | -        | Length 2 |
+| cu_seqlens_q       | Tensor       | Optional      | Cumulative sequence length of q; the first element must be 0. | int64    | ND       | `(B+1,)` |
+| cu_seqlens_kv      | Tensor       | Optional      | Cumulative sequence length of k/value; the first element must be 0. | int64    | ND       | `(B+1,)` |
+| seqused_q          | Tensor       | Optional      | Actual sequence length of q used in each batch. | int32    | ND       | `(B,)` |
+| seqused_kv         | Tensor       | Optional      | Actual sequence length of kv used in each batch. | int32    | ND       | `(B,)` |
+| max_seqlen_q       | int          | Optional      | Maximum sequence length of q across all batches; inferred by the extension if omitted (preferring `seqused_q`/`cu_seqlens_q`, otherwise taking the last dimension of `sparse_block_idx`); must be ≥0 if explicitly passed. | int32    | -        | - |
+| max_seqlen_kv      | int          | Optional      | Maximum sequence length of kv across all batches, used to calculate $J$; inferred by the extension if omitted (preferring `seqused_kv`/`cu_seqlens_kv`, otherwise `J * block_y`); must be ≥0 if explicitly passed. | int32    | -        | - |
+| layout_q           | string       | Optional      | Layout of q; supports `"TND"`/`"BNSD"`/`"BSND"`, defaults to `"TND"`. | string   | -        | - |
+| layout_kv          | string       | Optional      | Layout of k/value; must be consistent with `layout_q`, defaults to `"TND"`. | string   | -        | - |
+| layout_sparse_pattern | int        | Optional      | Data layout of sparse_block_idx and sparse_block_count; only supports 1 (KV→Q), defaults to 1. | int64    | -        | - |
+| mask_mode          | int/MaskMode | Optional      | Mask mode; 1 (CAUSAL) indicates causal mask, defaults to 1; currently only 1 is supported. | int32    | -        | - |
+| softmax_precision  | int          | Optional      | Softmax precision level; currently only supports 0, defaults to 0. | int32    | -        | - |
+| win_left           | int          | Optional      | Number of tokens included forward in the sliding window; must be -1 when disabled, defaults to -1. | int32    | -        | - |
+| win_right          | int          | Optional      | Number of tokens included backward in the sliding window; must be -1 when disabled, defaults to -1. | int32    | -        | - |
+| residual_block_mode | int/ResidualBlockMode/str | Optional | Processing mode of the trailing incomplete KV block; defaults to 0, determined by the sparse index as to whether it participates; currently only supports 0; an enumeration, the corresponding integer, or the enumeration name string can be passed. | int64 | - | - |
+| is_consistent_topk | bool | Optional | Whether the maximum number of KV blocks selected by each Q block within the same batch and the same head in the preceding sparse selection is consistent; defaults to False; False means inconsistent and True means consistent; both values use the general computation path. | bool | - | - |
 
 ### generic_block_sparse_attention_grad
 
-| Name | Type | Required/Optional | Description | Data Type | Data Format | Dimension |
+| Parameter | Parameter Type | Optional/Required | Description | Data Type | Data Format | Dimension (shape) |
 | :----------------- | :----------- | :-------- | :------------------------------------------------------------------------------------ | :--------------- | :------- | :----------------------------------------------------------------------- |
 | q | Tensor | Required | $Q$ in the formula. | bfloat16/float16 | ND | TND: `(T1, N1, D)`; BNSD: `(B, N1, S1, D)`; BSND: `(B, S1, N1, D)` |
 | k | Tensor | Required | $K$ in the formula. | bfloat16/float16 | ND | TND: `(T2, N2, D)`; BNSD: `(B, N2, S2, D)`; BSND: `(B, S2, N2, D)` |
@@ -193,31 +209,33 @@ In the Python API, `mask_mode` supports passing an `IntEnum` enumeration or the 
 | dout | Tensor | Required | Gradient of the attention output $dO$. | bfloat16/float16 | ND | consistent with q |
 | attn_out | Tensor | Required | Forward attention output $O$. | bfloat16/float16 | ND | consistent with q |
 | softmax_lse | Tensor | Required | Softmax LSE saved in the forward pass. | float32 | ND | TND: `(T1,N1,1)`; BNSD: `(B,N1,S1,1)`; BSND: `(B,S1,N1,1)` or `(B,N1,S1,1)`. See Constraints for details. |
-| sparse_block_idx | Tensor | Required | Sparse block index array (KV→Q). | int32 | ND | consistent with the metadata API |
-| sparse_block_count | Tensor | Required | Quantity of Q actually selected for each KV block. | int32 | ND | consistent with the metadata API |
-| metadata | Tensor | Optional | Task splitting result generated by `generic_block_sparse_attention_grad_metadata`. If passed in, scheduling can be optimized. Must be passed in as a keyword argument. | int32 | ND | `(metaSize,)`. See Return Values |
-| block_shape | list[int] | Required | Sparse block shape [block_x, block_y]: block_x only supports 1; block_y must be >=128 and a multiple of 64. | int64 | - | length 2 |
-| attn_mask | Tensor | Optional | Mask matrix. Currently not supported. Pass `None`. | bool | ND | - |
-| cu_seqlens_q | Tensor | Optional | Cumulative sequence length of q. Must be passed when `layout_q="TND"`. | int64 | ND | `(B+1,)` |
-| cu_seqlens_kv | Tensor | Optional | Cumulative sequence length of kv. Must be passed when `layout_kv="TND"`. | int64 | ND | `(B+1,)` |
+| sparse_block_idx | Tensor | Required | Sparse block index array: when `layout_sparse_pattern=1`, specifies the Q block/token index selected for each KV block; when =0, specifies the complete KV block index selected for each Q token. | int32 | ND | =1: TND is `(B,N2,J,maxS1)`, BNSD/BSND is `(B,N2,J,S1)`; =0: `(B,N2,maxQBlockCount,maxKvBlockCount)` |
+| sparse_block_count | Tensor | Required | When `layout_sparse_pattern=1`, specifies the actual quantity of Q selected for each KV block; when =0, specifies the number of complete visible KV blocks selected for each Q token, excluding the automatically computed trailing incomplete block. | int32 | ND | =1: `(B,N2,J)`; =0: `(B,N2,maxQBlockCount)` |
+| metadata | Tensor | Optional | Task splitting result generated by `generic_block_sparse_attention_grad_metadata`; must be passed as a keyword argument; required when layout_sparse_pattern=1, must be None when =0. | int32 | ND | `(metaSize,)`; see Return Values |
+| block_shape | list[int] | Required | Sparse block shape [block_x,block_y], the number of tokens in the Q and KV directions respectively; block_x only supports 1; when =1, block_y must be ≥128 and a multiple of 64; when =0, 1≤block_y≤baseKtile, where baseKtile=128 when G=N1/N2≤128, otherwise 64. | int64 | - | Length 2 |
+| attn_mask | Tensor | Optional | Mask matrix; currently not supported, pass `None`. | bool | ND | - |
+| cu_seqlens_q | Tensor | Optional | Cumulative sequence length of q; must be passed when `layout_q="TND"`. | int64 | ND | `(B+1,)` |
+| cu_seqlens_kv | Tensor | Optional | Cumulative sequence length of kv; must be passed when `layout_kv="TND"`. | int64 | ND | `(B+1,)` |
 | seqused_q | Tensor | Optional | Actual sequence length of q used in each batch. | int32 | ND | `(B,)` |
 | seqused_kv | Tensor | Optional | Actual sequence length of kv used in each batch. | int32 | ND | `(B,)` |
-| is_packed_gqa | bool | Optional | Packed GQA switch. Currently only supports `True`; defaults to `True`. | bool | - | - |
-| layout_q | string | Optional | Layout of q. Supports `"TND"`/`"BNSD"`/`"BSND"`; defaults to `"TND"`. | string | - | - |
-| layout_kv | string | Optional | Layout of k/value. Must be consistent with `layout_q`; defaults to `"TND"`. | string | - | - |
-| softmax_scale | float | Optional | Scaling factor. Recommended value $1/\sqrt{D}$; defaults to 1.0. | float32 | - | - |
-| mask_mode | int/MaskMode | Optional | Mask mode. Supports passing an enumeration or the corresponding int value. See the mask_mode enumeration section for the enumeration definition. Currently only supports 1; defaults to 1. | int32 | - | - |
-| softmax_precision | int | Optional | Softmax precision level. Currently only supports 0; defaults to 0. | int32 | - | - |
-| win_left | int | Optional | Number of tokens included forward by the sliding window. Must be -1 when disabled; defaults to -1. | int32 | - | - |
-| win_right | int | Optional | Number of tokens included backward by the sliding window. Must be -1 when disabled; defaults to -1. | int32 | - | - |
+| layout_q | string | Optional | Layout of q; supports `"TND"`/`"BNSD"`/`"BSND"`, defaults to `"TND"`. | string | - | - |
+| layout_kv | string | Optional | Layout of k/value; must be consistent with `layout_q`, defaults to `"TND"`. | string | - | - |
+| layout_sparse_pattern | int | Optional | Data layout of sparse_block_idx and sparse_block_count; 1 means KV→Q and 0 means Q→KV; the Q heads corresponding to the same KV head share the sparse index; defaults to 1. | int64 | - | - |
+| softmax_scale | float | Optional | Scaling factor; recommended value $1/\sqrt{D}$, defaults to 1.0. | float32 | - | - |
+| mask_mode | int/MaskMode | Optional | Mask mode; 1 (CAUSAL) indicates causal mask, defaults to 1; 0 (NO_MASK) indicates no mask, supported only when layout_sparse_pattern=0; supports an enumeration, the corresponding integer, or the enumeration name string. | int32 | - | - |
+| softmax_precision | int | Optional | Softmax precision level; currently only supports 0, defaults to 0. | int32 | - | - |
+| win_left | int | Optional | Number of tokens included forward in the sliding window; must be -1 when disabled, defaults to -1. | int32 | - | - |
+| win_right | int | Optional | Number of tokens included backward in the sliding window; must be -1 when disabled, defaults to -1. | int32 | - | - |
+| residual_block_mode | int/ResidualBlockMode/str | Optional | Processing mode of the trailing incomplete KV block; defaults to 0, determined by the sparse index as to whether it participates; use 0 when layout_sparse_pattern=1; must use 1 when layout_sparse_pattern=0, in which case the trailing incomplete block automatically participates in computation and is not included in sparse_block_idx; an enumeration, the corresponding integer, or the enumeration name string can be passed. | int64 | - | - |
+| is_consistent_topk | bool | Optional | Whether the maximum number of KV blocks selected by each Q block within the same batch and the same head in the preceding sparse selection is consistent; defaults to False; False means inconsistent and True means consistent; when =0, both False and True are computed per row according to the actual indices and quantity; when =1, it must be consistent with the configuration of the generic_block_sparse_attention_grad_metadata API. | bool | - | - |
 
 ## Return Values
 
-### generic_block_sparse_attention_grad_metadata
+### generic_block_sparse_attention_grad_metadata (only when `layout_sparse_pattern=1`)
 
-| Name | Type | Required/Optional | Description | Data Type | Data Format | Dimension |
+| Parameter | Parameter Type | Optional/Required | Description | Data Type | Data Format | Dimension (shape) |
 | :------- | :------- | :-------- | :----------------------- | :------- | :------- | :-------------- |
-| metadata | Tensor   | Required | Core partitioning and load balancing data of the main operator | int32    | ND       | `(metaSize,)` |
+| metadata | Tensor | Required | Core partitioning and load balancing data of the main operator | int32 | ND | `(metaSize,)` |
 
 Where:
 <!-- npu="950" id7 -->
@@ -240,26 +258,37 @@ Where:
 
 ### generic_block_sparse_attention_grad
 
-| Name | Type | Required/Optional | Description | Data Type | Data Format | Dimension |
+| Parameter | Parameter Type | Optional/Required | Description | Data Type | Data Format | Dimension (shape) |
 | :----- | :------- | :-------- | :------ | :--------------- | :------- | :------ |
-| dq     | Tensor   | Required      | Gradient of q. | bfloat16/float16 | ND       | Consistent with q. |
-| dk     | Tensor   | Required      | Gradient of k. | bfloat16/float16 | ND       | Consistent with k. |
-| dv     | Tensor   | Required      | Gradient of v. | bfloat16/float16 | ND       | Consistent with v. |
+| dq | Tensor | Required | Gradient of q. | bfloat16/float16 | ND | consistent with q |
+| dk | Tensor | Required | Gradient of k. | bfloat16/float16 | ND | consistent with k |
+| dv | Tensor | Required | Gradient of v. | bfloat16/float16 | ND | consistent with v |
 
 **NOTE**
 
 - The dtype of `dq`/`dk`/`dv` must be consistent with the corresponding inputs `q`/`k`/`v`.
-- The length of `metadata` must satisfy `shape[0] ≥ 80 + B × num_heads_q × J × 4`; the upper bound of the number of tasks is $B \times N1 \times J \le 1048576$.
 
 ## Constraints
 
-- Deterministic computation: defaults to non-deterministic. On Ascend 950 (A5 / arch35), deterministic mode can be enabled via the deterministic switch; when layoutSparsePattern=1, Q indices within one KV block must be unique. arch22 is not supported yet.
-- Parameters `cu_seqlens_q`, `cu_seqlens_kv`, `seqused_q`, `seqused_kv`, `sparse_block_idx`, and `sparse_block_count` are tensors. Because the operator cannot obtain the specific tensor values in the Tiling phase, tiling does not validate the values. You must ensure their correctness. If invalid values are passed for the preceding parameters, undefined behavior occurs (such as precision issues or program crashes caused by invalid memory access).
-- The input parameters of `generic_block_sparse_attention_grad_metadata` and `generic_block_sparse_attention_grad` must be consistent during the call. Because the operator is divided into two APIs for phased calls, the operator cannot validate the parameters itself. You must ensure their correctness. If the parameters passed to the APIs are inconsistent, undefined behavior occurs (such as precision issues or program crashes caused by invalid memory access).
-- Successfully call `generic_block_sparse_attention_grad_metadata` to generate `metadata`, and then pass it to the main operator;
-- Softmax LSE: TND is `(T1,N1,1)`, BNSD is `(B,N1,S1,1)`; for BSND, GSAG on A5 requires `(B,N1,S1,1)`, GSAG on A2/A3 uses `(B,S1,N1,1)`. For QSAG (layout_sparse_pattern=0), LSE follows the forward output: `(T1,N1)` or `(T1,N1,1)` for TND, and `(B,N1,S1)` or `(B,N1,S1,1)` for both BNSD and BSND.
-- `softmax_scale` must be finite in float32 (not NaN/Inf, and still finite after cast to float).
-- In the Torch extension, `max_seqlen_q`/`max_seqlen_kv` can be omitted: the extension infers a value that is `≥0` before calling the underlying API and then passes it to the host; when explicitly passed, the values must be `≥0`, and `J=ceilDiv(max_seqlen_kv, block_y)` and `maxS1≥max_seqlen_q` must still be satisfied.
+- Deterministic computation: defaults to non-deterministic. On Ascend 950 (A5 / arch35), deterministic mode can be enabled via the deterministic switch; when layoutSparsePattern=1, Q indices within a single KV block must be unique. arch22 is not supported yet.
+
+**`layout_sparse_pattern=1`:**
+
+- Requires `residual_block_mode=0` and `mask_mode=1`; `is_consistent_topk` supports False and True. You must first call `generic_block_sparse_attention_grad_metadata` to generate `metadata`; the `layout_sparse_pattern`, `residual_block_mode`, and `is_consistent_topk` of the two calls must be consistent.
+- Softmax LSE: TND is `(T1,N1,1)`, BNSD is `(B,N1,S1,1)`; for BSND, GSAG on A5 must be `(B,N1,S1,1)`, and GSAG on A2/A3 is `(B,S1,N1,1)`.
+- `softmax_scale` must be a finite value representable in float32 (not NaN/Inf, and still finite after casting to float).
+- `max_seqlen_q`/`max_seqlen_kv` can be omitted and are inferred by the Torch extension; when explicitly passed, they must be ≥0, and must satisfy `J=ceilDiv(max_seqlen_kv, block_y)` and `maxS1≥max_seqlen_q`.
+
+**`layout_sparse_pattern=0`:**
+
+- Softmax LSE is consistent with the forward output: TND is `(T1,N1)` or `(T1,N1,1)`; BNSD and BSND are both `(B,N1,S1)` or `(B,N1,S1,1)`, independent of the head/seq axis order of query.
+- Requires `residual_block_mode=1`, and `mask_mode=0` (NO_MASK) or `1` (CAUSAL); `is_consistent_topk` supports False and True, both of which use the general computation path. This layout does not call the `generic_block_sparse_attention_grad_metadata` API; `metadata` and `attn_mask` must be `None`; the trailing incomplete KV block automatically participates in computation.
+- `q`, `k`, `v`, `dout`, `attn_out`, and `dq`, `dk`, `dv` are all float16 or bfloat16 with consistent types; `v` has the same shape as `k`, `dout`, `attn_out`, and `dq` have the same shape as `q`, and `dk` and `dv` have the same shape as `k`; required tensors do not support zero-length dimensions or negative dimensions.
+- Requires B, N1, N2 to be positive numbers, N1%N2=0, G=N1/N2≤256, the D of Q/K to be the same and within [1,256]; `block_shape=[1,block_y]`, `1≤block_y≤baseKtile` (128 when G≤128, otherwise 64). `softmax_scale` must be a finite value, `softmax_precision=0`, `win_left=win_right=-1`.
+- In the TND layout, `sparse_block_idx` is `(B,N2,maxQBlockCount,maxKvBlockCount)`; in the BNSD/BSND layout, it is `(B,N2,S1,maxKvBlockCount)`; `sparse_block_count` is `(B,N2,maxQBlockCount)` and `(B,N2,S1)` respectively. `maxQBlockCount` is the index capacity in the Q direction; `maxKvBlockCount` is the capacity of complete KV blocks that each Q token can store, with a value in [1,INT32_MAX].
+- Q head groups under the same `(B,N2)` share the index. `sparse_block_count` only counts the selected complete visible KV blocks and must not exceed `maxKvBlockCount`; the visible length in NONE mode is `limit=klen`, and in CAUSAL mode it is `max(0,min(klen,klen-qlen+q_index+1))`, where `q_index` starts from 0. Valid block indices must be within `[0,floor(limit/block_y))`; the trailing incomplete block is not written to the index and is automatically added to the computation by the operator.
+- The TND layout requires `maxQBlockCount≥ceil(T1/B)` and not less than the actual Q length of each batch; INT64 `(B+1,)` `cu_seqlens_q` and `cu_seqlens_kv` must be passed; `seqused_q`/`seqused_kv` are optional and must be INT32 `(B,)` when passed. Under the BNSD/BSND layout, these four parameters must be `None`.
+- The actual values of `cu_seqlens_q`, `cu_seqlens_kv`, `seqused_q`, `seqused_kv`, `sparse_block_idx`, and `sparse_block_count` are not validated in the tiling phase; the caller must ensure their semantics and ranges are valid.
 
 ### Feature Parameter Group
 
@@ -278,6 +307,9 @@ Where:
 |                |   softmax_scale   | ATTR(OPTIONAL) |    float    |
 |                |      layout_q      | ATTR(OPTIONAL) |    string    |
 |                |     layout_kv     | ATTR(OPTIONAL) |    string    |
+|                | layout_sparse_pattern | ATTR(OPTIONAL) | int |
+|                | residual_block_mode | ATTR(OPTIONAL) | int/ResidualBlockMode/str |
+|                | is_consistent_topk | ATTR(OPTIONAL) | bool |
 |                |         dq         |     OUTPUT     |    Tensor    |
 |                |         dk         |     OUTPUT     |    Tensor    |
 |                |         dv         |     OUTPUT     |    Tensor    |
@@ -296,7 +328,6 @@ Where:
 |                |     seqused_q     | INPUT(OPTIONAL) |    Tensor    |
 |                |     seqused_kv     | INPUT(OPTIONAL) |    Tensor    |
 | Softmax parameter group | softmax_precision | ATTR(OPTIONAL) |     int     |
-|                |   is_packed_gqa   | ATTR(OPTIONAL) |     bool     |
 
 ### Baseline Information
 
@@ -311,9 +342,9 @@ In data constraints, common fields are defined as follows:
 | S2 / KV_S |                  Sequence length of input key/value.                  |
 |    T1    |             Cumulative sum of sequence lengths of all batches in input q.             |
 |    T2    |             Cumulative sum of sequence lengths of all batches in input kv.             |
-|     D     |                  headdim, currently fixed to 128.                  |
+|     D     |          Fixed to 128 when `layout_sparse_pattern=1`; `1<=D<=256` when `layout_sparse_pattern=0`.          |
 |     J     | $\lceil max\_seqlen\_kv / blockShapeY \rceil$, number of KV blocks. |
-|   maxS1   | Capacity of the last dimension of `sparse_block_idx`, must be ≥ `max_seqlen_q`. |
+|   maxS1   | When `layout_sparse_pattern=1`, the capacity of the last dimension of `sparse_block_idx`, must be ≥ `max_seqlen_q`. |
 
 ### Parameter Group Constraints
 
@@ -344,30 +375,33 @@ In data constraints, common fields are defined as follows:
     <tbody>
     <tr>
         <td>q</td>
-        <td>            <ul>
+        <td>
+            <ul>
                 <li>tensor_type supports bfloat16 and float16.</li>
                 <li>TND → (T1, N1, D); BNSD → (B, N1, S1, D); BSND → (B, S1, N1, D)</li>
             </ul>
         </td>
         <td rowspan="5">Must exist.</td>
-        <td rowspan="5">            <ul>
+        <td rowspan="5">
+            <ul>
                 <li>The data types of q, k, v, dout, attn_out, dq, dk, and dv must be the same.</li>
                 <li>The shapes of dout, attn_out, and dq are consistent with q.</li>
                 <li>The shapes of k, v, dk, and dv must be the same.</li>
                 <li>layout_q must be consistent with layout_kv. TND/BNSD/BSND are supported.</li>
             </ul>
         </td>
-        <td rowspan="5">            Axis validation:
+        <td rowspan="5">
+            Axis validation:
             <ul>
-                <li>Currently, D supports only 128.</li>
-                <li>Value range of N1 and N2: [1, 128]</li>
-                <li>N1 % N2 == 0</li>
+                <li>`layout_sparse_pattern=1`: D=128; the value range of N1 and N2 is [1,128]; N1 % N2 == 0</li>
+                <li>`layout_sparse_pattern=0`: 1≤D≤256; N1 and N2 are positive numbers; N1 % N2 == 0; N1/N2≤256</li>
             </ul>
         </td>
     </tr>
     <tr>
         <td>k / v</td>
-        <td>            <ul>
+        <td>
+            <ul>
                 <li>tensor_type supports bfloat16 and float16.</li>
                 <li>TND → (T2, N2, D); BNSD → (B, N2, S2, D); BSND → (B, S2, N2, D)</li>
             </ul>
@@ -375,7 +409,8 @@ In data constraints, common fields are defined as follows:
     </tr>
     <tr>
         <td>dout / attn_out</td>
-        <td>            <ul>
+        <td>
+            <ul>
                 <li>dtype consistent with q.</li>
                 <li>shape consistent with q.</li>
             </ul>
@@ -403,16 +438,17 @@ In data constraints, common fields are defined as follows:
     <thead>
     <tr>
     <th>Parameter</th>
-    <th>Single-parameter Validation</th>
+    <th>Single-Parameter Validation</th>
     <th>Existence Validation</th>
     <th>Consistency Validation</th>
-    <th>feature Cross-Validation</th>
+    <th>Feature Cross-Validation</th>
     </tr>
     </thead>
     <tbody>
     <tr>
         <td>softmax_lse</td>
-        <td>            <ul>
+        <td>
+            <ul>
                 <li>tensor_type only supports float32</li>
                 <li>TND: (T1,N1,1); BNSD: (B,N1,S1,1); BSND: (B,S1,N1,1) or (B,N1,S1,1). See Constraints for details.</li>
             </ul>
@@ -435,7 +471,7 @@ In data constraints, common fields are defined as follows:
     <thead>
     <tr>
     <th>Parameter</th>
-    <th>Single-parameter Validation</th>
+    <th>Single-Parameter Validation</th>
     <th>Existence Validation</th>
     <th>Consistency Validation</th>
     <th>Feature Cross-Validation</th>
@@ -444,35 +480,43 @@ In data constraints, common fields are defined as follows:
     <tbody>
     <tr>
         <td>sparse_block_idx</td>
-        <td>            <ul>
-                <li>tensor_type only supports int32.</li>
-                <li>TND: (B, N2, J, maxS1); BNSD/BSND: (B, N2, J, S1)</li>
+        <td>
+            <ul>
+                <li>tensor_type only supports int32</li>
+                <li>`layout_sparse_pattern=1`: TND is (B, N2, J, maxS1), BNSD/BSND is (B, N2, J, S1)</li>
+                <li>`layout_sparse_pattern=0`: TND is (B, N2, maxQBlockCount, maxKvBlockCount), BNSD/BSND is (B, N2, S1, maxKvBlockCount)</li>
             </ul>
         </td>
         <td rowspan="3">Must exist.</td>
-        <td rowspan="3">            <ul>
-                <li>The metadata API and the main operator must be passed the same sparse_block_idx, sparse_block_count, and block_shape.</li>
-                <li>J must equal ceilDiv(max_seqlen_kv, block_y).</li>
-                <li>maxS1 / S1 must be ≥ max_seqlen_q and ≥ the maximum value of all elements in sparse_block_count.</li>
+        <td rowspan="3">
+            <ul>
+                <li>`layout_sparse_pattern=1`: The `generic_block_sparse_attention_grad_metadata` API and the main operator must be passed the same sparse_block_idx, sparse_block_count, and block_shape.</li>
+                <li>`layout_sparse_pattern=1`: J=ceilDiv(max_seqlen_kv, block_y); maxS1 / S1 must be ≥ max_seqlen_q and ≥ the maximum value in sparse_block_count.</li>
+                <li>`layout_sparse_pattern=0`: sparse_block_count must not exceed maxKvBlockCount.</li>
             </ul>
         </td>
-        <td rowspan="3">            <ul>
-                <li>block_shape: block_x=1; block_y >= 128 and a multiple of 64</li>
-                <li>is_packed_gqa currently only supports True.</li>
+        <td rowspan="3">
+            <ul>
+                <li>`layout_sparse_pattern=1`: block_x=1; block_y>=128 and a multiple of 64</li>
+                <li>`layout_sparse_pattern=1`: residual_block_mode=0</li>
+                <li>`layout_sparse_pattern=0`: block_x=1; 1≤block_y≤baseKtile; layout_sparse_pattern=0, residual_block_mode=1</li>
             </ul>
         </td>
     </tr>
     <tr>
         <td>sparse_block_count</td>
-        <td>            <ul>
-                <li>tensor_type only supports int32.</li>
-                <li>shape: (B, N2, J)</li>
+        <td>
+            <ul>
+                <li>tensor_type only supports int32</li>
+                <li>`layout_sparse_pattern=1`: shape is (B, N2, J)</li>
+                <li>`layout_sparse_pattern=0`: TND is (B, N2, maxQBlockCount), BNSD/BSND is (B, N2, S1)</li>
             </ul>
         </td>
     </tr>
     <tr>
         <td>block_shape</td>
-        <td>            <ul>
+        <td>
+            <ul>
                 <li>An int list of length 2</li>
             </ul>
         </td>
@@ -492,7 +536,7 @@ In data constraints, common fields are defined as follows:
         <thead>
             <tr>
                 <th>Parameter</th>
-                <th>Single-parameter Validation</th>
+                <th>Single-Parameter Validation</th>
                 <th>Existence Validation</th>
                 <th>Consistency Validation</th>
                 <th>Feature Cross-Validation</th>
@@ -522,7 +566,7 @@ In data constraints, common fields are defined as follows:
   - <term>Ascend 950PR&950DT products</term>: metadata length ≥ 80+B×N1×J×4.
 <!-- end id10 -->
 
-#### Mask parameter group
+#### Mask Parameter Group
 
 mask_mode parameter description:
 
@@ -539,18 +583,17 @@ mask_mode parameter description:
 #### Softmax Parameter Group
 
 - `softmax_precision` currently only supports 0.
-- `is_packed_gqa` currently only supports `True`.
 
 ## Example
 
-- generic_block_sparse_attention_grad_metadata + generic_block_sparse_attention_grad joint call example (BNSD)
+- The following example demonstrates the joint call of the `generic_block_sparse_attention_grad_metadata` API and the main operator when `layout_sparse_pattern=1` (BNSD). When `layout_sparse_pattern=0`, the `generic_block_sparse_attention_grad_metadata` API is not called; see "Constraints" for parameter restrictions.
 
   ```python
   import math
   import torch
   import torch_npu
   import cann_ops_transformer
-  from cann_ops_transformer.ops.generic_block_sparse_attention_grad import MaskMode
+  from cann_ops_transformer.ops.generic_block_sparse_attention_grad import MaskMode, ResidualBlockMode
 
   torch_npu.npu.set_device(0)
 
@@ -580,13 +623,15 @@ mask_mode parameter description:
       N2,
       D,
       block_shape,
-      is_packed_gqa=True,
       layout_q="BNSD",
       layout_kv="BNSD",
+      layout_sparse_pattern=1,
       mask_mode=MaskMode.CAUSAL,
       softmax_precision=0,
       win_left=-1,
       win_right=-1,
+      residual_block_mode=ResidualBlockMode.MARKED_BY_SPARSE_BLK_IDX,
+      is_consistent_topk=False,
   )
 
   dq, dk, dv = cann_ops_transformer.generic_block_sparse_attention_grad(
@@ -601,14 +646,16 @@ mask_mode parameter description:
       block_shape,
       metadata=metadata,
       attn_mask=None,
-      is_packed_gqa=True,
       layout_q="BNSD",
       layout_kv="BNSD",
+      layout_sparse_pattern=1,
       softmax_scale=scale,
       mask_mode=MaskMode.CAUSAL,
       softmax_precision=0,
       win_left=-1,
       win_right=-1,
+      residual_block_mode=ResidualBlockMode.MARKED_BY_SPARSE_BLK_IDX,
+      is_consistent_topk=False,
   )
   torch_npu.npu.synchronize()
   assert dq.shape == q.shape

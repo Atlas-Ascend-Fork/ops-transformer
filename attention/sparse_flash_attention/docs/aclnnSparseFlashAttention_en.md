@@ -45,23 +45,23 @@ aclnnStatus aclnnSparseFlashAttentionGetWorkspaceSize(
     const aclTensor     *key,
     const aclTensor     *value,
     const aclTensor     *sparseIndices,
-    const aclTensor     *blockTable,
-    const aclTensor     *actualSeqLengthsQuery,
-    const aclTensor     *actualSeqLengthsKv,
-    const aclTensor     *queryRope,
-    const aclTensor     *keyRope,
+    const aclTensor     *blockTableOptional,
+    const aclTensor     *actualSeqLengthsQueryOptional,
+    const aclTensor     *actualSeqLengthsKvOptional,
+    const aclTensor     *queryRopeOptional,
+    const aclTensor     *keyRopeOptional,
     double              scaleValue,
-    int64_t             sparseBlockSize,
-    char                *layoutQuery,
-    char                *layoutKv,
+    int64_t             sparseBlockSizeOptional,
+    char                *layoutQueryOptional,
+    char                *layoutKvOptional,
     int64_t             sparseMode,
     int64_t             preTokens,
     int64_t             nextTokens,
     int64_t             attentionMode,
     bool                returnSoftmaxLse,
     const aclTensor     *attentionOut,
-    const aclTensor     *softmaxMaxOut,
-    const aclTensor     *softmaxSumOut,
+    const aclTensor     *softmaxMax,
+    const aclTensor     *softmaxSum,
     uint64_t            *workspaceSize,
     aclOpExecutor       **executor)
 ```
@@ -113,8 +113,8 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
      <td>          <ul>
-                <li>If layoutQuery is BSND, the shape is (B,S1,N1,D).</li>
-                <li>If layoutQuery is TND, the shape is (T1,N1,D).</li>
+                <li>If layoutQueryOptional is BSND, the shape is (B,S1,N1,D).</li>
+                <li>If layoutQueryOptional is TND, the shape is (T1,N1,D).</li>
           </ul>
       </td>
       <td>x</td>
@@ -131,9 +131,9 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>          <ul>
-                <li>When layoutKv is PA_BSND, the shape is (blockNum, blockSize, N2, D).</li>
-                <li>When layoutKv is BSND, the shape is (B, S2, N2, D).</li>
-                <li>When layoutKv is TND, the shape is (T2, N2, D).</li>
+                <li>When layoutKvOptional is PA_BSND, the shape is (blockNum, blockSize, N2, D).</li>
+                <li>When layoutKvOptional is BSND, the shape is (B, S2, N2, D).</li>
+                <li>When layoutKvOptional is TND, the shape is (T2, N2, D).</li>
           </ul>
       </td>
       <td>✓</td>
@@ -160,14 +160,14 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>INT32</td>
       <td>ND</td>
       <td>          <ul>
-                <li>If layoutQuery is BSND, the shape is (B, S1, N2, sparseSize).</li>
-                <li>If layoutQuery is TND, the shape is (T1, N2, sparseSize).</li>
+                <li>If layoutQueryOptional is BSND, the shape is (B, S1, N2, sparseSize).</li>
+                <li>If layoutQueryOptional is TND, the shape is (T1, N2, sparseSize).</li>
           </ul>
       </td>
       <td>x</td>
     </tr>
     <tr>
-      <td>blockTable (aclTensor)</td>
+      <td>blockTableOptional (aclTensor)</td>
       <td>Input</td>
       <td>Maps logical KV cache blocks to physical device memory blocks in PageAttention.</td>
       <td>          <ul>
@@ -181,14 +181,14 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>x</td>
     </tr>
     <tr>
-      <td>actualSeqLengthsQuery (aclTensor)</td>
+      <td>actualSeqLengthsQueryOptional (aclTensor)</td>
       <td>Input</td>
       <td>Indicates the number of valid tokens in query for different batches.</td>
       <td>          <ul>
                 <li>Does not support null tensors.</li>
                 <li>If seqlen is not specified, pass in None to indicate that the value is the same as the S dimension of the query shape.</li>
                 <li>In this parameter, the number of valid tokens of each batch does not exceed the size of the S dimension in query and is not less than 0. A one-dimensional tensor of length B is supported.</li>
-                <li>When layoutQuery is TND, this parameter is mandatory, and the number of elements in this parameter is used as the value of B. In this parameter, the value of each element indicates the total number of tokens in the current batch and all preceding batches.</li>
+                <li>When layoutQueryOptional is TND, this parameter is mandatory, and the number of elements in this parameter is used as the value of B. In this parameter, the value of each element indicates the total number of tokens in the current batch and all preceding batches.</li>
           </ul>
       </td>
       <td>INT32</td>
@@ -197,15 +197,15 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>x</td>
     </tr>
     <tr>
-      <td>actualSeqLengthsKv (aclTensor)</td>
+      <td>actualSeqLengthsKvOptional (aclTensor)</td>
       <td>Input</td>
       <td>Indicates the number of valid tokens of key and value in different batches.</td>
       <td>          <ul>
                 <li>Does not support null tensor.</li>
                 <li>If seqlen is not specified, pass None, indicating that the length is the same as the S dimension of the key shape.</li>
                 <li>The number of valid tokens of each batch in this parameter does not exceed the size of dimension S in key/value and is not less than 0. A one-dimensional tensor of length B is supported.</li>
-                <li>This parameter is mandatory when layoutKv is TND or PA_BSND.</li>
-                <li>When layoutKv is TND, the value of each element in this parameter indicates the total number of tokens of the current batch and all previous batches, that is, the prefix sum. Therefore, the value of each element must be greater than or equal to that of the previous element.</li>
+                <li>This parameter is mandatory when layoutKvOptional is TND or PA_BSND.</li>
+                <li>When layoutKvOptional is TND, the value of each element in this parameter indicates the total number of tokens of the current batch and all previous batches, that is, the prefix sum. Therefore, the value of each element must be greater than or equal to that of the previous element.</li>
           </ul>
       </td>
       <td>INT32</td>
@@ -214,38 +214,38 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>x</td>
     </tr>
     <tr>
-      <td>queryRope (aclTensor)</td>
+      <td>queryRopeOptional (aclTensor)</td>
       <td>Input</td>
       <td>Provides the query rotary position embedding (RoPE) in Multi-head Latent Attention (MLA).</td>
       <td>          <ul>
-                <li>Optional. Must be paired with keyRope: both are null pointers (rope not used), or both are non-null tensors (rope used, Dr is 64).</li>
+                <li>Optional. Must be paired with keyRopeOptional: both are null pointers (rope not used), or both are non-null tensors (rope used, Dr is 64).</li>
                 <li>Does not support null tensor.</li>
           </ul>
       </td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>          <ul>
-                <li>If layoutQuery is TND, the shape is (B,S1,N1,Dr).</li>
-                <li>If layoutQuery is BSND, the shape is (T1,N1,Dr).</li>
+                <li>If layoutQueryOptional is TND, the shape is (T1,N1,Dr).</li>
+                <li>If layoutQueryOptional is BSND, the shape is (B,S1,N1,Dr).</li>
           </ul>
       </td>
       <td>x</td>
     </tr>
     <tr>
-      <td>keyRope (aclTensor)</td>
+      <td>keyRopeOptional (aclTensor)</td>
       <td>Input</td>
       <td>Provides the key RoPE in the MLA structure.</td>
       <td>          <ul>
-                <li>Optional. Must be paired with queryRope as null pointers (rope not used), or non-null tensors (rope used, Dr is 64).</li>
+                <li>Optional. Must be paired with queryRopeOptional as null pointers (rope not used), or non-null tensors (rope used, Dr is 64).</li>
                 <li>Does not support null tensors.</li>
           </ul>
       </td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>          <ul>
-                <li>If layoutKv is TND, the shape is (B,S1,N1,Dr).</li>
-                <li>If layoutKv is BSND, the shape is (T1,N1,Dr).</li>
-                <li>If layoutKv is PA_BSND, the shape is (blockNum,blockSize,N2,Dr).</li>
+                <li>If layoutKvOptional is TND, the shape is (T2,N2,Dr).</li>
+                <li>If layoutKvOptional is BSND, the shape is (B,S2,N2,Dr).</li>
+                <li>If layoutKvOptional is PA_BSND, the shape is (blockNum,blockSize,N2,Dr).</li>
           </ul>
       </td>
       <td>✓</td>
@@ -261,12 +261,12 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>-</td>
     </tr>
     <tr>
-      <td>sparseBlockSize (int64_t)</td>
+      <td>sparseBlockSizeOptional (int64_t)</td>
       <td>Input</td>
       <td>Indicates the block size of the sparse stage.</td>
       <td>          <ul>
-                <li>If sparseBlockSize is 1, the Token-wise sparsification use case applies. Each token is treated as an independent unit. When computing importance scores, the independent correlation between each query token and each key-value token is evaluated.</li>
-                <li>If sparseBlockSize is greater than 1 and less than or equal to 128, the Block-wise sparsification use case applies. The token sequence is divided into fixed-size contiguous blocks, importance is evaluated on a per-block basis, and tokens within a block share the same sparsification decision.</li>
+                <li>If sparseBlockSizeOptional is 1, the Token-wise sparsification use case applies. Each token is treated as an independent unit. When computing importance scores, the independent correlation between each query token and each key-value token is evaluated.</li>
+                <li>If sparseBlockSizeOptional is greater than 1 and less than or equal to 128, the Block-wise sparsification use case applies. The token sequence is divided into fixed-size contiguous blocks, importance is evaluated on a per-block basis, and tokens within a block share the same sparsification decision.</li>
           </ul>
       </td>
       <td>INT64</td>
@@ -275,7 +275,7 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>-</td>
     </tr>
     <tr>
-      <td>layoutQuery (char)</td>
+      <td>layoutQueryOptional (char)</td>
       <td>Input</td>
       <td>Identifies the data layout format of the input query.</td>
       <td>          <ul>
@@ -289,7 +289,7 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>-</td>
     </tr>
     <tr>
-      <td>layoutKv (char)</td>
+      <td>layoutKvOptional (char)</td>
       <td>Input</td>
       <td>Identifies the data layout format of the input key.</td>
       <td>          <ul>
@@ -361,43 +361,43 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>-</td>
     </tr>
     <tr>
-      <td>attentionOut(aclTensor)</td>
+      <td>attentionOut (aclTensor)</td>
       <td>Output</td>
       <td>Output in the formula.</td>
       <td>Does not support null tensor.</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>          <ul>
-                <li>When layoutQuery is BSND, the shape is (B,S1,N1,D).</li>
-                <li>When layoutQuery is TND, the shape is (T1,N1,D).</li>
+                <li>When layoutQueryOptional is BSND, the shape is (B,S1,N1,D).</li>
+                <li>When layoutQueryOptional is TND, the shape is (T1,N1,D).</li>
           </ul>
       </td>
       <td>x</td>
     </tr>
     <tr>
-      <td>softmaxMaxOut(aclTensor)</td>
+      <td>softmaxMax (aclTensor)</td>
       <td>Output</td>
       <td>softmaxMax is obtained by taking the max of the result of multiplying query by key in the Attention algorithm.</td>
       <td>Does not support null tensor.</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>          <ul>
-                <li>When layoutQuery is BSND, the shape is (B,N2,S1,N1/N2).</li>
-                <li>When layoutQuery is TND, the shape is (N2,T1,N1/N2).</li>
+                <li>When layoutQueryOptional is BSND, the shape is (B,N2,S1,N1/N2).</li>
+                <li>When layoutQueryOptional is TND, the shape is (N2,T1,N1/N2).</li>
           </ul>
       </td>
       <td>x</td>
     </tr>
    <tr>
-      <td>softmaxSumOut (aclTensor)</td>
+      <td>softmaxSum (aclTensor)</td>
       <td>Output</td>
       <td>In the Attention algorithm, softmaxSum is obtained by subtracting softmaxMax from the result of query multiplied by key, applying exp, and then computing the sum.</td>
       <td>Does not support null tensors.</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>          <ul>
-                <li>If layoutQuery is BSND, the shape is (B,N2,S1,N1/N2).</li>
-                <li>If layoutQuery is TND, the shape is (N2,T1,N1/N2).</li>
+                <li>If layoutQueryOptional is BSND, the shape is (B,N2,S1,N1/N2).</li>
+                <li>If layoutQueryOptional is TND, the shape is (N2,T1,N1/N2).</li>
           </ul>
       </td>
       <td>x</td>
@@ -450,7 +450,12 @@ aclnnStatus aclnnSparseFlashAttention(
             <tr>
                 <td>ACLNN_ERR_PARAM_INVALID</td>
                 <td>161002</td>
-                <td>The data types and data formats of query, key, value, sparseIndices, blockTable, actualSeqLengthsQuery, actualSeqLengthsKv, queryRope, keyRope, scaleValue, sparseBlockSize, layoutQuery, layoutKv, sparseMode, attentionMode, returnSoftmaxLse, attentionOut, softmaxMaxOut, and softmaxSumOut are out of the supported range.</td>
+                <td>The data types and data formats of query, key, value, sparseIndices, blockTableOptional, actualSeqLengthsQueryOptional, actualSeqLengthsKvOptional, queryRopeOptional, keyRopeOptional, scaleValue, sparseBlockSizeOptional, returnSoftmaxLse, attentionOut, softmaxMax, and softmaxSum are out of the supported range.</td>
+            </tr>
+            <tr>
+                <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+                <td>561002</td>
+                <td>The values of layoutQueryOptional, layoutKvOptional, sparseMode, attentionMode, or preTokens are out of the supported range, and the validation fails during the Tiling phase.</td>
             </tr>
         </tbody>
     </table>
@@ -505,14 +510,16 @@ aclnnStatus aclnnSparseFlashAttention(
 - N2 supports only 1.
 - blockSize indicates the number of tokens in a block. The value of blockSize is a multiple of 16, and the maximum supported value is 1024.
 - The D of query is equal to the D of key and value, which is 512.
-- queryRope and keyRope must be both null pointers or both non-null tensors: if both are null pointers, it indicates that rope is not used and the attention computation is performed only on the 512-dimensional nope part; if both are non-null tensors, Dr must be 64. The API does not support null tensors.
+- queryRopeOptional and keyRopeOptional must be both null pointers or both non-null tensors: if both are null pointers, it indicates that rope is not used and the attention computation is performed only on the 512-dimensional nope part; if both are non-null tensors, Dr must be 64. The API does not support null tensors.
 - The data types of the query, key, and value parameters must be consistent.
 - <term>Ascend 950PR&950DT products</term>:
   - N1 supports 1-128.
-  - Only sparseBlockSize 1 is supported.
-- x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+  - Only sparseBlockSizeOptional 1 is supported.
+  - When returnSoftmaxLse is True, layoutKvOptional is supported as PA_BSND.
+  - When layoutKvOptional is PA_BSND, key, value, and keyRopeOptional support axis-0 non-contiguity, and the stride of each dimension of a non-contiguous tensor must not be 0. Other non-contiguity is not supported.
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
   - N1 supports any integer from 1 to 128.
-  - sparseBlockSize supports [1,128] and must be a power of 2. In the PageAttention use case, sparseBlockSize must be divisible by blockSize.
+  - sparseBlockSizeOptional supports [1,128] and must be a power of 2. In the PageAttention use case, sparseBlockSizeOptional must be divisible by blockSize.
   - On Atlas A2/A3 products, key, value, and keyRopeOptional support axis-0 non-contiguity only when layoutKvOptional is PA_BSND; all other axes must be contiguous.
   - For PA_BSND on Atlas A2/A3 products, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be equal across key, value, and a provided keyRopeOptional, and no smaller than the logical page size.
   - On Atlas A2/A3 products, returnSoftmaxLse=true supports PA_BSND and returns softmaxMax and softmaxSum for both contiguous and supported axis-0 non-contiguous inputs. The default remains false.

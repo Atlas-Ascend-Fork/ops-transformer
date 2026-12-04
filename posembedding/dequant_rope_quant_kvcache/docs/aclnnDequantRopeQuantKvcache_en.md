@@ -306,7 +306,7 @@ aclnnStatus aclnnDequantRopeQuantKvcache(
         <td>kvOutput</td>
         <td>Input</td>
         <td>Boolean value on the Host side. Indicates whether to output kOut and vOut.</td>
-        <td>If true, kOut and vOut with valid shapes are output; if false, the shapes of kOut and vOut are empty.</td>
+        <td>When true, kOut and vOut must have a 3- or 4-dimensional shape corresponding to x; when false, both kOut and vOut must be empty tensors (with 0 elements) and must not be passed as null pointers.</td>
         <td>BOOL</td>
         <td>-</td>
         <td>-</td>
@@ -326,7 +326,7 @@ aclnnStatus aclnnDequantRopeQuantKvcache(
         <td>qOut</td>
         <td>Output</td>
         <td>q after rotary position embedding in the formula.</td>
-        <td>Shape is [B, S, Nq, D] when x is 3-dimensional, and [B, Nq, D] when x is 2-dimensional. The data type must keep consistent with cos and sin.</td>
+        <td>When x is 3-dimensional, the shape must be [B, S, Nq, D]; when x is 2-dimensional, the shape must be [B, Nq, D]. The number of dimensions and the size of each axis must be consistent. The data type must keep consistent with cos and sin.</td>
         <td>FLOAT16, BFLOAT16</td>
         <td>ND</td>
         <td>3-4</td>
@@ -336,20 +336,20 @@ aclnnStatus aclnnDequantRopeQuantKvcache(
         <td>kOut</td>
         <td>Output</td>
         <td>k in the formula after rotary position embedding.</td>
-        <td>When kvOutput is true, the shape is [B, S, Nkv, D] if x is 3-dimensional, and [B, Nkv, D] if x is 2-dimensional; when kvOutput is false, the shape is empty. The data type must be kept consistent with cos and sin.</td>
+        <td>When kvOutput is true, the shape must be [B, S, Nkv, D] if x is 3-dimensional, and [B, Nkv, D] if x is 2-dimensional; the number of dimensions and the size of each axis must be consistent. When kvOutput is false, it must be an empty tensor (with 0 elements). The data type must be kept consistent with cos and sin.</td>
         <td>FLOAT16, BFLOAT16</td>
         <td>ND</td>
-        <td>1-4</td>
+        <td>3-4 when kvOutput is true; empty tensor when false</td>
         <td>×</td>
     </tr>
     <tr>
         <td>vOut</td>
         <td>Output</td>
         <td>The v obtained by splitting in the formula.</td>
-        <td>When kvOutput is true, the shape is [B, S, Nkv, D] if x has 3 dimensions, and [B, Nkv, D] if x has 2 dimensions; when kvOutput is false, the shape is empty. The data type keeps consistent with cos and sin.</td>
+        <td>When kvOutput is true, the shape must be [B, S, Nkv, D] if x is 3-dimensional, and [B, Nkv, D] if x is 2-dimensional; the number of dimensions and the size of each axis must be consistent. When kvOutput is false, it must be an empty tensor (with 0 elements). The data type keeps consistent with cos and sin.</td>
         <td>FLOAT16, BFLOAT16</td>
         <td>ND</td>
-        <td>1-4</td>
+        <td>3-4 when kvOutput is true; empty tensor when false</td>
         <td>×</td>
     </tr>
     <tr>
@@ -378,7 +378,7 @@ aclnnStatus aclnnDequantRopeQuantKvcache(
 
   aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
 
-  The first-phase API performs input parameter validation and returns an error in the following scenarios:
+  During workspace calculation, the first-phase API performs parameter validation and tiling, and reports an error in the following scenarios:
 
   <table style="undefined;table-layout: fixed; width: 1150px"><colgroup>
   <col style="width: 269px">
@@ -401,6 +401,11 @@ aclnnStatus aclnnDequantRopeQuantKvcache(
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
       <td>The data types of the input and output are not in the supported range.</td>
+    </tr>
+    <tr>
+      <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+      <td>561002</td>
+      <td>Tiling execution failed. Only the Ascend 950 series products perform the following output shape validation: the number of dimensions or any axis size of qOut does not meet the parameter constraints; when kvOutput is true, the number of dimensions or any axis size of kOut or vOut does not meet the parameter constraints; when kvOutput is false, the number of elements of kOut or vOut is not 0.</td>
     </tr>
   </tbody>
   </table>
@@ -458,7 +463,11 @@ aclnnStatus aclnnDequantRopeQuantKvcache(
 4. When the input x is not INT32, the data types of x, cos, sin, and the outputs qOut, kOut, and vOut must be consistent. In this case, activationScaleOptional, weightScaleOptional, and biasOptional do not take effect.
 5. When the input x is INT32, the data types of cos, sin, and the outputs qOut, kOut, and vOut must be consistent. In this case, weightScaleOptional is mandatory, while activationScaleOptional and biasOptional are optional (biasOptional does not need to match the data type of other inputs).
 6. The last dimension of x must be less than or equal to 4096 and aligned to 64.
-7. Empty tensors with B=0 or S=0 are supported. If x is two-dimensional and B=0, or x is three-dimensional and B=0 or S=0, qOut, kOut, and vOut contain zero elements, while kCacheRef and vCacheRef remain unchanged. The last dimension of x, Nkv, D, scaleK, and scaleV must still satisfy the constraints above; D=0, Nkv=0, and empty mandatory scales are not supported.
+7. The number of elements in sizeSplits must be 3, and each element must not be less than 0. sizeSplits[1] and sizeSplits[2] must be equal and each equal to Nkv*D. The last dimension of x must be equal to the sum of the three elements of sizeSplits.
+8. kCacheRef and vCacheRef must be 4-dimensional with identical shapes, and D must be a positive integer multiple of 16. The number of elements of scaleK, scaleV, and the optional inputs offsetKOptional and offsetVOptional must all be Nkv*D.
+9. qOut, and kOut and vOut when kvOutput is true, must satisfy the complete shape constraints described in the parameter instructions. Other shapes that only keep the same number of elements are not supported, for example, flattening a 4-dimensional qOut to 2 dimensions or expanding it to 5 dimensions.
+10. When kvOutput is false, both kOut and vOut must be empty tensors (with 0 elements) and must not be passed as null pointers.
+11. Empty tensors with B=0 or S=0 are supported. If x is two-dimensional and B=0, or x is three-dimensional and B=0 or S=0, qOut, kOut, and vOut contain zero elements, while kCacheRef and vCacheRef remain unchanged. In this scenario, structural parameters such as the last dimension of x, Nkv, D, scaleK, and scaleV must still satisfy the constraints above; D=0, Nkv=0, and empty mandatory scales are not supported.
 
 ## Example
 

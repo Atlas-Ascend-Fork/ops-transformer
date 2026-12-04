@@ -28,8 +28,14 @@
 - Description: Obtains the projection matrices $H^{res}$ and $H^{post}$ for the hidden layer and the layer input matrix $h^{in}$ for the Attention or MLP layer in the MHC architecture through a series of computations.
 
 - Compared with the [aclnnMhcPre](aclnnMhcPre_en.md) API, this API adds the `opImplMode` parameter to specify the computation mode of the MhcPre operator:
+  <!-- npu="950" id9 -->
   - `opImplMode=0`: Performs FP32 mode computation in the Cube.
   - `opImplMode=1`: Performs HF32 mode computation in the Cube.
+  <!-- end id9 -->
+  <!-- npu="A3,910b" id10 -->
+  - `opImplMode=0`: Performs FP32 mode computation in the Cube.
+  - `opImplMode=1`: Does not take effect (computation is performed in FP32 mode). It is recommended to configure only 0.
+  <!-- end id10 -->
 
 - Formula:
 
@@ -45,7 +51,8 @@
   hMix &= xGamma @ phi^{T}\\
   w &= hMix \odot invRms\\
   [pPre, pPost, pRes] &= \begin{cases}
-      split(w, [n, n, n^{2}]), & alpha.shape=[3] \\
+      split(w, [n, n, n^{2}]), & alpha.shape=[3], phi.shape=[n^{2}+2n, nD] \\
+      split(w, [n, n, n!]), & alpha.shape=[3], phi.shape=[n!+2n, nD] \\
       [split(w, [n, n]), 0], & alpha.shape=[2]
   \end{cases}\\
   hPre &= \sigma(pPre \odot alpha0 + bias0) + hcEps\\
@@ -381,9 +388,72 @@ aclnnStatus aclnnMhcPreV2(
   - Defaults to a non-Batch-consistent implementation. Enabling Batch consistency through aclrtSetSysParamOpt is not supported.
 
 - Specification constraints:
-  - Currently, n supports 4, 6, and 8.
-  - D supports values in the range 16-16384. D must be aligned to 16.
-  - When alpha=[3], the hRes output is supported. The following conditions must be met: inputs phi=[n^2+2n, nD], bias=[n^2+2n], and output hMixOptional=[B,S,n^2+2n] or [T,n^2+2n]. When alpha=[2], the hRes output is 0. The following conditions must be met: inputs phi=[2n, nD], bias=[2n], and output hMixOptional=[B,S,2n] or [T,2n].
+  <!-- npu="950" id7 -->
+  - <term>Ascend 950PR&950DT products</term>:
+    <table style="undefined;table-layout: fixed; width: 942px"><colgroup>
+        <col style="width: 100px">
+        <col style="width: 300px">
+        <col style="width: 360px">
+        </colgroup>
+        <thead>
+            <tr>
+                <th>Specification</th>
+                <th>Description</th>
+            </tr>
+        </thead>
+        <tbody>
+        <tr>
+            <td>n</td>
+            <td>Currently, n supports 4, 6, and 8.</td>
+        </tr>
+        <tr>
+            <td>D</td>
+            <td>D supports values in the range 16-16384 and must be aligned to 16.</td>
+        </tr>
+        <tr>
+            <td>opImplMode</td>
+            <td>Supports 0 or 1. The value 1 selects the Cube HF32 mode for computation.</td>
+        </tr>
+        <tr>
+            <td>alpha/phi/bias/hMixOptional</td>
+            <td>When alpha=[3], the hRes output is supported. The following conditions must be met: inputs phi=[n^2+2n, n×D] and bias=[n^2+2n], and output hMixOptional=[B,S,n^2+2n] or [T,n^2+2n]. When alpha=[2], the hRes output is 0. The following conditions must be met: inputs phi=[2n, n×D] and bias=[2n], and output hMixOptional=[B,S,2n] or [T,2n].</td>
+        </tr>
+        </tbody>
+    </table>
+  <!-- end id7 -->
+  <!-- npu="A3,910b" id8 -->
+  - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
+    <table style="undefined;table-layout: fixed; width: 942px"><colgroup>
+        <col style="width: 100px">
+        <col style="width: 300px">
+        <col style="width: 360px">
+        </colgroup>
+        <thead>
+            <tr>
+                <th>Specification</th>
+                <th>Description</th>
+            </tr>
+        </thead>
+        <tbody>
+        <tr>
+            <td>n</td>
+            <td>Currently, n supports 4.</td>
+        </tr>
+        <tr>
+            <td>D</td>
+            <td>D supports values in the range 1-100000 and must be aligned to 128.</td>
+        </tr>
+        <tr>
+            <td>opImplMode</td>
+            <td>Supports 0 only. When 1 is configured, it does not take effect (computation is performed in FP32 mode).</td>
+        </tr>
+        <tr>
+            <td>alpha/phi/bias/hMixOptional</td>
+            <td>When alpha=[3], the hRes output is supported. The following conditions must be met: inputs phi=[n^2+2n, n×D] and bias=[n^2+2n], or phi=[n!+2n, n×D] and bias=[n!+2n]; and output hMixOptional=[B,S,n^2+2n], [B,S,n!+2n], [T,n^2+2n], or [T,n!+2n]. When alpha=[2], the hRes output is 0. The following conditions must be met: inputs phi=[2n, n×D] and bias=[2n], and output hMixOptional=[B,S,2n] or [T,2n].</td>
+        </tr>
+        </tbody>
+    </table>
+  <!-- end id8 -->
   - The optional outputs invRmsOptional, hMixOptional, and hPreOptional are mutually dependent. They must be output together or not output at all. Returning only part of them is not supported. Output condition: invRmsOptional!=nullptr && hMixOptional!=nullptr && hPreOptional!=nullptr.
 
 ## Example

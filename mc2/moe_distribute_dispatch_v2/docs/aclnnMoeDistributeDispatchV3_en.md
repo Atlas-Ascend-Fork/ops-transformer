@@ -661,19 +661,43 @@ aclnnStatus aclnnMoeDistributeDispatchV3(
 
   | Variable     | Definition and Value Range                                                     |
   | :----------- | :----------------------------------------------------------------------------- |
-  | A            | Maximum number of tokens to be dispatched by the current device. The value range is as follows: <ul> <li>For shared experts, ensure A = BS \* epWorldSize \* sharedExpertNum / sharedExpertRankNum.</li> <li>For MoE experts, if globalBS is 0, ensure A >= BS \* epWorldSize \* min(localExpertNum, K); if globalBS is not 0, ensure A >= globalBS \* min(localExpertNum, K).</li> </ul>|
-  | H (hidden size) | Indicates the hidden size. <ul><li><term>Atlas A2 products</term>: If the data type of `x` is INT32, the value range is (0, 5120] and the value must be a multiple of 32. For other data types, the value range is (0, 10240] and the value must be a multiple of 32.</li> <li><term>Atlas A3 products</term>, Ascend 950PR&950DT products: The value range is [1024, 8192].</li> </ul> |
-  | BS           | Number of final output tokens of the current device. <ul><li><term>Atlas A2 products</term>: Depending on the value of commAlg, the value range is (0 < BS ≤ 256) when commAlg is "fullmesh"; the value range is (0 < BS ≤ 512) when commAlg is "hierarchy" and the driver version is ≥25.0.RC1.1;</li><li><term>Atlas A3 products</term>: Depending on the value of commAlg, the value range is (0 < BS ≤ 256) when commAlg is "fullmesh_v2", and (0 < BS ≤ 512) when commAlg is "fullmesh_v1" or "".</li><li><term>Ascend 950PR&950DT products</term>: 0 < BS ≤ 512.</li></ul> |
+  | A            | Maximum number of tokens to be dispatched by the current device. The value range is as follows: <ul> <li>For shared experts, set <code>ranksPerSharedExpert = sharedExpertRankNum / sharedExpertNum</code> and <code>maxBS = (globalBs == 0 ? BS : globalBs / epWorldSize)</code>. The condition <code>A >= maxBS * ((epWorldSize + ranksPerSharedExpert - 1) / ranksPerSharedExpert)</code> must be met.</li> <li>For MoE experts, if globalBS is 0, ensure A >= BS \* epWorldSize \* min(localExpertNum, K); if globalBS is not 0, ensure A >= globalBS \* min(localExpertNum, K).</li> </ul>|
+  | H (hidden size) | Indicates the hidden size. See the product-specific constraints below. |
+  | BS           | Number of final output tokens of the current device. See the product-specific constraints below. |
   | K | Number of selected topK experts. The value range is 0 < K ≤ 16, and <code>0 < K ≤ moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>. See the product-specific constraints below. |
-  | serverNum    | Number of server nodes. Only 2, 4, and 8 are supported.<br>Atlas A2 products: This variable is used only by the shape in this use case.                                                  |
-  | localExpertNum |  Number of experts on the current device: <ul><li>For shared expert cards, localExpertNum = 1;</li><li>For MoE expert cards, localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>. TP domain communication is not supported in the current version. </li><li><term>Atlas A3 products</term>, Ascend 950PR&950DT products: Ensure 0 < <code>localExpertNum * epWorldSize</code> ≤ 2048.</li></ul>|
+  | serverNum    | Number of server nodes. Only 2, 4, and 8 are supported. See the product-specific constraints below.                                                  |
+  | localExpertNum |  Number of experts on the current device: <ul><li>For shared expert cards, localExpertNum = 1;</li><li>For MoE expert cards, localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>. TP domain communication is not supported in the current version. </li><li>See the product-specific constraints below.</li></ul>|
 
-  <!-- npu="A3" id26 -->
-  - K: <term>Atlas A3 products</term>: When `commAlg` is "fullmesh_v2", the value range is 0 < K ≤ 12.
+  <!-- npu="910b" id26 -->
+  - H (hidden size): <term>Atlas A2 products</term>: If the data type of `x` is INT32, the value range is (0, 5120] and the value must be a multiple of 32. For other data types, the value range is (0, 10240] and the value must be a multiple of 32.
   <!-- end id26 -->
-  <!-- npu="950" id27 -->
-  - K: <term>Ascend 950PR&950DT products</term>: The ordinary fullmesh_v2 path (`commAlg` is "fullmesh_v2", non-hierarchical and non-RoCE) supports 0 < K ≤ 32; other paths retain 0 < K ≤ 16. For K > 16, the paired Combine operator must not use AddRmsNorm fusion.
+  <!-- npu="950,A3" id27 -->
+  - H (hidden size): <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: The value range is [1024, 8192].
   <!-- end id27 -->
+  <!-- npu="910b" id28 -->
+  - BS: <term>Atlas A2 products</term>: Depending on the value of commAlg, the value range is (0 < BS ≤ 256) when commAlg is "fullmesh"; the value range is (0 < BS ≤ 512) when commAlg is "hierarchy" and the driver version is ≥25.0.RC1.1.
+  <!-- end id28 -->
+  <!-- npu="A3" id29 -->
+  - BS: <term>Atlas A3 products</term>: Depending on the value of commAlg, the value range is (0 < BS ≤ 256) when commAlg is "fullmesh_v2", and (0 < BS ≤ 512) when commAlg is "fullmesh_v1" or "".
+  <!-- end id29 -->
+  <!-- npu="950" id30 -->
+  - BS: <term>Ascend 950PR&950DT products</term>: 0 < BS ≤ 512.
+  <!-- end id30 -->
+  <!-- npu="A3" id31 -->
+  - K: <term>Atlas A3 products</term>: When `commAlg` is "fullmesh_v2", the value range is 0 < K ≤ 12.
+  <!-- end id31 -->
+  <!-- npu="950" id36 -->
+  - K: <term>Ascend 950PR&950DT products</term>: The ordinary fullmesh_v2 path (`commAlg` is "fullmesh_v2", non-hierarchical and non-RoCE) supports 0 < K ≤ 32; other paths retain 0 < K ≤ 16. For K > 16, the paired Combine operator must not use AddRmsNorm fusion.
+  <!-- end id36 -->
+  <!-- npu="910b" id32 -->
+  - serverNum: <term>Atlas A2 products</term>: This variable is used only by the shape in this use case.
+  <!-- end id32 -->
+  <!-- npu="A3" id33 -->
+  - localExpertNum: <term>Atlas A3 products</term>: Ensure 0 < <code>localExpertNum * epWorldSize</code> ≤ 2048.
+  <!-- end id33 -->
+  <!-- npu="950" id34 -->
+  - localExpertNum: <term>Ascend 950PR&950DT products</term>: Ensure 0 < <code>localExpertNum * epWorldSize</code> ≤ 4096.
+  <!-- end id34 -->
 
 - **quantMode-related constraints**:
 
@@ -721,7 +745,7 @@ aclnnStatus aclnnMoeDistributeDispatchV3(
           - If input `scalesOptional` is passed with valid data and shared expert cards exist, its shape is (`sharedExpertNum` + `moeExpertNum`, `H`).
           - If input `scalesOptional` is passed with valid data and no shared expert cards exist, its shape is (`moeExpertNum`, `H`).
           - The shape of output `dynamicScalesOut` is `(A, Ceil(H, 128))`, where `Ceil(H, 128) = (H + 128 - 1) / 128`
-      - When `quantMode` is 4, mx quantization is used. `expandX` supports the data types `FLOAT8_E4M3FN`, `FLOAT8_E5M2`, `FLOAT4_E2M1`, and `FLOAT4_E1M2`. Input `scalesOptional` must be a null pointer. The shape of output `dynamicScalesOut` is `(A, Ceil(H, 64))`, where `Ceil(H, 64) = (H + 64 - 1) / 64`. If the data type of `expandX` is `FLOAT4_E2M1` or `FLOAT4_E1M2`, H must be an even number.
+      - When `quantMode` is 4, mx quantization is used. `expandX` supports the data types `FLOAT8_E4M3FN`, `FLOAT8_E5M2`, `FLOAT4_E2M1`, and `FLOAT4_E1M2`. Input `scalesOptional` must be a null pointer. The shape of output `dynamicScalesOut` is `(A, CeilAlign(Ceil(H, 32), 2))`, where `Ceil(H, 32) = (H + 32 - 1) / 32` and `CeilAlign(N, 2) = ((N + 1) / 2) * 2`, with division rounded down. If the data type of `expandX` is `FLOAT4_E2M1` or `FLOAT4_E1M2`, H must be an even number.
 
       - When `quantMode` is 5 (`MX_QUANT_CLIP`), the output data type supports `FLOAT8_E4M3FN` and `FLOAT8_E5M2`. `scalesOptional` must be a null pointer. `dynamicScalesOut` has data type `FLOAT8_E8M0` and shape `(A, ((H + 31) // 32 + 1) // 2 * 2)`, where `//` denotes integer division.
 
@@ -804,7 +828,7 @@ aclnnStatus aclnnMoeDistributeDispatchV3(
         bash build.sh --pkg --soc=ascend910b --ops=moe_distribute_dispatch_v2,moe_distribute_combine_v2
         ```
 
-    - Create the A2 sample code: After compilation, refer to the existing [test_aclnn_moe_distribute_dispatch_v2.cpp](https://gitcode.com/cann/ops-transformer/tree/9.1.0/mc2/moe_distribute_dispatch_v2/examples/test_aclnn_moe_distribute_dispatch_v2.cpp) file in the operator [examples](https://gitcode.com/cann/ops-transformer/tree/9.1.0/mc2/moe_distribute_dispatch_v2/examples/) directory, and create a new test file test_aclnn_moe_distribute_dispatch_v4.cpp using the A2 sample code.
+    - Create the A2 sample code: After compilation, refer to the existing [test_aclnn_moe_distribute_dispatch_v2.cpp](https://gitcode.com/cann/ops-transformer/tree/9.1.0/mc2/moe_distribute_dispatch_v2/examples/test_aclnn_moe_distribute_dispatch_v2.cpp) file in the operator [examples](https://gitcode.com/cann/ops-transformer/tree/9.1.0/mc2/moe_distribute_dispatch_v2/examples/) directory, and create a new test file test_aclnn_moe_distribute_dispatch_v3.cpp using the A2 sample code.
 
     - Execute operator samples: The sample operator execution command is as follows. This command executes all sample code files in the operator [examples](https://gitcode.com/cann/ops-transformer/tree/9.1.0/mc2/moe_distribute_dispatch_v2/examples/) directory.
 

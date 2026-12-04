@@ -284,7 +284,7 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMul(
         <td>epWorldSize</td>
         <td>Input</td>
         <td>Size of the ep communicator.</td>
-        <td><term>Ascend 950PR&950DT products</term> supports 2, 4, 8, 16, 32, 64, 128, and 256.</td>
+        <td>See the product-specific differences below.</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -401,6 +401,13 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMul(
         <td>-</td>
     </tr>
     </tbody></table>
+
+    Product-specific differences are described as follows:
+
+    <!-- npu="950" id8 -->
+    - <term>Ascend 950PR&950DT products</term>:
+      - epWorldSize: Supports 2, 4, 8, 16, 32, 64, 128, and 256.
+    <!-- end id8 -->
 
 - The relationship between the enumeration values of gmmXQuantMode, gmmWeightQuantMode, mmXQuantMode, and mmWeightQuantMode and the quantization mode is as follows:
   - 0: non-quantization

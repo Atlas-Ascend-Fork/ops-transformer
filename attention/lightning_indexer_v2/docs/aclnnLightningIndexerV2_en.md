@@ -137,7 +137,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>cuSeqlensQOptional (aclTensor*)</td>
     <td>Input</td>
-    <td>Cumulative sum of the number of valid q tokens in the current batch and preceding batches.</td>
+    <td>When Q is TND, the cumulative sum of the number of valid tokens in each batch; when Q is BSND, it is [0, valid Q length of each sample], and each length must not exceed S1.</td>
     <td><ul><li>The shape is constrained to a one-dimensional tensor of length B+1.</li><li>Negative values cannot appear.</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
@@ -147,7 +147,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>cuSeqlensKOptional (aclTensor*)</td>
     <td>Input</td>
-    <td>Cumulative sum of the number of valid k tokens in the current batch and preceding batches.</td>
+    <td>When K is TND, the cumulative sum of the number of valid tokens in each batch; when K is BSND, this parameter is not supported to be passed in.</td>
     <td><ul><li>The shape is a one-dimensional tensor constrained to length B+1.</li><li>Negative values cannot appear.</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
@@ -279,7 +279,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>returnValue (int64_t)</td>
     <td>Input</td>
     <td>Indicates whether to return the Values corresponding to Indices.</td>
-    <td><ul><li>0 indicates no return, and 1 indicates return.</li><li>Recommended value is 0.</li></ul></td>
+    <td><ul><li>0 indicates no return (outputs an empty tensor with shape (0,)), and 1 indicates return value.</li><li>The value range is {0,1}.</li><li>When returnValue=1, sparseValues outputs the position-level topk true scores (the shape is the same as sparseIndices).</li></ul></td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -356,7 +356,7 @@ aclnnStatus aclnnLightningIndexerV2(
       <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>The data types or data formats of q, k, w, cuSeqlensQ, cuSeqlensK, sequsedQ, sequsedK, cmpResidualK, blockTable, outputIdxOffset, metadata, sparseIndices, or sparseValues are not within the supported ranges.</td>
+      <td><ul><li>The data types or data formats of q, k, w, cuSeqlensQOptional, cuSeqlensKOptional, sequsedQOptional, sequsedKOptional, cmpResidualKOptional, blockTableOptional, outputIdxOffsetOptional, metadataOptional, sparseIndices, or sparseValues are not within the supported ranges.</li><li>Attribute values are invalid, such as topk, cmpRatio, maskMode, returnValue, and maxSeqlenQ being out of the supported range (returnValue supports only 0 or 1).</li></ul></td>
       </tr>
       </tbody>
     </table>
@@ -406,8 +406,9 @@ aclnnStatus aclnnLightningIndexerV2(
 
 ## Constraints
 
-- Deterministic computation:
-  - aclnnLightningIndexerV2 defaults to a deterministic implementation.
+- Deterministic computation and batch consistency:
+  - A deterministic implementation is used by default, and the same input produces consistent results across multiple calls.
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: For batch consistency, configure ACL_OPT_DETERMINISTIC to 3 through aclrtSetSysParamOpt() to enable batch consistency. After it is enabled, the computation result is guaranteed to be independent of the batch size and position.
 - The N of q supports 1-64. The N of k supports 1.
 - headdim supports 128.
 - Only axis 0 of k may be non-contiguous when layoutKOptional is PA_BBND. For other layouts, k must be contiguous. The block dimension of k (block_size) supports values from 1 to 1024, and each block must be aligned to 32 bytes.
@@ -416,8 +417,12 @@ aclnnStatus aclnnLightningIndexerV2(
 - Each element in the passed cmpResidualKOptional must be smaller than the compression ratio cmpRatio.
 
 <!-- npu="A3,910b" id7 -->
-- x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
   - The value range of topk currently supports only [1, 2048], as well as 3072, 4096, 5120, 6144, 7168, and 8192.
+  - When Q is BSND, cuSeqlensQOptional is optional; if not passed in, S1 is used. The passed-in format is [0, valid Q length of each sample ...], and each length must not exceed S1.
+  - When Q is TND, cuSeqlensQOptional must be passed in, and the cumulative length is used. The difference between adjacent values is the sample length.
+  - When K is BSND, cuSeqlensKOptional is not passed in; sequsedKOptional is optional. If not passed in, S2 is used; if passed in, the valid K length of each sample is used.
+  - When K is TND, cuSeqlensKOptional must be passed in, and the cumulative length is used. The difference between adjacent values is the sample length.
   - The sequsedQOptional, outputIdxOffsetOptional, and maxSeqlenQ functions are currently not supported. Passing in these parameters is not recommended.
   - When layoutKOptional is PA_BBND, sequsedKOptional must be passed in; when layoutKOptional is BSND or TND, sequsedKOptional is optional.
 <!-- end id7 -->
@@ -716,6 +721,7 @@ int ExecuteLightningIndexerV2(TensorResources &resources, aclrtStream stream, vo
     }
     aclOpExecutor *executor;
 
+    // V2-compatible signature: no candidate parameter (the candidate capability is handled by aclnnLightningIndexerV3)
     int ret = aclnnLightningIndexerV2GetWorkspaceSize(
         resources.queryTensor, resources.keyTensor, resources.weightsTensor, nullptr, nullptr, nullptr, nullptr,
         resources.cmpResidualKTensor, nullptr, nullptr, resources.metadataTensor, topk, maxSeqlenQ, layoutQuery,
@@ -843,7 +849,9 @@ int main()
     }
 
     // The operator supports ascend950 (arch35, metadata pre-partitioning flow) and
-    // ascend910b/ascend910_93 (arch22). Platform info must be read after device
+    // ascend910b/ascend910_93 (arch22). The candidate (two-level TopK source)
+    // capability is provided by aclnnLightningIndexerV3; see
+    // test_aclnn_lightning_indexer_v3.cpp. Platform info must be read after device
     // initialization (GetCurNpuArch() returns an invalid value before that, which
     // would make the gate always hit and the example exit silently).
     const NpuArch npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();

@@ -15,6 +15,15 @@
 <!-- npu="910b" id3 -->
 - <term>Atlas A2 products</term>: Supported
 <!-- end id3 -->
+<!-- npu="310b" id4 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- end id4 -->
+<!-- npu="310p" id5 -->
+- <term>Atlas inference products</term>: Not supported
+<!-- end id5 -->
+<!-- npu="910" id6 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id6 -->
 
 ## Function
 
@@ -288,7 +297,7 @@ aclnnStatus aclnnMlaProlog(
           <td>BFLOAT16, INT8</td>
           <td>ND</td>
           <td>(BlockNum,BlockSize,Nkv,Hckv)</td>
-          <td>×</td>
+          <td>Only the first axis can be non-contiguous; all other axes must be contiguous.</td>
         </tr>
         <tr>
           <td>krCacheRef</td>
@@ -302,7 +311,7 @@ aclnnStatus aclnnMlaProlog(
           <td>BFLOAT16, INT8</td>
           <td>ND</td>
           <td>(BlockNum,BlockSize,Nkv,Dr)</td>
-          <td>×</td>
+          <td>Only the first axis can be non-contiguous; all other axes must be contiguous.</td>
         </tr>
         <tr>
           <td>dequantScaleXOptional</td>

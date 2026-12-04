@@ -33,7 +33,7 @@
     xOut = Sum(expertScales * dataOut) + sharedExpertX
     $$
 
-    When `expertScales` is an empty tensor, weight multiplication is skipped and the expert outputs are summed directly.
+    When `expertScales` is an empty tensor, weight multiplication is skipped and the expert outputs are summed directly; if `sharedExpertXOptional` is passed, it is still accumulated directly without multiplying by the routing weight.
 
 > Note: This API must be used together with `aclnnMoeDistributeDispatchV3`. It is equivalent to returning data along the same path as the data collection in the `aclnnMoeDistributeDispatchV3` API.
 
@@ -575,7 +575,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
     - constExpertAlpha2Optional can be set to valid data or a null pointer. Valid input is mandatory when constExpertNum is not 0. If valid data is passed, it must be a 2D tensor with shape <code>(constExpertNum, H)</code>, and its data type must be kept consistent with that of expandX.
     - constExpertVOptional can be set to valid data or a null pointer. Valid input is mandatory when constExpertNum is not 0. If valid data is passed, it must be a 2D tensor with shape <code>(constExpertNum, H)</code>, and its data type must be kept consistent with that of expandX.
     - The value range of zeroExpertNum is [0, MAX_INT32). MAX_INT32 = 2^31 - 1. Valid zero expert IDs are in the range [<code>moeExpertNum</code>, <code>moeExpertNum + zeroExpertNum</code>).
-    - copyExpertNum value range: [0, MAX_INT32), where MAX_INT32 = 2^31 - 1. Valid copy expert IDs are [<code>moeExpertNum</code>, <code>moeExpertNum + zeroExpertNum</code>).
+    - copyExpertNum value range: [0, MAX_INT32), where MAX_INT32 = 2^31 - 1. Valid copy expert IDs are [<code>moeExpertNum + zeroExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum</code>).
     - constExpertNum value range: [0, MAX_INT32), where MAX_INT32 = 2^31 - 1. Valid constant expert IDs are [<code>moeExpertNum + zeroExpertNum + copyExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>).
     </details>
     <!-- end id8 -->
@@ -708,7 +708,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
   - `aclnnMoeDistributeDispatchV3` and `aclnnMoeDistributeCombineV3` must be used together. The `assistInfoForCombineOut`, `epRecvCountsOut`, `tpRecvCountsOut`, and `expandScalesOut` output by the former must be directly passed to the corresponding parameters of the latter. The service logic must not rely on the specific values of these tensors.
 
 - **Parameter Consistency Constraints**:
-  - The `groupEp`, `epWorldSize`, `moeExpertNum`, `groupTp`, `tpWorldSize`, `expertShardType`, `sharedExpertNum`, `sharedExpertRankNum`, `globalBS`, `commAlg` parameters and the `HCCL_BUFFSIZE` value must be consistent across all cards, and must be consistent with the corresponding parameters of `aclnnMoeDistributeDispatchV4`.
+  - The `groupEp`, `epWorldSize`, `moeExpertNum`, `groupTp`, `tpWorldSize`, `expertShardType`, `sharedExpertNum`, `sharedExpertRankNum`, `globalBS`, `commAlg` parameters and the `HCCL_BUFFSIZE` value must be consistent across all cards, and must be consistent with the corresponding parameters of `aclnnMoeDistributeDispatchV3`.
 
 - **Product-Specific Constraints**:
 
@@ -722,18 +722,40 @@ aclnnStatus aclnnMoeDistributeCombineV3(
   | Variable     | Definition and value range                                                     |
   | :----------- | :----------------------------------------------------------------------------- |
   | A            | Maximum number of tokens to be distributed on the current device. Value range: <ul><li>For shared experts, <code>A = BS \* epWorldSize \* sharedExpertNum / sharedExpertRankNum</code> must be met.</li><li>For MoE experts, if globalBS is 0, <code>A >= BS \* epWorldSize \* min(localExpertNum, K)</code> must be met; if globalBS is not 0, <code>A >= globalBS \* min(localExpertNum, K)</code> must be met.</li></ul>|
-  | H            | Indicates the hidden size:<ul><li> <term>Atlas A2 products</term>: (0, 10240] and a multiple of 32.</li><li><term>Atlas A3 products</term> and Ascend 950PR&950DT products: [1024, 8192]. </li></ul>|
-  | BS           | Final number of output tokens on the current device:<ul><li> <term>Atlas A2 products</term>: Depends on commAlg. "fullmesh" supports (0, 256]; "hierarchy" supports (0, 512] when the driver version is ≥ 25.0.RC1.1;</li><li><term>Atlas A3 products</term> and Ascend 950PR&950DT products: 0 < BS ≤ 512.</li></ul> |
-  | K | Number of selected topK experts. The value range is 0 < K ≤ 16, and <code>0 < K ≤ moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>. See the product-specific constraints below. |
-  | serverNum    | Number of server nodes:<br><term>Atlas A2 products</term>: This variable is used only by the shape in this use case, and only 2, 4, and 8 are supported.
-  | localExpertNum | Number of experts on the current device:<ul><li>For a shared expert device, localExpertNum = 1;</li><li>For a MoE expert device, localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>. If localExpertNum > 1, TP communication is not supported. </li><li><term>Atlas A3 products</term> and <term>Ascend 950PR&950DT products</term>: 0 < localExpertNum * epWorldSize ≤ 2048 must be met.</li></ul>|
+  | H            | Indicates the hidden size. For product-specific differences, see the notes below. |
+  | BS           | Final number of output tokens on the current device. For product-specific differences, see the notes below. |
+  | K | Number of selected topK experts. The value range is 0 < K ≤ 16, and <code>0 < K ≤ moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>. For product-specific differences, see the notes below. |
+  | serverNum    | Number of server nodes. For product-specific differences, see the notes below. |
+  | localExpertNum | Number of experts on the current device:<ul><li>For a shared expert device, localExpertNum = 1;</li><li>For a MoE expert device, localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>. If localExpertNum > 1, TP communication is not supported. </li><li>For product-specific differences, see the notes below.</li></ul>|
 
-  <!-- npu="A3" id21 -->
+  <!-- npu="A3" id29 -->
   - K: <term>Atlas A3 products</term>: When `commAlg` is "fullmesh_v2", the value range is 0 < K ≤ 16.
-  <!-- end id21 -->
-  <!-- npu="950" id22 -->
+  <!-- end id29 -->
+  <!-- npu="950" id30 -->
   - K: <term>Ascend 950PR&950DT products</term>: The ordinary MTE path (`commAlg` is nullptr or "", non-hierarchical and without AddRmsNorm fusion) supports 0 < K ≤ 32; other paths retain 0 < K ≤ 16.
+  <!-- end id30 -->
+
+  <!-- npu="910b" id21 -->
+  - H: <term>Atlas A2 products</term>: (0, 10240] and a multiple of 32.
+  <!-- end id21 -->
+  <!-- npu="950,A3" id22 -->
+  - H: <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: [1024, 8192].
   <!-- end id22 -->
+  <!-- npu="910b" id23 -->
+  - BS: <term>Atlas A2 products</term>: Depends on commAlg. "fullmesh" supports (0, 256]; "hierarchy" supports (0, 512] when the driver version is ≥ 25.0.RC1.1.
+  <!-- end id23 -->
+  <!-- npu="950,A3" id24 -->
+  - BS: <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: 0 < BS ≤ 512.
+  <!-- end id24 -->
+  <!-- npu="910b" id25 -->
+  - serverNum: <term>Atlas A2 products</term>: This variable is used only by the shape in this use case, and only 2, 4, and 8 are supported.
+  <!-- end id25 -->
+  <!-- npu="A3" id26 -->
+  - localExpertNum: <term>Atlas A3 products</term>: 0 < localExpertNum * epWorldSize ≤ 2048 must be met.
+  <!-- end id26 -->
+  <!-- npu="950" id27 -->
+  - localExpertNum: <term>Ascend 950PR&950DT products</term>: 0 < localExpertNum * epWorldSize ≤ 4096 must be met.
+  <!-- end id27 -->
 
 - **Environment Variable Constraints**:
   - **HCCL_BUFFSIZE**: Before calling this API, check whether the value of the HCCL_BUFFSIZE environment variable is reasonable. This environment variable indicates the memory size occupied by a single communication domain, in MB. The default value is 200 MB when not configured.
@@ -744,12 +766,20 @@ aclnnStatus aclnnMoeDistributeCombineV3(
         - commAlg set to "fullmesh": Set the size requirement to <code>= 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* H \* sizeof(uint16) + 2MB)</code>.
         - commAlg set to "hierarchy": Set the size requirement to (≥ (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8(`K`))) \* 1B + 8MB, where Align8(x) = ((x + 8 - 1) / 8) \* 8, Align512(x) = ((x + 512 - 1) / 512) \* 512).
       <!-- end id11 -->
-      <!-- npu="950,A3" id12 -->
-      - <term>Atlas A3 products</term>, Ascend 950PR&950DT products:
+      <!-- npu="A3" id12 -->
+      - <term>Atlas A3 products</term>:
         - Within the EP communication domain: Set the size requirement to <code>>= 2 and >= 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* Align512(2 \* H))</code>, where <code>localExpertNum</code> must use the number of experts on the local MoE expert card, and <code>Align512(x) = ((x + 512 - 1) / 512) \* 512, Align32(x) = ((x + 32 - 1) / 32) \* 32</code>.
         - Within the TP communication domain: the value must be >= A \* (H \* 2 + 128) \* 2.
 
       <!-- end id12 -->
+
+      <!-- npu="950" id28 -->
+      - <term>Ascend 950PR&950DT products</term>:
+        - When commAlg is "fullmesh_v1" or "": Set the size requirement to <code>>= 2 and >= 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H))</code>, where <code>localExpertNum</code> must use the number of experts on the local MoE expert card, and <code>Align512(x) = ((x + 512 - 1) / 512) \* 512, Align32(x) = ((x + 32 - 1) / 32) \* 32</code>.
+        - When commAlg is "fullmesh_v2": Set the size requirement to <code>>= 2 and >= 2 \* (localExpertNum \* maxBS \* epWorldSize \* 480Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H))</code>, where <code>localExpertNum</code> must use the number of experts on the local MoE expert card, and <code>Align32(x) = ((x + 32 - 1) / 32) \* 32</code>.
+        - Where <code>480Align512(x) = ((x + 480 - 1) / 480) \* 512, Align512(x) = ((x + 512 - 1) / 512) \* 512, Align32(x) = ((x + 32 - 1) / 32) \* 32</code>.
+        - When `quantMode` on the dispatch side is 0 (non-quantized) and `scalesOptional` is non-null, the length of each token in the formula uses `max(Align32(2 * H) + 44, Align32(Align32(2 * H) + 4 * H) + 16)`, and then alignment follows the preceding rules.
+      <!-- end id28 -->
 
   - **HCCL_INTRA_PCIE_ENABLE/HCCL_INTRA_ROCE_ENABLE**:
 
@@ -803,7 +833,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
     - Create A2 example code: After compilation, refer to the existing [test_aclnn_moe_distribute_combine_v2.cpp](../examples/test_aclnn_moe_distribute_combine_v2.cpp) file in the operator [examples](../examples/) directory and create a new test file test_aclnn_moe_distribute_combine_v2.cpp using the A2 example code.
 
-    - Execute operator samples: The sample operator execution command is as follows. This command executes all sample code files in the operator [examples](https://gitcode.com/cann/ops-transformer/tree/9.1.0/mc2/moe_distribute_dispatch_v2/examples/) directory.
+    - Execute operator samples: The sample operator execution command is as follows. This command executes all sample code files in the operator [examples](../examples/) directory.
 
         ```bash
         bash build.sh --run_example --ops=moe_distribute_combine_v2 eager cust
@@ -1231,7 +1261,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
 <!-- end id18 -->
 <!-- npu="950" id19 -->
-- <term>Ascend 950PR&950DT products</term>: For details, see the preparation part and example code in the Example section of [aclnnMoeDistributeCombineV2](./aclnnMoeDistributeCombineV2_en.md). Reset the involved variables according to the preceding Constraints. For the use case parameters newly added in the V4 API compared with the V3 API, pass values as described in the preceding Parameters.
+- <term>Ascend 950PR&950DT products</term>: For details, see the preparation part and example code in the Example section of [aclnnMoeDistributeCombineV2](./aclnnMoeDistributeCombineV2_en.md). Reset the involved variables according to the preceding Constraints. For the use case parameters newly added in the V3 API compared with the V2 API, pass values as described in the preceding Parameters.
 
 <!-- end id19 -->
 <!-- npu="A3" id20 -->

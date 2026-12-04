@@ -25,8 +25,8 @@
 
 ## Function
 
-- Description: Computes backward gradients for MoE (Mixture of Experts) gating Top-K selection. This operator is the backward operator of aclnnMoeGatingTopK. It computes the gradient (gradX) of the input score matrix based on the normalized scores (xNorm), upstream gradients (gradY), and expert indices (expertIdx) output by the forward operator. The sigmoid mode (normType=1) is supported.
-- Formula (sigmoid mode, normType=1):
+- Description: Computes backward gradients for MoE (Mixture of Experts) gating Top-K selection. This operator is the backward operator of aclnnMoeGatingTopK. It computes the gradient (gradX) of the input score matrix based on the normalized scores (xNorm), upstream gradients (gradY), and expert indices (expertIdx) output by the forward operator. It supports the softmax mode (normType=0), the sigmoid mode (normType=1, always normalized), and the sigmoid mode (normType=3, whether normalization is performed is determined by the renorm attribute).
+- Formula:
 
   1. Scale gradients
 
@@ -34,7 +34,7 @@
       gradYScaled_{ip} = routedScalingFactor \cdot gradY_{ip}
       $$
 
-  2. Backward propagation of forward renorm
+  2. Backward propagation of renorm (skipped when normType=0, or when normType=3 and renorm=0, in which case gradWPrime_{ip} = gradYScaled_{ip} directly; performed in all other cases)
 
       $$
       wPrime_{ip} = xNorm_{i,\ expertIdx_{ip}}
@@ -62,11 +62,23 @@
       gradNormX_{ij} = \sum_{p:\ expertIdx_{ip}=j} gradWPrime_{ip}
       $$
 
-  4. Sigmoid backward propagation
+  4. Backward propagation
 
-      $$
-      gradX_{ij} = xNorm_{ij} \cdot (1 - xNorm_{ij}) \cdot gradNormX_{ij}
-      $$
+      - Softmax mode (normType=0, full N-dimensional Jacobian-vector product):
+
+        $$
+        dot_i = \sum_{j} xNorm_{ij} \cdot gradNormX_{ij}
+        $$
+
+        $$
+        gradX_{ij} = xNorm_{ij} \cdot (gradNormX_{ij} - dot_i)
+        $$
+
+      - Sigmoid mode (normType=1 or normType=3):
+
+        $$
+        gradX_{ij} = xNorm_{ij} \cdot (1 - xNorm_{ij}) \cdot gradNormX_{ij}
+        $$
 
 ## Function Prototype
 
@@ -124,7 +136,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>xNorm (aclTensor*)</td>
       <td>Input</td>
       <td>Input for computation, corresponding to xNorm in the formula.</td>
-      <td><ul><li>Does not support empty tensors.</li><li>Must be a 2D tensor whose dimension is [M,N].</li><li>The last dimension (number of experts N) must be greater than or equal to 2 and less than or equal to 2048.</li></ul></td>
+      <td><ul><li>Supports empty tensors. For details about empty-tensor behavior, see Constraints.</li><li>In non-empty scenarios: must be a 2D tensor with dimension [M,N]. The last dimension (number of experts N) must be greater than or equal to 1 and less than or equal to 2048.</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -134,7 +146,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>gradY (aclTensor*)</td>
       <td>Input</td>
       <td>Indicates the upstream gradient of forward operator output yOut, corresponding to gradY in the formula.</td>
-      <td><ul><li>Does not support empty tensors.</li><li>A 2D tensor is required. The dimension is [M,K], where K is greater than or equal to 1 and less than or equal to N.</li></ul></td>
+      <td><ul><li>Supports empty tensors. For details about empty-tensor behavior, see Constraints.</li><li>In non-empty scenarios: must be a 2D tensor with dimension [M,K], where K must be greater than or equal to 1 and less than or equal to N.</li></ul></td>
       <td>FLOAT16, BFLOAT16, FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -144,7 +156,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>expertIdx(aclTensor*)</td>
       <td>Input</td>
       <td>Indicates the top-k expert indices output by the forward operator, corresponding to expertIdx in the formula.</td>
-      <td><ul><li>Does not support empty tensors.</li><li>The shape must be consistent with gradY. The dimension is [M,K].</li></ul></td>
+      <td><ul><li>Supports empty tensors. For details about empty-tensor behavior, see Constraints.</li><li>In non-empty scenarios: the shape must be consistent with gradY, and the dimension is [M,K].</li><li>The values in the same row must be different from each other. If duplicates exist, the behavior is undefined and must be guaranteed by the caller.</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>2</td>
@@ -153,8 +165,8 @@ aclnnStatus aclnnMoeGatingTopKBackward(
     <tr>
       <td>renorm (int64_t)</td>
       <td>Input</td>
-      <td>Indicates the renorm flag of the forward operator in softmax mode.</td>
-      <td>0: no renorm; 1: renorm is required; reserved parameter. Currently, only the sigmoid mode is supported.</td>
+      <td>Indicates the renorm flag of the forward operator.</td>
+      <td>0: no renorm; 1: renorm is required. Takes effect in normType=0 (softmax) and normType=3 (sigmoid) modes; in normType=1 (sigmoid), it is always processed as renorm (this attribute is ignored).</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -164,7 +176,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>normType (int64_t)</td>
       <td>Input</td>
       <td>Indicates the norm function type.</td>
-      <td>1 indicates the Sigmoid function, and 0 indicates the Softmax function. Currently, only 1 is supported.</td>
+      <td>0 indicates the Softmax function; 1 indicates the Sigmoid function (always normalized); 3 indicates the Sigmoid function (whether normalization is performed is determined by the renorm attribute).</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -194,7 +206,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>out (aclTensor*)</td>
       <td>Output</td>
       <td>Indicates the gradient of the forward operator input parameter x, corresponding to gradX in the formula.</td>
-      <td><ul><li>Does not support empty tensors.</li><li>The data type must be consistent with that of gradY.</li><li>The shape must be consistent with that of xNorm, and the dimension is [M,N].</li></ul></td>
+      <td><ul><li>Supports empty tensors. For details about empty-tensor behavior, see Constraints.</li><li>In non-empty scenarios: the data type must be consistent with that of gradY, the shape must be consistent with that of xNorm, and the dimension is [M,N].</li></ul></td>
       <td>FLOAT16, BFLOAT16, FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -244,24 +256,26 @@ aclnnStatus aclnnMoeGatingTopKBackward(
     <tr>
       <td> ACLNN_ERR_PARAM_NULLPTR </td>
       <td> 161001 </td>
-      <td>xNorm, gradY, expertIdx, or out is a null pointer.</td>
+      <td>A mandatory input, mandatory output, or mandatory attribute is a null pointer.</td>
     </tr>
     <tr>
-      <td rowspan="5"> ACLNN_ERR_PARAM_INVALID </td>
-      <td rowspan="5"> 161002 </td>
-      <td>The data type of xNorm, gradY, or expertIdx is not within the supported range.</td>
+      <td> ACLNN_ERR_PARAM_INVALID </td>
+      <td> 161002 </td>
+      <td>The data types or data formats of the input and output are not within the supported range.</td>
     </tr>
     <tr>
-      <td>The data type of out is inconsistent with that of xNorm.</td>
+      <td rowspan="4"> ACLNN_ERR_INNER_TILING_ERROR </td>
+      <td rowspan="4"> 561002 </td>
+      <td>The shape dimensions of xNorm, gradY, or expertIdx are not within the supported range.</td>
     </tr>
     <tr>
-      <td>The shape dimension of xNorm, gradY, or expertIdx is not within the supported range.</td>
+      <td>The data type of out is inconsistent with that of gradY.</td>
     </tr>
     <tr>
       <td>The shape of gradY is inconsistent with that of expertIdx.</td>
     </tr>
     <tr>
-      <td>The shapes of out and xNorm are inconsistent.</td>
+      <td>The shape of out is inconsistent with that of xNorm.</td>
     </tr>
   </tbody></table>
 
@@ -313,12 +327,15 @@ aclnnStatus aclnnMoeGatingTopKBackward(
 - Deterministic computation:
   - aclnnMoeGatingTopKBackward defaults to a deterministic implementation.
 
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT products</term>:
-  - The size of the last dimension of xNorm (the number of experts N) ranges from [2, 2048].
-  - The size of the last dimension of gradY (K) ranges from [1, N].
-
+<!-- npu="A3,910b" id7 -->
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
+  - normType supports only 1 (sigmoid mode).
 <!-- end id7 -->
+<!-- npu="950" id8 -->
+- <term>Ascend 950PR&950DT products</term>:
+  - normType supports 0 (softmax mode), 1 (sigmoid mode, always normalized), and 3 (sigmoid mode, whether normalization is performed is determined by the renorm attribute).
+<!-- end id8 -->
+- Empty tensor: When M=0 or N=0 (determined by the M and N dimensions of the input xNorm; in this case xNorm and out are empty tensors), both workspace query and execution of the aclnn two-phase API return success directly, without performing operator and tiling validation, and the output out remains an empty tensor. In this scenario, the regular constraints in the parameter table are no longer validated (such as N∈[1,2048], K∈[1,N]); gradY and expertIdx can be empty or non-empty tensors, neither affecting the early-return behavior.
 
 ## Example
 

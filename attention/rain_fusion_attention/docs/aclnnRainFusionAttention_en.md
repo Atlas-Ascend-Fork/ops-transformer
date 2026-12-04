@@ -47,6 +47,8 @@
   - qInputLayout: "TND" "BNSD"
   - kvInputLayout: "TND" "BNSD"
 
+  qInputLayout and kvInputLayout must be the same: both must be "TND" or both must be "BNSD"; mixed layouts are not supported.
+
 ## Function Prototype
 
 Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). Call the "aclnnRainFusionAttentionGetWorkspaceSize" API first to obtain the workspace size required for computation and the executor containing the operator computation flow, and then call the "aclnnRainFusionAttention" API to execute the computation.
@@ -116,30 +118,35 @@ aclnnStatus aclnnRainFusionAttention(
       <td>query</td>
       <td>Input</td>
       <td>The query in the formula.</td>
-      <td>-</td>
+      <td>
+        <ul>
+          <li>Selected based on qInputLayout: TND is [T, N, D]; BNSD is [B, N, S, D].</li>
+          <li>D (embeddingSize) currently supports only 64 or 128.</li>
+        </ul>
+      </td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
-      <td>3</td>
+      <td>3 (TND) / 4 (BNSD)</td>
       <td>√</td>
     </tr>
     <tr>
       <td>key</td>
       <td>Input</td>
       <td>The key in the formula.</td>
-      <td>-</td>
+      <td>Selected based on kvInputLayout: TND is [T, N, D]; BNSD is [B, N, S, D].</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
-      <td>3</td>
+      <td>3 (TND) / 4 (BNSD)</td>
       <td>√</td>
     </tr>
     <tr>
       <td>value</td>
       <td>Input</td>
       <td>value in the formula.</td>
-      <td>-</td>
+      <td>Selected based on kvInputLayout: TND is [T, N, D]; BNSD is [B, N, S, D].</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
-      <td>3</td>
+      <td>3 (TND) / 4 (BNSD)</td>
       <td>√</td>
     </tr>
     <tr>
@@ -178,7 +185,7 @@ aclnnStatus aclnnRainFusionAttention(
       <td>        <ul>
           <li>Must contain at least two elements [blockShapeX, blockShapeY].</li>
           <li>blockShapeX: block size along the Q direction.</li>
-          <li>blockShapeY: block size along the KV direction.</li>
+          <li>blockShapeY: block size along the KV direction, currently supports only multiples of 128.</li>
         </ul>
       </td>
       <td>INT64</td>
@@ -201,8 +208,8 @@ aclnnStatus aclnnRainFusionAttention(
       <td>Input</td>
       <td>Describes the query sequence length of each batch.</td>
       <td>        <ul>
-          <li>Can be passed as nullptr if not used.</li>
-          <li>Used for variable-length sequence use cases.</li>
+          <li>Must be passed in when qInputLayout is "TND".</li>
+          <li>Can be passed as nullptr when qInputLayout is "BNSD"; in this case, the sequence length of each batch is taken from the S dimension of query.</li>
         </ul>
       </td>
       <td>INT64</td>
@@ -215,8 +222,8 @@ aclnnStatus aclnnRainFusionAttention(
       <td>Input</td>
       <td>Describes the key/value sequence length of each batch.</td>
       <td>        <ul>
-          <li>Can be passed as nullptr if not used.</li>
-          <li>Used for variable-length sequence use cases.</li>
+          <li>Must be passed in when kvInputLayout is "TND".</li>
+          <li>Can be passed as nullptr when kvInputLayout is "BNSD"; in this case, the sequence length of each batch is taken from the S dimension of key/value.</li>
         </ul>
       </td>
       <td>INT64</td>
@@ -268,7 +275,7 @@ aclnnStatus aclnnRainFusionAttention(
       <td>maskType</td>
       <td>Input</td>
       <td>Mask type.</td>
-      <td>0 indicates no mask; other values indicate different mask types.</td>
+      <td>Supports 0 (no mask) and 3 (causal mask). The causal mask is generated internally by the operator, and attenMaskOptional is passed as nullptr.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -308,10 +315,10 @@ aclnnStatus aclnnRainFusionAttention(
       <td>attentionOut</td>
       <td>Output</td>
       <td>attentionOut in the formula.</td>
-      <td>Data type and shape are the same as those of query.</td>
+      <td>Data type and shape are the same as those of query (3D for TND and 4D for BNSD).</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
-      <td>3</td>
+      <td>3 (TND) / 4 (BNSD)</td>
       <td>√</td>
     </tr>
     <tr>
@@ -380,7 +387,7 @@ aclnnStatus aclnnRainFusionAttention(
       <td>qInputLayout or kvInputLayout is invalid.</td>
     </tr>
     <tr>
-      <td>blockShape is invalid (fewer than 2 elements or a value less than or equal to 0).</td>
+      <td>blockShape is invalid (fewer than 2 elements, a value less than or equal to 0, or blockShapeY is not a multiple of 128).</td>
     </tr>
     <tr>
       <td>innerPrecise is invalid (must be 0 or 1).</td>
@@ -439,12 +446,13 @@ aclnnStatus aclnnRainFusionAttention(
 - qInputLayout currently supports only "TND" and "BNSD".
 - kvInputLayout currently only supports "TND" and "BNSD".
 - The data types of the input query, key, and value must be consistent, supporting FLOAT16 and BFLOAT16.
-- blockShape must contain at least two elements [blockShapeX, blockShapeY], and their values must be greater than 0.
-- The shape of selectIdx must be [T, headNum, maxKvBlockNum], where T is the total number of Q-direction blocks across all batches.
-- The shape of selectNumIdx must be [T, headNum].
+- blockShape must contain at least two elements [blockShapeX, blockShapeY], their values must be greater than 0, and blockShapeY must be a multiple of 128.
+- The D (embeddingSize) of the input query currently supports only 64 or 128.
+- The shape of selectIdx must be [QBlockNum, headNum, maxKvBlockNum], where QBlockNum is the total number of Q-direction blocks across all batches.
+- The shape of selectNumIdx must be [QBlockNum, headNum].
 - innerPrecise must be 0 (float32 softmax) or 1 (fp16 softmax). When the query input is BFLOAT16, the current implementation supports only innerPrecise=0. If a non-zero value is passed, the operator automatically normalizes it to 0 and uses float32 softmax.
 - qSeqlen and kvSeqlen do not need to be divisible by blockShape. Non-aligned scenarios are supported, and the actual number of blocks is calculated by rounding up.
-- qSeqlen is mandatory when qInputLayout is "TND" or "BNSD". kvSeqlen is mandatory when kvInputLayout is "TND" or "BNSD".
+- actualSeqLengthsOptional must be passed in when qInputLayout is "TND", and actualSeqLengthsKvOptional must be passed in when kvInputLayout is "TND". When the corresponding layout is "BNSD", the sequence length parameters can be passed as nullptr.
 - Sparse block indices must be within the valid range. Invalid positions are filled with -1.
 - Let the headNum of the input query be N1 and the headNum of the input key and value be N2. Then N1 >= N2 && N1 % N2 == 0.
 - Let G = N1 / N2. G must satisfy the following constraints: G < 128 && 128 % G == 0.

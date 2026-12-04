@@ -374,6 +374,7 @@ In the documentation constraints, the meanings of common fields are as follows:
                         <li>BNSD/BSND/TND: k/v must be contiguous. An error is reported if a non-contiguous tensor is passed in.</li>
                         <li>PA_BBND: only dim0 supports non-contiguous tensors.</li>
                         <li>PA_BNBD/PA_NZ: dim0 or dim1 supports non-contiguous tensors.</li>
+                        <li>Note: The stride of each dimension of a non-contiguous tensor must not be 0; otherwise, an error is reported.</li>
                     </ul>
                 </li>
             </ul>

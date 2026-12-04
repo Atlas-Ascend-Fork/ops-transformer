@@ -24,7 +24,7 @@
 > [!NOTE]
 >
 > <!-- npu="950" id10 -->
-> <term>Ascend 950PR&950DT products</term> supports `quant_mode=0` (non-quantized float16/bfloat16), `quant_mode=1` (FP8 quantization), `quant_mode=2/3` (MXFP4 quantization), and `quant_mode=6/7` (QK8/PV4 mixed quantization).
+> <term>Ascend 950PR&950DT products</term> supports `quant_mode=NO_QUANT` (0, non-quantized float16/bfloat16), `quant_mode=FP8_QUANT` (1, FP8 quantization), `quant_mode=MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT` (2/3, MXFP4 quantization), `quant_mode=MXFP8_OCP_QUANT` (4, MXFP8 OCP quantization), `quant_mode=HIF8_QKVP_PERTENSOR_QUANT` (5, HIF8 per-tensor quantization), and QK8/PV4 OCP and CX quantization (6/7).
 > <!-- end id10 -->
 > <!-- npu="910b,A3" id11 -->
 > <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support only `quant_mode=0` (non-quantized float16/bfloat16 input).
@@ -41,6 +41,8 @@
   - **Non-quantization scenario** (`quant_mode=0`, default): float16 or bfloat16 for Q, K, and V;
   - **FP8 scenario** (`quant_mode=1`): The Q, K, and V vectors are all of the type float8_e4m3fn, the FP32 dequantization scaling factor is carried, and the output is dequantized to float16 or bfloat16.
   - **MXFP4 scenario** (`quant_mode=2/3`): Q/K/V = float4_e2m1fn_x2 (passed as uint8), carries the float8_e8m0fnu descale tensor, and the output is dequantized to float16 or bfloat16.
+  - **MXFP8 scenario** (`quant_mode=MXFP8_OCP_QUANT`, 4): Q/K/V are float8_e4m3fn, carrying a float8_e8m0fnu descale tensor, and the output is dequantized to float16 or bfloat16.
+  - **HIF8 scenario** (`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`, 5): Q/K/V are passed in as uint8 and interpreted as HIFLOAT8, with FP32 per-tensor dequantization scaling factors provided respectively. The quantization scaling factor of the softmax result P is optional, and the output is float16 or bfloat16.
   - **QK8/PV4 scenario** (`quant_mode=6/7`): Q and K use float8_e4m3fn, and V uses FP4 values packed into uint8. Q, K, and V use E8M0 dequantization scales. The output is float16 or bfloat16.
 
 - **Formula**:
@@ -97,6 +99,27 @@ cann_ops_transformer.block_sparse_attention(
 >
 > All parameters following `*` can be transferred only in keyword mode.
 
+## Enumerations
+
+`quant_mode` supports passing in an `IntEnum` enumeration or the corresponding int value in the Python API. The enumeration is accessed through `cann_ops_transformer.ops.block_sparse_attention.QuantMode`:
+
+### quant_mode Enumeration
+
+| Enumeration Name | Value | Meaning |
+| :--- | :---: | :--- |
+| `NO_QUANT` | 0 | Non-quantized (default). Q/K/V are float16 or bfloat16 |
+| `FP8_QUANT` | 1 | FP8 quantization. Q/K/V are float8_e4m3fn, carrying FP32 dequantization scale factors |
+| `MXFP4_OCP_QUANT` | 2 | MXFP4 OCP quantization, quantization scale rounded down. Q/K/V are passed in as uint8 (float4_e2m1fn_x2) |
+| `MXFP4_CX_QUANT` | 3 | MXFP4 CX quantization, custom quantization range, quantization scale rounded up |
+| `MXFP8_OCP_QUANT` | 4 | MXFP8 OCP quantization. Q/K/V are float8_e4m3fn, scale is float8_e8m0fnu |
+| `HIF8_QKVP_PERTENSOR_QUANT` | 5 | HIF8 per-tensor quantization. Q/K/V are passed in as uint8 and interpreted as HIFLOAT8, q/k/v dequantization scale is float32 with shape [1] |
+| `QK_MXFP8_PV_MXFP4_OCP_QUANT` | 6 | QK8/PV4 OCP quantization |
+| `QK_MXFP8_PV_MXFP4_CX_QUANT` | 7 | QK8/PV4 CX quantization, the range can be specified through `dst_type_max` |
+
+> [!NOTE]
+>
+> The enumeration is `IntEnum` and can be passed directly as an int to the underlying operator. The API supports passing in enumeration name strings, enumerations, or corresponding int values. For the quantization formula, see Constraints.
+
 ## Parameter description
 
 | Parameter| Type| Optional/Required| Description| Data Type| Data Format| Dimension| Non-contiguous Tensor|
@@ -115,7 +138,7 @@ cann_ops_transformer.block_sparse_attention(
 | actual_seq_lengths_kv | list[int] | Mandatory for TND/Optional for others| Actual sequence length of the key/value corresponding to each batch| int64 | - | The length is B.| - |
 | return_softmax_lse | bool | Optional| Whether to enable the softmaxLse output. The default value is False.| BOOL | - | - | - |
 | mask_type | int | Optional| Mask type in the attention calculation. The default value is 0. Currently, only 0 is supported.| int64 | - | - | - |
-| quant_mode | int/QuantMode/str | Optional | Quantization mode. The default is 0. Modes 1, 2, and 3 select FP8, MXFP4 OCP, and MXFP4 CX. Modes 6 and 7 select QK8/PV4 OCP and CX. See "Constraints" for the supported inputs. | int64 | - | - | - |
+| quant_mode | int/QuantMode/str | Optional | Quantization mode. The default value is `NO_QUANT` (0). An enumeration name, an enumeration, or the corresponding int value can be passed. For the enumeration definition, see "quant_mode Enumeration". For the quantization formula, see "Constraints". | int64 | - | - | - |
 | block_size | int | Optional| Block size of PagedAttention. The default value is 0. Currently, PagedAttention is not supported. Only 0 is supported.| int64 | - | - | - |
 | pre_tokens | int | Optional| Number of tokens to be included in the sliding window attention. The default value is 2147483647. Currently, only 2147483647 is supported.| int64 | - | - | - |
 | next_tokens | int | Optional| Number of tokens to be included in the sliding window attention. The default value is 2147483647. Currently, only 2147483647 is supported.| int64 | - | - | - |
@@ -125,7 +148,7 @@ cann_ops_transformer.block_sparse_attention(
 | q_dequant_scale | Tensor | Optional| Dequantization scaling factor of a query| float32/float8_e8m0fnu | ND | See "Constraints".| × |
 | k_dequant_scale | Tensor | Optional| Dequantization scaling factor of the key| float32/float8_e8m0fnu | ND | See "Constraints".| × |
 | v_dequant_scale | Tensor | Optional| Dequantization scaling factor of value| float32/float8_e8m0fnu | ND | See "Constraints".| × |
-| p_quant_scale | Tensor | Optional| Quantization scaling factor of the softmax result p. This parameter is reserved and is not supported currently. The value must be None.| float32 | ND | - | × |
+| p_quant_scale | Tensor | Optional| Quantization scaling factor of the softmax result P. Only supported when `quant_mode=HIF8_QKVP_PERTENSOR_QUANT` (5). A float32 Tensor with shape [1] can be passed. When None is passed, 16.0 is used by default. In other modes, this parameter must be None.| float32 | ND | See "Constraints".| × |
 | attention_out_dtype | ScalarType | Optional| Data type of attentionOut. The default value is None. When quant_mode is 0, the value is the same as that of query by default. When quant_mode is not 0, this parameter is mandatory. Only float16 and bfloat16 are supported.| - | - | - | - |
 
 ## Return Values
@@ -143,12 +166,12 @@ cann_ops_transformer.block_sparse_attention(
 - The number of query headers N1 (determined by the query shape and not explicitly transferred by the interface) and num_key_value_heads (N2) must meet the N1 > = N2 && N1% N2 = = 0 requirement.
 - block_shape must contain two elements [block_x, block_y]. The value must be greater than 0. The restrictions on the multiples of each product are as follows:
   <!-- npu="950" id7 -->
-  - For <term>Ascend 950PR&950DT products</term>, block_y must be a multiple of 16. For MXFP4 quantization (`quant_mode=2/3`), both block_x and block_y must be a multiple of 64.
+  - For <term>Ascend 950PR&950DT products</term>, block_y must be a multiple of 16. For MXFP4 quantization (`quant_mode=MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT`, 2/3) and MXFP8 quantization (`quant_mode=MXFP8_OCP_QUANT`, 4), both block_x and block_y support only multiples of 64. For HIF8 quantization (`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`, 5), both block_x and block_y must be multiples of 16.
   <!-- end id7 -->
   <!-- npu="910b,A3" id8 -->
   - In <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The value of block_y must be a multiple of 128.
   <!-- end id8 -->
-- block_sparse_mask must be passed, and the shape must be [batch, headNum, ceilDiv(maxQS, block_x), ceilDiv(maxKVS, block_y)].
+- block_sparse_mask must be passed currently, and the shape must be [batch, headNum, qBlockNum, kvBlockNum]. For BNSD/BSND, when actual_seq_lengths and actual_seq_lengths_kv are passed, the last two dimensions can be computed based on the maximum actual length or S in the Q/K shape, and rounded up by block_x and block_y respectively.
 - actual_seq_lengths is mandatory when q_input_layout is set to TND. actual_seq_lengths_kv is mandatory when kv_input_layout is set to TND. The two parameters must be configured at the same time or not configured at the same time. If only one of them is configured, the request will be intercepted.
 - qSeqlen and kvSeqlen do not need to be exactly divided by block_shape. Non-alignment scenarios are supported. The actual number of blocks is rounded up.
 - inner_precise can only be set to 0, 1, or 4.
@@ -156,12 +179,12 @@ cann_ops_transformer.block_sparse_attention(
   - 1: Only query is supported. The fp16 data type is used when both the key and value are fp16. The performance is better but the precision is lower.
   - 4: mixed precision operation. fp16/bf16 is used for online softmax, and fp32 is used for rescale.
   <!-- npu="950,A3,910b" id9 -->
-  - <term>Ascend 950PR&950DT products</term>: The value can only be 4; <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The value can only be set to 0 or 1.
+  - For <term>Ascend 950PR&950DT products</term>, float16/bfloat16 input supports 0 or 4; FP8/MXFP4/MXFP8 quantization (`quant_mode=FP8_QUANT`/`MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT`/`MXFP8_OCP_QUANT`, 1/2/3/4) and QK8/PV4 (6/7) support only 4; HIF8 quantization (`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`, 5) supports only 0. For <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, only 0 or 1 can be set.
   <!-- end id9 -->
 - Currently, mask_type can only be set to 0, indicating that no mask is added.
 - Currently, block_size can only be set to 0, indicating that paged cache is not supported.
 - Currently, pre_tokens and next_tokens support only 2147483647, indicating that all tokens before and after the current token participate in the attention operation. That is, the sliding window attention is not supported.
-- atten_mask, block_table, and p_quant_scale are reserved parameters and must be set to None.
+- atten_mask and block_table are reserved parameters and must be None currently. `p_quant_scale` is optional only for HIF8 (`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`, 5), and must be None in other modes.
 - When quant_mode is 0 (non-quantization), q_dequant_scale, k_dequant_scale and v_dequant_scale must be None, and attention_out_dtype must be the same as that of the query by default.
 - If quant_mode is not 0 (quantization), attention_out_dtype is required and can only be float16 or bfloat16.
 
@@ -208,6 +231,32 @@ cann_ops_transformer.block_sparse_attention(
     $$
 
 - Advanced features such as atten_mask, PagedAttention, and softmaxLse are not supported.
+
+### Restrictions when quant_mode=4 (MXFP8 OCP quantization)
+
+- Only <term>Ascend 950PR&950DT products</term> is supported.
+- query, key, and value are float8_e4m3fn (the last dimension is the logical headDim and is not doubled). A descale tensor of the float8_e8m0fnu type needs to be provided, with the same shape as that of MXFP4.
+- attention_out_dtype must be float16 or bfloat16, and the shape of attentionOut is the same as that of query.
+- block_x and block_y must both be multiples of 64.
+- inner_precise must be 4. softmaxLse can be output. atten_mask and PagedAttention are not supported currently.
+- **Quantization formula** (emax=8 for e4m3): Take the quantization of P as an example. $P_{\text{max}}$ is the maximum absolute value of elements in a group (32 elements).
+
+    $$
+    P_{\text{Scale}} = 2^{\lfloor \log_2 P_{\text{max}} \rfloor - 8}
+    $$
+
+### Restrictions when quant_mode=5 (HIF8 per-tensor quantization)
+
+- Only <term>Ascend 950PR&950DT products</term> is supported. query, key, and value must all be uint8 and interpreted as HIFLOAT8. HIFLOAT8 input must use `quant_mode=HIF8_QKVP_PERTENSOR_QUANT` (5).
+- q_input_layout and kv_input_layout must be the same. Only TND, BNSD, and BSND are supported. The D axis of query, key, and value can only be 64 or 128.
+- q_dequant_scale, k_dequant_scale, and v_dequant_scale must be passed at the same time. All are float32 with the shape [1] and serve as the shared dequantization scaling factors for the whole query, key, and value tensors respectively. per-token or per-channel scaling factors are not supported.
+- p_quant_scale is optional. When passed, it must be float32 with the shape [1] and be a finite positive number, used to quantize the softmax result P. When None is passed, 16.0 is used by default. In other quantization modes, this parameter must be None.
+- q_dequant_scale, k_dequant_scale, v_dequant_scale, and scale_value must be finite. The effective scaling factor q_dequant_scale x k_dequant_scale x scale_value must be a finite non-negative number. The caller guarantees the preceding numeric constraints, and the API verifies only the type and shape of the scaling factors on the operator side.
+- inner_precise must be 0, and both online softmax and rescale are computed using float32.
+- block_sparse_mask must be passed. block_x and block_y must be positive numbers and multiples of 16. The Q/KV sequence lengths do not need to be divisible by the sparse block size.
+- mask_type must be 0, atten_mask and block_table must be None, block_size must be 0, and pre_tokens and next_tokens must be 2147483647.
+- attention_out_dtype must be float16 or bfloat16. The output shape is the same as that of query. When `return_softmax_lse=True`, the float32 softmax_lse can be returned.
+- dst_type_max does not participate in the computation in this mode. The recommended value is 0.0.
 
 ### Restrictions on quant_mode=6/7 (QK8/PV4 mixed quantization)
 

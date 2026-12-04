@@ -917,7 +917,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
       </tr>
       <tr>
         <td>Hckv</td>
-        <td>Dimension of the low-rank kv matrix</td>
+        <td>Dimension of the low-rank kv matrix, which is also the last dimension of queryOut</td>
         <td>Fixed value: 512</td>
       </tr>
       <tr>
@@ -975,12 +975,12 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
     </tbody>
   </table>
 
-<!-- npu="A3,910b" id8 -->
+  <!-- npu="A3,910b" id10 -->
   - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Dr=0 is supported, but only when weightQuantMode=2 and kvCacheQuantMode=3; in other scenarios, Dr is fixed at 64.
-<!-- end id8 -->
-<!-- npu="950" id9 -->
+  <!-- end id10 -->
+  <!-- npu="950" id11 -->
   - <term>Ascend 950PR&950DT products</term>: Dr=0 is not supported, and Dr is fixed at 64.
-<!-- end id9 -->
+  <!-- end id11 -->
 </details>
 
   <details>
@@ -1647,6 +1647,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
 
 ## Example
 
+<!-- npu="A3,910b" id8 -->
 The following sample code for <term>Atlas A2 products</term> and <term>Atlas A3 products</term> is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
   ```Cpp
@@ -2042,6 +2043,9 @@ The following sample code for <term>Atlas A2 products</term> and <term>Atlas A3 
   }
   ```
 
+<!-- end id8 -->
+
+<!-- npu="950" id9 -->
 <term>Ascend 950PR&950DT products</term> sample code is as follows, for reference only.
 
   ```Cpp
@@ -2426,3 +2430,5 @@ int main() {
     _exit(0);
 }
   ```
+
+<!-- end id9 -->

@@ -48,7 +48,7 @@
 
   where $\tilde{K} = \tilde{V}$ (shared KV), and $\tilde{K}$ is obtained by concatenating the original KV in the sliding window and the compressed KV within the causal boundary. The specific KV range participating in the calculation is determined by the template mode and mask parameters:
 
-  - Sliding window part (oriKv): For the $i_{S1}$-th Query token, its causal diagonal position is $\text{oriThreshold} = S2_{act} - S1_{act} + i_{S1} + 1$, and the window range is $[\max(\text{oriThreshold} - \text{oriWinLeft} - 1, 0), \text{ori\_threshold} + \text{ori\_win\_right})$.
+  - Sliding window part (oriKv): For the $i_{S1}$-th Query token, its causal diagonal position is $\text{oriThreshold} = S2_{act} - S1_{act} + i_{S1} + 1$, and the window range is $[\max(\text{oriThreshold} - \text{oriWinLeft} - 1, 0), \text{oriThreshold} + \text{oriWinRight})$.
 
   - Compressed KV part (cmpKv): The causal boundary threshold is $\text{cmpThreshold} = \lfloor \frac{\text{oriThreshold}}{\text{cmpRatio}} \rfloor$. In the HCA use case, the continuous compressed KV within $[0, \text{cmpThreshold})$ is taken; in the CSA use case, blocks are collected from the compressed KV on demand via TopK indices, and only blocks with $\text{beginIdx} < \text{cmpThreshold}$ are retained.
 
@@ -188,7 +188,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
           <li>If layoutQ is TND: (qT, qN, qD)</li>
         </ul>
       </td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>oriKvOptional (aclTensor*)</td>
@@ -231,7 +231,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>ND</td>
       <td>        The current shape is fixed to [1], corresponding to per-tensor quantization.
       </td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>oriKvDescaleOptional (aclTensor*)</td>
@@ -242,7 +242,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>ND</td>
       <td>        The shape is currently fixed to [1], corresponding to per-tensor quantization.
       </td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>cmpKvDescaleOptional (aclTensor*)</td>
@@ -253,7 +253,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>ND</td>
       <td>        The shape is currently fixed to [1], corresponding to per-tensor quantization.
       </td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>oriSparseIndicesOptional (aclTensor*)</td>
@@ -268,7 +268,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
         </ul>
         Here oriKvK is the TopK sparse selection count for oriKvOptional, and the supported range is greater than 0.
       </td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>cmpSparseIndicesOptional (aclTensor*)</td>
@@ -283,7 +283,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
         </ul>
         cmpKvK is the number of TopK sparse selections from cmpKvOptional. Values greater than 0 are supported.
       </td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>oriBlockTableOptional (aclTensor*)</td>
@@ -293,7 +293,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>INT32</td>
       <td>ND</td>
       <td>(b, Ceil(oriKvSMax/oriKvBlockSize))</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>cmpBlockTableOptional (aclTensor*)</td>
@@ -303,7 +303,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>INT32</td>
       <td>ND</td>
       <td>(b, Ceil(cmpKvSMax/cmpKvBlockSize))</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>cuSeqlensQOptional (aclTensor*)</td>
@@ -313,7 +313,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>INT32</td>
       <td>ND</td>
       <td>(b+1,)</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>cuSeqlensOriKvOptional (aclTensor*)</td>
@@ -323,7 +323,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>INT32</td>
       <td>ND</td>
       <td>(b+1,)</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>cuSeqlensCmpKvOptional (aclTensor*)</td>
@@ -333,17 +333,17 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>INT32</td>
       <td>ND</td>
       <td>(b+1,)</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>sequsedQOptional (aclTensor*)</td>
       <td>Input</td>
       <td>Indicates the number of tokens of q that actually participate in the calculation in different batches.</td>
-      <td>Currently, specifying this parameter is not supported.</td>
+      <td>Optional input, used to specify the valid length of q for each batch.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>(b,)</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>sequsedOriKvOptional (aclTensor*)</td>
@@ -353,7 +353,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>INT32</td>
       <td>ND</td>
       <td>(b,)</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>sequsedCmpKvOptional (aclTensor*)</td>
@@ -363,7 +363,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>INT32</td>
       <td>ND</td>
       <td>(b,)</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>cmpResidualKvOptional (aclTensor*)</td>
@@ -373,7 +373,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>INT32</td>
       <td>ND</td>
       <td>(b,)</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>oriTopkLengthOptional (aclTensor*)</td>
@@ -387,7 +387,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
           <li>When layoutQ is TND: (qT, kvN)</li>
         </ul>
       </td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>cmpTopkLengthOptional (aclTensor*)</td>
@@ -401,7 +401,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
           <li>When layoutQ is TND: (qT, kvN)</li>
         </ul>
       </td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>sinksOptional (aclTensor*)</td>
@@ -411,7 +411,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>FLOAT32</td>
       <td>ND</td>
       <td>(qN,)</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>metadataOptional (aclTensor*)</td>
@@ -421,7 +421,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>INT32</td>
       <td>ND</td>
       <td>(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>quantMode (int64_t)</td>
@@ -457,7 +457,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>oriMaskMode (int64_t)</td>
       <td>Input</td>
       <td>Mask mode for computing q and oriKv.</td>
-      <td>Supported values:<br>0: No Mask.<br>3: RightDownCausal mode.<br>4: Band mode.</td>
+      <td>Supported values:<br>0: No Mask.<br>3: RightDownCausal mode.<br>4: SlidingWindow mode.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -516,8 +516,8 @@ aclnnStatus aclnnQuantSparseFlashMla(
     <tr>
       <td>topkValueMode (int64_t)</td>
       <td>Input</td>
-      <td>Mode of topk index values.</td>
-      <td>Currently, 1 is supported.</td>
+      <td>Topk index value mode. When the value is 1, the sparse indices represent logical token indices; when the value is 2, the sparse indices in the PA_BBND layout represent physical token offsets, that is, physical_block_id * block_size + offset_in_block, where physical_block_id indicates the actual physical block number and offset_in_block indicates the offset within the actual physical block.</td>
+      <td>Supports 1 and 2.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -547,16 +547,16 @@ aclnnStatus aclnnQuantSparseFlashMla(
       <td>softmaxLseOutOptional (aclTensor*)</td>
       <td>Output</td>
       <td>Log-sum-exp result of softmax.</td>
-      <td>Returns a placeholder tensor when returnSoftmaxLse is false; returns the log-sum-exp result of softmax when returnSoftmaxLse is true.</td>
+      <td>When returnSoftmaxLse is false, LSE is not calculated; when true, the result is written to the tensor provided by the caller.</td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>        <ul>
-          <li>When layoutQ is BSND: (b, kvN, qS, qN/kvN)</li>
-          <li>When layoutQ is TND: (kvN, qS, qN/kvN)</li>
-          <li>When returnSoftmaxLse is false: placeholder tensor</li>
+          <li>When returnSoftmaxLse is true and layoutQOptional is BSND: (b, kvN, qS, qN/kvN)</li>
+          <li>When returnSoftmaxLse is true and layoutQOptional is TND: (kvN, qT, qN/kvN)</li>
+          <li>When returnSoftmaxLse is false, the sample passes in an empty FLOAT32 tensor with shape [0] as a placeholder on the caller side.</li>
         </ul>
       </td>
-      <td></td>
+      <td>×</td>
     </tr>
     <tr>
       <td>workspaceSize (uint64_t*)</td>
@@ -691,13 +691,13 @@ aclnnStatus aclnnQuantSparseFlashMla(
 
   - Inputs such as cuSeqlensQOptional, cuSeqlensOriKvOptional, cuSeqlensCmpKvOptional, sequsedQOptional, sequsedOriKvOptional, sequsedCmpKvOptional, cmpResidualKvOptional, oriBlockTableOptional, and cmpBlockTableOptional are tensors. The operator cannot obtain the actual values of tensors during the Tiling phase, so tiling does not validate the values. You must ensure correctness. If invalid values are passed to these parameters, undefined behavior occurs (such as precision issues and program crashes caused by illegal memory access).
   - The input parameters of aclnnQuantSparseFlashMlaMetadata and aclnnQuantSparseFlashMla should be consistent across calls. The operator is split into two APIs called separately and cannot perform validation itself. You must ensure correctness. If the parameters passed to the APIs are inconsistent, undefined behavior occurs (such as precision issues and program crashes caused by illegal memory access).
-  - oriTopkLengthOptional and cmpTopkLengthOptional indicate the lengths of ori/cmp sparseIndices actually participating in calculation. The values must not be greater than the size of the last dimension of sparseIndicesOptional. When sequsedQOptional is passed in, the values in the valid part of topkLength must be greater than or equal to 0.
-  - When oriMaskMode/cmpMaskMode is 0, oriKvK/cmpKvK must be greater than or equal to the maximum value of oriTopkLengthOptional/cmpTopkLengthOptional.
+  - oriTopkLengthOptional and cmpTopkLengthOptional indicate the lengths of oriSparseIndicesOptional and cmpSparseIndicesOptional that actually participate in the calculation, respectively. In sparse computation scenarios where the corresponding oriMaskMode or cmpMaskMode is 0, the length value at a valid q position must be non-negative; the actual computation length is the smaller of this value and the size of the last dimension of the corresponding index tensor, and the part exceeding the index width does not participate in the calculation.
+  - When calling aclnnQuantSparseFlashMlaMetadata, if the main operator passes in oriSparseIndicesOptional or cmpSparseIndicesOptional, the corresponding oriTopk or cmpTopk must be equal to the size of the last dimension of the index tensor, to ensure that the core partition and the main operator use the same index width.
   - cmpResidualKvOptional is used together with cmpRatio to restore the KV length before compression. The value of each batch must be less than cmpRatio. It can be passed in only when cmpMaskMode is 3 and cmpRatio != 1; it must not be passed in when cmpMaskMode is 0 or cmpRatio equals 1.
   - attnOutOut: tensor type, output in the formula. Supported data type: BFLOAT16. Supported data format: ND. Constraint: the shape of this output parameter must be the same as the shape of input q.
-  - When returnSoftmaxLse=False, a tensor with shape [1] and value 0 is returned; when returnSoftmaxLse=True, the FLOAT32 log-sum-exp result is returned.
+  - When returnSoftmaxLse=false, LSE is not calculated. The sample constructs an empty FLOAT32 tensor with shape [0] on the caller side and passes it in through softmaxLseOutOptional. When true, the FLOAT32 result is written to the output tensor provided by the caller.
   - cuSeqlensQOptional, cuSeqlensOriKvOptional, and cuSeqlensCmpKvOptional must satisfy the following requirements: the first element is 0 and the sequence is non-decreasing as a whole, that is, each element is not less than its previous element.
-  - When layoutKv is PA_BBND, oriKvOptional and cmpKvOptional support non-contiguous axis 0.
+  - When layoutKvOptional is PA_BBND, oriKvOptional and cmpKvOptional support non-contiguous axis 0, and the stride of each dimension of a non-contiguous tensor must not be 0. Other non-contiguous layouts are not supported.
   - For dimensions denoted by the same symbol in the shapes of parameters, the actual values of the corresponding axes must be consistent.
 
 ### Feature Parameter Group
@@ -937,7 +937,7 @@ metadataOptional Validation
         <tr>
             <td>oriMaskMode</td>
             <td>                <ul>
-                    <li>The dtype is INT32.</li>
+                    <li>The dtype is INT64.</li>
                     <li>The supported input range is only 0, 3, and 4. The default value is 0.</li>
                 </ul>
             </td>
@@ -953,7 +953,7 @@ metadataOptional Validation
          <tr>
              <td>cmpMaskMode</td>
              <td>                 <ul>
-                     <li>dtype supports INT32.</li>
+                     <li>dtype supports INT64.</li>
                      <li>Supports an input range of only 0 and 3. The default value is 0.</li>
                  </ul>
              </td>
@@ -969,7 +969,7 @@ metadataOptional Validation
         <tr>
             <td>oriWinLeft/oriWinRight</td>
             <td>                <ul>
-                    <li>dtype supports INT32.</li>
+                    <li>dtype supports INT64.</li>
                     <li>Supports an input range of only -1 and >= 0.</li>
                 </ul>
             </td>
@@ -1131,8 +1131,8 @@ metadataOptional Validation
         <tr>
             <td>cmpRatio</td>
             <td>                <ul>
-                    <li>dtype supports INT32.</li>
-                    <li>Indicates the compression ratio of cmpKvOptional relative to the KV length before compression. The value must be greater than 0.</li>
+                    <li>dtype supports INT64.</li>
+                    <li>Indicates the compression ratio of cmpKvOptional relative to the KV length before compression. The value range is 1 to 128.</li>
                     <li>Default value is 1.</li>
                 </ul>
             </td>
@@ -1186,7 +1186,7 @@ metadataOptional Validation
                 </ul>
             </td>
             <td>                <ul>
-                    <li>Validated only when cmpSparseIndicesOptional is passed.</li>
+                    <li>Validated only when cmpKvOptional is passed.</li>
                     <li>Optional.</li>
                 </ul>
             </td>
@@ -1240,8 +1240,8 @@ metadataOptional Validation
         <tr>
             <td>topkValueMode</td>
             <td>                <ul>
-                    <li>dtype supports INT32.</li>
-                    <li>topK index value mode, default value is 1.</li>
+                    <li>dtype supports INT64.</li>
+                    <li>Supports 1 and 2.</li>
                 </ul>
             </td>
             <td>Optional attribute, default value is 1</td>
@@ -1394,10 +1394,15 @@ Paged Attention is enabled when layoutKv is PA_BBND.
 
 The following sample code is for reference only. For details about the compilation and execution process, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
+This example uses Q with the TND layout and KV with the PA_BBND layout to demonstrate CSA: a sliding window is used for the original KV, and the compressed KV is computed based on TopK indices. For the input parameter combinations required by SWA and HCA, see [Computation Mode Description](#computation-mode-description).
+
+After successful execution, the example prints the first 10 elements of the BFLOAT16 attention output with the shape (1, 64, 512); this example disables LSE, so the LSE result is not printed.
+
 ```cpp
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <numeric>
@@ -1405,7 +1410,7 @@ The following sample code is for reference only. For details about the compilati
 #include <vector>
 #include "acl/acl.h"
 #include "aclnnop/aclnn_quant_sparse_flash_mla.h"
-#include "aclnnop/aclnn_mixed_quant_sparse_flash_mla_metadata.h"
+#include "aclnnop/aclnn_quant_sparse_flash_mla_metadata.h"
 
 #define CHECK_RET(cond, return_expr)                                                                                   \
     do {                                                                                                               \
@@ -1537,7 +1542,6 @@ int main()
     int64_t oriMaskMode = 4;
     int64_t cmpMaskMode = 3;
     int64_t quantMode = 1;
-    int64_t ropeHeadDim = 64;
     double softmaxScale = 1.0 / sqrt(static_cast<double>(D));
 
     int64_t kvD = D;
@@ -1547,6 +1551,7 @@ int main()
     int64_t oriBlockNum = ((s2Act + oriBlockSize - 1) / oriBlockSize) * B;
     int64_t cmpBlockNum = ((cmpKvLen + cmpBlockSize - 1) / cmpBlockSize) * B;
 
+    // For the Q in TND layout, batches are concatenated along the T axis. For the KV in PA_BBND layout, KV is stored in blocks, and the block table width is rounded up.
     std::vector<int64_t> qShape = {T1, N1, D};
     std::vector<int64_t> oriKvShape = {oriBlockNum, oriBlockSize, N2, kvD};
     std::vector<int64_t> cmpKvShape = {cmpBlockNum, cmpBlockSize, N2, kvD};
@@ -1558,6 +1563,7 @@ int main()
     std::vector<int64_t> seqUsedCmpKvShape = {B};
     std::vector<int64_t> cmpResidualKvShape = {B};
     std::vector<int64_t> sinksShape = {N1};
+    // The metadata output length is calculated from the number of Cube and Vector cores available in the current thread, and then aligned to 1024 elements.
     uint32_t aicNum = 0;
     uint32_t aivNum = 0;
     if (aclrtGetResInCurrentThread(ACL_RT_DEV_RES_CUBE_CORE, &aicNum) != ACL_SUCCESS ||
@@ -1569,7 +1575,8 @@ int main()
     std::vector<int64_t> metadataShape = {(elements + metadataAlignment - 1) / metadataAlignment * metadataAlignment};
     std::vector<int64_t> descaleShape = {1};
     std::vector<int64_t> attnOutShape = {T1, N1, D};
-    std::vector<int64_t> softmaxLseShape = {T1, N1, 1};
+    // In this example returnSoftmaxLse is false, so an empty tensor is used as the LSE output placeholder.
+    std::vector<int64_t> softmaxLseShape = {0};
     std::vector<int64_t> emptyShape = {0};
 
     void *qDeviceAddr = nullptr;
@@ -1623,6 +1630,7 @@ int main()
     int64_t attnOutSize = GetShapeSize(attnOutShape);
     int64_t softmaxLseSize = GetShapeSize(softmaxLseShape);
 
+    // Q and the two types of KV are filled with a fixed HIFLOAT8 code 0x08, and all per-tensor descale coefficients are 1.
     std::vector<uint8_t> qHostData = MakeHif8Data(qSize);
     std::vector<uint8_t> oriKvHostData = MakeHif8Data(oriKvSize);
     std::vector<uint8_t> cmpKvHostData = MakeHif8Data(cmpKvSize);
@@ -1630,6 +1638,7 @@ int main()
     std::vector<float> oriKvDescaleHostData = {1.0f};
     std::vector<float> cmpKvDescaleHostData = {1.0f};
     std::vector<int32_t> cmpSparseIndicesHostData(cmpSparseIndicesSize);
+    // Block tables map physical blocks in order. The cumulative Q length and the actual KV length are derived from the example shapes above.
     std::vector<int32_t> oriBlockTableHostData(oriBlockTableSize);
     std::iota(oriBlockTableHostData.begin(), oriBlockTableHostData.end(), 0);
     std::vector<int32_t> cmpBlockTableHostData(cmpBlockTableSize);
@@ -1650,6 +1659,7 @@ int main()
     std::vector<uint16_t> attnOutHostData = MakeBf16Data(attnOutSize, 0.0f);
     std::vector<float> softmaxLseHostData(softmaxLseSize, 0.0f);
 
+    // Fix the random seed and generate K indices within the compressed KV sequence range for each Q token and KV head.
     std::mt19937 gen(42);
     for (int64_t t = 0; t < T1; t++) {
         for (int64_t n = 0; n < N2; n++) {
@@ -1715,15 +1725,16 @@ int main()
     char layoutQ[] = "TND";
     char layoutKv[] = "PA_BBND";
 
+    // First query the workspace size of the Metadata operator, allocate device memory as needed, and execute core partition.
     uint64_t metadataWorkspaceSize = 0;
     aclOpExecutor *metadataExecutor = nullptr;
 
-    ret = aclnnMixedQuantSparseFlashMlaMetadataGetWorkspaceSize(
+    ret = aclnnQuantSparseFlashMlaMetadataGetWorkspaceSize(
         cuSeqLensQ, cuSeqLensOriKv, cuSeqLensCmpKv, seqUsedQ, seqUsedOriKv, seqUsedCmpKv, cmpResidualKv, nullptr,
-        nullptr, N1, N2, D, quantMode, B, S1, S2, cmpKvLen, 0, K, ropeHeadDim, cmpRatio, oriMaskMode, cmpMaskMode,
+        nullptr, N1, N2, D, quantMode, B, S1, S2, cmpKvLen, 0, K, cmpRatio, oriMaskMode, cmpMaskMode,
         oriWinLeft, oriWinRight, layoutQ, layoutKv, true, true, metadata, &metadataWorkspaceSize, &metadataExecutor);
     CHECK_RET(ret == ACL_SUCCESS,
-              LOG_PRINT("aclnnMixedQuantSparseFlashMlaMetadataGetWorkspaceSize failed. ERROR: %d\n", ret);
+              LOG_PRINT("aclnnQuantSparseFlashMlaMetadataGetWorkspaceSize failed. ERROR: %d\n", ret);
               return ret);
 
     void *metadataWorkspaceAddr = nullptr;
@@ -1732,14 +1743,15 @@ int main()
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate metadata workspace failed. ERROR: %d\n", ret); return ret);
     }
 
-    ret = aclnnMixedQuantSparseFlashMlaMetadata(metadataWorkspaceAddr, metadataWorkspaceSize, metadataExecutor, stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMixedQuantSparseFlashMlaMetadata failed. ERROR: %d\n", ret);
+    ret = aclnnQuantSparseFlashMlaMetadata(metadataWorkspaceAddr, metadataWorkspaceSize, metadataExecutor, stream);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnQuantSparseFlashMlaMetadata failed. ERROR: %d\n", ret);
               return ret);
 
     ret = aclrtSynchronizeStream(stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream after metadata failed. ERROR: %d\n", ret);
               return ret);
 
+    // Pass the core partition result to the main operator, query the workspace size of the main operator, allocate memory, and then execute the attention computation.
     uint64_t workspaceSize = 0;
     aclOpExecutor *executor = nullptr;
 
@@ -1763,6 +1775,7 @@ int main()
     ret = aclrtSynchronizeStream(stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
+    // After stream synchronization, copy the attention output back to the host and print the first 10 elements.
     PrintOutResult(attnOutShape, &attnOutDeviceAddr);
 
     aclDestroyTensor(q);
@@ -1798,6 +1811,15 @@ int main()
     if (cuSeqLensQDeviceAddr != nullptr) {
         aclrtFree(cuSeqLensQDeviceAddr);
     }
+    if (cuSeqLensOriKvDeviceAddr != nullptr) {
+        aclrtFree(cuSeqLensOriKvDeviceAddr);
+    }
+    if (cuSeqLensCmpKvDeviceAddr != nullptr) {
+        aclrtFree(cuSeqLensCmpKvDeviceAddr);
+    }
+    if (seqUsedQDeviceAddr != nullptr) {
+        aclrtFree(seqUsedQDeviceAddr);
+    }
     if (seqUsedOriKvDeviceAddr != nullptr) {
         aclrtFree(seqUsedOriKvDeviceAddr);
     }
@@ -1810,7 +1832,9 @@ int main()
     aclrtFree(sinksDeviceAddr);
     aclrtFree(metadataDeviceAddr);
     aclrtFree(attnOutDeviceAddr);
-    aclrtFree(softmaxLseDeviceAddr);
+    if (softmaxLseDeviceAddr != nullptr) {
+        aclrtFree(softmaxLseDeviceAddr);
+    }
     if (metadataWorkspaceSize > 0) {
         aclrtFree(metadataWorkspaceAddr);
     }

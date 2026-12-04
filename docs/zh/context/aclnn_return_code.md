@@ -1,7 +1,7 @@
 # aclnn返回码
 
 调用aclnn API时，全文统一使用一个标准名称（如"返回码"），将表1标题与表2标题、表头列名统一为"返回码"相关表述，如"返回码名称""返回码值""返回码说明"如[表1](#table1)所示。
-对于异常状态码值，可以通过aclGetRecentErrMsg接口（《[Runtime运行时API](https://hiascend.com/document/redirect/CannCommunityRuntimeApi)》）获取异常信息，可根据报错提示排查问题或联系技术支持。
+对于异常状态码值，可以通过[aclGetRecentErrMsg接口](https://hiascend.com/document/redirect/CannCommunityruntimeapiaclGetRecentErrMsg)获取异常信息，您可以根据报错提示排查问题或者[issue](https://gitcode.com/cann/ops-transformer/issues)。
 
 **表1** 返回状态码 <a id="table1"></a>
 

@@ -35,6 +35,10 @@
   2. The relevance results are multiplied by the dequantization scales `query_dequant_scale` ($Scale_Q$) and `key_dequant_scale` ($Scale_K^T$) corresponding to `query` and `key`. After the invalid negative relevance signals are filtered out through the activation function $ReLU$, the relevance score vector between the current token and all preceding tokens is obtained.
   3. After being multiplied by the weight coefficient `weights` ($W$), the top $Top-k$ index values are selected along the g dimension to obtain the output `sparse_indices`, and the corresponding `sparse_values` are output as the input to Attention.
 
+  This API also provides a two-level TopK candidate source mode. In addition to position-level TopK, the two-level TopK candidate source mode divides the logical Key positions into blocks by `candidate_block_size`, and selects candidate blocks based on the maximum score of the visible tokens within each block. When the visible prefix ends with fewer tokens than a full block, the trailing block is preferentially retained. Candidate selection shares the relevance scores with position-level TopK and does not change the definition of position-level TopK.
+
+  The candidate outputs include the logical block index `candidate_block_indices` and the number of actually valid candidates per row `candidate_block_length`, for use by `quant_sparse_lightning_indexer`.
+
   DCP (Decode Context Parallel) is enabled when `cp_world > 1` and is exposed through the `.dcp` overloads.
   `causal_seqlens_kv_global` (INT32, shape `(B,)`) is required. Only TND/PA_BBND and `mask_mode=3` are supported,
   `cmp_ratio=1`, `return_value=1`, and `quant_mode=2`, with candidate disabled. `sparse_values` is BF16;
@@ -109,6 +113,8 @@ cann_ops_transformer.quant_lightning_indexer(
 ) -> (Tensor, Tensor)
 ```
 
+>**NOTE:** `candidate_topk_blocks` and `candidate_block_size` configure the two-level TopK candidate source mode and must be passed together by keyword. When neither is passed, a 2-tuple `(sparse_indices, sparse_values)` is returned; when both are passed, a 4-tuple `(sparse_indices, sparse_values, candidate_block_indices, candidate_block_length)` is returned. `(2048, 8)` enables candidate selection and `(-1, -1)` disables it; in the latter case, the last two outputs are empty tensors. When `return_value` is 1, `sparse_values` returns the scores that correspond one-to-one to `sparse_indices` by slot; when it is 0, an empty tensor is returned. The metadata API always returns one Tensor, and the candidate parameters must be consistent with those of the computation API.
+
 ### candidate overload (Ascend910B/Ascend910_93)
 
 `quant_lightning_indexer` and `quant_lightning_indexer_metadata` each provide a `.candidate` overload:
@@ -143,6 +149,8 @@ filled with `-1`. When both candidate parameters are omitted, it returns two ten
 
 ### quant_lightning_indexer_metadata
 
+The base API and the two-level TopK candidate source mode share the following table. For the specification limits of the two-level TopK candidate source mode, see [Constraints](#constraints).
+
 | Name | Type | Required/Optional | Description | Data Type | Dimension (Shape) |
 |--------|----------|-----------|------|----------|-------------|
 | num_heads_q | int | Required | Number of heads for q. | int64 | - |
@@ -162,12 +170,16 @@ filled with `-1`. When both candidate parameters are omitted, it returns two ten
 | layout_k | str | Optional | Layout of k. Supports BSND, TND, and PA_BBND. The default value is BSND. | string | - |
 | mask_mode | int | Optional | Sparse mode. 0 indicates No mask, and 3 indicates rightDownCausal mode. The default value is 0. | int64 | - |
 | cmp_ratio | int | Optional | Compression ratio of k. Value range: [1, 128]. The default value is 1, indicating no compression. | int64 | - |
+| candidate_topk_blocks | int | Optional | Number of candidate blocks. Must be provided by keyword together with candidate_block_size; candidate selection is disabled when both are -1, and only 2048 is supported when enabled. | int64 | - |
+| candidate_block_size | int | Optional | Number of logical Key positions in each candidate block. Must be -1 when candidate_topk_blocks is -1 and 8 when it is 2048; use the same configuration as the subsequent quant_sparse_lightning_indexer. | int64 | - |
 | causal_seqlens_kv_global | Tensor | Optional | Global exclusive causal upper bound C for each request in DCP (Decode Context Parallel). Required when cp_world > 1; must be None for non-DCP. Data format: ND. | int32 | (b,) |
 | cp_world | int | Optional | CP group size for DCP. Values greater than 1 enable DCP. The default value is None (non-DCP). | int64 | - |
 | cp_rank | int | Optional | Current DCP rank. Must satisfy 0 \<= cp_rank \< cp_world. Must be explicitly provided when cp_world > 1; it cannot be None. | int64 | - |
 | cp_kv_cache_interleave_size | int | Optional | DCP KV cache interleave size. Must be greater than or equal to 1. Must be explicitly provided when cp_world > 1; it cannot be None. | int64 | - |
 
 ### quant_lightning_indexer
+
+The base API and the two-level TopK candidate source mode share the following table. For the specification limits of the two-level TopK candidate source mode, see [Constraints](#constraints).
 
 | Name | Type | Required/Optional | Description | Data Type | Dimension (Shape) |
 |--------|----------|-----------|------|----------|-------------|
@@ -192,6 +204,8 @@ filled with `-1`. When both candidate parameters are omitted, it returns two ten
 | mask_mode | int | Optional | Mask mode. 0 indicates the defaultMask mode, and 3 indicates the rightDownCausal mode. Default value is 0. | int64 | - |
 | cmp_ratio | int | Optional | Used for sparse computation, indicating the compression ratio of k. Default value is 1, indicating no compression. | int64 | - |
 | return_value | int | Optional | Whether to return the `sparse_values` corresponding to `sparse_indices`. 0 indicates not returning, and 1 indicates returning. Default value is 0. | int64 | - |
+| candidate_topk_blocks | int | Optional | Number of candidate blocks. Must be provided by keyword together with candidate_block_size; candidate selection is disabled when both are -1, and only 2048 is supported when enabled. | int64 | - |
+| candidate_block_size | int | Optional | Number of logical Key positions in each candidate block. Must be -1 when candidate_topk_blocks is -1 and 8 when it is 2048; use the same configuration as the subsequent quant_sparse_lightning_indexer. | int64 | - |
 | causal_seqlens_kv_global | Tensor | Optional | Global exclusive causal upper bound C for each request in DCP (Decode Context Parallel). Required when cp_world > 1; must be None for non-DCP. Data format: ND. | int32 | (b,) |
 | cp_world | int | Optional | CP group size for DCP. Values greater than 1 enable DCP. The default value is None (non-DCP). | int64 | - |
 | cp_rank | int | Optional | Current DCP rank. Must satisfy 0 \<= cp_rank \< cp_world. Must be explicitly provided when cp_world > 1; it cannot be None. | int64 | - |
@@ -207,10 +221,21 @@ filled with `-1`. When both candidate parameters are omitted, it returns two ten
 
 ### quant_lightning_indexer
 
+When no candidate parameters are provided, two tensors are returned: `(sparse_indices, sparse_values)`.
+
 | Name | Type | Required/Optional | Description | Data Type | Dimension (Shape) |
 |--------|----------|-----------|------|----------|-------------|
 | sparse_indices | Tensor | Required | Indices output in the formula. Empty tensors are not supported. Invalid parts are filled with -1. The data format is ND. | int32 | (b,q_s,k_n,topk) when layout_q is BSND; (q_t,k_n,topk) when layout_q is TND |
 | sparse_values | Tensor | conditional output | Values output corresponding to Indices in the formula. When return_value is 1, corresponding values are output; when return_value is 0, an empty tensor with shape [0] is output. Invalid parts are filled with -inf. The data format is ND. | bfloat16 | (b,q_s,k_n,topk) when layout_q is BSND; (q_t,k_n,topk) when layout_q is TND; (0,) when return_value is 0 |
+
+When both candidate parameters are provided, four tensors are returned: `(sparse_indices, sparse_values, candidate_block_indices, candidate_block_length)`.
+
+| Name | Type | Required/Optional | Description | Data Type | Dimension (Shape) |
+|--------|----------|-----------|------|----------|-------------|
+| sparse_indices | Tensor | Required | Position-level TopK index output. Candidate selection does not change its definition. Invalid parts are filled with -1. | int32 | (b,q_s,k_n,topk) when layout_q is BSND; (q_t,k_n,topk) when layout_q is TND |
+| sparse_values | Tensor | Optional | When return_value is 1, returns the scores corresponding to the position indices; invalid parts are filled with -inf. When return_value is 0, an empty tensor is returned. | bfloat16 | Same as sparse_indices when return_value is 1; (0,) when return_value is 0 |
+| candidate_block_indices | Tensor | Required | Candidate logical block numbers. For each row, the first candidate_block_length slots are valid candidates and the remaining slots are filled with -1; an empty tensor is returned when candidate selection is disabled. | int32 | (b,q_s,k_n,candidate_topk_blocks) when enabled and layout_q is BSND, (q_t,k_n,candidate_topk_blocks) when layout_q is TND; (0,) when disabled |
+| candidate_block_length | Tensor | Required | Number of actually valid candidate blocks per row, in the range [0, candidate_topk_blocks]; an empty tensor is returned when candidate selection is disabled. | int32 | (b,q_s,k_n) when enabled and layout_q is BSND, (q_t,k_n) when layout_q is TND; (0,) when disabled |
 
 ## Constraints
 
@@ -241,6 +266,7 @@ filled with `-1`. When both candidate parameters are omitted, it returns two ten
   - layout_k supports PA_BBND and TND: when num_heads_q is 64, only PA_BBND is supported, and seqused_k must be passed; when num_heads_q is 24/32, PA_BBND (seqused_k must be passed) or TND (cu_seqlens_k must be passed, and seqused_k is not supported) is supported.
   - cmp_ratio only supports powers of 2: 1/2/4/8/16/32/64/128; only 1 is supported when num_heads_q is 24/32.
   - The return_value function is not supported; passing this parameter is not recommended.
+  - The two-level TopK candidate source mode can be enabled on products in this series: passing both `candidate_topk_blocks=2048` and `candidate_block_size=8` to `quant_lightning_indexer` enables it (returning a 4-tuple); when enabled, topk only supports [1, 2048]; when no candidate parameters are passed, the behavior is exactly the same as the existing version (returning a 2-tuple).
   - When num_heads_q is 24/32, the TND Padding feature is not supported: do not pass in seqused_q when layout_q is TND; passing it causes the API to report an error.
 <!-- end id7 -->
 <!-- npu="950" id5 -->
@@ -254,6 +280,7 @@ filled with `-1`. When both candidate parameters are omitted, it returns two ten
   - For query and key, float8_e4m3fn is supported when quant_mode is 1/3, HIfloat8 is supported when quant_mode is 4, float4_e2m1 is supported when quant_mode is 5, and int8 is supported when quant_mode is 2.
   - For query_dequant_scale and key_dequant_scale, float8_e8m0 is supported when quant_mode is 3/5, float32 is supported when quant_mode is 1/4, and float16 is supported when quant_mode is 2.
   - For weights, float16 is supported when quant_mode is 2, and float32 is supported when quant_mode is 1/3/4/5.
+  - The two-level TopK candidate source mode can be enabled on products in this series: passing both `candidate_topk_blocks=2048` and `candidate_block_size=8` to `quant_lightning_indexer` enables it (returning a 4-tuple); when enabled, quant_mode must be 5, num_heads_q only supports [1, 32], topk supports [1, 8192], and return_value is in {0, 1}; when return_value is 1, sparse_values outputs the actual position-level TopK scores; when no candidate parameters are passed, the behavior is exactly the same as the existing version (returning a 2-tuple).
 <!-- end id5 -->
 
 ### Feature Parameter Group
@@ -265,6 +292,7 @@ filled with `-1`. When both candidate parameters are omitted, it returns two ten
 |   SeqLens parameter group   | cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k, max_seqlen_q |
 |   Sparse compression parameter group    | cmp_ratio, cmp_residual_k |
 | Paged Attention parameter group | block_table |
+| Two-level TopK candidate source mode parameter group | candidate_topk_blocks, candidate_block_size, candidate_block_indices, candidate_block_length |
 | DCP parameter group | causal_seqlens_kv_global, cp_world, cp_rank, cp_kv_cache_interleave_size |
 
 ### Baseline Information

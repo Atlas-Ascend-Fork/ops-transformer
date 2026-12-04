@@ -5,7 +5,7 @@
 ## Applicable Products
 
 <!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Not supported
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
 - <term>Atlas A3 products</term>: Supported
@@ -27,7 +27,7 @@
 
 - **Description**: The MoE permute operation. It broadcasts tokens and optional probs based on indices, sorts them, and slices them according to the range specified in rangeOptional.
 - **Formula**:
-  - When paddedMode is `false`, the formula is as follows. topK indicates the number of experts selected for each token. If Indices is 2-dimensional, topK equals the size of the last dimension of Indices. If Indices is 1-dimensional, topK is 1.
+  - When paddedMode is `false`, the formula is as follows. topK indicates the number of experts selected for each token. If Indices is 2-dimensional, topK equals the size of the last dimension of Indices. If Indices is 1-dimensional, topK is 1. In the parameter table and constraints below, topK_num refers to topK.
 
     $$
     sortedIndicesFirst=argSort(\text{flatten}(Indices))
@@ -41,6 +41,10 @@
 
     $$
     permuteTokensOut[sortedIndicesOut[i] - rangeOptional[0]]=tokens[i//topK]
+    $$
+
+    $$
+    permuteProbsOut[sortedIndicesOut[i] - rangeOptional[0]]=probsOptional[i]
     $$
 
   - When paddedMode is `true` (not supported yet):
@@ -110,7 +114,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>tokens</td>
       <td>Input</td>
       <td>Represents the input tokens in permute.</td>
-      <td><ul><li>Empty tensors are supported.</li><li>Must be a 2D tensor with shape (num_tokens, hidden_size).</li></ul></td>
+      <td><ul><li>Empty tensors are not supported.</li><li>Must be a 2D tensor with shape (num_tokens, hidden_size).</li></ul></td>
       <td>BFLOAT16, FLOAT16, FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -120,7 +124,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>indices</td>
       <td>Input</td>
       <td>Represents the expert indices of the input tokens.</td>
-      <td><ul><li>Supports empty tensors.</li><li>Requires a 1D or 2D shape.</li><li>When paddedMode is false, indicates the topK expert indices for processing each input token, with a shape of (num_tokens, topK_num) or (num_tokens).</li><li>When paddedMode is true, indicates the token indices selected by each expert (not supported yet).</li><li>The number of elements must be less than 16777215, and the values must be greater than or equal to 0 and less than 16777215.</li></ul></td>
+      <td><ul><li>Empty tensors are not supported.</li><li>Requires a 1D or 2D shape.</li><li>When paddedMode is false, indicates the topK expert indices for processing each input token, with a shape of (num_tokens, topK_num) or (num_tokens).</li><li>When paddedMode is true, indicates the token indices selected by each expert (not supported yet).</li><li>The range of topK_num (the size of the last dimension when 2D, and 1 when 1D) is [1, 512].</li><li>The number of elements (num_tokens * topK_num) must be less than 16777215, that is, no more than 16777214.</li><li>The element value range is [0, 16777214] (greater than or equal to 0 and less than 16777215). Outside this range, only a single value is supported as the maximum or minimum value of this data type (INT32 or INT64) for use as an invalid-position marker; the sorting results of other out-of-range values are incorrect.</li></ul></td>
       <td>INT32, INT64</td>
       <td>ND</td>
       <td>1 or 2</td>
@@ -128,9 +132,9 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
     </tr>
     <tr>
       <td>probsOptional</td>
-      <td>Input</td>
+      <td>Optional input</td>
       <td>Indicates the expert probabilities corresponding to the input tokens.</td>
-      <td><ul><li>Supports empty tensors.</li><li>Corresponds to the permuteProbsOut output. If an empty tensor is passed in, permuteProbsOut is not output.</li><li>The shape must be the same as that of indices.</li></ul></td>
+      <td><ul><li>Optional input. When not passed in, permuteProbsOut is not output; in this case permuteProbsOut does not participate in computation and result comparison, but a valid aclTensor must still be passed in (a null pointer is not allowed).</li><li>When passed in, the shape must be the same as that of indices, the data type must be the same as that of tokens, and it must not be an empty tensor.</li></ul></td>
       <td>BFLOAT16, FLOAT16, FLOAT32</td>
       <td>ND</td>
       <td>1 or 2</td>
@@ -138,10 +142,10 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
     </tr>
     <tr>
       <td>rangeOptional</td>
-      <td>Input</td>
+      <td>Optional input</td>
       <td>Valid range of EP split.</td>
-      <td><ul><li>Empty is supported.</li><li>The size is 2.</li><li>If empty, probsOptional and permuteTokensOut are ignored, and the execution logic falls back to aclnnMoeTokenPermute.</li></ul></td>
-      <td>-</td>
+      <td><ul><li>Empty is supported.</li><li>The size is 2, and the element type is INT64.</li><li>When not empty, both elements start and end must be within [0, num_tokens*topK]; otherwise an error is reported.</li><li>When empty, probsOptional and permuteProbsOut are ignored, and the execution logic falls back to aclnnMoeTokenPermute.</li></ul></td>
+      <td>INT64</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -149,8 +153,8 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
     <tr>
       <td>numOutTokens</td>
       <td>Input</td>
-      <td>Number of valid output tokens.</td>
-      <td>Value range: any integer; 0 indicates that no tokens are deleted; a value greater than 0 slices the tokens sorted by expert according to numOutTokens and retains the first numOutTokens tokens; a value less than 0 is processed as a negative slice index.</td>
+      <td>Parameter related to the number of output tokens.</td>
+      <td><ul><li>Takes effect only when rangeOptional is empty, in which case the slice start is 0 and the slice end is this parameter value.</li><li>A value of 0 indicates that no token is deleted, and num_tokens*topK rows are output; a positive integer retains the first numOutTokens rows of the sorting result.</li><li>The value range is [0, num_tokens*topK]; negative values and values greater than num_tokens*topK are not supported, and an out-of-range value returns a failure.</li><li>When rangeOptional is not empty, this parameter is ignored, and the number of output tokens is determined by rangeOptional.</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -170,7 +174,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>permuteTokensOut</td>
       <td>Output</td>
       <td>Tokens that are expanded and sorted according to indices.</td>
-      <td><ul><li>Supports empty tensors.</li><li>Required to be a 2D tensor with shape (rangeOptional[1] - rangeOptional[0], hidden_size).</li><li>The data type is the same as that of tokens.</li></ul></td>
+      <td><ul><li>Must be a 2D tensor: when rangeOptional is not empty, the shape is (rangeOptional[1] - rangeOptional[0], hidden_size); when rangeOptional is empty, the shape is (numOutTokens, hidden_size), and when numOutTokens is 0, the first dimension is num_tokens*topK_num.</li><li>The data type is the same as that of tokens.</li></ul></td>
       <td>BFLOAT16, FLOAT16, FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -180,7 +184,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>sortedIndicesOut</td>
       <td>Output</td>
       <td>The mapping between permuteTokensOut and tokens.</td>
-      <td><ul><li>Supports empty tensors.</li><li>Required to be a 1D tensor with shape (num_tokens * topK_num).</li></ul></td>
+      <td><ul><li>Must be a 1D tensor with shape (num_tokens * topK_num).</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>
@@ -190,7 +194,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>permuteProbsOut</td>
       <td>Output</td>
       <td>Probs expanded and sorted based on indices.</td>
-      <td><ul><li>Empty tensors are supported.</li><li>Must be a 1D tensor with shape (rangeOptional[1] - rangeOptional[0]).</li><li>Data type is the same as tokens.</li></ul></td>
+      <td><ul><li>Must be a 1D tensor: when rangeOptional is not empty, the shape is (rangeOptional[1] - rangeOptional[0]); when rangeOptional is empty, the shape is (numOutTokens,), and when numOutTokens is 0, it is (num_tokens*topK_num,).</li><li>The data type is the same as that of tokens; when probsOptional is not passed in, this output does not participate in computation and result comparison.</li></ul></td>
       <td>BFLOAT16, FLOAT16, FLOAT32</td>
       <td>ND</td>
       <td>1</td>
@@ -341,7 +345,15 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
 
 ## Constraints
 
-- deterministic computation:
+- tokens must be 2D with shape (num_tokens, hidden_size), and its first dimension num_tokens must be the same as the first dimension of indices; indices must be 1D or 2D.
+- Supported boundaries:
+  - The number of elements of indices (num_tokens * topK_num) is less than 16777215 (no more than 16777214), and the element values are within [0, 16777214]. A single int32/int64 maximum or minimum value can be used as an invalid-position marker.
+  - The range of topK_num is [1, 512].
+  - When rangeOptional is not empty, its size is 2, and both elements start and end are within [0, num_tokens*topK_num]; when rangeOptional is empty, the value range of numOutTokens is [0, num_tokens*topK_num], where 0 indicates that no token is deleted.
+  - The input tokens and indices do not support empty tensors: both num_tokens and hidden_size must be greater than 0, and a call with num_tokens being 0 is not supported; probsOptional is an optional input and may not be passed in. When it is passed in, its shape must be the same as that of indices and it must not be an empty tensor.
+  - When probsOptional is not passed in, permuteProbsOut does not participate in computation and result comparison, but a valid aclTensor must still be passed in (a null pointer is not allowed); its shape is recommended to be consistent with the inferred shape of permuteProbsOut in the parameter table.
+  - paddedMode supports only false.
+- Deterministic computation:
   - aclnnMoeTokenPermuteWithEp defaults to a deterministic implementation.
 
 ## Example

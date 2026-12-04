@@ -25,7 +25,7 @@
 
 ## Function
 
-- Description: Updates the outputs of two FlashAttention calls based on their different softmax max and sum values. **The difference from the [RingAttentionUpdate](./aclnnRingAttentionUpdate_en.md) API is as follows: When the input layout is TND, the softmax-related inputs of the original RingAttentionUpdate API use the BNS8 data layout, while the RingAttentionUpdateV2 API supports the string parameter inputSoftmaxLayout to control whether the data layout of softmax-related inputs is consistent with that of attention (that is, uses the TND layout).**
+- Description: Updates the outputs of two FlashAttention calls based on their different softmax max and sum values. **The difference from the [RingAttentionUpdate](./aclnnRingAttentionUpdate_en.md) API is as follows: When the input layout is TND, the softmax-related inputs of the original RingAttentionUpdate API use the BNS8 data layout, while the RingAttentionUpdateV2 API supports the string parameter inputSoftmaxLayoutOptional to control whether the data layout of softmax-related inputs is consistent with that of attention (that is, uses the TND layout).**
 - Formula:
 
 $$

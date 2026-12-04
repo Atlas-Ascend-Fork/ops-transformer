@@ -8,10 +8,10 @@
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Not supported
+- <term>Atlas A3 products</term>: Supported
 <!-- end id2 -->
 <!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Not supported
+- <term>Atlas A2 products</term>: Supported
 <!-- end id3 -->
 <!-- npu="310b" id4 -->
 - <term>Atlas 200I/500 A2 inference products</term>: Not supported
@@ -586,6 +586,23 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
   - `maxQBlockCount` is the Q-index capacity. For BNSD/BSND, it equals S1. For TND, it must be at least ceil(T1/B) and no smaller than the actual Q length of each batch. `maxKvBlockCount` is the capacity for complete KV blocks selected by each Q token and must be in [1, INT32_MAX].
   - `sparseBlockCount` counts only selected complete visible KV blocks and must not exceed `maxKvBlockCount`. For each Q token, let `limit` be the visible KV length: it is the actual KV length for NONE, or max(0, min(klen, klen - qlen + q_index + 1)) for CAUSAL, where `q_index` is zero-based. Valid block indices are in [0, floor(limit / blockShapeY)). Do not include an incomplete tail block in the indices; the operator adds it automatically.
   - Actual values in cuSeqLengths, seqused, sparse indices, and counts are not checked during tiling; the caller must ensure that they satisfy these constraints.
+
+### Layout Correspondence
+
+The shapes of sparseBlockIdx and sparseBlockCount are determined by layoutSparsePattern, which currently supports only 0 and 1. When layoutQ is TND, BNSD, or BSND, the sparse index always retains the batch dimension.
+
+| layoutSparsePattern | sparseBlockIdx | sparseBlockCount | Description |
+| :--- | :--- | :--- | :--- |
+| 0 | [batch, numKeyValueHeads, maxQBlockCount, maxKvBlockCount] | [batch, numKeyValueHeads, maxQBlockCount] | qHeads in the same group share the sparsePattern; indicates which KV blocks each Q block selects |
+| 1 | [batch, numKeyValueHeads, maxKvBlockCount, maxQBlockCount] | [batch, numKeyValueHeads, maxKvBlockCount] | qHeads in the same group share the sparsePattern; indicates which Q blocks each KV block selects |
+| 2 | [batch, headNum, maxQBlockCount, maxKvBlockCount] | [batch, headNum, maxQBlockCount] | qHeads in the same group have an independent sparsePattern; indicates which KV blocks each Q block selects |
+| 3 | [batch, headNum, maxKvBlockCount, maxQBlockCount] | [batch, headNum, maxKvBlockCount] | qHeads in the same group have an independent sparsePattern; indicates which Q blocks each KV block selects |
+| 4 | [numKeyValueHeads, totalQBlocks, maxKvBlockCount] | [numKeyValueHeads, totalQBlocks] | qHeads in the same group share the sparsePattern; indicates which KV blocks each Q block selects |
+| 5 | [numKeyValueHeads, totalKBlocks, maxQBlockCount] | [numKeyValueHeads, totalKBlocks] | qHeads in the same group share the sparsePattern; indicates which Q blocks each KV block selects |
+| 6 | [headNum, totalQBlocks, maxKvBlockCount] | [headNum, totalQBlocks] | qHeads in the same group have an independent sparsePattern; indicates which KV blocks each Q block selects |
+| 7 | [headNum, totalKBlocks, maxQBlockCount] | [headNum, totalKBlocks] | qHeads in the same group have an independent sparsePattern; indicates which Q blocks each KV block selects |
+
+Here, batch, headNum, and numKeyValueHeads correspond to B, N1, and N2, respectively; totalQBlocks and totalKBlocks are the total numbers of Q blocks and KV blocks obtained after each batch is divided by its storage length. When `layoutSparsePattern=1`, maxQBlockCount and maxKvBlockCount represent the capacities of the Q-block and KV-block dimensions, respectively. When blockShapeX=1, maxQBlockCount corresponds to maxS1 (equal to S1 for BNSD/BSND, and no less than the maximum value in sparseBlockCount for TND), and maxKvBlockCount is ceilDiv(maxS2, blockShapeY) (ceilDiv(S2, blockShapeY) for BNSD/BSND).
 
 ## Example
 

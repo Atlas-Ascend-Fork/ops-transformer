@@ -110,21 +110,38 @@ cann_ops_transformer.flash_attn_grad(
 
 The currently registered PyTorch schema does not use the `*` separator. Therefore, parameters from `cu_seqlens_q` onward can be passed in either by position or by keyword. It is recommended to pass in optional parameters by keyword.
 
-## Enumerations
+## Mask Mode
 
-`mask_mode` supports passing in an `IntEnum` enumeration or the corresponding int value in the Python API. The enumeration is defined in `cann_ops_transformer.ops.attention.flash_attn_grad`:
+`mask_mode` is an integer. Strings such as `"CAUSAL"` are not supported. This API does not provide a `MaskMode` enum. The following values are supported:
 
-### mask_mode Enumeration
+| Value | Meaning | `win_left` / `win_right` | `attn_mask` requirement |
+| :---: | :--- | :--- | :--- |
+| 0 | Dense, full computation mode (default value) | Both are -1 | Must be None |
+| 3 | Causal, right-bottom aligned causal mask | Both are -1 | Must provide the following compressed mask template |
+| 4 | Sliding Window, right-bottom aligned sliding window | Each side is -1 or a non-negative integer; -1 indicates that the side is unlimited | When either side is a finite window, the following template must be provided; when both sides are -1, it is equivalent to Dense and may be omitted, and when passed in, it does not participate in mask computation |
 
-| Enumeration Name | Value | Meaning |
-| :--- | :---: | :--- |
-| `NO_MASK` | 0 | Full computation mode (default value). |
-| `CAUSAL` | 3 | Causal mode. |
-| `SLIDING_WINDOW` | 4 | Sliding Window mode. |
+### Compressed Mask Input
 
-> [!NOTE]
->
-> The enumeration is `IntEnum` and can be passed directly to the underlying operator as an int. The API also supports passing in the string corresponding to the enumeration name (case-insensitive) or the int value.
+When `attn_mask` is required, pass in a strictly upper-triangular int8 template with shape (2048, 2048) located on the same NPU device as the other inputs, where 1 indicates masking and 0 indicates keeping:
+
+```python
+attn_mask = torch.triu(
+    torch.ones((2048, 2048), dtype=torch.int8, device=q.device),
+    diagonal=1,
+)
+```
+
+This template applies to `mask_mode=3` and to `mask_mode=4` when a mask is required. It is not an arbitrary business mask constructed from the actual S1/S2. The window range is specified by `win_left` and `win_right`.
+
+### Valid Positions and Alignment Rules
+
+Let the valid Q/KV length of a batch be `Lq`/`Lkv`, and let the position indices within the valid sequence be `i`/`j`, both starting from 0. The side for which `seqused` is not provided uses the full sequence length of that side. The full length of TND is the difference between adjacent `cu_seqlens` elements.
+
+- `mask_mode=0`: Keep all valid Q/KV paired positions.
+- `mask_mode=3`: Keep positions where `j <= i + Lkv - Lq`.
+- `mask_mode=4`: Use `i + Lkv - Lq` as the window center. A finite left side requires `j >= i + Lkv - Lq - win_left`, and a finite right side requires `j <= i + Lkv - Lq + win_right`, with both boundaries inclusive. A side with value -1 imposes no window restriction.
+
+The above conditions are all intersected with `0 <= i < Lq` and `0 <= j < Lkv`. When `seqused` is used, the mask is aligned by the valid length, not by the physical length that includes the unused tail.
 
 ## Parameters
 
@@ -234,6 +251,31 @@ The parameters directly related to the backward API are as follows:
 | is_grad_enabled | bool | Optional | Whether to generate the metadata required by the backward operator. Must be set to True before calling `flash_attn_grad`. The default value is False | bool | - | - |
 
 The returned `metadata` is a 1D tensor of int32 and ND format. The length is dynamically calculated based on the batch size and N2.
+
+## Deterministic Computation
+
+The BSND, BNSD, and TND layouts all support deterministic computation, including the scenario where `seqused` is passed in on one side or both sides. The aforementioned dtype, shape, and mask constraints must still be satisfied.
+
+In a TorchNPU version that supports this API, set the following before calling:
+
+```python
+import torch_npu
+
+torch_npu.npu.set_deterministic_level(1)
+```
+
+- This setting affects subsequent calls in the current process. It is not a parameter of `flash_attn_grad`. `is_grad_enabled=True` cannot replace this setting.
+- Determinism means that, under the same software and hardware environment, when the input Tensor values, parameters, and related configurations are completely consistent, the valid outputs of repeated calls are bitwise identical. The comparison range is `dq`, `dk`, and `dv`, plus `dsink` when `sinks` is provided. Undefined outputs are not included.
+- Bitwise consistency between deterministic mode and non-deterministic mode, or between different device models and software versions, is not guaranteed. Setting a random seed and enabling operator determinism are different matters. When comparing repeated calls, the inputs must also be kept unchanged.
+- After using `set_deterministic_level`, do not mix in `torch.use_deterministic_algorithms` to switch the state. If determinism is no longer needed later, call `torch_npu.npu.set_deterministic_level(0)` to disable it.
+
+## Relationship with PyTorch Automatic Differentiation
+
+`flash_attn_grad` is an explicit backward API: the caller provides `dout`, the forward output, and LSE, and the API returns gradient Tensors. It will not automatically write the return values into `q.grad`, `k.grad`, or `v.grad`.
+
+`flash_attn_metadata(..., is_grad_enabled=True)` only makes the metadata usable by the backward API. It will not automatically establish a PyTorch automatic differentiation relationship for `flash_attn`. Merely setting `q.requires_grad=True` or `is_grad_enabled=True` cannot turn the following manual backward example into an example that can directly call `.backward()`.
+
+To use this set of APIs via `torch.autograd.grad()` or `.backward()`, the caller needs to provide a `torch.autograd.Function` wrapper: the forward calls `flash_attn` and saves `q/k/v/attn_out/softmax_lse`, metadata, and related parameters. The backward receives the upstream gradient and calls `flash_attn_grad`, mapping the returned gradients to the forward Tensor inputs. When `sinks` is provided, its `dsink` must also be passed correctly. The examples in this document only demonstrate explicit backward calls and do not promise higher-order gradient support.
 
 ## Example
 
