@@ -410,6 +410,7 @@ aclnnStatus aclnnKvRmsNormRopeCache(
 ## 约束说明
 
   * 本算子默认确定性实现。
+  * 执行时须按参数表要求提供具体形状。
   * 参数说明里shape格式说明：
 
       * Bkv为输入kv的batch size，Skv为输入kv的sequence length，大小由用户输入场景决定，无明确限制。
