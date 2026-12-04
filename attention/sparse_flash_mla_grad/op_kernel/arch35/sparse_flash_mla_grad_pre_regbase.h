@@ -70,8 +70,6 @@ public:
     uint64_t dorikvOffset;
     uint64_t initdcmpkvSize;
     uint64_t dcmpkvOffset;
-    uint64_t dsinkOffset;
-    uint64_t initdsinkSize;
     uint64_t orisoftmaxl1Offset;
     uint64_t initorisoftmaxl1Size;
     uint64_t cmpsoftmaxl1Offset;
@@ -145,8 +143,6 @@ SparseFlashMlaGradPreRegbase<T1, T2, IS_TND, isOriKVExist, isCmpKVExist, IsOriKV
     dorikvOffset = ((uint64_t)cBlockIdx) * orikvPreBlockFactor;
     initdcmpkvSize = cBlockIdx == cmpkvPreBlockTotal - 1 ? cmpkvPreBlockTail : cmpkvPreBlockFactor;
     dcmpkvOffset = ((uint64_t)cBlockIdx) * cmpkvPreBlockFactor;
-    dsinkOffset = ((uint64_t)cBlockIdx) * TilingData->baseParams.g;
-    initdsinkSize = TilingData->baseParams.g;
     initorisoftmaxl1Size =
         cBlockIdx == orisoftmaxl1PreBlockTotal - 1 ? orisoftmaxl1PreBlockTail : orisoftmaxl1PreBlockFactor;
     orisoftmaxl1Offset = ((uint64_t)cBlockIdx) * orisoftmaxl1PreBlockFactor;
@@ -184,9 +180,11 @@ __aicore__ inline void SparseFlashMlaGradPreRegbase<T1, T2, IS_TND, isOriKVExist
                 InitOutput<float>(dCmpVWorkSpaceGm[dcmpkvOffset], initdcmpkvSize, 0);
             }
         }
-        if (TilingData->baseParams.isSink) {
-            InitOutput<float>(dsinkWorkSpaceGm[dsinkOffset], initdsinkSize, 0);
-            InitOutput<float>(dsinkGm, initdsinkSize, 0);
+        if (TilingData->baseParams.isSink && cBlockIdx == 0) {
+            uint64_t workspaceBytes =
+                TilingData->postTilingData.dqWorkSpaceOffset - TilingData->baseParams.dSinkWorkSpaceOffset;
+            InitOutput<float>(dsinkWorkSpaceGm, workspaceBytes / sizeof(float), 0);
+            InitOutput<float>(dsinkGm, TilingData->baseParams.g, 0);
         }
         if constexpr (IsOriKVSparse) {
             InitOutput<float>(orisoftmaxl1Gm[orisoftmaxl1Offset], initorisoftmaxl1Size, 0);

@@ -29,6 +29,10 @@ template <bool Fast, typename A, typename B, typename C, uint32_t baseM, uint32_
 __aicore__ inline void SfmgScalarMatmul(const LocalTensor<A>& a, const LocalTensor<B>& b, L0AType& aBuffers,
                                         L0BType& bBuffers, const LocalTensor<C>& c, MMParam& param)
 {
+    if (!param.isOutKFisrt &&
+        (param.singleM / FP16_ONE_FRACTAL_ELEMENT) * (param.singleN / FP16_ONE_FRACTAL_ELEMENT) < MMAD_MN_SIZE_10) {
+        AscendC::PipeBarrier<PIPE_M>();
+    }
     if constexpr (!Fast) {
         MatmulBase<A, B, C, baseM, baseN, baseK, AL, BL>(a, b, aBuffers, bBuffers, c, param);
     } else {

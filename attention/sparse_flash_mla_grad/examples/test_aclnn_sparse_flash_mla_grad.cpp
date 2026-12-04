@@ -133,8 +133,6 @@ int main()
     void* dCmpKvDeviceAddr = nullptr;
     void* dSinksDeviceAddr = nullptr;
     void* metadataDeviceAddr = nullptr;
-    void* oriSoftmaxL1NormDeviceAddr = nullptr;
-    void* cmpSoftmaxL1NormDeviceAddr = nullptr;
 
     aclTensor* q = nullptr;
     aclTensor* oriKv = nullptr;
@@ -305,8 +303,6 @@ int main()
     aclrtFree(dCmpKvDeviceAddr);
     aclrtFree(dSinksDeviceAddr);
     aclrtFree(metadataDeviceAddr);
-    aclrtFree(oriSoftmaxL1NormDeviceAddr);
-    aclrtFree(cmpSoftmaxL1NormDeviceAddr);
     if (metaWorkspaceSize > 0) {
         aclrtFree(metaWorkspaceAddr);
     }
