@@ -190,9 +190,10 @@ ge::graphStatus InferShapeFlashAttn(gert::InferShapeContext* context)
     if (lseShape != nullptr) {
         if (returnSoftmaxLse != 0) {
             if (isTND) {
+                // softmax_lse 物理布局为 head 主序 [N, T]（kernel TNDtoNT、反向校验、文档一致）
                 lseShape->SetDimNum(2);
-                lseShape->SetDim(0, seqLenQ);
-                lseShape->SetDim(1, numHeadsQ);
+                lseShape->SetDim(0, numHeadsQ);
+                lseShape->SetDim(1, seqLenQ);
             } else {
                 lseShape->SetDimNum(3);
                 lseShape->SetDim(0, batchSize);
