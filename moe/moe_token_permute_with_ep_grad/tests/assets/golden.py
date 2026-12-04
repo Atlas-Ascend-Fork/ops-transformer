@@ -152,13 +152,13 @@ def _prepare_inputs(
     num_tokens = total_len // topk
 
     if range_value is None:
-        # range 为空：aclnn 层回退 aclnnMoeTokenPermuteGrad 语义（等效全量范围、忽略 probs）
+        # range 为空：kernel/GEIR 回退 aclnnMoeTokenPermuteGrad 语义（全量范围、忽略 probs）
         start, end = 0, total_len
         permuted_probs_output_grad = None
     else:
         start, end = int(range_value[0]), int(range_value[1])
     r_len = end - start
-    if permuted_tokens_output_grad.shape[0] != r_len:
+    if r_len > 0 and permuted_tokens_output_grad.shape[0] != r_len:
         raise ValueError(
             "permuted_tokens_output_grad rows (%d) must equal range[1]-range[0] (R=%d)"
             % (permuted_tokens_output_grad.shape[0], r_len)
@@ -180,7 +180,7 @@ def _prepare_inputs(
     if permuted_probs_output_grad is not None:
         if len(permuted_probs_output_grad.shape) != 1:
             raise ValueError("permuted_probs_output_grad must be 1D")
-        if permuted_probs_output_grad.shape[0] != r_len:
+        if r_len > 0 and permuted_probs_output_grad.shape[0] != r_len:
             raise ValueError(
                 "permuted_probs_output_grad numel (%d) must equal R=%d"
                 % (permuted_probs_output_grad.shape[0], r_len)
@@ -352,7 +352,7 @@ class AclnnMoeTokenPermuteWithEpGradTfTestSpec:
             _to_tf(sortedIndices),
             _optional_probs(_to_tf(permutedProbsOutputGradOptional)),
             numTopk,
-            _normalize_range(rangeOptional),
+            _normalize_range([0, 0] if rangeOptional is None else rangeOptional),
             paddedMode,
         )
         token_grad, probs_grad = _compute_core(prepared)
@@ -376,7 +376,7 @@ class AclnnMoeTokenPermuteWithEpGradTfTestSpec:
                 _to_tf(sortedIndices),
                 _optional_probs(_to_tf(permutedProbsOutputGradOptional)),
                 numTopk,
-                _normalize_range(rangeOptional),
+                _normalize_range([0, 0] if rangeOptional is None else rangeOptional),
                 paddedMode,
             )
 
