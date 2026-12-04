@@ -230,19 +230,19 @@ ge::graphStatus MoeGatingTopKSoftmaxV2BaseTiling::GetShapeAttrsInfo()
                 return ge::GRAPH_FAILED);
     const int64_t* kPtr = attrs->GetAttrPointer<int64_t>(0);
     OP_CHECK_IF(kPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "k"), return ge::GRAPH_FAILED);
-    k = *kPtr;
-    OP_CHECK_IF((k <= 0 || k > int(col)),
+    OP_CHECK_IF((*kPtr <= 0 || *kPtr > static_cast<int64_t>(col)),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                    context_->GetNodeName(), "k", std::to_string(k).c_str(),
+                    context_->GetNodeName(), "k", std::to_string(*kPtr).c_str(),
                     ("The attr k should be greater than 0 and no greater than the last dim of input x, col is " +
                      std::to_string(col))
                         .c_str()),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF((k > MAX_K),
+    OP_CHECK_IF((*kPtr > MAX_K),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                    context_->GetNodeName(), "k", std::to_string(k).c_str(),
+                    context_->GetNodeName(), "k", std::to_string(*kPtr).c_str(),
                     ("The attr k should be no greater than " + std::to_string(MAX_K)).c_str()),
                 return ge::GRAPH_FAILED);
+    k = static_cast<int32_t>(*kPtr);
 
     auto yDesc = context_->GetOutputDesc(OUT_INDEX);
     OP_CHECK_IF(yDesc == nullptr,
