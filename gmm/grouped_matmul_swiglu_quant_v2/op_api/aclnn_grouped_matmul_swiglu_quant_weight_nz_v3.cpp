@@ -448,7 +448,8 @@ aclnnStatus CheckLogicalDimensions(int64_t m, int64_t k, int64_t e, int64_t weig
     GMM_SWIGLU_V3_CHECK_WITH_LOG(
         !isFp4Weight || k % gmm_swiglu_quant_v3::MXFP4_K_ALIGN == 0, ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(API_NAME, "K", std::to_string(k),
-                                              "K must be divisible by 128 for FLOAT4_E2M1 V3"));
+                                              "K must be divisible by 128 when the weight dtype is FLOAT4_E2M1 "
+                                              "for the GroupedMatmulSwigluQuantWeightNzV3 operator"));
     GMM_SWIGLU_V3_CHECK_WITH_LOG(
         weightE == e, ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
