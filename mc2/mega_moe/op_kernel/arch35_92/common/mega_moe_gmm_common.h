@@ -33,6 +33,13 @@ using namespace AscendC;
 
 namespace GmmKernel {
 
+template <typename Element, typename Layout>
+__aicore__ inline auto MakeGmmGmTensor(GM_ADDR address, Layout& layout)
+{
+    return asc::te::make_tensor(
+        asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ Element*>(address)), layout);
+}
+
 constexpr uint32_t L1_TILE_K = 256U;
 constexpr uint32_t SCALE_K_L1_RATE = 2U;
 

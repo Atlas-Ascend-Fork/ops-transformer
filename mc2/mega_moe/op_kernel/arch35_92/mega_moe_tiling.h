@@ -226,6 +226,8 @@ struct MegaMoeFp4Gmm1L1Layout {
 
 // BF16 GMM1 使用完整 256×256 计算块，GMM2 保持 128 行分条，不申请 MX scale。
 struct MegaMoeBf16GmmConfig {
+    static constexpr int32_t ND_LAYOUT_C0 = 16;
+    static constexpr int32_t WEIGHT_LAYOUT_C0 = 16;
     static constexpr uint32_t TILE_M = 256U;
     static constexpr uint32_t TILE_N = 256U;
     static constexpr uint32_t L1_TILE_K = 128U;

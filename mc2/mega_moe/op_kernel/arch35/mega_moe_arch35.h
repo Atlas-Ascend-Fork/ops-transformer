@@ -146,6 +146,8 @@ protected:
     template <bool NeedCumsumReload = false>
     __aicore__ inline void PrepareMoeExpertTokenCountTable();
     __aicore__ inline void BuildMoeDedupRowDescTable();
+    __aicore__ inline void PrepareW4MoeCountAndDedupTables();
+    __aicore__ inline WaveCombineBufferConfig InitW4MoeCombineBuffers(uint8_t combineQuantMode);
     __aicore__ inline void ReloadDispatchCumsumRange(uint32_t firstExpertIdx, uint32_t lastExpertIdx);
     __aicore__ inline void ExportExpertTokenCounts();
     __aicore__ inline void EnterSteadyDispatch();
@@ -181,6 +183,10 @@ protected:
                                                    WaveCombineBufferConfig& combineBufferConfig,
                                                    uint32_t& combineRowSequence, bool isFinalCombine,
                                                    const A8W4BlockContext& pipeline);
+    __aicore__ inline void CombineCompletedW4ExpertDedup(ExpertLoopState& state,
+                                                         WaveCombineBufferConfig& combineBufferConfig,
+                                                         uint32_t& combineRowSequence, bool isFinalCombine);
+    __aicore__ inline void WaitBeforeFinalW4Combine();
     template <bool WaitForTokenCountReady>
     __aicore__ inline void PrepareGmmExpertState(ExpertLoopState& state, uint32_t expertIdx);
     template <typename Derived>
@@ -496,18 +502,16 @@ template <TemplateMegaMoeTypeClass>
 __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::DispatchBuffInit()
 {
     const uint32_t indexBytes = params_.tilingData->topkIndexTypeBytes;
-    const auto& workspace = params_.workspace.layout;
-    const auto& buffer = params_.workspace.base;
-    const TokenDispatchConfig& context = tokenDispatchConfig_;
+    const auto& workspace = params_.workspace;
     TokenDispatchScratch<ActivationType>& scratch = tokenDispatchScratch_;
-    scratch.expertRecvCountsGm = workspace.routing.recvCounts.template get_ptr<int32_t>(buffer);
+    scratch.expertRecvCountsGm = workspace.layout.routing.recvCounts.template get_ptr<int32_t>(workspace.base);
     if constexpr (g_coreType == AIC) {
         return;
     }
     if (MegaMoeHardwarePolicy::GetSubBlockIdx() != 1U) {
         return;
     }
-    const MegaMoeDispatchBufferConfig& bufferConfig = context.bufferConfig;
+    const MegaMoeDispatchBufferConfig& bufferConfig = tokenDispatchConfig_.bufferConfig;
     if constexpr (MoeQuantConfig::AXW_MODE == AxWMode::A16W16) {
         scratch.recvTokenDataBytes = commonConfig_.tokenHiddenDim * sizeof(ActivationType);
         scratch.revScaleElemCnt = 0U;
@@ -523,7 +527,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::DispatchBuffInit()
         static_cast<int64_t>(ALIGN_32));
     if constexpr (MoeQuantConfig::AXW_MODE == AxWMode::A8W4 || MoeQuantConfig::AXW_MODE == AxWMode::A4W4) {
         scratch.cumsumGm =
-            reinterpret_cast<__gm__ int32_t*>(workspace.routing.recvPrefixBackup.get_ptr(buffer) +
+            reinterpret_cast<__gm__ int32_t*>(workspace.layout.routing.recvPrefixBackup.get_ptr(workspace.base) +
                                               static_cast<uint64_t>(cumsumInfoTensorSize) * countWorkspace_.blockIdx);
     }
     // 按既定顺序落地址。Tensor 保存所有 [expert][source rank] count 的前缀和。
@@ -548,8 +552,9 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::DispatchBuffInit()
      * 该值与 host 预算中的每槽 copyBufferBytes 保持一致，故连续 ring 中每个槽位均保持 32B 对齐。
      */
     scratch.copyTmpBaseAddr = validTopkIndexTensorAddr + validTopkIndexTensorSize;
-    uint32_t copyTmpTotalSize = static_cast<uint32_t>(bufferConfig.bufferCount) * context.quantTokenScaleAlignBytes;
-    uint32_t expertTokenNumsOutTensorAddr = scratch.copyTmpBaseAddr + copyTmpTotalSize;
+    uint32_t expertTokenNumsOutTensorAddr =
+        scratch.copyTmpBaseAddr +
+        static_cast<uint32_t>(bufferConfig.bufferCount) * tokenDispatchConfig_.quantTokenScaleAlignBytes;
     uint32_t expertTokenNumsOutTensorSize = Ops::Base::CeilAlign(
         static_cast<int64_t>(commonConfig_.moeExpertPerRank * sizeof(int32_t)), static_cast<int64_t>(ALIGN_32));
     scratch.expertTokenNumsOutTensor = reinterpret_cast<__ubuf__ int32_t*>(expertTokenNumsOutTensorAddr);
@@ -617,6 +622,42 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::BuildMoeDedupRowDescTab
         isAiv1 ? static_cast<int32_t>(1) : static_cast<int32_t>(1) << DEDUP_PREPASS_DONE_AIV0_SHIFT;
     BuildDedupRowDescTable(params_.tilingData->topkIndexTypeBytes, tokenDispatchConfig_.dedup, commonConfig_, workerJob,
                            doneIncrement, syncWorkspaceLayout_, params_, tokenDispatchScratch_);
+}
+
+template <TemplateMegaMoeTypeClass>
+__aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::PrepareW4MoeCountAndDedupTables()
+{
+    PrepareMoeExpertTokenCountTable<true>();
+    if (tokenDispatchConfig_.dedup.dedupMode != 0) {
+        // Route 槽与 count epoch 就绪后，准备 AIV0 的本地前缀并建 rowDesc 表。
+        PrepareDedupPrepassAiv0Local(tokenDispatchConfig_.dedup, commonConfig_, params_, tokenDispatchScratch_);
+        if constexpr (g_coreType == AIV) {
+            BuildMoeDedupRowDescTable();
+        }
+    }
+}
+
+template <TemplateMegaMoeTypeClass>
+__aicore__ inline WaveCombineBufferConfig MegaMoe<TemplateMegaMoeTypeFunc>::InitW4MoeCombineBuffers(
+    uint8_t combineQuantMode)
+{
+    WaveCombineBufferConfig combineBufferConfig{};
+    if (combineQuantMode != COMBINE_NO_QUANT) {
+        if constexpr (g_coreType == AIV) {
+            if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U) {
+                combineBufferConfig = InitWaveCombineBuffers(combineQuantMode, commonConfig_, waveCombineScratch_);
+            }
+        }
+    } else if (IsCombineDedupOn(params_.tilingData->compute.dedupMode)) {
+        // 非量化 Combine 去重按专家独立消费。
+        if constexpr (g_coreType == AIV) {
+            if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U) {
+                combineBufferConfig =
+                    InitWaveCombineBuffersDedup(commonConfig_, waveCombineScratch_, waveCombineDedupScratch_);
+            }
+        }
+    }
+    return combineBufferConfig;
 }
 
 // Activation 可能覆盖前缀表，Dispatch 前恢复所需专家范围。
@@ -1097,35 +1138,16 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::RunGmm2CombineForExpert
 
     if (combineQuantMode == COMBINE_NO_QUANT) {
         if (IsCombineDedupOn(params_.tilingData->compute.dedupMode)) {
-            // combine 去重：跨 WAVE 的专家等最后一个 slice 完成后按专家粒度独立消费（与量化路径
-            // 同构；AIC 被跳过 problem 的情形也会到达本分支，per-expert 标记不漏发）。
+            // 跨 Wave 的专家等最后一个 slice 再消费，即使本核没有 GMM2 tile 也必须发布 ready。
             if (tokenStartIndexInExpert + sliceTokenCount >= expertTokenCount) {
-                NotifyWaveGmm2Ready(waveCombineJob_, params_, state.expertIdx);
-                if (isFinalCombine) {
-                    if constexpr (g_coreType == AIV) {
-                        if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 0U) {
-                            // W4 prologue 完成后，末轮 AIV0 才能通过 MTE2 复用同一 UB 区域。
-                            PipeFence<PIPE_MTE3, PIPE_MTE2, SYNC_EVENT_ID0>();
-                        }
-                    }
-                    combineBufferConfig =
-                        InitWaveCombineBuffersDedup(commonConfig_, waveCombineScratch_, waveCombineDedupScratch_);
-                    RunWaveCombineStageDedup<true>(commonConfig_, waveCombineJob_, combineBufferConfig,
-                                                   waveCombineScratch_, waveCombineDedupScratch_, params_, state,
-                                                   state.expertIdx, combineRowSequence);
-                } else {
-                    RunWaveCombineStageDedup<false>(commonConfig_, waveCombineJob_, combineBufferConfig,
-                                                    waveCombineScratch_, waveCombineDedupScratch_, params_, state,
-                                                    state.expertIdx, combineRowSequence);
-                }
+                CombineCompletedW4ExpertDedup(state, combineBufferConfig, combineRowSequence, isFinalCombine);
             }
-            return;
         }
-        // 基线路径：AIV1 已在上述 GMM2 调用中逐 tile 消费当前 slice；无需在外部重建 scheduler。
+        // 非去重路径已在 GMM2 中逐 tile 消费当前 slice。
         return;
     }
 
-    // 量化 Combine 保持原 W4 语义：跨 WAVE 的专家必须等最后一个 slice 完成后再消费。
+    // 量化 Combine 同样按完整专家消费。
     if (tokenStartIndexInExpert + sliceTokenCount < expertTokenCount) {
         return;
     }
@@ -1133,12 +1155,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::RunGmm2CombineForExpert
     NotifyWaveGmm2Ready(waveCombineJob_, params_, state.expertIdx);
     UpdateMoeExpertCombineGlobalBuffer(workspace, buffer, gmmAddrInfo, state);
     if (isFinalCombine) {
-        if constexpr (g_coreType == AIV) {
-            if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 0U) {
-                // W4 prologue 完成后，末轮 AIV0 才能通过 MTE2 复用同一 UB 区域。
-                PipeFence<PIPE_MTE3, PIPE_MTE2, SYNC_EVENT_ID0>();
-            }
-        }
+        WaitBeforeFinalW4Combine();
         combineBufferConfig =
             PrepareFinalWaveCombineBuffers(combineQuantMode, commonConfig_, combineBufferConfig, waveCombineScratch_);
         RunWaveCombineStage<true>(combineQuantMode, commonConfig_, waveCombineJob_, combineBufferConfig,
@@ -1148,6 +1165,34 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::RunGmm2CombineForExpert
     }
     RunWaveCombineStage(combineQuantMode, commonConfig_, waveCombineJob_, combineBufferConfig, waveCombineScratch_,
                         params_, gmmAddrInfo, state, state.expertIdx, combineRowSequence);
+}
+
+template <TemplateMegaMoeTypeClass>
+__aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::CombineCompletedW4ExpertDedup(
+    ExpertLoopState& state, WaveCombineBufferConfig& combineBufferConfig, uint32_t& combineRowSequence,
+    bool isFinalCombine)
+{
+    NotifyWaveGmm2Ready(waveCombineJob_, params_, state.expertIdx);
+    if (isFinalCombine) {
+        WaitBeforeFinalW4Combine();
+        combineBufferConfig = InitWaveCombineBuffersDedup(commonConfig_, waveCombineScratch_, waveCombineDedupScratch_);
+        RunWaveCombineStageDedup<true>(commonConfig_, waveCombineJob_, combineBufferConfig, waveCombineScratch_,
+                                       waveCombineDedupScratch_, params_, state, state.expertIdx, combineRowSequence);
+    } else {
+        RunWaveCombineStageDedup<false>(commonConfig_, waveCombineJob_, combineBufferConfig, waveCombineScratch_,
+                                        waveCombineDedupScratch_, params_, state, state.expertIdx, combineRowSequence);
+    }
+}
+
+template <TemplateMegaMoeTypeClass>
+__aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::WaitBeforeFinalW4Combine()
+{
+    if constexpr (g_coreType == AIV) {
+        if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 0U) {
+            // W4 prologue 完成后，末轮 AIV0 才能通过 MTE2 复用同一 UB 区域。
+            PipeFence<PIPE_MTE3, PIPE_MTE2, SYNC_EVENT_ID0>();
+        }
+    }
 }
 
 // 从 workspace 读取 token 数并准备 GMM 专家状态；GMM1 可按需先等待 token count ready。

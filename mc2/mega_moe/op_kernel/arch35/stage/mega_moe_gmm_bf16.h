@@ -36,12 +36,14 @@ struct Bf16GmmBlockContext {
 };
 
 namespace Bf16Gmm {
-using MakeLayout = asc::te::frame_layout_format<asc::te::nd_ext_layout_ptn, AscendC::Std::Int<16>>;
+using MakeLayout =
+    asc::te::frame_layout_format<asc::te::nd_ext_layout_ptn, AscendC::Std::Int<MegaMoeBf16GmmConfig::ND_LAYOUT_C0>>;
 
 template <bool WeightNZ, bool ConcatB = false>
 struct Kernel {
     using LayoutB = typename AscendC::Std::conditional_t<WeightNZ, asc::te::zn_layout_ptn, asc::te::dn_ext_layout_ptn>;
-    using MakeLayoutB = asc::te::frame_layout_format<LayoutB, AscendC::Std::Int<16>>;
+    using MakeLayoutB =
+        asc::te::frame_layout_format<LayoutB, AscendC::Std::Int<MegaMoeBf16GmmConfig::WEIGHT_LAYOUT_C0>>;
     using Policy = Blaze::Gemm::MatmulMultiBlockBasic<
         0, 0, Blaze::Gemm::KernelMmadMultiBlockBasic,
         ConcatB ? static_cast<uint64_t>(Blaze::Gemm::NoContiguousType::NON_CONTIGUOUS_TYPE_BATCHED_B) : 0U>;
