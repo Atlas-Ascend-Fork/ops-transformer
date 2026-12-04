@@ -859,6 +859,20 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
     if (baseInfo.isCumulativeQuerySeq && cuSeqlensQ_ != nullptr && cuSeqlensQ_->GetData() != nullptr) {
         batchSize_ = cuSeqlensQ_->GetTensorShape()->GetDimSize(0) - 1;
         auto cuSeqlensQ = GetTensorDataAsInt64(cuSeqlensQ_, batchSize_ + 1);
+        if (cuSeqlensQ.empty() || cuSeqlensQ[0] != 0) {
+            KERNEL_LOG_ERROR("cu_seqlens_q must start at zero, but got %ld",
+                             cuSeqlensQ.empty() ? -1L : static_cast<long>(cuSeqlensQ[0]));
+            return false;
+        }
+        int64_t prevQ = cuSeqlensQ[0];
+        for (size_t i = 1; i < cuSeqlensQ.size(); ++i) {
+            if (cuSeqlensQ[i] < prevQ) {
+                KERNEL_LOG_ERROR("cu_seqlens_q must be nondecreasing, but got %ld after %ld",
+                                 static_cast<long>(cuSeqlensQ[i]), static_cast<long>(prevQ));
+                return false;
+            }
+            prevQ = cuSeqlensQ[i];
+        }
         baseInfo.actualQuerySeqSize.resize(batchSize_, baseInfo.querySeqSize);
         for (uint32_t i = 0; i < batchSize_; ++i) {
             baseInfo.actualQuerySeqSize[i] = cuSeqlensQ[i + 1];
@@ -881,6 +895,20 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
     if (baseInfo.isCumulativeKvSeq && cuSeqlensKv_ != nullptr && cuSeqlensKv_->GetData() != nullptr) {
         batchSize_ = cuSeqlensKv_->GetTensorShape()->GetDimSize(0) - 1;
         auto cuSeqlensKv = GetTensorDataAsInt64(cuSeqlensKv_, batchSize_ + 1);
+        if (cuSeqlensKv.empty() || cuSeqlensKv[0] != 0) {
+            KERNEL_LOG_ERROR("cu_seqlens_kv must start at zero, but got %ld",
+                             cuSeqlensKv.empty() ? -1L : static_cast<long>(cuSeqlensKv[0]));
+            return false;
+        }
+        int64_t prevKv = cuSeqlensKv[0];
+        for (size_t i = 1; i < cuSeqlensKv.size(); ++i) {
+            if (cuSeqlensKv[i] < prevKv) {
+                KERNEL_LOG_ERROR("cu_seqlens_kv must be nondecreasing, but got %ld after %ld",
+                                 static_cast<long>(cuSeqlensKv[i]), static_cast<long>(prevKv));
+                return false;
+            }
+            prevKv = cuSeqlensKv[i];
+        }
         baseInfo.actualKvSeqSize.resize(batchSize_, baseInfo.kvSeqSize);
         for (uint32_t i = 0; i < batchSize_; ++i) {
             baseInfo.actualKvSeqSize[i] = cuSeqlensKv[i + 1];
