@@ -68,7 +68,6 @@ TEST_PARAMS_DEFAULTS = {
     "kv_cache_layout": ["BnNBsD"],
     "p_scale": [1.0],
     "scale_value": [None],
-    "quant_mode": [1],
     "is_contiguous": [True],
     "num_blocks": [0],
     "graph_path": [0],

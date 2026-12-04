@@ -1496,7 +1496,6 @@ def liv2_output_single(
             "max_seqlen_q": max_seqlen_q,
             "topk": topk,
             "mask_mode": mask_mode,
-            "cmp_ratio": cmp_ratio,
             "blockFusion": blockFusion,
             "split_s1": split_s1,
             "s1size": s1size,
