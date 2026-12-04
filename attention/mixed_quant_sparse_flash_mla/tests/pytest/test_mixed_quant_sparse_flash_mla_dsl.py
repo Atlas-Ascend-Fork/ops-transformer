@@ -619,7 +619,7 @@ def test_dsl_cmp_only_layouts(layout_q, layout_kv, heads):
         spans=[5, 5],
         used=[4, 3],
         axis0_noncontiguous=layout_kv == "PA_BBND",
-        address_mode="off",
+        address_mode="v0" if layout_kv == "PA_BBND" else "off",
         data_params=dict(vary_lengths=True),
     )
 
@@ -630,6 +630,7 @@ def test_dsl_cmp_only_fd():
         "PA_BBND",
         has_ori=False,
         require_fd=True,
+        address_mode="v0",
         data_params=dict(s_cmp=389, k_cmp=384, unique_indices=True),
     )
 
@@ -959,13 +960,15 @@ def test_dsl_large_pa_pipe_rows_fd_boundary(topk):
 
 
 @pytest.mark.parametrize(
-    "byte_offset,address_mode", ((1 << 31, "v0"), (1 << 32, "v0_wide"))
+    "byte_offset,address_mode,has_ori",
+    ((1 << 31, "v0", True), (1 << 32, "v0_wide", True), (1 << 32, "v0_wide", False)),
 )
-def test_dsl_vec0_real_pa_offsets(byte_offset, address_mode):
+def test_dsl_vec0_real_pa_offsets(byte_offset, address_mode, has_ori):
     _check_layout(
         "TND",
         "PA_BBND",
         heads=33,
+        has_ori=has_ori,
         spans=[4, 0, 5],
         used=[3, 0, 4],
         require_fd=True,
@@ -981,12 +984,15 @@ def test_dsl_vec0_real_pa_offsets(byte_offset, address_mode):
     )
 
 
-@pytest.mark.parametrize("has_cmp", (False, True))
-def test_dsl_vec0_windowed_topk(has_cmp):
+@pytest.mark.parametrize(
+    "has_ori,has_cmp", ((True, False), (True, True), (False, True))
+)
+def test_dsl_vec0_windowed_topk(has_ori, has_cmp):
     _check_layout(
         "TND",
         "PA_BBND",
         heads=17,
+        has_ori=has_ori,
         has_cmp=has_cmp,
         spans=[4],
         axis0_noncontiguous=True,
