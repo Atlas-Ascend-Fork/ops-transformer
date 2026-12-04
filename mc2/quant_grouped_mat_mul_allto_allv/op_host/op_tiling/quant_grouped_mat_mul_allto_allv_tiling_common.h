@@ -90,6 +90,7 @@ public:
     void Reset(gert::TilingContext* context) override
     {
         TilingBaseClass::Reset(context);
+        commModeResolved_ = false; // 复位入口通信模式缓存，防实例复用残留
     }
     ~QuantGroupedMatmulAllToAllvTilingCommon() override = default;
 
@@ -110,12 +111,22 @@ protected:
     virtual ge::graphStatus SetGmmA2avWorkspaceInfo();
     ge::graphStatus DoQuantGMMTiling(); // 按专家为粒度执行
     ge::graphStatus SetHcclTiling();
+    // 共用的通信引擎解析：仅A5／A6架构解析comm_mode，其余架构（含AIV MTE通路）回落AI CPU；
+    // DoOpTiling入口解析一次并缓存（resolvedCommMode_），分批／限额校验／HCCL初始化统一复用，
+    // 未经过入口缓存的路径（如MTE的SetTilingCommonInfo）由IsCcuCommEngine容忍解析
+    ge::graphStatus ResolveCommMode(uint8_t& commMode) const;
+    bool IsCcuCommEngine() const; // 是否CCU引擎：优先用入口缓存，否则容忍解析（失败视为非CCU）
+    // CCU引擎下逐轮校验单卡AlltoAllv发送量与接收量均不超过256MB，超限报错拦截；
+    // 切分为rank无关的固定均分（见SetTilingCommonInfo），非CCU引擎直接放行
+    ge::graphStatus CheckCcuCommSizeLimit();
     virtual uint32_t GetCommModeIndex() const;
     ge::graphStatus QuantGetAndConvertCommMode(gert::TilingContext* context, uint8_t& commMode) const;
     void PrintQuantGmmA2avTilingData(QuantGmmA2avTilingData& outTilingData);
     uint32_t libApiWorkSpaceSize_{0};
     uint32_t workSpaceSize_{0};
     uint64_t expertNum_{1};
+    uint8_t resolvedCommMode_ = 0;  // DoOpTiling入口解析并校验过的通信模式
+    bool commModeResolved_ = false; // 是否已入口缓存通信模式
     QuantGmmA2avTilingData localTilingData_;
     TilingInferredInfo inferredInfo_;
     QuantGmmAlltoAllvParamsInfo localParams_;

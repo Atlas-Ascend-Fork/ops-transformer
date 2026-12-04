@@ -157,6 +157,9 @@ English | [简体中文](./README.md)
   - <term>Atlas A3 products</term>: AI CPU communication and AIV communication are supported.
   - <term>Ascend 950DT products</term>: CCU communication and AI_CPU communication are supported. CCU supports interconnection only within the UB domain of a single machine, and AI_CPU supports UB domain interconnection across machines.
 
+- CCU communication volume constraints (<term>Ascend 950DT products</term>):
+  - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication (each batch holds an even share of CeilDiv(e, 8) experts, with the tail batch absorbing the remainder). The send and recv volumes of a single AllToAllv round on each rank must not exceed 256MB; otherwise an error is reported. The total per-rank AllToAllv(y) volume is calculated as max(A, BSK) * N1 * sizeof(y_dtype) and must not exceed 8 * 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 * 256MB.
+
 - Variables used in shapes in the parameter description:
   - BSK: Number of tokens received by the current card, which is the sum of the recvCounts parameter. The value range is (0, 52428800).
   - H1: Indicates the hidden size of the routed experts. The value range is (0, 65536).

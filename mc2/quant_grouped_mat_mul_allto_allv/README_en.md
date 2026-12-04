@@ -385,6 +385,8 @@ English | [简体中文](./README.md)
   - aclnnQuantGroupedMatMulAlltoAllv is deterministic by default.
 - Communication engine constraints:
   - Ascend 950DT products: CCU communication and AI_CPU communication are supported. CCU supports only intra-node interconnection within the UB domain, and AI_CPU supports inter-node interconnection within the UB domain.
+- CCU communication volume constraints (Ascend 950DT products):
+  - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication (each batch holds an even share of CeilDiv(e, 8) experts, with the tail batch absorbing the remainder). The send and recv volumes of a single AllToAllv round on each rank must not exceed 256MB; otherwise an error is reported. The total per-rank AllToAllv(y) volume is calculated as max(A, BSK) \* N1 \* sizeof(y_dtype) and must not exceed 8 \* 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 \* 256MB.
 - e * epWorldSize supports a maximum of 256. e indicates the number of experts on a single card and supports a maximum of 32. epWorldSize supports 2/4/8/16/32/64/128/256;
 - The shape of gmmX is (A, H1). A is the sum of sendCounts, and the value range of H1 is (0, 65536);
 - The shape of gmmWeight is (e, H1, N1), and the value range of N1 is (0, 65536);

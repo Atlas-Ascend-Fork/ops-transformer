@@ -22,6 +22,7 @@
 #include <tiling/tiling_api.h>
 #include "../../../common/matmul/utils/mc2_comm_utils.h"
 #include <numeric>
+#include <vector>
 
 using namespace Mc2Log;
 using namespace AscendC;
@@ -843,15 +844,22 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::SetTilingCommonInfo()
     gmmQTilingCommonInfoPtr->e = localParams_.ep;
     gmmQTilingCommonInfoPtr->aivCoreNum = static_cast<uint64_t>(localParams_.aivCoreNum);
 
-    // 动态计算 expertNum_，保证不同专家数量下通信和计算次数不超过4次
-    // expertNum_ = CeilDiv(ep, 4)，使得 totalLoopCount = CeilDiv(ep, expertNum_) <= 4
-    constexpr uint32_t TARGET_COMM_ROUNDS = 4U;
-    expertNum_ = static_cast<uint32_t>(Ops::Base::CeilDiv(localParams_.ep, static_cast<uint64_t>(TARGET_COMM_ROUNDS)));
+    // 动态计算 expertNum_，切分只依赖专家数与通信引擎（两者在同一EP域内各卡必然一致），
+    // 保证各卡批数与每批专家区间完全一致；CCU引擎按专家数尽量均分、固定最多8轮通算，
+    // 其他引擎保持通信和计算次数不超过4次
+    const bool isCcuEngine = IsCcuCommEngine();
+    const uint32_t targetCommRounds =
+        isCcuEngine ? GMM_A2AV_CCU_TARGET_COMM_ROUNDS : GMM_A2AV_DEFAULT_TARGET_COMM_ROUNDS;
+    expertNum_ = static_cast<uint32_t>(Ops::Base::CeilDiv(localParams_.ep, static_cast<uint64_t>(targetCommRounds)));
     if (expertNum_ == 0U) {
         expertNum_ = 1U;
     }
-    OP_LOGD(opName_, "SetTilingCommonInfo: ep=%lu, expertNum_=%u, targetCommRounds=%u", localParams_.ep, expertNum_,
-            TARGET_COMM_ROUNDS);
+    // CCU引擎下校验每轮AlltoAllv通信量：单卡发送量与接收量均不能超过256MB，超限直接报错
+    auto ccuCommStatus = CheckCcuCommSizeLimit();
+    OP_TILING_CHECK(ccuCommStatus != ge::GRAPH_SUCCESS,
+                    OP_LOGE_LIBOPAPI_REPORT(opName_, "CheckCcuCommSizeLimit failed."), return ge::GRAPH_FAILED);
+    OP_LOGD(opName_, "SetTilingCommonInfo: ep=%lu, expertNum_=%u, targetCommRounds=%u", localParams_.ep,
+            static_cast<uint32_t>(expertNum_), targetCommRounds);
     gmmQTilingCommonInfoPtr->expertNum = expertNum_;
     gmmQTilingCommonInfoPtr->mainLoopExpertNum = expertNum_;
     gmmQTilingCommonInfoPtr->tailLoopExpertNum =
@@ -860,6 +868,101 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::SetTilingCommonInfo()
         static_cast<uint32_t>(Ops::Base::CeilDiv(localParams_.ep, static_cast<uint64_t>(expertNum_)));
 
     return ge::GRAPH_SUCCESS;
+}
+
+// 共用的通信引擎解析：仅A5／A6（DAV_3510／DAV_9201）架构解析comm_mode，
+// 其余架构（含AIV MTE通路）一律回落AI CPU；DoOpTiling入口解析一次并缓存，三个阶段复用，
+// 避免两处架构白名单／comm_mode字符串比较独立维护导致引擎选择与通信量校验漂移
+ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::ResolveCommMode(uint8_t& commMode) const
+{
+    auto platformInfo = context_->GetPlatformInfo();
+    if (platformInfo == nullptr) {
+        return ge::GRAPH_FAILED;
+    }
+    platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
+    if (ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_3510 ||
+        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201) {
+        return QuantGetAndConvertCommMode(context_, commMode);
+    }
+    commMode = Mc2Comm::COMM_MODE_AICPU;
+    return ge::GRAPH_SUCCESS;
+}
+
+bool QuantGroupedMatmulAllToAllvTilingCommon::IsCcuCommEngine() const
+{
+    if (commModeResolved_) {
+        return resolvedCommMode_ == Mc2Comm::COMM_MODE_CCU;
+    }
+    // 未经过DoOpTiling入口缓存的路径（如MTE的SetTilingCommonInfo，aiv为其合法模式）：容忍解析
+    uint8_t commMode = 0;
+    return (ResolveCommMode(commMode) == ge::GRAPH_SUCCESS) && (commMode == Mc2Comm::COMM_MODE_CCU);
+}
+
+namespace {
+// 按expertNum将本地ep个专家分批，逐轮计算AlltoAllv通信字节数并取最大值：
+// 单轮发送量／接收量 = yRowBytes × 该批[start, end)专家的发送／接收token行数；
+// sendRowPrefix／recvRowPrefix为按专家序号累加的token行数前缀和（长度ep+1，首元素为0）
+struct RoundCommBytes {
+    uint64_t maxSendBytes = 0;
+    uint64_t maxRecvBytes = 0;
+};
+
+RoundCommBytes CalcMaxRoundCommBytes(uint64_t ep, uint32_t expertNum, uint64_t yRowBytes,
+                                     const std::vector<uint64_t>& sendRowPrefix,
+                                     const std::vector<uint64_t>& recvRowPrefix)
+{
+    RoundCommBytes roundBytes;
+    for (uint64_t start = 0; start < ep; start += expertNum) {
+        const uint64_t end = std::min(start + expertNum, ep);
+        const uint64_t sendBytes = (sendRowPrefix[end] - sendRowPrefix[start]) * yRowBytes;
+        const uint64_t recvBytes = (recvRowPrefix[end] - recvRowPrefix[start]) * yRowBytes;
+        roundBytes.maxSendBytes = std::max(roundBytes.maxSendBytes, sendBytes);
+        roundBytes.maxRecvBytes = std::max(roundBytes.maxRecvBytes, recvBytes);
+    }
+    return roundBytes;
+}
+} // namespace
+
+// CCU引擎通信量拦截策略：切分为rank无关的固定均分（见SetTilingCommonInfo），此处只校验不调整。
+// 逐轮校验本卡AlltoAllv的发送量与接收量，任一轮超过256MB即报错拦截（无自适应放宽），
+// 单轮发送量／接收量 = N1 × sizeof(y_dtype) × 该批专家的发送／接收token行数
+ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckCcuCommSizeLimit()
+{
+    if (!IsCcuCommEngine()) {
+        return ge::GRAPH_SUCCESS;
+    }
+    const uint64_t ep = localParams_.ep;
+    const uint64_t epWorldSize = localParams_.epWorldSize;
+    const uint64_t yRowBytes = localParams_.N1 * mc2tiling::GetDataTypeSize(opName_, localParams_.gmmYDtype);
+    // 按专家聚合send／recv行数前缀和，供按批切片快速计算各轮通信量
+    std::vector<uint64_t> sendRowPrefix(ep + 1, 0);
+    std::vector<uint64_t> recvRowPrefix(ep + 1, 0);
+    for (uint64_t expertIdx = 0; expertIdx < ep; expertIdx++) {
+        uint64_t sendRows = 0;
+        uint64_t recvRows = 0;
+        for (uint64_t rankIdx = 0; rankIdx < epWorldSize; rankIdx++) {
+            sendRows += static_cast<uint64_t>(localTilingData_.taskTilingInfo.sendCnt[rankIdx * ep + expertIdx]);
+            recvRows += static_cast<uint64_t>(localTilingData_.taskTilingInfo.recvCnt[rankIdx * ep + expertIdx]);
+        }
+        sendRowPrefix[expertIdx + 1] = sendRowPrefix[expertIdx] + sendRows;
+        recvRowPrefix[expertIdx + 1] = recvRowPrefix[expertIdx] + recvRows;
+    }
+    const RoundCommBytes maxRoundBytes = CalcMaxRoundCommBytes(ep, expertNum_, yRowBytes, sendRowPrefix, recvRowPrefix);
+    if (maxRoundBytes.maxSendBytes <= GMM_A2AV_CCU_SINGLE_COMM_BYTES_LIMIT &&
+        maxRoundBytes.maxRecvBytes <= GMM_A2AV_CCU_SINGLE_COMM_BYTES_LIMIT) {
+        return ge::GRAPH_SUCCESS;
+    }
+    // 固定均分切分下仍有单轮超限：报错拦截
+    OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+        opName_, "send_counts, recv_counts",
+        "maxRoundSendBytes=" + std::to_string(maxRoundBytes.maxSendBytes) +
+            ", maxRoundRecvBytes=" + std::to_string(maxRoundBytes.maxRecvBytes) +
+            " (limit 268435456 bytes = 256MB), N1=" + std::to_string(localParams_.N1),
+        "under the CCU engine the operator splits experts evenly into at most " +
+            std::to_string(GMM_A2AV_CCU_TARGET_COMM_ROUNDS) +
+            " rounds and the send or recv volume of a single round exceeds 256MB. Reduce the token counts or N1, "
+            "or use the ai_cpu comm mode.");
+    return ge::GRAPH_FAILED;
 }
 
 ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::SetGmmA2avWorkspaceInfo()
@@ -976,14 +1079,11 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::SetHcclTiling()
                                          alltoAllvDstDataType, alltoAllvSrcDataType);
     auto platformInfo = context_->GetPlatformInfo();
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
-    uint8_t commMode = 0;
-    if (ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201) { // A6复用A5 commMode解析(ccu/ai_cpu均支持)
-        if (QuantGetAndConvertCommMode(context_, commMode) != ge::GRAPH_SUCCESS) {
-            return ge::GRAPH_FAILED;
-        }
-    } else {
-        commMode = Mc2Comm::COMM_MODE_AICPU;
+    uint8_t commMode = resolvedCommMode_;
+    if (!commModeResolved_) {
+        // 防御性兜底：独立调用（未经DoOpTiling入口缓存）时自行解析并透传失败
+        OP_TILING_CHECK(ResolveCommMode(commMode) != ge::GRAPH_SUCCESS,
+                        OP_LOGE_WITHOUT_REPORT(opName_, "ResolveCommMode failed."), return ge::GRAPH_FAILED);
     }
     if (commMode == Mc2Comm::COMM_MODE_AICPU) {
         hcclCcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_AICPU);
@@ -1012,7 +1112,19 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::DoOpTiling()
     OP_TILING_CHECK(CheckAndSetInputOutputInfo() != ge::GRAPH_SUCCESS,
                     OP_LOGE_LIBOPAPI_REPORT(opName_, "CheckAndSetInputOutputInfo failed."), return ge::FAILED);
 
-    MC2_CHECK_LOG_RET(opName_, SetTilingCommonInfo());
+    // 入口统一解析通信模式并立即透传失败，分批／限额校验／HCCL初始化三个阶段统一复用已校验的模式，
+    // 避免各阶段重复解析或解析失败被IsCcuCommEngine谓词吞掉而延迟暴露
+    OP_TILING_CHECK(ResolveCommMode(resolvedCommMode_) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(opName_, "ResolveCommMode failed."), return ge::FAILED);
+    commModeResolved_ = true;
+
+    // SetTilingCommonInfo失败时其内部已完成一次正式首报（EZ0027），
+    // 此处仅补日志上下文并透传，避免ErrorManager产生EZ9999重复首报
+    const ge::graphStatus commonInfoStatus = SetTilingCommonInfo();
+    if (commonInfoStatus != ge::GRAPH_SUCCESS) {
+        OP_LOGE_WITHOUT_REPORT(opName_, "SetTilingCommonInfo failed, status=%d.", static_cast<int>(commonInfoStatus));
+        return ge::FAILED;
+    }
     // 调用量化Matmul的tiling方法进行切分
     MC2_CHECK_LOG_RET(opName_, DoQuantGMMTiling());
     // hccl的tiling参数赋值处理
