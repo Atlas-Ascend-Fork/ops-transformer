@@ -53,7 +53,6 @@ constexpr size_t COMM_MODE_INDEX = 11;
 
 constexpr uint64_t PERBLOCK_SCALE_SIZE = 128;
 constexpr uint32_t COMM_VERSION3 = 3U;
-constexpr uint64_t HCCL_MAX_COMM_TILES = 62; // 总通信次数上限63, tile+tail最大62, 1个保留给x1Scale通信的情况
 
 class AllGatherMatmulTilingBase : public TilingBaseClass {
 public:
@@ -86,9 +85,9 @@ protected:
     void DoAllGatherTiling(Mc2Tiling::RCSTiling& rcsCfg, ::TCubeTiling& mmTiling, ::TCubeTiling& tailTiling,
                            uint32_t& debugMode, uint32_t& dataType);
     void SetRcsTilingData(Mc2Tiling::RCSTiling& rcsCfg);
-    void DoSplitMTiling(Mc2Tiling::RCSTiling& rcfCfg);
+    ge::graphStatus DoSplitMTiling(Mc2Tiling::RCSTiling& rcfCfg);
     void PostDoSplitMTiling(Mc2Tiling::RCSTiling& rcfCfg, mc2tiling::Mc2QuantMode quantMmMode);
-    virtual CutResult GetTilingResult();
+    virtual ge::graphStatus GetTilingResult(CutResult& result);
     virtual ge::graphStatus CheckInput()
     {
         return ge::GRAPH_SUCCESS;
@@ -114,7 +113,6 @@ protected:
     void SetTilingArgsGatherStatus();
     void SetMC2AllGatherDataInfo(Mc2Tiling::RCSTiling& rcsCfg, ::TCubeTiling& mmTiling, ::TCubeTiling& tailTiling,
                                  uint32_t debugMode);
-    ge::graphStatus CheckHCCLSize();
 
     mc2tiling::TilingArgs args_;
     NpuArch npuArch_;

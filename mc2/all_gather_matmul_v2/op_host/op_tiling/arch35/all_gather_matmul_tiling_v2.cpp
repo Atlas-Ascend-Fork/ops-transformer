@@ -212,11 +212,13 @@ ge::graphStatus AllGatherMatmulTilingV2::DoApaceTiling()
 
 ge::graphStatus AllGatherMatmulTilingV2::DoOpTiling()
 {
-    MC2_CHECK_LOG_RET(opName_, CheckHCCLSize());
+    OP_TILING_CHECK(CheckHCCLSize(args_, commMode_, opName_) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(opName_, "CheckHCCLSize failed"), return ge::FAILED);
     MC2_CHECK_LOG_RET(opName_, CheckInput());
     MC2_CHECK_LOG_RET(opName_, SetRawTilingData());
     SetRcsTilingData(MutableRCSTilingData());
-    DoSplitMTiling(MutableRCSTilingData());
+    OP_TILING_CHECK(DoSplitMTiling(MutableRCSTilingData()) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(opName_, "DoSplitMTiling failed"), return ge::FAILED);
     // 通信配置放在切分之后：单轮通信量依赖切分结果 tileMValue_（对齐 alltoall 先切分后配置的时序）
     OP_TILING_CHECK(SetMc2Hcomm(MutableRCSTilingData()) != ge::GRAPH_SUCCESS, OP_LOGE(opName_, "Fail to set Mc2Hcomm."),
                     return ge::GRAPH_FAILED);
@@ -319,10 +321,11 @@ ge::graphStatus AllGatherMatmulTilingV2::PostTiling()
     return ge::GRAPH_SUCCESS;
 }
 
-CutResult AllGatherMatmulTilingV2::GetTilingResult()
+ge::graphStatus AllGatherMatmulTilingV2::GetTilingResult(CutResult& result)
 {
     return AllGatherFitBalanceTilingByArch(args_, npuArch_, (std::strncmp(commMode_, "ccu", CMP_MAX_LEN) == 0),
-                                           CommSizeInfo{args_.kValue, args_.inputDtypeSize, args_.rankDim}, opName_);
+                                           CommSizeInfo{args_.kValue, args_.inputDtypeSize, args_.rankDim}, opName_,
+                                           result);
 }
 
 ge::graphStatus AllGatherMatmulTilingV2::DoMatmulV3Tiling(Mc2MatmulHelper::Mc2MatmulTilingCfg& tilingCfg,

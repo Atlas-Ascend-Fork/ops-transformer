@@ -215,7 +215,7 @@
     - 当groupSize取值为549764202624，bias必须为空。
     - 支持2、4、8、16、32、64卡。
     - 支持CCU通信引擎和AICPU通信引擎，CCU仅支持单机UB域内互联，AICPU可支持跨机UB域内互联。
-    - allgather(x1)集合通信数据总量不能超过63*256MB，集合通信数据总量计算方式为：m* k *sizeof(x1_dtype)* 卡数。由于shape不同，算子内部实现可能存在差异，实际支持的总通信量可能略小于该值。
+    - 使用CCU通信引擎时，任意两卡之间单轮AllGather(x1)传输数据量不能超过256MB，单轮传输数据量为tileM* k *sizeof(x1_dtype)（tileM为算子按该约束自动切分的块大小）；等价地，单卡x1数据量m* k *sizeof(x1_dtype)不能超过62*256MB，集合通信总轮次不超过62（63个通信任务上限，MX量化等场景预留1个任务给x1Scale）。使用AICPU通信引擎时无单轮通信数据量限制。MX量化、PerBlock量化、HiFloat4量化场景下，x1Scale集合通信数据量同样不能超过256MB（x1Scale为一次性全量传输，超限时请减小m）。由于shape不同，算子内部实现可能存在差异，实际支持的约束边界可能与上述值存在细微差异。
 
 - <term>Atlas A3系列产品</term>  、<term>Atlas A2系列产品</term>：
     - 只支持x2矩阵转置/不转置，x1矩阵仅支持不转置场景。

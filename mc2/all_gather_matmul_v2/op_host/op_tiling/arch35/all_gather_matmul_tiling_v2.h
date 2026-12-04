@@ -51,7 +51,7 @@ protected:
 
     ge::graphStatus GetWorkspaceSize() override;
 
-    CutResult GetTilingResult() override;
+    ge::graphStatus GetTilingResult(CutResult& result) override;
 
     Mc2Tiling::RCSTiling& MutableRCSTilingData()
     {
