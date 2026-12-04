@@ -521,7 +521,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
     - commAlg支持nullptr、""、"fullmesh"、"hierarchy"；推荐配置"hierarchy"并搭配≥25.0.RC1.1版本驱动；nullptr和""依HCCL环境变量选择算法（不推荐）；"fullmesh"通过RDMA直传token；"hierarchy"经机内、跨机两次发送减少跨机数据量。
     - 不支持共享专家场景。
-    - epSendCounts的shape为(moeExpertNum + 2 \* globalBs \* K \* serverNum, )，其中K指topK个专家数，前moeExpertNum个数表示从EP通信域各卡接收的token数，后2 \* globalBs \* K \* serverNum个数用于存储机间/机内通信前，combine可提前做reduce的token个数和通信区偏移，globalBs=0时按BS \* epWorldSize计算。
+    - epSendCounts直接使用 Dispatch 的 `epRecvCountsOut`。Dispatch 传入专家权重时，其长度为 `moeExpertNum + 2 * globalBs * K * serverNum`，额外的元素保存预聚合所需的计数和偏移。未传入专家权重时长度为 `moeExpertNum`。`globalBs=0` 时按 `BS * epWorldSize` 计算。
     - 当前不支持TP域通信。
     - xActiveMaskOptional依commAlg取值，"fullmesh"要求为1D Tensor，shape为(BS, )；true需排在false前（例：{true, false, true}非法）；"hierarchy"当前版本不支持，传空指针即可。
     - expandScalesOptional要求为1D Tensor，shape为(A, )。
@@ -746,7 +746,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
   - BS：<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：0 < BS ≤512。
   <!-- end id24 -->
   <!-- npu="910b" id25 -->
-  - serverNum：<term>Atlas A2系列产品</term>：仅该场景的shape使用了该变量，仅支持2、4、8。
+  - serverNum：<term>Atlas A2系列产品</term>：A2 的计数张量长度按 `serverNum = epWorldSize / 8` 整除计算。分层通信支持 2、4、8，非分层通信在 8 卡时取 1，少于 8 卡时取 0。
   <!-- end id25 -->
   <!-- npu="A3" id26 -->
   - localExpertNum：<term>Atlas A3系列产品</term>：应满足0 < localExpertNum * epWorldSize ≤ 2048。
@@ -822,18 +822,18 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
     本示例支持A2算子运行在卡数为[2, 8]的单机环境中，用户可以根据需要在示例代码中设置EP_WORLD_SIZE_A2为卡数，并更改moeExpertNum，使得moeExpertNum可以被EP_WORLD_SIZE_A2整除。
 
-    - 编译算子：算子编译命令如下，moe_distribute_dispatch_v2和moe_distribute_combine_v2算子都需要编译，这两个算子需要成对执行。
+    - 编译算子：A2 上的 DispatchV3 和 CombineV3 接口分别由 `moe_distribute_dispatch_v2` 和 `moe_distribute_combine_v2` 提供，需同时编译。
 
         ```bash
         bash build.sh --pkg --soc=ascend910b --ops=moe_distribute_dispatch_v2,moe_distribute_combine_v2
         ```
 
-    - 创建A2示例代码：编译完成后请在算子[examples](../examples/)目录下参考已有[test_aclnn_moe_distribute_combine_v2.cpp](../examples/test_aclnn_moe_distribute_combine_v2.cpp)文件，用A2示例代码新建测试文件test_aclnn_moe_distribute_combine_v2.cpp。
+    - 创建A2示例代码：编译完成后请在算子[examples](../examples/)目录下参考已有[test_aclnn_moe_distribute_combine_v2.cpp](../examples/test_aclnn_moe_distribute_combine_v2.cpp)文件，用下方A2示例代码新建 `test_aclnn_moe_distribute_combine_v3.cpp`。
 
-    - 执行算子样例：示例算子执行命令如下，该命令会执行算子[examples](../examples/)目录下所有的示例代码文件。
+    - 执行算子样例：使用以下命令运行刚创建的 V3 示例。
 
         ```bash
-        bash build.sh --run_example --ops=moe_distribute_combine_v2 eager cust
+        bash build.sh --run_example moe_distribute_combine_v2 eager cust --example_name=test_aclnn_moe_distribute_combine_v3
         ```
 
     - A2示例代码：
@@ -938,7 +938,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
             int64_t expertTokenNumsType = 1;
             int64_t outDtype = 0;
             int64_t commQuantMode = 0;
-            int64_t groupList_type = 1;
+            int64_t groupListType = 0;
             int64_t localExpertNum;
             int64_t A;
             int64_t zeroExpertNum = 0;
@@ -980,14 +980,14 @@ aclnnStatus aclnnMoeDistributeCombineV3(
             aclTensor *elasticInfo = nullptr; // A3
             aclTensor *expandX = nullptr;
             aclTensor *dynamicScales = nullptr;
-            aclTensor *assistInfoForCombine = nullptr; // expandIdx
+            aclTensor *assistInfoForCombine = nullptr;
             aclTensor *expertTokenNums = nullptr;
             aclTensor *epRecvCounts = nullptr;
             aclTensor *expandScales = nullptr;
 
-            aclTensor *activationScale = nullptr; // 预留参数
-            aclTensor *weightScale = nullptr; // 预留参数
-            aclTensor *groupList = nullptr; // 预留参数
+            aclTensor *activationScale = nullptr;
+            aclTensor *weightScale = nullptr;
+            aclTensor *groupList = nullptr;
 
             aclTensor *sharedExpertX = nullptr; // A3
 
@@ -1010,7 +1010,9 @@ aclnnStatus aclnnMoeDistributeCombineV3(
             std::vector<int64_t> dynamicScalesShape{A};
             std::vector<int64_t> assistInfoForCombineShape{A * 128};
             std::vector<int64_t> expertTokenNumsShape{localExpertNum};
-            std::vector<int64_t> epRecvCountsShape{localExpertNum * EP_WORLD_SIZE_A2}; // 不分层
+            constexpr uint32_t ranksPerNode = 8;
+            const int64_t serverNum = EP_WORLD_SIZE_A2 / ranksPerNode;
+            std::vector<int64_t> epRecvCountsShape{localExpertNum * EP_WORLD_SIZE_A2 + 2 * globalBs * K * serverNum};
             std::vector<int64_t> expandScalesShape{A};
 
             std::vector<int64_t> oriXShape{BS, H};
@@ -1124,14 +1126,14 @@ aclnnStatus aclnnMoeDistributeCombineV3(
             // 调用第一阶段接口
             ret = aclnnMoeDistributeCombineV3GetWorkspaceSize(expandX, expertIds,
                                                                 assistInfoForCombine, epRecvCounts,
-                                                                expertScales, tpRecvCounts,
+                                                                expertScales, nullptr,
                                                                 xActiveMask, activationScale, weightScale,
                                                                 groupList, expandScales, sharedExpertX,
                                                                 elasticInfo, oriX, constExpertAlpha1, constExpertAlpha2, constExpertV,
                                                                 hcomEpName, EP_WORLD_SIZE_A2, args.epRankId, moeExpertNum,
                                                                 "", 0, 0, expertShardType,
                                                                 sharedExpertNum, sharedExpertRankNum, globalBs, outDtype,
-                                                                commQuantMode, groupList_type, commAlg.c_str(), zeroExpertNum, copyExpertNum, constExpertNum, xOut,
+                                                                commQuantMode, groupListType, commAlg.c_str(), zeroExpertNum, copyExpertNum, constExpertNum, xOut,
                                                                 &combineWorkspaceSize, &combineExecutor);
             CHECK_RET(ret == ACL_SUCCESS,
                 LOG_PRINT("[ERROR] aclnnMoeDistributeCombineV3GetWorkspaceSize failed. ret = %d \n", ret); return ret);
@@ -1267,14 +1269,20 @@ aclnnStatus aclnnMoeDistributeCombineV3(
     具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 <!-- end id20 -->
-- 示例代码如下，仅供参考
+- 以下 Atlas A3 双卡示例使用 `HcclCommInitAll` 初始化 EP 通信域（`EP_WORLD_SIZE=2`）。每卡输入 `BS=8` 个 token，每个 token 含 `H=7168` 个特征，`expertIds` 为每个 token 选择 `K=3` 个路由，`moeExpertNum=7` 表示 MoE 专家总数。
+
+    `aclnnMoeDistributeDispatchV3` 按路由分发 `x`。示例将分发结果直接传给 `aclnnMoeDistributeCombineV3` 演示回收流程，省略专家计算。执行成功时，每卡的 `xOut` 包含聚合后的 `(BS, H)` 张量，日志输出执行成功信息。
 
     ```Cpp
+    // 在双卡 EP 通信域中先分发 token，再将各路由的结果聚合回原卡。
     #include <thread>
     #include <iostream>
     #include <string>
     #include <vector>
-    #include <unordered_set>
+    #include <memory>
+    #include <cstdio>
+    #include <functional>
+    #include <new>
     #include "acl/acl.h"
     #include "hccl/hccl.h"
     #include "aclnnop/aclnn_moe_distribute_dispatch_v3.h"
@@ -1355,7 +1363,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
         int64_t expertTokenNumsType = 1;
         int64_t outDtype = 0;
         int64_t commQuantMode = 0;
-        int64_t groupList_type = 1;
+        int64_t groupListType = 0;
         int64_t localExpertNum;
         int64_t A;
         int64_t zeroExpertNum = 1;
@@ -1376,12 +1384,10 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
         void *expandXDeviceAddr = nullptr;
         void *dynamicScalesDeviceAddr = nullptr;
-        void *expandIdxDeviceAddr = nullptr;
+        void *assistInfoForCombineDeviceAddr = nullptr;
         void *expertTokenNumsDeviceAddr = nullptr;
         void *epRecvCountsDeviceAddr = nullptr;
         void *expandScalesDeviceAddr = nullptr;
-        void *residualXDeviceAddr = nullptr;
-        void *sharedExpertXDeviceAddr = nullptr;
 
         void *elasticInfoDeviceAddr = nullptr;
         void *oriXDeviceAddr = nullptr;
@@ -1399,12 +1405,10 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
         aclTensor *expandX = nullptr;
         aclTensor *dynamicScales = nullptr;
-        aclTensor *expandIdx = nullptr;
+        aclTensor *assistInfoForCombine = nullptr;
         aclTensor *expertTokenNums = nullptr;
         aclTensor *epRecvCounts = nullptr;
         aclTensor *expandScales = nullptr;
-        aclTensor *residualX = nullptr;
-        aclTensor *sharedExpertX = nullptr;
 
 
         aclTensor *elasticInfo = nullptr;
@@ -1424,11 +1428,10 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
         std::vector<int64_t> expandXShape{A, H};
         std::vector<int64_t> dynamicScalesShape{A};
-        std::vector<int64_t> expandIdxShape{A * 128};
+        std::vector<int64_t> assistInfoForCombineShape{A * 128};
         std::vector<int64_t> expertTokenNumsShape{localExpertNum};
         std::vector<int64_t> epRecvCountsShape{localExpertNum * EP_WORLD_SIZE};
         std::vector<int64_t> expandScalesShape{A};
-        std::vector<int64_t> sharedExpertXShape{BS, 1, H};
 
 
         std::vector<int64_t> elasticInfoShape{4 + EP_WORLD_SIZE * 2};
@@ -1447,11 +1450,10 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
         int64_t expandXShapeSize = GetShapeSize(expandXShape);
         int64_t dynamicScalesShapeSize = GetShapeSize(dynamicScalesShape);
-        int64_t expandIdxShapeSize = GetShapeSize(expandIdxShape);
+        int64_t assistInfoForCombineShapeSize = GetShapeSize(assistInfoForCombineShape);
         int64_t expertTokenNumsShapeSize = GetShapeSize(expertTokenNumsShape);
         int64_t epRecvCountsShapeSize = GetShapeSize(epRecvCountsShape);
         int64_t expandScalesShapeSize = GetShapeSize(expandScalesShape);
-        int64_t sharedExpertXShapeSize = GetShapeSize(sharedExpertXShape);
 
         int64_t elasticInfoSize = GetShapeSize(elasticInfoShape);
         int64_t oriXSize = GetShapeSize(oriXShape);
@@ -1475,11 +1477,10 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
         std::vector<int16_t> expandXHostData(expandXShapeSize, 0);
         std::vector<float> dynamicScalesHostData(dynamicScalesShapeSize, 0);
-        std::vector<int32_t> expandIdxHostData(expandIdxShapeSize, 0);
+        std::vector<int32_t> assistInfoForCombineHostData(assistInfoForCombineShapeSize, 0);
         std::vector<int64_t> expertTokenNumsHostData(expertTokenNumsShapeSize, 0);
         std::vector<int32_t> epRecvCountsHostData(epRecvCountsShapeSize, 0);
         std::vector<float> expandScalesHostData(expandScalesShapeSize, 0);
-        std::vector<int16_t> sharedExpertXHostData(sharedExpertXShapeSize, 1);
 
         std::vector<int16_t> oriXHostData(oriXSize, 1);
         std::vector<int16_t> constExpertAlpha1HostData(constExpertAlpha1Size, 0);
@@ -1503,15 +1504,13 @@ aclnnStatus aclnnMoeDistributeCombineV3(
         CHECK_RET(ret == ACL_SUCCESS, return ret);
         ret = CreateAclTensor(dynamicScalesHostData, dynamicScalesShape, &dynamicScalesDeviceAddr, aclDataType::ACL_FLOAT, &dynamicScales);
         CHECK_RET(ret == ACL_SUCCESS, return ret);
-            ret = CreateAclTensor(expandIdxHostData, expandIdxShape, &expandIdxDeviceAddr, aclDataType::ACL_INT32, &expandIdx);
+        ret = CreateAclTensor(assistInfoForCombineHostData, assistInfoForCombineShape, &assistInfoForCombineDeviceAddr, aclDataType::ACL_INT32, &assistInfoForCombine);
         CHECK_RET(ret == ACL_SUCCESS, return ret);
         ret = CreateAclTensor(expertTokenNumsHostData, expertTokenNumsShape, &expertTokenNumsDeviceAddr, aclDataType::ACL_INT64, &expertTokenNums);
         CHECK_RET(ret == ACL_SUCCESS, return ret);
         ret = CreateAclTensor(epRecvCountsHostData, epRecvCountsShape, &epRecvCountsDeviceAddr, aclDataType::ACL_INT32, &epRecvCounts);
         CHECK_RET(ret == ACL_SUCCESS, return ret);
         ret = CreateAclTensor(expandScalesHostData, expandScalesShape, &expandScalesDeviceAddr, aclDataType::ACL_FLOAT, &expandScales);
-        CHECK_RET(ret == ACL_SUCCESS, return ret);
-        ret = CreateAclTensor(sharedExpertXHostData, sharedExpertXShape, &sharedExpertXDeviceAddr, aclDataType::ACL_BF16, &sharedExpertX);
         CHECK_RET(ret == ACL_SUCCESS, return ret);
 
         ret = CreateAclTensor(oriXHostData, oriXShape, &oriXDeviceAddr, aclDataType::ACL_BF16, &oriX);
@@ -1542,7 +1541,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
         ret = aclnnMoeDistributeDispatchV3GetWorkspaceSize(x, expertIds, (quantMode > 0 ? scales : nullptr), nullptr,
                 expertScales, elasticInfo, hcomEpName, EP_WORLD_SIZE, args.epRankId, moeExpertNum, "", 0,
                 0, expertShardType, sharedExpertNum, sharedExpertRankNum, quantMode, globalBs,
-                expertTokenNumsType, nullptr, zeroExpertNum, copyExpertNum, constExpertNum, expandX, dynamicScales, expandIdx, expertTokenNums, epRecvCounts,
+                expertTokenNumsType, nullptr, zeroExpertNum, copyExpertNum, constExpertNum, expandX, dynamicScales, assistInfoForCombine, expertTokenNums, epRecvCounts,
                 tpRecvCounts, expandScales, &dispatchWorkspaceSize, &dispatchExecutor);
 
         CHECK_RET(ret == ACL_SUCCESS,
@@ -1563,15 +1562,15 @@ aclnnStatus aclnnMoeDistributeCombineV3(
         /**************************************** 调用combine ********************************************/
         // 调用第一阶段接口
         ret = aclnnMoeDistributeCombineV3GetWorkspaceSize(expandX, expertIds,
-                                                            expandIdx, epRecvCounts,
-                                                            expertScales, tpRecvCounts,
+                                                            assistInfoForCombine, epRecvCounts,
+                                                            expertScales, nullptr,
                                                             nullptr, nullptr, nullptr,
                                                             nullptr, nullptr, nullptr,
                                                             elasticInfo, oriX, constExpertAlpha1, constExpertAlpha2, constExpertV,
                                                             hcomEpName, EP_WORLD_SIZE, args.epRankId, moeExpertNum,
                                                             "", 0, 0, expertShardType,
                                                             sharedExpertNum, sharedExpertRankNum, globalBs, outDtype,
-                                                            commQuantMode, groupList_type, nullptr, zeroExpertNum, copyExpertNum, constExpertNum, xOut,
+                                                            commQuantMode, groupListType, nullptr, zeroExpertNum, copyExpertNum, constExpertNum, xOut,
                                                             &combineWorkspaceSize, &combineExecutor);
         CHECK_RET(ret == ACL_SUCCESS,
             LOG_PRINT("[ERROR] aclnnMoeDistributeCombineV3GetWorkspaceSize failed. ret = %d \n", ret); return ret);
@@ -1617,8 +1616,8 @@ aclnnStatus aclnnMoeDistributeCombineV3(
         if (dynamicScales != nullptr) {
             aclDestroyTensor(dynamicScales);
         }
-        if (expandIdx != nullptr) {
-            aclDestroyTensor(expandIdx);
+        if (assistInfoForCombine != nullptr) {
+            aclDestroyTensor(assistInfoForCombine);
         }
         if (expertTokenNums != nullptr) {
             aclDestroyTensor(expertTokenNums);
@@ -1628,12 +1627,6 @@ aclnnStatus aclnnMoeDistributeCombineV3(
         }
         if (expandScales != nullptr) {
             aclDestroyTensor(expandScales);
-        }
-        if (residualX != nullptr) {
-            aclDestroyTensor(residualX);
-        }
-        if (sharedExpertX != nullptr) {
-            aclDestroyTensor(sharedExpertX);
         }
         if (elasticInfo != nullptr) {
             aclDestroyTensor(elasticInfo);
@@ -1675,8 +1668,8 @@ aclnnStatus aclnnMoeDistributeCombineV3(
         if (dynamicScalesDeviceAddr != nullptr) {
             aclrtFree(dynamicScalesDeviceAddr);
         }
-        if (expandIdxDeviceAddr != nullptr) {
-            aclrtFree(expandIdxDeviceAddr);
+        if (assistInfoForCombineDeviceAddr != nullptr) {
+            aclrtFree(assistInfoForCombineDeviceAddr);
         }
         if (expertTokenNumsDeviceAddr != nullptr) {
             aclrtFree(expertTokenNumsDeviceAddr);
@@ -1686,9 +1679,6 @@ aclnnStatus aclnnMoeDistributeCombineV3(
         }
         if (expandScalesDeviceAddr != nullptr) {
             aclrtFree(expandScalesDeviceAddr);
-        }
-        if (sharedExpertXDeviceAddr != nullptr) {
-            aclrtFree(sharedExpertXDeviceAddr);
         }
 
         if (elasticInfoDeviceAddr != nullptr) {

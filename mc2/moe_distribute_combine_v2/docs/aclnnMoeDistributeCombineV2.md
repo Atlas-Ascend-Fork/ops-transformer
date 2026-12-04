@@ -423,7 +423,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     - <term>Atlas A2系列产品</term>：
         - `commAlg`支持nullptr、""、"fullmesh"、"hierarchy"；推荐配置"hierarchy"并搭配≥25.0.RC1.1版本驱动；nullptr和""依HCCL环境变量选择算法（不推荐）；"fullmesh"通过RDMA直传token；"hierarchy"经机内、跨机两次发送减少跨机数据量。
         - 不支持共享专家场景。
-        - `epSendCounts`的shape为(moeExpertNum + 2 \* globalBs \* K \* serverNum, )，其中K指topK个专家数，前moeExpertNum个数表示从EP通信域各卡接收的token数，后2 \* globalBs \* K \* serverNum个数用于存储机间/机内通信前，combine可提前做reduce的token个数和通信区偏移，globalBs=0时按BS \* epWorldSize计算。
+        - `epSendCounts`直接使用 Dispatch 的 `epRecvCountsOut`。Dispatch 传入专家权重时，其长度为 `moeExpertNum + 2 * globalBs * K * serverNum`，额外的元素保存预聚合所需的计数和偏移。未传入专家权重时长度为 `moeExpertNum`。`globalBs=0` 时按 `BS * epWorldSize` 计算。
         - 当前不支持TP域通信。
         - `xActiveMaskOptional`依commAlg取值，"fullmesh"要求为1D Tensor，shape为(BS, )；true需排在false前（例：{true, false, true}非法）；"hierarchy"当前版本不支持，传空指针即可。
         - `expandScalesOptional`要求为1D Tensor，shape为(A, )。
@@ -444,7 +444,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
         - `expertScales`仅支持传入形状为(BS, K)的有效Tensor并进行加权聚合，不支持空Tensor。
         - `commAlg`当前版本不支持，传空指针即可。
         - `epSendCounts`的shape为(epWorldSize \* max(tpWorldSize, 1) \* localExpertNum, )。
-        - 有TP域通信时`tpSendCountsOptional`为1D shape Tensor，shape为(tpWorldSize, )。
+        - `tpSendCountsOptional`为预留参数，传空指针。
         - `xActiveMaskOptional`要求为1D或2D Tensor（1D时shape为(BS, )，2D时shape为(BS, K)）；1D时true需排在false前，2D时token对应K个值全为false则不参与通信。
         - `expandScalesOptional`为预留参数，当前版本不支持，传空指针即可。
         - `sharedExpertXOptional`要求为2D或3D Tensor（2D时shape为(BS, H)；3D时前两位乘积等于BS、第三维等于H）；可传或不传，传入时sharedExpertRankNum需为0。
@@ -617,7 +617,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
   - BS：<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：0 < BS ≤512。
   <!-- end id25 -->
   <!-- npu="910b" id26 -->
-  - serverNum：<term>Atlas A2系列产品</term>：仅该场景的shape使用了该变量，仅支持2、4、8。
+  - serverNum：<term>Atlas A2系列产品</term>：A2 的计数张量长度按 `serverNum = epWorldSize / 8` 整除计算。分层通信支持 2、4、8，非分层通信在 8 卡时取 1，少于 8 卡时取 0。
   <!-- end id26 -->
   <!-- npu="A3" id27 -->
   - localExpertNum：<term>Atlas A3系列产品</term>：应满足0 < localExpertNum * epWorldSize ≤ 2048。
@@ -638,7 +638,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     <!-- npu="A3" id12 -->
     - <term>Atlas A3系列产品</term>：
       - ep通信域内：设置大小要求(≥ 2)且满足(≥ 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* Align512(2 \* H)))（`localExpertNum`需使用MoE专家卡的本卡专家数；`Align512(x) = ((x + 512 - 1) / 512) * 512`；`Align32(x) = ((x + 32 - 1) / 32) * 32`）。
-      - tp通信域内：设置大小要求\>=A \* (H \* 2 + 128) \* 2。
+      - 当前不支持TP域通信，无需配置TP通信域。
     <!-- end id12 -->
     <!-- npu="950" id13 -->
     - <term>Ascend 950DT系列产品</term>：
@@ -722,7 +722,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     示例算子执行命令如下：
 
     ```bash
-    bash build.sh --run_example --ops=moe_distribute_combine_v2 eager cust
+    bash build.sh --run_example moe_distribute_combine_v2 eager cust
     ```
 
 <!-- end id19 -->
@@ -1095,7 +1095,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
         int64_t expertTokenNumsType = 1;
         int64_t outDtype = 0;
         int64_t commQuantMode = 0;
-        int64_t groupList_type = 1;
+        int64_t groupListType = 0;
         int64_t localExpertNum;
         int64_t A;
         int64_t zeroExpertNum = 0;
@@ -1159,7 +1159,9 @@ aclnnStatus aclnnMoeDistributeCombineV2(
         std::vector<int64_t> dynamicScalesShape{A};
         std::vector<int64_t> assistInfoForCombineShape{A * 128};
         std::vector<int64_t> expertTokenNumsShape{localExpertNum};
-        std::vector<int64_t> epRecvCountsShape{localExpertNum * EP_WORLD_SIZE_A2}; // 不分层
+        constexpr uint32_t ranksPerNode = 8;
+        const int64_t serverNum = EP_WORLD_SIZE_A2 / ranksPerNode;
+        std::vector<int64_t> epRecvCountsShape{localExpertNum * EP_WORLD_SIZE_A2 + 2 * globalBs * K * serverNum};
         std::vector<int64_t> tpRecvCountsShape{1};
         std::vector<int64_t> expandScalesShape{A};
 
@@ -1266,13 +1268,13 @@ aclnnStatus aclnnMoeDistributeCombineV2(
         // 调用第一阶段接口
         ret = aclnnMoeDistributeCombineV2GetWorkspaceSize(expandX, expertIds,
                                                             assistInfoForCombine, epRecvCounts,
-                                                            expertScales, tpRecvCounts,
+                                                            expertScales, nullptr,
                                                             xActiveMask, activationScale, weightScale,
                                                             groupList, expandScales, sharedExpertX,
                                                             hcomEpName, EP_WORLD_SIZE_A2, args.epRankId, moeExpertNum,
                                                             "", 0, 0, expertShardType,
                                                             sharedExpertNum, sharedExpertRankNum, globalBs, outDtype,
-                                                            commQuantMode, groupList_type, commAlg.c_str(), xOut,
+                                                            commQuantMode, groupListType, commAlg.c_str(), xOut,
                                                             &combineWorkspaceSize, &combineExecutor);
         CHECK_RET(ret == ACL_SUCCESS,
             LOG_PRINT("[ERROR] aclnnMoeDistributeCombineV2GetWorkspaceSize failed. ret = %d \n", ret); return ret);

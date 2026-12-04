@@ -641,13 +641,15 @@ aclnnStatus aclnnMoeDistributeCombine(
 
     - 环境变量配置：
 
+        - `RANK_TABLE_FILE`为两台机器使用的rank table文件路径。
+        - `FIRST_RANK_ID`为本机第一个设备的全局rank ID。两机16卡时，一台机器设为0，另一台设为8。
+        - `ENV_DEV_NUM`按示例参与通信的总设备数设置。两机共16卡时，两台机器均设为16。
+
+        以下为起始rank ID为0的机器的配置示例，请替换为实际文件路径。
+
         ```bash
-        # 运行前需设置三个环境变量
-        ## FIRST_RANK_ID说明：以两机16卡为例，其中一机器设置为0，另一机器设置为8
-        ## 如export FIRST_RANK_ID=0
         export RANK_TABLE_FILE=/home/path/to/rank_table_m2.json
-        export FIRST_RANK_ID=<设备的起始rank_id>
-        ## ENV_DEV_NUM说明：根据当前机器的卡数设置该变量，以两机16卡为例，将两台机器设置为16
+        export FIRST_RANK_ID=0
         export ENV_DEV_NUM=16
         ```
 
@@ -679,9 +681,9 @@ aclnnStatus aclnnMoeDistributeCombine(
 
     - 环境变量配置：
 
+        仅设置`ENV_DEV_NUM`，按本机设备数取值。以下以单机16卡为例。请保持`RANK_TABLE_FILE`和`FIRST_RANK_ID`未设置，以进入示例的Atlas A3分支。
+
         ```bash
-        # 运行前需设置一个环境变量ENV_DEV_NUM，无需配置ranktable文件以及环境变量RANK_TABLE_FILE、FIRST_RANK_ID。
-        ## ENV_DEV_NUM说明：根据当前机器的卡数设置该变量，以单机16卡为例，将单台机器设置为16
         export ENV_DEV_NUM=16
         ```
 
@@ -846,6 +848,12 @@ aclnnStatus aclnnMoeDistributeCombine(
         std::vector<int64_t> expandIdxShape{BS * K};
         std::vector<int64_t> expertTokenNumsShape{localExpertNum};
         std::vector<int64_t> epRecvCountsShape{localExpertNum * EP_WORLD_SIZE};
+        if (rank_table_file && first_rank_id) {
+            // Atlas A2每8个rank对应一个通信节点，额外保存各节点的token计数和偏移。
+            constexpr int64_t ranksPerNode = 8;
+            const int64_t serverNum = EP_WORLD_SIZE / ranksPerNode;
+            epRecvCountsShape[0] += 2 * globalBs * K * serverNum;
+        }
         std::vector<int64_t> tpRecvCountsShape{1};
         std::vector<int64_t> expandScalesShape{A};
 

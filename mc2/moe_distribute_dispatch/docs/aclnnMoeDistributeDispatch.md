@@ -650,7 +650,7 @@ aclnnStatus aclnnMoeDistributeDispatch(
 
         ```bash
         # 运行前需设置一个环境变量ENV_DEV_NUM，无需配置ranktable文件以及环境变量RANK_TABLE_FILE、FIRST_RANK_ID。
-        ## ENV_DEV_NUM说明：根据当前机器的卡数设置该变量，以单机16卡为例，将两台机器设置为16
+        # ENV_DEV_NUM 设置为本机使用的卡数。单机使用 16 张卡时，设置如下。
         export ENV_DEV_NUM=16
         ```
 

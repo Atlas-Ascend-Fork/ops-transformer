@@ -175,7 +175,7 @@ aclnnStatus aclnnFFNToAttention(
       <td>tokenInfoTableShape</td>
       <td>输入</td>
       <td>Token信息列表大小。</td>
-      <td>包含microBatch的大小（MicroBatchNum）、BatchSize大小（Bs）、以及每个Token对应的Expert数量（ExpertNumPerToken）。</td>
+      <td>形状为 <code>(MicroBatchNum, Bs, ExpertNumPerToken)</code>，依次表示微批次数、每个Attention节点每个微批次的token槽位数、每个token对应的专家数。</td>
       <td>INT32</td>
       <td>-</td>
       <td>-</td>
@@ -185,7 +185,7 @@ aclnnStatus aclnnFFNToAttention(
       <td>tokenDataShape</td>
       <td>输入</td>
       <td>Token数据列表大小。</td>
-      <td>包含microBatch的大小（MicroBatchNum）、BatchSize大小（Bs）、每个Token对应的Expert数量（ExpertNumPerToken）、以及token和scale长度（HS）。</td>
+      <td>形状为 <code>(MicroBatchNum, Bs, ExpertNumPerToken, HS)</code>。前三维与tokenInfoTableShape一致，HS为接收端给每个专家结果预留的槽宽，以x的元素个数计。</td>
       <td>INT32</td>
       <td>-</td>
       <td>-</td>
@@ -310,9 +310,9 @@ aclnnStatus aclnnFFNToAttention(
   | 变量         | 定义与取值范围                                                                           |
   | :----------- | :------------------------------------------------------------------------------------- |
   | Y            | 表示本卡需要分发的最大token数量。|
-  | Bs           | 表示各Attention节点上的发送token数，取值范围为<code>0 < Bs ≤ 512 </code>。 |
+  | Bs           | 每个Attention节点在一个微批次中的batch size，即可容纳的token数。tokenIds在该维度上索引，取值范围为<code>[0, Bs)</code>。<code>0 < Bs ≤ 512</code>。 |
   | H（hidden size） | 表示hidden size隐藏层大小，取值范围为<code>1024 ≤  H ≤ 8192 </code>。 |
-  | HS（hidden and scale size） | 表示hidden与scale隐藏层大小，取值范围为<code>1152 ≤  HS ≤ 8320 </code>。 |
+  | HS（hidden and scale size） | 接收端数据表最后一维的槽宽，须与接收端布局一致，并能容纳本算子写入的H个元素，满足<code>H ≤ HS ≤ 8320</code>。 |
   | MicroBatchNum    | 表示microBatch的大小，目前仅支持<code>MicroBatchNum = 1</code>。 |
   | ExpertNumPerToken    | 表示每个Token对应的Expert数量，<code>ExpertNumPerToken = K + sharedExpertNum</code>。 |
   | K    | 表示选取topK个专家，取值范围为<code>0 < K ≤ 16 </code>。 |
@@ -333,11 +333,14 @@ aclnnStatus aclnnFFNToAttention(
 
 - FFNtoAttention.sh编译脚本
 
+    将`cann_path`设为包含`latest`子目录的CANN安装根目录。运行脚本前，按下一步说明加载同一套CANN环境，使`ASCEND_OPP_PATH`指向配套算子包。
+
     ```bash
     #!/bin/bash
-    cann_path="/path/to/cann_env" # 更改cann包环境的路径
+    cann_path="/path/to/cann_env"
     g++ "aclnnFFNtoAttentionDemo.cpp" -o FFNtoAttentionDemo -I"$cann_path/latest/include/" -I"$cann_path/latest/include/aclnnop/" \
-                        -L="$cann_path/latest/lib64/" -lascendcl -lnnopbase -lopapi_math -lop_common -lpthread -lhccl
+        -L"$ASCEND_OPP_PATH/lib64" -L"$cann_path/latest/lib64" -lopapi_transformer -lopapi_math -lascendcl -lnnopbase \
+        -lpthread -Wl,--no-as-needed -lhccl -lhccl_fwk
     ```
 
 - 编译与运行：
@@ -351,15 +354,23 @@ aclnnStatus aclnnFFNToAttention(
 
     ./FFNtoAttentionDemo
     ```
-
 - 示例代码如下，仅供参考
+- 16个rank组成一个HCCL通信域（`WORLD_SIZE=16`）。rank 0～7是Attention Worker（`ATTN_NUM=8`），rank 8～15是FFN Worker。各rank调用两段式接口，将FFN计算得到的token写入目标Attention Worker的通信窗口。
+
+    本例每个FFN Worker最多发送8个token（`Y=8`），每个Attention Worker的微批次有8个token槽位（`Bs=8`）。每个token包含7168个BF16元素（`H=7168`），接收端按相同宽度存放结果，取`HS=H`。7个路由专家（`K=7`）和1个共享专家（`sharedExpertNum=1`）对应8个专家槽位，本例的8个FFN Worker各写一个专家槽位。
+
+    FFN Worker的流同步成功后，各自打印`[INFO] device_<rank> FFNToAttention execute successfully.`。Attention Worker等待10秒后打印角色信息。
 
     ```cpp
     #include <thread>
     #include <iostream>
     #include <string>
     #include <vector>
-    #include <unordered_set>
+    #include <chrono>
+    #include <cstdio>
+    #include <functional>
+    #include <memory>
+    #include <new>
     #include "acl/acl.h"
     #include "hccl/hccl.h"
     #include "aclnnop/aclnn_ffn_to_attention.h"
@@ -428,13 +439,15 @@ aclnnStatus aclnnFFNToAttention(
 
         int64_t micro_batch_num = 1;
         int64_t Y = 8;
+        int64_t Bs = 8;
         int64_t H = 7168;
+        int64_t HS = H;
         int64_t K = 7;
         int64_t attention_worker_num = ATTN_NUM;
         int64_t sharedExpertNum = 1;
         int64_t expert_num_per_token = K + sharedExpertNum;
-        int64_t Token_info_shape[] = {micro_batch_num, Y, expert_num_per_token};
-        int64_t Token_data_shape[] = {micro_batch_num, Y, expert_num_per_token, H};
+        int64_t Token_info_shape[] = {micro_batch_num, Bs, expert_num_per_token};
+        int64_t Token_data_shape[] = {micro_batch_num, Bs, expert_num_per_token, HS};
 
         void *xDeviceAddr = nullptr;
         void *sessionIdsDeviceAddr = nullptr;
@@ -479,12 +492,13 @@ aclnnStatus aclnnFFNToAttention(
         std::vector<int32_t> microBatchIdsHostData(microBatchIdsShapeSize, 0);
         std::vector<int32_t> tokenIdsHostData(tokenIdsShapeSize, 0);
         std::vector<int32_t> expertOffsetsHostData(expertOffsetsShapeSize, 0);
-        std::vector<int64_t> actualTokenNumHostData(actualTokenNumShapeSize, 8);
+        const bool isFfnWorker = args.rankId >= ATTN_NUM;
+        std::vector<int64_t> actualTokenNumHostData(actualTokenNumShapeSize, isFfnWorker ? Y : 0);
         std::vector<int32_t> attnRankTableHostData(attnRankTableShapeSize);
         for (int32_t i = 0; i < Y; i++) {
             sessionIdsHostData[i] = i % attention_worker_num;
-            tokenIdsHostData[i] = i % Y;
-            expertOffsetsHostData[i] = i % expert_num_per_token;
+            tokenIdsHostData[i] = i % Bs;
+            expertOffsetsHostData[i] = isFfnWorker ? static_cast<int32_t>(args.rankId - ATTN_NUM) : 0;
         }
         for (int32_t i = 0; i < attention_worker_num; i++) {
             attnRankTableHostData[i] = static_cast<int32_t>(i);
@@ -529,7 +543,7 @@ aclnnStatus aclnnFFNToAttention(
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclnnFFNToAttention failed. ret = %d \n", ret);
             return ret);
         //（固定写法）同步等待任务执行结束
-        if (args.rankId >= ATTN_NUM) {
+        if (isFfnWorker) {
             ret = aclrtSynchronizeStreamWithTimeout(args.FFN2AttentionStream, 10000);
             CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtSynchronizeStreamWithTimeout failed. ret = %d \n", ret);
             return ret);

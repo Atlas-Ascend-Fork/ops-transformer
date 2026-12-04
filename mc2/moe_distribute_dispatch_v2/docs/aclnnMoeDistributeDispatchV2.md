@@ -725,7 +725,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
           - <term>Atlas A2系列产品</term>：
               - commAlg为""或nullptr：依HCCL环境变量选择"fullmesh"或"hierarchy"公式。
               - commAlg为"fullmesh"：当`x`的数据类型为`INT32`时，设置大小要求(≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* (H \* sizeof(int32) + 32Byte) + 2MB))；其他数据类型设置大小要求(≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* H \* sizeof(uint16) + 2MB))。
-              - commAlg为"hierarchy"：设置大小要求(≥ (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8  (`K`))) \* 1Byte + 8MB，其中Align8(x) = ((x + 8 - 1) / 8) \* 8，Align512(x) = ((x + 512 - 1) / 512) \* 512)。
+              - commAlg为"hierarchy"：设置大小要求(≥ (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8(`K`))) \* 1Byte + 8MB，其中Align8(x) = ((x + 8 - 1) / 8) \* 8，Align512(x) = ((x + 512 - 1) / 512) \* 512)。
           <!-- end id16 -->
           <!-- npu="A3" id17 -->
           - <term>Atlas A3系列产品</term>：
@@ -1223,7 +1223,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
         aclTensor *elasticInfo = nullptr; // A3
         aclTensor *expandX = nullptr;
         aclTensor *dynamicScales = nullptr;
-        aclTensor *assistInfoForCombine = nullptr; // expandIdx
+        aclTensor *assistInfoForCombine = nullptr;
         aclTensor *expertTokenNums = nullptr;
         aclTensor *epRecvCounts = nullptr;
         aclTensor *tpRecvCounts = nullptr;
