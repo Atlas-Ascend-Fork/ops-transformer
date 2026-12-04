@@ -287,6 +287,7 @@ aclnnStatus aclnnGroupedMatmulAddV2(
 The sample code is as follows, for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
 ```c++
+// Split the K dimension into two groups and accumulate each matrix product into yRef.
 #include <iostream>
 #include <vector>
 #include <memory>
@@ -393,11 +394,13 @@ int aclnnGroupedMatmulAddV2Test(int32_t deviceId, aclrtStream &stream) {
     // Handle the check as required.
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
-    // 2. Construct the inputs and outputs. Custom construction is required based on the API.
+    // x has shape [M, K] and weight has shape [K, N].
     std::vector<int64_t> xShape = {256, 512};
     std::vector<int64_t> weightShape= {512, 256};
+    // yRef holds one 256-by-256 result for each group.
     std::vector<int64_t> yShape = {2, 256, 256};
     std::vector<int64_t> groupListShape = {2};
+    // With groupListType = 1, the entries are the K lengths of the two groups.
     std::vector<int64_t> groupListData = {192, 320};
     void* xDeviceAddr = nullptr;
     void* weightDeviceAddr = nullptr;
@@ -405,13 +408,13 @@ int aclnnGroupedMatmulAddV2Test(int32_t deviceId, aclrtStream &stream) {
     void* groupListDeviceAddr = nullptr;
     aclTensor* x = nullptr;
     aclTensor* weight = nullptr;
-    aclTensor* groupedList = nullptr;
+    aclTensor* groupList = nullptr;
     aclTensor* y = nullptr;
     aclTensor* yRef = nullptr;
     bool transpose_x = false;
     bool transpose_weight = false;
-    int group_type = 2;
-    int groupListType = 1;
+    int64_t groupType = 2;
+    int64_t groupListType = 1;
 
     // Create the x aclTensor.
     ret = CreateAclTensor<uint16_t>(xShape, &xDeviceAddr, aclDataType::ACL_BF16, &x);
@@ -428,9 +431,9 @@ int aclnnGroupedMatmulAddV2Test(int32_t deviceId, aclrtStream &stream) {
     std::unique_ptr<aclTensor, aclnnStatus (*)(const aclTensor *)> yTensorPtr(y, aclDestroyTensor);
     std::unique_ptr<void, aclError (*)(void *)> yDeviceAddrPtr(yDeviceAddr, aclrtFree);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    // Create the group_list aclTensor.
-    ret = CreateAclTensor_New<int64_t>(groupListData, groupListShape, &groupListDeviceAddr, aclDataType::ACL_INT64, &groupedList);
-    std::unique_ptr<aclTensor, aclnnStatus (*)(const aclTensor *)> groupedListTensorPtr(groupedList, aclDestroyTensor);
+    // Create the groupList aclTensor.
+    ret = CreateAclTensor_New<int64_t>(groupListData, groupListShape, &groupListDeviceAddr, aclDataType::ACL_INT64, &groupList);
+    std::unique_ptr<aclTensor, aclnnStatus (*)(const aclTensor *)> groupListTensorPtr(groupList, aclDestroyTensor);
     std::unique_ptr<void, aclError (*)(void *)> groupListDeviceAddrPtr(groupListDeviceAddr, aclrtFree);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
@@ -441,7 +444,7 @@ int aclnnGroupedMatmulAddV2Test(int32_t deviceId, aclrtStream &stream) {
 
     // 3. Call the CANN operator library API.
     // Call the first-phase API of aclnnGroupedMatmulAddV2.
-    ret = aclnnGroupedMatmulAddV2GetWorkspaceSize(x, weight, groupedList, yRef, transpose_x, transpose_weight, group_type, groupListType, &workspaceSize, &executor);
+    ret = aclnnGroupedMatmulAddV2GetWorkspaceSize(x, weight, groupList, yRef, transpose_x, transpose_weight, groupType, groupListType, &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnGroupedMatmulAddV2GetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
     // Allocate device memory based on the workspaceSize calculated by the first-phase API.
     void* workspaceAddr = nullptr;
@@ -483,3 +486,5 @@ int main()
     return 0;
 }
 ```
+
+In this example, `x`, `weight`, and `yRef` are initialized to zero. After the call, `yRef` has shape `[2, 256, 256]` and all its elements are zero.

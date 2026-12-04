@@ -101,7 +101,7 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
       <td>sortedIndices</td>
       <td>输入</td>
       <td>排序的索引值。</td>
-      <td>取值范围是(0, tokens_num * topK_num - 1)，且没有重复索引。</td>
+      <td>取值范围是[0, tokens_num * topK_num - 1]，且没有重复索引。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>tokens_num * topK_num</td>
@@ -113,15 +113,15 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
       <td>被选中的专家个数。</td>
       <td>-</td>
       <td>INT64</td>
-      <td>ND</td>
       <td>-</td>
-      <td>√</td>
+      <td>-</td>
+      <td>-</td>
   </tr>
   <tr>
       <td>paddedMode</td>
       <td>输入</td>
       <td>是否开启paddedMode。</td>
-      <td>true表示开启paddedMode，false表示关闭paddedMode，默认为false，当前不生效。</td>
+      <td>默认值为false。在Ascend 950上仅支持false，对应dropPadMode取0。</td>
       <td>bool</td>
       <td>-</td>
       <td>-</td>
@@ -297,7 +297,7 @@ void PrintOutResult(std::vector<int64_t> &shape, void **deviceAddr) {
       LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
       return );
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+    LOG_PRINT("out result[%ld] is: %f\n", i, resultData[i]);
   }
 }
 

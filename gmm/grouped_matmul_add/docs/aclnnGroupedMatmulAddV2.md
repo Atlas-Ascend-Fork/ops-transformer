@@ -294,6 +294,7 @@ aclnnStatus aclnnGroupedMatmulAddV2(
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 ```cpp
+// 沿K轴将x和weight分为两组，分别计算矩阵乘并累加到yRef。
 #include <iostream>
 #include <vector>
 #include <memory>
@@ -400,11 +401,13 @@ int aclnnGroupedMatmulAddV2Test(int32_t deviceId, aclrtStream &stream) {
     // check根据自己的需要处理
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
-    // 2. 构造输入与输出，需要根据API的接口自定义构造
+    // x按[M, K]存放，weight按[K, N]存放。
     std::vector<int64_t> xShape = {256, 512};
     std::vector<int64_t> weightShape= {512, 256};
+    // 两组结果分别存放在yRef中，每组的形状为[256, 256]。
     std::vector<int64_t> yShape = {2, 256, 256};
     std::vector<int64_t> groupListShape = {2};
+    // groupListType为1，groupListData存放各组的K轴长度，本例分别为192和320。
     std::vector<int64_t> groupListData = {192, 320};
     void* xDeviceAddr = nullptr;
     void* weightDeviceAddr = nullptr;
@@ -412,13 +415,13 @@ int aclnnGroupedMatmulAddV2Test(int32_t deviceId, aclrtStream &stream) {
     void* groupListDeviceAddr = nullptr;
     aclTensor* x = nullptr;
     aclTensor* weight = nullptr;
-    aclTensor* groupedList = nullptr;
+    aclTensor* groupList = nullptr;
     aclTensor* y = nullptr;
     aclTensor* yRef = nullptr;
     bool transpose_x = false;
     bool transpose_weight = false;
-    int group_type = 2;
-    int groupListType = 1;
+    int64_t groupType = 2;
+    int64_t groupListType = 1;
 
     // 创建x aclTensor
     ret = CreateAclTensor<uint16_t>(xShape, &xDeviceAddr, aclDataType::ACL_BF16, &x);
@@ -435,9 +438,9 @@ int aclnnGroupedMatmulAddV2Test(int32_t deviceId, aclrtStream &stream) {
     std::unique_ptr<aclTensor, aclnnStatus (*)(const aclTensor *)> yTensorPtr(y, aclDestroyTensor);
     std::unique_ptr<void, aclError (*)(void *)> yDeviceAddrPtr(yDeviceAddr, aclrtFree);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    // 创建group_list aclTensor
-    ret = CreateAclTensor_New<int64_t>(groupListData, groupListShape, &groupListDeviceAddr, aclDataType::ACL_INT64, &groupedList);
-    std::unique_ptr<aclTensor, aclnnStatus (*)(const aclTensor *)> groupedListTensorPtr(groupedList, aclDestroyTensor);
+    // 创建groupList aclTensor
+    ret = CreateAclTensor_New<int64_t>(groupListData, groupListShape, &groupListDeviceAddr, aclDataType::ACL_INT64, &groupList);
+    std::unique_ptr<aclTensor, aclnnStatus (*)(const aclTensor *)> groupListTensorPtr(groupList, aclDestroyTensor);
     std::unique_ptr<void, aclError (*)(void *)> groupListDeviceAddrPtr(groupListDeviceAddr, aclrtFree);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
@@ -448,7 +451,7 @@ int aclnnGroupedMatmulAddV2Test(int32_t deviceId, aclrtStream &stream) {
 
     // 3. 调用CANN算子库API
     // 调用aclnnGroupedMatmulAddV2第一段接口
-    ret = aclnnGroupedMatmulAddV2GetWorkspaceSize(x, weight, groupedList, yRef, transpose_x, transpose_weight, group_type, groupListType, &workspaceSize, &executor);
+    ret = aclnnGroupedMatmulAddV2GetWorkspaceSize(x, weight, groupList, yRef, transpose_x, transpose_weight, groupType, groupListType, &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnGroupedMatmulAddV2GetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
     // 根据第一段接口计算出的workspaceSize申请device内存
     void* workspaceAddr = nullptr;
@@ -490,3 +493,5 @@ int main()
     return 0;
 }
 ```
+
+本例中x、weight和yRef均初始化为0。执行后，yRef的形状为[2, 256, 256]，所有元素均为0。

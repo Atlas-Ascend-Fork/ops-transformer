@@ -106,7 +106,7 @@ aclnnStatus aclnnMoeComputeExpertTokens(
   <tr>
       <td>out</td>
       <td>Output</td>
-      <td>Output in the formula.</td>
+      <td>out has shape [numExperts]. out[i] is the number of tokens in sortedExperts whose expert ID is less than or equal to i.</td>
       <td>The number of elements must be equal to the number of experts. A mismatch triggers a warning log. If the output is smaller, continuing execution may cause out-of-bounds writes.</td>
       <td>Consistent with sortedExperts.</td>
       <td>ND</td>

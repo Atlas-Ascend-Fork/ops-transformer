@@ -151,7 +151,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEpGrad(
       • 与输出probsGradOut对应，传入空则不输出probsGradOut。</td>
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
-      <td>((rangeOptional[1] - rangeOptional[0]))</td>
+      <td>(rangeOptional[1] - rangeOptional[0])</td>
       <td>√</td>
   </tr>
   <tr>
@@ -309,7 +309,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEpGrad(
 - 1 <= numTopk <= 512。
 - permutedTokensOutputGrad、permutedProbsOutputGradOptional、tokenGradOut、probsGradOut 的数据类型必须一致，同时为 BFLOAT16、FLOAT16 或 FLOAT32 之一。
 - sortedIndices 的元素取值表示全局 permuted 位置，取值范围为 [0, num_tokens * numTopk)，仅 rangeOptional[0] <= 值 < rangeOptional[1] 的元素参与计算。
-- 不支持paddedMode为`True`。
+- 不支持paddedMode为`true`。
 - aclnn调用时rangeOptional仅支持长度为2的整型数组，传入空指针时默认取[0, 0]（对应空区间[0, 0)，所有非负sortedIndices均不在有效范围内，梯度输出全0，且不会忽略permutedProbsOutputGradOptional和probsGradOut）；如需处理全量sortedIndices，请显式传入[0, sortedIndices.numel]，或使用[aclnnMoeTokenPermuteGrad](../../moe_token_permute_grad/docs/aclnnMoeTokenPermuteGrad.md)。
 
 ## 调用示例
@@ -377,7 +377,7 @@ int Init(int32_t deviceId, aclrtStream *stream) {
 
 template <typename T>
 int CreateAclIntArray(const std::vector<T>& hostData, void** deviceAddr, aclIntArray** intArray) {
-  auto size = GetShapeSize(hostData) * sizeof(T);
+  auto size = hostData.size() * sizeof(T);
   // Call aclrtMalloc to allocate memory on the device.
   auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);

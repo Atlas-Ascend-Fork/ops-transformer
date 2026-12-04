@@ -33,7 +33,7 @@
   $$
 
   $$
-  out(i,j)=x1_{i,j}+x2_{i,j}+\sum_{k=0}^{K}(scales_{i,k}*(expandedX_{expandedRowIdx_{i+k*num\_rows},j}+bias_{expertid,j}))
+  out(i,j)=x1_{i,j}+x2_{i,j}+\sum_{k=0}^{K-1}(scales_{i,k}*(expandedX_{expandedRowIdx_{i+k*num\_rows},j}+bias_{expertid,j}))
   $$
 
 ## Function Prototype
@@ -162,7 +162,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV2(
   <tr>
     <td>dropPadMode(int64_t)</td>
     <td>Input</td>
-    <td>Specifies whether the drop mode is supported and the arrangement of expandedRowIdx.</td>
+    <td>Specifies whether dropping is enabled and how expandedRowIdx is ordered.</td>
     <td>The value range is [0, 3].</td>
     <td>-</td>
     <td>-</td>
@@ -333,7 +333,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV2(
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```cpp
+```c++
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_finalize_routing_v2.h"
 #include <iostream>
@@ -407,7 +407,7 @@ int main() {
   std::vector<int64_t> x2OptionalShape = {3, 4};
   std::vector<int64_t> biasShape = {2, 4};
   std::vector<int64_t> scalesShape = {3, 2};
-  std::vector<int64_t> expandedExpertIdxShape = {3, 2};
+  std::vector<int64_t> expertIdxShape = {3, 2};
   std::vector<int64_t> expandedRowIdxShape = {3 * 2};
   std::vector<int64_t> outShape = {3, 4};
   void* expandedXAddr = nullptr;
@@ -415,7 +415,7 @@ int main() {
   void* x2OptionalAddr = nullptr;
   void* biasAddr = nullptr;
   void* scalesDeviceAddr = nullptr;
-  void* expandedExpertIdxAddr = nullptr;
+  void* expertIdxAddr = nullptr;
   void* expandedRowIdxAddr = nullptr;
   void* outDeviceAddr = nullptr;
 
@@ -424,7 +424,7 @@ int main() {
   aclTensor* x2Optional = nullptr;
   aclTensor* bias = nullptr;
   aclTensor* scales = nullptr;
-  aclTensor* expandedExpertIdx = nullptr;
+  aclTensor* expertIdx = nullptr;
   aclTensor* expandedRowIdx = nullptr;
   aclTensor* out = nullptr;
   std::vector<float> expandedXHostData = {0.1, 1.1, 2.1, 3.1, 4.1, 5.1, 6.1, 7.1, 8.1, 9.1, 10.1, 11.1,
@@ -433,7 +433,7 @@ int main() {
   std::vector<float> x2OptionalHostData = {0.2, 1.2, 2.2, 3.2, 4.2, 5.2, 6.2, 7.2, 8.2, 9.2, 10.2, 11.2};
   std::vector<float> biasHostData = {0.2, 0.4, 0.2, 0.4, 0.2, 0.4, 0.2, 0.4};
   std::vector<float> scalesHostData = {1.3, 1.6, 1.2, 1.8, 1.2, 2.3};
-  std::vector<int32_t> expandedExpertIdxHostData = {0, 1, 0, 1, 0, 1};
+  std::vector<int32_t> expertIdxHostData = {0, 1, 0, 1, 0, 1};
   std::vector<int32_t> expandedRowIdxHostData = {2, 1, 4, 3, 0, 5};
   std::vector<float> outHostData(12, 0.0f);
   int64_t dropPadMode = 0;
@@ -454,9 +454,9 @@ int main() {
   ret = CreateAclTensor(scalesHostData, scalesShape, &scalesDeviceAddr, aclDataType::ACL_FLOAT, &scales);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-  // Create expandedExpertIdx aclTensor.
-  ret = CreateAclTensor(expandedExpertIdxHostData, expandedExpertIdxShape, &expandedExpertIdxAddr,
-                        aclDataType::ACL_INT32, &expandedExpertIdx);
+  // Create expertIdx aclTensor.
+  ret = CreateAclTensor(expertIdxHostData, expertIdxShape, &expertIdxAddr,
+                        aclDataType::ACL_INT32, &expertIdx);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   // Create expandedRowIdx aclTensor.
   ret = CreateAclTensor(expandedRowIdxHostData, expandedRowIdxShape, &expandedRowIdxAddr,
@@ -472,7 +472,7 @@ int main() {
 
   // Call the first-phase API of aclnnMoeFinalizeRoutingV2.
   ret = aclnnMoeFinalizeRoutingV2GetWorkspaceSize(expandedX, expandedRowIdx, x1, x2Optional, bias, scales,
-                                                  expandedExpertIdx, dropPadMode, out, &workspaceSize, &executor);
+                                                  expertIdx, dropPadMode, out, &workspaceSize, &executor);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMoeFinalizeRoutingV2GetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
   // Allocate device memory based on the workspaceSize computed by the first-phase API.
   void* workspaceAddr = nullptr;
@@ -504,7 +504,7 @@ int main() {
   aclDestroyTensor(x2Optional);
   aclDestroyTensor(bias);
   aclDestroyTensor(scales);
-  aclDestroyTensor(expandedExpertIdx);
+  aclDestroyTensor(expertIdx);
   aclDestroyTensor(expandedRowIdx);
   aclDestroyTensor(out);
 
@@ -514,7 +514,7 @@ int main() {
   aclrtFree(x2OptionalAddr);
   aclrtFree(biasAddr);
   aclrtFree(scalesDeviceAddr);
-  aclrtFree(expandedExpertIdxAddr);
+  aclrtFree(expertIdxAddr);
   aclrtFree(expandedRowIdxAddr);
   aclrtFree(outDeviceAddr);
   if (workspaceSize > 0) {

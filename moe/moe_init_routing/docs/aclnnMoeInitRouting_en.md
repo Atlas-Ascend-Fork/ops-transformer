@@ -106,7 +106,7 @@ aclnnStatus aclnnMoeInitRouting(
       <td>rowIdx</td>
       <td>Input</td>
       <td>Indicates the original row position corresponding to each position.</td>
-      <td>rowIdx values start from 0 and increase along dimension 1.</td>
+      <td>Number the entries from zero, proceeding down each column in turn. At row i and column j, the value is j * NUM_ROWS + i.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>Shape must be the same as that of expertIdx.</td>
@@ -227,10 +227,10 @@ aclnnStatus aclnnMoeInitRouting(
         <td>The value of activeNum is less than 0.</td>
       </tr>
       <tr>
-        <td>The shape of expandedXOut is not (min(num_rows, activeNum) * K, H).</td>
+        <td>The shape of expandedXOut is not (min(NUM_ROWS, activeNum) * K, H).</td>
       </tr>
       <tr>
-        <td>The shape of expandedRowIdxOut is not equal to that of expandedExpertIdxOut, and is not (num_rows * K, ).</td>
+        <td>At least one of expandedRowIdxOut and expandedExpertIdxOut has a shape other than (NUM_ROWS * K,).</td>
       </tr>
     </tbody>
   </table>

@@ -25,7 +25,7 @@
 
 - **接口功能**：该算子对应MoE（Mixture of Experts，混合专家模型）中的**Routing计算**，以[aclnnMoeGatingTopKSoftmax](../../moe_gating_top_k_softmax/docs/aclnnMoeGatingTopKSoftmax.md)算子的计算结果作为输入，并输出Routing矩阵expandedXOut等结果供后续计算使用。本接口针对[aclnnMoeInitRouting](../../moe_init_routing/docs/aclnnMoeInitRouting.md)做了如下功能变更，请根据实际情况选择合适的接口：
 
-  - 新增Drop模式，在该模式下输出内容会将每个专家需要处理的Token个数对齐为expertCapacity个，超过expertCapacity个的Token会被Drop，不足的会用0填充。
+  - 新增Drop/Pad模式，在该模式下输出内容会将每个专家需要处理的Token个数对齐为expertCapacity个，超过expertCapacity个的Token会被Drop，不足的会用0填充。
   - 新增Dropless模式下expertTokensCountOrCumsumOut可选输出，输出每个专家需要处理的累积Token个数（Cumsum），或每个专家需要处理的Token数（Count）。
   - 新增Drop模式下expertTokensBeforeCapacityOut可选输出，输出每个专家在Drop前应处理的Token个数。
   - 删除rowIdx输入。
@@ -52,11 +52,7 @@
   expandedXOut[expandedRowIdxOut[i]]=x[i//k]
   $$
 
-  4.对sortedExpertIdx的每个专家统计直方图结果，再进行Cumsum，得出expertTokensCountOrCumsumOut：
-
-  $$
-  expertTokensCountOrCumsumOut[i]=Cumsum(Histogram(sortedExpertIdx))
-  $$
+  4. 在非 Drop/Pad 场景下，`expertTokensCountOrCumsumFlag` 取 1 时输出截至各专家的累计 token 数，取 2 时输出各专家的 token 数。
 
   5.对sortedExpertIdx的每个专家统计直方图结果，得出expertTokensBeforeCapacityOut：
 
@@ -374,7 +370,7 @@ aclnnStatus aclnnMoeInitRoutingV2(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```c++
+```cpp
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_init_routing_v2.h"
 #include <iostream>
