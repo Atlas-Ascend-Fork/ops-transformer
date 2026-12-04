@@ -119,7 +119,7 @@ T为token数，N为head数，block_num为Cache块数，block_size为每块容纳
 - `kv_cache`的Shape为`(block_num,block_size,1,Dcache)`：`block_num`为Cache块数，须为正整数；`block_size`为每个Cache块容纳的token数，合法取值为16、32、48、…、1024（含两端）。qkv_quant_mode=1仅支持PA_BSND（0），qkv_quant_mode=0/2/3支持PA_BSND/PA_NZ。输入只接受合轴的`(T,dim)`。
 - 所有输入位于同一NPU。除Cache外均须连续；Cache内侧stride为`(Dcache,Dcache,1)`，且`stride(0) >= block_size*Dcache`，支持首轴间隙及非零storage offset。未命中槽位和页间空隙的字节保持不变。
 - `qkv_quant_mode=1` 时，Cache Tensor 的 FP8 dtype 用作字节载体。每个槽位依次存放 512 字节 E4M3FN NoPE、`2 * Dr` 字节 BF16 RoPE 和 16 字节 FP32 descale。NoPE 每 128 个元素为一组，读取时把解码后的 FP8 值乘以对应的组 descale。
-- 调用方保证非负Cache索引小于`block_num*block_size`且唯一；算子不回读或检查索引值。负索引仅跳过Cache写入，对应token仍参与Q/QR及全局量化统计。
+- 调用方需自行保证非负Cache索引小于`block_num*block_size`且唯一，算子不回读或检查索引值，越界可能会触发AICore error。负索引仅跳过Cache写入，对应token仍参与Q/QR及全局量化统计。
 - `Dr=0`必须指定`NO_ROPE`；执行RoPE时sin/cos必须成对传入。禁用时可同时为None，若传入仍检查Shape及类型。
 - `ROPE_INTERLEAVE_HALF (1)` 按索引 `(2i, 2i+1)` 配对，旋转后的两个分量分别写入输出的前半区和后半区。`ROPE_HALF (2)` 按索引 `(i, i+Dr/2)` 配对，旋转结果仍按前后半区存放。两种模式的 `rope_sin` 和 `rope_cos` 均为 `(T, Dr)`，系数的列与输出的列对应。
 - `norm_eps`转FP32后须有限且大于0；`qr_scale/kvr_scale`须为有限FP32，允许0和负数，均拒绝bool。qkv_quant_mode=2/3时，调用方须保证`quant_scale_kv`为有限值，允许0和负数。qkv_quant_mode=0/1时必须为None。算子只检查Tensor元数据。
