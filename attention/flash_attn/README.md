@@ -207,7 +207,7 @@ cd build && ctest -R flash_attn_tiling --output-on-failure
 #### 1.6 LSE（softmax_lse）
 
 - **LSE（Log-Sum-Exp）**：`return_softmax_lse=True`时输出每行softmax的log分母：lse = log(Σ e^{s-m}) + m，其中m为行内max值。
-- 输出shape：BSND/BNSD → (B, Q_N, Q_S)；TND → (Q_T, Q_N)；dtype为FLOAT32。
+- 输出shape：BSND/BNSD → (B, Q_N, Q_S)；TND → (Q_N, Q_T)；dtype为FLOAT32。
 - 典型用途：跨batch的KV cache拼接（如speculative decoding的概率融合）、断点续训时的softmax状态重建。
 - 训练态反向内部强制开启lse，见接口文档[自动微分（训练）](docs/torchapi_flash_attn.md#自动微分训练)章节。
 
@@ -271,7 +271,7 @@ AICPU侧与Host侧tiling共享`fa_adjust_sinner_souter_arch35.h`/`fa_adjust_sinn
 | 文件 | 重点内容 |
 |---|---|
 | `op_host/flash_attn_def.cpp` | 算子定义：9输入（q/k/v/block_table/cu_seqlens/seqused/sinks/attn_mask/metadata）+ 2输出（attn_out/softmax_lse）+ 10属性，含dtype/格式/默认值与ascend950配置 |
-| `op_host/flash_attn_infershape.cpp` | 输出shape推导：attn_out按layout；softmax_lse按 (B, Q_N, Q_S) 或TND的 (Q_T, Q_N)；**不查值域**（留待tiling的checker） |
+| `op_host/flash_attn_infershape.cpp` | 输出shape推导：attn_out按layout；softmax_lse按 (B, Q_N, Q_S) 或TND的 (Q_N, Q_T)；**不查值域**（留待tiling的checker） |
 
 **③ tiling层**（重点：入口三层调用）
 

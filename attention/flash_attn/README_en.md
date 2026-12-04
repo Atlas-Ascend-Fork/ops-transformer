@@ -207,7 +207,7 @@ Case definitions: `tests/ut/op_host/arch35/test_flash_attn_tiling.csv`. Addition
 #### 1.6 LSE (softmax_lse)
 
 - **LSE (Log-Sum-Exp)**: when `return_softmax_lse=True`, outputs the log denominator of the softmax for each row: lse = log(Σ e^{s-m}) + m, where m is the max value within the row.
-- Output shape: BSND/BNSD → (B, Q_N, Q_S); TND → (Q_T, Q_N); the dtype is FLOAT32.
+- Output shape: BSND/BNSD → (B, Q_N, Q_S); TND → (Q_N, Q_T); the dtype is FLOAT32.
 - Typical uses: cross-batch KV cache concatenation (such as probability fusion in speculative decoding) and softmax state reconstruction when training resumes from a checkpoint.
 - During training, the operator computes LSE internally for backward. See [Automatic Differentiation (Training)](docs/torchapi_flash_attn_en.md#automatic-differentiation-training).
 
@@ -271,7 +271,7 @@ The AICPU side and the Host side tiling share the level selection of `fa_adjust_
 | File | Key content |
 |---|---|
 | `op_host/flash_attn_def.cpp` | Operator definition: 9 inputs (q/k/v/block_table/cu_seqlens/seqused/sinks/attn_mask/metadata) + 2 outputs (attn_out/softmax_lse) + 10 attributes, including dtype/format/default values and the ascend950 configuration |
-| `op_host/flash_attn_infershape.cpp` | Output shape inference: attn_out follows the layout; softmax_lse follows (B, Q_N, Q_S) or (Q_T, Q_N) for TND; **does not check value ranges** (left to the checker in tiling) |
+| `op_host/flash_attn_infershape.cpp` | Output shape inference: attn_out follows the layout; softmax_lse follows (B, Q_N, Q_S) or (Q_N, Q_T) for TND; **does not check value ranges** (left to the checker in tiling) |
 
 **③ Tiling layer** (key point: the three-layer call at the entry)
 
