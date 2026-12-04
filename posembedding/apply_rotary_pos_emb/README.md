@@ -139,10 +139,10 @@
 
 | 参数名 | 输入/输出/属性 | 描述            | 数据类型                   | 数据格式 |
 |-----|----------|---------------|------------------------|------|
-| query      | 输入输出 | 输入、输出tensor，即公式中的输入张量query和输出张量q_embed，4维张量 | BFLOAT16、FLOAT16、FLOAT | ND   |
-| key        | 输入输出 | 输入、输出tensor，即公式中的输入张量key和输出张量k_embed，4维张量   | BFLOAT16、FLOAT16、FLOAT | ND   |
-| cos        | 输入     | 公式中的输入张量cos，4维张量   | BFLOAT16、FLOAT16、FLOAT | ND   |
-| sin        | 输入     | 公式中的输入张量sin，4维张量   | BFLOAT16、FLOAT16、FLOAT | ND   |
+| query      | 输入输出 | 输入、输出tensor，即公式中的输入张量query和输出张量q_embed，3维或4维张量 | BFLOAT16、FLOAT16、FLOAT | ND   |
+| key        | 输入输出 | 输入、输出tensor，即公式中的输入张量key和输出张量k_embed，3维或4维张量   | BFLOAT16、FLOAT16、FLOAT | ND   |
+| cos        | 输入     | 公式中的输入张量cos，3维或4维张量   | BFLOAT16、FLOAT16、FLOAT | ND   |
+| sin        | 输入     | 公式中的输入张量sin，3维或4维张量   | BFLOAT16、FLOAT16、FLOAT | ND   |
 | layout     | 属性     | 表示输入张量的布局格式 | int64：1-BSND、2-SBND、3-BNSD、4-TND | - |
 | rotary_mode| 属性     | 公式中的旋转模式       | string："half"、"interleave"、"quarter"模式 | - |
 
@@ -167,7 +167,7 @@
     - 不支持空tensor场景。
 
 - <term>Ascend 950PR&950DT系列产品</term>：
-    - 输入张量query、key、cos、sin只支持4维的shape，对于任意layout，query与key除N维度外其他维度必须相同；cos与sin shape必须相同；cos与sin的B维度与query、key的B维度一致，或者等于1；cos和sin的N维度必须等于1；query、key、cos、sin的S,D维度必须相同，且D维度小于等于1024。
+    - 输入张量query、key、cos、sin支持4维和3维的shape（layout为4-TND时为3维，其他layout时为4维），对于任意layout，query与key除N维度外其他维度必须相同；cos与sin shape必须相同；cos与sin的B维度与query、key的B维度一致，或者等于1；cos和sin的N维度必须等于1；query、key、cos、sin的S维度必须相同；query与key的D维度必须相等，cos与sin的D维度必须相等且小于等于query的D维度，且D维度小于等于1024。
     - 输入张量query、key、cos、sin的dtype必须相同。
     - rotary_mode为"half"和"interleave"时，输入shape最后一维必须被2整除；rotary_mode为"quarter"时，输入shape最后一维必须被4整除。
 
