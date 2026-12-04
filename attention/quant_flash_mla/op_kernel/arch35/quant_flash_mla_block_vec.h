@@ -372,8 +372,6 @@ public:
     static constexpr uint32_t UB_SOFTMAX_BUF_ELEMS = UB_SOFTMAX_BUF_BYTES / sizeof(T);
     static constexpr uint32_t UB_QSCALE_BUFCNT = 2U;
     static constexpr uint32_t UB_QSCALE_BUF_BYTES = (mBaseSize / CV_RATIO) * sizeof(float);
-    static constexpr uint32_t UB_PSCALE_BUFCNT = 3U;
-    static constexpr uint32_t UB_PSCALE_BUF_BYTES = 256U;
     static constexpr uint32_t UB_COMMON_TMP_BUF_BYTES = 512U;
     static constexpr uint32_t UB_VSELR_INDEXES_BUFCNT = 4U;
     static constexpr uint32_t UB_VSELR_INDEXES_BUF_BYTES = 128U;
@@ -408,14 +406,14 @@ public:
     LocalTensor<T> softmaxMaxBuf_;
     LocalTensor<T> softmaxExpBuf_;
     LocalTensor<float> qScaleInputBufs_;
-    LocalTensor<T> pScaleBufs_;
     LocalTensor<uint8_t> commonTBuf_;
     LocalTensor<float> lseOutBuf_;
     LocalTensor<float> maxBrdcstBuf_;
     LocalTensor<float> sumBrdcstBuf_;
 
-    // TBuf for vselrIndexes (ProcessVec1Vf API requires TBuf<>*)
-    TBuf<> vselrIndexesBuf_[UB_VSELR_INDEXES_BUFCNT];
+    // vselr(Gather)索引表: 静态并入UbLayout, 地址不再依赖sizeof(UbLayout)
+    LocalTensor<uint8_t> vselrIdx128Buf_;
+    LocalTensor<uint8_t> vselrIdx64Buf_;
 
     // Buffer ID trackers
     uint32_t mmResUbBufId_ = 0U;
@@ -540,13 +538,20 @@ public:
             uint8_t softmaxMax[UB_SOFTMAX_BUFCNT][UB_SOFTMAX_BUF_BYTES];      // 3 * 256 = 768
             uint8_t softmaxExp[UB_SOFTMAX_BUFCNT][UB_SOFTMAX_BUF_BYTES];      // 3 * 256 = 768
             uint8_t qScaleIn[UB_QSCALE_BUFCNT][UB_QSCALE_BUF_BYTES];          // 2 * 128 = 256
-            uint8_t pScale[UB_PSCALE_BUFCNT][UB_PSCALE_BUF_BYTES];            // 3 * 256 = 768
             uint8_t commonTmp[UB_COMMON_TMP_BUF_BYTES];                       // 512
             uint8_t lseOut[UB_LSE_OUT_BUFCNT][UB_LSE_OUT_BUF_BYTES];          // 2 * 1024 = 2048
             uint8_t maxBrdcst[UB_BRDCST_BUF_BYTES];                           // 2048
             uint8_t sumBrdcst[UB_BRDCST_BUF_BYTES];                           // 2048
         };
         static_assert(sizeof(UbLayout) <= 256 * 1024, "UB buffer too large");
+        // FD工作区终点 = FD_BASE(160K) + 5*6144 + 4*16K + 4*256 = 261120B, 硬编码于FD block
+        // UB顶部[261120, 262144)这1024B既不被FA静态布局使用, 也不被FD工作区覆盖,
+        // vselr(Gather)索引表以绝对偏移放在这里, 与sizeof(UbLayout)完全解耦
+        static constexpr uint32_t FD_WORKSPACE_END = 261120U;
+        static constexpr uint32_t UB_VSELR_IDX_OFFSET = FD_WORKSPACE_END;
+        static_assert(UB_VSELR_IDX_OFFSET >= FD_WORKSPACE_END, "vselr must stay above FD workspace");
+        static_assert(UB_VSELR_IDX_OFFSET + UB_VSELR_INDEXES_BUF_BYTES + 64U <= 256U * 1024U,
+                      "vselr index tables exceed UB");
 
         // Cross-core region
         ubMmResBuffers_ = LocalTensor<uint8_t>(TPosition::VECIN, 0,
@@ -572,9 +577,6 @@ public:
         qScaleInputBufs_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, qScaleIn),
                                                 SIZE_OF_MEMBER(UbLayout, qScaleIn))
                                .template ReinterpretCast<float>();
-        pScaleBufs_ =
-            LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, pScale), SIZE_OF_MEMBER(UbLayout, pScale))
-                .template ReinterpretCast<T>();
         commonTBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, commonTmp),
                                            SIZE_OF_MEMBER(UbLayout, commonTmp));
         lseOutBuf_ =
@@ -587,24 +589,14 @@ public:
                                              SIZE_OF_MEMBER(UbLayout, sumBrdcst))
                             .template ReinterpretCast<float>();
 
-        // vselrIndexesBuf: ProcessVec1Vf API requires TBuf<>*
-        // 先用一个dummy TBuf推进TPipe内部UB指针到静态布局之后，避免与跨核bmm区域冲突
-        TBuf<> ubLayoutPadBuf;
-        GetTPipePtr()->InitBuffer(ubLayoutPadBuf, sizeof(UbLayout));
-        GetTPipePtr()->InitBuffer(vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::GT_64_AND_LTE_128_INDEX)],
-                                  UB_VSELR_INDEXES_BUF_BYTES);
-        GetTPipePtr()->InitBuffer(vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::GT_0_AND_LTE_64_INDEX)], 64);
-
-        LocalTensor<uint8_t> vselrIndexesTensor =
-            vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::GT_64_AND_LTE_128_INDEX)].template Get<uint8_t>();
-        vselrIndexesTensor.SetValue(0, 0x7f);
+        // vselr索引表: 绝对偏移, 不经TPipe, 也不进UbLayout —— 地址与布局大小无关
+        vselrIdx128Buf_ = LocalTensor<uint8_t>(TPosition::VECIN, UB_VSELR_IDX_OFFSET, UB_VSELR_INDEXES_BUF_BYTES);
+        vselrIdx64Buf_ = LocalTensor<uint8_t>(TPosition::VECIN, UB_VSELR_IDX_OFFSET + UB_VSELR_INDEXES_BUF_BYTES, 64U);
         for (int i = 0; i < 128; i++) {
-            vselrIndexesTensor.SetValue(i, i << 1);
+            vselrIdx128Buf_.SetValue(i, i << 1);
         }
-        vselrIndexesTensor =
-            vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::GT_0_AND_LTE_64_INDEX)].template Get<uint8_t>();
         for (int i = 0; i < 64; i++) {
-            vselrIndexesTensor.SetValue(i, i << 2);
+            vselrIdx64Buf_.SetValue(i, i << 2);
         }
     }
 
@@ -780,7 +772,6 @@ public:
 
         LocalTensor<float> queryScaleUb =
             qScaleInputBufs_[(runInfo.mloop % DB) * (UB_QSCALE_BUF_BYTES / sizeof(float))];
-        LocalTensor<T> pScaleUb;
 
         if constexpr (HAS_MASK) {
             const uint32_t maskBufId = runInfo.loop & (DB - 1);
@@ -800,8 +791,6 @@ public:
             WaitFlag<HardEvent::MTE2_V>(UB_IN_QSCALE_EVENT0 + runInfo.mloop % DB);
         }
 
-        pScaleUb = pScaleBufs_[(runInfo.loop % 3) * (UB_PSCALE_BUF_BYTES / sizeof(T))];
-
         LocalTensor<T> mmRes = mm1ResUbTensor;
         auto stage1CastTensor =
             stage1OutBufs_[stage1Offset * UB_STAGE1_OUT_BUF_BYTES].template ReinterpretCast<INPUT_T>();
@@ -814,7 +803,7 @@ public:
         Mutex::Lock<PIPE_V>(UB_OUT_VEC1_RES_EVENT0 + stage1Offset);
 
         uint32_t s2CalcSize = runInfo.actSingleLoopS2Size;
-        auto idx = vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::GT_64_AND_LTE_128_INDEX)].template Get<uint8_t>();
+        auto idx = vselrIdx128Buf_;
         auto tmp = apiTmpBuffer.template ReinterpretCast<float>();
         if (runInfo.isFirstS2Loop) {
             QfmlaSoftmax256<INPUT_T, true, HAS_MASK>(
