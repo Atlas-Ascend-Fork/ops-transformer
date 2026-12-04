@@ -15416,12 +15416,13 @@ def _make_validation_exception(code, message):
     return dsl.CANNBotError(code, _dfx_text(message), discover_source=False)
 
 
-def host_validation_error(code, reason=None, *, parameter="inputs", diagnostic=None):
-    if diagnostic is not None and diagnostic[0].endswith("_with_reason"):
-        reason = diagnostic[-1]
-    message = parameter if reason is None else reason
+def host_validation_error(code, *, parameter, diagnostic):
+    template, actual, guidance = diagnostic
+    if not template.endswith("_with_reason"):
+        guidance = f"Expected {guidance}"
+    message = f"{parameter} received {actual}. {guidance}"
     error = _make_validation_exception(code, message)
-    error._mla_input_diagnostic = (message, parameter, diagnostic)
+    error._mla_input_diagnostic = (parameter, diagnostic)
     return error
 
 
@@ -15443,34 +15444,27 @@ def _with_torch_dfx(function):
     return dispatch
 
 
-def _report_torch_validation(message, parameter, diagnostic):
+def _report_torch_validation(parameter, diagnostic):
     try:
         log = dsl.log
-        parameter = _dfx_text(parameter)
-        if diagnostic is not None:
-            template, *fields = diagnostic
-            report = getattr(log, template, None)
-            if report is not None:
-                fields = [_dfx_text(value) for value in fields]
-                try:
-                    report(
-                        "quant_mla_prolog", parameter, *fields, tag="quant_mla_prolog"
-                    )
-                except (TypeError, ValueError):
-                    pass
-                else:
-                    return
-        log.error_for_invalid_argument_with_reason(
-            "quant_mla_prolog", parameter, _dfx_text(message), tag="quant_mla_prolog"
+        template, *fields = diagnostic
+        report = getattr(log, template)
+        fields = [_dfx_text(value) for value in fields]
+        report(
+            "quant_mla_prolog", _dfx_text(parameter), *fields, tag="quant_mla_prolog"
         )
     except (AttributeError, RuntimeError, TypeError, ValueError):
         # Preserve the original exception if the framework logger is unavailable.
         pass
 
 
-def require(condition, message):
+def require_shape_size(condition, parameter, actual, expected):
     if not condition:
-        raise host_validation_error("INVALID_ARGUMENT", message)
+        raise host_validation_error(
+            "INVALID_ARGUMENT",
+            parameter=parameter,
+            diagnostic=("error_for_invalid_shapesize", actual, expected),
+        )
 
 
 def mode_value(name, value, enum_type):
@@ -15600,9 +15594,12 @@ def require_rank(name, value, rank, shape_description):
     if not isinstance(value, _torch.Tensor):
         raise host_validation_error(
             "INVALID_ARGUMENT",
-            f"{name} must be a rank-{rank} Tensor {shape_description}, "
-            f"got {describe_received_value(value)}",
             parameter=name,
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                describe_received_value(value),
+                f"Expected a rank-{rank} Tensor {shape_description}",
+            ),
         )
     actual_rank = value.ndim
     if actual_rank != rank:
@@ -15610,16 +15607,16 @@ def require_rank(name, value, rank, shape_description):
             "INVALID_ARGUMENT",
             parameter=name,
             diagnostic=(
-                "error_for_invalid_shapedim_with_reason",
-                str(actual_rank),
-                f"expected rank {rank} {shape_description}, got shape {tuple(value.shape)}",
+                "error_for_invalid_shape_with_reason",
+                str(tuple(value.shape)),
+                f"Expected a rank-{rank} Tensor {shape_description}",
             ),
         )
 
 
 def describe_npu_format(value):
     code = int(value)
-    name = {0: "NCHW", 2: "ND", 29: "FRACTAL_NZ"}.get(code)
+    name = {2: "ND", 29: "FRACTAL_NZ"}.get(code)
     return f"{name} ({code})" if name is not None else f"NPU format {code}"
 
 
@@ -15633,7 +15630,7 @@ def validate_tensor(
             diagnostic=(
                 "error_for_invalid_value_with_reason",
                 describe_received_value(value),
-                f"Provide a Tensor of shape {tuple(shape)} with dtype {dtype}",
+                f"Expected a Tensor of shape {tuple(shape)} with dtype {dtype}",
             ),
         )
     actual_shape = tuple(value.shape)
@@ -15652,7 +15649,7 @@ def validate_tensor(
         raise host_validation_error(
             "INVALID_TYPE",
             parameter=name,
-            diagnostic=("error_for_invalid_dtype", str(value.dtype), str(allowed)),
+            diagnostic=("error_for_invalid_dtype", str(value.dtype), str(dtype)),
         )
     if value.device != device:
         raise _make_validation_exception(
@@ -15705,7 +15702,7 @@ def validate_tensor(
                 diagnostic=(
                     "error_for_invalid_format",
                     describe_npu_format(fmt),
-                    "linear ND (0 or 2)",
+                    "ND",
                 ),
             )
 
@@ -15720,7 +15717,7 @@ def validate_weight_descale(
             diagnostic=(
                 "error_for_invalid_value_with_reason",
                 describe_received_value(scale),
-                "expected a Tensor",
+                "Expected a Tensor",
             ),
         )
     if mode != WQrQuantMode.A8W8_MXFP8.value:
@@ -15735,12 +15732,8 @@ def validate_weight_descale(
     allowed_formats = (_NZ_FORMAT,) if weight_is_nz else (0, 2)
     if scale_format not in allowed_formats:
         weight_name = name.removeprefix("descale_")
-        expected_format = "FRACTAL_NZ (29)" if weight_is_nz else "linear ND (0 or 2)"
-        actual_format = (
-            "linear ND (0, NCHW tag)"
-            if scale_format == 0
-            else describe_npu_format(scale_format)
-        )
+        expected_format = "FRACTAL_NZ (29)" if weight_is_nz else "ND"
+        actual_format = "ND" if scale_format == 0 else describe_npu_format(scale_format)
         raise host_validation_error(
             "INVALID_ARGUMENT",
             parameter=name,
@@ -15769,8 +15762,12 @@ def validate_nz_weight_descale_storage(name, scale, outputs, reduction):
     if is_view or storage_offset != 0:
         raise host_validation_error(
             "INVALID_ARGUMENT",
-            f"{name} format 29 must be an allocation-root MX scale Tensor, "
-            f"got is_view={is_view}, storage_offset={storage_offset}",
+            parameter=name,
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                f"is_view={is_view}, storage_offset={storage_offset}",
+                "FRACTAL_NZ (29) MX scale must be the original allocation with storage_offset=0",
+            ),
         )
     storage = scale.untyped_storage()
     elements = outputs * reduction // MX_GROUP_ELEMENTS
@@ -15780,10 +15777,16 @@ def validate_nz_weight_descale_storage(name, scale, outputs, reduction):
     if not matches_base or storage_size != elements or storage_bytes != elements:
         raise host_validation_error(
             "INVALID_ARGUMENT",
-            f"{name} format 29 must use MX scale storage (O/16,K/64,16,2) "
-            f"with {elements} bytes and a matching storage base, got "
-            f"storage_size={storage_size}, storage_nbytes={storage_bytes}, "
-            f"matches_storage_base={matches_base}",
+            parameter=name,
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                (
+                    f"storage_size={storage_size}, storage_nbytes={storage_bytes}, "
+                    f"matches_storage_base={matches_base}"
+                ),
+                f"FRACTAL_NZ (29) MX scale requires storage shape (O/16, K/64, 16, 2), "
+                f"{elements} bytes and a matching storage base",
+            ),
         )
 
 
@@ -15823,7 +15826,10 @@ def validate_scalars(norm_eps, qr_scale, kvr_scale):
                     describe_received_value(value),
                     "Expected an int or float that converts to a finite FP32 value greater than 0"
                     if name == "norm_eps"
-                    else "Expected an int or float that converts to a finite FP32 value. Zero and negative values are allowed",
+                    else (
+                        "Expected an int or float that converts to a finite FP32 value. "
+                        "Zero and negative values are allowed"
+                    ),
                 ),
             )
         try:
@@ -15869,7 +15875,7 @@ def validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=F
                 diagnostic=(
                     "error_for_invalid_values_with_reason",
                     f"rope_sin={describe_received_value(rope_sin)}, rope_cos={describe_received_value(rope_cos)}",
-                    f"Provide rope_sin and rope_cos as BF16 tensors of shape {(T, Dr)} for {_mode_label(RopeMode(rope_mode))}",
+                    f"Expected BF16 tensors for rope_sin and rope_cos, each with shape {(T, Dr)} for {_mode_label(RopeMode(rope_mode))}",
                 ),
             )
         return
@@ -15880,7 +15886,7 @@ def validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=F
             diagnostic=(
                 "error_for_invalid_values_with_reason",
                 f"rope_sin={describe_received_value(rope_sin)}, rope_cos={describe_received_value(rope_cos)}",
-                f"Provide both as BF16 tensors of shape {(T, Dr)}. If RoPE is disabled, both may be None",
+                f"Expected two BF16 tensors of shape {(T, Dr)}. If RoPE is disabled, both may be None",
             ),
         )
     for name, value in (("rope_sin", rope_sin), ("rope_cos", rope_cos)):
@@ -15893,7 +15899,7 @@ def validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=F
                     diagnostic=(
                         "error_for_invalid_value_with_reason",
                         describe_received_value(value),
-                        "expected a Tensor",
+                        "Expected a Tensor",
                     ),
                 )
             if tuple(value.shape) != (T, Dr):
@@ -15952,18 +15958,46 @@ def validate_projection_dimensions(x, wqa, wqb, wkva, wkb, norm_weight_qa, rope_
             "INVALID_ARGUMENT", f"x must be on an NPU, got device {x.device}"
         )
     T, dim = x.shape
-    require(
-        1024 <= dim <= 8192 and dim % 256 == 0, "dim must be [1024,8192], 256-aligned"
+    require_shape_size(
+        1024 <= dim <= 8192 and dim % 256 == 0,
+        "x.shape[1] (dim)",
+        dim,
+        "in [1024, 8192] and divisible by 256",
     )
     require_rank("norm_weight_qa", norm_weight_qa, 1, "(q_lora,)")
     q_lora = norm_weight_qa.shape[0]
-    require(q_lora in (640, 1024, 1536, 2048), "q_lora must be 640/1024/1536/2048")
+    require_shape_size(
+        q_lora in (640, 1024, 1536, 2048),
+        "norm_weight_qa.shape[0] (q_lora)",
+        q_lora,
+        "one of 640, 1024, 1536, 2048",
+    )
     require_rank("wkb", wkb, 3, "(N, Dn, 512)")
     N, Dn, kv_lora = wkb.shape
-    require(1 <= N <= 128, "N must be [1,128]")
-    require(kv_lora == 512, "wkb.shape[2]/kv_lora must be 512")
-    for name, weight in (("wqa", wqa), ("wqb", wqb), ("wkva", wkva)):
-        require_rank(name, weight, 2, "ND (O, K) or NZ (K, O)")
+    require_shape_size(
+        1 <= N <= 128,
+        "wkb.shape[0] (N)",
+        N,
+        "in [1, 128]",
+    )
+    require_shape_size(
+        kv_lora == 512,
+        "wkb.shape[2] (kv_lora)",
+        kv_lora,
+        "512",
+    )
+    for name, weight, nd_shape, nz_shape in (
+        ("wqa", wqa, "(q_lora, dim)", "(dim, q_lora)"),
+        ("wqb", wqb, "(N * (Dn + Dr), q_lora)", "(q_lora, N * (Dn + Dr))"),
+        ("wkva", wkva, "(512 + Dr, dim)", "(dim, 512 + Dr)"),
+    ):
+        require_rank(
+            name,
+            weight,
+            2,
+            f"with logical shape {nd_shape} in ND (format 2) "
+            f"or {nz_shape} in FRACTAL_NZ (format 29)",
+        )
         if weight.device != x.device:
             raise _make_validation_exception(
                 "INVALID_ARGUMENT",
@@ -15989,7 +16023,12 @@ def validate_projection_dimensions(x, wqa, wqb, wkva, wkb, norm_weight_qa, rope_
     if (Dn, Dr) not in ((128, 64), (192, 64), (256, 0)):
         raise host_validation_error(
             "INVALID_ARGUMENT",
-            f"unsupported (Dn, Dr)={(Dn, Dr)}, expected (128, 64), (192, 64), or (256, 0)",
+            parameter="wkb/wkva (Dn, Dr)",
+            diagnostic=(
+                "error_for_invalid_shapesizes_with_reason",
+                str((Dn, Dr)),
+                "Supported (Dn, Dr) pairs are (128, 64), (192, 64), and (256, 0)",
+            ),
         )
     if Dr == 0 and rope_mode != RopeMode.NO_ROPE.value:
         raise host_validation_error(
@@ -16009,12 +16048,17 @@ def validate_cache_tensors(
 ):
     require_rank("kv_cache", kv_cache, 4, "(block_number, block_size, 1, Dtile)")
     block_number, block_size, cache_heads, dtile = kv_cache.shape
-    require(
-        block_number > 0, f"kv_cache block_number must be positive, got {block_number}"
+    require_shape_size(
+        block_number > 0,
+        "kv_cache.shape[0] (block_number)",
+        block_number,
+        "positive",
     )
-    require(
+    require_shape_size(
         16 <= block_size <= 1024 and block_size % 16 == 0,
-        f"kv_cache block_size must be [16,1024], 16-aligned, got {block_size}",
+        "kv_cache.shape[1] (block_size)",
+        block_size,
+        "in [16, 1024] and divisible by 16",
     )
     expected_dtile = 512 + 2 * Dr + 16 if qkv_quant_mode == 1 else 512 + Dr
     cache_dtype = _torch.bfloat16 if qkv_quant_mode == 0 else _E4
@@ -16028,8 +16072,11 @@ def validate_cache_tensors(
         device,
         cache_axis0=True,
     )
-    require(
-        cache_heads == 1 and dtile == expected_dtile, "kv_cache Dtile/heads mismatch"
+    require_shape_size(
+        cache_heads == 1 and dtile == expected_dtile,
+        "kv_cache.shape[2:] (Nkv, Dtile)",
+        str((cache_heads, dtile)),
+        str((1, expected_dtile)),
     )
     validate_tensor("cache_index", cache_index, (T,), _torch.int64, device)
     if qkv_quant_mode in (2, 3):
@@ -16040,7 +16087,8 @@ def validate_cache_tensors(
                 diagnostic=(
                     "error_for_invalid_value_with_reason",
                     "None",
-                    f"Provide an FP32 Tensor of shape (1,) containing a finite scale for {_mode_label(QkvQuantMode(qkv_quant_mode))}",
+                    "Expected a torch.float32 Tensor of shape (1,) containing a finite scale "
+                    f"when qkv_quant_mode is {_mode_label(QkvQuantMode(qkv_quant_mode))}",
                 ),
             )
         validate_tensor("quant_scale_kv", quant_scale_kv, (1,), _torch.float32, device)
@@ -16051,7 +16099,7 @@ def validate_cache_tensors(
             diagnostic=(
                 "error_for_invalid_value_with_reason",
                 describe_received_value(quant_scale_kv),
-                f"{_mode_label(QkvQuantMode(qkv_quant_mode))} requires None",
+                f"Expected None when qkv_quant_mode is {_mode_label(QkvQuantMode(qkv_quant_mode))}",
             ),
         )
 
@@ -16128,8 +16176,12 @@ def validate_inputs(
     if not isinstance(return_qr, bool):
         raise host_validation_error(
             "INVALID_ARGUMENT",
-            f"return_qr must be bool, got {describe_received_value(return_qr)}",
             parameter="return_qr",
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                describe_received_value(return_qr),
+                "return_qr must be bool (True or False)",
+            ),
         )
     validate_scalars(norm_eps, qr_scale, kvr_scale)
     T, dim, q_lora, N, Dn, Dr, weight_is_nz = validate_projection_dimensions(
@@ -17726,8 +17778,12 @@ def fake_outputs(
     if not isinstance(return_qr, bool):
         raise host_validation_error(
             "INVALID_ARGUMENT",
-            f"return_qr must be bool, got {describe_received_value(return_qr)}",
             parameter="return_qr",
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                describe_received_value(return_qr),
+                "return_qr must be bool (True or False)",
+            ),
         )
     validate_scalars(norm_eps, qr_scale, kvr_scale)
     require_rank("x", x, 2, "(T, dim)")
@@ -17876,8 +17932,12 @@ def validate_mx_scale_dtypes(descales, dtype):
         if not isinstance(value, _torch.Tensor):
             raise host_validation_error(
                 "INVALID_TYPE",
-                f"expected a {dtype} Tensor, got {describe_received_value(value)}",
                 parameter=name,
+                diagnostic=(
+                    "error_for_invalid_value_with_reason",
+                    describe_received_value(value),
+                    f"Expected a Tensor with dtype {dtype}",
+                ),
             )
         if value.dtype != dtype:
             raise host_validation_error(
@@ -17917,8 +17977,12 @@ def quant_mla_prolog(
     if not isinstance(return_qr, bool):
         raise host_validation_error(
             "INVALID_TYPE",
-            f"return_qr must be bool, got {describe_received_value(return_qr)}",
             parameter="return_qr",
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                describe_received_value(return_qr),
+                "return_qr must be bool (True or False)",
+            ),
         )
     validate_scalars(norm_eps, qr_scale, kvr_scale)
     w_qr_quant_mode = mode_value("w_qr_quant_mode", w_qr_quant_mode, WQrQuantMode)

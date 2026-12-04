@@ -117,26 +117,15 @@ def _dfx_text(value):
     return compatible
 
 
-def _report_validation(message, parameter, diagnostic):
+def _report_validation(parameter, diagnostic):
     try:
         from cannbotdsl import log
 
-        parameter = _dfx_text(parameter)
-        if diagnostic is not None:
-            template, *fields = diagnostic
-            report = getattr(log, template, None)
-            if report is not None:
-                fields = [_dfx_text(value) for value in fields]
-                try:
-                    report(
-                        "quant_mla_prolog", parameter, *fields, tag="quant_mla_prolog"
-                    )
-                except (TypeError, ValueError):
-                    pass
-                else:
-                    return
-        log.error_for_invalid_argument_with_reason(
-            "quant_mla_prolog", parameter, _dfx_text(message), tag="quant_mla_prolog"
+        template, *fields = diagnostic
+        report = getattr(log, template)
+        fields = [_dfx_text(value) for value in fields]
+        report(
+            "quant_mla_prolog", _dfx_text(parameter), *fields, tag="quant_mla_prolog"
         )
     except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
         # Preserve the original exception if the framework logger is unavailable.
@@ -157,17 +146,18 @@ def _make_validation_exception(code, message):
 @_torch.compiler.assume_constant_result
 def _raise_compiling_validation_error(code, message, parameter, diagnostic):
     # Dynamo runs this error path outside the trace, where the DFX logger can read its context.
-    _report_validation(message, parameter, diagnostic)
+    _report_validation(parameter, diagnostic)
     raise _make_validation_exception(code, message)
 
 
-def _validation_error(code, reason=None, *, parameter="inputs", diagnostic=None):
-    if diagnostic is not None and diagnostic[0].endswith("_with_reason"):
-        reason = diagnostic[-1]
-    message = parameter if reason is None else reason
+def _validation_error(code, *, parameter, diagnostic):
+    template, actual, guidance = diagnostic
+    if not template.endswith("_with_reason"):
+        guidance = f"Expected {guidance}"
+    message = f"{parameter} received {actual}. {guidance}"
     if _torch.compiler.is_compiling():
         _raise_compiling_validation_error(code, message, parameter, diagnostic)
-    _report_validation(message, parameter, diagnostic)
+    _report_validation(parameter, diagnostic)
     return _make_validation_exception(code, message)
 
 
@@ -175,25 +165,23 @@ def _require_rank(name, value, rank, shape_description):
     if not isinstance(value, _torch.Tensor):
         raise _validation_error(
             "INVALID_ARGUMENT",
-            f"{name} must be a rank-{rank} Tensor {shape_description}, "
-            f"got {_describe_received_value(value)}",
             parameter=name,
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                _describe_received_value(value),
+                f"Expected a rank-{rank} Tensor {shape_description}",
+            ),
         )
     if value.ndim != rank:
         raise _validation_error(
             "INVALID_ARGUMENT",
             parameter=name,
             diagnostic=(
-                "error_for_invalid_shapedim_with_reason",
-                str(value.ndim),
-                f"expected rank {rank} {shape_description}, got shape {tuple(value.shape)}",
+                "error_for_invalid_shape_with_reason",
+                str(tuple(value.shape)),
+                f"Expected a rank-{rank} Tensor {shape_description}",
             ),
         )
-
-
-def _require(condition, message):
-    if not condition:
-        raise _validation_error("INVALID_ARGUMENT", message)
 
 
 def _mode_value(name, value, enum_type):
@@ -339,7 +327,10 @@ def _validate_scalars(norm_eps, qr_scale, kvr_scale):
                     _describe_received_value(value),
                     "Expected an int or float that converts to a finite FP32 value greater than 0"
                     if name == "norm_eps"
-                    else "Expected an int or float that converts to a finite FP32 value. Zero and negative values are allowed",
+                    else (
+                        "Expected an int or float that converts to a finite FP32 value. "
+                        "Zero and negative values are allowed"
+                    ),
                 ),
             )
         try:
@@ -385,7 +376,7 @@ def _validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=
                 diagnostic=(
                     "error_for_invalid_values_with_reason",
                     f"rope_sin={_describe_received_value(rope_sin)}, rope_cos={_describe_received_value(rope_cos)}",
-                    f"Provide rope_sin and rope_cos as BF16 tensors of shape {(T, Dr)} for {_mode_label(RopeMode(rope_mode))}",
+                    f"Expected BF16 tensors for rope_sin and rope_cos, each with shape {(T, Dr)} for {_mode_label(RopeMode(rope_mode))}",
                 ),
             )
         return
@@ -396,7 +387,7 @@ def _validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=
             diagnostic=(
                 "error_for_invalid_values_with_reason",
                 f"rope_sin={_describe_received_value(rope_sin)}, rope_cos={_describe_received_value(rope_cos)}",
-                f"Provide both as BF16 tensors of shape {(T, Dr)}. If RoPE is disabled, both may be None",
+                f"Expected two BF16 tensors of shape {(T, Dr)}. If RoPE is disabled, both may be None",
             ),
         )
     for name, value in (("rope_sin", rope_sin), ("rope_cos", rope_cos)):
@@ -407,7 +398,7 @@ def _validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=
                 diagnostic=(
                     "error_for_invalid_value_with_reason",
                     _describe_received_value(value),
-                    "expected a Tensor",
+                    "Expected a Tensor",
                 ),
             )
         if tuple(value.shape) != (T, Dr):
@@ -458,8 +449,12 @@ def _validate_mx_descale_dtypes(descales, dtype):
         if not isinstance(scale, _torch.Tensor):
             raise _validation_error(
                 "INVALID_TYPE",
-                f"expected a {dtype} Tensor, got {_describe_received_value(scale)}",
                 parameter=name,
+                diagnostic=(
+                    "error_for_invalid_value_with_reason",
+                    _describe_received_value(scale),
+                    f"Expected a Tensor with dtype {dtype}",
+                ),
             )
         if scale.dtype != dtype:
             raise _validation_error(
@@ -511,8 +506,12 @@ def _fake(
     if type(return_qr) is not bool:
         raise _validation_error(
             "INVALID_ARGUMENT",
-            f"return_qr must be bool, got {_describe_received_value(return_qr)}",
             parameter="return_qr",
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                _describe_received_value(return_qr),
+                "return_qr must be bool (True or False)",
+            ),
         )
     _validate_scalars(norm_eps, qr_scale, kvr_scale)
     _require_rank("x", x, 2, "(T, dim)")
@@ -593,8 +592,12 @@ def quant_mla_prolog(
     if type(return_qr) is not bool:
         raise _validation_error(
             "INVALID_TYPE",
-            f"return_qr must be bool, got {_describe_received_value(return_qr)}",
             parameter="return_qr",
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                _describe_received_value(return_qr),
+                "return_qr must be bool (True or False)",
+            ),
         )
     _validate_scalars(norm_eps, qr_scale, kvr_scale)
     w_qr_quant_mode = _mode_value("w_qr_quant_mode", w_qr_quant_mode, WQrQuantMode)

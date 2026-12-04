@@ -93,25 +93,14 @@ def _dfx_text(value):
     return compatible
 
 
-def _report_validation(message, parameter, diagnostic):
+def _report_validation(parameter, diagnostic):
     try:
         from cannbotdsl import log
 
-        parameter = _dfx_text(parameter)
-        if diagnostic is not None:
-            template, *fields = diagnostic
-            report = getattr(log, template, None)
-            if report is not None:
-                fields = [_dfx_text(value) for value in fields]
-                try:
-                    report("mla_prolog_v4", parameter, *fields, tag="mla_prolog_v4")
-                except (TypeError, ValueError):
-                    pass
-                else:
-                    return
-        log.error_for_invalid_argument_with_reason(
-            "mla_prolog_v4", parameter, _dfx_text(message), tag="mla_prolog_v4"
-        )
+        template, *fields = diagnostic
+        report = getattr(log, template)
+        fields = [_dfx_text(value) for value in fields]
+        report("mla_prolog_v4", _dfx_text(parameter), *fields, tag="mla_prolog_v4")
     except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
         # Preserve the original exception if the framework logger is unavailable.
         pass
@@ -129,17 +118,18 @@ def _make_validation_exception(code, message):
 @torch.compiler.assume_constant_result
 def _raise_compiling_validation_error(code, message, parameter, diagnostic):
     # Dynamo runs this error path outside the trace, where the DFX logger can read its context.
-    _report_validation(message, parameter, diagnostic)
+    _report_validation(parameter, diagnostic)
     raise _make_validation_exception(code, message)
 
 
-def _validation_error(code, reason=None, *, parameter="inputs", diagnostic=None):
-    if diagnostic is not None and diagnostic[0].endswith("_with_reason"):
-        reason = diagnostic[-1]
-    message = parameter if reason is None else reason
+def _validation_error(code, *, parameter, diagnostic):
+    template, actual, guidance = diagnostic
+    if not template.endswith("_with_reason"):
+        guidance = f"Expected {guidance}"
+    message = f"{parameter} received {actual}. {guidance}"
     if torch.compiler.is_compiling():
         _raise_compiling_validation_error(code, message, parameter, diagnostic)
-    _report_validation(message, parameter, diagnostic)
+    _report_validation(parameter, diagnostic)
     return _make_validation_exception(code, message)
 
 
@@ -147,18 +137,21 @@ def _require_rank(name, value, rank, shape_description):
     if not isinstance(value, torch.Tensor):
         raise _validation_error(
             "INVALID_ARGUMENT",
-            f"{name} must be a rank-{rank} Tensor {shape_description}, "
-            f"got {_describe_received_value(value)}",
             parameter=name,
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                _describe_received_value(value),
+                f"Expected a rank-{rank} Tensor {shape_description}",
+            ),
         )
     if value.ndim != rank:
         raise _validation_error(
             "INVALID_ARGUMENT",
             parameter=name,
             diagnostic=(
-                "error_for_invalid_shapedim_with_reason",
-                str(value.ndim),
-                f"expected rank {rank} {shape_description}, got shape {tuple(value.shape)}",
+                "error_for_invalid_shape_with_reason",
+                str(tuple(value.shape)),
+                f"Expected a rank-{rank} Tensor {shape_description}",
             ),
         )
 
@@ -186,7 +179,11 @@ def _cache_mode_value(value):
             raise _validation_error(
                 "INVALID_ARGUMENT",
                 parameter="cache_mode",
-                diagnostic=("error_with_invalid_attr", _dfx_text(value), expected),
+                diagnostic=(
+                    "error_with_invalid_attr",
+                    _describe_received_value(value),
+                    expected,
+                ),
             ) from error
     return _mode_value("cache_mode", value, CacheMode)
 
@@ -206,7 +203,10 @@ def _validate_scalar_types(norm_eps, qr_scale, kvr_scale):
                     _describe_received_value(value),
                     "Expected an int or float that converts to a finite FP32 value greater than 0"
                     if name == "norm_eps"
-                    else "Expected an int or float that converts to a finite FP32 value. Zero and negative values are allowed",
+                    else (
+                        "Expected an int or float that converts to a finite FP32 value. "
+                        "Zero and negative values are allowed"
+                    ),
                 ),
             )
 
@@ -338,8 +338,12 @@ def mla_prolog_v2(
     if type(return_qr) is not bool:
         raise _validation_error(
             "INVALID_TYPE",
-            f"return_qr must be bool, got {_describe_received_value(return_qr)}",
             parameter="return_qr",
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                _describe_received_value(return_qr),
+                "return_qr must be bool (True or False)",
+            ),
         )
     _validate_scalar_types(norm_eps, qr_scale, kvr_scale)
     dispatch = (
