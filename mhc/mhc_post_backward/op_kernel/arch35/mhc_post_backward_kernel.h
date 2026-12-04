@@ -44,14 +44,14 @@ public:
     __aicore__ inline void Process();
 
 private:
-    __aicore__ inline void CopyInWeights(uint32_t globalItemIdx);
+    __aicore__ inline void CopyInWeights(int64_t globalItemIdx);
     __aicore__ inline void ComputeInitGrads();
-    __aicore__ inline void CopyInTile(uint32_t globalItemIdx, uint32_t tileId);
-    __aicore__ inline void ComputeTile(uint32_t tileId);
-    __aicore__ inline void CopyOutGradHOut(uint32_t globalItemIdx, uint32_t tileId);
-    __aicore__ inline void CopyOutGradX(uint32_t globalItemIdx, uint32_t tileId);
-    __aicore__ inline void CopyOutWeightGrads(uint32_t globalItemIdx);
-    __aicore__ inline void SetMMParaAndCompute(uint32_t globalItemIdx);
+    __aicore__ inline void CopyInTile(int64_t globalItemIdx, int64_t tileId);
+    __aicore__ inline void ComputeTile(int64_t tileId);
+    __aicore__ inline void CopyOutGradHOut(int64_t globalItemIdx, int64_t tileId);
+    __aicore__ inline void CopyOutGradX(int64_t globalItemIdx, int64_t tileId);
+    __aicore__ inline void CopyOutWeightGrads(int64_t globalItemIdx);
+    __aicore__ inline void SetMMParaAndCompute(int64_t globalItemIdx);
     __aicore__ inline float HierarchicalReduceSum(const LocalTensor<float>& srcLocal, LocalTensor<float>& workLocal,
                                                   uint32_t count);
     __aicore__ inline void ComputeGradHOutTile(LocalTensor<float> gradOutF32UB, LocalTensor<float> hPostLocalUB,
@@ -101,22 +101,22 @@ private:
     matmul::MatmulImpl<aType, bType, cType> mm;
 
     // Tiling parameters
-    uint32_t totalItems_;
-    uint32_t itemsPerCore_;
-    uint32_t remainderItems_;
-    uint32_t usedCores_;
-    uint32_t S_;
-    uint32_t n_;
-    uint32_t D_;
-    uint32_t tileD_;
-    uint32_t nTilesD_;
-    uint32_t alignedD_;
-    uint32_t lastTileD_;
-    uint32_t alignedN_;  // n aligned to 8 for float32 vector ops
-    uint32_t alignedNN_; // n*n aligned to 8 for float32 vector ops
-    uint32_t usedAic_;
-    uint32_t itemsPerAic_;
-    uint32_t remainderItemsAic_;
+    int64_t totalItems_;
+    int64_t itemsPerCore_;
+    int64_t remainderItems_;
+    int64_t usedCores_;
+    int64_t S_;
+    int64_t n_;
+    int64_t D_;
+    int64_t tileD_;
+    int64_t nTilesD_;
+    int64_t alignedD_;
+    int64_t lastTileD_;
+    int64_t alignedN_;  // n aligned to 8 for float32 vector ops
+    int64_t alignedNN_; // n*n aligned to 8 for float32 vector ops
+    int64_t usedAic_;
+    int64_t itemsPerAic_;
+    int64_t remainderItemsAic_;
     uint32_t singleCoreK_;
 
     uint32_t blockIdx_;
@@ -228,12 +228,12 @@ __aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::Process()
             return;
         }
 
-        for (uint32_t itemIdx = 0; itemIdx < myItemCount_; itemIdx++) {
-            uint32_t globalItemIdx = itemStart_ + itemIdx;
+        for (int64_t itemIdx = 0; itemIdx < myItemCount_; itemIdx++) {
+            int64_t globalItemIdx = itemStart_ + itemIdx;
             CopyInWeights(globalItemIdx);
             ComputeInitGrads();
 
-            for (uint32_t tileId = 0; tileId < nTilesD_; tileId++) {
+            for (int64_t tileId = 0; tileId < nTilesD_; tileId++) {
                 CopyInTile(globalItemIdx, tileId);
                 ComputeTile(tileId);
                 // Split CopyOut to enable pipeline overlap
@@ -249,15 +249,15 @@ __aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::Process()
             return;
         }
 
-        for (uint32_t itemIdx = 0; itemIdx < myItemCount_; itemIdx++) {
-            uint32_t globalItemIdx = itemStart_ + itemIdx;
+        for (int64_t itemIdx = 0; itemIdx < myItemCount_; itemIdx++) {
+            int64_t globalItemIdx = itemStart_ + itemIdx;
             SetMMParaAndCompute(globalItemIdx);
         }
     }
 }
 
 template <typename T, bool IS_HRES>
-__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyInWeights(uint32_t globalItemIdx)
+__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyInWeights(int64_t globalItemIdx)
 {
     uint64_t hPostOffset = static_cast<uint64_t>(globalItemIdx) * n_;
 
@@ -294,14 +294,14 @@ __aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::ComputeInitGrads()
 }
 
 template <typename T, bool IS_HRES>
-__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyInTile(uint32_t globalItemIdx, uint32_t tileId)
+__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyInTile(int64_t globalItemIdx, int64_t tileId)
 {
-    uint32_t dStart = tileId * tileD_;
+    int64_t dStart = tileId * tileD_;
     uint64_t gradOutBase = static_cast<uint64_t>(globalItemIdx) * n_ * D_;
     uint64_t hOutBase = static_cast<uint64_t>(globalItemIdx) * D_;
 
-    uint32_t actualTileD = (tileId == nTilesD_ - 1) ? lastTileD_ : tileD_;
-    uint32_t gmCopyD = (dStart + actualTileD > D_) ? (D_ - dStart) : actualTileD;
+    int64_t actualTileD = (tileId == nTilesD_ - 1) ? lastTileD_ : tileD_;
+    int64_t gmCopyD = (dStart + actualTileD > D_) ? (D_ - dStart) : actualTileD;
 
     LocalTensor<T> gradOutTileLocal = gradOutTileQueue_.AllocTensor<T>();
     LocalTensor<T> hOutTileLocal = hOutTileQueue_.AllocTensor<T>();
@@ -327,9 +327,9 @@ __aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyInTile(uint32_t gl
 }
 
 template <typename T, bool IS_HRES>
-__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::ComputeTile(uint32_t tileId)
+__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::ComputeTile(int64_t tileId)
 {
-    uint32_t actualTileD = (tileId == nTilesD_ - 1) ? lastTileD_ : tileD_;
+    int64_t actualTileD = (tileId == nTilesD_ - 1) ? lastTileD_ : tileD_;
 
     LocalTensor<T> gradOutTile = gradOutTileQueue_.DeQue<T>();
     LocalTensor<T> hOutTile = hOutTileQueue_.DeQue<T>();
@@ -553,13 +553,13 @@ __aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::ComputeGradXTile(Local
 }
 
 template <typename T, bool IS_HRES>
-__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyOutGradHOut(uint32_t globalItemIdx, uint32_t tileId)
+__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyOutGradHOut(int64_t globalItemIdx, int64_t tileId)
 {
-    uint32_t dStart = tileId * tileD_;
+    int64_t dStart = tileId * tileD_;
     uint64_t hOutBase = static_cast<uint64_t>(globalItemIdx) * D_;
 
-    uint32_t actualTileD = (tileId == nTilesD_ - 1) ? lastTileD_ : tileD_;
-    uint32_t gmCopyD = (dStart + actualTileD > D_) ? (D_ - dStart) : actualTileD;
+    int64_t actualTileD = (tileId == nTilesD_ - 1) ? lastTileD_ : tileD_;
+    int64_t gmCopyD = (dStart + actualTileD > D_) ? (D_ - dStart) : actualTileD;
 
     LocalTensor<T> gradHOutTile = gradHOutTileQueue_.DeQue<T>();
     DataCopyPad(gradHOutGm_[hOutBase + dStart], gradHOutTile, {1, static_cast<uint16_t>(gmCopyD * sizeof(T)), 0, 0});
@@ -568,13 +568,13 @@ __aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyOutGradHOut(uint32
 }
 
 template <typename T, bool IS_HRES>
-__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyOutGradX(uint32_t globalItemIdx, uint32_t tileId)
+__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyOutGradX(int64_t globalItemIdx, int64_t tileId)
 {
-    uint32_t dStart = tileId * tileD_;
+    int64_t dStart = tileId * tileD_;
     uint64_t gradXBase = static_cast<uint64_t>(globalItemIdx) * n_ * D_;
 
-    uint32_t actualTileD = (tileId == nTilesD_ - 1) ? lastTileD_ : tileD_;
-    uint32_t gmCopyD = (dStart + actualTileD > D_) ? (D_ - dStart) : actualTileD;
+    int64_t actualTileD = (tileId == nTilesD_ - 1) ? lastTileD_ : tileD_;
+    int64_t gmCopyD = (dStart + actualTileD > D_) ? (D_ - dStart) : actualTileD;
 
     LocalTensor<T> gradXTile = gradXTileQueue_.DeQue<T>();
     // Copy gradX row by row，从 buffer 的连续位置读取
@@ -587,7 +587,7 @@ __aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyOutGradX(uint32_t 
 }
 
 template <typename T, bool IS_HRES>
-__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyOutWeightGrads(uint32_t globalItemIdx)
+__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyOutWeightGrads(int64_t globalItemIdx)
 {
     uint64_t hPostOffset = static_cast<uint64_t>(globalItemIdx) * n_;
 
@@ -604,7 +604,7 @@ __aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::CopyOutWeightGrads(uin
 }
 
 template <typename T, bool IS_HRES>
-__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::SetMMParaAndCompute(uint32_t globalItemIdx)
+__aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::SetMMParaAndCompute(int64_t globalItemIdx)
 {
     uint64_t inputBase = static_cast<uint64_t>(globalItemIdx) * n_ * D_;
     uint64_t outputBase = static_cast<uint64_t>(globalItemIdx) * n_ * n_;
