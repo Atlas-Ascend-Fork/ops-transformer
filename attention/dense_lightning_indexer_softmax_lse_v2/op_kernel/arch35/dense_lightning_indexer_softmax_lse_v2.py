@@ -92,13 +92,6 @@ class DenseLiLseTilingKey:
 
 
 @pl.vector_function
-def init_data(max_tile):
-    preg_all = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
-    vreg_x = vf.full(-3.4028234663852886e38, dtype=pl.DT_FP32)
-    vf.store_align(max_tile, vreg_x, preg_all)
-
-
-@pl.vector_function
 def write_scalar_vf(tile, val):
     preg_one = vf.update_mask(1, dtype=pl.DT_FP32)
     vreg_val = vf.full(val, dtype=pl.DT_FP32)
@@ -183,7 +176,7 @@ def process_reduce_max_vf(dst_tile, qk_tile, weight_tile, max_tile, n1_dim, s2_s
     vreg_reduce_max = vf.reduce_max(
         vreg_reduce_sum, preg_s2, merge_mode=pl.MergeMode.ZEROING
     )
-    vreg_tmp_max = vf.load_align(max_tile, 0)
+    vreg_tmp_max = vf.load_align(max_tile, 0, dist=pl.LoadDist.BRC_B32)
     vreg_max = vf.max(vreg_tmp_max, vreg_reduce_max, preg_max)
     vf.store_align(dst_tile, vreg_reduce_sum, preg_s2)
     vf.store_align(max_tile, vreg_max, preg_max)
@@ -728,7 +721,7 @@ def dense_lightning_indexer_softmax_lse_v2_inner(
             )
 
             max_tile = max_vec.next()
-            init_data(max_tile)
+            write_scalar_vf(max_tile, -3.4028234663852886e38)
             weight_vec_nxt = weight_vec.next()
             is_s1_valid = False
             if j < work_count:
