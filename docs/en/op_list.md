@@ -1360,26 +1360,6 @@ All operator categories and operators provided by the project are as follows:
   </tr>
   <tr>
     <td>mc2</td>
-    <td><a href="../../mc2/moe_distribute_combine_setup/README_en.md">moe_distribute_combine_setup</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>AI Core</td>
-    <td>The preparation stage of MoE Combine. Sends data and starts communication, used together with teardown.</td>
-  </tr>
-  <tr>
-    <td>mc2</td>
-    <td><a href="../../mc2/moe_distribute_combine_teardown/README_en.md">moe_distribute_combine_teardown</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>AI Core</td>
-    <td>The final stage of MoE Combine. Waits for communication to complete and integrates the result, used together with setup.</td>
-  </tr>
-  <tr>
-    <td>mc2</td>
     <td><a href="../../mc2/moe_distribute_combine_v2/README_en.md">moe_distribute_combine_v2</a></td>
     <td>✓</td>
     <td>✓</td>
@@ -1397,26 +1377,6 @@ All operator categories and operators provided by the project are as follows:
     <td>✓</td>
     <td>AI Core</td>
     <td>Quantize the token data (optional). When TP domain communication exists, first perform AllToAllV communication in the EP (Expert Parallelism) domain, then perform AllGatherV communication in the TP (Tensor Parallelism) domain. When there is no TP domain communication, perform AllToAllV communication in the EP (Expert Parallelism) domain.</td>
-  </tr>
-  <tr>
-    <td>mc2</td>
-    <td><a href="../../mc2/moe_distribute_dispatch_setup/README_en.md">moe_distribute_dispatch_setup</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>AI Core</td>
-    <td>The preparation stage of MoE Dispatch. Sends data and starts communication. Used together with teardown.</td>
-  </tr>
-  <tr>
-    <td>mc2</td>
-    <td><a href="../../mc2/moe_distribute_dispatch_teardown/README_en.md">moe_distribute_dispatch_teardown</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>AI Core</td>
-    <td>The final stage of MoE Dispatch. Waits for communication to complete and integrates the received data. Used together with setup.</td>
   </tr>
   <tr>
     <td>mc2</td>
