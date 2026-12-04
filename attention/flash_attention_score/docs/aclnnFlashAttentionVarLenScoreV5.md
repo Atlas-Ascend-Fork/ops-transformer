@@ -26,7 +26,7 @@
 * 接口功能：训练场景下，使用FlashAttention算法实现self-attention（自注意力）的计算。支持gpt-oss模型的sink功能。**跟[aclnnFlashAttentionVarLenScoreV3](./aclnnFlashAttentionVarLenScoreV3.md)接口的区别是：增加`sinkOptional`可选输入，保留了[aclnnFlashAttentionVarLenScoreV4](./aclnnFlashAttentionVarLenScoreV4.md)的`softmaxOutLayout`可选输入。**
 
   <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：暂不支持sinkOptional与softmaxOutLayout参数。
+  - 在<term>Ascend 950PR&950DT系列产品</term>上，`sinkOptional`为可选的FLOAT32张量，shape为`[headNum]`，每个query头对应一个sink值。传入该参数时，query、key、value的数据类型须一致，支持FLOAT16、BFLOAT16、FLOAT32。可通过`softmaxOutLayout`选择`softmaxMaxOut`和`softmaxSumOut`的存储顺序。
 
   <!-- end id7 -->
 
@@ -367,8 +367,8 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
       <tr>
           <td>softmaxOutLayout</td>
           <td>可选输入</td>
-          <td>用于控制TND场景下softmax输出。</td>
-          <td>传入"same_as_input"时，softmax输出排布与输入保持一致，为TND排布；传入空字符串时，与原逻辑保持一致，softmax输出排布为NTD。</td>
+          <td>控制softmaxMaxOut和softmaxSumOut的存储顺序。</td>
+          <td>传入"same_as_input"时，按[T,N,8]顺序存储。传入空字符串时，按batch顺序依次存储各序列，第i条序列内的顺序为[N,Sq_i,8]，其中Sq_i为该序列的query长度。</td>
           <td>String</td>
           <td>-</td>
           <td>-</td>
@@ -378,20 +378,20 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
         <td>softmaxMaxOut</td>
         <td>输出</td>
         <td>Softmax计算的Max中间结果，用于反向计算。</td>
-        <td>输出shape由softmaxOutLayout决定。</td>
+        <td>存储顺序由softmaxOutLayout决定。</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>same_as_input：[T,N,8]；空字符串：[N,T,8]</td>
+        <td>[T,N,8]</td>
         <td>√</td>
       </tr>
       <tr>
         <td>softmaxSumOut</td>
         <td>输出</td>
         <td>Softmax计算的Sum中间结果，用于反向计算。</td>
-        <td>输出shape由softmaxOutLayout决定。</td>
+        <td>存储顺序由softmaxOutLayout决定。</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>same_as_input：[T,N,8]；空字符串：[N,T,8]</td>
+        <td>[T,N,8]</td>
         <td>√</td>
       </tr>
       <tr>
@@ -567,7 +567,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
 - attenMaskOptional输入不支持补pad，即attenMaskOptional中不能存在某一行全1的场景。
 - 传入queryRope、keyRope时，attenMaskOptional不能为空，否则接口返回参数错误（ACLNN_ERR_PARAM_INVALID）。
 - actualSeqQLenOptional输入支持某个Batch上的S长度为0，此时不支持可选输入realShiftOptional，假设真实的S长度为\[2,2,0,2,2\]，则传入的actualSeqQLenOptional为\[2,4,4,6,8\]。
-- softmaxOutLayout支持传入：空字符串、"same_as_input"。其他取值按空字符串处理（NTD 排布），并输出告警日志。
+- softmaxOutLayout支持传入：空字符串、"same_as_input"。其他取值按空字符串处理，并输出告警日志。
 
 ## 调用示例
 

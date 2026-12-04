@@ -28,7 +28,7 @@
 - Description: In training scenarios, the FlashAttention algorithm is used to implement self-attention computation. It supports the sink function for gpt-oss models. **The difference from the [aclnnFlashAttentionVarLenScoreV3](./aclnnFlashAttentionVarLenScoreV3_en.md) API is: the `sinkOptional` optional input is added, while the `softmaxOutLayout` optional input from [aclnnFlashAttentionVarLenScoreV4](./aclnnFlashAttentionVarLenScoreV4_en.md) is retained.**
 
   <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>: The sinkOptional and softmaxOutLayout parameters are not supported.
+  - On <term>Ascend 950PR&950DT products</term>, `sinkOptional` is an optional FLOAT32 tensor of shape `[headNum]` with one sink value per query head. When it is supplied, query, key, and value must share a data type (FLOAT16, BFLOAT16, or FLOAT32). Use `softmaxOutLayout` to select the storage order of `softmaxMaxOut` and `softmaxSumOut`.
 
   <!-- end id7 -->
 
@@ -369,8 +369,8 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
       <tr>
           <td>softmaxOutLayout</td>
           <td>Optional input</td>
-          <td>Controls the softmax output in the TND use case.</td>
-          <td>If "same_as_input" is passed in, the softmax output layout is consistent with the input, that is, the TND layout. If an empty string is passed in, the original logic is retained and the softmax output layout is NTD.</td>
+          <td>Controls the storage order of softmaxMaxOut and softmaxSumOut.</td>
+          <td>With "same_as_input", values are stored in [T,N,8] order. With an empty string, sequences are stored in batch order. Within sequence i, the order is [N,Sq_i,8], where Sq_i is its query length.</td>
           <td>String</td>
           <td>-</td>
           <td>-</td>
@@ -380,20 +380,20 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
         <td>softmaxMaxOut</td>
         <td>Output</td>
         <td>Intermediate Max result of the Softmax computation, used for backward computation.</td>
-        <td>The output shape is determined by softmaxOutLayout.</td>
+        <td>softmaxOutLayout determines the storage order.</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>same_as_input: [T,N,8]; empty string: [N,T,8]</td>
+        <td>[T,N,8]</td>
         <td>√</td>
       </tr>
       <tr>
         <td>softmaxSumOut</td>
         <td>Output</td>
         <td>Intermediate Sum result of the Softmax computation, used for backward computation.</td>
-        <td>The output shape is determined by softmaxOutLayout.</td>
+        <td>softmaxOutLayout determines the storage order.</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>same_as_input: [T,N,8]; empty string: [N,T,8]</td>
+        <td>[T,N,8]</td>
         <td>√</td>
       </tr>
       <tr>
@@ -569,7 +569,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
 - The attenMaskOptional input does not support padding, meaning that attenMaskOptional cannot contain any row where all values are 1.
 - When queryRope and keyRope are passed, attenMaskOptional must not be empty; otherwise the API returns a parameter error (ACLNN_ERR_PARAM_INVALID).
 - The actualSeqQLenOptional input supports an S length of 0 for a certain batch. In this case, the optional input realShiftOptional is not supported. For example, if the actual S lengths are [2, 2, 0, 2, 2], the actualSeqQLenOptional passed in should be [2, 4, 4, 6, 8].
-- softmaxOutLayout supports the following input values: an empty string or "same_as_input".
+- softmaxOutLayout accepts an empty string or "same_as_input". Other values use the default storage order and generate a warning.
 
 ## Example
 
