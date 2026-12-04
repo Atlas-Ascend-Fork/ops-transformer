@@ -25,10 +25,10 @@ _make_valid_group_list = run_path(str(_ASSETS / "inputs.py"))["_make_valid_group
 as_numpy = _REFERENCE["as_numpy"]
 
 
-def _nz_storage(weight, transpose):
+def _nz_storage(weight, transpose, c0=32):
     e, k, n = weight.shape
     rows, cols = (n, k) if transpose else (k, n)
-    shape = (e, (cols + 31) // 32, (rows + 15) // 16, 16, 32)
+    shape = (e, (cols + c0 - 1) // c0, (rows + 15) // 16, 16, c0)
     if hasattr(weight, "untyped_storage"):
         size = weight.untyped_storage().nbytes() // weight.element_size()
         return as_numpy(weight.as_strided((size,), (1,), 0)).reshape(shape)
@@ -89,13 +89,36 @@ class AclnnGroupedMatmulActivationQuantWeightNzTestSpec:
         transpose = (
             w.stride(-2) == 1 if hasattr(w, "stride") else w.strides[-2] == w.itemsize
         )
+        transpose = kwargs.get("ttk_transpose", transpose)
         scale = as_numpy(ws)
         if transpose:
             scale = scale.swapaxes(-3, -2)
+        dense = _nz_storage(
+            w, transpose, 64 if "float4" in str(tensor_dtypes[2]) else 32
+        )
+        if "float4" in str(tensor_dtypes[2]):
+            codec = run_path(
+                str(_ASSETS.parents[2] / "common/tests/ttk/tensor_codec.py")
+            )
+            e, k, n = w.shape
+            shape = (
+                (e, k // 64, n // 16, 16, 64)
+                if transpose
+                else (e, n // 64, k // 16, 16, 64)
+            )
+            dense = codec["_nd"](
+                codec["_whole"](w).reshape(shape),
+                "FRACTAL_NZ",
+                (e, n, k) if transpose else (e, k, n),
+            )
+            if transpose:
+                dense = dense.swapaxes(-1, -2)
+            transpose = False
+            scale = as_numpy(ws)
         return grouped_matmul_activation_quant_golden(
             as_numpy(x),
             as_numpy(groupList),
-            _nz_storage(w, transpose),
+            dense,
             scale,
             bias,
             activationType,

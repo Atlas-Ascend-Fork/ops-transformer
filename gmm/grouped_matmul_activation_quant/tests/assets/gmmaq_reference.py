@@ -437,8 +437,9 @@ def _cast_fp4(x, dtype_name):
     )
     quantized = positive_values[indices]
     quantized = np.copysign(quantized, x).astype(np.float32)
-    dtype = _get_ml_dtype(dtype_name)
-    return quantized.astype(dtype) if dtype is not None else quantized
+    import en_dtypes
+
+    return quantized.astype(getattr(en_dtypes, dtype_name))
 
 
 def _cast_fp8(x, dtype_name):
@@ -526,7 +527,11 @@ def _astype(x, dtype_name):
 def _normalize_dtype_name(dtype_name):
     if not isinstance(dtype_name, str):
         return str(dtype_name)
-    dtype_name = dtype_name.lower()
+    dtype_name = dtype_name.lower().removeprefix("torch.")
+    dtype_name = {
+        "float4_e2m1fn_x2": "float4_e2m1",
+        "float4_e1m2fn_x2": "float4_e1m2",
+    }.get(dtype_name, dtype_name)
     if dtype_name == "float8_e4m3fnuz":
         return "float8_e4m3fn"
     return dtype_name
