@@ -254,18 +254,19 @@ ge::graphStatus ActualSeqLenChecker::CheckFeature(const FaTilingInfo& faInfo)
 ge::graphStatus ActualSeqLenChecker::CheckMultiPara(const FaTilingInfo& faInfo)
 {
     const auto& inputs = faInfo.opParamInfo;
-    if (inputs.cuSeqlensQ.tensor == nullptr && inputs.sequsedQ.tensor == nullptr && faInfo.maxSeqQ != faInfo.s1Size) {
-        const std::string reason = "When cu_seqlens_q and seqused_q are absent, max_seqlen_q must equal "
-                                   "the physical sequence length " +
+    if (faInfo.qLayout != FaLayout::TND && inputs.sequsedQ.tensor == nullptr && faInfo.maxSeqQ != faInfo.s1Size) {
+        const std::string reason = "With a non-TND layout_q, if seqused_q is omitted, "
+                                   "max_seqlen_q must be provided and must equal the physical "
+                                   "Q sequence length " +
                                    std::to_string(faInfo.s1Size);
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(faInfo.opName, "max_seqlen_q", std::to_string(faInfo.maxSeqQ).c_str(),
                                               reason.c_str());
         return ge::GRAPH_FAILED;
     }
-    if (inputs.cuSeqlensKv.tensor == nullptr && inputs.sequsedKv.tensor == nullptr &&
-        faInfo.maxSeqKv != faInfo.s2Size) {
-        const std::string reason = "When cu_seqlens_kv and seqused_kv are absent, max_seqlen_kv must equal "
-                                   "the physical sequence length " +
+    if (faInfo.kvLayout != FaLayout::TND && inputs.sequsedKv.tensor == nullptr && faInfo.maxSeqKv != faInfo.s2Size) {
+        const std::string reason = "With a non-TND layout_kv, if seqused_kv is omitted, "
+                                   "max_seqlen_kv must be provided and must equal the physical "
+                                   "KV sequence length " +
                                    std::to_string(faInfo.s2Size);
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(faInfo.opName, "max_seqlen_kv", std::to_string(faInfo.maxSeqKv).c_str(),
                                               reason.c_str());
