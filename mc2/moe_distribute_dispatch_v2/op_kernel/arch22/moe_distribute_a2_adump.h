@@ -146,19 +146,29 @@ public:
     {
         AscendC::Duplicate<uint32_t>(dataStateLocalTensor_, 0U, dataStateLocalTensor_.GetSize());
         SyncFunc<AscendC::HardEvent::V_MTE3>();
+        uint32_t offset = 0U;
         uint32_t num = 0U;
-        uint16_t blockNum = 1U;
         if (isLayered) {
+            offset = HIERARCHY_INTER_NODE_SEND_POS;
             num = HIERARCHY_INNER_RECV_POS - HIERARCHY_INTER_NODE_SEND_POS + 1U;
         } else {
-            num = FULLMESH_EPRANKID_POS - FULLMESH_SEND_FIRST_EPRANKID_POS + worldSize_ / (sizeof(uint32_t) * 8U);
-            blockNum = (num + dataStateLocalTensor_.GetSize() - 1) / dataStateLocalTensor_.GetSize();
+            offset = FULLMESH_SEND_FIRST_EPRANKID_POS;
+            constexpr uint32_t bitsPerWord = sizeof(uint32_t) * 8U;
+            // Task counts are recorded after Init. Reserve enough words for both bitmaps,
+            // rounding each direction independently, even when a core handles fewer peers.
+            const uint32_t bitmapWords = (worldSize_ + bitsPerWord - 1U) / bitsPerWord;
+            num = FULLMESH_EPRANKID_POS - FULLMESH_SEND_FIRST_EPRANKID_POS + 2U * bitmapWords;
         }
-        if (blockNum > 1U) {
-            num = blockNum * dataStateLocalTensor_.GetSize();
+        const uint32_t localSize = dataStateLocalTensor_.GetSize();
+        while (num > 0U) {
+            const uint32_t copySize = num < localSize ? num : localSize;
+            // Reuse the zero-filled UB buffer; blockLen is the size of one block.
+            auto dataStateParams =
+                DataCopyExtParams{1U, static_cast<uint32_t>(copySize * sizeof(uint32_t)), 0U, 0U, 0U};
+            DataCopyPad(selfDataStatusGMTensor_[offset], dataStateLocalTensor_, dataStateParams);
+            offset += copySize;
+            num -= copySize;
         }
-        auto dataStateParams = DataCopyExtParams{blockNum, static_cast<uint32_t>(num * sizeof(uint32_t)), 0U, 0U, 0U};
-        DataCopyPad(selfDataStatusGMTensor_[AIVNUM_POS + 1U], dataStateLocalTensor_, dataStateParams);
     }
 
 private:
