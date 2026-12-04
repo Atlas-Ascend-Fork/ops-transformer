@@ -206,7 +206,7 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>Input</td>
       <td>Input K<sub>pool</sub> in the formula.</td>
       <td>          <ul>
-                <li>Empty tensors are not supported.</li>
+                <li>Supports an empty tensor only for zero pools (tail-only mode: BSND S2=0, TND T2=0, or PA_BBND block_num=0; for PA_BBND, block_size must remain a nonzero multiple of 16 and at most 2048). In this mode, poolTailK represents all valid keys in each batch. Other empty shapes are unsupported, and all remaining constraints still apply.</li>
                 <li>block_num is the total number of blocks in PageAttention, and block_size is the number of pools per block (each row in a block is the key of one pool, the row stride is headDim, and tokens are not expanded).</li>
                 <li>The data type must be the same as that of query.</li>
                 <li>The data layout must be the same as that of query, except for the PageAttention use case (layoutKeyOptional is PA_BBND).</li>

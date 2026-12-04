@@ -41,7 +41,7 @@
 | 参数名 | 输入/输出/属性 | 描述 | 数据类型 | 数据格式 |
 |--------|---------------|------|----------|----------|
 | query | 输入 | 公式中的输入Q。不支持空tensor。layout_q为BSND时，shape为[B, S1, N1, D]；layout_q为TND时，shape为[T1, N1, D]。 | FLOAT16、BFLOAT16、FLOAT8_E4M3FN、INT8| ND |
-| pool_key | 输入 | 公式中的池化后输入K。不支持空tensor。layout_k为PA_BBND时，shape为[block_num, block_size, N2, D]；layout_k为BSND时，shape为[B, S2, N2, D]；layout_k为TND时，shape为[T2, N2, D]。数据类型需与query保持一致。 | FLOAT16、BFLOAT16、FLOAT8_E4M3FN、INT8| ND |
+| pool_key | 输入 | 公式中的池化后输入K。支持“0池”空tensor（纯尾块模式：BSND S2=0、TND T2=0、PA_BBND block_num=0；PA_BBND 的 block_size 仍须为非零 16 的倍数且不超过 2048；此时各batch有效key全部由pool_tail_k表达）。其他空形态不支持，其余维度和属性仍须满足下述约束。layout_k为PA_BBND时，shape为[block_num, block_size, N2, D]；layout_k为BSND时，shape为[B, S2, N2, D]；layout_k为TND时，shape为[T2, N2, D]。数据类型需与query保持一致。 | FLOAT16、BFLOAT16、FLOAT8_E4M3FN、INT8| ND |
 | weights | 输入 | 公式中的输入W。不支持空tensor。layout_q为BSND时，shape为[B, S1, N1]；layout_q为TND时，shape为[T1, N1]。 | FLOAT16、BFLOAT16 | ND |
 | pool_tail_k | 输入 | 每个Batch中尾部不完整pool的有效token数。取值范围[0, pool_size-1]，0表示无尾部有效token。shape为[B, ]。 | INT64 | ND |
 | actual_seq_q | 输入 | 每个Batch中Query的有效token数。layout_q为TND时必传，每个元素的值表示当前batch与之前所有batch的token数总和（前缀和）。shape为[B, ]。 | INT64 | ND |
