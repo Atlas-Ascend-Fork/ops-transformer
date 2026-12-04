@@ -427,8 +427,10 @@ public:
 
     __aicore__ inline void Process()
     {
-        if (!ValidateSequences())
+        if (!ValidateSequences()) {
+            AscendC::Trap();
             return;
+        }
         const uint64_t taskCount = uint64_t(tiling_->b) * tiling_->nv;
         uint32_t currentBank = 0;
         uint32_t tileIndex = 0;

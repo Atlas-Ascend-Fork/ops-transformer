@@ -39,4 +39,38 @@ TEST_P(RecurrentKdaNullptrTest, RequiredTensorReturnsParamNullptr)
 }
 
 INSTANTIATE_TEST_SUITE_P(RequiredTensors, RecurrentKdaNullptrTest, testing::Range<size_t>(0, 8));
+
+TEST(RecurrentKdaLayoutTest, NullLayoutReturnsParamInvalid)
+{
+    const std::array<int64_t, 4> shape = {1, 1, 1, 128};
+    const std::array<int64_t, 4> strides = {128, 128, 128, 1};
+    auto* tensor = aclCreateTensor(shape.data(), shape.size(), ACL_BF16, strides.data(), 0, ACL_FORMAT_ND, shape.data(),
+                                   shape.size(), nullptr);
+    ASSERT_NE(tensor, nullptr);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    const auto ret = aclnnRecurrentKdaGetWorkspaceSize(
+        tensor, tensor, tensor, tensor, tensor, tensor, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1.0,
+        false, false, false, false, false, false, false, -5.0, false, tensor, tensor, &workspaceSize, &executor);
+    EXPECT_EQ(ret, ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor, nullptr);
+    aclDestroyTensor(tensor);
+}
+
+TEST(RecurrentKdaLayoutTest, UnknownLayoutReturnsParamInvalid)
+{
+    const std::array<int64_t, 4> shape = {1, 1, 1, 128};
+    const std::array<int64_t, 4> strides = {128, 128, 128, 1};
+    auto* tensor = aclCreateTensor(shape.data(), shape.size(), ACL_BF16, strides.data(), 0, ACL_FORMAT_ND, shape.data(),
+                                   shape.size(), nullptr);
+    ASSERT_NE(tensor, nullptr);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    const auto ret = aclnnRecurrentKdaGetWorkspaceSize(
+        tensor, tensor, tensor, tensor, tensor, tensor, nullptr, nullptr, nullptr, nullptr, nullptr, "BSND_X", 1.0,
+        false, false, false, false, false, false, false, -5.0, false, tensor, tensor, &workspaceSize, &executor);
+    EXPECT_EQ(ret, ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor, nullptr);
+    aclDestroyTensor(tensor);
+}
 } // namespace

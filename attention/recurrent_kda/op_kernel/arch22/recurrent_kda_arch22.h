@@ -278,6 +278,7 @@ public:
     __aicore__ inline void Process()
     {
         if (!ValidateCuSeqlens()) {
+            AscendC::Trap();
             ReleaseEvents();
             return;
         }

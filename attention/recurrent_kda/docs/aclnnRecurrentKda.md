@@ -381,7 +381,7 @@ aclnnStatus aclnnRecurrentKda(
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>[B,T,H_v,V_dim] 或 [T,H_v,V_dim]</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>finalState（aclTensor）</td>
@@ -446,7 +446,7 @@ aclnnStatus aclnnRecurrentKda(
             <tr><td>initialState/finalState dtype 不在 {BFLOAT16, FLOAT} 范围内或两者不一致</td></tr>
             <tr><td>cuSeqlensOptional/ssmStateIndicesOptional/numAcceptedTokensOptional dtype 不在 {INT32, INT64} 范围内</td></tr>
             <tr><td>aLogOptional/dtBiasOptional dtype 不为 FLOAT</td></tr>
-            <tr><td>layout 不在 {BSND, TND} 集合内或与 rank 不匹配</td></tr>
+            <tr><td>layout 为空指针，或不在 {BSND, TND} 集合内，或与 rank 不匹配</td></tr>
             <tr><td>K_dim 不等于 128；V_dim 不属于 {128, 256}</td></tr>
             <tr><td>H_v 不能被 H_k 整除</td></tr>
             <tr><td>query/key shape 不一致，或 query/key/value/gate/beta 的 shape 关系不满足对应 layout 要求</td></tr>
@@ -518,12 +518,13 @@ aclnnStatus aclnnRecurrentKda(
 - K_dim 仅支持 128，V_dim 仅支持 128 或 256。
 - H_k、H_v必须为正整数且均不超过256（1 ≤ H_k,H_v ≤ 256），并且H_v % H_k = 0（即H_v能被H_k整除）。
 - stateVFirst 支持 true 和 false（默认 false）：为 true 时 initialState 与 finalState 的 shape 必须满足 `[state_capacity, H_v, V_dim, K_dim]`；为 false 时必须满足 `[state_capacity, H_v, K_dim, V_dim]`。未传 ssmStateIndicesOptional 时 state_capacity 必须等于逻辑序列数；传入后 state_capacity 可以与 seq_num 不同，由索引选择有效槽位。
-- cuSeqlensOptional 首元素必须为 0、各 offset 必须非递减且不得超过输入 token capacity。末元素可以小于 token capacity，此时 padding tail 输出不保证有效且不更新 state。
+- cuSeqlensOptional 首元素必须为 0、各 offset 必须非递减且不得超过输入 token capacity。末元素可以小于 token capacity，此时 padding tail 输出不保证有效且不更新 state。该值域由 kernel 校验，违反时会返回失败状态，不会静默返回成功。
 - ssmStateIndicesOptional 支持长度大于等于 token capacity 的一维 Tensor，或 shape 为 [seq_num,max_step] 的二维 Tensor；二维形式的 max_step 必须覆盖每条实际序列长度，索引值必须位于 [0,state_capacity)。numAcceptedTokensOptional 必须为长度等于 seq_num 的 1D tensor，且每个值位于对应序列的 [1,seq_len]；它依赖 ssmStateIndicesOptional，但 ssmStateIndicesOptional 可以单独提供。
 - useGateInKernel=true 时 aLogOptional 必选；useGateInKernel=false 时传入了 aLogOptional、dtBiasOptional 或 safeGate=true 均会报错。
 - aLogOptional shape 必须为 [H_v]；dtBiasOptional shape 必须为 [H_v*K_dim] 或 [H_v,K_dim]。
 - safeGate=true 时 lowerBound 必须落在 [-5, 0) 区间内。
 - inplaceFinalState=true 时最终状态写回 initialState；outputFinalState=true 时 finalState 返回有效最终状态，两个开关可独立组合。
+- inplaceFinalState=false 时，finalState 只有本次被序列引用的槽位内容有效；未被引用的槽位内容不保证，调用方不应依赖。
 - query/key/value/gate/beta 及可选 metadata tensor 支持非连续，接口内部会调用 Contiguous 处理。initialState/finalState 直接支持非连续 view，但内部二维 state 矩阵必须稠密：stride[3]=1、stride[2]=shape[3]，slot/head 外层 stride 不得造成地址区间重叠。
 
 ## 调用示例

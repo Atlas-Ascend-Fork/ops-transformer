@@ -132,7 +132,10 @@ static bool SameTensorView(const aclTensor* lhs, const aclTensor* rhs)
 
 static bool ParseLayout(const char* layout, RecurrentKdaLayout& parsed)
 {
-    if (layout == nullptr || std::strcmp(layout, "BSND") == 0) {
+    if (layout == nullptr) {
+        return false;
+    }
+    if (std::strcmp(layout, "BSND") == 0) {
         parsed = RecurrentKdaLayout::BSND;
         return true;
     }
