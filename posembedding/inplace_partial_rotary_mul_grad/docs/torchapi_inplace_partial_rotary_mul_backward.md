@@ -87,7 +87,7 @@ cann_ops_transformer.inplace_partial_rotary_mul_backward(grad_output, r1, r2, *,
 - `partial_slice`必须包含两个整数，满足`start >= 0`、`end >= 0`、`end <= D`、`end - start >= 0`。
 - 当切片长度（即`end - start`）大于0时，切片长度必须为2的倍数。
 - 当切片长度（即`end - start`）大于0时，`r1`、`r2`最后一维大小必须相同，且必须等于切片长度。
-- `r1`、`r2`的shape必须与`grad_output[..., start:end]`满足广播关系，且`r1`、`r2`shape当前只支持BSND、B1ND、B11D、111D排布。
+- `r1`、`r2`的shape必须与`grad_output[..., start:end]`满足广播关系，当前支持BSND及其B/S/N维度的广播变体（如111D、1SND、B1ND、BS1D、11ND、B11D、1S1D等）。
 - 当切片长度（即`end - start`）大于0时，`grad_output`、`r1`、`r2` 的各维度值必须大于0。
 
 ## 确定性计算

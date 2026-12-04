@@ -37,11 +37,23 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape)
 int Init(int32_t deviceId, aclrtStream* stream)
 {
     auto ret = aclInit(nullptr);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclInit failed. ERROR: %d\n", ret); return ret);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("aclInit failed. ERROR: %d\n", ret);
+        return ret;
+    }
     ret = aclrtSetDevice(deviceId);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret); return ret);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret);
+        aclFinalize();
+        return ret;
+    }
     ret = aclrtCreateStream(stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtCreateStream failed. ERROR: %d\n", ret); return ret);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("aclrtCreateStream failed. ERROR: %d\n", ret);
+        aclrtResetDevice(deviceId);
+        aclFinalize();
+        return ret;
+    }
     return 0;
 }
 
@@ -51,10 +63,18 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
 {
     auto size = GetShapeSize(shape) * sizeof(T);
     auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret);
+        return ret;
+    }
 
     ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret);
+        aclrtFree(*deviceAddr);
+        *deviceAddr = nullptr;
+        return ret;
+    }
 
     std::vector<int64_t> strides(shape.size(), 1);
     for (int64_t i = shape.size() - 2; i >= 0; i--) {
@@ -63,15 +83,24 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
 
     *tensor = aclCreateTensor(shape.data(), shape.size(), dataType, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
                               shape.data(), shape.size(), *deviceAddr);
+    if (*tensor == nullptr) {
+        LOG_PRINT("aclCreateTensor failed.\n");
+        aclrtFree(*deviceAddr);
+        *deviceAddr = nullptr;
+        return ACL_ERROR_FAILURE;
+    }
     return 0;
 }
 
 int main()
 {
     int32_t deviceId = 0;
-    aclrtStream stream;
+    aclrtStream stream = nullptr;
     auto ret = Init(deviceId, &stream);
-    CHECK_RET(ret == 0, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
+    if (ret != 0) {
+        LOG_PRINT("Init acl failed. ERROR: %d\n", ret);
+        return ret;
+    }
 
     std::vector<int64_t> dyShape = {1, 1, 1, 128};
     std::vector<int64_t> cosShape = {1, 1, 1, 128};
@@ -108,66 +137,109 @@ int main()
         30, 52,  71,  42,  123, 69,  4,   5,  116, 97,  38,  107, 8,   4,   65, 120, 40,  22,  60, 44,  48,  66,
         68, 125, 4,   93,  112, 112, 113, 90, 94,  23,  104, 39,  85,  84,  64, 128, 96,  119};
 
+    aclIntArray* partialSlice = nullptr;
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    void* workspaceAddr = nullptr;
+    auto size = GetShapeSize(dyShape);
+    std::vector<float> resultData(size, 0);
+
     // 创建dyRef aclTensor（inplace操作，dyRef同时作为输入和输出）
     ret = CreateAclTensor(dyHostData, dyShape, &dyRefDeviceAddr, aclDataType::ACL_FLOAT, &dyRef);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    if (ret != ACL_SUCCESS) {
+        goto cleanup;
+    }
     // 创建cos aclTensor
     ret = CreateAclTensor(cosHostData, cosShape, &cosDeviceAddr, aclDataType::ACL_FLOAT, &cos);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    if (ret != ACL_SUCCESS) {
+        goto cleanup;
+    }
     // 创建sin aclTensor
     ret = CreateAclTensor(sinHostData, sinShape, &sinDeviceAddr, aclDataType::ACL_FLOAT, &sin);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    if (ret != ACL_SUCCESS) {
+        goto cleanup;
+    }
     // 创建partialSlice aclIntArray
-    aclIntArray* partialSlice = aclCreateIntArray(partialSliceData.data(), partialSliceData.size());
+    partialSlice = aclCreateIntArray(partialSliceData.data(), partialSliceData.size());
+    if (partialSlice == nullptr) {
+        LOG_PRINT("aclCreateIntArray failed.\n");
+        ret = ACL_ERROR_FAILURE;
+        goto cleanup;
+    }
 
     // 调用aclnnInplacePartialRotaryMulGrad第一段接口
-    uint64_t workspaceSize = 0;
-    aclOpExecutor* executor;
     ret = aclnnInplacePartialRotaryMulGradGetWorkspaceSize(dyRef, cos, sin, rotaryMode, partialSlice, &workspaceSize,
                                                            &executor);
-    CHECK_RET(ret == ACL_SUCCESS,
-              LOG_PRINT("aclnnInplacePartialRotaryMulGradGetWorkspaceSize failed. ERROR: %d\n", ret);
-              return ret);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("aclnnInplacePartialRotaryMulGradGetWorkspaceSize failed. ERROR: %d\n", ret);
+        goto cleanup;
+    }
 
-    void* workspaceAddr = nullptr;
     if (workspaceSize > 0) {
         ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret);
+        if (ret != ACL_SUCCESS) {
+            LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret);
+            goto cleanup;
+        }
     }
 
     // 调用aclnnInplacePartialRotaryMulGrad第二段接口
     ret = aclnnInplacePartialRotaryMulGrad(workspaceAddr, workspaceSize, executor, stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnInplacePartialRotaryMulGrad failed. ERROR: %d\n", ret); return ret);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("aclnnInplacePartialRotaryMulGrad failed. ERROR: %d\n", ret);
+        goto cleanup;
+    }
 
     ret = aclrtSynchronizeStream(stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret);
+        goto cleanup;
+    }
 
     // 获取结果（inplace，直接从dyRefDeviceAddr读取即可）
-    auto size = GetShapeSize(dyShape);
-    std::vector<float> resultData(size, 0);
     ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), dyRefDeviceAddr,
                       size * sizeof(float), ACL_MEMCPY_DEVICE_TO_HOST);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
+        goto cleanup;
+    }
 
     for (int64_t i = 0; i < size; i++) {
         LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
     }
 
-    // 释放资源
-    aclDestroyIntArray(partialSlice);
-    aclDestroyTensor(dyRef);
-    aclDestroyTensor(cos);
-    aclDestroyTensor(sin);
+cleanup:
+    // 释放资源（成功与失败路径统一回收已申请资源）
+    if (partialSlice != nullptr) {
+        aclDestroyIntArray(partialSlice);
+    }
+    if (dyRef != nullptr) {
+        aclDestroyTensor(dyRef);
+    }
+    if (cos != nullptr) {
+        aclDestroyTensor(cos);
+    }
+    if (sin != nullptr) {
+        aclDestroyTensor(sin);
+    }
 
-    aclrtFree(dyRefDeviceAddr);
-    aclrtFree(cosDeviceAddr);
-    aclrtFree(sinDeviceAddr);
-    if (workspaceSize > 0) {
+    if (dyRefDeviceAddr != nullptr) {
+        aclrtFree(dyRefDeviceAddr);
+    }
+    if (cosDeviceAddr != nullptr) {
+        aclrtFree(cosDeviceAddr);
+    }
+    if (sinDeviceAddr != nullptr) {
+        aclrtFree(sinDeviceAddr);
+    }
+    if (workspaceAddr != nullptr) {
         aclrtFree(workspaceAddr);
     }
-    aclrtDestroyStream(stream);
+    if (stream != nullptr) {
+        aclrtDestroyStream(stream);
+    }
     aclrtResetDevice(deviceId);
     aclFinalize();
 
-    return 0;
+    return ret;
 }

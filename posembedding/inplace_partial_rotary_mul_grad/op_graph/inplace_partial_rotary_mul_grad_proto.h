@@ -48,11 +48,12 @@ namespace ge {
  * "cos", "sin" must be equal to the slice length ("partial_slice"'s end - start).
  * @li B, S, N of "cos", "sin" must broadcast to match the B, S, N of "dy". When the slice length is greater than 0,
  * the D of these tensors equals ("partial_slice"'s end - start). Specifically, B, S, N must meet one of the following
- * four conditions:
+ * conditions:
  *  - B, S, N are 1, means the shape is (1, 1, 1, end-start).
  *  - B, S, N are the same as that of "dy", means the shape is (B, S, N, end-start).
  *  - One of S and N is 1, the remaining one dimension and B are the same as that of "dy", means the shape is (B, 1, N,
  * end-start) or (B, S, 1, end-start).
+ *  - B is 1, S and N are the same as that of "dy", means the shape is (1, S, N, end-start).
  *  - Two of B, S and N are 1, the remaining one dimension is the same as that of "dy", means the shape is (1, 1, N,
  * end-start), (1, S, 1, end-start) or (B, 1, 1, end-start).
  * @li Let the value of "partial_slice" be [start, end]. "start" must be in range [0, D], "end" must be in range

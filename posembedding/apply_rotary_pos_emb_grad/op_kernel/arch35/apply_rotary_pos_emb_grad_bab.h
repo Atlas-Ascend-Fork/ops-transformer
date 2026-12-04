@@ -78,9 +78,9 @@ private:
 
 private:
     __aicore__ inline void PrePareParams();
-    __aicore__ inline void ProcessNLoop(uint32_t bIdx, uint32_t sIdx, uint32_t currSNum);
+    __aicore__ inline void ProcessNLoop(int64_t bIdx, int64_t sIdx, int64_t currSNum);
     __aicore__ inline void ProcessN(const LocalTensor<T>& sinTensor, const LocalTensor<T>& cosTensor, int64_t gmOffset,
-                                    int64_t nPath, int64_t currXN, uint32_t currSNum, LocalTensor<float>& cosPartial,
+                                    int64_t nPath, int64_t currXN, int64_t currSNum, LocalTensor<float>& cosPartial,
                                     LocalTensor<float>& sinPartial, bool isQPath, bool isAccumulate);
 };
 
@@ -159,12 +159,12 @@ __aicore__ inline void ApplyRotaryPosEmbGradBAB<T>::Process()
         return;
     }
     PrePareParams();
-    uint32_t bIdxStart = bIdx_ * tilingData_->blockFactorB;
-    uint32_t sIdxStart = sIdx_ * tilingData_->blockFactorS;
-    uint32_t sLoopCnt = Ops::Base::CeilDiv(sNum_, ubFactorS_);
-    for (uint32_t bIdx = bIdxStart; bIdx < bIdxStart + bNum_; bIdx++) {
-        for (uint32_t loopIdx = 0; loopIdx < sLoopCnt; loopIdx++) {
-            uint32_t currSNum = (loopIdx != sLoopCnt - 1) ? ubFactorS_ : sNum_ - loopIdx * ubFactorS_;
+    int64_t bIdxStart = bIdx_ * tilingData_->blockFactorB;
+    int64_t sIdxStart = sIdx_ * tilingData_->blockFactorS;
+    int64_t sLoopCnt = Ops::Base::CeilDiv(sNum_, ubFactorS_);
+    for (int64_t bIdx = bIdxStart; bIdx < bIdxStart + bNum_; bIdx++) {
+        for (int64_t loopIdx = 0; loopIdx < sLoopCnt; loopIdx++) {
+            int64_t currSNum = (loopIdx != sLoopCnt - 1) ? ubFactorS_ : sNum_ - loopIdx * ubFactorS_;
             ProcessNLoop(bIdx, sIdxStart + loopIdx * ubFactorS_, currSNum);
         }
     }
@@ -176,7 +176,7 @@ __aicore__ inline void ApplyRotaryPosEmbGradBAB<T>::Process()
 // 同一 tile 内 Q 算完 cosPartial→UB → K 直接在 UB 累加 → 写一次 GM
 // =================================================================
 template <typename T>
-__aicore__ inline void ApplyRotaryPosEmbGradBAB<T>::ProcessNLoop(uint32_t bIdx, uint32_t sIdx, uint32_t currSNum)
+__aicore__ inline void ApplyRotaryPosEmbGradBAB<T>::ProcessNLoop(int64_t bIdx, int64_t sIdx, int64_t currSNum)
 {
     int64_t bSStride = bIdx * tilingData_->s + sIdx;
     int64_t maxN = max(tilingData_->nQ, tilingData_->nK);
@@ -269,7 +269,7 @@ __aicore__ inline void ApplyRotaryPosEmbGradBAB<T>::ProcessNLoop(uint32_t bIdx, 
 template <typename T>
 __aicore__ inline void ApplyRotaryPosEmbGradBAB<T>::ProcessN(
     const LocalTensor<T>& sinTensor, const LocalTensor<T>& cosTensor, int64_t gmOffset, int64_t nPath, int64_t currXN,
-    uint32_t currSNum, LocalTensor<float>& cosPartial, LocalTensor<float>& sinPartial, bool isQPath, bool isAccumulate)
+    int64_t currSNum, LocalTensor<float>& cosPartial, LocalTensor<float>& sinPartial, bool isQPath, bool isAccumulate)
 {
     auto& gradXGm = isQPath ? gradQGm_ : gradKGm_;
     auto& gradXOutGm = isQPath ? gradQOutGm_ : gradKOutGm_;

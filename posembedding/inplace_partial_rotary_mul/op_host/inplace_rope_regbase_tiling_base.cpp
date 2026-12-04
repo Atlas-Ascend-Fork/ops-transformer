@@ -373,6 +373,12 @@ ge::graphStatus InplacePartialRopeRegBaseTilingClass::GetShapeAttrsInfo()
         sliceEnd_ = 0;
     } else {
         const int64_t* expertRangeList = reinterpret_cast<const int64_t*>(sliceRangeListPtr->GetData());
+        OP_CHECK_IF(
+            sliceRangeListPtr->GetSize() != 2,
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "partial_slice",
+                                                     "partial_slice must have exactly 2 elements, got " +
+                                                         std::to_string(sliceRangeListPtr->GetSize()) + " element(s)"),
+            return ge::GRAPH_FAILED);
         sliceStart_ = expertRangeList[0];
         sliceEnd_ = expertRangeList[1];
     }
