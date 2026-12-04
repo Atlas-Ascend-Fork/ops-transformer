@@ -935,3 +935,49 @@ TEST_F(InplacePartialRotaryMulTilingA5, invalid_cos_sin_shape_mismatch)
 
     ExecuteTestCase(tilingPara, ge::GRAPH_FAILED);
 }
+
+// partial_slice 元素个数为 1（非法，必须为 [start, end) 两个元素）
+TEST_F(InplacePartialRotaryMulTilingA5, invalid_partial_slice_one_element)
+{
+    optiling::InplacePartialRotaryPositionEmbeddingCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingPara(
+        "InplacePartialRotaryMul",
+        {
+            {{{2, 4, 8, 128}, {2, 4, 8, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{2, 4, 8, 128}, {2, 4, 8, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{2, 4, 8, 128}, {2, 4, 8, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{2, 4, 8, 128}, {2, 4, 8, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"partial_slice", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>({0})},
+        },
+        &compileInfo, kSocVersion, k950CoreNum, k950UbSize);
+
+    ExecuteTestCase(tilingPara, ge::GRAPH_FAILED);
+}
+
+// partial_slice 元素个数为 3（非法，必须为 [start, end) 两个元素）
+TEST_F(InplacePartialRotaryMulTilingA5, invalid_partial_slice_three_elements)
+{
+    optiling::InplacePartialRotaryPositionEmbeddingCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingPara(
+        "InplacePartialRotaryMul",
+        {
+            {{{2, 4, 8, 128}, {2, 4, 8, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{2, 4, 8, 128}, {2, 4, 8, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{2, 4, 8, 128}, {2, 4, 8, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{2, 4, 8, 128}, {2, 4, 8, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"partial_slice", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>({0, 128, 64})},
+        },
+        &compileInfo, kSocVersion, k950CoreNum, k950UbSize);
+
+    ExecuteTestCase(tilingPara, ge::GRAPH_FAILED);
+}

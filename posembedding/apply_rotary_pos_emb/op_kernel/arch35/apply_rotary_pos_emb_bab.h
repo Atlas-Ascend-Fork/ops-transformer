@@ -58,14 +58,14 @@ private:
 
 private:
     __aicore__ inline void PrePareParams();
-    __aicore__ inline void ProcessNLoop(const uint32_t bIdx, const uint32_t sIdx, const uint32_t currSNum);
+    __aicore__ inline void ProcessNLoop(const int64_t bIdx, const int64_t sIdx, const int64_t currSNum);
     __aicore__ inline void Compute(const LocalTensor<T>& sinTensor, const LocalTensor<T>& cosTensor,
                                    const LocalTensor<T>& inTensor, const LocalTensor<T>& outTensor,
-                                   const uint32_t currSNum, const uint32_t currDNum);
+                                   const int64_t currSNum, const uint32_t currDNum);
     __aicore__ inline void ProcessQN(const LocalTensor<T>& sinTensor, const LocalTensor<T>& cosTensor,
-                                     const uint32_t bIdx, const uint32_t sIdx, const uint32_t currSNum);
+                                     const int64_t bIdx, const int64_t sIdx, const int64_t currSNum);
     __aicore__ inline void ProcessKN(const LocalTensor<T>& sinTensor, const LocalTensor<T>& cosTensor,
-                                     const uint32_t bIdx, const uint32_t sIdx, const uint32_t currSNum);
+                                     const int64_t bIdx, const int64_t sIdx, const int64_t currSNum);
     __aicore__ inline void CopyInByMode(LocalTensor<T>& tensor, GlobalTensor<T>& gm, const int64_t offset,
                                         const int64_t count, const uint32_t splitSize,
                                         const DataCopyPadExtParams<T>& padParams);
@@ -119,20 +119,20 @@ template <typename T>
 __aicore__ inline void ApplyRotaryPosEmbBAB<T>::Process()
 {
     PrePareParams();
-    uint32_t bIdxStart = bIdx_ * tilingData_->blockFactorB;
-    for (uint32_t bIdx = bIdxStart; bIdx < bIdxStart + bNum_; bIdx++) {
-        uint32_t sIdxStart = sIdx_ * tilingData_->blockFactorS;
-        uint32_t sLoopCnt = Ops::Base::CeilDiv(sNum_, ubFactorS_);
-        for (uint32_t loopIdx = 0; loopIdx < sLoopCnt; loopIdx++) {
-            uint32_t currSNum = (loopIdx != sLoopCnt - 1) ? ubFactorS_ : sNum_ - loopIdx * ubFactorS_;
+    int64_t bIdxStart = bIdx_ * tilingData_->blockFactorB;
+    for (int64_t bIdx = bIdxStart; bIdx < bIdxStart + bNum_; bIdx++) {
+        int64_t sIdxStart = sIdx_ * tilingData_->blockFactorS;
+        int64_t sLoopCnt = Ops::Base::CeilDiv(sNum_, ubFactorS_);
+        for (int64_t loopIdx = 0; loopIdx < sLoopCnt; loopIdx++) {
+            int64_t currSNum = (loopIdx != sLoopCnt - 1) ? ubFactorS_ : sNum_ - loopIdx * ubFactorS_;
             ProcessNLoop(bIdx, sIdxStart + loopIdx * ubFactorS_, currSNum);
         }
     }
 }
 
 template <typename T>
-__aicore__ inline void ApplyRotaryPosEmbBAB<T>::ProcessNLoop(const uint32_t bIdx, const uint32_t sIdx,
-                                                             const uint32_t currSNum)
+__aicore__ inline void ApplyRotaryPosEmbBAB<T>::ProcessNLoop(const int64_t bIdx, const int64_t sIdx,
+                                                             const int64_t currSNum)
 {
     LocalTensor<T> sinTensor = sinInQue_.AllocTensor<T>();
     LocalTensor<T> cosTensor = cosInQue_.AllocTensor<T>();
@@ -153,8 +153,8 @@ __aicore__ inline void ApplyRotaryPosEmbBAB<T>::ProcessNLoop(const uint32_t bIdx
 
 template <typename T>
 __aicore__ inline void ApplyRotaryPosEmbBAB<T>::ProcessQN(const LocalTensor<T>& sinTensor,
-                                                          const LocalTensor<T>& cosTensor, const uint32_t bIdx,
-                                                          const uint32_t sIdx, const uint32_t currSNum)
+                                                          const LocalTensor<T>& cosTensor, const int64_t bIdx,
+                                                          const int64_t sIdx, const int64_t currSNum)
 {
     LocalTensor<T> qTensor;
     LocalTensor<T> qOutTensor;
@@ -201,8 +201,8 @@ __aicore__ inline void ApplyRotaryPosEmbBAB<T>::ProcessQN(const LocalTensor<T>& 
 
 template <typename T>
 __aicore__ inline void ApplyRotaryPosEmbBAB<T>::ProcessKN(const LocalTensor<T>& sinTensor,
-                                                          const LocalTensor<T>& cosTensor, const uint32_t bIdx,
-                                                          const uint32_t sIdx, const uint32_t currSNum)
+                                                          const LocalTensor<T>& cosTensor, const int64_t bIdx,
+                                                          const int64_t sIdx, const int64_t currSNum)
 {
     LocalTensor<T> kTensor;
     LocalTensor<T> kOutTensor;
@@ -251,7 +251,7 @@ __aicore__ inline void ApplyRotaryPosEmbBAB<T>::ProcessKN(const LocalTensor<T>& 
 template <typename T>
 __aicore__ inline void ApplyRotaryPosEmbBAB<T>::Compute(const LocalTensor<T>& sinTensor,
                                                         const LocalTensor<T>& cosTensor, const LocalTensor<T>& inTensor,
-                                                        const LocalTensor<T>& outTensor, const uint32_t currSNum,
+                                                        const LocalTensor<T>& outTensor, const int64_t currSNum,
                                                         const uint32_t currDNum)
 {
     if (tilingData_->rotaryMode == static_cast<int64_t>(ApplyRotaryPosEmbRotaryMode::HALF)) {

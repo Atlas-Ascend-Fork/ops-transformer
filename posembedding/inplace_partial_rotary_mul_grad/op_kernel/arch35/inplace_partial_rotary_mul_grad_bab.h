@@ -35,11 +35,11 @@ public:
     __aicore__ inline void Process();
 
 private:
-    __aicore__ inline void ProcessNLoop(const uint32_t bIdx, const uint32_t sIdx, const uint32_t currSNum);
-    __aicore__ inline void ProcessN(LocalTensor<TCOS>& sinTensor, LocalTensor<TCOS>& cosTensor, const uint32_t bIdx,
-                                    const uint32_t sIdx, const uint32_t currSNum);
+    __aicore__ inline void ProcessNLoop(const int64_t bIdx, const int64_t sIdx, const int64_t currSNum);
+    __aicore__ inline void ProcessN(LocalTensor<TCOS>& sinTensor, LocalTensor<TCOS>& cosTensor, const int64_t bIdx,
+                                    const int64_t sIdx, const int64_t currSNum);
     __aicore__ inline void Compute(LocalTensor<TCOS>& sinTensor, LocalTensor<TCOS>& cosTensor,
-                                   LocalTensor<TDY>& dyTensor, LocalTensor<TDY>& dxTensor, const uint32_t currSNum,
+                                   LocalTensor<TDY>& dyTensor, LocalTensor<TDY>& dxTensor, const int64_t currSNum,
                                    const uint32_t currNNum);
 
     TPipe* pipe_{nullptr};
@@ -115,20 +115,20 @@ __aicore__ inline void InplacePartialRotaryMulGradBAB<TDY, TCOS>::Process()
         this->sNum_ = tilingData_->s % tilingData_->blockFactorS;
     }
 
-    uint32_t bIdxStart = bIdx_ * tilingData_->blockFactorB;
-    for (uint32_t bIdx = bIdxStart; bIdx < bIdxStart + bNum_; bIdx++) {
-        uint32_t sIdxStart = sIdx_ * tilingData_->blockFactorS;
-        uint32_t sLoopCnt = Ops::Base::CeilDiv(sNum_, tilingData_->ubFactorS);
-        for (uint32_t loopIdx = 0; loopIdx < sLoopCnt; loopIdx++) {
-            uint32_t currSNum = (loopIdx != sLoopCnt - 1) ? ubFactorS_ : sNum_ - loopIdx * ubFactorS_;
+    int64_t bIdxStart = bIdx_ * tilingData_->blockFactorB;
+    for (int64_t bIdx = bIdxStart; bIdx < bIdxStart + bNum_; bIdx++) {
+        int64_t sIdxStart = sIdx_ * tilingData_->blockFactorS;
+        int64_t sLoopCnt = Ops::Base::CeilDiv(sNum_, tilingData_->ubFactorS);
+        for (int64_t loopIdx = 0; loopIdx < sLoopCnt; loopIdx++) {
+            int64_t currSNum = (loopIdx != sLoopCnt - 1) ? ubFactorS_ : sNum_ - loopIdx * ubFactorS_;
             ProcessNLoop(bIdx, sIdxStart + loopIdx * ubFactorS_, currSNum);
         }
     }
 }
 
 template <typename TDY, typename TCOS>
-__aicore__ inline void InplacePartialRotaryMulGradBAB<TDY, TCOS>::ProcessNLoop(const uint32_t bIdx, const uint32_t sIdx,
-                                                                               const uint32_t currSNum)
+__aicore__ inline void InplacePartialRotaryMulGradBAB<TDY, TCOS>::ProcessNLoop(const int64_t bIdx, const int64_t sIdx,
+                                                                               const int64_t currSNum)
 {
     LocalTensor<TCOS> cosTensor = cosInQue_.template AllocTensor<TCOS>();
     LocalTensor<TCOS> sinTensor = sinInQue_.template AllocTensor<TCOS>();
@@ -153,8 +153,8 @@ __aicore__ inline void InplacePartialRotaryMulGradBAB<TDY, TCOS>::ProcessNLoop(c
 template <typename TDY, typename TCOS>
 __aicore__ inline void InplacePartialRotaryMulGradBAB<TDY, TCOS>::ProcessN(LocalTensor<TCOS>& sinTensor,
                                                                            LocalTensor<TCOS>& cosTensor,
-                                                                           const uint32_t bIdx, const uint32_t sIdx,
-                                                                           const uint32_t currSNum)
+                                                                           const int64_t bIdx, const int64_t sIdx,
+                                                                           const int64_t currSNum)
 {
     LocalTensor<TDY> dyTensor, dxTensor;
 
@@ -186,7 +186,7 @@ __aicore__ inline void InplacePartialRotaryMulGradBAB<TDY, TCOS>::ProcessN(Local
 template <typename TDY, typename TCOS>
 __aicore__ inline void InplacePartialRotaryMulGradBAB<TDY, TCOS>::Compute(
     LocalTensor<TCOS>& sinTensor, LocalTensor<TCOS>& cosTensor, LocalTensor<TDY>& dyTensor, LocalTensor<TDY>& dxTensor,
-    const uint32_t currSNum, const uint32_t currNNum)
+    const int64_t currSNum, const uint32_t currNNum)
 {
     InterleaveModeGradVF<TDY, TCOS>(sinTensor, cosTensor, dyTensor, dxTensor, tilingData_->sliceLength, dSplitCoef_,
                                     static_cast<uint16_t>(currSNum), static_cast<uint16_t>(currNNum));

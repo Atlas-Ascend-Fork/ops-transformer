@@ -91,7 +91,10 @@ int32_t GenTensorData(const vector<int64_t>& shape, Tensor& tensor, TensorDesc& 
     for (int64_t i = 0; i < elemNum; ++i) {
         data[i] = value;
     }
+    // Tensor(desc, const uint8_t*, size) copies the data into its own storage, so the
+    // temporary host buffer can be released immediately after construction.
     tensor = Tensor(desc, reinterpret_cast<uint8_t*>(data), dataSize);
+    delete[] data;
     return SUCCESS;
 }
 

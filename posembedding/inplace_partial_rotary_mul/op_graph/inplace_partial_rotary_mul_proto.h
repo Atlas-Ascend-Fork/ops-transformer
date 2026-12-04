@@ -24,9 +24,9 @@ namespace ge {
  * @li x: A tensor which rotary position embedding is applied inplace, format supports ND, and data type must be
  * float16, float or bfloat16.
  * @li cos: A tensor which is "cos" in rotary position embedding, format supports ND, data type must be the same as
- * "x", and shape must be the same as "sin".
+ * "x", or FLOAT32 when "x" is FLOAT16/BFLOAT16 (mixed precision), and shape must be the same as "sin".
  * @li sin: A tensor which is "sin" in rotary position embedding, format supports ND, data type must be the same as
- * "x", and shape must be the same as "cos".
+ * "x", or FLOAT32 when "x" is FLOAT16/BFLOAT16 (mixed precision), and shape must be the same as "cos".
  * @par Outputs:
  * x: A tensor which is the result of inplace rotary position embedding, format supports ND, data type must be
  * the same as input "x", and shape must be the same as input "x".

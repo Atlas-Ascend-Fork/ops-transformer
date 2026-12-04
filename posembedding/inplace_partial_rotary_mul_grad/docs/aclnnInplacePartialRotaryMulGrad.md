@@ -276,7 +276,7 @@ aclnnStatus aclnnInplacePartialRotaryMulGrad(
       <td>传入的参数shape不满足约束说明章节中的条件。</td>
     </tr>
     <tr>
-      <td>传入的rotaryMode参数仅支持1（interleave模式），其余取值不支持。 </td>
+      <td>传入的rotaryMode参数不在支持范围内（当前仅支持1，即interleave模式）。</td>
     </tr>
     <tr>
       <td>传入的partialSlice元素个数不为2（必须为[start, end)两个元素）。</td>

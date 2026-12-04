@@ -65,9 +65,9 @@ private:
     TBuf<TPosition::VECCALC> scaleBuffer_;
     float scale_ = 1.0f;
     __aicore__ inline void PrePareParams();
-    __aicore__ inline void ProcessNLoop(const uint32_t bIdx, const uint32_t sIdx, const uint32_t currSNum);
+    __aicore__ inline void ProcessNLoop(const int64_t bIdx, const int64_t sIdx, const int64_t currSNum);
     __aicore__ inline void ProcessN(const LocalTensor<T>& sinTensor, const LocalTensor<T>& cosTensor,
-                                    const uint32_t bIdx, const uint32_t sIdx, const uint32_t currSNum);
+                                    const int64_t bIdx, const int64_t sIdx, const int64_t currSNum);
     __aicore__ inline void CopyInNope(LocalTensor<T>& xTensor, int64_t offset, int64_t currSNum, int64_t currDNum);
     __aicore__ inline void CopyInRope(LocalTensor<T>& xTensor, int64_t offset, int64_t currSNum, int64_t currDNum);
     __aicore__ inline void QuantizeNopeRegion(LocalTensor<T>& xTensor, LocalTensor<uint8_t>& nopeUb, int64_t totalRows,
@@ -134,20 +134,20 @@ template <typename T, AscendC::RoundMode roundMode>
 __aicore__ inline void RotaryPositionEmbeddingBAB<T, roundMode>::Process()
 {
     PrePareParams();
-    uint32_t bIdxStart = bIdx_ * tilingData_->blockFactorB;
-    for (uint32_t bIdx = bIdxStart; bIdx < bIdxStart + bNum_; bIdx++) {
-        uint32_t sIdxStart = sIdx_ * tilingData_->blockFactorS;
-        uint32_t sLoopCnt = ops::CeilDiv(sNum_, ubFactorS_);
-        for (uint32_t loopIdx = 0; loopIdx < sLoopCnt; loopIdx++) {
-            uint32_t currSNum = (loopIdx != sLoopCnt - 1) ? ubFactorS_ : sNum_ - loopIdx * ubFactorS_;
+    int64_t bIdxStart = bIdx_ * tilingData_->blockFactorB;
+    for (int64_t bIdx = bIdxStart; bIdx < bIdxStart + bNum_; bIdx++) {
+        int64_t sIdxStart = sIdx_ * tilingData_->blockFactorS;
+        int64_t sLoopCnt = ops::CeilDiv(sNum_, ubFactorS_);
+        for (int64_t loopIdx = 0; loopIdx < sLoopCnt; loopIdx++) {
+            int64_t currSNum = (loopIdx != sLoopCnt - 1) ? ubFactorS_ : sNum_ - loopIdx * ubFactorS_;
             ProcessNLoop(bIdx, sIdxStart + loopIdx * ubFactorS_, currSNum);
         }
     }
 }
 
 template <typename T, AscendC::RoundMode roundMode>
-__aicore__ inline void RotaryPositionEmbeddingBAB<T, roundMode>::ProcessNLoop(const uint32_t bIdx, const uint32_t sIdx,
-                                                                              const uint32_t currSNum)
+__aicore__ inline void RotaryPositionEmbeddingBAB<T, roundMode>::ProcessNLoop(const int64_t bIdx, const int64_t sIdx,
+                                                                              const int64_t currSNum)
 {
     LocalTensor<T> sinTensor = sinInQue_.AllocTensor<T>();
     LocalTensor<T> cosTensor = cosInQue_.AllocTensor<T>();
@@ -171,8 +171,8 @@ __aicore__ inline void RotaryPositionEmbeddingBAB<T, roundMode>::ProcessNLoop(co
 template <typename T, AscendC::RoundMode roundMode>
 __aicore__ inline void RotaryPositionEmbeddingBAB<T, roundMode>::ProcessN(const LocalTensor<T>& sinTensor,
                                                                           const LocalTensor<T>& cosTensor,
-                                                                          const uint32_t bIdx, const uint32_t sIdx,
-                                                                          const uint32_t currSNum)
+                                                                          const int64_t bIdx, const int64_t sIdx,
+                                                                          const int64_t currSNum)
 {
     int64_t baseOffset = (bIdx * tilingData_->S + sIdx) * tilingData_->N * tilingData_->D;
     int64_t sliceStart = tilingData_->sliceStart;
