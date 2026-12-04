@@ -29,10 +29,12 @@ public:
             KERNEL_LOG_ERROR("Get soc_version failed!");
             return KERNEL_STATUS_PARAM_INVALID;
         }
-        if ((socVersion.find("Ascend950") != std::string::npos) ||
-            (socVersion.find("Ascend960") != std::string::npos)) {
+        if (socVersion.find("Ascend350") != std::string::npos || socVersion.find("Ascend950") != std::string::npos ||
+            socVersion.find("Ascend960") != std::string::npos) {
             return arch35Kernel_.Compute(ctx);
         }
+        KERNEL_LOG_ERROR("Unsupported soc version: %s", socVersion.c_str());
+        return KERNEL_STATUS_PARAM_INVALID;
     }
 
 private:

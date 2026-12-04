@@ -267,9 +267,8 @@ bool FlashAttnMetadataCpuKernel::GenFagDeterMetadata()
         return false;
     }
     // The candidate plan is independent of the later FAG execution mode.
-    // Keep legacy/non-TND outputs unchanged and use only the supported 950
-    // resource contract. No runtime-state array crosses the AICPU boundary.
-    if (socVersion_.find("Ascend950") != 0 || layoutQ_ != "TND" || layoutKv_ != "TND" || layoutOut_ != "TND") {
+    const bool supportsDeterPlan = socVersion_.find("Ascend950") == 0 || socVersion_.find("Ascend350") == 0;
+    if (!supportsDeterPlan || layoutQ_ != "TND" || layoutKv_ != "TND" || layoutOut_ != "TND") {
         return true;
     }
     fd::PlanInputs inputs;

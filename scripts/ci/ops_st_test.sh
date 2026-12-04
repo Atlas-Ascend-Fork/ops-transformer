@@ -13,7 +13,7 @@ set -euo pipefail
 
 # Map soc version to arch-specific ST case directory name
 declare -A SOC_TO_ST_ARCH
-SOC_TO_ST_ARCH=(["ascend910b"]="arch22" ["ascend950"]="arch35")
+SOC_TO_ST_ARCH=(["ascend910b"]="arch22" ["ascend950"]="arch35" ["ascend350"]="arch35")
 
 # Ops that must run kernel cases with dynamic-shape compilation (-d=true, no -b)
 # instead of the prebuilt binaries. Keep empty unless an op's installed
@@ -510,7 +510,7 @@ usage() {
     echo "Usage: bash ops_st_test.sh [--soc_version=ascend950] [--ops=op1,op2,op3] [--test_type=kernel,aclnn,e2e] [--pr_filelist=pr_filelist.txt]"
     echo "       bash ops_st_test.sh pr_filelist.txt"
     echo "Options:"
-    echo "    --soc_version   (Optional) Specify soc version. Supported: ascend910b, ascend950. If not specified, auto-detect via 'python3 -m ttk info'."
+    echo "    --soc_version   (Optional) Specify soc version. Supported: ascend910b, ascend950, ascend350. If not specified, auto-detect via 'python3 -m ttk info'."
     echo "    --ops           (Optional) Specify operators to test (comma-separated). If not specified, extract from git diff."
     echo "    --test_type     (Optional) Specify test types to run (comma-separated). Supported: kernel, aclnn, e2e. Default: all types."
     echo "    --pr_filelist   (Optional) Path to file containing list of changed files (one per line). If not specified, extract from git diff."
@@ -625,6 +625,8 @@ detect_soc_version() {
         detected_soc="ascend910b"
     elif echo "${ttk_info_output}" | grep -qi "Ascend950\|Ascend 950"; then
         detected_soc="ascend950"
+    elif echo "${ttk_info_output}" | grep -Eqi "Ascend[[:space:]]*350"; then
+        detected_soc="ascend350"
     fi
 
     if [[ -z "${soc_version}" ]]; then
@@ -635,8 +637,8 @@ detect_soc_version() {
         soc_version="${detected_soc}"
         print_msg "Auto-detected soc_version: ${soc_version}"
     else
-        if [[ "${soc_version}" != "ascend910b" && "${soc_version}" != "ascend950" ]]; then
-            print_error "Unsupported soc_version: ${soc_version}. Supported: ascend910b, ascend950"
+        if [[ -z "${SOC_TO_ST_ARCH[${soc_version}]:-}" ]]; then
+            print_error "Unsupported soc_version: ${soc_version}. Supported: ascend910b, ascend950, ascend350"
             exit 1
         fi
 

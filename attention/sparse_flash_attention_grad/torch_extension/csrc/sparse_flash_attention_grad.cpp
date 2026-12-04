@@ -27,7 +27,8 @@ constexpr int64_t SFAG_MAX_SPARSE_BLOCK_SIZE = 64;
 bool SfagIsAscend950()
 {
     const char* socName = aclrtGetSocName();
-    return socName != nullptr && std::strstr(socName, "Ascend950") != nullptr;
+    return socName != nullptr &&
+           (std::strstr(socName, "Ascend950") != nullptr || std::strstr(socName, "Ascend350") != nullptr);
 }
 
 bool SfagLayoutValid(const std::string& layout)

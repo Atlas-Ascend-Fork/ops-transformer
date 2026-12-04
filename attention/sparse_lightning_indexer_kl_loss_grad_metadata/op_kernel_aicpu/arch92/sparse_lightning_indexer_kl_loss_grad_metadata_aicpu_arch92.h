@@ -280,7 +280,8 @@ inline ValidSocVersionArch92 SparseLightningIndexerKLLossGradMetadataCpuKernelAr
 {
     if (socVersion_.find("Ascend910") != std::string::npos) {
         return ValidSocVersionArch92::ASCEND910;
-    } else if (socVersion_.find("Ascend950") != std::string::npos) {
+    } else if (socVersion_.find("Ascend950") != std::string::npos ||
+               socVersion_.find("Ascend350") != std::string::npos) {
         return ValidSocVersionArch92::ASCEND950;
     } else {
         return ValidSocVersionArch92::ASCEND960;

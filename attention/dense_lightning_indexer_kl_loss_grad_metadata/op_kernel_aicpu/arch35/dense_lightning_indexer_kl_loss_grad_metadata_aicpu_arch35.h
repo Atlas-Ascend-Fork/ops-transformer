@@ -250,11 +250,13 @@ inline ValidSocVersion DenseLightningIndexerKLLossGradMetadataCpuKernelArch35::P
 {
     if (socVersion_.find("Ascend910") != std::string::npos) {
         return ValidSocVersion::ASCEND910;
-    } else if (socVersion_.find("Ascend950") != std::string::npos) {
+    } else if (socVersion_.find("Ascend350") != std::string::npos ||
+               socVersion_.find("Ascend950") != std::string::npos) {
         return ValidSocVersion::ASCEND950;
     } else if (socVersion_.find("Ascend960") != std::string::npos) {
         return ValidSocVersion::ASCEND960;
     }
+    return ValidSocVersion::RESERVED_VERSION;
 }
 
 inline bool DenseLightningIndexerKLLossGradMetadataCpuKernelArch35::ParamsInit()
@@ -275,6 +277,9 @@ inline bool DenseLightningIndexerKLLossGradMetadataCpuKernelArch35::ParamsInit()
         s2BaseSize_ = 2048U;
     } else if ((validSocVersion_ == ValidSocVersion::ASCEND950) || (validSocVersion_ == ValidSocVersion::ASCEND960)) {
         s2BaseSize_ = 128U;
+    } else {
+        KERNEL_LOG_ERROR("Unsupported soc version: %s", socVersion_.c_str());
+        return false;
     }
     return true;
 }

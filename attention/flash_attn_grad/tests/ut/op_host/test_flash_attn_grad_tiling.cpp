@@ -41,8 +41,8 @@ static const char* A5SocInfo = R"JSON({
 
 // attn_mask 压缩掩码固定边长（fag_attr_checker 要求 [ATTN_MASK_DIM, ATTN_MASK_DIM]）
 static constexpr int64_t ATTN_MASK_HW = 2048;
-// Base metadata header (16 words) plus the FAG body (412 words).
-static constexpr int64_t FAG_METADATA_WORDS = 428;
+// Base metadata header (16 words) plus the FAG body (416 words).
+static constexpr int64_t FAG_METADATA_WORDS = 432;
 
 class FlashAttnGradTiling : public testing::Test {
 protected:

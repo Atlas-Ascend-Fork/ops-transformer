@@ -31,12 +31,14 @@ PYPTO_ARCH_MAP = {
     "ascend950": "a5",
     "ascend960dt": "9201",
     "ascend960pr": "9201",
+    "ascend350": "a5",
 }
 
 PYPTO_KERNEL_ARCH_DIR_MAP = {
     "ascend950": "arch35",
     "ascend960dt": "arch92",
     "ascend960pr": "arch92",
+    "ascend350": "arch35",
 }
 
 if const_var.CHECK_ASC_DEVKIT_VERSION:
@@ -975,6 +977,14 @@ def write_scripts(
     _op_compile_option = compile_options.op_compile_option if compile_options else None
     _compute_unit = compile_options.compute_unit if compile_options else None
     for op_desc in op_descs:
+        # Wrapper output is shared across SoCs, including Ascend C variants of PyPTO ops.
+        if (
+            op_desc.op_file in pypto_ops
+            and ini_soc
+            and _compute_unit
+            and ini_soc not in _compute_unit
+        ):
+            continue
         # pypto-pro binary-delivery ops (from --pypto-ops, matched by op_file): emit the pypto wrapper
         # variant (calls pypto_compile_op). Non-pypto ops keep the template compile_op wrapper.
         # pypto marker only for SOCs with a PyPTO backend mapping
@@ -986,8 +996,6 @@ def write_scripts(
                 raise RuntimeError(
                     "PyPTO binary compilation requires a SOC-specific ops-info file"
                 )
-            if _compute_unit and ini_soc not in _compute_unit:
-                continue
             op_desc.pypto_arch = PYPTO_ARCH_MAP.get(ini_soc)
             if op_desc.pypto_arch is None:
                 raise RuntimeError(

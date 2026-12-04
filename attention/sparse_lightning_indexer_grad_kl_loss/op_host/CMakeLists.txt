@@ -26,6 +26,16 @@ if("${CONDITION_UNIT}" STREQUAL "ascend950")
 endif()
 
 set(CONDITION_UNIT ${ASCEND_COMPUTE_UNIT})
+if("${CONDITION_UNIT}" STREQUAL "ascend350")
+    set(sparse_lightning_indexer_grad_kl_loss_depends attention/common CACHE INTERNAL "Dependencies for sparse_lightning_indexer_grad_kl_loss")
+    add_ops_compile_options(
+        OP_NAME SparseLightningIndexerGradKLLoss
+        COMPUTE_UNIT Ascend350_355e
+        OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
+    )
+endif()
+
+set(CONDITION_UNIT ${ASCEND_COMPUTE_UNIT})
 if("${CONDITION_UNIT}" STREQUAL "ascend960dt")
     set(sparse_lightning_indexer_grad_kl_loss_depends attention/common CACHE INTERNAL "Dependencies for sparse_lightning_indexer_grad_kl_loss")
     add_ops_compile_options(

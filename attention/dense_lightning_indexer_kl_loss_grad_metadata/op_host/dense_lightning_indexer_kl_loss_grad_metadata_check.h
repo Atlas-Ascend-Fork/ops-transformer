@@ -250,7 +250,8 @@ aclnnStatus ParamsCheckDli(const aclTensor* cuSeqlensQOptional, const aclTensor*
                            const std::string& socVersion)
 {
     const std::string ascend950 = "Ascend950";
-    if (socVersion.find(ascend950) == std::string::npos) {
+    const std::string ascend350 = "Ascend350";
+    if (socVersion.find(ascend950) == std::string::npos && socVersion.find(ascend350) == std::string::npos) {
         CHECK_RET(metadata != nullptr, ACLNN_ERR_PARAM_NULLPTR);
         return ACLNN_SUCCESS;
     }

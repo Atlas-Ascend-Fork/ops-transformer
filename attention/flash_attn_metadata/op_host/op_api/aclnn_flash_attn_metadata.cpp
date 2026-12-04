@@ -76,23 +76,25 @@ ACLNN_API aclnnStatus aclnnFlashAttnMetadataGetWorkspaceSize(
     if (aclrtGetResInCurrentThread(ACL_RT_DEV_RES_VECTOR_CORE, &aivCoreNum) != ACL_SUCCESS) {
         aivCoreNum = npuInfo.GetVectorCoreNum();
     }
-    const char* socVersion = npuInfo.GetSocLongVersion().c_str();
+    const auto& socVersion = npuInfo.GetSocLongVersion();
+    const bool supportsDeterPlan = socVersion.find("Ascend950") == 0 || socVersion.find("Ascend350") == 0;
 
     // Plan generation depends on existing metadata inputs, not the invocation's
     // deterministic switch. Reuse the executor's effective core limits for
     // both modes; FAG host tiling chooses whether to consume the plan.
     const auto resources = uniqueExecutor->GetOpConfigInfo();
     if (isGradEnabled && std::strcmp(layoutQ, "TND") == 0 && std::strcmp(layoutKv, "TND") == 0 &&
-        std::strcmp(layoutOut, "TND") == 0 && npuInfo.GetSocLongVersion().find("Ascend950") == 0) {
+        std::strcmp(layoutOut, "TND") == 0 && supportsDeterPlan) {
         CHECK_RET(resources.aicNum_ > 0 && resources.aivNum_ > 0, ACLNN_ERR_PARAM_INVALID);
         aicCoreNum = resources.aicNum_;
         aivCoreNum = resources.aivNum_;
     }
 
-    auto output = l0op::FlashAttnMetadata(
-        cuSeqlensQOptional, cuSeqlensKvOptional, sequsedQOptional, sequsedKvOptional, batchSize, maxSeqlenQ,
-        maxSeqlenKv, numHeadsQ, numHeadsKv, headDim, headDimV, maskMode, winLeft, winRight, layoutQ, layoutKv,
-        layoutOut, isGradEnabled, socVersion, aicCoreNum, aivCoreNum, dropoutPValue, metaData, uniqueExecutor.get());
+    auto output =
+        l0op::FlashAttnMetadata(cuSeqlensQOptional, cuSeqlensKvOptional, sequsedQOptional, sequsedKvOptional, batchSize,
+                                maxSeqlenQ, maxSeqlenKv, numHeadsQ, numHeadsKv, headDim, headDimV, maskMode, winLeft,
+                                winRight, layoutQ, layoutKv, layoutOut, isGradEnabled, socVersion.c_str(), aicCoreNum,
+                                aivCoreNum, dropoutPValue, metaData, uniqueExecutor.get());
     CHECK_RET(output != nullptr, ACLNN_ERR_INNER_NULLPTR);
 
     *workspaceSize = uniqueExecutor->GetWorkspaceSize();

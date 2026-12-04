@@ -177,6 +177,7 @@ public:
             .ExtendCfgInfo("opFile.value", "quant_flash_attn_grad");
 
         this->AICore().AddConfig("ascend950", aicore_config_95);
+        this->AICore().AddConfig("ascend350", aicore_config_95);
     }
 };
 

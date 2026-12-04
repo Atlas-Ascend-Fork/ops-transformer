@@ -33,7 +33,8 @@ public:
         }
         if (socVersion.find("Ascend910") != std::string::npos) {
             return arch22Kernel_.Compute(ctx);
-        } else if (socVersion.find("Ascend950") != std::string::npos) {
+        } else if (socVersion.find("Ascend950") != std::string::npos ||
+                   socVersion.find("Ascend350") != std::string::npos) {
             return arch35Kernel_.Compute(ctx);
         } else {
             return arch92Kernel_.Compute(ctx);

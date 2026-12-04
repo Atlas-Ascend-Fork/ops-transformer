@@ -11,10 +11,10 @@
 cmake_minimum_required(VERSION 3.18.4)
 
 set(_SMLA_L1_NORM_WITH_PYPTO OFF)
-if ("ascend950" IN_LIST ASCEND_COMPUTE_UNIT OR "ascend960dt" IN_LIST ASCEND_COMPUTE_UNIT)
+if ("ascend950" IN_LIST ASCEND_COMPUTE_UNIT OR "ascend960dt" IN_LIST ASCEND_COMPUTE_UNIT OR "ascend350" IN_LIST ASCEND_COMPUTE_UNIT)
     set(_SMLA_L1_NORM_WITH_PYPTO ON)
     require_pypto_pro(sparse_flash_mla_softmax_l1_norm)
-elseif (NOT "ascend910b" IN_LIST ASCEND_COMPUTE_UNIT AND NOT "ascend910_93" IN_LIST ASCEND_COMPUTE_UNIT)
+elseif (NOT "ascend910b" IN_LIST ASCEND_COMPUTE_UNIT AND NOT "ascend910_93" IN_LIST ASCEND_COMPUTE_UNIT AND NOT "ascend350" IN_LIST ASCEND_COMPUTE_UNIT)
     message(STATUS "[sparse_flash_mla_softmax_l1_norm] Skipped: unsupported soc=${ASCEND_COMPUTE_UNIT}")
     return()
 endif()
@@ -39,6 +39,12 @@ if("${CONDITION_UNIT}" STREQUAL "ascend950")
     add_ops_compile_options(
         OP_NAME SparseFlashMlaSoftmaxL1Norm
         COMPUTE_UNIT Ascend950PR_9599
+        OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
+    )
+elseif("${CONDITION_UNIT}" STREQUAL "ascend350")
+    add_ops_compile_options(
+        OP_NAME SparseFlashMlaSoftmaxL1Norm
+        COMPUTE_UNIT Ascend350_355e
         OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
     )
 endif()

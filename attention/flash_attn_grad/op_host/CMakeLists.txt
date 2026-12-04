@@ -9,7 +9,7 @@
 # -----------------------------------------------------------------------------------------------------------
 
 # Only Ascend 950 has a PyPTO kernel implementation for this operator.
-if(NOT "ascend950" IN_LIST ASCEND_COMPUTE_UNIT)
+if(NOT "ascend950" IN_LIST ASCEND_COMPUTE_UNIT AND NOT "ascend350" IN_LIST ASCEND_COMPUTE_UNIT)
     message(STATUS "[flash_attn_grad] Skipped: PyPTO kernel only supports ascend950 (soc=${ASCEND_COMPUTE_UNIT})")
     return()
 endif()
@@ -76,6 +76,12 @@ if("${CONDITION_UNIT}" STREQUAL "ascend950")
     add_ops_compile_options(
         OP_NAME FlashAttnGrad
         COMPUTE_UNIT Ascend950PR_9599
+        OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
+    )
+elseif("${CONDITION_UNIT}" STREQUAL "ascend350")
+    add_ops_compile_options(
+        OP_NAME FlashAttnGrad
+        COMPUTE_UNIT Ascend350_355e
         OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
     )
 endif()

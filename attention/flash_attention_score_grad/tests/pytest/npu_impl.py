@@ -80,6 +80,8 @@ def PTAtest(ctx: CalculationContext):
     prefix = None
     if sparse_mode in (5, 6):
         prefix = ctx.prefix_npu
+    if isinstance(prefix, torch.Tensor):
+        prefix = prefix.tolist()
 
     x_max = ctx.x_max_npu
     x_sum = ctx.x_sum_npu

@@ -240,7 +240,9 @@ def cpu_impl(ctx: CalculationContext) -> torch.Tensor:
                 if case["layout"] == "BSND"
                 else data["softmax_lse"][0, q_index]
             )
-            probs = torch.exp(scores - row_lse.double()).mean(dim=0).float()
+            probs = (
+                torch.exp(scores - row_lse.double().unsqueeze(-1)).mean(dim=0).float()
+            )
             if case["layout"] == "BSND":
                 output[batch, q_rel, 0, :valid] = probs
             else:

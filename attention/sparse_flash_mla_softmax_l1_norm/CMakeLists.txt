@@ -13,7 +13,8 @@
 if(NOT "ascend950" IN_LIST ASCEND_COMPUTE_UNIT AND
    NOT "ascend960dt" IN_LIST ASCEND_COMPUTE_UNIT AND
    NOT "ascend910b" IN_LIST ASCEND_COMPUTE_UNIT AND
-   NOT "ascend910_93" IN_LIST ASCEND_COMPUTE_UNIT)
+   NOT "ascend910_93" IN_LIST ASCEND_COMPUTE_UNIT AND
+   NOT "ascend350" IN_LIST ASCEND_COMPUTE_UNIT)
     message(STATUS "[sparse_flash_mla_softmax_l1_norm] Skipped: unsupported soc=${ASCEND_COMPUTE_UNIT}")
     return()
 endif()

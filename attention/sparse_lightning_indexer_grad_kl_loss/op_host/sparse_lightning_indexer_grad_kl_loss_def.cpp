@@ -119,6 +119,7 @@ public:
             .PrecisionReduceFlag(true)
             .ExtendCfgInfo("aclnnSupport.value", "support_aclnn");
         this->AICore().AddConfig("ascend950", aicore_config_95);
+        this->AICore().AddConfig("ascend350", aicore_config_95);
 
         OpAICoreConfig aicore_config_96;
         aicore_config_96.DynamicCompileStaticFlag(true)

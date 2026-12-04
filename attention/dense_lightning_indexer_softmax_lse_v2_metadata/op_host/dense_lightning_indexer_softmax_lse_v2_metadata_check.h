@@ -446,7 +446,8 @@ aclnnStatus ParamsCheckDliSLse(const aclTensor* cuSeqlensQOptional, const aclTen
         return ACLNN_ERR_PARAM_INVALID;
     }
     const std::string ascend950 = "Ascend950";
-    if (socVersion.find(ascend950) == std::string::npos) {
+    const std::string ascend350 = "Ascend350";
+    if (socVersion.find(ascend950) == std::string::npos && socVersion.find(ascend350) == std::string::npos) {
         return ACLNN_SUCCESS;
     }
     return ParamsCheckDliSLseA5(cuSeqlensQOptional, cuSeqlensKOptional, sequsedQOptional, sequsedKOptional,

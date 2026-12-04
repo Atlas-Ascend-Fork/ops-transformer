@@ -39,6 +39,8 @@ static const char* A5SocInfo = R"JSON({
   }
 })JSON";
 
+// CANN 9.3.0 defines no per-variant 910B3 soc enum: real 910B1~B4
+// devices report the family enum ASCEND910B, so fake A2 with the family string.
 static const char* A2SocInfo = R"JSON({
   "hardware_info": {
     "BT_SIZE": 0,
@@ -55,7 +57,7 @@ static const char* A2SocInfo = R"JSON({
     "L0C_SIZE": 262144,
     "vector_core_cnt": 40,
     "cube_core_cnt": 20,
-    "socVersion": "Ascend910B3"
+    "socVersion": "Ascend910B"
   }
 })JSON";
 
@@ -154,8 +156,8 @@ TEST_F(SparseMlaSoftmaxL1NormTiling, Arch35_Bsnd_D512_NoMask)
 // D=256 is supported by the native A2/A3 kernel.
 TEST_F(SparseMlaSoftmaxL1NormTiling, Arch22_Bsnd_D256_NoMask)
 {
-    auto para = MakeBsndContext(1, 256, 256, 4, 1, 256, 0, 1, "BSND", "BSND", 1.0f, 0, ge::DT_FLOAT16, "Ascend910B3",
-                                A2SocInfo);
+    auto para =
+        MakeBsndContext(1, 256, 256, 4, 1, 256, 0, 1, "BSND", "BSND", 1.0f, 0, ge::DT_FLOAT16, "Ascend910B", A2SocInfo);
     ExecuteTestCase(para, ge::GRAPH_SUCCESS, UINT64_MAX);
 }
 
@@ -328,7 +330,7 @@ TEST_F(SparseMlaSoftmaxL1NormTiling, Arch35_Tnd_D512)
 
 TEST_F(SparseMlaSoftmaxL1NormTiling, Arch22_Tnd_D256_Bf16)
 {
-    auto para = MakeTndContext(2, 512, 384, 8, 1, 256, 0, 4, ge::DT_BF16, "Ascend910B3", A2SocInfo);
+    auto para = MakeTndContext(2, 512, 384, 8, 1, 256, 0, 4, ge::DT_BF16, "Ascend910B", A2SocInfo);
     ExecuteTestCase(para, ge::GRAPH_SUCCESS, UINT64_MAX);
 }
 

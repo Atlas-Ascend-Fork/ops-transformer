@@ -23,6 +23,13 @@ if("${CONDITION_UNIT}" STREQUAL "ascend950")
         COMPUTE_UNIT Ascend950PR_9599
         OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
     )
+elseif("${CONDITION_UNIT}" STREQUAL "ascend350")
+    set(dense_lightning_indexer_kl_loss_grad_depends attention/common CACHE INTERNAL "Dependencies for dense_lightning_indexer_kl_loss_grad")
+    add_ops_compile_options(
+        OP_NAME DenseLightningIndexerKLLossGrad
+        COMPUTE_UNIT Ascend350_355e
+        OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
+    )
 endif()
 
 if("${CONDITION_UNIT}" STREQUAL "ascend960dt")
