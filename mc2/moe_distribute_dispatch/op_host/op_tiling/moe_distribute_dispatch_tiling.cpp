@@ -632,13 +632,13 @@ static ge::graphStatus CheckTensorShape(gert::TilingContext* context, const char
     return ge::GRAPH_SUCCESS;
 }
 
-static uint64_t CalTilingKey(const bool isScales, const uint32_t quantMode, bool isA5)
+static uint64_t CalTilingKey(const bool isScales, const uint32_t quantMode, bool isA5OrA6)
 {
     uint32_t tilingKeyQuantMode = TILINGKEY_NO_QUANT;
     bool scaleMode = false; // A2 & A3
     uint32_t fullMesh = TILINGKEY_NO_FULLMESH;
     uint32_t layeredMode = TILINGKEY_TPL_MTE; // A2
-    uint32_t archTag = isA5 ? TILINGKEY_TPL_A5 : TILINGKEY_TPL_A3;
+    uint32_t archTag = isA5OrA6 ? TILINGKEY_TPL_A5 : TILINGKEY_TPL_A3;
 
     if (quantMode == STATIC_QUANT_MODE) {
         tilingKeyQuantMode = TILINGKEY_STATIC_QUANT;
@@ -808,7 +808,10 @@ ge::graphStatus MoeDistributeDispatchTilingBase::MoeDistributeDispatchA3A5Tiling
                     OP_LOGE_LIBOPAPI_REPORT(nodeName, "MoeDistributeDispatchA3A5TilingCheckAttr failed"),
                     return ge::GRAPH_FAILED);
 
-    uint64_t tilingKey = CalTilingKey(isScales, quantMode, mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510);
+    NpuArch npuArch = mc2tiling::GetNpuArch(context);
+    bool isA5OrA6 =
+        (npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202);
+    uint64_t tilingKey = CalTilingKey(isScales, quantMode, isA5OrA6);
     OP_LOGD(nodeName, "tilingKey is %lu", tilingKey);
     context->SetTilingKey(tilingKey);
     uint32_t numBlocks = 1U;
