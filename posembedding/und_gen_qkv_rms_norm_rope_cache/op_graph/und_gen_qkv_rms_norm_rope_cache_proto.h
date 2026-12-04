@@ -60,7 +60,8 @@ namespace ge {
 * @attention Constraints:
 * @li D is fixed to 128, and (num_heads_q, num_heads_k, num_heads_v) supports (8,1,1) and (16,2,2) only.
 * @li k_cache and v_cache must be contiguous, and their capacity must satisfy Bn * Bs >= T.
-* @li The four optional inputs must be either all provided or all absent within one call. \n
+* @li The four optional inputs (gen_qkv, gen_weights_q, gen_weights_k, cat_indices) must all be provided within one call
+in the current version; omitting them (pure prefill or identity mapping) is not supported yet. \n
 */
 REG_OP(UndGenQkvRmsNormRopeCache)
     .INPUT(und_qkv, TensorType({DT_BF16}))

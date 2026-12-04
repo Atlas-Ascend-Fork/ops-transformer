@@ -46,13 +46,13 @@ extern "C" {
  * @param [in] positions: 计算输入张量，npu device侧的aclTensor，数据类型支持INT64，shape为[3, T]，
  * 分别为MRoPE的时间/高度/宽度三轴位置，数据格式支持ND。
  * @param [in] genQkvOptional: 计算输入张量，可选，npu device侧的aclTensor，数据类型支持BF16，shape为[gen_len, N, D]；
- * 纯prefill场景传nullptr，数据格式支持ND。
+ * 当前版本必须传入且gen_len为正数，传nullptr（纯prefill）暂不支持，数据格式支持ND。
  * @param [in] genWeightsQOptional: 计算输入张量，可选，npu device侧的aclTensor，数据类型支持BF16，shape为[D]；
- * genQkv非空时必须提供，数据格式支持ND。
+ * 当前版本必须传入，传入nullptr暂不支持，数据格式支持ND。
  * @param [in] genWeightsKOptional: 计算输入张量，可选，npu device侧的aclTensor，数据类型支持BF16，shape为[D]；
- * genQkv非空时必须提供，数据格式支持ND。
+ * 当前版本必须传入，传入nullptr暂不支持，数据格式支持ND。
  * @param [in] catIndicesOptional: 计算输入张量，可选，npu device侧的aclTensor，数据类型支持INT64，shape为[T]，
- * 表示out_t到src_t的映射；传nullptr时退化为恒等映射，数据格式支持ND。
+ * 表示out_t到src_t的映射；当前版本必须传入，传nullptr（单序列恒等映射）暂不支持，数据格式支持ND。
  * @param [in] numHeadsQ: 计算属性，数据类型支持int64_t，Q的头数。
  * @param [in] numHeadsK: 计算属性，数据类型支持int64_t，K的头数。
  * @param [in] numHeadsV: 计算属性，数据类型支持int64_t，V的头数。
