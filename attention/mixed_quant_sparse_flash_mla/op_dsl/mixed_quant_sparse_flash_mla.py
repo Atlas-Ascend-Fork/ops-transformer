@@ -1595,15 +1595,18 @@ class MqsmlaKernel:
         # Address-prepass storage exists only in the vector-addressing template.
         _avec = _addr_vec_mode()
         if const_expr(_avec != "off"):
-            self._avec_bs_ori = pa_phys_gm.shape[1]
-            self._avec_k1 = ori_idx_gm.shape[1]
             if const_expr(_avec in ("local", "v0", "v0_wide")):
                 tab_width = _addr_local_tab_w
             elif const_expr(_avec in ("pipe", "pipe_rows")):
                 tab_width = _addr_pipe_tab_w
             else:
                 tab_width = _addr_tab_w
-            self._avec_k1_tab = tab_width(self._avec_k1)
+            self._avec_k1 = 0
+            self._avec_k1_tab = 0
+            if const_expr(self.has_ori):
+                self._avec_bs_ori = pa_phys_gm.shape[1]
+                self._avec_k1 = ori_idx_gm.shape[1]
+                self._avec_k1_tab = tab_width(self._avec_k1)
             self._avec_k2_tab = 0
             if const_expr(self.has_cmp):
                 self._avec_bs_cmp = pa_phys_cmp_gm.shape[1]
@@ -1697,7 +1700,7 @@ class MqsmlaKernel:
                 # Split boundaries can duplicate a query on adjacent cores.
                 # Give each core a distinct row for those independent writes.
                 self._addr_tab = self._addr_tab[
-                    self.block_idx : self.block_idx + self._ori_idx.shape[0], 0:tab_cols
+                    self.block_idx : self.block_idx + self._query_rows, 0:tab_cols
                 ]
             self._addr_bar_flag = 9
             # Both AIVs share an intra-sync ID; AIV1 uses the fixed ID offset on the AIC side.
@@ -2141,7 +2144,7 @@ class MqsmlaKernel:
         if const_expr(self.has_cmp and _addr_vec_mode() != "off"):
             query_count = self._q.shape[0] // self.tile_cube_m
             if const_expr(not self.full_heads):
-                query_count = self._ori_idx.shape[0]
+                query_count = self._query_rows
             cmp_hint = (
                 dtypes.int32(0)
                 if query_count >= self._b_rt * _KV_L2_PREFILL_MIN_QUERIES
@@ -2643,7 +2646,9 @@ class MqsmlaKernel:
     @jit
     def _addr_init_v0(self):
         self._v0_narrow = _addr_vec_mode() == "v0"
-        self._v0_bt1 = max(64, (self._pa_bt.shape[1] + 7) // 8 * 8)
+        self._v0_bt1 = 0
+        if const_expr(self.has_ori):
+            self._v0_bt1 = max(64, (self._pa_bt.shape[1] + 7) // 8 * 8)
         self._v0_bt2 = 0
         k2 = 0
         if const_expr(self.has_cmp):
@@ -2659,7 +2664,7 @@ class MqsmlaKernel:
         )
         w1, w2 = self._avec_k1, k2
         if rows < 1:
-            sides = 2 if const_expr(self.has_cmp) else 1
+            sides = 2 if const_expr(self.has_ori and self.has_cmp) else 1
             window = (
                 min(
                     (_ADDR_V0_INPUT_ELEMS - self._v0_i1 - 64) // sides,
@@ -2688,19 +2693,20 @@ class MqsmlaKernel:
     @jit
     def _addr_v0_load(self, first, batch, nr, col1, col2):
         slot = self._v0_input.next_write()
-        _copy_addr_elements_from_gm(
-            _addr_v0_view(slot, 0, self._v0_bt1),
-            self._pa_bt,
-            batch * self._pa_bt.shape[1],
-            self._pa_bt.shape[1],
-        )
-        if self._v0_w1 == self._avec_k1:
+        if const_expr(self.has_ori):
             _copy_addr_elements_from_gm(
-                _addr_v0_view(slot, self._v0_i1, self._v0_rows * self._v0_w1),
-                self._ori_idx,
-                first * self._avec_k1,
-                nr * self._avec_k1,
+                _addr_v0_view(slot, 0, self._v0_bt1),
+                self._pa_bt,
+                batch * self._pa_bt.shape[1],
+                self._pa_bt.shape[1],
             )
+            if self._v0_w1 == self._avec_k1:
+                _copy_addr_elements_from_gm(
+                    _addr_v0_view(slot, self._v0_i1, self._v0_rows * self._v0_w1),
+                    self._ori_idx,
+                    first * self._avec_k1,
+                    nr * self._avec_k1,
+                )
         if const_expr(self.has_cmp):
             _copy_addr_elements_from_gm(
                 _addr_v0_view(slot, self._v0_bt1, self._v0_bt2),
@@ -2715,8 +2721,10 @@ class MqsmlaKernel:
                     first * self._avec_k2,
                     nr * self._avec_k2,
                 )
-        lens1 = _addr_v0_view(slot, self._v0_l1, 24)
-        lens2 = _addr_v0_view(slot, self._v0_l2, 24)
+        if const_expr(self.has_ori):
+            lens1 = _addr_v0_view(slot, self._v0_l1, 24)
+        if const_expr(self.has_cmp):
+            lens2 = _addr_v0_view(slot, self._v0_l2, 24)
         for row in range(nr):
             query = first + row
             valid = dtypes.int32(1)
@@ -2724,20 +2732,23 @@ class MqsmlaKernel:
                 valid = dtypes.int32(
                     query - _i64(self._cu_q, 0, batch) < _i64(self._seqused_q, batch)
                 )
-            n1 = (
-                max(0, min(self._v0_w1, self._ori_valid_w(query) - col1))
-                if valid != 0
-                else 0
-            )
-            lens1[0, row] = dtypes.int32(n1)
-            if self._v0_w1 != self._avec_k1 and n1 > 0:
-                count = min(self._v0_w1, self._avec_k1 - col1)
-                _copy_addr_elements_from_gm(
-                    _addr_v0_view(slot, self._v0_i1 + row * self._v0_w1, self._v0_w1),
-                    self._ori_idx,
-                    query * self._avec_k1 + col1,
-                    count,
+            if const_expr(self.has_ori):
+                n1 = (
+                    max(0, min(self._v0_w1, self._ori_valid_w(query) - col1))
+                    if valid != 0
+                    else 0
                 )
+                lens1[0, row] = dtypes.int32(n1)
+                if self._v0_w1 != self._avec_k1 and n1 > 0:
+                    count = min(self._v0_w1, self._avec_k1 - col1)
+                    _copy_addr_elements_from_gm(
+                        _addr_v0_view(
+                            slot, self._v0_i1 + row * self._v0_w1, self._v0_w1
+                        ),
+                        self._ori_idx,
+                        query * self._avec_k1 + col1,
+                        count,
+                    )
             if const_expr(self.has_cmp):
                 n2 = (
                     max(0, min(self._v0_w2, self._cmp_topk_len(query) - col2))
@@ -2868,12 +2879,13 @@ class MqsmlaKernel:
         words = from_tensor(
             out, dtype=dtypes.uint32, layout=make_layout((1, _ADDR_V0_OUTPUT_ELEMS * 2))
         )
-        sp1 = _addr_v0_view(slot, self._v0_i1, self._v0_rows * self._v0_w1)
-        lens1 = _addr_v0_view(slot, self._v0_l1, 24)
-        bt1 = _addr_v0_view(slot, 0, self._v0_bt1)
-        bs1 = self._avec_bs_ori
-        stride1 = self._ori_page_stride
-        recip1 = (4294967296 + bs1 - 1) // bs1
+        if const_expr(self.has_ori):
+            sp1 = _addr_v0_view(slot, self._v0_i1, self._v0_rows * self._v0_w1)
+            lens1 = _addr_v0_view(slot, self._v0_l1, 24)
+            bt1 = _addr_v0_view(slot, 0, self._v0_bt1)
+            bs1 = self._avec_bs_ori
+            stride1 = self._ori_page_stride
+            recip1 = (4294967296 + bs1 - 1) // bs1
         if const_expr(self.has_cmp):
             sp2 = _addr_v0_view(slot, self._v0_i2, self._v0_rows * self._v0_w2)
             lens2 = _addr_v0_view(slot, self._v0_l2, 24)
@@ -2882,22 +2894,23 @@ class MqsmlaKernel:
             stride2 = self._cmp_page_stride
             recip2 = (4294967296 + bs2 - 1) // bs2
         with vf(mode="simd"):
-            self._addr_v0_compute_side(
-                sp1,
-                lens1,
-                bt1,
-                words,
-                nr,
-                self._v0_w1,
-                self._v0_cols,
-                0,
-                bs1,
-                dtypes.uint32(recip1),
-                dtypes.uint32(stride1),
-                dtypes.uint32(stride1 // 4294967296),
-                self._v0_narrow,
-                KV_ROW_BYTES_ORI,
-            )
+            if const_expr(self.has_ori):
+                self._addr_v0_compute_side(
+                    sp1,
+                    lens1,
+                    bt1,
+                    words,
+                    nr,
+                    self._v0_w1,
+                    self._v0_cols,
+                    0,
+                    bs1,
+                    dtypes.uint32(recip1),
+                    dtypes.uint32(stride1),
+                    dtypes.uint32(stride1 // 4294967296),
+                    self._v0_narrow,
+                    KV_ROW_BYTES_ORI,
+                )
             if const_expr(self.has_cmp):
                 self._addr_v0_compute_side(
                     sp2,
@@ -2926,12 +2939,13 @@ class MqsmlaKernel:
         ):
             mem_copy(self._addr_tab[first : first + nr, 0:cols], source)
         else:
-            count = min((self._v0_w1 + 127) // 128 * 128, self._avec_k1_tab - col1)
-            if count > 0:
-                mem_copy(
-                    self._addr_tab[first : first + nr, col1 : col1 + count],
-                    source[0:nr, 0:count],
-                )
+            if const_expr(self.has_ori):
+                count = min((self._v0_w1 + 127) // 128 * 128, self._avec_k1_tab - col1)
+                if count > 0:
+                    mem_copy(
+                        self._addr_tab[first : first + nr, col1 : col1 + count],
+                        source[0:nr, 0:count],
+                    )
             if const_expr(self.has_cmp):
                 start = (self._v0_w1 + 127) // 128 * 128
                 count = min((self._v0_w2 + 127) // 128 * 128, self._avec_k2_tab - col2)
@@ -4334,8 +4348,12 @@ def _select_addr_mode(
     num_heads=64,
 ):
     """Select staging and address units; K/page widths remain dynamic in AOT."""
-    if ori_kv is None or layout_kv != "PA_BBND":
+    if layout_kv != "PA_BBND":
         return "off"
+    if ori_kv is None:
+        if cmp_kv is None:
+            return "off"
+        return _addr_v0_mode(None, None, None, cmp_kv, cmp_bt, cmp_idx)
     # The local prepass avoids an AIC/AIV relay and supports wider page
     # tables and physical pools than the byte-addressed compact path.
     local_fits = layout_kv == "PA_BBND" and num_heads == 64
@@ -4412,15 +4430,6 @@ def _get_compiled_kernel(
     num_heads=64,
 ):
     """Cache dynamic executables by optional inputs and address representation."""
-    if ori_kv is None:
-        return _get_compiled_variant(
-            True,
-            lse is not None,
-            "off",
-            layout_kv,
-            head_bucket=_head_bucket(num_heads),
-            has_ori=False,
-        )
     addr_mode = _select_addr_mode(
         ori_kv,
         ori_block_table,
@@ -4436,7 +4445,8 @@ def _get_compiled_kernel(
         lse is not None,
         addr_mode,
         layout_kv,
-        _pa_fast_eligible(
+        ori_kv is not None
+        and _pa_fast_eligible(
             ori_kv,
             ori_block_table,
             ori_sparse_indices,
@@ -4446,6 +4456,7 @@ def _get_compiled_kernel(
             layout_kv,
         ),
         _head_bucket(num_heads),
+        has_ori=ori_kv is not None,
     )
 
 
@@ -4487,8 +4498,10 @@ def _get_compiled_variant(
         raise ValueError("Vec0 requires the generic PA layout")
     if head_bucket not in (32, 63, 64):
         raise ValueError(f"Unsupported head bucket: {head_bucket}")
-    if not has_ori and (not has_cmp or addr_mode != "off" or pa_fast):
-        raise ValueError("CMP-only kernels use the direct addressing variant")
+    if not has_ori and (
+        not has_cmp or addr_mode not in ("off", "v0", "v0_wide") or pa_fast
+    ):
+        raise ValueError("CMP-only kernels require direct or Vec0 addressing")
     key = (
         has_cmp,
         has_lse,
@@ -4781,8 +4794,8 @@ def _mixed_quant_sparse_flash_mla_out(
             tab_width = _addr_pipe_tab_w
         else:
             tab_width = _addr_tab_w
-        columns = tab_width(ori_sparse_indices.shape[2])
-        if cmp_kv is not None:
+        columns = tab_width(ori_sparse_indices.shape[2]) if has_ori else 0
+        if has_cmp:
             columns += tab_width(cmp_sparse_indices.shape[2])
         rows = q.shape[0]
         if addr_mode in ("local", "pipe_rows", "v0", "v0_wide"):
@@ -4982,6 +4995,11 @@ def _variant_calls():
             for layout_kv in ("TND", "BSND"):
                 yield (*args, "off"), dict(layout_kv=layout_kv, **options)
             if has_cmp:
+                for addr_mode in ("v0", "v0_wide"):
+                    yield (
+                        (*args, addr_mode),
+                        dict(layout_kv="PA_BBND", has_ori=False, **options),
+                    )
                 for layout_kv in ("PA_BBND", "TND", "BSND"):
                     yield (
                         (*args, "off"),
