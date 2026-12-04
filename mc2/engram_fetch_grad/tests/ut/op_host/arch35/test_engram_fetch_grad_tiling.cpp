@@ -22,6 +22,8 @@
  *   attr:   num_entries_per_rank, comm_buffer_size
  */
 
+#include <algorithm>
+#include <iterator>
 #include <cstring>
 #include <iostream>
 #include <gtest/gtest.h>
@@ -1099,6 +1101,35 @@ TEST_P(EngramFetchGradArch35TilingTest, GeneralCases)
     EngramFetchGradTilingData tilingData = {};
     std::memcpy(&tilingData, info.tilingData.get(), sizeof(tilingData));
     EXPECT_EQ(tilingData.chunkElems, param.expectChunkElems);
+}
+
+TEST(EngramFetchGradBounds, RejectInvalidTrainingBounds)
+{
+    const auto* baseline = std::find_if(std::begin(g_testCases), std::end(g_testCases),
+                                        [](const auto& test) { return test.caseName == "success_bf16_basic"; });
+    ASSERT_NE(baseline, std::end(g_testCases));
+    auto param = *baseline;
+    auto equalCountsContext = BuildTilingContextPara(param);
+    ExecuteTestCase(equalCountsContext, ge::GRAPH_SUCCESS, param.expectTilingKey, param.expectTilingData,
+                    param.expectWorkspaces);
+
+    const std::initializer_list<int64_t> shortCounts{1};
+    const std::initializer_list<int64_t> longCounts{3};
+    for (const auto& invalidCounts : {shortCounts, longCounts}) {
+        auto mismatch = param;
+        mismatch.recvCountsShape = invalidCounts;
+        auto countContext = BuildTilingContextPara(mismatch);
+        ExecuteTestCase(countContext, ge::GRAPH_FAILED, 0UL, "", {});
+    }
+
+    param.commBufferSize = 1024;
+    auto windowContext = BuildTilingContextPara(param);
+    ExecuteTestCase(windowContext, ge::GRAPH_FAILED, 0UL, "", {});
+
+    // 双 rank 场景下，BF16 每行 1024 字节，此窗口仅能容纳单条流水线。
+    param.commBufferSize = 16704;
+    auto parallelWindowContext = BuildTilingContextPara(param);
+    ExecuteTestCase(parallelWindowContext, ge::GRAPH_FAILED, 0UL, "", {});
 }
 
 INSTANTIATE_TEST_CASE_P(EngramFetchGradTilingUT, EngramFetchGradArch35TilingTest, testing::ValuesIn(g_testCases));

@@ -25,6 +25,10 @@
 #include "adv_api/hcomm/hcomm.h"
 #endif
 
+#include "../../common/op_kernel/engram_checks.h"
+#include "../../common/op_kernel/engram_oom.h"
+#include "../../common/op_kernel/engram_window.h"
+
 namespace Mc2Kernel {
 constexpr uint32_t HCCL_MAX_RANK_SIZE = 1024U;
 constexpr uint32_t UB_ALIGN = 32U;
@@ -39,10 +43,9 @@ constexpr uint32_t ALIGNED_LEN_256 = 256U;
 constexpr uint32_t RELAY_BUFFER_NUM = 2U;
 constexpr uint32_t RELAY_BUFFER_NUM_INFER = 6U;
 
-constexpr uint32_t STATE_OFFSET = 32U;
-constexpr uint32_t WIN_REGION_COUNT = 6U;
-constexpr uint32_t NUM_SLOTS = 4U;
-constexpr uint32_t INDICES_RATIO = 50U;
+constexpr uint32_t STATE_OFFSET = 32U; // 状态、标志和计数槽的步长
+static_assert(STATE_OFFSET == EngramWindow::COUNTER_BYTES, "Fetch counter accesses must match the window layout");
+constexpr uint32_t NUM_SLOTS = EngramWindow::INDEX_SLOTS;
 constexpr uint32_t UB_RESERVED_SIZE = 8U * 1024U;
 constexpr uint32_t MAX_CHANNELS_PER_RANK = 3U;
 constexpr uint32_t HCOMM_SQ_MAX_PENDING = 32767U;

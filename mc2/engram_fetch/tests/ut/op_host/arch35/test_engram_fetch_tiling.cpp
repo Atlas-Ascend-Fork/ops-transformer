@@ -18,6 +18,8 @@
  * - 异常场景: dtype 不匹配、维度错误、attr 非法值
  */
 
+#include <algorithm>
+#include <iterator>
 #include <iostream>
 #include <gtest/gtest.h>
 #include "tiling_case_executor.h"
@@ -60,6 +62,7 @@ struct EngramFetchTestParam {
     ge::DataType fetchedSfDtype;
     // UT 默认模拟 host 已透传感知 attr（真实 op 缺省 = 0 未感知）
     int64_t ranksPerSupernode = 128;
+    int64_t hybridMode = 0;
 };
 
 inline std::ostream& operator<<(std::ostream& os, const EngramFetchTestParam& param)
@@ -777,7 +780,7 @@ static EngramFetchTestParam g_testCases[] = {
      ge::DT_BF16,
      ge::FORMAT_ND,
      {8},
-     {2},
+     {16},
      {2},
      {16},
      {1},
@@ -809,7 +812,7 @@ static EngramFetchTestParam g_testCases[] = {
      ge::DT_BF16,
      ge::FORMAT_ND,
      {8},
-     {2},
+     {16},
      {2},
      {16},
      {1},
@@ -841,7 +844,7 @@ static EngramFetchTestParam g_testCases[] = {
      ge::DT_BF16,
      ge::FORMAT_ND,
      {8},
-     {2},
+     {16},
      {2},
      {16},
      {1},
@@ -873,7 +876,7 @@ static EngramFetchTestParam g_testCases[] = {
      ge::DT_BF16,
      ge::FORMAT_ND,
      {8},
-     {2},
+     {16},
      {2},
      {16},
      {1},
@@ -901,7 +904,7 @@ static EngramFetchTestParam g_testCases[] = {
      ge::DT_FLOAT16,
      ge::FORMAT_ND,
      {8},
-     {2},
+     {16},
      {2},
      {16},
      {1},
@@ -929,7 +932,7 @@ static EngramFetchTestParam g_testCases[] = {
      ge::DT_FLOAT,
      ge::FORMAT_ND,
      {8},
-     {2},
+     {16},
      {2},
      {16},
      {1},
@@ -957,7 +960,7 @@ static EngramFetchTestParam g_testCases[] = {
      ge::DT_BF16,
      ge::FORMAT_ND,
      {128},
-     {2},
+     {16},
      {2},
      {256},
      {1},
@@ -985,7 +988,7 @@ static EngramFetchTestParam g_testCases[] = {
      ge::DT_BF16,
      ge::FORMAT_ND,
      {1},
-     {2},
+     {16},
      {2},
      {2},
      {1},
@@ -1293,7 +1296,7 @@ static EngramFetchTestParam g_testCases[] = {
      ge::DT_BF16,
      ge::FORMAT_ND,
      {8},
-     {2},
+     {16},
      {2},
      {16},
      {1},
@@ -1321,7 +1324,7 @@ static EngramFetchTestParam g_testCases[] = {
      ge::DT_BF16,
      ge::FORMAT_ND,
      {8},
-     {2},
+     {16},
      {2},
      {16},
      {1},
@@ -1707,12 +1710,14 @@ static gert::TilingContextPara BuildTilingContextPara(const EngramFetchTestParam
     attrs_.push_back({"hidden_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.hiddenSize)});
     attrs_.push_back(
         {"num_entries_per_rank", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.numEntriesPerRank)});
-    if (param.withGrad != 0) {
+    if (param.withGrad != 0 || param.hybridMode != 0) {
         attrs_.push_back(
             {"num_max_tokens_per_rank", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.numMaxTokensPerRank)});
         attrs_.push_back({"comm_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.commBufferSize)});
         attrs_.push_back({"with_grad", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.withGrad)});
-        attrs_.push_back({"hybrid_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)});
+        attrs_.push_back({"hybrid_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.hybridMode)});
+    }
+    if (param.withGrad != 0) {
         attrs_.push_back(
             {"ranks_per_supernode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.ranksPerSupernode)});
     }
@@ -1727,6 +1732,63 @@ TEST_P(EngramFetchArch35TilingTest, GeneralCases)
     auto tilingContextPara = BuildTilingContextPara(param);
     ExecuteTestCase(tilingContextPara, param.status, param.expectTilingKey, param.expectTilingData,
                     param.expectWorkspaces);
+}
+
+TEST(EngramFetchBounds, RailInferenceUsesFullVocabularySfTensor)
+{
+    const auto* baseline = std::find_if(std::begin(g_testCases), std::end(g_testCases), [](const auto& test) {
+        return test.caseName == "infer_success_sliced_full_vocab_sf";
+    });
+    ASSERT_NE(baseline, std::end(g_testCases));
+    auto param = *baseline;
+    param.hybridMode = 1;
+    auto fullTableContext = BuildTilingContextPara(param);
+    ExecuteTestCase(fullTableContext, ge::GRAPH_SUCCESS, 258UL, "", param.expectWorkspaces);
+
+    const std::initializer_list<int64_t> addressShape{1};
+    param.sfTableShape = addressShape;
+    param.sfTableDtype = ge::DT_INT64;
+    auto addressContext = BuildTilingContextPara(param);
+    ExecuteTestCase(addressContext, ge::GRAPH_FAILED, 0UL, "", {});
+}
+
+TEST(EngramFetchBounds, TrainingRequiresSeparateSendAndReceiveCores)
+{
+    const auto* baseline = std::find_if(std::begin(g_testCases), std::end(g_testCases),
+                                        [](const auto& test) { return test.caseName == "train_success_bf16_basic"; });
+    ASSERT_NE(baseline, std::end(g_testCases));
+
+    auto singleAivContext = BuildTilingContextPara(*baseline);
+    singleAivContext.socInfoString_ =
+        R"({"hardware_info":{"CORE_NUM":1,"cube_core_cnt":1,"vector_core_cnt":1,"UB_SIZE":262144}})";
+    ExecuteTestCase(singleAivContext, ge::GRAPH_FAILED, 0UL, "", {});
+
+    auto twoAivContext = BuildTilingContextPara(*baseline);
+    twoAivContext.socInfoString_ =
+        R"({"hardware_info":{"CORE_NUM":2,"cube_core_cnt":1,"vector_core_cnt":2,"UB_SIZE":262144}})";
+    ExecuteTestCase(twoAivContext, ge::GRAPH_SUCCESS, baseline->expectTilingKey, baseline->expectTilingData, {});
+}
+
+TEST(EngramFetchBounds, RejectInvalidTrainingBounds)
+{
+    const auto* baseline = std::find_if(std::begin(g_testCases), std::end(g_testCases),
+                                        [](const auto& test) { return test.caseName == "train_success_bf16_basic"; });
+    ASSERT_NE(baseline, std::end(g_testCases));
+    auto param = *baseline;
+    const std::initializer_list<int64_t> shortCounts{1};
+    auto mismatch = param;
+    mismatch.recvCountsOutShape = shortCounts;
+    auto countContext = BuildTilingContextPara(mismatch);
+    ExecuteTestCase(countContext, ge::GRAPH_FAILED, 0UL, "", {});
+
+    param.commBufferSize = 1024;
+    auto windowContext = BuildTilingContextPara(param);
+    ExecuteTestCase(windowContext, ge::GRAPH_FAILED, 0UL, "", {});
+
+    // 双 rank 场景下，BF16 每行 1024 字节，此窗口仅能容纳单组。
+    param.commBufferSize = 2816;
+    auto parallelWindowContext = BuildTilingContextPara(param);
+    ExecuteTestCase(parallelWindowContext, ge::GRAPH_FAILED, 0UL, "", {});
 }
 
 INSTANTIATE_TEST_CASE_P(EngramFetchTilingUT, EngramFetchArch35TilingTest, testing::ValuesIn(g_testCases));

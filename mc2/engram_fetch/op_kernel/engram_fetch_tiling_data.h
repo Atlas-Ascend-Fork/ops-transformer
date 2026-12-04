@@ -55,6 +55,7 @@ struct EngramFetchTilingData {
     uint32_t sendCoreCnt;       // S 统一发送组核数
     uint32_t fwdCoreCnt;        // F 消费+暂存组核数
     uint32_t ownerCoreCnt;      // O 收集组核数
+    int64_t sfTableRows;        // 推理态 SF 表行数，按全局词表 ID 索引。
     uint32_t relayRingMult; // F 暂存环容量倍率：每槽 = mult×批块字节（S 惰性 drain 的在途深度，
                             // 总量预算钳制 2..4；批行数 < 环行数时 F 背压永不触发）
 };

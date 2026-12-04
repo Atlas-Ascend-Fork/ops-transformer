@@ -56,7 +56,6 @@ constexpr uint32_t ENGRAM_TIMEOUT_US = 60U * 1000U * 1000U;
 constexpr uint32_t ENGRAM_CYCLES_PER_US = 1000U;
 constexpr uint32_t ENGRAM_LOCAL_PIPE_DEPTH = 16U;
 constexpr uint32_t ENGRAM_SEND_CHUNK_ROWS = 128U;
-constexpr uint32_t ENGRAM_CROSS_KERNEL_RESERVED_SLOTS = 2U; // 窗口头跨kernel保留槽区数(fwd/bwd各占1槽, 见InitWinLayout)
 constexpr int STATUS_FLAGS_TIME_CHECK = 1;
 constexpr int SEND_INDICES_REMOTE_TIME_CHECK = 2;
 constexpr int RECV_INDICES_FROM_PEER_TIME_CHECK = 3;
@@ -96,13 +95,12 @@ private:
                                        GM_ADDR recvLocalEntryOut, GM_ADDR numRecvOut, GM_ADDR workspaceGM,
                                        GM_ADDR localStorageAddr, GM_ADDR sfTableAddr, TPipe* pipe,
                                        const EngramFetchTilingData* tilingData);
-    __aicore__ inline void InitCommContext(GM_ADDR commContext);
+    __aicore__ inline void InitCommContext(GM_ADDR commContext, uint32_t expectedRanks);
     __aicore__ inline void InitTilingScalars(const EngramFetchTilingData* tilingData);
     template <bool HasSf>
     __aicore__ inline void InitSfMembers(GM_ADDR sfTableAddr, const EngramFetchTilingData* tilingData);
     __aicore__ inline void DeriveSendCoreLayout();
     __aicore__ inline void InitWinLayout();
-    __aicore__ inline void ComputeWinAreas(uint64_t remaining, uint64_t& indicesArea, uint64_t& tokenArea);
     __aicore__ inline void InitCoreRoles();
     __aicore__ inline void InitHcommAndPipe();
     __aicore__ inline void InitWorkspaceLayout(const EngramFetchTilingData* tilingData);
@@ -379,8 +377,13 @@ __aicore__ inline void EngramFetchTrainArch35::InitMembers(GM_ADDR commContext, 
     workspaceGM_ = workspaceGM;
     aivId_ = GetBlockIdx();
     totalBlocks_ = GetBlockNum();
+    if (totalBlocks_ < EngramWindow::FETCH_MIN_AIV_CORES) {
+        AscendC::printf("Engram: training requires at least %u AIV cores, got %u\n", EngramWindow::FETCH_MIN_AIV_CORES,
+                        totalBlocks_);
+        AscendC::Trap();
+    }
 
-    InitCommContext(commContext);
+    InitCommContext(commContext, tilingData->rankSize);
     InitTilingScalars(tilingData);
 
     AscendC::GlobalTensor<int64_t> localStorageTensor;
@@ -391,13 +394,12 @@ __aicore__ inline void EngramFetchTrainArch35::InitMembers(GM_ADDR commContext, 
     DeriveSendCoreLayout();
 }
 
-__aicore__ inline void EngramFetchTrainArch35::InitCommContext(GM_ADDR commContext)
+__aicore__ inline void EngramFetchTrainArch35::InitCommContext(GM_ADDR commContext, uint32_t expectedRanks)
 {
     ctxPtr_ = (__gm__ EngramCommContext*)commContext;
     rankId_ = ctxPtr_->rankId;
     numRanks_ = ctxPtr_->rankSize;
-    // 全文件多处 numRanks_ 作除数（channelIdx/groupSize/slotSize 等），必须非零；与 grad 侧 InitCommContext 守卫对齐
-    ascendc_assert(numRanks_ != 0U, "invalid rankSize: commContext.rankSize must be > 0");
+    CheckEngramRanks(rankId_, numRanks_, expectedRanks, HCCL_MAX_RANK_SIZE);
     channelsPerRank_ = ctxPtr_->channelsPerRank;
     if (channelsPerRank_ == 0) {
         channelsPerRank_ = 1;
@@ -427,22 +429,21 @@ __aicore__ inline void EngramFetchTrainArch35::InitSfMembers(GM_ADDR sfTableAddr
         sfAddrTensor.SetGlobalBuffer((__gm__ int64_t*)sfTableAddr);
         sfTableGM_ = reinterpret_cast<__gm__ uint8_t*>(static_cast<uint64_t>(sfAddrTensor.GetValue(0)));
     }
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    RegisterEngramTrainingTables<HasSf>(localStorageAddr_, reinterpret_cast<uint64_t>(sfTableGM_), numEntriesPerRank_,
+                                        hiddenBytes_, sfBytes_);
+    RegisterEngramWindows(ctxPtr_->commBuffer, rankId_, numRanks_, winSize_);
+#endif
     rowStride_ = HasSf ? (static_cast<uint64_t>(hiddenBytes_) + sfBytes_) : static_cast<uint64_t>(hiddenBytes_);
 }
 
 __aicore__ inline void EngramFetchTrainArch35::DeriveSendCoreLayout()
 {
-    numSendCores_ = totalBlocks_ / 2U;
-    if (numSendCores_ == 0U) {
-        numSendCores_ = 1U;
-    }
+    numSendCores_ = EngramWindow::FetchSendCores(totalBlocks_);
     if (numSendCores_ >= numRanks_) {
         numSendCores_ = (numSendCores_ / numRanks_) * numRanks_;
     }
-    groupSize_ = numSendCores_ / numRanks_;
-    if (groupSize_ == 0U) {
-        groupSize_ = 1U;
-    }
+    groupSize_ = EngramWindow::FetchGroups(numSendCores_, numRanks_);
     if (groupSize_ > channelsPerRank_) {
         groupSize_ = channelsPerRank_;
     }
@@ -451,83 +452,30 @@ __aicore__ inline void EngramFetchTrainArch35::DeriveSendCoreLayout()
 
 __aicore__ inline void EngramFetchTrainArch35::InitWinLayout()
 {
-    uint64_t indicesCounterSize = static_cast<uint64_t>(numRanks_) * STATE_OFFSET;
-    uint64_t tokenCounterSize = static_cast<uint64_t>(numRanks_) * STATE_OFFSET * groupSize_;
-    // 窗口头 [0, 2*nr*32B) 为跨kernel协议保留区(与 engram_fetch_grad 的 a2a headReserveBytes
-    // 约定一致): [0, nr*32) = backward 的跨rank屏障槽(本算子永不写), [nr*32, 2nr*32) = 本算子
-    // count-flag 专用区 —— 两者原本都挤在偏移0, 组合跑下 fwd/bwd 在别的 rank 窗口上并发写
-    // 同一片字节互擦, 造成 GatherRecvCounts 60s 超时(偶发卡死根因), 分区后互不再踩。
-    uint64_t crossKernelSlotBytes = static_cast<uint64_t>(numRanks_) * STATE_OFFSET;
-    uint64_t crossKernelReserve = static_cast<uint64_t>(ENGRAM_CROSS_KERNEL_RESERVED_SLOTS) * crossKernelSlotBytes;
-    uint64_t fixedSize = crossKernelReserve + static_cast<uint64_t>(WIN_REGION_COUNT - 2) * indicesCounterSize +
-                         static_cast<uint64_t>(WIN_REGION_COUNT - 4) * tokenCounterSize;
-    uint64_t remaining = (winSize_ > fixedSize) ? (winSize_ - fixedSize) : 0U;
+    // 保留区第一个块供反向跨 rank 屏障使用，第二个块供正向 count-flag 使用。
+    const auto layout = EngramWindow::FetchLayout(winSize_, numRanks_, groupSize_, rowStride_);
+    countFlagOffset_ = layout.header.countFlagOffset;
+    indicesWriteOffset_ = layout.header.indicesWriteOffset;
+    indicesReadOffset_ = layout.header.indicesReadOffset;
+    tokenWriteOffset_ = layout.header.tokenWriteOffset;
+    tokenReadOffset_ = layout.header.tokenReadOffset;
+    sendCountOffset_ = layout.header.sendCountOffset;
+    indicesDataOffset_ = layout.header.indicesDataOffset;
+    tokenDataOffset_ = indicesDataOffset_ + layout.indexArea;
+    indicesSlotSize_ = layout.indexSlotBytes;
+    tokenSlotSize_ = layout.tokenSlotBytes;
+    maxIndicesPerSlot_ = layout.indicesPerSlot;
+    maxTokensPerSlot_ = layout.rowsPerSlot;
 
-    uint64_t offset = crossKernelReserve;
-    countFlagOffset_ = crossKernelSlotBytes; // count-flag区从第2个保留槽起(第1槽为backward屏障槽)
-    offset = countFlagOffset_ + indicesCounterSize;
-    indicesWriteOffset_ = offset;
-    offset += indicesCounterSize;
-    indicesReadOffset_ = offset;
-    offset += indicesCounterSize;
-    tokenWriteOffset_ = offset;
-    offset += tokenCounterSize;
-    tokenReadOffset_ = offset;
-    offset += tokenCounterSize;
-    sendCountOffset_ = offset;
-    offset += indicesCounterSize;
-
-    uint64_t indicesArea = 0;
-    uint64_t tokenArea = 0;
-    ComputeWinAreas(remaining, indicesArea, tokenArea);
-
-    indicesDataOffset_ = offset;
-    tokenDataOffset_ = indicesDataOffset_ + indicesArea;
-
-    indicesSlotSize_ = indicesArea / numRanks_ / NUM_SLOTS;
-    tokenSlotSize_ = tokenArea / numRanks_ / totalSlots_;
-    maxIndicesPerSlot_ = static_cast<uint32_t>(indicesSlotSize_ / sizeof(int32_t));
-    maxTokensPerSlot_ =
-        (rowStride_ > 0U && tokenSlotSize_ >= rowStride_) ? static_cast<uint32_t>(tokenSlotSize_ / rowStride_) : 0U;
-
-    // 窗口过小（winSize <= fixedSize）时槽容量派生为 0，下游按其做除/模运算且收发循环
-    // 无法推进；钳位为 1 保证运算可终止（与 bwd 侧 DeriveLayout 的 0→1 钳位对齐），
-    // 小窗口配置由 Host 侧 commBufferSize 下限校验拒绝。
-    maxIndicesPerSlot_ = (maxIndicesPerSlot_ == 0U) ? 1U : maxIndicesPerSlot_;
-    if (maxTokensPerSlot_ == 0U) {
-        maxTokensPerSlot_ = 1U;
-    }
-}
-
-__aicore__ inline void EngramFetchTrainArch35::ComputeWinAreas(uint64_t remaining, uint64_t& indicesArea,
-                                                               uint64_t& tokenArea)
-{
-    uint64_t indicesAreaRaw = remaining / INDICES_RATIO;
-    uint64_t indicesGranularity = static_cast<uint64_t>(numRanks_) * NUM_SLOTS * UB_ALIGN;
-    indicesArea = Ceil(indicesAreaRaw, indicesGranularity) * indicesGranularity;
-    uint64_t tokenAreaRaw = (remaining > indicesArea) ? (remaining - indicesArea) : 0U;
-    uint64_t tokenGranularity = static_cast<uint64_t>(numRanks_) * totalSlots_ * rowStride_;
-    tokenArea = (tokenGranularity > 0U) ? Ceil(tokenAreaRaw, tokenGranularity) * tokenGranularity : tokenAreaRaw;
-    if (tokenArea > tokenAreaRaw) {
-        tokenArea = (tokenAreaRaw / tokenGranularity) * tokenGranularity;
-    }
+    CheckEngramFetchSlots(maxIndicesPerSlot_, maxTokensPerSlot_);
 }
 
 __aicore__ inline void EngramFetchTrainArch35::InitCoreRoles()
 {
-    ascendc_assert(maxIndicesPerSlot_ != 0U && maxTokensPerSlot_ != 0U, "slot too small");
-
-    if (totalBlocks_ > 1U) {
-        numRecvCores_ = totalBlocks_ - numSendCores_;
-    } else {
-        numRecvCores_ = 1U;
-    }
-    if (numRecvCores_ == 0U) {
-        numRecvCores_ = 1U;
-    }
-    isSender_ = (aivId_ < numSendCores_) || (totalBlocks_ <= 1U);
-    isReceiver_ = (aivId_ >= numSendCores_) || (totalBlocks_ <= 1U);
-    isFlagCore_ = (aivId_ == totalBlocks_ - 1U) && (totalBlocks_ > 1U);
+    numRecvCores_ = totalBlocks_ - numSendCores_;
+    isSender_ = aivId_ < numSendCores_;
+    isReceiver_ = aivId_ >= numSendCores_;
+    isFlagCore_ = (aivId_ == totalBlocks_ - 1U);
 }
 
 __aicore__ inline void EngramFetchTrainArch35::InitHcommAndPipe()
@@ -760,6 +708,7 @@ __aicore__ inline void EngramFetchTrainArch35::GatherRecvCounts()
     int64_t rSum = 0;
     for (uint32_t r = 0; r < numRanks_; r++) {
         int32_t recvCount = countAllLocal.GetValue(r * STATE_OFFSET / sizeof(int32_t));
+        CheckEngramCountPrefix(recvCount, rSum + recvCount, stagingRows_);
         recvCountsUb.SetValue(r, recvCount);
         rdisplsUb.SetValue(r, rSum);
         rSum += static_cast<int64_t>(recvCount);

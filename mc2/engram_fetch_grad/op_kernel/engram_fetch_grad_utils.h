@@ -19,12 +19,16 @@
 
 #include "engram_fetch_grad_tiling_data.h"
 
+#include "../../common/op_kernel/engram_checks.h"
+#include "../../common/op_kernel/engram_oom.h"
+#include "../../common/op_kernel/engram_window.h"
+
 namespace Mc2Kernel {
 // 共享布局常量已收敛至 engram_fetch_grad_tiling_data.h（单一权威定义），此处仅保留 Kernel 侧私有常量
 constexpr int32_t BITS_PER_BYTE = 8;
 constexpr uint32_t ALIGNED_LEN_256 = 256U;
 
-constexpr uint32_t NUM_SLOTS = 8U;
+constexpr uint32_t NUM_SLOTS = EngramWindow::GRAD_SLOTS;
 
 constexpr int32_t ENGRAM_DT_BFLOAT16 = 27;
 constexpr int32_t ENGRAM_DT_FLOAT16 = 1;

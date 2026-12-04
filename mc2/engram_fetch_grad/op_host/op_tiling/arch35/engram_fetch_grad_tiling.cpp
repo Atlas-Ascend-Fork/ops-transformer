@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <algorithm>
 #include "mc2_log.h"
+#include "../../../../common/op_kernel/engram_window.h"
 #include "graph/utils/type_utils.h"
 #include "register/op_def_registry.h"
 #include "../../../op_kernel/engram_fetch_grad_tiling_data.h"
@@ -320,6 +321,8 @@ static ge::graphStatus CheckPermShape(const gert::TilingContext* context, const 
     return ge::GRAPH_SUCCESS;
 }
 
+constexpr uint32_t SEND_COUNTS_ALIGN_FACTOR = 8U;
+
 // sendCounts: 1D (W,)，W = dim0/8，取 rankSize
 static ge::graphStatus CheckSendCountsShape(const gert::TilingContext* context, const char* nodeName,
                                             uint32_t& rankSize)
@@ -339,19 +342,19 @@ static ge::graphStatus CheckSendCountsShape(const gert::TilingContext* context, 
             nodeName, "sendCounts",
             (std::string("dim0=") + std::to_string(sendCountsShape->GetStorageShape().GetDim(0))).c_str(), "> 0"),
         return ge::GRAPH_FAILED);
-    constexpr int64_t SEND_COUNTS_ALIGN_FACTOR = 8;
     int64_t sendCountsDim0 = sendCountsShape->GetStorageShape().GetDim(0);
     OP_TILING_CHECK(sendCountsDim0 % SEND_COUNTS_ALIGN_FACTOR != 0,
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "sendCounts.dim0", std::to_string(sendCountsDim0).c_str(),
                                               "must be multiple of SEND_COUNTS_ALIGN_FACTOR(8)"),
                     return ge::GRAPH_FAILED);
-    rankSize = static_cast<uint32_t>(sendCountsDim0 / SEND_COUNTS_ALIGN_FACTOR);
     // 上界校验：与 Mc2Kernel::MAX_QP_SIZE（tiling_data.h）同源，同时保证 Kernel 侧 displs 批量写
     // blockLen(numRanks*32) 不超过 uint16 上限 65535、UB 常驻区可控
-    OP_TILING_CHECK(rankSize > Mc2Kernel::MAX_QP_SIZE,
-                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "rankSize", std::to_string(rankSize).c_str(),
+    const int64_t ranks = sendCountsDim0 / SEND_COUNTS_ALIGN_FACTOR;
+    OP_TILING_CHECK(ranks > Mc2Kernel::MAX_QP_SIZE,
+                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "rankSize", std::to_string(ranks).c_str(),
                                               (std::string("<= ") + std::to_string(Mc2Kernel::MAX_QP_SIZE)).c_str()),
                     return ge::GRAPH_FAILED);
+    rankSize = static_cast<uint32_t>(ranks);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -372,11 +375,16 @@ static ge::graphStatus CheckRecvCountsShape(const gert::TilingContext* context, 
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "recvCounts",
                                               (std::string("dim0=") + std::to_string(recvCountsDim0)).c_str(), "> 0"),
                     return ge::GRAPH_FAILED);
-    // 收发量配对要求：recvCounts 覆盖 [0, rankSize) 全部对端，否则 kernel 按 srcRank 索引会越界读
-    OP_TILING_CHECK(recvCountsDim0 < static_cast<int64_t>(rankSize),
-                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "recvCounts.dim0", std::to_string(recvCountsDim0).c_str(),
-                                              (std::string(">= rankSize=") + std::to_string(rankSize)).c_str()),
-                    return ge::GRAPH_FAILED);
+    // recvCounts 紧排，每个 rank 对应一项。
+    OP_TILING_CHECK(
+        recvCountsDim0 != static_cast<int64_t>(rankSize),
+        OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+            nodeName, "recvCounts and sendCounts",
+            ("dim0=" + std::to_string(recvCountsDim0) +
+             " and dim0=" + std::to_string(rankSize * SEND_COUNTS_ALIGN_FACTOR))
+                .c_str(),
+            ("recvCounts.dim0 must equal sendCounts.dim0 / " + std::to_string(SEND_COUNTS_ALIGN_FACTOR)).c_str()),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -968,6 +976,21 @@ static ge::graphStatus SetTilingData(const gert::TilingContext* context, EngramF
     auto commBufferSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_COMM_BUFFER_SIZE);
     OP_CHECK_NULL_WITH_CONTEXT(context, commBufferSizePtr);
     tilingData.commBufferSize = *commBufferSizePtr;
+    using namespace Mc2Kernel::EngramWindow;
+    const uint64_t reserve = ReservedBytes(rankSize);
+    const uint32_t maxPipelines = GradPipelines(tilingData.aivNum, rankSize, GRAD_SLOTS);
+    for (uint32_t pipelines = 1; pipelines <= maxPipelines; ++pipelines) {
+        const auto layout =
+            GradLayout(tilingData.commBufferSize, rankSize, pipelines, reserve, GRAD_SLOTS, tilingData.hiddenBytes);
+        OP_TILING_CHECK(
+            layout.rowsPerSlot == 0U,
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                nodeName, "comm_buffer_size", std::to_string(tilingData.commBufferSize).c_str(),
+                ("each gradient slot must fit one row for ranks=" + std::to_string(rankSize) +
+                 ", pipelines=" + std::to_string(pipelines) + ", rowBytes=" + std::to_string(tilingData.hiddenBytes))
+                    .c_str()),
+            return ge::GRAPH_FAILED);
+    }
 
     uint32_t statusBytes;
     uint32_t tempBytes;
@@ -1123,7 +1146,6 @@ static ge::graphStatus SetWorkSpace(gert::TilingContext* context, const EngramFe
 // 感知 attr（host HCCL 感知自动透传；索引与 def 声明顺序一致）
 constexpr uint32_t ATTR_RANKS_PER_SUPERNODE = 2U; // 每超节点卡数（非用户输入）
 
-constexpr uint32_t SEND_COUNTS_ALIGN_FACTOR = 8U;
 constexpr uint32_t gradSubBatchCap = 64U;
 constexpr uint32_t MIN_AIV_NUM = 4U; // 分轨硬要求：S/F/O 三组各 ≥1
 

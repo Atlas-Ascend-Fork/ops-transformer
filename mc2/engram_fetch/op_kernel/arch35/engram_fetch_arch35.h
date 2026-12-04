@@ -151,6 +151,7 @@ private:
     HcommBatchHandle activeBatchHandle_{};
     uint32_t preparedReadCount_{0};
 
+    GM_ADDR localTableGM_{nullptr};
     __gm__ uint8_t* sfTableGM_{nullptr};
     GM_ADDR fetchedSfGM_{nullptr};
     int64_t numSfPacks_{0};
@@ -176,7 +177,11 @@ __aicore__ inline void EngramFetchArch35::Init(GM_ADDR commContext, GM_ADDR indi
     InitContext(commContext);
     InitTilingMembers(tilingData);
     InitTileGeometry();
-    InitHcommResources();
+    if (numRanks_ == 1U) {
+        tpipe_->InitBuffer(relayQue_, RELAY_BUFFER_NUM_INFER, tileBytes_);
+    } else {
+        InitHcommResources();
+    }
     uint64_t usedUb = InitFixedUbBuffers();
     AllocBatchAndIndexBuffers(usedUb);
 }
@@ -186,6 +191,14 @@ __aicore__ inline void EngramFetchArch35::InitContext(GM_ADDR commContext)
     ctxPtr_ = (__gm__ EngramCommContext*)commContext;
     rankId_ = ctxPtr_->rankId;
     numRanks_ = ctxPtr_->rankSize;
+    if (numRanks_ == 1U) {
+        CheckEngramRanks(rankId_, numRanks_, 1U, 1U);
+        localTableGM_ = reinterpret_cast<GM_ADDR>(ctxPtr_->commBuffer[0]);
+        if (localTableGM_ == nullptr) {
+            AscendC::printf("Engram: local table address is null\n");
+            AscendC::Trap();
+        }
+    }
     channelsPerRank_ = ctxPtr_->channelsPerRank;
     if (channelsPerRank_ == 0U) {
         channelsPerRank_ = 1U;
@@ -194,10 +207,19 @@ __aicore__ inline void EngramFetchArch35::InitContext(GM_ADDR commContext)
 
 __aicore__ inline void EngramFetchArch35::InitTilingMembers(const EngramFetchTilingData* tilingData)
 {
+    CheckEngramSfRows(tilingData->numSfPacks, tilingData->sfTableRows, numRanks_, tilingData->numEntriesPerRank);
     numEntriesPerRank_ = tilingData->numEntriesPerRank;
     numTokens_ = tilingData->numTokens;
     hiddenBytes_ = tilingData->hiddenBytes;
     ubSize_ = tilingData->ubSize;
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    const uint64_t tableBytes = static_cast<uint64_t>(numEntriesPerRank_) * hiddenBytes_;
+    if (numRanks_ == 1U) {
+        RegisterEngramRange(reinterpret_cast<uint64_t>(localTableGM_), tableBytes);
+    } else {
+        RegisterEngramWindows(ctxPtr_->commBuffer, rankId_, numRanks_, tableBytes);
+    }
+#endif
 
     numSfPacks_ = tilingData->numSfPacks;
     sfElemSize_ = tilingData->sfElemSize;
@@ -253,6 +275,11 @@ __aicore__ inline void EngramFetchArch35::InitHcommResources()
 // 固定UB缓冲区与在途计数槽；返回这些缓冲区占用的UB字节数，供剩余UB预算使用
 __aicore__ inline uint64_t EngramFetchArch35::InitFixedUbBuffers()
 {
+    totalBlocks_ = AscendC::GetBlockNum();
+    const uint64_t relayBytes = static_cast<uint64_t>(tileBytes_) * RELAY_BUFFER_NUM_INFER;
+    if (numRanks_ == 1U) {
+        return relayBytes;
+    }
     uint32_t countsBufSize = AscendC::Ceil(numRanks_ * sizeof(uint32_t), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(rankCountsBuf_, countsBufSize);
     uint32_t offsetsBufSize = AscendC::Ceil(numRanks_ * sizeof(uint32_t), UB_ALIGN) * UB_ALIGN;
@@ -262,15 +289,14 @@ __aicore__ inline uint64_t EngramFetchArch35::InitFixedUbBuffers()
     uint32_t hcommHandleBufSize = AscendC::Ceil(numRanks_ * channelsPerRank_ * sizeof(uint64_t), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(hcommHandleBuf_, hcommHandleBufSize);
 
-    totalBlocks_ = AscendC::GetBlockNum();
     uint32_t rankReadCntSlots = (totalBlocks_ >= numRanks_) ? 1U : AscendC::Ceil(numRanks_, totalBlocks_);
     uint32_t rankReadCntBufSize = AscendC::Ceil(rankReadCntSlots * sizeof(uint32_t), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(rankReadCntBuf_, rankReadCntBufSize);
     AscendC::Duplicate<uint32_t>(rankReadCntBuf_.Get<uint32_t>(), 0U, rankReadCntSlots);
     SyncFunc<AscendC::HardEvent::V_S>();
 
-    return HCOMM_INIT_SIZE + tileBytes_ * RELAY_BUFFER_NUM_INFER + ENGRAM_BATCH_BUFFER_BYTES + countsBufSize +
-           offsetsBufSize + commBufferBufSize + hcommHandleBufSize + rankReadCntBufSize;
+    return HCOMM_INIT_SIZE + relayBytes + ENGRAM_BATCH_BUFFER_BYTES + countsBufSize + offsetsBufSize +
+           commBufferBufSize + hcommHandleBufSize + rankReadCntBufSize;
 }
 
 __aicore__ inline void EngramFetchArch35::AllocBatchAndIndexBuffers(uint64_t usedUb)
@@ -288,6 +314,9 @@ __aicore__ inline void EngramFetchArch35::AllocBatchAndIndexBuffers(uint64_t use
 
     uint32_t indicesBufSize = AscendC::Ceil(indicesBatchSize_ * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(indicesBuf_, indicesBufSize);
+    if (numRanks_ == 1U) {
+        return;
+    }
     uint32_t tokenIdxInRankBufSize = AscendC::Ceil(indicesBatchSize_ * sizeof(uint32_t), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(tokenIdxInRankBuf_, tokenIdxInRankBufSize);
 
@@ -396,13 +425,15 @@ __aicore__ inline void EngramFetchArch35::Process()
         if (numEntriesPerRank_ == 0 || numTokens_ == 0) {
             return;
         }
-        CopyContextToUb();
-        SyncFunc<AscendC::HardEvent::MTE2_S>();
+        if (numRanks_ > 1U) {
+            CopyContextToUb();
+            SyncFunc<AscendC::HardEvent::MTE2_S>();
+        }
         uint32_t numTokens = static_cast<uint32_t>(numTokens_);
         uint32_t indicesBatchStart = 0;
         while (indicesBatchStart < numTokens) {
             uint32_t indicesBatchLen = indicesBatchSize_;
-            if (indicesBatchStart + indicesBatchLen > numTokens) {
+            if (indicesBatchLen > numTokens - indicesBatchStart) {
                 indicesBatchLen = numTokens - indicesBatchStart;
             }
             CopyIndicesToUb(indicesBatchStart, indicesBatchLen);
@@ -534,17 +565,16 @@ __aicore__ inline void EngramFetchArch35::GatherWave(const AscendC::LocalTensor<
     const uint32_t sfSlot = static_cast<uint32_t>((sfBytes + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN);
     const uint32_t dataBytes = static_cast<uint32_t>(waveLen) * static_cast<uint32_t>(hiddenBytes_);
 
-    AscendC::LocalTensor<uint64_t> commBufferLocal = commBufferBuf_.Get<uint64_t>();
-    GM_ADDR tableBase = (GM_ADDR)commBufferLocal(rankId_);
     AscendC::GlobalTensor<uint8_t> srcGm;
-    srcGm.SetGlobalBuffer((__gm__ uint8_t*)tableBase);
+    srcGm.SetGlobalBuffer(localTableGM_);
     AscendC::LocalTensor<uint8_t> relayBuffer = relayQue_.AllocTensor<uint8_t>();
-    // hiddenBytes已32B整除(localWaveEnabled_前提), 裸DataCopy的blockLen单位=32B块(dav_3510)
-    AscendC::DataCopyParams dataLoadParams{1U, static_cast<uint16_t>(hiddenBytes / UB_ALIGN), 0U, 0U};
+    // 映射词表按实际行字节数读取，与逐行回退路径使用相同的搬运接口。
+    AscendC::DataCopyExtParams dataLoadParams{1U, static_cast<uint32_t>(hiddenBytes), 0U, 0U, 0U};
+    AscendC::DataCopyPadExtParams<uint8_t> dataLoadPad{false, 0, 0, 0};
     for (uint32_t row = 0; row < waveLen; ++row) {
         int32_t entry = indicesLocal.GetValue(batchOffset + row);
-        AscendC::DataCopy(relayBuffer[row * hiddenBytes], srcGm[static_cast<uint64_t>(entry) * hiddenBytes],
-                          dataLoadParams);
+        AscendC::DataCopyPad(relayBuffer[row * hiddenBytes], srcGm[static_cast<uint64_t>(entry) * hiddenBytes],
+                             dataLoadParams, dataLoadPad);
     }
     if constexpr (HasSf) {
         AscendC::GlobalTensor<uint8_t> sfSrcGm;
@@ -562,12 +592,12 @@ __aicore__ inline void EngramFetchArch35::GatherWave(const AscendC::LocalTensor<
 
     AscendC::GlobalTensor<uint8_t> dstGm;
     dstGm.SetGlobalBuffer((__gm__ uint8_t*)fetchedGM_);
-    AscendC::DataCopyParams dataStoreParams{1U, static_cast<uint16_t>(dataBytes), 0U, 0U};
+    AscendC::DataCopyExtParams dataStoreParams{1U, dataBytes, 0U, 0U, 0U};
     AscendC::DataCopyPad(dstGm[static_cast<uint64_t>(tokenBase) * hiddenBytes], relayBuffer, dataStoreParams);
     if constexpr (HasSf) {
         AscendC::GlobalTensor<uint8_t> sfDstGm;
         sfDstGm.SetGlobalBuffer((__gm__ uint8_t*)fetchedSfGM_);
-        AscendC::DataCopyParams sfStoreParams{1U, static_cast<uint16_t>(sfBytes), 0U, 0U};
+        AscendC::DataCopyExtParams sfStoreParams{1U, static_cast<uint32_t>(sfBytes), 0U, 0U, 0U};
         for (uint32_t row = 0; row < waveLen; ++row) {
             AscendC::DataCopyPad(sfDstGm[static_cast<uint64_t>(tokenBase + row) * sfBytes],
                                  relayBuffer[dataBytes + row * sfSlot], sfStoreParams);
@@ -580,9 +610,7 @@ template <bool HasSf>
 __aicore__ inline void EngramFetchArch35::LocalFetchRange(uint32_t indicesBatchStart, uint32_t tokenStart,
                                                           uint32_t tokenEnd)
 {
-    AscendC::LocalTensor<uint64_t> commBufferLocal = commBufferBuf_.Get<uint64_t>();
     AscendC::LocalTensor<int32_t> indicesLocal = indicesBuf_.Get<int32_t>();
-    GM_ADDR tableBase = (GM_ADDR)commBufferLocal(rankId_);
     const uint64_t hiddenBytes = static_cast<uint64_t>(hiddenBytes_);
     const int64_t totalEntries = static_cast<int64_t>(numEntriesPerRank_) * static_cast<int64_t>(numRanks_);
     uint32_t current = tokenStart;
@@ -615,7 +643,7 @@ __aicore__ inline void EngramFetchArch35::LocalFetchRange(uint32_t indicesBatchS
                 continue;
             }
             GM_ADDR dst = fetchedGM_ + static_cast<uint64_t>(token) * hiddenBytes;
-            GM_ADDR src = tableBase + static_cast<uint64_t>(entry) * hiddenBytes;
+            GM_ADDR src = localTableGM_ + static_cast<uint64_t>(entry) * hiddenBytes;
             LocalCopySlice(dst, src, hiddenBytes);
             if constexpr (HasSf) {
                 GatherSf(entry, token);

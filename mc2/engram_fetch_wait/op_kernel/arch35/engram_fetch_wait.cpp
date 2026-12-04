@@ -37,6 +37,9 @@ __global__ __aicore__ void engram_fetch_wait(GM_ADDR commContext, GM_ADDR fetche
                                              GM_ADDR workspaceGM, GM_ADDR tilingGM)
 {
     REGISTER_TILING_DEFAULT(EngramFetchWaitTilingData);
+#if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
+    AscendC::OOMCheckAddrRange<uint8_t>(tilingGM, sizeof(EngramFetchWaitTilingData));
+#endif
     GET_TILING_DATA_WITH_STRUCT(EngramFetchWaitTilingData, tilingData, tilingGM);
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
 #if defined(ENABLE_ENGRAM_FETCH_WAIT_KERNEL)
