@@ -76,6 +76,7 @@ ENABLE_GENOP_AICPU=FALSE
 GENOP_TYPE=""
 GENOP_NAME=""
 INCREMENTAL_BUILD=FALSE
+MAKE_CLEAN=FALSE
 PR_CHANGED_FILES=""  # PR场景, 修改文件清单, 可用于标识是否PR场景
 UT_SOC_ARRAY=()
 UT_TEST_CNT=0
@@ -134,10 +135,10 @@ function help_info() {
                 echo "    bash build.sh --pkg --pkg-type=deb --soc=ascend910b"
                 echo "    bash build.sh --pkg --pkg-type=rpm --soc=ascend910b"
                 echo "    bash build.sh --pkg --pkg-type=all --soc=ascend910b"
-                echo "    bash build.sh --pkg --ops=add,sub"
+                echo "    bash build.sh --pkg --ops=compressor_grad,moe_token_unpermute"
                 echo "    bash build.sh --pkg --experimental --soc=ascend910b"
-                echo "    bash build.sh --pkg --experimental --soc=ascend910b --ops=abs --oom"
-                echo "    bash build.sh --pkg --experimental --soc=ascend910b --ops=abs --bisheng_flags=dumc_cce"
+                echo "    bash build.sh --pkg --experimental --soc=ascend910b --ops=quant_sals_indexer --oom"
+                echo "    bash build.sh --pkg --experimental --soc=ascend910b --ops=quant_sals_indexer --bisheng_flags=dumc_cce"
                 echo "    bash build.sh --pkg --soc=ascend910b --ops=add_example --opkernel_aicpu -j16"
                 return
                 ;;
@@ -238,9 +239,9 @@ function help_info() {
                 echo "    --bisheng_flags        Specify bisheng compiler flags (comma-separated for multiple)"
                 echo $dotted_line
                 echo "Examples:"
-                echo "    bash build.sh --opkernel --soc=ascend310p --ops=add,sub"
-                echo "    bash build.sh --opkernel --soc=ascend310p --ops=add,sub --oom"
-                echo "    bash build.sh --pkg --experimental --soc=ascend910b --ops=abs --bisheng_flags=dumc_cce"
+                echo "    bash build.sh --opkernel --soc=ascend310p --ops=compressor_grad,moe_token_unpermute"
+                echo "    bash build.sh --opkernel --soc=ascend310p --ops=compressor_grad,moe_token_unpermute --oom"
+                echo "    bash build.sh --pkg --experimental --soc=ascend910b --ops=quant_sals_indexer --bisheng_flags=dumc_cce"
                 return
                 ;;
             opkernel_aicpu)
@@ -362,7 +363,7 @@ function help_info() {
     echo "    --make_clean Clean build artifacts"
     echo "    --asan Enable asan on the host side"
     echo "    --valgrind run ut with valgrind. This option will disable asan, noexec and run utest by valgrind"
-    echo "    --ops Compile specified operator, use snake name, like: --ops=add,add_lora, use ',' to separate different operator"
+    echo "    --ops Compile specified operator, use snake name, like: --ops=compressor_grad,moe_token_unpermute, use ',' to separate different operator"
     echo "    --module Compile specified module, like: --module=mc2,attention, use ',' to separate different modules (supported: mc2,engram,attention,moe,ffn,mhc,posembedding,gmm)"
     echo "    --soc Compile binary with specified Ascend SoC, like: --soc=ascend910b,ascend910_93,ascend950,ascend960dt,ascend960pr use ',' to separate different SoC"
     echo "    --soc supported parameters must only in [$(get_supported_soc_text)], A3(--soc=ascend910_93)"
@@ -409,6 +410,15 @@ else
     exit 1
 fi
 SUPPORTED_SOC_LIST=("${SUPPORT_COMPUTE_UNIT_SHORT[@]}")
+# --ops/-n 显式传参时逐项校验
+if [[ -f "${BASE_PATH}/scripts/util/op_validator.sh" ]]; then
+    source "${BASE_PATH}/scripts/util/op_validator.sh"
+else
+    echo "[ERROR] scripts/util/op_validator.sh not found, please check the repository integrity."
+    exit 1
+fi
+# 仅 --ops/-n 打标; -f/--PR_PKG 等派生名单不校验
+OPS_EXPLICITLY_SET=FALSE
 function log() {
     local current_time=`date +"%Y-%m-%d %H:%M:%S"`
     echo "[$current_time] "$1
@@ -1371,6 +1381,11 @@ set_ut_mode() {
     OP_KERNEL_UT=FALSE
   fi
   if [[ "$OP_KERNEL_UT" == "TRUE" ]] && [[ -z "$ascend_op_name" ]]; then
+    # 用户显式传了空 --ops= 时直接失败, 不能用默认算子掩盖显式空值
+    if [[ "$OPS_EXPLICITLY_SET" == "TRUE" ]]; then
+      echo "[ERROR] --ops= is empty. Specify at least one operator for Opkernel UT (e.g. --ops=recurrent_gated_delta_rule)."
+      exit 1
+    fi
     echo "Warning: Please use --ops when running Opkernel UT."
     ascend_op_name="recurrent_gated_delta_rule,chunk_gated_delta_rule"
   fi
@@ -1521,6 +1536,12 @@ assemble_cmake_args() {
     CUSTOM_OPTION="${CUSTOM_OPTION} -DASCEND_COMPUTE_UNIT=${ascend_compute_unit}"
   fi
 
+  # 显式 --ops= 为空时退出, 避免落到 CMake 默认 ALL
+  if [[ "${OPS_EXPLICITLY_SET}" == "TRUE" && -z "${ascend_op_name}" ]]; then
+    echo "[ERROR] --ops= is empty. Specify at least one operator (e.g. --ops=attention_update), or omit --ops entirely to build all operators."
+    exit 1
+  fi
+
   if [ -n "${ascend_op_name}" ];then
     if [[ "${ascend_op_name}" == *"moe_distribute_combine_v2"* ]] && [[ "${ascend_op_name}" != *"moe_distribute_combine_v3"* ]]; then
       ascend_op_name="${ascend_op_name};moe_distribute_combine_v3"
@@ -1530,6 +1551,26 @@ assemble_cmake_args() {
     fi
     if [[ "${ascend_op_name}" == *"distribute_barrier"* ]] && [[ "${ascend_op_name}" != *"distribute_barrier_extend"* ]]; then
       ascend_op_name="${ascend_op_name};distribute_barrier_extend"
+    fi
+    # 别名追加之后、clean 之前校验最终名单
+    if [[ "${OPS_EXPLICITLY_SET}" == "TRUE" ]]; then
+      build_valid_op_set "${BASE_PATH}" "${ENABLE_EXPERIMENTAL}"
+      if ! validate_op_list "${ascend_op_name}"; then
+        local invalid_op suggestions=""
+        echo "[ERROR] Invalid operator list: ${INVALID_OP_ITEMS}."
+        echo "        Use exact operator directory names (case-sensitive); a whole-value 'all' is also accepted."
+        echo "        Empty items (e.g. 'a,,b' or a trailing comma) and mixed 'all,op' lists are parse errors."
+        for invalid_op in ${INVALID_OP_ITEMS//,/ }; do
+            [[ "${invalid_op}" == "all" || "${invalid_op}" == "ALL" ]] && continue
+            suggestions=$(get_op_suggestions "${invalid_op}")
+            if [ -n "${suggestions}" ]; then
+                echo "Did you mean: ${suggestions}" | tr '\n' ' '
+                echo ""
+            fi
+        done
+        exit 1
+      fi
+      ascend_op_name="${NORMALIZED_OP_LIST}"
     fi
     CUSTOM_OPTION="${CUSTOM_OPTION} -DASCEND_OP_NAME=${ascend_op_name}"
     if [[ "${ascend_op_name}" != *"fused_infer_attention_score"* ]] && [[ "${ascend_op_name}" != *"incre_flash_attention"* ]]; then
@@ -1839,11 +1880,13 @@ while [[ $# -gt 0 ]]; do
         ;;
     -n|--op-name)
         ascend_op_name="$2"
+        OPS_EXPLICITLY_SET=TRUE
         shift 2
         ;;
     --ops=*)
         OPTARG=$1
         ascend_op_name=${OPTARG#*=}
+        OPS_EXPLICITLY_SET=TRUE
         ENABLE_BUILT_CUSTOM=TRUE
         ENABLE_BUILT_IN=FALSE
         shift
@@ -2191,9 +2234,7 @@ while [[ $# -gt 0 ]]; do
         shift
         ;;
     --make_clean)
-        clean
-        clean_build_out
-        clean_third_party
+        MAKE_CLEAN=TRUE
         shift
         ;;
     --incremental)
@@ -2263,6 +2304,12 @@ else
 fi
 
 assemble_cmake_args
+
+if [[ "${MAKE_CLEAN}" == "TRUE" ]]; then
+    clean
+    clean_build_out
+    clean_third_party
+fi
 
 function get_cpu_num() {
     CPU_NUM=$(($(cat /proc/cpuinfo | grep "^processor" | wc -l)*2))
