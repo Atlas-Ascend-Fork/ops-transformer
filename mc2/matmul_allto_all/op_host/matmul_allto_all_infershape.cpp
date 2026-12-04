@@ -24,8 +24,6 @@
 
 namespace ops {
 
-using Ops::Base::CeilDiv;
-
 namespace {
 
 // input tensor index
@@ -260,8 +258,9 @@ static ge::graphStatus InferShapeMatmulAlltoAll(gert::InferShapeContext* context
         shapeOut->SetDim(1U, shape.n);
     } else {
         int64_t outFirstDim = shape.m * shape.rankNum;
-        int64_t outSecondDim =
-            shape.n == NUM_MINUS_ONE ? NUM_MINUS_ONE : shape.n / shape.rankNum + (shape.n % shape.rankNum != 0);
+        int64_t outSecondDim = shape.n == NUM_MINUS_ONE ?
+                                   NUM_MINUS_ONE :
+                                   shape.n / shape.rankNum + static_cast<int64_t>(shape.n % shape.rankNum != 0);
         shapeOut->SetDim(0U, outFirstDim);
         shapeOut->SetDim(1U, outSecondDim);
         OP_LOGI(INNER_DEBUG, "Matmul allto all output shape after infer shape, dim: %ld m: %ld n: %ld.",
