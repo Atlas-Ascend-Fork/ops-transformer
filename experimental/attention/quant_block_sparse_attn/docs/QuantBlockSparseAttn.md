@@ -782,7 +782,7 @@ QuantBlockSparseAttn 算子约束分为 4 个档位，按约束复杂程度递�
 
 ## 调用示例
 
-运行以下示例前，请先完成[前置条件](../tests/pytest/README.md#前置条件)中的环境准备。示例固定使用设备 0。
+运行以下示例前，请先完成[前置条件](../tests/pytest/README.md)中的环境准备。示例固定使用设备 0。
 `npu_quant_block_sparse_attn_metadata` 用于生成 QBSA 负载均衡元数据。调用主算子前，需使用与主算子一致的稀疏、序列长度、分块及布局参数生成 metadata，并将其传入主算子的 `metadata` 参数。
 
 ```python
