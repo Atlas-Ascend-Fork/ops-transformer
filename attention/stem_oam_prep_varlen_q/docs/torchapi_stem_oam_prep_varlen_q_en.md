@@ -35,7 +35,7 @@
   $$q\_scale[b,h,pos] = qScale[cu\_seqlens\_q[b]+pos,\ h]$$ (pos is the token index within the batch sequence)
 
   Stage 2 Varlen Positioning:
-  $$Q\_dense[b] = Cast(q[cu\_seqlens\_q[b]:cu\_seqlens\_q[b]+q\_len[b], :, :], \text{FP32})$$
+  $$Q\_dense[b] = Cast(q[cu\_seqlens\_q[b]:cu\_seqlens\_q[b]+q\_seq\_lens[b], :, :], \text{FP32})$$
 
   Stage 3 Weighted Group Sum (natural order, NO flip):
   $$Q\_group\_sum[b,h,qb,g,:] = \sum_{r=0}^{R-1} Q\_blocks[b,h,qb,r,g,:] \times qScale[cu\_seqlens\_q[b]+position(qb,r,g),\ h]$$ (where position(qb,r,g) = qb*stemBlockSize + r*stemStride + g; positions beyond qSeqLens[b] are zero-filled by the kernel and contribute zero)
@@ -103,7 +103,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
         <td>q_scale</td>
         <td>Tensor</td>
         <td>Required</td>
-        <td>Indicates the per-token scale factor of Q, corresponding to qscale in the formula. Required when q is of the float8_e4m3fn type, and the data type must be float32.</td>
+        <td>Indicates the per-token scale factor of Q, corresponding to qscale in the formula. Required when q is of the float8_e4m3fn type, and the data type must be float32. The default value None in the function prototype is only a signature convention; since q supports only float8_e4m3fn, this argument must be passed explicitly.</td>
         <td>float32</td>
         <td>(total_tokens, H_q)</td>
     </tr>
@@ -183,17 +183,25 @@ Defaults to a deterministic implementation.
   import torch_npu
   from cann_ops_transformer.ops import stem_oam_prep_varlen_q
 
+  # total_tokens is the total number of tokens across all batches, H_q is the number of Q heads,
+  # D is fixed to 128, and batch is the number of variable-length sequences
   total_tokens = 256
   H_q = 32
   D = 128
   batch = 2
 
+  # Inputs: q is the Q data in float8_e4m3fn, and q_scale is its per-token scale factor (float32)
   q = torch.randn(total_tokens, H_q, D, dtype=torch.float32).to(torch.float8_e4m3fn).npu()
   q_scale = torch.randn(total_tokens, H_q, dtype=torch.float32).npu()
 
+  # Variable-length sequence description: q_seq_lens is the Q sequence length of each batch
+  # (each value ≥ 0; the element count equals the batch size, up to 1024), and cu_seq_lens_q is the corresponding
+  # prefix sum (first element is 0)
   q_seq_lens = [128, 128]
   cu_seq_lens_q = [0, 128, 256]
 
+  # Output q_flat is bfloat16 with shape (batch, H_q, maxQb, stem_stride*D),
+  # where maxQb is the number of stem_block_size-aligned blocks of the longest sequence
   q_flat = stem_oam_prep_varlen_q(
       q, q_seq_lens, cu_seq_lens_q, q_scale=q_scale
   )
@@ -216,6 +224,7 @@ Defaults to a deterministic implementation.
 
   class StemOamPrepVarlenQModel(torch.nn.Module):
       def forward(self, q, q_scale):
+          # q_seq_lens/cu_seq_lens_q are passed as graph constants, consistent with the single-op invocation
           return stem_oam_prep_varlen_q(
               q, [128, 128], [0, 128, 256], q_scale=q_scale
           )
@@ -224,8 +233,10 @@ Defaults to a deterministic implementation.
   npu_backend = torchair.get_npu_backend()
   model = torch.compile(model, backend=npu_backend, dynamic=False)
 
+  # Inputs: q is the Q data in float8_e4m3fn, and q_scale is its per-token scale factor (float32)
   q = torch.randn(total_tokens, H_q, D, dtype=torch.float32).to(torch.float8_e4m3fn).npu()
   q_scale = torch.randn(total_tokens, H_q, dtype=torch.float32).npu()
 
+  # Output is the same as the single-op invocation: bfloat16 with shape (batch, H_q, maxQb, stem_stride*D)
   output = model(q, q_scale)
   ```
