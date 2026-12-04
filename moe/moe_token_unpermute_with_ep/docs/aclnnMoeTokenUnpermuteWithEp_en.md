@@ -240,6 +240,11 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEp(
           <td> 161002 </td>
           <td>The data type and data format of the input and output are not within the supported range.</td>
           </tr>
+          <tr>
+          <td> ACLNN_ERR_INNER_TILING_ERROR </td>
+          <td> 561002 </td>
+          <td>out is a non-contiguous tensor.</td>
+          </tr>
       </tbody>
   </table>
 

@@ -241,6 +241,11 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEp(
           <td> 161002 </td>
           <td>输入和输出的数据类型和数据格式不在支持的范围之内。</td>
           </tr>
+          <tr>
+          <td> ACLNN_ERR_INNER_TILING_ERROR </td>
+          <td> 561002 </td>
+          <td>out是非连续Tensor。</td>
+          </tr>
       </tbody>
   </table>
 

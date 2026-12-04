@@ -14,6 +14,7 @@
  */
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -505,4 +506,97 @@ TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_parse)
 
     auto ret = opImpl->tiling_parse(reinterpret_cast<gert::KernelContext*>(parseContext));
     EXPECT_EQ(ret, ge::GRAPH_SUCCESS);
+}
+
+// 本算子 aclnn 适配层自动生成, 不会对出参做 Contiguous/ViewCopy。出参携带非连续 view 描述时,
+// tiling 必须拒绝执行(561002), 否则会按连续布局写入造成数据错位。
+// out 的 StorageShape 为 {3,2}, view stride 为 {4,2}(末维 stride=2), 属末维非连续。
+TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_fail_out_non_contiguous_stride)
+{
+    MoeTokenUnpermuteWithEpCompileInfo compileInfo;
+    fe::PlatFormInfos platformInfo;
+    InitParsePlatformInfo(platformInfo);
+
+    auto inputTokens = std::make_unique<gert::Tensor>(
+        gert::StorageShape({3, 2}, {3, 2}), gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+        gert::TensorPlacement::kOnHost, ge::DT_FLOAT, nullptr);
+    auto inputIndices = std::make_unique<gert::Tensor>(
+        gert::StorageShape({3}, {3}), gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+        gert::TensorPlacement::kOnHost, ge::DT_INT32, nullptr);
+    std::vector<gert::Tensor*> inputs = {inputTokens.get(), inputIndices.get()};
+
+    auto outTensor = std::make_unique<gert::TensorV2>(
+        gert::StorageShape({3, 2}, {3, 2}), gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+        gert::TensorPlacement::kOnHost, ge::DT_FLOAT, nullptr);
+    outTensor->MutableStride() = gert::Stride({4, 2});
+    std::vector<gert::Tensor*> outputs = {reinterpret_cast<gert::Tensor*>(outTensor.get())};
+
+    auto tilingData = gert::TilingData::CreateCap(4096);
+    auto workspaceHolder = gert::ContinuousVector::Create<size_t>(4096);
+    auto* workspace = reinterpret_cast<gert::ContinuousVector*>(workspaceHolder.get());
+    auto contextHolder = gert::TilingContextFaker()
+                             .SetOpType("MoeTokenUnpermuteWithEp")
+                             .IrInstanceNum({1, 1}, {1})
+                             .InputTensors(inputs)
+                             .OutputTensors(outputs)
+                             .Attr("num_topk", static_cast<int64_t>(1))
+                             .CompileInfo(&compileInfo)
+                             .PlatformInfo(reinterpret_cast<char*>(&platformInfo))
+                             .TilingData(tilingData.get())
+                             .Workspace(workspace)
+                             .Build();
+    auto* context = contextHolder.GetContext();
+    ASSERT_NE(context, nullptr);
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("MoeTokenUnpermuteWithEp");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->tiling, nullptr);
+    EXPECT_EQ(opImpl->tiling(context), ge::GRAPH_FAILED);
+}
+
+// out 携带 view 描述但 stride 维度数与 storage shape 不一致时, 连续性无法判定, tiling 必须拒绝。
+TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_fail_out_stride_dimnum_mismatch)
+{
+    MoeTokenUnpermuteWithEpCompileInfo compileInfo;
+    fe::PlatFormInfos platformInfo;
+    InitParsePlatformInfo(platformInfo);
+
+    auto inputTokens = std::make_unique<gert::Tensor>(
+        gert::StorageShape({3, 2}, {3, 2}), gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+        gert::TensorPlacement::kOnHost, ge::DT_FLOAT, nullptr);
+    auto inputIndices = std::make_unique<gert::Tensor>(
+        gert::StorageShape({3}, {3}), gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+        gert::TensorPlacement::kOnHost, ge::DT_INT32, nullptr);
+    std::vector<gert::Tensor*> inputs = {inputTokens.get(), inputIndices.get()};
+
+    // stride 只有 1 维, storage shape 是 2 维。
+    auto outTensor = std::make_unique<gert::TensorV2>(
+        gert::StorageShape({3, 2}, {3, 2}), gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+        gert::TensorPlacement::kOnHost, ge::DT_FLOAT, nullptr);
+    outTensor->MutableStride() = gert::Stride({2});
+    std::vector<gert::Tensor*> outputs = {reinterpret_cast<gert::Tensor*>(outTensor.get())};
+
+    auto tilingData = gert::TilingData::CreateCap(4096);
+    auto workspaceHolder = gert::ContinuousVector::Create<size_t>(4096);
+    auto* workspace = reinterpret_cast<gert::ContinuousVector*>(workspaceHolder.get());
+    auto contextHolder = gert::TilingContextFaker()
+                             .SetOpType("MoeTokenUnpermuteWithEp")
+                             .IrInstanceNum({1, 1}, {1})
+                             .InputTensors(inputs)
+                             .OutputTensors(outputs)
+                             .Attr("num_topk", static_cast<int64_t>(1))
+                             .CompileInfo(&compileInfo)
+                             .PlatformInfo(reinterpret_cast<char*>(&platformInfo))
+                             .TilingData(tilingData.get())
+                             .Workspace(workspace)
+                             .Build();
+    auto* context = contextHolder.GetContext();
+    ASSERT_NE(context, nullptr);
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("MoeTokenUnpermuteWithEp");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->tiling, nullptr);
+    EXPECT_EQ(opImpl->tiling(context), ge::GRAPH_FAILED);
 }
