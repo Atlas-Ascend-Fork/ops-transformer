@@ -8229,7 +8229,7 @@ def quant_lightning_indexer(
     topk: int,
     quant_mode: int,
     max_seqlen_q: int = -1,
-    mask_mode: int = 0,
+    mask_mode: Optional[int] = None,
     cmp_ratio: int = 1,
     layout_q: str = "TND",
     layout_k: str = "TND",
@@ -8237,7 +8237,7 @@ def quant_lightning_indexer(
     candidate_topk_blocks: int = -1,
     candidate_block_size: int = -1,
 ) -> tuple[torch.Tensor, ...]:
-    """在 NPU 上执行公开的 N1=1..32、MXFP4 QLI 接口。
+    """在 NPU 上执行公开的 N1=32、MXFP4 QLI 接口。
 
     cu_seqlens_q 描述 TND 查询边界；seqused_k 给出每个 batch 的有效 K 长度。
     PA_BBND 通过 block_table 映射物理页，TND K 使用序列边界。
@@ -8253,6 +8253,15 @@ def quant_lightning_indexer(
         raise TypeError("descale_q (Q scale) must be a Tensor, got None")
     if descale_k is None:
         raise TypeError("descale_k (K scale) must be a Tensor, got None")
+    if q.ndim in (3, 4) and q.shape[-2] != N1:
+        raise ValueError("QLI DSL requires N1=32")
+    mask_mode = 3 if mask_mode is None else mask_mode
+    if mask_mode != 3:
+        raise ValueError("QLI DSL requires mask_mode=3")
+    if cmp_ratio not in (1, 2):
+        raise ValueError("QLI DSL requires cmp_ratio to be 1 or 2")
+    if output_idx_offset is not None:
+        raise ValueError("QLI DSL does not support output_idx_offset")
     if layout_q == "TND" and cu_seqlens_q is None:
         raise ValueError("When layout_q is TND, cu_seqlens_q must be provided.")
     if layout_k == "TND" and cu_seqlens_k is None:

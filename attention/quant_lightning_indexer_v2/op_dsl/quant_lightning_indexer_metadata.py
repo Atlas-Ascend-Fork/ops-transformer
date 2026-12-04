@@ -855,7 +855,7 @@ def quant_lightning_indexer_metadata(
     num_heads_k,
     head_dim,
     topk,
-    mask_mode=0,
+    mask_mode=None,
     cmp_ratio=1,
     layout_q="TND",
     layout_k="TND",
@@ -863,6 +863,13 @@ def quant_lightning_indexer_metadata(
     candidate_block_size=-1,
 ):
     """Build flat AICPU metadata without requiring Q/K data tensors."""
+    if num_heads_q != 32:
+        raise ValueError("QLI DSL metadata requires num_heads_q=32")
+    mask_mode = 3 if mask_mode is None else mask_mode
+    if mask_mode != 3:
+        raise ValueError("QLI DSL metadata requires mask_mode=3")
+    if cmp_ratio not in (1, 2):
+        raise ValueError("QLI DSL metadata requires cmp_ratio to be 1 or 2")
     if layout_k == "PA_BBND":
         if seqused_k is None:
             raise ValueError("PA_BBND metadata requires seqused_k")
@@ -874,8 +881,8 @@ def quant_lightning_indexer_metadata(
         raise ValueError("When layout_q is TND, cu_seqlens_q must be provided.")
     if layout_k == "TND" and cu_seqlens_k is None:
         raise ValueError("When layout_k is TND, cu_seqlens_k must be provided.")
-    if not 1 <= int(num_heads_q) <= 32 or (num_heads_k, head_dim) != (1, 128):
-        raise ValueError("QLI metadata requires N1=1..32, N2=1 and logical D=128")
+    if (num_heads_k, head_dim) != (1, 128):
+        raise ValueError("QLI metadata requires N2=1 and logical D=128")
     if layout_q == "BSND":
         if layout_k not in ("PA_BBND", "BSND"):
             raise ValueError("BSND Q requires PA_BBND or BSND K")

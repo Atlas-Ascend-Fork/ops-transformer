@@ -82,7 +82,7 @@
 - <term>Ascend 950PR&950DT系列产品</term>：
   - `quant_mode`仅支持5，即MXFP4量化。`q`和非分页`k`支持`float4_e2m1fn_x2`或打包的`uint8`存储，物理最后一维大小为64。
   - `w`仅支持`float32`。`q_descale`和非分页`k_descale`支持`float8_e8m0fnu`或等价的`uint8`存储，shape为对应`q`或`k`的shape去掉最后一维后追加`(2,2)`。
-  - `q`的N支持[1,32]，`k`的N仅支持1，逻辑head_dim仅支持128。
+  - `q`的N仅支持32，`k`的N仅支持1，逻辑head_dim仅支持128。
   - `topk`支持[1,8192]。
   - `layout_q`支持TND、BSND，`layout_k`支持TND、BSND、PA_BBND；非PA场景下，`layout_q`和`layout_k`必须相同。
   - 当`layout_k`为PA_BBND时，`k`使用`uint8`存储，shape为`(block_num,block_size/8,544)`；`block_size`支持[16,1024]且必须为16的倍数。每8个token的512字节Key数据和32字节反量化系数合并存储，`k_descale`必须传入空`uint8` Tensor。
@@ -92,8 +92,8 @@
   - `q`、`w`、`q_descale`、`candidate_block_indices`和`candidate_block_length`必须连续。当`layout_k`为TND或BSND时，`k`和`k_descale`必须连续。当`layout_k`为PA_BBND时，`k`仅支持0轴非连续，0轴stride不得小于单页容量。
   - `candidate_block_size`仅支持8。`candidate_block_indices`的shape为`(T,1,2048)`或`(B,S1,1,2048)`。
   - `return_value`支持0、1。为0时，`sparse_values`为空Tensor；为1时，`sparse_values`的数据类型为BFLOAT16，shape与`sparse_indices`相同，分数与索引逐项对应，输出索引不保证有序。
-  - 有效位置数小于`topk`时，`sparse_indices`的剩余位置填-1，`sparse_values`的对应位置填负无穷。`output_idx_offset`仅叠加到有效索引，无效索引保持-1。
-  - `mask_mode`支持0、3，`cmp_ratio`支持[1,128]内的整数。当`mask_mode`为3且`cmp_ratio`不为1时，必须传入`cmp_residual_k`，其余情况不传入。
+  - 有效位置数小于`topk`时，`sparse_indices`的剩余位置填-1，`sparse_values`的对应位置填负无穷。
+  - `mask_mode`的取值见[接口文档](docs/torchapi_quant_sparse_lightning_indexer.md#约束说明)。`cmp_ratio`仅支持1、2，取2时须传入`cmp_residual_k`。`output_idx_offset`须省略或传`None`。
   - 所有输入Tensor必须位于同一NPU设备。取得第一级的候选索引和实际有效候选数后，需调用本级metadata接口生成分核信息，再传入计算接口。候选有效长度或序列信息变化后，必须重新生成metadata。
 <!-- end id8 -->
 

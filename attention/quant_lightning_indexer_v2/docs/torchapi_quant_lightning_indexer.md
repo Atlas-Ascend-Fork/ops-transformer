@@ -103,7 +103,7 @@ cann_ops_transformer.quant_lightning_indexer(
   max_seqlen_q=-1,
   layout_q="BSND",
   layout_k="BSND",
-  mask_mode=0,
+  mask_mode=None,
   cmp_ratio=1,
   return_value=0,
   candidate_topk_blocks=...,
@@ -177,7 +177,7 @@ cann_ops_transformer.quant_lightning_indexer(
 | max_seqlen_q | int | 可选 | query的最大序列长度。-1表示任意可能长度，默认值为-1。 | int64 | - |
 | layout_q | str | 可选 | 用于标识输入query的数据排布格式，支持BSND、TND，默认值为BSND。 | string | - |
 | layout_k | str | 可选 | 用于标识输入key的数据排布格式，支持BSND、TND、PA_BBND，默认值为BSND。 | string | - |
-| mask_mode | int | 可选 | 表示mask的模式，0代表defaultMask模式，3代表rightDownCausal模式，默认值为0。 | int64 | - |
+| mask_mode | int | 可选 | 表示mask的模式，0代表defaultMask模式，3代表rightDownCausal模式，默认值见约束说明。 | int64 | - |
 | cmp_ratio | int | 可选 | 用于稀疏计算，表示key的压缩倍数。默认值为1，表示无压缩。 | int64 | - |
 | return_value | int | 可选 | 代表是否需要返回sparse_indices对应的sparse_values值。0代表不返回，1代表返回值，默认值为0。 | int64 | - |
 | candidate_topk_blocks | int | 可选 | 候选块数量。与candidate_block_size同时按关键字提供；两项均为-1时关闭候选选择，开启时仅支持2048。 | int64 | - |
@@ -249,7 +249,7 @@ cann_ops_transformer.quant_lightning_indexer(
   - query、key在quant_mode为1/3时支持float8_e4m3fn，quant_mode为4时支持HIfloat8，quant_mode为5时支持float4_e2m1，quant_mode为2时支持int8。
   - query_dequant_scale和key_dequant_scale在quant_mode为3/5时支持float8_e8m0，quant_mode为1/4时支持float32，quant_mode为2时支持float16。
   - weights在quant_mode为2时支持float16，quant_mode为1/3/4/5时支持float32。
-  - 两级TopK候选源(source)模式在本系列产品上支持开启：`quant_lightning_indexer`同时传入`candidate_topk_blocks=2048`和`candidate_block_size=8`即开启（返回4元组）；开启时quant_mode必须为5，num_heads_q仅支持[1, 32]，topk支持[1, 8192]，return_value值域为{0,1}，为1时sparse_values输出位置级TopK真实分数；未传入候选参数时行为与既有版本完全一致（返回2元组）。
+  - 两级TopK候选源(source)模式在本系列产品上支持开启：`quant_lightning_indexer`同时传入`candidate_topk_blocks=2048`和`candidate_block_size=8`即开启（返回4元组）；开启时quant_mode必须为5，mask_mode必须为3（默认值），num_heads_q仅支持32，cmp_ratio仅支持1、2，不支持output_idx_offset。topk支持[1, 8192]，return_value值域为{0,1}，为1时sparse_values输出位置级TopK真实分数。关闭候选时mask_mode默认值为0，未传入候选参数时行为与既有版本完全一致（返回2元组）。
 <!-- end id5 -->
 
 ### 特性参数组
@@ -434,7 +434,7 @@ metadata校验：
 
 mask_mode参数解释：
 <ul>
-    <li>mask_mode=0，defaultMask模式（默认值）</li>
+    <li>mask_mode=0，defaultMask模式</li>
     <li>mask_mode=3，Causal模式</li>
 </ul>
 
@@ -647,7 +647,7 @@ mask_mode参数解释：
       max_seqlen_k=blockNum * blockSize,
       layout_q="TND",
       layout_k="PA_BBND",
-      mask_mode=0,
+      mask_mode=3,
       cmp_ratio=1,
       candidate_topk_blocks=2048,
       candidate_block_size=8
@@ -665,7 +665,7 @@ mask_mode参数解释：
       max_seqlen_q=-1,
       layout_q="TND",
       layout_k="PA_BBND",
-      mask_mode=0,
+      mask_mode=3,
       cmp_ratio=1,
       return_value=1,
       candidate_topk_blocks=2048,
@@ -719,7 +719,7 @@ mask_mode参数解释：
               max_seqlen_k=S2,
               layout_q="TND",
               layout_k="TND",
-              mask_mode=0,
+              mask_mode=3,
               cmp_ratio=1,
               candidate_topk_blocks=2048,
               candidate_block_size=8
@@ -735,7 +735,7 @@ mask_mode参数解释：
               max_seqlen_q=-1,
               layout_q="TND",
               layout_k="TND",
-              mask_mode=0,
+              mask_mode=3,
               cmp_ratio=1,
               return_value=1,
               candidate_topk_blocks=2048,

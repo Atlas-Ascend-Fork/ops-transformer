@@ -89,7 +89,7 @@
     <tr>
       <td>num_heads_q</td>
       <td>Attribute</td>
-      <td>Number of Query heads; supports [1,32] and 64.</td>
+      <td>Number of query heads.</td>
       <td>INT32</td>
       <td>-</td>
     </tr>
@@ -166,7 +166,7 @@
     <tr>
       <td>cmp_ratio</td>
       <td>Optional attribute</td>
-      <td>Compression ratio of k, in the range [1, 128]; default 1, meaning no compression.</td>
+      <td>Compression ratio of k. The default is 1, meaning no compression.</td>
       <td>INT32</td>
       <td>-</td>
     </tr>
@@ -199,7 +199,8 @@
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT products</term>:
   - `quant_mode` supports only 5 (MXFP4).
-  - `num_heads_q` is in [1,32], `num_heads_k` must be 1, and `head_dim` must be 128.
+  - `num_heads_q` must be 32, `num_heads_k` must be 1, and `head_dim` must be 128.
+  - See the [API documentation](docs/torchapi_quant_sparse_lightning_indexer_metadata.md#约束说明) for supported `mask_mode` values. Set `cmp_ratio` to 1 or 2 and pass `cmp_residual_k` when it is 2.
   - `topk` is in [1,8192]. `candidate_block_size` supports only 8.
   - `candidate_block_length` is required and must have INT32 dtype. Each element is the actual valid candidate count for the corresponding query, in [0,2048].
   - The output `metadata` is a contiguous INT32 tensor with shape `(1024,)`, on the same NPU device as the input.

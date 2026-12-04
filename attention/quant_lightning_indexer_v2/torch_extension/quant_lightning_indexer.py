@@ -147,7 +147,7 @@ class QuantLightningIndexerOpBuilder(OpBuilder):
             "query_dequant_scale, Tensor key_dequant_scale, int topk, int quant_mode, *, Tensor? "
             "cu_seqlens_q=None, Tensor? cu_seqlens_k=None, Tensor? seqused_q=None, Tensor? seqused_k=None, "
             "Tensor? cmp_residual_k=None, Tensor? block_table=None, Tensor? output_idx_offset=None, Tensor? "
-            "metadata=None, int max_seqlen_q=-1, str layout_q='BSND', str layout_k='BSND', int mask_mode=0, "
+            "metadata=None, int max_seqlen_q=-1, str layout_q='BSND', str layout_k='BSND', int? mask_mode=None, "
             "int cmp_ratio=1, int return_value=0, int candidate_topk_blocks, int candidate_block_size) -> "
             "(Tensor, Tensor, Tensor, Tensor)",
             "quant_lightning_indexer_metadata.candidate(int num_heads_q, int num_heads_k, int head_dim, int "
@@ -543,7 +543,7 @@ def _quant_lightning_indexer_candidate_meta(
     max_seqlen_q=-1,
     layout_q="BSND",
     layout_k="BSND",
-    mask_mode=0,
+    mask_mode=None,
     cmp_ratio=1,
     return_value=0,
     candidate_topk_blocks,
@@ -603,7 +603,7 @@ def _quant_lightning_indexer_candidate_npu(
     max_seqlen_q=-1,
     layout_q="BSND",
     layout_k="BSND",
-    mask_mode=0,
+    mask_mode=None,
     cmp_ratio=1,
     return_value=0,
     candidate_topk_blocks,
@@ -637,7 +637,7 @@ def _quant_lightning_indexer_candidate_npu(
             max_seqlen_q=max_seqlen_q,
             layout_q=layout_q,
             layout_k=layout_k,
-            mask_mode=mask_mode,
+            mask_mode=0 if mask_mode is None else mask_mode,
             cmp_ratio=cmp_ratio,
             return_value=return_value,
         )
@@ -648,6 +648,7 @@ def _quant_lightning_indexer_candidate_npu(
             query.new_empty((0,), dtype=torch.int32),
         )
     if not _is_dsl_candidate_device(query.device):
+        mask_mode = 0 if mask_mode is None else mask_mode
         with torch.npu.device(query.device):
             op_module = quant_lightning_indexer_op_builder.load()
             return op_module.quant_lightning_indexer_candidate(
@@ -813,9 +814,9 @@ def _quant_lightning_indexer_metadata_candidate_npu(
     max_seqlen_k = -1 if max_seqlen_k is None else max_seqlen_k
     layout_q = "BSND" if layout_q is None else layout_q
     layout_k = "BSND" if layout_k is None else layout_k
-    mask_mode = 0 if mask_mode is None else mask_mode
     cmp_ratio = 1 if cmp_ratio is None else cmp_ratio
     if not _is_dsl_candidate_device(device):
+        mask_mode = 0 if mask_mode is None else mask_mode
         with torch.npu.device(device):
             op_module = quant_lightning_indexer_op_builder.load()
             return op_module.quant_lightning_indexer_metadata_candidate(
@@ -1076,6 +1077,7 @@ def _quant_lightning_indexer_dcp_npu(
 
 
 _CANDIDATE_UNSET = object()
+_MASK_MODE_UNSET = object()
 
 
 def quant_lightning_indexer(
@@ -1100,7 +1102,7 @@ def quant_lightning_indexer(
     max_seqlen_q=-1,
     layout_q="BSND",
     layout_k="BSND",
-    mask_mode=0,
+    mask_mode=_MASK_MODE_UNSET,
     cmp_ratio=1,
     return_value=0,
     candidate_topk_blocks=_CANDIDATE_UNSET,
@@ -1127,7 +1129,10 @@ def quant_lightning_indexer(
         if int(quant_mode) != 2:
             raise ValueError(f"DCP requires quant_mode=2 on arch22, got {quant_mode}")
         layout_q, layout_k, mask_mode, cmp_ratio = _resolve_dcp_common_attrs(
-            layout_q, layout_k, mask_mode, cmp_ratio
+            layout_q,
+            layout_k,
+            0 if mask_mode is _MASK_MODE_UNSET else mask_mode,
+            cmp_ratio,
         )
         return_value = _resolve_dcp_return_value(return_value)
         max_seqlen_q = -1 if max_seqlen_q is None else max_seqlen_q
@@ -1163,11 +1168,11 @@ def quant_lightning_indexer(
     _reject_dcp_params_without_cp_world(
         causal_seqlens_kv_global, cp_rank, cp_kv_cache_interleave_size
     )
-    # 非 DCP 路由恢复 V2 语义默认值
+    # 非 DCP 路由的公共默认值。mask_mode 由目标执行路径决定。
     max_seqlen_q = -1 if max_seqlen_q is None else max_seqlen_q
     layout_q = "BSND" if layout_q is None else layout_q
     layout_k = "BSND" if layout_k is None else layout_k
-    mask_mode = 0 if mask_mode is None else mask_mode
+    mask_mode = None if mask_mode is _MASK_MODE_UNSET else mask_mode
     cmp_ratio = 1 if cmp_ratio is None else cmp_ratio
     return_value = 0 if return_value is None else return_value
     options = dict(
@@ -1190,6 +1195,7 @@ def quant_lightning_indexer(
         candidate_topk_blocks is _CANDIDATE_UNSET
         and candidate_block_size is _CANDIDATE_UNSET
     ):
+        options["mask_mode"] = 0 if mask_mode is None else mask_mode
         return op.default(
             query,
             key,

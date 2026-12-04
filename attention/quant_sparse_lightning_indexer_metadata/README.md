@@ -91,7 +91,7 @@
     <tr>
       <td>num_heads_q</td>
       <td>属性</td>
-      <td>Query的head个数，支持[1,32]及64。</td>
+      <td>Query的head个数。</td>
       <td>INT32</td>
       <td>-</td>
     </tr>
@@ -168,7 +168,7 @@
     <tr>
       <td>cmp_ratio</td>
       <td>可选属性</td>
-      <td>表示k的压缩率，取值范围[1, 128]，默认值为1，表示无压缩。</td>
+      <td>表示k的压缩率，默认值为1，表示无压缩。</td>
       <td>INT32</td>
       <td>-</td>
     </tr>
@@ -201,7 +201,8 @@
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
   - `quant_mode`仅支持5，即MXFP4量化。
-  - `num_heads_q`支持[1,32]，`num_heads_k`仅支持1，`head_dim`仅支持128。
+  - `num_heads_q`仅支持32，`num_heads_k`仅支持1，`head_dim`仅支持128。
+  - `mask_mode`的取值见[接口文档](docs/torchapi_quant_sparse_lightning_indexer_metadata.md#约束说明)。`cmp_ratio`仅支持1、2，取2时须传入`cmp_residual_k`。
   - `topk`支持[1,8192]，`candidate_block_size`仅支持8。
   - `candidate_block_length`必须传入，数据类型为INT32，每个元素表示对应Query的实际有效候选数，取值范围为[0,2048]。
   - 输出`metadata`的数据类型为INT32，shape固定为`(1024,)`，使用连续存储，且与输入位于同一NPU设备。

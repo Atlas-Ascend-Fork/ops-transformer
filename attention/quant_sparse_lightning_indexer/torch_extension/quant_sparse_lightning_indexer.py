@@ -114,7 +114,7 @@ def _quant_sparse_lightning_indexer_950(
     metadata=None,
     candidate_block_size,
     max_seqlen_q=-1,
-    mask_mode=0,
+    mask_mode=None,
     cmp_ratio=1,
     layout_q="TND",
     layout_k="TND",
@@ -232,7 +232,6 @@ def _quant_sparse_lightning_indexer_metadata_950(
     max_seqlen_k = -1 if max_seqlen_k is None else max_seqlen_k
     layout_q = "BSND" if layout_q is None else layout_q
     layout_k = "BSND" if layout_k is None else layout_k
-    mask_mode = 0 if mask_mode is None else mask_mode
     cmp_ratio = 1 if cmp_ratio is None else cmp_ratio
     _validate_950_layout(layout_q, layout_k)
     with torch.npu.device(device):
@@ -289,7 +288,7 @@ class QuantSparseLightningIndexerOpBuilder(OpBuilder):
             "Tensor? cu_seqlens_q=None, Tensor? cu_seqlens_k=None, "
             "Tensor? seqused_q=None, Tensor? seqused_k=None, Tensor? cmp_residual_k=None, "
             "Tensor? block_table=None, Tensor? output_idx_offset=None, Tensor? metadata=None, "
-            'int max_seqlen_q=-1, str layout_q="BSND", str layout_k="BSND", int mask_mode=0, '
+            'int max_seqlen_q=-1, str layout_q="BSND", str layout_k="BSND", int? mask_mode=None, '
             "int cmp_ratio=1, "
             "int candidate_block_size=8, int return_value=0) -> (Tensor, Tensor)",
         ]
@@ -364,7 +363,7 @@ class QuantSparseLightningIndexerOpBuilder(OpBuilder):
             max_seqlen_q=-1,
             layout_q="BSND",
             layout_k="BSND",
-            mask_mode=0,
+            mask_mode=None,
             cmp_ratio=1,
             candidate_block_size=8,
             return_value=0,
@@ -448,7 +447,7 @@ def _quant_sparse_lightning_indexer_npu(
     max_seqlen_q=-1,
     layout_q="BSND",
     layout_k="BSND",
-    mask_mode=0,
+    mask_mode=None,
     cmp_ratio=1,
     candidate_block_size=8,
     return_value=0,
@@ -515,7 +514,7 @@ def _quant_sparse_lightning_indexer_npu(
         max_seqlen_q,
         layout_q,
         layout_k,
-        mask_mode,
+        0 if mask_mode is None else mask_mode,
         cmp_ratio,
         candidate_block_size,
     )
@@ -641,7 +640,7 @@ def quant_sparse_lightning_indexer(
     max_seqlen_q=-1,
     layout_q="BSND",
     layout_k="BSND",
-    mask_mode=0,
+    mask_mode=None,
     cmp_ratio=1,
     candidate_block_size=8,
     return_value=0,

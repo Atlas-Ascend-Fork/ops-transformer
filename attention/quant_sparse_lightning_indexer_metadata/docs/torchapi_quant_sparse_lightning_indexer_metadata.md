@@ -74,7 +74,7 @@ b表示batch数量，q_s表示BSND布局下Query的物理序列长度，q_t表�
 | max_seqlen_k | int | 可选 | 表示key的最长Sequence Length，-1表示任意可能长度，默认值为None。未传入时按-1处理。 | int64 | - |
 | layout_q | str | 可选 | 表示query的排列格式，支持BSND、TND，默认值为None。未传入时按BSND处理。 | string | - |
 | layout_k | str | 可选 | 表示key的排列格式，支持BSND、TND、PA_BBND，默认值为None。未传入时按BSND处理，非分页场景须与layout_q相同。 | string | - |
-| mask_mode | int | 可选 | 表示sparse模式，0表示No mask，3表示rightDownCausal模式，默认值为None。未传入时按0处理。 | int64 | - |
+| mask_mode | int | 可选 | 表示sparse模式，0表示No mask，3表示rightDownCausal模式，默认值见约束说明。 | int64 | - |
 | cmp_ratio | int | 可选 | 表示key的压缩率，取值范围[1, 128]，1表示无压缩，默认值为None。未传入时按1处理。 | int64 | - |
 | candidate_block_length | Tensor | 可选 | 每行实际有效候选块数，取值范围为[0,2048]，须与后续计算使用的候选索引逐行对应。默认值为None。数据格式为ND，传入规则见约束说明。 | int32 | TND为(q_t,1)，BSND为(b,q_s,1)，或空Tensor |
 | candidate_block_size | int | 可选 | 每个候选块包含的逻辑Key位置数，必须与第一级算子及后续计算使用相同配置。默认值为8，当前仅支持8。 | int64 | - |
@@ -94,7 +94,7 @@ b表示batch数量，q_s表示BSND布局下Query的物理序列长度，q_t表�
 
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
-  - `quant_mode`仅支持5，`num_heads_q`仅支持[1,32]。
+  - `quant_mode`仅支持5，`num_heads_q`仅支持32。`mask_mode`仅支持3，默认值为3。`cmp_ratio`仅支持1、2，默认按1处理。
   - `candidate_block_length`必须传入，不能以候选容量代替实际有效候选数；候选有效长度变化后需重新生成metadata。
   - 所有输入Tensor必须位于同一NPU设备并连续，输出metadata与输入位于同一设备。
   - TND/TND布局下，`batch_size`必须保持None，由Query和Key的前缀和推导batch数量；BSND布局下由`candidate_block_length`的shape推导，显式传入时须与其一致；TND/PA_BBND布局下由Query的前缀和推导。
@@ -107,6 +107,7 @@ b表示batch数量，q_s表示BSND布局下Query的物理序列长度，q_t表�
 <!-- npu="A3,910b" id8 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - `quant_mode`仅支持2，`num_heads_q`仅支持32、64，`topk`仅支持[1,2048]。
+  - `mask_mode`默认值为0。
   - `layout_k`仅支持PA_BBND，`seqused_k`必须传入。
   - `cmp_ratio`仅支持1、2、4、8、16、32、64、128。
   - `batch_size`为None时按0处理。`layout_q`为BSND时，优先通过`seqused_q`的shape推导batch数量，未传入时使用`batch_size`；`layout_q`为TND时，优先通过`seqused_q`的shape推导，未传入时使用`cu_seqlens_q`的shape。
@@ -137,7 +138,7 @@ metadata = cot.quant_sparse_lightning_indexer_metadata(
     cu_seqlens_q=cu_q, seqused_k=used_k,
     batch_size=batch, max_seqlen_q=1, max_seqlen_k=key_length,
     candidate_block_length=lengths, candidate_block_size=8,
-    layout_q="TND", layout_k="PA_BBND", mask_mode=0, cmp_ratio=1,
+    layout_q="TND", layout_k="PA_BBND", mask_mode=3, cmp_ratio=1,
 )
 torch.npu.synchronize()
 print(metadata.shape)  # (1024,)

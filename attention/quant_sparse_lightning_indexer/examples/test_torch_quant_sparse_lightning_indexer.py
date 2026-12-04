@@ -59,7 +59,7 @@ attrs = dict(
     candidate_block_size=candidate_size,
     layout_q="TND",
     layout_k="PA_BBND",
-    mask_mode=0,
+    mask_mode=3,
     cmp_ratio=1,
     max_seqlen_q=1,
 )

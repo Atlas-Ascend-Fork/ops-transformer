@@ -82,7 +82,7 @@ The **second stage** operator (consumer, candidate-consuming) of the two-level T
 - <term>Ascend 950PR&950DT products</term>:
   - `quant_mode` supports only 5 (MXFP4). `q` and non-paged `k` support `float4_e2m1fn_x2` or packed `uint8` storage, with a physical last dimension of 64.
   - `w` supports only `float32`. `q_descale` and non-paged `k_descale` support `float8_e8m0fnu` or equivalent `uint8` storage. Their shapes are obtained by removing the last dimension of the corresponding `q` or `k` shape and appending `(2,2)`.
-  - The N dimension of `q` is in [1,32]; the N dimension of `k` must be 1. The logical head dimension must be 128.
+  - The N dimension of `q` must be 32, and the N dimension of `k` must be 1. The logical head dimension must be 128.
   - `topk` is in [1,8192].
   - `layout_q` supports TND and BSND. `layout_k` supports TND, BSND and PA_BBND. For non-paged keys, `layout_q` and `layout_k` must be the same.
   - When `layout_k` is PA_BBND, `k` uses `uint8` storage with shape `(block_num,block_size/8,544)`. `block_size` must be a multiple of 16 in [16,1024]. Each group of eight tokens stores 512 bytes of key data followed by 32 bytes of scales. Pass an empty `uint8` tensor for `k_descale`.
@@ -92,8 +92,8 @@ The **second stage** operator (consumer, candidate-consuming) of the two-level T
   - `q`, `w`, `q_descale`, `candidate_block_indices`, and `candidate_block_length` must be contiguous. When `layout_k` is TND or BSND, `k` and `k_descale` must be contiguous. When `layout_k` is PA_BBND, non-contiguity is supported only on axis 0 of `k`, and the axis-0 stride must be at least the size of one page.
   - `candidate_block_size` supports only 8. The shape of `candidate_block_indices` is `(T,1,2048)` or `(B,S1,1,2048)`.
   - `return_value` supports 0 and 1. With 0, `sparse_values` is empty. With 1, `sparse_values` has BFLOAT16 dtype and the same shape as `sparse_indices`. Scores correspond to indices element by element; output indices are not guaranteed to be sorted.
-  - If the number of valid positions is less than `topk`, remaining indices are filled with -1 and corresponding scores with negative infinity. `output_idx_offset` applies only to valid indices; invalid indices remain -1.
-  - `mask_mode` supports 0 and 3. `cmp_ratio` is an integer in [1,128]. Pass `cmp_residual_k` only when `mask_mode` is 3 and `cmp_ratio` is not 1; it is required in that case.
+  - If the number of valid positions is less than `topk`, remaining indices are filled with -1 and corresponding scores with negative infinity.
+  - See the [API documentation](docs/torchapi_quant_sparse_lightning_indexer.md#约束说明) for supported `mask_mode` values. Set `cmp_ratio` to 1 or 2 and pass `cmp_residual_k` when it is 2. Omit `output_idx_offset` or pass `None`.
   - All input tensors must be on the same NPU device. After obtaining the first-stage candidate indices and actual valid counts, generate this operator's metadata and pass it to the computation. Regenerate metadata when candidate counts or sequence information change.
 <!-- end id8 -->
 

@@ -69,7 +69,7 @@ cann_ops_transformer.quant_lightning_indexer_metadata(
   max_seqlen_k=-1,
   layout_q="BSND",
   layout_k="BSND",
-  mask_mode=0,
+  mask_mode=None,
   cmp_ratio=1,
   causal_seqlens_kv_global=None,
   cp_world=None,
@@ -99,7 +99,7 @@ cann_ops_transformer.quant_lightning_indexer(
   max_seqlen_q=-1,
   layout_q="BSND",
   layout_k="BSND",
-  mask_mode=0,
+  mask_mode=None,
   cmp_ratio=1,
   return_value=0,
   causal_seqlens_kv_global=None,
@@ -129,8 +129,9 @@ cann_ops_transformer.quant_lightning_indexer(
 ### Candidate mode (Ascend 950PR and 950DT)
 
 Pass `candidate_topk_blocks=2048` and `candidate_block_size=8` to both Python functions to enable
-two-level TopK candidate selection. This mode requires `quant_mode=5`, supports 1 to 32 query heads
-and `topk` in [1, 8192], and returns metadata of shape `(1024,)`.
+two-level TopK candidate selection. This mode requires `quant_mode=5`, `mask_mode=3` (default), 32 query heads,
+and `cmp_ratio` of 1 or 2. It supports `topk` in [1, 8192] and returns metadata of shape `(1024,)`.
+Omit `output_idx_offset`. With candidate selection disabled, `mask_mode` defaults to 0.
 `quant_lightning_indexer` returns four tensors. The last two are `candidate_block_indices` and
 `candidate_block_length`, the number of valid candidate blocks per row. Unused candidate indices are
 filled with `-1`. When both candidate parameters are omitted, it returns two tensors.
@@ -160,7 +161,7 @@ filled with `-1`. When both candidate parameters are omitted, it returns two ten
 | max_seqlen_k | int | Optional | Maximum Sequence Length of k. -1 indicates any possible length. The default value is -1. | int64 | - |
 | layout_q | str | Optional | Layout of q. Supports BSND and TND. The default value is BSND. | string | - |
 | layout_k | str | Optional | Layout of k. Supports BSND, TND, and PA_BBND. The default value is BSND. | string | - |
-| mask_mode | int | Optional | Sparse mode. 0 indicates No mask, and 3 indicates rightDownCausal mode. The default value is 0. | int64 | - |
+| mask_mode | int | Optional | Sparse mode. 0 indicates No mask, and 3 indicates rightDownCausal mode. See Candidate mode for the default value. | int64 | - |
 | cmp_ratio | int | Optional | Compression ratio of k. Value range: [1, 128]. The default value is 1, indicating no compression. | int64 | - |
 | causal_seqlens_kv_global | Tensor | Optional | Global exclusive causal upper bound C for each request in DCP (Decode Context Parallel). Required when cp_world > 1; must be None for non-DCP. Data format: ND. | int32 | (b,) |
 | cp_world | int | Optional | CP group size for DCP. Values greater than 1 enable DCP. The default value is None (non-DCP). | int64 | - |
@@ -189,7 +190,7 @@ filled with `-1`. When both candidate parameters are omitted, it returns two ten
 | max_seqlen_q | int | Optional | Maximum sequence length of q. -1 indicates any possible length. Default value is -1. | int64 | - |
 | layout_q | str | Optional | Data layout format of input q. Supports BSND and TND. Default value is BSND. | string | - |
 | layout_k | str | Optional | Data layout format of input k. Supports BSND, TND, and PA_BBND. Default value is BSND. | string | - |
-| mask_mode | int | Optional | Mask mode. 0 indicates the defaultMask mode, and 3 indicates the rightDownCausal mode. Default value is 0. | int64 | - |
+| mask_mode | int | Optional | Mask mode. 0 indicates the defaultMask mode, and 3 indicates the rightDownCausal mode. See Candidate mode for the default value. | int64 | - |
 | cmp_ratio | int | Optional | Used for sparse computation, indicating the compression ratio of k. Default value is 1, indicating no compression. | int64 | - |
 | return_value | int | Optional | Whether to return the `sparse_values` corresponding to `sparse_indices`. 0 indicates not returning, and 1 indicates returning. Default value is 0. | int64 | - |
 | causal_seqlens_kv_global | Tensor | Optional | Global exclusive causal upper bound C for each request in DCP (Decode Context Parallel). Required when cp_world > 1; must be None for non-DCP. Data format: ND. | int32 | (b,) |
@@ -426,7 +427,7 @@ metadata validation
 
 mask_mode parameter description:
 <ul>
-    <li>mask_mode=0, full computation mode (default value)</li>
+    <li>mask_mode=0, full computation mode</li>
     <li>mask_mode=3, Causal mode</li>
 </ul>
 
@@ -628,7 +629,7 @@ Deterministic computation is supported by default.
       max_seqlen_k=blockNum * blockSize,
       layout_q="TND",
       layout_k="PA_BBND",
-      mask_mode=0,
+      mask_mode=3,
       cmp_ratio=1,
       candidate_topk_blocks=2048,
       candidate_block_size=8
@@ -646,7 +647,7 @@ Deterministic computation is supported by default.
       max_seqlen_q=-1,
       layout_q="TND",
       layout_k="PA_BBND",
-      mask_mode=0,
+      mask_mode=3,
       cmp_ratio=1,
       return_value=1,
       candidate_topk_blocks=2048,
@@ -700,7 +701,7 @@ Deterministic computation is supported by default.
               max_seqlen_k=S2,
               layout_q="TND",
               layout_k="TND",
-              mask_mode=0,
+              mask_mode=3,
               cmp_ratio=1,
               candidate_topk_blocks=2048,
               candidate_block_size=8
@@ -716,7 +717,7 @@ Deterministic computation is supported by default.
               max_seqlen_q=-1,
               layout_q="TND",
               layout_k="TND",
-              mask_mode=0,
+              mask_mode=3,
               cmp_ratio=1,
               return_value=1,
               candidate_topk_blocks=2048,

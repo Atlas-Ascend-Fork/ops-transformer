@@ -32,7 +32,7 @@ metadata = cot.quant_sparse_lightning_indexer_metadata(
     candidate_block_size=8,
     layout_q="TND",
     layout_k="PA_BBND",
-    mask_mode=0,
+    mask_mode=3,
     cmp_ratio=1,
 )
 torch.npu.synchronize()

@@ -73,7 +73,7 @@ cann_ops_transformer.quant_sparse_lightning_indexer(
     max_seqlen_q=-1,
     layout_q="BSND",
     layout_k="BSND",
-    mask_mode=0,
+    mask_mode=None,
     cmp_ratio=1,
     candidate_block_size=8,
     return_value=0
@@ -106,7 +106,7 @@ b表示batch数量，q_s、k_s分别表示Query和Key的序列长度，q_t、k_t
 | max_seqlen_q | int | 可选 | query的最大序列长度。-1表示任意可能长度，默认值为-1。 | int64 | - |
 | layout_q | str | 可选 | 用于标识输入query的数据排布格式，支持BSND、TND，默认值为BSND。 | string | - |
 | layout_k | str | 可选 | 用于标识输入key的数据排布格式，支持BSND、TND、PA_BBND，默认值为BSND。非分页场景须与layout_q相同。 | string | - |
-| mask_mode | int | 可选 | 表示mask的模式，0代表defaultMask模式，3代表rightDownCausal模式，默认值为0。 | int64 | - |
+| mask_mode | int | 可选 | 表示mask的模式，0代表defaultMask模式，3代表rightDownCausal模式，默认值见约束说明。 | int64 | - |
 | cmp_ratio | int | 可选 | 用于稀疏计算，表示key的压缩倍数。默认值为1，表示无压缩。取值范围为[1, 128]。 | int64 | - |
 | candidate_block_size | int | 可选 | 每个候选块包含的逻辑Key位置数，必须与第一级算子使用相同配置。默认值为8，当前仅支持8。 | int64 | - |
 | return_value | int | 可选 | 代表是否需要返回sparse_indices对应的sparse_values值。0代表不返回，1代表返回值，默认值为0。 | int64 | - |
@@ -133,7 +133,7 @@ b表示batch数量，q_s、k_s分别表示Query和Key的序列长度，q_t、k_t
 - <term>Ascend 950PR&950DT系列产品</term>：
   - `quant_mode`仅支持5；`query`和非分页`key`支持float4_e2m1，物理末维大小为64。
   - `weights`仅支持float32；`query_dequant_scale`和非分页`key_dequant_scale`支持float8_e8m0。
-  - Query的head数仅支持[1,32]。
+  - Query的head数仅支持32。`mask_mode`仅支持3，默认值为3。`cmp_ratio`仅支持1、2，默认按1处理。`output_idx_offset`须省略或传`None`。
   - `layout_k`为PA_BBND时，`key`使用uint8存储，shape为(block_num,block_size/8,544)。`block_size`为[16,1024]内16的倍数；每8个token的512字节Key数据和32字节反量化系数合并存储，`key_dequant_scale`必须传入空uint8 Tensor。
   - 当`layout_k`为PA_BBND时，必须传入`seqused_k`和非空的`block_table`，不支持传入`cu_seqlens_k`。
   - 非分页布局不支持传入`block_table`。
@@ -147,6 +147,7 @@ b表示batch数量，q_s、k_s分别表示Query和Key的序列长度，q_t、k_t
 <!-- npu="A3,910b" id8 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - `quant_mode`仅支持2；`query`、`key`仅支持int8，物理末维大小为128；`weights`、`query_dequant_scale`和`key_dequant_scale`仅支持float16。
+  - `mask_mode`默认值为0。
   - Query的head数仅支持32、64；`topk`仅支持[1,2048]。
   - `layout_k`仅支持PA_BBND，`key`的shape为(block_num,block_size,1,128)，`block_size`为16的整数倍。`block_table`和`seqused_k`必须传入。
   - `key`和`key_dequant_scale`支持第0轴带padding的非连续Tensor，其余轴必须连续。
@@ -263,7 +264,7 @@ attrs = dict(
     candidate_block_size=candidate_size,
     layout_q="TND",
     layout_k="PA_BBND",
-    mask_mode=0,
+    mask_mode=3,
     cmp_ratio=1,
     max_seqlen_q=1,
 )
