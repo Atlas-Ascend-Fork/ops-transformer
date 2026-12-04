@@ -190,7 +190,7 @@ aclnnStatus aclnnMatmulAlltoAll(
 
   aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
 
-  第一段接口完成入参校验，出现以下场景时报错：
+  第一段接口完成入参校验与tiling校验，出现以下场景时报错：
 
     <table style="undefined;table-layout: fixed; width: 1149px"><colgroup>
     <col style="width: 282px">
@@ -232,6 +232,11 @@ aclnnStatus aclnnMatmulAlltoAll(
     </tr>
     <tr>
         <td>输入输出format为私有格式。</td>
+    </tr>
+    <tr>
+      <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+      <td>561002</td>
+      <td>H2的值超过上界等场景导致tiling失败。</td>
     </tr>
       </tbody>
   </table>
@@ -299,7 +304,7 @@ aclnnStatus aclnnMatmulAlltoAll(
 * H2的取值范围根据不同设备型号有不同的限制：
 
   <!-- npu="910b" id10 -->
-  - <term>Atlas A2系列产品</term>：不得超过368640，不得小于2。
+  - <term>Atlas A2系列产品</term>：不得超过368640（CCL buffer数据区m0×N×sizeof(element)受180MB/2限制，m0取128），不得小于2。
   <!-- end id10 -->
   <!-- npu="A3" id11 -->
   - <term>Atlas A3系列产品</term>：不得超过2147483647(INT32_MAX)，不得小于2。

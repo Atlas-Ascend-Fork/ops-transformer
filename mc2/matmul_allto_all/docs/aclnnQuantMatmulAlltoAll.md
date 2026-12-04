@@ -337,7 +337,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
 
   aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
 
-  第一段接口完成入参校验，出现以下场景时报错：
+  第一段接口完成入参校验与tiling校验，出现以下场景时报错：
 
     <table style="undefined;table-layout: fixed; width: 1149px"><colgroup>
     <col style="width: 282px">
@@ -384,6 +384,11 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
         <td>ACLNN_ERR_RUNTIME_ERROR</td>
         <td>361001</td>
         <td>当前SoC不支持该算子。</td>
+    </tr>
+    <tr>
+      <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+      <td>561002</td>
+      <td>H2的值超过上界等场景导致tiling失败。</td>
     </tr>
       </tbody>
   </table>
@@ -444,22 +449,28 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
   <!-- end id10 -->
 
 * 参数说明中shape使用的变量H2必须整除NPU卡数。
+* H2的取值范围根据不同设备型号有不同的限制：
+
+  <!-- npu="910b" id11 -->
+  - <term>Atlas A2系列产品</term>：H2不得超过368640（CCL buffer数据区m0×N×sizeof(element)受180MB/2限制，m0取128），不得小于2。
+  <!-- end id11 -->
+
 * BS*rankSize和H2的值不得超过2147483647(INT32_MAX)，BS的值不得小于1，H2的值不得小于2。
 * 不支持空tensor。
 * 非连续tensor的支持度根据不同设备型号有不同的限制：
 
-  <!-- npu="910b" id11 -->
+  <!-- npu="910b" id12 -->
   - <term>Atlas A2系列产品</term>：不支持任何非连续tensor。
-  <!-- end id11 -->
-  <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续tensor，其它非连续tensor均不支持。
   <!-- end id12 -->
+  <!-- npu="950" id13 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续tensor，其它非连续tensor均不支持。
+  <!-- end id13 -->
 
 * 传入的x1、x2、x1Scale、x2Scale与output均不为空指针。
 
-  <!-- npu="910b" id13 -->
+  <!-- npu="910b" id14 -->
   - <term>Atlas A2系列产品</term>：biasOptional不支持传入空指针。
-  <!-- end id13 -->
+  <!-- end id14 -->
 
 * groupSize相关约束：
   - 仅当x1Scale和x2Scale输入都是2维及以上数据时，groupSize取值有效，其他场景需传入0。
@@ -482,7 +493,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
 
 * 该算子输入输出的数据类型、数据维度和量化模式根据不同设备型号有不同的限制：
 
-  <!-- npu="910b" id14 -->
+  <!-- npu="910b" id15 -->
   - <term>Atlas A2系列产品</term>：
     * 量化模式：
       * 目前支持：K-C量化，左矩阵perToken量化，x1QuantMode=3，右矩阵perChannel量化，x2QuantMode=2。
@@ -500,8 +511,8 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
 
     * 维度约束：
       * H1范围仅支持[1, 65535]。
-  <!-- end id14 -->
-  <!-- npu="950" id15 -->
+  <!-- end id15 -->
+  <!-- npu="950" id16 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     * 量化模式：
       * 目前支持：K-C量化，左矩阵perToken量化，x1QuantMode=3，右矩阵perChannel量化，x2QuantMode=2；mx量化，左矩阵mx量化，x1QuantMode=6，右矩阵mx量化，x2QuantMode=6。
@@ -549,19 +560,19 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
       * H1范围仅支持[1, 65535]。
       * mx量化场景下，x2必须转置，shape为(H2, H1)，transposeX2为True。
       * mx量化场景下，x1和x2输入为FLOAT4_E2M1时，H1必须是偶数，且ceil(H1/32)必须是偶数。
-  <!-- end id15 -->
+  <!-- end id16 -->
 
 * 通算融合算子不支持并发调用，不同的通算融合算子也不支持并发调用。
 * 不支持跨超节点通信，只支持超节点内。
 * 通信约束：
 
-   <!-- npu="910b" id16 -->
+   <!-- npu="910b" id17 -->
    - <term>Atlas A2系列产品</term>：支持MTE通信，且通信缓冲区大于等于200MB。
-   <!-- end id16 -->
-   <!-- npu="950" id17 -->
+   <!-- end id17 -->
+   <!-- npu="950" id18 -->
    - <term>Ascend 950PR&950DT系列产品</term>：支持AI CPU通信。
 
-   <!-- end id17 -->
+   <!-- end id18 -->
 
 ## 调用示例
 
@@ -569,7 +580,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
 
 说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
 
-<!-- npu="910b" id18 -->
+<!-- npu="910b" id19 -->
 - <term>Atlas A2系列产品</term>：
 
     ```Cpp
@@ -804,8 +815,8 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     }
     ```
 
-<!-- end id18 -->
-<!-- npu="950" id19 -->
+<!-- end id19 -->
+<!-- npu="950" id20 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
 
     ```Cpp
@@ -1039,4 +1050,4 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     }
     ```
 
-<!-- end id19 -->
+<!-- end id20 -->
