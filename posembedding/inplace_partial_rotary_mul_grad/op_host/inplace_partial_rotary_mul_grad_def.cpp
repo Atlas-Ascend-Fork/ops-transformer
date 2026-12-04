@@ -30,8 +30,16 @@ public:
     explicit InplacePartialRotaryMulGrad(const char *name) : OpDef(name)
     {
         this->Input("dy").ParamType(REQUIRED).DataType(DyDtype).Format(formatList);
-        this->Input("cos").ParamType(REQUIRED).DataType(cosDtype).Format(formatList);
-        this->Input("sin").ParamType(REQUIRED).DataType(cosDtype).Format(formatList);
+        this->Input("cos")
+            .ParamType(REQUIRED)
+            .DataType(cosDtype)
+            .Format(formatList)
+            .AutoContiguous();
+        this->Input("sin")
+            .ParamType(REQUIRED)
+            .DataType(cosDtype)
+            .Format(formatList)
+            .AutoContiguous();
         this->Output("dy").ParamType(REQUIRED).DataType(DyDtype).Format(formatList);
         this->Attr("rotary_mode").AttrType(OPTIONAL).Int(0);
         this->Attr("partial_slice").AttrType(OPTIONAL).ListInt({0, 0});

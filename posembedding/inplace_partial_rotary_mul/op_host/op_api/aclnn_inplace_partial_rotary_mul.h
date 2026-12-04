@@ -22,7 +22,7 @@ extern "C" {
  * @domain aclnn_ops_infer
  *
  * @param [in] xRef: npu
- * device侧的aclTensor, 数据类型支持FLOAT32,FLOAT16,BFLOAT16,支持非连续的Tensor,数据格式支持ND。
+ * device侧的aclTensor, 数据类型支持FLOAT32,FLOAT16,BFLOAT16,不支持非连续的Tensor,数据格式支持ND。
  * Inplace模式，xRef同时作为输出写入结果。
  * @param [in] cos: npu
  * device侧的aclTensor, 数据类型支持FLOAT32,FLOAT16,BFLOAT16,数据类型与xRef一致,

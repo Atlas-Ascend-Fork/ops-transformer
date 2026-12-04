@@ -42,9 +42,6 @@ void InplacePartialRotaryMulBackward(at::Tensor& gradOutput, const at::Tensor& r
                 ", end=", sliceEnd, ".");
     TORCH_CHECK(sliceEnd <= gradOutput.size(3), "partial_slice end must be <= D (", gradOutput.size(3),
                 "), got end=", sliceEnd, ".");
-    TORCH_CHECK(gradOutput.is_contiguous(), "grad_output must be a contiguous tensor.");
-    TORCH_CHECK(r1.is_contiguous(), "r1 must be a contiguous tensor.");
-    TORCH_CHECK(r2.is_contiguous(), "r2 must be a contiguous tensor.");
 
     ACLNN_CMD(aclnnInplacePartialRotaryMulGrad, gradOutput, r1, r2, modeInt, partialSlice);
 }

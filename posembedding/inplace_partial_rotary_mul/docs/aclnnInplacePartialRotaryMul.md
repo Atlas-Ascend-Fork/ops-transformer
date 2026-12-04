@@ -114,7 +114,7 @@ aclnnStatus aclnnInplacePartialRotaryMul(
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>4</td>
-      <td>×</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>sin</td>
@@ -124,7 +124,7 @@ aclnnStatus aclnnInplacePartialRotaryMul(
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>4</td>
-      <td>×</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>rotary_mode</td>
@@ -244,7 +244,7 @@ aclnnStatus aclnnInplacePartialRotaryMul(
 
 - 确定性计算：
   - aclnnInplacePartialRotaryMul默认确定性实现。
-- 不支持非连续。
+- 输入张量xRef仅支持连续Tensor，不支持非连续Tensor（xRef为Inplace模式原地写回，非连续时无法正确写回结果）；cos、sin支持非连续Tensor。
 - 仅支持interleave模式（rotary_mode = 1）。
 - Inplace执行：输入xRef和输出共享同一个Tensor，计算结果直接写回输入xRef。
 - 输入张量xRef的shape为BSND排布。各参数的shape约束可以描述如下：
