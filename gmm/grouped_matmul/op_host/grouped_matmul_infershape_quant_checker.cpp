@@ -579,15 +579,35 @@ but the actual x dim num is [%zu], actual weight dim num is [%zu].",
     }
     OP_CHECK_IF(CheckShapeForBias(context) != ge::GRAPH_SUCCESS,
                 OP_LOGE(context->GetNodeName(), "CheckShapeForBias failed."), return ge::GRAPH_FAILED);
+    const bool hasScale = IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_SCALE, 0));
     OP_CHECK_IF(
-        gmmAttrs.outputDtype != GMM_OUT_DTYPE_INT32 &&
-            !IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_SCALE, 0)),
+        gmmAttrs.outputDtype != GMM_OUT_DTYPE_INT32 && !hasScale,
         OP_LOGE(context->GetNodeName(), "When output dtype is not int32, the 1st tensor of scale cannot be empty."),
         return ge::GRAPH_FAILED);
-    OP_CHECK_IF((gmmAttrs.outputDtype == GMM_OUT_DTYPE_DEFAULT || gmmAttrs.outputDtype == GMM_OUT_DTYPE_INT8) &&
-                    IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_PERTOKEN_SCALE, 0)),
-                OP_LOGE(context->GetNodeName(), "per_token_scale must be empty when the output dtype is INT8."),
-                return ge::GRAPH_FAILED);
+    // per_token_scale must be empty in static quantization
+    if (gmmAttrs.groupType == GMM_SPLIT_M &&
+        IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_PERTOKEN_SCALE, 0))) {
+        const auto xDtype = context->GetDynamicInputDesc(GMM_INDEX_IN_X, 0)->GetDataType();
+        const auto weightDtype = context->GetDynamicInputDesc(GMM_INDEX_IN_WEIGHT, 0)->GetDataType();
+        const auto* scaleDesc = context->GetDynamicInputDesc(GMM_INDEX_IN_SCALE, 0);
+        const auto scaleDtype = scaleDesc != nullptr ? scaleDesc->GetDataType() : ge::DT_UNDEFINED;
+        const bool hasPackedScale = hasScale && (scaleDtype == ge::DT_INT64 || scaleDtype == ge::DT_UINT64);
+        const bool isInt8Pair = xDtype == ge::DT_INT8 && weightDtype == ge::DT_INT8;
+        const bool isFp8Pair = (xDtype == ge::DT_FLOAT8_E4M3FN || xDtype == ge::DT_FLOAT8_E5M2) &&
+                               (weightDtype == ge::DT_FLOAT8_E4M3FN || weightDtype == ge::DT_FLOAT8_E5M2);
+        const bool isHiFloat8Pair = xDtype == ge::DT_HIFLOAT8 && weightDtype == ge::DT_HIFLOAT8;
+        const auto outputDtype = gmmAttrs.outputDtype;
+        const bool isFp16OrBf16Output = outputDtype == GMM_OUT_DTYPE_FLOAT16 || outputDtype == GMM_OUT_DTYPE_BF16;
+        const bool isStaticInt8Pair =
+            isInt8Pair && ((outputDtype == GMM_OUT_DTYPE_INT32 && (!hasScale || hasPackedScale)) ||
+                           (hasPackedScale && (isFp16OrBf16Output || outputDtype == GMM_OUT_DTYPE_DEFAULT ||
+                                               outputDtype == GMM_OUT_DTYPE_INT8)));
+        const bool isStaticFp8Pair = (isFp8Pair || isHiFloat8Pair) && hasPackedScale &&
+                                     (isFp16OrBf16Output || outputDtype == GMM_OUT_DTYPE_FLOAT);
+        OP_CHECK_IF(isStaticInt8Pair || isStaticFp8Pair,
+                    OP_LOGE(context->GetNodeName(), "per_token_scale must be empty in static quantization."),
+                    return ge::GRAPH_FAILED);
+    }
     OP_CHECK_IF(CheckShapeForQuantParam(context, gmmAttrs) != ge::GRAPH_SUCCESS,
                 OP_LOGE(context->GetNodeName(), "CheckShapeForQuantParam failed."), return ge::GRAPH_FAILED);
 
