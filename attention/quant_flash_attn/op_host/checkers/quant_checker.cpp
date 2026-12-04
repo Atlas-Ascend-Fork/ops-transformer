@@ -1281,6 +1281,18 @@ ge::graphStatus QuantChecker::CheckFeature(const QfaTilingInfo& qfaInfo)
                                                           "GQA FP8 fullquant only supports head_dim_v = 128"),
                     return ge::GRAPH_FAILED);
     }
+    if (qfaInfo.quantMode == QfaQuantMode::A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32) {
+        constexpr int64_t MXFP8_ASYM_HEAD_DIM = 192;
+        constexpr int64_t MXFP8_ASYM_V_HEAD_DIM = 128;
+        OP_CHECK_IF(
+            qfaInfo.qkHeadDim != qfaInfo.vHeadDim &&
+                (qfaInfo.qkHeadDim != MXFP8_ASYM_HEAD_DIM || qfaInfo.vHeadDim != MXFP8_ASYM_V_HEAD_DIM),
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                qfaInfo.opName, "head_dim, head_dim_v",
+                (std::to_string(qfaInfo.qkHeadDim) + ", " + std::to_string(qfaInfo.vHeadDim)).c_str(),
+                "In MxFP8 scenario, when head_dim != head_dim_v, only head_dim=192 and head_dim_v=128 is supported"),
+            return ge::GRAPH_FAILED);
+    }
     if (CheckShapeMatch(qfaInfo) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
