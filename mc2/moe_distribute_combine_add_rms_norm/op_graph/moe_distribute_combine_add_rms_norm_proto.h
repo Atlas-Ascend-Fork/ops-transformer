@@ -24,7 +24,7 @@ namespace ge {
 * @par Inputs
 * Fourteen inputs, including:
 * @li expand_x: A tensor. The characteristics of the extended token based on expandIds. Support dtype: bfloat16,
-dimension must be 2, Support Shape: (A * world_size, H), support format: ND.
+dimension must be 2, Support Shape: (A, H), support format: ND.
 * @li expert_ids: A tensor. The topK expert index for each token. Support dtype: int32, dimension must be 2, Support
 Shape: (BS, K), support format: ND.
 * @li assist_info_for_combine: A tensor. An output of MoeDistributeDispatch. Support dtype: int32, dimension must be 1,
