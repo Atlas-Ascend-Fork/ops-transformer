@@ -47,8 +47,6 @@ private:
     __aicore__ inline LocalTensor<int32_t> LoadTopkToUb(uint64_t gmIndex, uint32_t count);
     __aicore__ inline int32_t GetTopkIdx(const LocalTensor<int32_t>& topkUb, bool useUbTopk, uint64_t topkGmOffset,
                                          int64_t blkIdx, const FagRunInfo& runInfo);
-    // WRITE_DV=false 时只散写 dk（KV_MERGE 已把 dv 累加进 dk）
-    template <bool WRITE_DV>
     __aicore__ inline void ScatterRowsToGm(const GlobalTensor<CALC_TYPE>& dkOutGm,
                                            const GlobalTensor<CALC_TYPE>& dvOutGm,
                                            const LocalTensor<CALC_TYPE>& dkInTensor,
@@ -848,7 +846,6 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::InitCubeVecSharedParams(FagCV
 // UB 里连续 rowCount 行按 topk 散写回 dk/dv workspace。cursor 跨 UB tile 连续推进：
 // 一个 block 的 blockSize 行在 mm4/mm5 与 dk/dv 上都连续，同一 block 内的行合成一次 DataCopy。
 TEMPLATES_DEF_NO_DEFAULT
-template <bool WRITE_DV>
 __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterRowsToGm(
     const GlobalTensor<CALC_TYPE>& dkOutGm, const GlobalTensor<CALC_TYPE>& dvOutGm,
     const LocalTensor<CALC_TYPE>& dkInTensor, const LocalTensor<CALC_TYPE>& dvInTensor,
@@ -858,17 +855,26 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterRowsToGm(
 {
     const int64_t blockSize = constInfo.selectedBlockSize;
     const int64_t dSizeV = constInfo.commonConstInfo.dSizeV;
+    if constexpr (KV_MERGE) {
+        PipeBarrier<PIPE_V>();
+        for (int64_t row = 0; row < rowCount; row++) {
+            Add(dkInTensor[row * HEAD_DIM_ALIGN], dkInTensor[row * HEAD_DIM_ALIGN], dvInTensor[row * dSizeV], dSizeV);
+        }
+        PipeBarrier<PIPE_V>();
+        SetFlag<HardEvent::V_MTE3>(eventIDVToMTE3);
+        WaitFlag<HardEvent::V_MTE3>(eventIDVToMTE3);
+    }
     int64_t row = 0;
     while (row < rowCount) {
         int64_t runRows = Min<int64_t>(blockSize - cursor.rowInBlk, rowCount - row);
         if (cursor.s2Idx >= 0) {
-            if constexpr (WRITE_DV) {
+            if constexpr (!KV_MERGE) {
                 SetFlag<HardEvent::V_MTE3>(eventIDVToMTE3);
                 WaitFlag<HardEvent::V_MTE3>(eventIDVToMTE3);
             }
             int64_t dstRow = static_cast<int64_t>(cursor.s2Idx) * blockSize + cursor.rowInBlk;
             DataCopy(dkOutGm[dstRow * HEAD_DIM_ALIGN], dkInTensor[row * HEAD_DIM_ALIGN], runRows * HEAD_DIM_ALIGN);
-            if constexpr (WRITE_DV) {
+            if constexpr (!KV_MERGE) {
                 DataCopy(dvOutGm[dstRow * dSizeV], dvInTensor[row * dSizeV], runRows * dSizeV);
             }
         }
@@ -960,8 +966,8 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAddHead64(const Global
         DataCopy(dvInTensor[dvOff], mm5ResWorkSpaceGm[currentMm5SrcOffset + loop * dvSlot], dvSlot);
         SetFlag<HardEvent::MTE2_V>(eventIDMTE2ToV);
         WaitFlag<HardEvent::MTE2_V>(eventIDMTE2ToV);
-        ScatterRowsToGm<true>(dkOutGm, dvOutGm, dkInTensor[dkOff], dvInTensor[dvOff], topkUb, useUbTopk, gmOffset,
-                              curCoreBlkSize, constInfo, UB_ROW_SIZE, cursor, eventIDVToMTE3, runInfo);
+        ScatterRowsToGm(dkOutGm, dvOutGm, dkInTensor[dkOff], dvInTensor[dvOff], topkUb, useUbTopk, gmOffset,
+                        curCoreBlkSize, constInfo, UB_ROW_SIZE, cursor, eventIDVToMTE3, runInfo);
         SetFlag<HardEvent::MTE3_MTE2>(backEvent);
         pingPong = 1 - pingPong;
     }
@@ -978,8 +984,8 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAddHead64(const Global
     DataCopy(dvInTensor[dvOff], mm5ResWorkSpaceGm[currentMm5SrcOffset + (maxLoops - 1) * dvSlot], tailRows * 512);
     SetFlag<HardEvent::MTE2_V>(eventIDMTE2ToV);
     WaitFlag<HardEvent::MTE2_V>(eventIDMTE2ToV);
-    ScatterRowsToGm<true>(dkOutGm, dvOutGm, dkInTensor[dkOff], dvInTensor[dvOff], topkUb, useUbTopk, gmOffset,
-                          curCoreBlkSize, constInfo, tailRows, cursor, eventIDVToMTE3, runInfo);
+    ScatterRowsToGm(dkOutGm, dvOutGm, dkInTensor[dkOff], dvInTensor[dvOff], topkUb, useUbTopk, gmOffset, curCoreBlkSize,
+                    constInfo, tailRows, cursor, eventIDVToMTE3, runInfo);
     SetFlag<HardEvent::MTE3_MTE2>(backEvent);
     SetAtomicNone();
     dSOutQue.FreeTensor(dkInTensor);
@@ -1045,18 +1051,8 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAdd(const GlobalTensor
                  UB_ROW_SIZE * constInfo.commonConstInfo.dSizeV);
         SetFlag<HardEvent::MTE2_V>(eventIDMTE2ToV);
         WaitFlag<HardEvent::MTE2_V>(eventIDMTE2ToV);
-        if constexpr (KV_MERGE) {
-            PipeBarrier<PIPE_V>();
-            for (int64_t row = 0; row < UB_ROW_SIZE; row++) {
-                Add(dkInTensor[row * HEAD_DIM_ALIGN], dkInTensor[row * HEAD_DIM_ALIGN],
-                    dvInTensor[row * constInfo.commonConstInfo.dSizeV], constInfo.commonConstInfo.dSizeV);
-            }
-            PipeBarrier<PIPE_V>();
-            SetFlag<HardEvent::V_MTE3>(eventIDVToMTE3);
-            WaitFlag<HardEvent::V_MTE3>(eventIDVToMTE3);
-        }
-        ScatterRowsToGm<(!KV_MERGE)>(dkOutGm, dvOutGm, dkInTensor, dvInTensor, topkUb, useUbTopk, gmOffset,
-                                     curCoreBlkSize, constInfo, UB_ROW_SIZE, cursor, eventIDVToMTE3, runInfo);
+        ScatterRowsToGm(dkOutGm, dvOutGm, dkInTensor, dvInTensor, topkUb, useUbTopk, gmOffset, curCoreBlkSize,
+                        constInfo, UB_ROW_SIZE, cursor, eventIDVToMTE3, runInfo);
         SetFlag<HardEvent::MTE3_MTE2>(eventIDMTE3ToMTE2);
     }
 
@@ -1072,18 +1068,8 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAdd(const GlobalTensor
              tailRows * constInfo.commonConstInfo.dSizeV);
     SetFlag<HardEvent::MTE2_V>(eventIDMTE2ToV);
     WaitFlag<HardEvent::MTE2_V>(eventIDMTE2ToV);
-    if constexpr (KV_MERGE) {
-        PipeBarrier<PIPE_V>();
-        for (int64_t row = 0; row < tailRows; row++) {
-            Add(dkInTensor[row * HEAD_DIM_ALIGN], dkInTensor[row * HEAD_DIM_ALIGN],
-                dvInTensor[row * constInfo.commonConstInfo.dSizeV], constInfo.commonConstInfo.dSizeV);
-        }
-        PipeBarrier<PIPE_V>();
-        SetFlag<HardEvent::V_MTE3>(eventIDVToMTE3);
-        WaitFlag<HardEvent::V_MTE3>(eventIDVToMTE3);
-    }
-    ScatterRowsToGm<(!KV_MERGE)>(dkOutGm, dvOutGm, dkInTensor, dvInTensor, topkUb, useUbTopk, gmOffset, curCoreBlkSize,
-                                 constInfo, tailRows, cursor, eventIDVToMTE3, runInfo);
+    ScatterRowsToGm(dkOutGm, dvOutGm, dkInTensor, dvInTensor, topkUb, useUbTopk, gmOffset, curCoreBlkSize, constInfo,
+                    tailRows, cursor, eventIDVToMTE3, runInfo);
     SetFlag<HardEvent::MTE3_MTE2>(eventIDMTE3ToMTE2);
     SetAtomicNone();
     WaitFlag<HardEvent::MTE3_MTE2>(eventIDMTE3ToMTE2);
@@ -1189,18 +1175,8 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAddDeter(const GlobalT
                      UB_ROW_SIZE * constInfo.commonConstInfo.dSizeV);
             SetFlag<HardEvent::MTE2_V>(eventIDMTE2ToV);
             WaitFlag<HardEvent::MTE2_V>(eventIDMTE2ToV);
-            if constexpr (KV_MERGE) {
-                PipeBarrier<PIPE_V>();
-                for (int64_t row = 0; row < UB_ROW_SIZE; row++) {
-                    Add(dkInTensor[row * HEAD_DIM_ALIGN], dkInTensor[row * HEAD_DIM_ALIGN],
-                        dvInTensor[row * constInfo.commonConstInfo.dSizeV], constInfo.commonConstInfo.dSizeV);
-                }
-                PipeBarrier<PIPE_V>();
-                SetFlag<HardEvent::V_MTE3>(eventIDVToMTE3);
-                WaitFlag<HardEvent::V_MTE3>(eventIDVToMTE3);
-            }
-            ScatterRowsToGm<(!KV_MERGE)>(dkOutGm, dvOutGm, dkInTensor, dvInTensor, topkUbUnused, false, gmOffset,
-                                         currentCoreBlkSize, constInfo, UB_ROW_SIZE, cursor, eventIDVToMTE3, runInfo);
+            ScatterRowsToGm(dkOutGm, dvOutGm, dkInTensor, dvInTensor, topkUbUnused, false, gmOffset, currentCoreBlkSize,
+                            constInfo, UB_ROW_SIZE, cursor, eventIDVToMTE3, runInfo);
             SetFlag<HardEvent::MTE3_MTE2>(eventIDMTE3ToMTE2);
         }
 
@@ -1217,18 +1193,8 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAddDeter(const GlobalT
             tailRows * constInfo.commonConstInfo.dSizeV);
         SetFlag<HardEvent::MTE2_V>(eventIDMTE2ToV);
         WaitFlag<HardEvent::MTE2_V>(eventIDMTE2ToV);
-        if constexpr (KV_MERGE) {
-            PipeBarrier<PIPE_V>();
-            for (int64_t row = 0; row < tailRows; row++) {
-                Add(dkInTensor[row * HEAD_DIM_ALIGN], dkInTensor[row * HEAD_DIM_ALIGN],
-                    dvInTensor[row * constInfo.commonConstInfo.dSizeV], constInfo.commonConstInfo.dSizeV);
-            }
-            PipeBarrier<PIPE_V>();
-            SetFlag<HardEvent::V_MTE3>(eventIDVToMTE3);
-            WaitFlag<HardEvent::V_MTE3>(eventIDVToMTE3);
-        }
-        ScatterRowsToGm<(!KV_MERGE)>(dkOutGm, dvOutGm, dkInTensor, dvInTensor, topkUbUnused, false, gmOffset,
-                                     currentCoreBlkSize, constInfo, tailRows, cursor, eventIDVToMTE3, runInfo);
+        ScatterRowsToGm(dkOutGm, dvOutGm, dkInTensor, dvInTensor, topkUbUnused, false, gmOffset, currentCoreBlkSize,
+                        constInfo, tailRows, cursor, eventIDVToMTE3, runInfo);
         SetFlag<HardEvent::MTE3_MTE2>(eventIDMTE3ToMTE2);
         WaitFlag<HardEvent::MTE3_MTE2>(eventIDMTE3ToMTE2);
         // V核同步等待所有V核完成某一个C核上S2的计算

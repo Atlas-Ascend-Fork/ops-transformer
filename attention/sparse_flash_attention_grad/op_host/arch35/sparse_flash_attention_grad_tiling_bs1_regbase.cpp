@@ -34,9 +34,9 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetShapeAttrsInfo()
     /*
     Get all shape info and attr
     */
-    opName = context_->GetNodeName();
-    OP_CHECK_IF(context_ == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "context is nullptr."),
+    OP_CHECK_IF(context_ == nullptr, OPS_REPORT_VECTOR_INNER_ERR("SparseFlashAttentionGrad", "context is nullptr."),
                 return ge::GRAPH_FAILED);
+    opName = context_->GetNodeName();
     OP_CHECK_IF(context_->GetAttrs() == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "GetAttrs is nullptr."),
                 return ge::GRAPH_FAILED);
 

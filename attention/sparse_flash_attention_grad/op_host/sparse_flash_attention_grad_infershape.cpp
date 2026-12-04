@@ -153,16 +153,17 @@ ge::graphStatus InferShape4SparseFlashAttentionGrad(gert::InferShapeContext* con
         *dkRopeShape = *keyRopeShape;
     }
 
-    // d_sinks shape 随 sinks：sinks 存在时 = sinks shape ([N1])，否则强制返回空 (shape [0])
     gert::Shape* dSinksShape = context->GetOutputShape(static_cast<size_t>(OutputIndex::D_SINKS));
-    OP_CHECK_IF(dSinksShape == nullptr,
+    const bool hasSinks = sinksShape != nullptr && sinksShape->GetDimNum() > 0 &&
+                          !(sinksShape->GetDimNum() == 1 && sinksShape->GetDim(0) == 0);
+    OP_CHECK_IF(hasSinks && dSinksShape == nullptr,
                 REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
                                           (std::vector<const char*>{Ops::Base::GetOpInfo(context).c_str(),
                                                                     "d_sinks is null; InferShape cannot continue"})),
                 return ge::GRAPH_FAILED);
-    if (sinksShape != nullptr && sinksShape->GetDimNum() > 0) {
+    if (hasSinks) {
         *dSinksShape = *sinksShape;
-    } else {
+    } else if (dSinksShape != nullptr) {
         dSinksShape->SetDimNum(1);
         dSinksShape->SetDim(0, 0);
     }
