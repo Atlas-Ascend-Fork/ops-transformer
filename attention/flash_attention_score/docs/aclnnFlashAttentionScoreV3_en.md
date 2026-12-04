@@ -28,7 +28,7 @@
 - Description: Computes self-attention using the FlashAttention algorithm in training use cases. Supports the sink function to adapt to the gptoss model, benchmarking against competitor products. **The difference from the [aclnnFlashAttentionScoreV2](./aclnnFlashAttentionScoreV2_en.md) API is that the optional input `sinkOptional` is added.**
 
   <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>: The sinkOptional parameter is not currently supported.
+  - <term>Ascend 950PR&950DT products</term>: In CANN 9.3.0, `sinkOptional` is supported when query, key, and value are FLOAT16 tensors in BNSD layout.
 
   <!-- end id7 -->
 
@@ -207,7 +207,7 @@ aclnnStatus aclnnFlashAttentionScoreV3(
         <td>sink in the formula.</td>
         <td>          <ul>
               <li>Provides the sink function.</li>
-              <li>The input shape must be [headNum].</li>
+              <li>The input shape is [headNum], with one sink value per query head.</li>
           </ul>
         </td>
         <td>FLOAT32</td>
