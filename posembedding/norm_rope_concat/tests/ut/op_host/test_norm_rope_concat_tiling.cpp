@@ -214,55 +214,51 @@ TEST_F(NormRopeConcatTiling, norm_rope_concat_tiling_output_valid_without_encode
     EXPECT_TRUE(ExecuteTiling(MakeTilingPara(out, false, 0, 0, false, &compileInfo), tilingInfo));
 }
 
-// queryOutput末维偏小时kernel会按headDim写出声明缓冲区，tiling仅告警不阻断
+// queryOutput末维小于推导值时kernel会按headDim写出声明缓冲区，tiling应拒绝
 TEST_F(NormRopeConcatTiling, norm_rope_concat_tiling_output_head_dim_invalid)
 {
     optiling::NormRopeConcatCompileInfo compileInfo = {};
     OutputShapes out;
     out.query = {BATCH, HEAD, TOTAL_SEQ, DIM / 2};
-    TilingInfo tilingInfo;
-    EXPECT_TRUE(ExecuteTiling(MakeTilingPara(out, true, 0, 0, false, &compileInfo), tilingInfo));
+    ExecuteTestCase(MakeTilingPara(out, true, 0, 0, false, &compileInfo), ge::GRAPH_FAILED);
 }
 
-// 输出的seq维、head数维与推导结果不一致时仅告警
+// 输出的seq维、head数维与推导结果不一致时应拒绝
 TEST_F(NormRopeConcatTiling, norm_rope_concat_tiling_output_seq_head_invalid)
 {
     optiling::NormRopeConcatCompileInfo compileInfo = {};
     OutputShapes out;
     out.query = {BATCH, HEAD, SEQ, DIM};
-    TilingInfo tilingInfo;
-    EXPECT_TRUE(ExecuteTiling(MakeTilingPara(out, true, 0, 0, false, &compileInfo), tilingInfo));
+    ExecuteTestCase(MakeTilingPara(out, true, 0, 0, false, &compileInfo), ge::GRAPH_FAILED);
     out = OutputShapes();
     out.query = {BATCH, 2 * HEAD, TOTAL_SEQ, DIM};
-    EXPECT_TRUE(ExecuteTiling(MakeTilingPara(out, true, 0, 0, false, &compileInfo), tilingInfo));
+    ExecuteTestCase(MakeTilingPara(out, true, 0, 0, false, &compileInfo), ge::GRAPH_FAILED);
 }
 
-// keyOutput/valueOutput同样校验并告警
+// keyOutput/valueOutput同样校验，不一致时应拒绝
 TEST_F(NormRopeConcatTiling, norm_rope_concat_tiling_key_value_output_invalid)
 {
     optiling::NormRopeConcatCompileInfo compileInfo = {};
     OutputShapes out;
     out.key = {BATCH, HEAD, SEQ, DIM};
-    TilingInfo tilingInfo;
-    EXPECT_TRUE(ExecuteTiling(MakeTilingPara(out, true, 0, 0, false, &compileInfo), tilingInfo));
+    ExecuteTestCase(MakeTilingPara(out, true, 0, 0, false, &compileInfo), ge::GRAPH_FAILED);
     out = OutputShapes();
     out.value = {BATCH, HEAD, TOTAL_SEQ, DIM / 2};
-    EXPECT_TRUE(ExecuteTiling(MakeTilingPara(out, true, 0, 0, false, &compileInfo), tilingInfo));
+    ExecuteTestCase(MakeTilingPara(out, true, 0, 0, false, &compileInfo), ge::GRAPH_FAILED);
 }
 
-// 训练模式LayerNorm的均值/标准差倒数输出shape不合法时仅告警
+// 训练模式LayerNorm的均值/标准差倒数输出shape不合法时应拒绝
 TEST_F(NormRopeConcatTiling, norm_rope_concat_tiling_norm_stats_invalid)
 {
     optiling::NormRopeConcatCompileInfo compileInfo = {};
     OutputShapes out;
     SetValidStats(out);
     out.queryMean = {BATCH, SEQ, HEAD, 2};
-    TilingInfo tilingInfo;
-    EXPECT_TRUE(ExecuteTiling(MakeTilingPara(out, true, 1, 1, true, &compileInfo), tilingInfo));
+    ExecuteTestCase(MakeTilingPara(out, true, 1, 1, true, &compileInfo), ge::GRAPH_FAILED);
     out = OutputShapes();
     SetValidStats(out);
     out.addedKeyRstd = {BATCH, SEQ, HEAD, 1, 1};
-    EXPECT_TRUE(ExecuteTiling(MakeTilingPara(out, true, 1, 1, true, &compileInfo), tilingInfo));
+    ExecuteTestCase(MakeTilingPara(out, true, 1, 1, true, &compileInfo), ge::GRAPH_FAILED);
 }
 
 // 非连续输出视图：storage大于origin时不应被误杀（kernel按origin shape对应的连续布局写出）

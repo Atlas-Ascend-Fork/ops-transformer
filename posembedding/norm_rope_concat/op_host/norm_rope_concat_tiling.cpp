@@ -203,6 +203,12 @@ ge::graphStatus NormRopeConcatTiling::CheckOutputShape(gert::TilingContext* ctx,
     }
     // kernel按输入推导出的形状连续写出，使用origin shape与推导值比对
     const gert::Shape& originShape = GetCheckedShape(*shape);
+    // 未声明shape的调用方式无法校验，保持可用
+    if (originShape.GetDimNum() == 0) {
+        OP_LOGW(context_.opName, "[NormRopeConcat] output %s shape is empty, expected %s, skip shape check.", name,
+                ExpectedShapeToString(expectShape).c_str());
+        return ge::GRAPH_SUCCESS;
+    }
     bool matched = originShape.GetDimNum() == expectShape.size();
     for (size_t i = 0; matched && i < expectShape.size(); ++i) {
         // 动态shape场景下未知维(-1)不参与比较
@@ -212,10 +218,12 @@ ge::graphStatus NormRopeConcatTiling::CheckOutputShape(gert::TilingContext* ctx,
         matched = originShape.GetDim(i) == expectShape[i];
     }
     if (!matched) {
-        OP_LOGW(context_.opName,
-                "[NormRopeConcat] output %s shape %s does not match the shape derived from inputs %s, "
-                "kernel will still write by the derived shape.",
-                name, ShapeToString(originShape).c_str(), ExpectedShapeToString(expectShape).c_str());
+        const std::string reason = "the output shape must match the shape derived from inputs " +
+                                   ExpectedShapeToString(expectShape) +
+                                   ", otherwise the kernel will write out of bounds or leave data unwritten";
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_.opName, name, ShapeToString(originShape).c_str(),
+                                              reason.c_str());
+        return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -228,8 +236,7 @@ ge::graphStatus NormRopeConcatTiling::CheckStatsOutput(gert::TilingContext* ctx,
     if (shape == nullptr || GetCheckedShape(*shape).GetDimNum() == 0) {
         return ge::GRAPH_SUCCESS;
     }
-    (void)CheckOutputShape(ctx, index, name, expectShape);
-    return ge::GRAPH_SUCCESS;
+    return CheckOutputShape(ctx, index, name, expectShape);
 }
 
 ge::graphStatus NormRopeConcatTiling::CheckOutput(gert::TilingContext* ctx)
@@ -240,33 +247,39 @@ ge::graphStatus NormRopeConcatTiling::CheckOutput(gert::TilingContext* ctx)
     const std::vector<int64_t> queryOutputShape{batchSize_, headNum_, totalQuerySeq_, headDim_};
     const std::vector<int64_t> keyOutputShape{batchSize_, headNum_, totalKeySeq_, headDim_};
     const std::vector<int64_t> valueOutputShape{batchSize_, headNum_, totalValueSeq_, headDim_};
-    (void)CheckOutputShape(ctx, queryOutput, "query_output", queryOutputShape);
-    (void)CheckOutputShape(ctx, keyOutput, "key_output", keyOutputShape);
-    (void)CheckOutputShape(ctx, valueOutput, "value_output", valueOutputShape);
+    if (CheckOutputShape(ctx, queryOutput, "query_output", queryOutputShape) != ge::GRAPH_SUCCESS ||
+        CheckOutputShape(ctx, keyOutput, "key_output", keyOutputShape) != ge::GRAPH_SUCCESS ||
+        CheckOutputShape(ctx, valueOutput, "value_output", valueOutputShape) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
 
     const bool isTraining = *(context_.isTraining);
     // LayerNorm且训练模式下kernel才会输出均值/标准差倒数，其余场景不校验，保持已有调用方式不受影响
     if (isTraining && IsLayerNormType(*(context_.normType))) {
-        (void)CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_QUERY_MEAN_INDEX), "norm_query_mean",
-                               {batchSize_, querySeq_, headNum_, 1});
-        (void)CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_QUERY_RSTD_INDEX), "norm_query_rstd",
-                               {batchSize_, querySeq_, headNum_, 1});
-        (void)CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_KEY_MEAN_INDEX), "norm_key_mean",
-                               {batchSize_, keySeq_, headNum_, 1});
-        (void)CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_KEY_RSTD_INDEX), "norm_key_rstd",
-                               {batchSize_, keySeq_, headNum_, 1});
+        if (CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_QUERY_MEAN_INDEX), "norm_query_mean",
+                             {batchSize_, querySeq_, headNum_, 1}) != ge::GRAPH_SUCCESS ||
+            CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_QUERY_RSTD_INDEX), "norm_query_rstd",
+                             {batchSize_, querySeq_, headNum_, 1}) != ge::GRAPH_SUCCESS ||
+            CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_KEY_MEAN_INDEX), "norm_key_mean",
+                             {batchSize_, keySeq_, headNum_, 1}) != ge::GRAPH_SUCCESS ||
+            CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_KEY_RSTD_INDEX), "norm_key_rstd",
+                             {batchSize_, keySeq_, headNum_, 1}) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
     }
     if (isTraining && IsLayerNormType(*(context_.normAddedType))) {
         const std::vector<int64_t> addedQueryStatsShape{batchSize_, encoderQuerySeq_, headNum_, 1};
         const std::vector<int64_t> addedKeyStatsShape{batchSize_, encoderKeySeq_, headNum_, 1};
-        (void)CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_ADDED_QUERY_MEAN_INDEX),
-                               "norm_added_query_mean", addedQueryStatsShape);
-        (void)CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_ADDED_QUERY_RSTD_INDEX),
-                               "norm_added_query_rstd", addedQueryStatsShape);
-        (void)CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_ADDED_KEY_MEAN_INDEX),
-                               "norm_added_key_mean", addedKeyStatsShape);
-        (void)CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_ADDED_KEY_RSTD_INDEX),
-                               "norm_added_key_rstd", addedKeyStatsShape);
+        if (CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_ADDED_QUERY_MEAN_INDEX),
+                             "norm_added_query_mean", addedQueryStatsShape) != ge::GRAPH_SUCCESS ||
+            CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_ADDED_QUERY_RSTD_INDEX),
+                             "norm_added_query_rstd", addedQueryStatsShape) != ge::GRAPH_SUCCESS ||
+            CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_ADDED_KEY_MEAN_INDEX),
+                             "norm_added_key_mean", addedKeyStatsShape) != ge::GRAPH_SUCCESS ||
+            CheckStatsOutput(ctx, static_cast<size_t>(OutputIndexForward::NORM_ADDED_KEY_RSTD_INDEX),
+                             "norm_added_key_rstd", addedKeyStatsShape) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
     }
     return ge::GRAPH_SUCCESS;
 }
