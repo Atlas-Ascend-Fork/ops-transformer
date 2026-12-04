@@ -101,24 +101,21 @@ int GenTensorData(const std::vector<int64_t>& shape, Tensor& tensor, TensorDesc&
     const int64_t elem_num = GetShapeSize(shape);
     const uint32_t dtype_size = GetDataTypeSize(dtype);
     const uint32_t byte_len = static_cast<uint32_t>(elem_num * dtype_size);
-    uint8_t* data = new (std::nothrow) uint8_t[byte_len];
-    if (data == nullptr) {
-        return FAILED;
-    }
+    std::vector<uint8_t> data(byte_len);
 
     if (dtype == ge::DT_FLOAT) {
-        auto* float_data = reinterpret_cast<float*>(data);
+        auto* float_data = reinterpret_cast<float*>(data.data());
         for (int64_t i = 0; i < elem_num; ++i) {
             float_data[i] = 0.01f * static_cast<float>((i % 17) - 8);
         }
     } else {
-        auto* half_data = reinterpret_cast<uint16_t*>(data);
+        auto* half_data = reinterpret_cast<uint16_t*>(data.data());
         for (int64_t i = 0; i < elem_num; ++i) {
             half_data[i] = static_cast<uint16_t>(0x3f80 + (i % 7));
         }
     }
 
-    tensor = Tensor(desc, data, byte_len);
+    tensor = Tensor(desc, data.data(), byte_len);
     return SUCCESS;
 }
 
@@ -302,6 +299,7 @@ int RunCase(Session& session, uint32_t graphId, const TestCase& testCase)
 int main()
 {
     printf("%s - INFO - [XIR]: Start to initialize ge\n", GetTime().c_str());
+    // Fill in the deviceId based on your actual device.
     std::map<AscendString, AscendString> global_options = {{"ge.exec.deviceId", "0"}, {"ge.graphRunMode", "1"}};
     Status ret = ge::GEInitialize(global_options);
     if (ret != SUCCESS) {

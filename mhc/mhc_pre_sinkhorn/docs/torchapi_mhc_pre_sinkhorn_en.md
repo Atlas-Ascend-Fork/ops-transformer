@@ -33,12 +33,17 @@
 
 - **Formula**:
 
+  In the formulas below, $\varphi^{pre}_{l}$, $\varphi^{post}_{l}$, and $\varphi^{res}_{l}$ are consecutive slices of $\varphi$ along dimension 0 (output rows), containing $n$, $n$, and $n^2$ rows, with shapes $(n,nc)$, $(n,nc)$, and $(n^2,nc)$, respectively. Each projection multiplies $\hat{z}$, whose last dimension has length $nc$, by the transpose of the corresponding slice. The $n^2$ residual projection results are reshaped in row-major order to $(n,n)$ before Sinkhorn normalization.
+
   $$
   \begin{aligned}
-  \vec{x^{'}_{l}} &= \frac{1}{\sqrt{\frac{1}{d} \sum_{\dim=-2,\text{keepdim}=\text{True}} x_i^2 + \epsilon_{norm}}}\\
-  p^{pre}_l &= \alpha^{pre}_{l} \cdot(\vec{x^{'}_{l}}\varphi^{pre}_{l}) + b^{pre}_{l}\\
-  H^{post}_l &= \alpha^{post}_{l} \cdot(\vec{x^{'}_{l}}\varphi^{post}_{l}) + b^{post}_{l}\\
-  H^{res}_l &= \alpha^{res}_{l} \cdot(\vec{x^{'}_{l}}\varphi^{res}_{l}) + b^{res}_{l}\\
+  D &= n \cdot c,\quad z = \mathrm{flatten}(x,\ \text{last two dims})\\
+  \mathbf{invRms} &= \left(\frac{1}{D}\sum_{j=0}^{D-1} z_j^2 + \epsilon_{norm}\right)^{-\frac{1}{2}}\\
+  \hat{z} &= z \cdot \mathbf{invRms}\\
+  \mathbf{hcBeforeNorm} &= z\varphi^{\mathsf{T}},\quad \mathbf{normalized} = \mathbf{hcBeforeNorm}\cdot\mathbf{invRms} = \hat{z}\varphi^{\mathsf{T}}\\
+  p^{pre}_l &= \alpha^{pre}_{l} \cdot(\hat{z}(\varphi^{pre}_{l})^{\mathsf{T}}) + b^{pre}_{l}\\
+  H^{post}_l &= \alpha^{post}_{l} \cdot(\hat{z}(\varphi^{post}_{l})^{\mathsf{T}}) + b^{post}_{l}\\
+  H^{res}_l &= \alpha^{res}_{l} \cdot(\hat{z}(\varphi^{res}_{l})^{\mathsf{T}}) + b^{res}_{l}\\
   H^{pre}_l &= \sigma (p^{pre}_{l}) + \epsilon_{hc}\\
   H^{post}_l &= 2\sigma (H^{post}_{l})\\
   h_{in} &=\vec{x_{l}}H^{pre}_l
@@ -131,7 +136,7 @@ Import this public Python wrapper with `from cann_ops_transformer.ops import mhc
         <td>phi</td>
         <td>Tensor</td>
         <td>Required</td>
-        <td>Parameter matrix of MHC. Corresponds to <span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>pre</sup>, <span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>post</sup>, <span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>res</sup> in the formula. It is split along the N axis into (N, N*C), (N, N*C), and (N*N, N*C).</td>
+        <td>Parameter matrix of MHC. Corresponds to <span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>pre</sup>, <span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>post</sup>, <span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>res</sup> in the formula. It is split along dimension 0 (output rows) into (N, N*C), (N, N*C), and (N*N, N*C).</td>
         <td>float32</td>
         <td>(N*N+2*N, N*C)</td>
     </tr>

@@ -288,6 +288,7 @@ void FreeDeviceMemory(Tensors& tensors)
 
 int main()
 {
+    // Fill in the deviceId based on your actual device.
     int32_t device_id = 0;
     aclrtContext context = nullptr;
     aclrtStream stream = nullptr;

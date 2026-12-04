@@ -325,6 +325,19 @@ TEST_F(MhcPreSinkhornTiling, DAV_3510_regbase_tilingdata_matches_pre_refactor)
     }
 }
 
+TEST_F(MhcPreSinkhornTiling, ascend950_empty_tensor_short_circuit)
+{
+    RegbaseTilingBaseline baseline{"empty_bs", 0, 4096, true, 262144, 0, 0, {}};
+    optiling::MhcPreSinkhornCompileInfo compileInfo = {baseline.coreNum, 0, baseline.ubSize, SYS_WORKSPACE_SIZE, 2};
+    auto tilingContext = BuildRegbaseTilingContext(baseline, &compileInfo);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(*tilingContext, tilingInfo));
+    EXPECT_EQ(tilingInfo.tilingKey, 0);
+    EXPECT_EQ(tilingInfo.blockNum, 1U);
+    ASSERT_EQ(tilingInfo.workspaceSizes.size(), 1U);
+    EXPECT_EQ(tilingInfo.workspaceSizes[0], 0);
+}
+
 TEST_F(MhcPreSinkhornTiling, DAV_3510_regbase_core_tiling_boundary_branches)
 {
     // These cases cover Ascend950-only common tiling boundaries: partial core rows, the dFactor path without

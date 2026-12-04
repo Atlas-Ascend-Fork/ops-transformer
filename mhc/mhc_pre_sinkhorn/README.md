@@ -13,16 +13,21 @@
 
 ## 功能说明
 
-- **算子功能**：基于一系列计算得到MHC架构中hidden层的$\mathbf{H}'_{\text{res}}$和$\mathbf{H}_{\text{post}}$投影矩阵以及Attention或MLP层的输入矩阵$\mathbf{h}_{\text{in}}$。对$\mathbf{H}'_{\text{res}}$矩阵执行Sinkhorn迭代归一化变换，最终得到双随机矩阵$\mathbf{H}_{\text{res}}$；支持输出中间计算结果，用于反向梯度计算。包括sigmoid计算之后的$\mathbf{H^{pre}_l}$矩阵、$\vec{x^{'}_{l}}$与$\mathbf{\varphi}$矩阵乘的结果，输入x的RmsNorm结果$\mathbf{\vec{x^{'}_{l}}}$、迭代过程中的中间归一化结果$\mathbf{normOut}$和求和结果$\mathbf{sumOut}$。可选输入`premix`用于替换$\mathbf{H^{pre}_l}$作为$\mathbf{h}_{\text{in}}$的加权系数（通常填上一层输出的h_pre）；传入`premix`时，即使`need_backward`为false也会输出有效的`h_pre`。算子在Cube中默认使用HF32计算模式；仅在<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上可通过可选属性`enable_hf32`控制（传入false切换为FP32），在<term>Ascend 950PR&950DT系列产品</term>上该属性无效。
+- **算子功能**：基于一系列计算得到MHC架构中hidden层的$\mathbf{H}'_{\text{res}}$和$\mathbf{H}_{\text{post}}$投影矩阵以及Attention或MLP层的输入矩阵$\mathbf{h}_{\text{in}}$。对$\mathbf{H}'_{\text{res}}$矩阵执行Sinkhorn迭代归一化变换，最终得到双随机矩阵$\mathbf{H}_{\text{res}}$；支持输出中间计算结果，用于反向梯度计算。包括sigmoid计算之后的$\mathbf{H^{pre}_l}$矩阵、输入x经RmsNorm归一化后的向量$\hat{z}$及其与$\mathbf{\varphi}$矩阵乘的结果、迭代过程中的中间归一化结果$\mathbf{normOut}$和求和结果$\mathbf{sumOut}$。可选输入`premix`用于替换$\mathbf{H^{pre}_l}$作为$\mathbf{h}_{\text{in}}$的加权系数（通常填上一层输出的h_pre）；传入`premix`时，即使`need_backward`为false也会输出有效的`h_pre`。算子在Cube中默认使用HF32计算模式；仅在<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上可通过可选属性`enable_hf32`控制（传入false切换为FP32），在<term>Ascend 950PR&950DT系列产品</term>上该属性无效。
 
 - **计算公式**：
 
+  下式中，$\varphi^{pre}_{l}$、$\varphi^{post}_{l}$和$\varphi^{res}_{l}$为$\varphi$沿第0维（输出行）依次按$n$、$n$、$n^2$行拆分得到的子矩阵，shape分别为$(n,nc)$、$(n,nc)$和$(n^2,nc)$。各投影将末维长度为$nc$的$\hat{z}$与对应子矩阵的转置相乘；残差分支的$n^2$个结果按行重排为$(n,n)$后执行Sinkhorn归一化。
+
   $$
   \begin{aligned}
-  \vec{x^{'}_{l}} &= \frac{1}{\sqrt{\frac{1}{d} \sum_{\dim=-2,\text{keepdim}=\text{True}} x_i^2 + \epsilon}}\\
-  H^{pre}_l &= \alpha^{pre}_{l} ·(\vec{x^{'}_{l}}\varphi^{pre}_{l}) + b^{pre}_{l}\\
-  H^{post}_l &= \alpha^{post}_{l} ·(\vec{x^{'}_{l}}\varphi^{post}_{l}) + b^{post}_{l}\\
-  H^{res}_l &= \alpha^{res}_{l} ·(\vec{x^{'}_{l}}\varphi^{res}_{l}) + b^{res}_{l}\\
+  D &= n \cdot c,\quad z = \mathrm{flatten}(x,\ \text{最后两维})\\
+  \mathbf{invRms} &= \left(\frac{1}{D}\sum_{j=0}^{D-1} z_j^2 + \epsilon\right)^{-\frac{1}{2}}\\
+  \hat{z} &= z \cdot \mathbf{invRms}\\
+  \mathbf{hcBeforeNorm} &= z\varphi^{\mathsf{T}},\quad \mathbf{normalized} = \mathbf{hcBeforeNorm}\cdot\mathbf{invRms} = \hat{z}\varphi^{\mathsf{T}}\\
+  H^{pre}_l &= \alpha^{pre}_{l} ·(\hat{z}(\varphi^{pre}_{l})^{\mathsf{T}}) + b^{pre}_{l}\\
+  H^{post}_l &= \alpha^{post}_{l} ·(\hat{z}(\varphi^{post}_{l})^{\mathsf{T}}) + b^{post}_{l}\\
+  H^{res}_l &= \alpha^{res}_{l} ·(\hat{z}(\varphi^{res}_{l})^{\mathsf{T}}) + b^{res}_{l}\\
   H^{pre}_l &= \sigma (H^{pre}_{l})\\
   H^{post}_l &= 2\sigma (H^{post}_{l})\\
   h_{in} &=\vec{x_{l}}H^{pre}_l

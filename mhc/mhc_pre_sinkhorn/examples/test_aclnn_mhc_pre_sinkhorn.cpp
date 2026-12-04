@@ -232,42 +232,42 @@ int CreateOutputTensors(const std::vector<int64_t>& hin_shape, const std::vector
 
 void DestroyTensors(Tensors& tensors)
 {
-    aclDestroyTensor(tensors.x);
-    aclDestroyTensor(tensors.phi);
-    aclDestroyTensor(tensors.alpha);
-    aclDestroyTensor(tensors.bias);
-    aclDestroyTensor(tensors.hin);
-    aclDestroyTensor(tensors.h_post);
-    aclDestroyTensor(tensors.h_res);
-    aclDestroyTensor(tensors.h_pre);
-    aclDestroyTensor(tensors.hc_before_norm);
-    aclDestroyTensor(tensors.inv_rms);
-    aclDestroyTensor(tensors.sum_out);
-    aclDestroyTensor(tensors.norm_out);
+    aclTensor* tensorList[] = {tensors.x,       tensors.phi,     tensors.alpha, tensors.bias,           tensors.hin,
+                               tensors.h_post,  tensors.h_res,   tensors.h_pre, tensors.hc_before_norm, tensors.inv_rms,
+                               tensors.sum_out, tensors.norm_out};
+    for (aclTensor* tensor : tensorList) {
+        if (tensor != nullptr) {
+            aclDestroyTensor(tensor);
+        }
+    }
 }
 
 void FreeDeviceMemory(Tensors& tensors)
 {
-    aclrtFree(tensors.x_addr);
-    aclrtFree(tensors.phi_addr);
-    aclrtFree(tensors.alpha_addr);
-    aclrtFree(tensors.bias_addr);
-    aclrtFree(tensors.hin_addr);
-    aclrtFree(tensors.h_post_addr);
-    aclrtFree(tensors.h_res_addr);
-    aclrtFree(tensors.h_pre_addr);
-    aclrtFree(tensors.hc_before_norm_addr);
-    aclrtFree(tensors.inv_rms_addr);
-    aclrtFree(tensors.sum_out_addr);
-    aclrtFree(tensors.norm_out_addr);
+    void* addrList[] = {tensors.x_addr,       tensors.phi_addr,     tensors.alpha_addr,
+                        tensors.bias_addr,    tensors.hin_addr,     tensors.h_post_addr,
+                        tensors.h_res_addr,   tensors.h_pre_addr,   tensors.hc_before_norm_addr,
+                        tensors.inv_rms_addr, tensors.sum_out_addr, tensors.norm_out_addr};
+    for (void* addr : addrList) {
+        if (addr != nullptr) {
+            aclrtFree(addr);
+        }
+    }
 }
 
 int main()
 {
+    // Fill in the deviceId based on your actual device.
     int32_t device_id = 0;
     aclrtContext context = nullptr;
     aclrtStream stream = nullptr;
     Tensors tensors;
+    int exit_code = -1;
+    int ret = 0;
+    uint64_t workspace_size = 0;
+    void* workspace_addr = nullptr;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclnn_ret = ACL_SUCCESS;
 
     int64_t bs = 2, seq_len = 128, n = 4, c = 4096;
     int64_t hc_mult = n;
@@ -290,37 +290,52 @@ int main()
     std::vector<int64_t> sum_out_shape = {num_iters * 2, bs, seq_len, n};
     std::vector<int64_t> norm_out_shape = {num_iters * 2, bs, seq_len, n, n};
 
-    int ret = InitAcl(device_id, context, stream);
-    CHECK_RET(ret == 0, LOG_PRINT("InitAcl failed, error: %d\n", ret); return -1);
+    ret = InitAcl(device_id, context, stream);
+    if (ret != 0) {
+        LOG_PRINT("InitAcl failed, error: %d\n", ret);
+        goto cleanup;
+    }
 
     ret = CreateInputTensors(x_shape, phi_shape, alpha_shape, bias_shape, tensors);
-    CHECK_RET(ret == 0, return -1);
+    if (ret != 0) {
+        goto cleanup;
+    }
 
     ret = CreateOutputTensors(hin_shape, h_post_shape, h_res_shape, h_pre_shape, hc_before_norm_shape, inv_rms_shape,
                               sum_out_shape, norm_out_shape, tensors);
-    CHECK_RET(ret == 0, return -1);
+    if (ret != 0) {
+        goto cleanup;
+    }
 
-    uint64_t workspace_size = 0;
-    aclOpExecutor* executor = nullptr;
-
-    aclnnStatus aclnn_ret = aclnnMhcPreSinkhornGetWorkspaceSize(
+    aclnn_ret = aclnnMhcPreSinkhornGetWorkspaceSize(
         tensors.x, tensors.phi, tensors.alpha, tensors.bias, hc_mult, num_iters, hc_eps, norm_eps, need_backward,
         tensors.hin, tensors.h_post, tensors.h_res, tensors.h_pre, tensors.hc_before_norm, tensors.inv_rms,
         tensors.sum_out, tensors.norm_out, &workspace_size, &executor);
-    CHECK_RET(aclnn_ret == ACL_SUCCESS, LOG_PRINT("aclnnMhcPreSinkhornGetWorkspaceSize failed, error: %d\n", aclnn_ret);
-              return -1);
+    if (aclnn_ret != ACL_SUCCESS) {
+        LOG_PRINT("aclnnMhcPreSinkhornGetWorkspaceSize failed, error: %d\n", aclnn_ret);
+        goto cleanup;
+    }
 
-    void* workspace_addr = nullptr;
     if (workspace_size > 0) {
         ret = aclrtMalloc(&workspace_addr, workspace_size, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc workspace failed, error: %d\n", ret); return -1);
+        if (ret != ACL_SUCCESS) {
+            LOG_PRINT("aclrtMalloc workspace failed, error: %d\n", ret);
+            goto cleanup;
+        }
     }
 
     aclnn_ret = aclnnMhcPreSinkhorn(workspace_addr, workspace_size, executor, stream);
-    CHECK_RET(aclnn_ret == ACL_SUCCESS, LOG_PRINT("aclnnMhcPreSinkhorn failed, error: %d\n", aclnn_ret); return -1);
+    if (aclnn_ret != ACL_SUCCESS) {
+        LOG_PRINT("aclnnMhcPreSinkhorn failed, error: %d\n", aclnn_ret);
+        goto cleanup;
+    }
 
-    CHECK_RET(aclrtSynchronizeStream(stream) == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed\n"); return -1);
+    if (aclrtSynchronizeStream(stream) != ACL_SUCCESS) {
+        LOG_PRINT("aclrtSynchronizeStream failed\n");
+        goto cleanup;
+    }
 
+    exit_code = 0;
     LOG_PRINT("MhcPreSinkhorn compute success!\n");
     LOG_PRINT("Output tensor hin (first 10 elements):\n");
     PrintTensorDataBfloat16(hin_shape, tensors.hin_addr);
@@ -341,14 +356,23 @@ int main()
         PrintTensorDataFloat(norm_out_shape, tensors.norm_out_addr);
     }
 
+cleanup:
     DestroyTensors(tensors);
     FreeDeviceMemory(tensors);
-    if (workspace_size > 0)
+    if (workspace_addr != nullptr) {
         aclrtFree(workspace_addr);
-    aclrtDestroyStream(stream);
-    aclrtDestroyContext(context);
+    }
+    if (stream != nullptr) {
+        aclrtDestroyStream(stream);
+    }
+    if (context != nullptr) {
+        aclrtDestroyContext(context);
+    }
     aclrtResetDevice(device_id);
     aclFinalize();
-    LOG_PRINT("All resources released successfully!\n");
-    return 0;
+    if (exit_code == 0) {
+        LOG_PRINT("All resources released successfully!\n");
+        return 0;
+    }
+    return -1;
 }

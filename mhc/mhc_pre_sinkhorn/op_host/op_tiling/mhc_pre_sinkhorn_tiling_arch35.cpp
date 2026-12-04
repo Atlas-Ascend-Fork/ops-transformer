@@ -557,15 +557,16 @@ ge::graphStatus MhcPreSinkhornTilingRegbase::GetShapeAttrsInfoInner()
     auto xShape = context_->GetInputShape(0);
     OP_CHECK_NULL_WITH_CONTEXT(context_, xShape);
     size_t xDimNum = xShape->GetStorageShape().GetDimNum();
+    int64_t xHcMult = 0;
     if (xDimNum == X_DIM_NUM_3) {
         bs_ = xShape->GetStorageShape().GetDim(0);
-        hcMult_ = xShape->GetStorageShape().GetDim(1);
+        xHcMult = xShape->GetStorageShape().GetDim(1);
         d_ = xShape->GetStorageShape().GetDim(2);
     } else if (xDimNum == X_DIM_NUM_4) {
         int64_t b = xShape->GetStorageShape().GetDim(0);
         int64_t s = xShape->GetStorageShape().GetDim(1);
         bs_ = b * s;
-        hcMult_ = xShape->GetStorageShape().GetDim(2);
+        xHcMult = xShape->GetStorageShape().GetDim(2);
         d_ = xShape->GetStorageShape().GetDim(3);
     } else {
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "x",
@@ -573,6 +574,12 @@ ge::graphStatus MhcPreSinkhornTilingRegbase::GetShapeAttrsInfoInner()
                                                  "The shape dim of input x must be 3 or 4");
         return ge::GRAPH_FAILED;
     }
+    hcMult_ = xHcMult;
+
+    OP_CHECK_IF(xHcMult != HCMULT_VALUE,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", std::to_string(xHcMult).c_str(),
+                                                      "The N axis of input x must be 4"),
+                return ge::GRAPH_FAILED);
 
     OP_CHECK_IF(d_ < C_MIN_VALUE || d_ > C_MAX_VALUE || d_ % C_ALIGN_SIZE != 0,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
@@ -582,17 +589,36 @@ ge::graphStatus MhcPreSinkhornTilingRegbase::GetShapeAttrsInfoInner()
 
     auto shapeHcFn = context_->GetInputShape(1);
     OP_CHECK_NULL_WITH_CONTEXT(context_, shapeHcFn);
+    OP_CHECK_IF(shapeHcFn->GetStorageShape().GetDimNum() != 2,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                    context_->GetNodeName(), "phi",
+                    std::to_string(static_cast<int64_t>(shapeHcFn->GetStorageShape().GetDimNum())).c_str(),
+                    "The shape dim of input phi must be 2"),
+                return ge::GRAPH_FAILED);
     hcMix_ = shapeHcFn->GetStorageShape().GetDim(0);
-    OP_CHECK_IF(shapeHcFn->GetStorageShape().GetDim(1) != d_ * hcMult_,
+    OP_CHECK_IF(
+        hcMix_ != xHcMult * xHcMult + 2 * xHcMult,
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "phi", std::to_string(hcMix_).c_str(),
+                                              ("The 1st dim of input phi must be equal to N * N + 2 * N, which is " +
+                                               std::to_string(xHcMult * xHcMult + 2 * xHcMult))
+                                                  .c_str()),
+        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(shapeHcFn->GetStorageShape().GetDim(1) != d_ * xHcMult,
                 OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                     context_->GetNodeName(), "phi, x", Ops::Base::ToString(shapeHcFn->GetStorageShape()).c_str(),
                     ("The 1st dim of input phi must be equal to the last dim of input x times hc_mult, which is " +
-                     std::to_string(d_ * hcMult_))
+                     std::to_string(d_ * xHcMult))
                         .c_str()),
                 return ge::GRAPH_FAILED);
 
     auto shapeHcScale = context_->GetInputShape(2);
     OP_CHECK_NULL_WITH_CONTEXT(context_, shapeHcScale);
+    OP_CHECK_IF(shapeHcScale->GetStorageShape().GetDimNum() != 1,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                    context_->GetNodeName(), "alpha",
+                    std::to_string(static_cast<int64_t>(shapeHcScale->GetStorageShape().GetDimNum())).c_str(),
+                    "The shape dim of input alpha must be 1"),
+                return ge::GRAPH_FAILED);
     int64_t scaleFirstDim = shapeHcScale->GetStorageShape().GetDim(0);
     OP_CHECK_IF(scaleFirstDim != 3,
                 OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(context_->GetNodeName(), "alpha",
@@ -602,6 +628,12 @@ ge::graphStatus MhcPreSinkhornTilingRegbase::GetShapeAttrsInfoInner()
 
     auto shapeHcBase = context_->GetInputShape(3);
     OP_CHECK_NULL_WITH_CONTEXT(context_, shapeHcBase);
+    OP_CHECK_IF(shapeHcBase->GetStorageShape().GetDimNum() != 1,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                    context_->GetNodeName(), "bias",
+                    std::to_string(static_cast<int64_t>(shapeHcBase->GetStorageShape().GetDimNum())).c_str(),
+                    "The shape dim of input bias must be 1"),
+                return ge::GRAPH_FAILED);
     int64_t baseFirstDim = shapeHcBase->GetStorageShape().GetDim(0);
     OP_CHECK_IF(
         baseFirstDim != hcMix_,
@@ -909,6 +941,11 @@ void MhcPreSinkhornTilingRegbase::SelectTilingKey(bool isKSplit)
 
 ge::graphStatus MhcPreSinkhornTilingRegbase::CalcOpTiling()
 {
+    if (bs_ <= 0) {
+        OP_LOGI(context_->GetNodeName(), "MhcPreSinkhorn: empty input, skip computation.");
+        return DoEmptyTensorTiling();
+    }
+
     uint64_t kSize = hcMult_ * d_;
     tilingData_.set_k(kSize);
     // 计算bs_轴切核
@@ -952,6 +989,21 @@ ge::graphStatus MhcPreSinkhornTilingRegbase::CalcOpTiling()
     return needGrad_ ? CalcRegbaseOpGradoutTiling() : CalcRegbaseOpTiling();
 }
 
+ge::graphStatus MhcPreSinkhornTilingRegbase::DoEmptyTensorTiling()
+{
+    tilingKey_ = 0;
+    workspaceSize_ = 0;
+    context_->SetTilingKey(tilingKey_);
+    context_->SetBlockDim(1);
+    context_->SetScheduleMode(0);
+    size_t* workspaces = context_->GetWorkspaceSizes(1);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, workspaces);
+    workspaces[0] = workspaceSize_;
+    tilingData_.SaveToBuffer(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity());
+    context_->GetRawTilingData()->SetDataSize(tilingData_.GetDataSize());
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus MhcPreSinkhornTilingRegbase::DoOpTiling()
 {
     if (GetPlatformInfo() == ge::GRAPH_FAILED) {
@@ -962,8 +1014,9 @@ ge::graphStatus MhcPreSinkhornTilingRegbase::DoOpTiling()
         return ge::GRAPH_FAILED;
     }
 
-    if (CalcOpTiling() == ge::GRAPH_FAILED) {
-        return ge::GRAPH_FAILED;
+    const auto tilingStatus = CalcOpTiling();
+    if (tilingStatus != ge::GRAPH_SUCCESS || bs_ <= 0) {
+        return tilingStatus;
     }
 
     if (GetWorkspaceSize() == ge::GRAPH_FAILED) {

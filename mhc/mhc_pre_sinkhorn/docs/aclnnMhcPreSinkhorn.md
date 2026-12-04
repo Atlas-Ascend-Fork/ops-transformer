@@ -23,15 +23,20 @@
 
 ## 功能说明
 
-- 接口功能：基于一系列计算得到mHC架构中hidden层的$\mathbf{H}'_{\text{res}}$和$\mathbf{H}_{\text{post}}$投影矩阵以及Attention或MLP层的输入矩阵$\mathbf{h}_{\text{in}}$。对$\mathbf{H}'_{\text{res}}$矩阵执行Sinkhorn迭代归一化变换，最终得到双随机矩阵$\mathbf{H}_{\text{res}}$；支持输出中间计算结果，用于反向梯度计算，包括sigmoid计算之后的$\mathbf{H^{pre}_l}$矩阵、$\vec{x^{'}_{l}}$与$\mathbf{\varphi}$矩阵乘的结果，输入x的RmsNorm结果$\mathbf{\vec{x^{'}_{l}}}$、迭代过程中的中间归一化结果$\mathbf{normOut}$和求和结果$\mathbf{sumOut}$。其中，该接口在Cube中使用的计算模式为HF32。
+- 接口功能：基于一系列计算得到mHC架构中hidden层的$\mathbf{H}'_{\text{res}}$和$\mathbf{H}_{\text{post}}$投影矩阵以及Attention或MLP层的输入矩阵$\mathbf{h}_{\text{in}}$。对$\mathbf{H}'_{\text{res}}$矩阵执行Sinkhorn迭代归一化变换，最终得到双随机矩阵$\mathbf{H}_{\text{res}}$；支持输出中间计算结果，用于反向梯度计算，包括sigmoid计算之后的$\mathbf{H^{pre}_l}$矩阵、输入x经RmsNorm归一化后的向量$\hat{z}$及其与$\mathbf{\varphi}$矩阵乘的结果、迭代过程中的中间归一化结果$\mathbf{normOut}$和求和结果$\mathbf{sumOut}$。其中，该接口在Cube中使用的计算模式为HF32。
 - 计算公式
+
+  下式中，$\varphi^{pre}_{l}$、$\varphi^{post}_{l}$和$\varphi^{res}_{l}$为$\varphi$沿第0维（输出行）依次按$n$、$n$、$n^2$行拆分得到的子矩阵，shape分别为$(n,nc)$、$(n,nc)$和$(n^2,nc)$。各投影将末维长度为$nc$的$\hat{z}$与对应子矩阵的转置相乘；残差分支的$n^2$个结果按行重排为$(n,n)$后执行Sinkhorn归一化。
 
   $$
   \begin{aligned}
-  \vec{x^{'}_{l}} &= \frac{1}{\sqrt{\frac{1}{d} \sum_{\dim=-2,\text{keepdim}=\text{True}} x_i^2 + \epsilon_{norm}}}\\
-  p^{pre}_l &= \alpha^{pre}_{l} ·(\vec{x^{'}_{l}}\varphi^{pre}_{l}) + b^{pre}_{l}\\
-  H^{post}_l &= \alpha^{post}_{l} ·(\vec{x^{'}_{l}}\varphi^{post}_{l}) + b^{post}_{l}\\
-  H^{res}_l &= \alpha^{res}_{l} ·(\vec{x^{'}_{l}}\varphi^{res}_{l}) + b^{res}_{l}\\
+  D &= n \cdot c,\quad z = \mathrm{flatten}(x,\ \text{最后两维})\\
+  \mathbf{invRms} &= \left(\frac{1}{D}\sum_{j=0}^{D-1} z_j^2 + \epsilon_{norm}\right)^{-\frac{1}{2}}\\
+  \hat{z} &= z \cdot \mathbf{invRms}\\
+  \mathbf{hcBeforeNorm} &= z\varphi^{\mathsf{T}},\quad \mathbf{normalized} = \mathbf{hcBeforeNorm}\cdot\mathbf{invRms} = \hat{z}\varphi^{\mathsf{T}}\\
+  p^{pre}_l &= \alpha^{pre}_{l} ·(\hat{z}(\varphi^{pre}_{l})^{\mathsf{T}}) + b^{pre}_{l}\\
+  H^{post}_l &= \alpha^{post}_{l} ·(\hat{z}(\varphi^{post}_{l})^{\mathsf{T}}) + b^{post}_{l}\\
+  H^{res}_l &= \alpha^{res}_{l} ·(\hat{z}(\varphi^{res}_{l})^{\mathsf{T}}) + b^{res}_{l}\\
   H^{pre}_l &= \sigma (p^{pre}_{l}) + \epsilon_{hc}\\
   H^{post}_l &= 2\sigma (H^{post}_{l})\\
   h_{in} &=\vec{x_{l}}H^{pre}_l
@@ -149,7 +154,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>x（aclTensor*）</td>
         <td>输入</td>
         <td>待计算数据，表示网络中mHC层的输入数据。</td>
-        <td>支持空Tensor。</td>
+        <td>支持空Tensor。当B、S或T为0时跳过计算，主输出为空。</td>
         <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
         <td>(bs, seq_len, n, c)<br>(t, n, c)</td>
@@ -159,7 +164,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>phi（aclTensor*）</td>
         <td>输入</td>
         <td>mHC的参数矩阵。</td>
-        <td>支持空Tensor。</td>
+        <td>不支持空Tensor。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(n * n + 2 * n, n * c)</td>
@@ -169,7 +174,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>alpha（aclTensor*）</td>
         <td>输入</td>
         <td>mHC的缩放参数。</td>
-        <td>支持空Tensor。</td>
+        <td>不支持空Tensor。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(3)</td>
@@ -179,7 +184,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>bias（aclTensor*）</td>
         <td>输入</td>
         <td>mHC的bias参数。</td>
-        <td>支持空Tensor。</td>
+        <td>不支持空Tensor。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(n * n + 2 * n)</td>
@@ -365,15 +370,18 @@ aclnnStatus aclnnMhcPreSinkhorn(
       <td>传入参数是必选输入、输出或者必选属性，且是空指针。needBackward为false时，hPre、hcBeforeNorm、invRms、sumOut和normOut仍为必选输出，传入nullptr也会报此错误。</td>
     </tr>
     <tr>
-      <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="4">161002</td>
-      <td>输入变量的数据类型、shape维度和数据格式不在支持的范围内。</td>
+      <td rowspan="5">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="5">161002</td>
+      <td>输入、输出变量的数据类型、shape维度和数据格式不在支持的范围内。</td>
     </tr>
     <tr>
       <td>numIters不为20。</td>
     </tr>
     <tr>
       <td>n值非4。</td>
+    </tr>
+    <tr>
+      <td>hcMult不为4。</td>
     </tr>
     <tr>
       <td>输出Tensor为非连续Tensor。</td>
@@ -454,13 +462,13 @@ aclnnStatus aclnnMhcPreSinkhorn(
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
     - 输入x仅支持4维BSND格式，shape为(bs, seq_len, n, c)。
-    - 尾轴c需为128的倍数且取值范围为[1, 100000]。
+    - 尾轴c需为128的倍数且取值范围为[1, 100000]；c非128对齐时，第一段接口返回ACLNN_ERR_PARAM_INVALID(161002)。
   <!-- end id9 -->
   <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - 输入x支持4维BSND格式和3维TND格式，shape分别为(bs, seq_len, n, c)和(t, n, c)。
     - TND格式下，t表示所有Batch序列长度的累加和；对应输出shape按参数说明中的t轴展开。
-    - 尾轴c需为128的倍数且取值范围为[1, 100000]。
+    - 尾轴c需为128的倍数且取值范围为[1, 100000]；不满足时，tiling阶段校验失败，第一段接口返回ACLNN_ERR_INNER_NULLPTR(561103)。
     - 输入phi的数据范围限定在$\pm \frac{1}{\sqrt{nc}}$范围内；hcEps和normEps取值均为1e-6时，在此范围内具有较好的数值稳定性。
   <!-- end id10 -->
 

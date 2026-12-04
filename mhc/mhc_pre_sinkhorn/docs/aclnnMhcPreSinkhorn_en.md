@@ -25,15 +25,20 @@
 
 ## Function
 
-- Description: Obtains the $\mathbf{H}'_{\text{res}}$ and $\mathbf{H}_{\text{post}}$ projection matrices of the hidden layer in the MHC architecture, and the input matrix $\mathbf{h}_{\text{in}}$ of the Attention or MLP layer, through a series of computations. Performs Sinkhorn iterative normalization on the $\mathbf{H}'_{\text{res}}$ matrix to obtain the doubly stochastic matrix $\mathbf{H}_{\text{res}}$; supports outputting intermediate computation results for backward gradient computation, including the $\mathbf{H^{pre}_l}$ matrix after the sigmoid computation, the result of matrix multiplication between $\vec{x^{'}_{l}}$ and $\mathbf{\varphi}$, the RmsNorm result $\mathbf{\vec{x^{'}_{l}}}$ of input x, the intermediate normalization result $\mathbf{normOut}$ during the iteration, and the sum result $\mathbf{sumOut}$. The computation mode used in the Cube is HF32.
+- Description: Obtains the $\mathbf{H}'_{\text{res}}$ and $\mathbf{H}_{\text{post}}$ projection matrices of the hidden layer in the MHC architecture, and the input matrix $\mathbf{h}_{\text{in}}$ of the Attention or MLP layer, through a series of computations. Performs Sinkhorn iterative normalization on the $\mathbf{H}'_{\text{res}}$ matrix to obtain the doubly stochastic matrix $\mathbf{H}_{\text{res}}$; supports outputting intermediate computation results for backward gradient computation, including the $\mathbf{H^{pre}_l}$ matrix after the sigmoid computation, the RmsNorm-normalized vector $\hat{z}$ of input x and its matrix multiplication result with $\mathbf{\varphi}$, the intermediate normalization result $\mathbf{normOut}$ during the iteration, and the sum result $\mathbf{sumOut}$. The computation mode used in the Cube is HF32.
 - Formula
+
+  In the formulas below, $\varphi^{pre}_{l}$, $\varphi^{post}_{l}$, and $\varphi^{res}_{l}$ are consecutive slices of $\varphi$ along dimension 0 (output rows), containing $n$, $n$, and $n^2$ rows, with shapes $(n,nc)$, $(n,nc)$, and $(n^2,nc)$, respectively. Each projection multiplies $\hat{z}$, whose last dimension has length $nc$, by the transpose of the corresponding slice. The $n^2$ residual projection results are reshaped in row-major order to $(n,n)$ before Sinkhorn normalization.
 
   $$
   \begin{aligned}
-  \vec{x^{'}_{l}} &= \frac{1}{\sqrt{\frac{1}{d} \sum_{\dim=-2,\text{keepdim}=\text{True}} x_i^2 + \epsilon_{norm}}}\\
-  p^{pre}_l &= \alpha^{pre}_{l} ·(\vec{x^{'}_{l}}\varphi^{pre}_{l}) + b^{pre}_{l}\\
-  H^{post}_l &= \alpha^{post}_{l} ·(\vec{x^{'}_{l}}\varphi^{post}_{l}) + b^{post}_{l}\\
-  H^{res}_l &= \alpha^{res}_{l} ·(\vec{x^{'}_{l}}\varphi^{res}_{l}) + b^{res}_{l}\\
+  D &= n \cdot c,\quad z = \mathrm{flatten}(x,\ \text{last two dims})\\
+  \mathbf{invRms} &= \left(\frac{1}{D}\sum_{j=0}^{D-1} z_j^2 + \epsilon_{norm}\right)^{-\frac{1}{2}}\\
+  \hat{z} &= z \cdot \mathbf{invRms}\\
+  \mathbf{hcBeforeNorm} &= z\varphi^{\mathsf{T}},\quad \mathbf{normalized} = \mathbf{hcBeforeNorm}\cdot\mathbf{invRms} = \hat{z}\varphi^{\mathsf{T}}\\
+  p^{pre}_l &= \alpha^{pre}_{l} ·(\hat{z}(\varphi^{pre}_{l})^{\mathsf{T}}) + b^{pre}_{l}\\
+  H^{post}_l &= \alpha^{post}_{l} ·(\hat{z}(\varphi^{post}_{l})^{\mathsf{T}}) + b^{post}_{l}\\
+  H^{res}_l &= \alpha^{res}_{l} ·(\hat{z}(\varphi^{res}_{l})^{\mathsf{T}}) + b^{res}_{l}\\
   H^{pre}_l &= \sigma (p^{pre}_{l}) + \epsilon_{hc}\\
   H^{post}_l &= 2\sigma (H^{post}_{l})\\
   h_{in} &=\vec{x_{l}}H^{pre}_l
@@ -151,7 +156,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>x (aclTensor*)</td>
         <td>Input</td>
         <td>Data to be computed, representing the mHC layer input data in the network.</td>
-        <td>Supports empty tensor.</td>
+        <td>Supports empty tensor. When B, S, or T is 0, the computation is skipped and the main outputs are empty.</td>
         <td>FLOAT16, BFLOAT16</td>
         <td>ND</td>
         <td>(bs, seq_len, n, c)<br>(t, n, c)</td>
@@ -161,7 +166,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>phi (aclTensor*)</td>
         <td>Input</td>
         <td>Parameter matrix of mHC.</td>
-        <td>Supports empty tensor.</td>
+        <td>Empty tensor is not supported.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(n * n + 2 * n, n * c)</td>
@@ -171,7 +176,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>alpha (aclTensor*)</td>
         <td>Input</td>
         <td>Scaling parameter of mHC.</td>
-        <td>Supports empty tensor.</td>
+        <td>Empty tensor is not supported.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(3)</td>
@@ -181,7 +186,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>bias (aclTensor*)</td>
         <td>Input</td>
         <td>Bias parameter of mHC.</td>
-        <td>Supports empty tensors.</td>
+        <td>Empty tensors are not supported.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(n * n + 2 * n)</td>
@@ -367,15 +372,18 @@ aclnnStatus aclnnMhcPreSinkhorn(
       <td>A required input, output, or attribute is a null pointer. The hPre, hcBeforeNorm, invRms, sumOut, and normOut outputs remain required when needBackward is false; passing nullptr for any of them also returns this error.</td>
     </tr>
     <tr>
-      <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="4">161002</td>
-      <td>The data type, shape dimension, and data format of the input variables are not within the supported range.</td>
+      <td rowspan="5">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="5">161002</td>
+      <td>The data type, shape dimension, and data format of the input and output variables are not within the supported range.</td>
     </tr>
     <tr>
       <td>numIters is not 20.</td>
     </tr>
     <tr>
       <td>The value of n is not 4.</td>
+    </tr>
+    <tr>
+      <td>The value of hcMult is not 4.</td>
     </tr>
     <tr>
       <td>An output tensor is non-contiguous.</td>
@@ -456,13 +464,13 @@ aclnnStatus aclnnMhcPreSinkhorn(
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
     - The input x supports only the 4D BSND format, with shape (bs, seq_len, n, c).
-    - The trailing axis c must be a multiple of 128, with a value range of [1, 100000].
+    - The trailing axis c must be a multiple of 128, with a value range of [1, 100000]. If c is not 128-aligned, the first-phase API returns ACLNN_ERR_PARAM_INVALID (161002).
   <!-- end id9 -->
   <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT products</term>:
     - The input x supports the 4D BSND format and 3D TND format, with shapes (bs, seq_len, n, c) and (t, n, c) respectively.
     - In the TND format, t indicates the cumulative sum of sequence lengths of all batches; the corresponding output shape is expanded along the t axis as described in Parameters.
-    - The trailing axis c must be a multiple of 128, with a value range of [1, 100000].
+    - The trailing axis c must be a multiple of 128, with a value range of [1, 100000]. If the constraint is not satisfied, tiling validation fails and the first-phase API returns ACLNN_ERR_INNER_NULLPTR (561103).
     - The data range of input phi is limited to $\pm \frac{1}{\sqrt{nc}}$. Good numerical stability is achieved within this range when both hcEps and normEps are set to 1e-6.
   <!-- end id10 -->
 
