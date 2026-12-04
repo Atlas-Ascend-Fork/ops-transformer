@@ -9,11 +9,13 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include "../quant_gmm_alltoallv_host_ut_param.h"
 #include "mc2_tiling_case_executor.h"
 #include "mc2_hcom_topo_info.h"
+#include "mc2/common/tests/ut/formal_error_assertions.h"
 #include "../../../../op_host/op_tiling/arch35/tt_quant_grouped_mat_mul_allto_allv_tiling.h"
 #include "../../../../op_host/op_tiling/arch35/mx_quant_grouped_mat_mul_allto_allv_tiling.h"
 
@@ -97,6 +99,8 @@ static Mc2Hcom::MockValues BuildHcomTopologyMockValues(const QuantGmmAlltoAllvTi
 
 TEST_P(QuantGmmAlltoAllvTilingTest, test_grouped_quant_mat_mul_allto_allv_tiling)
 {
+    // 进入用例前清空历史错误上报, 保证根因断言只看到本用例的首报
+    Mc2ErrorCodeUT::ExcelErrorReportScope errors;
     auto param = GetParam();
     std::cout << "[TEST_CASE] " << param.case_name << std::endl;
 
@@ -246,6 +250,64 @@ TEST_P(QuantGmmAlltoAllvTilingTest, test_grouped_quant_mat_mul_allto_allv_tiling
     Mc2Hcom::MockValues hcomTopologyMockValues = BuildHcomTopologyMockValues(param);
 
     Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, param.expectResult, param.expectTilingKey);
+    // CCU 256MB超限拦截: 按与tiling同式计算期望的各轮最大发送/接收字节数, 断言EZ0027根因与
+    // param_names/incorrect_values逐字段一致, 防止因其它形状校验失败而"伪通过"
+    if (param.expectResult == ge::GRAPH_FAILED && param.commMode == "ccu" &&
+        param.case_name.find("ccu_256mb") != std::string::npos) {
+        const uint64_t localExpertNum = static_cast<uint64_t>(param.gmmWeightShape[0]);
+        const uint64_t rankDim = static_cast<uint64_t>(param.epWorldSize);
+        const uint64_t yRowBytes =
+            static_cast<uint64_t>(param.gmmYShape[1]) * ge::GetSizeByDataType(param.gmmYDataType);
+        const uint32_t expertsPerRound = static_cast<uint32_t>((localExpertNum + 7UL) / 8UL);
+        std::vector<uint64_t> sendPrefix(localExpertNum + 1, 0);
+        std::vector<uint64_t> recvPrefix(localExpertNum + 1, 0);
+        for (uint64_t expertIdx = 0; expertIdx < localExpertNum; expertIdx++) {
+            uint64_t sendRows = 0;
+            uint64_t recvRows = 0;
+            for (uint64_t rankIdx = 0; rankIdx < rankDim; rankIdx++) {
+                sendRows += static_cast<uint64_t>(param.sendCounts[rankIdx * localExpertNum + expertIdx]);
+                recvRows += static_cast<uint64_t>(param.recvCounts[rankIdx * localExpertNum + expertIdx]);
+            }
+            sendPrefix[expertIdx + 1] = sendPrefix[expertIdx] + sendRows;
+            recvPrefix[expertIdx + 1] = recvPrefix[expertIdx] + recvRows;
+        }
+        uint64_t maxSendBytes = 0;
+        uint64_t maxRecvBytes = 0;
+        for (uint64_t start = 0; start < localExpertNum; start += expertsPerRound) {
+            const uint64_t end = std::min(start + expertsPerRound, localExpertNum);
+            maxSendBytes = std::max(maxSendBytes, (sendPrefix[end] - sendPrefix[start]) * yRowBytes);
+            maxRecvBytes = std::max(maxRecvBytes, (recvPrefix[end] - recvPrefix[start]) * yRowBytes);
+        }
+        const std::string expectValues = "maxRoundSendBytes=" + std::to_string(maxSendBytes) +
+                                         ", maxRoundRecvBytes=" + std::to_string(maxRecvBytes) +
+                                         " (limit 268435456 bytes = 256MB), N1=" + std::to_string(param.gmmYShape[1]);
+        Mc2ErrorCodeUT::ExpectExcelFormalError("EZ0027", "send_counts, recv_counts", expectValues.c_str());
+    }
+
+    // CCU固定8轮均分/其他引擎4轮, 且切分与counts分布无关: 二次执行解析tilingData断言分批
+    if (param.expectResult == ge::GRAPH_SUCCESS &&
+        (param.case_name == "gmmalltoallv_hif8_quant_ccu_256mb_8round_split_success" ||
+         param.case_name == "gmmalltoallv_hif8_quant_ccu_256mb_asymmetric_counts_consistent" ||
+         param.case_name == "gmmalltoallv_hif8_quant_ccu_256mb_boundary_exact_pass" ||
+         param.case_name == "gmmalltoallv_hif8_quant_ai_cpu_4round_split_success")) {
+        Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues(hcomTopologyMockValues);
+        TilingInfo tilingInfo;
+        const bool tilingOk = ExecuteTiling(tilingContextPara, tilingInfo);
+        Mc2Hcom::MC2HcomTopologyMocker::GetInstance().Reset();
+        ASSERT_TRUE(tilingOk);
+        const auto* tilingData = reinterpret_cast<const QuantGmmA2avTilingData*>(tilingInfo.tilingData.get());
+        if (param.commMode == "ccu") {
+            // CCU: CeilDiv(32, 8) = 4专家/批共8轮, 对称/极不对称两组counts输入分批输出完全一致
+            EXPECT_EQ(tilingData->taskTilingInfo.expertNum, 4U);
+            EXPECT_EQ(tilingData->taskTilingInfo.mainLoopExpertNum, 4U);
+            EXPECT_EQ(tilingData->taskTilingInfo.tailLoopExpertNum, 0U);
+            EXPECT_EQ(tilingData->taskTilingInfo.totalLoopCount, 8U);
+        } else {
+            // ai_cpu: 保持CeilDiv(32, 4) = 8专家/批共4轮
+            EXPECT_EQ(tilingData->taskTilingInfo.expertNum, 8U);
+            EXPECT_EQ(tilingData->taskTilingInfo.totalLoopCount, 4U);
+        }
+    }
     // 960dt+ccu 白名单正向: 断言生效算法名被强制为 sole[mesh](经 Mc2CcTilingConfig 写入
     // tilingData 的 algConfig, 覆盖 legacy 默认名 AlltoAll=level0:fullmesh;level1:pairwise)
     if (param.soc == "9201" && param.commMode == "ccu" && param.expectResult == ge::GRAPH_SUCCESS) {

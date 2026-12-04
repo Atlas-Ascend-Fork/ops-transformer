@@ -538,6 +538,12 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
   - Ascend 950PR&950DT products: supports CCU communication and AI_CPU communication. CCU supports only interconnection within the UB domain of a single node, while AI_CPU supports interconnection within the UB domain across nodes.
   <!-- end id8 -->
 
+- CCU communication volume constraints:
+
+  <!-- npu="950" id10 -->
+  - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication (each batch holds an even share of CeilDiv(e, 8) experts, with the tail batch absorbing the remainder). The send and recv volumes of a single AllToAllv round on each rank must not exceed 256MB; otherwise an error is reported. The total per-rank AllToAllv(y) volume is calculated as max(A, BSK) \* N1 \* sizeof(y_dtype) and must not exceed 8 \* 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 \* 256MB.
+  <!-- end id10 -->
+
 - The maximum product of e * epWorldSize is 256, where e (the number of experts per card) supports a maximum of 32, and epWorldSize supports 2/4/8/16/32/64/128/256;
 - The shape of gmmX is (A, H1), where A is the sum of sendCounts, and the value range of H1 is (0, 65536);
 - The shape of gmmWeight is (e, H1, N1), and the value range of N1 is (0, 65536);

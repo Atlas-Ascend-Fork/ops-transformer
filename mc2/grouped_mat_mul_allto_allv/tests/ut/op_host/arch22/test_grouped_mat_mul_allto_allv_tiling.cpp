@@ -221,6 +221,26 @@ TEST_P(GroupedMatMulAlltoAllvArch22TilingTest, ShapeSize)
         Mc2ErrorCodeUT::ExpectExcelFormalError("EZ0024", "K", "9", nullptr, nullptr,
                                                {{"correct_value", "[2, 8]"}, {"op_name", "GroupedMatMulAlltoAllv"}});
     }
+    if (testParam.testName == "Test_a5_ccu_256mb_blocked") {
+        // e=4, N1=4096: 单专家批 65536行 * 8192B = 536870912B, 超过256MB
+        Mc2ErrorCodeUT::ExpectExcelFormalError(
+            "EZ0027", "send_counts, recv_counts",
+            "maxRoundSendBytes=536870912, maxRoundRecvBytes=536870912 (limit 268435456 bytes = 256MB), N1=4096");
+    }
+    if (testParam.testName == "Test_a5_ccu_8round_split" || testParam.testName == "Test_a5_ccu_256mb_boundary_exact") {
+        // CCU: CeilDiv(32, 8) = 4专家/批共8轮; 二次执行解析tilingData锁定分批, 防撤掉切分逻辑后伪通过
+        // (Mc2ExecuteTestCase 内部已 Reset mocker, 二次执行前需重新注入组网 mock)
+        Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues(hcomTopologyMockValues);
+        TilingInfo tilingInfo;
+        const bool tilingOk = ExecuteTiling(tilingContextPara, tilingInfo);
+        Mc2Hcom::MC2HcomTopologyMocker::GetInstance().Reset();
+        ASSERT_TRUE(tilingOk);
+        const auto* tilingData = reinterpret_cast<const QuantGmmA2avTilingData*>(tilingInfo.tilingData.get());
+        EXPECT_EQ(tilingData->taskTilingInfo.expertNum, 4U);
+        EXPECT_EQ(tilingData->taskTilingInfo.mainLoopExpertNum, 4U);
+        EXPECT_EQ(tilingData->taskTilingInfo.tailLoopExpertNum, 0U);
+        EXPECT_EQ(tilingData->taskTilingInfo.totalLoopCount, 8U);
+    }
     (void)ErrorManager::GetInstance().GetRawErrorMessages();
     // 960dt+ccu 白名单正向: 断言生效算法名被强制为 sole[mesh](经 Mc2CcTilingConfig 写入
     // tilingData 的 algConfig, 覆盖 legacy 默认名 AlltoAll=level0:fullmesh;level1:pairwise)
@@ -266,6 +286,38 @@ static TestParam g_testParams[] = {
      "Ascend950"},
     // A5 CCU: 白名单对非960dt零干预, 默认算法配置, key=1(有共享专家/无转置/CCU)
     {"Test_a5_ccu", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend950", "ccu", "default", 1UL},
+    // A5 CCU 256MB拦截: e=32按CeilDiv(32,8)均分为4专家/批共8轮, 每轮160MB放行
+    {"Test_a5_ccu_8round_split",
+     {{"A", "163840"}, {"BSK", "163840"}, {"BS", "81920"}, {"e", "32"}, {"epWorldSize", "2"}},
+     {{"sendCounts", std::vector<int64_t>(64, 2560)}, {"recvCounts", std::vector<int64_t>(64, 2560)}},
+     {},
+     ge::GRAPH_SUCCESS,
+     false,
+     "Ascend950",
+     "ccu",
+     "default",
+     1UL},
+    // A5 CCU 256MB边界: e=32按4专家/批, 单轮恰为268435456B(32768行*8192B), <=闭区间放行
+    {"Test_a5_ccu_256mb_boundary_exact",
+     {{"A", "262144"}, {"BSK", "262144"}, {"BS", "131072"}, {"e", "32"}, {"epWorldSize", "2"}},
+     {{"sendCounts", std::vector<int64_t>(64, 4096)}, {"recvCounts", std::vector<int64_t>(64, 4096)}},
+     {},
+     ge::GRAPH_SUCCESS,
+     false,
+     "Ascend950",
+     "ccu",
+     "default",
+     1UL},
+    // A5 CCU 256MB拦截: e=4按CeilDiv(4,8)切单专家/批共4轮, 每轮512MB报错拦截
+    {"Test_a5_ccu_256mb_blocked",
+     {{"A", "262144"}, {"BSK", "262144"}, {"BS", "131072"}, {"epWorldSize", "8"}},
+     {{"sendCounts", std::vector<int64_t>(32, 8192)}, {"recvCounts", std::vector<int64_t>(32, 8192)}},
+     {},
+     ge::GRAPH_FAILED,
+     false,
+     "Ascend950",
+     "ccu",
+     "default"},
     // A6(960dt) ai_cpu: 与A5行为一致, key=9
     {"Test_a6_aicpu_unchanged", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend960DT", "ai_cpu", "default", 9UL},
     // A6 ccu 白名单正向: 单层纯fullmesh 1D mock放行并强制sole[mesh], key=1

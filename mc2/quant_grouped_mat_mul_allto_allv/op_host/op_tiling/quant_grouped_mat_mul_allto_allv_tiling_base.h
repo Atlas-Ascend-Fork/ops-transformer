@@ -132,6 +132,13 @@ constexpr uint32_t MAX_SHARED_H_SHAPE_SIZE = 12288;
 constexpr int64_t MAX_BSK_VALUE = 52428800;
 constexpr int64_t RECV_SEND_MIN = static_cast<int64_t>((2 * 1024 * 1024) / 2); // 2M / sizeof(gmmX)
 constexpr uint32_t MAX_HCCL_HANDLE_NUM = 63;
+// CCU引擎下单轮AlltoAllv单卡通信量上限（256MB）：切分为rank无关的固定均分，
+// 逐轮校验发送量与接收量均不超过该值，超限报错拦截
+constexpr uint64_t GMM_A2AV_CCU_SINGLE_COMM_BYTES_LIMIT = 256UL * 1024UL * 1024UL;
+// CCU引擎通算轮数上限：按专家数尽量均分固定最多8轮，expertNum_ = CeilDiv(ep, 8)
+constexpr uint32_t GMM_A2AV_CCU_TARGET_COMM_ROUNDS = 8U;
+// 其他通信引擎（ai_cpu／AIV）通算轮数上限：expertNum_ = CeilDiv(ep, 4)
+constexpr uint32_t GMM_A2AV_DEFAULT_TARGET_COMM_ROUNDS = 4U;
 inline constexpr int64_t RANK_DEFAULT_NUM = -1;
 inline const std::set<int64_t> SUPPORT_RANK_SIZE{2, 4, 8, 16, 32, 64, 128, 256};
 
