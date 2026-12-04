@@ -248,12 +248,15 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
         <td>The data type or data format of the input or output is out of the supported range.</td>
       </tr>
       <tr>
-        <td rowspan="3">ACLNN_ERR_INNER_TILING_ERROR</td>
-        <td rowspan="3">561002</td>
+        <td rowspan="4">ACLNN_ERR_INNER_TILING_ERROR</td>
+        <td rowspan="4">561002</td>
         <td>The shape dimension of tokens is not 2.</td>
       </tr>
       <tr>
         <td>The shape of indices is not 1D or 2D, or the first dimension of indices is not equal to the first dimension of tokens when paddedMode is false.</td>
+      </tr>
+      <tr>
+        <td>When rangeOptional is supplied, start or end is outside [0, num_tokens * topK]. When rangeOptional is omitted, numOutTokens is outside the same range.</td>
       </tr>
       <tr>
         <td>paddedMode is true (not supported yet).</td>
@@ -314,7 +317,8 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
 
 The following sample code is for reference only. For details, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```c++
+```cpp
+// Reorder tokens and their routing probabilities according to indices.
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_token_permute_with_ep.h"
 #include <iostream>
@@ -390,7 +394,7 @@ int main() {
     auto ret = Init(deviceId, &stream);
     // Handle the check as needed.
     CHECK_RET(ret == 0, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
-    // 2. Construct the input and output based on the API definition.
+    // 2. Prepare three tokens with two expert choices per token.
     std::vector<int64_t> xShape = {3, 4};
     std::vector<int64_t> idxShape = {3, 2};
     std::vector<int64_t> probsShape = {3, 2};
@@ -405,14 +409,14 @@ int main() {
     void* sortedIndicesOutDeviceAddr = nullptr;
     void* expandedProbsOutDeviceAddr = nullptr;
     void* rangeDeviceAddr = nullptr;
-    aclTensor* x = nullptr;
+    aclTensor* tokens = nullptr;
     aclTensor* indices = nullptr;
     aclTensor* probs = nullptr;
-    aclIntArray* range = nullptr;
-    int64_t numTokenOut = 6;
-    bool padMode = false;
+    aclIntArray* rangeOptional = nullptr;
+    int64_t numOutTokens = 6;
+    bool paddedMode = false;
 
-    aclTensor* expandedXOut = nullptr;
+    aclTensor* permuteTokensOut = nullptr;
     aclTensor* sortedIndicesOut = nullptr;
     aclTensor* expandedProbsOut = nullptr;
     std::vector<float> xHostData = {0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.2, 0.2, 0.3, 0.3, 0.3, 0.3};
@@ -421,29 +425,30 @@ int main() {
     std::vector<float> expandedXOutHostData = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     std::vector<int> sortedIndicesOutHostData = {0, 0, 0, 0, 0, 0};
     std::vector<float> expandedProbsOutHostData = {0, 0, 0, 0};
+    // Select sorted positions [1, 5), which gives four output rows.
     std::vector<int64_t> rangeHostData = {1, 5};
-    // Create the self aclTensor.
-    ret = CreateAclTensor(xHostData, xShape, &xDeviceAddr, aclDataType::ACL_BF16, &x);
+    // Create tokens and indices. The probs tensor supplies probsOptional.
+    ret = CreateAclTensor(xHostData, xShape, &xDeviceAddr, aclDataType::ACL_BF16, &tokens);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(indicesHostData, idxShape, &indicesDeviceAddr, aclDataType::ACL_INT32, &indices);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(probsHostData, probsShape, &probsDeviceAddr, aclDataType::ACL_BF16, &probs);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    // Create the out aclTensor.
-    ret = CreateAclTensor(expandedXOutHostData, expandedXOutShape, &expandedXOutDeviceAddr, aclDataType::ACL_BF16, &expandedXOut);
+    // Create the three outputs. The expandedProbsOut tensor receives permuteProbsOut.
+    ret = CreateAclTensor(expandedXOutHostData, expandedXOutShape, &expandedXOutDeviceAddr, aclDataType::ACL_BF16, &permuteTokensOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(sortedIndicesOutHostData, idxOutShape, &sortedIndicesOutDeviceAddr, aclDataType::ACL_INT32, &sortedIndicesOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(expandedProbsOutHostData, expandedProbsOutShape, &expandedProbsOutDeviceAddr, aclDataType::ACL_BF16, &expandedProbsOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    // Create the related attr.
-    ret = CreateAclIntArray(rangeHostData, &rangeDeviceAddr, &range);
+    // Create the EP range.
+    ret = CreateAclIntArray(rangeHostData, &rangeDeviceAddr, &rangeOptional);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    // 3. Call the CANN operator library API. Change it to the specific API.
+    // 3. Run aclnnMoeTokenPermuteWithEp.
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor;
     // Call the first-phase API of aclnnMoeTokenPermuteWithEp.
-    ret = aclnnMoeTokenPermuteWithEpGetWorkspaceSize(x, indices, probs, range, numTokenOut, padMode, expandedXOut, sortedIndicesOut, expandedProbsOut, &workspaceSize, &executor);
+    ret = aclnnMoeTokenPermuteWithEpGetWorkspaceSize(tokens, indices, probs, rangeOptional, numOutTokens, paddedMode, permuteTokensOut, sortedIndicesOut, expandedProbsOut, &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMoeTokenPermuteWithEpGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
     // Allocate device memory based on the workspaceSize calculated by the first-phase API.
     void* workspaceAddr = nullptr;
@@ -457,7 +462,7 @@ int main() {
     // 4. Boilerplate: synchronously wait for the task execution to finish.
     ret = aclrtSynchronizeStream(stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
-    // 5. Obtain the output value and copy the result from the device side to the host side. Change it according to the specific API definition.
+    // 5. Read and print the three outputs.
     auto expandedXSize = GetShapeSize(expandedXOutShape);
     std::vector<float> expandedXData(expandedXSize, 0);
     ret = aclrtMemcpy(expandedXData.data(), expandedXData.size() * sizeof(expandedXData[0]), expandedXOutDeviceAddr, expandedXSize * sizeof(float),
@@ -481,15 +486,15 @@ int main() {
     for (int64_t i = 0; i < expandedProbsSize; i++) {
         LOG_PRINT("expandedProbsData[%ld] is: %f\n", i, expandedProbsData[i]);
     }
-    // 6. Release aclTensor and aclScalar. Change it according to the specific API definition.
-    aclDestroyTensor(x);
+    // 6. Release the tensors and the range array.
+    aclDestroyTensor(tokens);
     aclDestroyTensor(indices);
     aclDestroyTensor(probs);
-    aclDestroyTensor(expandedXOut);
+    aclDestroyTensor(permuteTokensOut);
     aclDestroyTensor(sortedIndicesOut);
     aclDestroyTensor(expandedProbsOut);
 
-    // 7. Release device resources. Change it according to the specific API definition.
+    // 7. Release device resources.
     aclrtFree(xDeviceAddr);
     aclrtFree(indicesDeviceAddr);
     aclrtFree(probsDeviceAddr);
@@ -506,3 +511,9 @@ int main() {
     return 0;
 }
 ```
+
+Expected output:
+
+- `permuteTokensOut` has shape `[4, 4]` and contains rows 1, 0, 2, and 1 of `tokens`, using zero-based row numbers.
+- `sortedIndicesOut` is `[0, 2, 4, 1, 3, 5]`. Each entry gives the position of the corresponding route in the full sorted sequence.
+- `permuteProbsOut` contains the probability tensor entries at flattened indices `[3, 1, 4, 2]`, in that order.

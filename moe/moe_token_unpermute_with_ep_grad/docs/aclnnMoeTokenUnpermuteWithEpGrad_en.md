@@ -29,24 +29,24 @@
 - Formula:
   In the formulas, rangeOptional denotes the normalized and clipped effective range. If not specified, the range is [0, N), where N is the length of sortedIndices.
 
-  - When probs is not None, the formula is as follows, where $i \in {0, 1, 2, ..., num\_tokens - 1}$:
+  - When `probsOptional` is supplied, let $K$ be its second dimension. For token $i$ and expert slot $j$, the route index is $t=iK+j$, where $0\le t<\mathrm{num\_tokens}\times K$.
     - First, calculate unpermutedTokens:
-      - When rangeOptional[0] <= sortedIndices[i] < rangeOptional[1]:
+      - When rangeOptional[0] <= sortedIndices[t] < rangeOptional[1]:
 
         $$
-        unpermutedTokens[i] = permutedTokensOptional[sortedIndices[i]-rangeOptional[0]]
+        unpermutedTokens[t] = permutedTokensOptional[sortedIndices[t]-rangeOptional[0]]
         $$
 
       - Otherwise:
 
         $$
-        unpermutedTokens[i] = 0
+        unpermutedTokens[t] = 0
         $$
 
     - Then calculate:
 
       $$
-      unpermutedTokens = unpermutedTokens.reshape(-1, topkNum, hiddenSize)
+      unpermutedTokens = unpermutedTokens.reshape(-1, K, hiddenSize)
       $$
 
       $$
@@ -54,21 +54,21 @@
       $$
 
       $$
-      probsGrad = \sum_{k=0}^{topkNum}(unpermutedTokens_{i,j,k})
+      probsGradOut[i,j] = \sum_{h=0}^{\mathrm{hiddenSize}-1}(unpermutedTokens_{i,j,h})
       $$
 
-    - Finally, when rangeOptional[0] <= sortedIndices[i] < rangeOptional[1]:
+    - Finally, when rangeOptional[0] <= sortedIndices[t] < rangeOptional[1]:
 
       $$
-      permutedTokensGradOut[sortedIndices[i]-rangeOptional[0]] = ((unpermutedTokensGrad.unsqueeze(1) * probs.unsqueeze(-1)).reshape(-1, hiddenSize))[i]
+      permutedTokensGradOut[sortedIndices[t]-rangeOptional[0]] = ((unpermutedTokensGrad.unsqueeze(1) * probsOptional.unsqueeze(-1)).reshape(-1, hiddenSize))[t]
       $$
 
-  - When probs is None, the formula is as follows, where $i \in {0, 1, 2, ..., num\_tokens - 1}$:
+  - When `probsOptional` is omitted, let $K$ be `topkNum`. For each route $0\le t<\mathrm{num\_tokens}\times K$, the input token index is $\lfloor t/K\rfloor$.
 
-    - When rangeOptional[0] <= sortedIndices[i] < rangeOptional[1]:
+    - When rangeOptional[0] <= sortedIndices[t] < rangeOptional[1]:
 
     $$
-    permutedTokensGradOut[sortedIndices[i]-rangeOptional[0]] = unpermutedTokensGrad[i]
+    permutedTokensGradOut[sortedIndices[t]-rangeOptional[0]] = unpermutedTokensGrad[\lfloor t/K\rfloor]
     $$
 
 ## Function Prototype
@@ -405,7 +405,7 @@ void PrintOutResult(std::vector<int64_t> &shape, void **deviceAddr) {
       LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
       return );
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+    LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
   }
 }
 
@@ -468,6 +468,7 @@ int main() {
   std::vector<int64_t> permutedTokensShape = {3, 2};
   std::vector<int64_t> unpermutedTokensGradShape = {1, 2};
   std::vector<int64_t> probsShape = {1, 3};
+  const int64_t topkNum = probsShape[1];
   std::vector<int64_t> sortedIndicesShape = {3};
   std::vector<int64_t> permutedTokensGradShape = {3, 2};
   std::vector<int64_t> probsGradShape = {1, 3};
@@ -519,7 +520,7 @@ int main() {
   aclOpExecutor *executor;
 
   // Call the first-phase API of aclnnMoeTokenUnpermuteWithEpGrad
-  ret = aclnnMoeTokenUnpermuteWithEpGradGetWorkspaceSize(unpermutedTokensGrad, sortedIndices,permutedTokens, probs, paddedMode, nullptr, nullptr, 3, permutedTokensGrad, probsGrad, &workspaceSize, &executor);
+  ret = aclnnMoeTokenUnpermuteWithEpGradGetWorkspaceSize(unpermutedTokensGrad, sortedIndices,permutedTokens, probs, paddedMode, nullptr, nullptr, topkNum, permutedTokensGrad, probsGrad, &workspaceSize, &executor);
   CHECK_RET(
       ret == ACL_SUCCESS,
       LOG_PRINT("aclnnMoeTokenUnpermuteWithEpGradGetWorkspaceSize failed. ERROR: %d\n", ret);

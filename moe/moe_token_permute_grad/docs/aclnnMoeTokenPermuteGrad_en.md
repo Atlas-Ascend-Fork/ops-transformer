@@ -103,7 +103,7 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
       <td>sortedIndices</td>
       <td>Input</td>
       <td>Sorted index values.</td>
-      <td>Value range: (0, tokens_num * topK_num - 1), with no duplicate indexes.</td>
+      <td>Value range: [0, tokens_num * topK_num - 1], with no duplicate indexes.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>tokens_num * topK_num</td>
@@ -115,15 +115,15 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
       <td>Number of selected experts.</td>
       <td>numTopk <= 512.</td>
       <td>INT64</td>
-      <td>ND</td>
       <td>-</td>
-      <td>√</td>
+      <td>-</td>
+      <td>-</td>
   </tr>
   <tr>
       <td>paddedMode</td>
       <td>Input</td>
       <td>Whether to enable paddedMode mode.</td>
-      <td>true indicates that paddedMode is enabled, false indicates that paddedMode is disabled. Currently, only false is supported.</td>
+      <td>The default is false. On Ascend 950 products, only false is supported and maps to dropPadMode = 0.</td>
       <td>bool</td>
       <td>-</td>
       <td>-</td>
@@ -299,7 +299,7 @@ void PrintOutResult(std::vector<int64_t> &shape, void **deviceAddr) {
       LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
       return );
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+    LOG_PRINT("out result[%ld] is: %f\n", i, resultData[i]);
   }
 }
 

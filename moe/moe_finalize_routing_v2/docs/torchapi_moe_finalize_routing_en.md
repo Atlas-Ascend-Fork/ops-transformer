@@ -18,7 +18,7 @@
 Formula:
 
 $$
-\begin{aligned} &\mathrm{expertId} = \mathrm{expertIdx}[i,k] \\ &\text{if } \mathrm{expertId} \in \mathrm{zero\_expert\_range}:\\&\quad \text{skip}; \\&\text{elif } \mathrm{expertId} \in \mathrm{copy\_expert\_range}: \\ &\quad x = x[i] \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_{\mathrm{expertId},j}\right) \\ &\text{elif } \mathrm{expertId} \in \mathrm{constant\_expert\_range}: \\&\quad x = \alpha_1 \cdot x[i] + \alpha_2 \cdot v \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_{\mathrm{expertId},j}\right) \\ &\text{else}: \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=0}^{K}\mathrm{scales}_{i,k} \cdot\big(\mathrm{expandedX}_{\mathrm{expandedRowIdx}_{i\cdot K+k},j} + \mathrm{bias}_{\mathrm{expertId}_{i\cdot K+k},j}\big) \end{aligned}
+\begin{aligned} &\mathrm{expertId} = \mathrm{expertIdx}[i,k] \\ &\text{if } \mathrm{expertId} \in \mathrm{zero\_expert\_range}:\\&\quad \text{skip}; \\&\text{elif } \mathrm{expertId} \in \mathrm{copy\_expert\_range}: \\ &\quad x = x[i] \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_{\mathrm{expertId},j}\right) \\ &\text{elif } \mathrm{expertId} \in \mathrm{constant\_expert\_range}: \\&\quad x = \alpha_1 \cdot x[i] + \alpha_2 \cdot v \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_{\mathrm{expertId},j}\right) \\ &\text{else}: \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=0}^{K-1}\mathrm{scales}_{i,k} \cdot\big(\mathrm{expandedX}_{\mathrm{expandedRowIdx}_{i\cdot K+k},j} + \mathrm{bias}_{\mathrm{expertId}_{i\cdot K+k},j}\big) \end{aligned}
 $$
 
 ## Function Prototype
@@ -83,7 +83,7 @@ Returns a Tensor with shape `(NUM_ROWS, H)` and the same data type as `expanded_
   - Supported only when the forward propagation degrades to the aclnnMoeFinalizeRoutingV2 use case, that is, the aclnnMoeFinalizeRoutingV4-specific inputs `x`, `alpha1`, `alpha2`, and `v` are not passed, and `zero_expert_range`, `copy_expert_range`, and `constant_expert_range` are None or invalid (for example, `[-1, -1]`). If any of the preceding aclnnMoeFinalizeRoutingV4-specific features is used, calling automatic backward throws `NotImplementedError`.
   - `drop_pad_mode` supports only 0 or 1 (column permutation mode), and does not support 2 or 3 (row permutation mode).
   - Only `grad_expanded_x` and `grad_scales` are computed; the gradients of `x1`, `x2`, and `bias` are not computed (`None` is returned). To compute the gradients of `x1`/`x2`, use external residual addition instead of passing them as forward inputs.
-  - The forward `expanded_row_idx` uses the `(K, R)` layout, and the backward operator uses the `(R, K)` layout. In automatic backward, the framework performs the transpose automatically.
+  - Pass `expanded_row_idx` as a one-dimensional tensor with `NUM_ROWS * K` elements. During automatic differentiation, the framework reorders the indices for the backward operator’s `(R, K)` layout.
   - **Product support differences**: `aclnnMoeFinalizeRoutingV2Grad` is not supported on <term>Atlas inference products</term>, although the forward `moe_finalize_routing` is supported on this product. Therefore, `moe_finalize_routing` does not support automatic backward on <term>Atlas inference products</term>.
 
 ## Example
@@ -91,7 +91,7 @@ Returns a Tensor with shape `(NUM_ROWS, H)` and the same data type as `expanded_
 ```python
 import torch
 import torch_npu
-from cann_ops_transformer import moe_finalize_routing
+from cann_ops_transformer.ops import moe_finalize_routing
 
 NUM_ROWS = 4
 K = 2

@@ -27,24 +27,24 @@
 - 计算公式：
   公式中的rangeOptional表示归一化、裁剪后的有效区间；未设置时为[0, N)，其中N为sortedIndices的长度。
 
-  - probs非None计算公式如下，其中$i \in {0, 1, 2, ..., num\_tokens - 1}$：
+  - 传入 `probsOptional` 时，令 $K$ 为其第二维的大小。对于第 $i$ 个 token 的第 $j$ 个专家，路由下标为 $t=iK+j$，其中 $0\le t<\mathrm{num\_tokens}\times K$。
     - 首先计算unpermutedTokens：
-      - 当rangeOptional[0] <= sortedIndices[i] < rangeOptional[1]时：
+      - 当rangeOptional[0] <= sortedIndices[t] < rangeOptional[1]时：
 
         $$
-        unpermutedTokens[i] = permutedTokensOptional[sortedIndices[i]-rangeOptional[0]]
+        unpermutedTokens[t] = permutedTokensOptional[sortedIndices[t]-rangeOptional[0]]
         $$
 
       - 否则：
 
         $$
-        unpermutedTokens[i] = 0
+        unpermutedTokens[t] = 0
         $$
 
     - 接着计算：
 
       $$
-      unpermutedTokens = unpermutedTokens.reshape(-1, topkNum, hiddenSize)
+      unpermutedTokens = unpermutedTokens.reshape(-1, K, hiddenSize)
       $$
 
       $$
@@ -52,21 +52,21 @@
       $$
 
       $$
-      probsGrad = \sum_{k=0}^{topkNum}(unpermutedTokens_{i,j,k})
+      probsGradOut[i,j] = \sum_{h=0}^{\mathrm{hiddenSize}-1}(unpermutedTokens_{i,j,h})
       $$
 
-    - 最后，当rangeOptional[0] <= sortedIndices[i] < rangeOptional[1]时：
+    - 最后，当rangeOptional[0] <= sortedIndices[t] < rangeOptional[1]时：
 
       $$
-      permutedTokensGradOut[sortedIndices[i]-rangeOptional[0]] = ((unpermutedTokensGrad.unsqueeze(1) * probs.unsqueeze(-1)).reshape(-1, hiddenSize))[i]
+      permutedTokensGradOut[sortedIndices[t]-rangeOptional[0]] = ((unpermutedTokensGrad.unsqueeze(1) * probsOptional.unsqueeze(-1)).reshape(-1, hiddenSize))[t]
       $$
 
-  - probs为None计算公式如下，其中$i \in {0, 1, 2, ..., num\_tokens - 1}$：
+  - 未传入 `probsOptional` 时，令 $K$ 为 `topkNum`。对每条路由 $0\le t<\mathrm{num\_tokens}\times K$，其输入 token 的下标为 $\lfloor t/K\rfloor$。
 
-    - 当rangeOptional[0] <= sortedIndices[i] < rangeOptional[1]时：
+    - 当rangeOptional[0] <= sortedIndices[t] < rangeOptional[1]时：
 
     $$
-    permutedTokensGradOut[sortedIndices[i]-rangeOptional[0]] = unpermutedTokensGrad[i]
+    permutedTokensGradOut[sortedIndices[t]-rangeOptional[0]] = unpermutedTokensGrad[\lfloor t/K\rfloor]
     $$
 
 ## 函数原型
@@ -402,7 +402,7 @@ void PrintOutResult(std::vector<int64_t> &shape, void **deviceAddr) {
       LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
       return );
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+    LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
   }
 }
 
@@ -465,6 +465,7 @@ int main() {
   std::vector<int64_t> permutedTokensShape = {3, 2};
   std::vector<int64_t> unpermutedTokensGradShape = {1, 2};
   std::vector<int64_t> probsShape = {1, 3};
+  const int64_t topkNum = probsShape[1];
   std::vector<int64_t> sortedIndicesShape = {3};
   std::vector<int64_t> permutedTokensGradShape = {3, 2};
   std::vector<int64_t> probsGradShape = {1, 3};
@@ -516,7 +517,7 @@ int main() {
   aclOpExecutor *executor;
 
   // 调用aclnnMoeTokenUnpermuteWithEpGrad第一段接口
-  ret = aclnnMoeTokenUnpermuteWithEpGradGetWorkspaceSize(unpermutedTokensGrad, sortedIndices, permutedTokens, probs, paddedMode, nullptr, nullptr, 3, permutedTokensGrad, probsGrad, &workspaceSize, &executor);
+  ret = aclnnMoeTokenUnpermuteWithEpGradGetWorkspaceSize(unpermutedTokensGrad, sortedIndices, permutedTokens, probs, paddedMode, nullptr, nullptr, topkNum, permutedTokensGrad, probsGrad, &workspaceSize, &executor);
   CHECK_RET(
       ret == ACL_SUCCESS,
       LOG_PRINT("aclnnMoeTokenUnpermuteWithEpGradGetWorkspaceSize failed. ERROR: %d\n", ret);

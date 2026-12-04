@@ -31,11 +31,11 @@
   - probs is not None:
 
     $$
-    unpermutedTokens[i] = permutedTokens[sortedIndices[i]]
+    unpermutedTokens[i] = permuteTokensOptional[sortedIndices[i]]
     $$
 
     $$
-    unpermutedTokens = unpermutedTokens.reshape(-1, topK\_num, hiddenSize)
+    unpermutedTokens = unpermutedTokens.reshape(-1, topK\_num, hidden\_size)
     $$
 
     $$
@@ -47,7 +47,7 @@
     $$
 
     $$
-    permutedTokensGrad[sortedIndices[i]] = ((unpermutedTokensGrad.unsqueeze(1) * probs.unsqueeze(-1)).reshape(-1, hiddenSize))[i]
+    permutedTokensGrad[sortedIndices[i]] = ((unpermutedTokensGrad.unsqueeze(1) * probs.unsqueeze(-1)).reshape(-1, hidden\_size))[i]
     $$
 
   - probs is None:
@@ -123,7 +123,7 @@ aclnnStatus aclnnMoeTokenUnpermuteGrad(
       <td>Input</td>
       <td>Gradient of unpermutedTokens.</td>
       <td>-</td>
-      <td>Same as permutedTokens.</td>
+      <td>Same as permuteTokensOptional.</td>
       <td>ND</td>
       <td>(tokens_num, hidden_size)</td>
       <td>√</td>
@@ -171,9 +171,9 @@ aclnnStatus aclnnMoeTokenUnpermuteGrad(
     <tr>
       <td>permutedTokensGradOut (aclTensor)</td>
       <td>Output</td>
-      <td>Gradient of permutedTokens.</td>
+      <td>Gradient of permuteTokensOptional.</td>
       <td>-</td>
-      <td>Same as permutedTokens.</td>
+      <td>Same as permuteTokensOptional.</td>
       <td>ND</td>
       <td>(tokens_num * topK_num, hidden_size)</td>
       <td>×</td>
@@ -268,7 +268,7 @@ aclnnStatus aclnnMoeTokenUnpermuteGrad(
 - Deterministic computation:
   - aclnnMoeTokenUnpermuteGrad defaults to a deterministic implementation.
 - tokens_num indicates the number of input tokens, and hidden_size indicates the word vector dimension.
-- The paddedMode parameter distinguishes the following two modes: when paddedMode is true, each expert can process a fixed number of capacity tokens. When paddedMode is false, each token is processed by a fixed number of topK_num experts.
+- Only paddedMode = false is supported. Each token is routed to topK_num experts. The capacity setting does not apply.
 
 <!-- npu="A3,910b" id7 -->
 - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: topK_num <= 512.
@@ -296,7 +296,6 @@ The following sample code is for reference only. For details about compilation a
 #include <vector>
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_token_unpermute_grad.h"
-#include <iostream>
 
 #define CHECK_RET(cond, return_expr)                                           \
   do {                                                                         \
@@ -329,7 +328,7 @@ void PrintOutResult(std::vector<int64_t> &shape, void **deviceAddr) {
       LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
       return );
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+    LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
   }
 }
 
@@ -389,20 +388,20 @@ int main() {
             return ret);
 
   // 2. Construct the input and output. The construction must be customized based on the API.
-  std::vector<int64_t> permutedTokensShape = {3, 2};
+  std::vector<int64_t> permuteTokensOptionalShape = {3, 2};
   std::vector<int64_t> unpermutedTokensGradShape = {1, 2};
   std::vector<int64_t> probsShape = {1, 3};
   std::vector<int64_t> sortedIndicesShape = {3};
   std::vector<int64_t> permutedTokensGradShape = {3, 2};
   std::vector<int64_t> probsGradShape = {1, 3};
-  void* permutedTokensDeviceAddr = nullptr;
+  void* permuteTokensOptionalDeviceAddr = nullptr;
   void* unpermutedTokensGradDeviceAddr = nullptr;
   void* probsDeviceAddr = nullptr;
   void* sortedIndicesDeviceAddr = nullptr;
   void* permutedTokensGradDeviceAddr = nullptr;
   void* probsGradDeviceAddr = nullptr;
 
-  aclTensor* permutedTokens = nullptr;
+  aclTensor* permuteTokensOptional = nullptr;
   aclTensor* unpermutedTokensGrad = nullptr;
   aclTensor* probs = nullptr;
   aclTensor* sortedIndices = nullptr;
@@ -410,16 +409,16 @@ int main() {
   aclTensor *permutedTokensGrad = nullptr;
   aclTensor *probsGrad = nullptr;
 
-  std::vector<float> permutedTokensHostData = {1, 1, 1, 1, 1, 1};
+  std::vector<float> permuteTokensOptionalHostData = {1, 1, 1, 1, 1, 1};
   std::vector<float> unpermutedTokensGradHostData = {1, 1};
   std::vector<float> probsHostData = {1, 1, 1};
   std::vector<int> sortedIndicesHostData = {0, 1, 2};
   std::vector<float> permutedTokensGradHostData = {0, 0, 0, 0, 0, 0};
   std::vector<float> probsGradHostData = {0, 0, 0};
 
-  ret = CreateAclTensor(permutedTokensHostData, permutedTokensShape,
-                        &permutedTokensDeviceAddr, aclDataType::ACL_FLOAT,
-                        &permutedTokens);
+  ret = CreateAclTensor(permuteTokensOptionalHostData, permuteTokensOptionalShape,
+                        &permuteTokensOptionalDeviceAddr, aclDataType::ACL_FLOAT,
+                        &permuteTokensOptional);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(unpermutedTokensGradHostData, unpermutedTokensGradShape, &unpermutedTokensGradDeviceAddr,
                       aclDataType::ACL_FLOAT, &unpermutedTokensGrad);
@@ -443,7 +442,7 @@ int main() {
   aclOpExecutor *executor;
 
   // Call the first-phase API of aclnnMoeTokenUnpermuteGrad.
-  ret = aclnnMoeTokenUnpermuteGradGetWorkspaceSize(permutedTokens, unpermutedTokensGrad, sortedIndices, probs, paddedMode, nullptr,
+  ret = aclnnMoeTokenUnpermuteGradGetWorkspaceSize(permuteTokensOptional, unpermutedTokensGrad, sortedIndices, probs, paddedMode, nullptr,
                                                permutedTokensGrad, probsGrad, &workspaceSize, &executor);
   CHECK_RET(
       ret == ACL_SUCCESS,
@@ -476,7 +475,7 @@ int main() {
   PrintOutResult(probsGradShape, &probsGradDeviceAddr);
 
   // 6. Release aclTensor and aclScalar. Modify it according to the interface definition of the specific API.
-  aclDestroyTensor(permutedTokens);
+  aclDestroyTensor(permuteTokensOptional);
   aclDestroyTensor(unpermutedTokensGrad);
   aclDestroyTensor(sortedIndices);
   aclDestroyTensor(probs);
@@ -484,7 +483,7 @@ int main() {
   aclDestroyTensor(probsGrad);
 
   // 7. Release device resources.
-  aclrtFree(permutedTokensDeviceAddr);
+  aclrtFree(permuteTokensOptionalDeviceAddr);
   aclrtFree(unpermutedTokensGradDeviceAddr);
   aclrtFree(probsDeviceAddr);
   aclrtFree(sortedIndicesDeviceAddr);

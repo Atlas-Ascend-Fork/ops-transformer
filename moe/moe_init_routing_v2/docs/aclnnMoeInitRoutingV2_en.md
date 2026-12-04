@@ -27,7 +27,7 @@
 
 - **Description**: This operator corresponds to the **Routing computation** in MoE (Mixture of Experts). It takes the computation result of the [aclnnMoeGatingTopKSoftmax](../../moe_gating_top_k_softmax/docs/aclnnMoeGatingTopKSoftmax_en.md) operator as input, and outputs results such as the Routing matrix expandedXOut for subsequent computation. This API includes the following function changes compared with [aclnnMoeInitRouting](../../moe_init_routing/docs/aclnnMoeInitRouting_en.md). Select an appropriate API based on the actual requirements:
 
-  - Adds the Drop mode. In this mode, the output aligns the number of Tokens to be processed by each expert to expertCapacity. Tokens exceeding expertCapacity are dropped, and insufficient Tokens are padded with 0.
+  - Adds the Drop/Pad mode. In this mode, the output aligns the number of Tokens to be processed by each expert to expertCapacity. Tokens exceeding expertCapacity are dropped, and insufficient Tokens are padded with 0.
   - Adds the optional output expertTokensCountOrCumsumOut in Dropless mode, which outputs the cumulative number of tokens (Cumsum) to be processed by each expert, or the number of tokens (Count) to be processed by each expert.
   - Adds the optional output expertTokensBeforeCapacityOut in Drop mode, which outputs the number of tokens to be processed by each expert before the Drop operation.
   - Deletes the rowIdx input.
@@ -54,11 +54,7 @@
   expandedXOut[expandedRowIdxOut[i]]=x[i//k]
   $$
 
-  4.Calculate the histogram result of each expert in sortedExpertIdx, then perform Cumsum to obtain expertTokensCountOrCumsumOut:
-
-  $$
-  expertTokensCountOrCumsumOut[i]=Cumsum(Histogram(sortedExpertIdx))
-  $$
+  4. In non-Drop/Pad mode, `expertTokensCountOrCumsumFlag` selects the output. A value of 1 returns the cumulative token count through each expert. A value of 2 returns the token count for each expert.
 
   5.Calculate the histogram result of each expert in sortedExpertIdx to obtain expertTokensBeforeCapacityOut:
 
@@ -376,7 +372,7 @@ aclnnStatus aclnnMoeInitRoutingV2(
 
 The following is sample code for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```c++
+```cpp
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_init_routing_v2.h"
 #include <iostream>

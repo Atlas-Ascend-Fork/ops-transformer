@@ -104,7 +104,7 @@ aclnnStatus aclnnMoeInitRouting(
       <td>rowIdx</td>
       <td>输入</td>
       <td>指示每个位置对应的原始行位置。</td>
-      <td>rowIdx的数值从0开始，沿着1维递增。</td>
+      <td>按列从0开始编号。第i行、第j列的取值为j * NUM_ROWS + i，行号和列号均从0开始。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>shape要求与expertIdx一致</td>
@@ -225,10 +225,10 @@ aclnnStatus aclnnMoeInitRouting(
         <td>activeNum的值小于0。</td>
       </tr>
       <tr>
-        <td>expandedXOut的shape不等于(min(num_rows, activeNum) * K, H)。</td>
+        <td>expandedXOut的shape不等于(min(NUM_ROWS, activeNum) * K, H)。</td>
       </tr>
       <tr>
-        <td>expandedRowIdxOut和expandedExpertIdxOut的shape不相等，且不等于(num_rows * K, )。</td>
+        <td>expandedRowIdxOut或expandedExpertIdxOut的shape不等于(NUM_ROWS * K,)。</td>
       </tr>
     </tbody>
   </table>

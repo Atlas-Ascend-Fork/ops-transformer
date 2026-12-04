@@ -152,7 +152,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEpGrad(
       • Corresponds to the computation output probsGradOut. If an empty tensor is passed in, probsGradOut is not output.</td>
       <td>BFLOAT16, FLOAT16, FLOAT32</td>
       <td>ND</td>
-      <td>((rangeOptional[1] - rangeOptional[0]))</td>
+      <td>(rangeOptional[1] - rangeOptional[0])</td>
       <td>√</td>
   </tr>
   <tr>
@@ -310,7 +310,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEpGrad(
 - 1 <= numTopk <= 512.
 - The data types of permutedTokensOutputGrad, permutedProbsOutputGradOptional, tokenGradOut, and probsGradOut must be the same, being one of BFLOAT16, FLOAT16, or FLOAT32.
 - The values of sortedIndices represent global permuted positions, ranging from [0, num_tokens * numTopk); only elements with rangeOptional[0] <= value < rangeOptional[1] participate in the computation.
-- paddedMode being `True` is not supported.
+- paddedMode being `true` is not supported.
 - If rangeOptional is empty, permutedProbsOutputGradOptional and probsGradOut are ignored, and the execution logic falls back to [aclnnMoeTokenPermuteGrad](../../moe_token_permute_grad/docs/aclnnMoeTokenPermuteGrad_en.md).
 
 ## Example
@@ -378,7 +378,7 @@ int Init(int32_t deviceId, aclrtStream *stream) {
 
 template <typename T>
 int CreateAclIntArray(const std::vector<T>& hostData, void** deviceAddr, aclIntArray** intArray) {
-  auto size = GetShapeSize(hostData) * sizeof(T);
+  auto size = hostData.size() * sizeof(T);
   // Call aclrtMalloc to allocate memory on the device.
   auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);

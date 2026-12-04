@@ -29,11 +29,11 @@
   - probs非None：
 
     $$
-    unpermutedTokens[i] = permutedTokens[sortedIndices[i]]
+    unpermutedTokens[i] = permuteTokensOptional[sortedIndices[i]]
     $$
 
     $$
-    unpermutedTokens = unpermutedTokens.reshape(-1, topK\_num, hiddenSize)
+    unpermutedTokens = unpermutedTokens.reshape(-1, topK\_num, hidden\_size)
     $$
 
     $$
@@ -45,7 +45,7 @@
     $$
 
     $$
-    permutedTokensGrad[sortedIndices[i]] = ((unpermutedTokensGrad.unsqueeze(1) * probs.unsqueeze(-1)).reshape(-1, hiddenSize))[i]
+    permutedTokensGrad[sortedIndices[i]] = ((unpermutedTokensGrad.unsqueeze(1) * probs.unsqueeze(-1)).reshape(-1, hidden\_size))[i]
     $$
 
   - probs为None：
@@ -121,7 +121,7 @@ aclnnStatus aclnnMoeTokenUnpermuteGrad(
       <td>输入</td>
       <td>unpermutedTokens的梯度。</td>
       <td>-</td>
-      <td>与permutedTokens一致。</td>
+      <td>与permuteTokensOptional一致。</td>
       <td>ND</td>
       <td>(tokens_num, hidden_size)</td>
       <td>√</td>
@@ -169,9 +169,9 @@ aclnnStatus aclnnMoeTokenUnpermuteGrad(
     <tr>
       <td>permutedTokensGradOut（aclTensor）</td>
       <td>输出</td>
-      <td>permutedTokens的梯度。</td>
+      <td>permuteTokensOptional的梯度。</td>
       <td>-</td>
-      <td>与permutedTokens一致。</td>
+      <td>与permuteTokensOptional一致。</td>
       <td>ND</td>
       <td>(tokens_num * topK_num, hidden_size)</td>
       <td>√</td>
@@ -266,7 +266,7 @@ aclnnStatus aclnnMoeTokenUnpermuteGrad(
 - 确定性计算：
   - aclnnMoeTokenUnpermuteGrad默认确定性实现。
 - tokens_num表示输入的token数量，hidden_size表示词向量维度。
-- 通过paddedMode区分以下两种模式：paddedMode等于true时，每个专家固定能够处理capacity个token。paddedMode等于false时，每个token固定被topK_num个专家处理。
+- paddedMode仅支持false，每个token对应topK_num个专家，capacity不适用。
 
 <!-- npu="A3,910b" id7 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：topK_num <= 512。
@@ -294,7 +294,6 @@ aclnnStatus aclnnMoeTokenUnpermuteGrad(
 #include <vector>
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_token_unpermute_grad.h"
-#include <iostream>
 
 #define CHECK_RET(cond, return_expr)                                           \
   do {                                                                         \
@@ -327,7 +326,7 @@ void PrintOutResult(std::vector<int64_t> &shape, void **deviceAddr) {
       LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
       return );
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+    LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
   }
 }
 
@@ -387,20 +386,20 @@ int main() {
             return ret);
 
   // 2. 构造输入与输出，需要根据API的接口自定义构造
-  std::vector<int64_t> permutedTokensShape = {3, 2};
+  std::vector<int64_t> permuteTokensOptionalShape = {3, 2};
   std::vector<int64_t> unpermutedTokensGradShape = {1, 2};
   std::vector<int64_t> probsShape = {1, 3};
   std::vector<int64_t> sortedIndicesShape = {3};
   std::vector<int64_t> permutedTokensGradShape = {3, 2};
   std::vector<int64_t> probsGradShape = {1, 3};
-  void* permutedTokensDeviceAddr = nullptr;
+  void* permuteTokensOptionalDeviceAddr = nullptr;
   void* unpermutedTokensGradDeviceAddr = nullptr;
   void* probsDeviceAddr = nullptr;
   void* sortedIndicesDeviceAddr = nullptr;
   void* permutedTokensGradDeviceAddr = nullptr;
   void* probsGradDeviceAddr = nullptr;
 
-  aclTensor* permutedTokens = nullptr;
+  aclTensor* permuteTokensOptional = nullptr;
   aclTensor* unpermutedTokensGrad = nullptr;
   aclTensor* probs = nullptr;
   aclTensor* sortedIndices = nullptr;
@@ -408,16 +407,16 @@ int main() {
   aclTensor *permutedTokensGrad = nullptr;
   aclTensor *probsGrad = nullptr;
 
-  std::vector<float> permutedTokensHostData = {1, 1, 1, 1, 1, 1};
+  std::vector<float> permuteTokensOptionalHostData = {1, 1, 1, 1, 1, 1};
   std::vector<float> unpermutedTokensGradHostData = {1, 1};
   std::vector<float> probsHostData = {1, 1, 1};
   std::vector<int> sortedIndicesHostData = {0, 1, 2};
   std::vector<float> permutedTokensGradHostData = {0, 0, 0, 0, 0, 0};
   std::vector<float> probsGradHostData = {0, 0, 0};
 
-  ret = CreateAclTensor(permutedTokensHostData, permutedTokensShape,
-                        &permutedTokensDeviceAddr, aclDataType::ACL_FLOAT,
-                        &permutedTokens);
+  ret = CreateAclTensor(permuteTokensOptionalHostData, permuteTokensOptionalShape,
+                        &permuteTokensOptionalDeviceAddr, aclDataType::ACL_FLOAT,
+                        &permuteTokensOptional);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(unpermutedTokensGradHostData, unpermutedTokensGradShape, &unpermutedTokensGradDeviceAddr,
                       aclDataType::ACL_FLOAT, &unpermutedTokensGrad);
@@ -441,7 +440,7 @@ int main() {
   aclOpExecutor *executor;
 
   // 调用aclnnMoeTokenUnpermuteGrad第一段接口
-  ret = aclnnMoeTokenUnpermuteGradGetWorkspaceSize(permutedTokens, unpermutedTokensGrad, sortedIndices, probs, paddedMode, nullptr,
+  ret = aclnnMoeTokenUnpermuteGradGetWorkspaceSize(permuteTokensOptional, unpermutedTokensGrad, sortedIndices, probs, paddedMode, nullptr,
                                                permutedTokensGrad, probsGrad, &workspaceSize, &executor);
   CHECK_RET(
       ret == ACL_SUCCESS,
@@ -474,7 +473,7 @@ int main() {
   PrintOutResult(probsGradShape, &probsGradDeviceAddr);
 
   // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
-  aclDestroyTensor(permutedTokens);
+  aclDestroyTensor(permuteTokensOptional);
   aclDestroyTensor(unpermutedTokensGrad);
   aclDestroyTensor(sortedIndices);
   aclDestroyTensor(probs);
@@ -482,7 +481,7 @@ int main() {
   aclDestroyTensor(probsGrad);
 
   // 7. 释放device资源
-  aclrtFree(permutedTokensDeviceAddr);
+  aclrtFree(permuteTokensOptionalDeviceAddr);
   aclrtFree(unpermutedTokensGradDeviceAddr);
   aclrtFree(probsDeviceAddr);
   aclrtFree(sortedIndicesDeviceAddr);

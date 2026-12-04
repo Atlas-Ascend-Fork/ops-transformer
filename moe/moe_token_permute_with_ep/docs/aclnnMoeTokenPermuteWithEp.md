@@ -141,7 +141,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
     <tr>
       <td>rangeOptional（aclIntArray*）</td>
       <td>可选输入</td>
-      <td>ep切分的有效范围。</td>
+      <td>EP切分的有效范围。</td>
       <td><ul><li>支持空。</li><li>size为2，元素类型为INT64。</li><li>非空时两个元素start、end均要求在[0, num_tokens*topK]范围内，否则报错。</li><li>为空时，忽略probsOptional和permuteProbsOut，执行逻辑回退到aclnnMoeTokenPermute。</li></ul></td>
       <td>INT64</td>
       <td>-</td>
@@ -273,7 +273,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
         <td>rangeOptional非空时其size不为2。</td>
       </tr>
       <tr>
-        <td>rangeOptional（或rangeOptional为空时的numOutTokens）不满足start、end均在[0, num_tokens*topK]范围内。</td>
+        <td>rangeOptional非空时，start或end超出[0, num_tokens * topK]。rangeOptional为空时，numOutTokens超出该范围。</td>
       </tr>
       <tr>
         <td>传入probsOptional时，其shape维度与indices不一致，或第一维与tokens的第一维不一致。</td>
@@ -348,7 +348,8 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```c++
+```cpp
+// 根据indices重排tokens和路由概率，输出permuteTokensOut、sortedIndicesOut和permuteProbsOut。
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_token_permute_with_ep.h"
 #include <iostream>
@@ -417,14 +418,12 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
     return 0;
 }
 int main() {
-    // 1. 固定写法，device/stream初始化，参考acl对外接口列表
-    // 根据自己的实际device填写deviceId
+    // 1. 初始化Device和Stream
     int32_t deviceId = 0;
     aclrtStream stream;
     auto ret = Init(deviceId, &stream);
-    // check根据自己的需要处理
     CHECK_RET(ret == 0, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
-    // 2. 构造输入与输出，需要根据API的接口定义构造
+    // 2. 准备3个token，每个token选择2个专家
     std::vector<int64_t> xShape = {3, 4};
     std::vector<int64_t> idxShape = {3, 2};
     std::vector<int64_t> probsShape = {3, 2};
@@ -439,14 +438,14 @@ int main() {
     void* sortedIndicesOutDeviceAddr = nullptr;
     void* expandedProbsOutDeviceAddr = nullptr;
     void* rangeDeviceAddr = nullptr;
-    aclTensor* x = nullptr;
+    aclTensor* tokens = nullptr;
     aclTensor* indices = nullptr;
     aclTensor* probs = nullptr;
-    aclIntArray* range = nullptr;
-    int64_t numTokenOut = 6;
-    bool padMode = false;
+    aclIntArray* rangeOptional = nullptr;
+    int64_t numOutTokens = 6;
+    bool paddedMode = false;
 
-    aclTensor* expandedXOut = nullptr;
+    aclTensor* permuteTokensOut = nullptr;
     aclTensor* sortedIndicesOut = nullptr;
     aclTensor* expandedProbsOut = nullptr;
     std::vector<float> xHostData = {0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.2, 0.2, 0.3, 0.3, 0.3, 0.3};
@@ -455,29 +454,30 @@ int main() {
     std::vector<float> expandedXOutHostData = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     std::vector<int> sortedIndicesOutHostData = {0, 0, 0, 0, 0, 0};
     std::vector<float> expandedProbsOutHostData = {0, 0, 0, 0};
+    // rangeOptional选取排序后的位置[1, 5)，输出4行，此时numOutTokens不生效。
     std::vector<int64_t> rangeHostData = {1, 5};
-    // 创建self aclTensor
-    ret = CreateAclTensor(xHostData, xShape, &xDeviceAddr, aclDataType::ACL_FLOAT, &x);
+    // 创建输入 tokens 和 indices，使用 probs 传入 probsOptional。
+    ret = CreateAclTensor(xHostData, xShape, &xDeviceAddr, aclDataType::ACL_FLOAT, &tokens);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(indicesHostData, idxShape, &indicesDeviceAddr, aclDataType::ACL_INT32, &indices);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(probsHostData, probsShape, &probsDeviceAddr, aclDataType::ACL_FLOAT, &probs);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    // 创建out aclTensor
-    ret = CreateAclTensor(expandedXOutHostData, expandedXOutShape, &expandedXOutDeviceAddr, aclDataType::ACL_FLOAT, &expandedXOut);
+    // 创建三个输出张量，使用 expandedProbsOut 接收 permuteProbsOut。
+    ret = CreateAclTensor(expandedXOutHostData, expandedXOutShape, &expandedXOutDeviceAddr, aclDataType::ACL_FLOAT, &permuteTokensOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(sortedIndicesOutHostData, idxOutShape, &sortedIndicesOutDeviceAddr, aclDataType::ACL_INT32, &sortedIndicesOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(expandedProbsOutHostData, expandedProbsOutShape, &expandedProbsOutDeviceAddr, aclDataType::ACL_FLOAT, &expandedProbsOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    // 创建相关attr
-    ret = CreateAclIntArray(rangeHostData, &rangeDeviceAddr, &range);
+    // 创建EP区间rangeOptional
+    ret = CreateAclIntArray(rangeHostData, &rangeDeviceAddr, &rangeOptional);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    // 3. 调用CANN算子库API，需要修改为具体的API
+    // 3. 执行aclnnMoeTokenPermuteWithEp
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor;
     // 调用aclnnMoeTokenPermuteWithEp第一段接口
-    ret = aclnnMoeTokenPermuteWithEpGetWorkspaceSize(x, indices, probs, range, numTokenOut, padMode, expandedXOut, sortedIndicesOut, expandedProbsOut, &workspaceSize, &executor);
+    ret = aclnnMoeTokenPermuteWithEpGetWorkspaceSize(tokens, indices, probs, rangeOptional, numOutTokens, paddedMode, permuteTokensOut, sortedIndicesOut, expandedProbsOut, &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMoeTokenPermuteWithEpGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
     // 根据第一段接口计算出的workspaceSize申请device内存
     void* workspaceAddr = nullptr;
@@ -488,10 +488,10 @@ int main() {
     // 调用aclnnMoeTokenPermuteWithEp第二段接口
     ret = aclnnMoeTokenPermuteWithEp(workspaceAddr, workspaceSize, executor, stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMoeTokenPermuteWithEp failed. ERROR: %d\n", ret); return ret);
-    // 4. 固定写法，同步等待任务执行结束
+    // 4. 等待计算完成
     ret = aclrtSynchronizeStream(stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
-    // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
+    // 5. 读取并打印三个输出
     auto expandedXSize = GetShapeSize(expandedXOutShape);
     std::vector<float> expandedXData(expandedXSize, 0);
     ret = aclrtMemcpy(expandedXData.data(), expandedXData.size() * sizeof(expandedXData[0]), expandedXOutDeviceAddr, expandedXSize * sizeof(float),
@@ -515,16 +515,16 @@ int main() {
     for (int64_t i = 0; i < expandedProbsSize; i++) {
         LOG_PRINT("expandedProbsData[%ld] is: %f\n", i, expandedProbsData[i]);
     }
-    // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
-    aclDestroyTensor(x);
+    // 6. 释放张量和区间数组
+    aclDestroyTensor(tokens);
     aclDestroyTensor(indices);
     aclDestroyTensor(probs);
-    aclDestroyTensor(expandedXOut);
+    aclDestroyTensor(permuteTokensOut);
     aclDestroyTensor(sortedIndicesOut);
     aclDestroyTensor(expandedProbsOut);
-    aclDestroyIntArray(range);
+    aclDestroyIntArray(rangeOptional);
 
-    // 7. 释放device资源，需要根据具体API的接口定义修改
+    // 7. 释放Device资源
     aclrtFree(xDeviceAddr);
     aclrtFree(indicesDeviceAddr);
     aclrtFree(probsDeviceAddr);
@@ -541,3 +541,9 @@ int main() {
     return 0;
 }
 ```
+
+本例的预期输出如下。
+
+- `permuteTokensOut`的形状为[4, 4]，各行依次取自`tokens`的第1、0、2、1行（行号从0开始）。
+- `sortedIndicesOut`为`[0, 2, 4, 1, 3, 5]`，表示各条路由在完整排序结果中的位置。
+- `permuteProbsOut`为`[0.2, 0.3, 0.5, 0.4]`。

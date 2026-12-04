@@ -104,7 +104,7 @@ aclnnStatus aclnnMoeComputeExpertTokens(
   <tr>
       <td>out</td>
       <td>输出</td>
-      <td>公式中的输出。</td>
+      <td>out[i]表示sortedExperts中专家编号小于或等于i的元素个数，即截至专家i的累计token数。out的形状为[numExperts]。</td>
       <td>Shape大小必须等于专家数。若不一致，会打印告警日志；若小于专家数，继续执行可能发生越界写。</td>
       <td>与sortedExperts保持一致。</td>
       <td>ND</td>

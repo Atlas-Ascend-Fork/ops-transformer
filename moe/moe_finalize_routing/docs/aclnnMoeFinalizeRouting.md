@@ -31,7 +31,7 @@
   $$
 
   $$
-  out(i,j)=x1_{i,j}+x2Optional_{i,j}+\sum_{k=0}^{K}(scales_{i,k}*(expandedX_{expandedRowIdx_{i+k*num_rows},j}+bias_{expertid,j}))
+  out(i,j)=x1_{i,j}+x2Optional_{i,j}+\sum_{k=0}^{K-1}(scales_{i,k}*(expandedX_{expandedRowIdx_{i+k*num_rows},j}+bias_{expertid,j}))
   $$
 
 ## 函数原型
@@ -240,7 +240,7 @@ aclnnStatus aclnnMoeFinalizeRouting(
     <tr>
       <td>workspace</td>
       <td>输入</td>
-      <td>在Device侧申请的workspace内存地址。</td>
+      <td>在Device侧申请的workspace存储地址。</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -417,7 +417,7 @@ int main() {
   void* workspaceAddr = nullptr;
   if (workspaceSize > 0) {
       ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-      CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret;);
+      CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret);
   }
   // 调用aclnnMoeFinalizeRouting第二段接口
   ret = aclnnMoeFinalizeRouting(workspaceAddr, workspaceSize, executor, stream);
