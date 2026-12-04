@@ -104,8 +104,8 @@ aclnnStatus aclnnMhcSinkhorn(
   | eps | 输入 | 归一化防除零参数 | 建议值：1e-6 | FLOAT32 | - | - | - |
   | numIters| 输入 | 迭代次数 | 建议值：20；范围：1~100 | INT64 | - | - | - |
   | output | 输出 | MhcSinkhorn变换最终结果（双随机矩阵$\mathbf{H}_{\text{res}}$） | 必选输出，维度与输入x一致 | FLOAT32 | ND | (B,S,n,n)、(T,n,n) | √ |
-  | normOut | 输出 | 迭代过程中的归一化中间结果，用于反向 | 可选参数，传空指针时不输出该结果 | FLOAT32 | ND | [2\*num_iters\*n\*n_align\*B\*S]、[2\*num_iters\*n\*n_align\*T]，n_align为n按8对齐 | √ |
-  | sumOut | 输出 | 迭代过程中的求和中间结果，用于反向 | 可选参数，传空指针时不输出该结果 | FLOAT32 | ND | [2\*num_iters\*n_align\*B\*S]、[2\*num_iters\*n_align\*T]，n_align为n按8对齐 | √ |
+  | normOut | 输出 | 迭代过程中的归一化中间结果，用于反向梯度计算 | 可选参数，传空指针时不输出该结果 | FLOAT32 | ND | [2\*num_iters\*n\*n_align\*B\*S]、[2\*num_iters\*n\*n_align\*T]，n_align为n按8对齐 | √ |
+  | sumOut | 输出 | 迭代过程中的求和中间结果，用于反向梯度计算 | 可选参数，传空指针时不输出该结果 | FLOAT32 | ND | [2\*num_iters\*n_align\*B\*S]、[2\*num_iters\*n_align\*T]，n_align为n按8对齐 | √ |
   | workspaceSize | 输出 | 计算所需的Device侧workspace内存大小（字节） | 由算子内部计算得出，用于后续申请内存 | UINT64 | - | - | - |
   | executor | 输出 | 算子执行器，包含计算流程和参数信息 | 需传递给第二段接口使用 | aclOpExecutor* | - | - | - |
 
@@ -368,8 +368,8 @@ int main() {
   );
 
   // MhcSinkhorn算子参数
-  float eps = 1e-6f;       // 防除零参数
-  int64_t num_iters = 20;  // 迭代次数
+  float eps = 1e-6f;
+  int64_t num_iters = 20;
 
   // ========== 3. 调用第一段接口：获取Workspace大小 ==========
   uint64_t workspace_size = 0;

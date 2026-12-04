@@ -296,7 +296,11 @@ ge::graphStatus MhcSinkhornBackwardTiling::CheckShape()
 ge::graphStatus MhcSinkhornBackwardTiling::SplitCores()
 {
     // tiling分核参数和正向对齐取较小值
-    auto splitInfo = BaseSplitCores(totalLength_, nSize_, inputDTypeSize_);
+    MhcSinkhornSplitCoreInfo splitInfo;
+    auto ret = BaseSplitCores(totalLength_, nSize_, inputDTypeSize_, splitInfo);
+    if (ret != ge::GRAPH_SUCCESS) {
+        return ret;
+    }
 
     needCoreNum_ = splitInfo.usedCoreNum;
     // 核内切分：普通核

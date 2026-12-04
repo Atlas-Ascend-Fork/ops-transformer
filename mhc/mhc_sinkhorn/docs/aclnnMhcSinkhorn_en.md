@@ -104,8 +104,8 @@ aclnnStatus aclnnMhcSinkhorn(
   | eps | Input | Parameter to prevent division by zero in normalization. | Recommended value: 1e-6. | FLOAT32 | - | - | - |
   | numIters| Input | Iteration count. | Recommended value: 20; range: 1-100. | INT64 | - | - | - |
   | output | Output | Final result of the MhcSinkhorn transformation (doubly stochastic matrix $\mathbf{H}_{\text{res}}$). | Required output. Its dimension is the same as that of input x. | FLOAT32 | ND | (B,S,n,n), (T,n,n) | √ |
-  | normOut | Output | Normalized intermediate result of the iteration process, used for backward. | Optional parameter. No output when a null pointer is passed. | FLOAT32 | ND | [2\*num_iters\*n\*n_align\*B\*S], [2\*num_iters\*n\*n_align\*T], where n_align is n aligned to 8 | √ |
-  | sumOut | Output | Sum intermediate result of the iteration process, used for backward. | Optional parameter. No output when a null pointer is passed. | FLOAT32 | ND | [2\*num_iters\*n_align\*B\*S], [2\*num_iters\*n_align\*T], where n_align is n aligned to 8 | √ |
+  | normOut | Output | Normalized intermediate result of the iteration process, used for backward gradient computation. | Optional parameter. No output when a null pointer is passed. | FLOAT32 | ND | [2\*num_iters\*n\*n_align\*B\*S], [2\*num_iters\*n\*n_align\*T], where n_align is n aligned to 8 | √ |
+  | sumOut | Output | Sum intermediate result of the iteration process, used for backward gradient computation. | Optional parameter. No output when a null pointer is passed. | FLOAT32 | ND | [2\*num_iters\*n_align\*B\*S], [2\*num_iters\*n_align\*T], where n_align is n aligned to 8 | √ |
   | workspaceSize | Output | Device-side workspace memory size (in bytes) required for computation. | Calculated internally by the operator, used to allocate memory later. | UINT64 | - | - | - |
   | executor | Output | Operator executor, containing the computation flow and parameter information. | Must be passed to the second-phase API. | aclOpExecutor* | - | - | - |
 
@@ -368,8 +368,8 @@ int main() {
   );
 
   // MhcSinkhorn operator parameters
-  float eps = 1e-6f;       // Parameter for preventing division by zero.
-  int64_t num_iters = 20;  // Iteration count.
+  float eps = 1e-6f;
+  int64_t num_iters = 20;
 
   // ========== 3. Call the first-phase API to obtain the workspace size. ==========
   uint64_t workspace_size = 0;

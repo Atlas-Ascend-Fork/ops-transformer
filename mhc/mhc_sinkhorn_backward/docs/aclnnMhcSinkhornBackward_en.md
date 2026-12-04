@@ -35,9 +35,9 @@
 
   $$
   \begin{aligned}
-      \mathbf{dot\_prod}_{2i+1} &= \sum_{\dim=-2,\text{keepdim}=\text{True}} (\mathbf{grad}_{curr}\ {⋅}\ \mathbf{norm\_out}_{2i+1}),  \\
+      \mathbf{dot\_prod}_{2i+1} &= \sum_{\dim=-2,\text{keepdim}=\text{True}} (\mathbf{grad}_{curr}\ {⋅}\ \mathbf{norm\_out}_{2i+1}), \\
       \mathbf{grad}_{curr} &← \frac{\mathbf{grad}_{curr} - \mathbf{dot\_prod}_{2i+1}}{\mathbf{sum\_out}_{2i+1}}, \\
-      \mathbf{dot\_prod}_{2i} &= \sum_{\dim=-1,\text{keepdim}=\text{True}} (\mathbf{grad}_{curr}\ {⋅}\ \mathbf{norm\_out}_{2i}),  \\
+      \mathbf{dot\_prod}_{2i} &= \sum_{\dim=-1,\text{keepdim}=\text{True}} (\mathbf{grad}_{curr}\ {⋅}\ \mathbf{norm\_out}_{2i}), \\
       \mathbf{grad}_{curr} &← \frac{\mathbf{grad}_{curr} - \mathbf{dot\_prod}_{2i}}{\mathbf{sum\_out}_{2i}}, \\
   \end{aligned}
   $$
@@ -46,10 +46,10 @@
 
   $$
   \begin{aligned}
-      \mathbf{dot\_prod}_{1} &= \sum_{\dim=-2,\text{keepdim}=\text{True}} (\mathbf{grad}_{curr}\ {⋅}\ \mathbf{norm\_out}_{1}),  \\
+      \mathbf{dot\_prod}_{1} &= \sum_{\dim=-2,\text{keepdim}=\text{True}} (\mathbf{grad}_{curr}\ {⋅}\ \mathbf{norm\_out}_{1}), \\
       \mathbf{grad}_{curr} &← \frac{\mathbf{grad}_{curr} - \mathbf{dot\_prod}_{1}}{\mathbf{sum\_out}_{1}}, \\
-      \mathbf{dot\_prod}_{0} &= \sum_{\dim=-1,\text{keepdim}=\text{True}} (\mathbf{grad}_{curr}\  {⋅}\  \mathbf{norm\_out}_{0}),  \\
-      \mathbf{grad}_{input} &← ({\mathbf{grad}_{curr} - \mathbf{dot\_prod}_{0}})\  {⋅}\  \mathbf{norm\_out}_{0} \\
+      \mathbf{dot\_prod}_{0} &= \sum_{\dim=-1,\text{keepdim}=\text{True}} (\mathbf{grad}_{curr}\ {⋅}\ \mathbf{norm\_out}_{0}), \\
+      \mathbf{grad}_{input} &← ({\mathbf{grad}_{curr} - \mathbf{dot\_prod}_{0}})\ {⋅}\ \mathbf{norm\_out}_{0} \\
   \end{aligned}
   $$
 
@@ -86,7 +86,7 @@ aclnnStatus aclnnMhcSinkhornBackward(
   | gradOutput | Input | Initial gradient of the Sinkhorn transform output. | For the empty tensor case, see Constraints. | FLOAT32 | ND | (B,S,n,n), (T,n,n) | √ |
   | normOut| Input | Intermediate result norm saved in the forward computation of the Sinkhorn transform.| For the empty tensor case, see Constraints. | FLOAT32 | ND | (2\*num_iters\*n\*align_n\*B\*S), (2\*num_iters\*n\*align_n\*T) | √ |
   | sumOut| Input | Intermediate result sum saved in the forward computation of the Sinkhorn transform. | For the empty tensor case, see Constraints. | FLOAT32 | ND | (2\*num_iters\*align_n\*B\*S), (2\*num_iters\*align_n\*T) | √ |
-  | out| Output | Gradient of the input $\mathbf{H}_{\text{res}}$ to the Sinkhorn transform. | For the empty tensor case, see Constraints. | FLOAT32 | ND | (B,S,n,n), (T,n,n) | √ |
+  | out| Output | Gradient of the input $\mathbf{H}'_{\text{res}}$ to the Sinkhorn transform. | For the empty tensor case, see Constraints. | FLOAT32 | ND | (B,S,n,n), (T,n,n) | √ |
   | workspaceSize | Output | Returns the workspace size to be applied on the Device side. | - | - | - | - | - |
   | executor | Output | Returns the op executor, which contains the operator computation flow. | - | - | - | - | - |
 
@@ -333,11 +333,11 @@ aclnnStatus aclnnMhcSinkhornBackward(
     LOG_PRINT("ACL environment initialized successfully!\n");
 
     // ========== 2. Define operator parameters ==========
-    // The grad_y shape can be (T, N, N) or (B, S, N, N).
+    // The gradOutput shape can be (T, N, N) or (B, S, N, N).
     // The T shape is used as an example here.
-    int64_t T = 128;       // total length
-    int64_t N = 4;         // n size (N x N matrix)
-    int64_t num_iters = 20; // Number of Sinkhorn iterations
+    int64_t T = 128;
+    int64_t N = 4;
+    int64_t num_iters = 20;
 
     // Calculate the aligned N size (aligned to 8).
     int64_t align_unit = 8;
@@ -347,69 +347,69 @@ aclnnStatus aclnnMhcSinkhornBackward(
               T, N, num_iters, n_align_size);
 
     // ========== 3. Construct input/output tensors ==========
-    // Input grad_y shape: (T, N, N)
-    std::vector<int64_t> grad_y_shape = {T, N, N};
-    int64_t grad_y_size = GetShapeSize(grad_y_shape);
-    std::vector<float> grad_y_host_data(grad_y_size, 1.0f);
-    for (int64_t i = 0; i < grad_y_size; ++i) {
-      grad_y_host_data[i] = 0.1f * static_cast<float>(i % 100);  // Fill test data.
+    // Input gradOutput shape: (T, N, N)
+    std::vector<int64_t> grad_output_shape = {T, N, N};
+    int64_t grad_output_size = GetShapeSize(grad_output_shape);
+    std::vector<float> grad_output_host_data(grad_output_size, 1.0f);
+    for (int64_t i = 0; i < grad_output_size; ++i) {
+      grad_output_host_data[i] = 0.1f * static_cast<float>(i % 100);  // Fill test data.
     }
 
     // Input norm shape: [2 * num_iters * T * N * n_align_size]
-    int64_t norm_size = 2 * num_iters * T * N * n_align_size;
-    std::vector<int64_t> norm_shape = {norm_size};
-    std::vector<float> norm_host_data(norm_size, 0.5f);
-    for (int64_t i = 0; i < norm_size; ++i) {
-      norm_host_data[i] = 1.0f / (1.0f + static_cast<float>(i % 1000) * 0.001f);  // Populate test data.
+    int64_t norm_out_size = 2 * num_iters * T * N * n_align_size;
+    std::vector<int64_t> norm_out_shape = {norm_out_size};
+    std::vector<float> norm_out_host_data(norm_out_size, 0.5f);
+    for (int64_t i = 0; i < norm_out_size; ++i) {
+      norm_out_host_data[i] = 1.0f / (1.0f + static_cast<float>(i % 1000) * 0.001f);  // Populate test data.
     }
 
     // Input sum shape: [2 * num_iters * T * n_align_size]
-    int64_t sum_size = 2 * num_iters * T * n_align_size;
-    std::vector<int64_t> sum_shape = {sum_size};
-    std::vector<float> sum_host_data(sum_size, 1.0f);
-    for (int64_t i = 0; i < sum_size; ++i) {
-      sum_host_data[i] = 1.0f + static_cast<float>(i % 500) * 0.01f;  // Populate test data.
+    int64_t sum_out_size = 2 * num_iters * T * n_align_size;
+    std::vector<int64_t> sum_out_shape = {sum_out_size};
+    std::vector<float> sum_out_host_data(sum_out_size, 1.0f);
+    for (int64_t i = 0; i < sum_out_size; ++i) {
+      sum_out_host_data[i] = 1.0f + static_cast<float>(i % 500) * 0.01f;  // Populate test data.
     }
 
-    // Output grad_input shape, same as grad_y: (T, N, N)
-    std::vector<int64_t> grad_input_shape = grad_y_shape;
+    // Output out shape, same as gradOutput: (T, N, N)
+    std::vector<int64_t> out_shape = grad_output_shape;
 
     // Create the Device-side Tensor.
-    void* grad_y_device_addr = nullptr;
-    aclTensor* grad_y_tensor = nullptr;
-    ret = CreateAclTensor(grad_y_host_data, grad_y_shape, grad_y_device_addr, grad_y_tensor);
-    CHECK_RET(ret == 0, LOG_PRINT("Create grad_y_tensor failed\n"); return -1);
+    void* grad_output_device_addr = nullptr;
+    aclTensor* grad_output_tensor = nullptr;
+    ret = CreateAclTensor(grad_output_host_data, grad_output_shape, grad_output_device_addr, grad_output_tensor);
+    CHECK_RET(ret == 0, LOG_PRINT("Create grad_output_tensor failed\n"); return -1);
 
-    void* norm_device_addr = nullptr;
-    aclTensor* norm_tensor = nullptr;
-    ret = CreateAclTensor(norm_host_data, norm_shape, norm_device_addr, norm_tensor);
-    CHECK_RET(ret == 0, LOG_PRINT("Create norm_tensor failed\n"); return -1);
+    void* norm_out_device_addr = nullptr;
+    aclTensor* norm_out_tensor = nullptr;
+    ret = CreateAclTensor(norm_out_host_data, norm_out_shape, norm_out_device_addr, norm_out_tensor);
+    CHECK_RET(ret == 0, LOG_PRINT("Create norm_out_tensor failed\n"); return -1);
 
-    void* sum_device_addr = nullptr;
-    aclTensor* sum_tensor = nullptr;
-    ret = CreateAclTensor(sum_host_data, sum_shape, sum_device_addr, sum_tensor);
-    CHECK_RET(ret == 0, LOG_PRINT("Create sum_tensor failed\n"); return -1);
+    void* sum_out_device_addr = nullptr;
+    aclTensor* sum_out_tensor = nullptr;
+    ret = CreateAclTensor(sum_out_host_data, sum_out_shape, sum_out_device_addr, sum_out_tensor);
+    CHECK_RET(ret == 0, LOG_PRINT("Create sum_out_tensor failed\n"); return -1);
 
-    void* grad_input_device_addr = nullptr;
-    aclTensor* grad_input_tensor = nullptr;
-    ret = CreateOutputTensor(grad_input_shape, grad_input_device_addr, grad_input_tensor);
-    CHECK_RET(ret == 0, LOG_PRINT("Create grad_input_tensor failed\n"); return -1);
+    void* out_device_addr = nullptr;
+    aclTensor* out_tensor = nullptr;
+    ret = CreateOutputTensor(out_shape, out_device_addr, out_tensor);
+    CHECK_RET(ret == 0, LOG_PRINT("Create out_tensor failed\n"); return -1);
 
     LOG_PRINT("All tensors created successfully!\n");
-    LOG_PRINT("grad_y shape: [%lld, %lld, %lld]\n", grad_y_shape[0], grad_y_shape[1], grad_y_shape[2]);
-    LOG_PRINT("norm shape: [%lld]\n", norm_shape[0]);
-    LOG_PRINT("sum shape: [%lld]\n", sum_shape[0]);
-    LOG_PRINT("grad_input shape: [%lld, %lld, %lld]\n", grad_input_shape[0], grad_input_shape[1], grad_input_shape[2]);
+    LOG_PRINT("gradOutput shape: [%lld, %lld, %lld]\n", grad_output_shape[0], grad_output_shape[1], grad_output_shape[2]);
+    LOG_PRINT("normOut shape: [%lld]\n", norm_out_shape[0]);
+    LOG_PRINT("sumOut shape: [%lld]\n", sum_out_shape[0]);
+    LOG_PRINT("out shape: [%lld, %lld, %lld]\n", out_shape[0], out_shape[1], out_shape[2]);
 
     // ========== 4. Call the first-phase API: obtain the Workspace size ==========
     uint64_t workspace_size = 0;
     aclOpExecutor* executor = nullptr;
 
     aclnnStatus aclnn_ret = aclnnMhcSinkhornBackwardGetWorkspaceSize(
-        grad_y_tensor,
-        norm_tensor,
-        sum_tensor,
-        grad_input_tensor,
+        grad_output_tensor,
+        norm_out_tensor,
+        sum_out_tensor,
+        out_tensor,
         &workspace_size,
         &executor
     );
@@ -448,20 +448,20 @@ aclnnStatus aclnnMhcSinkhornBackward(
     LOG_PRINT("MhcSinkhornBackward compute success!\n");
 
     // ========== 8. Print the result ==========
-    PrintTensorData(grad_input_shape, grad_input_device_addr, "grad_input");
+    PrintTensorData(out_shape, out_device_addr, "out");
 
     // ========== 9. Release resources ==========
     // Destroy the Tensor
-    aclDestroyTensor(grad_y_tensor);
-    aclDestroyTensor(norm_tensor);
-    aclDestroyTensor(sum_tensor);
-    aclDestroyTensor(grad_input_tensor);
+    aclDestroyTensor(grad_output_tensor);
+    aclDestroyTensor(norm_out_tensor);
+    aclDestroyTensor(sum_out_tensor);
+    aclDestroyTensor(out_tensor);
 
     // Release the Device memory
-    aclrtFree(grad_y_device_addr);
-    aclrtFree(norm_device_addr);
-    aclrtFree(sum_device_addr);
-    aclrtFree(grad_input_device_addr);
+    aclrtFree(grad_output_device_addr);
+    aclrtFree(norm_out_device_addr);
+    aclrtFree(sum_out_device_addr);
+    aclrtFree(out_device_addr);
     if (workspace_size > 0) {
       aclrtFree(workspace_addr);
     }

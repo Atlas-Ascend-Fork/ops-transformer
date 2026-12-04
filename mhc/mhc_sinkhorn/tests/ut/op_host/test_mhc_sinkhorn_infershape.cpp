@@ -45,13 +45,15 @@ TEST_F(MhcSinkhornInferShape, MhcSinkhornInferShape_normal_dims4)
         },
         {
             {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
         },
         {
             {"eps", Ops::Transformer::AnyValue::CreateFrom<float>(1e-06)},
             {"num_iters", Ops::Transformer::AnyValue::CreateFrom<int64_t>(20)},
             {"out_flag", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
         });
-    std::vector<std::vector<int64_t>> expectOutputShape = {{1, 128, 4, 4}};
+    std::vector<std::vector<int64_t>> expectOutputShape = {{1, 128, 4, 4}, {1}, {1}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
@@ -70,12 +72,14 @@ TEST_F(MhcSinkhornInferShape, MhcSinkhornInferShape_normal_dims3)
         },
         {
             {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
         },
         {
             {"eps", Ops::Transformer::AnyValue::CreateFrom<float>(1e-06)},
             {"num_iters", Ops::Transformer::AnyValue::CreateFrom<int64_t>(20)},
-            {"out_flag", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"out_flag", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
         });
-    std::vector<std::vector<int64_t>> expectOutputShape = {{1024, 6, 6}};
+    std::vector<std::vector<int64_t>> expectOutputShape = {{1024, 6, 6}, {1966080}, {327680}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }

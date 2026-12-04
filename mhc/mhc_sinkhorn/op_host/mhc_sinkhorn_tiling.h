@@ -54,7 +54,7 @@ protected:
     void DumpTilingInfo() override;
     ge::graphStatus CheckInputShape();
     ge::graphStatus CheckInputDtype();
-    void SplitByCoreNum();
+    ge::graphStatus SplitByCoreNum();
     void SetTilingData();
 
 private:
