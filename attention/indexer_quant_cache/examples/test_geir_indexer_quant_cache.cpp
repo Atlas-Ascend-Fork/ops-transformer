@@ -22,7 +22,6 @@
 #include <map>
 #include <memory>
 #include "assert.h"
-#include "securec.h"
 
 #include "graph.h"
 #include "types.h"
@@ -154,37 +153,44 @@ int32_t GenInputData(vector<int64_t> shapes, Tensor& input_tensor, TensorDesc& i
     for (uint32_t i = 0; i < shapes.size(); i++) {
         size *= shapes[i];
     }
+    if (data_type == DT_INT32) {
+        std::vector<int32_t> slots(size);
+        for (size_t i = 0; i < size; ++i) {
+            slots[i] = i + 1 == size ? -1 : static_cast<int32_t>(i);
+        }
+        input_tensor =
+            Tensor(input_tensor_desc, reinterpret_cast<const uint8_t*>(slots.data()), slots.size() * sizeof(int32_t));
+        return SUCCESS;
+    }
+    if (data_type == DT_FLOAT16 || data_type == DT_BF16) {
+        const uint16_t one = data_type == DT_FLOAT16 ? 0x3C00 : 0x3F80;
+        std::vector<uint16_t> values(size, one);
+        input_tensor = Tensor(input_tensor_desc, reinterpret_cast<const uint8_t*>(values.data()),
+                              values.size() * sizeof(uint16_t));
+        return SUCCESS;
+    }
     const bool packedFp4 = data_type == DT_FLOAT4_E2M1 || data_type == DT_FLOAT4_E1M2;
     size_t data_len = packedFp4 ? (size + 1) / 2 : size * GetDataTypeSize(data_type);
     std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[data_len]());
     if (data == nullptr) {
         return FAILED;
     }
-    for (size_t i = 0; i < size; ++i) {
-        if (data_type == DT_INT32) {
-            const int32_t slot = i + 1 == size ? -1 : static_cast<int32_t>(i);
-            const size_t offset = i * sizeof(slot);
-            if (memcpy_s(data.get() + offset, data_len - offset, &slot, sizeof(slot)) != EOK) {
-                return FAILED;
-            }
-        } else if (data_type == DT_FLOAT16 || data_type == DT_BF16) {
-            const uint16_t one = data_type == DT_FLOAT16 ? 0x3C00 : 0x3F80;
-            const size_t offset = i * sizeof(one);
-            if (memcpy_s(data.get() + offset, data_len - offset, &one, sizeof(one)) != EOK) {
-                return FAILED;
-            }
-        }
-    }
     input_tensor = Tensor(input_tensor_desc, data.get(), data_len);
     return SUCCESS;
 }
 
-int32_t WriteDataToFile(string bin_file, uint64_t data_size, uint8_t* inputData)
+int32_t WriteDataToFile(const string& path, size_t size, const uint8_t* data)
 {
-    FILE* fp;
-    fp = fopen(bin_file.c_str(), "w");
-    fwrite(inputData, sizeof(uint8_t), data_size, fp);
-    fclose(fp);
+    FILE* fp = fopen(path.c_str(), "wb");
+    if (fp == nullptr) {
+        perror(path.c_str());
+        return FAILED;
+    }
+    size_t written = fwrite(data, 1, size, fp);
+    if (fclose(fp) != 0 || written != size) {
+        fprintf(stderr, "Failed to write %s\n", path.c_str());
+        return FAILED;
+    }
     return SUCCESS;
 }
 
@@ -303,7 +309,7 @@ int RunGraph(Graph& graph, std::vector<ge::Tensor>& input, std::vector<ge::Tenso
     return SUCCESS;
 }
 
-void DumpTensors(std::vector<ge::Tensor>& input, std::vector<ge::Tensor>& output)
+int32_t DumpTensors(std::vector<ge::Tensor>& input, std::vector<ge::Tensor>& output)
 {
     int input_num = input.size();
     for (int i = 0; i < input_num; i++) {
@@ -313,7 +319,9 @@ void DumpTensors(std::vector<ge::Tensor>& input, std::vector<ge::Tensor>& output
         int64_t input_shape = input[i].GetTensorDesc().GetShape().GetShapeSize();
         std::cout << "this is " << i << "th input, input shape size =" << input_shape << std::endl;
         size_t data_size = input[i].GetSize();
-        WriteDataToFile((const char*)input_file.c_str(), data_size, input_data_i);
+        if (WriteDataToFile(input_file, data_size, input_data_i) != SUCCESS) {
+            return FAILED;
+        }
     }
 
     int output_num = output.size();
@@ -324,11 +332,14 @@ void DumpTensors(std::vector<ge::Tensor>& input, std::vector<ge::Tensor>& output
         int64_t output_shape = output[i].GetTensorDesc().GetShape().GetShapeSize();
         std::cout << "this is " << i << "th output, output shape size =" << output_shape << std::endl;
         size_t data_size = output[i].GetSize();
-        WriteDataToFile((const char*)output_file.c_str(), data_size, output_data_i);
+        if (WriteDataToFile(output_file, data_size, output_data_i) != SUCCESS) {
+            return FAILED;
+        }
         for (int64_t j = 0; j < OUTPUT_PREVIEW_BYTES && j < (int64_t)data_size; j++) {
             LOG_PRINT("output[%d] byte[%ld] is: %u\n", i, j, (uint32_t)output_data_i[j]);
         }
     }
+    return SUCCESS;
 }
 
 void PrintGeMessages()
@@ -361,7 +372,7 @@ int main(int argc, char* argv[])
     if (RunGraph(graph, input, output, session) != SUCCESS) {
         return FAILED;
     }
-    DumpTensors(input, output);
+    int32_t dumpStatus = DumpTensors(input, output);
     PrintGeMessages();
     printf("%s - INFO - [XIR]: Start to finalize ir graph session\n", GetTime().c_str());
     delete session;
@@ -371,5 +382,5 @@ int main(int argc, char* argv[])
         return FAILED;
     }
     printf("%s - INFO - [XIR]: Finalize ir graph session success\n", GetTime().c_str());
-    return SUCCESS;
+    return dumpStatus;
 }

@@ -31,7 +31,7 @@ extern "C" {
  *  - 2: rope 段做 hifloat8 静态量化(乘 xScale 后取 hifloat8)，nope 段做 per-group
  *       FLOAT4_E2M1 动态量化(scale=组内 amax/6 以 bf16 写出)；quantGroupSize 仅支持 16/32/64，
  *       要求 (d-64)%quantGroupSize==0；roundScale 在该模式下被忽略。
- *       行布局(字节)：[rope hifloat8 64B][nope fp4 (d-64)/2 B][nope bf16 scale nGroup*2 B][pad 对齐128]。
+ *       行布局(字节)：[rope hifloat8 64B][nope fp4 (d-64)/2 B][nope bf16 scale nGroup*2 B][pad 对齐32B]。
  * xScale: mode2 下作为 rope 段 hifloat8 静态量化的缩放系数；mode0/1 下保留未使用（arch22 INT8
  * 模式亦不生效），默认 1.0。 Ascend 950PR/Ascend 950DT 仅支持 mode 0/1/2；Atlas A2/A3 系列(arch22) 上 mode 1 承载 INT8
  * 量化。
