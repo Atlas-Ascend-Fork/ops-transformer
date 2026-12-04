@@ -37,9 +37,9 @@ op_kernel/arch35/mhc_sinkhorn_arch35.h 的 CalcSoftmax / CalcColNorm / CalcRowNo
   收尾:
       y = norm[K-1]（ScatterOutFromNorm，仅取 c < n 列，n*n 紧凑落盘）
 
-数值口径（padding）：
+数值口径（padding，与 pre-r1 原实现逐位一致）：
   - sum_out 奇 k 的 padding 列（c >= n）：**0**（kernel 端 `maskRegCalc` 掩码 +eps，
-    padding 列不参与 +eps 落盘）
+    原 r1 版曾用全掩码写成 eps，已回退对齐原始版本）
   - norm_out 的 padding 列（c >= n）：未定义（寄存器掩码遗留值，不参与 backward 计算）
   - sum_out 偶 k 的 [n*h, 8*h) 槽位：未定义（未初始化 UB 拷出）
   - sum_out k=0 槽位：kernel 从不写
@@ -227,34 +227,36 @@ def _check_and_parse(x, num_iters):
 
 
 def _forward_occupy(ub_factor, n, out_flag):
-    """复刻 mhc_sinkhorn_base_tiling.cpp ForwardCalOccupySize（单位：字节）"""
+    """复刻 mhc_sinkhorn_base_tiling.cpp ForwardCalOccupySize（单位：字节）。
+
+    forward kernel 实际 UB 足印（队列深度系数已含，scratch 由 split_cores 预留）：
+    2*(in+out+sumCol[+sumRow]) + 3*norm_out，其中 norm 队列 3 槽
+    （TRIPLE_BUFFER，写回流水深度+1）。
+    """
     n_align = _ceil_align(n, ALIGN_N)
     in_que = _ceil_align(ub_factor * n * n, ALIGN_N)
     out_que = _ceil_align(ub_factor * n * n, ALIGN_N)
     norm_out = _ceil_align(n * ub_factor * n_align, ALIGN_N)
     sum_col = _ceil_align(ub_factor * n_align, ALIGN_N)
     sum_row = _ceil_align(ub_factor * n_align, ALIGN_N)
-    occupy = (in_que + out_que + norm_out + sum_col) * 4
-    if out_flag:
-        occupy += sum_row * 4
-    return occupy
+    sum_que = sum_col + sum_row if out_flag else sum_col
+    return (2 * (in_que + out_que + sum_que) + 3 * norm_out) * 4
 
 
 def _backward_occupy(ub_factor, n):
     """复刻 mhc_sinkhorn_base_tiling.cpp BackwardCalOccupySize（单位：字节）。
 
-    主线（master）版本：normInQueue/sumInQueue 均按 double buffer 的 2 倍单侧
-    大小计入（normOutSize = 2*t*n*align_n，sumOutSize = 2*max(...)）。
-    注意：UB 占用估算修正（改为单 buffer 计入）随性能优化 PR 合入后，此处需
-    同步改为单倍公式，否则大 T 多 loop 场景的 tUbFactor 与实际分核不一致。
+    各队列均按单 buffer 大小计入（normOutSize = t*n*align_n，sumOutSize = max(...)），
+    double buffer 的除法由 BackwardSplitCore 整体 /2 处理——与 UB 占用估算修正
+    对齐（旧版 2 倍公式会过度压小大 T 多 loop 场景的 tUbFactor）。
     """
     n_align = _ceil_align(n, ALIGN_N)
     in_que = _ceil_align(ub_factor * n * n, ALIGN_N)
     out_que = _ceil_align(ub_factor * n * n, ALIGN_N)
-    norm_out = _ceil_align(2 * ub_factor * n * n_align, ALIGN_N)
+    norm_out = _ceil_align(ub_factor * n * n_align, ALIGN_N)
     sum_flat = ub_factor * n_align
     sum_pad = n * _ceil_align(ub_factor, ALIGN_N)
-    sum_out = _ceil_align(2 * max(sum_flat, sum_pad), ALIGN_N)
+    sum_out = _ceil_align(max(sum_flat, sum_pad), ALIGN_N)
     return (in_que + out_que + norm_out + sum_out) * 4
 
 
@@ -263,8 +265,9 @@ def split_cores(
 ):
     """复刻 BaseSplitCores：forward/backward 分别按各自 UB 预算求 tUbFactor，取较小方。
 
-    与 kernel 逐式一致（mhc_sinkhorn_base_tiling.cpp，主线版本）：
-      forward 预算 = (ubSize - 64 - 768)/2；backward 预算 = (ubSize - 64 - 768)/2；
+    与 kernel 逐式一致（mhc_sinkhorn_base_tiling.cpp）：
+      forward 预算 = ubSize - 64 - 2*256（含 3 槽 norm 的实际足印）；
+      backward 预算 = (ubSize - 64 - 768)/2；
       缩水时 FloorAlign(tUbFactor, 8)（backward 的 tVlFactor = FloorDiv(256, 8*4) = 8）。
     返回 dict：tNormCore/usedCoreNum/tTailCore/tUbFactor/tNormCoreLoop/tTailCoreLoop/
     tUbFactorTail/tUbTailTail。
@@ -276,7 +279,7 @@ def split_cores(
     used = _ceil_div(total_length, t_core)
     t_tail = total_length - t_core * (used - 1)
 
-    fwd_available = (ub_size - 64 - 768) // 2
+    fwd_available = ub_size - 64 - 2 * 256
     fwd_factor = t_core
     if _forward_occupy(fwd_factor, n, out_flag) > fwd_available:
         fwd_factor = fwd_available // _forward_occupy(1, n, out_flag)

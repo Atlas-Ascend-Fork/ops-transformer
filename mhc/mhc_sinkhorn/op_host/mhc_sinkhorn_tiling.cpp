@@ -253,9 +253,13 @@ ge::graphStatus MhcSinkhornTiling::CheckInputShape()
     return ge::GRAPH_SUCCESS;
 }
 
-void MhcSinkhornTiling::SplitByCoreNum()
+ge::graphStatus MhcSinkhornTiling::SplitByCoreNum()
 {
-    auto splitInfo = BaseSplitCores(T_, n_, xDtypeSize_, outFlag_);
+    MhcSinkhornSplitCoreInfo splitInfo;
+    auto ret = BaseSplitCores(T_, n_, xDtypeSize_, splitInfo, outFlag_);
+    if (ret != ge::GRAPH_SUCCESS) {
+        return ret;
+    }
 
     usedCoreNum_ = splitInfo.usedCoreNum;
     tNormCore_ = splitInfo.tNormCore;
@@ -264,13 +268,17 @@ void MhcSinkhornTiling::SplitByCoreNum()
     tUbFactorTail_ = splitInfo.tUbFactorTail;
     tTailCoreLoop_ = splitInfo.tTailCoreLoop;
     tUbTailTail_ = splitInfo.tUbTailTail;
+    return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus MhcSinkhornTiling::DoOpTiling()
 {
     OP_LOGD(opName_, "MhcSinkhorn tiling DoOpTiling.");
 
-    SplitByCoreNum();
+    auto ret = SplitByCoreNum();
+    if (ret != ge::GRAPH_SUCCESS) {
+        return ret;
+    }
     SetTilingData();
     return ge::GRAPH_SUCCESS;
 }

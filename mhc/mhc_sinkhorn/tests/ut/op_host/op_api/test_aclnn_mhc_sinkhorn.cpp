@@ -38,8 +38,8 @@ TEST_F(MhcSinkhornOpapiUt, aclnn_mhc_sinkhorn_basic_4d_fp32)
     auto x = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
 
     auto outPut = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
-    auto normOut = TensorDesc({40, 4, 8, 128}, ACL_FLOAT, ACL_FORMAT_ND);
-    auto SumOut = TensorDesc({40, 8, 128}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto normOut = TensorDesc({163840}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto SumOut = TensorDesc({40960}, ACL_FLOAT, ACL_FORMAT_ND);
 
     float eps = 1e-6;
     int64_t num_iters = 20;
@@ -55,11 +55,29 @@ TEST_F(MhcSinkhornOpapiUt, aclnn_mhc_sinkhorn_basic_3d_fp32)
     auto x = TensorDesc({1024, 6, 6}, ACL_FLOAT, ACL_FORMAT_ND);
 
     auto outPut = TensorDesc({1024, 6, 6}, ACL_FLOAT, ACL_FORMAT_ND);
-    auto normOut = TensorDesc({30, 6, 8, 1024}, ACL_FLOAT, ACL_FORMAT_ND);
-    auto SumOut = TensorDesc({30, 8, 1024}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto normOut = TensorDesc({1474560}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto SumOut = TensorDesc({245760}, ACL_FLOAT, ACL_FORMAT_ND);
 
     float eps = 1e-7;
     int64_t num_iters = 15;
+
+    auto ut = OP_API_UT(aclnnMhcSinkhorn, INPUT(x, eps, num_iters), OUTPUT(outPut, normOut, SumOut));
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
+    EXPECT_EQ(aclRet, ACL_SUCCESS);
+}
+
+// normOut/sumOut 支持 1-D 非连续视图（stride=2）：经 Contiguous 承接计算 + ViewCopy 拷回适配
+TEST_F(MhcSinkhornOpapiUt, aclnn_mhc_sinkhorn_non_contiguous_norm_sum_out)
+{
+    auto x = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+
+    auto outPut = TensorDesc({1, 128, 4, 4}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto normOut = TensorDesc({163840}, ACL_FLOAT, ACL_FORMAT_ND, {2});
+    auto SumOut = TensorDesc({40960}, ACL_FLOAT, ACL_FORMAT_ND, {2});
+
+    float eps = 1e-6;
+    int64_t num_iters = 20;
 
     auto ut = OP_API_UT(aclnnMhcSinkhorn, INPUT(x, eps, num_iters), OUTPUT(outPut, normOut, SumOut));
     uint64_t workspaceSize = 0;
@@ -82,8 +100,7 @@ TEST_F(MhcSinkhornOpapiUt, aclnn_mhc_sinkhorn_empty_tensor_4d)
 
     uint64_t workspaceSize = 0;
     aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
-    EXPECT_EQ(aclRet, ACL_SUCCESS);
-    EXPECT_EQ(workspaceSize, 0);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
 }
 
 TEST_F(MhcSinkhornOpapiUt, aclnn_mhc_sinkhorn_invalid_dtype)

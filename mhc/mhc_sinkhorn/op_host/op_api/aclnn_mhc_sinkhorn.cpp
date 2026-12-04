@@ -237,13 +237,29 @@ aclnnStatus aclnnMhcSinkhornGetWorkspaceSize(const aclTensor* x, float eps, int6
     aclTensor* outputContiguous = const_cast<aclTensor*>(l0op::Contiguous(output, uniqueExecutor.get()));
     CHECK_RET(outputContiguous != nullptr, ACLNN_ERR_INNER_NULLPTR);
 
-    const aclTensor* kernelOut =
-        l0op::MhcSinkhorn(xContiguous, outFlag, eps, numIters, outputContiguous, normOut, sumOut, uniqueExecutor.get());
+    // normOut/sumOut 支持非连续：先转连续承接 kernel 写出，计算后 ViewCopy 拷回用户视图
+    aclTensor* normOutContiguous = normOut;
+    aclTensor* sumOutContiguous = sumOut;
+    if (outFlag) {
+        normOutContiguous = const_cast<aclTensor*>(l0op::Contiguous(normOut, uniqueExecutor.get()));
+        CHECK_RET(normOutContiguous != nullptr, ACLNN_ERR_INNER_NULLPTR);
+        sumOutContiguous = const_cast<aclTensor*>(l0op::Contiguous(sumOut, uniqueExecutor.get()));
+        CHECK_RET(sumOutContiguous != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    }
+
+    const aclTensor* kernelOut = l0op::MhcSinkhorn(xContiguous, outFlag, eps, numIters, outputContiguous,
+                                                   normOutContiguous, sumOutContiguous, uniqueExecutor.get());
     CHECK_RET(kernelOut != nullptr, ACLNN_ERR_INNER_NULLPTR);
 
     // 固定写法，将计算结果拷贝到输出outRef上
     auto viewCopyResult = l0op::ViewCopy(kernelOut, output, uniqueExecutor.get());
     CHECK_RET(viewCopyResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    if (outFlag) {
+        auto normViewCopyResult = l0op::ViewCopy(normOutContiguous, normOut, uniqueExecutor.get());
+        CHECK_RET(normViewCopyResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
+        auto sumViewCopyResult = l0op::ViewCopy(sumOutContiguous, sumOut, uniqueExecutor.get());
+        CHECK_RET(sumViewCopyResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    }
 
     // 固定写法，获取计算过程中需要使用的workspace大小
     *workspaceSize = uniqueExecutor->GetWorkspaceSize();
