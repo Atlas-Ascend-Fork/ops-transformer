@@ -18,8 +18,7 @@
 #include <vector>
 
 #include "experiment/metadef/common/util/error_manager/error_manager.h"
-// 该实现只以隐藏符号编入 libophost_transformer_ut.so, 测试 TU 内直接包含源码以便直接调用
-#include "../../../../../common/op_host/fia_tiling_shape.cpp"
+#include "../../../../../common/op_host/fia_tiling_shape.h"
 
 namespace FlashAttnUT {
 namespace {
