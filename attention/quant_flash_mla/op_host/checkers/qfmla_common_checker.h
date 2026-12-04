@@ -33,25 +33,25 @@ public:
 
 private:
     // --- SinglePara: layout 校验 ---
-    ge::graphStatus CheckSingleParaLayout(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckSingleParaLayout(const QfmlaTilingInfo& qfmlaInfo) const;
     // --- SinglePara: dtype 校验 ---
-    ge::graphStatus CheckSingleParaDtype(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckSingleParaDtype(const QfmlaTilingInfo& qfmlaInfo) const;
     // --- SinglePara: shape dim 校验 ---
-    ge::graphStatus CheckSingleParaShapeDim(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckSingleParaShapeDim(const QfmlaTilingInfo& qfmlaInfo) const;
     // --- SinglePara: softmax_scale 校验 ---
-    ge::graphStatus CheckSingleParaSoftmaxScale(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckSingleParaSoftmaxScale(const QfmlaTilingInfo& qfmlaInfo) const;
 
     // --- Feature: 轴校验 (head_dim_qk, head_dim_v, KV_N, Q_N, S, B, Q_T) ---
-    ge::graphStatus CheckAxis(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckAxis(const QfmlaTilingInfo& qfmlaInfo) const;
     // --- Feature: q shape 维度值校验 ---
-    ge::graphStatus CheckQueryShape(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckQueryShape(const QfmlaTilingInfo& qfmlaInfo) const;
     // --- Feature: attn_out shape 维度值校验 ---
-    ge::graphStatus CheckAttnOutShape(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckAttnOutShape(const QfmlaTilingInfo& qfmlaInfo) const;
 
     // --- MultiPara: q/k_cache dtype 一致性 ---
-    ge::graphStatus CheckDtypeConsistency(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckDtypeConsistency(const QfmlaTilingInfo& qfmlaInfo) const;
     // --- MultiPara: layout_q/layout_out 配对一致性 (仅支持 BSND->BSND/BNSD->BNSD/TND->TND/TND->NTD) ---
-    ge::graphStatus CheckLayoutPairConsistency(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckLayoutPairConsistency(const QfmlaTilingInfo& qfmlaInfo) const;
 };
 
 } // namespace quant_flash_mla

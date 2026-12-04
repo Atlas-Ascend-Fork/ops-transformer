@@ -53,7 +53,7 @@ private:
     void CalcScheduleMode();
     void CalcNumBlocks(uint32_t aicNum);
     void FillTiling();
-    ge::graphStatus SetTilingData(QuantFlashMlaTilingData& tilingData);
+    ge::graphStatus SetTilingData(QuantFlashMlaTilingData& tilingData) const;
     bool CheckNeedInitOutput() const;
 
     QuantFlashMlaTilingData tilingData_;

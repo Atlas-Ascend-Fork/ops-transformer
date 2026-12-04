@@ -32,15 +32,15 @@ public:
     ge::graphStatus CheckMultiPara(const QfaTilingInfo& qfaInfo) override;
 
 private:
-    ge::graphStatus CheckSingleParaMaskMode(const QfaTilingInfo& qfaInfo);
-    ge::graphStatus CheckSingleParaAttnMask(const QfaTilingInfo& qfaInfo);
-    ge::graphStatus CheckSingleParaWindowParams(const QfaTilingInfo& qfaInfo);
+    ge::graphStatus CheckSingleParaMaskMode(const QfaTilingInfo& qfaInfo) const;
+    ge::graphStatus CheckSingleParaAttnMask(const QfaTilingInfo& qfaInfo) const;
+    ge::graphStatus CheckSingleParaWindowParams(const QfaTilingInfo& qfaInfo) const;
 
     // --- MultiPara: mask_mode 与 attn_mask 的存在性关系校验 ---
-    ge::graphStatus CheckMaskModeAttnMaskConsistency(const QfaTilingInfo& qfaInfo);
+    ge::graphStatus CheckMaskModeAttnMaskConsistency(const QfaTilingInfo& qfaInfo) const;
 
     // --- Feature: MxFP8 场景下 mask_mode 取值约束 ---
-    ge::graphStatus CheckMaskModeQuantMode(const QfaTilingInfo& qfaInfo);
+    ge::graphStatus CheckMaskModeQuantMode(const QfaTilingInfo& qfaInfo) const;
 };
 
 } // namespace quant_flash_attn

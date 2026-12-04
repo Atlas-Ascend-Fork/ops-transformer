@@ -1119,7 +1119,7 @@ void FusedInferAttentionScoreTilingImpl::GetActualSeqLength(const FiaTilingInfo&
 
 int64_t FusedInferAttentionScoreTilingImpl::GetAntiQuantCalcBlockNumsOneHead(
     const FiaTilingInfo& fiaInfo, int64_t outerBlockNums, int64_t innerBlockNums, int64_t sInnerLoopTimesPrefix,
-    int64_t preTokensLeftUp, int64_t nextTokensLeftUp)
+    int64_t preTokensLeftUp, int64_t nextTokensLeftUp) const
 {
     if (!fiaInfo.attenMaskFlag) {
         return (innerBlockNums + sInnerLoopTimesPrefix) * outerBlockNums;

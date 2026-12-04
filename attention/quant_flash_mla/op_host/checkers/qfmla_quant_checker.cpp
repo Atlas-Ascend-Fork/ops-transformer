@@ -31,7 +31,7 @@ using namespace Ops::Base;
 // SinglePara
 // ============================================================================
 
-ge::graphStatus QuantChecker::CheckSingleParaQuantMode(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus QuantChecker::CheckSingleParaQuantMode(const QfmlaTilingInfo& qfmlaInfo) const
 {
     // quant_mode: 支持 0 (A8C8_Q_HIF8_PER_TOKEN_HEAD_KV_HIF8_PER_TENSOR)、1
     // (A8C8_Q_FP8_E4M3_PER_TOKEN_HEAD_KV_FP8_E4M3_PER_TENSOR)、2 (MLA_INT8_FULLQUANT, arch22) (取值合法性已在 parser
@@ -40,7 +40,7 @@ ge::graphStatus QuantChecker::CheckSingleParaQuantMode(const QfmlaTilingInfo& qf
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantChecker::CheckSingleParaQDescale(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus QuantChecker::CheckSingleParaQDescale(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // q_descale dtype: float32
@@ -57,7 +57,7 @@ ge::graphStatus QuantChecker::CheckSingleParaQDescale(const QfmlaTilingInfo& qfm
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantChecker::CheckSingleParaKDescale(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus QuantChecker::CheckSingleParaKDescale(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // k_descale dtype: float32
@@ -74,7 +74,7 @@ ge::graphStatus QuantChecker::CheckSingleParaKDescale(const QfmlaTilingInfo& qfm
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantChecker::CheckSingleParaRope(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus QuantChecker::CheckSingleParaRope(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // 芯片差异用 npuArch 区分: rope 分离输入为 arch22 int8 全量化场景能力
@@ -162,7 +162,7 @@ ge::graphStatus QuantChecker::CheckFeature(const QfmlaTilingInfo& qfmlaInfo)
 // MultiPara — q_descale shape 与 layout_q 匹配
 // ============================================================================
 
-ge::graphStatus QuantChecker::CheckQDescaleShape(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus QuantChecker::CheckQDescaleShape(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // q_descale shape: TND->(Q_T, Q_N), BSND->(B, Q_S, Q_N), BNSD->(B, Q_N, Q_S), BSH(arch22)->(B, Q_S, Q_N)
@@ -224,7 +224,7 @@ ge::graphStatus QuantChecker::CheckQDescaleShape(const QfmlaTilingInfo& qfmlaInf
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantChecker::CheckKDescaleShape(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus QuantChecker::CheckKDescaleShape(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // k_descale 为 per-tensor 静态量化，shape 固定为 (1,)
@@ -237,7 +237,7 @@ ge::graphStatus QuantChecker::CheckKDescaleShape(const QfmlaTilingInfo& qfmlaInf
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantChecker::CheckRopeShape(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus QuantChecker::CheckRopeShape(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // 芯片差异用 npuArch 区分: rope 分离输入为 arch22 int8 全量化场景能力

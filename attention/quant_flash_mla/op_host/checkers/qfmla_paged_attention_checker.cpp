@@ -31,7 +31,7 @@ using namespace Ops::Base;
 // SinglePara
 // ============================================================================
 
-ge::graphStatus PagedAttentionChecker::CheckSingleParaBlockTable(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus PagedAttentionChecker::CheckSingleParaBlockTable(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // dtype: int32
@@ -67,7 +67,7 @@ ge::graphStatus PagedAttentionChecker::CheckSingleParaBlockTable(const QfmlaTili
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus PagedAttentionChecker::CheckSingleParaCacheSeqlens(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus PagedAttentionChecker::CheckSingleParaCacheSeqlens(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // dtype: int32（arch22 kernel 序列张量统一 int32 视图, 全架构统一 int32）
@@ -90,7 +90,7 @@ ge::graphStatus PagedAttentionChecker::CheckSingleParaCacheSeqlens(const QfmlaTi
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus PagedAttentionChecker::CheckBlockSize(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus PagedAttentionChecker::CheckBlockSize(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     constexpr int64_t MLA_BLOCK_SIZE = 128;
@@ -118,7 +118,7 @@ ge::graphStatus PagedAttentionChecker::CheckSinglePara(const QfmlaTilingInfo& qf
 // 规则: PA_BBND 仅 0 轴可非连续; PA_BNBD/PA_NZ 仅 0、1 轴可非连续
 // ============================================================================
 
-ge::graphStatus PagedAttentionChecker::CheckNonContiguousSupport(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus PagedAttentionChecker::CheckNonContiguousSupport(const QfmlaTilingInfo& qfmlaInfo) const
 {
     if (!qfmlaInfo.hasStride) {
         return ge::GRAPH_SUCCESS;

@@ -36,7 +36,7 @@ static const std::vector<int64_t> MLA_INT8_SUPPORT_N1 = {1, 2, 4, 8, 16, 32, 64,
 // SinglePara — Layout
 // ============================================================================
 
-ge::graphStatus CommonChecker::CheckSingleParaLayout(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus CommonChecker::CheckSingleParaLayout(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // 芯片差异用 npuArch 区分: arch22(910B) 承接 int8 全量化 MLA 收编场景
@@ -88,7 +88,7 @@ ge::graphStatus CommonChecker::CheckSingleParaLayout(const QfmlaTilingInfo& qfml
 // SinglePara — Dtype
 // ============================================================================
 
-ge::graphStatus CommonChecker::CheckSingleParaDtype(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus CommonChecker::CheckSingleParaDtype(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // INT8场景(arch22): q/k_cache为int8; FP8场景: q/k_cache为fp8_e4m3; HIF8场景: q/k_cache为hifloat8
@@ -138,7 +138,7 @@ ge::graphStatus CommonChecker::CheckSingleParaDtype(const QfmlaTilingInfo& qfmla
 // SinglePara — ShapeDim
 // ============================================================================
 
-ge::graphStatus CommonChecker::CheckSingleParaShapeDim(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus CommonChecker::CheckSingleParaShapeDim(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // q: layout_q=TND/BSH 时 shape dim 必须为 3D, BSND/BNSD 时为 4D
@@ -184,7 +184,7 @@ ge::graphStatus CommonChecker::CheckSingleParaShapeDim(const QfmlaTilingInfo& qf
 // SinglePara — softmax_scale
 // ============================================================================
 
-ge::graphStatus CommonChecker::CheckSingleParaSoftmaxScale(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus CommonChecker::CheckSingleParaSoftmaxScale(const QfmlaTilingInfo& qfmlaInfo) const
 {
     // softmax_scale 必须大于 0。
     OP_CHECK_IF(qfmlaInfo.softmaxScale <= 0.0f,
@@ -226,7 +226,7 @@ ge::graphStatus CommonChecker::CheckParaExistence(const QfmlaTilingInfo& qfmlaIn
 // Feature — 轴校验
 // ============================================================================
 
-ge::graphStatus CommonChecker::CheckAxis(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus CommonChecker::CheckAxis(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // 芯片差异用 npuArch 区分: arch22(910B) 承接 int8 全量化 MLA 收编场景
@@ -340,7 +340,7 @@ ge::graphStatus CommonChecker::CheckAxis(const QfmlaTilingInfo& qfmlaInfo)
 // Feature — q shape 维度值校验
 // ============================================================================
 
-ge::graphStatus CommonChecker::CheckQueryShape(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus CommonChecker::CheckQueryShape(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     const auto& qShape = qfmlaInfo.opParamInfo.query.shape->GetStorageShape();
@@ -396,7 +396,7 @@ ge::graphStatus CommonChecker::CheckQueryShape(const QfmlaTilingInfo& qfmlaInfo)
 // Feature — attn_out shape 维度值校验
 // ============================================================================
 
-ge::graphStatus CommonChecker::CheckAttnOutShape(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus CommonChecker::CheckAttnOutShape(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     const auto& attnOutShape = qfmlaInfo.opParamInfo.attnOut.shape->GetStorageShape();
@@ -462,7 +462,7 @@ ge::graphStatus CommonChecker::CheckFeature(const QfmlaTilingInfo& qfmlaInfo)
 // MultiPara — q/k_cache dtype 一致性、layout_q/layout_out 配对一致性
 // ============================================================================
 
-ge::graphStatus CommonChecker::CheckDtypeConsistency(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus CommonChecker::CheckDtypeConsistency(const QfmlaTilingInfo& qfmlaInfo) const
 {
     OP_CHECK_IF(qfmlaInfo.qType != qfmlaInfo.kvType,
                 OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
@@ -473,7 +473,7 @@ ge::graphStatus CommonChecker::CheckDtypeConsistency(const QfmlaTilingInfo& qfml
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus CommonChecker::CheckLayoutPairConsistency(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus CommonChecker::CheckLayoutPairConsistency(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // layout_q 与 layout_out 配对一致性: 仅支持 4 种组合

@@ -590,7 +590,7 @@ ge::graphStatus QfaInfoParser::GetGSize()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QfaInfoParser::GetActualSeqInfo()
+ge::graphStatus QfaInfoParser::GetActualSeqInfo() const
 {
     return ge::GRAPH_SUCCESS;
 }
@@ -638,7 +638,7 @@ void QfaInfoParser::GenerateVTailInfo(QfaTilingInfo& qfaInfo)
     }
 }
 
-void QfaInfoParser::GenerateLayoutInfo(QfaTilingInfo& qfaInfo)
+void QfaInfoParser::GenerateLayoutInfo(QfaTilingInfo& qfaInfo) const
 {
     qfaInfo.qLayout = layoutQ_;
     qfaInfo.kvLayout = layoutKV_;
@@ -646,12 +646,12 @@ void QfaInfoParser::GenerateLayoutInfo(QfaTilingInfo& qfaInfo)
     qfaInfo.layoutQDescale = layoutQDescale_;
 }
 
-void QfaInfoParser::GenerateQuantInfo(QfaTilingInfo& qfaInfo)
+void QfaInfoParser::GenerateQuantInfo(QfaTilingInfo& qfaInfo) const
 {
     qfaInfo.quantMode = quantMode_;
 }
 
-void QfaInfoParser::GenerateAxisInfo(QfaTilingInfo& qfaInfo)
+void QfaInfoParser::GenerateAxisInfo(QfaTilingInfo& qfaInfo) const
 {
     qfaInfo.bSize = bSize_;
     qfaInfo.n1Size = n1Size_;
@@ -665,7 +665,7 @@ void QfaInfoParser::GenerateAxisInfo(QfaTilingInfo& qfaInfo)
     qfaInfo.kTSize = keyTSize_;
 }
 
-void QfaInfoParser::GenerateDtypeInfo(QfaTilingInfo& qfaInfo)
+void QfaInfoParser::GenerateDtypeInfo(QfaTilingInfo& qfaInfo) const
 {
     qfaInfo.inputQType = inputQType_;
     qfaInfo.inputKvType = inputKvType_;

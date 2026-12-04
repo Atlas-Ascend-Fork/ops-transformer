@@ -51,7 +51,7 @@ const std::map<QfaQuantMode, std::pair<ge::DataType, std::string>> DESCALE_DTYPE
 // SinglePara
 // ============================================================================
 
-ge::graphStatus QuantChecker::CheckSingleParaQuantMode(const QfaTilingInfo& qfaInfo)
+ge::graphStatus QuantChecker::CheckSingleParaQuantMode(const QfaTilingInfo& qfaInfo) const
 {
     // data_type 支持 INT32；quantMode 为属性，QfaTilingInfo 中存储为 QfaQuantMode 枚举
     uint32_t quantModeVal = static_cast<uint32_t>(qfaInfo.quantMode);
@@ -153,7 +153,7 @@ ge::graphStatus QuantChecker::CheckQDescaleDimHif8(const QfaTilingInfo& qfaInfo)
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantChecker::CheckSingleParaQDescale(const QfaTilingInfo& qfaInfo)
+ge::graphStatus QuantChecker::CheckSingleParaQDescale(const QfaTilingInfo& qfaInfo) const
 {
     //  tensor_type 支持 FLOAT8_E8M0、FLOAT32；shape dim 按场景区分
     const gert::CompileTimeTensorDesc* desc = qfaInfo.opParamInfo.qDescale.desc;
@@ -257,7 +257,7 @@ ge::graphStatus QuantChecker::CheckKDescaleDimHif8(const QfaTilingInfo& qfaInfo)
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantChecker::CheckSingleParaKDescale(const QfaTilingInfo& qfaInfo)
+ge::graphStatus QuantChecker::CheckSingleParaKDescale(const QfaTilingInfo& qfaInfo) const
 {
     //  tensor_type 支持 FLOAT8_E8M0、FLOAT32；shape dim 按场景区分
     const gert::CompileTimeTensorDesc* desc = qfaInfo.opParamInfo.kDescale.desc;
@@ -361,7 +361,7 @@ ge::graphStatus QuantChecker::CheckVDescaleDimHif8(const QfaTilingInfo& qfaInfo)
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantChecker::CheckSingleParaVDescale(const QfaTilingInfo& qfaInfo)
+ge::graphStatus QuantChecker::CheckSingleParaVDescale(const QfaTilingInfo& qfaInfo) const
 {
     //  tensor_type 支持 FLOAT8_E8M0、FLOAT32；shape dim 按场景区分
     const gert::CompileTimeTensorDesc* desc = qfaInfo.opParamInfo.vDescale.desc;
@@ -402,7 +402,7 @@ ge::graphStatus QuantChecker::CheckSingleParaVDescale(const QfaTilingInfo& qfaIn
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantChecker::CheckSingleParaPScale(const QfaTilingInfo& qfaInfo)
+ge::graphStatus QuantChecker::CheckSingleParaPScale(const QfaTilingInfo& qfaInfo) const
 {
     //  tensor_type 仅支持 FLOAT32；shape 仅支持 (1,)
     // p_scale 为可选参数，未传入时跳过
@@ -897,7 +897,7 @@ int64_t QuantChecker::CalcVDescaleTndDim0(const QfaTilingInfo& qfaInfo) const
     return (qfaInfo.kTSize + 64 - 1) / 64;
 }
 
-ge::graphStatus QuantChecker::CheckDescaleShape(const QfaTilingInfo& qfaInfo)
+ge::graphStatus QuantChecker::CheckDescaleShape(const QfaTilingInfo& qfaInfo) const
 {
     if (CheckQDescaleShape(qfaInfo) != ge::GRAPH_SUCCESS || CheckKDescaleShape(qfaInfo) != ge::GRAPH_SUCCESS ||
         CheckVDescaleShape(qfaInfo) != ge::GRAPH_SUCCESS) {

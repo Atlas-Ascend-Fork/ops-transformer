@@ -148,7 +148,7 @@ protected:
                                   double coreWeightTarget, uint32_t& curCore, const size_t tilingElementArrayLen);
     int64_t GetAntiQuantCalcBlockNumsOneHead(const FiaTilingInfo& fiaInfo, int64_t outerBlockNums,
                                              int64_t innerBlockNums, int64_t sInnerLoopTimesPrefix,
-                                             int64_t preTokensLeftUp, int64_t nextTokensLeftUp);
+                                             int64_t preTokensLeftUp, int64_t nextTokensLeftUp) const;
     void GetAntiQuantPreNextTokensLeftUp(const FiaTilingInfo& fiaInfo, int64_t actualSeqLength,
                                          int64_t actualSeqLengthKV, int64_t& preTokensLeftUp,
                                          int64_t& nextTokensLeftUp) const;

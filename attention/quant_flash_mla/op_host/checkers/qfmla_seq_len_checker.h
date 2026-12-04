@@ -30,15 +30,15 @@ public:
     ge::graphStatus CheckFeature(const QfmlaTilingInfo& qfmlaInfo) override;
 
 private:
-    ge::graphStatus CheckSingleParaSequsedQ(const QfmlaTilingInfo& qfmlaInfo);
-    ge::graphStatus CheckSingleParaCuSeqlensQ(const QfmlaTilingInfo& qfmlaInfo);
-    ge::graphStatus CheckSingleParaMaxSeqlenQ(const QfmlaTilingInfo& qfmlaInfo);
-    ge::graphStatus CheckSingleParaMaxSeqlenKv(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckSingleParaSequsedQ(const QfmlaTilingInfo& qfmlaInfo) const;
+    ge::graphStatus CheckSingleParaCuSeqlensQ(const QfmlaTilingInfo& qfmlaInfo) const;
+    ge::graphStatus CheckSingleParaMaxSeqlenQ(const QfmlaTilingInfo& qfmlaInfo) const;
+    ge::graphStatus CheckSingleParaMaxSeqlenKv(const QfmlaTilingInfo& qfmlaInfo) const;
 
     // --- Feature: cu_seqlens_q 与 layout 关系 ---
-    ge::graphStatus CheckCuSeqlensLayoutConsistency(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckCuSeqlensLayoutConsistency(const QfmlaTilingInfo& qfmlaInfo) const;
     // --- Feature: 非 TND (BSND/BNSD) 时 seqused_q 与 max_seqlen_q 至少传1个 ---
-    ge::graphStatus CheckSequsedMaxSeqlenAtLeastOne(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckSequsedMaxSeqlenAtLeastOne(const QfmlaTilingInfo& qfmlaInfo) const;
 };
 
 } // namespace quant_flash_mla

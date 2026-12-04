@@ -30,11 +30,11 @@ public:
     ge::graphStatus CheckFeature(const QfmlaTilingInfo& qfmlaInfo) override;
 
 private:
-    ge::graphStatus CheckSingleParaBlockTable(const QfmlaTilingInfo& qfmlaInfo);
-    ge::graphStatus CheckSingleParaCacheSeqlens(const QfmlaTilingInfo& qfmlaInfo);
-    ge::graphStatus CheckBlockSize(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckSingleParaBlockTable(const QfmlaTilingInfo& qfmlaInfo) const;
+    ge::graphStatus CheckSingleParaCacheSeqlens(const QfmlaTilingInfo& qfmlaInfo) const;
+    ge::graphStatus CheckBlockSize(const QfmlaTilingInfo& qfmlaInfo) const;
     // --- Feature: k_cache 非连续 Tensor 支持校验 ---
-    ge::graphStatus CheckNonContiguousSupport(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckNonContiguousSupport(const QfmlaTilingInfo& qfmlaInfo) const;
 };
 
 } // namespace quant_flash_mla

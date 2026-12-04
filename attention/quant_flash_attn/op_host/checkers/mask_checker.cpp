@@ -32,7 +32,7 @@ using namespace ge;
 using namespace AscendC;
 using namespace arch35QFA;
 
-ge::graphStatus MaskChecker::CheckSingleParaMaskMode(const QfaTilingInfo& qfaInfo)
+ge::graphStatus MaskChecker::CheckSingleParaMaskMode(const QfaTilingInfo& qfaInfo) const
 {
     //  data_type 支持 INT32；支持输入为 0/3/4
     // qfaInfo.maskMode 为已解析的 int64_t（默认 0）
@@ -48,7 +48,7 @@ ge::graphStatus MaskChecker::CheckSingleParaMaskMode(const QfaTilingInfo& qfaInf
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus MaskChecker::CheckSingleParaAttnMask(const QfaTilingInfo& qfaInfo)
+ge::graphStatus MaskChecker::CheckSingleParaAttnMask(const QfaTilingInfo& qfaInfo) const
 {
     //  tensor_type 支持 INT8；tensor_shape 为 (2048, 2048)
     // attn_mask 为可选输入，未传入时跳过（存在性校验负责）
@@ -83,7 +83,7 @@ ge::graphStatus MaskChecker::CheckSingleParaAttnMask(const QfaTilingInfo& qfaInf
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus MaskChecker::CheckSingleParaWindowParams(const QfaTilingInfo& qfaInfo)
+ge::graphStatus MaskChecker::CheckSingleParaWindowParams(const QfaTilingInfo& qfaInfo) const
 {
     //  data_type 支持 INT32；值需要 >= -1
     // win_left / win_right 为可选属性，默认值为 -1（表示无穷）
@@ -126,7 +126,7 @@ ge::graphStatus MaskChecker::CheckParaExistence(const QfaTilingInfo& qfaInfo)
 // MultiPara — mask_mode 与 attn_mask 的存在性关系校验 (文档"一致性校验"列)
 // ============================================================================
 
-ge::graphStatus MaskChecker::CheckMaskModeAttnMaskConsistency(const QfaTilingInfo& qfaInfo)
+ge::graphStatus MaskChecker::CheckMaskModeAttnMaskConsistency(const QfaTilingInfo& qfaInfo) const
 {
     //
     //   - mask_mode=0 (NO_MASK): 不支持传入 attn_mask
@@ -172,7 +172,7 @@ ge::graphStatus MaskChecker::CheckMultiPara(const QfaTilingInfo& qfaInfo)
 // Feature — MxFP8 场景下 mask_mode 取值约束 (文档"特性交叉校验"列)
 // ============================================================================
 
-ge::graphStatus MaskChecker::CheckMaskModeQuantMode(const QfaTilingInfo& qfaInfo)
+ge::graphStatus MaskChecker::CheckMaskModeQuantMode(const QfaTilingInfo& qfaInfo) const
 {
     //  MxFP8/GQA_FP8_FULLQUANT/HIF8/HIF4 均仅支持 mask_mode 取 0 和 3 (不支持 SLIDING_WINDOW=4)
     //  HiF4  (quant_mode=10): 只支持 mask_mode 取 0 (NO_MASK)

@@ -69,14 +69,14 @@ public:
     ge::graphStatus GetQuantMode();
     ge::graphStatus GetBlockSize();
 
-    ge::graphStatus GetActualSeqInfo();
+    ge::graphStatus GetActualSeqInfo() const;
 
-    void GenerateAxisInfo(QfaTilingInfo& qfaInfo);
-    void GenerateDtypeInfo(QfaTilingInfo& qfaInfo);
+    void GenerateAxisInfo(QfaTilingInfo& qfaInfo) const;
+    void GenerateDtypeInfo(QfaTilingInfo& qfaInfo) const;
     void GenerateFeatureInfo(QfaTilingInfo& qfaInfo);
-    void GenerateLayoutInfo(QfaTilingInfo& qfaInfo);
+    void GenerateLayoutInfo(QfaTilingInfo& qfaInfo) const;
     void GenerateVTailInfo(QfaTilingInfo& qfaInfo);
-    void GenerateQuantInfo(QfaTilingInfo& qfaInfo);
+    void GenerateQuantInfo(QfaTilingInfo& qfaInfo) const;
     void GenerateInfo(QfaTilingInfo& qfaInfo);
     ge::graphStatus ParseAxisInfo();
     ge::graphStatus ParseFeatureInfo();
