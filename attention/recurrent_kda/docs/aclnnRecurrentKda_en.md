@@ -383,7 +383,7 @@ aclnnStatus aclnnRecurrentKda(
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>[B,T,H_v,V_dim] or [T,H_v,V_dim]</td>
-      <td>√</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>finalState (aclTensor)</td>
@@ -448,7 +448,7 @@ aclnnStatus aclnnRecurrentKda(
             <tr><td>initialState/finalState dtype is not in {BFLOAT16, FLOAT}, or the two are inconsistent.</td></tr>
             <tr><td>cuSeqlensOptional/ssmStateIndicesOptional/numAcceptedTokensOptional dtype is not in {INT32, INT64}.</td></tr>
             <tr><td>The dtype of aLogOptional/dtBiasOptional is not FLOAT.</td></tr>
-            <tr><td>layout is not in the {BSND, TND} set or does not match rank.</td></tr>
+            <tr><td>layout is a null pointer, is not in the {BSND, TND} set, or does not match rank.</td></tr>
             <tr><td>K_dim is not equal to 128; V_dim is not in {128, 256}.</td></tr>
             <tr><td>H_v is not divisible by H_k.</td></tr>
             <tr><td>The shapes of query/key are inconsistent, or the shape relationships of query/key/value/gate/beta do not meet the requirements of the corresponding layout.</td></tr>
@@ -520,12 +520,13 @@ aclnnStatus aclnnRecurrentKda(
 - K_dim supports only 128, and V_dim supports only 128 or 256.
 - H_v must be divisible by H_k.
 - stateVFirst supports true and false (defaults to false): if true, the shapes of initialState and finalState must be `[state_capacity, H_v, V_dim, K_dim]`; if false, they must be `[state_capacity, H_v, K_dim, V_dim]`. If ssmStateIndicesOptional is not passed, state_capacity must be equal to the number of logical sequences; if it is passed, state_capacity can differ from seq_num, and valid slots are selected by indices.
-- The first element of cuSeqlensOptional must be 0, and each offset must be non-decreasing and must not exceed the input token capacity. The last element can be less than the token capacity. In this case, the padding tail output is not guaranteed to be valid and the state is not updated.
+- The first element of cuSeqlensOptional must be 0, and each offset must be non-decreasing and must not exceed the input token capacity. The last element can be less than the token capacity. In this case, the padding tail output is not guaranteed to be valid and the state is not updated. This domain is validated by the kernel; a violation returns a failure status instead of silently reporting success.
 - ssmStateIndicesOptional supports a 1D tensor whose length is greater than or equal to the token capacity, or a 2D tensor with the shape of [seq_num,max_step]; in the 2D form, max_step must cover the length of each actual sequence, and each index must be in [0,state_capacity). numAcceptedTokensOptional must be a 1D tensor with a length equal to seq_num, and each value must be in [1,seq_len] of the corresponding sequence; it depends on ssmStateIndicesOptional, but ssmStateIndicesOptional can be provided alone.
 - aLogOptional is required when useGateInKernel=true; when useGateInKernel=false, an error is reported if aLogOptional or dtBiasOptional is passed in or safeGate=true is set.
 - The shape of aLogOptional must be [H_v]; the shape of dtBiasOptional must be [H_v*K_dim] or [H_v,K_dim].
 - When safeGate=true, lowerBound must be in the range [-5, 0).
 - When inplaceFinalState=true, the final state is written back to initialState; when outputFinalState=true, finalState returns a valid final state. The two switches can be combined independently.
+- When inplaceFinalState=false, only the slots that this call actually references in finalState hold valid content; the remaining slots are not guaranteed and must not be relied on.
 - query/key/value/gate/beta and the optional metadata tensors support non-contiguous formats, and the API internally calls Contiguous for processing. initialState/finalState directly support non-contiguous views, but the internal 2D state matrix must be dense: stride[3]=1 and stride[2]=shape[3]; the outer strides of slot/head must not cause overlapping address ranges.
 
 ## Example
