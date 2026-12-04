@@ -102,6 +102,18 @@ TEST_F(DenseLISoftmaxLseV2Tiling, Arch35_Bsnd_D128_NoMask)
     ExecuteTestCase(para, ge::GRAPH_SUCCESS, UINT64_MAX);
 }
 
+TEST_F(DenseLISoftmaxLseV2Tiling, Arch35_Bsnd_LongS2Boundary)
+{
+    constexpr int64_t lastShortS2 = 731 * 128;
+    TilingInfo shortTiling;
+    ASSERT_TRUE(ExecuteTiling(MakeBsndContext(2, 8, lastShortS2, 8, 1, 128), shortTiling));
+    EXPECT_EQ(shortTiling.tilingKey & 1, 0);
+
+    TilingInfo longTiling;
+    ASSERT_TRUE(ExecuteTiling(MakeBsndContext(2, 8, lastShortS2 + 1, 8, 1, 128), longTiling));
+    EXPECT_EQ(longTiling.tilingKey & 1, 1);
+}
+
 // ---------------------------------------------------------------------------
 // 小尺寸：B=2, S=128
 // ---------------------------------------------------------------------------
