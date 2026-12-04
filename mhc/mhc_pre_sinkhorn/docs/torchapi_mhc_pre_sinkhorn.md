@@ -33,12 +33,17 @@
 
 - **计算公式**：
 
+  下式中，$\varphi^{pre}_{l}$、$\varphi^{post}_{l}$和$\varphi^{res}_{l}$为$\varphi$沿第0维（输出行）依次按$n$、$n$、$n^2$行拆分得到的子矩阵，shape分别为$(n,nc)$、$(n,nc)$和$(n^2,nc)$。各投影将末维长度为$nc$的$\hat{z}$与对应子矩阵的转置相乘；残差分支的$n^2$个结果按行重排为$(n,n)$后执行Sinkhorn归一化。
+
   $$
   \begin{aligned}
-  \vec{x^{'}_{l}} &= \frac{1}{\sqrt{\frac{1}{d} \sum_{\dim=-2,\text{keepdim}=\text{True}} x_i^2 + \epsilon_{norm}}}\\
-  p^{pre}_l &= \alpha^{pre}_{l} \cdot(\vec{x^{'}_{l}}\varphi^{pre}_{l}) + b^{pre}_{l}\\
-  H^{post}_l &= \alpha^{post}_{l} \cdot(\vec{x^{'}_{l}}\varphi^{post}_{l}) + b^{post}_{l}\\
-  H^{res}_l &= \alpha^{res}_{l} \cdot(\vec{x^{'}_{l}}\varphi^{res}_{l}) + b^{res}_{l}\\
+  D &= n \cdot c,\quad z = \mathrm{flatten}(x,\ \text{最后两维})\\
+  \mathbf{invRms} &= \left(\frac{1}{D}\sum_{j=0}^{D-1} z_j^2 + \epsilon_{norm}\right)^{-\frac{1}{2}}\\
+  \hat{z} &= z \cdot \mathbf{invRms}\\
+  \mathbf{hcBeforeNorm} &= z\varphi^{\mathsf{T}},\quad \mathbf{normalized} = \mathbf{hcBeforeNorm}\cdot\mathbf{invRms} = \hat{z}\varphi^{\mathsf{T}}\\
+  p^{pre}_l &= \alpha^{pre}_{l} \cdot(\hat{z}(\varphi^{pre}_{l})^{\mathsf{T}}) + b^{pre}_{l}\\
+  H^{post}_l &= \alpha^{post}_{l} \cdot(\hat{z}(\varphi^{post}_{l})^{\mathsf{T}}) + b^{post}_{l}\\
+  H^{res}_l &= \alpha^{res}_{l} \cdot(\hat{z}(\varphi^{res}_{l})^{\mathsf{T}}) + b^{res}_{l}\\
   H^{pre}_l &= \sigma (p^{pre}_{l}) + \epsilon_{hc}\\
   H^{post}_l &= 2\sigma (H^{post}_{l})\\
   h_{in} &=\vec{x_{l}}H^{pre}_l
@@ -126,7 +131,7 @@ def mhc_pre_sinkhorn(
         <td>phi</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td><ul><li>MHC的参数矩阵。对应公式中<span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>pre</sup>、<span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>post</sup>、<span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>res</sup>。使用时对N轴进行拆分，分别是(N, N*C), (N, N*C), (N*N, N*C)。</li><li>shape支持(N*N+2*N, N*C)。</li></ul></td>
+        <td><ul><li>MHC的参数矩阵。对应公式中<span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>pre</sup>、<span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>post</sup>、<span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>res</sup>。使用时沿第0维（输出行）进行拆分，分别是(N, N*C), (N, N*C), (N*N, N*C)。</li><li>shape支持(N*N+2*N, N*C)。</li></ul></td>
         <td>float32</td>
         <td>2</td>
     </tr>

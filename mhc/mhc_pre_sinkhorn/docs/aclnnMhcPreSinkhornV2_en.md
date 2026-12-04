@@ -25,7 +25,7 @@
 
 ## Function
 
-- Description: Obtains the $\mathbf{H'_{res}}$ and $\mathbf{H_{post}}$ projection matrices of the hidden layer in the MHC architecture, as well as the input matrix $h_{in}$ of the Attention or MLP layer, through a series of computations. Performs Sinkhorn iterative normalization on the $\mathbf{H}'_{\text{res}}$ matrix to obtain the doubly stochastic matrix $\mathbf{H}_{\text{res}}$; supports outputting intermediate computation results for backward gradient computation, including the $\mathbf{H^{pre}_l}$ matrix after the sigmoid computation, the result of matrix multiplication between $\mathbf{\vec{x^{'}_{l}}}$ and $\mathbf{\varphi}$, the RmsNorm result $\mathbf{\vec{x^{'}_{l}}}$ of input x, the intermediate normalization result $normOut$ and sum result $sumOut$ during the iteration. The computation mode used in the Cube is HF32 by default (the same as before the premix capability was merged).
+- Description: Obtains the $\mathbf{H'_{res}}$ and $\mathbf{H_{post}}$ projection matrices of the hidden layer in the MHC architecture, as well as the input matrix $h_{in}$ of the Attention or MLP layer, through a series of computations. Performs Sinkhorn iterative normalization on the $\mathbf{H}'_{\text{res}}$ matrix to obtain the doubly stochastic matrix $\mathbf{H}_{\text{res}}$; supports outputting intermediate computation results for backward gradient computation, including the $\mathbf{H^{pre}_l}$ matrix after the sigmoid computation, the RmsNorm-normalized vector $\hat{z}$ of input x and its matrix multiplication result with $\mathbf{\varphi}$, the intermediate normalization result $normOut$ and sum result $sumOut$ during the iteration. The computation mode used in the Cube is HF32 by default (the same as before the premix capability was merged).
 
   <!-- npu="A3,910b" id12 -->
   <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: Controlled by the optional attribute `enableHf32`. When false is passed in, the mode switches to FP32 computation (default true).
@@ -33,12 +33,17 @@
 
 - Formula:
 
+  In the formulas below, $\varphi^{pre}_{l}$, $\varphi^{post}_{l}$, and $\varphi^{res}_{l}$ are consecutive slices of $\varphi$ along dimension 0 (output rows), containing $n$, $n$, and $n^2$ rows, with shapes $(n,nc)$, $(n,nc)$, and $(n^2,nc)$, respectively. Each projection multiplies $\hat{z}$, whose last dimension has length $nc$, by the transpose of the corresponding slice. The $n^2$ residual projection results are reshaped in row-major order to $(n,n)$ before Sinkhorn normalization.
+
   $$
   \begin{aligned}
-  \vec{x^{'}_{l}} &= \frac{1}{\sqrt{\frac{1}{d} \sum_{\dim=-2,\text{keepdim}=\text{True}} x_i^2 + \epsilon}}\\
-  H^{pre}_l &= \alpha^{pre}_{l} ·(\vec{x^{'}_{l}}\varphi^{pre}_{l}) + b^{pre}_{l}\\
-  H^{post}_l &= \alpha^{post}_{l} ·(\vec{x^{'}_{l}}\varphi^{post}_{l}) + b^{post}_{l}\\
-  H^{res}_l &= \alpha^{res}_{l} ·(\vec{x^{'}_{l}}\varphi^{res}_{l}) + b^{res}_{l}\\
+  D &= n \cdot c,\quad z = \mathrm{flatten}(x,\ \text{last two dims})\\
+  \mathbf{invRms} &= \left(\frac{1}{D}\sum_{j=0}^{D-1} z_j^2 + \epsilon\right)^{-\frac{1}{2}}\\
+  \hat{z} &= z \cdot \mathbf{invRms}\\
+  \mathbf{hcBeforeNorm} &= z\varphi^{\mathsf{T}},\quad \mathbf{normalized} = \mathbf{hcBeforeNorm}\cdot\mathbf{invRms} = \hat{z}\varphi^{\mathsf{T}}\\
+  H^{pre}_l &= \alpha^{pre}_{l} ·(\hat{z}(\varphi^{pre}_{l})^{\mathsf{T}}) + b^{pre}_{l}\\
+  H^{post}_l &= \alpha^{post}_{l} ·(\hat{z}(\varphi^{post}_{l})^{\mathsf{T}}) + b^{post}_{l}\\
+  H^{res}_l &= \alpha^{res}_{l} ·(\hat{z}(\varphi^{res}_{l})^{\mathsf{T}}) + b^{res}_{l}\\
   H^{pre}_l &= \sigma (H^{pre}_{l})\\
   H^{post}_l &= 2\sigma (H^{post}_{l})\\
   h_{in} &=\vec{x_{l}}H^{pre}_l
@@ -163,7 +168,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>x (const aclTensor*)</td>
       <td>Input</td>
       <td>Data to be computed, representing the mHC layer input data in the network.</td>
-      <td><ul><li>Supports empty tensor.</li><li>The shape supports (bs, seq_len, n, c) or (t, n, c).</li></ul></td>
+      <td><ul><li>Supports empty tensor. When B, S, or T is 0, the computation is skipped and the main outputs are empty.</li><li>The shape supports (bs, seq_len, n, c) or (t, n, c).</li></ul></td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>3-4</td>
@@ -173,7 +178,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>phi (const aclTensor*)</td>
       <td>Input</td>
       <td>Parameter matrix of mHC.</td>
-      <td><ul><li>Supports empty tensor.</li><li>The shape supports (n * n + 2 * n, n * c).</li></ul></td>
+      <td><ul><li>Empty tensor is not supported.</li><li>The shape supports (n * n + 2 * n, n * c).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -183,7 +188,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>alpha (const aclTensor*)</td>
       <td>Input</td>
       <td>Scaling parameter of mHC.</td>
-      <td><ul><li>Supports empty tensor.</li><li>The shape supports (3).</li></ul></td>
+      <td><ul><li>Empty tensor is not supported.</li><li>The shape supports (3).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>1</td>
@@ -193,7 +198,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>bias (const aclTensor*)</td>
       <td>Input</td>
       <td>Bias parameter of mHC.</td>
-      <td><ul><li>Supports empty tensor.</li><li>The shape supports (n * n + 2 * n).</li></ul></td>
+      <td><ul><li>Empty tensor is not supported.</li><li>The shape supports (n * n + 2 * n).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>1</td>
@@ -203,7 +208,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>premix (const aclTensor*)</td>
       <td>Input</td>
       <td>Optional input, premix weighting coefficient (usually filled with the hPre output from the previous layer).</td>
-      <td><ul><li>Supports empty tensor.</li><li>The shape supports (bs, seq_len, n) or (t, n).</li></ul></td>
+      <td><ul><li>Empty tensor is not supported.</li><li>The shape supports (bs, seq_len, n) or (t, n).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -407,7 +412,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
   <tr>
     <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
     <td rowspan="3">161002</td>
-    <td>The data type, shape dimension, and data format of the input variables are not within the supported range.</td>
+    <td>The data type, shape dimension, and data format of the input and output variables are not within the supported range.</td>
   </tr>
   <tr>
     <td>numIters is not 20.</td>
@@ -491,13 +496,13 @@ aclnnStatus aclnnMhcPreSinkhornV2(
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
     - The input x supports only the 4D BSND format, with shape (bs, seq_len, n, c).
-    - The trailing axis c must be a multiple of 128, with a value range of [1, 100000].
+    - The trailing axis c must be a multiple of 128, with a value range of [1, 100000]. If c is not 128-aligned, the first-phase API returns ACLNN_ERR_PARAM_INVALID (161002).
   <!-- end id9 -->
   <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT products</term>:
     - The input x supports the 4D BSND format and 3D TND format, with shapes (bs, seq_len, n, c) and (t, n, c) respectively.
     - In the TND format, t indicates the cumulative sum of sequence lengths of all batches; the corresponding output shape is expanded along the t axis as described in Parameters.
-    - The trailing axis c must be a multiple of 128, with a value range of [1, 100000].
+    - The trailing axis c must be a multiple of 128, with a value range of [1, 100000]. If the constraint is not satisfied, tiling validation fails and the first-phase API returns ACLNN_ERR_INNER_NULLPTR (561103).
     - The data range of input phi is limited to $\pm \frac{1}{\sqrt{nc}}$, and eps is limited to 1e-6. This range provides good numerical stability.
   <!-- end id10 -->
 
@@ -511,7 +516,7 @@ The sample code is as follows, for reference only. For details about compilation
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"
-#include "aclnnop/aclnn_mhc_pre_sinkhorn.h"
+#include "aclnnop/aclnn_mhc_pre_sinkhorn_v2.h"
 
 #define CHECK_RET(cond, return_expr) \
     do { \
@@ -786,6 +791,7 @@ void FreeDeviceMemory(Tensors& tensors)
 
 int main()
 {
+    // Fill in the deviceId based on your actual device.
     int32_t device_id = 0;
     aclrtContext context = nullptr;
     aclrtStream stream = nullptr;

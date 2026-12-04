@@ -332,6 +332,7 @@ private:
                           const RowAndDTiling& rowAndDTiling, const PremixUbTiling& ubTiling);
     void SelectTilingKey(bool isKSplit);
     ge::graphStatus CalcRegbaseCommonTiling(GradOutMode gradOutMode, SplitMode splitMode);
+    ge::graphStatus DoEmptyTensorTiling();
 
     gert::TilingContext* context_ = nullptr;
     uint64_t tilingKey_ = 0;

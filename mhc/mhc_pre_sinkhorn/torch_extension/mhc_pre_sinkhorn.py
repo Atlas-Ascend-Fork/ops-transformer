@@ -29,10 +29,12 @@ class MhcPreSinkhornFunction(torch.autograd.Function):
         norm_eps,
         enable_hf32,
     ):
-        # autograd 路径强制 out_flag=True，以保存 backward 所需的中间结果
-        op_module = mhc_pre_sinkhorn_op_builder.load()
+        # autograd 路径强制 out_flag=True，以保存 backward 所需的中间结果。
+        # 经已注册的 torch custom op 调用，使 torchair 图模式可捕获并命中
+        # graph_convert_mhc_pre_sinkhorn 转换器；eager 下由 PrivateUse1 dispatch
+        # 转调 pybind 实现（HF32 在 dispatch 内读全局开关）。
         hin, h_post, h_res, h_pre, hc_before_norm, inv_rms, sum_out, norm_out = (
-            op_module.mhc_pre_sinkhorn(
+            torch.ops.cann_ops_transformer.mhc_pre_sinkhorn(
                 x,
                 phi,
                 alpha,
@@ -43,7 +45,6 @@ class MhcPreSinkhornFunction(torch.autograd.Function):
                 norm_eps,
                 True,
                 pre_mix,
-                enable_hf32,
             )
         )
 
@@ -342,9 +343,9 @@ def mhc_pre_sinkhorn(
             enable_hf32,
         )
     else:
-        # 普通路径：out_flag=False，不保存中间变量，只返回 3 个主输出
-        op_module = mhc_pre_sinkhorn_op_builder.load()
-        hin, h_post, h_res, _, _, _, _, _ = op_module.mhc_pre_sinkhorn(
+        # 普通路径：out_flag=False，不保存中间变量，只返回 3 个主输出。
+        # 同 autograd 路径，经 torch custom op 调用以保证图模式可下沉。
+        hin, h_post, h_res, *_ = torch.ops.cann_ops_transformer.mhc_pre_sinkhorn(
             x,
             phi,
             alpha,
@@ -355,6 +356,5 @@ def mhc_pre_sinkhorn(
             norm_eps,
             False,
             pre_mix,
-            enable_hf32,
         )
         return hin, h_post, h_res

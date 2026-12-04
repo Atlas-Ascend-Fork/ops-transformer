@@ -25,11 +25,12 @@ namespace l0op {
  * Function: Implements the MHC (Manifold-Constraint Hyper-Connection) Pre-Sinkhorn component
  * Formula: H = Sinkhorn(x @ phi + bias) * alpha
  *
- * @param [in] x: Input tensor, shape is [T, D] or [B, S, D], dtype is BF16
- * @param [in] phi: Weight matrix, shape is [D, hcMix], dtype is FP32
- * @param [in] alpha: Scaling coefficients, shape is [hcMix], dtype is FP32
+ * @param [in] x: Input tensor, shape is [t, n, c] (TND) or [b, s, n, c] (BSND),
+ *                dtype is FLOAT16/BFLOAT16
+ * @param [in] phi: Weight matrix, shape is [hcMix, n * c], where hcMix = n * n + 2 * n, dtype is FP32
+ * @param [in] alpha: Scaling coefficients, shape is [3], dtype is FP32
  * @param [in] bias: Bias vector, shape is [hcMix], dtype is FP32
- * @param [in] premix: Optional pre-mix weights, shape is [T, n] or [B, S, n], dtype is FP32.
+ * @param [in] premix: Optional pre-mix weights, shape is [t, n] or [b, s, n], dtype is FP32.
  *                     When provided, hin is computed with premix instead of the internally computed hPre.
  * @param [in] hcMult: Number of heads (n)
  * @param [in] numIters: Number of Sinkhorn iterations
@@ -38,16 +39,17 @@ namespace l0op {
  * @param [in] needBackward: Whether backward outputs are needed
  * @param [in] enableHf32: Whether to enable HF32 mode for A2/A3 cube computation (attr enable_hf32),
  *                           default is true (pre-premix behavior)
- * @param [out] hin: Output tensor for Attention/MLP input, shape is [T, D] or [B, S, D], dtype is BF16
- * @param [out] hPost: Post-processing transformation matrix, shape is [T, n] or [B, S, n], dtype is FP32
- * @param [out] hRes: Combination matrix before Sinkhorn, shape is [T, n, n] or [B, S, n, n], dtype is FP32
- * @param [out] hPre: H_pre after sigmoid (optional), shape is [T, n] or [B, S, n], dtype is FP32
- * @param [out] hcBeforeNorm: Result of x @ phi (optional), shape is [T, n, D] or [B, S, n, D], dtype is FP32
- * @param [out] invRms: 1/r result of RmsNorm (optional), shape is [T, n, D] or [B, S, n, D], dtype is FP32
- * @param [out] sumOut: Intermediate sum results from Sinkhorn (optional), shape is [T, n, D] or [B, S, n, D], dtype is
- * FP32
- * @param [out] normOut: Intermediate norm results from Sinkhorn (optional), shape is [T, n, D] or [B, S, n, D], dtype
- * is FP32
+ * @param [out] hin: Output tensor for Attention/MLP input, shape is [t, c] or [b, s, c],
+ *                   dtype is FLOAT16/BFLOAT16
+ * @param [out] hPost: Post-processing transformation matrix, shape is [t, n] or [b, s, n], dtype is FP32
+ * @param [out] hRes: Combination matrix before Sinkhorn, shape is [t, n * n] or [b, s, n * n], dtype is FP32
+ * @param [out] hPre: H_pre after sigmoid (optional), shape is [t, n] or [b, s, n], dtype is FP32
+ * @param [out] hcBeforeNorm: Result of x @ phi (optional), shape is [t, hcMix] or [b, s, hcMix], dtype is FP32
+ * @param [out] invRms: 1/r result of RmsNorm (optional), shape is [t, 1] or [b, s, 1], dtype is FP32
+ * @param [out] sumOut: Intermediate sum results from Sinkhorn (optional), shape is [2 * numIters, t, n] or
+ *                      [2 * numIters, b, s, n], dtype is FP32
+ * @param [out] normOut: Intermediate norm results from Sinkhorn (optional), shape is [2 * numIters, t, n, n] or
+ *                       [2 * numIters, b, s, n, n], dtype is FP32
  * @param [in] executor: Op executor
  * @return aclTensor*: Output tensor hin
  */

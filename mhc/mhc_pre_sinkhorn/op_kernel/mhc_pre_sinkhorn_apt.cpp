@@ -92,7 +92,10 @@ extern "C" __global__ __aicore__ void mhc_pre_sinkhorn(GM_ADDR x, GM_ADDR phi, G
         op.Process();
     }
 #else
-    if (TILING_KEY_IS(1000)) {
+    if (TILING_KEY_IS(0)) {
+        // 空 Tensor：host tiling 短路并写 tilingKey=0，无需计算
+        return;
+    } else if (TILING_KEY_IS(1000)) {
         GET_TILING_DATA_WITH_STRUCT(MhcPreSinkhornRegbaseTilingData, tiling_data_in, tiling);
         const MhcPreSinkhornRegbaseTilingData* __restrict tilingData = &tiling_data_in;
         MhcPreSinkhornNs::MhcPreSinkhornMKSplitCorePart1<DTYPE_X> op;
