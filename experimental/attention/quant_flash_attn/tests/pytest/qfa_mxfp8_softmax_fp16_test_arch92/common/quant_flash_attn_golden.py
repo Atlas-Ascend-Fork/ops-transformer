@@ -15,9 +15,9 @@ MxFP8 Softmax FP16 Golden（quant_mode=3 / BNSD / 非 PA）
 
 功能：生成 BNSD fp8 数据（5D scale）→ CPU fp32 softmax golden → NPU 调用 → 精度对比
 量化：
-  - Q/K: 沿 D 每 64 元素一组 shared exponent（e8m0），descale [B,N,S,D//64,2]
-  - V:   沿 S 每 64 元素一组 shared exponent（e8m0），descale [B,N,ceil(S/64),D,2]
-         （任意 S 泛化：尾组不足 64 行按 0 补齐计组内 max，2026-09-24）
+  - Q/K: 沿 D 每 32 元素一组 shared exponent（e8m0），descale [B,N,S,D//64,2]（相邻两组配对）
+  - V:   沿 S 每 32 元素一组 shared exponent（e8m0），descale [B,N,ceil(S/64),D,2]（相邻两组配对）
+         （任意 S 泛化：尾组不足 32 行按 0 补齐计组内 max）
 """
 
 import logging
@@ -404,7 +404,8 @@ IS_CONTIGUOUS = True
 QUANT_MODE = 3  # A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP16
 INPUT_LAYOUT = "BNSD"
 FP8_DTYPE = torch.float8_e4m3fn
-QUANT_GROUP_SIZE = 64  # Q/K 沿 D，V 沿 S，每 64 元素一组
+QUANT_GROUP_SIZE = 32  # MXFP8 量化组：Q/K 沿 D、V 沿 S，每 32 元素一组
+SCALE_PACK = 2  # descale 打包：每 2 组配对成一行（尾轴 2 = 相邻两组）
 E8M0_MIN_POSITIVE = 2 ** (-127)
 SEED_Q = 54
 SEED_K = 3
@@ -479,9 +480,36 @@ def _get_v_block_scale(tensor):
     return 2**shared_exp  # [B,N,G,D]
 
 
-def _pack_scale_5d(scale):
-    """scale [..., G] -> [..., G, 2]，尾轴 2 重复（L0 排布最小 2Byte）。"""
-    return scale.unsqueeze(-1).expand(*scale.shape, 2).contiguous()
+def _pack_qk_scale(scale):
+    """Q/K：[..., G] -> [..., G/2, 2]，相邻两组配对（组 g 与 g+1 同一行两列）。"""
+    if scale.shape[-1] % SCALE_PACK:
+        raise ValueError(f"Q/K 组数 {scale.shape[-1]} 不是 {SCALE_PACK} 的整数倍")
+    return scale.reshape(*scale.shape[:-1], -1, SCALE_PACK).contiguous()
+
+
+def _pack_v_scale(scale):
+    """V：[B,N,G,D] -> [B,N,ceil(G/2),D,2]，偶数号组/奇数号组各占一列。
+
+    G 为奇数时补一行 E8M0_MIN_POSITIVE（padding 组不参与计算）。
+    """
+    head = scale.shape[:-2]
+    groups, dim = int(scale.shape[-2]), int(scale.shape[-1])
+    if groups % SCALE_PACK:
+        pad_shape = head + (1, dim)
+        if "float8" in str(scale.dtype):
+            # e8m0 位模式 0 = 2^-127（最小正数）
+            pad = torch.zeros(pad_shape, dtype=torch.uint8, device=scale.device).view(
+                scale.dtype
+            )
+        else:
+            pad = torch.full(
+                pad_shape,
+                E8M0_MIN_POSITIVE,
+                dtype=scale.dtype,
+                device=scale.device,
+            )
+        scale = torch.cat([scale, pad], dim=-2)
+    return torch.stack([scale[..., 0::2, :], scale[..., 1::2, :]], dim=-1).contiguous()
 
 
 def _quantize_qk(tensor, scale):
@@ -538,10 +566,10 @@ def generate_data():
     k_fp8 = _quantize_qk(k_fp16.float(), k_scale)
     v_fp8 = _quantize_v(v_fp16.float(), v_scale)
 
-    # descale: fp32 -> e8m0 -> 5D packing（尾轴 2 重复）
-    deq_q = _pack_scale_5d(fp32_to_e8m0fnu(sanitize_e8m0_scale(q_scale, "q_scale")))
-    deq_k = _pack_scale_5d(fp32_to_e8m0fnu(sanitize_e8m0_scale(k_scale, "k_scale")))
-    deq_v = _pack_scale_5d(fp32_to_e8m0fnu(sanitize_e8m0_scale(v_scale, "v_scale")))
+    # descale: fp32 -> e8m0 -> 5D packing（每 2 组配对，尾轴 2 = 相邻两组）
+    deq_q = _pack_qk_scale(fp32_to_e8m0fnu(sanitize_e8m0_scale(q_scale, "q_scale")))
+    deq_k = _pack_qk_scale(fp32_to_e8m0fnu(sanitize_e8m0_scale(k_scale, "k_scale")))
+    deq_v = _pack_v_scale(fp32_to_e8m0fnu(sanitize_e8m0_scale(v_scale, "v_scale")))
 
     p_scale = torch.tensor([P_SCALE], dtype=torch.float32)
 
@@ -597,16 +625,25 @@ def cpu_mxfp8_golden(
     # 乘积本身的 fp16 舍入是标准 RNE。
     softmax_scale_hw = (softmax_scale_f32.view(torch.int32) & -8192).view(torch.float32)
 
-    # 反量化：descale 取尾轴第一个有效值 [..., 0]，e8m0 -> fp32，再扩到逐元素
-    q_scale = e8m0_to_fp32(dequant_scale_q[..., 0]).repeat_interleave(
-        QUANT_GROUP_SIZE, dim=-1
-    )[..., : q_fp8.shape[-1]]
-    k_scale = e8m0_to_fp32(dequant_scale_k[..., 0]).repeat_interleave(
-        QUANT_GROUP_SIZE, dim=-1
-    )[..., : k_fp8.shape[-1]]
-    v_scale = e8m0_to_fp32(v_descale[..., 0]).repeat_interleave(
-        QUANT_GROUP_SIZE, dim=2
-    )[:, :, : v_fp8.shape[2], :]
+    # 反量化：descale 每行两列是相邻两组（Q/K 沿 D，V 沿 S），先展开成逐组再扩到逐元素
+    q_scale = (
+        e8m0_to_fp32(dequant_scale_q)
+        .reshape(*dequant_scale_q.shape[:-2], -1)
+        .repeat_interleave(QUANT_GROUP_SIZE, dim=-1)[..., : q_fp8.shape[-1]]
+    )
+    k_scale = (
+        e8m0_to_fp32(dequant_scale_k)
+        .reshape(*dequant_scale_k.shape[:-2], -1)
+        .repeat_interleave(QUANT_GROUP_SIZE, dim=-1)[..., : k_fp8.shape[-1]]
+    )
+    v_packed = e8m0_to_fp32(v_descale)  # [B,N,rows,D,2]
+    # (B,N,rows,D,2) -> (B,N,rows,2,D) -> (B,N,2*rows,D)：组序 = 2r, 2r+1
+    v_groups = torch.stack([v_packed[..., 0], v_packed[..., 1]], dim=3).reshape(
+        v_packed.shape[0], v_packed.shape[1], -1, v_packed.shape[-2]
+    )
+    v_scale = v_groups.repeat_interleave(QUANT_GROUP_SIZE, dim=2)[
+        :, :, : v_fp8.shape[2], :
+    ]
 
     q_t = q_fp8.float() * q_scale
     k_t = k_fp8.float() * k_scale
@@ -1027,7 +1064,7 @@ def _bnsd_to_tnd_vscale(tensor, seq_lens=None):
         ).contiguous()
     parts = []
     for b, length in enumerate(seq_lens):
-        groups = (int(length) + QUANT_GROUP_SIZE - 1) // QUANT_GROUP_SIZE
+        groups = (int(length) + 2 * QUANT_GROUP_SIZE - 1) // (2 * QUANT_GROUP_SIZE)
         parts.append(tensor[b, :, :groups].transpose(0, 1))
     return torch.cat(parts, dim=0).contiguous()
 

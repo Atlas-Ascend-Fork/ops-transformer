@@ -65,8 +65,6 @@ public:
 
     GlobalTensor<int32_t> seqUsedGmQ_;
     GlobalTensor<int32_t> seqUsedGmKv_;
-    GlobalTensor<int32_t> cuSeqLensGmQ_;  // 仅 TND
-    GlobalTensor<int32_t> cuSeqLensGmKv_; // 仅 TND
     GlobalTensor<uint32_t> faMetaDataGm_;
 
     ConstInfoX constInfo_;
@@ -88,9 +86,6 @@ public:
     uint32_t cachedRealN2Idx_ = 0U;
     uint64_t cachedQTBase_ = 0U;
     uint64_t cachedKvTBase_ = 0U;
-    uint64_t cachedVScaleTBase_ = 0U;
-    uint64_t vScaleLayoutBase_ = 0U; // V scale 行数组基址的增量累计值
-    uint32_t vScaleLayoutBIdx_ = 0U; // 上面数值对应的 bIdx
     uint32_t curS2Start_ = 0;
     uint32_t curS2End_ = 0;
     uint32_t prevBIdx_ = 0;
@@ -143,12 +138,6 @@ public:
         faMetaDataGm_.SetGlobalBuffer((__gm__ uint32_t*)(metadata + METADATA_HEADER_OFFSET),
                                       sectionNum_ * metadataAicNum_ * METADATA_STRIDE);
 
-        if constexpr (CubeBlockType::Q_NEEDS_WZH) {
-            cuSeqLensGmQ_.SetGlobalBuffer((__gm__ int32_t*)cuSeqLensQ, constInfo_.cuSeqLensQSize + 1);
-        }
-        if constexpr (CubeBlockType::KV_NEEDS_WZH) {
-            cuSeqLensGmKv_.SetGlobalBuffer((__gm__ int32_t*)cuSeqLensKv, constInfo_.cuSeqLensKVSize + 1);
-        }
         InitSeqUsedParsers(cuSeqLensQ, cuSeqLensKv, sequsedQ, sequsedKv);
 
         InitMMResBuf();
@@ -348,25 +337,6 @@ public:
         return s2Cur < s2OEnd_;
     }
 
-    // V scale 的 64-token 组数按 token 行数(cu_seqlens 差值)累计; seqused 只表示批内有效长度
-    __aicore__ inline uint64_t GetVScaleLayoutBase(uint32_t bIdx)
-    {
-        if (bIdx == vScaleLayoutBIdx_) {
-            return vScaleLayoutBase_;
-        }
-        if (bIdx < vScaleLayoutBIdx_) { // 任务回退时重算
-            vScaleLayoutBase_ = 0U;
-            vScaleLayoutBIdx_ = 0U;
-        }
-        for (uint32_t idx = vScaleLayoutBIdx_; idx < bIdx; ++idx) {
-            const uint32_t rows =
-                static_cast<uint32_t>(cuSeqLensGmKv_.GetValue(idx + 1) - cuSeqLensGmKv_.GetValue(idx));
-            vScaleLayoutBase_ += (static_cast<uint64_t>(rows) + 63U) >> 6;
-        }
-        vScaleLayoutBIdx_ = bIdx;
-        return vScaleLayoutBase_;
-    }
-
     // bN2 变化时才解析 bIdx/n2Idx/realN2Idx 与本批基址, 其余任务直接复用
     __aicore__ inline void UpdateBN2Cache(uint32_t bN2Cur)
     {
@@ -384,7 +354,6 @@ public:
         }
         if constexpr (CubeBlockType::KV_NEEDS_WZH) {
             cachedKvTBase_ = kvSeqUsedParser_.GetTBase(cachedBIdx_);
-            cachedVScaleTBase_ = GetVScaleLayoutBase(cachedBIdx_);
         } else {
             cachedKvTBase_ = static_cast<uint64_t>(cachedBIdx_) * constInfo_.s2Size;
         }
@@ -592,7 +561,6 @@ public:
         // 本批 GM 基址已由 UpdateBN2Cache 解析(按 bN2 缓存)
         info.qTBase = cachedQTBase_;
         info.kvTBase = cachedKvTBase_;
-        info.vScaleTBase = cachedVScaleTBase_;
 
         info.actMSize = mBaseSize;
         uint64_t gS1Size = info.actS1Size * constInfo_.realGSize;

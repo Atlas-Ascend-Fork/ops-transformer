@@ -1,0 +1,496 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+# -----------------------------------------------------------------------------------------------------------
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+# -----------------------------------------------------------------------------------------------------------
+"""arch92 MxFP8 Softmax FP16（quant_mode=3）用例表 ↔ 算子入参的形状契约。
+
+本模块只做「表格 → 18 个输入 slot 形状 + 属性」的纯 Python 推导，不依赖 torch/NPU，
+同时被两处使用，保证两边口径不可能漂移：
+
+  - ``paramset_to_csv_arch92.py``：把 pytest paramset（用例表）转成 ttk CSV；
+  - ``impl/inputs.py``：ttk 调算子前按同一份推导校验 CSV slot 形状。
+
+形状严格等于表格：表格给什么 B/N/seqused/D/layout/PA/mask，算子就拿到什么，
+不按基本块对齐、不补 padding、不改 D。唯一由表格确定推导的量：
+
+  S1 = max(seqused_q)               BNSD 的 q/dq 序列维（= 表格每批长度的上界）
+  S2 = max(seqused_kv)              BNSD 的 k/v/dk/dv 序列维
+  Tq = sum(slot_q)                  TND 的 q/dq 第 0 维（cu 差分，含 padding 行）
+  Tkv = sum(slot_kv)                TND 的 k/v/dk 第 0 维（cu 差分，含 padding 行）
+  Tv = sum(ceil(seqused_kv_b/64))    TND 的 v_descale 第 0 维（按 seqused 紧凑，与 attention 一致）
+  blocks = sum(ceil(L_b/Bs))        PA_BNBD 的块数（Bs = block_size）
+
+量化分组（与 kernel / pytest golden 一致）：
+  Q/K descale 沿 D 每 32 元素一组 → (..., D//64, 2)，尾轴 2 为相邻两组配对；
+  V descale 沿 S 每 32 行一组   → (..., ceil(S/64), D, 2)，同样两两配对。
+"""
+
+import math
+
+QUANT_MODE = 3  # A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP16
+GROUP_SIZE = 64  # descale 一行覆盖的元素/行数（2 个 32 元素量化组配对）
+VSCALE_PACK = 2  # descale 尾轴 2 = 相邻两个量化组（配对打包）
+ATTN_MASK_SHAPE = (2048, 2048)  # causal 用例的 attn_mask 占位形状（kernel 不读内容）
+METADATA_DYNAMIC_SHAPE = (-1, -1)  # 动态 slot：ttk 视作 None，由 npu_preprocess 物化
+
+# 18 个输入 slot，顺序与 op_host/quant_flash_attn_def.cpp 的 Input() 声明一致
+SLOT_NAMES = (
+    "q",
+    "k",
+    "v",
+    "q_descale",
+    "k_descale",
+    "v_descale",
+    "block_table",
+    "p_scale",
+    "cu_seqlens_q",
+    "cu_seqlens_kv",
+    "seqused_q",
+    "seqused_kv",
+    "sinks",
+    "attn_mask",
+    "metadata",
+    "v_tail",
+    "block_table_tail",
+    "seqused_v_tail",
+)
+
+SLOT_DTYPES = (
+    "float8_e4m3fn",  # q
+    "float8_e4m3fn",  # k
+    "float8_e4m3fn",  # v
+    "float8_e8m0",  # q_descale
+    "float8_e8m0",  # k_descale
+    "float8_e8m0",  # v_descale
+    "int32",  # block_table
+    "float32",  # p_scale
+    "int32",  # cu_seqlens_q
+    "int32",  # cu_seqlens_kv
+    "int32",  # seqused_q
+    "int32",  # seqused_kv
+    "float32",  # sinks
+    "int8",  # attn_mask
+    "int32",  # metadata
+    "bfloat16",  # v_tail
+    "int32",  # block_table_tail
+    "int32",  # seqused_v_tail
+)
+
+PRECISION_TOLERANCES = ((0.0078125, 0.0001, 0.005, 0.005, 10),)
+ABSOLUTE_PRECISION = 1e-08
+
+
+def ceil_div(a, b):
+    return -(-int(a) // int(b))
+
+
+def _slot_lens(case, key, seqused):
+    """cu_seqlens 覆盖的每 batch slot 长度（padding 行）。缺省即 seqused。"""
+    raw = case.get(key)
+    if raw is None:
+        return list(seqused)
+    values = [int(x) for x in raw]
+    if len(values) != len(seqused) + 1 or values[0] != 0:
+        raise ValueError(
+            f"{case.get('name')}: {key}={values} 必须是长度 B+1 且首项为 0"
+        )
+    slots = [values[i + 1] - values[i] for i in range(len(seqused))]
+    for index, (slot, used) in enumerate(zip(slots, seqused)):
+        if slot < used:
+            raise ValueError(
+                f"{case.get('name')}: {key} 第 {index} 段 slot={slot} < seqused={used}"
+            )
+    return slots
+
+
+def normalize_case(case):
+    """把一条用例（paramset 的 case dict）归一化成纯标量/列表的几何描述。"""
+    B = int(case["B"])
+    max_seqlen_q = int(case.get("max_seqlen_q") or 0)
+    max_seqlen_kv = int(case.get("max_seqlen_kv") or 0)
+    seqused_absent_q = case.get("seqused_q") is None
+    seqused_absent_kv = case.get("seqused_kv") is None
+    if seqused_absent_q != seqused_absent_kv:
+        raise ValueError(f"{case.get('name')}: seqused_q/kv 必须同时给出或同时缺省")
+    if seqused_absent_q:
+        name_layout = str(case.get("input_layout") or "BNSD").upper()
+        if name_layout != "BNSD" or bool(case.get("enable_pa", False)):
+            raise ValueError(
+                f"{case.get('name')}: 只支持非 varlen 的 BNSD decode（seqused 缺省）"
+            )
+        if max_seqlen_q <= 0 or max_seqlen_kv <= 0:
+            raise ValueError(
+                f"{case.get('name')}: seqused 缺省时必须给 max_seqlen_q/kv"
+            )
+        seq_q = [max_seqlen_q] * B
+        seq_kv = [max_seqlen_kv] * B
+    else:
+        seq_q = [int(x) for x in case["seqused_q"]]
+        seq_kv = [int(x) for x in case["seqused_kv"]]
+        if len(seq_q) != B or len(seq_kv) != B:
+            raise ValueError(
+                f"{case.get('name')}: seqused 长度 {len(seq_q)}/{len(seq_kv)} 与 B={B} 不一致"
+            )
+
+    D = int(case["D"])
+    if D % GROUP_SIZE != 0:
+        raise ValueError(f"{case.get('name')}: D={D} 不是 {GROUP_SIZE} 的整数倍")
+
+    layout = str(case.get("input_layout") or "BNSD").upper()
+    if layout not in ("BNSD", "TND"):
+        raise ValueError(f"{case.get('name')}: 不支持的 input_layout={layout}")
+
+    mask_mode = int(case.get("mask_mode") or 0)
+    if mask_mode not in (0, 3):
+        raise ValueError(f"{case.get('name')}: 不支持的 mask_mode={mask_mode}")
+
+    enable_pa = bool(case.get("enable_pa", False))
+    kv_layout = case.get("kv_cache_layout")
+    block_size = int(case.get("block_size") or 0)
+    if enable_pa:
+        if str(kv_layout or "").upper() != "PA_BNBD":
+            raise ValueError(f"{case.get('name')}: PA 只支持 PA_BNBD, 得到 {kv_layout}")
+        if block_size <= 0 or block_size % GROUP_SIZE != 0:
+            raise ValueError(
+                f"{case.get('name')}: PA block_size={block_size} 必须是 {GROUP_SIZE} 的整数倍"
+            )
+
+    softmax_scale = case.get("softmax_scale")
+    softmax_scale = (
+        1.0 / math.sqrt(D) if softmax_scale is None else float(softmax_scale)
+    )
+
+    slot_q = _slot_lens(case, "cu_seqlens_q", seq_q)
+    slot_kv = _slot_lens(case, "cu_seqlens_kv", seq_kv)
+    if layout != "TND" and (slot_q != seq_q or slot_kv != seq_kv):
+        raise ValueError(
+            f"{case.get('name')}: BNSD 不支持 cu_seqlens 覆盖，请用 S1_table/S2_table"
+        )
+    S1_table = int(case.get("S1_table") or max(seq_q))
+    S2_table = int(case.get("S2_table") or max(seq_kv))
+    if layout != "TND" and (S1_table > max(seq_q) or S2_table > max(seq_kv)):
+        raise ValueError(
+            f"{case.get('name')}: BNSD/PA_BNBD 的表 S 必须等于 max(seqused)；"
+            "需要输出 padding 行请用 TND cu_seqlens"
+        )
+    max_seqlen_q = max_seqlen_q if max_seqlen_q > 0 else max(seq_q)
+    max_seqlen_kv = max_seqlen_kv if max_seqlen_kv > 0 else max(seq_kv)
+    if S1_table < max(seq_q) or S2_table < max(seq_kv):
+        raise ValueError(
+            f"{case.get('name')}: 表 S 不能小于 max(seqused) "
+            f"(S1_table={S1_table}, S2_table={S2_table})"
+        )
+    if max_seqlen_q < max(seq_q) or max_seqlen_kv < max(seq_kv):
+        raise ValueError(
+            f"{case.get('name')}: max_seqlen 不能小于 max(seqused) "
+            f"(max_seqlen_q={max_seqlen_q}, max_seqlen_kv={max_seqlen_kv})"
+        )
+
+    return {
+        "name": case.get("name"),
+        "B": B,
+        "N_q": int(case["N_q"]),
+        "N_kv": int(case["N_kv"]),
+        "D": D,
+        "G": D // GROUP_SIZE,
+        "seqused_q": seq_q,
+        "seqused_kv": seq_kv,
+        "seqused_absent_q": seqused_absent_q,
+        "seqused_absent_kv": seqused_absent_kv,
+        "S1": max(seq_q),
+        "S2": max(seq_kv),
+        "S1_table": S1_table,
+        "S2_table": S2_table,
+        "slot_q": slot_q,
+        "slot_kv": slot_kv,
+        "max_seqlen_q": max_seqlen_q,
+        "max_seqlen_kv": max_seqlen_kv,
+        "Tq": sum(seq_q),
+        "Tkv": sum(seq_kv),
+        "Tv": sum(ceil_div(x, GROUP_SIZE) for x in seq_kv),
+        "Tq_slot": sum(slot_q),
+        "Tkv_slot": sum(slot_kv),
+        "layout": layout,
+        "enable_pa": enable_pa,
+        "kv_cache_layout": "PA_BNBD" if enable_pa else None,
+        "block_size": block_size,
+        "pa_shuffle_blocks": bool(case.get("pa_shuffle_blocks", False))
+        if enable_pa
+        else False,
+        "mask_mode": mask_mode,
+        "p_scale": 1.0 if case.get("p_scale") is None else float(case["p_scale"]),
+        "enable_lse": bool(case.get("enable_lse", False)),
+        "softmax_scale": softmax_scale,
+    }
+
+
+def pa_block_counts(geo):
+    """每 batch 的 PA 块数与块表列数。"""
+    bs = geo["block_size"]
+    blocks = [ceil_div(x, bs) for x in geo["seqused_kv"]]
+    return blocks, int(sum(blocks)), max(blocks)
+
+
+def slot_shapes(geo):
+    """按几何描述给出 18 个 slot 形状（None = 该 slot 不入参）。"""
+    B, N_q, N_kv, D, G = (
+        geo["B"],
+        geo["N_q"],
+        geo["N_kv"],
+        geo["D"],
+        geo["G"],
+    )
+    S1, S2 = geo["S1"], geo["S2"]
+    tnd = geo["layout"] == "TND"
+    pair = (VSCALE_PACK,)
+
+    # q / q_descale：Q 跟随 input_layout（TND 用 slot 长度，含 padding 行）
+    if tnd:
+        q_shape = (geo["Tq_slot"], N_q, D)
+        q_descale_shape = (geo["Tq_slot"], N_q, G) + pair
+    else:
+        q_shape = (B, N_q, geo["S1_table"], D)
+        q_descale_shape = (B, N_q, geo["S1_table"], G) + pair
+
+    if geo["enable_pa"]:
+        _, nblocks, max_blocks = pa_block_counts(geo)
+        bs = geo["block_size"]
+        kv_shape = (nblocks, N_kv, bs, D)
+        k_descale_shape = (nblocks, N_kv, bs, G) + pair
+        v_descale_shape = (nblocks, N_kv, bs // GROUP_SIZE, D) + pair
+        block_table_shape = (B, max_blocks)
+        # PA 的 KV 走块表寻址, 不读 cu_seqlens_kv; q 仍是 TND 时算子要求 cu_seqlens_q
+        cu_q = (B + 1,) if tnd else None
+        cu_kv = None
+    else:
+        if tnd:
+            kv_shape = (geo["Tkv_slot"], N_kv, D)
+            k_descale_shape = (geo["Tkv_slot"], N_kv, G) + pair
+            v_descale_shape = (geo["Tv"], N_kv, D) + pair
+            cu_q = (B + 1,)
+            cu_kv = (B + 1,)
+        else:
+            kv_shape = (B, N_kv, geo["S2_table"], D)
+            k_descale_shape = (B, N_kv, geo["S2_table"], G) + pair
+            v_descale_shape = (
+                B,
+                N_kv,
+                ceil_div(geo["S2_table"], GROUP_SIZE),
+                D,
+            ) + pair
+            cu_q = cu_kv = None
+        block_table_shape = None
+
+    return [
+        q_shape,  # 0 q
+        kv_shape,  # 1 k
+        kv_shape,  # 2 v
+        q_descale_shape,  # 3 q_descale
+        k_descale_shape,  # 4 k_descale
+        v_descale_shape,  # 5 v_descale
+        block_table_shape,  # 6 block_table
+        (1,),  # 7 p_scale
+        cu_q,  # 8 cu_seqlens_q
+        cu_kv,  # 9 cu_seqlens_kv
+        None if geo["seqused_absent_q"] else (B,),  # 10 seqused_q
+        None if geo["seqused_absent_kv"] else (B,),  # 11 seqused_kv
+        None,  # 12 sinks（mode 3 不支持）
+        ATTN_MASK_SHAPE if geo["mask_mode"] != 0 else None,  # 13 attn_mask
+        METADATA_DYNAMIC_SHAPE,  # 14 metadata（动态槽位）
+        None,  # 15 v_tail（mode 3 不支持, 必须为 None）
+        None,  # 16 block_table_tail
+        None,  # 17 seqused_v_tail
+    ]
+
+
+def csv_attributes(geo):
+    """ttk CSV attributes 列；键集合与 attention 侧用例表一致（只有 quant_mode 不同）。"""
+    tnd = geo["layout"] == "TND"
+    attrs = {
+        "precision_tolerances": PRECISION_TOLERANCES,
+        "absolute_precision": ABSOLUTE_PRECISION,
+        "quant_mode": QUANT_MODE,
+        "p_scale_value": geo["p_scale"],
+        "cu_seqlens_q_values": _prefix_sum(geo["slot_q"]) if tnd else None,
+        "cu_seqlens_kv_values": _prefix_sum(geo["slot_kv"]) if tnd else None,
+        "seqused_q_values": (
+            None if geo["seqused_absent_q"] else list(geo["seqused_q"])
+        ),
+        "seqused_kv_values": (
+            None if geo["seqused_absent_kv"] else list(geo["seqused_kv"])
+        ),
+        "softmax_scale": geo["softmax_scale"],
+        "mask_mode": geo["mask_mode"],
+        "win_left": -1,
+        "win_right": -1,
+        "max_seqlen_q": (
+            geo["max_seqlen_q"] if (tnd or geo["seqused_absent_q"]) else -1
+        ),
+        "max_seqlen_kv": (
+            geo["max_seqlen_kv"] if (tnd or geo["seqused_absent_kv"]) else -1
+        ),
+        "layout_q": geo["layout"],
+        "layout_q_descale": geo["layout"],
+        "layout_kv": geo["kv_cache_layout"] or geo["layout"],
+        "layout_out": geo["layout"],
+        "return_softmax_lse": geo["enable_lse"],
+        "N_q": geo["N_q"],
+        "N_kv": geo["N_kv"],
+        "D": geo["D"],
+        "head_dim_v": geo["D"],
+        "enable_pa": geo["enable_pa"],
+        "kv_cache_layout": geo["kv_cache_layout"],
+        "q_scale_layout": geo["layout"],
+        "block_size": geo["block_size"] if geo["enable_pa"] else 0,
+        "batch_size": geo["B"] if geo["seqused_absent_q"] else None,
+    }
+    if geo["mask_mode"] != 0:
+        attrs["attn_mask_shape"] = ATTN_MASK_SHAPE
+        attrs["attn_mask_dtype"] = "int8"
+    return attrs
+
+
+def _prefix_sum(values):
+    out = [0]
+    for value in values:
+        out.append(out[-1] + int(value))
+    return out
+
+
+def check_slots(geo, shapes, where="csv", skip_dynamic=True):
+    """校验 CSV 声明的 slot 形状与表格推导一致（不一致即报错，不做任何适配）。
+
+    metadata 是动态槽位：它的行长由设备核数在设备上现算，CSV 只写占位
+    ``(-1, -1)``，实际下发可能是 None 或设备上物化的张量，因此跳过严格比对。
+    """
+    expect = slot_shapes(geo)
+    got = list(shapes)
+    if len(got) != len(expect):
+        raise ValueError(
+            f"{geo['name']}: {where} 声明 {len(got)} 个 slot, 期望 {len(expect)} 个"
+        )
+    dynamic = (SLOT_NAMES.index("metadata"),) if skip_dynamic else ()
+    padable = pad_seq_dims(geo)
+    for index, (name, exp, act) in enumerate(zip(SLOT_NAMES, expect, got)):
+        if index in dynamic:
+            continue
+        act_t = None if act is None else tuple(int(x) for x in act)
+        if exp == act_t:
+            continue
+        if index in padable and exp is not None and act_t is not None:
+            dim = padable[index]
+            if len(exp) == len(act_t) and all(
+                int(exp[i]) == int(act_t[i]) for i in range(len(exp)) if i != dim
+            ):
+                if int(act_t[dim]) >= int(exp[dim]):
+                    continue  # 表序列维更长：合法，数据补零到 slot
+        raise ValueError(
+            f"{geo['name']}: {where} slot {name} 形状 {act_t} 与表格 {exp} 不一致；"
+            "表序列维只允许 >= max(seqused)，其余维必须相等（不允许按块对齐/改 D）"
+        )
+    return True
+
+
+def pad_seq_dims(geo):
+    """各 slot 的「序列维」下标；该维允许比 max(seqused) 更长（表 S 是唯一真值）。"""
+    tnd = geo["layout"] == "TND"
+    qk_dim = 0 if tnd else 2
+    dims = {0: qk_dim, 3: qk_dim}  # q / q_descale 跟随 q 布局
+    if not geo["enable_pa"]:
+        dims.update({1: qk_dim, 2: qk_dim, 4: qk_dim, 5: qk_dim})
+    return dims
+
+
+# -----------------------------------------------------------------------------------------------------------
+# 算子实参 → 属性表 → 用例几何
+# -----------------------------------------------------------------------------------------------------------
+# golden/customize_inputs 的形参（如 layout_q / mask_mode / softmax_scale）按 Python 规则
+# 不落在 **kwargs 里，只看 kwargs 会误判“attributes 缺 [layout_q]”。因此先把形参合并回
+# 属性表，再由属性表还原几何；两个 hook 共用这一份。
+REQUIRED_ATTRS = (
+    "N_q",
+    "N_kv",
+    "D",
+    "seqused_q_values",
+    "seqused_kv_values",
+    "layout_q",
+)
+
+
+def attrs_from_call(
+    kwargs,
+    quant_mode,
+    mask_mode,
+    softmax_scale,
+    return_softmax_lse,
+    layout_q,
+    layout_q_descale,
+    layout_kv,
+    layout_out,
+    max_seqlen_q=-1,
+    max_seqlen_kv=-1,
+):
+    """把 hook 形参合并进 CSV 属性表（形参优先于缺省，kwargs 已有的不覆盖）。"""
+    attrs = dict(kwargs)
+    attrs.setdefault("quant_mode", int(quant_mode))
+    attrs.setdefault("mask_mode", int(mask_mode))
+    attrs.setdefault("softmax_scale", softmax_scale)
+    attrs.setdefault("return_softmax_lse", bool(return_softmax_lse))
+    attrs.setdefault("layout_q", layout_q)
+    attrs.setdefault("layout_q_descale", layout_q_descale)
+    attrs.setdefault("layout_kv", layout_kv)
+    attrs.setdefault("layout_out", layout_out)
+    attrs.setdefault("max_seqlen_q", max_seqlen_q)
+    attrs.setdefault("max_seqlen_kv", max_seqlen_kv)
+    attrs.setdefault("enable_pa", str(layout_kv).upper() == "PA_BNBD")
+    return attrs
+
+
+def geo_from_attrs(attrs, where="CSV attributes"):
+    """按属性表还原用例几何；缺关键属性直接报错（不做猜测）。"""
+    optional_in_decode = {"seqused_q_values", "seqused_kv_values"}
+    missing = [
+        key
+        for key in REQUIRED_ATTRS
+        if attrs.get(key) is None
+        and not (key in optional_in_decode and (attrs.get("max_seqlen_q") or 0) > 0)
+    ]
+    if missing:
+        raise ValueError(
+            f"[{where}] 缺少 {missing}；mode 3 的入参形状必须由用例表"
+            "（B/N_q/N_kv/D/seqused/layout/PA/mask）唯一确定，请用 "
+            "paramset_to_csv_arch92.py 生成用例。"
+        )
+    seq_q = list(attrs["seqused_q_values"] or [])
+    seq_kv = list(attrs["seqused_kv_values"] or [])
+    case = {
+        "name": attrs.get("testcase_name"),
+        "B": int(attrs.get("batch_size") or len(seq_q)),
+        "N_q": attrs["N_q"],
+        "N_kv": attrs["N_kv"],
+        "D": attrs["D"],
+        "seqused_q": None if attrs.get("seqused_q_values") is None else seq_q,
+        "seqused_kv": None if attrs.get("seqused_kv_values") is None else seq_kv,
+        "input_layout": attrs["layout_q"],
+        "enable_pa": bool(attrs.get("enable_pa", False)),
+        "kv_cache_layout": attrs.get("kv_cache_layout"),
+        "block_size": attrs.get("block_size"),
+        "mask_mode": attrs.get("mask_mode", 0),
+        "p_scale": attrs.get("p_scale_value", 1.0),
+        "enable_lse": attrs.get("return_softmax_lse", False),
+        "softmax_scale": attrs.get("softmax_scale"),
+        "pa_shuffle_blocks": attrs.get("pa_shuffle_blocks", False),
+        "max_seqlen_q": attrs.get("max_seqlen_q"),
+        "max_seqlen_kv": attrs.get("max_seqlen_kv"),
+    }
+    if str(case["input_layout"]).upper() == "TND":
+        case["cu_seqlens_q"] = attrs.get("cu_seqlens_q_values")
+        case["cu_seqlens_kv"] = attrs.get("cu_seqlens_kv_values")
+    return normalize_case(case)

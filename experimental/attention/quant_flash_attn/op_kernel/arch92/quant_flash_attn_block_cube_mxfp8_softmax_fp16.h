@@ -392,7 +392,7 @@ public:
     {
         uint32_t rowCount = mm2BaseK / MXFP_DIVISOR_SIZE;
         FaL1Tensor<SCALE_T, L1Format::NZ> l1Tensor{.tensor = dstTensor, .rowCount = rowCount};
-        GmKvCoord gmCoord{.bIdx = KV_NEEDS_WZH ? 0U : runInfo.bIdx,
+        GmKvCoord gmCoord{.bIdx = runInfo.bIdx,
                           .n2Idx = runInfo.n2Idx,
                           .s2Idx = s2Offset,
                           .dIdx = 0,
@@ -429,13 +429,10 @@ public:
             const uint64_t kStrideT = keyGm_.offsetCalculator.GetStrideT();
             const uint64_t vStrideT = valueGm_.offsetCalculator.GetStrideT();
             const uint64_t ksStrideT = keyScaleGm_.offsetCalculator.GetStrideT();
-            const uint64_t vsStrideT = valueScaleGm_.offsetCalculator.GetStrideT();
             keyGm_.gmTensor.SetGlobalBuffer((__gm__ KV_T*)(kGmOrigin_ + runInfo.kvTBase * kStrideT * sizeof(KV_T)));
             valueGm_.gmTensor.SetGlobalBuffer((__gm__ KV_T*)(vGmOrigin_ + runInfo.kvTBase * vStrideT * sizeof(KV_T)));
             keyScaleGm_.gmTensor.SetGlobalBuffer(
                 (__gm__ SCALE_T*)(kScaleGmOrigin_ + runInfo.kvTBase * ksStrideT * sizeof(SCALE_T)));
-            valueScaleGm_.gmTensor.SetGlobalBuffer(
-                (__gm__ SCALE_T*)(vScaleGmOrigin_ + runInfo.vScaleTBase * vsStrideT * sizeof(SCALE_T)));
         }
     }
 
