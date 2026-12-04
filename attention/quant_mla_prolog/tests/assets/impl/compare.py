@@ -174,12 +174,8 @@ _TWO_WAY_ALIAS = {
 _DISPLAY_SLOTS = ("q", "descale_q", "qr", "descale_qr", "kv_cache")
 
 
-def _display_records(records, w_qr_quant_mode=1, return_qr=True):
-    """将详细分段记录汇总到四个公开输出槽位。
-
-    Comparison 百分比与 Golden 的四个形状逐项对应。
-    Q NoPE/KV 等细分记录和验收记录保留在日志及内部判定中，不增加展示槽位。
-    """
+def _display_records(records, w_qr_quant_mode, return_qr):
+    """将输出和原地更新的 Cache 的分段记录汇总到测试结果。"""
     by_name = {}
     for record in records:
         by_name.setdefault(record["name"], record)
@@ -189,19 +185,25 @@ def _display_records(records, w_qr_quant_mode=1, return_qr=True):
         value = record.get("precision") if record else None
         return value if isinstance(value, (int, float)) else None
 
-    def _slot(name, sources, acceptance):
+    def _slot(name, sources, acceptance, checks=()):
         values = [(src, _num(src)) for src in sources if _num(src) is not None]
         decision = by_name.get(acceptance)
         if decision is not None:
             passed = bool(decision["pass"])
         else:
             passed = all(by_name[src]["pass"] for src, _ in values)
+        failed_checks = [
+            check for check in checks if check in by_name and not by_name[check]["pass"]
+        ]
+        passed = passed and not failed_checks
         # 空槽位或已通过结构检查的槽位显示 100%，保持与 Golden 形状逐项对应。
 
         precision = min(value for _, value in values) if values else 100.0
         detail = None
         if not passed:
-            failed = [src for src, value in values if not by_name[src]["pass"]]
+            failed = failed_checks + [
+                src for src, value in values if not by_name[src]["pass"]
+            ]
             detail = f"{name}: " + (
                 ", ".join(failed) if failed else "acceptance rejected"
             )
@@ -216,8 +218,7 @@ def _display_records(records, w_qr_quant_mode=1, return_qr=True):
     if w_qr_quant_mode == 1 or return_qr:
         if scale_name not in by_name or scale_name + " acceptance" not in by_name:
             raise ValueError("missing descale_qr comparison/acceptance records")
-
-    return [
+    display = [
         _slot("q", ("Q",), "Q acceptance"),
         _slot("descale_q", ("descale_q",), "descale_q acceptance"),
         _slot("qr", ("QR",), "QR acceptance"),
@@ -234,6 +235,19 @@ def _display_records(records, w_qr_quant_mode=1, return_qr=True):
             }
         ),
     ]
+    if "Cache acceptance" not in by_name or "Cache untouched" not in by_name:
+        raise ValueError("missing kv_cache comparison/acceptance records")
+    if "Cache descale" in by_name and "Cache descale acceptance" not in by_name:
+        raise ValueError("missing kv_cache descale acceptance record")
+    display.append(
+        _slot(
+            "kv_cache",
+            ("Cache", "Cache KV", "Cache KR", "Cache descale", "Cache untouched"),
+            "Cache acceptance",
+            ("Cache descale acceptance", "Cache untouched"),
+        )
+    )
+    return display
 
 
 _LOGGED = False
@@ -253,19 +267,72 @@ def _reference_context(context):
     return ref, args, attrs
 
 
+def _cache_for_comparison(actual, expected, index, mode):
+    """Check unwritten bytes and gather written rows in token order for MLA comparison."""
+    if actual is None or expected is None:
+        raise ValueError("missing kv_cache readback or Golden")
+    if actual.shape != expected.shape or actual.dtype != expected.dtype:
+        raise ValueError("kv_cache shape/dtype differs from pytest Golden")
+    pages, block_size, _, width = actual.shape
+    row_bytes = width * actual.element_size()
+
+    def _bytes_by_slot(value):
+        raw = value.contiguous().view(torch.uint8)
+        if mode == 1:
+            return raw.reshape(pages, row_bytes // 32, block_size, 32).transpose(1, 2)
+        return raw.reshape(pages, block_size, row_bytes)
+
+    a, b = _bytes_by_slot(actual), _bytes_by_slot(expected)
+    valid = index >= 0
+    hits = index[valid]
+    page, row = hits // block_size, hits % block_size
+    untouched = torch.ones((pages, block_size), dtype=torch.bool)
+    untouched[page, row] = False
+    failed = 0
+    # Bound temporary copies when a large cache contains mostly unwritten pages.
+    pages_per_chunk = max(1, (8 << 20) // (block_size * row_bytes))
+    for start in range(0, pages, pages_per_chunk):
+        stop = start + pages_per_chunk
+        mask = untouched[start:stop]
+        failed += int(torch.count_nonzero(a[start:stop][mask] != b[start:stop][mask]))
+    untouched_check = dict(
+        name="Cache untouched",
+        elements=(pages * block_size - hits.numel()) * row_bytes,
+        failed_elements=failed,
+        passed=failed == 0,
+        method="byte_equal",
+    )
+
+    def _dense_cache(value, raw):
+        if hits.numel() == 0:
+            return value.new_empty((1, 1, 1, width))
+        rows = raw[page, row].reshape(-1, row_bytes)
+        return rows.view(value.dtype).reshape(1, hits.numel(), 1, width)
+
+    dense_index = torch.where(valid, valid.cumsum(0) - 1, index)
+    return (
+        _dense_cache(actual, a),
+        _dense_cache(expected, b),
+        dense_index,
+        untouched_check,
+    )
+
+
 def quant_mla_prolog_compare(
     q,
     descale_q,
     qr,
     descale_qr,
+    kv_cache,
     q_ref,
     descale_q_ref,
     qr_ref,
     descale_qr_ref,
+    kv_cache_ref,
     *,
     compare_context,
 ):
-    """Compare exactly four public outputs against the four Golden outputs."""
+    """Compare Torch outputs and the updated Cache against their Golden values."""
     ref, args, attrs = _reference_context(compare_context)
     attrs = (
         dict(
@@ -303,9 +370,30 @@ def quant_mla_prolog_compare(
     for a, b in zip(actual, expected):
         if a.shape != b.shape or a.dtype != b.dtype:
             raise ValueError("output shape/dtype differs from pytest Golden")
-    metrics = ref.compare_for_acceptance(
-        actual, expected, None, None, args, attrs, None
+    source_index = args[12]
+    cache, cache_ref, index, untouched = _cache_for_comparison(
+        _as_torch(kv_cache), _as_torch(kv_cache_ref), source_index, attrs["cache_mode"]
     )
+    args[11:13] = [cache, index]
+    attrs["cache_mode"] = 0
+    dump_high_golden = _load_sibling("transport").high_golden_dumper(compare_context)
+
+    def observe_high(outputs, cache_descale):
+        # The saved Cache contains only the logical rows written in token order.
+        # Nonnegative entries in source_index map the rows to original slots.
+        dump_high_golden((*outputs, source_index, cache_descale))
+
+    metrics = ref.compare_for_acceptance(
+        actual,
+        expected,
+        cache,
+        cache_ref,
+        args,
+        attrs,
+        None,
+        observe_high=observe_high if dump_high_golden is not None else None,
+    )
+    metrics.append(untouched)
     records = _records(metrics)
     logging.info(
         "数值判定结果: %s",
@@ -320,4 +408,10 @@ def quant_mla_prolog_compare(
     display = _display_records(records, attrs["w_qr_quant_mode"], attrs["return_qr"])
     if any(not m["passed"] for m in gating) and all(r["pass"] for r in display):
         raise ValueError("unmapped pytest acceptance failure")
+    cache_record = display[-1]
+    logging.info(
+        "MLA kv_cache precision acceptance: %s, two-way matched %.4f%%",
+        "PASS" if cache_record["pass"] else "FAIL",
+        cache_record["precision"],
+    )
     return display

@@ -18,8 +18,6 @@ import os
 
 import sys
 
-import numpy as np
-
 import torch
 
 _INPUT_NAMES = [
@@ -166,7 +164,7 @@ _FLAT_PASS = [
 _LOGGED = False
 
 
-def _reference_context(context):
+def _reference_context(context, *, snapshot_cache=True):
     if context is None:
         raise ValueError("missing TTK compare_context; precision is unverified")
     ref = _load_sibling("pytest_reference")
@@ -175,7 +173,8 @@ def _reference_context(context):
         raise ValueError("incomplete TTK comparison inputs")
     args = [_as_torch(t) for t in tensors]
     args += [None] * (len(_INPUT_NAMES) - len(args))
-    args[7] = _cache_snapshot(args[7])
+    if snapshot_cache:
+        args[7] = _cache_snapshot(args[7])
     raw = dict(getattr(context, "attributes", None) or {})
     import mla_prolog_v4_ttk_ops as adapter
 
@@ -242,17 +241,181 @@ def _query_math_reference(ref, context, mode):
     )
 
 
+def _cache_byte_rows(cache, nz):
+    pages, block_size, _, width = cache.shape
+    row_bytes = width * cache.element_size()
+    raw = cache.view(torch.uint8)
+    if nz:
+        return raw.reshape(pages, row_bytes // 32, block_size, 32).transpose(1, 2)
+    return raw.reshape(pages, block_size, 1, row_bytes)
+
+
+def _cache_fallback(
+    ref, context, mode, device, expected, actual_rows, golden_rows, high_references
+):
+    _, args, attrs = _reference_context(context, snapshot_cache=False)
+    inputs = dict(zip(_INPUT_NAMES, args))
+    source_index = inputs["cache_index"]
+    valid = source_index >= 0
+    count, width = actual_rows.shape
+    # Work on the logical rows that were written. The high precision reference
+    # needs a Cache, so use an independent compact PA_BSND Cache.
+    compact_index = torch.full_like(source_index, -1)
+    compact_index[valid] = torch.arange(count, dtype=compact_index.dtype)
+    inputs["cache_index"] = compact_index
+    block_size = 16
+    shape = ((count + block_size - 1) // block_size, block_size, 1, width)
+    after = torch.empty(shape, dtype=actual_rows.dtype)
+    inputs["kv_cache"] = torch.empty_like(after)
+    for cache, rows in ((after, actual_rows), (inputs["kv_cache"], golden_rows)):
+        raw = rows.view(torch.uint8)
+        cache.view(torch.uint8).reshape(-1, raw.shape[-1])[:count].copy_(raw)
+    attrs = (
+        dict(
+            norm_eps=1e-5,
+            qr_scale=1.0,
+            kvr_scale=1.0,
+            rope_mode=1,
+            return_qr=False,
+        )
+        | attrs
+    )
+    attrs["qkv_quant_mode"] = mode
+    attrs["cache_mode"] = ref.CacheMode.PA_BSND
+    attrs["rope_mode"] = _mode_attr("rope_mode", attrs["rope_mode"])
+    fallback, triples = ref.fallback_segments(
+        ref.golden, inputs, attrs, device, after, expected, None
+    )
+    if high_references is not None:
+        if mode == 1:
+            high_references[3] = torch.cat((triples["kv"][2], triples["kr"][2]), dim=-1)
+            high_references[5] = triples["cache_descale"][2]
+        else:
+            high_references[3] = triples["cache"][2]
+        high_references[4] = source_index[valid]
+    return fallback
+
+
+def _cache_precision(
+    ref, context, mode, cache, cache_ref, device, expected, compare_q, high_references
+):
+    before, index = (_as_torch(value) for value in context.input_tensors[7:9])
+    after, golden = _as_torch(cache), _as_torch(cache_ref)
+    if (
+        after is None
+        or golden is None
+        or after.shape != golden.shape
+        or after.dtype != golden.dtype
+        or after.shape != before.shape
+        or after.dtype != before.dtype
+    ):
+        raise ValueError(
+            "kv_cache result is missing or its shape/dtype differs from Golden or input"
+        )
+
+    nz = _mode_attr("cache_mode", context.attributes.get("cache_mode", 0)) == 1
+    old_bytes, actual_bytes, golden_bytes = (
+        _cache_byte_rows(value, nz) for value in (before, after, golden)
+    )
+    pages, block_size = after.shape[:2]
+    hits = index[index >= 0]
+    page, row = hits // block_size, hits % block_size
+    if bool((page >= pages).any()):
+        raise ValueError("cache_index exceeds kv_cache capacity")
+    untouched = torch.ones((pages, block_size), dtype=torch.bool)
+    untouched[page, row] = False
+    pages_per_batch = max(1, 1024 // block_size)
+    for start in range(0, pages, pages_per_batch):
+        batch = slice(start, start + pages_per_batch)
+        changed = (old_bytes[batch] != actual_bytes[batch]).any(dim=(-1, -2))
+        if bool((untouched[batch] & changed).any()):
+            return {
+                "name": "kv_cache",
+                "precision": 0.0,
+                "pass": False,
+                "error_info": "kv_cache bytes changed outside cache_index",
+            }
+
+    row_bytes = after.shape[-1] * after.element_size()
+    actual_rows, golden_rows = (
+        raw[page, row].reshape(-1, row_bytes).view(after.dtype)
+        for raw in (actual_bytes, golden_bytes)
+    )
+    if mode == 1:
+        kv_end, kr_end = 512, row_bytes - 16
+        actual_raw = actual_rows.view(torch.uint8)
+        golden_raw = golden_rows.view(torch.uint8)
+        direct = {
+            "kv": ref.e4m3fn(
+                actual_raw[:, :kv_end].contiguous().view(torch.float8_e4m3fn),
+                golden_raw[:, :kv_end].contiguous().view(torch.float8_e4m3fn),
+            ),
+            "kr": ref.mixed(
+                actual_raw[:, kv_end:kr_end].contiguous().view(torch.bfloat16),
+                golden_raw[:, kv_end:kr_end].contiguous().view(torch.bfloat16),
+            ),
+            "cache_descale": ref.mixed(
+                actual_raw[:, kr_end:].contiguous().view(torch.float32),
+                golden_raw[:, kr_end:].contiguous().view(torch.float32),
+                scale=True,
+            ),
+        }
+    else:
+        direct = {"cache": compare_q(actual_rows, golden_rows)}
+
+    passed = all(metric["passed"] for metric in direct.values())
+    if not passed:
+        fallback = _cache_fallback(
+            ref,
+            context,
+            mode,
+            device,
+            expected,
+            actual_rows,
+            golden_rows,
+            high_references,
+        )
+        passed = all(
+            ref.acceptance_status(
+                metric["status"], fallback["segments"][name]["status"]
+            )
+            == "PASS"
+            for name, metric in direct.items()
+        )
+        if not passed and mode != 1:
+            passed = all(
+                ref.acceptance_status(
+                    compare_q(actual_rows[..., section], golden_rows[..., section])[
+                        "status"
+                    ],
+                    fallback["diagnostics"][name]["status"],
+                )
+                == "PASS"
+                for name, section in (("kv", slice(0, 512)), ("kr", slice(512, None)))
+            )
+    return {
+        "name": "kv_cache",
+        "precision": min(_record_precision(metric) for metric in direct.values()),
+        "pass": passed,
+        "error_info": None
+        if passed
+        else "kv_cache write precision not accepted by MLA",
+    }
+
+
 def mla_prolog_v2_compare(
     q,
     descale_q,
     qr,
+    cache,
     q_ref,
     descale_q_ref,
     qr_ref,
+    cache_ref,
     *,
     compare_context,
 ):
-    """Compare exactly three public outputs against the three Golden outputs."""
+    """Compare the public outputs and the updated Cache against Golden."""
     ref = _load_sibling("pytest_reference")
     mode = _mode_attr(
         "qkv_quant_mode", compare_context.attributes.get("qkv_quant_mode", 0)
@@ -278,6 +441,9 @@ def mla_prolog_v2_compare(
         ref.mixed(device[2], expected[2]),
     )
     high = None
+    dump_high_golden = _load_sibling("transport").high_golden_dumper(compare_context)
+    # q, descale_q, qr, Cache rows, their source indices, grouped Cache descale.
+    high_references = [None] * 6 if dump_high_golden is not None else None
     records = []
     choices = {}
     for index, (name, metric) in enumerate(zip(_DISPLAY_SLOTS[:3], direct)):
@@ -285,6 +451,8 @@ def mla_prolog_v2_compare(
         if not metric["passed"]:
             if high is None:
                 high = _query_math_reference(ref, compare_context, mode)
+            if high_references is not None:
+                high_references[index] = high[index]
             actual, golden, dtype = device[index], expected[index], device[index].dtype
             if index == 0 and mode >= 2:
                 convert = ref.decode_hif8 if mode == 3 else torch.Tensor.float
@@ -329,6 +497,27 @@ def mla_prolog_v2_compare(
             }
         )
     logging.info("MLA query precision acceptance: %s", choices)
+    cache_record = _cache_precision(
+        ref,
+        compare_context,
+        mode,
+        cache,
+        cache_ref,
+        device,
+        expected,
+        compare_q,
+        high_references,
+    )
+    logging.info(
+        "MLA kv_cache precision acceptance: %s, two-way matched %.4f%%",
+        "PASS" if cache_record["pass"] else "FAIL",
+        cache_record["precision"],
+    )
+    records.append(cache_record)
+    if high_references is not None and any(
+        value is not None for value in high_references
+    ):
+        dump_high_golden(high_references)
     return records
 
 

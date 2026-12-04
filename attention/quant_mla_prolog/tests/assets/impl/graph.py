@@ -23,7 +23,7 @@ def _adapter():
 
 
 class QuantMlaPrologAclGraph(torch.nn.Module):
-    """ACLGraph 编译目标，forward 仅调用可原地修改 Cache 的 Quant MLA 算子。
+    """ACLGraph 编译目标，将算子输出及原地更新的 Cache 交给 TTK。
 
     TTK 按参数名称将静态权重、MXFP8 权重 scale、归一化权重和控制属性传给 __init__；
     x、descale_x、kv_cache、cache_index 及可选 scale/RoPE 张量传给 forward。
@@ -103,7 +103,7 @@ class QuantMlaPrologAclGraph(torch.nn.Module):
         rope_sin=None,
         rope_cos=None,
     ):
-        return self._quant_op(
+        outputs = self._quant_op(
             x,
             self.wqa,
             self.wqb,
@@ -129,3 +129,4 @@ class QuantMlaPrologAclGraph(torch.nn.Module):
             rope_mode=self.rope_mode,
             return_qr=self.return_qr,
         )
+        return (*outputs, kv_cache)
