@@ -586,6 +586,7 @@ quant_mode参数解释：
                 <ul>
                     <li>tensor_type仅支持float32</li>
                     <li>shape仅支持(1,)</li>
+                    <li>须为有限正数</li>
                 </ul>
             </td>
             <td>可选参数</td>
