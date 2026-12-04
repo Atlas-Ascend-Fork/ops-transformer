@@ -465,6 +465,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
   - S：取值范围为1\~1M。
   - D：取值范围为1\~768。
 - query、key、value数据排布格式仅支持TND，T是B和S合轴紧密排列的数据（每个batch的SeqLenQ和SeqLenKV），其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Head-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。
+- TND场景下，当sparseMode为0时，2D的attenMaskOptional仅支持[max\_i(Sq\_i), max\_i(Skv\_i)]和[Tq, Tkv]两种shape，其中Sq\_i、Skv\_i分别为第i个batch的实际query、key/value序列长度，Tq、Tkv分别为所有batch实际序列长度之和（即actualSeqQLenOptional、actualSeqKvLenOptional的最后一个元素）。[max\_i(Sq\_i), max\_i(Skv\_i)]为所有batch共用的最大序列长度掩码，[Tq, Tkv]为按各batch累计长度拼接的掩码。
 - realShiftOptional：如果Sq大于1024且每个batch的Sq与Skv等长且是sparseMode为0、2、3的下三角掩码场景，可开启alibi位置编码压缩，此时只需要输入原始PSE最后1024行进行内存优化，即alibi_compress = ori_pse[:, :, -1024:, :]，具体如下：
   - 参数每个batch不相同时，shape为BNHSkv(H=1024)。
   - 每个batch相同时，shape为1NHSkv(H=1024)。
