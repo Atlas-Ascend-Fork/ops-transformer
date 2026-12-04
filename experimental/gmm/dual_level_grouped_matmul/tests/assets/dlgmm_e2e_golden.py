@@ -9,6 +9,20 @@ _kernel = run_path(str(Path(__file__).with_name("dlgmm_kernel_golden.py")))
 _ref = run_path(str(Path(__file__).with_name("dlgmm_reference.py")))
 
 
+def _restore_weight_view(tensor, stride, name):
+    if stride is None or tensor.stride() == stride:
+        return tensor
+    import torch
+
+    # Both packed weight and its scale swap axes 1 and 2. The explicit axes
+    # preserve the scale layout even when one axis has size one.
+    source = tensor.transpose(1, 2).clone(memory_format=torch.contiguous_format)
+    view = source.transpose(1, 2)
+    if view.stride() != stride:
+        raise ValueError(f"{name}: expected stride {stride}, got {view.stride()}")
+    return view
+
+
 def _physical_weight_inputs(weight, scale):
     # Public transposed views pack pairs along K, not along their last (N) axis.
     if hasattr(weight, "stride"):
@@ -49,6 +63,7 @@ class DualLevelGroupedMatmulTorchTestSpec:
         *,
         level0_group_size=512,
         level1_group_size=32,
+        ttk_view_strides=None,
         **kwargs,
     ):
         import torch_npu
@@ -56,6 +71,11 @@ class DualLevelGroupedMatmulTorchTestSpec:
         # Restore the physical packed axis from the declared logical stride.
         w = _kernel["_single_tensor"](weight, "weight")
         b1 = _kernel["_single_tensor"](weight_level1_scale, "weight_level1_scale")
+        strides = ttk_view_strides or {}
+        w = _restore_weight_view(w, strides.get("weight"), "weight")
+        b1 = _restore_weight_view(
+            b1, strides.get("weight_level1_scale"), "weight_level1_scale"
+        )
         physical_w, physical_b1, transposed = _physical_weight_inputs(w, b1)
         converted = torch_npu.npu_format_cast(physical_w, 29)
         weight[0] = converted.transpose(1, 2) if transposed else converted
@@ -86,6 +106,7 @@ class DualLevelGroupedMatmulTorchTestSpec:
         weight_dtype=None,
         scale_dtype=None,
         per_token_scale_dtype=None,
+        ttk_view_strides=None,
         **kwargs,
     ):
         if split_item not in (2, 3) or group_type != 0:
@@ -124,9 +145,14 @@ class DualLevelGroupedMatmulTorchTestSpec:
             _kernel["_single_tensor"](seq, name)
         bias_tensor = _kernel["_single_tensor"](bias, "bias", optional=True)
         dtype = _output_dtype(output_dtype)
-        physical_w, physical_b1, transposed = _physical_weight_inputs(
-            weight[0], weight_level1_scale[0]
+        strides = ttk_view_strides or {}
+        w = _restore_weight_view(weight[0], strides.get("weight"), "weight")
+        b1 = _restore_weight_view(
+            weight_level1_scale[0],
+            strides.get("weight_level1_scale"),
+            "weight_level1_scale",
         )
+        physical_w, physical_b1, transposed = _physical_weight_inputs(w, b1)
         return _kernel["golden"](
             _ref["unpack_fp4"](x[0]),
             _ref["as_numpy"](x_level0_scale[0]),
