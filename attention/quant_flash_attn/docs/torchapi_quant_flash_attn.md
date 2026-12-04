@@ -1563,15 +1563,15 @@ mask_mode参数解释：
   Q_T = B * Q_S
   KV_T = B * KV_S
 
-  q = torch.randn(Q_T, Q_N, D, dtype=dtype, device="npu")
-  k = torch.randn(KV_T, KV_N, D, dtype=dtype, device="npu")
-  v = torch.randn(KV_T, KV_N, D, dtype=dtype, device="npu")
+  q = torch.randn(Q_T, Q_N, D, dtype=torch.bfloat16, device="npu").to(dtype)
+  k = torch.randn(KV_T, KV_N, D, dtype=torch.bfloat16, device="npu").to(dtype)
+  v = torch.randn(KV_T, KV_N, D, dtype=torch.bfloat16, device="npu").to(dtype)
 
   # descale (4D, prefill场景)
-  q_descale = torch.randn(Q_T, Q_N, D // 64, 2, dtype=torch.float8_e8m0, device="npu")
-  k_descale = torch.randn(KV_T, KV_N, D // 64, 2, dtype=torch.float8_e8m0, device="npu")
+  q_descale = torch.full((Q_T, Q_N, D // 64, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
+  k_descale = torch.full((KV_T, KV_N, D // 64, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
   # v_descale第一维为各batch序列长度按64向上取整后求和
-  v_descale = torch.randn(B * ((KV_S + 63) // 64), KV_N, D, 2, dtype=torch.float8_e8m0, device="npu")
+  v_descale = torch.full((B * ((KV_S + 63) // 64), KV_N, D, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
 
   # 累积序列长度（带前导0）
   cu_seqlens_q = torch.tensor([0, Q_S, Q_S * 2], dtype=torch.int32, device="npu")
@@ -1643,14 +1643,14 @@ mask_mode参数解释：
   num_blocks_per_seq = (KV_S + pa_block_size - 1) // pa_block_size
   total_blocks = num_blocks_per_seq * B
 
-  q = torch.randn(B * Q_S, Q_N, D, dtype=dtype, device="npu")
-  k = torch.randn(total_blocks, KV_N, pa_block_size, D, dtype=dtype, device="npu")
-  v = torch.randn(total_blocks, KV_N, pa_block_size, D, dtype=dtype, device="npu")
+  q = torch.randn(B * Q_S, Q_N, D, dtype=torch.bfloat16, device="npu").to(dtype)
+  k = torch.randn(total_blocks, KV_N, pa_block_size, D, dtype=torch.bfloat16, device="npu").to(dtype)
+  v = torch.randn(total_blocks, KV_N, pa_block_size, D, dtype=torch.bfloat16, device="npu").to(dtype)
 
   # descale (PA-BnNBsD)
-  q_descale = torch.randn(B * Q_S, Q_N, D // 64, 2, dtype=torch.float8_e8m0, device="npu")
-  k_descale = torch.randn(total_blocks, KV_N, pa_block_size, D // 64, 2, dtype=torch.float8_e8m0, device="npu")
-  v_descale = torch.randn(total_blocks, KV_N, pa_block_size // 64, D, 2, dtype=torch.float8_e8m0, device="npu")
+  q_descale = torch.full((B * Q_S, Q_N, D // 64, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
+  k_descale = torch.full((total_blocks, KV_N, pa_block_size, D // 64, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
+  v_descale = torch.full((total_blocks, KV_N, pa_block_size // 64, D, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
 
   # block_table
   block_table = torch.arange(total_blocks, dtype=torch.int32, device="npu").reshape(B, num_blocks_per_seq)
@@ -1767,14 +1767,14 @@ mask_mode参数解释：
   D = 128
 
   # BSND排布：q为(B, Q_S, Q_N, D), k/v为(B, KV_S, KV_N, D)
-  q = torch.randn(B, Q_S, Q_N, D, dtype=dtype, device="npu")
-  k = torch.randn(B, KV_S, KV_N, D, dtype=dtype, device="npu")
-  v = torch.randn(B, KV_S, KV_N, D, dtype=dtype, device="npu")
+  q = torch.randn(B, Q_S, Q_N, D, dtype=torch.bfloat16, device="npu").to(dtype)
+  k = torch.randn(B, KV_S, KV_N, D, dtype=torch.bfloat16, device="npu").to(dtype)
+  v = torch.randn(B, KV_S, KV_N, D, dtype=torch.bfloat16, device="npu").to(dtype)
 
   # descale (BSND)
-  q_descale = torch.randn(B, Q_S, Q_N, D // 64, 2, dtype=torch.float8_e8m0, device="npu")
-  k_descale = torch.randn(B, KV_S, KV_N, D // 64, 2, dtype=torch.float8_e8m0, device="npu")
-  v_descale = torch.randn(B, KV_S // 64, KV_N, D, 2, dtype=torch.float8_e8m0, device="npu")
+  q_descale = torch.full((B, Q_S, Q_N, D // 64, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
+  k_descale = torch.full((B, KV_S, KV_N, D // 64, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
+  v_descale = torch.full((B, KV_S // 64, KV_N, D, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
 
   # BSND排布不支持cu_seqlens，需传入seqused_q/seqused_kv
   seqused_q = torch.full((B,), Q_S, dtype=torch.int32, device="npu")

@@ -1305,15 +1305,15 @@ When `layout_kv` is BNSD/BSND/TND, individual sequences may have an effective Q 
   Q_T = B * Q_S
   KV_T = B * KV_S
 
-  q = torch.randn(Q_T, Q_N, D, dtype=dtype, device="npu")
-  k = torch.randn(KV_T, KV_N, D, dtype=dtype, device="npu")
-  v = torch.randn(KV_T, KV_N, D, dtype=dtype, device="npu")
+  q = torch.randn(Q_T, Q_N, D, dtype=torch.bfloat16, device="npu").to(dtype)
+  k = torch.randn(KV_T, KV_N, D, dtype=torch.bfloat16, device="npu").to(dtype)
+  v = torch.randn(KV_T, KV_N, D, dtype=torch.bfloat16, device="npu").to(dtype)
 
   # descale (4D, prefill use case)
-  q_descale = torch.randn(Q_T, Q_N, D // 64, 2, dtype=torch.float8_e8m0, device="npu")
-  k_descale = torch.randn(KV_T, KV_N, D // 64, 2, dtype=torch.float8_e8m0, device="npu")
+  q_descale = torch.full((Q_T, Q_N, D // 64, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
+  k_descale = torch.full((KV_T, KV_N, D // 64, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
   # The first dimension of v_descale is the sum of sequence lengths of each batch rounded up to a multiple of 64
-  v_descale = torch.randn(B * ((KV_S + 63) // 64), KV_N, D, 2, dtype=torch.float8_e8m0, device="npu")
+  v_descale = torch.full((B * ((KV_S + 63) // 64), KV_N, D, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
 
   # Cumulative sequence length (with leading 0)
   cu_seqlens_q = torch.tensor([0, Q_S, Q_S * 2], dtype=torch.int32, device="npu")
@@ -1385,14 +1385,14 @@ When `layout_kv` is BNSD/BSND/TND, individual sequences may have an effective Q 
   num_blocks_per_seq = (KV_S + pa_block_size - 1) // pa_block_size
   total_blocks = num_blocks_per_seq * B
 
-  q = torch.randn(B * Q_S, Q_N, D, dtype=dtype, device="npu")
-  k = torch.randn(total_blocks, KV_N, pa_block_size, D, dtype=dtype, device="npu")
-  v = torch.randn(total_blocks, KV_N, pa_block_size, D, dtype=dtype, device="npu")
+  q = torch.randn(B * Q_S, Q_N, D, dtype=torch.bfloat16, device="npu").to(dtype)
+  k = torch.randn(total_blocks, KV_N, pa_block_size, D, dtype=torch.bfloat16, device="npu").to(dtype)
+  v = torch.randn(total_blocks, KV_N, pa_block_size, D, dtype=torch.bfloat16, device="npu").to(dtype)
 
   # descale (PA-BnNBsD)
-  q_descale = torch.randn(B * Q_S, Q_N, D // 64, 2, dtype=torch.float8_e8m0, device="npu")
-  k_descale = torch.randn(total_blocks, KV_N, pa_block_size, D // 64, 2, dtype=torch.float8_e8m0, device="npu")
-  v_descale = torch.randn(total_blocks, KV_N, pa_block_size // 64, D, 2, dtype=torch.float8_e8m0, device="npu")
+  q_descale = torch.full((B * Q_S, Q_N, D // 64, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
+  k_descale = torch.full((total_blocks, KV_N, pa_block_size, D // 64, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
+  v_descale = torch.full((total_blocks, KV_N, pa_block_size // 64, D, 2), 1.0, dtype=torch.float32).to(torch.float8_e8m0fnu).npu()
 
   # block_table
   block_table = torch.arange(total_blocks, dtype=torch.int32, device="npu").reshape(B, num_blocks_per_seq)
