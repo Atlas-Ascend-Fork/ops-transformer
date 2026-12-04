@@ -33,7 +33,7 @@
   $$q\_scale[b,h,pos] = qScale[cu\_seqlens\_q[b]+pos,\ h]$$（pos为batch内token下标）
 
   阶段2 Varlen定位:
-  $$Q\_dense[b] = Cast(q[cu\_seqlens\_q[b]:cu\_seqlens\_q[b]+q\_len[b], :, :], \text{FP32})$$
+  $$Q\_dense[b] = Cast(q[cu\_seqlens\_q[b]:cu\_seqlens\_q[b]+q\_seq\_lens[b], :, :], \text{FP32})$$
 
   阶段3 Weighted Group Sum (自然顺序，NO flip):
   $$Q\_group\_sum[b,h,qb,g,:] = \sum_{r=0}^{R-1} Q\_blocks[b,h,qb,r,g,:] \times qScale[cu\_seqlens\_q[b]+position(qb,r,g),\ h]$$（其中position(qb,r,g)=qb×stemBlockSize+r×stemStride+g；position≥qSeqLens[b]的位置由内核补零，贡献为零）
@@ -101,7 +101,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
         <td>q_scale</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>表示Q的per-token scale factor。对应公式中qscale。q为float8_e4m3fn时必填，数据类型必须为float32。</td>
+        <td>表示Q的per-token scale factor。对应公式中qscale。q为float8_e4m3fn时必填，数据类型必须为float32。函数原型中的默认值None仅为签名形式，由于q仅支持float8_e4m3fn，调用时必须显式传入。</td>
         <td>float32</td>
         <td>(total_tokens, H_q)</td>
     </tr>
@@ -181,17 +181,21 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
   import torch_npu
   from cann_ops_transformer.ops import stem_oam_prep_varlen_q
 
+  # total_tokens为所有batch的token总数，H_q为Q头数，D固定为128，batch为变长序列个数
   total_tokens = 256
   H_q = 32
   D = 128
   batch = 2
 
+  # 构造输入：q为float8_e4m3fn的Q数据，q_scale为其per-token缩放因子（float32）
   q = torch.randn(total_tokens, H_q, D, dtype=torch.float32).to(torch.float8_e4m3fn).npu()
   q_scale = torch.randn(total_tokens, H_q, dtype=torch.float32).npu()
 
+  # 变长序列描述：q_seq_lens为每个batch的Q序列长度（每个值≥0，元素个数即batch、上限1024），cu_seq_lens_q为对应前缀和（首元素为0）
   q_seq_lens = [128, 128]
   cu_seq_lens_q = [0, 128, 256]
 
+  # 输出q_flat为bfloat16，形状为(batch, H_q, maxQb, stem_stride*D)，maxQb按最长序列对齐到stem_block_size的块数
   q_flat = stem_oam_prep_varlen_q(
       q, q_seq_lens, cu_seq_lens_q, q_scale=q_scale
   )
@@ -214,6 +218,7 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
 
   class StemOamPrepVarlenQModel(torch.nn.Module):
       def forward(self, q, q_scale):
+          # q_seq_lens/cu_seq_lens_q以图常量形式传入，与单算子调用语义一致
           return stem_oam_prep_varlen_q(
               q, [128, 128], [0, 128, 256], q_scale=q_scale
           )
@@ -222,8 +227,10 @@ cann_ops_transformer.stem_oam_prep_varlen_q(q, q_seq_lens, cu_seq_lens_q, *, q_s
   npu_backend = torchair.get_npu_backend()
   model = torch.compile(model, backend=npu_backend, dynamic=False)
 
+  # 构造输入：q为float8_e4m3fn的Q数据，q_scale为其per-token缩放因子（float32）
   q = torch.randn(total_tokens, H_q, D, dtype=torch.float32).to(torch.float8_e4m3fn).npu()
   q_scale = torch.randn(total_tokens, H_q, dtype=torch.float32).npu()
 
+  # 输出与单算子调用一致：bfloat16，形状为(batch, H_q, maxQb, stem_stride*D)
   output = model(q, q_scale)
   ```

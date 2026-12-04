@@ -397,6 +397,12 @@ ge::graphStatus StemOamPrepVarlenQTiling::ValidateCuSeqLens(const int64_t* cuSeq
     }
     int64_t sumQSeqLens = 0;
     for (uint32_t b = 0; b < batchU32; b++) {
+        if (qSeqLensData[b] < 0) {
+            std::string reason = "qSeqLens[" + std::to_string(b) + "] must be non-negative";
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "qSeqLens", std::to_string(qSeqLensData[b]).c_str(),
+                                                  reason.c_str());
+            return ge::GRAPH_FAILED;
+        }
         if (cuSeqLensData[b + 1] - cuSeqLensData[b] != qSeqLensData[b]) {
             std::string expectedQLens = std::to_string(qSeqLensData[b]);
             std::string actualDiff = std::to_string(cuSeqLensData[b + 1] - cuSeqLensData[b]);

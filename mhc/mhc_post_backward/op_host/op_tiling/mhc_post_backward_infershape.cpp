@@ -173,10 +173,10 @@ static ge::graphStatus InferShapeForMhcPostBackward(gert::InferShapeContext* con
 
 static ge::graphStatus InferDataTypeForMhcPostBackward(gert::InferDataTypeContext* context)
 {
-    OP_LOGD(context->GetNodeName(), "Begin to do MhcPostInferDataType.");
     if (context == nullptr) {
-        return GRAPH_FAILED;
+        return ge::GRAPH_FAILED;
     }
+    OP_LOGD(context->GetNodeName(), "Begin to do MhcPostInferDataType.");
     // Output dtype is same as x
     const ge::DataType xDtype = context->GetInputDataType(INDEX_X);
     const ge::DataType hResDtype = context->GetInputDataType(INDEX_HRES);

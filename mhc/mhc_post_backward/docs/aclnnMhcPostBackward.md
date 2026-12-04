@@ -82,6 +82,8 @@ aclnnStatus aclnnMhcPostBackward(
 
 - **参数说明：**
 
+  维度符号说明：B为批大小（Batch），S为序列长度（Sequence Length），N为MHC连接维度，D为隐藏维度，T为B与S合并后的序列总长度（T = B×S）。BSND格式使用[B,S,N,D]四维，TND格式使用[T,N,D]三维。
+
   <table style="undefined;table-layout: fixed; width: 1400px"><colgroup>
   <col style="width: 145px">
   <col style="width: 90px">
@@ -107,7 +109,7 @@ aclnnStatus aclnnMhcPostBackward(
     <tr>
       <td>gradOutput</td>
       <td>输入</td>
-      <td>待计算的数据，表示网络中MHC层的输入数据</td>
+      <td>待计算的数据，表示网络反向传播中上一层输出（即MHC层输出）的梯度</td>
       <td>
         <ul>
           <li>不支持空Tensor</li>
@@ -150,7 +152,7 @@ aclnnStatus aclnnMhcPostBackward(
     <tr>
       <td>hOut</td>
       <td>输入</td>
-      <td>Atten/MLP层的输出</td>
+      <td>MHC层中上一层输出的数据（Attention/MLP层的输出），即计算公式中的 $h_{l}^{out}$</td>
       <td>
         <ul>
           <li>不支持空Tensor</li>
@@ -259,7 +261,7 @@ aclnnStatus aclnnMhcPostBackward(
         <tr>
           <td>ACLNN_ERR_PARAM_NULLPTR</td>
           <td>161001</td>
-          <td>gradOutput、x、hOut、hPost存在空指针。</td>
+          <td>gradOutput、x、hOut、hPost、gradX、gradHRes、gradHOut、gradHPost存在空指针；Atlas A2系列产品、Atlas A3系列产品上hRes存在空指针。</td>
         </tr>
         <tr>
           <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
@@ -433,17 +435,17 @@ int main() {
 
     // 2. To construct input and output, it is necessary to customize the construction according to the API interface.
     // Example: BSND format (B, S, n, D)
-    std::vector<int64_t> gradYShape = {1, 1024, 4, 5120};   // BSND
-    std::vector<int64_t> xShape = {1, 1024, 4, 5120};   // BSND
-    std::vector<int64_t> hResShape = {1, 1024, 4, 4};   // BSND
-    std::vector<int64_t> hOutShape = {1, 1024, 5120};   // BSD
-    std::vector<int64_t> hPostShape = {1, 1024, 4};     // BSn
-    std::vector<int64_t> gradXShape = {1, 1024, 4, 5120};   // BSND
-    std::vector<int64_t> gradHResShape = {1, 1024, 4, 4};   // BSND
-    std::vector<int64_t> gradHOutShape = {1, 1024, 5120};   // BSD
-    std::vector<int64_t> gradHPostShape = {1, 1024, 4};     // BSn
+    std::vector<int64_t> gradOutputShape = {1, 1024, 4, 5120};
+    std::vector<int64_t> xShape = {1, 1024, 4, 5120};
+    std::vector<int64_t> hResShape = {1, 1024, 4, 4};
+    std::vector<int64_t> hOutShape = {1, 1024, 5120};
+    std::vector<int64_t> hPostShape = {1, 1024, 4};
+    std::vector<int64_t> gradXShape = {1, 1024, 4, 5120};
+    std::vector<int64_t> gradHResShape = {1, 1024, 4, 4};
+    std::vector<int64_t> gradHOutShape = {1, 1024, 5120};
+    std::vector<int64_t> gradHPostShape = {1, 1024, 4};
 
-    void *gradYDeviceAddr = nullptr;
+    void *gradOutputDeviceAddr = nullptr;
     void *xDeviceAddr = nullptr;
     void *hResDeviceAddr = nullptr;
     void *hOutDeviceAddr = nullptr;
@@ -453,7 +455,7 @@ int main() {
     void *gradHOutDeviceAddr = nullptr;
     void *gradHPostDeviceAddr = nullptr;
 
-    aclTensor *gradYTensor = nullptr;
+    aclTensor *gradOutputTensor = nullptr;
     aclTensor *xTensor = nullptr;
     aclTensor *hResTensor = nullptr;
     aclTensor *hOutTensor = nullptr;
@@ -463,7 +465,7 @@ int main() {
     aclTensor *gradHOutTensor = nullptr;
     aclTensor *gradHPostTensor = nullptr;
 
-    int64_t gradYShapeSize = GetShapeSize(gradYShape);
+    int64_t gradOutputShapeSize = GetShapeSize(gradOutputShape);
     int64_t xShapeSize = GetShapeSize(xShape);
     int64_t hResShapeSize = GetShapeSize(hResShape);
     int64_t hOutShapeSize = GetShapeSize(hOutShape);
@@ -472,7 +474,7 @@ int main() {
     int64_t gradHResShapeSize = GetShapeSize(gradHResShape);
     int64_t gradHOutShapeSize = GetShapeSize(gradHOutShape);
     int64_t gradHPostShapeSize = GetShapeSize(gradHPostShape);
-    std::vector<aclFloat16> gradYHostData(gradYShapeSize, aclFloatToFloat16(1.0f));
+    std::vector<aclFloat16> gradOutputHostData(gradOutputShapeSize, aclFloatToFloat16(1.0f));
     std::vector<aclFloat16> xHostData(xShapeSize, aclFloatToFloat16(1.0f));
     std::vector<float> hResHostData(hResShapeSize, 1.0f);
     std::vector<aclFloat16> hOutHostData(hOutShapeSize, aclFloatToFloat16(1.0f));
@@ -482,7 +484,7 @@ int main() {
     std::vector<aclFloat16> gradHOutHostData(gradHOutShapeSize, aclFloatToFloat16(1.0f));
     std::vector<float> gradHPostHostData(gradHPostShapeSize, 1.0f);
 
-    ret = CreateAclTensor(gradYHostData, gradYShape, &gradYDeviceAddr, aclDataType::ACL_FLOAT16, &gradYTensor);
+    ret = CreateAclTensor(gradOutputHostData, gradOutputShape, &gradOutputDeviceAddr, aclDataType::ACL_FLOAT16, &gradOutputTensor);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         return ret;
     }
@@ -533,7 +535,7 @@ int main() {
     aclOpExecutor *executor;
     // Call the first interface.
     ret = aclnnMhcPostBackwardGetWorkspaceSize(
-        gradYTensor, xTensor, hResTensor, hOutTensor, hPostTensor, gradXTensor, gradHResTensor, gradHOutTensor,
+        gradOutputTensor, xTensor, hResTensor, hOutTensor, hPostTensor, gradXTensor, gradHResTensor, gradHOutTensor,
         gradHPostTensor, &workspaceSize, &executor);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         LOG_PRINT("aclnnMhcPostBackwardGetWorkspaceSize failed. ERROR: %d\n", ret);
@@ -597,7 +599,7 @@ int main() {
     }
 
     // 6. Release resources.
-    aclDestroyTensor(gradYTensor);
+    aclDestroyTensor(gradOutputTensor);
     aclDestroyTensor(xTensor);
     aclDestroyTensor(hResTensor);
     aclDestroyTensor(hOutTensor);
@@ -606,7 +608,7 @@ int main() {
     aclDestroyTensor(gradHResTensor);
     aclDestroyTensor(gradHOutTensor);
     aclDestroyTensor(gradHPostTensor);
-    aclrtFree(gradYDeviceAddr);
+    aclrtFree(gradOutputDeviceAddr);
     aclrtFree(xDeviceAddr);
     aclrtFree(hResDeviceAddr);
     aclrtFree(hOutDeviceAddr);
