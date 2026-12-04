@@ -70,3 +70,23 @@ TEST_F(ScatterPaCache, scatter_pa_cache_inferdatatype_invalid_cache_mode_reports
     // 该分支经 gcov 覆盖，正式码断言建议在 UT 链接补齐 error_manager 后恢复。
     ASSERT_EQ(opImpl->infer_datatype(context), ge::GRAPH_FAILED);
 }
+
+TEST_F(ScatterPaCache, scatter_pa_cache_pa_nz_rejected)
+{
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("ScatterPaCache");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->infer_datatype, nullptr);
+    auto contextHolder = gert::InferDataTypeContextFaker()
+                             .SetOpType("ScatterPaCache")
+                             .NodeIoNum(6, 1)
+                             .NodeOutputTd(0, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .Attr("cache_mode", std::string("PA_NZ"))
+                             .Build();
+    auto context = contextHolder.GetContext<gert::InferDataTypeContext>();
+    ASSERT_NE(context, nullptr);
+    // PA_NZ 未实现：共享 tiling 会生成 NZ tilingKey（500/501），但 ScatterPaCache 无对应 kernel 分支，
+    // 需在类型推导阶段即拒绝。
+    ASSERT_EQ(opImpl->infer_datatype(context), ge::GRAPH_FAILED);
+}

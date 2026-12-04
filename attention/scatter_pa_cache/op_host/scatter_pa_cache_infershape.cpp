@@ -54,9 +54,9 @@ ge::graphStatus InferDataType4ScatterPaCache(gert::InferDataTypeContext* context
     auto cache_mode = attrs->GetAttrPointer<char>(ATTR_CACHE_MODE_INDEX);
     OP_CHECK_IF(cache_mode == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "cache_mode"),
                 return ge::GRAPH_FAILED);
-    if (strcmp(cache_mode, "") != 0 && strcmp(cache_mode, "Norm") != 0 && strcmp(cache_mode, "PA_NZ") != 0) {
+    if (strcmp(cache_mode, "") != 0 && strcmp(cache_mode, "Norm") != 0) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "cache_mode", cache_mode,
-                                              "The cache_mode must be one of '', 'Norm', or 'PA_NZ'.");
+                                              "The cache_mode must be one of '', 'Norm'.");
         return ge::GRAPH_FAILED;
     }
 
