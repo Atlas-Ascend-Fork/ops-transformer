@@ -284,237 +284,144 @@ public:
     __aicore__ inline void IterateMmPDyFixpout(typename DqkvResPos<T, IS_WRITE_UB>::PosType outTensor,
                                                MutexBuffer<BufferType::L0C>& dvL0CBuffer, FagConstInfo& constInfo,
                                                FagRunInfo& runInfo, uint32_t realN, uint64_t gmNOffset, bool isFixpOut);
+
+private:
+    __aicore__ inline uint32_t SplitGradientTileWidth(uint32_t dimSize, bool split, uint32_t n, uint32_t nLoops)
+    {
+        if (!split) {
+            return dimSize;
+        }
+        if (n != nLoops - 1) {
+            return SPLIT_BASE_D;
+        }
+        uint32_t tail = dimSize % SPLIT_BASE_D;
+        return tail != 0 ? tail : SPLIT_BASE_D;
+    }
+    __aicore__ inline void InitL1Buffers();
+    __aicore__ inline void InitL0CBuffers();
+    __aicore__ inline void PrepareDyForScore(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                             PreloadArgs<IS_ROPE>& preloadArgs, MutexBuffer<BufferType::L1>& dyL1Buffer,
+                                             MutexBuffer<BufferType::L1>& dyL1NextBuffer, Nd2NzParams& nd2NzParams);
+    __aicore__ inline void LoadScoreValue(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                          MutexBuffer<BufferType::L1>& vL1Buffer, Nd2NzParams& nd2NzParams,
+                                          uint32_t realN, uint32_t gmNOffset);
+    __aicore__ inline void PreloadNextDy(FagConstInfo& constInfo, PreloadArgs<IS_ROPE>& preloadArgs,
+                                         MutexBuffer<BufferType::L1>& dyL1NextBuffer, Nd2NzParams& nd2NzParams);
+    __aicore__ inline void MultiplyDyValue(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                           MutexBuffer<BufferType::L1>& dyL1Buffer,
+                                           MutexBuffer<BufferType::L1>& vL1Buffer, uint32_t realN,
+                                           MutexBuffer<BufferType::L0C>& mm1L0CBuffer);
+    __aicore__ inline void StoreDyValueScore(LocalTensor<CALC_TYPE>& mm1ResTensor, FagRunInfo& runInfo, uint32_t realN,
+                                             uint32_t ubOffset, MutexBuffer<BufferType::L0C>& mm1L0CBuffer);
+    __aicore__ inline void SelectScoreQueryBuffers(PreloadArgs<IS_ROPE>& preloadArgs,
+                                                   MutexBuffer<BufferType::L1>& qL1Buffer,
+                                                   MutexBuffer<BufferType::L1>& qL1NextBuffer);
+    __aicore__ inline void LoadScoreQuery(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                          PreloadArgs<IS_ROPE>& preloadArgs, MutexBuffer<BufferType::L1>& qL1Buffer,
+                                          Nd2NzParams& nd2NzParams);
+    __aicore__ inline void SelectScoreKeyBuffer(FagRunInfo& runInfo, MutexBuffer<BufferType::L1>& kL1Buffer,
+                                                bool& isCopyRight);
+    __aicore__ inline void LoadScoreKey(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                        MutexBuffer<BufferType::L1>& kL1Buffer, Nd2NzParams& nd2NzParams,
+                                        uint32_t realN, uint32_t gmNOffset, bool isCopyRight);
+    __aicore__ inline void PreloadNextQuery(FagConstInfo& constInfo, PreloadArgs<IS_ROPE>& preloadArgs,
+                                            MutexBuffer<BufferType::L1>& qL1NextBuffer, Nd2NzParams& nd2NzParams);
+    __aicore__ inline void MultiplyQueryKey(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                            MutexBuffer<BufferType::L1>& qL1Buffer,
+                                            MutexBuffer<BufferType::L1>& kL1Buffer, uint32_t realN,
+                                            MutexBuffer<BufferType::L0C>& mm2L0CBuffer);
+    __aicore__ inline void StoreQueryKeyScore(LocalTensor<CALC_TYPE>& mm2ResTensor, FagRunInfo& runInfo, uint32_t realN,
+                                              uint32_t ubOffset, MutexBuffer<BufferType::L0C>& mm2L0CBuffer);
+    template <typename T, bool IS_WRITE_UB>
+    __aicore__ inline void StoreDqRowMajor(typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor,
+                                           MutexBuffer<BufferType::L0C>& mm3L0CBuffer, FagConstInfo& constInfo,
+                                           FagRunInfo& runInfo, uint32_t realN, uint64_t gmNOffset);
+    template <typename T, bool IS_WRITE_UB>
+    __aicore__ inline void StoreDqNz(typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor,
+                                     MutexBuffer<BufferType::L0C>& mm3L0CBuffer, FagConstInfo& constInfo,
+                                     FagRunInfo& runInfo, uint64_t gmNOffset);
+    __aicore__ inline void LoadDqKeyTile(FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t baseD,
+                                         MutexBuffer<BufferType::L1>& kL1Buffer, LocalTensor<INPUT_TYPE>& kL1Tensor,
+                                         uint32_t n, uint32_t realN, uint64_t gmNOffset);
+    __aicore__ inline void MultiplyDsKey(MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& dSL1Buffer,
+                                         FagRunInfo& runInfo, LocalTensor<INPUT_TYPE>& kL1Tensor, uint32_t realN,
+                                         MutexBuffer<BufferType::L0C>& mm3L0CBuffer);
+    __aicore__ inline void LoadDeterDqKey(FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t realN,
+                                          MutexBuffer<BufferType::L1>& kL1Buffer, LocalTensor<INPUT_TYPE>& kL1Tensor,
+                                          uint64_t gmNOffset);
+    __aicore__ inline void MultiplyDeterDsKey(FagRunInfo& runInfo,
+                                              MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& dSL1Buffer,
+                                              uint32_t realN, LocalTensor<INPUT_TYPE>& kL1Tensor,
+                                              MutexBuffer<BufferType::L0C>& mm3L0CBuffer);
+    template <typename T, bool IS_WRITE_UB>
+    __aicore__ inline void WriteDkTile(typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor,
+                                       MutexBuffer<BufferType::L0C>& dkL0CBuffer, FagRunInfo& runInfo,
+                                       uint64_t gmNOffset, FixpipeParamsC310<CO2Layout::ROW_MAJOR>& fixpipeParams);
+    template <typename T, bool IS_WRITE_UB>
+    __aicore__ inline void StoreDkRowMajor(typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor,
+                                           MutexBuffer<BufferType::L0C>& dkL0CBuffer, FagConstInfo& constInfo,
+                                           FagRunInfo& runInfo, uint32_t realN, uint64_t gmNOffset);
+    template <typename T, bool IS_WRITE_UB>
+    __aicore__ inline void StoreDkNz(typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor,
+                                     MutexBuffer<BufferType::L0C>& dkL0CBuffer, FagConstInfo& constInfo,
+                                     FagRunInfo& runInfo, uint64_t gmNOffset);
+    __aicore__ inline void LoadDkQueryTile(FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t baseD,
+                                           MutexBuffer<BufferType::L1>& qL1Buffer, LocalTensor<INPUT_TYPE>& qL1Tensor,
+                                           uint32_t n, uint32_t realN, uint64_t gmNOffset, Nd2NzParams& nd2NzParams);
+    __aicore__ inline void MultiplyDsQuery(FagRunInfo& runInfo, LocalTensor<INPUT_TYPE>& dsL1Tensor,
+                                           LocalTensor<INPUT_TYPE>& qL1Tensor, uint32_t realN,
+                                           MutexBuffer<BufferType::L0C>& dkL0CBuffer, bool enPartialSum,
+                                           bool isFixpOut);
+    __aicore__ inline void SetDkAccumulation(FagRunInfo& runInfo, bool& enPartialSum, bool& isFixpOut);
+    __aicore__ inline void LoadDeterDkQuery(FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t realN,
+                                            MutexBuffer<BufferType::L1>& qL1Buffer, LocalTensor<INPUT_TYPE>& qL1Tensor,
+                                            uint64_t gmNOffset, Nd2NzParams& nd2NzParams);
+    __aicore__ inline void MultiplyDeterDsQuery(FagRunInfo& runInfo, LocalTensor<INPUT_TYPE>& dsL1Tensor,
+                                                uint32_t realN, LocalTensor<INPUT_TYPE>& qL1Tensor,
+                                                MutexBuffer<BufferType::L0C>& dkL0CBuffer);
+    template <typename T, bool IS_WRITE_UB>
+    __aicore__ inline void StoreSplitS2Dv(typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor,
+                                          MutexBuffer<BufferType::L0C>& dvL0CBuffer, FagRunInfo& runInfo,
+                                          uint64_t gmNOffset, bool isFixpOut,
+                                          FixpipeParamsC310<CO2Layout::ROW_MAJOR>& fixpipeParams);
+    template <typename T, bool IS_WRITE_UB>
+    __aicore__ inline void StoreMultiBlockDv(typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor,
+                                             MutexBuffer<BufferType::L0C>& dvL0CBuffer, FagRunInfo& runInfo,
+                                             bool isFixpOut, FixpipeParamsC310<CO2Layout::ROW_MAJOR>& fixpipeParams);
+    template <typename T, bool IS_WRITE_UB>
+    __aicore__ inline void StoreDvNz(typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor,
+                                     MutexBuffer<BufferType::L0C>& dvL0CBuffer, FagConstInfo& constInfo,
+                                     FagRunInfo& runInfo, uint64_t gmNOffset, bool isFixpOut);
+    __aicore__ inline void LoadDvDyTile(FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t baseD,
+                                        MutexBuffer<BufferType::L1>& dYL1Buffer, LocalTensor<OUTDTYPE>& dYL1Tensor,
+                                        uint32_t n, uint32_t realN, uint64_t gmNOffset, Nd2NzParams& nd2NzParams);
+    __aicore__ inline void MultiplyPDy(MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& pL1Buffer, FagRunInfo& runInfo,
+                                       LocalTensor<OUTDTYPE>& dYL1Tensor, uint32_t realN,
+                                       MutexBuffer<BufferType::L0C>& dvL0CBuffer, bool enPartialSum, bool isFixpOut);
+    __aicore__ inline void SetDvAccumulation(FagRunInfo& runInfo, bool& enPartialSum, bool& isFixpOut);
+    __aicore__ inline void LoadDeterDvDy(FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t realN,
+                                         MutexBuffer<BufferType::L1>& dYL1Buffer, LocalTensor<OUTDTYPE>& dYL1Tensor,
+                                         uint64_t gmNOffset, Nd2NzParams& nd2NzParams);
+    __aicore__ inline void MultiplyDeterPDy(FagRunInfo& runInfo,
+                                            MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& pL1Buffer, uint32_t realN,
+                                            LocalTensor<OUTDTYPE>& dYL1Tensor,
+                                            MutexBuffer<BufferType::L0C>& dvL0CBuffer);
+    __aicore__ inline void SetDvFixpipeParams(FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t realN,
+                                              FixpipeParamsC310<CO2Layout::ROW_MAJOR>& fixpipeParams);
 };
 
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline FAGBlockCube<TEMPLATE_ARGS>::~FAGBlockCube() {}
+} // namespace FagBaseApi
+
+#include "block_impl/flash_attention_score_grad_block_cube_buffers.h"
+namespace FagBaseApi {
 
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline bool FAGBlockCube<TEMPLATE_ARGS>::IsDqkvSplitNEnabled(uint32_t s1Size, uint32_t s2Size)
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::PrepareDyForScore(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                      PreloadArgs<IS_ROPE>& preloadArgs,
+                                                                      MutexBuffer<BufferType::L1>& dyL1Buffer,
+                                                                      MutexBuffer<BufferType::L1>& dyL1NextBuffer,
+                                                                      Nd2NzParams& nd2NzParams)
 {
-    if constexpr ((SPLIT_AXIS != BN2GS1S2 && SPLIT_AXIS != BN2S2) || IS_ROPE) {
-        return false;
-    } else if constexpr (IS_FP32_INPUT) {
-        return HEAD_DIM_ALIGN > static_cast<uint32_t>(DTemplateType::Aligned256);
-    } else if constexpr (HEAD_DIM_ALIGN < static_cast<uint32_t>(DTemplateType::Aligned192)) {
-        return false;
-    } else if constexpr (HEAD_DIM_ALIGN == static_cast<uint32_t>(DTemplateType::Aligned192)) {
-        return !isDkvL0CResidentForD192Dv128;
-    } else if constexpr (HEAD_DIM_ALIGN > static_cast<uint32_t>(DTemplateType::Aligned256)) {
-        return true;
-    } else {
-        return s1Size > static_cast<uint32_t>(S1TemplateType::Aligned64) &&
-               s2Size > static_cast<uint32_t>(S2TemplateType::Aligned64);
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline bool FAGBlockCube<TEMPLATE_ARGS>::IsDvSplitNEnabled(uint32_t s1Size, uint32_t s2Size)
-{
-    if constexpr (IS_DV_RESIDENT_L0C) {
-        return false;
-    } else {
-        return IsDqkvSplitNEnabled(s1Size, s2Size);
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-constexpr bool FAGBlockCube<TEMPLATE_ARGS>::NeedLockL1EachNLoop()
-{
-    return HEAD_DIM_ALIGN > static_cast<uint32_t>(DTemplateType::Aligned256) || IS_FP32_D_EXCEED_256;
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline MutexBuffer<BufferType::L0C> FAGBlockCube<TEMPLATE_ARGS>::GetMmL0CBuffer()
-{
-    if constexpr (IS_DKV_RESIDENT_L0C) {
-        return mm1Mm2Mm3L0CBuf.Get();
-    } else {
-        if (isDkvL0CResidentForD192Dv128) {
-            return mm1Mm2Mm3L0CSpecialBuf.Get();
-        } else if (isDvL0CResidentForD192ToD256) {
-            return partHeadDimCommonL0CBuf.Get();
-        } else {
-            return commonl0CBuf.Get();
-        }
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline MutexBuffer<BufferType::L0C> FAGBlockCube<TEMPLATE_ARGS>::GetDkL0CBuffer()
-{
-    if constexpr (IS_DKV_RESIDENT_L0C) {
-        return dkL0CBuf.Get();
-    } else {
-        if (isDkvL0CResidentForD192Dv128) {
-            return dkL0CSpecialBuf.Get();
-        } else if (isDvL0CResidentForD192ToD256) {
-            return partHeadDimCommonL0CBuf.Get();
-        } else {
-            return commonl0CBuf.Get();
-        }
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline MutexBuffer<BufferType::L0C> FAGBlockCube<TEMPLATE_ARGS>::GetDvL0CBuffer()
-{
-    if constexpr (IS_DKV_RESIDENT_L0C) {
-        return dvL0CBuf.Get();
-    } else {
-        if (isDkvL0CResidentForD192Dv128) {
-            return dvL0CSpecialBuf.Get();
-        } else if (isDvL0CResidentForD192ToD256) {
-            return dvL0CResidentBuf.Get();
-        } else {
-            return commonl0CBuf.Get();
-        }
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::SetCubeBlockParams(TPipe* pipe, FagTilingType tilingData,
-                                                                       MutexBufferManager<BufferType::L1>* l1BuffMgr)
-{
-    this->pipe = pipe;
-    this->tilingData = tilingData;
-    this->l1BufferManagerPtr = l1BuffMgr;
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::InitGlobalBuffer(GM_ADDR query, GM_ADDR key, GM_ADDR value,
-                                                                     GM_ADDR dy, GM_ADDR queryRope, GM_ADDR keyRope,
-                                                                     GM_ADDR dq, GM_ADDR dk, GM_ADDR dv,
-                                                                     GM_ADDR workspace)
-{
-    queryGm.SetGlobalBuffer((__gm__ INPUT_TYPE*)query);
-    keyGm.SetGlobalBuffer((__gm__ INPUT_TYPE*)key);
-    valueGm.SetGlobalBuffer((__gm__ INPUT_TYPE*)value);
-    dyGm.SetGlobalBuffer((__gm__ OUTDTYPE*)dy);
-    queryRopeGm.SetGlobalBuffer((__gm__ INPUT_TYPE*)queryRope);
-    keyRopeGm.SetGlobalBuffer((__gm__ INPUT_TYPE*)keyRope);
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::InitCubeBuffer(FagConstInfo& constInfo)
-{
-    isDkvL0CResidentForD192Dv128 =
-        !IS_FP32_INPUT && ((SPLIT_AXIS == BN2GS1S2 || SPLIT_AXIS == BN2S2) &&
-                           (HEAD_DIM_ALIGN == static_cast<uint32_t>(DTemplateType::Aligned192) &&
-                            constInfo.commonConstInfo.dSizeV <= static_cast<uint32_t>(DTemplateType::Aligned128))) ||
-        IS_ROPE;
-    isDvL0CResidentForD192ToD256 =
-        IS_DV_RESIDENT_L0C && !isDkvL0CResidentForD192Dv128 &&
-        IsDqkvSplitNEnabled(constInfo.commonConstInfo.s1Size, constInfo.commonConstInfo.s2Size);
-
-    // init l1 buffer
-    if constexpr (IS_L1_REUSE || IS_L1_PRELOAD) {
-        if constexpr (IS_ROPE) {
-            // rope场景mm1 headDim固定为128
-            dYL1Buf.Init(*l1BufferManagerPtr, CUBE_BASEM * ROPE_D_128 * sizeof(INPUT_TYPE));
-            vL1Buf.Init(*l1BufferManagerPtr, CUBE_BASEN * ROPE_D_128 * sizeof(INPUT_TYPE));
-        } else {
-            dYL1Buf.Init(*l1BufferManagerPtr, CUBE_BASEM * HEAD_DIM_ALIGN * sizeof(INPUT_TYPE));
-            vL1Buf.Init(*l1BufferManagerPtr, CUBE_BASEN * HEAD_DIM_ALIGN * sizeof(INPUT_TYPE));
-        }
-        qL1Buf.Init(*l1BufferManagerPtr, CUBE_BASEM * HEAD_DIM_ALIGN * sizeof(INPUT_TYPE));
-        kL1Buf.Init(*l1BufferManagerPtr, CUBE_BASEN * HEAD_DIM_ALIGN * sizeof(INPUT_TYPE));
-    } else {
-        if constexpr (IS_FP32_D_EXCEED_256) {
-            fp32L1Buf1.Init(*l1BufferManagerPtr, CUBE_BASEM * HEAD_DIM_ALIGN * sizeof(INPUT_TYPE));
-            fp32L1Buf2.Init(*l1BufferManagerPtr, CUBE_BASEN * SPLIT_BASE_D * sizeof(INPUT_TYPE));
-        } else {
-            commonL1Buf.Init(*l1BufferManagerPtr, CUBE_BASEM * HEAD_DIM_ALIGN * sizeof(INPUT_TYPE));
-        }
-    }
-
-    // init l0a l0b buffer
-    l0aBufferManager.Init(pipe, L0_MAX_SIZE);
-    l0bBufferManager.Init(pipe, L0_MAX_SIZE);
-    l0aBuf.Init(l0aBufferManager, L0_SINGLE_BUFFER_SIZE);
-    l0bBuf.Init(l0bBufferManager, L0_SINGLE_BUFFER_SIZE);
-
-    // init l0c buffer
-    l0cBufferManager.Init(pipe, L0C_MAX_SIZE); // 256 * 1024
-    if constexpr (IS_DKV_RESIDENT_L0C) {
-        mm1Mm2Mm3L0CBuf.Init(l0cBufferManager, CUBE_BASEN > HEAD_DIM_ALIGN ?
-                                                   CUBE_BASEM * CUBE_BASEN * sizeof(float) :
-                                                   CUBE_BASEM * HEAD_DIM_ALIGN * sizeof(float));
-        dkL0CBuf.Init(l0cBufferManager, CUBE_BASEN * HEAD_DIM_ALIGN * sizeof(float));
-        dvL0CBuf.Init(l0cBufferManager, CUBE_BASEN * HEAD_DIM_ALIGN * sizeof(float));
-    } else {
-        if (isDkvL0CResidentForD192Dv128) {
-            mm1Mm2Mm3L0CSpecialBuf.Init(
-                l0cBufferManager,
-                CUBE_BASEM * static_cast<uint16_t>(DTemplateType::Aligned192) * sizeof(float)); // 98304
-            dkL0CSpecialBuf.Init(l0cBufferManager, CUBE_BASEN * static_cast<uint16_t>(DTemplateType::Aligned192) *
-                                                       sizeof(float)); // 98304
-            dvL0CSpecialBuf.Init(l0cBufferManager, CUBE_BASEN * static_cast<uint16_t>(DTemplateType::Aligned128) *
-                                                       sizeof(float)); // 65536
-        } else if (isDvL0CResidentForD192ToD256) {
-            partHeadDimCommonL0CBuf.Init(l0cBufferManager, CUBE_BASEM * CUBE_BASEN * sizeof(float));
-            dvL0CResidentBuf.Init(l0cBufferManager, CUBE_BASEN * HEAD_DIM_ALIGN * sizeof(float));
-        } else {
-            if constexpr (HEAD_DIM_ALIGN <= static_cast<uint16_t>(DTemplateType::Aligned256)) {
-                commonl0CBuf.Init(l0cBufferManager, L0C_MAX_SIZE / NUM_TWO);
-            } else {
-                commonl0CBuf.Init(l0cBufferManager, L0C_MAX_SIZE);
-            }
-        }
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::UnInitCubeBuffer()
-{
-    // uninit l0c buffer
-    if constexpr (IS_DKV_RESIDENT_L0C) {
-        mm1Mm2Mm3L0CBuf.Uninit(l0cBufferManager);
-        dkL0CBuf.Uninit(l0cBufferManager);
-        dvL0CBuf.Uninit(l0cBufferManager);
-    } else {
-        if (isDkvL0CResidentForD192Dv128) {
-            mm1Mm2Mm3L0CSpecialBuf.Uninit(l0cBufferManager);
-            dkL0CSpecialBuf.Uninit(l0cBufferManager);
-            dvL0CSpecialBuf.Uninit(l0cBufferManager);
-        } else if (isDvL0CResidentForD192ToD256) {
-            partHeadDimCommonL0CBuf.Uninit(l0cBufferManager);
-            dvL0CResidentBuf.Uninit(l0cBufferManager);
-        } else {
-            commonl0CBuf.Uninit(l0cBufferManager);
-        }
-    }
-
-    // uninit l0a l0b buffer
-    l0aBuf.Uninit(l0aBufferManager);
-    l0bBuf.Uninit(l0bBufferManager);
-
-    // uninit l1 buffer
-    if constexpr (IS_L1_REUSE || IS_L1_PRELOAD) {
-        dYL1Buf.Uninit(*l1BufferManagerPtr);
-        vL1Buf.Uninit(*l1BufferManagerPtr);
-        qL1Buf.Uninit(*l1BufferManagerPtr);
-        kL1Buf.Uninit(*l1BufferManagerPtr);
-    } else {
-        if constexpr (IS_FP32_D_EXCEED_256) {
-            fp32L1Buf1.Uninit(*l1BufferManagerPtr);
-            fp32L1Buf2.Uninit(*l1BufferManagerPtr);
-        } else {
-            commonL1Buf.Uninit(*l1BufferManagerPtr);
-        }
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDyV(LocalTensor<CALC_TYPE>& mm1ResTensor,
-                                                                 FagConstInfo& constInfo, FagRunInfo& runInfo,
-                                                                 PreloadArgs<IS_ROPE>& preloadArgs)
-{
-    MutexBuffer<BufferType::L1> dyL1Buffer;
-    MutexBuffer<BufferType::L1> dyL1NextBuffer;
-    MutexBuffer<BufferType::L1> vL1Buffer;
-    Nd2NzParams nd2NzParams;
-
     // load left matrix to L1
     if constexpr (IS_L1_PRELOAD) {
         if (preloadArgs.copyCurrent) {
@@ -550,6 +457,146 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDyV(LocalTensor<CAL
         DataCopy(dyL1Tensor, this->dyGm[runInfo.dyOffset], nd2NzParams);
         dyL1Buffer.UnlockProd();
     }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::LoadScoreValue(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                   MutexBuffer<BufferType::L1>& vL1Buffer,
+                                                                   Nd2NzParams& nd2NzParams, uint32_t realN,
+                                                                   uint32_t gmNOffset)
+{
+    // load right matrix to L1
+    bool isCopyRight = true;
+    if constexpr (IS_L1_REUSE || IS_L1_PRELOAD) {
+        isCopyRight = !runInfo.isS2IdxNoChange;
+        vL1Buffer = vL1Buf.Get();
+    } else {
+        if constexpr (IS_FP32_D_EXCEED_256) {
+            vL1Buffer = fp32L1Buf2.Get();
+        } else {
+            vL1Buffer = commonL1Buf.Get();
+        }
+    }
+
+    if (isCopyRight) {
+        vL1Buffer.LockProd();
+        LocalTensor<INPUT_TYPE> vL1Tensor = vL1Buffer.template GetTensor<INPUT_TYPE>();
+        nd2NzParams.ndNum = 1;
+        nd2NzParams.nValue = realN;
+        nd2NzParams.dValue = constInfo.commonConstInfo.dSizeV;
+        nd2NzParams.srcNdMatrixStride = 0;
+        nd2NzParams.srcDValue = constInfo.commonConstInfo.mm1Kb;
+        nd2NzParams.dstNzC0Stride = AlignTo16(realN);
+        nd2NzParams.dstNzNStride = 1;
+        nd2NzParams.dstNzMatrixStride = 0;
+        DataCopy(vL1Tensor, this->valueGm[runInfo.commonRunInfo.valueOffset + gmNOffset], nd2NzParams);
+        vL1Buffer.UnlockProd();
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::PreloadNextDy(FagConstInfo& constInfo,
+                                                                  PreloadArgs<IS_ROPE>& preloadArgs,
+                                                                  MutexBuffer<BufferType::L1>& dyL1NextBuffer,
+                                                                  Nd2NzParams& nd2NzParams)
+{
+    // load next left matrix to L1
+    if constexpr (IS_L1_PRELOAD) {
+        if (preloadArgs.copyNext) {
+            dyL1NextBuffer.LockProd();
+            LocalTensor<INPUT_TYPE> dyL1Tensor = dyL1NextBuffer.template GetTensor<INPUT_TYPE>();
+            nd2NzParams.ndNum = 1;
+            nd2NzParams.nValue = preloadArgs.nextMOrN;
+            nd2NzParams.dValue = constInfo.commonConstInfo.dSizeV;
+            nd2NzParams.srcNdMatrixStride = 0;
+            nd2NzParams.srcDValue = constInfo.commonConstInfo.mm1Ka;
+            // L1->L0A，L1上的src stride为C0对齐后的SingleM
+            nd2NzParams.dstNzC0Stride = AlignTo16(preloadArgs.nextMOrN);
+
+            nd2NzParams.dstNzNStride = 1;
+            nd2NzParams.dstNzMatrixStride = 0;
+            DataCopy(dyL1Tensor, this->dyGm[preloadArgs.nextDyOffset], nd2NzParams);
+            dyL1NextBuffer.UnlockProd();
+        }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::MultiplyDyValue(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                    MutexBuffer<BufferType::L1>& dyL1Buffer,
+                                                                    MutexBuffer<BufferType::L1>& vL1Buffer,
+                                                                    uint32_t realN,
+                                                                    MutexBuffer<BufferType::L0C>& mm1L0CBuffer)
+{
+    constexpr uint32_t baseN = (IS_FP32_INPUT && HEAD_DIM_ALIGN > 512) ? CUBE_BASEN / 2 : CUBE_BASEN;
+    // load l1 to l0ab + mmad
+    if constexpr (!ENABLE_UNITFLAG) {
+        mm1L0CBuffer.LockProd(); // 反向同步
+    }
+    MMParam param = {(uint32_t)runInfo.commonRunInfo.s1RealSize, // singleM
+                     (uint32_t)realN,                            // singleN
+                     // (uint32_t)runInfo.commonRunInfo.s2RealSize, // singleN
+                     (uint32_t)constInfo.commonConstInfo.dSizeV, // singleK
+                     false,                                      // isLeftTranspose
+                     true,                                       // isRightTranspose
+                     true, true, ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE};
+
+    vL1Buffer.LockCons();
+    if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
+        MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, baseN,
+                        L0_SINGLE_BUFFER_SIZE / baseN / sizeof(INPUT_TYPE), ABLayout::MK, ABLayout::KN>(
+            dyL1Buffer.template GetTensor<INPUT_TYPE>(), vL1Buffer.template GetTensor<INPUT_TYPE>(), l0aBuf, l0bBuf,
+            mm1L0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else {
+        MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, baseN,
+                     L0_SINGLE_BUFFER_SIZE / baseN / sizeof(INPUT_TYPE), ABLayout::MK, ABLayout::KN>(
+            dyL1Buffer.template GetTensor<INPUT_TYPE>(), vL1Buffer.template GetTensor<INPUT_TYPE>(), l0aBuf, l0bBuf,
+            mm1L0CBuffer.GetTensor<CALC_TYPE>(), param);
+    }
+
+    vL1Buffer.UnlockCons();
+
+    if constexpr (!ENABLE_UNITFLAG) {
+        mm1L0CBuffer.UnlockProd();
+        mm1L0CBuffer.LockCons();
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::StoreDyValueScore(LocalTensor<CALC_TYPE>& mm1ResTensor,
+                                                                      FagRunInfo& runInfo, uint32_t realN,
+                                                                      uint32_t ubOffset,
+                                                                      MutexBuffer<BufferType::L0C>& mm1L0CBuffer)
+{
+    // fixp2ub
+    FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
+    fixpipeParams.nSize = realN;
+    fixpipeParams.mSize = (runInfo.commonRunInfo.s1RealSize + 1) >> 1 << 1;
+    fixpipeParams.srcStride = AlignTo16(fixpipeParams.mSize);
+    fixpipeParams.dstStride = CUBE_BASEN;
+    fixpipeParams.dualDstCtl = 1;
+    fixpipeParams.params.ndNum = 1;
+    fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
+    fixpipeParams.params.srcNdStride = 0;
+    fixpipeParams.params.dstNdStride = 0;
+    Fixpipe<CALC_TYPE, CALC_TYPE, PFA_CFG_ROW_MAJOR_UB>(mm1ResTensor[ubOffset], mm1L0CBuffer.GetTensor<CALC_TYPE>(),
+                                                        fixpipeParams); // 将matmul结果从L0C搬运到UB
+    if constexpr (!ENABLE_UNITFLAG) {
+        mm1L0CBuffer.UnlockCons(); // 反向同步
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDyV(LocalTensor<CALC_TYPE>& mm1ResTensor,
+                                                                 FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                 PreloadArgs<IS_ROPE>& preloadArgs)
+{
+    MutexBuffer<BufferType::L1> dyL1Buffer;
+    MutexBuffer<BufferType::L1> dyL1NextBuffer;
+    MutexBuffer<BufferType::L1> vL1Buffer;
+    Nd2NzParams nd2NzParams;
+
+    PrepareDyForScore(constInfo, runInfo, preloadArgs, dyL1Buffer, dyL1NextBuffer, nd2NzParams);
     // wait pre
     dyL1Buffer.LockCons();
     constexpr uint32_t baseN = (IS_FP32_INPUT && HEAD_DIM_ALIGN > 512) ? CUBE_BASEN / 2 : CUBE_BASEN;
@@ -568,118 +615,23 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDyV(LocalTensor<CAL
         }
         uint32_t gmNOffset = n * runInfo.vGmS2SplitOffset;
         uint32_t ubOffset = n * baseN;
-        // load right matrix to L1
-        bool isCopyRight = true;
-        if constexpr (IS_L1_REUSE || IS_L1_PRELOAD) {
-            isCopyRight = !runInfo.isS2IdxNoChange;
-            vL1Buffer = vL1Buf.Get();
-        } else {
-            if constexpr (IS_FP32_D_EXCEED_256) {
-                vL1Buffer = fp32L1Buf2.Get();
-            } else {
-                vL1Buffer = commonL1Buf.Get();
-            }
-        }
+        LoadScoreValue(constInfo, runInfo, vL1Buffer, nd2NzParams, realN, gmNOffset);
 
-        if (isCopyRight) {
-            vL1Buffer.LockProd();
-            LocalTensor<INPUT_TYPE> vL1Tensor = vL1Buffer.template GetTensor<INPUT_TYPE>();
-            nd2NzParams.ndNum = 1;
-            nd2NzParams.nValue = realN;
-            nd2NzParams.dValue = constInfo.commonConstInfo.dSizeV;
-            nd2NzParams.srcNdMatrixStride = 0;
-            nd2NzParams.srcDValue = constInfo.commonConstInfo.mm1Kb;
-            nd2NzParams.dstNzC0Stride = AlignTo16(realN);
-            nd2NzParams.dstNzNStride = 1;
-            nd2NzParams.dstNzMatrixStride = 0;
-            DataCopy(vL1Tensor, this->valueGm[runInfo.commonRunInfo.valueOffset + gmNOffset], nd2NzParams);
-            vL1Buffer.UnlockProd();
-        }
-
-        // load next left matrix to L1
-        if constexpr (IS_L1_PRELOAD) {
-            if (preloadArgs.copyNext) {
-                dyL1NextBuffer.LockProd();
-                LocalTensor<INPUT_TYPE> dyL1Tensor = dyL1NextBuffer.template GetTensor<INPUT_TYPE>();
-                nd2NzParams.ndNum = 1;
-                nd2NzParams.nValue = preloadArgs.nextMOrN;
-                nd2NzParams.dValue = constInfo.commonConstInfo.dSizeV;
-                nd2NzParams.srcNdMatrixStride = 0;
-                nd2NzParams.srcDValue = constInfo.commonConstInfo.mm1Ka;
-                // L1->L0A，L1上的src stride为C0对齐后的SingleM
-                nd2NzParams.dstNzC0Stride = AlignTo16(preloadArgs.nextMOrN);
-
-                nd2NzParams.dstNzNStride = 1;
-                nd2NzParams.dstNzMatrixStride = 0;
-                DataCopy(dyL1Tensor, this->dyGm[preloadArgs.nextDyOffset], nd2NzParams);
-                dyL1NextBuffer.UnlockProd();
-            }
-        }
+        PreloadNextDy(constInfo, preloadArgs, dyL1NextBuffer, nd2NzParams);
 
         MutexBuffer<BufferType::L0C> mm1L0CBuffer = GetMmL0CBuffer();
-        // load l1 to l0ab + mmad
-        if constexpr (!ENABLE_UNITFLAG) {
-            mm1L0CBuffer.LockProd(); // 反向同步
-        }
-        MMParam param = {(uint32_t)runInfo.commonRunInfo.s1RealSize, // singleM
-                         (uint32_t)realN,                            // singleN
-                         // (uint32_t)runInfo.commonRunInfo.s2RealSize, // singleN
-                         (uint32_t)constInfo.commonConstInfo.dSizeV, // singleK
-                         false,                                      // isLeftTranspose
-                         true,                                       // isRightTranspose
-                         true, true, ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE};
+        MultiplyDyValue(constInfo, runInfo, dyL1Buffer, vL1Buffer, realN, mm1L0CBuffer);
 
-        vL1Buffer.LockCons();
-        if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
-            MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, baseN,
-                            L0_SINGLE_BUFFER_SIZE / baseN / sizeof(INPUT_TYPE), ABLayout::MK, ABLayout::KN>(
-                dyL1Buffer.template GetTensor<INPUT_TYPE>(), vL1Buffer.template GetTensor<INPUT_TYPE>(), l0aBuf, l0bBuf,
-                mm1L0CBuffer.GetTensor<CALC_TYPE>(), param);
-        } else {
-            MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, baseN,
-                         L0_SINGLE_BUFFER_SIZE / baseN / sizeof(INPUT_TYPE), ABLayout::MK, ABLayout::KN>(
-                dyL1Buffer.template GetTensor<INPUT_TYPE>(), vL1Buffer.template GetTensor<INPUT_TYPE>(), l0aBuf, l0bBuf,
-                mm1L0CBuffer.GetTensor<CALC_TYPE>(), param);
-        }
-
-        vL1Buffer.UnlockCons();
-
-        if constexpr (!ENABLE_UNITFLAG) {
-            mm1L0CBuffer.UnlockProd();
-            mm1L0CBuffer.LockCons();
-        }
-
-        // fixp2ub
-        FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
-        fixpipeParams.nSize = realN;
-        fixpipeParams.mSize = (runInfo.commonRunInfo.s1RealSize + 1) >> 1 << 1;
-        fixpipeParams.srcStride = AlignTo16(fixpipeParams.mSize);
-        fixpipeParams.dstStride = CUBE_BASEN;
-        fixpipeParams.dualDstCtl = 1;
-        fixpipeParams.params.ndNum = 1;
-        fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
-        fixpipeParams.params.srcNdStride = 0;
-        fixpipeParams.params.dstNdStride = 0;
-        Fixpipe<CALC_TYPE, CALC_TYPE, PFA_CFG_ROW_MAJOR_UB>(mm1ResTensor[ubOffset], mm1L0CBuffer.GetTensor<CALC_TYPE>(),
-                                                            fixpipeParams); // 将matmul结果从L0C搬运到UB
-        if constexpr (!ENABLE_UNITFLAG) {
-            mm1L0CBuffer.UnlockCons(); // 反向同步
-        }
+        StoreDyValueScore(mm1ResTensor, runInfo, realN, ubOffset, mm1L0CBuffer);
     }
     dyL1Buffer.UnlockCons();
 }
 
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmQK(LocalTensor<CALC_TYPE>& mm2ResTensor,
-                                                                FagConstInfo& constInfo, FagRunInfo& runInfo,
-                                                                PreloadArgs<IS_ROPE>& preloadArgs)
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::SelectScoreQueryBuffers(PreloadArgs<IS_ROPE>& preloadArgs,
+                                                                            MutexBuffer<BufferType::L1>& qL1Buffer,
+                                                                            MutexBuffer<BufferType::L1>& qL1NextBuffer)
 {
-    MutexBuffer<BufferType::L1> qL1Buffer;
-    MutexBuffer<BufferType::L1> qL1NextBuffer;
-    MutexBuffer<BufferType::L1> kL1Buffer;
-    Nd2NzParams nd2NzParams;
-
-    // load left matrix to L1
     if constexpr (IS_L1_PRELOAD) {
         if (preloadArgs.copyCurrent) {
             qL1Buffer = qL1Buf.Get();
@@ -698,8 +650,14 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmQK(LocalTensor<CALC
             qL1Buffer = commonL1Buf.Get();
         }
     }
+}
 
-    // copy current, when IS_L1_PRELOAD=true, only first loop copy current
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::LoadScoreQuery(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                   PreloadArgs<IS_ROPE>& preloadArgs,
+                                                                   MutexBuffer<BufferType::L1>& qL1Buffer,
+                                                                   Nd2NzParams& nd2NzParams)
+{
     if (!IS_L1_PRELOAD || preloadArgs.copyCurrent) {
         qL1Buffer.LockProd();
         LocalTensor<INPUT_TYPE> qL1Tensor = qL1Buffer.template GetTensor<INPUT_TYPE>();
@@ -733,6 +691,188 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmQK(LocalTensor<CALC
         }
         qL1Buffer.UnlockProd();
     }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::SelectScoreKeyBuffer(FagRunInfo& runInfo,
+                                                                         MutexBuffer<BufferType::L1>& kL1Buffer,
+                                                                         bool& isCopyRight)
+{
+    if constexpr (IS_L1_REUSE || IS_L1_PRELOAD) {
+        isCopyRight = !runInfo.isS2IdxNoChange;
+        if (isCopyRight) {
+            kL1Buffer = kL1Buf.Get();
+        } else {
+            kL1Buffer = kL1Buf.GetPre();
+        }
+    } else {
+        if constexpr (IS_FP32_D_EXCEED_256) {
+            kL1Buffer = fp32L1Buf2.Get();
+        } else {
+            kL1Buffer = commonL1Buf.Get();
+        }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::LoadScoreKey(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                 MutexBuffer<BufferType::L1>& kL1Buffer,
+                                                                 Nd2NzParams& nd2NzParams, uint32_t realN,
+                                                                 uint32_t gmNOffset, bool isCopyRight)
+{
+    if (isCopyRight) {
+        kL1Buffer.LockProd();
+        LocalTensor<INPUT_TYPE> kL1Tensor = kL1Buffer.template GetTensor<INPUT_TYPE>();
+        if constexpr (IS_ROPE) {
+            nd2NzParams.ndNum = 1;
+            nd2NzParams.nValue = runInfo.commonRunInfo.s2RealSize;
+            nd2NzParams.dValue = ROPE_D_128;
+            nd2NzParams.srcNdMatrixStride = 0;
+            nd2NzParams.srcDValue = constInfo.mm2Kb;
+            nd2NzParams.dstNzC0Stride = runInfo.commonRunInfo.s2AlignedSize;
+            nd2NzParams.dstNzNStride = 1;
+            nd2NzParams.dstNzMatrixStride = 0;
+            DataCopy(kL1Tensor, this->keyGm[runInfo.keyOffsetWithRopeForMm12], nd2NzParams);
+            nd2NzParams.dValue = ROPE_D_64;
+            nd2NzParams.srcDValue = constInfo.mm2Kb / NUM_TWO;
+            DataCopy(kL1Tensor[nd2NzParams.dstNzC0Stride * ROPE_D_128],
+                     this->keyRopeGm[runInfo.commonRunInfo.kRopeOffset], nd2NzParams);
+        } else {
+            nd2NzParams.ndNum = 1;
+            nd2NzParams.nValue = realN;
+            nd2NzParams.dValue = constInfo.commonConstInfo.dSize;
+            nd2NzParams.srcNdMatrixStride = 0;
+            nd2NzParams.srcDValue = constInfo.mm2Kb;
+            nd2NzParams.dstNzC0Stride = AlignTo16(realN);
+            nd2NzParams.dstNzNStride = 1;
+            nd2NzParams.dstNzMatrixStride = 0;
+            DataCopy(kL1Tensor, this->keyGm[runInfo.commonRunInfo.keyOffset + gmNOffset], nd2NzParams);
+        }
+        kL1Buffer.UnlockProd();
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::PreloadNextQuery(FagConstInfo& constInfo,
+                                                                     PreloadArgs<IS_ROPE>& preloadArgs,
+                                                                     MutexBuffer<BufferType::L1>& qL1NextBuffer,
+                                                                     Nd2NzParams& nd2NzParams)
+{
+    // load next left matrix to L1
+    if constexpr (IS_L1_PRELOAD) {
+        if (preloadArgs.copyNext) {
+            qL1NextBuffer.LockProd();
+            LocalTensor<INPUT_TYPE> qL1Tensor = qL1NextBuffer.template GetTensor<INPUT_TYPE>();
+            nd2NzParams.ndNum = 1;
+            nd2NzParams.nValue = preloadArgs.nextMOrN;
+            if constexpr (IS_ROPE) {
+                nd2NzParams.dValue = ROPE_D_128;
+            } else {
+                nd2NzParams.dValue = constInfo.commonConstInfo.dSize;
+            }
+            nd2NzParams.srcNdMatrixStride = 0;
+            nd2NzParams.srcDValue = constInfo.mm2Ka;
+            // L1->L0A，L1上的src stride为C0对齐后的SingleM
+            nd2NzParams.dstNzC0Stride = AlignTo16(preloadArgs.nextMOrN);
+            nd2NzParams.dstNzNStride = 1;
+            nd2NzParams.dstNzMatrixStride = 0;
+            DataCopy(qL1Tensor, this->queryGm[preloadArgs.nextQueryOffset], nd2NzParams);
+            if constexpr (IS_ROPE) {
+                nd2NzParams.dValue = ROPE_D_64;
+                nd2NzParams.srcDValue = constInfo.mm2Ka / NUM_TWO;
+                DataCopy(qL1Tensor[nd2NzParams.dstNzC0Stride * ROPE_D_128],
+                         this->queryRopeGm[preloadArgs.nextQueryRopeOffset], nd2NzParams);
+            }
+            qL1NextBuffer.UnlockProd();
+        }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::MultiplyQueryKey(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                     MutexBuffer<BufferType::L1>& qL1Buffer,
+                                                                     MutexBuffer<BufferType::L1>& kL1Buffer,
+                                                                     uint32_t realN,
+                                                                     MutexBuffer<BufferType::L0C>& mm2L0CBuffer)
+{
+    constexpr uint32_t baseN = (IS_FP32_INPUT && HEAD_DIM_ALIGN > 512) ? CUBE_BASEN / 2 : CUBE_BASEN;
+    // load l1 to l0ab + mmad
+    if constexpr (!ENABLE_UNITFLAG) {
+        mm2L0CBuffer.LockProd(); // 反向同步
+    }
+    MMParam param = {(uint32_t)runInfo.commonRunInfo.s1RealSize, // singleM
+                     (uint32_t)realN,                            // singleN
+                     (uint32_t)constInfo.commonConstInfo.dSize,  // singleK
+                     false,                                      // isLeftTranspose
+                     true,                                       // isRightTranspose
+                     true,
+                     true,
+                     ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE};
+    kL1Buffer.LockCons();
+    if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
+        MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, baseN,
+                        L0_SINGLE_BUFFER_SIZE / baseN / sizeof(INPUT_TYPE), ABLayout::MK, ABLayout::KN>(
+            qL1Buffer.template GetTensor<INPUT_TYPE>(), kL1Buffer.template GetTensor<INPUT_TYPE>(), l0aBuf, l0bBuf,
+            mm2L0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else {
+        MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, baseN,
+                     L0_SINGLE_BUFFER_SIZE / baseN / sizeof(INPUT_TYPE), ABLayout::MK, ABLayout::KN>(
+            qL1Buffer.template GetTensor<INPUT_TYPE>(), kL1Buffer.template GetTensor<INPUT_TYPE>(), l0aBuf, l0bBuf,
+            mm2L0CBuffer.GetTensor<CALC_TYPE>(), param);
+    }
+    kL1Buffer.UnlockCons();
+
+    if constexpr (!ENABLE_UNITFLAG) {
+        mm2L0CBuffer.UnlockProd();
+        mm2L0CBuffer.LockCons();
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::StoreQueryKeyScore(LocalTensor<CALC_TYPE>& mm2ResTensor,
+                                                                       FagRunInfo& runInfo, uint32_t realN,
+                                                                       uint32_t ubOffset,
+                                                                       MutexBuffer<BufferType::L0C>& mm2L0CBuffer)
+{
+    // fixp2ub
+    FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
+    // L0C上的bmm1结果矩阵N方向的size大小; 同mmadParams.n; 为什么要8个元素对齐(32B对齐) // 128
+    fixpipeParams.nSize = realN;
+    // 有效数据不足16行，只需要输出部分行即可; L0C上的bmm1结果矩阵M方向的size大小(必须为偶数) // 128
+    fixpipeParams.mSize = (runInfo.commonRunInfo.s1RealSize + 1) >> 1 << 1;
+    // L0C上bmm1结果相邻连续数据片段间隔(前面一个数据块的头与后面数据块的头的间隔), 单位为16*sizeof(T)
+    // 源Nz矩阵中相邻大Z排布的起始地址偏移
+    fixpipeParams.srcStride = AlignTo16(fixpipeParams.mSize);
+    // mmResUb上两行之间的间隔，单位：element。
+    fixpipeParams.dstStride = CUBE_BASEN;
+    // 双目标模式，按M维度拆分，M / 2 * N写入每个UB, M必须为2的倍数
+    fixpipeParams.dualDstCtl = 1;
+    fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
+    fixpipeParams.params.ndNum = 1;
+    fixpipeParams.params.srcNdStride = 0;
+    fixpipeParams.params.dstNdStride = 0;
+    Fixpipe<CALC_TYPE, CALC_TYPE, PFA_CFG_ROW_MAJOR_UB>(mm2ResTensor[ubOffset], mm2L0CBuffer.GetTensor<CALC_TYPE>(),
+                                                        fixpipeParams); // 将matmul结果从L0C搬运到UB
+    if constexpr (!ENABLE_UNITFLAG) {
+        mm2L0CBuffer.UnlockCons();
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmQK(LocalTensor<CALC_TYPE>& mm2ResTensor,
+                                                                FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                PreloadArgs<IS_ROPE>& preloadArgs)
+{
+    MutexBuffer<BufferType::L1> qL1Buffer;
+    MutexBuffer<BufferType::L1> qL1NextBuffer;
+    MutexBuffer<BufferType::L1> kL1Buffer;
+    Nd2NzParams nd2NzParams;
+
+    // load left matrix to L1
+    SelectScoreQueryBuffers(preloadArgs, qL1Buffer, qL1NextBuffer);
+
+    // copy current, when IS_L1_PRELOAD=true, only first loop copy current
+    LoadScoreQuery(constInfo, runInfo, preloadArgs, qL1Buffer, nd2NzParams);
 
     qL1Buffer.LockCons();
     constexpr uint32_t baseN = (IS_FP32_INPUT && HEAD_DIM_ALIGN > 512) ? CUBE_BASEN / 2 : CUBE_BASEN;
@@ -753,137 +893,101 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmQK(LocalTensor<CALC
         uint32_t ubOffset = n * baseN;
         // load right matrix to L1
         bool isCopyRight = true;
-        if constexpr (IS_L1_REUSE || IS_L1_PRELOAD) {
-            isCopyRight = !runInfo.isS2IdxNoChange;
-            if (isCopyRight) {
-                kL1Buffer = kL1Buf.Get();
-            } else {
-                kL1Buffer = kL1Buf.GetPre();
-            }
-        } else {
-            if constexpr (IS_FP32_D_EXCEED_256) {
-                kL1Buffer = fp32L1Buf2.Get();
-            } else {
-                kL1Buffer = commonL1Buf.Get();
-            }
-        }
+        SelectScoreKeyBuffer(runInfo, kL1Buffer, isCopyRight);
 
-        if (isCopyRight) {
-            kL1Buffer.LockProd();
-            LocalTensor<INPUT_TYPE> kL1Tensor = kL1Buffer.template GetTensor<INPUT_TYPE>();
-            if constexpr (IS_ROPE) {
-                nd2NzParams.ndNum = 1;
-                nd2NzParams.nValue = runInfo.commonRunInfo.s2RealSize;
-                nd2NzParams.dValue = ROPE_D_128;
-                nd2NzParams.srcNdMatrixStride = 0;
-                nd2NzParams.srcDValue = constInfo.mm2Kb;
-                nd2NzParams.dstNzC0Stride = runInfo.commonRunInfo.s2AlignedSize;
-                nd2NzParams.dstNzNStride = 1;
-                nd2NzParams.dstNzMatrixStride = 0;
-                DataCopy(kL1Tensor, this->keyGm[runInfo.keyOffsetWithRopeForMm12], nd2NzParams);
-                nd2NzParams.dValue = ROPE_D_64;
-                nd2NzParams.srcDValue = constInfo.mm2Kb / NUM_TWO;
-                DataCopy(kL1Tensor[nd2NzParams.dstNzC0Stride * ROPE_D_128],
-                         this->keyRopeGm[runInfo.commonRunInfo.kRopeOffset], nd2NzParams);
-            } else {
-                nd2NzParams.ndNum = 1;
-                nd2NzParams.nValue = realN;
-                nd2NzParams.dValue = constInfo.commonConstInfo.dSize;
-                nd2NzParams.srcNdMatrixStride = 0;
-                nd2NzParams.srcDValue = constInfo.mm2Kb;
-                nd2NzParams.dstNzC0Stride = AlignTo16(realN);
-                nd2NzParams.dstNzNStride = 1;
-                nd2NzParams.dstNzMatrixStride = 0;
-                DataCopy(kL1Tensor, this->keyGm[runInfo.commonRunInfo.keyOffset + gmNOffset], nd2NzParams);
-            }
-            kL1Buffer.UnlockProd();
-        }
+        LoadScoreKey(constInfo, runInfo, kL1Buffer, nd2NzParams, realN, gmNOffset, isCopyRight);
 
-        // load next left matrix to L1
-        if constexpr (IS_L1_PRELOAD) {
-            if (preloadArgs.copyNext) {
-                qL1NextBuffer.LockProd();
-                LocalTensor<INPUT_TYPE> qL1Tensor = qL1NextBuffer.template GetTensor<INPUT_TYPE>();
-                nd2NzParams.ndNum = 1;
-                nd2NzParams.nValue = preloadArgs.nextMOrN;
-                if constexpr (IS_ROPE) {
-                    nd2NzParams.dValue = ROPE_D_128;
-                } else {
-                    nd2NzParams.dValue = constInfo.commonConstInfo.dSize;
-                }
-                nd2NzParams.srcNdMatrixStride = 0;
-                nd2NzParams.srcDValue = constInfo.mm2Ka;
-                // L1->L0A，L1上的src stride为C0对齐后的SingleM
-                nd2NzParams.dstNzC0Stride = AlignTo16(preloadArgs.nextMOrN);
-                nd2NzParams.dstNzNStride = 1;
-                nd2NzParams.dstNzMatrixStride = 0;
-                DataCopy(qL1Tensor, this->queryGm[preloadArgs.nextQueryOffset], nd2NzParams);
-                if constexpr (IS_ROPE) {
-                    nd2NzParams.dValue = ROPE_D_64;
-                    nd2NzParams.srcDValue = constInfo.mm2Ka / NUM_TWO;
-                    DataCopy(qL1Tensor[nd2NzParams.dstNzC0Stride * ROPE_D_128],
-                             this->queryRopeGm[preloadArgs.nextQueryRopeOffset], nd2NzParams);
-                }
-                qL1NextBuffer.UnlockProd();
-            }
-        }
+        PreloadNextQuery(constInfo, preloadArgs, qL1NextBuffer, nd2NzParams);
 
         MutexBuffer<BufferType::L0C> mm2L0CBuffer = GetMmL0CBuffer();
-        // load l1 to l0ab + mmad
-        if constexpr (!ENABLE_UNITFLAG) {
-            mm2L0CBuffer.LockProd(); // 反向同步
-        }
-        MMParam param = {(uint32_t)runInfo.commonRunInfo.s1RealSize, // singleM
-                         (uint32_t)realN,                            // singleN
-                         (uint32_t)constInfo.commonConstInfo.dSize,  // singleK
-                         false,                                      // isLeftTranspose
-                         true,                                       // isRightTranspose
-                         true,
-                         true,
-                         ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE};
-        kL1Buffer.LockCons();
-        if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
-            MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, baseN,
-                            L0_SINGLE_BUFFER_SIZE / baseN / sizeof(INPUT_TYPE), ABLayout::MK, ABLayout::KN>(
-                qL1Buffer.template GetTensor<INPUT_TYPE>(), kL1Buffer.template GetTensor<INPUT_TYPE>(), l0aBuf, l0bBuf,
-                mm2L0CBuffer.GetTensor<CALC_TYPE>(), param);
-        } else {
-            MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, baseN,
-                         L0_SINGLE_BUFFER_SIZE / baseN / sizeof(INPUT_TYPE), ABLayout::MK, ABLayout::KN>(
-                qL1Buffer.template GetTensor<INPUT_TYPE>(), kL1Buffer.template GetTensor<INPUT_TYPE>(), l0aBuf, l0bBuf,
-                mm2L0CBuffer.GetTensor<CALC_TYPE>(), param);
-        }
-        kL1Buffer.UnlockCons();
+        MultiplyQueryKey(constInfo, runInfo, qL1Buffer, kL1Buffer, realN, mm2L0CBuffer);
 
-        if constexpr (!ENABLE_UNITFLAG) {
-            mm2L0CBuffer.UnlockProd();
-            mm2L0CBuffer.LockCons();
-        }
-
-        // fixp2ub
-        FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
-        // L0C上的bmm1结果矩阵N方向的size大小; 同mmadParams.n; 为什么要8个元素对齐(32B对齐) // 128
-        fixpipeParams.nSize = realN;
-        // 有效数据不足16行，只需要输出部分行即可; L0C上的bmm1结果矩阵M方向的size大小(必须为偶数) // 128
-        fixpipeParams.mSize = (runInfo.commonRunInfo.s1RealSize + 1) >> 1 << 1;
-        // L0C上bmm1结果相邻连续数据片段间隔(前面一个数据块的头与后面数据块的头的间隔), 单位为16*sizeof(T)
-        // 源Nz矩阵中相邻大Z排布的起始地址偏移
-        fixpipeParams.srcStride = AlignTo16(fixpipeParams.mSize);
-        // mmResUb上两行之间的间隔，单位：element。
-        fixpipeParams.dstStride = CUBE_BASEN;
-        // 双目标模式，按M维度拆分，M / 2 * N写入每个UB, M必须为2的倍数
-        fixpipeParams.dualDstCtl = 1;
-        fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
-        fixpipeParams.params.ndNum = 1;
-        fixpipeParams.params.srcNdStride = 0;
-        fixpipeParams.params.dstNdStride = 0;
-        Fixpipe<CALC_TYPE, CALC_TYPE, PFA_CFG_ROW_MAJOR_UB>(mm2ResTensor[ubOffset], mm2L0CBuffer.GetTensor<CALC_TYPE>(),
-                                                            fixpipeParams); // 将matmul结果从L0C搬运到UB
-        if constexpr (!ENABLE_UNITFLAG) {
-            mm2L0CBuffer.UnlockCons();
-        }
+        StoreQueryKeyScore(mm2ResTensor, runInfo, realN, ubOffset, mm2L0CBuffer);
     }
     qL1Buffer.UnlockCons();
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+template <typename T, bool IS_WRITE_UB>
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::StoreDqRowMajor(
+    typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor, MutexBuffer<BufferType::L0C>& mm3L0CBuffer,
+    FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t realN, uint64_t gmNOffset)
+{
+    FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
+    fixpipeParams.nSize = realN;
+    fixpipeParams.mSize = runInfo.commonRunInfo.s1RealSize;
+    fixpipeParams.srcStride = AlignTo16(fixpipeParams.mSize);
+    fixpipeParams.dstStride = SPLIT_AXIS == BN2 ? AlignTo16(constInfo.commonConstInfo.dSize) : constInfo.mm3Ka;
+    fixpipeParams.dualDstCtl = 0;
+    fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
+    fixpipeParams.params.ndNum = 1;
+    fixpipeParams.params.srcNdStride = 0;
+    fixpipeParams.params.dstNdStride = 0;
+    constexpr static FixpipeConfig DQ_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, IS_WRITE_UB};
+    bool needAtomic = (SPLIT_AXIS != BN2) || (IS_BN2_MULTIBLK && !runInfo.isFirstS1Outer);
+    if (needAtomic) {
+        SetAtomicAdd<CALC_TYPE>();
+    }
+    if constexpr (IS_ROPE) {
+        int64_t offset = runInfo.queryOffsetWithRope;
+        if constexpr (SPLIT_AXIS == BN2) {
+            offset = GetBlockIdx() * CUBE_BASEM * HEAD_DIM_ALIGN;
+        }
+        Fixpipe<T, CALC_TYPE, DQ_FIXPIPE_CONFIG>(outTensor[offset], mm3L0CBuffer.GetTensor<CALC_TYPE>(), fixpipeParams);
+    } else {
+        int64_t offset =
+            SPLIT_AXIS == BN2 ? GetBlockIdx() * CUBE_BASEM * HEAD_DIM_ALIGN : runInfo.commonRunInfo.queryOffset;
+        if constexpr (IS_BN2_MULTIBLK) {
+            offset = GetBlockIdx() * (AlignTo128(constInfo.commonConstInfo.s1Size) * HEAD_DIM_ALIGN);
+            offset += runInfo.commonRunInfo.s1oIdx * CUBE_BASEM * HEAD_DIM_ALIGN;
+        }
+        Fixpipe<T, CALC_TYPE, DQ_FIXPIPE_CONFIG>(outTensor[offset + gmNOffset], mm3L0CBuffer.GetTensor<CALC_TYPE>(),
+                                                 fixpipeParams);
+    }
+    if (needAtomic) {
+        SetAtomicNone();
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+template <typename T, bool IS_WRITE_UB>
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::StoreDqNz(typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor,
+                                                              MutexBuffer<BufferType::L0C>& mm3L0CBuffer,
+                                                              FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                              uint64_t gmNOffset)
+{
+    FixpipeParamsC310<CO2Layout::NZ> fixpipeParams;
+    fixpipeParams.nSize = constInfo.dAlign16;
+    fixpipeParams.mSize = runInfo.commonRunInfo.s1RealSize;
+    fixpipeParams.srcStride = AlignTo16(fixpipeParams.mSize);
+    fixpipeParams.dstStride = fixpipeParams.mSize * C0_SIZE;
+    fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
+    constexpr static FixpipeConfig DQ_FIXPIPE_CONFIG = {CO2Layout::NZ, IS_WRITE_UB};
+    SetAtomicAdd<CALC_TYPE>();
+    int64_t offset = 0;
+    if constexpr (IS_TND) {
+        if (unlikely(runInfo.commonRunInfo.boIdx == 0)) {
+            offset = runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.gSize *
+                         runInfo.commonRunInfo.actualS1Size * constInfo.dAlign16 +
+                     runInfo.commonRunInfo.goIdx * runInfo.commonRunInfo.actualS1Size * constInfo.dAlign16 +
+                     runInfo.commonRunInfo.s1oIdx * CUBE_BASEM * constInfo.dAlign16;
+        } else {
+            offset = ((__gm__ int64_t*)constInfo.seqS1_addr)[runInfo.commonRunInfo.boIdx - 1] * constInfo.n2Size *
+                         constInfo.commonConstInfo.gSize * constInfo.dAlign16 +
+                     runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.gSize *
+                         runInfo.commonRunInfo.actualS1Size * constInfo.dAlign16 +
+                     runInfo.commonRunInfo.goIdx * runInfo.commonRunInfo.actualS1Size * constInfo.dAlign16 +
+                     runInfo.commonRunInfo.s1oIdx * CUBE_BASEM * constInfo.dAlign16;
+        }
+    } else {
+        offset = runInfo.commonRunInfo.boIdx * constInfo.n2Size * constInfo.commonConstInfo.gS1 * constInfo.dAlign16 +
+                 runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.gS1 * constInfo.dAlign16 +
+                 runInfo.commonRunInfo.goIdx * constInfo.commonConstInfo.s1Size * constInfo.dAlign16 +
+                 runInfo.commonRunInfo.s1oIdx * CUBE_BASEM * constInfo.dAlign16;
+    }
+    Fixpipe<T, CALC_TYPE, DQ_FIXPIPE_CONFIG>(outTensor[offset + gmNOffset], mm3L0CBuffer.GetTensor<CALC_TYPE>(),
+                                             fixpipeParams);
+    SetAtomicNone();
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -915,76 +1019,80 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDsKFixpout(
     } else {
         // fixp2GM
         if constexpr (!IS_NZ_OUT) {
-            FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
-            fixpipeParams.nSize = realN;
-            fixpipeParams.mSize = runInfo.commonRunInfo.s1RealSize;
-            fixpipeParams.srcStride = AlignTo16(fixpipeParams.mSize);
-            fixpipeParams.dstStride = SPLIT_AXIS == BN2 ? AlignTo16(constInfo.commonConstInfo.dSize) : constInfo.mm3Ka;
-            fixpipeParams.dualDstCtl = 0;
-            fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
-            fixpipeParams.params.ndNum = 1;
-            fixpipeParams.params.srcNdStride = 0;
-            fixpipeParams.params.dstNdStride = 0;
-            constexpr static FixpipeConfig DQ_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, IS_WRITE_UB};
-            bool needAtomic = (SPLIT_AXIS != BN2) || (IS_BN2_MULTIBLK && !runInfo.isFirstS1Outer);
-            if (needAtomic) {
-                SetAtomicAdd<CALC_TYPE>();
-            }
-            if constexpr (IS_ROPE) {
-                int64_t offset = runInfo.queryOffsetWithRope;
-                if constexpr (SPLIT_AXIS == BN2) {
-                    offset = GetBlockIdx() * CUBE_BASEM * HEAD_DIM_ALIGN;
-                }
-                Fixpipe<T, CALC_TYPE, DQ_FIXPIPE_CONFIG>(outTensor[offset], mm3L0CBuffer.GetTensor<CALC_TYPE>(),
-                                                         fixpipeParams);
-            } else {
-                int64_t offset =
-                    SPLIT_AXIS == BN2 ? GetBlockIdx() * CUBE_BASEM * HEAD_DIM_ALIGN : runInfo.commonRunInfo.queryOffset;
-                if constexpr (IS_BN2_MULTIBLK) {
-                    offset = GetBlockIdx() * (AlignTo128(constInfo.commonConstInfo.s1Size) * HEAD_DIM_ALIGN);
-                    offset += runInfo.commonRunInfo.s1oIdx * CUBE_BASEM * HEAD_DIM_ALIGN;
-                }
-                Fixpipe<T, CALC_TYPE, DQ_FIXPIPE_CONFIG>(outTensor[offset + gmNOffset],
-                                                         mm3L0CBuffer.GetTensor<CALC_TYPE>(), fixpipeParams);
-            }
-            if (needAtomic) {
-                SetAtomicNone();
-            }
+            StoreDqRowMajor<T, IS_WRITE_UB>(outTensor, mm3L0CBuffer, constInfo, runInfo, realN, gmNOffset);
         } else {
-            FixpipeParamsC310<CO2Layout::NZ> fixpipeParams;
-            fixpipeParams.nSize = constInfo.dAlign16;
-            fixpipeParams.mSize = runInfo.commonRunInfo.s1RealSize;
-            fixpipeParams.srcStride = AlignTo16(fixpipeParams.mSize);
-            fixpipeParams.dstStride = fixpipeParams.mSize * C0_SIZE;
-            fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
-            constexpr static FixpipeConfig DQ_FIXPIPE_CONFIG = {CO2Layout::NZ, IS_WRITE_UB};
-            SetAtomicAdd<CALC_TYPE>();
-            int64_t offset = 0;
-            if constexpr (IS_TND) {
-                if (unlikely(runInfo.commonRunInfo.boIdx == 0)) {
-                    offset = runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.gSize *
-                                 runInfo.commonRunInfo.actualS1Size * constInfo.dAlign16 +
-                             runInfo.commonRunInfo.goIdx * runInfo.commonRunInfo.actualS1Size * constInfo.dAlign16 +
-                             runInfo.commonRunInfo.s1oIdx * CUBE_BASEM * constInfo.dAlign16;
-                } else {
-                    offset = ((__gm__ int64_t*)constInfo.seqS1_addr)[runInfo.commonRunInfo.boIdx - 1] *
-                                 constInfo.n2Size * constInfo.commonConstInfo.gSize * constInfo.dAlign16 +
-                             runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.gSize *
-                                 runInfo.commonRunInfo.actualS1Size * constInfo.dAlign16 +
-                             runInfo.commonRunInfo.goIdx * runInfo.commonRunInfo.actualS1Size * constInfo.dAlign16 +
-                             runInfo.commonRunInfo.s1oIdx * CUBE_BASEM * constInfo.dAlign16;
-                }
-            } else {
-                offset = runInfo.commonRunInfo.boIdx * constInfo.n2Size * constInfo.commonConstInfo.gS1 *
-                             constInfo.dAlign16 +
-                         runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.gS1 * constInfo.dAlign16 +
-                         runInfo.commonRunInfo.goIdx * constInfo.commonConstInfo.s1Size * constInfo.dAlign16 +
-                         runInfo.commonRunInfo.s1oIdx * CUBE_BASEM * constInfo.dAlign16;
-            }
-            Fixpipe<T, CALC_TYPE, DQ_FIXPIPE_CONFIG>(outTensor[offset + gmNOffset], mm3L0CBuffer.GetTensor<CALC_TYPE>(),
-                                                     fixpipeParams);
-            SetAtomicNone();
+            StoreDqNz<T, IS_WRITE_UB>(outTensor, mm3L0CBuffer, constInfo, runInfo, gmNOffset);
         }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::LoadDqKeyTile(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                  uint32_t baseD,
+                                                                  MutexBuffer<BufferType::L1>& kL1Buffer,
+                                                                  LocalTensor<INPUT_TYPE>& kL1Tensor, uint32_t n,
+                                                                  uint32_t realN, uint64_t gmNOffset)
+{
+    Nd2NzParams nd2NzParams;
+    if constexpr (IS_L1_PRELOAD || IS_L1_REUSE) {
+        if (n == 0) {
+            kL1Buffer = kL1Buf.GetReused(runInfo.isNextS2IdxNoChange);
+        }
+        kL1Tensor = kL1Buffer.template GetTensor<INPUT_TYPE>()[n * runInfo.commonRunInfo.s2AlignedSize * baseD];
+    } else {
+        // load right matrix to L1
+        if constexpr (IS_FP32_D_EXCEED_256) {
+            kL1Buffer = fp32L1Buf2.Get();
+        } else {
+            kL1Buffer = commonL1Buf.Get();
+        }
+        kL1Buffer.LockProd();
+        kL1Tensor = kL1Buffer.template GetTensor<INPUT_TYPE>();
+        nd2NzParams.ndNum = 1;
+        nd2NzParams.nValue = runInfo.commonRunInfo.s2RealSize;
+        nd2NzParams.dValue = realN;
+        nd2NzParams.srcNdMatrixStride = 0;
+        nd2NzParams.srcDValue = constInfo.mm2Kb;
+        nd2NzParams.dstNzC0Stride = runInfo.commonRunInfo.s2AlignedSize;
+        nd2NzParams.dstNzNStride = 1;
+        nd2NzParams.dstNzMatrixStride = 0;
+        DataCopy(kL1Tensor, this->keyGm[runInfo.commonRunInfo.keyOffset + gmNOffset], nd2NzParams);
+        kL1Buffer.UnlockProd();
+    }
+    if constexpr (NeedLockL1EachNLoop()) {
+        kL1Buffer.LockCons();
+    } else {
+        if (n == 0) {
+            kL1Buffer.LockCons();
+        }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::MultiplyDsKey(
+    MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& dSL1Buffer, FagRunInfo& runInfo, LocalTensor<INPUT_TYPE>& kL1Tensor,
+    uint32_t realN, MutexBuffer<BufferType::L0C>& mm3L0CBuffer)
+{
+    MMParam param = {(uint32_t)runInfo.commonRunInfo.s1RealSize, // singleM
+                     realN,                                      // singleN
+                     (uint32_t)runInfo.commonRunInfo.s2RealSize, // singleK
+                     false,                                      // isLeftTranspose
+                     false,                                      // isRightTranspose
+                     true,
+                     true,
+                     ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE};
+    if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
+        MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
+                        ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf,
+                                      mm3L0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else if constexpr (IS_FP32_INPUT) {
+        MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
+                     ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf,
+                                   mm3L0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else {
+        MatmulNMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
+                     ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf,
+                                   mm3L0CBuffer.GetTensor<CALC_TYPE>(), param);
     }
 }
 
@@ -1001,75 +1109,16 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDsK(
     MutexBuffer<BufferType::L1> kL1Buffer;
     LocalTensor<INPUT_TYPE> kL1Tensor;
     for (uint32_t n = 0; n < nLoops; ++n) {
-        uint32_t realN = dimSize;
-        if (isSplitN) {
-            realN = SPLIT_BASE_D;
-            if (n == nLoops - 1) {
-                uint32_t tailSize = dimSize % SPLIT_BASE_D;
-                realN = tailSize ? tailSize : SPLIT_BASE_D;
-            }
-        }
+        uint32_t realN = SplitGradientTileWidth(dimSize, isSplitN, n, nLoops);
         uint64_t gmNOffset = n * baseD;
-        Nd2NzParams nd2NzParams;
-        if constexpr (IS_L1_PRELOAD || IS_L1_REUSE) {
-            if (n == 0) {
-                kL1Buffer = kL1Buf.GetReused(runInfo.isNextS2IdxNoChange);
-            }
-            kL1Tensor = kL1Buffer.template GetTensor<INPUT_TYPE>()[n * runInfo.commonRunInfo.s2AlignedSize * baseD];
-        } else {
-            // load right matrix to L1
-            if constexpr (IS_FP32_D_EXCEED_256) {
-                kL1Buffer = fp32L1Buf2.Get();
-            } else {
-                kL1Buffer = commonL1Buf.Get();
-            }
-            kL1Buffer.LockProd();
-            kL1Tensor = kL1Buffer.template GetTensor<INPUT_TYPE>();
-            nd2NzParams.ndNum = 1;
-            nd2NzParams.nValue = runInfo.commonRunInfo.s2RealSize;
-            nd2NzParams.dValue = realN;
-            nd2NzParams.srcNdMatrixStride = 0;
-            nd2NzParams.srcDValue = constInfo.mm2Kb;
-            nd2NzParams.dstNzC0Stride = runInfo.commonRunInfo.s2AlignedSize;
-            nd2NzParams.dstNzNStride = 1;
-            nd2NzParams.dstNzMatrixStride = 0;
-            DataCopy(kL1Tensor, this->keyGm[runInfo.commonRunInfo.keyOffset + gmNOffset], nd2NzParams);
-            kL1Buffer.UnlockProd();
-        }
-        if constexpr (NeedLockL1EachNLoop()) {
-            kL1Buffer.LockCons();
-        } else {
-            if (n == 0) {
-                kL1Buffer.LockCons();
-            }
-        }
+        LoadDqKeyTile(constInfo, runInfo, baseD, kL1Buffer, kL1Tensor, n, realN, gmNOffset);
 
         MutexBuffer<BufferType::L0C> mm3L0CBuffer = GetMmL0CBuffer();
         // load l1 to l0ab + mmad
         if constexpr (!ENABLE_UNITFLAG) {
             mm3L0CBuffer.LockProd(); // 反向同步
         }
-        MMParam param = {(uint32_t)runInfo.commonRunInfo.s1RealSize, // singleM
-                         realN,                                      // singleN
-                         (uint32_t)runInfo.commonRunInfo.s2RealSize, // singleK
-                         false,                                      // isLeftTranspose
-                         false,                                      // isRightTranspose
-                         true,
-                         true,
-                         ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE};
-        if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
-            MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
-                            ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf,
-                                          mm3L0CBuffer.GetTensor<CALC_TYPE>(), param);
-        } else if constexpr (IS_FP32_INPUT) {
-            MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
-                         ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf,
-                                       mm3L0CBuffer.GetTensor<CALC_TYPE>(), param);
-        } else {
-            MatmulNMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
-                         ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf,
-                                       mm3L0CBuffer.GetTensor<CALC_TYPE>(), param);
-        }
+        MultiplyDsKey(dSL1Buffer, runInfo, kL1Tensor, realN, mm3L0CBuffer);
         if constexpr (NeedLockL1EachNLoop()) {
             kL1Buffer.UnlockCons();
         } else {
@@ -1086,6 +1135,67 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDsK(
         if constexpr (!ENABLE_UNITFLAG) {
             mm3L0CBuffer.UnlockCons();
         }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::LoadDeterDqKey(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                   uint32_t realN,
+                                                                   MutexBuffer<BufferType::L1>& kL1Buffer,
+                                                                   LocalTensor<INPUT_TYPE>& kL1Tensor,
+                                                                   uint64_t gmNOffset)
+{
+    Nd2NzParams nd2NzParams;
+    if constexpr (IS_L1_PRELOAD || IS_L1_REUSE) {
+        kL1Buffer = kL1Buf.GetReused(runInfo.isNextS2IdxNoChange);
+        kL1Tensor = kL1Buffer.template GetTensor<INPUT_TYPE>();
+    } else {
+        // load right matrix to L1
+        if constexpr (IS_FP32_D_EXCEED_256) {
+            kL1Buffer = fp32L1Buf2.Get();
+        } else {
+            kL1Buffer = commonL1Buf.Get();
+        }
+        kL1Buffer.LockProd();
+        kL1Tensor = kL1Buffer.template GetTensor<INPUT_TYPE>();
+        nd2NzParams.ndNum = 1;
+        nd2NzParams.nValue = runInfo.commonRunInfo.s2RealSize;
+        nd2NzParams.dValue = realN;
+        nd2NzParams.srcNdMatrixStride = 0;
+        nd2NzParams.srcDValue = constInfo.mm2Kb;
+        nd2NzParams.dstNzC0Stride = runInfo.commonRunInfo.s2AlignedSize;
+        nd2NzParams.dstNzNStride = 1;
+        nd2NzParams.dstNzMatrixStride = 0;
+        DataCopy(kL1Tensor, this->keyGm[runInfo.commonRunInfo.keyOffset + gmNOffset], nd2NzParams);
+        kL1Buffer.UnlockProd();
+    }
+    kL1Buffer.LockCons();
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::MultiplyDeterDsKey(
+    FagRunInfo& runInfo, MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& dSL1Buffer, uint32_t realN,
+    LocalTensor<INPUT_TYPE>& kL1Tensor, MutexBuffer<BufferType::L0C>& mm3L0CBuffer)
+{
+    MMParam param = {(uint32_t)CUBE_BASEM,                       // singleM
+                     realN,                                      // singleN
+                     (uint32_t)runInfo.commonRunInfo.s2RealSize, // singleK
+                     false,                                      // isLeftTranspose
+                     false,                                      // isRightTranspose
+                     true,
+                     true};
+    if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
+        MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
+                        ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf,
+                                      mm3L0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else if constexpr (IS_FP32_INPUT) {
+        MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
+                     ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf,
+                                   mm3L0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else {
+        MatmulNMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
+                     ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf,
+                                   mm3L0CBuffer.GetTensor<CALC_TYPE>(), param);
     }
 }
 
@@ -1107,55 +1217,12 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDsKOlderDeter(
         MutexBuffer<BufferType::L1> kL1Buffer;
         LocalTensor<INPUT_TYPE> kL1Tensor;
         uint64_t gmNOffset = n * baseD;
-        Nd2NzParams nd2NzParams;
-        if constexpr (IS_L1_PRELOAD || IS_L1_REUSE) {
-            kL1Buffer = kL1Buf.GetReused(runInfo.isNextS2IdxNoChange);
-            kL1Tensor = kL1Buffer.template GetTensor<INPUT_TYPE>();
-        } else {
-            // load right matrix to L1
-            if constexpr (IS_FP32_D_EXCEED_256) {
-                kL1Buffer = fp32L1Buf2.Get();
-            } else {
-                kL1Buffer = commonL1Buf.Get();
-            }
-            kL1Buffer.LockProd();
-            kL1Tensor = kL1Buffer.template GetTensor<INPUT_TYPE>();
-            nd2NzParams.ndNum = 1;
-            nd2NzParams.nValue = runInfo.commonRunInfo.s2RealSize;
-            nd2NzParams.dValue = realN;
-            nd2NzParams.srcNdMatrixStride = 0;
-            nd2NzParams.srcDValue = constInfo.mm2Kb;
-            nd2NzParams.dstNzC0Stride = runInfo.commonRunInfo.s2AlignedSize;
-            nd2NzParams.dstNzNStride = 1;
-            nd2NzParams.dstNzMatrixStride = 0;
-            DataCopy(kL1Tensor, this->keyGm[runInfo.commonRunInfo.keyOffset + gmNOffset], nd2NzParams);
-            kL1Buffer.UnlockProd();
-        }
-        kL1Buffer.LockCons();
+        LoadDeterDqKey(constInfo, runInfo, realN, kL1Buffer, kL1Tensor, gmNOffset);
 
         MutexBuffer<BufferType::L0C> mm3L0CBuffer = GetMmL0CBuffer();
         // load l1 to l0ab + mmad
-        mm3L0CBuffer.LockProd();                                     // 反向同步
-        MMParam param = {(uint32_t)CUBE_BASEM,                       // singleM
-                         realN,                                      // singleN
-                         (uint32_t)runInfo.commonRunInfo.s2RealSize, // singleK
-                         false,                                      // isLeftTranspose
-                         false,                                      // isRightTranspose
-                         true,
-                         true};
-        if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
-            MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
-                            ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf,
-                                          mm3L0CBuffer.GetTensor<CALC_TYPE>(), param);
-        } else if constexpr (IS_FP32_INPUT) {
-            MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
-                         ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf,
-                                       mm3L0CBuffer.GetTensor<CALC_TYPE>(), param);
-        } else {
-            MatmulNMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DQ_L0_SPLIT_K, ABLayout::MK,
-                         ABLayout::KN>(dSL1Buffer.GetTensor<INPUT_TYPE>(), kL1Tensor, l0aBuf, l0bBuf,
-                                       mm3L0CBuffer.GetTensor<CALC_TYPE>(), param);
-        }
+        mm3L0CBuffer.LockProd(); // 反向同步
+        MultiplyDeterDsKey(runInfo, dSL1Buffer, realN, kL1Tensor, mm3L0CBuffer);
 
         kL1Buffer.UnlockCons();
 
@@ -1187,6 +1254,109 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDsKOlderDeter(
 
 TEMPLATES_DEF_NO_DEFAULT
 template <typename T, bool IS_WRITE_UB>
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::WriteDkTile(typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor,
+                                                                MutexBuffer<BufferType::L0C>& dkL0CBuffer,
+                                                                FagRunInfo& runInfo, uint64_t gmNOffset,
+                                                                FixpipeParamsC310<CO2Layout::ROW_MAJOR>& fixpipeParams)
+{
+    constexpr static FixpipeConfig DK_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, IS_WRITE_UB};
+    if constexpr (IS_ROPE) {
+        int64_t offset = runInfo.keyOffsetWithRope;
+        if constexpr (SPLIT_AXIS == BN2) {
+            offset = GetBlockIdx() * CUBE_BASEN * HEAD_DIM_ALIGN;
+        }
+        Fixpipe<T, CALC_TYPE, DK_FIXPIPE_CONFIG>(outTensor[offset], dkL0CBuffer.GetTensor<CALC_TYPE>(), fixpipeParams);
+    } else {
+        int64_t offset = 0;
+        if constexpr (SPLIT_AXIS == BN2S2) {
+            if (runInfo.specialS2Index != -1) {
+                offset = runInfo.specialS2Index * CUBE_BASEM * HEAD_DIM_ALIGN * NUM_TWO;
+            } else {
+                offset = GetBlockIdx() * CUBE_BASEN * HEAD_DIM_ALIGN;
+            }
+        } else if constexpr (SPLIT_AXIS == BN2) {
+            offset = GetBlockIdx() * CUBE_BASEN * HEAD_DIM_ALIGN;
+        } else {
+            offset = runInfo.commonRunInfo.keyOffset;
+        }
+
+        Fixpipe<T, CALC_TYPE, DK_FIXPIPE_CONFIG>(outTensor[offset + gmNOffset], dkL0CBuffer.GetTensor<CALC_TYPE>(),
+                                                 fixpipeParams);
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+template <typename T, bool IS_WRITE_UB>
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::StoreDkRowMajor(
+    typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor, MutexBuffer<BufferType::L0C>& dkL0CBuffer,
+    FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t realN, uint64_t gmNOffset)
+{
+    bool needAtomic = SPLIT_AXIS == BN2GS1S2 ||
+                      (!IS_DKV_RESIDENT_L0C && !isDkvL0CResidentForD192Dv128 && runInfo.isS2IdxNoChange) ||
+                      (SPLIT_AXIS == BN2S2 && !runInfo.isFirstBlock && (runInfo.specialS2Index != -1));
+    if constexpr (IS_BN2_MULTIBLK) {
+        needAtomic = (!IS_DKV_RESIDENT_L0C && runInfo.isS2IdxNoChange);
+    }
+    FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
+    fixpipeParams.nSize = realN;
+    fixpipeParams.mSize = runInfo.commonRunInfo.s2RealSize;
+    fixpipeParams.srcStride = runInfo.commonRunInfo.s2AlignedSize;
+    fixpipeParams.dstStride = SPLIT_AXIS != BN2GS1S2 ? AlignTo16(constInfo.commonConstInfo.dSize) : constInfo.mm4Kb;
+    fixpipeParams.dualDstCtl = 0;
+    fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
+    fixpipeParams.params.ndNum = 1;
+    fixpipeParams.params.srcNdStride = 0;
+    fixpipeParams.params.dstNdStride = 0;
+    constexpr static FixpipeConfig DK_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, IS_WRITE_UB};
+    if (needAtomic) {
+        SetAtomicAdd<CALC_TYPE>();
+    }
+    WriteDkTile<T, IS_WRITE_UB>(outTensor, dkL0CBuffer, runInfo, gmNOffset, fixpipeParams);
+    if (needAtomic) {
+        SetAtomicNone();
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+template <typename T, bool IS_WRITE_UB>
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::StoreDkNz(typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor,
+                                                              MutexBuffer<BufferType::L0C>& dkL0CBuffer,
+                                                              FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                              uint64_t gmNOffset)
+{
+    FixpipeParamsC310<CO2Layout::NZ> fixpipeParams;
+    fixpipeParams.nSize = constInfo.dAlign16;
+    fixpipeParams.mSize = runInfo.commonRunInfo.s2RealSize;
+    fixpipeParams.srcStride = runInfo.commonRunInfo.s2AlignedSize;
+    fixpipeParams.dstStride = fixpipeParams.mSize * C0_SIZE;
+    fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
+    constexpr static FixpipeConfig DK_FIXPIPE_CONFIG = {CO2Layout::NZ, false};
+    SetAtomicAdd<CALC_TYPE>();
+    int64_t offset = 0;
+    if constexpr (IS_TND) {
+        if (unlikely(runInfo.commonRunInfo.boIdx == 0)) {
+            offset = runInfo.commonRunInfo.n2oIdx * runInfo.commonRunInfo.actualS2Size * constInfo.dAlign16 +
+                     runInfo.s2oIdx * CUBE_BASEN * constInfo.dAlign16;
+        } else {
+            offset = ((__gm__ int64_t*)constInfo.seqS2_addr)[runInfo.commonRunInfo.boIdx - 1] * constInfo.n2Size *
+                         constInfo.dAlign16 +
+                     runInfo.commonRunInfo.n2oIdx * runInfo.commonRunInfo.actualS2Size * constInfo.dAlign16 +
+                     runInfo.s2oIdx * CUBE_BASEN * constInfo.dAlign16;
+        }
+    } else {
+        offset =
+            runInfo.commonRunInfo.boIdx * constInfo.n2Size * constInfo.commonConstInfo.s2Size * constInfo.dAlign16 +
+            runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.s2Size * constInfo.dAlign16 +
+            runInfo.s2oIdx * CUBE_BASEN * constInfo.dAlign16;
+    }
+
+    Fixpipe<T, CALC_TYPE, DK_FIXPIPE_CONFIG>(outTensor[offset + gmNOffset], dkL0CBuffer.GetTensor<CALC_TYPE>(),
+                                             fixpipeParams);
+    SetAtomicNone();
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+template <typename T, bool IS_WRITE_UB>
 __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDsQFixpout(
     typename DqkvResPos<T, IS_WRITE_UB>::PosType outTensor, MutexBuffer<BufferType::L0C> dkL0CBuffer,
     FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t realN, uint64_t gmNOffset, bool isFixpOut)
@@ -1212,87 +1382,91 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDsQFixpout(
         // fixp2gm
         if (isFixpOut) {
             if constexpr (!IS_NZ_OUT) {
-                bool needAtomic = SPLIT_AXIS == BN2GS1S2 ||
-                                  (!IS_DKV_RESIDENT_L0C && !isDkvL0CResidentForD192Dv128 && runInfo.isS2IdxNoChange) ||
-                                  (SPLIT_AXIS == BN2S2 && !runInfo.isFirstBlock && (runInfo.specialS2Index != -1));
-                if constexpr (IS_BN2_MULTIBLK) {
-                    needAtomic = (!IS_DKV_RESIDENT_L0C && runInfo.isS2IdxNoChange);
-                }
-                FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
-                fixpipeParams.nSize = realN;
-                fixpipeParams.mSize = runInfo.commonRunInfo.s2RealSize;
-                fixpipeParams.srcStride = runInfo.commonRunInfo.s2AlignedSize;
-                fixpipeParams.dstStride =
-                    SPLIT_AXIS != BN2GS1S2 ? AlignTo16(constInfo.commonConstInfo.dSize) : constInfo.mm4Kb;
-                fixpipeParams.dualDstCtl = 0;
-                fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
-                fixpipeParams.params.ndNum = 1;
-                fixpipeParams.params.srcNdStride = 0;
-                fixpipeParams.params.dstNdStride = 0;
-                constexpr static FixpipeConfig DK_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, IS_WRITE_UB};
-                if (needAtomic) {
-                    SetAtomicAdd<CALC_TYPE>();
-                }
-                if constexpr (IS_ROPE) {
-                    int64_t offset = runInfo.keyOffsetWithRope;
-                    if constexpr (SPLIT_AXIS == BN2) {
-                        offset = GetBlockIdx() * CUBE_BASEN * HEAD_DIM_ALIGN;
-                    }
-                    Fixpipe<T, CALC_TYPE, DK_FIXPIPE_CONFIG>(outTensor[offset], dkL0CBuffer.GetTensor<CALC_TYPE>(),
-                                                             fixpipeParams);
-                } else {
-                    int64_t offset = 0;
-                    if constexpr (SPLIT_AXIS == BN2S2) {
-                        if (runInfo.specialS2Index != -1) {
-                            offset = runInfo.specialS2Index * CUBE_BASEM * HEAD_DIM_ALIGN * NUM_TWO;
-                        } else {
-                            offset = GetBlockIdx() * CUBE_BASEN * HEAD_DIM_ALIGN;
-                        }
-                    } else if constexpr (SPLIT_AXIS == BN2) {
-                        offset = GetBlockIdx() * CUBE_BASEN * HEAD_DIM_ALIGN;
-                    } else {
-                        offset = runInfo.commonRunInfo.keyOffset;
-                    }
-
-                    Fixpipe<T, CALC_TYPE, DK_FIXPIPE_CONFIG>(outTensor[offset + gmNOffset],
-                                                             dkL0CBuffer.GetTensor<CALC_TYPE>(), fixpipeParams);
-                }
-                if (needAtomic) {
-                    SetAtomicNone();
-                }
+                StoreDkRowMajor<T, IS_WRITE_UB>(outTensor, dkL0CBuffer, constInfo, runInfo, realN, gmNOffset);
             } else {
-                FixpipeParamsC310<CO2Layout::NZ> fixpipeParams;
-                fixpipeParams.nSize = constInfo.dAlign16;
-                fixpipeParams.mSize = runInfo.commonRunInfo.s2RealSize;
-                fixpipeParams.srcStride = runInfo.commonRunInfo.s2AlignedSize;
-                fixpipeParams.dstStride = fixpipeParams.mSize * C0_SIZE;
-                fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
-                constexpr static FixpipeConfig DK_FIXPIPE_CONFIG = {CO2Layout::NZ, false};
-                SetAtomicAdd<CALC_TYPE>();
-                int64_t offset = 0;
-                if constexpr (IS_TND) {
-                    if (unlikely(runInfo.commonRunInfo.boIdx == 0)) {
-                        offset =
-                            runInfo.commonRunInfo.n2oIdx * runInfo.commonRunInfo.actualS2Size * constInfo.dAlign16 +
-                            runInfo.s2oIdx * CUBE_BASEN * constInfo.dAlign16;
-                    } else {
-                        offset =
-                            ((__gm__ int64_t*)constInfo.seqS2_addr)[runInfo.commonRunInfo.boIdx - 1] *
-                                constInfo.n2Size * constInfo.dAlign16 +
-                            runInfo.commonRunInfo.n2oIdx * runInfo.commonRunInfo.actualS2Size * constInfo.dAlign16 +
-                            runInfo.s2oIdx * CUBE_BASEN * constInfo.dAlign16;
-                    }
-                } else {
-                    offset = runInfo.commonRunInfo.boIdx * constInfo.n2Size * constInfo.commonConstInfo.s2Size *
-                                 constInfo.dAlign16 +
-                             runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.s2Size * constInfo.dAlign16 +
-                             runInfo.s2oIdx * CUBE_BASEN * constInfo.dAlign16;
-                }
-
-                Fixpipe<T, CALC_TYPE, DK_FIXPIPE_CONFIG>(outTensor[offset + gmNOffset],
-                                                         dkL0CBuffer.GetTensor<CALC_TYPE>(), fixpipeParams);
-                SetAtomicNone();
+                StoreDkNz<T, IS_WRITE_UB>(outTensor, dkL0CBuffer, constInfo, runInfo, gmNOffset);
             }
+        }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::LoadDkQueryTile(
+    FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t baseD, MutexBuffer<BufferType::L1>& qL1Buffer,
+    LocalTensor<INPUT_TYPE>& qL1Tensor, uint32_t n, uint32_t realN, uint64_t gmNOffset, Nd2NzParams& nd2NzParams)
+{
+    if constexpr (IS_L1_PRELOAD || IS_L1_REUSE) {
+        if (n == 0) {
+            qL1Buffer = qL1Buf.GetReused();
+        }
+        qL1Tensor = qL1Buffer.template GetTensor<INPUT_TYPE>()[n * runInfo.s1AlignedSize * baseD]; // 切d场景存在偏移
+    } else {
+        if constexpr (IS_FP32_D_EXCEED_256) {
+            qL1Buffer = fp32L1Buf1.Get();
+        } else {
+            qL1Buffer = commonL1Buf.Get();
+        }
+        qL1Buffer.LockProd();
+        qL1Tensor = qL1Buffer.template GetTensor<INPUT_TYPE>();
+        nd2NzParams.ndNum = 1;
+        nd2NzParams.nValue = runInfo.commonRunInfo.s1RealSize;
+        nd2NzParams.dValue = realN;
+        nd2NzParams.srcNdMatrixStride = 0;
+        nd2NzParams.srcDValue = constInfo.mm2Ka;
+        nd2NzParams.dstNzC0Stride = runInfo.s1AlignedSize;
+        nd2NzParams.dstNzNStride = 1;
+        nd2NzParams.dstNzMatrixStride = 0;
+        DataCopy(qL1Tensor, this->queryGm[runInfo.commonRunInfo.queryOffset + gmNOffset], nd2NzParams);
+        qL1Buffer.UnlockProd();
+    }
+    if constexpr (NeedLockL1EachNLoop()) {
+        qL1Buffer.LockCons();
+    } else {
+        if (n == 0) {
+            qL1Buffer.LockCons();
+        }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::MultiplyDsQuery(FagRunInfo& runInfo,
+                                                                    LocalTensor<INPUT_TYPE>& dsL1Tensor,
+                                                                    LocalTensor<INPUT_TYPE>& qL1Tensor, uint32_t realN,
+                                                                    MutexBuffer<BufferType::L0C>& dkL0CBuffer,
+                                                                    bool enPartialSum, bool isFixpOut)
+{
+    MMParam param = {(uint32_t)runInfo.commonRunInfo.s2RealSize, // singleM
+                     realN,                                      // singleN
+                     (uint32_t)runInfo.commonRunInfo.s1RealSize, // singleK
+                     true,                                       // isLeftTranspose
+                     false,                                      // isRightTranspose
+                     true,
+                     !enPartialSum,
+                     !ENABLE_UNITFLAG ? UNITFLAG_DISABLE : (isFixpOut ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_ENABLE)};
+    if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
+        MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
+                        ABLayout::KN>(dsL1Tensor, qL1Tensor, l0aBuf, l0bBuf, dkL0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else if constexpr (IS_FP32_INPUT) {
+        MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
+                     ABLayout::KN>(dsL1Tensor, qL1Tensor, l0aBuf, l0bBuf, dkL0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else {
+        MatmulNMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
+                     ABLayout::KN>(dsL1Tensor, qL1Tensor, l0aBuf, l0bBuf, dkL0CBuffer.GetTensor<CALC_TYPE>(), param);
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::SetDkAccumulation(FagRunInfo& runInfo, bool& enPartialSum,
+                                                                      bool& isFixpOut)
+{
+    if constexpr (!IS_DETER_OLD(DETER_SPARSE_TYPE)) {
+        if ((IS_DKV_RESIDENT_L0C || isDkvL0CResidentForD192Dv128) && !(SPLIT_AXIS == BN2)) {
+            enPartialSum = runInfo.isS2IdxNoChange;
+            isFixpOut = !runInfo.isNextS2IdxNoChange;
+        }
+        if constexpr (IS_BN2_MULTIBLK && IS_DKV_RESIDENT_L0C) {
+            enPartialSum = runInfo.isS2IdxNoChange;
+            isFixpOut = !runInfo.isNextS2IdxNoChange;
         }
     }
 }
@@ -1317,49 +1491,11 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDsQ(
     MutexBuffer<BufferType::L1> qL1Buffer;
     LocalTensor<INPUT_TYPE> qL1Tensor;
     for (uint32_t n = 0; n < nLoops; ++n) {
-        uint32_t realN = dimSize;
-        if (isSplitN) {
-            realN = SPLIT_BASE_D;
-            if (n == nLoops - 1) {
-                uint32_t tailSize = dimSize % SPLIT_BASE_D;
-                realN = tailSize ? tailSize : SPLIT_BASE_D;
-            }
-        }
+        uint32_t realN = SplitGradientTileWidth(dimSize, isSplitN, n, nLoops);
         uint64_t gmNOffset = n * baseD;
         Nd2NzParams nd2NzParams;
         // load right matrix to L1
-        if constexpr (IS_L1_PRELOAD || IS_L1_REUSE) {
-            if (n == 0) {
-                qL1Buffer = qL1Buf.GetReused();
-            }
-            qL1Tensor =
-                qL1Buffer.template GetTensor<INPUT_TYPE>()[n * runInfo.s1AlignedSize * baseD]; // 切d场景存在偏移
-        } else {
-            if constexpr (IS_FP32_D_EXCEED_256) {
-                qL1Buffer = fp32L1Buf1.Get();
-            } else {
-                qL1Buffer = commonL1Buf.Get();
-            }
-            qL1Buffer.LockProd();
-            qL1Tensor = qL1Buffer.template GetTensor<INPUT_TYPE>();
-            nd2NzParams.ndNum = 1;
-            nd2NzParams.nValue = runInfo.commonRunInfo.s1RealSize;
-            nd2NzParams.dValue = realN;
-            nd2NzParams.srcNdMatrixStride = 0;
-            nd2NzParams.srcDValue = constInfo.mm2Ka;
-            nd2NzParams.dstNzC0Stride = runInfo.s1AlignedSize;
-            nd2NzParams.dstNzNStride = 1;
-            nd2NzParams.dstNzMatrixStride = 0;
-            DataCopy(qL1Tensor, this->queryGm[runInfo.commonRunInfo.queryOffset + gmNOffset], nd2NzParams);
-            qL1Buffer.UnlockProd();
-        }
-        if constexpr (NeedLockL1EachNLoop()) {
-            qL1Buffer.LockCons();
-        } else {
-            if (n == 0) {
-                qL1Buffer.LockCons();
-            }
-        }
+        LoadDkQueryTile(constInfo, runInfo, baseD, qL1Buffer, qL1Tensor, n, realN, gmNOffset, nd2NzParams);
 
         MutexBuffer<BufferType::L0C> dkL0CBuffer = GetDkL0CBuffer();
         // load l1 to l0ab + mmad
@@ -1369,37 +1505,8 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDsQ(
         bool enPartialSum = false; // control l0c accumulate sum
         bool isFixpOut = true;
 
-        if constexpr (!IS_DETER_OLD(DETER_SPARSE_TYPE)) {
-            if ((IS_DKV_RESIDENT_L0C || isDkvL0CResidentForD192Dv128) && !(SPLIT_AXIS == BN2)) {
-                enPartialSum = runInfo.isS2IdxNoChange;
-                isFixpOut = !runInfo.isNextS2IdxNoChange;
-            }
-            if constexpr (IS_BN2_MULTIBLK && IS_DKV_RESIDENT_L0C) {
-                enPartialSum = runInfo.isS2IdxNoChange;
-                isFixpOut = !runInfo.isNextS2IdxNoChange;
-            }
-        }
-        MMParam param = {(uint32_t)runInfo.commonRunInfo.s2RealSize, // singleM
-                         realN,                                      // singleN
-                         (uint32_t)runInfo.commonRunInfo.s1RealSize, // singleK
-                         true,                                       // isLeftTranspose
-                         false,                                      // isRightTranspose
-                         true,
-                         !enPartialSum,
-                         !ENABLE_UNITFLAG ? UNITFLAG_DISABLE : (isFixpOut ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_ENABLE)};
-        if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
-            MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
-                            ABLayout::KN>(dsL1Tensor, qL1Tensor, l0aBuf, l0bBuf, dkL0CBuffer.GetTensor<CALC_TYPE>(),
-                                          param);
-        } else if constexpr (IS_FP32_INPUT) {
-            MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
-                         ABLayout::KN>(dsL1Tensor, qL1Tensor, l0aBuf, l0bBuf, dkL0CBuffer.GetTensor<CALC_TYPE>(),
-                                       param);
-        } else {
-            MatmulNMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
-                         ABLayout::KN>(dsL1Tensor, qL1Tensor, l0aBuf, l0bBuf, dkL0CBuffer.GetTensor<CALC_TYPE>(),
-                                       param);
-        }
+        SetDkAccumulation(runInfo, enPartialSum, isFixpOut);
+        MultiplyDsQuery(runInfo, dsL1Tensor, qL1Tensor, realN, dkL0CBuffer, enPartialSum, isFixpOut);
         if constexpr (NeedLockL1EachNLoop()) {
             qL1Buffer.UnlockCons();
         } else {
@@ -1416,6 +1523,64 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDsQ(
         if constexpr (!ENABLE_UNITFLAG) {
             dkL0CBuffer.UnlockCons();
         }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::LoadDeterDkQuery(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                     uint32_t realN,
+                                                                     MutexBuffer<BufferType::L1>& qL1Buffer,
+                                                                     LocalTensor<INPUT_TYPE>& qL1Tensor,
+                                                                     uint64_t gmNOffset, Nd2NzParams& nd2NzParams)
+{
+    if constexpr (IS_L1_PRELOAD || IS_L1_REUSE) {
+        qL1Buffer = qL1Buf.GetReused();
+        qL1Tensor = qL1Buffer.template GetTensor<INPUT_TYPE>();
+    } else {
+        if constexpr (IS_FP32_D_EXCEED_256) {
+            qL1Buffer = fp32L1Buf1.Get();
+        } else {
+            qL1Buffer = commonL1Buf.Get();
+        }
+        qL1Buffer.LockProd();
+        qL1Tensor = qL1Buffer.template GetTensor<INPUT_TYPE>();
+        nd2NzParams.ndNum = 1;
+        nd2NzParams.nValue = runInfo.commonRunInfo.s1RealSize;
+        nd2NzParams.dValue = realN;
+        nd2NzParams.srcNdMatrixStride = 0;
+        nd2NzParams.srcDValue = constInfo.mm2Ka;
+        nd2NzParams.dstNzC0Stride = runInfo.s1AlignedSize;
+        nd2NzParams.dstNzNStride = 1;
+        nd2NzParams.dstNzMatrixStride = 0;
+        DataCopy(qL1Tensor, this->queryGm[runInfo.commonRunInfo.queryOffset + gmNOffset], nd2NzParams);
+        qL1Buffer.UnlockProd();
+    }
+    qL1Buffer.LockCons();
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::MultiplyDeterDsQuery(FagRunInfo& runInfo,
+                                                                         LocalTensor<INPUT_TYPE>& dsL1Tensor,
+                                                                         uint32_t realN,
+                                                                         LocalTensor<INPUT_TYPE>& qL1Tensor,
+                                                                         MutexBuffer<BufferType::L0C>& dkL0CBuffer)
+{
+    MMParam param = {(uint32_t)CUBE_BASEN,                       // singleM
+                     realN,                                      // singleN
+                     (uint32_t)runInfo.commonRunInfo.s1RealSize, // singleK
+                     true,                                       // isLeftTranspose
+                     false,                                      // isRightTranspose
+                     true,
+                     true};
+    if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
+        MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
+                        ABLayout::KN>(dsL1Tensor, qL1Tensor, l0aBuf, l0bBuf, dkL0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else if constexpr (IS_FP32_INPUT) {
+        MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
+                     ABLayout::KN>(dsL1Tensor, qL1Tensor, l0aBuf, l0bBuf, dkL0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else {
+        MatmulNMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
+                     ABLayout::KN>(dsL1Tensor, qL1Tensor, l0aBuf, l0bBuf, dkL0CBuffer.GetTensor<CALC_TYPE>(), param);
     }
 }
 
@@ -1443,53 +1608,12 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDsQOlderDeter(
         uint64_t gmNOffset = n * baseD;
         Nd2NzParams nd2NzParams;
         // load right matrix to L1
-        if constexpr (IS_L1_PRELOAD || IS_L1_REUSE) {
-            qL1Buffer = qL1Buf.GetReused();
-            qL1Tensor = qL1Buffer.template GetTensor<INPUT_TYPE>();
-        } else {
-            if constexpr (IS_FP32_D_EXCEED_256) {
-                qL1Buffer = fp32L1Buf1.Get();
-            } else {
-                qL1Buffer = commonL1Buf.Get();
-            }
-            qL1Buffer.LockProd();
-            qL1Tensor = qL1Buffer.template GetTensor<INPUT_TYPE>();
-            nd2NzParams.ndNum = 1;
-            nd2NzParams.nValue = runInfo.commonRunInfo.s1RealSize;
-            nd2NzParams.dValue = realN;
-            nd2NzParams.srcNdMatrixStride = 0;
-            nd2NzParams.srcDValue = constInfo.mm2Ka;
-            nd2NzParams.dstNzC0Stride = runInfo.s1AlignedSize;
-            nd2NzParams.dstNzNStride = 1;
-            nd2NzParams.dstNzMatrixStride = 0;
-            DataCopy(qL1Tensor, this->queryGm[runInfo.commonRunInfo.queryOffset + gmNOffset], nd2NzParams);
-            qL1Buffer.UnlockProd();
-        }
-        qL1Buffer.LockCons();
+        LoadDeterDkQuery(constInfo, runInfo, realN, qL1Buffer, qL1Tensor, gmNOffset, nd2NzParams);
 
         MutexBuffer<BufferType::L0C> dkL0CBuffer = GetDkL0CBuffer();
         // load l1 to l0ab + mmad
-        dkL0CBuffer.LockProd();                                      // 反向同步
-        MMParam param = {(uint32_t)CUBE_BASEN,                       // singleM
-                         realN,                                      // singleN
-                         (uint32_t)runInfo.commonRunInfo.s1RealSize, // singleK
-                         true,                                       // isLeftTranspose
-                         false,                                      // isRightTranspose
-                         true,
-                         true};
-        if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
-            MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
-                            ABLayout::KN>(dsL1Tensor, qL1Tensor, l0aBuf, l0bBuf, dkL0CBuffer.GetTensor<CALC_TYPE>(),
-                                          param);
-        } else if constexpr (IS_FP32_INPUT) {
-            MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
-                         ABLayout::KN>(dsL1Tensor, qL1Tensor, l0aBuf, l0bBuf, dkL0CBuffer.GetTensor<CALC_TYPE>(),
-                                       param);
-        } else {
-            MatmulNMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
-                         ABLayout::KN>(dsL1Tensor, qL1Tensor, l0aBuf, l0bBuf, dkL0CBuffer.GetTensor<CALC_TYPE>(),
-                                       param);
-        }
+        dkL0CBuffer.LockProd(); // 反向同步
+        MultiplyDeterDsQuery(runInfo, dsL1Tensor, realN, qL1Tensor, dkL0CBuffer);
 
         qL1Buffer.UnlockCons();
 
@@ -1514,28 +1638,120 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDsQOlderDeter(
 
 TEMPLATES_DEF_NO_DEFAULT
 template <typename T, bool IS_WRITE_UB>
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::StoreSplitS2Dv(
+    typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor, MutexBuffer<BufferType::L0C>& dvL0CBuffer,
+    FagRunInfo& runInfo, uint64_t gmNOffset, bool isFixpOut, FixpipeParamsC310<CO2Layout::ROW_MAJOR>& fixpipeParams)
+{
+    constexpr static FixpipeConfig DV_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, IS_WRITE_UB};
+    if (isFixpOut) {
+        bool needAtomic = ((!IS_DKV_RESIDENT_L0C) && runInfo.isS2IdxNoChange && !isDkvL0CResidentForD192Dv128 &&
+                           !isDvL0CResidentForD192ToD256) ||
+                          (!runInfo.isFirstBlock && (runInfo.specialS2Index != -1));
+        if (needAtomic) {
+            SetAtomicAdd<CALC_TYPE>();
+        }
+        int64_t offset =
+            (runInfo.specialS2Index != -1) ?
+                (runInfo.specialS2Index * CUBE_BASEN * HEAD_DIM_ALIGN * NUM_TWO + CUBE_BASEN * HEAD_DIM_ALIGN) :
+                GetBlockIdx() * CUBE_BASEM * HEAD_DIM_ALIGN;
+        Fixpipe<T, CALC_TYPE, DV_FIXPIPE_CONFIG>(outTensor[offset + gmNOffset], dvL0CBuffer.GetTensor<CALC_TYPE>(),
+                                                 fixpipeParams);
+        if (needAtomic) {
+            SetAtomicNone();
+        }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+template <typename T, bool IS_WRITE_UB>
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::StoreMultiBlockDv(
+    typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor, MutexBuffer<BufferType::L0C>& dvL0CBuffer,
+    FagRunInfo& runInfo, bool isFixpOut, FixpipeParamsC310<CO2Layout::ROW_MAJOR>& fixpipeParams)
+{
+    constexpr static FixpipeConfig DV_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, IS_WRITE_UB};
+    if (isFixpOut) {
+        bool needAtomic = ((!IS_DKV_RESIDENT_L0C) && runInfo.isS2IdxNoChange);
+        if (needAtomic) {
+            SetAtomicAdd<CALC_TYPE>();
+        }
+        int64_t offset = GetBlockIdx() * CUBE_BASEN * HEAD_DIM_ALIGN;
+        Fixpipe<T, CALC_TYPE, DV_FIXPIPE_CONFIG>(outTensor[offset], dvL0CBuffer.GetTensor<CALC_TYPE>(), fixpipeParams);
+        if (needAtomic) {
+            SetAtomicNone();
+        }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+template <typename T, bool IS_WRITE_UB>
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::StoreDvNz(typename DqkvResPos<T, IS_WRITE_UB>::PosType& outTensor,
+                                                              MutexBuffer<BufferType::L0C>& dvL0CBuffer,
+                                                              FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                              uint64_t gmNOffset, bool isFixpOut)
+{
+    FixpipeParamsC310<CO2Layout::NZ> fixpipeParams;
+    fixpipeParams.nSize = constInfo.dvAlign16;
+    fixpipeParams.mSize = runInfo.commonRunInfo.s2RealSize;
+    fixpipeParams.srcStride = runInfo.commonRunInfo.s2AlignedSize;
+    fixpipeParams.dstStride = fixpipeParams.mSize * C0_SIZE;
+    fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
+    constexpr static FixpipeConfig DV_FIXPIPE_CONFIG = {CO2Layout::NZ, false};
+    SetAtomicAdd<CALC_TYPE>();
+    if (isFixpOut) {
+        int64_t offset = 0;
+        if constexpr (IS_TND) {
+            if (unlikely(runInfo.commonRunInfo.boIdx == 0)) {
+                offset = runInfo.commonRunInfo.n2oIdx * runInfo.commonRunInfo.actualS2Size * constInfo.dvAlign16 +
+                         runInfo.s2oIdx * CUBE_BASEN * constInfo.dvAlign16;
+            } else {
+                offset = ((__gm__ int64_t*)constInfo.seqS2_addr)[runInfo.commonRunInfo.boIdx - 1] * constInfo.n2Size *
+                             constInfo.dvAlign16 +
+                         runInfo.commonRunInfo.n2oIdx * runInfo.commonRunInfo.actualS2Size * constInfo.dvAlign16 +
+                         runInfo.s2oIdx * CUBE_BASEN * constInfo.dvAlign16;
+            }
+        } else {
+            offset = runInfo.commonRunInfo.boIdx * constInfo.n2Size * constInfo.commonConstInfo.s2Size *
+                         constInfo.dvAlign16 +
+                     runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.s2Size * constInfo.dvAlign16 +
+                     runInfo.s2oIdx * CUBE_BASEN * constInfo.dvAlign16;
+        }
+        Fixpipe<T, CALC_TYPE, DV_FIXPIPE_CONFIG>(outTensor[offset + gmNOffset], dvL0CBuffer.GetTensor<CALC_TYPE>(),
+                                                 fixpipeParams);
+    }
+    SetAtomicNone();
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::SetDvFixpipeParams(
+    FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t realN,
+    FixpipeParamsC310<CO2Layout::ROW_MAJOR>& fixpipeParams)
+{
+    if constexpr ((SPLIT_AXIS == BN2 && !IS_BN2_MULTIBLK) || IS_FP32_INPUT) {
+        fixpipeParams.mSize = runInfo.commonRunInfo.s2RealSize;
+        fixpipeParams.nSize = realN;
+    } else {
+        fixpipeParams.mSize = (runInfo.commonRunInfo.s2RealSize + 1) >> 1 << 1;
+        fixpipeParams.nSize = realN;
+    }
+    fixpipeParams.srcStride = AlignTo16(fixpipeParams.mSize);
+    fixpipeParams.dstStride = (SPLIT_AXIS == BN2S2 || IS_BN2_MULTIBLK) ? AlignTo16(constInfo.commonConstInfo.dSizeV) :
+                                                                         constInfo.commonConstInfo.mm1Kb;
+    fixpipeParams.dualDstCtl = 1;
+    fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
+    fixpipeParams.params.ndNum = 1;
+    fixpipeParams.params.srcNdStride = 0;
+    fixpipeParams.params.dstNdStride = 0;
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+template <typename T, bool IS_WRITE_UB>
 __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmPDyFixpout(
     typename DqkvResPos<T, IS_WRITE_UB>::PosType outTensor, MutexBuffer<BufferType::L0C>& dvL0CBuffer,
     FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t realN, uint64_t gmNOffset, bool isFixpOut)
 {
     if constexpr (!IS_NZ_OUT) {
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
-        if constexpr ((SPLIT_AXIS == BN2 && !IS_BN2_MULTIBLK) || IS_FP32_INPUT) {
-            fixpipeParams.mSize = runInfo.commonRunInfo.s2RealSize;
-            fixpipeParams.nSize = realN;
-        } else {
-            fixpipeParams.mSize = (runInfo.commonRunInfo.s2RealSize + 1) >> 1 << 1;
-            fixpipeParams.nSize = realN;
-        }
-        fixpipeParams.srcStride = AlignTo16(fixpipeParams.mSize);
-        fixpipeParams.dstStride = (SPLIT_AXIS == BN2S2 || IS_BN2_MULTIBLK) ?
-                                      AlignTo16(constInfo.commonConstInfo.dSizeV) :
-                                      constInfo.commonConstInfo.mm1Kb;
-        fixpipeParams.dualDstCtl = 1;
-        fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
-        fixpipeParams.params.ndNum = 1;
-        fixpipeParams.params.srcNdStride = 0;
-        fixpipeParams.params.dstNdStride = 0;
+        SetDvFixpipeParams(constInfo, runInfo, realN, fixpipeParams);
         constexpr static FixpipeConfig DV_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, IS_WRITE_UB};
         if constexpr (!IS_WRITE_UB) {
             // S1S2模板与BN2模板的dv均会输出到gm
@@ -1548,18 +1764,7 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmPDyFixpout(
                 Fixpipe<T, CALC_TYPE, DV_FIXPIPE_CONFIG>(outTensor[runInfo.commonRunInfo.valueOffset + gmNOffset],
                                                          dvL0CBuffer.GetTensor<CALC_TYPE>(), fixpipeParams);
             } else if constexpr (IS_BN2_MULTIBLK) {
-                if (isFixpOut) {
-                    bool needAtomic = ((!IS_DKV_RESIDENT_L0C) && runInfo.isS2IdxNoChange);
-                    if (needAtomic) {
-                        SetAtomicAdd<CALC_TYPE>();
-                    }
-                    int64_t offset = GetBlockIdx() * CUBE_BASEN * HEAD_DIM_ALIGN;
-                    Fixpipe<T, CALC_TYPE, DV_FIXPIPE_CONFIG>(outTensor[offset], dvL0CBuffer.GetTensor<CALC_TYPE>(),
-                                                             fixpipeParams);
-                    if (needAtomic) {
-                        SetAtomicNone();
-                    }
-                }
+                StoreMultiBlockDv<T, IS_WRITE_UB>(outTensor, dvL0CBuffer, runInfo, isFixpOut, fixpipeParams);
             } else if constexpr (SPLIT_AXIS == BN2GS1S2) {
                 if (isFixpOut) {
                     SetAtomicAdd<CALC_TYPE>();
@@ -1568,23 +1773,7 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmPDyFixpout(
                     SetAtomicNone();
                 }
             } else { // BNS2
-                if (isFixpOut) {
-                    bool needAtomic = ((!IS_DKV_RESIDENT_L0C) && runInfo.isS2IdxNoChange &&
-                                       !isDkvL0CResidentForD192Dv128 && !isDvL0CResidentForD192ToD256) ||
-                                      (!runInfo.isFirstBlock && (runInfo.specialS2Index != -1));
-                    if (needAtomic) {
-                        SetAtomicAdd<CALC_TYPE>();
-                    }
-                    int64_t offset = (runInfo.specialS2Index != -1) ?
-                                         (runInfo.specialS2Index * CUBE_BASEN * HEAD_DIM_ALIGN * NUM_TWO +
-                                          CUBE_BASEN * HEAD_DIM_ALIGN) :
-                                         GetBlockIdx() * CUBE_BASEM * HEAD_DIM_ALIGN;
-                    Fixpipe<T, CALC_TYPE, DV_FIXPIPE_CONFIG>(outTensor[offset + gmNOffset],
-                                                             dvL0CBuffer.GetTensor<CALC_TYPE>(), fixpipeParams);
-                    if (needAtomic) {
-                        SetAtomicNone();
-                    }
-                }
+                StoreSplitS2Dv<T, IS_WRITE_UB>(outTensor, dvL0CBuffer, runInfo, gmNOffset, isFixpOut, fixpipeParams);
             }
         } else {
             if (isFixpOut) {
@@ -1594,36 +1783,90 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmPDyFixpout(
             }
         }
     } else {
-        FixpipeParamsC310<CO2Layout::NZ> fixpipeParams;
-        fixpipeParams.nSize = constInfo.dvAlign16;
-        fixpipeParams.mSize = runInfo.commonRunInfo.s2RealSize;
-        fixpipeParams.srcStride = runInfo.commonRunInfo.s2AlignedSize;
-        fixpipeParams.dstStride = fixpipeParams.mSize * C0_SIZE;
-        fixpipeParams.unitFlag = ENABLE_UNITFLAG ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_DISABLE;
-        constexpr static FixpipeConfig DV_FIXPIPE_CONFIG = {CO2Layout::NZ, false};
-        SetAtomicAdd<CALC_TYPE>();
-        if (isFixpOut) {
-            int64_t offset = 0;
-            if constexpr (IS_TND) {
-                if (unlikely(runInfo.commonRunInfo.boIdx == 0)) {
-                    offset = runInfo.commonRunInfo.n2oIdx * runInfo.commonRunInfo.actualS2Size * constInfo.dvAlign16 +
-                             runInfo.s2oIdx * CUBE_BASEN * constInfo.dvAlign16;
-                } else {
-                    offset = ((__gm__ int64_t*)constInfo.seqS2_addr)[runInfo.commonRunInfo.boIdx - 1] *
-                                 constInfo.n2Size * constInfo.dvAlign16 +
-                             runInfo.commonRunInfo.n2oIdx * runInfo.commonRunInfo.actualS2Size * constInfo.dvAlign16 +
-                             runInfo.s2oIdx * CUBE_BASEN * constInfo.dvAlign16;
-                }
-            } else {
-                offset = runInfo.commonRunInfo.boIdx * constInfo.n2Size * constInfo.commonConstInfo.s2Size *
-                             constInfo.dvAlign16 +
-                         runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.s2Size * constInfo.dvAlign16 +
-                         runInfo.s2oIdx * CUBE_BASEN * constInfo.dvAlign16;
-            }
-            Fixpipe<T, CALC_TYPE, DV_FIXPIPE_CONFIG>(outTensor[offset + gmNOffset], dvL0CBuffer.GetTensor<CALC_TYPE>(),
-                                                     fixpipeParams);
+        StoreDvNz<T, IS_WRITE_UB>(outTensor, dvL0CBuffer, constInfo, runInfo, gmNOffset, isFixpOut);
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::LoadDvDyTile(
+    FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t baseD, MutexBuffer<BufferType::L1>& dYL1Buffer,
+    LocalTensor<OUTDTYPE>& dYL1Tensor, uint32_t n, uint32_t realN, uint64_t gmNOffset, Nd2NzParams& nd2NzParams)
+{
+    if constexpr (IS_L1_PRELOAD || IS_L1_REUSE) {
+        if (n == 0) {
+            dYL1Buffer = dYL1Buf.GetReused();
         }
-        SetAtomicNone();
+        dYL1Tensor = dYL1Buffer.template GetTensor<OUTDTYPE>()[n * runInfo.s1AlignedSize * baseD];
+    } else {
+        if constexpr (IS_FP32_D_EXCEED_256) {
+            dYL1Buffer = fp32L1Buf2.Get();
+        } else {
+            dYL1Buffer = commonL1Buf.Get();
+        }
+        dYL1Buffer.LockProd();
+        dYL1Tensor = dYL1Buffer.template GetTensor<OUTDTYPE>();
+        nd2NzParams.ndNum = 1;
+        nd2NzParams.nValue = runInfo.commonRunInfo.s1RealSize;
+        nd2NzParams.dValue = realN;
+        nd2NzParams.srcNdMatrixStride = 0;
+        nd2NzParams.srcDValue = constInfo.commonConstInfo.mm1Ka;
+        nd2NzParams.dstNzC0Stride = runInfo.s1AlignedSize;
+        nd2NzParams.dstNzNStride = 1;
+        nd2NzParams.dstNzMatrixStride = 0;
+        DataCopy(dYL1Tensor, this->dyGm[runInfo.dyOffset + gmNOffset], nd2NzParams);
+        dYL1Buffer.UnlockProd();
+    }
+    if constexpr (NeedLockL1EachNLoop()) {
+        dYL1Buffer.LockCons();
+    } else {
+        if (n == 0) {
+            dYL1Buffer.LockCons();
+        }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::MultiplyPDy(
+    MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& pL1Buffer, FagRunInfo& runInfo, LocalTensor<OUTDTYPE>& dYL1Tensor,
+    uint32_t realN, MutexBuffer<BufferType::L0C>& dvL0CBuffer, bool enPartialSum, bool isFixpOut)
+{
+    MMParam param = {(uint32_t)runInfo.commonRunInfo.s2RealSize, // singleM
+                     realN,                                      // singleN
+                     (uint32_t)runInfo.commonRunInfo.s1RealSize, // singleK
+                     true,                                       // isLeftTranspose
+                     false,                                      // isRightTranspose
+                     true,
+                     !enPartialSum,
+                     !ENABLE_UNITFLAG ? UNITFLAG_DISABLE : (isFixpOut ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_ENABLE)};
+    if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
+        MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
+                        ABLayout::KN>(pL1Buffer.GetTensor<INPUT_TYPE>(), dYL1Tensor, l0aBuf, l0bBuf,
+                                      dvL0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else if constexpr (IS_FP32_INPUT) {
+        MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
+                     ABLayout::KN>(pL1Buffer.GetTensor<INPUT_TYPE>(), dYL1Tensor, l0aBuf, l0bBuf,
+                                   dvL0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else {
+        MatmulNMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
+                     ABLayout::KN>(pL1Buffer.GetTensor<INPUT_TYPE>(), dYL1Tensor, l0aBuf, l0bBuf,
+                                   dvL0CBuffer.GetTensor<CALC_TYPE>(), param);
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::SetDvAccumulation(FagRunInfo& runInfo, bool& enPartialSum,
+                                                                      bool& isFixpOut)
+{
+    if constexpr (!IS_DETER_OLD(DETER_SPARSE_TYPE)) {
+        if ((IS_DKV_RESIDENT_L0C || isDkvL0CResidentForD192Dv128 || isDvL0CResidentForD192ToD256) &&
+            !(SPLIT_AXIS == BN2)) {
+            enPartialSum = runInfo.isS2IdxNoChange;
+            isFixpOut = !runInfo.isNextS2IdxNoChange;
+        }
+        if constexpr (IS_BN2_MULTIBLK && IS_DKV_RESIDENT_L0C) {
+            enPartialSum = runInfo.isS2IdxNoChange;
+            isFixpOut = !runInfo.isNextS2IdxNoChange;
+        }
     }
 }
 
@@ -1640,48 +1883,11 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmPDy(
     MutexBuffer<BufferType::L1> dYL1Buffer;
     LocalTensor<OUTDTYPE> dYL1Tensor;
     for (uint32_t n = 0; n < nLoops; ++n) {
-        uint32_t realN = dimSize;
-        if (isSplitN) {
-            realN = SPLIT_BASE_D;
-            if (n == nLoops - 1) {
-                uint32_t tailSize = dimSize % SPLIT_BASE_D;
-                realN = tailSize ? tailSize : SPLIT_BASE_D;
-            }
-        }
+        uint32_t realN = SplitGradientTileWidth(dimSize, isSplitN, n, nLoops);
         uint64_t gmNOffset = n * baseD;
         Nd2NzParams nd2NzParams;
         // load right matrix to L1
-        if constexpr (IS_L1_PRELOAD || IS_L1_REUSE) {
-            if (n == 0) {
-                dYL1Buffer = dYL1Buf.GetReused();
-            }
-            dYL1Tensor = dYL1Buffer.template GetTensor<OUTDTYPE>()[n * runInfo.s1AlignedSize * baseD];
-        } else {
-            if constexpr (IS_FP32_D_EXCEED_256) {
-                dYL1Buffer = fp32L1Buf2.Get();
-            } else {
-                dYL1Buffer = commonL1Buf.Get();
-            }
-            dYL1Buffer.LockProd();
-            dYL1Tensor = dYL1Buffer.template GetTensor<OUTDTYPE>();
-            nd2NzParams.ndNum = 1;
-            nd2NzParams.nValue = runInfo.commonRunInfo.s1RealSize;
-            nd2NzParams.dValue = realN;
-            nd2NzParams.srcNdMatrixStride = 0;
-            nd2NzParams.srcDValue = constInfo.commonConstInfo.mm1Ka;
-            nd2NzParams.dstNzC0Stride = runInfo.s1AlignedSize;
-            nd2NzParams.dstNzNStride = 1;
-            nd2NzParams.dstNzMatrixStride = 0;
-            DataCopy(dYL1Tensor, this->dyGm[runInfo.dyOffset + gmNOffset], nd2NzParams);
-            dYL1Buffer.UnlockProd();
-        }
-        if constexpr (NeedLockL1EachNLoop()) {
-            dYL1Buffer.LockCons();
-        } else {
-            if (n == 0) {
-                dYL1Buffer.LockCons();
-            }
-        }
+        LoadDvDyTile(constInfo, runInfo, baseD, dYL1Buffer, dYL1Tensor, n, realN, gmNOffset, nd2NzParams);
 
         MutexBuffer<BufferType::L0C> dvL0CBuffer = GetDvL0CBuffer();
         // load l1 to l0ab + mmad
@@ -1690,39 +1896,9 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmPDy(
         }
         bool enPartialSum = false; // control l0c accumulate sum
         bool isFixpOut = true;
-        if constexpr (!IS_DETER_OLD(DETER_SPARSE_TYPE)) {
-            if ((IS_DKV_RESIDENT_L0C || isDkvL0CResidentForD192Dv128 || isDvL0CResidentForD192ToD256) &&
-                !(SPLIT_AXIS == BN2)) {
-                enPartialSum = runInfo.isS2IdxNoChange;
-                isFixpOut = !runInfo.isNextS2IdxNoChange;
-            }
-            if constexpr (IS_BN2_MULTIBLK && IS_DKV_RESIDENT_L0C) {
-                enPartialSum = runInfo.isS2IdxNoChange;
-                isFixpOut = !runInfo.isNextS2IdxNoChange;
-            }
-        }
+        SetDvAccumulation(runInfo, enPartialSum, isFixpOut);
 
-        MMParam param = {(uint32_t)runInfo.commonRunInfo.s2RealSize, // singleM
-                         realN,                                      // singleN
-                         (uint32_t)runInfo.commonRunInfo.s1RealSize, // singleK
-                         true,                                       // isLeftTranspose
-                         false,                                      // isRightTranspose
-                         true,
-                         !enPartialSum,
-                         !ENABLE_UNITFLAG ? UNITFLAG_DISABLE : (isFixpOut ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_ENABLE)};
-        if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
-            MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
-                            ABLayout::KN>(pL1Buffer.GetTensor<INPUT_TYPE>(), dYL1Tensor, l0aBuf, l0bBuf,
-                                          dvL0CBuffer.GetTensor<CALC_TYPE>(), param);
-        } else if constexpr (IS_FP32_INPUT) {
-            MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
-                         ABLayout::KN>(pL1Buffer.GetTensor<INPUT_TYPE>(), dYL1Tensor, l0aBuf, l0bBuf,
-                                       dvL0CBuffer.GetTensor<CALC_TYPE>(), param);
-        } else {
-            MatmulNMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
-                         ABLayout::KN>(pL1Buffer.GetTensor<INPUT_TYPE>(), dYL1Tensor, l0aBuf, l0bBuf,
-                                       dvL0CBuffer.GetTensor<CALC_TYPE>(), param);
-        }
+        MultiplyPDy(pL1Buffer, runInfo, dYL1Tensor, realN, dvL0CBuffer, enPartialSum, isFixpOut);
         if constexpr (NeedLockL1EachNLoop()) {
             dYL1Buffer.UnlockCons();
         } else {
@@ -1739,6 +1915,65 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmPDy(
         if constexpr (!ENABLE_UNITFLAG) {
             dvL0CBuffer.UnlockCons();
         }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::LoadDeterDvDy(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                  uint32_t realN,
+                                                                  MutexBuffer<BufferType::L1>& dYL1Buffer,
+                                                                  LocalTensor<OUTDTYPE>& dYL1Tensor, uint64_t gmNOffset,
+                                                                  Nd2NzParams& nd2NzParams)
+{
+    if constexpr (IS_L1_PRELOAD || IS_L1_REUSE) {
+        dYL1Buffer = dYL1Buf.GetReused();
+        dYL1Tensor = dYL1Buffer.template GetTensor<OUTDTYPE>();
+    } else {
+        if constexpr (IS_FP32_D_EXCEED_256) {
+            dYL1Buffer = fp32L1Buf2.Get();
+        } else {
+            dYL1Buffer = commonL1Buf.Get();
+        }
+        dYL1Buffer.LockProd();
+        dYL1Tensor = dYL1Buffer.template GetTensor<OUTDTYPE>();
+        nd2NzParams.ndNum = 1;
+        nd2NzParams.nValue = runInfo.commonRunInfo.s1RealSize;
+        nd2NzParams.dValue = realN;
+        nd2NzParams.srcNdMatrixStride = 0;
+        nd2NzParams.srcDValue = constInfo.commonConstInfo.mm1Ka;
+        nd2NzParams.dstNzC0Stride = runInfo.s1AlignedSize;
+        nd2NzParams.dstNzNStride = 1;
+        nd2NzParams.dstNzMatrixStride = 0;
+        DataCopy(dYL1Tensor, this->dyGm[runInfo.dyOffset + gmNOffset], nd2NzParams);
+        dYL1Buffer.UnlockProd();
+    }
+    dYL1Buffer.LockCons();
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::MultiplyDeterPDy(
+    FagRunInfo& runInfo, MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& pL1Buffer, uint32_t realN,
+    LocalTensor<OUTDTYPE>& dYL1Tensor, MutexBuffer<BufferType::L0C>& dvL0CBuffer)
+{
+    MMParam param = {(uint32_t)CUBE_BASEN,                       // singleM
+                     realN,                                      // singleN
+                     (uint32_t)runInfo.commonRunInfo.s1RealSize, // singleK
+                     true,                                       // isLeftTranspose
+                     false,                                      // isRightTranspose
+                     true,
+                     true};
+    if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
+        MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
+                        ABLayout::KN>(pL1Buffer.GetTensor<INPUT_TYPE>(), dYL1Tensor, l0aBuf, l0bBuf,
+                                      dvL0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else if constexpr (IS_FP32_INPUT) {
+        MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
+                     ABLayout::KN>(pL1Buffer.GetTensor<INPUT_TYPE>(), dYL1Tensor, l0aBuf, l0bBuf,
+                                   dvL0CBuffer.GetTensor<CALC_TYPE>(), param);
+    } else {
+        MatmulNMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
+                     ABLayout::KN>(pL1Buffer.GetTensor<INPUT_TYPE>(), dYL1Tensor, l0aBuf, l0bBuf,
+                                   dvL0CBuffer.GetTensor<CALC_TYPE>(), param);
     }
 }
 
@@ -1762,53 +1997,12 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmPDyOlderDeter(
         uint64_t gmNOffset = n * baseD;
         Nd2NzParams nd2NzParams;
         // load right matrix to L1
-        if constexpr (IS_L1_PRELOAD || IS_L1_REUSE) {
-            dYL1Buffer = dYL1Buf.GetReused();
-            dYL1Tensor = dYL1Buffer.template GetTensor<OUTDTYPE>();
-        } else {
-            if constexpr (IS_FP32_D_EXCEED_256) {
-                dYL1Buffer = fp32L1Buf2.Get();
-            } else {
-                dYL1Buffer = commonL1Buf.Get();
-            }
-            dYL1Buffer.LockProd();
-            dYL1Tensor = dYL1Buffer.template GetTensor<OUTDTYPE>();
-            nd2NzParams.ndNum = 1;
-            nd2NzParams.nValue = runInfo.commonRunInfo.s1RealSize;
-            nd2NzParams.dValue = realN;
-            nd2NzParams.srcNdMatrixStride = 0;
-            nd2NzParams.srcDValue = constInfo.commonConstInfo.mm1Ka;
-            nd2NzParams.dstNzC0Stride = runInfo.s1AlignedSize;
-            nd2NzParams.dstNzNStride = 1;
-            nd2NzParams.dstNzMatrixStride = 0;
-            DataCopy(dYL1Tensor, this->dyGm[runInfo.dyOffset + gmNOffset], nd2NzParams);
-            dYL1Buffer.UnlockProd();
-        }
-        dYL1Buffer.LockCons();
+        LoadDeterDvDy(constInfo, runInfo, realN, dYL1Buffer, dYL1Tensor, gmNOffset, nd2NzParams);
 
         MutexBuffer<BufferType::L0C> dvL0CBuffer = GetDvL0CBuffer();
         // load l1 to l0ab + mmad
-        dvL0CBuffer.LockProd();                                      // 反向同步
-        MMParam param = {(uint32_t)CUBE_BASEN,                       // singleM
-                         realN,                                      // singleN
-                         (uint32_t)runInfo.commonRunInfo.s1RealSize, // singleK
-                         true,                                       // isLeftTranspose
-                         false,                                      // isRightTranspose
-                         true,
-                         true};
-        if constexpr (HEAD_DIM_ALIGN <= CUBE_BASEN && !IS_FP32_INPUT) {
-            MatmulFullMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
-                            ABLayout::KN>(pL1Buffer.GetTensor<INPUT_TYPE>(), dYL1Tensor, l0aBuf, l0bBuf,
-                                          dvL0CBuffer.GetTensor<CALC_TYPE>(), param);
-        } else if constexpr (IS_FP32_INPUT) {
-            MatmulKMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
-                         ABLayout::KN>(pL1Buffer.GetTensor<INPUT_TYPE>(), dYL1Tensor, l0aBuf, l0bBuf,
-                                       dvL0CBuffer.GetTensor<CALC_TYPE>(), param);
-        } else {
-            MatmulNMutex<INPUT_TYPE, INPUT_TYPE, CALC_TYPE, CUBE_BASEM, CUBE_BASEN, DKV_L0_SPLIT_K, ABLayout::MK,
-                         ABLayout::KN>(pL1Buffer.GetTensor<INPUT_TYPE>(), dYL1Tensor, l0aBuf, l0bBuf,
-                                       dvL0CBuffer.GetTensor<CALC_TYPE>(), param);
-        }
+        dvL0CBuffer.LockProd(); // 反向同步
+        MultiplyDeterPDy(runInfo, pL1Buffer, realN, dYL1Tensor, dvL0CBuffer);
 
         dYL1Buffer.UnlockCons();
 

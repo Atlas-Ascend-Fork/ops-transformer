@@ -16,6 +16,8 @@
 #ifndef FLASH_ATTENTION_SCORE_GRAD_TILING_DATA_REGBASE_H_
 #define FLASH_ATTENTION_SCORE_GRAD_TILING_DATA_REGBASE_H_
 
+#include <cstddef>
+#include <type_traits>
 #include <cstdint>
 #include "deter_gqa_band_schedule.h"
 
@@ -684,7 +686,7 @@ public:
     }
     void set_blockStarts(const int64_t* val)
     {
-        for (uint i = 0; i < MAX_CORE_NUM; ++i) {
+        for (uint32_t i = 0; i < MAX_CORE_NUM; ++i) {
             blockStarts[i] = val[i];
         }
     }
@@ -694,7 +696,7 @@ public:
     }
     void set_blockEnds(const int64_t* val)
     {
-        for (uint i = 0; i < MAX_CORE_NUM; ++i) {
+        for (uint32_t i = 0; i < MAX_CORE_NUM; ++i) {
             blockEnds[i] = val[i];
         }
     }
@@ -1325,7 +1327,7 @@ public:
     }
     void set_dqIsNeedDeter(const uint64_t* val)
     {
-        for (uint i = 0; i < MAX_CORE_NUM; ++i) {
+        for (uint32_t i = 0; i < MAX_CORE_NUM; ++i) {
             dqIsNeedDeter[i] = val[i];
         }
     }
@@ -1335,7 +1337,7 @@ public:
     }
     void set_dkDvIsNeedDeter(const uint64_t* val)
     {
-        for (uint i = 0; i < MAX_CORE_NUM; ++i) {
+        for (uint32_t i = 0; i < MAX_CORE_NUM; ++i) {
             dkDvIsNeedDeter[i] = val[i];
         }
     }
@@ -1519,25 +1521,25 @@ public:
     uint64_t tndPrefixSum[MAX_CORE_NUM];
     void set_tndStartBIdx(const uint64_t* val)
     {
-        for (uint i = 0; i < MAX_CORE_NUM; ++i) {
+        for (uint32_t i = 0; i < MAX_CORE_NUM; ++i) {
             tndStartBIdx[i] = val[i];
         }
     }
     void set_tndS1S2PrefixSum(const uint64_t* val)
     {
-        for (uint i = 0; i < MAX_CORE_NUM; ++i) {
+        for (uint32_t i = 0; i < MAX_CORE_NUM; ++i) {
             tndS1S2PrefixSum[i] = val[i];
         }
     }
     void set_tndS1S2AlignPrefixSum(const uint64_t* val)
     {
-        for (uint i = 0; i < MAX_CORE_NUM; ++i) {
+        for (uint32_t i = 0; i < MAX_CORE_NUM; ++i) {
             tndS1S2AlignPrefixSum[i] = val[i];
         }
     }
     void set_tndPrefixSum(const uint64_t* val)
     {
-        for (uint i = 0; i < MAX_CORE_NUM; ++i) {
+        for (uint32_t i = 0; i < MAX_CORE_NUM; ++i) {
             tndPrefixSum[i] = val[i];
         }
     }

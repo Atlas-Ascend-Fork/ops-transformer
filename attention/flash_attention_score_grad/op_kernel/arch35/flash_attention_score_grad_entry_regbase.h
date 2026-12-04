@@ -115,18 +115,6 @@ using namespace AscendC::Reg;
         } \
     } while (0)
 
-#define INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL_FP16(...) \
-    if (ORIG_DTYPE_QUERY == DT_FLOAT16) \
-    INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL(__VA_ARGS__)
-
-#define INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL_BF16(...) \
-    if (ORIG_DTYPE_QUERY == DT_BF16) \
-    INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL(__VA_ARGS__)
-
-#define INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL_FP32(...) \
-    if (ORIG_DTYPE_QUERY == DT_FLOAT) \
-    INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL(__VA_ARGS__)
-
 #define INVOKE_FAG_GENERAL_S1S2_BN2_REGBASE_IMPL(INPUT_TYPE, CALC_TYPE, OUTDTYPE, IS_ATTEN_MASK, IS_PSE, IS_DROP, \
                                                  IS_TND, IS_BN2_MULTIBLK, DETER_SPARSE_TYPE, IS_N_EQUAL, \
                                                  IS_D_NO_EQUAL, IS_ROPE, IS_NZ_OUT, IS_SWIZZLE, SPLIT_AXIS, \
@@ -183,19 +171,25 @@ using namespace AscendC::Reg;
         } \
     } while (0)
 
-#define INVOKE_FAG_GENERAL_S1S2_BN2_REGBASE_IMPL_FP16(...) \
-    if (ORIG_DTYPE_QUERY == DT_FLOAT16) \
-    INVOKE_FAG_GENERAL_S1S2_BN2_REGBASE_IMPL(__VA_ARGS__)
-
-#define INVOKE_FAG_GENERAL_S1S2_BN2_REGBASE_IMPL_BF16(...) \
-    if (ORIG_DTYPE_QUERY == DT_BF16) \
-    INVOKE_FAG_GENERAL_S1S2_BN2_REGBASE_IMPL(__VA_ARGS__)
-
-#define INVOKE_FAG_GENERAL_S1S2_BN2_REGBASE_IMPL_FP32(...) \
-    if (ORIG_DTYPE_QUERY == DT_FLOAT) \
-    INVOKE_FAG_GENERAL_S1S2_BN2_REGBASE_IMPL(__VA_ARGS__)
-
 // implementation of kernel function
+__aicore__ inline constexpr uint8_t GetFagOwnerScheduleKind(uint8_t key)
+{
+    switch (key) {
+        case optiling::fag::GQA_BAND_COLUMN_OWNER_TEMPLATE:
+            return optiling::fag::GQA_BAND_OWNER_DISPATCH_COLUMN;
+        case optiling::fag::GQA_BAND_BALANCED_OWNER_TEMPLATE:
+            return optiling::fag::GQA_BAND_OWNER_DISPATCH_BALANCED;
+        case optiling::fag::GQA_BAND_TRANSLATED_OWNER_TEMPLATE:
+            return optiling::fag::GQA_BAND_OWNER_DISPATCH_TRANSLATED;
+        case optiling::fag::GQA_BAND_FOLDED_OWNER_TEMPLATE:
+            return optiling::fag::GQA_BAND_OWNER_DISPATCH_FOLDED;
+        case optiling::fag::GQA_BAND_OVERLAP_TEMPLATE:
+            return optiling::fag::GQA_BAND_OWNER_DISPATCH_OVERLAP;
+        default:
+            return optiling::fag::GQA_BAND_OWNER_DISPATCH_GENERIC;
+    }
+}
+
 template <uint8_t splitAxis, uint8_t inputDType, bool isTnd, bool isDrop, bool isPse, bool isAttenMask,
           uint16_t s1TemplateType, uint16_t s2TemplateType, uint16_t dTemplateType, uint8_t deterKeyType, bool isNEqual,
           bool isBn2MultiBlk, bool isDNoEqual, bool isRope, uint8_t outDType, bool isNzOut, bool isSwizzle,
@@ -212,16 +206,7 @@ inline __aicore__ void RegbaseFAG(__gm__ uint8_t* query, __gm__ uint8_t* key, __
                                   __gm__ uint8_t* dqRope, __gm__ uint8_t* dkRope, __gm__ uint8_t* dsink,
                                   __gm__ uint8_t* workspace, __gm__ uint8_t* tiling_data)
 {
-    constexpr uint8_t ownerScheduleKind =
-        deterKeyType == optiling::fag::GQA_BAND_COLUMN_OWNER_TEMPLATE ?
-            optiling::fag::GQA_BAND_OWNER_DISPATCH_COLUMN :
-        deterKeyType == optiling::fag::GQA_BAND_BALANCED_OWNER_TEMPLATE ?
-            optiling::fag::GQA_BAND_OWNER_DISPATCH_BALANCED :
-        deterKeyType == optiling::fag::GQA_BAND_TRANSLATED_OWNER_TEMPLATE ?
-            optiling::fag::GQA_BAND_OWNER_DISPATCH_TRANSLATED :
-        deterKeyType == optiling::fag::GQA_BAND_FOLDED_OWNER_TEMPLATE ? optiling::fag::GQA_BAND_OWNER_DISPATCH_FOLDED :
-        deterKeyType == optiling::fag::GQA_BAND_OVERLAP_TEMPLATE      ? optiling::fag::GQA_BAND_OWNER_DISPATCH_OVERLAP :
-                                                                        optiling::fag::GQA_BAND_OWNER_DISPATCH_GENERIC;
+    constexpr uint8_t ownerScheduleKind = GetFagOwnerScheduleKind(deterKeyType);
     constexpr uint8_t deterType =
         ownerScheduleKind != optiling::fag::GQA_BAND_OWNER_DISPATCH_GENERIC ? DETER_BAND : deterKeyType;
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
@@ -235,69 +220,24 @@ inline __aicore__ void RegbaseFAG(__gm__ uint8_t* query, __gm__ uint8_t* key, __
     size_t offset = (size_t)(&((fagTiling*)0)->s1s2BNGS1S2BaseParams);
 
     const __gm__ fagTiling* __restrict tilingData = (const __gm__ fagTiling* __restrict)(tiling_data + offset);
+#if (ORIG_DTYPE_QUERY == DT_FLOAT16) || (ORIG_DTYPE_QUERY == DT_BF16) || (ORIG_DTYPE_QUERY == DT_FLOAT)
 #if (ORIG_DTYPE_QUERY == DT_FLOAT16)
-    if constexpr (splitAxis == BN2GS1S2) {
-        INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL_FP16(
-            half, float, half, isAttenMask, isPse, isDrop, isTnd, isBn2MultiBlk, deterType, isNEqual, isDNoEqual,
-            isRope, isNzOut, isSwizzle, BN2GS1S2, S1TemplateType(s1TemplateType), S2TemplateType(s2TemplateType),
-            DTemplateType(dTemplateType));
-        return;
-    } else if constexpr (splitAxis == BN2S2) {
-        INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL_FP16(
-            half, float, half, isAttenMask, isPse, isDrop, isTnd, isBn2MultiBlk, deterType, isNEqual, isDNoEqual,
-            isRope, isNzOut, isSwizzle, BN2S2, S1TemplateType(s1TemplateType), S2TemplateType(s2TemplateType),
-            DTemplateType(dTemplateType));
-        return;
-    } else if constexpr (splitAxis == BN2) {
-        INVOKE_FAG_GENERAL_S1S2_BN2_REGBASE_IMPL_FP16(half, float, half, isAttenMask, isPse, isDrop, isTnd,
-                                                      isBn2MultiBlk, deterType, isNEqual, isDNoEqual, isRope, isNzOut,
-                                                      isSwizzle, BN2, S1TemplateType(s1TemplateType),
-                                                      S2TemplateType(s2TemplateType), DTemplateType(dTemplateType));
-        return;
-    }
+    using InputType = half;
+#elif (ORIG_DTYPE_QUERY == DT_BF16)
+    using InputType = bfloat16_t;
+#else
+    using InputType = float;
 #endif
-
-#if (ORIG_DTYPE_QUERY == DT_BF16)
-    if constexpr (splitAxis == BN2GS1S2) {
-        INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL_BF16(
-            bfloat16_t, float, bfloat16_t, isAttenMask, isPse, isDrop, isTnd, isBn2MultiBlk, deterType, isNEqual,
-            isDNoEqual, isRope, isNzOut, isSwizzle, BN2GS1S2, S1TemplateType(s1TemplateType),
-            S2TemplateType(s2TemplateType), DTemplateType(dTemplateType));
-        return;
-    } else if constexpr (splitAxis == BN2S2) {
-        INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL_BF16(
-            bfloat16_t, float, bfloat16_t, isAttenMask, isPse, isDrop, isTnd, isBn2MultiBlk, deterType, isNEqual,
-            isDNoEqual, isRope, isNzOut, isSwizzle, BN2S2, S1TemplateType(s1TemplateType),
-            S2TemplateType(s2TemplateType), DTemplateType(dTemplateType));
-        return;
-    } else if constexpr (splitAxis == BN2) {
-        INVOKE_FAG_GENERAL_S1S2_BN2_REGBASE_IMPL_BF16(bfloat16_t, float, bfloat16_t, isAttenMask, isPse, isDrop, isTnd,
+    if constexpr (splitAxis == BN2GS1S2 || splitAxis == BN2S2) {
+        INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL(InputType, float, InputType, isAttenMask, isPse, isDrop, isTnd,
                                                       isBn2MultiBlk, deterType, isNEqual, isDNoEqual, isRope, isNzOut,
-                                                      isSwizzle, BN2, S1TemplateType(s1TemplateType),
+                                                      isSwizzle, splitAxis, S1TemplateType(s1TemplateType),
                                                       S2TemplateType(s2TemplateType), DTemplateType(dTemplateType));
-        return;
-    }
-#endif
-
-#if (ORIG_DTYPE_QUERY == DT_FLOAT)
-    if constexpr (splitAxis == BN2GS1S2) {
-        INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL_FP32(
-            float, float, float, isAttenMask, isPse, isDrop, isTnd, isBn2MultiBlk, deterType, isNEqual, isDNoEqual,
-            isRope, isNzOut, isSwizzle, BN2GS1S2, S1TemplateType(s1TemplateType), S2TemplateType(s2TemplateType),
-            DTemplateType(dTemplateType));
-        return;
-    } else if constexpr (splitAxis == BN2S2) {
-        INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL_FP32(
-            float, float, float, isAttenMask, isPse, isDrop, isTnd, isBn2MultiBlk, deterType, isNEqual, isDNoEqual,
-            isRope, isNzOut, isSwizzle, BN2S2, S1TemplateType(s1TemplateType), S2TemplateType(s2TemplateType),
-            DTemplateType(dTemplateType));
-        return;
     } else if constexpr (splitAxis == BN2) {
-        INVOKE_FAG_GENERAL_S1S2_BN2_REGBASE_IMPL_FP32(float, float, float, isAttenMask, isPse, isDrop, isTnd,
-                                                      isBn2MultiBlk, deterType, isNEqual, isDNoEqual, isRope, isNzOut,
-                                                      isSwizzle, BN2, S1TemplateType(s1TemplateType),
-                                                      S2TemplateType(s2TemplateType), DTemplateType(dTemplateType));
-        return;
+        INVOKE_FAG_GENERAL_S1S2_BN2_REGBASE_IMPL(InputType, float, InputType, isAttenMask, isPse, isDrop, isTnd,
+                                                 isBn2MultiBlk, deterType, isNEqual, isDNoEqual, isRope, isNzOut,
+                                                 isSwizzle, BN2, S1TemplateType(s1TemplateType),
+                                                 S2TemplateType(s2TemplateType), DTemplateType(dTemplateType));
     }
 #endif
 }

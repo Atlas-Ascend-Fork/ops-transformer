@@ -80,7 +80,7 @@ ge::graphStatus CheckSoftmaxSumShape(const gert::TilingContext* context, int64_t
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus CheckSoftmaxMaxSumTndShape(const gert::TilingContext* context, int64_t t1, int64_t n1)
+static bool UsesTndSoftmaxInputLayout(const gert::TilingContext* context)
 {
     if (context->GetAttrs()->GetAttrNum() > static_cast<size_t>(AttrIndex::TND_SOFTMAX_IN)) {
         // read 13th attr softmax_out_layout
@@ -88,9 +88,17 @@ ge::graphStatus CheckSoftmaxMaxSumTndShape(const gert::TilingContext* context, i
             context->GetAttrs()->GetAttrPointer<char>(static_cast<size_t>(AttrIndex::TND_SOFTMAX_IN));
         if (strcmp(softmaxInLayout, "same_as_input") != 0) {
             // check whether softmax_out_layout is TND
-            return ge::GRAPH_SUCCESS;
+            return false;
         }
     } else {
+        return false;
+    }
+    return true;
+}
+
+ge::graphStatus CheckSoftmaxMaxSumTndShape(const gert::TilingContext* context, int64_t t1, int64_t n1)
+{
+    if (!UsesTndSoftmaxInputLayout(context)) {
         return ge::GRAPH_SUCCESS;
     }
     auto softmaxSumShape = context->GetOptionalInputShape(static_cast<size_t>(InputIndex::SOFTMAX_SUM));
@@ -276,63 +284,72 @@ ge::graphStatus CheckDtypeValid(const gert::TilingContext* context)
     return ge::GRAPH_SUCCESS;
 }
 
+static bool SupportsFlattenedAttenMask(FuzzyBaseInfoParamsRegbase& fBaseParams)
+{
+    constexpr int64_t BEST_BASIC_BLOCK_NUM = ALIGN64 * ALIGN128;
+    constexpr uint32_t MAX_KV_SEQLEN = 1536;
+    auto bestBasicBlockNum =
+        fBaseParams.s1 >= FP32_BYTES ? (BEST_BASIC_BLOCK_NUM / FP32_BYTES * (FP32_BYTES - 1)) : BEST_BASIC_BLOCK_NUM;
+    bool ngs1s2BIsAble =
+        (fBaseParams.n2 * fBaseParams.g * AlignTo(fBaseParams.s1, static_cast<int64_t>(ConstAxisTemplateNum::NUM16)) *
+         AlignTo(fBaseParams.s2, static_cast<int64_t>(ConstAxisTemplateNum::NUM16))) <= bestBasicBlockNum;
+    bool isBCaple = fBaseParams.attenMaskOptional != EMPTY_TENSOR && fBaseParams.layoutType != INPUT_FORMAT_TND &&
+                    fBaseParams.queryType != ge::DT_FLOAT && fBaseParams.d == fBaseParams.d1 &&
+                    fBaseParams.pseType == static_cast<uint32_t>(PseType::PSE_OUTER_ADD_MUL_TYPE) && ngs1s2BIsAble;
+    int64_t dTypeSize = fBaseParams.queryType == ge::DT_BF16 ?
+                            ge::GetSizeByDataType(static_cast<ge::DataType>(fBaseParams.queryType)) * NUM_TWO :
+                            ge::GetSizeByDataType(static_cast<ge::DataType>(fBaseParams.queryType));
+    int64_t s2Align = AlignTo(fBaseParams.s2 * ge::GetSizeByDataType(static_cast<ge::DataType>(fBaseParams.queryType)),
+                              static_cast<int64_t>(ConstAxisTemplateNum::NUM32)) /
+                      ge::GetSizeByDataType(static_cast<ge::DataType>(fBaseParams.queryType));
+    int64_t s2AlignVecSize = AlignTo(s2Align * dTypeSize, static_cast<int64_t>(ConstAxisTemplateNum::NUM32));
+    bool ngs1s2BnIsAble = ((fBaseParams.g * fBaseParams.s1 * s2AlignVecSize) != 0) && (fBaseParams.g == 1) &&
+                          (s2AlignVecSize <= MAX_KV_SEQLEN) &&
+                          ((fBaseParams.g * fBaseParams.s1 * s2AlignVecSize) <= ALIGN64 * ALIGN128 * FP32_BYTES);
+    bool isBNCaple = fBaseParams.attenMaskOptional != EMPTY_TENSOR && fBaseParams.layoutType != INPUT_FORMAT_TND &&
+                     fBaseParams.queryType != ge::DT_FLOAT && fBaseParams.d == fBaseParams.d1 &&
+                     fBaseParams.pseType == static_cast<uint32_t>(PseType::PSE_OUTER_ADD_MUL_TYPE) && ngs1s2BnIsAble;
+    return isBNCaple || isBCaple;
+}
+
+static ge::graphStatus CheckUncompressedAttenMaskExtent(FuzzyBaseInfoParamsRegbase& fBaseParams,
+                                                        bool supportsFlattenedMask)
+{
+    bool invalid =
+        (static_cast<int64_t>(fBaseParams.attenMaskS1Size) * static_cast<int64_t>(fBaseParams.attenMaskS2Size) <
+         static_cast<int64_t>(fBaseParams.s1) * static_cast<int64_t>(fBaseParams.s2));
+    bool attenMaskInvalid =
+        (static_cast<int64_t>(fBaseParams.attenMaskS1Size) != static_cast<int64_t>(fBaseParams.s1)) ||
+        (static_cast<int64_t>(fBaseParams.attenMaskS2Size) != static_cast<int64_t>(fBaseParams.s2));
+    if (supportsFlattenedMask && invalid) {
+        std::string shapeSizeMsg =
+            std::to_string(fBaseParams.attenMaskS1Size) + " * " + std::to_string(fBaseParams.attenMaskS2Size);
+        std::string reasonMsg = "When attenMaskOptional is not empty and inputLayout is not TND, "
+                                "the shape size of attenMaskOptional cannot be less than " +
+                                std::to_string(fBaseParams.s1) + " * " + std::to_string(fBaseParams.s2);
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON("FlashAttentionScoreGrad", "attenMaskOptional", shapeSizeMsg.c_str(),
+                                                  reasonMsg.c_str());
+        return ge::GRAPH_FAILED;
+    } else if (fBaseParams.attenMaskOptional != EMPTY_TENSOR && fBaseParams.layoutType != INPUT_FORMAT_TND &&
+               attenMaskInvalid && (!supportsFlattenedMask)) {
+        std::string shapeMsg =
+            std::to_string(fBaseParams.attenMaskS1Size) + ", " + std::to_string(fBaseParams.attenMaskS2Size);
+        std::string reasonMsg = "When attenMaskOptional is not empty tensor and inputLayout is not TND, "
+                                "the shape of attenMaskOptional must be [" +
+                                std::to_string(fBaseParams.s1) + ", " + std::to_string(fBaseParams.s2) + "]";
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "attenMaskOptional", shapeMsg.c_str(),
+                                              reasonMsg.c_str());
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus CheckAttenMaskShape(FuzzyBaseInfoParamsRegbase& fBaseParams)
 {
     // check atten_mask shape when enable atten_mask_compress
     if (fBaseParams.attenMaskCompressMode == 0) {
-        constexpr int64_t BEST_BASIC_BLOCK_NUM = ALIGN64 * ALIGN128;
-        constexpr uint32_t MAX_KV_SEQLEN = 1536;
-        auto bestBasicBlockNum = fBaseParams.s1 >= FP32_BYTES ? (BEST_BASIC_BLOCK_NUM / FP32_BYTES * (FP32_BYTES - 1)) :
-                                                                BEST_BASIC_BLOCK_NUM;
-        bool ngs1s2BIsAble =
-            (fBaseParams.n2 * fBaseParams.g *
-             AlignTo(fBaseParams.s1, static_cast<int64_t>(ConstAxisTemplateNum::NUM16)) *
-             AlignTo(fBaseParams.s2, static_cast<int64_t>(ConstAxisTemplateNum::NUM16))) <= bestBasicBlockNum;
-        bool isBCaple = fBaseParams.attenMaskOptional != EMPTY_TENSOR && fBaseParams.layoutType != INPUT_FORMAT_TND &&
-                        fBaseParams.queryType != ge::DT_FLOAT && fBaseParams.d == fBaseParams.d1 &&
-                        fBaseParams.pseType == static_cast<uint32_t>(PseType::PSE_OUTER_ADD_MUL_TYPE) && ngs1s2BIsAble;
-        int64_t dTypeSize = fBaseParams.queryType == ge::DT_BF16 ?
-                                ge::GetSizeByDataType(static_cast<ge::DataType>(fBaseParams.queryType)) * NUM_TWO :
-                                ge::GetSizeByDataType(static_cast<ge::DataType>(fBaseParams.queryType));
-        int64_t s2Align =
-            AlignTo(fBaseParams.s2 * ge::GetSizeByDataType(static_cast<ge::DataType>(fBaseParams.queryType)),
-                    static_cast<int64_t>(ConstAxisTemplateNum::NUM32)) /
-            ge::GetSizeByDataType(static_cast<ge::DataType>(fBaseParams.queryType));
-        int64_t s2AlignVecSize = AlignTo(s2Align * dTypeSize, static_cast<int64_t>(ConstAxisTemplateNum::NUM32));
-        bool ngs1s2BnIsAble = ((fBaseParams.g * fBaseParams.s1 * s2AlignVecSize) != 0) && (fBaseParams.g == 1) &&
-                              (s2AlignVecSize <= MAX_KV_SEQLEN) &&
-                              ((fBaseParams.g * fBaseParams.s1 * s2AlignVecSize) <= ALIGN64 * ALIGN128 * FP32_BYTES);
-        bool isBNCaple = fBaseParams.attenMaskOptional != EMPTY_TENSOR && fBaseParams.layoutType != INPUT_FORMAT_TND &&
-                         fBaseParams.queryType != ge::DT_FLOAT && fBaseParams.d == fBaseParams.d1 &&
-                         fBaseParams.pseType == static_cast<uint32_t>(PseType::PSE_OUTER_ADD_MUL_TYPE) &&
-                         ngs1s2BnIsAble;
-        bool invalid =
-            (static_cast<int64_t>(fBaseParams.attenMaskS1Size) * static_cast<int64_t>(fBaseParams.attenMaskS2Size) <
-             static_cast<int64_t>(fBaseParams.s1) * static_cast<int64_t>(fBaseParams.s2));
-        bool attenMaskInvalid =
-            (static_cast<int64_t>(fBaseParams.attenMaskS1Size) != static_cast<int64_t>(fBaseParams.s1)) ||
-            (static_cast<int64_t>(fBaseParams.attenMaskS2Size) != static_cast<int64_t>(fBaseParams.s2));
-        if ((isBNCaple || isBCaple) && invalid) {
-            std::string shapeSizeMsg =
-                std::to_string(fBaseParams.attenMaskS1Size) + " * " + std::to_string(fBaseParams.attenMaskS2Size);
-            std::string reasonMsg = "When attenMaskOptional is not empty and inputLayout is not TND, "
-                                    "the shape size of attenMaskOptional cannot be less than " +
-                                    std::to_string(fBaseParams.s1) + " * " + std::to_string(fBaseParams.s2);
-            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON("FlashAttentionScoreGrad", "attenMaskOptional",
-                                                      shapeSizeMsg.c_str(), reasonMsg.c_str());
-            return ge::GRAPH_FAILED;
-        } else if (fBaseParams.attenMaskOptional != EMPTY_TENSOR && fBaseParams.layoutType != INPUT_FORMAT_TND &&
-                   attenMaskInvalid && (!(isBNCaple || isBCaple))) {
-            std::string shapeMsg =
-                std::to_string(fBaseParams.attenMaskS1Size) + ", " + std::to_string(fBaseParams.attenMaskS2Size);
-            std::string reasonMsg = "When attenMaskOptional is not empty tensor and inputLayout is not TND, "
-                                    "the shape of attenMaskOptional must be [" +
-                                    std::to_string(fBaseParams.s1) + ", " + std::to_string(fBaseParams.s2) + "]";
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "attenMaskOptional", shapeMsg.c_str(),
-                                                  reasonMsg.c_str());
-            return ge::GRAPH_FAILED;
-        }
-        return ge::GRAPH_SUCCESS;
+        const bool supportsFlattenedMask = SupportsFlattenedAttenMask(fBaseParams);
+        return CheckUncompressedAttenMaskExtent(fBaseParams, supportsFlattenedMask);
     }
 
     if (fBaseParams.attenMaskCompressMode == static_cast<uint32_t>(AttenMaskCompressMode::PREFIX_COMPRESS_MODE)) {
@@ -377,13 +394,11 @@ bool CheckIsLargeInvalidBlk(const FuzzyBaseInfoParamsRegbase& fBaseParams)
     return false;
 }
 
-void JudgeIsNeedDeter(FuzzyBaseInfoParamsRegbase& fBaseParams, std::array<int64_t, CORE_LIST_NUM>& dqOffset,
-                      std::array<int64_t, CORE_LIST_NUM>& dkDvOffset, std::array<int64_t, CORE_LIST_NUM>& dqOffsetpre,
-                      std::array<int64_t, CORE_LIST_NUM>& dkDvOffsetpre, int64_t calcNum, bool& noNeedDeter,
-                      bool& dqNeedDeterpre, bool& dkDvNeedDeterpre)
+static void FindIntraRoundConflicts(FuzzyBaseInfoParamsRegbase& fBaseParams,
+                                    std::array<int64_t, CORE_LIST_NUM>& dqOffset,
+                                    std::array<int64_t, CORE_LIST_NUM>& dkDvOffset, bool& dqNeedDeter,
+                                    bool& dkDvNeedDeter)
 {
-    bool dqNeedDeter = false;
-    bool dkDvNeedDeter = false;
     for (uint16_t i = 0; i < fBaseParams.blockOuter - 1; i++) {
         for (uint16_t j = i + 1; j < fBaseParams.blockOuter; j++) {
             if (!dqNeedDeter && dqOffset[i] == dqOffset[j] && dqOffset[i] != OUTINDEX) {
@@ -394,7 +409,15 @@ void JudgeIsNeedDeter(FuzzyBaseInfoParamsRegbase& fBaseParams, std::array<int64_
             }
         }
     }
+}
 
+static void MarkCrossRoundConflicts(FuzzyBaseInfoParamsRegbase& fBaseParams,
+                                    std::array<int64_t, CORE_LIST_NUM>& dqOffset,
+                                    std::array<int64_t, CORE_LIST_NUM>& dkDvOffset,
+                                    std::array<int64_t, CORE_LIST_NUM>& dqOffsetpre,
+                                    std::array<int64_t, CORE_LIST_NUM>& dkDvOffsetpre, int64_t calcNum,
+                                    bool& dqNeedDeter, bool& dkDvNeedDeter)
+{
     // Adjacent rounds are pipelined. Even if neither round has an intra-round conflict, two different cores can
     // atomically accumulate to the same output across the round boundary. Mark both rounds as deterministic so
     // that the earlier normal atomic path cannot overlap the later round.
@@ -428,7 +451,16 @@ void JudgeIsNeedDeter(FuzzyBaseInfoParamsRegbase& fBaseParams, std::array<int64_
             }
         }
     }
+}
 
+static void PropagatePreviousRoundConflicts(FuzzyBaseInfoParamsRegbase& fBaseParams,
+                                            std::array<int64_t, CORE_LIST_NUM>& dqOffset,
+                                            std::array<int64_t, CORE_LIST_NUM>& dkDvOffset,
+                                            std::array<int64_t, CORE_LIST_NUM>& dqOffsetpre,
+                                            std::array<int64_t, CORE_LIST_NUM>& dkDvOffsetpre, int64_t calcNum,
+                                            bool& dqNeedDeterpre, bool& dkDvNeedDeterpre, bool& dqNeedDeter,
+                                            bool& dkDvNeedDeter)
+{
     if (calcNum != 0 && ((!dqNeedDeter && dqNeedDeterpre) || (!dkDvNeedDeter && dkDvNeedDeterpre))) {
         for (uint16_t i = 0; i < fBaseParams.blockOuter; i++) {
             for (uint16_t j = 0; j < fBaseParams.blockOuter; j++) {
@@ -442,6 +474,22 @@ void JudgeIsNeedDeter(FuzzyBaseInfoParamsRegbase& fBaseParams, std::array<int64_
             }
         }
     }
+}
+
+void JudgeIsNeedDeter(FuzzyBaseInfoParamsRegbase& fBaseParams, std::array<int64_t, CORE_LIST_NUM>& dqOffset,
+                      std::array<int64_t, CORE_LIST_NUM>& dkDvOffset, std::array<int64_t, CORE_LIST_NUM>& dqOffsetpre,
+                      std::array<int64_t, CORE_LIST_NUM>& dkDvOffsetpre, int64_t calcNum, bool& noNeedDeter,
+                      bool& dqNeedDeterpre, bool& dkDvNeedDeterpre)
+{
+    bool dqNeedDeter = false;
+    bool dkDvNeedDeter = false;
+    FindIntraRoundConflicts(fBaseParams, dqOffset, dkDvOffset, dqNeedDeter, dkDvNeedDeter);
+
+    MarkCrossRoundConflicts(fBaseParams, dqOffset, dkDvOffset, dqOffsetpre, dkDvOffsetpre, calcNum, dqNeedDeter,
+                            dkDvNeedDeter);
+
+    PropagatePreviousRoundConflicts(fBaseParams, dqOffset, dkDvOffset, dqOffsetpre, dkDvOffsetpre, calcNum,
+                                    dqNeedDeterpre, dkDvNeedDeterpre, dqNeedDeter, dkDvNeedDeter);
 
     dqNeedDeterpre = dqNeedDeter;
     dkDvNeedDeterpre = dkDvNeedDeter;
@@ -470,106 +518,137 @@ void JudgeIsNeedDeter(FuzzyBaseInfoParamsRegbase& fBaseParams, std::array<int64_
     }
 }
 
-void GetOffset(FuzzyBaseInfoParamsRegbase& fBaseParams, int64_t& currentDqOffset, int64_t& currentDkDvOffset,
-               int64_t blockIdx)
-{
+struct GradientBlockIndex {
     int64_t boIdx = 0;
-    int64_t bDimTail = 0;
     int64_t n2oIdx = 0;
-    int64_t n2DimTail = 0;
     int64_t goIdx = 0;
-    int64_t gDimTail = 0;
-    int64_t s2oIdx = 0;
     int64_t s1oIdx = 0;
+    int64_t s2oIdx = 0;
+};
 
+static GradientBlockIndex DecodeTndGradientBlock(const FuzzyBaseInfoParamsRegbase& fBaseParams, int64_t blockIdx)
+{
+    GradientBlockIndex index;
+    int64_t resbaseIdx = blockIdx;
+    for (int64_t bIdx = 0; bIdx < fBaseParams.b; bIdx++) {
+        int64_t actualS1Len = fBaseParams.actualSeqQlen[bIdx];
+        int64_t actualS2Len = fBaseParams.actualSeqKvlen[bIdx];
+        int64_t s1OuterTmp =
+            (actualS1Len + fBaseParams.s1Inner * S1CV_RATIO_DEFAULT - 1) / (fBaseParams.s1Inner * S1CV_RATIO_DEFAULT);
+        int64_t s2OuterTmp = (actualS2Len + fBaseParams.s2Inner - 1) / fBaseParams.s2Inner;
+        int64_t totalBaseIdx = fBaseParams.n2 * fBaseParams.g * s1OuterTmp * s2OuterTmp;
+        if (resbaseIdx < totalBaseIdx) {
+            index.boIdx = bIdx;
+            const int64_t bDimTail = resbaseIdx;
+            index.n2oIdx = bDimTail / (fBaseParams.g * s1OuterTmp * s2OuterTmp);
+            const int64_t n2DimTail = bDimTail % (fBaseParams.g * s1OuterTmp * s2OuterTmp);
+            index.goIdx = n2DimTail / (s1OuterTmp * s2OuterTmp);
+            const int64_t gDimTail = n2DimTail % (s1OuterTmp * s2OuterTmp);
+            index.s2oIdx = gDimTail / s1OuterTmp;
+            index.s1oIdx = gDimTail % s1OuterTmp;
+            break;
+        } else {
+            resbaseIdx -= totalBaseIdx;
+        }
+    }
+    return index;
+}
+
+static GradientBlockIndex DecodeFixedGradientBlock(const FuzzyBaseInfoParamsRegbase& fBaseParams, int64_t blockIdx)
+{
+    GradientBlockIndex index;
+    index.boIdx = blockIdx / (fBaseParams.n2 * fBaseParams.g * fBaseParams.s1Outer * fBaseParams.s2Outer);
+    const int64_t bDimTail = blockIdx % (fBaseParams.n2 * fBaseParams.g * fBaseParams.s1Outer * fBaseParams.s2Outer);
+    index.n2oIdx = bDimTail / (fBaseParams.g * fBaseParams.s1Outer * fBaseParams.s2Outer);
+    const int64_t n2DimTail = bDimTail % (fBaseParams.g * fBaseParams.s1Outer * fBaseParams.s2Outer);
+    index.goIdx = n2DimTail / (fBaseParams.s1Outer * fBaseParams.s2Outer);
+    const int64_t gDimTail = n2DimTail % (fBaseParams.s1Outer * fBaseParams.s2Outer);
+    index.s2oIdx = gDimTail / fBaseParams.s1Outer;
+    index.s1oIdx = gDimTail % fBaseParams.s1Outer;
+    return index;
+}
+
+static void GetTndGradientOffset(const FuzzyBaseInfoParamsRegbase& fBaseParams, const GradientBlockIndex& index,
+                                 int64_t& currentDqOffset, int64_t& currentDkDvOffset)
+{
     int64_t bOffset = 0;
     int64_t n2Offset = 0;
     int64_t gOffset = 0;
     int64_t s1Offset = 0;
     int64_t s2Offset = 0;
+    // caculate dq offset
+    for (int64_t bIdx = 0; bIdx < index.boIdx; bIdx++) {
+        bOffset += fBaseParams.actualSeqQlen[bIdx] * (fBaseParams.n2 * fBaseParams.g * fBaseParams.d);
+    }
+    s1Offset =
+        index.s1oIdx * fBaseParams.s1Inner * S1CV_RATIO_DEFAULT * (fBaseParams.n2 * fBaseParams.g * fBaseParams.d);
+    n2Offset = index.n2oIdx * fBaseParams.g * fBaseParams.d;
+    gOffset = index.goIdx * fBaseParams.d;
+    currentDqOffset = bOffset + n2Offset + gOffset + s1Offset;
+    // caculate dk dv offset
+    bOffset = 0;
+    for (int64_t bIdx = 0; bIdx < index.boIdx; bIdx++) {
+        bOffset += fBaseParams.actualSeqKvlen[bIdx] * (fBaseParams.n2 * fBaseParams.d);
+    }
+    s2Offset = index.s2oIdx * fBaseParams.s2Inner * fBaseParams.n2 * fBaseParams.d;
+    n2Offset = index.n2oIdx * fBaseParams.d;
+    currentDkDvOffset = bOffset + n2Offset + s2Offset;
+}
+
+static void GetFixedGradientOffset(const FuzzyBaseInfoParamsRegbase& fBaseParams, const GradientBlockIndex& index,
+                                   int64_t& currentDqOffset, int64_t& currentDkDvOffset)
+{
+    int64_t bOffset = 0;
+    int64_t n2Offset = 0;
+    int64_t gOffset = 0;
+    int64_t s1Offset = 0;
+    int64_t s2Offset = 0;
+    // caculate dq offset
+    if (fBaseParams.layoutType == INPUT_FORMAT_BN2GS2D) {
+        bOffset = index.boIdx * (fBaseParams.n2 * fBaseParams.g * fBaseParams.s1 * fBaseParams.d);
+        n2Offset = index.n2oIdx * (fBaseParams.g * fBaseParams.s1 * fBaseParams.d);
+        gOffset = index.goIdx * (fBaseParams.s1 * fBaseParams.d);
+        s1Offset = index.s1oIdx * fBaseParams.s1Inner * S1CV_RATIO_DEFAULT * fBaseParams.d;
+    } else if (fBaseParams.layoutType == INPUT_FORMAT_S2BN2GD) {
+        s1Offset = index.s1oIdx * fBaseParams.s1Inner * S1CV_RATIO_DEFAULT *
+                   (fBaseParams.b * fBaseParams.n2 * fBaseParams.g * fBaseParams.d);
+        bOffset = index.boIdx * (fBaseParams.n2 * fBaseParams.g * fBaseParams.d);
+        n2Offset = index.n2oIdx * (fBaseParams.g * fBaseParams.d);
+        gOffset = index.goIdx * fBaseParams.d;
+    } else if (fBaseParams.layoutType == INPUT_FORMAT_BS2N2GD) {
+        bOffset = index.boIdx * (fBaseParams.n2 * fBaseParams.g * fBaseParams.s1 * fBaseParams.d);
+        s1Offset =
+            index.s1oIdx * fBaseParams.s1Inner * S1CV_RATIO_DEFAULT * (fBaseParams.n2 * fBaseParams.g * fBaseParams.d);
+        n2Offset = index.n2oIdx * (fBaseParams.g * fBaseParams.d);
+        gOffset = index.goIdx * fBaseParams.d;
+    }
+    currentDqOffset = bOffset + n2Offset + gOffset + s1Offset;
+    // caculate dk dv offset
+    if (fBaseParams.layoutType == INPUT_FORMAT_BN2GS2D) {
+        bOffset = index.boIdx * (fBaseParams.n2 * fBaseParams.s2 * fBaseParams.d);
+        n2Offset = index.n2oIdx * (fBaseParams.s2 * fBaseParams.d);
+        s2Offset = index.s2oIdx * fBaseParams.s2Inner * fBaseParams.d;
+    } else if (fBaseParams.layoutType == INPUT_FORMAT_S2BN2GD) {
+        s2Offset = index.s2oIdx * fBaseParams.s2Inner * (fBaseParams.b * fBaseParams.n2 * fBaseParams.d);
+        bOffset = index.boIdx * (fBaseParams.n2 * fBaseParams.d);
+        n2Offset = index.n2oIdx * fBaseParams.d;
+    } else if (fBaseParams.layoutType == INPUT_FORMAT_BS2N2GD) {
+        bOffset = index.boIdx * (fBaseParams.n2 * fBaseParams.s2 * fBaseParams.d);
+        s2Offset = index.s2oIdx * fBaseParams.s2Inner * (fBaseParams.n2 * fBaseParams.d);
+        n2Offset = index.n2oIdx * fBaseParams.d;
+    }
+    currentDkDvOffset = bOffset + n2Offset + s2Offset;
+}
+
+void GetOffset(FuzzyBaseInfoParamsRegbase& fBaseParams, int64_t& currentDqOffset, int64_t& currentDkDvOffset,
+               int64_t blockIdx)
+{
     if (fBaseParams.layoutType == INPUT_FORMAT_TND) {
-        int64_t resbaseIdx = blockIdx;
-        for (int64_t bIdx = 0; bIdx < fBaseParams.b; bIdx++) {
-            int64_t actualS1Len = fBaseParams.actualSeqQlen[bIdx];
-            int64_t actualS2Len = fBaseParams.actualSeqKvlen[bIdx];
-            int64_t s1OuterTmp = (actualS1Len + fBaseParams.s1Inner * S1CV_RATIO_DEFAULT - 1) /
-                                 (fBaseParams.s1Inner * S1CV_RATIO_DEFAULT);
-            int64_t s2OuterTmp = (actualS2Len + fBaseParams.s2Inner - 1) / fBaseParams.s2Inner;
-            int64_t totalBaseIdx = fBaseParams.n2 * fBaseParams.g * s1OuterTmp * s2OuterTmp;
-            if (resbaseIdx < totalBaseIdx) {
-                boIdx = bIdx;
-                bDimTail = resbaseIdx;
-                n2oIdx = bDimTail / (fBaseParams.g * s1OuterTmp * s2OuterTmp);
-                n2DimTail = bDimTail % (fBaseParams.g * s1OuterTmp * s2OuterTmp);
-                goIdx = n2DimTail / (s1OuterTmp * s2OuterTmp);
-                gDimTail = n2DimTail % (s1OuterTmp * s2OuterTmp);
-                s2oIdx = gDimTail / s1OuterTmp;
-                s1oIdx = gDimTail % s1OuterTmp;
-                break;
-            } else {
-                resbaseIdx -= totalBaseIdx;
-            }
-        }
-        // caculate dq offset
-        for (int64_t bIdx = 0; bIdx < boIdx; bIdx++) {
-            bOffset += fBaseParams.actualSeqQlen[bIdx] * (fBaseParams.n2 * fBaseParams.g * fBaseParams.d);
-        }
-        s1Offset = s1oIdx * fBaseParams.s1Inner * S1CV_RATIO_DEFAULT * (fBaseParams.n2 * fBaseParams.g * fBaseParams.d);
-        n2Offset = n2oIdx * fBaseParams.g * fBaseParams.d;
-        gOffset = goIdx * fBaseParams.d;
-        currentDqOffset = bOffset + n2Offset + gOffset + s1Offset;
-        // caculate dk dv offset
-        bOffset = 0;
-        for (int64_t bIdx = 0; bIdx < boIdx; bIdx++) {
-            bOffset += fBaseParams.actualSeqKvlen[bIdx] * (fBaseParams.n2 * fBaseParams.d);
-        }
-        s2Offset = s2oIdx * fBaseParams.s2Inner * fBaseParams.n2 * fBaseParams.d;
-        n2Offset = n2oIdx * fBaseParams.d;
-        currentDkDvOffset = bOffset + n2Offset + s2Offset;
+        GetTndGradientOffset(fBaseParams, DecodeTndGradientBlock(fBaseParams, blockIdx), currentDqOffset,
+                             currentDkDvOffset);
     } else {
-        boIdx = blockIdx / (fBaseParams.n2 * fBaseParams.g * fBaseParams.s1Outer * fBaseParams.s2Outer);
-        bDimTail = blockIdx % (fBaseParams.n2 * fBaseParams.g * fBaseParams.s1Outer * fBaseParams.s2Outer);
-        n2oIdx = bDimTail / (fBaseParams.g * fBaseParams.s1Outer * fBaseParams.s2Outer);
-        n2DimTail = bDimTail % (fBaseParams.g * fBaseParams.s1Outer * fBaseParams.s2Outer);
-        goIdx = n2DimTail / (fBaseParams.s1Outer * fBaseParams.s2Outer);
-        gDimTail = n2DimTail % (fBaseParams.s1Outer * fBaseParams.s2Outer);
-        s2oIdx = gDimTail / fBaseParams.s1Outer;
-        s1oIdx = gDimTail % fBaseParams.s1Outer;
-        // caculate dq offset
-        if (fBaseParams.layoutType == INPUT_FORMAT_BN2GS2D) {
-            bOffset = boIdx * (fBaseParams.n2 * fBaseParams.g * fBaseParams.s1 * fBaseParams.d);
-            n2Offset = n2oIdx * (fBaseParams.g * fBaseParams.s1 * fBaseParams.d);
-            gOffset = goIdx * (fBaseParams.s1 * fBaseParams.d);
-            s1Offset = s1oIdx * fBaseParams.s1Inner * S1CV_RATIO_DEFAULT * fBaseParams.d;
-        } else if (fBaseParams.layoutType == INPUT_FORMAT_S2BN2GD) {
-            s1Offset = s1oIdx * fBaseParams.s1Inner * S1CV_RATIO_DEFAULT *
-                       (fBaseParams.b * fBaseParams.n2 * fBaseParams.g * fBaseParams.d);
-            bOffset = boIdx * (fBaseParams.n2 * fBaseParams.g * fBaseParams.d);
-            n2Offset = n2oIdx * (fBaseParams.g * fBaseParams.d);
-            gOffset = goIdx * fBaseParams.d;
-        } else if (fBaseParams.layoutType == INPUT_FORMAT_BS2N2GD) {
-            bOffset = boIdx * (fBaseParams.n2 * fBaseParams.g * fBaseParams.s1 * fBaseParams.d);
-            s1Offset =
-                s1oIdx * fBaseParams.s1Inner * S1CV_RATIO_DEFAULT * (fBaseParams.n2 * fBaseParams.g * fBaseParams.d);
-            n2Offset = n2oIdx * (fBaseParams.g * fBaseParams.d);
-            gOffset = goIdx * fBaseParams.d;
-        }
-        currentDqOffset = bOffset + n2Offset + gOffset + s1Offset;
-        // caculate dk dv offset
-        if (fBaseParams.layoutType == INPUT_FORMAT_BN2GS2D) {
-            bOffset = boIdx * (fBaseParams.n2 * fBaseParams.s2 * fBaseParams.d);
-            n2Offset = n2oIdx * (fBaseParams.s2 * fBaseParams.d);
-            s2Offset = s2oIdx * fBaseParams.s2Inner * fBaseParams.d;
-        } else if (fBaseParams.layoutType == INPUT_FORMAT_S2BN2GD) {
-            s2Offset = s2oIdx * fBaseParams.s2Inner * (fBaseParams.b * fBaseParams.n2 * fBaseParams.d);
-            bOffset = boIdx * (fBaseParams.n2 * fBaseParams.d);
-            n2Offset = n2oIdx * fBaseParams.d;
-        } else if (fBaseParams.layoutType == INPUT_FORMAT_BS2N2GD) {
-            bOffset = boIdx * (fBaseParams.n2 * fBaseParams.s2 * fBaseParams.d);
-            s2Offset = s2oIdx * fBaseParams.s2Inner * (fBaseParams.n2 * fBaseParams.d);
-            n2Offset = n2oIdx * fBaseParams.d;
-        }
-        currentDkDvOffset = bOffset + n2Offset + s2Offset;
+        GetFixedGradientOffset(fBaseParams, DecodeFixedGradientBlock(fBaseParams, blockIdx), currentDqOffset,
+                               currentDkDvOffset);
     }
 }
 
@@ -636,31 +715,8 @@ bool CheckVarLenSparseModeValue(FuzzyBaseInfoParamsRegbase& fBaseParams)
     return true;
 }
 
-ge::graphStatus CheckUnpadTokensInfo(FuzzyBaseInfoParamsRegbase& fBaseParams)
+static ge::graphStatus CheckUnpaddedBatchWindows(FuzzyBaseInfoParamsRegbase& fBaseParams)
 {
-    // 7  8
-    if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CASUAL_BAND) ||
-        fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND_LEFT_UP_CASUAL)) {
-        int64_t actualS1Len = fBaseParams.actualSeqQlen[fBaseParams.bandIdx];
-        int64_t actualS2Len = fBaseParams.actualSeqKvlen[fBaseParams.bandIdx];
-        if (-fBaseParams.s1Token > actualS1Len || -fBaseParams.s2Token > actualS2Len ||
-            (fBaseParams.s1Token + fBaseParams.s2Token) <= 0) {
-            std::string s1s2ValueMsg = "{" + std::to_string(fBaseParams.s1Token) + ", " +
-                                       std::to_string(fBaseParams.s2Token) + ", " +
-                                       std::to_string(fBaseParams.s1Token + fBaseParams.s2Token) + "}";
-            std::string s1s2ReasonMsg = "When inputLayout is TND and sparseMode is 7 or 8, the values of nextTokens, "
-                                        "preTokens cannot be less than " +
-                                        std::to_string(-actualS1Len) + ", " + std::to_string(-actualS2Len) +
-                                        ", the value of nextTokens + preTokens must be greater than 0";
-            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON("FlashAttentionScoreGrad",
-                                                   "nextTokens, preTokens, nextTokens+preTokens", s1s2ValueMsg.c_str(),
-                                                   s1s2ReasonMsg.c_str());
-            return ge::GRAPH_FAILED;
-        }
-        return ge::GRAPH_SUCCESS;
-    }
-
-    // 0  4
     for (int64_t i = 0; i < fBaseParams.b; i++) {
         int64_t actualS1Len = fBaseParams.actualSeqQlen[i];
         int64_t actualS2Len = fBaseParams.actualSeqKvlen[i];
@@ -701,6 +757,34 @@ ge::graphStatus CheckUnpadTokensInfo(FuzzyBaseInfoParamsRegbase& fBaseParams)
         }
     }
     return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus CheckUnpadTokensInfo(FuzzyBaseInfoParamsRegbase& fBaseParams)
+{
+    // 7  8
+    if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CASUAL_BAND) ||
+        fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND_LEFT_UP_CASUAL)) {
+        int64_t actualS1Len = fBaseParams.actualSeqQlen[fBaseParams.bandIdx];
+        int64_t actualS2Len = fBaseParams.actualSeqKvlen[fBaseParams.bandIdx];
+        if (-fBaseParams.s1Token > actualS1Len || -fBaseParams.s2Token > actualS2Len ||
+            (fBaseParams.s1Token + fBaseParams.s2Token) <= 0) {
+            std::string s1s2ValueMsg = "{" + std::to_string(fBaseParams.s1Token) + ", " +
+                                       std::to_string(fBaseParams.s2Token) + ", " +
+                                       std::to_string(fBaseParams.s1Token + fBaseParams.s2Token) + "}";
+            std::string s1s2ReasonMsg = "When inputLayout is TND and sparseMode is 7 or 8, the values of nextTokens, "
+                                        "preTokens cannot be less than " +
+                                        std::to_string(-actualS1Len) + ", " + std::to_string(-actualS2Len) +
+                                        ", the value of nextTokens + preTokens must be greater than 0";
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON("FlashAttentionScoreGrad",
+                                                   "nextTokens, preTokens, nextTokens+preTokens", s1s2ValueMsg.c_str(),
+                                                   s1s2ReasonMsg.c_str());
+            return ge::GRAPH_FAILED;
+        }
+        return ge::GRAPH_SUCCESS;
+    }
+
+    // 0  4
+    return CheckUnpaddedBatchWindows(fBaseParams);
 }
 
 int64_t FindBandIdx(FuzzyBaseInfoParamsRegbase& fBaseParams)
@@ -908,12 +992,8 @@ static bool TrySaveGqaBandCandidate(FuzzyBaseInfoParamsRegbase& params, const Gq
 // Exact logical KV-run cost for the original mapper's column-preserving
 // branches. Unknown branches keep the existing physical-column lower bound.
 // The calculation is independent of the number of rounds and tile tasks.
-static int64_t GqaBandLegacyKvRunExact(int64_t k, int64_t m, int64_t n, int64_t p, int64_t q, int64_t b, int64_t g)
+static int64_t GetLegacyBandRowExtent(int64_t m, int64_t& n, int64_t p, int64_t q)
 {
-    k = GqaBandMin(k, GqaBandMin(b * g * m, b * n));
-    if (k <= 0 || m <= 0 || n <= 0 || p <= 0 || q <= 0 || b <= 0 || g <= 1) {
-        return -1;
-    }
     int64_t rowExtent = m;
     if (p + q > m) {
         n = q + GqaBandMin(m - 1, n - q);
@@ -921,10 +1001,28 @@ static int64_t GqaBandLegacyKvRunExact(int64_t k, int64_t m, int64_t n, int64_t 
         const int64_t middle = GqaBandMin(n - q + 1, m + 2 - p - q);
         const int64_t last = GqaBandMax(0, GqaBandMin(p + n - m - 1, p + q - 2));
         if (last == 0) {
-            rowExtent = p + q + middle - 2;
+            rowExtent = p + q + middle - NUM_TWO;
         }
         n = q - 1 + middle + last;
     }
+    return rowExtent;
+}
+
+static bool ValidateLegacyBandGeometry(int64_t& k, int64_t m, int64_t n, int64_t p, int64_t q, int64_t b, int64_t g)
+{
+    k = GqaBandMin(k, GqaBandMin(b * g * m, b * n));
+    if (k <= 0 || m <= 0 || n <= 0 || p <= 0 || q <= 0 || b <= 0 || g <= 1) {
+        return false;
+    }
+    return true;
+}
+
+static int64_t GqaBandLegacyKvRunExact(int64_t k, int64_t m, int64_t n, int64_t p, int64_t q, int64_t b, int64_t g)
+{
+    if (!ValidateLegacyBandGeometry(k, m, n, p, q, b, g)) {
+        return -1;
+    }
+    const int64_t rowExtent = GetLegacyBandRowExtent(m, n, p, q);
     // CalPosWholeBatch visits each column once per head. Consecutive heads
     // merge only when this group has exactly one physical column.
     const int64_t completeRuns = (b / k) * k * n * (n == 1 ? 1 : g);
@@ -968,9 +1066,8 @@ static int64_t GqaBandLegacyKvRunExact(int64_t k, int64_t m, int64_t n, int64_t 
 // Search the admissible full/tail frontier instead of first discarding every
 // geometry except the minimum-round one. The six modes and their pairs bound
 // host work independently of sequence length; no task table is serialized.
-static void SelectGqaBandJointSchedule(FuzzyBaseInfoParamsRegbase& params, int64_t k, int64_t m, int64_t n, int64_t q,
-                                       int64_t b, int64_t validColumns, int64_t legacyKvLimit,
-                                       GqaBandCandidateCache& cache, int64_t& bestRounds, int64_t& bestGroups)
+static int64_t GetReferenceKvLimit(FuzzyBaseInfoParamsRegbase& params, int64_t m, int64_t n, int64_t q, int64_t b,
+                                   int64_t validColumns, int64_t legacyKvLimit, int64_t& bestGroups)
 {
     int64_t referenceKvLimit = legacyKvLimit;
     if (bestGroups != 0) {
@@ -981,6 +1078,14 @@ static void SelectGqaBandJointSchedule(FuzzyBaseInfoParamsRegbase& params, int64
                 -1;
         referenceKvLimit = GqaBandMin(referenceKvLimit, exact >= 0 ? exact : b * validColumns);
     }
+    return referenceKvLimit;
+}
+
+static void SelectGqaBandJointSchedule(FuzzyBaseInfoParamsRegbase& params, int64_t k, int64_t m, int64_t n, int64_t q,
+                                       int64_t b, int64_t validColumns, int64_t legacyKvLimit,
+                                       GqaBandCandidateCache& cache, int64_t& bestRounds, int64_t& bestGroups)
+{
+    const int64_t referenceKvLimit = GetReferenceKvLimit(params, m, n, q, b, validColumns, legacyKvLimit, bestGroups);
     // Freeze the complete previous selector's cost at entry. Candidate
     // improvements never change this search's admission baseline.
     for (const int64_t groups : GqaBandGroupRange(b, k, true)) {
@@ -1086,6 +1191,31 @@ struct GqaBandNormalizedInput {
 
 // Keep the physical origin separate from p/q. The legacy origin is retained
 // because CalBandDeterIndex already adds it after the scheduled mapper.
+static bool NormalizeLegacyBandDomain(const FuzzyBaseInfoParamsRegbase& params, int64_t k, int64_t m, int64_t n,
+                                      int64_t b, int64_t cubeBase, GqaBandNormalizedInput& input, int64_t pre,
+                                      int64_t next)
+{
+    GqaBandDomain& legacy = input.legacyDomain;
+    legacy = {m, n, std::min(m, (pre + cubeBase - 1) / cubeBase + 1), std::min(n, (next + cubeBase - 1) / cubeBase + 1),
+              0, 0};
+    if (legacy.p < 0) {
+        legacy.n += legacy.p;
+        legacy.colOrigin = -legacy.p;
+        legacy.q += legacy.p;
+        legacy.p = 1;
+    } else if (legacy.q < 0) {
+        legacy.m += legacy.q;
+        legacy.rowOrigin = -legacy.q;
+        legacy.p += legacy.q;
+        legacy.q = 1;
+    }
+    if (legacy.m <= 0 || legacy.n <= 0 || legacy.p <= 0 || legacy.q <= 0 ||
+        k > std::min(b * params.g * legacy.m, b * legacy.n)) {
+        return false;
+    }
+    return true;
+}
+
 static bool NormalizeGqaBandInput(const FuzzyBaseInfoParamsRegbase& params, int64_t k, int64_t m, int64_t n, int64_t b,
                                   int64_t cubeBase, GqaBandNormalizedInput& input)
 {
@@ -1122,22 +1252,7 @@ static bool NormalizeGqaBandInput(const FuzzyBaseInfoParamsRegbase& params, int6
         return false;
     }
     input.domain = {normalizedM, normalizedN, p, q, rowOrigin, colOrigin};
-    GqaBandDomain& legacy = input.legacyDomain;
-    legacy = {m, n, std::min(m, (pre + cubeBase - 1) / cubeBase + 1), std::min(n, (next + cubeBase - 1) / cubeBase + 1),
-              0, 0};
-    if (legacy.p < 0) {
-        legacy.n += legacy.p;
-        legacy.colOrigin = -legacy.p;
-        legacy.q += legacy.p;
-        legacy.p = 1;
-    } else if (legacy.q < 0) {
-        legacy.m += legacy.q;
-        legacy.rowOrigin = -legacy.q;
-        legacy.p += legacy.q;
-        legacy.q = 1;
-    }
-    if (legacy.m <= 0 || legacy.n <= 0 || legacy.p <= 0 || legacy.q <= 0 ||
-        k > std::min(b * params.g * legacy.m, b * legacy.n)) {
+    if (!NormalizeLegacyBandDomain(params, k, m, n, b, cubeBase, input, pre, next)) {
         return false;
     }
     input.validColumns = std::min(normalizedN, normalizedM + q - 1);
@@ -1216,7 +1331,7 @@ static void SelectGqaBandOverlapSchedule(FuzzyBaseInfoParamsRegbase& params, int
                                          int64_t& bestRounds, int64_t& bestGroups)
 {
     const int64_t cubeBase = static_cast<int64_t>(ConstAxisTemplateNum::NUM128);
-    if (m < 2) {
+    if (m < NUM_TWO) {
         return;
     }
     const bool completePhysicalTiles = params.s1 % cubeBase == 0 && params.s2 % cubeBase == 0;
@@ -1241,6 +1356,123 @@ static void SelectGqaBandOverlapSchedule(FuzzyBaseInfoParamsRegbase& params, int
     }
 }
 
+template <int64_t cubeBase>
+static bool CanScheduleGqaBand(FuzzyBaseInfoParamsRegbase& params, bool originalSquareBase, int64_t k, int64_t m,
+                               int64_t n)
+{
+    // Split-mode keeps its existing implementation; negative tokens use the exact host normalization below.
+    if (!params.isSwizzle || !originalSquareBase || !params.isDeterministic || params.layoutType == INPUT_FORMAT_TND ||
+        params.deterSparseType != static_cast<uint32_t>(DeterSparseType::DETER_BAND) ||
+        params.splitAxis != SplitAxisEnum::BN2GS1S2 || params.g <= 1 || k <= 0 || k > MAX_CORE_NUM ||
+        params.coreNum != k * NUM_TWO || m <= 0 || n <= 0 || params.b <= 0 || params.n2 <= 0 ||
+        params.s1Inner * params.s1CvRatio != cubeBase || params.s2Inner * params.s2CvRatio != cubeBase) {
+        return false;
+    }
+    return true;
+}
+
+static void SelectLegacyBandCandidates(FuzzyBaseInfoParamsRegbase& params, int64_t k, int64_t b, int64_t legacyKvRuns,
+                                       GqaBandPlan& plan, GqaBandCandidateCache& cache, int64_t& bestRounds,
+                                       int64_t& bestGroups)
+{
+    // This complete legacy stage retains its original candidate and tie order.
+    for (const int64_t groups : GqaBandGroupRange(b, k, true)) {
+        cache.BuildLegacy(groups, plan);
+        GqaBandAdmission admission;
+        admission.queryLocality = true;
+        admission.originalLocalityTie = true;
+        TrySaveGqaBandCandidate(params, plan, legacyKvRuns, bestRounds, bestGroups, admission);
+    }
+    // Preserve every already admitted plan. If all minimum-round geometries
+    // failed admission, try existing uniform geometries with the same guards.
+    if (bestGroups == 0) {
+        // Limit this second pass to forward general and paired-edge families.
+        // Reversed and compound variants need a stronger locality admission model.
+        constexpr GqaBandGeometryMode fallbackModes[] = {GqaBandGeometryMode::GENERAL,
+                                                         GqaBandGeometryMode::PAIRED_EDGES};
+        for (const int64_t groups : GqaBandGroupRange(b, k, true)) {
+            for (const GqaBandGeometryMode geometry : fallbackModes) {
+                const int64_t mode = GqaBandGeometryIndex(geometry);
+                if (!cache.HasGeometry(mode)) {
+                    continue;
+                }
+                GqaBandPlan fallback;
+                cache.Build(groups, mode, mode, false, fallback);
+                GqaBandAdmission admission;
+                admission.queryLocality = true;
+                TrySaveGqaBandCandidate(params, fallback, legacyKvRuns, bestRounds, bestGroups, admission);
+            }
+        }
+    }
+}
+
+static void SelectBandOwnerCandidates(FuzzyBaseInfoParamsRegbase& params, int64_t k, int64_t m, int64_t n, int64_t b,
+                                      int64_t p, int64_t q, int64_t legacyKvRuns, GqaBandPlan& plan,
+                                      int64_t& bestRounds, int64_t& bestGroups)
+{
+    // A whole diagonal needs no cross-column dQ reduction. Keep each KV column
+    // on one core across G heads, and replace an existing plan only at fewer rounds.
+    if (p == 1 && q == 1) {
+        plan = GqaBandPlan{};
+        const int64_t diagonalSize = std::min(m, n);
+        AppendGqaBandPhase(plan, GqaBandPhaseKind::DIAGONAL_COLUMN_OWNER, diagonalSize, diagonalSize, 0, 0);
+        SetGqaBandGroups(k, b, params.g, b, plan);
+        TrySaveGqaBandCandidate(params, plan, legacyKvRuns, bestRounds, bestGroups);
+    }
+    // Mirrored column pairs balance band edges and retain each column on one owner.
+    // One lane per group offers no inter-lane balancing; keep existing mappings.
+    if (GqaBandColumnOwnerLanes(k, b, params.g) > 1 && CanUseGqaBandColumnOwner(k, b, params.g, m, n, p, q)) {
+        plan = GqaBandPlan{};
+        AppendGqaBandPhase(plan, GqaBandPhaseKind::BAND_COLUMN_OWNER, m, n, p, q);
+        SetGqaBandGroups(k, b, params.g, b, plan);
+        TrySaveGqaBandCandidate(params, plan, legacyKvRuns, bestRounds, bestGroups);
+    }
+    // Search complete chunks and their actual remainder with both column orders.
+    // Preserve every existing tie; a new order/grouping must reduce total rounds.
+    // A single lane may still remove masked work, so admission is based on cost.
+    constexpr GqaBandPhaseKind ownerKinds[] = {GqaBandPhaseKind::BAND_COLUMN_OWNER,
+                                               GqaBandPhaseKind::BAND_BALANCED_COLUMN_OWNER};
+    for (const int64_t groups : GqaBandGroupRange(b, k, false)) {
+        for (const GqaBandPhaseKind kind : ownerKinds) {
+            plan = GqaBandPlan{};
+            AppendGqaBandPhase(plan, kind, m, n, p, q);
+            SetGqaBandGroups(k, b, params.g, groups, plan);
+            GqaBandAdmission admission;
+            admission.completeChunks = true;
+            TrySaveGqaBandCandidate(params, plan, legacyKvRuns, bestRounds, bestGroups, admission);
+        }
+    }
+    SelectGqaBandFoldedOwner(params, k, m, n, p, q, b, 0, 0, legacyKvRuns, bestRounds, bestGroups);
+}
+
+template <int64_t cubeBase>
+static void SelectBandOverlapCandidates(FuzzyBaseInfoParamsRegbase& params, int64_t k, int64_t m, int64_t n, int64_t b,
+                                        int64_t p, int64_t q, int64_t validColumns, int64_t legacyKvRuns,
+                                        GqaBandCandidateCache& cache, int64_t& bestRounds, int64_t& bestGroups)
+{
+    // Seed the new search with the complete previous selector, including its
+    // even-height overlap candidate and original conservative cost admission.
+    // Otherwise a new owner could block an older, faster overlap through its
+    // tighter KV reference before that previous candidate was evaluated.
+    if (m % NUM_TWO == 0) {
+        SelectGqaBandOverlapSchedule(params, k, m, n, p, q, b, validColumns, legacyKvRuns, bestRounds, bestGroups);
+    }
+    // Refine only branches with a closed-form exact cost. Partial physical
+    // tiles and unproved original mappings retain the conservative bound.
+    const int64_t legacyExact = params.s1 % cubeBase == 0 && params.s2 % cubeBase == 0 ?
+                                    GqaBandLegacyKvRunExact(k, m, n, p, q, b, params.g) :
+                                    -1;
+    const int64_t legacyKvLimit = legacyExact >= 0 ? legacyExact : legacyKvRuns;
+    SelectGqaBandJointSchedule(params, k, m, n, q, b, validColumns, legacyKvLimit, cache, bestRounds, bestGroups);
+    SelectGqaBandGenericFoldedOwner(params, k, m, n, p, q, b, validColumns, legacyKvLimit, bestRounds, bestGroups);
+    SelectGqaBandOverlapSchedule(params, k, m, n, p, q, b, validColumns, legacyKvLimit, bestRounds, bestGroups);
+    if (bestGroups != 0) {
+        params.deterGqaBandScheduleMode = DeterGqaBandScheduleMode::PIECEWISE;
+        params.deterGqaBandGroups = static_cast<uint32_t>(bestGroups);
+        params.deterMaxRound = bestRounds;
+    }
+}
+
 void SelectGqaBandSchedule(FuzzyBaseInfoParamsRegbase& params, bool originalSquareBase)
 {
     params.deterGqaBandScheduleMode = DeterGqaBandScheduleMode::ORIGINAL;
@@ -1250,12 +1482,7 @@ void SelectGqaBandSchedule(FuzzyBaseInfoParamsRegbase& params, bool originalSqua
     const int64_t k = static_cast<int64_t>(params.aicNum);
     const int64_t m = params.s1Outer;
     const int64_t n = params.s2Outer;
-    // Split-mode keeps its existing implementation; negative tokens use the exact host normalization below.
-    if (!params.isSwizzle || !originalSquareBase || !params.isDeterministic || params.layoutType == INPUT_FORMAT_TND ||
-        params.deterSparseType != static_cast<uint32_t>(DeterSparseType::DETER_BAND) ||
-        params.splitAxis != SplitAxisEnum::BN2GS1S2 || params.g <= 1 || k <= 0 || k > MAX_CORE_NUM ||
-        params.coreNum != k * NUM_TWO || m <= 0 || n <= 0 || params.b <= 0 || params.n2 <= 0 ||
-        params.s1Inner * params.s1CvRatio != cubeBase || params.s2Inner * params.s2CvRatio != cubeBase) {
+    if (!CanScheduleGqaBand<cubeBase>(params, originalSquareBase, k, m, n)) {
         return;
     }
     // Bound every intermediate before multiplication (geometry, group tails and phase sums).
@@ -1293,89 +1520,10 @@ void SelectGqaBandSchedule(FuzzyBaseInfoParamsRegbase& params, bool originalSqua
     GqaBandCandidateCache cache(k, m, n, p, q, b, params.g);
     int64_t bestRounds = legacyRounds;
     int64_t bestGroups = 0;
-    // This complete legacy stage retains its original candidate and tie order.
-    for (const int64_t groups : GqaBandGroupRange(b, k, true)) {
-        cache.BuildLegacy(groups, plan);
-        GqaBandAdmission admission;
-        admission.queryLocality = true;
-        admission.originalLocalityTie = true;
-        TrySaveGqaBandCandidate(params, plan, legacyKvRuns, bestRounds, bestGroups, admission);
-    }
-    // Preserve every already admitted plan. If all minimum-round geometries
-    // failed admission, try existing uniform geometries with the same guards.
-    if (bestGroups == 0) {
-        // Limit this second pass to forward general and paired-edge families.
-        // Reversed and compound variants need a stronger locality admission model.
-        constexpr GqaBandGeometryMode fallbackModes[] = {GqaBandGeometryMode::GENERAL,
-                                                         GqaBandGeometryMode::PAIRED_EDGES};
-        for (const int64_t groups : GqaBandGroupRange(b, k, true)) {
-            for (const GqaBandGeometryMode geometry : fallbackModes) {
-                const int64_t mode = GqaBandGeometryIndex(geometry);
-                if (!cache.HasGeometry(mode)) {
-                    continue;
-                }
-                GqaBandPlan fallback;
-                cache.Build(groups, mode, mode, false, fallback);
-                GqaBandAdmission admission;
-                admission.queryLocality = true;
-                TrySaveGqaBandCandidate(params, fallback, legacyKvRuns, bestRounds, bestGroups, admission);
-            }
-        }
-    }
-    // A whole diagonal needs no cross-column dQ reduction. Keep each KV column
-    // on one core across G heads, and replace an existing plan only at fewer rounds.
-    if (p == 1 && q == 1) {
-        plan = GqaBandPlan{};
-        const int64_t diagonalSize = std::min(m, n);
-        AppendGqaBandPhase(plan, GqaBandPhaseKind::DIAGONAL_COLUMN_OWNER, diagonalSize, diagonalSize, 0, 0);
-        SetGqaBandGroups(k, b, params.g, b, plan);
-        TrySaveGqaBandCandidate(params, plan, legacyKvRuns, bestRounds, bestGroups);
-    }
-    // Mirrored column pairs balance band edges and retain each column on one owner.
-    // One lane per group offers no inter-lane balancing; keep existing mappings.
-    if (GqaBandColumnOwnerLanes(k, b, params.g) > 1 && CanUseGqaBandColumnOwner(k, b, params.g, m, n, p, q)) {
-        plan = GqaBandPlan{};
-        AppendGqaBandPhase(plan, GqaBandPhaseKind::BAND_COLUMN_OWNER, m, n, p, q);
-        SetGqaBandGroups(k, b, params.g, b, plan);
-        TrySaveGqaBandCandidate(params, plan, legacyKvRuns, bestRounds, bestGroups);
-    }
-    // Search complete chunks and their actual remainder with both column orders.
-    // Preserve every existing tie; a new order/grouping must reduce total rounds.
-    // A single lane may still remove masked work, so admission is based on cost.
-    constexpr GqaBandPhaseKind ownerKinds[] = {GqaBandPhaseKind::BAND_COLUMN_OWNER,
-                                               GqaBandPhaseKind::BAND_BALANCED_COLUMN_OWNER};
-    for (const int64_t groups : GqaBandGroupRange(b, k, false)) {
-        for (const GqaBandPhaseKind kind : ownerKinds) {
-            plan = GqaBandPlan{};
-            AppendGqaBandPhase(plan, kind, m, n, p, q);
-            SetGqaBandGroups(k, b, params.g, groups, plan);
-            GqaBandAdmission admission;
-            admission.completeChunks = true;
-            TrySaveGqaBandCandidate(params, plan, legacyKvRuns, bestRounds, bestGroups, admission);
-        }
-    }
-    SelectGqaBandFoldedOwner(params, k, m, n, p, q, b, 0, 0, legacyKvRuns, bestRounds, bestGroups);
-    // Seed the new search with the complete previous selector, including its
-    // even-height overlap candidate and original conservative cost admission.
-    // Otherwise a new owner could block an older, faster overlap through its
-    // tighter KV reference before that previous candidate was evaluated.
-    if (m % NUM_TWO == 0) {
-        SelectGqaBandOverlapSchedule(params, k, m, n, p, q, b, validColumns, legacyKvRuns, bestRounds, bestGroups);
-    }
-    // Refine only branches with a closed-form exact cost. Partial physical
-    // tiles and unproved original mappings retain the conservative bound.
-    const int64_t legacyExact = params.s1 % cubeBase == 0 && params.s2 % cubeBase == 0 ?
-                                    GqaBandLegacyKvRunExact(k, m, n, p, q, b, params.g) :
-                                    -1;
-    const int64_t legacyKvLimit = legacyExact >= 0 ? legacyExact : legacyKvRuns;
-    SelectGqaBandJointSchedule(params, k, m, n, q, b, validColumns, legacyKvLimit, cache, bestRounds, bestGroups);
-    SelectGqaBandGenericFoldedOwner(params, k, m, n, p, q, b, validColumns, legacyKvLimit, bestRounds, bestGroups);
-    SelectGqaBandOverlapSchedule(params, k, m, n, p, q, b, validColumns, legacyKvLimit, bestRounds, bestGroups);
-    if (bestGroups != 0) {
-        params.deterGqaBandScheduleMode = DeterGqaBandScheduleMode::PIECEWISE;
-        params.deterGqaBandGroups = static_cast<uint32_t>(bestGroups);
-        params.deterMaxRound = bestRounds;
-    }
+    SelectLegacyBandCandidates(params, k, b, legacyKvRuns, plan, cache, bestRounds, bestGroups);
+    SelectBandOwnerCandidates(params, k, m, n, b, p, q, legacyKvRuns, plan, bestRounds, bestGroups);
+    SelectBandOverlapCandidates<cubeBase>(params, k, m, n, b, p, q, validColumns, legacyKvRuns, cache, bestRounds,
+                                          bestGroups);
 }
 
 int64_t CalcCausalDeterRound(int64_t k, int64_t m, int64_t n, int64_t b, int64_t g)
@@ -1528,8 +1676,8 @@ void AddCausalSingleRemainderWork(int64_t k, int64_t m, int64_t mapperN, int64_t
             if (j % NUM_TWO != 0) {
                 const int64_t split = m - j + 1;
                 AddCausalColumnWork(core, 1, std::min(rounds, split), j, 1, j - 1, m, validN, work, intervals);
-                AddCausalColumnWork(core, split + 1, rounds, pairedColumn, -1, NUM_TWO * m + 2 - j, m, validN, work,
-                                    intervals);
+                AddCausalColumnWork(core, split + 1, rounds, pairedColumn, -1, NUM_TWO * m + NUM_TWO - j, m, validN,
+                                    work, intervals);
             } else {
                 const int64_t split = m - NUM_TWO * k + 1 + j;
                 AddCausalColumnWork(core, split, rounds, j, -1, j + NUM_TWO * m - NUM_TWO * k + 1, m, validN, work,
@@ -1543,8 +1691,8 @@ void AddCausalSingleRemainderWork(int64_t k, int64_t m, int64_t mapperN, int64_t
             if (j % NUM_TWO != 0) {
                 const int64_t split = m + 1 - j;
                 AddCausalColumnWork(core, 1, std::min(rounds, split), j, 1, j - 1, m, validN, work, intervals);
-                AddCausalColumnWork(core, split + 1, rounds, pairedColumn, -1, NUM_TWO * m + 2 - j, m, validN, work,
-                                    intervals);
+                AddCausalColumnWork(core, split + 1, rounds, pairedColumn, -1, NUM_TWO * m + NUM_TWO - j, m, validN,
+                                    work, intervals);
             } else {
                 const int64_t split = j - 1 + parity;
                 AddCausalColumnWork(core, split, rounds, j, -1, m + j - 1 + parity, m, validN, work, intervals);
@@ -1560,6 +1708,58 @@ void AddCausalSingleRemainderWork(int64_t k, int64_t m, int64_t mapperN, int64_t
 // rm1/rm2 and complete 2K-column single-BN2 parts occupy every core. Only the
 // remaining ell=n%K columns need interval counting: at most K/2 windows, each
 // with at most two intervals per core. G repeats the same ownership pattern.
+static void AddCausalTailWindows(int64_t k, int64_t m, int64_t n, CausalWork& work, int64_t bTail, int64_t ell)
+{
+    const int64_t delta = m - n;
+    const int64_t parity = ell % NUM_TWO;
+    const int64_t pairCount = (ell + 1) / NUM_TWO;
+    const int64_t pairHeight = ell + 1 - parity;
+    const int64_t period = pairHeight + NUM_TWO * delta;
+    const int64_t fullWindows = bTail * pairCount / k;
+    const int64_t residual = bTail * pairCount % k;
+    const int64_t windows = fullWindows + static_cast<int64_t>(residual != 0);
+    for (int64_t window = 0; window < windows; ++window) {
+        std::vector<CausalRoundInterval> intervals;
+        intervals.reserve(NUM_TWO * k);
+        for (int64_t core = 0; core < k; ++core) {
+            const int64_t j = core + 1;
+            if (window == fullWindows && residual <= k / NUM_TWO) {
+                if (j <= residual) {
+                    const int64_t column = pairCount - (residual - j) / bTail;
+                    const int64_t limit = (residual - j) / bTail + (pairHeight + 1) / NUM_TWO + delta;
+                    AddCausalColumnWork(core, 1, limit, column, 1, column - 1, ell + delta, ell, work, intervals);
+                } else if (j >= k - residual + 1) {
+                    const int64_t offset = j - (k - residual + 1);
+                    const int64_t column = pairCount + 1 + offset / bTail;
+                    const int64_t limit = (pairHeight - 1) / NUM_TWO - offset / bTail + delta;
+                    AddCausalColumnWork(core, 1, limit, column, 1, column - 1, ell + delta, ell, work, intervals);
+                }
+            } else {
+                const int64_t pair = CeilDivideBy(k * window + j, bTail);
+                if (pair > pairCount) {
+                    continue;
+                }
+                const int64_t pairedColumn = ell + 1 + parity - pair;
+                if (pair % NUM_TWO != 0) {
+                    const int64_t split = ell - pair + 1 + delta;
+                    AddCausalColumnWork(core, 1, std::min(period, split), pair, 1, pair - 1, ell + delta, ell, work,
+                                        intervals);
+                    AddCausalColumnWork(core, split + 1, period, pairedColumn, -1,
+                                        NUM_TWO * ell + NUM_TWO * delta + NUM_TWO - pair, ell + delta, ell, work,
+                                        intervals);
+                } else {
+                    const int64_t split = pair + 1 + delta - parity;
+                    AddCausalColumnWork(core, split, period, pair, -1, pair + ell + NUM_TWO * delta + 1 - parity,
+                                        ell + delta, ell, work, intervals);
+                    AddCausalColumnWork(core, 1, std::min(period, split - 1), pairedColumn, 1, ell - pair + parity,
+                                        ell + delta, ell, work, intervals);
+                }
+            }
+        }
+        work.activeRounds += CountCausalActiveRounds(intervals);
+    }
+}
+
 CausalWork CalcCausalDeterWork(int64_t k, int64_t m, int64_t n, int64_t b, int64_t g)
 {
     CausalWork work;
@@ -1595,54 +1795,7 @@ CausalWork CalcCausalDeterWork(int64_t k, int64_t m, int64_t n, int64_t b, int64
         tasks += uniformRounds;
     }
     if (ell > 0 && bTail > 0) {
-        const int64_t delta = m - n;
-        const int64_t parity = ell % NUM_TWO;
-        const int64_t pairCount = (ell + 1) / NUM_TWO;
-        const int64_t pairHeight = ell + 1 - parity;
-        const int64_t period = pairHeight + NUM_TWO * delta;
-        const int64_t fullWindows = bTail * pairCount / k;
-        const int64_t residual = bTail * pairCount % k;
-        const int64_t windows = fullWindows + (residual != 0);
-        for (int64_t window = 0; window < windows; ++window) {
-            std::vector<CausalRoundInterval> intervals;
-            intervals.reserve(NUM_TWO * k);
-            for (int64_t core = 0; core < k; ++core) {
-                const int64_t j = core + 1;
-                if (window == fullWindows && residual <= k / NUM_TWO) {
-                    if (j <= residual) {
-                        const int64_t column = pairCount - (residual - j) / bTail;
-                        const int64_t limit = (residual - j) / bTail + (pairHeight + 1) / NUM_TWO + delta;
-                        AddCausalColumnWork(core, 1, limit, column, 1, column - 1, ell + delta, ell, work, intervals);
-                    } else if (j >= k - residual + 1) {
-                        const int64_t offset = j - (k - residual + 1);
-                        const int64_t column = pairCount + 1 + offset / bTail;
-                        const int64_t limit = (pairHeight - 1) / NUM_TWO - offset / bTail + delta;
-                        AddCausalColumnWork(core, 1, limit, column, 1, column - 1, ell + delta, ell, work, intervals);
-                    }
-                } else {
-                    const int64_t pair = CeilDivideBy(k * window + j, bTail);
-                    if (pair > pairCount) {
-                        continue;
-                    }
-                    const int64_t pairedColumn = ell + 1 + parity - pair;
-                    if (pair % NUM_TWO != 0) {
-                        const int64_t split = ell - pair + 1 + delta;
-                        AddCausalColumnWork(core, 1, std::min(period, split), pair, 1, pair - 1, ell + delta, ell, work,
-                                            intervals);
-                        AddCausalColumnWork(core, split + 1, period, pairedColumn, -1,
-                                            NUM_TWO * ell + NUM_TWO * delta + 2 - pair, ell + delta, ell, work,
-                                            intervals);
-                    } else {
-                        const int64_t split = pair + 1 + delta - parity;
-                        AddCausalColumnWork(core, split, period, pair, -1, pair + ell + NUM_TWO * delta + 1 - parity,
-                                            ell + delta, ell, work, intervals);
-                        AddCausalColumnWork(core, 1, std::min(period, split - 1), pairedColumn, 1, ell - pair + parity,
-                                            ell + delta, ell, work, intervals);
-                    }
-                }
-            }
-            work.activeRounds += CountCausalActiveRounds(intervals);
-        }
+        AddCausalTailWindows(k, m, n, work, bTail, ell);
     }
     work.activeRounds *= g;
     for (auto& tasks : work.coreTasks) {
@@ -1703,7 +1856,7 @@ CausalGroupCost EstimateCausalGroupCost(int64_t b, int64_t groups, int64_t round
             maxCoreTasks,
             rounds,
             SaturatingCausalAdd(SaturatingCausalMultiply(fullGroups, fullSpill), tailSpill),
-            fullGroups + (tailGroups != 0),
+            fullGroups + static_cast<int64_t>(tailGroups != 0),
             fullBytes};
 }
 
@@ -1730,26 +1883,8 @@ bool IsBetterCausalGroupCost(const CausalGroupCost& candidate, const CausalGroup
 }
 } // namespace
 
-bool CalcleCausalDeterParam(FuzzyBaseInfoParamsRegbase& fBaseParams, bool enableGrouped)
+static bool SupportsGroupedCausalWork(FuzzyBaseInfoParamsRegbase& fBaseParams, bool enableGrouped, int64_t k, int64_t b)
 {
-    fBaseParams.deterGqaCausalRoundsPerGroup = 0;
-    fBaseParams.deterGqaCausalGroups = 0;
-    int64_t m{fBaseParams.s1Outer}, n{fBaseParams.s2Outer}, k{static_cast<int64_t>(fBaseParams.aicNum)},
-        b{fBaseParams.b * fBaseParams.n2};
-    if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL) && m > n) {
-        int64_t skipM = (fBaseParams.s1 - fBaseParams.s2) / (fBaseParams.s1Inner * fBaseParams.s1CvRatio);
-        m -= skipM;
-    } else if ((fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::NO_MASK) ||
-                fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::LEFT_UP_CAUSAL)) &&
-               n > m) {
-        n = m;
-    } else if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL) && m < n) {
-        fBaseParams.deterSparseType = static_cast<uint32_t>(DeterSparseType::DETER_BAND);
-        return fBaseParams.deterGqaCausalGroups != 0;
-    }
-
-    const int64_t legacyRound = CalcCausalDeterRound(k, m, n, b, fBaseParams.g);
-    fBaseParams.deterMaxRound = legacyRound;
     const int64_t cubeBase = static_cast<int64_t>(ConstAxisTemplateNum::NUM128);
     const bool supported = enableGrouped && fBaseParams.isDeterministic &&
                            fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_CAUSAL) &&
@@ -1758,42 +1893,13 @@ bool CalcleCausalDeterParam(FuzzyBaseInfoParamsRegbase& fBaseParams, bool enable
                            fBaseParams.coreNum == k * NUM_TWO &&
                            fBaseParams.s1Inner * fBaseParams.s1CvRatio == cubeBase &&
                            fBaseParams.s2Inner * fBaseParams.s2CvRatio == cubeBase;
-    // Process_NEW_DETER requests roundId + 1 while draining its last pipeline round.
-    if (!supported || legacyRound <= 0 || legacyRound >= std::numeric_limits<uint32_t>::max()) {
-        return fBaseParams.deterGqaCausalGroups != 0;
-    }
-    const int64_t originalGroups = std::min(b, k);
-    const CausalWork originalFull = CalcCausalDeterWork(k, m, n, originalGroups, fBaseParams.g);
-    const CausalWork originalTail = CalcCausalDeterWork(k, m, n, b % originalGroups, fBaseParams.g);
-    if (!HasCompleteCausalWork(originalFull, m, n, originalGroups, fBaseParams.g) ||
-        !HasCompleteCausalWork(originalTail, m, n, b % originalGroups, fBaseParams.g)) {
-        // Some existing single-BN2 rectangular mappings do not cover the full
-        // region. Retain the pre-existing H1/original selection for those inputs;
-        // do not extend their use or treat omitted tasks as a cost improvement.
-        const int64_t roundsPerBatch = CalcCausalDeterRound(k, m, n, 1, fBaseParams.g);
-        if (roundsPerBatch > 0 && roundsPerBatch <= legacyRound / b) {
-            fBaseParams.deterGqaCausalGroups = 1;
-            fBaseParams.deterGqaCausalRoundsPerGroup = roundsPerBatch;
-            fBaseParams.deterMaxRound = b * roundsPerBatch;
-        }
-        return fBaseParams.deterGqaCausalGroups != 0;
-    }
-    // The legacy floating inverse can omit the first rounds of complete 2K-column
-    // parts in an odd BN2 tail. Use the same grouping with exact boundaries before
-    // comparing costs, including when cache capacity is unknown. Complete K-sized
-    // groups retain their original coordinates; the tail regains all valid tasks.
-    const bool needsExactReference = (b % k) % NUM_TWO != 0 && n / k >= NUM_TWO;
-    if (needsExactReference) {
-        fBaseParams.deterGqaCausalGroups = static_cast<uint8_t>(originalGroups);
-        fBaseParams.deterGqaCausalRoundsPerGroup = CalcCausalDeterRound(k, m, n, originalGroups, fBaseParams.g);
-    }
-    if (fBaseParams.l2CacheSize == 0) {
-        return fBaseParams.deterGqaCausalGroups != 0;
-    }
-    const uint64_t bn2Bytes = EstimateCausalBn2Bytes(fBaseParams);
-    if (bn2Bytes == std::numeric_limits<uint64_t>::max()) {
-        return fBaseParams.deterGqaCausalGroups != 0;
-    }
+    return supported;
+}
+
+static bool SelectCausalWorkGroups(FuzzyBaseInfoParamsRegbase& fBaseParams, int64_t m, int64_t n, int64_t k, int64_t b,
+                                   int64_t legacyRound, int64_t originalGroups, const CausalWork& originalFull,
+                                   const CausalWork& originalTail, uint64_t bn2Bytes)
+{
     // The original rm1 phase already advances in K-sized BN2 groups. Model that
     // existing locality instead of treating every BN2 in a large batch as live.
     const int64_t maxGroups = std::min<int64_t>(std::min(b, k), std::numeric_limits<uint8_t>::max());
@@ -1835,6 +1941,67 @@ bool CalcleCausalDeterParam(FuzzyBaseInfoParamsRegbase& fBaseParams, bool enable
         fBaseParams.deterMaxRound = candidateRound;
     }
     return fBaseParams.deterGqaCausalGroups != 0;
+}
+
+bool CalcleCausalDeterParam(FuzzyBaseInfoParamsRegbase& fBaseParams, bool enableGrouped)
+{
+    fBaseParams.deterGqaCausalRoundsPerGroup = 0;
+    fBaseParams.deterGqaCausalGroups = 0;
+    int64_t m{fBaseParams.s1Outer}, n{fBaseParams.s2Outer}, k{static_cast<int64_t>(fBaseParams.aicNum)},
+        b{fBaseParams.b * fBaseParams.n2};
+    if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL) && m > n) {
+        int64_t skipM = (fBaseParams.s1 - fBaseParams.s2) / (fBaseParams.s1Inner * fBaseParams.s1CvRatio);
+        m -= skipM;
+    } else if ((fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::NO_MASK) ||
+                fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::LEFT_UP_CAUSAL)) &&
+               n > m) {
+        n = m;
+    } else if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL) && m < n) {
+        fBaseParams.deterSparseType = static_cast<uint32_t>(DeterSparseType::DETER_BAND);
+        return fBaseParams.deterGqaCausalGroups != 0;
+    }
+
+    const int64_t legacyRound = CalcCausalDeterRound(k, m, n, b, fBaseParams.g);
+    fBaseParams.deterMaxRound = legacyRound;
+    const bool supported = SupportsGroupedCausalWork(fBaseParams, enableGrouped, k, b);
+    // Process_NEW_DETER requests roundId + 1 while draining its last pipeline round.
+    if (!supported || legacyRound <= 0 || legacyRound >= std::numeric_limits<uint32_t>::max()) {
+        return fBaseParams.deterGqaCausalGroups != 0;
+    }
+    const int64_t originalGroups = std::min(b, k);
+    const CausalWork originalFull = CalcCausalDeterWork(k, m, n, originalGroups, fBaseParams.g);
+    const CausalWork originalTail = CalcCausalDeterWork(k, m, n, b % originalGroups, fBaseParams.g);
+    if (!HasCompleteCausalWork(originalFull, m, n, originalGroups, fBaseParams.g) ||
+        !HasCompleteCausalWork(originalTail, m, n, b % originalGroups, fBaseParams.g)) {
+        // Some existing single-BN2 rectangular mappings do not cover the full
+        // region. Retain the pre-existing H1/original selection for those inputs;
+        // do not extend their use or treat omitted tasks as a cost improvement.
+        const int64_t roundsPerBatch = CalcCausalDeterRound(k, m, n, 1, fBaseParams.g);
+        if (roundsPerBatch > 0 && roundsPerBatch <= legacyRound / b) {
+            fBaseParams.deterGqaCausalGroups = 1;
+            fBaseParams.deterGqaCausalRoundsPerGroup = roundsPerBatch;
+            fBaseParams.deterMaxRound = b * roundsPerBatch;
+        }
+        return fBaseParams.deterGqaCausalGroups != 0;
+    }
+    // The legacy floating inverse can omit the first rounds of complete 2K-column
+    // parts in an odd BN2 tail. Use the same grouping with exact boundaries before
+    // comparing costs, including when cache capacity is unknown. Complete K-sized
+    // groups retain their original coordinates; the tail regains all valid tasks.
+    const bool needsExactReference = (b % k) % NUM_TWO != 0 && n / k >= NUM_TWO;
+    if (needsExactReference) {
+        fBaseParams.deterGqaCausalGroups = static_cast<uint8_t>(originalGroups);
+        fBaseParams.deterGqaCausalRoundsPerGroup = CalcCausalDeterRound(k, m, n, originalGroups, fBaseParams.g);
+    }
+    if (fBaseParams.l2CacheSize == 0) {
+        return fBaseParams.deterGqaCausalGroups != 0;
+    }
+    const uint64_t bn2Bytes = EstimateCausalBn2Bytes(fBaseParams);
+    if (bn2Bytes == std::numeric_limits<uint64_t>::max()) {
+        return fBaseParams.deterGqaCausalGroups != 0;
+    }
+    return SelectCausalWorkGroups(fBaseParams, m, n, k, b, legacyRound, originalGroups, originalFull, originalTail,
+                                  bn2Bytes);
 }
 
 void SetSparsePrefixBlockInterval(const FuzzyBaseInfoParamsRegbase& fBaseParams, int64_t bIdx, int64_t nIdx,
@@ -2028,6 +2195,70 @@ ge::graphStatus ProcessSinkInfo(const gert::TilingContext* context_, FuzzyBaseIn
     return ge::GRAPH_SUCCESS;
 }
 
+static ge::graphStatus ProcessDropoutAndQuantInputs(const gert::TilingContext* context_,
+                                                    FuzzyBaseInfoParamsRegbase& fBaseParams)
+{
+    auto queryType = context_->GetInputDesc(0)->GetDataType();
+    fBaseParams.queryType = queryType;
+    fBaseParams.calTypeSize = FP32_BYTES;
+
+    fBaseParams.scaleValue = *(context_->GetAttrs()->GetAttrPointer<float>(0));
+    fBaseParams.keepProb = *(context_->GetAttrs()->GetAttrPointer<float>(1));
+
+    fBaseParams.dropoutIsDivisibleBy8 = 1;
+    if (fBaseParams.keepProb < 1) {
+        ProcessDropoutIsDivisibleBy8(context_, fBaseParams);
+    }
+
+    auto ret = ProcessDropoutInfo(context_, fBaseParams);
+
+    PrintShapeInfo(context_, fBaseParams);
+    if (ret != ge::GRAPH_SUCCESS) {
+        return ret;
+    }
+
+    ret = ProcessQuantInfo(context_, fBaseParams);
+    if (ret != ge::GRAPH_SUCCESS) {
+        return ret;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+static ge::graphStatus CheckSparseAndSoftmaxInputs(const gert::TilingContext* context_,
+                                                   FuzzyBaseInfoParamsRegbase& fBaseParams, const char* inputLayout)
+{
+    fBaseParams.isSparse = SetSparseParams(context_, fBaseParams);
+    OP_LOGD("Sparse FLAG", "FAG Us1s2Bbn2gs1s2 sparse mode = %ld, sparse %s.", fBaseParams.sparseMode,
+            fBaseParams.isSparse ? "enable" : "disable");
+
+    if (fBaseParams.isSparse == false && fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::PREFIX_COMPRESS)) {
+        OP_LOGE(context_, "Sparse capability must be supported under prefix compress mode, pls check input params");
+        return ge::GRAPH_FAILED;
+    }
+    if (fBaseParams.isSparse == false && fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::PREFIX)) {
+        // 与71处理逻辑保持一致
+        OP_LOGD("Sparse FLAG", "Set sparse_mode from PREFIX to ALL_MASK because of empty or nullptr prefixN.");
+        fBaseParams.sparseMode = static_cast<uint32_t>(SparseMode::ALL_MASK);
+    }
+
+    auto ret = ProcessSinkInfo(context_, fBaseParams);
+    if (ret != ge::GRAPH_SUCCESS) {
+        return ret;
+    }
+
+    if (CheckAttenMaskShape(fBaseParams) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+
+    if (CheckDtypeValid(context_) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+
+    return (strcmp(inputLayout, "TND") == 0) ?
+               CheckTndShapeValid(context_, fBaseParams.t1, fBaseParams.n1, fBaseParams.d) :
+               CheckShapeValid(context_, fBaseParams.b, fBaseParams.n1, fBaseParams.s1, fBaseParams.d);
+}
+
 ge::graphStatus ProcessOptionalInput(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams)
 {
     const char* inputLayout = context_->GetAttrs()->GetAttrPointer<char>(LAYOUT_ATTR_IDX);
@@ -2057,35 +2288,15 @@ ge::graphStatus ProcessOptionalInput(const gert::TilingContext* context_, FuzzyB
     }
 
     // mBaseParams is used for matmal tiling module
-    auto queryType = context_->GetInputDesc(0)->GetDataType();
-    fBaseParams.queryType = queryType;
-    fBaseParams.calTypeSize = FP32_BYTES;
-
-    fBaseParams.scaleValue = *(context_->GetAttrs()->GetAttrPointer<float>(0));
-    fBaseParams.keepProb = *(context_->GetAttrs()->GetAttrPointer<float>(1));
-
-    fBaseParams.dropoutIsDivisibleBy8 = 1;
-    if (fBaseParams.keepProb < 1) {
-        ProcessDropoutIsDivisibleBy8(context_, fBaseParams);
-    }
-
-    auto ret = ProcessDropoutInfo(context_, fBaseParams);
-
-    PrintShapeInfo(context_, fBaseParams);
-    if (ret != ge::GRAPH_SUCCESS) {
-        return ret;
-    }
-
-    ret = ProcessQuantInfo(context_, fBaseParams);
-    if (ret != ge::GRAPH_SUCCESS) {
-        return ret;
+    if (auto status = ProcessDropoutAndQuantInputs(context_, fBaseParams); status != ge::GRAPH_SUCCESS) {
+        return status;
     }
 
     // token_info
     fBaseParams.s1Token = *(context_->GetAttrs()->GetAttrPointer<int64_t>(PRE_TOKEN_ATTR_IDX));
     fBaseParams.s2Token = *(context_->GetAttrs()->GetAttrPointer<int64_t>(NEXT_TOKEN_ATTR_IDX));
 
-    ret = ProcessSparseModeInfo(context_, fBaseParams);
+    auto ret = ProcessSparseModeInfo(context_, fBaseParams);
     if (ret != ge::GRAPH_SUCCESS) {
         return ret;
     }
@@ -2099,36 +2310,7 @@ ge::graphStatus ProcessOptionalInput(const gert::TilingContext* context_, FuzzyB
         return ret;
     }
 
-    fBaseParams.isSparse = SetSparseParams(context_, fBaseParams);
-    OP_LOGD("Sparse FLAG", "FAG Us1s2Bbn2gs1s2 sparse mode = %ld, sparse %s.", fBaseParams.sparseMode,
-            fBaseParams.isSparse ? "enable" : "disable");
-
-    if (fBaseParams.isSparse == false && fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::PREFIX_COMPRESS)) {
-        OP_LOGE(context_, "Sparse capability must be supported under prefix compress mode, pls check input params");
-        return ge::GRAPH_FAILED;
-    }
-    if (fBaseParams.isSparse == false && fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::PREFIX)) {
-        // 与71处理逻辑保持一致
-        OP_LOGD("Sparse FLAG", "Set sparse_mode from PREFIX to ALL_MASK because of empty or nullptr prefixN.");
-        fBaseParams.sparseMode = static_cast<uint32_t>(SparseMode::ALL_MASK);
-    }
-
-    ret = ProcessSinkInfo(context_, fBaseParams);
-    if (ret != ge::GRAPH_SUCCESS) {
-        return ret;
-    }
-
-    if (CheckAttenMaskShape(fBaseParams) != ge::GRAPH_SUCCESS) {
-        return ge::GRAPH_FAILED;
-    }
-
-    if (CheckDtypeValid(context_) != ge::GRAPH_SUCCESS) {
-        return ge::GRAPH_FAILED;
-    }
-
-    return (strcmp(inputLayout, "TND") == 0) ?
-               CheckTndShapeValid(context_, fBaseParams.t1, fBaseParams.n1, fBaseParams.d) :
-               CheckShapeValid(context_, fBaseParams.b, fBaseParams.n1, fBaseParams.s1, fBaseParams.d);
+    return CheckSparseAndSoftmaxInputs(context_, fBaseParams, inputLayout);
 }
 
 void ProcessDropoutIsDivisibleBy8(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams)
@@ -2238,6 +2420,29 @@ ge::graphStatus ProcessQuantInfo(const gert::TilingContext* context_, FuzzyBaseI
     return ge::GRAPH_SUCCESS;
 }
 
+static void SetMaskCompressionMode(FuzzyBaseInfoParamsRegbase& fBaseParams)
+{
+    if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::LEFT_UP_CAUSAL)) {
+        fBaseParams.attenMaskCompressMode = static_cast<uint32_t>(AttenMaskCompressMode::LEFT_UP_CAUSAL_MODE);
+    } else if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL)) {
+        fBaseParams.attenMaskCompressMode = static_cast<uint32_t>(AttenMaskCompressMode::RIGHT_DOWN_CAUSAL_MODE);
+    } else if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND)) {
+        fBaseParams.attenMaskCompressMode = static_cast<uint32_t>(AttenMaskCompressMode::BAND_EQUAL_S_MODE);
+    } else if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::PREFIX_COMPRESS)) {
+        fBaseParams.attenMaskCompressMode = static_cast<uint32_t>(AttenMaskCompressMode::PREFIX_COMPRESS_MODE);
+        fBaseParams.attenMaskS2Size = ATTEN_MASK_COMPRESS_LIMIT;
+        fBaseParams.attenMaskS1Size = PREFIX_COMPRESS_S1_SIZE;
+    } else if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CASUAL_BAND)) {
+        fBaseParams.attenMaskCompressMode = static_cast<uint32_t>(AttenMaskCompressMode::RIGHT_DOWN_CASUAL_BAND_MODE);
+        fBaseParams.attenMaskS2Size = ATTEN_MASK_COMPRESS_LIMIT;
+        fBaseParams.attenMaskS1Size = ATTEN_MASK_COMPRESS_LIMIT;
+    } else if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND_LEFT_UP_CASUAL)) {
+        fBaseParams.attenMaskCompressMode = static_cast<uint32_t>(AttenMaskCompressMode::BAND_LEFT_UP_CASUAL_MODE);
+        fBaseParams.attenMaskS2Size = ATTEN_MASK_COMPRESS_LIMIT;
+        fBaseParams.attenMaskS1Size = ATTEN_MASK_COMPRESS_LIMIT;
+    }
+}
+
 ge::graphStatus ProcessSparseModeInfo(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams)
 {
     // 新增SPARSE_MODE属性，上库兼容处理
@@ -2272,25 +2477,7 @@ ge::graphStatus ProcessSparseModeInfo(const gert::TilingContext* context_, Fuzzy
     fBaseParams.attenMaskS2Size = storageShape.GetDim(dimNum - LAST_AXIS_IDX);
     fBaseParams.attenMaskS1Size = storageShape.GetDim(dimNum - SEC_LAST_AXIS_IDX);
 
-    if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::LEFT_UP_CAUSAL)) {
-        fBaseParams.attenMaskCompressMode = static_cast<uint32_t>(AttenMaskCompressMode::LEFT_UP_CAUSAL_MODE);
-    } else if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL)) {
-        fBaseParams.attenMaskCompressMode = static_cast<uint32_t>(AttenMaskCompressMode::RIGHT_DOWN_CAUSAL_MODE);
-    } else if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND)) {
-        fBaseParams.attenMaskCompressMode = static_cast<uint32_t>(AttenMaskCompressMode::BAND_EQUAL_S_MODE);
-    } else if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::PREFIX_COMPRESS)) {
-        fBaseParams.attenMaskCompressMode = static_cast<uint32_t>(AttenMaskCompressMode::PREFIX_COMPRESS_MODE);
-        fBaseParams.attenMaskS2Size = ATTEN_MASK_COMPRESS_LIMIT;
-        fBaseParams.attenMaskS1Size = PREFIX_COMPRESS_S1_SIZE;
-    } else if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CASUAL_BAND)) {
-        fBaseParams.attenMaskCompressMode = static_cast<uint32_t>(AttenMaskCompressMode::RIGHT_DOWN_CASUAL_BAND_MODE);
-        fBaseParams.attenMaskS2Size = ATTEN_MASK_COMPRESS_LIMIT;
-        fBaseParams.attenMaskS1Size = ATTEN_MASK_COMPRESS_LIMIT;
-    } else if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND_LEFT_UP_CASUAL)) {
-        fBaseParams.attenMaskCompressMode = static_cast<uint32_t>(AttenMaskCompressMode::BAND_LEFT_UP_CASUAL_MODE);
-        fBaseParams.attenMaskS2Size = ATTEN_MASK_COMPRESS_LIMIT;
-        fBaseParams.attenMaskS1Size = ATTEN_MASK_COMPRESS_LIMIT;
-    }
+    SetMaskCompressionMode(fBaseParams);
 
     auto attenMask = context_->GetOptionalInputDesc(INPUT_IDX_ATTEN_MASK);
     if (attenMask != nullptr) {
@@ -2406,6 +2593,54 @@ void SetQKVStartIdx(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegb
     }
 }
 
+static ge::graphStatus ReportInvalidPseShape(FuzzyBaseInfoParamsRegbase& fBaseParams,
+                                             const gert::StorageShape* pseShape, int64_t dim0, int64_t dim1,
+                                             int64_t dim2, int64_t dim3, bool isPse, bool isTnd, bool isTndPse)
+{
+    if (isTndPse) {
+        std::string shapeMsg = std::to_string(dim0) + ", " + std::to_string(dim1) + ", " + std::to_string(dim2) + ", " +
+                               std::to_string(dim3);
+        std::string reasonMsg = "The shape of pseShiftOptional must be [1, " + std::to_string(fBaseParams.n1) +
+                                ", 1024, " + std::to_string(fBaseParams.s2) + "] or [" + std::to_string(fBaseParams.b) +
+                                ", " + std::to_string(fBaseParams.n1) + ", 1024, " + std::to_string(fBaseParams.s2) +
+                                "]";
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional", shapeMsg.c_str(),
+                                              reasonMsg.c_str());
+    } else if (isPse && !isTnd) {
+        std::string shapeMsg = std::to_string(dim0) + ", " + std::to_string(dim1) + ", " + std::to_string(dim2) + ", " +
+                               std::to_string(dim3);
+        std::string reasonMsg = "The shape of pseShiftOptional must be [1, " + std::to_string(fBaseParams.n1) +
+                                ", 1024, " + std::to_string(fBaseParams.s2) + "] or [" + std::to_string(fBaseParams.b) +
+                                ", " + std::to_string(fBaseParams.n1) + ", 1024, " + std::to_string(fBaseParams.s2) +
+                                "] or [" + std::to_string(fBaseParams.b) + ", " + std::to_string(fBaseParams.n1) +
+                                ", 1, " + std::to_string(fBaseParams.s2) + "] or [" + std::to_string(fBaseParams.b) +
+                                ", " + std::to_string(fBaseParams.n1) + ", " + std::to_string(fBaseParams.s1) + ", " +
+                                std::to_string(fBaseParams.s2) + "] or [1, " + std::to_string(fBaseParams.n1) + ", " +
+                                std::to_string(fBaseParams.s1) + ", " + std::to_string(fBaseParams.s2) + "]";
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional", shapeMsg.c_str(),
+                                              reasonMsg.c_str());
+    } else if (!isTnd) {
+        std::string shapeMsg = std::to_string(dim0) + ", " + std::to_string(dim1) + ", " + std::to_string(dim2) + ", " +
+                               std::to_string(dim3);
+        std::string reasonMsg = "The shape of pseShiftOptional must be [" + std::to_string(fBaseParams.b) + ", " +
+                                std::to_string(fBaseParams.n1) + ", 1, " + std::to_string(fBaseParams.s2) + "] or [" +
+                                std::to_string(fBaseParams.b) + ", " + std::to_string(fBaseParams.n1) + ", " +
+                                std::to_string(fBaseParams.s1) + ", " + std::to_string(fBaseParams.s2) + "] or [1, " +
+                                std::to_string(fBaseParams.n1) + ", " + std::to_string(fBaseParams.s1) + ", " +
+                                std::to_string(fBaseParams.s2) + "]";
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional", shapeMsg.c_str(),
+                                              reasonMsg.c_str());
+    } else {
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            "FlashAttentionScoreGrad", "pseShiftOptional", Ops::Base::ToString(pseShape->GetStorageShape()),
+            "When inputLayout is TND, Sq of pseShiftOptional cannot be less than 1024 and must be equal to Skv");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            "FlashAttentionScoreGrad", "sparseMode", std::to_string(fBaseParams.sparseMode),
+            "When inputLayout is TND and pseShiftOptional is supported, the sparseMode must be 0 or 2 or 3");
+    }
+    return ge::GRAPH_PARAM_INVALID;
+}
+
 ge::graphStatus ProcessPseNormal(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams,
                                  const char* inputLayout)
 {
@@ -2451,73 +2686,13 @@ ge::graphStatus ProcessPseNormal(const gert::TilingContext* context_, FuzzyBaseI
     } else if (isAlibiBNHS) {
         fBaseParams.pseShapeType = static_cast<uint32_t>(PseShapeType::PSE_SHAPE_TYPE_BNHS);
     } else {
-        if (isTndPse) {
-            std::string shapeMsg = std::to_string(dim0) + ", " + std::to_string(dim1) + ", " + std::to_string(dim2) +
-                                   ", " + std::to_string(dim3);
-            std::string reasonMsg = "The shape of pseShiftOptional must be [1, " + std::to_string(fBaseParams.n1) +
-                                    ", 1024, " + std::to_string(fBaseParams.s2) + "] or [" +
-                                    std::to_string(fBaseParams.b) + ", " + std::to_string(fBaseParams.n1) + ", 1024, " +
-                                    std::to_string(fBaseParams.s2) + "]";
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional", shapeMsg.c_str(),
-                                                  reasonMsg.c_str());
-        } else if (isPse && !isTnd) {
-            std::string shapeMsg = std::to_string(dim0) + ", " + std::to_string(dim1) + ", " + std::to_string(dim2) +
-                                   ", " + std::to_string(dim3);
-            std::string reasonMsg = "The shape of pseShiftOptional must be [1, " + std::to_string(fBaseParams.n1) +
-                                    ", 1024, " + std::to_string(fBaseParams.s2) + "] or [" +
-                                    std::to_string(fBaseParams.b) + ", " + std::to_string(fBaseParams.n1) + ", 1024, " +
-                                    std::to_string(fBaseParams.s2) + "] or [" + std::to_string(fBaseParams.b) + ", " +
-                                    std::to_string(fBaseParams.n1) + ", 1, " + std::to_string(fBaseParams.s2) +
-                                    "] or [" + std::to_string(fBaseParams.b) + ", " + std::to_string(fBaseParams.n1) +
-                                    ", " + std::to_string(fBaseParams.s1) + ", " + std::to_string(fBaseParams.s2) +
-                                    "] or [1, " + std::to_string(fBaseParams.n1) + ", " +
-                                    std::to_string(fBaseParams.s1) + ", " + std::to_string(fBaseParams.s2) + "]";
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional", shapeMsg.c_str(),
-                                                  reasonMsg.c_str());
-        } else if (!isTnd) {
-            std::string shapeMsg = std::to_string(dim0) + ", " + std::to_string(dim1) + ", " + std::to_string(dim2) +
-                                   ", " + std::to_string(dim3);
-            std::string reasonMsg = "The shape of pseShiftOptional must be [" + std::to_string(fBaseParams.b) + ", " +
-                                    std::to_string(fBaseParams.n1) + ", 1, " + std::to_string(fBaseParams.s2) +
-                                    "] or [" + std::to_string(fBaseParams.b) + ", " + std::to_string(fBaseParams.n1) +
-                                    ", " + std::to_string(fBaseParams.s1) + ", " + std::to_string(fBaseParams.s2) +
-                                    "] or [1, " + std::to_string(fBaseParams.n1) + ", " +
-                                    std::to_string(fBaseParams.s1) + ", " + std::to_string(fBaseParams.s2) + "]";
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional", shapeMsg.c_str(),
-                                                  reasonMsg.c_str());
-        } else {
-            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                "FlashAttentionScoreGrad", "pseShiftOptional", Ops::Base::ToString(pseShape->GetStorageShape()),
-                "When inputLayout is TND, Sq of pseShiftOptional cannot be less than 1024 and must be equal to Skv");
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                "FlashAttentionScoreGrad", "sparseMode", std::to_string(fBaseParams.sparseMode),
-                "When inputLayout is TND and pseShiftOptional is supported, the sparseMode must be 0 or 2 or 3");
-        }
-        return ge::GRAPH_PARAM_INVALID;
+        return ReportInvalidPseShape(fBaseParams, pseShape, dim0, dim1, dim2, dim3, isPse, isTnd, isTndPse);
     }
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus ProcessPseInfo(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams,
-                               const char* inputLayout)
+static ge::graphStatus CheckPseInputDtype(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams)
 {
-    if (context_->GetAttrs()->GetAttrNum() > static_cast<size_t>(AttrIndex::PSETYPE)) {
-        auto pseType = *(context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::PSETYPE))); // 8
-        if (pseType < 0 || pseType >= static_cast<int64_t>(PseType::PSE_INVALID_TYPE)) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("FlashAttentionScoreGrad", "pseType", std::to_string(pseType).c_str(),
-                                                  "The value of pseType must be in [0, 3]");
-            return ge::GRAPH_FAILED;
-        }
-        fBaseParams.pseType = pseType;
-    }
-
-    auto pseShape = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::PSE_SHIFT));
-    if (pseShape == nullptr || pseShape->GetStorageShape().GetDimNum() == 0) {
-        fBaseParams.pseOptional = EMPTY_TENSOR;
-        return ge::GRAPH_SUCCESS;
-    }
-
-    fBaseParams.pseOptional = NORMAL_TENSOR;
     auto pse = context_->GetOptionalInputDesc(static_cast<size_t>(InputIndex::PSE_SHIFT));
     if (fBaseParams.pseType == static_cast<uint32_t>(PseType::PSE_OUTER_MUL_ADD_TYPE) ||
         fBaseParams.pseType == static_cast<uint32_t>(PseType::PSE_OUTER_ADD_MUL_TYPE)) {
@@ -2550,6 +2725,40 @@ ge::graphStatus ProcessPseInfo(const gert::TilingContext* context_, FuzzyBaseInf
                                                    ge::TypeUtils::DataTypeToSerialString(pse->GetDataType()).c_str(),
                                                    "The dtype of pseShifOptional must be FLOAT32"),
             return ge::GRAPH_FAILED);
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+static ge::graphStatus ReadPseType(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams)
+{
+    if (context_->GetAttrs()->GetAttrNum() > static_cast<size_t>(AttrIndex::PSETYPE)) {
+        auto pseType = *(context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::PSETYPE))); // 8
+        if (pseType < 0 || pseType >= static_cast<int64_t>(PseType::PSE_INVALID_TYPE)) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("FlashAttentionScoreGrad", "pseType", std::to_string(pseType).c_str(),
+                                                  "The value of pseType must be in [0, 3]");
+            return ge::GRAPH_FAILED;
+        }
+        fBaseParams.pseType = pseType;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus ProcessPseInfo(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams,
+                               const char* inputLayout)
+{
+    if (auto status = ReadPseType(context_, fBaseParams); status != ge::GRAPH_SUCCESS) {
+        return status;
+    }
+
+    auto pseShape = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::PSE_SHIFT));
+    if (pseShape == nullptr || pseShape->GetStorageShape().GetDimNum() == 0) {
+        fBaseParams.pseOptional = EMPTY_TENSOR;
+        return ge::GRAPH_SUCCESS;
+    }
+
+    fBaseParams.pseOptional = NORMAL_TENSOR;
+    if (auto status = CheckPseInputDtype(context_, fBaseParams); status != ge::GRAPH_SUCCESS) {
+        return status;
     }
 
     auto pseShapeDim = pseShape->GetStorageShape().GetDimNum();
@@ -2643,6 +2852,37 @@ bool SetSparseParams(const gert::TilingContext* context_, FuzzyBaseInfoParamsReg
     return false;
 }
 
+static bool IsShortDenseBn2S2(FuzzyBaseInfoParamsRegbase& fBaseParams)
+{
+    bool bn2S2NotTndLimit = (fBaseParams.s1 < fBaseParams.s2) && (fBaseParams.s2 <= BN2S2_MAX_S) &&
+                            (fBaseParams.s2 - fBaseParams.s1 >= BN2_MAX_S) && (fBaseParams.d <= BN2S2_WRITE_UB_D) &&
+                            (!fBaseParams.isSparse) && (!fBaseParams.isDeterministic);
+    return bn2S2NotTndLimit;
+}
+
+static void SetBn2S2SplitAxis(FuzzyBaseInfoParamsRegbase& fBaseParams)
+{
+    const bool bn2S2NotTndLimit = IsShortDenseBn2S2(fBaseParams);
+    bool bn2S2RouteLimit =
+        !fBaseParams.hasRope && fBaseParams.d <= BN2_MAX_D &&
+        (fBaseParams.layoutType == INPUT_FORMAT_TND || (fBaseParams.isAllSame && !fBaseParams.isDeterministic) ||
+         bn2S2NotTndLimit) &&
+        (fBaseParams.keepProb >= 1 ||
+         (fBaseParams.d <= static_cast<uint32_t>(ConstAxisTemplateNum::NUM128) && fBaseParams.keepProb < 1)) &&
+        (fBaseParams.n1 == fBaseParams.n2) && (fBaseParams.queryType != ge::DT_FLOAT) &&
+        !(fBaseParams.queryType == ge::DT_FLOAT8_E5M2 || fBaseParams.queryType == ge::DT_FLOAT8_E4M3FN ||
+          fBaseParams.queryType == ge::DT_HIFLOAT8);
+
+    if (!fBaseParams.isBn2 && bn2S2RouteLimit) {
+        fBaseParams.layoutType = fBaseParams.isAllSame ? INPUT_FORMAT_TND : fBaseParams.layoutType;
+        fBaseParams.splitAxis = SplitAxisEnum::BN2S2;
+    } else if (fBaseParams.isBn2) {
+        fBaseParams.splitAxis = SplitAxisEnum::BN2;
+    } else {
+        fBaseParams.splitAxis = SplitAxisEnum::BN2GS1S2;
+    }
+}
+
 void SetSplitAxis(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams,
                   const TndBaseInfo& tndBaseInfo)
 {
@@ -2684,27 +2924,7 @@ void SetSplitAxis(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbas
         }
     }
 
-    bool bn2S2NotTndLimit = (fBaseParams.s1 < fBaseParams.s2) && (fBaseParams.s2 <= BN2S2_MAX_S) &&
-                            (fBaseParams.s2 - fBaseParams.s1 >= BN2_MAX_S) && (fBaseParams.d <= BN2S2_WRITE_UB_D) &&
-                            (!fBaseParams.isSparse) && (!fBaseParams.isDeterministic);
-    bool bn2S2RouteLimit =
-        !fBaseParams.hasRope && fBaseParams.d <= BN2_MAX_D &&
-        (fBaseParams.layoutType == INPUT_FORMAT_TND || (fBaseParams.isAllSame && !fBaseParams.isDeterministic) ||
-         bn2S2NotTndLimit) &&
-        (fBaseParams.keepProb >= 1 ||
-         (fBaseParams.d <= static_cast<uint32_t>(ConstAxisTemplateNum::NUM128) && fBaseParams.keepProb < 1)) &&
-        (fBaseParams.n1 == fBaseParams.n2) && (fBaseParams.queryType != ge::DT_FLOAT) &&
-        !(fBaseParams.queryType == ge::DT_FLOAT8_E5M2 || fBaseParams.queryType == ge::DT_FLOAT8_E4M3FN ||
-          fBaseParams.queryType == ge::DT_HIFLOAT8);
-
-    if (!fBaseParams.isBn2 && bn2S2RouteLimit) {
-        fBaseParams.layoutType = fBaseParams.isAllSame ? INPUT_FORMAT_TND : fBaseParams.layoutType;
-        fBaseParams.splitAxis = SplitAxisEnum::BN2S2;
-    } else if (fBaseParams.isBn2) {
-        fBaseParams.splitAxis = SplitAxisEnum::BN2;
-    } else {
-        fBaseParams.splitAxis = SplitAxisEnum::BN2GS1S2;
-    }
+    SetBn2S2SplitAxis(fBaseParams);
 }
 
 void DetermineMode(FuzzyBaseInfoParamsRegbase& fBaseParams)
