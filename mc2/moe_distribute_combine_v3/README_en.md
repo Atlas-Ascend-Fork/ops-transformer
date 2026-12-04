@@ -54,7 +54,7 @@ English | [简体中文](./README.md)
    <td>context</td>
    <td>Input</td>
    <td>Communicator information of the current card.</td>
-   <td>FLOAT16, BFLOAT16</td>
+   <td>INT32</td>
    <td>ND</td>
   </tr>
   <tr>

@@ -52,7 +52,7 @@
    <td>context</td>
    <td>输入</td>
    <td>本卡通信域信息数据。</td>
-   <td>FLOAT16、BFLOAT16</td>
+   <td>INT32</td>
    <td>ND</td>
   </tr>
   <tr>
