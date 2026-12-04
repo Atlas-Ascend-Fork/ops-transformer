@@ -208,26 +208,29 @@ protected:
     uint64_t GetTilingKey() const override
     {
         uint8_t pseMode = hasPse ? static_cast<uint8_t>(pseType) : static_cast<uint8_t>(PseType::PSE_NONE_TYPE);
+        const bool enableAttenPipeline = hasAttenMask || implMode == ImplMode::AA_INVALID_LINE_HIGH_PRECISION;
         OP_LOGD(opName,
                 "TND TilingKey info is implMode:%d, s1TemplateType:%d, s2TemplateType:%d, dTemplateType:%d,"
-                "pseMode:%d, hasAttenMask:%d, hasDropOut:%d, hasRope:%d, regbase:%d, optionalDn:%d",
+                "pseMode:%d, hasAttenMask:%d, enableAttenPipeline:%d, hasDropOut:%d, hasRope:%d, regbase:%d, "
+                "optionalDn:%d",
                 static_cast<uint8_t>(implMode), static_cast<uint16_t>(s1TemplateType),
                 static_cast<uint16_t>(s2TemplateType), static_cast<uint16_t>(dTemplateType), pseMode, hasAttenMask,
-                hasDropOut, hasRope, static_cast<uint8_t>(regbase), optionalDn);
+                enableAttenPipeline, hasDropOut, hasRope, static_cast<uint8_t>(regbase), optionalDn);
 
         // Const 128
         if (dTemplateType == dVTemplateType) {
             return GET_TPL_TILING_KEY(0, static_cast<uint8_t>(implMode), static_cast<uint8_t>(tilingKeyLayout),
                                       static_cast<uint16_t>(s1TemplateType), static_cast<uint16_t>(s2TemplateType),
                                       static_cast<uint16_t>(dTemplateType),
-                                      static_cast<uint16_t>(DTemplateType::NONALIGNED), pseMode, hasAttenMask,
+                                      static_cast<uint16_t>(DTemplateType::NONALIGNED), pseMode, enableAttenPipeline,
                                       hasDropOut, hasRope, static_cast<uint8_t>(outDtype),
                                       static_cast<uint8_t>(regbase), optionalDn);
         }
         return GET_TPL_TILING_KEY(0, static_cast<uint8_t>(implMode), static_cast<uint8_t>(tilingKeyLayout),
                                   static_cast<uint16_t>(s1TemplateType), static_cast<uint16_t>(s2TemplateType),
                                   static_cast<uint16_t>(dTemplateType), static_cast<uint16_t>(dVTemplateType), pseMode,
-                                  hasAttenMask, hasDropOut, hasRope, 0, static_cast<uint8_t>(regbase), optionalDn);
+                                  enableAttenPipeline, hasDropOut, hasRope, 0, static_cast<uint8_t>(regbase),
+                                  optionalDn);
     }
 
     void AnalyzeOptionalDn() override
