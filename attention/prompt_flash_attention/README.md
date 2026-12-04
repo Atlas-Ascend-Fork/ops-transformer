@@ -82,7 +82,7 @@
 </tbody>
 </table>
 
-- <term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：数据类型支持FLOAT16、BFLOAT16、INT8。
+- <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、INT8。
 - Atlas推理系列产品：仅支持FLOAT16。
 
 ## 约束说明
@@ -93,7 +93,7 @@
 
 - query，key，value输入，功能使用限制如下：
 
-  - <term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
+  - <term>Atlas A2系列产品</term>：
 
     - 支持B轴小于等于65536（64k），输入类型包含INT8时D轴非32对齐或输入类型为FLOAT16或BFLOAT16时D轴非16对齐时，B轴仅支持到128。
 

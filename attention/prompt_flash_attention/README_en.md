@@ -84,7 +84,7 @@ English | [简体中文](./README.md)
 </tbody>
 </table>
 
-- <term>Atlas A2 products</term> and <term>Ascend 950PR&950DT products</term>: The supported data types are FLOAT16, BFLOAT16, and INT8.
+- <term>Atlas A2 products</term>: The supported data types are FLOAT16, BFLOAT16, and INT8.
 - Atlas inference products: Only FLOAT16 is supported.
 
 ## Constraints
@@ -95,7 +95,7 @@ English | [简体中文](./README.md)
 
 - Restrictions on the use of the query, key, and value inputs:
 
-  - <term>Atlas A2 products</term> and <term>Ascend 950PR&950DT products</term>:
+  - <term>Atlas A2 products</term>:
 
     - The B axis supports values less than or equal to 65536 (64k). When the input type includes INT8 and the D axis is not aligned to 32, or the input type is FLOAT16 or BFLOAT16 and the D axis is not aligned to 16, the B axis only supports up to 128.
 
