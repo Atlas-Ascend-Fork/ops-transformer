@@ -1858,7 +1858,7 @@ def compare_outputs(
 
 
 def aligned_three_way_outputs(
-    actual, expected, actual_cache, reference_cache, args, attrs
+    actual, expected, actual_cache, reference_cache, args, attrs, *, observe_high=None
 ):
     """分别用 D/C 自身 scale 重构数值，并与独立的 FP32 G 比较。"""
     mode, wm = attrs["qkv_quant_mode"], attrs["w_qr_quant_mode"]
@@ -1917,6 +1917,7 @@ def aligned_three_way_outputs(
     add("Q", d_q, c_q, high[0], qdtype)
     for name, sl in (("NoPE", slice(None, 512)), ("RoPE", slice(512, None))):
         add("Q " + name, d_q[..., sl], c_q[..., sl], high[0][..., sl], qdtype, False)
+    g_cache = scale_g = None
     if with_cache:
         hits = args[12][args[12] >= 0]
         capacity = high_cache.shape[0] * high_cache.shape[1]
@@ -1984,6 +1985,18 @@ def aligned_three_way_outputs(
         )
     elif attrs["return_qr"]:
         add("descale_qr", actual[3], expected[3], high[3])
+    if observe_high is not None:
+        references = {part["name"]: part["cpu_gold"] for part in parts}
+        observe_high(
+            (
+                references["Q"],
+                references.get("descale_q"),
+                references.get("QR"),
+                references.get("descale_qr E8M0" if wm == 1 else "descale_qr"),
+                g_cache,
+            ),
+            scale_g,
+        )
     return evaluate_segments(parts)
 
 
@@ -1995,13 +2008,21 @@ def compare_for_acceptance(
     args,
     attrs,
     observed,
+    *,
+    observe_high=None,
 ):
     metrics = compare_outputs(
         actual, expected, actual_cache, reference_cache, args, attrs, observed
     )
     # 两条路线均生成诊断结果，验收仍优先使用双方比较结论。
     three_way = aligned_three_way_outputs(
-        actual, expected, actual_cache, reference_cache, args, attrs
+        actual,
+        expected,
+        actual_cache,
+        reference_cache,
+        args,
+        attrs,
+        observe_high=observe_high,
     )
     decisions = apply_output_acceptance(
         metrics, three_way, include_cache=actual_cache is not None

@@ -13,8 +13,6 @@
 """使用公开算子入口的 TTK 图执行适配，静态缓冲区在捕获前准备。"""
 
 import importlib
-import os
-
 import torch
 
 
@@ -24,7 +22,7 @@ def _adapter():
 
 
 class MlaPrologV4AclGraph(torch.nn.Module):
-    """ACLGraph 编译目标，forward 仅调用可原地修改 Cache 的 MLA 算子。
+    """ACLGraph 编译目标，返回 MLA 算子输出及原地更新后的 Cache。
 
     TTK 按参数名称分离静态权重、归一化权重和控制属性，将其传给 __init__；
     x、kv_cache、cache_index 及可选 scale/RoPE 张量传给 forward。
@@ -96,7 +94,7 @@ class MlaPrologV4AclGraph(torch.nn.Module):
         rope_sin=None,
         rope_cos=None,
     ):
-        return self._mla_op(
+        outputs = self._mla_op(
             x,
             self.wqa,
             self.wqb,
@@ -117,3 +115,4 @@ class MlaPrologV4AclGraph(torch.nn.Module):
             rope_mode=self.rope_mode,
             return_qr=self.return_qr,
         )
+        return (*outputs, kv_cache)

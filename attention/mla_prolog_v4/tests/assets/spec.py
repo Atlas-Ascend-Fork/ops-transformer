@@ -60,10 +60,9 @@ class MlaPrologV2TorchSpec:
 
     @staticmethod
     def golden(*args, **kwargs):
-        q, descale_q, qr, _cache = _call_torch_hook(
+        return _call_torch_hook(
             _load_impl_module("golden").mla_prolog_v4_golden, args, kwargs
         )
-        return q, descale_q, qr
 
     @staticmethod
     def customize_inputs(*args, **kwargs):

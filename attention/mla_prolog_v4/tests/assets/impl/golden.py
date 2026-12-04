@@ -181,7 +181,7 @@ def mla_prolog_v4_golden(
     # CPU Golden 使用独立的连续 Cache，隔离 CSV 底层存储及设备步长，避免原地写入影响设备输入。
 
     kv_cache = kv_cache.contiguous().clone()
-    cache_mode_enum = _golden_cache_mode(reference, cache_mode)
+    cache_mode_enum = _golden_cache_mode(reference, cache_mode_id)
     q_ref, descale_q_ref, qr_ref = reference.mla_prolog_v4(
         x,
         wqa,

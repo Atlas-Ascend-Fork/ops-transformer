@@ -179,7 +179,9 @@ _MODE_NAMES = {
         "A8C8_QKV_HIFLOAT8_PER_TENSOR": 3,
         "Q_KV_HIF8": 3,
     },
-    "cache_mode": {"PA_BSND": 0, "PA_NZ": 1},
+    # TTK's Python signature parser supplies cache_mode as a string, even
+    # when a CSV originally stored the numeric enum.
+    "cache_mode": {"PA_BSND": 0, "PA_NZ": 1, "0": 0, "1": 1},
     "rope_mode": {
         "NO_ROPE": 0,
         "NONE": 0,

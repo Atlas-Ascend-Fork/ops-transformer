@@ -14,8 +14,10 @@
 """
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import numpy as np
 import torch
@@ -173,3 +175,38 @@ def prepare_device_cache(value, key, declared_dtype=None):
     # 保留 TTK 绑定的同一参数对象，仅调整接口 dtype 与底层存储表示。
     value.data = prepared
     return value
+
+
+def high_golden_dumper(compare_context):
+    """Reuse TTK's formatter and keep high references outside its replay tree."""
+    from ttk.core_modules.common.dump import case_directory_name, get_formatter
+    from ttk.core_modules.common.dump.naming import encode_shape
+    from ttk.switches import get_global_storage
+    from ttk.utilities.dtypes import dtype_to_name
+
+    switches = get_global_storage()
+    config = switches.dump_config
+    if config is None or not config.dump_golden:
+        return None
+    ordinary_root = Path(
+        os.getenv("NPU_DUMP_PATH") or Path(switches.root_path) / "dump"
+    ).resolve()
+    output = ordinary_root.with_name(
+        ordinary_root.name + "_high"
+    ) / case_directory_name(compare_context.testcase_name)
+    formatter = get_formatter(config.file_format)
+
+    def dump(references):
+        output.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=output) as staging:
+            for index, value in enumerate(references):
+                if value is None:
+                    continue
+                dtype = dtype_to_name(value.dtype)
+                shape = encode_shape(tuple(value.shape))
+                name = f"golden_high_{index}_{dtype}_shape_{shape}"
+                formatter.dump(value, staging, name, dtype=dtype)
+            for saved in Path(staging).iterdir():
+                saved.replace(output / saved.name)
+
+    return dump
