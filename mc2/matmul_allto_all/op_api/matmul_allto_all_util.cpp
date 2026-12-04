@@ -336,4 +336,50 @@ aclnnStatus HandleNonContiguousX2(const char* opName, const aclTensor* x2, bool 
     }
     return ACLNN_SUCCESS;
 }
+
+// 检查tensor是否连续：跳过长度为1的轴（其stride无关紧要，如[1,16]的dim0可为1或16），
+// 仅用于x1/output/bias的连续性校验；x2的非连续处理仍走HandleNonContiguousX2
+static bool IsContiguousIgnoreSingletonDim(const aclTensor* tensor)
+{
+    if (tensor == nullptr) {
+        return false;
+    }
+    int dimNum = tensor->GetViewShape().GetDimNum();
+    if (dimNum <= 0) {
+        return false;
+    }
+    auto strides = tensor->GetViewStrides();
+    auto shape = tensor->GetViewShape();
+    int64_t expectedStride = 1;
+    for (int i = dimNum - 1; i >= 0; i--) {
+        if (shape.GetDim(i) == 1) {
+            continue;
+        }
+        if (strides[i] != expectedStride) {
+            return false;
+        }
+        expectedStride *= shape.GetDim(i);
+    }
+    return true;
+}
+
+// x1/output/bias 在所有架构下必须连续，
+// 否则内核会按连续布局读写storage，导致静默错值
+aclnnStatus CheckContiguousInputOutput(const char* opName, const aclTensor* x1, const aclTensor* biasOptional,
+                                       const aclTensor* output)
+{
+    if (!IsContiguousIgnoreSingletonDim(x1)) {
+        OP_LOGE_FOR_INVALID_VALUE(opName, "x1", "non-contiguous", "contiguous");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (biasOptional != nullptr && !IsContiguousIgnoreSingletonDim(biasOptional)) {
+        OP_LOGE_FOR_INVALID_VALUE(opName, "biasOptional", "non-contiguous", "contiguous");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (!IsContiguousIgnoreSingletonDim(output)) {
+        OP_LOGE_FOR_INVALID_VALUE(opName, "output", "non-contiguous", "contiguous");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    return ACLNN_SUCCESS;
+}
 } // namespace matmul_allto_all_check

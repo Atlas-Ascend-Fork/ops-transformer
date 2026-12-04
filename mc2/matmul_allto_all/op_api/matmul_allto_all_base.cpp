@@ -327,6 +327,11 @@ aclnnStatus aclnnMatmulAlltoAllBaseGetWorkspaceSize(const aclTensor* x1, const a
         return DealWithEmptyTensor(workspaceSize, executor);
     }
 
+    // x1/output/bias 连续性与 x2 对齐校验：非连续视图应在第一段返回 161002，而非静默错值。
+    aclnnStatus contigRet = matmul_allto_all_check::CheckContiguousInputOutput(
+        "aclnnMatmulAlltoAllBaseGetWorkspaceSize", x1, biasOptional, output);
+    CHECK_RET(contigRet == ACLNN_SUCCESS, contigRet);
+
     uint8_t commModeEnum = 0;
     aclnnStatus checkCommModeRet = CheckAndHandleCommMode("matmul_allto_all", group, commMode, commModeEnum);
     CHECK_RET(checkCommModeRet == ACLNN_SUCCESS, checkCommModeRet);

@@ -1356,3 +1356,80 @@ TEST_F(TestAclnnMatmulAlltoAllV2, CasesParamsTestA6)
     }
     op::SetPlatformNpuArch(Ops::Base::DAV_3510);
 }
+
+// 非连续 output/x1/bias 应在第一段被拒，而非按连续布局静默写坏；
+// 含全连续正例（校验 fixture 本身合法）与 BS=1 边界正例（长度为 1 的轴 stride 无关紧要）
+static void RunNonContiguousRejectCase(const char* commMode, op::SocVersion soc)
+{
+    op::SetPlatformSocVersion(soc);
+    TensorDesc x1 = TensorDesc({4, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({16, 8}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc bias = TensorDesc({8}, ACL_FLOAT16, ACL_FORMAT_ND);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+
+    // 0) 全连续正例：与后续负例相同的 shape/dtype/axes/group/commMode，断言成功，
+    //    证明 fixture 本身合法（否则负例返回 161002 无法区分是连续性检查还是其它原因）
+    {
+        TensorDesc output = TensorDesc({8, 4}, ACL_FLOAT16, ACL_FORMAT_ND);
+        int64_t axes[2] = {-1, -2};
+        aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+        auto ut = OP_API_UT(aclnnMatmulAlltoAllV2,
+                            INPUT(x1, x2, bias, alltoAllAxes, "ut_test_matmul_allto_all", commMode, false, false),
+                            OUTPUT(output));
+        EXPECT_NE(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+    }
+    // 1) 非连续 output：view(8,4)、strides{1,8}、storage(4,8)（转置视图）
+    {
+        TensorDesc output = TensorDesc({8, 4}, ACL_FLOAT16, ACL_FORMAT_ND, {1, 8}, 0, {4, 8});
+        int64_t axes[2] = {-1, -2};
+        aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+        auto ut = OP_API_UT(aclnnMatmulAlltoAllV2,
+                            INPUT(x1, x2, bias, alltoAllAxes, "ut_test_matmul_allto_all", commMode, false, false),
+                            OUTPUT(output));
+        EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+    }
+    // 2) 非连续 x1：view(4,16)、strides{1,4}、storage(16,4)
+    {
+        TensorDesc x1View = TensorDesc({4, 16}, ACL_FLOAT16, ACL_FORMAT_ND, {1, 4}, 0, {16, 4});
+        TensorDesc output = TensorDesc({8, 4}, ACL_FLOAT16, ACL_FORMAT_ND);
+        int64_t axes[2] = {-1, -2};
+        aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+        auto ut = OP_API_UT(aclnnMatmulAlltoAllV2,
+                            INPUT(x1View, x2, bias, alltoAllAxes, "ut_test_matmul_allto_all", commMode, false, false),
+                            OUTPUT(output));
+        EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+    }
+    // 3) 非连续 bias：view(8)、stride{2}、storage(16)
+    {
+        TensorDesc biasView = TensorDesc({8}, ACL_FLOAT16, ACL_FORMAT_ND, {2}, 0, {16});
+        TensorDesc output = TensorDesc({8, 4}, ACL_FLOAT16, ACL_FORMAT_ND);
+        int64_t axes[2] = {-1, -2};
+        aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+        auto ut = OP_API_UT(aclnnMatmulAlltoAllV2,
+                            INPUT(x1, x2, biasView, alltoAllAxes, "ut_test_matmul_allto_all", commMode, false, false),
+                            OUTPUT(output));
+        EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+    }
+    // 4) BS=1 边界：x1=[1,16]、stride{1,1}，长度为 1 的轴 stride 无关紧要，应被接受
+    {
+        TensorDesc x1Single = TensorDesc({1, 16}, ACL_FLOAT16, ACL_FORMAT_ND, {1, 1}, 0, {1, 16});
+        TensorDesc output = TensorDesc({2, 4}, ACL_FLOAT16, ACL_FORMAT_ND);
+        int64_t axes[2] = {-1, -2};
+        aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+        auto ut = OP_API_UT(aclnnMatmulAlltoAllV2,
+                            INPUT(x1Single, x2, bias, alltoAllAxes, "ut_test_matmul_allto_all", commMode, false, false),
+                            OUTPUT(output));
+        EXPECT_NE(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+    }
+}
+
+TEST_F(TestAclnnMatmulAlltoAllV2, NonContiguousOutputRejectedA2)
+{
+    RunNonContiguousRejectCase("aiv", op::SocVersion::ASCEND910B);
+}
+
+TEST_F(TestAclnnMatmulAlltoAllV2, NonContiguousOutputRejectedA3)
+{
+    RunNonContiguousRejectCase("ai_cpu", op::SocVersion::ASCEND910_93);
+}

@@ -123,6 +123,10 @@ aclTensor* TransX2Tensor(const aclTensor* x2);
 // 处理x2物理排布不连续：David架构转连续并置transposeX2，非David架构要求连续
 aclnnStatus HandleNonContiguousX2(const char* opName, const aclTensor* x2, bool isDavidArch, bool& transposeX2,
                                   const aclTensor*& transX2);
+
+// 校验x1/bias/output必须连续（所有架构），x2非连续已由HandleNonContiguousX2单独处理
+aclnnStatus CheckContiguousInputOutput(const char* opName, const aclTensor* x1, const aclTensor* biasOptional,
+                                       const aclTensor* output);
 } // namespace matmul_allto_all_check
 
 #endif // CHECKER_H
