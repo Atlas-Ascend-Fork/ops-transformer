@@ -106,6 +106,9 @@ static const int64_t HEAD_DIM_128 = 128;
 static const int64_t HEAD_DIM_192 = 192;
 
 static const int64_t SEQ_LEN_4096 = 4096;
+static const int64_t FULL_ATTENTION_TOKENS = 2147483647;
+static const int64_t NO_MASK_SPARSE_MODE = 0;
+static constexpr int64_t BAND_LEFT_UP_CAUSAL = 8;
 static constexpr size_t MIN_DIM = 3;
 static const int64_t TND_MAX_S2 = 1024;
 static const int64_t TND_MAX_S1_SUM = 160 * 1024;
@@ -133,20 +136,38 @@ static void WarnIfInputFormatIsNotNd(const aclTensor* query, const aclTensor* ke
     warnIfNotNd("dy", dy);
 }
 
-// Validate known invalid attribute combinations before invoking l0op. A null l0op
-// output alone does not identify a parameter error.
-static aclnnStatus CheckSparseModeAttributes(int64_t sparseMode, const char* inputLayout,
-                                             const aclIntArray* prefixOptional)
+static bool HasAttenMask(const aclTensor* attenMaskOptional)
 {
-    constexpr int64_t PREFIX = 5;
-    constexpr int64_t PREFIX_COMPRESS = 6;
-    constexpr int64_t RIGHT_DOWN_CAUSAL_BAND = 7;
-    constexpr int64_t BAND_LEFT_UP_CAUSAL = 8;
+    return attenMaskOptional != nullptr && attenMaskOptional->GetViewShape().GetShapeSize() != 0;
+}
+
+static aclnnStatus NormalizeMaskRelatedAttributes(const aclTensor* attenMaskOptional, int64_t& sparseMode,
+                                                  int64_t& preTokens, int64_t& nextTokens)
+{
     if (sparseMode < 0 || sparseMode > BAND_LEFT_UP_CAUSAL) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("FlashAttentionScoreGrad", "sparseMode", std::to_string(sparseMode),
                                               "sparseMode must be an integer in the range [0, 8]");
         return ACLNN_ERR_PARAM_INVALID;
     }
+    if (!HasAttenMask(attenMaskOptional)) {
+        sparseMode = NO_MASK_SPARSE_MODE;
+        preTokens = FULL_ATTENTION_TOKENS;
+        nextTokens = FULL_ATTENTION_TOKENS;
+    }
+    return ACLNN_SUCCESS;
+}
+
+// Validate known invalid attribute combinations before invoking l0op. A null l0op
+// output alone does not identify a parameter error.
+static aclnnStatus CheckAndNormalizeSparseModeAttributes(const aclTensor* attenMaskOptional, const char* inputLayout,
+                                                         const aclIntArray* prefixOptional, int64_t& sparseMode,
+                                                         int64_t& preTokens, int64_t& nextTokens)
+{
+    auto ret = NormalizeMaskRelatedAttributes(attenMaskOptional, sparseMode, preTokens, nextTokens);
+    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    constexpr int64_t PREFIX = 5;
+    constexpr int64_t PREFIX_COMPRESS = 6;
+    constexpr int64_t RIGHT_DOWN_CAUSAL_BAND = 7;
     if ((sparseMode == RIGHT_DOWN_CAUSAL_BAND || sparseMode == BAND_LEFT_UP_CAUSAL) &&
         (inputLayout == nullptr || strcmp(inputLayout, "TND") != 0)) {
         const std::string values =
@@ -155,26 +176,17 @@ static aclnnStatus CheckSparseModeAttributes(int64_t sparseMode, const char* inp
                                                "sparseMode 7 and 8 require TND inputLayout");
         return ACLNN_ERR_PARAM_INVALID;
     }
+    if (sparseMode == PREFIX && inputLayout != nullptr && strcmp(inputLayout, "TND") == 0) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON("FlashAttentionScoreGrad", "inputLayout, sparseMode", "{TND, 5}",
+                                               "sparseMode 5 does not support varlen (TND) inputLayout");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     if ((sparseMode == PREFIX || sparseMode == PREFIX_COMPRESS) &&
         (prefixOptional == nullptr || prefixOptional->Size() == 0)) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
             "FlashAttentionScoreGrad", "sparseMode", std::to_string(sparseMode),
             "prefixOptional must be provided and non-empty when sparseMode is 5 or 6");
         return ACLNN_ERR_PARAM_INVALID;
-    }
-    return ACLNN_SUCCESS;
-}
-
-static aclnnStatus CheckSparseModeAttenMask(const aclTensor* attenMaskOptional, int64_t sparseMode)
-{
-    constexpr int64_t RIGHT_DOWN_CAUSAL_BAND = 7;
-    constexpr int64_t BAND_LEFT_UP_CAUSAL = 8;
-    if ((sparseMode == RIGHT_DOWN_CAUSAL_BAND || sparseMode == BAND_LEFT_UP_CAUSAL) &&
-        (attenMaskOptional == nullptr || attenMaskOptional->GetViewShape().GetShapeSize() == 0)) {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            "FlashAttentionScoreGrad", "attenMaskOptional",
-            "attenMaskOptional must be provided and non-empty when sparseMode is 7 or 8");
-        return ACLNN_ERR_PARAM_NULLPTR;
     }
     return ACLNN_SUCCESS;
 }
@@ -1936,11 +1948,9 @@ static aclnnStatus FlashAttentionScoreGradGetWorkspace(
     const aclTensor* dpseOut, char* softmaxInLayout, const uint64_t* workspaceSize, aclOpExecutor* executor)
 {
     (void)workspaceSize;
-    auto ret = CheckSparseModeAttenMask(attenMaskOptional, sparseMode);
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
     // 检查tensor维度是否大于2
-    ret = InvalidTensorDimCheck(query, nullptr, key, nullptr, value, dy, attentionInOptional, dqOut, nullptr, dkOut,
-                                nullptr, dvOut, nullptr, nullptr);
+    auto ret = InvalidTensorDimCheck(query, nullptr, key, nullptr, value, dy, attentionInOptional, dqOut, nullptr,
+                                     dkOut, nullptr, dvOut, nullptr, nullptr);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     // 获取基本参数
     FagInShapeInfo fagShape;
@@ -2051,7 +2061,8 @@ aclnnStatus aclnnFlashAttentionScoreGradGetWorkspaceSize(
              return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK(inputLayout != nullptr, OP_LOGE_WITH_INVALID_INPUT("FlashAttentionScoreGrad", "inputLayout"),
              return ACLNN_ERR_PARAM_NULLPTR);
-    auto sparseModeRet = CheckSparseModeAttributes(sparseMode, inputLayout, prefixOptional);
+    auto sparseModeRet = CheckAndNormalizeSparseModeAttributes(attenMaskOptional, inputLayout, prefixOptional,
+                                                               sparseMode, preTokens, nextTokens);
     CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
 
     // 空Tensor处理
@@ -2119,7 +2130,8 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradGetWorkspaceSize(
         OP_LOGE_FOR_INVALID_FORMAT("FlashAttentionScoreGrad", "inputLayout", inputLayout, "TND");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    auto sparseModeRet = CheckSparseModeAttributes(sparseMode, inputLayout, prefixOptional);
+    auto sparseModeRet = CheckAndNormalizeSparseModeAttributes(attenMaskOptional, inputLayout, prefixOptional,
+                                                               sparseMode, preTokens, nextTokens);
     CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
 
     // 固定写法，创建OpExecutor
@@ -2202,11 +2214,9 @@ static aclnnStatus FlashAttentionScoreGradV2GetWorkspace(
     const uint64_t* workspaceSize, aclOpExecutor* executor)
 {
     (void)workspaceSize;
-    auto ret = CheckSparseModeAttenMask(attenMaskOptional, sparseMode);
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
     // 检查tensor维度是否大于2
-    ret = InvalidTensorDimCheck(query, nullptr, key, nullptr, value, dy, attentionInOptional, dqOut, nullptr, dkOut,
-                                nullptr, dvOut, nullptr, nullptr);
+    auto ret = InvalidTensorDimCheck(query, nullptr, key, nullptr, value, dy, attentionInOptional, dqOut, nullptr,
+                                     dkOut, nullptr, dvOut, nullptr, nullptr);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     // 获取基本参数
     FagInShapeInfo fagShape;
@@ -2315,7 +2325,8 @@ aclnnStatus aclnnFlashAttentionScoreGradV2GetWorkspaceSize(
              return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK(inputLayout != nullptr, OP_LOGE_WITH_INVALID_INPUT("FlashAttentionScoreGrad", "inputLayout"),
              return ACLNN_ERR_PARAM_NULLPTR);
-    auto sparseModeRet = CheckSparseModeAttributes(sparseMode, inputLayout, prefixOptional);
+    auto sparseModeRet = CheckAndNormalizeSparseModeAttributes(attenMaskOptional, inputLayout, prefixOptional,
+                                                               sparseMode, preTokens, nextTokens);
     CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
 
     if (dqOut->IsEmpty() && dkOut->IsEmpty() && dvOut->IsEmpty()) {
@@ -2385,7 +2396,8 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV2GetWorkspaceSize(
         OP_LOGE_FOR_INVALID_FORMAT("FlashAttentionScoreGrad", "inputLayout", inputLayout, "TND");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    auto sparseModeRet = CheckSparseModeAttributes(sparseMode, inputLayout, prefixOptional);
+    auto sparseModeRet = CheckAndNormalizeSparseModeAttributes(attenMaskOptional, inputLayout, prefixOptional,
+                                                               sparseMode, preTokens, nextTokens);
     CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
 
     // 固定写法，创建OpExecutor
@@ -2469,11 +2481,9 @@ static aclnnStatus FlashAttentionScoreGradV3GetWorkspace(
     const aclTensor* dvOut, const aclTensor* dpseOut, const uint64_t* workspaceSize, aclOpExecutor* executor)
 {
     (void)workspaceSize;
-    auto ret = CheckSparseModeAttenMask(attenMaskOptional, sparseMode);
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
     // 检查tensor维度是否大于2
-    ret = InvalidTensorDimCheck(query, queryRope, key, keyRope, value, dy, attentionInOptional, dqOut, dqRopeOut, dkOut,
-                                dkRopeOut, dvOut, nullptr, nullptr);
+    auto ret = InvalidTensorDimCheck(query, queryRope, key, keyRope, value, dy, attentionInOptional, dqOut, dqRopeOut,
+                                     dkOut, dkRopeOut, dvOut, nullptr, nullptr);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     // 获取基本参数
     FagInShapeInfo fagShape;
@@ -2579,7 +2589,8 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV3GetWorkspaceSize(
         OP_LOGE_FOR_INVALID_FORMAT("FlashAttentionScoreGrad", "inputLayout", inputLayout, "TND");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    auto sparseModeRet = CheckSparseModeAttributes(sparseMode, inputLayout, prefixOptional);
+    auto sparseModeRet = CheckAndNormalizeSparseModeAttributes(attenMaskOptional, inputLayout, prefixOptional,
+                                                               sparseMode, preTokens, nextTokens);
     CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
 
     // 固定写法，创建OpExecutor
@@ -2683,7 +2694,8 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV4GetWorkspaceSize(
                                   "same_as_input or empty string");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    auto sparseModeRet = CheckSparseModeAttributes(sparseMode, inputLayout, prefixOptional);
+    auto sparseModeRet = CheckAndNormalizeSparseModeAttributes(attenMaskOptional, inputLayout, prefixOptional,
+                                                               sparseMode, preTokens, nextTokens);
     CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
 
     // 固定写法，创建OpExecutor
@@ -2753,10 +2765,6 @@ static aclnnStatus FlashAttentionScoreGradV5GetWorkspace(
     (void)workspaceSize;
 
     auto ret = ACLNN_SUCCESS;
-    if (!isMaxWorkspace) {
-        ret = CheckSparseModeAttenMask(attenMaskOptional, sparseMode);
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
-    }
 
     // 检查除sink外tensor维度是否大于2且sink维度为1
     ret = InvalidTensorDimCheck(query, queryRope, key, keyRope, value, dy, attentionInOptional, dqOut, dqRopeOut, dkOut,
@@ -2897,7 +2905,8 @@ aclnnStatus aclnnFlashAttentionScoreGradV3GetWorkspaceSize(
              return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK(inputLayout != nullptr, OP_LOGE_WITH_INVALID_INPUT("FlashAttentionScoreGrad", "inputLayout"),
              return ACLNN_ERR_PARAM_NULLPTR);
-    auto sparseModeRet = CheckSparseModeAttributes(sparseMode, inputLayout, prefixOptional);
+    auto sparseModeRet = CheckAndNormalizeSparseModeAttributes(attenMaskOptional, inputLayout, prefixOptional,
+                                                               sparseMode, preTokens, nextTokens);
     CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
     if (dqOut->IsEmpty() && dkOut->IsEmpty() && dvOut->IsEmpty()) {
         if (dpseOut == nullptr || dpseOut->IsEmpty()) {
@@ -2969,7 +2978,8 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5GetWorkspaceSize(
         OP_LOGE_FOR_INVALID_FORMAT("FlashAttentionScoreGrad", "inputLayout", inputLayout, "TND");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    auto sparseModeRet = CheckSparseModeAttributes(sparseMode, inputLayout, prefixOptional);
+    auto sparseModeRet = CheckAndNormalizeSparseModeAttributes(attenMaskOptional, inputLayout, prefixOptional,
+                                                               sparseMode, preTokens, nextTokens);
     CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
 
     // 固定写法，创建OpExecutor
@@ -3068,7 +3078,8 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5GetMaxWorkspaceSize(
         OP_LOGE_FOR_INVALID_FORMAT("FlashAttentionScoreGrad", "inputLayout", inputLayout, "TND");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    auto sparseModeRet = CheckSparseModeAttributes(sparseMode, inputLayout, prefixOptional);
+    auto sparseModeRet = CheckAndNormalizeSparseModeAttributes(attenMaskOptional, inputLayout, prefixOptional,
+                                                               sparseMode, preTokens, nextTokens);
     CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
 
     // 固定写法，创建OpExecutor
@@ -3241,11 +3252,9 @@ static aclnnStatus FlashAttentionScoreGradV4GetWorkspace(
 {
     // 获取基本参数
     FagInShapeInfo fagShape;
-    auto ret = CheckSparseModeAttenMask(attenMaskOptional, sparseMode);
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
     // 检查tensor维度是否大于2
-    ret = InvalidTensorDimCheck(query, queryRopeOptional, key, keyRopeOptional, value, dy, attentionInOptional, dqOut,
-                                dqRopeOut, dkOut, dkRopeOut, dvOut, sinkInOptional, dsinkOut);
+    auto ret = InvalidTensorDimCheck(query, queryRopeOptional, key, keyRopeOptional, value, dy, attentionInOptional,
+                                     dqOut, dqRopeOut, dkOut, dkRopeOut, dvOut, sinkInOptional, dsinkOut);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     ret = GetInputShapeInfo(query, key, value, headNum, inputLayout, fagShape, actualSeqQLenOptional,
                             actualSeqKvLenOptional, keepProb);
@@ -3395,6 +3404,8 @@ aclnnStatus aclnnFlashAttentionScoreGradV4GetWorkspaceSize(
              return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK(softmaxInLayout != nullptr, OP_LOGE_WITH_INVALID_INPUT("FlashAttentionScoreGrad", "softmaxInLayout"),
              return ACLNN_ERR_PARAM_NULLPTR);
+    auto sparseModeRet = NormalizeMaskRelatedAttributes(attenMaskOptional, sparseMode, preTokens, nextTokens);
+    CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
     if (dqOut->IsEmpty() && dkOut->IsEmpty() && dvOut->IsEmpty()) {
         if (dpseOut == nullptr || dpseOut->IsEmpty()) {
             OP_LOGD("All out tensor is empty");
