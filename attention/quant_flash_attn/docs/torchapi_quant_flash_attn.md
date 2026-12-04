@@ -1127,6 +1127,7 @@ mask_mode参数解释：
             <td>
                 <ul>
                     <li>当layout_q不为TND且不为NTD时，seqused_q与max_seqlen_q至少传入其中一个</li>
+                    <li>当layout_q不为TND且不为NTD且未传入seqused_q时，max_seqlen_q必须等于q张量shape中S维的长度。</li>
                     <li>当layout_q为TND/NTD或layout_kv为TND时，不支持传入batch_size</li>
                 </ul>
             </td>
@@ -1137,6 +1138,7 @@ mask_mode参数解释：
                 <ul>
                     <li>当layout_kv为PA场景时，必须传入</li>
                     <li>当layout_kv不为TND且不为PA场景时，seqused_kv与max_seqlen_kv至少传入其中一个</li>
+                    <li>当layout_kv不为TND且不为PA场景且未传入seqused_kv时，max_seqlen_kv必须等于k张量shape中S维的长度。</li>
                 </ul>
             </td>
         </tr>
@@ -1185,6 +1187,7 @@ mask_mode参数解释：
             <td>
                 <ul>
                     <li>当layout_q不为TND且不为NTD时，seqused_q与max_seqlen_q至少传入其中一个</li>
+                    <li>当layout_q不为TND且不为NTD且未传入seqused_q时，max_seqlen_q必须等于q张量shape中S维的长度。</li>
                 </ul>
             </td>
         </tr>
@@ -1199,6 +1202,7 @@ mask_mode参数解释：
             <td>
                 <ul>
                     <li>当layout_kv不为TND且不为PA场景时，seqused_kv与max_seqlen_kv至少传入其中一个</li>
+                    <li>当layout_kv不为TND且不为PA场景且未传入seqused_kv时，max_seqlen_kv必须等于k张量shape中S维的长度。</li>
                 </ul>
             </td>
         </tr>
