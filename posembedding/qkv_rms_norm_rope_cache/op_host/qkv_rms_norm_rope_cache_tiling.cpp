@@ -406,7 +406,7 @@ bool QkvRmsNormRopeCacheTilingDs::IsCapable()
 
 ge::graphStatus QkvRmsNormRopeCacheTilingDs::GetShapeAttrsInfoInner()
 {
-    OP_CHECK_IF(context_ == nullptr, OP_LOGE(context_->GetNodeName(), "context_ can not be nullptr."),
+    OP_CHECK_IF(context_ == nullptr, OP_LOGE("QkvRmsNormRopeCache", "context_ can not be nullptr."),
                 return ge::GRAPH_FAILED);
     auto attrs = context_->GetAttrs();
     OP_CHECK_NULL_WITH_CONTEXT(context_, attrs);
