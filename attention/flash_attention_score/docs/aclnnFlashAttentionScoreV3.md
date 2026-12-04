@@ -26,7 +26,7 @@
 - 接口功能：训练场景下，使用FlashAttention算法实现self-attention（自注意力）的计算。对标竞品适配gpt-oss模型支持sink功能。**跟[aclnnFlashAttentionScoreV2](./aclnnFlashAttentionScoreV2.md)接口的区别是：增加`sinkOptional`可选输入。**
 
   <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：暂不支持sinkOptional参数。
+  - <term>Ascend 950PR&950DT系列产品</term>：CANN 9.3.0 中，query、key、value 为 FLOAT16 且采用 BNSD 布局时，支持传入 `sinkOptional`。
 
   <!-- end id7 -->
 
@@ -206,7 +206,7 @@ aclnnStatus aclnnFlashAttentionScoreV3(
         <td>
           <ul>
               <li>提供sink功能。</li>
-              <li>输入shape类型需为[headNum]。</li>
+              <li>输入 shape 为 [headNum]，每个 Query head 对应一个 sink 值。</li>
           </ul>
         </td>
         <td>FLOAT32</td>
