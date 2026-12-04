@@ -16,7 +16,6 @@
 #include <map>
 #include <string>
 #include "log/log.h"
-#include "log/error_code.h"
 #include "err/ops_err.h"
 #include "qfmla_tiling_info_parser.h"
 

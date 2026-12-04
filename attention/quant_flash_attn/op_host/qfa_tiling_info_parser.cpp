@@ -17,7 +17,6 @@
 #include <numeric>
 #include <iostream>
 #include "log/log.h"
-#include "log/error_code.h"
 #include "err/ops_err.h"
 #include "qfa_tiling_info_parser.h"
 

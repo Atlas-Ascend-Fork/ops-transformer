@@ -19,7 +19,6 @@
 #include <vector>
 #include <graph/utils/type_utils.h>
 #include "log/log.h"
-#include "log/error_code.h"
 #include "register/op_def_registry.h"
 #include "../qfa_tiling_info.h"
 #include "../quant_flash_attn_tiling_utils.h"

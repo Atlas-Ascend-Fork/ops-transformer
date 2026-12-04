@@ -16,9 +16,6 @@
 #ifndef SEQ_LEN_CHECKER_QUANT_FLASH_ATTN_H
 #define SEQ_LEN_CHECKER_QUANT_FLASH_ATTN_H
 
-#include <map>
-#include <numeric>
-#include "tiling/tiling_api.h"
 #include "base_checker_quant_flash_attn.h"
 
 namespace optiling {

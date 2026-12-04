@@ -15,7 +15,6 @@
 
 #include <graph/utils/type_utils.h>
 #include "log/log.h"
-#include "log/error_code.h"
 #include "err/ops_err.h"
 #include "../qfmla_tiling_info.h"
 #include "../qfmla_tiling_info_parser.h"

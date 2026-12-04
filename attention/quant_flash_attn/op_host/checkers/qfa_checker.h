@@ -22,7 +22,6 @@
 #include "tiling/tiling_api.h"
 #include "base_checker_quant_flash_attn.h"
 
-#include "./common_checker_quant_flash_attn.h"
 #include "./quant_checker.h"
 #include "./mask_checker_quant_flash_attn.h"
 #include "./metadata_checker_quant_flash_attn.h"

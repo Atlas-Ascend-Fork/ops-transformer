@@ -15,7 +15,6 @@
 
 #include "qfmla_base_checker.h"
 #include "log/log.h"
-#include "log/error_code.h"
 #include "err/ops_err.h"
 #include <graph/utils/type_utils.h>
 
