@@ -234,8 +234,9 @@ inline MatmulInputParams MakeMatmulInputParams(const FitBalanceTilingArgs& args,
     }
     // 注入 est 物理项参数(来自标定)
     mmInput.elemAtLeast1Byte = (args.geAType != ge::DataType::DT_FLOAT4_E2M1) && (args.inputADtypeSize >= 1UL);
+    constexpr double FP4_BYTES_PER_ELEM = 0.5; // fp4 两元素共 1 字节
     mmInput.mmDtypeBytes = (args.geAType == ge::DataType::DT_FLOAT4_E2M1) ?
-                               0.5 :
+                               FP4_BYTES_PER_ELEM :
                                (args.inputADtypeSize > 0UL ? static_cast<double>(args.inputADtypeSize) : 1.0);
     return mmInput;
 }
@@ -294,7 +295,8 @@ inline void FinalizeMmModelParams(const MatmulInputParams& mmInput, MatmulModelP
 {
     mmModel.matmulGradient = CalcMatmulGradient(mmInput, mmModel, shares);
     // 流水bound: 计算三条搬运流水耗时, 任一超过 cube bound 则按比例修正行梯度
-    mmModel.mmDtypeBytes = mmInput.mmDtypeBytes + 1.0 / 32.0; // 含scale开销
+    constexpr double MX_SCALE_BYTES_PER_ELEM = 1.0 / 32.0; // MX scale 开销: 每 32 个 K 元素 1 字节 e8m0
+    mmModel.mmDtypeBytes = mmInput.mmDtypeBytes + MX_SCALE_BYTES_PER_ELEM;
     mmModel.mte1Time = CalcMte1Time(mmInput, mmModel);
     mmModel.mte2Time = CalcMte2Time(mmInput, mmModel);
     mmModel.fixpipeTime = CalcFixpipeTime(mmInput, mmModel);

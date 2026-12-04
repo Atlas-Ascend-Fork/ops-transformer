@@ -51,8 +51,8 @@ public:
     __aicore__ inline QuantMatmulReduceScatterUrmaImpl() {}
     __aicore__ inline ~QuantMatmulReduceScatterUrmaImpl() {}
 
-    __aicore__ inline void Init(__gm__ CommContext* hcommCtx, GM_ADDR aGM, GM_ADDR scaleAGM, GM_ADDR bGM,
-                                GM_ADDR scaleBGM, GM_ADDR workspaceGM, GM_ADDR cGM,
+    __aicore__ inline void Init(__gm__ Apace::AivComm::CommContext* hcommCtx, GM_ADDR aGM, GM_ADDR scaleAGM,
+                                GM_ADDR bGM, GM_ADDR scaleBGM, GM_ADDR workspaceGM, GM_ADDR cGM,
                                 const QuantMatmulReduceScatterTilingData* tilingData);
 
     __aicore__ inline void Process();
@@ -158,8 +158,8 @@ private:
 
 template <typename AType, typename BType, typename CType>
 __aicore__ inline void QuantMatmulReduceScatterUrmaImpl<AType, BType, CType>::Init(
-    __gm__ CommContext* hcommCtx, GM_ADDR aGM, GM_ADDR scaleAGM, GM_ADDR bGM, GM_ADDR scaleBGM, GM_ADDR workspaceGM,
-    GM_ADDR cGM, const QuantMatmulReduceScatterTilingData* tilingData)
+    __gm__ Apace::AivComm::CommContext* hcommCtx, GM_ADDR aGM, GM_ADDR scaleAGM, GM_ADDR bGM, GM_ADDR scaleBGM,
+    GM_ADDR workspaceGM, GM_ADDR cGM, const QuantMatmulReduceScatterTilingData* tilingData)
 {
     tilingData_ = tilingData;
     baseParams_ = BaseParams(aGM, scaleAGM, bGM, scaleBGM, workspaceGM, cGM);
