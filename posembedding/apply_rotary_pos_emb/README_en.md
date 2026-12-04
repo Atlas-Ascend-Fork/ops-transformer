@@ -141,10 +141,10 @@ English | [简体中文](./README.md)
 
 | Parameter | Input/Output/Attribute | Description            | Data Type                   | Data Format |
 |-----|----------|---------------|------------------------|------|
-| query      | Input/Output | Input and output tensor, that is, the input tensor query and output tensor q_embed in the formula; a 4D tensor | BFLOAT16, FLOAT16, FLOAT | ND   |
-| key        | Input/Output | Input and output tensor, that is, the input tensor key and output tensor k_embed in the formula; a 4D tensor   | BFLOAT16, FLOAT16, FLOAT | ND   |
-| cos        | Input     | Input tensor cos in the formula; a 4D tensor   | BFLOAT16, FLOAT16, FLOAT | ND   |
-| sin        | Input     | Input tensor sin in the formula; a 4D tensor   | BFLOAT16, FLOAT16, FLOAT | ND   |
+| query      | Input/Output | Input and output tensor, that is, the input tensor query and output tensor q_embed in the formula; a 3D or 4D tensor | BFLOAT16, FLOAT16, FLOAT | ND   |
+| key        | Input/Output | Input and output tensor, that is, the input tensor key and output tensor k_embed in the formula; a 3D or 4D tensor   | BFLOAT16, FLOAT16, FLOAT | ND   |
+| cos        | Input     | Input tensor cos in the formula; a 3D or 4D tensor   | BFLOAT16, FLOAT16, FLOAT | ND   |
+| sin        | Input     | Input tensor sin in the formula; a 3D or 4D tensor   | BFLOAT16, FLOAT16, FLOAT | ND   |
 | layout     | Attribute     | Indicates the layout format of the input tensors | int64: 1-BSND, 2-SBND, 3-BNSD, 4-TND | - |
 | rotary_mode| Attribute     | Rotation mode in the formula       | string: "half", "interleave", "quarter" modes | - |
 
@@ -169,7 +169,7 @@ English | [简体中文](./README.md)
     - The empty tensor scenario is not supported.
 
 - <term>Ascend 950PR&950DT products</term>:
-    - The input tensors query, key, cos, and sin support only 4D shapes. For any layout, query and key must be the same in all dimensions except the N dimension; the shapes of cos and sin must be the same; the B dimension of cos and sin must be the same as the B dimension of query and key or equal to 1; the N dimension of cos and sin must be 1; and the S and D dimensions of query, key, cos, and sin must be the same, with the D dimension less than or equal to 1024.
+    - The input tensors query, key, cos, and sin support 4D and 3D shapes (3D when layout is 4-TND, and 4D for other layouts). For any layout, query and key must be the same in all dimensions except the N dimension; the shapes of cos and sin must be the same; the B dimension of cos and sin must be the same as the B dimension of query and key or equal to 1; the N dimension of cos and sin must be 1; the S dimensions of query, key, cos, and sin must be the same; the D dimension of query and key must be the same, and the D dimension of cos and sin must be the same and less than or equal to the D dimension of query; and the D dimension must be less than or equal to 1024.
     - The dtypes of the input tensors query, key, cos, and sin must be the same.
     - When rotary_mode is "half" or "interleave", the last dimension of the input shape must be divisible by 2. When rotary_mode is "quarter", the last dimension of the input shape must be divisible by 4.
 

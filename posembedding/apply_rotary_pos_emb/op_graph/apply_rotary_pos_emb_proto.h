@@ -32,12 +32,16 @@ namespace ge {
  * @li query: A tensor for transformer query. Has the same shape as "query".
  * @li key: A tensor for transformer key. Has the same shape as "key".
  * @attention Constraints:
- * @li Inputs  tensor of query, key, cos, sin must be 4D.
+ * @li Inputs  tensor of query, key, cos, sin must be 4D, or 3D when layout is 4 (TND).
  * @li query, key must be the same except for the N dimension, the shape of sin and cos must be the same.
  * @li The B dimension of cos and sin must be consistent with query and key or equal to 1.
  * @li The S dimension of query, key, sin, cos must be the same.
  * @li The N dimension of cos and sin must be equal to 1.
- * @li The D dimension of query, key, sin, cos must be the same and not greater than 1024.
+ * @li The D dimension of query and key must be the same and not greater than 1024.
+ * @li The D dimension of sin and cos must be the same.
+ * @li On Ascend 950PR&950DT products, the D dimension of cos and sin must not be greater than the D
+ * dimension of query and key.
+ * @li On other supported products, the D dimensions of query, key, cos, and sin must be the same.
  * @li The dtype of input tensor query, key, sin, cos must be the same.
  * @li When the rotary_mode is "half" or "interleave", the D dimension must be divisible by 2.
  * when the rotary_mode is "quarter", the D dimension must be divisible by 4
