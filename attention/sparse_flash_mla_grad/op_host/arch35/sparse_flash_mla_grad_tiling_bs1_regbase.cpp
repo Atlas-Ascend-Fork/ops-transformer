@@ -822,7 +822,8 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
     OP_CHECK_IF(!IsSameShape(dout, query) || !IsSameShape(dout, out),
                 OP_LOGE(context_, "d_out shape must match query and out shapes."), return ge::GRAPH_FAILED);
 
-    auto oriKV = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::ORI_KV));
+    const size_t oriKvIndex = static_cast<size_t>(InputIndex::ORI_KV);
+    auto oriKV = context_->GetOptionalInputShape(oriKvIndex);
     if (oriKV != nullptr) {
         tmpData.oriKV = true;
         const gert::Shape& oriKVShape = oriKV->GetStorageShape();
@@ -830,6 +831,10 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
         OP_CHECK_IF(oriKVShape.GetDimNum() != dimSize || !IsSameShape(oriKV, context_->GetOutputShape(gradIndex)),
                     OP_LOGE(context_, "ori_kv rank must match query rank and d_ori_kv shape must match ori_kv shape."),
                     return ge::GRAPH_FAILED);
+        auto oriDesc = context_->GetOptionalInputDesc(oriKvIndex);
+        OP_CHECK_IF(
+            oriDesc == nullptr || (oriDesc->GetDataType() != ge::DT_BF16 && oriDesc->GetDataType() != ge::DT_FLOAT16),
+            OP_LOGE(context_, "ori_kv dtype must be FP16 or BF16."), return ge::GRAPH_FAILED);
         auto gradDesc = context_->GetOutputDesc(gradIndex);
         OP_CHECK_IF(gradDesc == nullptr || gradDesc->GetDataType() != queryType ||
                         (queryType != ge::DT_BF16 && queryType != ge::DT_FLOAT16),
