@@ -94,10 +94,24 @@ def _resolve_softmax_scale(q, softmax_scale):
 
 
 def _get_core_nums():
-    """Return the core counts used by the metadata AICPU scheduler."""
+    """Return the core counts used by the metadata AICPU scheduler.
+
+    与 aclnn 侧保持一致: 优先取当前 stream 的有效核数(支持 stream 控核),
+    取不到时回退到硬件全量核数。
+    """
     npu = getattr(torch, "npu", None)
     if npu is None or not npu.is_available():
         return 36, 72
+    get_limit = getattr(npu, "get_stream_limit", None)
+    if get_limit is not None:
+        limits = get_limit(npu.current_stream())
+        aic_num, aiv_num = limits["cube_core_num"], limits["vector_core_num"]
+        if aic_num <= 0 or aiv_num <= 0:
+            raise ValueError(
+                "QuantFlashMla: available AIC and AIV core counts must both be greater than 0, "
+                f"got AIC={aic_num}, AIV={aiv_num}"
+            )
+        return aic_num, aiv_num
     props = npu.get_device_properties()
     return props.cube_core_num, props.vector_core_num
 

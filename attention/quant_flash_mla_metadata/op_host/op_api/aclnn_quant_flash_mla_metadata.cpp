@@ -97,6 +97,13 @@ aclnnStatus aclnnQuantFlashMlaMetadataGetWorkspaceSize(const aclTensor* cacheSeq
     if (aclrtGetResInCurrentThread(ACL_RT_DEV_RES_VECTOR_CORE, &aivCoreNum) != ACL_SUCCESS) {
         aivCoreNum = npuInfo.GetVectorCoreNum();
     }
+    if (aicCoreNum == 0 || aivCoreNum == 0) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "QuantFlashMlaMetadata: available AIC and AIV core counts must both be greater than 0, "
+                "got AIC=%u, AIV=%u.",
+                aicCoreNum, aivCoreNum);
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     const char* socVersion = npuInfo.GetSocLongVersion().c_str();
 
     constexpr int64_t DIM_ONE = 1;
