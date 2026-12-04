@@ -31,7 +31,7 @@ using namespace Ops::Base;
 // SinglePara
 // ============================================================================
 
-ge::graphStatus SeqLenChecker::CheckSingleParaSequsedQ(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus SeqLenChecker::CheckSingleParaSequsedQ(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     if (!qfmlaInfo.seqUsedQFlag) {
@@ -57,7 +57,7 @@ ge::graphStatus SeqLenChecker::CheckSingleParaSequsedQ(const QfmlaTilingInfo& qf
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus SeqLenChecker::CheckSingleParaCuSeqlensQ(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus SeqLenChecker::CheckSingleParaCuSeqlensQ(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     if (!qfmlaInfo.cuSeqLenQFlag) {
@@ -83,7 +83,7 @@ ge::graphStatus SeqLenChecker::CheckSingleParaCuSeqlensQ(const QfmlaTilingInfo& 
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus SeqLenChecker::CheckSingleParaMaxSeqlenQ(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus SeqLenChecker::CheckSingleParaMaxSeqlenQ(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // max_seqlen_q: -1 (未传入) 或 [0, 16]; arch22 int8全量化(BSH)必须显式传入 [1, 32]（对齐IFA现状: 32 MTP最大QS）。
@@ -106,7 +106,7 @@ ge::graphStatus SeqLenChecker::CheckSingleParaMaxSeqlenQ(const QfmlaTilingInfo& 
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus SeqLenChecker::CheckSingleParaMaxSeqlenKv(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus SeqLenChecker::CheckSingleParaMaxSeqlenKv(const QfmlaTilingInfo& qfmlaInfo) const
 {
     // max_seqlen_kv: -1 (未传入) 或 >= 0。
     OP_CHECK_IF(qfmlaInfo.maxSeqKv < -1,
@@ -132,7 +132,7 @@ ge::graphStatus SeqLenChecker::CheckSinglePara(const QfmlaTilingInfo& qfmlaInfo)
 // Feature — cu_seqlens_q 与 layout 关系
 // ============================================================================
 
-ge::graphStatus SeqLenChecker::CheckCuSeqlensLayoutConsistency(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus SeqLenChecker::CheckCuSeqlensLayoutConsistency(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // layout_q=TND 时, cu_seqlens_q 必须传入; 非 TND 时不支持传入
@@ -155,7 +155,7 @@ ge::graphStatus SeqLenChecker::CheckCuSeqlensLayoutConsistency(const QfmlaTiling
 // (非 arch22: 至少传一个; arch22 int8 全量化: max_seqlen_q 必传, seqused_q 不可替代)
 // ============================================================================
 
-ge::graphStatus SeqLenChecker::CheckSequsedMaxSeqlenAtLeastOne(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus SeqLenChecker::CheckSequsedMaxSeqlenAtLeastOne(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // (TND 场景 cu_seqlens_q 已提供精确 Q 长度, 不做此要求)

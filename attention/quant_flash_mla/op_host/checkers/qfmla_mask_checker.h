@@ -30,11 +30,11 @@ public:
     ge::graphStatus CheckMultiPara(const QfmlaTilingInfo& qfmlaInfo) override;
 
 private:
-    ge::graphStatus CheckSingleParaMaskMode(const QfmlaTilingInfo& qfmlaInfo);
-    ge::graphStatus CheckSingleParaAttnMask(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckSingleParaMaskMode(const QfmlaTilingInfo& qfmlaInfo) const;
+    ge::graphStatus CheckSingleParaAttnMask(const QfmlaTilingInfo& qfmlaInfo) const;
 
     // --- MultiPara: mask_mode 与 attn_mask 存在性关系 ---
-    ge::graphStatus CheckMaskModeAttnMaskConsistency(const QfmlaTilingInfo& qfmlaInfo);
+    ge::graphStatus CheckMaskModeAttnMaskConsistency(const QfmlaTilingInfo& qfmlaInfo) const;
 };
 
 } // namespace quant_flash_mla

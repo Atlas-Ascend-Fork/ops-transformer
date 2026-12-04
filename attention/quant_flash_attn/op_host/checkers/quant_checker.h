@@ -36,11 +36,11 @@ public:
     ge::graphStatus CheckMultiPara(const QfaTilingInfo& qfaInfo) override;
 
 private:
-    ge::graphStatus CheckSingleParaQuantMode(const QfaTilingInfo& qfaInfo);
-    ge::graphStatus CheckSingleParaQDescale(const QfaTilingInfo& qfaInfo);
-    ge::graphStatus CheckSingleParaKDescale(const QfaTilingInfo& qfaInfo);
-    ge::graphStatus CheckSingleParaVDescale(const QfaTilingInfo& qfaInfo);
-    ge::graphStatus CheckSingleParaPScale(const QfaTilingInfo& qfaInfo);
+    ge::graphStatus CheckSingleParaQuantMode(const QfaTilingInfo& qfaInfo) const;
+    ge::graphStatus CheckSingleParaQDescale(const QfaTilingInfo& qfaInfo) const;
+    ge::graphStatus CheckSingleParaKDescale(const QfaTilingInfo& qfaInfo) const;
+    ge::graphStatus CheckSingleParaVDescale(const QfaTilingInfo& qfaInfo) const;
+    ge::graphStatus CheckSingleParaPScale(const QfaTilingInfo& qfaInfo) const;
 
     // --- SinglePara: descale shape dim 校验 (按量化场景分发) ---
     ge::graphStatus CheckQDescaleDimHiF4(const QfaTilingInfo& qfaInfo) const;
@@ -60,7 +60,7 @@ private:
     ge::graphStatus CheckParaExistenceGqaFp8(const QfaTilingInfo& qfaInfo) const;
 
     // --- MultiPara: descale shape consistency (descale_shape匹配关系表) ---
-    ge::graphStatus CheckDescaleShape(const QfaTilingInfo& qfaInfo);
+    ge::graphStatus CheckDescaleShape(const QfaTilingInfo& qfaInfo) const;
     ge::graphStatus CheckQDescaleShape(const QfaTilingInfo& qfaInfo) const;
     ge::graphStatus CheckQDescaleShapeHiF4(const QfaTilingInfo& qfaInfo) const;
     ge::graphStatus CheckQDescaleShapeMxFp8(const QfaTilingInfo& qfaInfo) const;

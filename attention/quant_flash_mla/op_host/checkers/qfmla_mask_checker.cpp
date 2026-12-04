@@ -31,7 +31,7 @@ using namespace Ops::Base;
 // SinglePara
 // ============================================================================
 
-ge::graphStatus MaskChecker::CheckSingleParaMaskMode(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus MaskChecker::CheckSingleParaMaskMode(const QfmlaTilingInfo& qfmlaInfo) const
 {
     // mask_mode: 仅支持 0 (NO_MASK) / 3 (CAUSAL)
     OP_CHECK_IF(
@@ -42,7 +42,7 @@ ge::graphStatus MaskChecker::CheckSingleParaMaskMode(const QfmlaTilingInfo& qfml
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus MaskChecker::CheckSingleParaAttnMask(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus MaskChecker::CheckSingleParaAttnMask(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // attn_mask 为可选输入，未传入时跳过
@@ -84,7 +84,7 @@ ge::graphStatus MaskChecker::CheckSinglePara(const QfmlaTilingInfo& qfmlaInfo)
 // MultiPara — mask_mode 与 attn_mask 存在性关系
 // ============================================================================
 
-ge::graphStatus MaskChecker::CheckMaskModeAttnMaskConsistency(const QfmlaTilingInfo& qfmlaInfo)
+ge::graphStatus MaskChecker::CheckMaskModeAttnMaskConsistency(const QfmlaTilingInfo& qfmlaInfo) const
 {
     const char* opName = qfmlaInfo.opName;
     // mask_mode=0 (NO_MASK): 不支持传入 attn_mask

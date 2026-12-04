@@ -54,7 +54,7 @@ private:
     void CalcScheduleMode();
     void CalcNumBlocks(uint32_t aicNum);
     void FillTiling();
-    ge::graphStatus SetTilingData(QuantFlashAttnTilingData& tilingData);
+    ge::graphStatus SetTilingData(QuantFlashAttnTilingData& tilingData) const;
 
     QuantFlashAttnTilingData tilingData_;
     QfaTilingKeyInfo tilingKeyInfo_;

@@ -315,7 +315,7 @@ bool QuantFlashMlaTilingFp8Impl::CheckNeedInitOutput() const
     return false;
 }
 
-ge::graphStatus QuantFlashMlaTilingFp8Impl::SetTilingData(QuantFlashMlaTilingData& tilingData)
+ge::graphStatus QuantFlashMlaTilingFp8Impl::SetTilingData(QuantFlashMlaTilingData& tilingData) const
 {
     QuantFlashMlaTilingData* tiling = context_->GetTilingData<QuantFlashMlaTilingData>();
     OP_CHECK_IF(tiling == nullptr, OP_LOGE(qfmlaInfo_->opName, "The tiling data is nullptr"), return ge::GRAPH_FAILED);
