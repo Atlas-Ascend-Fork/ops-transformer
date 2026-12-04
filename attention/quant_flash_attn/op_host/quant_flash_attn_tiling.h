@@ -16,7 +16,6 @@
 #ifndef QUANT_FLASH_ATTN_TILING_H_
 #define QUANT_FLASH_ATTN_TILING_H_
 
-#include <cstdint>
 #include <register/op_impl_registry.h>
 #include "quant_flash_attn_tiling_common.h"
 

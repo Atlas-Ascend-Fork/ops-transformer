@@ -16,9 +16,6 @@
 #ifndef SOFTMAX_LSE_CHECKER_QUANT_FLASH_ATTN_H
 #define SOFTMAX_LSE_CHECKER_QUANT_FLASH_ATTN_H
 
-#include <map>
-#include <numeric>
-#include "tiling/tiling_api.h"
 #include "base_checker_quant_flash_attn.h"
 
 namespace optiling {

@@ -16,13 +16,9 @@
 #ifndef BASE_CHECKER_QUANT_FLASH_ATTN_H
 #define BASE_CHECKER_QUANT_FLASH_ATTN_H
 
-#include <map>
-#include <numeric>
 #include "tiling/tiling_api.h"
 
 #include "../qfa_tiling_info.h"
-#include "../qfa_tiling_shape.h"
-#include "../quant_flash_attn_tiling_utils.h"
 
 namespace optiling {
 namespace quant_flash_attn {
