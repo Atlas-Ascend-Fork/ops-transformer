@@ -1009,6 +1009,7 @@ mask_mode parameter description:
             <td rowspan="6">None</td>
             <td>                <ul>
                     <li>When layout_q is neither TND nor NTD, at least one of seqused_q and max_seqlen_q must be passed.</li>
+                    <li>When layout_q is neither TND nor NTD and seqused_q is not passed, max_seqlen_q must equal the S dimension of the q tensor shape.</li>
                     <li>When layout_q is TND/NTD or layout_kv is TND, passing batch_size is not supported.</li>
                 </ul>
             </td>
@@ -1018,6 +1019,7 @@ mask_mode parameter description:
             <td>                <ul>
                     <li>When layout_kv is the PA use case, it must be passed.</li>
                     <li>When layout_kv is neither TND nor the PA use case, at least one of seqused_kv and max_seqlen_kv must be passed.</li>
+                    <li>When layout_kv is neither TND nor the PA use case and seqused_kv is not passed, max_seqlen_kv must equal the S dimension of the k tensor shape.</li>
                 </ul>
             </td>
         </tr>
@@ -1060,6 +1062,7 @@ mask_mode parameter description:
             </td>
             <td>                <ul>
                     <li>When layout_q is neither TND nor NTD, at least one of seqused_q and max_seqlen_q must be passed.</li>
+                    <li>When layout_q is neither TND nor NTD and seqused_q is not passed, max_seqlen_q must equal the S dimension of the q tensor shape.</li>
                 </ul>
             </td>
         </tr>
@@ -1072,6 +1075,7 @@ mask_mode parameter description:
             </td>
             <td>                <ul>
                     <li>When layout_kv is not TND and the use case is not PA, at least one of seqused_kv and max_seqlen_kv must be passed.</li>
+                    <li>When layout_kv is not TND and the use case is not PA and seqused_kv is not passed, max_seqlen_kv must equal the S dimension of the k tensor shape.</li>
                 </ul>
             </td>
         </tr>

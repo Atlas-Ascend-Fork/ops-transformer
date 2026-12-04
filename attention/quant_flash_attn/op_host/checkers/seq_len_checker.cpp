@@ -254,6 +254,20 @@ ge::graphStatus SeqLenChecker::CheckSequsedMaxSeqlenAtLeastOne(const QfaTilingIn
                          " (not TND or NTD), at least one of seqused_q or max_seqlen_q must be provided")
                             .c_str()),
                     return ge::GRAPH_FAILED);
+
+        // 未传 seqused_q 时: metadata 用 max_seqlen_q 作为逐 batch 的 Q 长度参与调度,
+        // 而 kernel 侧 qSeqUsedParser_ 在无 tensor 时回退到 constInfo_.s1Size(= q shape 的 S).
+        // 两者必须一致, 否则 M 轴会切出 kernel 不存在的块, 导致 gS1Cur 越界与无符号下溢.
+        if (!sequsedQExists && maxSeqQProvided) {
+            OP_CHECK_IF(qfaInfo.s1Size != qfaInfo.maxSeqQ,
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            qfaInfo.opName, "max_seqlen_q", std::to_string(qfaInfo.maxSeqQ).c_str(),
+                            ("When layout_q is " + QfaLayoutToSerialString(qfaInfo.qLayout) +
+                             " and seqused_q is not provided, max_seqlen_q must equal the S dimension of query, "
+                             "because metadata uses it as the per-batch Q length for scheduling")
+                                .c_str()),
+                        return ge::GRAPH_FAILED);
+        }
     }
 
     // kv 侧: layout_kv 不为 TND 且不为 PA 场景时, seqused_kv 与 max_seqlen_kv 至少传1个
@@ -270,6 +284,20 @@ ge::graphStatus SeqLenChecker::CheckSequsedMaxSeqlenAtLeastOne(const QfaTilingIn
                          " (not TND and not PA), at least one of seqused_kv or max_seqlen_kv must be provided")
                             .c_str()),
                     return ge::GRAPH_FAILED);
+
+        // 未传 seqused_kv 时: metadata 用 max_seqlen_kv 作为逐 batch 的 KV 长度参与调度,
+        // 而 kernel 侧 kvSeqUsedParser_ 在无 tensor 时回退到 constInfo_.s2Size(= kv shape 的 S).
+        // 两者必须一致, 否则 s2 轴会切出 kernel 不存在的块, 导致 s2Cur 越界与无符号下溢.
+        if (!sequsedKvExists && maxSeqKvProvided) {
+            OP_CHECK_IF(qfaInfo.s2Size != qfaInfo.maxSeqKv,
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            qfaInfo.opName, "max_seqlen_kv", std::to_string(qfaInfo.maxSeqKv).c_str(),
+                            ("When layout_kv is " + QfaLayoutToSerialString(qfaInfo.kvLayout) +
+                             " (not TND and not PA) and seqused_kv is not provided, max_seqlen_kv must equal "
+                             "the S dimension of key, because metadata uses it as the per-batch KV length")
+                                .c_str()),
+                        return ge::GRAPH_FAILED);
+        }
     }
     return ge::GRAPH_SUCCESS;
 }

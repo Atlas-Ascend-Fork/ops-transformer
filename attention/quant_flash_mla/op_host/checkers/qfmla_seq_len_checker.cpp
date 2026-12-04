@@ -184,10 +184,44 @@ ge::graphStatus SeqLenChecker::CheckSequsedMaxSeqlenAtLeastOne(const QfmlaTiling
     return ge::GRAPH_SUCCESS;
 }
 
+// ============================================================================
+// Feature — 非 TND 且传入 max_seqlen_q 时, 必须与 query 的 S 维一致
+//
+// 触发条件: layout_q 非 TND 且 seqused_q 未传入.
+//   - seqused_q 未传: metadata 用 max_seqlen_q 作为逐 batch 的 Q 长度
+//                     (actualQuerySeqSize[i] = querySeqSize = max_seqlen_q),
+//                     而 kernel 在 GetActualLenDims()==0 时回退 GetDimS1() = query shape 的 S.
+//                     两者必须一致, 否则:
+//                       max_seqlen_q > S : metadata 分配出 kernel 不存在的 M 块 -> gS1Cur 越界,
+//                                          gS1Size - gS1Cur*mBaseSize 无符号下溢, actMSize 翻转
+//                                          -> 越界访存 / aicore 超时
+//                       max_seqlen_q < S : metadata 切少了 -> 部分 S 行永远不被计算, 结果静默缺失
+//   - seqused_q 已传: metadata 与 kernel 都按 seqused_q[b] 逐 batch 取值, 天然一致,
+//                     max_seqlen_q 仅作为 upper bound(只校验 seqused_q[i] <= max_seqlen_q),
+//                     与 shape 的 S 无关, 因此不做相等约束。
+// ============================================================================
+
+ge::graphStatus CheckMaxSeqlenQMatchesShape(const QfmlaTilingInfo& qfmlaInfo)
+{
+    const char* opName = qfmlaInfo.opName;
+    // seqused_q 已传入时逐 batch 长度由它决定, metadata/kernel 两侧一致, 无需约束
+    if (qfmlaInfo.layoutQ == QfmlaLayout::TND || qfmlaInfo.maxSeqQ < 0 || qfmlaInfo.seqUsedQFlag) {
+        return ge::GRAPH_SUCCESS;
+    }
+    OP_CHECK_IF(static_cast<int64_t>(qfmlaInfo.s1Size) != qfmlaInfo.maxSeqQ,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    opName, "max_seqlen_q", std::to_string(qfmlaInfo.maxSeqQ).c_str(),
+                    "must equal the S dimension of query when seqused_q is not provided, "
+                    "because metadata uses max_seqlen_q as the per-batch Q length for M-axis split"),
+                return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus SeqLenChecker::CheckFeature(const QfmlaTilingInfo& qfmlaInfo)
 {
     if (CheckCuSeqlensLayoutConsistency(qfmlaInfo) != ge::GRAPH_SUCCESS ||
-        CheckSequsedMaxSeqlenAtLeastOne(qfmlaInfo) != ge::GRAPH_SUCCESS) {
+        CheckSequsedMaxSeqlenAtLeastOne(qfmlaInfo) != ge::GRAPH_SUCCESS ||
+        CheckMaxSeqlenQMatchesShape(qfmlaInfo) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
