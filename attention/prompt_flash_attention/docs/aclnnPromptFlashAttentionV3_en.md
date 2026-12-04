@@ -519,9 +519,9 @@ aclnnStatus aclnnPromptFlashAttentionV3(
   - <term>Atlas A2 products</term>: Comprehensive restrictions on query, key, and value inputs in TND scenarios:
       - T is less than or equal to 65536.
       - N is equal to 8/16/32/64/128, and Q_N, K_N, and V_N are equal.
-      - Q_D and K_D are equal to 192, and V_D is equal to 128/192.
+      - Q_D and K_D are 192 and V_D is 128 or 192, or Q_D, K_D, and V_D are all 128 or are all 64.
       - The data type only supports BFLOAT16.
-      - The sparse mode only supports sparse=0 without mask input, or sparse=3 with mask input.
+      - The sparse mode supports sparse=0 without mask input, sparse=3 with mask input, or sparse=4 with the optimized 2048*2048 attenmask matrix. sparse=4 supports only V_D equal to 64 or 128.
       - When sparse=3, actualSeqLengths must be less than actualSeqLengthsKv for each individual batch.
 
   <!-- end id8 -->
@@ -631,7 +631,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
     - When sparseMode is 5, 6, 7, or 8, they represent prefix, global, dilated, and block_local respectively, and **none of them are currently supported**. If the user does not specify a value, 0 is recommended.
   <!-- end id21 -->
   <!-- npu="910b" id22 -->
-  - <term>Atlas A2 products</term>: When inputLayout is TND, sparseMode only supports the values 0 and 3.
+  - <term>Atlas A2 products</term>: When inputLayout is TND, sparseMode supports the values 0, 3, and 4. When sparseMode is 4, only V_D equal to 64 or 128 is supported.
   <!-- end id22 -->
   - <term>Atlas inference products</term>: Only the value 0 is supported.
 

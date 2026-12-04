@@ -517,9 +517,9 @@ aclnnStatus aclnnPromptFlashAttentionV3(
   - <term>Atlas A2系列产品</term>：TND场景下query、key、value输入的综合限制：
       - T小于等于65536。
       - N等于8/16/32/64/128，且Q_N、K_N、V_N相等。
-      - Q_D、K_D等于192，V_D等于128/192。
+      - Q_D、K_D等于192且V_D等于128/192；或Q_D、K_D、V_D均等于128，或均等于64。
       - 数据类型仅支持BFLOAT16。
-      - sparse模式仅支持sparse=0且不传mask，或sparse=3且传入mask。
+      - sparse模式支持sparse=0且不传mask、sparse=3且传入mask，或sparse=4且传入优化后的attenmask矩阵（2048*2048）；sparse=4仅支持V_D为64或128。
       - 当sparse=3时，要求每个batch单独的actualSeqLengths < actualSeqLengthsKv。
 
   <!-- end id8 -->
@@ -630,7 +630,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
     - sparseMode为5、6、7、8时，分别代表prefix、global、dilated、block_local，**均暂不支持**。用户不特意指定时建议传入0。
   <!-- end id21 -->
   <!-- npu="910b" id22 -->
-  - <term>Atlas A2系列产品</term>：当inputLayout为TND时，sparseMode仅支持取值0、3。
+  - <term>Atlas A2系列产品</term>：当inputLayout为TND时，sparseMode支持取值0、3、4；其中sparseMode为4时仅支持V_D为64或128。
   <!-- end id22 -->
   - <term>Atlas推理系列产品</term>：仅支持取值0。
 
