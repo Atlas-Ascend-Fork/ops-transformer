@@ -175,8 +175,10 @@ aclnnStatus aclnnQkvRmsNormRopeCacheGetWorkspaceSize(
 
     CHECK_RET(ret, ACLNN_ERR_PARAM_NULLPTR);
 
-    // arch35(A5)：dtype 非法在 GetWorkspaceSize 阶段直接返回 161002；A2/A3 维持原行为
-    if (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510) {
+    // arch35 regbase 家族(A5/950 与 960DT/960PR 同内核):dtype 非法在 GetWorkspaceSize 阶段直接返回 161002;A2/A3
+    // 维持原行为
+    const auto curNpuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    if (curNpuArch == NpuArch::DAV_3510 || curNpuArch == NpuArch::DAV_9201 || curNpuArch == NpuArch::DAV_9202) {
         const bool paramValid =
             qkv_rms_norm_rope_cache::CheckA5DtypeValid(qkv, qGamma, kGamma, cos, sin, index, qOut, kCache, vCache,
                                                        kScaleOptional, vScaleOptional, kOffsetOptional, vOffsetOptional,

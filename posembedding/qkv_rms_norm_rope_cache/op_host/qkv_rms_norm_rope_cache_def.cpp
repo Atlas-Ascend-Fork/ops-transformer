@@ -265,6 +265,8 @@ public:
             .ExtendCfgInfo("opFile.value", "qkv_rms_norm_rope_cache_apt");
         this->AICore().AddConfig("ascend950", regbaseConfig);
         this->AICore().AddConfig("ascend350", regbaseConfig);
+        this->AICore().AddConfig("ascend960dt", regbaseConfig);
+        this->AICore().AddConfig("ascend960pr", regbaseConfig);
     }
 };
 
