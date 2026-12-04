@@ -425,6 +425,12 @@ static aclnnStatus InputOutputDtypeCheck(const aclTensor* query, const aclTensor
     return ACLNN_SUCCESS;
 }
 
+static bool IsArch35OrArch92Platform()
+{
+    const auto npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    return npuArch == NpuArch::DAV_3510 || npuArch == NpuArch::DAV_9201;
+}
+
 static aclnnStatus InputDtypeCheck(const aclTensor* query, const aclTensor* key, const aclTensor* value,
                                    const aclTensor* attentionOut, const aclTensor* realShiftOptional, int64_t pseType,
                                    const aclTensor* sinkOptional)
@@ -444,7 +450,7 @@ static aclnnStatus InputDtypeCheck(const aclTensor* query, const aclTensor* key,
         return ACLNN_ERR_PARAM_INVALID;
     }
 
-    if (StrideLimited() &&
+    if ((StrideLimited() || IsArch35OrArch92Platform()) &&
         !(qDtype == op::DataType::DT_FLOAT || qDtype == op::DataType::DT_FLOAT16 || qDtype == op::DataType::DT_BF16)) {
         std::string dtypeStr = op::ToString(DataType(qDtype)).GetString();
         OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
@@ -490,17 +496,9 @@ static aclnnStatus InputDtypeCheck(const aclTensor* query, const aclTensor* key,
     }
     return ACLNN_SUCCESS;
 }
-// The arch92 tiling (V121) shares the arch35 regbase checks without overrides, so both platforms reject the
-// same inputs in the tiling layer; arch22 instead accepts any sparseMode when no attenMask is provided, so
-// these wrapper checks stay off arch22 and it keeps its legacy tiling-side behaviour and error codes.
-static bool IsArch35OrArch92Platform()
-{
-    const auto npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
-    return npuArch == NpuArch::DAV_3510 || npuArch == NpuArch::DAV_9201;
-}
-
 // Negative or undocumented attribute values keep the historical silent-default handling; only the sparse
 // modes that always failed in the tiling layer are rejected here with the documented parameter error.
+// Arch22 retains its tiling-side handling of sparseMode when no attenMask is provided.
 static aclnnStatus CheckV4SparseMode(int64_t sparseMode, const char* inputLayout)
 {
     if (!IsArch35OrArch92Platform()) {
@@ -522,19 +520,10 @@ static aclnnStatus CheckV4SparseMode(int64_t sparseMode, const char* inputLayout
     return ACLNN_SUCCESS;
 }
 
-// Keep the V4 dtype checks aligned with the documented dtypes and the existing checks on other platforms.
-static aclnnStatus CheckV4Dtypes(const aclTensor* query, const aclTensor* attenMask)
+static aclnnStatus CheckV4MaskDtype(const aclTensor* attenMask)
 {
     if (!IsArch35OrArch92Platform()) {
         return ACLNN_SUCCESS;
-    }
-    const auto qDtype = query->GetDataType();
-    if (qDtype != op::DataType::DT_FLOAT && qDtype != op::DataType::DT_FLOAT16 && qDtype != op::DataType::DT_BF16) {
-        std::string dtypeStr = op::ToString(DataType(qDtype)).GetString();
-        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
-            op::internal::GetLogApiInfo().c_str(), "query, key and value", dtypeStr.c_str(),
-            "The dtypes of input query, key and value must be within the range {FLOAT, FLOAT16, BF16}");
-        return ACLNN_ERR_PARAM_INVALID;
     }
     if (attenMask != nullptr && attenMask->GetDataType() != op::DataType::DT_BOOL &&
         attenMask->GetDataType() != op::DataType::DT_UINT8) {
@@ -1787,7 +1776,7 @@ aclnnStatus aclnnFlashAttentionScoreV4GetWorkspaceSize(
     CHECK_RET(
         InputDtypeCheck(query, key, value, attentionOutOut, realShiftOptional, pseType, sinkOptional) == ACLNN_SUCCESS,
         ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckV4Dtypes(query, attenMaskOptional) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckV4MaskDtype(attenMaskOptional) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
     FaShapeInfo shapeInfo;
     CHECK_RET(AnalysisInput(query, key, value, inputLayout, headNum, shapeInfo) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);

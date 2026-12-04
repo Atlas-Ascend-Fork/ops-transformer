@@ -19,6 +19,29 @@
 using namespace std;
 using namespace op;
 
+TEST(flash_attention_score_v2_op_api_ut, rejects_unsupported_qkv_dtype)
+{
+    for (const auto arch : {NpuArch::DAV_3510, NpuArch::DAV_9201}) {
+        const op::ScopedPlatformNpuArch platformGuard(arch);
+        for (const auto dtype : {ACL_DOUBLE, ACL_INT8, ACL_INT32, ACL_INT64}) {
+            auto q = TensorDesc({1, 2, 16, 32}, dtype, ACL_FORMAT_ND);
+            auto k = TensorDesc({1, 2, 16, 32}, dtype, ACL_FORMAT_ND);
+            auto v = TensorDesc({1, 2, 16, 32}, dtype, ACL_FORMAT_ND);
+            auto out = TensorDesc({1, 2, 16, 32}, ACL_FLOAT16, ACL_FORMAT_ND);
+            auto max = TensorDesc({1, 2, 16, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+            auto sum = TensorDesc({1, 2, 16, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+            char layout[] = "BNSD";
+            auto ut = OP_API_UT(aclnnFlashAttentionScoreV2,
+                                INPUT(q, k, v, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0.125,
+                                      1.0, INT32_MAX, INT32_MAX, 2, layout, 0, 0, 1),
+                                OUTPUT(max, sum, nullptr, out));
+            uint64_t workspaceSize = 0;
+            EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID)
+                << static_cast<int>(arch) << " dtype=" << dtype;
+        }
+    }
+}
+
 class flash_attention_score_tnd_head_num_ut : public testing::TestWithParam<int64_t> {};
 
 TEST_P(flash_attention_score_tnd_head_num_ut, rejects_mismatched_query_head_num)
