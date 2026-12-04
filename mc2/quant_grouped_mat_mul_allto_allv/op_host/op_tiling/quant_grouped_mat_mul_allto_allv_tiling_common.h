@@ -101,6 +101,14 @@ protected:
     bool IsCapable() override = 0;
     virtual bool IsContains(const std::vector<uint32_t>& list, uint32_t value);
     ge::graphStatus CheckShapeDimensions(const gert::StorageShape* shape, uint64_t dims, const char* shapeName);
+    // 校验单个tensor的存储格式为ND
+    ge::graphStatus CheckOneFormatNd(const gert::CompileTimeTensorDesc* desc, const char* name);
+    // 校验pertensor量化的单个scale参数：dtype在支持列表内、shape非空且一维且dim0为1、quantMode为PERTENSOR
+    ge::graphStatus CheckPertensorScaleParam(const std::vector<uint32_t>& dtypeList, ge::DataType scaleDtype,
+                                             const gert::StorageShape* scaleShape, int64_t quantMode,
+                                             const char* scaleName, const char* quantModeName);
+    // 逐元素校验sendCounts/recvCounts取值范围并写入tiling数据
+    ge::graphStatus CheckAndFillA2avCounts(const int64_t* sendCounts, const int64_t* recvCounts, uint64_t countsSize);
     ge::graphStatus DoOpTiling() override;
     ge::graphStatus PostTiling() override;
     ge::graphStatus GetWorkspaceSize() override;

@@ -323,82 +323,104 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckAndSetLocalParamsA
     return ge::GRAPH_SUCCESS;
 }
 
+// 校验单个tensor的存储格式为ND
+ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckOneFormatNd(const gert::CompileTimeTensorDesc* desc,
+                                                                          const char* name)
+{
+    OP_TILING_CHECK(
+        desc->GetStorageFormat() != ge::Format::FORMAT_ND,
+        OP_LOGE_FOR_INVALID_FORMAT(opName_, name, Ops::Base::ToString(desc->GetStorageFormat()).c_str(), "FORMAT_ND"),
+        return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
+// 校验pertensor量化的单个scale参数：dtype在支持列表内、shape非空且一维且dim0为1、quantMode为PERTENSOR
+ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckPertensorScaleParam(
+    const std::vector<uint32_t>& dtypeList, ge::DataType scaleDtype, const gert::StorageShape* scaleShape,
+    int64_t quantMode, const char* scaleName, const char* quantModeName)
+{
+    OP_TILING_CHECK(
+        !IsContains(dtypeList, scaleDtype),
+        OP_LOGE_FOR_INVALID_DTYPE(opName_, scaleName, Ops::Base::ToString(scaleDtype).c_str(), "(DT_FLOAT)"),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(scaleShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, scaleName), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(quantMode != QUANT_PERTENSOR,
+                    OP_LOGE_FOR_INVALID_VALUE(opName_, quantModeName, std::to_string(quantMode),
+                                              std::to_string(QUANT_PERTENSOR) + " (PERTENSOR)"),
+                    return ge::GRAPH_FAILED);
+    const std::string shapeName = std::string(scaleName) + "Shape";
+    ge::graphStatus status = CheckShapeDimensions(scaleShape, DIM_ONE, shapeName.c_str());
+    OP_TILING_CHECK(status != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
+    int64_t scaleDim0 = scaleShape->GetStorageShape().GetDim(DIM_ZERO);
+    OP_TILING_CHECK(scaleDim0 != 1,
+                    OP_LOGE_FOR_INVALID_SHAPE(opName_, scaleName, "[" + std::to_string(scaleDim0) + "]", "[1]"),
+                    return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
+// 逐元素校验sendCounts/recvCounts取值范围并写入tiling数据
+ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckAndFillA2avCounts(const int64_t* sendCounts,
+                                                                                const int64_t* recvCounts,
+                                                                                uint64_t countsSize)
+{
+    auto gmmQTilingCommonInfoPtr = &localTilingData_.taskTilingInfo;
+    for (uint64_t i = 0; i < countsSize; i++) {
+        OP_TILING_CHECK(
+            sendCounts[i] < 0 || sendCounts[i] > static_cast<int64_t>(localParams_.A),
+            OP_LOGE_FOR_INVALID_VALUE(opName_, (std::string("sendCounts[") + std::to_string(i) + "]").c_str(),
+                                      std::to_string(sendCounts[i]), "[0, " + std::to_string(localParams_.A) + "]"),
+            return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            recvCounts[i] < 0 || recvCounts[i] > static_cast<int64_t>(localParams_.BsK),
+            OP_LOGE_FOR_INVALID_VALUE(opName_, (std::string("recvCounts[") + std::to_string(i) + "]").c_str(),
+                                      std::to_string(recvCounts[i]), "[0, " + std::to_string(localParams_.BsK) + "]"),
+            return ge::GRAPH_FAILED);
+        gmmQTilingCommonInfoPtr->sendCnt[i] = static_cast<int32_t>(sendCounts[i]);
+        gmmQTilingCommonInfoPtr->recvCnt[i] = static_cast<int32_t>(recvCounts[i]);
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckFormat()
 {
     OP_LOGD(opName_, "start CheckFormat.");
+    OP_TILING_CHECK(CheckOneFormatNd(context_->GetInputDesc(GMM_X_INDEX), "gmmX") != ge::GRAPH_SUCCESS, "",
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckOneFormatNd(context_->GetInputDesc(GMM_WEIGHT_INDEX), "gmmWeight") != ge::GRAPH_SUCCESS, "",
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
-        context_->GetInputDesc(GMM_X_INDEX)->GetStorageFormat() != ge::Format::FORMAT_ND,
-        OP_LOGE_FOR_INVALID_FORMAT(opName_, "gmmX",
-                                   Ops::Base::ToString(context_->GetInputDesc(GMM_X_INDEX)->GetStorageFormat()).c_str(),
-                                   "FORMAT_ND"),
+        CheckOneFormatNd(context_->GetRequiredInputDesc(GMM_X_SCALE_INDEX), "gmmXScale") != ge::GRAPH_SUCCESS, "",
         return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
-        context_->GetInputDesc(GMM_WEIGHT_INDEX)->GetStorageFormat() != ge::Format::FORMAT_ND,
-        OP_LOGE_FOR_INVALID_FORMAT(
-            opName_, "gmmWeight",
-            Ops::Base::ToString(context_->GetInputDesc(GMM_WEIGHT_INDEX)->GetStorageFormat()).c_str(), "FORMAT_ND"),
-        return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(
-        context_->GetRequiredInputDesc(GMM_X_SCALE_INDEX)->GetStorageFormat() != ge::Format::FORMAT_ND,
-        OP_LOGE_FOR_INVALID_FORMAT(
-            opName_, "gmmXScale",
-            Ops::Base::ToString(context_->GetRequiredInputDesc(GMM_X_SCALE_INDEX)->GetStorageFormat()).c_str(),
-            "FORMAT_ND"),
-        return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(
-        context_->GetRequiredInputDesc(GMM_WEIGHT_SCALE_INDEX)->GetStorageFormat() != ge::Format::FORMAT_ND,
-        OP_LOGE_FOR_INVALID_FORMAT(
-            opName_, "gmmWeightScale",
-            Ops::Base::ToString(context_->GetRequiredInputDesc(GMM_WEIGHT_SCALE_INDEX)->GetStorageFormat()).c_str(),
-            "FORMAT_ND"),
-        return ge::GRAPH_FAILED);
+        CheckOneFormatNd(context_->GetRequiredInputDesc(GMM_WEIGHT_SCALE_INDEX), "gmmWeightScale") != ge::GRAPH_SUCCESS,
+        "", return ge::GRAPH_FAILED);
     auto yDesc = context_->GetOutputDesc(OUTPUT_Y_INDEX);
     OP_TILING_CHECK(yDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, "y"), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(
-        yDesc->GetStorageFormat() != ge::Format::FORMAT_ND,
-        OP_LOGE_FOR_INVALID_FORMAT(opName_, "y", Ops::Base::ToString(yDesc->GetStorageFormat()).c_str(), "FORMAT_ND"),
-        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckOneFormatNd(yDesc, "y") != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
     if (!localParams_.hasSharedMm) {
         return ge::GRAPH_SUCCESS;
     }
     // 即使传入nullptr，GetOptionalInputDesc接口也有可能拿到非nullptr的地址？？？
     auto mmXDesc = context_->GetOptionalInputDesc(MM_X_OPTIONAL_INDEX);
     if (mmXDesc != nullptr) {
-        OP_TILING_CHECK(mmXDesc->GetStorageFormat() != ge::Format::FORMAT_ND,
-                        OP_LOGE_FOR_INVALID_FORMAT(
-                            opName_, "mmX", Ops::Base::ToString(mmXDesc->GetStorageFormat()).c_str(), "FORMAT_ND"),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(CheckOneFormatNd(mmXDesc, "mmX") != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
     }
     auto mmWeightDesc = context_->GetOptionalInputDesc(MM_WEIGHT_OPTIONAL_INDEX);
     if (mmWeightDesc != nullptr) {
-        OP_TILING_CHECK(
-            mmWeightDesc->GetStorageFormat() != ge::Format::FORMAT_ND,
-            OP_LOGE_FOR_INVALID_FORMAT(opName_, "mmWeight",
-                                       Ops::Base::ToString(mmWeightDesc->GetStorageFormat()).c_str(), "FORMAT_ND"),
-            return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(CheckOneFormatNd(mmWeightDesc, "mmWeight") != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
     }
     auto mmXScaleDesc = context_->GetOptionalInputDesc(MM_X_SCALE_OPTIONAL_INDEX);
     if (mmXScaleDesc != nullptr) {
-        OP_TILING_CHECK(
-            mmXScaleDesc->GetStorageFormat() != ge::Format::FORMAT_ND,
-            OP_LOGE_FOR_INVALID_FORMAT(opName_, "mmXScale",
-                                       Ops::Base::ToString(mmXScaleDesc->GetStorageFormat()).c_str(), "FORMAT_ND"),
-            return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(CheckOneFormatNd(mmXScaleDesc, "mmXScale") != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
     }
     auto mmWeightScaleDesc = context_->GetOptionalInputDesc(MM_WEIGHT_SCALE_OPTIONAL_INDEX);
     if (mmWeightScaleDesc != nullptr) {
-        OP_TILING_CHECK(
-            mmWeightScaleDesc->GetStorageFormat() != ge::Format::FORMAT_ND,
-            OP_LOGE_FOR_INVALID_FORMAT(opName_, "mmWeightScale",
-                                       Ops::Base::ToString(mmWeightScaleDesc->GetStorageFormat()).c_str(), "FORMAT_ND"),
-            return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(CheckOneFormatNd(mmWeightScaleDesc, "mmWeightScale") != ge::GRAPH_SUCCESS, "",
+                        return ge::GRAPH_FAILED);
     }
     auto mmYDesc = context_->GetOutputDesc(OUTPUT_MM_Y_OPTIONAL_INDEX);
     if (mmYDesc != nullptr) {
-        OP_TILING_CHECK(mmYDesc->GetStorageFormat() != ge::Format::FORMAT_ND,
-                        OP_LOGE_FOR_INVALID_FORMAT(
-                            opName_, "mmY", Ops::Base::ToString(mmYDesc->GetStorageFormat()).c_str(), "FORMAT_ND"),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(CheckOneFormatNd(mmYDesc, "mmY") != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
     }
     OP_LOGD(opName_, "end CheckFormat.");
     return ge::GRAPH_SUCCESS;
@@ -466,52 +488,17 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckParamsRelationGmm(
 {
     localParams_.gmmXScaleDtype = context_->GetRequiredInputDesc(GMM_X_SCALE_INDEX)->GetDataType();
     localParams_.gmmWeightScaleDtype = context_->GetRequiredInputDesc(GMM_WEIGHT_SCALE_INDEX)->GetDataType();
-    OP_TILING_CHECK(!IsContains(QUANT_GMM_X_SCALE_DTYPE_LIST, localParams_.gmmXScaleDtype),
-                    OP_LOGE_FOR_INVALID_DTYPE(opName_, "gmmXScale",
-                                              Ops::Base::ToString(localParams_.gmmXScaleDtype).c_str(), "(DT_FLOAT)"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(
-        !IsContains(QUANT_GMM_WEIGHT_SCALE_DTYPE_LIST, localParams_.gmmWeightScaleDtype),
-        OP_LOGE_FOR_INVALID_DTYPE(opName_, "gmmWeightScale",
-                                  Ops::Base::ToString(localParams_.gmmWeightScaleDtype).c_str(), "(DT_FLOAT)"),
-        return ge::GRAPH_FAILED);
-
-    const gert::StorageShape* gmmXScaleStorageShape = context_->GetRequiredInputShape(GMM_X_SCALE_INDEX);
-    const gert::StorageShape* gmmWeightScaleStorageShape = context_->GetRequiredInputShape(GMM_WEIGHT_SCALE_INDEX);
-    OP_TILING_CHECK(gmmXScaleStorageShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, "gmmXScale"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(gmmWeightScaleStorageShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, "gmmWeightScale"),
-                    return ge::GRAPH_FAILED);
-
-    OP_TILING_CHECK(localParams_.gmmXQuantMode != QUANT_PERTENSOR,
-                    OP_LOGE_FOR_INVALID_VALUE(opName_, "gmmXQuantMode", std::to_string(localParams_.gmmXQuantMode),
-                                              std::to_string(QUANT_PERTENSOR) + " (PERTENSOR)"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(
-        localParams_.gmmWeightQuantMode != QUANT_PERTENSOR,
-        OP_LOGE_FOR_INVALID_VALUE(opName_, "gmmWeightQuantMode", std::to_string(localParams_.gmmWeightQuantMode),
-                                  std::to_string(QUANT_PERTENSOR) + " (PERTENSOR)"),
-        return ge::GRAPH_FAILED);
+    ge::graphStatus status = CheckPertensorScaleParam(QUANT_GMM_X_SCALE_DTYPE_LIST, localParams_.gmmXScaleDtype,
+                                                      context_->GetRequiredInputShape(GMM_X_SCALE_INDEX),
+                                                      localParams_.gmmXQuantMode, "gmmXScale", "gmmXQuantMode");
+    OP_TILING_CHECK(status != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
+    status = CheckPertensorScaleParam(QUANT_GMM_WEIGHT_SCALE_DTYPE_LIST, localParams_.gmmWeightScaleDtype,
+                                      context_->GetRequiredInputShape(GMM_WEIGHT_SCALE_INDEX),
+                                      localParams_.gmmWeightQuantMode, "gmmWeightScale", "gmmWeightQuantMode");
+    OP_TILING_CHECK(status != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
     localParams_.gmmQuantSuit = QUANT_PAIR_TT;
-
-    ge::graphStatus status = CheckShapeDimensions(gmmXScaleStorageShape, DIM_ONE, "gmmXScaleShape");
-    OP_TILING_CHECK(status != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
-    status = CheckShapeDimensions(gmmWeightScaleStorageShape, DIM_ONE, "gmmWeightScaleShape");
-    OP_TILING_CHECK(status != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
-
-    int64_t gmmXScaleDim0 = gmmXScaleStorageShape->GetStorageShape().GetDim(DIM_ZERO);
-    OP_TILING_CHECK(gmmXScaleDim0 != 1,
-                    OP_LOGE_FOR_INVALID_SHAPE(opName_, "gmmXScale", "[" + std::to_string(gmmXScaleDim0) + "]", "[1]"),
-                    return ge::GRAPH_FAILED);
-    int64_t gmmWeightScaleDim0 = gmmWeightScaleStorageShape->GetStorageShape().GetDim(DIM_ZERO);
-    OP_TILING_CHECK(
-        gmmWeightScaleDim0 != 1,
-        OP_LOGE_FOR_INVALID_SHAPE(opName_, "gmmWeightScale", "[" + std::to_string(gmmWeightScaleDim0) + "]", "[1]"),
-        return ge::GRAPH_FAILED);
-
     status = CheckParamsRelationGmmTransShape();
     OP_TILING_CHECK(status != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
-
     return ge::GRAPH_SUCCESS;
 }
 
@@ -555,55 +542,17 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckParamsRelationMm()
     }
     localParams_.mmXScaleDtype = context_->GetOptionalInputDesc(MM_X_SCALE_OPTIONAL_INDEX)->GetDataType();
     localParams_.mmWeightScaleDtype = context_->GetOptionalInputDesc(MM_WEIGHT_SCALE_OPTIONAL_INDEX)->GetDataType();
-
-    OP_TILING_CHECK(!IsContains(QUANT_GMM_X_SCALE_DTYPE_LIST, localParams_.mmXScaleDtype),
-                    OP_LOGE_FOR_INVALID_DTYPE(opName_, "mmXScale",
-                                              Ops::Base::ToString(localParams_.mmXScaleDtype).c_str(), "(DT_FLOAT)"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(
-        !IsContains(QUANT_GMM_WEIGHT_SCALE_DTYPE_LIST, localParams_.mmWeightScaleDtype),
-        OP_LOGE_FOR_INVALID_DTYPE(opName_, "mmWeightScale",
-                                  Ops::Base::ToString(localParams_.mmWeightScaleDtype).c_str(), "(DT_FLOAT)"),
-        return ge::GRAPH_FAILED);
-
-    const gert::StorageShape* mmXScaleStorageShape = context_->GetOptionalInputShape(MM_X_SCALE_OPTIONAL_INDEX);
-    const gert::StorageShape* mmWeightScaleStorageShape =
-        context_->GetOptionalInputShape(MM_WEIGHT_SCALE_OPTIONAL_INDEX);
-    OP_TILING_CHECK(mmXScaleStorageShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, "mmXScale"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(mmWeightScaleStorageShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, "mmWeightScale"),
-                    return ge::GRAPH_FAILED);
-
-    OP_TILING_CHECK(localParams_.mmXQuantMode != QUANT_PERTENSOR,
-                    OP_LOGE_FOR_INVALID_VALUE(opName_, "mmXQuantMode", std::to_string(localParams_.mmXQuantMode),
-                                              std::to_string(QUANT_PERTENSOR) + " (PERTENSOR)"),
-                    return ge::GRAPH_FAILED);
-
-    OP_TILING_CHECK(
-        localParams_.mmWeightQuantMode != QUANT_PERTENSOR,
-        OP_LOGE_FOR_INVALID_VALUE(opName_, "mmWeightQuantMode", std::to_string(localParams_.mmWeightQuantMode),
-                                  std::to_string(QUANT_PERTENSOR) + " (PERTENSOR)"),
-        return ge::GRAPH_FAILED);
-
+    ge::graphStatus status = CheckPertensorScaleParam(QUANT_GMM_X_SCALE_DTYPE_LIST, localParams_.mmXScaleDtype,
+                                                      context_->GetOptionalInputShape(MM_X_SCALE_OPTIONAL_INDEX),
+                                                      localParams_.mmXQuantMode, "mmXScale", "mmXQuantMode");
+    OP_TILING_CHECK(status != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
+    status = CheckPertensorScaleParam(QUANT_GMM_WEIGHT_SCALE_DTYPE_LIST, localParams_.mmWeightScaleDtype,
+                                      context_->GetOptionalInputShape(MM_WEIGHT_SCALE_OPTIONAL_INDEX),
+                                      localParams_.mmWeightQuantMode, "mmWeightScale", "mmWeightQuantMode");
+    OP_TILING_CHECK(status != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
     localParams_.mmQuantSuit = QUANT_PAIR_TT;
-    ge::graphStatus status = CheckShapeDimensions(mmXScaleStorageShape, DIM_ONE, "mmXScaleShape");
-    OP_TILING_CHECK(status != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
-    status = CheckShapeDimensions(mmWeightScaleStorageShape, DIM_ONE, "mmWeightScaleShape");
-    OP_TILING_CHECK(status != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
-
-    int64_t mmXScaleDim0 = mmXScaleStorageShape->GetStorageShape().GetDim(DIM_ZERO);
-    OP_TILING_CHECK(mmXScaleDim0 != 1,
-                    OP_LOGE_FOR_INVALID_SHAPE(opName_, "mmXScale", "[" + std::to_string(mmXScaleDim0) + "]", "[1]"),
-                    return ge::GRAPH_FAILED);
-    int64_t mmWeightScaleDim0 = mmWeightScaleStorageShape->GetStorageShape().GetDim(DIM_ZERO);
-    OP_TILING_CHECK(
-        mmWeightScaleDim0 != 1,
-        OP_LOGE_FOR_INVALID_SHAPE(opName_, "mmWeightScale", "[" + std::to_string(mmWeightScaleDim0) + "]", "[1]"),
-        return ge::GRAPH_FAILED);
-
     status = CheckParamsRelationMmTransShape();
     OP_TILING_CHECK(status != ge::GRAPH_SUCCESS, "", return ge::GRAPH_FAILED);
-
     return ge::GRAPH_SUCCESS;
 }
 
@@ -694,23 +643,9 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckAndSetSendRecvCoun
                                               std::to_string(localParams_.BsK)),
                     return ge::GRAPH_FAILED);
 
-    auto gmmQTilingCommonInfoPtr = &localTilingData_.taskTilingInfo;
     uint64_t maxCountsSize = std::min<uint64_t>(expertNum, MAX_EXPERT_NUM);
-    for (uint64_t i = 0; i < maxCountsSize; i++) {
-        OP_TILING_CHECK(
-            sendCounts[i] < 0 || sendCounts[i] > static_cast<int64_t>(localParams_.A),
-            OP_LOGE_FOR_INVALID_VALUE(opName_, (std::string("sendCounts[") + std::to_string(i) + "]").c_str(),
-                                      std::to_string(sendCounts[i]), "[0, " + std::to_string(localParams_.A) + "]"),
-            return ge::GRAPH_FAILED);
-        OP_TILING_CHECK(
-            recvCounts[i] < 0 || recvCounts[i] > static_cast<int64_t>(localParams_.BsK),
-            OP_LOGE_FOR_INVALID_VALUE(opName_, (std::string("recvCounts[") + std::to_string(i) + "]").c_str(),
-                                      std::to_string(recvCounts[i]), "[0, " + std::to_string(localParams_.BsK) + "]"),
-            return ge::GRAPH_FAILED);
-        gmmQTilingCommonInfoPtr->sendCnt[i] = static_cast<int32_t>(sendCounts[i]);
-        gmmQTilingCommonInfoPtr->recvCnt[i] = static_cast<int32_t>(recvCounts[i]);
-    }
-
+    OP_TILING_CHECK(CheckAndFillA2avCounts(sendCounts, recvCounts, maxCountsSize) != ge::GRAPH_SUCCESS, "",
+                    return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
