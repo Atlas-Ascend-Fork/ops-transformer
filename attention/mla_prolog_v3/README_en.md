@@ -208,11 +208,12 @@ English | [简体中文](./README.md)
 
 - Special constraints
   - On Atlas A2 products, Atlas A3 products, and Ascend 950PR&950DT products, kvCache and krCache support a non-contiguous first axis; the other axes except the first axis must be contiguous.
-  - When actualSeqLenOptional is passed, the last value of actualSeqLenOptional must be the same as T.
+  - When actualSeqLenOptional is passed, the last value of actualSeqLenOptional must be the same as T, and its element values are not verified by the operator; users must ensure they are valid.
   - In pertoken-pergroup quantization mode, ckvkrRepoMode and quantScaleRepoMode must both be 1; in other quantization modes and non-quantization scenarios, ckvkrRepoMode and quantScaleRepoMode must both be 0.
   - In pertoken-pergroup quantization mode, CacheMode supports only PA_BSND, BSND, and TND.
   - When ckvkrRepoMode is 1, krCache must be an empty tensor (that is, the product of the shape is 0).
   - In kvcache pertensor quantization mode, kvCacheQuantMode and queryQuantMode must both be 1.
+  - The validity of the element values of cacheIndexOptional is not verified by the operator; users must ensure that the values are within the corresponding range (cacheMode=PA_BSND/PA_NZ:[0, BlockNum*BlockSize); cacheMode=PA_BLK_BSND/PA_BLK_NZ:[0, BlockNum)). Out-of-bounds may trigger an AICore error.
 - Scenarios supported by the aclnnMlaPrologV3WeightNz API:
     - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: The fp8/hif8/mxfp8 full quantization scenarios are not supported currently
     - <term>Ascend 950PR&950DT products</term>: All quantization scenarios are supported currently

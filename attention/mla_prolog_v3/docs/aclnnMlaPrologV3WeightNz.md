@@ -1015,11 +1015,12 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
   <details>
   <summary><a id="specialConstraint"></a>特殊约束</summary>
 
-  - actualSeqLenOptional传入时，actualSeqLenOptional最后一个数需与T保持一致。
+  - actualSeqLenOptional传入时，actualSeqLenOptional最后一个数需与T保持一致，且其元素值不由算子校验，需用户自行保证合法。
   - pertoken-pergroup量化模式下，ckvkrRepoMode和quantScaleRepoMode必须同时为1；其他量化模式以及非量化场景下，ckvkrRepoMode和quantScaleRepoMode必须同时为0。
   - pertoken-pergroup量化模式下，cacheMode只支持PA_BSND、BSND和TND。
   - 当ckvkrRepoMode值为1时，krCache必须为空Tensor（即shape的乘积为0）。
   - kvcache pertensor量化模式下，kvCacheQuantMode和queryQuantMode必须同时为1。
+  - cacheIndexOptional的元素取值合法性不由算子校验，用户需自行保证其取值在对应范围内（cacheMode=PA_BSND/PA_NZ为[0, BlockNum*BlockSize)，cacheMode=PA_BLK_BSND/PA_BLK_NZ为[0, BlockNum)），越界可能会触发AICore error。
 
   </details>
 
