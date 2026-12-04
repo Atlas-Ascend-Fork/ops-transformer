@@ -881,7 +881,10 @@ function(op_add_ut_subdirectory OP_UT_LIST OP_UT_DIR_LIST)
     set(_OP_UT_LIST)
     set(_OP_UT_DIR_LIST)
 
-    file(GLOB OP_HOST_CMAKE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/**/**/tests/CMakeLists.txt")
+    file(GLOB OP_HOST_CMAKE_FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/**/**/tests/CMakeLists.txt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/experimental/**/**/tests/CMakeLists.txt"
+    )
 
     foreach(OP_CMAKE_FILE ${OP_HOST_CMAKE_FILES})
         if ("${OP_CMAKE_FILE}" MATCHES "tests")

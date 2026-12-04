@@ -1008,26 +1008,6 @@ Ascend 950支持的算子分类和算子列表如下：
   </tr>
   <tr>
     <td>mc2</td>
-    <td><a href="../../mc2/moe_distribute_combine_setup/README.md">moe_distribute_combine_setup</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✗</td>
-    <td>✗</td>
-    <td>AI Core</td>
-    <td>MoeDistributeCombine的setup阶段，用于初始化通信资源。</td>
-  </tr>
-  <tr>
-    <td>mc2</td>
-    <td><a href="../../mc2/moe_distribute_combine_teardown/README.md">moe_distribute_combine_teardown</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✗</td>
-    <td>✗</td>
-    <td>AI Core</td>
-    <td>MoeDistributeCombine的teardown阶段，用于释放通信资源。</td>
-  </tr>
-  <tr>
-    <td>mc2</td>
     <td><a href="../../mc2/moe_distribute_combine_v2/README.md">moe_distribute_combine_v2</a></td>
     <td>✓</td>
     <td>✓</td>
@@ -1055,26 +1035,6 @@ Ascend 950支持的算子分类和算子列表如下：
     <td>✓</td>
     <td>AI Core</td>
     <td>对Token数据进行量化（可选），当存在TP域通信时，先进行EP（Expert Parallelism）域的AlltoAllV通信，再进行TP（Tensor Parallelism）域的AllGatherV通信；当不存在TP域通信时，进行EP（Expert Parallelism）域的AlltoAllV通信。</td>
-  </tr>
-  <tr>
-    <td>mc2</td>
-    <td><a href="../../mc2/moe_distribute_dispatch_setup/README.md">moe_distribute_dispatch_setup</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✗</td>
-    <td>✗</td>
-    <td>AI Core</td>
-    <td>MoeDistributeDispatch的setup阶段，用于初始化通信资源。</td>
-  </tr>
-  <tr>
-    <td>mc2</td>
-    <td><a href="../../mc2/moe_distribute_dispatch_teardown/README.md">moe_distribute_dispatch_teardown</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✗</td>
-    <td>✗</td>
-    <td>AI Core</td>
-    <td>MoeDistributeDispatch的teardown阶段，用于释放通信资源。</td>
   </tr>
   <tr>
     <td>mc2</td>

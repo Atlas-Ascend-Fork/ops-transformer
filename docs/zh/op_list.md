@@ -1465,26 +1465,6 @@
   </tr>
   <tr>
     <td>mc2</td>
-    <td><a href="../../mc2/moe_distribute_combine_setup/README.md">moe_distribute_combine_setup</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>AI Core</td>
-    <td>MoE Combine的准备阶段，发送数据并启动通信，与teardown配套使用。</td>
-  </tr>
-  <tr>
-    <td>mc2</td>
-    <td><a href="../../mc2/moe_distribute_combine_teardown/README.md">moe_distribute_combine_teardown</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>AI Core</td>
-    <td>MoE Combine的收尾阶段，等待通信完成并整合结果，与setup配套使用。</td>
-  </tr>
-  <tr>
-    <td>mc2</td>
     <td><a href="../../mc2/moe_distribute_combine_v2/README.md">moe_distribute_combine_v2</a></td>
     <td>✓</td>
     <td>✓</td>
@@ -1502,26 +1482,6 @@
     <td>✓</td>
     <td>AI Core</td>
     <td>对Token数据进行量化（可选），当存在TP域通信时，先进行EP（Expert Parallelism）域的AllToAllV通信，再进行TP（Tensor Parallelism）域的AllGatherV通信；当不存在TP域通信时，进行EP（Expert Parallelism）域的AllToAllV通信。</td>
-  </tr>
-  <tr>
-    <td>mc2</td>
-    <td><a href="../../mc2/moe_distribute_dispatch_setup/README.md">moe_distribute_dispatch_setup</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>AI Core</td>
-    <td>MoE Dispatch的准备阶段，发送数据并启动通信，与teardown配套使用。</td>
-  </tr>
-  <tr>
-    <td>mc2</td>
-    <td><a href="../../mc2/moe_distribute_dispatch_teardown/README.md">moe_distribute_dispatch_teardown</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>AI Core</td>
-    <td>MoE Dispatch的收尾阶段，等待通信完成并整理接收数据，与setup配套使用。</td>
   </tr>
   <tr>
     <td>mc2</td>
