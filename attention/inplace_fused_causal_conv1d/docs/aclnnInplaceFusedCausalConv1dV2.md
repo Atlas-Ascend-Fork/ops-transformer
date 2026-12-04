@@ -28,15 +28,15 @@
 - 支持以下场景：
   - 场景一（prefill场景）：
 
-    ```cpp
+    ```text
     x: [cuSeqLen, dim]
-    weight: [K, dim]，其中K=3
+    weight: [K, dim], 其中K=3
     convStates: [-1, K-1, dim]
     queryStartLoc: [batch+1]
-    cacheIndices: 不开APC: [batch]或None, 开APC: [block, maxNumBlocks]
-    initialStateMode: [batch]
+    cacheIndices: 不开APC: [batch]或None, 开APC: [batch, maxNumBlocks]
+    initialStateMode: [batch] (暂不支持)
     bias: [dim] (暂不支持)
-    numAcceptedTokens: [batch] (暂不支持)
+    numAcceptedTokens: [batch] (prefill场景固定为0)
     numComputedTokens: [batch]
     blockIdxFirstScheduledToken: 不开APC: None, 开APC: [batch]
     blockIdxLastScheduledToken: 不开APC: None, 开APC: [batch]
@@ -53,13 +53,13 @@
 
   - 场景二（prefill和decode混合场景）：
 
-    ```cpp
+    ```text
     x: [cuSeqLen, dim]
-    weight: [K, dim]，其中K=3
+    weight: [K, dim], 其中K=3
     convStates: [-1, K-1+m, dim]
     queryStartLoc: [batch+1]
-    cacheIndices: 不开APC: [batch]或None, 开APC: [block, maxNumBlocks]
-    initialStateMode: [batch]
+    cacheIndices: 不开APC: [batch]或None, 开APC: [batch, maxNumBlocks]
+    initialStateMode: [batch] (暂不支持)
     bias: [dim] (暂不支持)
     numAcceptedTokens: [batch]
     numComputedTokens: [batch]
@@ -72,20 +72,20 @@
     residualConnection: 不做残差: 0, 做残差: 1
     blockSize: 典型值128/256
     convMode: Qwen3-Next模式: 0, Pangu V2: 1
-    maxDraftTokens: 投机个数（multiTokenNum），取值范围[0, 16]
+    maxDraftTokens: 投机个数 (multiTokenNum), 取值范围[0, 16]
     ```
 
     其中cuSeqLen为batch内所有变长序列拼接后的总长度。
 
   - 场景三（decode场景 - 变长序列）：
 
-    ```cpp
+    ```text
     x: [cuSeqLen, dim]
-    weight: [K, dim]，其中K=3
+    weight: [K, dim], 其中K=3
     convStates: [-1, K-1+m, dim]
     queryStartLoc: [batch+1]
-    cacheIndices: 不开APC: [batch]或None, 开APC: [block, maxNumBlocks]
-    initialStateMode: [batch]
+    cacheIndices: 不开APC: [batch]或None, 开APC: [batch, maxNumBlocks]
+    initialStateMode: [batch] (暂不支持)
     bias: [dim] (暂不支持)
     numAcceptedTokens: [batch]
     numComputedTokens: [batch]
@@ -98,20 +98,20 @@
     residualConnection: 不做残差: 0, 做残差: 1
     blockSize: 典型值128/256
     convMode: Qwen3-Next模式: 0, Pangu V2: 1
-    maxDraftTokens: 投机个数（multiTokenNum），取值范围[0, 16]
+    maxDraftTokens: 投机个数 (multiTokenNum), 取值范围[0, 16]
     ```
 
-    其中stateLen必须大于所有batch中最大的token个数加1。
+    其中stateLen为每个缓存槽的状态长度，prefill场景下为K-1，decode、PD混部场景下为K-1+m。
 
   - 场景四（decode场景 - 固定batch）：
 
-    ```cpp
+    ```text
     x: [batch, m+1, dim]
-    weight: [K, dim]，其中K=3
+    weight: [K, dim], 其中K=3
     convStates: [-1, K-1+m, dim]
     queryStartLoc: [batch+1]
-    cacheIndices: 不开APC: [batch]或None, 开APC: [block, maxNumBlocks]
-    initialStateMode: [batch]
+    cacheIndices: 不开APC: [batch]或None, 开APC: [batch, maxNumBlocks]
+    initialStateMode: [batch] (暂不支持)
     bias: [dim] (暂不支持)
     numAcceptedTokens: [batch]
     numComputedTokens: [batch]
@@ -124,12 +124,12 @@
     residualConnection: 不做残差: 0, 做残差: 1
     blockSize: 典型值128/256
     convMode: Qwen3-Next模式: 0, Pangu V2: 1
-    maxDraftTokens: 投机个数（multiTokenNum），取值范围[0, 16]
+    maxDraftTokens: 投机个数 (multiTokenNum), 取值范围[0, 16]
     ```
 
 - 计算公式：
 
-  计算公式：K 是卷积核宽度，L 是当前 batch 的序列长度，dim 是特征维度，batchId 是当前处理的变长序列索引，C 是 convStates 缓存空间长度（convStates.size(1)），B 是 APC 块大小（bSize）。对输入 x 中的每一个 batch 进行以下操作：
+  计算公式：K 是卷积核宽度，L 是当前 batch 的序列长度，dim 是特征维度，batchId 是当前处理的变长序列索引，C 是 convStates 缓存空间长度（convStates.size(1)），B 是 APC 块大小（blockSize）。对输入 x 中的每一个 batch 进行以下操作：
   1. 缓存读取
 
       缓存行索引：
@@ -362,7 +362,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
     <tr>
       <td>convStates（aclTensor*）</td>
       <td>输入/输出</td>
-      <td>计算公式中的cacheState，代表缓存状态张量，存储各序列的历史token数据，各序列计算完成后原地更新。</td>
+      <td>计算公式中的cachedState，代表缓存状态张量，存储各序列的历史token数据，各序列计算完成后原地更新。</td>
       <td><ul><li>不支持空tensor。</li><li>shape为[..., stateLen, dim]，第0维的大小不固定。</li><li>stateLen == K-1+m，prefill场景下m=0，decode、PD混部场景下m=[0, maxDraftTokens]。</li><li>m表示投机个数，映射numAcceptedTokens参数的值。</li><li>支持dim0和dim1非连续且stride大于等于1</li></ul></td>
       <td>数据类型与x一致</td>
       <td>ND</td>
@@ -373,7 +373,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
       <td>queryStartLoc（aclTensor*）</td>
       <td>输入</td>
       <td>序列起始位置索引，记录各序列在拼接张量x中的起始位置。</td>
-      <td><ul><li>不支持空tensor。</li><li>shape为[batch+1,]。</li><li>queryStartLoc[i]表示第i个序列的起始偏移。</li><li>queryStartLoc[0]必须为0，queryStartLoc[-1]必须为cuSeqLen，相邻两个数据不相等。</li></ul></td>
+      <td><ul><li>不支持空tensor。</li><li>shape为[batch+1,]。</li><li>queryStartLoc[i]表示第i个序列的起始偏移。</li><li>queryStartLoc[0]必须为0，queryStartLoc[batch]必须为cuSeqLen，相邻两个数据不相等。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>
@@ -463,7 +463,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
       <td>activationMode（int64_t）</td>
       <td>输入</td>
       <td>激活函数类型。</td>
-      <td>当前版本暂不支持，传参时请置为nullptr或忽略。</td>
+      <td>当前版本暂不支持，传参时请传入0或忽略。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -472,7 +472,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
       <td>padSlotId（int64_t）</td>
       <td>输入</td>
       <td>用于指定不参与计算的变长序列（cacheIndices[i]==padSlotId的batch不参与计算）；不参与计算的batch对应的输出区域为未定义值，不应读取或依赖其内容。</td>
-      <td>仅支持不参与计算的变长序列在x的开头或结尾。</td>
+      <td>默认值-1（不启用pad slot）；取值范围[0, convStates第0维大小-1]，cacheIndices[i]等于padSlotId的batch不参与计算，且这些序列只能位于x的开头或结尾。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -539,7 +539,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
       <td>-</td>
     </tr>
     <tr>
-      <td>workspaceSize（int64_t*）</td>
+      <td>workspaceSize（uint64_t*）</td>
       <td>输出</td>
       <td>返回用户需要在Device侧申请的workspace大小。</td>
       <td>-</td>
@@ -650,54 +650,54 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
   - prefill场景：
     - x支持2维[cuSeqLen, dim]。
     - weight必须是2维[K, dim]，其中K固定为3。
-    - convStates必须是3维[..., K-1, dim]，第0维大小不固定且大于等于参与计算的batch个数（即cacheIndicesOptional不等于padSlotId的batch个数）。
-    - queryStartLocOptional必须存在。
-    - cacheIndicesOptional为1维[batch, ]或2维[batch, maxNumBlocks]，其中1维表示未开启APC，2维表示开启APC。
+    - convStates必须是3维[..., K-1, dim]，第0维大小不固定且大于等于参与计算的batch个数（即cacheIndices不等于padSlotId的batch个数）。
+    - queryStartLoc必须存在。
+    - cacheIndices为1维[batch]或2维[batch, maxNumBlocks]，其中1维表示未开启APC，2维表示开启APC。
     - cuSeqLen范围[batch, 1024 × 1024]，dim范围[64, 16384]且是16的倍数，且两者乘积需满足[64 × batch, 4GB]，batch范围[1, 256]。
-    - maxNumBlocks >= ceil(maxQueryLen, blockSize)。
+    - maxNumBlocks >= ceil(maxQueryLen / blockSize)。
     - maxQueryLen > maxDraftTokens + 1。
   - prefill和decode混合场景：
     - x支持2维[cuSeqLen, dim]。
     - weight必须是2维[K, dim]，其中K固定为3。
-    - convStates必须是3维[..., K-1+m, dim]，第0维大小不固定且大于等于参与计算的batch个数（即cacheIndicesOptional不等于padSlotId的batch个数）。
-    - queryStartLocOptional必须存在。
-    - cacheIndicesOptional为1维[batch, ]或2维[batch, maxNumBlocks]，其中1维表示未开启APC，2维表示开启APC。
+    - convStates必须是3维[..., K-1+m, dim]，第0维大小不固定且大于等于参与计算的batch个数（即cacheIndices不等于padSlotId的batch个数）。
+    - queryStartLoc必须存在。
+    - cacheIndices为1维[batch]或2维[batch, maxNumBlocks]，其中1维表示未开启APC，2维表示开启APC。
     - cuSeqLen范围[batch, 1024 × 1024]，dim范围[64, 16384]且是16的倍数，且两者乘积需满足[64 × batch, 4GB]，batch范围[1, 256]。
-    - maxNumBlocks >= ceil(maxQueryLen, blockSize)。
+    - maxNumBlocks >= ceil(maxQueryLen / blockSize)。
     - maxQueryLen > maxDraftTokens + 1。
   - decode场景（变长序列）：
     - x支持2维[cuSeqLen, dim]。
     - weight必须是2维[K, dim]，其中K固定为3。
-    - convStates必须是3维[..., K-1+m, dim]，第0维大小不固定且大于等于参与计算的batch个数（即cacheIndicesOptional不等于padSlotId的batch个数）。
-    - queryStartLocOptional必须存在。
-    - cacheIndicesOptional为1维[batch, ]或2维[batch, maxNumBlocks]，其中1维表示未开启APC，2维表示开启APC。
+    - convStates必须是3维[..., K-1+m, dim]，第0维大小不固定且大于等于参与计算的batch个数（即cacheIndices不等于padSlotId的batch个数）。
+    - queryStartLoc必须存在。
+    - cacheIndices为1维[batch]或2维[batch, maxNumBlocks]，其中1维表示未开启APC，2维表示开启APC。
     - cuSeqLen范围[batch, batch * (maxDraftTokens + 1)]，每个batch的seqLen范围为[1, maxDraftTokens + 1]。dim范围[64, 16384]且是16的倍数，batch范围[1, 256]。
-    - maxNumBlocks >= ceil(maxQueryLen, blockSize)。
+    - maxNumBlocks >= ceil(maxQueryLen / blockSize)。
     - maxQueryLen范围[1, maxDraftTokens + 1]。
   - decode场景（固定batch）：
     - x支持3维[batch, m+1, dim]。
     - weight必须是2维[K, dim]，其中K固定为3。
-    - convStates必须是3维[..., K-1+m, dim]，第0维大小不固定且大于等于参与计算的batch个数（即cacheIndicesOptional不等于padSlotId的batch个数）。
-    - cacheIndicesOptional为1维[batch, ]或2维[batch, maxNumBlocks]，其中1维表示未开启APC，2维表示开启APC。
+    - convStates必须是3维[..., K-1+m, dim]，第0维大小不固定且大于等于参与计算的batch个数（即cacheIndices不等于padSlotId的batch个数）。
+    - cacheIndices为1维[batch]或2维[batch, maxNumBlocks]，其中1维表示未开启APC，2维表示开启APC。
     - m范围[0, maxDraftTokens]，dim范围[64, 16384]且是16的倍数，batch范围[1, 256]。
-    - maxNumBlocks >= ceil(maxQueryLen, blockSize)。
+    - maxNumBlocks >= ceil(maxQueryLen / blockSize)。
     - maxQueryLen范围[1, maxDraftTokens + 1]，可为-1。
 
 - 输入值域限制：
-  - queryStartLocOptional是累计偏移量，取值范围[0, cuSeqLen]，长度为batch+1，queryStartLocOptional[i]表示第i个序列的起始偏移，queryStartLocOptional[batch]表示最后一个序列的结束位置。
+  - queryStartLoc是累计偏移量，取值范围[0, cuSeqLen]，长度为batch+1，queryStartLoc[i]表示第i个序列的起始偏移，queryStartLoc[batch]表示最后一个序列的结束位置。
   - blockSize为0或者大于等于2，apc开启时不为0。
-  - blockIdxFirstScheduledTokenOptional、blockIdxLastScheduledTokenOptional、initialStateIdxOptional、numComputedTokensOptional和cacheIndicesOptional均存在时表示APC开启，且满足以下条件（i为batch的索引）：
+  - blockIdxFirstScheduledToken、blockIdxLastScheduledToken、initialStateIdx、numComputedTokens和cacheIndices均存在时表示APC开启，且满足以下条件（i为batch的索引）：
     - cacheIndices为2维。
-    - initialStateIdxOptional[i] <= blockIdxFirstScheduledTokenOptional[i]+1。
-    - initialStateIdxOptional[i] <= blockIdxLastScheduledTokenOptional[i]
-    - blockIdxFirstScheduledTokenOptional[i] <= blockIdxLastScheduledTokenOptional[i]
-    - blockIdxLastScheduledTokenOptional[i] < maxNumBlocks。
-  - numAcceptedTokensOptional分为None和非None，非None情况下长度为batch，prefill对应的元素值为0，decode对应的元素值大于0且小于等于当前batch的seqLen-1。
-  - numComputedTokensOptional中每个元素取值大于等于0。
-  - cacheIndicesOptional的取值范围为[0, convStates.dim[0]-1]，且值均不能相等（除非等于padSlotId）。
+    - initialStateIdx[i] <= blockIdxFirstScheduledToken[i]+1。
+    - initialStateIdx[i] <= blockIdxLastScheduledToken[i]
+    - blockIdxFirstScheduledToken[i] <= blockIdxLastScheduledToken[i]
+    - blockIdxLastScheduledToken[i] < maxNumBlocks。
+  - numAcceptedTokens分为None和非None，非None情况下长度为batch，prefill对应的元素值为0，decode对应的元素值大于0且小于等于当前batch的seqLen-1。
+  - numComputedTokens中每个元素取值大于等于0。
+  - cacheIndices的取值范围为[0, convStates.dim[0]-1]，且值均不能相等（除非等于padSlotId）。
   - maxQueryLen = batch中的最大seqLen。
   - maxDraftTokens的取值范围为[0, 16]。
-  - Pangu V2模式（convMode = 1）下，numComputedTokensOptional不能为None。
+  - Pangu V2模式（convMode = 1）下，numComputedTokens不能为None。
   - 算子入参与中间计算结果，在对应数据类型（float16/bfloat16）下，数值均不会超出该类型值域范围。
   - 算子输入不支持±inf和NaN的情况。
 
@@ -705,10 +705,19 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
+本示例演示：
+- 场景：prefill、非 APC、Qwen3-Next 实现、非残差连接；
+- 序列：4 条序列的 seqLen 为 [9, 3, 7, 4]，cuSeqLen 为 23，maxQueryLen 为 9（满足 prefill 场景 maxQueryLen > maxDraftTokens + 1，本示例 maxDraftTokens 为 7）；
+- 缓存：stateLen 为 K-1（即 2），numAcceptedTokens 各元素均为 0；
+- 可选入参：numComputedTokens、blockIdxFirstScheduledToken、blockIdxLastScheduledToken、initialStateIdx 在非 APC 场景传 nullptr；initialStateMode 与 bias 当前版本暂不支持，同样传 nullptr；
+- 输出：weight 仅 k=0 为 1、其余为 0，且 convStates 初值为 0，因此每条序列前 K-1=2 行输出为 0，之后输出等于输入 1.0；结果原地写回 x，convStates 更新为各序列末尾 2 个 token。
+
 ```Cpp
-#include <iostream>
-#include <vector>
+#include <algorithm>
 #include <cmath>
+#include <iostream>
+#include <numeric>
+#include <vector>
 #include "acl/acl.h"
 #include "aclnnop/aclnn_inplace_fused_causal_conv1d_v2.h"
 
@@ -799,64 +808,48 @@ int main()
     auto ret = Init(deviceId, &stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
-    int64_t K = 3;            // kernel width
-    int64_t dim = 128;        // feature dimension
-    int64_t batch = 4;        // number of sequences
-    int64_t numSlots = 8;     // total cache slots (>= batch for non-APC)
-    int64_t stateLen = K - 1; // cache state length per slot (= 2)
-    // prefill: seqLens = [5, 3, 7, 4], cuSeqLen = 19
-    int64_t cuSeqLen = 19;
+    int64_t K = 3;
+    int64_t dim = 128;
+    std::vector<int64_t> seqLens = {9, 3, 7, 4};
+    int64_t batch = static_cast<int64_t>(seqLens.size());
+    int64_t numSlots = 8;
+    int64_t stateLen = K - 1;
+    int64_t cuSeqLen = std::accumulate(seqLens.begin(), seqLens.end(), int64_t{0});
+    int64_t maxQueryLen = *std::max_element(seqLens.begin(), seqLens.end());
+    int64_t maxDraftTokens = 7;
 
-    // ---- Tensor shapes ----
     std::vector<int64_t> xShape = {cuSeqLen, dim};
     std::vector<int64_t> weightShape = {K, dim};
     std::vector<int64_t> convStatesShape = {numSlots, stateLen, dim};
     std::vector<int64_t> queryStartLocShape = {batch + 1};
-    std::vector<int64_t> cacheIndicesShape = {batch}; // 1D: non-APC
-    std::vector<int64_t> initialStateModeShape = {batch};
-    std::vector<int64_t> biasShape = {dim};
+    std::vector<int64_t> cacheIndicesShape = {batch};
     std::vector<int64_t> numAcceptedTokensShape = {batch};
 
-    // ---- Host data ----
-    // x: fp16 1.0, shape [19, 128]
-    std::vector<uint16_t> hostX(cuSeqLen * dim, 0x3C00); // fp16 1.0
+    std::vector<uint16_t> hostX(cuSeqLen * dim, 0x3C00);
 
-    // weight: pass-through at k=0, zero elsewhere
     std::vector<uint16_t> hostWeight(K * dim, 0);
     for (int64_t d = 0; d < dim; d++) {
-        hostWeight[0 * dim + d] = 0x3C00; // k=0: 1.0
+        hostWeight[0 * dim + d] = 0x3C00;
     }
 
-    // convStates: zero-initialized, shape [8, 2, 128]
     std::vector<uint16_t> hostConvStates(numSlots * stateLen * dim, 0);
 
-    // queryStartLoc: [0, 5, 8, 15, 19]
-    std::vector<int32_t> hostQueryStartLoc = {0, 5, 8, 15, 19};
+    std::vector<int32_t> hostQueryStartLoc(batch + 1, 0);
+    for (int64_t i = 0; i < batch; ++i) {
+        hostQueryStartLoc[i + 1] = hostQueryStartLoc[i] + static_cast<int32_t>(seqLens[i]);
+    }
 
-    // cacheIndices: each batch uses a distinct cache slot
     std::vector<int32_t> hostCacheIndices = {0, 3, 1, 5};
-
-    // initialStateMode: 1=from cache, 0=zero-init, 2=from cache (MTP variant)
-    std::vector<int32_t> hostInitialStateMode = {1, 0, 2, 1};
-
-    // bias: zero (unused)
-    std::vector<uint16_t> hostBias(dim, 0);
-
-    // numAcceptedTokens: 0 for prefill (no speculative decoding)
     std::vector<int32_t> hostNumAcceptedTokens(batch, 0);
 
-    // ---- Device pointers and aclTensors ----
     void *xDev = nullptr, *weightDev = nullptr, *convStatesDev = nullptr;
     void *queryStartLocDev = nullptr, *cacheIndicesDev = nullptr;
-    void *initialStateModeDev = nullptr, *biasDev = nullptr;
     void *numAcceptedTokensDev = nullptr;
 
     aclTensor *xTensor = nullptr, *weightTensor = nullptr, *convStatesTensor = nullptr;
     aclTensor *queryStartLocTensor = nullptr, *cacheIndicesTensor = nullptr;
-    aclTensor *initialStateModeTensor = nullptr, *biasTensor = nullptr;
     aclTensor *numAcceptedTokensTensor = nullptr;
 
-    // ---- Create required tensors (x is non-const for inplace) ----
     ret = CreateAclTensor(hostX, xShape, &xDev, ACL_FLOAT16, &xTensor, ACL_FORMAT_ND);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
@@ -875,38 +868,24 @@ int main()
                           ACL_FORMAT_ND);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    ret = CreateAclTensor(hostInitialStateMode, initialStateModeShape, &initialStateModeDev, ACL_INT32,
-                          &initialStateModeTensor, ACL_FORMAT_ND);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
-
-    ret = CreateAclTensor(hostBias, biasShape, &biasDev, ACL_FLOAT16, &biasTensor, ACL_FORMAT_ND);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
-
     ret = CreateAclTensor(hostNumAcceptedTokens, numAcceptedTokensShape, &numAcceptedTokensDev, ACL_INT32,
                           &numAcceptedTokensTensor, ACL_FORMAT_ND);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    int64_t activationMode = 0; // 0: None
-    int64_t padSlotId = -1;     // -1: no pad-slot skipping
+    int64_t activationMode = 0;
+    int64_t padSlotId = -1;
     int64_t runMode = 0;
-    int64_t maxQueryLen = 7;
-    int64_t residualConnection = 0; // 0: no residual
-    int64_t blockSize = 0;          // 0: non-APC
-    int64_t convMode = 0;           // 0: Qwen3-Next
-    int64_t maxDraftTokens = 7;
+    int64_t residualConnection = 0;
+    int64_t blockSize = 0;
+    int64_t convMode = 0;
 
     uint64_t workspaceSize = 0;
     aclOpExecutor *executor = nullptr;
 
     ret = aclnnInplaceFusedCausalConv1dV2GetWorkspaceSize(
-        xTensor, weightTensor, convStatesTensor, queryStartLocTensor, cacheIndicesTensor, initialStateModeTensor,
-        biasTensor, numAcceptedTokensTensor,
-        nullptr, // numComputedTokens (non-APC: nullptr)
-        nullptr, // blockIdxFirstScheduledToken
-        nullptr, // blockIdxLastScheduledToken
-        nullptr, // initialStateIdx
-        activationMode, padSlotId, runMode, maxQueryLen, residualConnection, blockSize, convMode, maxDraftTokens, &workspaceSize,
-        &executor);
+        xTensor, weightTensor, convStatesTensor, queryStartLocTensor, cacheIndicesTensor, nullptr, nullptr,
+        numAcceptedTokensTensor, nullptr, nullptr, nullptr, nullptr, activationMode, padSlotId, runMode, maxQueryLen,
+        residualConnection, blockSize, convMode, maxDraftTokens, &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnInplaceFusedCausalConv1dV2GetWorkspaceSize failed. ERROR: %d\n", ret);
               return ret);
 
@@ -951,8 +930,6 @@ int main()
     FreeTensorAndBuffer(convStatesTensor, convStatesDev);
     FreeTensorAndBuffer(queryStartLocTensor, queryStartLocDev);
     FreeTensorAndBuffer(cacheIndicesTensor, cacheIndicesDev);
-    FreeTensorAndBuffer(initialStateModeTensor, initialStateModeDev);
-    FreeTensorAndBuffer(biasTensor, biasDev);
     FreeTensorAndBuffer(numAcceptedTokensTensor, numAcceptedTokensDev);
 
     if (workspaceSize > 0) {
