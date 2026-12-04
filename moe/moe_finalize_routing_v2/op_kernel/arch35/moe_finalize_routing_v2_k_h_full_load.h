@@ -91,7 +91,7 @@ public:
 
             if (k1) {
                 expandedRowIdxQue.FreeTensor(expandedRowIdxLocal);
-                if (hasBiasAndExpertIdx) {
+                if (hasExpertIdx) {
                     expertIdxQue.FreeTensor(expertIdxLocal);
                 }
             }
@@ -131,6 +131,9 @@ private:
         if (k1) {
             pipe->InitBuffer(expandedXQue, DOUBLE_BUFFER, tilingData->rowFactor * hAligned * sizeof(T));
             pipe->InitBuffer(expandedRowIdxQue, DOUBLE_BUFFER, rowFactorKAlignedTInt32 * sizeof(int32_t));
+            if (hasExpertIdx) {
+                pipe->InitBuffer(expertIdxQue, DOUBLE_BUFFER, rowFactorKAlignedTInt32 * sizeof(int32_t));
+            }
         } else if (k4 && tilingData->rowFactor >= BATCH_COPY_SIZE) {
             pipe->InitBuffer(expandedXQue, DOUBLE_BUFFER, BATCH_COPY_SIZE * k * hAligned * sizeof(T));
         } else {
@@ -140,7 +143,6 @@ private:
         if (hasBiasAndExpertIdx) {
             if (k1) {
                 pipe->InitBuffer(biasQue, DOUBLE_BUFFER, tilingData->rowFactor * hAligned * sizeof(T));
-                pipe->InitBuffer(expertIdxQue, DOUBLE_BUFFER, rowFactorKAlignedTInt32 * sizeof(int32_t));
             } else if (k4 && tilingData->rowFactor >= BATCH_COPY_SIZE) {
                 pipe->InitBuffer(biasQue, DOUBLE_BUFFER, BATCH_COPY_SIZE * k * hAligned * sizeof(T));
             } else {
@@ -176,7 +178,7 @@ private:
             expandedRowIdxQue.EnQue(expandedRowIdxLocal);
             expandedRowIdxLocal = expandedRowIdxQue.DeQue<int32_t>();
 
-            if (hasBiasAndExpertIdx) {
+            if (hasExpertIdx) {
                 expertIdxLocal = expertIdxQue.AllocTensor<int32_t>();
                 expertIdxOffset = GetBlockIdx() * tilingData->rowOfFormerBlock + rowOuterIdx * tilingData->rowFactor;
                 CopyIn(expertIdxGm[expertIdxOffset], expertIdxLocal, 1, rowInnerLoop);
@@ -475,16 +477,17 @@ private:
         int64_t kOffset = 0;
         int64_t khAlignedOffset = 0;
         for (int64_t rowInnerIdx = 0; rowInnerIdx < rowInnerLoop; rowInnerIdx += 1) {
-            ProcessExpandedXBiasAndScaleK1(rowOuterIdx, rowInnerIdx, kOffset, khAlignedOffset);
-            expandedXQue.EnQue(expandedXLocal);
-            expandedXLocal = expandedXQue.DeQue<T>();
-            if (hasBiasAndExpertIdx) {
-                biasQue.EnQue(biasLocal);
-                biasLocal = biasQue.DeQue<T>();
+            if (ProcessExpandedXBiasAndScaleK1(rowOuterIdx, rowInnerIdx, kOffset, khAlignedOffset)) {
+                expandedXQue.EnQue(expandedXLocal);
+                expandedXLocal = expandedXQue.DeQue<T>();
+                if (hasBiasAndExpertIdx) {
+                    biasQue.EnQue(biasLocal);
+                    biasLocal = biasQue.DeQue<T>();
+                }
+                ProcessExpandXBiasScaleOptimized<T, S>(yLocal[hOffset], expandedXLocal[khAlignedOffset],
+                                                       biasLocal[khAlignedOffset], scalesLocal[kOffset], 1, h,
+                                                       hasBiasAndExpertIdx, hasScales);
             }
-            ProcessExpandXBiasScaleOptimized<T, S>(yLocal[hOffset], expandedXLocal[khAlignedOffset],
-                                                   biasLocal[khAlignedOffset], scalesLocal[kOffset], 1, h,
-                                                   hasBiasAndExpertIdx, hasScales);
             hOffset += h;
             kOffset += 1;
             khAlignedOffset += khAligned;
@@ -499,16 +502,16 @@ private:
         }
     }
 
-    __aicore__ inline void ProcessExpandedXBiasAndScaleK1(int64_t rowOuterIdx, int64_t rowInnerIdx, int64_t kOffset,
+    __aicore__ inline bool ProcessExpandedXBiasAndScaleK1(int64_t rowOuterIdx, int64_t rowInnerIdx, int64_t kOffset,
                                                           int64_t khAlignedOffset)
     {
         int64_t expandedRowIdxValue = expandedRowIdxLocal.GetValue(rowInnerIdx);
         if (expandedRowIdxValue == INVALID_IDX) {
-            return;
+            return false;
         }
         if constexpr (dropPadMode != DROP_PAD_COLUMN && dropPadMode != DROP_PAD_ROW) {
             if (expandedRowIdxValue >= tilingData->activeNum) {
-                return;
+                return false;
             }
         }
         int64_t expertIdx = -1;
@@ -517,15 +520,15 @@ private:
         }
         if (hasX && hasExpertIdx) {
             if (expertIdx >= tilingData->zeroExpertStart && expertIdx < tilingData->zeroExpertEnd) {
-                // 直接不计算
-                return;
+                return false;
             }
             if (expertIdx >= tilingData->copyExpertStart && expertIdx < tilingData->copyExpertEnd) {
                 // x = x[i]
                 int64_t xGmOffset = GetBlockIdx() * tilingData->rowOfFormerBlock * tilingData->h +
                                     rowOuterIdx * tilingData->rowFactor * tilingData->h + rowInnerIdx * tilingData->h;
                 CopyIn(xGm[xGmOffset], expandedXLocal[khAlignedOffset], 1, tilingData->h);
-            } else if (expertIdx >= tilingData->constantExpertStart && expertIdx < tilingData->constantExpertEnd) {
+            } else if (hasConstExpert && expertIdx >= tilingData->constantExpertStart &&
+                       expertIdx < tilingData->constantExpertEnd) {
                 // x = alpha1 * x[i] +  alpha2 * v
                 // 不需要有偏移，用完就下一个循环覆盖掉就行
                 int64_t xGmOffset = GetBlockIdx() * tilingData->rowOfFormerBlock * tilingData->h +
@@ -552,7 +555,7 @@ private:
             CopyIn(expandedXGm[expandedRowIdxValue * h], expandedXLocal[khAlignedOffset], 1, h);
         }
         if (hasBiasAndExpertIdx) {
-            int64_t biasGmOffset = expertIdxLocal.GetValue(rowInnerIdx) * h;
+            int64_t biasGmOffset = expertIdx * h;
             CopyIn(biasGm[biasGmOffset], biasLocal[khAlignedOffset], 1, h);
         }
 
@@ -560,6 +563,7 @@ private:
             S scaleValue = scalesLocal[kOffset].GetValue(0);
             scalesLocal[kOffset].SetValue(0, scaleValue);
         }
+        return true;
     }
 
     __aicore__ inline void SetExpandedRowIdxOffset(int64_t rowOuterIdx, int64_t rowInnerIdx, int64_t kIdx)

@@ -175,23 +175,17 @@ if _TORCHAIR_AVAILABLE:
         return data
 
     def install_mxfp4_input_adapter():
-        """Install once, only when TorchAir lacks the native Torch FP4 mapping."""
-        fp4 = getattr(torch, "float4_e2m1fn_x2", None)
-        if fp4 is None:
+        """Use packed byte inputs for direct MXFP4 routing graph inputs."""
+        if getattr(torch, "float4_e2m1fn_x2", None) is None:
             return
-        from torchair.ge import _ge_graph
         from torchair._ge_concrete_graph.fx2ge_converter import GeConcreteGraph
 
         original = GeConcreteGraph.parse_input
         if getattr(original, "_moe_mxfp4_adapter", False):
             return
-        try:
-            _ge_graph.torch_type_to_ge_type(fp4)
-        except RuntimeError:
-            pass
-        else:
-            return  # Leave releases with native dtype support untouched.
 
+        # A dtype mapping alone guarantees neither logical GE shape metadata
+        # nor support for native FP4 tensors at GE graph execution time.
         @functools.wraps(original)
         def parse_input(graph, target, args, kwargs, meta_outputs):
             return _parse_packed_input(

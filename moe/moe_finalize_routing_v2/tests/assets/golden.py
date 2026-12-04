@@ -626,9 +626,8 @@ class MoeFinalizeRoutingV2TestSpec:
             constant_expert_range = []
 
         ori_dtype = expanded_x.dtype
+        # Match the kernel's FP32 rounding after bias add, scale multiply, and accumulation.
         out_type = numpy.float32
-        if expanded_x.dtype == numpy.float32:
-            out_type = numpy.float64
 
         bsk = expanded_row_idx.shape[0]
         h = expanded_x.shape[-1]
@@ -698,8 +697,6 @@ class MoeFinalizeRoutingV2TestSpec:
                     dst_row = dst_row * scales[i, kk].astype(out_type)
                 out[i, :] = out[i, :] + dst_row
 
-        if ori_dtype == numpy.float32:
-            return [out.astype(numpy.float32)]
         return [out.astype(ori_dtype)]
 
     @staticmethod
@@ -1079,7 +1076,7 @@ class AclnnMoeFinalizeRoutingV5TestSpec:
         out,
         **kwargs,
     ):
-        return MoeFinalizeRoutingV2TestSpec.customize_inputs(
+        templates = (
             expanded_x,
             expanded_row_idx,
             x1,
@@ -1092,12 +1089,20 @@ class AclnnMoeFinalizeRoutingV5TestSpec:
             alpha2,
             v,
             expanded_x_scale,
+        )
+        results = MoeFinalizeRoutingV2TestSpec.customize_inputs(
+            *[_to_numpy(t) for t in templates],
             drop_pad_mode=drop_pad_mode,
             k=k,
             zero_expert_range=zero_expert_range,
             copy_expert_range=copy_expert_range,
             constant_expert_range=constant_expert_range,
             **kwargs,
+        )
+        # TTK aclnn 模式在 torch 原生 dtype 下会把返回值 copy_ 进 torch 视图，必须还原为入参类型
+        return tuple(
+            _restore_type(value, template)
+            for value, template in zip(results, templates)
         )
 
     @staticmethod

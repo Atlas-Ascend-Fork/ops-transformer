@@ -1711,7 +1711,8 @@ bool MoeFinalizeRoutingV2Regbase::IsKHFullLoad()
     int64_t hasExpandedRowIdxValue = k == 1 ? expandedRowIdxAlignedByte : 0;
     int64_t expertIdxAlignedByte =
         Ops::Base::CeilDiv(static_cast<uint64_t>(k * sizeof(int32_t)), blockSize_) * blockSize_;
-    int64_t hasExpertIdxValue = (hasBias_ && k == 1) ? expertIdxAlignedByte : 0;
+    bool hasExpertIdx = context_->GetOptionalInputDesc(EXPERTIDX_IDX) != nullptr;
+    int64_t hasExpertIdxValue = (hasExpertIdx && k == 1) ? expertIdxAlignedByte : 0;
     int64_t totalSize =
         DOUBLE_BUFFER * (kHAlignedByte + hasBiasvalue + hasScalevalue + hasExpandedRowIdxValue + hasExpertIdxValue +
                          (static_cast<int64_t>(hasX1_) + static_cast<int64_t>(hasX2_) + static_cast<int64_t>(hasX_) +
