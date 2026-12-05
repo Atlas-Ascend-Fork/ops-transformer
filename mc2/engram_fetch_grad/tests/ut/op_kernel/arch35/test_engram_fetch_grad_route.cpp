@@ -12,13 +12,13 @@
  * \file test_engram_fetch_grad_route.cpp
  * \brief 分轨路由纯函数单测（route.h 自带 host 编译垫片，零 NPU 依赖）。
  *        示例几何：G2.0（ranksPerSupernode=128、world=204800）与
- *        32P 分卡床（ranksPerSupernode=16、world=32）。
+ *        32P 缩比测试环境（ranksPerSupernode=16、world=32）。
  */
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include "../../../../op_kernel/arch35/railaligned/engram_fetch_grad_route.h"
+#include "../../../../../common/op_kernel/engram_rail_route.h"
 
 using namespace Mc2Kernel;
 
@@ -70,7 +70,7 @@ static void TestCoordinates()
 // ═══ 三桶分类：互斥完备 + 两条公式 ═══
 static void TestClassifyAndFormulas()
 {
-    RailTopo topo = MakeRailTopo(16U, 32U); // 32P 分卡床：ranksPerSupernode=16、2 台超节点
+    RailTopo topo = MakeRailTopo(16U, 32U); // 32P 缩比测试环境：ranksPerSupernode=16、2 台超节点
     RankCoord me = DecodeRank(topo, 25U);
     CHECK_EQ(me.supernode, 1U, "25: sn=1");
     CHECK_EQ(me.local, 9U, "25: L=9");
