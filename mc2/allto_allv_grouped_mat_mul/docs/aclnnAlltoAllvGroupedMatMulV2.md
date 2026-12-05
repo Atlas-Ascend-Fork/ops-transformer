@@ -413,6 +413,13 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
 
   <!-- end id9 -->
 
+- CCU通信数据量约束：
+
+  <!-- npu="950" id22 -->
+  - <term>Ascend 950DT系列产品</term>：使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信。每轮AlltoAllv通信中，本卡与对端卡之间通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(gmmX)通信数据总量计算方式为：max(A, BSK) * H1 * sizeof(gmmX_dtype)，不能超过8 * 256MB。由于token在各专家间分布不均，实际支持的总通信量可能小于8 * 256MB。
+
+  <!-- end id22 -->
+
 - epWorldSize约束：
 
   <!-- npu="910b" id15 -->

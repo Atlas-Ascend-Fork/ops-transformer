@@ -513,6 +513,13 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
 
 - Communication engine constraints: Supports CCU communication and AI_CPU communication. CCU supports intra-machine UB domain interconnection only, while AI_CPU supports inter-machine UB domain interconnection.
 
+- CCU communication volume constraints:
+
+  <!-- npu="950" id8 -->
+  - <term>Ascend 950PR&950DT products</term>: When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication. In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AlltoAllv(gmmX) volume is calculated as max(A, BSK) * H1 * sizeof(gmmX_dtype) and must not exceed 8 * 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 * 256MB.
+
+  <!-- end id8 -->
+
 - Deterministic computation:
   - `aclnnAlltoAllvQuantGroupedMatMulV2` defaults to a deterministic implementation.
 

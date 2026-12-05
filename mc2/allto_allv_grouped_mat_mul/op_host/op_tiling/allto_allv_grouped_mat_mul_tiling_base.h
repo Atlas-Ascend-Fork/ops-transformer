@@ -62,6 +62,11 @@ protected:
     ge::graphStatus GetWorkspaceSize() override;
     ge::graphStatus PostTiling() override;
     ge::graphStatus GetPlatformInfo() override;
+    ge::graphStatus GetAndConvertCommMode(gert::TilingContext* context, uint8_t& commMode) const;
+    // 是否 CCU 引擎：解析 comm_mode 判断，与 SetHcclTiling 的引擎选择保持一致
+    bool IsCcuCommEngine() const;
+    // CCU 引擎下逐轮校验单卡 AlltoAllV 发送量与接收量均不超过 256MB，超限报错拦截
+    ge::graphStatus CheckCcuCommSizeLimit(uint32_t expertNum);
 };
 
 class AlltoAllvGmmTilingCommon {

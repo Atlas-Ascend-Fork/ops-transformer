@@ -15,6 +15,8 @@
 
 #include "allto_allv_quant_grouped_mat_mul_tiling_common.h"
 #include "../../../../common/matmul/utils/mc2_comm_utils.h"
+#include <vector>
+#include <algorithm>
 
 using namespace ge;
 using namespace AscendC;
@@ -166,6 +168,9 @@ ge::graphStatus AlltoAllvQuantGmmTilingCommon::PostTiling()
 
     uint32_t packFactor = (gmmXDataType_ == ge::DT_FLOAT4_E2M1) ? MXFP4_PACK_FACTOR : 1U;
     uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_, packFactor);
+    if (CheckCcuCommSizeLimit(expertNum) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     tilingData->taskTilingInfo.expertNum = expertNum;
     tilingData->taskTilingInfo.mainLoopExpertNum = expertNum;
     tilingData->taskTilingInfo.tailLoopExpertNum = (e_ % expertNum == 0) ? 0 : static_cast<uint32_t>(e_ % expertNum);
@@ -259,6 +264,88 @@ ge::graphStatus AlltoAllvQuantGmmTilingCommon::QuantGetAndConvertCommMode(gert::
         commMode = Mc2Comm::COMM_MODE_CCU;
     } else {
         OP_LOGD(context->GetNodeName(), "Currently, commMode only support 'ccu', 'ai_cpu', but got %s.", commModeStr);
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+bool AlltoAllvQuantGmmTilingCommon::IsCcuCommEngine() const
+{
+    uint8_t commMode = 0;
+    if (QuantGetAndConvertCommMode(context_, commMode) != ge::GRAPH_SUCCESS) {
+        return false;
+    }
+    return commMode == Mc2Comm::COMM_MODE_CCU;
+}
+
+ge::graphStatus AlltoAllvQuantGmmTilingCommon::CheckCcuCommSizeLimit(uint32_t expertNum)
+{
+    if (!IsCcuCommEngine()) {
+        return ge::GRAPH_SUCCESS;
+    }
+    // ① CCU 总轮数上限：totalLoopCount = CeilDiv(e, expertNum) ≤ 8（最便宜，先拦）
+    const uint64_t totalLoopCount = (e_ + expertNum - 1) / expertNum;
+    if (totalLoopCount > A2AV_GMM_CCU_TARGET_COMM_ROUNDS) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+            context_->GetNodeName(), "e",
+            "totalLoopCount=" + std::to_string(totalLoopCount) + " (limit " +
+                std::to_string(A2AV_GMM_CCU_TARGET_COMM_ROUNDS) + ")",
+            "under the CCU engine the total communication rounds must not exceed 8. Reduce the number of experts (e) "
+            "or use the ai_cpu comm mode.");
+        return ge::GRAPH_FAILED;
+    }
+    // 通信的是输入 gmmX，行宽 = H1；fp4 打包为 uint8（2 元素/字节），其余按 dtype 字节数
+    uint64_t xRowBytes = 0;
+    if (gmmXDataType_ == ge::DT_FLOAT4_E2M1) {
+        xRowBytes = (h1_ + 1UL) / 2UL; // fp4 打包为 uint8，2 元素/字节
+    } else {
+        xRowBytes = h1_ * mc2tiling::GetDataTypeSize(context_->GetNodeName(), gmmXDataType_);
+    }
+    // 逐 peer（目标卡）维护按专家序号累加的行数前缀和，供按批切片计算每个 peer 的单次通信量
+    std::vector<std::vector<uint64_t>> sendRowPrefix(epWorldSize_, std::vector<uint64_t>(e_ + 1, 0));
+    std::vector<std::vector<uint64_t>> recvRowPrefix(epWorldSize_, std::vector<uint64_t>(e_ + 1, 0));
+    for (uint64_t peerIdx = 0; peerIdx < epWorldSize_; peerIdx++) {
+        for (uint64_t expertIdx = 0; expertIdx < e_; expertIdx++) {
+            sendRowPrefix[peerIdx][expertIdx + 1] =
+                sendRowPrefix[peerIdx][expertIdx] + static_cast<uint64_t>(sendCounts[peerIdx * e_ + expertIdx]);
+            recvRowPrefix[peerIdx][expertIdx + 1] =
+                recvRowPrefix[peerIdx][expertIdx] + static_cast<uint64_t>(recvCounts[peerIdx * e_ + expertIdx]);
+        }
+    }
+    // ② 单次(卡对卡)通信量校验：逐轮、逐 peer 取最大值，任一个 peer 超过 256MB 即拦截（覆盖不均分场景）
+    uint64_t maxPeerSendBytes = 0;
+    uint64_t maxPeerRecvBytes = 0;
+    for (uint64_t start = 0; start < e_; start += expertNum) {
+        const uint64_t end = std::min(start + expertNum, e_);
+        for (uint64_t peerIdx = 0; peerIdx < epWorldSize_; peerIdx++) {
+            maxPeerSendBytes =
+                std::max(maxPeerSendBytes, (sendRowPrefix[peerIdx][end] - sendRowPrefix[peerIdx][start]) * xRowBytes);
+            maxPeerRecvBytes =
+                std::max(maxPeerRecvBytes, (recvRowPrefix[peerIdx][end] - recvRowPrefix[peerIdx][start]) * xRowBytes);
+        }
+    }
+    if (maxPeerSendBytes > A2AV_GMM_CCU_SINGLE_COMM_BYTES_LIMIT ||
+        maxPeerRecvBytes > A2AV_GMM_CCU_SINGLE_COMM_BYTES_LIMIT) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+            context_->GetNodeName(), "send_counts, recv_counts",
+            "maxPeerSendBytes=" + std::to_string(maxPeerSendBytes) + ", maxPeerRecvBytes=" +
+                std::to_string(maxPeerRecvBytes) + " (limit 268435456 bytes = 256MB), H1=" + std::to_string(h1_),
+            "under the CCU engine the per-peer send or recv volume of a single round exceeds 256MB. "
+            "Reduce the token counts or H1, or use the ai_cpu comm mode.");
+        return ge::GRAPH_FAILED;
+    }
+    // ③ 总数据量校验：本卡全程(所有 peer、所有轮)收发总量 ≤ 8 × 256MB
+    const uint64_t totalBytesLimit =
+        static_cast<uint64_t>(A2AV_GMM_CCU_TARGET_COMM_ROUNDS) * A2AV_GMM_CCU_SINGLE_COMM_BYTES_LIMIT;
+    const uint64_t totalSendBytes = bsk_ * xRowBytes;
+    const uint64_t totalRecvBytes = a_ * xRowBytes;
+    if (totalSendBytes > totalBytesLimit || totalRecvBytes > totalBytesLimit) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+            context_->GetNodeName(), "send_counts, recv_counts",
+            "totalSendBytes=" + std::to_string(totalSendBytes) + ", totalRecvBytes=" + std::to_string(totalRecvBytes) +
+                " (limit " + std::to_string(totalBytesLimit) + " bytes = 8*256MB)",
+            "under the CCU engine the total per-card send or recv volume exceeds 8*256MB. "
+            "Reduce the token counts or H1, or use the ai_cpu comm mode.");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
