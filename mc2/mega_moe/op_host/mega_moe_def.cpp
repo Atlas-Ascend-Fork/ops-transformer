@@ -532,7 +532,43 @@ public:
         aicore_config_a3.Output("y").DataType(a3IoTypes);
 
         this->AICore().AddConfig("ascend910_93", aicore_config_a3);
-        this->AICore().AddConfig("ascend910b", aicore_config_arch22);
+
+        // A2 adds routed W4 / shared W8 signatures: shared experts run as a serial
+        // independent stage after the routed experts, so the shared FFN may use a
+        // different weight dtype and I from the routed FFN.
+        OpAICoreConfig aicore_config_a2;
+        aicore_config_a2 = aicore_config_arch22;
+        // aicore_config_arch22 carries one topk_weights dtype per signature (18). The
+        // copy inherits it, and opbuild requires it to match the signature count of the
+        // SoC it is registered for; re-declare the full list with one entry per signature
+        // below. Re-declaring it with DataTypeList does not replace the inherited list.
+        aicore_config_a2.Input("topk_weights")
+            .DataType({ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT,
+                       ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16,
+                       ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT,
+                       // routed W4 / shared W8 signatures added for A2
+                       ge::DT_FLOAT, ge::DT_FLOAT});
+
+        // Each added signature uses BF16 x and y.
+        auto a2IoTypes = ioTypes;
+        a2IoTypes.insert(a2IoTypes.end(), 2, ge::DT_BF16);
+
+        // Ordered signatures: routed INT4 / shared INT8, routed INT32 (packed INT4) / shared INT8.
+        auto a2RoutedTypes = weightTypes;
+        a2RoutedTypes.insert(a2RoutedTypes.end(), {ge::DT_INT4, ge::DT_INT32});
+        auto a2SharedTypes = weightTypes;
+        a2SharedTypes.insert(a2SharedTypes.end(), {ge::DT_INT8, ge::DT_INT8});
+        auto a2WeightFormats = weightFormats;
+        a2WeightFormats.insert(a2WeightFormats.end(), 2, ge::FORMAT_FRACTAL_NZ);
+
+        aicore_config_a2.Input("x").DataType(a2IoTypes);
+        aicore_config_a2.Input("weight1").DataType(a2RoutedTypes).Format(a2WeightFormats);
+        aicore_config_a2.Input("weight2").DataType(a2RoutedTypes).Format(a2WeightFormats);
+        aicore_config_a2.Input("shared_weight1").DataType(a2SharedTypes).Format(a2WeightFormats);
+        aicore_config_a2.Input("shared_weight2").DataType(a2SharedTypes).Format(a2WeightFormats);
+        aicore_config_a2.Output("y").DataType(a2IoTypes);
+
+        this->AICore().AddConfig("ascend910b", aicore_config_a2);
     }
 };
 

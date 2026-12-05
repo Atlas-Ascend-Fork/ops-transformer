@@ -146,6 +146,20 @@ private:
     template <class Types, class Params>
     __aicore__ inline void ConfigureSharedDispatch(Params& params);
     __aicore__ inline void ProcessIndependentShared(bool separateShared, GM_ADDR originalX, GM_ADDR originalY);
+    // Whether this instantiation can execute the independent (serial) shared stage.
+    // A3 runs it for every supported shared weight dtype. A2 has no overlapped shared
+    // pipeline and enables only W4A8 routing with a W8A8 shared FFN (mirroring the host
+    // tiling check), so the stage is instantiated for exactly that pair. Every other A2
+    // instantiation keeps its original route-only code, including the existing W8A8-routed
+    // kernels whose SharedBType_ is also int8_t.
+    // Process() is deliberately left untouched: changing any `if constexpr` condition in
+    // it alters the generated code of the existing route-only A2 kernels (measured +4 KB).
+    static constexpr bool kSharedTypeSupported =
+        std::is_same_v<SharedBType_, int8_t> || std::is_same_v<SharedBType_, AscendC::int4b_t> ||
+        std::is_same_v<SharedBType_, int32_t> || std::is_same_v<SharedBType_, bfloat16_t>;
+    static constexpr bool kRoutedIsW4 = std::is_same_v<BType_, AscendC::int4b_t> || std::is_same_v<BType_, int32_t>;
+    static constexpr bool kA2SharedFfn = std::is_same_v<SharedBType_, int8_t> && kRoutedIsW4;
+    static constexpr bool kRunsIndependentShared = IS_A2_ ? kA2SharedFfn : kSharedTypeSupported;
 
     GM_ADDR contextGM_;
     GM_ADDR xGM_;
@@ -600,8 +614,18 @@ template <MegaMoeClass>
 __aicore__ inline void MegaMoe<MegaMoeFunc>::ProcessIndependentShared(bool separateShared, GM_ADDR originalX,
                                                                       GM_ADDR originalY)
 {
-    if constexpr (!IS_A2_ && (std::is_same_v<SharedBType_, int8_t> || std::is_same_v<SharedBType_, AscendC::int4b_t> ||
-                              std::is_same_v<SharedBType_, int32_t> || std::is_same_v<SharedBType_, bfloat16_t>)) {
+    if constexpr (kRunsIndependentShared) {
+        // Defence in depth behind the host bound (CheckSharedInputCounts). A3 checks it
+        // at the top of Process(); A2 must keep that function untouched for its existing
+        // route-only instantiations, so the A2 check lives here, in the only place the
+        // A2 shared stage can start. Read the tiling value: sharedExpertNum_ has already
+        // been cleared by then. It is the same on every core, so no SyncAll loses
+        // participants.
+        if constexpr (IS_A2_) {
+            if (common_.sharedExpertNum > MEGA_MOE_A3_MAX_SHARED_EXPERT_NUM) {
+                return;
+            }
+        }
         if (separateShared && common_.sharedExpertNum > 0U) {
             // Route-only unpermute must publish its final
             // output before the independent shared stage can reuse hardware flags.
@@ -627,7 +651,13 @@ __aicore__ inline void MegaMoe<MegaMoeFunc>::ProcessDispatch()
     GM_ADDR originalY = yGM_;
     // The W4/W8 combination also overlaps when the two FFNs use different I.
     constexpr bool differentSharedType = !std::is_same_v<SharedBType_, BType_>;
-    const bool separateShared = !IS_A2_ && !Types::overlapW4W8 && (differentSharedType || common_.sharedN != common_.N);
+    // A2 has no overlapped shared pipeline: on the instantiations that can run a shared
+    // FFN it always takes the independent stage. Every other A2 instantiation cannot have
+    // shared experts and keeps the original (false) value. sharedN comes from tiling, so
+    // this stays a runtime value.
+    const bool separateShared =
+        (IS_A2_ && kRunsIndependentShared) ||
+        (!IS_A2_ && !Types::overlapW4W8 && (differentSharedType || common_.sharedN != common_.N));
     if (separateShared) {
         sharedExpertNum_ = 0;
     }

@@ -1371,8 +1371,13 @@ static ge::graphStatus CheckSharedGateWeight(gert::TilingContext* context, ge::D
                                              ge::Format routedWeightFormat, uint32_t& n, ge::DataType& weightDataType,
                                              ge::Format& weightFormat)
 {
-    OP_TILING_CHECK(mc2tiling::GetSocVersion(context) != "Ascend910_93",
-                    OP_LOGE(K_OP_NAME, "Shared experts are supported only on Ascend910_93 for Arch22."),
+    const std::string socVersion = mc2tiling::GetSocVersion(context);
+    const bool isA3 = socVersion == "Ascend910_93";
+    const bool isA2 = socVersion == "Ascend910B";
+    OP_TILING_CHECK(!isA3 && !isA2,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        K_OP_NAME, "soc_version", socVersion.c_str(),
+                        "Shared experts are supported only on Ascend910B and Ascend910_93 for Arch22."),
                     return GRAPH_FAILED);
 
     const auto sharedW1Desc = context->GetDynamicInputDesc(SHARED_WEIGHT1_INDEX, 0);
@@ -1388,15 +1393,25 @@ static ge::graphStatus CheckSharedGateWeight(gert::TilingContext* context, ge::D
     const int64_t sharedN = sharedW1Shape->GetStorageShape().GetDim(1);
     OP_TILING_CHECK(sharedN < 2 * MIN_INTERMEDIATE_HIDDEN || sharedN % (2 * INTERMEDIATE_HIDDEN_ALIGN) != 0,
                     OP_LOGE(K_OP_NAME, "Shared I must be >= 256 and aligned to 128."), return GRAPH_FAILED);
-    OP_TILING_CHECK(mc2tiling::GetSocVersion(context) != "Ascend910_93" &&
-                        (sharedN != n || weightDataType != routedWeightDataType || weightFormat != routedWeightFormat),
-                    OP_LOGE(K_OP_NAME, "Independent shared dtype/I requires A3."), return GRAPH_FAILED);
     n = static_cast<uint32_t>(sharedN);
     OP_TILING_CHECK(
         weightDataType != ge::DT_BF16 && weightDataType != ge::DT_INT8 && weightDataType != ge::DT_INT4,
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(K_OP_NAME, "shared_weight1", Ops::Base::ToString(weightDataType).c_str(),
                                               "Arch22 shared experts support DT_BF16, DT_INT8 and DT_INT4 only."),
         return GRAPH_FAILED);
+    // A2 always runs the shared FFN as the independent serial stage, and currently
+    // supports only W4A8 routing (INT4 or packed INT32) with a W8A8 shared FFN.
+    if (isA2) {
+        const bool routedIsW4 = routedWeightDataType == ge::DT_INT4 || routedWeightDataType == ge::DT_INT32;
+        OP_TILING_CHECK(!routedIsW4 || weightDataType != ge::DT_INT8,
+                        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+                            K_OP_NAME, "weight1 and shared_weight1",
+                            Ops::Base::ToString(routedWeightDataType) + " and " + Ops::Base::ToString(weightDataType),
+                            "Ascend910B (" + socVersion +
+                                ") supports only W4A8 routing (weight1 DT_INT4 or DT_INT32) with a W8A8 shared FFN "
+                                "(shared_weight1 DT_INT8)."),
+                        return GRAPH_FAILED);
+    }
 
     return ge::GRAPH_SUCCESS;
 }
@@ -2158,8 +2173,10 @@ static ge::graphStatus CalcSharedExpertWorkspace(MegaMoeA2A3TilingData& info, ui
         // Shared GMM1 C and GMM2 C are not live at the same time and reuse the
         // larger buffer. W4A8 uses two logical M rows for its high/low nibbles.
         const uint64_t msdFactor = info.sharedIsW4A8 != 0U ? 2UL : 1UL;
-        const bool sharedW8Pair = archCode == SOC_ASCEND910_93 && info.sharedIsQuant != 0U && info.sharedIsW4A8 == 0U &&
-                                  info.sharedGmm2Bf16 == 0U;
+        // The W8 shared FFN on quantized routing spills int32 accumulators (see
+        // IndependentSharedTypes / SharedExpert: ElementC is int32_t when the shared
+        // weight is INT8 and GMM2 is not mixed BF16). This holds for A2 and A3 alike.
+        const bool sharedW8Pair = info.sharedIsQuant != 0U && info.sharedIsW4A8 == 0U && info.sharedGmm2Bf16 == 0U;
         const uint64_t cElementSize = sharedW8Pair ? sizeof(int32_t) : sizeof(int16_t);
         const uint64_t sharedGmmBuffer = alignSharedBuffer(static_cast<uint64_t>(info.sharedExpertNum) * info.M *
                                                            std::max(info.sharedN, info.K) * cElementSize * msdFactor);
@@ -2183,13 +2200,14 @@ static ge::graphStatus CalcSharedExpertWorkspace(MegaMoeA2A3TilingData& info, ui
             sharedExpertWorkspace +=
                 sharedInputBuffer + sharedInputScaleBuffer + sharedActivationScaleBuffer + sharedResultBuffer;
         }
-        if (archCode == SOC_ASCEND910_93) {
+        // The shared stage starts at a 512-byte aligned offset on both Arch22 platforms.
+        if (archCode == SOC_ASCEND910B || archCode == SOC_ASCEND910_93) {
             OP_TILING_CHECK(info.sharedWorkspaceOffset > UINT64_MAX - (ALIGN_512 - 1),
-                            OP_LOGE(K_OP_NAME, "A3 shared workspace alignment overflow"), return ge::GRAPH_FAILED);
+                            OP_LOGE(K_OP_NAME, "Shared workspace alignment overflow"), return ge::GRAPH_FAILED);
             info.sharedWorkspaceOffset = alignSharedBuffer(info.sharedWorkspaceOffset);
             OP_TILING_CHECK(info.sharedWorkspaceOffset > UINT64_MAX - SYSTEM_NEED_WORKSPACE ||
                                 sharedExpertWorkspace > UINT64_MAX - SYSTEM_NEED_WORKSPACE - info.sharedWorkspaceOffset,
-                            OP_LOGE(K_OP_NAME, "A3 shared workspace size overflow"), return ge::GRAPH_FAILED);
+                            OP_LOGE(K_OP_NAME, "Shared workspace size overflow"), return ge::GRAPH_FAILED);
         }
     }
 
