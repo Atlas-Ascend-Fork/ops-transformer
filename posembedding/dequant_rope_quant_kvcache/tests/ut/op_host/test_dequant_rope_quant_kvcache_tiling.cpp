@@ -675,3 +675,47 @@ TEST_F(DequantRopeQuantKvcacheTiling, DequantRopeQuantKvcachetiling_empty_s_zero
         reinterpret_cast<const DequantRopeQuantKvcacheTilingDataView*>(tilingInfo.tilingData.get());
     EXPECT_EQ(emptyTiling->batch * emptyTiling->seqlen, 0);
 }
+
+TEST_F(DequantRopeQuantKvcacheTiling, DequantRopeQuantKvcachetiling_fp16_d_16_mod_32)
+{
+    DequantRopeQuantKvcacheCompileInfo compileInfo = {};
+    const gert::TilingContextPara::TensorDescription optionalInput = {{{}, {}}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+    // D = 48 (D % 32 == 16), NQ = 14, NKV = 1, H = 16 * 48 = 768 (64-aligned)
+    gert::TilingContextPara tilingContextPara(
+        "DequantRopeQuantKvcache",
+        {
+            {{{2, 16, 768}, {2, 16, 768}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{2, 16, 1, 48}, {2, 16, 1, 48}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{2, 16, 1, 48}, {2, 16, 1, 48}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{2, 32, 1, 48}, {2, 32, 1, 48}}, ge::DT_INT8, ge::FORMAT_ND},
+            {{{2, 32, 1, 48}, {2, 32, 1, 48}}, ge::DT_INT8, ge::FORMAT_ND},
+            {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{48}, {48}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{48}, {48}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            optionalInput,
+            optionalInput,
+            optionalInput,
+            optionalInput,
+        },
+        {{{{2, 16, 14, 48}, {2, 16, 14, 48}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {{{2, 16, 1, 48}, {2, 16, 1, 48}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {{{2, 16, 1, 48}, {2, 16, 1, 48}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {{{2, 32, 1, 48}, {2, 32, 1, 48}}, ge::DT_INT8, ge::FORMAT_ND},
+         {{{2, 32, 1, 48}, {2, 32, 1, 48}}, ge::DT_INT8, ge::FORMAT_ND}},
+        {{"size_splits", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({14 * 48, 48, 48})},
+         {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("static")},
+         {"layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BSND")},
+         {"kv_output", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+         {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("contiguous")}},
+        &compileInfo);
+
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+    ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(DequantRopeQuantKvcacheTilingDataView));
+    const auto* tilingData =
+        reinterpret_cast<const DequantRopeQuantKvcacheTilingDataView*>(tilingInfo.tilingData.get());
+    EXPECT_EQ(tilingData->hiddenSize, 48);
+    // Each FP16 half-head (24 * 2 = 48B) aligns to 64B -> 2 * 64B = 128B per head
+    EXPECT_EQ(tilingData->hiddenSizeFp16Align, 128);
+    EXPECT_GT(tilingData->onceUBMaxS, 0);
+}
