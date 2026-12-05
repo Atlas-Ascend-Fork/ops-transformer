@@ -8,10 +8,13 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstring>
 #include <fstream>
+#include <memory>
+#include <map>
 #include <gtest/gtest.h>
 #include <string>
 #include <stdexcept>
@@ -19,6 +22,9 @@
 #include <vector>
 
 #include "tiling_case_executor.h"
+#include "platform/platform_infos_def.h"
+#include "base/registry/op_impl_space_registry_v2.h"
+#include "common/include/op_host/op_const_def_transformer.h"
 #include "gmm_csv_ge_parse_utils.h"
 #include "../../../op_host/op_tiling/arch35/grouped_matmul_swiglu_quant_v2_basic_tiling.h"
 #include "../../../op_host/op_tiling/arch35/grouped_matmul_swiglu_quant_tensor_api_tiling_common.h"
@@ -26,6 +32,9 @@
 #include "../../../op_kernel/arch35/grouped_matmul_swiglu_quant_v2_tensor_api_tiling_data.h"
 
 namespace {
+constexpr int64_t PLACEHOLDER_TEST_M = 24L;
+constexpr int64_t PLACEHOLDER_TEST_K = 1536L;
+constexpr uint64_t PLACEHOLDER_TEST_L0_BYTES = 65536UL;
 constexpr int64_t SPLIT_SWIGLU_MODE = 2;
 constexpr int SCALE_ALG_CUBLAS = 1;
 constexpr int64_t SINGLE_INPUT_COUNT = 1;
@@ -402,35 +411,165 @@ TEST(GroupedMatmulSwigluQuantV3Route, PerTokenFp8PreservesEmptySmoothPlaceholder
     }
 }
 
+bool SetSmoothScaleTestAttrs(gert::TilingContextFaker& faker, const gert::TilingContextPara& para)
+{
+    using Type = Ops::Transformer::AnyValue::ValueType;
+    for (const auto& attr : para.attrs_) {
+        const auto* value = attr.attr_.valuePtr_.get();
+        switch (attr.attr_.type_) {
+            case Type::VT_INT:
+                faker.Attr(attr.attrName_, *reinterpret_cast<const int64_t*>(value));
+                break;
+            case Type::VT_BOOL:
+                faker.Attr(attr.attrName_, *reinterpret_cast<const bool*>(value));
+                break;
+            case Type::VT_FLOAT:
+                faker.Attr(attr.attrName_, *reinterpret_cast<const float*>(value));
+                break;
+            case Type::VT_STRING:
+                faker.Attr(attr.attrName_, ge::AscendString(reinterpret_cast<const std::string*>(value)->c_str()));
+                break;
+            case Type::VT_LIST_INT:
+                faker.Attr(attr.attrName_, *reinterpret_cast<const std::vector<int64_t>*>(value));
+                break;
+            default:
+                ADD_FAILURE() << "Unexpected smooth-scale test attribute";
+                return false;
+        }
+    }
+    return true;
+}
+
+void SetSmoothScaleTestPlatform(fe::PlatFormInfos& platform, const gert::TilingContextPara& para)
+{
+    platform.Init();
+    std::map<std::string, std::string> versions{{"NpuArch", para.socVersion_ == "Ascend960DT" ? "9201" : "3510"},
+                                                {"Short_SoC_version", para.socVersion_}};
+    platform.SetPlatformRes("version", versions);
+    const auto* info = static_cast<const optiling::GMMSwigluV2CompileInfo*>(para.compileInfo_);
+    std::map<std::string, std::string> soc{{"ai_core_cnt", std::to_string(info->aicNum_)},
+                                           {"cube_core_cnt", std::to_string(info->aicNum_)},
+                                           {"vector_core_cnt", std::to_string(info->aivNum_)},
+                                           {"core_type_list", "CubeCore,VectorCore"}};
+    std::map<std::string, std::string> resources{{"ub_size", std::to_string(info->ubSize_)},
+                                                 {"l1_size", std::to_string(info->l1Size_)},
+                                                 {"l0_c_size", std::to_string(info->l0CSize_)},
+                                                 {"l0_a_size", std::to_string(PLACEHOLDER_TEST_L0_BYTES)},
+                                                 {"l0_b_size", std::to_string(PLACEHOLDER_TEST_L0_BYTES)}};
+    platform.SetPlatformRes("SoCInfo", soc);
+    platform.SetPlatformRes("AICoreSpec", resources);
+    platform.SetCoreNumByCoreType("AICore");
+}
+
+// ExecuteTiling omits rank-zero descriptors. Build this context explicitly to keep
+// the graph's rank-zero optional placeholder and exercise its actual metadata.
+bool ExecuteSmoothScaleTiling(const gert::TilingContextPara& para, TilingInfo& result)
+{
+    std::vector<std::unique_ptr<gert::Tensor>> tensors;
+    const auto makeTensors = [&tensors](const std::vector<gert::TilingContextPara::TensorDescription>& descs) {
+        std::vector<gert::Tensor*> pointers;
+        for (const auto& desc : descs) {
+            tensors.push_back(std::make_unique<gert::Tensor>(
+                desc.shape_, gert::StorageFormat(desc.format_, desc.format_, gert::ExpandDimsType()),
+                gert::TensorPlacement::kOnHost, desc.dtype_, nullptr));
+            pointers.push_back(tensors.back().get());
+        }
+        return pointers;
+    };
+    const auto inputs = makeTensors(para.inputTensorDesc_);
+    const auto outputs = makeTensors(para.outputTensorDesc_);
+    auto faker = gert::TilingContextFaker();
+    faker.SetOpType(para.opName_)
+        .IrInstanceNum(para.inputInstanceNum_, para.outputInstanceNum_)
+        .InputTensors(inputs)
+        .OutputTensors(outputs);
+    if (!SetSmoothScaleTestAttrs(faker, para)) {
+        return false;
+    }
+    fe::PlatFormInfos platform;
+    SetSmoothScaleTestPlatform(platform, para);
+    auto raw = gert::TilingData::CreateCap(para.tilingDataSize_);
+    auto workspace = gert::ContinuousVector::Create<size_t>(1);
+    auto holder = faker.CompileInfo(para.compileInfo_)
+                      .PlatformInfo(&platform)
+                      .TilingData(raw.get())
+                      .Workspace(reinterpret_cast<gert::ContinuousVector*>(workspace.get()))
+                      .Build();
+    auto* context = holder.GetContext();
+    const auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    if (registry->GetOpImpl(para.opName_.c_str())->tiling(context) != ge::GRAPH_SUCCESS) {
+        return false;
+    }
+    result.tilingKey = context->GetTilingKey();
+    result.tilingDataSize = context->GetRawTilingData()->GetDataSize();
+    result.tilingData = std::make_unique<uint8_t[]>(result.tilingDataSize);
+    std::memcpy(result.tilingData.get(), context->GetRawTilingData()->GetData(), result.tilingDataSize);
+    return true;
+}
+
 TEST(GroupedMatmulSwigluQuantV3Route, A8W8RejectsNonemptySmoothScaleAndAcceptsEmptyPlaceholder)
 {
-    for (bool transpose : {false, true}) {
-        for (int64_t swigluMode : {0L, SPLIT_SWIGLU_MODE}) {
-            SCOPED_TRACE(testing::Message() << "transpose=" << transpose << ", swigluMode=" << swigluMode);
-            optiling::GMMSwigluV2CompileInfo info{};
-            const RouteCase route{LARGE_ROUTE_M,
-                                  EXPECTED_TENSOR_BASE_K,
-                                  EXPECTED_TENSOR_BASE_N * SWIGLU_SPLIT_FACTOR,
-                                  A8W4_GROUP_NUM,
-                                  transpose,
-                                  0L};
-            auto noSmooth = MakeContext(route, &info, 0, AIV_CORE_COUNT, swigluMode);
-            TilingInfo validResult;
-            ASSERT_TRUE(ExecuteTiling(noSmooth, validResult));
-            for (bool emptyTensor : {false, true}) {
-                SCOPED_TRACE(testing::Message() << "emptyTensor=" << emptyTensor);
-                auto context = MakeContext(route, &info, 0, AIV_CORE_COUNT, swigluMode);
-                const std::vector<int64_t> dims = emptyTensor ?
-                                                      std::vector<int64_t>{0L} :
-                                                      std::vector<int64_t>{route.e, route.n / SWIGLU_SPLIT_FACTOR};
-                context.inputInstanceNum_[optiling::GroupedMatmulSwigluQuantV2Tiling::SMOOTH_SCALE_INDEX] =
-                    SINGLE_INPUT_COUNT;
-                context.inputTensorDesc_.emplace_back(ops::ut::MakeGertStorageShape(dims, dims), ge::DT_FLOAT,
-                                                      ge::FORMAT_ND);
-                TilingInfo result;
-                EXPECT_EQ(ExecuteTiling(context, result), emptyTensor);
+    namespace P = optiling::GroupedMatmulSwigluQuantV2Tiling;
+    for (auto arch : {NpuArch::DAV_3510, NpuArch::DAV_9201}) {
+        for (bool transpose : {false, true}) {
+            for (int64_t swigluMode : {0L, SPLIT_SWIGLU_MODE}) {
+                SCOPED_TRACE(testing::Message() << "arch=" << static_cast<int32_t>(arch) << ", transpose=" << transpose
+                                                << ", swigluMode=" << swigluMode);
+                optiling::GMMSwigluV2CompileInfo info{};
+                const RouteCase route{PLACEHOLDER_TEST_M, PLACEHOLDER_TEST_K, EXPECTED_TENSOR_BASE_N,
+                                      A8W4_GROUP_NUM,     transpose,          0L};
+                const auto aiv = arch == NpuArch::DAV_9201 ? AIC_CORE_COUNT : AIV_CORE_COUNT;
+                auto noSmooth = MakeContext(route, &info, 0, aiv, swigluMode);
+                info.npuArch_ = static_cast<int32_t>(arch);
+                noSmooth.socVersion_ = arch == NpuArch::DAV_9201 ? "Ascend960DT" : "Ascend950";
+                noSmooth.attrs_[P::ATTR_INDEX_GROUPLIST_TYPE].attr_ =
+                    Ops::Transformer::AnyValue::CreateFrom<int64_t>(1L);
+                TilingInfo validResult;
+                ASSERT_TRUE(ExecuteSmoothScaleTiling(noSmooth, validResult));
+                const std::vector<std::vector<int64_t>> shapes{
+                    {}, {0L}, {1L, 0L}, {1L}, {route.e, route.n / SWIGLU_SPLIT_FACTOR}};
+                for (const auto& dims : shapes) {
+                    SCOPED_TRACE(testing::Message() << "rank=" << dims.size());
+                    auto context = noSmooth;
+                    context.inputInstanceNum_[P::SMOOTH_SCALE_INDEX] = SINGLE_INPUT_COUNT;
+                    context.inputTensorDesc_.emplace_back(ops::ut::MakeGertStorageShape(dims, dims), ge::DT_FLOAT,
+                                                          ge::FORMAT_ND);
+                    const bool isPlaceholder = dims.empty() || std::find(dims.begin(), dims.end(), 0L) != dims.end();
+                    TilingInfo result;
+                    ASSERT_EQ(ExecuteSmoothScaleTiling(context, result), isPlaceholder);
+                    if (isPlaceholder) {
+                        EXPECT_EQ(result.tilingKey, validResult.tilingKey);
+                        ASSERT_EQ(result.tilingDataSize, validResult.tilingDataSize);
+                        EXPECT_EQ(
+                            std::memcmp(result.tilingData.get(), validResult.tilingData.get(), result.tilingDataSize),
+                            0);
+                    }
+                }
             }
         }
+    }
+}
+
+TEST(GroupedMatmulSwigluQuantV3Route, A8W4RetainsSmoothScaleValidation)
+{
+    const RouteCase route{EXPECTED_TENSOR_BASE_M,
+                          EXPECTED_TENSOR_BASE_K,
+                          EXPECTED_TENSOR_BASE_N * SWIGLU_SPLIT_FACTOR,
+                          A8W4_GROUP_NUM,
+                          true,
+                          V3_A8W4_TENSOR_API_ZN_KEY};
+    optiling::GMMSwigluV2CompileInfo info{};
+    TilingInfo absent;
+    ASSERT_TRUE(ExecuteSmoothScaleTiling(MakeA8W4Context(route, &info), absent));
+    TilingInfo valid;
+    ASSERT_TRUE(ExecuteSmoothScaleTiling(MakeA8W4Context(route, &info, true), valid));
+    const std::vector<std::vector<int64_t>> invalidShapes{{}, {0L}, {1L}};
+    for (const auto& dims : invalidShapes) {
+        auto context = MakeA8W4Context(route, &info, true);
+        context.inputTensorDesc_.back() = gert::TilingContextPara::TensorDescription(
+            ops::ut::MakeGertStorageShape(dims, dims), ge::DT_FLOAT, ge::FORMAT_ND);
+        TilingInfo rejected;
+        EXPECT_FALSE(ExecuteSmoothScaleTiling(context, rejected));
     }
 }
 
