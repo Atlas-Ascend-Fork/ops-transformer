@@ -71,18 +71,14 @@ void FormPartition::AlignTileSmall()
     }
 }
 
-void FormPartition::GenerateInitialPartition(bool smallDimAlignUp)
+void FormPartition::GenerateInitialPartition(bool smallDimAlignUp, std::optional<double> alignRatio)
 {
     cutRes.longTileLen = std::max(cutRes.longTileLen, cutRes.shortTileLen);
     cutRes.longTileLen = std::min(cutRes.longTileLen, totalLen - cutRes.shortTileLen);
     uint64_t newTileLen = cutRes.longTileLen / tileArgs.mAlignLen * tileArgs.mAlignLen;
-    // 0.5 is half of mAlignLen
-    double alignRatio = ALIGN_RATIO_CALC_BOUND;
-    if (!cutRes.shortTileAtBack) {
-        alignRatio = ALIGN_RATIO_COMM_BOUND;
-    }
 
-    bool alignUpFlag = ((cutRes.longTileLen - newTileLen) > (tileArgs.mAlignLen * alignRatio)) || smallDimAlignUp;
+    const double ratio = alignRatio.value_or(cutRes.shortTileAtBack ? ALIGN_RATIO_CALC_BOUND : ALIGN_RATIO_COMM_BOUND);
+    bool alignUpFlag = ((cutRes.longTileLen - newTileLen) > (tileArgs.mAlignLen * ratio)) || smallDimAlignUp;
     if (alignUpFlag) {
         cutRes.longTileLen = newTileLen + tileArgs.mAlignLen;
     } else {
@@ -97,10 +93,11 @@ void FormPartition::GenerateInitialPartition(bool smallDimAlignUp)
     OP_LOGD("Common", "Initial cut: longTileLen %lu, shortTileLen %lu.", cutRes.longTileLen, cutRes.shortTileLen);
 }
 
-void FormPartition::FitTileLengthDiscrete(bool smallDimAlignUp, bool goodLinearityShape, bool localAtFront)
+void FormPartition::FitTileLengthDiscrete(bool smallDimAlignUp, bool goodLinearityShape, bool localAtFront,
+                                          std::optional<double> alignRatio)
 {
     // 流水配平，找到初始切分长度和个数
-    GenerateInitialPartition(smallDimAlignUp);
+    GenerateInitialPartition(smallDimAlignUp, alignRatio);
 
     // 处理剩余长度
     uint64_t resLen = totalLen - cutRes.numLongTile * cutRes.longTileLen - cutRes.numShortTile * cutRes.shortTileLen;
@@ -336,7 +333,8 @@ void OneCalcOneCommBase::ShortAtFrontCommBoundBalancing()
 
 void OneCalcOneCommBase::GetTiling()
 {
-    matmulPerf_.FindCubeUtil(tilingM_.GetMinLen(), rankTileNum_, inferFlag_, &tilingM_.tileArgs.maxTileLen);
+    matmulPerf_.FindCubeUtil(tilingM_.GetMinLen(), GetMatmulEstimationMultiplier(), inferFlag_,
+                             &tilingM_.tileArgs.maxTileLen);
     matmulPerf_.GetMatmulGradient();
 
     EstimateKernelTime();

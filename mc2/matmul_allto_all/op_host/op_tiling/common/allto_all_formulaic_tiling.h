@@ -30,9 +30,12 @@ public:
     // Constructor
     explicit AlltoAllMM(const mc2tiling::TilingArgs& args, uint32_t inputRankDim, KernelType inputKernelType,
                         NpuArch npuArch = Ops::Base::DAV_2201, bool isCommunicationBefore = false,
-                        SocVersion_2201 socVersion_2201 = SocVersion_2201::SOC910_B)
+                        SocVersion_2201 socVersion_2201 = SocVersion_2201::SOC910_B, bool isKcQuant = false)
         : OneCalcOneCommBase(args, inputRankDim, inputKernelType, npuArch, socVersion_2201),
-          socVersion_2201(socVersion_2201)
+          socVersion_2201(socVersion_2201),
+          isCommunicationBefore_(isCommunicationBefore),
+          // KC 的动态量化耗时尚未单独建模，沿用原估时倍率以保持现有切分。
+          useFullKMatmul_(!isKcQuant && isCommunicationBefore && npuArch == Ops::Base::DAV_3510)
     {
         if (isCommunicationBefore) {
             // 如果是AllToAllMatmul，设置CommShapeLen为k轴的长度
@@ -41,6 +44,12 @@ public:
             }
             commPerf_.SetCommShapeLen(clusterInfo_.kValue);
             commPerf_.SetCommDTypeSize(clusterInfo_.inMatrixADtypeSize);
+            if (npuArch == Ops::Base::DAV_3510) {
+                // The A5 middle segment is linear; invert it with its forward slope and intercept.
+                auto& commParams = commPerf_.commEstimatePar_;
+                commParams.timeToSizeParabolicPar2 = commParams.sizeToTimeParabolicPar2;
+                commParams.timeToSizeParabolicPar3 = commParams.sizeToTimeParabolicPar3;
+            }
         } else {
             // 设置CommShapeLen为N轴的长度(FOR MMAlltoAll)
             commPerf_.SetCommShapeLen(clusterInfo_.nValue);
@@ -49,14 +58,18 @@ public:
         rankTileNum_ = commPerf_.GetRankTileNum();
         // 分别根据通信和计算的最小值设置minTileLen, 各自进行拟合计算出minTileLen
         tilingM_.SetMinLenByMax(commPerf_.GetLinearThresholdLen());
-        tilingM_.SetMinLenByMax(matmulPerf_.GetLinearThresholdLen(rankTileNum_));
+        tilingM_.SetMinLenByMax(matmulPerf_.GetLinearThresholdLen(GetMatmulEstimationMultiplier()));
     }
     void EstimateKernelTime() override;
     void SelectTilingMethod() override;
 
 private:
     SocVersion_2201 socVersion_2201;
+    bool isCommunicationBefore_ = false;
+    bool isCalcBound_ = false;
+    bool useFullKMatmul_ = false;
     void SetCommTimeFactor();
+    uint64_t GetMatmulEstimationMultiplier() const override;
     void PrintEstimateKernelTimeResult(double totalMatmulTime, double totalTpTime);
 };
 

@@ -14,8 +14,8 @@
  *
  * HcommCommState stores the shared communication handles and progress.
  * HcommCommWaitPolicy provides a common wait interface for both compute paths:
- *   - FP maps each matmul tile to the required communication tile through WaitTile();
- *   - MX/HiF4 waits for scale and data through BufferSyncMgr::Acquire().
+ *   - FP and MX/HiF4 kernels map rows to actual communication tiles and call Acquire();
+ *   - MX/HiF4 additionally waits for scale before the first data tile.
  *
  * Init():
  *   AIC/AIV initialize tiling parameters and GM addresses.
@@ -80,23 +80,46 @@ struct HcommCommState {
     AscendC::HcclHandle scaleHandle_{0};
     AscendC::HcclHandle dataHeadHandle_{0};
     AscendC::HcclHandle dataTailHandle_{0};
+    uint32_t headTileSize_{0};
+    uint32_t tailTileSize_{0};
     uint32_t headTileCnt_{0};
     uint32_t totalTileCnt_{0};
     uint32_t nextNotifyTile_{0};
     uint32_t acknowledgedTiles_{0};
-    // FP kernel uses uniform virtual tiles; HCOMM may use unequal head/tail tiles.
-    uint64_t originalM_{0};
-    uint32_t headTileSize_{0};
-    uint32_t tailTileSize_{0};
-    uint32_t virtualTileM_{0};
 };
 
 template <AscendC::HcclServerType ServerType, bool EnableHcommAllToAllOut, bool HasScale = true>
 struct HcommCommWaitPolicy {
-    HcommCommState<ServerType>* state_{nullptr};
-    uint32_t slotNum{0};
+    static constexpr AscendC::HcclServerType commMode = ServerType;
 
-    __aicore__ inline void Release(uint32_t) {}
+    HcommCommState<ServerType>* state_{nullptr};
+
+    __aicore__ inline uint32_t GetCommTileCount() const
+    {
+        return state_->totalTileCnt_;
+    }
+
+    // A compute tile can span communication tiles. Use its last row to find the final tile to wait for.
+    __aicore__ inline int32_t GetCommTileIdx(uint64_t lastRow, uint64_t totalRows) const
+    {
+        const uint64_t row = lastRow < totalRows ? lastRow : totalRows - 1;
+        const uint64_t headRows = static_cast<uint64_t>(state_->headTileCnt_) * state_->headTileSize_;
+        if (row < headRows) {
+            return static_cast<int32_t>(row / state_->headTileSize_);
+        }
+        return static_cast<int32_t>(state_->headTileCnt_ + (row - headRows) / state_->tailTileSize_);
+    }
+
+    // Exclusive row boundary of a communication tile in the original M dimension.
+    __aicore__ inline uint64_t GetCommTileEnd(uint32_t tileIdx, uint64_t totalRows) const
+    {
+        const uint64_t tileCount = static_cast<uint64_t>(tileIdx) + 1;
+        const uint64_t end = tileCount <= state_->headTileCnt_ ?
+                                 tileCount * state_->headTileSize_ :
+                                 static_cast<uint64_t>(state_->headTileCnt_) * state_->headTileSize_ +
+                                     (tileCount - state_->headTileCnt_) * state_->tailTileSize_;
+        return end < totalRows ? end : totalRows;
+    }
 
     __aicore__ inline void Acquire(uint32_t tileIdx)
     {
@@ -134,19 +157,6 @@ struct HcommCommWaitPolicy {
         }
     }
 
-    __aicore__ inline void WaitTile(uint32_t tileIdx)
-    {
-        // Wait conservatively through the last row of the virtual tile. This
-        // preserves the unchanged FP kernel contract even across a head/tail boundary.
-        uint64_t rowEnd = (static_cast<uint64_t>(tileIdx) + 1) * state_->virtualTileM_;
-        rowEnd = (rowEnd < state_->originalM_ ? rowEnd : state_->originalM_) - 1;
-        const uint64_t headRows = static_cast<uint64_t>(state_->headTileCnt_) * state_->headTileSize_;
-        const uint32_t commTile = rowEnd < headRows ?
-                                      rowEnd / state_->headTileSize_ :
-                                      state_->headTileCnt_ + (rowEnd - headRows) / state_->tailTileSize_;
-        Acquire(commTile);
-    }
-
     __aicore__ inline void FinishNotifications()
     {
         if constexpr (EnableHcommAllToAllOut || !HasScale) {
@@ -173,7 +183,8 @@ struct HcommMatmulComponents<X1, X2, Y, Bias, Shape, LayoutA, LayoutB, WaitPolic
     using Scheduler = Blaze::Gemm::Block::BlockSchedulerQuantBatchMatmulV3<Shape, 0, LayoutA, LayoutB, X1>;
     using Dispatch = Blaze::Gemm::MatmulWithScaleMx<0, false>;
     using Mmad = Blaze::Gemm::Block::BlockMmad<Dispatch, X1, LayoutA, X2, LayoutB, Y, LayoutA, Bias, LayoutA>;
-    using Kernel = Blaze::Gemm::Kernel::AllToAllQbmmMxKernel<Shape, Mmad, Scheduler, WaitPolicy, false>;
+    using Kernel =
+        Blaze::Gemm::Kernel::AllToAllQbmmMxKernel<Shape, Mmad, Scheduler, WaitPolicy, false, WaitPolicy::commMode>;
     using ScaleType = typename Kernel::ScaleType;
     static constexpr bool IS_HIF4 = Mmad::IS_HIF4;
 };
@@ -184,7 +195,8 @@ struct HcommMatmulComponents<X1, X2, Y, Bias, Shape, LayoutA, LayoutB, WaitPolic
     using Scheduler = Blaze::Gemm::Block::BlockSchedulerMatmulBasic<Shape>;
     using Dispatch = Blaze::Gemm::MatmulMultiBlockBasic<0, 0, Blaze::Gemm::KernelMmadMultiBlockBasic, 0>;
     using Mmad = Blaze::Gemm::Block::BlockMmad<Dispatch, X1, LayoutA, X2, LayoutB, Y, LayoutA, Bias, LayoutA>;
-    using Kernel = Blaze::Gemm::Kernel::AllToAllMmKernel<Shape, Mmad, Scheduler, WaitPolicy, false>;
+    using Kernel =
+        Blaze::Gemm::Kernel::AllToAllMmKernel<Shape, Mmad, Scheduler, WaitPolicy, false, WaitPolicy::commMode>;
     using ScaleType = uint8_t; // No scale storage or communication in FP mode.
     static constexpr bool IS_HIF4 = false;
 };
@@ -303,8 +315,8 @@ AllToAllMatmulHcommImpl<X1Type, X2Type, YType, CommDataTypeX1, AlltoAllMatmulTil
     const auto& commTiling = tilingData_->commTilingData;
     splitAxisSize_ = commTiling.splitAxisTileSize * commTiling.splitAxisTileCnt +
                      commTiling.splitAxisTailSize * commTiling.splitAxisTailCnt;
+    commState_.totalTileCnt_ = static_cast<uint32_t>(commTiling.splitAxisTileCnt + commTiling.splitAxisTailCnt);
     if constexpr (EnableHcommAllToAllOut || IsFp) {
-        commState_.totalTileCnt_ = static_cast<uint32_t>(commTiling.splitAxisTileCnt + commTiling.splitAxisTailCnt);
         commState_.nextNotifyTile_ = 0;
         commState_.acknowledgedTiles_ = 0;
     }
@@ -340,14 +352,10 @@ AllToAllMatmulHcommImpl<X1Type, X2Type, YType, CommDataTypeX1, AlltoAllMatmulTil
         opStateDump_.Init(workspaceGM, &tilingData_->dumpInfo.workspaceLayout,
                           tilingData_->matmulTilingData.usedCoreNum);
 #endif
+        commState_.headTileSize_ = static_cast<uint32_t>(commTiling.splitAxisTileSize);
+        commState_.tailTileSize_ = static_cast<uint32_t>(commTiling.splitAxisTailSize);
+        commState_.headTileCnt_ = static_cast<uint32_t>(commTiling.splitAxisTileCnt);
         GetWaitPolicy().state_ = &commState_;
-        if constexpr (IsFp) {
-            commState_.originalM_ = splitAxisSize_;
-            commState_.headTileSize_ = commTiling.splitAxisTileSize;
-            commState_.tailTileSize_ = commTiling.splitAxisTailSize;
-            commState_.virtualTileM_ = tilingData_->matmulTilingData.baseM;
-        }
-        GetWaitPolicy().slotNum = static_cast<uint32_t>(commTiling.splitAxisTileCnt + commTiling.splitAxisTailCnt);
         commState_.hccl_.InitV2(AscendC::GetHcclContext<0>(), &(tilingData_->mc2InitTiling));
         commState_.hccl_.SetCcTilingV2(static_cast<uint64_t>(offsetof(AlltoAllMatmulTilingDataType, mc2CcTiling)));
         rankId_ = commState_.hccl_.GetRankId();
@@ -391,7 +399,6 @@ AllToAllMatmulHcommImpl<X1Type, X2Type, YType, CommDataTypeX1, AlltoAllMatmulTil
                 static_cast<uint8_t>(commTiling.splitAxisTailCnt));
             opStateDump_.DoDump(DUMP_FIELD_COMMIT, 0, 0, 0, commTiling.splitAxisTailCnt);
         }
-        commState_.headTileCnt_ = static_cast<uint32_t>(commTiling.splitAxisTileCnt);
     }
 }
 
@@ -527,8 +534,7 @@ AllToAllMatmulHcommImpl<X1Type, X2Type, YType, CommDataTypeX1, AlltoAllMatmulTil
     schedulerParams.nTailMain = fpTile.nTailMain;
     schedulerParams.windowLen = 1;
     params.mmTiling = {mmadParams.mL0, mmadParams.nL0, mmadParams.kL0, mmadParams.l0cStages};
-    // AllToAllMmKernel produces a virtual Matmul tile index; WaitTile maps it to the actual HCOMM tile.
-    params.localParams = {rankId_, rankDim_, splitAxisSize_, x1Addr_, localMatmulStrategy_, matmulMode, fpTile.baseM};
+    params.localParams = {rankId_, rankDim_, splitAxisSize_, x1Addr_, localMatmulStrategy_, matmulMode};
 }
 
 template <typename X1Type, typename X2Type, typename YType, typename CommDataTypeX1,
@@ -540,7 +546,6 @@ __aicore__ inline void AllToAllMatmulHcommImpl<X1Type, X2Type, YType, CommDataTy
 {
     using L1Params = typename MatmulKernelImpl::L1Params;
     using QBMMTiling = typename MatmulKernelImpl::QBMMTiling;
-    const auto& commTiling = tilingData_->commTilingData;
     const auto& mmTile = tilingData_->matmulTilingData;
     ProblemShape problemShape{mmTile.m, mmTile.n, mmTile.k, 1UL};
 
@@ -553,9 +558,8 @@ __aicore__ inline void AllToAllMatmulHcommImpl<X1Type, X2Type, YType, CommDataTy
     mmadParams.scaleBGmAddr = x2ScaleAddr_;
 
     const uint32_t splitKNum = CalcSplitKNum(matmulMode, localMatmulStrategy_ != 0);
-    LocalParams localParams{rankId_,   rankDim_,     splitAxisSize_,
-                            x1Addr_,   x1ScaleAddr_, localMatmulStrategy_,
-                            splitKNum, matmulMode,   static_cast<uint32_t>(commTiling.splitAxisTileSize)};
+    LocalParams localParams{rankId_,   rankDim_,  splitAxisSize_, x1Addr_, x1ScaleAddr_, localMatmulStrategy_,
+                            splitKNum, matmulMode};
     L1Params l1Params{static_cast<uint64_t>(mmTile.stepK) * mmTile.baseK, mmTile.scaleKL1, mmTile.nBufferNum};
     BlockSchedulerParams schedulerParams{mmTile.baseM,
                                          mmTile.baseN,

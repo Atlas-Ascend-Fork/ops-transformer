@@ -533,10 +533,9 @@ ge::graphStatus AllToAllMxQuantMatmulTilingBase::InitTilingContextParameters()
         opName_, MatmulAlltoAllTilingUtil::SetAttrsInfo(context_, opName_, contextInfo_, ALLTOALL_MATMUL_INDEX_SCHEMA));
     MC2_CHECK_LOG_RET(opName_, SetMxDataTypeInfo(context_, opName_, contextInfo_));
     MC2_CHECK_LOG_RET(opName_, SetAlltoAllMatmulShapeInfo(context_, contextInfo_));
-    // 卡数不超过8时使用APACE路径，AICPU和CCU均支持可选的all2all_out输出。
-    constexpr uint64_t APACE_IMPL_MAX_RANK_DIM = 8;
-    usingApaceImpl_ = contextInfo_.args_.rankDim <= APACE_IMPL_MAX_RANK_DIM;
-    if (usingApaceImpl_ && contextInfo_.allToAllOutFlag) {
+    // MX 和 A6 HiF4 均走 APACE，卡数由通用通信域校验限制。
+    usingApaceImpl_ = true;
+    if (contextInfo_.allToAllOutFlag) {
         int64_t groupRankDim = 0;
         OP_TILING_CHECK(!mc2tiling::GetRankSize(opName_, contextInfo_.group.c_str(), groupRankDim),
                         OP_LOGE(opName_, "Failed to query communication group rank size."), return ge::GRAPH_FAILED);
@@ -544,15 +543,6 @@ ge::graphStatus AllToAllMxQuantMatmulTilingBase::InitTilingContextParameters()
                         OP_LOGE(opName_, "Rank size mismatch: tiling rankDim=%ld, group rankDim=%ld.",
                                 contextInfo_.args_.rankDim, groupRankDim),
                         return ge::GRAPH_FAILED);
-    }
-    // HiF4 量化仅支持 Hcomm(apace) 通路: all2all_out 非空或卡数超过上限时直接报错
-    if (isHiF4_ && !usingApaceImpl_) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-            opName_, "group rankDim", std::to_string(contextInfo_.args_.rankDim).c_str(),
-            (std::string("In HIFLOAT4 quant mode, the hcomm path requires rankDim to be no more than ") +
-             std::to_string(APACE_IMPL_MAX_RANK_DIM))
-                .c_str());
-        return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -568,6 +558,10 @@ CutResult AllToAllMxQuantMatmulTilingBase::GetCutResOfCommAndCompute()
     OP_LOGD(opName_, "Using formulaic tiling for arch35 tiling");
     AlltoAllMM alltoallMatmulTileFormulate(contextInfo_.args_, contextInfo_.args_.rankDim, KernelType::ALL_TO_ALL,
                                            Ops::Base::DAV_3510, true);
+    if (npuArch_ == Ops::Base::DAV_3510 && isMxFp4_) {
+        alltoallMatmulTileFormulate.matmulPerf_.GetMachineParameters(contextInfo_.args_.geAType,
+                                                                     contextInfo_.args_.geBType);
+    }
     if (commMode == mc2tiling::A5_AICPU_TS_ENGINE) {
         constexpr uint64_t MX_AICPU_TILING_MAX_NUM = 3;
         alltoallMatmulTileFormulate.tilingM_.SetMaxTileCnt(MX_AICPU_TILING_MAX_NUM);
@@ -605,7 +599,6 @@ void AllToAllMxQuantMatmulTilingBase::AlignCutResForKernel(CutResult& cutRes, ui
             cutRes.numShortTile = 0;
         }
     }
-    cutRes.shortTileAtBack = true;
     OP_LOGD(opName_, "Adjusted cutRes: longTile=%lu numLong=%lu shortTile=%lu numShort=%lu atBack=%d",
             cutRes.longTileLen, cutRes.numLongTile, cutRes.shortTileLen, cutRes.numShortTile, cutRes.shortTileAtBack);
 }
@@ -641,18 +634,17 @@ ge::graphStatus AllToAllMxQuantMatmulTilingBase::CheckHcommTileInfo() const
 {
     const uint64_t mValue = contextInfo_.args_.mValue;
     const uint64_t tileM = inferredInfo_.tileM;
-    OP_TILING_CHECK(tileM == 0,
-                    OP_LOGE(opName_, "Invalid HCOMM tile size: M=%lu, tileM=0, tileCnt=%u, tailM=%u, tailCnt=%u.",
-                            mValue, inferredInfo_.tileCnt, inferredInfo_.tailM, inferredInfo_.tailCnt),
+    OP_TILING_CHECK(tileM == 0 || inferredInfo_.tileCnt == 0,
+                    OP_LOGE(opName_, "Invalid HCOMM tile size: M=%lu, tileM=%lu, tileCnt=%u, tailM=%u, tailCnt=%u.",
+                            mValue, tileM, inferredInfo_.tileCnt, inferredInfo_.tailM, inferredInfo_.tailCnt),
                     return ge::GRAPH_FAILED);
-    // Matmul maps rows to communication tiles using mPos / tileM, with at most one short tail tile.
-    const uint64_t tailM = mValue % tileM;
-    const uint64_t tailCnt = tailM == 0 ? 0 : 1;
-    OP_TILING_CHECK(
-        inferredInfo_.tileCnt != mValue / tileM || inferredInfo_.tailM != tailM || inferredInfo_.tailCnt != tailCnt,
-        OP_LOGE(opName_, "Invalid HCOMM tile split: M=%lu, tileM=%lu, tileCnt=%u, tailM=%u, tailCnt=%u.", mValue, tileM,
-                inferredInfo_.tileCnt, inferredInfo_.tailM, inferredInfo_.tailCnt),
-        return ge::GRAPH_FAILED);
+    // HCOMM 按实际头尾块映射计算依赖，允许短块在前和多个长尾块。
+    const uint64_t totalRows =
+        tileM * inferredInfo_.tileCnt + static_cast<uint64_t>(inferredInfo_.tailM) * inferredInfo_.tailCnt;
+    OP_TILING_CHECK((inferredInfo_.tailCnt == 0) != (inferredInfo_.tailM == 0) || totalRows != mValue,
+                    OP_LOGE(opName_, "Invalid HCOMM tile split: M=%lu, tileM=%lu, tileCnt=%u, tailM=%u, tailCnt=%u.",
+                            mValue, tileM, inferredInfo_.tileCnt, inferredInfo_.tailM, inferredInfo_.tailCnt),
+                    return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -692,7 +684,7 @@ ge::graphStatus AllToAllMxQuantMatmulTilingBase::DoOpTiling()
 ge::graphStatus AllToAllMxQuantMatmulTilingBase::DoMxQuantMMTiling()
 {
     if (usingApaceImpl_) {
-        // HCOMM路径：卡数<16启用，可根据output-off/output-on选择是否由AIV完成输出重排。
+        // HCOMM路径：根据output-off/output-on选择是否由AIV完成输出重排。
         return DoHcommMxQuantMMTiling();
     }
     // arch35主线路径：不满足HCOMM启用条件时使用DequantBmm tiling。
