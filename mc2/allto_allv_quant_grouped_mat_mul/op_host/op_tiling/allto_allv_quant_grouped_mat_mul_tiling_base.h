@@ -92,6 +92,10 @@ constexpr uint64_t NO_QUANT_MODE = 0;
 constexpr uint64_t PERTENSOR_QUANT_MODE = 1;
 constexpr uint64_t MX_QUANT_MODE = 6;
 constexpr uint32_t RANK_DIM_BOUNDARY = 8;
+// CCU 引擎下卡对卡（每 peer）单次通信量上限（256MB）：逐轮逐 peer 校验，超限报错拦截
+constexpr uint64_t A2AV_GMM_CCU_SINGLE_COMM_BYTES_LIMIT = 256UL * 1024UL * 1024UL;
+// CCU 引擎下总通信轮数上限：totalLoopCount ≤ 8（同时用于总量上限 8 × 256MB）
+constexpr uint32_t A2AV_GMM_CCU_TARGET_COMM_ROUNDS = 8U;
 
 class AlltoAllvQuantGmmTilingBase : public Ops::Transformer::OpTiling::TilingBaseClass {
 public:

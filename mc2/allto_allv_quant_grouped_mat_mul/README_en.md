@@ -236,6 +236,9 @@ Assume that the total number of cards in the communicator is epWorldSize, the nu
 
 - Communication engine constraints: CCU communication and AI_CPU communication are supported. CCU supports only intra-node interconnection within the UB domain, and AI_CPU supports inter-node interconnection within the UB domain.
 
+- CCU communication volume constraints (<term>Ascend 950DT products</term>):
+  - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication. In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AlltoAllv(gmmX) volume is calculated as max(A, BSK) * H1 * sizeof(gmmX_dtype) and must not exceed 8 * 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 * 256MB.
+
 - Deterministic computation:
   - `aclnnAlltoAllvQuantGroupedMatMul` is deterministic by default.
 

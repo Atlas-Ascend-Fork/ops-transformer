@@ -446,7 +446,24 @@ static TestParam testParams[] = {
      "9201",
      "ai_cpu"},
     // 回归: 3510 + ccu 默认混联组网行为不变(白名单仅对 9201 生效)
-    {"Test_a5_ccu_meshclos_default", {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}}, {}, {}, ge::GRAPH_SUCCESS}};
+    {"Test_a5_ccu_meshclos_default", {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}}, {}, {}, ge::GRAPH_SUCCESS},
+    // ============ CCU 通信量拦截用例（总量=8*256MB） ============
+    // 总量超限：BSK=400000 * 7168 * 2 ≈ 5.7GB > 8*256MB, 单 peer 仅 12500 token ≈ 179MB < 256MB, 拦截总量
+    {"Test_a5_ccu_256mb_total_blocked",
+     {{"BSK", "400000"}, {"A", "400000"}, {"BS", "200000"}, {"permuteOutFlag", "true"}, {"isNeedMM", "false"}},
+     {{"sendCounts", std::vector<int64_t>(32, 12500)}, {"recvCounts", std::vector<int64_t>(32, 12500)}},
+     {},
+     ge::GRAPH_FAILED,
+     "3510",
+     "ccu"},
+    // 同 shape 的 ai_cpu 无 CCU 限制, 放行(证明仅 CCU 拦截)
+    {"Test_a5_aicpu_256mb_total_pass",
+     {{"BSK", "400000"}, {"A", "400000"}, {"BS", "200000"}, {"permuteOutFlag", "true"}, {"isNeedMM", "false"}},
+     {{"sendCounts", std::vector<int64_t>(32, 12500)}, {"recvCounts", std::vector<int64_t>(32, 12500)}},
+     {},
+     ge::GRAPH_SUCCESS,
+     "3510",
+     "ai_cpu"}};
 
 INSTANTIATE_TEST_SUITE_P(AlltoAllvGroupedMatMul, AlltoAllvGroupedMatMulArch35TilingTest, testing::ValuesIn(testParams),
                          [](const testing::TestParamInfo<AlltoAllvGroupedMatMulArch35TilingTest::ParamType>& info) {
