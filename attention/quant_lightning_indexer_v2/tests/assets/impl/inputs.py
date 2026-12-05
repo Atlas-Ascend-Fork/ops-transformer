@@ -882,7 +882,7 @@ class QuantLightningIndexerV2InputAdapter:
             block_table,
             offset,
         )
-        return {
+        compare_data = {
             "params": params,
             "cpu_result": cpu_result,
             "cpu_topk_value": cpu_topk_value,
@@ -892,6 +892,20 @@ class QuantLightningIndexerV2InputAdapter:
             "score_layout": layout_q,
             "cu_seqlens_q": cu_q_cpu,
         }
+        if attributes.get("candidate_topk_blocks", -1) > 0:
+            used_q = seq_q_values if seq_q_values is not None else q_lengths
+            used_k = seq_k_values if seq_k_values is not None else k_lengths
+            query_positions = torch.arange(scores.shape[-2])
+            visible_k = torch.as_tensor(used_k).unsqueeze(1)
+            if sparse_mode == 3:
+                visible_k = torch.minimum(
+                    visible_k, model.m_tensor.shape[-1] - model.m_tensor.sum(dim=-1)
+                )
+            active_rows = query_positions < torch.as_tensor(used_q).unsqueeze(1)
+            compare_data["visible_k_lengths"] = torch.where(
+                active_rows, visible_k.clamp(max=scores.shape[-1]), 0
+            )
+        return compare_data
 
     def customize(
         self,

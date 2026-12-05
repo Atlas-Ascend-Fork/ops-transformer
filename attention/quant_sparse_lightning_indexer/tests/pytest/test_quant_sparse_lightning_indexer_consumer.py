@@ -44,6 +44,7 @@ import pytest
 import torch_npu
 
 from quant_sparse_lightning_indexer_golden import (
+    build_data,
     golden_run,
     golden_run_ext,
     select_candidate_blocks_ref,
@@ -1440,7 +1441,9 @@ def _full_match_npu(inputs, case, idx_npu, cand_npu, cand_golden_npu):
     return fails, n_arb, time.time() - t0
 
 
-def cmp_indices(npu_rows, gold_rows, name, values4d=None, s1=1):
+def cmp_indices(
+    npu_rows, gold_rows, name, values4d=None, s1=1, *, valid_rows=None, offsets=None
+):
     """官方比对规则 (对齐 tests/pytest/result_compare_method.py::check_result):
     1) 门限: 整行排序后多重集合相等 (值/-1/重复均敏感, 顺序不敏感) -> PASS
     2) 回退: compare_topk_valid — 有效前缀集合比较, 差异元素按边界值相对误差 <= thres(0.001) 容忍
@@ -1474,17 +1477,20 @@ def cmp_indices(npu_rows, gold_rows, name, values4d=None, s1=1):
                 (r, f"-1 槽计数不匹配 gold_valid={valid_len} npu_valid={npu_valid_len}")
             )
             continue
-        oob = bool((n < -1).any())
+        offset = offsets[r] if offsets is not None else 0
+        g_valid = g[g != -1] - offset
+        n_valid = n[n != -1] - offset
+        oob = bool((n_valid < 0).any())
         if values4d is not None:
-            oob = oob or bool((n >= values4d.shape[-1]).any())
+            oob = oob or bool((n_valid >= values4d.shape[-1]).any())
         if oob:
             fails.append((r, "npu 越界索引"))
             continue
         b_idx, i_idx = r // s1, r % s1
         diff_npu, diff_cpu = [], []
         ok_row, max_re = compare_topk_valid(
-            g[:valid_len],
-            n[:valid_len],
+            g_valid,
+            n_valid,
             TopKCompareContext(
                 topk_value=values4d,
                 bsn=(b_idx, i_idx, 0),
@@ -1492,6 +1498,7 @@ def cmp_indices(npu_rows, gold_rows, name, values4d=None, s1=1):
                 diff_cpu=diff_cpu,
                 thres=0.001,
                 return_value_flag=False,
+                valid_mask=None if valid_rows is None else valid_rows[r].numpy(),
             ),
         )
         if ok_row:
@@ -2590,11 +2597,126 @@ def _sample_rows(case):
     return sorted(r for r in rows if 0 <= r < sum(seqs_q))
 
 
+def check_consumer_values(indices, values, scores, offsets):
+    assert values.shape == indices.shape and values.dtype == torch.bfloat16
+    topk = indices.shape[-1]
+    ids = indices.cpu().reshape(-1, topk).long()
+    offsets = torch.as_tensor(offsets).reshape(-1, 1)
+    valid = ids != -1
+    logical_ids = ids - offsets
+    assert ((logical_ids[valid] >= 0) & (logical_ids[valid] < scores.shape[-1])).all()
+    expected = torch.full(ids.shape, NEG_INF, dtype=torch.bfloat16)
+    rows, slots = valid.nonzero(as_tuple=True)
+    expected[rows, slots] = scores[rows, logical_ids[rows, slots]].bfloat16()
+    assert compare_module.judge_value_by_isclose(
+        values.cpu().float().numpy(),
+        expected.reshape(indices.shape).float().numpy(),
+        force_bf16=True,
+    ), "QSLI score does not match its index"
+
+
+def _is_mxfp4_device():
+    return torch.npu.get_device_name().startswith(("Ascend950", "Ascend350"))
+
+
+@pytest.mark.parametrize(
+    "layout, offsets",
+    [("BSND", None), ("TND", None), ("TND", [7, 0])],
+    ids=["bsnd", "tnd", "tnd_offset"],
+)
+def test_mxfp4_consumer_return_scores(layout, offsets):
+    if not _is_mxfp4_device():
+        pytest.skip("QSLI score output requires the Ascend 950 MXFP4 interface")
+
+    q_len, k_len, topk = 2, 22, 8
+    q_shape = (1, q_len, 1) if layout == "BSND" else (q_len, 1)
+    k_shape = (1, k_len, 1) if layout == "BSND" else (k_len, 1)
+    # Each packed nibble is a non-negative FP4 code. 127 is unit E8M0 scale.
+    q = torch.full((*q_shape, 64), 0x22, dtype=torch.uint8)
+    key_codes = (torch.arange(k_len, dtype=torch.uint8) % 8 * 0x11).reshape(*k_shape, 1)
+    k = key_codes.expand(*k_shape, 64).contiguous()
+    w = torch.ones(q_shape, dtype=torch.float32)
+    q_scale = torch.full((*q_shape, 2, 2), 127, dtype=torch.uint8)
+    k_scale = torch.full((*k_shape, 2, 2), 127, dtype=torch.uint8)
+    candidates = torch.full((*q_shape, CAND_BLOCKS), -1, dtype=torch.int32)
+    candidates[..., :2] = torch.tensor([2, 0], dtype=torch.int32)
+    lengths = torch.tensor([1, 2], dtype=torch.int32).reshape(q_shape)
+    attrs = dict(layout_q=layout, layout_k=layout, mask_mode=0, cmp_ratio=1)
+    if layout == "TND":
+        attrs.update(
+            cu_seqlens_q=torch.tensor([0, q_len], dtype=torch.int32),
+            cu_seqlens_k=torch.tensor([0, k_len], dtype=torch.int32),
+        )
+    if offsets is not None:
+        attrs["output_idx_offset"] = torch.tensor(offsets, dtype=torch.int32).reshape(
+            q_shape
+        )
+
+    data = build_data(
+        q,
+        k,
+        w,
+        q_scale,
+        k_scale,
+        candidates,
+        lengths,
+        topk,
+        5,
+        dict(attrs, return_value=1),
+    )
+    runtime = {
+        key: val.npu() if torch.is_tensor(val) else val for key, val in attrs.items()
+    }
+    lengths_npu = lengths.npu()
+    metadata = quant_sparse_lightning_indexer_metadata(
+        num_heads_q=1,
+        num_heads_k=1,
+        head_dim=128,
+        topk=topk,
+        quant_mode=5,
+        max_seqlen_q=q_len,
+        max_seqlen_k=k_len,
+        candidate_block_length=lengths_npu,
+        candidate_block_size=CAND_BS,
+        **{key: val for key, val in runtime.items() if key != "output_idx_offset"},
+    )
+    indices, values = quant_sparse_lightning_indexer(
+        q.npu(),
+        k.npu(),
+        w.npu(),
+        q_scale.npu(),
+        k_scale.npu(),
+        topk=topk,
+        quant_mode=5,
+        candidate_block_indices=candidates.npu(),
+        candidate_block_length=lengths_npu,
+        candidate_block_size=CAND_BS,
+        metadata=metadata,
+        max_seqlen_q=q_len,
+        return_value=1,
+        **runtime,
+    )
+    index_verdict, _ = compare_module.check_result(
+        data["cpu_result"],
+        indices,
+        data["scores"],
+        data["output_idx_offset"],
+        data["params"],
+        data["cpu_topk_value"],
+        values,
+        valid_mask=data["valid_mask"],
+    )
+    assert index_verdict == "Pass"
+    check_consumer_values(indices, values, data["scores"][0, 0], offsets or [0] * q_len)
+
+
 @pytest.mark.parametrize("t", ARGVALUES, ids=ALL_IDS)
 def test_qli_cand(t):
     # 跨用例显存清理: NPU caching allocator 碎片会随大 shape 用例累积 (实测 54 用例后
     # big128k_b2_tnd_m2 处 aclnnCat 507018 OOM, 其后 37 用例连锁失败) — 每用例开始归还空闲块
     torch.npu.empty_cache()
+    if _is_mxfp4_device():
+        pytest.skip("the legacy INT8/W4A4 fixtures require the A3/A2 QSLI interface")
     case = case_dict(t)
     inputs = gen_case_inputs(case)
     cand_golden_npu, cand_golden = (None, None)
@@ -2614,7 +2736,9 @@ def test_qli_cand(t):
         else:
             inputs["cand_len_t"] = cand_len_npu
         inputs["metadata"] = build_metadata(inputs, inputs["cand_len_t"])
-    idx_npu, _, cand_npu = npu_run(inputs, case, cand_golden_npu)
+    inputs["candidate_block_length"] = inputs["cand_len_t"].cpu()
+    idx_npu, values_npu, cand_npu = npu_run(inputs, case, cand_golden_npu)
+    assert values_npu.numel() == 0
     torch.npu.synchronize()
     seqs_q = case.get("seqs_q") or [case["q_seq"]] * case["batch"]
     total_rows = sum(seqs_q)
@@ -2624,9 +2748,11 @@ def test_qli_cand(t):
     sample = _sample_rows(case) if case.get("sample_rows") else None
     if sample is None:
         # ---- 全量模式 (小 shape): 全行 golden + 官方两级比对 ----
+        valid_rows = []
         idx_golden, cand_golden_rows, score_rows, blk_rows = golden_run_ext(
-            inputs, case, cand_golden
+            inputs, case, cand_golden, valid_rows=valid_rows
         )
+        offsets = inputs.get("output_idx_offsets") or [0] * total_rows
         b = case["batch"]
         if case.get("layout") == "TND":
             # TND 变长行: 统一 [B,1,S1,S2] 无法对位 (boundary 回退的 b_idx/i_idx 除法失效), 逐行比对
@@ -2639,6 +2765,8 @@ def test_qli_cand(t):
                     f"idx@r{r}",
                     v4,
                     1,
+                    valid_rows=valid_rows[r : r + 1],
+                    offsets=offsets[r : r + 1],
                 )
                 if not ok_r:
                     fails.append(msg_r)
@@ -2682,6 +2810,8 @@ def test_qli_cand(t):
             "sparse_indices",
             values4d_pos,
             case["q_seq"],
+            valid_rows=valid_rows,
+            offsets=offsets,
         )
         print(msg_idx)
         assert ok_idx, f"[{case['name']}] {msg_idx}"

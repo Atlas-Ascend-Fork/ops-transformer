@@ -1031,7 +1031,7 @@ TEST_PARAMS = _build_cases()
 
 properties = torch.npu.get_device_properties()
 ENABLED_PARAMSETS = []
-if "Ascend950" in properties.name:
+if "Ascend950" in properties.name or "Ascend350" in properties.name:
     ENABLED_PARAMSETS = [
         (name, TEST_PARAMS[name])
         for name in (

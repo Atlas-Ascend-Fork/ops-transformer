@@ -250,6 +250,9 @@ def judge_value_by_isclose(real_data, data_compe, force_bf16=False):
         diff_result = np.isclose(
             real_data, data_compe, rtol=rtol, atol=atol, equal_nan=True
         )
+    nonfinite = ~np.isfinite(real_data) | ~np.isfinite(data_compe)
+    if np.any(nonfinite & ~diff_result):
+        return False
     err_idx = np.where(diff_result != np.array((True,)))[0]
     diff_abs = abs(data_compe - real_data)
     b1 = np.maximum(np.abs(real_data), (np.abs(data_compe)))
@@ -267,8 +270,8 @@ def judge_value_by_isclose(real_data, data_compe, force_bf16=False):
 TopKCompareContext = namedtuple(
     "TopKCompareContext",
     "topk_value bsn diff_npu diff_cpu cur_npu_output_value cur_cpu_output_value "
-    "thres return_value_flag output_idx_offset layout_query cu_seqlens_q q_seq",
-    defaults=(None, None, 0.001, False, None, None, None, 0),
+    "thres return_value_flag output_idx_offset layout_query cu_seqlens_q q_seq valid_mask",
+    defaults=(None, None, 0.001, False, None, None, None, 0, None),
 )
 
 
@@ -286,6 +289,7 @@ def compare_topk_valid(cur_cpu, cur_npu, context):
         layout_query,
         cu_seqlens_q,
         q_seq,
+        valid_mask,
     ) = context
     b_idx, s1_idx, n2_idx = bsn
     max_re = 0.0
@@ -321,6 +325,8 @@ def compare_topk_valid(cur_cpu, cur_npu, context):
     same_size = cur_cpu.size == cur_npu.size
     valid_indices = not (np.any(invalid_cpu) or np.any(invalid_npu))
     unique_indices = not (has_duplicate_cpu or has_duplicate_npu)
+    if valid_indices and valid_mask is not None:
+        valid_indices = valid_mask[cur_cpu].all() and valid_mask[cur_npu].all()
     if not all((same_size, valid_indices, unique_indices)):
         diff_cpu.append(cur_cpu.tolist())
         diff_npu.append(cur_npu.tolist())
@@ -337,6 +343,18 @@ def compare_topk_valid(cur_cpu, cur_npu, context):
         for npu_idx, cpu_idx in zip(only_in_npu_list, only_in_cpu_list):
             element_npu = element_list[npu_idx]
             element_cpu = element_list[cpu_idx]
+            if not all(
+                math.isfinite(score) for score in (value_bm, element_npu, element_cpu)
+            ):
+                same_cutoff = all(
+                    score == value_bm or (math.isnan(score) and math.isnan(value_bm))
+                    for score in (element_npu, element_cpu)
+                )
+                if not same_cutoff:
+                    diff_npu.append(element_npu)
+                    diff_cpu.append(element_cpu)
+                    return False, float("inf")
+                continue
             npu_ae = abs(element_npu - value_bm)
             cpu_ae = abs(element_cpu - value_bm)
             if value_bm == 0:
@@ -466,6 +484,7 @@ def check_result(
     npu_topk_value,
     *,
     sort_score_dtype=None,
+    valid_mask=None,
 ):
     (
         batch_size,
@@ -623,8 +642,6 @@ def check_result(
         npu_topk_value = _reshape_topk_value(
             npu_topk_value, total_rows, sparse_count, params
         )
-    invalid_data = cpu_reshape != -1
-    valid_lens = invalid_data.sum(axis=-1)  # (total_rows,)
     # 判断有效值部分集合是否相同
     cpu_output_sorted = np.sort(cpu_reshape, axis=1)
     npu_output_sorted = np.sort(npu_reshape, axis=1)
@@ -641,7 +658,18 @@ def check_result(
         print(f"需要进行第二步比较的batch有{num_rows}")
     else:
         print("有效值集合相同，无需进行比较")
+    if valid_mask is not None:
+        valid_mask = np.asarray(valid_mask)
     for t_id in rows:
+        cpu_indices = cpu_reshape[t_id]
+        npu_indices = npu_reshape[t_id]
+        valid_cpu = cpu_indices[cpu_indices != -1]
+        valid_npu = npu_indices[npu_indices != -1]
+        if valid_cpu.size != valid_npu.size:
+            diff_cpu.append(cpu_indices.tolist())
+            diff_npu.append(npu_indices.tolist())
+            npu_pass = False
+            continue
         bsn = np.unravel_index(t_id, sp)
         npu_topk_output_value = None
         cpu_topk_output_value = None
@@ -653,10 +681,9 @@ def check_result(
             npu_topk_output_value = npu_topk_value[t_id, :]
         npu_pass_t = True
         max_re_t = 0
-        valid_len = valid_lens[t_id]
         npu_pass_t, max_re_t = compare_topk_valid(
-            cpu_reshape[t_id, :valid_len],
-            npu_reshape[t_id, :valid_len],
+            valid_cpu,
+            valid_npu,
             TopKCompareContext(
                 topk_value=topk_value,
                 bsn=bsn,
@@ -670,6 +697,9 @@ def check_result(
                 layout_query=layout_query,
                 cu_seqlens_q=cu_seqlens_q,
                 q_seq=q_seq,
+                valid_mask=None
+                if valid_mask is None
+                else valid_mask[bsn[0], bsn[2], bsn[1]],
             ),
         )
         if not npu_pass_t:

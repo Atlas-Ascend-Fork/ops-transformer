@@ -101,6 +101,10 @@ def _liv2_prepare_tensors_and_metadata(params, tensor_dict):
         key = blockFusion[:, : block_size * k_head_num * head_dim].view(
             block_num, block_size, k_head_num, head_dim
         )
+        if block_num > 1:
+            assert key.stride(0) > block_size * k_head_num * head_dim, (
+                "PA key must have a padded stride on axis 0"
+            )
 
     cu_seqlens_query = (
         tensor_dict["cu_seqlens_q"].npu()
@@ -206,7 +210,6 @@ def _liv2_run_compiled_graph(run_args):
         )
     npu_result, npu_topk_value = npu_mode(**run_args)
     torch.npu.synchronize()
-    npu_topk_value, _ = npu_topk_value.sort(dim=-1, descending=True)
     return npu_result, npu_topk_value
 
 

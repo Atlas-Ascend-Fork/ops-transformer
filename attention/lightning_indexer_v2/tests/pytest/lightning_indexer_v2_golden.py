@@ -1416,7 +1416,7 @@ def liv2_output_single(
         blockFusion = None
         if (
             properties is not None
-            and "Ascend950" in properties.name
+            and ("Ascend950" in properties.name or "Ascend350" in properties.name)
             and DISCONTINUOUS_KEYS
         ):
             key_stride = 10  # 0轴非连续增加stride
@@ -1527,6 +1527,10 @@ def liv2_output_single(
             key = blockFusion[:, : block_size * k_head_num * head_dim].view(
                 block_num, block_size, k_head_num, head_dim
             )
+            if block_num > 1:
+                assert key.stride(0) > block_size * k_head_num * head_dim, (
+                    "PA key must have a padded stride on axis 0"
+                )
         else:
             key = key.npu()
         npu_result, npu_topk_value = lightning_indexer(
@@ -1552,7 +1556,6 @@ def liv2_output_single(
             return_value=return_value,
         )
         torch.npu.synchronize()
-        npu_topk_value, _ = npu_topk_value.sort(dim=-1, descending=True)
         return cpu_result, npu_result, topk_value, cpu_topk_value, npu_topk_value
 
 

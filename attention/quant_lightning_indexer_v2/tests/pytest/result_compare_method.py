@@ -249,6 +249,9 @@ def judge_value_by_isclose(real_data, data_compe, force_bf16=False):
         diff_result = np.isclose(
             real_data, data_compe, rtol=rtol, atol=atol, equal_nan=True
         )
+    nonfinite = ~np.isfinite(real_data) | ~np.isfinite(data_compe)
+    if np.any(nonfinite & ~diff_result):
+        return False
     err_idx = np.where(diff_result != np.array((True,)))[0]
     diff_abs = abs(data_compe - real_data)
     b1 = np.maximum(np.abs(real_data), (np.abs(data_compe)))
@@ -278,6 +281,7 @@ def compare_topk_valid(
     layout_query=None,
     cu_seqlens_q=None,
     q_seq=0,
+    valid_k=None,
 ):
     b_idx, s1_idx, n2_idx = bsn
     max_re = 0.0
@@ -306,6 +310,8 @@ def compare_topk_valid(
 
     element_list = topk_value[b_idx, n2_idx, s1_idx, :]
     score_size = element_list.shape[-1]
+    if valid_k is not None:
+        score_size = min(score_size, valid_k)
     invalid_cpu = (cur_cpu < 0) | (cur_cpu >= score_size)
     invalid_npu = (cur_npu < 0) | (cur_npu >= score_size)
     has_duplicate_cpu = np.unique(cur_cpu).size != cur_cpu.size
@@ -332,6 +338,18 @@ def compare_topk_valid(
         for diff_idx in range(len(only_in_npu_list)):
             element_npu = element_list[only_in_npu_list[diff_idx]]
             element_cpu = element_list[only_in_cpu_list[diff_idx]]
+            if not all(
+                math.isfinite(score) for score in (value_bm, element_npu, element_cpu)
+            ):
+                same_cutoff = all(
+                    score == value_bm or (math.isnan(score) and math.isnan(value_bm))
+                    for score in (element_npu, element_cpu)
+                )
+                if not same_cutoff:
+                    diff_npu.append(element_npu)
+                    diff_cpu.append(element_cpu)
+                    return False, float("inf")
+                continue
             npu_ae = abs(element_npu - value_bm)
             cpu_ae = abs(element_cpu - value_bm)
             if value_bm == 0:
@@ -437,7 +455,7 @@ def _align_int8_sort_scores(topk_value, quant_mode, result, sort_score_dtype):
         sort_score_dtype = torch.float32
         if result.device.type == "npu":
             device_name = torch.npu.get_device_name(result.device)
-            if device_name.startswith("Ascend950"):
+            if device_name.startswith(("Ascend950", "Ascend350")):
                 sort_score_dtype = torch.bfloat16
             print_log(
                 f"INT8 TopK reference: {device_name}, sort_score_dtype={sort_score_dtype}"
@@ -504,63 +522,6 @@ def check_result(
         topk_value, quant_mode, result, sort_score_dtype
     )
 
-    # Q 侧个体长度
-    if layout_query == "TND":
-        # TND: 必传 cu_seqlens_q，从差分推导个体长度
-        if isinstance(cu_seqlens_q, str):
-            lengths_q_list = ast.literal_eval(cu_seqlens_q)
-        else:
-            lengths_q_list = cu_seqlens_q[1:]
-    else:
-        # BSND: 从 seqused_q 获取，若 None 则用 q_seq 填满
-        if seqused_q is not None:
-            if isinstance(seqused_q, str):
-                lengths_q_list = ast.literal_eval(seqused_q)
-            else:
-                lengths_q_list = list(seqused_q)
-        else:
-            lengths_q_list = [q_seq] * batch_size
-
-    # K 侧个体长度
-    if layout_key == "TND":
-        # TND: 必传 cu_seqlens_k，从差分推导个体长度
-        if isinstance(cu_seqlens_k, str):
-            lengths_k_list = ast.literal_eval(cu_seqlens_k)
-        else:
-            lengths_k_list = cu_seqlens_k[1:]
-    elif layout_key == "PA_BBND":
-        # PA_BBND: 从 seqused_k 获取
-        assert seqused_k is not None, f"{layout_key} layout requires seqused_k"
-        if isinstance(seqused_k, str):
-            lengths_k_list = ast.literal_eval(seqused_k)
-        else:
-            lengths_k_list = list(seqused_k)
-    else:
-        # BSND: 从 seqused_k 获取，若 None 则用 q_seq 填满
-        if seqused_k is not None:
-            if isinstance(seqused_k, str):
-                lengths_k_list = ast.literal_eval(seqused_k)
-            else:
-                lengths_k_list = list(seqused_k)
-        else:
-            lengths_k_list = [k_seq] * batch_size
-
-    act_seq_q = lengths_q_list
-    act_seq_k = lengths_k_list
-
-    if isinstance(act_seq_q, int):
-        act_seq_q = [act_seq_q]
-    elif isinstance(act_seq_q, list):
-        act_seq_q = act_seq_q
-    else:
-        act_seq_q = ast.literal_eval(act_seq_q)
-    if isinstance(act_seq_k, int):
-        act_seq_k = [act_seq_k]
-    elif isinstance(act_seq_k, list):
-        act_seq_k = act_seq_k
-    else:
-        act_seq_k = ast.literal_eval(act_seq_k)
-
     if isinstance(cu_seqlens_q, int):
         cu_seqlens_q = [cu_seqlens_q]
     elif isinstance(cu_seqlens_q, list):
@@ -588,6 +549,19 @@ def check_result(
         seqused_k = seqused_k
     elif seqused_k is not None:
         seqused_k = ast.literal_eval(seqused_k)
+    q_lengths = seqused_q
+    if q_lengths is None:
+        q_lengths = (
+            np.diff(cu_seqlens_q) if layout_query == "TND" else [q_seq] * batch_size
+        )
+    k_lengths = seqused_k
+    if k_lengths is None:
+        k_lengths = (
+            np.diff(cu_seqlens_k) if layout_key == "TND" else [k_seq] * batch_size
+        )
+    if isinstance(cmp_residual_k, str):
+        cmp_residual_k = ast.literal_eval(cmp_residual_k)
+
     npu_pass = True
     max_re = 0
     thres = 0.001
@@ -620,8 +594,6 @@ def check_result(
         npu_topk_value = _reshape_topk_value(
             npu_topk_value, total_rows, sparse_count, params
         )
-    invalid_data = cpu_reshape != -1
-    valid_lens = invalid_data.sum(axis=-1)  # (total_rows,)
     # 判断有效值部分集合是否相同
     cpu_output_sorted = np.sort(cpu_reshape, axis=1)
     npu_output_sorted = np.sort(npu_reshape, axis=1)
@@ -639,6 +611,15 @@ def check_result(
     else:
         print("有效值集合相同，无需进行比较")
     for t_id in rows:
+        cpu_indices = cpu_reshape[t_id]
+        npu_indices = npu_reshape[t_id]
+        valid_cpu = cpu_indices[cpu_indices != -1]
+        valid_npu = npu_indices[npu_indices != -1]
+        if valid_cpu.size != valid_npu.size:
+            diff_cpu.append(cpu_indices.tolist())
+            diff_npu.append(npu_indices.tolist())
+            npu_pass = False
+            continue
         bsn = np.unravel_index(t_id, sp)
         npu_topk_output_value = None
         cpu_topk_output_value = None
@@ -648,12 +629,21 @@ def check_result(
         if return_value:
             cpu_topk_output_value = cpu_topk_value[t_id, :]
             npu_topk_output_value = npu_topk_value[t_id, :]
+        batch, position, _ = bsn
+        valid_k = k_lengths[batch]
+        if position >= q_lengths[batch]:
+            valid_k = 0
+        elif sparse_mode == 3:
+            residual = cmp_residual_k[batch] if cmp_residual_k is not None else 0
+            visible = (
+                valid_k * cmp_ratio + residual - q_lengths[batch] + position + 1
+            ) // cmp_ratio
+            valid_k = max(0, min(valid_k, visible))
         npu_pass_t = True
         max_re_t = 0
-        valid_len = valid_lens[t_id]
         npu_pass_t, max_re_t = compare_topk_valid(
-            cpu_reshape[t_id, :valid_len],
-            npu_reshape[t_id, :valid_len],
+            valid_cpu,
+            valid_npu,
             topk_value,
             bsn,
             diff_npu,
@@ -666,6 +656,7 @@ def check_result(
             layout_query,
             cu_seqlens_q,
             q_seq,
+            valid_k,
         )
         if not npu_pass_t:
             npu_pass = False
@@ -678,7 +669,7 @@ def check_result(
         print_log(
             'The npu_output is [],and it is same as bm_output, the result of data_compare is "Pass"'
         )
-        return "Pass", 100.0, 0
+        return "Pass", 100.0
     diff_result = np.isclose(
         real_data, data_compe, rtol=rtol, atol=atol, equal_nan=True
     )
@@ -862,7 +853,7 @@ def check_result_return_value(
         print_log(
             'The npu_output is [],and it is same as bm_output, the result of data_compare is "Pass"'
         )
-        return "Pass", 100.0, 0
+        return "Pass", 100.0
     start = 0
     end = real_data.size - 1
     if end < start:
