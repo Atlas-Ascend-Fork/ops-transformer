@@ -35,7 +35,8 @@ public:
                                 GM_ADDR unpermuted_tokens, const MoeTokenUnpermuteTilingData* __restrict tiling_data,
                                 bool useAllVectorCore = false, GM_ADDR shared_tokens = nullptr,
                                 uint32_t shared_expert_num = 0, GM_ADDR x_active_mask = nullptr,
-                                int64_t shared_token_count = 0, int64_t shared_token_base = 0);
+                                int64_t shared_token_count = 0, int64_t shared_token_base = 0,
+                                int64_t blocked_row_stride = 0);
     __aicore__ inline void Process();
 
 protected:
@@ -81,6 +82,7 @@ protected:
     int64_t hidden_size;
     int64_t top_k;
     int64_t num_out_tokens;
+    int64_t blocked_row_stride;
     int64_t out_token_count;
     int64_t out_token_offset;
     uint32_t shared_expert_num;
@@ -100,7 +102,8 @@ template <typename T1, typename T2, typename T3, bool PROBS, uint32_t BLOCKED_CO
 __aicore__ inline void KernelMoeTokenUnpermute<T1, T2, T3, PROBS, BLOCKED_COLUMNS, UseA3UbBudget>::Init(
     GM_ADDR permuted_tokens, GM_ADDR sorted_indices, GM_ADDR probs, GM_ADDR unpermuted_tokens,
     const MoeTokenUnpermuteTilingData* __restrict tiling_data, bool useAllVectorCore, GM_ADDR shared_tokens,
-    uint32_t shared_expert_num, GM_ADDR x_active_mask, int64_t shared_token_count, int64_t shared_token_base)
+    uint32_t shared_expert_num, GM_ADDR x_active_mask, int64_t shared_token_count, int64_t shared_token_base,
+    int64_t blocked_row_stride)
 {
     if (useAllVectorCore) {
         this->blockIdx = get_block_idx() + get_subblockid() * get_block_num();
@@ -117,6 +120,9 @@ __aicore__ inline void KernelMoeTokenUnpermute<T1, T2, T3, PROBS, BLOCKED_COLUMN
     this->shared_expert_num = shared_expert_num;
     (void)x_active_mask;
     LoadTilingData(tiling_data);
+    if constexpr (BLOCKED_COLUMNS > 0) {
+        this->blocked_row_stride = blocked_row_stride > 0 ? blocked_row_stride : this->num_out_tokens;
+    }
     // Shared output is expert-major over the full batch, not the routed chunk.
     this->out_token_count = shared_token_count > 0 ? shared_token_count : this->num_out_tokens / this->top_k;
 
@@ -402,11 +408,11 @@ __aicore__ inline void KernelMoeTokenUnpermute<T1, T2, T3, PROBS, BLOCKED_COLUMN
     if constexpr (BLOCKED_COLUMNS > 0) {
         // 跨列块读取同一路由槽位的各段特征，在 UB 中拼成连续片段。
         const int64_t column = h_index * this->hidden_splited_length;
-        const int64_t source = (column / BLOCKED_COLUMNS) * this->num_out_tokens * BLOCKED_COLUMNS +
+        const int64_t source = (column / BLOCKED_COLUMNS) * this->blocked_row_stride * BLOCKED_COLUMNS +
                                static_cast<int64_t>(in_token_index) * BLOCKED_COLUMNS;
         DataCopyExtParams blockedCopy{
             static_cast<uint16_t>(h_length / BLOCKED_COLUMNS), static_cast<uint32_t>(BLOCKED_COLUMNS * sizeof(T1)),
-            static_cast<uint32_t>((this->num_out_tokens - 1) * BLOCKED_COLUMNS * sizeof(T1)), 0, 0};
+            static_cast<uint32_t>((this->blocked_row_stride - 1) * BLOCKED_COLUMNS * sizeof(T1)), 0, 0};
         DataCopyPad(tokensLocal, this->tokensGM[source], blockedCopy, this->extParams1);
         this->tokens_inque.template EnQue(tokensLocal);
         return;

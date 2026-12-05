@@ -139,11 +139,9 @@ static void AppendSharedScales(QuantCaseTensors& inputs, uint32_t sharedCount, b
     }
 }
 
-static std::vector<gert::TilingContextPara::OpAttr> MakeQuantSharedExpertAttrs(uint32_t expertPerRank, int64_t ep,
-                                                                               int64_t cclBufferSize,
-                                                                               const char* socVersion,
-                                                                               int64_t a3RecvBudget,
-                                                                               int64_t combineCommMode)
+static std::vector<gert::TilingContextPara::OpAttr> MakeQuantSharedExpertAttrs(
+    uint32_t expertPerRank, int64_t ep, int64_t cclBufferSize, const char* socVersion, int64_t a3RecvBudget,
+    int64_t combineCommMode, int64_t maxTokensPerRank)
 {
     return {{"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(expertPerRank * ep)},
             {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ep)},
@@ -155,7 +153,7 @@ static std::vector<gert::TilingContextPara::OpAttr> MakeQuantSharedExpertAttrs(u
             {"shared_expert_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
             {"combine_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
             {"comm_alg", Ops::Transformer::AnyValue::CreateFrom<std::string>("")},
-            {"num_max_tokens_per_rank", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"num_max_tokens_per_rank", Ops::Transformer::AnyValue::CreateFrom<int64_t>(maxTokensPerRank)},
             {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
             {"activation_params", Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({})},
             {"activation_out_dtype",
@@ -177,7 +175,8 @@ static void RunQuantSharedExpertCase(
     int64_t intermediate = 512, int64_t topk = 2, int64_t ep = 2, uint32_t expertPerRank = 2, uint32_t sharedCount = 2,
     ge::DataType sharedDtype = ge::DT_UNDEFINED, int64_t sharedIntermediate = 0, bool sharedDownNd = false,
     bool heterogeneousSharedFormat = false, int64_t combineCommMode = 0, ge::DataType topkWeightsDtype = ge::DT_FLOAT,
-    TilingInfo* tilingInfo = nullptr, int64_t cclBufferSize = 2LL * 1024 * 1024 * 1024, int64_t a3RecvBudget = 4)
+    TilingInfo* tilingInfo = nullptr, int64_t cclBufferSize = 2LL * 1024 * 1024 * 1024, int64_t a3RecvBudget = 4,
+    int64_t maxTokensPerRank = 0)
 {
     struct MegaMoeCompileInfo {};
     MegaMoeCompileInfo compileInfo;
@@ -209,7 +208,8 @@ static void RunQuantSharedExpertCase(
             {{{kBs, hiddenSize}, {kBs, hiddenSize}}, ge::DT_BF16, ge::FORMAT_ND},
             {{{expertPerRank}, {expertPerRank}}, ge::DT_INT32, ge::FORMAT_ND},
         },
-        MakeQuantSharedExpertAttrs(expertPerRank, ep, cclBufferSize, socVersion, a3RecvBudget, combineCommMode),
+        MakeQuantSharedExpertAttrs(expertPerRank, ep, cclBufferSize, socVersion, a3RecvBudget, combineCommMode,
+                                   maxTokensPerRank),
         {1, 1, 1, 1, expertPerRank, expertPerRank, expertPerRank, expertPerRank, routedBiasListLen, routedBiasListLen,
          withActiveMask ? 1U : 0U, 0, sharedCount, sharedCount, sharedScaleListLen,
          hasDownScale ? sharedScaleListLen : 1U, sharedBiasListLen, sharedBiasListLen},
@@ -1315,7 +1315,7 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatchCombineCommModeSelection)
     EXPECT_EQ(onInfo.workspaceSizes, offInfo.workspaceSizes);
 }
 
-TEST_F(MegaMoeArch22TilingTest, W8A8MaskTilingKeyAndWorkspace)
+TEST_F(MegaMoeArch22TilingTest, W8A8CompactIndexTilingKeyAndWorkspace)
 {
     struct MegaMoeCompileInfo {};
     MegaMoeCompileInfo compileInfo;
@@ -1323,15 +1323,19 @@ TEST_F(MegaMoeArch22TilingTest, W8A8MaskTilingKeyAndWorkspace)
 
     // 基线包含 10 MiB 保留区、512 KiB 标志区、3072 B 计数区及 387 行数据，每行 3588 B。
     constexpr int64_t baselineWindow = 12401676;
-    // Mask 元数据包含 512 B 的 D 区对齐预留、每专家 160 B 的位图和两个 512 B 的就绪槽位。
-    constexpr int64_t maskWindow = baselineWindow + 2816;
-    constexpr uint64_t baselineKey = 1092;
-    constexpr uint64_t rowKey = 5188;
-    constexpr uint64_t blockedKey = 13380;
+    // CompactIndex 窗口含固定区、A 区 200704 B、D 区 792576 B 和两个 512 B 就绪槽。
+    constexpr int64_t compactIndexWindow = 12007424;
+    // 扩大索引槽容量，使普通窗口在此场景下触发 Permute 回退。
+    constexpr int64_t fallbackMaxTokens = 32768;
+    constexpr uint64_t baselineKey = 1092;       // 1092：A3 W8A8 普通路由的 tiling key。
+    constexpr uint64_t rowKey = 5188;            // 5188：CompactIndex 按行写回的 tiling key。
+    constexpr uint64_t blockedKey = 13380;       // 13380：CompactIndex 分块写回的 tiling key。
+    constexpr uint64_t int32KeyBit = 1ULL << 14; // 第 14 位选择 int32 通信索引。
 
     auto buildPara = [&](int64_t window, int64_t receiveBudget, int64_t bs = 129, int64_t topK = 3,
-                         int64_t hidden = 1024, int64_t intermediate = 512, uint32_t expertsPerRank = 4) {
-        const int64_t experts = ep * expertsPerRank;
+                         int64_t hidden = 1024, int64_t intermediate = 512, uint32_t expertsPerRank = 4,
+                         int64_t maxTokensPerRank = 0, int64_t epSize = 2) {
+        const int64_t experts = epSize * expertsPerRank;
         using Tensor = gert::TilingContextPara::TensorDescription;
         std::vector<Tensor> inputs{
             {{{64}, {64}}, ge::DT_INT32, ge::FORMAT_ND},
@@ -1353,7 +1357,7 @@ TEST_F(MegaMoeArch22TilingTest, W8A8MaskTilingKeyAndWorkspace)
             {{{{bs, hidden}, {bs, hidden}}, ge::DT_BF16, ge::FORMAT_ND},
              {{{expertsPerRank}, {expertsPerRank}}, ge::DT_INT32, ge::FORMAT_ND}},
             {{"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(experts)},
-             {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ep)},
+             {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(epSize)},
              {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2 * window)},
              {"max_recv_token_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(receiveBudget)},
              {"dispatch_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
@@ -1361,7 +1365,7 @@ TEST_F(MegaMoeArch22TilingTest, W8A8MaskTilingKeyAndWorkspace)
              {"shared_expert_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ge::DT_UNDEFINED)},
              {"combine_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
              {"comm_alg", Ops::Transformer::AnyValue::CreateFrom<std::string>("")},
-             {"num_max_tokens_per_rank", Ops::Transformer::AnyValue::CreateFrom<int64_t>(bs)},
+             {"num_max_tokens_per_rank", Ops::Transformer::AnyValue::CreateFrom<int64_t>(maxTokensPerRank)},
              {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
              {"activation_params",
               Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
@@ -1378,71 +1382,119 @@ TEST_F(MegaMoeArch22TilingTest, W8A8MaskTilingKeyAndWorkspace)
         uint64_t tilingKey;
         size_t workspaceIncrement;
     };
-    // 预算为 64 行时 Permute 工作区更大，预算为 6144 行时 Mask 增量为 1536 + 512 * 8 * 4 + 6144 * 4 B。
-    const LayoutCase cases[] = {{64, rowKey, 0}, {6144, blockedKey, 42496}};
+    // 小预算由 Permute 工作区覆盖，大预算另留对齐余量和每个接收行的返回索引。
+    const LayoutCase cases[] = {{64, rowKey, 0},
+                                {6144, blockedKey, 1024 + 6144 * sizeof(int32_t)}}; // 1024：2 个 512 B 对齐块。
     Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues({{"rankNum", ep}});
     for (const auto& testCase : cases) {
         SCOPED_TRACE(testing::Message() << "receive budget=" << testCase.budget);
         TilingInfo fallback;
-        TilingInfo mask;
-        ASSERT_TRUE(ExecuteTiling(buildPara(maskWindow - 1, testCase.budget), fallback));
-        ASSERT_TRUE(ExecuteTiling(buildPara(maskWindow, testCase.budget), mask));
+        TilingInfo compactIndex;
+        ASSERT_TRUE(ExecuteTiling(buildPara(baselineWindow, testCase.budget, 129, 3, 1024, 512, 4, fallbackMaxTokens),
+                                  fallback));
+        ASSERT_TRUE(ExecuteTiling(buildPara(compactIndexWindow, testCase.budget), compactIndex));
         EXPECT_EQ(fallback.tilingKey, baselineKey);
-        EXPECT_EQ(mask.tilingKey, testCase.tilingKey);
+        EXPECT_EQ(compactIndex.tilingKey, testCase.tilingKey);
+        ASSERT_EQ(compactIndex.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(compactIndex.tilingData.get());
+        EXPECT_EQ(data->numMaxTokensPerRank, 129U);
+        EXPECT_EQ(data->compactIndexLayout.indexStride * data->compactIndexLayout.indexBytes, 288U);
         ASSERT_EQ(fallback.workspaceSizes.size(), 1U);
-        ASSERT_EQ(mask.workspaceSizes.size(), 1U);
-        EXPECT_EQ(mask.workspaceSizes[0], fallback.workspaceSizes[0] + testCase.workspaceIncrement);
+        ASSERT_EQ(compactIndex.workspaceSizes.size(), 1U);
+        EXPECT_EQ(compactIndex.workspaceSizes[0], fallback.workspaceSizes[0] + testCase.workspaceIncrement);
     }
     constexpr int64_t tokens = 512;
     constexpr int64_t topK = 8;
     constexpr int64_t hidden = 2048;
     constexpr uint32_t expertsPerRank = 128;
     constexpr int64_t fixedWindow = 10 * 1024 * 1024 + 512 * 1024 + 3072;
-    constexpr int64_t window = fixedWindow + tokens * topK * (3 * hidden + 512 + sizeof(float));
-    constexpr int64_t maskMetadata = 512 + tokens * ep * expertsPerRank + ep * 512;
+    constexpr int64_t window = fixedWindow + tokens * (hidden + 512) + ep * expertsPerRank * tokens * sizeof(int16_t) +
+                               tokens * topK * hidden * sizeof(int16_t) + ep * 512;
     for (const int64_t intermediate : {512, 1024}) {
         const bool batched = intermediate == 512;
-        TilingInfo base;
         TilingInfo extra;
         ASSERT_TRUE(
-            ExecuteTiling(buildPara(window, tokens * topK, tokens, topK, hidden, intermediate, expertsPerRank), base));
-        ASSERT_TRUE(ExecuteTiling(
-            buildPara(window + maskMetadata, tokens * topK, tokens, topK, hidden, intermediate, expertsPerRank),
-            extra));
-        EXPECT_EQ(base.tilingKey, baselineKey);
-        EXPECT_EQ(extra.tilingKey, batched ? baselineKey : blockedKey);
+            ExecuteTiling(buildPara(window, tokens * topK, tokens, topK, hidden, intermediate, expertsPerRank), extra));
+        EXPECT_EQ(extra.tilingKey, blockedKey);
         ASSERT_EQ(extra.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
         const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(extra.tilingData.get());
         EXPECT_EQ(data->useBatchedDispatch, batched);
-        if (batched) {
-            EXPECT_EQ(base.workspaceSizes, extra.workspaceSizes);
+    }
+
+    // Distinct local shapes share the capacity-based layout and the same non-batched fallback decision.
+    constexpr int64_t largeWindow = 512 * 1024 * 1024;
+    for (const int64_t localTokens : {512, 513}) {
+        TilingInfo fallback;
+        ASSERT_TRUE(
+            ExecuteTiling(buildPara(largeWindow, 0, localTokens, topK, hidden, 1024, expertsPerRank, 513), fallback));
+        EXPECT_EQ(fallback.tilingKey, baselineKey);
+    }
+
+    struct IndexWidthCase {
+        int64_t capacity;
+        uint32_t indexBytes;
+        uint32_t slotBytes;
+        uint64_t widthKeyBit;
+    };
+    const IndexWidthCase indexCases[] = {{4096, sizeof(int16_t), 8192, 0}, {4097, sizeof(int32_t), 16416, int32KeyBit}};
+    for (const auto& width : indexCases) {
+        for (const int64_t localTokens : {width.capacity - 1, width.capacity}) {
+            for (const int64_t receiveBudget : {0, 64}) {
+                SCOPED_TRACE(testing::Message() << "capacity=" << width.capacity << " local tokens=" << localTokens
+                                                << " receive budget=" << receiveBudget);
+                TilingInfo compactIndex;
+                ASSERT_TRUE(ExecuteTiling(buildPara(largeWindow, receiveBudget, localTokens, topK, hidden, 512,
+                                                    expertsPerRank, width.capacity),
+                                          compactIndex));
+                ASSERT_EQ(compactIndex.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+                const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(compactIndex.tilingData.get());
+                const auto& layout = data->compactIndexLayout;
+                EXPECT_EQ(compactIndex.tilingKey, (receiveBudget == 0 ? blockedKey : rowKey) | width.widthKeyBit);
+                EXPECT_EQ(layout.chunkTokens, width.capacity);
+                EXPECT_EQ(layout.indexOffset, width.capacity * (hidden + 512));
+                EXPECT_EQ(layout.indexBytes, width.indexBytes);
+                EXPECT_EQ(layout.indexStride * layout.indexBytes, width.slotBytes);
+                EXPECT_EQ(layout.aBytes, layout.indexOffset + ep * expertsPerRank * width.slotBytes);
+            }
         }
     }
+
+    for (const int64_t epSize : {32, 64}) {
+        Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues({{"rankNum", epSize}});
+        TilingInfo fallback;
+        ASSERT_TRUE(ExecuteTiling(buildPara(largeWindow, 6144, 129, 3, 1024, 512, 4, 129, epSize), fallback));
+        EXPECT_EQ(fallback.tilingKey, baselineKey);
+    }
+    Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues({{"rankNum", ep}});
     TilingInfo tooSmall;
-    EXPECT_FALSE(ExecuteTiling(buildPara(baselineWindow - 1, cases[0].budget), tooSmall));
+    EXPECT_FALSE(ExecuteTiling(buildPara(compactIndexWindow - 1, cases[0].budget), tooSmall)); // 减 1：少 1 B。
 }
 
-TEST_F(MegaMoeArch22TilingTest, W8A8MaskAndFallbackWithSharedExperts)
+TEST_F(MegaMoeArch22TilingTest, W8A8CompactIndexAndFallbackWithSharedExperts)
 {
     constexpr int64_t bs = 129;
     constexpr int64_t hidden = 1024;
     constexpr int64_t intermediate = 512;
-    constexpr int64_t maskWindow = 12401676 + 2816;
+    constexpr int64_t baselineWindow = 12401676;     // 普通 Permute 的最小单窗口容量。
+    constexpr int64_t compactIndexWindow = 12007424; // 默认 token 上限下 CompactIndex 的最小单窗口容量。
+    constexpr int64_t fallbackMaxTokens = 32768;     // 扩大索引槽以触发普通 Permute 回退。
     constexpr uint64_t systemBytes = 16U * 1024U * 1024U;
     const auto align512 = [](uint64_t bytes) { return (bytes + 511U) / 512U * 512U; };
     struct LayoutCase {
         int64_t window;
+        int64_t maxTokensPerRank;
         int64_t budget;
         uint64_t tilingKey;
         uint64_t sharedOffset;
     };
     // With the smaller budget, Permute's workspace still determines the offset.
-    // With the larger budget, the aligned shared offset follows the Mask metadata.
+    // With the larger budget, the aligned shared offset follows the CompactIndex workspace.
     const LayoutCase layouts[] = {
-        {maskWindow - 1, 64, 1092, 16779264},
-        {maskWindow, 64, 5188, 16779264},
-        {maskWindow - 1, 6144, 1092, 25231872},
-        {maskWindow, 6144, 13380, 25274368},
+        {baselineWindow, fallbackMaxTokens, 64, 1092, 16779264}, // 64 行预算下回退，偏移由 Permute 工作区决定。
+        {compactIndexWindow, 0, 64, 5188, 16779264},             // 64 行预算下按行写回，沿用同一偏移。
+        {baselineWindow, fallbackMaxTokens, 6144, 1092, 25231872}, // 6144 行预算下回退，偏移随接收工作区增长。
+        {compactIndexWindow, 0, 6144, 13380,
+         25231872 + 1024 + 6144 * sizeof(int32_t)}, // 25231872 B：回退路径偏移。新增对齐余量和返回索引。
     };
     for (const auto& layout : layouts) {
         for (uint32_t sharedCount : {1U, 2U}) {
@@ -1453,7 +1505,8 @@ TEST_F(MegaMoeArch22TilingTest, W8A8MaskAndFallbackWithSharedExperts)
                 RunQuantSharedExpertCase(ge::DT_INT8, true, false, ge::GRAPH_SUCCESS, 2 * intermediate, hidden,
                                          mixedDown, false, false, ge::FORMAT_FRACTAL_NZ, "Ascend910_93", bs, true,
                                          hidden, intermediate, 3, 2, 4, sharedCount, ge::DT_INT8, intermediate,
-                                         mixedDown, false, 0, ge::DT_BF16, &info, 2 * layout.window, layout.budget);
+                                         mixedDown, false, 0, ge::DT_BF16, &info, 2 * layout.window, layout.budget,
+                                         layout.maxTokensPerRank);
                 ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeTilingDataQuant));
                 ASSERT_NE(info.tilingData.get(), nullptr);
                 ASSERT_EQ(info.workspaceSizes.size(), 1U);

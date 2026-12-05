@@ -44,7 +44,7 @@ using Mc2Tiling::g_tilingSelectParams;
 #endif
 
 namespace MegaMoeA2A3Tiling {
-namespace MaskLayout = Mc2Tiling::MegaMoeMask;
+namespace CompactIndexLayout = Mc2Tiling::MegaMoeCompactIndex;
 
 const char* K_INNER_DEBUG = "MegaMoeA2A3 Tiling Debug";
 const char* K_OP_NAME = "MegaMoe";
@@ -115,8 +115,6 @@ constexpr int64_t ALIGN_512 = 512LL;
 // 与 kernel 侧 SYNC_STATE_RESERVED_SIZE 保持一致：
 // 前 256KB 内放 per-rank 状态，后 256KB 放 per-block self state。
 constexpr int64_t SYNC_STATE_RESERVED_SIZE = 512 * 1024LL;
-// Mask workspace 的 512B 对齐块数
-constexpr int64_t MASK_WORKSPACE_ALIGN_BLOCKS = 3;
 // SumBeforeRank / sync 区的 int32 对齐粒度
 constexpr int64_t SUM_BEFORE_RANK_ALIGN_INT32 = 16;
 // expandedRowIdx 行对齐粒度（与 kernel 侧 const_args.hpp kExpandedRowIdxAlign 保持一致）
@@ -175,32 +173,15 @@ static bool CanUseBatchedDispatch(const gert::TilingContext* context, const Mega
 // prologue 每核计数区的核数上限（与 kernel 侧 const_args.hpp PERMUTE_MAX_CORES=128 一致）
 constexpr int64_t PERMUTE_MAX_CORES = 128;
 
-static bool UseKBitMaskRouting(bool isQuantRouting, bool isW4A8, int64_t topK, int64_t bs, int64_t epWorldSize)
+// Workspace 增量用于对齐和保存 Combine 返回索引。
+static uint64_t CalcCompactIndexWorkspaceAddon(uint64_t recvBudget)
 {
-    return isQuantRouting && !isW4A8 && topK > 0 && topK <= MaskLayout::MAX_TOPK && bs > 0 &&
-           bs <= MaskLayout::MAX_ROUTE_ROWS / topK && epWorldSize <= MaskLayout::MAX_EP_WORLD_SIZE;
-}
-
-// 单次 Mask 调用：位图、ready 槽位和 D 区对齐余量，均在原通信布局预算之外追加。
-static int64_t CalcMaskMetadataSize(int64_t chunkTokens, int64_t epWorldSize, int64_t expertPerRank)
-{
-    const int64_t maskStride = ops::CeilAlign(chunkTokens, static_cast<int64_t>(MaskLayout::MASK_STRIDE_ALIGN));
-    return ALIGN_512 + maskStride * epWorldSize * expertPerRank + epWorldSize * ALIGN_512;
-}
-
-// 保持现有 Workspace 增量：GMM/索引对齐余量、返回索引以及各 (专家, 来源卡) 的展开索引。
-static uint64_t CalcMaskWorkspaceAddon(uint64_t bs, uint64_t topK, uint64_t worldSize, uint64_t expertPerRank,
-                                       uint64_t recvBudget)
-{
-    const uint64_t chunk = std::min(bs, static_cast<uint64_t>(MOE_PERMUTE_CHUNK));
-    const uint64_t slots = ops::CeilAlign(chunk * topK, static_cast<uint64_t>(MaskLayout::SLOT_ALIGN));
-    return MASK_WORKSPACE_ALIGN_BLOCKS * ALIGN_512 + recvBudget * sizeof(int32_t) +
-           slots * worldSize * expertPerRank * sizeof(int32_t);
+    return 2 * ALIGN_512 + recvBudget * sizeof(int32_t); // 2：GMM 输出和 Combine 返回索引各预留一块对齐余量。
 }
 
 static int64_t CalcLeastCclBufferSize(int64_t maxRecvTokenNum, int64_t h, int64_t epWorldSize, int64_t expertPerRank,
                                       bool isQuantRouting, bool isW4A8, bool isA3, int64_t bs, int64_t topK,
-                                      int64_t permuteChunk)
+                                      int64_t permuteChunk, int64_t compactIndexABytes = 0)
 {
     // ccl buff的承载的数据块 1（winIn）：
     // TPE = epWorldSize × CeilAlign(epWorldSize × MAX_EXPERT_PER_RANK + 1, 128) × 4B
@@ -217,7 +198,9 @@ static int64_t CalcLeastCclBufferSize(int64_t maxRecvTokenNum, int64_t h, int64_
     int64_t offsetD = 0;
     if (isA3) { // A3打包发送：窗口布局与 kernel PeermemInfo 一致
         offsetAAfterDispatch =
-            chunkTokens * topK * (isQuantRouting ? (h + ALIGN_512) * sizeof(int8_t) : h * sizeof(int16_t));
+            compactIndexABytes > 0 ?
+                compactIndexABytes :
+                chunkTokens * topK * (isQuantRouting ? (h + ALIGN_512) * sizeof(int8_t) : h * sizeof(int16_t));
         // FFN的输出在分发后，接收的空间大小（D 区为 GMM2 输出，与 colsAlign 无关，保持密排）
         offsetD = chunkTokens * topK * h * sizeof(int16_t);
     } else { // A2分开发送
@@ -238,8 +221,8 @@ static int64_t CalcLeastCclBufferSize(int64_t maxRecvTokenNum, int64_t h, int64_
         winOutTensorSize = offsetA + offsetC;
     }
     int64_t offsetTensor = std::max(winInTensorSize, winOutTensorSize);
-    // pertokenscale的额外空间
-    if (isQuantRouting) {
+    // CompactIndex 的 scale 随 A 区的 token 行。
+    if (isQuantRouting && compactIndexABytes == 0) {
         offsetTensor += (isA3 ? chunkTokens * topK : maxRecvTokenNum) * sizeof(float); // pertokenScale
     }
 
@@ -254,32 +237,36 @@ static int64_t CalcLeastCclBufferSize(int64_t maxRecvTokenNum, int64_t h, int64_
     } else {
         // A3 need self state
         offsetFlag = std::max(epWorldSize * ALIGN_512, SYNC_STATE_RESERVED_SIZE);
+        if (compactIndexABytes > 0) {
+            offsetFlag += epWorldSize * ALIGN_512; // CompactIndex data-ready flags.
+        }
     }
     return offsetTokenPerExpert + offsetTensor + offsetFlag + RESERVED_SPACE_SIZE;
 }
 
-static bool CanUseA3MaskRouting(const MegaMoeA2A3TilingData& info)
+static int64_t ConfigureA3CompactIndexWindow(MegaMoeA2A3TilingData& info, int64_t availableWindowBytes)
 {
-    if (!UseKBitMaskRouting(info.isQuantRouting, info.isW4A8, info.topK, info.M, info.epWorldSize)) {
-        OP_LOGD(K_INNER_DEBUG,
-                "[MASK] Routing requirements are not met. This invocation uses non-Mask routing. "
-                "Got isQuantRouting=%u, isW4A8=%u, topK=%u, M=%u, EP=%u. "
-                "Mask requires isQuantRouting=1, isW4A8=0, 1<=topK<=%u, M>=1, M*topK<=%u and EP<=%u.",
-                info.isQuantRouting, info.isW4A8, info.topK, info.M, info.epWorldSize, MaskLayout::MAX_TOPK,
-                MaskLayout::MAX_ROUTE_ROWS, MaskLayout::MAX_EP_WORLD_SIZE);
-        return false;
+    const bool batched = info.useBatchedDispatch != 0U;
+    const int64_t maxTokens = info.numMaxTokensPerRank;
+    if (!info.isQuantRouting || info.isW4A8 ||
+        !MegaMoeConfig::SupportsA3CompactIndexShape(batched, maxTokens, info.moeExpertNum, info.topK,
+                                                    info.epWorldSize)) {
+        return 0;
     }
-    const int64_t expertPerRank = info.moeExpertNum / info.epWorldSize;
-    const int64_t baseSize =
-        CalcLeastCclBufferSize(info.maxRecvTokenNum, info.K, info.epWorldSize, expertPerRank, info.isQuantRouting,
-                               info.isW4A8, true, info.M, info.topK, MOE_PERMUTE_CHUNK);
-    const int64_t chunkTokens = std::min<int64_t>(info.M, MOE_PERMUTE_CHUNK);
-    const int64_t maskSize = CalcMaskMetadataSize(chunkTokens, info.epWorldSize, expertPerRank);
-    const int64_t available = info.cclBufferSize / 2 - baseSize;
-    const bool fits = available >= maskSize;
-    OP_LOGD(K_INNER_DEBUG, "[MASK] enabled=%d, availableWindowBytes=%ld, requiredMaskBytes=%ld", static_cast<int>(fits),
-            available, maskSize);
-    return fits;
+    // The protocol and all peer offsets use the same token bound on every rank.
+    const int64_t permuteChunk = MegaMoeConfig::GetPermuteChunk(batched);
+    const auto layout =
+        MegaMoeConfig::GetA3CompactIndexWindowLayout(batched, maxTokens, info.moeExpertNum, info.topK, info.K);
+    const int64_t required =
+        CalcLeastCclBufferSize(info.maxRecvTokenNum, info.K, info.epWorldSize, info.expertPerRank, info.isQuantRouting,
+                               info.isW4A8, true, maxTokens, info.topK, permuteChunk, layout.aBytes);
+    const bool fits = availableWindowBytes >= required;
+    if (fits) {
+        info.compactIndexLayout = layout;
+    }
+    OP_LOGD(K_INNER_DEBUG, "[COMPACT_INDEX] enabled=%d, availableWindowBytes=%ld, requiredWindowBytes=%ld",
+            static_cast<int>(fits), availableWindowBytes, required);
+    return required;
 }
 
 // =========================== Attr 校验分函数 ===========================
@@ -641,7 +628,10 @@ static ge::graphStatus CheckRoutingQuantAttrs(gert::TilingContext* context, Mega
     // 8. num_max_token_per_rank
     OP_TILING_CHECK(CheckNumMaxTokensPerRankAttr(context, numMaxTokensPerRankPtr) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "CheckNumMaxTokensPerRankAttr failed."), return GRAPH_FAILED);
-    info.numMaxTokensPerRank = static_cast<uint32_t>(*numMaxTokensPerRankPtr);
+    // 未指定上限时使用 shape 校验已写入的本次输入 token 数。
+    info.numMaxTokensPerRank = *numMaxTokensPerRankPtr > 0 ?
+                                   static_cast<uint32_t>(std::min<int64_t>(*numMaxTokensPerRankPtr, UINT32_MAX)) :
+                                   info.M;
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1772,12 +1762,23 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
     bool isA3 = (socVersion == "Ascend910_93");
     info.useBatchedDispatch = CanUseBatchedDispatch(context, info, isA3 ? SOC_ASCEND910_93 : SOC_ASCEND910B) ? 1U : 0U;
     const int64_t permuteChunk = MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U);
-    SetRecvRoundBudget(info, socVersion, permuteChunk);
 
     int64_t leastCclBufferSize =
         CalcLeastCclBufferSize(maxRecvTokenNum, h, epWorldSize, expertPerRank, isQuantRouting, isW4A8, isA3,
                                static_cast<int64_t>(info.M), static_cast<int64_t>(info.topK), permuteChunk);
 
+    if (isA3) {
+        const int64_t compactIndexBufferSize = ConfigureA3CompactIndexWindow(info, cclBufferSize);
+        if (compactIndexBufferSize > 0) {
+            leastCclBufferSize = std::min(leastCclBufferSize, compactIndexBufferSize);
+        }
+        const auto* recvCapacity = context->GetAttrs()->GetAttrPointer<int64_t>(ATTR_MAX_RECV_TOKEN_NUM_INDEX);
+        if (info.compactIndexLayout.indexStride != 0U && *recvCapacity == 0) {
+            info.maxRecvTokenNum = static_cast<uint64_t>(info.numMaxTokensPerRank) * epWorldSize *
+                                   std::min<int64_t>(info.topK, expertPerRank);
+        }
+    }
+    SetRecvRoundBudget(info, socVersion, permuteChunk);
     int64_t leastTotalCclBufferSize = leastCclBufferSize * 2;
     OP_TILING_CHECK(cclBufferSize < leastCclBufferSize,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
@@ -1941,7 +1942,7 @@ static ge::graphStatus SetMegaMoeTilingKey(gert::TilingContext* context, MegaMoe
     uint64_t tilingKey =
         GET_TPL_TILING_KEY(static_cast<int64_t>(info.isTransposeW1), static_cast<int64_t>(info.isTransposeW2),
                            static_cast<int64_t>(quantMode), static_cast<int64_t>(quantOutType),
-                           static_cast<int64_t>(archCode), false, false);
+                           static_cast<int64_t>(archCode), false, false, false);
     context->SetTilingKey(tilingKey);
     return ge::GRAPH_SUCCESS;
 }
@@ -2197,7 +2198,7 @@ static ge::graphStatus CalcSharedExpertWorkspace(MegaMoeA2A3TilingData& info, ui
 
 struct RoutedWorkspaceResult {
     uint64_t workspaceSize;
-    std::optional<uint64_t> maskTilingKey;
+    std::optional<uint64_t> compactIndexTilingKey;
 };
 
 static RoutedWorkspaceResult CalcRoutedWorkspace(const MegaMoeA2A3TilingData& info, uint32_t archCode)
@@ -2205,7 +2206,7 @@ static RoutedWorkspaceResult CalcRoutedWorkspace(const MegaMoeA2A3TilingData& in
     uint32_t n2 = info.K;
     uint32_t k2 = info.N / 2;
     uint64_t megeMoeWorkspace = 0;
-    std::optional<uint64_t> maskTilingKey;
+    std::optional<uint64_t> compactIndexTilingKey;
     if (archCode == SOC_ASCEND910_93) {
         SetA3WorkspaceSize(info, n2, k2, megeMoeWorkspace,
                            MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U));
@@ -2214,20 +2215,27 @@ static RoutedWorkspaceResult CalcRoutedWorkspace(const MegaMoeA2A3TilingData& in
                            MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U));
     }
 
-    // ===== Mask 路由 =====
-    if (!info.useBatchedDispatch && archCode == SOC_ASCEND910_93 && CanUseA3MaskRouting(info)) {
-        const bool blockedOutput = info.M >= MaskLayout::L1_TILE_M && info.K % MaskLayout::L1_TILE_N == 0 &&
-                                   info.recvRoundBudget >= std::min<uint64_t>(info.M, MOE_PERMUTE_CHUNK) * info.topK;
-        // 覆盖默认 key，最后两个字段分别控制 Mask 路由和列块输出。
-        maskTilingKey = GET_TPL_TILING_KEY(
+    // ===== CompactIndex 路由 =====
+    if (archCode == SOC_ASCEND910_93 && info.compactIndexLayout.indexStride != 0U) {
+        const uint64_t chunk = info.compactIndexLayout.chunkTokens;
+        const bool blockedOutput = chunk >= CompactIndexLayout::L1_TILE_M &&
+                                   info.K % CompactIndexLayout::L1_TILE_N == 0 &&
+                                   info.recvRoundBudget >= chunk * info.topK;
+        const bool useInt32 = info.compactIndexLayout.indexBytes == sizeof(int32_t);
+        compactIndexTilingKey = GET_TPL_TILING_KEY(
             static_cast<int64_t>(info.isTransposeW1), static_cast<int64_t>(info.isTransposeW2),
             static_cast<int64_t>(MEGA_MOE_QUANT_MODE_PER_TOKEN), static_cast<int64_t>(MEGA_MOE_QUANT_OUT_TYPE_INT8),
-            static_cast<int64_t>(archCode), true, blockedOutput);
-        megeMoeWorkspace +=
-            CalcMaskWorkspaceAddon(info.M, info.topK, info.worldSize, info.expertPerRank, info.recvRoundBudget);
+            static_cast<int64_t>(archCode), true, blockedOutput, useInt32);
+        OP_LOGI(K_INNER_DEBUG,
+                "[COMPACT_INDEX] selected: M=%u topK=%u EP=%u batch=%u chunk=%llu indexBytes=%u stride=%u key=%llu "
+                "compact=1",
+                info.M, info.topK, info.epWorldSize, info.useBatchedDispatch, static_cast<unsigned long long>(chunk),
+                info.compactIndexLayout.indexBytes, info.compactIndexLayout.indexStride,
+                static_cast<unsigned long long>(*compactIndexTilingKey));
+        megeMoeWorkspace += CalcCompactIndexWorkspaceAddon(info.recvRoundBudget);
     }
 
-    return {megeMoeWorkspace, maskTilingKey};
+    return {megeMoeWorkspace, compactIndexTilingKey};
 }
 
 static ge::graphStatus InitCommonTiling(gert::TilingContext* context, MegaMoeA2A3TilingData*& common,
@@ -2291,9 +2299,9 @@ static ge::graphStatus MegaMoeA2A3TilingFuncImpl(gert::TilingContext* context)
     OP_TILING_CHECK(workSpaces == nullptr, OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "Failed to get workspace sizes."),
                     return ge::GRAPH_FAILED);
 
-    auto [megeMoeWorkspace, maskTilingKey] = CalcRoutedWorkspace(info, archCode);
-    if (maskTilingKey.has_value()) {
-        context->SetTilingKey(*maskTilingKey);
+    auto [megeMoeWorkspace, compactIndexTilingKey] = CalcRoutedWorkspace(info, archCode);
+    if (compactIndexTilingKey.has_value()) {
+        context->SetTilingKey(*compactIndexTilingKey);
     }
     if (ConfigureDedupTiling(context, info, archCode, megeMoeWorkspace) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;

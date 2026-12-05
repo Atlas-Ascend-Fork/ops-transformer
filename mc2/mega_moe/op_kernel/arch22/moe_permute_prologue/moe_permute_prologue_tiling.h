@@ -23,17 +23,20 @@ namespace Mc2Tiling {
 
 constexpr int64_t MEGA_MOE_PERMUTE_CHUNK = 1024;
 
-namespace MegaMoeMask {
-constexpr uint32_t MAX_EP_WORLD_SIZE = 16;
-constexpr uint32_t MAX_TOPK = 8;
-constexpr uint32_t MAX_ROUTE_ROWS = 4096;
-constexpr uint32_t SLOT_ALIGN = 128;
-constexpr uint32_t MASK_STRIDE_ALIGN = 32;
-constexpr uint32_t L1_TILE_M = 128;
-constexpr uint32_t L1_TILE_N = 256;
+namespace MegaMoeCompactIndex {
+constexpr uint32_t MAX_EP_WORLD_SIZE = 16;          // 16：支持的 EP rank 数上限。
+constexpr uint32_t MAX_TOPK = 8;                    // 8：非 Batched Dispatch 每 token 的路由数上限。
+constexpr uint32_t MAX_ROUTE_ROWS = 4096;           // 4096：非 Batched Dispatch 的 token 数乘以 TopK 的上限。
+constexpr uint32_t BATCHED_MAX_TOKENS = 128 * 1024; // 128 × 1024：Batched Dispatch 每 rank 的 token 上限。
+constexpr uint32_t BATCHED_MAX_EXPERTS = 512;       // 512：Batched Dispatch 的全局专家数上限。
+constexpr uint32_t COMPACT_MAX_EXPERTS = 1024;      // 1024：非 Batched Dispatch 的全局专家数上限。
+constexpr uint32_t BATCHED_MAX_TOPK = 10;           // 10：Batched Dispatch 支持的最大每 token 路由数。
+constexpr uint32_t ROUTE_SLOT_BITS = 17; // 17：低位保存 chunk 内路由槽号，高位保存来源 rank。
+constexpr uint32_t L1_TILE_M = 128;      // 128：GMM 的 L1 行 tile 高度，分块写回要求至少一块。
+constexpr uint32_t L1_TILE_N = 256;      // 256：Combine 分块写回的列块宽度。
 
 static_assert(MAX_ROUTE_ROWS <= MEGA_MOE_PERMUTE_CHUNK * MAX_TOPK);
-} // namespace MegaMoeMask
+} // namespace MegaMoeCompactIndex
 
 // host 侧 TilingBase：推导 workspace
 // expandedX 行步长 rowStride 由 kernel 侧 MoePermutePrologue 按 ElementDst

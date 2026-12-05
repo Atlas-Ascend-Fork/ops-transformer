@@ -560,22 +560,26 @@ int64_t CalcLeastCclBufferSizeA2(int64_t maxRecvTokenNum, int64_t h, int64_t epW
 }
 
 int64_t CalcLeastCclBufferSizeA3(int64_t h, int64_t epWorldSize, bool isQuantRouting, int64_t bs, int64_t topK,
-                                 int64_t permuteChunk)
+                                 int64_t permuteChunk, int64_t compactIndexABytes = 0)
 {
     int64_t offsetTokenPerExpert = epWorldSize * CeilAlign(epWorldSize * MAX_EXPERTS_PER_RANK_A2A3 + 1, ALIGN_128) *
                                    static_cast<int64_t>(sizeof(int32_t));
 
     const int64_t chunkTokens = std::min(bs, permuteChunk);
-    int64_t offsetAAfterDispatch =
-        chunkTokens * topK * (isQuantRouting ? (h + ALIGN_512) : h * static_cast<int64_t>(sizeof(int16_t)));
-    int64_t offsetD = chunkTokens * topK * h * static_cast<int64_t>(sizeof(int16_t));
+    const int64_t offsetAAfterDispatch =
+        compactIndexABytes > 0 ?
+            compactIndexABytes :
+            chunkTokens * topK * (isQuantRouting ? (h + ALIGN_512) : h * static_cast<int64_t>(sizeof(int16_t)));
+    const int64_t offsetD = chunkTokens * topK * h * static_cast<int64_t>(sizeof(int16_t));
     int64_t offsetTensor = offsetAAfterDispatch + offsetD;
-    if (isQuantRouting) {
+    if (isQuantRouting && compactIndexABytes == 0) {
         offsetTensor += chunkTokens * topK * static_cast<int64_t>(sizeof(float));
     }
 
     int64_t offsetFlag = std::max(epWorldSize * ALIGN_512, SYNC_STATE_RESERVED_SIZE);
-
+    if (compactIndexABytes > 0) {
+        offsetFlag += epWorldSize * ALIGN_512;
+    }
     return (offsetTokenPerExpert + offsetTensor + offsetFlag + RESERVED_SPACE_SIZE + MB_SIZE) / MB_SIZE;
 }
 
@@ -1005,8 +1009,27 @@ int64_t GetMegaMoeCclBufferSize(int64_t epWorldSize, int64_t moeExpertNum, int64
         if (isA3) {
             // Batch shapes cover the 1024-token dedup window, including its alignment and guard row.
             // Other shapes retain the larger of ordinary and dedup capacity to cover fallback.
+            // The sizing API does not know weight type or output dtype. Cover the ordinary path and
+            // every eligible CompactIndex layout that can be used by invocations sharing this buffer.
             int64_t masterMb = CalcLeastCclBufferSizeA3(hidden, epWorldSize, isQuantRouting, numMaxTokensPerRank,
                                                         numTopk, permuteChunk);
+            auto reserveCompactIndex = [&](bool batched) {
+                if (!MegaMoeConfig::SupportsA3CompactIndexShape(batched, numMaxTokensPerRank, moeExpertNum, numTopk,
+                                                                epWorldSize)) {
+                    return;
+                }
+                const auto layout = MegaMoeConfig::GetA3CompactIndexWindowLayout(batched, numMaxTokensPerRank,
+                                                                                 moeExpertNum, numTopk, hidden);
+                masterMb = std::max(masterMb,
+                                    CalcLeastCclBufferSizeA3(hidden, epWorldSize, true, numMaxTokensPerRank, numTopk,
+                                                             MegaMoeConfig::GetPermuteChunk(batched), layout.aBytes));
+            };
+            if (isQuantRouting && combineCommMode == 0) { // 0：标准 Combine 通信模式。
+                reserveCompactIndex(false);
+                if (matchesBatchShape) {
+                    reserveCompactIndex(true);
+                }
+            }
             if (!matchesBatchShape && dispatchQuantMode != 0 && combineCommMode == 1) {
                 return std::max(masterMb,
                                 CalcLeastCclBufferSizeDedupA3(hidden, epWorldSize, numMaxTokensPerRank, numTopk));

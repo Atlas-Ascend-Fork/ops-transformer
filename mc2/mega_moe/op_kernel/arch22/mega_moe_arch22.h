@@ -99,15 +99,15 @@ __aicore__ inline void ConfigureDispatchBatch(Params& params)
 //   IS_A2_ : whether running on Atlas A2 (910B); false means A3 (910_93)
 #define MegaMoeClass \
     typename AType_, typename BType_, typename CType_, bool TB1_, bool TB2_, bool Nz_, bool IS_A2_, \
-        bool SharedGmm2Bf16_, typename SharedBType_, bool SharedW2Nz_, bool DedupOn_, bool MASK_ROUTING_, \
-        bool BLOCKED_OUTPUT_
+        bool SharedGmm2Bf16_, typename SharedBType_, bool SharedW2Nz_, bool DedupOn_, bool COMPACT_INDEX_ROUTING_, \
+        bool BLOCKED_OUTPUT_, typename CompactIndex_
 #define MegaMoeFunc \
     AType_, BType_, CType_, TB1_, TB2_, Nz_, IS_A2_, SharedGmm2Bf16_, SharedBType_, SharedW2Nz_, DedupOn_, \
-        MASK_ROUTING_, BLOCKED_OUTPUT_
+        COMPACT_INDEX_ROUTING_, BLOCKED_OUTPUT_, CompactIndex_
 
 template <typename AType_, typename BType_, typename CType_, bool TB1_, bool TB2_, bool Nz_, bool IS_A2_,
           bool SharedGmm2Bf16_ = false, typename SharedBType_ = BType_, bool SharedW2Nz_ = Nz_, bool DedupOn_ = false,
-          bool MASK_ROUTING_ = false, bool BLOCKED_OUTPUT_ = false>
+          bool COMPACT_INDEX_ROUTING_ = false, bool BLOCKED_OUTPUT_ = false, typename CompactIndex_ = int16_t>
 class MegaMoe {
 public:
     __aicore__ inline MegaMoe(){};
@@ -190,6 +190,7 @@ private:
     uint64_t maxOutputSize_;
     // 接收侧轮表份数上限 = ceil(PERMUTE_CHUNK*EP*min(topK,epr) / recvRoundBudget)，A3 接收端轮次切分用
     uint64_t recvRoundsMax_;
+    MegaMoeConfig::A3CompactIndexWindowLayout compactIndexLayout_;
     int32_t epWorldSize_;
     int32_t listLen_;
     uint32_t sharedExpertNum_;
@@ -222,6 +223,9 @@ private:
         // maxOutputSize 语义 = 单轮接收预算 B（recvRoundBudget）；接收行超出 B 由 kernel 接收端轮次切分处理
         maxOutputSize_ = common.recvRoundBudget;
         recvRoundsMax_ = common.recvRoundsMax;
+        if constexpr (COMPACT_INDEX_ROUTING_) {
+            compactIndexLayout_ = common.compactIndexLayout;
+        }
         // Dedup 布局透传（全路径读取；dedupOn=0 时全 0，kernel 走基线布局）
         useBatchedDispatch_ = common.useBatchedDispatch != 0U;
         dedupOn_ = common.dedupOn;
@@ -292,7 +296,7 @@ __aicore__ inline void MegaMoe<MegaMoeFunc>::Process()
             return;
         }
     }
-    if constexpr (!DedupOn_ && !MASK_ROUTING_) {
+    if constexpr (!DedupOn_) {
         if (useBatchedDispatch_) {
             ProcessDispatch<true>();
             return;
@@ -380,7 +384,7 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
 
     using TileCopy2 = Epilogue::Tile::TileCopy<ArchTag, CType, ScaleType, PerTokenScaleType, D2Type>;
     using IS_A2 = Epilogue::Block::IS_A2_T<IS_A2_>;
-    using MaskRoute = Epilogue::Block::MaskIndexedRouteTagT<BLOCKED_OUTPUT_>;
+    using CompactIndexRoute = Epilogue::Block::CompactIndexRouteTagT<BLOCKED_OUTPUT_, CompactIndex_>;
     using BlockEpilogue2 = std::conditional_t<
         IS_A2_ && isW4A8,
         Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy2, CType, PerTokenScaleType, D2Type, TileCopy2, IS_A2>,
@@ -388,9 +392,9 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
     using BlockEpilogue3 = std::conditional_t<
         isW4A8,
         Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy3, CType, PerTokenScaleType, D2Type, TileCopy2, IS_A2>,
-        std::conditional_t<MASK_ROUTING_,
+        std::conditional_t<COMPACT_INDEX_ROUTING_,
                            Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy3, CType, PerTokenScaleType, D2Type,
-                                                          TileCopy2, MaskRoute>,
+                                                          TileCopy2, CompactIndexRoute>,
                            Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy3, CType, PerTokenScaleType, D2Type,
                                                           TileCopy2, IS_A2>>>;
     // Dedup combine 行级 epilogue，仅 DedupOn_=true 实例的 DedupCombineV2 使用
@@ -562,6 +566,9 @@ __aicore__ inline void MegaMoe<MegaMoeFunc>::ConfigureSharedDispatch(Params& par
         params.sharedExpertNum = sharedExpertNum_;
         params.ptrMaskBuffer = maskBufferGM_;
         params.recvRoundsMax = recvRoundsMax_;
+        if constexpr (COMPACT_INDEX_ROUTING_) {
+            params.compactIndexLayout = compactIndexLayout_;
+        }
         // Dedup 布局透传（仅 A3 Params 具备 Dedup 字段；dedupOn=0 时全 0，
         // PeermemInfo/WorkspaceInfo 走基线布局）
         params.dedupOn = dedupOn_;

@@ -52,7 +52,7 @@
 #include "utils/layout3d.hpp"
 
 #include "moe_permute_prologue/moe_permute_prologue.hpp"
-#include "moe_permute_prologue/moe_mask_routing.hpp"
+#include "moe_permute_prologue/moe_compact_index_routing.hpp"
 #include "moe_permute_prologue/moe_permute_prologue_dedup.hpp"
 #include "utils/block_epilogue_w4a8post_pertoken_dedup.hpp"
 #include "unpermute/mc2_mega_moe_moe_token_unpermute.h"
@@ -92,15 +92,14 @@ constexpr uint16_t PERMUTE_CHUNK_FLAG_STRIDE = 0;
 constexpr int64_t PERMUTE_MAX_CORES = 128;
 
 // Atlas A3 (910_93) kernel.
-// Mask 接收状态由 DispatchAndCombine 写入、CopyMaskRows 读取，非 Mask 实例使用空基类。
+// CompactIndex 接收状态由 DispatchAndCombine 写入、CopyCompactIndexRows 读取，非 CompactIndex 实例使用空基类。
 template <bool ENABLED>
-struct MegaMoeMaskState {};
+struct MegaMoeCompactIndexState {};
 
 template <>
-struct MegaMoeMaskState<true> {
-    bool maskMultipleRounds_{false};
-    int64_t maskRoundIdx_{0};
-    uint32_t slotStride_{0};
+struct MegaMoeCompactIndexState<true> {
+    bool compactIndexMultipleRounds_{false};
+    int64_t compactIndexRoundIdx_{0};
 };
 
 struct MegaMoeDeferredEpilogue {
@@ -109,17 +108,19 @@ struct MegaMoeDeferredEpilogue {
     {}
 };
 
-// 默认关闭掩码路由，编译期开关由 Mask 后处理类型提供。
+// 默认关闭 CompactIndex 路由，编译期开关由对应的后处理类型提供。
 template <class Epilogue, class = void>
-struct MegaMoeMaskPolicy {
+struct MegaMoeCompactIndexPolicy {
+    using Index = int16_t;
     static constexpr bool enabled = false;
     static constexpr bool blockedOutput = false;
 };
 
 template <class Epilogue>
-struct MegaMoeMaskPolicy<Epilogue, std::void_t<decltype(Epilogue::MASK_ROUTING)>> {
-    static constexpr bool enabled = Epilogue::MASK_ROUTING;
-    static constexpr bool blockedOutput = Epilogue::MASK_BLOCKED_OUTPUT;
+struct MegaMoeCompactIndexPolicy<Epilogue, std::void_t<decltype(Epilogue::COMPACT_INDEX_ROUTING)>> {
+    using Index = typename Epilogue::CompactIndex;
+    static constexpr bool enabled = Epilogue::COMPACT_INDEX_ROUTING;
+    static constexpr bool blockedOutput = Epilogue::COMPACT_INDEX_BLOCKED_OUTPUT;
 };
 
 // DedupOn_：通信零冗余实例；false = 基线实例（if constexpr 裁剪后与基线逐位一致）。
@@ -128,19 +129,19 @@ template <class BlockMmad_, class BlockScheduler_, class ElementGroupList_, clas
           class BlockEpilogue2_, class BlockEpilogue3_, class SharedBf16Mmad_, class SharedBf16Epilogue_,
           bool SharedGmm2Bf16_, class SharedBlockMmad_, class SharedBlockEpilogue1_, class SharedBlockEpilogue2_,
           class BlockEpilogueDedup_, bool DedupOn_ = false, bool BatchedDispatch = false>
-class MegaMoeKernel : private MegaMoeMaskState<MegaMoeMaskPolicy<BlockEpilogue3_>::enabled> {
+class MegaMoeKernel : private MegaMoeCompactIndexState<MegaMoeCompactIndexPolicy<BlockEpilogue3_>::enabled> {
 public:
-    static constexpr bool MASK_ROUTING = MegaMoeMaskPolicy<BlockEpilogue3_>::enabled;
-    static constexpr bool BLOCKED_OUTPUT_ = MegaMoeMaskPolicy<BlockEpilogue3_>::blockedOutput;
+    static constexpr bool COMPACT_INDEX_ROUTING = MegaMoeCompactIndexPolicy<BlockEpilogue3_>::enabled;
+    static constexpr bool BLOCKED_OUTPUT_ = MegaMoeCompactIndexPolicy<BlockEpilogue3_>::blockedOutput;
+    using CompactIndex = typename MegaMoeCompactIndexPolicy<BlockEpilogue3_>::Index;
     using BlockMmad = BlockMmad_;
     using BlockEpilogueDedup = BlockEpilogueDedup_;
     using ArchTag = typename BlockMmad::ArchTag;
-    using MaskRouting = MoePermute::MoeMaskRouting<ArchTag>;
     using L1TileShape = typename BlockMmad::L1TileShape;
-    static_assert(!MASK_ROUTING || !DedupOn_, "A3 Mask and Dedup use different routed layouts");
-    static_assert(!MASK_ROUTING || (L1TileShape::M == Mc2Tiling::MegaMoeMask::L1_TILE_M &&
-                                    L1TileShape::N == Mc2Tiling::MegaMoeMask::L1_TILE_N),
-                  "A3 Mask tiling must match the kernel L1 tile");
+    static_assert(!COMPACT_INDEX_ROUTING || !DedupOn_, "A3 CompactIndex and Dedup use different routed layouts");
+    static_assert(!COMPACT_INDEX_ROUTING || (L1TileShape::M == Mc2Tiling::MegaMoeCompactIndex::L1_TILE_M &&
+                                             L1TileShape::N == Mc2Tiling::MegaMoeCompactIndex::L1_TILE_N),
+                  "A3 CompactIndex tiling must match the kernel L1 tile");
     using ElementA = typename BlockMmad::ElementA;
     using LayoutA = typename BlockMmad::LayoutA;
     using ElementB = typename BlockMmad::ElementB;
@@ -216,6 +217,7 @@ public:
         // maxOutputSize 语义为单轮接收预算 B；单个发送 chunk 内接收行数 R>B 时，
         // 由 AIV/AIC 各自从 chunk cumsumMM + B 推导轮数（ceil(R/B)）并串行多轮处理。
         uint64_t recvRoundsMax{1};
+        MegaMoeConfig::A3CompactIndexWindowLayout compactIndexLayout{};
         // for reuse workspace, gmm1 out preRow Stride use max(n,k)
         // single axis must lower than uint32, layoutC need uint32
         uint32_t gmmOutPreRowStride;
@@ -621,8 +623,8 @@ private:
     CATLASS_DEVICE void InitCombineMode(Params const& params)
     {
         isCombineV1 = false;
-        // Mask 实例使用 CombineV2 写回专家结果。
-        if constexpr (std::is_same_v<ElementB, int8_t> && !MASK_ROUTING) {
+        // CompactIndex 实例使用 CombineV2 写回专家结果。
+        if constexpr (std::is_same_v<ElementB, int8_t> && !COMPACT_INDEX_ROUTING) {
             isCombineV1 = true;
             constexpr int64_t kCombineV1SlotLimit = 4096;
             if (BatchedDispatch || params.problemShape.m() * params.topK <= kCombineV1SlotLimit) {
@@ -661,13 +663,14 @@ private:
         Detail::CopyGMToGMShared<ArchTag>(resource, dst, src, elemNum, ubMoveNum);
     }
 
-    CATLASS_DEVICE void PublishMaskDataReady(Params const& p);
+    CATLASS_DEVICE void PublishCompactIndexDataReady(Params const& p);
 
-    CATLASS_DEVICE void WaitMaskDataReady(Params const& p);
+    CATLASS_DEVICE void WaitCompactIndexDataReady(Params const& p);
 
-    CATLASS_DEVICE void ResetMaskDataReady(Params const& p);
-    CATLASS_DEVICE void CopyMaskRows(Params const& p, uint32_t srcRank, uint32_t expert, uint32_t rows,
-                                     uint32_t savedRow, uint64_t gmOffsetA, int32_t& pingpong);
+    CATLASS_DEVICE void ResetCompactIndexDataReady(Params const& p);
+    CATLASS_DEVICE void CopyCompactIndexRows(Params const& p, uint32_t srcRank, uint32_t expert, uint32_t rows,
+                                             uint32_t savedRow, uint64_t gmOffsetA, int32_t& pingpong,
+                                             uint32_t workerOffset = 0);
 
     template <typename T>
     CATLASS_DEVICE void CopyGMToGMPerToken(AscendC::GlobalTensor<T> dst, AscendC::GlobalTensor<float> dstScale,
@@ -737,53 +740,43 @@ private:
                                                             routingPadding_);
     }
 
-    // 取出各来源卡上属于本卡的专家计数，只有搬运描述由两条路径共用。
-    CATLASS_DEVICE void LoadExpertCountsForCumsum(AscendC::LocalTensor<int32_t>& countsUb,
-                                                  AscendC::GlobalTensor<int32_t>& tokenPerExpert,
-                                                  uint32_t expertPerRank, uint32_t rankId, uint32_t EP)
-    {
-        AscendC::DataCopyPad(countsUb, tokenPerExpert[rankId * expertPerRank],
-                             {U16(EP), U16(expertPerRank * sizeof(int32_t)),
-                              U16((paddedExpertNumAligned - expertPerRank) * sizeof(int32_t)), 0},
-                             {});
-    }
-
+    // 对各来源 rank 的专家计数求前缀和，并在 UB 内累加本 chunk 的专家 token 总数。
     CATLASS_DEVICE
     void GetCumsumForMMAIV(AscendC::GlobalTensor<int32_t>& tokenPerExpert, AscendC::GlobalTensor<int32_t>& result,
-                           uint32_t expertPerRank, uint32_t rankId, uint32_t EP)
+                           uint32_t expertPerRank, uint32_t rankId, uint32_t EP, GM_ADDR expertTokenNums)
     {
-        int32_t expertPerRankAligned = AlignUp(expertPerRank, 8);
-        AscendC::LocalTensor<int32_t> tmpBuffer1 = resource.ubBuf.template GetBufferByByte<int32_t>(0);
-        AscendC::LocalTensor<int32_t> tmpResult =
-            resource.ubBuf.template GetBufferByByte<int32_t>(EP * expertPerRank * sizeof(int32_t));
-#define U16(x) static_cast<uint16_t>(x)
+        const uint32_t stride = AlignUp(expertPerRank, 8); // 8：一个 32 B UB 数据块可存放 8 个 int32_t 计数。
+        const uint16_t expertRowBytes = U16(expertPerRank * sizeof(int32_t));
+        auto prefix = resource.ubBuf.template GetBufferByByte<int32_t>(0);
+        auto accumulated = resource.ubBuf.template GetBufferByByte<int32_t>(EP * stride * sizeof(int32_t));
+        AscendC::GlobalTensor<int32_t> gmAccumulated;
+        gmAccumulated.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(expertTokenNums));
+        const AscendC::DataCopyParams countCopy{1, expertRowBytes, 0, 0}; // 1：搬运一行累计计数，源和目的均无跨块间隔。
 
-        LoadExpertCountsForCumsum(tmpBuffer1, tokenPerExpert, expertPerRank, rankId, EP);
+        AscendC::DataCopyPad(
+            prefix, tokenPerExpert[rankId * expertPerRank],
+            {U16(EP), expertRowBytes, U16((paddedExpertNumAligned - expertPerRank) * sizeof(int32_t)), 0}, {});
+        AscendC::DataCopyPad(accumulated, gmAccumulated, countCopy, {});
+        SyncEvent<AscendC::HardEvent::MTE2_V>();
 
-        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
-
-        for (uint32_t i = 1; i < EP; ++i) {
-            AscendC::Add(tmpBuffer1[i * expertPerRankAligned], tmpBuffer1[i * expertPerRankAligned],
-                         tmpBuffer1[(i - 1) * expertPerRankAligned], expertPerRank);
+        for (uint32_t rank = 1; rank < EP; ++rank) { // 1：第 0 行已是首个 rank 的前缀和。
+            const uint32_t row = rank * stride;
+            AscendC::Add(prefix[row], prefix[row], prefix[row - stride], expertPerRank);
             AscendC::PipeBarrier<PIPE_V>();
         }
-
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-
-        AscendC::DataCopyPad(result, tmpBuffer1, {U16(EP), U16((expertPerRank) * sizeof(int32_t)), 0, 0});
-        // cumsumMM 写出落盘后再返回，消费方（dispatch/GMM）经 SyncAll 读取时数据已就绪
+        AscendC::Add(accumulated, accumulated, prefix[(EP - 1) * stride], expertPerRank);
+        SyncEvent<AscendC::HardEvent::V_MTE3>();
+        AscendC::DataCopyPad(result, prefix, {U16(EP), expertRowBytes, 0, 0});
+        AscendC::DataCopyPad(gmAccumulated, accumulated, countCopy);
         AscendC::PipeBarrier<PIPE_MTE3>();
+        if constexpr (COMPACT_INDEX_ROUTING) {
+            // The ready poll uses MTE2 to overwrite UB[0:32], shared with prefix.
+            SyncEvent<AscendC::HardEvent::MTE3_MTE2>();
+        }
     }
 
-    CATLASS_DEVICE
-    void GetMaskCumsumForMMAIV(AscendC::GlobalTensor<int32_t>& tokenPerExpert, AscendC::GlobalTensor<int32_t>& result,
-                               uint32_t expertPerRank, uint32_t rankId, uint32_t EP, GM_ADDR expertTokenNums);
-
-    // 将 tokenPerExpert / preSumBeforeRank 从 GM 搬入本核 UB 缓存（每 chunk 在
-    // AllGather + cumsum + SyncAll 之后由全部 AIV 核各刷一份），后续 dispatch /
-    // combine / epilogue 的标量读取一律走 UB，不再直接读 GM。
+    // AllGather 完成后，每个 AIV 核从 GM 缓存 tokenPerExpert 和所需的 preSumBeforeRank，
+    // 供后续 dispatch、combine 和 epilogue 在 UB 中读取。
     CATLASS_DEVICE void CacheRouteTablesToUb(Params const& params)
     {
         if (routeCacheNum == 0) {
@@ -799,7 +792,7 @@ private:
              static_cast<uint16_t>((paddedExpertNumAligned - params.expertPerRank) * sizeof(int32_t)), 0},
             {});
         // preSumBeforeRank 连续存放，整段搬入
-        if constexpr (!MASK_ROUTING) {
+        if constexpr (!COMPACT_INDEX_ROUTING) {
             AscendC::DataCopyPad(ubPreSumBeforeRankCache, preSumBeforeRank,
                                  {1, static_cast<uint16_t>(routeCacheNum * sizeof(int32_t)), 0, 0}, {});
         }
@@ -1629,7 +1622,7 @@ private:
                           int32_t runtimeRank, int32_t dedupPackElems, uint32_t numPerCore,
                           AscendC::LocalTensor<int32_t>& tmpBuffer)
     {
-        for (int32_t dstEpIdx = coreIdx; dstEpIdx < params.EP; dstEpIdx += (MASK_ROUTING ? commCoreNum : coreNum)) {
+        for (int32_t dstEpIdx = coreIdx; dstEpIdx < params.EP; dstEpIdx += commCoreNum) {
             if (dstEpIdx == runtimeRank || IsRankMasked(dstEpIdx)) {
                 continue;
             }
@@ -1722,9 +1715,9 @@ private:
             static_cast<int32_t>(DEDUP_PACK_SECTION_COUNT * dedupLayoutChunkTokens * params.topK);
         SendExpertCounts(params, localTokenPerExpertOffset, commCoreNum, runtimeRank, dedupPackElems, numPerCore,
                          tmpBuffer);
-        for (int32_t dstEpIdx = coreIdx; dstEpIdx < params.EP; dstEpIdx += (MASK_ROUTING ? commCoreNum : coreNum)) {
+        for (int32_t dstEpIdx = coreIdx; dstEpIdx < params.EP; dstEpIdx += commCoreNum) {
             ReadExpertCounts(dstEpIdx, runtimeRank, numPerCore, tmpBuffer);
-            if constexpr (MASK_ROUTING) {
+            if constexpr (COMPACT_INDEX_ROUTING) {
                 continue;
             }
             int32_t prevSum = 0;
@@ -1744,8 +1737,8 @@ private:
             // preSum 为 DMA 写，消费侧经 UB 缓存读取，由函数尾 SyncAll 收口可见，无需
             // DCCI；若改为跨核标量直读 GM，须加 DCCI 清洗。
         }
-
-        if constexpr (!MASK_ROUTING) {
+        // CompactIndex joins the metadata and quantization cores in CompactIndexPrologue.
+        if constexpr (!COMPACT_INDEX_ROUTING) {
             AscendC::SyncAll<true>();
         }
     }
@@ -1953,6 +1946,12 @@ private:
                 continue;
             row += first;
             rowInGroup += first;
+            if constexpr (COMPACT_INDEX_ROUTING) {
+                const uint64_t outputOffset = static_cast<uint64_t>(groupBase) * params.gmm1InputExpertSlotWidth +
+                                              static_cast<uint64_t>(rowInGroup) * params.problemShape.k();
+                CopyCompactIndexRows(params, peer, group, workerRows, row, outputOffset, pingpongIdx, first);
+                continue;
+            }
             const uint64_t sourceRow = ubPreSumBeforeRankCache.GetValue(peer * params.expertPerRank + group) + first;
             CopyDispatchedExpertRows(params, peer, row, groupBase, rowInGroup, sourceRow, workerRows, pingpongIdx,
                                      useBf16BatchCopy, bf16CopyStarted, bf16Slot);
@@ -1984,8 +1983,9 @@ private:
                 if (rowStart + rows > params.maxOutputSize) {
                     rows = params.maxOutputSize - rowStart;
                 }
-                uint32_t rowSrc =
-                    MASK_ROUTING ? 0 : ubPreSumBeforeRankCache.GetValue(dstEpIdx * params.expertPerRank + groupIdx);
+                uint32_t rowSrc = COMPACT_INDEX_ROUTING ?
+                                      0 :
+                                      ubPreSumBeforeRankCache.GetValue(dstEpIdx * params.expertPerRank + groupIdx);
                 GM_ADDR otherRankPtr = shmem(0, dstEpIdx);
                 AscendC::GlobalTensor<ElementABefore> gmRemoteA;
                 gmRemoteA.SetGlobalBuffer(reinterpret_cast<__gm__ ElementABefore*>(otherRankPtr + peermemInfo.offsetA));
@@ -2003,8 +2003,8 @@ private:
                     // quant 路径：远端行步长 k+512（行尾含 per-token scale）
                     int64_t gmOffsetPeer = rowSrc * (params.problemShape.k() + ALIGN_512);
                     int32_t ubMoveNum = 2;
-                    if constexpr (MASK_ROUTING) {
-                        CopyMaskRows(params, dstEpIdx, groupIdx, rows, rowStart, gmOffsetA, pingpongIdx);
+                    if constexpr (COMPACT_INDEX_ROUTING) {
+                        CopyCompactIndexRows(params, dstEpIdx, groupIdx, rows, rowStart, gmOffsetA, pingpongIdx);
                     } else {
                         CopyGMToGMPerToken(gmA[gmOffsetA], gmPerTokenScale1[rowStart], gmRemoteA[gmOffsetPeer], rows,
                                            params.problemShape.k(), ubMoveNum, pingpongIdx);
@@ -2079,7 +2079,7 @@ private:
 
     CATLASS_DEVICE
     void ProcessRecvRound(Params const& params, int64_t chunkIdx, bool runSharedActivation, bool finishSharedGmm2,
-                          bool resetMaskEpoch)
+                          bool resetCompactIndexReady)
     {
         int32_t runtimeRank = RuntimeRank(params);
         // 轮就绪信号：rounds==1 时即 chunk cumsum/路由就绪信号，rounds>1 时为轮表就绪信号
@@ -2109,13 +2109,13 @@ private:
             SharedGMM1Epilogue(params);
         }
         RunPostprocess<BatchedDispatch>(params, chunkIdx, dequantSum1, dequantSum2, finishSharedGmm2);
-        if constexpr (MASK_ROUTING) {
+        if constexpr (COMPACT_INDEX_ROUTING) {
             // 同一 chunk 的各轮共享计数和就绪槽位，最后一轮结束后再清零。
-            if (resetMaskEpoch) {
+            if (resetCompactIndexReady) {
                 exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::RESET_TOKEN_PER_EXPERT);
                 AscendC::PipeBarrier<PIPE_ALL>();
                 ResetTokenPerExpert(params.EP * paddedExpertNumAligned);
-                ResetMaskDataReady(params);
+                ResetCompactIndexDataReady(params);
             }
         }
         AscendC::SyncAll<true>();
@@ -2126,8 +2126,8 @@ private:
     }
 
     template <class CombineEpilogue>
-    CATLASS_DEVICE typename CombineEpilogue::Params MakeCombineEpilogueParams(Params const& params, int64_t chunkIdx,
-                                                                              int32_t runtimeRank, uint32_t n2)
+    CATLASS_DEVICE typename CombineEpilogue::Params MakeCombineEpilogueParams(Params const& params, int32_t runtimeRank,
+                                                                              uint32_t n2)
     {
         typename CombineEpilogue::Params epilogueParams3{
             static_cast<int32_t>(params.EP),
@@ -2141,12 +2141,10 @@ private:
             peermemInfo.offsetD,
             tokenPerExpertLayout};
         // epilogue 内 tokenPerExpert / preSumBeforeRank 标量读取走本核 UB 缓存
-        if constexpr (MASK_ROUTING) {
+        if constexpr (COMPACT_INDEX_ROUTING) {
             epilogueParams3.ptrRouteIndex = workspaceInfo.ptrRouteIndex;
             if constexpr (BLOCKED_OUTPUT_) {
-                const int64_t remaining = params.problemShape.m() - chunkIdx * PERMUTE_CHUNK;
-                const int64_t tokens = remaining < PERMUTE_CHUNK ? remaining : PERMUTE_CHUNK;
-                epilogueParams3.blockedRows = static_cast<uint32_t>(tokens * params.topK);
+                epilogueParams3.blockedRows = params.compactIndexLayout.chunkTokens * params.topK;
             }
         }
         epilogueParams3.useUbRouteCache = true;
@@ -2162,7 +2160,7 @@ private:
                                          CombineEpilogue& blockEpilogue3)
     {
         exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::COMBINE);
-        if constexpr (MASK_ROUTING) {
+        if constexpr (COMPACT_INDEX_ROUTING) {
             CombineSetFlag();
             CombineV2(params, blockEpilogue3);
         } else if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
@@ -2271,9 +2269,9 @@ private:
             reinterpret_cast<__gm__ int32_t*>(shmem() + peermemInfo.offsetPeerTokenPerExpert),
             static_cast<int32_t>(n2)};
 
-        auto epilogueParams3 = MakeCombineEpilogueParams<CombineEpilogue>(params, chunkIdx, runtimeRank, n2);
+        auto epilogueParams3 = MakeCombineEpilogueParams<CombineEpilogue>(params, runtimeRank, n2);
         uint32_t n = params.problemShape.n();
-        using EarlyEpilogue2 = std::conditional_t<MASK_ROUTING, MegaMoeDeferredEpilogue, BlockEpilogue2>;
+        using EarlyEpilogue2 = std::conditional_t<COMPACT_INDEX_ROUTING, MegaMoeDeferredEpilogue, BlockEpilogue2>;
         EarlyEpilogue2 blockEpilogue2(resource, epilogueParams2);
         CombineEpilogue blockEpilogue3(resource, epilogueParams3);
         exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::SWIGLU);
@@ -2431,7 +2429,7 @@ private:
         }
     }
 
-    CATLASS_DEVICE void MaskPrologue(Params const& p, int64_t tokenBase, uint32_t tokens, int64_t countOffset);
+    CATLASS_DEVICE void CompactIndexPrologue(Params const& p, int64_t tokenBase, uint32_t tokens, int64_t countOffset);
 
     template <uint32_t InputPadding>
     CATLASS_DEVICE void PermuteChunk(Params const& params, int64_t chunkTokens, int64_t tokenBase,
@@ -2526,10 +2524,9 @@ private:
             if constexpr (DedupOn_) {
                 RunDedupChunkPrologue(params, runtimeRank, bs, hidden, topK, chunkTokens, tokenBase,
                                       localTokenPerExpert);
-            } else if constexpr (MASK_ROUTING) {
-                this->slotStride_ = AlignUp(static_cast<uint32_t>(chunkTokens) * static_cast<uint32_t>(params.topK),
-                                            MaskRouting::SLOT_ALIGN);
-                MaskPrologue(params, tokenBase, chunkTokens, localTokenPerExpertOffset);
+            } else if constexpr (COMPACT_INDEX_ROUTING) {
+                compactSlotBase_ = tokenBase * topK;
+                CompactIndexPrologue(params, tokenBase, chunkTokens, localTokenPerExpertOffset);
             } else {
                 if constexpr (kRoutingIsQuant) {
                     if (routingPadding_ == BYTE_PER_BLK)
@@ -2541,60 +2538,23 @@ private:
                 }
             }
         }
-        if constexpr (MASK_ROUTING) {
-            AscendC::PipeBarrier<PIPE_ALL>();
-        } else {
+        if constexpr (!COMPACT_INDEX_ROUTING) {
             AscendC::SyncAll<true>();
         }
     }
 
     CATLASS_DEVICE
-    void AccumulateChunkExpertCounts(Params const& params)
-    {
-        if constexpr (!MASK_ROUTING) {
-            AscendC::GlobalTensor<int32_t> gmExpertTokenNums;
-            gmExpertTokenNums.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(params.ptrExpertTokenNums));
-            if (coreIdx == 0) {
-                AscendC::LocalTensor<int32_t> ubSum = resource.ubBuf.template GetBufferByByte<int32_t>(0);
-                AscendC::LocalTensor<int32_t> ubOut = resource.ubBuf.template GetBufferByByte<int32_t>(
-                    AlignUp(params.expertPerRank * sizeof(int32_t), UB_ALIGN));
-                const AscendC::DataCopyParams countCopy{
-                    1, static_cast<uint16_t>(params.expertPerRank * sizeof(int32_t)), 0, 0};
-                AscendC::DataCopyPad(ubSum, cumsumMM[(params.EP - 1) * params.expertPerRank], countCopy, {});
-                AscendC::DataCopyPad(ubOut, gmExpertTokenNums, countCopy, {});
-                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
-                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
-                AscendC::Add(ubOut, ubOut, ubSum, params.expertPerRank);
-                AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-                AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-                AscendC::DataCopyPad(gmExpertTokenNums, ubOut, countCopy);
-                AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(EVENT_ID0);
-                AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(EVENT_ID0);
-            }
-            AscendC::SyncAll<true>();
-        }
-    }
-
-    CATLASS_DEVICE
-    void PrepareChunkRoutes(Params const& params, int64_t localTokenPerExpertOffset, int32_t runtimeRank,
-                            int64_t chunkTokens, int64_t topK)
+    void PrepareChunkRoutes(Params const& params, int64_t localTokenPerExpertOffset, int32_t runtimeRank)
     {
         // counts all-gather + cumsum（chunk 局部，覆盖重算）
         exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::ALLGATHER_TOKEN_PER_EXPERT);
-        if constexpr (!MASK_ROUTING) {
+        if constexpr (!COMPACT_INDEX_ROUTING) {
             AllGatherTokenPerExpert(params, localTokenPerExpertOffset, coreNum);
         }
         if (coreIdx == 0) {
             exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::CUMSUM_TOKEN_PER_EXPERT);
-            if constexpr (MASK_ROUTING) {
-                GetMaskCumsumForMMAIV(tokenPerExpert, cumsumMM, params.expertPerRank, runtimeRank, params.EP,
-                                      params.ptrExpertTokenNums);
-            } else {
-                GetCumsumForMMAIV(tokenPerExpert, cumsumMM, params.expertPerRank, runtimeRank, params.EP);
-            }
-        }
-        if constexpr (!MASK_ROUTING) {
-            AscendC::SyncAll<true>();
+            GetCumsumForMMAIV(tokenPerExpert, cumsumMM, params.expertPerRank, runtimeRank, params.EP,
+                              params.ptrExpertTokenNums);
         }
         if constexpr (DedupOn_) {
             // FP/LP 每 chunk 清零（cot 键空间 EP·layoutChunkTokens，尾 chunk 不改步长，
@@ -2608,15 +2568,10 @@ private:
         }
         // 路由表刷新到本核 UB：此后 dispatch/combine/epilogue 的标量读取不再直接读 GM
         CacheRouteTablesToUb(params);
-        if constexpr (MASK_ROUTING) {
-            MaskRouting routing(resource, chunkTokens, topK, params.EP * params.expertPerRank, coreIdx, coreNum);
-            AscendC::GlobalTensor<uint8_t> masks;
-            masks.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(shmem() + peermemInfo.offsetMask));
-            AscendC::GlobalTensor<int32_t> maskIndicesGm;
-            maskIndicesGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(workspaceInfo.ptrMaskIndices));
-            routing.Expand(masks, maskIndicesGm, ubTokenPerExpertCache, params.EP, params.expertPerRank,
-                           expertPerRankAligned);
-            WaitMaskDataReady(params);
+        if constexpr (COMPACT_INDEX_ROUTING) {
+            WaitCompactIndexDataReady(params);
+        } else {
+            AscendC::SyncAll<true>();
         }
     }
 
@@ -2627,8 +2582,8 @@ private:
         // 此处 cumsumMM 仍指向 chunk 级缓冲，轮数推导必须在切换轮表之前完成；
         // AIC/AIV 两侧独立推导，结果一致，无需额外跨核通信。
         const int64_t numRecvRounds = ComputeNumRecvRounds(params);
-        if constexpr (MASK_ROUTING) {
-            this->maskMultipleRounds_ = numRecvRounds > 1;
+        if constexpr (COMPACT_INDEX_ROUTING) {
+            this->compactIndexMultipleRounds_ = numRecvRounds > 1;
         }
         // 接收轮次循环：rounds==1 时退化为原 chunk 局部流水（零回归）；rounds>1 时
         // 每轮先由 core0 生成轮表并切换全核视图，再执行轮内 dispatch/swiglu/combine。
@@ -2644,8 +2599,8 @@ private:
             }
             const auto sharedSchedule =
                 MegaMoeSharedGmm2::ForRound(params.sharedExpertNum, SharedGmm2Chunked(params), chunkIdx, roundIdx);
-            if constexpr (MASK_ROUTING) {
-                this->maskRoundIdx_ = roundIdx;
+            if constexpr (COMPACT_INDEX_ROUTING) {
+                this->compactIndexRoundIdx_ = roundIdx;
             }
             ProcessRecvRound(params, chunkIdx, sharedSchedule.activation, sharedSchedule.gmm2,
                              roundIdx + 1 >= numRecvRounds);
@@ -2709,7 +2664,8 @@ private:
             shmem() + peermemInfo.offsetD, workspaceInfo.expandedRowIdx,
             reinterpret_cast<GM_ADDR>(reinterpret_cast<__gm__ ElementTopkWeights*>(params.probs) + tokenBase * topK),
             reinterpret_cast<GM_ADDR>(params.ptrOutput + tokenBase * hidden), &tilingData, useAllCores,
-            workspaceInfo.ptrSharedResult, params.sharedExpertNum, params.ptrXActiveMask, bs, tokenBase);
+            workspaceInfo.ptrSharedResult, params.sharedExpertNum, params.ptrXActiveMask, bs, tokenBase,
+            BLOCKED_OUTPUT_ ? params.compactIndexLayout.chunkTokens * topK : 0);
         kernelMoeTokenUnpermuteOp.Process();
     }
 
@@ -2779,7 +2735,7 @@ private:
                                  {1, static_cast<uint16_t>(params.expertPerRank * sizeof(int32_t)), 0, 0});
             AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(EVENT_ID0);
             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(EVENT_ID0);
-            if constexpr (MASK_ROUTING) {
+            if constexpr (COMPACT_INDEX_ROUTING) {
                 SyncEvent<AscendC::HardEvent::MTE3_V>();
             }
         }
@@ -2830,10 +2786,9 @@ private:
             // 不改写输入 topk_ids）
             RunChunkPrologue(params, runtimeRank, bs, hidden, topK, chunkTokens, tokenBase, localTokenPerExpert,
                              localTokenPerExpertOffset);
-            PrepareChunkRoutes(params, localTokenPerExpertOffset, runtimeRank, chunkTokens, topK);
-            AccumulateChunkExpertCounts(params);
+            PrepareChunkRoutes(params, localTokenPerExpertOffset, runtimeRank);
             DispatchChunkRounds(params, chunkIdx);
-            if constexpr (!MASK_ROUTING) {
+            if constexpr (!COMPACT_INDEX_ROUTING) {
                 exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::RESET_TOKEN_PER_EXPERT);
                 ResetTokenPerExpert(params.EP * paddedExpertNumAligned);
             }
@@ -2900,10 +2855,10 @@ private:
     // CombineV2: selected when W4A8 (int4b_t), or ElementB == int8_t && m * topK <= 4096,
     //   or BF16/FP16 (all non-INT8 paths).
     template <class CombineEpilogue>
-    CATLASS_DEVICE void WriteMaskCombineRows(CombineEpilogue& blockEpilogue, GemmCoord const& blockCoord,
-                                             GemmCoord const& actualBlockShape, uint32_t groupIdx,
-                                             uint32_t preSrcExpertSum, uint32_t aivSubCoreIdx, int32_t m0,
-                                             int32_t m_rows, int32_t aiv_m_rows, uint32_t m_offset)
+    CATLASS_DEVICE void WriteCompactIndexCombineRows(CombineEpilogue& blockEpilogue, GemmCoord const& blockCoord,
+                                                     GemmCoord const& actualBlockShape, uint32_t groupIdx,
+                                                     uint32_t preSrcExpertSum, uint32_t aivSubCoreIdx, int32_t m0,
+                                                     int32_t m_rows, int32_t aiv_m_rows, uint32_t m_offset)
     {
         for (int32_t cur_row = 0; cur_row < aiv_m_rows;) {
             const int32_t rowUnits = cur_row + 1 < aiv_m_rows ? 2 : 1;
@@ -2941,9 +2896,9 @@ private:
             AscendC::CrossCoreWaitFlag<0x2>(flag_id);
         }
 
-        if constexpr (MASK_ROUTING) {
-            WriteMaskCombineRows(blockEpilogue, blockCoord, actualBlockShape, groupIdx, preSrcExpertSum, aivSubCoreIdx,
-                                 m0, m_rows, aiv_m_rows, m_offset);
+        if constexpr (COMPACT_INDEX_ROUTING) {
+            WriteCompactIndexCombineRows(blockEpilogue, blockCoord, actualBlockShape, groupIdx, preSrcExpertSum,
+                                         aivSubCoreIdx, m0, m_rows, aiv_m_rows, m_offset);
             return;
         }
         for (int32_t cur_row = 0; cur_row < aiv_m_rows; cur_row++) {
@@ -3103,7 +3058,7 @@ private:
                 workspaceOffset += params.maxOutputSize * sizeof(ElementPerTokenScale);
             }
 
-            if constexpr (MASK_ROUTING) {
+            if constexpr (COMPACT_INDEX_ROUTING) {
                 workspaceOffset =
                     RoundUp<ALIGN_512>(reinterpret_cast<uint64_t>(params.ptrWorkspace + workspaceOffset)) -
                     reinterpret_cast<uint64_t>(params.ptrWorkspace);
@@ -3253,12 +3208,14 @@ private:
                 offsetPeerPerTokenScale = 0;
                 offsetExpandedDstToSrcRow = params.offsetExpandedDstToSrcRow;
                 offsetD = params.dedupOffsetD;
-            } else if constexpr (RoutingIsQuant) {
-                offsetPeerPerTokenScale = offsetA + offsetASize;
-                offsetD = offsetPeerPerTokenScale + perTokenScaleSize;
-            } else {
-                offsetPeerPerTokenScale = 0;
-                offsetD = offsetA + offsetASize;
+            } else if constexpr (!COMPACT_INDEX_ROUTING) {
+                if constexpr (RoutingIsQuant) {
+                    offsetPeerPerTokenScale = offsetA + offsetASize;
+                    offsetD = offsetPeerPerTokenScale + perTokenScaleSize;
+                } else {
+                    offsetPeerPerTokenScale = 0;
+                    offsetD = offsetA + offsetASize;
+                }
             }
             // 两个offset倒排并固定大小防止清零的位置与下一个case需要的不相同
             // 这个flag在shmem中计算并使用
@@ -3267,24 +3224,23 @@ private:
         }
     };
 
-    struct MaskWorkspaceInfo : WorkspaceInfo {
-        GM_ADDR ptrMaskIndices{nullptr};
+    struct CompactIndexWorkspaceInfo : WorkspaceInfo {
         GM_ADDR ptrRouteIndex{nullptr};
 
-        CATLASS_DEVICE MaskWorkspaceInfo() {}
-        CATLASS_DEVICE MaskWorkspaceInfo(const Params& params);
+        CATLASS_DEVICE CompactIndexWorkspaceInfo() {}
+        CATLASS_DEVICE CompactIndexWorkspaceInfo(const Params& params);
     };
 
-    struct MaskPeermemInfo : PeermemInfo {
-        int64_t offsetMask{0};
+    struct CompactIndexPeermemInfo : PeermemInfo {
+        int64_t offsetCompactIndex{0};
         int64_t offsetDataReady{0};
 
-        CATLASS_DEVICE MaskPeermemInfo() {}
-        CATLASS_DEVICE MaskPeermemInfo(const Params& params, const HcclShmem<false>& shmem);
+        CATLASS_DEVICE CompactIndexPeermemInfo() {}
+        CATLASS_DEVICE CompactIndexPeermemInfo(const Params& params, const HcclShmem<false>& shmem);
     };
 
-    using RouteWorkspaceInfo = std::conditional_t<MASK_ROUTING, MaskWorkspaceInfo, WorkspaceInfo>;
-    using RoutePeermemInfo = std::conditional_t<MASK_ROUTING, MaskPeermemInfo, PeermemInfo>;
+    using RouteWorkspaceInfo = std::conditional_t<COMPACT_INDEX_ROUTING, CompactIndexWorkspaceInfo, WorkspaceInfo>;
+    using RoutePeermemInfo = std::conditional_t<COMPACT_INDEX_ROUTING, CompactIndexPeermemInfo, PeermemInfo>;
 
     Arch::Resource<ArchTag> resource;
 
@@ -3294,6 +3250,7 @@ private:
     // AIC 侧跨核 syncgmm flag 计数（与 AIV 侧 syncgmm1Idx 对齐；接收轮次切分后每轮归零，
     // flag 槽位按轮复用，见 AIC operator() 轮循环）
     uint16_t syncgmmIdx = 0;
+    uint32_t compactSlotBase_{0};
 
     Params params;
     RouteWorkspaceInfo workspaceInfo;
@@ -3318,7 +3275,7 @@ private:
     HcclShmem<false> shmem;
     int32_t paddedExpertNumAligned;
     static constexpr uint32_t routingPadding_ =
-        BatchedDispatch && std::is_same_v<ElementB, int8_t> ? BYTE_PER_BLK : ALIGN_512;
+        BatchedDispatch && !COMPACT_INDEX_ROUTING && std::is_same_v<ElementB, int8_t> ? BYTE_PER_BLK : ALIGN_512;
 
     bool isCombineV1;
 
@@ -3364,7 +3321,7 @@ private:
 // Dedup 构件类外成员定义（须在 MegaMoeKernel 完整定义之后包含；本文件为唯一包含点）
 #include "mega_moe_kernel_a3_dedup.hpp"
 
-// Mask 构件类外定义；本文件为唯一包含点。
-#include "mega_moe_kernel_a3_mask.hpp"
+// CompactIndex 构件类外定义；本文件为唯一包含点。
+#include "mega_moe_kernel_a3_compact_index.hpp"
 
 #endif // MEGA_MOE_KERNEL_HPP

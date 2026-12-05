@@ -60,6 +60,53 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr int64_t GetPermuteChunk(bool useBatchedDis
 {
     return useBatchedDispatch ? BATCHED_PERMUTE_CHUNK_TOKENS : DEFAULT_PERMUTE_CHUNK_TOKENS;
 }
+MEGA_MOE_POLICY_HOST_DEVICE constexpr int64_t GetA3CompactIndexMaxTokens(bool batched, int64_t topK)
+{
+    using namespace Mc2Tiling::MegaMoeCompactIndex;
+    return batched ? BATCHED_MAX_TOKENS : MAX_ROUTE_ROWS / topK;
+}
+
+MEGA_MOE_POLICY_HOST_DEVICE constexpr bool SupportsA3CompactIndexShape(bool batched, int64_t tokens, int64_t experts,
+                                                                       int64_t topK, int64_t ep)
+{
+    using namespace Mc2Tiling::MegaMoeCompactIndex;
+    return ep > 0 && ep <= MAX_EP_WORLD_SIZE && experts > 0 &&
+           experts <= (batched ? BATCHED_MAX_EXPERTS : COMPACT_MAX_EXPERTS) && topK > 0 &&
+           topK <= (batched ? BATCHED_MAX_TOPK : MAX_TOPK) && tokens > 0 &&
+           tokens <= GetA3CompactIndexMaxTokens(batched, topK);
+}
+
+MEGA_MOE_POLICY_HOST_DEVICE constexpr bool A3CompactUsesInt16(int64_t maxTokens, int64_t topK)
+{
+    return maxTokens * topK <= 32768; // 32768：int16_t 可保存从 0 到 32767 的槽号。
+}
+
+struct A3CompactIndexWindowLayout {
+    int64_t indexOffset; // Byte offset from A to the CompactIndex slots.
+    int64_t aBytes;      // Token-major quantized payload and CompactIndex slots.
+    uint32_t chunkTokens;
+    uint32_t indexStride; // Elements per (local expert, source rank).
+    uint32_t indexBytes;  // Bytes per index element.
+};
+
+MEGA_MOE_POLICY_HOST_DEVICE constexpr A3CompactIndexWindowLayout GetA3CompactIndexWindowLayout(
+    bool batched, int64_t maxTokens, int64_t experts, int64_t topK, int64_t hidden)
+{
+    constexpr int64_t windowAlign = 512; // 512：通信窗口内各数据区的对齐粒度，单位为字节。
+    constexpr int64_t indexAlign = 32;   // 32：索引槽按 UB 数据块的字节数向上对齐。
+    const int64_t permuteChunk = GetPermuteChunk(batched);
+    const int64_t chunkTokens = maxTokens < permuteChunk ? maxTokens : permuteChunk;
+    const int64_t indexBytes = A3CompactUsesInt16(maxTokens, topK) ? sizeof(int16_t) : sizeof(int32_t);
+    const int64_t indexStrideBytes = (maxTokens * indexBytes + indexAlign - 1) / indexAlign * indexAlign;
+    const int64_t tokenBytes =
+        chunkTokens * (hidden + windowAlign); // 每行 int8 token 附带 512 B 行尾保留区，包含量化 scale。
+    const int64_t indexOffset = (tokenBytes + windowAlign - 1) / windowAlign * windowAlign;
+    const int64_t indexEnd = indexOffset + indexStrideBytes * experts;
+    const int64_t aBytes = (indexEnd + windowAlign - 1) / windowAlign * windowAlign;
+    return {indexOffset, aBytes, static_cast<uint32_t>(chunkTokens),
+            static_cast<uint32_t>(indexStrideBytes / indexBytes), static_cast<uint32_t>(indexBytes)};
+}
+
 constexpr uint32_t SMALL_DISPATCH_EXPERTS = 16;
 constexpr uint32_t DEFAULT_DISPATCH_EXPERTS = 8;
 constexpr uint32_t FAST_PATH_MAX_BS = 64;
@@ -147,6 +194,7 @@ struct MegaMoeA2A3TilingData {
     // Independent shared intermediate width (2 * I_s).
     uint32_t sharedN;
     uint32_t useBatchedDispatch; // Final host-selected execution policy.
+    MegaMoeConfig::A3CompactIndexWindowLayout compactIndexLayout;
 };
 
 struct MegaMoeTilingDataQuant {

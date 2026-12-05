@@ -46,13 +46,13 @@ struct MegaMoeEntryTypes {
     static constexpr bool isW4A8 =
         std::is_same_v<DTYPE_WEIGHT1, AscendC::int4b_t> || std::is_same_v<DTYPE_WEIGHT1, int32_t>;
 
-    template <bool Dedup = false, bool MaskRouting = false, bool BlockedOutput = false>
+    template <bool Dedup = false, bool CompactRouting = false, bool BlockedOutput = false, typename Index = int16_t>
     using Kernel = MegaMoe<DTYPE_X, DTYPE_WEIGHT1, DTYPE_Y, TransposeW1, TransposeW2, isNz, isA2, sharedGmm2Bf16,
-                           DTYPE_SHARED_WEIGHT1, sharedW2Nz, Dedup, MaskRouting, BlockedOutput>;
+                           DTYPE_SHARED_WEIGHT1, sharedW2Nz, Dedup, CompactRouting, BlockedOutput, Index>;
 };
 
 template <bool TPL_IS_TRANSPOSE_W1, bool TPL_IS_TRANSPOSE_W2, int TPL_QUANT_MODE, int TPL_QUANT_OUT_TYPE, int TPL_ARCH,
-          bool TPL_MASK_ROUTING, bool TPL_MASK_BLOCKED_OUTPUT>
+          bool TPL_COMPACT_INDEX_ROUTING, bool TPL_COMPACT_INDEX_BLOCKED_OUTPUT, bool TPL_COMPACT_INDEX_INT32>
 __global__ __aicore__ void mega_moe(GM_ADDR context, GM_ADDR x, GM_ADDR topkIds, GM_ADDR topkWeights, GM_ADDR weight1,
                                     GM_ADDR weight2, GM_ADDR weightScales1, GM_ADDR weightScales2, GM_ADDR bias1,
                                     GM_ADDR bias2, GM_ADDR xActiveMask, GM_ADDR scales, GM_ADDR sharedWeight1,
@@ -73,8 +73,9 @@ __global__ __aicore__ void mega_moe(GM_ADDR context, GM_ADDR x, GM_ADDR topkIds,
     // instance out of this translation unit while A3 retains the packed W4A8 path.
     if constexpr (!Types::isA2) {
 #endif
-        if constexpr (TPL_MASK_ROUTING) {
-            using Kernel = typename Types::template Kernel<false, true, TPL_MASK_BLOCKED_OUTPUT>;
+        if constexpr (TPL_COMPACT_INDEX_ROUTING) {
+            using Index = std::conditional_t<TPL_COMPACT_INDEX_INT32, int32_t, int16_t>;
+            using Kernel = typename Types::template Kernel<false, true, TPL_COMPACT_INDEX_BLOCKED_OUTPUT, Index>;
             RunMegaMoeKernel<Kernel>(context, x, topkIds, topkWeights, weight1, weight2, weightScales1, weightScales2,
                                      bias1, bias2, xActiveMask, scales, sharedWeight1, sharedWeight2,
                                      sharedWeightScales1, sharedWeightScales2, sharedBias1, sharedBias2, maskBuffer,
