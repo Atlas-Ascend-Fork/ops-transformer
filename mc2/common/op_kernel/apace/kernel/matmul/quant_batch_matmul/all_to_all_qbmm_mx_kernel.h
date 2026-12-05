@@ -17,9 +17,11 @@
 
 #if ASC_DEVKIT_MAJOR >= 9
 #include "kernel_basic_intf.h"
+#include "adv_api/hccl/hccl_common.h"
 #else
 #include "kernel_operator.h"
 #include "kernel_operator_intf.h"
+#include "lib/hccl/hccl_common.h"
 #endif
 
 #include "blaze/gemm/utils/common_utils.h"
@@ -37,9 +39,10 @@ namespace Kernel {
 
 #define QBMM_MX_KERNEL_CLASS_TEM_PARAMS \
     template <class ProblemShape, class BlockMmad, class BlockScheduler, class BufferSyncManager, \
-              bool enableBufferReuse>
+              bool enableBufferReuse, AscendC::HcclServerType commMode>
 
-#define QBMM_MX_KERNEL_FUNC_TEM_PARAMS ProblemShape, BlockMmad, BlockScheduler, BufferSyncManager, enableBufferReuse
+#define QBMM_MX_KERNEL_FUNC_TEM_PARAMS \
+    ProblemShape, BlockMmad, BlockScheduler, BufferSyncManager, enableBufferReuse, commMode
 using namespace AscendC;
 using asc::te::get;
 
@@ -51,7 +54,8 @@ using asc::te::get;
  * 无需继承与 static_cast。
  */
 
-template <class ProblemShape, class BlockMmad, class BlockScheduler, class BufferSyncManager, bool enableBufferReuse>
+template <class ProblemShape, class BlockMmad, class BlockScheduler, class BufferSyncManager, bool enableBufferReuse,
+          AscendC::HcclServerType commMode = AscendC::HcclServerType::HCCL_SERVER_TYPE_END>
 class AllToAllQbmmMxKernel {
 public:
     __aicore__ inline AllToAllQbmmMxKernel() {}
@@ -60,6 +64,9 @@ public:
     static constexpr bool weightNz = BlockMmad::WEIGHT_NZ;
     static constexpr bool transA = BlockMmad::TRANS_A;
     static constexpr bool transB = BlockMmad::TRANS_B;
+
+    static constexpr bool isHcomm = commMode == AscendC::HcclServerType::HCCL_SERVER_TYPE_AICPU ||
+                                    commMode == AscendC::HcclServerType::HCCL_SERVER_TYPE_CCU;
 
     using BlockMmadParams = typename BlockMmad::Params;
     using L1Params = typename BlockMmad::L1Params;
@@ -132,8 +139,8 @@ public:
         GM_ADDR localScaleAGmAddr;
         uint32_t localMatmul; // 取值见 LocalMatmulMode
         uint32_t splitKNum;
-        MatmulMode matmulMode; // 1: LOCAL, 2: REMOTE, 3: DEFERRED_SYNC
-        uint32_t headTileSize;
+        MatmulMode matmulMode;    // 1: LOCAL, 2: REMOTE, 3: DEFERRED_SYNC
+        uint32_t headTileSize{0}; // URMA 环形缓冲区的块长
     };
 
     /**
@@ -175,9 +182,10 @@ private:
                                              Mc2Kernel::OpStateDump& opStateDump);
     __aicore__ inline void ProcessDeferredSyncBatch(const Params& params, BlockScheduler& bs,
                                                     Mc2Kernel::OpStateDump& opStateDump);
-    __aicore__ inline void ProcessRemoteBatch(const Params& params, BlockScheduler& bs,
-                                              Mc2Kernel::OpStateDump& opStateDump);
-    __aicore__ inline int32_t CalcDependTileIdx(int64_t mPos, uint32_t headTileSize, uint32_t totalTiles) const;
+    __aicore__ inline void ProcessRemoteBatch(const Params& params, Mc2Kernel::OpStateDump& opStateDump);
+    __aicore__ inline uint32_t GetTotalTiles(const LocalParams& localParams) const;
+    __aicore__ inline int32_t CalcDependTileIdx(int64_t mPos, const LocalParams& localParams,
+                                                uint32_t totalTiles) const;
     __aicore__ inline void TryUpdateTailTile(const Params& params, BlockScheduler& bs);
     __aicore__ inline void WaitDependTiles(uint32_t totalTiles, int32_t dependTileIdx, int32_t& readyTileIdx,
                                            uint64_t& dataSlotOffset, uint64_t& scaleSlotOffset,
@@ -229,8 +237,6 @@ __aicore__ inline void AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::Run
     if (isAtomicAdd_) {
         AscendC::SetAtomicAdd<CType>(); // 开启原子累加
     }
-    BlockScheduler bs(params.problemShape, params.schParams);
-
     BlockShape l0TileShape{params.qbmmParams.baseM, params.qbmmParams.baseN, params.qbmmParams.baseK, 0};
     mmadOp_.Init(params.problemShape, l0TileShape, params.l1Params, isBias_, params.qbmmParams.dbL0C > 1,
                  params.localParams.splitKNum);
@@ -240,11 +246,13 @@ __aicore__ inline void AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::Run
                        (params.localParams.localMatmul == LOCAL_MATMUL_GM_ACCUMULATE));
     bool deferredSync = (params.localParams.matmulMode == MatmulMode::DEFERRED_SYNC);
     if (localFirst) {
+        BlockScheduler bs(params.problemShape, params.schParams);
         ProcessLocalBatch(params, bs, opStateDump);
     } else if (deferredSync) {
+        BlockScheduler bs(params.problemShape, params.schParams);
         ProcessDeferredSyncBatch(params, bs, opStateDump);
     } else {
-        ProcessRemoteBatch(params, bs, opStateDump);
+        ProcessRemoteBatch(params, opStateDump);
     }
 
     if (isAtomicAdd_) {
@@ -348,10 +356,26 @@ __aicore__ inline void AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::Res
 }
 
 QBMM_MX_KERNEL_CLASS_TEM_PARAMS
-__aicore__ inline int32_t AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::CalcDependTileIdx(
-    int64_t mPos, uint32_t headTileSize, uint32_t totalTiles) const
+__aicore__ inline uint32_t AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::GetTotalTiles(
+    const LocalParams& localParams) const
 {
-    int32_t tileIdx = static_cast<int32_t>(mPos / headTileSize);
+    if constexpr (!isHcomm) {
+        return (localParams.originalM + localParams.headTileSize - 1) / localParams.headTileSize;
+    } else {
+        return bufferSyncMgr_.GetCommTileCount();
+    }
+}
+
+QBMM_MX_KERNEL_CLASS_TEM_PARAMS
+__aicore__ inline int32_t AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::CalcDependTileIdx(
+    int64_t mPos, const LocalParams& localParams, uint32_t totalTiles) const
+{
+    int32_t tileIdx;
+    if constexpr (!isHcomm) {
+        tileIdx = static_cast<int32_t>(mPos / localParams.headTileSize);
+    } else {
+        tileIdx = bufferSyncMgr_.GetCommTileIdx(static_cast<uint64_t>(mPos), localParams.originalM);
+    }
     if (tileIdx >= totalTiles) {
         tileIdx = totalTiles - 1;
     }
@@ -521,7 +545,7 @@ __aicore__ inline void AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::Pro
     uint64_t oriM = params.localParams.originalM;
     uint64_t scaleKLen = MxScaleKLen<AType>(asc::te::get<MNK_K>(params.problemShape));
 
-    uint32_t totalTiles = (oriM + params.localParams.headTileSize - 1) / params.localParams.headTileSize;
+    uint32_t totalTiles = GetTotalTiles(params.localParams);
     uint64_t winPerTurn = static_cast<uint64_t>(rankSize) * params.localParams.headTileSize;
     uint64_t layoutM = enableBufferReuse ? winPerTurn : (rankSize * oriM);
     uint64_t scaleLayoutM = enableBufferReuse ? winPerTurn : (rankSize * oriM);
@@ -574,7 +598,7 @@ __aicore__ inline void AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::Pro
         }
 
         int64_t blockM = asc::te::get<IDX_M_TILEIDX>(singleShape);
-        int32_t dependTileIdx = CalcDependTileIdx(mPos + blockM - 1, params.localParams.headTileSize, totalTiles);
+        int32_t dependTileIdx = CalcDependTileIdx(mPos + blockM - 1, params.localParams, totalTiles);
 
         // Phase 1: 本 rank 的 local A × 本 rank 的 B 段 → L0C（reset，remoteRankCnt=0）
         //          此处读 GM 的 localAGmAddr_，不依赖通信，可与 AIV 的 UDMA put 并行。
@@ -634,7 +658,7 @@ __aicore__ inline void AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::Pro
 
 QBMM_MX_KERNEL_CLASS_TEM_PARAMS
 __aicore__ inline void AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::ProcessRemoteBatch(
-    const Params& params, BlockScheduler& bs, Mc2Kernel::OpStateDump& opStateDump)
+    const Params& params, Mc2Kernel::OpStateDump& opStateDump)
 {
     // REMOTE 模式：低精度模式下遍历除本 Rank 外的所有其他卡发送过来的数据
     uint32_t rankId = params.localParams.rankId;
@@ -642,7 +666,7 @@ __aicore__ inline void AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::Pro
     uint64_t oriM = params.localParams.originalM;
     uint64_t scaleKLen = MxScaleKLen<AType>(asc::te::get<MNK_K>(params.problemShape));
 
-    uint32_t totalTiles = (oriM + params.localParams.headTileSize - 1) / params.localParams.headTileSize;
+    uint32_t totalTiles = GetTotalTiles(params.localParams);
     uint64_t winPerTurn = static_cast<uint64_t>(rankSize) * params.localParams.headTileSize;
     uint64_t layoutM = enableBufferReuse ? winPerTurn : (rankSize * oriM);
     uint64_t scaleLayoutM = enableBufferReuse ? winPerTurn : (rankSize * oriM);
@@ -667,104 +691,172 @@ __aicore__ inline void AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::Pro
     auto gmBias = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(biasGmAddr_), layoutBias);
     auto gmC = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(cGmAddr_), layoutC);
 
-    TryUpdateTailTile(params, bs);
     SetL2Cache(params.problemShape, params.qbmmParams.baseM, params.qbmmParams.baseN, params.l1Params.scaleKL1, gmB,
                gmScaleB, gmC);
 
-    BlockCoord blockIdx;
-    int64_t mPos = 0L;
-    int64_t nPos = 0L;
-    constexpr int64_t kPos = 0L;
+    bool splitByComm = false;
+    if constexpr (isHcomm) {
+        const uint64_t baseM = params.qbmmParams.baseM;
+        const uint64_t tailStart = (CeilDiv(oriM, baseM) - params.schParams.mBaseTailSplitCnt) * baseM;
+        for (uint32_t tile = 0; tile + 1 < totalTiles; ++tile) {
+            const uint64_t commEnd = bufferSyncMgr_.GetCommTileEnd(tile, oriM);
+            // M 轴尾块合并后，计算块边界的划分粒度由 baseM 变为 mTailMain。
+            const bool inMergedTail = params.schParams.mBaseTailSplitCnt > 1 && commEnd > tailStart;
+            if (inMergedTail ? (commEnd - tailStart) % params.schParams.mTailMain != 0 : commEnd % baseM != 0) {
+                splitByComm = true;
+                break;
+            }
+        }
+    }
     int32_t readyTileIdx = -1;
     uint64_t dataSlotOffset = 0;
     uint64_t scaleSlotOffset = 0;
-    // 遍历当前块的调度任务
-    while (bs.GetTileIdx(blockIdx)) {
-        BlockShape singleShape =
-            bs.template GetBlockShape<QuantMode::MX_PERGROUP_MODE, QuantMode::MX_PERGROUP_MODE, weightNz>(blockIdx);
-        if ((asc::te::get<IDX_M_TILEIDX>(singleShape) <= 0) || (asc::te::get<IDX_N_TILEIDX>(singleShape) <= 0)) {
-            break;
+    uint64_t tileStart = 0;
+    uint64_t startCore = 0;
+    const uint32_t scheduleCount = splitByComm ? totalTiles : 1;
+    for (uint32_t tile = 0; tile < scheduleCount; ++tile) {
+        uint64_t tileEnd = oriM;
+        if constexpr (isHcomm) {
+            if (splitByComm) {
+                tileEnd = bufferSyncMgr_.GetCommTileEnd(tile, oriM);
+            }
         }
-
-        opStateDump.DoDump(DUMP_FIELD_TURN_INC);
-        bs.GetTileCoord(blockIdx, mPos, nPos);
-
-        int64_t scaleBColPos = nPos;
-        if constexpr (IsHif4<AType>() && !transB) {
-            // HiF4+非转置(ND)修改: ScaleBND 布局下 scale 的硬件搬运(asc_copy_gm2l1_nd2nz)按 e8m0
-            // 半字栅格(2字节)计列偏移, 而张量 Slice 按 hif4_scale 元素栅格(4字节)计列坐标, nPos>0 时基址多偏 nPos*2
-            // 字节, 该 N tile 的 scale 整体错位。正确的列字节偏移 nPos*2 恰等于列坐标 (nPos>>1) 的 Slice 偏移
-            // (nPos>>1)*4, 故对 hif4+ND 将 Slice 列坐标折半, 与 ops-tensor kernel_qbmm_mx_without_batch.h
-            // 的既有同族修复(scaleAPos/scaleBPos 折半)保持同构。折半精确的前提是 nPos 恒偶: nPos = nBlockIdx*baseN +
-            // 尾拆偏移, hif4 ND 的 baseN 为 GetShapeWithDataType<hif4> 对齐后的偶数(64/256), 尾拆按 CUBE_BLOCK(16)
-            // 对齐, 均偶。行向(rank/K)偏移的行首在 4 字节栅格, 原生 Slice 计算正确, 保持不变; e8m0(C0=2, 列栅格天然 2
-            // 字节)与转置 DN(列偏移在 4 字节栅格)路径不受影响, 走原逻辑。
-            scaleBColPos = nPos >> 1;
+        ProblemShape scheduleShape{
+            splitByComm ? static_cast<int64_t>(tileEnd - tileStart) : asc::te::get<MNK_M>(params.problemShape),
+            asc::te::get<MNK_N>(params.problemShape), asc::te::get<MNK_K>(params.problemShape),
+            asc::te::get<MNK_B>(params.problemShape)};
+        auto scheduleParams = params.schParams;
+        if (splitByComm) {
+            // 每段只枚举普通 M/N 块，关闭整 M 尾块合并和末轮细分。
+            scheduleParams.mBaseTailSplitCnt = 1;
+            scheduleParams.mTailTile = 1;
+            scheduleParams.nTailTile = 1;
         }
+        BlockScheduler bs(scheduleShape, scheduleParams);
+        if (!splitByComm) {
+            TryUpdateTailTile(params, bs);
+        }
+        uint64_t computeTileIdx = 0;
+        if (splitByComm) {
+            // 从上一通信段留下的轮转位置继续分配计算核。
+            const uint64_t coreNum = AscendC::GetBlockNum();
+            const uint64_t coreIdx = AscendC::GetBlockIdx();
+            computeTileIdx = (coreIdx + coreNum - startCore) % coreNum;
+            startCore = (startCore + bs.GetTotalCnt()) % coreNum;
+        }
+        BlockCoord blockIdx;
+        int64_t mPos = 0L;
+        int64_t nPos = 0L;
+        constexpr int64_t kPos = 0L;
+        while (splitByComm ? computeTileIdx < static_cast<uint64_t>(bs.GetTotalCnt()) : bs.GetTileIdx(blockIdx)) {
+            if (splitByComm) {
+                // 沿用调度器的滑窗、蛇形遍历和 N 轴尾块布局。
+                const int64_t nBlocks =
+                    CeilDiv(asc::te::get<MNK_N>(scheduleShape), static_cast<int64_t>(scheduleParams.baseN));
+                const int64_t mBlocks = bs.GetTotalCnt() / nBlocks;
+                constexpr int64_t kSchedulerWindowLen = 1L;
+                const int64_t window = Min(kSchedulerWindowLen, mBlocks);
+                const int64_t mainRows = mBlocks / window - 1;
+                const int64_t row = Min(static_cast<int64_t>(computeTileIdx) / (nBlocks * window), mainRows);
+                const int64_t rowWindow = row < mainRows ? window : mBlocks - mainRows * window;
+                const int64_t inWindow = static_cast<int64_t>(computeTileIdx) - row * window * nBlocks;
+                const int64_t mBlock = row * window + inWindow % rowWindow;
+                const int64_t nBlock = inWindow / rowWindow;
+                blockIdx = BlockCoord{mBlock, (row & 1) ? nBlocks - 1 - nBlock : nBlock, 0, 0};
+                computeTileIdx += AscendC::GetBlockNum();
+            }
+            BlockShape singleShape =
+                bs.template GetBlockShape<QuantMode::MX_PERGROUP_MODE, QuantMode::MX_PERGROUP_MODE, weightNz>(blockIdx);
+            if ((asc::te::get<IDX_M_TILEIDX>(singleShape) <= 0) || (asc::te::get<IDX_N_TILEIDX>(singleShape) <= 0)) {
+                break;
+            }
 
-        int64_t blockM = asc::te::get<IDX_M_TILEIDX>(singleShape);
-        int32_t dependTileIdx = CalcDependTileIdx(mPos + blockM - 1, params.localParams.headTileSize, totalTiles);
-        // 切分输出块：地址基址已在外部按流水步偏移，此处仅按调度器位置切局部块
-        auto gmBlockC =
-            gmC.slice(asc::te::make_coord(mPos, nPos),
-                      asc::te::make_shape(asc::te::get<MNK_M>(singleShape), asc::te::get<MNK_N>(singleShape)));
-        auto gmBlockBias = gmBias.slice(asc::te::make_coord(0L, nPos),
-                                        asc::te::make_shape(1L, asc::te::get<IDX_N_TILEIDX>(singleShape)));
+            opStateDump.DoDump(DUMP_FIELD_TURN_INC);
+            bs.GetTileCoord(blockIdx, mPos, nPos);
+            mPos += tileStart;
 
-        // 等待当前 block 依赖的通信 tile 完成（去重：同一 tile 只 wait 一次）
-        WaitDependTiles(totalTiles, dependTileIdx, readyTileIdx, dataSlotOffset, scaleSlotOffset, opStateDump);
+            int64_t scaleBColPos = nPos;
+            if constexpr (IsHif4<AType>() && !transB) {
+                // HiF4+非转置(ND)修改: ScaleBND 布局下 scale 的硬件搬运(asc_copy_gm2l1_nd2nz)按 e8m0
+                // 半字栅格(2字节)计列偏移, 而张量 Slice 按 hif4_scale 元素栅格(4字节)计列坐标, nPos>0 时基址多偏 nPos*2
+                // 字节, 该 N tile 的 scale 整体错位。正确的列字节偏移 nPos*2 恰等于列坐标 (nPos>>1) 的 Slice 偏移
+                // (nPos>>1)*4, 故对 hif4+ND 将 Slice 列坐标折半, 与 ops-tensor kernel_qbmm_mx_without_batch.h
+                // 的既有同族修复(scaleAPos/scaleBPos 折半)保持同构。折半精确的前提是 nPos 恒偶: nPos = nBlockIdx*baseN
+                // + 尾拆偏移, hif4 ND 的 baseN 为 GetShapeWithDataType<hif4> 对齐后的偶数(64/256), 尾拆按
+                // CUBE_BLOCK(16) 对齐, 均偶。行向(rank/K)偏移的行首在 4 字节栅格, 原生 Slice 计算正确, 保持不变;
+                // e8m0(C0=2, 列栅格天然 2 字节)与转置 DN(列偏移在 4 字节栅格)路径不受影响, 走原逻辑。
+                scaleBColPos = nPos >> 1;
+            }
 
-        auto gmA = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ AType*>(
-                                            reinterpret_cast<__gm__ uint8_t*>(aGmAddr_) + dataSlotOffset)),
-                                        layoutA);
-        auto gmScaleA =
-            asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ ScaleType*>(
-                                     reinterpret_cast<__gm__ uint8_t*>(scaleAGmAddr_) + scaleSlotOffset)),
-                                 layoutScaleA);
-        auto remoteRankCnt = 0UL;
-        uint64_t rankMStep = enableBufferReuse ? params.localParams.headTileSize : oriM;
-        uint64_t mPosInLayout = enableBufferReuse ? (static_cast<uint64_t>(mPos) % params.localParams.headTileSize) :
-                                                    static_cast<uint64_t>(mPos);
-        uint64_t rankKOffset = 0;
-        uint64_t rankScaleKOffset = 0;
-        uint64_t rankDenseMOffset = 0;
-        for (uint64_t rank = 0; rank < rankSize; rank++) {
-            bool skip = (rank == rankId) && (params.localParams.localMatmul == LOCAL_MATMUL_GM_ACCUMULATE);
-            if (!skip) {
-                uint64_t actualMPos = rank * rankMStep + mPosInLayout;
-                uint64_t scaleActualMPos = rank * rankMStep + mPosInLayout;
-                // 从通信buffer上切片
-                auto gmBlockA = gmA.slice(
-                    asc::te::make_coord(actualMPos, kPos),
-                    asc::te::make_shape(asc::te::get<MNK_M>(singleShape), asc::te::get<MNK_K>(params.problemShape)));
-                auto gmBlockScaleA = gmScaleA.slice(asc::te::make_coord(scaleActualMPos, kPos),
-                                                    asc::te::make_shape(asc::te::get<MNK_M>(singleShape), scaleKLen));
+            int64_t blockM = asc::te::get<IDX_M_TILEIDX>(singleShape);
+            int32_t dependTileIdx = CalcDependTileIdx(mPos + blockM - 1, params.localParams, totalTiles);
+            // 切分输出块：地址基址已在外部按流水步偏移，此处仅按调度器位置切局部块
+            auto gmBlockC =
+                gmC.slice(asc::te::make_coord(mPos, nPos),
+                          asc::te::make_shape(asc::te::get<MNK_M>(singleShape), asc::te::get<MNK_N>(singleShape)));
+            auto gmBlockBias = gmBias.slice(asc::te::make_coord(0L, nPos),
+                                            asc::te::make_shape(1L, asc::te::get<IDX_N_TILEIDX>(singleShape)));
 
-                if (rank == rankId) {
-                    uint64_t denseMPos = rankDenseMOffset + static_cast<uint64_t>(mPos);
-                    gmBlockA = gmALocal.slice(asc::te::make_coord(denseMPos, kPos),
+            // 等待当前 block 依赖的通信 tile 完成（去重：同一 tile 只 wait 一次）
+            WaitDependTiles(totalTiles, dependTileIdx, readyTileIdx, dataSlotOffset, scaleSlotOffset, opStateDump);
+
+            auto gmA = asc::te::make_tensor(
+                asc::te::make_mem_ptr<asc::te::location::gm>(
+                    reinterpret_cast<__gm__ AType*>(reinterpret_cast<__gm__ uint8_t*>(aGmAddr_) + dataSlotOffset)),
+                layoutA);
+            auto gmScaleA =
+                asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ ScaleType*>(
+                                         reinterpret_cast<__gm__ uint8_t*>(scaleAGmAddr_) + scaleSlotOffset)),
+                                     layoutScaleA);
+            auto remoteRankCnt = 0UL;
+            uint64_t rankMStep = enableBufferReuse ? params.localParams.headTileSize : oriM;
+            uint64_t mPosInLayout = enableBufferReuse ?
+                                        (static_cast<uint64_t>(mPos) % params.localParams.headTileSize) :
+                                        static_cast<uint64_t>(mPos);
+            uint64_t rankKOffset = 0;
+            uint64_t rankScaleKOffset = 0;
+            uint64_t rankDenseMOffset = 0;
+            for (uint64_t rank = 0; rank < rankSize; rank++) {
+                bool skip = (rank == rankId) && (params.localParams.localMatmul == LOCAL_MATMUL_GM_ACCUMULATE);
+                if (!skip) {
+                    uint64_t actualMPos = rank * rankMStep + mPosInLayout;
+                    uint64_t scaleActualMPos = rank * rankMStep + mPosInLayout;
+                    // 从通信buffer上切片
+                    auto gmBlockA = gmA.slice(asc::te::make_coord(actualMPos, kPos),
                                               asc::te::make_shape(asc::te::get<MNK_M>(singleShape),
                                                                   asc::te::get<MNK_K>(params.problemShape)));
-                    gmBlockScaleA =
-                        gmScaleALocal.slice(asc::te::make_coord(denseMPos, kPos),
-                                            asc::te::make_shape(asc::te::get<MNK_M>(singleShape), scaleKLen));
+                    auto gmBlockScaleA =
+                        gmScaleA.slice(asc::te::make_coord(scaleActualMPos, kPos),
+                                       asc::te::make_shape(asc::te::get<MNK_M>(singleShape), scaleKLen));
+
+                    if (rank == rankId) {
+                        uint64_t denseMPos = rankDenseMOffset + static_cast<uint64_t>(mPos);
+                        gmBlockA = gmALocal.slice(asc::te::make_coord(denseMPos, kPos),
+                                                  asc::te::make_shape(asc::te::get<MNK_M>(singleShape),
+                                                                      asc::te::get<MNK_K>(params.problemShape)));
+                        gmBlockScaleA =
+                            gmScaleALocal.slice(asc::te::make_coord(denseMPos, kPos),
+                                                asc::te::make_shape(asc::te::get<MNK_M>(singleShape), scaleKLen));
+                    }
+
+                    auto gmBlockB = gmB.slice(asc::te::make_coord(rankKOffset, nPos),
+                                              asc::te::make_shape(asc::te::get<MNK_K>(params.problemShape),
+                                                                  asc::te::get<MNK_N>(singleShape)));
+                    auto gmBlockScaleB =
+                        gmScaleB.slice(asc::te::make_coord(rankScaleKOffset, scaleBColPos),
+                                       asc::te::make_shape(scaleKLen, asc::te::get<MNK_N>(singleShape)));
+
+                    // L0C上累加
+                    mmadOp_(gmBlockA, gmBlockB, gmBlockScaleA, gmBlockScaleB, gmBlockBias, gmBlockC, singleShape,
+                            remoteRankCnt);
+                    remoteRankCnt++;
                 }
-
-                auto gmBlockB = gmB.slice(
-                    asc::te::make_coord(rankKOffset, nPos),
-                    asc::te::make_shape(asc::te::get<MNK_K>(params.problemShape), asc::te::get<MNK_N>(singleShape)));
-                auto gmBlockScaleB = gmScaleB.slice(asc::te::make_coord(rankScaleKOffset, scaleBColPos),
-                                                    asc::te::make_shape(scaleKLen, asc::te::get<MNK_N>(singleShape)));
-
-                // L0C上累加
-                mmadOp_(gmBlockA, gmBlockB, gmBlockScaleA, gmBlockScaleB, gmBlockBias, gmBlockC, singleShape,
-                        remoteRankCnt);
-                remoteRankCnt++;
+                rankKOffset += asc::te::get<MNK_K>(params.problemShape);
+                rankScaleKOffset += scaleKLen;
+                rankDenseMOffset += oriM;
             }
-            rankKOffset += asc::te::get<MNK_K>(params.problemShape);
-            rankScaleKOffset += scaleKLen;
-            rankDenseMOffset += oriM;
         }
+        tileStart = tileEnd;
     }
 
     // 存在尾核没用满核，所以这里要等flag兜底

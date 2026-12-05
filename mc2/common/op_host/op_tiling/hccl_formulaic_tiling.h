@@ -16,6 +16,7 @@
 #define __HCCL_FORMULAIC_TILING_H__
 
 #pragma once
+#include <optional>
 #include "matmul_formulaic_tiling.h"
 #include "hccl_performance.h"
 #include "matmul_performance.h"
@@ -86,7 +87,7 @@ public:
     };
 
     // TilingMethods
-    void GenerateInitialPartition(bool smallDimAlignUp = false);
+    void GenerateInitialPartition(bool smallDimAlignUp = false, std::optional<double> alignRatio = std::nullopt);
     bool SetShortTileLen(bool noCutFlag = false);
     void NoCutTiling();
     void MaxTileCntUniform();
@@ -94,7 +95,8 @@ public:
     // 离散切分对齐 (AllGatherMatmul和MatmulReduceScatter算子)
     void AlignTileSmall();
     void AlignTileLarge();
-    void FitTileLengthDiscrete(bool smallDimAlignUp, bool goodLinearityShape, bool localAtFront = false);
+    void FitTileLengthDiscrete(bool smallDimAlignUp, bool goodLinearityShape, bool localAtFront = false,
+                               std::optional<double> alignRatio = std::nullopt);
     // 连续切分对齐 (MatmulAllReduce算子)
     void LargeBackTileCheck(bool soc310Flag, bool largeCalcCommRatio);
     void CalcShortTile();
@@ -148,6 +150,12 @@ public:
     void GetTiling();
 
     virtual ~OneCalcOneCommBase() {}
+
+protected:
+    virtual uint64_t GetMatmulEstimationMultiplier() const
+    {
+        return rankTileNum_;
+    }
 };
 
 #endif // __HCCL_FORMULAIC_TILING_H__

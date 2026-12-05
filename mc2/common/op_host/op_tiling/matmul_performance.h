@@ -132,15 +132,18 @@ public:
         return static_cast<uint32_t>(mmShapeInfo_.socVersion_2201); // 未识别arch兜底,语义同原catch-all
     }
 
-    std::string GetCalcTypeString()
+    std::string GetCalcTypeString(ge::DataType aType = ge::DT_UNDEFINED, ge::DataType bType = ge::DT_UNDEFINED)
     {
+        const std::string aDtypeSize =
+            aType == ge::DT_FLOAT4_E2M1 ? "0.5" : std::to_string(mmShapeInfo_.inMatrixADtypeSize);
+        const std::string bDtypeSize =
+            bType == ge::DT_FLOAT4_E2M1 ? "0.5" : std::to_string(mmShapeInfo_.inMatrixBDtypeSize);
         return std::to_string(GetFittingSeriesCode()) + "_" + std::to_string(static_cast<int>(calcType_)) + "_" +
-               std::to_string(mmShapeInfo_.inMatrixADtypeSize) + "_" + std::to_string(mmShapeInfo_.inMatrixBDtypeSize) +
-               "_" + std::to_string(mmShapeInfo_.outMatrixCDtypeSize);
+               aDtypeSize + "_" + bDtypeSize + "_" + std::to_string(mmShapeInfo_.outMatrixCDtypeSize);
     }
     // 根据输入shape，预测cube利用率（取值0 < cubeUtil_ < 1），再用利用率预测耗时
     // 耗时 = M * k * N / 频率 / 每cycle多少计算  /核数 / 利用率
-    void GetMachineParameters();
+    void GetMachineParameters(ge::DataType aType = ge::DT_UNDEFINED, ge::DataType bType = ge::DT_UNDEFINED);
     void CheckKvalueAlignVersion310P();
     void FindCubeUtil(uint64_t mSize, uint64_t rankTileNum, bool flagAllReduce, uint64_t* maxTileLen = nullptr);
     double FindCubeUtilByL2Usage(uint64_t mSize, uint64_t rankTileNum, uint64_t* maxTileLen = nullptr);

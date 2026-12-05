@@ -15,6 +15,8 @@
 #include "allto_all_formulaic_tiling.h"
 #include "mc2_log.h"
 
+constexpr uint64_t FULL_K_MATMUL_MULTIPLIER = 1U;
+
 /**
  * @brief 时间估算
  *
@@ -22,23 +24,21 @@
 void AlltoAllMM::EstimateKernelTime()
 {
     SetCommTimeFactor(); // 设置通信的时间因子
-    double totalMatmulTime = 0;
-    double totalTpTime = 0;
-    // 预测计算、通信任务耗时
-    if (socVersion_2201 == SocVersion_2201::SOC910_93) {
-        totalMatmulTime = EstimateTotalMatmulTime();
-        totalTpTime = EstimateTotalCommTime(); // 通信时间
-    } else {
-        // EstimateTotalMatmulTime单独估算的是matmul的计算时间，A5时，这里乘一个参数考虑重排的时间
-        totalMatmulTime = EstimateTotalMatmulTime() * COMPUTE_TIME_SCALE_FACTOR;
-        totalTpTime = EstimateTotalCommTime(); // 通信时间
+    double totalMatmulTime = useFullKMatmul_ ? matmulPerf_.MatmulTime(clusterInfo_.mValue, FULL_K_MATMUL_MULTIPLIER) :
+                                               EstimateTotalMatmulTime();
+    if (socVersion_2201 != SocVersion_2201::SOC910_93) {
+        // 计算侧耗时计入重排开销。
+        totalMatmulTime *= COMPUTE_TIME_SCALE_FACTOR;
     }
+    const double totalTpTime = EstimateTotalCommTime();
     ratioCalcComm_ =
         (std::max(totalTpTime, totalMatmulTime) /
          std::min(totalTpTime, totalMatmulTime)); // ratio=1时，通算平衡，完美掩盖；越大，计算或者通信的瓶颈越严重
-    if (totalMatmulTime >= totalTpTime) {
-        tilingM_.cutRes.shortTileAtBack = true;
-    }
+    isCalcBound_ = totalMatmulTime >= totalTpTime;
+    // AllToAll 在前时，计算受限就把短块放在开头，让 Matmul 更早启动。
+    // 通信受限就把短块放在末尾，缩短最后一批通信后的计算。
+    // Matmul 在前时，沿用计算受限短块后置、通信受限短块前置的规则。
+    tilingM_.cutRes.shortTileAtBack = isCommunicationBefore_ ? !isCalcBound_ : isCalcBound_;
 
     // 根据通信、计算耗时比例，调整切分约束
     // 2x compute time 中、大shape通过减少初始值的方式鼓励多切
@@ -52,6 +52,12 @@ void AlltoAllMM::EstimateKernelTime()
         tilingM_.SetMinLenByMax(FOUR_MBYTE / clusterInfo_.nValue);
     }
     PrintEstimateKernelTimeResult(totalMatmulTime, totalTpTime);
+}
+
+uint64_t AlltoAllMM::GetMatmulEstimationMultiplier() const
+{
+    // 通信后的 K 已包含 rank 扩展，计算量、利用率和最小块长均按单个本地 Matmul 估算。
+    return useFullKMatmul_ ? FULL_K_MATMUL_MULTIPLIER : OneCalcOneCommBase::GetMatmulEstimationMultiplier();
 }
 
 /**
@@ -103,19 +109,23 @@ void AlltoAllMM::SelectTilingMethod()
     if (tilingM_.SetShortTileLen()) { // 如果shape太小就不切
         return;
     }
-    // 流水配平，找到理论切分长度
-    if (tilingM_.cutRes.shortTileAtBack) {
-        ShortAtEndCalcBoundBalancing();
+    // 流水配平，找到理论切分长度。配平公式由 bound 类型决定，头尾位置由流水顺序决定。
+    const uint64_t matmulTileMultiplier = GetMatmulEstimationMultiplier();
+    if (isCalcBound_) {
+        const double targetTime = matmulPerf_.MatmulTime(tilingM_.cutRes.shortTileLen, matmulTileMultiplier);
+        tilingM_.cutRes.longTileLen = commPerf_.InverseCommTime(targetTime);
     } else {
-        ShortAtFrontCommBoundBalancing();
+        const double targetTime = commPerf_.CommTime(tilingM_.cutRes.shortTileLen);
+        tilingM_.cutRes.longTileLen = matmulPerf_.InverseMatmulTime(targetTime, matmulTileMultiplier);
     }
 
     // 生成切分
-    bool smallDimAlignUp = (rankDim_ <= MIN_COMM_RANKDIM) && tilingM_.cutRes.shortTileAtBack &&
+    bool smallDimAlignUp = (rankDim_ <= MIN_COMM_RANKDIM) && isCalcBound_ &&
                            (clusterInfo_.nValue < SMALL_SHAPE_BAR ||
                             clusterInfo_.kValue < SMALL_SHAPE_BAR); // 2p，计算Bound，且N轴或者K轴很小
     bool goodLinearityShape = (clusterInfo_.kValue * clusterInfo_.nValue >= LARGE_NK_BAR_BASE * ONE_MBYTE);
-    tilingM_.FitTileLengthDiscrete(smallDimAlignUp, goodLinearityShape);
+    const double alignRatio = isCalcBound_ ? ALIGN_RATIO_CALC_BOUND : ALIGN_RATIO_COMM_BOUND;
+    tilingM_.FitTileLengthDiscrete(smallDimAlignUp, goodLinearityShape, false, alignRatio);
     OP_LOGD("AlltoAll with Matmul",
             "Final cut: shortTileAtBack %d, longTileLen %lu"
             ", numLongTile %lu, shortTileLen %lu, numShortTile %lu",

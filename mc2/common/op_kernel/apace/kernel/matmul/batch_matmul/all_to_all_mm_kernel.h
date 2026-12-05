@@ -17,9 +17,11 @@
 
 #if ASC_DEVKIT_MAJOR >= 9
 #include "kernel_basic_intf.h"
+#include "adv_api/hccl/hccl_common.h"
 #else
 #include "kernel_operator.h"
 #include "kernel_operator_intf.h"
+#include "lib/hccl/hccl_common.h"
 #endif
 
 #include "blaze/gemm/utils/common_utils.h"
@@ -37,8 +39,9 @@ namespace Kernel {
 
 #define MM_KERNEL_CLASS_TEM_PARAMS \
     template <class ProblemShape, class BlockMmad, class BlockScheduler, class BufferSyncManager, \
-              bool enableBufferReuse>
-#define MM_KERNEL_FUNC_TEM_PARAMS ProblemShape, BlockMmad, BlockScheduler, BufferSyncManager, enableBufferReuse
+              bool enableBufferReuse, AscendC::HcclServerType commMode>
+#define MM_KERNEL_FUNC_TEM_PARAMS \
+    ProblemShape, BlockMmad, BlockScheduler, BufferSyncManager, enableBufferReuse, commMode
 
 using namespace AscendC;
 using asc::te::get;
@@ -61,7 +64,8 @@ using asc::te::get;
  *    - enableBufferReuse=false → [rank][tile] 全量窗口（hcomm）：窗口总 M = rankSize*oriM，rank 步长 = oriM。
  */
 
-template <class ProblemShape, class BlockMmad, class BlockScheduler, class BufferSyncManager, bool enableBufferReuse>
+template <class ProblemShape, class BlockMmad, class BlockScheduler, class BufferSyncManager, bool enableBufferReuse,
+          AscendC::HcclServerType commMode = AscendC::HcclServerType::HCCL_SERVER_TYPE_END>
 class AllToAllMmKernel {
 public:
     __aicore__ inline AllToAllMmKernel() {}
@@ -70,6 +74,9 @@ public:
     static constexpr bool weightNz = BlockMmad::WEIGHT_NZ_FORMAT;
     static constexpr bool transA = BlockMmad::TRANS_A;
     static constexpr bool transB = BlockMmad::TRANS_B;
+
+    static constexpr bool isHcomm = commMode == AscendC::HcclServerType::HCCL_SERVER_TYPE_AICPU ||
+                                    commMode == AscendC::HcclServerType::HCCL_SERVER_TYPE_CCU;
 
     using BlockMmadParams = typename BlockMmad::Params;
     using AType = typename BlockMmad::AType;
@@ -114,11 +121,11 @@ public:
     struct LocalParams {
         uint32_t rankId;
         uint32_t rankSize;
-        uint64_t originalM;    // 单卡负责的总 M 行数
-        GM_ADDR localAGmAddr;  // 本地输入基址
-        uint32_t localMatmul;  // 0: remote, 1: DEFERRED_SYNC 语义, 2: GM 累加
-        MatmulMode matmulMode; // LOCAL, REMOTE, DEFERRED_SYNC
-        uint32_t headTileSize;
+        uint64_t originalM;       // 单卡负责的总 M 行数
+        GM_ADDR localAGmAddr;     // 本地输入基址
+        uint32_t localMatmul;     // 0: remote, 1: DEFERRED_SYNC 语义, 2: GM 累加
+        MatmulMode matmulMode;    // LOCAL, REMOTE, DEFERRED_SYNC
+        uint32_t headTileSize{0}; // URMA 环形缓冲区的块长
     };
 
     /**
@@ -157,8 +164,7 @@ private:
                                              Mc2Kernel::OpStateDump& opStateDump);
     __aicore__ inline void ProcessDeferredSyncBatch(const Params& params, BlockScheduler& bs,
                                                     Mc2Kernel::OpStateDump& opStateDump);
-    __aicore__ inline void ProcessRemoteBatch(const Params& params, BlockScheduler& bs,
-                                              Mc2Kernel::OpStateDump& opStateDump);
+    __aicore__ inline void ProcessRemoteBatch(const Params& params, Mc2Kernel::OpStateDump& opStateDump);
 
     template <typename TensorALocal, typename TensorB, typename TensorBlockBias, typename TensorBlockC>
     __aicore__ inline void MmadSelfLocalRank(const Params& params, int64_t mPos, int64_t nPos, BlockShape& singleShape,
@@ -170,13 +176,14 @@ private:
                                            TensorA& gmA, TensorB& gmB, TensorBlockBias& gmBlockBias,
                                            TensorBlockC& gmBlockC);
 
-    __aicore__ inline void WaitDependTiles(const Params& params, uint32_t totalTiles, int32_t dependTileIdx,
-                                           int32_t& readyTileIdx, uint64_t& dataSlotOffset,
-                                           Mc2Kernel::OpStateDump& opStateDump);
-    __aicore__ inline void DrainWaitTiles(const Params& params, uint32_t totalTiles, int32_t& readyTileIdx,
-                                          uint64_t& dataSlotOffset, Mc2Kernel::OpStateDump& opStateDump);
+    __aicore__ inline void WaitDependTiles(uint32_t totalTiles, int32_t dependTileIdx, int32_t& readyTileIdx,
+                                           uint64_t& dataSlotOffset, Mc2Kernel::OpStateDump& opStateDump);
+    __aicore__ inline void DrainWaitTiles(uint32_t totalTiles, int32_t& readyTileIdx,
+                                          Mc2Kernel::OpStateDump& opStateDump);
 
-    __aicore__ inline int32_t CalcDependTileIdx(int64_t mPos, uint32_t headTileSize, uint32_t totalTiles) const;
+    __aicore__ inline uint32_t GetTotalTiles(const LocalParams& localParams) const;
+    __aicore__ inline int32_t CalcDependTileIdx(int64_t mPos, const LocalParams& localParams,
+                                                uint32_t totalTiles) const;
 
     template <typename TensorB, typename TensorC>
     __aicore__ inline void SetL2Cache(const ProblemShape& problemShape, uint64_t curBaseM, uint64_t baseN, TensorB& gmB,
@@ -207,8 +214,6 @@ __aicore__ inline void AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::Run(const Pa
         AscendC::SetAtomicAdd<CType>(); // 开启原子累加（模式3-REMOTE 单次 fixpipe 累加到 LOCAL 已写的 GM）
     }
 
-    BlockScheduler bs(params.problemShape, params.schParams);
-
     BlockMmadParams mmadParams = params.mmadParams;
 
     // GM累加模式（模式3-REMOTE）：bias 已在 LOCAL 阶段写入 GM，必须跳过，否则重复累加导致精度偏差。
@@ -225,11 +230,13 @@ __aicore__ inline void AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::Run(const Pa
     bool localFirst = ((params.localParams.matmulMode == MatmulMode::LOCAL) && (params.localParams.localMatmul == 2));
     bool deferredSync = (params.localParams.matmulMode == MatmulMode::DEFERRED_SYNC);
     if (localFirst) {
+        BlockScheduler bs(params.problemShape, params.schParams);
         ProcessLocalBatch(params, bs, opStateDump);
     } else if (deferredSync) {
+        BlockScheduler bs(params.problemShape, params.schParams);
         ProcessDeferredSyncBatch(params, bs, opStateDump);
     } else {
-        ProcessRemoteBatch(params, bs, opStateDump);
+        ProcessRemoteBatch(params, opStateDump);
     }
 
     if (isAtomicAdd_) {
@@ -265,11 +272,27 @@ __aicore__ inline void AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::ResetGmAddr(
 }
 
 MM_KERNEL_CLASS_TEM_PARAMS
+__aicore__ inline uint32_t AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::GetTotalTiles(
+    const LocalParams& localParams) const
+{
+    if constexpr (!isHcomm) {
+        return (localParams.originalM + localParams.headTileSize - 1) / localParams.headTileSize;
+    } else {
+        return bufferSyncMgr_.GetCommTileCount();
+    }
+}
+
+MM_KERNEL_CLASS_TEM_PARAMS
 __aicore__ inline int32_t AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::CalcDependTileIdx(int64_t mPos,
-                                                                                         uint32_t headTileSize,
+                                                                                         const LocalParams& localParams,
                                                                                          uint32_t totalTiles) const
 {
-    int32_t tileIdx = static_cast<int32_t>(mPos / headTileSize);
+    int32_t tileIdx;
+    if constexpr (!isHcomm) {
+        tileIdx = static_cast<int32_t>(mPos / localParams.headTileSize);
+    } else {
+        tileIdx = bufferSyncMgr_.GetCommTileIdx(static_cast<uint64_t>(mPos), localParams.originalM);
+    }
     if (tileIdx >= totalTiles) {
         tileIdx = totalTiles - 1;
     }
@@ -366,7 +389,7 @@ __aicore__ inline void AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::ProcessDefer
     uint64_t oriM = params.localParams.originalM;
 
     const uint32_t headTileSize = params.localParams.headTileSize;
-    const uint32_t totalTiles = (oriM + headTileSize - 1) / headTileSize;
+    const uint32_t totalTiles = GetTotalTiles(params.localParams);
     const uint64_t winPerTurn = static_cast<uint64_t>(rankSize) * headTileSize;
     const uint64_t winM = enableBufferReuse ? winPerTurn : static_cast<uint64_t>(rankSize) * oriM;
 
@@ -413,8 +436,8 @@ __aicore__ inline void AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::ProcessDefer
 
         // Phase 2: 在 self rank mmad 之后 wait，阻塞后续 shmem 读（去重：同一 tile 只 wait 一次）
         int64_t blockM = asc::te::get<IDX_M_TILEIDX>(singleShape);
-        int32_t dependTileIdx = CalcDependTileIdx(mPos + blockM - 1, headTileSize, totalTiles);
-        WaitDependTiles(params, totalTiles, dependTileIdx, readyTileIdx, dataSlotOffset, opStateDump);
+        int32_t dependTileIdx = CalcDependTileIdx(mPos + blockM - 1, params.localParams, totalTiles);
+        WaitDependTiles(totalTiles, dependTileIdx, readyTileIdx, dataSlotOffset, opStateDump);
 
         // 远程 A 基址随槽位偏移（复用模式 dataSlotOffset 逐 tile 前进；非复用恒 0）
         auto gmA = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ AType*>(
@@ -426,19 +449,19 @@ __aicore__ inline void AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::ProcessDefer
     }
 
     // 存在尾核没用满核，所以这里要等flag兜底
-    DrainWaitTiles(params, totalTiles, readyTileIdx, dataSlotOffset, opStateDump);
+    DrainWaitTiles(totalTiles, readyTileIdx, opStateDump);
 }
 
 MM_KERNEL_CLASS_TEM_PARAMS
 __aicore__ inline void AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::ProcessRemoteBatch(
-    const Params& params, BlockScheduler& bs, Mc2Kernel::OpStateDump& opStateDump)
+    const Params& params, Mc2Kernel::OpStateDump& opStateDump)
 {
     uint32_t rankId = params.localParams.rankId;
     uint32_t rankSize = params.localParams.rankSize;
     uint64_t oriM = params.localParams.originalM;
 
     const uint32_t headTileSize = params.localParams.headTileSize;
-    const uint32_t totalTiles = (oriM + headTileSize - 1) / headTileSize;
+    const uint32_t totalTiles = GetTotalTiles(params.localParams);
     const uint64_t winPerTurn = static_cast<uint64_t>(rankSize) * headTileSize;
 
     const uint64_t winM = enableBufferReuse ? winPerTurn : static_cast<uint64_t>(rankSize) * oriM;
@@ -459,79 +482,127 @@ __aicore__ inline void AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::ProcessRemot
 
     SetL2Cache(params.problemShape, params.mmTiling.baseM, params.mmTiling.baseN, gmB, gmC);
 
+    bool splitByComm = false;
+    if constexpr (isHcomm) {
+        const uint64_t mL1 = params.schParams.mL1;
+        const uint64_t normalRows = ((oriM + mL1 - 1) / mL1 - params.schParams.mBaseTailSplitCnt) * mL1;
+        for (uint32_t tile = 0; tile + 1 < totalTiles; ++tile) {
+            const uint64_t end = bufferSyncMgr_.GetCommTileEnd(tile, oriM);
+            // 每个 L1 计算任务都应位于单个通信块内，包括重新分配的 M 轴尾块任务。
+            if (end % mL1 != 0 || (params.schParams.mBaseTailSplitCnt > 1 && end > normalRows)) {
+                splitByComm = true;
+                break;
+            }
+        }
+    }
     int32_t readyTileIdx = -1;
     uint64_t dataSlotOffset = 0;
-    int64_t curBlockIdx = AscendC::GetBlockIdx();
-    if (curBlockIdx >= bs.GetCoreNums()) {
-        return;
-    }
-    int64_t coreNums = AscendC::GetBlockNum();
-
-    for (int64_t blockIdx = curBlockIdx; blockIdx < bs.GetBlockNums(); blockIdx += coreNums) {
-        auto singleShape = bs.template GetBlockShape<transB, BType>(blockIdx);
-        if ((asc::te::get<IDX_M_TILEIDX>(singleShape) <= 0) || (asc::te::get<IDX_N_TILEIDX>(singleShape) <= 0)) {
-            continue;
-        }
-        auto blockCoord = bs.GetBlockCoord(blockIdx);
-        int64_t mPos = asc::te::get<MNK_M>(blockCoord);
-        int64_t nPos = asc::te::get<MNK_N>(blockCoord);
-        auto gmBlockC = gmC.slice(asc::te::make_coord(mPos, nPos),
-                                  asc::te::make_shape(get<MNK_M>(singleShape), get<MNK_N>(singleShape)));
-        auto gmBlockBias = gmBias.slice(asc::te::make_coord(0L, nPos),
-                                        asc::te::make_shape(1L, asc::te::get<IDX_N_TILEIDX>(singleShape)));
-
-        // 等待当前 block 依赖的通信 tile 完成（去重：同一 tile 只 wait 一次）
-        int64_t blockM = asc::te::get<IDX_M_TILEIDX>(singleShape);
-        int32_t dependTileIdx = CalcDependTileIdx(mPos + blockM - 1, headTileSize, totalTiles);
-        WaitDependTiles(params, totalTiles, dependTileIdx, readyTileIdx, dataSlotOffset, opStateDump);
-
-        // 远程 A 基址随槽位偏移（复用模式 dataSlotOffset 逐 tile 前进；非复用恒 0）
-        auto gmA = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ AType*>(
-                                            reinterpret_cast<__gm__ uint8_t*>(aGmAddr_) + dataSlotOffset)),
-                                        layoutA);
-
-        // REMOTE 模式：遍历除本 Rank 外的所有其他卡发送过来的数据，L0C 累加，最后一个 rank 触发 fixpipe
-        opStateDump.DoDump(DUMP_FIELD_TURN_INC);
-        uint64_t rankMStep = enableBufferReuse ? static_cast<uint64_t>(headTileSize) : static_cast<uint64_t>(oriM);
-        uint64_t mPosInLayout =
-            enableBufferReuse ? (static_cast<uint64_t>(mPos) % headTileSize) : static_cast<uint64_t>(mPos);
-        uint32_t remoteRankCnt = 0;
-        for (uint64_t rank = 0; rank < rankSize; rank++) {
-            // 远程 A 按 comm 窗口寻址（布局由 enableBufferReuse 编译期选择）
-            uint64_t remoteMPos = rank * rankMStep + mPosInLayout;
-            // 从通信buffer上切片
-            auto gmBlockA = gmA.slice(asc::te::make_coord(remoteMPos, kPos),
-                                      asc::te::make_shape(get<MNK_M>(singleShape), get<MNK_K>(params.problemShape)));
-
-            if (rank == rankId) {
-                if (params.localParams.localMatmul == 2) {
-                    continue; // GM累加模式：self rank 已在 RunLocalMatmul 计算，REMOTE 阶段跳过
-                } else {
-                    // self 走本地 A（[rank][oriM] 布局，不经通信窗口）
-                    uint64_t selfMPos = rank * oriM + mPos;
-                    gmBlockA =
-                        gmALocal.slice(asc::te::make_coord(selfMPos, kPos),
-                                       asc::te::make_shape(get<MNK_M>(singleShape), get<MNK_K>(params.problemShape)));
-                }
+    const int64_t curBlockIdx = AscendC::GetBlockIdx();
+    const int64_t coreNums = AscendC::GetBlockNum();
+    uint64_t tileStart = 0;
+    int64_t startCore = 0;
+    const uint32_t scheduleCount = splitByComm ? totalTiles : 1;
+    for (uint32_t tile = 0; tile < scheduleCount; ++tile) {
+        uint64_t tileEnd = oriM;
+        if constexpr (isHcomm) {
+            if (splitByComm) {
+                tileEnd = bufferSyncMgr_.GetCommTileEnd(tile, oriM);
             }
-
-            auto gmBlockB = gmB.slice(asc::te::make_coord(rank * get<MNK_K>(params.problemShape), nPos),
-                                      asc::te::make_shape(get<MNK_K>(params.problemShape), get<MNK_N>(singleShape)));
-
-            // L0C上累加（splitKIdx==0 时 mmad 内部清零 L0C 并加 bias）
-            mmadOp_(gmBlockA, gmBlockB, gmBlockBias, gmBlockC, singleShape, nullptr, remoteRankCnt);
-            remoteRankCnt++;
         }
+        ProblemShape scheduleShape{
+            splitByComm ? static_cast<int64_t>(tileEnd - tileStart) : asc::te::get<MNK_M>(params.problemShape),
+            asc::te::get<MNK_N>(params.problemShape), asc::te::get<MNK_K>(params.problemShape),
+            asc::te::get<MNK_B>(params.problemShape)};
+        auto scheduleParams = params.schParams;
+        if (splitByComm) {
+            // 按通信块分段后，关闭基于整条 M 轴的尾块重分配和细分。
+            scheduleParams.mBaseTailSplitCnt = 1;
+            scheduleParams.mTailCnt = 1;
+            scheduleParams.nTailCnt = 1;
+        }
+        BlockScheduler bs(scheduleShape, scheduleParams);
+        if (!splitByComm && curBlockIdx >= bs.GetCoreNums()) {
+            return;
+        }
+        int64_t firstBlockIdx = curBlockIdx;
+        if (splitByComm) {
+            // 从上一通信段留下的轮转位置继续分配计算核。
+            firstBlockIdx = (curBlockIdx + coreNums - startCore) % coreNums;
+            startCore = (startCore + bs.GetBlockNums()) % coreNums;
+        }
+
+        for (int64_t blockIdx = firstBlockIdx; blockIdx < bs.GetBlockNums(); blockIdx += coreNums) {
+            auto singleShape = bs.template GetBlockShape<transB, BType>(blockIdx);
+            if ((asc::te::get<IDX_M_TILEIDX>(singleShape) <= 0) || (asc::te::get<IDX_N_TILEIDX>(singleShape) <= 0)) {
+                continue;
+            }
+            auto blockCoord = bs.GetBlockCoord(blockIdx);
+            int64_t mPos = asc::te::get<MNK_M>(blockCoord) + static_cast<int64_t>(tileStart);
+            int64_t nPos = asc::te::get<MNK_N>(blockCoord);
+            auto gmBlockC = gmC.slice(asc::te::make_coord(mPos, nPos),
+                                      asc::te::make_shape(get<MNK_M>(singleShape), get<MNK_N>(singleShape)));
+            auto gmBlockBias = gmBias.slice(asc::te::make_coord(0L, nPos),
+                                            asc::te::make_shape(1L, asc::te::get<IDX_N_TILEIDX>(singleShape)));
+
+            // 等待当前 block 依赖的通信 tile 完成（去重：同一 tile 只 wait 一次）
+            int64_t blockM = asc::te::get<IDX_M_TILEIDX>(singleShape);
+            int32_t dependTileIdx = CalcDependTileIdx(mPos + blockM - 1, params.localParams, totalTiles);
+            WaitDependTiles(totalTiles, dependTileIdx, readyTileIdx, dataSlotOffset, opStateDump);
+
+            // 远程 A 基址随槽位偏移（复用模式 dataSlotOffset 逐 tile 前进；非复用恒 0）
+            auto gmA = asc::te::make_tensor(
+                asc::te::make_mem_ptr<asc::te::location::gm>(
+                    reinterpret_cast<__gm__ AType*>(reinterpret_cast<__gm__ uint8_t*>(aGmAddr_) + dataSlotOffset)),
+                layoutA);
+
+            // REMOTE 模式：遍历除本 Rank 外的所有其他卡发送过来的数据，L0C 累加，最后一个 rank 触发 fixpipe
+            opStateDump.DoDump(DUMP_FIELD_TURN_INC);
+            uint64_t rankMStep = enableBufferReuse ? static_cast<uint64_t>(headTileSize) : static_cast<uint64_t>(oriM);
+            uint64_t mPosInLayout =
+                enableBufferReuse ? (static_cast<uint64_t>(mPos) % headTileSize) : static_cast<uint64_t>(mPos);
+            uint32_t remoteRankCnt = 0;
+            for (uint64_t rank = 0; rank < rankSize; rank++) {
+                // 远程 A 按 comm 窗口寻址（布局由 enableBufferReuse 编译期选择）
+                uint64_t remoteMPos = rank * rankMStep + mPosInLayout;
+                // 从通信buffer上切片
+                auto gmBlockA =
+                    gmA.slice(asc::te::make_coord(remoteMPos, kPos),
+                              asc::te::make_shape(get<MNK_M>(singleShape), get<MNK_K>(params.problemShape)));
+
+                if (rank == rankId) {
+                    if (params.localParams.localMatmul == 2) {
+                        continue; // GM累加模式：self rank 已在 RunLocalMatmul 计算，REMOTE 阶段跳过
+                    } else {
+                        // self 走本地 A（[rank][oriM] 布局，不经通信窗口）
+                        uint64_t selfMPos = rank * oriM + mPos;
+                        gmBlockA = gmALocal.slice(
+                            asc::te::make_coord(selfMPos, kPos),
+                            asc::te::make_shape(get<MNK_M>(singleShape), get<MNK_K>(params.problemShape)));
+                    }
+                }
+
+                auto gmBlockB =
+                    gmB.slice(asc::te::make_coord(rank * get<MNK_K>(params.problemShape), nPos),
+                              asc::te::make_shape(get<MNK_K>(params.problemShape), get<MNK_N>(singleShape)));
+
+                // L0C上累加（splitKIdx==0 时 mmad 内部清零 L0C 并加 bias）
+                mmadOp_(gmBlockA, gmBlockB, gmBlockBias, gmBlockC, singleShape, nullptr, remoteRankCnt);
+                remoteRankCnt++;
+            }
+        }
+        tileStart = tileEnd;
     }
 
     // 存在尾核没用满核，所以这里要等flag兜底
-    DrainWaitTiles(params, totalTiles, readyTileIdx, dataSlotOffset, opStateDump);
+    DrainWaitTiles(totalTiles, readyTileIdx, opStateDump);
 }
 
 MM_KERNEL_CLASS_TEM_PARAMS
-__aicore__ inline void AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::WaitDependTiles(
-    const Params& params, uint32_t totalTiles, int32_t dependTileIdx, int32_t& readyTileIdx, uint64_t& dataSlotOffset,
-    Mc2Kernel::OpStateDump& opStateDump)
+__aicore__ inline void AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::WaitDependTiles(uint32_t totalTiles,
+                                                                                    int32_t dependTileIdx,
+                                                                                    int32_t& readyTileIdx,
+                                                                                    uint64_t& dataSlotOffset,
+                                                                                    Mc2Kernel::OpStateDump& opStateDump)
 {
     // 等待当前 block 依赖的通信 tile 完成（去重：同一 tile 只 wait 一次）
     while (readyTileIdx < dependTileIdx) {
@@ -557,10 +628,8 @@ __aicore__ inline void AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::WaitDependTi
 }
 
 MM_KERNEL_CLASS_TEM_PARAMS
-__aicore__ inline void AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::DrainWaitTiles(const Params& params,
-                                                                                   uint32_t totalTiles,
+__aicore__ inline void AllToAllMmKernel<MM_KERNEL_FUNC_TEM_PARAMS>::DrainWaitTiles(uint32_t totalTiles,
                                                                                    int32_t& readyTileIdx,
-                                                                                   uint64_t& dataSlotOffset,
                                                                                    Mc2Kernel::OpStateDump& opStateDump)
 {
     // 存在尾核没用满核，所以这里要等flag兜底

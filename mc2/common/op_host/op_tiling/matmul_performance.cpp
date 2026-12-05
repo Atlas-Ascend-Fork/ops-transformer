@@ -25,6 +25,8 @@ const static std::map<std::string, double> CUBE_CALC_PER_CYCLE_MAP = {
     {"3_1_1_1_2", 8192},
     {"4_1_1_1_2", 8192},
     {"4_1_1_1_1", 8192}, // socType_calcType_matrixADtype_matrixBDtypeSize_matrixCDtype
+    {"4_1_0.5_0.5_2", 16384},
+    {"4_1_0.5_0.5_4", 16384},
 };
 
 const static std::map<std::string, L2CacheEstimateParameters> L2_PARAMETER_MAP = {
@@ -35,13 +37,13 @@ const static std::map<std::string, L2CacheEstimateParameters> L2_PARAMETER_MAP =
     {"4_1_1_1_2", L2CacheEstimateParameters{80, 128, 0.95, 0.85, 0.75}},
 };
 
-void MatmulPerformanceModel::GetMachineParameters()
+void MatmulPerformanceModel::GetMachineParameters(ge::DataType aType, ge::DataType bType)
 {
     mmShapeInfo_.computesPerCycle = MatmulPerformance::COMPUTES_PER_CYCLE;
-    auto key = GetCalcTypeString();
-    if (CUBE_CALC_PER_CYCLE_MAP.find(key) != CUBE_CALC_PER_CYCLE_MAP.end()) {
-        OP_LOGW("common", "cube calculation power mapping HIT\n");
-        mmShapeInfo_.computesPerCycle = CUBE_CALC_PER_CYCLE_MAP.at(key);
+    const auto it = CUBE_CALC_PER_CYCLE_MAP.find(GetCalcTypeString(aType, bType));
+    if (it != CUBE_CALC_PER_CYCLE_MAP.end()) {
+        OP_LOGI("common", "cube calculation power mapping HIT\n");
+        mmShapeInfo_.computesPerCycle = it->second;
         return;
     }
 }
