@@ -537,10 +537,6 @@ __aicore__ inline void MHC_PRE_SINKHORN_CUBE_COMPUTE_SPLIT_K_TEMPLATE_CLASS::Mma
     uint64_t mte1MEvent = MTE1_M_EVENT + (l0bLoopIdx_ % L0B_BUF_NUM);
     SetFlag<HardEvent::MTE1_M>(mte1MEvent);
     WaitFlag<HardEvent::MTE1_M>(mte1MEvent);
-    if (isHf32_) {
-        AscendC::SetHF32Mode(1);
-        AscendC::SetHF32TransMode(1);
-    }
     for (uint64_t mL0Offset = 0; mL0Offset < mmParams.curML1; mL0Offset += BLOCK_CUBE) {
         MmadParams mmadParams;
         mmadParams.m = BLOCK_CUBE;
@@ -554,7 +550,6 @@ __aicore__ inline void MHC_PRE_SINKHORN_CUBE_COMPUTE_SPLIT_K_TEMPLATE_CLASS::Mma
              l0a_[(l0aLoopIdx_ % L0A_BUF_NUM) * L0AB_BUF_OFFSET + mL0Offset * CeilAlign(kL0Size, 8)],
              l0b_[(l0bLoopIdx_ % L0AB_BUF_NUM) * L0AB_BUF_OFFSET + mL0Offset * CeilAlign(kL0Size, 8)], mmadParams);
     }
-    AscendC::SetHF32Mode(0);
 }
 
 MHC_PRE_SINKHORN_CUBE_COMPUTE_SPLIT_K_TEMPLATE_PARAM
