@@ -88,6 +88,23 @@ protected:
     ge::graphStatus CheckInput() override;
 
 private:
+    ge::graphStatus CheckPertensorFp32GroupSize(uint64_t groupSize);
+    ge::graphStatus CheckMxGroupSize(uint64_t groupSizeM, uint64_t groupSizeN, uint64_t groupSizeK);
+    ge::graphStatus CheckPerBlockGroupSize(uint64_t groupSizeM, uint64_t groupSizeN, uint64_t groupSizeK);
+    ge::graphStatus CheckHiF4GroupSize(uint64_t groupSizeM, uint64_t groupSizeN, uint64_t groupSizeK);
+    ge::graphStatus CheckScaleDimsForScene(const gert::StorageShape* scaleInv1Shape,
+                                           const gert::StorageShape* scaleInv2Shape) const;
+    ge::graphStatus CheckScaleDescDtype() const;
+    ge::graphStatus CheckHiF4ScalePair() const;
+    ge::graphStatus CheckX1ScaleShape(uint64_t firstDim, uint64_t secondDim, uint64_t thirdDim,
+                                      uint64_t ceilKAlign) const;
+    ge::graphStatus CheckX2ScaleShapeTransposed(uint64_t firstDim, uint64_t secondDim, uint64_t thirdDim,
+                                                uint64_t ceilKAlign) const;
+    ge::graphStatus CheckX2ScaleShapeNonTransposed(uint64_t firstDim, uint64_t secondDim, uint64_t thirdDim,
+                                                   uint64_t ceilKAlign) const;
+    ge::graphStatus PostTilingForHcomm();
+    void PrepareApaceCutRes();
+
     Mc2Tiling::AllGatherMatmulTilingDataFp8 allGatherMatmulTilingDataFp8Self_;
     Mc2Tiling::AllGatherMatmulTilingDataFp8* allGatherMatmulTilingDataFp8_;
     uint64_t myWorkSpaceSize_{0U};

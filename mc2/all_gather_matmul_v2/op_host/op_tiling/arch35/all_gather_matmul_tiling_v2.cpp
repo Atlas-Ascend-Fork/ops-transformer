@@ -265,23 +265,33 @@ void AllGatherMatmulTilingV2::PrintAllTilingData()
 ge::graphStatus AllGatherMatmulTilingV2::PostTiling()
 {
     if (!usingApaceImpl_) {
-#if MC2_DFX_ENABLE
-        allGatherMatmulTilingDataV2_->dumpInfo.workspaceLayout = workspaceLayout_;
-#endif
-        OP_LOGD(opName_, "Final tiling data size=%zu and context capacity size=%zu.",
-                sizeof(Mc2Tiling::AllGatherMatmulTilingDataV2), context_->GetRawTilingData()->GetCapacity());
-        context_->GetRawTilingData()->SetDataSize(sizeof(Mc2Tiling::AllGatherMatmulTilingDataV2));
-
-        OP_TILING_CHECK(
-            sizeof(Mc2Tiling::AllGatherMatmulTilingDataV2) % sizeof(uint64_t) != 0,
-            OP_LOGE(opName_, "Tiling data size[%zu] not aligned to 8.", sizeof(Mc2Tiling::AllGatherMatmulTilingDataV2)),
-            return ge::GRAPH_FAILED);
-        PrintAllTilingData();
-        context_->SetBlockDim(args_.aicCoreNum);
-        // 独占全核，设置以后会让所有核空闲以后才启动，有多核同步指令需要设置避免出现网络挂死
-        context_->SetScheduleMode(1);
-        return ge::GRAPH_SUCCESS;
+        return PostTilingForLegacy();
     }
+    return PostTilingForHcomm();
+}
+
+ge::graphStatus AllGatherMatmulTilingV2::PostTilingForLegacy()
+{
+#if MC2_DFX_ENABLE
+    allGatherMatmulTilingDataV2_->dumpInfo.workspaceLayout = workspaceLayout_;
+#endif
+    OP_LOGD(opName_, "Final tiling data size=%zu and context capacity size=%zu.",
+            sizeof(Mc2Tiling::AllGatherMatmulTilingDataV2), context_->GetRawTilingData()->GetCapacity());
+    context_->GetRawTilingData()->SetDataSize(sizeof(Mc2Tiling::AllGatherMatmulTilingDataV2));
+
+    OP_TILING_CHECK(
+        sizeof(Mc2Tiling::AllGatherMatmulTilingDataV2) % sizeof(uint64_t) != 0,
+        OP_LOGE(opName_, "Tiling data size[%zu] not aligned to 8.", sizeof(Mc2Tiling::AllGatherMatmulTilingDataV2)),
+        return ge::GRAPH_FAILED);
+    PrintAllTilingData();
+    context_->SetBlockDim(args_.aicCoreNum);
+    // 独占全核，设置以后会让所有核空闲以后才启动，有多核同步指令需要设置避免出现网络挂死
+    context_->SetScheduleMode(1);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AllGatherMatmulTilingV2::PostTilingForHcomm()
+{
     auto* outTilingData = context_->GetTilingData<Apace::hcommAllGatherMatmulTilingData>();
     OP_TILING_CHECK((outTilingData == nullptr), OP_LOGE(opName_, "Fail to get hcomm tiling data from context"),
                     return ge::GRAPH_FAILED);
