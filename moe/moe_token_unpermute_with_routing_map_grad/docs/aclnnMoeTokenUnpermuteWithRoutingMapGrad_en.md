@@ -84,7 +84,7 @@
 
 Each operator is split into a [two-phase API](../../../docs/en/context/two_phase_api.md). First, call the "aclnnMoeTokenUnpermuteWithRoutingMapGradGetWorkspaceSize" API to obtain the workspace size required for computation and the executor that contains the operator computation process. Then, call the "aclnnMoeTokenUnpermuteWithRoutingMapGrad" API to execute the computation.
 
-```c++
+```cpp
 aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGradGetWorkspaceSize(
     const aclTensor*   unpermutedTokensGrad,
     const aclTensor*   outIndex,
@@ -100,7 +100,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGradGetWorkspaceSize(
     aclOpExecutor**    executor)
 ```
 
-```c++
+```cpp
 aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGrad(
     void*          workspace,
     uint64_t       workspaceSize,
@@ -177,7 +177,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGrad(
     <tr>
     <td>permutedTokensOptional (aclTensor*)</td>
     <td>Optional input</td>
-    <td>Not required when input probsOptional is a null pointer. Pass a null pointer in this case.</td>
+    <td>Not required when input probsOptional is a null pointer. Pass a null pointer in this case. In the formula, permutedTokensOptional holds the values of the forward output permutedTokens.</td>
     <td>Same data type as unpermutedTokensGrad.</td>
     <td>BFLOAT16, FLOAT16, FLOAT</td>
     <td>ND</td>
@@ -227,7 +227,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGrad(
     <tr>
     <td>probsGradOutOptional (aclTensor*)</td>
     <td>Optional output.</td>
-    <td>Null pointer if probsOptional is not input. Gradient of the input probs.</td>
+    <td>Gradient of probsOptional. This pointer is null when probsOptional is omitted.</td>
     <td>Data type is the same as that of probsOptional.</td>
     <td>BFLOAT16, FLOAT16, FLOAT</td>
     <td>ND</td>
@@ -380,7 +380,6 @@ The sample code is for reference only. For details about compilation and executi
 #include <vector>
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_token_unpermute_with_routing_map_grad.h"
-#include <iostream>
 
 #define CHECK_RET(cond, return_expr)                                           \
   do {                                                                         \

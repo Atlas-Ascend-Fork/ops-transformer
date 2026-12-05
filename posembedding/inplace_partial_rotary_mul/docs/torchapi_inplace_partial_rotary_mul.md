@@ -39,7 +39,7 @@
 
     $$x_2 = x_{slice}[..., 1::2]$$
 
-    $$x_{rotate} = \text{cat}(-x_2, x_1)$$
+    $$x_{rotate}[..., ::2] = -x_2, \quad x_{rotate}[..., 1::2] = x_1$$
 
     $$x_{out} = x_{slice} \cdot \cos + x_{rotate} \cdot \sin$$
 
@@ -112,9 +112,9 @@ cann_ops_transformer.inplace_partial_rotary_mul(x, r1, r2, *, rotary_mode="inter
     D = 128
     slice_start = 0
     slice_end = 64
-
+    # 构造输入：x为待旋转张量(B,S,N,D)，r1为cos分量、r2为sin分量，最后一维长度等于切片长度end-start
     x = torch.randn(B, S, N, D, device="npu", dtype=torch.float16)
-    r1 = torch.randn(B, S, 1, slice_end - slice_start, device="npu", dtype=torch.float16)
+    r1 = torch.randn(B, S, 1, slice_end - slice_start, device="npu", dtype=torch.float16)  # 注意：BS1D形状仅Atlas A3/A2支持，Ascend 950产品需改用BSND/B1ND/B11D/111D形状
     r2 = torch.randn(B, S, 1, slice_end - slice_start, device="npu", dtype=torch.float16)
 
     inplace_partial_rotary_mul(

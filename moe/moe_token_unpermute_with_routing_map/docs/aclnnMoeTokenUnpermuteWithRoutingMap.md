@@ -47,11 +47,11 @@
   （1）probs不为None，paddedMode为true时：
 
   $$
-  permuteProbs  [i//capacity,sortedIndices[i]]=probs[i]
+  permuteProbs [i//capacity,sortedIndices[i]]=probs[i]
   $$
 
   $$
-  permutedTokens = permutedTokens  * permuteProbs
+  permutedTokens = permutedTokens * permuteProbs
   $$
 
   $$
@@ -73,7 +73,7 @@
   $$
 
   $$
-  permutedTokens = permutedTokens  * permuteProbs
+  permutedTokens = permutedTokens * permuteProbs
   $$
 
   $$
@@ -82,7 +82,7 @@
 
   $$
   if sortedIndices[i] >= 0:
-      unpermutedTokens[i//topK\_num] += permutedTokens[sortedIndices[i]] * permuteProbs[i]
+      unpermutedTokens[i//topK\_num] += permutedTokens[sortedIndices[i]]
   $$
 
   （3）probs为None，paddedMode为true时：
@@ -127,7 +127,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMap(
   void             *workspace,
   uint64_t          workspaceSize,
   aclOpExecutor    *executor,
-  const aclrtStream stream)
+  const aclrtStream stream);
 ```
 
 ## aclnnMoeTokenUnpermuteWithRoutingMapGetWorkspaceSize
@@ -170,7 +170,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMap(
       <td>sortedIndices（aclTensor*）</td>
       <td>输入</td>
       <td>表示输入输出token的映射关系。</td>
-      <td>paddedMode为false时要求索引取值范围[0，tokens_num * topK_num - 1]。<br>paddedMode为true时索引取值范围[0，tokens_num - 1]。</td>
+      <td>paddedMode为false时要求有效索引取值范围[0，tokens_num * topK_num - 1]，未使用的槽位以-1表示。<br>paddedMode为true时索引取值范围[0，tokens_num - 1]。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>paddedMode为false时：(tokens_num * topK_num)<br>paddedMode为true时：(experts_num * capacity)</td>
@@ -253,7 +253,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMap(
       <td>与probsOptional相同。</td>
       <td>BFLOAT16、FLOAT16、FLOAT</td>
       <td>ND</td>
-      <td>1</td>
+      <td>与probsOptional相同</td>
       <td>√</td>
     </tr>
     <tr>
@@ -457,7 +457,7 @@ int main() {
     void* outIndexDeviceAddr = nullptr;
     void* permuteTokenIdDeviceAddr = nullptr;
     void* permuteProbsDeviceAddr = nullptr;
-    //in
+    // 输入Tensor指针声明
     aclTensor* permutedTokens = nullptr;
     aclTensor* sortedIndices = nullptr;
     aclTensor* routingMapOptional = nullptr;
