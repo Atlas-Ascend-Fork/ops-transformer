@@ -65,15 +65,9 @@ __aicore__ inline void CopyInAttenMask(FagConstInfo& constInfo, FagRunInfo& runI
     }
 }
 
-template <typename T2, const uint32_t VECTOR_BASEM = 64, const uint32_t IS_ROPE = 0>
-__aicore__ inline void CopyInMaxSum(FagConstInfo& constInfo, FagRunInfo& runInfo,
-                                    TQue<QuePosition::VECIN, 1>& maxSumInQue, GlobalTensor<T2>& maxGm,
-                                    GlobalTensor<T2>& sumGm)
+template <typename T2, const uint32_t VECTOR_BASEM, const uint32_t IS_ROPE>
+__aicore__ inline void GetMaxSumOffset(FagConstInfo& constInfo, FagRunInfo& runInfo, int64_t& maxSumGmOffset)
 {
-    if (runInfo.commonRunInfo.halfS1RealSize == 0) {
-        return;
-    }
-    int64_t maxSumGmOffset = 0;
     if (constInfo.tndMaxSumLayout == MAX_SUM_TND) { // TND + TND
         int64_t dSize = constInfo.commonConstInfo.dSize;
         if constexpr (IS_ROPE) {
@@ -110,7 +104,12 @@ __aicore__ inline void CopyInMaxSum(FagConstInfo& constInfo, FagRunInfo& runInfo
                           runInfo.commonRunInfo.firstHalfS1RealSize * GetSubBlockIdx()) *
                          MAX_SUM_REDUCE_AXIS_SIZE / sizeof(T2);
     }
-    LocalTensor<T2> maxSumTensor = maxSumInQue.AllocTensor<T2>();
+}
+
+template <typename T2, const uint32_t VECTOR_BASEM>
+__aicore__ inline void CopySoftmaxStats(FagConstInfo& constInfo, FagRunInfo& runInfo, GlobalTensor<T2>& maxGm,
+                                        GlobalTensor<T2>& sumGm, int64_t maxSumGmOffset, LocalTensor<T2>& maxSumTensor)
+{
     if (constInfo.tndMaxSumLayout == MAX_SUM_TND) {
         uint32_t srcStride = constInfo.commonConstInfo.n2G * MAX_SUM_REDUCE_AXIS_SIZE - MAX_SUM_REDUCE_AXIS_SIZE;
         DataCopyPad(maxSumTensor, sumGm[maxSumGmOffset],
@@ -129,6 +128,20 @@ __aicore__ inline void CopyInMaxSum(FagConstInfo& constInfo, FagRunInfo& runInfo
                     {1, static_cast<uint16_t>(runInfo.commonRunInfo.halfS1RealSize * MAX_SUM_REDUCE_AXIS_SIZE), 0, 0},
                     {false, 0, 0, 0});
     }
+}
+
+template <typename T2, const uint32_t VECTOR_BASEM = 64, const uint32_t IS_ROPE = 0>
+__aicore__ inline void CopyInMaxSum(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                    TQue<QuePosition::VECIN, 1>& maxSumInQue, GlobalTensor<T2>& maxGm,
+                                    GlobalTensor<T2>& sumGm)
+{
+    if (runInfo.commonRunInfo.halfS1RealSize == 0) {
+        return;
+    }
+    int64_t maxSumGmOffset = 0;
+    GetMaxSumOffset<T2, VECTOR_BASEM, IS_ROPE>(constInfo, runInfo, maxSumGmOffset);
+    LocalTensor<T2> maxSumTensor = maxSumInQue.AllocTensor<T2>();
+    CopySoftmaxStats<T2, VECTOR_BASEM>(constInfo, runInfo, maxGm, sumGm, maxSumGmOffset, maxSumTensor);
     maxSumInQue.EnQue(maxSumTensor);
 }
 
@@ -189,24 +202,7 @@ __aicore__ inline void CopyInMaxSumWithSfmg(FagConstInfo& constInfo, FagRunInfo&
         sfmgGmOffset = maxSumGmOffset;
     }
     LocalTensor<T2> maxSumTensor = maxSumInQue.AllocTensor<T2>();
-    if (constInfo.tndMaxSumLayout == MAX_SUM_TND) {
-        uint32_t srcStride = constInfo.commonConstInfo.n2G * MAX_SUM_REDUCE_AXIS_SIZE - MAX_SUM_REDUCE_AXIS_SIZE;
-        DataCopyPad(maxSumTensor, sumGm[maxSumGmOffset],
-                    {static_cast<uint16_t>(runInfo.commonRunInfo.halfS1RealSize),
-                     static_cast<uint32_t>(MAX_SUM_REDUCE_AXIS_SIZE), static_cast<uint32_t>(srcStride), 0, 0},
-                    {false, 0, 0, 0});
-        DataCopyPad(maxSumTensor[VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE / sizeof(T2)], maxGm[maxSumGmOffset],
-                    {static_cast<uint16_t>(runInfo.commonRunInfo.halfS1RealSize),
-                     static_cast<uint32_t>(MAX_SUM_REDUCE_AXIS_SIZE), static_cast<uint32_t>(srcStride), 0, 0},
-                    {false, 0, 0, 0});
-    } else {
-        DataCopyPad(maxSumTensor, sumGm[maxSumGmOffset],
-                    {1, static_cast<uint16_t>(runInfo.commonRunInfo.halfS1RealSize * MAX_SUM_REDUCE_AXIS_SIZE), 0, 0},
-                    {false, 0, 0, 0});
-        DataCopyPad(maxSumTensor[VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE / sizeof(T2)], maxGm[maxSumGmOffset],
-                    {1, static_cast<uint16_t>(runInfo.commonRunInfo.halfS1RealSize * MAX_SUM_REDUCE_AXIS_SIZE), 0, 0},
-                    {false, 0, 0, 0});
-    }
+    CopySoftmaxStats<T2, VECTOR_BASEM>(constInfo, runInfo, maxGm, sumGm, maxSumGmOffset, maxSumTensor);
     DataCopyPad(maxSumTensor[VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE / sizeof(T2) << 1],
                 sfmgWorkspaceGm[sfmgGmOffset / 8], {1, static_cast<uint16_t>(VECTOR_BASEM * sizeof(T2)), 0, 0},
                 {false, 0, 0, 0});
@@ -224,6 +220,48 @@ pseInQue：pse分配Que，入参
 dstTensor：返回计算结果，出参
 srcTensor：VF输入，入参
 *************************/
+template <typename T1, typename T2, const bool IS_FP8_INPUT, const uint32_t IS_ATTEN_MASK, const uint32_t IS_PSE,
+          const uint32_t IS_DETER_OLD, const uint32_t VECTOR_BASEM, const uint32_t VECTOR_BASEN>
+__aicore__ inline void ApplyTensorPseSoftmax(FagConstInfo& constInfo, FagRunInfo& runInfo, PseInfo& pseInfo,
+                                             AttenMaskInfo& attenMaskInfo, TQue<QuePosition::VECIN, 1>& pseInQue,
+                                             LocalTensor<T2>& dstTensor, LocalTensor<T2>& srcTensor,
+                                             __gm__ uint8_t* pseSlope, LocalTensor<uint8_t>& attenMaskTensor,
+                                             LocalTensor<T1>& pseTensor, LocalTensor<T2>& maxSumTensor)
+{
+    constexpr uint16_t CONVERT_VECTOR_BASEN = static_cast<uint16_t>(VECTOR_BASEN);
+    float posShift;
+    float slopes;
+    // sparse mode 8非batch = 0下不需要加偏移
+    if ((pseInfo.pseType == 2 || pseInfo.pseType == 3) && constInfo.commonConstInfo.layoutType == TND &&
+        attenMaskInfo.compressMode == static_cast<uint8_t>(BAND_LEFT_UP_CASUAL) && runInfo.commonRunInfo.boIdx != 0) {
+        pseInfo.qStartIdx = 0;
+        pseInfo.kvStartIdx = 0;
+    }
+    ComputeInnerPseOffset<T2, T1, IS_PSE>(slopes, posShift, runInfo.commonRunInfo, constInfo.commonConstInfo, pseInfo,
+                                          pseSlope);
+    pseTensor = (pseInfo.pseType == 0 || pseInfo.pseType == 1) ? pseInQue.DeQue<T1>() : pseInQue.AllocTensor<T1>();
+    if (IS_FP8_INPUT) {
+        AscendC::MulsSelSimpleSoftMaxAligned256<T1, T2, CONVERT_VECTOR_BASEN, IS_ATTEN_MASK, IS_PSE, IS_DETER_OLD>(
+            dstTensor, maxSumTensor, maxSumTensor[VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE / sizeof(T2)], srcTensor,
+            pseTensor, attenMaskTensor, constInfo.scaleValue, constInfo.attenMaskMinValue,
+            runInfo.commonRunInfo.halfS1RealSize, runInfo.commonRunInfo.s2RealSize, pseInfo.pseType,
+            pseInfo.pseLayoutType, posShift, slopes);
+    } else if (runInfo.commonRunInfo.s2RealSize > 64) {
+        AscendC::MulsSelSimpleSoftMax<T1, T2, 128, IS_ATTEN_MASK, IS_PSE, IS_DETER_OLD>(
+            dstTensor, maxSumTensor, maxSumTensor[VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE / sizeof(T2)], srcTensor,
+            pseTensor, attenMaskTensor, constInfo.scaleValue, constInfo.attenMaskMinValue,
+            runInfo.commonRunInfo.halfS1RealSize, runInfo.commonRunInfo.s2RealSize, pseInfo.pseType,
+            pseInfo.pseLayoutType, posShift, slopes);
+    } else {
+        AscendC::MulsSelSimpleSoftMax<T1, T2, 64, IS_ATTEN_MASK, IS_PSE, IS_DETER_OLD>(
+            dstTensor, maxSumTensor, maxSumTensor[VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE / sizeof(T2)], srcTensor,
+            pseTensor, attenMaskTensor, constInfo.scaleValue, constInfo.attenMaskMinValue,
+            runInfo.commonRunInfo.halfS1RealSize, runInfo.commonRunInfo.s2RealSize, pseInfo.pseType,
+            pseInfo.pseLayoutType, posShift, slopes);
+    }
+    pseInQue.FreeTensor(pseTensor);
+}
+
 template <typename T1, typename T2, const bool IS_FP8_INPUT = false, const uint32_t IS_ATTEN_MASK = 0,
           const uint32_t IS_PSE = 0, const uint32_t IS_DETER_OLD = 0, const uint32_t VECTOR_BASEM = 64,
           const uint32_t VECTOR_BASEN = 128>
@@ -247,38 +285,9 @@ __aicore__ inline void CalculatePseMulsSelSimpleSoftMax(FagConstInfo& constInfo,
     LocalTensor<T2> maxSumTensor = maxSumInQue.DeQue<T2>();
     constexpr uint16_t CONVERT_VECTOR_BASEN = static_cast<uint16_t>(VECTOR_BASEN);
     if constexpr (IS_PSE) {
-        float posShift;
-        float slopes;
-        // sparse mode 8非batch = 0下不需要加偏移
-        if ((pseInfo.pseType == 2 || pseInfo.pseType == 3) && constInfo.commonConstInfo.layoutType == TND &&
-            attenMaskInfo.compressMode == static_cast<uint8_t>(BAND_LEFT_UP_CASUAL) &&
-            runInfo.commonRunInfo.boIdx != 0) {
-            pseInfo.qStartIdx = 0;
-            pseInfo.kvStartIdx = 0;
-        }
-        ComputeInnerPseOffset<T2, T1, IS_PSE>(slopes, posShift, runInfo.commonRunInfo, constInfo.commonConstInfo,
-                                              pseInfo, pseSlope);
-        pseTensor = (pseInfo.pseType == 0 || pseInfo.pseType == 1) ? pseInQue.DeQue<T1>() : pseInQue.AllocTensor<T1>();
-        if (IS_FP8_INPUT) {
-            AscendC::MulsSelSimpleSoftMaxAligned256<T1, T2, CONVERT_VECTOR_BASEN, IS_ATTEN_MASK, IS_PSE, IS_DETER_OLD>(
-                dstTensor, maxSumTensor, maxSumTensor[VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE / sizeof(T2)], srcTensor,
-                pseTensor, attenMaskTensor, constInfo.scaleValue, constInfo.attenMaskMinValue,
-                runInfo.commonRunInfo.halfS1RealSize, runInfo.commonRunInfo.s2RealSize, pseInfo.pseType,
-                pseInfo.pseLayoutType, posShift, slopes);
-        } else if (runInfo.commonRunInfo.s2RealSize > 64) {
-            AscendC::MulsSelSimpleSoftMax<T1, T2, 128, IS_ATTEN_MASK, IS_PSE, IS_DETER_OLD>(
-                dstTensor, maxSumTensor, maxSumTensor[VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE / sizeof(T2)], srcTensor,
-                pseTensor, attenMaskTensor, constInfo.scaleValue, constInfo.attenMaskMinValue,
-                runInfo.commonRunInfo.halfS1RealSize, runInfo.commonRunInfo.s2RealSize, pseInfo.pseType,
-                pseInfo.pseLayoutType, posShift, slopes);
-        } else {
-            AscendC::MulsSelSimpleSoftMax<T1, T2, 64, IS_ATTEN_MASK, IS_PSE, IS_DETER_OLD>(
-                dstTensor, maxSumTensor, maxSumTensor[VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE / sizeof(T2)], srcTensor,
-                pseTensor, attenMaskTensor, constInfo.scaleValue, constInfo.attenMaskMinValue,
-                runInfo.commonRunInfo.halfS1RealSize, runInfo.commonRunInfo.s2RealSize, pseInfo.pseType,
-                pseInfo.pseLayoutType, posShift, slopes);
-        }
-        pseInQue.FreeTensor(pseTensor);
+        ApplyTensorPseSoftmax<T1, T2, IS_FP8_INPUT, IS_ATTEN_MASK, IS_PSE, IS_DETER_OLD, VECTOR_BASEM, VECTOR_BASEN>(
+            constInfo, runInfo, pseInfo, attenMaskInfo, pseInQue, dstTensor, srcTensor, pseSlope, attenMaskTensor,
+            pseTensor, maxSumTensor);
     } else {
         if (IS_FP8_INPUT) {
             AscendC::MulsSelSimpleSoftMaxAligned256<T1, T2, CONVERT_VECTOR_BASEN, IS_ATTEN_MASK, IS_PSE, IS_DETER_OLD>(

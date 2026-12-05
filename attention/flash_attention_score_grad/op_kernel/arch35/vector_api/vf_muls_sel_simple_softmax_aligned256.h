@@ -14,6 +14,7 @@
 #ifndef VF_MULS_SEL_SIMPLE_SOFTMAX_ALIGNED_256_H
 #define VF_MULS_SEL_SIMPLE_SOFTMAX_ALIGNED_256_H
 #include "kernel_tensor.h"
+#include "vf_softmax_score.h"
 
 namespace AscendC {
 #ifndef __CCE_KT_TEST__
@@ -32,6 +33,35 @@ param [in] inMaxTensor input max value of last axis
 param [in] src input LocalTensor
 param [in] tiling softmaxtiling
 */
+template <typename T1>
+struct AlignedPseScoreRegs {
+    RegTensor<float> score, scaled, expValue, probability, selected;
+    MaskReg cmp;
+    TensorPseRegs<T1> pse;
+};
+
+template <typename T1, typename T, uint16_t stride, bool hasPse, bool hasAtten>
+__simd_callee__ inline void StoreAlignedPseScore(AlignedPseScoreRegs<T1>& regs, __ubuf__ float* src,
+                                                 __ubuf__ float* dst, uint64_t& pseAddress, uint16_t pseStride,
+                                                 uint64_t& maskAddress, T scale, RegTensor<float>& minimum,
+                                                 RegTensor<float>& maximum, RegTensor<float>& sum, MaskReg& inputMask,
+                                                 MaskReg& dataMask, MaskReg& fullMask)
+{
+    DataCopy(regs.score, src);
+    AddTensorPse<T1, hasPse, true>(regs.pse, regs.score, pseAddress, pseStride, inputMask, dataMask);
+    Muls(regs.scaled, regs.score, scale, dataMask);
+    if constexpr (hasAtten) {
+        DataCopy<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_DS>(
+            regs.cmp, (__ubuf__ uint32_t*&)maskAddress, stride);
+        Select(regs.selected, minimum, regs.scaled, regs.cmp);
+        FusedExpSub(regs.expValue, regs.selected, maximum, fullMask);
+    } else {
+        FusedExpSub(regs.expValue, regs.scaled, maximum, dataMask);
+    }
+    Div(regs.probability, regs.expValue, sum, dataMask);
+    DataCopy<float, Reg::StoreDist::DIST_NORM_B32>(dst, regs.probability, fullMask);
+}
+
 template <typename T1, typename T, uint16_t srcN, bool hasAtten = 0, bool hasPse = 0, bool isDeter = 0>
 __aicore__ inline void MulsSelSimpleSoftMaxAligned256(
     const LocalTensor<float>& dstTensor, const LocalTensor<float>& inSumTensor, const LocalTensor<float>& inMaxTensor,
@@ -52,49 +82,20 @@ __aicore__ inline void MulsSelSimpleSoftMaxAligned256(
     uint64_t maskLocalInt = maskTensor.GetPhyAddr();
     uint64_t srcLocalIntTail = srcTensor.GetPhyAddr() + fullExeSize * 4 * repeatTimes;
     uint64_t dstLocalIntTail = dstTensor.GetPhyAddr() + fullExeSize * 4 * repeatTimes;
-    uint64_t dstLocalIntTailZero = dstTensor.GetPhyAddr() + fullExeSize * 4 * (repeatTimes + 1);
     uint64_t maskLocalIntTail = maskTensor.GetPhyAddr() + fullExeSize * repeatTimes;
     uint64_t pseLocalInt = pseTensor.GetPhyAddr();
     uint64_t pseLocalIntTail = pseTensor.GetPhyAddr() + fullExeSize * sizeof(T1) * repeatTimes;
     if (pseType == 1) {
         __VEC_SCOPE__
         {
-            RegTensor<float> vregSrc;
+            AlignedPseScoreRegs<T1> full, tail;
             RegTensor<float> vregMax;
             RegTensor<float> vregSum;
-            RegTensor<float> vregPse;
-            RegTensor<half> vregPseHalf;
-            RegTensor<bfloat16_t> vregPseBf;
-            RegTensor<half> vregPseHalfEven;
-            RegTensor<half> vregPseHalfOdd;
-            RegTensor<bfloat16_t> vregPseBfEven;
-            RegTensor<bfloat16_t> vregPseBfOdd;
-            RegTensor<float> vregSub;
-            RegTensor<float> vregExp;
-            RegTensor<float> vregDiv;
-            RegTensor<float> vregMuls;
             RegTensor<float> vregMin;
-            // tail
-            RegTensor<float> vregSrcTail;
-            RegTensor<float> vregSubTail;
-            RegTensor<float> vregExpTail;
-            RegTensor<float> vregDivTail;
 
-            RegTensor<float> vregSel;
-            RegTensor<float> vregSelTail;
-            RegTensor<float> vregPseTail;
-            RegTensor<half> vregPseHalfTail;
-            RegTensor<bfloat16_t> vregPseBfTail;
-            RegTensor<half> vregPseHalfTailEven;
-            RegTensor<half> vregPseHalfTailOdd;
-            RegTensor<bfloat16_t> vregPseBfTailEven;
-            RegTensor<bfloat16_t> vregPseBfTailOdd;
-            RegTensor<float> vregMulsTail;
             MaskReg pregFullExe = CreateMask<float, MaskPattern::ALL>();
             MaskReg pregFullExeB16 = CreateMask<half, MaskPattern::ALL>();
             MaskReg pregTailExe = UpdateMask<float>(tailSize);
-            MaskReg pregCompare;
-            MaskReg pregCompareTail;
 
             Duplicate(vregMin, minValue);
 
@@ -105,68 +106,17 @@ __aicore__ inline void MulsSelSimpleSoftMaxAligned256(
                 // 1 -> 64 【64，128】 【64，2，64】 64
                 // #pragma unroll
                 for (uint16_t n = 0; n < repeatTimes; n++) {
-                    DataCopy(vregSrc, ((__ubuf__ float*&)srcLocalInt + (m * srcN + n * fullExeSize)));
-                    if constexpr (IsSameType<T1, half>::value && hasPse == 1) {
-                        DataCopy<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseHalf, ((__ubuf__ T1*&)pseLocalInt),
-                                                                         pseStride);
-                        Interleave(vregPseHalfEven, vregPseHalfOdd, vregPseHalf, vregPseHalf);
-                        Cast<float, T1, castTraitB162B32Even>(vregPse, vregPseHalfEven, pregFullExeB16);
-                        Add(vregSrc, vregSrc, vregPse, pregFullExe);
-                    } else if constexpr (IsSameType<T1, bfloat16_t>::value && hasPse == 1) {
-                        DataCopy<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseBf, ((__ubuf__ T1*&)pseLocalInt),
-                                                                         pseStride);
-                        Interleave(vregPseBfEven, vregPseBfOdd, vregPseBf, vregPseBf);
-                        Cast<float, T1, castTraitB162B32Even>(vregPse, vregPseBfEven, pregFullExeB16);
-                        Add(vregSrc, vregSrc, vregPse, pregFullExe);
-                    } else if constexpr (IsSameType<T1, float>::value && hasPse == 1) {
-                        DataCopy<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPse, ((__ubuf__ T1*&)pseLocalInt),
-                                                                         pseStride);
-                        Add(vregSrc, vregSrc, vregPse, pregFullExe);
-                    }
-                    Muls(vregMuls, vregSrc, scale, pregFullExe);
-                    if constexpr (hasAtten == 1) {
-                        DataCopy<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_DS>(
-                            pregCompare, (__ubuf__ uint32_t*&)maskLocalInt, srcN);
-                        Select(vregSel, vregMin, vregMuls, pregCompare);
-                        FusedExpSub(vregExp, vregSel, vregMax, pregFullExe);
-                    } else {
-                        FusedExpSub(vregExp, vregMuls, vregMax, pregFullExe);
-                    }
-                    Div(vregDiv, vregExp, vregSum, pregFullExe);
-                    DataCopy<float, Reg::StoreDist::DIST_NORM_B32>(
-                        ((__ubuf__ float*&)dstLocalInt + (m * srcN + n * fullExeSize)), vregDiv, pregFullExe);
+                    const uint32_t offset = m * srcN + n * fullExeSize;
+                    StoreAlignedPseScore<T1, T, srcN, hasPse, hasAtten>(
+                        full, (__ubuf__ float*)srcLocalInt + offset, (__ubuf__ float*)dstLocalInt + offset, pseLocalInt,
+                        pseStride, maskLocalInt, scale, vregMin, vregMax, vregSum, pregFullExeB16, pregFullExe,
+                        pregFullExe);
                 }
                 // tailLoop
-                DataCopy(vregSrcTail, ((__ubuf__ float*&)srcLocalIntTail + m * srcN));
-                if constexpr (IsSameType<T1, half>::value && hasPse == 1) {
-                    DataCopy<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseHalfTail, ((__ubuf__ T1*&)pseLocalIntTail),
-                                                                     pseTailStride);
-                    Interleave(vregPseHalfTailEven, vregPseHalfTailOdd, vregPseHalfTail, vregPseHalfTail);
-                    Cast<float, T1, castTraitB162B32Even>(vregPseTail, vregPseHalfTailEven, pregFullExeB16);
-                    Add(vregSrcTail, vregSrcTail, vregPseTail, pregTailExe);
-                } else if constexpr (IsSameType<T1, bfloat16_t>::value && hasPse == 1) {
-                    DataCopy<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseBfTail, ((__ubuf__ T1*&)pseLocalIntTail),
-                                                                     pseTailStride);
-                    Interleave(vregPseBfTailEven, vregPseBfTailOdd, vregPseBfTail, vregPseBfTail);
-                    Cast<float, T1, castTraitB162B32Even>(vregPseTail, vregPseBfTailEven, pregFullExeB16);
-                    Add(vregSrcTail, vregSrcTail, vregPseTail, pregTailExe);
-                } else if constexpr (IsSameType<T1, float>::value && hasPse == 1) {
-                    DataCopy<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseTail, ((__ubuf__ T1*&)pseLocalIntTail),
-                                                                     pseTailStride);
-                    Add(vregSrcTail, vregSrcTail, vregPseTail, pregTailExe);
-                }
-                Muls(vregMulsTail, vregSrcTail, scale, pregTailExe);
-                if constexpr (hasAtten == 1) {
-                    DataCopy<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_DS>(
-                        pregCompareTail, (__ubuf__ uint32_t*&)maskLocalIntTail, srcN);
-                    Select(vregSelTail, vregMin, vregMulsTail, pregCompareTail);
-                    FusedExpSub(vregExpTail, vregSelTail, vregMax, pregFullExe);
-                } else {
-                    FusedExpSub(vregExpTail, vregMulsTail, vregMax, pregTailExe);
-                }
-                Div(vregDivTail, vregExpTail, vregSum, pregTailExe);
-                DataCopy<float, Reg::StoreDist::DIST_NORM_B32>(((__ubuf__ float*&)dstLocalIntTail + m * srcN),
-                                                               vregDivTail, pregFullExe);
+                StoreAlignedPseScore<T1, T, srcN, hasPse, hasAtten>(
+                    tail, (__ubuf__ float*)srcLocalIntTail + m * srcN, (__ubuf__ float*)dstLocalIntTail + m * srcN,
+                    pseLocalIntTail, pseTailStride, maskLocalIntTail, scale, vregMin, vregMax, vregSum, pregFullExeB16,
+                    pregTailExe, pregFullExe);
             }
         }
     }

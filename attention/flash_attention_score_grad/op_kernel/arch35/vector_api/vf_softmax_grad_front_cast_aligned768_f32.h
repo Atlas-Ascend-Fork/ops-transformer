@@ -14,6 +14,7 @@
 #ifndef MY_SOFTMAX_GRAD_CAST_ALIGNED768_F32_INTERFACE_H_
 #define MY_SOFTMAX_GRAD_CAST_ALIGNED768_F32_INTERFACE_H_
 #include "kernel_tensor.h"
+#include "vf_softmax_grad_products.h"
 
 namespace AscendC {
 #ifndef __CCE_KT_TEST__
@@ -34,105 +35,39 @@ __simd_vf__ inline void CastAligned768F32VF576(uint64_t srcLocalInt, uint64_t ds
                                                uint32_t srcM, uint32_t realN)
 {
     const uint32_t fullExeSize = 64;
-    uint64_t srcLocalInt1 = srcLocalInt + fullExeSize * sizeof(T1);
-    uint64_t gradLocalInt1 = gradLocalInt + fullExeSize * sizeof(T1);
-    uint64_t srcLocalInt2 = srcLocalInt + fullExeSize * 2 * sizeof(T1);
-    uint64_t gradLocalInt2 = gradLocalInt + fullExeSize * 2 * sizeof(T1);
-    uint64_t srcLocalInt3 = srcLocalInt + fullExeSize * 3 * sizeof(T1);
-    uint64_t gradLocalInt3 = gradLocalInt + fullExeSize * 3 * sizeof(T1);
-    uint64_t srcLocalInt4 = srcLocalInt + fullExeSize * 4 * sizeof(T1);
-    uint64_t gradLocalInt4 = gradLocalInt + fullExeSize * 4 * sizeof(T1);
-    uint64_t srcLocalInt5 = srcLocalInt + fullExeSize * 5 * sizeof(T1);
-    uint64_t gradLocalInt5 = gradLocalInt + fullExeSize * 5 * sizeof(T1);
-    uint64_t srcLocalInt6 = srcLocalInt + fullExeSize * 6 * sizeof(T1);
-    uint64_t gradLocalInt6 = gradLocalInt + fullExeSize * 6 * sizeof(T1);
-    uint64_t srcLocalInt7 = srcLocalInt + fullExeSize * 7 * sizeof(T1);
-    uint64_t gradLocalInt7 = gradLocalInt + fullExeSize * 7 * sizeof(T1);
-    uint64_t srcLocalIntTail = srcLocalInt + fullExeSize * 8 * sizeof(T1);
-    uint64_t gradLocalIntTail = gradLocalInt + fullExeSize * 8 * sizeof(T1);
     uint32_t tailSize = realN % fullExeSize;
     uint32_t reduceSize = tailSize == 0 ? fullExeSize : tailSize;
-
-    RegTensor<float> vregSrc;
-    RegTensor<float> vregGrad;
-    RegTensor<float> vregSrc1;
-    RegTensor<float> vregGrad1;
-    RegTensor<float> vregSrc2;
-    RegTensor<float> vregGrad2;
-    RegTensor<float> vregSrc3;
-    RegTensor<float> vregGrad3;
-    RegTensor<float> vregSrc4;
-    RegTensor<float> vregGrad4;
-    RegTensor<float> vregSrc5;
-    RegTensor<float> vregGrad5;
-    RegTensor<float> vregSrc6;
-    RegTensor<float> vregGrad6;
-    RegTensor<float> vregSrc7;
-    RegTensor<float> vregGrad7;
-    RegTensor<float> vregMul;
-    RegTensor<float> vregMul1;
-    RegTensor<float> vregMul2;
-    RegTensor<float> vregMul3;
-    RegTensor<float> vregMul4;
-    RegTensor<float> vregMul5;
-    RegTensor<float> vregMul6;
-    RegTensor<float> vregMul7;
-    RegTensor<float> vregSrcTail;
-    RegTensor<float> vregGradTail;
-    RegTensor<float> vregMulTail;
-    RegTensor<float> vregAdd;
-    RegTensor<float> vregAdd1;
-    RegTensor<float> vregAdd2;
-    RegTensor<float> vregAdd3;
-    RegTensor<float> vregAdd4;
-    RegTensor<float> vregAdd5;
-    RegTensor<float> vregAdd6;
-    RegTensor<float> vregAdd7;
-    RegTensor<float> vregReduceSum;
-    MaskReg pregFullExe = CreateMask<float, MaskPattern::ALL>();
+    MaskReg fullMask = CreateMask<float, MaskPattern::ALL>();
     UnalignReg uregReduceSum;
-    MaskReg pregTailExe = UpdateMask<float>(reduceSize);
+    MaskReg tailMask = UpdateMask<float>(reduceSize);
 
+    SoftmaxGradInputs inputs[] = {
+        {srcLocalInt, gradLocalInt},
+        OffsetSoftmaxGradInputs<T1, fullExeSize>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 2>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 3>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 4>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 5>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 6>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 7>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 8>(srcLocalInt, gradLocalInt),
+    };
+    GradProductRegs regs[9];
+    RegTensor<float> vregAdd, vregAdd1, vregAdd2, vregAdd3;
+    RegTensor<float> vregAdd4, vregAdd5, vregAdd6, vregAdd7;
+    RegTensor<float> vregReduceSum;
     for (uint16_t m = 0; m < static_cast<uint16_t>(srcM); m++) {
-        // 手动unroll 128个数分64个数做mul和add
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc, ((__ubuf__ T1*&)srcLocalInt), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad, ((__ubuf__ T1*&)gradLocalInt), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc1, ((__ubuf__ T1*&)srcLocalInt1), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad1, ((__ubuf__ T1*&)gradLocalInt1), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc2, ((__ubuf__ T1*&)srcLocalInt2), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad2, ((__ubuf__ T1*&)gradLocalInt2), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc3, ((__ubuf__ T1*&)srcLocalInt3), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad3, ((__ubuf__ T1*&)gradLocalInt3), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc4, ((__ubuf__ T1*&)srcLocalInt4), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad4, ((__ubuf__ T1*&)gradLocalInt4), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc5, ((__ubuf__ T1*&)srcLocalInt5), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad5, ((__ubuf__ T1*&)gradLocalInt5), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc6, ((__ubuf__ T1*&)srcLocalInt6), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad6, ((__ubuf__ T1*&)gradLocalInt6), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc7, ((__ubuf__ T1*&)srcLocalInt7), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad7, ((__ubuf__ T1*&)gradLocalInt7), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrcTail, ((__ubuf__ T1*&)srcLocalIntTail),
-                                                          HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGradTail, ((__ubuf__ T1*&)gradLocalIntTail),
-                                                          HEAD_DIM_ALIGN);
-        Mul(vregMul, vregGrad, vregSrc, pregFullExe);
-        Mul(vregMul1, vregGrad1, vregSrc1, pregFullExe);
-        Mul(vregMul2, vregGrad2, vregSrc2, pregFullExe);
-        Mul(vregMul3, vregGrad3, vregSrc3, pregFullExe);
-        Mul(vregMul4, vregGrad4, vregSrc4, pregFullExe);
-        Mul(vregMul5, vregGrad5, vregSrc5, pregFullExe);
-        Mul(vregMul6, vregGrad6, vregSrc6, pregFullExe);
-        Mul(vregMul7, vregGrad7, vregSrc7, pregFullExe);
-        Mul(vregMulTail, vregGradTail, vregSrcTail, pregTailExe);
-        Add(vregAdd, vregMul, vregMulTail, pregFullExe);
-        Add(vregAdd1, vregMul1, vregMul7, pregFullExe);
-        Add(vregAdd2, vregMul2, vregMul6, pregFullExe);
-        Add(vregAdd3, vregMul3, vregMul5, pregFullExe);
-        Add(vregAdd4, vregAdd, vregMul4, pregFullExe);
-        Add(vregAdd5, vregAdd1, vregAdd3, pregFullExe);
-        Add(vregAdd6, vregAdd4, vregAdd2, pregFullExe);
-        Add(vregAdd7, vregAdd6, vregAdd5, pregFullExe);
-        ReduceSum(vregReduceSum, vregAdd7, pregFullExe);
+        LoadGradBlocks<T1, HEAD_DIM_ALIGN>(regs, inputs);
+        MultiplyGradBlocks(regs, fullMask, tailMask);
+        Add(vregAdd, regs[0].product, regs[8].product, fullMask);
+        Add(vregAdd1, regs[1].product, regs[7].product, fullMask);
+        Add(vregAdd2, regs[2].product, regs[6].product, fullMask);
+        Add(vregAdd3, regs[3].product, regs[5].product, fullMask);
+        Add(vregAdd4, vregAdd, regs[4].product, fullMask);
+        Add(vregAdd5, vregAdd1, vregAdd3, fullMask);
+        Add(vregAdd6, vregAdd4, vregAdd2, fullMask);
+        Add(vregAdd7, vregAdd6, vregAdd5, fullMask);
+        ReduceSum(vregReduceSum, vregAdd7, fullMask);
         StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ float*&)dstLocalInt), vregReduceSum,
                                                                 uregReduceSum, 1);
     }
@@ -144,115 +79,42 @@ __simd_vf__ inline void CastAligned768F32VF640(uint64_t srcLocalInt, uint64_t ds
                                                uint32_t srcM, uint32_t realN)
 {
     const uint32_t fullExeSize = 64;
-    uint64_t srcLocalInt1 = srcLocalInt + fullExeSize * sizeof(T1);
-    uint64_t gradLocalInt1 = gradLocalInt + fullExeSize * sizeof(T1);
-    uint64_t srcLocalInt2 = srcLocalInt + fullExeSize * 2 * sizeof(T1);
-    uint64_t gradLocalInt2 = gradLocalInt + fullExeSize * 2 * sizeof(T1);
-    uint64_t srcLocalInt3 = srcLocalInt + fullExeSize * 3 * sizeof(T1);
-    uint64_t gradLocalInt3 = gradLocalInt + fullExeSize * 3 * sizeof(T1);
-    uint64_t srcLocalInt4 = srcLocalInt + fullExeSize * 4 * sizeof(T1);
-    uint64_t gradLocalInt4 = gradLocalInt + fullExeSize * 4 * sizeof(T1);
-    uint64_t srcLocalInt5 = srcLocalInt + fullExeSize * 5 * sizeof(T1);
-    uint64_t gradLocalInt5 = gradLocalInt + fullExeSize * 5 * sizeof(T1);
-    uint64_t srcLocalInt6 = srcLocalInt + fullExeSize * 6 * sizeof(T1);
-    uint64_t gradLocalInt6 = gradLocalInt + fullExeSize * 6 * sizeof(T1);
-    uint64_t srcLocalInt7 = srcLocalInt + fullExeSize * 7 * sizeof(T1);
-    uint64_t gradLocalInt7 = gradLocalInt + fullExeSize * 7 * sizeof(T1);
-    uint64_t srcLocalInt8 = srcLocalInt + fullExeSize * 8 * sizeof(T1);
-    uint64_t gradLocalInt8 = gradLocalInt + fullExeSize * 8 * sizeof(T1);
-    uint64_t srcLocalIntTail = srcLocalInt + fullExeSize * 9 * sizeof(T1);
-    uint64_t gradLocalIntTail = gradLocalInt + fullExeSize * 9 * sizeof(T1);
     uint32_t tailSize = realN % fullExeSize;
     uint32_t reduceSize = tailSize == 0 ? fullExeSize : tailSize;
+    MaskReg fullMask = CreateMask<float, MaskPattern::ALL>();
+    UnalignReg uregReduceSum;
+    MaskReg tailMask = UpdateMask<float>(reduceSize);
 
-    RegTensor<float> vregSrc;
-    RegTensor<float> vregGrad;
-    RegTensor<float> vregSrc1;
-    RegTensor<float> vregGrad1;
-    RegTensor<float> vregSrc2;
-    RegTensor<float> vregGrad2;
-    RegTensor<float> vregSrc3;
-    RegTensor<float> vregGrad3;
-    RegTensor<float> vregSrc4;
-    RegTensor<float> vregGrad4;
-    RegTensor<float> vregSrc5;
-    RegTensor<float> vregGrad5;
-    RegTensor<float> vregSrc6;
-    RegTensor<float> vregGrad6;
-    RegTensor<float> vregSrc7;
-    RegTensor<float> vregGrad7;
-    RegTensor<float> vregSrc8;
-    RegTensor<float> vregGrad8;
-    RegTensor<float> vregMul;
-    RegTensor<float> vregMul1;
-    RegTensor<float> vregMul2;
-    RegTensor<float> vregMul3;
-    RegTensor<float> vregMul4;
-    RegTensor<float> vregMul5;
-    RegTensor<float> vregMul6;
-    RegTensor<float> vregMul7;
-    RegTensor<float> vregMul8;
-    RegTensor<float> vregSrcTail;
-    RegTensor<float> vregGradTail;
-    RegTensor<float> vregMulTail;
-    RegTensor<float> vregAdd;
-    RegTensor<float> vregAdd1;
-    RegTensor<float> vregAdd2;
-    RegTensor<float> vregAdd3;
-    RegTensor<float> vregAdd4;
-    RegTensor<float> vregAdd5;
-    RegTensor<float> vregAdd6;
-    RegTensor<float> vregAdd7;
+    SoftmaxGradInputs inputs[] = {
+        {srcLocalInt, gradLocalInt},
+        OffsetSoftmaxGradInputs<T1, fullExeSize>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 2>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 3>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 4>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 5>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 6>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 7>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 8>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 9>(srcLocalInt, gradLocalInt),
+    };
+    GradProductRegs regs[10];
+    RegTensor<float> vregAdd, vregAdd1, vregAdd2, vregAdd3;
+    RegTensor<float> vregAdd4, vregAdd5, vregAdd6, vregAdd7;
     RegTensor<float> vregAdd8;
     RegTensor<float> vregReduceSum;
-    MaskReg pregFullExe = CreateMask<float, MaskPattern::ALL>();
-    UnalignReg uregReduceSum;
-    MaskReg pregTailExe = UpdateMask<float>(reduceSize);
-
     for (uint16_t m = 0; m < static_cast<uint16_t>(srcM); m++) {
-        // 手动unroll 128个数分64个数做mul和add
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc, ((__ubuf__ T1*&)srcLocalInt), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad, ((__ubuf__ T1*&)gradLocalInt), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc1, ((__ubuf__ T1*&)srcLocalInt1), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad1, ((__ubuf__ T1*&)gradLocalInt1), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc2, ((__ubuf__ T1*&)srcLocalInt2), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad2, ((__ubuf__ T1*&)gradLocalInt2), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc3, ((__ubuf__ T1*&)srcLocalInt3), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad3, ((__ubuf__ T1*&)gradLocalInt3), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc4, ((__ubuf__ T1*&)srcLocalInt4), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad4, ((__ubuf__ T1*&)gradLocalInt4), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc5, ((__ubuf__ T1*&)srcLocalInt5), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad5, ((__ubuf__ T1*&)gradLocalInt5), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc6, ((__ubuf__ T1*&)srcLocalInt6), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad6, ((__ubuf__ T1*&)gradLocalInt6), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc7, ((__ubuf__ T1*&)srcLocalInt7), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad7, ((__ubuf__ T1*&)gradLocalInt7), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc8, ((__ubuf__ T1*&)srcLocalInt8), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad8, ((__ubuf__ T1*&)gradLocalInt8), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrcTail, ((__ubuf__ T1*&)srcLocalIntTail),
-                                                          HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGradTail, ((__ubuf__ T1*&)gradLocalIntTail),
-                                                          HEAD_DIM_ALIGN);
-        Mul(vregMul, vregGrad, vregSrc, pregFullExe);
-        Mul(vregMul1, vregGrad1, vregSrc1, pregFullExe);
-        Mul(vregMul2, vregGrad2, vregSrc2, pregFullExe);
-        Mul(vregMul3, vregGrad3, vregSrc3, pregFullExe);
-        Mul(vregMul4, vregGrad4, vregSrc4, pregFullExe);
-        Mul(vregMul5, vregGrad5, vregSrc5, pregFullExe);
-        Mul(vregMul6, vregGrad6, vregSrc6, pregFullExe);
-        Mul(vregMul7, vregGrad7, vregSrc7, pregFullExe);
-        Mul(vregMul8, vregGrad8, vregSrc8, pregFullExe);
-        Mul(vregMulTail, vregGradTail, vregSrcTail, pregTailExe);
-        Add(vregAdd, vregMul, vregMulTail, pregFullExe);
-        Add(vregAdd1, vregMul1, vregMul8, pregFullExe);
-        Add(vregAdd2, vregMul2, vregMul7, pregFullExe);
-        Add(vregAdd3, vregMul3, vregMul6, pregFullExe);
-        Add(vregAdd4, vregMul4, vregMul5, pregFullExe);
-        Add(vregAdd5, vregAdd, vregAdd4, pregFullExe);
-        Add(vregAdd6, vregAdd1, vregAdd3, pregFullExe);
-        Add(vregAdd7, vregAdd5, vregAdd2, pregFullExe);
-        Add(vregAdd8, vregAdd7, vregAdd6, pregFullExe);
-        ReduceSum(vregReduceSum, vregAdd8, pregFullExe);
+        LoadGradBlocks<T1, HEAD_DIM_ALIGN>(regs, inputs);
+        MultiplyGradBlocks(regs, fullMask, tailMask);
+        Add(vregAdd, regs[0].product, regs[9].product, fullMask);
+        Add(vregAdd1, regs[1].product, regs[8].product, fullMask);
+        Add(vregAdd2, regs[2].product, regs[7].product, fullMask);
+        Add(vregAdd3, regs[3].product, regs[6].product, fullMask);
+        Add(vregAdd4, regs[4].product, regs[5].product, fullMask);
+        Add(vregAdd5, vregAdd, vregAdd4, fullMask);
+        Add(vregAdd6, vregAdd1, vregAdd3, fullMask);
+        Add(vregAdd7, vregAdd5, vregAdd2, fullMask);
+        Add(vregAdd8, vregAdd7, vregAdd6, fullMask);
+        ReduceSum(vregReduceSum, vregAdd8, fullMask);
         StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ float*&)dstLocalInt), vregReduceSum,
                                                                 uregReduceSum, 1);
     }
@@ -264,125 +126,44 @@ __simd_vf__ inline void CastAligned768F32VF704(uint64_t srcLocalInt, uint64_t ds
                                                uint32_t srcM, uint32_t realN)
 {
     const uint32_t fullExeSize = 64;
-    uint64_t srcLocalInt1 = srcLocalInt + fullExeSize * sizeof(T1);
-    uint64_t gradLocalInt1 = gradLocalInt + fullExeSize * sizeof(T1);
-    uint64_t srcLocalInt2 = srcLocalInt + fullExeSize * 2 * sizeof(T1);
-    uint64_t gradLocalInt2 = gradLocalInt + fullExeSize * 2 * sizeof(T1);
-    uint64_t srcLocalInt3 = srcLocalInt + fullExeSize * 3 * sizeof(T1);
-    uint64_t gradLocalInt3 = gradLocalInt + fullExeSize * 3 * sizeof(T1);
-    uint64_t srcLocalInt4 = srcLocalInt + fullExeSize * 4 * sizeof(T1);
-    uint64_t gradLocalInt4 = gradLocalInt + fullExeSize * 4 * sizeof(T1);
-    uint64_t srcLocalInt5 = srcLocalInt + fullExeSize * 5 * sizeof(T1);
-    uint64_t gradLocalInt5 = gradLocalInt + fullExeSize * 5 * sizeof(T1);
-    uint64_t srcLocalInt6 = srcLocalInt + fullExeSize * 6 * sizeof(T1);
-    uint64_t gradLocalInt6 = gradLocalInt + fullExeSize * 6 * sizeof(T1);
-    uint64_t srcLocalInt7 = srcLocalInt + fullExeSize * 7 * sizeof(T1);
-    uint64_t gradLocalInt7 = gradLocalInt + fullExeSize * 7 * sizeof(T1);
-    uint64_t srcLocalInt8 = srcLocalInt + fullExeSize * 8 * sizeof(T1);
-    uint64_t gradLocalInt8 = gradLocalInt + fullExeSize * 8 * sizeof(T1);
-    uint64_t srcLocalInt9 = srcLocalInt + fullExeSize * 9 * sizeof(T1);
-    uint64_t gradLocalInt9 = gradLocalInt + fullExeSize * 9 * sizeof(T1);
-    uint64_t srcLocalIntTail = srcLocalInt + fullExeSize * 10 * sizeof(T1);
-    uint64_t gradLocalIntTail = gradLocalInt + fullExeSize * 10 * sizeof(T1);
     uint32_t tailSize = realN % fullExeSize;
     uint32_t reduceSize = tailSize == 0 ? fullExeSize : tailSize;
-
-    RegTensor<float> vregSrc;
-    RegTensor<float> vregGrad;
-    RegTensor<float> vregSrc1;
-    RegTensor<float> vregGrad1;
-    RegTensor<float> vregSrc2;
-    RegTensor<float> vregGrad2;
-    RegTensor<float> vregSrc3;
-    RegTensor<float> vregGrad3;
-    RegTensor<float> vregSrc4;
-    RegTensor<float> vregGrad4;
-    RegTensor<float> vregSrc5;
-    RegTensor<float> vregGrad5;
-    RegTensor<float> vregSrc6;
-    RegTensor<float> vregGrad6;
-    RegTensor<float> vregSrc7;
-    RegTensor<float> vregGrad7;
-    RegTensor<float> vregSrc8;
-    RegTensor<float> vregGrad8;
-    RegTensor<float> vregSrc9;
-    RegTensor<float> vregGrad9;
-    RegTensor<float> vregMul;
-    RegTensor<float> vregMul1;
-    RegTensor<float> vregMul2;
-    RegTensor<float> vregMul3;
-    RegTensor<float> vregMul4;
-    RegTensor<float> vregMul5;
-    RegTensor<float> vregMul6;
-    RegTensor<float> vregMul7;
-    RegTensor<float> vregMul8;
-    RegTensor<float> vregMul9;
-    RegTensor<float> vregSrcTail;
-    RegTensor<float> vregGradTail;
-    RegTensor<float> vregMulTail;
-    RegTensor<float> vregAdd;
-    RegTensor<float> vregAdd1;
-    RegTensor<float> vregAdd2;
-    RegTensor<float> vregAdd3;
-    RegTensor<float> vregAdd4;
-    RegTensor<float> vregAdd5;
-    RegTensor<float> vregAdd6;
-    RegTensor<float> vregAdd7;
-    RegTensor<float> vregAdd8;
-    RegTensor<float> vregAdd9;
-    RegTensor<float> vregReduceSum;
-    MaskReg pregFullExe = CreateMask<float, MaskPattern::ALL>();
+    MaskReg fullMask = CreateMask<float, MaskPattern::ALL>();
     UnalignReg uregReduceSum;
-    MaskReg pregTailExe = UpdateMask<float>(reduceSize);
+    MaskReg tailMask = UpdateMask<float>(reduceSize);
 
+    SoftmaxGradInputs inputs[] = {
+        {srcLocalInt, gradLocalInt},
+        OffsetSoftmaxGradInputs<T1, fullExeSize>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 2>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 3>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 4>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 5>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 6>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 7>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 8>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 9>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 10>(srcLocalInt, gradLocalInt),
+    };
+    GradProductRegs regs[11];
+    RegTensor<float> vregAdd, vregAdd1, vregAdd2, vregAdd3;
+    RegTensor<float> vregAdd4, vregAdd5, vregAdd6, vregAdd7;
+    RegTensor<float> vregAdd8, vregAdd9;
+    RegTensor<float> vregReduceSum;
     for (uint16_t m = 0; m < static_cast<uint16_t>(srcM); m++) {
-        // 手动unroll 128个数分64个数做mul和add
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc, ((__ubuf__ T1*&)srcLocalInt), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad, ((__ubuf__ T1*&)gradLocalInt), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc1, ((__ubuf__ T1*&)srcLocalInt1), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad1, ((__ubuf__ T1*&)gradLocalInt1), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc2, ((__ubuf__ T1*&)srcLocalInt2), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad2, ((__ubuf__ T1*&)gradLocalInt2), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc3, ((__ubuf__ T1*&)srcLocalInt3), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad3, ((__ubuf__ T1*&)gradLocalInt3), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc4, ((__ubuf__ T1*&)srcLocalInt4), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad4, ((__ubuf__ T1*&)gradLocalInt4), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc5, ((__ubuf__ T1*&)srcLocalInt5), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad5, ((__ubuf__ T1*&)gradLocalInt5), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc6, ((__ubuf__ T1*&)srcLocalInt6), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad6, ((__ubuf__ T1*&)gradLocalInt6), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc7, ((__ubuf__ T1*&)srcLocalInt7), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad7, ((__ubuf__ T1*&)gradLocalInt7), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc8, ((__ubuf__ T1*&)srcLocalInt8), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad8, ((__ubuf__ T1*&)gradLocalInt8), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc9, ((__ubuf__ T1*&)srcLocalInt9), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad9, ((__ubuf__ T1*&)gradLocalInt9), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrcTail, ((__ubuf__ T1*&)srcLocalIntTail),
-                                                          HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGradTail, ((__ubuf__ T1*&)gradLocalIntTail),
-                                                          HEAD_DIM_ALIGN);
-        Mul(vregMul, vregGrad, vregSrc, pregFullExe);
-        Mul(vregMul1, vregGrad1, vregSrc1, pregFullExe);
-        Mul(vregMul2, vregGrad2, vregSrc2, pregFullExe);
-        Mul(vregMul3, vregGrad3, vregSrc3, pregFullExe);
-        Mul(vregMul4, vregGrad4, vregSrc4, pregFullExe);
-        Mul(vregMul5, vregGrad5, vregSrc5, pregFullExe);
-        Mul(vregMul6, vregGrad6, vregSrc6, pregFullExe);
-        Mul(vregMul7, vregGrad7, vregSrc7, pregFullExe);
-        Mul(vregMul8, vregGrad8, vregSrc8, pregFullExe);
-        Mul(vregMul9, vregGrad9, vregSrc9, pregFullExe);
-        Mul(vregMulTail, vregGradTail, vregSrcTail, pregTailExe);
-        Add(vregAdd, vregMul, vregMulTail, pregFullExe);
-        Add(vregAdd1, vregMul1, vregMul9, pregFullExe);
-        Add(vregAdd2, vregMul2, vregMul8, pregFullExe);
-        Add(vregAdd3, vregMul3, vregMul7, pregFullExe);
-        Add(vregAdd4, vregMul4, vregMul6, pregFullExe);
-        Add(vregAdd5, vregAdd, vregMul5, pregFullExe);
-        Add(vregAdd6, vregAdd1, vregAdd4, pregFullExe);
-        Add(vregAdd7, vregAdd2, vregAdd3, pregFullExe);
-        Add(vregAdd8, vregAdd5, vregAdd7, pregFullExe);
-        Add(vregAdd9, vregAdd6, vregAdd8, pregFullExe);
-        ReduceSum(vregReduceSum, vregAdd9, pregFullExe);
+        LoadGradBlocks<T1, HEAD_DIM_ALIGN>(regs, inputs);
+        MultiplyGradBlocks(regs, fullMask, tailMask);
+        Add(vregAdd, regs[0].product, regs[10].product, fullMask);
+        Add(vregAdd1, regs[1].product, regs[9].product, fullMask);
+        Add(vregAdd2, regs[2].product, regs[8].product, fullMask);
+        Add(vregAdd3, regs[3].product, regs[7].product, fullMask);
+        Add(vregAdd4, regs[4].product, regs[6].product, fullMask);
+        Add(vregAdd5, vregAdd, regs[5].product, fullMask);
+        Add(vregAdd6, vregAdd1, vregAdd4, fullMask);
+        Add(vregAdd7, vregAdd2, vregAdd3, fullMask);
+        Add(vregAdd8, vregAdd5, vregAdd7, fullMask);
+        Add(vregAdd9, vregAdd6, vregAdd8, fullMask);
+        ReduceSum(vregReduceSum, vregAdd9, fullMask);
         StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ float*&)dstLocalInt), vregReduceSum,
                                                                 uregReduceSum, 1);
     }
@@ -394,136 +175,46 @@ __simd_vf__ inline void CastAligned768F32VF768(uint64_t srcLocalInt, uint64_t ds
                                                uint32_t srcM, uint32_t realN)
 {
     const uint32_t fullExeSize = 64;
-    uint64_t srcLocalInt1 = srcLocalInt + fullExeSize * sizeof(T1);
-    uint64_t gradLocalInt1 = gradLocalInt + fullExeSize * sizeof(T1);
-    uint64_t srcLocalInt2 = srcLocalInt + fullExeSize * 2 * sizeof(T1);
-    uint64_t gradLocalInt2 = gradLocalInt + fullExeSize * 2 * sizeof(T1);
-    uint64_t srcLocalInt3 = srcLocalInt + fullExeSize * 3 * sizeof(T1);
-    uint64_t gradLocalInt3 = gradLocalInt + fullExeSize * 3 * sizeof(T1);
-    uint64_t srcLocalInt4 = srcLocalInt + fullExeSize * 4 * sizeof(T1);
-    uint64_t gradLocalInt4 = gradLocalInt + fullExeSize * 4 * sizeof(T1);
-    uint64_t srcLocalInt5 = srcLocalInt + fullExeSize * 5 * sizeof(T1);
-    uint64_t gradLocalInt5 = gradLocalInt + fullExeSize * 5 * sizeof(T1);
-    uint64_t srcLocalInt6 = srcLocalInt + fullExeSize * 6 * sizeof(T1);
-    uint64_t gradLocalInt6 = gradLocalInt + fullExeSize * 6 * sizeof(T1);
-    uint64_t srcLocalInt7 = srcLocalInt + fullExeSize * 7 * sizeof(T1);
-    uint64_t gradLocalInt7 = gradLocalInt + fullExeSize * 7 * sizeof(T1);
-    uint64_t srcLocalInt8 = srcLocalInt + fullExeSize * 8 * sizeof(T1);
-    uint64_t gradLocalInt8 = gradLocalInt + fullExeSize * 8 * sizeof(T1);
-    uint64_t srcLocalInt9 = srcLocalInt + fullExeSize * 9 * sizeof(T1);
-    uint64_t gradLocalInt9 = gradLocalInt + fullExeSize * 9 * sizeof(T1);
-    uint64_t srcLocalInt10 = srcLocalInt + fullExeSize * 10 * sizeof(T1);
-    uint64_t gradLocalInt10 = gradLocalInt + fullExeSize * 10 * sizeof(T1);
-    uint64_t srcLocalIntTail = srcLocalInt + fullExeSize * 11 * sizeof(T1);
-    uint64_t gradLocalIntTail = gradLocalInt + fullExeSize * 11 * sizeof(T1);
     uint32_t tailSize = realN % fullExeSize;
     uint32_t reduceSize = tailSize == 0 ? fullExeSize : tailSize;
-
-    RegTensor<float> vregSrc;
-    RegTensor<float> vregGrad;
-    RegTensor<float> vregSrc1;
-    RegTensor<float> vregGrad1;
-    RegTensor<float> vregSrc2;
-    RegTensor<float> vregGrad2;
-    RegTensor<float> vregSrc3;
-    RegTensor<float> vregGrad3;
-    RegTensor<float> vregSrc4;
-    RegTensor<float> vregGrad4;
-    RegTensor<float> vregSrc5;
-    RegTensor<float> vregGrad5;
-    RegTensor<float> vregSrc6;
-    RegTensor<float> vregGrad6;
-    RegTensor<float> vregSrc7;
-    RegTensor<float> vregGrad7;
-    RegTensor<float> vregSrc8;
-    RegTensor<float> vregGrad8;
-    RegTensor<float> vregSrc9;
-    RegTensor<float> vregGrad9;
-    RegTensor<float> vregSrc10;
-    RegTensor<float> vregGrad10;
-    RegTensor<float> vregMul;
-    RegTensor<float> vregMul1;
-    RegTensor<float> vregMul2;
-    RegTensor<float> vregMul3;
-    RegTensor<float> vregMul4;
-    RegTensor<float> vregMul5;
-    RegTensor<float> vregMul6;
-    RegTensor<float> vregMul7;
-    RegTensor<float> vregMul8;
-    RegTensor<float> vregMul9;
-    RegTensor<float> vregMul10;
-    RegTensor<float> vregSrcTail;
-    RegTensor<float> vregGradTail;
-    RegTensor<float> vregMulTail;
-    RegTensor<float> vregAdd;
-    RegTensor<float> vregAdd1;
-    RegTensor<float> vregAdd2;
-    RegTensor<float> vregAdd3;
-    RegTensor<float> vregAdd4;
-    RegTensor<float> vregAdd5;
-    RegTensor<float> vregAdd6;
-    RegTensor<float> vregAdd7;
-    RegTensor<float> vregAdd8;
-    RegTensor<float> vregAdd9;
-    RegTensor<float> vregAdd10;
-    RegTensor<float> vregReduceSum;
-    MaskReg pregFullExe = CreateMask<float, MaskPattern::ALL>();
+    MaskReg fullMask = CreateMask<float, MaskPattern::ALL>();
     UnalignReg uregReduceSum;
-    MaskReg pregTailExe = UpdateMask<float>(reduceSize);
+    MaskReg tailMask = UpdateMask<float>(reduceSize);
 
+    SoftmaxGradInputs inputs[] = {
+        {srcLocalInt, gradLocalInt},
+        OffsetSoftmaxGradInputs<T1, fullExeSize>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 2>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 3>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 4>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 5>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 6>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 7>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 8>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 9>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 10>(srcLocalInt, gradLocalInt),
+        OffsetSoftmaxGradInputs<T1, fullExeSize * 11>(srcLocalInt, gradLocalInt),
+    };
+    GradProductRegs regs[12];
+    RegTensor<float> vregAdd, vregAdd1, vregAdd2, vregAdd3;
+    RegTensor<float> vregAdd4, vregAdd5, vregAdd6, vregAdd7;
+    RegTensor<float> vregAdd8, vregAdd9, vregAdd10;
+    RegTensor<float> vregReduceSum;
     for (uint16_t m = 0; m < static_cast<uint16_t>(srcM); m++) {
-        // 手动unroll 128个数分64个数做mul和add
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc, ((__ubuf__ T1*&)srcLocalInt), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad, ((__ubuf__ T1*&)gradLocalInt), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc1, ((__ubuf__ T1*&)srcLocalInt1), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad1, ((__ubuf__ T1*&)gradLocalInt1), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc2, ((__ubuf__ T1*&)srcLocalInt2), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad2, ((__ubuf__ T1*&)gradLocalInt2), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc3, ((__ubuf__ T1*&)srcLocalInt3), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad3, ((__ubuf__ T1*&)gradLocalInt3), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc4, ((__ubuf__ T1*&)srcLocalInt4), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad4, ((__ubuf__ T1*&)gradLocalInt4), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc5, ((__ubuf__ T1*&)srcLocalInt5), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad5, ((__ubuf__ T1*&)gradLocalInt5), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc6, ((__ubuf__ T1*&)srcLocalInt6), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad6, ((__ubuf__ T1*&)gradLocalInt6), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc7, ((__ubuf__ T1*&)srcLocalInt7), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad7, ((__ubuf__ T1*&)gradLocalInt7), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc8, ((__ubuf__ T1*&)srcLocalInt8), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad8, ((__ubuf__ T1*&)gradLocalInt8), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc9, ((__ubuf__ T1*&)srcLocalInt9), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad9, ((__ubuf__ T1*&)gradLocalInt9), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc10, ((__ubuf__ T1*&)srcLocalInt10), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGrad10, ((__ubuf__ T1*&)gradLocalInt10), HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrcTail, ((__ubuf__ T1*&)srcLocalIntTail),
-                                                          HEAD_DIM_ALIGN);
-        LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGradTail, ((__ubuf__ T1*&)gradLocalIntTail),
-                                                          HEAD_DIM_ALIGN);
-
-        Mul(vregMul, vregGrad, vregSrc, pregFullExe);
-        Mul(vregMul1, vregGrad1, vregSrc1, pregFullExe);
-        Mul(vregMul2, vregGrad2, vregSrc2, pregFullExe);
-        Mul(vregMul3, vregGrad3, vregSrc3, pregFullExe);
-        Mul(vregMul4, vregGrad4, vregSrc4, pregFullExe);
-        Mul(vregMul5, vregGrad5, vregSrc5, pregFullExe);
-        Mul(vregMul6, vregGrad6, vregSrc6, pregFullExe);
-        Mul(vregMul7, vregGrad7, vregSrc7, pregFullExe);
-        Mul(vregMul8, vregGrad8, vregSrc8, pregFullExe);
-        Mul(vregMul9, vregGrad9, vregSrc9, pregFullExe);
-        Mul(vregMul10, vregGrad10, vregSrc10, pregFullExe);
-        Mul(vregMulTail, vregGradTail, vregSrcTail, pregTailExe);
-        Add(vregAdd, vregMul, vregMulTail, pregFullExe);
-        Add(vregAdd1, vregMul1, vregMul10, pregFullExe);
-        Add(vregAdd2, vregMul2, vregMul9, pregFullExe);
-        Add(vregAdd3, vregMul3, vregMul8, pregFullExe);
-        Add(vregAdd4, vregMul4, vregMul7, pregFullExe);
-        Add(vregAdd5, vregMul5, vregMul6, pregFullExe);
-        Add(vregAdd6, vregAdd, vregAdd5, pregFullExe);
-        Add(vregAdd7, vregAdd1, vregAdd4, pregFullExe);
-        Add(vregAdd8, vregAdd2, vregAdd3, pregFullExe);
-        Add(vregAdd9, vregAdd6, vregAdd8, pregFullExe);
-        Add(vregAdd10, vregAdd9, vregAdd7, pregFullExe);
-        ReduceSum(vregReduceSum, vregAdd10, pregFullExe);
+        LoadGradBlocks<T1, HEAD_DIM_ALIGN>(regs, inputs);
+        MultiplyGradBlocks(regs, fullMask, tailMask);
+        Add(vregAdd, regs[0].product, regs[11].product, fullMask);
+        Add(vregAdd1, regs[1].product, regs[10].product, fullMask);
+        Add(vregAdd2, regs[2].product, regs[9].product, fullMask);
+        Add(vregAdd3, regs[3].product, regs[8].product, fullMask);
+        Add(vregAdd4, regs[4].product, regs[7].product, fullMask);
+        Add(vregAdd5, regs[5].product, regs[6].product, fullMask);
+        Add(vregAdd6, vregAdd, vregAdd5, fullMask);
+        Add(vregAdd7, vregAdd1, vregAdd4, fullMask);
+        Add(vregAdd8, vregAdd2, vregAdd3, fullMask);
+        Add(vregAdd9, vregAdd6, vregAdd8, fullMask);
+        Add(vregAdd10, vregAdd9, vregAdd7, fullMask);
+        ReduceSum(vregReduceSum, vregAdd10, fullMask);
         StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ float*&)dstLocalInt), vregReduceSum,
                                                                 uregReduceSum, 1);
     }

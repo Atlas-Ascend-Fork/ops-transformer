@@ -182,6 +182,50 @@ protected:
     typename std::conditional<IS_TND && IS_SWIZZLE, int64_t, std::nullptr_t>::type bandLoopIdx{};
     bool enableDenseSwizzle = false;
     bool enableCasualSwizzle = false;
+
+private:
+    __aicore__ inline void InitCausalSwizzleLimits();
+    __aicore__ inline void InitBandSwizzleLimits();
+    __aicore__ inline void InitValueHeadDimensions();
+    __aicore__ inline void InitDeterCoreSplit();
+    __aicore__ inline void InitDeterTensorStrides();
+    __aicore__ inline void InitDeterBufferOffsets();
+    __aicore__ inline void InitCubeTensorStrides();
+    __aicore__ inline void InitComputeStrides();
+    __aicore__ inline void InitShapeConstInfo();
+    __aicore__ inline void SetSwizzledTndRunInfo(FagRunInfo& runInfo, int64_t& taskId);
+    __aicore__ inline void SetTndBlockCoordinates(FagRunInfo& runInfo, int64_t& taskId, int64_t resbaseIdx,
+                                                  int64_t actualS1Len, int64_t bIdx, int64_t s1OuterTmp,
+                                                  int64_t s2OuterTmp);
+    __aicore__ inline void AdvanceCompletedTndBatch(int64_t index, int64_t nextIndex, int64_t resbaseIdx,
+                                                    int64_t actualS1Len, int64_t& actualS2Len, int64_t bIdx,
+                                                    int64_t totalBaseIdx, int64_t batchRemainBlockNum);
+    __aicore__ inline void SkipTndBatchBlocks(FagRunInfo& runInfo, int64_t index, int64_t& resbaseIdx,
+                                              int64_t actualS1Len, int64_t& actualS2Len, int64_t totalBaseIdx);
+    __aicore__ inline void FindTndRunBatch(FagRunInfo& runInfo, int64_t& taskId, int64_t& index, int64_t& nextIndex,
+                                           int64_t& resbaseIdx, int64_t& actualS1Len, int64_t& actualS2Len,
+                                           uint64_t startBIdx);
+    __aicore__ inline void SetTndRunCoordinates(FagRunInfo& runInfo, int64_t& taskId, int64_t& index,
+                                                int64_t& nextIndex);
+    __aicore__ inline void SetFixedRunCoordinates(FagRunInfo& runInfo, int64_t& taskId, int64_t index);
+    __aicore__ inline void SetQueryPreloadOffset(FagRunInfo& runInfo, FagRunInfo& nextRunInfo, int64_t taskId,
+                                                 int64_t& nextIndex);
+    __aicore__ inline bool SetRunDataOffsets(FagRunInfo& runInfo, FagRunInfo& nextRunInfo, int64_t& taskId,
+                                             int64_t& nextIndex);
+    __aicore__ inline void SetOldDeterRunFlags(FagRunInfo& runInfo);
+    __aicore__ inline bool CheckTndPrefixBlock(FagRunInfo& runInfo, int64_t& taskId, int64_t actualS1Len,
+                                               int64_t& actualS2Len, int64_t bIdx, int64_t& s2oDimIdx,
+                                               int64_t s1oDimIdx, int64_t s2IdxLeft, int64_t s2IdxRight);
+    __aicore__ inline bool CheckTndSparseBlock(FagRunInfo& runInfo, int64_t& taskId, int64_t actualS1Len,
+                                               int64_t& actualS2Len, int64_t& bIdx, int64_t& s2oDimIdx,
+                                               int64_t s1oDimIdx, int64_t s2IdxLeft, int64_t s2IdxRight);
+    __aicore__ inline bool CheckTndBatchBlock(FagRunInfo& runInfo, int64_t& taskId, int64_t resbaseIdx,
+                                              int64_t& actualS1Len, int64_t& actualS2Len, int64_t& bIdx,
+                                              int64_t s1OuterTmp, int64_t& s2OuterTmp);
+    __aicore__ inline void DecodeCausalSwizzleBlock(int64_t& gDimTail, int64_t& s2Idx, int64_t& s1Idx);
+    __aicore__ inline void DecodeBandSwizzleBlock(int64_t& gDimTail, int64_t& s2Idx, int64_t& s1Idx, int64_t& tmp);
+    __aicore__ inline bool DecodeSwizzleCoordinates(uint8_t sparseType, int64_t& gDimTail, int64_t& s2Idx,
+                                                    int64_t& s1Idx);
 };
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
@@ -358,6 +402,61 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
 }
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void
+FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::InitCausalSwizzleLimits()
+{
+    // Two adjacent flat batches form equal-length virtual columns. If the flat-batch count is odd,
+    // append the last triangle's complete columns to their round-robin owner cores.
+    int64_t m = constInfo.s1Outer;
+    int64_t k = constInfo.aicCoreNum;
+    int64_t flatBatchCount = constInfo.bSize * constInfo.commonConstInfo.n2G;
+    int64_t pairColumnCount = (flatBatchCount >> 1) * (m + 1);
+    int64_t tailOwnerStart = pairColumnCount % k;
+    for (int64_t coreId = 0; coreId < k; coreId++) {
+        int64_t ownedPairColumnCount = pairColumnCount <= coreId ? 0 : (pairColumnCount - 1 - coreId) / k + 1;
+        int64_t coreRound = ownedPairColumnCount * m;
+        if ((flatBatchCount & 1) != 0) {
+            int64_t residue = (coreId - tailOwnerStart + k) % k;
+            if (residue < m) {
+                int64_t tailColumnCount = (m - residue + k - 1) / k;
+                coreRound += tailColumnCount * (m - residue) - k * tailColumnCount * (tailColumnCount - 1) / NUM_TWO;
+            }
+        }
+        constInfo.swizzleMaxRound = Max(constInfo.swizzleMaxRound, coreRound);
+    }
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void
+FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::InitBandSwizzleLimits()
+{
+    int64_t m = 0;
+    int64_t n = 0;
+    int64_t p = 0;    // 第一列有效基本块的数量
+    int64_t q = 0;    // 第一行有效基本块的数量
+    int64_t mGap = 0; // 无效行数
+    int64_t nGap = 0; // 无效列数
+    UpdateMNPQ(m, n, p, q, mGap, nGap);
+    constInfo.actualS1Outer = m;
+    constInfo.actualS2Outer = n;
+    constInfo.firstValidColBlockNum = p;
+    constInfo.firstValidRowBlockNum = q;
+    constInfo.mGap = mGap;
+    constInfo.nGap = nGap;
+    if (p + q > m) {
+        constInfo.s2FirstWidth = m - p;
+        constInfo.s2SecondWidth = p + q - m - 1;
+        constInfo.s2FirstBlockNum = (p + m - 1) * constInfo.s2FirstWidth >> 1; // 梯形
+        constInfo.s2SecondBlockNum = m * constInfo.s2SecondWidth;              // 长方形
+    } else {
+        constInfo.s2FirstWidth = q - 1;
+        constInfo.s2SecondWidth = Min(n - q + 1, m + NUM_TWO - p - q);
+        constInfo.s2FirstBlockNum = (((p - 1) << 1) + q) * (q - 1) >> 1;
+        constInfo.s2SecondBlockNum = (p + q - 1) * constInfo.s2SecondWidth;
+    }
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetSwizzleConstInfo()
 {
     if constexpr (IS_NORMAL_SWIZZLE && IS_SWIZZLE) {
@@ -385,87 +484,17 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
             int64_t maxOwnedColumnCount = (totalColumnCount + constInfo.aicCoreNum - 1) / constInfo.aicCoreNum;
             constInfo.swizzleMaxRound = maxOwnedColumnCount * constInfo.s1Outer;
         } else if (enableCasualSwizzle) {
-            // Two adjacent flat batches form equal-length virtual columns. If the flat-batch count is odd,
-            // append the last triangle's complete columns to their round-robin owner cores.
-            int64_t m = constInfo.s1Outer;
-            int64_t k = constInfo.aicCoreNum;
-            int64_t flatBatchCount = constInfo.bSize * constInfo.commonConstInfo.n2G;
-            int64_t pairColumnCount = (flatBatchCount >> 1) * (m + 1);
-            int64_t tailOwnerStart = pairColumnCount % k;
-            for (int64_t coreId = 0; coreId < k; coreId++) {
-                int64_t ownedPairColumnCount = pairColumnCount <= coreId ? 0 : (pairColumnCount - 1 - coreId) / k + 1;
-                int64_t coreRound = ownedPairColumnCount * m;
-                if ((flatBatchCount & 1) != 0) {
-                    int64_t residue = (coreId - tailOwnerStart + k) % k;
-                    if (residue < m) {
-                        int64_t tailColumnCount = (m - residue + k - 1) / k;
-                        coreRound +=
-                            tailColumnCount * (m - residue) - k * tailColumnCount * (tailColumnCount - 1) / NUM_TWO;
-                    }
-                }
-                constInfo.swizzleMaxRound = Max(constInfo.swizzleMaxRound, coreRound);
-            }
+            InitCausalSwizzleLimits();
         } else if (tilingData->s1s2BNGS1S2BaseParams.sparseType == static_cast<uint8_t>(SparseType::BAND)) {
-            int64_t m = 0;
-            int64_t n = 0;
-            int64_t p = 0;    // 第一列有效基本块的数量
-            int64_t q = 0;    // 第一行有效基本块的数量
-            int64_t mGap = 0; // 无效行数
-            int64_t nGap = 0; // 无效列数
-            UpdateMNPQ(m, n, p, q, mGap, nGap);
-            constInfo.actualS1Outer = m;
-            constInfo.actualS2Outer = n;
-            constInfo.firstValidColBlockNum = p;
-            constInfo.firstValidRowBlockNum = q;
-            constInfo.mGap = mGap;
-            constInfo.nGap = nGap;
-            if (p + q > m) {
-                constInfo.s2FirstWidth = m - p;
-                constInfo.s2SecondWidth = p + q - m - 1;
-                constInfo.s2FirstBlockNum = (p + m - 1) * constInfo.s2FirstWidth >> 1; // 梯形
-                constInfo.s2SecondBlockNum = m * constInfo.s2SecondWidth;              // 长方形
-            } else {
-                constInfo.s2FirstWidth = q - 1;
-                constInfo.s2SecondWidth = Min(n - q + 1, m + NUM_TWO - p - q);
-                constInfo.s2FirstBlockNum = (((p - 1) << 1) + q) * (q - 1) >> 1;
-                constInfo.s2SecondBlockNum = (p + q - 1) * constInfo.s2SecondWidth;
-            }
+            InitBandSwizzleLimits();
         }
     }
 }
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
-__aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetConstInfo()
+__aicore__ inline void
+FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::InitValueHeadDimensions()
 {
-    // split info
-    constInfo.s1Outer = tilingData->s1s2BNGS1S2SplitCoreParams.s1Outer;
-    constInfo.s1CvTail = tilingData->s1s2BNGS1S2SplitCoreParams.s1CvTail;
-    constInfo.s2Tail = tilingData->s1s2BNGS1S2SplitCoreParams.s2Tail;
-    constInfo.s2Outer = tilingData->s1s2BNGS1S2SplitCoreParams.s2Outer;
-
-    constInfo.bSize = tilingData->s1s2BNGS1S2BaseParams.b;
-    constInfo.n2Size = tilingData->s1s2BNGS1S2BaseParams.n2;
-    constInfo.commonConstInfo.gSize = tilingData->s1s2BNGS1S2BaseParams.g;
-    constInfo.commonConstInfo.s1Size = tilingData->s1s2BNGS1S2BaseParams.s1;
-    constInfo.commonConstInfo.s2Size = tilingData->s1s2BNGS1S2BaseParams.s2;
-    constInfo.commonConstInfo.dSize = tilingData->s1s2BNGS1S2BaseParams.d;
-    constInfo.commonConstInfo.dSizeV = tilingData->s1s2BNGS1S2BaseParams.d1;
-    constInfo.commonConstInfo.layoutType = tilingData->s1s2BNGS1S2BaseParams.layout;
-    constInfo.commonConstInfo.s1D = constInfo.commonConstInfo.s1Size * constInfo.commonConstInfo.dSize;
-    constInfo.commonConstInfo.gS1D = constInfo.commonConstInfo.gSize * constInfo.commonConstInfo.s1D;
-    constInfo.commonConstInfo.n2GS1D = constInfo.n2Size * constInfo.commonConstInfo.gS1D;
-    constInfo.commonConstInfo.s2D = constInfo.commonConstInfo.s2Size * constInfo.commonConstInfo.dSize;
-    constInfo.commonConstInfo.n2S2D = constInfo.n2Size * constInfo.commonConstInfo.s2D;
-    constInfo.commonConstInfo.s1S2 = constInfo.commonConstInfo.s1Size * constInfo.commonConstInfo.s2Size;
-    constInfo.commonConstInfo.gS1 = constInfo.commonConstInfo.gSize * constInfo.commonConstInfo.s1Size;
-    constInfo.commonConstInfo.gD = constInfo.commonConstInfo.gSize * constInfo.commonConstInfo.dSize;
-    constInfo.commonConstInfo.n2D = constInfo.n2Size * constInfo.commonConstInfo.dSize;
-    constInfo.commonConstInfo.bN2D = constInfo.bSize * constInfo.commonConstInfo.n2D;
-    constInfo.commonConstInfo.n2G = constInfo.n2Size * constInfo.commonConstInfo.gSize;
-    constInfo.commonConstInfo.n2GD = constInfo.commonConstInfo.n2G * constInfo.commonConstInfo.dSize;
-    constInfo.commonConstInfo.bN2GD = constInfo.bSize * constInfo.commonConstInfo.n2GD;
-    constInfo.commonConstInfo.gS2 = constInfo.commonConstInfo.gSize * constInfo.commonConstInfo.s2Size;
-    // for D_V
     if constexpr (IS_D_NO_EQUAL) {
         constInfo.commonConstInfo.s1Dv = constInfo.commonConstInfo.s1Size * constInfo.commonConstInfo.dSizeV;
         constInfo.commonConstInfo.gS1Dv = constInfo.commonConstInfo.gSize * constInfo.commonConstInfo.s1Dv;
@@ -501,38 +530,104 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
         constInfo.commonConstInfo.n2GDv = constInfo.commonConstInfo.n2GD;
         constInfo.commonConstInfo.bN2GDv = constInfo.commonConstInfo.bN2GD;
     }
-    if (unlikely(tilingData->s1s2BNGS1S2BaseParams.sinkOptional)) {
-        constInfo.isSink = tilingData->s1s2BNGS1S2BaseParams.sinkOptional;
-        constInfo.s1SinkOuter = tilingData->s1s2BNGS1S2BaseParams.s1SinkOuter;
-        constInfo.s2SinkOuter = tilingData->s1s2BNGS1S2BaseParams.s2SinkOuter;
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::InitDeterCoreSplit()
+{
+    constInfo.deterConstInfo.noNeedDeter = static_cast<bool>(tilingData->baseDeterParam.noNeedDeter);
+    constInfo.deterConstInfo.usedCubeCoreNum = static_cast<uint8_t>(tilingData->s1s2BNGS1S2SplitCoreParams.blockOuter);
+    // 确定性计算中会用满V核
+    if (static_cast<uint8_t>(tilingData->s1s2BNGS1S2BaseParams.coreNum) == VEC_CORE_NUM_64) {
+        // 64V核场景确定性计算中会用满V核
+        constInfo.deterConstInfo.usedVectorCoreNum = static_cast<uint8_t>(tilingData->s1s2BNGS1S2BaseParams.coreNum);
+    } else {
+        // 非64V核场景确定性计算使用V核数量为往下32取整 兼容C核28核
+        constInfo.deterConstInfo.usedVectorCoreNum =
+            static_cast<uint8_t>(tilingData->s1s2BNGS1S2BaseParams.coreNum) / ALIGN_NUM_32 * ALIGN_NUM_32;
     }
-    constInfo.n2GS1oS2o = constInfo.commonConstInfo.n2G * constInfo.s1Outer * constInfo.s2Outer;
-    constInfo.gS1oS2o = constInfo.commonConstInfo.gSize * constInfo.s1Outer * constInfo.s2Outer;
-    constInfo.s1oS2o = constInfo.s1Outer * constInfo.s2Outer;
-    if constexpr (IS_DETER_OLD(DETER_SPARSE_TYPE)) {
-        constInfo.deterConstInfo.noNeedDeter = static_cast<bool>(tilingData->baseDeterParam.noNeedDeter);
-        constInfo.deterConstInfo.usedCubeCoreNum =
-            static_cast<uint8_t>(tilingData->s1s2BNGS1S2SplitCoreParams.blockOuter);
-        // 确定性计算中会用满V核
-        if (static_cast<uint8_t>(tilingData->s1s2BNGS1S2BaseParams.coreNum) == VEC_CORE_NUM_64) {
-            // 64V核场景确定性计算中会用满V核
-            constInfo.deterConstInfo.usedVectorCoreNum =
-                static_cast<uint8_t>(tilingData->s1s2BNGS1S2BaseParams.coreNum);
-        } else {
-            // 非64V核场景确定性计算使用V核数量为往下32取整 兼容C核28核
-            constInfo.deterConstInfo.usedVectorCoreNum =
-                static_cast<uint8_t>(tilingData->s1s2BNGS1S2BaseParams.coreNum) / ALIGN_NUM_32 * ALIGN_NUM_32;
+    // 确定性计算中每个v核处理两行s1
+    constInfo.deterConstInfo.eachVecCoreS1Offset =
+        static_cast<uint8_t>(CUBE_BASEM / constInfo.deterConstInfo.usedVectorCoreNum);
+    constInfo.deterConstInfo.eachVecCoreS2Offset =
+        static_cast<uint8_t>(CUBE_BASEN / constInfo.deterConstInfo.usedVectorCoreNum);
+    // 确定性计算中，V核开满64核，按照CUBE_BASEM=128的基本块处理是能够整除的
+    constInfo.deterConstInfo.dqEachVectorSize =
+        static_cast<uint32_t>(BASE_DQ_SIZE / constInfo.deterConstInfo.usedVectorCoreNum);
+    constInfo.deterConstInfo.dkvEachVectorSize =
+        static_cast<uint32_t>(BASE_DKV_SIZE / constInfo.deterConstInfo.usedVectorCoreNum);
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void
+FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::InitDeterTensorStrides()
+{
+    if constexpr (IS_TND) {
+        constInfo.commonConstInfo.mm1Ka = constInfo.commonConstInfo.n2GDv;
+        constInfo.commonConstInfo.mm1Kb = constInfo.commonConstInfo.n2Dv;
+        constInfo.mm2Ka = constInfo.commonConstInfo.n2GD;
+        constInfo.mm2Kb = constInfo.commonConstInfo.n2D;
+    } else {
+        if (constInfo.commonConstInfo.layoutType == BNGSD) {
+            constInfo.commonConstInfo.mm1Ka = constInfo.commonConstInfo.dSizeV;
+            constInfo.commonConstInfo.mm1Kb = constInfo.commonConstInfo.dSizeV;
+            constInfo.mm2Ka = constInfo.commonConstInfo.dSize;
+            constInfo.mm2Kb = constInfo.commonConstInfo.dSize;
+        } else if (constInfo.commonConstInfo.layoutType == SBNGD) {
+            constInfo.commonConstInfo.mm1Ka = constInfo.commonConstInfo.bN2GDv;
+            constInfo.commonConstInfo.mm1Kb = constInfo.commonConstInfo.bN2Dv;
+            constInfo.mm2Ka = constInfo.commonConstInfo.bN2GD;
+            constInfo.mm2Kb = constInfo.commonConstInfo.bN2D;
+        } else if (constInfo.commonConstInfo.layoutType == BSNGD) {
+            constInfo.commonConstInfo.mm1Ka = constInfo.commonConstInfo.n2GDv;
+            constInfo.commonConstInfo.mm1Kb = constInfo.commonConstInfo.n2Dv;
+            constInfo.mm2Ka = constInfo.commonConstInfo.n2GD;
+            constInfo.mm2Kb = constInfo.commonConstInfo.n2D;
         }
-        // 确定性计算中每个v核处理两行s1
-        constInfo.deterConstInfo.eachVecCoreS1Offset =
-            static_cast<uint8_t>(CUBE_BASEM / constInfo.deterConstInfo.usedVectorCoreNum);
-        constInfo.deterConstInfo.eachVecCoreS2Offset =
-            static_cast<uint8_t>(CUBE_BASEN / constInfo.deterConstInfo.usedVectorCoreNum);
-        // 确定性计算中，V核开满64核，按照CUBE_BASEM=128的基本块处理是能够整除的
-        constInfo.deterConstInfo.dqEachVectorSize =
-            static_cast<uint32_t>(BASE_DQ_SIZE / constInfo.deterConstInfo.usedVectorCoreNum);
-        constInfo.deterConstInfo.dkvEachVectorSize =
-            static_cast<uint32_t>(BASE_DKV_SIZE / constInfo.deterConstInfo.usedVectorCoreNum);
+    }
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void
+FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::InitDeterBufferOffsets()
+{
+    constInfo.deterConstInfo.deterDqkSrcStride =
+        static_cast<uint32_t>((HEAD_DIM_ALIGN - constInfo.commonConstInfo.dSize) / FLOAT_BLOCK_SIZE);
+    constInfo.deterConstInfo.deterDvSrcStride =
+        static_cast<uint32_t>((HEAD_DIM_ALIGN - constInfo.commonConstInfo.dSizeV) / FLOAT_BLOCK_SIZE);
+    constInfo.deterConstInfo.deterDqDstStride =
+        static_cast<uint32_t>((constInfo.mm2Ka - constInfo.commonConstInfo.dSize) * sizeof(CALC_TYPE));
+    constInfo.deterConstInfo.deterDkDstStride =
+        static_cast<uint32_t>((constInfo.mm2Kb - constInfo.commonConstInfo.dSize) * sizeof(CALC_TYPE));
+    constInfo.deterConstInfo.deterDvDstStride =
+        static_cast<uint32_t>((constInfo.commonConstInfo.mm1Kb - constInfo.commonConstInfo.dSizeV) * sizeof(CALC_TYPE));
+    constInfo.deterConstInfo.deterVecCoreS1Offset =
+        vBlockIdx * constInfo.deterConstInfo.eachVecCoreS1Offset * constInfo.mm2Ka;
+    constInfo.deterConstInfo.deterDkVecCoreS2Offset =
+        vBlockIdx * constInfo.deterConstInfo.eachVecCoreS2Offset * constInfo.mm2Kb;
+    constInfo.deterConstInfo.deterDvVecCoreS2Offset =
+        vBlockIdx * constInfo.deterConstInfo.eachVecCoreS2Offset * constInfo.commonConstInfo.mm1Kb;
+    constInfo.deterConstInfo.eventIDScalarToMte2 = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::S_MTE2));
+    constInfo.deterConstInfo.eventIDMte2ToScalar = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_S));
+    constInfo.deterConstInfo.eventIDScalarToMte3 = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::S_MTE3));
+    constInfo.deterConstInfo.eventIDMte3ToScalar = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_S));
+    constInfo.deterConstInfo.eventIDMte3ToMte2 =
+        static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_MTE2));
+    constInfo.deterConstInfo.eventIDMte2ToMte3 =
+        static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_MTE3));
+    constInfo.mm3Ka = constInfo.mm2Ka;
+    constInfo.mm4Kb = constInfo.mm2Kb;
+    if constexpr (IS_ROPE) {
+        constInfo.mm2Ka = constInfo.mm2Ka / 3 << 1;
+        constInfo.mm2Kb = constInfo.mm2Kb / 3 << 1;
+    }
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void
+FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::InitCubeTensorStrides()
+{
+    if ASCEND_IS_AIC {
         if constexpr (IS_TND) {
             constInfo.commonConstInfo.mm1Ka = constInfo.commonConstInfo.n2GDv;
             constInfo.commonConstInfo.mm1Kb = constInfo.commonConstInfo.n2Dv;
@@ -556,73 +651,75 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
                 constInfo.mm2Kb = constInfo.commonConstInfo.n2D;
             }
         }
-        constInfo.deterConstInfo.deterDqkSrcStride =
-            static_cast<uint32_t>((HEAD_DIM_ALIGN - constInfo.commonConstInfo.dSize) / FLOAT_BLOCK_SIZE);
-        constInfo.deterConstInfo.deterDvSrcStride =
-            static_cast<uint32_t>((HEAD_DIM_ALIGN - constInfo.commonConstInfo.dSizeV) / FLOAT_BLOCK_SIZE);
-        constInfo.deterConstInfo.deterDqDstStride =
-            static_cast<uint32_t>((constInfo.mm2Ka - constInfo.commonConstInfo.dSize) * sizeof(CALC_TYPE));
-        constInfo.deterConstInfo.deterDkDstStride =
-            static_cast<uint32_t>((constInfo.mm2Kb - constInfo.commonConstInfo.dSize) * sizeof(CALC_TYPE));
-        constInfo.deterConstInfo.deterDvDstStride = static_cast<uint32_t>(
-            (constInfo.commonConstInfo.mm1Kb - constInfo.commonConstInfo.dSizeV) * sizeof(CALC_TYPE));
-        constInfo.deterConstInfo.deterVecCoreS1Offset =
-            vBlockIdx * constInfo.deterConstInfo.eachVecCoreS1Offset * constInfo.mm2Ka;
-        constInfo.deterConstInfo.deterDkVecCoreS2Offset =
-            vBlockIdx * constInfo.deterConstInfo.eachVecCoreS2Offset * constInfo.mm2Kb;
-        constInfo.deterConstInfo.deterDvVecCoreS2Offset =
-            vBlockIdx * constInfo.deterConstInfo.eachVecCoreS2Offset * constInfo.commonConstInfo.mm1Kb;
-        constInfo.deterConstInfo.eventIDScalarToMte2 =
-            static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::S_MTE2));
-        constInfo.deterConstInfo.eventIDMte2ToScalar =
-            static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_S));
-        constInfo.deterConstInfo.eventIDScalarToMte3 =
-            static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::S_MTE3));
-        constInfo.deterConstInfo.eventIDMte3ToScalar =
-            static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_S));
-        constInfo.deterConstInfo.eventIDMte3ToMte2 =
-            static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_MTE2));
-        constInfo.deterConstInfo.eventIDMte2ToMte3 =
-            static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_MTE3));
         constInfo.mm3Ka = constInfo.mm2Ka;
         constInfo.mm4Kb = constInfo.mm2Kb;
         if constexpr (IS_ROPE) {
             constInfo.mm2Ka = constInfo.mm2Ka / 3 << 1;
             constInfo.mm2Kb = constInfo.mm2Kb / 3 << 1;
         }
-    } else {
-        if ASCEND_IS_AIC {
-            if constexpr (IS_TND) {
-                constInfo.commonConstInfo.mm1Ka = constInfo.commonConstInfo.n2GDv;
-                constInfo.commonConstInfo.mm1Kb = constInfo.commonConstInfo.n2Dv;
-                constInfo.mm2Ka = constInfo.commonConstInfo.n2GD;
-                constInfo.mm2Kb = constInfo.commonConstInfo.n2D;
-            } else {
-                if (constInfo.commonConstInfo.layoutType == BNGSD) {
-                    constInfo.commonConstInfo.mm1Ka = constInfo.commonConstInfo.dSizeV;
-                    constInfo.commonConstInfo.mm1Kb = constInfo.commonConstInfo.dSizeV;
-                    constInfo.mm2Ka = constInfo.commonConstInfo.dSize;
-                    constInfo.mm2Kb = constInfo.commonConstInfo.dSize;
-                } else if (constInfo.commonConstInfo.layoutType == SBNGD) {
-                    constInfo.commonConstInfo.mm1Ka = constInfo.commonConstInfo.bN2GDv;
-                    constInfo.commonConstInfo.mm1Kb = constInfo.commonConstInfo.bN2Dv;
-                    constInfo.mm2Ka = constInfo.commonConstInfo.bN2GD;
-                    constInfo.mm2Kb = constInfo.commonConstInfo.bN2D;
-                } else if (constInfo.commonConstInfo.layoutType == BSNGD) {
-                    constInfo.commonConstInfo.mm1Ka = constInfo.commonConstInfo.n2GDv;
-                    constInfo.commonConstInfo.mm1Kb = constInfo.commonConstInfo.n2Dv;
-                    constInfo.mm2Ka = constInfo.commonConstInfo.n2GD;
-                    constInfo.mm2Kb = constInfo.commonConstInfo.n2D;
-                }
-            }
-            constInfo.mm3Ka = constInfo.mm2Ka;
-            constInfo.mm4Kb = constInfo.mm2Kb;
-            if constexpr (IS_ROPE) {
-                constInfo.mm2Ka = constInfo.mm2Ka / 3 << 1;
-                constInfo.mm2Kb = constInfo.mm2Kb / 3 << 1;
-            }
-        }
     }
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::InitComputeStrides()
+{
+    if constexpr (IS_DETER_OLD(DETER_SPARSE_TYPE)) {
+        InitDeterCoreSplit();
+        InitDeterTensorStrides();
+        InitDeterBufferOffsets();
+    } else {
+        InitCubeTensorStrides();
+    }
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::InitShapeConstInfo()
+{
+    // split info
+    constInfo.s1Outer = tilingData->s1s2BNGS1S2SplitCoreParams.s1Outer;
+    constInfo.s1CvTail = tilingData->s1s2BNGS1S2SplitCoreParams.s1CvTail;
+    constInfo.s2Tail = tilingData->s1s2BNGS1S2SplitCoreParams.s2Tail;
+    constInfo.s2Outer = tilingData->s1s2BNGS1S2SplitCoreParams.s2Outer;
+
+    constInfo.bSize = tilingData->s1s2BNGS1S2BaseParams.b;
+    constInfo.n2Size = tilingData->s1s2BNGS1S2BaseParams.n2;
+    constInfo.commonConstInfo.gSize = tilingData->s1s2BNGS1S2BaseParams.g;
+    constInfo.commonConstInfo.s1Size = tilingData->s1s2BNGS1S2BaseParams.s1;
+    constInfo.commonConstInfo.s2Size = tilingData->s1s2BNGS1S2BaseParams.s2;
+    constInfo.commonConstInfo.dSize = tilingData->s1s2BNGS1S2BaseParams.d;
+    constInfo.commonConstInfo.dSizeV = tilingData->s1s2BNGS1S2BaseParams.d1;
+    constInfo.commonConstInfo.layoutType = tilingData->s1s2BNGS1S2BaseParams.layout;
+    constInfo.commonConstInfo.s1D = constInfo.commonConstInfo.s1Size * constInfo.commonConstInfo.dSize;
+    constInfo.commonConstInfo.gS1D = constInfo.commonConstInfo.gSize * constInfo.commonConstInfo.s1D;
+    constInfo.commonConstInfo.n2GS1D = constInfo.n2Size * constInfo.commonConstInfo.gS1D;
+    constInfo.commonConstInfo.s2D = constInfo.commonConstInfo.s2Size * constInfo.commonConstInfo.dSize;
+    constInfo.commonConstInfo.n2S2D = constInfo.n2Size * constInfo.commonConstInfo.s2D;
+    constInfo.commonConstInfo.s1S2 = constInfo.commonConstInfo.s1Size * constInfo.commonConstInfo.s2Size;
+    constInfo.commonConstInfo.gS1 = constInfo.commonConstInfo.gSize * constInfo.commonConstInfo.s1Size;
+    constInfo.commonConstInfo.gD = constInfo.commonConstInfo.gSize * constInfo.commonConstInfo.dSize;
+    constInfo.commonConstInfo.n2D = constInfo.n2Size * constInfo.commonConstInfo.dSize;
+    constInfo.commonConstInfo.bN2D = constInfo.bSize * constInfo.commonConstInfo.n2D;
+    constInfo.commonConstInfo.n2G = constInfo.n2Size * constInfo.commonConstInfo.gSize;
+    constInfo.commonConstInfo.n2GD = constInfo.commonConstInfo.n2G * constInfo.commonConstInfo.dSize;
+    constInfo.commonConstInfo.bN2GD = constInfo.bSize * constInfo.commonConstInfo.n2GD;
+    constInfo.commonConstInfo.gS2 = constInfo.commonConstInfo.gSize * constInfo.commonConstInfo.s2Size;
+    // for D_V
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetConstInfo()
+{
+    InitShapeConstInfo();
+    InitValueHeadDimensions();
+    if (unlikely(tilingData->s1s2BNGS1S2BaseParams.sinkOptional)) {
+        constInfo.isSink = tilingData->s1s2BNGS1S2BaseParams.sinkOptional;
+        constInfo.s1SinkOuter = tilingData->s1s2BNGS1S2BaseParams.s1SinkOuter;
+        constInfo.s2SinkOuter = tilingData->s1s2BNGS1S2BaseParams.s2SinkOuter;
+    }
+    constInfo.n2GS1oS2o = constInfo.commonConstInfo.n2G * constInfo.s1Outer * constInfo.s2Outer;
+    constInfo.gS1oS2o = constInfo.commonConstInfo.gSize * constInfo.s1Outer * constInfo.s2Outer;
+    constInfo.s1oS2o = constInfo.s1Outer * constInfo.s2Outer;
+    InitComputeStrides();
     if constexpr (IS_ATTEN_MASK) {
         constInfo.s1Token = tilingData->s1s2BNGS1S2BaseParams.s1Token;
         constInfo.s2Token = tilingData->s1s2BNGS1S2BaseParams.s2Token;
@@ -773,61 +870,145 @@ FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::Chec
 }
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
-__aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetRunInfo(
-    FagRunInfo& runInfo, FagRunInfo& nextRunInfo, int64_t taskId, int64_t index, int64_t nextIndex)
+__aicore__ inline void
+FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetSwizzledTndRunInfo(FagRunInfo& runInfo,
+                                                                                                  int64_t& taskId)
 {
-    if constexpr (IS_TND && IS_SWIZZLE) {
-        int64_t tndS1PrefixSum =
-            (runInfo.commonRunInfo.boIdx == 0 ? 0 :
-                                                ((__gm__ int64_t*)actualSeqQlenAddr)[runInfo.commonRunInfo.boIdx - 1]);
-        int64_t tndS2PrefixSum =
-            (runInfo.commonRunInfo.boIdx == 0 ? 0 :
-                                                ((__gm__ int64_t*)actualSeqKvlenAddr)[runInfo.commonRunInfo.boIdx - 1]);
-        runInfo.lastBatchTotalS1BOffset = tndS1PrefixSum * constInfo.commonConstInfo.n2GD;
-        runInfo.lastBatchTotalS2BOffset = tndS2PrefixSum * constInfo.commonConstInfo.n2D;
-        runInfo.lastBatchTotalS1BOffsetForDv = tndS1PrefixSum * constInfo.commonConstInfo.n2GDv;
-        runInfo.lastBatchTotalS2BOffsetForDv = tndS2PrefixSum * constInfo.commonConstInfo.n2Dv;
-        runInfo.lastBatchTotalS1S2SizeAlign =
-            tilingData->tndSwizzleParam.tndSwizzleS1S2AlignPrefixSum[runInfo.commonRunInfo.boIdx];
-        runInfo.lastBatchTotalS1S2Size =
-            tilingData->tndSwizzleParam.tndSwizzleS1S2PrefixSum[runInfo.commonRunInfo.boIdx];
-        runInfo.lastBatchTotalS2Size = tndS2PrefixSum;
+    int64_t tndS1PrefixSum =
+        (runInfo.commonRunInfo.boIdx == 0 ? 0 : ((__gm__ int64_t*)actualSeqQlenAddr)[runInfo.commonRunInfo.boIdx - 1]);
+    int64_t tndS2PrefixSum =
+        (runInfo.commonRunInfo.boIdx == 0 ? 0 : ((__gm__ int64_t*)actualSeqKvlenAddr)[runInfo.commonRunInfo.boIdx - 1]);
+    runInfo.lastBatchTotalS1BOffset = tndS1PrefixSum * constInfo.commonConstInfo.n2GD;
+    runInfo.lastBatchTotalS2BOffset = tndS2PrefixSum * constInfo.commonConstInfo.n2D;
+    runInfo.lastBatchTotalS1BOffsetForDv = tndS1PrefixSum * constInfo.commonConstInfo.n2GDv;
+    runInfo.lastBatchTotalS2BOffsetForDv = tndS2PrefixSum * constInfo.commonConstInfo.n2Dv;
+    runInfo.lastBatchTotalS1S2SizeAlign =
+        tilingData->tndSwizzleParam.tndSwizzleS1S2AlignPrefixSum[runInfo.commonRunInfo.boIdx];
+    runInfo.lastBatchTotalS1S2Size = tilingData->tndSwizzleParam.tndSwizzleS1S2PrefixSum[runInfo.commonRunInfo.boIdx];
+    runInfo.lastBatchTotalS2Size = tndS2PrefixSum;
+    if constexpr (IS_ROPE) {
+        runInfo.lastBatchTotalS1BRopeOffset = tndS1PrefixSum * constInfo.commonConstInfo.n2GDr;
+        runInfo.lastBatchTotalS2BRopeOffset = tndS2PrefixSum * constInfo.commonConstInfo.n2Dr;
+    }
+
+    int64_t s1OuterTmp = (runInfo.commonRunInfo.actualS1Size + CUBE_BASEM - 1) / CUBE_BASEM;
+    int64_t s2OuterTmp = (runInfo.commonRunInfo.actualS2Size + VECTOR_BASEN - 1) / VECTOR_BASEN;
+    int64_t s1CvTailTmp = runInfo.commonRunInfo.actualS1Size - (s1OuterTmp - 1) * CUBE_BASEM;
+    runInfo.commonRunInfo.s1RealSize = (runInfo.commonRunInfo.s1oIdx == s1OuterTmp - 1) ? s1CvTailTmp : CUBE_BASEM;
+    runInfo.commonRunInfo.taskId = taskId;
+    runInfo.commonRunInfo.taskIdMod2 = taskId & 1;
+    runInfo.commonRunInfo.s2RealSize = runInfo.s2CvEnd - runInfo.s2CvBegin; // 真实s2基本块大小
+    if ASCEND_IS_AIV {
+        runInfo.halfS2RealSize = (runInfo.commonRunInfo.s2RealSize + 1) >> 1;
+        runInfo.firstHalfS2RealSize = runInfo.halfS2RealSize;
+        runInfo.commonRunInfo.halfS1RealSize = (runInfo.commonRunInfo.s1RealSize + 1) >> 1;
+        runInfo.commonRunInfo.firstHalfS1RealSize = runInfo.commonRunInfo.halfS1RealSize;
+        if (vSubBlockIdx == 1) {
+            runInfo.commonRunInfo.halfS1RealSize =
+                runInfo.commonRunInfo.s1RealSize - runInfo.commonRunInfo.halfS1RealSize;
+            runInfo.halfS2RealSize = runInfo.commonRunInfo.s2RealSize - runInfo.halfS2RealSize;
+        }
+        runInfo.commonRunInfo.s2SizeAcc = runInfo.lastBatchTotalS2Size;
+        runInfo.commonRunInfo.b1SSOffsetAlign = runInfo.lastBatchTotalS1S2SizeAlign;
+        runInfo.commonRunInfo.b1SSOffset = runInfo.lastBatchTotalS1S2Size;
+        runInfo.commonRunInfo.b1SSAttenMaskOffset = runInfo.commonRunInfo.b1SSOffset;
+        runInfo.commonRunInfo.vecCoreOffset = vSubBlockIdx * runInfo.commonRunInfo.firstHalfS1RealSize;
+    }
+    runInfo.commonRunInfo.s2StartIdx = runInfo.s2CvBegin;
+    runInfo.commonRunInfo.s2AlignedSize = AlignTo16(runInfo.commonRunInfo.s2RealSize);
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void
+FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetTndBlockCoordinates(
+    FagRunInfo& runInfo, int64_t& taskId, int64_t resbaseIdx, int64_t actualS1Len, int64_t bIdx, int64_t s1OuterTmp,
+    int64_t s2OuterTmp)
+{
+    int64_t s1CvTailTmp = actualS1Len - (s1OuterTmp - 1) * CUBE_BASEM;
+    runInfo.commonRunInfo.boIdx = bIdx;
+    runInfo.lastBatchIdx = bIdx;
+    int64_t bDimTail = resbaseIdx;
+    runInfo.commonRunInfo.n2oIdx = bDimTail / (constInfo.commonConstInfo.gSize * s1OuterTmp * s2OuterTmp);
+    int64_t n2DimTail = bDimTail % (constInfo.commonConstInfo.gSize * s1OuterTmp * s2OuterTmp);
+    runInfo.commonRunInfo.goIdx = n2DimTail / (s1OuterTmp * s2OuterTmp);
+    int64_t gDimTail = n2DimTail % (s1OuterTmp * s2OuterTmp);
+    runInfo.s2oIdx = gDimTail / s1OuterTmp;
+    runInfo.commonRunInfo.s1oIdx = gDimTail % s1OuterTmp;
+
+    runInfo.commonRunInfo.s1RealSize = (runInfo.commonRunInfo.s1oIdx == s1OuterTmp - 1) ? s1CvTailTmp : CUBE_BASEM;
+    runInfo.commonRunInfo.taskId = taskId;
+    runInfo.commonRunInfo.taskIdMod2 = taskId & 1;
+    runInfo.commonRunInfo.s2RealSize = runInfo.s2CvEnd - runInfo.s2CvBegin; // 真实s2基本块大小
+    if ASCEND_IS_AIV {
+        runInfo.halfS2RealSize = (runInfo.commonRunInfo.s2RealSize + 1) >> 1;
+        runInfo.firstHalfS2RealSize = runInfo.halfS2RealSize;
+        runInfo.commonRunInfo.halfS1RealSize = (runInfo.commonRunInfo.s1RealSize + 1) >> 1;
+        runInfo.commonRunInfo.firstHalfS1RealSize = runInfo.commonRunInfo.halfS1RealSize;
+        if (vSubBlockIdx == 1) {
+            runInfo.commonRunInfo.halfS1RealSize =
+                runInfo.commonRunInfo.s1RealSize - runInfo.commonRunInfo.halfS1RealSize;
+            runInfo.halfS2RealSize = runInfo.commonRunInfo.s2RealSize - runInfo.halfS2RealSize;
+        }
+    }
+    curBatchIdx = bIdx;
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void
+FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::AdvanceCompletedTndBatch(
+    int64_t index, int64_t nextIndex, int64_t resbaseIdx, int64_t actualS1Len, int64_t& actualS2Len, int64_t bIdx,
+    int64_t totalBaseIdx, int64_t batchRemainBlockNum)
+{
+    if ((totalBaseIdx - resbaseIdx == 1) || (nextIndex - index > batchRemainBlockNum)) {
+        curBatchIdx = bIdx + 1;
+        curBatchTotalBaseIdx += totalBaseIdx;
+        curBatchTotalS1BOffset += actualS1Len * constInfo.commonConstInfo.n2GD;
+        curBatchTotalS2BOffset += actualS2Len * constInfo.commonConstInfo.n2D;
+        curBatchTotalS1BOffsetForDv += actualS1Len * constInfo.commonConstInfo.n2GDv;
+        curBatchTotalS2BOffsetForDv += actualS2Len * constInfo.commonConstInfo.n2Dv;
+        curBatchTotalS1S2SizeAlign += actualS1Len * AlignTo16(actualS2Len);
+        curBatchTotalS1S2Size += actualS1Len * actualS2Len;
+        curBatchTotalS2Size += actualS2Len;
         if constexpr (IS_ROPE) {
-            runInfo.lastBatchTotalS1BRopeOffset = tndS1PrefixSum * constInfo.commonConstInfo.n2GDr;
-            runInfo.lastBatchTotalS2BRopeOffset = tndS2PrefixSum * constInfo.commonConstInfo.n2Dr;
+            curBatchTotalS1BRopeOffset += actualS1Len * constInfo.commonConstInfo.n2GDr;
+            curBatchTotalS2BRopeOffset += actualS2Len * constInfo.commonConstInfo.n2Dr;
         }
+    }
+}
 
-        int64_t s1OuterTmp = (runInfo.commonRunInfo.actualS1Size + CUBE_BASEM - 1) / CUBE_BASEM;
-        int64_t s2OuterTmp = (runInfo.commonRunInfo.actualS2Size + VECTOR_BASEN - 1) / VECTOR_BASEN;
-        int64_t s1CvTailTmp = runInfo.commonRunInfo.actualS1Size - (s1OuterTmp - 1) * CUBE_BASEM;
-        runInfo.commonRunInfo.s1RealSize = (runInfo.commonRunInfo.s1oIdx == s1OuterTmp - 1) ? s1CvTailTmp : CUBE_BASEM;
-        runInfo.commonRunInfo.taskId = taskId;
-        runInfo.commonRunInfo.taskIdMod2 = taskId & 1;
-        runInfo.commonRunInfo.s2RealSize = runInfo.s2CvEnd - runInfo.s2CvBegin; // 真实s2基本块大小
-        if ASCEND_IS_AIV {
-            runInfo.halfS2RealSize = (runInfo.commonRunInfo.s2RealSize + 1) >> 1;
-            runInfo.firstHalfS2RealSize = runInfo.halfS2RealSize;
-            runInfo.commonRunInfo.halfS1RealSize = (runInfo.commonRunInfo.s1RealSize + 1) >> 1;
-            runInfo.commonRunInfo.firstHalfS1RealSize = runInfo.commonRunInfo.halfS1RealSize;
-            if (vSubBlockIdx == 1) {
-                runInfo.commonRunInfo.halfS1RealSize =
-                    runInfo.commonRunInfo.s1RealSize - runInfo.commonRunInfo.halfS1RealSize;
-                runInfo.halfS2RealSize = runInfo.commonRunInfo.s2RealSize - runInfo.halfS2RealSize;
-            }
-            runInfo.commonRunInfo.s2SizeAcc = runInfo.lastBatchTotalS2Size;
-            runInfo.commonRunInfo.b1SSOffsetAlign = runInfo.lastBatchTotalS1S2SizeAlign;
-            runInfo.commonRunInfo.b1SSOffset = runInfo.lastBatchTotalS1S2Size;
-            runInfo.commonRunInfo.b1SSAttenMaskOffset = runInfo.commonRunInfo.b1SSOffset;
-            runInfo.commonRunInfo.vecCoreOffset = vSubBlockIdx * runInfo.commonRunInfo.firstHalfS1RealSize;
-        }
-        runInfo.commonRunInfo.s2StartIdx = runInfo.s2CvBegin;
-        runInfo.commonRunInfo.s2AlignedSize = AlignTo16(runInfo.commonRunInfo.s2RealSize);
-    } else if constexpr (IS_TND) {
-        int64_t resbaseIdx = index - curBatchTotalBaseIdx;
-        int64_t actualS1Len = 0;
-        int64_t actualS2Len = 0;
-        uint64_t startBIdx = curBatchIdx;
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SkipTndBatchBlocks(
+    FagRunInfo& runInfo, int64_t index, int64_t& resbaseIdx, int64_t actualS1Len, int64_t& actualS2Len,
+    int64_t totalBaseIdx)
+{
+    runInfo.lastBatchTotalBaseIdx = curBatchTotalBaseIdx;
+    runInfo.lastBatchTotalS1BOffset = curBatchTotalS1BOffset;
+    runInfo.lastBatchTotalS2BOffset = curBatchTotalS2BOffset;
+    runInfo.lastBatchTotalS1BOffsetForDv = curBatchTotalS1BOffsetForDv;
+    runInfo.lastBatchTotalS2BOffsetForDv = curBatchTotalS2BOffsetForDv;
+    runInfo.lastBatchTotalS1S2SizeAlign = curBatchTotalS1S2SizeAlign;
+    runInfo.lastBatchTotalS1S2Size = curBatchTotalS1S2Size;
+    runInfo.lastBatchTotalS2Size = curBatchTotalS2Size;
+    if constexpr (IS_ROPE) {
+        runInfo.lastBatchTotalS1BRopeOffset = curBatchTotalS1BRopeOffset;
+        runInfo.lastBatchTotalS2BRopeOffset = curBatchTotalS2BRopeOffset;
+    }
 
+    resbaseIdx = index - curBatchTotalBaseIdx;
+    curBatchTotalBaseIdx += totalBaseIdx;
+    curBatchTotalS1BOffset += actualS1Len * constInfo.commonConstInfo.n2GD;
+    curBatchTotalS2BOffset += actualS2Len * constInfo.commonConstInfo.n2D;
+    curBatchTotalS1BOffsetForDv += actualS1Len * constInfo.commonConstInfo.n2GDv;
+    curBatchTotalS2BOffsetForDv += actualS2Len * constInfo.commonConstInfo.n2Dv;
+    curBatchTotalS1S2SizeAlign += actualS1Len * AlignTo16(actualS2Len);
+    curBatchTotalS1S2Size += actualS1Len * actualS2Len;
+    curBatchTotalS2Size += actualS2Len;
+    if constexpr (IS_ROPE) {
+        curBatchTotalS1BRopeOffset += actualS1Len * constInfo.commonConstInfo.n2GDr;
+        curBatchTotalS2BRopeOffset += actualS2Len * constInfo.commonConstInfo.n2Dr;
+    }
+    // when s1 or s2 = 0, bIdx changed, need to update runInfo
+    if (totalBaseIdx == 0) {
         runInfo.lastBatchTotalBaseIdx = curBatchTotalBaseIdx;
         runInfo.lastBatchTotalS1BOffset = curBatchTotalS1BOffset;
         runInfo.lastBatchTotalS2BOffset = curBatchTotalS2BOffset;
@@ -840,159 +1021,142 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
             runInfo.lastBatchTotalS1BRopeOffset = curBatchTotalS1BRopeOffset;
             runInfo.lastBatchTotalS2BRopeOffset = curBatchTotalS2BRopeOffset;
         }
+    }
+}
 
-        for (int64_t bIdx = startBIdx; bIdx < constInfo.bSize; bIdx++) {
-            GetSeqQlenKvlenByBidx(bIdx, actualS1Len, actualS2Len);
-            int64_t s1OuterTmp = (actualS1Len + CUBE_BASEM - 1) / CUBE_BASEM;
-            int64_t s2OuterTmp = (actualS2Len + VECTOR_BASEN - 1) / VECTOR_BASEN;
-            int64_t totalBaseIdx = constInfo.commonConstInfo.n2G * s1OuterTmp * s2OuterTmp;
-            if (resbaseIdx < totalBaseIdx) {
-                int64_t s1CvTailTmp = actualS1Len - (s1OuterTmp - 1) * CUBE_BASEM;
-                runInfo.commonRunInfo.boIdx = bIdx;
-                runInfo.lastBatchIdx = bIdx;
-                int64_t bDimTail = resbaseIdx;
-                runInfo.commonRunInfo.n2oIdx = bDimTail / (constInfo.commonConstInfo.gSize * s1OuterTmp * s2OuterTmp);
-                int64_t n2DimTail = bDimTail % (constInfo.commonConstInfo.gSize * s1OuterTmp * s2OuterTmp);
-                runInfo.commonRunInfo.goIdx = n2DimTail / (s1OuterTmp * s2OuterTmp);
-                int64_t gDimTail = n2DimTail % (s1OuterTmp * s2OuterTmp);
-                runInfo.s2oIdx = gDimTail / s1OuterTmp;
-                runInfo.commonRunInfo.s1oIdx = gDimTail % s1OuterTmp;
-
-                runInfo.commonRunInfo.s1RealSize =
-                    (runInfo.commonRunInfo.s1oIdx == s1OuterTmp - 1) ? s1CvTailTmp : CUBE_BASEM;
-                runInfo.commonRunInfo.taskId = taskId;
-                runInfo.commonRunInfo.taskIdMod2 = taskId & 1;
-                runInfo.commonRunInfo.s2RealSize = runInfo.s2CvEnd - runInfo.s2CvBegin; // 真实s2基本块大小
-                if ASCEND_IS_AIV {
-                    runInfo.halfS2RealSize = (runInfo.commonRunInfo.s2RealSize + 1) >> 1;
-                    runInfo.firstHalfS2RealSize = runInfo.halfS2RealSize;
-                    runInfo.commonRunInfo.halfS1RealSize = (runInfo.commonRunInfo.s1RealSize + 1) >> 1;
-                    runInfo.commonRunInfo.firstHalfS1RealSize = runInfo.commonRunInfo.halfS1RealSize;
-                    if (vSubBlockIdx == 1) {
-                        runInfo.commonRunInfo.halfS1RealSize =
-                            runInfo.commonRunInfo.s1RealSize - runInfo.commonRunInfo.halfS1RealSize;
-                        runInfo.halfS2RealSize = runInfo.commonRunInfo.s2RealSize - runInfo.halfS2RealSize;
-                    }
-                }
-                curBatchIdx = bIdx;
-
-                int64_t batchRemainBlockNum =
-                    (s1OuterTmp - runInfo.commonRunInfo.s1oIdx - 1) + (s2OuterTmp - runInfo.s2oIdx - 1) * s1OuterTmp +
-                    (totalBaseIdx - (runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.gSize +
-                                     runInfo.commonRunInfo.goIdx + 1) *
-                                        s1OuterTmp * s2OuterTmp);
-                if ((totalBaseIdx - resbaseIdx == 1) || (nextIndex - index > batchRemainBlockNum)) {
-                    curBatchIdx = bIdx + 1;
-                    curBatchTotalBaseIdx += totalBaseIdx;
-                    curBatchTotalS1BOffset += actualS1Len * constInfo.commonConstInfo.n2GD;
-                    curBatchTotalS2BOffset += actualS2Len * constInfo.commonConstInfo.n2D;
-                    curBatchTotalS1BOffsetForDv += actualS1Len * constInfo.commonConstInfo.n2GDv;
-                    curBatchTotalS2BOffsetForDv += actualS2Len * constInfo.commonConstInfo.n2Dv;
-                    curBatchTotalS1S2SizeAlign += actualS1Len * AlignTo16(actualS2Len);
-                    curBatchTotalS1S2Size += actualS1Len * actualS2Len;
-                    curBatchTotalS2Size += actualS2Len;
-                    if constexpr (IS_ROPE) {
-                        curBatchTotalS1BRopeOffset += actualS1Len * constInfo.commonConstInfo.n2GDr;
-                        curBatchTotalS2BRopeOffset += actualS2Len * constInfo.commonConstInfo.n2Dr;
-                    }
-                }
-                break;
-            } else {
-                runInfo.lastBatchTotalBaseIdx = curBatchTotalBaseIdx;
-                runInfo.lastBatchTotalS1BOffset = curBatchTotalS1BOffset;
-                runInfo.lastBatchTotalS2BOffset = curBatchTotalS2BOffset;
-                runInfo.lastBatchTotalS1BOffsetForDv = curBatchTotalS1BOffsetForDv;
-                runInfo.lastBatchTotalS2BOffsetForDv = curBatchTotalS2BOffsetForDv;
-                runInfo.lastBatchTotalS1S2SizeAlign = curBatchTotalS1S2SizeAlign;
-                runInfo.lastBatchTotalS1S2Size = curBatchTotalS1S2Size;
-                runInfo.lastBatchTotalS2Size = curBatchTotalS2Size;
-                if constexpr (IS_ROPE) {
-                    runInfo.lastBatchTotalS1BRopeOffset = curBatchTotalS1BRopeOffset;
-                    runInfo.lastBatchTotalS2BRopeOffset = curBatchTotalS2BRopeOffset;
-                }
-
-                resbaseIdx = index - curBatchTotalBaseIdx;
-                curBatchTotalBaseIdx += totalBaseIdx;
-                curBatchTotalS1BOffset += actualS1Len * constInfo.commonConstInfo.n2GD;
-                curBatchTotalS2BOffset += actualS2Len * constInfo.commonConstInfo.n2D;
-                curBatchTotalS1BOffsetForDv += actualS1Len * constInfo.commonConstInfo.n2GDv;
-                curBatchTotalS2BOffsetForDv += actualS2Len * constInfo.commonConstInfo.n2Dv;
-                curBatchTotalS1S2SizeAlign += actualS1Len * AlignTo16(actualS2Len);
-                curBatchTotalS1S2Size += actualS1Len * actualS2Len;
-                curBatchTotalS2Size += actualS2Len;
-                if constexpr (IS_ROPE) {
-                    curBatchTotalS1BRopeOffset += actualS1Len * constInfo.commonConstInfo.n2GDr;
-                    curBatchTotalS2BRopeOffset += actualS2Len * constInfo.commonConstInfo.n2Dr;
-                }
-                // when s1 or s2 = 0, bIdx changed, need to update runInfo
-                if (totalBaseIdx == 0) {
-                    runInfo.lastBatchTotalBaseIdx = curBatchTotalBaseIdx;
-                    runInfo.lastBatchTotalS1BOffset = curBatchTotalS1BOffset;
-                    runInfo.lastBatchTotalS2BOffset = curBatchTotalS2BOffset;
-                    runInfo.lastBatchTotalS1BOffsetForDv = curBatchTotalS1BOffsetForDv;
-                    runInfo.lastBatchTotalS2BOffsetForDv = curBatchTotalS2BOffsetForDv;
-                    runInfo.lastBatchTotalS1S2SizeAlign = curBatchTotalS1S2SizeAlign;
-                    runInfo.lastBatchTotalS1S2Size = curBatchTotalS1S2Size;
-                    runInfo.lastBatchTotalS2Size = curBatchTotalS2Size;
-                    if constexpr (IS_ROPE) {
-                        runInfo.lastBatchTotalS1BRopeOffset = curBatchTotalS1BRopeOffset;
-                        runInfo.lastBatchTotalS2BRopeOffset = curBatchTotalS2BRopeOffset;
-                    }
-                }
-            }
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::FindTndRunBatch(
+    FagRunInfo& runInfo, int64_t& taskId, int64_t& index, int64_t& nextIndex, int64_t& resbaseIdx, int64_t& actualS1Len,
+    int64_t& actualS2Len, uint64_t startBIdx)
+{
+    for (int64_t bIdx = startBIdx; bIdx < constInfo.bSize; bIdx++) {
+        GetSeqQlenKvlenByBidx(bIdx, actualS1Len, actualS2Len);
+        int64_t s1OuterTmp = (actualS1Len + CUBE_BASEM - 1) / CUBE_BASEM;
+        int64_t s2OuterTmp = (actualS2Len + VECTOR_BASEN - 1) / VECTOR_BASEN;
+        int64_t totalBaseIdx = constInfo.commonConstInfo.n2G * s1OuterTmp * s2OuterTmp;
+        if (resbaseIdx < totalBaseIdx) {
+            SetTndBlockCoordinates(runInfo, taskId, resbaseIdx, actualS1Len, bIdx, s1OuterTmp, s2OuterTmp);
+            int64_t batchRemainBlockNum =
+                (s1OuterTmp - runInfo.commonRunInfo.s1oIdx - 1) + (s2OuterTmp - runInfo.s2oIdx - 1) * s1OuterTmp +
+                (totalBaseIdx -
+                 (runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.gSize + runInfo.commonRunInfo.goIdx + 1) *
+                     s1OuterTmp * s2OuterTmp);
+            AdvanceCompletedTndBatch(index, nextIndex, resbaseIdx, actualS1Len, actualS2Len, bIdx, totalBaseIdx,
+                                     batchRemainBlockNum);
+            break;
+        } else {
+            SkipTndBatchBlocks(runInfo, index, resbaseIdx, actualS1Len, actualS2Len, totalBaseIdx);
         }
-        runInfo.commonRunInfo.actualS1Size = actualS1Len;
-        runInfo.commonRunInfo.actualS2Size = actualS2Len;
-        runInfo.commonRunInfo.s2SizeAcc = runInfo.lastBatchTotalS2Size;
-        runInfo.commonRunInfo.b1SSOffsetAlign = runInfo.lastBatchTotalS1S2SizeAlign;
-        runInfo.commonRunInfo.b1SSOffset = runInfo.lastBatchTotalS1S2Size;
-        runInfo.commonRunInfo.b1SSAttenMaskOffset = runInfo.commonRunInfo.b1SSOffset;
-        runInfo.commonRunInfo.s2StartIdx = runInfo.s2CvBegin;
-        runInfo.commonRunInfo.vecCoreOffset = vSubBlockIdx * runInfo.commonRunInfo.firstHalfS1RealSize;
-        runInfo.commonRunInfo.s2AlignedSize = AlignTo16(runInfo.commonRunInfo.s2RealSize);
-    } else {
-        if constexpr (IS_DETER_NEW(DETER_SPARSE_TYPE)) {
-            runInfo.commonRunInfo.boIdx = index / constInfo.n2GS1oS2o;
-            int64_t bDimTail = index % constInfo.n2GS1oS2o;
-            runInfo.commonRunInfo.n2oIdx = bDimTail / constInfo.gS1oS2o;
-            int64_t n2DimTail = bDimTail % constInfo.gS1oS2o;
-            runInfo.commonRunInfo.goIdx = n2DimTail / constInfo.s1oS2o;
-            int64_t gDimTail = n2DimTail % constInfo.s1oS2o;
-            runInfo.s2oIdx = gDimTail / constInfo.s1Outer;
-            runInfo.commonRunInfo.s1oIdx = gDimTail % constInfo.s1Outer;
-        }
+    }
+}
 
-        runInfo.commonRunInfo.s1RealSize =
-            (runInfo.commonRunInfo.s1oIdx == constInfo.s1Outer - 1) ? constInfo.s1CvTail : CUBE_BASEM;
-        runInfo.commonRunInfo.taskId = taskId;
-        runInfo.commonRunInfo.taskIdMod2 = taskId & 1;
-        runInfo.commonRunInfo.s2RealSize = runInfo.s2CvEnd - runInfo.s2CvBegin; // 真实s2基本块大小
-        if ASCEND_IS_AIV {
-            runInfo.halfS2RealSize = (runInfo.commonRunInfo.s2RealSize + 1) >> 1;
-            runInfo.firstHalfS2RealSize = runInfo.halfS2RealSize;
-            runInfo.commonRunInfo.halfS1RealSize = (runInfo.commonRunInfo.s1RealSize + 1) >> 1;
-            runInfo.commonRunInfo.firstHalfS1RealSize = runInfo.commonRunInfo.halfS1RealSize;
-            if (vSubBlockIdx == 1) {
-                runInfo.commonRunInfo.halfS1RealSize =
-                    runInfo.commonRunInfo.s1RealSize - runInfo.commonRunInfo.halfS1RealSize;
-                runInfo.halfS2RealSize = runInfo.commonRunInfo.s2RealSize - runInfo.halfS2RealSize;
-            }
-            // pse
-            runInfo.commonRunInfo.b1SSOffset = runInfo.commonRunInfo.boIdx * constInfo.commonConstInfo.s1S2;
-            runInfo.commonRunInfo.b1SSAttenMaskOffset = runInfo.commonRunInfo.b1SSOffset;
-            runInfo.commonRunInfo.s2SizeAcc = runInfo.commonRunInfo.boIdx * constInfo.commonConstInfo.s2Size;
-            runInfo.commonRunInfo.s2StartIdx = runInfo.s2CvBegin;
-            runInfo.commonRunInfo.vecCoreOffset = vSubBlockIdx * runInfo.commonRunInfo.firstHalfS1RealSize;
-            runInfo.commonRunInfo.b1SSOffsetAlign = runInfo.commonRunInfo.boIdx * constInfo.commonConstInfo.s1Size *
-                                                    AlignTo16(constInfo.commonConstInfo.s2Size);
-            runInfo.commonRunInfo.preTokensPerBatch = attenMaskInfo.preTokens;
-            runInfo.commonRunInfo.nextTokensPerBatch = attenMaskInfo.nextTokens;
-        }
-        runInfo.commonRunInfo.s2AlignedSize = AlignTo16(runInfo.commonRunInfo.s2RealSize);
-        runInfo.commonRunInfo.actualS1Size = constInfo.commonConstInfo.s1Size;
-        runInfo.commonRunInfo.actualS2Size = constInfo.commonConstInfo.s2Size;
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetTndRunCoordinates(
+    FagRunInfo& runInfo, int64_t& taskId, int64_t& index, int64_t& nextIndex)
+{
+    int64_t resbaseIdx = index - curBatchTotalBaseIdx;
+    int64_t actualS1Len = 0;
+    int64_t actualS2Len = 0;
+    uint64_t startBIdx = curBatchIdx;
+
+    runInfo.lastBatchTotalBaseIdx = curBatchTotalBaseIdx;
+    runInfo.lastBatchTotalS1BOffset = curBatchTotalS1BOffset;
+    runInfo.lastBatchTotalS2BOffset = curBatchTotalS2BOffset;
+    runInfo.lastBatchTotalS1BOffsetForDv = curBatchTotalS1BOffsetForDv;
+    runInfo.lastBatchTotalS2BOffsetForDv = curBatchTotalS2BOffsetForDv;
+    runInfo.lastBatchTotalS1S2SizeAlign = curBatchTotalS1S2SizeAlign;
+    runInfo.lastBatchTotalS1S2Size = curBatchTotalS1S2Size;
+    runInfo.lastBatchTotalS2Size = curBatchTotalS2Size;
+    if constexpr (IS_ROPE) {
+        runInfo.lastBatchTotalS1BRopeOffset = curBatchTotalS1BRopeOffset;
+        runInfo.lastBatchTotalS2BRopeOffset = curBatchTotalS2BRopeOffset;
     }
 
+    FindTndRunBatch(runInfo, taskId, index, nextIndex, resbaseIdx, actualS1Len, actualS2Len, startBIdx);
+    runInfo.commonRunInfo.actualS1Size = actualS1Len;
+    runInfo.commonRunInfo.actualS2Size = actualS2Len;
+    runInfo.commonRunInfo.s2SizeAcc = runInfo.lastBatchTotalS2Size;
+    runInfo.commonRunInfo.b1SSOffsetAlign = runInfo.lastBatchTotalS1S2SizeAlign;
+    runInfo.commonRunInfo.b1SSOffset = runInfo.lastBatchTotalS1S2Size;
+    runInfo.commonRunInfo.b1SSAttenMaskOffset = runInfo.commonRunInfo.b1SSOffset;
+    runInfo.commonRunInfo.s2StartIdx = runInfo.s2CvBegin;
+    runInfo.commonRunInfo.vecCoreOffset = vSubBlockIdx * runInfo.commonRunInfo.firstHalfS1RealSize;
+    runInfo.commonRunInfo.s2AlignedSize = AlignTo16(runInfo.commonRunInfo.s2RealSize);
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void
+FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetFixedRunCoordinates(FagRunInfo& runInfo,
+                                                                                                   int64_t& taskId,
+                                                                                                   int64_t index)
+{
+    if constexpr (IS_DETER_NEW(DETER_SPARSE_TYPE)) {
+        runInfo.commonRunInfo.boIdx = index / constInfo.n2GS1oS2o;
+        int64_t bDimTail = index % constInfo.n2GS1oS2o;
+        runInfo.commonRunInfo.n2oIdx = bDimTail / constInfo.gS1oS2o;
+        int64_t n2DimTail = bDimTail % constInfo.gS1oS2o;
+        runInfo.commonRunInfo.goIdx = n2DimTail / constInfo.s1oS2o;
+        int64_t gDimTail = n2DimTail % constInfo.s1oS2o;
+        runInfo.s2oIdx = gDimTail / constInfo.s1Outer;
+        runInfo.commonRunInfo.s1oIdx = gDimTail % constInfo.s1Outer;
+    }
+
+    runInfo.commonRunInfo.s1RealSize =
+        (runInfo.commonRunInfo.s1oIdx == constInfo.s1Outer - 1) ? constInfo.s1CvTail : CUBE_BASEM;
+    runInfo.commonRunInfo.taskId = taskId;
+    runInfo.commonRunInfo.taskIdMod2 = taskId & 1;
+    runInfo.commonRunInfo.s2RealSize = runInfo.s2CvEnd - runInfo.s2CvBegin; // 真实s2基本块大小
+    if ASCEND_IS_AIV {
+        runInfo.halfS2RealSize = (runInfo.commonRunInfo.s2RealSize + 1) >> 1;
+        runInfo.firstHalfS2RealSize = runInfo.halfS2RealSize;
+        runInfo.commonRunInfo.halfS1RealSize = (runInfo.commonRunInfo.s1RealSize + 1) >> 1;
+        runInfo.commonRunInfo.firstHalfS1RealSize = runInfo.commonRunInfo.halfS1RealSize;
+        if (vSubBlockIdx == 1) {
+            runInfo.commonRunInfo.halfS1RealSize =
+                runInfo.commonRunInfo.s1RealSize - runInfo.commonRunInfo.halfS1RealSize;
+            runInfo.halfS2RealSize = runInfo.commonRunInfo.s2RealSize - runInfo.halfS2RealSize;
+        }
+        // pse
+        runInfo.commonRunInfo.b1SSOffset = runInfo.commonRunInfo.boIdx * constInfo.commonConstInfo.s1S2;
+        runInfo.commonRunInfo.b1SSAttenMaskOffset = runInfo.commonRunInfo.b1SSOffset;
+        runInfo.commonRunInfo.s2SizeAcc = runInfo.commonRunInfo.boIdx * constInfo.commonConstInfo.s2Size;
+        runInfo.commonRunInfo.s2StartIdx = runInfo.s2CvBegin;
+        runInfo.commonRunInfo.vecCoreOffset = vSubBlockIdx * runInfo.commonRunInfo.firstHalfS1RealSize;
+        runInfo.commonRunInfo.b1SSOffsetAlign = runInfo.commonRunInfo.boIdx * constInfo.commonConstInfo.s1Size *
+                                                AlignTo16(constInfo.commonConstInfo.s2Size);
+        runInfo.commonRunInfo.preTokensPerBatch = attenMaskInfo.preTokens;
+        runInfo.commonRunInfo.nextTokensPerBatch = attenMaskInfo.nextTokens;
+    }
+    runInfo.commonRunInfo.s2AlignedSize = AlignTo16(runInfo.commonRunInfo.s2RealSize);
+    runInfo.commonRunInfo.actualS1Size = constInfo.commonConstInfo.s1Size;
+    runInfo.commonRunInfo.actualS2Size = constInfo.commonConstInfo.s2Size;
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void
+FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetQueryPreloadOffset(
+    FagRunInfo& runInfo, FagRunInfo& nextRunInfo, int64_t taskId, int64_t& nextIndex)
+{
+    if (taskId == 0) {
+        runInfo.commonRunInfo.queryOffset = GetQueryOffset(runInfo);
+        runInfo.dyOffset = runInfo.commonRunInfo.queryOffset;
+        if constexpr (IS_D_NO_EQUAL) {
+            runInfo.dyOffset = GetDxOffset(runInfo);
+        }
+        GetNextDxAndQueryOffset(runInfo, nextRunInfo, nextIndex,
+                                preloadArgs); // get nextQueryOffset, nextDyOffset, nextMorN
+    } else {
+        runInfo.commonRunInfo.queryOffset = preloadArgs.nextQueryOffset;
+        runInfo.dyOffset = preloadArgs.nextDyOffset;
+        GetNextDxAndQueryOffset(runInfo, nextRunInfo, nextIndex,
+                                preloadArgs); // get nextQueryOffset, nextDyOffset, nextMorN
+    }
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline bool FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetRunDataOffsets(
+    FagRunInfo& runInfo, FagRunInfo& nextRunInfo, int64_t& taskId, int64_t& nextIndex)
+{
     runInfo.s1AlignedSize = AlignTo16(runInfo.commonRunInfo.s1RealSize);
     // BN2扩展模板专用
     if constexpr (IS_BN2_MULTIBLK) {
@@ -1020,24 +1184,11 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
     }
 
     // preload next query and dy offset for l1 preload
-    if (taskId == 0) {
-        runInfo.commonRunInfo.queryOffset = GetQueryOffset(runInfo);
-        runInfo.dyOffset = runInfo.commonRunInfo.queryOffset;
-        if constexpr (IS_D_NO_EQUAL) {
-            runInfo.dyOffset = GetDxOffset(runInfo);
-        }
-        GetNextDxAndQueryOffset(runInfo, nextRunInfo, nextIndex,
-                                preloadArgs); // get nextQueryOffset, nextDyOffset, nextMorN
-    } else {
-        runInfo.commonRunInfo.queryOffset = preloadArgs.nextQueryOffset;
-        runInfo.dyOffset = preloadArgs.nextDyOffset;
-        GetNextDxAndQueryOffset(runInfo, nextRunInfo, nextIndex,
-                                preloadArgs); // get nextQueryOffset, nextDyOffset, nextMorN
-    }
+    SetQueryPreloadOffset(runInfo, nextRunInfo, taskId, nextIndex);
 
     if constexpr (SPLIT_AXIS == BN2GS1S2 && !IS_DETER_OLD(DETER_SPARSE_TYPE)) {
         if ASCEND_IS_AIV {
-            return;
+            return true;
         }
     }
     runInfo.commonRunInfo.keyOffset = GetKeyOffset(runInfo);
@@ -1046,6 +1197,13 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
         runInfo.commonRunInfo.valueOffset = GetValueOffset(runInfo);
     }
 
+    return false;
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetOldDeterRunFlags(
+    FagRunInfo& runInfo)
+{
     if constexpr (IS_DETER_OLD(DETER_SPARSE_TYPE)) {
         // deter old 场景 aic/aiv以下值都需要获取
         runInfo.queryOffsetWithRope = runInfo.commonRunInfo.queryOffset;
@@ -1084,6 +1242,24 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
 }
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetRunInfo(
+    FagRunInfo& runInfo, FagRunInfo& nextRunInfo, int64_t taskId, int64_t index, int64_t nextIndex)
+{
+    if constexpr (IS_TND && IS_SWIZZLE) {
+        SetSwizzledTndRunInfo(runInfo, taskId);
+    } else if constexpr (IS_TND) {
+        SetTndRunCoordinates(runInfo, taskId, index, nextIndex);
+    } else {
+        SetFixedRunCoordinates(runInfo, taskId, index);
+    }
+
+    if (SetRunDataOffsets(runInfo, nextRunInfo, taskId, nextIndex)) {
+        return;
+    }
+    SetOldDeterRunFlags(runInfo);
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetAxisRunInfo(
     FagRunInfo& runInfo, int64_t s2CvBegin, int64_t s2CvEnd, int64_t boIdx, int64_t n2oIdx, int64_t goIdx,
     int64_t s1oIdx, int64_t s2oIdx)
@@ -1095,6 +1271,114 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
     runInfo.commonRunInfo.goIdx = goIdx;
     runInfo.commonRunInfo.s1oIdx = s1oIdx;
     runInfo.s2oIdx = s2oIdx;
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline bool FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::CheckTndPrefixBlock(
+    FagRunInfo& runInfo, int64_t& taskId, int64_t actualS1Len, int64_t& actualS2Len, int64_t bIdx, int64_t& s2oDimIdx,
+    int64_t s1oDimIdx, int64_t s2IdxLeft, int64_t s2IdxRight)
+{
+    int64_t s2IgnoredEndLen = actualS1Len - static_cast<int64_t>(CUBE_BASEM * (s1oDimIdx + 1));
+    int64_t s2EndLen = 0;
+    if (actualS2Len > s2IgnoredEndLen) {
+        s2EndLen = actualS2Len - s2IgnoredEndLen;
+    }
+    if (constInfo.sparseMode == PREFIX || constInfo.sparseMode == PREFIX_COMPRESS) {
+        s2EndLen = Min(Max(s2EndLen, ((__gm__ int64_t*)prefixNAddr)[bIdx]), actualS2Len);
+    }
+    bool isValid = s2IdxLeft < s2EndLen;
+    if (isValid) {
+        runInfo.s2CvBegin = s2IdxLeft;
+        runInfo.s2CvEnd = s2IdxRight;
+    }
+    if constexpr (IS_BN2_MULTIBLK) {
+        multiBlkInfo.s2oDimIdx = s2oDimIdx;
+        multiBlkInfo.s2OuterTmp = 0;
+        multiBlkInfo.s2SparseLeft = 0;
+        multiBlkInfo.s2SparseRight = s2EndLen;
+        CheckS1RangeInBn2(taskId);
+    }
+    if constexpr (SPLIT_AXIS == BN2S2) {
+        if (!isValid) {
+            curS2InvalidTotalNum += 1;
+        }
+        if (curS2InvalidTotalNum * CUBE_BASEM >= actualS1Len) {
+            runInfo.s2CvBegin = s2IdxLeft;
+            runInfo.s2CvEnd = s2IdxRight;
+            return true;
+        }
+    }
+    return isValid;
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline bool FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::CheckTndSparseBlock(
+    FagRunInfo& runInfo, int64_t& taskId, int64_t actualS1Len, int64_t& actualS2Len, int64_t& bIdx, int64_t& s2oDimIdx,
+    int64_t s1oDimIdx, int64_t s2IdxLeft, int64_t s2IdxRight)
+{
+    UpdateToken(runInfo, bIdx);
+    int64_t s2SparseLeft = Max(CUBE_BASEM * s1oDimIdx - actualCalcS1Token, 0);
+    s2SparseLeft = s2SparseLeft >> 6 << 6;
+    int64_t s2SparseRight =
+        AlignTo64(Min(CUBE_BASEM * (s1oDimIdx + 1), constInfo.commonConstInfo.s1Size) + actualCalcS2Token);
+    s2SparseRight = Min(s2SparseRight, actualS2Len);
+    bool isValid = s2IdxLeft < s2SparseRight && s2IdxRight > s2SparseLeft;
+    runInfo.s2CvBegin = s2IdxLeft;
+    runInfo.s2CvEnd = s2IdxRight;
+    if constexpr (IS_BN2_MULTIBLK) {
+        multiBlkInfo.s2oDimIdx = s2oDimIdx;
+        multiBlkInfo.s2OuterTmp = 0;
+        multiBlkInfo.s2SparseLeft = s2SparseLeft;
+        multiBlkInfo.s2SparseRight = s2SparseRight;
+        CheckS1RangeInBn2(taskId);
+    }
+    if constexpr (SPLIT_AXIS == BN2S2) {
+        if (!isValid) {
+            curS2InvalidTotalNum += 1;
+        }
+        if (curS2InvalidTotalNum * CUBE_BASEM >= actualS1Len) {
+            return true;
+        }
+    }
+    return isValid;
+}
+
+template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
+__aicore__ inline bool FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::CheckTndBatchBlock(
+    FagRunInfo& runInfo, int64_t& taskId, int64_t resbaseIdx, int64_t& actualS1Len, int64_t& actualS2Len, int64_t& bIdx,
+    int64_t s1OuterTmp, int64_t& s2OuterTmp)
+{
+    int64_t gDimTail = resbaseIdx % (s1OuterTmp * s2OuterTmp);
+    int64_t s2oDimIdx = gDimTail / s1OuterTmp;
+    int64_t s1oDimIdx = gDimTail % s1OuterTmp;
+    int64_t s2IdxLeft = s2oDimIdx * CUBE_BASEN;
+    int64_t s2IdxRight = Min((s2oDimIdx + 1) * CUBE_BASEN, actualS2Len);
+    if constexpr (SPLIT_AXIS == BN2S2) {
+        if (curS2oIdx == -1 || curS2oIdx != s2oDimIdx) {
+            curS2oIdx = s2oDimIdx;
+            curS2InvalidTotalNum = 0;
+        }
+    }
+    if constexpr (IS_ATTEN_MASK) {
+        if (constInfo.sparseMode == PREFIX_COMPRESS) {
+            return CheckTndPrefixBlock(runInfo, taskId, actualS1Len, actualS2Len, bIdx, s2oDimIdx, s1oDimIdx, s2IdxLeft,
+                                       s2IdxRight);
+        }
+
+        return CheckTndSparseBlock(runInfo, taskId, actualS1Len, actualS2Len, bIdx, s2oDimIdx, s1oDimIdx, s2IdxLeft,
+                                   s2IdxRight);
+    } else {
+        runInfo.s2CvBegin = s2IdxLeft;
+        runInfo.s2CvEnd = s2IdxRight;
+        if constexpr (IS_BN2_MULTIBLK) {
+            multiBlkInfo.s2oDimIdx = s2oDimIdx;
+            multiBlkInfo.s2OuterTmp = s2OuterTmp;
+            multiBlkInfo.s2SparseLeft = 0;
+            multiBlkInfo.s2SparseRight = 0;
+            CheckS1RangeInBn2(taskId);
+        }
+        return true;
+    }
 }
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
@@ -1118,89 +1402,8 @@ __aicore__ inline bool FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
         int64_t s2OuterTmp = (actualS2Len + CUBE_BASEN - 1) / CUBE_BASEN;
         int64_t totalBaseIdx = constInfo.commonConstInfo.n2G * s1OuterTmp * s2OuterTmp;
         if (resbaseIdx < totalBaseIdx) {
-            int64_t gDimTail = resbaseIdx % (s1OuterTmp * s2OuterTmp);
-            int64_t s2oDimIdx = gDimTail / s1OuterTmp;
-            int64_t s1oDimIdx = gDimTail % s1OuterTmp;
-            int64_t s2IdxLeft = s2oDimIdx * CUBE_BASEN;
-            int64_t s2IdxRight = Min((s2oDimIdx + 1) * CUBE_BASEN, actualS2Len);
-            if constexpr (SPLIT_AXIS == BN2S2) {
-                if (curS2oIdx == -1 || curS2oIdx != s2oDimIdx) {
-                    curS2oIdx = s2oDimIdx;
-                    curS2InvalidTotalNum = 0;
-                }
-            }
-            if constexpr (IS_ATTEN_MASK) {
-                if (constInfo.sparseMode == PREFIX_COMPRESS) {
-                    int64_t s2IgnoredEndLen = actualS1Len - static_cast<int64_t>(CUBE_BASEM * (s1oDimIdx + 1));
-                    int64_t s2EndLen = 0;
-                    if (actualS2Len > s2IgnoredEndLen) {
-                        s2EndLen = actualS2Len - s2IgnoredEndLen;
-                    }
-                    if (constInfo.sparseMode == PREFIX || constInfo.sparseMode == PREFIX_COMPRESS) {
-                        s2EndLen = Min(Max(s2EndLen, ((__gm__ int64_t*)prefixNAddr)[bIdx]), actualS2Len);
-                    }
-                    bool isValid = s2IdxLeft < s2EndLen;
-                    if (isValid) {
-                        runInfo.s2CvBegin = s2IdxLeft;
-                        runInfo.s2CvEnd = s2IdxRight;
-                    }
-                    if constexpr (IS_BN2_MULTIBLK) {
-                        multiBlkInfo.s2oDimIdx = s2oDimIdx;
-                        multiBlkInfo.s2OuterTmp = 0;
-                        multiBlkInfo.s2SparseLeft = 0;
-                        multiBlkInfo.s2SparseRight = s2EndLen;
-                        CheckS1RangeInBn2(taskId);
-                    }
-                    if constexpr (SPLIT_AXIS == BN2S2) {
-                        if (!isValid) {
-                            curS2InvalidTotalNum += 1;
-                        }
-                        if (curS2InvalidTotalNum * CUBE_BASEM >= actualS1Len) {
-                            runInfo.s2CvBegin = s2IdxLeft;
-                            runInfo.s2CvEnd = s2IdxRight;
-                            return true;
-                        }
-                    }
-                    return isValid;
-                }
-
-                UpdateToken(runInfo, bIdx);
-                int64_t s2SparseLeft = Max(CUBE_BASEM * s1oDimIdx - actualCalcS1Token, 0);
-                s2SparseLeft = s2SparseLeft >> 6 << 6;
-                int64_t s2SparseRight =
-                    AlignTo64(Min(CUBE_BASEM * (s1oDimIdx + 1), constInfo.commonConstInfo.s1Size) + actualCalcS2Token);
-                s2SparseRight = Min(s2SparseRight, actualS2Len);
-                bool isValid = s2IdxLeft < s2SparseRight && s2IdxRight > s2SparseLeft;
-                runInfo.s2CvBegin = s2IdxLeft;
-                runInfo.s2CvEnd = s2IdxRight;
-                if constexpr (IS_BN2_MULTIBLK) {
-                    multiBlkInfo.s2oDimIdx = s2oDimIdx;
-                    multiBlkInfo.s2OuterTmp = 0;
-                    multiBlkInfo.s2SparseLeft = s2SparseLeft;
-                    multiBlkInfo.s2SparseRight = s2SparseRight;
-                    CheckS1RangeInBn2(taskId);
-                }
-                if constexpr (SPLIT_AXIS == BN2S2) {
-                    if (!isValid) {
-                        curS2InvalidTotalNum += 1;
-                    }
-                    if (curS2InvalidTotalNum * CUBE_BASEM >= actualS1Len) {
-                        return true;
-                    }
-                }
-                return isValid;
-            } else {
-                runInfo.s2CvBegin = s2IdxLeft;
-                runInfo.s2CvEnd = s2IdxRight;
-                if constexpr (IS_BN2_MULTIBLK) {
-                    multiBlkInfo.s2oDimIdx = s2oDimIdx;
-                    multiBlkInfo.s2OuterTmp = s2OuterTmp;
-                    multiBlkInfo.s2SparseLeft = 0;
-                    multiBlkInfo.s2SparseRight = 0;
-                    CheckS1RangeInBn2(taskId);
-                }
-                return true;
-            }
+            return CheckTndBatchBlock(runInfo, taskId, resbaseIdx, actualS1Len, actualS2Len, bIdx, s1OuterTmp,
+                                      s2OuterTmp);
         } else {
             resbaseIdx -= totalBaseIdx;
         }
@@ -1361,497 +1564,9 @@ __aicore__ inline int64_t FlashAttentionScoreGradKernelBase<ChildClass, CubeBloc
     }
 }
 
-template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
-__aicore__ inline int64_t
-FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::GetNextValidIdxForTndSwizzleDense(
-    FagRunInfo& runInfo, int64_t loopIdx)
-{
-    bool isEnd = true;
-    for (int64_t bIdx = 0; bIdx < constInfo.bSize; bIdx++) {
-        if (loopIdx < tilingData->tndSwizzleParam.tndS2BlockPrefixSum[bIdx + 1]) {
-            int64_t actualS1Len = 0;
-            int64_t actualS2Len = 0;
-            GetSeqQlenKvlenByBidx(bIdx, actualS1Len, actualS2Len);
-            int64_t s1OuterTmp = (actualS1Len + CUBE_BASEM - 1) / CUBE_BASEM;
-            int64_t s2OuterTmp = (actualS2Len + CUBE_BASEN - 1) / CUBE_BASEN;
-            int64_t delta = loopIdx - tilingData->tndSwizzleParam.tndS2BlockPrefixSum[bIdx] + deltaCnt;
-            // 更正delta
-            if (delta < 0) {
-                deltaCnt += (-delta);
-                delta = 0;
-            }
-            int64_t s1Idx = delta % s1OuterTmp;
-            // delta / s1OuterTmp表示在此bIdx下，s2的绝对idx
-            int64_t s2IdxTmp = delta / s1OuterTmp * constInfo.aicCoreNum + cBlockIdx;
-            if (s2IdxTmp >= s2OuterTmp * constInfo.commonConstInfo.n2G) {
-                continue;
-            }
-            int64_t n1Idx = s2IdxTmp / s2OuterTmp;
-            int64_t s2Idx = s2IdxTmp - s2OuterTmp * n1Idx;
-            SetAxisRunInfo(runInfo, s2Idx * CUBE_BASEN, min((s2Idx + 1) * CUBE_BASEN, actualS2Len), bIdx,
-                           n1Idx / constInfo.commonConstInfo.gSize, n1Idx % constInfo.commonConstInfo.gSize, s1Idx,
-                           s2Idx);
-            runInfo.commonRunInfo.actualS1Size = actualS1Len;
-            runInfo.commonRunInfo.actualS2Size = actualS2Len;
-            isEnd = false;
-            break;
-        }
-    }
-    if (isEnd) {
-        return -1;
-    }
-    return loopIdx;
-}
-
-template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
-__aicore__ inline int64_t
-FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::GetNextValidIdxForTndSwizzleCasual(
-    FagRunInfo& runInfo, int64_t loopIdx)
-{
-    bool isEnd = true;
-    int64_t halfN1 = constInfo.commonConstInfo.n2G >> 1;
-    int64_t s1OuterTmp = 0;
-    int64_t s2OuterTmp = 0;
-    for (int64_t bIdx = 0; bIdx < constInfo.bSize; bIdx++) {
-        if (loopIdx < tilingData->tndSwizzleParam.tndS2BlockPrefixSum[bIdx + 1]) {
-            int64_t actualS1Len = 0;
-            int64_t actualS2Len = 0;
-            GetSeqQlenKvlenByBidx(bIdx, actualS1Len, actualS2Len);
-            int64_t s1Outer = (actualS1Len + CUBE_BASEM - 1) / CUBE_BASEM;
-            int64_t s2Outer = (actualS2Len + CUBE_BASEN - 1) / CUBE_BASEN;
-            // 处理无效列场景
-            if (constInfo.sparseMode == LEFT_UP_CAUSAL && s1Outer < s2Outer) {
-                s2Outer = s1Outer;
-            } else if (constInfo.sparseMode == RIGHT_DOWN_CAUSAL && s1Outer > s2Outer) {
-                s1Outer = s2Outer;
-            }
-            s1OuterTmp = s1Outer;
-            s2OuterTmp = s2Outer;
-            if (constInfo.sparseMode == RIGHT_DOWN_CAUSAL) {
-                s2OuterTmp = (s2Outer << 1) - s1Outer + 1;
-            } else {
-                s1OuterTmp = (s1Outer << 1) - s2Outer + 1;
-            }
-            int64_t delta = loopIdx - tilingData->tndSwizzleParam.tndS2BlockPrefixSum[bIdx] + deltaCnt;
-            // 更正delta
-            if (delta < 0) {
-                deltaCnt += (-delta);
-                delta = 0;
-            }
-            int64_t s1Idx = delta % s1OuterTmp;
-            // delta / s1OuterTmp表示在此bIdx下，s2的idx
-            int64_t s2IdxTmp = delta / s1OuterTmp * constInfo.aicCoreNum + cBlockIdx;
-            if (s2IdxTmp >= s2OuterTmp * halfN1) {
-                continue;
-            }
-            int64_t n1Idx = s2IdxTmp / s2OuterTmp;
-            int64_t s2Idx = s2IdxTmp - s2OuterTmp * n1Idx; // 相邻N拼起来后的s2Idx
-
-            if (constInfo.sparseMode == RIGHT_DOWN_CAUSAL) {
-                if (s2Idx >= s1Idx + s2Outer - s1Outer + 1) {
-                    n1Idx = (n1Idx << 1) + 1;
-                    if (s2Idx < s2Outer) {
-                        s2Idx = (s2Outer << 1) - s1Outer - s2Idx;
-                        s1Idx = s1Idx + s2Idx - s2Outer + s1Outer;
-                    } else {
-                        s2Idx = (s2Outer << 1) - s1Outer - s2Idx;
-                    }
-                } else {
-                    n1Idx = (n1Idx << 1);
-                }
-            } else {
-                if (s1Idx >= s2Idx + s1Outer - s2Outer + 1) {
-                    s1Idx = s1Idx - (s1Outer - s2Outer + 1);
-                    n1Idx = (n1Idx << 1) + 1;
-                } else {
-                    s1Idx = s1Outer - 1 - s1Idx;
-                    s2Idx = s2Outer - 1 - s2Idx;
-                    n1Idx = n1Idx << 1;
-                }
-            }
-            SetAxisRunInfo(runInfo, s2Idx * CUBE_BASEN, min((s2Idx + 1) * CUBE_BASEN, actualS2Len), bIdx,
-                           n1Idx / constInfo.commonConstInfo.gSize, n1Idx % constInfo.commonConstInfo.gSize, s1Idx,
-                           s2Idx);
-            runInfo.commonRunInfo.actualS1Size = actualS1Len;
-            runInfo.commonRunInfo.actualS2Size = actualS2Len;
-            isEnd = false;
-            break;
-        }
-    }
-    if (isEnd) {
-        return -1;
-    }
-    return loopIdx;
-}
-
-template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
-__aicore__ inline int64_t
-FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::GetNextValidIdxForTndSwizzleBand(
-    FagRunInfo& runInfo, int64_t loopIdx)
-{
-    int64_t oriPreTokenBlock = (attenMaskInfo.preTokens + CUBE_BASEM - 1) / CUBE_BASEM + 1;
-    int64_t oriNextTokenBlock = (attenMaskInfo.nextTokens + CUBE_BASEN - 1) / CUBE_BASEN + 1;
-    int64_t preTokenBlock = 0;
-    int64_t nextTokenBlock = 0;
-    int64_t s2IncreaseValidBlockLen = 0;
-    int64_t s2EqualValidBlockLen = 0;
-    int64_t s2DecreaseValidBlockLen = 0;
-    int64_t s2MaxValidBlockLen = 0;
-    int64_t n1Idx = 0;
-    int64_t s1Idx = 0;
-    int64_t s2Idx = 0;
-    int64_t s1IdxTmp = 0;
-    int64_t s2IdxTmp1;
-    int64_t s2IdxTmp2;
-    int64_t lastBIdx = 0;
-    int64_t s1Outer = 0;
-    int64_t s2Outer = 0;
-    int64_t s1OuterTmp = 0;
-    int64_t s2OuterTmp = 0;
-    // while循环跳过可能的轮空
-    while (true) {
-        bool isEnd = true;
-        for (int64_t bIdx = lastBIdx; bIdx < constInfo.bSize; bIdx++) {
-            if (bandLoopIdx < tilingData->tndSwizzleParam.tndS2BlockPrefixSum[bIdx + 1]) {
-                int64_t actualS1Len = 0;
-                int64_t actualS2Len = 0;
-                GetSeqQlenKvlenByBidx(bIdx, actualS1Len, actualS2Len);
-                s1Outer = (actualS1Len + CUBE_BASEM - 1) / CUBE_BASEM;
-                s2Outer = (actualS2Len + CUBE_BASEN - 1) / CUBE_BASEN;
-                preTokenBlock = oriPreTokenBlock > s1Outer ? s1Outer : oriPreTokenBlock;
-                nextTokenBlock = oriNextTokenBlock > s2Outer ? s2Outer : oriNextTokenBlock;
-                int64_t delta = bandLoopIdx - tilingData->tndSwizzleParam.tndS2BlockPrefixSum[bIdx] + deltaCnt;
-                // 更正delta
-                if (delta < 0) {
-                    deltaCnt += (-delta);
-                    delta = 0;
-                }
-                if (preTokenBlock + nextTokenBlock <= s1Outer) {
-                    // s2方向有效块递增序列的宽度
-                    s2IncreaseValidBlockLen = nextTokenBlock - 1;
-                    // s2方向有效块相等序列的宽度
-                    s2EqualValidBlockLen =
-                        Min(s2Outer - nextTokenBlock + 1, s1Outer + NUM_TWO - preTokenBlock - nextTokenBlock);
-                    // s2方向有效块递减序列的宽度
-                    s2DecreaseValidBlockLen =
-                        Max(0, Min(preTokenBlock + s2Outer - s1Outer - 1, preTokenBlock + nextTokenBlock - NUM_TWO));
-                    if (s2DecreaseValidBlockLen == 0) {
-                        s1OuterTmp = preTokenBlock + nextTokenBlock + s2EqualValidBlockLen - NUM_TWO;
-                    } else {
-                        s1OuterTmp = s1Outer;
-                    }
-                    s2OuterTmp = s2IncreaseValidBlockLen + s2EqualValidBlockLen + s2DecreaseValidBlockLen;
-                    // batch内最长的列的有效长度
-                    s2MaxValidBlockLen = preTokenBlock + nextTokenBlock - 1;
-                    s2IdxTmp1 = delta / s2MaxValidBlockLen * constInfo.aicCoreNum + cBlockIdx;
-                    // 无法斜向拼接
-                    if (s2DecreaseValidBlockLen == 0 || s2OuterTmp - s1OuterTmp < 1) {
-                        s1Idx = delta % s2MaxValidBlockLen;
-                        if (s2IdxTmp1 >= s2OuterTmp * constInfo.commonConstInfo.n2G) {
-                            continue;
-                        }
-                        n1Idx = s2IdxTmp1 / s2OuterTmp;
-                        s2Idx = s2IdxTmp1 - s2OuterTmp * n1Idx;
-                        s1Idx += (s2Idx - nextTokenBlock + 1);
-                    }
-                    // 斜向拼接
-                    if (s2DecreaseValidBlockLen > 0 && s2OuterTmp - s1OuterTmp >= 1) {
-                        s2IdxTmp2 = delta % s2MaxValidBlockLen;
-                        s1IdxTmp = s2IdxTmp2 + s2IdxTmp1 + 1 - nextTokenBlock;
-                        if (s1IdxTmp < 0) {
-                            n1Idx = constInfo.commonConstInfo.n2G - 1;
-                            s2Idx = s1IdxTmp + s1OuterTmp;
-                            s1Idx = s2IdxTmp1 + s1OuterTmp;
-                        } else {
-                            n1Idx = s1IdxTmp / s1OuterTmp;
-                            s1Idx = s1IdxTmp % s1OuterTmp;
-                            s2Idx = s1Idx + nextTokenBlock - 1 - s2IdxTmp2;
-                            if (n1Idx == constInfo.commonConstInfo.n2G - 1 && s2Idx >= s1OuterTmp) {
-                                continue;
-                            }
-                        }
-                    }
-                } else {
-                    s1OuterTmp = s1Outer;
-                    s2OuterTmp = Min(s1Outer - 1 + nextTokenBlock, s2Outer);
-
-                    s1Idx = delta % s1OuterTmp;
-                    s2IdxTmp1 = delta / s1OuterTmp * constInfo.aicCoreNum + cBlockIdx;
-                    if (s2IdxTmp1 >= s2OuterTmp * constInfo.commonConstInfo.n2G) {
-                        continue;
-                    }
-                    n1Idx = s2IdxTmp1 / s1OuterTmp;
-                    s2Idx = s2IdxTmp1 - s2OuterTmp * n1Idx;
-                }
-
-                SetAxisRunInfo(runInfo, s2Idx * CUBE_BASEN, min((s2Idx + 1) * CUBE_BASEN, actualS2Len), bIdx,
-                               n1Idx / constInfo.commonConstInfo.gSize, n1Idx % constInfo.commonConstInfo.gSize, s1Idx,
-                               s2Idx);
-                runInfo.commonRunInfo.actualS1Size = actualS1Len;
-                runInfo.commonRunInfo.actualS2Size = actualS2Len;
-                isEnd = false;
-                lastBIdx = bIdx;
-                break;
-            }
-        }
-        bandLoopIdx++;
-        if (isEnd) {
-            return -1;
-        }
-        if (s1Idx < 0 || s2Idx < 0 || s1Idx >= s1Outer || s2Idx >= s2Outer || s1Idx - s2Idx >= preTokenBlock ||
-            s2Idx - s1Idx >= nextTokenBlock) {
-            continue;
-        } else {
-            break;
-        }
-    }
-    return loopIdx;
-}
-
-template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
-__aicore__ inline int64_t
-FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::GetNextValidIdxForSwizzleDense(
-    FagRunInfo& runInfo, int64_t loopIdx)
-{
-    int64_t m = constInfo.s1Outer;
-    int64_t k = constInfo.aicCoreNum;
-    if (loopIdx >= constInfo.swizzleMaxRound) {
-        return -1;
-    }
-
-    // Keep a complete logical (B, N2, G, S2) column on one core. Rotating S1 by S2 spreads the dQ atomic
-    // updates across rows when m is large enough; unlike deterministic scheduling, duplicate rows remain legal.
-    int64_t localColumnIdx = loopIdx / m;
-    int64_t rowPhase = loopIdx % m;
-    int64_t flatColumn = localColumnIdx * k + cBlockIdx;
-    int64_t flatBatchCount = constInfo.bSize * constInfo.commonConstInfo.n2G;
-    if (flatColumn >= flatBatchCount * constInfo.s2Outer) {
-        return -1;
-    }
-
-    int64_t flatBatchIdx = flatColumn / constInfo.s2Outer;
-    int64_t s2Idx = flatColumn % constInfo.s2Outer;
-    int64_t s1Idx = (s2Idx + rowPhase) % m;
-    runInfo.s2CvBegin = s2Idx * CUBE_BASEN;
-    runInfo.s2CvEnd = runInfo.s2CvBegin + CUBE_BASEN;
-    if (s2Idx == constInfo.s2Outer - 1) {
-        runInfo.s2CvEnd = runInfo.s2CvBegin + constInfo.s2Tail;
-    }
-    runInfo.commonRunInfo.boIdx = flatBatchIdx / constInfo.commonConstInfo.n2G;
-    int64_t bDimTail = flatBatchIdx % constInfo.commonConstInfo.n2G;
-    runInfo.commonRunInfo.n2oIdx = bDimTail / constInfo.commonConstInfo.gSize;
-    runInfo.commonRunInfo.goIdx = bDimTail % constInfo.commonConstInfo.gSize;
-    runInfo.commonRunInfo.s1oIdx = s1Idx;
-    runInfo.s2oIdx = s2Idx;
-    return 0;
-}
-
-template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
-__aicore__ inline int64_t
-FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::GetNextValidIdxForSwizzleCasual(
-    FagRunInfo& runInfo, int64_t loopIdx)
-{
-    int64_t m = constInfo.s1Outer;
-    int64_t k = constInfo.aicCoreNum;
-    if (loopIdx >= constInfo.swizzleMaxRound) {
-        return -1;
-    }
-
-    int64_t flatBatchCount = constInfo.bSize * constInfo.commonConstInfo.n2G;
-    int64_t pairColumnCount = (flatBatchCount >> 1) * (m + 1);
-    int64_t ownedPairColumnCount = pairColumnCount <= cBlockIdx ? 0 : (pairColumnCount - 1 - cBlockIdx) / k + 1;
-    int64_t pairedTaskCount = ownedPairColumnCount * m;
-    int64_t flatBatchIdx = 0;
-    int64_t s1Idx = 0;
-    int64_t s2Idx = 0;
-
-    if (loopIdx < pairedTaskCount) {
-        int64_t localColumnIdx = loopIdx / m;
-        int64_t rowPhase = loopIdx % m;
-        int64_t virtualColumn = localColumnIdx * k + cBlockIdx;
-        int64_t pairIdx = virtualColumn / (m + 1);
-        int64_t virtualS2Idx = virtualColumn % (m + 1);
-        // Rotate the virtual row as in deterministic Causal Swizzle to reduce dQ atomic hot spots.
-        int64_t virtualS1Idx = (virtualS2Idx + rowPhase) % m;
-        if (virtualS2Idx <= virtualS1Idx) {
-            flatBatchIdx = pairIdx * NUM_TWO;
-            s1Idx = virtualS1Idx;
-            s2Idx = virtualS2Idx;
-        } else {
-            flatBatchIdx = pairIdx * NUM_TWO + 1;
-            s1Idx = m - 1 - virtualS1Idx;
-            s2Idx = m - virtualS2Idx;
-        }
-    } else {
-        if ((flatBatchCount & 1) == 0) {
-            return -1;
-        }
-
-        int64_t tailOwnerStart = pairColumnCount % k;
-        int64_t residue = (cBlockIdx - tailOwnerStart + k) % k;
-        if (residue >= m) {
-            return -1;
-        }
-        int64_t tailColumnCount = (m - residue + k - 1) / k;
-        int64_t tailTaskCount = tailColumnCount * (m - residue) - k * tailColumnCount * (tailColumnCount - 1) / NUM_TWO;
-        int64_t tailTaskIdx = loopIdx - pairedTaskCount;
-        if (tailTaskIdx >= tailTaskCount) {
-            return -1;
-        }
-
-        // prefix(q) = q * (m - residue) - k * q * (q - 1) / 2. Binary search keeps the inverse exact.
-        int64_t left = 0;
-        int64_t right = tailColumnCount;
-        while (left + 1 < right) {
-            int64_t middle = (left + right) >> 1;
-            int64_t prefix = middle * (m - residue) - k * middle * (middle - 1) / NUM_TWO;
-            if (prefix <= tailTaskIdx) {
-                left = middle;
-            } else {
-                right = middle;
-            }
-        }
-        int64_t prefix = left * (m - residue) - k * left * (left - 1) / NUM_TWO;
-        s2Idx = residue + left * k;
-        s1Idx = s2Idx + tailTaskIdx - prefix;
-        flatBatchIdx = flatBatchCount - 1;
-    }
-
-    runInfo.s2CvBegin = s2Idx * CUBE_BASEN;
-    runInfo.s2CvEnd = runInfo.s2CvBegin + CUBE_BASEN;
-    if (s2Idx == constInfo.s2Outer - 1) {
-        runInfo.s2CvEnd = runInfo.s2CvBegin + constInfo.s2Tail;
-    }
-    runInfo.commonRunInfo.boIdx = flatBatchIdx / constInfo.commonConstInfo.n2G;
-    int64_t bDimTail = flatBatchIdx % constInfo.commonConstInfo.n2G;
-    runInfo.commonRunInfo.n2oIdx = bDimTail / constInfo.commonConstInfo.gSize;
-    runInfo.commonRunInfo.goIdx = bDimTail % constInfo.commonConstInfo.gSize;
-    runInfo.commonRunInfo.s1oIdx = s1Idx;
-    runInfo.s2oIdx = s2Idx;
-    return 0;
-}
-
-template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
-__aicore__ inline int64_t
-FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::GetNextValidIdxForSwizzle(
-    FagRunInfo& runInfo, int64_t loopIdx)
-{
-    if (enableDenseSwizzle) {
-        return GetNextValidIdxForSwizzleDense(runInfo, loopIdx);
-    } else if (enableCasualSwizzle) {
-        return GetNextValidIdxForSwizzleCasual(runInfo, loopIdx);
-    } else {
-        int64_t blockGroupIdx = loopIdx / constInfo.continuousBlockNum;      // 第几组
-        int64_t blockGroupInnerIdx = loopIdx % constInfo.continuousBlockNum; // 组内第几个
-
-        int64_t globalIdx = constInfo.aicCoreNum * constInfo.continuousBlockNum * blockGroupIdx +
-                            cBlockIdx * constInfo.continuousBlockNum + blockGroupInnerIdx;
-        int64_t totalPerBatchNum = static_cast<int64_t>(tilingData->s1s2BNGS1S2BaseParams.totalPerBatchNum);
-        uint8_t sparseType = static_cast<uint8_t>(tilingData->s1s2BNGS1S2BaseParams.sparseType);
-
-        int64_t bIdx = globalIdx / totalPerBatchNum;
-        if (bIdx >= constInfo.bSize * constInfo.n2Size * constInfo.commonConstInfo.gSize) {
-            return -1;
-        }
-
-        int64_t gDimTail = globalIdx % totalPerBatchNum;
-        int64_t s2Idx = 0;
-        int64_t s1Idx = 0;
-        if constexpr (!IS_ATTEN_MASK) {
-            s2Idx = gDimTail / constInfo.s1Outer;
-            s1Idx = gDimTail % constInfo.s1Outer;
-        } else {
-            if (sparseType == static_cast<uint8_t>(SparseType::DENSE)) {
-                s2Idx = gDimTail / constInfo.s1Outer;
-                s1Idx = gDimTail % constInfo.s1Outer;
-            } else if (sparseType == static_cast<uint8_t>(SparseType::CASUAL)) {
-                float sqrt_delta = 0.0;
-                bool isRightDownCasualAndS1LessThanS2 =
-                    constInfo.sparseMode == RIGHT_DOWN_CAUSAL &&
-                    constInfo.commonConstInfo.s1Size < constInfo.commonConstInfo.s2Size;
-                if (isRightDownCasualAndS1LessThanS2) {
-                    int64_t rectangleNum = constInfo.s1Outer * (constInfo.s2Outer - constInfo.s1Outer + 1);
-                    if (gDimTail < rectangleNum) {
-                        s1Idx = gDimTail % constInfo.s1Outer;
-                        s2Idx = gDimTail / constInfo.s1Outer;
-                    } else {
-                        gDimTail = gDimTail - rectangleNum;
-                        sqrt_delta = sqrt(((constInfo.s1Outer << 1) - 1) * (((constInfo.s1Outer << 1) - 1)) +
-                                          ((constInfo.s1Outer - 1 - gDimTail) << kShiftToMultiplyByEight));
-                        s2Idx = Ceil<int64_t>(((constInfo.s1Outer << 1) - 1) - sqrt_delta, NUM_TWO);
-                        s1Idx = gDimTail - ((((constInfo.s1Outer << 1) - 1 - s2Idx) * s2Idx) >> 1);
-                        s2Idx = s2Idx + constInfo.s2Outer - constInfo.s1Outer + 1;
-                    }
-                } else {
-                    sqrt_delta = sqrt(((constInfo.s1Outer << 1) - 1) * (((constInfo.s1Outer << 1) - 1)) +
-                                      ((constInfo.s1Outer - 1 - gDimTail) << kShiftToMultiplyByEight));
-                    s2Idx = Ceil<int64_t>(((constInfo.s1Outer << 1) - 1) - sqrt_delta, NUM_TWO);
-                    s1Idx = gDimTail - ((((constInfo.s1Outer << 1) - 1 - s2Idx) * s2Idx) >> 1);
-                }
-            } else {
-                int64_t tmp = 0;
-                if (constInfo.firstValidColBlockNum + constInfo.firstValidRowBlockNum > constInfo.actualS1Outer) {
-                    if (gDimTail < constInfo.s2FirstBlockNum) {
-                        tmp = (constInfo.firstValidColBlockNum << 1) - 1;
-                        s2Idx = (sqrt(tmp * tmp + (gDimTail << NUM_THREE)) - tmp) >> 1;
-                        s1Idx = gDimTail - (((tmp + s2Idx) * s2Idx) >> 1);
-                    } else if (constInfo.s2FirstBlockNum <= gDimTail &&
-                               gDimTail < constInfo.s2FirstBlockNum + constInfo.s2SecondBlockNum) {
-                        gDimTail = gDimTail - constInfo.s2FirstBlockNum;
-                        s2Idx = gDimTail / constInfo.actualS1Outer + constInfo.s2FirstWidth;
-                        s1Idx = gDimTail % constInfo.actualS1Outer;
-                    } else {
-                        gDimTail = gDimTail - constInfo.s2FirstBlockNum - constInfo.s2SecondBlockNum;
-                        tmp = (constInfo.actualS1Outer << 1) - 1;
-                        s2Idx = Ceil<int64_t>(
-                            (tmp - sqrt(tmp * tmp + ((constInfo.actualS1Outer - 1 - gDimTail) << NUM_THREE))), NUM_TWO);
-                        s1Idx = gDimTail - (((tmp - s2Idx) * s2Idx) >> 1);
-                        s2Idx = s2Idx + constInfo.firstValidRowBlockNum - 1;
-                    }
-                } else {
-                    if (gDimTail < constInfo.s2FirstBlockNum) {
-                        tmp = (constInfo.firstValidColBlockNum << 1) - 1;
-                        s2Idx = (sqrt(tmp * tmp + (gDimTail << NUM_THREE)) - tmp) >> 1;
-                        s1Idx = gDimTail - (((tmp + s2Idx) * s2Idx) >> 1);
-                    } else if (constInfo.s2FirstBlockNum <= gDimTail &&
-                               gDimTail < constInfo.s2FirstBlockNum + constInfo.s2SecondBlockNum) {
-                        gDimTail = gDimTail - constInfo.s2FirstBlockNum;
-                        s2Idx = gDimTail / (constInfo.firstValidColBlockNum + constInfo.firstValidRowBlockNum - 1);
-                        s1Idx =
-                            gDimTail % (constInfo.firstValidColBlockNum + constInfo.firstValidRowBlockNum - 1) + s2Idx;
-                        s2Idx = s2Idx + constInfo.s2FirstWidth;
-                    } else {
-                        gDimTail = gDimTail - constInfo.s2FirstBlockNum - constInfo.s2SecondBlockNum;
-                        int64_t s1OuterTmp =
-                            constInfo.firstValidColBlockNum + constInfo.firstValidRowBlockNum - NUM_TWO;
-                        tmp = (s1OuterTmp << 1) - 1;
-                        s2Idx = Ceil<int64_t>((tmp - sqrt(tmp * tmp + ((s1OuterTmp - 1 - gDimTail) << NUM_THREE))),
-                                              NUM_TWO);
-                        s1Idx = gDimTail - (((tmp - s2Idx) * s2Idx) >> 1) + constInfo.s2SecondWidth;
-                        s2Idx = s2Idx + constInfo.s2FirstWidth + constInfo.s2SecondWidth;
-                    }
-                }
-                s1Idx += constInfo.mGap;
-                s2Idx += constInfo.nGap;
-                if (s1Idx >= constInfo.s1Outer || s2Idx >= constInfo.s2Outer) {
-                    return -1;
-                }
-            }
-        }
-        runInfo.s2CvBegin = s2Idx * CUBE_BASEN;
-        runInfo.s2CvEnd = runInfo.s2CvBegin + CUBE_BASEN; // 非尾块s2按照+CUBE_BASEN处理
-        if (s2Idx == constInfo.s2Outer - 1) {             // 默认s2 cv tail相等
-            runInfo.s2CvEnd = runInfo.s2CvBegin + constInfo.s2Tail;
-        }
-        runInfo.commonRunInfo.boIdx = bIdx / constInfo.commonConstInfo.n2G;
-        int64_t bDimTail = bIdx % constInfo.commonConstInfo.n2G;
-        runInfo.commonRunInfo.n2oIdx = bDimTail / constInfo.commonConstInfo.gSize;
-        runInfo.commonRunInfo.goIdx = bDimTail % constInfo.commonConstInfo.gSize;
-        runInfo.commonRunInfo.s1oIdx = s1Idx;
-        runInfo.s2oIdx = s2Idx;
-        return bIdx * constInfo.s1Outer * constInfo.s2Outer + s2Idx * constInfo.s1Outer + s1Idx;
-    }
-}
+} // namespace FagBaseApi
+#include "kernel_impl/flash_attention_score_grad_kernel_base_swizzle.h"
+namespace FagBaseApi {
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
 template <bool IS_MM1_MM2>
@@ -2379,4 +2094,5 @@ __aicore__ inline void FlashAttentionScoreGradKernelBase<ChildClass, CubeBlockTy
 }
 
 } // namespace FagBaseApi
-#endif
+
+#endif // FLASH_ATTENTION_SCORE_GRAD_KERNEL_BASE_H

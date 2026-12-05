@@ -80,6 +80,73 @@ __aicore__ inline void MatmulFullMutex(const LocalTensor<A>& aL1Tensor, const Lo
     l0bBuffer.UnlockCons();
 }
 
+template <typename A, uint32_t baseK>
+__aicore__ inline void GetKTileL1Offsets(const MMParam& param, uint64_t& L1Aoffset, uint64_t& L1Boffset)
+{
+    L1Aoffset = param.isLeftTranspose ? baseK << 4 : ((param.singleM + 15) >> 4 << 4) * baseK;
+    L1Boffset = param.isRightTranspose ? ((param.singleN + 15) >> 4 << 4) * baseK : baseK << 4;
+#if (__CCE_AICORE__ == 310) || (defined __DAV_310R6__)
+    if constexpr (IsSameType<A, fp8_e5m2_t>::value || IsSameType<A, fp8_e4m3fn_t>::value ||
+                  IsSameType<A, hifloat8_t>::value || IsSameType<A, int8_t>::value) {
+        L1Aoffset = ((param.singleM + 31) >> 5 << 5) * baseK;
+        L1Boffset = ((param.singleN + 31) >> 5 << 5) * baseK;
+    }
+    if constexpr (IsSameType<A, float>::value) {
+        L1Aoffset = param.isLeftTranspose ? baseK << 3 : ((param.singleM + 15) >> 4 << 4) * baseK;
+        L1Boffset = param.isRightTranspose ? ((param.singleN + 15) >> 4 << 4) * baseK : baseK << 3;
+    }
+#endif
+}
+
+__aicore__ inline void SetKTileMmadParams(const MMParam& param, uint32_t tileK, uint32_t k, uint32_t kLoops,
+                                          MmadParams& mmadParams)
+{
+    mmadParams.m = param.singleM;
+    if (param.realM != 0) {
+        mmadParams.m = param.realM;
+    }
+    mmadParams.n = param.singleN;
+    mmadParams.k = tileK;
+    if (mmadParams.m == 1) {
+        mmadParams.m = 16;
+    }
+    mmadParams.cmatrixInitVal = param.isOutKFisrt && (k == 0);
+    mmadParams.cmatrixSource = false;
+    if (param.unitFlag != 0) {
+        mmadParams.unitFlag =
+            (param.unitFlag == UNITFLAG_EN_OUTER_LAST) && (k == kLoops - 1) ? UNITFLAG_EN_OUTER_LAST : UNITFLAG_ENABLE;
+    }
+}
+
+template <typename A, uint32_t baseN>
+__aicore__ inline uint64_t GetNTileL1BOffset(const MMParam& param)
+{
+    uint64_t L1Boffset = param.isRightTranspose ? (baseN << 4) : ((param.singleK + 15) >> 4 << 4) * baseN;
+#if (__CCE_AICORE__ == 310) || (defined __DAV_310R6__)
+    if constexpr (IsSameType<A, fp8_e5m2_t>::value || IsSameType<A, fp8_e4m3fn_t>::value ||
+                  IsSameType<A, hifloat8_t>::value || IsSameType<A, int8_t>::value) {
+        L1Boffset = ((param.singleK + 31) >> 5 << 5) * baseN;
+    }
+#endif
+    return L1Boffset;
+}
+
+__aicore__ inline void SetNTileMmadParams(const MMParam& param, uint32_t tileN, MmadParams& mmadParams)
+{
+    mmadParams.m = param.singleM;
+    if (param.realM != 0) {
+        mmadParams.m = param.realM;
+    }
+    mmadParams.n = tileN;
+    mmadParams.k = param.singleK;
+    if (mmadParams.m == 1) {
+        mmadParams.m = FP16_ONE_FRACTAL_ELEMENT;
+    }
+    mmadParams.cmatrixInitVal = param.isOutKFisrt;
+    mmadParams.cmatrixSource = false;
+    mmadParams.unitFlag = param.unitFlag;
+}
+
 // Mutex override of MatmulK for L0A/L0B ping-pong buffers.
 template <typename A, typename B, typename C, uint32_t baseM, uint32_t baseN, uint32_t baseK, ABLayout AL, ABLayout BL,
           typename AScaleType = fp8_e8m0_t, typename BScaleType = fp8_e8m0_t, typename L0ADType = A,
@@ -94,19 +161,9 @@ __aicore__ inline void MatmulKMutex(const LocalTensor<A>& aL1Tensor, const Local
     uint32_t kLoops = (param.singleK + baseK - 1) / baseK;
     uint32_t tailSize = param.singleK % baseK;
     uint32_t tailK = tailSize ? tailSize : baseK;
-    uint64_t L1Aoffset = param.isLeftTranspose ? baseK << 4 : ((param.singleM + 15) >> 4 << 4) * baseK;
-    uint64_t L1Boffset = param.isRightTranspose ? ((param.singleN + 15) >> 4 << 4) * baseK : baseK << 4;
-#if (__CCE_AICORE__ == 310) || (defined __DAV_310R6__)
-    if constexpr (IsSameType<A, fp8_e5m2_t>::value || IsSameType<A, fp8_e4m3fn_t>::value ||
-                  IsSameType<A, hifloat8_t>::value || IsSameType<A, int8_t>::value) {
-        L1Aoffset = ((param.singleM + 31) >> 5 << 5) * baseK;
-        L1Boffset = ((param.singleN + 31) >> 5 << 5) * baseK;
-    }
-    if constexpr (IsSameType<A, float>::value) {
-        L1Aoffset = param.isLeftTranspose ? baseK << 3 : ((param.singleM + 15) >> 4 << 4) * baseK;
-        L1Boffset = param.isRightTranspose ? ((param.singleN + 15) >> 4 << 4) * baseK : baseK << 3;
-    }
-#endif
+    uint64_t L1Aoffset;
+    uint64_t L1Boffset;
+    GetKTileL1Offsets<A, baseK>(param, L1Aoffset, L1Boffset);
 
     for (uint32_t k = 0; k < kLoops; k++) {
         uint32_t tileK = (k == (kLoops - 1)) ? tailK : baseK;
@@ -143,22 +200,7 @@ __aicore__ inline void MatmulKMutex(const LocalTensor<A>& aL1Tensor, const Local
         l0bBuffer.LockCons();
 
         MmadParams mmadParams;
-        mmadParams.m = param.singleM;
-        if (param.realM != 0) {
-            mmadParams.m = param.realM;
-        }
-        mmadParams.n = param.singleN;
-        mmadParams.k = tileK;
-        if (mmadParams.m == 1) {
-            mmadParams.m = 16;
-        }
-        mmadParams.cmatrixInitVal = param.isOutKFisrt && (k == 0);
-        mmadParams.cmatrixSource = false;
-        if (param.unitFlag != 0) {
-            mmadParams.unitFlag = (param.unitFlag == UNITFLAG_EN_OUTER_LAST) && (k == kLoops - 1) ?
-                                      UNITFLAG_EN_OUTER_LAST :
-                                      UNITFLAG_ENABLE;
-        }
+        SetKTileMmadParams(param, tileK, k, kLoops, mmadParams);
         Mmad(cL0Tensor, L0ATensor, L0BTensor, mmadParams);
 
         l0aBuffer.UnlockCons();
@@ -180,13 +222,7 @@ __aicore__ inline void MatmulNMutex(const LocalTensor<A>& aL1Tensor, const Local
     uint32_t nLoops = (param.singleN + baseN - 1) / baseN;
     uint32_t tailSize = param.singleN % baseN;
     uint32_t tailN = tailSize ? tailSize : baseN;
-    uint64_t L1Boffset = param.isRightTranspose ? (baseN << 4) : ((param.singleK + 15) >> 4 << 4) * baseN;
-#if (__CCE_AICORE__ == 310) || (defined __DAV_310R6__)
-    if constexpr (IsSameType<A, fp8_e5m2_t>::value || IsSameType<A, fp8_e4m3fn_t>::value ||
-                  IsSameType<A, hifloat8_t>::value || IsSameType<A, int8_t>::value) {
-        L1Boffset = ((param.singleK + 31) >> 5 << 5) * baseN;
-    }
-#endif
+    uint64_t L1Boffset = GetNTileL1BOffset<A, baseN>(param);
     uint64_t L0Coffset = ((param.singleM + 15) >> 4 << 4) * baseN;
     if (param.realM != 0) {
         L0Coffset = ((param.realM + 15) >> 4 << 4) * baseN;
@@ -231,18 +267,7 @@ __aicore__ inline void MatmulNMutex(const LocalTensor<A>& aL1Tensor, const Local
         l0bBuffer.LockCons();
 
         MmadParams mmadParams;
-        mmadParams.m = param.singleM;
-        if (param.realM != 0) {
-            mmadParams.m = param.realM;
-        }
-        mmadParams.n = tileN;
-        mmadParams.k = param.singleK;
-        if (mmadParams.m == 1) {
-            mmadParams.m = FP16_ONE_FRACTAL_ELEMENT;
-        }
-        mmadParams.cmatrixInitVal = param.isOutKFisrt;
-        mmadParams.cmatrixSource = false;
-        mmadParams.unitFlag = param.unitFlag;
+        SetNTileMmadParams(param, tileN, mmadParams);
         Mmad(cL0Tensor[n * L0Coffset], L0ATensor, L0BTensor, mmadParams);
 
         l0bBuffer.UnlockCons();

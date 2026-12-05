@@ -13,6 +13,7 @@
  * \brief
  */
 #include "flash_attention_score_grad_tiling_normal_regbase.h"
+#include <algorithm>
 #include <array>
 #include <limits>
 #include "op_host/tiling_templates_registry.h"
@@ -259,6 +260,52 @@ int64_t CalcLegacyDeterBandMaxRound(int64_t k, int64_t m, int64_t n, int64_t p, 
     return std::max(hostMaxRound, rm2);
 }
 
+static void ConsiderCausalBandSchedule(int64_t k, int64_t m, int64_t n, int64_t p, int64_t q, int64_t b,
+                                       DeterBandScheduleResult& result, int64_t bandBlocks)
+{
+    const int64_t lowerCausalSize = m + q - 1;
+    const int64_t upperCausalSize = n + p - 1;
+    const int64_t lowerWaste = lowerCausalSize * (lowerCausalSize + 1) / NUM_TWO - bandBlocks;
+    const int64_t upperWaste = upperCausalSize * (upperCausalSize + 1) / NUM_TWO - bandBlocks;
+    const bool useUpperCausal = upperWaste < lowerWaste;
+    const int64_t causalSize = useUpperCausal ? upperCausalSize : lowerCausalSize;
+    const int64_t causalWaste = useUpperCausal ? upperWaste : lowerWaste;
+    constexpr int64_t causalPaddingBudgetDivisor = 10;
+    const bool useCausal =
+        bandBlocks > 0 && causalWaste >= 0 && causalWaste <= (bandBlocks - 1) / causalPaddingBudgetDivisor;
+    if (useCausal) {
+        const int64_t causalPairCount = b / NUM_TWO;
+        const int64_t causalK = std::min(k, causalSize * causalPairCount);
+        // CalCausalSwizzleIndex uses the dense swizzle internally, so do not select it when that
+        // helper would reduce the active-core count below k.
+        if (causalPairCount > 0 && causalK == k && causalK <= causalSize) {
+            const int64_t pairRound = PositiveCeilDiv((causalSize + 1) * causalPairCount, causalK) * causalSize;
+            const int64_t tailRound = (b & 1) == 0 ? 0 : CalcCausalSingleBatchRound(k, causalSize);
+            const int64_t causalRound = pairRound + tailRound;
+            if (causalRound < result.maxRound) {
+                result.mode = useUpperCausal ? DeterBandScheduleMode::CAUSAL_UPPER : DeterBandScheduleMode::CAUSAL;
+                result.maxRound = causalRound;
+            }
+        }
+    }
+}
+
+static DeterBandScheduleResult CheckBandScheduleUtilization(int64_t k, int64_t b, DeterBandScheduleResult& result,
+                                                            int64_t legacyMaxRound, int64_t bandBlocks)
+{
+    const int64_t validSlotNum = bandBlocks * b;
+    const int64_t totalSlotNum = k * result.maxRound;
+    const bool slotUtilizationEnough =
+        totalSlotNum > 0 && validSlotNum * DETER_BAND_SWIZZLE_PERCENT_BASE >=
+                                totalSlotNum * DETER_BAND_SWIZZLE_MIN_SLOT_UTILIZATION_PERCENT;
+    const bool roundGrowthWithinLimit = IsRoundGrowthWithinLimit(
+        result.maxRound, legacyMaxRound, DETER_BAND_SWIZZLE_MAX_ROUND_GROWTH_PERCENT, DETER_BAND_SWIZZLE_PERCENT_BASE);
+    if (!slotUtilizationEnough || !roundGrowthWithinLimit) {
+        return {};
+    }
+    return result;
+}
+
 DeterBandScheduleResult SelectDeterBandSchedule(int64_t k, int64_t m, int64_t n, int64_t p, int64_t q, int64_t b,
                                                 int64_t hostMaxRound)
 {
@@ -315,45 +362,11 @@ DeterBandScheduleResult SelectDeterBandSchedule(int64_t k, int64_t m, int64_t n,
     // Embed BAND into the smaller enclosing causal triangle. Upper embedding rotates both axes
     // instead of transposing them, preserving fixed-core ownership of each original KV column.
     // IsValidForDeter removes the padding and the opposite window boundary in either orientation.
-    const int64_t lowerCausalSize = m + q - 1;
-    const int64_t upperCausalSize = n + p - 1;
-    const int64_t lowerWaste = lowerCausalSize * (lowerCausalSize + 1) / NUM_TWO - bandBlocks;
-    const int64_t upperWaste = upperCausalSize * (upperCausalSize + 1) / NUM_TWO - bandBlocks;
-    const bool useUpperCausal = upperWaste < lowerWaste;
-    const int64_t causalSize = useUpperCausal ? upperCausalSize : lowerCausalSize;
-    const int64_t causalWaste = useUpperCausal ? upperWaste : lowerWaste;
-    constexpr int64_t causalPaddingBudgetDivisor = 10;
-    const bool useCausal =
-        bandBlocks > 0 && causalWaste >= 0 && causalWaste <= (bandBlocks - 1) / causalPaddingBudgetDivisor;
-    if (useCausal) {
-        const int64_t causalPairCount = b / NUM_TWO;
-        const int64_t causalK = std::min(k, causalSize * causalPairCount);
-        // CalCausalSwizzleIndex uses the dense swizzle internally, so do not select it when that
-        // helper would reduce the active-core count below k.
-        if (causalPairCount > 0 && causalK == k && causalK <= causalSize) {
-            const int64_t pairRound = PositiveCeilDiv((causalSize + 1) * causalPairCount, causalK) * causalSize;
-            const int64_t tailRound = (b & 1) == 0 ? 0 : CalcCausalSingleBatchRound(k, causalSize);
-            const int64_t causalRound = pairRound + tailRound;
-            if (causalRound < result.maxRound) {
-                result.mode = useUpperCausal ? DeterBandScheduleMode::CAUSAL_UPPER : DeterBandScheduleMode::CAUSAL;
-                result.maxRound = causalRound;
-            }
-        }
-    }
+    ConsiderCausalBandSchedule(k, m, n, p, q, b, result, bandBlocks);
 
     // All hybrid schedules iterate k slots in each round. Reject low-utilization schedules because
     // invalid coordinates still incur round traversal and index-calculation overhead in the kernel.
-    const int64_t validSlotNum = bandBlocks * b;
-    const int64_t totalSlotNum = k * result.maxRound;
-    const bool slotUtilizationEnough =
-        totalSlotNum > 0 && validSlotNum * DETER_BAND_SWIZZLE_PERCENT_BASE >=
-                                totalSlotNum * DETER_BAND_SWIZZLE_MIN_SLOT_UTILIZATION_PERCENT;
-    const bool roundGrowthWithinLimit = IsRoundGrowthWithinLimit(
-        result.maxRound, legacyMaxRound, DETER_BAND_SWIZZLE_MAX_ROUND_GROWTH_PERCENT, DETER_BAND_SWIZZLE_PERCENT_BASE);
-    if (!slotUtilizationEnough || !roundGrowthWithinLimit) {
-        return {};
-    }
-    return result;
+    return CheckBandScheduleUtilization(k, b, result, legacyMaxRound, bandBlocks);
 }
 
 using BandCoreLoads = std::array<int64_t, MAX_CORE_NUM>;
@@ -452,6 +465,32 @@ struct BandRoundActivity {
     bool lastActive = false;
 };
 
+static void AccumulateBandWaveActivity(int64_t m, BandRoundActivity& result,
+                                       std::vector<std::pair<int64_t, int64_t>>& intervals, int64_t wave)
+{
+    std::sort(intervals.begin(), intervals.end());
+    int64_t unionLength = 0;
+    int64_t unionRuns = 0;
+    int64_t end = -1;
+    for (const auto& interval : intervals) {
+        if (interval.first > end) {
+            unionLength += interval.second - interval.first;
+            ++unionRuns;
+            end = interval.second;
+        } else if (interval.second > end) {
+            unionLength += interval.second - end;
+            end = interval.second;
+        }
+    }
+    const bool first = !intervals.empty() && intervals.front().first == 0;
+    result.activeRounds += unionLength;
+    result.activeRuns += unionRuns - static_cast<int64_t>(result.lastActive && first);
+    if (wave == 0) {
+        result.firstActive = first;
+    }
+    result.lastActive = end == m;
+}
+
 BandRoundActivity CalcBandGroupActivity(int64_t k, int64_t m, int64_t heads, const std::vector<int64_t>& firstRows,
                                         const std::vector<int64_t>& heights)
 {
@@ -488,27 +527,7 @@ BandRoundActivity CalcBandGroupActivity(int64_t k, int64_t m, int64_t heads, con
                 intervals.emplace_back(0, end - m);
             }
         }
-        std::sort(intervals.begin(), intervals.end());
-        int64_t unionLength = 0;
-        int64_t unionRuns = 0;
-        int64_t end = -1;
-        for (const auto& interval : intervals) {
-            if (interval.first > end) {
-                unionLength += interval.second - interval.first;
-                ++unionRuns;
-                end = interval.second;
-            } else if (interval.second > end) {
-                unionLength += interval.second - end;
-                end = interval.second;
-            }
-        }
-        const bool first = !intervals.empty() && intervals.front().first == 0;
-        result.activeRounds += unionLength;
-        result.activeRuns += unionRuns - static_cast<int64_t>(result.lastActive && first);
-        if (wave == 0) {
-            result.firstActive = first;
-        }
-        result.lastActive = end == m;
+        AccumulateBandWaveActivity(m, result, intervals, wave);
     }
     return result;
 }
@@ -536,18 +555,27 @@ int64_t FloorDivideSigned(int64_t value, int64_t divisor)
     return value / divisor - static_cast<int64_t>(value % divisor < 0);
 }
 
-std::vector<int64_t> CalcBandPhysicalColumnHeights(int64_t k, int64_t m, int64_t n, int64_t p, int64_t q, int64_t b,
-                                                   const BandPhysicalWindow& window,
-                                                   std::vector<int64_t>* firstRows = nullptr)
+static bool CanEvaluateBandColumnHeights(int64_t k, int64_t m, int64_t n, int64_t p, int64_t q, int64_t b,
+                                         const BandPhysicalWindow& window)
 {
     if (k <= 0 || k > MAX_CORE_NUM || b <= 1 || m <= 0 || n <= 0 || p <= 0 || q <= 0 || window.s1 <= 0 ||
         window.s2 <= 0 || window.pre < INT32_MIN || window.pre > INT32_MAX || window.next < INT32_MIN ||
         window.next > INT32_MAX || window.rowOffset < 0 || window.colOffset < 0) {
-        return {};
+        return false;
     }
     const int64_t maxHeads = std::min(k, b - 1);
     const int64_t ownerVisits = maxHeads * (maxHeads + 1) / NUM_TWO;
     if (n > MHA_BAND_MAX_COLUMN_EVALUATIONS / ownerVisits) {
+        return false;
+    }
+    return true;
+}
+
+std::vector<int64_t> CalcBandPhysicalColumnHeights(int64_t k, int64_t m, int64_t n, int64_t p, int64_t q, int64_t b,
+                                                   const BandPhysicalWindow& window,
+                                                   std::vector<int64_t>* firstRows = nullptr)
+{
+    if (!CanEvaluateBandColumnHeights(k, m, n, p, q, b, window)) {
         return {};
     }
     constexpr int64_t cubeBase = static_cast<int64_t>(ConstAxisTemplateNum::NUM128);
@@ -646,6 +674,153 @@ BandCoreLoads AccumulateRotatedBandGroups(const BandCoreLoads& groupLoads, int64
     return loads;
 }
 
+constexpr size_t BAND_GROUP_COST_FIELDS = 6;
+using BandGroupCost = std::array<uint64_t, BAND_GROUP_COST_FIELDS>;
+
+struct BandGroupSearch {
+    int64_t k;
+    int64_t m;
+    int64_t n;
+    int64_t p;
+    int64_t q;
+    int64_t b;
+    const std::vector<int64_t>& columnHeights;
+    const std::vector<int64_t>& firstRows;
+    const BandCacheFootprint& cache;
+    int64_t legacyRound;
+    int64_t legacyMaxLoad;
+    int64_t validBlocks;
+    int64_t roundLowerBound;
+    int64_t loadLowerBound;
+};
+
+static int64_t CalcGroupedPeakLoad(const BandGroupSearch& search, int64_t heads, int64_t fullCount, int64_t tailHeads)
+{
+    const BandCoreLoads fullLoads =
+        CalcBandGroupCoreLoads(search.k, search.m, search.n, search.p, search.q, heads, search.columnHeights);
+    BandCoreLoads loads = AccumulateRotatedBandGroups(fullLoads, search.k, heads, fullCount);
+    const BandCoreLoads tailLoads =
+        CalcBandGroupCoreLoads(search.k, search.m, search.n, search.p, search.q, tailHeads, search.columnHeights);
+    int64_t maxLoad = 0;
+    for (int64_t core = 0; core < search.k; ++core) {
+        loads[core] += tailLoads[(core + fullCount * heads) % search.k];
+        maxLoad = std::max(maxLoad, loads[core]);
+    }
+    return maxLoad;
+}
+
+static void SetGroupedBandResult(DeterBandScheduleResult& result, const BandGroupSearch& search, int64_t heads,
+                                 int64_t fullRound, int64_t tailRound, int64_t totalRound)
+{
+    result.mode = DeterBandScheduleMode::GROUPED;
+    result.maxRound = totalRound;
+    result.m = search.m;
+    result.n = search.n;
+    result.p = search.p;
+    result.q = search.q;
+    auto& plan = result.groupedSchedule;
+    plan = {};
+    plan.phaseCount = 1;
+    plan.phases[0].m = search.m;
+    plan.phases[0].n = search.n;
+    plan.k = search.k;
+    plan.b = search.b;
+    plan.g = 1;
+    plan.groupsPerChunk = heads;
+    plan.fullRounds = fullRound;
+    plan.tailRounds = tailRound;
+    plan.totalRounds = totalRound;
+}
+
+static bool ConsiderGroupedBandHeadCount(const BandGroupSearch& search, int64_t heads, int64_t& bestMaxLoad,
+                                         BandGroupCost& bestCost, DeterBandScheduleResult& result)
+{
+    const int64_t fullCount = search.b / heads;
+    const int64_t tailHeads = search.b % heads;
+    const int64_t activeCores = std::min(search.k, heads * search.m);
+    const int64_t fullRound = PositiveCeilDiv(search.n * heads, activeCores) * search.m;
+    const int64_t tailRound =
+        tailHeads == 0 ? 0 : PositiveCeilDiv(search.n * tailHeads, std::min(search.k, tailHeads * search.m)) * search.m;
+    // The complete operator bound includes the independently drained tail group.
+    // Requiring a shorter group span gives a real locality improvement, without
+    // a shape whitelist or a fixed-D/search.cache-capacity threshold.
+    if (tailRound > search.legacyRound || fullRound > (search.legacyRound - tailRound) / fullCount ||
+        fullRound >= search.validBlocks) {
+        return false;
+    }
+    const int64_t totalRound = fullCount * fullRound + tailRound;
+    const uint64_t spillBytes = CalcBandSpillBytes(search.b, heads, search.cache);
+    if (spillBytes == std::numeric_limits<uint64_t>::max() ||
+        (result.mode != DeterBandScheduleMode::DISABLED &&
+         (totalRound > result.maxRound ||
+          (totalRound == result.maxRound && bestMaxLoad == search.loadLowerBound && spillBytes > bestCost[2])))) {
+        return false;
+    }
+    const int64_t maxLoad = CalcGroupedPeakLoad(search, heads, fullCount, tailHeads);
+    if (maxLoad > search.legacyMaxLoad) {
+        return false;
+    }
+    const auto activity = AccumulateBandActivity(
+        CalcBandGroupActivity(search.k, search.m, heads, search.firstRows, search.columnHeights), fullCount,
+        CalcBandGroupActivity(search.k, search.m, tailHeads, search.firstRows, search.columnHeights));
+    // Invalid rounds still synchronize; count rounds carrying real work and the one-round drain.
+    const BandGroupCost cost{static_cast<uint64_t>(totalRound),
+                             static_cast<uint64_t>(maxLoad),
+                             spillBytes,
+                             static_cast<uint64_t>(activity.activeRounds),
+                             static_cast<uint64_t>(activity.activeRounds + activity.activeRuns),
+                             static_cast<uint64_t>(heads)};
+    if (cost >= bestCost) {
+        return false;
+    }
+    bestCost = cost;
+    bestMaxLoad = maxLoad;
+    SetGroupedBandResult(result, search, heads, fullRound, tailRound, totalRound);
+    // Two bounds alone cannot stop the search: a later H may reduce active rounds.
+    // Stop only when every cost has reached its absolute lower bound.
+    if (totalRound == search.roundLowerBound && maxLoad == search.loadLowerBound && spillBytes == 0 &&
+        activity.activeRounds == search.loadLowerBound && activity.activeRuns == 1) {
+        return true;
+    }
+    return false;
+}
+
+static bool SupportsBandGroupSearch(int64_t k, int64_t m, int64_t n, int64_t p, int64_t q, int64_t b,
+                                    const std::vector<int64_t>& columnHeights, const std::vector<int64_t>& firstRows,
+                                    const BandCacheFootprint& cache)
+{
+    if (k <= 0 || k > MAX_CORE_NUM || m <= 0 || n <= 0 || b <= 1 || p <= 0 || q <= 0 ||
+        m >= std::numeric_limits<uint32_t>::max() || n >= std::numeric_limits<uint32_t>::max()) {
+        return false;
+    }
+    if (columnHeights.size() != static_cast<size_t>(n) || firstRows.size() != columnHeights.size() ||
+        cache.l2Bytes == 0 || cache.perHeadBytes == 0) {
+        return false;
+    }
+    for (int64_t col = 0; col < n; ++col) {
+        if (firstRows[col] < 0 || columnHeights[col] < 0 || firstRows[col] > m ||
+            columnHeights[col] > m - firstRows[col]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int64_t GetLegacyBandPeakLoad(int64_t k, int64_t m, int64_t n, int64_t p, int64_t q, int64_t b,
+                                     const std::vector<int64_t>& columnHeights, int64_t& validBlocks)
+{
+    const BandCoreLoads single = CalcBandGroupCoreLoads(k, m, n, p, q, 1, columnHeights);
+    for (int64_t core = 0; core < k; ++core) {
+        validBlocks += single[core];
+    }
+    const BandCoreLoads legacyTail = CalcBandGroupCoreLoads(k, m, n, p, q, b % k, columnHeights);
+    int64_t legacyMaxLoad = 0;
+    for (int64_t core = 0; core < k; ++core) {
+        legacyMaxLoad = std::max(legacyMaxLoad, (b / k) * validBlocks + legacyTail[core]);
+    }
+    return legacyMaxLoad;
+}
+
 DeterBandScheduleResult SelectGroupedDeterBandSchedule(int64_t k, int64_t m, int64_t n, int64_t p, int64_t q, int64_t b,
                                                        int64_t hostMaxRound,
                                                        const std::vector<int64_t>& columnHeights = {},
@@ -653,19 +828,8 @@ DeterBandScheduleResult SelectGroupedDeterBandSchedule(int64_t k, int64_t m, int
                                                        const BandCacheFootprint& cache = {})
 {
     DeterBandScheduleResult result;
-    if (k <= 0 || k > MAX_CORE_NUM || m <= 0 || n <= 0 || b <= 1 || p <= 0 || q <= 0 ||
-        m >= std::numeric_limits<uint32_t>::max() || n >= std::numeric_limits<uint32_t>::max()) {
+    if (!SupportsBandGroupSearch(k, m, n, p, q, b, columnHeights, firstRows, cache)) {
         return result;
-    }
-    if (columnHeights.size() != static_cast<size_t>(n) || firstRows.size() != columnHeights.size() ||
-        cache.l2Bytes == 0 || cache.perHeadBytes == 0) {
-        return result;
-    }
-    for (int64_t col = 0; col < n; ++col) {
-        if (firstRows[col] < 0 || columnHeights[col] < 0 || firstRows[col] > m ||
-            columnHeights[col] > m - firstRows[col]) {
-            return result;
-        }
     }
     p = std::min(p, m);
     q = std::min(q, n);
@@ -686,16 +850,8 @@ DeterBandScheduleResult SelectGroupedDeterBandSchedule(int64_t k, int64_t m, int
         return result;
     }
 
-    const BandCoreLoads single = CalcBandGroupCoreLoads(k, m, n, p, q, 1, columnHeights);
     int64_t validBlocks = 0;
-    for (int64_t core = 0; core < k; ++core) {
-        validBlocks += single[core];
-    }
-    const BandCoreLoads legacyTail = CalcBandGroupCoreLoads(k, m, n, p, q, b % k, columnHeights);
-    int64_t legacyMaxLoad = 0;
-    for (int64_t core = 0; core < k; ++core) {
-        legacyMaxLoad = std::max(legacyMaxLoad, (b / k) * validBlocks + legacyTail[core]);
-    }
+    const int64_t legacyMaxLoad = GetLegacyBandPeakLoad(k, m, n, p, q, b, columnHeights, validBlocks);
 
     // Every candidate uses M-row waves and at most min(K, B*M) owners.
     // Per-group ceilings cannot beat this whole-operator wave lower bound.
@@ -703,132 +859,33 @@ DeterBandScheduleResult SelectGroupedDeterBandSchedule(int64_t k, int64_t m, int
     const int64_t loadLowerBound = PositiveCeilDiv(validBlocks * b, k);
     int64_t bestMaxLoad = std::numeric_limits<int64_t>::max();
     // Lexicographic cost: rounds, busiest core, spill, nonempty rounds, pipeline drain, H.
-    std::array<uint64_t, 6> bestCost;
+    BandGroupCost bestCost;
     bestCost.fill(std::numeric_limits<uint64_t>::max());
+    const BandGroupSearch search{k,
+                                 m,
+                                 n,
+                                 p,
+                                 q,
+                                 b,
+                                 columnHeights,
+                                 firstRows,
+                                 cache,
+                                 legacyRound,
+                                 legacyMaxLoad,
+                                 validBlocks,
+                                 roundLowerBound,
+                                 loadLowerBound};
     for (int64_t heads = 1; heads <= maxHeads; ++heads) {
-        const int64_t fullCount = b / heads;
-        const int64_t tailHeads = b % heads;
-        const int64_t activeCores = std::min(k, heads * m);
-        const int64_t fullRound = PositiveCeilDiv(n * heads, activeCores) * m;
-        const int64_t tailRound = tailHeads == 0 ? 0 : PositiveCeilDiv(n * tailHeads, std::min(k, tailHeads * m)) * m;
-        // The complete operator bound includes the independently drained tail group.
-        // Requiring a shorter group span gives a real locality improvement, without
-        // a shape whitelist or a fixed-D/cache-capacity threshold.
-        if (tailRound > legacyRound || fullRound > (legacyRound - tailRound) / fullCount || fullRound >= validBlocks) {
-            continue;
-        }
-        const int64_t totalRound = fullCount * fullRound + tailRound;
-        const uint64_t spillBytes = CalcBandSpillBytes(b, heads, cache);
-        if (spillBytes == std::numeric_limits<uint64_t>::max() ||
-            (result.mode != DeterBandScheduleMode::DISABLED &&
-             (totalRound > result.maxRound ||
-              (totalRound == result.maxRound && bestMaxLoad == loadLowerBound && spillBytes > bestCost[2])))) {
-            continue;
-        }
-        const BandCoreLoads fullLoads = CalcBandGroupCoreLoads(k, m, n, p, q, heads, columnHeights);
-        BandCoreLoads loads = AccumulateRotatedBandGroups(fullLoads, k, heads, fullCount);
-        const BandCoreLoads tailLoads = CalcBandGroupCoreLoads(k, m, n, p, q, tailHeads, columnHeights);
-        int64_t maxLoad = 0;
-        for (int64_t core = 0; core < k; ++core) {
-            loads[core] += tailLoads[(core + fullCount * heads) % k];
-            maxLoad = std::max(maxLoad, loads[core]);
-        }
-        if (maxLoad > legacyMaxLoad) {
-            continue;
-        }
-        const auto activity =
-            AccumulateBandActivity(CalcBandGroupActivity(k, m, heads, firstRows, columnHeights), fullCount,
-                                   CalcBandGroupActivity(k, m, tailHeads, firstRows, columnHeights));
-        // Invalid rounds still synchronize; count rounds carrying real work and the one-round drain.
-        const std::array<uint64_t, 6> cost{static_cast<uint64_t>(totalRound),
-                                           static_cast<uint64_t>(maxLoad),
-                                           spillBytes,
-                                           static_cast<uint64_t>(activity.activeRounds),
-                                           static_cast<uint64_t>(activity.activeRounds + activity.activeRuns),
-                                           static_cast<uint64_t>(heads)};
-        if (cost >= bestCost) {
-            continue;
-        }
-        bestCost = cost;
-        result.mode = DeterBandScheduleMode::GROUPED;
-        result.maxRound = totalRound;
-        result.m = m;
-        result.n = n;
-        result.p = p;
-        result.q = q;
-        bestMaxLoad = maxLoad;
-        auto& plan = result.groupedSchedule;
-        plan = {};
-        plan.phaseCount = 1;
-        plan.phases[0].m = m;
-        plan.phases[0].n = n;
-        plan.k = k;
-        plan.b = b;
-        plan.g = 1;
-        plan.groupsPerChunk = heads;
-        plan.fullRounds = fullRound;
-        plan.tailRounds = tailRound;
-        plan.totalRounds = totalRound;
-        // Two bounds alone cannot stop the search: a later H may reduce active rounds.
-        // Stop only when every cost has reached its absolute lower bound.
-        if (totalRound == roundLowerBound && maxLoad == loadLowerBound && spillBytes == 0 &&
-            activity.activeRounds == loadLowerBound && activity.activeRuns == 1) {
+        if (ConsiderGroupedBandHeadCount(search, heads, bestMaxLoad, bestCost, result)) {
             break;
         }
     }
     return result;
 }
 
-BlockScheduleResult SelectBlockSchedule(const FuzzyBaseInfoParamsRegbase& params)
+static BlockScheduleResult SelectHybridBandSchedule(const FuzzyBaseInfoParamsRegbase& params,
+                                                    BlockScheduleResult& result, int64_t actualBatch)
 {
-    BlockScheduleResult result;
-    const bool canSwizzle = params.enableSwizzle && params.layoutType != INPUT_FORMAT_TND &&
-                            params.splitAxis == SplitAxisEnum::BN2GS1S2 &&
-                            params.s1Inner * params.s1CvRatio == params.s2Inner * params.s2CvRatio &&
-                            params.sparseType != static_cast<uint8_t>(SparseType::UNSUPPORTED);
-    result.isSwizzle = canSwizzle;
-    if (!params.isDeterministic) {
-        return result;
-    }
-
-    if (params.g > 1 && (params.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_BAND) ||
-                         params.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_CAUSAL))) {
-        const int64_t cubeBase = static_cast<int64_t>(ConstAxisTemplateNum::NUM128);
-        // The common swizzle gate controls every GQA BAND/CAUSAL candidate. Candidate
-        // admission remains a later decision and can retain the original mapping.
-        result.isSwizzle = canSwizzle && params.aicNum > 0 && params.aicNum <= MAX_CORE_NUM &&
-                           params.coreNum == params.aicNum * NUM_TWO && params.b > params.tailZeroCount &&
-                           params.n2 > 0 && params.s1Outer > 0 && params.s2Outer > 0 &&
-                           params.s1Inner * params.s1CvRatio == cubeBase &&
-                           params.s2Inner * params.s2CvRatio == cubeBase;
-        return result;
-    }
-
-    const bool causalCond = params.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_CAUSAL);
-    const bool rightDownBandCond = params.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_BAND) &&
-                                   params.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL);
-    result.isSwizzle = canSwizzle && (((params.b * params.n2) & 1) == 0) && params.g == 1 &&
-                       params.s1 >= params.aicNum * static_cast<uint32_t>(ConstAxisTemplateNum::NUM128) &&
-                       (params.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_DENSE) || causalCond ||
-                        rightDownBandCond);
-
-    // Preserve the legacy RIGHT_DOWN_CAUSAL swizzle whenever its original entry conditions are met.
-    // With schedule mode DISABLED, the kernel keeps using CalCausalSwizzleIndex and its matching
-    // max-round formula. Re-selecting this path as a hybrid DENSE schedule can increase the rounds.
-    if (rightDownBandCond && result.isSwizzle) {
-        return result;
-    }
-
-    const int64_t actualBatch = (params.b - params.tailZeroCount) * params.n2;
-    // DETER_BAND is the scheduling contract here. It covers BAND, compatible NO_MASK, and
-    // unequal RIGHT_DOWN_CAUSAL after their tokens have been normalized to the same band geometry.
-    const bool hybridBandCond = canSwizzle &&
-                                params.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_BAND) &&
-                                params.g == 1 && params.coreNum == params.aicNum * NUM_TWO && actualBatch > 0;
-    if (!hybridBandCond) {
-        return result;
-    }
-
     const int64_t cubeBase = params.s1Inner * params.s1CvRatio;
     const int64_t serializedS1Token = std::min<int64_t>(params.s1Token, INT32_MAX);
     const int64_t serializedS2Token = std::min<int64_t>(params.s2Token, INT32_MAX);
@@ -869,6 +926,70 @@ BlockScheduleResult SelectBlockSchedule(const FuzzyBaseInfoParamsRegbase& params
     }
     return result;
 }
+
+static BlockScheduleResult SelectGqaBlockSchedule(const FuzzyBaseInfoParamsRegbase& params, BlockScheduleResult& result,
+                                                  bool canSwizzle)
+{
+    const int64_t cubeBase = static_cast<int64_t>(ConstAxisTemplateNum::NUM128);
+    // The common swizzle gate controls every GQA BAND/CAUSAL candidate. Candidate
+    // admission remains a later decision and can retain the original mapping.
+    result.isSwizzle = canSwizzle && params.aicNum > 0 && params.aicNum <= MAX_CORE_NUM &&
+                       params.coreNum == params.aicNum * NUM_TWO && params.b > params.tailZeroCount && params.n2 > 0 &&
+                       params.s1Outer > 0 && params.s2Outer > 0 && params.s1Inner * params.s1CvRatio == cubeBase &&
+                       params.s2Inner * params.s2CvRatio == cubeBase;
+    return result;
+}
+
+static bool CanSwizzleFixedLayout(const FuzzyBaseInfoParamsRegbase& params)
+{
+    const bool canSwizzle = params.enableSwizzle && params.layoutType != INPUT_FORMAT_TND &&
+                            params.splitAxis == SplitAxisEnum::BN2GS1S2 &&
+                            params.s1Inner * params.s1CvRatio == params.s2Inner * params.s2CvRatio &&
+                            params.sparseType != static_cast<uint8_t>(SparseType::UNSUPPORTED);
+    return canSwizzle;
+}
+
+BlockScheduleResult SelectBlockSchedule(const FuzzyBaseInfoParamsRegbase& params)
+{
+    BlockScheduleResult result;
+    const bool canSwizzle = CanSwizzleFixedLayout(params);
+    result.isSwizzle = canSwizzle;
+    if (!params.isDeterministic) {
+        return result;
+    }
+
+    if (params.g > 1 && (params.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_BAND) ||
+                         params.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_CAUSAL))) {
+        return SelectGqaBlockSchedule(params, result, canSwizzle);
+    }
+
+    const bool causalCond = params.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_CAUSAL);
+    const bool rightDownBandCond = params.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_BAND) &&
+                                   params.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL);
+    result.isSwizzle = canSwizzle && (((params.b * params.n2) & 1) == 0) && params.g == 1 &&
+                       params.s1 >= params.aicNum * static_cast<uint32_t>(ConstAxisTemplateNum::NUM128) &&
+                       (params.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_DENSE) || causalCond ||
+                        rightDownBandCond);
+
+    // Preserve the legacy RIGHT_DOWN_CAUSAL swizzle whenever its original entry conditions are met.
+    // With schedule mode DISABLED, the kernel keeps using CalCausalSwizzleIndex and its matching
+    // max-round formula. Re-selecting this path as a hybrid DENSE schedule can increase the rounds.
+    if (rightDownBandCond && result.isSwizzle) {
+        return result;
+    }
+
+    const int64_t actualBatch = (params.b - params.tailZeroCount) * params.n2;
+    // DETER_BAND is the scheduling contract here. It covers BAND, compatible NO_MASK, and
+    // unequal RIGHT_DOWN_CAUSAL after their tokens have been normalized to the same band geometry.
+    const bool hybridBandCond = canSwizzle &&
+                                params.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_BAND) &&
+                                params.g == 1 && params.coreNum == params.aicNum * NUM_TWO && actualBatch > 0;
+    if (!hybridBandCond) {
+        return result;
+    }
+
+    return SelectHybridBandSchedule(params, result, actualBatch);
+}
 } // namespace
 
 bool IsSameShape(const gert::StorageShape* aShape, const gert::StorageShape* bShape)
@@ -890,6 +1011,399 @@ bool IsSameShape(const gert::StorageShape* aShape, const gert::StorageShape* bSh
         }
     }
     return true;
+}
+
+struct FlashAttentionScoreGradTilingNormalRegbase::LayoutShapes {
+    int64_t headNum;
+    const gert::Shape& qShape;
+    const gert::Shape& kShape;
+    const gert::Shape& vShape;
+    const gert::Shape* dyShape;
+    const gert::Shape* queryRopeShape;
+    const gert::Shape* keyRopeShape;
+    const std::string& qdyShapesMsg;
+    const std::string& kvShapesMsg;
+    const std::string& vdyShapesMsg;
+    int64_t qHeadDim = 0;
+    int64_t kHeadDim = 0;
+    int64_t qRopeD = 0;
+    int64_t kRopeD = 0;
+};
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::ReadSbhShapes(LayoutShapes& shapes)
+{
+    OP_LOGD(context_, "inputLayout == SBH queryShape");
+    fBaseParams.layoutType = INPUT_FORMAT_S2BN2GD;
+    fBaseParams.b = shapes.qShape.GetDim(INPUT_DIM_1);
+    fBaseParams.g = shapes.qShape.GetDim(INPUT_DIM_2) / shapes.kShape.GetDim(INPUT_DIM_2);
+    fBaseParams.n2 = shapes.headNum / fBaseParams.g;
+    fBaseParams.s1 = shapes.qShape.GetDim(INPUT_DIM_0);
+    fBaseParams.d = fBaseParams.hasRope ? ROPE_D_192 : shapes.qShape.GetDim(INPUT_DIM_2) / shapes.headNum; // H=N*D
+    fBaseParams.d1 = shapes.vShape.GetDim(INPUT_DIM_2) / fBaseParams.n2;                                   // H=N2*D1
+    fBaseParams.s2 = shapes.kShape.GetDim(INPUT_DIM_0);
+    shapes.qHeadDim = fBaseParams.hasRope ? shapes.qShape.GetDim(INPUT_DIM_2) / shapes.headNum : 0;
+    shapes.kHeadDim = fBaseParams.hasRope ? shapes.kShape.GetDim(INPUT_DIM_2) / fBaseParams.n2 : 0;
+    shapes.qRopeD = fBaseParams.hasRope ? shapes.queryRopeShape->GetDim(INPUT_DIM_2) / shapes.headNum : 0;
+    shapes.kRopeD = fBaseParams.hasRope ? shapes.keyRopeShape->GetDim(INPUT_DIM_2) / fBaseParams.n2 : 0;
+
+    std::string hAxisMsg =
+        "When inputLayout is SBH, h axis of dy must be exactly divisible " + std::to_string(shapes.headNum);
+    OP_CHECK_IF(shapes.dyShape->GetDim(INPUT_DIM_2) % shapes.headNum != 0,
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
+                                                       Ops::Base::ToString(*shapes.dyShape).c_str(), hAxisMsg.c_str()),
+                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(
+        (shapes.qShape.GetDim(INPUT_DIM_0) != shapes.dyShape->GetDim(INPUT_DIM_0)) ||
+            (shapes.qShape.GetDim(INPUT_DIM_1) != shapes.dyShape->GetDim(INPUT_DIM_1)),
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "query, dy", shapes.qdyShapesMsg.c_str(),
+                                               "B axis and s axis of dy must be equal to b axis and s axis of query"),
+        return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF((shapes.kShape.GetDim(INPUT_DIM_0) != shapes.vShape.GetDim(INPUT_DIM_0)) ||
+                    (shapes.kShape.GetDim(INPUT_DIM_1) != shapes.vShape.GetDim(INPUT_DIM_1)),
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    "FlashAttentionScoreGrad", "keyIn, value", shapes.kvShapesMsg.c_str(),
+                    "B axis and s axis of value must be equal to b axis and s axis of keyIn"),
+                return ge::GRAPH_PARAM_INVALID);
+    auto dyDDim = shapes.dyShape->GetDim(INPUT_DIM_2) / shapes.headNum;
+    auto qkDDim = shapes.qShape.GetDim(INPUT_DIM_2) / shapes.headNum;
+    auto vNdim = shapes.kShape.GetDim(INPUT_DIM_2) / qkDDim;
+    auto vDDim = shapes.vShape.GetDim(INPUT_DIM_2) / vNdim;
+    OP_CHECK_IF(
+        vDDim != dyDDim,
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", shapes.vdyShapesMsg.c_str(),
+                                               "D axis of dy must be equal to d axis of value"),
+        return ge::GRAPH_PARAM_INVALID);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::ReadBshShapes(LayoutShapes& shapes)
+{
+    OP_LOGD(context_, "inputLayout == BSH queryShape");
+    fBaseParams.layoutType = INPUT_FORMAT_BS2N2GD;
+    fBaseParams.b = shapes.qShape.GetDim(INPUT_DIM_0);
+    fBaseParams.g = shapes.qShape.GetDim(INPUT_DIM_2) / shapes.kShape.GetDim(INPUT_DIM_2);
+    fBaseParams.n2 = shapes.headNum / fBaseParams.g;
+    fBaseParams.s1 = shapes.qShape.GetDim(INPUT_DIM_1);
+    fBaseParams.d = fBaseParams.hasRope ? ROPE_D_192 : shapes.qShape.GetDim(INPUT_DIM_2) / shapes.headNum; // H=N*D
+    fBaseParams.d1 = shapes.vShape.GetDim(INPUT_DIM_2) / fBaseParams.n2;                                   // H=N2*D1
+    fBaseParams.s2 = shapes.kShape.GetDim(INPUT_DIM_1);
+    shapes.qHeadDim = fBaseParams.hasRope ? shapes.qShape.GetDim(INPUT_DIM_2) / shapes.headNum : 0;
+    shapes.kHeadDim = fBaseParams.hasRope ? shapes.kShape.GetDim(INPUT_DIM_2) / fBaseParams.n2 : 0;
+    shapes.qRopeD = fBaseParams.hasRope ? shapes.queryRopeShape->GetDim(INPUT_DIM_2) / shapes.headNum : 0;
+    shapes.kRopeD = fBaseParams.hasRope ? shapes.keyRopeShape->GetDim(INPUT_DIM_2) / fBaseParams.n2 : 0;
+
+    std::string hAxisMsg =
+        "When inputLayout is BSH, h axis of dy must be exactly divisible " + std::to_string(shapes.headNum);
+    OP_CHECK_IF(
+        (shapes.qShape.GetDim(INPUT_DIM_0) != shapes.dyShape->GetDim(INPUT_DIM_0)) ||
+            (shapes.qShape.GetDim(INPUT_DIM_1) != shapes.dyShape->GetDim(INPUT_DIM_1)),
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "query, dy", shapes.qdyShapesMsg.c_str(),
+                                               "B axis and s axis of dy must be equal to b axis and s axis of query"),
+        return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(shapes.dyShape->GetDim(INPUT_DIM_2) % shapes.headNum != 0,
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
+                                                       Ops::Base::ToString(*shapes.dyShape).c_str(), hAxisMsg.c_str()),
+                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF((shapes.kShape.GetDim(INPUT_DIM_0) != shapes.vShape.GetDim(INPUT_DIM_0)) ||
+                    (shapes.kShape.GetDim(INPUT_DIM_1) != shapes.vShape.GetDim(INPUT_DIM_1)),
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    "FlashAttentionScoreGrad", "keyIn, value", shapes.kvShapesMsg.c_str(),
+                    "B axis and s axis of value must be equal to b axis and s axis of keyIn"),
+                return ge::GRAPH_PARAM_INVALID);
+    auto qkDDim = shapes.qShape.GetDim(INPUT_DIM_2) / shapes.headNum;
+    auto vNdim = shapes.kShape.GetDim(INPUT_DIM_2) / qkDDim;
+    auto vDDim = shapes.vShape.GetDim(INPUT_DIM_2) / vNdim;
+    auto dyDDim = shapes.dyShape->GetDim(INPUT_DIM_2) / shapes.headNum;
+    OP_CHECK_IF(
+        vDDim != dyDDim,
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", shapes.vdyShapesMsg.c_str(),
+                                               "D axis of dy must be equal to d axis of value"),
+        return ge::GRAPH_PARAM_INVALID);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::ReadBnsdShapes(LayoutShapes& shapes)
+{
+    OP_LOGD(context_, "inputLayout == BNSD queryShape");
+    fBaseParams.layoutType = INPUT_FORMAT_BN2GS2D;
+    fBaseParams.b = shapes.qShape.GetDim(INPUT_DIM_0);
+    fBaseParams.n2 = shapes.kShape.GetDim(INPUT_DIM_1);
+    fBaseParams.g = shapes.qShape.GetDim(INPUT_DIM_1) / shapes.kShape.GetDim(INPUT_DIM_1);
+    fBaseParams.s1 = shapes.qShape.GetDim(INPUT_DIM_2);
+    fBaseParams.d = fBaseParams.hasRope ? ROPE_D_192 : shapes.qShape.GetDim(INPUT_DIM_3);
+    fBaseParams.d1 = shapes.vShape.GetDim(INPUT_DIM_3);
+    fBaseParams.s2 = shapes.kShape.GetDim(INPUT_DIM_2);
+    shapes.qHeadDim = fBaseParams.hasRope ? shapes.qShape.GetDim(INPUT_DIM_3) : 0;
+    shapes.kHeadDim = fBaseParams.hasRope ? shapes.kShape.GetDim(INPUT_DIM_3) : 0;
+    shapes.qRopeD = fBaseParams.hasRope ? shapes.queryRopeShape->GetDim(INPUT_DIM_3) : 0;
+    shapes.kRopeD = fBaseParams.hasRope ? shapes.keyRopeShape->GetDim(INPUT_DIM_3) : 0;
+    OP_LOGD(context_, "inputLayout == BNSD queryShape", "%ld, %ld, %ld, %ld,", shapes.qShape.GetDim(INPUT_DIM_0),
+            shapes.qShape.GetDim(INPUT_DIM_1), shapes.qShape.GetDim(INPUT_DIM_2), shapes.qShape.GetDim(INPUT_DIM_3));
+
+    std::string hAxisMsg = "When inputLayout is BNSD, N axis of dy must be equal to " + std::to_string(shapes.headNum);
+    OP_CHECK_IF(shapes.dyShape->GetDim(INPUT_DIM_1) != shapes.headNum,
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
+                                                       Ops::Base::ToString(*shapes.dyShape).c_str(), hAxisMsg.c_str()),
+                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF((shapes.qShape.GetDim(INPUT_DIM_0) != shapes.dyShape->GetDim(INPUT_DIM_0)) ||
+                    (shapes.qShape.GetDim(INPUT_DIM_1) != shapes.dyShape->GetDim(INPUT_DIM_1)) ||
+                    (shapes.qShape.GetDim(INPUT_DIM_2) != shapes.dyShape->GetDim(INPUT_DIM_2)),
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    "FlashAttentionScoreGrad", "query, dy", shapes.qdyShapesMsg.c_str(),
+                    "B axis, s axis and n axis of dy must be equal to b axis, s axis and n axis of query"),
+                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF((shapes.kShape.GetDim(INPUT_DIM_0) != shapes.vShape.GetDim(INPUT_DIM_0)) ||
+                    (shapes.kShape.GetDim(INPUT_DIM_1) != shapes.vShape.GetDim(INPUT_DIM_1)) ||
+                    (shapes.kShape.GetDim(INPUT_DIM_2) != shapes.vShape.GetDim(INPUT_DIM_2)),
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    "FlashAttentionScoreGrad", "keyIn, value", shapes.kvShapesMsg.c_str(),
+                    "B axis, s axis and n axis of value must be equal to b axis, s axis and n axis of keyIn"),
+                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(
+        shapes.vShape.GetDim(INPUT_DIM_3) != shapes.dyShape->GetDim(INPUT_DIM_3),
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", shapes.vdyShapesMsg.c_str(),
+                                               "D axis of dy must be equal to d axis of value"),
+        return ge::GRAPH_PARAM_INVALID);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::ReadBsndShapes(LayoutShapes& shapes)
+{
+    OP_LOGD(context_, "inputLayout == BSND queryShape");
+    // inputLayout = "BSND"
+    fBaseParams.layoutType = INPUT_FORMAT_BS2N2GD;
+    fBaseParams.b = shapes.qShape.GetDim(INPUT_DIM_0);
+    fBaseParams.n2 = shapes.kShape.GetDim(INPUT_DIM_2);
+    fBaseParams.g = shapes.qShape.GetDim(INPUT_DIM_2) / shapes.kShape.GetDim(INPUT_DIM_2);
+    fBaseParams.s1 = shapes.qShape.GetDim(INPUT_DIM_1);
+    fBaseParams.d = fBaseParams.hasRope ? ROPE_D_192 : shapes.qShape.GetDim(INPUT_DIM_3);
+    fBaseParams.d1 = shapes.vShape.GetDim(INPUT_DIM_3);
+    fBaseParams.s2 = shapes.kShape.GetDim(INPUT_DIM_1);
+    shapes.qHeadDim = fBaseParams.hasRope ? shapes.qShape.GetDim(INPUT_DIM_3) : 0;
+    shapes.kHeadDim = fBaseParams.hasRope ? shapes.kShape.GetDim(INPUT_DIM_3) : 0;
+    shapes.qRopeD = fBaseParams.hasRope ? shapes.queryRopeShape->GetDim(INPUT_DIM_3) : 0;
+    shapes.kRopeD = fBaseParams.hasRope ? shapes.keyRopeShape->GetDim(INPUT_DIM_3) : 0;
+
+    std::string hAxisMsg = "When inputLayout is BSND, N axis of dy must be equal to " + std::to_string(shapes.headNum);
+    OP_CHECK_IF(shapes.dyShape->GetDim(INPUT_DIM_2) != shapes.headNum,
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
+                                                       Ops::Base::ToString(*shapes.dyShape).c_str(), hAxisMsg.c_str()),
+                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF((shapes.qShape.GetDim(INPUT_DIM_0) != shapes.dyShape->GetDim(INPUT_DIM_0)) ||
+                    (shapes.qShape.GetDim(INPUT_DIM_1) != shapes.dyShape->GetDim(INPUT_DIM_1)) ||
+                    (shapes.qShape.GetDim(INPUT_DIM_2) != shapes.dyShape->GetDim(INPUT_DIM_2)),
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    "FlashAttentionScoreGrad", "query, dy", shapes.qdyShapesMsg.c_str(),
+                    "B axis, s axis and n axis of dy must be equal to b axis, s axis and n axis of query"),
+                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF((shapes.kShape.GetDim(INPUT_DIM_0) != shapes.vShape.GetDim(INPUT_DIM_0)) ||
+                    (shapes.kShape.GetDim(INPUT_DIM_1) != shapes.vShape.GetDim(INPUT_DIM_1)) ||
+                    (shapes.kShape.GetDim(INPUT_DIM_2) != shapes.vShape.GetDim(INPUT_DIM_2)),
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    "FlashAttentionScoreGrad", "keyIn, value", shapes.kvShapesMsg.c_str(),
+                    "B axis, s axis and n axis of value must be equal to b axis, s axis and n axis of keyIn"),
+                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(
+        shapes.vShape.GetDim(INPUT_DIM_3) != shapes.dyShape->GetDim(INPUT_DIM_3),
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", shapes.vdyShapesMsg.c_str(),
+                                               "D axis of dy must be equal to d axis of value"),
+        return ge::GRAPH_PARAM_INVALID);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::ReadTndSequenceLengths(const int64_t* qValue,
+                                                                                   const int64_t* kvValue,
+                                                                                   size_t seqQShapeSize)
+{
+    int64_t lastQLen = 0;
+    int64_t lastKvLen = 0;
+    fBaseParams.isS1S2Same = true;
+    fBaseParams.isAllSame = true;
+    bool isEOD = false;
+    for (size_t i = 0; i < seqQShapeSize; i++) {
+        if (i == static_cast<size_t>(0)) {
+            fBaseParams.actualSeqQlen.push_back(qValue[i]);
+            fBaseParams.actualSeqKvlen.push_back(kvValue[i]);
+            if (qValue[0] == 0 || kvValue[0] == 0) {
+                fBaseParams.sValueZeroUnderTND = true;
+                tndBaseInfo.isSeqExistZero = true;
+            }
+            tndBaseInfo.isS1GreaterThanS2 = tndBaseInfo.isS1GreaterThanS2 && (qValue[0] >= kvValue[0]);
+            tndBaseInfo.isS1LessThanS2 = tndBaseInfo.isS1LessThanS2 && (qValue[0] <= kvValue[0]);
+        } else {
+            lastQLen = fBaseParams.actualSeqQlen[i - 1];
+            lastKvLen = fBaseParams.actualSeqKvlen[i - 1];
+            auto qLen = qValue[i] - qValue[i - 1];
+            auto kvLen = kvValue[i] - kvValue[i - 1];
+            fBaseParams.actualSeqQlen.push_back(qLen < 0 ? 0 : qLen);
+            fBaseParams.actualSeqKvlen.push_back(kvLen < 0 ? 0 : kvLen);
+            if (qLen < 0 || kvLen < 0) {
+                isEOD = true;
+            }
+            tndBaseInfo.isSeqExistZero = (tndBaseInfo.isSeqExistZero || (qLen == 0 || kvLen == 0));
+            if (isEOD && (qValue[i] == 0 || kvValue[i] == 0)) {
+                ++fBaseParams.tailZeroCount;
+                fBaseParams.sValueZeroUnderTND = true;
+            } else if (isEOD && (qValue[i] != 0 || kvValue[i] != 0)) {
+                std::string valuesMsg = "{" + std::to_string(qValue[i]) + ", " + std::to_string(kvValue[i]) + "}";
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                    "FlashAttentionScoreGrad", "actualSeqQlenOptional, actualSeqKvlenOptional", valuesMsg.c_str(),
+                    "When inputLayout is TND EOD, the values of last several actualSeqQlenOptional and "
+                    "actualSeqKvlenOptional must be 0");
+                return ge::GRAPH_PARAM_INVALID;
+            }
+            fBaseParams.isAllSame = (kvValue[i] - kvValue[i - 1] == lastKvLen) &&
+                                    (qValue[i] - qValue[i - 1] == lastQLen) && fBaseParams.isAllSame;
+            tndBaseInfo.isS1GreaterThanS2 = tndBaseInfo.isS1GreaterThanS2 && (qLen >= kvLen);
+            tndBaseInfo.isS1LessThanS2 = tndBaseInfo.isS1LessThanS2 && (qLen <= kvLen);
+        }
+        fBaseParams.isS1S2Same =
+            fBaseParams.actualSeqQlen[i] == fBaseParams.actualSeqKvlen[i] && fBaseParams.isS1S2Same;
+        fBaseParams.sumS1S2Product += fBaseParams.actualSeqQlen[i] * fBaseParams.actualSeqKvlen[i];
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::CheckTndShapeAxes(const LayoutShapes& shapes)
+{
+    std::string hAxisMsg = "When inputLayout is TND, N axis of dy must be equal to " + std::to_string(shapes.headNum);
+    OP_CHECK_IF(shapes.dyShape->GetDim(INPUT_DIM_1) != shapes.headNum,
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
+                                                       Ops::Base::ToString(*shapes.dyShape).c_str(), hAxisMsg.c_str()),
+                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(
+        (shapes.qShape.GetDim(INPUT_DIM_0) != shapes.dyShape->GetDim(INPUT_DIM_0)) ||
+            (shapes.qShape.GetDim(INPUT_DIM_1) != shapes.dyShape->GetDim(INPUT_DIM_1)),
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "query, dy", shapes.qdyShapesMsg.c_str(),
+                                               "T axis and n axis of dy must be equal to t axis and n axis of query"),
+        return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF((shapes.kShape.GetDim(INPUT_DIM_0) != shapes.vShape.GetDim(INPUT_DIM_0)) ||
+                    (shapes.kShape.GetDim(INPUT_DIM_1) != shapes.vShape.GetDim(INPUT_DIM_1)),
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    "FlashAttentionScoreGrad", "keyIn, value", shapes.kvShapesMsg.c_str(),
+                    "T axis and n axis of value must be equal to t axis and n axis of keyIn"),
+                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(
+        shapes.vShape.GetDim(INPUT_DIM_2) != shapes.dyShape->GetDim(INPUT_DIM_2),
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", shapes.vdyShapesMsg.c_str(),
+                                               "D axis of dy must be equal to d axis of value"),
+        return ge::GRAPH_PARAM_INVALID);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::ReadTndShapes(LayoutShapes& shapes)
+{
+    OP_LOGD(context_, "inputLayout == TND");
+    fBaseParams.layoutType = INPUT_FORMAT_TND;
+
+    auto actualSeqQlenTensor = context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_Q_LEN));
+    auto actualSeqKvlenTensor = context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_KV_LEN));
+    if (actualSeqQlenTensor == nullptr || actualSeqKvlenTensor == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT("FlashAttentionScoreGrad", "actualSeqQLenOptional, actualSeqKvLenOptional");
+        return ge::GRAPH_PARAM_INVALID;
+    }
+
+    const size_t seqQShapeSize = actualSeqQlenTensor->GetShapeSize();
+    const size_t kvSeqShapeSize = actualSeqKvlenTensor->GetShapeSize();
+    if (seqQShapeSize != kvSeqShapeSize) {
+        std::string shapeSizeMsg = std::to_string(seqQShapeSize) + ", " + std::to_string(kvSeqShapeSize);
+        OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+            "FlashAttentionScoreGrad", "actualSeqQLenOptional, actualSeqKvLenOptional", shapeSizeMsg.c_str(),
+            "The shape sizes of actualSeqQLenOptional and actualSeqKvLenOptional must be same");
+        return ge::GRAPH_PARAM_INVALID;
+    }
+
+    const int64_t* qValue = actualSeqQlenTensor->GetData<int64_t>();
+    const int64_t* kvValue = actualSeqKvlenTensor->GetData<int64_t>();
+    if (auto status = ReadTndSequenceLengths(qValue, kvValue, seqQShapeSize); status != ge::GRAPH_SUCCESS) {
+        return status;
+    }
+    fBaseParams.s1 = *std::max_element(fBaseParams.actualSeqQlen.begin(), fBaseParams.actualSeqQlen.end());
+    fBaseParams.s2 = *std::max_element(fBaseParams.actualSeqKvlen.begin(), fBaseParams.actualSeqKvlen.end());
+    fBaseParams.t1 = shapes.qShape.GetDim(INPUT_DIM_0);
+    fBaseParams.t2 = shapes.kShape.GetDim(INPUT_DIM_0);
+    fBaseParams.b = seqQShapeSize;
+    fBaseParams.n2 = shapes.kShape.GetDim(INPUT_DIM_1);
+    fBaseParams.g = shapes.qShape.GetDim(INPUT_DIM_1) / shapes.kShape.GetDim(INPUT_DIM_1);
+    fBaseParams.d = fBaseParams.hasRope ? ROPE_D_192 : shapes.qShape.GetDim(INPUT_DIM_2);
+    fBaseParams.d1 = shapes.vShape.GetDim(INPUT_DIM_2);
+    shapes.qHeadDim = fBaseParams.hasRope ? shapes.qShape.GetDim(INPUT_DIM_2) : 0;
+    shapes.kHeadDim = fBaseParams.hasRope ? shapes.kShape.GetDim(INPUT_DIM_2) : 0;
+    shapes.qRopeD = fBaseParams.hasRope ? shapes.queryRopeShape->GetDim(INPUT_DIM_2) : 0;
+    shapes.kRopeD = fBaseParams.hasRope ? shapes.keyRopeShape->GetDim(INPUT_DIM_2) : 0;
+    return CheckTndShapeAxes(shapes);
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::ReadLayoutShapes(const char* inputLayout,
+                                                                             LayoutShapes& shapes)
+{
+    if (strcmp(inputLayout, "SBH") == 0) {
+        return ReadSbhShapes(shapes);
+    }
+    if (strcmp(inputLayout, "BSH") == 0) {
+        return ReadBshShapes(shapes);
+    }
+    if (strcmp(inputLayout, "BNSD") == 0) {
+        return ReadBnsdShapes(shapes);
+    }
+    if (strcmp(inputLayout, "TND") == 0) {
+        return ReadTndShapes(shapes);
+    }
+    return ReadBsndShapes(shapes);
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::CheckRopeDimensions(const LayoutShapes& shapes)
+{
+    if (fBaseParams.hasRope) {
+        if (shapes.qHeadDim != ROPE_D_128 || shapes.kHeadDim != ROPE_D_128) {
+            std::string shapesMsg = Ops::Base::ToString(shapes.qShape) + ", " + Ops::Base::ToString(shapes.kShape);
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                "FlashAttentionScoreGrad", "query, keyIn", shapesMsg.c_str(),
+                "D of query and keyIn must both be equal to 128 when rope inputs exist");
+            return ge::GRAPH_PARAM_INVALID;
+        }
+        if (fBaseParams.d1 != ROPE_D_128) {
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                "FlashAttentionScoreGrad", "value, dy", shapes.vdyShapesMsg.c_str(),
+                "D of value and dy must both be equal to 128 when rope inputs exist");
+            return ge::GRAPH_PARAM_INVALID;
+        }
+        if (shapes.qRopeD != shapes.kRopeD || shapes.qRopeD != ROPE_D_64) {
+            std::string shapesMsg =
+                Ops::Base::ToString(*shapes.queryRopeShape) + ", " + Ops::Base::ToString(*shapes.keyRopeShape);
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "queryRopeOptional, keyRopeOptional",
+                                                   shapesMsg.c_str(),
+                                                   "D of queryRopeOptional and keyRopeOptional must be equal to 64");
+            return ge::GRAPH_PARAM_INVALID;
+        }
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::CheckOptionalLayoutShapes(
+    const gert::Shape* queryRopeShape, bool hasQueryRope, const gert::Shape* keyRopeShape, bool hasKeyRope,
+    const gert::StorageShape* dy, const gert::Shape* dyShape, const gert::StorageShape* attentionIn,
+    const gert::Shape* attentionInShape)
+{
+    if (!IsSameShape(dy, attentionIn)) {
+        std::string attentionInShapeMsg = attentionInShape == nullptr ? "null" : Ops::Base::ToString(*attentionInShape);
+        std::string shapesMsg = "{" + Ops::Base::ToString(*dyShape) + ", " + attentionInShapeMsg + "}";
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy, attentionInOptional", shapesMsg.c_str(),
+                                               "The shapes of dy and attentionInOptional must be the same");
+        return ge::GRAPH_PARAM_INVALID;
+    }
+
+    if (hasQueryRope ^ hasKeyRope) {
+        std::string qrShape = hasQueryRope ? Ops::Base::ToString(*queryRopeShape) : "null";
+        std::string krShape = hasKeyRope ? Ops::Base::ToString(*keyRopeShape) : "null";
+        std::string shapeMsg = "{" + qrShape + ", " + krShape + "}";
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            "FlashAttentionScoreGrad", "queryRopeOptional, keyRopeOptional", shapeMsg.c_str(),
+            "queryRopeOptional, keyRopeOptional cannot be empty tensors, if queryRopeOptional is an "
+            "empty tensor, keyRopeOptional must also be an empty tensor");
+        return ge::GRAPH_PARAM_INVALID;
+    }
+    return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetShapeAttrsInfo()
@@ -923,306 +1437,16 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetShapeAttrsInfo()
     std::string kvShapesMsg = "{" + Ops::Base::ToString(kShape) + ", " + Ops::Base::ToString(vShape) + "}";
     std::string vdyShapesMsg = "{" + Ops::Base::ToString(vShape) + ", " + Ops::Base::ToString(*dyShape) + "}";
 
-    if (!IsSameShape(dy, attentionIn)) {
-        std::string attentionInShapeMsg = attentionInShape == nullptr ? "null" : Ops::Base::ToString(*attentionInShape);
-        std::string shapesMsg = "{" + Ops::Base::ToString(*dyShape) + ", " + attentionInShapeMsg + "}";
-        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy, attentionInOptional", shapesMsg.c_str(),
-                                               "The shapes of dy and attentionInOptional must be the same");
-        return ge::GRAPH_PARAM_INVALID;
-    }
-
-    if (hasQueryRope ^ hasKeyRope) {
-        std::string qrShape = hasQueryRope ? Ops::Base::ToString(*queryRopeShape) : "null";
-        std::string krShape = hasKeyRope ? Ops::Base::ToString(*keyRopeShape) : "null";
-        std::string shapeMsg = "{" + qrShape + ", " + krShape + "}";
-        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-            "FlashAttentionScoreGrad", "queryRopeOptional, keyRopeOptional", shapeMsg.c_str(),
-            "queryRopeOptional, keyRopeOptional cannot be empty tensors, if queryRopeOptional is an "
-            "empty tensor, keyRopeOptional must also be an empty tensor");
-        return ge::GRAPH_PARAM_INVALID;
+    if (auto status = CheckOptionalLayoutShapes(queryRopeShape, hasQueryRope, keyRopeShape, hasKeyRope, dy, dyShape,
+                                                attentionIn, attentionInShape);
+        status != ge::GRAPH_SUCCESS) {
+        return status;
     }
     fBaseParams.hasRope = hasQueryRope && hasKeyRope;
-    int64_t qHeadDim = 0;
-    int64_t kHeadDim = 0;
-    int64_t qRopeD = 0;
-    int64_t kRopeD = 0;
-
-    if (strcmp(inputLayout, "SBH") == 0) {
-        OP_LOGD(context_, "inputLayout == SBH queryShape");
-        fBaseParams.layoutType = INPUT_FORMAT_S2BN2GD;
-        fBaseParams.b = queryShape->GetStorageShape().GetDim(INPUT_DIM_1);
-        fBaseParams.g =
-            queryShape->GetStorageShape().GetDim(INPUT_DIM_2) / keyShape->GetStorageShape().GetDim(INPUT_DIM_2);
-        fBaseParams.n2 = headNum / fBaseParams.g;
-        fBaseParams.s1 = queryShape->GetStorageShape().GetDim(INPUT_DIM_0);
-        fBaseParams.d =
-            fBaseParams.hasRope ? ROPE_D_192 : queryShape->GetStorageShape().GetDim(INPUT_DIM_2) / headNum; // H=N*D
-        fBaseParams.d1 = valueShape->GetStorageShape().GetDim(INPUT_DIM_2) / fBaseParams.n2;                // H=N2*D1
-        fBaseParams.s2 = keyShape->GetStorageShape().GetDim(INPUT_DIM_0);
-        qHeadDim = fBaseParams.hasRope ? queryShape->GetStorageShape().GetDim(INPUT_DIM_2) / headNum : 0;
-        kHeadDim = fBaseParams.hasRope ? keyShape->GetStorageShape().GetDim(INPUT_DIM_2) / fBaseParams.n2 : 0;
-        qRopeD = fBaseParams.hasRope ? queryRopeShape->GetDim(INPUT_DIM_2) / headNum : 0;
-        kRopeD = fBaseParams.hasRope ? keyRopeShape->GetDim(INPUT_DIM_2) / fBaseParams.n2 : 0;
-
-        std::string hAxisMsg =
-            "When inputLayout is SBH, h axis of dy must be exactly divisible " + std::to_string(headNum);
-        OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_2) % headNum != 0,
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
-                                                           Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
-                        (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                        "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
-                        "B axis and s axis of dy must be equal to b axis and s axis of query"),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
-                        (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                        "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
-                        "B axis and s axis of value must be equal to b axis and s axis of keyIn"),
-                    return ge::GRAPH_PARAM_INVALID);
-        auto dyDDim = dyShape->GetDim(INPUT_DIM_2) / headNum;
-        auto qkDDim = qShape.GetDim(INPUT_DIM_2) / headNum;
-        auto vNdim = kShape.GetDim(INPUT_DIM_2) / qkDDim;
-        auto vDDim = vShape.GetDim(INPUT_DIM_2) / vNdim;
-        OP_CHECK_IF(vDDim != dyDDim,
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
-                                                           "D axis of dy must be equal to d axis of value"),
-                    return ge::GRAPH_PARAM_INVALID);
-    } else if (strcmp(inputLayout, "BSH") == 0) {
-        OP_LOGD(context_, "inputLayout == BSH queryShape");
-        fBaseParams.layoutType = INPUT_FORMAT_BS2N2GD;
-        fBaseParams.b = queryShape->GetStorageShape().GetDim(INPUT_DIM_0);
-        fBaseParams.g =
-            queryShape->GetStorageShape().GetDim(INPUT_DIM_2) / keyShape->GetStorageShape().GetDim(INPUT_DIM_2);
-        fBaseParams.n2 = headNum / fBaseParams.g;
-        fBaseParams.s1 = queryShape->GetStorageShape().GetDim(INPUT_DIM_1);
-        fBaseParams.d =
-            fBaseParams.hasRope ? ROPE_D_192 : queryShape->GetStorageShape().GetDim(INPUT_DIM_2) / headNum; // H=N*D
-        fBaseParams.d1 = valueShape->GetStorageShape().GetDim(INPUT_DIM_2) / fBaseParams.n2;                // H=N2*D1
-        fBaseParams.s2 = keyShape->GetStorageShape().GetDim(INPUT_DIM_1);
-        qHeadDim = fBaseParams.hasRope ? queryShape->GetStorageShape().GetDim(INPUT_DIM_2) / headNum : 0;
-        kHeadDim = fBaseParams.hasRope ? keyShape->GetStorageShape().GetDim(INPUT_DIM_2) / fBaseParams.n2 : 0;
-        qRopeD = fBaseParams.hasRope ? queryRopeShape->GetDim(INPUT_DIM_2) / headNum : 0;
-        kRopeD = fBaseParams.hasRope ? keyRopeShape->GetDim(INPUT_DIM_2) / fBaseParams.n2 : 0;
-
-        std::string hAxisMsg =
-            "When inputLayout is BSH, h axis of dy must be exactly divisible " + std::to_string(headNum);
-        OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
-                        (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                        "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
-                        "B axis and s axis of dy must be equal to b axis and s axis of query"),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_2) % headNum != 0,
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
-                                                           Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
-                        (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                        "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
-                        "B axis and s axis of value must be equal to b axis and s axis of keyIn"),
-                    return ge::GRAPH_PARAM_INVALID);
-        auto qkDDim = qShape.GetDim(INPUT_DIM_2) / headNum;
-        auto vNdim = kShape.GetDim(INPUT_DIM_2) / qkDDim;
-        auto vDDim = vShape.GetDim(INPUT_DIM_2) / vNdim;
-        auto dyDDim = dyShape->GetDim(INPUT_DIM_2) / headNum;
-        OP_CHECK_IF(vDDim != dyDDim,
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
-                                                           "D axis of dy must be equal to d axis of value"),
-                    return ge::GRAPH_PARAM_INVALID);
-    } else if (strcmp(inputLayout, "BNSD") == 0) {
-        OP_LOGD(context_, "inputLayout == BNSD queryShape");
-        fBaseParams.layoutType = INPUT_FORMAT_BN2GS2D;
-        fBaseParams.b = queryShape->GetStorageShape().GetDim(INPUT_DIM_0);
-        fBaseParams.n2 = keyShape->GetStorageShape().GetDim(INPUT_DIM_1);
-        fBaseParams.g =
-            queryShape->GetStorageShape().GetDim(INPUT_DIM_1) / keyShape->GetStorageShape().GetDim(INPUT_DIM_1);
-        fBaseParams.s1 = queryShape->GetStorageShape().GetDim(INPUT_DIM_2);
-        fBaseParams.d = fBaseParams.hasRope ? ROPE_D_192 : queryShape->GetStorageShape().GetDim(INPUT_DIM_3);
-        fBaseParams.d1 = valueShape->GetStorageShape().GetDim(INPUT_DIM_3);
-        fBaseParams.s2 = keyShape->GetStorageShape().GetDim(INPUT_DIM_2);
-        qHeadDim = fBaseParams.hasRope ? queryShape->GetStorageShape().GetDim(INPUT_DIM_3) : 0;
-        kHeadDim = fBaseParams.hasRope ? keyShape->GetStorageShape().GetDim(INPUT_DIM_3) : 0;
-        qRopeD = fBaseParams.hasRope ? queryRopeShape->GetDim(INPUT_DIM_3) : 0;
-        kRopeD = fBaseParams.hasRope ? keyRopeShape->GetDim(INPUT_DIM_3) : 0;
-        OP_LOGD(context_, "inputLayout == BNSD queryShape", "%ld, %ld, %ld, %ld,",
-                queryShape->GetStorageShape().GetDim(INPUT_DIM_0), queryShape->GetStorageShape().GetDim(INPUT_DIM_1),
-                queryShape->GetStorageShape().GetDim(INPUT_DIM_2), queryShape->GetStorageShape().GetDim(INPUT_DIM_3));
-
-        std::string hAxisMsg = "When inputLayout is BNSD, N axis of dy must be equal to " + std::to_string(headNum);
-        OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_1) != headNum,
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
-                                                           Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
-                        (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)) ||
-                        (qShape.GetDim(INPUT_DIM_2) != dyShape->GetDim(INPUT_DIM_2)),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                        "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
-                        "B axis, s axis and n axis of dy must be equal to b axis, s axis and n axis of query"),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
-                        (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)) ||
-                        (kShape.GetDim(INPUT_DIM_2) != vShape.GetDim(INPUT_DIM_2)),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                        "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
-                        "B axis, s axis and n axis of value must be equal to b axis, s axis and n axis of keyIn"),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF(vShape.GetDim(INPUT_DIM_3) != dyShape->GetDim(INPUT_DIM_3),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
-                                                           "D axis of dy must be equal to d axis of value"),
-                    return ge::GRAPH_PARAM_INVALID);
-    } else if (strcmp(inputLayout, "TND") == 0) {
-        OP_LOGD(context_, "inputLayout == TND");
-        fBaseParams.layoutType = INPUT_FORMAT_TND;
-
-        auto actualSeqQlenTensor = context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_Q_LEN));
-        auto actualSeqKvlenTensor =
-            context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_KV_LEN));
-        if (actualSeqQlenTensor == nullptr || actualSeqKvlenTensor == nullptr) {
-            OP_LOGE_WITH_INVALID_INPUT("FlashAttentionScoreGrad", "actualSeqQLenOptional, actualSeqKvLenOptional");
-            return ge::GRAPH_PARAM_INVALID;
-        }
-
-        const size_t seqQShapeSize = actualSeqQlenTensor->GetShapeSize();
-        const size_t kvSeqShapeSize = actualSeqKvlenTensor->GetShapeSize();
-        if (seqQShapeSize != kvSeqShapeSize) {
-            std::string shapeSizeMsg = std::to_string(seqQShapeSize) + ", " + std::to_string(kvSeqShapeSize);
-            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
-                "FlashAttentionScoreGrad", "actualSeqQLenOptional, actualSeqKvLenOptional", shapeSizeMsg.c_str(),
-                "The shape sizes of actualSeqQLenOptional and actualSeqKvLenOptional must be same");
-            return ge::GRAPH_PARAM_INVALID;
-        }
-
-        const int64_t* qValue = actualSeqQlenTensor->GetData<int64_t>();
-        const int64_t* kvValue = actualSeqKvlenTensor->GetData<int64_t>();
-
-        int64_t lastQLen = 0;
-        int64_t lastKvLen = 0;
-        fBaseParams.isS1S2Same = true;
-        fBaseParams.isAllSame = true;
-        bool isEOD = false;
-        for (size_t i = 0; i < seqQShapeSize; i++) {
-            if (i == static_cast<size_t>(0)) {
-                fBaseParams.actualSeqQlen.push_back(qValue[i]);
-                fBaseParams.actualSeqKvlen.push_back(kvValue[i]);
-                if (qValue[0] == 0 || kvValue[0] == 0) {
-                    fBaseParams.sValueZeroUnderTND = true;
-                    tndBaseInfo.isSeqExistZero = true;
-                }
-                tndBaseInfo.isS1GreaterThanS2 = tndBaseInfo.isS1GreaterThanS2 && (qValue[0] >= kvValue[0]);
-                tndBaseInfo.isS1LessThanS2 = tndBaseInfo.isS1LessThanS2 && (qValue[0] <= kvValue[0]);
-            } else {
-                lastQLen = fBaseParams.actualSeqQlen[i - 1];
-                lastKvLen = fBaseParams.actualSeqKvlen[i - 1];
-                auto qLen = qValue[i] - qValue[i - 1];
-                auto kvLen = kvValue[i] - kvValue[i - 1];
-                fBaseParams.actualSeqQlen.push_back(qLen < 0 ? 0 : qLen);
-                fBaseParams.actualSeqKvlen.push_back(kvLen < 0 ? 0 : kvLen);
-                if (qLen < 0 || kvLen < 0) {
-                    isEOD = true;
-                }
-                tndBaseInfo.isSeqExistZero = (tndBaseInfo.isSeqExistZero || (qLen == 0 || kvLen == 0));
-                if (isEOD && (qValue[i] == 0 || kvValue[i] == 0)) {
-                    ++fBaseParams.tailZeroCount;
-                    fBaseParams.sValueZeroUnderTND = true;
-                } else if (isEOD && (qValue[i] != 0 || kvValue[i] != 0)) {
-                    std::string valuesMsg = "{" + std::to_string(qValue[i]) + ", " + std::to_string(kvValue[i]) + "}";
-                    OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                        "FlashAttentionScoreGrad", "actualSeqQlenOptional, actualSeqKvlenOptional", valuesMsg.c_str(),
-                        "When inputLayout is TND EOD, the values of last several actualSeqQlenOptional and "
-                        "actualSeqKvlenOptional must be 0");
-                    return ge::GRAPH_PARAM_INVALID;
-                }
-                fBaseParams.isAllSame = (kvValue[i] - kvValue[i - 1] == lastKvLen) &&
-                                        (qValue[i] - qValue[i - 1] == lastQLen) && fBaseParams.isAllSame;
-                tndBaseInfo.isS1GreaterThanS2 = tndBaseInfo.isS1GreaterThanS2 && (qLen >= kvLen);
-                tndBaseInfo.isS1LessThanS2 = tndBaseInfo.isS1LessThanS2 && (qLen <= kvLen);
-            }
-            fBaseParams.isS1S2Same =
-                fBaseParams.actualSeqQlen[i] == fBaseParams.actualSeqKvlen[i] && fBaseParams.isS1S2Same;
-            fBaseParams.sumS1S2Product += fBaseParams.actualSeqQlen[i] * fBaseParams.actualSeqKvlen[i];
-        }
-
-        fBaseParams.s1 = *std::max_element(fBaseParams.actualSeqQlen.begin(), fBaseParams.actualSeqQlen.end());
-        fBaseParams.s2 = *std::max_element(fBaseParams.actualSeqKvlen.begin(), fBaseParams.actualSeqKvlen.end());
-        fBaseParams.t1 = queryShape->GetStorageShape().GetDim(INPUT_DIM_0);
-        fBaseParams.t2 = keyShape->GetStorageShape().GetDim(INPUT_DIM_0);
-        fBaseParams.b = seqQShapeSize;
-        fBaseParams.n2 = keyShape->GetStorageShape().GetDim(INPUT_DIM_1);
-        fBaseParams.g =
-            queryShape->GetStorageShape().GetDim(INPUT_DIM_1) / keyShape->GetStorageShape().GetDim(INPUT_DIM_1);
-        fBaseParams.d = fBaseParams.hasRope ? ROPE_D_192 : queryShape->GetStorageShape().GetDim(INPUT_DIM_2);
-        fBaseParams.d1 = valueShape->GetStorageShape().GetDim(INPUT_DIM_2);
-        qHeadDim = fBaseParams.hasRope ? queryShape->GetStorageShape().GetDim(INPUT_DIM_2) : 0;
-        kHeadDim = fBaseParams.hasRope ? keyShape->GetStorageShape().GetDim(INPUT_DIM_2) : 0;
-        qRopeD = fBaseParams.hasRope ? queryRopeShape->GetDim(INPUT_DIM_2) : 0;
-        kRopeD = fBaseParams.hasRope ? keyRopeShape->GetDim(INPUT_DIM_2) : 0;
-
-        std::string hAxisMsg = "When inputLayout is TND, N axis of dy must be equal to " + std::to_string(headNum);
-        OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_1) != headNum,
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
-                                                           Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
-                        (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                        "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
-                        "T axis and n axis of dy must be equal to t axis and n axis of query"),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
-                        (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                        "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
-                        "T axis and n axis of value must be equal to t axis and n axis of keyIn"),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF(vShape.GetDim(INPUT_DIM_2) != dyShape->GetDim(INPUT_DIM_2),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
-                                                           "D axis of dy must be equal to d axis of value"),
-                    return ge::GRAPH_PARAM_INVALID);
-    } else {
-        OP_LOGD(context_, "inputLayout == BSND queryShape");
-        // inputLayout = "BSND"
-        fBaseParams.layoutType = INPUT_FORMAT_BS2N2GD;
-        fBaseParams.b = queryShape->GetStorageShape().GetDim(INPUT_DIM_0);
-        fBaseParams.n2 = keyShape->GetStorageShape().GetDim(INPUT_DIM_2);
-        fBaseParams.g =
-            queryShape->GetStorageShape().GetDim(INPUT_DIM_2) / keyShape->GetStorageShape().GetDim(INPUT_DIM_2);
-        fBaseParams.s1 = queryShape->GetStorageShape().GetDim(INPUT_DIM_1);
-        fBaseParams.d = fBaseParams.hasRope ? ROPE_D_192 : queryShape->GetStorageShape().GetDim(INPUT_DIM_3);
-        fBaseParams.d1 = valueShape->GetStorageShape().GetDim(INPUT_DIM_3);
-        fBaseParams.s2 = keyShape->GetStorageShape().GetDim(INPUT_DIM_1);
-        qHeadDim = fBaseParams.hasRope ? queryShape->GetStorageShape().GetDim(INPUT_DIM_3) : 0;
-        kHeadDim = fBaseParams.hasRope ? keyShape->GetStorageShape().GetDim(INPUT_DIM_3) : 0;
-        qRopeD = fBaseParams.hasRope ? queryRopeShape->GetDim(INPUT_DIM_3) : 0;
-        kRopeD = fBaseParams.hasRope ? keyRopeShape->GetDim(INPUT_DIM_3) : 0;
-
-        std::string hAxisMsg = "When inputLayout is BSND, N axis of dy must be equal to " + std::to_string(headNum);
-        OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_2) != headNum,
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
-                                                           Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
-                        (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)) ||
-                        (qShape.GetDim(INPUT_DIM_2) != dyShape->GetDim(INPUT_DIM_2)),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                        "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
-                        "B axis, s axis and n axis of dy must be equal to b axis, s axis and n axis of query"),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
-                        (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)) ||
-                        (kShape.GetDim(INPUT_DIM_2) != vShape.GetDim(INPUT_DIM_2)),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                        "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
-                        "B axis, s axis and n axis of value must be equal to b axis, s axis and n axis of keyIn"),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF(vShape.GetDim(INPUT_DIM_3) != dyShape->GetDim(INPUT_DIM_3),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
-                                                           "D axis of dy must be equal to d axis of value"),
-                    return ge::GRAPH_PARAM_INVALID);
+    LayoutShapes shapes{headNum,        qShape,       kShape,       vShape,      dyShape,
+                        queryRopeShape, keyRopeShape, qdyShapesMsg, kvShapesMsg, vdyShapesMsg};
+    if (auto status = ReadLayoutShapes(inputLayout, shapes); status != ge::GRAPH_SUCCESS) {
+        return status;
     }
 
     // For fixed-length layouts, S1/S2 equality comes directly from the Q/K shapes.
@@ -1231,28 +1455,8 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetShapeAttrsInfo()
         fBaseParams.isS1S2Same = (fBaseParams.s1 == fBaseParams.s2);
     }
 
-    // check rope
-    if (fBaseParams.hasRope) {
-        if (qHeadDim != ROPE_D_128 || kHeadDim != ROPE_D_128) {
-            std::string shapesMsg = Ops::Base::ToString(qShape) + ", " + Ops::Base::ToString(kShape);
-            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                "FlashAttentionScoreGrad", "query, keyIn", shapesMsg.c_str(),
-                "D of query and keyIn must both be equal to 128 when rope inputs exist");
-            return ge::GRAPH_PARAM_INVALID;
-        }
-        if (fBaseParams.d1 != ROPE_D_128) {
-            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                "FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
-                "D of value and dy must both be equal to 128 when rope inputs exist");
-            return ge::GRAPH_PARAM_INVALID;
-        }
-        if (qRopeD != kRopeD || qRopeD != ROPE_D_64) {
-            std::string shapesMsg = Ops::Base::ToString(*queryRopeShape) + ", " + Ops::Base::ToString(*keyRopeShape);
-            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "queryRopeOptional, keyRopeOptional",
-                                                   shapesMsg.c_str(),
-                                                   "D of queryRopeOptional and keyRopeOptional must be equal to 64");
-            return ge::GRAPH_PARAM_INVALID;
-        }
+    if (auto status = CheckRopeDimensions(shapes); status != ge::GRAPH_SUCCESS) {
+        return status;
     }
 
     fBaseParams.n1 = fBaseParams.n2 * fBaseParams.g;
@@ -1317,19 +1521,8 @@ bool FlashAttentionScoreGradTilingNormalRegbase::IsCapable()
     return false;
 }
 
-ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::DoOpTiling()
+void FlashAttentionScoreGradTilingNormalRegbase::SetNzOutputLayout()
 {
-    SetSplitAxis(context_, fBaseParams, tndBaseInfo);
-    DoSplit();
-    auto ret = DoSparse();
-    if (ret != ge::GRAPH_SUCCESS) {
-        return ret;
-    }
-
-    // 分核优化，对于超出l2 cache的case优先多个核处理BN下的S1S2
-    bool isExceedL2Cache = CheckExceedL2Cache();
-    bool isLargeInvalidBlk = CheckIsLargeInvalidBlk(fBaseParams);
-    fBaseParams.enableSwizzle = (isExceedL2Cache || isLargeInvalidBlk) && fBaseParams.blockOuter == fBaseParams.aicNum;
     // dqkv fixp nz出优化开关
     fBaseParams.isNzOut =
         (fBaseParams.splitAxis == SplitAxisEnum::BN2GS1S2 &&
@@ -1339,6 +1532,29 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::DoOpTiling()
            fBaseParams.queryType == ge::DT_HIFLOAT8 || fBaseParams.queryType == ge::DT_FLOAT) &&
          fBaseParams.deterSparseType != static_cast<uint32_t>(DeterSparseType::DETER_OLD)) &&
         fBaseParams.enableSwizzle && fBaseParams.s1 >= NZ_OUT_MIN_S_SIZE && fBaseParams.s2 >= NZ_OUT_MIN_S_SIZE;
+}
+
+bool FlashAttentionScoreGradTilingNormalRegbase::SupportsTndSwizzleTemplate(bool deterTndSwizzleSupported,
+                                                                            bool isLongSeqTndSwizzle,
+                                                                            bool isShortSeqTndSwizzle)
+{
+    const bool templateSupportCond =
+        (fBaseParams.isDeterministic &&
+         (fBaseParams.splitAxis == SplitAxisEnum::BN2GS1S2 || fBaseParams.splitAxis == SplitAxisEnum::BN2S2) &&
+         fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_DENSE) && fBaseParams.g == 1 &&
+         deterTndSwizzleSupported) ||
+        (!fBaseParams.isDeterministic && fBaseParams.splitAxis == SplitAxisEnum::BN2S2 &&
+         (isLongSeqTndSwizzle || isShortSeqTndSwizzle) &&
+         (fBaseParams.sparseType != static_cast<uint8_t>(SparseType::UNSUPPORTED)));
+    return templateSupportCond;
+}
+
+void FlashAttentionScoreGradTilingNormalRegbase::SetSwizzleAndOutputLayout()
+{
+    bool isExceedL2Cache = CheckExceedL2Cache();
+    bool isLargeInvalidBlk = CheckIsLargeInvalidBlk(fBaseParams);
+    fBaseParams.enableSwizzle = (isExceedL2Cache || isLargeInvalidBlk) && fBaseParams.blockOuter == fBaseParams.aicNum;
+    SetNzOutputLayout();
     // TND场景下，确定性计算+MHA+Dense支持BN2GS1S2/BN2S2模板，非确定性计算支持BN2S2模板。
     // kernel侧确定性swizzle尚未适配GQA，需通过g == 1将GQA筛除。
     // Mode 2 pads every batch's (N2, S2) columns to a full AIC group. Reject schedules whose aggregate
@@ -1350,13 +1566,7 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::DoOpTiling()
     const bool isShortSeqTndSwizzle = !fBaseParams.isDeterministic && !isLongSeqTndSwizzle &&
                                       IsShortTndNonDeterSwizzleBeneficial(fBaseParams, tndBaseInfo);
     const bool templateSupportCond =
-        (fBaseParams.isDeterministic &&
-         (fBaseParams.splitAxis == SplitAxisEnum::BN2GS1S2 || fBaseParams.splitAxis == SplitAxisEnum::BN2S2) &&
-         fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_DENSE) && fBaseParams.g == 1 &&
-         deterTndSwizzleSupported) ||
-        (!fBaseParams.isDeterministic && fBaseParams.splitAxis == SplitAxisEnum::BN2S2 &&
-         (isLongSeqTndSwizzle || isShortSeqTndSwizzle) &&
-         (fBaseParams.sparseType != static_cast<uint8_t>(SparseType::UNSUPPORTED)));
+        SupportsTndSwizzleTemplate(deterTndSwizzleSupported, isLongSeqTndSwizzle, isShortSeqTndSwizzle);
     fBaseParams.isSwizzle = fBaseParams.enableSwizzle && fBaseParams.layoutType == INPUT_FORMAT_TND &&
                             templateSupportCond && fBaseParams.b < TND_SWIZZLE_PREFIX_NUM &&
                             !tndBaseInfo.isSeqExistZero && fBaseParams.tailZeroCount == 0;
@@ -1369,6 +1579,19 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::DoOpTiling()
             static_cast<int>(isExceedL2Cache), static_cast<int>(fBaseParams.sparseType),
             static_cast<int>(fBaseParams.enableSwizzle), static_cast<int>(deterTndSwizzleSupported),
             static_cast<int>(isShortSeqTndSwizzle), fBaseParams.isSwizzle, fBaseParams.isNzOut);
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::DoOpTiling()
+{
+    SetSplitAxis(context_, fBaseParams, tndBaseInfo);
+    DoSplit();
+    auto ret = DoSparse();
+    if (ret != ge::GRAPH_SUCCESS) {
+        return ret;
+    }
+
+    // 分核优化，对于超出l2 cache的case优先多个核处理BN下的S1S2
+    SetSwizzleAndOutputLayout();
 
     ret = InitTilingData();
     if (ret != ge::GRAPH_SUCCESS) {
@@ -1381,14 +1604,12 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::DoOpTiling()
     return ge::GRAPH_SUCCESS;
 }
 
-void FlashAttentionScoreGradTilingNormalRegbase::DetermineBlockSchedule()
+void FlashAttentionScoreGradTilingNormalRegbase::ResetGroupedSchedules(bool& isGqaBand, bool& isGqaCausal)
 {
-    const bool isGqaBand = fBaseParams.isDeterministic && fBaseParams.layoutType != INPUT_FORMAT_TND &&
-                           fBaseParams.g > 1 &&
-                           fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_BAND);
-    const bool isGqaCausal = fBaseParams.isDeterministic && fBaseParams.layoutType != INPUT_FORMAT_TND &&
-                             fBaseParams.g > 1 &&
-                             fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_CAUSAL);
+    isGqaBand = fBaseParams.isDeterministic && fBaseParams.layoutType != INPUT_FORMAT_TND && fBaseParams.g > 1 &&
+                fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_BAND);
+    isGqaCausal = fBaseParams.isDeterministic && fBaseParams.layoutType != INPUT_FORMAT_TND && fBaseParams.g > 1 &&
+                  fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_CAUSAL);
     const bool resetGroupedMha = fBaseParams.isDeterministic && fBaseParams.layoutType != INPUT_FORMAT_TND &&
                                  fBaseParams.g == 1 &&
                                  fBaseParams.deterBandScheduleMode == DeterBandScheduleMode::GROUPED;
@@ -1398,6 +1619,13 @@ void FlashAttentionScoreGradTilingNormalRegbase::DetermineBlockSchedule()
         // This retains the existing split-mode and effective-batch normalization.
         CalcleDeterParam();
     }
+}
+
+void FlashAttentionScoreGradTilingNormalRegbase::DetermineBlockSchedule()
+{
+    bool isGqaBand;
+    bool isGqaCausal;
+    ResetGroupedSchedules(isGqaBand, isGqaCausal);
     const BlockScheduleResult result = SelectBlockSchedule(fBaseParams);
     if (fBaseParams.layoutType != INPUT_FORMAT_TND) {
         fBaseParams.isSwizzle = result.isSwizzle;
@@ -1515,27 +1743,10 @@ bool FlashAttentionScoreGradTilingNormalRegbase::DoBn2s2Sparse()
     return false;
 }
 
-ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetSparseBlockInfoBn2()
+void FlashAttentionScoreGradTilingNormalRegbase::SetBn2SparseCoreRanges(int64_t s1s2oCount, int64_t fusedOuter,
+                                                                        int64_t blockFactor, int64_t blockOuter,
+                                                                        int64_t (*parseInfo)[ARRAY_LENGTH])
 {
-    // [s2OuterIdx][begin, end, length]
-    int64_t(*parseInfo)[ARRAY_LENGTH] = new int64_t[fBaseParams.s2Outer][ARRAY_LENGTH];
-    GetParseS1S2OuterInfo(parseInfo);
-    int64_t s1s2oCount = parseInfo[fBaseParams.s2Outer - 1][LENGTH_IDX];
-
-    // block split
-    int64_t fusedOuter = fBaseParams.b * fBaseParams.n2 * fBaseParams.g;
-    int64_t blockFactor = (fusedOuter + fBaseParams.aicNum - 1) / fBaseParams.aicNum;
-    int64_t blockOuter = (fusedOuter + blockFactor - 1) / blockFactor;
-    int64_t bnTail = fusedOuter % blockFactor;
-    OP_LOGD("Sparse", "GetSparseBlockInfoBn2, bnNum = %ld: bnFactor = %ld, bnTail = %ld", fusedOuter, blockFactor,
-            bnTail);
-
-    fusedOuter *= s1s2oCount;
-    blockFactor *= s1s2oCount;
-    fBaseParams.blockOuter = blockOuter;
-    fBaseParams.blockFactor = blockFactor;
-    fBaseParams.maxValidBBLen = fBaseParams.blockFactor;
-
     int64_t bIdx = 0;
     int64_t bTail = 0;
     int64_t n2Idx = 0;
@@ -1582,6 +1793,30 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetSparseBlockInfoBn
     }
     std::copy(std::begin(blockStarts), std::end(blockStarts), std::begin(fBaseParams.blockStarts));
     std::copy(std::begin(blockEnds), std::end(blockEnds), std::begin(fBaseParams.blockEnds));
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetSparseBlockInfoBn2()
+{
+    // [s2OuterIdx][begin, end, length]
+    int64_t(*parseInfo)[ARRAY_LENGTH] = new int64_t[fBaseParams.s2Outer][ARRAY_LENGTH];
+    GetParseS1S2OuterInfo(parseInfo);
+    int64_t s1s2oCount = parseInfo[fBaseParams.s2Outer - 1][LENGTH_IDX];
+
+    // block split
+    int64_t fusedOuter = fBaseParams.b * fBaseParams.n2 * fBaseParams.g;
+    int64_t blockFactor = (fusedOuter + fBaseParams.aicNum - 1) / fBaseParams.aicNum;
+    int64_t blockOuter = (fusedOuter + blockFactor - 1) / blockFactor;
+    int64_t bnTail = fusedOuter % blockFactor;
+    OP_LOGD("Sparse", "GetSparseBlockInfoBn2, bnNum = %ld: bnFactor = %ld, bnTail = %ld", fusedOuter, blockFactor,
+            bnTail);
+
+    fusedOuter *= s1s2oCount;
+    blockFactor *= s1s2oCount;
+    fBaseParams.blockOuter = blockOuter;
+    fBaseParams.blockFactor = blockFactor;
+    fBaseParams.maxValidBBLen = fBaseParams.blockFactor;
+
+    SetBn2SparseCoreRanges(s1s2oCount, fusedOuter, blockFactor, blockOuter, parseInfo);
 
     // free tensor
     delete[] parseInfo;
@@ -1626,38 +1861,8 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::DoBn2MultiBlkSparse(
     return ge::GRAPH_FAILED;
 }
 
-ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::DoSparse()
+void FlashAttentionScoreGradTilingNormalRegbase::SplitSparseLayoutBlocks()
 {
-    fBaseParams.sparseType = GetSparseType(); // 非确定性计算下获取sparseType
-    fBaseParams.deterSparseType = GetDeterSparseTilingKey();
-    CalcleDeterParam();
-    if (DoBn2s2Sparse() && fBaseParams.blockOuter >= fBaseParams.aicNum) {
-        return ge::GRAPH_SUCCESS;
-    } else {
-        // TND S1 S2全等场景下if分支尝试走BN2S2分核优化,如果判断不能走则恢复layoutType赋值
-        if (SupportTrans2BS2N2GD(fBaseParams)) {
-            fBaseParams.layoutType = INPUT_FORMAT_BS2N2GD;
-            fBaseParams.sparseType = GetSparseType(); // 确保sparseType正确
-        }
-    }
-    if (fBaseParams.splitAxis == SplitAxisEnum::BN2 && fBaseParams.isBn2MultiBlk) {
-        bool earlyReturn = true;
-        bool res = DoBn2MultiBlkSparse();
-        // 当BN2多基本块场景，上方函数判断遇到无效行、列后，需要走S1S2模板，性能达到最优
-        OP_LOGD("DoBn2MultiBlkSparse", "fBaseParams.isInvalidCol %d, fBaseParams.isInvalidRow %d",
-                fBaseParams.isInvalidCol, fBaseParams.isInvalidRow);
-        if ((fBaseParams.isInvalidCol || fBaseParams.isInvalidRow)) {
-            fBaseParams.isBn2 = false;
-            fBaseParams.isBn2MultiBlk = false;
-            fBaseParams.isDeterministic = (context_->GetDeterministic() == 1);
-            fBaseParams.splitAxis = SplitAxisEnum::BN2GS1S2;
-            earlyReturn = false;
-        }
-        if (earlyReturn) {
-            return res;
-        }
-    }
-    fBaseParams.splitAxis = fBaseParams.isBn2 ? SplitAxisEnum::BN2 : SplitAxisEnum::BN2GS1S2;
     if (fBaseParams.layoutType == INPUT_FORMAT_TND) {
         GetSparseUnpadBlockInfo();
     } else if (fBaseParams.isSparse) {
@@ -1690,6 +1895,41 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::DoSparse()
         std::copy(std::begin(blockStarts), std::end(blockStarts), std::begin(fBaseParams.blockStarts));
         std::copy(std::begin(blockEnds), std::end(blockEnds), std::begin(fBaseParams.blockEnds));
     }
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::DoSparse()
+{
+    fBaseParams.sparseType = GetSparseType(); // 非确定性计算下获取sparseType
+    fBaseParams.deterSparseType = GetDeterSparseTilingKey();
+    CalcleDeterParam();
+    if (DoBn2s2Sparse() && fBaseParams.blockOuter >= fBaseParams.aicNum) {
+        return ge::GRAPH_SUCCESS;
+    } else {
+        // TND S1 S2全等场景下if分支尝试走BN2S2分核优化,如果判断不能走则恢复layoutType赋值
+        if (SupportTrans2BS2N2GD(fBaseParams)) {
+            fBaseParams.layoutType = INPUT_FORMAT_BS2N2GD;
+            fBaseParams.sparseType = GetSparseType(); // 确保sparseType正确
+        }
+    }
+    if (fBaseParams.splitAxis == SplitAxisEnum::BN2 && fBaseParams.isBn2MultiBlk) {
+        bool earlyReturn = true;
+        bool res = DoBn2MultiBlkSparse();
+        // 当BN2多基本块场景，上方函数判断遇到无效行、列后，需要走S1S2模板，性能达到最优
+        OP_LOGD("DoBn2MultiBlkSparse", "fBaseParams.isInvalidCol %d, fBaseParams.isInvalidRow %d",
+                fBaseParams.isInvalidCol, fBaseParams.isInvalidRow);
+        if ((fBaseParams.isInvalidCol || fBaseParams.isInvalidRow)) {
+            fBaseParams.isBn2 = false;
+            fBaseParams.isBn2MultiBlk = false;
+            fBaseParams.isDeterministic = (context_->GetDeterministic() == 1);
+            fBaseParams.splitAxis = SplitAxisEnum::BN2GS1S2;
+            earlyReturn = false;
+        }
+        if (earlyReturn) {
+            return res;
+        }
+    }
+    fBaseParams.splitAxis = fBaseParams.isBn2 ? SplitAxisEnum::BN2 : SplitAxisEnum::BN2GS1S2;
+    SplitSparseLayoutBlocks();
     // each bit init 1
     std::fill(std::begin(fBaseParams.dqIsNeedDeter), std::end(fBaseParams.dqIsNeedDeter), static_cast<uint64_t>(-1));
     std::fill(std::begin(fBaseParams.dkDvIsNeedDeter), std::end(fBaseParams.dkDvIsNeedDeter),
@@ -1782,33 +2022,32 @@ uint32_t FlashAttentionScoreGradTilingNormalRegbase::GetDeterSparseTilingKey()
     return static_cast<uint32_t>(DeterSparseType::DETER_OLD);
 }
 
-uint8_t FlashAttentionScoreGradTilingNormalRegbase::GetSparseType()
+bool FlashAttentionScoreGradTilingNormalRegbase::IsTndCausalLayout()
 {
-    // DENSE: 1）非sparse；2）ALL_MASK；3）NO_MASK & preToken>=Sq & nextToken>=Skv
-    bool denseCondition = !fBaseParams.isSparse ||
-                          (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::ALL_MASK)) ||
-                          (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::NO_MASK) &&
-                           fBaseParams.s1Token >= fBaseParams.s1 && fBaseParams.s2Token >= fBaseParams.s2);
-
-    bool casualCondition = false;
-    bool bandCondition = false;
-    if (fBaseParams.layoutType == INPUT_FORMAT_TND) {
-        casualCondition = (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::LEFT_UP_CAUSAL)) ||
-                          (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::NO_MASK) &&
-                           fBaseParams.s1Token >= fBaseParams.s1 && fBaseParams.s2Token == 0) ||
-                          (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL)) ||
-                          (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND) &&
-                           fBaseParams.s1Token >= fBaseParams.s1 && fBaseParams.s2Token == 0);
-        // 仅支持N1为偶数，分核时按照N1维度拼接性能最优，如果N1为奇数存在负载不均问题。
-        casualCondition = casualCondition && ((fBaseParams.n1 % MULT_BASE == 0));
-        if (fBaseParams.sparseMode != static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL)) {
-            casualCondition = casualCondition && tndBaseInfo.isS1GreaterThanS2;
-        } else {
-            casualCondition = casualCondition && tndBaseInfo.isS1LessThanS2;
-            if (!fBaseParams.isS1S2Same) {
-                casualCondition = casualCondition && (fBaseParams.s1 % fBaseParams.s1CvInner == 0);
-            }
+    bool casualCondition;
+    casualCondition = (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::LEFT_UP_CAUSAL)) ||
+                      (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::NO_MASK) &&
+                       fBaseParams.s1Token >= fBaseParams.s1 && fBaseParams.s2Token == 0) ||
+                      (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL)) ||
+                      (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND) &&
+                       fBaseParams.s1Token >= fBaseParams.s1 && fBaseParams.s2Token == 0);
+    // 仅支持N1为偶数，分核时按照N1维度拼接性能最优，如果N1为奇数存在负载不均问题。
+    casualCondition = casualCondition && ((fBaseParams.n1 % MULT_BASE == 0));
+    if (fBaseParams.sparseMode != static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL)) {
+        casualCondition = casualCondition && tndBaseInfo.isS1GreaterThanS2;
+    } else {
+        casualCondition = casualCondition && tndBaseInfo.isS1LessThanS2;
+        if (!fBaseParams.isS1S2Same) {
+            casualCondition = casualCondition && (fBaseParams.s1 % fBaseParams.s1CvInner == 0);
         }
+    }
+    return casualCondition;
+}
+
+void FlashAttentionScoreGradTilingNormalRegbase::GetLayoutSparseConditions(bool& casualCondition, bool& bandCondition)
+{
+    if (fBaseParams.layoutType == INPUT_FORMAT_TND) {
+        casualCondition = IsTndCausalLayout();
 
         bandCondition = fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::NO_MASK) ||
                         fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND);
@@ -1831,6 +2070,19 @@ uint8_t FlashAttentionScoreGradTilingNormalRegbase::GetSparseType()
                         fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::LEFT_UP_CAUSAL) ||
                         fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL);
     }
+}
+
+uint8_t FlashAttentionScoreGradTilingNormalRegbase::GetSparseType()
+{
+    // DENSE: 1）非sparse；2）ALL_MASK；3）NO_MASK & preToken>=Sq & nextToken>=Skv
+    bool denseCondition = !fBaseParams.isSparse ||
+                          (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::ALL_MASK)) ||
+                          (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::NO_MASK) &&
+                           fBaseParams.s1Token >= fBaseParams.s1 && fBaseParams.s2Token >= fBaseParams.s2);
+
+    bool casualCondition = false;
+    bool bandCondition = false;
+    GetLayoutSparseConditions(casualCondition, bandCondition);
     OP_LOGI(
         "GetSparseType",
         "denseCondition = %d, casualCondition = %d, bandCondition = %d, isS1GreaterThanS2 = %d, isS1LessThanS2 = %d",
@@ -1845,6 +2097,35 @@ uint8_t FlashAttentionScoreGradTilingNormalRegbase::GetSparseType()
     } else {
         // 超L2优化暂不支持的sparse场景
         return static_cast<uint8_t>(SparseType::UNSUPPORTED);
+    }
+}
+
+void FlashAttentionScoreGradTilingNormalRegbase::SetDeterministicLayoutSchedule()
+{
+    if (fBaseParams.layoutType == INPUT_FORMAT_TND) {
+        CalcTNDSwizzleParam();
+        CalcleTNDDeterParam();
+    }
+    if (fBaseParams.layoutType != INPUT_FORMAT_TND &&
+        fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_CAUSAL)) {
+        // Calculate original rounds here. Grouped selection runs only after the swizzle gate is known.
+        CalcleCausalDeterParam(fBaseParams);
+    } else if (fBaseParams.layoutType != INPUT_FORMAT_TND &&
+               fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_BAND)) {
+        // GQA BAND optimization is selected only after the swizzle gate is known.
+        CalcleBandDeterParam(fBaseParams);
+    } else if (fBaseParams.layoutType != INPUT_FORMAT_TND &&
+               fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_DENSE) &&
+               fBaseParams.g > 1) {
+        const GQADenseScheduleResult schedule =
+            SelectGQADenseSchedule(static_cast<int64_t>(fBaseParams.aicNum), fBaseParams.s1Outer, fBaseParams.s2Outer,
+                                   fBaseParams.b * fBaseParams.n2, fBaseParams.g);
+        fBaseParams.deterMaxRound = schedule.selectedRound * fBaseParams.s1Outer;
+        OP_LOGI(context_,
+                "Select deterministic GQA DENSE round, baseR=[%ld], selectedR=[%ld], period=[%ld->%ld], "
+                "maxRound=[%ld]",
+                schedule.baseRound, schedule.selectedRound, schedule.basePeriod, schedule.selectedPeriod,
+                fBaseParams.deterMaxRound);
     }
 }
 
@@ -1887,31 +2168,7 @@ void FlashAttentionScoreGradTilingNormalRegbase::CalcleDeterParam()
         fBaseParams.s1Inner = fBaseParams.s1Inner * NUM_TWO;
         fBaseParams.s1Outer = CeilDivideBy(s1Outer, static_cast<int64_t>(NUM_TWO));
     }
-    if (fBaseParams.layoutType == INPUT_FORMAT_TND) {
-        CalcTNDSwizzleParam();
-        CalcleTNDDeterParam();
-    }
-    if (fBaseParams.layoutType != INPUT_FORMAT_TND &&
-        fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_CAUSAL)) {
-        // Calculate original rounds here. Grouped selection runs only after the swizzle gate is known.
-        CalcleCausalDeterParam(fBaseParams);
-    } else if (fBaseParams.layoutType != INPUT_FORMAT_TND &&
-               fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_BAND)) {
-        // GQA BAND optimization is selected only after the swizzle gate is known.
-        CalcleBandDeterParam(fBaseParams);
-    } else if (fBaseParams.layoutType != INPUT_FORMAT_TND &&
-               fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_DENSE) &&
-               fBaseParams.g > 1) {
-        const GQADenseScheduleResult schedule =
-            SelectGQADenseSchedule(static_cast<int64_t>(fBaseParams.aicNum), fBaseParams.s1Outer, fBaseParams.s2Outer,
-                                   fBaseParams.b * fBaseParams.n2, fBaseParams.g);
-        fBaseParams.deterMaxRound = schedule.selectedRound * fBaseParams.s1Outer;
-        OP_LOGI(context_,
-                "Select deterministic GQA DENSE round, baseR=[%ld], selectedR=[%ld], period=[%ld->%ld], "
-                "maxRound=[%ld]",
-                schedule.baseRound, schedule.selectedRound, schedule.basePeriod, schedule.selectedPeriod,
-                fBaseParams.deterMaxRound);
-    }
+    SetDeterministicLayoutSchedule();
     if (needChangeSplitItemMode1 || needChangeSplitItemMode2) {
         fBaseParams.s1Outer = s1Outer;
         fBaseParams.s2Outer = s2Outer;
@@ -1955,18 +2212,100 @@ void FlashAttentionScoreGradTilingNormalRegbase::GetIsDeterArr()
     }
 }
 
-bool FlashAttentionScoreGradTilingNormalRegbase::CheckExceedL2Cache()
-{
-    std::array<int64_t, CORE_LIST_NUM> dqOffset;
-    std::array<int64_t, CORE_LIST_NUM> dkDvOffset;
-    std::array<int64_t, CORE_LIST_NUM> loopIdx;
-    std::set<int> dqOffsetSet;
-    std::set<int> dkDvOffsetSet;
-    uint64_t usedl2CacheSize = 0;
-    int64_t calcNum = 0;
-    int32_t inputSize = FP16_BYTES;
-    std::fill(std::begin(loopIdx), std::end(loopIdx), static_cast<int64_t>(0));
+namespace {
+struct TndL2Batch {
+    int64_t firstBlock;
+    int64_t firstQ;
+    int64_t firstKv;
+    int64_t s1Tiles;
+    int64_t s2Tiles;
+};
 
+struct TndL2Index {
+    std::vector<TndL2Batch> batches;
+    int64_t blockCount = 0;
+    int64_t qStep = 0;
+    int64_t kvStep = 0;
+    int64_t qWidth = 0;
+    int64_t kvWidth = 0;
+
+    bool Build(const FuzzyBaseInfoParamsRegbase& p)
+    {
+        // IsValidUnpad and GetOffset use the same block domain only with this S2 ratio.
+        if (S2CV_RATIO_DEFAULT != 1 || p.b < 2 || p.maxValidBBLen <= 1 || p.s1Inner <= 0 || p.s2Inner <= 0 ||
+            p.n2 <= 0 || p.g <= 0 || p.d <= 0 || p.actualSeqQlen.size() != static_cast<size_t>(p.b) ||
+            p.actualSeqKvlen.size() != static_cast<size_t>(p.b)) {
+            return false;
+        }
+        int64_t heads = 0;
+        if (__builtin_mul_overflow(p.n2, p.g, &heads) || __builtin_mul_overflow(heads, p.d, &qWidth) ||
+            __builtin_mul_overflow(p.n2, p.d, &kvWidth) ||
+            __builtin_mul_overflow(p.s1Inner, static_cast<int64_t>(S1CV_RATIO_DEFAULT), &qStep)) {
+            return false;
+        }
+        kvStep = p.s2Inner;
+        int64_t firstQ = 0;
+        int64_t firstKv = 0;
+        batches.reserve(p.b);
+        for (int64_t b = 0; b < p.b; ++b) {
+            const int64_t q = p.actualSeqQlen[b];
+            const int64_t kv = p.actualSeqKvlen[b];
+            if (q < 0 || kv < 0) {
+                return false;
+            }
+            const int64_t s1Tiles = q / qStep + (q % qStep != 0);
+            const int64_t s2Tiles = kv / kvStep + (kv % kvStep != 0);
+            if (s1Tiles != 0 && s2Tiles != 0) {
+                batches.push_back({blockCount, firstQ, firstKv, s1Tiles, s2Tiles});
+                int64_t count = 0;
+                if (__builtin_mul_overflow(s1Tiles, s2Tiles, &count) || __builtin_mul_overflow(count, heads, &count) ||
+                    __builtin_add_overflow(blockCount, count, &blockCount)) {
+                    return false;
+                }
+            }
+            // One side can contain tokens even when this batch contributes no blocks.
+            int64_t qElements = 0;
+            int64_t kvElements = 0;
+            if (__builtin_mul_overflow(q, qWidth, &qElements) || __builtin_add_overflow(firstQ, qElements, &firstQ) ||
+                __builtin_mul_overflow(kv, kvWidth, &kvElements) ||
+                __builtin_add_overflow(firstKv, kvElements, &firstKv)) {
+                return false;
+            }
+        }
+        for (uint32_t c = 0; c < p.blockOuter; ++c) {
+            if (p.blockStarts[c] < 0 || p.blockEnds[c] > blockCount || p.blockStarts[c] > p.blockEnds[c]) {
+                return false;
+            }
+        }
+        return !batches.empty();
+    }
+
+    void Offsets(int64_t index, size_t& cursor, const FuzzyBaseInfoParamsRegbase& p, int64_t& dq, int64_t& dkv) const
+    {
+        if (cursor == batches.size()) {
+            auto next = std::upper_bound(batches.begin(), batches.end(), index,
+                                         [](int64_t i, const TndL2Batch& batch) { return i < batch.firstBlock; });
+            cursor = static_cast<size_t>(next - batches.begin() - 1);
+        } else {
+            while (cursor + 1 < batches.size() && batches[cursor + 1].firstBlock <= index) {
+                ++cursor;
+            }
+        }
+        const auto& batch = batches[cursor];
+        const int64_t local = index - batch.firstBlock;
+        const int64_t s1 = local % batch.s1Tiles;
+        const int64_t column = local / batch.s1Tiles;
+        const int64_t s2 = column % batch.s2Tiles;
+        const int64_t head = column / batch.s2Tiles;
+        dq = batch.firstQ + s1 * qStep * qWidth + head * p.d;
+        dkv = batch.firstKv + s2 * kvStep * kvWidth + (head / p.g) * p.d;
+    }
+};
+} // namespace
+
+int32_t FlashAttentionScoreGradTilingNormalRegbase::GetL2InputSize()
+{
+    int32_t inputSize = FP16_BYTES;
     if (fBaseParams.queryType == ge::DT_FLOAT) {
         inputSize = FP32_BYTES;
     } else if (fBaseParams.queryType == ge::DT_BF16) {
@@ -1975,45 +2314,31 @@ bool FlashAttentionScoreGradTilingNormalRegbase::CheckExceedL2Cache()
                fBaseParams.queryType == ge::DT_HIFLOAT8) {
         inputSize = 1;
     }
+    return inputSize;
+}
 
-    bool isExceed = false;
-    while (calcNum < fBaseParams.maxValidBBLen) {
-        for (uint16_t cBlockIdx = 0; cBlockIdx < fBaseParams.blockOuter; cBlockIdx++) {
-            while (!IsValid(fBaseParams.blockStarts[cBlockIdx] + loopIdx[cBlockIdx]) &&
-                   (fBaseParams.blockStarts[cBlockIdx] + loopIdx[cBlockIdx] < fBaseParams.blockEnds[cBlockIdx])) {
-                loopIdx[cBlockIdx]++;
-            }
-            if (fBaseParams.blockStarts[cBlockIdx] + loopIdx[cBlockIdx] >= fBaseParams.blockEnds[cBlockIdx]) {
-                dqOffset[cBlockIdx] = OUTINDEX;
-                dkDvOffset[cBlockIdx] = OUTINDEX;
-                continue;
-            }
-            int64_t validBlockIdx = fBaseParams.blockStarts[cBlockIdx] + loopIdx[cBlockIdx];
-            GetOffset(fBaseParams, dqOffset[cBlockIdx], dkDvOffset[cBlockIdx], validBlockIdx);
-            loopIdx[cBlockIdx]++;
-
-            if (dqOffsetSet.find(dqOffset[cBlockIdx]) == dqOffsetSet.end()) {
-                dqOffsetSet.insert(dqOffset[cBlockIdx]);
-                // qSize + dxSize + dqSize(btyes) + ySize，3 means q, dx and y
-                usedl2CacheSize += (fBaseParams.s1Inner * S1CV_RATIO_DEFAULT * fBaseParams.d * inputSize * NUM_THREE +
-                                    fBaseParams.s1Inner * S1CV_RATIO_DEFAULT * fBaseParams.d * FP32_BYTES);
-            }
-            if (dkDvOffsetSet.find(dkDvOffset[cBlockIdx]) == dkDvOffsetSet.end()) {
-                dkDvOffsetSet.insert(dkDvOffset[cBlockIdx]);
-                // kSize + vSize + dkSize + dvSize(btyes)，2 means k/dk and v/dv
-                usedl2CacheSize += (fBaseParams.s2Inner * fBaseParams.d * inputSize * NUM_TWO +
-                                    fBaseParams.s2Inner * fBaseParams.d * FP32_BYTES * NUM_TWO);
-            }
-            if (usedl2CacheSize > fBaseParams.l2CacheSize) {
-                isExceed = true;
-                break;
-            }
-        }
-        if (isExceed) {
-            break;
-        }
-        calcNum++;
+static void CountL2AccessBytes(const FuzzyBaseInfoParamsRegbase& fBaseParams,
+                               const std::array<int64_t, CORE_LIST_NUM>& dqOffset,
+                               const std::array<int64_t, CORE_LIST_NUM>& dkDvOffset, std::set<int>& dqOffsetSet,
+                               std::set<int>& dkDvOffsetSet, uint64_t& usedl2CacheSize, int32_t inputSize,
+                               uint16_t cBlockIdx)
+{
+    if (dqOffsetSet.find(dqOffset[cBlockIdx]) == dqOffsetSet.end()) {
+        dqOffsetSet.insert(dqOffset[cBlockIdx]);
+        // qSize + dxSize + dqSize(btyes) + ySize，3 means q, dx and y
+        usedl2CacheSize += (fBaseParams.s1Inner * S1CV_RATIO_DEFAULT * fBaseParams.d * inputSize * NUM_THREE +
+                            fBaseParams.s1Inner * S1CV_RATIO_DEFAULT * fBaseParams.d * FP32_BYTES);
     }
+    if (dkDvOffsetSet.find(dkDvOffset[cBlockIdx]) == dkDvOffsetSet.end()) {
+        dkDvOffsetSet.insert(dkDvOffset[cBlockIdx]);
+        // kSize + vSize + dkSize + dvSize(btyes)，2 means k/dk and v/dv
+        usedl2CacheSize += (fBaseParams.s2Inner * fBaseParams.d * inputSize * NUM_TWO +
+                            fBaseParams.s2Inner * fBaseParams.d * FP32_BYTES * NUM_TWO);
+    }
+}
+
+bool FlashAttentionScoreGradTilingNormalRegbase::CheckMaskL2Footprint(uint64_t usedl2CacheSize, bool isExceed)
+{
     if (!isExceed) {
         if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::ALL_MASK) ||
             fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::NO_MASK)) {
@@ -2033,6 +2358,118 @@ bool FlashAttentionScoreGradTilingNormalRegbase::CheckExceedL2Cache()
     }
 
     return isExceed;
+}
+
+static bool CanIndexDenseTndL2Access(TndL2Index& index, const gert::TilingContext* context_,
+                                     FuzzyBaseInfoParamsRegbase& fBaseParams)
+{
+    const bool useIndex = fBaseParams.layoutType == INPUT_FORMAT_TND && fBaseParams.attenMaskOptional == EMPTY_TENSOR &&
+                          fBaseParams.sparseMode == static_cast<int64_t>(SparseMode::NO_MASK) &&
+                          fBaseParams.sparseType == static_cast<uint8_t>(SparseType::DENSE) &&
+                          strcmp(context_->GetAttrs()->GetAttrPointer<char>(LAYOUT_ATTR_IDX), "TND") == 0 &&
+                          index.Build(fBaseParams);
+    return useIndex;
+}
+
+bool FlashAttentionScoreGradTilingNormalRegbase::CheckExceedL2Cache()
+{
+    std::array<int64_t, CORE_LIST_NUM> dqOffset;
+    std::array<int64_t, CORE_LIST_NUM> dkDvOffset;
+    std::set<int> dqOffsetSet;
+    std::set<int> dkDvOffsetSet;
+    uint64_t usedl2CacheSize = 0;
+    int64_t calcNum = 0;
+    std::array<int64_t, CORE_LIST_NUM> loopIdx{};
+
+    const int32_t inputSize = GetL2InputSize();
+
+    TndL2Index index;
+    const bool useIndex = CanIndexDenseTndL2Access(index, context_, fBaseParams);
+    std::array<size_t, CORE_LIST_NUM> cursors;
+    if (useIndex) {
+        cursors.fill(index.batches.size());
+    }
+    auto valid = [&](int64_t block) { return useIndex ? (block >= 0 && block < index.blockCount) : IsValid(block); };
+
+    bool isExceed = false;
+    while (calcNum < fBaseParams.maxValidBBLen) {
+        for (uint16_t cBlockIdx = 0; cBlockIdx < fBaseParams.blockOuter; cBlockIdx++) {
+            while (!valid(fBaseParams.blockStarts[cBlockIdx] + loopIdx[cBlockIdx]) &&
+                   (fBaseParams.blockStarts[cBlockIdx] + loopIdx[cBlockIdx] < fBaseParams.blockEnds[cBlockIdx])) {
+                loopIdx[cBlockIdx]++;
+            }
+            if (fBaseParams.blockStarts[cBlockIdx] + loopIdx[cBlockIdx] >= fBaseParams.blockEnds[cBlockIdx]) {
+                dqOffset[cBlockIdx] = OUTINDEX;
+                dkDvOffset[cBlockIdx] = OUTINDEX;
+                continue;
+            }
+            int64_t validBlockIdx = fBaseParams.blockStarts[cBlockIdx] + loopIdx[cBlockIdx];
+            if (useIndex) {
+                index.Offsets(validBlockIdx, cursors[cBlockIdx], fBaseParams, dqOffset[cBlockIdx],
+                              dkDvOffset[cBlockIdx]);
+            } else {
+                GetOffset(fBaseParams, dqOffset[cBlockIdx], dkDvOffset[cBlockIdx], validBlockIdx);
+            }
+            loopIdx[cBlockIdx]++;
+
+            CountL2AccessBytes(fBaseParams, dqOffset, dkDvOffset, dqOffsetSet, dkDvOffsetSet, usedl2CacheSize,
+                               inputSize, cBlockIdx);
+            if (usedl2CacheSize > fBaseParams.l2CacheSize) {
+                isExceed = true;
+                break;
+            }
+        }
+        if (isExceed) {
+            break;
+        }
+        calcNum++;
+    }
+    return CheckMaskL2Footprint(usedl2CacheSize, isExceed);
+}
+
+uint64_t FlashAttentionScoreGradTilingNormalRegbase::SetSfmgCoreTiling(uint32_t valueDAlign, uint64_t normalAxisSize,
+                                                                       int32_t inputSize, uint64_t singleLoopNBurstNum,
+                                                                       uint32_t availUbSize, uint32_t sfmgDyBufferLen,
+                                                                       uint32_t sfmgYBufferLen,
+                                                                       uint32_t sfmgOutputBufferLen)
+{
+    uint32_t sfmgUsedCoreNum = fBaseParams.blockOuter * AICV_RATIO_DEFAULT;
+    uint64_t normalCoreSize = CeilDivideBy(normalAxisSize, static_cast<uint64_t>(sfmgUsedCoreNum));
+    sfmgUsedCoreNum = CeilDivideBy(normalAxisSize, normalCoreSize);
+    uint64_t tailCoreSize = normalAxisSize - (sfmgUsedCoreNum - 1) * normalCoreSize;
+    // 非fp8场景按照实际head dim的大小计算
+    if (fBaseParams.queryType == ge::DT_FLOAT16 || fBaseParams.queryType == ge::DT_BF16) {
+        singleLoopNBurstNum = sfmgDyBufferLen / inputSize / valueDAlign;
+    }
+    uint64_t normalCoreLoopTimes = CeilDivideBy(normalCoreSize, singleLoopNBurstNum);
+    uint64_t normalCoreLastLoopNBurstNum = normalCoreSize - (normalCoreLoopTimes - 1) * singleLoopNBurstNum;
+    uint64_t tailCoreLoopTimes = CeilDivideBy(tailCoreSize, singleLoopNBurstNum);
+    uint64_t tailCoreLastLoopNBurstNum = tailCoreSize - (tailCoreLoopTimes - 1) * singleLoopNBurstNum;
+
+    OP_LOGI("DoPreSfmgTiling",
+            "DoPreSfmgTiling, sfmgUsedCoreNum = %d, ubsize = %d, valueDAlign = %d,"
+            "normalAxisSize = %d, reals1percore = %d, sfmgDyBufferLen is %d, sfmgYBufferLen is %d, sfmgOutputBufferLen "
+            "is %d."
+            "singleLoopNBurstNum = %d, normalCoreLoopTimes is %d, normalCoreLastLoopNBurstNum is %d."
+            "tailCoreLoopTimes = %d, tailCoreLastLoopNBurstNum is %d.",
+            sfmgUsedCoreNum, availUbSize, valueDAlign, normalAxisSize, normalCoreSize, sfmgDyBufferLen, sfmgYBufferLen,
+            sfmgOutputBufferLen, singleLoopNBurstNum, normalCoreLoopTimes, normalCoreLastLoopNBurstNum,
+            tailCoreLoopTimes, tailCoreLastLoopNBurstNum);
+    preTilingData_->set_sfmgUsedCoreNum(sfmgUsedCoreNum);
+    preTilingData_->set_sfmgDyBufferLen(sfmgDyBufferLen);
+    preTilingData_->set_sfmgYBufferLen(sfmgYBufferLen);
+    preTilingData_->set_sfmgOutputBufferLen(sfmgOutputBufferLen);
+
+    preTilingData_->set_singleLoopNBurstNum(singleLoopNBurstNum);
+    preTilingData_->set_normalCoreLoopTimes(normalCoreLoopTimes);
+    preTilingData_->set_tailCoreLoopTimes(tailCoreLoopTimes);
+    preTilingData_->set_normalCoreLastLoopNBurstNum(normalCoreLastLoopNBurstNum);
+    preTilingData_->set_tailCoreLastLoopNBurstNum(tailCoreLastLoopNBurstNum);
+    preTilingData_->set_normalCoreNBurstNums(normalCoreSize);
+    preTilingData_->set_tailCoreNBurstNums(tailCoreSize);
+
+    preTilingData_->set_normalAxisSize(normalAxisSize);
+    return sfmgUsedCoreNum;
 }
 
 uint64_t FlashAttentionScoreGradTilingNormalRegbase::DoPreSfmgTiling()
@@ -2078,43 +2515,96 @@ uint64_t FlashAttentionScoreGradTilingNormalRegbase::DoPreSfmgTiling()
                                    SFMG_FP32_ACCUMULATOR_SIZE * FP32_BYTES;
 
     // 计算单核的计算量
-    uint32_t sfmgUsedCoreNum = fBaseParams.blockOuter * AICV_RATIO_DEFAULT;
-    uint64_t normalCoreSize = CeilDivideBy(normalAxisSize, static_cast<uint64_t>(sfmgUsedCoreNum));
-    sfmgUsedCoreNum = CeilDivideBy(normalAxisSize, normalCoreSize);
-    uint64_t tailCoreSize = normalAxisSize - (sfmgUsedCoreNum - 1) * normalCoreSize;
-    // 非fp8场景按照实际head dim的大小计算
-    if (fBaseParams.queryType == ge::DT_FLOAT16 || fBaseParams.queryType == ge::DT_BF16) {
-        singleLoopNBurstNum = sfmgDyBufferLen / inputSize / valueDAlign;
+    return SetSfmgCoreTiling(valueDAlign, normalAxisSize, inputSize, singleLoopNBurstNum, availUbSize, sfmgDyBufferLen,
+                             sfmgYBufferLen, sfmgOutputBufferLen);
+}
+
+void FlashAttentionScoreGradTilingNormalRegbase::SetDropMaskPreTiling(uint64_t inputBufferLen,
+                                                                      uint64_t singleUBProcessNum, uint64_t maskSize,
+                                                                      uint64_t singleCoreNum, uint64_t maskUsedCoreNum)
+{
+    uint64_t tailCoreNum = maskSize - (maskUsedCoreNum - 1) * singleCoreNum;
+    tailCoreNum = AlignTo(tailCoreNum, static_cast<uint64_t>(BOOL_BLOCK_NUMS));
+
+    uint64_t singleCoreUBLoop = static_cast<uint64_t>(CeilDivideBy(singleCoreNum, singleUBProcessNum));
+    uint64_t tailCoreUBLoop = static_cast<uint64_t>(CeilDivideBy(tailCoreNum, singleUBProcessNum));
+
+    uint64_t singleCoreUBLastLoopNum =
+        static_cast<uint64_t>(singleCoreNum - (singleCoreUBLoop - 1) * singleUBProcessNum);
+    uint64_t tailCoreUBLastLoopNum = static_cast<uint64_t>(tailCoreNum - (tailCoreUBLoop - 1) * singleUBProcessNum);
+
+    preTilingData_->set_maskCoreNum(maskUsedCoreNum);
+    preTilingData_->set_castBufferLen(CAST_BUFFER_LEN);
+    preTilingData_->set_outputBufferLen(OUTPUT_BUFFER_LEN);
+    preTilingData_->set_inputBufferLen(inputBufferLen);
+    preTilingData_->set_singleUBProcessNum(static_cast<uint32_t>(singleUBProcessNum));
+    preTilingData_->set_maskSingleCoreNum(singleCoreNum); // size == num
+    preTilingData_->set_maskSingleCoreLoop(singleCoreUBLoop);
+    preTilingData_->set_maskLastLoopNum(singleCoreUBLastLoopNum);
+    preTilingData_->set_maskTailCoreLoop(tailCoreUBLoop);
+    preTilingData_->set_maskTailCoreLastLoopNum(tailCoreUBLastLoopNum);
+}
+
+void FlashAttentionScoreGradTilingNormalRegbase::SetSinkPreTiling(uint64_t maskUsedCoreNum)
+{
+    if (fBaseParams.sinkOptional == NORMAL_TENSOR) {
+        fBaseParams.s1SinkOuter = fBaseParams.s1Outer * AICV_RATIO_DEFAULT;
+        fBaseParams.s2SinkOuter = fBaseParams.s2Outer;
+        fBaseParams.sinkSize = (fBaseParams.b - fBaseParams.tailZeroCount) * fBaseParams.n2 * fBaseParams.g *
+                               fBaseParams.s1SinkOuter * fBaseParams.s2SinkOuter;
+        uint64_t sinkWorkSpaceSize = (fBaseParams.sinkSize + GM_ALIGN) / GM_ALIGN * GM_ALIGN;
+        uint64_t sinkPreBlockFactor = (sinkWorkSpaceSize + maskUsedCoreNum - 1) / maskUsedCoreNum;
+        uint64_t sinkPreBlockTotal = (sinkWorkSpaceSize + sinkPreBlockFactor - 1) / sinkPreBlockFactor;
+        uint64_t sinkPreTailNumTmp = sinkWorkSpaceSize % sinkPreBlockFactor;
+        uint64_t sinkPreTailNum =
+            sinkPreTailNumTmp == static_cast<uint64_t>(0) ? sinkPreBlockFactor : sinkPreTailNumTmp;
+        preTilingData_->set_sinkPreBlockFactor(sinkPreBlockFactor);
+        preTilingData_->set_sinkPreBlockTotal(sinkPreBlockTotal);
+        preTilingData_->set_sinkPreBlockTail(sinkPreTailNum);
+        OP_LOGI(
+            context_,
+            "FAG sinkOptional, fBaseParams.s1SinkOuter is %ld, fBaseParams.s2SinkOuter = %ld, fBaseParams.sinkSize = "
+            "%ld, maskUsedCoreNum = %ld, sinkPreBlockFactor = %ld, sinkPreBlockTotal = %ld, sinkPreTailNum = %ld.",
+            fBaseParams.s1SinkOuter, fBaseParams.s2SinkOuter, fBaseParams.sinkSize, maskUsedCoreNum, sinkPreBlockFactor,
+            sinkPreBlockTotal, sinkPreTailNum);
     }
-    uint64_t normalCoreLoopTimes = CeilDivideBy(normalCoreSize, singleLoopNBurstNum);
-    uint64_t normalCoreLastLoopNBurstNum = normalCoreSize - (normalCoreLoopTimes - 1) * singleLoopNBurstNum;
-    uint64_t tailCoreLoopTimes = CeilDivideBy(tailCoreSize, singleLoopNBurstNum);
-    uint64_t tailCoreLastLoopNBurstNum = tailCoreSize - (tailCoreLoopTimes - 1) * singleLoopNBurstNum;
+}
 
-    OP_LOGI("DoPreSfmgTiling",
-            "DoPreSfmgTiling, sfmgUsedCoreNum = %d, ubsize = %d, valueDAlign = %d,"
-            "normalAxisSize = %d, reals1percore = %d, sfmgDyBufferLen is %d, sfmgYBufferLen is %d, sfmgOutputBufferLen "
-            "is %d."
-            "singleLoopNBurstNum = %d, normalCoreLoopTimes is %d, normalCoreLastLoopNBurstNum is %d."
-            "tailCoreLoopTimes = %d, tailCoreLastLoopNBurstNum is %d.",
-            sfmgUsedCoreNum, availUbSize, valueDAlign, normalAxisSize, normalCoreSize, sfmgDyBufferLen, sfmgYBufferLen,
-            sfmgOutputBufferLen, singleLoopNBurstNum, normalCoreLoopTimes, normalCoreLastLoopNBurstNum,
-            tailCoreLoopTimes, tailCoreLastLoopNBurstNum);
-    preTilingData_->set_sfmgUsedCoreNum(sfmgUsedCoreNum);
-    preTilingData_->set_sfmgDyBufferLen(sfmgDyBufferLen);
-    preTilingData_->set_sfmgYBufferLen(sfmgYBufferLen);
-    preTilingData_->set_sfmgOutputBufferLen(sfmgOutputBufferLen);
+void FlashAttentionScoreGradTilingNormalRegbase::SetQkvPreBlocks(uint64_t maskUsedCoreNum)
+{
+    uint64_t qSize = fBaseParams.qSize;
+    uint64_t kSize = fBaseParams.kSize;
+    uint64_t vSize = fBaseParams.vSize;
+    if (fBaseParams.isNzOut) {
+        qSize = fBaseParams.qSize / fBaseParams.d * AlignTo(fBaseParams.d, static_cast<int64_t>(FP16_C0_SIZE));
+        kSize = fBaseParams.kSize / fBaseParams.d * AlignTo(fBaseParams.d, static_cast<int64_t>(FP16_C0_SIZE));
+        vSize = fBaseParams.vSize / fBaseParams.d1 * AlignTo(fBaseParams.d1, static_cast<int64_t>(FP16_C0_SIZE));
+    }
+    uint64_t qPreBlockFactor = (qSize + maskUsedCoreNum - 1) / maskUsedCoreNum;
+    uint64_t qPreBlockTotal = (qSize + qPreBlockFactor - 1) / qPreBlockFactor;
+    uint64_t qPreTailNumTmp = qSize % qPreBlockFactor;
+    uint64_t qPreTailNum = qPreTailNumTmp == static_cast<uint64_t>(0) ? qPreBlockFactor : qPreTailNumTmp;
 
-    preTilingData_->set_singleLoopNBurstNum(singleLoopNBurstNum);
-    preTilingData_->set_normalCoreLoopTimes(normalCoreLoopTimes);
-    preTilingData_->set_tailCoreLoopTimes(tailCoreLoopTimes);
-    preTilingData_->set_normalCoreLastLoopNBurstNum(normalCoreLastLoopNBurstNum);
-    preTilingData_->set_tailCoreLastLoopNBurstNum(tailCoreLastLoopNBurstNum);
-    preTilingData_->set_normalCoreNBurstNums(normalCoreSize);
-    preTilingData_->set_tailCoreNBurstNums(tailCoreSize);
+    uint64_t kPreBlockFactor = (kSize + maskUsedCoreNum - 1) / maskUsedCoreNum;
+    uint64_t kPreBlockTotal = (kSize + kPreBlockFactor - 1) / kPreBlockFactor;
+    uint64_t kPreTailNumTmp = kSize % kPreBlockFactor;
+    uint64_t kPreTailNum = kPreTailNumTmp == static_cast<uint64_t>(0) ? kPreBlockFactor : kPreTailNumTmp;
 
-    preTilingData_->set_normalAxisSize(normalAxisSize);
-    return sfmgUsedCoreNum;
+    uint64_t vPreBlockFactor = (vSize + maskUsedCoreNum - 1) / maskUsedCoreNum;
+    uint64_t vPreBlockTotal = (vSize + vPreBlockFactor - 1) / vPreBlockFactor;
+    uint64_t vPreTailNumTmp = vSize % vPreBlockFactor;
+    uint64_t vPreTailNum = vPreTailNumTmp == static_cast<uint64_t>(0) ? vPreBlockFactor : vPreTailNumTmp;
+
+    SetSinkPreTiling(maskUsedCoreNum);
+    preTilingData_->set_qPreBlockFactor(qPreBlockFactor);
+    preTilingData_->set_qPreBlockTotal(qPreBlockTotal);
+    preTilingData_->set_qPreBlockTail(qPreTailNum);
+    preTilingData_->set_kPreBlockFactor(kPreBlockFactor);
+    preTilingData_->set_kPreBlockTotal(kPreBlockTotal);
+    preTilingData_->set_kPreBlockTail(kPreTailNum);
+    preTilingData_->set_vPreBlockFactor(vPreBlockFactor);
+    preTilingData_->set_vPreBlockTotal(vPreBlockTotal);
+    preTilingData_->set_vPreBlockTail(vPreTailNum);
 }
 
 void FlashAttentionScoreGradTilingNormalRegbase::DoPreTiling()
@@ -2151,85 +2641,33 @@ void FlashAttentionScoreGradTilingNormalRegbase::DoPreTiling()
     }
     OP_LOGI("DoPreTiling", "enablePreSfmg = %d, maskUsedCoreNum = %ld", fBaseParams.enablePreSfmg, maskUsedCoreNum);
 
-    uint64_t tailCoreNum = maskSize - (maskUsedCoreNum - 1) * singleCoreNum;
-    tailCoreNum = AlignTo(tailCoreNum, static_cast<uint64_t>(BOOL_BLOCK_NUMS));
+    SetDropMaskPreTiling(inputBufferLen, singleUBProcessNum, maskSize, singleCoreNum, maskUsedCoreNum);
 
-    uint64_t singleCoreUBLoop = static_cast<uint64_t>(CeilDivideBy(singleCoreNum, singleUBProcessNum));
-    uint64_t tailCoreUBLoop = static_cast<uint64_t>(CeilDivideBy(tailCoreNum, singleUBProcessNum));
-
-    uint64_t singleCoreUBLastLoopNum =
-        static_cast<uint64_t>(singleCoreNum - (singleCoreUBLoop - 1) * singleUBProcessNum);
-    uint64_t tailCoreUBLastLoopNum = static_cast<uint64_t>(tailCoreNum - (tailCoreUBLoop - 1) * singleUBProcessNum);
-
-    preTilingData_->set_maskCoreNum(maskUsedCoreNum);
-    preTilingData_->set_castBufferLen(CAST_BUFFER_LEN);
-    preTilingData_->set_outputBufferLen(OUTPUT_BUFFER_LEN);
-    preTilingData_->set_inputBufferLen(inputBufferLen);
-    preTilingData_->set_singleUBProcessNum(static_cast<uint32_t>(singleUBProcessNum));
-    preTilingData_->set_maskSingleCoreNum(singleCoreNum); // size == num
-    preTilingData_->set_maskSingleCoreLoop(singleCoreUBLoop);
-    preTilingData_->set_maskLastLoopNum(singleCoreUBLastLoopNum);
-    preTilingData_->set_maskTailCoreLoop(tailCoreUBLoop);
-    preTilingData_->set_maskTailCoreLastLoopNum(tailCoreUBLastLoopNum);
-
-    uint64_t qSize = fBaseParams.qSize;
-    uint64_t kSize = fBaseParams.kSize;
-    uint64_t vSize = fBaseParams.vSize;
-    if (fBaseParams.isNzOut) {
-        qSize = fBaseParams.qSize / fBaseParams.d * AlignTo(fBaseParams.d, static_cast<int64_t>(FP16_C0_SIZE));
-        kSize = fBaseParams.kSize / fBaseParams.d * AlignTo(fBaseParams.d, static_cast<int64_t>(FP16_C0_SIZE));
-        vSize = fBaseParams.vSize / fBaseParams.d1 * AlignTo(fBaseParams.d1, static_cast<int64_t>(FP16_C0_SIZE));
-    }
-    uint64_t qPreBlockFactor = (qSize + maskUsedCoreNum - 1) / maskUsedCoreNum;
-    uint64_t qPreBlockTotal = (qSize + qPreBlockFactor - 1) / qPreBlockFactor;
-    uint64_t qPreTailNumTmp = qSize % qPreBlockFactor;
-    uint64_t qPreTailNum = qPreTailNumTmp == static_cast<uint64_t>(0) ? qPreBlockFactor : qPreTailNumTmp;
-
-    uint64_t kPreBlockFactor = (kSize + maskUsedCoreNum - 1) / maskUsedCoreNum;
-    uint64_t kPreBlockTotal = (kSize + kPreBlockFactor - 1) / kPreBlockFactor;
-    uint64_t kPreTailNumTmp = kSize % kPreBlockFactor;
-    uint64_t kPreTailNum = kPreTailNumTmp == static_cast<uint64_t>(0) ? kPreBlockFactor : kPreTailNumTmp;
-
-    uint64_t vPreBlockFactor = (vSize + maskUsedCoreNum - 1) / maskUsedCoreNum;
-    uint64_t vPreBlockTotal = (vSize + vPreBlockFactor - 1) / vPreBlockFactor;
-    uint64_t vPreTailNumTmp = vSize % vPreBlockFactor;
-    uint64_t vPreTailNum = vPreTailNumTmp == static_cast<uint64_t>(0) ? vPreBlockFactor : vPreTailNumTmp;
-
-    if (fBaseParams.sinkOptional == NORMAL_TENSOR) {
-        fBaseParams.s1SinkOuter = fBaseParams.s1Outer * AICV_RATIO_DEFAULT;
-        fBaseParams.s2SinkOuter = fBaseParams.s2Outer;
-        fBaseParams.sinkSize = (fBaseParams.b - fBaseParams.tailZeroCount) * fBaseParams.n2 * fBaseParams.g *
-                               fBaseParams.s1SinkOuter * fBaseParams.s2SinkOuter;
-        uint64_t sinkWorkSpaceSize = (fBaseParams.sinkSize + GM_ALIGN) / GM_ALIGN * GM_ALIGN;
-        uint64_t sinkPreBlockFactor = (sinkWorkSpaceSize + maskUsedCoreNum - 1) / maskUsedCoreNum;
-        uint64_t sinkPreBlockTotal = (sinkWorkSpaceSize + sinkPreBlockFactor - 1) / sinkPreBlockFactor;
-        uint64_t sinkPreTailNumTmp = sinkWorkSpaceSize % sinkPreBlockFactor;
-        uint64_t sinkPreTailNum =
-            sinkPreTailNumTmp == static_cast<uint64_t>(0) ? sinkPreBlockFactor : sinkPreTailNumTmp;
-        preTilingData_->set_sinkPreBlockFactor(sinkPreBlockFactor);
-        preTilingData_->set_sinkPreBlockTotal(sinkPreBlockTotal);
-        preTilingData_->set_sinkPreBlockTail(sinkPreTailNum);
-        OP_LOGI(
-            context_,
-            "FAG sinkOptional, fBaseParams.s1SinkOuter is %ld, fBaseParams.s2SinkOuter = %ld, fBaseParams.sinkSize = "
-            "%ld, maskUsedCoreNum = %ld, sinkPreBlockFactor = %ld, sinkPreBlockTotal = %ld, sinkPreTailNum = %ld.",
-            fBaseParams.s1SinkOuter, fBaseParams.s2SinkOuter, fBaseParams.sinkSize, maskUsedCoreNum, sinkPreBlockFactor,
-            sinkPreBlockTotal, sinkPreTailNum);
-    }
+    SetQkvPreBlocks(maskUsedCoreNum);
 
     uint64_t maskPreBlockTotal = fBaseParams.dropMaskSize;
-    preTilingData_->set_qPreBlockFactor(qPreBlockFactor);
-    preTilingData_->set_qPreBlockTotal(qPreBlockTotal);
-    preTilingData_->set_qPreBlockTail(qPreTailNum);
-    preTilingData_->set_kPreBlockFactor(kPreBlockFactor);
-    preTilingData_->set_kPreBlockTotal(kPreBlockTotal);
-    preTilingData_->set_kPreBlockTail(kPreTailNum);
-    preTilingData_->set_vPreBlockFactor(vPreBlockFactor);
-    preTilingData_->set_vPreBlockTotal(vPreBlockTotal);
-    preTilingData_->set_vPreBlockTail(vPreTailNum);
     preTilingData_->set_dropoutIsDivisibleBy8(fBaseParams.dropoutIsDivisibleBy8);
     preTilingData_->set_sValueZeroUnderTND(fBaseParams.sValueZeroUnderTND);
     preTilingData_->set_hasInvalidCol(fBaseParams.isInvalidCol);
+}
+
+void FlashAttentionScoreGradTilingNormalRegbase::SetSinkPostTiling(uint64_t postUbBaseSize)
+{
+    if (fBaseParams.sinkOptional == NORMAL_TENSOR) {
+        uint64_t sinkPostBaseNum = postUbBaseSize / FP16_BYTES;
+        uint64_t sinkReduceAxis =
+            (fBaseParams.b - fBaseParams.tailZeroCount) * fBaseParams.s1SinkOuter * fBaseParams.s2SinkOuter;
+        uint64_t sinkPostTailNumTmp = sinkReduceAxis % sinkPostBaseNum;
+        uint64_t sinkPostTailNum =
+            sinkPostTailNumTmp == static_cast<uint64_t>(0) ? sinkPostBaseNum : sinkPostTailNumTmp;
+        uint64_t sinkPostBlockTotal = fBaseParams.n1;
+        uint64_t sinkPostBlockFactor = (fBaseParams.n1 + fBaseParams.blockOuter * AICV_RATIO_DEFAULT - 1) /
+                                       (fBaseParams.blockOuter * AICV_RATIO_DEFAULT);
+        postTilingData_->set_sinkReduceAxis(sinkReduceAxis);
+        postTilingData_->set_sinkPostBlockTotal(sinkPostBlockTotal);
+        postTilingData_->set_sinkPostBlockFactor(sinkPostBlockFactor);
+        postTilingData_->set_sinkPostTailNum(sinkPostTailNum);
+    }
 }
 
 void FlashAttentionScoreGradTilingNormalRegbase::DoPostTiling()
@@ -2258,21 +2696,7 @@ void FlashAttentionScoreGradTilingNormalRegbase::DoPostTiling()
     uint64_t vPostBlockOuterTotal = (vPostBlockTotal + vPostBaseNum - static_cast<uint64_t>(1)) / vPostBaseNum;
     uint64_t vPostBlockFactor = (vPostBlockOuterTotal + fBaseParams.blockOuter * AICV_RATIO_DEFAULT - 1) /
                                 (fBaseParams.blockOuter * AICV_RATIO_DEFAULT);
-    if (fBaseParams.sinkOptional == NORMAL_TENSOR) {
-        uint64_t sinkPostBaseNum = postUbBaseSize / FP16_BYTES;
-        uint64_t sinkReduceAxis =
-            (fBaseParams.b - fBaseParams.tailZeroCount) * fBaseParams.s1SinkOuter * fBaseParams.s2SinkOuter;
-        uint64_t sinkPostTailNumTmp = sinkReduceAxis % sinkPostBaseNum;
-        uint64_t sinkPostTailNum =
-            sinkPostTailNumTmp == static_cast<uint64_t>(0) ? sinkPostBaseNum : sinkPostTailNumTmp;
-        uint64_t sinkPostBlockTotal = fBaseParams.n1;
-        uint64_t sinkPostBlockFactor = (fBaseParams.n1 + fBaseParams.blockOuter * AICV_RATIO_DEFAULT - 1) /
-                                       (fBaseParams.blockOuter * AICV_RATIO_DEFAULT);
-        postTilingData_->set_sinkReduceAxis(sinkReduceAxis);
-        postTilingData_->set_sinkPostBlockTotal(sinkPostBlockTotal);
-        postTilingData_->set_sinkPostBlockFactor(sinkPostBlockFactor);
-        postTilingData_->set_sinkPostTailNum(sinkPostTailNum);
-    }
+    SetSinkPostTiling(postUbBaseSize);
 
     postTilingData_->set_qPostBlockFactor(qPostBlockFactor);
     postTilingData_->set_qPostBlockTotal(qPostBlockTotal);
@@ -2295,39 +2719,9 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::DoLibApiTiling()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetWorkspaceSize()
+void FlashAttentionScoreGradTilingNormalRegbase::AddSplitAxisWorkspace(size_t& workspaceSize, int64_t qSize,
+                                                                       int64_t kSize, int64_t vSize)
 {
-    size_t* workspaces = context_->GetWorkspaceSizes(1);
-    size_t workspaceSize = 0;
-    workspaceSize = RESERVED_WORKSPACE_SIZE;
-    int64_t qSize =
-        ((fBaseParams.b * fBaseParams.n1 - 1) * fBaseParams.s1 + AlignTo(fBaseParams.s1, ALIGN128)) * fBaseParams.d;
-    int64_t kSize =
-        ((fBaseParams.b * fBaseParams.n2 - 1) * fBaseParams.s2 + AlignTo(fBaseParams.s2, ALIGN128)) * fBaseParams.d;
-    int64_t vSize =
-        ((fBaseParams.b * fBaseParams.n2 - 1) * fBaseParams.s2 + AlignTo(fBaseParams.s2, ALIGN128)) * fBaseParams.d1;
-    // dqkv fixp nz出需要n轴16对齐
-    if (fBaseParams.isNzOut) {
-        qSize = ((fBaseParams.b * fBaseParams.n1 - 1) * fBaseParams.s1 + AlignTo(fBaseParams.s1, ALIGN128)) *
-                AlignTo(fBaseParams.d, static_cast<int64_t>(FP16_C0_SIZE));
-        kSize = ((fBaseParams.b * fBaseParams.n2 - 1) * fBaseParams.s2 + AlignTo(fBaseParams.s2, ALIGN128)) *
-                AlignTo(fBaseParams.d, static_cast<int64_t>(FP16_C0_SIZE));
-        vSize = ((fBaseParams.b * fBaseParams.n2 - 1) * fBaseParams.s2 + AlignTo(fBaseParams.s2, ALIGN128)) *
-                AlignTo(fBaseParams.d1, static_cast<int64_t>(FP16_C0_SIZE));
-    }
-    if (fBaseParams.layoutType == INPUT_FORMAT_TND) {
-        qSize = (AlignTo(fBaseParams.t1 * fBaseParams.n1, ALIGN128)) * fBaseParams.d;
-        kSize = (AlignTo(fBaseParams.t2 * fBaseParams.n2, ALIGN128)) * fBaseParams.d;
-        vSize = (AlignTo(fBaseParams.t2 * fBaseParams.n2, ALIGN128)) * fBaseParams.d1;
-        if (fBaseParams.isNzOut) {
-            qSize = (AlignTo(fBaseParams.t1 * fBaseParams.n1, ALIGN128)) *
-                    AlignTo(fBaseParams.d, static_cast<int64_t>(FP16_C0_SIZE));
-            kSize = (AlignTo(fBaseParams.t2 * fBaseParams.n2, ALIGN128)) *
-                    AlignTo(fBaseParams.d, static_cast<int64_t>(FP16_C0_SIZE));
-            vSize = (AlignTo(fBaseParams.t2 * fBaseParams.n2, ALIGN128)) *
-                    AlignTo(fBaseParams.d1, static_cast<int64_t>(FP16_C0_SIZE));
-        }
-    }
     if (fBaseParams.splitAxis == SplitAxisEnum::BN2S2) {
         postTilingData_->set_dqWorkSpaceOffset(workspaceSize);
         // matmal3 q
@@ -2376,7 +2770,10 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetWorkspaceSize()
                 (workspaceSize + fBaseParams.coreNum * ALIGN128 * FP32_BYTES + GM_ALIGN) / GM_ALIGN * GM_ALIGN;
         }
     }
-    // mask bool workspace size
+}
+
+void FlashAttentionScoreGradTilingNormalRegbase::AddOptionalInputWorkspace(size_t& workspaceSize)
+{
     if (fBaseParams.dropoutIsDivisibleBy8 == 0 && fBaseParams.dropMaskOuter) {
         postTilingData_->set_dropMaskGmOffset(workspaceSize);
         workspaceSize =
@@ -2400,7 +2797,44 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetWorkspaceSize()
         workspaceSize =
             (workspaceSize + static_cast<size_t>(fBaseParams.sinkSize) * FP32_BYTES + GM_ALIGN) / GM_ALIGN * GM_ALIGN;
     }
+}
 
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetWorkspaceSize()
+{
+    size_t* workspaces = context_->GetWorkspaceSizes(1);
+    size_t workspaceSize = 0;
+    workspaceSize = RESERVED_WORKSPACE_SIZE;
+    int64_t qSize =
+        ((fBaseParams.b * fBaseParams.n1 - 1) * fBaseParams.s1 + AlignTo(fBaseParams.s1, ALIGN128)) * fBaseParams.d;
+    int64_t kSize =
+        ((fBaseParams.b * fBaseParams.n2 - 1) * fBaseParams.s2 + AlignTo(fBaseParams.s2, ALIGN128)) * fBaseParams.d;
+    int64_t vSize =
+        ((fBaseParams.b * fBaseParams.n2 - 1) * fBaseParams.s2 + AlignTo(fBaseParams.s2, ALIGN128)) * fBaseParams.d1;
+    // dqkv fixp nz出需要n轴16对齐
+    if (fBaseParams.isNzOut) {
+        qSize = ((fBaseParams.b * fBaseParams.n1 - 1) * fBaseParams.s1 + AlignTo(fBaseParams.s1, ALIGN128)) *
+                AlignTo(fBaseParams.d, static_cast<int64_t>(FP16_C0_SIZE));
+        kSize = ((fBaseParams.b * fBaseParams.n2 - 1) * fBaseParams.s2 + AlignTo(fBaseParams.s2, ALIGN128)) *
+                AlignTo(fBaseParams.d, static_cast<int64_t>(FP16_C0_SIZE));
+        vSize = ((fBaseParams.b * fBaseParams.n2 - 1) * fBaseParams.s2 + AlignTo(fBaseParams.s2, ALIGN128)) *
+                AlignTo(fBaseParams.d1, static_cast<int64_t>(FP16_C0_SIZE));
+    }
+    if (fBaseParams.layoutType == INPUT_FORMAT_TND) {
+        qSize = (AlignTo(fBaseParams.t1 * fBaseParams.n1, ALIGN128)) * fBaseParams.d;
+        kSize = (AlignTo(fBaseParams.t2 * fBaseParams.n2, ALIGN128)) * fBaseParams.d;
+        vSize = (AlignTo(fBaseParams.t2 * fBaseParams.n2, ALIGN128)) * fBaseParams.d1;
+        if (fBaseParams.isNzOut) {
+            qSize = (AlignTo(fBaseParams.t1 * fBaseParams.n1, ALIGN128)) *
+                    AlignTo(fBaseParams.d, static_cast<int64_t>(FP16_C0_SIZE));
+            kSize = (AlignTo(fBaseParams.t2 * fBaseParams.n2, ALIGN128)) *
+                    AlignTo(fBaseParams.d, static_cast<int64_t>(FP16_C0_SIZE));
+            vSize = (AlignTo(fBaseParams.t2 * fBaseParams.n2, ALIGN128)) *
+                    AlignTo(fBaseParams.d1, static_cast<int64_t>(FP16_C0_SIZE));
+        }
+    }
+    AddSplitAxisWorkspace(workspaceSize, qSize, kSize, vSize);
+    // mask bool workspace size
+    AddOptionalInputWorkspace(workspaceSize);
     GetWorkspaceSize4Deter(workspaceSize);
 
     workspaceSize += WORKSPACE_BUFFER;
@@ -2428,6 +2862,32 @@ void FlashAttentionScoreGradTilingNormalRegbase::GetWorkspaceSize4Deter(size_t& 
     }
 }
 
+uint8_t FlashAttentionScoreGradTilingNormalRegbase::GetDeterTemplateType() const
+{
+    uint8_t deterTemplateType = static_cast<uint8_t>(fBaseParams.deterSparseType);
+    const auto& schedule = fBaseParams.deterGqaBandSchedule;
+    if (fBaseParams.isSwizzle && deterTemplateType == static_cast<uint8_t>(DeterSparseType::DETER_BAND) &&
+        fBaseParams.deterGqaBandScheduleMode == DeterGqaBandScheduleMode::PIECEWISE && schedule.phaseCount == 1 &&
+        schedule.tailPhaseCount == 0) {
+        if (schedule.phases[0].kind == GqaBandPhaseKind::OVERLAP_LOWER ||
+            schedule.phases[0].kind == GqaBandPhaseKind::OVERLAP_UPPER) {
+            deterTemplateType = GQA_BAND_OVERLAP_TEMPLATE;
+        } else if (schedule.phases[0].kind == GqaBandPhaseKind::BAND_BALANCED_COLUMN_OWNER) {
+            deterTemplateType = GQA_BAND_BALANCED_OWNER_TEMPLATE;
+        } else if (schedule.phases[0].kind == GqaBandPhaseKind::BAND_COLUMN_OWNER) {
+            deterTemplateType = GQA_BAND_COLUMN_OWNER_TEMPLATE;
+        } else if (schedule.phases[0].kind == GqaBandPhaseKind::FOLDED_UPPER_COLUMN_OWNER ||
+                   schedule.phases[0].kind == GqaBandPhaseKind::FOLDED_LOWER_COLUMN_OWNER ||
+                   schedule.phases[0].kind == GqaBandPhaseKind::BAND_FOLDED_COLUMN_OWNER) {
+            deterTemplateType = GQA_BAND_FOLDED_OWNER_TEMPLATE;
+        } else if (schedule.phases[0].kind == GqaBandPhaseKind::LOWER_TRIANGLE_COLUMN_OWNER &&
+                   schedule.phases[0].m == schedule.phases[0].n) {
+            deterTemplateType = GQA_BAND_TRANSLATED_OWNER_TEMPLATE;
+        }
+    }
+    return deterTemplateType;
+}
+
 uint64_t FlashAttentionScoreGradTilingNormalRegbase::GetTilingKey() const
 {
     auto attenMaskCfg = fBaseParams.attenMaskOptional == EMPTY_TENSOR ? OptionEnum::DISABLE : OptionEnum::ENABLE;
@@ -2453,27 +2913,7 @@ uint64_t FlashAttentionScoreGradTilingNormalRegbase::GetTilingKey() const
         static_cast<int>(fBaseParams.outDtype), static_cast<int>(fBaseParams.isNzOut),
         static_cast<uint8_t>(fBaseParams.isSwizzle), static_cast<int>(isRegbasePlatformValue));
 
-    uint8_t deterTemplateType = static_cast<uint8_t>(fBaseParams.deterSparseType);
-    const auto& schedule = fBaseParams.deterGqaBandSchedule;
-    if (fBaseParams.isSwizzle && deterTemplateType == static_cast<uint8_t>(DeterSparseType::DETER_BAND) &&
-        fBaseParams.deterGqaBandScheduleMode == DeterGqaBandScheduleMode::PIECEWISE && schedule.phaseCount == 1 &&
-        schedule.tailPhaseCount == 0) {
-        if (schedule.phases[0].kind == GqaBandPhaseKind::OVERLAP_LOWER ||
-            schedule.phases[0].kind == GqaBandPhaseKind::OVERLAP_UPPER) {
-            deterTemplateType = GQA_BAND_OVERLAP_TEMPLATE;
-        } else if (schedule.phases[0].kind == GqaBandPhaseKind::BAND_BALANCED_COLUMN_OWNER) {
-            deterTemplateType = GQA_BAND_BALANCED_OWNER_TEMPLATE;
-        } else if (schedule.phases[0].kind == GqaBandPhaseKind::BAND_COLUMN_OWNER) {
-            deterTemplateType = GQA_BAND_COLUMN_OWNER_TEMPLATE;
-        } else if (schedule.phases[0].kind == GqaBandPhaseKind::FOLDED_UPPER_COLUMN_OWNER ||
-                   schedule.phases[0].kind == GqaBandPhaseKind::FOLDED_LOWER_COLUMN_OWNER ||
-                   schedule.phases[0].kind == GqaBandPhaseKind::BAND_FOLDED_COLUMN_OWNER) {
-            deterTemplateType = GQA_BAND_FOLDED_OWNER_TEMPLATE;
-        } else if (schedule.phases[0].kind == GqaBandPhaseKind::LOWER_TRIANGLE_COLUMN_OWNER &&
-                   schedule.phases[0].m == schedule.phases[0].n) {
-            deterTemplateType = GQA_BAND_TRANSLATED_OWNER_TEMPLATE;
-        }
-    }
+    const uint8_t deterTemplateType = GetDeterTemplateType();
 
     uint64_t tilingKey = GET_TPL_TILING_KEY(
         0, static_cast<uint8_t>(splitAxis), static_cast<uint8_t>(fBaseParams.inputDtype), static_cast<uint8_t>(isTnd),
@@ -2568,25 +3008,10 @@ void FlashAttentionScoreGradTilingNormalRegbase::GetParseS1S2OuterInfo(int64_t (
     }
 }
 
-ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetSparseBlockInfo()
+void FlashAttentionScoreGradTilingNormalRegbase::SetSparseCoreRanges(int64_t s1s2oCount, int64_t fusedOuter,
+                                                                     int64_t blockFactor, int64_t blockOuter,
+                                                                     int64_t (*parseInfo)[ARRAY_LENGTH])
 {
-    // [s2OuterIdx][begin, end, length]
-    int64_t(*parseInfo)[ARRAY_LENGTH] = new int64_t[fBaseParams.s2Outer][ARRAY_LENGTH];
-    GetParseS1S2OuterInfo(parseInfo);
-    int64_t s1s2oCount = parseInfo[fBaseParams.s2Outer - 1][LENGTH_IDX];
-
-    // block split
-    int64_t fusedOuter = fBaseParams.b * fBaseParams.n2 * fBaseParams.g * s1s2oCount;
-    int64_t blockFactor = (fusedOuter + fBaseParams.aicNum - 1) / fBaseParams.aicNum;
-    int64_t blockOuter = (fusedOuter + blockFactor - 1) / blockFactor;
-    int64_t blockTailTmp = fusedOuter % blockFactor;
-    int64_t blockTail = blockTailTmp == 0 ? blockFactor : blockTailTmp;
-    OP_LOGD("Sparse", "Sparse parseInfo fusedOuter = %ld: blockFactor = %ld, blockTail = %ld", fusedOuter, blockFactor,
-            blockTail);
-    fBaseParams.blockOuter = blockOuter;
-    fBaseParams.blockFactor = blockFactor;
-    fBaseParams.maxValidBBLen = fBaseParams.blockFactor;
-
     int64_t bIdx = 0;
     int64_t bTail = 0;
     int64_t n2Idx = 0;
@@ -2633,17 +3058,37 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetSparseBlockInfo()
     }
     std::copy(std::begin(blockStarts), std::end(blockStarts), std::begin(fBaseParams.blockStarts));
     std::copy(std::begin(blockEnds), std::end(blockEnds), std::begin(fBaseParams.blockEnds));
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetSparseBlockInfo()
+{
+    // [s2OuterIdx][begin, end, length]
+    int64_t(*parseInfo)[ARRAY_LENGTH] = new int64_t[fBaseParams.s2Outer][ARRAY_LENGTH];
+    GetParseS1S2OuterInfo(parseInfo);
+    int64_t s1s2oCount = parseInfo[fBaseParams.s2Outer - 1][LENGTH_IDX];
+
+    // block split
+    int64_t fusedOuter = fBaseParams.b * fBaseParams.n2 * fBaseParams.g * s1s2oCount;
+    int64_t blockFactor = (fusedOuter + fBaseParams.aicNum - 1) / fBaseParams.aicNum;
+    int64_t blockOuter = (fusedOuter + blockFactor - 1) / blockFactor;
+    int64_t blockTailTmp = fusedOuter % blockFactor;
+    int64_t blockTail = blockTailTmp == 0 ? blockFactor : blockTailTmp;
+    OP_LOGD("Sparse", "Sparse parseInfo fusedOuter = %ld: blockFactor = %ld, blockTail = %ld", fusedOuter, blockFactor,
+            blockTail);
+    fBaseParams.blockOuter = blockOuter;
+    fBaseParams.blockFactor = blockFactor;
+    fBaseParams.maxValidBBLen = fBaseParams.blockFactor;
+
+    SetSparseCoreRanges(s1s2oCount, fusedOuter, blockFactor, blockOuter, parseInfo);
 
     // free tensor
     delete[] parseInfo;
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetSparsePrefixBlockInfo()
+void FlashAttentionScoreGradTilingNormalRegbase::CollectPrefixValidBlocks(
+    std::vector<std::vector<std::pair<int64_t, int64_t>>>& s1ValidIdx, uint64_t& totalValidBaseBlock)
 {
-    std::vector<std::vector<std::pair<int64_t, int64_t>>> s1ValidIdx(
-        fBaseParams.b, std::vector<std::pair<int64_t, int64_t>>(fBaseParams.s2Outer, {0, 0}));
-    uint64_t totalValidBaseBlock = 0; // include nRation, baseN * nRation
     int32_t comBIdx = -1;
     for (int64_t bIdx = 0; bIdx < fBaseParams.b; ++bIdx) {
         int64_t prefixN = fBaseParams.prefixN[bIdx];
@@ -2664,6 +3109,14 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetSparsePrefixBlock
         GetCommS1S2OuterInfo(fBaseParams, prefixN, s1ValidIdx[bIdx]);
         totalValidBaseBlock += s1ValidIdx[bIdx][fBaseParams.s2Outer - 1].second;
     }
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetSparsePrefixBlockInfo()
+{
+    std::vector<std::vector<std::pair<int64_t, int64_t>>> s1ValidIdx(
+        fBaseParams.b, std::vector<std::pair<int64_t, int64_t>>(fBaseParams.s2Outer, {0, 0}));
+    uint64_t totalValidBaseBlock = 0; // include nRation, baseN * nRation
+    CollectPrefixValidBlocks(s1ValidIdx, totalValidBaseBlock);
 
     totalValidBaseBlock *= fBaseParams.n2 * fBaseParams.g;
     int64_t blockFactor =
@@ -2700,6 +3153,40 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::GetSparsePrefixBlock
     return ge::GRAPH_SUCCESS;
 }
 
+static void AccumulateColumnLoad(FuzzyBaseInfoParamsRegbase& fBaseParams,
+                                 std::vector<std::vector<float>>& acturalBlockInfo, int64_t i, int64_t actualS1Len,
+                                 int64_t actualS2Len, int64_t actualCalcS1Token, int64_t actualCalcS2Token)
+{
+    // unpad 场景下s2Outer是按照最大的s2计算得到的
+    for (int64_t j = 0; j < fBaseParams.s2Outer; j++) {
+        if (fBaseParams.cvS2Inner * j >= actualS2Len) {
+            acturalBlockInfo[i][j] = 0;
+        } else {
+            int64_t leftIntersectionPoint = std::max(int64_t(fBaseParams.cvS2Inner * j) - actualCalcS2Token, 0L);
+            int64_t cvBlockTail = fBaseParams.cvS2Inner * (j + 1) > actualS2Len ?
+                                      actualS2Len - fBaseParams.cvS2Inner * j :
+                                      fBaseParams.cvS2Inner;
+
+            float acturalS1Begin =
+                static_cast<float>(leftIntersectionPoint > int64_t(actualS1Len) ? actualS1Len : leftIntersectionPoint);
+            float acturalS1End = static_cast<float>(std::min(
+                int64_t(actualS1Len), std::max(fBaseParams.cvS2Inner * j + cvBlockTail + actualCalcS1Token, 0L)));
+            if (fBaseParams.splitAxis == SplitAxisEnum::BN2S2 && (acturalS1Begin >= acturalS1End)) {
+                fBaseParams.isInvalidCol = true;
+            }
+            float acturalS1Num = acturalS1Begin > acturalS1End ? 0 : acturalS1End - acturalS1Begin;
+            float acturalS2Num = static_cast<float>(cvBlockTail);
+            acturalBlockInfo[i][j] = acturalS1Num / static_cast<float>(fBaseParams.s1CvInner) +
+                                     acturalS2Num / static_cast<float>(fBaseParams.cvS2Inner);
+
+            acturalBlockInfo[fBaseParams.b][0] += acturalBlockInfo[i][j] * fBaseParams.n2 * fBaseParams.g;
+            acturalBlockInfo[fBaseParams.b + 1][0] = acturalBlockInfo[fBaseParams.b + 1][0] < acturalBlockInfo[i][j] ?
+                                                         acturalBlockInfo[i][j] :
+                                                         acturalBlockInfo[fBaseParams.b + 1][0];
+        }
+    }
+}
+
 void FlashAttentionScoreGradTilingNormalRegbase::FillBlockInfoLoadBalance(
     std::vector<std::vector<int64_t>>& totalBlockInfo, std::vector<std::vector<float>>& acturalBlockInfo)
 {
@@ -2729,35 +3216,8 @@ void FlashAttentionScoreGradTilingNormalRegbase::FillBlockInfoLoadBalance(
                 " b idx = %ld: actualS1Len = %ld, actualS2Len = %ld, actualCalcS1Token = %ld, actualCalcS2Token = %ld",
                 i, actualS1Len, actualS2Len, actualCalcS1Token, actualCalcS2Token);
 
-        // unpad 场景下s2Outer是按照最大的s2计算得到的
-        for (int64_t j = 0; j < fBaseParams.s2Outer; j++) {
-            if (fBaseParams.cvS2Inner * j >= actualS2Len) {
-                acturalBlockInfo[i][j] = 0;
-            } else {
-                int64_t leftIntersectionPoint = std::max(int64_t(fBaseParams.cvS2Inner * j) - actualCalcS2Token, 0L);
-                int64_t cvBlockTail = fBaseParams.cvS2Inner * (j + 1) > actualS2Len ?
-                                          actualS2Len - fBaseParams.cvS2Inner * j :
-                                          fBaseParams.cvS2Inner;
-
-                float acturalS1Begin = static_cast<float>(
-                    leftIntersectionPoint > int64_t(actualS1Len) ? actualS1Len : leftIntersectionPoint);
-                float acturalS1End = static_cast<float>(std::min(
-                    int64_t(actualS1Len), std::max(fBaseParams.cvS2Inner * j + cvBlockTail + actualCalcS1Token, 0L)));
-                if (fBaseParams.splitAxis == SplitAxisEnum::BN2S2 && (acturalS1Begin >= acturalS1End)) {
-                    fBaseParams.isInvalidCol = true;
-                }
-                float acturalS1Num = acturalS1Begin > acturalS1End ? 0 : acturalS1End - acturalS1Begin;
-                float acturalS2Num = static_cast<float>(cvBlockTail);
-                acturalBlockInfo[i][j] = acturalS1Num / static_cast<float>(fBaseParams.s1CvInner) +
-                                         acturalS2Num / static_cast<float>(fBaseParams.cvS2Inner);
-
-                acturalBlockInfo[fBaseParams.b][0] += acturalBlockInfo[i][j] * fBaseParams.n2 * fBaseParams.g;
-                acturalBlockInfo[fBaseParams.b + 1][0] =
-                    acturalBlockInfo[fBaseParams.b + 1][0] < acturalBlockInfo[i][j] ?
-                        acturalBlockInfo[i][j] :
-                        acturalBlockInfo[fBaseParams.b + 1][0];
-            }
-        }
+        AccumulateColumnLoad(fBaseParams, acturalBlockInfo, i, actualS1Len, actualS2Len, actualCalcS1Token,
+                             actualCalcS2Token);
 
         if (i == 0) {
             totalBlockInfo[0][1] = fBaseParams.n2 * fBaseParams.g * totalBlockInfo[0][0];
@@ -2767,86 +3227,126 @@ void FlashAttentionScoreGradTilingNormalRegbase::FillBlockInfoLoadBalance(
     }
 }
 
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::InitSwizzledTndDeterData()
+{
+    FagTilingWithTemplateTTTT* tilingData = this->context_->GetTilingData<FagTilingWithTemplateTTTT>();
+    if (tilingData == nullptr) {
+        OP_LOGE("InitTilingData", "InitTilingData failed.");
+        return ge::GRAPH_FAILED;
+    }
+    s1s2BNGS1S2BaseParams_ = &tilingData->s1s2BNGS1S2BaseParams;
+    tilingData->deterGqaBandSchedule = {};
+    s1s2BNGS1S2SplitCoreParams_ = &tilingData->s1s2BNGS1S2SplitCoreParams;
+    s1s2BNGS1S2BlockNumList_ = &tilingData->s1s2BNGS1S2BlockNumList;
+    preTilingData_ = &tilingData->preTilingData;
+    postTilingData_ = &tilingData->postTilingData;
+    deterParam = &tilingData->deterParam;
+    tndSwizzleParam_ = &tilingData->tndSwizzleParam;
+    baseDeterParam_ = &tilingData->baseDeterParam;
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::InitDeterData()
+{
+    FagTilingWithTemplateTTTF* tilingData = this->context_->GetTilingData<FagTilingWithTemplateTTTF>();
+    if (tilingData == nullptr) {
+        OP_LOGE("InitTilingData", "InitTilingData failed.");
+        return ge::GRAPH_FAILED;
+    }
+    s1s2BNGS1S2BaseParams_ = &tilingData->s1s2BNGS1S2BaseParams;
+    tilingData->deterGqaBandSchedule = {};
+    s1s2BNGS1S2SplitCoreParams_ = &tilingData->s1s2BNGS1S2SplitCoreParams;
+    s1s2BNGS1S2BlockNumList_ = &tilingData->s1s2BNGS1S2BlockNumList;
+    preTilingData_ = &tilingData->preTilingData;
+    postTilingData_ = &tilingData->postTilingData;
+    deterParam = &tilingData->deterParam;
+    baseDeterParam_ = &tilingData->baseDeterParam;
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::InitSwizzledTndData()
+{
+    FagTilingWithTemplateFFTT* tilingData = this->context_->GetTilingData<FagTilingWithTemplateFFTT>();
+    if (tilingData == nullptr) {
+        OP_LOGE("InitTilingData", "InitTilingData failed.");
+        return ge::GRAPH_FAILED;
+    }
+    s1s2BNGS1S2BaseParams_ = &tilingData->s1s2BNGS1S2BaseParams;
+    tilingData->deterGqaBandSchedule = {};
+    s1s2BNGS1S2SplitCoreParams_ = &tilingData->s1s2BNGS1S2SplitCoreParams;
+    s1s2BNGS1S2BlockNumList_ = &tilingData->s1s2BNGS1S2BlockNumList;
+    preTilingData_ = &tilingData->preTilingData;
+    postTilingData_ = &tilingData->postTilingData;
+    tndSwizzleParam_ = &tilingData->tndSwizzleParam;
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::InitTndData()
+{
+    if (fBaseParams.isDeterministic) {
+        FagTilingWithTemplateTFTF* tilingData = this->context_->GetTilingData<FagTilingWithTemplateTFTF>();
+        if (tilingData == nullptr) {
+            OP_LOGE("InitTilingData", "InitTilingData failed.");
+            return ge::GRAPH_FAILED;
+        }
+        TND_TILING_DATA_COMMON_ASSIGN(tilingData);
+        baseDeterParam_ = &tilingData->baseDeterParam;
+    } else {
+        FagTilingWithTemplateFFTF* tilingData = this->context_->GetTilingData<FagTilingWithTemplateFFTF>();
+        if (tilingData == nullptr) {
+            OP_LOGE("InitTilingData", "InitTilingData failed.");
+            return ge::GRAPH_FAILED;
+        }
+        TND_TILING_DATA_COMMON_ASSIGN(tilingData);
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::InitFixedLengthData()
+{
+    if (fBaseParams.isDeterministic) {
+        FagTilingWithTemplateTFFF* tilingData = this->context_->GetTilingData<FagTilingWithTemplateTFFF>();
+        if (tilingData == nullptr) {
+            OP_LOGE("InitTilingData", "InitTilingData failed.");
+            return ge::GRAPH_FAILED;
+        }
+        BASE_TILING_DATA_COMMON_ASSIGN(tilingData);
+        baseDeterParam_ = &tilingData->baseDeterParam;
+        deterGqaBandSchedule_ = &tilingData->deterGqaBandSchedule;
+    } else {
+        FagTilingWithTemplateFFFF* tilingData = this->context_->GetTilingData<FagTilingWithTemplateFFFF>();
+        if (tilingData == nullptr) {
+            OP_LOGE("InitTilingData", "InitTilingData failed.");
+            return ge::GRAPH_FAILED;
+        }
+        BASE_TILING_DATA_COMMON_ASSIGN(tilingData);
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::InitTilingData()
 {
     deterGqaBandSchedule_ = nullptr;
     bool isTnd = (fBaseParams.layoutType == INPUT_FORMAT_TND);
     if (IsNewDeter(fBaseParams) && isTnd && fBaseParams.isSwizzle) {
-        FagTilingWithTemplateTTTT* tilingData = this->context_->GetTilingData<FagTilingWithTemplateTTTT>();
-        if (tilingData == nullptr) {
-            OP_LOGE("InitTilingData", "InitTilingData failed.");
-            return ge::GRAPH_FAILED;
+        if (auto status = InitSwizzledTndDeterData(); status != ge::GRAPH_SUCCESS) {
+            return status;
         }
-        s1s2BNGS1S2BaseParams_ = &tilingData->s1s2BNGS1S2BaseParams;
-        tilingData->deterGqaBandSchedule = {};
-        s1s2BNGS1S2SplitCoreParams_ = &tilingData->s1s2BNGS1S2SplitCoreParams;
-        s1s2BNGS1S2BlockNumList_ = &tilingData->s1s2BNGS1S2BlockNumList;
-        preTilingData_ = &tilingData->preTilingData;
-        postTilingData_ = &tilingData->postTilingData;
-        deterParam = &tilingData->deterParam;
-        tndSwizzleParam_ = &tilingData->tndSwizzleParam;
-        baseDeterParam_ = &tilingData->baseDeterParam;
     } else if (IsNewDeter(fBaseParams)) {
-        FagTilingWithTemplateTTTF* tilingData = this->context_->GetTilingData<FagTilingWithTemplateTTTF>();
-        if (tilingData == nullptr) {
-            OP_LOGE("InitTilingData", "InitTilingData failed.");
-            return ge::GRAPH_FAILED;
+        if (auto status = InitDeterData(); status != ge::GRAPH_SUCCESS) {
+            return status;
         }
-        s1s2BNGS1S2BaseParams_ = &tilingData->s1s2BNGS1S2BaseParams;
-        tilingData->deterGqaBandSchedule = {};
-        s1s2BNGS1S2SplitCoreParams_ = &tilingData->s1s2BNGS1S2SplitCoreParams;
-        s1s2BNGS1S2BlockNumList_ = &tilingData->s1s2BNGS1S2BlockNumList;
-        preTilingData_ = &tilingData->preTilingData;
-        postTilingData_ = &tilingData->postTilingData;
-        deterParam = &tilingData->deterParam;
-        baseDeterParam_ = &tilingData->baseDeterParam;
     } else if (isTnd && fBaseParams.isSwizzle) {
-        FagTilingWithTemplateFFTT* tilingData = this->context_->GetTilingData<FagTilingWithTemplateFFTT>();
-        if (tilingData == nullptr) {
-            OP_LOGE("InitTilingData", "InitTilingData failed.");
-            return ge::GRAPH_FAILED;
+        if (auto status = InitSwizzledTndData(); status != ge::GRAPH_SUCCESS) {
+            return status;
         }
-        s1s2BNGS1S2BaseParams_ = &tilingData->s1s2BNGS1S2BaseParams;
-        tilingData->deterGqaBandSchedule = {};
-        s1s2BNGS1S2SplitCoreParams_ = &tilingData->s1s2BNGS1S2SplitCoreParams;
-        s1s2BNGS1S2BlockNumList_ = &tilingData->s1s2BNGS1S2BlockNumList;
-        preTilingData_ = &tilingData->preTilingData;
-        postTilingData_ = &tilingData->postTilingData;
-        tndSwizzleParam_ = &tilingData->tndSwizzleParam;
     } else if (isTnd) {
-        if (fBaseParams.isDeterministic) {
-            FagTilingWithTemplateTFTF* tilingData = this->context_->GetTilingData<FagTilingWithTemplateTFTF>();
-            if (tilingData == nullptr) {
-                OP_LOGE("InitTilingData", "InitTilingData failed.");
-                return ge::GRAPH_FAILED;
-            }
-            TND_TILING_DATA_COMMON_ASSIGN(tilingData);
-            baseDeterParam_ = &tilingData->baseDeterParam;
-        } else {
-            FagTilingWithTemplateFFTF* tilingData = this->context_->GetTilingData<FagTilingWithTemplateFFTF>();
-            if (tilingData == nullptr) {
-                OP_LOGE("InitTilingData", "InitTilingData failed.");
-                return ge::GRAPH_FAILED;
-            }
-            TND_TILING_DATA_COMMON_ASSIGN(tilingData);
+        if (auto status = InitTndData(); status != ge::GRAPH_SUCCESS) {
+            return status;
         }
     } else {
-        if (fBaseParams.isDeterministic) {
-            FagTilingWithTemplateTFFF* tilingData = this->context_->GetTilingData<FagTilingWithTemplateTFFF>();
-            if (tilingData == nullptr) {
-                OP_LOGE("InitTilingData", "InitTilingData failed.");
-                return ge::GRAPH_FAILED;
-            }
-            BASE_TILING_DATA_COMMON_ASSIGN(tilingData);
-            baseDeterParam_ = &tilingData->baseDeterParam;
-            deterGqaBandSchedule_ = &tilingData->deterGqaBandSchedule;
-        } else {
-            FagTilingWithTemplateFFFF* tilingData = this->context_->GetTilingData<FagTilingWithTemplateFFFF>();
-            if (tilingData == nullptr) {
-                OP_LOGE("InitTilingData", "InitTilingData failed.");
-                return ge::GRAPH_FAILED;
-            }
-            BASE_TILING_DATA_COMMON_ASSIGN(tilingData);
+        if (auto status = InitFixedLengthData(); status != ge::GRAPH_SUCCESS) {
+            return status;
         }
     }
     if (s1s2BNGS1S2BaseParams_ == nullptr || s1s2BNGS1S2SplitCoreParams_ == nullptr ||
@@ -2857,11 +3357,8 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::InitTilingData()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::SaveToTilingData()
+void FlashAttentionScoreGradTilingNormalRegbase::SaveShapeAndInputTiling()
 {
-    if (deterGqaBandSchedule_ != nullptr) {
-        *deterGqaBandSchedule_ = fBaseParams.deterGqaBandSchedule;
-    }
     s1s2BNGS1S2BaseParams_->set_coreNum(fBaseParams.coreNum);
     // set tilingdata baseinfo
     s1s2BNGS1S2BaseParams_->set_b(fBaseParams.b - fBaseParams.tailZeroCount);
@@ -2895,21 +3392,10 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::SaveToTilingData()
     s1s2BNGS1S2BaseParams_->set_sinkOptional(fBaseParams.sinkOptional);
     s1s2BNGS1S2BaseParams_->set_s1SinkOuter(fBaseParams.s1SinkOuter);
     s1s2BNGS1S2BaseParams_->set_s2SinkOuter(fBaseParams.s2SinkOuter);
+}
 
-    // Keep the old ABI byte reserved; bit 53 of tilingKey now selects the compiled schedule.
-    s1s2BNGS1S2BaseParams_->set_isSplitByBlockIdx(0);
-    s1s2BNGS1S2BaseParams_->set_deterBandScheduleMode(static_cast<uint8_t>(fBaseParams.deterBandScheduleMode));
-    s1s2BNGS1S2BaseParams_->reservedGqaCausal = 0;
-    s1s2BNGS1S2BaseParams_->set_deterGqaBandScheduleMode(static_cast<uint8_t>(fBaseParams.deterGqaBandScheduleMode));
-    s1s2BNGS1S2BaseParams_->set_deterGqaBandGroups(fBaseParams.deterGqaBandGroups);
-    s1s2BNGS1S2BaseParams_->set_deterGqaCausalGroups(fBaseParams.deterGqaCausalGroups);
-    s1s2BNGS1S2BaseParams_->set_totalPerBatchNum(0);
-    if (fBaseParams.layoutType != INPUT_FORMAT_TND && fBaseParams.isSwizzle) {
-        s1s2BNGS1S2BaseParams_->set_totalPerBatchNum(GetTotalPerBatchNum(fBaseParams, fBaseParams.sparseType));
-    }
-    s1s2BNGS1S2BaseParams_->set_sparseType(fBaseParams.sparseType);
-    s1s2BNGS1S2BaseParams_->set_enablePreSfmg(fBaseParams.enablePreSfmg);
-    // s1/s2 split
+void FlashAttentionScoreGradTilingNormalRegbase::SaveSplitCoreTiling()
+{
     s1s2BNGS1S2SplitCoreParams_->set_s1Outer(fBaseParams.s1Outer);
     s1s2BNGS1S2SplitCoreParams_->set_s1Inner(fBaseParams.s1Inner);
     s1s2BNGS1S2SplitCoreParams_->set_s1CvInner(fBaseParams.s1CvInner);
@@ -2923,6 +3409,10 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::SaveToTilingData()
     s1s2BNGS1S2BlockNumList_->set_blockEnds(fBaseParams.blockEnds);
     s1s2BNGS1S2SplitCoreParams_->set_blockOuter(fBaseParams.blockOuter);
     s1s2BNGS1S2SplitCoreParams_->set_maxValidBBLen(fBaseParams.maxValidBBLen);
+}
+
+void FlashAttentionScoreGradTilingNormalRegbase::SaveDeterministicAndTndTiling()
+{
     if (fBaseParams.isDeterministic) {
         baseDeterParam_->set_noNeedDeter(fBaseParams.noNeedDeter);
         baseDeterParam_->set_deterMaxRound(fBaseParams.deterMaxRound);
@@ -2960,6 +3450,31 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::SaveToTilingData()
         tndParam_->set_tndS1S2AlignPrefixSum(tndBaseInfo.tndS1S2AlignPrefixSum);
         tndParam_->set_tndPrefixSum(tndBaseInfo.tndPrefixSum);
     }
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::SaveToTilingData()
+{
+    if (deterGqaBandSchedule_ != nullptr) {
+        *deterGqaBandSchedule_ = fBaseParams.deterGqaBandSchedule;
+    }
+    SaveShapeAndInputTiling();
+
+    // Keep the old ABI byte reserved; bit 53 of tilingKey now selects the compiled schedule.
+    s1s2BNGS1S2BaseParams_->set_isSplitByBlockIdx(0);
+    s1s2BNGS1S2BaseParams_->set_deterBandScheduleMode(static_cast<uint8_t>(fBaseParams.deterBandScheduleMode));
+    s1s2BNGS1S2BaseParams_->reservedGqaCausal = 0;
+    s1s2BNGS1S2BaseParams_->set_deterGqaBandScheduleMode(static_cast<uint8_t>(fBaseParams.deterGqaBandScheduleMode));
+    s1s2BNGS1S2BaseParams_->set_deterGqaBandGroups(fBaseParams.deterGqaBandGroups);
+    s1s2BNGS1S2BaseParams_->set_deterGqaCausalGroups(fBaseParams.deterGqaCausalGroups);
+    s1s2BNGS1S2BaseParams_->set_totalPerBatchNum(0);
+    if (fBaseParams.layoutType != INPUT_FORMAT_TND && fBaseParams.isSwizzle) {
+        s1s2BNGS1S2BaseParams_->set_totalPerBatchNum(GetTotalPerBatchNum(fBaseParams, fBaseParams.sparseType));
+    }
+    s1s2BNGS1S2BaseParams_->set_sparseType(fBaseParams.sparseType);
+    s1s2BNGS1S2BaseParams_->set_enablePreSfmg(fBaseParams.enablePreSfmg);
+    // s1/s2 split
+    SaveSplitCoreTiling();
+    SaveDeterministicAndTndTiling();
     return ge::GRAPH_SUCCESS;
 }
 
