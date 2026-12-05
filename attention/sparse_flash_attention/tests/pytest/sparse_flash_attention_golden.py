@@ -25,6 +25,15 @@ SFA_CUBE_K_GROUP = 16
 SFA_S2_TAIL_MIN_ORIGIN = 64
 
 
+def uses_arch35_reference(soc_hint=None):
+    soc = os.environ.get("SOC_VERSION") or soc_hint
+    if not soc:
+        npu = getattr(torch, "npu", None)
+        soc = npu.get_device_name() if npu is not None and npu.is_available() else ""
+    soc = soc.lower()
+    return soc in ("a5", "arch35") or soc.startswith("ascend950")
+
+
 def concat_tensor(tensor1, shape1, tensor2, shape2, n, tnd_flag=False):
     if len(shape1) != len(shape2):
         print(
@@ -811,6 +820,7 @@ def compute_golden_row(
     *,
     promote=False,
     quantize_exp=True,
+    preserve_overflow=False,
 ):
     """Score the selected KV tokens for one query and its group of heads."""
     if promote:
@@ -822,6 +832,9 @@ def compute_golden_row(
     result, maximum, total = _attention_from_scores(
         scores, v, sink, q_dtype, promote, quantize_exp
     )
+    if not promote and preserve_overflow:
+        # Match A5 ordinary-precision overflow for TTK special-value comparison.
+        return result, maximum, total
     overflow = ~scores.isfinite().all(dim=-1) | ~result.isfinite().all(dim=-1)
     if overflow.any():
         # Keep the QK scale, max shift, softmax and PV wide before narrowing outputs.
@@ -862,6 +875,7 @@ def _t_increattention_bnsd(fa_param, quantize_exp=True, *, promote=False):
     y = torch.zeros(out_shape_bnsd, dtype=torch.float32)
     softmax_max = torch.zeros(fa_param["softmax_max_shape"], dtype=torch.float32)
     softmax_sum = torch.zeros(fa_param["softmax_sum_shape"], dtype=torch.float32)
+    preserve_overflow = not promote and uses_arch35_reference()
 
     def set_softmax_lse(
         batch_idx, n2_idx, s1_idx, q_last_prefill, max_value, sum_value
@@ -879,8 +893,12 @@ def _t_increattention_bnsd(fa_param, quantize_exp=True, *, promote=False):
         curr_actualSeq_q = actualSeqLengths_q[batch]
         curr_actualSeq = actualSeqLengths_kv[batch]
         qLastPrefill = 0 if batch == 0 else sum(actualSeqLengths_q[0:batch])
+        # Preserve the zero statistics for rows before the causal diagonal.
+        first_visible_row = (
+            max(0, curr_actualSeq_q - curr_actualSeq) if sparse_mode == 3 else 0
+        )
         for n2Idx in range(numKeyValueHeads):
-            for s1Idx in range(curr_actualSeq_q):
+            for s1Idx in range(first_visible_row, curr_actualSeq_q):
                 q_curr = q_bnsd_tensor[batch, n2Idx * g : (n2Idx + 1) * g, s1Idx, :]
                 sparse_indices_Indices = sparseIndicesIndices[batch, n2Idx, s1Idx, :]
 
@@ -920,6 +938,7 @@ def _t_increattention_bnsd(fa_param, quantize_exp=True, *, promote=False):
                     fa_param["q_dtype"],
                     promote=promote,
                     quantize_exp=quantize_exp,
+                    preserve_overflow=preserve_overflow,
                 )
                 y[batch, n2Idx * g : (n2Idx + 1) * g, s1Idx, :] = bmm2Res
                 set_softmax_lse(

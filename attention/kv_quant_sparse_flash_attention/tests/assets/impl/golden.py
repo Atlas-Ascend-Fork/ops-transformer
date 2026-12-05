@@ -28,38 +28,15 @@ if __package__.endswith(".assets.impl"):
         TQ4_CENTERS,
         compute_golden_row,
         tq4_weighted_value,
+        uses_arch35_softmax,
     )
 else:
     from .kv_quant_sparse_flash_attention_golden import (
         TQ4_CENTERS,
         compute_golden_row,
         tq4_weighted_value,
+        uses_arch35_softmax,
     )
-
-
-class CaseDataStore:
-    """Retain the exact final inputs for the current testcase only."""
-
-    def __init__(self):
-        self.cases = {}
-
-    def put(self, testcase_name, data):
-        if testcase_name is None:
-            raise RuntimeError(
-                "KvQuantSparseFlashAttention requires testcase_name for the final input snapshot"
-            )
-        self.cases = {str(testcase_name): data}
-
-    def get(self, testcase_name):
-        data = self.cases.get(str(testcase_name)) if testcase_name is not None else None
-        if data is None:
-            raise RuntimeError(
-                "KvQuantSparseFlashAttention golden requires customize_inputs to run before golden generation"
-            )
-        return data
-
-
-CASE_DATA = CaseDataStore()
 
 
 class KvQuantSparseFlashAttentionPytestAdapter:
@@ -253,14 +230,25 @@ def cpu_kv_quant_sparse_flash_attention(
         arguments.pop("golden_mode", "Enable") == "Promote"
         or query.dtype == torch.float32
     ):
-        inputs = CASE_DATA.get(testcase_name)["reference_inputs"]
-        for name, cached in inputs.items():
-            if torch.is_tensor(cached):
-                current = arguments.get(name)
-                if not torch.is_tensor(current) or current.shape != cached.shape:
-                    raise ValueError(f"cached {name} shape differs from this testcase")
+        tensor_dtypes = kwargs.get("tensor_dtypes") or ()
+        if query.dtype == torch.float32:
+            if not tensor_dtypes:
+                raise ValueError("QSFA Promote requires the original query dtype")
+            arguments["query"] = query.to(
+                KvQuantSparseFlashAttentionPytestAdapter.query_dtype(tensor_dtypes[0])
+            )
+        # RoPE uses the original Q dtype. E4M3FN is a packed byte carrier here,
+        # so reverse TTK's value widening before reading any cache fields.
+        for slot, name, tensor in ((1, "key", key), (2, "value", value)):
+            if (
+                tensor is not None
+                and tensor.dtype == torch.float32
+                and len(tensor_dtypes) > slot
+                and str(tensor_dtypes[slot]).removeprefix("torch.") == "float8_e4m3fn"
+            ):
+                arguments[name] = tensor.to(torch.float8_e4m3fn)
         return reference_from_inputs(
-            **inputs, promote=True, testcase_name=testcase_name
+            **arguments, promote=True, testcase_name=testcase_name
         )
     return mixed_reference(**arguments)
 
@@ -590,6 +578,7 @@ def reference_from_inputs(
             key_quant_mode,
             value_quant_mode,
         )
+    arch35_softmax = not promote and key_quant_mode == 2 and uses_arch35_softmax()
     for q, k, v, sink, out_index, _ in rows(mixed=not promote):
         if not k.shape[0]:
             continue
@@ -600,7 +589,14 @@ def reference_from_inputs(
             output[out_index] = tq4_weighted_value(logits, v.double(), dtype)
         else:
             output[out_index] = compute_golden_row(
-                q, k, v, scale, dtype, promote=promote, fused_softmax=not promote
+                q,
+                k,
+                v,
+                scale,
+                dtype,
+                promote=promote,
+                fused_softmax=not promote,
+                arch35_softmax=arch35_softmax,
             )
     if promote:
         logging.info(

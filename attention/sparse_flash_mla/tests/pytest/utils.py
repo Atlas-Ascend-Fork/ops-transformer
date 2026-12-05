@@ -561,7 +561,11 @@ def generate_case_with_default_param(
     cmp_ratio = case_param["cmp_ratio"]
     is_swa = is_swa_case(case_param)
     has_cmp_kv = has_cmp_kv_case(case_param)
-    actlen_mode = case_param.get("actlen_mode") or "full"
+    actlen_mode = case_param.get("actlen_mode")
+    if (
+        pd.api.types.is_scalar(actlen_mode) and pd.isna(actlen_mode)
+    ) or not actlen_mode:
+        actlen_mode = "full"
     case_param["actlen_mode"] = actlen_mode
 
     # SWA/ORI_SPARSE have no compressed-KV branch. Clear values that may have

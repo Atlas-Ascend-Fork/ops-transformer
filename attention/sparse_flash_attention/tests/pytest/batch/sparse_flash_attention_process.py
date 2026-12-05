@@ -54,6 +54,20 @@ def call_npu_eager(torch_tensor_dict, params):
         "return_softmax_lse": params.get("return_softmax_lse", False),
         "sinks": torch_tensor_dict.get("sinks"),
     }
+    if (
+        kwargs["layout_query"] == "TND"
+        and kwargs["layout_kv"] == "PA_BSND"
+        and kwargs["return_softmax_lse"]
+        and torch_npu.npu.get_device_name().startswith("Ascend950")
+    ):
+        # Use the A5 extension's head count for TND paged LSE when available.
+        try:
+            from cann_ops_transformer import sparse_flash_attention
+        except ImportError as exc:
+            if exc.name != "cann_ops_transformer":
+                raise
+        else:
+            return sparse_flash_attention(**kwargs)
     return torch_npu.npu_sparse_flash_attention(**kwargs)
 
 

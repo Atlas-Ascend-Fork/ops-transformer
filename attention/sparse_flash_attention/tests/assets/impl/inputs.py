@@ -189,8 +189,8 @@ class SparseFlashAttentionInputAdapter:
         if sinks is not None:
             self.copy_tensor(sinks, generated.get("sinks"), "sinks")
 
-        reference_inputs = {
-            name: item.detach().cpu().clone() if torch.is_tensor(item) else item
+        input_slots = {
+            name: item
             for name, item in locals().items()
             if name
             in (
@@ -213,7 +213,7 @@ class SparseFlashAttentionInputAdapter:
                 "return_softmax_lse",
             )
         }
-        for name, item in reference_inputs.items():
+        for name, item in input_slots.items():
             values = kwargs.get(name + "_values")
             if values is None:
                 continue
@@ -222,19 +222,7 @@ class SparseFlashAttentionInputAdapter:
             source = torch.as_tensor(values, dtype=item.dtype)
             if source.shape != item.shape:
                 raise ValueError(f"{name}_values shape mismatch")
-            locals_tensor = locals()[name]
-            locals_tensor.copy_(source.to(locals_tensor.device))
-            item.copy_(source)
-        reference_inputs.update(
-            {
-                name: kwargs[name]
-                for name in ("pre_tokens", "next_tokens")
-                if name in kwargs
-            }
-        )
-        golden_module.CASE_DATA.put(
-            testcase_name, {"reference_inputs": reference_inputs}
-        )
+            item.copy_(source.to(item.device))
         logging.info(
             "[%s] SFA CPU inputs ready from pytest: query=%s %s, key=%s %s, "
             "layout=%s/%s, sparse_mode=%s",

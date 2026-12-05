@@ -8,7 +8,6 @@
 """CPU reference and output validation for TTK cross-checks."""
 
 import numpy as np
-import torch
 
 from .compare import is_empty_stat
 from .golden import mixed_reference
@@ -35,7 +34,7 @@ class TorchReference:
             raise ValueError(
                 f"third-party reference requires CPU inputs, got {query.device}"
             )
-        outputs = mixed_reference(
+        return mixed_reference(
             query,
             key,
             value,
@@ -45,19 +44,10 @@ class TorchReference:
             value_quant_mode,
             **kwargs,
         )
-        for index, result in enumerate(outputs):
-            if result is not None and torch.isnan(result).any():
-                raise ValueError(f"third-party output {index} contains NaN")
-        return outputs
-
-
-def as_float32(value):
-    if torch.is_tensor(value):
-        value = value.detach().cpu().float().numpy()
-    return np.asarray(value, dtype=np.float32)
 
 
 def pre_compare(*outputs):
+    """Validate output slots before TTK checks finite and special values."""
     count = 3
     if len(outputs) != count * 2:
         raise ValueError(f"expected {count} target and {count} golden outputs")
@@ -72,11 +62,9 @@ def pre_compare(*outputs):
             continue
         if actual is None or expected is None:
             raise ValueError(f"output {index} is missing")
-        actual, expected = as_float32(actual), as_float32(expected)
-        if actual.shape != expected.shape:
+        actual_shape, expected_shape = np.shape(actual), np.shape(expected)
+        if actual_shape != expected_shape:
             raise ValueError(
-                f"output {index} shape mismatch: {actual.shape} vs {expected.shape}"
+                f"output {index} shape mismatch: {actual_shape} vs {expected_shape}"
             )
-        if np.isnan(actual).any() or np.isnan(expected).any():
-            raise ValueError(f"output {index} contains NaN")
     return outputs

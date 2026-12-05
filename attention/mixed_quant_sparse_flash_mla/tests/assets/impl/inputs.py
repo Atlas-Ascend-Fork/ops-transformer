@@ -473,8 +473,27 @@ def generate_mixed_quant_sparse_flash_mla_inputs(
     for name in ("ori_topk_length", "cmp_topk_length"):
         if name + "_values" in params:
             params[name] = params[name + "_values"]
+    int8_kv = any(
+        tensor is not None and tensor.dtype == torch.int8 for tensor in (ori_kv, cmp_kv)
+    )
+    if int(quant_mode) in (1, 2) and not int8_kv:
+        for branch, indices, mask, length in (
+            ("ori", ori_sparse_indices, ori_mask_mode, ori_topk_length),
+            ("cmp", cmp_sparse_indices, cmp_mask_mode, cmp_topk_length),
+        ):
+            name = branch + "_topk_length"
+            required = indices is not None and mask == 0
+            if required and length is None:
+                raise ValueError(
+                    f"{name} is required with sparse indices and mask mode 0"
+                )
+            if not required and (length is not None or params.get(name) is not None):
+                raise ValueError(
+                    f"{name} is only allowed with sparse indices and mask mode 0"
+                )
     if (
-        cmp_mask_mode != 0
+        int8_kv
+        and cmp_mask_mode != 0
         and cmp_topk_length is not None
         and cmp_sparse_indices is not None
         and "cmp_topk_length" not in params

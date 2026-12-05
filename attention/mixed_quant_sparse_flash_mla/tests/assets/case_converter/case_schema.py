@@ -729,6 +729,7 @@ def parameter_case(row):
     qtype = dtype(cell(row, "q_type", default="bfloat16"))
     otype = dtype(cell(row, "ori_kv_type", default="float8_e4m3fn"))
     ctype = dtype(cell(row, "cmp_kv_type", default=otype))
+    int8_kv = "int8" in (otype, ctype)
     width = d
     rope = number(row, "rope_head_dim", minimum=0)
     tile = number(row, "tile_size", default=64, minimum=1)
@@ -851,14 +852,25 @@ def parameter_case(row):
             topk_mode = "fullK"
         if topk_mode not in ("no", "fullK", "random"):
             raise ValueError(f"unsupported {branch}_kv_topk_mode")
-        attributes[branch + "_kv_topk_mode"] = topk_mode
         override = vector(row, branch + "_topk_length")
-        present = sparse and (override is not None or (mask == 0 and topk_mode != "no"))
+        if override is not None and not sparse:
+            raise ValueError(f"{branch}_topk_length requires sparse indices")
+        if int8_kv:
+            present = sparse and (
+                override is not None or (mask == 0 and topk_mode != "no")
+            )
+        else:
+            present = sparse and mask == 0
+            if override is not None and not present:
+                raise ValueError(f"{branch}_topk_length requires mask mode 0")
+            if not present:
+                topk_mode = "no"
+            elif topk_mode == "no":
+                topk_mode = "fullK"
+        attributes[branch + "_kv_topk_mode"] = topk_mode
         shape = qshape[:-2] + (n2,) if present else None
         tensors.append(slot(shape, "int32", (0, max(seq or [0]))))
         if override is not None:
-            if not sparse:
-                raise ValueError(f"{branch}_topk_length requires sparse indices")
             size = math.prod(shape)
             if len(override) == 1:
                 override *= size

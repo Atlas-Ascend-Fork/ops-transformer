@@ -27,37 +27,14 @@ if __package__.endswith(".assets.impl"):
     from ...pytest.kv_quant_sparse_flash_attention_v2_golden import (
         compute_golden_row,
         padding_statistics,
+        uses_arch35_reference,
     )
 else:
     from .kv_quant_sparse_flash_attention_v2_golden import (
         compute_golden_row,
         padding_statistics,
+        uses_arch35_reference,
     )
-
-
-class CaseDataStore:
-    """Retain the exact final inputs for the current testcase only."""
-
-    def __init__(self):
-        self.cases = {}
-
-    def put(self, testcase_name, data):
-        if testcase_name is None:
-            raise RuntimeError(
-                "KvQuantSparseFlashAttentionV2 requires testcase_name for the final input snapshot"
-            )
-        self.cases = {str(testcase_name): data}
-
-    def get(self, testcase_name):
-        data = self.cases.get(str(testcase_name)) if testcase_name is not None else None
-        if data is None:
-            raise RuntimeError(
-                "KvQuantSparseFlashAttentionV2 golden requires customize_inputs to run before golden generation"
-            )
-        return data
-
-
-CASE_DATA = CaseDataStore()
 
 
 class KvQuantSparseFlashAttentionV2PytestAdapter:
@@ -175,9 +152,17 @@ class KvQuantSparseFlashAttentionV2PytestAdapter:
         return mapping[normalized]
 
     @classmethod
-    def convert_params(cls, attributes, testcase_name):
+    def convert_params(cls, attributes, testcase_name, *, return_softmax_lse):
         if not isinstance(attributes, dict):
             raise ValueError("QSFAV2 input attributes must be a dictionary")
+        pytest_lse = attributes.get("pytest_return_softmax_lse")
+        if pytest_lse is not None and pytest_lse != return_softmax_lse:
+            raise ValueError(
+                f"QSFAV2 CSV pytest_return_softmax_lse={pytest_lse!r} differs from "
+                f"the bound API return_softmax_lse={return_softmax_lse!r}. "
+                "Set return_softmax_lse in CSV attributes to the intended value "
+                "and remove pytest_return_softmax_lse or set it to the same value."
+            )
         missing = [
             f"pytest_{name}"
             for name in cls.REQUIRED_PARAM_NAMES
@@ -195,7 +180,6 @@ class KvQuantSparseFlashAttentionV2PytestAdapter:
             "block_size",
             "block_num",
             "enable_sinks",
-            "return_softmax_lse",
         ):
             key = f"pytest_{name}"
             if key in attributes:
@@ -221,6 +205,8 @@ class KvQuantSparseFlashAttentionV2PytestAdapter:
                 "random sequence generation is not allowed during TTK conversion"
             )
 
+        # The reference and the operator use the same output switch.
+        pytest_params["return_softmax_lse"] = return_softmax_lse
         combination = pytest_params
         combination["q_type"] = cls.query_dtype(combination["q_type"])
         # The pytest random generator accepts list ranges, not tuple ranges.
@@ -259,14 +245,25 @@ def cpu_kv_quant_sparse_flash_attention_v2(
         arguments.pop("golden_mode", "Enable") == "Promote"
         or query.dtype == torch.float32
     ):
-        inputs = CASE_DATA.get(testcase_name)["reference_inputs"]
-        for name, cached in inputs.items():
-            if torch.is_tensor(cached):
-                current = arguments.get(name)
-                if not torch.is_tensor(current) or current.shape != cached.shape:
-                    raise ValueError(f"cached {name} shape differs from this testcase")
+        tensor_dtypes = kwargs.get("tensor_dtypes") or ()
+        if query.dtype == torch.float32:
+            if not tensor_dtypes:
+                raise ValueError("QSFAV2 Promote requires the original query dtype")
+            arguments["query"] = query.to(
+                KvQuantSparseFlashAttentionV2PytestAdapter.query_dtype(tensor_dtypes[0])
+            )
+        # RoPE uses the original Q dtype. E4M3FN is a packed byte carrier here,
+        # so reverse TTK's value widening before reading any cache fields.
+        for slot, name, tensor in ((1, "key", key), (2, "value", value)):
+            if (
+                tensor is not None
+                and tensor.dtype == torch.float32
+                and len(tensor_dtypes) > slot
+                and str(tensor_dtypes[slot]).removeprefix("torch.") == "float8_e4m3fn"
+            ):
+                arguments[name] = tensor.to(torch.float8_e4m3fn)
         return reference_from_inputs(
-            **inputs, promote=True, testcase_name=testcase_name
+            **arguments, promote=True, testcase_name=testcase_name
         )
     return mixed_reference(**arguments)
 
@@ -401,6 +398,7 @@ def prepare_reference(
     value_dtype=None,
     sinks=None,
     return_softmax_lse=False,
+    short_soc_version=None,
     **_context,
 ):
     """Decode the packed cache and expose visible rows with their output/stat indices.
@@ -499,7 +497,9 @@ def prepare_reference(
         statistic_shape = (batch, kv_heads, query.shape[1], group)
     else:
         statistic_shape = (kv_heads, query.shape[0], group)
-    statistics = padding_statistics(statistic_shape, output.device)
+    statistics = padding_statistics(
+        statistic_shape, output.device, soc_hint=short_soc_version
+    )
     sink_values = None if sinks is None else sinks.detach().cpu().float()
     if sink_values is not None and sink_values.shape != (heads,):
         raise ValueError("sinks must match query heads")
@@ -621,12 +621,23 @@ def reference_from_inputs(
             value_quant_mode,
         )
     rope = kwargs.get("rope_head_dim", 64)
+    arch35_reference = uses_arch35_reference(kwargs.get("short_soc_version"))
+    preserve_overflow = not promote and arch35_reference
     for q, k, v, sink, out_index, stat_index in rows(mixed=not promote):
         if not k.shape[0]:
-            statistics[0][stat_index], statistics[1][stat_index] = sink, 1.0
+            if not arch35_reference:
+                statistics[0][stat_index], statistics[1][stat_index] = sink, 1.0
             continue
         result, maximum, total = compute_golden_row(
-            q, k, v, scale, sink, dtype, rope, promote=promote
+            q,
+            k,
+            v,
+            scale,
+            sink,
+            dtype,
+            rope,
+            promote=promote,
+            preserve_overflow=preserve_overflow,
         )
         output[out_index] = result
         statistics[0][stat_index], statistics[1][stat_index] = (

@@ -3269,6 +3269,19 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
     ori_topk_length_override = params.get("ori_topk_length", None)
     cmp_topk_length_override = params.get("cmp_topk_length", None)
 
+    # FP8 sparse KV uses topk lengths only with mask mode 0.
+    if not int8_kv:
+        if ori_mask_mode != 0:
+            if ori_topk_length_override is not None:
+                raise ValueError("ori_topk_length requires ori_mask_mode=0")
+        elif ori_kv_topk_mode in (None, "no"):
+            ori_kv_topk_mode = "fullK"
+        if cmp_mask_mode != 0:
+            if cmp_topk_length_override is not None:
+                raise ValueError("cmp_topk_length requires cmp_mask_mode=0")
+        elif cmp_kv_topk_mode in (None, "no"):
+            cmp_kv_topk_mode = "fullK"
+
     q_datarange, ori_kv_datarange, cmp_kv_datarange = resolve_input_data_ranges(
         params.get("q_datarange"),
         params.get("ori_kv_datarange"),
@@ -3683,11 +3696,16 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
     max_seqlen_ori_kv = seqused_ori_kv.max().item()
     max_seqlen_cmp_kv = seqused_cmp_kv.max().item() if seqused_cmp_kv is not None else 0
 
-    # ORI_SPARSE/ORI_CMP_SPARSE: seqused (actualLength) not passed to op, determined by sparse_indices and topkLength
-    # cu_seqlens still passed for TND kv layout (needed for data addressing in kernel)
-    no_actual_length = template_run_mode in ("ORI_SPARSE", "ORI_CMP_SPARSE")
-    op_seqused_ori_kv = None if no_actual_length else seqused_ori_kv
-    op_seqused_cmp_kv = None if no_actual_length else seqused_cmp_kv
+    ori_topk = ori_sparse_indices.shape[-1] if ori_sparse_indices is not None else 0
+    cmp_topk = cmp_sparse_indices.shape[-1] if cmp_sparse_indices is not None else 0
+    ori_sparse_template = template_run_mode in ("ORI_SPARSE", "ORI_CMP_SPARSE")
+    # Paged KV still needs its actual length when masked or not using sparse indices.
+    keep_ori_length = not ori_sparse_template or (
+        layout_kv == "PA_BBND" and (ori_mask_mode != 0 or ori_topk == 0)
+    )
+    keep_cmp_length = not ori_sparse_template or (
+        layout_kv == "PA_BBND" and (cmp_mask_mode != 0 or cmp_topk == 0)
+    )
     op_cu_seqlens_ori_kv = cu_seqlens_ori_kv if layout_kv == "TND" else None
     op_cu_seqlens_cmp_kv = cu_seqlens_cmp_kv if layout_kv == "TND" else None
 
@@ -3702,8 +3720,8 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
             "seqused_q": seqused_q,
             "cu_seqlens_ori_kv": op_cu_seqlens_ori_kv,
             "cu_seqlens_cmp_kv": op_cu_seqlens_cmp_kv,
-            "seqused_ori_kv": op_seqused_ori_kv,
-            "seqused_cmp_kv": op_seqused_cmp_kv,
+            "seqused_ori_kv": seqused_ori_kv if keep_ori_length else None,
+            "seqused_cmp_kv": seqused_cmp_kv if keep_cmp_length else None,
             "cmp_residual_kv": cmp_residual_kv,
             "ori_topk_length": ori_topk_length,
             "cmp_topk_length": cmp_topk_length,
@@ -3711,10 +3729,8 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
             "max_seqlen_q": max_seqlen_q,
             "max_seqlen_ori_kv": max_seqlen_ori_kv,
             "max_seqlen_cmp_kv": max_seqlen_cmp_kv,
-            "topk": K if template_run_mode in ("CSA", "ORI_CMP_SPARSE") else 0,
-            "ori_topk": K1
-            if template_run_mode in ("ORI_SPARSE", "ORI_CMP_SPARSE")
-            else 0,
+            "topk": cmp_topk,
+            "ori_topk": ori_topk,
             "cmp_ratio": cmp_ratio
             if template_run_mode not in ("SWA", "ORI_SPARSE")
             else 1,

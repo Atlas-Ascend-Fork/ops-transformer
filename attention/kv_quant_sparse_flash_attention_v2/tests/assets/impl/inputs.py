@@ -82,7 +82,6 @@ class KvQuantSparseFlashAttentionV2InputAdapter:
         attention_mode,
         quant_scale_repo_mode,
         tile_size,
-        return_softmax_lse,
         rope_head_dim,
     ):
         expected = {
@@ -96,7 +95,6 @@ class KvQuantSparseFlashAttentionV2InputAdapter:
             "attention_mode": attention_mode,
             "quant_scale_repo_mode": quant_scale_repo_mode,
             "tile_size": tile_size,
-            "return_softmax_lse": return_softmax_lse,
             "rope_head_dim": rope_head_dim,
         }
         mismatches = {
@@ -141,7 +139,7 @@ class KvQuantSparseFlashAttentionV2InputAdapter:
         golden_module = self.golden_module()
         params, pytest_golden = (
             golden_module.KvQuantSparseFlashAttentionV2PytestAdapter.convert_params(
-                kwargs, testcase_name
+                kwargs, testcase_name, return_softmax_lse=return_softmax_lse
             )
         )
         if key_dequant_scale is not None or value_dequant_scale is not None:
@@ -161,7 +159,6 @@ class KvQuantSparseFlashAttentionV2InputAdapter:
             attention_mode,
             quant_scale_repo_mode,
             tile_size,
-            return_softmax_lse,
             rope_head_dim,
         )
         for name, lengths in (
@@ -214,45 +211,6 @@ class KvQuantSparseFlashAttentionV2InputAdapter:
         if sinks is not None:
             self.copy_tensor(sinks, generated.get("sinks"), "sinks")
 
-        reference_inputs = {
-            name: item.detach().cpu().clone() if torch.is_tensor(item) else item
-            for name, item in locals().items()
-            if name
-            in (
-                "query",
-                "key",
-                "value",
-                "sparse_indices",
-                "scale_value",
-                "key_quant_mode",
-                "value_quant_mode",
-                "key_dequant_scale",
-                "value_dequant_scale",
-                "block_table",
-                "actual_seq_lengths_query",
-                "actual_seq_lengths_kv",
-                "sparse_block_size",
-                "layout_query",
-                "layout_kv",
-                "sparse_mode",
-                "attention_mode",
-                "quant_scale_repo_mode",
-                "tile_size",
-                "rope_head_dim",
-                "sinks",
-                "return_softmax_lse",
-            )
-        }
-        reference_inputs.update(
-            {
-                name: kwargs[name]
-                for name in ("pre_tokens", "next_tokens", "key_dtype", "value_dtype")
-                if name in kwargs
-            }
-        )
-        golden_module.CASE_DATA.put(
-            testcase_name, {"reference_inputs": reference_inputs}
-        )
         logging.info(
             "[%s] QSFAV2 CPU inputs ready from pytest: query=%s %s, key=%s %s, "
             "layout=%s/%s, sparse_mode=%s",
