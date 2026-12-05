@@ -210,7 +210,7 @@ ge::graphStatus CompressorTiling::GetNpuInfo()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus CompressorTiling::SetBaseInfo()
+ge::graphStatus CompressorTiling::SetBaseInfo() const
 {
     if (context_->x.shape->GetStorageShape().GetDimNum() == COMPRESSOR_DIM_NUM_3) {
         baseParams_->batchSize = context_->x.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0);
@@ -375,6 +375,29 @@ ge::graphStatus CompressorTiling::CalcWorkSpace()
     return ge::GRAPH_SUCCESS;
 }
 
+std::string CompressorTiling::GetEmptyParaName() const
+{
+    if (context_->wkv.shape->GetStorageShape().GetShapeSize() == 0) {
+        return WKV_NAME;
+    }
+    if (context_->wgate.shape->GetStorageShape().GetShapeSize() == 0) {
+        return WGATE_NAME;
+    }
+    if (context_->stateCache.shape->GetStorageShape().GetShapeSize() == 0) {
+        return STATE_CACHE_NAME;
+    }
+    if (context_->hasApe && context_->ape.shape->GetStorageShape().GetShapeSize() == 0) {
+        return APE_NAME;
+    }
+    if (context_->stateBlockTable.shape->GetStorageShape().GetShapeSize() == 0) {
+        return STATE_BLOCK_TABLE_NAME;
+    }
+    if (context_->x.shape->GetStorageShape().GetShapeSize() == 0) {
+        return X_NAME;
+    }
+    return "";
+}
+
 ge::graphStatus CompressorTiling::CheckEmptyTensor() const
 {
     if ((context_->layout == LayoutType::LAYOUT_BSH &&
@@ -385,24 +408,8 @@ ge::graphStatus CompressorTiling::CheckEmptyTensor() const
          context_->x.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0) == 0)) {
         context_->templateId = TemplateId::EMPTY_X;
     } else {
-        if (context_->x.shape->GetStorageShape().GetShapeSize() == 0 ||
-            context_->wkv.shape->GetStorageShape().GetShapeSize() == 0 ||
-            context_->wgate.shape->GetStorageShape().GetShapeSize() == 0 ||
-            context_->stateCache.shape->GetStorageShape().GetShapeSize() == 0 ||
-            (context_->hasApe && context_->ape.shape->GetStorageShape().GetShapeSize() == 0) ||
-            context_->stateBlockTable.shape->GetStorageShape().GetShapeSize() == 0) {
-            std::string emptyParaName = X_NAME;
-            if (context_->wkv.shape->GetStorageShape().GetShapeSize() == 0) {
-                emptyParaName = WKV_NAME;
-            } else if (context_->wgate.shape->GetStorageShape().GetShapeSize() == 0) {
-                emptyParaName = WGATE_NAME;
-            } else if (context_->stateCache.shape->GetStorageShape().GetShapeSize() == 0) {
-                emptyParaName = STATE_CACHE_NAME;
-            } else if (context_->hasApe && context_->ape.shape->GetStorageShape().GetShapeSize() == 0) {
-                emptyParaName = APE_NAME;
-            } else if (context_->stateBlockTable.shape->GetStorageShape().GetShapeSize() == 0) {
-                emptyParaName = STATE_BLOCK_TABLE_NAME;
-            }
+        const std::string emptyParaName = GetEmptyParaName();
+        if (!emptyParaName.empty()) {
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                 context_->opName, emptyParaName, "0",
                 emptyParaName + " shape size is 0, only x dim B or S (BSH) / T (TH) supports to be 0");
@@ -894,7 +901,7 @@ ge::graphStatus CompressorTiling::SetAttrInfo()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus CompressorTiling::CheckShapeConsistency() const
+std::vector<DimExpectation> CompressorTiling::GetInputDimExpectations() const
 {
     const uint64_t coffD = static_cast<uint64_t>(coff_) * baseParams_->headDim;
     // 期望值表：遍历比对，不再手写 || 长链
@@ -921,53 +928,69 @@ ge::graphStatus CompressorTiling::CheckShapeConsistency() const
         expectList.push_back({STATE_CACHE_NAME, context_->stateCache.shape, COMPRESSOR_DIM_INDEX_1,
                               pageAttentionParams_->blockSize, "blockSize"});
     }
+    return expectList;
+}
 
-    // 输出 tensor 维度：Sr 为压缩块数（BSH: ceil(seqSize/cmpRatio)；TH: min(T, T/cmpRatio + batchSize)），
-    // compressDim = coff*cmpRatio，headDim = wkv.dim0/coff（即 baseParams_->headDim）
+void CompressorTiling::SetBshOutputDimExpectations(std::vector<DimExpectation>& expectList) const
+{
     const uint64_t compressDim = static_cast<uint64_t>(coff_) * baseParams_->cmpRatio;
     const uint64_t headDimExpect = baseParams_->headDim;
     const uint64_t batchSizeExpect = baseParams_->batchSize;
-    uint64_t srExpect = 0;
-    if (context_->layout == LayoutType::LAYOUT_BSH) {
-        srExpect = (static_cast<uint64_t>(baseParams_->seqSize) + baseParams_->cmpRatio - 1U) / baseParams_->cmpRatio;
+    const uint64_t srExpect =
+        (static_cast<uint64_t>(baseParams_->seqSize) + baseParams_->cmpRatio - 1U) / baseParams_->cmpRatio;
+    expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_0, batchSizeExpect, "batchSize"});
+    expectList.push_back(
+        {CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_1, srExpect, "ceil(seqSize/cmpRatio)"});
+    expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_2, headDimExpect, "headDim"});
+    if (gradEnabled_) {
         expectList.push_back(
-            {CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_0, batchSizeExpect, "batchSize"});
+            {SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_0, batchSizeExpect, "batchSize"});
+        expectList.push_back({SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_1, srExpect,
+                              "ceil(seqSize/cmpRatio)"});
         expectList.push_back(
-            {CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_1, srExpect, "ceil(seqSize/cmpRatio)"});
-        expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_2, headDimExpect, "headDim"});
-        if (gradEnabled_) {
-            expectList.push_back({SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_0,
-                                  batchSizeExpect, "batchSize"});
-            expectList.push_back({SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_1, srExpect,
-                                  "ceil(seqSize/cmpRatio)"});
-            expectList.push_back({SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_2, compressDim,
-                                  "coff*cmpRatio"});
-            expectList.push_back(
-                {SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_3, headDimExpect, "headDim"});
-            expectList.push_back({KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_0, batchSizeExpect, "batchSize"});
-            expectList.push_back(
-                {KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_1, srExpect, "ceil(seqSize/cmpRatio)"});
-            expectList.push_back({KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_2, compressDim, "coff*cmpRatio"});
-            expectList.push_back({KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_3, headDimExpect, "headDim"});
-        }
-    } else {
-        const uint64_t tokenSize = baseParams_->tokenSize;
-        srExpect = std::min(tokenSize, tokenSize / baseParams_->cmpRatio + batchSizeExpect);
-        expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_0, srExpect,
+            {SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_2, compressDim, "coff*cmpRatio"});
+        expectList.push_back(
+            {SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_3, headDimExpect, "headDim"});
+        expectList.push_back({KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_0, batchSizeExpect, "batchSize"});
+        expectList.push_back({KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_1, srExpect, "ceil(seqSize/cmpRatio)"});
+        expectList.push_back({KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_2, compressDim, "coff*cmpRatio"});
+        expectList.push_back({KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_3, headDimExpect, "headDim"});
+    }
+}
+
+void CompressorTiling::SetThOutputDimExpectations(std::vector<DimExpectation>& expectList) const
+{
+    const uint64_t compressDim = static_cast<uint64_t>(coff_) * baseParams_->cmpRatio;
+    const uint64_t headDimExpect = baseParams_->headDim;
+    const uint64_t batchSizeExpect = baseParams_->batchSize;
+    const uint64_t tokenSize = baseParams_->tokenSize;
+    const uint64_t srExpect = std::min(tokenSize, tokenSize / baseParams_->cmpRatio + batchSizeExpect);
+    expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_0, srExpect,
+                          "min(tokenSize, tokenSize/cmpRatio+batchSize)"});
+    expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_1, headDimExpect, "headDim"});
+    if (gradEnabled_) {
+        expectList.push_back({SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_0, srExpect,
                               "min(tokenSize, tokenSize/cmpRatio+batchSize)"});
-        expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_1, headDimExpect, "headDim"});
-        if (gradEnabled_) {
-            expectList.push_back({SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_0, srExpect,
-                                  "min(tokenSize, tokenSize/cmpRatio+batchSize)"});
-            expectList.push_back({SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_1, compressDim,
-                                  "coff*cmpRatio"});
-            expectList.push_back(
-                {SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_2, headDimExpect, "headDim"});
-            expectList.push_back({KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_0, srExpect,
-                                  "min(tokenSize, tokenSize/cmpRatio+batchSize)"});
-            expectList.push_back({KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_1, compressDim, "coff*cmpRatio"});
-            expectList.push_back({KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_2, headDimExpect, "headDim"});
-        }
+        expectList.push_back(
+            {SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_1, compressDim, "coff*cmpRatio"});
+        expectList.push_back(
+            {SOFTMAX_SCORE_NAME, context_->softmaxScore.shape, COMPRESSOR_DIM_INDEX_2, headDimExpect, "headDim"});
+        expectList.push_back({KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_0, srExpect,
+                              "min(tokenSize, tokenSize/cmpRatio+batchSize)"});
+        expectList.push_back({KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_1, compressDim, "coff*cmpRatio"});
+        expectList.push_back({KV_NAME, context_->kv.shape, COMPRESSOR_DIM_INDEX_2, headDimExpect, "headDim"});
+    }
+}
+
+ge::graphStatus CompressorTiling::CheckShapeConsistency() const
+{
+    std::vector<DimExpectation> expectList = GetInputDimExpectations();
+    // 输出 tensor 维度：Sr 为压缩块数（BSH: ceil(seqSize/cmpRatio)；TH: min(T, T/cmpRatio + batchSize)），
+    // compressDim = coff*cmpRatio，headDim = wkv.dim0/coff（即 baseParams_->headDim）
+    if (context_->layout == LayoutType::LAYOUT_BSH) {
+        SetBshOutputDimExpectations(expectList);
+    } else {
+        SetThOutputDimExpectations(expectList);
     }
 
     for (const auto& expect : expectList) {

@@ -208,7 +208,7 @@ ge::graphStatus QuantCompressorTiling::GetNpuInfo()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantCompressorTiling::SetBaseInfo()
+ge::graphStatus QuantCompressorTiling::SetBaseInfo() const
 {
     if (context_->x.shape->GetStorageShape().GetDimNum() == COMPRESSOR_DIM_NUM_3) {
         baseParams_->batchSize = context_->x.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0);
@@ -895,7 +895,7 @@ ge::graphStatus QuantCompressorTiling::SetAttrInfo()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus QuantCompressorTiling::CheckShapeConsistency() const
+std::vector<DimExpectation> QuantCompressorTiling::GetInputDimExpectations() const
 {
     const uint64_t coffD = static_cast<uint64_t>(coff_) * baseParams_->headDim;
     // 期望值表：遍历比对，不再手写 || 长链
@@ -925,25 +925,41 @@ ge::graphStatus QuantCompressorTiling::CheckShapeConsistency() const
         expectList.push_back({STATE_CACHE_NAME, context_->stateCache.shape, COMPRESSOR_DIM_INDEX_1,
                               pageAttentionParams_->blockSize, "blockSize"});
     }
+    return expectList;
+}
 
+void QuantCompressorTiling::SetBshOutputDimExpectations(std::vector<DimExpectation>& expectList) const
+{
+    const uint64_t headDimExpect = baseParams_->headDim;
+    const uint64_t srExpect =
+        (static_cast<uint64_t>(baseParams_->seqSize) + baseParams_->cmpRatio - 1U) / baseParams_->cmpRatio;
+    expectList.push_back(
+        {CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_0, baseParams_->batchSize, "batchSize"});
+    expectList.push_back(
+        {CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_1, srExpect, "ceil(seqSize/cmpRatio)"});
+    expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_2, headDimExpect, "headDim"});
+}
+
+void QuantCompressorTiling::SetThOutputDimExpectations(std::vector<DimExpectation>& expectList) const
+{
+    const uint64_t headDimExpect = baseParams_->headDim;
+    const uint64_t tokenSize = baseParams_->tokenSize;
+    const uint64_t srExpect = std::min(tokenSize, tokenSize / baseParams_->cmpRatio + baseParams_->batchSize);
+    expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_0, srExpect,
+                          "min(tokenSize, tokenSize/cmpRatio+batchSize)"});
+    expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_1, headDimExpect, "headDim"});
+}
+
+ge::graphStatus QuantCompressorTiling::CheckShapeConsistency() const
+{
+    std::vector<DimExpectation> expectList = GetInputDimExpectations();
     // 输出 cmp_kv 维度：BSH [batchSize, Sr, headDim] / TH [Sr, headDim]。
     // Sr（压缩块数）与 PTA register_fake / infershape 约定一致，可精确推导：
     //   BSH: ceil(seqSize / cmpRatio)；TH: min(tokenSize, tokenSize / cmpRatio + batchSize)
-    const uint64_t headDimExpect = baseParams_->headDim;
-    uint64_t srExpect = 0;
     if (context_->layout == LayoutType::LAYOUT_BSH) {
-        srExpect = (static_cast<uint64_t>(baseParams_->seqSize) + baseParams_->cmpRatio - 1U) / baseParams_->cmpRatio;
-        expectList.push_back(
-            {CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_0, baseParams_->batchSize, "batchSize"});
-        expectList.push_back(
-            {CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_1, srExpect, "ceil(seqSize/cmpRatio)"});
-        expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_2, headDimExpect, "headDim"});
+        SetBshOutputDimExpectations(expectList);
     } else {
-        const uint64_t tokenSize = baseParams_->tokenSize;
-        srExpect = std::min(tokenSize, tokenSize / baseParams_->cmpRatio + baseParams_->batchSize);
-        expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_0, srExpect,
-                              "min(tokenSize, tokenSize/cmpRatio+batchSize)"});
-        expectList.push_back({CMP_KV_NAME, context_->cmpKv.shape, COMPRESSOR_DIM_INDEX_1, headDimExpect, "headDim"});
+        SetThOutputDimExpectations(expectList);
     }
 
     for (const auto& expect : expectList) {
