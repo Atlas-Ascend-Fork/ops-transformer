@@ -670,7 +670,9 @@ static ge::graphStatus getDRQKShapeInfo(gert::TilingContext* context, TilingInfo
     if (tilingInfoDRQK.isDequant) {
         OP_CHECK_IF(wsDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "weight_scale"), return ge::GRAPH_FAILED);
     }
-    tilingInfoDRQK.hiddenSizeUpBtyeAlign = UpAlign(tilingInfoDRQK.hiddenBtyeSize, BLOCK_SIZE);
+    // Align each RoPE half-head to 32B so FP16 D%32==16 kernels reserve exact UB for padded half-heads.
+    const int64_t halfHiddenByteSize = (tilingInfoDRQK.hiddenSize / BASE_2) * tilingInfoDRQK.inputBtyeSize;
+    tilingInfoDRQK.hiddenSizeUpBtyeAlign = BASE_2 * UpAlign(halfHiddenByteSize, BLOCK_SIZE);
     tilingInfoDRQK.hiddenSizeUpOutBtyeAlign = UpAlign(tilingInfoDRQK.hiddenSize * FP32_BYTE, BLOCK_SIZE);
 
     tilingInfoDRQK.hiddenSizeUpCastBtyeAlign = UpAlign(tilingInfoDRQK.hiddenSize * INT8_BYTE, BLOCK_SIZE);

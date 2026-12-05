@@ -70,6 +70,8 @@ struct queType<half> {
 template <typename XTYPE, typename BIASTYPE, typename COSTYPE>
 class RopeQuantKvcacheV2 {
 public:
+    using RopeT = typename queType<COSTYPE>::type;
+
     __aicore__ inline RopeQuantKvcacheV2(const DequantRopeQuantKvcacheTilingData* tilingData)
     {
         this->cacheSeqlen = tilingData->cacheSeqlen;
@@ -117,6 +119,18 @@ public:
         coreCalcSLastNum = coreCalcSNum - (coreCalcSLoop - 1) * OnceUBMaxS;
         uint64_t onceB = GetCeilInt(OnceUBMaxS, seqlen);
         uint64_t kvDataNum = OnceUBMaxS * this->kvHeadNum * this->hiddenSize; // 8*128
+        halfSize = hiddenSize / ROPE_LAST_DIM_SPLIT;
+        const int64_t ropeBlockElems = BLOCK_SIZE / static_cast<int64_t>(sizeof(RopeT));
+        this->halfSizeAlign = GetCeilInt(static_cast<int64_t>(halfSize), ropeBlockElems) * ropeBlockElems;
+        this->ropeHeadStride = ROPE_LAST_DIM_SPLIT * this->halfSizeAlign;
+        this->ropePadMode = (this->halfSizeAlign != static_cast<int64_t>(halfSize));
+        this->qRopeHidden = this->qHeadNum * this->ropeHeadStride;
+        this->kRopeHidden = this->kvHeadNum * this->ropeHeadStride;
+        uint64_t qRopeDataNum = OnceUBMaxS * this->qRopeHidden;
+        uint64_t kvRopeDataNum = OnceUBMaxS * this->kRopeHidden;
+        this->cacheRowElems = this->kvHeadNum * this->hiddenSize;
+        this->cacheRowAlign = GetCeilInt(this->cacheRowElems, BLOCK_SIZE) * BLOCK_SIZE;
+        uint64_t cacheBufNum = OnceUBMaxS * this->cacheRowAlign;
         uint64_t qkvBlockOffset = sCoreOffset * (this->qHiddenSize + this->kHiddenSize + this->vHiddenSize);
         uint64_t cossinBlockOffset = sCoreOffset * this->hiddenSize;
         uint64_t kvCacheBlockOffset = bOffset * this->cacheSeqlen * this->kvHeadNum * this->hiddenSize;
@@ -168,8 +182,8 @@ public:
         }
 
         if constexpr (IsSameType<COSTYPE, half>::value && !IsSameType<XTYPE, int32_t>::value) {
-            pipe.InitBuffer(qQueue, BUFFER_NUM, qDataNum * sizeof(half));
-            pipe.InitBuffer(kQueue, BUFFER_NUM, kvDataNum * sizeof(half));
+            pipe.InitBuffer(qQueue, BUFFER_NUM, qRopeDataNum * sizeof(half));
+            pipe.InitBuffer(kQueue, BUFFER_NUM, kvRopeDataNum * sizeof(half));
             pipe.InitBuffer(vQueue, BUFFER_NUM, kvDataNum * sizeof(half));
         } else {
             pipe.InitBuffer(qQueue, BUFFER_NUM, qDataNum * sizeof(float));
@@ -203,9 +217,9 @@ public:
             pipe.InitBuffer(wsQueue, this->inputHiddenSize * sizeof(float));
         }
 
-        pipe.InitBuffer(sinQueue, BUFFER_NUM, OnceUBMaxS * this->hiddenSize * sizeof(typename queType<COSTYPE>::type));
-        pipe.InitBuffer(cosQueue, BUFFER_NUM, OnceUBMaxS * this->hiddenSize * sizeof(typename queType<COSTYPE>::type));
-        pipe.InitBuffer(qOutQueue, BUFFER_NUM, qDataNum * sizeof(typename queType<COSTYPE>::type));
+        pipe.InitBuffer(sinQueue, BUFFER_NUM, OnceUBMaxS * this->ropeHeadStride * sizeof(RopeT));
+        pipe.InitBuffer(cosQueue, BUFFER_NUM, OnceUBMaxS * this->ropeHeadStride * sizeof(RopeT));
+        pipe.InitBuffer(qOutQueue, BUFFER_NUM, qRopeDataNum * sizeof(RopeT));
 
         pipe.InitBuffer(scaleKQueue, this->kHiddenSize * sizeof(float));
         pipe.InitBuffer(scaleVQueue, this->kHiddenSize * sizeof(float));
@@ -214,8 +228,8 @@ public:
 
         pipe.InitBuffer(tmpBuf0, kvDataNum * sizeof(float));
 
-        pipe.InitBuffer(kCacheOutQueue, BUFFER_NUM, kvDataNum * sizeof(int8_t));
-        pipe.InitBuffer(vCacheOutQueue, BUFFER_NUM, kvDataNum * sizeof(int8_t));
+        pipe.InitBuffer(kCacheOutQueue, BUFFER_NUM, cacheBufNum * sizeof(int8_t));
+        pipe.InitBuffer(vCacheOutQueue, BUFFER_NUM, cacheBufNum * sizeof(int8_t));
 
         eventIdMTE2ToS = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE2_S>());
         eventIdVToMTE3V = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>());
@@ -223,11 +237,11 @@ public:
         eventIdMTE3ToMTE2K = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>());
         eventIdMTE2ToMTE3V = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE3>());
         eventIdMTE3ToMTE2V = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>());
-        halfSize = hiddenSize / ROPE_LAST_DIM_SPLIT;
-        oneRepeatNum = ONE_REPEAT_SIZE / sizeof(typename queType<COSTYPE>::type);
-        repeatStride = hiddenSize * sizeof(typename queType<COSTYPE>::type) / BLOCK_SIZE;
+        oneRepeatNum = ONE_REPEAT_SIZE / sizeof(RopeT);
+        repeatStride = this->ropeHeadStride * static_cast<int64_t>(sizeof(RopeT)) / BLOCK_SIZE;
         hRepeatTime = this->kvHeadNum * hiddenSize / FP32_ONE_REPEAT_NUM;
-        repeatStrideF = this->kvHeadNum * hiddenSize * sizeof(float) / BLOCK_SIZE;
+        hRepeatAligned = (this->kvHeadNum * hiddenSize % FP32_ONE_REPEAT_NUM == 0) ? 1 : 0;
+        repeatStrideF = this->kvHeadNum * hiddenSize * static_cast<int64_t>(sizeof(float)) / BLOCK_SIZE;
     }
 
     __aicore__ inline void Process()
@@ -320,6 +334,57 @@ public:
     }
 
 private:
+    __aicore__ inline void CastCache(LocalTensor<int8_t> dst, LocalTensor<half> src, int64_t onceS)
+    {
+        if (this->cacheRowAlign == this->cacheRowElems) {
+            Cast(dst, src, RoundMode::CAST_NONE, onceS * this->cacheRowElems);
+            return;
+        }
+        for (int64_t r = 0; r < onceS; ++r) {
+            Cast(dst[r * this->cacheRowAlign], src[r * this->cacheRowElems], RoundMode::CAST_NONE, this->cacheRowElems);
+        }
+    }
+
+    __aicore__ inline void AddRopeHalfHeads(LocalTensor<RopeT> dst, LocalTensor<RopeT> src0, LocalTensor<RopeT> src1,
+                                            int64_t totalHalves)
+    {
+        if (totalHalves <= 0) {
+            return;
+        }
+        const int64_t halfStrideBlk = this->halfSizeAlign * static_cast<int64_t>(sizeof(RopeT)) / BLOCK_SIZE;
+        if (halfSize <= oneRepeatNum && halfStrideBlk <= MAX_UINT8) {
+            AscendC::SetMaskNorm();
+            SetVectorMask<RopeT>(halfSize);
+            const uint8_t repStride = static_cast<uint8_t>(halfStrideBlk);
+            for (int64_t done = 0; done < totalHalves; done += MAX_UINT8) {
+                int64_t cnt = AscendC::Std::min(totalHalves - done, MAX_UINT8);
+                int64_t off = done * this->halfSizeAlign;
+                Add<RopeT, false>(dst[off], src0[off], src1[off], halfSize, static_cast<uint8_t>(cnt),
+                                  {1, 1, 1, repStride, repStride, repStride});
+            }
+        } else {
+            for (int64_t h = 0; h < totalHalves; ++h) {
+                int64_t off = h * this->halfSizeAlign;
+                Add(dst[off], src0[off], src1[off], halfSize);
+            }
+        }
+    }
+
+    __aicore__ inline void copyCacheRows(GlobalTensor<int8_t>& cacheGm, const LocalTensor<int8_t>& src,
+                                         int64_t dstOffset, int64_t srcIndex, int64_t sNum)
+    {
+        if (sNum <= 0) {
+            return;
+        }
+        if (this->cacheRowAlign == this->cacheRowElems) {
+            DataCopy(cacheGm[dstOffset], src[srcIndex * this->cacheRowAlign], sNum * this->cacheRowElems);
+            return;
+        }
+        DataCopyExtParams cacheCopyParams = {static_cast<uint16_t>(sNum), static_cast<uint32_t>(this->cacheRowElems), 0,
+                                             0, 0};
+        DataCopyPad(cacheGm[dstOffset], src[srcIndex * this->cacheRowAlign], cacheCopyParams);
+    }
+
     __aicore__ inline void copyOutcache(int64_t bIndex, int64_t sNum, int64_t sIndex, int64_t sIndexUb,
                                         LocalTensor<int8_t> vOut, LocalTensor<int8_t> kOut)
     {
@@ -335,21 +400,14 @@ private:
                     }
                 }
                 if (!hasLaterSameBlock) {
-                    DataCopy(vCacheGm[index * this->kvHeadNum * this->hiddenSize],
-                             vOut[sIndexUb * this->kvHeadNum * this->hiddenSize],
-                             sNum * this->kvHeadNum * this->hiddenSize);
-                    DataCopy(kCacheGm[index * this->kvHeadNum * this->hiddenSize],
-                             kOut[sIndexUb * this->kvHeadNum * this->hiddenSize],
-                             sNum * this->kvHeadNum * this->hiddenSize);
+                    copyCacheRows(vCacheGm, vOut, index * this->cacheRowElems, sIndexUb, sNum);
+                    copyCacheRows(kCacheGm, kOut, index * this->cacheRowElems, sIndexUb, sNum);
                 }
             }
         } else {
-            DataCopy(vCacheGm[((bOffset + bIndex) * this->cacheSeqlen + index + sIndex) * this->kvHeadNum *
-                              this->hiddenSize],
-                     vOut[sIndexUb * this->kvHeadNum * this->hiddenSize], sNum * this->kvHeadNum * this->hiddenSize);
-            DataCopy(kCacheGm[((bOffset + bIndex) * this->cacheSeqlen + index + sIndex) * this->kvHeadNum *
-                              this->hiddenSize],
-                     kOut[sIndexUb * this->kvHeadNum * this->hiddenSize], sNum * this->kvHeadNum * this->hiddenSize);
+            int64_t dstOffset = ((bOffset + bIndex) * this->cacheSeqlen + index + sIndex) * this->cacheRowElems;
+            copyCacheRows(vCacheGm, vOut, dstOffset, sIndexUb, sNum);
+            copyCacheRows(kCacheGm, kOut, dstOffset, sIndexUb, sNum);
         }
     }
 
@@ -360,8 +418,18 @@ private:
         LocalTensor<COSTYPE> cosInUb = cosQueue.AllocTensor<COSTYPE>();
         LocalTensor<COSTYPE> sinInUb = sinQueue.AllocTensor<COSTYPE>();
 
-        DataCopy(cosInUb[cosUbOffset], cosGm[cosOffset], onceS * this->hiddenSize);
-        DataCopy(sinInUb[cosUbOffset], sinGm[cosOffset], onceS * this->hiddenSize);
+        if (this->ropePadMode) {
+            if constexpr (IsSameType<COSTYPE, half>::value) {
+                DataCopyExtParams cosPadParams = {static_cast<uint16_t>(onceS * ROPE_LAST_DIM_SPLIT),
+                                                  static_cast<uint32_t>(this->halfSize * sizeof(half)), 0, 0, 0};
+                DataCopyPadExtParams<COSTYPE> cosPadExt{};
+                DataCopyPad(cosInUb, cosGm[cosOffset], cosPadParams, cosPadExt);
+                DataCopyPad(sinInUb, sinGm[cosOffset], cosPadParams, cosPadExt);
+            }
+        } else {
+            DataCopy(cosInUb[cosUbOffset], cosGm[cosOffset], onceS * this->hiddenSize);
+            DataCopy(sinInUb[cosUbOffset], sinGm[cosOffset], onceS * this->hiddenSize);
+        }
 
         sinQueue.EnQue(sinInUb);
         cosQueue.EnQue(cosInUb);
@@ -392,15 +460,41 @@ private:
         }
 
         LocalTensor<XTYPE> qCopyInUb = qQueue.AllocTensor<XTYPE>();
-        DataCopyPad(qCopyInUb[qUbOffset], inputGm[sOffset * inputHiddenSize], dataCopyParamsQ_, padParamsQ_);
+        if (this->ropePadMode && IsSameType<XTYPE, half>::value && IsSameType<COSTYPE, half>::value) {
+            if constexpr (IsSameType<XTYPE, half>::value) {
+                if (this->qHeadNum > 0) {
+                    DataCopyExtParams qRowPad = {static_cast<uint16_t>(this->qHeadNum * ROPE_LAST_DIM_SPLIT),
+                                                 static_cast<uint32_t>(this->halfSize * sizeof(half)), 0, 0, 0};
+                    for (int64_t r = 0; r < onceS; ++r) {
+                        DataCopyPad(qCopyInUb[r * this->qRopeHidden], inputGm[(sOffset + r) * inputHiddenSize], qRowPad,
+                                    padParamsQ_);
+                    }
+                }
+            }
+        } else {
+            DataCopyPad(qCopyInUb[qUbOffset], inputGm[sOffset * inputHiddenSize], dataCopyParamsQ_, padParamsQ_);
+        }
 
         if (this->ifKVout == true) {
             WaitFlag<HardEvent::MTE3_MTE2>(eventIdMTE3ToMTE2K);
         }
 
         LocalTensor<XTYPE> kCopyInUb = kQueue.AllocTensor<XTYPE>();
-        DataCopyPad(kCopyInUb[kUbOffset], inputGm[sOffset * inputHiddenSize + qHiddenSize], dataCopyParamsK_,
-                    padParamsK_);
+        if (this->ropePadMode && IsSameType<XTYPE, half>::value && IsSameType<COSTYPE, half>::value) {
+            if constexpr (IsSameType<XTYPE, half>::value) {
+                if (this->kvHeadNum > 0) {
+                    DataCopyExtParams kRowPad = {static_cast<uint16_t>(this->kvHeadNum * ROPE_LAST_DIM_SPLIT),
+                                                 static_cast<uint32_t>(this->halfSize * sizeof(half)), 0, 0, 0};
+                    for (int64_t r = 0; r < onceS; ++r) {
+                        DataCopyPad(kCopyInUb[r * this->kRopeHidden],
+                                    inputGm[(sOffset + r) * inputHiddenSize + qHiddenSize], kRowPad, padParamsK_);
+                    }
+                }
+            }
+        } else {
+            DataCopyPad(kCopyInUb[kUbOffset], inputGm[sOffset * inputHiddenSize + qHiddenSize], dataCopyParamsK_,
+                        padParamsK_);
+        }
 
         kQueue.EnQue(kCopyInUb);
         qQueue.EnQue(qCopyInUb);
@@ -417,11 +511,11 @@ private:
 
         if (this->hiddenSize > ROPE_LAST_DIM_SPLIT * oneRepeatNum || repeatStride > MAX_UINT8 || onceS > MAX_UINT8) {
             for (uint64_t r = 0; r < onceS; r++) {
-                Muls(sinUb[r * hiddenSize], sinUb[r * hiddenSize], (typename queType<COSTYPE>::type) - 1.0, halfSize);
+                Muls(sinUb[r * this->ropeHeadStride], sinUb[r * this->ropeHeadStride], (RopeT)-1.0, halfSize);
             }
         } else {
-            Muls(sinUb, sinUb, (typename queType<COSTYPE>::type) - 1.0, halfSize, onceS,
-                 {1, 1, repeatStride, repeatStride});
+            const uint8_t repStride = static_cast<uint8_t>(repeatStride);
+            Muls(sinUb, sinUb, (RopeT)-1.0, halfSize, onceS, {1, 1, repStride, repStride});
         }
         int64_t firstS = GetRem(sCoreOffset, seqlen);
         int64_t firstStepSeq = seqlen - firstS < onceS ? seqlen - firstS : onceS;
@@ -433,6 +527,9 @@ private:
         kCopyInUb = kQueue.DeQue<XTYPE>();
         qCopyInUb = qQueue.DeQue<XTYPE>();
 
+        LocalTensor<float> tmpBufFP32 = tmpBuf0.Get<float>();
+        LocalTensor<RopeT> qOutUb = qOutQueue.AllocTensor<RopeT>();
+
         if constexpr (IsSameType<XTYPE, int32_t>::value) {
             dequantUb(kCopyInUb[kUbOffset], kBiasUb, kWsUb, onceS, this->kHiddenSize);
             dequantUb(qCopyInUb[qUbOffset], qBiasUb, qWsUb, onceS, this->qHiddenSize);
@@ -443,69 +540,98 @@ private:
                 LocalTensor<float> kInF32Ub = kCopyInUb.template ReinterpretCast<float>();
                 LocalTensor<float> qInF32Ub = qCopyInUb.template ReinterpretCast<float>();
                 PipeBarrier<PIPE_V>();
-                Cast(kInUb, kInF32Ub, RoundMode::CAST_RINT, onceS * this->kHiddenSize);
-                Cast(qInUb, qInF32Ub, RoundMode::CAST_RINT, onceS * this->qHiddenSize);
+                if (this->ropePadMode) {
+                    // Cast compact FP32 half-heads into disjoint zero-initialized padded FP16 buffers, then copy back.
+                    LocalTensor<half> kTmpF16 = tmpBufFP32.template ReinterpretCast<half>();
+                    Duplicate<half>(kTmpF16, static_cast<half>(0), onceS * this->kRopeHidden);
+                    Duplicate<half>(qOutUb, static_cast<half>(0), onceS * this->qRopeHidden);
+                    PipeBarrier<PIPE_V>();
+                    const int64_t totalKHalves = onceS * this->kvHeadNum * ROPE_LAST_DIM_SPLIT;
+                    for (int64_t h = 0; h < totalKHalves; ++h) {
+                        Cast(kTmpF16[h * this->halfSizeAlign], kInF32Ub[h * halfSize], RoundMode::CAST_RINT, halfSize);
+                    }
+                    const int64_t totalQHalves = onceS * this->qHeadNum * ROPE_LAST_DIM_SPLIT;
+                    for (int64_t h = 0; h < totalQHalves; ++h) {
+                        Cast(qOutUb[h * this->halfSizeAlign], qInF32Ub[h * halfSize], RoundMode::CAST_RINT, halfSize);
+                    }
+                    PipeBarrier<PIPE_V>();
+                    DataCopy(kInUb, kTmpF16, onceS * this->kRopeHidden);
+                    DataCopy(qInUb, qOutUb, onceS * this->qRopeHidden);
+                } else {
+                    Cast(kInUb, kInF32Ub, RoundMode::CAST_RINT, onceS * this->kHiddenSize);
+                    Cast(qInUb, qInF32Ub, RoundMode::CAST_RINT, onceS * this->qHiddenSize);
+                }
                 PipeBarrier<PIPE_V>();
             }
         }
-        LocalTensor<typename queType<COSTYPE>::type> kInUb =
-            kCopyInUb.template ReinterpretCast<typename queType<COSTYPE>::type>();
-        LocalTensor<typename queType<COSTYPE>::type> qInUb =
-            qCopyInUb.template ReinterpretCast<typename queType<COSTYPE>::type>();
+        LocalTensor<RopeT> kInUb = kCopyInUb.template ReinterpretCast<RopeT>();
+        LocalTensor<RopeT> qInUb = qCopyInUb.template ReinterpretCast<RopeT>();
         if constexpr (IsSameType<XTYPE, bfloat16_t>::value) {
             Cast(kInUb, kCopyInUb[kUbOffset], RoundMode::CAST_NONE, onceS * this->kHiddenSize);
             Cast(qInUb, qCopyInUb[qUbOffset], RoundMode::CAST_NONE, onceS * this->qHiddenSize);
             PipeBarrier<PIPE_V>();
         }
 
-        LocalTensor<float> tmpBufFP32 = tmpBuf0.Get<float>();
-        LocalTensor<typename queType<COSTYPE>::type> qOutUb = qOutQueue.AllocTensor<typename queType<COSTYPE>::type>();
-
         // k rope
-        LocalTensor<typename queType<COSTYPE>::type> kOutUbF16 =
-            tmpBufFP32.template ReinterpretCast<typename queType<COSTYPE>::type>();
+        LocalTensor<RopeT> kOutUbF16 = tmpBufFP32.template ReinterpretCast<RopeT>();
 
         if (halfSize <= oneRepeatNum && kvHeadNum == 1 && repeatStride < MAX_UINT8 && onceS < MAX_UINT8) {
             AscendC::SetMaskNorm();
-            SetVectorMask<typename queType<COSTYPE>::type>(halfSize);
+            SetVectorMask<RopeT>(halfSize);
+            const uint8_t repStride = static_cast<uint8_t>(repeatStride);
 
-            Mul<typename queType<COSTYPE>::type, false>(kOutUbF16, kInUb[halfSize], sinUb, halfSize, onceS,
-                                                        {1, 1, 1, repeatStride, repeatStride, repeatStride});
-            Mul<typename queType<COSTYPE>::type, false>(kOutUbF16[halfSize], kInUb, sinUb[halfSize], halfSize, onceS,
-                                                        {1, 1, 1, repeatStride, repeatStride, repeatStride});
+            Mul<RopeT, false>(kOutUbF16, kInUb[this->halfSizeAlign], sinUb, halfSize, onceS,
+                              {1, 1, 1, repStride, repStride, repStride});
+            Mul<RopeT, false>(kOutUbF16[this->halfSizeAlign], kInUb, sinUb[this->halfSizeAlign], halfSize, onceS,
+                              {1, 1, 1, repStride, repStride, repStride});
             PipeBarrier<PIPE_V>();
-            Mul<typename queType<COSTYPE>::type, false>(kInUb, kInUb, cosUb, halfSize, onceS,
-                                                        {1, 1, 1, repeatStride, repeatStride, repeatStride});
-            Mul<typename queType<COSTYPE>::type, false>(kInUb[halfSize], kInUb[halfSize], cosUb[halfSize], halfSize,
-                                                        onceS, {1, 1, 1, repeatStride, repeatStride, repeatStride});
+            Mul<RopeT, false>(kInUb, kInUb, cosUb, halfSize, onceS, {1, 1, 1, repStride, repStride, repStride});
+            Mul<RopeT, false>(kInUb[this->halfSizeAlign], kInUb[this->halfSizeAlign], cosUb[this->halfSizeAlign],
+                              halfSize, onceS, {1, 1, 1, repStride, repStride, repStride});
         } else {
             for (uint64_t loopS = 0; loopS < onceS; loopS++) {
+                int64_t cosBase = static_cast<int64_t>(loopS) * this->ropeHeadStride;
                 for (uint64_t loopH = 0; loopH < this->kvHeadNum; loopH++) {
-                    Mul(kOutUbF16[(loopS * this->kvHeadNum + loopH) * this->hiddenSize],
-                        kInUb[(loopS * this->kvHeadNum + loopH) * this->hiddenSize + halfSize],
-                        sinUb[loopS * this->hiddenSize], halfSize);
-                    Mul(kOutUbF16[(loopS * this->kvHeadNum + loopH) * this->hiddenSize + halfSize],
-                        kInUb[(loopS * this->kvHeadNum + loopH) * this->hiddenSize],
-                        sinUb[loopS * this->hiddenSize + halfSize], halfSize);
+                    int64_t base = static_cast<int64_t>(loopS * this->kvHeadNum + loopH) * this->ropeHeadStride;
+                    Mul(kOutUbF16[base], kInUb[base + this->halfSizeAlign], sinUb[cosBase], halfSize);
+                    Mul(kOutUbF16[base + this->halfSizeAlign], kInUb[base], sinUb[cosBase + this->halfSizeAlign],
+                        halfSize);
                 }
             }
             PipeBarrier<PIPE_V>();
             for (uint64_t loopS = 0; loopS < onceS; loopS++) {
+                int64_t cosBase = static_cast<int64_t>(loopS) * this->ropeHeadStride;
                 for (uint64_t loopH = 0; loopH < this->kvHeadNum; loopH++) {
-                    Mul(kInUb[(loopS * this->kvHeadNum + loopH) * this->hiddenSize],
-                        kInUb[(loopS * this->kvHeadNum + loopH) * this->hiddenSize], cosUb[loopS * this->hiddenSize],
-                        hiddenSize);
+                    int64_t base = static_cast<int64_t>(loopS * this->kvHeadNum + loopH) * this->ropeHeadStride;
+                    if (this->ropePadMode) {
+                        Mul(kInUb[base], kInUb[base], cosUb[cosBase], halfSize);
+                        Mul(kInUb[base + this->halfSizeAlign], kInUb[base + this->halfSizeAlign],
+                            cosUb[cosBase + this->halfSizeAlign], halfSize);
+                    } else {
+                        Mul(kInUb[base], kInUb[base], cosUb[cosBase], hiddenSize);
+                    }
                 }
             }
         }
         PipeBarrier<PIPE_V>();
 
-        if constexpr (IsSameType<typename queType<COSTYPE>::type, float>::value) {
+        if constexpr (IsSameType<RopeT, float>::value) {
             Add(tmpBufFP32, kOutUbF16, kInUb, onceS * this->kHiddenSize);
         } else {
-            Add(kInUb, kOutUbF16, kInUb, onceS * this->kHiddenSize);
+            if (this->ropePadMode) {
+                AddRopeHalfHeads(kInUb, kOutUbF16, kInUb, onceS * this->kvHeadNum * ROPE_LAST_DIM_SPLIT);
+            } else {
+                Add(kInUb, kOutUbF16, kInUb, onceS * this->kHiddenSize);
+            }
             PipeBarrier<PIPE_V>();
-            Cast(tmpBufFP32, kInUb, RoundMode::CAST_NONE, onceS * this->kHiddenSize);
+            if (this->ropePadMode) {
+                const int64_t totalKHalves = onceS * this->kvHeadNum * ROPE_LAST_DIM_SPLIT;
+                for (int64_t h = 0; h < totalKHalves; ++h) {
+                    Cast(tmpBufFP32[h * halfSize], kInUb[h * this->halfSizeAlign], RoundMode::CAST_NONE, halfSize);
+                }
+            } else {
+                Cast(tmpBufFP32, kInUb, RoundMode::CAST_NONE, onceS * this->kHiddenSize);
+            }
         }
 
         if (this->ifKVout == true) {
@@ -516,7 +642,18 @@ private:
             }
             SetFlag<HardEvent::V_MTE3>(eventIdVToMTE3K);
             WaitFlag<HardEvent::V_MTE3>(eventIdVToMTE3K);
-            DataCopy(outputKGm[sOffset * this->kHiddenSize], kRealOut, onceS * this->kHiddenSize);
+            if (this->ropePadMode) {
+                if constexpr (IsSameType<COSTYPE, half>::value) {
+                    if (this->kvHeadNum > 0) {
+                        DataCopyExtParams kOutPad = {
+                            static_cast<uint16_t>(onceS * this->kvHeadNum * ROPE_LAST_DIM_SPLIT),
+                            static_cast<uint32_t>(this->halfSize * sizeof(half)), 0, 0, 0};
+                        DataCopyPad(outputKGm[sOffset * this->kHiddenSize], kRealOut, kOutPad);
+                    }
+                }
+            } else {
+                DataCopy(outputKGm[sOffset * this->kHiddenSize], kRealOut, onceS * this->kHiddenSize);
+            }
             SetFlag<HardEvent::MTE3_MTE2>(eventIdMTE3ToMTE2K);
         }
         // k quant
@@ -525,20 +662,22 @@ private:
 
         PipeBarrier<PIPE_V>();
 
-        if (onceS * this->kvHeadNum < MAX_UINT8 && repeatStrideF < MAX_UINT8) {
+        if (onceS * this->kvHeadNum < MAX_UINT8 && repeatStrideF < MAX_UINT8 && this->hRepeatAligned == 1) {
             AscendC::SetMaskNorm();
             SetVectorMask<float>(FP32_ONE_REPEAT_NUM);
             for (uint32_t r = 0; r < hRepeatTime; r++) {
-                Div<float, false>(tmpBufFP32[r * FP32_ONE_REPEAT_NUM], tmpBufFP32[r * FP32_ONE_REPEAT_NUM],
-                                  quantScaleKUb[r * FP32_ONE_REPEAT_NUM], FP32_ONE_REPEAT_NUM, onceS,
-                                  {1, 1, 1, repeatStrideF, repeatStrideF, 0});
+                Div<float, false>(
+                    tmpBufFP32[r * FP32_ONE_REPEAT_NUM], tmpBufFP32[r * FP32_ONE_REPEAT_NUM],
+                    quantScaleKUb[r * FP32_ONE_REPEAT_NUM], FP32_ONE_REPEAT_NUM, onceS,
+                    {1, 1, 1, static_cast<uint8_t>(repeatStrideF), static_cast<uint8_t>(repeatStrideF), 0});
             }
             PipeBarrier<PIPE_V>();
             if (this->hasOffsetK == true) {
                 for (uint32_t r = 0; r < hRepeatTime; r++) {
-                    Add<float, false>(tmpBufFP32[r * FP32_ONE_REPEAT_NUM], tmpBufFP32[r * FP32_ONE_REPEAT_NUM],
-                                      offsetKUb[r * FP32_ONE_REPEAT_NUM], FP32_ONE_REPEAT_NUM, onceS,
-                                      {1, 1, 1, repeatStrideF, repeatStrideF, 0});
+                    Add<float, false>(
+                        tmpBufFP32[r * FP32_ONE_REPEAT_NUM], tmpBufFP32[r * FP32_ONE_REPEAT_NUM],
+                        offsetKUb[r * FP32_ONE_REPEAT_NUM], FP32_ONE_REPEAT_NUM, onceS,
+                        {1, 1, 1, static_cast<uint8_t>(repeatStrideF), static_cast<uint8_t>(repeatStrideF), 0});
                 }
             }
         } else {
@@ -566,7 +705,7 @@ private:
         PipeBarrier<PIPE_V>();
         Cast(kOutF16, kOutUbS16, RoundMode::CAST_NONE, onceS * this->kHiddenSize);
         PipeBarrier<PIPE_V>();
-        Cast(kOutUbS8, kOutF16, RoundMode::CAST_NONE, onceS * this->kHiddenSize);
+        CastCache(kOutUbS8, kOutF16, onceS);
         PipeBarrier<PIPE_V>();
         kCacheOutQueue.EnQue(kOutUbS8);
         LocalTensor<int8_t> kOut = kCacheOutQueue.DeQue<int8_t>();
@@ -586,50 +725,59 @@ private:
 
         if (halfSize <= oneRepeatNum && repeatStride < MAX_UINT8 && this->qHeadNum < MAX_UINT8) {
             AscendC::SetMaskNorm();
-            SetVectorMask<typename queType<COSTYPE>::type>(halfSize);
+            SetVectorMask<RopeT>(halfSize);
+            const uint8_t repStride = static_cast<uint8_t>(repeatStride);
             for (uint64_t r = 0; r < onceS; r++) {
-                Mul<typename queType<COSTYPE>::type, false>(
-                    qOutUb[r * this->qHiddenSize], qInUb[r * this->qHiddenSize + halfSize], sinUb[r * this->hiddenSize],
-                    halfSize, this->qHeadNum, {1, 1, 1, repeatStride, repeatStride, 0});
-                Mul<typename queType<COSTYPE>::type, false>(qOutUb[r * this->qHiddenSize + halfSize],
-                                                            qInUb[r * this->qHiddenSize],
-                                                            sinUb[r * this->hiddenSize + halfSize], halfSize,
-                                                            this->qHeadNum, {1, 1, 1, repeatStride, repeatStride, 0});
+                Mul<RopeT, false>(qOutUb[r * this->qRopeHidden], qInUb[r * this->qRopeHidden + this->halfSizeAlign],
+                                  sinUb[r * this->ropeHeadStride], halfSize, this->qHeadNum,
+                                  {1, 1, 1, repStride, repStride, 0});
+                Mul<RopeT, false>(qOutUb[r * this->qRopeHidden + this->halfSizeAlign], qInUb[r * this->qRopeHidden],
+                                  sinUb[r * this->ropeHeadStride + this->halfSizeAlign], halfSize, this->qHeadNum,
+                                  {1, 1, 1, repStride, repStride, 0});
             }
             PipeBarrier<PIPE_V>();
             for (uint32_t r = 0; r < onceS; r++) {
-                Mul<typename queType<COSTYPE>::type, false>(qInUb[r * this->qHiddenSize], qInUb[r * this->qHiddenSize],
-                                                            cosUb[r * this->hiddenSize], halfSize, this->qHeadNum,
-                                                            {1, 1, 1, repeatStride, repeatStride, 0});
-                Mul<typename queType<COSTYPE>::type, false>(qInUb[r * this->qHiddenSize + halfSize],
-                                                            qInUb[r * this->qHiddenSize + halfSize],
-                                                            cosUb[r * this->hiddenSize + halfSize], halfSize,
-                                                            this->qHeadNum, {1, 1, 1, repeatStride, repeatStride, 0});
+                Mul<RopeT, false>(qInUb[r * this->qRopeHidden], qInUb[r * this->qRopeHidden],
+                                  cosUb[r * this->ropeHeadStride], halfSize, this->qHeadNum,
+                                  {1, 1, 1, repStride, repStride, 0});
+                Mul<RopeT, false>(qInUb[r * this->qRopeHidden + this->halfSizeAlign],
+                                  qInUb[r * this->qRopeHidden + this->halfSizeAlign],
+                                  cosUb[r * this->ropeHeadStride + this->halfSizeAlign], halfSize, this->qHeadNum,
+                                  {1, 1, 1, repStride, repStride, 0});
             }
         } else {
             for (uint64_t loopS = 0; loopS < onceS; loopS++) {
+                int64_t cosBase = static_cast<int64_t>(loopS) * this->ropeHeadStride;
                 for (uint64_t loopH = 0; loopH < this->qHeadNum; loopH++) {
-                    Mul(qOutUb[(loopS * this->qHeadNum + loopH) * this->hiddenSize],
-                        qInUb[(loopS * this->qHeadNum + loopH) * this->hiddenSize + halfSize],
-                        sinUb[loopS * this->hiddenSize], halfSize);
-                    Mul(qOutUb[(loopS * this->qHeadNum + loopH) * this->hiddenSize + halfSize],
-                        qInUb[(loopS * this->qHeadNum + loopH) * this->hiddenSize],
-                        sinUb[loopS * this->hiddenSize + halfSize], halfSize);
+                    int64_t base = static_cast<int64_t>(loopS * this->qHeadNum + loopH) * this->ropeHeadStride;
+                    Mul(qOutUb[base], qInUb[base + this->halfSizeAlign], sinUb[cosBase], halfSize);
+                    Mul(qOutUb[base + this->halfSizeAlign], qInUb[base], sinUb[cosBase + this->halfSizeAlign],
+                        halfSize);
                 }
             }
             PipeBarrier<PIPE_V>();
             for (uint64_t loopS = 0; loopS < onceS; loopS++) {
+                int64_t cosBase = static_cast<int64_t>(loopS) * this->ropeHeadStride;
                 for (uint64_t loopH = 0; loopH < this->qHeadNum; loopH++) {
-                    Mul(qInUb[(loopS * this->qHeadNum + loopH) * this->hiddenSize],
-                        qInUb[(loopS * this->qHeadNum + loopH) * this->hiddenSize], cosUb[loopS * this->hiddenSize],
-                        hiddenSize);
+                    int64_t base = static_cast<int64_t>(loopS * this->qHeadNum + loopH) * this->ropeHeadStride;
+                    if (this->ropePadMode) {
+                        Mul(qInUb[base], qInUb[base], cosUb[cosBase], halfSize);
+                        Mul(qInUb[base + this->halfSizeAlign], qInUb[base + this->halfSizeAlign],
+                            cosUb[cosBase + this->halfSizeAlign], halfSize);
+                    } else {
+                        Mul(qInUb[base], qInUb[base], cosUb[cosBase], hiddenSize);
+                    }
                 }
             }
         }
         sinQueue.FreeTensor(sinUb);
         cosQueue.FreeTensor(cosUb);
         PipeBarrier<PIPE_V>();
-        Add(qOutUb, qOutUb, qInUb, onceS * this->qHiddenSize);
+        if (this->ropePadMode) {
+            AddRopeHalfHeads(qOutUb, qOutUb, qInUb, onceS * this->qHeadNum * ROPE_LAST_DIM_SPLIT);
+        } else {
+            Add(qOutUb, qOutUb, qInUb, onceS * this->qHiddenSize);
+        }
         LocalTensor<COSTYPE> qRealOut = qOutUb.template ReinterpretCast<COSTYPE>();
         if constexpr (IsSameType<COSTYPE, bfloat16_t>::value) {
             PipeBarrier<PIPE_V>();
@@ -639,10 +787,20 @@ private:
         PipeBarrier<PIPE_V>();
         qQueue.FreeTensor(qInUb);
         qOutQueue.EnQue(qOutUb);
-        auto qOut = qOutQueue.DeQue<typename queType<COSTYPE>::type>();
+        auto qOut = qOutQueue.DeQue<RopeT>();
         qRealOut = qOut.template ReinterpretCast<COSTYPE>();
 
-        DataCopy(outputGm[sOffset * this->qHiddenSize], qRealOut, onceS * this->qHiddenSize);
+        if (this->ropePadMode) {
+            if constexpr (IsSameType<COSTYPE, half>::value) {
+                if (this->qHeadNum > 0) {
+                    DataCopyExtParams qOutPad = {static_cast<uint16_t>(onceS * this->qHeadNum * ROPE_LAST_DIM_SPLIT),
+                                                 static_cast<uint32_t>(this->halfSize * sizeof(half)), 0, 0, 0};
+                    DataCopyPad(outputGm[sOffset * this->qHiddenSize], qRealOut, qOutPad);
+                }
+            }
+        } else {
+            DataCopy(outputGm[sOffset * this->qHiddenSize], qRealOut, onceS * this->qHiddenSize);
+        }
         qOutQueue.FreeTensor(qOut);
 
         // v quant
@@ -684,20 +842,22 @@ private:
         vQueue.FreeTensor(vCopyInUb);
         PipeBarrier<PIPE_V>();
 
-        if (onceS * this->kvHeadNum < MAX_UINT8 && repeatStrideF < MAX_UINT8) {
+        if (onceS * this->kvHeadNum < MAX_UINT8 && repeatStrideF < MAX_UINT8 && this->hRepeatAligned == 1) {
             AscendC::SetMaskNorm();
             SetVectorMask<float>(FP32_ONE_REPEAT_NUM);
             for (uint32_t r = 0; r < hRepeatTime; r++) {
-                Div<float, false>(tmpBufFP32[r * FP32_ONE_REPEAT_NUM], tmpBufFP32[r * FP32_ONE_REPEAT_NUM],
-                                  quantScaleVUb[r * FP32_ONE_REPEAT_NUM], FP32_ONE_REPEAT_NUM, onceS,
-                                  {1, 1, 1, repeatStrideF, repeatStrideF, 0});
+                Div<float, false>(
+                    tmpBufFP32[r * FP32_ONE_REPEAT_NUM], tmpBufFP32[r * FP32_ONE_REPEAT_NUM],
+                    quantScaleVUb[r * FP32_ONE_REPEAT_NUM], FP32_ONE_REPEAT_NUM, onceS,
+                    {1, 1, 1, static_cast<uint8_t>(repeatStrideF), static_cast<uint8_t>(repeatStrideF), 0});
             }
             PipeBarrier<PIPE_V>();
             if (this->hasOffsetV == true) {
                 for (uint32_t r = 0; r < hRepeatTime; r++) {
-                    Add<float, false>(tmpBufFP32[r * FP32_ONE_REPEAT_NUM], tmpBufFP32[r * FP32_ONE_REPEAT_NUM],
-                                      offsetVUb[r * FP32_ONE_REPEAT_NUM], FP32_ONE_REPEAT_NUM, onceS,
-                                      {1, 1, 1, repeatStrideF, repeatStrideF, 0});
+                    Add<float, false>(
+                        tmpBufFP32[r * FP32_ONE_REPEAT_NUM], tmpBufFP32[r * FP32_ONE_REPEAT_NUM],
+                        offsetVUb[r * FP32_ONE_REPEAT_NUM], FP32_ONE_REPEAT_NUM, onceS,
+                        {1, 1, 1, static_cast<uint8_t>(repeatStrideF), static_cast<uint8_t>(repeatStrideF), 0});
                 }
             }
         } else {
@@ -724,7 +884,7 @@ private:
         LocalTensor<half> vOutUbF16 = tmpBufFP32.template ReinterpretCast<half>();
         Cast(vOutUbF16, vOutUbS16, RoundMode::CAST_NONE, onceS * this->kvHeadNum * this->hiddenSize);
         PipeBarrier<PIPE_V>();
-        Cast(vOutUbS8, vOutUbF16, RoundMode::CAST_NONE, onceS * this->kvHeadNum * this->hiddenSize);
+        CastCache(vOutUbS8, vOutUbF16, onceS);
         PipeBarrier<PIPE_V>();
         vCacheOutQueue.EnQue(vOutUbS8);
         LocalTensor<int8_t> vOut = vCacheOutQueue.DeQue<int8_t>();
@@ -874,7 +1034,12 @@ private:
 
     /* variable */
     uint64_t halfSize;
-    uint8_t repeatStride;
+    int64_t halfSizeAlign;
+    int64_t ropeHeadStride;
+    int64_t qRopeHidden;
+    int64_t kRopeHidden;
+    bool ropePadMode;
+    int64_t repeatStride;
     int64_t cacheSeqlen;
     int64_t seqlen;
     int64_t frontCoreNum;
@@ -909,7 +1074,10 @@ private:
     int64_t asOffset;
     int64_t biasUbOffset;
     int64_t hRepeatTime;
-    uint8_t repeatStrideF;
+    int64_t hRepeatAligned;
+    int64_t repeatStrideF;
+    int64_t cacheRowElems;
+    int64_t cacheRowAlign;
     int64_t ifKVout;
     int64_t isPA;
     int64_t hasBias;
