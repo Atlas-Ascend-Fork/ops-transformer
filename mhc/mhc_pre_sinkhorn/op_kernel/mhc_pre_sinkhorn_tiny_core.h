@@ -256,10 +256,6 @@ private:
         uint64_t mte1MEvent = MTE1_M_EVENT + (l0bLoopIdx_ % L0B_BUF_NUM);
         SetFlag<HardEvent::MTE1_M>(mte1MEvent);
         WaitFlag<HardEvent::MTE1_M>(mte1MEvent);
-        if (isHf32_) {
-            SetHF32Mode(1);
-            SetHF32TransMode(1);
-        }
         for (uint64_t mL0Offset = 0; mL0Offset < mmParams.curML1; mL0Offset += BLOCK_CUBE) {
             MmadParams mmadParams;
             mmadParams.m = BLOCK_CUBE;
@@ -273,7 +269,6 @@ private:
                  l0b_[(l0bLoopIdx_ % L0B_BUF_NUM) * TINY_L0AB_BUF_OFFSET + mL0Offset * CeilAlign(kL0Size, 8)],
                  mmadParams);
         }
-        SetHF32Mode(0);
     }
 
     __aicore__ inline void MmadAB(uint64_t kGmOffset, uint64_t kL0Size, bool isLastK, const MmParams& mmParams)
