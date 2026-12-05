@@ -86,6 +86,8 @@ private:
     // 硬约束（baseM·baseK·dtype ≤ L0A、baseN·baseK·dtype ≤ L0B）保证必然满足，仍超限即档位本身
     // 病态，报错拒绝（同 3rd gmm_qbmm_tiling "L1 space overflow" 处置）
     ge::graphStatus FitApaceMmTileToL1(uint32_t baseM, uint32_t baseN, uint32_t baseK, uint32_t& stepK) const;
+    ge::graphStatus PostTilingForLegacy();
+    ge::graphStatus PostTilingForHcomm();
 
     Mc2Tiling::AllGatherMatmulTilingDataV2 allGatherMatmulTilingDataV2Self_;
     Mc2Tiling::AllGatherMatmulTilingDataV2* allGatherMatmulTilingDataV2_;
