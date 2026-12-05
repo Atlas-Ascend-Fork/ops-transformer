@@ -157,12 +157,12 @@ public:
             LayoutBInL1 layoutBInL1 = LayoutBInL1::template MakeLayout<ElementB>(kActual, nActual);
 
             uint32_t processSize = 0;
-            uint32_t nBlockOffset = nowNIdx * blockSize;
+            uint64_t nBlockOffset = static_cast<uint64_t>(nowNIdx) * blockSize;
             uint32_t currentSelectYIdx = nBlockOffset / y;
             uint32_t currentYoffset = nBlockOffset % y;
 
             uint32_t currentYIdx = gSelectIdx.GetValue(currentSelectYIdx);
-            uint32_t offsetInKV = currentYIdx * y + currentYoffset;
+            uint64_t offsetInKV = static_cast<uint64_t>(currentYIdx) * y + currentYoffset;
 
             AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1KvPingPongFlag);
 
@@ -196,7 +196,7 @@ public:
                     }
                     currentYoffset = 0;
                     currentYIdx = gSelectIdx.GetValue(currentSelectYIdx);
-                    offsetInKV = currentYIdx * y;
+                    offsetInKV = static_cast<uint64_t>(currentYIdx) * y;
                 }
             }
             AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1KvPingPongFlag);

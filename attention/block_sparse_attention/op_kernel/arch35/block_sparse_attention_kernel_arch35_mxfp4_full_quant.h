@@ -587,7 +587,8 @@ public:
         uint32_t taskTileNum = static_cast<uint32_t>(CeilDiv(gatheredKvSeqlen, static_cast<int64_t>(kvBaseTile_)));
 
         // O GM offset
-        int64_t qSOffset = static_cast<int64_t>(xBlockIdx) * blockShapeX_ + qSTileIdxCurXBlock * qBaseTile_;
+        int64_t qSOffset =
+            static_cast<int64_t>(xBlockIdx) * blockShapeX_ + static_cast<int64_t>(qSTileIdxCurXBlock) * qBaseTile_;
         if constexpr (qFormat == Format::TND) {
             info.gmOffsetO = batchInfo.oBOffset + qSOffset * strideO_ + qHeadIdx * embed_;
         } else if constexpr (qFormat == Format::BNSD) {

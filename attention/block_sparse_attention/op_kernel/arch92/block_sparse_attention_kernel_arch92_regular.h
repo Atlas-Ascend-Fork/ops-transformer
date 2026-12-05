@@ -125,7 +125,7 @@ public:
         int64_t strideLseN = 0;
         int64_t strideLseS = 0;
         if constexpr (qFormat == Format::TND) {
-            strideQO = qHeads_ * embed_;
+            strideQO = static_cast<int64_t>(qHeads_) * embed_;
             strideLse = qHeads_;
         } else if constexpr (qFormat == Format::BNSD) {
             strideQOB = qHeads_ * qSeqlenAligned_ * embed_; // batch_ stride
@@ -135,16 +135,16 @@ public:
             strideLseN = qSeqlenAligned_;
             strideLseS = 1;
         } else if constexpr (qFormat == Format::BSND) {
-            strideQOB = qSeqlenAligned_ * qHeads_ * embed_; // batch_ stride
-            strideQOS = qHeads_ * embed_;                   // seq stride
-            strideQON = embed_;                             // head stride
+            strideQOB = qSeqlenAligned_ * qHeads_ * embed_;     // batch_ stride
+            strideQOS = static_cast<int64_t>(qHeads_) * embed_; // seq stride
+            strideQON = embed_;                                 // head stride
             strideLseB = qSeqlenAligned_ * qHeads_;
             strideLseS = qHeads_;
             strideLseN = 1;
         }
 
         if constexpr (kvFormat == Format::TND) {
-            strideKV = kvHeads_ * embed_;
+            strideKV = static_cast<int64_t>(kvHeads_) * embed_;
         } else if constexpr (kvFormat == Format::BNSD) {
             strideKVB = kvHeads_ * kvSeqlenAligned_ * embed_; // batch_ stride
             strideKVN = kvSeqlenAligned_ * embed_;            // head stride
@@ -202,9 +202,10 @@ public:
             // corresponding head index of cur task
             // corresponding blockSparseMask gm offset of cur task
             // gmBlockSparseMask has the shape [B, qN, xBlockNumAligned, yBlockNumAligned]
-            int64_t sparseMaskBOffset = curBatch * qHeads_ * xBlockNumAligned_ * yBlockNumAligned_;
-            int64_t sparseMaskNOffset = qHeadIdx * xBlockNumAligned_ * yBlockNumAligned_;
-            int64_t sparseMaskXOffset = xBlockIdx * yBlockNumAligned_;
+            int64_t sparseMaskBOffset =
+                static_cast<int64_t>(curBatch) * qHeads_ * xBlockNumAligned_ * yBlockNumAligned_;
+            int64_t sparseMaskNOffset = static_cast<int64_t>(qHeadIdx) * xBlockNumAligned_ * yBlockNumAligned_;
+            int64_t sparseMaskXOffset = static_cast<int64_t>(xBlockIdx) * yBlockNumAligned_;
             int64_t gmOffsetSparseMask = sparseMaskBOffset + sparseMaskNOffset + sparseMaskXOffset;
             // corresponding Q/K/V/O/Lse gm offset of cur task
             int64_t gmOffsetQ = 0;
@@ -212,11 +213,12 @@ public:
             int64_t gmOffsetV = 0;
             int64_t gmOffsetO = 0;
             int64_t gmOffsetLse = 0;
-            int64_t qSOffset = xBlockIdx * blockShapeX_ + qSTileIdxCurXBlock * qBaseTile_;
+            int64_t qSOffset =
+                static_cast<int64_t>(xBlockIdx) * blockShapeX_ + static_cast<int64_t>(qSTileIdxCurXBlock) * qBaseTile_;
 
             if constexpr (qFormat == Format::TND) {
-                gmOffsetQ = qBOffset + qSOffset * strideQO + qHeadIdx * embed_;
-                gmOffsetO = oBOffset + qSOffset * strideQO + qHeadIdx * embed_;
+                gmOffsetQ = qBOffset + qSOffset * strideQO + static_cast<int64_t>(qHeadIdx) * embed_;
+                gmOffsetO = oBOffset + qSOffset * strideQO + static_cast<int64_t>(qHeadIdx) * embed_;
                 gmOffsetLse = lseBOffset + qSOffset * strideLse + qHeadIdx;
             } else if constexpr (qFormat == Format::BNSD) {
                 qBOffset = curBatch * strideQOB;
@@ -235,8 +237,8 @@ public:
             }
 
             if constexpr (kvFormat == Format::TND) {
-                gmOffsetK = kBOffset + kvHeadIdx * embed_;
-                gmOffsetV = vBOffset + kvHeadIdx * embed_;
+                gmOffsetK = kBOffset + static_cast<int64_t>(kvHeadIdx) * embed_;
+                gmOffsetV = vBOffset + static_cast<int64_t>(kvHeadIdx) * embed_;
             } else if constexpr (kvFormat == Format::BNSD) {
                 kBOffset = curBatch * strideKVB;
                 vBOffset = curBatch * strideKVB;

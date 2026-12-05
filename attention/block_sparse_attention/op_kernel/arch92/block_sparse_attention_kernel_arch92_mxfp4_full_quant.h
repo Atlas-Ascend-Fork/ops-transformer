@@ -525,7 +525,8 @@ public:
 
         // 空任务也要按当前布局写回有效 Q 行，因此先计算 O 的起点和行步长。
         info.qsActBaseTile = qsActBaseTile;
-        int64_t qSOffset = static_cast<int64_t>(xBlockIdx) * blockShapeX_ + qSTileIdxCurXBlock * qBaseTile_;
+        int64_t qSOffset =
+            static_cast<int64_t>(xBlockIdx) * blockShapeX_ + static_cast<int64_t>(qSTileIdxCurXBlock) * qBaseTile_;
         if constexpr (qFormat == Format::TND) {
             info.gmOffsetO = batchInfo.oBOffset + qSOffset * strideO_ + qHeadIdx * embed_;
             info.oShapeCol = static_cast<uint32_t>(strideO_);

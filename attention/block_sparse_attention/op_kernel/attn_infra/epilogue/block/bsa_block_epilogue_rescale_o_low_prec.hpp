@@ -109,10 +109,11 @@ public:
                                      uint32_t proTokenNum, uint32_t epiTokenNum, uint32_t integralHeadNum,
                                      uint32_t qSThisSubBlock, uint32_t embed, uint32_t oHiddenSize)
     {
-        uint32_t innerOGmOffset = 0;
+        uint64_t innerOGmOffset = 0;
         uint32_t innerGOUbOffset = 0;
         if (proTokenNum != 0U) {
-            AscendC::DataCopyPad(gOutput[innerOGmOffset + proTokenIdx * oHiddenSize], goUbTensor[innerGOUbOffset],
+            AscendC::DataCopyPad(gOutput[innerOGmOffset + static_cast<uint64_t>(proTokenIdx) * oHiddenSize],
+                                 goUbTensor[innerGOUbOffset],
                                  AscendC::DataCopyExtParams(proTokenNum, embed * SIZE_OF_16BIT, 0,
                                                             (oHiddenSize - embed) * SIZE_OF_16BIT, 0));
             innerOGmOffset += embed;

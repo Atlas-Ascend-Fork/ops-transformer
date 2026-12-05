@@ -177,8 +177,8 @@ public:
         auto dst = GetTile(l1KTensorTla, tla::MakeCoord(dstStart, 0), tla::MakeShape(rows, embed));
         copy(dst, src);
         const uint32_t half = scaleK / 2;
-        copyGmToL1MxScaleDn2Nz(l1AScaleTensor[kBufId], gKScale, rows, scaleK, srcStart * kvHeadMul * half,
-                               dstStart * half, kvHeadMul);
+        copyGmToL1MxScaleDn2Nz(l1AScaleTensor[kBufId], gKScale, rows, scaleK,
+                               static_cast<uint64_t>(srcStart) * kvHeadMul * half, dstStart * half, kvHeadMul);
     }
 
     // K 数据 + K-scale 融合稀疏 gather：按 gSparseBlockIdx 逐段搬 GM → L1。
@@ -237,7 +237,7 @@ public:
         }
 
         while (dealtLenAccum < kvsActBaseTile && gatheredYBlockIdx < yBlockNumRsvd && oriYBlockIdx < yBlockNumAval) {
-            uint32_t oriStartOffset = oriYBlockIdx * blockShapeY + yBlockInnerStart;
+            uint64_t oriStartOffset = static_cast<uint64_t>(oriYBlockIdx) * blockShapeY + yBlockInnerStart;
             if (oriStartOffset >= kvSeqlenU) {
                 break;
             }
@@ -276,7 +276,7 @@ public:
             auto l1KTile = GetTile(l1KTensorTla, tla::MakeCoord(dealtLenAccum, 0), tla::MakeShape(curDealtLen, embed));
             copyGmToL1K(l1KTile, gKTile);
 
-            uint32_t srcB16Off = oriStartOffset * kvHeadMul * scaleRowHalf;
+            uint64_t srcB16Off = oriStartOffset * kvHeadMul * scaleRowHalf;
             uint32_t dstB16Off = dealtLenAccum * scaleRowHalf;
             copyGmToL1MxScaleDn2Nz(l1AScaleTensor[kBufId], gKScale, curDealtLen, scaleK, srcB16Off, dstB16Off,
                                    kvHeadMul);

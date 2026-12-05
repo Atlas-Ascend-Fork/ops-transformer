@@ -379,22 +379,22 @@ public:
             // strideB = N * S * D, strideN = S * D, strideS = D
             // maxQSeqlen is the third dimension (S) of query shape, set in tiling
             strideQOB = static_cast<uint64_t>(qHeads) * maxQSeqlen * embed; // batch stride
-            strideQON = maxQSeqlen * embed;                                 // head stride
+            strideQON = static_cast<uint64_t>(maxQSeqlen) * embed;          // head stride
             strideQOS = embed;                                              // seq stride
         } else {
             // TND: [T, N, D]
-            strideQO = qHeads * embed;
+            strideQO = static_cast<uint64_t>(qHeads) * embed;
         }
 
         if constexpr (KV_CACHE_LAYOUT == 1) { // BNSD
             // BNSD: [B, N, S, D]
             // maxKvSeqlen is the third dimension (S) of value shape, set in tiling
             strideKVB = static_cast<uint64_t>(kvHeads) * maxKvSeqlen * embed; // batch stride
-            strideKVN = maxKvSeqlen * embed;                                  // head stride
+            strideKVN = static_cast<uint64_t>(maxKvSeqlen) * embed;           // head stride
             strideKVS = embed;                                                // seq stride
         } else {
             // TND: [T, N, D]
-            strideKV = kvHeads * embed;
+            strideKV = static_cast<uint64_t>(kvHeads) * embed;
         }
 
         uint32_t embedRound = AlignUp<uint32_t>(embed, BLOCK_SIZE);
@@ -444,7 +444,7 @@ public:
                     // TND
                     qBOffset += qSeqlen * strideQO;
                     oBOffset += qSeqlen * strideQO;
-                    lseBOffset += qSeqlen * qHeads;
+                    lseBOffset += static_cast<uint64_t>(qSeqlen) * qHeads;
                 }
 
                 if constexpr (!PAGED_CACHE_FLAG) {
@@ -517,16 +517,18 @@ public:
             uint64_t gmOffsetLse = 0;
             if constexpr (QUERY_LAYOUT == 1) { // BNSD_Q: [B, N, S, D]
                 // offset = batch * strideB + head * strideN + seq * strideS
-                uint32_t qSeqOffset = qXIdx * qBlockX + qXInnerIdx * BASIC_BLOCK_SIZE;
+                uint64_t qSeqOffset =
+                    static_cast<uint64_t>(qXIdx) * qBlockX + static_cast<uint64_t>(qXInnerIdx) * BASIC_BLOCK_SIZE;
                 gmOffsetQ = qBOffset + qHeadIdx * strideQON + qSeqOffset * strideQOS;
                 gmOffsetO = oBOffset + qHeadIdx * strideQON + qSeqOffset * strideQOS;
                 // LSE format: [B, N, S] - strideN = maxQSeqlen
                 gmOffsetLse = lseBOffset + static_cast<uint64_t>(qHeadIdx) * maxQSeqlen + qSeqOffset;
             } else {
                 // TND: [T, N, D]
-                uint32_t qSeqOffset = qXIdx * qBlockX + qXInnerIdx * BASIC_BLOCK_SIZE;
-                gmOffsetQ = qBOffset + qSeqOffset * strideQO + qHeadIdx * embed;
-                gmOffsetO = oBOffset + qSeqOffset * strideQO + qHeadIdx * embed;
+                uint64_t qSeqOffset =
+                    static_cast<uint64_t>(qXIdx) * qBlockX + static_cast<uint64_t>(qXInnerIdx) * BASIC_BLOCK_SIZE;
+                gmOffsetQ = qBOffset + qSeqOffset * strideQO + static_cast<uint64_t>(qHeadIdx) * embed;
+                gmOffsetO = oBOffset + qSeqOffset * strideQO + static_cast<uint64_t>(qHeadIdx) * embed;
                 // LSE format: [T, N] - same as Q/O but without D dimension
                 gmOffsetLse = lseBOffset + qSeqOffset * qHeads + qHeadIdx;
             }
@@ -538,8 +540,8 @@ public:
                 gmOffsetV = vBOffset + kvHeadIdx * strideKVN;
             } else {
                 // TND: [T, N, D]
-                gmOffsetK = kBOffset + kvHeadIdx * embed;
-                gmOffsetV = vBOffset + kvHeadIdx * embed;
+                gmOffsetK = kBOffset + static_cast<uint64_t>(kvHeadIdx) * embed;
+                gmOffsetV = vBOffset + static_cast<uint64_t>(kvHeadIdx) * embed;
             }
 
             uint32_t qSBlockSize =
@@ -592,8 +594,8 @@ public:
                         stackSeqTile = pagedBlockSize * blockStackNum;
                     }
                     uint32_t curStackTileMod = stackSeqCount % (PRE_LAUNCH + 1);
-                    uint64_t gmOffsetS = coreIdx * WORKSPACE_BLOCK_SIZE_DB * (PRE_LAUNCH + 1) +
-                                         curStackTileMod * WORKSPACE_BLOCK_SIZE_DB;
+                    uint64_t gmOffsetS = static_cast<uint64_t>(coreIdx) * WORKSPACE_BLOCK_SIZE_DB * (PRE_LAUNCH + 1) +
+                                         static_cast<uint64_t>(curStackTileMod) * WORKSPACE_BLOCK_SIZE_DB;
                     GemmCoord actualBlockShapeQK{rowNum, stackSeqTile, embed};
                     LayoutS layOutS(rowNum, stackSeqTile, stackSeqTilePad);
 #ifdef __DAV_C220_CUBE__
@@ -630,14 +632,15 @@ public:
                         stackSeqTile = pagedBlockSize * blockStackNum;
                     }
                     uint32_t curStackTileMod = (stackSeqCount - PRE_LAUNCH) % (PRE_LAUNCH + 1);
-                    uint64_t gmOffsetOTmp = coreIdx * WORKSPACE_BLOCK_SIZE_DB * (PRE_LAUNCH + 1) +
-                                            curStackTileMod * WORKSPACE_BLOCK_SIZE_DB;
+                    uint64_t gmOffsetOTmp =
+                        static_cast<uint64_t>(coreIdx) * WORKSPACE_BLOCK_SIZE_DB * (PRE_LAUNCH + 1) +
+                        static_cast<uint64_t>(curStackTileMod) * WORKSPACE_BLOCK_SIZE_DB;
                     GemmCoord actualBlockShapePV{rowNum, embed, stackSeqTile};
                     LayoutOTmp layoutOTmp(rowNum, embed, embedRound);
 #ifdef __DAV_C220_CUBE__
                     LayoutP layoutPTemp(rowNum, stackSeqTile, stackSeqTilePad);
-                    uint64_t gmOffsetP = coreIdx * WORKSPACE_BLOCK_SIZE_DB * (PRE_LAUNCH + 1) +
-                                         curStackTileMod * WORKSPACE_BLOCK_SIZE_DB;
+                    uint64_t gmOffsetP = static_cast<uint64_t>(coreIdx) * WORKSPACE_BLOCK_SIZE_DB * (PRE_LAUNCH + 1) +
+                                         static_cast<uint64_t>(curStackTileMod) * WORKSPACE_BLOCK_SIZE_DB;
                     // For BNSD format, pass strideKVS; for TND, pass strideKV (compile-time)
                     uint64_t actualStrideKVForPV = 0;
                     if constexpr (KV_CACHE_LAYOUT == 1) {

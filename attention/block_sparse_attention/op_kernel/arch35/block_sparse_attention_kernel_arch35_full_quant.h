@@ -133,7 +133,7 @@ public:
         int64_t strideLseS = 0;
 
         if constexpr (qFormat == Format::TND) {
-            strideQO = qHeads_ * embed_;
+            strideQO = static_cast<int64_t>(qHeads_) * embed_;
             strideLse = qHeads_;
         } else if constexpr (qFormat == Format::BNSD) {
             strideQOB = qHeads_ * qSeqlenAligned_ * embed_; // batch_ stride
@@ -143,16 +143,16 @@ public:
             strideLseN = qSeqlenAligned_;
             strideLseS = 1;
         } else if constexpr (qFormat == Format::BSND) {
-            strideQOB = qSeqlenAligned_ * qHeads_ * embed_; // batch_ stride
-            strideQOS = qHeads_ * embed_;                   // seq stride
-            strideQON = embed_;                             // head stride
+            strideQOB = qSeqlenAligned_ * qHeads_ * embed_;     // batch_ stride
+            strideQOS = static_cast<int64_t>(qHeads_) * embed_; // seq stride
+            strideQON = embed_;                                 // head stride
             strideLseB = qSeqlenAligned_ * qHeads_;
             strideLseS = qHeads_;
             strideLseN = 1;
         }
 
         if constexpr (kvFormat == Format::TND) {
-            strideKV = kvHeads_ * embed_;
+            strideKV = static_cast<int64_t>(kvHeads_) * embed_;
         } else if constexpr (kvFormat == Format::BNSD) {
             strideKVB = kvHeads_ * kvSeqlenAligned_ * embed_; // batch_ stride
             strideKVN = kvSeqlenAligned_ * embed_;            // head stride
@@ -206,9 +206,10 @@ public:
             // corresponding head index of cur task
             // corresponding blockSparseMask gm offset of cur task
             // gmBlockSparseMask has the shape [B, qN, xBlockNumAligned, yBlockNumAligned]
-            int64_t sparseMaskBOffset = curBatch * qHeads_ * xBlockNumAligned_ * yBlockNumAligned_;
-            int64_t sparseMaskNOffset = qHeadIdx * xBlockNumAligned_ * yBlockNumAligned_;
-            int64_t sparseMaskXOffset = xBlockIdx * yBlockNumAligned_;
+            int64_t sparseMaskBOffset =
+                static_cast<int64_t>(curBatch) * qHeads_ * xBlockNumAligned_ * yBlockNumAligned_;
+            int64_t sparseMaskNOffset = static_cast<int64_t>(qHeadIdx) * xBlockNumAligned_ * yBlockNumAligned_;
+            int64_t sparseMaskXOffset = static_cast<int64_t>(xBlockIdx) * yBlockNumAligned_;
             int64_t gmOffsetSparseMask = sparseMaskBOffset + sparseMaskNOffset + sparseMaskXOffset;
             // corresponding Q/K/V/O gm offset of cur task
             int64_t gmOffsetQ = 0;
@@ -216,11 +217,12 @@ public:
             int64_t gmOffsetV = 0;
             int64_t gmOffsetO = 0;
             int64_t gmOffsetLse = 0;
-            int64_t qSOffset = xBlockIdx * blockShapeX_ + qSTileIdxCurXBlock * qBaseTile_;
+            int64_t qSOffset =
+                static_cast<int64_t>(xBlockIdx) * blockShapeX_ + static_cast<int64_t>(qSTileIdxCurXBlock) * qBaseTile_;
 
             if constexpr (qFormat == Format::TND) {
-                gmOffsetQ = qBOffset + qSOffset * strideQO + qHeadIdx * embed_;
-                gmOffsetO = oBOffset + qSOffset * strideQO + qHeadIdx * embed_;
+                gmOffsetQ = qBOffset + qSOffset * strideQO + static_cast<int64_t>(qHeadIdx) * embed_;
+                gmOffsetO = oBOffset + qSOffset * strideQO + static_cast<int64_t>(qHeadIdx) * embed_;
                 gmOffsetLse = lseBOffset + qSOffset * strideLse + qHeadIdx;
             } else if constexpr (qFormat == Format::BNSD) {
                 qBOffset = curBatch * strideQOB;
@@ -239,8 +241,8 @@ public:
             }
 
             if constexpr (kvFormat == Format::TND) {
-                gmOffsetK = kBOffset + kvHeadIdx * embed_;
-                gmOffsetV = vBOffset + kvHeadIdx * embed_;
+                gmOffsetK = kBOffset + static_cast<int64_t>(kvHeadIdx) * embed_;
+                gmOffsetV = vBOffset + static_cast<int64_t>(kvHeadIdx) * embed_;
             } else if constexpr (kvFormat == Format::BNSD) {
                 kBOffset = curBatch * strideKVB;
                 vBOffset = curBatch * strideKVB;
@@ -320,8 +322,8 @@ public:
             auto gmVLayoutTla = tla::MakeLayout<ElementV, LayoutV>(vShapeRow, vShapeCol);
             auto gmVTensorTla = tla::MakeTensor(gV[gmOffsetV], gmVLayoutTla, Arch::PositionGM{});
 
-            uint32_t qDequantScaleOffset =
-                curBatch * qHeads_ * xBlockNumAligned_ + qHeadIdx * xBlockNumAligned_ + xBlockIdx;
+            uint64_t qDequantScaleOffset = static_cast<uint64_t>(curBatch) * qHeads_ * xBlockNumAligned_ +
+                                           static_cast<uint64_t>(qHeadIdx) * xBlockNumAligned_ + xBlockIdx;
             float qDequantScaleValue = gQDequantScale.GetValue(qDequantScaleOffset);
 #endif
 #ifdef __DAV_VEC__
@@ -369,10 +371,11 @@ public:
                         gatheredKvSTileIdx, mm1L0ATotalStages_, mm2L0ATotalStages_, kvSLoopNum, true);
                     uint64_t prefixSumL0BStages = CalcCrossMm1Mm2PrefixSumL0ABStages(
                         gatheredKvSTileIdx, mm1L0BTotalStages_, mm2L0BTotalStages_, kvSLoopNum, true);
-                    uint32_t yBlockIndexOffset = (gatheredKvSTileIdx * kvBaseTile_) / blockShapeY_;
+                    uint64_t yBlockIndexOffset =
+                        (static_cast<uint64_t>(gatheredKvSTileIdx) * kvBaseTile_) / blockShapeY_;
                     uint32_t yBlockIndex = gSparseIdx[gmOffsetSparseIdx].GetValue(yBlockIndexOffset);
-                    uint32_t kvDequantScaleOffset =
-                        curBatch * kvHeads_ * yBlockNumAligned_ + kvHeadIdx * yBlockNumAligned_ + yBlockIndex;
+                    uint64_t kvDequantScaleOffset = static_cast<uint64_t>(curBatch) * kvHeads_ * yBlockNumAligned_ +
+                                                    static_cast<uint64_t>(kvHeadIdx) * yBlockNumAligned_ + yBlockIndex;
                     float kDequantScaleValue = gKDequantScale.GetValue(kvDequantScaleOffset);
                     float combinedDeqScalar = qDequantScaleValue * kDequantScaleValue;
                     if constexpr (zNOnlineSoftmax) {
@@ -429,10 +432,12 @@ public:
                         gatheredKvSTileIdxDe, mm1L0ATotalStages_, mm2L0ATotalStages_, kvSLoopNum, false);
                     uint64_t prefixSumL0BStages = CalcCrossMm1Mm2PrefixSumL0ABStages(
                         gatheredKvSTileIdxDe, mm1L0BTotalStages_, mm2L0BTotalStages_, kvSLoopNum, false);
-                    uint32_t yBlockIndexOffsetDe = (gatheredKvSTileIdxDe * kvBaseTile_) / blockShapeY_;
+                    uint64_t yBlockIndexOffsetDe =
+                        (static_cast<uint64_t>(gatheredKvSTileIdxDe) * kvBaseTile_) / blockShapeY_;
                     uint32_t yBlockIndexDe = gSparseIdx[gmOffsetSparseIdx].GetValue(yBlockIndexOffsetDe);
-                    uint32_t kvDequantScaleOffsetDe =
-                        curBatch * kvHeads_ * yBlockNumAligned_ + kvHeadIdx * yBlockNumAligned_ + yBlockIndexDe;
+                    uint64_t kvDequantScaleOffsetDe = static_cast<uint64_t>(curBatch) * kvHeads_ * yBlockNumAligned_ +
+                                                      static_cast<uint64_t>(kvHeadIdx) * yBlockNumAligned_ +
+                                                      yBlockIndexDe;
                     float vDequantScaleValue = gVDequantScale.GetValue(kvDequantScaleOffsetDe);
                     uint64_t deqScalar = static_cast<uint64_t>(*reinterpret_cast<int32_t*>(&vDequantScaleValue));
                     blockMmadPV(gmVTensorTla, ubOTmpTensorTla, gSparseIdx[gmOffsetSparseIdx], actualBlockShapePV,

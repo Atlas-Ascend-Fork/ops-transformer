@@ -31,7 +31,7 @@ struct CopyGmToL1MxScaleDn2NzA5 {
     // headMul   : 头内 token 步长因子（BNSD=1, BSND/TND=N）
     __aicore__ inline void operator()(AscendC::LocalTensor<uint8_t> const& l1Scale,
                                       AscendC::GlobalTensor<uint8_t> const& gScale, uint32_t rows, uint32_t scaleK,
-                                      uint32_t srcB16Off = 0, uint32_t dstB16Off = 0, uint32_t headMul = 1)
+                                      uint64_t srcB16Off = 0, uint32_t dstB16Off = 0, uint32_t headMul = 1)
     {
         uint32_t scaleRowHalf = scaleK / 2;
 
@@ -44,7 +44,7 @@ struct CopyGmToL1MxScaleDn2NzA5 {
         dn2nzParams.dValue = rows;
         dn2nzParams.nValue = scaleRowHalf;
         dn2nzParams.srcDnMatrixStride = 0;
-        dn2nzParams.srcDValue = headMul * scaleRowHalf;
+        dn2nzParams.srcDValue = static_cast<uint64_t>(headMul) * scaleRowHalf;
         dn2nzParams.dstNzC0Stride = scaleRowHalf;
         dn2nzParams.dstNzNStride = 1;
         // dnNum 为 1 时 dstNzMatrixStride 不参与本块地址计算，与 nValue 取同一值。

@@ -123,11 +123,11 @@ public:
             uint32_t nActual = actualShape.n();
 
             uint32_t processSize = 0;
-            uint32_t nBlockOffset = nowNIdx * blockSize;
+            uint64_t nBlockOffset = static_cast<uint64_t>(nowNIdx) * blockSize;
             uint32_t currentSelectYIdx = nBlockOffset / y;
             uint32_t currentYoffset = nBlockOffset % y;
             uint32_t currentYIdx = gSelectIdx.GetValue(currentSelectYIdx);
-            uint32_t offsetInKV = currentYIdx * y + currentYoffset;
+            uint64_t offsetInKV = static_cast<uint64_t>(currentYIdx) * y + currentYoffset;
 
             while (processSize < kActual && currentSelectYIdx < selectNum && currentYIdx < kvYBlockNum &&
                    offsetInKV < kvSeqlen) {
@@ -160,7 +160,7 @@ public:
                     }
                     currentYoffset = 0;
                     currentYIdx = gSelectIdx.GetValue(currentSelectYIdx);
-                    offsetInKV = currentYIdx * y;
+                    offsetInKV = static_cast<uint64_t>(currentYIdx) * y;
                 }
             }
         }

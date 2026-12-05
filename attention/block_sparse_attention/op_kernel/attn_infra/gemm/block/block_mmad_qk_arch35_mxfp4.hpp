@@ -183,11 +183,11 @@ public:
         nd2nz.nValue = rows;
         nd2nz.dValue = kEmbed / 2;
         nd2nz.srcNdMatrixStride = 0;
-        nd2nz.srcDValue = kvHeadMul * (kEmbed / 2);
+        nd2nz.srcDValue = static_cast<uint64_t>(kvHeadMul) * (kEmbed / 2);
         nd2nz.dstNzC0Stride = parentRows;
         nd2nz.dstNzNStride = 1;
         nd2nz.dstNzMatrixStride = 0;
-        const uint32_t srcOff = srcStart * kvHeadMul * kEmbed;
+        const uint64_t srcOff = static_cast<uint64_t>(srcStart) * kvHeadMul * kEmbed;
         const uint32_t dstOff = (dstStart >> 4) * kFractal;
         AscendC::DataCopy(l1KTensorTla.data()[dstOff], gKTensorTla.data()[srcOff], nd2nz);
 
@@ -199,11 +199,12 @@ public:
         dn2nz.dValue = rows;
         dn2nz.nValue = kScaleHalf;
         dn2nz.srcDnMatrixStride = 0;
-        dn2nz.srcDValue = kvHeadMul * kScaleHalf;
+        dn2nz.srcDValue = static_cast<uint64_t>(kvHeadMul) * kScaleHalf;
         dn2nz.dstNzC0Stride = kScaleHalf;
         dn2nz.dstNzNStride = 1;
         dn2nz.dstNzMatrixStride = 0;
-        AscendC::DataCopy(l1ScaleB16[dstStart * kScaleHalf], gScaleB16[srcStart * kvHeadMul * kScaleHalf], dn2nz);
+        AscendC::DataCopy(l1ScaleB16[dstStart * kScaleHalf],
+                          gScaleB16[static_cast<uint64_t>(srcStart) * kvHeadMul * kScaleHalf], dn2nz);
     }
 
     template <class TensorK, class TensorL1K>
@@ -223,8 +224,8 @@ public:
         auto dst = GetTile(l1KTensorTla, tla::MakeCoord(dstStart, 0), tla::MakeShape(rows, embed));
         copy(dst, src);
         const uint32_t half = scaleK / 2;
-        copyGmToL1MxScaleDn2Nz(l1AScaleTensor[kBufId], gKScale, rows, scaleK, srcStart * kvHeadMul * half,
-                               dstStart * half, kvHeadMul);
+        copyGmToL1MxScaleDn2Nz(l1AScaleTensor[kBufId], gKScale, rows, scaleK,
+                               static_cast<uint64_t>(srcStart) * kvHeadMul * half, dstStart * half, kvHeadMul);
     }
 
     // K 数据 + K-scale 融合稀疏 gather：按 gSparseBlockIdx 逐段搬 GM → L1。
@@ -283,7 +284,7 @@ public:
         }
 
         while (dealtLenAccum < kvsActBaseTile && gatheredYBlockIdx < yBlockNumRsvd && oriYBlockIdx < yBlockNumAval) {
-            uint32_t oriStartOffset = oriYBlockIdx * blockShapeY + yBlockInnerStart;
+            uint64_t oriStartOffset = static_cast<uint64_t>(oriYBlockIdx) * blockShapeY + yBlockInnerStart;
             if (oriStartOffset >= kvSeqlenU) {
                 break;
             }
@@ -322,7 +323,7 @@ public:
             auto l1KTile = GetTile(l1KTensorTla, tla::MakeCoord(dealtLenAccum, 0), tla::MakeShape(curDealtLen, embed));
             copyGmToL1K(l1KTile, gKTile);
 
-            uint32_t srcB16Off = oriStartOffset * kvHeadMul * scaleRowHalf;
+            uint64_t srcB16Off = oriStartOffset * kvHeadMul * scaleRowHalf;
             uint32_t dstB16Off = dealtLenAccum * scaleRowHalf;
             copyGmToL1MxScaleDn2Nz(l1AScaleTensor[kBufId], gKScale, curDealtLen, scaleK, srcB16Off, dstB16Off,
                                    kvHeadMul);
