@@ -90,7 +90,7 @@
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnMoeTokenUnpermuteWithRoutingMapGradGetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnMoeTokenUnpermuteWithRoutingMapGrad”接口执行计算。
 
-```c++
+```cpp
 aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGradGetWorkspaceSize(
     const aclTensor*   unpermutedTokensGrad,
     const aclTensor*   outIndex,
@@ -106,7 +106,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGradGetWorkspaceSize(
     aclOpExecutor**    executor)
 ```
 
-```c++
+```cpp
 aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGrad(
     void*          workspace,
     uint64_t       workspaceSize,
@@ -147,7 +147,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGrad(
     <td>-</td>
     <td>BFLOAT16、FLOAT16、FLOAT</td>
     <td>ND</td>
-    <td>(tokens_num，hidden_size)。</td>
+    <td>(tokens_num,hidden_size)。</td>
     <td>√</td>
     </tr>
     <tr>
@@ -183,7 +183,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGrad(
     <tr>
     <td>permutedTokensOptional（aclTensor*）</td>
     <td>可选输入</td>
-    <td>当输入probsOptional为空指针时不需要此输入，应该传入空指针。</td>
+    <td>当输入probsOptional为空指针时不需要此输入，应该传入空指针。计算公式中的permutedTokensOptional，代表正向输出permutedTokens的取值。</td>
     <td>数据类型与unpermutedTokensGrad相同。</td>
     <td>BFLOAT16、FLOAT16、FLOAT</td>
     <td>ND</td>
@@ -233,7 +233,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGrad(
     <tr>
     <td>probsGradOutOptional（aclTensor*）</td>
     <td>可选输出</td>
-    <td>未输入probsOptional时为空指针。输入probs的梯度。</td>
+    <td>未输入probsOptional时为空指针。输入probsOptional的梯度。</td>
     <td>数据类型与probsOptional相同。</td>
     <td>BFLOAT16、FLOAT16、FLOAT</td>
     <td>ND</td>
@@ -386,7 +386,6 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGrad(
 #include <vector>
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_token_unpermute_with_routing_map_grad.h"
-#include <iostream>
 
 #define CHECK_RET(cond, return_expr)                                           \
   do {                                                                         \

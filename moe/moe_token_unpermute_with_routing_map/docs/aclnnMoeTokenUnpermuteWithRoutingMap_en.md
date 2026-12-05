@@ -49,11 +49,11 @@
   (1) When probs is not None and paddedMode is true:
 
   $$
-  permuteProbs  [i//capacity,sortedIndices[i]]=probs[i]
+  permuteProbs [i//capacity,sortedIndices[i]]=probs[i]
   $$
 
   $$
-  permutedTokens = permutedTokens  * permuteProbs
+  permutedTokens = permutedTokens * permuteProbs
   $$
 
   $$
@@ -75,7 +75,7 @@
   $$
 
   $$
-  permutedTokens = permutedTokens  * permuteProbs
+  permutedTokens = permutedTokens * permuteProbs
   $$
 
   $$
@@ -84,7 +84,7 @@
 
   $$
   if sortedIndices[i] >= 0:
-      unpermutedTokens[i//topK\_num] += permutedTokens[sortedIndices[i]] * permuteProbs[i]
+      unpermutedTokens[i//topK\_num] += permutedTokens[sortedIndices[i]]
   $$
 
   (3) When probs is None and paddedMode is true:
@@ -129,7 +129,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMap(
   void             *workspace,
   uint64_t          workspaceSize,
   aclOpExecutor    *executor,
-  const aclrtStream stream)
+  const aclrtStream stream);
 ```
 
 ## aclnnMoeTokenUnpermuteWithRoutingMapGetWorkspaceSize
@@ -171,8 +171,8 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMap(
     <tr>
       <td>sortedIndices (aclTensor*)</td>
       <td>Input</td>
-      <td>Represents the mapping between input and output gradients.</td>
-      <td>If paddedMode is false, the index value range must be [0, tokens_num * topK_num - 1].<br>If paddedMode is true, the index value range is [0, tokens_num - 1].</td>
+      <td>Represents the mapping between input and output tokens.</td>
+      <td>If paddedMode is false, valid indices range from 0 to tokens_num * topK_num - 1, inclusive. Unused slots contain -1.<br>If paddedMode is true, the index value range is [0, tokens_num - 1].</td>
       <td>INT32</td>
       <td>ND</td>
       <td>If paddedMode is false: (tokens_num * topK_num)<br>If paddedMode is true: (experts_num * capacity)</td>
@@ -255,7 +255,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMap(
       <td>Same as probsOptional.</td>
       <td>BFLOAT16, FLOAT16, FLOAT</td>
       <td>ND</td>
-      <td>1</td>
+      <td>Same as probsOptional.</td>
       <td>√</td>
     </tr>
     <tr>
@@ -457,7 +457,7 @@ int main() {
     void* outIndexDeviceAddr = nullptr;
     void* permuteTokenIdDeviceAddr = nullptr;
     void* permuteProbsDeviceAddr = nullptr;
-    //in
+    // Declare input tensor pointers.
     aclTensor* permutedTokens = nullptr;
     aclTensor* sortedIndices = nullptr;
     aclTensor* routingMapOptional = nullptr;

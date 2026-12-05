@@ -41,7 +41,7 @@
 
     $$x_2 = x_{slice}[..., 1::2]$$
 
-    $$x_{rotate} = \text{cat}(-x_2, x_1)$$
+    $$x_{rotate}[..., ::2] = -x_2, \quad x_{rotate}[..., 1::2] = x_1$$
 
     $$x_{out} = x_{slice} \cdot \cos + x_{rotate} \cdot \sin$$
 
@@ -115,7 +115,9 @@ Defaults to a deterministic implementation.
     slice_start = 0
     slice_end = 64
 
+    # x is the input tensor (B, S, N, D). The last dimension of r1 (cosine) and r2 (sine) equals the slice length.
     x = torch.randn(B, S, N, D, device="npu", dtype=torch.float16)
+    # Only Atlas A3 and A2 support BS1D for r1 and r2. On Ascend 950, use BSND, B1ND, B11D, or 111D.
     r1 = torch.randn(B, S, 1, slice_end - slice_start, device="npu", dtype=torch.float16)
     r2 = torch.randn(B, S, 1, slice_end - slice_start, device="npu", dtype=torch.float16)
 
