@@ -1895,7 +1895,7 @@ if "Ascend910_93" in properties.name or "Ascend910B" in properties.name:
         ("ds41_diag_min_bs64_int4", TEST_PARAMS["ds41_diag_min_bs64_int4"]),
         ("ds41_diag_min_bs64_int8", TEST_PARAMS["ds41_diag_min_bs64_int8"]),
     ]
-elif "Ascend950" in properties.name:
+elif "Ascend950" in properties.name or "Ascend350" in properties.name:
     ENABLED_PARAMSETS = [
         (name, TEST_PARAMS[name])
         for name in (

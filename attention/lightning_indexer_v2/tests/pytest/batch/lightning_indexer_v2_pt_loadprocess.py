@@ -173,7 +173,6 @@ def test_liv2_process(filepath, device_id=0):
         return_value=return_value,
     )
     torch.npu.synchronize()
-    npu_topk_value, _ = npu_topk_value.sort(dim=-1, descending=True)
     return (
         cpu_result,
         npu_result,

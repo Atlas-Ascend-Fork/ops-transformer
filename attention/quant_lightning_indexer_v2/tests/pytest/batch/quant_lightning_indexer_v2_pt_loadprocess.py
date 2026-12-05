@@ -83,6 +83,8 @@ def _normalize_legacy_pt_data(test_data):
                 max_seqlen_q_meta,
             )
             test_data["max_seqlen_q_meta"] = max_seqlen_q_meta
+    if test_data["layout_key"] == "BSND" and test_data["max_seqlen_k_meta"] == 0:
+        test_data["max_seqlen_k_meta"] = int(test_data["key"].shape[1])
 
 
 def test_qliv2_process(filepath, device_id=0):

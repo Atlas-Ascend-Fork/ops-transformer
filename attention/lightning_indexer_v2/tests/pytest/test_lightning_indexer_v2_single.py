@@ -197,39 +197,43 @@ for paramset_index, (paramset_name, params) in enumerate(ENABLED_PARAMSETS):
             raise ValueError(f"unsupported run_mode: {run_mode}")
         if super_kernel_enabled():
             run_mode = "graph"
+        runners = []
         if run_mode != "graph":
-            cpu_result, npu_result, topk_value, cpu_topk_value, npu_topk_value = (
-                lightning_indexer_v2_golden.liv2_output_single(test_data)
-            )
+            runners.append(("eager", lightning_indexer_v2_golden.liv2_output_single))
         if run_mode != "eager":
-            cpu_result, npu_result, topk_value, cpu_topk_value, npu_topk_value = (
-                lightning_indexer_v2_acl_graph.liv2_output_acl_graph(test_data)
+            runners.append(
+                ("graph", lightning_indexer_v2_acl_graph.liv2_output_acl_graph)
             )
-        print("npu_result", npu_result)
-        print("cpu_result:", cpu_result)
-        # 结果精度对比
-        result, fulfill_percent = result_compare_method.check_result(
-            cpu_result,
-            npu_result,
-            topk_value,
-            output_idx_offset,
-            test_data,
-            cpu_topk_value,
-            npu_topk_value,
-        )
-        print("result", result)
-        print("result", fulfill_percent)
-        assert result == "Pass"
+        for mode, runner in runners:
+            cpu_result, npu_result, topk_value, cpu_topk_value, npu_topk_value = runner(
+                test_data
+            )
+            print("run_mode", mode)
+            print("npu_result", npu_result)
+            print("cpu_result:", cpu_result)
+            # 结果精度对比
+            result, fulfill_percent = result_compare_method.check_result(
+                cpu_result,
+                npu_result,
+                topk_value,
+                output_idx_offset,
+                test_data,
+                cpu_topk_value,
+                npu_topk_value,
+            )
+            print("result", result)
+            print("result", fulfill_percent)
+            assert result == "Pass", f"{mode} index comparison failed"
 
-        if return_value:
-            result_return_value, fulfill_precent_return_value = (
-                result_compare_method.check_result_return_value(
-                    cpu_topk_value, npu_topk_value, test_data
+            if return_value:
+                result_return_value, fulfill_precent_return_value = (
+                    result_compare_method.check_result_return_value(
+                        cpu_topk_value, npu_topk_value, test_data
+                    )
                 )
-            )
-            print(f"result_return_value: {result_return_value}")
-            print(f"result_return_value: {fulfill_precent_return_value}")
-            assert result_return_value == "Pass"
+                print(f"result_return_value: {result_return_value}")
+                print(f"result_return_value: {fulfill_precent_return_value}")
+                assert result_return_value == "Pass", f"{mode} value comparison failed"
 
     globals()[f"test_liv2_{paramset_index:03d}"] = test_liv2
     test_created = True

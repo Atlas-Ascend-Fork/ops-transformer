@@ -40,23 +40,26 @@ def build_candidates(data, capacity, block_size):
         prefix = data["cu_seqlens_q"].tolist()
     indices = torch.full((prefix[-1], 1, capacity), -1, dtype=torch.int32)
     lengths = torch.zeros((prefix[-1], 1), dtype=torch.int32)
+    visible_blocks = torch.zeros_like(lengths)
     for batch, (start, end) in enumerate(zip(prefix, prefix[1:])):
         for local, row in enumerate(range(start, end)):
-            token_scores = scores[batch, 0, local]
-            valid = torch.isfinite(token_scores)
-            visible = int(valid.sum())
+            visible = int(data["visible_k_lengths"][batch, local])
+            valid_blocks = (visible + block_size - 1) // block_size
+            count = min(capacity, valid_blocks)
             row_scores = block_scores[batch, 0, local]
-            count = min(capacity, int(torch.isfinite(row_scores).sum()))
+            row_scores[valid_blocks:] = -torch.inf
             # The partial logical block must survive Candidate truncation.
             if visible % block_size:
-                row_scores[visible // block_size] = torch.inf
+                row_scores[valid_blocks - 1] = torch.inf
             if count:
-                selected = row_scores.topk(count).indices
+                selected = row_scores[:valid_blocks].topk(count).indices
                 indices[row, 0, :count] = selected.to(torch.int32)
             lengths[row, 0] = count
+            visible_blocks[row, 0] = valid_blocks
     if data["score_layout"] == "BSND":
         indices = indices.reshape(scores.shape[0], scores.shape[2], 1, capacity)
         lengths = lengths.reshape(scores.shape[0], scores.shape[2], 1)
+    data["candidate_visible_blocks"] = visible_blocks.flatten()
     data["candidate_scores"] = block_scores
     data["candidate_indices"] = indices
     data["candidate_lengths"] = lengths
@@ -100,7 +103,12 @@ def golden(
         output_idx_offset,
         metadata,
     )
-    attributes = dict(kwargs, topk=topk, quant_mode=quant_mode)
+    attributes = dict(
+        kwargs,
+        topk=topk,
+        quant_mode=quant_mode,
+        candidate_topk_blocks=candidate_topk_blocks,
+    )
     context = SimpleNamespace(input_tensors=tensors, attributes=attributes)
     data = rebuild_qli_v2_compare_data(context)
     indices, lengths = build_candidates(
@@ -177,12 +185,17 @@ def compare(*outputs, compare_context=None, **_kwargs):
     results.extend(COMPARATOR.compare(outputs[2], outputs[6], compare_data=block_data))
     lengths = actual[3].reshape_as(expected[3])
     passed = torch.equal(lengths, expected[3])
-    for row, count in zip(actual[2].reshape(-1, capacity), lengths.reshape(-1)):
+    rows = actual[2].reshape(-1, capacity)
+    for row, count, visible in zip(
+        rows, lengths.flatten(), data["candidate_visible_blocks"]
+    ):
         count = int(count)
         passed &= 0 <= count <= capacity
         if 0 <= count <= capacity:
-            passed &= bool((row[:count] >= 0).all() and (row[count:] == -1).all())
-            passed &= row[:count].unique().numel() == count
+            prefix = row[:count]
+            passed &= bool(((prefix >= 0) & (prefix < visible)).all())
+            passed &= bool((row[count:] == -1).all())
+            passed &= prefix.unique().numel() == count
     results.append(
         contract_result(passed, "Candidate length/prefix/padding contract mismatch")
     )

@@ -104,7 +104,11 @@ class PytestV2TopKComparator:
             return None
         # TTK outputs are on CPU, so pytest cannot infer the execution device.
         device_name = npu.get_device_name()
-        dtype = torch.bfloat16 if device_name.startswith("Ascend950") else torch.float32
+        dtype = (
+            torch.bfloat16
+            if device_name.startswith(("Ascend950", "Ascend350"))
+            else torch.float32
+        )
         logging.info("INT8 TopK reference: %s, sort_score_dtype=%s", device_name, dtype)
         return dtype
 

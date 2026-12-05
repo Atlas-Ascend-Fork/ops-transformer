@@ -184,6 +184,7 @@ class PytestTopKComparator:
             golden_values_for_index,
             npu_values_for_index,
             sort_score_dtype=sort_score_dtype,
+            valid_mask=compare_data["valid_mask"],
         )
         results = [self.result_dict(index_result, "index compare")]
         if return_value:

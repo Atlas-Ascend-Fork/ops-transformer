@@ -145,8 +145,6 @@ class PytestV2TopKComparator:
                     f"npu={npu_values.numel()}, golden={golden_values.numel()}"
                 ),
             }
-        if return_value:
-            npu_values, _ = npu_values.sort(dim=-1, descending=True)
         output_idx_offset = self.to_torch(compare_data.get("output_idx_offset"))
         golden_values_for_index = golden_values.detach().cpu().float().numpy()
         module = self.load_module()

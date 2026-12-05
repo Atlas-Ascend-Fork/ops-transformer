@@ -18,7 +18,11 @@ import torch
 def random_tensor(template, data_range, quant_mode, kind, golden):
     lower, upper = map(float, data_range)
     shape = tuple(template.shape)
+    finite = math.isfinite(lower) and math.isfinite(upper)
+    both_nan = math.isnan(lower) and math.isnan(upper)
     if quant_mode == 5 and kind in ("query", "key"):
+        if not finite:
+            raise ValueError("MXFP4 Q/K input range must be finite")
         codes = torch.nonzero(
             (golden.FP4_VALUES >= lower) & (golden.FP4_VALUES <= upper)
         ).flatten()
@@ -29,6 +33,8 @@ def random_tensor(template, data_range, quant_mode, kind, golden):
         )
         return selected[..., ::2] | (selected[..., 1::2] << 4)
     if quant_mode == 5 and kind.endswith("scale"):
+        if both_nan:
+            return torch.full(shape, 255, dtype=torch.uint8)
         if not (0 < lower <= upper and math.isfinite(upper)):
             raise ValueError("E8M0 range must be finite and positive")
         low = max(0, math.ceil(math.log2(lower)) + 127)
@@ -36,7 +42,17 @@ def random_tensor(template, data_range, quant_mode, kind, golden):
         if low > high:
             raise ValueError("E8M0 input range contains no representable value")
         return torch.randint(low, high + 1, shape, dtype=torch.uint8)
-    values = np.random.uniform(lower, upper, shape)
+    if finite:
+        values = np.random.uniform(lower, upper, shape)
+    elif template.dtype.is_floating_point and (lower == upper or both_nan):
+        values = np.full(shape, lower, dtype=np.float64)
+    elif template.dtype.is_floating_point and lower == -math.inf and upper == math.inf:
+        values = np.full(shape, -math.inf, dtype=np.float64)
+        values.reshape(-1)[1::2] = math.inf
+    else:
+        raise ValueError(
+            f"{kind} dtype {template.dtype} cannot represent input range {data_range}"
+        )
     return torch.from_numpy(values).to(template.dtype)
 
 
@@ -49,11 +65,13 @@ def validate_packed_k_scale_range(semantic_ranges):
     if isinstance(scale_range, (list, tuple)) and len(scale_range) == 2:
         lower, upper = scale_range
         if all(isinstance(bound, Real) for bound in scale_range):
+            if math.isnan(lower) and math.isnan(upper):
+                return
             if 0 < lower <= upper and math.isfinite(upper):
                 return
     raise ValueError(
         "QSLI packed PA requires qli_input_ranges[4] to be a finite K scale "
-        "range with 0 < min <= max"
+        "range with 0 < min <= max, or [nan, nan]"
     )
 
 

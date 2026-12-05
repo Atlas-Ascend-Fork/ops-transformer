@@ -238,6 +238,9 @@ def judge_value_by_isclose(real_data, data_compe):
         diff_result = np.isclose(
             real_data, data_compe, rtol=rtol, atol=atol, equal_nan=True
         )
+    nonfinite = ~np.isfinite(real_data) | ~np.isfinite(data_compe)
+    if np.any(nonfinite & ~diff_result):
+        return False
     err_idx = np.where(diff_result != np.array((True,)))[0]
     diff_abs = abs(data_compe - real_data)
     b1 = np.maximum(np.abs(real_data), (np.abs(data_compe)))
@@ -267,34 +270,56 @@ def compare_topk_valid(
     layout_query=None,
     cu_seqlens_q=None,
     q_seq=0,
+    valid_k=None,
 ):
     b_idx, s1_idx, n2_idx = bsn
     max_re = 0.0
     npu_pass = True
+    cur_cpu = np.asarray(cur_cpu, dtype=np.int64)
+    cur_npu = np.asarray(cur_npu, dtype=np.int64)
+
+    if output_idx_offset is not None:
+        # 统一转换后使用
+        offset_data = (
+            output_idx_offset.cpu().numpy()
+            if hasattr(output_idx_offset, "device")
+            and output_idx_offset.device.type != "cpu"
+            else np.array(output_idx_offset)
+        )
+        offset_flat = offset_data.flatten()
+        if layout_query == "TND":
+            cur_prefix = cu_seqlens_q[b_idx]
+            offset = offset_flat[cur_prefix + s1_idx]
+        else:
+            offset = offset_flat[b_idx * q_seq + s1_idx]
+        cpu_offset_mask = cur_cpu != -1
+        npu_offset_mask = cur_npu != -1
+        cur_cpu = np.where(cpu_offset_mask, cur_cpu - offset, cur_cpu)
+        cur_npu = np.where(npu_offset_mask, cur_npu - offset, cur_npu)
+
+    element_list = topk_value[b_idx, n2_idx, s1_idx, :]
+    score_size = element_list.shape[-1]
+    if valid_k is not None:
+        score_size = min(score_size, valid_k)
+    invalid_cpu = (cur_cpu < 0) | (cur_cpu >= score_size)
+    invalid_npu = (cur_npu < 0) | (cur_npu >= score_size)
+    has_duplicate_cpu = np.unique(cur_cpu).size != cur_cpu.size
+    has_duplicate_npu = np.unique(cur_npu).size != cur_npu.size
+    if (
+        cur_cpu.size != cur_npu.size
+        or np.any(invalid_cpu)
+        or np.any(invalid_npu)
+        or has_duplicate_cpu
+        or has_duplicate_npu
+    ):
+        diff_cpu.append(cur_cpu.tolist())
+        diff_npu.append(cur_npu.tolist())
+        return False, float("inf")
+
     npu_set = set(cur_npu)
     cpu_set = set(cur_cpu)
-
-    is_equivalent = npu_set == cpu_set
-    if is_equivalent:
-        pass
-    else:
-        if output_idx_offset is not None:
-            if layout_query == "TND":
-                cur_prefix = cu_seqlens_q[b_idx]
-                offset = np.array(output_idx_offset.cpu()).flatten()[
-                    cur_prefix + s1_idx
-                ]
-            else:
-                offset = np.array(output_idx_offset.cpu()).flatten()[
-                    b_idx * q_seq + s1_idx
-                ]
-            offset_mask = cur_cpu != -1
-            cur_npu = np.where(offset_mask, cur_npu - offset, cur_npu)
-            cur_cpu = np.where(offset_mask, cur_cpu - offset, cur_cpu)
-            npu_set = set(cur_npu)
-            cpu_set = set(cur_cpu)
+    if npu_set != cpu_set:
         value_bm = topk_value[b_idx, n2_idx, s1_idx, cur_cpu[-1]]
-        element_list = topk_value[b_idx, n2_idx, s1_idx, :]
         only_in_npu = npu_set - cpu_set
         only_in_cpu = cpu_set - npu_set
         only_in_npu_list = list(only_in_npu)
@@ -302,6 +327,18 @@ def compare_topk_valid(
         for diff_idx in range(len(only_in_npu_list)):
             element_npu = element_list[only_in_npu_list[diff_idx]]
             element_cpu = element_list[only_in_cpu_list[diff_idx]]
+            if not all(
+                math.isfinite(score) for score in (value_bm, element_npu, element_cpu)
+            ):
+                same_cutoff = all(
+                    score == value_bm or (math.isnan(score) and math.isnan(value_bm))
+                    for score in (element_npu, element_cpu)
+                )
+                if not same_cutoff:
+                    diff_npu.append(element_npu)
+                    diff_cpu.append(element_cpu)
+                    return False, float("inf")
+                continue
             npu_ae = abs(element_npu - value_bm)
             cpu_ae = abs(element_cpu - value_bm)
             if value_bm == 0:
@@ -353,6 +390,31 @@ def trans_tnd_actseq(list):
         else:
             raise ValueError(f"TND情况下 act_seq_len 为非递减数列 act_seq_len={list}")
     return list_new
+
+
+def _check_index_scores(
+    indices, values, topk_value, row_shape, cu_seqlens_q, output_idx_offset
+):
+    rows, slots = np.nonzero(indices != -1)
+    if not rows.size:
+        return True
+    positions = np.unravel_index(rows, row_shape)
+    if len(row_shape) == 2:
+        token, head = positions
+        prefix = np.asarray(cu_seqlens_q)
+        batch = np.searchsorted(prefix[1:], token, side="right")
+        position = token - prefix[batch]
+    else:
+        batch, position, head = positions
+    logical_indices = indices[rows, slots].astype(np.int64)
+    if output_idx_offset is not None:
+        offsets = torch.as_tensor(output_idx_offset).cpu().numpy().reshape(-1)
+        logical_indices -= offsets[rows]
+    score = torch.as_tensor(topk_value).cpu().numpy()
+    if np.any((logical_indices < 0) | (logical_indices >= score.shape[-1])):
+        return False
+    expected = score[batch, head, position, logical_indices]
+    return judge_value_by_isclose(values[rows, slots], expected)
 
 
 def check_result(
@@ -422,6 +484,19 @@ def check_result(
     elif seqused_k is not None:
         seqused_k = ast.literal_eval(seqused_k)
 
+    q_lengths = seqused_q
+    if q_lengths is None:
+        q_lengths = (
+            np.diff(cu_seqlens_q) if layout_query == "TND" else [q_seq] * batch_size
+        )
+    k_lengths = seqused_k
+    if k_lengths is None:
+        k_lengths = (
+            np.diff(cu_seqlens_k) if layout_key == "TND" else [k_seq] * batch_size
+        )
+    if isinstance(cmp_residual_k, str):
+        cmp_residual_k = ast.literal_eval(cmp_residual_k)
+
     npu_pass = True
     max_re = 0
     thres = 0.001
@@ -451,8 +526,6 @@ def check_result(
         npu_topk_value = npu_topk_value.cpu().numpy()
         npu_topk_value = npu_topk_value.reshape([total_rows, topk])
         cpu_topk_value = cpu_topk_value.reshape([total_rows, topk])
-    invalid_data = cpu_reshape != -1
-    valid_lens = invalid_data.sum(axis=-1)  # (total_rows,)
     # 判断有效值部分集合是否相同
     cpu_output_sorted = np.sort(cpu_reshape, axis=1)
     npu_output_sorted = np.sort(npu_reshape, axis=1)
@@ -470,6 +543,15 @@ def check_result(
     else:
         print("有效值集合相同，无需进行比较")
     for t_id in rows:
+        cpu_indices = cpu_reshape[t_id]
+        npu_indices = npu_reshape[t_id]
+        valid_cpu = cpu_indices[cpu_indices != -1]
+        valid_npu = npu_indices[npu_indices != -1]
+        if valid_cpu.size != valid_npu.size:
+            diff_cpu.append(cpu_indices.tolist())
+            diff_npu.append(npu_indices.tolist())
+            npu_pass = False
+            continue
         bsn = np.unravel_index(t_id, sp)
         npu_topk_output_value = None
         cpu_topk_output_value = None
@@ -478,13 +560,22 @@ def check_result(
             bsn = (b_idx, s1_idx, bsn[-1])
         if return_value:
             cpu_topk_output_value = cpu_topk_value[t_id, :]
-            npu_topk_output_value = npu_topk_value[t_id, :]
+            npu_topk_output_value = np.sort(npu_topk_value[t_id, :])[::-1]
+        batch, position, _ = bsn
+        valid_k = k_lengths[batch]
+        if position >= q_lengths[batch]:
+            valid_k = 0
+        elif mask_mode == 3:
+            residual = cmp_residual_k[batch] if cmp_residual_k is not None else 0
+            visible = (
+                valid_k * cmp_ratio + residual - q_lengths[batch] + position + 1
+            ) // cmp_ratio
+            valid_k = max(0, min(valid_k, visible))
         npu_pass_t = True
         max_re_t = 0
-        valid_len = valid_lens[t_id]
         npu_pass_t, max_re_t = compare_topk_valid(
-            cpu_reshape[t_id, :valid_len],
-            npu_reshape[t_id, :valid_len],
+            valid_cpu,
+            valid_npu,
             topk_value,
             bsn,
             diff_npu,
@@ -497,9 +588,15 @@ def check_result(
             layout_query,
             cu_seqlens_q,
             q_seq,
+            valid_k,
         )
         if not npu_pass_t:
             npu_pass = False
+    if return_value and not _check_index_scores(
+        npu_reshape, npu_topk_value, topk_value, sp, cu_seqlens_q, output_idx_offset
+    ):
+        print_log("[fail] TopK score does not match its index")
+        return "Failed", 0.0
     topk_precision = not diff_npu and not diff_cpu
     if topk_precision:
         print("[success]TopK精度通过, idx不同的地方的value误差在阈值之内")
@@ -509,7 +606,7 @@ def check_result(
         print_log(
             'The npu_output is [],and it is same as bm_output, the result of data_compare is "Pass"'
         )
-        return "Pass", 100.0, 0
+        return "Pass", 100.0
     diff_result = np.isclose(
         real_data, data_compe, rtol=rtol, atol=atol, equal_nan=True
     )
@@ -595,7 +692,7 @@ def check_result_return_value(expect, result, params):
     atol = 0.000025
     max_error_idx = 10000000
     cpu_output = expect.cpu().numpy()
-    npu_output = result.cpu().numpy()
+    npu_output = result.cpu().sort(dim=-1, descending=True).values.numpy()
     real_data = result.cpu().numpy()
     data_compe = expect.cpu().numpy()
     real_data = npu_output.flatten()
@@ -624,7 +721,7 @@ def check_result_return_value(expect, result, params):
         print_log(
             'The npu_output is [],and it is same as bm_output, the result of data_compare is "Pass"'
         )
-        return "Pass", 100.0, 0
+        return "Pass", 100.0
     start = 0
     end = real_data.size - 1
     if end < start:

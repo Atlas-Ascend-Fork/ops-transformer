@@ -388,8 +388,15 @@ def make_mx_e8m0_scale_pair(
     validate_mx_scale_dtype(scale_dtype)
     range_min = float(scale_range[0])
     range_max = float(scale_range[1])
+    if math.isnan(range_min) and math.isnan(range_max):
+        raw = torch.full((*base_shape, *tail_shape), 255, dtype=torch.uint8)
+        return make_e8m0_tensor_from_raw(raw, scale_dtype, to_npu), e8m0_raw_to_float(
+            raw
+        )
     if not math.isfinite(range_min) or not math.isfinite(range_max):
-        raise ValueError(f"E8M0 scale range must be finite, got {scale_range}")
+        raise ValueError(
+            f"E8M0 scale range must be finite or [nan, nan], got {scale_range}"
+        )
     if range_min <= 0 or range_min > range_max:
         raise ValueError(
             f"E8M0 scale range must satisfy 0 < min <= max, got {scale_range}"
@@ -1082,6 +1089,8 @@ class GeneralizedQLIV2:
         return list_new
 
     def _replace_risky_head_reduction(self, weights, scores, previous):
+        if scores.size(-1) == 0:
+            return previous
         w_abs = weights.abs().squeeze(1).double()
         w_max = w_abs.amax(dim=1)
         w_min = w_abs.masked_fill(w_abs == 0, torch.inf).amin(dim=1)
@@ -2180,6 +2189,40 @@ def _load_metadata_from_cpu(
             os.unlink(meta_out_path)
 
 
+def _parse_data_range(value):
+    if not isinstance(value, str):
+        return value
+
+    class SpecialValues(ast.NodeTransformer):
+        def visit_Name(self, node):
+            if node.id in ("inf", "nan"):
+                return ast.Constant(float(node.id))
+            return node
+
+    return ast.literal_eval(SpecialValues().visit(ast.parse(value, mode="eval")))
+
+
+def _sample_data_range(low, high, shape):
+    low, high = float(low), float(high)
+    if math.isfinite(low) and math.isfinite(high):
+        return np.random.uniform(low, high, shape)
+    if low == high or (math.isnan(low) and math.isnan(high)):
+        return np.full(shape, low, dtype=np.float64)
+    if low == -math.inf and high == math.inf and shape:
+        values = np.full(shape, -math.inf, dtype=np.float64)
+        values.reshape(-1)[1::2] = math.inf
+        return values
+    raise ValueError(f"unsupported non-finite input range: {(low, high)}")
+
+
+def _sample_scale_scalar(data_range, hifp8mode):
+    if all(math.isfinite(float(value)) for value in data_range):
+        return random.uniform(*data_range)
+    if hifp8mode:
+        return _sample_data_range(*data_range, ()).item()
+    return None
+
+
 def qliv2_output_single(
     params,
     is_batch=False,
@@ -2262,11 +2305,11 @@ def qliv2_output_single(
         if cmp_residual_k is not None and isinstance(cmp_residual_k, str):
             cmp_residual_k = ast.literal_eval(cmp_residual_k)
         if query_datarange is not None and isinstance(query_datarange, str):
-            query_datarange = ast.literal_eval(query_datarange)
+            query_datarange = _parse_data_range(query_datarange)
         if key_datarange is not None and isinstance(key_datarange, str):
-            key_datarange = ast.literal_eval(key_datarange)
+            key_datarange = _parse_data_range(key_datarange)
         if weights_datarange is not None and isinstance(weights_datarange, str):
-            weights_datarange = ast.literal_eval(weights_datarange)
+            weights_datarange = _parse_data_range(weights_datarange)
         if output_idx_offset is not None and isinstance(output_idx_offset, str):
             output_idx_offset = ast.literal_eval(output_idx_offset)
             output_idx_offset = [int(x) for x in output_idx_offset]
@@ -2282,9 +2325,9 @@ def qliv2_output_single(
                 for _ in range(1)
             ]
         if isinstance(q_scale_datarange, str):
-            q_scale_datarange = ast.literal_eval(q_scale_datarange)
+            q_scale_datarange = _parse_data_range(q_scale_datarange)
         if isinstance(k_scale_datarange, str):
-            k_scale_datarange = ast.literal_eval(k_scale_datarange)
+            k_scale_datarange = _parse_data_range(k_scale_datarange)
 
     hifp8mode = 1 if quant_mode == QUANT_MODE_HIFLOAT8 else 0
     # int4mode: quant_mode=2（per-token-head）且 qk_dtype=uint8 的 W4A4 signed int4 语义
@@ -2295,6 +2338,23 @@ def qliv2_output_single(
     hifp4mode = 1 if is_hifp4_semantics(quant_mode) else 0
     if is_mx_quant_mode(quant_mode):
         validate_mx_scale_dtype(dequant_dtype)
+    for data_range in (query_datarange, key_datarange):
+        numeric_range = tuple(float(value) for value in data_range)
+        if all(math.isfinite(value) for value in numeric_range) or hifp8mode:
+            continue
+        if (
+            int4mode
+            or hifp4mode
+            or not qk_dtype.is_floating_point
+            or is_mxfp4_quant_mode(quant_mode)
+            or (
+                qk_dtype == torch.float8_e4m3fn
+                and any(math.isinf(value) for value in numeric_range)
+            )
+        ):
+            raise ValueError(
+                f"QLI v2 Q/K dtype {qk_dtype} cannot represent input range {data_range}"
+            )
 
     # HiFP4: fp4_e1m2 只能精确表示 16 个离散值, 从中选择避免量化误差
     HIFP4_PRECISE_VALUES = [
@@ -2492,7 +2552,7 @@ def qliv2_output_single(
             query_cpu_ref = query
         else:
             query_base = torch.tensor(
-                np.random.uniform(
+                _sample_data_range(
                     query_datarange[0], query_datarange[1], q_logical_shape
                 )
             ).to(torch.float)
@@ -2504,7 +2564,7 @@ def qliv2_output_single(
                 query = query_base.to(qk_dtype)
             query_cpu_ref = query
 
-        q_scale = random.uniform(q_scale_datarange[0], q_scale_datarange[1])
+        q_scale = _sample_scale_scalar(q_scale_datarange, hifp8mode)
         if is_mx_quant_mode(quant_mode):
             query_dequant_scale, query_dequant_scale_cpu = make_mx_e8m0_scale_pair(
                 (batch_size, q_seq, q_head_num),
@@ -2516,7 +2576,7 @@ def qliv2_output_single(
         elif quant_mode == QUANT_MODE_HIFLOAT8:
             query_dequant_scale = torch.tensor([q_scale]).to(dequant_dtype)
             query_dequant_scale_cpu = torch.tensor(
-                np.random.uniform(q_scale, q_scale, (batch_size, q_seq, q_head_num))
+                _sample_data_range(q_scale, q_scale, (batch_size, q_seq, q_head_num))
             ).to(dequant_dtype)
         # int4（DAV_2201）的 q_scale 为 per-token fp16（无 HIF4 group 尾维）,
         # 走下方 else 分支生成, 故此处判定收紧为 hifp4mode。
@@ -2532,7 +2592,7 @@ def qliv2_output_single(
             query_dequant_scale_cpu = query_dequant_scale
         else:
             query_dequant_scale = torch.tensor(
-                np.random.uniform(
+                _sample_data_range(
                     q_scale_datarange[0],
                     q_scale_datarange[1],
                     (batch_size, q_seq, q_head_num),
@@ -2541,7 +2601,7 @@ def qliv2_output_single(
             query_dequant_scale_cpu = query_dequant_scale
 
         weights_cpu = torch.tensor(
-            np.random.uniform(
+            _sample_data_range(
                 weights_datarange[0],
                 weights_datarange[1],
                 (batch_size, q_seq, q_head_num),
@@ -2577,7 +2637,7 @@ def qliv2_output_single(
             query_cpu_ref = query
         else:
             query_base = torch.tensor(
-                np.random.uniform(
+                _sample_data_range(
                     query_datarange[0], query_datarange[1], q_logical_shape
                 )
             ).to(torch.float)
@@ -2589,7 +2649,7 @@ def qliv2_output_single(
                 query = query_base.to(qk_dtype)
             query_cpu_ref = query
 
-        q_scale = random.uniform(q_scale_datarange[0], q_scale_datarange[1])
+        q_scale = _sample_scale_scalar(q_scale_datarange, hifp8mode)
         if is_mx_quant_mode(quant_mode):
             query_dequant_scale, query_dequant_scale_cpu = make_mx_e8m0_scale_pair(
                 (q_t_size, q_head_num),
@@ -2601,7 +2661,7 @@ def qliv2_output_single(
         elif quant_mode == QUANT_MODE_HIFLOAT8:
             query_dequant_scale = torch.tensor([q_scale]).to(dequant_dtype)
             query_dequant_scale_cpu = torch.tensor(
-                np.random.uniform(q_scale, q_scale, (q_t_size, q_head_num))
+                _sample_data_range(q_scale, q_scale, (q_t_size, q_head_num))
             ).to(dequant_dtype)
         # int4（DAV_2201）的 q_scale 为 per-token fp16（无 HIF4 group 尾维）,
         # 走下方 else 分支生成, 故此处判定收紧为 hifp4mode。
@@ -2616,14 +2676,14 @@ def qliv2_output_single(
             query_dequant_scale_cpu = query_dequant_scale
         else:
             query_dequant_scale = torch.tensor(
-                np.random.uniform(
+                _sample_data_range(
                     q_scale_datarange[0], q_scale_datarange[1], (q_t_size, q_head_num)
                 )
             ).to(dequant_dtype)
             query_dequant_scale_cpu = query_dequant_scale
 
         weights_cpu = torch.tensor(
-            np.random.uniform(
+            _sample_data_range(
                 weights_datarange[0], weights_datarange[1], (q_t_size, q_head_num)
             )
         ).to(weight_dtype)
@@ -2657,7 +2717,7 @@ def qliv2_output_single(
             key_cpu_ref = key
         else:
             key_base = torch.tensor(
-                np.random.uniform(key_datarange[0], key_datarange[1], k_logical_shape)
+                _sample_data_range(key_datarange[0], key_datarange[1], k_logical_shape)
             ).to(torch.float)
             if hifp8mode == 1:
                 key = trans_float_tensor_to_hifuint8(
@@ -2667,7 +2727,7 @@ def qliv2_output_single(
                 key = key_base.to(qk_dtype)
             key_cpu_ref = key
 
-        k_scale = random.uniform(k_scale_datarange[0], k_scale_datarange[1])
+        k_scale = _sample_scale_scalar(k_scale_datarange, hifp8mode)
         if is_mx_quant_mode(quant_mode):
             key_dequant_scale, key_dequant_scale_cpu = make_mx_e8m0_scale_pair(
                 (batch_size, k_seq, k_head_num),
@@ -2679,7 +2739,7 @@ def qliv2_output_single(
         elif quant_mode == QUANT_MODE_HIFLOAT8:
             key_dequant_scale = torch.tensor([k_scale]).to(dequant_dtype)
             key_dequant_scale_cpu = torch.tensor(
-                np.random.uniform(k_scale, k_scale, (batch_size, k_seq, k_head_num))
+                _sample_data_range(k_scale, k_scale, (batch_size, k_seq, k_head_num))
             ).to(dequant_dtype)
         # int4（DAV_2201）的 k_scale 为 per-token fp16（无 HIF4 group 尾维）,
         # 走下方 else 分支生成, 故此处判定收紧为 hifp4mode。
@@ -2695,7 +2755,7 @@ def qliv2_output_single(
             key_dequant_scale_cpu = key_dequant_scale
         else:
             key_dequant_scale = torch.tensor(
-                np.random.uniform(
+                _sample_data_range(
                     k_scale_datarange[0],
                     k_scale_datarange[1],
                     (batch_size, k_seq, k_head_num),
@@ -2744,7 +2804,7 @@ def qliv2_output_single(
             key_cpu_ref = key
         else:
             key_base = torch.tensor(
-                np.random.uniform(key_datarange[0], key_datarange[1], k_logical_shape)
+                _sample_data_range(key_datarange[0], key_datarange[1], k_logical_shape)
             ).to(torch.float)
             if hifp8mode == 1:
                 key = trans_float_tensor_to_hifuint8(
@@ -2754,7 +2814,7 @@ def qliv2_output_single(
                 key = key_base.to(qk_dtype)
             key_cpu_ref = key
 
-        k_scale = random.uniform(k_scale_datarange[0], k_scale_datarange[1])
+        k_scale = _sample_scale_scalar(k_scale_datarange, hifp8mode)
         if is_mx_quant_mode(quant_mode):
             key_dequant_scale, key_dequant_scale_cpu = make_mx_e8m0_scale_pair(
                 (k_t_size, k_head_num),
@@ -2766,7 +2826,7 @@ def qliv2_output_single(
         elif quant_mode == QUANT_MODE_HIFLOAT8:
             key_dequant_scale = torch.tensor([k_scale]).to(dequant_dtype)
             key_dequant_scale_cpu = torch.tensor(
-                np.random.uniform(k_scale, k_scale, (k_t_size, k_head_num))
+                _sample_data_range(k_scale, k_scale, (k_t_size, k_head_num))
             ).to(dequant_dtype)
         # int4（DAV_2201）的 k_scale 为 per-token fp16（无 HIF4 group 尾维）,
         # 走下方 else 分支生成, 故此处判定收紧为 hifp4mode。
@@ -2781,7 +2841,7 @@ def qliv2_output_single(
             key_dequant_scale_cpu = key_dequant_scale
         else:
             key_dequant_scale = torch.tensor(
-                np.random.uniform(
+                _sample_data_range(
                     k_scale_datarange[0], k_scale_datarange[1], (k_t_size, k_head_num)
                 )
             ).to(dequant_dtype)
@@ -2830,7 +2890,7 @@ def qliv2_output_single(
             key_bnsd_cpu_ref = key_bnsd
         else:
             key_bnsd_base = torch.tensor(
-                np.random.uniform(key_datarange[0], key_datarange[1], k_logical_shape)
+                _sample_data_range(key_datarange[0], key_datarange[1], k_logical_shape)
             ).to(torch.float)
             if hifp8mode == 1:
                 key_bnsd = trans_float_tensor_to_hifuint8(
@@ -2840,7 +2900,7 @@ def qliv2_output_single(
                 key_bnsd = key_bnsd_base.to(qk_dtype)
             key_bnsd_cpu_ref = key_bnsd
 
-        k_scale = random.uniform(k_scale_datarange[0], k_scale_datarange[1])
+        k_scale = _sample_scale_scalar(k_scale_datarange, hifp8mode)
         if is_mx_quant_mode(quant_mode):
             key_dequant_scale_bns_mx, key_dequant_scale_bns = make_mx_e8m0_scale_pair(
                 (batch_size, k_head_num, k_max_s2),
@@ -2851,7 +2911,7 @@ def qliv2_output_single(
             )
         elif quant_mode == QUANT_MODE_HIFLOAT8:
             key_dequant_scale_bns = torch.tensor(
-                np.random.uniform(k_scale, k_scale, (batch_size, k_head_num, k_max_s2))
+                _sample_data_range(k_scale, k_scale, (batch_size, k_head_num, k_max_s2))
             ).to(dequant_dtype)
         # int4（DAV_2201）的 k_scale 为 per-token fp16（无 HIF4 group 尾维）,
         # 走下方 else 分支生成, 故此处判定收紧为 hifp4mode。
@@ -2866,7 +2926,7 @@ def qliv2_output_single(
             key_dequant_scale_bns = k_scale_u32.view(HIF4_SCALE_FAKE_DTYPE)
         else:
             key_dequant_scale_bns = torch.tensor(
-                np.random.uniform(
+                _sample_data_range(
                     k_scale_datarange[0],
                     k_scale_datarange[1],
                     (batch_size, k_head_num, k_max_s2),
@@ -3070,6 +3130,11 @@ def qliv2_output_single(
     # max_seqlen 从个体长度中取
     max_seqlen_q_meta = actual_seq_lengths_query.max().item()
     max_seqlen_k_meta = actual_seq_lengths_key.max().item()
+    # BSND 的 metadata 长度必须为正，有效长度仍由 seqused 保留。
+    if layout_query == "BSND" and max_seqlen_q_meta == 0:
+        max_seqlen_q_meta = query.shape[1]
+    if layout_key == "BSND" and max_seqlen_k_meta == 0:
+        max_seqlen_k_meta = key.shape[1]
 
     if is_batch:
         if qk_dtype == torch.float8_e4m3fn:

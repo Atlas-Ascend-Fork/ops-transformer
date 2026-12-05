@@ -367,16 +367,21 @@ def build_data(
         "round_score_bf16": quant_mode == 2,
         "score_chunk_size": 64,
     }
-    indices, _, score_rows, _ = golden_run_ext(inputs, case, candidates)
+    valid_rows = []
+    indices, _, score_rows, _ = golden_run_ext(
+        inputs, case, candidates, valid_rows=valid_rows
+    )
     scores = torch.full(
         (batch, 1, max(capacity, default=0), max(used_k, default=0)), NEG_INF
     )
+    valid_mask = torch.zeros_like(scores, dtype=torch.bool)
     values = torch.full(indices.shape, NEG_INF, dtype=torch.bfloat16)
     for b in range(batch):
         for i in range(capacity[b]):
             row = prefix[b] + i
             score = score_rows[row]
             scores[b, 0, i] = score
+            valid_mask[b, 0, i] = valid_rows[row]
             selected = indices[row, 0].long()
             valid = selected != -1
             if offset is not None:
@@ -387,6 +392,7 @@ def build_data(
         "params": params,
         "scores": scores,
         "topk_value": scores,
+        "valid_mask": valid_mask,
         "cpu_result": indices.reshape(shape),
         "cpu_topk_value": values.reshape(shape),
         "output_idx_offset": offset,
@@ -432,7 +438,9 @@ def _golden_row_score(q_b, i, w_b, qs_b, k_b, ks_b):
     return score * ks_b.to(torch.float32)
 
 
-def golden_run_ext(inputs, case, cand_blocks_in=None, need_rows=None):
+def golden_run_ext(
+    inputs, case, cand_blocks_in=None, need_rows=None, *, valid_rows=None
+):
     """
     torch 参考: score (对齐 golden cal_atten_per_batch_int8) + candidate/masked topk;
     额外返回 score_rows (mask 后位置分) 与 blk_rows (amax+pin 后块分) 供官方边界容忍比较。
@@ -562,7 +570,8 @@ def golden_run_ext(inputs, case, cand_blocks_in=None, need_rows=None):
                 row = _golden_row_score(q_l[bi], i, w_l[bi], qs_l[bi], k_b, ks_l[bi])
             if case.get("round_score_bf16", False):
                 row = round_fp32_to_bf16_cast_round(row).float()
-            valid_mask = torch.arange(s2) < valid_lens[i] if quant_mode == 5 else None
+            eligible = torch.arange(s2) < valid_lens[i]
+            valid_mask = eligible if quant_mode == 5 else None
             if valid_lens[i] < 0:
                 row = torch.full_like(row, NEG_INF)
             elif valid_lens[i] < s2:
@@ -596,13 +605,14 @@ def golden_run_ext(inputs, case, cand_blocks_in=None, need_rows=None):
                 valid_blk = blk_list[(blk_list >= 0) & (blk_list < nb)]
                 blk_mask[valid_blk.to(torch.long)] = True
                 pos_mask = blk_mask.repeat_interleave(CAND_BS)[:s2]
+                eligible = eligible & pos_mask
                 # 候选外（含不可达位置）→ -inf: 对齐模型 masked_fill(~candidates, -inf);
                 # 有效数 < topk 时不足槽位输出 -1（不再有候选外填充泄漏）
                 masked = torch.where(pos_mask, row, torch.full_like(row, NEG_INF))
                 m_idx = topk_golden(
                     masked,
                     case["topk"],
-                    None if valid_mask is None else pos_mask & valid_mask,
+                    eligible if valid_mask is not None else None,
                 )
                 if row_off:
                     # R13: 仅有效槽加偏移, -1 槽保持 -1 (对齐模型 where 语义)
@@ -616,6 +626,8 @@ def golden_run_ext(inputs, case, cand_blocks_in=None, need_rows=None):
             if valid_lens[i] >= 0:
                 row_pad[:s2] = row_eff
             score_rows.append(row_pad)
+            if valid_rows is not None:
+                valid_rows.append(torch.nn.functional.pad(eligible, (0, s2max - s2)))
         row_global += s1
     idx_golden = torch.stack(idx_out_rows).reshape(-1, 1, case["topk"])
     if need_rows is not None:
