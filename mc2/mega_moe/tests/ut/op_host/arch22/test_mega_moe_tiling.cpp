@@ -898,7 +898,18 @@ TEST_F(MegaMoeArch22TilingTest, W4RoutingW8SharedRejectsMissingScalesAndSharedBi
                              ge::FORMAT_FRACTAL_NZ, "Ascend910_93", 1, false, 1024, 512, 2, 2, 2, 2, ge::DT_INT8);
     RunQuantSharedExpertCase(ge::DT_INT4, true, true, ge::GRAPH_FAILED, 1024, 1024, false, false, false,
                              ge::FORMAT_FRACTAL_NZ, "Ascend910_93", 1, false, 1024, 512, 2, 2, 2, 2, ge::DT_INT8);
-    RunQuantSharedExpertCase(ge::DT_INT4, true, false, ge::GRAPH_FAILED, 1024, 1024, false, false, false,
+}
+
+TEST_F(MegaMoeArch22TilingTest, W4RoutingW8SharedOnAscend910B)
+{
+    // A2 runs the same arch22 INT8 shared ABI as A3, so W4 routing + W8 shared is
+    // accepted there once the shared scales are present.
+    RunQuantSharedExpertCase(ge::DT_INT4, true, false, ge::GRAPH_SUCCESS, 1024, 1024, false, false, false,
+                             ge::FORMAT_FRACTAL_NZ, "Ascend910B", 1, false, 1024, 512, 2, 2, 2, 2, ge::DT_INT8);
+    // The scales / shared-bias rules are shared with A3 and still reject.
+    RunQuantSharedExpertCase(ge::DT_INT4, false, false, ge::GRAPH_FAILED, 1024, 1024, false, false, false,
+                             ge::FORMAT_FRACTAL_NZ, "Ascend910B", 1, false, 1024, 512, 2, 2, 2, 2, ge::DT_INT8);
+    RunQuantSharedExpertCase(ge::DT_INT4, true, true, ge::GRAPH_FAILED, 1024, 1024, false, false, false,
                              ge::FORMAT_FRACTAL_NZ, "Ascend910B", 1, false, 1024, 512, 2, 2, 2, 2, ge::DT_INT8);
 }
 

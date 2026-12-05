@@ -425,10 +425,10 @@ std::tuple<at::Tensor, at::Tensor> NpuMegaMoe(
                 "combine_comm_mode=1 with shared experts is not supported; set combine_comm_mode=0");
     at::TensorList sharedWeight1Ref = toTensorList(sharedWeight1);
     at::TensorList sharedWeight2Ref = toTensorList(sharedWeight2);
-    if (isA3) {
+    if (isArch22) {
         TORCH_CHECK(
             sharedWeight1Ref.size() <= A3_MAX_SHARED_EXPERT_NUM && sharedWeight2Ref.size() <= A3_MAX_SHARED_EXPERT_NUM,
-            "Atlas A3 supports at most ", A3_MAX_SHARED_EXPERT_NUM, " local shared experts per rank.");
+            socName, " supports at most ", A3_MAX_SHARED_EXPERT_NUM, " local shared experts per rank.");
     }
     at::TensorList sharedWeightScales1Ref = toTensorList(sharedWeightScales1);
     at::TensorList sharedWeightScales2Ref = toTensorList(sharedWeightScales2);
@@ -454,7 +454,7 @@ std::tuple<at::Tensor, at::Tensor> NpuMegaMoe(
 
     MegaMoeWeightList sharedWeight1Wrapper = MakeWeightList(sharedWeight1Ref, sharedWeight1RefDtype, isArch22);
     MegaMoeWeightList sharedWeight2Wrapper = MakeWeightList(sharedWeight2Ref, sharedWeight2RefDtype, isArch22);
-    if (isA3) {
+    if (isArch22) {
         // The ACL list conversion applies one dtype to every entry.
         CheckA3SharedWeightDtype(sharedWeight1Wrapper, "shared_l1_weights");
         CheckA3SharedWeightDtype(sharedWeight2Wrapper, "shared_l2_weights");
