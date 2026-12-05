@@ -24,32 +24,15 @@ import torch
 
 # The TTK file plugin provides a flat operator-local package; checkout imports use tests.pytest.
 if __package__.endswith(".assets.impl"):
-    from ...pytest.sparse_flash_attention_golden import compute_golden_row
+    from ...pytest.sparse_flash_attention_golden import (
+        compute_golden_row,
+        uses_arch35_reference,
+    )
 else:
-    from .sparse_flash_attention_golden import compute_golden_row
-
-
-class CaseDataStore:
-    def __init__(self):
-        self.cases = {}
-
-    def put(self, testcase_name, data):
-        if testcase_name is None:
-            raise RuntimeError(
-                "SparseFlashAttention requires testcase_name for final inputs"
-            )
-        self.cases = {str(testcase_name): data}
-
-    def get(self, testcase_name):
-        data = self.cases.get(str(testcase_name)) if testcase_name is not None else None
-        if data is None:
-            raise RuntimeError(
-                "SparseFlashAttention Promote requires customize_inputs for this testcase"
-            )
-        return data
-
-
-CASE_DATA = CaseDataStore()
+    from .sparse_flash_attention_golden import (
+        compute_golden_row,
+        uses_arch35_reference,
+    )
 
 
 class SparseFlashAttentionPytestAdapter:
@@ -243,14 +226,8 @@ def cpu_sparse_flash_attention(
         arguments.pop("golden_mode", "Enable") == "Promote"
         or query.dtype == torch.float32
     ):
-        inputs = CASE_DATA.get(testcase_name)["reference_inputs"]
-        for name, cached in inputs.items():
-            if torch.is_tensor(cached):
-                current = arguments.get(name)
-                if not torch.is_tensor(current) or current.shape != cached.shape:
-                    raise ValueError(f"cached {name} shape differs from this testcase")
         return reference_from_inputs(
-            **inputs, promote=True, testcase_name=testcase_name
+            **arguments, promote=True, testcase_name=testcase_name
         )
     return mixed_reference(**arguments)
 
@@ -346,6 +323,7 @@ def prepare_reference(
     sparse_indices,
     scale_value,
     *,
+    promote=False,
     block_table=None,
     actual_seq_lengths_query=None,
     actual_seq_lengths_kv=None,
@@ -374,7 +352,12 @@ def prepare_reference(
         raise ValueError(
             "SparseFlashAttention supports only the default pre_tokens/next_tokens"
         )
-    if query.dtype not in (torch.float16, torch.bfloat16):
+    supported_dtypes = (
+        (torch.float16, torch.bfloat16, torch.float32)
+        if promote
+        else (torch.float16, torch.bfloat16)
+    )
+    if query.dtype not in supported_dtypes:
         raise ValueError("SparseFlashAttention requires FP16/BF16 final inputs")
     if (query_rope is None) != (key_rope is None):
         raise ValueError("query_rope/key_rope must be present or absent together")
@@ -454,11 +437,15 @@ def prepare_reference(
 
     def rows():
         for b, q_length in enumerate(q_lengths):
-            for row in range(q_length):
+            # Right-down causal leading rows keep the zero-filled outputs.
+            first_visible_row = (
+                max(0, q_length - kv_lengths[b]) if sparse_mode == 3 else 0
+            )
+            for row in range(first_visible_row, q_length):
                 visible = (
                     kv_lengths[b]
                     if sparse_mode == 0
-                    else max(0, kv_lengths[b] - q_length + row + 1)
+                    else kv_lengths[b] - q_length + row + 1
                 )
                 flat_row = starts[b] + row
                 for head in range(kv_heads):
@@ -540,7 +527,7 @@ def reference_from_inputs(
             kwargs.get("layout_kv", "BSND"),
         )
     output, statistics, rows, dtype, scale = prepare_reference(
-        query, key, value, sparse_indices, scale_value, **kwargs
+        query, key, value, sparse_indices, scale_value, promote=promote, **kwargs
     )
     if promote:
         logging.info(
@@ -549,13 +536,23 @@ def reference_from_inputs(
             scale,
         )
     q_dtype = str(dtype).removeprefix("torch.")
+    preserve_overflow = not promote and uses_arch35_reference(
+        kwargs.get("short_soc_version")
+    )
     for q, k, v, sink, out_index, stat_index in rows():
         if not k.shape[0]:
             if sink is not None:
                 statistics[0][stat_index], statistics[1][stat_index] = sink, 1.0
             continue
         result, maximum, total = compute_golden_row(
-            q, k, v, scale, sink, q_dtype, promote=promote
+            q,
+            k,
+            v,
+            scale,
+            sink,
+            q_dtype,
+            promote=promote,
+            preserve_overflow=preserve_overflow,
         )
         output[out_index] = result
         statistics[0][stat_index], statistics[1][stat_index] = (
@@ -570,12 +567,11 @@ def reference_from_inputs(
             output.dtype,
         )
     if not promote:
-        finite = torch.isfinite(output)
-        output = torch.where(
-            finite,
-            output.clamp(-torch.finfo(dtype).max, torch.finfo(dtype).max),
-            output,
-        ).to(dtype)
+        if not preserve_overflow:
+            finite = torch.isfinite(output)
+            limit = torch.finfo(dtype).max
+            output = torch.where(finite, output.clamp(-limit, limit), output)
+        output = output.to(dtype)
     if not kwargs.get("return_softmax_lse", False):
         return output, None, None
     return output, *statistics

@@ -53,9 +53,34 @@ def _nonfinite_fill(shape, left, right):
     return torch.full(shape, value, dtype=torch.float32)
 
 
-def _qk_fp32(q, k):
+def uses_arch35_reference():
+    soc = os.environ.get("SOC_VERSION")
+    if not soc:
+        npu = getattr(torch, "npu", None)
+        soc = npu.get_device_name() if npu is not None and npu.is_available() else ""
+    soc = soc.lower()
+    return soc in ("a5", "arch35") or soc.startswith("ascend950")
+
+
+def _qk_fp32(q, k, *, promote=False):
     """Compute FP32 QK with compensation for near-cancelling dots."""
     scores = torch.matmul(q, k.T)
+    if promote and q.size(-1) > 32:
+        # In Promote, reduce short dot products with compensation. A long FP32 GEMM
+        # can lose several LSE ULPs even when the dot itself is far from zero.
+        total = torch.zeros_like(scores)
+        correction = torch.zeros_like(scores)
+        for q_part, k_part in zip(q.split(32, dim=-1), k.split(32, dim=-1)):
+            part = q_part @ k_part.T
+            combined = total + part
+            correction += torch.where(
+                total.abs() >= part.abs(),
+                (total - combined) + part,
+                (part - combined) + total,
+            )
+            total = combined
+        compensated = total + correction
+        scores = torch.where(compensated.isfinite(), compensated, scores)
     # If FP32 roundoff could cover the whole dot, retain the addition residuals.
     magnitude = q.abs() @ k.abs().T
     roundoff = magnitude * (q.shape[-1] * torch.finfo(torch.float32).eps)
@@ -331,6 +356,7 @@ class GeneralizedSFA:
             act_q = [q_bnsd.shape[2]] * B
         G = int(self.N1 / self.N2)
         s2_base_size = 128
+        compensate_qk = promote and uses_arch35_reference()
 
         for i_B in range(B):
             print(f"i_B = {i_B}/{B}")
@@ -528,7 +554,9 @@ class GeneralizedSFA:
                         k_concat_fp32 = k_concat.to(dtype=torch.float32)
                         v_concat_fp32 = k_concat_fp32.clone()
 
-                        mm1_res = _qk_fp32(q_curr_fp32, k_concat_fp32)
+                        mm1_res = _qk_fp32(
+                            q_curr_fp32, k_concat_fp32, promote=compensate_qk
+                        )
                         scale_res = mm1_res * self.softmax_scale
                         softmax_res, x_max, x_sum = self.sinks_softmax(
                             scale_res, cur_sinks_expand

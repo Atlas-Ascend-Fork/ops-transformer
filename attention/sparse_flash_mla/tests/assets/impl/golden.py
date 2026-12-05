@@ -90,15 +90,6 @@ def materialize_golden(data):
     return data
 
 
-def activate_case_data(testcase_name):
-    data = CASE_DATA.get(testcase_name)
-    if data is None:
-        raise RuntimeError(
-            "SparseFlashMla Golden requires pytest data from the input stage"
-        )
-    return materialize_golden(data)
-
-
 def cpu_sparse_flash_mla(
     q,
     *,
@@ -106,8 +97,15 @@ def cpu_sparse_flash_mla(
     testcase_name=None,
     **kwargs,
 ):
-    del q, kwargs
-    data = activate_case_data(testcase_name)
+    data = get_case_data(testcase_name)
+    if data is None:
+        return golden_from_inputs(
+            q,
+            return_softmax_lse=return_softmax_lse,
+            promote=False,
+            **kwargs,
+        )
+    data = materialize_golden(data)
     lse = data.get("softmax_lse") if bool(return_softmax_lse) else None
     return data["cpu_output"], lse
 
@@ -146,43 +144,12 @@ def cpu_aclnn_sparse_flash_mla(
     testcase_name=None,
     **kwargs,
 ):
-    """Return the pytest Golden for the ACLNN C API parameter order."""
-    del (
-        ori_kv,
-        cmp_kv,
-        ori_sparse_indices,
-        cmp_sparse_indices,
-        ori_block_table,
-        cmp_block_table,
-        cu_seqlens_q,
-        cu_seqlens_ori_kv,
-        cu_seqlens_cmp_kv,
-        seqused_q,
-        seqused_ori_kv,
-        seqused_cmp_kv,
-        cmp_residual_kv,
-        ori_topk_length,
-        cmp_topk_length,
-        sinks,
-        metadata,
-        softmax_scale,
-        cmp_ratio,
-        ori_mask_mode,
-        cmp_mask_mode,
-        ori_win_left,
-        ori_win_right,
-        layout_kv,
-        topk_value_mode,
-        attn_out,
-        softmax_lse_out,
-    )
-    return cpu_sparse_flash_mla(
-        q,
-        return_softmax_lse=return_softmax_lse,
-        testcase_name=testcase_name,
-        layout_q=layout_q,
-        **kwargs,
-    )
+    """Map the ACLNN arguments into the same ordinary CPU Golden."""
+    inputs = locals().copy()
+    inputs.pop("attn_out")
+    inputs.pop("softmax_lse_out")
+    inputs.update(inputs.pop("kwargs"))
+    return cpu_sparse_flash_mla(**inputs)
 
 
 def cpu_tensor(value):
@@ -217,7 +184,7 @@ def checked_result(outputs, dtype, source):
     return outputs[0].to(dtype), outputs[1]
 
 
-def reference_from_inputs(q, *, promote, **inputs):
+def golden_from_inputs(q, *, promote, **inputs):
     """Pass the finalized CPU tensors to the existing pytest Golden."""
     op_input = {
         name: cpu_tensor(value)
@@ -227,8 +194,13 @@ def reference_from_inputs(q, *, promote, **inputs):
     }
     op_input["q"] = cpu_tensor(q)
     native = load_pytest_golden()
-    outputs = native.generate_cpu_golden({"input": op_input}, promote=promote)
-    dtype = torch.float32 if promote else op_input["q"].dtype
+    return native.generate_cpu_golden({"input": op_input}, promote=promote)
+
+
+def reference_from_inputs(q, *, promote, **inputs):
+    q = cpu_tensor(q)
+    outputs = golden_from_inputs(q, promote=promote, **inputs)
+    dtype = torch.float32 if promote else q.dtype
     return checked_result(outputs, dtype, "SMLA")
 
 

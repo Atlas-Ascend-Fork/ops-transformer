@@ -23,17 +23,28 @@ else:
     import generate_tensor_data
 
 
-def padding_statistics(shape, device):
-    """Initialize untouched BSND rows as the target kernel does, in both precision modes."""
-    soc = os.environ.get("SOC_VERSION")
+def _reference_soc(soc_hint=None):
+    if soc_hint and soc_hint.lower() == "cpu":
+        soc_hint = None
+    soc = os.environ.get("SOC_VERSION") or soc_hint
     if not soc:
         npu = getattr(torch, "npu", None)
         if npu is not None and npu.is_available():
             soc = npu.get_device_name()
         else:
-            soc = os.environ.get("QSFA_MODEL_ARCH", "A5")
-    # Offline CPU/CUDA preparation uses the replay target, including the pytest model selector.
-    arch22 = soc.upper() in ("A2", "A3") or soc.lower().startswith(
+            soc = os.environ.get("QSFA_MODEL_ARCH", "")
+    return soc.lower()
+
+
+def uses_arch35_reference(soc_hint=None):
+    soc = _reference_soc(soc_hint)
+    return soc in ("a5", "arch35") or soc.startswith("ascend950")
+
+
+def padding_statistics(shape, device, *, soc_hint=None):
+    """Initialize untouched rows as the target kernel does, in both precision modes."""
+    soc = _reference_soc(soc_hint)
+    arch22 = soc in ("a2", "a3", "arch22") or soc.startswith(
         ("ascend910b", "ascend910_93")
     )
     maximum = -2.0e38 if arch22 else float("-inf")
@@ -1016,7 +1027,9 @@ def _attention_from_scores(scores, v, sink, q_dtype, promote):
     return accumulator / total[:, None], maximum[:, None], total[:, None]
 
 
-def compute_golden_row(q, k, v, scale, sink, q_dtype, rope_dim, *, promote=False):
+def compute_golden_row(
+    q, k, v, scale, sink, q_dtype, rope_dim, *, promote=False, preserve_overflow=False
+):
     """Compute attention, max and shifted sum for one nonempty query/KV-head group."""
     if promote:
         dots = q @ k.T
@@ -1033,6 +1046,9 @@ def compute_golden_row(q, k, v, scale, sink, q_dtype, rope_dim, *, promote=False
         dots = acc
     scores = _repair_qk_cancellation(q, k, dots) * scale
     result, maximum, total = _attention_from_scores(scores, v, sink, q_dtype, promote)
+    if not promote and preserve_overflow:
+        # Match A5 ordinary-precision overflow for TTK special-value comparison.
+        return result, maximum, total
     overflow = ~scores.isfinite().all(dim=-1) | ~result.isfinite().all(dim=-1)
     if overflow.any():
         # A dot can overflow FP32 even when the scaled softmax and attention are valid.
@@ -1092,6 +1108,8 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
         total_t1 = sum(actualSeqLengths_q)
         lse_shape = [numKeyValueHeads, total_t1, g]
     softmax_max_all, softmax_sum_all = padding_statistics(lse_shape, y.device)
+    arch35_reference = uses_arch35_reference()
+    preserve_overflow = not promote and arch35_reference
 
     t_offset = 0
     for batch in range(batch_size):
@@ -1105,9 +1123,10 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
                     if layout_query == "BSND"
                     else (n2Idx, t_offset + s1Idx)
                 )
-                # An active empty row still contains the sink, whereas padding never enters this loop.
-                softmax_max_all[stat_index] = cur_sinks
-                softmax_sum_all[stat_index] = 1.0
+                # A5 skips empty rows, leaving the statistics at their initial values.
+                if not arch35_reference:
+                    softmax_max_all[stat_index] = cur_sinks
+                    softmax_sum_all[stat_index] = 1.0
                 if s1Idx < curr_actualSeq_q - curr_actualSeq and sparse_mode != 0:
                     y[batch, n2Idx * g : (n2Idx + 1) * g, s1Idx, :] = torch.zeros(
                         [g, out_shape_bnsd[-1]], dtype=torch.float32
@@ -1140,6 +1159,7 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
                     q_torch_dtype,
                     q_curr.shape[-1] - v_sparse.shape[-1],
                     promote=promote,
+                    preserve_overflow=preserve_overflow,
                 )
                 y[batch, n2Idx * g : (n2Idx + 1) * g, s1Idx, :] = bmm2Res
 

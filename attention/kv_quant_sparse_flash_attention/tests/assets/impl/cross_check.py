@@ -8,7 +8,6 @@
 """CPU reference and output validation for TTK cross-checks."""
 
 import numpy as np
-import torch
 
 from .golden import mixed_reference
 
@@ -34,7 +33,7 @@ class TorchReference:
             raise ValueError(
                 f"third-party reference requires CPU inputs, got {query.device}"
             )
-        attention = mixed_reference(
+        return mixed_reference(
             query,
             key,
             value,
@@ -43,33 +42,17 @@ class TorchReference:
             key_quant_mode,
             value_quant_mode,
             **kwargs,
-        )
-        attention = attention.to(query.dtype)
-        if torch.isnan(attention).any():
-            raise ValueError("third-party output 0 contains NaN")
-        return attention
-
-
-def as_float32(value):
-    if torch.is_tensor(value):
-        value = value.detach().cpu().float().numpy()
-    return np.asarray(value, dtype=np.float32)
+        ).to(query.dtype)
 
 
 def pre_compare(*outputs):
-    count = 1
-    if len(outputs) != count * 2:
-        raise ValueError(f"expected {count} target and {count} golden outputs")
-    for index, (actual, expected) in enumerate(zip(outputs[:count], outputs[count:])):
-        if index > 0 and expected is None:
-            continue
-        if actual is None or expected is None:
-            raise ValueError(f"output {index} is missing")
-        actual, expected = as_float32(actual), as_float32(expected)
-        if actual.shape != expected.shape:
-            raise ValueError(
-                f"output {index} shape mismatch: {actual.shape} vs {expected.shape}"
-            )
-        if np.isnan(actual).any() or np.isnan(expected).any():
-            raise ValueError(f"output {index} contains NaN")
+    """Validate the attention slot and leave NaN/Inf matching to TTK L2."""
+    if len(outputs) != 2:
+        raise ValueError("expected 1 target and 1 golden outputs")
+    actual, expected = outputs
+    if actual is None or expected is None:
+        raise ValueError("output 0 is missing")
+    actual_shape, expected_shape = np.shape(actual), np.shape(expected)
+    if actual_shape != expected_shape:
+        raise ValueError(f"output 0 shape mismatch: {actual_shape} vs {expected_shape}")
     return outputs

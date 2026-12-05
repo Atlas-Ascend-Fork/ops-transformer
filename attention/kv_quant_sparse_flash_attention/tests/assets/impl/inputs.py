@@ -204,45 +204,6 @@ class KvQuantSparseFlashAttentionInputAdapter:
                 params["actualseqlengthskv"],
                 "actual_seq_lengths_kv",
             )
-        reference_inputs = {
-            name: item.detach().cpu().clone() if torch.is_tensor(item) else item
-            for name, item in locals().items()
-            if name
-            in (
-                "query",
-                "key",
-                "value",
-                "sparse_indices",
-                "scale_value",
-                "key_quant_mode",
-                "value_quant_mode",
-                "key_dequant_scale",
-                "value_dequant_scale",
-                "block_table",
-                "actual_seq_lengths_query",
-                "actual_seq_lengths_kv",
-                "sparse_block_size",
-                "layout_query",
-                "layout_kv",
-                "sparse_mode",
-                "attention_mode",
-                "quant_scale_repo_mode",
-                "tile_size",
-                "rope_head_dim",
-                "sinks",
-                "return_softmax_lse",
-            )
-        }
-        reference_inputs.update(
-            {
-                name: kwargs[name]
-                for name in ("pre_tokens", "next_tokens", "key_dtype", "value_dtype")
-                if name in kwargs
-            }
-        )
-        golden_module.CASE_DATA.put(
-            testcase_name, {"reference_inputs": reference_inputs}
-        )
         logging.info(
             "[%s] QSFA CPU inputs ready from pytest: query=%s %s, key=%s %s, "
             "layout=%s/%s, sparse_mode=%s",

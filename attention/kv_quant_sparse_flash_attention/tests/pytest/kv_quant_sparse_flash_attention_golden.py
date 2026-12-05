@@ -1234,7 +1234,39 @@ def softmax(x):
     return ans
 
 
-def _attention_from_scores(scores, v, q_dtype, promote, fused_softmax):
+def uses_arch35_softmax():
+    soc = os.environ.get("SOC_VERSION")
+    if not soc:
+        npu = getattr(torch, "npu", None)
+        soc = npu.get_device_name() if npu is not None and npu.is_available() else ""
+    soc = soc.lower()
+    return soc in ("a5", "arch35") or soc.startswith("ascend950")
+
+
+def _arch35_softmax_pv(scores, v, q_dtype):
+    """Accumulate PV from rounded exponentials and normalize in FP32."""
+    s2_tile = 128
+    row_max = scores.new_full((scores.shape[0], 1), -torch.inf)
+    row_sum = torch.zeros_like(row_max)
+    acc = scores.new_zeros((scores.shape[0], v.shape[1]))
+    v = v.to(scores.dtype)
+    for start in range(0, scores.shape[1], s2_tile):
+        tile = scores[:, start : start + s2_tile]
+        new_max = torch.maximum(row_max, tile.amax(dim=-1, keepdim=True))
+        rescale = torch.exp(row_max - new_max)
+        exp = torch.exp(tile - new_max)
+        row_sum = row_sum * rescale + exp.sum(dim=-1, keepdim=True)
+        acc = (
+            acc * rescale
+            + exp.to(q_dtype).to(scores.dtype) @ v[start : start + s2_tile]
+        )
+        row_max = new_max
+    return acc / row_sum
+
+
+def _attention_from_scores(scores, v, q_dtype, promote, fused_softmax, arch35_softmax):
+    if arch35_softmax and not promote:
+        return _arch35_softmax_pv(scores, v, q_dtype)
     # Pytest uses the explicit reduction; TTK ordinary historically uses torch.softmax.
     weights = torch.softmax(scores, dim=-1) if fused_softmax else softmax(scores)
     if not promote:
@@ -1242,16 +1274,20 @@ def _attention_from_scores(scores, v, q_dtype, promote, fused_softmax):
     return weights @ v.to(scores.dtype)
 
 
-def compute_golden_row(q, k, v, scale, q_dtype, *, promote=False, fused_softmax=False):
+def compute_golden_row(
+    q, k, v, scale, q_dtype, *, promote=False, fused_softmax=False, arch35_softmax=False
+):
     """Compute one nonempty attention row. Only ordinary per-tile probabilities round to Q dtype."""
     scores = _qk_fp32(q.float(), k.float()) * scale
-    result = _attention_from_scores(scores, v, q_dtype, promote, fused_softmax)
+    result = _attention_from_scores(
+        scores, v, q_dtype, promote, fused_softmax, arch35_softmax
+    )
     overflow = ~scores.isfinite().all(dim=-1) | ~result.isfinite().all(dim=-1)
     if overflow.any():
         # Retry only the affected heads, using wide logits through normalization.
         wide_scores = (q[overflow].double() @ k.double().T) * scale
         result[overflow] = _attention_from_scores(
-            wide_scores, v, q_dtype, promote, fused_softmax
+            wide_scores, v, q_dtype, promote, fused_softmax, arch35_softmax
         ).float()
     return result
 
@@ -1288,6 +1324,7 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
     y = torch.zeros(out_shape_bnsd, dtype=torch.float32)
 
     q_bnsd_tensor = fa_param["q_bnsd_tensor"].float()
+    arch35_softmax = not promote and uses_arch35_softmax()
 
     for batch in range(batch_size):
         curr_actualSeq_q = actualSeqLengths_q[batch]
@@ -1324,6 +1361,7 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
                     scaleValue,
                     q_torch_dtype,
                     promote=promote,
+                    arch35_softmax=arch35_softmax,
                 )
                 y[batch, n2Idx * g : (n2Idx + 1) * g, s1Idx, :] = bmm2Res
     return y

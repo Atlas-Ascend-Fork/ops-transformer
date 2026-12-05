@@ -52,9 +52,6 @@ class TorchReference:
         outputs = mixed_reference(
             query, key, value, sparse_indices, scale_value, **kwargs
         )
-        for index, output in enumerate(outputs):
-            if output is not None and torch.isnan(output).any():
-                raise ValueError(f"third-party output {index} contains NaN")
         return _with_torch_stats(outputs) if self.uses_torch_stats else outputs
 
 
@@ -72,12 +69,6 @@ class AclnnTorchReference(TorchReference):
         return super().__call__(query, **arguments)
 
 
-def as_float32(value):
-    if torch.is_tensor(value):
-        value = value.detach().cpu().float().numpy()
-    return np.asarray(value, dtype=np.float32)
-
-
 def _is_empty_stat(value):
     return (
         isinstance(value, (torch.Tensor, np.ndarray))
@@ -87,6 +78,7 @@ def _is_empty_stat(value):
 
 
 def pre_compare(*outputs, uses_torch_stats=True):
+    """Validate output slots before TTK checks finite and special values."""
     count = 3
     if len(outputs) != count * 2:
         raise ValueError(f"expected {count} target and {count} golden outputs")
@@ -104,13 +96,11 @@ def pre_compare(*outputs, uses_torch_stats=True):
             continue
         if actual is None or expected is None:
             raise ValueError(f"output {index} is missing")
-        actual, expected = as_float32(actual), as_float32(expected)
-        if actual.shape != expected.shape:
+        actual_shape, expected_shape = np.shape(actual), np.shape(expected)
+        if actual_shape != expected_shape:
             raise ValueError(
-                f"output {index} shape mismatch: {actual.shape} vs {expected.shape}"
+                f"output {index} shape mismatch: {actual_shape} vs {expected_shape}"
             )
-        if np.isnan(actual).any() or np.isnan(expected).any():
-            raise ValueError(f"output {index} contains NaN")
     return outputs
 
 

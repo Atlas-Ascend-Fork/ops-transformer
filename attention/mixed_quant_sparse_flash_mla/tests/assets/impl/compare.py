@@ -136,15 +136,6 @@ class PytestResultComparator:
                 continue
             expected = self.to_torch(golden)
             actual = self.to_torch(npu_output)
-            if torch.isnan(expected).any() or torch.isnan(actual).any():
-                results.append(
-                    {
-                        "pass": False,
-                        "precision": "NAN",
-                        "error_info": f"output[{output_index}] contains NaN",
-                    }
-                )
-                continue
             result = module.check_result(expected, actual)
             results.append(self.normalize_result(result, output_index))
         return results

@@ -225,6 +225,18 @@ def tensor_fields(tensors, storages=None, strides=None):
 
 def normalize_attributes(attributes):
     values = dict(attributes)
+    pytest_lse = values.get("pytest_return_softmax_lse")
+    if pytest_lse is not None:
+        pytest_lse = boolean(pytest_lse)
+        values["pytest_return_softmax_lse"] = pytest_lse
+        values.setdefault("return_softmax_lse", pytest_lse)
+    values["return_softmax_lse"] = boolean(values.get("return_softmax_lse", False))
+    if pytest_lse is not None and values["return_softmax_lse"] != pytest_lse:
+        raise ValueError("conflicting return_softmax_lse and pytest_return_softmax_lse")
+    # The direct torch op also accepts 256 + ACL_HIFLOAT8 (34).
+    for name in ("key_dtype", "value_dtype"):
+        if values.get(name) in (290, "290"):
+            values[name] = "hifloat8"
     for target, source, default in ATTRIBUTES:
         if source not in values:
             if default is None:
