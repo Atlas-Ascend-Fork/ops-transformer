@@ -118,7 +118,9 @@ public:
         if (outputHeadStride_ == 0U) {
             outputHeadStride_ = embed;
         }
-        const uint32_t srcGap = (embedRound - embed) * SIZE_OF_16BIT;
+        // UB-to-GM srcStride is in 32-byte blocks. embedRound is block-aligned;
+        // integer division excludes the row padding already consumed by DMA.
+        const uint32_t srcGap = (embedRound - embed) / (32U / sizeof(ElementOutput));
         if (proTokenNum != 0U) {
             AscendC::DataCopyPad(gOutput[innerOGmOffset + proTokenIdx * oHiddenSize], goUbTensor16[innerGOUbOffset],
                                  AscendC::DataCopyExtParams(proTokenNum, embed * SIZE_OF_16BIT, srcGap,
