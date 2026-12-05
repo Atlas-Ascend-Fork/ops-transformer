@@ -65,6 +65,7 @@ public:
             int64_t curSlotIdx = curBlockIdx * tilingData->rowOfFormerBlock + rowOuterIdx * tilingData->rowFactor;
             int64_t slot = slotMappingGm.GetValue(curSlotIdx);
             if (slot == -1) {
+                xQue.template FreeTensor(xLocal);
                 continue;
             }
             CopyIn(xGm[xGmBaseOffset + rowOuterIdx * tilingData->rowFactor * tilingData->d], xLocal, 1, tilingData->d);

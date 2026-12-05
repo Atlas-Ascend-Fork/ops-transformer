@@ -23,6 +23,7 @@
  * 说明: IndexerQuantCacheTilingData 结构体由 UT 框架根据 op_host BEGIN_TILING_DATA_DEF
  * 自动生成 (强制 -include 进本编译单元), 这里直接使用其纯结构体成员赋值。
  */
+#include <algorithm>
 #include <array>
 #include <vector>
 #include <cstring>
@@ -49,6 +50,7 @@ constexpr int64_t MXFP8_QUANT_MODE = 0;
 constexpr int64_t NORMAL_QUANT_MODE = 1;
 constexpr int64_t HIFLOAT_QUANT_MODE = 2;
 constexpr int64_t MXFP4_QUANT_MODE = 3;
+constexpr uint8_t SKIP_SENTINEL = 0xA5;
 constexpr size_t SYS_WORKSPACE = 16 * 1024 * 1024;
 
 inline int64_t CeilDiv(int64_t a, int64_t b)
@@ -170,7 +172,7 @@ TEST_P(IndexerQuantCacheKernelTest, RunKernel)
     uint8_t* tilingGm = GmAllocWrapper<uint8_t>(sizeof(IndexerQuantCacheTilingData));
 
     FillHalf(xGm, static_cast<int64_t>(p.bs) * p.d);
-    std::memset(cacheGm, 0, shapeCache);
+    std::memset(cacheGm, p.withSkip ? SKIP_SENTINEL : 0, shapeCache);
     std::memset(scaleGm, 0, shapeScale);
     std::memset(cacheOutGm, 0, shapeCache);
     std::memset(scaleOutGm, 0, shapeScale);
@@ -193,6 +195,15 @@ TEST_P(IndexerQuantCacheKernelTest, RunKernel)
     ICPU_SET_TILING_KEY(static_cast<uint64_t>(tilingKey_));
     ICPU_RUN_KF(indexer_quant_cache, blockDim, cacheGm, scaleGm, xGm, slotGm, cacheOutGm, scaleOutGm, workspace,
                 tilingGm);
+
+    if (p.withSkip) {
+        for (int64_t i = 0; i < p.bs; ++i) {
+            const uint8_t* row = cacheGm + i * cacheCol_;
+            const bool unchanged =
+                std::all_of(row, row + cacheCol_, [](uint8_t value) { return value == SKIP_SENTINEL; });
+            EXPECT_EQ(unchanged, slot[i] == -1) << p.desc << " cache row " << i;
+        }
+    }
 
     bool anyNonZero = false;
     for (int64_t i = 0; i < p.bs && !anyNonZero; ++i) {
@@ -225,6 +236,7 @@ INSTANTIATE_TEST_SUITE_P(QuantBranches, IndexerQuantCacheKernelTest,
                          testing::Values(
                              // Normal 动态量化 (key 10001 single / 10011 multi), roundScale true/false
                              IqcParams{32, 128, NORMAL_QUANT_MODE, 1, true, 1, false, "normal_single_round"},
+                             IqcParams{8, 128, NORMAL_QUANT_MODE, 1, true, 1, true, "normal_single_round_skip"},
                              IqcParams{32, 128, NORMAL_QUANT_MODE, 0, true, 1, false, "normal_single_noround"},
                              IqcParams{32, 128, NORMAL_QUANT_MODE, 1, false, 1, false, "normal_multi_round"},
                              IqcParams{30, 128, NORMAL_QUANT_MODE, 1, false, 1, true, "normal_multi_skip"},
@@ -232,12 +244,15 @@ INSTANTIATE_TEST_SUITE_P(QuantBranches, IndexerQuantCacheKernelTest,
                              IqcParams{32, 64, NORMAL_QUANT_MODE, 1, true, 1, false, "normal_single_d64"},
                              // HiFloat8 整行量化 (key 10001 single / 10011 multi)
                              IqcParams{32, 128, HIFLOAT_QUANT_MODE, 1, true, 1, false, "hifloat_single"},
+                             IqcParams{8, 128, HIFLOAT_QUANT_MODE, 1, true, 1, true, "hifloat_single_skip"},
                              IqcParams{32, 128, HIFLOAT_QUANT_MODE, 1, false, 1, false, "hifloat_multi"},
                              // MX-FP8 (key 10000 single / 10010 multi)
                              IqcParams{32, 128, MXFP8_QUANT_MODE, 1, true, 1, false, "mxfp8_single"},
+                             IqcParams{8, 128, MXFP8_QUANT_MODE, 1, true, 1, true, "mxfp8_single_skip"},
                              IqcParams{32, 128, MXFP8_QUANT_MODE, 1, false, 1, false, "mxfp8_multi"},
                              // MX-FP4 (key 10002 single / 10012 multi)
                              IqcParams{32, 128, MXFP4_QUANT_MODE, 1, true, 1, false, "mxfp4_single"},
+                             IqcParams{8, 128, MXFP4_QUANT_MODE, 1, true, 1, true, "mxfp4_single_skip"},
                              IqcParams{32, 128, MXFP4_QUANT_MODE, 1, false, 1, false, "mxfp4_multi"}));
 
 // 结构体字段 sanity (保留原 tiling-data 校验意图)。
