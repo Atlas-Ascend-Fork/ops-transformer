@@ -39,7 +39,7 @@ constexpr uint32_t SENDCOUNT_STRIDE_RATIO = 8U;
 constexpr uint32_t COMPANION_DENSE_FLAG = 0x80000000U;
 constexpr uint32_t COMPANION_OFFSET_MASK = 0x7FFFFFFFU;
 
-constexpr uint32_t MAX_BLOCK_BYTES = 65504U; // 单次 DataCopy 块上限 65535
+constexpr uint32_t MAX_BLOCK_BYTES = MAX_BLOCK_LEN_BYTES; // DataCopy blockLen(uint16) 安全上限，与 host tiling 同源
 
 struct EngramCommContext {
     uint32_t rankId;

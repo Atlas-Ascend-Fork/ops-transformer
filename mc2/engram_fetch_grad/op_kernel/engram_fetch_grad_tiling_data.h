@@ -17,7 +17,7 @@
 #define ASCENDC_ENGRAM_FETCH_GRAD_TILING_H
 
 #include <cstdint>
-#include "arch35/railaligned/engram_fetch_grad_route.h"
+#include "../../common/op_kernel/engram_rail_route.h"
 
 namespace Mc2Kernel {
 

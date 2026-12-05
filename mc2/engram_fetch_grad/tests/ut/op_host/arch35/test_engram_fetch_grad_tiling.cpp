@@ -66,7 +66,7 @@ struct EngramFetchGradTestParam {
     std::initializer_list<int64_t> numRecvShape = {};
     // UB 总量（较小值用于复刻 chunk 模式预算紧张的现场；默认与框架一致 256KB）
     uint64_t ubSize = 262144;
-    // chunk 档位看护：非 0 时额外断言 tilingData.chunkElems 恰为此值（结构体偏移 100 处 uint32），
+    // chunk 档位看护：非 0 时额外断言 tilingData.chunkElems 恰为此值，
     // 防「降错档仍全绿」（空 expectTilingData 时执行器跳过 tiling 数据比对）
     uint32_t expectChunkElems = 0U;
 };
@@ -854,8 +854,8 @@ static EngramFetchGradTestParam g_testCases[] = {
     // ── chunk 模式 · chunkElems 自适应 ──
     // 触发条件（满足其一）：整行预算 GRAD_BUF+entry+cast+accum 超出 UB 池；或 hiddenBytes > GRAD_BUF_BYTES
     // 整行装不下。本组 hidden=32736 bf16（hiddenBytes=65472 ≤ 64KB），走的是预算超池这条入口。
-    // 池 = 平台ubSize − SIMT dCache 64KB − permanentUb(rail≈74976/legacy≈8768)。
-    // 成功：300000−65536−74976=159488 ≥ 126976(2048 档) → 2048 原样（循环不触发）
+    // 池 = 平台ubSize − SIMT dCache 64KB − permanentUb(rail=17248/legacy=8768)。
+    // 成功：300000−65536−17248=217216 ≥ 126976(2048 档) → 2048 原样（循环不触发）
     {"success_chunk_rail_default_2048",
      {12292},
      ge::DT_INT32,
@@ -884,7 +884,7 @@ static EngramFetchGradTestParam g_testCases[] = {
      300000,
      2048},
 
-    // 成功：257536−65536−74976=117024 ∈ [106496,126976) → 恰落 1024 档（expectChunkElems 看护落点）
+    // 成功：199808−65536−17248=117024 ∈ [106496,126976) → 恰落 1024 档（expectChunkElems 看护落点）
     {"success_chunk_rail_adapt_1024",
      {12292},
      ge::DT_INT32,
@@ -910,10 +910,10 @@ static EngramFetchGradTestParam g_testCases[] = {
      {},
      128,
      {},
-     257536,
+     199808,
      1024},
 
-    // 失败：219088−65536−74976=78576 < 88576(下限 128 档预算) → 降至底仍不足报错（EZ1008 首报）
+    // 失败：161360−65536−17248=78576 < 88576(下限 128 档预算) → 降至底仍不足报错（EZ1008 首报）
     {"fail_chunk_rail_floor_exhausted",
      {12292},
      ge::DT_INT32,
@@ -939,9 +939,9 @@ static EngramFetchGradTestParam g_testCases[] = {
      {},
      128,
      {},
-     219088},
+     161360},
 
-    // 成功：230000−65536−74976=89488 ∈ [88576,96256) → 一路降到下限 128 恰好装下（贴边正例：断言 128 落点，
+    // 成功：172272−65536−17248=89488 ∈ [88576,91136) → 一路降到下限 128 恰好装下（贴边正例：断言 128 落点，
     // 与上例"远低于下限"的失败口径互补）
     {"success_chunk_rail_floor_128",
      {12292},
@@ -968,10 +968,10 @@ static EngramFetchGradTestParam g_testCases[] = {
      {},
      128,
      {},
-     230000,
+     172272,
      128},
 
-    // 失败：228000−65536−74976=87488 仅比 128 档需求 88576 低 1088（贴边反例，区别于 78576 的远低）
+    // 失败：170272−65536−17248=87488 仅比 128 档需求 88576 低 1088（贴边反例，区别于 78576 的远低）
     {"fail_chunk_rail_floor_just_below",
      {12292},
      ge::DT_INT32,
@@ -997,7 +997,7 @@ static EngramFetchGradTestParam g_testCases[] = {
      {},
      128,
      {},
-     228000},
+     170272},
 
     // 成功：老模板（非 rail）194304−65536−8768=120000 ∈ [106496,126976) → 恰落 1024 档
     {"success_chunk_legacy_adapt_1024",

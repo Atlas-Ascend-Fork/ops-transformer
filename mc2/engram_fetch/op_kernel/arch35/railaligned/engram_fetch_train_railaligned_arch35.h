@@ -32,8 +32,8 @@
 #if __has_include("adv_api/hcomm/hcomm.h")
 #include "adv_api/hcomm/hcomm.h"
 #endif
-#include "../../../../engram_fetch_grad/op_kernel/arch35/railaligned/engram_fetch_grad_route.h"
-#include "../../../../engram_fetch_grad/op_kernel/arch35/railaligned/engram_fetch_grad_win.h"
+#include "../../../../common/op_kernel/engram_rail_route.h"
+#include "../../../../common/op_kernel/engram_rail_win.h"
 #include "../../../../engram_fetch_grad/op_kernel/arch35/sort/sort_lib.h"
 #include "adv_api/hccl/hccl.h"
 
@@ -45,35 +45,31 @@ using namespace AscendC;
 
 // req 族行距恒 32B：REQ 行 = 32B 行头（dst/src/entry/rsvd 骑头部保留区），无行数据
 constexpr uint32_t FWD_REQ_ROW_STRIDE = 32U;
-// S 拼块暂存槽数：本核跨目的共享 4 槽流水，槽将复写前 drain 该槽上一批的通道
-// （WriteNbi 非阻塞取源，源格被通道取走前不得复写）
-constexpr uint32_t S_STAGE_SLOTS = 4U;
-// 生产者数上限
-constexpr uint32_t RAIL_PRODUCER_CAP = 16U;
 // 流式生产：B2 生产者直接消费 B1 收集段（collLive 水位门控）——B1 窗口即开产（early）、
 // B2 入口补齐剩余（late）；行序无关（RESP 自带 token 散位）。cat 分区池（slot = k×P + p 交织）。
-constexpr uint32_t PRODUCER_CAP = 16U;         // 生产者数上限（与 tiling 同式）
-constexpr uint32_t WAVE_CHUNK_ROWS = 128U;     // 生产扫描子块行（chunk j 归生产者 j mod P）
-constexpr uint32_t BATCH_BLOCK_BYTES = 65504U; // 批块字节预算（DataCopyExtParams.blockLen 为 uint16）
-constexpr uint32_t SPAN_BLOCKS = 64U;          // S cat 排空单次 span 连发块数（摊薄 WJE 固定开销）
-constexpr int64_t POOL_SPAN_BLOCKS = 4;        // 任务表池块路径单次连发块数
-// F→S 中继转发单段行数 = 批行数 × 倍率（hcomm WriteNbi 无 64KB 限制；倍率 4 = 环容量上限）
-constexpr uint32_t RELAY_PIECE_MULT = 4U;
+// S_STAGE_SLOTS / PRODUCER_CAP / WAVE_CHUNK_ROWS / PRODUCER_BUF_* 为 host tiling 同源的调参契约，
+// 定义在 engram_rail_route.h；以下 SPAN_BLOCKS / POOL_SPAN_BLOCKS / RELAY_PIECES_PER_VISIT /
+// FWD_B2_CORE_CAP 为 kernel 私有调参值。以上均为性能调参值，改动需按
+// docs/engram_fetch_rail_phase_profile.md 重新 profile。
+constexpr uint32_t SPAN_BLOCKS = 64U;     // S cat 排空单次 span 连发块数（摊薄 WJE 固定开销）
+constexpr uint32_t POOL_SPAN_BLOCKS = 4U; // 任务表池块路径单次连发块数
+// F→S 中继转发单段行数 ≤ 批行数 × 环容量倍率 relayRingMult_（hcomm WriteNbi 无 64KB 限制；
+// 倍率由 tiling 在 [RELAY_RING_MULT_MIN, RELAY_RING_MULT_MAX] 内落表，不再固定为 4）
 // B2 每次访问同一目的最多转发的中继段数：段间回外层轮转重扫超内池；B1（req 族）不限
 constexpr uint32_t RELAY_PIECES_PER_VISIT = 6U;
 // B2 rail 区（跨超响应落地区）并行消费核数上限
 constexpr uint32_t FWD_B2_CORE_CAP = 30U;
-// 生产者私有 UB：bank(ent/token/dst)×cats + fill + emitCnt + 每收集核游标；bank 预算 = 总量 − 2×cats − 核数 − 余量
-constexpr uint32_t PRODUCER_BUF_BYTES = 8U * 1024U;
-constexpr int64_t PRODUCER_BUF_INTS = PRODUCER_BUF_BYTES / RAIL_I32_BYTES;
-constexpr int64_t PRODUCER_BUF_MARGIN = 16;
 // 攒批收集对容量（对）：indicesBuf(4KB) 前半 src 块后半 entry 块；满批或收尾一次落表
 constexpr uint32_t RAIL_COLLECT_STAGE_PAIRS = IDX_BUF_BYTES / (2U * RAIL_I32_BYTES);
-// 行块最大字节（DataCopyExtParams.blockLen 为 uint16，65536 截断为 0，取 65504）
-constexpr uint32_t RAIL_ROW_BLOCK_BYTES = 65504U;
+// 行块最大字节统一取 MAX_BLOCK_LEN_BYTES（见 engram_rail_route.h；host tiling 同源）
+// 向下对齐到 32B（8 个 int32）的掩码，替代散落的 `& ~7U`
+constexpr uint32_t ALIGN_I32_MASK = ~(UB_ALIGN / RAIL_I32_BYTES - 1U);
 
-// S 核每目的流状态（sflow）布局：段长 myDests、段基址 = 段号 × myDests；0-4 段与 grad 共用 SFLOW_SEG_*，
-// 其后 [5] 信用读在途 [6] 待 ack 行数；再后 drainedLocal / ackedLocal 两块（各 myDests × fCoreCnt）+ 池块基址段。
+// S 核每目的流状态（sflow）布局：段长 myDests、段基址 = 段号 × myDests；[0,4) 段复用 grad 的
+// SFLOW_SEG_FLOW_W/FLOW_R/TASK_IDX/OWN_OFF，[4] 完结标记，[5] 信用读在途，[6] 待 ack 行数；
+// 再后 drainedLocal / ackedLocal 两块（各 myDests × fCoreCnt）+ 池块基址段。
+// 完结标记不能复用 grad 的 SFLOW_SEG_FIN（=5，与本文件信用在途段重号）：在途信用读会被当成已完结而永久跳过。
+constexpr uint32_t SFLOW_SEG_FWD_FIN = 4U;
 constexpr uint32_t SFLOW_SEG_CREDIT_INFLIGHT = 5U;
 constexpr uint32_t SFLOW_SEG_PENDING_ACK = 6U;
 
@@ -91,7 +87,7 @@ __aicore__ inline int32_t SflowAckedLocalIdx(uint32_t myDests, uint32_t fCoreCnt
 }
 __aicore__ inline int32_t SflowPoolBaseIdx(uint32_t myDests, uint32_t fCoreCnt, uint32_t k)
 {
-    return static_cast<int32_t>(SFLOW_SEG_LOCAL_CNT * myDests + 2U * myDests * fCoreCnt + k);
+    return static_cast<int32_t>(SFLOW_SEG_LOCAL_CNT * myDests + SFLOW_SEG_DOUBLED_BLOCKS * myDests * fCoreCnt + k);
 }
 __aicore__ inline uint32_t SflowTotalInts(uint32_t myDests, uint32_t fCoreCnt)
 {
@@ -116,48 +112,27 @@ private:
     template <AscendC::HardEvent event>
     __aicore__ inline void SyncEv()
     {
-        int32_t eventID = static_cast<int32_t>(tpipe_->FetchEventID(event));
-        AscendC::SetFlag<event>(eventID);
-        AscendC::WaitFlag<event>(eventID);
-    }
-
-    __aicore__ inline int32_t Rd32(GM_ADDR p)
-    {
-        return AscendC::ReadGmBypassDCache(reinterpret_cast<__gm__ int32_t*>(p));
+        Mc2Kernel::SyncEv<event>(tpipe_); // 实现见 engram_rail_win.h（train/grad 共用）
     }
 
     __aicore__ inline void Wr32(GM_ADDR p, int32_t v)
     {
-        LocalTensor<int32_t> t = creditBuf_.Get<int32_t>();
-        t.SetValue(0, v);
-        SyncEv<AscendC::HardEvent::S_MTE3>();
-        GlobalTensor<int32_t> gm;
-        gm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(p));
-        AscendC::DataCopyParams params = {1U, 4U, 0U, 0U};
-        AscendC::DataCopyPad(gm, t, params);
-        SyncEv<AscendC::HardEvent::MTE3_S>();
+        Mc2Kernel::Wr32(tpipe_, creditBuf_, p, v); // 实现见 engram_rail_win.h（train/grad 共用）
     }
 
     __aicore__ inline void LoadTilingData(const EngramFetchTilingData* t);
     __aicore__ inline void SetupWinLayouts(const EngramFetchTilingData* t); // 双族布局（req 族在前、resp 族在后）
-    __aicore__ inline void ClampBatchRows();                                // 批行数按 65504B 预算收敛
+    __aicore__ inline void ClampBatchRows(); // 批行数按 MAX_BLOCK_LEN_BYTES 预算收敛
     __aicore__ inline void FinalizeStageRing(const EngramFetchTilingData* t); // 暂存环步距 = 两族批块取大
     __aicore__ inline void CalcWorkSpaceOffset(const EngramFetchTilingData* t);
-    __aicore__ inline int64_t AlignUpUb(int64_t x); // 32B 对齐（UB 侧目的地址前提）
     __aicore__ inline int64_t CalcRelayCtlOffsets(int64_t off, const EngramFetchTilingData* t, int64_t world,
                                                   int64_t cap, uint32_t aiv, uint32_t ranksPerSupernode,
                                                   int64_t ringStride); // F 暂存环 + 三表
     __aicore__ inline int64_t CalcSortWspOffsets(int64_t off, const EngramFetchTilingData* t,
                                                  int64_t numTokens); // 排序 6 段
     __aicore__ inline void InitPipeAndBuffers();
-    __aicore__ inline void InitCoreGroups();
 
     // ── barrier 两轮协议（与反向逐字相同）──
-    __aicore__ inline uint32_t PeerOfWriterSlot(uint32_t slot);
-    __aicore__ inline bool IsSelfWriterSlot(uint32_t slot);
-    __aicore__ inline void BarrierWaitWritersDone(uint32_t epoch);
-    __aicore__ inline void BarrierAnnounceCleared(uint32_t epoch);
-    __aicore__ inline void BarrierWaitPeersCleared(uint32_t epoch);
     __aicore__ inline void BarrierWriteCallDone(uint32_t doneVal);
     __aicore__ inline void CheckWinHeadInvariant(uint32_t epoch); // 窗头入参一致性自检（违例即 trap）
 
@@ -167,12 +142,7 @@ private:
     __aicore__ inline void SortInputIndicesRail();
     __aicore__ inline void BucketClassify();
     __aicore__ inline uint32_t ScanStrips(int64_t start, int64_t end, GM_ADDR strip); // 条带扫描 → 条带数
-    __aicore__ inline void EmitStripRun(GM_ADDR strip, uint32_t& runCnt, int32_t& curOwner, int64_t& runStart,
-                                        int64_t& runLen); // 单段出条带
     __aicore__ inline void MergeSegmentsBySGroup(bool accumulateCounts);
-    __aicore__ inline int32_t AreaKeyOf(int32_t dstRank); // 任务合并键（路由收件区编号）
-    __aicore__ inline void EmitMergedTask(int32_t& curDst, int64_t& runStart, int64_t& runLen,
-                                          uint32_t& taskCnt); // 出合并任务
     __aicore__ inline void BuildSendPrefix();
     __aicore__ inline void BuildRecvPrefixFinal();
 
@@ -283,7 +253,6 @@ private:
     __aicore__ inline void HandleFwdRows(GM_ADDR blockGM, uint32_t rows, LocalTensor<int32_t>& staged,
                                          LocalTensor<int32_t>& published, uint32_t fCoreIdx, uint32_t slots,
                                          GM_ADDR readProgress, uint32_t progressRow);
-    __aicore__ inline void PublishRelayEof(uint32_t fromSlot, uint32_t toSlot, uint32_t fCoreIdx, uint32_t slots);
     template <bool IsReq, bool HasSf>
     __aicore__ inline void OwnerLoopO();
     template <bool IsReq, bool HasSf>
@@ -301,7 +270,6 @@ private:
     __aicore__ inline int64_t CatBase(uint32_t cat) const;         // cat 区基块号
     __aicore__ inline int32_t CatOfDst(uint32_t dst) const;        // 请求方 rank → cat（-1 = 自身/非法）
     __aicore__ inline int32_t CatOfDIdx(uint32_t dIdx) const;      // S 目的槽 → cat（-1 = 自槽）
-    __aicore__ inline uint32_t CatDIdx(uint32_t cat) const;        // cat → S 目的槽
     __aicore__ inline uint32_t SenderCoreCnt() const;              // 发送核数（= min(sendCoreEnd_, writerSlots)）
     __aicore__ inline bool ProducerCandidate(uint32_t aiv) const;  // 生产者候选（排除中继/O 收集值班）
     __aicore__ inline uint32_t ProducerIdxOf(uint32_t aiv) const;  // 生产者枚举序号
@@ -328,10 +296,9 @@ private:
     RankCoord me_{};
     RailTopo topo_{}; // ranksPerSupernode 感知（attr）+ 超节点数/轨道数推导（kernel 唯一权威）
     uint32_t myGlobalRank_{0};
-    WinLayout winReq_{};         // req 族布局：rowStride=32、四区中 req 侧两段基址
-    WinLayout winResp_{};        // resp 族布局：rowStride=respRowStride、四区中 resp 侧两段基址
-    uint64_t reqFamilyBytes_{0}; // req 族总字节（四区中 resp 族基址的偏移前提）
-    GM_ADDR localWin_{nullptr};  // = NodeWinAt(ctx, localId)（本卡 WIN 基址；node 表自槽）
+    WinLayout winReq_{};        // req 族布局：rowStride=32、四区中 req 侧两段基址
+    WinLayout winResp_{};       // resp 族布局：rowStride=respRowStride、四区中 resp 侧两段基址
+    GM_ADDR localWin_{nullptr}; // = NodeWinAt(ctx, localId)（本卡 WIN 基址；node 表自槽）
     uint32_t aivId_{0};
     uint32_t totalBlocks_{1};
     int32_t numEntriesPerRank_{0};
@@ -347,10 +314,10 @@ private:
     // sStage/F 暂存环单格步距 = max(两族批块字节)：只按一族开格会把另一族批尾行
     // 溢出进相邻格，两核互踩行数据 → 异主条目错投
     int64_t stageRingStride_{0};
-    uint32_t relayRingMult_{2};   // 环容量倍率（tiling 落表，总量预算钳 2..4）
-    uint64_t relayRingStride_{0}; // = relayRingMult_ × stageRingStride_（F 暂存环单槽步距）
-    uint32_t relayRingRowsReq_{2};
-    uint32_t relayRingRowsResp_{2};
+    uint32_t relayRingMult_{RELAY_RING_MULT_MIN}; // 环容量倍率（tiling 落表，总量预算钳 [MIN, MAX]）
+    uint64_t relayRingStride_{0};                 // = relayRingMult_ × stageRingStride_（F 暂存环单槽步距）
+    uint32_t relayRingRowsReq_{0};
+    uint32_t relayRingRowsResp_{0};
     // S 核 4 槽流水状态（SendLoopS 入口重置；槽为本核跨目的共享，复写前 drain 该槽上一写入通道）
     uint32_t stageSeq_{0};
     uint64_t stageSlotHandle_[S_STAGE_SLOTS] = {0, 0, 0, 0};
@@ -461,7 +428,8 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::LoadTilingData(const E
     cap_ = t->totalRecv;
     batchRowsReq_ = (t->batchRowsReq > 0U) ? t->batchRowsReq : 1U;
     batchRowsResp_ = (t->batchRowsResp > 0U) ? t->batchRowsResp : 1U;
-    relayRingMult_ = (t->relayRingMult >= 2U) ? t->relayRingMult : 2U; // 纵深防御：tiling 缺省值兜 2
+    // 纵深防御：tiling 缺省值兜下限
+    relayRingMult_ = (t->relayRingMult >= RELAY_RING_MULT_MIN) ? t->relayRingMult : RELAY_RING_MULT_MIN;
     sortNumTileData_ = t->sortNumTileData;
     sortTmpUbSize_ = t->sortTmpUbSize;
     topo_ = MakeRailTopo(t->ranksPerSupernode, t->rankSize);
@@ -482,7 +450,6 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::SetupWinLayouts(const 
     winReq_.winHead = static_cast<uint64_t>(topo_.writerSlots + EPOCH_SLOT_TAIL) * STATE_OFFSET;
     winReq_.railBase = winReq_.winHead;
     winReq_.ownBase = winReq_.railBase + static_cast<uint64_t>(snCnt) * winReq_.areaSize;
-    reqFamilyBytes_ = static_cast<uint64_t>(snCnt + topo_.ranksPerSupernode) * winReq_.areaSize;
     winResp_.topo = topo_;
     winResp_.rowStride =
         static_cast<uint32_t>((ROW_HEAD_BYTES + sfOffBytes_ + sfBytes_ + UB_ALIGN - 1) / UB_ALIGN * UB_ALIGN);
@@ -496,12 +463,12 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::SetupWinLayouts(const 
 // 批行数按 DataCopyExtParams.blockLen（uint16）预算收敛
 __aicore__ inline void EngramFetchTrainRailAlignedArch35::ClampBatchRows()
 {
-    const uint32_t maxReqRows = BATCH_BLOCK_BYTES / FWD_REQ_ROW_STRIDE;
+    const uint32_t maxReqRows = MAX_BLOCK_LEN_BYTES / FWD_REQ_ROW_STRIDE;
     if (batchRowsReq_ > maxReqRows) {
         batchRowsReq_ = maxReqRows;
     }
     if (winResp_.rowStride > 0U) {
-        const uint32_t maxRespRows = BATCH_BLOCK_BYTES / winResp_.rowStride;
+        const uint32_t maxRespRows = MAX_BLOCK_LEN_BYTES / winResp_.rowStride;
         if (batchRowsResp_ > maxRespRows) {
             batchRowsResp_ = maxRespRows;
         }
@@ -631,11 +598,6 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::CalcWorkSpaceOffset(co
     CalcSortWspOffsets(off, t, numTokens);
 }
 
-__aicore__ inline int64_t EngramFetchTrainRailAlignedArch35::AlignUpUb(int64_t x)
-{
-    return (x + UB_ALIGN - 1) / UB_ALIGN * UB_ALIGN;
-}
-
 // ═══ F 暂存环 + 三表（两族分时复用：环格按 mult × 两族批块取大开，req 族在其内用小步距）═══
 __aicore__ inline int64_t EngramFetchTrainRailAlignedArch35::CalcRelayCtlOffsets(
     int64_t off, const EngramFetchTilingData* t, int64_t world, int64_t cap, uint32_t aiv, uint32_t ranksPerSupernode,
@@ -707,13 +669,12 @@ __aicore__ inline int64_t EngramFetchTrainRailAlignedArch35::CalcSortWspOffsets(
                                                                                 const EngramFetchTilingData* t,
                                                                                 int64_t numTokens)
 {
-    constexpr int64_t kRadixRounds = 4;
-    constexpr int64_t kRadixBinNum = 256; // radix 桶数
     const int64_t slTileCount = static_cast<int64_t>(t->sortTileCount);
-    const int64_t seg0 = AlignUpUb(kRadixBinNum * kRadixRounds * RAIL_I32_BYTES);
-    const int64_t seg1 = AlignUpUb(slTileCount * kRadixBinNum * kRadixRounds * RAIL_I32_BYTES);
+    const int64_t seg0 = AlignUpUb(SORT_RADIX_BIN_NUM * SORT_RADIX_ROUNDS * RAIL_I32_BYTES);
+    const int64_t seg1 = AlignUpUb(slTileCount * SORT_RADIX_BIN_NUM * SORT_RADIX_ROUNDS * RAIL_I32_BYTES);
     const int64_t seg2 = AlignUpUb(numTokens * RAIL_I32_BYTES);
-    const int64_t seg3 = 2 * AlignUpUb(slTileCount * kRadixBinNum * 2);
+    const int64_t seg3 =
+        SORT_RADIX_HIST_ARRAY_NUM * AlignUpUb(slTileCount * SORT_RADIX_BIN_NUM * SORT_RADIX_HIST_ELEM_BYTES);
     const int64_t seg4 = AlignUpUb(slTileCount * t->sortNumTileData);
     const int64_t seg5 = AlignUpUb(numTokens * RAIL_I32_BYTES);
     sortWorkspaceGm_ = workspaceGM_ + off;
@@ -782,25 +743,6 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::InitPipeAndBuffers()
 }
 
 // S/F/O 三组（tiling 落表值优先，不一致按 1:2:2 比例兜底；分轨硬要求 ≥4 AIV——三组各 ≥1）
-__aicore__ inline void EngramFetchTrainRailAlignedArch35::InitCoreGroups()
-{
-    if (sendCoreEnd_ > 0U) {
-        return;
-    }
-    uint32_t aiv = totalBlocks_;
-    // 1:2:2 兜底配比（tiling 落表值非法时）
-    uint32_t sCnt = (aiv >= 5U) ? aiv / 5U : 1U;
-    uint32_t fCnt = (aiv >= 5U) ? 2U * aiv / 5U : 1U;
-    uint32_t oCnt = (aiv > sCnt + fCnt) ? aiv - sCnt - fCnt : 1U;
-    if (sCnt + fCnt + oCnt != aiv || sCnt < 1U || fCnt < 1U || oCnt < 1U) {
-        sCnt = 1U;
-        fCnt = 1U;
-        oCnt = (aiv > 2U) ? aiv - 2U : 1U;
-    }
-    sendCoreEnd_ = sCnt;
-    fwdCoreEnd_ = sendCoreEnd_ + fCnt;
-}
-
 /// @brief kernel 初始化：解析平铺 rail ctx（与 tiling 双源校验，违例 trap）、装载 tiling、
 ///        初始化通信与 UB 缓冲
 template <bool HasSf>
@@ -865,114 +807,14 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::Init(
     } else {
         sendCoreEnd_ = 0; // 触发 InitCoreGroups 兜底
     }
-    InitCoreGroups();
+    InitCoreGroups(totalBlocks_, sendCoreEnd_, fwdCoreEnd_);
     InitPipeAndBuffers();
-}
-
-__aicore__ inline bool EngramFetchTrainRailAlignedArch35::IsSelfWriterSlot(uint32_t slot)
-{
-    const uint32_t ranksPerSupernode = topo_.ranksPerSupernode;
-    return slot == me_.local || slot == ranksPerSupernode + me_.supernode;
-}
-
-__aicore__ inline uint32_t EngramFetchTrainRailAlignedArch35::PeerOfWriterSlot(uint32_t slot)
-{
-    const uint32_t ranksPerSupernode = topo_.ranksPerSupernode;
-    if (slot < ranksPerSupernode) {
-        return me_.supernode * ranksPerSupernode + slot; // 同伴
-    }
-    return (slot - ranksPerSupernode) * ranksPerSupernode + me_.local; // 轨道对端：sn' 超节点的同 L 卡
-}
-
-__aicore__ inline void EngramFetchTrainRailAlignedArch35::BarrierWaitWritersDone(uint32_t target)
-{
-    const uint32_t writerSlots = topo_.writerSlots;
-    AscendC::SyncAll<true>();
-    uint64_t t0 = WinNowUs(); // 墙钟超时基线（不受每转成本影响）
-    for (uint32_t i = aivId_; i < writerSlots; i += totalBlocks_) {
-        if (IsSelfWriterSlot(i)) {
-            continue; // 自槽永不置位
-        }
-        while (static_cast<uint32_t>(Rd32(localWin_ + static_cast<uint64_t>(i) * STATE_OFFSET)) < target) {
-            ascendc_assert(WinNowUs() - t0 < WIN_TIMEOUT_US, "rail fwd barrier round1 timeout: slot=%u, target=%u", i,
-                           target);
-        }
-    }
-    AscendC::SyncAll<true>();
-}
-
-__aicore__ inline void EngramFetchTrainRailAlignedArch35::BarrierAnnounceCleared(uint32_t target)
-{
-    // 通告核 = 该写者槽通道的属主 S 核（与数据发送同核，维持每通道单生产者；hcomm 的
-    // sqHead 等为普通 GM 标量写，通告与数据分属两核会按陈旧 sqHead 落 WQE 覆盖 SQ 槽）
-    const uint32_t writerSlots = topo_.writerSlots;
-    GM_ADDR myScratch = counterScratchGM_ + static_cast<uint64_t>(aivId_) * UB_ALIGN;
-    if (aivId_ < sendCoreEnd_) {
-        for (uint32_t i = aivId_; i < writerSlots; i += sendCoreEnd_) {
-            if (IsSelfWriterSlot(i)) {
-                continue;
-            }
-            uint32_t peer = PeerOfWriterSlot(i);
-            uint32_t peerL = peer % topo_.ranksPerSupernode;
-            uint32_t peerSn = peer / topo_.ranksPerSupernode;
-            GM_ADDR ctxBase = reinterpret_cast<GM_ADDR>(ctxHead_);
-            uint32_t node = NodeIdxOf(me_.supernode, peerSn, peerL, topo_.ranksPerSupernode);
-            uint64_t handle = NodeChannelAt(ctxBase, node);
-            GM_ADDR peerWin = reinterpret_cast<GM_ADDR>(NodeWinAt(ctxBase, node));
-            uint32_t mySlot = MySlotInPeer(topo_, me_, peer);
-            Wr32(myScratch, static_cast<int32_t>(target));
-            int32_t ret = hcomm_.WriteNbi(handle, peerWin + static_cast<uint64_t>(mySlot) * STATE_OFFSET, myScratch,
-                                          STATE_OFFSET);
-            ascendc_assert(ret == 0, "rail fwd barrier announce WriteNbi failed, ret=%d, peer=%u", ret, peer);
-        }
-    }
-    AscendC::SyncAll<true>();
-}
-
-__aicore__ inline void EngramFetchTrainRailAlignedArch35::BarrierWaitPeersCleared(uint32_t target)
-{
-    const uint32_t writerSlots = topo_.writerSlots;
-    AscendC::SyncAll<true>();
-    uint64_t t0 = WinNowUs(); // 真墙钟 60s
-    for (uint32_t i = aivId_; i < writerSlots; i += totalBlocks_) {
-        if (IsSelfWriterSlot(i)) {
-            continue;
-        }
-        while (static_cast<uint32_t>(Rd32(localWin_ + static_cast<uint64_t>(i) * STATE_OFFSET)) < target) {
-            ascendc_assert(WinNowUs() - t0 < WIN_TIMEOUT_US, "rail fwd barrier round2 timeout: slot=%u, target=%u", i,
-                           target);
-        }
-    }
-    AscendC::SyncAll<true>();
 }
 
 __aicore__ inline void EngramFetchTrainRailAlignedArch35::BarrierWriteCallDone(uint32_t doneVal)
 {
-    // 通告核 = 通道属主 S 核（同 BarrierAnnounceCleared：全调用内每通道恒单生产者）
-    const uint32_t writerSlots = topo_.writerSlots;
-    GM_ADDR myScratch = counterScratchGM_ + static_cast<uint64_t>(aivId_) * UB_ALIGN;
-    if (aivId_ < sendCoreEnd_) {
-        for (uint32_t i = aivId_; i < writerSlots; i += sendCoreEnd_) {
-            if (IsSelfWriterSlot(i)) {
-                continue;
-            }
-            uint32_t peer = PeerOfWriterSlot(i);
-            uint32_t peerL = peer % topo_.ranksPerSupernode;
-            uint32_t peerSn = peer / topo_.ranksPerSupernode;
-            GM_ADDR ctxBase = reinterpret_cast<GM_ADDR>(ctxHead_);
-            uint32_t node = NodeIdxOf(me_.supernode, peerSn, peerL, topo_.ranksPerSupernode);
-            uint64_t handle = NodeChannelAt(ctxBase, node);
-            GM_ADDR peerWin = reinterpret_cast<GM_ADDR>(NodeWinAt(ctxBase, node));
-            uint32_t mySlot = MySlotInPeer(topo_, me_, peer);
-            Wr32(myScratch, static_cast<int32_t>(doneVal));
-            int32_t ret = hcomm_.WriteNbi(handle, peerWin + static_cast<uint64_t>(mySlot) * STATE_OFFSET, myScratch,
-                                          STATE_OFFSET);
-            ascendc_assert(ret == 0, "rail fwd barrier done WriteNbi failed, ret=%d, peer=%u", ret, peer);
-            ret = hcomm_.Drain(handle);
-            ascendc_assert(ret == 0, "rail fwd barrier done Drain failed, ret=%d, peer=%u", ret, peer);
-        }
-    }
-    AscendC::SyncAll<true>();
+    WriteWriterSlots<true>(tpipe_, creditBuf_, hcomm_, topo_, me_, reinterpret_cast<GM_ADDR>(ctxHead_), aivId_,
+                           sendCoreEnd_, counterScratchGM_, doneVal);
     if (aivId_ == 0) { // epoch 槽推进（下一调用轮① 的等待目标 = 本 done 值）
         Wr32(localWin_ + static_cast<uint64_t>(topo_.writerSlots) * STATE_OFFSET, static_cast<int32_t>(doneVal));
     }
@@ -991,11 +833,11 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::CheckWinHeadInvariant(
     uint32_t badCnt = 0;
     uint32_t firstSlot = 0;
     int32_t firstVal = 0;
-    int32_t minVal = 0x7FFFFFFF;
-    int32_t maxVal = -0x7FFFFFFF;
-    const bool hasPrevRound = epoch >= 2U;
+    int32_t minVal = INT32_MAX;
+    int32_t maxVal = INT32_MIN;
+    const bool hasPrevRound = epoch >= EPOCH_DONE_BIAS;
     for (uint32_t i = 0; i < writerSlots; ++i) {
-        if (IsSelfWriterSlot(i)) {
+        if (IsSelfWriterSlot(topo_, me_, i)) {
             continue; // 自槽永不置位
         }
         int32_t v = Rd32(localWin_ + static_cast<uint64_t>(i) * STATE_OFFSET);
@@ -1003,7 +845,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::CheckWinHeadInvariant(
             doneCnt++;
             continue;
         }
-        if (v == static_cast<int32_t>(epoch + 1U)) {
+        if (v == static_cast<int32_t>(epoch + EPOCH_CLR_BIAS)) {
             clrCnt++;
             continue;
         }
@@ -1046,7 +888,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::ClearGmRange(GM_ADDR b
         }
         GlobalTensor<int32_t> rangeGM;
         rangeGM.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(base + done * RAIL_I32_BYTES));
-        // DataCopyPad：缩比床 world/段数 < 批容量时尾块 n*4 非 32B 对齐——裸 DataCopy 会整块丢弃
+        // DataCopyPad：缩比测试环境 world/段数 < 批容量时尾块 n*4 非 32B 对齐——裸 DataCopy 会整块丢弃
         AscendC::DataCopyParams cp{1U, static_cast<uint16_t>(n * RAIL_I32_BYTES), 0U, 0U};
         AscendC::DataCopyPad(rangeGM, zero, cp);
         done += n;
@@ -1059,7 +901,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::ClearRecvAreas()
     // 全核分片清四区（2W 个收件区 96B 头）+ srcArrive + relay 三表
     const uint32_t ranksPerSupernode = topo_.ranksPerSupernode;
     const uint64_t areasPerFamily = static_cast<uint64_t>(topo_.supernodeCnt) + ranksPerSupernode;
-    const uint64_t totalAreas = 2ULL * areasPerFamily;
+    const uint64_t totalAreas = RAIL_FAMILY_NUM * areasPerFamily;
     LocalTensor<int32_t> zero = tempBuf_.Get<int32_t>();
     AscendC::Duplicate<int32_t>(zero, 0, RECV_AREA_HEAD / sizeof(int32_t));
     SyncEv<AscendC::HardEvent::V_MTE3>();
@@ -1092,7 +934,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::ClearRecvAreas()
         const uint32_t fCnt = (fwdCoreEnd_ > sendCoreEnd_) ? (fwdCoreEnd_ - sendCoreEnd_) : 1U;
         const int64_t rawInts = static_cast<int64_t>(fCnt) * static_cast<int64_t>(ranksPerSupernode);
         const int64_t alignInts = (rawInts * RAIL_I32_BYTES + UB_ALIGN - 1) / UB_ALIGN * UB_ALIGN / RAIL_I32_BYTES;
-        const int64_t ctlCnt = 3 * alignInts;
+        const int64_t ctlCnt = RAIL_RELAY_CTL_TABLES * alignInts;
         int64_t per = (ctlCnt + totalBlocks_ - 1) / totalBlocks_;
         int64_t s0 = static_cast<int64_t>(aivId_) * per;
         int64_t s1 = (s0 + per > ctlCnt) ? ctlCnt : s0 + per;
@@ -1153,8 +995,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::SortInputIndicesRail()
     }
     constexpr uint32_t kRadixBits = 8U;
     uint32_t radixRounds = (keyBits + kRadixBits - 1U) / kRadixBits;
-    constexpr uint32_t kTrimMinCores = 12U;
-    if (radixRounds == 0U || p.activeCores < kTrimMinCores) {
+    if (radixRounds == 0U || p.activeCores < RADIX_TRIM_MIN_CORES) {
         radixRounds = 0U; // 0 = SortLib 回退全 sizeof(ValT) 轮
     }
     p.radixRounds = radixRounds;
@@ -1169,16 +1010,6 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::SortInputIndicesRail()
 // dst 升序不变量由排序保证（entry 升序 ⇒ owner 非降序）；越界条目立即报错
 // 条带落表（单段出表）：strip 表项 (owner, startRow, rowCount)；必须 Wr32（UB→MTE3 DataCopy）：
 // 裸标量存 GM 只进本核 L1（写回），SyncAll 不刷数据缓存——合并核 bypass 读只见陈旧零
-__aicore__ inline void EngramFetchTrainRailAlignedArch35::EmitStripRun(GM_ADDR strip, uint32_t& runCnt,
-                                                                       int32_t& curOwner, int64_t& runStart,
-                                                                       int64_t& runLen)
-{
-    Wr32(strip + runCnt * RAIL_STRIP_ENT_BYTES + 0, curOwner);
-    Wr32(strip + runCnt * RAIL_STRIP_ENT_BYTES + RAIL_STRIP_START_OFF, static_cast<int32_t>(runStart));
-    Wr32(strip + runCnt * RAIL_STRIP_ENT_BYTES + RAIL_STRIP_LEN_OFF, static_cast<int32_t>(runLen));
-    runCnt++;
-}
-
 // 条带扫描：sortedIndices 按 owner 非降序分条带落 strip 表，返回条带数
 __aicore__ inline uint32_t EngramFetchTrainRailAlignedArch35::ScanStrips(int64_t start, int64_t end, GM_ADDR strip)
 {
@@ -1214,7 +1045,7 @@ __aicore__ inline uint32_t EngramFetchTrainRailAlignedArch35::ScanStrips(int64_t
                                "rail fwd ownerSorted not ascending: core=%u row=%lld owner=%d prev=%d", aivId_, pos + j,
                                owner, curOwner);
                 if (curOwner >= 0) {
-                    EmitStripRun(strip, runCnt, curOwner, runStart, runLen);
+                    EmitStripRun(tpipe_, creditBuf_, strip, runCnt, curOwner, runStart, runLen);
                 }
                 curOwner = owner;
                 runStart = pos + j;
@@ -1225,7 +1056,7 @@ __aicore__ inline uint32_t EngramFetchTrainRailAlignedArch35::ScanStrips(int64_t
         pos += n;
     }
     if (curOwner >= 0) {
-        EmitStripRun(strip, runCnt, curOwner, runStart, runLen);
+        EmitStripRun(tpipe_, creditBuf_, strip, runCnt, curOwner, runStart, runLen);
     }
     return runCnt;
 }
@@ -1246,29 +1077,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::BucketClassify()
 }
 
 // 任务合并键（路由收件区）：DIRECT 键=dst 本地号、RAIL 键=dst 超节点号，一区一任务
-__aicore__ inline int32_t EngramFetchTrainRailAlignedArch35::AreaKeyOf(int32_t dstRank)
-{
-    RankCoord c = DecodeRank(topo_, static_cast<uint32_t>(dstRank));
-    BucketKind k = ClassifyRow(topo_, me_, static_cast<uint32_t>(dstRank));
-    int32_t sub = (k == BUCKET_DIRECT) ? static_cast<int32_t>(c.local) : static_cast<int32_t>(c.supernode);
-    return static_cast<int32_t>(k) * RAIL_BUCKET_KEY_STRIDE + sub;
-}
-
 // 出合并任务：任务表项 (kind, dstRank, startRow, rowCount)
-__aicore__ inline void EngramFetchTrainRailAlignedArch35::EmitMergedTask(int32_t& curDst, int64_t& runStart,
-                                                                         int64_t& runLen, uint32_t& taskCnt)
-{
-    if (curDst < 0) {
-        return;
-    }
-    BucketKind kind = ClassifyRow(topo_, me_, static_cast<uint32_t>(curDst));
-    Wr32(taskTableGM_ + taskCnt * RAIL_TASK_ENT_BYTES + 0, static_cast<int32_t>(kind));
-    Wr32(taskTableGM_ + taskCnt * RAIL_TASK_ENT_BYTES + RAIL_TASK_DST_OFF, curDst);
-    Wr32(taskTableGM_ + taskCnt * RAIL_TASK_ENT_BYTES + RAIL_TASK_START_OFF, static_cast<int32_t>(runStart));
-    Wr32(taskTableGM_ + taskCnt * RAIL_TASK_ENT_BYTES + RAIL_TASK_LEN_OFF, static_cast<int32_t>(runLen));
-    taskCnt++;
-}
-
 // S0 合并：同收件区相邻段合并为单一任务（每目的一条流，一区一任务；dst 升序保证同区段连续）。
 // accumulateCounts=true 时同步把每条带行数累进 send_counts_out（行程编码分块归约）
 __aicore__ inline void EngramFetchTrainRailAlignedArch35::MergeSegmentsBySGroup(bool accumulateCounts)
@@ -1294,18 +1103,18 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::MergeSegmentsBySGroup(
                 GM_ADDR slot = sendCountsOutGM_ + static_cast<uint64_t>(dst) * UB_ALIGN;
                 Wr32(slot, Rd32(slot) + len);
             }
-            if (curDst >= 0 && AreaKeyOf(dst) == AreaKeyOf(curDst) &&
+            if (curDst >= 0 && AreaKeyOf(topo_, me_, dst) == AreaKeyOf(topo_, me_, curDst) &&
                 static_cast<int64_t>(stripStartRow) == runStart + runLen) {
                 runLen += len; // 同收件区且行连续 → 拼接为一个任务
             } else {
-                EmitMergedTask(curDst, runStart, runLen, taskCnt);
+                EmitMergedTask(tpipe_, creditBuf_, topo_, me_, taskTableGM_, curDst, runStart, runLen, taskCnt);
                 curDst = dst;
                 runStart = stripStartRow;
                 runLen = len;
             }
         }
     }
-    EmitMergedTask(curDst, runStart, runLen, taskCnt);
+    EmitMergedTask(tpipe_, creditBuf_, topo_, me_, taskTableGM_, curDst, runStart, runLen, taskCnt);
     Wr32(segCountsGM_, static_cast<int32_t>(taskCnt));
 }
 
@@ -1419,12 +1228,11 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::CollectReqRowsFromUb(A
             for (uint32_t j = 0U; j < run; ++j) {
                 int32_t entry = words.GetValue(static_cast<int32_t>((i + j) * rowStrideWords + RAIL_ROWHEAD_ENTRY_IDX));
                 int32_t token = words.GetValue(static_cast<int32_t>((i + j) * rowStrideWords + RAIL_ROWHEAD_TOKEN_IDX));
-                segGm.SetValue(static_cast<int32_t>(collectCursor_ + j) * (FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES) + 1,
-                               src);
-                segGm.SetValue(static_cast<int32_t>(collectCursor_ + j) * (FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES) + 2,
-                               entry);
-                segGm.SetValue(static_cast<int32_t>(collectCursor_ + j) * (FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES) + 3,
-                               token);
+                const int32_t segStride =
+                    static_cast<int32_t>(FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES); // 收集段每行 int32 字数
+                segGm.SetValue(static_cast<int32_t>(collectCursor_ + j) * segStride + RAIL_ROWHEAD_SRC_IDX, src);
+                segGm.SetValue(static_cast<int32_t>(collectCursor_ + j) * segStride + RAIL_ROWHEAD_ENTRY_IDX, entry);
+                segGm.SetValue(static_cast<int32_t>(collectCursor_ + j) * segStride + RAIL_ROWHEAD_TOKEN_IDX, token);
             }
         }
         collectCursor_ += run;
@@ -1469,7 +1277,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::ScatterLocalCollect()
     tokenOutGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(recvTokenGM_));
     // 单批行数：src 常量段 staging 在 tempBuf_；n×4B 须落在 DataCopyParams.blockLen（uint16）内
     const uint32_t blkCap =
-        (tempBufInts_ < BATCH_BLOCK_BYTES / RAIL_I32_BYTES) ? tempBufInts_ : BATCH_BLOCK_BYTES / RAIL_I32_BYTES;
+        (tempBufInts_ < MAX_BLOCK_LEN_BYTES / RAIL_I32_BYTES) ? tempBufInts_ : MAX_BLOCK_LEN_BYTES / RAIL_I32_BYTES;
     for (int32_t t = 0; t < taskCnt; ++t) {
         GM_ADDR taskG = taskTableGM_ + static_cast<uint64_t>(t) * RAIL_TASK_ENT_BYTES;
         if (Rd32(taskG) != BUCKET_LOCAL) {
@@ -1516,7 +1324,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::StableScatterCollect()
     // ── 两遍定位散射：收集段全局拼接序（核序）按行切片到全部核 ──
     // ① 切片 per-src 直方图 → ② 单核算切片基址（rdispls[src] + 前序切片累计）→ ③ 绝对位散射。
     // 行序 = 切片序 = 到达序（与 host golden 对齐）；无 fill 竞争（位置由直方图前缀决定）。
-    constexpr int64_t histWorldCap = 1024; // 直方图 UB 预算（tempBuf 4KB）；超限回退逐核串行扫描
+    constexpr int64_t histWorldCap = ENTRY_BATCH_CAP; // 直方图 UB 预算 = tempBuf 最小容量（4KB）；超限回退逐核串行扫描
     if (static_cast<int64_t>(topo_.world) > histWorldCap) {
         ScatterCollectSerialFallback();
         return;
@@ -1533,9 +1341,11 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::StableScatterCollect()
     LocalTensor<int32_t> hist = tempBuf_.Get<int32_t>();
     LocalTensor<int32_t> chunk = indicesBuf_.Get<int32_t>(); // 128 行/块（4KB）
     constexpr uint32_t chunkRows = IDX_BUF_BYTES / FWD_REQ_ROW_STRIDE;
+    constexpr int32_t rowWords = static_cast<int32_t>(FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES); // 收集段每行 int32 字数
     // pass① 大块读（rowBlock 65KB 本相位独占；pass③ 才用作散射 staging）
     LocalTensor<int32_t> bigChunk = rowBlockBuf_.Get<int32_t>();
-    const uint32_t bigChunkRows = (static_cast<uint32_t>(stageRingStride_) / FWD_REQ_ROW_STRIDE) & ~7U; // 对齐收敛
+    // 对齐收敛
+    const uint32_t bigChunkRows = (static_cast<uint32_t>(stageRingStride_) / FWD_REQ_ROW_STRIDE) & ALIGN_I32_MASK;
     GlobalTensor<int32_t> chunkGm;
     chunkGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(collectFlatGM_));
     // ① 直方图（扫自己切片）——段游标增量推进（段切换 GM 直读次数 = 段数级，
@@ -1563,12 +1373,11 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::StableScatterCollect()
             AscendC::DataCopyPadExtParams<int32_t> rPad{false, 0, 0, 0};
             AscendC::DataCopyPad(
                 bigChunk,
-                chunkGm[static_cast<uint64_t>(segCore) * collectCap_ * (FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES) +
-                        static_cast<uint64_t>(segOff) * (FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES)],
+                chunkGm[(static_cast<uint64_t>(segCore) * collectCap_ + static_cast<uint64_t>(segOff)) * rowWords],
                 rParams, rPad);
             SyncEv<AscendC::HardEvent::MTE2_S>();
             for (int64_t j = 0; j < n; ++j) {
-                int32_t src = bigChunk.GetValue(static_cast<int32_t>(j * (FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES) + 1));
+                int32_t src = bigChunk.GetValue(static_cast<int32_t>(j * rowWords + RAIL_ROWHEAD_SRC_IDX));
                 ascendc_assert(src >= 0 && src < world, "rail fwd collect src out of range: src=%d world=%d", src,
                                world);
                 hist.SetValue(src, hist.GetValue(src) + 1);
@@ -1615,7 +1424,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::StableScatterCollect()
     }
     LocalTensor<int32_t> stage = rowBlockBuf_.Get<int32_t>();
     const uint32_t stageInts = static_cast<uint32_t>(stageRingStride_) / RAIL_I32_BYTES;
-    const uint32_t blockPairs = (stageInts / 3U) & ~7U;
+    const uint32_t blockPairs = (stageInts / 3U) & ALIGN_I32_MASK;
     LocalTensor<int32_t> entStage = stage;
     LocalTensor<int32_t> srcStage = stage[static_cast<int32_t>(blockPairs)];
     LocalTensor<int32_t> tokenStage = stage[static_cast<int32_t>(2U * blockPairs)];
@@ -1643,17 +1452,15 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::StableScatterCollect()
         AscendC::DataCopyExtParams rParams{1U, static_cast<uint32_t>(n * FWD_REQ_ROW_STRIDE), 0U, 0U, 0U};
         AscendC::DataCopyPadExtParams<int32_t> rPad{false, 0, 0, 0};
         AscendC::DataCopyPad(
-            chunk,
-            chunkGm[static_cast<uint64_t>(segCore) * collectCap_ * (FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES) +
-                    static_cast<uint64_t>(segOff) * (FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES)],
+            chunk, chunkGm[(static_cast<uint64_t>(segCore) * collectCap_ + static_cast<uint64_t>(segOff)) * rowWords],
             rParams, rPad);
         SyncEv<AscendC::HardEvent::MTE2_S>();
         for (int64_t i = 0; i < n;) {
-            int32_t src = chunk.GetValue(static_cast<int32_t>(i * (FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES) + 1));
+            int32_t src = chunk.GetValue(static_cast<int32_t>(i * rowWords + RAIL_ROWHEAD_SRC_IDX));
             ascendc_assert(src >= 0 && src < world, "rail fwd scatter src out of range: src=%d world=%d", src, world);
             uint32_t run = 1U;
             while (i + run < n &&
-                   chunk.GetValue(static_cast<int32_t>((i + run) * (FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES) + 1)) == src) {
+                   chunk.GetValue(static_cast<int32_t>((i + run) * rowWords + RAIL_ROWHEAD_SRC_IDX)) == src) {
                 ++run;
             }
             int64_t base = hist.GetValue(src); // 切片内本源累计
@@ -1665,12 +1472,10 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::StableScatterCollect()
                            "rail fwd scatter pos oob: core=%u src=%d scatterPos=%lld run=%u cap=%llu total=%lld",
                            aivId_, src, scatterPos, run, static_cast<uint64_t>(cap_), total);
             for (uint32_t j = 0; j < run; ++j) {
-                entStage.SetValue(
-                    static_cast<int32_t>(j),
-                    chunk.GetValue(static_cast<int32_t>((i + j) * (FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES) + 2)));
-                tokenStage.SetValue(
-                    static_cast<int32_t>(j),
-                    chunk.GetValue(static_cast<int32_t>((i + j) * (FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES) + 3)));
+                entStage.SetValue(static_cast<int32_t>(j),
+                                  chunk.GetValue(static_cast<int32_t>((i + j) * rowWords + RAIL_ROWHEAD_ENTRY_IDX)));
+                tokenStage.SetValue(static_cast<int32_t>(j),
+                                    chunk.GetValue(static_cast<int32_t>((i + j) * rowWords + RAIL_ROWHEAD_TOKEN_IDX)));
             }
             AscendC::Duplicate<int32_t>(srcStage, src, run);
             SyncEv<AscendC::HardEvent::S_MTE3>();
@@ -1706,7 +1511,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::ScatterCollectSerialFa
     const uint32_t rowWords = FWD_REQ_ROW_STRIDE / RAIL_I32_BYTES;
     LocalTensor<int32_t> stage = rowBlockBuf_.Get<int32_t>();
     const uint32_t stageInts = static_cast<uint32_t>(stageRingStride_) / RAIL_I32_BYTES;
-    const uint32_t blockPairs = (stageInts / 3U) & ~7U;
+    const uint32_t blockPairs = (stageInts / 3U) & ALIGN_I32_MASK;
     LocalTensor<int32_t> entStage = stage;
     LocalTensor<int32_t> srcStage = stage[static_cast<int32_t>(blockPairs)];
     LocalTensor<int32_t> tokenStage = stage[static_cast<int32_t>(2U * blockPairs)];
@@ -1815,7 +1620,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::ClearRelayTables()
         (static_cast<int64_t>(totalBlocks_) * RAIL_I32_BYTES + UB_ALIGN - 1) / UB_ALIGN * UB_ALIGN / RAIL_I32_BYTES;
     const int64_t railFlagInts =
         (static_cast<int64_t>(railPoolBlocks_) * RAIL_I32_BYTES + UB_ALIGN - 1) / UB_ALIGN * UB_ALIGN / RAIL_I32_BYTES;
-    const int64_t ctlCnt = 3 * alignInts + parallelInts + ownerParallelInts + railFlagInts;
+    const int64_t ctlCnt = RAIL_RELAY_CTL_TABLES * alignInts + parallelInts + ownerParallelInts + railFlagInts;
     int64_t per = (ctlCnt + totalBlocks_ - 1) / totalBlocks_;
     int64_t s0 = static_cast<int64_t>(aivId_) * per;
     int64_t s1 = (s0 + per > ctlCnt) ? ctlCnt : s0 + per;
@@ -1919,7 +1724,7 @@ __aicore__ inline uint32_t EngramFetchTrainRailAlignedArch35::InitSflowTaskTable
         bool selfSlot = (dIdx < ranksPerSupernode && dIdx == me_.local) ||
                         (dIdx >= ranksPerSupernode && dIdx == ranksPerSupernode + me_.supernode);
         if (selfSlot) {
-            sflow.SetValue(SflowSegIdx(SFLOW_SEG_FIN, myDests, k), 1); // 自槽空置——永不完结工作
+            sflow.SetValue(SflowSegIdx(SFLOW_SEG_FWD_FIN, myDests, k), 1); // 自槽空置——永不完结工作
         } else {
             unfinished++;
         }
@@ -2014,7 +1819,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::BuildReqBlockToStage(i
                                                                                GM_ADDR stage)
 {
     const uint32_t rowStride = winReq_.rowStride;
-    const uint32_t rowStrideWords = rowStride / 4U;
+    const uint32_t rowStrideWords = rowStride / RAIL_I32_BYTES;
     LocalTensor<int32_t> head = rowBlockBuf_.Get<int32_t>();
     LocalTensor<int32_t> headBlk = entryBuf_.Get<int32_t>();
     LocalTensor<int32_t> entUb = headBlk;
@@ -2065,7 +1870,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::SendOwnReqRows(RowSend
                                                                          uint32_t sCoreIdx)
 {
     const uint32_t rowStride = winReq_.rowStride;
-    const uint32_t rowStrideWords = rowStride / 4U; // 行距按 int32 字数（行头填充用）
+    const uint32_t rowStrideWords = rowStride / RAIL_I32_BYTES; // 行距按 int32 字数（行头填充用）
     LocalTensor<int32_t> headBlk = entryBuf_.Get<int32_t>();
     LocalTensor<int32_t> entUb = headBlk;
     LocalTensor<int32_t> tokenUb = headBlk[static_cast<int32_t>(RAIL_COLLECT_STAGE_PAIRS)];
@@ -2113,7 +1918,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::SendOwnRespRows(RowSen
                                                                           uint32_t sCoreIdx)
 {
     const uint32_t rowStride = winResp_.rowStride;
-    const uint32_t rowStrideWords = rowStride / 4U; // 行距按 int32 字数（行头填充用）
+    const uint32_t rowStrideWords = rowStride / RAIL_I32_BYTES; // 行距按 int32 字数（行头填充用）
     const uint32_t rowHeadBytes = ROW_HEAD_BYTES;
     GlobalTensor<uint8_t> dataGm;
     dataGm.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(localStorageAddr_));
@@ -2192,7 +1997,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::BuildRespBlockToStage(
                                                                                 GM_ADDR stage)
 {
     const uint32_t rowStride = winResp_.rowStride;
-    const uint32_t rowStrideWords = rowStride / 4U;
+    const uint32_t rowStrideWords = rowStride / RAIL_I32_BYTES;
     const uint32_t rowHeadBytes = ROW_HEAD_BYTES;
     GlobalTensor<uint8_t> dataGm;
     dataGm.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(localStorageAddr_));
@@ -2328,9 +2133,9 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::RunRailProducers(uint3
 __aicore__ inline uint32_t EngramFetchTrainRailAlignedArch35::BankCap() const
 {
     const uint32_t cats = (catCnt_ > 0U) ? catCnt_ : 1U;
-    const int64_t budget =
-        PRODUCER_BUF_INTS - 2 * static_cast<int64_t>(cats) - static_cast<int64_t>(totalBlocks_) - PRODUCER_BUF_MARGIN;
-    int64_t cap = budget / (3 * static_cast<int64_t>(cats));
+    const int64_t budget = PRODUCER_BUF_INTS - PRODUCER_CTL_ARRAYS * static_cast<int64_t>(cats) -
+                           static_cast<int64_t>(totalBlocks_) - PRODUCER_BUF_MARGIN;
+    int64_t cap = budget / (PRODUCER_BANK_ARRAYS * static_cast<int64_t>(cats));
     if (cap > static_cast<int64_t>(batchRowsResp_)) {
         cap = batchRowsResp_;
     }
@@ -2379,7 +2184,8 @@ __aicore__ inline int64_t EngramFetchTrainRailAlignedArch35::CatBase(uint32_t ca
 // 流式生产控制段布局：[collLive(aiv)][collDone(aiv)][fin P×cats][done P][earlyDone P]（tiling ⑬ 同式）
 __aicore__ inline int64_t EngramFetchTrainRailAlignedArch35::StreamCtlInts(int64_t aiv) const
 {
-    return 2 * aiv + static_cast<int64_t>(producerCnt_) * (static_cast<int64_t>(catCnt_) + 2);
+    return STREAM_CTL_PER_CORE_ARRAYS * aiv +
+           static_cast<int64_t>(producerCnt_) * (static_cast<int64_t>(catCnt_) + STREAM_CTL_PER_PRODUCER_TAILS);
 }
 
 __aicore__ inline GM_ADDR EngramFetchTrainRailAlignedArch35::CollLiveOf(uint32_t aiv) const
@@ -2394,22 +2200,23 @@ __aicore__ inline GM_ADDR EngramFetchTrainRailAlignedArch35::CollDoneOf(uint32_t
 
 __aicore__ inline GM_ADDR EngramFetchTrainRailAlignedArch35::FinOf(uint32_t p, uint32_t cat) const
 {
-    return streamCtlGM_ +
-           (2 * static_cast<uint64_t>(totalBlocks_) + static_cast<uint64_t>(p) * catCnt_ + cat) * RAIL_I32_BYTES;
+    return streamCtlGM_ + (STREAM_CTL_PER_CORE_ARRAYS * static_cast<uint64_t>(totalBlocks_) +
+                           static_cast<uint64_t>(p) * catCnt_ + cat) *
+                              RAIL_I32_BYTES; // fin 段：P×cats
 }
 
 __aicore__ inline GM_ADDR EngramFetchTrainRailAlignedArch35::DoneOf(uint32_t p) const
 {
-    return streamCtlGM_ +
-           (2 * static_cast<uint64_t>(totalBlocks_) + static_cast<uint64_t>(producerCnt_) * catCnt_ + p) *
-               RAIL_I32_BYTES;
+    return streamCtlGM_ + (STREAM_CTL_PER_CORE_ARRAYS * static_cast<uint64_t>(totalBlocks_) +
+                           static_cast<uint64_t>(producerCnt_) * catCnt_ + p) *
+                              RAIL_I32_BYTES;
 }
 
 __aicore__ inline GM_ADDR EngramFetchTrainRailAlignedArch35::EarlyDoneOf(uint32_t p)
 {
-    return streamCtlGM_ +
-           (2 * static_cast<uint64_t>(totalBlocks_) + static_cast<uint64_t>(producerCnt_) * (catCnt_ + 1U) + p) *
-               RAIL_I32_BYTES;
+    return streamCtlGM_ + (STREAM_CTL_PER_CORE_ARRAYS * static_cast<uint64_t>(totalBlocks_) +
+                           static_cast<uint64_t>(producerCnt_) * (catCnt_ + 1U) + p) *
+                              RAIL_I32_BYTES;
 }
 
 __aicore__ inline int32_t EngramFetchTrainRailAlignedArch35::CatOfDst(uint32_t dst) const
@@ -2443,17 +2250,6 @@ __aicore__ inline int32_t EngramFetchTrainRailAlignedArch35::CatOfDIdx(uint32_t 
         return -1; // 自超节点轨道槽（不可达）
     }
     return static_cast<int32_t>((ranksPerSupernode - 1U) + ((sn < me_.supernode) ? sn : sn - 1));
-}
-
-__aicore__ inline uint32_t EngramFetchTrainRailAlignedArch35::CatDIdx(uint32_t cat) const
-{
-    const uint32_t ranksPerSupernode = topo_.ranksPerSupernode;
-    if (cat < ranksPerSupernode - 1U) {
-        return (cat < me_.local) ? cat : cat + 1U;
-    }
-    const uint32_t snIdx = cat - (ranksPerSupernode - 1U);
-    const uint32_t sn = (snIdx < me_.supernode) ? snIdx : snIdx + 1U;
-    return ranksPerSupernode + sn;
 }
 
 __aicore__ inline uint32_t EngramFetchTrainRailAlignedArch35::SenderCoreCnt() const
@@ -2502,11 +2298,11 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::FlushBank(LocalTensor<
                                                                     uint32_t cat)
 {
     const uint32_t bankCap = BankCap();
-    const int32_t rows = st.GetValue(static_cast<int32_t>(3U * catCnt_ * bankCap + cat));
+    const int32_t rows = st.GetValue(static_cast<int32_t>(PRODUCER_BANK_ARRAYS * catCnt_ * bankCap + cat));
     if (rows <= 0) {
         return;
     }
-    const int32_t emitCnt = st.GetValue(static_cast<int32_t>(3U * catCnt_ * bankCap + catCnt_ + cat));
+    const int32_t emitCnt = st.GetValue(static_cast<int32_t>(PRODUCER_BANK_ARRAYS * catCnt_ * bankCap + catCnt_ + cat));
     const int64_t region = CatRegionBlocks(cat);
     const int64_t localSlot =
         static_cast<int64_t>(emitCnt) * static_cast<int64_t>(producerCnt_) + static_cast<int64_t>(pIdx);
@@ -2533,7 +2329,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::FlushBank(LocalTensor<
     for (int32_t j = 0; j < rows; ++j) {
         const int32_t entry = st.GetValue(static_cast<int32_t>(entBase + j));
         const int32_t token = st.GetValue(static_cast<int32_t>(catCnt_ * bankCap + entBase + j));
-        const int32_t dst = st.GetValue(static_cast<int32_t>(2U * catCnt_ * bankCap + entBase + j));
+        const int32_t dst = st.GetValue(static_cast<int32_t>(PRODUCER_DST_BANK * catCnt_ * bankCap + entBase + j));
         // REQ 行 token 是请求方的 token 号（各 rank T 可不同），接收方只回填响应头、不按本卡 numTokens_ 索引——
         // 上界由请求方散位时校验（resp token out of range）。
         ascendc_assert(token >= 0, "stream token negative: token=%d", token);
@@ -2576,8 +2372,8 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::FlushBank(LocalTensor<
     AscendC::DataCopyPad(stageGm, block, sParams);
     SyncEv<AscendC::HardEvent::MTE3_S>();
     Wr32(poolFlagGM_ + static_cast<uint64_t>(globalSlot) * RAIL_I32_BYTES, static_cast<int32_t>(outRows));
-    st.SetValue(static_cast<int32_t>(3U * catCnt_ * bankCap + cat), 0);
-    st.SetValue(static_cast<int32_t>(3U * catCnt_ * bankCap + catCnt_ + cat), emitCnt + 1);
+    st.SetValue(static_cast<int32_t>(PRODUCER_BANK_ARRAYS * catCnt_ * bankCap + cat), 0);
+    st.SetValue(static_cast<int32_t>(PRODUCER_BANK_ARRAYS * catCnt_ * bankCap + catCnt_ + cat), emitCnt + 1);
 }
 
 // 流式生产主循环：收集段（collLive 水位门控，到达序）→ (src→cat, entry, token, dst) 入 bank →
@@ -2589,8 +2385,8 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::RunStreamProducers(uin
     const uint32_t cats = catCnt_;
     const uint32_t bankCap = BankCap();
     const int64_t tokBase0 = static_cast<int64_t>(cats) * bankCap;
-    const int64_t dstBase0 = 2 * static_cast<int64_t>(cats) * bankCap;
-    const int64_t fillBase = 3 * static_cast<int64_t>(cats) * bankCap;
+    const int64_t dstBase0 = PRODUCER_DST_BANK * static_cast<int64_t>(cats) * bankCap;
+    const int64_t fillBase = PRODUCER_BANK_ARRAYS * static_cast<int64_t>(cats) * bankCap;
     const int64_t emisBase = fillBase + cats;
     const int64_t cursorBase = emisBase + cats;
     LocalTensor<int32_t> st = producerBuf_.Get<int32_t>();
@@ -2815,7 +2611,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::DrainRelayRows(
     const uint32_t rowStride = IsReq ? winReq_.rowStride : winResp_.rowStride;
     const uint32_t ringRows = IsReq ? relayRingRowsReq_ : relayRingRowsResp_;
     // 单段 ≤ 批行数 × 倍率（环尾/信用余量再拆）——B1 req 族不限段
-    const uint32_t pieceCap = IsReq ? batchRowsReq_ : batchRowsResp_ * RELAY_PIECE_MULT;
+    const uint32_t pieceCap = IsReq ? batchRowsReq_ : batchRowsResp_ * relayRingMult_;
     const uint32_t dLocOff = static_cast<uint32_t>(SflowDrainedLocalIdx(myDests, fCoreCnt, k, f));
     int32_t staged = Rd32(relayStagedGM_ + idx * RAIL_I32_BYTES);         // F 单写——GM 读最新
     int32_t drainedLocal = sflow.GetValue(static_cast<int32_t>(dLocOff)); // S 私有——UB 读
@@ -2912,7 +2708,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::FinishDestIfDone(
         }
         if (relayDone) {
             sender.Finish(handle, area); // Drain + done = writeCnt+1（本地单写）
-            sflow.SetValue(SflowSegIdx(SFLOW_SEG_FIN, myDests, k), 1);
+            sflow.SetValue(SflowSegIdx(SFLOW_SEG_FWD_FIN, myDests, k), 1);
             unfinished--;
             progressed = true;
         }
@@ -2953,7 +2749,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::ProcessDestOnce(uint32
     }
     if (dIdx < ranksPerSupernode && fCoreCnt > 0U) {
         bool caughtUp = true;
-        uint32_t pieceBudgetB1 = 0xFFFFFFFFU; // B1 req 族中继不限段（限段仅 B2 超内端口节拍）
+        uint32_t pieceBudgetB1 = UINT32_MAX; // B1 req 族中继不限段（限段仅 B2 超内端口节拍）
         for (uint32_t f = 0; f < fCoreCnt; ++f) {
             DrainRelayRows<IsReq>(sender, handle, area, sflow, myDests, fCoreCnt, k, dIdx, f, sent, caughtUp,
                                   pieceBudgetB1);
@@ -2982,7 +2778,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::WaitDestCredits(LocalT
     const uint32_t ranksPerSupernode = topo_.ranksPerSupernode;
     const uint32_t dests = ranksPerSupernode + topo_.supernodeCnt;
     for (uint32_t k = 0; k < myDests; ++k) {
-        if (sflow.GetValue(SflowSegIdx(SFLOW_SEG_FIN, myDests, k)) != 0) {
+        if (sflow.GetValue(SflowSegIdx(SFLOW_SEG_FWD_FIN, myDests, k)) != 0) {
             continue;
         }
         const uint32_t dIdx = sCoreIdx + k * sCoreCnt;
@@ -3052,7 +2848,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::SendLoopS()
     while (unfinished > 0U) {
         bool progressed = false;
         for (uint32_t k = 0; k < myDests; ++k) {
-            if (sflow.GetValue(SflowSegIdx(SFLOW_SEG_FIN, myDests, k)) != 0) {
+            if (sflow.GetValue(SflowSegIdx(SFLOW_SEG_FWD_FIN, myDests, k)) != 0) {
                 continue;
             }
             ProcessDestOnce<IsReq, HasSf>(k, sflow, block, head, myDests, sCoreIdx, sCoreCnt, ranksPerSupernode,
@@ -3223,7 +3019,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::ProcessDestOnceStream(
     sflow.SetValue(SflowSegIdx(SFLOW_SEG_FLOW_R, myDests, k), sender.RemoteReadCnt());
     sflow.SetValue(SflowSegIdx(SFLOW_SEG_CREDIT_INFLIGHT, myDests, k), sender.CreditInFlight() ? 1 : 0);
     // ── 完结判定：cat 扫完（全生产者 done 且游标 ≥ 区界）+ 中继追平；early 窗口不发 done ──
-    if (!early && sflow.GetValue(SflowSegIdx(SFLOW_SEG_FIN, myDests, k)) == 0) {
+    if (!early && sflow.GetValue(SflowSegIdx(SFLOW_SEG_FWD_FIN, myDests, k)) == 0) {
         bool catDone = true;
         if (cat >= 0) {
             for (uint32_t p = 0; p < producerCnt_ && catDone; ++p) {
@@ -3249,7 +3045,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::ProcessDestOnceStream(
             }
             if (relayDone) {
                 sender.Finish(handle, area);
-                sflow.SetValue(SflowSegIdx(SFLOW_SEG_FIN, myDests, k), 1);
+                sflow.SetValue(SflowSegIdx(SFLOW_SEG_FWD_FIN, myDests, k), 1);
                 unfinished--;
                 progressed = true;
             }
@@ -3292,14 +3088,14 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::SendLoopStream(bool re
             const bool selfSlot = (dIdx < ranksPerSupernode && dIdx == me_.local) ||
                                   (dIdx >= ranksPerSupernode && dIdx == ranksPerSupernode + me_.supernode);
             if (selfSlot) {
-                sflow.SetValue(SflowSegIdx(SFLOW_SEG_FIN, myDests, k), 1); // 自槽空置——永不完结工作
+                sflow.SetValue(SflowSegIdx(SFLOW_SEG_FWD_FIN, myDests, k), 1); // 自槽空置——永不完结工作
             } else {
                 unfinished++;
             }
         }
     } else {
         for (uint32_t k = 0; k < myDests; ++k) {
-            if (sflow.GetValue(SflowSegIdx(SFLOW_SEG_FIN, myDests, k)) == 0) {
+            if (sflow.GetValue(SflowSegIdx(SFLOW_SEG_FWD_FIN, myDests, k)) == 0) {
                 unfinished++;
             }
         }
@@ -3308,7 +3104,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::SendLoopStream(bool re
     while (unfinished > 0U) {
         bool progressed = false;
         for (uint32_t k = 0; k < myDests; ++k) {
-            if (sflow.GetValue(SflowSegIdx(SFLOW_SEG_FIN, myDests, k)) != 0) {
+            if (sflow.GetValue(SflowSegIdx(SFLOW_SEG_FWD_FIN, myDests, k)) != 0) {
                 continue;
             }
             ProcessDestOnceStream<false, HasSf>(k, sflow, myDests, sCoreIdx, sCoreCnt, ranksPerSupernode, fCoreCnt,
@@ -3358,7 +3154,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::DrainEarlyWindow()
         const bool selfSlot = (dIdx < ranksPerSupernode && dIdx == me_.local) ||
                               (dIdx >= ranksPerSupernode && dIdx == ranksPerSupernode + me_.supernode);
         if (selfSlot) {
-            sflow.SetValue(SflowSegIdx(SFLOW_SEG_FIN, myDests, k), 1);
+            sflow.SetValue(SflowSegIdx(SFLOW_SEG_FWD_FIN, myDests, k), 1);
         }
     }
     uint32_t dummy = 0;
@@ -3367,7 +3163,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::DrainEarlyWindow()
         bool progressed = false;
         bool allDrained = true;
         for (uint32_t k = 0; k < myDests; ++k) {
-            if (sflow.GetValue(SflowSegIdx(SFLOW_SEG_FIN, myDests, k)) != 0) {
+            if (sflow.GetValue(SflowSegIdx(SFLOW_SEG_FWD_FIN, myDests, k)) != 0) {
                 continue; // 自槽
             }
             const uint32_t dIdx = sCoreIdx + k * sCoreCnt;
@@ -3464,7 +3260,8 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::FwdLoopF()
             }
         }
     }
-    PublishRelayEof(0, ranksPerSupernode, fCoreIdx, slots); // owner 槽仅本相供行——rail 族收齐即 EOF
+    PublishRelayEof(tpipe_, creditBuf_, relayEofGM_, 0, ranksPerSupernode, fCoreIdx,
+                    slots); // owner 槽仅本相供行——rail 族收齐即 EOF
 }
 
 // F 暂存环单槽基址（环格按 mult × 两族批块取大开）
@@ -3511,7 +3308,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::StageRelayRunFromUb(Lo
 {
     const uint64_t idx = static_cast<uint64_t>(fCoreIdx) * slots + slot;
     const uint32_t ringRows = RelayRingRows(IsReq);
-    const uint32_t pieceCap = RAIL_ROW_BLOCK_BYTES / rowStride; // 单段 ≤ 65504B（blockLen uint16）
+    const uint32_t pieceCap = MAX_BLOCK_LEN_BYTES / rowStride; // 单段 ≤ MAX_BLOCK_LEN_BYTES（blockLen uint16）
     GlobalTensor<uint8_t> ringGm;
     ringGm.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(RelaySlotAddr(slot, fCoreIdx, slots)));
     uint32_t done = 0U;
@@ -3726,14 +3523,6 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::ParallelRailRecvResp(G
 }
 
 // 发布本 F 核 [fromSlot, toSlot) 的 EOF 标志
-__aicore__ inline void EngramFetchTrainRailAlignedArch35::PublishRelayEof(uint32_t fromSlot, uint32_t toSlot,
-                                                                          uint32_t fCoreIdx, uint32_t slots)
-{
-    for (uint32_t s = fromSlot; s < toSlot; ++s) {
-        Wr32(relayEofGM_ + (static_cast<uint64_t>(fCoreIdx) * slots + s) * RAIL_I32_BYTES, 1);
-    }
-}
-
 // B2 单区并行消费（通用版）：chunk = 发送批行数，数据 worker 按 round-robin 分块。
 // worker 0 专职汇总数据 worker 的最小已入 UB 行数并回写 read credit；token 自带使块间顺序可变。
 // progressBase 为本组 worker 游标数组基址（rail 区/F 组与 owner 区/O 组各自独立）。
@@ -3991,7 +3780,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::ScatterLocalEarly()
         return; // 非参与核（S/F/O 值班核）早退——防双重散位
     }
     LocalTensor<int32_t> pairs = rowBlockBuf_.Get<int32_t>();
-    const uint32_t pairCap = (static_cast<uint32_t>(stageRingStride_) / RAIL_I32_BYTES / 2U) & ~7U;
+    const uint32_t pairCap = (static_cast<uint32_t>(stageRingStride_) / RAIL_I32_BYTES / 2U) & ALIGN_I32_MASK;
     ascendc_assert(pairCap > 0U, "rail fwd local pair stage too small: bytes=%llu",
                    static_cast<uint64_t>(stageRingStride_));
     for (int32_t taskIdx = 0; taskIdx < taskCnt; ++taskIdx) {
@@ -4103,8 +3892,8 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::DispatchLoops()
     // 发送核 = S 组内有目的的核 [0, min(sendCoreEnd_, dests))；生产者全局限号静态分派。
     const uint32_t senders = (sendCoreEnd_ < topo_.writerSlots) ? sendCoreEnd_ : topo_.writerSlots;
     uint32_t producerCnt = (totalBlocks_ > senders) ? (totalBlocks_ - senders) : 0U;
-    if (producerCnt > RAIL_PRODUCER_CAP) { // 限容：其余核即刻进组循环
-        producerCnt = RAIL_PRODUCER_CAP;
+    if (producerCnt > PRODUCER_CAP) { // 限容：其余核即刻进组循环
+        producerCnt = PRODUCER_CAP;
     }
     const uint32_t blockRows = IsReq ? batchRowsReq_ : batchRowsResp_;
     int64_t railBlockTotal = 0;
@@ -4140,7 +3929,8 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::DispatchLoops()
                 // F 组生产者核的 B1 中继 EOF 前置发布：其 B1 中继本无流（fCoreIdx ≥ snCnt 不轮询
                 // rail 区），但 S 发送核完结判定依赖全体 F 核 eof——若延到早产后会形成跨 rank
                 // \"O 收集 ← 对端 S ← 对端 F 生产者 eof ← 对端 O 收集\" 环（60s 死锁）
-                PublishRelayEof(0, topo_.ranksPerSupernode, aivId_ - sendCoreEnd_, topo_.ranksPerSupernode);
+                PublishRelayEof(tpipe_, creditBuf_, relayEofGM_, 0, topo_.ranksPerSupernode, aivId_ - sendCoreEnd_,
+                                topo_.ranksPerSupernode);
             }
             Wr32(CollDoneOf(aivId_),
                  1); // 本核无收集段——先行通告收集终
@@ -4251,7 +4041,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::Process()
     if (numEntriesPerRank_ == 0) {
         return;
     }
-    InitCoreGroups();
+    InitCoreGroups(totalBlocks_, sendCoreEnd_, fwdCoreEnd_);
     // 流式生产启用判定：池几何未被预算钳制 + 生产者集有效 + 运行时三组与 tiling 落表一致
     // （组数不一致时 ProducerCandidate 枚举与 tiling 侧 P/池宽错位——必须回退任务表路径）
     useStreamPool_ = poolUnclamped_ && producerCnt_ > 0U && catCnt_ > 0U && tiling_ != nullptr &&
@@ -4260,14 +4050,18 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::Process()
     collectCursor_ = 0;
     uint32_t epoch = static_cast<uint32_t>(
         Rd32(localWin_ + static_cast<uint64_t>(topo_.writerSlots) * STATE_OFFSET)); // = done(上轮) = 2c
-    CheckWinHeadInvariant(epoch);  // 窗头入参一致性（违例即 trap）
-    BarrierWaitWritersDone(epoch); // 等全部写者上轮收尾（首次调用 epoch=0 直通）
-    ClearRecvAreas();              // 2W 收件区头 + srcArrive + relay 三表清零（分片）
+    CheckWinHeadInvariant(epoch); // 窗头入参一致性（违例即 trap）
+    WaitWriterSlots(topo_, me_, aivId_, totalBlocks_, localWin_, epoch,
+                    1); // 轮①：等全部写者上轮收尾（首次调用 epoch=0 直通）
+    ClearRecvAreas();   // 2W 收件区头 + srcArrive + relay 三表清零（分片）
     AscendC::SyncAll<true>();
-    BarrierAnnounceCleared(epoch + 1U); // 通告"已清可写"（clr(c)=2c+1），写者收到才许写我
+    WriteWriterSlots(tpipe_, creditBuf_, hcomm_, topo_, me_, reinterpret_cast<GM_ADDR>(ctxHead_), aivId_, sendCoreEnd_,
+                     counterScratchGM_,
+                     epoch + EPOCH_CLR_BIAS); // 轮②：通告"已清可写"（clr(c)=2c+1），写者收到才许写我
 
-    RunPhaseA();                         // 排序 + 分类 + B1 任务表 + sdispls
-    BarrierWaitPeersCleared(epoch + 1U); // 发送门：写者们本轮"已清可写"全部就位
+    RunPhaseA(); // 排序 + 分类 + B1 任务表 + sdispls
+    // 发送门：写者们本轮"已清可写"全部就位
+    WaitWriterSlots(topo_, me_, aivId_, totalBlocks_, localWin_, epoch + EPOCH_CLR_BIAS, WRITER_ROUND_SEND_GATE);
 
     DispatchLoops<true, HasSf>(); // B1：三组（S/F/O）并发
     AscendC::SyncAll<true>();
@@ -4279,7 +4073,7 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::Process()
     AscendC::SyncAll<true>();
 
     RunFinalCrossCheck(); // Σ 响应计数交叉校验（断言 2）+ num_recv 落盘
-    BarrierWriteCallDone(epoch + 2U);
+    BarrierWriteCallDone(epoch + EPOCH_DONE_BIAS);
 }
 
 } // namespace Mc2Kernel

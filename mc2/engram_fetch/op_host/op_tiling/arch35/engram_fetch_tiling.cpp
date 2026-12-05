@@ -30,29 +30,28 @@ using namespace ge;
 
 namespace Mc2Tiling {
 // rail 窗口布局常量（host tiling 侧；与 kernel 侧 Mc2Kernel 常量口径一致）
-constexpr int64_t RAIL_FAMILY_NUM = 2;       // req / resp 两族份数
-constexpr uint32_t CORE_PART_RATIO_DEN = 5U; // S:F:O = 1:2:2 的总份数
-constexpr uint32_t FWD_RATIO_NUM = 2U;       // F 组占比分子
+// 输入 / 输出 / attr 下标（全文件唯一一套；分轨段与老模板段共用）
+constexpr uint32_t IN_COMM_CONTEXT = 0U;
+constexpr uint32_t IN_INDICES = 1U;
+constexpr uint32_t IN_LOCAL_STORAGE_ADDR = 2U;
+constexpr uint32_t IN_SF_TABLE = 3U;
+constexpr uint32_t OUT_FETCHED = 0U;
+constexpr uint32_t OUT_PERM = 1U;
+constexpr uint32_t OUT_SEND_COUNTS = 2U;
+constexpr uint32_t OUT_RECV_COUNTS = 3U;
+constexpr uint32_t OUT_RECV_LOCAL_ENTRY = 4U;
+constexpr uint32_t OUT_NUM_RECV = 5U;
+constexpr uint32_t OUT_FETCHED_SF = 6U;
 
-constexpr uint32_t COMM_CONTEXT_INDEX = 0U;
-constexpr uint32_t INDICES_INDEX = 1U;
-constexpr uint32_t LOCAL_STORAGE_ADDR_INDEX = 2U;
-constexpr uint32_t FETCHED_INDEX = 0U;
-constexpr uint32_t PERM_OUT_INDEX = 1U;
-constexpr uint32_t SEND_COUNTS_OUT_INDEX = 2U;
-constexpr uint32_t RECV_COUNTS_OUT_INDEX = 3U;
-constexpr uint32_t RECV_LOCAL_ENTRY_OUT_INDEX = 4U;
-constexpr uint32_t NUM_RECV_OUT_INDEX = 5U;
-constexpr uint32_t FETCHED_SF_INDEX = 6U;
-
-constexpr uint32_t ATTR_HIDDEN_SIZE_INDEX = 0U;
-constexpr uint32_t ATTR_NUM_ENTRIES_PER_RANK_INDEX = 1U;
-constexpr uint32_t ATTR_NUM_MAX_TOKENS_PER_RANK_INDEX = 2U;
-constexpr uint32_t ATTR_COMM_BUFFER_SIZE_INDEX = 3U;
-constexpr uint32_t ATTR_WITH_GRAD_INDEX = 4U;
-constexpr uint32_t ATTR_HYBRID_MODE_INDEX = 5U;
+constexpr uint32_t ATTR_HIDDEN_SIZE = 0U;
+constexpr uint32_t ATTR_NUM_ENTRIES_PER_RANK = 1U;
+constexpr uint32_t ATTR_NUM_MAX_TOKENS_PER_RANK = 2U;
+constexpr uint32_t ATTR_COMM_BUFFER_SIZE = 3U;
+constexpr uint32_t ATTR_WITH_GRAD = 4U;
+constexpr uint32_t ATTR_HYBRID_MODE = 5U;
+// 拓扑感知 attr（host HCCL 感知自动透传；索引与 def 声明顺序一致——append-only 尾部）
+constexpr uint32_t ATTR_RANKS_PER_SUPERNODE = 6U; // 每超节点卡数（非用户输入；hybrid_mode 占 5）
 constexpr int64_t RAIL_MODE_ALIGNED = 1;
-constexpr uint32_t SF_TABLE_INDEX = 3U;
 
 constexpr uint32_t DIM_ONE = 1U;
 constexpr uint32_t DIM_TWO = 2U;
@@ -61,9 +60,11 @@ constexpr uint32_t SYSTEM_NEED_WORKSPACE = 16U * 1024 * 1024;
 constexpr int64_t UB_ALIGN = 32;
 constexpr uint32_t SEND_COUNTS_ALIGN_FACTOR = 8U; // send_counts_out 每项 32B 槽距（world = dim0/8）
 constexpr int64_t TILE_BYTES_INFER_MAX = 24 * 1024;
-constexpr int64_t FLAG_SCRATCH_SIZE = 32;
 constexpr int64_t WORKSPACE_ALIGN_2MB = 2 * 1024 * 1024;
 constexpr int64_t SIMT_DCACHE_SIZE = 64 * 1024LL; // SortLib SIMT dcache 预留
+// SortLib numTileData 下界（train 侧）：sortlib 内部 histUb/histCumsumUb 队列按 256 bin × uint16 = 512B 使用，
+// 而 outValueQueue_ 仅按 numTileData 字节分配，故下界为 512；grad 侧下界为 64（见 engram_fetch_grad_tiling.cpp）
+constexpr uint64_t SORT_MIN_TILE_ELEMS = 512U;
 
 static int64_t CeilDiv(int64_t x, int64_t y)
 {
@@ -110,9 +111,9 @@ static void PrintEngramFetchTilingData(const EngramFetchTilingData* tilingData, 
  */
 static ge::graphStatus CheckTensorPtrNullptr(const gert::TilingContext* context)
 {
-    auto commContextDesc = context->GetInputDesc(COMM_CONTEXT_INDEX);
-    auto indicesDesc = context->GetInputDesc(INDICES_INDEX);
-    auto fetchedDesc = context->GetOutputDesc(FETCHED_INDEX);
+    auto commContextDesc = context->GetInputDesc(IN_COMM_CONTEXT);
+    auto indicesDesc = context->GetInputDesc(IN_INDICES);
+    auto fetchedDesc = context->GetOutputDesc(OUT_FETCHED);
 
     OP_CHECK_NULL_WITH_CONTEXT(context, commContextDesc);
     OP_CHECK_NULL_WITH_CONTEXT(context, indicesDesc);
@@ -128,7 +129,7 @@ static ge::graphStatus CheckTensorDataType(const gert::TilingContext* context)
 {
     const char* nodeName = context->GetNodeName();
 
-    auto commContextDesc = context->GetInputDesc(COMM_CONTEXT_INDEX);
+    auto commContextDesc = context->GetInputDesc(IN_COMM_CONTEXT);
     OP_CHECK_NULL_WITH_CONTEXT(context, commContextDesc);
     OP_TILING_CHECK(commContextDesc->GetDataType() != ge::DT_INT32,
                     OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(nodeName, "commContext",
@@ -136,7 +137,7 @@ static ge::graphStatus CheckTensorDataType(const gert::TilingContext* context)
                                                           "The dtype of commContext must be DT_INT32."),
                     return ge::GRAPH_FAILED);
 
-    auto indicesDesc = context->GetInputDesc(INDICES_INDEX);
+    auto indicesDesc = context->GetInputDesc(IN_INDICES);
     OP_CHECK_NULL_WITH_CONTEXT(context, indicesDesc);
     OP_TILING_CHECK(indicesDesc->GetDataType() != ge::DT_INT32,
                     OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(nodeName, "indices",
@@ -144,7 +145,7 @@ static ge::graphStatus CheckTensorDataType(const gert::TilingContext* context)
                                                           "The dtype of indices must be DT_INT32."),
                     return ge::GRAPH_FAILED);
 
-    auto fetchedDesc = context->GetOutputDesc(FETCHED_INDEX);
+    auto fetchedDesc = context->GetOutputDesc(OUT_FETCHED);
     OP_CHECK_NULL_WITH_CONTEXT(context, fetchedDesc);
     ge::DataType fetchedDtype = fetchedDesc->GetDataType();
     OP_TILING_CHECK(
@@ -154,8 +155,8 @@ static ge::graphStatus CheckTensorDataType(const gert::TilingContext* context)
             "The dtype of fetched must be DT_BF16, DT_FLOAT16, DT_FLOAT, DT_FLOAT8_E4M3FN or DT_FLOAT8_E5M2."),
         return ge::GRAPH_FAILED);
 
-    auto localStorageAddrDesc = context->GetInputDesc(LOCAL_STORAGE_ADDR_INDEX);
-    const gert::StorageShape* localStorageAddrShape = context->GetInputShape(LOCAL_STORAGE_ADDR_INDEX);
+    auto localStorageAddrDesc = context->GetInputDesc(IN_LOCAL_STORAGE_ADDR);
+    const gert::StorageShape* localStorageAddrShape = context->GetInputShape(IN_LOCAL_STORAGE_ADDR);
     if (localStorageAddrDesc != nullptr && localStorageAddrShape != nullptr) {
         OP_TILING_CHECK(
             localStorageAddrDesc->GetDataType() != ge::DT_INT64,
@@ -175,7 +176,7 @@ static ge::graphStatus CheckCommContextDim(const gert::TilingContext* context)
 {
     const char* nodeName = context->GetNodeName();
     // input dim check
-    const gert::StorageShape* commContextShape = context->GetInputShape(COMM_CONTEXT_INDEX);
+    const gert::StorageShape* commContextShape = context->GetInputShape(IN_COMM_CONTEXT);
     OP_TILING_CHECK(commContextShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "commContext"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
@@ -198,7 +199,7 @@ static ge::graphStatus CheckIndicesDim(const gert::TilingContext* context, int64
 {
     const char* nodeName = context->GetNodeName();
     // input dim check
-    const gert::StorageShape* indicesShape = context->GetInputShape(INDICES_INDEX);
+    const gert::StorageShape* indicesShape = context->GetInputShape(IN_INDICES);
     OP_TILING_CHECK(indicesShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "indices"), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         indicesShape->GetStorageShape().GetDimNum() != DIM_ONE,
@@ -221,7 +222,7 @@ static ge::graphStatus CheckFetchedDim(const gert::TilingContext* context, int64
 {
     const char* nodeName = context->GetNodeName();
     // output dim check
-    const gert::StorageShape* fetchedShape = context->GetOutputShape(FETCHED_INDEX);
+    const gert::StorageShape* fetchedShape = context->GetOutputShape(OUT_FETCHED);
     OP_TILING_CHECK(fetchedShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "fetched"), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         fetchedShape->GetStorageShape().GetDimNum() != DIM_TWO,
@@ -245,7 +246,7 @@ static ge::graphStatus CheckFetchedDim(const gert::TilingContext* context, int64
 static ge::graphStatus CheckLocalStorageAddrDim(const gert::TilingContext* context)
 {
     const char* nodeName = context->GetNodeName();
-    const gert::StorageShape* localStorageAddrShape = context->GetInputShape(LOCAL_STORAGE_ADDR_INDEX);
+    const gert::StorageShape* localStorageAddrShape = context->GetInputShape(IN_LOCAL_STORAGE_ADDR);
     if (localStorageAddrShape != nullptr) {
         OP_TILING_CHECK(localStorageAddrShape->GetStorageShape().GetDimNum() != DIM_ONE,
                         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
@@ -288,7 +289,7 @@ static ge::graphStatus CheckTensorFormat(const gert::TilingContext* context)
 {
     const char* nodeName = context->GetNodeName();
 
-    auto commContextDesc = context->GetInputDesc(COMM_CONTEXT_INDEX);
+    auto commContextDesc = context->GetInputDesc(IN_COMM_CONTEXT);
     OP_CHECK_NULL_WITH_CONTEXT(context, commContextDesc);
     ge::Format commContextFormat = static_cast<ge::Format>(ge::GetPrimaryFormat(commContextDesc->GetStorageFormat()));
     OP_TILING_CHECK(
@@ -296,14 +297,14 @@ static ge::graphStatus CheckTensorFormat(const gert::TilingContext* context)
         OP_LOGE_FOR_INVALID_FORMAT(nodeName, "commContext", Ops::Base::ToString(commContextFormat).c_str(), "ND"),
         return ge::GRAPH_FAILED);
 
-    auto indicesDesc = context->GetInputDesc(INDICES_INDEX);
+    auto indicesDesc = context->GetInputDesc(IN_INDICES);
     OP_CHECK_NULL_WITH_CONTEXT(context, indicesDesc);
     ge::Format indicesFormat = static_cast<ge::Format>(ge::GetPrimaryFormat(indicesDesc->GetStorageFormat()));
     OP_TILING_CHECK(indicesFormat != ge::FORMAT_ND,
                     OP_LOGE_FOR_INVALID_FORMAT(nodeName, "indices", Ops::Base::ToString(indicesFormat).c_str(), "ND"),
                     return ge::GRAPH_FAILED);
 
-    auto fetchedDesc = context->GetOutputDesc(FETCHED_INDEX);
+    auto fetchedDesc = context->GetOutputDesc(OUT_FETCHED);
     OP_CHECK_NULL_WITH_CONTEXT(context, fetchedDesc);
     ge::Format fetchedFormat = static_cast<ge::Format>(ge::GetPrimaryFormat(fetchedDesc->GetStorageFormat()));
     OP_TILING_CHECK(fetchedFormat != ge::FORMAT_ND,
@@ -353,11 +354,11 @@ static ge::graphStatus CheckAttrPtrNullptr(const gert::TilingContext* context)
     auto attrs = context->GetAttrs();
     OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "attrs"), return ge::GRAPH_FAILED);
 
-    auto hiddenSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_HIDDEN_SIZE_INDEX);
+    auto hiddenSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_HIDDEN_SIZE);
     OP_TILING_CHECK(hiddenSizePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "hidden_size"),
                     return ge::GRAPH_FAILED);
 
-    auto numEntriesPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_ENTRIES_PER_RANK_INDEX);
+    auto numEntriesPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_ENTRIES_PER_RANK);
     OP_TILING_CHECK(numEntriesPerRankPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "num_entries_per_rank"),
                     return ge::GRAPH_FAILED);
 
@@ -373,12 +374,12 @@ static ge::graphStatus CheckAttrParams(const gert::TilingContext* context)
     auto attrs = context->GetAttrs();
     OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
 
-    auto fetchedDesc = context->GetOutputDesc(FETCHED_INDEX);
-    const gert::StorageShape* fetchedShape = context->GetOutputShape(FETCHED_INDEX);
+    auto fetchedDesc = context->GetOutputDesc(OUT_FETCHED);
+    const gert::StorageShape* fetchedShape = context->GetOutputShape(OUT_FETCHED);
     OP_CHECK_NULL_WITH_CONTEXT(context, fetchedDesc);
     OP_CHECK_NULL_WITH_CONTEXT(context, fetchedShape);
 
-    auto hiddenSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_HIDDEN_SIZE_INDEX);
+    auto hiddenSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_HIDDEN_SIZE);
     OP_CHECK_NULL_WITH_CONTEXT(context, hiddenSizePtr);
     OP_TILING_CHECK(*hiddenSizePtr <= 0,
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "hidden_size", std::to_string(*hiddenSizePtr).c_str(), "> 0"),
@@ -394,7 +395,7 @@ static ge::graphStatus CheckAttrParams(const gert::TilingContext* context)
                         (std::string("dim1 must equal hidden_size attr(") + std::to_string(hiddenDim) + ").").c_str()),
                     return ge::GRAPH_FAILED);
 
-    auto numEntriesPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_ENTRIES_PER_RANK_INDEX);
+    auto numEntriesPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_ENTRIES_PER_RANK);
     OP_CHECK_NULL_WITH_CONTEXT(context, numEntriesPerRankPtr);
     OP_TILING_CHECK(*numEntriesPerRankPtr <= 0 || *numEntriesPerRankPtr > INT32_MAX,
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "num_entries_per_rank",
@@ -414,7 +415,7 @@ static ge::graphStatus CheckTrainingAttrs(const gert::TilingContext* context, in
     auto attrs = context->GetAttrs();
     OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
 
-    auto numMaxTokensPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_MAX_TOKENS_PER_RANK_INDEX);
+    auto numMaxTokensPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_MAX_TOKENS_PER_RANK);
     OP_TILING_CHECK(numMaxTokensPerRankPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "num_max_tokens_per_rank"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(*numMaxTokensPerRankPtr <= 0,
@@ -427,7 +428,7 @@ static ge::graphStatus CheckTrainingAttrs(const gert::TilingContext* context, in
                                   (std::string(">= numTokens(") + std::to_string(numTokens) + ")").c_str()),
         return ge::GRAPH_FAILED);
 
-    auto commBufferSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_COMM_BUFFER_SIZE_INDEX);
+    auto commBufferSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_COMM_BUFFER_SIZE);
     OP_TILING_CHECK(commBufferSizePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "comm_buffer_size"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
@@ -441,7 +442,7 @@ static ge::graphStatus CheckTrainingAttrs(const gert::TilingContext* context, in
 static ge::graphStatus CheckPermOutDim(const gert::TilingContext* context, int64_t numTokens)
 {
     const char* nodeName = context->GetNodeName();
-    const gert::StorageShape* permOutShape = context->GetOutputShape(PERM_OUT_INDEX);
+    const gert::StorageShape* permOutShape = context->GetOutputShape(OUT_PERM);
     OP_TILING_CHECK(permOutShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "permOut"), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         permOutShape->GetStorageShape().GetDimNum() != DIM_ONE,
@@ -462,7 +463,7 @@ static ge::graphStatus CheckPermOutDim(const gert::TilingContext* context, int64
 static ge::graphStatus CheckSendCountsOutDim(const gert::TilingContext* context)
 {
     const char* nodeName = context->GetNodeName();
-    const gert::StorageShape* sendCountsOutShape = context->GetOutputShape(SEND_COUNTS_OUT_INDEX);
+    const gert::StorageShape* sendCountsOutShape = context->GetOutputShape(OUT_SEND_COUNTS);
     OP_TILING_CHECK(sendCountsOutShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "sendCountsOut"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(sendCountsOutShape->GetStorageShape().GetDimNum() != DIM_ONE,
@@ -484,7 +485,7 @@ static ge::graphStatus CheckSendCountsOutDim(const gert::TilingContext* context)
 static ge::graphStatus CheckRecvCountsOutDim(const gert::TilingContext* context)
 {
     const char* nodeName = context->GetNodeName();
-    const gert::StorageShape* recvCountsOutShape = context->GetOutputShape(RECV_COUNTS_OUT_INDEX);
+    const gert::StorageShape* recvCountsOutShape = context->GetOutputShape(OUT_RECV_COUNTS);
     OP_TILING_CHECK(recvCountsOutShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "recvCountsOut"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(recvCountsOutShape->GetStorageShape().GetDimNum() != DIM_ONE,
@@ -493,7 +494,7 @@ static ge::graphStatus CheckRecvCountsOutDim(const gert::TilingContext* context)
                         (std::to_string(recvCountsOutShape->GetStorageShape().GetDimNum()) + "D").c_str(),
                         "The shape dim of recvCountsOut must be 1D."),
                     return ge::GRAPH_FAILED);
-    const auto* sendCountsOutShape = context->GetOutputShape(SEND_COUNTS_OUT_INDEX);
+    const auto* sendCountsOutShape = context->GetOutputShape(OUT_SEND_COUNTS);
     OP_CHECK_NULL_WITH_CONTEXT(context, sendCountsOutShape);
     const int64_t ranks = recvCountsOutShape->GetStorageShape().GetDim(0);
     OP_TILING_CHECK(
@@ -523,7 +524,7 @@ static ge::graphStatus CheckRecvCountsOutDim(const gert::TilingContext* context)
 static ge::graphStatus CheckRecvLocalEntryOutDim(const gert::TilingContext* context)
 {
     const char* nodeName = context->GetNodeName();
-    const gert::StorageShape* recvLocalEntryOutShape = context->GetOutputShape(RECV_LOCAL_ENTRY_OUT_INDEX);
+    const gert::StorageShape* recvLocalEntryOutShape = context->GetOutputShape(OUT_RECV_LOCAL_ENTRY);
     OP_TILING_CHECK(recvLocalEntryOutShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "recvLocalEntryOut"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(recvLocalEntryOutShape->GetStorageShape().GetDimNum() != DIM_ONE,
@@ -545,7 +546,7 @@ static ge::graphStatus CheckRecvLocalEntryOutDim(const gert::TilingContext* cont
 static ge::graphStatus CheckNumRecvOutDim(const gert::TilingContext* context)
 {
     const char* nodeName = context->GetNodeName();
-    const gert::StorageShape* numRecvOutShape = context->GetOutputShape(NUM_RECV_OUT_INDEX);
+    const gert::StorageShape* numRecvOutShape = context->GetOutputShape(OUT_NUM_RECV);
     OP_TILING_CHECK(numRecvOutShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "numRecvOut"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
@@ -689,10 +690,10 @@ static ge::graphStatus CheckSfTensors(const gert::TilingContext* context, bool i
                                       int64_t numEntriesPerRank)
 {
     const char* nodeName = context->GetNodeName();
-    auto sfTableDesc = context->GetInputDesc(SF_TABLE_INDEX);
-    auto sfTableShape = context->GetInputShape(SF_TABLE_INDEX);
-    auto fetchedSfDesc = context->GetOutputDesc(FETCHED_SF_INDEX);
-    auto fetchedSfShape = context->GetOutputShape(FETCHED_SF_INDEX);
+    auto sfTableDesc = context->GetInputDesc(IN_SF_TABLE);
+    auto sfTableShape = context->GetInputShape(IN_SF_TABLE);
+    auto fetchedSfDesc = context->GetOutputDesc(OUT_FETCHED_SF);
+    auto fetchedSfShape = context->GetOutputShape(OUT_FETCHED_SF);
 
     const bool hasSfTable = !IsEmptySfPlaceholder(sfTableDesc, sfTableShape);
     const bool hasFetchedSf = !IsEmptySfPlaceholder(fetchedSfDesc, fetchedSfShape);
@@ -789,15 +790,15 @@ static ge::graphStatus SetCommonTilingData(const gert::TilingContext* context, E
     tilingData.sortTileCount = 0;
     tilingData.sortTmpUbSize = 0;
 
-    auto hiddenSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_HIDDEN_SIZE_INDEX);
+    auto hiddenSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_HIDDEN_SIZE);
     OP_CHECK_NULL_WITH_CONTEXT(context, hiddenSizePtr);
     tilingData.hiddenDim = *hiddenSizePtr;
 
-    auto numEntriesPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_ENTRIES_PER_RANK_INDEX);
+    auto numEntriesPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_ENTRIES_PER_RANK);
     OP_CHECK_NULL_WITH_CONTEXT(context, numEntriesPerRankPtr);
     tilingData.numEntriesPerRank = static_cast<int32_t>(*numEntriesPerRankPtr);
 
-    auto fetchedDesc = context->GetOutputDesc(FETCHED_INDEX);
+    auto fetchedDesc = context->GetOutputDesc(OUT_FETCHED);
     OP_CHECK_NULL_WITH_CONTEXT(context, fetchedDesc);
     ge::DataType fetchedDtype = fetchedDesc->GetDataType();
     int64_t hiddenDim = tilingData.hiddenDim;
@@ -819,9 +820,9 @@ static ge::graphStatus SetCommonTilingData(const gert::TilingContext* context, E
  */
 static ge::graphStatus SetSfPacksTilingData(const gert::TilingContext* context, EngramFetchTilingData& tilingData)
 {
-    auto fetchedSfDesc = context->GetOutputDesc(FETCHED_SF_INDEX);
+    auto fetchedSfDesc = context->GetOutputDesc(OUT_FETCHED_SF);
     if (fetchedSfDesc != nullptr) {
-        const gert::StorageShape* fetchedSfShape = context->GetOutputShape(FETCHED_SF_INDEX);
+        const gert::StorageShape* fetchedSfShape = context->GetOutputShape(OUT_FETCHED_SF);
         if (fetchedSfShape != nullptr && fetchedSfShape->GetStorageShape().GetDimNum() == DIM_TWO) {
             tilingData.numSfPacks = fetchedSfShape->GetStorageShape().GetDim(1);
         }
@@ -908,18 +909,18 @@ static ge::graphStatus SetTrainingTilingData(const gert::TilingContext* context,
     auto attrs = context->GetAttrs();
     OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
 
-    const auto* recvCountsShape = context->GetOutputShape(RECV_COUNTS_OUT_INDEX);
+    const auto* recvCountsShape = context->GetOutputShape(OUT_RECV_COUNTS);
     OP_CHECK_NULL_WITH_CONTEXT(context, recvCountsShape);
     tilingData.rankSize = static_cast<uint32_t>(recvCountsShape->GetStorageShape().GetDim(0));
-    auto recvLocalEntryOutShape = context->GetOutputShape(RECV_LOCAL_ENTRY_OUT_INDEX);
+    auto recvLocalEntryOutShape = context->GetOutputShape(OUT_RECV_LOCAL_ENTRY);
     if (recvLocalEntryOutShape != nullptr) {
         tilingData.totalRecv = recvLocalEntryOutShape->GetStorageShape().GetDim(0);
     }
-    auto numMaxTokensPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_MAX_TOKENS_PER_RANK_INDEX);
+    auto numMaxTokensPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_MAX_TOKENS_PER_RANK);
     if (numMaxTokensPerRankPtr != nullptr) {
         tilingData.numMaxTokensPerRank = *numMaxTokensPerRankPtr;
     }
-    auto commBufferSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_COMM_BUFFER_SIZE_INDEX);
+    auto commBufferSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_COMM_BUFFER_SIZE);
     if (commBufferSizePtr != nullptr) {
         tilingData.commBufferSize = *commBufferSizePtr;
     }
@@ -952,11 +953,11 @@ static ge::graphStatus SetTrainingSortLibTilingData(const gert::TilingContext* c
     const char* nodeName = context->GetNodeName();
 
     // SortLib 参数：请求方对输入 indices 全局排序（key = entry id，规模 numTokens）
-    constexpr uint64_t kSortLibFixedBytes = 5120U;
+    constexpr uint64_t kSortLibFixedBytes = Mc2Kernel::SORT_LIB_FIXED_BYTES;
     // sortlib 内部 histUb/histCumsumUb 队列按 256 bin × uint16 = 512B 使用
     // 而 outValueQueue_ 仅按 numTileData 字节分配，故 numTileData 下界为 512
-    constexpr uint64_t kMinTileElems = 512U;
-    constexpr uint64_t kBytesPerElem = 21U;
+    constexpr uint64_t kMinTileElems = SORT_MIN_TILE_ELEMS;
+    constexpr uint64_t kBytesPerElem = Mc2Kernel::SORT_BYTES_PER_ELEM;
     uint64_t budget = tilingData.ubSize;
     OP_TILING_CHECK(budget < kSortLibFixedBytes + kMinTileElems * kBytesPerElem,
                     OP_LOGE(nodeName, "SortLib UB budget too small: ubSize=%llu, need>=%llu",
@@ -976,10 +977,10 @@ static ge::graphStatus SetTrainingSortLibTilingData(const gert::TilingContext* c
     tilingData.sortNumTileData = numTile;
     tilingData.sortTileCount =
         static_cast<uint32_t>((numTokensI64 + static_cast<int64_t>(numTile) - 1) / static_cast<int64_t>(numTile));
-    constexpr uint32_t kSortTmpHeadBytes = 512U;
-    constexpr uint32_t kSortTmpTailBytes = 256U;
-    constexpr uint32_t kSortTmpBytesPerGroup = 7U;
-    constexpr uint32_t kSortTmpGroupTiles = 32U;
+    constexpr uint32_t kSortTmpHeadBytes = Mc2Kernel::SORT_TMP_HEAD_BYTES;
+    constexpr uint32_t kSortTmpTailBytes = Mc2Kernel::SORT_TMP_TAIL_BYTES;
+    constexpr uint32_t kSortTmpBytesPerGroup = Mc2Kernel::SORT_TMP_BYTES_PER_GROUP;
+    constexpr uint32_t kSortTmpGroupTiles = Mc2Kernel::SORT_TMP_GROUP_TILES;
     uint32_t roundTile = (numTile + kSortTmpGroupTiles - 1U) / kSortTmpGroupTiles * kSortTmpGroupTiles;
     tilingData.sortTmpUbSize = kSortTmpHeadBytes + kSortTmpBytesPerGroup * roundTile + kSortTmpTailBytes;
     OP_LOGD(nodeName, "SortLib params: numTile=%u tileCount=%u tmpUb=%u budget=%llu", tilingData.sortNumTileData,
@@ -1002,7 +1003,7 @@ static ge::graphStatus SetTilingData(const gert::TilingContext* context, EngramF
     OP_TILING_CHECK(SetSfPacksTilingData(context, tilingData) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "SetSfPacksTilingData failed."), return ge::GRAPH_FAILED);
     if (!isTraining && tilingData.numSfPacks > 0) {
-        const auto* sfTableShape = context->GetInputShape(SF_TABLE_INDEX);
+        const auto* sfTableShape = context->GetInputShape(IN_SF_TABLE);
         OP_CHECK_NULL_WITH_CONTEXT(context, sfTableShape);
         tilingData.sfTableRows = sfTableShape->GetStorageShape().GetDim(0);
     }
@@ -1035,10 +1036,10 @@ static void SetTilingKey(gert::TilingContext* context, bool isTraining, int64_t 
 {
     const char* nodeName = context->GetNodeName();
     bool hasSf = false;
-    auto sfTableDesc = context->GetInputDesc(SF_TABLE_INDEX);
-    auto sfTableShape = context->GetInputShape(SF_TABLE_INDEX);
-    auto fetchedSfDesc = context->GetOutputDesc(FETCHED_SF_INDEX);
-    auto fetchedSfShape = context->GetOutputShape(FETCHED_SF_INDEX);
+    auto sfTableDesc = context->GetInputDesc(IN_SF_TABLE);
+    auto sfTableShape = context->GetInputShape(IN_SF_TABLE);
+    auto fetchedSfDesc = context->GetOutputDesc(OUT_FETCHED_SF);
+    auto fetchedSfShape = context->GetOutputShape(OUT_FETCHED_SF);
     // hasSf 训练/推理统一判定: sf_table 与 fetched_sf 成对提供时为真。
     // 无 SF 时两者均为空占位 (1-D), fetched_sf 非 2D 使 hasSf 恒为假;
     // 训练的 sf_table 为本卡 SF 表地址 (1元 int64 张量), 推理为全量 SF 表。
@@ -1110,11 +1111,12 @@ static ge::graphStatus CalcTrainingSortWorkSpace(const gert::TilingContext* cont
     int64_t numTokensI64 = tilingData.numTokens;
     OP_TILING_CHECK(numTokensI64 > INT64_MAX / static_cast<int64_t>(sizeof(int32_t)),
                     OP_LOGE(nodeName, "sort array overflow: numTokens=%lld", numTokensI64), return ge::GRAPH_FAILED);
-    constexpr int64_t kRadixRounds = 4;
-    constexpr int64_t kRadixBinNum = 256;      // radix 桶数（与 grad 侧同名同值，workspace 契约对齐）
-    constexpr int64_t kRadixCountBytes = 4;    // 每桶计数（int32）
-    constexpr int64_t kRadixHistArrayNum = 2;  // 计数表份数
-    constexpr int64_t kRadixHistElemBytes = 2; // 计数表元素字节（uint16）
+    // radix 常量：workspace 契约，与 kernel / grad 侧同源（engram_rail_route.h）
+    constexpr int64_t kRadixRounds = Mc2Kernel::SORT_RADIX_ROUNDS;
+    constexpr int64_t kRadixBinNum = Mc2Kernel::SORT_RADIX_BIN_NUM;
+    constexpr int64_t kRadixCountBytes = Mc2Kernel::SORT_RADIX_COUNT_BYTES;
+    constexpr int64_t kRadixHistArrayNum = Mc2Kernel::SORT_RADIX_HIST_ARRAY_NUM;
+    constexpr int64_t kRadixHistElemBytes = Mc2Kernel::SORT_RADIX_HIST_ELEM_BYTES;
     int64_t slSeg0 = AlignTo(kRadixBinNum * kRadixRounds * kRadixCountBytes, UB_ALIGN);
     int64_t slSeg1 = AlignTo(
         static_cast<int64_t>(tilingData.sortTileCount) * kRadixBinNum * kRadixRounds * kRadixCountBytes, UB_ALIGN);
@@ -1164,28 +1166,9 @@ static ge::graphStatus SetWorkSpace(gert::TilingContext* context, const EngramFe
 
 // 分轨段：由老 tiling 入口 EngramFetchTilingFunc 转调（同文件下方）。
 
-constexpr uint32_t IN_COMM_CONTEXT = 0U;
-constexpr uint32_t IN_INDICES = 1U;
-constexpr uint32_t IN_LOCAL_STORAGE_ADDR = 2U;
-constexpr uint32_t IN_SF_TABLE = 3U;
-constexpr uint32_t OUT_FETCHED = 0U;
-constexpr uint32_t OUT_PERM = 1U;
-constexpr uint32_t OUT_SEND_COUNTS = 2U;
-constexpr uint32_t OUT_RECV_COUNTS = 3U;
-constexpr uint32_t OUT_RECV_LOCAL_ENTRY = 4U;
-constexpr uint32_t OUT_NUM_RECV = 5U;
-constexpr uint32_t OUT_FETCHED_SF = 6U;
-
-constexpr uint32_t ATTR_HIDDEN_SIZE = 0U;
-constexpr uint32_t ATTR_NUM_ENTRIES_PER_RANK = 1U;
-constexpr uint32_t ATTR_NUM_MAX_TOKENS_PER_RANK = 2U;
-constexpr uint32_t ATTR_COMM_BUFFER_SIZE = 3U;
-constexpr uint32_t ATTR_WITH_GRAD = 4U;
-// 拓扑感知 attr（host HCCL 感知自动透传；索引与 def 声明顺序一致——append-only 尾部）
-constexpr uint32_t ATTR_RANKS_PER_SUPERNODE = 6U; // 每超节点卡数（非用户输入；hybrid_mode 占 5）
-
 constexpr int64_t BUFFER_ALIGNMENT = 2 * 1024 * 1024;
-constexpr uint32_t MIN_AIV_NUM = 4U; // 分轨硬要求：S/F/O 三组各 ≥1
+// 分轨最少 v 核数。S/F/O 三组各 ≥1 只需 3；要求 ≥4 是为读池 / 生产者留 1 核余量（aiv=3 的 1/1/1 配置未验证）。
+constexpr uint32_t MIN_AIV_NUM = 4U;
 
 static const std::vector<ge::DataType> FETCH_DTYPE_LIST = {ge::DT_BF16, ge::DT_FLOAT16, ge::DT_FLOAT,
                                                            ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E5M2};
@@ -1411,14 +1394,18 @@ static ge::graphStatus CheckRailWorldFromSendCounts(const gert::TilingContext* c
             "The shape dim of sendCountsOut must be 1D."),
         return ge::GRAPH_FAILED);
     int64_t sendCountsDim0 = sendCountsShape->GetStorageShape().GetDim(0);
-    OP_TILING_CHECK(sendCountsDim0 <= 0 || sendCountsDim0 % SEND_COUNTS_ALIGN_FACTOR != 0,
-                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "sendCountsOut.dim0", std::to_string(sendCountsDim0).c_str(),
-                                              "must be positive multiple of 8"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        sendCountsDim0 <= 0 || sendCountsDim0 % SEND_COUNTS_ALIGN_FACTOR != 0,
+        OP_LOGE_FOR_INVALID_VALUE(
+            nodeName, "sendCountsOut.dim0", std::to_string(sendCountsDim0).c_str(),
+            (std::string("must be positive multiple of ") + std::to_string(SEND_COUNTS_ALIGN_FACTOR)).c_str()),
+        return ge::GRAPH_FAILED);
     world = sendCountsDim0 / SEND_COUNTS_ALIGN_FACTOR;
     OP_TILING_CHECK(world <= 0,
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "world", std::to_string(world).c_str(),
-                                              "must be positive (send_counts_out.dim0/8)"),
+                                              (std::string("must be positive (send_counts_out.dim0/") +
+                                               std::to_string(SEND_COUNTS_ALIGN_FACTOR) + ")")
+                                                  .c_str()),
                     return ge::GRAPH_FAILED);
     worldSize = static_cast<uint32_t>(world);
 
@@ -1636,7 +1623,8 @@ static ge::graphStatus CheckRailWorldTopology(const gert::TilingContext* context
                         nodeName, "ranks_per_supernode", std::to_string(ranksPerSupernode).c_str(),
                         (std::string("world=") + std::to_string(worldFromShape) +
                          " is not a multiple of ranks_per_supernode (sensed topology inconsistent with "
-                         "send_counts_out.dim0/8)")
+                         "send_counts_out.dim0/" +
+                         std::to_string(SEND_COUNTS_ALIGN_FACTOR) + ")")
                             .c_str()),
                     return ge::GRAPH_FAILED);
     // rail ctx node 表轨道段容量上限：超节点数 world/ranksPerSupernode ≤ MAX_SN_DOMAIN
@@ -1843,29 +1831,30 @@ static ge::graphStatus CheckRailWinBudget(const gert::TilingContext* context, co
     const char* nodeName = context->GetNodeName();
 
     ctx.headBudget = static_cast<int64_t>(ctx.topo.winHead) +
-                     RAIL_FAMILY_NUM * static_cast<int64_t>(ctx.topo.areas) * Mc2Kernel::RECV_AREA_HEAD;
-    OP_TILING_CHECK(
-        tilingData.commBufferSize <= ctx.headBudget,
-        OP_LOGE_FOR_INVALID_VALUE(nodeName, "comm_buffer_size", std::to_string(tilingData.commBufferSize).c_str(),
-                                  (std::string("> winHead + 2*areas*96 (winHead=") + std::to_string(ctx.topo.winHead) +
-                                   ", areas=" + std::to_string(ctx.topo.areas) + "; WIN budget too small)")
-                                      .c_str()),
-        return ge::GRAPH_FAILED);
+                     Mc2Kernel::RAIL_FAMILY_NUM * static_cast<int64_t>(ctx.topo.areas) * Mc2Kernel::RECV_AREA_HEAD;
+    OP_TILING_CHECK(tilingData.commBufferSize <= ctx.headBudget,
+                    OP_LOGE_FOR_INVALID_VALUE(
+                        nodeName, "comm_buffer_size", std::to_string(tilingData.commBufferSize).c_str(),
+                        (std::string("> winHead + ") + std::to_string(Mc2Kernel::RAIL_FAMILY_NUM) + "*areas*" +
+                         std::to_string(Mc2Kernel::RECV_AREA_HEAD) + " (winHead=" + std::to_string(ctx.topo.winHead) +
+                         ", areas=" + std::to_string(ctx.topo.areas) + "; WIN budget too small)")
+                            .c_str()),
+                    return ge::GRAPH_FAILED);
     ctx.perDestBytes = static_cast<int64_t>(ctx.topo.areas) * (ctx.rowStrideReq + ctx.rowStrideResp);
     ctx.nFit = (tilingData.commBufferSize - ctx.headBudget) / ctx.perDestBytes;
 
     return ge::GRAPH_SUCCESS;
 }
 
-/// @brief 批行数(族)：blockLen 为 uint16，满批 65536B 会截断为 0，故按 65504B 预算拆分
+/// @brief 批行数(族)：blockLen 为 uint16，满批 65536B 会截断为 0，故按 MAX_BLOCK_LEN_BYTES 预算拆分
 static ge::graphStatus SetRailBatchRows(const gert::TilingContext* context, EngramFetchTilingData& tilingData,
                                         const RailTilingCtx& ctx)
 {
     const char* nodeName = context->GetNodeName();
 
-    // 批行数(族) = min(65504÷P(族), N÷2)
-    constexpr int64_t BATCH_BLOCK_BYTES = 65504LL;
-    // 硬拒绝超批块预算的行距（单行 > 65504 无法按批块搬运）
+    // 批行数(族) = min(MAX_BLOCK_LEN_BYTES÷P(族), N÷2)；块预算与 kernel 同源（engram_rail_route.h）
+    constexpr int64_t BATCH_BLOCK_BYTES = static_cast<int64_t>(Mc2Kernel::MAX_BLOCK_LEN_BYTES);
+    // 硬拒绝超批块预算的行距（单行超预算无法按批块搬运）
     OP_TILING_CHECK(ctx.rowStrideResp > BATCH_BLOCK_BYTES,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                         nodeName, "hidden_dim",
@@ -1879,16 +1868,17 @@ static ge::graphStatus SetRailBatchRows(const gert::TilingContext* context, Engr
     if (batchRespCap < 1LL) {
         batchRespCap = 1LL;
     }
-    OP_TILING_CHECK(ctx.nFit < RAIL_FAMILY_NUM * batchRespCap,
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                        nodeName, "comm_buffer_size", std::to_string(tilingData.commBufferSize).c_str(),
-                        (std::string("N=") + std::to_string(ctx.nFit) + " < 2*batchRowsResp=" +
-                         std::to_string(batchRespCap) + " (P_req=" + std::to_string(ctx.rowStrideReq) +
-                         ", P_resp=" + std::to_string(ctx.rowStrideResp) + "; buffer too small or row too large)")
-                            .c_str()),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        ctx.nFit < Mc2Kernel::RAIL_FAMILY_NUM * batchRespCap,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            nodeName, "comm_buffer_size", std::to_string(tilingData.commBufferSize).c_str(),
+            (std::string("N=") + std::to_string(ctx.nFit) + " < " + std::to_string(Mc2Kernel::RAIL_FAMILY_NUM) +
+             "*batchRowsResp=" + std::to_string(batchRespCap) + " (P_req=" + std::to_string(ctx.rowStrideReq) +
+             ", P_resp=" + std::to_string(ctx.rowStrideResp) + "; buffer too small or row too large)")
+                .c_str()),
+        return ge::GRAPH_FAILED);
     uint32_t numRows = static_cast<uint32_t>(ctx.nFit);
-    const int64_t rowsPerFamily = static_cast<int64_t>(numRows) / RAIL_FAMILY_NUM;
+    const int64_t rowsPerFamily = static_cast<int64_t>(numRows) / Mc2Kernel::RAIL_FAMILY_NUM;
     uint32_t batchRowsResp = static_cast<uint32_t>((batchRespCap < rowsPerFamily) ? batchRespCap : rowsPerFamily);
     int64_t batchReqCap = BATCH_BLOCK_BYTES / ctx.rowStrideReq;
     uint32_t batchRowsReq = static_cast<uint32_t>((batchReqCap < rowsPerFamily) ? batchReqCap : rowsPerFamily);
@@ -1965,9 +1955,9 @@ static ge::graphStatus SetRailSortLibTilingData(const gert::TilingContext* conte
 {
     const char* nodeName = context->GetNodeName();
 
-    constexpr uint64_t kSortLibFixedBytes = 5120U;
-    constexpr uint64_t kMinTileElems = 512U;
-    constexpr uint64_t kBytesPerElem = 21U;
+    constexpr uint64_t kSortLibFixedBytes = Mc2Kernel::SORT_LIB_FIXED_BYTES;
+    constexpr uint64_t kMinTileElems = SORT_MIN_TILE_ELEMS;
+    constexpr uint64_t kBytesPerElem = Mc2Kernel::SORT_BYTES_PER_ELEM;
     uint64_t budget = tilingData.ubSize;
     OP_TILING_CHECK(budget < kSortLibFixedBytes + kMinTileElems * kBytesPerElem,
                     OP_LOGE(nodeName, "SortLib UB budget too small: ubSize=%llu, need>=%llu", tilingData.ubSize,
@@ -1986,10 +1976,10 @@ static ge::graphStatus SetRailSortLibTilingData(const gert::TilingContext* conte
     tilingData.sortNumTileData = numTile;
     tilingData.sortTileCount =
         static_cast<uint32_t>((numTokensI64 + static_cast<int64_t>(numTile) - 1) / static_cast<int64_t>(numTile));
-    constexpr uint32_t kSortTmpHeadBytes = 512U;
-    constexpr uint32_t kSortTmpTailBytes = 256U;
-    constexpr uint32_t kSortTmpBytesPerGroup = 7U;
-    constexpr uint32_t kSortTmpGroupTiles = 32U;
+    constexpr uint32_t kSortTmpHeadBytes = Mc2Kernel::SORT_TMP_HEAD_BYTES;
+    constexpr uint32_t kSortTmpTailBytes = Mc2Kernel::SORT_TMP_TAIL_BYTES;
+    constexpr uint32_t kSortTmpBytesPerGroup = Mc2Kernel::SORT_TMP_BYTES_PER_GROUP;
+    constexpr uint32_t kSortTmpGroupTiles = Mc2Kernel::SORT_TMP_GROUP_TILES;
     uint32_t roundTile = (numTile + kSortTmpGroupTiles - 1U) / kSortTmpGroupTiles * kSortTmpGroupTiles;
     tilingData.sortTmpUbSize = kSortTmpHeadBytes + kSortTmpBytesPerGroup * roundTile + kSortTmpTailBytes;
 
@@ -2001,8 +1991,8 @@ static ge::graphStatus SetRailSortLibTilingData(const gert::TilingContext* conte
 ///       fCoreCnt×slots×mult×ringStride 超 512MB 预算逐级降到 2
 static void SetRailRelayRingMult(EngramFetchTilingData& tilingData, const RailTilingCtx& ctx)
 {
-    constexpr uint32_t kRelayMultMax = 4U;
-    constexpr uint32_t kRelayMultMin = 2U;
+    constexpr uint32_t kRelayMultMax = Mc2Kernel::RELAY_RING_MULT_MAX;
+    constexpr uint32_t kRelayMultMin = Mc2Kernel::RELAY_RING_MULT_MIN;
     constexpr int64_t kRelayTotalBudgetBytes = 512LL * 1024LL * 1024LL;
     const int64_t ringStride =
         std::max<int64_t>(tilingData.batchRowsReq * ctx.rowStrideReq, tilingData.batchRowsResp * ctx.rowStrideResp);
@@ -2017,7 +2007,7 @@ static void SetRailRelayRingMult(EngramFetchTilingData& tilingData, const RailTi
 
 /// @brief 分轨 tilingData 落表：拓扑、行距、N 反解、批行数、SortLib 参数、UB 预算校验
 /// @note 行距：req 族恒 32B，resp 族按 hiddenBytes+sf 对齐到 32B；
-///       N 反解把 commBufferSize 分满，批行数按 65504B 预算（blockLen 为 uint16）
+///       N 反解把 commBufferSize 分满，批行数按 MAX_BLOCK_LEN_BYTES 预算（blockLen 为 uint16）
 static ge::graphStatus SetRailTilingData(const gert::TilingContext* context, EngramFetchTilingData& tilingData,
                                          const RailTopology& topoArg, int64_t numTokens, uint32_t worldSize,
                                          int64_t totalRecv, int64_t hiddenDim, int64_t numSfPacks)
@@ -2062,6 +2052,9 @@ struct RailWorkspaceCtx {
     int64_t cap{0};
     int64_t slots{0};
     int64_t ringStride{0};
+    // 拓扑两元组只在此推导一次（DeriveRailTopology 内判空），下游各段统一引用，避免裸除 / 判空口径不一
+    int64_t ranksPerSupernode{0}; // 每超节点卡数 C
+    int64_t supernodeCnt{0};      // 超节点数 = world / C
 };
 
 /// @brief 分轨 workspace 几何量推导与溢出校验
@@ -2080,6 +2073,8 @@ static ge::graphStatus PrepareRailWorkspace(const gert::TilingContext* context, 
     const int64_t rowStrideResp = AlignTo(Mc2Kernel::ROW_HEAD_BYTES + sfOff + sfBytes, Mc2Kernel::UB_ALIGN);
     ws.ringStride = std::max(tilingData.batchRowsReq * rowStrideReq, tilingData.batchRowsResp * rowStrideResp);
     ws.slots = static_cast<int64_t>(topo.ranksPerSupernode); // F 暂存环仅 owner 槽
+    ws.ranksPerSupernode = static_cast<int64_t>(topo.ranksPerSupernode);
+    ws.supernodeCnt = static_cast<int64_t>(topo.supernodeCnt);
 
     OP_TILING_CHECK(ws.numTokens > 0 && ws.numTokens > INT64_MAX / 4,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "num_tokens", std::to_string(ws.numTokens).c_str(),
@@ -2102,40 +2097,42 @@ static int64_t CalcRailWorkspaceSegs(const EngramFetchTilingData& tilingData, co
     const int64_t cap = ws.cap;
     const int64_t slots = ws.slots;
     const int64_t ringStride = ws.ringStride;
+    const int64_t ranksPerSupernode = ws.ranksPerSupernode;
+    const int64_t supernodeCnt = ws.supernodeCnt;
 
     // ① sortedIndices：SortLib 产物（按 entry 升序）
-    int64_t wsSortedIndices = AlignTo(numTokens * 4, Mc2Kernel::UB_ALIGN);
+    int64_t wsSortedIndices = AlignTo(numTokens * Mc2Kernel::RAIL_I32_BYTES, Mc2Kernel::UB_ALIGN);
     // ② srcSorted/token：recv_local_entry 每行位的来源 src 与请求方 token 伴随
     //    （B2 S 取 dst，RESP 头回带 token 解除行序约束）
-    int64_t wsSrcSorted = AlignTo(cap * 4, Mc2Kernel::UB_ALIGN);
-    int64_t wsRecvToken = AlignTo(cap * 4, Mc2Kernel::UB_ALIGN);
+    int64_t wsSrcSorted = AlignTo(cap * Mc2Kernel::RAIL_I32_BYTES, Mc2Kernel::UB_ALIGN);
+    int64_t wsRecvToken = AlignTo(cap * Mc2Kernel::RAIL_I32_BYTES, Mc2Kernel::UB_ALIGN);
     // ③ 桶表：头部(taskCount+每核段数) + 核条带(段(dst,start,cnt)×3 int32) + 任务表((kind,dst,start,cnt)×4)
     //    条带容量 = max(T, world)/核 + 2（B1 按 owner 切段、B2 按 world 切片出非零源条带）
     int64_t stripCap = (numTokens > world ? numTokens : world) / aivNum + 2;
-    int64_t wsBucketSeg = AlignTo((1 + aivNum) * 4, Mc2Kernel::UB_ALIGN) +
-                          static_cast<int64_t>(aivNum) * stripCap * 3 * sizeof(int32_t) +
-                          (numTokens + aivNum) * 4 * sizeof(int32_t);
+    int64_t wsBucketSeg = AlignTo((1 + aivNum) * Mc2Kernel::RAIL_I32_BYTES, Mc2Kernel::UB_ALIGN) +
+                          static_cast<int64_t>(aivNum) * stripCap * Mc2Kernel::RAIL_STRIP_ENT_BYTES +
+                          (numTokens + aivNum) * Mc2Kernel::RAIL_TASK_ENT_BYTES;
     wsBucketSeg = AlignTo(wsBucketSeg, Mc2Kernel::UB_ALIGN);
     // ④ F 暂存环（两族分时复用）：fCoreCnt × ranksPerSupernode 槽 × mult×ringStride——每 (F核,owner槽)
     //    私有环格（SPSC：F 备行/属主 S 核发走；mult = 惰性 drain 在途深度，背压 = staged−acked < mult×批行数）
-    const uint32_t relayRingMult = (tilingData.relayRingMult >= 2U) ? tilingData.relayRingMult : 2U;
+    const uint32_t relayRingMult = (tilingData.relayRingMult >= Mc2Kernel::RELAY_RING_MULT_MIN) ?
+                                       tilingData.relayRingMult :
+                                       Mc2Kernel::RELAY_RING_MULT_MIN;
     int64_t wsRelay = static_cast<int64_t>(tilingData.fwdCoreCnt) * slots * relayRingMult * ringStride;
     // ⑤ relay 三表 + B2 并行消费游标：staged/drained/eof 各 align32(fCoreCnt×ranksPerSupernode×4)
     int64_t relayCtlBytes =
         AlignTo(static_cast<int64_t>(tilingData.fwdCoreCnt) * slots * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
-    int64_t wsRelayCtl = 3 * relayCtlBytes;
+    int64_t wsRelayCtl = Mc2Kernel::RAIL_RELAY_CTL_TABLES * relayCtlBytes; // staged / drained / eof 三表
     int64_t wsParallelRead =
         AlignTo(static_cast<int64_t>(tilingData.fwdCoreCnt) * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
     // B2 owner 区并行消费游标（O 分组；aivNum 上界，与 relay 三表同段清零）
     wsParallelRead += AlignTo(static_cast<int64_t>(aivNum) * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
     // ⑥ S 拼块 GM 暂存：行块经此转 WriteNbi（每 S 核 4 槽流水；两子阶段分时复用）——4 与 kernel
     //    S_STAGE_SLOTS 同步
-    int64_t wsSStage = static_cast<int64_t>(tilingData.sendCoreCnt) * 4 * ringStride;
+    int64_t wsSStage = static_cast<int64_t>(tilingData.sendCoreCnt) * Mc2Kernel::S_STAGE_SLOTS * ringStride;
     // ⑥' B2 rail 生产块池 + 就绪位：与 kernel railPoolBlocks_ 同式（ceil(numTokens/batch)+超节点数，
     //     256MB 预算钳制；池不足时 kernel 回退单核拼发，workspace 仍按钳制值保留）
     {
-        const int64_t supernodeCnt =
-            (tilingData.ranksPerSupernode > 0U) ? ws.world / static_cast<int64_t>(tilingData.ranksPerSupernode) : 0;
         int64_t railPool = (numTokens + static_cast<int64_t>(tilingData.batchRowsResp) - 1) /
                                static_cast<int64_t>(tilingData.batchRowsResp) +
                            supernodeCnt;
@@ -2164,7 +2161,7 @@ static int64_t CalcRailWorkspaceSegs(const EngramFetchTilingData& tilingData, co
     // ⑩ counterScratch：barrier 通告/收尾写暂存格（每核独占 32B）+ S 信用读每目的独占格
     //    [sendCoreCnt][ceil(dests/sendCoreCnt)]×32B（持久信用：每目的独占格，在途读跨目的不互踩）
     uint32_t sCoreCnt = (tilingData.sendCoreCnt > 0U) ? tilingData.sendCoreCnt : 1U;
-    uint32_t railDests = static_cast<uint32_t>(ws.world / tilingData.ranksPerSupernode) + tilingData.ranksPerSupernode;
+    uint32_t railDests = static_cast<uint32_t>(supernodeCnt + ranksPerSupernode); // 轨道格 + owner 格 = W
     uint32_t maxSDests = (railDests + sCoreCnt - 1U) / sCoreCnt;
     int64_t wsCounterScratch = static_cast<int64_t>(aivNum) * Mc2Kernel::UB_ALIGN +
                                static_cast<int64_t>(sCoreCnt) * static_cast<int64_t>(maxSDests) * Mc2Kernel::UB_ALIGN;
@@ -2177,9 +2174,6 @@ static int64_t CalcRailWorkspaceSegs(const EngramFetchTilingData& tilingData, co
     //     与 kernel FinalizeStageRing 同式——P/区宽按 tiling 落表组数推导（不一致 kernel 回退任务表路径）
     int64_t wsStreamPool = 0;
     {
-        const int64_t supernodeCnt =
-            (tilingData.ranksPerSupernode > 0U) ? ws.world / static_cast<int64_t>(tilingData.ranksPerSupernode) : 0;
-        const int64_t ranksPerSupernode = static_cast<int64_t>(tilingData.ranksPerSupernode);
         const int64_t tilingAivNum = static_cast<int64_t>(aivNum);
         const int64_t tilingSendCoreCnt =
             (tilingData.sendCoreCnt > 0U) ? static_cast<int64_t>(tilingData.sendCoreCnt) : 1;
@@ -2200,17 +2194,18 @@ static int64_t CalcRailWorkspaceSegs(const EngramFetchTilingData& tilingData, co
         if (producerCandidateCnt < 0) {
             producerCandidateCnt = 0;
         }
-        constexpr int64_t producerCap = 16;
-        constexpr int64_t producerBufInts = 8 * 1024 / 4; // 生产者私有 UB（kernel producerBuf_ 8KB）
-        constexpr int64_t producerBufMargin = 16;
+        constexpr int64_t producerCap = Mc2Kernel::PRODUCER_CAP;          // 生产者数上限（与 kernel 同源）
+        constexpr int64_t producerBufInts = Mc2Kernel::PRODUCER_BUF_INTS; // 生产者私有 UB（int32 个数）
+        constexpr int64_t producerBufMargin = Mc2Kernel::PRODUCER_BUF_MARGIN;
         int64_t producerCnt = (producerCandidateCnt > producerCap) ? producerCap : producerCandidateCnt;
         const int64_t batch = (tilingData.batchRowsResp > 0U) ? static_cast<int64_t>(tilingData.batchRowsResp) : 1;
         // 与 kernel CatMaxFlushes 同式：单生产者发射次数 = cat 行均摊 + chunk 轮转量化松弛（128 行 × 承载段数）
-        constexpr int64_t waveChunkRows = 128;
+        constexpr int64_t waveChunkRows = Mc2Kernel::WAVE_CHUNK_ROWS;
         int64_t boundBlocks = 0;
         if (producerCnt > 0 && cats > 0) {
             // 生产者 bank 容量（与 kernel BankCap 同式）：bank 满即发射，发射次数按 BankCap 计
-            int64_t flushRows = (producerBufInts - 2 * cats - aivNum - producerBufMargin) / (3 * cats);
+            int64_t flushRows = (producerBufInts - Mc2Kernel::PRODUCER_CTL_ARRAYS * cats - aivNum - producerBufMargin) /
+                                (Mc2Kernel::PRODUCER_BANK_ARRAYS * cats);
             if (flushRows > batch) {
                 flushRows = batch;
             }
@@ -2239,7 +2234,9 @@ static int64_t CalcRailWorkspaceSegs(const EngramFetchTilingData& tilingData, co
         if (pool < 1) {
             pool = 1;
         }
-        int64_t ctlInts = 2 * static_cast<int64_t>(aivNum) + producerCnt * (cats + 2); // 与 kernel 控制段布局同式
+        // 与 kernel 控制段布局同式：[collLive/collDone(aiv)] + P × [fin(cats) | done | earlyDone]
+        int64_t ctlInts = Mc2Kernel::STREAM_CTL_PER_CORE_ARRAYS * static_cast<int64_t>(aivNum) +
+                          producerCnt * (cats + Mc2Kernel::STREAM_CTL_PER_PRODUCER_TAILS);
         wsStreamPool = static_cast<int64_t>(pool) * ws.ringStride +
                        AlignTo(pool * sizeof(int32_t), Mc2Kernel::UB_ALIGN) +
                        AlignTo(ctlInts * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
@@ -2253,15 +2250,22 @@ static int64_t CalcRailWorkspaceSegs(const EngramFetchTilingData& tilingData, co
 /// @brief ⑭ SortLib 六段 workspace（numTokens 规模；与 kernel InitWorkspaceLayout 逐段一致）
 static int64_t CalcRailSortWorkspace(const EngramFetchTilingData& tilingData, int64_t numTokens)
 {
-    constexpr int64_t kRadixRounds = 4;
-    int64_t slSeg0 = AlignTo(256LL * kRadixRounds * 4LL, Mc2Kernel::UB_ALIGN);
+    constexpr int64_t kRadixRounds = Mc2Kernel::SORT_RADIX_ROUNDS;
+    constexpr int64_t kRadixBinNum = Mc2Kernel::SORT_RADIX_BIN_NUM;
+    constexpr int64_t kRadixCountBytes = Mc2Kernel::SORT_RADIX_COUNT_BYTES;
+    constexpr int64_t kRadixHistElemBytes = Mc2Kernel::SORT_RADIX_HIST_ELEM_BYTES;
+    constexpr int64_t kRadixHistArrayNum = Mc2Kernel::SORT_RADIX_HIST_ARRAY_NUM;
+    int64_t slSeg0 = AlignTo(kRadixBinNum * kRadixRounds * kRadixCountBytes, Mc2Kernel::UB_ALIGN);
     int64_t slSeg1 =
-        AlignTo(static_cast<int64_t>(tilingData.sortTileCount) * 256LL * kRadixRounds * 4LL, Mc2Kernel::UB_ALIGN);
-    int64_t slSeg2 = AlignTo(numTokens * 4LL, Mc2Kernel::UB_ALIGN);
-    int64_t slSeg3 = 2LL * AlignTo(static_cast<int64_t>(tilingData.sortTileCount) * 256LL * 2LL, Mc2Kernel::UB_ALIGN);
+        AlignTo(static_cast<int64_t>(tilingData.sortTileCount) * kRadixBinNum * kRadixRounds * kRadixCountBytes,
+                Mc2Kernel::UB_ALIGN);
+    int64_t slSeg2 = AlignTo(numTokens * kRadixCountBytes, Mc2Kernel::UB_ALIGN);
+    int64_t slSeg3 = kRadixHistArrayNum *
+                     AlignTo(static_cast<int64_t>(tilingData.sortTileCount) * kRadixBinNum * kRadixHistElemBytes,
+                             Mc2Kernel::UB_ALIGN);
     int64_t slSeg4 =
         AlignTo(static_cast<int64_t>(tilingData.sortTileCount) * tilingData.sortNumTileData, Mc2Kernel::UB_ALIGN);
-    int64_t slSeg5 = AlignTo(numTokens * 4LL, Mc2Kernel::UB_ALIGN);
+    int64_t slSeg5 = AlignTo(numTokens * kRadixCountBytes, Mc2Kernel::UB_ALIGN);
 
     return slSeg0 + slSeg1 + slSeg2 + slSeg3 + slSeg4 + slSeg5;
 }
@@ -2314,8 +2318,10 @@ static ge::graphStatus SplitRailCoreCnt(EngramFetchTilingData& tilingData, const
         fwdCores = tierLowFwd;
         ownerCores = aiv - tierLowSend - tierLowFwd;
     } else {
-        sendCores = (aiv / CORE_PART_RATIO_DEN >= 1U) ? aiv / CORE_PART_RATIO_DEN : 1U;
-        fwdCores = (aiv >= CORE_PART_RATIO_DEN) ? FWD_RATIO_NUM * aiv / CORE_PART_RATIO_DEN : 1U;
+        sendCores = (aiv / Mc2Kernel::CORE_PART_RATIO_DEN >= 1U) ? aiv / Mc2Kernel::CORE_PART_RATIO_DEN : 1U;
+        fwdCores = (aiv >= Mc2Kernel::CORE_PART_RATIO_DEN) ?
+                       Mc2Kernel::FWD_RATIO_NUM * aiv / Mc2Kernel::CORE_PART_RATIO_DEN :
+                       1U;
         ownerCores = (aiv > sendCores + fwdCores) ? aiv - sendCores - fwdCores : 1U;
         if (sendCores + fwdCores + ownerCores != aiv) {
             fwdCores = aiv - sendCores - 1U;
@@ -2401,11 +2407,11 @@ static void ParseEngramFetchAttrs(const gert::TilingContext* context, bool& isTr
 {
     auto attrs = context->GetAttrs();
     if (attrs != nullptr) {
-        auto withGradPtr = attrs->GetAttrPointer<int64_t>(ATTR_WITH_GRAD_INDEX);
+        auto withGradPtr = attrs->GetAttrPointer<int64_t>(ATTR_WITH_GRAD);
         if (withGradPtr != nullptr && *withGradPtr != 0) {
             isTraining = true;
         }
-        auto hybridModePtr = attrs->GetAttrPointer<int64_t>(ATTR_HYBRID_MODE_INDEX);
+        auto hybridModePtr = attrs->GetAttrPointer<int64_t>(ATTR_HYBRID_MODE);
         if (hybridModePtr != nullptr) {
             hybridMode = *hybridModePtr;
         }
@@ -2430,11 +2436,11 @@ static ge::graphStatus ResolveEngramFetchRailAligned(const gert::TilingContext* 
     const bool attrSensed = ranksPerSupernodePtr != nullptr && *ranksPerSupernodePtr > 0 &&
                             *ranksPerSupernodePtr <= static_cast<int64_t>(Mc2Kernel::MAX_QP_SIZE);
     const int64_t ranksPerSupernode = attrSensed ? *ranksPerSupernodePtr : dispatchDefaultRanksPerSupernode;
-    const gert::StorageShape* railCtxShape = context->GetInputShape(COMM_CONTEXT_INDEX);
+    const gert::StorageShape* railCtxShape = context->GetInputShape(IN_COMM_CONTEXT);
     OP_TILING_CHECK(railCtxShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "commContext"),
                     return ge::GRAPH_FAILED);
     int64_t railCtxElems = railCtxShape->GetStorageShape().GetDim(0);
-    const gert::StorageShape* railSendShape = context->GetOutputShape(SEND_COUNTS_OUT_INDEX);
+    const gert::StorageShape* railSendShape = context->GetOutputShape(OUT_SEND_COUNTS);
     OP_TILING_CHECK(railSendShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "sendCountsOut"),
                     return ge::GRAPH_FAILED);
     int64_t railSendDim0 = railSendShape->GetStorageShape().GetDim(0);
@@ -2480,7 +2486,7 @@ static ge::graphStatus CheckEngramFetchTensorsAndAttrs(const gert::TilingContext
 
     // 2.1 SF tensor contract check
     auto attrs = context->GetAttrs();
-    auto numEntriesPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_ENTRIES_PER_RANK_INDEX);
+    auto numEntriesPerRankPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_ENTRIES_PER_RANK);
     OP_TILING_CHECK(numEntriesPerRankPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "num_entries_per_rank"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckSfTensors(context, isTraining, numTokens, *numEntriesPerRankPtr) != ge::GRAPH_SUCCESS,
