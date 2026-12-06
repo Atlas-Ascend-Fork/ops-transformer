@@ -742,17 +742,13 @@ private:
         // QK bank planes interleave K64 fragments from the two Q4 slots.
         // Byte ranges 0-255 and 256-511 hold one FP32 fragment from each slot;
         // ranges 512-767 and 768-1023 hold their next fragments.
-        ProcessVec1<0, 0, HEADS, FULL_QUERY_TILE, MASKED>(topk, offset, initial); // First Q4 slot, first K256 half.
-        ProcessVec1<1, 1, HEADS, FULL_QUERY_TILE, MASKED>(topk, offset, initial); // Second Q4 slot, first K256 half.
-        if (!initial) {
-            topk.CommitFilteredRows();
-        }
-        ProcessVec1<0, 0, HEADS, FULL_QUERY_TILE, MASKED>(topk, offset + kFixTile,
-                                                          initial); // First Q4 slot, second K256 half.
-        ProcessVec1<1, 1, HEADS, FULL_QUERY_TILE, MASKED>(topk, offset + kFixTile,
-                                                          initial); // Second Q4 slot, second K256 half.
-        if (!initial) {
-            topk.CommitFilteredRows();
+        for (uint32_t half = 0U; half < 2U; ++half) {
+            const uint64_t halfOffset = offset + static_cast<uint64_t>(half) * kFixTile;
+            ProcessVec1<0, 0, HEADS, FULL_QUERY_TILE, MASKED>(topk, halfOffset, initial);
+            ProcessVec1<1, 1, HEADS, FULL_QUERY_TILE, MASKED>(topk, halfOffset, initial);
+            if (!initial) {
+                topk.CommitFilteredRows();
+            }
         }
     }
 

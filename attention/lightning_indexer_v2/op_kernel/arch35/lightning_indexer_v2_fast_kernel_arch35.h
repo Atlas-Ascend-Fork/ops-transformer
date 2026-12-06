@@ -164,7 +164,7 @@ private:
 };
 
 template <typename LIT>
-__aicore__ inline void RunLightningIndexerV2FastPath(
+static __aicore__ __attribute__((noinline)) inline void RunLightningIndexerV2FastPath(
     __gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* weights, __gm__ uint8_t* sparseIndices,
     __gm__ uint8_t* sparseValues, __gm__ uint8_t* workspace, const LIV2TilingData* tiling, TPipe* pipe,
     __gm__ uint8_t* actualSeqLengthsQ = nullptr, __gm__ uint8_t* actualSeqLengthsK = nullptr,
