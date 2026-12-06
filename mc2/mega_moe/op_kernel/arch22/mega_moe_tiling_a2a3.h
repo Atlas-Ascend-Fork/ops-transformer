@@ -44,7 +44,9 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr bool MatchesBatchedDispatchShape(Platform 
     const bool small = hiddenSize == 2048 && firstProjectionWidth == 1024 && expertCount == 256 && topK == 8 &&
                        (epSize == 2 || epSize == 4 || epSize == 8);
     const bool large = hiddenSize == 2560 && firstProjectionWidth == 1280 && expertCount == 512 && topK == 10 &&
-                       (epSize == 8 || (platform == Platform::A3 && epSize == 16));
+                           (epSize == 8 || (platform == Platform::A3 && epSize == 16)) ||
+                       (platform == Platform::A3 && hiddenSize == 4096 && firstProjectionWidth == 2048 &&
+                        expertCount == 512 && topK == 10 && epSize == 8);
     return small || large;
 }
 
@@ -113,6 +115,8 @@ constexpr uint32_t FAST_PATH_MAX_BS = 64;
 constexpr uint32_t SMALL_DISPATCH_MAX_BS = 1024;
 constexpr uint32_t A2_DISPATCH_PEER_WORKERS = 4;
 
+// Reserve a private, cache-line-isolated GM slot for each dispatch producer.
+constexpr uint32_t DISPATCH_PROGRESS_STRIDE_BYTES = 512;
 } // namespace MegaMoeConfig
 
 #undef MEGA_MOE_POLICY_HOST_DEVICE

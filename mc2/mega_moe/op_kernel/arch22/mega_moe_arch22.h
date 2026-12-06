@@ -667,6 +667,8 @@ __aicore__ inline void MegaMoe<MegaMoeFunc>::ProcessDispatch()
         ConfigureDispatchBatch(params);
         if constexpr (IS_A2_) {
             params.epilogueCoreNum = static_cast<uint32_t>(aivNum_);
+        } else {
+            params.dispatchProducerCount = static_cast<uint32_t>(aivNum_);
         }
     }
     ConfigureSharedDispatch<Types>(params);

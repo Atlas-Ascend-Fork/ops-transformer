@@ -1728,10 +1728,17 @@ static ge::graphStatus MegaMoeA2A3CheckShapeAndSetTiling(gert::TilingContext* co
 
 static ge::graphStatus MegaMoeA2A3GetPlatformInfoAndSetTiling(gert::TilingContext* context, MegaMoeA2A3TilingData& info)
 {
-    auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
-    uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
+    auto* platformInfo = context->GetPlatformInfo();
+    OP_TILING_CHECK(platformInfo == nullptr, OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "Failed to get platform info."),
+                    return ge::GRAPH_FAILED);
+    auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
+    const uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
+    OP_TILING_CHECK(aivNum == 0U, OP_LOGE_FOR_INVALID_VALUE(K_OP_NAME, "aivNum", "0", "greater than 0"),
+                    return ge::GRAPH_FAILED);
     uint64_t ubSize = 0U;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
+    OP_TILING_CHECK(ubSize == 0U, OP_LOGE_FOR_INVALID_VALUE(K_OP_NAME, "ubSize", "0", "greater than 0"),
+                    return ge::GRAPH_FAILED);
     info.aivNum = aivNum;
     info.totalUbSize = ubSize;
 
@@ -1908,6 +1915,9 @@ static ge::graphStatus MegaMoeA2A3CheckOutputTensor(gert::TilingContext* context
 
 static ge::graphStatus CheckAndSetCommonTiling(gert::TilingContext* context, MegaMoeA2A3TilingData& info)
 {
+    OP_TILING_CHECK(MegaMoeA2A3GetPlatformInfoAndSetTiling(context, info) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "MegaMoeA2A3 GetPlatformInfoAndSetTiling Failed"),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(MegaMoeA2A3CommAlg(context) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "MegaMoeA2A3 CheckCommAlg Failed"), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(MegaMoeA2A3CheckShapeAndSetTiling(context, info) != ge::GRAPH_SUCCESS,
@@ -1918,9 +1928,6 @@ static ge::graphStatus CheckAndSetCommonTiling(gert::TilingContext* context, Meg
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(MegaMoeA2A3CheckOutputTensor(context, info) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "MegaMoeA2A3 CheckOutputTensor Failed"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(MegaMoeA2A3GetPlatformInfoAndSetTiling(context, info) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "MegaMoeA2A3 GetPlatformInfoAndSetTiling Failed"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(MegaMoeA2A3CheckHcclBuffSize(context, info) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "MegaMoeA2A3 CheckHcclBuffSize Failed"),
@@ -1994,6 +2001,9 @@ static void SetA3WorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, u
         (info.worldSize * (info.expertPerRank + SUM_BEFORE_RANK_ALIGN_INT32 - 1) / SUM_BEFORE_RANK_ALIGN_INT32 *
          SUM_BEFORE_RANK_ALIGN_INT32 * sizeof(int32_t)) +               // SumBeforeRank
         info.worldSize * sizeof(int32_t) * SUM_BEFORE_RANK_ALIGN_INT32; // sync
+    if (info.useBatchedDispatch) {
+        megeMoeWorkspace += static_cast<uint64_t>(info.aivNum) * MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES;
+    }
     if (info.isQuantRouting == 1U) {
         megeMoeWorkspace += recvBudget * sizeof(float) * 2; // perTokenScale GMM1&2
     }
@@ -2285,8 +2295,7 @@ static ge::graphStatus InitCommonTiling(gert::TilingContext* context, MegaMoeA2A
     uint32_t blockDim = 1U;
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     auto aicNum = ascendcPlatform.GetCoreNumAic();
-    auto aivNum = ascendcPlatform.GetCoreNumAiv();
-    blockDim = ascendcPlatform.CalcTschBlockDim(aivNum, aicNum, aivNum);
+    blockDim = ascendcPlatform.CalcTschBlockDim(info.aivNum, aicNum, info.aivNum);
     context->SetBlockDim(blockDim);
 
     if (SetMegaMoeTilingKey(context, info, archCode) != ge::GRAPH_SUCCESS) {

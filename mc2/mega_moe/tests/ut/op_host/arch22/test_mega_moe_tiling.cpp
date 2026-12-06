@@ -1285,6 +1285,19 @@ TEST_F(MegaMoeArch22TilingTest, IntermediateHiddenValidation)
     }
 }
 
+TEST_F(MegaMoeArch22TilingTest, BatchedDispatch4096IsA3Only)
+{
+    using MegaMoeConfig::Platform;
+    EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A3, 4096, 2048, 512, 10, 8, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 2048, 512, 10, 8, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A3, 4096, 2048, 512, 10, 8, false));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A3, 4096, 2048, 512, 10, 4, true));
+    for (const auto platform : {Platform::A2, Platform::A3}) {
+        EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(platform, 2048, 1024, 256, 8, 2, true));
+        EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(platform, 2560, 1280, 512, 10, 8, true));
+    }
+}
+
 TEST_F(MegaMoeArch22TilingTest, BatchedDispatchActivationSelection)
 {
     struct ActivationCase {

@@ -240,6 +240,7 @@ public:
         GM_ADDR ptrScales;
         int64_t topK;
         uint32_t epilogueCoreNum;
+        uint32_t dispatchProducerCount{0}; // All AIVs participate in A3 batched dispatch.
         // Epilogue scheduling granularity. Default 0 keeps the legacy W4A8
         // behavior (no special throttling). INT8 path historically uses
         // `expertPerRank - 1`; BF16 path historically uses `expertPerRank - 2`.
@@ -1257,6 +1258,46 @@ private:
         blockMmad.Finalize(0, SYNCFLAG_SHARED_GMM2_C2V);
     }
 
+    CATLASS_DEVICE __gm__ uint32_t* DispatchProgressSlot(uint32_t producer)
+    {
+        return reinterpret_cast<__gm__ uint32_t*>(workspaceInfo.ptrDispatchProgress +
+                                                  producer * MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES);
+    }
+
+    CATLASS_DEVICE void StoreDispatchProgress(uint32_t value)
+    {
+        auto slot = DispatchProgressSlot(coreIdx);
+        *reinterpret_cast<volatile __gm__ uint32_t*>(slot) = value;
+        gm_dcci(slot);
+    }
+
+    CATLASS_DEVICE void WaitDispatchExpert(Params const& params, uint32_t group)
+    {
+        const uint32_t firstTask = group * params.EP;
+        for (uint32_t task = firstTask; task < firstTask + params.EP; ++task) {
+            auto slot = DispatchProgressSlot(task % params.dispatchProducerCount);
+            while (AscendC::ReadGmBypassDCache(slot) < task + 1) {
+                // Poll the producer's progress directly in GM.
+            }
+        }
+    }
+
+    // Each segment contains complete gate/up rows. Limit outstanding mode-2 events
+    // while the vectors are still dispatching. Shared experts own flag 11 on their path.
+    CATLASS_DEVICE uint32_t ActivationRows(Params const& params) const
+    {
+        return params.problemShape.m() >= 1024 ? 1024U : 256U;
+    }
+    static constexpr uint32_t ACTIVATION_CREDIT_BATCH = 8;
+    static constexpr uint16_t ACTIVATION_CREDIT_FLAG = SYNCFLAG_SHARED_GMM1_C2V;
+
+    CATLASS_DEVICE bool UseRowActivation(Params const& params) const
+    {
+        return BatchedDispatch && !DedupOn_ && !COMPACT_INDEX_ROUTING && std::is_same_v<ElementB, int8_t> &&
+               params.sharedExpertNum == 0 && params.epilogueGranularity > 0 &&
+               params.epilogueGranularity < params.expertPerRank;
+    }
+
     CATLASS_DEVICE
     void RunGmm1Tile(Params const& params, BlockMmad& blockMmad, GemmCoord const& blockCoord,
                      GemmCoord const& actualBlockShape, uint32_t groupIdx, uint32_t currentM, LayoutA& layoutA,
@@ -1289,6 +1330,21 @@ private:
                           gmC[gmGroupOffsetC + gmOffsetC], layoutC, gmS, layoutScale, actualBlockShape);
             }
         }
+    }
+
+    CATLASS_DEVICE
+    void PublishGmm1Rows(BlockMmad& blockMmad, uint32_t& issued, uint32_t& acknowledged)
+    {
+        if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
+            blockMmad.SynchronizeBlock();
+        }
+        // Only eight segment-ready flags can be outstanding. AIV returns credit four at a time.
+        if (issued - acknowledged == ACTIVATION_CREDIT_BATCH) {
+            AscendC::CrossCoreWaitFlag<0x2>(ACTIVATION_CREDIT_FLAG);
+            acknowledged += ACTIVATION_CREDIT_BATCH / 2;
+        }
+        AscendC::CrossCoreSetFlag<0x2, PIPE_FIX>(SYNCFLAGC2V);
+        ++issued;
     }
 
     CATLASS_DEVICE
@@ -1352,6 +1408,11 @@ private:
         // Loop through the matmul of each groupIdx
 
         for (uint32_t loopIdx = startLoopIdx; loopIdx < coreLoops; loopIdx += coreNum) {
+            if constexpr (BatchedDispatch) {
+                if (loopIdx == startLoopIdx) {
+                    WaitDispatchExpert(params, groupIdx);
+                }
+            }
             for (; syncGroupIdx <= groupIdx; syncGroupIdx += readyExperts) {
                 AscendC::CrossCoreWaitFlag<0x2>(syncgmmIdx / CROSS_CORE_FLAG_MAX_SET_COUNT);
                 syncgmmIdx++;
@@ -1380,13 +1441,25 @@ private:
         int64_t preCurrentmSum = 0;
         AscendC::GlobalTensor<ElementB> gmB1;
 
-        for (uint32_t groupIdx = 0; groupIdx < params.expertPerRank; ++groupIdx) {
+        const bool rowActivation = UseRowActivation(params);
+        uint32_t expertRow = 0;
+        uint32_t segmentRows = 0;
+        uint32_t issued = 0;
+        uint32_t acknowledged = 0;
+        for (uint32_t groupIdx = 0; groupIdx < params.expertPerRank;) {
             uint32_t currentM = cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + groupIdx);
+            currentM -= expertRow;
             if (preCurrentmSum >= params.maxOutputSize) {
                 currentM = 0;
             } else if (preCurrentmSum + currentM >= params.maxOutputSize) {
                 currentM = params.maxOutputSize - preCurrentmSum;
             }
+
+            const uint32_t remainingRows = currentM;
+            if (rowActivation) {
+                currentM = min(currentM, ActivationRows(params) - segmentRows);
+            }
+            const bool endOfExpert = currentM == remainingRows;
 
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
                 currentM = currentM * GATE_UP_ROWS_PER_TOKEN;
@@ -1397,12 +1470,23 @@ private:
                 if (params.listLen == 1) {
                     gmGroupOffsetB += static_cast<int64_t>(params.problemShape.k()) * params.problemShape.n();
                 }
+                ++groupIdx;
                 continue;
             }
             uint32_t coreLoops = RunGmm1Expert(params, blockScheduler, blockMmad, groupIdx, currentM, startCoreIdx,
                                                syncGroupIdx, readyExperts, w1PrefetchRangeThisRound, gmB1,
                                                gmGroupOffsetA, gmGroupOffsetB, gmGroupOffsetC);
-            NotifyGmm1Expert(params, blockMmad, groupIdx, syncLoopIdx, chunkIdx);
+            if (rowActivation) {
+                segmentRows += currentM;
+                const bool endOfPhase =
+                    endOfExpert && (groupIdx + 1 == params.epilogueGranularity || groupIdx + 1 == params.expertPerRank);
+                if (segmentRows == ActivationRows(params) || (endOfPhase && segmentRows > 0)) {
+                    PublishGmm1Rows(blockMmad, issued, acknowledged);
+                    segmentRows = 0;
+                }
+            } else {
+                NotifyGmm1Expert(params, blockMmad, groupIdx, syncLoopIdx, chunkIdx);
+            }
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
                 preCurrentmSum += currentM / GATE_UP_ROWS_PER_TOKEN;
             } else {
@@ -1410,11 +1494,21 @@ private:
             }
             // 每个专家之间在k小于k2的时候不是密排，所以这里不取k
             gmGroupOffsetA += currentM * params.gmm1InputExpertSlotWidth;
-            if (params.listLen == 1) {
+            if (endOfExpert && params.listLen == 1) {
                 gmGroupOffsetB += params.problemShape.k() * params.problemShape.n();
             }
             gmGroupOffsetC += currentM * params.gmmOutPreRowStride;
+            if (endOfExpert) {
+                ++groupIdx;
+                expertRow = 0;
+            } else {
+                expertRow += currentM;
+            }
             startCoreIdx = (startCoreIdx + coreLoops) % coreNum;
+        }
+        while (issued - acknowledged >= ACTIVATION_CREDIT_BATCH / 2) {
+            AscendC::CrossCoreWaitFlag<0x2>(ACTIVATION_CREDIT_FLAG);
+            acknowledged += ACTIVATION_CREDIT_BATCH / 2;
         }
     }
 
@@ -1425,7 +1519,7 @@ private:
         BlockScheduler blockScheduler;
         BlockMmad blockMmad(resource);
 
-        uint32_t syncGroupIdx = 0;
+        uint32_t syncGroupIdx = BatchedDispatch ? params.expertPerRank : 0;
         const uint32_t readyExperts = UseDecodeFastPath<BatchedDispatch>(params) ? params.dispatchExpertBatch : 1U;
         int32_t syncLoopIdx = -1;
 
@@ -1439,6 +1533,9 @@ private:
             syncgmmIdx++;
         }
 
+        if (UseRowActivation(params)) {
+            return;
+        }
         if constexpr (!std::is_same_v<ElementB, AscendC::int4b_t>) {
             if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
                 blockMmad.SynchronizeBlock();
@@ -1852,114 +1949,50 @@ private:
     CATLASS_DEVICE
     void DedupCombineV2(Params const& params);
 
-    template <typename T>
-    CATLASS_DEVICE void CopyBf16BatchRows(AscendC::GlobalTensor<T> dst, AscendC::GlobalTensor<T> src, uint32_t elements,
-                                          bool& started, uint32_t& slot)
-    {
-        // Same storage regions as the original BF16 CopyGMToGM helper.
-        auto slot0 = resource.ubBuf.template GetBufferByByte<T>(0);
-        auto slot1 = resource.ubBuf.template GetBufferByByte<T>(96 * 1024);
-        slot0.SetSize(UB_MOVE_NUM);
-        slot1.SetSize(UB_MOVE_NUM);
-        if (!started) {
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID1);
-            started = true;
-        }
-        using Type = Gemm::GemmType<T, layout::RowMajor>;
-        Epilogue::Tile::CopyGm2Ub<ArchTag, Type> load;
-        Epilogue::Tile::CopyUb2Gm<ArchTag, Type> store;
-        for (uint32_t offset = 0; offset < elements; offset += UB_MOVE_NUM) {
-            const uint32_t count = min(static_cast<uint32_t>(UB_MOVE_NUM), elements - offset);
-            const layout::RowMajor shape{1, count};
-            const AscendC::TEventID event = slot == 0 ? EVENT_ID0 : EVENT_ID1;
-            auto buffer = slot == 0 ? slot0 : slot1;
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(event);
-            load(buffer, src[offset], shape, shape);
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(event);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(event);
-            store(dst[offset], buffer, shape, shape);
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(event);
-            slot ^= 1U;
-        }
-    }
-
     CATLASS_DEVICE
-    void CopyDispatchedExpertRows(Params const& params, uint32_t peer, uint32_t row, uint32_t groupBase,
-                                  uint32_t rowInGroup, uint64_t sourceRow, uint32_t workerRows, int32_t& pingpongIdx,
-                                  bool useBf16BatchCopy, bool& bf16CopyStarted, uint32_t& bf16Slot)
+    void CopyDispatchedExpertRows(Params const& params, uint32_t peer, uint64_t row, uint64_t groupBase,
+                                  uint32_t inGroup, uint64_t src, uint32_t rows, int32_t& pingpongIdx)
     {
+        const uint32_t k = params.problemShape.k();
+        const uint64_t dst = groupBase * params.gmm1InputExpertSlotWidth + static_cast<uint64_t>(inGroup) * k;
         AscendC::GlobalTensor<ElementABefore> input;
-        constexpr int32_t kPerTokenCopyRows = 8;
         input.SetGlobalBuffer(reinterpret_cast<__gm__ ElementABefore*>(shmem(0, peer) + peermemInfo.offsetA));
-        const uint64_t outputOffset = static_cast<uint64_t>(groupBase) * params.gmm1InputExpertSlotWidth +
-                                      static_cast<uint64_t>(rowInGroup) * params.problemShape.k();
         if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-            FetchAndPreprocessInt8ToInt4(outputOffset, gmPerTokenScale1[row],
-                                         input[sourceRow * (params.problemShape.k() + routingPadding_)], workerRows,
-                                         params.problemShape.k(), true);
+            FetchAndPreprocessInt8ToInt4(dst, gmPerTokenScale1[row], input[src * (k + routingPadding_)], rows, k, true);
         } else if constexpr (std::is_same_v<ElementB, int8_t>) {
-            CopyGMToGMPerToken(gmA[outputOffset], gmPerTokenScale1[row],
-                               input[sourceRow * (params.problemShape.k() + routingPadding_)], workerRows,
-                               params.problemShape.k(), kPerTokenCopyRows, pingpongIdx);
+            constexpr int32_t kPerTokenCopyRows = 8;
+            CopyGMToGMPerToken(gmA[dst], gmPerTokenScale1[row], input[src * (k + routingPadding_)], rows, k,
+                               kPerTokenCopyRows, pingpongIdx);
         } else {
-            auto dst = gmA[outputOffset];
-            auto src = input[sourceRow * params.problemShape.k()];
-            const uint32_t elements = workerRows * params.problemShape.k();
-            if (useBf16BatchCopy) {
-                CopyBf16BatchRows(dst, src, elements, bf16CopyStarted, bf16Slot);
-            } else {
-                CopyGMToGM(dst, src, elements, UB_MOVE_NUM);
-            }
+            CopyGMToGM(gmA[dst], input[src * k], rows * k, UB_MOVE_NUM);
         }
+        SyncEvent<AscendC::HardEvent::MTE3_S>();
     }
 
-    CATLASS_DEVICE void DispatchExpertBatch(Params const& params, uint32_t firstGroup, uint32_t groups,
-                                            uint32_t firstGroupBase, int32_t& pingpongIdx)
+    CATLASS_DEVICE void DispatchPeerRows(const Params& params, uint32_t group, uint32_t peer, uint64_t groupBase,
+                                         int32_t& pingpongIdx)
     {
-        const uint32_t tasks = groups * params.EP;
-        const uint32_t workers = Detail::DispatchWorkerCount(params.decodeFastPath, coreNum, tasks, 4U);
-        const uint32_t worker = coreIdx % workers;
-        const bool useBf16BatchCopy = std::is_same_v<ElementB, bfloat16_t> && !params.decodeFastPath &&
-                                      params.dispatchExpertBatch == MegaMoeConfig::DEFAULT_DISPATCH_EXPERTS;
-        bool bf16CopyStarted = false;
-        uint32_t bf16Slot = 0;
-        for (uint32_t task = coreIdx / workers; task < tasks; task += coreNum / workers) {
-            const uint32_t peer = task % params.EP;
-            const uint32_t group = firstGroup + task / params.EP;
-            if (IsRankMasked(peer))
-                continue;
-            uint32_t groupBase = firstGroupBase;
-            for (uint32_t previous = firstGroup; previous < group; ++previous) {
-                groupBase += cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + previous);
-            }
-            uint32_t rowInGroup = peer == 0 ? 0 : cumsumMM.GetValue((peer - 1) * params.expertPerRank + group);
-            uint32_t row = groupBase + rowInGroup;
-            if (row >= params.maxOutputSize)
-                continue;
-            uint32_t rows = ubTokenPerExpertCache.GetValue(peer * expertPerRankAligned + group);
-            if (row + rows > params.maxOutputSize)
-                rows = params.maxOutputSize - row;
-            uint32_t first;
-            const uint32_t workerRows = Detail::PartitionDispatchRows(rows, workers, worker, first);
-            if (workerRows == 0)
-                continue;
-            row += first;
-            rowInGroup += first;
-            if constexpr (COMPACT_INDEX_ROUTING) {
-                const uint64_t outputOffset = static_cast<uint64_t>(groupBase) * params.gmm1InputExpertSlotWidth +
-                                              static_cast<uint64_t>(rowInGroup) * params.problemShape.k();
-                CopyCompactIndexRows(params, peer, group, workerRows, row, outputOffset, pingpongIdx, first);
-                continue;
-            }
-            const uint64_t sourceRow = ubPreSumBeforeRankCache.GetValue(peer * params.expertPerRank + group) + first;
-            CopyDispatchedExpertRows(params, peer, row, groupBase, rowInGroup, sourceRow, workerRows, pingpongIdx,
-                                     useBf16BatchCopy, bf16CopyStarted, bf16Slot);
+        if (IsRankMasked(peer)) {
+            return;
         }
-        if (bf16CopyStarted) {
-            // Drain both stores before the existing all-AIV barrier and Cube readiness.
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID1);
+        const uint32_t peerRows = ubTokenPerExpertCache.GetValue(peer * expertPerRankAligned + group);
+        if (peerRows == 0) {
+            return;
+        }
+        const uint32_t inGroup = peer == 0 ? 0 : cumsumMM.GetValue((peer - 1) * params.expertPerRank + group);
+        const uint64_t row = groupBase + inGroup;
+        if (row >= params.maxOutputSize) {
+            return;
+        }
+        const uint32_t rows = min(static_cast<uint64_t>(peerRows), static_cast<uint64_t>(params.maxOutputSize) - row);
+        if constexpr (COMPACT_INDEX_ROUTING) {
+            const uint64_t dst =
+                groupBase * params.gmm1InputExpertSlotWidth + static_cast<uint64_t>(inGroup) * params.problemShape.k();
+            CopyCompactIndexRows(params, peer, group, rows, row, dst, pingpongIdx);
+            SyncEvent<AscendC::HardEvent::MTE3_S>();
+        } else {
+            const uint64_t src = ubPreSumBeforeRankCache.GetValue(peer * params.expertPerRank + group);
+            CopyDispatchedExpertRows(params, peer, row, groupBase, inGroup, src, rows, pingpongIdx);
         }
     }
 
@@ -2019,30 +2052,51 @@ private:
     }
 
     CATLASS_DEVICE
-    void DispatchBatchedRecvExperts(Params const& params, uint16_t& syncgmm1Idx, uint32_t& dequantSum1,
-                                    uint32_t& dequantSum2, uint32_t& prevGroupSum1, uint32_t& dequantSumTemp,
+    void DispatchBatchedRecvExperts(Params const& params, uint32_t& dequantSum1, uint32_t& dequantSum2,
                                     int32_t& pingpongIdx)
     {
-        const uint32_t batchGroups = params.dispatchExpertBatch;
-        for (uint32_t firstGroup = 0; firstGroup < params.expertPerRank; firstGroup += batchGroups) {
-            const uint32_t groups = min(batchGroups, params.expertPerRank - firstGroup);
-            bool hasRows = !UseDecodeFastPath<BatchedDispatch>(params);
-            for (uint32_t i = 0; !hasRows && i < groups; ++i) {
-                hasRows = cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + firstGroup + i) != 0;
-            }
-            if (hasRows) {
-                DispatchExpertBatch(params, firstGroup, groups, prevGroupSum1, pingpongIdx);
-                AscendC::SyncAll<true>();
-            }
-            for (uint32_t groupIdx = firstGroup; groupIdx < firstGroup + groups; ++groupIdx) {
-                const uint32_t currentM = cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + groupIdx);
-                if (!UseDecodeFastPath<BatchedDispatch>(params) || groupIdx == firstGroup) {
-                    AscendC::CrossCoreSetFlag<0x2, PIPE_MTE3>(syncgmm1Idx / CROSS_CORE_FLAG_MAX_SET_COUNT);
-                    ++syncgmm1Idx;
+        // Flatten (local expert, source rank). Each AIV handles at most one task per wave.
+        const uint32_t taskCount = params.expertPerRank * params.EP;
+        const uint32_t countBase = (params.EP - 1) * params.expertPerRank;
+        const uint32_t firstSegmentEnd = min(params.epilogueGranularity, static_cast<uint32_t>(params.expertPerRank));
+        uint64_t nextGroupBase = 0;
+        uint64_t groupBase = 0;
+        for (uint32_t firstTask = 0; firstTask < taskCount; firstTask += params.dispatchProducerCount) {
+            const uint32_t taskEnd = min(firstTask + params.dispatchProducerCount, taskCount);
+            const uint32_t firstGroup = firstTask / params.EP;
+            const uint32_t completeGroupEnd = taskEnd / params.EP;
+            const uint32_t task = firstTask + coreIdx;
+            const uint32_t group = task / params.EP;
+            // Capture this core's base before advancing the prefix past each complete expert.
+            // If the wave ends mid-expert, its base carries over to the next wave.
+            for (uint32_t g = firstGroup; g <= (taskEnd - 1) / params.EP; ++g) {
+                if (g == group) {
+                    groupBase = nextGroupBase;
                 }
-                prevGroupSum1 += currentM;
-                UpdateDequantSums(params, groupIdx, currentM, dequantSumTemp, dequantSum1, dequantSum2);
+                if (g >= completeGroupEnd) {
+                    break;
+                }
+                const uint32_t currentM = cumsumMM.GetValue(countBase + g);
+                nextGroupBase += currentM;
+                // Activation uses the clipped prefix; dispatch keeps the full row offset.
+                if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+                    if (!IsActivationBoundary<BatchedDispatch>(params, g)) {
+                        continue;
+                    }
+                    dequantSum[++nSyncSwiglu] = static_cast<uint32_t>(min(nextGroupBase, params.maxOutputSize));
+                } else if (g + 1 == firstSegmentEnd) {
+                    dequantSum1 = static_cast<uint32_t>(min(nextGroupBase, params.maxOutputSize));
+                }
             }
+            if (task < taskEnd) {
+                DispatchPeerRows(params, group, task % params.EP, groupBase, pingpongIdx);
+                // Empty and masked tasks also advance their producer's progress.
+                StoreDispatchProgress(task + 1);
+            }
+        }
+        if constexpr (!std::is_same_v<ElementB, AscendC::int4b_t>) {
+            const uint64_t totalRows = min(nextGroupBase, params.maxOutputSize);
+            dequantSum2 = static_cast<uint32_t>(totalRows - dequantSum1);
         }
     }
 
@@ -2072,8 +2126,7 @@ private:
                 UpdateDequantSums(params, groupIdx, currentM, dequantSumTemp, dequantSum1, dequantSum2);
             }
         } else {
-            DispatchBatchedRecvExperts(params, syncgmm1Idx, dequantSum1, dequantSum2, prevGroupSum1, dequantSumTemp,
-                                       pingpongIdx);
+            DispatchBatchedRecvExperts(params, dequantSum1, dequantSum2, pingpongIdx);
         }
     }
 
@@ -2234,10 +2287,42 @@ private:
         }
     }
 
+    template <typename ActivationEpilogue>
+    CATLASS_DEVICE void ActivateRowSegments(Params const& params, ActivationEpilogue& epilogue, uint32_t firstRows,
+                                            uint32_t tailRows)
+    {
+        uint32_t row = 0;
+        uint32_t consumed = 0;
+        for (uint32_t phase = 0; phase < 2; ++phase) {
+            uint32_t remaining = phase == 0 ? firstRows : tailRows;
+            while (remaining > 0) {
+                const uint32_t rows = min(remaining, ActivationRows(params));
+                AscendC::CrossCoreWaitFlag<0x2>(SYNCFLAGC2V);
+                // The ready event has been consumed on all AIVs. Return event capacity before quantization.
+                AscendC::SyncAll<true>();
+                if (++consumed % (ACTIVATION_CREDIT_BATCH / 2) == 0) {
+                    AscendC::CrossCoreSetFlag<0x2, PIPE_MTE3>(ACTIVATION_CREDIT_FLAG);
+                }
+                RunNonW4A8ActivationPass(params, rows, row, coreNum, epilogue);
+                row += rows;
+                remaining -= rows;
+            }
+            // Keep GMM2's two notifications, including an empty phase.
+            AscendC::SyncAll<true>();
+            AscendC::CrossCoreSetFlag<0x2, PIPE_MTE3>(SYNCFLAGV2C);
+        }
+    }
+
     template <class ActivationEpilogue>
     CATLASS_DEVICE void RunNonW4A8Activation(Params const& params, int64_t chunkIdx, uint32_t dequantSum1,
                                              uint32_t dequantSum2, ActivationEpilogue& blockEpilogue1)
     {
+        if constexpr (std::is_same_v<ElementB, int8_t>) {
+            if (UseRowActivation(params)) {
+                ActivateRowSegments(params, blockEpilogue1, dequantSum1, dequantSum2);
+                return;
+            }
+        }
         AscendC::CrossCoreWaitFlag<0x2>(SYNCFLAGC2V + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE);
         AscendC::SyncAll<true>();
         RunNonW4A8ActivationPass(params, dequantSum1, 0U, params.epilogueCoreNum, blockEpilogue1);
@@ -2556,6 +2641,12 @@ private:
             GetCumsumForMMAIV(tokenPerExpert, cumsumMM, params.expertPerRank, runtimeRank, params.EP,
                               params.ptrExpertTokenNums);
         }
+        if constexpr (BatchedDispatch) {
+            StoreDispatchProgress(0);
+        }
+        if constexpr (!COMPACT_INDEX_ROUTING) {
+            AscendC::SyncAll<true>();
+        }
         if constexpr (DedupOn_) {
             // FP/LP 每 chunk 清零（cot 键空间 EP·layoutChunkTokens，尾 chunk 不改步长，
             // 布局口径见 dedup_layout）。函数自带写侧回执 + PipeBarrier；全核 barrier 由
@@ -2592,6 +2683,9 @@ private:
             if (numRecvRounds > 1) {
                 // 轮表生成（core0 读 chunkCumsumMM）→ SyncAll 全核可见 →
                 // 切换 cumsumMM / preSumBeforeRank 至轮表并刷新本核 UB 路由缓存
+                if (BatchedDispatch && roundIdx != 0) {
+                    StoreDispatchProgress(0);
+                }
                 BuildRoundTables(params, chunkIdx, roundIdx);
                 AscendC::SyncAll<true>();
                 SetRoundTableBuffers(params, chunkIdx, roundIdx);
@@ -3005,6 +3099,7 @@ private:
         GM_ADDR ptrA2Int4;
         GM_ADDR ptrPermuteCounts;
         GM_ADDR ptrSumBeforeRank;
+        GM_ADDR ptrDispatchProgress{nullptr};
         GM_ADDR ptrRoundTables;
         __gm__ float* ptrSoftFlagBase;
         // Dedup workspace 增量段（仅 DedupOn_=true 实例赋值，追加于基线段之后；
@@ -3048,6 +3143,11 @@ private:
             workspaceOffset +=
                 static_cast<uint64_t>(numChunks) * params.recvRoundsMax * 3UL * RoundTableSegmentBytes(params);
 
+            if constexpr (BatchedDispatch) {
+                ptrDispatchProgress = params.ptrWorkspace + workspaceOffset;
+                workspaceOffset +=
+                    static_cast<uint64_t>(params.dispatchProducerCount) * MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES;
+            }
             ptrPerTokenScale = params.ptrWorkspace + workspaceOffset;
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t> || std::is_same_v<ElementB, int8_t>) {
                 workspaceOffset += params.maxOutputSize * sizeof(ElementPerTokenScale);
