@@ -712,11 +712,11 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeInputs()
     if (!activation_ && IsMXFp8Input()) {
         const auto* desc = context_->GetOptionalInputDesc(GroupedMatmulSwigluQuantV2Tiling::SMOOTH_SCALE_INDEX);
         const auto* shape = context_->GetOptionalInputShape(GroupedMatmulSwigluQuantV2Tiling::SMOOTH_SCALE_INDEX);
-        // Legacy graph inputs may represent an omitted optional tensor with a zero-element placeholder.
-        OP_CHECK_IF((desc == nullptr) != (shape == nullptr) ||
-                        (shape != nullptr && shape->GetStorageShape().GetShapeSize() != 0),
-                    OP_LOGE(context_->GetNodeName(), "nonempty smooth_scale is not supported for MX A8W8"),
-                    return false);
+        // Graph mode may represent an omitted optional input with a rank-zero or zero-element placeholder.
+        OP_CHECK_IF(
+            (desc == nullptr) != (shape == nullptr) || (shape != nullptr && shape->GetStorageShape().GetDimNum() != 0 &&
+                                                        shape->GetStorageShape().GetShapeSize() != 0),
+            OP_LOGE(context_->GetNodeName(), "nonempty smooth_scale is not supported for MX A8W8"), return false);
     }
     if (IsSplitSwigluMode()) {
         return AnalyzeV3Inputs();
