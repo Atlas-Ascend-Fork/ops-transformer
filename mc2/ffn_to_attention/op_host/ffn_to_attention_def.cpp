@@ -25,7 +25,7 @@ public:
         this->Input("attn_rank_table")
             .ParamType(OPTIONAL)
             .DataTypeList({ge::DT_INT32})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
+            .FormatList({ge::FORMAT_ND})
             .AutoContiguous();
         DefineAttributes();
 
@@ -54,27 +54,27 @@ private:
         this->Input("session_ids")
             .ParamType(REQUIRED)
             .DataTypeList({ge::DT_INT32})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
+            .FormatList({ge::FORMAT_ND})
             .AutoContiguous();
         this->Input("micro_batch_ids")
             .ParamType(REQUIRED)
             .DataTypeList({ge::DT_INT32})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
+            .FormatList({ge::FORMAT_ND})
             .AutoContiguous();
         this->Input("token_ids")
             .ParamType(REQUIRED)
             .DataTypeList({ge::DT_INT32})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
+            .FormatList({ge::FORMAT_ND})
             .AutoContiguous();
         this->Input("expert_offsets")
             .ParamType(REQUIRED)
             .DataTypeList({ge::DT_INT32})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
+            .FormatList({ge::FORMAT_ND})
             .AutoContiguous();
         this->Input("actual_token_num")
             .ParamType(REQUIRED)
             .DataTypeList({ge::DT_INT64})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
+            .FormatList({ge::FORMAT_ND})
             .AutoContiguous();
     }
 
