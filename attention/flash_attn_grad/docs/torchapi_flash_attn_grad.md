@@ -35,7 +35,11 @@
 
   调用本接口前，需要调用`flash_attn_metadata`生成反向计算所需的`metadata`。生成时必须设置`is_grad_enabled=True`，并保证两个接口的shape、layout、mask和序列长度相关参数一致。
 
-  本接口显式返回梯度，不会自动为前向调用建立PyTorch自动求导关系；`is_grad_enabled=True`也不等同于启用`.backward()`。详见「与PyTorch自动求导的关系」。
+  本接口显式返回梯度。`flash_attn` 已注册 PyTorch 自动反向，使用方式见「与PyTorch自动求导的关系」。
+
+  创建 metadata、正向和独立反向时传入相同的 `dropout_p`。autograd 直接复用正向的概率和设备 RNG 张量。正向和独立反向使用相同的可选 `seed` 和 `offset` 张量。每个张量位于 Q 所在设备，类型为 `uint64`，形状为 `[1]`。省略其中任意一个时，其值取 0。`dropout_p=0` 时须同时省略这两个张量。
+
+  `attn_out` 须为应用 dropout 后的前向输出，`softmax_lse` 来自应用 dropout 前的 softmax。
 
 - **计算公式**：
 
@@ -51,18 +55,20 @@
   P_{ij}=\exp(S_{ij}-softmax\_lse_i)
   $$
 
+  $M$ 是 0/1 保留掩码。内部生成重放 PTO 正向的 Philox 序列。在每个 KV 头内，BSND/TND 按 Q 行再按组内头编号，BNSD 按组内头再按 Q 行。下式的保留概率等于 FP32 的 $1-\mathrm{dropout\_p}$。关闭 dropout 时，$R=1$。
+
   $$
-  Y=PV
+  R=M/\mathrm{keep\_prob},\quad Y=(P\odot R)V
   $$
 
   反向计算为：
 
   $$
-  dV=P^TdY
+  dV=(P\odot R)^TdY
   $$
 
   $$
-  dP=dYV^T
+  dP=(dYV^T)\odot R
   $$
 
   $$
@@ -114,7 +120,10 @@ cann_ops_transformer.flash_attn_grad(
     max_seqlen_kv=-1,
     layout_q="BSND",
     layout_kv="BSND",
-    layout_out="BSND"
+    layout_out="BSND",
+    dropout_p=0.0,
+    seed=None,
+    offset=None,
 ) -> (Tensor, Tensor, Tensor, Tensor)
 ```
 
@@ -128,7 +137,7 @@ cann_ops_transformer.flash_attn_grad(
 | :---: | :--- | :--- | :--- |
 | 0 | Dense，全计算模式（默认值） | 均为-1 | 必须为None |
 | 3 | Causal，右下对齐的因果掩码 | 均为-1 | 必须提供下述压缩掩码模板 |
-| 4 | Sliding Window，右下对齐的滑动窗口 | 每侧为-1或非负整数；-1表示该侧不限 | 任一侧为有限窗口时必须提供下述模板；两侧均为-1时等价于Dense，可不传，传入时不参与掩码计算 |
+| 4 | Sliding Window，右下对齐的滑动窗口 | 每侧为-1或非负整数；-1表示该侧不限 | 必须提供下述压缩掩码模板；两侧均为-1时窗口不做限制（等价Dense几何），但`attn_mask`仍必须传入 |
 
 ### 压缩掩码输入
 
@@ -141,7 +150,9 @@ attn_mask = torch.triu(
 )
 ```
 
-该模板适用于`mask_mode=3`和需要掩码的`mask_mode=4`，不是按实际S1/S2构造的任意业务掩码；窗口范围由`win_left`和`win_right`指定。
+该模板适用于`mask_mode=3`和`mask_mode=4`，不是按实际S1/S2构造的任意业务掩码；窗口范围由`win_left`和`win_right`指定。
+
+`mask_mode=4`时无论窗口取值如何都必须传入该模板：`win_left`、`win_right`均为-1表示两侧都不施加窗口限制（窗口几何等价Dense），但`attn_mask`仍必须提供，不能省略。
 
 ### 有效位置与对齐规则
 
@@ -168,7 +179,7 @@ attn_mask = torch.triu(
 | seqused_q | Tensor | 可选 | 各布局每个batch实际使用的Q前缀长度；不改变物理存储跨度。默认值为None | int32 | ND | (B,) |
 | seqused_kv | Tensor | 可选 | 各布局每个batch实际使用的KV前缀长度；不改变物理存储跨度。默认值为None | int32 | ND | (B,) |
 | sinks | Tensor | 可选 | Sink参数，用于改善自注意力计算的数值稳定性，shape为(N1,)。默认值为None，此时`dsink`内容未定义（不应读取） | float32 | ND | (N1,) |
-| attn_mask | Tensor | 可选 | 压缩掩码模板，默认值为None。是否必传及模板内容见「掩码模式」 | int8 | ND | (2048, 2048) |
+| attn_mask | Tensor | 可选 | 压缩掩码模板，默认值为None。`mask_mode=3`和`mask_mode=4`时必须提供（`mask_mode=4`两侧窗口均为-1时窗口不做限制，但`attn_mask`仍必须传入）；`mask_mode=0`时不支持传入。模板类型与shape见「掩码模式」 | int8 | ND | (2048, 2048) |
 | metadata | Tensor | 实际必选 | 必须传入`flash_attn_metadata(..., is_grad_enabled=True)`的返回值；不能省略或传None | int32 | ND | 一维Tensor，长度由配套接口确定 |
 | softmax_scale | float | 可选 | Softmax缩放系数。默认值为0.0，表示使用$1/\sqrt{D}$ | float32 | - | - |
 | mask_mode | int | 可选 | 掩码模式，支持0、3、4，具体规则见「掩码模式」。默认值为0 | int32 | - | - |
@@ -179,6 +190,9 @@ attn_mask = torch.triu(
 | layout_q | string | 可选 | q的布局。当前支持BSND、BNSD、TND。默认值为"BSND" | string | - | - |
 | layout_kv | string | 可选 | k和v的布局，必须与`layout_q`相同。默认值为"BSND" | string | - | - |
 | layout_out | string | 可选 | `dout`和`attn_out`的布局，必须与`layout_q`相同。默认值为"BSND" | string | - | - |
+| dropout_p | float | 可选 | 丢弃概率，范围 [0, 1)，默认 0。创建 metadata、正向和反向使用相同的值。 | float | - | - |
+| seed | Tensor | 可选 | Q 所在设备上的 Philox 种子，省略时使用 0。 | uint64 | ND | (1,) |
+| offset | Tensor | 可选 | Q 所在设备上的 Philox 偏移，省略时使用 0。 | uint64 | ND | (1,) |
 
 > [!NOTE]
 >
@@ -199,7 +213,7 @@ attn_mask = torch.triu(
   - 接口支持以下组合：
     - 数据类型为float16或bfloat16。
     - `layout_q`、`layout_kv`、`layout_out`支持BSND、BNSD、TND，且必须相同。
-    - Dense、Causal及Sliding Window Attention，即`mask_mode=0/3/4`；窗口和`attn_mask`必须满足「掩码模式」中的对应条件。
+    - Dense、Causal及Sliding Window Attention，即`mask_mode=0/3/4`；`attn_mask`是否必传及窗口取值必须满足「掩码模式」中的对应条件：`mask_mode=0`时不支持传入且窗口均为-1；`mask_mode=3`时必传且窗口均为-1；`mask_mode=4`时必传（两侧窗口均为-1表示不做窗口限制，但`attn_mask`不能省略），窗口每侧为-1或非负整数。
     - TND布局下`cu_seqlens_q`、`cu_seqlens_kv`必须传入；非TND布局下不支持传入。
 - `q`、`k`、`v`、`dout`、`attn_out`的数据类型必须一致。
 - B、N1、N2、D和Dv必须为正数，其中B的取值范围为(0, 65536)。非TND的S1/S2必须为正；TND允许空batch及某侧物理token总数为0。
@@ -242,7 +256,8 @@ cann_ops_transformer.flash_attn_metadata(
     layout_q=None,
     layout_kv=None,
     layout_out=None,
-    is_grad_enabled=False
+    is_grad_enabled=False,
+    dropout_p=0.0,
 ) -> Tensor
 ```
 
@@ -266,6 +281,7 @@ cann_ops_transformer.flash_attn_metadata(
 | layout_kv | string | 可选 | 必须与`flash_attn_grad`一致 | string | - | - |
 | layout_out | string | 可选 | 必须与`flash_attn_grad`一致 | string | - | - |
 | is_grad_enabled | bool | 可选 | 是否生成反向算子所需的metadata。调用`flash_attn_grad`前必须设置为True。默认值为False | bool | - | - |
+| dropout_p | float | 可选 | 丢弃概率，范围 [0, 1)，默认 0。创建 metadata、正向和反向使用相同的值。 | float | - | - |
 
 返回的`metadata`为int32、ND格式的一维Tensor。其长度由接口确定，调用方应直接传递返回的Tensor。
 
@@ -288,11 +304,9 @@ torch_npu.npu.set_deterministic_level(1)
 
 ## 与PyTorch自动求导的关系
 
-`flash_attn_grad`是显式反向接口：调用者提供`dout`、前向输出和LSE，接口返回梯度Tensor。它不会自动把返回值写入`q.grad`、`k.grad`或`v.grad`。
+`flash_attn_grad` 是显式反向接口。调用者提供 `dout`、前向输出和 LSE，直接从返回值取得 `dq`、`dk`、`dv`，以及传入 `sinks` 时的有效梯度 `dsink`。下文示例演示这种用法。
 
-`flash_attn_metadata(..., is_grad_enabled=True)`仅使metadata可用于反向接口，不会自动为`flash_attn`建立PyTorch自动求导关系。仅设置`q.requires_grad=True`或`is_grad_enabled=True`，不能将下述手动反向示例变为可直接调用`.backward()`的示例。
-
-若需通过`torch.autograd.grad()`或`.backward()`使用这组接口，调用方需要提供`torch.autograd.Function`封装：前向调用`flash_attn`并保存`q/k/v/attn_out/softmax_lse`、metadata及相关参数；反向接收上游梯度并调用`flash_attn_grad`，将返回梯度对应到前向Tensor输入。提供`sinks`时，还需正确传递其`dsink`。本文示例仅演示显式反向调用，不承诺高阶梯度支持。
+使用自动反向时，用 `is_grad_enabled=True` 生成 metadata。在 PyTorch 启用梯度记录且 `q`、`k`、`v` 或 `sinks` 至少一个输入需要梯度时，调用 `flash_attn` 得到 `attn_out`，再调用 `attn_out.backward(dout)` 或 `torch.autograd.grad()`。`flash_attn` 已注册的反向函数会调用 `flash_attn_grad`，并在开启 dropout 时复用正向的概率、seed 和 offset。
 
 ## 调用示例
 

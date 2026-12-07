@@ -26,7 +26,8 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> FlashAttnGrad(
     const c10::optional<at::Tensor>& sequsedKv, const c10::optional<at::Tensor>& sinks,
     const c10::optional<at::Tensor>& attnMask, const c10::optional<at::Tensor>& metadata, double softmaxScale,
     int64_t maskMode, int64_t winLeft, int64_t winRight, int64_t maxSeqlenQ, int64_t maxSeqlenKv, std::string layoutQ,
-    std::string layoutKv, std::string layoutOut)
+    std::string layoutKv, std::string layoutOut, double dropoutP, const c10::optional<at::Tensor>& seed,
+    const c10::optional<at::Tensor>& offset)
 {
     TORCH_CHECK(q.defined(), "q must be defined");
     TORCH_CHECK(k.defined(), "k must be defined");
@@ -63,8 +64,8 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> FlashAttnGrad(
     char* layoutOutPtr = const_cast<char*>(layoutOut.c_str());
 
     ACLNN_CMD(aclnnInnerFlashAttnGrad, q, k, v, doTensor, attnOut, softmaxLse, cuSeqlensQ, cuSeqlensKv, sequsedQ,
-              sequsedKv, sinks, attnMask, metadata, softmaxScale, maskMode, winLeft, winRight, maxSeqlenQ, maxSeqlenKv,
-              layoutQPtr, layoutKvPtr, layoutOutPtr, dq, dk, dv, dsink);
+              sequsedKv, sinks, attnMask, metadata, seed, offset, softmaxScale, maskMode, winLeft, winRight, maxSeqlenQ,
+              maxSeqlenKv, layoutQPtr, layoutKvPtr, layoutOutPtr, dropoutP, dq, dk, dv, dsink);
 
     return std::make_tuple(dq, dk, dv, dsink);
 }

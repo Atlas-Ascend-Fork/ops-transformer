@@ -16,10 +16,10 @@
 - 算子功能：根据前向注意力计算的中间结果（softmax_lse、attn_out）和上游梯度（do），计算 Q/K/V 的梯度（dq/dk/dv）；提供 `sinks` 时同时计算 sink 的梯度 `dsink`。
 - 计算公式：
 
-其中 $P = Softmax(scale \cdot QK^T - softmax\_lse)$，反向计算公式为：
+其中 $P = \exp(scale \cdot QK^T - softmax\_lse)$，反向计算公式为：
 
 $$
-dV=P^TdO
+R=M/\mathrm{keep\_prob},\quad dV=(P\odot R)^TdO
 $$
 
 $$
@@ -37,7 +37,7 @@ $$
 dSink=-\sum_{b,s1,s2} P \cdot dP \cdot \exp(sink-softmax\_lse)
 $$
 
-其中 `dP=dO \cdot V^T`。kernel 按 task（s2 块）在块内把 `P \cdot dP` 逐行乘
+其中 `dP=(dO \cdot V^T) \odot R`。kernel 按 task（s2 块）在块内把 `P \cdot dP` 逐行乘
 `\exp(sink-softmax\_lse)` 后归约，再归约成 `dsink`：每个 AIV 子核把本 task
 的部分和以 fp32 `atomicAdd` 累加到 workspace 中自己独占的槽位行（一行一个
 AIV，只由本 AIV 写，无跨核竞争；进主循环前该行已由 pre 阶段清零）；`sync_all`
@@ -59,7 +59,9 @@ AIV，只由本 AIV 写，无跨核竞争；进主循环前该行已由 pre 阶�
 | seqused_kv | 可选输入 | 实际使用的 KV 序列长度 | INT32 | ND |
 | sinks | 可选输入 | Sink tensor | FP32 | ND |
 | attn_mask | 可选输入 | Attention mask，mask_mode=3/4 时使用 | INT8 | ND |
-| metadata | 可选输入 | FAG metadata tensor | INT32 | ND |
+| metadata | 可选输入 | 调用反向时传入 `flash_attn_metadata(is_grad_enabled=True, dropout_p=p)` 的结果。 | INT32 | ND |
+| seed | 可选输入 | 正向 Philox 种子，形状 [1]。省略时使用 0。 | UINT64 | ND |
+| offset | 可选输入 | 正向 Philox 偏移，形状 [1]。省略时使用 0。 | UINT64 | ND |
 | dq | 输出 | Query 梯度 | BF16、FP16 | ND |
 | dk | 输出 | Key 梯度 | BF16、FP16 | ND |
 | dv | 输出 | Value 梯度 | BF16、FP16 | ND |
@@ -73,6 +75,7 @@ AIV，只由本 AIV 写，无跨核竞争；进主循环前该行已由 pre 阶�
 | layout_q | 属性 | Q 布局，默认 BSND | STRING | - |
 | layout_kv | 属性 | KV 布局，默认 BSND | STRING | - |
 | layout_out | 属性 | 输出布局，默认 BSND | STRING | - |
+| dropout_p | 属性 | 丢弃概率，范围 [0, 1)，默认 0。创建 metadata、正向和反向使用相同的值。 | FLOAT | - |
 
 ## 调用说明
 

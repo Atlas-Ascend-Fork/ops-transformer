@@ -19,7 +19,8 @@ Layout:
 
 Keep exactly one @pl.jit kernel visible to pypto_codegen.py.
 FlashAttnGradTilingData/Key and the ping-pong arrays remain exported here.
-The entry selects preload3 for BN2GS1S2 with d_align <= 192, else preload2.
+BN2S2 has dedicated entries. GS1S2 uses preload3 for d_align <= 192 with dropout disabled.
+Dropout uses the ASC preload2 order, with the same tile mask consumed by Vec3 and Vec4.
 TND planning remains in the metadata operator; these modules only consume it.
 """
 
@@ -38,6 +39,7 @@ from pipeline.fag_kernel import (
 )
 from fag_tiling import FlashAttnGradTilingData, FlashAttnGradTilingKey, Tmpl
 from pipeline.fag_kernel import process_bn2s2, process_deter_plan_bn2s2
+from compute.dropout import dropout_inputs
 from fag_common import (
     SYNC_C1_TO_V2_FLAG_bn2s2,
     SYNC_C2_TO_V2_FLAG_bn2s2,
@@ -74,7 +76,7 @@ from fag_common import CUBE_BASEM, CUBE_BASEN, TILE_D, TILE_M, TILE_N
     },
 )
 def flash_attn_grad(
-    # 13 个输入，顺序严格对齐 op_host/flash_attn_grad_def.cpp 的 Input() 声明
+    # 输入顺序严格对齐 op_host/flash_attn_grad_def.cpp 的 Input() 声明
     q: pl.Ptr[pl.DT_UINT8],
     k: pl.Ptr[pl.DT_UINT8],
     v: pl.Ptr[pl.DT_UINT8],
@@ -88,6 +90,8 @@ def flash_attn_grad(
     sinks: pl.Ptr[pl.DT_UINT8],
     attn_mask: pl.Ptr[pl.DT_UINT8],
     metadata: pl.Ptr[pl.DT_UINT8],
+    seed: pl.Ptr[pl.DT_UINT8],
+    offset: pl.Ptr[pl.DT_UINT8],
     dq: pl.Ptr[pl.DT_UINT8],
     dk: pl.Ptr[pl.DT_UINT8],
     dv: pl.Ptr[pl.DT_UINT8],
@@ -97,9 +101,21 @@ def flash_attn_grad(
 ):
     """入口只做编译期分发：template / d_align 来自 tilingkey。
 
-    preload3：仅 ``Tmpl.BN2GS1S2`` 且 D<=192，``runInfos[3]``。
-    preload2：其余（``Tmpl.BN2`` 与 D=256/768 GS1S2），1-ahead，``runInfos[2]``。
+    preload3：GS1S2 关闭 dropout 且 D<=192，``runInfos[3]``。
+    preload2：BN2 与其余 GS1S2，1-ahead，``runInfos[2]``。
     """
+    if has_drop:
+        drop_args = dropout_inputs(
+            seed,
+            offset,
+            cu_seqlens_q,
+            cu_seqlens_kv,
+            seqused_q,
+            seqused_kv,
+            tiling,
+        )
+    else:
+        drop_args = seed
     if template == Tmpl.BN2S2 and deter != 0 and layout == 1:
         expected = pl.struct(
             "FagPlanExpected",
@@ -147,6 +163,7 @@ def flash_attn_grad(
             expected,
             tiling.planWorkspaceBytes,
             tiling.planBytes,
+            drop_args,
         )
     elif template == Tmpl.BN2S2:
         process_bn2s2(
@@ -174,8 +191,9 @@ def flash_attn_grad(
             swizzle,
             deter,
             sink,
+            drop_args,
         )
-    elif template == Tmpl.BN2GS1S2 and d_align <= 192:
+    elif template == Tmpl.BN2GS1S2 and d_align <= 192 and has_drop == 0:
         flash_attn_grad_preload3(
             q,
             k,
@@ -228,4 +246,5 @@ def flash_attn_grad(
             swizzle,
             deter,
             sink,
+            drop_args,
         )

@@ -1,0 +1,68 @@
+[
+  {
+    "testcase_name": "fag_deterministic_BSND_bfloat16",
+    "layout": "BSND",
+    "dtype": "bfloat16",
+    "use_sinks": true,
+    "deterministic": true,
+    "remark": "group=deterministic;run=3;all_outputs_defined",
+    "B": 2,
+    "S1": 129,
+    "S2": 257,
+    "N1": 4,
+    "N2": 4,
+    "D": 128,
+    "mask_mode": 0,
+    "win_left": -1,
+    "win_right": -1,
+    "softmax_scale": 0.0,
+    "seed": 42,
+    "noncontiguous": false,
+    "is_enabled": true,
+    "priority": 0,
+    "Dv": 128,
+    "q_lengths": [
+      129,
+      129
+    ],
+    "seqused_q": null,
+    "kv_lengths": [
+      257,
+      257
+    ],
+    "seqused_kv": null
+  },
+  {
+    "testcase_name": "fag_deterministic_TND_bfloat16",
+    "layout": "TND",
+    "dtype": "bfloat16",
+    "use_sinks": true,
+    "deterministic": true,
+    "remark": "group=deterministic;run=3;all_outputs_defined",
+    "B": 2,
+    "S1": 129,
+    "S2": 257,
+    "N1": 4,
+    "N2": 4,
+    "D": 128,
+    "mask_mode": 0,
+    "win_left": -1,
+    "win_right": -1,
+    "softmax_scale": 0.0,
+    "seed": 42,
+    "noncontiguous": false,
+    "is_enabled": true,
+    "priority": 0,
+    "Dv": 128,
+    "q_lengths": [
+      129,
+      129
+    ],
+    "seqused_q": null,
+    "kv_lengths": [
+      257,
+      257
+    ],
+    "seqused_kv": null
+  }
+]

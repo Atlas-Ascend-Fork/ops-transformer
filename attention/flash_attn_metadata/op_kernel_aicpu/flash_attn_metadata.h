@@ -580,6 +580,7 @@ struct RouteInputs {
     bool deterministic = false;
     bool hasSequsedQ = false;
     bool hasSequsedKv = false;
+    bool hasDrop = false;
 };
 
 enum class Admission : int64_t {
@@ -620,7 +621,8 @@ inline Admission Admit(const RouteInputs& p)
     if (p.headsQ <= 0 || p.headsQ != p.headsKv) {
         return Admission::HEADS;
     }
-    if (p.dimQ <= 0 || p.dimQ > 512 || !(p.dimV == p.dimQ || (p.dimQ == 192 && p.dimV == 128))) {
+    if (p.dimQ <= 0 || p.dimQ > 512 || (p.hasDrop && p.dimQ > 128) ||
+        !(p.dimV == p.dimQ || (p.dimQ == 192 && p.dimV == 128))) {
         return Admission::DIMS;
     }
     if (p.maskMode != 0 && p.maskMode != 3 && p.maskMode != 4) {

@@ -25,6 +25,7 @@ constexpr uint64_t KEY_SHIFT_SINK = 15;
 constexpr uint64_t KEY_SHIFT_PRE_SFMG = 16;
 constexpr uint64_t KEY_SHIFT_DETER_FAMILY = 17;
 constexpr uint64_t KEY_SHIFT_NZ_OUT = 22;
+constexpr uint64_t KEY_SHIFT_DROP = 23;
 
 uint64_t AlignBits(int64_t align)
 {
@@ -71,7 +72,8 @@ uint64_t EncodeTilingKey(const FagParsedInfo& info, const FagKernelPlan& kernel,
            (static_cast<uint64_t>(info.hasSinks ? 1 : 0) << KEY_SHIFT_SINK) |
            (static_cast<uint64_t>(preSfmg) << KEY_SHIFT_PRE_SFMG) |
            (static_cast<uint64_t>(schedule.deter.family) << KEY_SHIFT_DETER_FAMILY) |
-           (static_cast<uint64_t>(kernel.nzOut) << KEY_SHIFT_NZ_OUT);
+           (static_cast<uint64_t>(kernel.nzOut) << KEY_SHIFT_NZ_OUT) |
+           (static_cast<uint64_t>(info.keepProb < 1.0F) << KEY_SHIFT_DROP);
 }
 
 } // namespace optiling

@@ -677,6 +677,13 @@ UB_LSE0_A = {w: _UB[w]["lse"]["addrs"][0] for w in _TIERS}
 UB_LSE1_A = {w: _UB[w]["lse"]["addrs"][1] for w in _TIERS}
 # attenmask 复用 y/dy 的地址与号（vec1 之后 vec2 再用）。
 UB_MASK_A = UB_Y_A
+
+# A 64 x 128 packed predicate tile. The memory table assertions below check
+# both the normal and deterministic column-conversion working sets.
+UB_DROP_BITS = 0x3DC00
+UB_DROP_HIGH_INDEX = 0x3B000
+UB_DROP_INDEX = 0x3D000
+UB_DROP_INDEX_BN2_D192_DV128 = 0x2DA00
 UB_MASK_PRE_A = UB_DY_A
 MTX_UB_Y = _flat(_UB, "y")  # attenmask 复用
 MTX_UB_DY = _flat(_UB, "dy")  # attenmask(pre) 复用
@@ -1585,3 +1592,43 @@ for _v_bn2s2 in (64, 128, 192, 256):
     ) * 512
     assert _start_bn2s2 + 65 * 128 * 2 <= 253952
     NORMAL_P_NZP_ADDR_bn2s2[_v_bn2s2] = _start_bn2s2
+
+# Narrow heads keep both index words in dedicated V-only UB.
+# Wider heads reuse the Y window for high words after Vec2.
+assert UB_DROP_BITS + VECTOR_BASEM * VECTOR_BASEN // 8 <= 248 * 1024
+_drop_index_bytes = VECTOR_BASEM * (VECTOR_BASEN // 16) * 4
+assert UB_DROP_HIGH_INDEX + _drop_index_bytes <= UB_DROP_INDEX
+assert UB_DROP_INDEX + _drop_index_bytes <= UB_DROP_BITS
+# Fixed-layout index storage lives for the entire main loop. GS ends at P.
+# BN2 uses the D-sized cast window. Only D192 uses the adjacent dK load window.
+assert max(UB_P_OUT_A.values()) + NZP_ROWS * VECTOR_BASEN * 2 <= UB_DROP_INDEX
+assert max(UB_CAST_A.values()) + VECTOR_BASEM * CAST_W * 2 <= UB_DROP_INDEX
+# For BN2 D=Dv=192 with dropout the private dK chunk-1 tile has its physical
+# 96-column row width on both FIX and V. The first dK chunk still uses mm2.
+assert UB_L0C_LOAD_A[192] + VECTOR_BASEM * 96 * 4 <= UB_DROP_INDEX
+# BN2 D192/Dv128 uses its Dv-sized Vec1/Vec2/NZP/sink buffers, followed by
+# the separate D192 V5/V6 cast and L0C-to-UB buffers (see _run_preload2_vector_bn2).
+assert UB_SINK_PART_A[128] + _UB_ROW_SLOT <= UB_DROP_INDEX_BN2_D192_DV128
+assert UB_WSF32[192] + VECTOR_BASEM * 96 * 4 <= UB_DROP_INDEX_BN2_D192_DV128
+assert UB_DROP_INDEX_BN2_D192_DV128 + _drop_index_bytes <= UB_CAST_A[192]
+assert max(PLAN_COLUMN_FULL_END_bn2s2.values()) <= UB_DROP_BITS
+for _width, _layout in _UB.items():
+    assert (
+        max(addr + size for _, addr, size, _ in _layout["_arenas"][0].map)
+        <= UB_DROP_BITS
+    )
+for _layouts in (_UB, _UB_bn2s2):
+    for _width in (64, 128):
+        assert (
+            max(addr + size for _, addr, size, _ in _layouts[_width]["_arenas"][0].map)
+            <= UB_DROP_HIGH_INDEX
+        )
+for _width, _start in NORMAL_P_NZP_ADDR_bn2s2.items():
+    assert _start + NZP_ROWS * VECTOR_BASEN * 2 <= (
+        UB_DROP_HIGH_INDEX if _width <= 128 else UB_DROP_BITS
+    )
+for _key, _start in PLAN_P_NZP_bn2s2.items():
+    _width = (_key % 1048576) // 1024
+    assert _start + NZP_ROWS * VECTOR_BASEN * 2 <= (
+        UB_DROP_HIGH_INDEX if _width <= 128 else UB_DROP_BITS
+    )

@@ -18,6 +18,7 @@ import os
 import pypto_pro.language as pl
 
 from compute import fag_block_cube
+from compute import dropout
 from compute import fag_block_vec
 from memory import fag_buffers
 import fag_common
@@ -53,7 +54,7 @@ _PINGPONG_LISTS = frozenset(
 def _bind_helpers():
     _bind_codegen_helpers(
         globals(),
-        (fag_block_cube, fag_block_vec, fag_buffers, fag_common, fag_schedule),
+        (fag_block_cube, fag_block_vec, dropout, fag_buffers, fag_common, fag_schedule),
         _PINGPONG_LISTS,
     )
 
@@ -1945,6 +1946,123 @@ def _run_preload2_cube_bn2(
                 localIdx = localIdx + 1
 
 
+def retire_gs_dk(constInfo, info, gm, buf, q_tile, is_last):
+    # ASC InitCubeBuffer reserves dK and dV together for narrow heads and D192/Dv128.
+    if has_drop and (d_align <= 128 or (d_align == 192 and dv_align == 128)):
+        iterate_mm_dsq(
+            constInfo,
+            info,
+            buf.ds_t_l1.current(),
+            q_tile,
+            buf.left,
+            buf.right,
+            buf.dk_acc0,
+            buf.dk_acc1,
+            info.dkvAcc,
+            gm.tensor_dk_ws,
+            gm.tensor_q,
+        )
+        if info.flushDkv == 1 or is_last == 1:
+            flush_dk(constInfo, info, gm.tensor_dk_ws, buf.dk_acc0, buf.dk_acc1)
+    else:
+        iterate_mm_dsq(
+            constInfo,
+            info,
+            buf.ds_t_l1.current(),
+            q_tile,
+            buf.left,
+            buf.right,
+            buf.acc,
+            buf.acc,
+            0,
+            gm.tensor_dk_ws,
+            gm.tensor_q,
+        )
+
+
+def retire_small_gs_dv(constInfo, info, gm, buf, do_tile, is_last):
+    # Ordinary D192 uses ASC IsDqkvSplitNEnabled without the D256 length gate.
+    if (
+        deter == 0
+        or d_align <= 128
+        or dv_align <= 128
+        or (constInfo.s1Size > 64 and constInfo.s2Size > 64)
+    ):
+        iterate_mm_pdy(
+            constInfo,
+            info,
+            buf.p_t_l1.current(),
+            do_tile,
+            buf.left,
+            buf.right,
+            buf.dv_acc0,
+            buf.dv_acc1,
+            info.dkvAcc,
+            gm.tensor_dv_ws,
+            gm.tensor_dy,
+        )
+        if info.flushDkv == 1 or is_last == 1:
+            flush_dv(constInfo, info, gm.tensor_dv_ws, buf.dv_acc0, buf.dv_acc1)
+    else:
+        iterate_mm_n(
+            constInfo,
+            info,
+            buf.p_t_l1.current(),
+            do_tile,
+            buf.left,
+            buf.right,
+            buf.acc,
+            gm.tensor_dv_ws,
+            gm.tensor_dy,
+            constInfo.dvSize,
+            [info.idx0Q, info.queryOffset, info.idx2Q],
+            [info.idx0KV, info.keyOffset, info.idx2KV],
+            info.s2RealSize,
+        )
+
+
+def retire_gs_dv(constInfo, fixInfo, gm, buf, do_fix, isLastLoop):
+    pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG)
+    # D256 dV storage and owner flags are valid for both scheduling orders.
+    if has_drop and d_align <= 192:
+        retire_small_gs_dv(constInfo, fixInfo, gm, buf, do_fix, isLastLoop)
+    elif d_align == 256:
+        iterate_mm_pdy_gs_dv256(
+            constInfo,
+            fixInfo,
+            buf.p_t_l1.current(),
+            do_fix,
+            buf.left,
+            buf.right,
+            buf.acc,
+            buf.dv_acc0,
+            buf.dv_acc1,
+            gm.tensor_dv_ws,
+            gm.tensor_dy,
+        )
+        if constInfo.s1Size > 64 and constInfo.s2Size > 64:
+            # A core may end in the middle of a KV column. The last
+            # preload2 drain must flush even if its next global task
+            # would target the same column on another core.
+            if fixInfo.flushDkv == 1 or isLastLoop == 1:
+                flush_dv(constInfo, fixInfo, gm.tensor_dv_ws, buf.dv_acc0, buf.dv_acc1)
+    else:
+        iterate_mm_pdy(
+            constInfo,
+            fixInfo,
+            buf.p_t_l1.current(),
+            do_fix,
+            buf.left,
+            buf.right,
+            buf.acc,
+            buf.acc,
+            0,
+            gm.tensor_dv_ws,
+            gm.tensor_dy,
+        )
+    pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=SYNC_C5_TO_V4_FLAG)
+
+
 def _run_preload2_cube_gs_normal(
     constInfo,
     sched,
@@ -1971,7 +2089,6 @@ def _run_preload2_cube_gs_normal(
     tensor_v = gm.tensor_v
     tensor_dq_ws = gm.tensor_dq_ws
     tensor_dk_ws = gm.tensor_dk_ws
-    tensor_dv_ws = gm.tensor_dv_ws
     mm1_res = buf.mm1_res
     mm2_res = buf.mm2_res
     q_l1 = buf.q_l1
@@ -1982,11 +2099,8 @@ def _run_preload2_cube_gs_normal(
     left = buf.left
     right = buf.right
     acc = buf.acc
-    dv_acc0 = buf.dv_acc0
-    dv_acc1 = buf.dv_acc1
     ds_l1 = buf.ds_l1
     ds_t_l1 = buf.ds_t_l1
-    p_t_l1 = buf.p_t_l1
     taskId = 0
     localIdx = 0
     denseCursor = blockStart
@@ -2081,45 +2195,8 @@ def _run_preload2_cube_gs_normal(
             q_fix = q_l1.previous()
             do_fix = do_l1.previous()
         if doFix == 1:
-            pl.system.wait_cross_core(
-                pipe=pl.PipeType.MTE1, event_id=SYNC_V4_TO_C5_FLAG
-            )
-            # D256 dV storage and owner flags are valid for both scheduling orders.
-            if d_align == 256:
-                iterate_mm_pdy_gs_dv256(
-                    constInfo,
-                    fixInfo,
-                    p_t_l1.current(),
-                    do_fix,
-                    left,
-                    right,
-                    acc,
-                    dv_acc0,
-                    dv_acc1,
-                    tensor_dv_ws,
-                    tensor_dy,
-                )
-                if constInfo.s1Size > 64 and constInfo.s2Size > 64:
-                    # A core may end in the middle of a KV column. The last
-                    # preload2 drain must flush even if its next global task
-                    # would target the same column on another core.
-                    if fixInfo.flushDkv == 1 or isLastLoop == 1:
-                        flush_dv(constInfo, fixInfo, tensor_dv_ws, dv_acc0, dv_acc1)
-            else:
-                iterate_mm_pdy(
-                    constInfo,
-                    fixInfo,
-                    p_t_l1.current(),
-                    do_fix,
-                    left,
-                    right,
-                    acc,
-                    acc,
-                    0,
-                    tensor_dv_ws,
-                    tensor_dy,
-                )
-            pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=SYNC_C5_TO_V4_FLAG)
+            if has_drop == 0:
+                retire_gs_dv(constInfo, fixInfo, gm, buf, do_fix, isLastLoop)
             # dV uses P/dO only. Wait for dS immediately before its first consumer.
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.MTE1, event_id=SYNC_V3_TO_C3_FLAG
@@ -2137,21 +2214,12 @@ def _run_preload2_cube_gs_normal(
                 acc,
                 mm1_cur,
                 cBlockIdx,
+                buf.acc_n64,
             )
-            iterate_mm_dsq(
-                constInfo,
-                fixInfo,
-                ds_t_l1.current(),
-                q_fix,
-                left,
-                right,
-                acc,
-                acc,
-                0,
-                tensor_dk_ws,
-                tensor_q,
-            )
+            retire_gs_dk(constInfo, fixInfo, gm, buf, q_fix, isLastLoop)
             pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=SYNC_C4_TO_V3_FLAG)
+            if has_drop:
+                retire_gs_dv(constInfo, fixInfo, gm, buf, do_fix, isLastLoop)
         if isLastLoop == 1:
             drainDone = drainDone + 1
             if drainDone >= 1:
@@ -2357,6 +2425,7 @@ def _run_preload2_vector_bn2(
                     mask_ub.current(),
                     mask_pre_ub.current(),
                 )
+            dropout_prepare_internal(gm.drop, gm.dropState, vecInfo, subIdx, taskId - 1)
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.V, event_id=SYNC_C1_TO_V2_FLAG[c2ev]
             )
@@ -2364,7 +2433,7 @@ def _run_preload2_vector_bn2(
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.MTE3, event_id=SYNC_C4_TO_V3_FLAG
                 )
-            if sink == 1:
+            if sink == 1 and has_drop == 0:
                 headQ = vecInfo.n2oIdx * constInfo.gSize + vecInfo.goIdx
                 sink_val = pl.getval(tensor_sinks, headQ)
                 process_sink_partial(
@@ -2387,7 +2456,23 @@ def _run_preload2_vector_bn2(
                 mm2_t,
                 sfmg_ub.current(),
                 nzp_ub.current(),
+                gm.dropState.bits,
+                gm.dropState.invKeep,
             )
+            if sink == 1 and has_drop == 1:
+                headQ = vecInfo.n2oIdx * constInfo.gSize + vecInfo.goIdx
+                sink_val = pl.getval(tensor_sinks, headQ)
+                process_sink_partial(
+                    constInfo,
+                    vecInfo,
+                    tensor_dsink_ws,
+                    aivIdx,
+                    mm2_t,
+                    mm1_t,
+                    lse_t,
+                    sink_part_ub.current(),
+                    sink_val,
+                )
             pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=SYNC_V3_TO_C3_FLAG)
             if needSyncDkMM == 1:
                 pl.system.wait_cross_core(
@@ -2400,6 +2485,8 @@ def _run_preload2_vector_bn2(
                 p_l1.current(),
                 mm2_t,
                 nzp_ub.current(),
+                gm.dropState.bits,
+                gm.dropState.invKeep,
             )
             pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=SYNC_V4_TO_C5_FLAG)
             if d_align <= 128 and is_bn2_multiblk == 1:
@@ -2641,6 +2728,24 @@ def _run_preload2_vector_bn2(
                 localIdx = localIdx + 1
 
 
+def retire_gs_probability(
+    constInfo, vecInfo, subIdx, needSyncDkMM, p_l1, mm2_t, p_out_ub, state
+):
+    if needSyncDkMM == 1:
+        pl.system.wait_cross_core(pipe=pl.PipeType.MTE3, event_id=SYNC_C5_TO_V4_FLAG)
+    process_vec4(
+        constInfo,
+        vecInfo,
+        subIdx,
+        p_l1.current(),
+        mm2_t,
+        p_out_ub.current(),
+        state.bits,
+        state.invKeep,
+    )
+    pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=SYNC_V4_TO_C5_FLAG)
+
+
 def _run_preload2_vector_gs_normal(
     constInfo,
     sched,
@@ -2793,22 +2898,21 @@ def _run_preload2_vector_gs_normal(
                     mask_ub.current(),
                     mask_pre_ub.current(),
                 )
+            dropout_prepare_internal(gm.drop, gm.dropState, vecInfo, subIdx, taskId - 1)
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.V, event_id=SYNC_C1_TO_V2_FLAG[c2ev]
             )
-            if needSyncDkMM == 1:
-                pl.system.wait_cross_core(
-                    pipe=pl.PipeType.MTE3, event_id=SYNC_C5_TO_V4_FLAG
+            if has_drop == 0:
+                retire_gs_probability(
+                    constInfo,
+                    vecInfo,
+                    subIdx,
+                    needSyncDkMM,
+                    p_l1,
+                    mm2_t,
+                    p_out_ub,
+                    gm.dropState,
                 )
-            process_vec4(
-                constInfo,
-                vecInfo,
-                subIdx,
-                p_l1.current(),
-                mm2_t,
-                p_out_ub.current(),
-            )
-            pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=SYNC_V4_TO_C5_FLAG)
             if needSyncDkMM == 1:
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.MTE3, event_id=SYNC_C4_TO_V3_FLAG
@@ -2822,6 +2926,8 @@ def _run_preload2_vector_gs_normal(
                 mm2_t,
                 sfmg_ub.current(),
                 ds_out_ub.current(),
+                gm.dropState.bits,
+                gm.dropState.invKeep,
             )
             # GS1S2 C3/C4 read L1 and write GM/L0C, not mm1/mm2 UB.
             # dsink is computed here before the set_cross_core, consistent with BN2.
@@ -2840,6 +2946,17 @@ def _run_preload2_vector_gs_normal(
                     sink_val,
                 )
             pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=SYNC_V3_TO_C3_FLAG)
+            if has_drop:
+                retire_gs_probability(
+                    constInfo,
+                    vecInfo,
+                    subIdx,
+                    needSyncDkMM,
+                    p_l1,
+                    mm2_t,
+                    p_out_ub,
+                    gm.dropState,
+                )
         if isLastLoop == 1:
             drainDone = drainDone + 1
             if drainDone >= 1:
@@ -4037,6 +4154,7 @@ def normal_vector_retire_bn2s2(
     sink,
     sfmg_t,
     prefetched_sfmg,
+    retired_task,
 ):
     """Shared actual-M Vec chain; preserve both mm2/LSE sink readers.
 
@@ -4085,6 +4203,7 @@ def normal_vector_retire_bn2s2(
             buf.mask_ub.current(),
             buf.mask_pre_ub.current(),
         )
+    dropout_prepare_internal(gm.drop, gm.dropState, vecInfo, sched.subIdx, retired_task)
     pl.system.wait_cross_core(
         pipe=pl.PipeType.V, event_id=SYNC_C1_TO_V2_FLAG_bn2s2[c2ev]
     )
@@ -4101,6 +4220,8 @@ def normal_vector_retire_bn2s2(
         mm2_t,
         sfmg_t,
         buf.nzp_ub.current(),
+        gm.dropState.bits,
+        gm.dropState.invKeep,
     )
     if sink == 1:
         headQ = vecInfo.n2oIdx * constInfo.gSize + vecInfo.goIdx
@@ -4127,6 +4248,8 @@ def normal_vector_retire_bn2s2(
         buf.p_l1.current(),
         mm2_t,
         buf.p_nzp_ub.current(),
+        gm.dropState.bits,
+        gm.dropState.invKeep,
     )
     pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=SYNC_V3_TO_C3_FLAG_bn2s2)
     pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=SYNC_V4_TO_C5_FLAG_bn2s2)
@@ -4276,6 +4399,7 @@ def run_normal_vector_body_bn2s2(
                 sink,
                 sfmg_t,
                 prefetched_sfmg,
+                taskId - 1,
             )
             if d_align <= 128:
                 # 直出档列末 dK：cube 已把 fp32 覆写进本 task 的 mm2 槽
@@ -4499,6 +4623,7 @@ def _run_preload2_vector_gs_normal_bn2s2(
                 sink,
                 buf.sfmg_ub.current(),
                 False,
+                taskId - 1,
             )
         if isLastLoop == 1:
             drainDone = drainDone + 1

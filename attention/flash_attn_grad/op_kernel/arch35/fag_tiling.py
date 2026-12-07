@@ -233,6 +233,12 @@ class FlashAttnGradTilingData:
     planMaskPresent: int
     planMaskShapeType: int
 
+    # Internal Philox replay with optional device RNG inputs.
+    keepProbUint8: int
+    seedTensorOptional: int
+    offsetTensorOptional: int
+    keepProb: float
+
 
 # 与 op_kernel/arch35/flash_attn_grad.py 的 FlashAttnGradTilingKey 一致
 class FlashAttnGradTilingKey:
@@ -277,6 +283,7 @@ class FlashAttnGradTilingKey:
     deter_family = TilingKeyField(bits=5, values=list(range(27)))
     # bit22: NZ output, after pre_sfmg and deterministic family.
     nz_out = TilingKeyField(bits=1, values=[0, 1])
+    has_drop = TilingKeyField(bits=1, values=[0, 1])  # bit 23, ASC IsDrop
 
     def is_valid(self, key):
         """剪掉本实现未走到的组合，控制二进制数量。"""
@@ -294,8 +301,11 @@ class FlashAttnGradTilingKey:
             pre_sfmg,
             deter_family,
             nz_out,
+            has_drop,
         ) = key
         if template == Tmpl.BN2S2:
+            if has_drop and d_align > 128:
+                return False
             if deter_family != DeterFamily.LEGACY or nz_out != 0:
                 return False
             return _bn2s2_key_valid(key[:11])

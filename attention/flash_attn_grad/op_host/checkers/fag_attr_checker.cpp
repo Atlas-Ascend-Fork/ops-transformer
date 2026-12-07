@@ -10,6 +10,7 @@
 
 #include "fag_attr_checker.h"
 
+#include "graph/utils/type_utils.h"
 #include "log/log.h"
 
 namespace optiling {
@@ -85,7 +86,7 @@ ge::graphStatus FagMaskChecker::Check(FagCheckCtx& ctx)
     // mask_mode 决定 attn_mask 该不该来、window 参数该不该给：
     //   0 无 mask，attn_mask 与 window 都不能出现；
     //   3 causal，需要 attn_mask，但不吃 window；
-    //   4 window：单侧/双侧有限窗要 attn_mask；两侧 -1（正无穷）改写 dense，mask 可选。
+    //   4 window：单侧/双侧有限窗要 attn_mask；两侧 -1（正无穷）改写 dense，mask 必传。
     if (ctx.maskMode == MASK_MODE_NO_MASK) {
         OP_CHECK_IF(hasMask, OP_LOGE(opName, "attn_mask must not be provided when mask_mode is 0."),
                     return ge::GRAPH_PARAM_INVALID);
@@ -111,25 +112,32 @@ ge::graphStatus FagMaskChecker::Check(FagCheckCtx& ctx)
         OP_CHECK_IF(ctx.winRight < -1,
                     OP_LOGE(opName, "win_right must be -1 or >= 0 when mask_mode is 4, but got %ld.", ctx.winRight),
                     return ge::GRAPH_PARAM_INVALID);
-        const bool bothInf = (ctx.winLeft == -1 && ctx.winRight == -1);
-        // 双侧 -1 = 正无穷，改写 dense，attn_mask 可选（有也忽略）。
-        // 单侧无穷或有限窗仍要 [2048,2048] 压缩 mask。
-        OP_CHECK_IF(!bothInf && !hasMask, OP_LOGE(opName, "attn_mask must be provided when mask_mode is 4."),
+        // mask_mode=4 需要 [2048,2048] int8 压缩掩码模板，与前向 flash_attn 口径一致，
+        // 两侧窗口均为 -1 时只是窗口不做限制，attn_mask 不能省略。
+        OP_CHECK_IF(!hasMask, OP_LOGE(opName, "attn_mask must be provided when mask_mode is 4."),
                     return ge::GRAPH_PARAM_INVALID);
     }
 
-    // 双侧无穷改写 dense：图上即使挂着 attn_mask 也忽略，不按 [2048,2048] 卡。
-    const bool ignoreMaskTensor = (ctx.maskMode == MASK_MODE_WINDOW && ctx.winLeft == -1 && ctx.winRight == -1);
-    if (hasMask && !ignoreMaskTensor) {
-        auto& maskShape = ctx.context->GetOptionalInputShape(ATTN_MASK_INDEX)->GetStorageShape();
-        OP_CHECK_IF(maskShape.GetDimNum() != 2U,
-                    OP_LOGE(opName, "attn_mask must be 2D, but got %zu dims.", maskShape.GetDimNum()),
-                    return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF(maskShape.GetDim(0) != ATTN_MASK_DIM || maskShape.GetDim(1) != ATTN_MASK_DIM,
-                    OP_LOGE(opName, "attn_mask shape must be [%ld, %ld], but got [%ld, %ld].", ATTN_MASK_DIM,
-                            ATTN_MASK_DIM, maskShape.GetDim(0), maskShape.GetDim(1)),
-                    return ge::GRAPH_PARAM_INVALID);
+    // mask_mode=0, 提前返回
+    if (!hasMask) {
+        return ge::GRAPH_SUCCESS;
     }
+
+    // attn_mask 模板校验：mask_mode=3/4 都必须给 [2048,2048] int8 压缩模板。
+    const auto maskDesc = ctx.context->GetOptionalInputDesc(ATTN_MASK_INDEX);
+    OP_CHECK_IF(maskDesc == nullptr || maskDesc->GetDataType() != ge::DT_INT8,
+                OP_LOGE(opName, "attn_mask dtype must be int8, but got %s.",
+                        (maskDesc == nullptr) ? "null" :
+                                                ge::TypeUtils::DataTypeToSerialString(maskDesc->GetDataType()).c_str()),
+                return ge::GRAPH_PARAM_INVALID);
+    auto& maskShape = ctx.context->GetOptionalInputShape(ATTN_MASK_INDEX)->GetStorageShape();
+    OP_CHECK_IF(maskShape.GetDimNum() != 2U,
+                OP_LOGE(opName, "attn_mask must be 2D, but got %zu dims.", maskShape.GetDimNum()),
+                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(maskShape.GetDim(0) != ATTN_MASK_DIM || maskShape.GetDim(1) != ATTN_MASK_DIM,
+                OP_LOGE(opName, "attn_mask shape must be [%ld, %ld], but got [%ld, %ld].", ATTN_MASK_DIM, ATTN_MASK_DIM,
+                        maskShape.GetDim(0), maskShape.GetDim(1)),
+                return ge::GRAPH_PARAM_INVALID);
     return ge::GRAPH_SUCCESS;
 }
 

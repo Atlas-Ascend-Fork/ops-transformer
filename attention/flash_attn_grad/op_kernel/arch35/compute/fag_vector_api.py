@@ -803,6 +803,18 @@ def dsink_reduce_add_vf(acc_ub, row_ub, nsegs: pl.DT_INT64):
         vf.store_align(acc_ub + i * VF_LANES, vregSum, pregFull)
 
 
+@pl.vector_function
+def dsink_negate_heads_vf(acc_ub, heads: pl.DT_INT64):
+    # Grad post writes -dsinkAccu after all positive tile contributions are reduced.
+    for i in pl.range(0, (heads + VF_LANES - 1) // VF_LANES):
+        active = vf.update_mask(
+            pl.min(VF_LANES, heads - i * VF_LANES), dtype=pl.DT_FP32
+        )
+        sums = vf.load_align(acc_ub, i * VF_LANES)
+        negative = vf.muls(sums, -1.0, active)
+        vf.store_align(acc_ub + i * VF_LANES, negative, active)
+
+
 # ---- post / V5 / V6: fp32 -> muls(scale) -> 16-bit ----
 
 
@@ -1176,7 +1188,7 @@ def plan_merge_band_mask_vf(mask_next, mask_pre, rows: pl.DT_INT64):
 
 
 @pl.vector_function
-def plan_sink_partial_vf(
+def asc_sink_partial_vf(
     dst,
     p,
     dp,
@@ -1187,8 +1199,9 @@ def plan_sink_partial_vf(
     tail: pl.DT_INT64,
     shift: pl.DT_INT64,
 ):
-    # ASC CalculateSinkVF: positive partial; negation belongs to final post.
-    # exp(sink-lse) is the explicit LSE interface adaptation of exp(sink-max)/sum.
+    # CalculateSinkVF consumes P and post-dropout dP. Each 64-lane segment
+    # contributes ReduceSum((P * dP) * weight) to the scalar accumulator.
+    # FAG supplies LSE, so exp(sink-LSE) is the row's exp(sink-max)/sum.
     full = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
     one = vf.update_mask(1, dtype=pl.DT_FP32)
     tail_mask = vf.update_mask(tail, dtype=pl.DT_FP32)

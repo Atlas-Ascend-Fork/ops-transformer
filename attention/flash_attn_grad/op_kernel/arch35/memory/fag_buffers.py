@@ -960,6 +960,7 @@ def make_nzp_ub(v1w):
             valid_shape=[-1, -1],
             compact=0
             if template == Tmpl.BN2GS1S2
+            or (template == Tmpl.BN2 and has_drop)
             or (
                 template == Tmpl.BN2
                 and d_align == 256
@@ -1281,7 +1282,17 @@ def make_l0c_load_ub():
      与 mm2_res 同宽同 stride，供 ``muls_cast_vf`` 一次搬完"""
     return pl.make_tile_group(
         type=pl.TileType(
-            shape=[VECTOR_BASEM, VECTOR_BASEN if d_align == 192 else VECTOR_BASEN // 2],
+            shape=[
+                VECTOR_BASEM,
+                D_CHUNK_MAXW[d_align]
+                if template == Tmpl.BN2
+                and has_drop
+                and d_align == 192
+                and dv_align == 192
+                else VECTOR_BASEN
+                if d_align == 192
+                else VECTOR_BASEN // 2,
+            ],
             dtype=pl.DT_FP32,
             target_memory=pl.MemorySpace.Vec,
             valid_shape=[-1, -1],

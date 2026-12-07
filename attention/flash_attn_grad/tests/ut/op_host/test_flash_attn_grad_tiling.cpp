@@ -66,8 +66,13 @@ static optiling::FlashAttnGradCompileInfo MakeCompileInfo()
 static gert::TilingContextPara MakeBsndContext(optiling::FlashAttnGradCompileInfo* compileInfo, int64_t b, int64_t s1,
                                                int64_t s2, int64_t n1, int64_t n2, int64_t d, int64_t dv,
                                                int64_t maskMode = 0, const std::string& layout = "BSND",
-                                               float scale = 0.0f, ge::DataType dtype = ge::DT_FLOAT16)
+                                               float scale = 0.0f, ge::DataType dtype = ge::DT_FLOAT16,
+                                               int64_t winLeft = -1, int64_t winRight = -1, int64_t maskDim = 0,
+                                               ge::DataType maskDtype = ge::DT_INT8)
 {
+    // maskDim<=0 表示不传 attn_mask；>0 时按 [maskDim, maskDim] 构造。
+    const gert::StorageShape maskShape =
+        (maskDim > 0) ? gert::StorageShape({maskDim, maskDim}, {maskDim, maskDim}) : gert::StorageShape({}, {});
     return gert::TilingContextPara("FlashAttnGrad",
                                    {
                                        // q: [B, S1, N1, D]
@@ -92,8 +97,8 @@ static gert::TilingContextPara MakeBsndContext(optiling::FlashAttnGradCompileInf
                                        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
                                        // sinks: optional
                                        {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
-                                       // attn_mask: optional（需要 mask 的用例走内联构造）
-                                       {{{}, {}}, ge::DT_INT8, ge::FORMAT_ND},
+                                       // attn_mask: optional（maskDim>0 时构造 [maskDim, maskDim]）
+                                       {maskShape, maskDtype, ge::FORMAT_ND},
                                        // metadata: required one-dimensional int32 tensor
                                        {{{FAG_METADATA_WORDS}, {FAG_METADATA_WORDS}}, ge::DT_INT32, ge::FORMAT_ND},
                                    },
@@ -110,8 +115,8 @@ static gert::TilingContextPara MakeBsndContext(optiling::FlashAttnGradCompileInf
                                    {
                                        {"softmax_scale", Ops::Transformer::AnyValue::CreateFrom<float>(scale)},
                                        {"mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(maskMode)},
-                                       {"win_left", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
-                                       {"win_right", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
+                                       {"win_left", Ops::Transformer::AnyValue::CreateFrom<int64_t>(winLeft)},
+                                       {"win_right", Ops::Transformer::AnyValue::CreateFrom<int64_t>(winRight)},
                                        {"max_seqlen_q", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
                                        {"max_seqlen_kv", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
                                        {"layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>(layout)},
@@ -232,6 +237,61 @@ TEST_F(FlashAttnGradTiling, Arch35_Bsnd_D128_Causal)
         },
         &compileInfo, "Ascend950", A5SocInfo, 81920);
     ExecuteTestCase(para, ge::GRAPH_SUCCESS, UINT64_MAX);
+}
+
+// ---------------------------------------------------------------------------
+// sliding window mask（mask_mode=4）：attn_mask 一律必传（与前向 flash_attn 同口径），
+// 且必须是 [2048,2048] INT8 压缩模板；两侧窗口均为 -1 只是不做窗口限制，不能省 mask。
+// ---------------------------------------------------------------------------
+TEST_F(FlashAttnGradTiling, Arch35_Bsnd_Mask4_DenseEquivalent_WithMask)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakeBsndContext(&compileInfo, 1, 256, 256, 4, 4, 128, 128, 4, "BSND", 0.0f, ge::DT_FLOAT16, -1, -1,
+                                ATTN_MASK_HW);
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, UINT64_MAX);
+}
+
+TEST_F(FlashAttnGradTiling, Arch35_Reject_Mask4_DenseEquivalent_NoMask)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakeBsndContext(&compileInfo, 1, 256, 256, 4, 4, 128, 128, 4, "BSND");
+    TilingInfo tilingInfo;
+    EXPECT_FALSE(ExecuteTiling(para, tilingInfo));
+}
+
+TEST_F(FlashAttnGradTiling, Arch35_Reject_Mask4_BadMaskShape)
+{
+    auto compileInfo = MakeCompileInfo();
+    // mask_mode=4 必须传 [2048,2048] 模板，非标准 shape 应被拦截。
+    auto para =
+        MakeBsndContext(&compileInfo, 1, 256, 256, 4, 4, 128, 128, 4, "BSND", 0.0f, ge::DT_FLOAT16, -1, -1, 128);
+    TilingInfo tilingInfo;
+    EXPECT_FALSE(ExecuteTiling(para, tilingInfo));
+}
+
+TEST_F(FlashAttnGradTiling, Arch35_Bsnd_Mask4_Window_WithMask)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakeBsndContext(&compileInfo, 1, 256, 256, 4, 4, 128, 128, 4, "BSND", 0.0f, ge::DT_FLOAT16, 128, 0,
+                                ATTN_MASK_HW);
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, UINT64_MAX);
+}
+
+TEST_F(FlashAttnGradTiling, Arch35_Reject_Mask4_Window_NoMask)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakeBsndContext(&compileInfo, 1, 256, 256, 4, 4, 128, 128, 4, "BSND", 0.0f, ge::DT_FLOAT16, 128, 0);
+    TilingInfo tilingInfo;
+    EXPECT_FALSE(ExecuteTiling(para, tilingInfo));
+}
+
+TEST_F(FlashAttnGradTiling, Arch35_Reject_Mask3_MaskNotInt8)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakeBsndContext(&compileInfo, 1, 256, 256, 4, 4, 128, 128, 3, "BSND", 0.0f, ge::DT_FLOAT16, -1, -1,
+                                ATTN_MASK_HW, ge::DT_FLOAT16);
+    TilingInfo tilingInfo;
+    EXPECT_FALSE(ExecuteTiling(para, tilingInfo));
 }
 
 // ---------------------------------------------------------------------------

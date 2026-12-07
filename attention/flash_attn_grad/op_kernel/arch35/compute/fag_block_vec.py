@@ -45,8 +45,10 @@ from memory.fag_mem import (
     PRE_ELEMS,
 )
 from compute.fag_vector_api import (
+    asc_sink_partial_vf,
     broadcast_sub_mul_cast_vf,
     cast_p_vf,
+    dsink_negate_heads_vf,
     dsink_partial_vf,
     dsink_reduce_add_vf,
     fill_scaled_zero_bn2s2_vf,
@@ -72,6 +74,12 @@ from compute.attenmask import (
     copy_in_atten_mask,
     copy_in_atten_mask_rows,
     muls_sel_simple_softmax_vf,
+)
+from compute.dropout import (
+    drop_ds_cast_vf,
+    drop_ds_cast_vf64,
+    drop_in_place_vf,
+    drop_p_cast_vf,
 )
 # --- end generated imports ---
 
@@ -655,25 +663,68 @@ def process_vec2(
 # ==================================================================
 
 
-def process_vec3(constInfo, runInfo, subIdx, ds_l1, mm1_ub, mm2_ub, sfmg_ub, nzp_ub):
+def vec3_cast(nzp, dp, prob, sfmg, scale, info, rows, bits, inv_keep):
+    if sink != 0:
+        # Sink still consumes this post-dropout dP after dS is stored in nzp.
+        drop_in_place_vf(dp, bits, info.halfS1RealSize, inv_keep)
+        broadcast_sub_mul_cast_vf(nzp, dp, prob, sfmg, scale, rows)
+    elif info.s2RealSize <= 64:
+        drop_ds_cast_vf64(
+            nzp, dp, prob, sfmg, bits, info.halfS1RealSize, info.s2RealSize, inv_keep
+        )
+    else:
+        drop_ds_cast_vf(
+            nzp, dp, prob, sfmg, bits, info.halfS1RealSize, info.s2RealSize, inv_keep
+        )
+
+
+def process_vec3(
+    constInfo,
+    runInfo,
+    subIdx,
+    ds_l1,
+    mm1_ub,
+    mm2_ub,
+    sfmg_ub,
+    nzp_ub,
+    drop_bits=0,
+    inv_keep=1.0,
+):
     rowOff = subIdx * runInfo.firstHalfS1RealSize
     rows = VECTOR_BASEM
-    if template == Tmpl.BN2GS1S2 or (
-        template == Tmpl.BN2
-        and d_align == 256
-        and dv_align == 256
-        and is_bn2_multiblk == 0
-        and deter == 0
-        and mask_mode == 0
-        and sink == 0
-        and swizzle == 0
-        and nz_out == 0
+    if (
+        has_drop
+        or template == Tmpl.BN2GS1S2
+        or (
+            template == Tmpl.BN2
+            and d_align == 256
+            and dv_align == 256
+            and is_bn2_multiblk == 0
+            and deter == 0
+            and mask_mode == 0
+            and sink == 0
+            and swizzle == 0
+            and nz_out == 0
+        )
     ):
         rows = runInfo.halfS1RealSize
     if rows > 0:
-        broadcast_sub_mul_cast_vf(
-            nzp_ub, mm1_ub, mm2_ub, sfmg_ub, constInfo.scaleValue, rows
-        )
+        if has_drop:
+            vec3_cast(
+                nzp_ub,
+                mm1_ub,
+                mm2_ub,
+                sfmg_ub,
+                constInfo.scaleValue,
+                runInfo,
+                rows,
+                drop_bits,
+                inv_keep,
+            )
+        else:
+            broadcast_sub_mul_cast_vf(
+                nzp_ub, mm1_ub, mm2_ub, sfmg_ub, constInfo.scaleValue, rows
+            )
         # L1 物理步长不变；mm4 仍从同址 ZN 视图读取 dS^T。
         copy_ub2l1(ds_l1, nzp_ub, rowOff, rows)
 
@@ -683,23 +734,39 @@ def process_vec3(constInfo, runInfo, subIdx, ds_l1, mm1_ub, mm2_ub, sfmg_ub, nzp
 # ==================================================================
 
 
-def process_vec4(constInfo, runInfo, subIdx, p_l1, mm2_ub, nzp_ub):
+def process_vec4(
+    constInfo,
+    runInfo,
+    subIdx,
+    p_l1,
+    mm2_ub,
+    nzp_ub,
+    drop_bits=0,
+    inv_keep=1.0,
+):
     rowOff = subIdx * runInfo.firstHalfS1RealSize
     rows = VECTOR_BASEM
-    if template == Tmpl.BN2GS1S2 or (
-        template == Tmpl.BN2
-        and d_align == 256
-        and dv_align == 256
-        and is_bn2_multiblk == 0
-        and deter == 0
-        and mask_mode == 0
-        and sink == 0
-        and swizzle == 0
-        and nz_out == 0
+    if (
+        has_drop
+        or template == Tmpl.BN2GS1S2
+        or (
+            template == Tmpl.BN2
+            and d_align == 256
+            and dv_align == 256
+            and is_bn2_multiblk == 0
+            and deter == 0
+            and mask_mode == 0
+            and sink == 0
+            and swizzle == 0
+            and nz_out == 0
+        )
     ):
         rows = runInfo.halfS1RealSize
     if rows > 0:
-        cast_p_vf(nzp_ub, mm2_ub, rows)
+        if has_drop:
+            drop_p_cast_vf(nzp_ub, mm2_ub, drop_bits, rows, inv_keep)
+        else:
+            cast_p_vf(nzp_ub, mm2_ub, rows)
         copy_ub2l1(p_l1, nzp_ub, rowOff, rows)
 
 
@@ -729,17 +796,30 @@ def process_sink_partial(
     headQ = runInfo.n2oIdx * constInfo.gSize + runInfo.goIdx
     loopTimes = (s2Real + VF_LANES - 1) // VF_LANES - 1
     tailCols = s2Real - loopTimes * VF_LANES
-    dsink_partial_vf(
-        sink_part_ub,
-        p_ub,
-        dp_ub,
-        lse_ub,
-        sink_val,
-        rows,
-        loopTimes,
-        tailCols,
-        runInfo.rowShift,
-    )
+    if has_drop:
+        asc_sink_partial_vf(
+            sink_part_ub,
+            p_ub,
+            dp_ub,
+            lse_ub,
+            sink_val,
+            rows,
+            loopTimes,
+            tailCols,
+            runInfo.rowShift,
+        )
+    else:
+        dsink_partial_vf(
+            sink_part_ub,
+            p_ub,
+            dp_ub,
+            lse_ub,
+            sink_val,
+            rows,
+            loopTimes,
+            tailCols,
+            runInfo.rowShift,
+        )
     pl.set_validshape(sink_part_ub, [1, 1])
     pl.store(
         tensor_slots,
@@ -796,6 +876,8 @@ def process_sink_reduce(
                 dsink_reduce_add_vf(acc_ub, row2, nsegs)
             if k > 3:
                 dsink_reduce_add_vf(acc_ub, row3, nsegs)
+        if has_drop:
+            dsink_negate_heads_vf(acc_ub, w)
         pl.set_validshape(acc_ub, [1, w])
         pl.store(tensor_dsink, acc_ub, [0, c * VECTOR_BASEN])
 
@@ -965,9 +1047,61 @@ def muls_cast_ub_out(
     """
     if rows <= 0:
         return
-    pl.set_validshape(src_ub, [VECTOR_BASEM, VECTOR_BASEN])
-    pl.set_validshape(dst_ub, [VECTOR_BASEM, VECTOR_BASEN])
-    muls_cast_vf(dst_ub, src_ub, scale, VECTOR_BASEM * VECTOR_BASEN // VF_LANES_F16)
+    if (
+        template == Tmpl.BN2
+        and has_drop
+        and d_align == 192
+        and dv_align == 192
+        and d_off != 0
+    ):
+        # dK chunk 1 has its own 96-column FIX-to-UB tile. Match its row
+        # pitch on the cast side before the strided GM store.
+        chunk_dst = pl.reinterpret(dst_ub, shape=[VECTOR_BASEM, D_CHUNK_MAXW[d_align]])
+        _muls_cast_ub_out(
+            tensor_out,
+            src_ub,
+            chunk_dst,
+            idx0,
+            row,
+            idx2,
+            rows,
+            scale,
+            dim_size,
+            d_off,
+            D_CHUNK_MAXW[d_align],
+        )
+    else:
+        _muls_cast_ub_out(
+            tensor_out,
+            src_ub,
+            dst_ub,
+            idx0,
+            row,
+            idx2,
+            rows,
+            scale,
+            dim_size,
+            d_off,
+            VECTOR_BASEN,
+        )
+
+
+def _muls_cast_ub_out(
+    tensor_out,
+    src_ub,
+    dst_ub,
+    idx0,
+    row,
+    idx2,
+    rows,
+    scale,
+    dim_size,
+    d_off,
+    physical_width,
+):
+    pl.set_validshape(src_ub, [VECTOR_BASEM, physical_width])
+    pl.set_validshape(dst_ub, [VECTOR_BASEM, physical_width])
+    muls_cast_vf(dst_ub, src_ub, scale, VECTOR_BASEM * physical_width // VF_LANES_F16)
     pl.set_validshape(dst_ub, [rows, dim_size])
     pl.store(
         tensor_out,
@@ -976,7 +1110,7 @@ def muls_cast_ub_out(
         order=[1, 3],
         atomic=pl.AtomicType.AtomicNone,
     )
-    pl.set_validshape(dst_ub, [VECTOR_BASEM, VECTOR_BASEN])
+    pl.set_validshape(dst_ub, [VECTOR_BASEM, physical_width])
 
 
 def muls_cast_ws_out(
@@ -1098,7 +1232,6 @@ from compute.fag_vector_api import (
     plan_cast_only_vf,
     plan_merge_band_mask_vf,
     plan_sink_negate_vf,
-    plan_sink_partial_vf,
     plan_sink_reduce_chunk_vf,
     softmax_grad_front_row192_bn2s2_vf,
     softmax_grad_front_row256_acc_vf,
@@ -1502,17 +1635,30 @@ def process_sink_partial_bn2s2(
     headQ = runInfo.n2oIdx * constInfo.gSize + runInfo.goIdx
     loopTimes = (s2Real + VF_LANES_bn2s2 - 1) // VF_LANES_bn2s2 - 1
     tailCols = s2Real - loopTimes * VF_LANES_bn2s2
-    dsink_partial_bn2s2_vf(
-        sink_part_ub,
-        p_ub,
-        dp_ub,
-        lse_ub,
-        sink_val,
-        rows,
-        loopTimes,
-        tailCols,
-        runInfo.rowShift,
-    )
+    if has_drop:
+        asc_sink_partial_vf(
+            sink_part_ub,
+            p_ub,
+            dp_ub,
+            lse_ub,
+            sink_val,
+            rows,
+            loopTimes,
+            tailCols,
+            runInfo.rowShift,
+        )
+    else:
+        dsink_partial_bn2s2_vf(
+            sink_part_ub,
+            p_ub,
+            dp_ub,
+            lse_ub,
+            sink_val,
+            rows,
+            loopTimes,
+            tailCols,
+            runInfo.rowShift,
+        )
     pl.set_validshape(sink_part_ub, [1, 1])
     pl.store(
         tensor_slots,
@@ -1808,13 +1954,34 @@ def plan_insert_tail_bn2s2(info, sub, l1, nzp):
         copy_ub2l1(l1, nzp, sub * info.firstHalfS1RealSize, info.halfS1RealSize)
 
 
-def plan_vec3_bn2s2(ci, info, sub, ds_l1, mm1, mm2, sfmg, nzp):
-    broadcast_sub_mul_cast_vf(nzp, mm1, mm2, sfmg, ci.scaleValue, info.halfS1RealSize)
+def plan_vec3_bn2s2(
+    ci, info, sub, ds_l1, mm1, mm2, sfmg, nzp, drop_bits=0, inv_keep=1.0
+):
+    if has_drop:
+        vec3_cast(
+            nzp,
+            mm1,
+            mm2,
+            sfmg,
+            ci.scaleValue,
+            info,
+            info.halfS1RealSize,
+            drop_bits,
+            inv_keep,
+        )
+    else:
+        broadcast_sub_mul_cast_vf(
+            nzp, mm1, mm2, sfmg, ci.scaleValue, info.halfS1RealSize
+        )
     plan_insert_tail_bn2s2(info, sub, ds_l1, nzp)
 
 
-def plan_vec4_bn2s2(info, sub, p_l1, mm2, nzp):
-    cast_p_vf(nzp, mm2, info.halfS1RealSize)
+def plan_vec4_bn2s2(info, sub, p_l1, mm2, nzp, drop_bits=0, inv_keep=1.0):
+    if has_drop:
+        rows = info.halfS1RealSize
+        drop_p_cast_vf(nzp, mm2, drop_bits, rows, inv_keep)
+    else:
+        cast_p_vf(nzp, mm2, info.halfS1RealSize)
     plan_insert_tail_bn2s2(info, sub, p_l1, nzp)
 
 
@@ -1823,7 +1990,7 @@ def plan_sink_task_bn2s2(info, tensor_sinks, tensor_partial, p, dp, lse, partial
         sink_value = pl.getval(tensor_sinks, info.n2oIdx)
         loops = (info.s2RealSize + 63) // 64 - 1
         tail = info.s2RealSize - loops * 64
-        plan_sink_partial_vf(
+        asc_sink_partial_vf(
             partial,
             p,
             dp,
@@ -2866,17 +3033,35 @@ def plan_presfmg_gs_interleaved_bn2s2(
         offset = offset + mem.PLAN_ZERO_ELEMENTS_bn2s2[pre_sfmg]
 
 
-def process_normal_vec3_bn2s2(ci, info, sub, ds, c1, c2, sfmg, nzp):
+def process_normal_vec3_bn2s2(
+    ci, info, sub, ds, c1, c2, sfmg, nzp, drop_bits=0, inv_keep=1.0
+):
     rows = info.halfS1RealSize
     if rows > 0:
-        broadcast_sub_mul_cast_vf(nzp, c1, c2, sfmg, ci.scaleValue, rows)
+        if has_drop:
+            vec3_cast(
+                nzp,
+                c1,
+                c2,
+                sfmg,
+                ci.scaleValue,
+                info,
+                rows,
+                drop_bits,
+                inv_keep,
+            )
+        else:
+            broadcast_sub_mul_cast_vf(nzp, c1, c2, sfmg, ci.scaleValue, rows)
         copy_ub2l1(ds, nzp, sub * info.firstHalfS1RealSize, rows)
 
 
-def process_normal_vec4_bn2s2(ci, info, sub, p, c2, nzp):
+def process_normal_vec4_bn2s2(ci, info, sub, p, c2, nzp, drop_bits=0, inv_keep=1.0):
     rows = info.halfS1RealSize
     if rows > 0:
-        cast_p_vf(nzp, c2, rows)
+        if has_drop:
+            drop_p_cast_vf(nzp, c2, drop_bits, rows, inv_keep)
+        else:
+            cast_p_vf(nzp, c2, rows)
         copy_ub2l1(p, nzp, sub * info.firstHalfS1RealSize, rows)
 
 

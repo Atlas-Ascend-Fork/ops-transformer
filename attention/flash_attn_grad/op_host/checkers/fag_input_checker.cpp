@@ -29,6 +29,18 @@ ge::graphStatus FagInputExistenceChecker::Check(FagCheckCtx& ctx)
                     context->GetInputShape(SOFTMAX_LSE_INDEX) == nullptr,
                 OP_LOGE(ctx.opName, "required input (q/k/v/dout/attn_out/softmax_lse) shape is nullptr."),
                 return ge::GRAPH_PARAM_INVALID);
+    for (const auto index : {SEED_TENSOR_INDEX, OFFSET_TENSOR_INDEX}) {
+        const auto* shape = context->GetOptionalInputShape(index);
+        if (shape == nullptr) {
+            continue;
+        }
+        const auto* desc = context->GetOptionalInputDesc(index);
+        OP_CHECK_IF(
+            desc == nullptr || desc->GetDataType() != ge::DT_UINT64 || shape->GetStorageShape().GetDimNum() != 1 ||
+                shape->GetStorageShape().GetDim(0) != 1,
+            OP_LOGE(ctx.opName, "%s must be uint64 with shape [1].", index == SEED_TENSOR_INDEX ? "seed" : "offset"),
+            return ge::GRAPH_PARAM_INVALID);
+    }
     const auto metadataShape = context->GetOptionalInputShape(METADATA_INDEX);
     const auto metadataDesc = context->GetOptionalInputDesc(METADATA_INDEX);
     // Every runner consumes the 16-word header and 416-word FAG body.

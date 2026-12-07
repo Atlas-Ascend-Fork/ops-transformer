@@ -63,9 +63,9 @@ bool Bn2FamilyFeasible(const FagParsedInfo& p)
     if (p.hasSeqused || (p.isTnd && !p.tndAllSame && !TndVarlenBn2SingleFeasible(p))) {
         return false;
     }
-    // Host and AICPU must agree on the single-block D192/Dv128 admission.
-    // Zero-task launches still need GS pre/post to clear a nonempty opposite
-    // output side. Single-token sequences remain eligible for BN2.
+    if (p.keepProb < 1.0F && p.isTnd && !p.tndAllSame && p.d > 128) {
+        return false;
+    }
     return p.s1 > 0 && p.s2 > 0 && p.n1 == p.n2 && p.d <= BN2_MAX_D;
 }
 
@@ -89,6 +89,9 @@ bool Feasible_Bn2MultiBlk(const FagParsedInfo& p)
 // The ordinary path below integrates the non-deterministic master routing only.
 bool Feasible_Bn2S2(const FagParsedInfo& p)
 {
+    if (p.keepProb < 1.0F && p.d > 128) {
+        return false;
+    }
     if (p.isDeterministic) {
         return p.useDeterPlan;
     }

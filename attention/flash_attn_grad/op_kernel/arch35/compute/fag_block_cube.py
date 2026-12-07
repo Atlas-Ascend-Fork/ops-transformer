@@ -84,6 +84,9 @@ from memory.fag_buffers import (
 #  三种片上 matmul：K 轴累加 / N 轴写出 / N 轴驻留
 # ==================================================================
 def next_cube_l0a(left, slotState=0, resource_bn2s2=False):
+    # The D192/Dv128 dropout route uses preload2. Its ordinary tile groups own
+    # the mutexes; explicit slots, bare L1/L0A views and unit flags belong to
+    # preload3. The 128+64 matmul geometry is shared by the two routes.
     """Allocate exactly once at each original left.next() site.
 
     Target consumers can therefore use the same physical slot without reading
@@ -94,6 +97,7 @@ def next_cube_l0a(left, slotState=0, resource_bn2s2=False):
         and template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
+        and has_drop == 0
         and (
             (
                 swizzle == 1
@@ -404,6 +408,7 @@ def _mm_n128_64(
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
+        and has_drop == 0
         and (
             (
                 swizzle == 1
@@ -465,6 +470,7 @@ def _mm_n128_64(
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
+        and has_drop == 0
         and (
             (
                 swizzle == 1
@@ -733,6 +739,7 @@ def iterate_mm_k(
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
+        and has_drop == 0
         and (
             (
                 swizzle == 1
@@ -776,6 +783,7 @@ def iterate_mm_k(
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
+        and has_drop == 0
         and (
             (
                 swizzle == 1
@@ -821,6 +829,7 @@ def iterate_mm_k(
             template == Tmpl.BN2GS1S2
             and d_align == 192
             and dv_align == 128
+            and has_drop == 0
             and (
                 (
                     swizzle == 1
@@ -866,6 +875,7 @@ def iterate_mm_k(
             template == Tmpl.BN2GS1S2
             and d_align == 192
             and dv_align == 128
+            and has_drop == 0
             and (
                 (
                     swizzle == 1
@@ -910,6 +920,7 @@ def iterate_mm_k(
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
+        and has_drop == 0
         and (
             (
                 swizzle == 1
@@ -962,7 +973,8 @@ def iterate_mm_k(
         and d_align == 192
         and dv_align == 128
         and (
-            swizzle == 0
+            has_drop == 1
+            or swizzle == 0
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -1011,7 +1023,8 @@ def iterate_mm_k(
         and d_align == 192
         and dv_align == 128
         and (
-            (
+            has_drop == 1
+            or (
                 swizzle == 1
                 and deter == 0
                 and layout == 0
@@ -1083,6 +1096,7 @@ def iterate_mm_k(
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
+        and has_drop == 0
         and (
             (
                 swizzle == 1
@@ -1118,6 +1132,7 @@ def iterate_mm_k(
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
+        and has_drop == 0
         and (
             (
                 swizzle == 1
@@ -1259,6 +1274,7 @@ def iterate_mm_dsk(
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
+        and has_drop == 0
         and (
             (
                 swizzle == 1
@@ -1289,6 +1305,7 @@ def iterate_mm_dsk(
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
+        and has_drop == 0
         and (
             (
                 swizzle == 1
@@ -1328,7 +1345,8 @@ def iterate_mm_dsk(
         and d_align == 192
         and dv_align == 128
         and (
-            swizzle == 0
+            has_drop == 1
+            or swizzle == 0
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -1362,6 +1380,7 @@ def iterate_mm_dsk(
             template == Tmpl.BN2GS1S2
             and d_align == 192
             and dv_align == 128
+            and has_drop == 0
             and (
                 (
                     swizzle == 1
@@ -1391,6 +1410,7 @@ def iterate_mm_dsk(
             template == Tmpl.BN2GS1S2
             and d_align == 192
             and dv_align == 128
+            and has_drop == 0
             and (
                 (
                     swizzle == 1
@@ -1434,6 +1454,7 @@ def iterate_mm_dsk(
             template == Tmpl.BN2GS1S2
             and d_align == 192
             and dv_align == 128
+            and has_drop == 0
             and (
                 (
                     swizzle == 1
@@ -1770,7 +1791,8 @@ def iterate_mm_n_l0c(
         and d_align == 192
         and dv_align == 128
         and (
-            swizzle == 0
+            has_drop == 1
+            or swizzle == 0
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -1803,6 +1825,7 @@ def iterate_mm_n_l0c(
             template == Tmpl.BN2GS1S2
             and d_align == 192
             and dv_align == 128
+            and has_drop == 0
             and (
                 (
                     swizzle == 1
@@ -1874,6 +1897,7 @@ def iterate_mm_dsq(
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
+        and has_drop == 0
         and (
             (
                 swizzle == 1
@@ -1904,7 +1928,8 @@ def iterate_mm_dsq(
         and d_align == 192
         and dv_align == 128
         and (
-            swizzle == 0
+            has_drop == 1
+            or swizzle == 0
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -1938,6 +1963,7 @@ def iterate_mm_dsq(
             template == Tmpl.BN2GS1S2
             and d_align == 192
             and dv_align == 128
+            and has_drop == 0
             and (
                 (
                     swizzle == 1
@@ -1980,6 +2006,7 @@ def iterate_mm_dsq(
             template == Tmpl.BN2GS1S2
             and d_align == 192
             and dv_align == 128
+            and has_drop == 0
             and (
                 (
                     swizzle == 1
@@ -2077,6 +2104,7 @@ def iterate_mm_pdy(
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
+        and has_drop == 0
         and (
             (
                 swizzle == 1
@@ -2107,7 +2135,8 @@ def iterate_mm_pdy(
         and d_align == 192
         and dv_align == 128
         and (
-            swizzle == 0
+            has_drop == 1
+            or swizzle == 0
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -2140,6 +2169,7 @@ def iterate_mm_pdy(
             template == Tmpl.BN2GS1S2
             and d_align == 192
             and dv_align == 128
+            and has_drop == 0
             and (
                 (
                     swizzle == 1
@@ -2319,7 +2349,8 @@ def flush_dk(constInfo, runInfo, tensor_dk_ws, dk_acc0, dk_acc1):
         and d_align == 192
         and dv_align == 128
         and (
-            swizzle == 0
+            has_drop == 1
+            or swizzle == 0
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -2351,6 +2382,7 @@ def flush_dk(constInfo, runInfo, tensor_dk_ws, dk_acc0, dk_acc1):
             template == Tmpl.BN2GS1S2
             and d_align == 192
             and dv_align == 128
+            and has_drop == 0
             and (
                 (
                     swizzle == 1
@@ -2426,7 +2458,8 @@ def flush_dv(constInfo, runInfo, tensor_dv_ws, dv_acc0, dv_acc1):
         and d_align == 192
         and dv_align == 128
         and (
-            swizzle == 0
+            has_drop == 1
+            or swizzle == 0
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -2459,6 +2492,7 @@ def flush_dv(constInfo, runInfo, tensor_dv_ws, dv_acc0, dv_acc1):
             template == Tmpl.BN2GS1S2
             and d_align == 192
             and dv_align == 128
+            and has_drop == 0
             and (
                 (
                     swizzle == 1
