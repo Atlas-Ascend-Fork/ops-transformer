@@ -106,7 +106,7 @@ def _constant_input(shape, value, dtype, device):
 def _get_cube_core_num(device=None):
     """Number of complete 1:2 MIX blocks available to the Ascend 950 kernel."""
     # AOT discovery loads this module outside the Torch package.
-    from ..mixed_quant_sparse_flash_mla import _get_available_core_counts
+    from ...mixed_quant_sparse_flash_mla import _get_available_core_counts
 
     cubes, vectors = _get_available_core_counts(device)
     return min(cubes, max(1, vectors // 2))
@@ -4024,7 +4024,7 @@ def _validate_inputs(
     if not isinstance(metadata, torch.Tensor):
         raise TypeError("Invalid input: metadata must be a torch.Tensor")
 
-    from ..mixed_quant_sparse_flash_mla import _get_smla_metadata_size
+    from ...mixed_quant_sparse_flash_mla import _get_smla_metadata_size
 
     if (
         metadata.dtype != torch.int32

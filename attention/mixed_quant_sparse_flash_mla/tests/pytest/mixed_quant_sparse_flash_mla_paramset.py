@@ -1019,7 +1019,24 @@ TEST_PARAMS = {
     },
 }
 
+TEST_PARAMS["prefill_ori_sparse_qm4"] = {
+    **TEST_PARAMS["prefill_first"],
+    "Testcase_Name": ["prefill_ori_sparse_qm4"],
+    "S1": [256],
+    "S2": [256],
+    "ori_kv_type": [torch.uint8],
+    "cmp_kv_type": [None],
+    "quant_mode": [4],
+    "template_run_mode": ["ORI_SPARSE"],
+    "K1": [32],
+    "K": [0],
+    "ori_mask_mode": [0],
+    "ori_win_left": [-1],
+    "ori_win_right": [-1],
+}
+
 ENABLED_PARAMS = [
+    TEST_PARAMS["prefill_ori_sparse_qm4"],
     TEST_PARAMS["decode_first"],
     TEST_PARAMS["bc_shape_change_valid_sparse_indices"],
     TEST_PARAMS["bc_ori_cmp_reduction_boundary"],

@@ -386,8 +386,8 @@ class NumpyBatchRandomContext:
         mode = params.get("template_run_mode")
         if mode not in ("SWA", "HCA", "CSA", "ORI_SPARSE", "ORI_CMP_SPARSE"):
             raise ValueError(f"MQSMLA batch consistency does not support mode {mode!r}")
-        if int(params.get("quant_mode")) not in (1, 2):
-            raise ValueError("MQSMLA batch consistency supports quant_mode 1 and 2")
+        if int(params.get("quant_mode")) not in (1, 2, 4):
+            raise ValueError("MQSMLA batch consistency supports quant_mode 1, 2 and 4")
         if mode not in ("CSA", "ORI_SPARSE", "ORI_CMP_SPARSE"):
             self.validate_sequence_masks(params)
             return

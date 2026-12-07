@@ -11,6 +11,7 @@
 # -----------------------------------------------------------------------------------------------------------
 
 import os
+from importlib import import_module
 import torch
 import torch_npu
 import check_valid_param
@@ -18,10 +19,11 @@ import pytest
 import random
 import numpy as np
 import math
-import cann_ops_transformer
 import torchair
 from torchair.configs.compiler_config import CompilerConfig
 from mqsmla_super_kernel import compile_super_kernel, super_kernel_enabled
+
+import_module(os.environ.get("MQSMLA_PACKAGE") or "cann_ops_transformer")
 
 
 class Network(torch.nn.Module):
@@ -163,7 +165,8 @@ def test_mqsmla_quant_process_graph(test_data, device_id=0):
         cmp_topk_length=op_input["cmp_topk_length"].npu()
         if op_input.get("cmp_topk_length") is not None
         else None,
-        quant_mode=op_input["quant_mode"],
+        # Mode 4 uses the mode 1 metadata scheduler.
+        quant_mode=1 if op_input["quant_mode"] == 4 else op_input["quant_mode"],
         batch_size=metadata_input["batch_size"],
         max_seqlen_q=metadata_input["max_seqlen_q"],
         max_seqlen_ori_kv=metadata_input["max_seqlen_ori_kv"],
@@ -301,7 +304,8 @@ def test_mqsmla_quant_process_ci(test_data, device_id=0):
         cmp_topk_length=op_input["cmp_topk_length"].npu()
         if op_input.get("cmp_topk_length") is not None
         else None,
-        quant_mode=op_input["quant_mode"],
+        # Mode 4 uses the mode 1 metadata scheduler.
+        quant_mode=1 if op_input["quant_mode"] == 4 else op_input["quant_mode"],
         batch_size=metadata_input["batch_size"],
         max_seqlen_q=metadata_input["max_seqlen_q"],
         max_seqlen_ori_kv=metadata_input["max_seqlen_ori_kv"],

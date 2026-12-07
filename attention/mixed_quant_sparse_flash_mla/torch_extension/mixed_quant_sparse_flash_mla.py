@@ -6,9 +6,12 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
+from importlib import import_module
 from typing import Optional
+
 import torch
 from torch.library import impl
+
 from cann_ops_transformer.op_builder import OpBuilder, get_as_library
 
 MQSMLA_METADATA_OP_NAME = "mixed_quant_sparse_flash_mla_metadata"
@@ -403,6 +406,21 @@ def mixed_quant_sparse_flash_mla_metadata_fallback(
 torch.compiler.allow_in_graph(mixed_quant_sparse_flash_mla_metadata)
 
 
+def _get_dsl_module(device=None):
+    npu = torch.npu
+    device = npu.current_device() if device is None else device
+    name = npu.get_device_properties(device).name.upper()
+    if name.startswith("ASCEND950"):
+        selected = "arch35"
+    elif name.startswith("ASCEND960"):
+        selected = "arch92"
+    else:
+        raise ValueError(f"MixedQuantSparseFlashMla DSL does not support device {name}")
+    return import_module(
+        f".op_dsl.{selected}.mixed_quant_sparse_flash_mla", __package__
+    )
+
+
 @impl(get_as_library(), mixed_quant_sparse_flash_mla_op_builder.name, "PrivateUse1")
 def mixed_quant_sparse_flash_mla(
     q,
@@ -443,12 +461,8 @@ def mixed_quant_sparse_flash_mla(
     'PrivateUse1' is the combine key for custom NPU backends.
     """
     if quant_mode == 4:
-        from .op_dsl.mixed_quant_sparse_flash_mla import (
-            mixed_quant_sparse_flash_mla as dsl_implementation,
-        )
-
         with torch.npu.device(q.device):
-            return dsl_implementation(
+            return _get_dsl_module(q.device).mixed_quant_sparse_flash_mla(
                 q=q,
                 quant_mode=quant_mode,
                 ori_kv=ori_kv,

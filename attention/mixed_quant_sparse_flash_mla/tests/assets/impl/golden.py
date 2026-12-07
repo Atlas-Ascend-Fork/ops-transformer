@@ -106,22 +106,16 @@ def cpu_mixed_quant_sparse_flash_mla(
 ):
     data = get_case_data(testcase_name)
     if data is None:
-        if quant_mode == 4:
-            # Replay restores encoded inputs, not input-stage random state.
-            data = load_pytest_golden().restore_qm4_data(
-                dict(kwargs, q=q), {"return_softmax_lse": return_softmax_lse}
-            )
-        elif quant_mode == 3:
+        if quant_mode == 3:
             # Preserve the ordinary Spec's existing input-only contract for mode 3.
             raise NotImplementedError("MQ mode3 supports CPU input generation only")
-        else:
-            return golden_from_inputs(
-                q,
-                quant_mode,
-                return_softmax_lse=return_softmax_lse,
-                promote=False,
-                **kwargs,
-            )
+        return golden_from_inputs(
+            q,
+            quant_mode,
+            return_softmax_lse=return_softmax_lse,
+            promote=False,
+            **kwargs,
+        )
     data = materialize_golden(data)
     softmax_lse = data.get("cpu_lse") if bool(return_softmax_lse) else None
     return data["cpu_output"], softmax_lse
@@ -230,8 +224,7 @@ def reference_from_inputs(q, quant_mode, *, promote, query_dtype=None, **inputs)
     outputs = golden_from_inputs(
         q, quant_mode, promote=promote, query_dtype=query_dtype, **inputs
     )
-    dtype = torch.bfloat16 if quant_mode == 4 else query_dtype
-    return checked_result(outputs, torch.float32 if promote else dtype, "MQSMLA")
+    return checked_result(outputs, torch.float32 if promote else query_dtype, "MQSMLA")
 
 
 def mixed_reference(*args, **kwargs):
