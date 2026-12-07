@@ -828,6 +828,291 @@ def cpu_compressor_fp64(
         return cmp_kv_torch, cmp_kv_mask, None, None, None
 
 
+def _compressor_device_info():
+    """Read actual architecture/core count only for explicitly selected replay."""
+    import configparser
+    import ctypes
+    from pathlib import Path
+
+    runtime = ctypes.CDLL("libascendcl.so")
+    runtime.aclrtGetSocName.restype = ctypes.c_char_p
+    soc = runtime.aclrtGetSocName()
+    if not soc:
+        raise RuntimeError("Cannot query compressor golden SoC")
+    home = Path(os.environ["ASCEND_HOME_PATH"])
+    configs = {
+        path.resolve()
+        for base in (home, home / f"{os.uname().machine}-linux")
+        for path in (base / "data/platform_config").glob("*.ini")
+    }
+    matches = {}
+    for path in configs:
+        cfg = configparser.ConfigParser(interpolation=None, strict=False)
+        cfg.read(path)
+        if cfg.get("version", "SoC_version", fallback=None) == soc.decode():
+            key = (
+                cfg.getint("version", "NpuArch"),
+                cfg.getint("SoCInfo", "cube_core_cnt", fallback=None),
+            )
+            matches[key] = cfg
+    if len(matches) != 1:
+        raise RuntimeError("Cannot identify unique compressor golden platform")
+    cfg = next(iter(matches.values()))
+    runtime.aclrtGetDeviceInfo.argtypes = [
+        ctypes.c_uint32,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int64),
+    ]
+    cores = ctypes.c_int64()
+    rc = runtime.aclrtGetDeviceInfo(
+        int(os.environ.get("COMPRESSOR_GOLDEN_DEVICE_ID", "0")),
+        102,
+        ctypes.byref(cores),
+    )
+    count = cores.value if rc == 0 else cfg.getint("SoCInfo", "cube_core_cnt")
+    if count <= 0:
+        raise RuntimeError("Invalid compressor golden Cube core count")
+    return cfg.getint("version", "NpuArch"), count
+
+
+def _compressor_k_spans(
+    shape, head_dim, coff, arch, cores, consistent, force_normal=False
+):
+    """Mirror host template selection and both FULL_LOAD/NORMAL K splits."""
+    if arch not in (3510, 9201, 9202):
+        raise NotImplementedError(f"Unsupported compressor golden architecture: {arch}")
+    d_base, hidden = 128 // coff, shape[-1]
+    groups = cores // (head_dim // d_base)
+    tokens = int(np.prod(shape[:-1]))
+    full = (
+        len(shape) == 3 and shape[1] <= 4 and tokens <= (256 if arch == 3510 else 512)
+    )
+    full = full and not (arch == 3510 and force_normal)
+    m_base = 256 - 256 % shape[1] if full and arch != 3510 else 256
+    m_groups = (tokens + m_base - 1) // m_base
+    if (
+        arch != 3510
+        and full
+        and (
+            groups < m_groups
+            or (not consistent and groups >= 2 and m_groups > groups // 2)
+        )
+    ):
+        full = False
+        m_groups = (tokens + 255) // 256
+    l1_k = 128 if full else 256
+    if consistent or groups < 2 or (arch == 3510 and not full):
+        return d_base, [(0, hidden)], l1_k
+    if arch == 3510:
+        if (head_dim // d_base) * m_groups >= cores:
+            return d_base, [(0, hidden)], l1_k
+        count = min(groups, hidden // 16)
+        base = ((hidden + count - 1) // count) // 16 * 16
+        spans = [
+            (i * base, (i + 1) * base if i + 1 < groups else hidden)
+            for i in range(groups)
+        ]
+    else:
+        target = m_groups
+        if not full and len(shape) == 3 and 0 < shape[1] <= 4 and m_groups < groups:
+            target = (m_groups + 1) // 2
+            while target > 1 and groups % target:
+                target -= 1
+        count = (
+            min(groups // m_groups, hidden // 128)
+            if full
+            else min(max(groups // target, 2), hidden // 128)
+        )
+        if count < 2:
+            return d_base, [(0, hidden)], l1_k
+        base, larger = divmod(hidden // 128, count)
+        spans = []
+        for i in range(count):
+            begin = (i * base + min(i, larger)) * 128
+            spans.append((begin, begin + (base + (i < larger)) * 128))
+    return d_base, spans, l1_k
+
+
+def _compressor_abs_bound(values):
+    if values is None:
+        return 0.0
+    bound = 0.0
+    for chunk in np.nditer(
+        values,
+        flags=["external_loop", "buffered", "zerosize_ok"],
+        op_flags=["readonly"],
+        buffersize=262144,
+    ):
+        value = float(np.max(np.abs(chunk)))
+        if not np.isfinite(value):
+            return np.inf
+        bound = max(bound, value)
+    return bound
+
+
+def _compressor_finite_matmuls(x, weights, fp16, context):
+    """Batch only certified finite arithmetic; boundary cases still replay.
+
+    H*eps bounds accumulate/align errors conservatively. The output margin
+    also covers both coff contributions and softmax rounding. This is an
+    optimization inside explicit extreme mode, not automatic mode selection.
+    """
+    limit = (
+        float(np.finfo(np.float16).max)
+        if fp16
+        else float(torch.finfo(torch.bfloat16).max)
+    )
+    fp32_limit = float(np.finfo(np.float32).max)
+    kv, score, ape = context
+    if (
+        _compressor_abs_bound(kv) >= limit / 3
+        or _compressor_abs_bound(score) >= fp32_limit / 16
+        or _compressor_abs_bound(ape) >= fp32_limit / 16
+    ):
+        return None
+    xb = _compressor_abs_bound(x)
+    wb = [_compressor_abs_bound(w) for w in weights]
+    if not np.isfinite(xb) or not all(np.isfinite(v) for v in wb):
+        return None
+    # Cover the FP32 dot, K16 carry alignment and ordered split-K merges.
+    # With coff <= 2, a KV bound of limit/3 leaves output headroom.
+    h = x.shape[-1]
+    gamma = 2 * h * np.finfo(np.float32).eps
+    gamma /= 1 - gamma
+    bounds = [xb * v * h for v in wb]
+    if any(not np.isfinite(v) or v >= fp32_limit / 16 for v in bounds):
+        return None
+    with np.errstate(over="ignore", invalid="ignore"):
+        result = tuple(np.matmul(x, w.T, dtype=np.float32) for w in weights)
+    # Only KV is bounded by the output dtype; scores remain FP32 through softmax.
+    if _compressor_abs_bound(result[0]) + gamma * bounds[0] >= limit / 3:
+        return None
+    print("COMPRESSOR_CERTIFIED_FINITE_BATCH", flush=True)
+    return result
+
+
+def _compressor_aligned_sum(terms):
+    """Align signed terms to the measured 29-bit mantissa before summation."""
+    finite = np.isfinite(terms)
+    values = np.where(finite, terms, 0)
+    exponent = np.frexp(np.max(np.abs(values), axis=-1))[1]
+    quantum = np.ldexp(np.ones(exponent.shape), exponent - 29)
+    aligned = np.trunc(values / quantum[..., None]).astype(np.int64)
+    result = aligned.sum(axis=-1, dtype=np.int64).astype(np.float64) * quantum
+    special = np.where(finite, 0, terms).sum(axis=-1)
+    return np.where(finite.all(axis=-1), result, special)
+
+
+def _compressor_round_accumulator(dot, acc, fp16=False):
+    """Apply the input-specific carry alignment, then round to FP32.
+
+    Arch35 instruction measurements require FP16 carry alignment to 29 bits;
+    BF16 uses a wide carry addition. Arch92 arithmetic remains unmeasured.
+    This step preserves IEEE nonfinite values without clipping or replacement.
+    """
+    carry = acc.astype(np.float64)
+    if fp16:
+        value = _compressor_aligned_sum(np.stack((dot, carry), axis=-1))
+    else:
+        value = dot + carry
+    return value.astype(np.float32)
+
+
+def _compressor_mmad16(acc, x, weight, fp16=False):
+    """Compute the shared K16 product sum, then apply the carry rounding."""
+    with np.errstate(all="ignore"):
+        products = x[:, None, :].astype(np.float64) * weight[None, :, :].astype(
+            np.float64
+        )
+        dot = _compressor_aligned_sum(products)
+        return _compressor_round_accumulator(dot, acc, fp16)
+
+
+def _compressor_replay_matmul(
+    x, weight, coff, d_base, spans, consistent, fp16=False, l1_k=128
+):
+    flat = x.reshape(-1, x.shape[-1])
+    head_dim = weight.shape[0] // coff
+    result = np.zeros((flat.shape[0], weight.shape[0]), dtype=np.float32)
+    with np.errstate(over="ignore", invalid="ignore"):
+        for half in range(coff):
+            for dg in range(head_dim // d_base):
+                left = half * head_dim + dg * d_base
+                right = left + d_base
+                total = None
+                for begin, end in spans:
+                    partial = np.zeros((flat.shape[0], d_base), dtype=np.float32)
+                    size = end - begin
+                    padded = (size + l1_k - 1) // l1_k * l1_k
+                    rotation = 0 if consistent else dg * l1_k
+                    for issue in range(0, size, l1_k):
+                        offset = (issue + rotation) % padded
+                        stop = min(offset + l1_k, size)
+                        for k in range(begin + offset, begin + stop, 16):
+                            partial = _compressor_mmad16(
+                                partial,
+                                flat[:, k : k + 16],
+                                weight[left:right, k : k + 16],
+                                fp16,
+                            )
+                    total = (
+                        partial
+                        if total is None
+                        else np.add(total, partial, dtype=np.float32)
+                    )
+                result[:, left:right] = total
+    return result.reshape(*x.shape[:-1], weight.shape[0])
+
+
+def _compressor_extreme_matmuls(
+    x, wkv, wgate, coff, fp16=False, force_normal=False, context=(None, None, None)
+):
+    level = int(os.environ.get("COMPRESSOR_GOLDEN_DETERMINISTIC_LEVEL", "0"))
+    if level not in (0, 1, 2, 3):
+        raise ValueError("Invalid COMPRESSOR_GOLDEN_DETERMINISTIC_LEVEL")
+    if os.environ.get("COMPRESSOR_GOLDEN_MATRIX_OVERFLOW_MODE", "1") != "1":
+        raise NotImplementedError(
+            "Inline extreme golden models the original kernel overflow mode 1"
+        )
+    if x.size == 0:
+        return tuple(
+            np.empty((*x.shape[:-1], w.shape[0]), dtype=np.float32)
+            for w in (wkv, wgate)
+        )
+    arch, cores = _compressor_device_info()
+    d_base, spans, l1_k = _compressor_k_spans(
+        x.shape, wkv.shape[0] // coff, coff, arch, cores, level == 3, force_normal
+    )
+    print(
+        "COMPRESSOR_MMAD_REPLAY",
+        {"arch": arch, "cores": cores, "spans": spans, "backend": "inline_numpy"},
+        flush=True,
+    )
+    finite = _compressor_finite_matmuls(x, (wkv, wgate), fp16, context)
+    if finite is not None:
+        return finite
+    # Certify each row block separately so one boundary value does not force
+    # replay of an entire prefill. Cache bounds are invariant across blocks.
+    context = tuple(_compressor_abs_bound(v) for v in context)
+    flat = x.reshape(-1, x.shape[-1])
+    outputs = [
+        np.empty((flat.shape[0], w.shape[0]), dtype=np.float32) for w in (wkv, wgate)
+    ]
+    for row in range(0, flat.shape[0], 16):
+        block = flat[row : row + 16]
+        values = _compressor_finite_matmuls(block, (wkv, wgate), fp16, context)
+        if values is None:
+            values = tuple(
+                _compressor_replay_matmul(
+                    block, w, coff, d_base, spans, level == 3, fp16, l1_k
+                )
+                for w in (wkv, wgate)
+            )
+        for out, value in zip(outputs, values):
+            out[row : row + 16] = value
+    return tuple(out.reshape(*x.shape[:-1], out.shape[-1]) for out in outputs)
+
+
 def cpu_compressor(
     x,
     wkv,
@@ -846,6 +1131,11 @@ def cpu_compressor(
     cache_mode=1,
     grad_enabled=False,
 ):
+    golden_mode = os.environ.get("COMPRESSOR_GOLDEN_MODE", "standard")
+    if golden_mode not in ("standard", "extreme"):
+        raise ValueError(
+            f"Unsupported golden_mode: {golden_mode!r}; use standard or extreme"
+        )
     x_dtype = x.dtype
     x = x.to(torch.float32).numpy()
     wkv = wkv.to(torch.float32).numpy()
@@ -855,11 +1145,24 @@ def cpu_compressor(
     if ape is not None:
         ape = ape.numpy()
     matmul_dtype = np.float32
-    for i in range(wkv.shape[1] // 128):
-        leftH = i * 128
-        rightH = (i + 1) * 128
-    new_kv_state = np.matmul(x, wkv.T, dtype=matmul_dtype)
-    new_score_state = np.matmul(x, wgate.T, dtype=matmul_dtype)
+    if golden_mode == "extreme":
+        if x_dtype not in (torch.bfloat16, torch.float16):
+            raise NotImplementedError("MMAD replay supports FP16 and BF16 inputs only")
+        new_kv_state, new_score_state = _compressor_extreme_matmuls(
+            x,
+            wkv,
+            wgate,
+            coff,
+            fp16=x_dtype == torch.float16,
+            force_normal=ape is None
+            and cache_mode == 2
+            and x.ndim == 3
+            and kv_state.shape[1] < x.shape[1] + coff * cmp_ratio - 1,
+            context=(kv_state, score_state, ape),
+        )
+    else:
+        new_kv_state = np.matmul(x, wkv.T, dtype=matmul_dtype)
+        new_score_state = np.matmul(x, wgate.T, dtype=matmul_dtype)
 
     B = len(start_pos)
     head_dim = wkv.shape[0] // coff
