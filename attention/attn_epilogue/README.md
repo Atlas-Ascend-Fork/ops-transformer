@@ -74,10 +74,30 @@
 - `T` 不是 `base_m` 整数倍时，输出缓冲和工作区按完整 Cube tile 对齐，多占不足一个 tile 的行（最多 255 行）；返回值仍为 `[T,5120]`。
 - 所有输入须连续、位于同一 NPU，并符合参数表中的 shape、dtype；两级权重可以分别选择 ND/NZ，scale 始终为 ND。
 - NZ 指通过 `torch_npu.npu_format_cast(weight_kn,29)` 生成的私有张量，保留逻辑 `(K,N)` 轴；不是显式增加打包维度的普通 ND 张量。
-- 入口仅检查激活的有效维度，用权重逻辑轴识别布局，不逐项扫描张量的 dtype、device、stride 或私有格式。调用方应在加载权重时保证这些契约，不能依赖入口发现全部错误输入。
+- 入口校验权重与scale的dtype、维数和shape（规则见[入口校验](#入口校验)）；device、stride、连续性和私有格式本身不扫描，调用方应在加载权重时保证这部分契约。
 - 若从 uint8 文件加载 scale，使用 `.view(torch.float8_e8m0fnu)` 恢复位模式，不能做数值转换。
 - `x`须为有限值且不能过大。`|x|`过大时两级Matmul的结果会超出BF16表示范围，`x`接近BF16最大值时inverse RoPE的中间结果还会溢出；这些情况下输出为未定义行为，不保证正确性，且输出可能是有限值或全0而不是NaN/Inf，不能依赖NaN/Inf检查来发现。实测权重在`[-2, 2]`、scale为1时，`|x| <= 1e34`与原生链路逐bit一致，`|x| = 1e35`起出现偏差。
 - 当前提供前向实现，不提供反向。
+
+### 入口校验
+
+入口在每次调用时校验权重与scale的dtype、维数，以及按权重布局确定的完整shape，只比较张量元数据，不逐元素扫描、不做设备同步。这几项必须显式校验，因为错误输入与合法输入在位宽或numel上无法区分：
+
+| 输入 | 校验项 | 被拦截的静默错读 |
+| :--- | :--- | :--- |
+| woa | 必须为FLOAT8_E4M3FN、3维，shape为`[NG,1024,4096]`(ND)或`[NG,4096,1024]`(NZ) | 2维的`[1024,4096]`(NG=1)能通过ND的numel view |
+| wob | 必须为FLOAT8_E4M3FN、2维，shape为`[5120,NG*1024]`(ND)或`[NG*1024,5120]`(NZ) | 维数/布局不符 |
+| descale_woa | 必须为FLOAT8_E8M0FNU、4维，ND权重时为`[NG,1024,64,2]`，NZ权重时为`[NG,64,1024,2]` | dtype=bool/int8与E8M0同为1字节，会被`.view(uint8)`静默接受；NZ轴序的scale配ND权重时shape相同、字节顺序不同 |
+| descale_wob | 必须为FLOAT8_E8M0FNU、3维，ND权重时为`[5120,NG*16,2]`，NZ权重时为`[NG*16,5120,2]` | 同上 |
+
+dtype不符抛`TypeError`，维数或shape不符抛`ValueError`，错误信息带参数名与期望/实际shape。Meta与PrivateUse1共用同一校验函数，因此`torch.compile`追踪阶段同样会拒绝这些输入。
+
+```python
+# 合法：NZ权重配NZ轴序的scale；非法：NZ权重配ND轴序的scale
+sa_kn = sa_nd.view(torch.uint8).cpu().permute(0, 2, 1, 3).contiguous().npu().view(torch.float8_e8m0fnu)
+attn_epilogue(x, wa_nz, wb_nz, sa_kn, sb_kn, sin, cos)          # 通过
+attn_epilogue(x, wa_nz, wb_nz, sa_nd, sb_kn, sin, cos)          # ValueError: descale_woa must be ...
+```
 
 ## 调用说明
 
@@ -151,7 +171,7 @@ out = compiled_op(x, woa, wob, descale_woa, descale_wob, rope_sin, rope_cos)
 
 ### 测试
 
-仓内测试为 [test_attn_epilogue_dsl.py](tests/pytest/test_attn_epilogue_dsl.py)：12 个 NPU 精度用例覆盖三种 NG 和 ND/NZ、小尾块、大 T（T=257~6953）下的 MM2 M 尾块、NPUGraph 和一个 npugraph_ex 回归；另有 host 侧的输出行 pad 检查（MM2 Fixpipe 整 tile 写出不越界，含 tiling 扫描）和 2 个 Meta 用例。不包含性能采集、大 T 精度扫描、外部 `cann_ops_*` 依赖或全量编译任务，不修改公共 CI 配置。
+仓内测试为[test_attn_epilogue_dsl.py](tests/pytest/test_attn_epilogue_dsl.py)：15个NPU精度用例覆盖三种NG、ND/NZ与混合布局、小尾块、大T（T=257~6953）下的MM2 M尾块、NPUGraph和一个npugraph_ex回归；另有host侧的输出行pad检查（MM2 Fixpipe整tile写出不越界，含tiling扫描）和2个Meta用例。入口校验另由[test_attn_epilogue_validation.py](tests/pytest/test_attn_epilogue_validation.py)覆盖：只用元数据、不依赖NPU，拒绝用例包括bool/int8 scale、2维权重、ND权重配NZ轴序scale，并包含ND/NZ/混合布局的放行用例。不包含性能采集、大T精度扫描、外部`cann_ops_*`依赖或全量编译任务，不修改公共CI配置。
 
 ```bash
 # 使用仓库公共 marker 选择 CPU / NPU 阶段。

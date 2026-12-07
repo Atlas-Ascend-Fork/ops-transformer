@@ -76,10 +76,30 @@ Each group contains 8 heads, with fixed `F=4096`, `O_LORA=1024`, and `DIM=5120`.
 - When `T` is not a multiple of `base_m`, the output buffer and workspaces are padded to complete Cube tiles, occupying less than one extra tile of rows (at most 255). The return value is still `[T,5120]`.
 - All inputs must be contiguous, reside on the same NPU, and match the shapes and dtypes in the parameter table. The two weight stages can independently use ND or NZ, and scales are always ND.
 - NZ refers to a private tensor produced by `torch_npu.npu_format_cast(weight_kn,29)` that keeps the logical `(K,N)` axes; it is not a normal ND tensor with an extra packing dimension.
-- The entry only checks the effective activation dimensions and identifies the layout from the logical weight axes. It does not scan each tensor's dtype, device, stride, or private format. Callers must guarantee these contracts when loading weights and cannot rely on the entry to detect every invalid input.
+- The entry validates the dtype, rank, and shape of the weights and scales; see [Entry Validation](#entry-validation) for the exact rules. Device, stride, contiguity, and private format are still not scanned, and callers must guarantee that part of the contract when loading weights.
 - When loading scales from a uint8 file, use `.view(torch.float8_e8m0fnu)` to restore the bit pattern; do not perform numeric conversion.
 - `x` must be finite and not too large. When `|x|` is too large, the results of the two Matmul stages exceed the BF16 range; when `x` is close to the BF16 maximum, the intermediate result of inverse RoPE also overflows. In these cases the output is undefined and correctness is not guaranteed. The output may be finite values or all zeros instead of NaN/Inf, so NaN/Inf checks cannot detect it. Measured with weights in `[-2, 2]` and unit scales: the output matches the native chain bit-exactly for `|x| <= 1e34` and starts to deviate at `|x| = 1e35`.
 - The current implementation provides forward only, not backward.
+
+### Entry Validation
+
+On every call the entry validates the dtype and rank of the weights and scales, as well as the full shape determined by the weight layout. Only tensor metadata is compared; no element is scanned and the device is not synchronized. These checks are explicit because an invalid input cannot be told apart from a valid one by bit width or numel:
+
+| Input | Validation | Silent misreading that is rejected |
+| :--- | :--- | :--- |
+| woa | Must be FLOAT8_E4M3FN and 3-D, with shape `[NG,1024,4096]` (ND) or `[NG,4096,1024]` (NZ) | A rank-2 `[1024,4096]` (NG=1) passes the numel view of the ND layout |
+| wob | Must be FLOAT8_E4M3FN and 2-D, with shape `[5120,NG*1024]` (ND) or `[NG*1024,5120]` (NZ) | Mismatched rank or layout |
+| descale_woa | Must be FLOAT8_E8M0FNU and 4-D: `[NG,1024,64,2]` with ND weights, `[NG,64,1024,2]` with NZ weights | A dtype of bool/int8 is one byte wide like E8M0, so `.view(uint8)` silently accepts it; a scale in NZ axis order combined with ND weights has the same shape but a different byte order |
+| descale_wob | Must be FLOAT8_E8M0FNU and 3-D: `[5120,NG*16,2]` with ND weights, `[NG*16,5120,2]` with NZ weights | Same as above |
+
+A dtype mismatch raises `TypeError`; a rank or shape mismatch raises `ValueError`. The error message names the parameter and the expected and actual shapes. Meta and PrivateUse1 share the same validation function, so the tracing stage of `torch.compile` rejects these inputs as well.
+
+```python
+# Valid: NZ weights with scales in NZ axis order; invalid: NZ weights with a scale in ND axis order
+sa_kn = sa_nd.view(torch.uint8).cpu().permute(0, 2, 1, 3).contiguous().npu().view(torch.float8_e8m0fnu)
+attn_epilogue(x, wa_nz, wb_nz, sa_kn, sb_kn, sin, cos)          # passes
+attn_epilogue(x, wa_nz, wb_nz, sa_nd, sb_kn, sin, cos)          # ValueError: descale_woa must be ...
+```
 
 ## Calling Instructions
 
@@ -88,7 +108,7 @@ Each group contains 8 heads, with fixed `F=4096`, `O_LORA=1024`, and `DIM=5120`.
 | PyTorch API | [torchapi_attn_epilogue_en.md](docs/torchapi_attn_epilogue_en.md) | Calls the AttnEpilogue operator through `cann_ops_transformer.attn_epilogue`, including the full prototype, parameters, return value, and examples. |
 | Direct DSL call | [op_dsl/attn_epilogue.py](op_dsl/attn_epilogue.py) | Adds `attention/attn_epilogue/op_dsl` to `PYTHONPATH` and calls the DSL implementation through `from attn_epilogue import attn_epilogue`. |
 | Graph mode | [Graph Mode](#graph-mode) | Calls through `torch.npu.NPUGraph` or the `npugraph_ex` backend of `torch.compile`. |
-| Unit test | [tests/pytest](tests/pytest) | Six NPU precision cases and two Meta cases. |
+| Unit test | [tests/pytest](tests/pytest) | Fifteen NPU precision cases, host-side pad checks, two Meta cases, and the entry-validation cases. |
 
 ### Pre-converting ND Weights to Private NZ
 
@@ -155,7 +175,7 @@ In this case, update data through fixed input buffers and keep the storage addre
 
 ### Testing
 
-The in-repo test is [test_attn_epilogue_dsl.py](tests/pytest/test_attn_epilogue_dsl.py): twelve NPU precision cases cover the three NG values, ND/NZ, small tail blocks, MM2 M-tail tiles at large T (T=257 to 6953), NPUGraph, and one npugraph_ex regression; host-side checks verify that the output row pad keeps every full MM2 Fixpipe tile in bounds (including a tiling sweep), plus two Meta cases. It does not include performance collection, large-T precision sweeps, external `cann_ops_*` dependencies, or full compilation tasks, and does not modify public CI configuration.
+The in-repo test is [test_attn_epilogue_dsl.py](tests/pytest/test_attn_epilogue_dsl.py): fifteen NPU precision cases cover the three NG values, ND/NZ and mixed layouts, small tail blocks, MM2 M-tail tiles at large T (T=257 to 6953), NPUGraph, and one npugraph_ex regression; host-side checks verify that the output row pad keeps every full MM2 Fixpipe tile in bounds (including a tiling sweep), plus two Meta cases. Entry validation is covered separately by [test_attn_epilogue_validation.py](tests/pytest/test_attn_epilogue_validation.py): it uses metadata only and does not require an NPU; the rejection cases include bool/int8 scales, a rank-2 weight, and ND weights combined with a scale in NZ axis order, and it also contains acceptance cases for ND/NZ/mixed layouts. It does not include performance collection, large-T precision sweeps, external `cann_ops_*` dependencies, or full compilation tasks, and does not modify public CI configuration.
 
 ```bash
 # Use the repository's common markers to select the CPU / NPU stages.

@@ -192,6 +192,21 @@ def _as_nz(weights):
     return *packed, sa, sb
 
 
+def _mixed_weights(weights, first_nz):
+    """Convert exactly one projection to private NZ; the other stays ND."""
+    wa, wb, sa, sb = weights
+    e8 = torch.float8_e8m0fnu
+    if first_nz:
+        kn = wa.view(torch.uint8).cpu().transpose(-2, -1).contiguous().npu()
+        wa = torch_npu.npu_format_cast(kn.view(torch.float8_e4m3fn), 29)
+        sa = sa.view(torch.uint8).cpu().permute(0, 2, 1, 3).contiguous().npu().view(e8)
+    else:
+        kn = wb.view(torch.uint8).cpu().transpose(-2, -1).contiguous().npu()
+        wb = torch_npu.npu_format_cast(kn.view(torch.float8_e4m3fn), 29)
+        sb = sb.view(torch.uint8).cpu().permute(1, 0, 2).contiguous().npu().view(e8)
+    return wa, wb, sa, sb
+
+
 @pytest.mark.npu
 @pytest.mark.parametrize(
     "t,ng,nz",
@@ -245,6 +260,28 @@ def test_attn_epilogue(t, ng, nz):
             )
 
 
+@pytest.mark.npu
+@pytest.mark.parametrize(
+    "t,ng,first_nz",
+    [
+        pytest.param(1032, 1, True, id="ng1_mixed_woa_nz_t1032"),
+        pytest.param(1032, 1, False, id="ng1_mixed_wob_nz_t1032"),
+        pytest.param(1240, 2, True, id="ng2_mixed_woa_nz_t1240"),
+    ],
+)
+def test_attn_epilogue_mixed(t, ng, first_nz):
+    """One NZ and one ND weight share one L1 view; the stripe budget must cover it."""
+    torch.npu.set_device(0)
+    x, sin, cos = _inputs(t, ng)
+    weights = _weights(ng)
+    expected = _native(x, sin, cos, weights)
+    args = (*_mixed_weights(weights, first_nz), sin.npu(), cos.npu())
+    actual = op(x.npu(), *args)
+    torch.testing.assert_close(
+        actual.view(torch.int16).cpu(), expected.view(torch.int16).cpu(), rtol=0, atol=0
+    )
+
+
 @pytest.mark.parametrize("ng,nz", [(8, False), (2, True)])
 def test_meta(ng, nz):
     """Check output metadata using logical ND/NZ shapes without NPU access."""
@@ -289,6 +326,29 @@ def test_mm2_tail_pad_sweep():
                     m_pad = dsl.padded_tokens(t, ng, nz, nz, block_num)
                     full_tiles = (t + base_m - 1) // base_m * base_m
                     case = (t, ng, nz, block_num)
+                    assert m_pad % dsl.BASE_M_ALIGN == 0, case
+                    assert full_tiles <= m_pad < full_tiles + base_m, case
+
+
+def test_mm2_tail_pad_follows_the_launch_tiling_for_mixed_layouts():
+    """A mixed ND/NZ layout launches with split_layout=True; the pad must use that tile.
+
+    The L1 copy stripes of a mixed layout are budgeted when the tile is selected, so
+    gm_out has to own every row of the last full Fixpipe tile of the tile the kernel
+    really uses, not of the tile a same-layout call would get.
+    """
+    dsl = _op_dsl_module()
+    tokens = [*range(1, 601), *range(608, 8193, 16)]
+    for ng in (1, 2, 8):
+        for first_nz, second_nz in ((True, False), (False, True)):
+            for block_num in (28, 32):
+                for t in tokens:
+                    base_m = dsl.tiling_for_cores(
+                        block_num, t=t, ng=ng, nz=True, split_layout=True
+                    )[0]
+                    m_pad = dsl.padded_tokens(t, ng, first_nz, second_nz, block_num)
+                    full_tiles = (t + base_m - 1) // base_m * base_m
+                    case = (t, ng, first_nz, second_nz, block_num)
                     assert m_pad % dsl.BASE_M_ALIGN == 0, case
                     assert full_tiles <= m_pad < full_tiles + base_m, case
 

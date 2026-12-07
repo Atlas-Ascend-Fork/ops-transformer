@@ -19,14 +19,76 @@ _SCRATCH = OrderedDict()
 _CACHE_LIMIT = 8
 
 
-def _projection_shape(x, woa, wob):
-    """Read static dispatch metadata; callers supply tensors matching the documented contract."""
-    from .op_dsl.attn_epilogue import DIM, HEAD_DIM, O_LORA
+def _projection_shape(x, woa, wob, descale_woa, descale_wob):
+    """Validate the documented weight/scale contract and return the dispatch metadata.
 
-    t, heads, dim = x.shape
-    if t < 1 or heads not in (8, 16, 64) or dim != HEAD_DIM:
+    Only rank, shape and dtype are inspected; device, stride and private-format
+    scans stay out of the entry so valid calls keep the same graph path.  The
+    checks are required because the failing inputs are byte-identical to valid
+    ones: ``bool``/``int8`` scales are one byte like E8M0, a 2-D ND weight
+    satisfies the numel view, and NZ-ordered scales fit the ND view as well.
+    """
+    from .op_dsl.attn_epilogue import DIM, F, HEAD_DIM, MX_DIVISOR, O_LORA
+
+    if x.ndim != 3 or x.shape[1] not in (8, 16, 64) or x.shape[2] != HEAD_DIM:
         raise ValueError("x must have shape (T>=1, H, 512), H in (8, 16, 64)")
-    return t, heads // 8, woa.shape[-1] == O_LORA, wob.shape[-1] == DIM
+    t, heads, _ = x.shape
+    if t < 1:
+        raise ValueError("x must have shape (T>=1, H, 512), H in (8, 16, 64)")
+    ng = heads // 8
+    k2 = ng * O_LORA
+
+    if woa.dtype != torch.float8_e4m3fn:
+        raise TypeError("woa must be float8_e4m3fn")
+    if wob.dtype != torch.float8_e4m3fn:
+        raise TypeError("wob must be float8_e4m3fn")
+    if descale_woa.dtype != torch.float8_e8m0fnu:
+        raise TypeError("descale_woa must be float8_e8m0fnu")
+    if descale_wob.dtype != torch.float8_e8m0fnu:
+        raise TypeError("descale_wob must be float8_e8m0fnu")
+
+    if tuple(woa.shape) == (ng, F, O_LORA):
+        first_nz = True
+    elif tuple(woa.shape) == (ng, O_LORA, F):
+        first_nz = False
+    else:
+        raise ValueError(
+            f"woa must be ({ng}, {O_LORA}, {F}) for ND or ({ng}, {F}, {O_LORA}) "
+            f"for NZ weights, got {tuple(woa.shape)}"
+        )
+    if tuple(wob.shape) == (k2, DIM):
+        second_nz = True
+    elif tuple(wob.shape) == (DIM, k2):
+        second_nz = False
+    else:
+        raise ValueError(
+            f"wob must be ({DIM}, {k2}) for ND or ({k2}, {DIM}) for NZ weights, "
+            f"got {tuple(wob.shape)}"
+        )
+
+    want_woa_scale = (
+        (ng, F // MX_DIVISOR, O_LORA, 2)
+        if first_nz
+        else (ng, O_LORA, F // MX_DIVISOR, 2)
+    )
+    if tuple(descale_woa.shape) != want_woa_scale:
+        raise ValueError(
+            "descale_woa must be "
+            f"({ng}, {O_LORA}, {F // MX_DIVISOR}, 2) for ND weights or "
+            f"({ng}, {F // MX_DIVISOR}, {O_LORA}, 2) for NZ weights, "
+            f"got {tuple(descale_woa.shape)}"
+        )
+    want_wob_scale = (
+        (k2 // MX_DIVISOR, DIM, 2) if second_nz else (DIM, k2 // MX_DIVISOR, 2)
+    )
+    if tuple(descale_wob.shape) != want_wob_scale:
+        raise ValueError(
+            "descale_wob must be "
+            f"({DIM}, {k2 // MX_DIVISOR}, 2) for ND weights or "
+            f"({k2 // MX_DIVISOR}, {DIM}, 2) for NZ weights, "
+            f"got {tuple(descale_wob.shape)}"
+        )
+    return t, ng, first_nz, second_nz
 
 
 def _get_scratch(device, t, capture, ng, m):
@@ -69,8 +131,9 @@ get_as_library().define(
 def _attn_epilogue_meta(x, woa, wob, descale_woa, descale_wob, rope_sin, rope_cos):
     from .op_dsl.attn_epilogue import DIM
 
-    del woa, wob, descale_woa, descale_wob, rope_sin, rope_cos
-    return torch.empty((x.shape[0], DIM), dtype=torch.bfloat16, device="meta")
+    del rope_sin, rope_cos
+    t, _, _, _ = _projection_shape(x, woa, wob, descale_woa, descale_wob)
+    return torch.empty((t, DIM), dtype=torch.bfloat16, device="meta")
 
 
 @impl(get_as_library(), "attn_epilogue", "PrivateUse1")
@@ -86,8 +149,9 @@ def attn_epilogue(
     """Project BF16 [T, NG*8, 512] to [T, 5120] using prequantized ND/NZ weights.
 
     The caller supplies contiguous tensors on one NPU with the shapes/dtypes
-    documented in README. Only activation dimensions are checked here; tensor
-    metadata and private-format scans are intentionally absent from the hot path.
+    documented in README.  The entry validates the rank, shape and dtype of the
+    weights and scales (metadata only); device, stride and private-format scans
+    remain the caller's responsibility.
     """
     from .op_dsl.attn_epilogue import (
         DIM,
@@ -99,7 +163,9 @@ def attn_epilogue(
         padded_tokens,
     )
 
-    t, ng, first_nz, second_nz = _projection_shape(x, woa, wob)
+    t, ng, first_nz, second_nz = _projection_shape(
+        x, woa, wob, descale_woa, descale_wob
+    )
     block_num = core_budget()
     m = padded_tokens(t, ng, first_nz, second_nz, block_num)
     with torch.npu.device(x.device):
