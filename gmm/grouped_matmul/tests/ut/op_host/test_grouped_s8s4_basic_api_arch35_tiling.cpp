@@ -15,6 +15,7 @@
 #include "../../../op_kernel/arch35/weight_quant_basic_block/weight_quant_tiling_key.h"
 #include "gmm_csv_ge_parse_utils.h"
 #include "tiling_case_executor.h"
+#include "op_host/util/op_const_def.h"
 
 namespace {
 using TensorDescription = gert::TilingContextPara::TensorDescription;
@@ -53,6 +54,8 @@ struct S8S4Case {
     ge::DataType weightDtype = ge::DT_INT4;
     ge::DataType outDtype = ge::DT_BF16;
     ge::Format weightFormat = ge::FORMAT_ND;
+    bool transposeX = false;
+    bool transposeWeight = false;
     bool hasBias = true;
     bool hasOffset = false;
     bool hasAntiquantScale = false;
@@ -88,8 +91,8 @@ std::vector<OpAttr> MakeAttrs(const S8S4Case& param)
     return {
         {"split_item", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.splitItem)},
         {"dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
-        {"transpose_weight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
-        {"transpose_x", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        {"transpose_weight", Ops::Transformer::AnyValue::CreateFrom<bool>(param.transposeWeight)},
+        {"transpose_x", Ops::Transformer::AnyValue::CreateFrom<bool>(param.transposeX)},
         {"group_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
         {"group_list_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.groupListTypeAttr)},
         {"act_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -115,6 +118,9 @@ optiling::GMMCompileInfo MakeCompileInfo()
 
 gert::TilingContextPara MakeContext(const S8S4Case& param, optiling::GMMCompileInfo* compileInfo)
 {
+    const char* npuArch = compileInfo->npuArch == Ops::Base::DAV_9201 ? "9201" :
+                          compileInfo->npuArch == Ops::Base::DAV_9202 ? "9202" :
+                                                                        "3510";
     const std::string socInfoString =
         std::string(R"({"hardware_info":{"BT_SIZE":0,"load3d_constraints":"1",)"
                     R"("Intrinsic_fix_pipe_l0c2out":false,"Intrinsic_data_move_l12ub":true,)"
@@ -124,7 +130,7 @@ gert::TilingContextPara MakeContext(const S8S4Case& param, optiling::GMMCompileI
         R"(,"L1_SIZE":)" + std::to_string(compileInfo->l1Size) + R"(,"L0A_SIZE":)" +
         std::to_string(compileInfo->l0ASize) + R"(,"L0B_SIZE":)" + std::to_string(compileInfo->l0BSize) +
         R"(,"L0C_SIZE":)" + std::to_string(compileInfo->l0CSize) + R"(,"CORE_NUM":)" +
-        std::to_string(compileInfo->aicNum) + R"(,"socVersion":"3510"}})";
+        std::to_string(compileInfo->aicNum) + R"(,"npuArch":")" + npuArch + R"("}})";
     std::vector<int64_t> weightOriginShape = {param.groupNum, param.k, param.n};
     std::vector<int64_t> weightStorageShape = weightOriginShape;
     if (param.weightFormat == ge::FORMAT_FRACTAL_NZ) {
@@ -219,10 +225,11 @@ gert::TilingContextPara MakeContext(const S8S4Case& param, optiling::GMMCompileI
                                                         1U};
         const std::vector<uint32_t> outputInstanceNum = {param.multiOutput ? 2U : 1U};
         return gert::TilingContextPara("GroupedMatmul", flatInputs, outputs, MakeAttrs(param), inputInstanceNum,
-                                       outputInstanceNum, compileInfo, "3510", 32, 262144, 4096, socInfoString);
+                                       outputInstanceNum, compileInfo, npuArch, compileInfo->aicNum,
+                                       compileInfo->ubSize, 4096, socInfoString);
     }
-    return gert::TilingContextPara("GroupedMatmul", inputs, outputs, MakeAttrs(param), compileInfo, "3510", 32, 262144,
-                                   4096, socInfoString);
+    return gert::TilingContextPara("GroupedMatmul", inputs, outputs, MakeAttrs(param), compileInfo, npuArch,
+                                   compileInfo->aicNum, compileInfo->ubSize, 4096, socInfoString);
 }
 
 bool ExecuteS8S4Tiling(const S8S4Case& param, TilingInfo& tilingInfo)
@@ -875,6 +882,134 @@ TEST(GroupedS8S4BasicApiArch35Tiling, RejectsMultiOutputTensorList)
     TilingInfo tilingInfo;
     EXPECT_FALSE(ExecuteS8S4Tiling(param, tilingInfo));
 }
+
+TEST(GroupedS8S4BasicApiArch35Tiling, Dav9201PerGroupUsesOneVectorPerCube)
+{
+    for (const auto weightFormat : {ge::FORMAT_ND, ge::FORMAT_FRACTAL_NZ}) {
+        for (const auto weightDtype : {ge::DT_INT4, ge::DT_INT32}) {
+            for (const auto outDtype : {ge::DT_FLOAT16, ge::DT_BF16}) {
+                S8S4Case param;
+                param.m = 257; // Exercise a tail after two full 128-row tiles.
+                param.weightFormat = weightFormat;
+                param.weightDtype = weightDtype;
+                param.outDtype = outDtype;
+                auto compileInfo = MakeCompileInfo();
+                compileInfo.npuArch = Ops::Base::DAV_9201;
+                compileInfo.aivNum = compileInfo.aicNum;
+                TilingInfo tilingInfo;
+                ASSERT_TRUE(ExecuteS8S4TilingWithCompileInfo(param, compileInfo, tilingInfo));
+                EXPECT_EQ(tilingInfo.tilingKey, GetExpectedS8S4TilingKey(weightFormat, WQGMM_PER_GROUP));
+                const auto* data = GetTilingData(tilingInfo);
+                ASSERT_NE(data, nullptr);
+                EXPECT_EQ(data->mmTilingData.baseM, 128U);
+                EXPECT_EQ(data->mmTilingData.baseN, 256U);
+                EXPECT_EQ(data->s8s4Params.tileWorkspaceStrideBytes, AlignWorkspace(128UL * 256UL * 2UL));
+                EXPECT_EQ(data->s8s4Params.tileWorkspaceSizeBytes,
+                          compileInfo.aicNum * data->s8s4Params.tileWorkspaceStrideBytes);
+                EXPECT_EQ(data->s8s4Params.quantGroupSize, 256U);
+                EXPECT_EQ(data->s8s4Params.enableWeightPreprocess, 1U);
+                EXPECT_EQ(data->s8s4Params.rowSumSizeBytes, 0U);
+            }
+        }
+    }
+}
+
+TEST(GroupedS8S4BasicApiArch35Tiling, Dav9201EpilogueUbBoundary)
+{
+    S8S4Case param;
+    auto compileInfo = MakeCompileInfo();
+    compileInfo.npuArch = Ops::Base::DAV_9201;
+    compileInfo.aivNum = compileInfo.aicNum;
+    compileInfo.ubSize = 130UL * 1024UL;
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteS8S4TilingWithCompileInfo(param, compileInfo, tilingInfo));
+    --compileInfo.ubSize;
+    EXPECT_FALSE(ExecuteS8S4TilingWithCompileInfo(param, compileInfo, tilingInfo));
+}
+
+TEST(GroupedS8S4BasicApiArch35Tiling, Dav9201PreservesTransposeRestrictions)
+{
+    auto compileInfo = MakeCompileInfo();
+    compileInfo.npuArch = Ops::Base::DAV_9201;
+    compileInfo.aivNum = compileInfo.aicNum;
+    for (const bool transposeX : {false, true}) {
+        S8S4Case param;
+        param.transposeX = transposeX;
+        param.transposeWeight = !transposeX;
+        TilingInfo tilingInfo;
+        EXPECT_FALSE(ExecuteS8S4TilingWithCompileInfo(param, compileInfo, tilingInfo));
+    }
+}
+
+TEST(GroupedS8S4BasicApiArch35Tiling, Dav9201PerChannelOffsetAndRowSumWorkspace)
+{
+    S8S4Case param;
+    param.hasOffset = true;
+    param.scaleGroupNum = 1;
+    param.outDtype = ge::DT_FLOAT16;
+    param.weightFormat = ge::FORMAT_FRACTAL_NZ;
+    auto compileInfo = MakeCompileInfo();
+    compileInfo.npuArch = Ops::Base::DAV_9201;
+    compileInfo.aivNum = compileInfo.aicNum;
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteS8S4TilingWithCompileInfo(param, compileInfo, tilingInfo));
+    const auto* data = GetTilingData(tilingInfo);
+    ASSERT_NE(data, nullptr);
+    EXPECT_EQ(data->mmTilingData.baseM, 128U);
+    EXPECT_EQ(tilingInfo.tilingKey, S8S4_NZ_PERCHANNEL_TILING_KEY);
+    EXPECT_EQ(data->s8s4Params.rowSumSizeBytes, AlignWorkspace(param.m * sizeof(float)));
+}
+
+TEST(GroupedS8S4BasicApiArch35Tiling, Dav9202PerGroupAndPerChannelUseOneVectorPerCube)
+{
+    for (const auto weightFormat : {ge::FORMAT_ND, ge::FORMAT_FRACTAL_NZ}) {
+        for (const auto weightDtype : {ge::DT_INT4, ge::DT_INT32}) {
+            for (const bool hasOffset : {false, true}) {
+                S8S4Case param;
+                param.m = 257;
+                param.weightFormat = weightFormat;
+                param.weightDtype = weightDtype;
+                param.outDtype = ge::DT_FLOAT16;
+                param.hasOffset = hasOffset;
+                param.scaleGroupNum = hasOffset ? 1 : 4;
+                auto compileInfo = MakeCompileInfo();
+                compileInfo.npuArch = Ops::Base::DAV_9202;
+                compileInfo.aivNum = compileInfo.aicNum;
+                TilingInfo tilingInfo;
+                ASSERT_TRUE(ExecuteS8S4TilingWithCompileInfo(param, compileInfo, tilingInfo));
+                const auto quantType = hasOffset ? WQGMM_PER_CHANNEL : WQGMM_PER_GROUP;
+                EXPECT_EQ(tilingInfo.tilingKey, GetExpectedS8S4TilingKey(weightFormat, quantType));
+                const auto* data = GetTilingData(tilingInfo);
+                ASSERT_NE(data, nullptr);
+                EXPECT_EQ(data->mmTilingData.baseM, 128U);
+                EXPECT_EQ(data->s8s4Params.tileWorkspaceStrideBytes, AlignWorkspace(128UL * 256UL * 2UL));
+                EXPECT_EQ(data->s8s4Params.tileWorkspaceSizeBytes,
+                          compileInfo.aicNum * data->s8s4Params.tileWorkspaceStrideBytes);
+                const uint64_t expectedRowSum = hasOffset ? AlignWorkspace(param.m * sizeof(float)) : 0UL;
+                EXPECT_EQ(data->s8s4Params.rowSumSizeBytes, expectedRowSum);
+            }
+        }
+    }
+}
+
+TEST(GroupedS8S4BasicApiArch35Tiling, Dav9202EpilogueUbBoundary)
+{
+    for (const bool hasOffset : {false, true}) {
+        S8S4Case param;
+        param.hasOffset = hasOffset;
+        param.scaleGroupNum = hasOffset ? 1 : 4;
+        param.outDtype = ge::DT_FLOAT16;
+        auto compileInfo = MakeCompileInfo();
+        compileInfo.npuArch = Ops::Base::DAV_9202;
+        compileInfo.aivNum = compileInfo.aicNum;
+        compileInfo.ubSize = 130UL * 1024UL;
+        TilingInfo tilingInfo;
+        ASSERT_TRUE(ExecuteS8S4TilingWithCompileInfo(param, compileInfo, tilingInfo));
+        --compileInfo.ubSize;
+        EXPECT_FALSE(ExecuteS8S4TilingWithCompileInfo(param, compileInfo, tilingInfo));
+    }
+}
+
 } // namespace
 
 TEST(GroupedS8S4BasicApiArch35Tiling, RejectsNormalNzStorageForSpecialEknView)

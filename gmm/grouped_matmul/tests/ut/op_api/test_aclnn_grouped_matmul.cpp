@@ -31,6 +31,7 @@
 #include "op_api_ut_common/op_api_ut.h"
 #include "op_api_ut_common/tensor_desc.h"
 #include "opdev/platform.h"
+#include "op_host/util/op_const_def.h"
 #include "gmm_csv_acl_parse_utils.h"
 
 using namespace std;
@@ -683,10 +684,12 @@ TEST(GroupedMatmulS8S4OpApiChecker, RejectsInvalidSpecialFormatFlag)
 
 struct S8S4PublicApiCase {
     std::string name;
+    NpuArch npuArch = Ops::Base::DAV_3510;
     gmm::GMMApiVersion api = gmm::GMMApiVersion::V5;
     aclFormat format = ACL_FORMAT_ND;
     bool hasOffset = false;
     bool packed = false;
+    bool int64Scale = false;
     std::vector<int64_t> tuning;
     int64_t quantGroupSize = 256;
     bool invertLayout = false;
@@ -704,7 +707,8 @@ aclnnStatus RunS8S4PublicApiCase(const S8S4PublicApiCase& testCase)
     const int64_t packing = testCase.packed ? 8 : 1;
     const std::vector<int64_t> weightShape = testCase.invertLayout ? std::vector<int64_t>{2, 256, 1024 / packing} :
                                                                      std::vector<int64_t>{2, 1024, 256 / packing};
-    const std::vector<int64_t> storageShape = testCase.format == ACL_FORMAT_FRACTAL_NZ ?
+    const bool nzFormat = testCase.format == ACL_FORMAT_FRACTAL_NZ || testCase.format == ACL_FORMAT_FRACTAL_NZ_C0_4;
+    const std::vector<int64_t> storageShape = nzFormat ?
                                                   (specialLayout ? std::vector<int64_t>{2, 32, 16, 16, 32 / packing} :
                                                                    std::vector<int64_t>{2, 8, 64, 16, 32 / packing}) :
                                                   weightShape;
@@ -713,8 +717,9 @@ aclnnStatus RunS8S4PublicApiCase(const S8S4PublicApiCase& testCase)
                                          std::vector<std::vector<int64_t>>(testCase.weightCount, storageShape))
                       .ToAclType();
     auto bias = BuildAclTensorListDesc("2:256", "FLOAT", "ND").ToAclType();
-    auto scale =
-        BuildAclTensorListDesc((testCase.hasOffset || special) ? "2:1:256" : "2:4:256", "UINT64", "ND").ToAclType();
+    auto scale = BuildAclTensorListDesc((testCase.hasOffset || special) ? "2:1:256" : "2:4:256",
+                                        testCase.int64Scale ? "INT64" : "UINT64", "ND")
+                     .ToAclType();
     auto offset = BuildAclTensorListDesc("2:1:256", "FLOAT", "ND").ToAclType();
     auto perToken = BuildAclTensorListDesc({{testCase.m}}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
     auto out = BuildAclTensorListDesc({{testCase.m, 256}}, testCase.hasOffset ? ACL_FLOAT16 : ACL_BF16, ACL_FORMAT_ND)
@@ -743,8 +748,12 @@ aclnnStatus RunS8S4PublicApiCase(const S8S4PublicApiCase& testCase)
         }
         EXPECT_EQ((*weight)[0]->GetDataType(), op::DataType::DT_INT4);
         EXPECT_EQ((*weight)[0]->GetViewShape().GetDim(2), 256);
-        if (testCase.format == ACL_FORMAT_FRACTAL_NZ) {
+        if (nzFormat) {
             EXPECT_EQ((*weight)[0]->GetStorageShape().GetDim(4), 32);
+        }
+        if (testCase.format == ACL_FORMAT_FRACTAL_NZ_C0_4) {
+            EXPECT_EQ((*weight)[0]->GetStorageFormat(), op::Format::FORMAT_FRACTAL_NZ);
+            EXPECT_EQ((*scale)[0]->GetDataType(), op::DataType::DT_UINT64);
         }
     }
     if (executor != nullptr) {
@@ -756,6 +765,48 @@ aclnnStatus RunS8S4PublicApiCase(const S8S4PublicApiCase& testCase)
 std::vector<S8S4PublicApiCase> BuildS8S4PublicApiCases()
 {
     std::vector<S8S4PublicApiCase> cases;
+    // PTA INT32 carriers retain format 53 after packing on DAV_9201/DAV_9202.
+    // Exercise public-entry unpack + normalization, including INT64 scale carriers,
+    // and verify quantGroupSize=256 enforcement across both NpuArch targets.
+    for (const auto npuArch : {Ops::Base::DAV_9201, Ops::Base::DAV_9202}) {
+        const std::string archPrefix = npuArch == Ops::Base::DAV_9201 ? "Dav9201" : "Dav9202";
+        for (auto api : {gmm::GMMApiVersion::V5, gmm::GMMApiVersion::WeightNz}) {
+            for (bool int64Scale : {false, true}) {
+                S8S4PublicApiCase testCase;
+                testCase.name = archPrefix + "NzC04" + (api == gmm::GMMApiVersion::V5 ? "V5" : "WeightNz") +
+                                (int64Scale ? "Int64Scale" : "Uint64Scale");
+                testCase.npuArch = npuArch;
+                testCase.api = api;
+                testCase.format = ACL_FORMAT_FRACTAL_NZ_C0_4;
+                testCase.packed = true;
+                testCase.int64Scale = int64Scale;
+                testCase.expected = api == gmm::GMMApiVersion::WeightNz ? ACLNN_SUCCESS : ACLNN_ERR_PARAM_INVALID;
+                cases.push_back(testCase);
+            }
+        }
+        S8S4PublicApiCase invalidNd;
+        invalidNd.name = archPrefix + "WeightNzRejectsNd";
+        invalidNd.npuArch = npuArch;
+        invalidNd.api = gmm::GMMApiVersion::WeightNz;
+        invalidNd.packed = true;
+        invalidNd.expected = ACLNN_ERR_PARAM_INVALID;
+        cases.push_back(invalidNd);
+        for (bool packed : {false, true}) {
+            for (int64_t groupSize : std::vector<int64_t>{-1, 0, 64, 512}) {
+                S8S4PublicApiCase badGroup;
+                badGroup.npuArch = npuArch;
+                badGroup.api = gmm::GMMApiVersion::WeightNz;
+                badGroup.format = ACL_FORMAT_FRACTAL_NZ;
+                badGroup.hasOffset = false;
+                badGroup.packed = packed;
+                badGroup.quantGroupSize = groupSize;
+                badGroup.expected = ACLNN_ERR_PARAM_INVALID;
+                badGroup.name = archPrefix + "BadQuantGroupSize_Pergroup" + (packed ? "_Int32_" : "_Int4_") +
+                                (groupSize < 0 ? "Minus1" : std::to_string(groupSize));
+                cases.push_back(badGroup);
+            }
+        }
+    }
     const std::vector<std::vector<int64_t>> tuningValues = {{}, {0}, {0, 0}, {0, 1}, {32, 0}, {32, 1}, {0, -1}, {0, 2}};
     const std::vector<std::string> tuningNames = {"Null",         "Token0",       "Flag0",      "Flag1",
                                                   "Token32Flag0", "Token32Flag1", "FlagMinus1", "Flag2"};
@@ -881,20 +932,19 @@ class GroupedMatmulS8S4PublicApiMatrix : public testing::TestWithParam<S8S4Publi
 protected:
     void SetUp() override
     {
-        previousSoc_ = op::GetCurrentPlatformInfo().GetSocVersion();
         previousStub_ = GroupedMatmulInferShapeStubEnabled();
-        op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+        archGuard_ = std::make_unique<op::ScopedPlatformNpuArch>(GetParam().npuArch);
         GroupedMatmulInferShapeStubEnabled() = true;
     }
 
     void TearDown() override
     {
         GroupedMatmulInferShapeStubEnabled() = previousStub_;
-        op::SetPlatformSocVersion(previousSoc_);
+        archGuard_.reset();
     }
 
 private:
-    op::SocVersion previousSoc_ = op::SocVersion::ASCEND910B;
+    std::unique_ptr<op::ScopedPlatformNpuArch> archGuard_;
     bool previousStub_ = false;
 };
 

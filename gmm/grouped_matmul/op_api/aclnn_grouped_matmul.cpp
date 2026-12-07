@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include "common/include/op_host/op_const_def_transformer.h"
+#include "op_host/util/op_const_def.h"
 #include "gmm/common/op_api/gmm_tensor_storage_check.h"
 #include "aclnn_grouped_matmul.h"
 #include "aclnn_grouped_matmul_v2.h"
@@ -237,7 +238,7 @@ bool IsS8S4PseudoQuantDataFlow(const gmm::GroupedMatmulParams& gmmParams)
 
 bool IsS8S4PseudoQuantWeightNz(const aclTensorList* x, const aclTensorList* weight, const aclTensorList* scaleOptional)
 {
-    return op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 && x->Size() == 1 && (*x)[0] != nullptr &&
+    return IsNpuArch3510Series() && x->Size() == 1 && (*x)[0] != nullptr &&
            (*x)[0]->GetDataType() == DataType::DT_INT8 && weight->Size() == 1 && (*weight)[0] != nullptr &&
            (*weight)[0]->GetDataType() == DataType::DT_INT4 && scaleOptional != nullptr && scaleOptional->Size() == 1 &&
            (*scaleOptional)[0] != nullptr &&
@@ -3315,6 +3316,19 @@ static aclnnStatus PrepareGmmParams(gmm::GroupedMatmulParams& gmmParams, const a
     }
     const auto* perTokenScaleInput = gmmParams.perTokenScaleOptional;
     ResetEmptyTensor(gmmParams); // make empty tensor/tensorList nullptr
+    // V5 and WeightNz have already reinterpreted INT32 carriers as INT4.
+    // DAV_9201/DAV_9202 PTA may retain NZ_C0_4 (53) on that descriptor. Normalize
+    // the format before CheckParam and later NZ dispatch; preserve the expanded
+    // storage shape (C0=32) so tiling selects the correct preprocessing layout.
+    const auto curNpuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    if ((curNpuArch == Ops::Base::DAV_9201 || curNpuArch == Ops::Base::DAV_9202) &&
+        IsS8S4PseudoQuantDataFlow(gmmParams) && gmmParams.weight->Size() == 1) {
+        const auto* weight = (*gmmParams.weight)[0];
+        if (ge::GetPrimaryFormat(weight->GetStorageFormat()) == op::Format::FORMAT_FRACTAL_NZ_C0_4) {
+            CHECK_RET_CODE(SetSpecialNZTensorToNormalNZFormat(gmmParams.weight),
+                           "Normalize S8S4 weight NZ format failed.");
+        }
+    }
     auto checkerParams = gmmParams;
     if (IsS8S4PseudoQuantDataFlow(gmmParams)) {
         // Preserve the required S8S4 scale descriptor for validation, including empty tensors.

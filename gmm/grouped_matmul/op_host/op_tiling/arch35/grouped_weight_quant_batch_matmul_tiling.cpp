@@ -15,6 +15,7 @@
 #include "grouped_weight_quant_batch_matmul_tiling.h"
 #include <limits>
 #include "platform/platform_infos_def.h"
+#include "op_host/util/op_const_def.h"
 #include "op_host/tiling_templates_registry.h"
 #include "../../../op_kernel/arch35/weight_quant_basic_block/weight_quant_tiling_key.h"
 #include "mx_a8w4_pipeline_policy.h"
@@ -2643,14 +2644,16 @@ ge::graphStatus GroupedS8S4BasicApiTiling::ValidateFixedTileResources(uint64_t k
     const uint64_t l0bBytes = GmmConstant::DB_SIZE * baseKInt8Aligned * baseNCubeAligned;
     const uint64_t l0cBytes = baseMAligned * baseNCubeAligned * GmmConstant::DATA_SIZE_L0C;
 
-    const uint64_t vectorBaseM = CeilDiv(basicTiling_.baseM, GmmConstant::CORE_RATIO);
+    const uint64_t coreRatio = (npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) ?
+                                   GmmConstant::CORE_RATIO_9201 :
+                                   GmmConstant::CORE_RATIO;
+    const uint64_t vectorBaseM = CeilDiv(basicTiling_.baseM, coreRatio);
     const uint64_t dataTileBytes =
         CeilAlign(vectorBaseM * CeilAlign(basicTiling_.baseN * sizeof(uint16_t), GmmConstant::UB_ALIGN_SIZE),
                   GmmConstant::UB_ALIGN_SIZE);
     const uint64_t rowSumBytes = CeilAlign(vectorBaseM * sizeof(float), GmmConstant::UB_ALIGN_SIZE);
     const uint64_t offsetBytes = CeilAlign(basicTiling_.baseN * sizeof(float), GmmConstant::UB_ALIGN_SIZE);
     const uint64_t ubBytes = GmmConstant::NUM_HALF * (dataTileBytes + rowSumBytes) + offsetBytes;
-
     OP_CHECK_IF(l1StageBytes > l1HalfBytes || l0aBytes > aicoreParams_.l0aSize || l0bBytes > aicoreParams_.l0bSize ||
                     l0cBytes > aicoreParams_.l0cSize || ubBytes > aicoreParams_.ubSize,
                 OP_LOGE(context_->GetNodeName(),
@@ -2671,7 +2674,12 @@ ge::graphStatus GroupedS8S4BasicApiTiling::ValidateFixedTileResources(uint64_t k
 
 void GroupedS8S4BasicApiTiling::SetBasicBlock()
 {
-    const uint64_t preferredBaseM = dequantMode_ == DequantMode::SYMMETRIC_PER_GROUP ? S8S4_BASE_M : S8S4_ASYM_BASE_M;
+    // Keep the per-AIV UB footprint unchanged when one AIV handles the complete M tile.
+    const uint64_t coreRatio = (npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) ?
+                                   GmmConstant::CORE_RATIO_9201 :
+                                   GmmConstant::CORE_RATIO;
+    const uint64_t baseM = dequantMode_ == DequantMode::SYMMETRIC_PER_GROUP ? S8S4_BASE_M : S8S4_ASYM_BASE_M;
+    const uint64_t preferredBaseM = baseM / GmmConstant::CORE_RATIO * coreRatio;
     basicTiling_.baseM = CeilAlign(std::min(inputParams_.mSize, preferredBaseM), static_cast<uint64_t>(CUBE_BLOCK));
     basicTiling_.baseN =
         CeilAlign(std::min(inputParams_.nSize, static_cast<uint64_t>(S8S4_BASE_N)), static_cast<uint64_t>(CUBE_BLOCK));

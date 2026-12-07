@@ -76,9 +76,12 @@
     (ORIG_DTYPE_X == DT_INT8 && (ORIG_DTYPE_WEIGHT == DT_INT4 || ORIG_DTYPE_WEIGHT == DT_INT32)) || \
     (ORIG_DTYPE_X == DT_FLOAT8_E4M3FN && \
      (ORIG_DTYPE_WEIGHT == DT_FLOAT4_E2M1 || ORIG_DTYPE_WEIGHT == DT_FLOAT4_E1M2 || ORIG_DTYPE_WEIGHT == DT_FLOAT))
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202) && \
+    !(ORIG_DTYPE_X == DT_INT8 && (ORIG_DTYPE_WEIGHT == DT_INT4 || ORIG_DTYPE_WEIGHT == DT_INT32) && \
+      defined(ORIG_DTYPE_SCALE) && defined(DT_UINT64) && ORIG_DTYPE_SCALE == DT_UINT64)
 #define V9201_GMM_ANTI_QUANT_CUBE
 #else
+// UINT64 S8S4 on 9201/9202 reuses the W4->W8 preprocessing and Fixpipe Tensor API path.
 #define V310_GMM_ANTI_QUANT
 #endif
 #elif (defined(DT_HIFLOAT4) && \
