@@ -56,7 +56,8 @@ extern "C" {
  * @param [in] numHeadsQ: 计算属性，数据类型支持int64_t，Q的头数。
  * @param [in] numHeadsK: 计算属性，数据类型支持int64_t，K的头数。
  * @param [in] numHeadsV: 计算属性，数据类型支持int64_t，V的头数。
- * @param [in] normEps: 计算属性，数据类型支持double（下发前转 float），RMSNorm防除零epsilon，默认值1e-6。
+ * @param [in] normEps: 计算属性（必填，aclnn接口无缺省值），数据类型支持double（下发前转
+ * float），RMSNorm防除零epsilon，推荐取1e-6（算子IR属性norm_eps缺省为1e-6）。
  * @param [in] mropeSection: 计算属性，可选，数据类型支持aclIntArray（长度3），MRoPE三轴分段；
  * 传nullptr或空数组时退化为[D/2, 0, 0]，即标准RoPE。
  * @param [out] qOut: 计算输出张量，npu device侧的aclTensor，数据类型支持BF16，shape为[T, Hq, D]，数据格式支持ND。
