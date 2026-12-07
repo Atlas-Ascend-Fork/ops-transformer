@@ -18,7 +18,6 @@
 #include <graph/utils/type_utils.h>
 #include "log/log.h"
 #include "op_common/op_host/util/math_util.h"
-#include "register/op_def_registry.h"
 #include "tiling/platform/platform_ascendc.h"
 #include "compressor_grad_tiling.h"
 
@@ -615,8 +614,6 @@ ge::graphStatus CompressorGradTilingImpl::CheckAttrs() const
 
 ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistency() const
 {
-    auto coffD = static_cast<uint64_t>(coff_) * baseParams_.headDim;
-    const char* opName = context_->opName;
     // 段数维期望值：BSH 为 ceil(S/cmp_ratio)，TH 为 min(T, T/cmp_ratio + B)
     uint32_t compressSeqSize = 0U;
     if (context_->x.shape->GetStorageShape().GetDimNum() == COMPRESSOR_GRAD_DIM_NUM_2) {
@@ -625,6 +622,20 @@ ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistency() const
     } else {
         compressSeqSize = Ops::Base::CeilDiv(baseParams_.seqSize, baseParams_.cmpRatio);
     }
+    if (CheckShapeConsistencyCommon() != ge::GRAPH_SUCCESS ||
+        CheckShapeConsistencyLayoutTH(compressSeqSize) != ge::GRAPH_SUCCESS ||
+        CheckShapeConsistencyLayoutBSH(compressSeqSize) != ge::GRAPH_SUCCESS ||
+        CheckShapeConsistencyWeightGrad() != ge::GRAPH_SUCCESS ||
+        CheckShapeConsistencyDataGrad() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistencyCommon() const
+{
+    auto coffD = static_cast<uint64_t>(coff_) * baseParams_.headDim;
+    const char* opName = context_->opName;
     // 公共部分：cuSeqlens/seqUsed/startPos + wkv/wgate 的 hiddenSize 和 coff*headDim
     const ShapeCheckItem commonChecks[] = {
         {"cuSeqlens", context_->cuSeqlens.shape, COMPRESSOR_GRAD_DIM_INDEX_0, "batchSize+1", baseParams_.batchSize + 1},
@@ -638,7 +649,12 @@ ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistency() const
     if (CheckShapeList(opName, commonChecks, sizeof(commonChecks) / sizeof(commonChecks[0])) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
+    return ge::GRAPH_SUCCESS;
+}
 
+ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistencyLayoutTH(const uint32_t compressSeqSize) const
+{
+    const char* opName = context_->opName;
     if (context_->x.shape->GetStorageShape().GetDimNum() == COMPRESSOR_GRAD_DIM_NUM_2 &&
         context_->dCmpKv.shape->GetStorageShape().GetDimNum() == COMPRESSOR_GRAD_DIM_NUM_2 &&
         context_->softmaxScore.shape->GetStorageShape().GetDimNum() == COMPRESSOR_GRAD_DIM_NUM_3 &&
@@ -659,7 +675,12 @@ ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistency() const
             return ge::GRAPH_FAILED;
         }
     }
+    return ge::GRAPH_SUCCESS;
+}
 
+ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistencyLayoutBSH(const uint32_t compressSeqSize) const
+{
+    const char* opName = context_->opName;
     if (context_->x.shape->GetStorageShape().GetDimNum() == COMPRESSOR_GRAD_DIM_NUM_3 &&
         context_->dCmpKv.shape->GetStorageShape().GetDimNum() == COMPRESSOR_GRAD_DIM_NUM_3 &&
         context_->softmaxScore.shape->GetStorageShape().GetDimNum() == COMPRESSOR_GRAD_DIM_NUM_4 &&
@@ -684,7 +705,13 @@ ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistency() const
             return ge::GRAPH_FAILED;
         }
     }
+    return ge::GRAPH_SUCCESS;
+}
 
+ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistencyWeightGrad() const
+{
+    auto coffD = static_cast<uint64_t>(coff_) * baseParams_.headDim;
+    const char* opName = context_->opName;
     // 输出维校验：反向输出必须与对应输入同形（与前向 compressor CheckShapeConsistency 的输出维校验口径一致）
     //   d_wkv / d_wgate : [coff*headDim, hiddenSize]
     const ShapeCheckItem weightGradChecks[] = {
@@ -700,7 +727,13 @@ ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistency() const
         ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
+    return ge::GRAPH_SUCCESS;
+}
 
+ge::graphStatus CompressorGradTilingImpl::CheckShapeConsistencyDataGrad() const
+{
+    auto coffD = static_cast<uint64_t>(coff_) * baseParams_.headDim;
+    const char* opName = context_->opName;
     // d_ape 按 enable_ape 分类讨论：enable_ape=false 时算子跳过 dApe 计算（dApeOut 仍是必选输出，但内容无效，
     // 见 aclnnCompressorGrad.md 的 enableApe 说明），调用方可传占位 tensor，因此不校验其 shape；
     // enable_ape=true（缺省）时才会计算 dApe，要求 [cmp_ratio, coff*headDim]（见 infershape）。
