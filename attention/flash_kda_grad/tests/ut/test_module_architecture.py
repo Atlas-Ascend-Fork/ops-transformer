@@ -363,7 +363,9 @@ def _check_device_entry_routes(kernels):
                 assert calls[-2][1] == expected
                 assert calls[0][1][-1] is arguments["has_dht"]
                 if recompute:
-                    assert len(calls[1][1]) == 26
+                    # ABI v2 adds the stage-two sequence-length input, so the
+                    # reconstruction route forwards one more argument.
+                    assert len(calls[1][1]) == 27
                     assert calls[1][1][-2] is arguments["gm_owner_schedule"]
                     assert calls[1][1][-1] is arguments["round_u_pre"]
                     reset = full and masked and cube and not staged
@@ -404,13 +406,18 @@ def _check_execution_plans(host, dtypes):
         host._metadata, "metadata_host_info", lambda metadata: metadata.info
     ):
         for length, qh, vh, cores, gate, bound, recompute, expected in cases:
-            header = [0] * 8
+            chunks = (length + 63) // 64
+            header = [0] * 32
             header[host._metadata.HEADER_VALUE_HEADS] = vh
+            header[host._metadata.HEADER_QUERY_HEADS] = qh
+            header[host._metadata.HEADER_CORE_NUM] = cores
+            header[host._metadata.HEADER_HAS_MASKED] = int(
+                length == 0 or length % 64 != 0
+            )
+            header[host._metadata.HEADER_GRADIENT_SLOTS] = (chunks + 1) * vh
+            header[host._metadata.HEADER_PERSIST_BALANCED] = int(not expected[2])
             meta = types.SimpleNamespace(
-                info=types.SimpleNamespace(
-                    header=tuple(header),
-                    sequences=((0, length, (length + 63) // 64, 0),),
-                )
+                info=types.SimpleNamespace(header=tuple(header))
             )
             plan = host.make_backward_plan(
                 meta,
@@ -523,8 +530,8 @@ def _check_saved_input_contracts(g, checks, torch):
                                 if layout == "TND"
                                 else (1, 2, chunks, 128, 128)
                             )
-                            meta = tensor((8 + 7 * 2,), torch.int32)
-                            header = [0] * 8
+                            meta = tensor((1760,), torch.int32)
+                            header = [0] * 32
                             m = g._metadata
                             header[m.HEADER_MAGIC] = m.MAGIC
                             header[m.HEADER_ABI_VERSION] = m.ABI_VERSION
@@ -534,10 +541,15 @@ def _check_saved_input_contracts(g, checks, torch):
                             header[m.HEADER_STORAGE_LENGTH] = length
                             header[m.HEADER_CHUNK_COUNT] = chunks
                             header[m.HEADER_FLAGS] = 3 if layout == "TND" else 0
-                            meta.info = types.SimpleNamespace(
-                                header=tuple(header),
-                                sequences=((0, length, chunks, 0),),
-                            )
+                            header[m.HEADER_QUERY_HEADS] = 1
+                            header[m.HEADER_CORE_NUM] = 32
+                            header[m.HEADER_CHUNK_WORK] = max(chunks, 1)
+                            header[m.HEADER_STATE_PARTS] = 1
+                            header[m.HEADER_PERSIST_BALANCED] = 1
+                            header[m.HEADER_GRADIENT_SLOTS] = (chunks + 1) * 2
+                            header[m.HEADER_CAPACITY] = 1760
+                            header[m.HEADER_CORE_CAPACITY] = 36
+                            meta.info = types.SimpleNamespace(header=tuple(header))
                             args = dict(
                                 q=tensor(qs),
                                 k=tensor(qs),
@@ -576,9 +588,11 @@ def _check_saved_input_contracts(g, checks, torch):
         with case.assertRaisesRegex(ValueError, "do must be a Tensor"):
             g._validate_backward_inputs(**dict(args, do=None))
         assert not waits and not snapshots
-        with case.assertRaisesRegex(ValueError, "metadata must use the backward int32"):
+        with case.assertRaisesRegex(
+            ValueError, "metadata must use the fixed backward uint32"
+        ):
             g._validate_backward_inputs(
-                **dict(args, metadata=tensor((22,), torch.bfloat16))
+                **dict(args, metadata=tensor((1760,), torch.bfloat16))
             )
         assert not waits and not snapshots
         bad_header = list(meta.info.header)

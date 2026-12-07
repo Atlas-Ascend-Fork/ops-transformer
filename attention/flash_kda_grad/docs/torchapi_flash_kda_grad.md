@@ -161,7 +161,7 @@ cann_ops_transformer.flash_kda_grad(
 | dht | Tensor | 可选 | 最终状态的上游梯度，默认`None`，按零梯度处理。 | float32 | ND | `(B,Nv,128,128)` |
 | Aqk | Tensor | 必选 | 前向因果QK矩阵缓存，包含scale。必传，无默认值，须通过关键字传入；两种重算模式均不重算该项。 | bfloat16 | ND | 见[前向缓存布局](#前向缓存布局)。 |
 | Akk | Tensor | 必选 | 前向WY变换的块内逆矩阵缓存。必传，无默认值，须通过关键字传入。 | bfloat16 | ND | 见[前向缓存布局](#前向缓存布局)。 |
-| metadata | Tensor | 可选 | 反向调度信息，默认`None`，但执行时必须提供`flash_kda_grad_metadata`的返回值。 | int32 | ND | `(8+7*B*Nv,)` |
+| metadata | Tensor | 可选 | 反向调度信息，默认`None`，但执行时必须提供`flash_kda_grad_metadata`的返回值。 | int32 | ND | `(1760,)` |
 | initial_state | Tensor | 可选 | 前向初始状态，默认`None`。重算时`None`表示零初态，非零初态必须显式传入；该参数是否为`None`还决定是否返回dh0。 | float32 | ND | `(B,Nv,128,128)` |
 | chunk_states | Tensor | 可选 | 各chunk入口状态，默认`None`。保存缓存模式必传。 | bfloat16 | ND | 见[前向缓存布局](#前向缓存布局)。 |
 | w | Tensor | 可选 | WY变换后的Key缓存，默认`None`。保存缓存模式必传。 | bfloat16 | ND | 见[前向缓存布局](#前向缓存布局)。 |
@@ -212,7 +212,7 @@ cann_ops_transformer.flash_kda_grad(
 | g_cumsum | `(Nv,T,128)` | `(B,Nv,S,128)` | float32 |
 | chunk_states | `(Nc,Nv,128,128)` | `(B,Cmax,Nv,128,128)` | bfloat16 |
 
-`Cmax=ceil(S/64)`，`Nc=ceil(T/64)+B`。TND的状态缓存包含预留槽位：序列b的第j个chunk使用`floor(cu_seqlens[b]/64)+b+j`，仅消费该序列的`ceil(length_b/64)`个有效位置。Aqk/Akk按token行寻址，最后64列表示块内列，尾块在工作区补零。
+`Cmax=ceil(S/64)`，`Nc=ceil(T/64)+B`。TND的状态缓存包含预留槽位：序列b的第j个chunk使用`floor(cu_seqlens[b]/64)+b+j`，仅消费该序列的`ceil(length_b/64)`个有效位置。Aqk/Akk按token行寻址，最后64列表示块内列。尾块仅消费有效的`r×r`区域（`r`为该块有效token数），未写的尾列不参与计算，由算子在内部工作区补零；保存缓存与重算模式遵循相同约束。
 
 ### 缓存与重算模式
 
@@ -230,7 +230,7 @@ cann_ops_transformer.flash_kda_grad(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度(shape) |
 | --- | --- | --- | --- | --- | --- | --- |
-| metadata | Tensor | 必选 | 连续的一维反向调度信息。将返回值原样传给flash_kda_grad。 | int32 | ND | `(8+7*B*Nv,)` |
+| metadata | Tensor | 必选 | 连续的一维反向调度信息。将返回值原样传给flash_kda_grad。 | int32 | ND | `(1760,)` |
 
 ### flash_kda_grad
 
@@ -252,10 +252,10 @@ cann_ops_transformer.flash_kda_grad(
 ### 公共约束
 
 - 该接口用于训练反向的单算子模式调用，实际计算仅在NPU上执行。Meta/FakeTensor用于输出规格推导，不能代替设备计算验证。
-- `B>=1`、`S>=0`、`T>=0`，`1<=Nqk<=Nv`且`Nv % Nqk == 0`，head维度固定为128。metadata的整数维度及`8+7*B*Nv`容量须能用int32表示。与FlashKDA联合使用时，还需满足前向接口的规格。
-- 实际使用的输入、缓存和metadata位于同一NPU；调用前设置当前设备。长度和metadata张量必须连续。Q/K/V及被读取缓存的最后一维须连续；保留前向返回的缓存视图，不能自行按输入布局转置所有缓存。do/dht的不满足传输要求的视图由主机按需整理。
-- `do`必须为bfloat16 Tensor；`dht`可以为`None`。提供`initial_state`时，公开Torch接口返回float32的dh0 Tensor；未提供时返回`None`。
-- 输出不保证连续存储，例如dA可为内部存储的列视图；下游要求连续Tensor时调用`.contiguous()`。BNSD/BSND的padding梯度行写零；空序列在返回dh0时传递dht，缺省dht则传递零梯度。
+- `B>=1`、`S>=0`、`T>=0`，`1<=Nqk<=Nv`且`Nv % Nqk == 0`，head维度固定为128。metadata 的整数维度须能用 int32 表示。ABI v2 的反向 metadata 固定为 `(1760,)`。与FlashKDA联合使用时，还需满足前向接口的规格。
+- 实际使用的输入、缓存和metadata位于同一NPU；调用前设置当前设备。长度和metadata张量必须连续。Q/K/V 及当前路径实际读取的缓存必须满足末维 `stride(-1) == 1`，外层 stride 可保留。保留前向返回的缓存视图，不能自行按输入布局转置所有缓存。do/dht的不满足传输要求的视图由主机按需整理。
+- `do`必须为bfloat16 Tensor；`dht`可以为`None`。提供`initial_state`时，kernel写出float32的dh0，Torch接口返回该Tensor。未提供时，kernel跳过最终dh0写回，Torch接口返回`None`。反向块间需要的状态梯度仍正常传递。
+- dA由主kernel直接写入连续的FP32向量。其他输出不保证连续存储，下游要求连续Tensor时调用`.contiguous()`。BNSD/BSND的padding梯度行写零；空序列在返回dh0时传递dht，缺省dht则传递零梯度。
 
 ### 缓存与融合约束
 
@@ -271,6 +271,26 @@ cann_ops_transformer.flash_kda_grad(
 - 主反向可只传metadata，不重复提供长度Tensor。显式传入长度时须与metadata的序列边界、有效长度一致；改变维度、设备、布局或有效长度后重新生成metadata，不能手工改写任务信息。
 - 前向metadata与反向metadata的协议不同。直接反向调用使用独立的反向metadata；自动求导使用`flash_kda_metadata(enable_grad=True)`生成的组合调度，由前向接口提取反向部分。
 - 该接口不提供二阶梯度。需要自动求导时，通过FlashKDA的训练入口调用配套反向。
+
+## 图模式
+
+在 capture 前用原始长度 Tensor 生成 metadata，并在同一设备上用相同输入预热。单调反向使用 `flash_kda_grad_metadata`，autograd 使用 `flash_kda_metadata(enable_grad=True)`。重放期间保留同一份 metadata 和长度 Tensor，序列边界变化后重新生成调度并捕获图。
+
+对于 `npugraph_ex`，在 `CompilerConfig.post_grad_custom_pre_pass` 注册 `mark_flash_kda_schedule_inputs`。它在前向和 AOT 反向分别将 metadata、`cu_seqlens`、`seqused` 的图输入标为静态地址。其他图输入继续使用后端默认的 `clone_input=True` 策略。
+
+```python
+import npugraph_ex
+import torch
+
+from cann_ops_transformer.ops.attention.flash_kda_grad.flash_kda_grad import (
+    mark_flash_kda_schedule_inputs,
+)
+
+config = npugraph_ex.CompilerConfig()
+config.post_grad_custom_pre_pass = mark_flash_kda_schedule_inputs
+backend = npugraph_ex.get_npu_backend(compiler_config=config)
+compiled = torch.compile(model, backend=backend)
+```
 
 ## 确定性/Batch一致性
 

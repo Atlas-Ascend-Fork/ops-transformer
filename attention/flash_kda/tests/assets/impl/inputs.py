@@ -16,6 +16,7 @@ import torch
 from .arch_config import arch_profile, architecture, get_ttk_switches
 
 INPUT_DISTRIBUTIONS = ("uniform", "normal")
+BACKWARD_METADATA_WORDS = 1760
 
 
 def _resolve_seed(attributes):
@@ -55,7 +56,7 @@ def fwd_capacity(config, arch=None):
 def capacity(config, arch=None):
     """Public metadata capacity for the active architecture (includes backward suffix when enable_grad=True)."""
     extra = (
-        (8 + config["batch_size"] * config["nheads_v"] * 7)
+        BACKWARD_METADATA_WORDS
         if config.get("enable_grad", not config["inference"])
         else 0
     )
@@ -65,7 +66,7 @@ def capacity(config, arch=None):
 def transport_capacity(config):
     """CSV transport reserves the 64-core upper bound on both architectures."""
     extra = (
-        (8 + config["batch_size"] * config["nheads_v"] * 7)
+        BACKWARD_METADATA_WORDS
         if config.get("enable_grad", not config["inference"])
         else 0
     )

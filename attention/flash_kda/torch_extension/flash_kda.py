@@ -34,6 +34,10 @@ _library.define(f"flash_kda({_forward_args}) -> (Tensor, Tensor?, Tensor?)")
 _forward_outputs = ", ".join(["Tensor"] + ["Tensor?"] * 15)
 _library.define(f"flash_kda_fwd({_forward_args}) -> ({_forward_outputs})")
 _library.define(
+    f"flash_kda_fwd._autograd({_forward_args}, bool needs_backward=False)"
+    f" -> ({_forward_outputs})"
+)
+_library.define(
     "flash_kda_metadata(Tensor? cu_seqlens=None, Tensor? seqused=None, *, "
     "int batch_size, int nheads_qk, int nheads_v, int seqlens, int headdim_qk=128, "
     'int headdim_v=128, bool enable_grad=False, str layout="TND") -> Tensor'
@@ -82,7 +86,42 @@ def _grad_ops():
     return namespace
 
 
-def _split_metadata(q, metadata, spec):
+def _backward_adapter():
+    if _DSL_PREFIX == ".op_dsl":
+        module = "..flash_kda_grad.flash_kda_grad"
+    else:
+        module = "...flash_kda_grad.torch_extension.flash_kda_grad"
+    return import_module(module, __package__)
+
+
+def _backward_metadata_capacity():
+    return _backward_adapter()._metadata_capacity()
+
+
+def _needs_backward(*tensors):
+    """Check whether the caller's grad mode allows a backward graph.
+
+    The two gates are intersected, not tried in turn:
+
+    ``inference_mode`` first. Tensors created there are inference tensors whose
+    dispatch keyset carries no Autograd entry, so neither a graph nor the products
+    saved for it can ever be consumed.
+
+    ``requires_grad`` second. The mode alone is not enough: a call whose inputs all
+    have ``requires_grad=False`` records nothing, and preparing a backward plan for
+    it would plan work autograd never builds.
+
+    Grad mode is folded into both: ``no_grad`` forbids recording even while a tensor
+    keeps ``requires_grad=True``.
+    """
+    if torch.is_inference_mode_enabled():
+        return False
+    if not torch.is_grad_enabled():
+        return False
+    return any(tensor is not None and tensor.requires_grad for tensor in tensors)
+
+
+def _split_metadata(q, metadata, spec, needs_backward):
     batch, _, heads, length, layout = spec
     metadata_capacity_upper_bound = _dsl_module(
         "flash_kda_metadata", q
@@ -94,14 +133,43 @@ def _split_metadata(q, metadata, spec):
         value_heads=heads,
     )
     if metadata.numel() == capacity:
-        raise ValueError("training requires flash_kda_metadata(enable_grad=True)")
-    if metadata.numel() != capacity + 8 + batch * heads * 7:
-        raise ValueError("metadata size does not match FlashKDA input dimensions")
-    forward, backward = metadata.split((capacity, metadata.numel() - capacity))
+        if needs_backward:
+            raise ValueError("training requires flash_kda_metadata(enable_grad=True)")
+        return metadata, None
+    backward_capacity = _backward_metadata_capacity()
+    expected = capacity + backward_capacity
+    if metadata.numel() != expected:
+        raise ValueError(
+            f"metadata size does not match FlashKDA input dimensions: "
+            f"expected {expected} ({capacity} forward + {backward_capacity} backward), "
+            f"got {metadata.numel()}"
+        )
+    return _split_combined_metadata(metadata, backward_capacity)
+
+
+def _split_combined_metadata(metadata, backward_capacity):
+    capacity = metadata.numel() - backward_capacity
+    forward, backward = metadata.split((capacity, backward_capacity))
     schedule = getattr(metadata, "_flash_kda_schedule", None)
     if schedule is not None and schedule["owner"] == id(metadata):
         forward._flash_kda_schedule = dict(schedule, owner=id(forward))
+        backward_info = schedule.get("backward_host_info")
+        version = None if metadata.is_inference() else metadata._version
+        if backward_info is not None and schedule["versions"][0] == version:
+            backward._kda_metadata_host_info = (version, backward_info)
     return forward, backward
+
+
+def _round_recomputed_u_pre(forward_metadata):
+    """Read the forward template at real backward dispatch, never in Meta."""
+    meta = _dsl_module("flash_kda_metadata", forward_metadata)
+    schedule = getattr(forward_metadata, "_flash_kda_schedule", None)
+    template = (
+        schedule["template"]
+        if schedule is not None
+        else int(forward_metadata[meta.HEADER_TEMPLATE].item())
+    )
+    return template == meta.TEMPLATE_STAGED
 
 
 def _flash_kda_fwd(
@@ -142,6 +210,73 @@ def _flash_kda(*args, **kwargs):
     return _flash_kda_fwd(*args, **kwargs)[:3]
 
 
+def _flash_kda_fwd_autograd(
+    q,
+    k,
+    v,
+    g,
+    beta,
+    metadata,
+    initial_state=None,
+    A_log=None,
+    dt_bias=None,
+    cu_seqlens=None,
+    cu_seqlens_cpu=None,
+    seqused=None,
+    *,
+    needs_backward=False,
+    **options,
+):
+    # Keep the original Tensor at the dispatch boundary. Capture must recover
+    # its schedule before creating the view consumed by the forward kernel.
+    # The dispatcher may omit keywords that match their schema defaults.
+    options = {
+        "scale": _DEFAULT_SCALE,
+        "output_final_state": False,
+        "return_intermediate_states": False,
+        "use_qk_l2norm_in_kernel": True,
+        "use_gate_in_kernel": True,
+        "use_beta_sigmoid_in_kernel": True,
+        "allow_neg_eigval": False,
+        "disable_recompute": False,
+        "lower_bound": None,
+        "layout": "TND",
+        **options,
+    }
+    validate_inputs = _dsl_module("flash_kda_validation", q).validate_inputs
+    spec = validate_inputs(
+        q,
+        k,
+        v,
+        g,
+        beta,
+        initial_state,
+        A_log,
+        dt_bias,
+        metadata=metadata,
+        cu_seqlens=cu_seqlens,
+        seqused=seqused,
+        cu_seqlens_cpu=cu_seqlens_cpu,
+        **options,
+    )
+    forward, _ = _split_metadata(q, metadata, spec, needs_backward)
+    return _flash_kda_fwd(
+        q,
+        k,
+        v,
+        g,
+        beta,
+        forward,
+        initial_state,
+        A_log,
+        dt_bias,
+        cu_seqlens=cu_seqlens,
+        cu_seqlens_cpu=cu_seqlens_cpu,
+        seqused=seqused,
+        **options,
+    )
+
+
 @torch.no_grad()
 def _metadata(
     cu_seqlens=None,
@@ -179,7 +314,7 @@ def _metadata(
         return forward
     schedule = getattr(forward, "_flash_kda_schedule", None)
     if forward.is_meta:
-        backward = forward.new_empty(8 + batch_size * nheads_v * 7)
+        backward = forward.new_empty((_backward_metadata_capacity(),))
     else:
         backward_cu, backward_used = cu_seqlens, seqused
         if layout == "TND":
@@ -210,6 +345,15 @@ def _metadata(
             owner=id(metadata),
             versions=metadata_module._schedule_versions(metadata, cu_seqlens, seqused),
         )
+        if not forward.is_meta:
+            # The graph's Tensor slice is a new wrapper and has no host cache
+            # of its own. Snapshot the real header while readback is allowed.
+            grad_metadata = _backward_adapter()._kernel_module(
+                "flash_kda_grad_metadata"
+            )
+            metadata._flash_kda_schedule["backward_host_info"] = (
+                grad_metadata.metadata_host_info(backward)
+            )
     return metadata
 
 
@@ -229,37 +373,21 @@ class _FlashKDAEntry(torch.autograd.Function):
         cu_seqlens,
         seqused,
         options,
+        needs_backward,
     ):
-        forward_impl = _dsl_module("flash_kda", q).flash_kda_fwd
-
-        validate_inputs = _dsl_module("flash_kda_validation", q).validate_inputs
-        spec = validate_inputs(
+        outputs = torch.ops.cann_ops_transformer.flash_kda_fwd._autograd(
             q,
             k,
             v,
             g,
             beta,
-            initial_state,
-            A_log,
-            dt_bias,
-            metadata=metadata,
-            cu_seqlens=cu_seqlens,
-            seqused=seqused,
-            **options,
-        )
-        forward, backward = _split_metadata(q, metadata, spec)
-        outputs = forward_impl(
-            q,
-            k,
-            v,
-            g,
-            beta,
-            forward,
+            metadata,
             initial_state,
             A_log,
             dt_bias,
             cu_seqlens=cu_seqlens,
             seqused=seqused,
+            needs_backward=needs_backward,
             **options,
         )
         q_norm, q_rstd, k_norm, k_rstd = outputs[11:15]
@@ -273,10 +401,13 @@ class _FlashKDAEntry(torch.autograd.Function):
             # With external normalization, q/k are already the operands
             # consumed by forward. The caller's graph owns the chain rule.
             q_rstd, k_rstd = None, None
-        batch, _, heads, length, layout = spec
+        layout = options["layout"]
         if layout == "TND":
+            length, heads = v.shape[:2]
             matrix_shape = (heads, length, 64)
         else:
+            batch, first, second = v.shape[:3]
+            heads, length = (first, second) if layout == "BNSD" else (second, first)
             matrix_shape = (batch, heads, length, 64)
         if any(t is None or t.shape != matrix_shape for t in outputs[3:5]):
             raise RuntimeError(
@@ -288,21 +419,12 @@ class _FlashKDAEntry(torch.autograd.Function):
                 raise RuntimeError(
                     "saved-cache FlashKDA autograd requires BF16 chunk_states"
                 )
-        else:
-            meta = _dsl_module("flash_kda_metadata", q)
-            schedule = getattr(forward, "_flash_kda_schedule", None)
-            template = (
-                schedule["template"]
-                if schedule is not None
-                else int(forward[meta.HEADER_TEMPLATE].item())
-            )
-            ctx.round_recomputed_u_pre = template == meta.TEMPLATE_STAGED
 
         ctx.save_for_backward(
             v,
             g,
             beta,
-            backward,
+            metadata if needs_backward else None,
             initial_state,
             A_log,
             dt_bias,
@@ -312,6 +434,8 @@ class _FlashKDAEntry(torch.autograd.Function):
             k,
             k_rstd,
             outputs[15],
+            cu_seqlens,
+            seqused,
         )
         ctx.options = options
         ctx.set_materialize_grads(False)
@@ -344,6 +468,8 @@ class _FlashKDAEntry(torch.autograd.Function):
             k,
             k_rstd,
             beta_activated,
+            cu_seqlens,
+            seqused,
         ) = ctx.saved_tensors
         options = dict(ctx.options)
         options.pop("output_final_state", None)
@@ -353,10 +479,7 @@ class _FlashKDAEntry(torch.autograd.Function):
             # Only the final state contributed to the loss. The grad op requires do.
             output = v.transpose(1, 2) if options.get("layout") == "BNSD" else v
             do = torch.zeros_like(output, memory_format=torch.contiguous_format)
-        if getattr(ctx, "round_recomputed_u_pre", False):
-            # This metadata slice belongs to this autograd invocation.
-            metadata._flash_kda_round_recomputed_u_pre = True
-        dq, dk, dv, dh0, dg, dbeta, da, dbias = _grad_ops().flash_kda_grad(
+        dq, dk, dv, dh0, dg, dbeta, da, dbias = _grad_ops().flash_kda_grad._autograd(
             q,
             k,
             v,
@@ -380,6 +503,8 @@ class _FlashKDAEntry(torch.autograd.Function):
             beta_sigmoid=beta_activated,
             A_log=A_log,
             dt_bias=dt_bias,
+            cu_seqlens=cu_seqlens,
+            seqused=seqused,
             **options,
         )
         gradients = (
@@ -395,9 +520,15 @@ class _FlashKDAEntry(torch.autograd.Function):
             None,
             None,
             None,
+            None,
         )
+        # The asynchronous workspace lease retains the kernel argument tensors.
+        # Return separate Tensor wrappers so AccumulateGrad can adopt gradients
+        # without cloning solely because the original wrappers are still held.
+        # detach() shares the same storage, shape and strides; the lease keeps
+        # that storage alive until the kernel finishes. No data copy is made.
         return tuple(
-            grad if needed else None
+            grad.detach() if needed and grad is not None else None
             for grad, needed in zip(gradients, ctx.needs_input_grad)
         )
 
@@ -452,25 +583,19 @@ def _flash_kda_autograd(
         cu_seqlens,
         seqused,
     )
-    if torch.is_grad_enabled() and any(
-        t is not None and t.requires_grad for t in inputs
-    ):
-        return _FlashKDAEntry.apply(
-            *inputs, dict(options, cu_seqlens_cpu=cu_seqlens_cpu)
-        )
-    with torch._C._AutoDispatchBelowAutograd():
-        return torch.ops.cann_ops_transformer.flash_kda.default(
-            *inputs[:-1],
-            cu_seqlens_cpu,
-            seqused,
-            **options,
-        )
+    # Function.forward runs with grad mode disabled. Capture the caller's mode
+    # here so forward can require a backward metadata slice before kernel launch.
+    needs_backward = _needs_backward(q, k, v, g, beta, initial_state, A_log, dt_bias)
+    return _FlashKDAEntry.apply(
+        *inputs, dict(options, cu_seqlens_cpu=cu_seqlens_cpu), needs_backward
+    )
 
 
 # The DSL entry points implement both eager execution and Meta output inference.
 for _key in ("PrivateUse1", "Meta"):
     _library.impl("flash_kda", _flash_kda, _key)
     _library.impl("flash_kda_fwd", _flash_kda_fwd, _key)
+    _library.impl("flash_kda_fwd._autograd", _flash_kda_fwd_autograd, _key)
     _library.impl("flash_kda_metadata", _metadata, _key)
 # Dense layouts also support scalar-only metadata generation, with no tensor dispatch key.
 _library.impl("flash_kda_metadata", _metadata, "CompositeExplicitAutograd")

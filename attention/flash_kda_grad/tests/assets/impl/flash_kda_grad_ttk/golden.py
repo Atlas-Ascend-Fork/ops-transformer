@@ -2234,6 +2234,12 @@ def token_golden_backward(
 # ---------------------------------------------------------------------------
 
 
+def without_initial_state_gradient(grads):
+    """Match a TTK saved-cache launch, which omits the backward initial state."""
+    dq, dk, dv, _, dg, dbeta, da, dbias = grads
+    return dq, dk, dv, None, dg, dbeta, da, dbias
+
+
 def bf16_peer(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -2357,4 +2363,5 @@ def bf16_peer(
         backward_core_num=backward_core_num,
         **kwargs
     )
-    return restore_bias_gradient(grads, raw_bias)
+    grads = restore_bias_gradient(grads, raw_bias)
+    return grads if recompute else without_initial_state_gradient(grads)

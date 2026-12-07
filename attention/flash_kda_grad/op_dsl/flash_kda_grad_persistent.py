@@ -19,6 +19,7 @@ if __package__:
     )
     from .flash_kda_grad_outputs import _run_single_chunk_gate_sensitivity
     from .flash_kda_grad_metadata import _owner_loop_bounds, _scheduled_owner
+    from . import flash_kda_grad_metadata as _metadata
     from .flash_kda_grad_buffer import (
         CHUNK_SIZE,
         KEY_DIM,
@@ -28,14 +29,12 @@ if __package__:
     from .flash_kda_grad_metadata import (
         ABI_VERSION,
         HEADER_ABI_VERSION,
+        HEADER_BATCH,
         HEADER_MAGIC,
         HEADER_STATUS,
-        HEADER_WORDS,
+        HEADER_VALUE_HEADS,
         MAGIC,
         STATUS_OK,
-        TASK_CHUNKS,
-        TASK_LENGTH,
-        TASK_WORDS,
     )
     from .flash_kda_grad_state import (
         PersistentStateBackward,
@@ -50,6 +49,7 @@ else:
     )
     from flash_kda_grad_outputs import _run_single_chunk_gate_sensitivity
     from flash_kda_grad_metadata import _owner_loop_bounds, _scheduled_owner
+    import flash_kda_grad_metadata as _metadata
     from flash_kda_grad_buffer import (
         CHUNK_SIZE,
         KEY_DIM,
@@ -59,14 +59,12 @@ else:
     from flash_kda_grad_metadata import (
         ABI_VERSION,
         HEADER_ABI_VERSION,
+        HEADER_BATCH,
         HEADER_MAGIC,
         HEADER_STATUS,
-        HEADER_WORDS,
+        HEADER_VALUE_HEADS,
         MAGIC,
         STATUS_OK,
-        TASK_CHUNKS,
-        TASK_LENGTH,
-        TASK_WORDS,
     )
     from flash_kda_grad_state import (
         PersistentStateBackward,
@@ -88,6 +86,7 @@ def run_persistent_flash_kda_grad(
     stage_two_gm_output_gradient,
     stage_two_gm_final_state_gradient,
     stage_two_gm_task_metadata,
+    stage_two_gm_sequence_lengths,
     stage_two_gm_d_v_new,
     stage_two_gm_d_Aqk,
     stage_two_gm_d_qg,
@@ -124,6 +123,7 @@ def run_persistent_flash_kda_grad(
     stage_one_gm_stage_two_d_Aqk,
     stage_one_gm_stage_two_d_gate_last,
     stage_one_gm_task_metadata,
+    stage_one_gm_sequence_lengths,
     stage_one_gm_public_d_value,
     stage_one_gm_public_d_beta,
     stage_one_gm_raw_gate,
@@ -182,9 +182,12 @@ def run_persistent_flash_kda_grad(
     stage_one_scale: dtypes.float32,
     stage_one_inverse_factor: dtypes.float32,
     stage_one_lower_bound: dtypes.float32,
+    has_initial_state: dtypes.int64,
     recomputed: Constexpr[bool],
 ):
-    task_count = (stage_two_gm_task_metadata.shape[0] - HEADER_WORDS) // TASK_WORDS
+    task_count = dtypes.int64(stage_two_gm_task_metadata[HEADER_BATCH]) * dtypes.int64(
+        stage_two_gm_task_metadata[HEADER_VALUE_HEADS]
+    )
     if (
         stage_two_gm_task_metadata[HEADER_STATUS] != STATUS_OK
         or stage_two_gm_task_metadata[HEADER_MAGIC] != MAGIC
@@ -211,9 +214,14 @@ def run_persistent_flash_kda_grad(
     for slot in range(begin, end, step):
         owner = _scheduled_owner(gm_owner_schedule, slot)
         first_task = owner * stage_one_heads_per_key_head
-        record = HEADER_WORDS + first_task * TASK_WORDS
-        chunks = stage_two_gm_task_metadata[record + TASK_CHUNKS]
-        length = stage_two_gm_task_metadata[record + TASK_LENGTH]
+        # ABI v2 keeps no task table: decode the group's scalars from the
+        # original length input plus this core's plan anchors. The tuple is
+        # (sequence, token_start, first_chunk, chunks, length, head, flat).
+        group_info = _metadata._task_info(
+            stage_two_gm_task_metadata, stage_two_gm_sequence_lengths, first_task
+        )
+        chunks = group_info[3]
+        length = group_info[4]
         # Empty tasks still transmit dht and clear padded output rows.
         for reverse_index in range(max(chunks, 1)):
             chunk = max(chunks - reverse_index - 1, 0)
@@ -236,6 +244,7 @@ def run_persistent_flash_kda_grad(
                             stage_two_gm_output_gradient,
                             stage_two_gm_final_state_gradient,
                             stage_two_gm_task_metadata,
+                            stage_two_gm_sequence_lengths,
                             stage_two_gm_d_v_new,
                             stage_two_gm_d_Aqk,
                             stage_two_gm_d_qg,
@@ -252,6 +261,7 @@ def run_persistent_flash_kda_grad(
                             stage_one_gm_qg,
                             stage_one_gm_kg,
                             stage_one_gm_inverse,
+                            has_initial_state,
                             tail_safe=needs_masked_chunks,
                         )
                         _sync_cube_vector_handoff(0, reset_sync_id=True)
@@ -264,6 +274,7 @@ def run_persistent_flash_kda_grad(
                                 stage_two_gm_v_new,
                                 stage_two_gm_output_gradient,
                                 stage_two_gm_task_metadata,
+                                stage_two_gm_sequence_lengths,
                                 stage_two_gm_d_v_new,
                                 stage_two_gm_d_Aqk,
                                 stage_two_gm_state_gradients,
@@ -282,6 +293,7 @@ def run_persistent_flash_kda_grad(
                                 stage_two_gm_d_v_new,
                                 stage_two_gm_final_state_gradient,
                                 stage_two_gm_task_metadata,
+                                stage_two_gm_sequence_lengths,
                                 stage_two_gm_state_gradients,
                                 stage_two_gm_dh0,
                                 stage_two_gm_Aqk,
@@ -294,6 +306,7 @@ def run_persistent_flash_kda_grad(
                                 padded_layout,
                                 task,
                                 chunk,
+                                has_initial_state,
                             )
                             _sync_cube_vector_handoff(0)
                             _finish_track_chunk(
@@ -301,6 +314,7 @@ def run_persistent_flash_kda_grad(
                                 stage_two_gm_chunk_states,
                                 stage_two_gm_output_gradient,
                                 stage_two_gm_task_metadata,
+                                stage_two_gm_sequence_lengths,
                                 stage_two_gm_d_v_new,
                                 stage_two_gm_d_qg,
                                 stage_two_gm_d_kg,
@@ -351,6 +365,7 @@ def run_persistent_flash_kda_grad(
                                 stage_one_gm_stage_two_d_Aqk,
                                 stage_one_gm_stage_two_d_gate_last,
                                 stage_one_gm_task_metadata,
+                                stage_one_gm_sequence_lengths,
                                 stage_one_gm_public_d_value,
                                 stage_one_gm_public_d_beta,
                                 stage_one_gm_raw_gate,
@@ -439,6 +454,7 @@ def run_persistent_flash_kda_grad(
                                 stage_one_gm_stage_two_d_Aqk,
                                 stage_one_gm_stage_two_d_gate_last,
                                 stage_one_gm_task_metadata,
+                                stage_one_gm_sequence_lengths,
                                 stage_one_gm_public_d_value,
                                 stage_one_gm_public_d_beta,
                                 stage_one_gm_raw_gate,
@@ -522,6 +538,7 @@ def run_persistent_flash_kda_grad(
                 stage_two_gm_output_gradient,
                 stage_two_gm_final_state_gradient,
                 stage_one_gm_task_metadata,
+                stage_one_gm_sequence_lengths,
                 stage_one_gm_public_dA,
                 stage_one_gm_public_d_beta,
                 stage_one_gm_raw_gate,

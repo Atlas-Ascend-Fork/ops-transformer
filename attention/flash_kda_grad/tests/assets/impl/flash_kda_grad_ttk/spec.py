@@ -55,7 +55,7 @@ import numpy as np
 import torch
 
 # TTK can load this plugin by file path, outside the package import context.
-from flash_kda_grad_ttk import golden
+from flash_kda_grad_ttk import api, golden
 
 __spec__ = {"flash_kda_grad_ttk.npu": "FlashKdaGradTestSpec"}
 
@@ -236,7 +236,7 @@ class FlashKdaGradTestSpec:
     ):
         """High precision KDA autograd, cast to each output's ABI dtype."""
         # The end-to-end forward comparison also checks errors from cache creation.
-        del disable_recompute, kwargs
+        del kwargs
         grads = golden.token_golden_backward(
             q,
             k,
@@ -262,6 +262,11 @@ class FlashKdaGradTestSpec:
             if str(cache_source).lower() == "fwd"
             else torch.float32,
         )
+        recompute = (
+            api._RECOMPUTE if disable_recompute is None else not bool(disable_recompute)
+        )
+        if not recompute:
+            grads = golden.without_initial_state_gradient(grads)
         dtypes = (
             q.dtype,
             k.dtype,

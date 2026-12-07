@@ -43,6 +43,7 @@ from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
@@ -1027,6 +1028,9 @@ def _reference_backward(*args, **kwargs):
         for _, length, _, _ in metadata_module.metadata_host_info(metadata).sequences
     ]
     values = _reference_forward_arguments(values, lengths)
+    if values.get("disable_recompute") and values.get("initial_state") is None:
+        # Saved-cache reference comparisons expect all eight gradients.
+        values["initial_state"] = torch.zeros_like(values["dht"])
     return integration._flash_kda_grad_kernel_entry(**values)
 
 
@@ -1921,7 +1925,11 @@ def _bin_run_backward(values, attrs, device):
         **_metadata_arguments(tensors["q"], tensors["v"], attrs["layout"])
     )
     actual = flash_kda_grad_npu(
-        disable_recompute=True, **tensors, metadata=metadata, **attrs
+        disable_recompute=True,
+        **tensors,
+        initial_state=torch.zeros_like(tensors["dht"]),
+        metadata=metadata,
+        **attrs,
     )
     torch.npu.synchronize()
     return actual
@@ -2335,6 +2343,8 @@ def test_one_track_chunk_workspace_is_bounded_for_equal_and_grouped_heads(
         stage_two=stage_two,
         layout="TND",
         metadata=empty((metadata_capacity(1, value_heads),), torch.int32),
+        # ABI v2 keeps the sequence lengths outside the plan buffer.
+        sequence_lengths=empty((2,), torch.int32),
         scale=128**-0.5,
         fused_beta=True,
         fused_gate=True,
@@ -4086,6 +4096,7 @@ def test_strong_packed_gate_parameter_gradient(seed, lengths, qk_heads):
         bias.detach().npu(),
         metadata,
         scale,
+        initial_state=inputs[5].detach().npu(),
         disable_recompute=True,
         cu_seqlens=device_offsets,
         lower_bound=-5.0,
@@ -7326,7 +7337,7 @@ def test_recompute_is_disabled_by_default_but_not_a_backward_kernel_argument():
         not in inspect.signature(integration.FlashKDAGrad.run).parameters
     )
     specs, scalars = integration.backward_dynamic_compile_request()
-    assert len(specs) == 89 and len(specs) + len(scalars) == 107
+    assert len(specs) == 89 and len(specs) + len(scalars) == 108
 
 
 @pytest.mark.parametrize("failure", (None, "launch", "record", "synchronize"))
@@ -7803,7 +7814,6 @@ def test_host_launches_one_bound_template(monkeypatch, staged, recompute):
         values.update(
             initial_state=arguments["stage_two_gm_final_state_gradient"],
             recomputed_u=arguments["stage_two_gm_w"],
-            has_initial_state=0,
             round_u_pre=0,
         )
     expected = tuple(
@@ -8022,7 +8032,7 @@ def test_recompute_backward_matches_saved_cache_on_npu(
             disable_recompute=False,
         )
     assert actual[4].dtype == g_dtype and actual[5].dtype == beta_dtype
-    actual = tuple(_precision_to_cpu(t).detach() for t in actual)
+    actual = tuple(None if t is None else _precision_to_cpu(t).detach() for t in actual)
     expected_caches = _reference_forward_arguments(
         dict(
             q=q,
@@ -8076,6 +8086,9 @@ def test_recompute_backward_matches_saved_cache_on_npu(
     for name, got, want in zip(
         ("dq", "dk", "dv", "dh0", "dg", "dbeta", "dA", "dBias"), actual, saved
     ):
+        if name == "dh0" and initial_state is None:
+            assert got is None
+            continue
         _assert_precision(name, got, want)
 
 
@@ -8631,6 +8644,7 @@ def _prepare_backward_request(profile):
         final_state_gradient=empty((b, nv, d, d), torch.float32),
         layout=layout,
         metadata=task_metadata,
+        sequence_lengths=empty((1,), torch.int32),
         scale=scale,
         core_num=p["core_num"],
         _needs_masked_chunks=(not p["use_full_chunks"] or s == 0 or s % c != 0),
@@ -8657,6 +8671,7 @@ def _prepare_backward_request(profile):
         stage_two=stage_two,
         layout=layout,
         metadata=task_metadata,
+        sequence_lengths=empty((1,), torch.int32),
         scale=scale,
         fused_beta=fused_beta,
         fused_gate=fused_gate,
@@ -8759,7 +8774,7 @@ def test_dynamic_export_matches_pooled_workspace_abi(
     )
     names = [argument.arg for argument in run.args.args[1:]]
     assert names.index("stage_two_scale") == len(concrete) == len(dynamic) == 89
-    assert len(names) == len(dynamic) + len(scalars) == 107
+    assert len(names) == len(dynamic) + len(scalars) == 108
     specs = dict(zip(names, concrete))
     slots = integration.MAX_AIC_CORES
     rows = slots * integration.CHUNK_SIZE
@@ -9108,9 +9123,11 @@ def test_dynamic_specs_accept_prepared_layouts_and_cache_capacities(
         *([None] * len(concrete)),
         0.125,
         *integration._backward_runtime_config(config),
+        0,  # has_initial_state: no public dh0
         1,  # has_dht: dht present
         32,
     ).arguments
+    assert runtime["has_initial_state"] == 0
     assert runtime["padded_layout"] == int(layout != "TND")
     assert runtime["stage_one_heads_per_key_head"] == nv // nq
     assert runtime["stage_one_scale"] == 128**-0.5
@@ -9408,7 +9425,7 @@ def _packaged_metadata(tmp_path, monkeypatch):
     monkeypatch.setenv("CANNBOTDSL_NPU_ARCH", "dav-3510")
     root = tmp_path / "_aicpu" / "flash_kda_grad_metadata"
     root.mkdir(parents=True)
-    name = metadata_module.flash_kda_grad_metadata_kernel.fn.__name__
+    name = metadata_module.flash_kda_grad_meta.fn.__name__
     binary = root / (name + ".so")
     binary.write_bytes(b"metadata test binary")
     info = dict(
@@ -9583,6 +9600,7 @@ def test_full_backward_single_kernel_aot(
         final_state_gradient=torch.empty((1, 1, 128, 128)),
         layout=layout,
         metadata=metadata,
+        sequence_lengths=torch.empty((1,), dtype=torch.int32),
         scale=0.125,
     )
     _, one_args, one_specs, one_config = _prepare_chunk_backward(
@@ -10100,6 +10118,7 @@ def test_restored_cube_causal_small_npu(monkeypatch, length):
         metadata=metadata,
         A_log=a_log.npu(),
         dt_bias=bias.npu(),
+        initial_state=h0.npu(),
         disable_recompute=True,
         **attrs,
     )
@@ -10178,6 +10197,7 @@ def _check_tnd_b31_t8192_n96_d128_ragged():
         **device_inputs,
         A_log=a_log.npu(),
         dt_bias=bias.npu(),
+        initial_state=h0.npu(),
         metadata=metadata,
         **attrs,
     )
@@ -10244,7 +10264,7 @@ def metadata_x86(tmp_path_factory):
     from cannbotdsl.aicpu.toolchain import CompiledAicpuKernel, compile_x86
 
     module = load_sample("flash_kda_grad/flash_kda_grad_metadata.py")
-    kernel = module.flash_kda_grad_metadata_kernel
+    kernel = module.flash_kda_grad_meta
     directory = tmp_path_factory.mktemp("kda_metadata_x86")
     for name, source in kernel.generate_sources().items():
         (directory / name).write_text(source)
@@ -10267,7 +10287,11 @@ def metadata_x86(tmp_path_factory):
         is_packed,
         *,
         seqused=None,
+        n_heads_qk=None,
+        core_num=32,
     ):
+        if n_heads_qk is None:
+            n_heads_qk = value_heads
         metadata = torch.empty(capacity, dtype=torch.int32)
         compiled.run_x86(
             cu_seqlens=SimpleNamespace(
@@ -10279,7 +10303,9 @@ def metadata_x86(tmp_path_factory):
             metadata=SimpleNamespace(x86_addr=metadata.data_ptr()),
             capacity=capacity,
             batch=batch,
+            query_heads=n_heads_qk,
             value_heads=value_heads,
+            core_num=core_num,
             storage_length=storage_length,
             is_packed=int(is_packed),
             has_cu=int(cu_seqlens is not None),
@@ -10891,13 +10917,133 @@ def test_backward_metadata_rejects_invalid_offsets_on_device(
     assert metadata[metadata_module.HEADER_STATUS].cpu().item() == expected_status
 
 
+# Fixed-capacity metadata plans and adapter contracts.
+
+
+def _metadata_reference_units(lengths, query_heads, ratio, plan, parts):
+    """Enumerate indivisible work independently of the producer's boundaries."""
+    units = []
+    token_prefix = chunk_prefix = valid_prefix = 0
+    for batch, length in enumerate(lengths):
+        chunks = (length + 63) // 64
+        count = max(chunks, 1)
+        if plan == 0:
+            for head in range(query_heads):
+                weight = count * ratio
+                chunk_work = sum(max((size + 63) // 64, 1) for size in lengths)
+                if chunk_work * query_heads * ratio <= ((1 << 31) - 1) // 25:
+                    weight = (16 * count + 1 + (8 if length % 64 else 0)) * ratio
+                units.append(
+                    (
+                        (batch, head, 0, 0),
+                        weight,
+                        token_prefix,
+                        chunk_prefix,
+                        valid_prefix,
+                    )
+                )
+        elif plan == 1:
+            for head in range(query_heads):
+                for chunk in range(count):
+                    units.append(
+                        (
+                            (batch, head, chunk, 0),
+                            ratio,
+                            token_prefix,
+                            chunk_prefix,
+                            valid_prefix,
+                        )
+                    )
+        else:
+            for head in range(query_heads * ratio):
+                for part in range(parts):
+                    units.append(
+                        (
+                            (batch, head, 0, part),
+                            count,
+                            token_prefix,
+                            chunk_prefix,
+                            valid_prefix,
+                        )
+                    )
+        token_prefix += length
+        chunk_prefix += chunks
+        valid_prefix += count
+    terminal = ((len(lengths), 0, 0, 0), 0, token_prefix, chunk_prefix, valid_prefix)
+    return units, terminal
+
+
+def _assert_metadata_plan(module, table, lengths, query_heads, ratio, cores):
+    assert table.shape == (1760,)
+    assert table.dtype == np.uint32
+    assert table[module.HEADER_ABI_VERSION] == 2
+    assert table[module.HEADER_STATUS] == 0
+    assert table[module.HEADER_CORE_NUM] == cores
+    assert table[module.HEADER_CAPACITY] == 1760
+    assert (
+        table[module.HEADER_GRADIENT_SLOTS]
+        == sum((n + 63) // 64 + 1 for n in lengths) * query_heads * ratio
+    )
+    chunks = [(n + 63) // 64 for n in lengths]
+    owners = len(lengths) * query_heads * ratio
+    parts = 2 if 2 * owners <= cores else 1
+    if 4 * owners <= cores and sum(chunks) >= 8 * len(lengths):
+        parts = 4
+    assert table[module.HEADER_STATE_PARTS] == parts
+    assert table[module.HEADER_CHUNK_COUNT] == sum(chunks)
+    assert table[module.HEADER_CHUNK_WORK] == sum(max(n, 1) for n in chunks)
+    assert table[module.HEADER_HAS_MASKED] == any(n == 0 or n % 64 for n in lengths)
+    for plan in range(3):
+        units, terminal = _metadata_reference_units(
+            lengths, query_heads, ratio, plan, parts
+        )
+        prefix = [0]
+        for _, weight, *_ in units:
+            prefix.append(prefix[-1] + weight)
+        next_begin = 0
+        loads = []
+        active = 0
+        for core in range(cores):
+            record = 32 + (plan * 36 + core) * 16
+            words = table[record : record + 16].tolist()
+            begin, end = words[11:13]
+            assert begin == next_begin
+            assert begin <= end <= len(units)
+            first = units[begin] if begin < len(units) else terminal
+            last = units[end] if end < len(units) else terminal
+            assert tuple(words[:4]) == first[0]
+            assert tuple(words[4:8]) == last[0]
+            assert tuple(words[8:11]) == first[2:]
+            load = prefix[end] - prefix[begin]
+            assert words[13] == load
+            assert words[14] == bool(load)
+            active += bool(load)
+            loads.append(load)
+            next_begin = end
+        assert next_begin == len(units)
+        summary = 16 + plan * 4
+        assert table[summary : summary + 4].tolist() == [
+            active,
+            len(units),
+            prefix[-1],
+            max(loads),
+        ]
+        if plan == 0:
+            assert table[module.HEADER_PERSIST_BALANCED] == (
+                sum(loads) * 10 >= max(loads) * cores * 8
+            )
+        # Slots beyond the device's actual core count remain fully zero.
+        inactive = 32 + (plan * 36 + cores) * 16
+        assert not table[inactive : 32 + (plan + 1) * 36 * 16].any()
+
+
 # Tests and helpers from test_flash_kda_grad_scheduling.py.
 
 
-metadata = load_sample("flash_kda_grad/flash_kda_grad_metadata.py")
+metadata = metadata_module
 
 
-def _table(metadata_x86, lengths, heads):
+def _table(metadata_x86, lengths, heads, *, query_heads=None, cores=32):
     offsets = torch.tensor(
         [0, *torch.tensor(lengths).cumsum(0).tolist()], dtype=torch.int32
     )
@@ -10909,90 +11055,60 @@ def _table(metadata_x86, lengths, heads):
         heads,
         sum(lengths),
         True,
+        n_heads_qk=query_heads if query_heads is not None else heads,
+        core_num=cores,
     )
 
 
-def _reference(weights, heads, cores):
-    """Exhaustive owner enumeration and linear least-load search, without the optimized heap."""
-    owners = len(weights) * heads
-    modulo = tuple(
-        sum(weights[owner // heads] for owner in range(c, owners, cores))
-        for c in range(cores)
-    )
-
-    def balanced(loads):
-        return sum(loads) * 10 >= max(loads) * cores * 9
-
-    if (
-        balanced(modulo)
-        or owners < cores
-        or sum(modulo) * 10 < max(weights) * cores * 9
-    ):
-        return modulo, modulo, ()
-    queues = [[] for _ in range(cores)]
-    loads = [0] * cores
-    for owner in sorted(
-        range(owners), key=lambda owner: (-weights[owner // heads], owner)
-    ):
-        core = min(
-            range(cores), key=lambda core: (loads[core], len(queues[core]), core)
-        )
-        queues[core].append(owner)
-        loads[core] += weights[owner // heads]
-    if not balanced(loads):
-        return modulo, modulo, ()
-    offsets = [0]
-    for queue in queues:
-        offsets.append(offsets[-1] + len(queue))
-    return (
-        modulo,
-        tuple(loads),
-        tuple(offsets + [owner for queue in queues for owner in queue]),
+def _assert_fixed_plans(table, lengths, query_heads, ratio, cores):
+    _assert_metadata_plan(
+        metadata_module, table.numpy(), lengths, query_heads, ratio, cores
     )
 
 
-@pytest.mark.parametrize("cores", [1, 2, 4, 16, 32])
+@pytest.mark.parametrize("cores", [1, 2, 4, 16, 32, 36])
 def test_metadata_schedule_matches_independent_reference(metadata_x86, cores):
     rng = random.Random(20261027 + cores)
-    for _ in range(40):
+    for _ in range(20):
         heads = rng.choice([1, 2, 3, 8, 16, 29, 30, 31, 32, 96])
         ratio = rng.choice([1, 2, 4])
         lengths = [
             rng.choice([0, 1, 63, 64, 65, 128, 192, 8192])
             for _ in range(rng.randint(1, 12))
         ]
-        table = _table(metadata_x86, lengths, heads * ratio)
-        weights = [max((n + 63) // 64, 1) * ratio for n in lengths]
-        expected = _reference(weights, heads, cores)
-        plan = metadata.backward_schedule(table, heads, heads * ratio, cores)
-        assert (plan.modulo_loads, plan.loads, plan.words) == expected
-        assert plan.strategy == (
-            "persistent"
-            if sum(plan.loads) * 10 >= max(plan.loads) * cores * 9
-            else "staged"
+        table = _table(
+            metadata_x86, lengths, heads * ratio, query_heads=heads, cores=cores
         )
+        _assert_fixed_plans(table, lengths, heads, ratio, cores)
+        plan = metadata.backward_schedule(table, heads, heads * ratio, cores)
+        assert plan.balanced == bool(table[metadata.HEADER_PERSIST_BALANCED])
+        assert not plan.words and not plan.loads
         assert metadata.backward_schedule(table, heads, heads * ratio, cores) is plan
 
 
 @pytest.mark.parametrize(
-    "heads,expected",
+    "heads,cores,expected",
     [
-        (28, "staged"),
-        (29, "persistent"),
-        (30, "persistent"),
-        (31, "persistent"),
-        (32, "persistent"),
-        (96, "persistent"),
+        (3, 5, "staged"),
+        (4, 5, "persistent"),
+        (25, 32, "staged"),
+        (26, 32, "persistent"),
+        (28, 32, "persistent"),
+        (29, 32, "persistent"),
+        (30, 32, "persistent"),
+        (31, 32, "persistent"),
+        (32, 32, "persistent"),
+        (96, 32, "persistent"),
     ],
 )
-def test_metadata_preserves_ninety_percent_admission(metadata_x86, heads, expected):
-    table = _table(metadata_x86, [8192], heads)
-    plan = metadata.backward_schedule(table, heads, heads, 32)
-    assert plan.strategy == expected
-    assert not plan.words
+def test_metadata_preserves_eighty_percent_admission(
+    metadata_x86, heads, cores, expected
+):
+    table = _table(metadata_x86, [8192], heads, cores=cores)
+    assert metadata.backward_schedule(table, heads, heads, cores).strategy == expected
 
 
-def test_ragged_t8192_b32_n96_keeps_balanced_modulo(metadata_x86):
+def test_ragged_t8192_b32_n96_uses_aicpu_contiguous_ranges(metadata_x86):
     lengths = [
         72,
         362,
@@ -11029,92 +11145,67 @@ def test_ragged_t8192_b32_n96_keeps_balanced_modulo(metadata_x86):
     ]
     assert len(lengths) == 32 and sum(lengths) == 8192
     table = _table(metadata_x86, lengths, 96)
+    _assert_fixed_plans(table, lengths, 96, 1, 32)
     plan = metadata.backward_schedule(table, 96, 96, 32)
-    assert plan.strategy == "persistent" and not plan.words
-    assert plan.loads == (426,) * 32
+    assert plan.strategy == "persistent"
     schedule = metadata.owner_schedule_for_launch(table, 96, 96, 32, False)
-    assert schedule.numel() == 1 and schedule.data_ptr() == table.data_ptr()
+    assert schedule is table and schedule.numel() == 1760
 
 
 def test_schedule_cache_tracks_metadata_mutation_and_core_count(metadata_x86):
-    table = _table(metadata_x86, [192, 64] * 4, 2)
+    table = _table(metadata_x86, [192, 64] * 4, 2, query_heads=1, cores=4)
     old = metadata.backward_schedule(table, 1, 2, 4)
-    assert old.words and old.strategy == "persistent"
-    assert len(metadata.backward_schedule(table, 1, 2, 2).loads) == 2
-    table.copy_(_table(metadata_x86, [128] * 8, 2))
+    with pytest.raises(ValueError, match="core count"):
+        metadata.backward_schedule(table, 1, 2, 2)
+    table.copy_(_table(metadata_x86, [128] * 8, 2, query_heads=1, cores=4))
     new = metadata.backward_schedule(table, 1, 2, 4)
-    assert new is not old and not new.words
-    # A different Q/K grouping must not reuse the previous plan.
-    grouped = metadata.backward_schedule(table, 2, 2, 4)
-    assert grouped is not new and sum(grouped.loads) == sum(new.loads)
+    assert new is not old
+    with pytest.raises(ValueError, match="dimensions"):
+        metadata.backward_schedule(table, 2, 2, 4)
     metadata.clear_schedule_caches()
-    assert metadata.owner_schedule_for_launch(table, 1, 2, 4, False).numel() == 1
+    assert metadata.owner_schedule_for_launch(table, 1, 2, 4, False) is table
 
 
 @pytest.mark.parametrize(
     "heads,value_heads,cores",
-    [(0, 2, 4), (3, 2, 4), (1, 2, 0), (1, 2, 33), (1, 2, True), (1, 4, 4)],
+    [(0, 2, 4), (3, 2, 4), (1, 2, 0), (1, 2, 37), (1, 2, True), (1, 4, 4)],
 )
 def test_schedule_rejects_incompatible_attributes(
     metadata_x86, heads, value_heads, cores
 ):
-    table = _table(metadata_x86, [64], 2)
+    table = _table(metadata_x86, [64], 2, query_heads=1, cores=4)
     with pytest.raises(ValueError):
         metadata.backward_schedule(table, heads, value_heads, cores)
 
 
-@pytest.mark.parametrize("cores", [1, 4, 32])
+@pytest.mark.parametrize("cores", [1, 4, 32, 36])
 @pytest.mark.parametrize("ratio", [1, 4])
 def test_staged_chunk_partition_is_complete_and_keeps_gqa_together(
     metadata_x86, cores, ratio
 ):
-    heads = 3
-    table = _table(metadata_x86, [0, 1, 64, 65, 1024], heads * ratio)
-    words = table.tolist()
-    start = metadata._staged_chunk_start.fn
-    for task in range(5 * heads * ratio):
-        record = metadata.HEADER_WORDS + task * metadata.TASK_WORDS
-        chunks = words[record + metadata.TASK_CHUNKS]
-        phase = words[record + metadata.TASK_FIRST_CHUNK]
-        if ratio == 1:
-            phase += words[record + metadata.TASK_VALUE_HEAD]
-        ownership = {}
-        for core in range(cores):
-            for chunk in range(
-                start(words, record, ratio, core, cores), max(chunks, 1), cores
-            ):
-                assert chunk not in ownership
-                ownership[chunk] = core
-                assert core == (phase + chunk) % cores
-        assert sorted(ownership) == list(range(max(chunks, 1)))
-        if ratio > 1:
-            group_record = (
-                metadata.HEADER_WORDS + task // ratio * ratio * metadata.TASK_WORDS
-            )
-            assert [start(words, record, ratio, c, cores) for c in range(cores)] == [
-                start(words, group_record, ratio, c, cores) for c in range(cores)
-            ]
+    lengths = [0, 1, 64, 65, 1024]
+    table = _table(metadata_x86, lengths, 3 * ratio, query_heads=3, cores=cores)
+    _assert_fixed_plans(table, lengths, 3, ratio, cores)
 
 
 @pytest.mark.parametrize(
     "tasks,cores,parts",
-    [(1, 32, 8), (3, 32, 8), (31, 32, 8), (32, 32, 1), (64, 32, 1), (1, 1, 1)],
+    [
+        (1, 32, 2),
+        (3, 32, 2),
+        (31, 32, 1),
+        (32, 32, 1),
+        (64, 32, 1),
+        (1, 1, 1),
+        (1, 36, 2),
+    ],
 )
 def test_staged_reverse_partition_keeps_each_shard_on_one_core(
-    monkeypatch, tasks, cores, parts
+    metadata_x86, tasks, cores, parts
 ):
-    assert metadata._staged_reverse_is_unsplit.fn(tasks, cores) == (parts == 1)
-    monkeypatch.setattr(metadata, "get_block_num", lambda: cores)
-    seen = set()
-    for core in range(cores):
-        monkeypatch.setattr(metadata, "get_block_idx", lambda: core)
-        begin, end, step = metadata._staged_reverse_loop_bounds.fn(tasks, parts)
-        for owner in range(begin, end, step):
-            task, part = metadata._staged_reverse_owner.fn(owner, parts)
-            assert (task, part) not in seen
-            seen.add((task, part))
-            assert core == owner % cores
-    assert seen == {(task, part) for task in range(tasks) for part in range(parts)}
+    table = _table(metadata_x86, [64] * tasks, 1, cores=cores)
+    assert table[metadata.HEADER_STATE_PARTS] == parts
+    _assert_fixed_plans(table, [64] * tasks, 1, 1, cores)
 
 
 def test_workspace_and_chunk_paths_are_owned_by_metadata(metadata_x86):
@@ -11137,13 +11228,13 @@ def test_metadata_owner_schedule_can_be_reused_on_another_stream():
             seqlens=192,
             layout="BNSD",
         )
-        plan = metadata.backward_schedule(table, 1, 2, 4)
-        first = metadata.owner_schedule_for_launch(table, 1, 2, 4, False)
+        cores = metadata.metadata_host_info(table).header[metadata.HEADER_CORE_NUM]
+        first = metadata.owner_schedule_for_launch(table, 1, 2, cores, False)
     with torch.npu.stream(torch.npu.Stream()):
-        reused = metadata.owner_schedule_for_launch(table, 1, 2, 4, False)
-        assert reused is first
-        assert reused.cpu().tolist() == list(plan.words)
-    metadata.clear_schedule_caches()
+        metadata.wait_metadata_ready(table)
+        reused = metadata.owner_schedule_for_launch(table, 1, 2, cores, False)
+        assert reused is first is table
+        assert reused.cpu().shape == (1760,)
 
 
 # CPU reference checks previously run by ttk/selfcheck/test_reference.py.
