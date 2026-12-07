@@ -34,7 +34,7 @@
   <!-- end id11 -->
 
   **该算子不建议单独使用，建议与aclnnMixedQuantSparseFlashMla算子配合使用，形成完整的工作流。**
-    1. 接受aclnnMixedQuantSparseFlashMla算子接口输入数据shape信息，包含batchSize、qSeqlen、kSeqlen、mask。通过对输入分块并模拟计算耗时，均匀分配分块到可用核上，以降低aclnnMixedQuantSparseFlashMla算子的整体计算耗时，并提高硬件利用率。
+    1. 接受aclnnMixedQuantSparseFlashMla算子接口的输入信息，包含batchSize、maxSeqlenQ、maxSeqlenOriKv、maxSeqlenCmpKv、oriMaskMode、cmpMaskMode及各输入Tensor的shape等。通过对输入分块并模拟计算耗时，均匀分配分块到可用核上，以降低aclnnMixedQuantSparseFlashMla算子的整体计算耗时，并提高硬件利用率。
     2. 分配结果输出后，后续作为输入供aclnnMixedQuantSparseFlashMla算子使用。
     3. 分配结果包含每个AIC核基本块的起始点和终止点，以及每个AIV核的FD任务信息。详细内容可以参考[调用示例](#调用示例)。
 
@@ -176,7 +176,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>cmpResidualKvOptional（aclTensor*）</td>
       <td>输入</td>
       <td>表示不同Batch中cmpKvOptional压缩后Sequence Length的余数，配合cmpRatio实现cmpKvOptional部分的mask和负载计算。</td>
-      <td><ul><li>支持空Tensor。</li><li>cmpRatio不为1，且mask为3场景下必传。</li><li>shape固定为(B, )。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>cmpRatio不为1，且cmpMaskMode为3场景下必传。</li><li>shape固定为(B, )。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1维</td>
@@ -246,7 +246,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>batchSize（int64_t）</td>
       <td>输入</td>
       <td>表示Batch数量。</td>
-      <td><ul><li>支持非负数。</li><li>建议值为0。</li></ul></td>
+      <td><ul><li>支持非负数。</li><li>当sequsedQOptional、sequsedOriKvOptional、sequsedCmpKvOptional均未传入且layoutQOptional为BSND时，batchSize作为Batch数量的实际取值；其余场景下Batch数量优先从对应seqused参数或cuSeqlens参数推导，batchSize不生效。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -256,7 +256,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>maxSeqlenQ（int64_t）</td>
       <td>输入</td>
       <td>表示q的最长Sequence Length。</td>
-      <td><ul><li>支持非负数。</li><li>建议值为0。</li></ul></td>
+      <td><ul><li>支持非负数。</li><li>layoutQOptional为BSND时必须大于0，取值须等于q第2维的大小。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -266,7 +266,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>maxSeqlenOriKv（int64_t）</td>
       <td>输入</td>
       <td>表示oriKvOptional的最长Sequence Length。</td>
-      <td><ul><li>支持非负数。</li><li>建议值为0。</li></ul></td>
+      <td><ul><li>支持非负数。</li><li>hasOriKv为true且layoutKvOptional为BSND时必须大于0，取值须等于oriKvOptional第2维的大小。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -276,7 +276,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>maxSeqlenCmpKv（int64_t）</td>
       <td>输入</td>
       <td>表示cmpKvOptional的最长Sequence Length。</td>
-      <td><ul><li>支持非负数。</li><li>建议值为0。</li></ul></td>
+      <td><ul><li>支持非负数。</li><li>hasCmpKv为true且layoutKvOptional为BSND时必须大于0，取值须等于cmpKvOptional第2维的大小。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -286,7 +286,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>oriTopk（int64_t）</td>
       <td>输入</td>
       <td>表示oriKvOptional中筛选出的关键稀疏token的个数。0表示非稀疏场景。</td>
-      <td>建议值为0。</td>
+      <td><ul><li>hasOriKv为true时支持非负数。</li><li>oriTopk不为0且oriMaskMode为0时，oriTopkLengthOptional必传。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -296,7 +296,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>cmpTopk（int64_t）</td>
       <td>输入</td>
       <td>表示cmpKvOptional中筛选出的关键稀疏token的个数。0表示非稀疏场景。</td>
-      <td>建议值为0。</td>
+      <td><ul><li>hasCmpKv为true时支持非负数。</li><li>cmpTopk不为0且cmpMaskMode为0时，cmpTopkLengthOptional必传。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -326,7 +326,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>oriMaskMode（int64_t）</td>
       <td>输入</td>
       <td>表示q和oriKvOptional计算的mask模式。</td>
-      <td><ul><li>0: No Mask。</li><li>3: RightDownCausal模式。</li><li>4: sliding window模式。</li><li>建议值为0。</li></ul></td>
+      <td><ul><li>0: No Mask。</li><li>3: RightDownCausal模式（右下顶点下三角mask，oriWinLeft、oriWinRight不生效）。</li><li>4: sliding window模式（mask窗口大小由oriWinLeft、oriWinRight控制）。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -336,7 +336,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>cmpMaskMode（int64_t）</td>
       <td>输入</td>
       <td>表示q和cmpKvOptional计算的mask模式。</td>
-      <td><ul><li>0: No Mask。</li><li>3: RightDownCausal模式。</li><li>建议值为0。</li></ul></td>
+      <td><ul><li>0: No Mask。</li><li>3: RightDownCausal模式（右下顶点下三角mask）。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -807,8 +807,8 @@ aclnnStatus CreateArgs(const ArgScenario &scenario, ArgContext &context)
     context.layoutKvOptional = (char *)malloc(sizeof(char) * 16);
     CHECK_LOG_RET(context.layoutQOptional != nullptr, ACL_ERROR_FAILURE, "Create layoutQOptional failed");
     CHECK_LOG_RET(context.layoutKvOptional != nullptr, ACL_ERROR_FAILURE, "Create layoutKvOptional failed");
-    strcpy(context.layoutQOptional, "BSND");                // BSND,TND
-    strcpy(context.layoutKvOptional, "BSND");               // BSND,TND,PA_BBND
+    strcpy(context.layoutQOptional, "BSND");
+    strcpy(context.layoutKvOptional, "BSND");
     context.hasOriKv = true;
     context.hasCmpKv = true;
 

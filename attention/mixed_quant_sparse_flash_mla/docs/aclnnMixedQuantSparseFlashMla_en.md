@@ -524,13 +524,13 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
       <td>softmaxLseOutOptional (aclTensor*)</td>
       <td>Output</td>
       <td>Log-sum-exp result of softmax.</td>
-      <td>Returns a placeholder tensor when returnSoftmaxLse is false; returns the log-sum-exp result of softmax when returnSoftmaxLse is true.</td>
+      <td>Returns an empty tensor with shape [0] (placeholder, carrying no valid data) when returnSoftmaxLse is false; returns the log-sum-exp result of softmax when returnSoftmaxLse is true.</td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>        <ul>
           <li>When layoutQ is BSND: (b, kvN, qS, qN/kvN)</li>
           <li>When layoutQ is TND: (kvN, qT, qN/kvN)</li>
-          <li>When returnSoftmaxLse is false: placeholder tensor</li>
+          <li>When returnSoftmaxLse is false: empty tensor with shape [0] (placeholder)</li>
         </ul>
       </td>
       <td>×</td>
@@ -673,7 +673,7 @@ For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packin
   - When oriMaskMode/cmpMaskMode is 0, oriKvK/cmpKvK must be greater than or equal to the maximum value of oriTopkLengthOptional/cmpTopkLengthOptional.
   - cmpResidualKvOptional is used with cmpRatio to restore the KV length before compression. The value of each batch must be less than cmpRatio. This parameter can be passed in only when cmpMaskMode is 3 and cmpRatio is not 1; it cannot be passed in when cmpMaskMode is 0 or cmpRatio is 1.
   - attnOutOut: tensor type, the output in the formula. The supported data types are FLOAT16 and BFLOAT16 for A2/A3 CSA, and BFLOAT16 for Ascend 950PR&950DT. The supported data format is ND. Constraint: The shape of this output parameter must be the same as that of input parameter q, and the dtype must be the same as q.
-  - When returnSoftmaxLse=False, a tensor with shape [1] and value 0 is returned; when returnSoftmaxLse=True, a FLOAT32 log-sum-exp result is returned.
+  - When returnSoftmaxLse=False, an empty tensor with shape [0] is returned (as a placeholder, carrying no valid data); when returnSoftmaxLse=True, a FLOAT32 log-sum-exp result is returned.
   - cuSeqlensQOptional, cuSeqlensOriKvOptional, and cuSeqlensCmpKvOptional must satisfy that the first element is 0 and the sequence is non-decreasing overall, that is, each element is not less than its previous value.
   - When layoutKv is PA_BBND, oriKvOptional and cmpKvOptional support non-contiguous storage along axis 0.
   - For dimensions denoted by the same symbol in the shapes of the parameters, the actual values of the corresponding axes must be consistent.
@@ -686,7 +686,7 @@ For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packin
 |      Mask Parameter Group      | oriMaskMode, cmpMaskMode, oriWinLeft, oriWinRight |
 |   SeqLens Parameter Group   | cuSeqlensQOptional, cuSeqlensOriKvOptional, cuSeqlensCmpKvOptional, sequsedQOptional, sequsedOriKvOptional, sequsedCmpKvOptional |
 |   Sparse Compression Parameter Group    | cmpRatio, cmpResidualKvOptional, oriSparseIndicesOptional, cmpSparseIndicesOptional, oriTopkLengthOptional, cmpTopkLengthOptional, topkValueMode |
-| Paged Attention Parameter Group | oriBlockTableOptional, cmpBlockTableOptional |
+| PagedAttention Parameter Group | oriBlockTableOptional, cmpBlockTableOptional |
 |   Sinks Parameter Group   | sinksOptional |
 |   SoftmaxLse Parameter Group   | returnSoftmaxLse, softmaxLseOutOptional |
 
@@ -979,7 +979,7 @@ metadataOptional Checks
                     <li>dtype supports INT32.</li>
                     <li>shape is (b,).</li>
                     <li>The value only supports non-negative integers.</li>
-                    <li>The value in sequsedOriKvOptional must be less than or equal to kvS.</li>
+                    <li>The value in sequsedOriKvOptional must be less than or equal to oriKvS.</li>
                 </ul>
             </td>
             <td>                <ul>
@@ -997,7 +997,7 @@ metadataOptional Checks
                     <li>dtype supports INT32.</li>
                     <li>shape is (b,).</li>
                     <li>The value only supports non-negative integers.</li>
-                    <li>The value in sequsedCmpKvOptional must be less than or equal to kvS.</li>
+                    <li>The value in sequsedCmpKvOptional must be less than or equal to cmpKvS.</li>
                 </ul>
             </td>
             <td>                <ul>
@@ -1214,9 +1214,9 @@ metadataOptional Checks
     </tbody>
 </table>
 
-#### Paged Attention Parameter Group
+#### PagedAttention Parameter Group
 
-Paged Attention is enabled when layoutKv is PA_BBND.
+PagedAttention is enabled when layoutKv is PA_BBND.
 
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
@@ -1338,7 +1338,7 @@ Paged Attention is enabled when layoutKv is PA_BBND.
             </td>
             <td>Optional. The default value is false.</td>
             <td rowspan="2">                <ul>
-                     <li>When returnSoftmaxLse is false, the output is a tensor with shape [1] and value 0.</li>
+                     <li>When returnSoftmaxLse is false, the output is an empty tensor with shape [0] (as a placeholder, carrying no valid data).</li>
                     <li>When returnSoftmaxLse is true, the relationship between the shape of softmaxLseOutOptional and layoutQ is as follows:<ul><li>When layoutQ is BSND, the shape of softmaxLseOutOptional is (b, kvN, qS, qN/kvN).</li><li>When layoutQ is TND, the shape of softmaxLseOutOptional is (kvN, qT, qN/kvN).</li></ul></li>
                 </ul>
             </td>
@@ -1390,7 +1390,7 @@ The sample code is as follows, for reference only. For details about the compila
 
 /*!
  * \file test_aclnn_mixed_quant_sparse_flash_mla.cpp
- * \brief
+ * \brief MixedQuantSparseFlashMla + MixedQuantSparseFlashMlaMetadata operator call example (CSA, TND + PA_BBND layouts)
  */
 
 #include <algorithm>
@@ -1569,7 +1569,7 @@ int main()
   const int64_t elements = 9LL * aicNum + 8LL * aivNum;
   std::vector<int64_t> metadataShape = {(elements + metadataAlignment - 1) / metadataAlignment * metadataAlignment};
   std::vector<int64_t> attnOutShape = {T1, N1, D};
-  std::vector<int64_t> softmaxLseShape = {T1, N1, 1};
+  std::vector<int64_t> softmaxLseShape = {N2, T1, N1 / N2};
   std::vector<int64_t> emptyShape = {0};
 
   void* qDeviceAddr = nullptr;
@@ -1783,6 +1783,15 @@ int main()
   aclrtFree(cmpBlockTableDeviceAddr);
   if (cuSeqLensQDeviceAddr != nullptr) {
     aclrtFree(cuSeqLensQDeviceAddr);
+  }
+  if (cuSeqLensOriKvDeviceAddr != nullptr) {
+    aclrtFree(cuSeqLensOriKvDeviceAddr);
+  }
+  if (cuSeqLensCmpKvDeviceAddr != nullptr) {
+    aclrtFree(cuSeqLensCmpKvDeviceAddr);
+  }
+  if (seqUsedQDeviceAddr != nullptr) {
+    aclrtFree(seqUsedQDeviceAddr);
   }
   if (seqUsedOriKvDeviceAddr != nullptr) {
     aclrtFree(seqUsedOriKvDeviceAddr);

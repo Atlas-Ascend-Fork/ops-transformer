@@ -543,14 +543,14 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
       <td>softmaxLseOptional（aclTensor*）</td>
       <td>输出</td>
       <td>softmax的log-sum-exp结果。</td>
-      <td>returnSoftmaxLse为false时返回占位Tensor；returnSoftmaxLse为true时返回softmax的log-sum-exp结果。</td>
+      <td>returnSoftmaxLse为false时返回shape为[0]的空tensor（占位，不承载有效数据）；returnSoftmaxLse为true时返回softmax的log-sum-exp结果。</td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>
         <ul>
           <li>layoutQOptional为BSND时：(b, kvN, qS, qN/kvN)</li>
           <li>layoutQOptional为TND时：(kvN, qT, qN/kvN)</li>
-          <li>returnSoftmaxLse为false时：占位Tensor</li>
+          <li>returnSoftmaxLse为false时：shape为[0]的空tensor（占位）</li>
         </ul>
       </td>
       <td>×</td>
@@ -691,7 +691,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
   - 调用aclnnMixedQuantSparseFlashMlaMetadata时，若主算子传入oriSparseIndicesOptional或cmpSparseIndicesOptional，对应的oriTopk或cmpTopk须等于该索引Tensor的最后一维大小，保证分核与主算子使用相同的索引宽度。
   - quantMode=1/2时，cmpResidualKvOptional配合cmpRatio使用，可恢复压缩前KV长度。且每个batch的值需要小于cmpRatio。仅当cmpMaskMode为3且cmpRatio不等于1时允许传入；cmpMaskMode为0或cmpRatio等于1时不允许传入。
   - attnOut：Tensor类型，公式中的输出。数据类型支持FLOAT16、BFLOAT16，数据格式支持ND，shape和dtype与q一致。
-  - returnSoftmaxLse=False时返回shape为[1]的值为0的tensor；returnSoftmaxLse=True时返回FLOAT32的log-sum-exp结果。
+  - returnSoftmaxLse=False时返回shape为[0]的空tensor（仅作为占位，不承载有效数据）；returnSoftmaxLse=True时返回FLOAT32的log-sum-exp结果。
   - cuSeqlensQOptional、cuSeqlensOriKvOptional、cuSeqlensCmpKvOptional须满足首元素为0，且序列整体呈非递减排列，即任一元素不小于其前一个元素。
   - 当layoutKvOptional为PA_BBND时，oriKvOptional和cmpKvOptional支持0轴非连续，非连续Tensor的每一维的stride均不能为0。不支持其他非连续。
   - 各参数shape中以相同符号表示的维度，其对应轴的实际数值需保持一致。
@@ -723,7 +723,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
 |      Mask参数组      | oriMaskMode、cmpMaskMode、oriWinLeft、oriWinRight |
 |   SeqLens参数组   | cuSeqlensQOptional、cuSeqlensOriKvOptional、cuSeqlensCmpKvOptional、sequsedQOptional、sequsedOriKvOptional、sequsedCmpKvOptional |
 |   稀疏压缩参数组    | cmpRatio、cmpResidualKvOptional、oriSparseIndicesOptional、cmpSparseIndicesOptional、oriTopkLengthOptional、cmpTopkLengthOptional、topkValueMode |
-| Paged Attention参数组 | oriBlockTableOptional、cmpBlockTableOptional |
+| PagedAttention参数组 | oriBlockTableOptional、cmpBlockTableOptional |
 |   Sinks参数组   | sinksOptional |
 |   SoftmaxLse参数组   | returnSoftmaxLse、softmaxLseOptional |
 
@@ -1307,9 +1307,9 @@ metadataOptional校验：
     </tbody>
 </table>
 
-#### Paged Attention参数组
+#### PagedAttention参数组
 
-当layoutKvOptional为PA_BBND时，开启Paged Attention。
+当layoutKvOptional为PA_BBND时，开启PagedAttention。
 
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
@@ -1439,7 +1439,7 @@ metadataOptional校验：
             <td>可选，默认值为false</td>
             <td rowspan="2">
                 <ul>
-                     <li>当returnSoftmaxLse为false时，输出shape为[1]的值为0的tensor</li>
+                     <li>当returnSoftmaxLse为false时，输出为shape为[0]的空tensor（仅作为占位，不承载有效数据）</li>
                     <li>当returnSoftmaxLse为true时，softmaxLseOptional的shape与layoutQOptional的关系如下：<ul><li>layoutQOptional为BSND时，softmaxLseOptional的shape为(b, kvN, qS, qN/kvN)</li><li>layoutQOptional为TND时，softmaxLseOptional的shape为(kvN, qT, qN/kvN)</li></ul></li>
                 </ul>
             </td>
@@ -1512,7 +1512,7 @@ metadataOptional校验：
 
 /*!
  * \file test_aclnn_mixed_quant_sparse_flash_mla.cpp
- * \brief
+ * \brief MixedQuantSparseFlashMla + MixedQuantSparseFlashMlaMetadata 算子调用示例（CSA，TND + PA_BBND布局）
  */
 
 #include <algorithm>
@@ -1691,7 +1691,7 @@ int main()
   const int64_t elements = 9LL * aicNum + 8LL * aivNum;
   std::vector<int64_t> metadataShape = {(elements + metadataAlignment - 1) / metadataAlignment * metadataAlignment};
   std::vector<int64_t> attnOutShape = {T1, N1, D};
-  std::vector<int64_t> softmaxLseShape = {T1, N1, 1};
+  std::vector<int64_t> softmaxLseShape = {N2, T1, N1 / N2};
   std::vector<int64_t> emptyShape = {0};
 
   void* qDeviceAddr = nullptr;
@@ -1905,6 +1905,15 @@ int main()
   aclrtFree(cmpBlockTableDeviceAddr);
   if (cuSeqLensQDeviceAddr != nullptr) {
     aclrtFree(cuSeqLensQDeviceAddr);
+  }
+  if (cuSeqLensOriKvDeviceAddr != nullptr) {
+    aclrtFree(cuSeqLensOriKvDeviceAddr);
+  }
+  if (cuSeqLensCmpKvDeviceAddr != nullptr) {
+    aclrtFree(cuSeqLensCmpKvDeviceAddr);
+  }
+  if (seqUsedQDeviceAddr != nullptr) {
+    aclrtFree(seqUsedQDeviceAddr);
   }
   if (seqUsedOriKvDeviceAddr != nullptr) {
     aclrtFree(seqUsedOriKvDeviceAddr);
