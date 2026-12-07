@@ -163,7 +163,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
     <td>xActiveMaskOptional</td>
     <td>输入</td>
     <td>表示token是否参与通信。</td>
-    <td>可选择传入有效数据或空指针。<br>当输入为1D时，参数为true表示对应的token参与通信，true必须排到false之前，例：{true, false, true} 为非法输入；<br>当输入为2D时，参数为true表示当前token对应的expert_ids参与通信。若当前token对应的K个BOOL值全为false，表示当前token不会参与通信。默认所有token都会参与通信。当每张卡的BS数量不一致时，所有token必须全部有效。</td>
+    <td>可选择传入有效数据或空指针。<br>当输入为1D时，参数为true表示对应的token参与通信，true必须排到false之前，例：{true, false, true} 为非法输入；<br>当输入为2D时，参数为true表示当前token对应的expertIds参与通信。若当前token对应的K个BOOL值全为false，表示当前token不会参与通信。默认所有token都会参与通信。当每张卡的BS数量不一致时，所有token必须全部有效。</td>
     <td>BOOL</td>
     <td>ND</td>
     <td><br>当输入1D时，shape为 <code>(BS,)</code>；当输入2D时，shape为 <code>(BS, K)</code></td>
@@ -313,7 +313,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
     <td>globalBs</td>
     <td>输入</td>
     <td>EP域全局batch size。</td>
-    <td><br> <li> 各卡BS一致时：<code>globalBs = BS * epWorldSize</code> 或0；</li> <li> 各卡BS不一致时：<code>globalBs = maxBS * epWorldSize</code>，其中maxBS为业务配置的单rank BS容量上限，且不小于任意rank的实际BS；所有rank需传入相同且非0的globalBs。</li></td>
+    <td><br> <li> 各卡BS一致时：<code>globalBs = BS * epWorldSize</code> 或0。</li> <li> 各卡BS不一致时：<code>globalBs = maxBS * epWorldSize</code>，其中maxBS为业务配置的单rank BS容量上限，且不小于任意rank的实际BS；所有rank需传入相同且非0的globalBs。</li></td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -669,7 +669,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
   | BS           | 表示本卡最终输出token数。具体产品差异见下方说明。 |
   | K | 表示选取topK个专家，取值范围为0 < K ≤ 16，且<code>0 < K ≤ moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>。具体产品差异见下方说明。 |
   | serverNum    | 表示服务器节点数，仅支持2、4、8。具体产品差异见下方说明。 |
-  | localExpertNum |   本卡专家数：<ul><li>对于共享专家卡，localExpertNum = 1；</li><li>对于MoE专家卡，localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>，当前版本不支持TP域通信。 </li><li>具体产品差异见下方说明。</li></ul> |
+  | localExpertNum |   本卡专家数：<ul><li>对于共享专家卡，localExpertNum = 1。</li><li>对于MoE专家卡，localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>，当前版本不支持TP域通信。 </li><li>具体产品差异见下方说明。</li></ul> |
 
 
   <!-- npu="910b" id28 -->
@@ -760,7 +760,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
 
 - **环境变量约束**：
   - **HCCL_BUFFSIZE**：
-      调用本接口前需检查HCCL_BUFFSIZE环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB。
+      调用本接口前需检查HCCL_BUFFSIZE环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB：
 
       <!-- npu="910b" id16 -->
       - <term>Atlas A2系列产品</term>：
@@ -849,7 +849,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
 
     - A2示例代码：
 
-        ```Cpp
+        ```cpp
         #include <thread>
         #include <iostream>
         #include <string>
@@ -1298,7 +1298,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
 <!-- end id27 -->
 - 示例代码如下，仅供参考：
 
-    ```Cpp
+    ```cpp
     #include <thread>
     #include <iostream>
     #include <string>

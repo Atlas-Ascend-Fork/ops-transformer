@@ -1,6 +1,6 @@
 # aclnn返回码
 
-调用aclnn API时，全文统一使用一个标准名称（如"返回码"），将表1标题与表2标题、表头列名统一为"返回码"相关表述，如"返回码名称""返回码值""返回码说明"如[表1](#table1)所示。
+调用aclnn API时，全文统一使用一个标准名称（如“返回码”），将表1标题与表2标题、表头列名统一为“返回码”相关表述，如“返回码名称”、“返回码值”、“返回码说明”如[表1](#table1)所示。
 对于异常状态码值，可以通过[aclGetRecentErrMsg接口](https://hiascend.com/document/redirect/CannCommunityruntimeapiaclGetRecentErrMsg)获取异常信息，您可以根据报错提示排查问题或者[issue](https://gitcode.com/cann/ops-transformer/issues)。
 
 **表1** 返回状态码 <a id="table1"></a>
@@ -27,7 +27,7 @@
 | ACLNN_ERR_INNER_NOT_TRANS_EXECUTOR     |  561102      |   内部异常：API内部未调用uniqueExecutor ReleaseTo。      |
 | ACLNN_ERR_INNER_NULLPTR            |   561103     |    内部异常：aclnn API内部发生异常，出现了nullptr的异常。     |
 | ACLNN_ERR_INNER_WRONG_ATTR_INFO_SIZE     |   561104     |   内部异常：aclnn API内部发生异常，算子的属性个数异常。      |
-| ACLNN_ERR_INNER_KEY_CONFILICT（废弃）     |   561105     |    **已废弃，请使用最新ACLNN_ERR_INNER_KEY_CONFLICT。**     |
+| ACLNN_ERR_INNER_KEY_CONFLICT（废弃）     |   561105     |    **已废弃，请使用最新ACLNN_ERR_INNER_KEY_CONFLICT。**     |
 | ACLNN_ERR_INNER_KEY_CONFLICT |   561105     |   内部异常：aclnn API内部发生异常，算子的kernel匹配的hash key发生冲突。 |
 | ACLNN_ERR_INNER_INVALID_IMPL_MODE     |   561106     |   内部异常：aclnn API内部发生异常，算子的实现模式参数错误。    |
 | ACLNN_ERR_INNER_OPP_PATH_NOT_FOUND     |  561107     |  内部异常：aclnn API内部发生异常，没有检测到需要配置的环境变量ASCEND_OPP_PATH。       |

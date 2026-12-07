@@ -100,7 +100,7 @@
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用`aclnnQuantSparseFlashMlaGetWorkspaceSize`接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用`aclnnQuantSparseFlashMla`执行实际计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnQuantSparseFlashMlaGetWorkspaceSize(
     const aclTensor *q,
     const aclTensor *oriKvOptional,
@@ -140,7 +140,7 @@ aclnnStatus aclnnQuantSparseFlashMlaGetWorkspaceSize(
     aclOpExecutor  **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnQuantSparseFlashMla(
     void          *workspace,
     uint64_t       workspaceSize,
@@ -524,8 +524,7 @@ aclnnStatus aclnnQuantSparseFlashMla(
     <tr>
       <td>topkValueMode（int64_t）</td>
       <td>输入</td>
-      <td>topk索引取值模式。取值1时稀疏索引表示逻辑token索引；取值2时，PA_BBND布局的稀疏索引表示物理token offset，即physical_block_id * block_size + offset_in_block
-        ，其中physical_block_id表示实际物理块号，offset_in_block表示实际物理块内的偏移。</td>
+      <td>topk索引取值模式。取值1时稀疏索引表示逻辑token索引；取值2时，PA_BBND布局的稀疏索引表示物理token offset，即physical_block_id * block_size + offset_in_block，其中physical_block_id表示实际物理块号，offset_in_block表示实际物理块内的偏移。</td>
       <td>支持1和2。</td>
       <td>-</td>
       <td>-</td>
@@ -1414,7 +1413,7 @@ metadataOptional校验
             <td>
                 <ul>
                     <li>dtype支持FLOAT32</li>
-                    <li>shape为(qN, )</li>
+                    <li>shape为(qN,)</li>
                 </ul>
             </td>
             <td> 当前版本必传 </td>

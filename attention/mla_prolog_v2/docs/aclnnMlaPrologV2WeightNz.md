@@ -25,7 +25,7 @@
 
 ## 功能说明
 
-- **接口功能**：推理场景，Multi-Head Latent Attention前处理的计算。主要计算过程分为五路。
+- **接口功能**：推理场景，Multi-Head Latent Attention前处理的计算。主要计算过程分为五路：
     - 首先对输入$x$乘以$W^{DQ}$进行下采样和RmsNorm后分为两路，第一路乘以$W^{UQ}$和$W^{UK}$经过两次上采样后得到$q^N$；第二路乘以$W^{QR}$后经过旋转位置编码（RoPE）得到$q^R$。
     - 第三路是输入$x$乘以$W^{DKV}$进行下采样和RmsNorm后传入Cache中得到$k^C$。
     - 第四路是输入$x$乘以$W^{KR}$后经过旋转位置编码后传入另一个Cache中得到$k^R$。
@@ -699,7 +699,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
   <details>
   <summary><a id="shapeConstraint"></a>shape约束</summary>
 
-  - weightDq，weightUqQr，weightDkvKr在不转置的情况下各个维度的表示：（k, n）。
+  - weightDq、weightUqQr、weightDkvKr在不转置的情况下各个维度的表示：（k, n）。
   - shape约束：
       - 若tokenX的维度采用BS合轴，即(T, He)
           - ropeSin和ropeCos的shape为(T, Dr)
@@ -1093,7 +1093,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
 
 <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-  ```Cpp
+  ```cpp
   #include <iostream>
   #include <vector>
   #include <cstdint>

@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-GroupedMatmul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作。
+GroupedMatmul和MoEFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作。
 
 ## 函数原型
 
@@ -294,7 +294,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRouting(
     <tr>
       <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
       <td rowspan="4">161002</td>
-      <td>x、w、scaleOptional、biasOptional、pertokenScaleOptional、groupListOptional、sharedInputOptional、logitOptional、rowIndexOptional、sharedInputWeight、sharedInputOffset、transposeX、transposeW、或y的数据类型或数据格式不在支持的范围内。</td>
+      <td>x、w、scaleOptional、biasOptional、pertokenScaleOptional、groupListOptional、sharedInputOptional、logitOptional、rowIndexOptional、sharedInputWeight、sharedInputOffset、transposeX、transposeW或y的数据类型或数据格式不在支持的范围内。</td>
     </tr>
     <tr>
       <td>x、w、scaleOptional、biasOptional、pertokenScaleOptional、groupListOptional、sharedInputOptional、logitOptional、rowIndexOptional或y的shape不满足校验条件。</td>

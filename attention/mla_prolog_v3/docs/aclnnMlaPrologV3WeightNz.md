@@ -63,7 +63,7 @@
     $$
     其中 $\alpha_q$ 是Query的尺度矫正参数。
 
-    对Query进行ROPE旋转位置编码
+    对Query进行RoPE旋转位置编码
 
     $$
     q^R = \mathrm{ROPE}(c^Q \cdot W^{QR})
@@ -80,7 +80,7 @@
     $$
     其中 $\alpha_{kv}$ 是Key的尺度矫正参数。
 
-    对Key进行ROPE旋转位置编码，并将结果存入cache
+    对Key进行RoPE旋转位置编码，并将结果存入cache
 
     $$
     k^R = \mathrm{Cache}(\mathrm{ROPE}(x \cdot W^{KR}))
@@ -130,7 +130,7 @@
     queryNorm = {\mathrm{cast\_to\_fp8}(c^Q / \mathrm{dequantScaleQNorm})}
     $$
 
-    其中$Q_{max}$为量化输出类型的最大值：INT8取127，FLOAT8_E4M3FN取448，HIFLOAT8取32768，8为FLOAT8_E4M3FN指数的最大值emax。
+    其中$Q_{max}$为量化输出类型的最大值：INT8取127，FLOAT8_E4M3FN取448，HIFLOAT8取32768，8为FLOAT8_E4M3FN指数位的最大值emax。
 
 ## 函数原型
 
@@ -325,7 +325,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>用于cache索引的aclTensor，计算结果原地更新（对应公式中的<i>k<sup><i>C</i></sup></i>）。</td>
         <td>
         <ul style="margin:0; padding-left:20px;">
-            <li>支持B=0,Skv=0的空Tensor；</li>
+            <li>支持B=0,Skv=0的空Tensor。</li>
             <li>Nkv与N关联，N是超参，故Nkv不支持等于0</li>
         </ul>
         </td>
@@ -346,7 +346,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
         <td>用于key位置编码的cache，计算结果原地更新（对应公式中的<i>k<sup><i>R</i></sup></i>）。</td>
         <td>
         <ul style="margin:0; padding-left:20px;">
-            <li>支持B=0,Skv=0的空Tensor；</li>
+            <li>支持B=0,Skv=0的空Tensor。</li>
             <li>Nkv与N关联，N是超参，故Nkv不支持等于0</li>
         </ul>
         </td>
@@ -669,7 +669,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
       <tr>
         <td>queryOut</td>
         <td>输出</td>
-        <td>公式中Query的输出tensor（对应<i>q<sup><i>N</i></sup></i>）。</td>
+        <td>公式中Query的输出Tensor（对应<i>q<sup><i>N</i></sup></i>）。</td>
         <td>-</td>
         <td>BFLOAT16、FLOAT8_E4M3FN、INT8、HIFLOAT8</td>
         <td>ND</td>
@@ -714,7 +714,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
       <tr>
         <td>queryNormOutOptional</td>
         <td>输出</td>
-        <td>公式中tokenX做rmsNorm后的输出tensor（对应<i>c<sup><i>Q</i></sup></i>）。</td>
+        <td>公式中tokenX做RmsNorm后的输出tensor（对应<i>c<sup><i>Q</i></sup></i>）。</td>
         <td>可选输出，不需要时传入nullptr。</td>
         <td>BFLOAT16、INT8、FLOAT8_E4M3FN、HIFLOAT8</td>
         <td>ND</td>
@@ -939,7 +939,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
             <li>当cacheMode="PA_BLK_BSND"/"PA_BLK_NZ"时，取值大于或等于B * ⌈S / BlockSize⌉。</li>
           </ul>
           <p>注：BS合轴场景，每个Batch中的S长度可以不同，因此BlockNum的取值需大于或等于各Batch中S长度除以BlockSize后的向上取整结果相加。</p>
-          <p>举例：actualSeqLenOptional数值为[47, 151, 261, 422]，blocksize=128，那么Batch中的长度分别为[47, 104, 110, 161]，此时BlockNum = ⌈47/128⌉ + ⌈104/128⌉ + ⌈110/128⌉ + ⌈161/128⌉ = 5</p>
+          <p>举例：actualSeqLenOptional数值为[47, 151, 261, 422]，BlockSize=128，那么Batch中的长度分别为[47, 104, 110, 161]，此时BlockNum = ⌈47/128⌉ + ⌈104/128⌉ + ⌈110/128⌉ + ⌈161/128⌉ = 5</p>
         </td>
       </tr>
       <tr>
@@ -998,13 +998,13 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
       - queryOut的shape为(B, S, N, Hckv)
       - queryRopeOut的shape为(B, S, N, Dr)
       - int8/mxfp8/fp8/hif8全量化且kvCache pertensor量化场景下，dequantScaleQNopeOutOptional的shape为(B*S, N, 1)，其他场景下为nullptr。
-  - B、S、T、Skv值允许一个或多个取0，即Shape与B、S、T、Skv值相关的入参允许传入空Tensor，其余入参不支持传入空Tensor。
+  - B、S、T、Skv值允许一个或多个取0，即shape与B、S、T、Skv值相关的入参允许传入空Tensor，其余入参不支持传入空Tensor。
       - 如果B、S、T取值为0，则queryOut、queryRopeOut输出空Tensor，kvCacheRef、krCacheRef不做更新。
       - 如果Skv取值为0，则queryOut、queryRopeOut、dequantScaleQNopeOutOptional正常计算，kvCacheRef、krCacheRef不做更新，即输出空Tensor。
-  - 当cacheMode为BSND时。
+  - 当cacheMode为BSND时：
       - tokenX应不采用BS合轴，即维度为(B, S, He)
       - kvCache的维度为(B,S,Nkv,Dtile)
-  - 当cacheMode为TND时。
+  - 当cacheMode为TND时：
       - tokenX应采用BS合轴，即维度为(T, He)
       - kvCache的维度为(T,Nkv,Dtile)
   - 当ckvkrRepoMode=1时
@@ -1019,7 +1019,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
   - pertoken-pergroup量化模式下，ckvkrRepoMode和quantScaleRepoMode必须同时为1；其他量化模式以及非量化场景下，ckvkrRepoMode和quantScaleRepoMode必须同时为0。
   - pertoken-pergroup量化模式下，cacheMode只支持PA_BSND、BSND和TND。
   - 当ckvkrRepoMode值为1时，krCache必须为空Tensor（即shape的乘积为0）。
-  - kvcache pertensor量化模式下，kvCacheQuantMode和queryQuantMode必须同时为1。
+  - kvCache pertensor量化模式下，kvCacheQuantMode和queryQuantMode必须同时为1。
   - cacheIndexOptional的元素取值合法性不由算子校验，用户需自行保证其取值在对应范围内（cacheMode=PA_BSND/PA_NZ为[0, BlockNum*BlockSize)，cacheMode=PA_BLK_BSND/PA_BLK_NZ为[0, BlockNum)），越界可能会触发AICore error。
 
   </details>

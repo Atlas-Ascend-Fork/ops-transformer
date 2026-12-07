@@ -25,8 +25,8 @@
 
 - 接口功能：`lightning_indexer_kl_loss` 计算Lightning Indexer中teacher分布与student分布之间的KL散度损失函数。
 
-  - **teacher 侧**（targetScore）：压缩段的未归一化原始主注意力分数（sum ≠ 1），用 `clamp_min` 防止y=0处log(0)导致NaN。
-  - **student 侧**（indexProbs）：indexer softmax后的概率分布，用 `+eps` 保持 Y→0 处的梯度。
+  - **teacher侧**（targetScore）：压缩段的未归一化原始主注意力分数（sum ≠ 1），用 `clamp_min` 防止y=0处log(0)导致NaN。
+  - **student侧**（indexProbs）：indexer softmax后的概率分布，用 `+eps` 保持 Y→0处的梯度。
 
 - 计算公式：
 
@@ -59,7 +59,7 @@
 
 ## 函数原型
 
-每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnLightningIndexerKLLossGetWorkspaceSize"接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用"aclnnLightningIndexerKLLoss"接口执行计算。
+每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnLightningIndexerKLLossGetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnLightningIndexerKLLoss”接口执行计算。
 
 ```c++
 aclnnStatus aclnnLightningIndexerKLLossGetWorkspaceSize(
@@ -142,7 +142,7 @@ aclnnStatus aclnnLightningIndexerKLLoss(
       <td>weightType</td>
       <td>属性</td>
       <td>外层权重选择，'logits' 或 'probs'。</td>
-      <td>'logits'用原始 targetScore 作为外层权重，'probs'用归一化概率P = targetScore / (sum(targetScore) + eps)作为外层权重。</td>
+      <td>'logits'用原始targetScore作为外层权重，'probs'用归一化概率P = targetScore / (sum(targetScore) + eps)作为外层权重。</td>
       <td>string</td>
       <td>-</td>
       <td>-</td>

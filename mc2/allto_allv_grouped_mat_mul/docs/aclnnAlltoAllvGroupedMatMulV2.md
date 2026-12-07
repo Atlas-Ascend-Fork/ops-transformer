@@ -179,7 +179,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
     <tr>
         <td>group(char*)</td>
         <td>输入</td>
-        <td>专家并行的通信域名，字符串长度要求(0, 128)。</td>
+        <td>专家并行的通信域名称，字符串长度要求(0, 128)。</td>
         <td>通过HCCL提供的接口“extern HcclResult HcclGetCommName(HcclComm comm, char* commName);”获取，其中commName即为group。</td>
         <td>STRING</td>
         <td>-</td>

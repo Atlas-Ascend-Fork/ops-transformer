@@ -303,7 +303,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
                 <td>commQuantDtypeOptional</td>
                 <td>输入</td>
                 <td>低比特通信的数据类型。</td>
-                <td>当前低比特功能预留，必须传入 -1。</td>
+                <td>当前低比特功能预留，必须传入-1。</td>
                 <td>INT64</td>
                 <td>-</td>
                 <td>1</td>
@@ -313,7 +313,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
             <tr>
                 <td>groupSize</td>
                 <td>输入</td>
-                <td>PerGroup量化分组大小。</td>
+                <td>pergroup量化分组大小。</td>
                 <td>用于Matmul计算三个方向上的量化分组大小。预留参数，仅当量化Scale输入为2维及以上数据时取值有效，其他场景需传入0。groupSize输入由3个方向的groupSizeM、groupSizeN、groupSizeK三个值拼接组成，每个值占16位，共占用int64_t类型groupSize的低48位（高16位无效），计算公式为：groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32。</td>
                 <td>INT64</td>
                 <td>-</td>
@@ -357,7 +357,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
             <tr>
                 <td>sendCounts</td>
                 <td>输入</td>
-                <td>AlltoAllv使用的send count。表示其他Rank向当前rank上各专家发送的token数量。</td>
+                <td>AlltoAllv使用的send count。表示其他rank向当前rank上各专家发送的token数量。</td>
                 <td>支持的维度为e * ep。按<code>sendCounts[fromRank][expertId]</code>一维展开，例如e=3时顺序为<code>e0,e1,e2,e0,e1,e2, ...</code></td>
                 <td>aclIntArray*（元素类型INT64）</td>
                 <td>ND</td>
@@ -412,7 +412,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
             <tr>
                 <td>mmYOptional</td>
                 <td>输出</td>
-                <td>matmul计算输出。</td>
+                <td>MatMul计算输出。</td>
                 <td>shape (BS, N2)。</td>
                 <td>FLOAT16、BFLOAT16</td>
                 <td>ND</td>
@@ -556,7 +556,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
   - BSK：本卡接收的token数，是recvCounts参数累加之和，取值范围(0, 52428800)。
   - H1：表示路由专家hidden size隐藏层大小，取值范围(0, 65536)。
   - H2：表示共享专家hidden size隐藏层大小，取值范围(0, 12288]。
-  - e：表示单卡上专家个数，0<e<=32，e * epWorldSize最大支持256。
+  - e：表示单卡上专家个数，0 < e <= 32，e * epWorldSize最大支持256。
   - N1：表示路由专家FFN的中间层维度，取值范围(0, 65536)。
   - N2：表示共享专家FFN的中间层维度，取值范围(0, 65536)。
   - BS：batch sequence size。

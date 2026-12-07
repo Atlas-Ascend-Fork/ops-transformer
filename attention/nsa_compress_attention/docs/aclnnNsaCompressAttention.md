@@ -446,12 +446,12 @@ aclnnStatus aclnnNsaCompressAttention(
 - 确定性计算：
   - aclnnNsaCompressAttention默认确定性实现。
 - 该接口与PyTorch配合使用时，需要保证CANN相关包与PyTorch相关包的版本匹配。
-- compressBlockSize、compressStride、selectBlockSize必须是16的整数倍，并且满足：compressBlockSize>=compressStride && selectBlockSize>=compressBlockSize && selectBlockSize%compressStride==0。
+- compressBlockSize、compressStride、selectBlockSize必须是16的整数倍，并且满足：compressBlockSize >= compressStride && selectBlockSize >= compressBlockSize && selectBlockSize % compressStride == 0。
 - compressBlockSize：16对齐，支持到128。
 - compressStride：16对齐，支持到64。
 - selectBlockSize：16对齐，支持到128。
 - selectBlockCount：支持[1~32] && selectBlockCount <= min(SelSkv)。
-- actualSeqQLenOptional, actualCmpSeqKvLenOptional, actualSelSeqKvLenOptional需要是前缀和模式；且TND格式下必须传入。
+- actualSeqQLenOptional、actualCmpSeqKvLenOptional、actualSelSeqKvLenOptional需要是前缀和模式；且TND格式下必须传入。
 - 由于UB限制，CmpSkv需要满足以下约束：CmpSkv <= 14000。
 - SelSkv = CeilDiv(CmpSkv, selectBlockSize // compressStride)。
 - inputLayout目前仅支持TND。

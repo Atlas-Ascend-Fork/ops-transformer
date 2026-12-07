@@ -374,7 +374,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
               <tr>
                   <td>softmaxPrecision</td>
                   <td>输入</td>
-                  <td>Softmax计算采取的精度级别。</td>
+                  <td>Softmax计算采用的精度级别。</td>
                   <td>
                       <ul>
                           <li>当前仅支持0。</li>
@@ -572,7 +572,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
 ## 约束说明
 
 - 确定性计算：
-  - aclnnGenericBlockSparseAttentionGrad默认为非确定性实现。Ascend 950（A5 / arch35）上：可通过确定性开关开启，layoutSparsePattern=1时要求单 KV 块内 Q index 唯一。arch22 暂不支持。
+  - aclnnGenericBlockSparseAttentionGrad默认为非确定性实现。Ascend 950（A5 / arch35）上：可通过确定性开关开启，layoutSparsePattern=1时要求单KV块内 Q index唯一。arch22暂不支持。
 - 参数query、key、value、dout、out、dQuery、dKey、dValue的数据类型应保持一致，支持FLOAT16和BFLOAT16；lse为FLOAT32，sparseBlockIdx、sparseBlockCount为INT32，cuSeqLengthsQOptional/cuSeqLengthsKvOptional为INT64，sequsedQOptional/sequsedKvOptional为INT32。
 - layoutQ和layoutKv须相同，支持TND、BNSD、BSND。TND布局须传入对应的INT64 `(B+1,)` cuSeqLengths；BNSD/BSND布局下seqused须传nullptr。
 - softmaxPrecision仅支持0；winLeft和winRight不使能时必须为-1；attenMaskOptional当前应传nullptr。
@@ -583,7 +583,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
 - 要求`residualBlockMode=0`、`maskType=1`，须先调用[aclnnGenericBlockSparseAttentionGradMetadata](../../generic_block_sparse_attention_grad_metadata/docs/aclnnGenericBlockSparseAttentionGradMetadata.md)生成INT32的`metadataOptional`；两次调用的`layoutSparsePattern`、`residualBlockMode`、`isConsistentTopk`须保持一致。
 - HeadDim固定为128，N1/N2取值范围为[1,128]且N1≥N2、N1%N2=0；blockShapeX=1，blockShapeY≥128且为64的倍数。
 - Softmax LSE：TND为`(T1,N1,1)`，BNSD为`(B,N1,S1,1)`；BSND在Ascend 950PR&950DT系列产品上必须为`(B,N1,S1,1)`，在Atlas A2系列产品、Atlas A3系列产品上为`(B,S1,N1,1)`。
-- `sparseBlockIdx`第4维maxS1：**BNSD/BSND 布局下必须等于`S1`**；**仅TND布局**允许大于等于`S1`方向的容量，且须≥`sparseBlockCount`中所有元素的最大值（TND各batch实际长度不同，容量需按最长样本预留）。
+- `sparseBlockIdx`第4维maxS1：**BNSD/BSND布局下必须等于`S1`**；**仅TND布局**允许大于等于`S1`方向的容量，且须≥`sparseBlockCount`中所有元素的最大值（TND各batch实际长度不同，容量需按最长样本预留）。
 
 **`layoutSparsePattern=0`：**
 

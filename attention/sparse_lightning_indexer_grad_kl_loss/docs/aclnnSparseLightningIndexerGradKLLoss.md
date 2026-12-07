@@ -52,7 +52,7 @@
    dI\mathop{{}}\nolimits_{{t,:}}=Softmax \left( I\mathop{{}}\nolimits_{{t,:}} \right) -p\mathop{{}}\nolimits_{{t,:}}
    $$
 
-   利用链式法则可以进行weight，query和key矩阵的梯度计算：
+   利用链式法则可以进行weight、query和key矩阵的梯度计算：
 
    $$
    dW\mathop{{}}\nolimits_{{t,:}}=dI\mathop{{}}\nolimits_{{t,:}}\text{@} \left( ReLU \left( S\mathop{{}}\nolimits_{{t,:}} \left) \left) \mathop{{}}\nolimits^{{T}}\right. \right. \right. \right.
@@ -242,7 +242,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
         <tr>
             <td>queryRopeOptional</td>
             <td>输入</td>
-            <td>MLA rope部分：Query位置编码的输出。</td>
+            <td>MLA RoPE部分：Query位置编码的输出。</td>
             <td>
             <ul>
                 <li>与query的layout维度保持一致。</li>

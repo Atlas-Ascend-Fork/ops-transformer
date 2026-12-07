@@ -32,7 +32,7 @@
     - K-C量化场景：
 
       $$
-      computeOut = (x1 @ x2) * x1Scale * x2Scale  + bias \\
+      computeOut = (x1 @ x2) * x1Scale * x2Scale + bias \\
       permutedOut = computeOut.view(BS, rankSize, H2 / rankSize).permute(1, 0, 2) \\
       output = AlltoAll(permutedOut).view(rankSize * BS, H2 / rankSize)
       $$
@@ -265,7 +265,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     <td>groupSize</td>
     <td>输入</td>
     <td>用于MatMul计算三个方向上的量化分组大小，由3个方向的groupSizeM、groupSizeN、groupSizeK三个值拼接组成，每个值占16位，共占用int64_t类型groupSize的低48位（groupSize中的高16位的数值无效）。</td>
-    <td><ul><li>mx量化场景下仅支持[groupSizeM, groupSizeN, groupSizeK] = [1, 1, 32]，对应的groupSize具体取值详细参见<a href="#约束说明">约束说明</a>。其余量化场景默认配置为0，取值不生效。</li><li>支持参数自动推导，当根据计算公式分解的groupSizeM、groupSizeN、groupSizeK任一或多个参数为0时，算子自动推导这些参数值，具体规则详细参见<a href="#约束说明">约束说明</a></li></ul></td>
+    <td><ul><li>mx量化场景下仅支持[groupSizeM, groupSizeN, groupSizeK] = [1, 1, 32]，对应的groupSize具体取值详细参见<a href="#约束说明">约束说明</a>。其余量化场景默认配置为0，取值不生效。</li><li>支持参数自动推导，当根据计算公式分解的groupSizeM、groupSizeN、groupSizeK任一或多个参数为0时，算子自动推导这些参数值，具体规则详细参见<a href="#约束说明">约束说明</a>。</li></ul></td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -456,7 +456,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
   <!-- end id11 -->
 
 * BS*rankSize和H2的值不得超过2147483647(INT32_MAX)，BS的值不得小于1，H2的值不得小于2。
-* 不支持空tensor。
+* 不支持空Tensor。
 * 非连续tensor的支持度根据不同设备型号有不同的限制：
 
   <!-- npu="910b" id12 -->
@@ -582,7 +582,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
 <!-- npu="910b" id19 -->
 - <term>Atlas A2系列产品</term>：
 
-    ```Cpp
+    ```cpp
     #include <thread>
     #include <iostream>
     #include <string>
@@ -818,7 +818,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
 <!-- npu="950" id20 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
 
-    ```Cpp
+    ```cpp
     #include <thread>
     #include <iostream>
     #include <string>

@@ -458,7 +458,7 @@ aclnnStatus aclnnUndGenQkvRmsNormRopeCache(
     - numHeadsQ + numHeadsK + numHeadsV必须等于`undQkv`的第二维N。
     - und_len必须为正数；T = und_len + gen_len必须为正数。
     - T不设人为上限，真实上限由KV Cache容量决定，需满足blockNum × blockSize ≥ T。上板已验证到T = 64k。
-    - blockSize不设限：cache强制为连续BBND，K/V Cache形状分别为`[Bn, Bs, Hk, D]`和`[Bn, Bs, Hv, D]`，槽位号直接作为扁平行号使用，Bs不参与地址计算，也不参与多核与UB切分。上板已验证Bs ∈ {16, 64, 100, 128, 256, 512}，含非2的幂。
+    - blockSize不设限：cache强制为连续BNBD，K/V Cache形状分别为`[Bn, Bs, Hk, D]`和`[Bn, Bs, Hv, D]`，槽位号直接作为扁平行号使用，Bs不参与地址计算，也不参与多核与UB切分。上板已验证Bs ∈ {16, 64, 100, 128, 256, 512}，含非2的幂。
     - `vCacheRef`的Bn、Bs必须与`kCacheRef`一致。
     - `kCacheRef`第三维必须等于numHeadsK，第四维必须等于headDim（128）。
     - `vCacheRef`第三维必须等于numHeadsV，第四维必须等于headDim（128）。

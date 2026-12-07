@@ -24,7 +24,7 @@
 ## 功能说明
 
 - **接口功能**：根据topkIndices从key和value中选取大小为selectedBlockSize的数据重排，接着在训练场景下进行计算注意力的反向输出。
-- **与V1接口的关系**：V2 在 V1（aclnnSparseFlashAttentionGrad，商发兼容、5 输出）基础上，仅新增可选的可学习 OSS Sink 输入 `sinksOptional` 与对应梯度输出 `dSinksOptional`（6 输出），其余参数与 V1 完全一致。V1/V2 共用同一 OpDef 与 inner 实现。
+- **与V1接口的关系**：V2在V1（aclnnSparseFlashAttentionGrad，商发兼容、5输出）基础上，仅新增可选的可学习 OSS Sink 输入 `sinksOptional` 与对应梯度输出 `dSinksOptional`（6 输出），其余参数与 V1 完全一致。V1/V2 共用同一 OpDef 与 inner 实现。
 - **OSS Sink（可选）**：V2支持可学习OSS Sink输入（`sinksOptional`）与对应梯度输出（`dSinksOptional`），传入`sinksOptional`时必须同时提供`dSinksOptional`输出。`sinksOptional` 仅支持 <term>Ascend 950PR&950DT系列产品</term>。
 
 - **计算公式**：根据传入的topkIndices对key和value选取数量为selectedBlockCount个大小为selectedBlockSize的数据重排，公式如下：
@@ -118,7 +118,7 @@
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnSparseFlashAttentionGradV2GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnSparseFlashAttentionGradV2”接口执行计算。
 
 > [!NOTE]
-> V2为新增接口，与V1共用同一OpDef（SparseFlashAttentionGrad）与同一 inner aclnn 实现。需要商发兼容签名（5 输出、无 sinks/dSinks）时请使用 [aclnnSparseFlashAttentionGrad](aclnnSparseFlashAttentionGrad.md)。
+> V2为新增接口，与V1共用同一OpDef（SparseFlashAttentionGrad）与同一inner aclnn实现。需要商发兼容签名（5 输出、无 sinks/dSinks）时请使用 [aclnnSparseFlashAttentionGrad](aclnnSparseFlashAttentionGrad.md)。
 
 **与V1接口（aclnnSparseFlashAttentionGrad）的对比**
 
@@ -131,7 +131,7 @@
 | 其余参数 | - | 与 V1 完全一致（参数顺序、类型、含义均不变） |
 | OpDef | SparseFlashAttentionGrad | 与 V1 共用同一 OpDef 与 inner aclnn |
 
-> 综上，V2相比V1仅新增了可选的sinksOptional输入与对应的 dSinksOptional 输出，其余参数与 V1 完全一致。不提供 sinksOptional/dSinksOptional 时，V2 的输入输出与 V1 行为保持一致。
+> 综上，V2相比V1仅新增了可选的sinksOptional输入与对应的dSinksOptional输出，其余参数与V1完全一致。不提供 sinksOptional/dSinksOptional 时，V2 的输入输出与 V1 行为保持一致。
 
 ```c++
 aclnnStatus aclnnSparseFlashAttentionGradV2GetWorkspaceSize(
@@ -510,7 +510,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>表示value的梯度。</td>
             <td>
             不支持空Tensor。<br>
-            可选项。普通场景下与输入value的Shape维度保持一致；KV merge场景下需传入空指针，dValue不单独输出，其梯度合入dKey（Ascend 950PR&950DT系列产品与Atlas A2系列产支持，Ascend 950PR&950DT系列产品上`dValueOut`需传空指针）。
+            可选项。普通场景下与输入value的Shape维度保持一致；KV merge场景下需传入空指针，dValue不单独输出，其梯度合入dKey（Ascend 950PR&950DT系列产品与Atlas A2系列产品支持，Ascend 950PR&950DT系列产品上`dValueOut`需传空指针）。
             </td>
             <td>BFLOAT16、FLOAT16</td>
             <td>ND</td>
@@ -644,7 +644,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         <tr>
         <td>stream</td>
         <td>输入</td>
-        <td>指定执行任务的Stream流。</td>
+        <td>指定执行任务的Stream。</td>
         </tr>
     </tbody>
     </table>
@@ -661,7 +661,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
     - 当前只支持value和key完全一致的场景。
     - KV merge场景下（Ascend 950PR&950DT系列产品与Atlas A2系列产品支持），value和dValueOut需传入空指针，dKeyOut返回dK+dV，不再单独返回dValue。
     - OSS Sink：传入sinksOptional时未提供dSinksOptional会返回ACLNN_ERR_PARAM_INVALID。
-    - OSS Sink：sinksOptional 仅支持 <term>Ascend 950PR&950DT系列产品</term>，其它平台传入sinksOptional返回ACLNN_ERR_RUNTIME_ERROR。
+    - OSS Sink：sinksOptional仅支持 <term>Ascend 950PR&950DT系列产品</term>，其它平台传入sinksOptional返回ACLNN_ERR_RUNTIME_ERROR。
 
 - sparseIndices取值约束
     - 元素取值范围为`[0, ceil(Lkv / sparseBlockSize))`，其中Lkv为该Query所属Batch的有效KV token数，块数向上取整；Lkv能被sparseBlockSize整除时，上界为Lkv / sparseBlockSize。

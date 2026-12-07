@@ -301,7 +301,7 @@ aclnnStatus aclnnFFNToAttention(
 - **产品特定约束**：
 
   <!-- npu="A3" id7 -->
-  - <term>Atlas A3系列产品</term> ：该场景下单卡包含双DIE（简称为“晶粒”或“裸片”），因此参数说明中的“本卡”均表示单DIE。
+  - <term>Atlas A3系列产品</term>：该场景下单卡包含双DIE（简称为“晶粒”或“裸片”），因此参数说明中的“本卡”均表示单DIE。
 
   <!-- end id7 -->
 
@@ -316,8 +316,8 @@ aclnnStatus aclnnFFNToAttention(
   | MicroBatchNum    | 表示microBatch的大小，目前仅支持<code>MicroBatchNum = 1</code>。 |
   | ExpertNumPerToken    | 表示每个Token对应的Expert数量，<code>ExpertNumPerToken = K + sharedExpertNum</code>。 |
   | K    | 表示选取topK个专家，取值范围为<code>0 < K ≤ 16 </code>。 |
-  | ffnRankNum    | 表示选取ffnRankNum个卡作为FFnWorker，取值范围为<code>0 < ffnRankNum < worldSize </code>。 |
-  | attnRankNum    | 表示选取attnRankNum个卡作为AttnWorker，取值范围为<code>0 < attnRankNum < worldSize </code>。 |
+  | ffnRankNum    | 表示选取ffnRankNum个卡作为FFN Worker，取值范围为<code>0 < ffnRankNum < worldSize </code>。 |
+  | attnRankNum    | 表示选取attnRankNum个卡作为Attention Worker，取值范围为<code>0 < attnRankNum < worldSize </code>。 |
   | sharedExpertNum    | 表示共享专家数量（一个共享专家可以复制部署到多个ffnRank卡上），当前取值范围[0, 4]。 |
 
 - **通信域使用约束**：

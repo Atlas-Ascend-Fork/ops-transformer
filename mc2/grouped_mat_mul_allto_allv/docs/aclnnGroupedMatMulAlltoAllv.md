@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：完成路由专家 GroupedMatMul、Unpermute、AlltoAllv 融合并实现与共享专家 MatMul 并行融合，**先计算后通信**。
+- 接口功能：完成路由专家GroupedMatMul、Unpermute、AlltoAllv融合并实现与共享专家MatMul并行融合，**先计算后通信**。
 
 - 计算公式：
 
@@ -102,7 +102,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <tr>
     <td>gmmX(aclTensor*)</td>
     <td>输入</td>
-    <td>GroupedMatMul 计算的左矩阵。</td>
+    <td>GroupedMatMul计算的左矩阵。</td>
     <td><ul><li>数据类型与gmmWeight保持一致。</li><li>支持2维，shape为(A, H1)。</li></ul></td>
     <td>FLOAT16、BFLOAT16</td>
     <td>ND</td>
@@ -112,7 +112,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <tr>
     <td>gmmWeight(aclTensor*)</td>
     <td>输入</td>
-    <td>GroupedMatMul 计算的右矩阵。</td>
+    <td>GroupedMatMul计算的右矩阵。</td>
     <td><ul><li>数据类型与gmmX保持一致。</li><li>支持3维，shape为(e, H1, N1)。</li></ul></td>
     <td>FLOAT16、BFLOAT16</td>
     <td>ND</td>
@@ -163,7 +163,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <td>group(char*)</td>
     <td>输入</td>
     <td>专家并行的通信域名。</td>
-    <td>字符串长度需大于0，小于128。</td>
+    <td>字符串长度需大于0，小于128个字符。</td>
     <td>STRING</td>
     <td>-</td>
     <td>-</td>
@@ -287,7 +287,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <tr>
     <td>ACLNN_ERR_PARAM_INVALID</td>
     <td>161002</td>
-    <td>gmmX、gmmWeight、sendCountsTensorOptional、recvCountsTensorOptional、mmXOptional、mmWeightOptional、group、epWorldSize、sendCounts、recvCounts的数据类型、数据格式或者维度不在支持的范围内。<br>Atlas A2 训练系列产品不支持本接口。请调用 aclnnGroupedMatMulAlltoAllvV2 并设置 commMode 为 aiv。</td>
+    <td>gmmX、gmmWeight、sendCountsTensorOptional、recvCountsTensorOptional、mmXOptional、mmWeightOptional、group、epWorldSize、sendCounts、recvCounts的数据类型、数据格式或者维度不在支持的范围内。<br>Atlas A2 训练系列产品不支持本接口。请调用aclnnGroupedMatMulAlltoAllvV2并设置commMode为aiv。</td>
     </tr>
     </tbody></table>
 
@@ -340,10 +340,10 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
 - 通信引擎约束：
 
   <!-- npu="A3" id7 -->
-  - Atlas A3系列产品：支持 AI CPU 通信。
+  - Atlas A3系列产品：支持AI CPU通信。
   <!-- end id7 -->
   <!-- npu="950" id8 -->
-  - Ascend 950DT系列产品：支持 AI CPU 通信。
+  - Ascend 950DT系列产品：支持AI CPU通信。
 
   <!-- end id8 -->
 
@@ -378,7 +378,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-说明：本示例代码调用了部分 HCCL 集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考[<<HCCL API (C)>>](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)。
+说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考[《HCCL API (C)》](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)。
 
 <!-- npu="950,A3" id10 -->
 - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：

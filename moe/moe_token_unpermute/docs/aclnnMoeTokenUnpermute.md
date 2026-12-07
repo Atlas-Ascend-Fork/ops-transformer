@@ -218,10 +218,10 @@ aclnnStatus aclnnMoeTokenUnpermute(
       <tr>
       <td rowspan="2"> ACLNN_ERR_INNER_TILING_ERROR </td>
       <td rowspan="2"> 561002 </td>
-      <td>多个输入tensor之间的shape信息不匹配。</td>
+      <td>多个输入Tensor之间的shape信息不匹配。</td>
       </tr>
       <tr>
-      <td>输入属性和输入tensor之间的shape信息不匹配。</td>
+      <td>输入属性和输入Tensor之间的shape信息不匹配。</td>
       </tr>
   </tbody>
   </table>
@@ -299,7 +299,7 @@ aclnnStatus aclnnMoeTokenUnpermute(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_token_unpermute.h"

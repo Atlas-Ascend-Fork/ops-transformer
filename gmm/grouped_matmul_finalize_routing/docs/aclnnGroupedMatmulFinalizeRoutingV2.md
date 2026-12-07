@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-GroupedMatmul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作。
+GroupedMatmul和MoEFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作。
 本接口相较于[aclnnGroupedMatmulFinalizeRouting](aclnnGroupedMatmulFinalizeRouting.md)，新增入参offset，新增支持非对称量化场景，请根据实际情况选择合适的接口。新增入参antiquantScale和antiquantOffset（暂未使用）。
 
 ## 函数原型

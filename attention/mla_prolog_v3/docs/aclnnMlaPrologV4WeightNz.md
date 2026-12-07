@@ -229,7 +229,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
       <tr>
         <td>tokenX</td>
         <td>输入</td>
-        <td>公式中用于计算Query和Key的输入tensor。</td>
+        <td>公式中用于计算Query和Key的输入Tensor。</td>
         <td>支持B=0,S=0,T=0的空Tensor</td>
         <td>BFLOAT16、FLOAT8_E4M3FN、INT8、HIFLOAT8</td>
         <td>ND</td>
@@ -337,7 +337,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>用于cache索引的aclTensor，计算结果原地更新（对应公式中的<i>k<sup><i>C</i></sup></i>）。</td>
         <td>
         <ul style="margin:0; padding-left:20px;">
-            <li>支持B=0,Skv=0的空Tensor；</li>
+            <li>支持B=0,Skv=0的空Tensor。</li>
             <li>Nkv与N关联，N是超参，故Nkv不支持等于0</li>
         </ul>
         </td>
@@ -358,7 +358,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>用于key位置编码的cache，计算结果原地更新（对应公式中的<i>k<sup><i>R</i></sup></i>）。</td>
         <td>
         <ul style="margin:0; padding-left:20px;">
-            <li>支持B=0,Skv=0的空Tensor；</li>
+            <li>支持B=0,Skv=0的空Tensor。</li>
             <li>Nkv与N关联，N是超参，故Nkv不支持等于0</li>
             <li>doRope=false时：跳过RoPE，将<i>x·W<sup>KR</sup></i>直通写入Cache，shape不受影响</li>
         </ul>
@@ -1044,7 +1044,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
   - actualSeqLenOptional传入时，actualSeqLenOptional最后一个数需与T保持一致，且其元素值不由算子校验，需用户自行保证合法。
   - doRope=false时，ropeSin和ropeCos必须同时为空（nullptr）。
   - pertoken-pergroup量化模式下，ckvkrRepoMode和quantScaleRepoMode必须同时为1；其他量化模式以及非量化场景下，ckvkrRepoMode和quantScaleRepoMode必须同时为0。
-  - pertoken-pergroup量化模式下，cacheMode只支持PA_BSND, BSND和TND。
+  - pertoken-pergroup量化模式下，cacheMode只支持PA_BSND、BSND和TND。
   - 当ckvkrRepoMode值为1时，krCache必须为空Tensor（即shape的乘积为0）。
   - kvCache pertensor量化模式下，kvCacheQuantMode和queryQuantMode必须同时为1。
   - cacheIndexOptional的元素取值合法性不由算子校验，用户需自行保证其取值在对应范围内（cacheMode=PA_BSND/PA_NZ为[0, BlockNum*BlockSize)，cacheMode=PA_BLK_BSND/PA_BLK_NZ为[0, BlockNum)），越界可能会触发AICore error。

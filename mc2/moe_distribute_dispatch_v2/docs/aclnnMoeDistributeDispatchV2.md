@@ -467,7 +467,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
         - `expertScalesOptional`要求为2D Tensor，shape为(BS, K)。
         - `epWorldSize`依commAlg取值，"fullmesh"支持2、3、4、5、6、7、8、16、32、64、128、192、256、384；"hierarchy"支持16、32、64。
         - `moeExpertNum`依commAlg取值，"fullmesh"支持(0, 1024]，"hierarchy"支持(0, 512]。
-        - `groupTp`当前版本不支持，传空字符即可。
+        - `groupTp`当前版本不支持，传空字符串即可。
         - `tpWorldSize`、`tpRankId`、`expertShardType`、`sharedExpertNum`、`sharedExpertRankNum`当前版本不支持，传0即可。
         - `epRecvCountsOut`的shape为(moeExpertNum + 2 \* globalBs \* K \* serverNum,)（前moeExpertNum个为接收token数，剩余为通信前reduce相关信息）。
         - 当前不支持TP域通信。
@@ -506,8 +506,8 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
         - RoCE（`commAlg="hierarchy"`）不支持共享专家，`sharedExpertRankNum > 0`直接报错；`sharedExpertRankNum=0`时，`sharedExpertNum=0`或默认值1均表示未启用共享专家。
         - RoCE不支持`low_latency_dispatch`和`low_latency_combine`接口，请使用ACLNN或torch_npu V2接口。
         - RoCE（`commAlg="hierarchy"`）仅支持`quantMode=0`（非量化）、`quantMode=4`（`MX_QUANT`）或`quantMode=5`（`MX_QUANT_CLIP`）；其他取值均直接报错。模式4和5的`scalesOptional`必须传空指针。
-        - 对于 RoCE（`commAlg="hierarchy"`），`expertScalesOptional` 必须传入形状为 `(BS, K)` 的有效 FP32 ND Tensor，`elasticInfoOptional` 和 `performanceInfoOptional` 必须传空指针。
-        - `groupTp`当前版本不支持，传空字符即可。
+        - 对于RoCE（`commAlg="hierarchy"`），`expertScalesOptional`必须传入形状为`(BS, K)`的有效FP32 ND Tensor，`elasticInfoOptional`和`performanceInfoOptional`必须传空指针。
+        - `groupTp`当前版本不支持，传空字符串即可。
         - `tpWorldSize`当前版本不支持，传0即可。
         - `tpRankId`当前版本不支持，传0即可。
         - `expertShardType`当前仅支持传0，表示共享专家卡排在MoE专家卡前面。
@@ -634,7 +634,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
   | BS           | 表示本卡最终输出token数。具体产品差异见下方说明。 |
   | K | 表示选取topK个专家，取值范围为0 < K ≤ 16，且<code>0 < K ≤ moeExpertNum</code>。具体产品差异见下方说明。 |
   | serverNum    | 表示服务器节点数，仅支持2、4、8。具体产品差异见下方说明。 |
-  | localExpertNum |   本卡专家数：<ul><li>对于共享专家卡，localExpertNum = 1；</li><li>对于MoE专家卡，localExpertNum = <code>moeExpertNum / (epWorldSize - sharedExpertRankNum)</code>，当前版本不支持TP域通信。 </li><li>具体产品差异见下方说明。</li></ul> |
+  | localExpertNum |   本卡专家数：<ul><li>对于共享专家卡，localExpertNum = 1；</li><li>对于MoE专家卡，localExpertNum = <code>moeExpertNum / (epWorldSize - sharedExpertRankNum)</code>，当前版本不支持TP域通信。</li><li>具体产品差异见下方说明。</li></ul> |
 
   <!-- npu="A3" id34 -->
   - K：<term>Atlas A3系列产品</term>：当commAlg为"fullmesh_v2"时，取值范围为0 < K ≤ 12。
@@ -729,7 +729,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
           <!-- end id16 -->
           <!-- npu="A3" id17 -->
           - <term>Atlas A3系列产品</term>：
-              - ep通信域内：设置大小要求(≥ 2)且满足(≥ 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 64) + (K + sharedExpertNum) \* maxBS \* Align512(2 \* H)))（`localExpertNum`需使用MoE专家卡的本卡专家数；`Align512(x) = ((x + 512 - 1) /   512) * 512`；`Align32(x) = ((x + 32 - 1) / 32) * 32`）。当前不支持TP通信域。
+              - EP通信域内：设置大小要求(≥ 2)且满足(≥ 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 64) + (K + sharedExpertNum) \* maxBS \* Align512(2 \* H)))（`localExpertNum`需使用MoE专家卡的本卡专家数；`Align512(x) = ((x + 512 - 1) / 512) * 512`；`Align32(x) = ((x + 32 - 1) / 32) * 32`）。当前不支持TP通信域。
           <!-- end id17 -->
           <!-- npu="950" id18 -->
           - <term>Ascend 950DT系列产品</term>：

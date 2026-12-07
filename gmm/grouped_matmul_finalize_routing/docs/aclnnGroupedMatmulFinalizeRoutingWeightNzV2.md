@@ -25,7 +25,7 @@
 
 GroupedMatmul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作，支持w为AI处理器亲和数据排布格式(NZ)。
 
-本接口相较于aclnnGroupedMatmulFinalizeRoutingWeightNz，此接口新增：
+本接口相较于aclnnGroupedMatmulFinalizeRoutingWeightNz，新增：
 
 - 新增入参offsetOptional、antiquantScaleOptional、antiquantOffsetOptional、tuningConfigOptional。<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的INT4权重场景支持使用offsetOptional传入非对称量化偏移量；antiquantScaleOptional、antiquantOffsetOptional当前为预留参数，暂不生效，传入空指针即可。
 
@@ -39,7 +39,7 @@ GroupedMatmul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输
 
 ## 函数原型
 
-每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnGroupedMatmulFinalizeRoutingWeightNzV2GetWorkspaceSize"接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用"aclnnGroupedMatmulFinalizeRoutingWeightNzV2"接口执行计算。
+每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnGroupedMatmulFinalizeRoutingWeightNzV2GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnGroupedMatmulFinalizeRoutingWeightNzV2”接口执行计算。
 
 ```cpp
 aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2GetWorkspaceSize(
@@ -204,7 +204,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     <tr>
       <td>logit（aclTensor *）</td>
       <td>输入</td>
-      <td>moe专家对各个token的logit大小。</td>
+      <td>MoE专家对各个token的logit大小。</td>
       <td>必选参数，不支持空指针；sharedInput为空时仍须提供。</td>
       <td>FLOAT、BFLOAT16<sup>1</sup></td>
       <td>ND</td>
@@ -214,7 +214,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     <tr>
       <td>rowIndex（aclTensor *）</td>
       <td>输入</td>
-      <td>moe专家输出按照该rowIndex进行combine，其中的值即为combine做scatter add的索引。</td>
+      <td>MoE专家输出按照该rowIndex进行combine，其中的值即为combine做scatter add的索引。</td>
       <td>必选参数，不支持空指针。</td>
       <td>INT64、INT32</td>
       <td>ND</td>
@@ -234,7 +234,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     <tr>
       <td>sharedInputWeight（float）</td>
       <td>输入</td>
-      <td>共享专家与moe专家进行combine的系数，sharedInput先与该参数乘，然后再和moe专家结果累加。</td>
+      <td>共享专家与MoE专家进行combine的系数，sharedInput先与该参数乘，然后再和MoE专家结果累加。</td>
       <td>-</td>
       <td>FLOAT</td>
       <td>-</td>
@@ -326,7 +326,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
 
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-    - 上表数据类型列中的角标"1"代表该系列不支持的数据类型。
+    - 上表数据类型列中的角标“1”代表该系列不支持的数据类型。
     - x1仅支持INT8。维度m的取值范围为[1,16\*1024\*8]，k支持2048。
     - x2支持INT8、INT4以及INT32。当输入为INT32时维度为(e, k, n / 8)，输入转为INT4时维度为(e, k, n)，e取值范围[1,256]，k支持2048，n支持7168。只支持转置属性为false。
     - offsetOptional的shape支持三维，维度为(e, 1, n)，e、n和weight的e、n一致。
@@ -336,7 +336,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
   <!-- end id9 -->
   <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
-    - 上表数据类型列中的角标"2"代表该系列不支持的数据类型。
+    - 上表数据类型列中的角标“2”代表该系列不支持的数据类型。
     - rowIndex在x1以及x2数据类型为INT8时，数据类型支持INT64、INT32；在Pertoken-perchannel、静态pertensor-perchannel和MxA8W4量化模式时，数据类型仅支持INT64；MXFP8/MXFP4场景输出为FLOAT时仅支持INT64，输出为BFLOAT16时仅支持INT32。
     - MXFP8场景仅支持x1和x2均为FLOAT8_E4M3FN，不支持FLOAT8_E5M2；MXFP4场景仅支持x1和x2均为FLOAT4_E2M1。
     - MXFP8/MXFP4场景中，scale和pertokenScaleOptional的数据类型均为FLOAT8_E8M0。输出为BFLOAT16时，bias必须为null，logit支持FLOAT或BFLOAT16，dtype必须取2；输出为FLOAT时，logit仅支持FLOAT，dtype必须取0。
@@ -375,7 +375,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     <tr>
       <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
       <td rowspan="3">161002</td>
-      <td>x1、x2、scale、bias、offsetOptional、antiquantScaleOptional、antiquantOffsetOptional、pertokenScaleOptional、groupList、sharedInput、logit、rowIndex、sharedInputWeight、sharedInputOffset、transposeX1、transposeX2、或out的数据类型或数据格式不在支持的范围内。</td>
+      <td>x1、x2、scale、bias、offsetOptional、antiquantScaleOptional、antiquantOffsetOptional、pertokenScaleOptional、groupList、sharedInput、logit、rowIndex、sharedInputWeight、sharedInputOffset、transposeX1、transposeX2或out的数据类型或数据格式不在支持的范围内。</td>
     </tr>
     <tr>
       <td>x1、x2、scale、bias、offsetOptional、antiquantScaleOptional、antiquantOffsetOptional、pertokenScaleOptional、groupList、sharedInput、logit、rowIndex或out的shape不满足校验条件。</td>
@@ -449,7 +449,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     - x2的e取值范围$[1, 256]$，k支持2048，n支持7168。只支持转置属性为false。
     - offsetOptional的shape支持三维，维度为(e, 1, n)，e、n和x2的e、n一致。
 
-  - 输入和输出支持以下数据类型组合
+  - 输入和输出支持以下数据类型组合：
 
     | x1    | x2    | scale   | bias    | offsetOptional  | antiquantScaleOptional | antiquantOffsetOptional | pertokenScaleOptional | groupList | sharedInput | logit   |   rowIndex | out   | tuningConfigOptional |
     |------|------|---------|---------|---------|----------------|-----------------|---------------|-----------|-------------|---------|----------|-------| ----------------------|

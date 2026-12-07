@@ -170,7 +170,7 @@ aclnnStatus aclnnMoeUpdateExpert(
     <tr>
     <td>localRankId（int64_t）</td>
     <td>输入</td>
-    <td>本卡Id。</td>
+    <td>本卡ID。</td>
     <td><ul><li>balanceMode=0时取值范围[0, worldSize)。</li><li>同一个通信域中各卡的localRankId不重复。</li></ul></td>
     <td>INT64</td>
     <td>-</td>
@@ -218,7 +218,7 @@ aclnnStatus aclnnMoeUpdateExpert(
     <td>×</td>
     </tr>
     <tr>
-    <td>workspaceSize（uint64_t*）</td>
+    <td>workspaceSize (uint64_t*)</td>
     <td>输出</td>
     <td>返回需要在Device侧申请的workspace大小。</td>
     <td>-</td>

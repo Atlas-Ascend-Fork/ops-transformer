@@ -157,7 +157,7 @@ aclnnStatus aclnnDequantRopeQuantKvcache(
         <td>x为3维时shape为[B, S, 1, D]，x为2维时shape为[B, D]。</td>
         <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
-        <td>2，4</td>
+        <td>2、4</td>
         <td>√</td>
     </tr>
     <tr>
@@ -167,7 +167,7 @@ aclnnStatus aclnnDequantRopeQuantKvcache(
         <td>x为3维时shape为[B, S, 1, D]，x为2维时shape为[B, D]。</td>
         <td>和cos保持一致</td>
         <td>ND</td>
-        <td>2，4</td>
+        <td>2、4</td>
         <td>√</td>
     </tr>
     <tr>

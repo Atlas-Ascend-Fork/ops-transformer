@@ -49,7 +49,7 @@
 
     $$
     \begin{aligned}
-        \mathbf{normOut}[0] &= \text{softmax}(\mathbf{H^{res}_l},  \dim=-1) + \epsilon_{hc}, \\
+        \mathbf{normOut}[0] &= \text{softmax}(\mathbf{H^{res}_l}, \dim=-1) + \epsilon_{hc}, \\
         \mathbf{sumOut}[1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} \mathbf{normOut}[0] + \epsilon_{hc}, \\
         \mathbf{normOut}[1] &= \frac{\mathbf{normOut}[0]}{\mathbf{sumOut}[1]}, \\
     \end{aligned}
@@ -213,7 +213,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
       <tr>
         <td>hcEps（double）</td>
         <td>输入</td>
-        <td>$H_{pre}$的sigmoid结果上累加的偏移量，同时用于Sinkhorn的softmax结果及行、列归一化分母的稳定项。对应公式中的$\epsilon_{hc}$。</td>
+        <td>$H_{pre}$的sigmoid结果上累加的偏移量，同时用于Sinkhorn的softmax结果及行、列归一化分母的稳定项，对应公式中的$\epsilon_{hc}$。</td>
         <td>建议值：1e-6。</td>
         <td>-</td>
         <td>-</td>

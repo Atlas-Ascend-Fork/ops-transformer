@@ -262,7 +262,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
     <tr>
       <td>sharedInputWeight（float）</td>
       <td>输入</td>
-      <td>共享专家与MoE专家进行combine的系数，sharedInput先与该参数相乘，然后再与moe专家结果累加。</td>
+      <td>共享专家与MoE专家进行combine的系数，sharedInput先与该参数相乘，然后再与MoE专家结果累加。</td>
       <td></td>
       <td>FLOAT32</td>
       <td></td>
@@ -377,7 +377,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
     - sharedInputOptional支持二维，维度为(bsdp,n)，bsdp代表batchSize / dataParallelSize，必须小于等于out的第一维batch。
     - pertokenScaleOptional支持FLOAT8_E8M0。shape支持三维，维度为(m,Ceil(k/64),2)。
     - rowIndexOptional仅支持INT64。
-    - x1、x2、scaleOptional、pertokenScaleOptional、groupListOptional、logitOptional、rowIndexOptional是必选参数，biasOptional，sharedInputOptional是可选参数。目前暂不支持offsetOptional参数。
+    - x1、x2、scaleOptional、pertokenScaleOptional、groupListOptional、logitOptional、rowIndexOptional是必选参数，biasOptional、sharedInputOptional是可选参数。目前暂不支持offsetOptional参数。
     - 当groupListType为0时，groupListOptional须为非负单调非递减数列（累积和），且最后一个值不大于x1中tensor的第一维；当groupListType为1时，groupListOptional须为非负数组（各组大小），且数值的总和不大于x1中tensor的第一维。
     - out的第一维batch必须在[0, m]范围内。sharedInputOffset必须在[0, batch]范围内；共享输入为空时也须满足该约束。
     - 当sharedInputOptional不为空时，其第一维长度为sharedInputLen。sharedInputOffset、sharedInputLen以及两者之和均需小于等于out的第一维batch。

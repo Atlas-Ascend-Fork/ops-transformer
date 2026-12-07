@@ -387,7 +387,7 @@ aclnnStatus aclnnDenseLightningIndexerKLLossGradMetadata(
         </colgroup>
         <thead>
             <tr>
-                <th>mask_mode</th>
+                <th>maskMode</th>
                 <th>含义</th>
                 <th>备注</th>
             </tr>

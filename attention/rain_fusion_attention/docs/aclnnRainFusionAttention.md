@@ -38,12 +38,12 @@
   - S：表示输入样本序列长度（Seq-Length）
   - H：表示隐藏层的大小（Head-Size）
   - N：表示多头数（Head-Num）
-  - D：表示隐藏层最小的单元尺寸，需满足D=H/N（Head-Dim）
+  - D：表示隐藏层最小的单元尺寸，需满足D = H / N（Head-Dim）
 
   当前支持的布局：
 
   - qInputLayout: "TND"、"BNSD"
-  - kvInputLayout: "TND" "BNSD"
+  - kvInputLayout: "TND"、"BNSD"
 
   qInputLayout与kvInputLayout必须相同：两者都为"TND"或都为"BNSD"，不支持混用布局。
 

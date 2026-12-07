@@ -350,7 +350,7 @@ aclnnStatus aclnnAllGatherMatmulV2(
             $$
             groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32
             $$
-            - 如果满足重新设置条件，一般情况下，当x1Scale、x2Scale输入都是2维，且数据类型都为FLOAT时，[groupSizeM，groupSizeN，groupSizeK]取值组合会推导为[128, 128, 128]，对应groupSize的值为549764202624；当x1Scale、x2Scale输入都是3维，且数据类型都为FLOAT8_E8M0时，[groupSizeM, groupSizeN, groupSizeK]取值组合会推导为[1, 1, 32]，对应groupSize的值为4295032864。
+            - 如果满足重新设置条件，一般情况下，当x1Scale、x2Scale输入都是2维，且数据类型都为FLOAT时，[groupSizeM, groupSizeN, groupSizeK]取值组合会推导为[128, 128, 128]，对应groupSize的值为549764202624；当x1Scale、x2Scale输入都是3维，且数据类型都为FLOAT8_E8M0时，[groupSizeM, groupSizeN, groupSizeK]取值组合会推导为[1, 1, 32]，对应groupSize的值为4295032864。
 
     <!-- end id10 -->
 
@@ -461,7 +461,7 @@ aclnnStatus aclnnAllGatherMatmulV2(
     - 当groupSize取值为549764202624（perblock量化场景），bias必须为空，且m轴需为128的倍数。
     - mx量化场景（x1Scale、x2Scale为3维FLOAT8_E8M0）下，groupSize推导为[1, 1, 32]，对应取值4295032864。
     - 支持2、4、8、16、32、64卡。
-    - 支持CCU通信引擎和AI CPU通信引擎，CCU仅支持单机UB域内互联，AICPU可支持跨机UB域内互联。
+    - 支持CCU通信引擎和AI CPU通信引擎，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
     - 使用CCU通信引擎时，任意两卡之间单轮AllGather(x1)传输数据量不能超过256MB，单轮传输数据量为tileM \* k \* sizeof(x1_dtype)（tileM为算子按该约束自动切分的块大小）；等价地，单卡x1数据量m \* k \* sizeof(x1_dtype)不能超过62 \* 256MB，集合通信总轮次不超过62（63个通信任务上限，MX量化等场景预留1个任务给x1Scale）。MX量化、PerBlock量化、HiFloat4量化场景下，x1Scale集合通信数据量同样不能超过256MB（x1Scale为一次性全量传输，超限时请减小m）。由于shape不同，算子内部实现可能存在差异，实际支持的约束边界可能与上述值存在细微差异。
 
 <!-- end id11 -->

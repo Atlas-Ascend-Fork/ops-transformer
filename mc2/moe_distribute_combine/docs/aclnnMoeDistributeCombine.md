@@ -113,7 +113,7 @@ aclnnStatus aclnnMoeDistributeCombine(
     <td>要求为2D Tensor。</td>
     <td>FLOAT16、BFLOAT16</td>
     <td>ND</td>
-    <td>(A , H)</td>
+    <td>(A, H)</td>
     <td>√</td>
     </tr>
     <tr>
@@ -635,7 +635,7 @@ aclnnStatus aclnnMoeDistributeCombine(
 
         1. 开发者可以通过ranktable文件配置参与集合通信的NPU资源信息，详细配置请参考《[集合通信用户指南](https://hiascend.com/document/redirect/CannCommunityHcclUg)》中“通信功能开发>集群信息配置>ranktable文件配置资源信息”。
 
-        2. 使用`cat /etc/hccn.conf`或者`for i in $(seq 0 7); do echo "===================> dev$i, NPU$((i+1))"; hccn_tool -i $i -ip -g; done`查询机器的device ip。然后参考集合通信文档填写json文件。
+        2. 使用`cat /etc/hccn.conf`或者`for i in $(seq 0 7); do echo "===================> dev$i, NPU$((i+1))"; hccn_tool -i $i -ip -g; done`查询机器的Device IP。然后参考集合通信文档填写JSON文件。
 
         > 注意：两机16卡场景中，两台机器的device_id都是0~7，其中一台机器的rank_id为0~7，另一台机器的rank_id为8~15。单机16卡场景中，device_id和rank_id都是0~15。
 
@@ -656,7 +656,7 @@ aclnnStatus aclnnMoeDistributeCombine(
     - 机器数量设置：
         两机16卡场景中，需将参数MACHINE_NUM设置为2，即：
 
-        ```Cpp
+        ```cpp
         const uint32_t MACHINE_NUM = 2;
         ```
 
@@ -694,7 +694,7 @@ aclnnStatus aclnnMoeDistributeCombine(
 <!-- npu="950,A3,910b" id24 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：
 
-    ```Cpp
+    ```cpp
     #include <thread>
     #include <iostream>
     #include <string>

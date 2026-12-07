@@ -128,7 +128,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
                 <td>gmmWeight</td>
                 <td>输入</td>
                 <td>公式中的输入gmmWeight。</td>
-                <td>shape (e, H1, N1)。e为每卡部署的专家数，H1为hidden size，N1为路由专家FFN中间维度。</td>
+                <td>shape (e, H1, N1)。e为每卡部署的专家数，H1为hidden size，N1为路由专家FFN的中间层维度。</td>
                 <td>HIFLOAT8、FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1</td>
                 <td>ND</td>
                 <td>3</td>
@@ -304,7 +304,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
                 <td>groupSize</td>
                 <td>输入</td>
                 <td>PerGroup量化分组大小。</td>
-                <td>用于Matmul计算三个方向上的量化分组大小。预留参数，仅当量化Scale输入为2维及以上数据时取值有效，其他场景需传入0。groupSize输入由3个方向的groupSizeM，groupSizeN，groupSizeK三个值拼接组成，每个值占16位，共占用int64_t类型groupSize的低48位（高16位无效），计算公式为：groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32。</td>
+                <td>用于Matmul计算三个方向上的量化分组大小。预留参数，仅当量化Scale输入为2维及以上数据时取值有效，其他场景需传入0。groupSize输入由3个方向的groupSizeM、groupSizeN、groupSizeK三个值拼接组成，每个值占16位，共占用int64_t类型groupSize的低48位（高16位无效），计算公式为：groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32。</td>
                 <td>INT64</td>
                 <td>-</td>
                 <td>-</td>
@@ -315,7 +315,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
                 <td>group</td>
                 <td>输入</td>
                 <td>通信域标识。</td>
-                <td>字符串长度需大于0，小于128。</td>
+                <td>字符串长度需大于0，小于128个字符。</td>
                 <td>char*</td>
                 <td>-</td>
                 <td>-</td>
@@ -515,10 +515,10 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
   - Ascend 950DT系列产品：支持AI CPU通信。
   <!-- end id7 -->
 
-- e * epWorldSize乘积最大支持256，其中 e（单卡专家数），最大支持 32，epWorldSize 支持 2/4/8/16/32/64/128/256。
+- e * epWorldSize乘积最大支持256，其中e（单卡专家数），最大支持32，epWorldSize支持 2/4/8/16/32/64/128/256。
 - gmmX的shape(A, H1)，A为sendCounts之和，H1取值范围(0, 65536)。
 - gmmWeight的shape(e, H1, N1)，N1取值范围(0, 65536)。
-- y的shape为(BSK, N1)，其中第一维K的范围[2, 8]，BSK为recvCounts之和。
+- y的shape为(BSK, N1)，其中K的范围[2, 8]，BSK为recvCounts之和。
 - mmX是共享专家的左矩阵，shape为(BS, H2)，H2的取值范围(0, 12288]。
 - mmWeight是共享专家的右矩阵，shape为(H2, N2)，N2的取值范围(0, 65536]。
 - sendCounts为发送到其他卡的token数，数组大小为e * epWorldSize。
@@ -529,7 +529,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
   - BSK：本卡接收的token数，是recvCounts参数累加之和，取值范围(0, 52428800)。
   - H1：表示路由专家hidden size隐藏层大小，取值范围(0, 65536)。
   - H2：表示共享专家hidden size隐藏层大小，取值范围(0, 12288]。
-  - e：表示单卡上专家个数，0<e<=32，e * epWorldSize最大支持256。
+  - e：表示单卡上专家个数，0 < e <= 32，e * epWorldSize最大支持256。
   - N1：表示路由专家FFN的中间层维度，取值范围(0, 65536)。
   - N2：表示共享专家FFN的中间层维度，取值范围(0, 65536)。
   - BS：batch sequence size。

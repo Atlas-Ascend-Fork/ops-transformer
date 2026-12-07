@@ -75,7 +75,7 @@
 
         $S_i = GeluTanh(C_i)$
 
-        注：当前kernel底层实现使用gelu_sigmoid函数近似计算gelu_tanh，近似公式见定义。
+        注：当前Kernel底层实现使用gelu_sigmoid函数近似计算gelu_tanh，近似公式见定义。
 
       - 4.对激活结果进行MX量化，目标数据类型DType由输出Tensor y的数据类型指定：
 
@@ -106,7 +106,7 @@
 
         - 场景2，当scaleAlg为1时，表示cuBLAS实现，只涉及FP8类型。将激活结果$S_i$在N轴按存储$blocksize=64$分组，每块单独计算一个块缩放因子$S_{fp32}^b$，再把块内所有元素用同一个$S_{fp32}^b$映射到目标FP8类型。如果最后一块不足$blocksize$个元素，缺失值视为0并按完整块处理。
 
-          找到该块中数值的最大绝对值：
+          取该块中数值的最大绝对值：
 
           $$
           Amax(D_{fp32}^b)=max(\{|d_j|\}_{j=1}^{k})

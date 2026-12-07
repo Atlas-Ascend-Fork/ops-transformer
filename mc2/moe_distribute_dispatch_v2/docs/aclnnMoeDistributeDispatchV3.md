@@ -530,7 +530,7 @@ aclnnStatus aclnnMoeDistributeDispatchV3(
     - RoCE（`commAlg="hierarchy"`）不支持共享专家，`sharedExpertRankNum > 0`直接报错；`sharedExpertRankNum=0`时，`sharedExpertNum=0`或默认值1均表示未启用共享专家。
     - RoCE不支持`low_latency_dispatch`和`low_latency_combine`接口，请使用ACLNN或torch_npu V2接口。
     - RoCE（`commAlg="hierarchy"`）仅支持`quantMode=0`（非量化）、`quantMode=4`（`MX_QUANT`）或`quantMode=5`（`MX_QUANT_CLIP`）；其他取值均直接报错。模式4和5的`scalesOptional`必须传空指针。
-    - 对于 RoCE（`commAlg="hierarchy"`），`expertScalesOptional` 必须传入形状为 `(BS, K)` 的有效 FP32 ND Tensor，`elasticInfoOptional` 和 `performanceInfoOptional` 必须传空指针。
+    - 对于RoCE（`commAlg="hierarchy"`），`expertScalesOptional` 必须传入形状为 `(BS, K)` 的有效 FP32 ND Tensor，`elasticInfoOptional` 和 `performanceInfoOptional` 必须传空指针。
     - groupTp当前版本不支持，传空字符串即可。
     - tpWorldSize当前版本不支持，传0即可。
     - tpRankId当前版本不支持，传0即可。
@@ -542,7 +542,7 @@ aclnnStatus aclnnMoeDistributeDispatchV3(
     - expandScalesOut当使能expertScales专家权重功能时，输出有效；不使能时，该输出无效。
     - quantMode支持0（非量化）、1（静态量化）、2（pertoken动态量化）、3（pergroup动态量化）、4（MX_QUANT）、5（MX_QUANT_CLIP）。
     - elasticInfoOptional当前版本不支持，传空指针即可。
-    - zeroExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1,合法的零专家的ID的值是<code>[moeExpertNum, moeExpertNum + zeroExpertNum)</code>。
+    - zeroExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的零专家的ID的值是<code>[moeExpertNum, moeExpertNum + zeroExpertNum)</code>。
     - copyExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，专家ID范围<code>[moeExpertNum + zeroExpertNum, moeExpertNum + zeroExpertNum + copyExpertNum)</code>。
     - constExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，专家ID范围<code>[moeExpertNum + zeroExpertNum + copyExpertNum, moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum)</code>。
     - scalesOptional quantMode取值为0时，若`x`的数据类型为`FLOAT16`或`BFLOAT16`则传空指针，若`x`的数据类型为`HIFLOAT8`、`FLOAT8_E5M2`、`FLOAT8_E4M3FN`、`FLOAT4_E2M1`、`FLOAT4_E1M2`则必传有效数据；quantMode取值为1时必传有效数据；quantMode取值为2或3时可传有效数据或空指针；quantMode取值为4或5时传空指针。
@@ -664,7 +664,7 @@ aclnnStatus aclnnMoeDistributeDispatchV3(
   | BS           | 表示本卡最终输出token数。具体产品差异见下方说明。 |
   | K | 表示选取topK个专家，取值范围为0 < K ≤ 16，且<code>0 < K ≤ moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>。具体产品差异见下方说明。 |
   | serverNum    | 表示服务器节点数，仅支持2、4、8。具体产品差异见下方说明。 |
-  | localExpertNum |   本卡专家数：<ul><li>对于共享专家卡，localExpertNum = 1；</li><li>对于MoE专家卡，localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>，当前版本不支持TP域通信。 </li><li>具体产品差异见下方说明。</li></ul> |
+  | localExpertNum |   本卡专家数：<ul><li>对于共享专家卡，localExpertNum = 1；</li><li>对于MoE专家卡，localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>，当前版本不支持TP域通信。</li><li>具体产品差异见下方说明。</li></ul> |
 
 
   <!-- npu="910b" id26 -->
@@ -732,7 +732,7 @@ aclnnStatus aclnnMoeDistributeDispatchV3(
           - `expandX`的数据类型为`INT8`时有如下场景：
               - 输入的`scalesOptional`代表量化系数，shape为(1, )。
               - 输入的`scalesOptional`表示每个专家共享的平滑权重时，shape为(`H`，)。
-              - 输入的`scalesOptional`代表融了每个专家的平滑权重的量化系数时，若有共享专家卡，其shape为(`sharedExpertNum` + `moeExpertNum`, `H`)，若无共享专家卡，其shape为(`moeExpertNum`, `H`)。
+              - 输入的`scalesOptional`代表融合了每个专家的平滑权重的量化系数时，若有共享专家卡，其shape为(`sharedExpertNum` + `moeExpertNum`, `H`)，若无共享专家卡，其shape为(`moeExpertNum`, `H`)。
           - `expandX`的数据类型为`HIFLOAT8`时，`scalesOptional`的shape必须为(1, )。
       - `quantMode`取值为2时，表示pertoken动态量化场景，`expandX`的数据类型支持`INT8`、`FLOAT8_E4M3FN`、`FLOAT8_E5M2`。
           - 输入`scalesOptional`可传入空指针。
@@ -816,7 +816,7 @@ aclnnStatus aclnnMoeDistributeDispatchV3(
 ## 调用示例
 
 <!-- npu="910b" id23 -->
-- <term>Atlas A2系列产品</term> ：
+- <term>Atlas A2系列产品</term>：
 
     本示例支持A2算子运行在卡数为[2, 8]的单机环境中，用户可以根据需要在示例代码中设置EP_WORLD_SIZE_A2为卡数，并更改moeExpertNum，使得moeExpertNum可以被EP_WORLD_SIZE_A2整除。
 

@@ -148,7 +148,7 @@ aclnnStatus aclnnMatmulAlltoAll(
     <td>transposeX2</td>
     <td>输入</td>
     <td>标识右矩阵是否转置过。</td>
-    <td>配置为True时右矩阵Shape为(H2, H1)。</td>
+    <td>配置为True时右矩阵shape为(H2, H1)。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>

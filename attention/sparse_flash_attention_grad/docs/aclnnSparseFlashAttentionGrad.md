@@ -62,7 +62,7 @@
 </div>
 
   $$
-   d\mathop{{S}}\nolimits_{{t,:}}= \left[ P\mathop{{}}\nolimits_{{t,:}}@ \left( dP\mathop{{}}\nolimits_{{t,:}}-FlashSoftmaxGrad \left( dO,O \left)  \left)  \right] \right. \right. \right. \right.
+   d\mathop{{S}}\nolimits_{{t,:}}= \left[ P\mathop{{}}\nolimits_{{t,:}}@ \left( dP\mathop{{}}\nolimits_{{t,:}}-FlashSoftmaxGrad \left( dO,O \left) \left) \right] \right. \right. \right. \right.
   $$
 
 <div style="padding-left:40px;">
@@ -306,7 +306,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
         <tr>
             <td>keyRopeOptional</td>
             <td>输入</td>
-            <td>MLA rope部分：Key位置编码的输出。</td>
+            <td>MLA RoPE部分：Key位置编码的输出。</td>
             <td>
             不支持空Tensor。<br>
             可选项。queryRopeOptional和keyRopeOptional必须同时传入或同时为空指针。
@@ -514,7 +514,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <tr>
                 <td>ACLNN_ERR_RUNTIME_ERROR</td>
                 <td>361001</td>
-                <td>API内部调用NPU runtime的接口异常。</td>
+                <td>API内部调用NPU Runtime的接口异常。</td>
             </tr>
             <tr>
                 <td>ACLNN_ERR_INNER_TILING_ERROR</td>

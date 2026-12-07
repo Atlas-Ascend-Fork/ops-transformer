@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：SparseLightningIndexerGradKLLoss算子是LightningIndexer的反向算子，额外融合了Loss计算功能。LightningIndexer算子将QueryToken和KeyToken之间的最高内在联系的TopK个筛选出来，存放在SparseIndices中，从而减少长序列场景下Attention的计算量，加速长序列网络的推理和训练。
+- 接口功能：SparseLightningIndexerGradKLLoss算子是LightningIndexer的反向算子，额外融合了Loss计算功能。LightningIndexer算子将QueryToken和KeyToken之间的内在联系最高的TopK个筛选出来，存放在sparseIndices中，从而减少长序列场景下Attention的计算量，加速长序列网络的推理和训练。
 
 - aclnnSparseLightningIndexerGradKLLossV2在aclnnSparseLightningIndexerGradKLLoss的基础上新增了sinks参数，sinks用于修正target distribution（p）归一化因子，仅Ascend 950PR&950DT系列产品支持。
 
@@ -42,7 +42,7 @@
    L(I){=}\sum_tD_{KL}(p_{t,:}||Softmax(I_{t,:}))
    $$
 
-   其中，$p$是target distribution，通过对main attention score进行所有的head的求和，然后把求和结果沿着上下文方向进行L1正则化得到。$D_{KL}$为KL散度，其表达式为：
+   其中，$p$是target distribution，通过对main attention score进行所有head的求和，然后把求和结果沿着上下文方向进行L1正则化得到。$D_{KL}$为KL散度，其表达式为：
 
    $$
    D_{KL}(a||b){=}\sum_ia_i\mathrm{log}{\left(\frac{a_i}{b_i}\right)}
@@ -54,10 +54,10 @@
    dI\mathop{{}}\nolimits_{{t,:}}=Softmax \left( I\mathop{{}}\nolimits_{{t,:}} \right) -p\mathop{{}}\nolimits_{{t,:}}
    $$
 
-   利用链式法则可以进行weight，query和key矩阵的梯度计算：
+   利用链式法则可以进行weight、query和key矩阵的梯度计算：
 
    $$
-   dW\mathop{{}}\nolimits_{{t,:}}=dI\mathop{{}}\nolimits_{{t,:}}\text{@} \left( ReLU \left( S\mathop{{}}\nolimits_{{t,:}} \left)  \left) \mathop{{}}\nolimits^{{T}}\right. \right. \right. \right.
+   dW\mathop{{}}\nolimits_{{t,:}}=dI\mathop{{}}\nolimits_{{t,:}}\text{@} \left( ReLU \left( S\mathop{{}}\nolimits_{{t,:}} \left) \left) \mathop{{}}\nolimits^{{T}}\right. \right. \right. \right.
    $$
 
    $$
@@ -564,7 +564,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
         <tbody>
         <tr>
             <td>0</td>
-            <td>defaultMask模式，如果attenmask未传入则不做mask操作，忽略preTokens和nextTokens；如果传入，则需要传入完整的attenmask矩阵，表示preTokens和nextTokens之间的部分需要计算</td>
+            <td>defaultMask模式，如果attenMask未传入则不做mask操作，忽略preTokens和nextTokens；如果传入，则需要传入完整的attenmask矩阵，表示preTokens和nextTokens之间的部分需要计算</td>
             <td>不支持</td>
         </tr>
         <tr>

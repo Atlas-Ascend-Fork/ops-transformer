@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：基于一系列计算得到MHC架构中hidden层的$\mathbf{H'_{res}}$和$\mathbf{H_{post}}$投影矩阵以及Attention或MLP层的输入矩阵$h_{in}$。对$\mathbf{H}'_{\text{res}}$矩阵执行Sinkhorn迭代归一化变换，最终得到双随机矩阵$\mathbf{H}_{\text{res}}$；支持输出中间计算结果，用于反向梯度计算。包括sigmoid计算之后的$\mathbf{H^{pre}_l}$矩阵、输入x经RmsNorm归一化后的向量$\hat{z}$及其与$\mathbf{\varphi}$矩阵乘的结果、迭代过程中的中间归一化结果$normOut$和求和结果$sumOut$。其中，该接口在Cube中默认使用HF32计算模式（与premix能力合入前一致）。
+- 接口功能：基于一系列计算得到mHC架构中hidden层的$\mathbf{H'_{res}}$和$\mathbf{H_{post}}$投影矩阵以及Attention或MLP层的输入矩阵$h_{in}$。对$\mathbf{H}'_{\text{res}}$矩阵执行Sinkhorn迭代归一化变换，最终得到双随机矩阵$\mathbf{H}_{\text{res}}$；支持输出中间计算结果，用于反向梯度计算，包括sigmoid计算之后的$\mathbf{H^{pre}_l}$矩阵、输入x经RmsNorm归一化后的向量$\hat{z}$及其与$\mathbf{\varphi}$矩阵乘的结果、迭代过程中的中间归一化结果$normOut$和求和结果$sumOut$。其中，该接口在Cube中默认使用HF32计算模式（与premix能力合入前一致）。
 
   <!-- npu="A3,910b" id12 -->
   <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：可通过可选属性`enableHf32`控制，传入false时切换为FP32计算模式（默认true）。
@@ -48,7 +48,7 @@
   \end{aligned}
   $$
 
-  当传入可选输入premix时，$h_{in}$的加权系数使用$premix$替换$\mathbf{H^{pre}_l}$（$premix$通常填上一层输出的hPre；其余公式不变：
+  当传入可选输入premix时，$h_{in}$的加权系数使用$premix$替换$\mathbf{H^{pre}_l}$（$premix$通常填上一层输出的hPre；其余公式不变）：
 
   $$
   h_{in} =\vec{x_{l}}{premix}_{l}
@@ -60,7 +60,7 @@
 
     $$
     \begin{aligned}
-        {normOut}[0] &= \text{softmax}({H^{res}_l},  \dim=-1) + \epsilon, \\
+        {normOut}[0] &= \text{softmax}({H^{res}_l}, \dim=-1) + \epsilon, \\
         {sumOut}[1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} {normOut}[0] + \epsilon, \\
         {normOut}[1] &= \frac{{normOut}[0]}{{sumOut}[1]}, \\
     \end{aligned}
@@ -225,7 +225,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
     <tr>
       <td>numIters（int64_t）</td>
       <td>输入</td>
-      <td>表示sinkhorn算法迭代次数。</td>
+      <td>表示Sinkhorn算法迭代次数。</td>
       <td>当前仅支持20。</td>
       <td>-</td>
       <td>-</td>

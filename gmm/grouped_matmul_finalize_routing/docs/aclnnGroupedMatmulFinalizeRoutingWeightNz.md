@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-GroupedMatmul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作，支持w为AI处理器亲和数据排布格式(NZ)。
+GroupedMatmul和MoEFinalizeRouting的融合算子，GroupedMatmul计算后的输出按照索引做combine动作，支持w为AI处理器亲和数据排布格式(NZ)。
 
 ## 函数原型
 
@@ -301,7 +301,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNz(
       <td>x1、x2、scale、bias、pertokenScaleOptional、groupList、sharedInput、logit、rowIndex或out的shape不满足校验条件。</td>
     </tr>
     <tr>
-      <td>x1、x2、scale、bias、pertokenScaleOptional、groupList、sharedInput、logit、rowIndex或out是空tensor。</td>
+      <td>x1、x2、scale、bias、pertokenScaleOptional、groupList、sharedInput、logit、rowIndex或out是空Tensor。</td>
     </tr>
     <tr>
       <td>dtype、sharedInputOffset、transposeX1、transposeX2、groupListType的取值范围不满足条件。</td>

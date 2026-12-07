@@ -428,7 +428,7 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
 - 输入query、attentionOut、attentionOutGrad的N（numHead）必须一致。
 - 输入value、attentionOut、attentionOutGrad的D（HeadDim）必须一致。
 - 输入query、key、value、attentionOut、attentionOutGrad的inputLayout必须一致。
-- 关于数据shape的约束，以inputLayout的TND举例。其中：
+- 关于数据shape的约束，以inputLayout的TND举例，其中：
   - T1：取值范围为1\~2M。T1表示query所有batch下S的和。
   - T2：取值范围为1\~2M。T2表示key、value所有batch下S的和。
   - B：取值范围为1\~2M。
@@ -440,7 +440,7 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
   - selectedBlockSize支持<=128且为16的整数倍。
   - selectedBlockCount：支持[1~128]。总计选择的大小`selectedBlockCount * selectedBlockSize` < 128*64(8k)
   - Layout为TND时，每个Batch的S2都要大于总计选择的大小`selectedBlockCount * selectedBlockSize`。
-  - 当sparseMode=2（left-up causal）且 `s1Index + 1 < selectedBlockCount * selectedBlockSize`（即 `S1` 不超过选中块总长度）时，反向算子按物理前缀 `key[0..s1Index]` 做稠密 causal 注意力，不按 `topkIndices` 选块（此时 dq 与 `topkIndices` 无关，dk/dv 仍按 `topkIndices` 写回物理块）；因此该模式下 `topkIndices` 必须按块号顺序填写为 `[0,1,2,...,selectedBlockCount-1]`，即第 i 项等于 i（`topkIndices[t][n][i] == i`），不能重复、逆序或跳块；`sparseMode=0` 时无此限制。
+  - 当sparseMode=2（left-up causal）且 `s1Index + 1 < selectedBlockCount * selectedBlockSize`（即 `S1` 不超过选中块总长度）时，反向算子按物理前缀 `key[0..s1Index]` 做稠密causal注意力，不按 `topkIndices` 选块（此时 dq 与 `topkIndices` 无关，dk/dv 仍按 `topkIndices` 写回物理块）；因此该模式下 `topkIndices` 必须按块号顺序填写为 `[0,1,2,...,selectedBlockCount-1]`，即第 i 项等于 i（`topkIndices[t][n][i] == i`），不能重复、逆序或跳块；`sparseMode=0` 时无此限制。
 - 关于softmaxMax与softmaxSum参数shape的约束：\[T1, N1, 8\]。
 - 关于topkIndices参数shape的约束：[T1, N2, selectedBlockCount]。
 

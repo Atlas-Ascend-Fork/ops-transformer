@@ -98,7 +98,7 @@ aclnnStatus aclnnMatmulAlltoAllV2(
     <th>数据类型</th>
     <th>数据格式</th>
     <th>维度(shape)</th>
-    <th>非连续tensor</th>
+    <th>非连续Tensor</th>
     </tr></thead>
     <tbody>
     <tr>
@@ -341,25 +341,25 @@ aclnnStatus aclnnMatmulAlltoAllV2(
 * 空Tensor的支持度根据不同设备型号有不同的限制：
 
   <!-- npu="910b" id15 -->
-  - <term>Atlas A2系列产品</term>：不支持任何空tensor。
+  - <term>Atlas A2系列产品</term>：不支持任何空Tensor。
   <!-- end id15 -->
   <!-- npu="A3" id16 -->
-  - <term>Atlas A3系列产品</term>：不支持任何空tensor。
+  - <term>Atlas A3系列产品</term>：不支持任何空Tensor。
   <!-- end id16 -->
   <!-- npu="950" id17 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持输入x1的第一维度（BS）为0的空tensor，其它空tensor均不支持。
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持输入x1的第一维度（BS）为0的空Tensor，其它空Tensor均不支持。
   <!-- end id17 -->
 
 * 非连续Tensor的支持度根据不同设备型号有不同的限制：
 
   <!-- npu="910b" id18 -->
-  - <term>Atlas A2系列产品</term>：不支持任何非连续tensor。
+  - <term>Atlas A2系列产品</term>：不支持任何非连续Tensor。
   <!-- end id18 -->
   <!-- npu="A3" id19 -->
-  - <term>Atlas A3系列产品</term>：不支持任何非连续tensor。
+  - <term>Atlas A3系列产品</term>：不支持任何非连续Tensor。
   <!-- end id19 -->
   <!-- npu="950" id20 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续tensor，其它非连续tensor均不支持。
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续Tensor，其它非连续Tensor均不支持。
   <!-- end id20 -->
 
 * x1、x2计算输入的数据类型要和output计算输出的数据类型一致，传入的x1、x2与output均不为空指针。
