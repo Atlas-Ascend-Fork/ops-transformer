@@ -242,7 +242,7 @@ aclnnStatus aclnnFlashAttentionScoreGrad(
         <td>attentionInOptional</td>
         <td>可选输入</td>
         <td>注意力正向计算的最终输出。</td>
-        <td>数据类型和shape类型与query保持一致。</td>
+        <td>数据类型和shape与query保持一致。</td>
         <td>FLOAT16、BFLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>[BNSD]、[BSND]、[BSH]、[SBH]</td>
@@ -422,7 +422,7 @@ aclnnStatus aclnnFlashAttentionScoreGrad(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>传入参数是必选输入，输出或者必选属性，且是空指针。</td>
+      <td>传入参数是必选输入、输出或者必选属性，且是空指针。</td>
     </tr>
     <tr>
       <td rowspan="2">ACLNN_ERR_PARAM_INVALID</td>
@@ -498,7 +498,7 @@ aclnnStatus aclnnFlashAttentionScoreGrad(
   - 参数每个batch不相同时，shape为BNHSkv(H=1024)。
   - 每个batch相同时，shape为1NHSkv(H=1024)。
   - 如不使用该参数可传入nullptr。
-- innerPrecise：当前0、1为保留配置值，2为无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为3，Sq > Skv场景。
+- innerPrecise：当前0、1为保留配置值，2为开启无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为3，Sq > Skv场景。
 - sparseMode的约束如下：
   - 当所有的attenMaskOptional的shape小于2048且相同的时候，建议使用default模式，来减少内存使用量。
   - 配置为1、2、3、5时，用户配置的preTokens、nextTokens不会生效。

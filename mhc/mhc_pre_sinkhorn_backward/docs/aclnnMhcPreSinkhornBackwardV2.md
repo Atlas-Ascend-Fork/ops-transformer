@@ -615,7 +615,7 @@ aclnnStatus aclnnMhcPreSinkhornBackwardV2(
   <tr>
     <td rowspan="5">ACLNN_ERR_PARAM_INVALID</td>
     <td rowspan="5">161002</td>
-    <td>输入或输出tensor的维度个数(dim)与参数说明不符。</td>
+    <td>输入或输出Tensor的维度个数(dim)与参数说明不符。</td>
   </tr>
   <tr>
     <td>输入或输出tensor的维度(shape)与参数说明不符。</td>
@@ -674,7 +674,7 @@ aclnnStatus aclnnMhcPreSinkhornBackwardV2(
   <tr>
     <td>stream</td>
     <td>输入</td>
-    <td>指定执行任务的Stream流。</td>
+    <td>指定执行任务的Stream。</td>
   </tr>
   </tbody>
   </table>
@@ -719,7 +719,7 @@ aclnnStatus aclnnMhcPreSinkhornBackwardV2(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"

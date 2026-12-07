@@ -96,7 +96,7 @@ aclnnStatus aclnnMoeInitRoutingQuant(
       <td>x</td>
       <td>输入</td>
       <td>MoE的输入即token特征输入。</td>
-      <td><ul><li>支持空tensor。</li><li>要求为一个2D的Tensor，shape为(NUM_ROWS, H)。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>要求为一个2D的Tensor，shape为(NUM_ROWS, H)。</li></ul></td>
       <td>FLOAT16、BFLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -106,7 +106,7 @@ aclnnStatus aclnnMoeInitRoutingQuant(
       <td>rowIdx</td>
       <td>输入</td>
       <td>指示每个位置对应的原始行位置。</td>
-      <td><ul><li>支持空tensor。</li><li>shape要求与expertIdx一致，数值从0开始，沿着1维递增。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>shape要求与expertIdx一致，数值从0开始，沿着1维递增。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>2</td>
@@ -116,7 +116,7 @@ aclnnStatus aclnnMoeInitRoutingQuant(
       <td>expertIdx</td>
       <td>输入</td>
       <td>每一行特征对应的K个处理专家。</td>
-      <td><ul><li>支持空tensor。</li><li>要求是一个2D的shape为(NUM_ROWS, K)。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>要求是一个2D的shape为(NUM_ROWS, K)。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>2</td>
@@ -156,7 +156,7 @@ aclnnStatus aclnnMoeInitRoutingQuant(
       <td>expandedXOut</td>
       <td>输出</td>
       <td>根据expertIdx进行扩展过的特征。</td>
-      <td><ul><li>支持空tensor。</li><li>要求是一个2D的Tensor，shape为(min(NUM_ROWS, activeNum) * k, H)。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>要求是一个2D的Tensor，shape为(min(NUM_ROWS, activeNum) * k, H)。</li></ul></td>
       <td>INT8</td>
       <td>ND</td>
       <td>2</td>
@@ -166,7 +166,7 @@ aclnnStatus aclnnMoeInitRoutingQuant(
       <td>expandedRowIdxOut</td>
       <td>输出</td>
       <td>expandedX和x的映射关系。</td>
-      <td><ul><li>支持空tensor。</li><li>要求是一个1D的Tensor，Shape为(NUM_ROWS*K)。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>要求是一个1D的Tensor，Shape为(NUM_ROWS*K)。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>
@@ -176,7 +176,7 @@ aclnnStatus aclnnMoeInitRoutingQuant(
       <td>expandedExpertIdxOut</td>
       <td>输出</td>
       <td>输出expertIdx排序后的结果。</td>
-      <td><ul><li>支持空tensor。</li><li>要求是一个1D的Tensor，Shape为(NUM_ROWS*K)。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>要求是一个1D的Tensor，Shape为(NUM_ROWS*K)。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>

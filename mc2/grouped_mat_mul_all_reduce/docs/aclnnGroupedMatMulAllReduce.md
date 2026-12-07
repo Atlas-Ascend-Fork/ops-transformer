@@ -146,7 +146,7 @@ aclnnStatus aclnnGroupedMatMulAllReduce(
       <tr>
       <td>group(char*)</td>
       <td>输入</td>
-      <td>Host侧标识组的字符串，即通信域名称，通过HCCL接口HcclGetCommName获取commName作为该参数。</td>
+      <td>Host侧标识列组的字符串，即通信域名称，通过HCCL接口HcclGetCommName获取commName作为该参数。</td>
       <td>字符串长度需大于0。</td>
       <td>STRING</td>
       <td>ND</td>
@@ -157,7 +157,7 @@ aclnnStatus aclnnGroupedMatMulAllReduce(
       <td>reduceOp(char*)</td>
       <td>输入</td>
       <td>Reduce操作类型。</td>
-      <td>仅支持"sum"。</td>
+      <td>仅支持“sum”。</td>
       <td>STRING</td>
       <td>ND</td>
       <td>-</td>
@@ -327,7 +327,7 @@ aclnnStatus aclnnGroupedMatMulAllReduce(
 - 设备数量约束：支持2、4、8卡部署。
 - 张量维度大小约束：
   - x和weight中每一组Tensor的最后一维大小都应小于65536（x的最后一维：transpose_x为false时指K轴，为true时指M轴；weight的最后一维：transpose_weight为false时指N轴，为true时指K轴）。
-  - x和weight中每一组tensor的每一维大小在32字节对齐后都应小于int32最大值（2147483647）。
+  - x和weight中每一组Tensor的每一维大小在32字节对齐后都应小于int32最大值（2147483647）。
 
 ## 调用示例
 

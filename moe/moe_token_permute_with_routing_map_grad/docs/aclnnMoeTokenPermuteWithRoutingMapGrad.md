@@ -58,7 +58,7 @@
     probsGradOutOptional [sortedIndices[i], i/capacity] = permutedProbsOutputGradOptional[i]
     $$
 
-    - dropAndPad为false时
+    - dropAndPad为false时：
 
     $$
     probsGradOutOptional = transpose(maskedscatter(transpose(probsGradOutOptional), transpose(routingMapOptional), permutedProbsOutputGradOptional))
@@ -121,7 +121,7 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMapGrad(
       <td>permutedTokenOutputGrad</td>
       <td>输入</td>
       <td>表示正向输出permutedTokens的梯度。</td>
-      <td>shape支持2D维度，不支持空tensor，topK_num表示每个token被选中的专家数量上限，capacity表示每个专家选中的token数量。</td>
+      <td>shape支持2D维度，不支持空Tensor，topK_num表示每个token被选中的专家数量上限，capacity表示每个专家选中的token数量。</td>
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>
@@ -134,7 +134,7 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMapGrad(
       <td>可选输入</td>
       <td>正向输出permutedProbs的梯度。</td>
       <td>
-      • 不传则表示不需要计算probsGradOutOptional；<br>
+      • 不传则表示不需要计算probsGradOutOptional。<br>
       • shape为一个1D维度，topK_num表示每个token最多被选中的专家数量上限，capacity表示每个专家选中的token数量。<br>
       • 数据类型与permutedTokenOutputGrad一致或者当permutedTokenOutputGrad是BFLOAT16时支持FLOAT32。</td>
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
@@ -199,7 +199,7 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMapGrad(
   <tr>
       <td>tokensGradOut</td>
       <td>输出</td>
-      <td>输入permutedTokens的梯度</td>
+      <td>输入permutedTokens的梯度。</td>
       <td>要求为一个维度为2D的Tensor。</td>
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
@@ -210,10 +210,10 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMapGrad(
       <td>probsGradOutOptional</td>
       <td>可选输出</td>
       <td>正向算子输入probs的梯度。</td>
-      <td>shape支持2D维度</td>
+      <td>shape支持2D维度。</td>
       <td>同permutedProbsOutputGradOptional</td>
       <td>ND</td>
-      <td>（tokensNum，numExperts）</td>
+      <td>（tokensNum, numExperts）</td>
       <td>×</td>
   </tr>
   <tr>
@@ -323,13 +323,13 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMapGrad(
 - 确定性计算：
   - aclnnMoeTokenPermuteWithRoutingMapGrad默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
 
-- 非dropAndPad场景topK_num <= 512
+- 非dropAndPad场景topK_num <= 512。
 
 ## 调用示例
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 #include "aclnnop/aclnn_moe_token_permute_with_routing_map_grad.h"
 #include <iostream>
 #include <numeric>

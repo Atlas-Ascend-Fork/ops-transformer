@@ -33,13 +33,13 @@
 
 - DCP（Decode Context Parallel，解码上下文并行）模式：
 
-  `cpWorld > 1` 时启用。metadata 需要感知 DCP 才能正确切分 S2 和判定 FD/LD：本接口读取每个请求的全局 exclusive 因果上界 `causalSeqlensKvGlobalOptional`（shape (B,)，值为该请求本次最后一个 query 的全局位置 + 1），并结合 `cpWorld/cpRank/cpKvCacheInterleaveSize` 计算每个 S1 组的可见本地 KV 前缀：
+  `cpWorld > 1` 时启用。metadata需要感知 DCP 才能正确切分 S2 和判定 FD/LD：本接口读取每个请求的全局 exclusive 因果上界 `causalSeqlensKvGlobalOptional`（shape (B,)，值为该请求本次最后一个 query 的全局位置 + 1），并结合 `cpWorld/cpRank/cpKvCacheInterleaveSize` 计算每个 S1 组的可见本地 KV 前缀：
 
   $$
   visible = \min\left(L,\ \left\lfloor \frac{u}{P \times S} \right\rfloor S + \mathrm{clamp}\left(u \bmod (P \times S) - rS,\ 0,\ S\right)\right)
   $$
 
-  其中 `u = C - Q_len + i + 1`，P/r/S 对应 dcpParams 中的 [cpWorld, cpRank, cpKvCacheInterleaveSize]，L 为本地有效 key 长度。DCP 场景下 `maskMode` 为 3（rightDownCausal模式）。DCP 与 candidate 互斥：启用 DCP 时 candidateTopkBlocks、candidateBlockSize 必须均为 -1。
+  其中 `u = C - Q_len + i + 1`，P/r/S对应 dcpParams 中的 [cpWorld, cpRank, cpKvCacheInterleaveSize]，L 为本地有效 key 长度。DCP 场景下 `maskMode` 为 3（rightDownCausal模式）。DCP 与 candidate 互斥：启用 DCP 时 candidateTopkBlocks、candidateBlockSize 必须均为 -1。
 
 - 与V2Metadata的关系：在[aclnnQuantLightningIndexerV2Metadata](aclnnQuantLightningIndexerV2Metadata.md)的参数基础上，新增candidateTopkBlocks、candidateBlockSize两个属性。两项仅支持(-1,-1)和(2048,8)，必须与V3计算接口一致。即使关闭候选选择，也必须使用本接口生成的metadata。DCP参数（causalSeqlensKvGlobalOptional与dcpParams）仅在V3Metadata提供，V2Metadata没有这些参数；DCP场景必须使用本接口，且参数与aclnnQuantLightningIndexerV3完全一致。
 
@@ -85,7 +85,7 @@ aclnnStatus aclnnQuantLightningIndexerV3Metadata(
 
 ## aclnnQuantLightningIndexerV3MetadataGetWorkspaceSize
 
-- **参数说明**
+- **参数说明：**
 
   <table style="undefined;table-layout: fixed; width: 1450px"><colgroup>
   <col style="width: 240px">
@@ -253,7 +253,7 @@ aclnnStatus aclnnQuantLightningIndexerV3Metadata(
       <td>layoutQOptional（char*）</td>
       <td>输入</td>
       <td>表示q的排列格式。</td>
-      <td><ul><li>支持 BSND、TND。</li><li>建议值为BSND。</li></ul></td>
+      <td><ul><li>支持BSND、TND。</li><li>建议值为BSND。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -312,14 +312,14 @@ aclnnStatus aclnnQuantLightningIndexerV3Metadata(
     <tr>
       <td>dcpParams（aclIntArray*）</td>
       <td>输入</td>
-      <td>DCP 参数列表，固定顺序 [cpWorld, cpRank, cpKvCacheInterleaveSize]：
+      <td>DCP参数列表，固定顺序 [cpWorld, cpRank, cpKvCacheInterleaveSize]：
           <ul>
-                <li>cpWorld：CP 组大小，即全局 KV 被切分的份数，大于 1 时启用 DCP。</li>
-                <li>cpRank：当前 rank 在 CP 组内的编号，需满足 0 &lt;= cpRank &lt; cpWorld。</li>
-                <li>cpKvCacheInterleaveSize：KV cache 的交错粒度，每 S 个 token 轮换一次 rank，需大于等于 1。</li>
+                <li>cpWorld：CP组大小，即全局 KV 被切分的份数，大于 1 时启用 DCP。</li>
+                <li>cpRank：当前rank 在 CP 组内的编号，需满足 0 &lt;= cpRank &lt; cpWorld。</li>
+                <li>cpKvCacheInterleaveSize：KV cache的交错粒度，每 S 个 token 轮换一次 rank，需大于等于 1。</li>
           </ul>
       </td>
-      <td><ul><li>传 nullptr 表示非 DCP（等价于 {1, 0, 1}）。</li><li>非空时长度必须为 3；cpWorld>1 启用 DCP，且 0 <= cpRank < cpWorld、cpKvCacheInterleaveSize >= 1。</li></ul></td>
+      <td><ul><li>传nullptr表示非 DCP（等价于 {1, 0, 1}）。</li><li>非空时长度必须为 3；cpWorld>1 启用 DCP，且 0 <= cpRank < cpWorld、cpKvCacheInterleaveSize >= 1。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -461,8 +461,8 @@ aclnnStatus aclnnQuantLightningIndexerV3Metadata(
     - layoutQOptional为BSND时，优先通过sequsedQOptional中的元素获取seqlen，sequsedQOptional未传入则通过maxSeqlenQ获取seqlen。
     - layoutQOptional为TND时，优先通过sequsedQOptional中的元素获取seqlen，sequsedQOptional未传入则通过cuSeqlensQOptional中相邻元素的差值获取seqlen。
   - candidateTopkBlocks、candidateBlockSize只支持(-1, -1)或(2048, 8)，需与aclnnQuantLightningIndexerV3接口的配置保持一致。
-  - DCP：cpWorld>1时启用；cpRank范围[0, cpWorld)，cpKvCacheInterleaveSize>=1；causalSeqlensKvGlobalOptional必传（INT32，shape (B, )），candidateTopkBlocks/candidateBlockSize必须为(-1, -1)。
-  - DCP与candidate互斥；cpWorld<=1时必须传causalSeqlensKvGlobalOptional=nullptr、cpRank=0、cpKvCacheInterleaveSize=1。
+  - DCP：cpWorld>1时启用；cpRank范围[0, cpWorld)，cpKvCacheInterleaveSize >= 1；causalSeqlensKvGlobalOptional必传（INT32，shape (B, )），candidateTopkBlocks/candidateBlockSize必须为(-1, -1)。
+  - DCP与candidate互斥；cpWorld <= 1时必须传causalSeqlensKvGlobalOptional=nullptr、cpRank=0、cpKvCacheInterleaveSize=1。
   - DCP场景下，causalSeqlensKvGlobalOptional与dcpParams必须与aclnnQuantLightningIndexerV3完全一致。
   - 序列信息、head配置、topk、quantMode、布局、maskMode、cmpRatio、candidate参数或DCP参数变化后，需重新生成metadata。candidate关闭时也需使用本接口生成的metadata。
 

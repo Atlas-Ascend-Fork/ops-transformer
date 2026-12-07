@@ -116,20 +116,20 @@ aclnnStatus aclnnAttentionUpdate(
         <td>lse</td>
         <td>输入</td>
         <td>各SP域的局部lse。</td>
-        <td>分片输入长度为sp；首轴拼接输入长度为1，详见输入说明。</td>
+        <td>分片输入长度为SP；首轴拼接输入长度为1，详见输入说明。</td>
         <td>FLOAT32</td>
         <td>ND</td>
-        <td>[batch * seqLen * headNum]；首轴拼接输入为 [sp, batch * seqLen * headNum]</td>
+        <td>[batch * seqLen * headNum]；首轴拼接输入为 [SP, batch * seqLen * headNum]</td>
         <td>分片列表输入支持，首轴拼接输入不支持</td>
       </tr>
       <tr>
         <td>localOut</td>
         <td>输入</td>
         <td>各SP域的局部attentionOut。</td>
-        <td>分片输入长度为sp；首轴拼接输入长度为1，详见输入说明。</td>
+        <td>分片输入长度为SP；首轴拼接输入长度为1，详见输入说明。</td>
         <td>FLOAT32、FLOAT16、BFLOAT16</td>
         <td>ND</td>
-        <td>[batch * seqLen * headNum, headDim]；首轴拼接输入为 [sp, batch * seqLen * headNum, headDim]</td>
+        <td>[batch * seqLen * headNum, headDim]；首轴拼接输入为 [SP, batch * seqLen * headNum, headDim]</td>
         <td>分片列表和首轴拼接输入均支持</td>
       </tr>
       <tr>
@@ -219,7 +219,7 @@ aclnnStatus aclnnAttentionUpdate(
           <td>传入的lse、localOut或者out的数据类型/数据格式不在支持的范围之内。</td>
         </tr>
         <tr>
-          <td>传入的updateType或者sp不在取值范围内。</td>
+          <td>传入的updateType或者SP不在取值范围内。</td>
         </tr>
         <tr>
           <td>传入的lse、localOut或者out的shape不满足约束。</td>

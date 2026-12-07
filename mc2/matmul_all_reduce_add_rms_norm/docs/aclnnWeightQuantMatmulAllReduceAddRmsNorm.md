@@ -189,7 +189,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceAddRmsNorm(
           <td>group</td>
           <td>输入</td>
           <td>Host侧标识通信域的字符串，通信域名称。</td>
-          <td>通过Hccl提供的接口“extern HcclResult HcclGetCommName(HcclComm comm, char* commName);”获取，其中commName即为group。</td>
+          <td>通过HCCL提供的接口“extern HcclResult HcclGetCommName(HcclComm comm, char* commName);”获取，其中commName即为group。</td>
           <td>String</td>
           <td>-</td>
           <td>-</td>
@@ -228,7 +228,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceAddRmsNorm(
         <tr>
           <td>antiquantGroupSize</td>
           <td>输入</td>
-          <td>伪量化pergroup模式下，对x2进行伪量化计算的groupSize输入。</td>
+          <td>伪量化pergroup模式下，对x2进行反量化计算的groupSize输入。</td>
           <td>当不支持pergroup时，传入0，支持时，传入值的范围为[32, min(k-1,INT_MAX)]，且为32的倍数。k取值范围与mm接口保持一致。</td>
           <td>INT64</td>
           <td>-</td>

@@ -117,7 +117,7 @@ aclnnStatus aclnnQuantMatmulAllReduceAddRmsNorm(
           <td>x2（aclTensor）</td>
           <td>输入</td>
           <td>MatMul计算的右矩阵，即计算公式中的x2。</td>
-          <td><ul><li>支持空Tensor。</li><li>与x1的数据类型保持一致。</li><li>当前版本仅支持二维输入，支持转置/不转置场景。</li><li>支持转置场景下的非连续的tensor</li></ul></td>
+          <td><ul><li>支持空Tensor。</li><li>与x1的数据类型保持一致。</li><li>当前版本仅支持二维输入，支持转置/不转置场景。</li><li>支持转置场景下的非连续的Tensor</li></ul></td>
           <td>INT8</td>
           <td>ND</td>
           <td>2</td>
@@ -177,7 +177,7 @@ aclnnStatus aclnnQuantMatmulAllReduceAddRmsNorm(
           <td>group（char）</td>
           <td>输入</td>
           <td>Host侧标识通信域的字符串，通信域名称。</td>
-          <td>通过Hccl提供的接口“extern HcclResult HcclGetCommName(HcclComm comm, char* commName);”获取，其中commName即为group。</td>
+          <td>通过HCCL提供的接口“extern HcclResult HcclGetCommName(HcclComm comm, char* commName);”获取，其中commName即为group。</td>
           <td>String</td>
           <td>-</td>
           <td>-</td>
@@ -260,7 +260,7 @@ aclnnStatus aclnnQuantMatmulAllReduceAddRmsNorm(
 
     返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
 
-    第一阶段接口完成入参校验，出现以下场景报错：
+    第一段接口完成入参校验，出现以下场景报错：
     <table style="undefined;table-layout: fixed; width: 1030px"><colgroup>
     <col style="width: 250px">
     <col style="width: 130px">
@@ -347,7 +347,7 @@ aclnnStatus aclnnQuantMatmulAllReduceAddRmsNorm(
 - x1、x2数据类型为INT8，bias数据类型为INT32、residual、gamma、y、normOut计算输入的数据类型要一致。
 - 只支持x2矩阵转置/不转置，x1矩阵支持不转置场景。
 - 支持1、2、4、8卡，并且仅支持HCCS链路all mesh组网。
-- 支持(b*s)、n为0的空tensor，不支持k为0的空tensor。
+- 支持(b*s)、n为0的空Tensor，不支持k为0的空Tensor。
 
 <!-- npu="910b" id7 -->
 - <term>Atlas A2系列产品</term>：一个模型中的通算融合MC2算子，仅支持相同通信域。

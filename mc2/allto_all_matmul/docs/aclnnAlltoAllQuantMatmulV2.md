@@ -267,7 +267,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     <tr>
     <td>x1QuantMode</td>
     <td>输入</td>
-    <td>左矩阵的量化方式。</td>
+    <td>左矩阵的量化模式。</td>
     <td>根据设备型号对取值有不同限制，详细参见<a href="#约束说明">约束说明</a>。</td>
     <td>-</td>
     <td>-</td>

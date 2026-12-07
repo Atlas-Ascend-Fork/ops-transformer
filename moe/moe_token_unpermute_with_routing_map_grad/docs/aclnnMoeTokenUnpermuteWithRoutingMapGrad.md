@@ -163,7 +163,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGrad(
     <tr>
     <td>permuteTokenId（aclTensor*）</td>
     <td>输入</td>
-    <td>计算公式中的permuteTokenId，代表输入permutedTokens每个位置对应的Token序号。</td>
+    <td>计算公式中的permuteTokenId，代表输入permutedTokens每个位置对应的token序号。</td>
     <td>取值范围[0,tokens_num-1]。</td>
     <td>INT32</td>
     <td>ND</td>
@@ -173,7 +173,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGrad(
     <tr>
     <td>routingMapOptional（aclTensor*）</td>
     <td>可选输入</td>
-    <td>当输入probsOptional为空指针时不需要此输入，应该传入空指针。计算公式中的routingMapOptional，代表对应位置的Token是否被对应专家处理。</td>
+    <td>当输入probsOptional为空指针时不需要此输入，应该传入空指针。计算公式中的routingMapOptional，代表对应位置的token是否被对应专家处理。</td>
     <td><ul><li>数据类型为INT8时，取值支持0、1。</li><li>数据类型为BOOL时，取值支持true、false。</li></ul></td>
     <td>INT8、BOOL</td>
     <td>ND</td>
@@ -372,10 +372,10 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGrad(
 - 通过dropAndPad区分以下两种模式：dropAndPad等于true时，每个专家固定能够处理capacity个token。dropAndPad等于false时，每个token能被小于等于topK_num个专家处理。
 - 当输入probsOptional非空，且dropAndPad为false时
   - 要求topK_num <= 512且topK_num <= experts_num。
-  - 要求experts_num满足(ubSize - (probTypeLen + 1) *numExpertAlign-(tokenTypeLen + 8)* 256) / (6 * tokenTypeLen + 12) >= 1，其中ubSize是芯片ub空间大小，probTypeLen是输入probsOptional的数据类型对应的字节数，tokenTypeLen是输入unpermutedTokensGrad的数据类型对应的字节数，numExpertAlign是experts_num对32做向上对齐的结果。
+  - 要求experts_num满足(ubSize - (probTypeLen + 1) \*numExpertAlign-(tokenTypeLen + 8)\* 256) / (6 \* tokenTypeLen + 12) >= 1，其中ubSize是芯片ub空间大小，probTypeLen是输入probsOptional的数据类型对应的字节数，tokenTypeLen是输入unpermutedTokensGrad的数据类型对应的字节数，numExpertAlign是experts_num对32做向上对齐的结果。
 - 当输入probsOptional非空，且dropAndPad为true时
   - 要求capacity <= tokens_num。
-  - 要求hidden_size <= 256 * (ubSize - 2080) / (8 + tokenTypeLen)，其中ubSize是芯片ub空间大小，tokenTypeLen是输入unpermutedTokensGrad的数据类型对应的字节数。
+  - 要求hidden_size <= 256 * (ubSize - 2080) / (8 + tokenTypeLen)，其中ubSize是芯片UB空间大小，tokenTypeLen是输入unpermutedTokensGrad的数据类型对应的字节数。
 
 ## 调用示例
 

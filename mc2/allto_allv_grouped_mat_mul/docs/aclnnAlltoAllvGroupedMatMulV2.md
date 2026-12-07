@@ -416,7 +416,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
 - CCU通信数据量约束：
 
   <!-- npu="950" id22 -->
-  - <term>Ascend 950DT系列产品</term>：使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信。每轮AlltoAllv通信中，本卡与对端卡之间通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(gmmX)通信数据总量计算方式为：max(A, BSK) * H1 * sizeof(gmmX_dtype)，不能超过8 * 256MB。由于token在各专家间分布不均，实际支持的总通信量可能小于8 * 256MB。
+- <term>Ascend 950DT系列产品</term>：使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信。每轮AlltoAllv通信中，本卡与对端卡之间通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(gmmX)通信数据总量计算方式为：max(A, BSK) \* H1 \* sizeof(gmmX_dtype)，不能超过8 \* 256MB。由于token在各专家间分布不均，实际支持的总通信量可能小于8 \* 256MB。
 
   <!-- end id22 -->
 
@@ -450,7 +450,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
 
 - commMode为`"aiv"`时的附加约束与内存布局：
   <!-- npu="A3,910b" id18 -->
-  - Atlas A2系列产品的epWorldSize支持2、4、8；Atlas A3支持2、4、8、16、32、64、128。gmmX、gmmWeight、gmmY必须为相同的FLOAT16或BFLOAT16类型、ND格式，shape分别为2维、3维、2维。
+  - Atlas A2系列产品的epWorldSize支持2、4、8；Atlas A3系列产品支持2、4、8、16、32、64、128。gmmX、gmmWeight、gmmY必须为相同的FLOAT16或BFLOAT16类型、ND格式，shape分别为2维、3维、2维。
   <!-- end id18 -->
   - AIV模式下BSK/A取值范围为[1, 5000000]，H1/N1取值范围为[1, 65535]；本卡专家数e不超过512，`epWorldSize * e`不超过1024。
   - sendCounts和recvCounts接口属性为INT64直接计数数组，布局为`[rank][localExpert]`。第一阶段的主机侧Tiling（根据输入和平台生成计算及通信配置的阶段）校验数组长度为`e * epWorldSize`且不超过1024，每项非负且不超过对应本卡输入/输出M，并校验sendCounts之和等于BSK、recvCounts之和等于A；这些检查在Tiling阶段失败时，`aclnnAlltoAllvGroupedMatMulV2GetWorkspaceSize`返回`ACLNN_ERR_INNER_TILING_ERROR`（561002）。

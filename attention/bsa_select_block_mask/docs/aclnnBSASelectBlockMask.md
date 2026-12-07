@@ -23,9 +23,9 @@
 
 ## 功能说明
 
-- 接口功能​：aclnnBSASelectBlockMask是BSA（BlockSparseAttention）的前置算子，负责根据Query和Key的内容动态生成blockSparseMask，使BSA的调用链从"手动提供掩码"变为"根据Q/K内容自适应选择稀疏模式"。
+- 接口功能：aclnnBSASelectBlockMask是BSA（BlockSparseAttention）的前置算子，负责根据Query和Key的内容动态生成blockSparseMask，使BSA的调用链从"手动提供掩码"变为"根据Q/K内容自适应选择稀疏模式"。
 
-- 计算公式​：
+- 计算公式：
 
   设blockShape = [blockShapeX, blockShapeY]，Sq是query最大序列长度，Skv是key最大序列长度，则压缩后块数：
 
@@ -70,7 +70,7 @@
   - sparsity <= 0.5：保留分数最大的max(1, round(sparsity * M))个块。
   - sparsity > 0.5：剔除分数最小的max(1, round((1 - sparsity) * M))个块，保留其余块。
 
-  这里正数的round按kernel计算方式加0.5后截断。M = 1时保留该块。BNSD场景的最大网格块数须大于1。未启用二次池化时使用attn_score，否则使用pooled_score。保留块的位置集合记为\(\mathcal{indices}\)。
+  这里正数的round按Kernel计算方式加0.5后截断。M = 1时保留该块。BNSD场景的最大网格块数须大于1。未启用二次池化时使用attn_score，否则使用pooled_score。保留块的位置集合记为\(\mathcal{indices}\)。
 
   **Step4：生成BlockSparseMask**
 
@@ -107,14 +107,14 @@
 
 - 当前支持的布局：
 
-  - qInputLayout: "TND" "BNSD"
-  - kvInputLayout: "TND" "BNSD"
+  - qInputLayout: "TND"、"BNSD"
+  - kvInputLayout: "TND"、"BNSD"
 
 ## 函数原型
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnBSASelectBlockMaskGetWorkspaceSize"接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用"aclnnBSASelectBlockMask"接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnBSASelectBlockMaskGetWorkspaceSize(
   const aclTensor   *query,
   const aclTensor   *key,
@@ -134,7 +134,7 @@ aclnnStatus aclnnBSASelectBlockMaskGetWorkspaceSize(
   aclOpExecutor    **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnBSASelectBlockMask(
   void             *workspace,
   uint64_t          workspaceSize,
@@ -213,7 +213,7 @@ aclnnStatus aclnnBSASelectBlockMask(
     <td>actualSeqLengths（aclIntArray*）</td>
     <td>输入</td>
     <td>每个batch的query的实际序列长度，即公式中Sq在各batch的实际有效值。<br>用于描述变长序列场景下（即含有Padding填充数据的场景），每个Batch中实际有效的query token数量。</td>
-    <td><ul><li>变长序列场景（当qInputLayout为 "TND" 时）：该项输入必须配置。</li><li>定长/变长场景（当qInputLayout为 "BNSD" 时）：<ul><li>如配置该项，算子会按指定的有效长度处理，忽略Padding部分的数据，提升性能；</li><li>如不配置（传nullptr），算子将默认把query shape中的S维度作为有效长度进行全量处理。</li></ul></li></ul></td>
+    <td><ul><li>变长序列场景（当qInputLayout为 "TND" 时）：该项输入必须配置。</li><li>定长/变长场景（当qInputLayout为 "BNSD" 时）：<ul><li>如配置该项，算子会按指定的有效长度处理，忽略Padding部分的数据，提升性能。</li><li>如不配置（传nullptr），算子将默认把query shape中的S维度作为有效长度进行全量处理。</li></ul></li></ul></td>
     <td>INT64</td>
     <td>-</td>
     <td>1</td>
@@ -223,7 +223,7 @@ aclnnStatus aclnnBSASelectBlockMask(
     <td>actualSeqLengthsKV（aclIntArray*）</td>
     <td>输入</td>
     <td>key的实际序列长度数组，即公式中Skv在各batch的实际有效值。<br>用于描述变长序列场景下（即含有Padding填充数据的场景），每个Batch中实际有效的key token数量。</td>
-    <td><ul><li>变长序列场景（当kvInputLayout为 "TND" 时）：该项输入必须配置。</li><li>定长/变长场景（当kvInputLayout为 "BNSD" 时）：<ul><li>如配置该项，算子会按指定的有效长度处理，忽略Padding部分的数据，提升性能；</li><li>如不配置（传nullptr），算子将默认把key shape中的S维度作为有效长度进行全量处理。</li></ul></li></ul></td>
+    <td><ul><li>变长序列场景（当kvInputLayout为 "TND" 时）：该项输入必须配置。</li><li>定长/变长场景（当kvInputLayout为 "BNSD" 时）：<ul><li>如配置该项，算子会按指定的有效长度处理，忽略Padding部分的数据，提升性能。</li><li>如不配置（传nullptr），算子将默认把key shape中的S维度作为有效长度进行全量处理。</li></ul></li></ul></td>
     <td>INT64</td>
     <td>-</td>
     <td>1</td>
@@ -434,7 +434,7 @@ aclnnStatus aclnnBSASelectBlockMask(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 #include <iostream>
 #include <vector>
 #include <cstring>

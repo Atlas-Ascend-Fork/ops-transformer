@@ -431,7 +431,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
         <td>preTokens</td>
         <td>可选输入</td>
         <td>稀疏计算时滑窗左边界。</td>
-        <td>不特意指定时建议2147483647。</td>
+        <td>不特意指定时建议传入2147483647。</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -441,7 +441,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
         <td>nextTokens</td>
         <td>可选输入</td>
         <td>稀疏计算时滑窗右边界。</td>
-        <td>不特意指定时建议2147483647。</td>
+        <td>不特意指定时建议传入2147483647。</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -520,7 +520,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
       <tr>
         <td>dqRopeOut</td>
         <td>输出</td>
-        <td>Q的Rope梯度。</td>
+        <td>Q的RoPE梯度。</td>
         <td>-</td>
         <td>BFLOAT16</td>
         <td>ND</td>
@@ -570,7 +570,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
       <tr>
         <td>dsinkOut</td>
         <td>输出</td>
-        <td>公式中dSink，d(sinkInOptional)梯度。</td>
+        <td>公式中的dSink，d(sinkInOptional)梯度。</td>
         <td>-</td>
         <td>FLOAT32</td>
         <td>ND</td>
@@ -703,7 +703,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
   - 每个batch相同时，shape为1NHSkv(H=1024)。
   - 如果pseType为2或3的时候，数据类型需为FLOAT32，对应shape支持范围是[B,N]或[N]。
   - 如果不开启该参数，pseShiftOptional需要传入nullptr，pseType需要传入1。
-- pseType各个取值含义。
+- pseType各个取值含义：
 
   | pseType | 含义 | 备注 |
   | ----------- | --------------------------------- | ----------|
@@ -719,7 +719,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
   - 用户不特意指定时建议传入0。
   - sparse不同模式的详细说明请参见[sparse模式说明](../../../docs/zh/context/sparse_mode_introduction.md)。
   - 配置为7时，不支持可选输入pseShiftOptional。
-  - 配置为8时，当每个sequence的q、kv等长时支持可选输入pseShiftOptional，针对全局做pse生成。支持q方向进行外切，需要外切前每个sequence的q、kv等长，外切后传入的actualSeqQLenOptional[0] - actualSeqKvLenOptional[0] + qStartIdxOptional - kvStartIdxOptional == 0（本功能属实验性功能）。
+  - 配置为8时，当每个sequence的q、kv等长时支持可选输入pseShiftOptional，针对全局做pse生成，支持q方向进行外切，需要外切前每个sequence的q、kv等长，外切后传入的actualSeqQLenOptional[0] - actualSeqKvLenOptional[0] + qStartIdxOptional - kvStartIdxOptional == 0（本功能属实验性功能）。
 - 不同数据格式详情请参见[数据格式](../../../docs/zh/context/data_format.md)。
 - 部分场景下，如果计算量过大可能会导致算子执行超时（AI Core error类型报错，errorStr为：timeout or trap error），此时建议做轴切分处理，注：这里的计算量会受B、S、N、D等参数的影响，值越大计算量越大。
 - prefixOptional稀疏计算仅支持压缩场景，sparseMode=6，当Sq > Skv时，prefix的N值取值范围\[0, Skv\]，当Sq <= Skv时，prefix的N值取值范围\[Skv-Sq, Skv\]。

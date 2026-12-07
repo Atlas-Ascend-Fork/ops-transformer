@@ -65,7 +65,7 @@ aclnnStatus aclnnMatmulReduceScatter(
 
 ## aclnnMatmulReduceScatterGetWorkspaceSize
 
-- **参数说明**
+- **参数说明：**
 
     <table style="undefined;table-layout: fixed; width: 1567px"><colgroup>
     <col style="width: 170px">
@@ -219,7 +219,7 @@ aclnnStatus aclnnMatmulReduceScatter(
     </tr>
     </tbody></table>
 
-- **返回值**
+- **返回值：**
 
     返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
 
@@ -257,7 +257,7 @@ aclnnStatus aclnnMatmulReduceScatter(
 
 ## aclnnMatmulReduceScatter
 
-- **参数说明**
+- **参数说明：**
     <table style="undefined;table-layout: fixed; width: 1166px"> <colgroup>
     <col style="width: 173px">
     <col style="width: 133px">
@@ -314,7 +314,7 @@ aclnnStatus aclnnMatmulReduceScatter(
 - 参数说明中shape涉及的变量说明：
   - m为卡数rank_size的整数倍。
   - k的取值范围为[256, 65535)。
-  - x1/x2支持的空tensor场景，m和n可以为0，k不可为0，且需满足以下条件：
+  - x1/x2支持的空Tensor场景，m和n可以为0，k不可为0，且需满足以下条件：
     - m为0，k不为0，n不为0。
     - m不为0，k不为0，n为0。
     - m为0，k不为0，n为0。

@@ -414,14 +414,14 @@ aclnnStatus aclnnKvRmsNormRopeCache(
   * 参数说明里shape格式说明：
 
       * Bkv为输入kv的batch size，Skv为输入kv的sequence length，大小由用户输入场景决定，无明确限制。
-      * N为输入kv的head number。此算子与DeepSeekV3网络结构强相关，仅支持N=1的场景，不存在N非1的场景。
+      * N为输入kv的head number。此算子与DeepSeek-V3网络结构强相关，仅支持N=1的场景，不存在N非1的场景。
       * D为输入kv的head dim。rms_norm计算所需数据Dv和RoPE计算所需数据Dk由输入kv的D切分而来。故Dk、Dv大小需满足Dk+Dv=D。同时，Dk需满足RoPE规则。根据RoPE规则，Dk为偶数。若cacheModeOptional为NZ场景（cacheModeOptional为PA_NZ、PA_BLK_NZ），Dk、Dv需32Byte对齐。
       * 若cacheModeOptional为PA场景（cacheModeOptional为PA、PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ），BlockSize需32Byte对齐。
-      * 关于上述32Byte对齐的情形，对齐值由cache的数据类型决定。以BlockSize为例，若cache的数据类型为INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN，则需BlockSize%32=0；若cache的数据类型为float16或bfloat16，则需BlockSize%16=0；若kCacheRef与ckvCacheRef参数的dtype不一致，BlockSize需同时满足BlockSize%32=0和BlockSize%16=0。
+      * 关于上述32Byte对齐的情形，对齐值由cache的数据类型决定。以BlockSize为例，若cache的数据类型为INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN，则需BlockSize%32=0；若cache的数据类型为FLOAT16或BFLOAT16，则需BlockSize%16=0；若kCacheRef与ckvCacheRef参数的dtype不一致，BlockSize需同时满足BlockSize%32=0和BlockSize%16=0。
       * Bcache、Ncache和Scache分别为缓存的batch大小、head数和序列长度。
       * BlockNum为写入cache的内存块数，大小由用户输入场景决定，无明确限制。
       * 输入张量均不支持空Tensor。
-      * 所有输入均不支持无效值，包括且不限于：±inf、nan。
+      * 所有输入均不支持无效值，包括且不限于：±inf、NaN。
 
   * Norm模式约束：kCacheRef和ckvCacheRef的前两维均须满足以下要求。
       * 在<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上，须满足Bcache=Bkv且Ncache=N。

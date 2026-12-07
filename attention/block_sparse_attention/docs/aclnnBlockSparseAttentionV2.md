@@ -42,7 +42,7 @@
   - S：表示输入样本序列长度（Seq-Length）
   - H：表示隐藏层的大小（Head-Size）
   - N：表示多头数（Head-Num）
-  - D：表示隐藏层最小的单元尺寸，需满足D=H/N（Head-Dim）
+  - D：表示隐藏层最小的单元尺寸，需满足D = H/N（Head-Dim）
 
   当前支持的布局：
 
@@ -59,17 +59,17 @@
 
   当输入的query、key、value采用FLOAT8_E4M3FN数据类型时，需要提供以下量化缩放因子参数：
 
-  qDequantScale（query量化缩放因子）
+  qDequantScale（query量化缩放因子）：
   - 数据类型：FLOAT32
   - shape：(Batch, HeadNum, CeilDiv(maxQSeqLength, blockShapeX), 1)
   - 用途：在QK矩阵乘法时对query进行反量化
 
-  kDequantScale（key量化缩放因子）
+  kDequantScale（key量化缩放因子）：
   - 数据类型：FLOAT32
   - shape：(Batch, KVHeadNum, CeilDiv(maxKVSeqLength, blockShapeY), 1)
   - 用途：在QK矩阵乘法时对key进行反量化
 
-  vDequantScale（value量化缩放因子）
+  vDequantScale（value量化缩放因子）：
   - 数据类型：FLOAT32
   - shape：(Batch, KVHeadNum, CeilDiv(maxKVSeqLength, blockShapeY), 1)
   - 用途：在PV矩阵乘法时对value进行反量化
@@ -166,8 +166,8 @@ aclnnStatus aclnnBlockSparseAttentionV2(
       <td>支持的shape为：
         <ul>
           <li>TND: [totalKTokens, numKeyValueHeads, headDim]。</li>
-          <li>BNSD: [batch, numKeyValueHeads, maxKvSeqLength, headDim]。</li>
-          <li>BSND: [batch, maxKvSeqLength, numKeyValueHeads, headDim]。</li>
+          <li>BNSD: [batch, numKeyValueHeads, maxKVSeqLength, headDim]。</li>
+          <li>BSND: [batch, maxKVSeqLength, numKeyValueHeads, headDim]。</li>
         </ul>
       </td>
       <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN</td>
@@ -183,8 +183,8 @@ aclnnStatus aclnnBlockSparseAttentionV2(
         支持的shape为：
         <ul>
           <li>TND: [totalVTokens, numKeyValueHeads, headDim]。</li>
-          <li>BNSD: [batch, numKeyValueHeads, maxKvSeqLength, headDim]。</li>
-          <li>BSND: [batch, maxKvSeqLength, numKeyValueHeads, headDim]。</li>
+          <li>BNSD: [batch, numKeyValueHeads, maxKVSeqLength, headDim]。</li>
+          <li>BSND: [batch, maxKVSeqLength, numKeyValueHeads, headDim]。</li>
         </ul>
       </td>
       <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN</td>
@@ -197,7 +197,7 @@ aclnnStatus aclnnBlockSparseAttentionV2(
       <td>输入</td>
       <td>表示实际的稀疏pattern。</td>
       <td>
-        可选输入（当前版本为必选）
+        可选输入（当前版本为必选）：
         <ul>
           <li>shape为[batch, headNum, qBlockNum, kvBlockNum]。TND时，qBlockNum = ceilDiv(max(actualSeqLengths), blockShapeX)，kvBlockNum = ceilDiv(max(actualSeqLengthsKv), blockShapeY)。BNSD/BSND时，qBlockNum = ceilDiv(Q shape中的S, blockShapeX)，kvBlockNum = ceilDiv(K shape中的S, blockShapeY)；若传入actualSeqLengths和actualSeqLengthsKv，也可按实际长度计算：qBlockNum = ceilDiv(max(actualSeqLengths), blockShapeX)，kvBlockNum = ceilDiv(max(actualSeqLengthsKv), blockShapeY)。</li>
           <li>表示按block划分后哪些block需要参与计算（为1），哪些block不参与计算（为0）。</li>
@@ -314,7 +314,7 @@ aclnnStatus aclnnBlockSparseAttentionV2(
         </ul>
         当配置此输入时：
         <ul>
-          <li>shape为[batch, kvHeadNum, ceilDiv(maxKvSeqLength, blockShapeY), 1]。</li>
+          <li>shape为[batch, kvHeadNum, ceilDiv(maxKVSeqLength, blockShapeY), 1]。</li>
         </ul>
       </td>
       <td>FLOAT32</td>
@@ -334,7 +334,7 @@ aclnnStatus aclnnBlockSparseAttentionV2(
         </ul>
         当配置此输入时：
         <ul>
-          <li>shape为[batch, kvHeadNum, ceilDiv(maxKvSeqLength, blockShapeY), 1]。</li>
+          <li>shape为[batch, kvHeadNum, ceilDiv(maxKVSeqLength, blockShapeY), 1]。</li>
         </ul>
       </td>
       <td>FLOAT32</td>
@@ -482,7 +482,7 @@ aclnnStatus aclnnBlockSparseAttentionV2(
           <li>query为"BSND": [batch, maxQSeqLength, headNum, 1]。</li>
         </ul>
       </td>
-      <td>FLOAT</td>
+      <td>FLOAT32</td>
       <td>ND</td>
       <td>3/4</td>
       <td>√</td>

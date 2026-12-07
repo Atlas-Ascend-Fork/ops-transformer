@@ -199,7 +199,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>输入</td>
     <td>表示topK结果输出索引所需要加上的偏移。支持的shape为：
         <ul><li>layoutQOptional为"BSND"时shape为[B, S1, N2]。</li><li>layoutQOptional为"TND"时shape为[T1, N2]。</li></ul></td>
-    <td><ul><li>值必须大于等于0。</li><li>加上偏移后，topK index不能超过int32最大值。</li></ul></td>
+    <td><ul><li>值必须大于等于0。</li><li>加上偏移后，topK index不能超过INT32最大值。</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>2-3</td>
@@ -414,7 +414,7 @@ aclnnStatus aclnnLightningIndexerV2(
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：batch一致性，通过aclrtSetSysParamOpt()配置ACL_OPT_DETERMINISTIC为3来开启batch一致性，开启后可以保证计算结果和所在批次大小、位置无关。
 
 - 参数q的N支持1~64，k的N支持1。
-- headdim支持128。
+- headDim支持128。
 - 仅当layoutKOptional为PA_BBND时，k的0轴可以非连续，其余轴必须连续；其他布局下k必须连续；block_size（k的block维度）支持1~1024，满足block大小32Byte对齐。
 - 参数q、k的数据类型应保持一致。
 - sparseIndices无效部分填-1；sparseValues无效部分填-inf。

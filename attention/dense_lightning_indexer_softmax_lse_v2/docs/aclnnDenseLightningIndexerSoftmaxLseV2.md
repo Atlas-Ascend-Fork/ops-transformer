@@ -23,12 +23,12 @@
 
 ## 功能说明
 
-- 接口功能：DenseLightningIndexerSoftmaxLseV2 算子是 DenseLightningIndexerGradKlLoss 算子计算 Softmax 输入的分支算子。相比 aclnnDenseLightningIndexerSoftmaxLse，新增了压缩注意力（Compressed Attention）支持，并支持通过 metadata 前置算子进行分核负载均衡。
+- 接口功能：DenseLightningIndexerSoftmaxLseV2算子是DenseLightningIndexerGradKlLoss算子计算Softmax输入的分支算子。相比aclnnDenseLightningIndexerSoftmaxLse，新增了压缩注意力（Compressed Attention）支持，并支持通过metadata前置算子进行分核负载均衡。
 
   主要计算过程为：
-  1. 对 query_index 和 key_index 计算 attention score。
-  2. 根据 weight 对 attention score 进行加权求和。
-  3. 对加权结果执行 Softmax 计算，输出 log-sum-exp（LSE）结果。
+  1. 对query_index和key_index计算attention score。
+  2. 根据weight对attention score进行加权求和。
+  3. 对加权结果执行Softmax计算，输出log-sum-exp（LSE）结果。
 
 - 计算公式：
 
@@ -40,11 +40,11 @@
   \text{lse}=\text{ReduceMax}\left(\text{res}\right)+\text{log}\left(\text{ReduceSum}\left(\text{exp}\left(\text{res}-\text{ReduceMax}\left(\text{res}\right)\right)\right)\right)
   $$
 
-  lse 作为输出传递给算子 DenseLightningIndexerGradKlLoss 作为输入计算 Softmax 使用。
+  lse作为输出传递给算子DenseLightningIndexerGradKlLoss作为输入计算Softmax使用。
 
 ## 函数原型
 
-算子执行接口为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnDenseLightningIndexerSoftmaxLseV2GetWorkspaceSize"接口获取入参并根据计算流程计算所需 workspace 大小，再调用"aclnnDenseLightningIndexerSoftmaxLseV2"接口执行计算。
+算子执行接口为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnDenseLightningIndexerSoftmaxLseV2GetWorkspaceSize"接口获取入参并根据计算流程计算所需Workspace大小，再调用"aclnnDenseLightningIndexerSoftmaxLseV2"接口执行计算。
 
 ```c++
 aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2GetWorkspaceSize(
@@ -104,8 +104,8 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
      <tr>
       <td>queryIndex（aclTensor*）</td>
       <td>输入</td>
-      <td>lightningIndexer 结构的输入 queryIndex。</td>
-      <td><ul><li>B：支持泛化且与 keyIndex 的 B 保持一致。</li><li>N1：1~128，且必须能被 N2 整除。</li><li>D：128。</li><li>T1：多个 Batch 的 S1 累加。</li></ul></td>
+      <td>lightningIndexer结构的输入queryIndex。</td>
+      <td><ul><li>B：支持泛化且与keyIndex的B保持一致。</li><li>N1：1~128，且必须能被N2整除。</li><li>D：128。</li><li>T1：多个Batch的S1累加。</li></ul></td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
       <td>(B,S1,N1,D);(T1,N1,D)</td>
@@ -114,8 +114,8 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
      <tr>
       <td>keyIndex（aclTensor*）</td>
       <td>输入</td>
-      <td>lightningIndexer 结构的输入 keyIndex。</td>
-      <td><ul><li>B：支持泛化且与 queryIndex 的 B 保持一致。</li><li>S2：支持泛化。</li><li>N2：1。</li><li>D：128，且与 queryIndex 的 D 保持一致。</li><li>T2：多个 Batch 的 S2 累加。</li></ul></td>
+      <td>lightningIndexer结构的输入keyIndex。</td>
+      <td><ul><li>B：支持泛化且与queryIndex的B保持一致。</li><li>S2：支持泛化。</li><li>N2：1。</li><li>D：128，且与queryIndex的D保持一致。</li><li>T2：多个Batch的S2累加。</li></ul></td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
       <td>(B,S2,N2,D);(T2,N2,D)</td>
@@ -125,7 +125,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
       <td>weight（aclTensor*）</td>
       <td>输入</td>
       <td>权重张量。</td>
-      <td><ul><li>B：支持泛化且与 queryIndex 的 B 保持一致。</li><li>S1：支持泛化且与 queryIndex 的 S1 保持一致。</li><li>N1：与 queryIndex 的 N1 保持一致。</li><li>T1：多个 Batch 的 S1 累加。</li></ul></td>
+      <td><ul><li>B：支持泛化且与queryIndex的B保持一致。</li><li>S1：支持泛化且与queryIndex的S1保持一致。</li><li>N1：与queryIndex的N1保持一致。</li><li>T1：多个Batch的S1累加。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>(B,S1,N1);(T1,N1)</td>
@@ -134,58 +134,58 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
      <tr>
       <td>cuSeqLensQOptional（aclTensor*）</td>
       <td>可选输入</td>
-      <td>当前 Batch 及前序 Batch 中 q 的有效 token 数的累加和。</td>
+      <td>当前Batch及前序Batch中q的有效token数的累加和。</td>
       <td>TND场景须传入B+1个累积token数，首元素为0。BSND场景可以不传（nullptr）。</td>
       <td>INT32</td>
       <td>ND</td>
-      <td>1维，shape 为 (B+1,)</td>
+      <td>1维，shape为 (B+1,)</td>
       <td>√</td>
      </tr>
      <tr>
       <td>cuSeqLensKOptional（aclTensor*）</td>
       <td>可选输入</td>
-      <td>当前 Batch 及前序 Batch 中 k 的有效 token 数的累加和。</td>
+      <td>当前Batch及前序Batch中k的有效token数的累加和。</td>
       <td>TND场景须传入B+1个累积token数，首元素为0。BSND场景可以不传（nullptr）。</td>
       <td>INT32</td>
       <td>ND</td>
-      <td>1维，shape 为 (B+1,)</td>
+      <td>1维，shape为 (B+1,)</td>
       <td>√</td>
      </tr>
      <tr>
       <td>seqUsedQOptional（aclTensor*）</td>
       <td>可选输入</td>
-      <td>不同 Batch 中 q 的实际使用长度。</td>
-      <td><ul><li>支持空 Tensor。当该入参存在时，各Batch按seqused_q的实际值参与运算。</li><li>seqused_q 的值不大于各 Batch 的实际 seqlen_q。</li></ul></td>
+      <td>不同Batch中q的实际使用长度。</td>
+      <td><ul><li>支持空Tensor。当该入参存在时，各Batch按seqused_q的实际值参与运算。</li><li>seqused_q的值不大于各Batch的实际seqlen_q。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
-      <td>1维，shape 为 (B,)</td>
+      <td>1维，shape为 (B,)</td>
       <td>√</td>
      </tr>
      <tr>
       <td>seqUsedKOptional（aclTensor*）</td>
       <td>可选输入</td>
-      <td>不同 Batch 中 k 的实际使用长度。</td>
-      <td><ul><li>支持空 Tensor。当该入参存在时，各Batch按seqused_k的实际值参与运算。</li><li>seqused_k 的值不大于各 Batch 的实际 seqlen_k。</li></ul></td>
+      <td>不同Batch中k的实际使用长度。</td>
+      <td><ul><li>支持空Tensor。当该入参存在时，各Batch按seqused_k的实际值参与运算。</li><li>seqused_k的值不大于各Batch的实际seqlen_k。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
-      <td>1维，shape 为 (B,)</td>
+      <td>1维，shape为 (B,)</td>
       <td>√</td>
      </tr>
      <tr>
       <td>cmpResidualKOptional（aclTensor*）</td>
       <td>可选输入</td>
-      <td>表示 k 的 sequence length 与 cmpRatio 相关的残差。</td>
-      <td><ul><li>支持空 Tensor。</li><li>当 maskMode=3 且 cmpRatio>1 时必须传入。</li><li>cmp_residual_k 的每个值必须小于 cmpRatio。</li></ul></td>
+      <td>表示k的sequence length与cmpRatio相关的残差。</td>
+      <td><ul><li>支持空Tensor。</li><li>当maskMode=3且cmpRatio>1时必须传入。</li><li>cmp_residual_k的每个值必须小于cmpRatio。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
-      <td>1维，shape 为 (B,)</td>
+      <td>1维，shape为 (B,)</td>
       <td>√</td>
      </tr>
      <tr>
       <td>metadataOptional（aclTensor*）</td>
       <td>输入</td>
       <td>前置AI CPU算子输出的分核负载均衡信息。</td>
-      <td><ul><li>必须传入。由 aclnnDenseLightningIndexerSoftmaxLseV2Metadata 算子输出，减少 tiling 阶段对 host array 的访问。</li></ul></td>
+      <td><ul><li>必须传入。由aclnnDenseLightningIndexerSoftmaxLseV2Metadata算子输出，减少tiling阶段对host array的访问。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1维，直接传入<a href="../../dense_lightning_indexer_softmax_lse_v2_metadata/docs/aclnnDenseLightningIndexerSoftmaxLseV2Metadata.md#Metadata">aclnnDenseLightningIndexerSoftmaxLseV2Metadata</a>的输出Tensor。</td>
@@ -194,8 +194,8 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
      <tr>
       <td>layoutQ（char*）</td>
       <td>输入</td>
-      <td>表示 query 侧的排列格式。</td>
-      <td>支持 BSND、TND，传空指针时为 BSND。layoutQ 与 layoutK 必须一致。</td>
+      <td>表示query侧的排列格式。</td>
+      <td>支持BSND、TND，传空指针时为BSND。layoutQ与layoutK必须一致。</td>
       <td>STRING</td>
       <td>-</td>
       <td>-</td>
@@ -204,8 +204,8 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
      <tr>
       <td>layoutK（char*）</td>
       <td>输入</td>
-      <td>表示 key 侧的排列格式。</td>
-      <td>支持 BSND、TND，传空指针时为 BSND。layoutK 与 layoutQ 必须一致。</td>
+      <td>表示key侧的排列格式。</td>
+      <td>支持BSND、TND，传空指针时为BSND。layoutK与layoutQ必须一致。</td>
       <td>STRING</td>
       <td>-</td>
       <td>-</td>
@@ -214,8 +214,8 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
      <tr>
       <td>maskMode（int64_t）</td>
       <td>输入</td>
-      <td>表示 mask 的模式。</td>
-      <td><ul><li>0：No mask。</li><li>3：rightDownCausal 模式的 mask，对应以右顶点为划分的下三角场景。</li></ul></td>
+      <td>表示mask的模式。</td>
+      <td><ul><li>0：No mask。</li><li>3：rightDownCausal模式的mask，对应以右顶点为划分的下三角场景。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -224,7 +224,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
      <tr>
       <td>cmpRatio（int64_t）</td>
       <td>输入</td>
-      <td>表示 key 的压缩倍数。</td>
+      <td>表示key的压缩倍数。</td>
       <td>取值范围 [1, 128]，表示无压缩。</td>
       <td>-</td>
       <td>-</td>
@@ -234,8 +234,8 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
      <tr>
       <td>softmaxLseOut（aclTensor*）</td>
       <td>输出</td>
-      <td>softmax 计算使用的 LSE（log-sum-exp）值。</td>
-      <td><ul><li>B：支持泛化与 queryIndex 的 B 保持一致。</li><li>N2：key 的多头数，当前固定为 1。</li><li>S1：支持泛化，且与 queryIndex 的 S1 保持一致。</li><li>T1：多个 Batch 的 S1 累加。</li></ul></td>
+      <td>softmax计算使用的LSE（log-sum-exp）值。</td>
+      <td><ul><li>B：支持泛化与queryIndex的B保持一致。</li><li>N2：key的多头数，当前固定为1。</li><li>S1：支持泛化，且与queryIndex的S1保持一致。</li><li>T1：多个Batch的S1累加。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>(B,N2,S1);(N2,T1)</td>
@@ -244,7 +244,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
      <tr>
       <td>workspaceSize（uint64_t*）</td>
       <td>输出</td>
-      <td>返回需要在 Device 侧申请的 workspace 大小。</td>
+      <td>返回需要在Device侧申请的Workspace大小。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -254,7 +254,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
      <tr>
       <td>executor（aclOpExecutor**）</td>
       <td>输出</td>
-      <td>返回 op 执行器，包含了算子计算流程。</td>
+      <td>返回op执行器，包含了算子计算流程。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -321,22 +321,22 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
      <tr>
       <td>workspace</td>
       <td>输入</td>
-      <td>在 Device 侧申请的 workspace 内存地址。</td>
+      <td>在Device侧申请的Workspace内存地址。</td>
      </tr>
      <tr>
       <td>workspaceSize</td>
       <td>输入</td>
-      <td>在 Device 侧申请的 workspace 大小，由第一段接口 aclnnDenseLightningIndexerSoftmaxLseV2GetWorkspaceSize 获取。</td>
+      <td>在Device侧申请的Workspace大小，由第一段接口aclnnDenseLightningIndexerSoftmaxLseV2GetWorkspaceSize获取。</td>
      </tr>
      <tr>
       <td>executor</td>
       <td>输入</td>
-      <td>op 执行器，包含了算子计算流程。</td>
+      <td>op执行器，包含了算子计算流程。</td>
      </tr>
      <tr>
       <td>stream</td>
       <td>输入</td>
-      <td>指定执行任务的 Stream 流。</td>
+      <td>指定执行任务的Stream流。</td>
      </tr>
     </tbody>
     </table>
@@ -351,7 +351,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
 
   - 公共约束：
     - 入参为空的场景处理：
-        - queryIndex 为空 Tensor：直接返回。
+        - queryIndex为空Tensor：直接返回。
 
     <table style="undefined;table-layout: fixed; width: 901px"><colgroup>
     <col style="width: 168px">
@@ -368,12 +368,12 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
     <tbody>
      <tr>
       <td>0</td>
-      <td>No mask，不做 mask 操作。</td>
+      <td>No mask，不做mask操作。</td>
       <td>支持</td>
      </tr>
      <tr>
       <td>3</td>
-      <td>rightDownCausal 模式的 mask，对应以右顶点为划分的下三角场景。</td>
+      <td>rightDownCausal模式的mask，对应以右顶点为划分的下三角场景。</td>
       <td>支持</td>
      </tr>
     </tbody>
@@ -402,12 +402,12 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
     <tr>
       <td>S1、S2</td>
       <td>0~128k</td>
-      <td>S1、S2 支持不等长。</td>
+      <td>S1、S2支持不等长。</td>
     </tr>
     <tr>
       <td>N1</td>
       <td>1~128</td>
-      <td>必须能被 N2 整除。</td>
+      <td>必须能被N2整除。</td>
     </tr>
     <tr>
       <td>N2</td>
@@ -422,12 +422,12 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
     <tr>
       <td>layout</td>
       <td>BSND/TND</td>
-      <td>layoutQ 与 layoutK 必须一致。</td>
+      <td>layoutQ与layoutK必须一致。</td>
     </tr>
     <tr>
       <td>cmpRatio</td>
       <td>1~128</td>
-      <td>1 表示无压缩。</td>
+      <td>1表示无压缩。</td>
     </tr>
     <tr>
       <td>maskMode</td>
@@ -438,12 +438,12 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
     </table>
 
   - 特殊约束：
-    - BSND 场景下，必须传入 batch_size 和 max_seqlen_q 相关信息（通过 tensor shape 体现）。
-    - TND 场景下，必须传入 cuSeqLensQ 和 cuSeqLensK。
-    - 当 maskMode=3 且 cmpRatio>1 时，必须传入 cmpResidualK，且 cmpResidualK 的每个值必须小于 cmpRatio。
-    - seqUsedQ 的每个值不大于各 Batch 的实际 seqlen_q。
-    - seqUsedK 的每个值不大于各 Batch 的实际 seqlen_k。
-    - metadataOptional 为前置算子 aclnnDenseLightningIndexerSoftmaxLseV2Metadata 的输出，必须传入以执行相关负载均衡策略。
+    - BSND场景下，必须传入batch_size和max_seqlen_q相关信息（通过tensor shape体现）。
+    - TND场景下，必须传入cuSeqLensQ和cuSeqLensK。
+    - 当maskMode=3且cmpRatio>1时，必须传入cmpResidualK，且cmpResidualK的每个值必须小于cmpRatio。
+    - seqUsedQ的每个值不大于各Batch的实际seqlen_q。
+    - seqUsedK的每个值不大于各Batch的实际seqlen_k。
+    - metadataOptional为前置算子aclnnDenseLightningIndexerSoftmaxLseV2Metadata的输出，必须传入以执行相关负载均衡策略。
 
 ## 调用示例
 

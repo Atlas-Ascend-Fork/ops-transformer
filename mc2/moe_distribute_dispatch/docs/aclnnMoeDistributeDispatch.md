@@ -559,8 +559,8 @@ aclnnStatus aclnnMoeDistributeDispatch(
         - `BS`：表示batch sequence size，即本卡最终输出的token数量，取值范围为[1, 512]。
         - `K`：表示选取topK个专家，需满足0 < `K` ≤ moeExpertNum，取值范围为[1, 8]。
     - `HCCL_BUFFSIZE`：调用本算子前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB。
-        - ep通信域内：要求 >= 2且满足1024 ^ 2 \* (`HCCL_BUFFSIZE` - 2) / 2 >= `BS` \* 2 \* (`H` + 128) \* (`epWorldSize` \* `localExpertNum` + `K` + 1)，`localExpertNum`需使用MoE专家卡的本卡专家数。
-        - tp通信域内：预留参数，当前版本不支持。
+        - EP通信域内：要求 >= 2且满足1024 ^ 2 \* (`HCCL_BUFFSIZE` - 2) / 2 >= `BS` \* 2 \* (`H` + 128) \* (`epWorldSize` \* `localExpertNum` + `K` + 1)，`localExpertNum`需使用MoE专家卡的本卡专家数。
+        - TP通信域内：预留参数，当前版本不支持。
     - `epWorldSize`：取值支持8、16、32、64、128、144、256、288。
     - `quantMode`相关约束：
         - `quantMode`取值为2时，表示pertoken动态量化场景，`expandX`的数据类型支持`INT8`。
@@ -596,7 +596,7 @@ aclnnStatus aclnnMoeDistributeDispatch(
 
         1. 按照下方指导创建rank_table_m2.json文件并修改。
 
-        2. 将项目拷贝到两台服务器中，并根据机器的device ip配置rank_table_m2.json文件内容。注意两机rank_table_m2.json文件保持一致。
+        2. 将项目拷贝到两台服务器中，并根据机器的device IP配置rank_table_m2.json文件内容。注意两机rank_table_m2.json文件保持一致。
 
         3. 安装CANN包并参考下方指导编译运行。
 
@@ -604,9 +604,9 @@ aclnnStatus aclnnMoeDistributeDispatch(
 
         1. 开发者可以通过ranktable文件配置参与集合通信的NPU资源信息，详细配置请参考《[集合通信用户指南](https://hiascend.com/document/redirect/CannCommunityHcclUg)》中“通信功能开发>集群信息配置>ranktable文件配置资源信息”。
 
-        2. 使用`cat /etc/hccn.conf`或者`for i in $(seq 0 7); do echo "===================> dev$i, NPU$((i+1))"; hccn_tool -i $i -ip -g; done`查询机器的device ip。然后参考集合通信文档填写json文件。
+        2. 使用`cat /etc/hccn.conf`或者`for i in $(seq 0 7); do echo "===================> dev$i, NPU$((i+1))"; hccn_tool -i $i -ip -g; done`查询机器的device IP。然后参考集合通信文档填写JSON文件。
 
-        > 注意：两机16卡场景中，两机器的device_id都是0~7，其中一台机器的rank_id为0~7，另一台机器的rank_id为8~15。单机16卡场景中，device_id和rank_id都是0~15。
+        > 注意：两机16卡场景中，两台机器的device_id都是0~7，其中一台机器的rank_id为0~7，另一台机器的rank_id为8~15。单机16卡场景中，device_id和rank_id都是0~15。
 
     - 环境变量配置：
 
@@ -621,7 +621,7 @@ aclnnStatus aclnnMoeDistributeDispatch(
         ```
 
     - 机器数量设置：
-        两机16卡场景中，需将参数MACHINE_NUM设置为2，即
+        两机16卡场景中，需将参数MACHINE_NUM设置为2，即：
 
         ```cpp
         const uint32_t MACHINE_NUM = 2;

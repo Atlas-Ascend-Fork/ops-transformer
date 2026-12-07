@@ -47,7 +47,7 @@
 
 ## 函数原型
 
-每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnInterleaveRopeGetWorkspaceSize"接口获取入参并根据流程计算所需workspace大小，再调用"aclnnInterleaveRope"接口执行计算。
+每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnInterleaveRopeGetWorkspaceSize”接口获取入参并根据流程计算所需workspace大小，再调用“aclnnInterleaveRope”接口执行计算。
 
 ```c++
 aclnnStatus aclnnInterleaveRopeGetWorkspaceSize(
@@ -107,7 +107,7 @@ aclnnStatus aclnnInterleaveRope(
     <tr>
       <td>cos</td>
       <td>输入</td>
-      <td>device侧的aclTensor，位置编码张量，对应公式中的cos。</td>
+      <td>Device侧的aclTensor，位置编码张量，对应公式中的cos。</td>
       <td>shape与x满足broadcast关系。</td>
       <td>与x一致</td>
       <td>ND</td>
@@ -117,7 +117,7 @@ aclnnStatus aclnnInterleaveRope(
     <tr>
       <td>sin</td>
       <td>输入</td>
-      <td>device侧的aclTensor，位置编码张量，对应公式中的sin。</td>
+      <td>Device侧的aclTensor，位置编码张量，对应公式中的sin。</td>
       <td>shape与cos一致。</td>
       <td>与x一致</td>
       <td>ND</td>
@@ -127,7 +127,7 @@ aclnnStatus aclnnInterleaveRope(
     <tr>
       <td>out</td>
       <td>输出</td>
-      <td>device侧的aclTensor，旋转位置编码计算结果，对应公式中的y。</td>
+      <td>Device侧的aclTensor，旋转位置编码计算结果，对应公式中的y。</td>
       <td>shape与x一致。</td>
       <td>与x一致</td>
       <td>ND</td>

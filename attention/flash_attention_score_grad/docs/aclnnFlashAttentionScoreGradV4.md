@@ -745,7 +745,7 @@ aclnnStatus aclnnFlashAttentionScoreGradV4(
     - S：取值范围为1\~1M。
     - D：取值范围为1\~768。
     - KeepProb：取值范围为(0, 1]。
-- 部分场景下，如果计算量过大可能会导致算子执行超时（aicore error类型报错，errorStr为：timeout or trap error），此时建议做轴切分处理，注：这里的计算量会受B、S、N、D等参数的影响，值越大计算量越大。
+- 部分场景下，如果计算量过大可能会导致算子执行超时（AI Core error类型报错，errorStr为：timeout or trap error），此时建议做轴切分处理，注：这里的计算量会受B、S、N、D等参数的影响，值越大计算量越大。
 - prefixOptional稀疏计算仅支持压缩场景，sparseMode=6，当Sq > Skv时，prefix的N值取值范围\[0, Skv\]，当Sq <= Skv时，prefix的N值取值范围\[Skv-Sq, Skv\]。当sparseMode=5、prefix的N > Skv或prefixOptional不传时执行全计算，sparseMode=6要求prefixOptional必传。
 - sparseMode=7时，不支持可选输入pseShiftOptional。
 - sparseMode=8且由算子内部生成PSE时，支持可选输入pseShiftOptional，并支持沿query方向外切（实验性功能）。外切前，每个batch段的query与KV序列长度须相等。外切后，第一个batch段须满足`actualSeqQLenOptional[0] - actualSeqKvLenOptional[0] + qStart - kvStart == 0`。qStart和kvStart分别取qStartIdxOptional和kvStartIdxOptional的首元素，未传入的起点取0。其余每个batch段的query与KV序列长度仍须相等。
@@ -780,7 +780,7 @@ aclnnStatus aclnnFlashAttentionScoreGradV4(
 
 调用示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```C++
+```c++
 #include <iostream>
 #include <vector>
 #include <cstdint>

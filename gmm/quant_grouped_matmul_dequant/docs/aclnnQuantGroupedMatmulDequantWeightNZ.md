@@ -67,7 +67,7 @@
     out^{*}_{quantized} = (x^{*}_{quantized}@weight_{quantized}[i] + bias) * scale_{weight}[i]
     $$
 
-    特别说明：如果是上述4.2场景，说明$scale_{weight}$输入前已经和$scale_{x}$做过了矩阵乘运算，因此算子内部计算时省略了该步骤，这要求必须是pertensor静态量化的场景。即输入前要对$scale_{weight}做如下处理得到INT64类型的数据：
+    特别说明：如果是上述4.2场景，说明$scale_{weight}$输入前已经和$scale_{x}$做过了矩阵乘运算，因此算子内部计算时省略了该步骤，这要求必须是pertensor静态量化的场景，即输入前要对$scale_{weight}做如下处理得到INT64类型的数据：
 
     $$
     scale_{weight} = scale_{weight} * scale_{x} \\
@@ -162,7 +162,7 @@ aclnnStatus aclnnQuantGroupedMatmulDequantWeightNZ(
       <tr>
       <td>groupList</td>
       <td>输入</td>
-      <td>公式中的group。表示MoE场景下输入张量x分组的前缀和结果，shape是1维[g]。</td>
+      <td>公式中的group，表示MoE场景下输入张量x分组的前缀和结果，shape是1维[g]。</td>
       <td>-</td>
       <td>INT64</td>
       <td>ND</td>

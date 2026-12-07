@@ -29,7 +29,7 @@
 
     | 场景类型 | kv分量来源 | 说明 |
     | :------: | :------: | :------ |
-    |V1|rms_size=Dv=512<br>rope_size=Dk=64<br>vOptional=None|kv合轴模式：对输入张量kv的尾轴，拆分出左半边用于rms_norm计算，右半边用于rope计算，再将计算结果分别scatter到两块cache中。<li>与DeepSeekV3网络结构强相关，仅支持N=1的场景。</li><li>rms_norm计算所需数据Dv和rope计算所需数据Dk由输入kv的D切分而来，Dk、Dv大小需满足Dk+Dv=Dkv。</li>|
+    |V1|rms_size=Dv=512<br>rope_size=Dk=64<br>vOptional=None|kv合轴模式：对输入张量kv的尾轴，拆分出左半边用于rms_norm计算，右半边用于RoPE计算，再将计算结果分别scatter到两块cache中。<li>与DeepSeekV3网络结构强相关，仅支持N=1的场景。</li><li>rms_norm计算所需数据Dv和rope计算所需数据Dk由输入kv的D切分而来，Dk、Dv大小需满足Dk+Dv=Dkv。</li>|
     |V2|Dv=128<br>rms_size=Dk=Dkv=192<br>rope_size=64<br>vOptional的shape为[Bkv, Nkv, Skv, Dv]|kv分离模式：对输入张量kv进行rms_norm计算，之后对尾轴前64维进行rope计算并覆盖写回对应元素，最终结果scatter写入到kCacheRef中；对输入张量vOptional进行中间处理，最终结果scatter写入到ckvCacheRef中。<li>支持N=1/2/4/8</li><li>此场景下k与v尾轴分离，kv仅存储k分量尾轴，vOptional则存储v分量尾轴。</li>|
 
     * <term>Ascend 950PR&950DT系列产品</term>：仅支持V1场景。
@@ -58,7 +58,7 @@
   $$
   x=\begin{cases}
   kv[...,Dv:], \quad vOptional = None\\
-  {\operatorname{RmsNorm}(\mathbf{x})}[...,:rope\_size],  \quad vOptional != None
+  {\operatorname{RmsNorm}(\mathbf{x})}[...,:rope\_size], \quad vOptional != None
   \end{cases}
   $$
 
@@ -84,7 +84,7 @@
 
   $$
   rope\_out=\begin{cases}y\_rope, \quad vOptional = None \\
-  concat(y\_rope, {\operatorname{RmsNorm}(\mathbf{x})}[...,rope\_size:]),  \quad vOptional != None
+  concat(y\_rope, {\operatorname{RmsNorm}(\mathbf{x})}[...,rope\_size:]), \quad vOptional != None
   \end{cases}
   $$
 
@@ -121,7 +121,7 @@
 
   $$
   ckv\_cache[scatter\_idx, ...] = \begin{cases} Quant(x = \operatorname{RmsNorm}(x), scale = v\_scale, offset = v\_offset)[b, n, s], \quad vOptional = None \\
-  Quant[x = vOptional, scale = v\_scale, offset = v\_offset]\left(b, n, s\right),  \quad vOptional != None
+  Quant[x = vOptional, scale = v\_scale, offset = v\_offset]\left(b, n, s\right), \quad vOptional != None
   \end{cases}
   $$
 
@@ -135,7 +135,7 @@
 
   $$
   c\_kv = \begin{cases}\operatorname{RmsNorm}(x), \quad vOptional = None \\
-  vOptional,  \quad vOptional != None
+  vOptional, \quad vOptional != None
   \end{cases}
   $$
 
@@ -364,7 +364,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
     <tr>
       <td>cKvOut</td>
       <td>输出</td>
-      <td>由isOutputKv控制，对应rmsNorm计算公式中的`y`。<br>当isOutputKv为true时，需输出。数据类型与输入kv一致。</td>
+      <td>由isOutputKv控制，对应RmsNorm计算公式中的`y`。<br>当isOutputKv为true时，需输出。数据类型与输入kv一致。</td>
       <td>shape为4维[Bkv,N,Skv,Dv]。</td>
       <td>BFLOAT16、FLOAT16</td>
       <td>ND</td>
@@ -491,7 +491,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
       * N为输入kv的head number。V1场景与DeepSeekV3网络结构强相关，仅支持N=1的场景。V2场景支持N=1/2/4/8。
       * D为输入kv的head dim。根据rope规则，Dk为偶数。若cacheModeOptional为NZ场景（cacheModeOptional为PA_NZ、PA_BLK_NZ），Dk、Dv需32字节对齐。该规则适用于所有场景和计算类型。
       * 若cacheModeOptional为PA场景（cacheModeOptional为PA、PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ），block_size需32字节对齐。
-      * 关于上述32字节对齐的情形，对齐值由cache的数据类型决定。以block_size为例，若cache的数据类型为int8，则需block_size%32=0；若cache的数据类型为float16，则需block_size%16=0；若kCacheRef与ckvCacheRef参数的dtype不一致，block_size需同时满足block_size%32=0和block_size%16=0。
+      * 关于上述32字节对齐的情形，对齐值由cache的数据类型决定。以block_size为例，若cache的数据类型为INT8，则需block_size%32=0；若cache的数据类型为FLOAT16，则需block_size%16=0；若kCacheRef与ckvCacheRef参数的dtype不一致，block_size需同时满足block_size%32=0和block_size%16=0。
       * block_num为写入cache的内存块数，大小由用户输入场景决定，无明确限制。
       * 旋转位置编码（RoPE）参数项(cos, sin)需要满足shape约束：
         * shape允许为4维[Bkv,N,Skv,Dk]或[Bkv,N,1,Dk]。
@@ -597,12 +597,12 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
     * 静态量化模式支持细节：
       * Ascend 950PR&950DT系列产品：仅支持V1场景，支持<b>静态对称量化</b>和<b>静态非对称量化</b>。
       * <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
-        - V1场景：对除`Norm`以外的cacheModeOptional，仅支持<b>静态对称量化</b>。即使传入合法的offset，也不会被算子处理，仍视为<b>静态对称量化</b>。对`Norm`模式的cachemode，不支持任何静态量化。
-        - V2场景：对所有cachemode，支持<b>静态对称量化</b>和<b>静态非对称量化</b>。
+        - V1场景：对除`Norm`以外的cacheModeOptional，仅支持<b>静态对称量化</b>。即使传入合法的offset，也不会被算子处理，仍视为<b>静态对称量化</b>。对`Norm`模式的cacheMode，不支持任何静态量化。
+        - V2场景：对所有cacheMode，支持<b>静态对称量化</b>和<b>静态非对称量化</b>。
 
   * cache与index相关约束：
 
-    | cachemode| kCacheRef 形状 | ckvCacheRef 形状 | index 形状 | 说明 |
+    | cacheMode| kCacheRef 形状 | ckvCacheRef 形状 | index 形状 | 说明 |
     | :------: | :------: | :------: | :------: | :------ |
     |Norm|[Bcache, Ncache, Scache, Dk]|[Bcache, Ncache, Scache, Dv]|[Bkv, Skv]|KVCache更新模式，index表示每个Batch下的偏移。<br>要求index的value值范围为[-1,Scache)。不同的Bkv下，value数值可以重复。<br>$Scache \ge Skv$|
     |PA/PA_BNSD|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × Skv]|PagedAttention 模式，index 表示每个 token 的偏移。<br>要求index的value值范围为[-1,block_num * block_size)。value数值不能重复。<br>$block\_size>1,\\ block\_num \ge Ceil(Skv * Bkv / block\_size)$|
@@ -623,8 +623,8 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
       * 输入cache的B轴尺寸必须和$Bkv$完全一致。
       * Scache为输入cache的sequence length，大小由用户输入场景决定，无明确限制。
     * 当cacheModeOptional为PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ时，cache中的数据排布方式为：
-      * 非量化模式下：kCacheRef为[block_num, Dk//16, block_size, 1, 16]；ckvCacheRef 为 [block_num, Dv//16, block_size, 1, 16]。
-      * 静态量化模式下：kCacheRef为[block_num, Dk//32, block_size, 1, 32]；ckvCacheRef 为 [block_num, Dv//32, block_size, 1, 32]。
+      * 非量化模式下：kCacheRef为[block_num, Dk//16, block_size, 1, 16]；ckvCacheRef为[block_num, Dv//16, block_size, 1, 16]。
+      * 静态量化模式下：kCacheRef为[block_num, Dk//32, block_size, 1, 32]；ckvCacheRef为[block_num, Dv//32, block_size, 1, 32]。
     * 当cacheModeOptional为PA_BNSD、PA_NZ时，shape为1维[Bkv \* Skv]，要求index的value值范围为[-1,block_num \* block_size)。value数值不能重复。
     * 当cacheModeOptional为PA_BLK_BNSD、PA_BLK_NZ时，shape为1维[Bkv \* ceil_div(Skv,block_size)]，要求index的value的数值范围为[-1,block_num \* block_size)。value/block_size的值不能重复。
   * isOutputKv约束：
@@ -657,7 +657,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
             <td>Norm</td>
             <td rowspan="6"><li>V1场景：[Bkv, 1, Skv, Dv+Dk]（kv）</li><li>V2场景：<ul><li>[Bkv, N, Skv, Dk]（kv）</li><li>[Bkv, N, Skv, Dv]（vOptional）</li></ul></li></td>
             <td rowspan="2"><li>支持S轴无广播：Srope=Skv。</li><li>支持S轴广播：Srope=1。</li></td>
-            <td>在<b>非量化模式</b>下：isOutputKv无效，kRopeOut 和 cKvOut 无效。<li>V1场景：<ul><li>仅支持<b>非量化模式</b>，所有量化参数项皆为非法。</li></ul></li><li>V2场景：<ul><li>支持<b>非量化模式</b>和<b>静态量化模式</b>。</li><li>k和v对应的量化参数项必须为2维[N, D]。</li></ul></li></td>
+            <td>在<b>非量化模式</b>下：isOutputKv无效，kRopeOut和cKvOut 无效。<li>V1场景：<ul><li>仅支持<b>非量化模式</b>，所有量化参数项皆为非法。</li></ul></li><li>V2场景：<ul><li>支持<b>非量化模式</b>和<b>静态量化模式</b>。</li><li>k和v对应的量化参数项必须为2维[N, D]。</li></ul></li></td>
         </tr>
         <tr>
             <td>PA</td>
@@ -683,7 +683,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
     * <b>未在上表覆盖范围内的输入组合，将导致算子的未定义行为</b>。
 
   * vOptional：
-    * 该参数仅限aclnnKvRmsNormRopeCacheV2接口，aclnnKvRmsNormRopeCache接口不支持该参数！
+    * 该参数仅限aclnnKvRmsNormRopeCacheV2接口，aclnnKvRmsNormRopeCache接口不支持该参数。
     * 该参数仅限<b>Atlas A3系列产品</b>、<b>Atlas A2系列产品</b>。
       * 该参数仅在<b>kv分离场景(V2)</b>中作为必需入参，在其他类型中会作为无效参数被忽略。
       * 当vOptional存在时，它的类型必须与kv一致，`[B, N, S]`维度也必须与kv一致。

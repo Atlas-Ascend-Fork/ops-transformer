@@ -59,7 +59,7 @@
 
 算子执行接口为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnQuantLightningIndexerV3GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnQuantLightningIndexerV3”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnQuantLightningIndexerV3GetWorkspaceSize(
     const aclTensor *q,
     const aclTensor *k,
@@ -94,7 +94,7 @@ aclnnStatus aclnnQuantLightningIndexerV3GetWorkspaceSize(
     aclOpExecutor  **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnQuantLightningIndexerV3(
     void          *workspace,
     uint64_t       workspaceSize,
@@ -137,7 +137,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>q</td>
       <td>输入</td>
       <td>公式中量化后的Query。</td>
-      <td>不支持空tensor，N1支持32、64。</td>
+      <td>不支持空Tensor，N1支持32、64。</td>
       <td>INT8</td>
       <td>ND</td>
       <td>
@@ -442,14 +442,14 @@ aclnnStatus aclnnQuantLightningIndexerV3(
     <tr>
       <td>dcpParams</td>
       <td>输入</td>
-      <td>DCP 参数列表，固定顺序 [cpWorld, cpRank, cpKvCacheInterleaveSize]：
+      <td>DCP参数列表，固定顺序 [cpWorld, cpRank, cpKvCacheInterleaveSize]：
           <ul>
-                <li>cpWorld：CP 组大小，即全局 KV 被切分的份数，大于 1 时启用 DCP。</li>
-                <li>cpRank：当前 rank 在 CP 组内的编号，需满足 0 &lt;= cpRank &lt; cpWorld。</li>
-                <li>cpKvCacheInterleaveSize：KV cache 的交错粒度，每 S 个 token 轮换一次 rank，需大于等于 1。</li>
+                <li>cpWorld：CP组大小，即全局KV被切分的份数，大于1时启用DCP。</li>
+                <li>cpRank：当前rank在CP组内的编号，需满足 0 &lt;= cpRank &lt; cpWorld。</li>
+                <li>cpKvCacheInterleaveSize：KV cache的交错粒度，每S个token轮换一次rank，需大于等于1。</li>
           </ul>
       </td>
-      <td><ul><li>传 nullptr 表示非 DCP（等价于 {1, 0, 1}）。</li><li>非空时长度必须为 3；cpWorld>1 启用 DCP，且 0 <= cpRank < cpWorld、cpKvCacheInterleaveSize >= 1。</li></ul></td>
+      <td><ul><li>传nullptr表示非DCP（等价于 {1, 0, 1}）。</li><li>非空时长度必须为3；cpWorld>1启用DCP，且 0 <= cpRank < cpWorld、cpKvCacheInterleaveSize >= 1。</li></ul></td>
       <td>INT64（列表）</td>
       <td>-</td>
       <td>-</td>
@@ -600,7 +600,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
 
 - headdim支持128。
 - block_size取值为16的倍数，最大支持1024。
-- 当传入的参数layoutQOptional为TND时，必须传入cuSeqlensQOptional，如果也传入sequsedQOptional，应保证由sequsedQOptional传入的各个batch的q长度不超过根据cuSeqlensQOptional计算出的各个batch的q序列长度。当某个batch由sequsedQOptional传入的q序列长度seqlen1小于由cuSeqlensQOptional计算出的q长度seqlen2时，会启用TND Padding功能，将该batch的seqlen2与seqlen1差值部分的q输出的sparseIndicesOut和sparseValuesOut全部置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致aicore执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4亿以内。
+- 当传入的参数layoutQOptional为TND时，必须传入cuSeqlensQOptional，如果也传入sequsedQOptional，应保证由sequsedQOptional传入的各个batch的q长度不超过根据cuSeqlensQOptional计算出的各个batch的q序列长度。当某个batch由sequsedQOptional传入的q序列长度seqlen1小于由cuSeqlensQOptional计算出的q长度seqlen2时，会启用TND Padding功能，将该batch的seqlen2与seqlen1差值部分的q输出的sparseIndicesOut和sparseValuesOut全部置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致AI Core执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4亿以内。
 - 确定性说明： aclnnQuantLightningIndexerV3默认确定性实现。
 - Batch一致性说明： <term>Atlas A3系列产品</term>默认支持Batch一致性。
 
@@ -608,7 +608,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
 - DCP与candidate互斥；cpWorld<=1时必须传causalSeqlensKvGlobalOptional=nullptr、cpRank=0、cpKvCacheInterleaveSize=1。
 - DCP场景metadata必须由配套aclnnQuantLightningIndexerV3Metadata生成，且其dcpParams/causalSeqlensKvGlobalOptional必须与本接口完全一致。aclnnQuantLightningIndexerV3Metadata同步新增causalSeqlensKvGlobalOptional输入与dcpParams参数。
 - candidateTopkBlocks、candidateBlockSize只支持(-1, -1)或(2048, 8)，需与配套aclnnQuantLightningIndexerV3Metadata接口的配置保持一致。
-- candidate 开启时 g = N1/N2 允许 64 或 32（g=32 使用 4 行基本块的块级候选慢路径）；candidate 关闭时 g 仍要求 64（fast 模板的 24/32 除外）。
+- candidate开启时g = N1/N2允许64或32（g=32使用4行基本块的块级候选慢路径）；candidate关闭时g仍要求64（fast模板的24/32除外）。
 - metadataOptional必须由配套aclnnQuantLightningIndexerV3Metadata接口生成，序列信息、head配置、topk、quantMode、布局、maskMode、cmpRatio及candidate参数必须与本接口一致。
 - candidateBlockLengthOut为每行实际有效候选块数，消费侧仅使用candidateBlockIndicesOut每行对应的有效前缀。
 

@@ -59,25 +59,24 @@
     - MX量化模式，仅支持Rowwise E8M0 Micro Scaling
     - 数据类型：FLOAT8_E8M0
     - shape：
-      - BNSD: [B, Nq, Sq, CeilDiv(D, 64), 2]；
-      - BSND: [B, Sq, Nq, CeilDiv(D, 64), 2]；
+      - BNSD: [B, Nq, Sq, CeilDiv(D, 64), 2]。
+      - BSND: [B, Sq, Nq, CeilDiv(D, 64), 2]。
       - TND: [Tq, Nq, CeilDiv(D, 64), 2]。
   - kDequantScaleOptional：
 
     - MX量化模式，仅支持Rowwise E8M0 Micro Scaling
     - 数据类型：FLOAT8_E8M0
     - shape:
-      - BNSD:[B, Nkv, Skv, CeilDiv(D, 64), 2]；
-      - BSND:[B, Skv, Nkv, CeilDiv(D, 64), 2]；
+      - BNSD:[B, Nkv, Skv, CeilDiv(D, 64), 2]。
+      - BSND:[B, Skv, Nkv, CeilDiv(D, 64), 2]。
       - TND: [Tkv, Nkv, CeilDiv(D, 64), 2]。
   - vDequantScaleOptional：
 
     - MX量化模式，仅支持Columnwise E8M0 Micro Scaling
     - 数据类型：FLOAT8_E8M0
-    - shape
-
-      - BNSD:[B, Nkv, CeilDiv(Skv, 64), D, 2]；
-      - BSND:[B, CeilDiv(Skv, 64), Nkv, D, 2]；
+    - shape：
+      - BNSD:[B, Nkv, CeilDiv(Skv, 64), D, 2]。
+      - BSND:[B, CeilDiv(Skv, 64), Nkv, D, 2]。
       - TND: [BTkv, Nkv, D, 2]。
 
       $$
@@ -211,7 +210,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>输入</td>
       <td>表示实际的稀疏pattern。</td>
       <td>
-        可选输入（当前版本为必选）
+        可选输入（当前版本为必选）：
         <ul>
           <li>shape为[batch, headNum, qBlockNum, kvBlockNum]。qBlockNum和kvBlockNum至少覆盖Q、KV按blockShapeX、blockShapeY划分后向上取整的块数。</li>
           <li>TND使用两组实际长度各自的最大值。BNSD/BSND使用Q和K张量的S维。若同时传入两组实际长度，也可以使用两组实际长度各自的最大值。</li>
@@ -484,7 +483,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
     <tr>
       <td>softmaxLseFlag（int64_t）</td>
       <td>输入</td>
-      <td>是否启动softmaxLse输出的标志位。</td>
+      <td>是否开启softmaxLse输出的标志位。</td>
       <td>
         当前只支持传0或1。
         <ul>
@@ -675,7 +674,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 - 当前query、key、value的InputLayout必须保持一致。
 - 非量化模式（quantMode=0）下，query、key、value的数据类型必须一致，支持FLOAT16和BFLOAT16。
 <!-- npu="950" id18 -->
-- 量化模式仅<term>Ascend 950PR&950DT系列产品</term>支持。quantMode=1–5时，query、key、value的数据类型必须一致：quantMode=1/4支持FLOAT8_E4M3FN，quantMode=2/3支持FLOAT4_E2M1，quantMode=5支持HIFLOAT8。quantMode=6/7要求query和key为FLOAT8_E4M3FN，value为FLOAT4_E2M1。
+- 量化模式仅<term>Ascend 950PR&950DT系列产品</term>支持。quantMode=1-5时，query、key、value的数据类型必须一致：quantMode=1/4支持FLOAT8_E4M3FN，quantMode=2/3支持FLOAT4_E2M1，quantMode=5支持HIFLOAT8。quantMode=6/7要求query和key为FLOAT8_E4M3FN，value为FLOAT4_E2M1。
 <!-- end id18 -->
 - query、key、value的D轴当前仅支持配置为64或128。
 - blockShapeOptional如果传入，则必须包含两个元素[blockShapeX, blockShapeY]，且值必须大于0。blockShapeX/blockShapeY在不同产品上的倍数约束如下：
@@ -759,7 +758,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
   - innerPrecise必须为4；暂不支持attenMaskOptional、PagedAttention。softmaxLseFlag=1可以输出softmaxLse。
   - 仅支持V3接口显式传入quantMode=4，V1/V2不会自动推断MXFP8。
   - **量化公式**（e4m3的emax=8）
-    - 以P的量化为例, 其中 $P_{\text{max}}$ 为一个group（32个元素）内元素绝对值的最大值。
+    - 以P的量化为例，其中 $P_{\text{max}}$ 为一个group（32个元素）内元素绝对值的最大值。
     - **OCP量化公式**
 
       $$ P_{\text{Scale}} = 2^{\lfloor \log_2 P_{\text{max}} \rfloor - 8} $$
@@ -772,7 +771,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
   - qInputLayout与kvInputLayout必须一致，支持TND、BNSD、BSND；D轴支持64或128。
   - qDequantScaleOptional、kDequantScaleOptional、vDequantScaleOptional必须传入，均为FLOAT32类型，shape必须为一维[1]，每个输入张量共用一个反量化缩放因子，不支持per-token或per-channel缩放因子。
   - pQuantScaleOptional可选；传入时必须为FLOAT32类型，shape为一维[1]，取值必须为有限正数，用于softmax结果P的量化；传入nullptr时默认使用16.0。
-  - qDequantScaleOptional、kDequantScaleOptional、vDequantScaleOptional及scaleValue必须为有限数；有效缩放因子qDequantScaleOptional × kDequantScaleOptional × scaleValue必须为有限非负数。上述数值约束由调用者保证，host侧仅校验缩放因子的类型和shape。
+  - qDequantScaleOptional、kDequantScaleOptional、vDequantScaleOptional及scaleValue必须为有限数；有效缩放因子qDequantScaleOptional × kDequantScaleOptional × scaleValue必须为有限非负数。上述数值约束由调用者保证，Host侧仅校验缩放因子的类型和shape。
   - innerPrecise必须为0，online softmax和rescale均采用FLOAT32计算。
   - blockSparseMaskOptional必须传入；blockShapeX和blockShapeY必须为正数且均为16的倍数，省略blockShapeOptional时默认为[128,128]。Q/KV序列长度无需被稀疏块大小整除。
   - maskType必须为0，attenMaskOptional和blockTableOptional必须为nullptr，blockSize必须为0，preTokens和nextTokens必须为2147483647。

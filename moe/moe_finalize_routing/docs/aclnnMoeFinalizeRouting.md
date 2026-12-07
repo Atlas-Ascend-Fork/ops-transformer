@@ -38,7 +38,7 @@
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnMoeFinalizeRoutingGetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnMoeFinalizeRouting”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnMoeFinalizeRoutingGetWorkspaceSize(
   const aclTensor* expandedX,
   const aclTensor* x1,
@@ -52,7 +52,7 @@ aclnnStatus aclnnMoeFinalizeRoutingGetWorkspaceSize(
   aclOpExecutor**  executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnMoeFinalizeRouting(
   void*          workspace,
   uint64_t       workspaceSize,
@@ -122,7 +122,7 @@ aclnnStatus aclnnMoeFinalizeRouting(
       <td>要求是一个2D的Tensor。</td>
       <td>与expandedX一致</td>
       <td>ND</td>
-      <td>(E，H)<br>E为总的专家个数，H为列数</td>
+      <td>(E, H)<br>E为总的专家个数，H为列数</td>
       <td>√</td>
     </tr>
     <tr>
@@ -132,7 +132,7 @@ aclnnStatus aclnnMoeFinalizeRouting(
       <td>要求是一个2D的Tensor。</td>
       <td>与expandedX一致</td>
       <td>ND</td>
-      <td>(NUM_ROWS，K)</td>
+      <td>(NUM_ROWS, K)</td>
       <td>√</td>
     </tr>
     <tr>
@@ -149,10 +149,10 @@ aclnnStatus aclnnMoeFinalizeRouting(
       <td>expandedExpertIdx</td>
       <td>输入</td>
       <td>公式中的expandedExpertIdx。</td>
-      <td>要求是一个2D的Tensor。<br>Tensor中的值取值范围是[0, E-1]，E为总的专家个数</td>
+      <td>要求是一个2D的Tensor。<br>Tensor中的值取值范围是[0, E-1]，E为总的专家个数。</td>
       <td>INT32</td>
       <td>ND</td>
-      <td>(NUM_ROWS，K)</td>
+      <td>(NUM_ROWS, K)</td>
       <td>√</td>
     </tr>
     <tr>
@@ -162,7 +162,7 @@ aclnnStatus aclnnMoeFinalizeRouting(
       <td>要求是一个2D的Tensor。</td>
       <td>与expandedX一致</td>
       <td>ND</td>
-      <td>(NUM_ROWS，H)</td>
+      <td>(NUM_ROWS, H)</td>
       <td>×</td>
     </tr>
     <tr>
@@ -273,7 +273,7 @@ aclnnStatus aclnnMoeFinalizeRouting(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_finalize_routing.h"
 #include <iostream>

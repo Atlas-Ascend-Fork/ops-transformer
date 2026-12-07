@@ -212,7 +212,7 @@ aclnnStatus aclnnBlockAttnResUpdateV2(
       <tr>
         <td style="white-space: nowrap;">expSum（const aclTensor*）</td>
         <td>输入</td>
-        <td>每个token的历史softmax指数和，对应公式中的L；本接口只读。</td>
+        <td>每个token的历史Softmax指数和，对应公式中的L；本接口只读。</td>
         <td>
           <ul>
             <li>长度必须等于partialBlockRef的T。</li>

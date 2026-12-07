@@ -299,7 +299,7 @@ aclnnStatus aclnnChunkGatedDeltaRule(
 - 确定性计算：
   - aclnnChunkGatedDeltaRule默认确定性实现。
 - 维度约束：
-  - $0 \lt Nv \le 64，0 \lt Nk \le 64$，且 $Nv \bmod Nk = 0$
+  - $0 \lt Nv \le 64$，$0 \lt Nk \le 64$，且 $Nv \bmod Nk = 0$
   - $0 \lt Dv \le 128$，$0 \lt Dk \le 128$
   - $B \gt 0$，$T \gt 0$
 - 由于算法特性，用户需保证以下数值约束，否则计算结果可能出现溢出：

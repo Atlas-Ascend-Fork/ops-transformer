@@ -381,7 +381,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV2(
       <td>sparseMode</td>
       <td>可选输入</td>
       <td>稀疏模式。</td>
-      <td>支持配置0~8。不支持5。</td>
+      <td>支持配置0~8，不支持5。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>

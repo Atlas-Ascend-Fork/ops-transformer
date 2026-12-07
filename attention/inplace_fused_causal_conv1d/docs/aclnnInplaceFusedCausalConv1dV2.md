@@ -129,7 +129,7 @@
 
 - 计算公式：
 
-  计算公式：K 是卷积核宽度，L 是当前 batch 的序列长度，dim 是特征维度，batchId 是当前处理的变长序列索引，C 是 convStates 缓存空间长度（convStates.size(1)），B 是 APC 块大小（blockSize）。对输入 x 中的每一个 batch 进行以下操作：
+  计算公式：K是卷积核宽度，L是当前batch的序列长度，dim是特征维度，batchId是当前处理的变长序列索引，C是convStates缓存空间长度（convStates.size(1)），B是APC块大小（blockSize）。对输入x中的每一个batch进行以下操作：
   1. 缓存读取
 
       缓存行索引：
@@ -277,7 +277,7 @@
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用`aclnnInplaceFusedCausalConv1dV2GetWorkspaceSize`接口获取入参并计算所需workspace大小以及包含了算子计算流程的执行器，再调用`aclnnInplaceFusedCausalConv1dV2`接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnInplaceFusedCausalConv1dV2GetWorkspaceSize(
   aclTensor       *x,
   const aclTensor *weight,
@@ -303,7 +303,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2GetWorkspaceSize(
   aclOpExecutor  **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnInplaceFusedCausalConv1dV2(
   void          *workspace,
   uint64_t       workspaceSize,
@@ -413,7 +413,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
       <td>numAcceptedTokens（aclTensor*）</td>
       <td>输入</td>
       <td>公式中的numAcceptedTokens，表示每个batch的投机个数。</td>
-      <td><ul><li>prefill对应的元素值为0，decode时，1<=numAcceptedTokens中的值<=seqlen -1，seqlen表示该batch的序列长度。</li><li>shape为[batch,]。</li></ul></td>
+      <td><ul><li>prefill对应的元素值为0，decode时，1<=numAcceptedTokens中的值<=seqLen -1，seqLen表示该batch的序列长度。</li><li>shape为[batch,]。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>
@@ -685,7 +685,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
 
 - 输入值域限制：
   - queryStartLoc是累计偏移量，取值范围[0, cuSeqLen]，长度为batch+1，queryStartLoc[i]表示第i个序列的起始偏移，queryStartLoc[batch]表示最后一个序列的结束位置。
-  - blockSize为0或者大于等于2，apc开启时不为0。
+  - blockSize为0或者大于等于2，APC开启时不为0。
   - blockIdxFirstScheduledToken、blockIdxLastScheduledToken、initialStateIdx、numComputedTokens和cacheIndices均存在时表示APC开启，且满足以下条件（i为batch的索引）：
     - cacheIndices为2维。
     - initialStateIdx[i] <= blockIdxFirstScheduledToken[i]+1。
@@ -706,13 +706,14 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 本示例演示：
+
 - 场景：prefill、非 APC、Qwen3-Next 实现、非残差连接；
 - 序列：4 条序列的 seqLen 为 [9, 3, 7, 4]，cuSeqLen 为 23，maxQueryLen 为 9（满足 prefill 场景 maxQueryLen > maxDraftTokens + 1，本示例 maxDraftTokens 为 7）；
 - 缓存：stateLen 为 K-1（即 2），numAcceptedTokens 各元素均为 0；
 - 可选入参：numComputedTokens、blockIdxFirstScheduledToken、blockIdxLastScheduledToken、initialStateIdx 在非 APC 场景传 nullptr；initialStateMode 与 bias 当前版本暂不支持，同样传 nullptr；
 - 输出：weight 仅 k=0 为 1、其余为 0，且 convStates 初值为 0，因此每条序列前 K-1=2 行输出为 0，之后输出等于输入 1.0；结果原地写回 x，convStates 更新为各序列末尾 2 个 token。
 
-```Cpp
+```cpp
 #include <algorithm>
 #include <cmath>
 #include <iostream>

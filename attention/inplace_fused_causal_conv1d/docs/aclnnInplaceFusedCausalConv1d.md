@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：对序列执行因果一维卷积，沿序列维度使用缓存数据（长度为卷积核宽减1）对各序列头部进行padding，确保输出依赖当前及历史输入；卷积完成后，将当前序列部分数据更新到缓存；在因果一维卷积输出的基础上，将原始输入加到输出上以实现残差连接。支持APC（Automatic Prefix Caching）、MTP（Multi-Token Prediction，多Token预测，可用于投机解码）、残差连接、原地更新等特性。相较于标准causal_conv1d算子，本算子新增APC缓存复用、PD混部、残差连接可选等功能。<br>
+- 接口功能：对序列执行因果一维卷积，沿序列维度使用缓存数据（长度为卷积核宽度减1）对各序列头部进行padding，确保输出依赖当前及历史输入；卷积完成后，将当前序列部分数据更新到缓存；在因果一维卷积输出的基础上，将原始输入加到输出上以实现残差连接。支持APC（Automatic Prefix Caching）、MTP（Multi-Token Prediction，多Token预测，可用于投机解码）、残差连接、原地更新等特性。相较于标准causal_conv1d算子，本算子新增APC缓存复用、PD混部、残差连接可选等功能。<br>
 
 - 支持以下场景：
   - 场景一（prefill场景）：
@@ -156,7 +156,7 @@
       $$
 
       $$
-      cachedState[i, dim] = convStates[readCacheLine][i, dim], \quad 0 \leq i <   offset + K - 1
+      cachedState[i, dim] = convStates[readCacheLine][i, dim], \quad 0 \leq i < offset + K - 1
       $$
 
       Case 3：默认模式
@@ -329,7 +329,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1d(
       <th>使用说明</th>
       <th>数据类型</th>
       <th>数据格式</th>
-      <th>维度(shape)</th>
+      <th>维度（shape）</th>
       <th>非连续Tensor</th>
     </tr>
   </thead>
@@ -338,7 +338,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1d(
       <td>x（aclTensor*）</td>
       <td>输入/输出</td>
       <td>计算公式中的x，代表输入序列。卷积结果将原地更新至x。</td>
-      <td><ul><li>不支持空tensor。</li><li>prefill场景：shape为[cuSeqLen, dim]。</li><li>decode场景：shape为[cuSeqLen, dim]或[batch, seqLen, dim]。</li>
+      <td><ul><li>不支持空Tensor。</li><li>prefill场景：shape为[cuSeqLen, dim]。</li><li>decode场景：shape为[cuSeqLen, dim]或[batch, seqLen, dim]。</li>
       <li>只支持token维（2D为dim0，3D为dim1）非连续且stride大于等于1</li></ul></td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
@@ -349,7 +349,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1d(
       <td>weight（aclTensor*）</td>
       <td>输入</td>
       <td>计算公式中的w，代表因果1维卷积核。</td>
-      <td><ul><li>不支持空tensor。</li><li>shape为[K, dim]。</li></ul></td>
+      <td><ul><li>不支持空Tensor。</li><li>shape为[K, dim]。</li></ul></td>
       <td>数据类型与x一致</td>
       <td>ND</td>
       <td>2</td>
@@ -359,7 +359,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1d(
       <td>convStates（aclTensor*）</td>
       <td>输入/输出</td>
       <td>计算公式中的cachedState，代表缓存状态张量，存储各序列的历史token数据，各序列计算完成后原地更新。</td>
-      <td><ul><li>不支持空tensor。</li><li>shape为[..., stateLen, dim]，第0维的大小不固定。</li><li>stateLen == K-1+m，prefill场景下m=0，decode、PD混部场景下m=[0,7]。</li><li>m表示投机个数，映射numAcceptedTokens参数的值。</li><li>支持dim0和dim1非连续且stride大于等于1</li></ul></td>
+      <td><ul><li>不支持空Tensor。</li><li>shape为[..., stateLen, dim]，第0维的大小不固定。</li><li>stateLen == K-1+m，prefill场景下m=0，decode、PD混部场景下m=[0,7]。</li><li>m表示投机个数，映射numAcceptedTokens参数的值。</li><li>支持dim0和dim1非连续且stride大于等于1</li></ul></td>
       <td>数据类型与x一致</td>
       <td>ND</td>
       <td>3</td>
@@ -369,7 +369,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1d(
       <td>queryStartLoc（aclTensor*）</td>
       <td>可选输入</td>
       <td>序列起始位置索引，记录各序列在拼接张量x中的起始位置。</td>
-      <td><ul><li>不支持空tensor。</li><li>shape为[batch+1,]。</li><li>queryStartLoc[i]表示第i个序列的起始偏移。</li><li>queryStartLoc[0]必须为0，queryStartLoc[batch]必须为cuSeqLen，相邻两个数据不相等。</li></ul></td>
+      <td><ul><li>不支持空Tensor。</li><li>shape为[batch+1,]。</li><li>queryStartLoc[i]表示第i个序列的起始偏移。</li><li>queryStartLoc[0]必须为0，queryStartLoc[batch]必须为cuSeqLen，相邻两个数据不相等。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>
@@ -697,6 +697,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1d(
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 本示例演示：
+
 - 场景：prefill、非 APC、Qwen3-Next 实现、非残差连接；
 - 序列：4 条序列的 seqLen 为 [9, 3, 7, 4]，cuSeqLen 为 23，maxQueryLen 为 9（满足 prefill 场景 maxQueryLen > 8）；
 - 缓存：stateLen 为 K-1（即 2），numAcceptedTokens 各元素均为 0；

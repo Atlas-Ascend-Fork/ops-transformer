@@ -166,7 +166,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV3(
       <tr>
         <td>queryRope</td>
         <td>可选输入</td>
-        <td>Q的Rope部分（旋转位置编码）。</td>
+        <td>Q的RoPE部分（旋转位置编码）。</td>
         <td>数据类型与query一致。</td>
         <td>BFLOAT16</td>
         <td>ND</td>

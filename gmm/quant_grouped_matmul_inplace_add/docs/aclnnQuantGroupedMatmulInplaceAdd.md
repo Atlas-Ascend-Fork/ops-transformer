@@ -290,7 +290,7 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
 
         | 参数 | shape限制 |
         |:---------:| :------ |
-        |scale1Optional| 2维tensor或1维tensor，shape为(g, 1)或(g,)|
+        |scale1Optional| 2维Tensor或1维Tensor，shape为(g, 1)或(g,)|
         |scale2| per-tensor场景：2维tensor或1维tensor，shape为(g, 1)或(g,)；per-channel场景：2维tensor，shape为(g, N)|
 
     - 动态量化（mx量化）场景支持的数据类型为：

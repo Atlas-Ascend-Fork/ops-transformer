@@ -162,7 +162,7 @@ aclnnStatus aclnnQuantGroupedMatmulDequant(
       <tr>
       <td>groupList</td>
       <td>输入</td>
-      <td>公式中的group。表示MoE场景下输入张量x分组的前缀和结果，shape是1维[g]。</td>
+      <td>公式中的group，表示MoE场景下输入张量x分组的前缀和结果，shape是1维[g]。</td>
       <td>-</td>
       <td>INT64</td>
       <td>ND</td>
@@ -354,7 +354,7 @@ aclnnStatus aclnnQuantGroupedMatmulDequant(
 - 确定性计算：
   - aclnnQuantGroupedMatmulDequant默认确定性实现。
 
-- n，k都需要是16的整数倍。
+- n、k都需要是16的整数倍。
 - 当weightScale数据类型为INT64时，必须要求xScaleOptional数据类型为FLOAT16，且xQuantMode值为pertensor；当xScaleOptional数据类型为FLOAT16时，必须要求weightScale数据类型为INT64，且xQuantMode值为pertensor。
 
 ## 调用示例
