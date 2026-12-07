@@ -150,7 +150,7 @@ struct HcommCommWaitPolicy {
                 const auto handle = nextTile < state_->headTileCnt_ ? state_->dataHeadHandle_ : state_->dataTailHandle_;
                 state_->hccl_.Wait(handle);
                 if constexpr (EnableHcommAllToAllOut) {
-                    AscendC::CrossCoreSetFlag<2, PIPE_FIX>(HCOMM_DATA_READY_FLAG);
+                    AscendC::CrossCoreSetFlag<0x2, PIPE_FIX>(HCOMM_DATA_READY_FLAG);
                 }
                 ++state_->nextNotifyTile_;
             }

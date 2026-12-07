@@ -148,13 +148,6 @@ struct MatmulInputParams {
 
 // 标定数据总集: 算子侧唯一编辑面, 一个实例传给 FitBalanceCut。
 //
-// 用法(算子侧标定头):
-//   static const FitBalanceCalibration CALIBRATION = {
-//       /* dataflow */ { CommComputeOrder::..., LocalMMPosition::..., bool },
-//       /* commRows */ { {TilingCommEngine::..., 卡数, k, b, c}, ... },
-//       /* mmFit */    { /*baseBlock*/ {256, 256, 128} },   // 算力默认公式, 特殊形态加覆盖值
-//   };
-//
 // 填写规则:
 //   - 通信行按 (通信引擎, rankDim) 匹配; 未标定形态不写行(miss 走其他切分策略);
 //   - matmul 算力默认按公式推导(总算力/算术字节), 特殊形态填覆盖值(选择依据不限 dtype);

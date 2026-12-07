@@ -40,8 +40,8 @@ enum class NnopbaseHcclServerType : uint32_t {
     NNOPBASE_HCCL_SERVER_TYPE_END
 };
 
-constexpr int64_t TWO_DIMS = 2;
-constexpr int64_t SCALE_DIMS = 3;
+constexpr size_t TWO_DIMS = 2;
+constexpr size_t SCALE_DIMS = 3;
 constexpr int64_t MX_SCALE_BLOCK = 64;
 constexpr int64_t SCALE_LAST_DIM = 2;
 constexpr size_t SCALE_DIM0_INDEX = 0;
@@ -138,7 +138,7 @@ aclnnStatus CheckDtype(const aclTensor* x1, const aclTensor* x2, const aclTensor
 }
 
 // 通用维度数校验：tensor 维度数须等于 expectedDimNum（调用方保证 tensor 非空）
-aclnnStatus CheckTensorDimNum(const aclTensor* tensor, const char* paramName, int64_t expectedDimNum)
+aclnnStatus CheckTensorDimNum(const aclTensor* tensor, const char* paramName, size_t expectedDimNum)
 {
     if (tensor->GetViewShape().GetDimNum() != expectedDimNum) {
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(

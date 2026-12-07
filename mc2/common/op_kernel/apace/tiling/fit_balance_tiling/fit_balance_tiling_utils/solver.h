@@ -370,7 +370,7 @@ inline void SelectBestCut(const FitBalanceFlow& flow, const MatmulInputParams& m
     // maxTileM 约束在可行域内择优(K 轴族无 QLadder 限幅入口): 超限候选不参与比较;
     // 若全族无可行解, 保留种子由 EnforceTileCap 统一收口
     constexpr double CAP_INFEASIBLE_TIME = 1e30;
-    const auto capFeasible = [&](const CommCutResult& c) {
+    const auto capFeasible = [&mmInput](const CommCutResult& c) {
         return mmInput.maxTileM == 0UL || (std::max(c.longTileLen, c.shortTileLen) <= mmInput.maxTileM);
     };
     double bestTime =

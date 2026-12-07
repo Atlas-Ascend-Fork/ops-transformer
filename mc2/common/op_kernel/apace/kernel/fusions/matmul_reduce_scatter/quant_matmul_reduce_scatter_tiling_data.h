@@ -37,8 +37,6 @@ struct CommContext {
 } // namespace AivComm
 } // namespace Apace
 
-using Apace::AivComm::CommContext;
-
 // urma 通路的 tiling: 通信数据类型为 CType (bfloat16), 不通信 ScaleA.
 // 头块和尾块分别保存 QBMM tiling, blockDim 使用头块 tiling 的 usedCoreNum.
 struct QuantMatmulReduceScatterTilingData {

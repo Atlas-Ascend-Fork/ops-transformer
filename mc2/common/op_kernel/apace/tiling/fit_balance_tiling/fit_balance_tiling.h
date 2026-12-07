@@ -127,11 +127,13 @@ inline CommCutResult Schedule(const FitBalanceFlow& flow, const MatmulInputParam
 
     // ---- [2] SetShort: 设置短块下限 (由每轮通信启动开销反解——短块独立占一轮通信,
     //      其通信时长须大于等于两倍的每轮启动开销才值得成轮) ----
-    tilingM.SetMinLenByMax(InverseCommTime(comm, 2.0 * comm.roundOverheadUs));
+    constexpr double shortTileRoundOverheadFactor = 2.0;
+    tilingM.SetMinLenByMax(InverseCommTime(comm, shortTileRoundOverheadFactor * comm.roundOverheadUs));
     tilingM.cutRes.shortTileLen = tilingM.GetMinLen();
     tilingM.cutRes.numShortTile = 1U;
     // mValue 过小则不切
-    if (tilingM.totalLen < tilingM.cutRes.shortTileLen * 2) {
+    constexpr uint64_t minCutTileCount = 2U;
+    if (tilingM.totalLen < tilingM.cutRes.shortTileLen * minCutTileCount) {
         tilingM.NoCutTiling();
         return tilingM.cutRes;
     }
@@ -232,8 +234,9 @@ inline MatmulInputParams MakeMatmulInputParams(const FitBalanceTilingArgs& args,
     }
     // 注入 est 物理项参数(来自标定)
     mmInput.elemAtLeast1Byte = (args.geAType != ge::DataType::DT_FLOAT4_E2M1) && (args.inputADtypeSize >= 1UL);
+    constexpr double FP4_BYTES_PER_ELEM = 0.5; // fp4 两元素共 1 字节
     mmInput.mmDtypeBytes = (args.geAType == ge::DataType::DT_FLOAT4_E2M1) ?
-                               0.5 :
+                               FP4_BYTES_PER_ELEM :
                                (args.inputADtypeSize > 0UL ? static_cast<double>(args.inputADtypeSize) : 1.0);
     return mmInput;
 }
@@ -292,7 +295,8 @@ inline void FinalizeMmModelParams(const MatmulInputParams& mmInput, MatmulModelP
 {
     mmModel.matmulGradient = CalcMatmulGradient(mmInput, mmModel, shares);
     // 流水bound: 计算三条搬运流水耗时, 任一超过 cube bound 则按比例修正行梯度
-    mmModel.mmDtypeBytes = mmInput.mmDtypeBytes + 1.0 / 32.0; // 含scale开销
+    constexpr double MX_SCALE_BYTES_PER_ELEM = 1.0 / 32.0; // MX scale 开销: 每 32 个 K 元素 1 字节 e8m0
+    mmModel.mmDtypeBytes = mmInput.mmDtypeBytes + MX_SCALE_BYTES_PER_ELEM;
     mmModel.mte1Time = CalcMte1Time(mmInput, mmModel);
     mmModel.mte2Time = CalcMte2Time(mmInput, mmModel);
     mmModel.fixpipeTime = CalcFixpipeTime(mmInput, mmModel);
