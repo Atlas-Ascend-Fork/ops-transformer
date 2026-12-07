@@ -30,8 +30,10 @@ std::string GetPfaDataTypeStr(ge::DataType type);
 ge::graphStatus CheckArch38IncreInputs(const gert::TilingContext& context);
 
 // arch38 已验证的 head size 白名单，PFA 与 IFA 两条场景门禁共用
+constexpr int64_t ARCH38_SUPPORTED_D_32 = 32;
 constexpr int64_t ARCH38_SUPPORTED_D_64 = 64;
 constexpr int64_t ARCH38_SUPPORTED_D_80 = 80;
+constexpr int64_t ARCH38_SUPPORTED_D_96 = 96;
 constexpr int64_t ARCH38_SUPPORTED_D_128 = 128;
 constexpr int64_t ARCH38_SUPPORTED_D_256 = 256;
 
@@ -46,12 +48,13 @@ constexpr uint32_t FROM_FUSED_FLAG = 71;
 
 inline bool IsArch38SupportedHeadSize(int64_t d)
 {
-    return (d == ARCH38_SUPPORTED_D_64) || (d == ARCH38_SUPPORTED_D_80) || (d == ARCH38_SUPPORTED_D_128) ||
-           (d == ARCH38_SUPPORTED_D_256);
+    return (d == ARCH38_SUPPORTED_D_32) || (d == ARCH38_SUPPORTED_D_64) || (d == ARCH38_SUPPORTED_D_80) ||
+           (d == ARCH38_SUPPORTED_D_96) || (d == ARCH38_SUPPORTED_D_128) || (d == ARCH38_SUPPORTED_D_256);
 }
 
 // arch38 已注册模板覆盖的 dtype 组合，PFA 与 IFA 两条场景门禁共用：
-// Q/K/V 需同为 fp16 或同为 int8，输出为 fp16 或 int8；d = 256 仅有 fp16 Q/K/V -> fp16 输出的模板。
+// Q/K/V 需同为 FP16 或同为 INT8；输出可以是 FP16 或 INT8，D32/D96 与其它 D 档一致，
+// 仅 D256 限制为 FP16→FP16。
 inline bool IsArch38SupportedDataType(ge::DataType queryDtype, ge::DataType kvDtype, ge::DataType outputDtype,
                                       int64_t d)
 {
@@ -124,10 +127,8 @@ protected:
     bool CheckPostQuantDtype(const FiaArch38ContextParams& contextKeyParams,
                              const gert::StorageShape* quantOffset2Shape, const ge::DataType quantScale2Type) const;
     bool CheckPostQuantShapeSize(const FiaArch38ContextParams& contextKeyParams,
-                                 const gert::StorageShape* quantOffset2Shape, int64_t quantScale2ShapeSize,
-                                 const PFAShapeInfo& queryShapeInfo, const PFAShapeInfo& valueShapeInfo) const;
-    bool CheckPostQuantParams(const FiaArch38ContextParams& contextKeyParams, const PFAShapeInfo& queryShapeInfo,
-                              const PFAShapeInfo& valueShapeInfo) const;
+                                 const gert::StorageShape* quantOffset2Shape, int64_t quantScale2ShapeSize) const;
+    bool CheckPostQuantParams(const FiaArch38ContextParams& contextKeyParams, const PFAShapeInfo& queryShapeInfo) const;
     bool CheckPerTensorQuantParams(const FiaArch38ContextParams& contextKeyParams) const;
     bool CheckPerblockQuantParams(const FiaArch38ContextParams& contextKeyParams, const PFAShapeInfo& queryShapeInfo,
                                   const PFAShapeInfo& keyShapeInfo, const PFAShapeInfo& valueShapeInfo) const;

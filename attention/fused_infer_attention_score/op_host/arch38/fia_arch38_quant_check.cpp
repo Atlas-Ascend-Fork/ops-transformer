@@ -53,8 +53,7 @@ bool FiaArch38PromptTiling::CheckPostQuantDtype(const FiaArch38ContextParams& co
 
 bool FiaArch38PromptTiling::CheckPostQuantShapeSize(const FiaArch38ContextParams& contextKeyParams,
                                                     const gert::StorageShape* quantOffset2Shape,
-                                                    int64_t quantScale2ShapeSize, const PFAShapeInfo& queryShapeInfo,
-                                                    const PFAShapeInfo& valueShapeInfo) const
+                                                    int64_t quantScale2ShapeSize) const
 {
     if (quantOffset2Shape != nullptr) {
         int64_t quantOffset2ShapeSize = quantOffset2Shape->GetStorageShape().GetShapeSize();
@@ -66,14 +65,14 @@ bool FiaArch38PromptTiling::CheckPostQuantShapeSize(const FiaArch38ContextParams
                     return false);
     }
 
-    uint64_t quantScale2ShapeSizePerChannel =
-        static_cast<uint64_t>(queryShapeInfo.n) * static_cast<uint64_t>(valueShapeInfo.d);
+    // arch38 的 Regbase 后量化只有 per-tensor 实现：kernel 从 GM 只读取一个 FP32 scale/offset
+    // （PostQuant 走标量 AscendQuant，per-channel 的 PostQuantPerChnl 尚未接入），
+    // per-channel 输入会被静默忽略，因此所有 head size 都只允许单值。
     OP_CHECK_IF(
-        quantScale2ShapeSize < 0 || ((static_cast<uint64_t>(quantScale2ShapeSize) != 1U) &&
-                                     (static_cast<uint64_t>(quantScale2ShapeSize) != quantScale2ShapeSizePerChannel)),
+        quantScale2ShapeSize != 1,
         OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
             contextKeyParams.opName, "quant_scale2, quant_offset2", std::to_string(quantScale2ShapeSize).c_str(),
-            "post quant scale2/offset2 dimension multiply result only supports 1 or qN * vD"),
+            "post quant scale2/offset2 only supports a single per-tensor value on this platform"),
         return false);
     return true;
 }
@@ -183,8 +182,7 @@ bool FiaArch38PromptTiling::CheckPerblockScaleShape(const FiaArch38ContextParams
 }
 
 bool FiaArch38PromptTiling::CheckPostQuantParams(const FiaArch38ContextParams& contextKeyParams,
-                                                 const PFAShapeInfo& queryShapeInfo,
-                                                 const PFAShapeInfo& valueShapeInfo) const
+                                                 const PFAShapeInfo& queryShapeInfo) const
 {
     const gert::StorageShape* quantScale2Shape = contextKeyParams.scale2Shape;
     const gert::StorageShape* quantOffset2Shape = contextKeyParams.offset2Shape;
@@ -193,7 +191,6 @@ bool FiaArch38PromptTiling::CheckPostQuantParams(const FiaArch38ContextParams& c
     uint64_t n = queryShapeInfo.n;
 
     int64_t quantScale2ShapeSize = 0;
-    uint32_t quantD = 0;
     uint64_t queryD = h / n;
 
     OP_CHECK_IF(outputType != ge::DT_INT8 && outputType != ge::DT_FLOAT8_E4M3FN && outputType != ge::DT_HIFLOAT8,
@@ -206,7 +203,6 @@ bool FiaArch38PromptTiling::CheckPostQuantParams(const FiaArch38ContextParams& c
     OP_CHECK_IF(quantScale2Shape == nullptr, OP_LOGE_WITH_INVALID_INPUT(contextKeyParams.opName, "quant_scale2"),
                 return false);
     quantScale2ShapeSize = quantScale2Shape->GetStorageShape().GetShapeSize();
-    quantD = quantScale2ShapeSize / n;
     OP_CHECK_IF(quantScale2ShapeSize == 0,
                 OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(contextKeyParams.opName, "quant_scale2", "0",
                                                           "quant_scale2 must not be empty in post quant scenario"),
@@ -219,8 +215,7 @@ bool FiaArch38PromptTiling::CheckPostQuantParams(const FiaArch38ContextParams& c
                 "post quant per-tensor doesn't support D unaligned(%u), when qkv is bf16 and layout is BSH.", queryD);
     }
     OP_CHECK_IF(!CheckPostQuantDtype(contextKeyParams, quantOffset2Shape, quantScale2Type) ||
-                    !CheckPostQuantShapeSize(contextKeyParams, quantOffset2Shape, quantScale2ShapeSize, queryShapeInfo,
-                                             valueShapeInfo),
+                    !CheckPostQuantShapeSize(contextKeyParams, quantOffset2Shape, quantScale2ShapeSize),
                 OP_LOGE_WITHOUT_REPORT(contextKeyParams.opName, "post quant params check failed!"), return false);
     return true;
 }

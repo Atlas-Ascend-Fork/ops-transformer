@@ -84,6 +84,7 @@ inline __aicore__ void fia_arch38_regbase(
     TILING_KEY_IS(1002312000100001012);
     TILING_KEY_IS(1003113000100001012);
     TILING_KEY_IS(1001311000100001012);
+    TILING_KEY_IS(1001311000000001012);
 
     TILING_KEY_IS(1000000000000000090);
 
@@ -172,11 +173,18 @@ inline __aicore__ void fia_arch38_regbase(
         LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned64, S2TemplateType::Aligned128, DTemplateType::Aligned256,
         DTemplateType::Aligned256, PseTypeEnum::PSE_NONE_TYPE, true, false, false, true, false, false);
 #elif TILING_KEY_VAR == 1001311000100001012
-    // BNSD layout HighPerformance, with mask, no pse, D64, FP16 noquant, FP16 out, S1=128/S2=128
+    // BNSD FP16, with mask, D32/D64, S1=128/S2=128.
     INVOKE_FIA_GENERAL_OP_IMPL_REGBASE_V2_FA_BASEAPI(
         BaseApi::FlashAttentionScoreKernelInferRegbaseV2, half, half, half, ImplModeEnum::AA_HIGH_PERFORMANCE,
         LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned128, S2TemplateType::Aligned128, DTemplateType::Aligned64,
         DTemplateType::Aligned64, PseTypeEnum::PSE_NONE_TYPE, true, false, false, true, false, false);
+#elif TILING_KEY_VAR == 1001311000000001012
+    // BNSD FP16, no mask, D32/D64. Runtime dSize/dSizeV come from tiling and are not fixed to 32
+    // in the shared Aligned64 template.
+    INVOKE_FIA_GENERAL_OP_IMPL_REGBASE_V2_FA_BASEAPI(
+        BaseApi::FlashAttentionScoreKernelInferRegbaseV2, half, half, half, ImplModeEnum::AA_HIGH_PERFORMANCE,
+        LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned128, S2TemplateType::Aligned128, DTemplateType::Aligned64,
+        DTemplateType::Aligned64, PseTypeEnum::PSE_NONE_TYPE, false, false, false, true, false, false);
 #elif TILING_KEY_VAR == 1000000000000000090
     INVOKE_FIA_DUMMY();
 #endif

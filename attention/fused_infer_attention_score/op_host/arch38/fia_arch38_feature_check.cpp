@@ -315,7 +315,7 @@ bool FiaArch38PromptTiling::CheckQuant(FiaArch38ContextParams& contextKeyParams,
 
     // post-quant check
     if (enablePostQuant) {
-        OP_CHECK_IF(!CheckPostQuantParams(contextKeyParams, queryShapeInfo, valueShapeInfo),
+        OP_CHECK_IF(!CheckPostQuantParams(contextKeyParams, queryShapeInfo),
                     OP_LOGE_WITHOUT_REPORT(contextKeyParams.opName, "post quant params check failed!"), return false);
     }
     OP_CHECK_IF(enableKVAntiquant && !CheckAntiquantParamsShape(contextKeyParams),

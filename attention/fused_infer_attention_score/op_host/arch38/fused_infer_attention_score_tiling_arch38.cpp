@@ -46,6 +46,7 @@ REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1002312000040001012, FlashAt
 REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1002312000100001012, FlashAttentionScoreSimplifiedTilingData)
 REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1003113000100001012, FlashAttentionScoreSimplifiedTilingData)
 REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1001311000100001012, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1001311000000001012, FlashAttentionScoreSimplifiedTilingData)
 
 static ge::graphStatus CheckQueryOutShapeNSD(gert::TilingContext* context, const QKVShapeCheckCtx& ctx,
                                              uint32_t& queryD, uint32_t& valueD)

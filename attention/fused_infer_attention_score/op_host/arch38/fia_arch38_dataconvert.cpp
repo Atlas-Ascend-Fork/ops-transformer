@@ -42,7 +42,7 @@ bool FiaArch38PromptTiling::CheckArch38PlatformSupported(const FiaArch38ContextP
                 OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
                     contextKeyParams.opName, "query, value",
                     (std::to_string(queryShapeInfo.d) + ", " + std::to_string(valueShapeInfo.d)).c_str(),
-                    "head size only supports 64, 80, 128 or 256 on this platform"),
+                    "head size only supports 32, 64, 80, 96, 128 or 256 on this platform"),
                 return false);
 
     // 本平台注册的模板中 query d 恒等于 value d。
@@ -63,7 +63,7 @@ bool FiaArch38PromptTiling::CheckArch38PlatformSupported(const FiaArch38ContextP
              ", " + GetPfaDataTypeStr(contextKeyParams.outputDataType))
                 .c_str(),
             "only fp16/int8 query/key/value with fp16/int8 output is supported on this platform, "
-            "and head size 256 only supports fp16 query/key/value with fp16 output."),
+            "and head size 256 requires fp16."),
         return false);
 
     // head size 256 仅有带 mask 场景的 tiling key。
@@ -87,6 +87,8 @@ bool FiaArch38PromptTiling::CheckArch38ScenarioSupported(const FiaArch38ContextP
     if (!CheckArch38PlatformSupported(contextKeyParams, queryShapeInfo, valueShapeInfo)) {
         return false;
     }
+
+    // PA / shared prefix / PSE 已由 CheckArch38UnsupportedFeatures 对所有 D 统一拒绝，此处不再按 D 重复拦截。
 
     // 带 mask 的 band（sparseMode=4）会生成 +2e8 的 tilingKey，本平台没有注册；
     // 不带 mask 的 band 仍走普通的 no-mask key，IFA / 合轴可继续使用。
@@ -171,10 +173,13 @@ bool FiaArch38PromptTiling::CheckArch38ShapeConstraints(const FiaArch38ContextPa
                                                       "batch size must be 1 or 9 on this platform"),
                 return false);
 
-    OP_CHECK_IF((queryShapeInfo.s != static_cast<uint64_t>(S2)),
+    // 矩形 Prefill（Sq != Skv）暂不开放：D=32/D=96 与其他 D 一样要求 Sq == Skv。
+    // 矩形分块下的 mask 窗口与 head 偏移尚未验证通过，放行会静默算错，故在 Host 阶段拒绝。
+    const uint64_t kvSeqLen = static_cast<uint64_t>(S2);
+    OP_CHECK_IF((queryShapeInfo.s != kvSeqLen),
                 OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
                     contextKeyParams.opName, "query, key/value",
-                    (std::to_string(queryShapeInfo.s) + ", " + std::to_string(S2)).c_str(),
+                    (std::to_string(queryShapeInfo.s) + ", " + std::to_string(kvSeqLen)).c_str(),
                     "query seq length must equal kv seq length on this platform"),
                 return false);
 
@@ -185,9 +190,9 @@ bool FiaArch38PromptTiling::CheckArch38ShapeConstraints(const FiaArch38ContextPa
                     "query and kv seq length must be greater than 1 on this platform"),
                 return false);
 
-    OP_CHECK_IF((queryShapeInfo.s > static_cast<uint64_t>(ARCH38_SUPPORTED_MAX_SEQ)),
+    OP_CHECK_IF((kvSeqLen > static_cast<uint64_t>(ARCH38_SUPPORTED_MAX_SEQ)),
                 OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-                    contextKeyParams.opName, "query", std::to_string(queryShapeInfo.s).c_str(),
+                    contextKeyParams.opName, "key/value", std::to_string(kvSeqLen).c_str(),
                     "seq length must be less than or equal to ARCH38_SUPPORTED_MAX_SEQ on this platform"),
                 return false);
 

@@ -1177,25 +1177,20 @@ ge::graphStatus FiaArch38PromptTiling::CheckFp16TilingKeySupport(const FiaArch38
 {
     const bool isFp16Input = (inputType == ge::DT_FLOAT16);
     const bool isSmallSOuter = (sOuterFactor == 64U);
-    const bool isHeadSize64 = (static_cast<int64_t>(queryShapeInfo.d) == ARCH38_SUPPORTED_D_64);
-    // fp16 -> fp16：d = 64 且无 mask 的组合没有注册 key（小 s 已固定走大 s）。
-    OP_CHECK_IF((isFp16Input && (outputType == ge::DT_FLOAT16) && isHeadSize64 && (!enableMask)),
-                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                    contextKeyParams.opName, "input_dtype, output_dtype, head_size, atten_mask",
-                    (std::string(GetPfaDataTypeStr(contextKeyParams.inputDataType)) + ", " +
-                     GetPfaDataTypeStr(outputType) + ", " + std::to_string(queryShapeInfo.d) + ", absent")
-                        .c_str(),
-                    "fp16->fp16 with head size 64 without atten_mask has no registered tiling key on this platform."),
-                return ge::GRAPH_FAILED);
-    // fp16 -> int8：只注册了小 s（64/256）模板，且 d = 64 带 mask 的组合没有注册 key。
-    OP_CHECK_IF((isFp16Input && (outputType == ge::DT_INT8) && ((!isSmallSOuter) || (isHeadSize64 && enableMask))),
+    const int64_t dSize = static_cast<int64_t>(queryShapeInfo.d);
+    // D≤64 的 FP16 无 mask 组合共用 Aligned64 无 mask key（1001311000000001012）：
+    // D=32 与 D=64 都编码进 64 桶，运行时 dSize 由 tiling 下发，D=64 时有效宽度等于模板宽度。
+    // 因此 D=64 无 mask 不再单独拒绝，与 D=32 一样命中该无 mask 实例。
+    // fp16 -> int8：只注册了小 s（64/256）模板，且 Aligned64 桶（D=32/64）带 mask 的组合没有注册 key。
+    OP_CHECK_IF((isFp16Input && (outputType == ge::DT_INT8) &&
+                 ((!isSmallSOuter) || ((dSize <= ARCH38_SUPPORTED_D_64) && enableMask))),
                 OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
                     contextKeyParams.opName, "output_dtype, sOuter, head_size, atten_mask",
                     (std::string(GetPfaDataTypeStr(outputType)) + ", " + std::to_string(sOuterFactor) + ", " +
-                     std::to_string(queryShapeInfo.d) + ", " + (enableMask ? "true" : "false"))
+                     std::to_string(dSize) + ", " + (enableMask ? "true" : "false"))
                         .c_str(),
-                    "fp16->int8 only supports sOuter = 64, and head size 64 combined with atten_mask "
-                    "has no registered tiling key on this platform."),
+                    "fp16->int8 only supports sOuter = 64, and head sizes 32/64 combined with atten_mask "
+                    "have no registered tiling key on this platform."),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
