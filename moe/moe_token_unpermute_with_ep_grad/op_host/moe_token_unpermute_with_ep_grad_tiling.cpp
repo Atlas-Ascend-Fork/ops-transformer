@@ -288,7 +288,8 @@ static bool CoreSplitInfoProbIsNotNone(MoeTokenUnpermuteWithEpGradTilingData& ti
 static ge::graphStatus MoeTokenUnpermuteWithEpGradCoreSplitInfo(const gert::TilingContext* context,
                                                                 MoeTokenUnpermuteWithEpGradTilingData& tiling)
 {
-    auto tokensDtype = context->GetInputDesc(INPUT_PERMUTED_TOKENS_IDX)->GetDataType();
+    // permuted_tokens may be absent; its descriptor dtype is not valid in that case.
+    auto tokensDtype = context->GetInputDesc(INPUT_UNPERMUTEDOUTPUTD_IDX)->GetDataType();
     uint32_t tokensTypeLength = GetLengthByType(tokensDtype); // sizeof(bfloat16)
 
     auto probTensor = context->GetOptionalInputTensor(INPUT_PROB_IDX);
