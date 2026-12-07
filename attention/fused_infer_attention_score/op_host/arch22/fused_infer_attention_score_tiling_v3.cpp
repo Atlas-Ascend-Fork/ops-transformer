@@ -1110,47 +1110,6 @@ bool CheckGqaInputLayoutSupport(const gert::TilingContext* context)
     return false;
 }
 
-bool IsEmptyTensor(const gert::TilingContext* context)
-{
-    auto qShape = context->GetInputShape(QUERY_INDEX);
-    if ((qShape != nullptr) && (qShape->GetStorageShape().GetShapeSize() == 0)) {
-        return true;
-    }
-
-    auto attenoutShape = context->GetInputShape(ATTENTION_OUT_INDEX);
-    if ((attenoutShape != nullptr) && (attenoutShape->GetStorageShape().GetShapeSize() == 0)) {
-        return true;
-    }
-
-    bool softmaxLseFlag = context->GetAttrs()->GetAttrPointer<bool>(ATTR_SOFTMAX_LSE_FLAG_INDEX);
-    if (softmaxLseFlag) {
-        auto softmaxLseShape = context->GetInputShape(SOFTMAX_LSE_INDEX);
-        if ((softmaxLseShape != nullptr) && (softmaxLseShape->GetStorageShape().GetShapeSize() == 0)) {
-            return true;
-        }
-    }
-
-    uint32_t keyBIdx = 0;
-    while ((context->GetDynamicInputShape(KEY_INDEX, keyBIdx)) != nullptr) {
-        const gert::StorageShape* keyShape = context->GetDynamicInputShape(KEY_INDEX, keyBIdx);
-        if (keyShape->GetStorageShape().GetShapeSize() == 0) {
-            return true;
-        }
-        keyBIdx++;
-    }
-
-    uint32_t valueBIdx = 0;
-    while ((context->GetDynamicInputShape(VALUE_INDEX, valueBIdx)) != nullptr) {
-        const gert::StorageShape* valueShape = context->GetDynamicInputShape(VALUE_INDEX, valueBIdx);
-        if (valueShape->GetStorageShape().GetShapeSize() == 0) {
-            return true;
-        }
-        valueBIdx++;
-    }
-
-    return false;
-}
-
 bool CheckGqaFeatureSupport(const gert::TilingContext* context)
 {
     auto quantScale2 = context->GetOptionalInputTensor(QUANT_SCALE2_INDEX);
