@@ -96,6 +96,41 @@ TEST_F(NormRopeConcatGradInfershape, NormRopeConcatGrad_infer_shape_bf16)
                                                            {64},
                                                            {64}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+
+    // The gradient output must cover querySeq + encoderQuerySeq (20), even when ropeSeq is only 8.
+    auto shortGradQueryContext = infershapeContextPara;
+    shortGradQueryContext.inputTensorDesc_[0].shape_ = {{2, 32, 19, 64}, {2, 32, 19, 64}};
+    ExecuteTestCase(shortGradQueryContext, ge::GRAPH_FAILED);
+
+    // Unknown sequence lengths must remain inferable without sum validation.
+    auto dynamicSeqContext = infershapeContextPara;
+    dynamicSeqContext.inputTensorDesc_[0].shape_ = {{2, 32, -1, 64}, {2, 32, -1, 64}};
+    dynamicSeqContext.inputTensorDesc_[1].shape_ = {{2, 32, -1, 64}, {2, 32, -1, 64}};
+    dynamicSeqContext.inputTensorDesc_[2].shape_ = {{2, 32, -1, 64}, {2, 32, -1, 64}};
+    dynamicSeqContext.inputTensorDesc_[3].shape_ = {{2, -1, 32, 64}, {2, -1, 32, 64}};
+    dynamicSeqContext.inputTensorDesc_[4].shape_ = {{2, -1, 32, 64}, {2, -1, 32, 64}};
+    dynamicSeqContext.inputTensorDesc_[5].shape_ = {{2, -1, 32, 64}, {2, -1, 32, 64}};
+    dynamicSeqContext.inputTensorDesc_[6].shape_ = {{2, -1, 32, 64}, {2, -1, 32, 64}};
+    auto dynamicSeqOutputShape = expectOutputShape;
+    dynamicSeqOutputShape[0][1] = -1;
+    dynamicSeqOutputShape[1][1] = -1;
+    dynamicSeqOutputShape[2][1] = -1;
+    dynamicSeqOutputShape[3][1] = -1;
+    dynamicSeqOutputShape[4][1] = -1;
+    dynamicSeqOutputShape[5][1] = -1;
+    ExecuteTestCase(dynamicSeqContext, ge::GRAPH_SUCCESS, dynamicSeqOutputShape);
+
+    auto dynamicQueryMismatchedKeyContext = infershapeContextPara;
+    dynamicQueryMismatchedKeyContext.inputTensorDesc_[0].shape_ = {{2, 32, -1, 64}, {2, 32, -1, 64}};
+    dynamicQueryMismatchedKeyContext.inputTensorDesc_[3].shape_ = {{2, -1, 32, 64}, {2, -1, 32, 64}};
+    dynamicQueryMismatchedKeyContext.inputTensorDesc_[5].shape_ = {{2, -1, 32, 64}, {2, -1, 32, 64}};
+    dynamicQueryMismatchedKeyContext.inputTensorDesc_[1].shape_ = {{2, 32, 41, 64}, {2, 32, 41, 64}};
+    ExecuteTestCase(dynamicQueryMismatchedKeyContext, ge::GRAPH_FAILED);
+
+    auto dynamicValueMismatchedKeyContext = infershapeContextPara;
+    dynamicValueMismatchedKeyContext.inputTensorDesc_[1].shape_ = {{2, 32, 41, 64}, {2, 32, 41, 64}};
+    dynamicValueMismatchedKeyContext.inputTensorDesc_[2].shape_ = {{2, 32, -1, 64}, {2, 32, -1, 64}};
+    ExecuteTestCase(dynamicValueMismatchedKeyContext, ge::GRAPH_FAILED);
 }
 
 TEST_F(NormRopeConcatGradInfershape, NormRopeConcatGrad_infer_shape_fp16)

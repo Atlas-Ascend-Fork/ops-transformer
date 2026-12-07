@@ -159,8 +159,11 @@ static ge::graphStatus InferShape4NormRopeConcatGrad(gert::InferShapeContext* co
         return ge::GRAPH_FAILED;
     }
 
-    if (querySeq + encoderQuerySeq != concatQuerySeq || keySeq + encoderKeySeq != concatKeySeq ||
-        keySeq + encoderKeySeq != concatValueSeq) {
+    const bool querySeqMismatched =
+        querySeq >= 0 && encoderQuerySeq >= 0 && concatQuerySeq >= 0 && querySeq + encoderQuerySeq != concatQuerySeq;
+    const bool keySeqMismatched =
+        keySeq >= 0 && encoderKeySeq >= 0 && concatKeySeq >= 0 && keySeq + encoderKeySeq != concatKeySeq;
+    if (querySeqMismatched || keySeqMismatched) {
         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
             context->GetNodeName(),
             "query,encoder_query,key,encoder_key,grad_query_output,grad_key_output,grad_value_output",
@@ -170,6 +173,7 @@ static ge::graphStatus InferShape4NormRopeConcatGrad(gert::InferShapeContext* co
              ",grad_value_output seq=" + std::to_string(concatValueSeq))
                 .c_str(),
             "the seq sum of query and encoder_query, key and encoder_key must equal that of grad outputs");
+        return ge::GRAPH_FAILED;
     }
 
     *gradQueryShape = {batch, querySeq, head, dim}; // B, S, H, D
