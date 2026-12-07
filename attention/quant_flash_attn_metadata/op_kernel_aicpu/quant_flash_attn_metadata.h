@@ -198,6 +198,62 @@ struct QuantFAGMetaData {
 };
 } // namespace detail
 
+// 单段还能保持同相扫描的规模：每个AIC大约4个mBase行块，超过这个量单段就得让更多head同时跑，本来能复用的KV又会被挤出L2
+static const int64_t NUM_4 = 4L;
+
+struct QfaSectionShape {
+    bool kvReusableInL2{false};  // 单个 KV head 的 K/V 与 L2 同量级，存在跨行复用机会
+    bool multiRowPerHead{false}; // 同一 KV head 被多个 M 行块共享
+    bool tndLayout{false};   // TND：段按 (batch × kvHead) 线性切分，段内并行度由 Q 块数直接决定
+    bool noMask{false};      // 无窗口 mask：整段序列都参与计算，工作集可直接由序列长度求
+    int64_t totalQTokens{0}; // q的总token数量
+    int64_t totalKvBytes{0}; // 整份KV工作集字节数，判断单段还能不能复用
+    int64_t qBlocks{0};      // 可并行 Q 块数（mBaseSize 行段 × Q head）
+    int64_t sectionsByL2{1}; // 默认按 L2 预算会切出的段数
+};
+
+struct QfaSectionPolicy {
+    bool forceSingle{false};
+    bool fdOn{true};
+    const char* reason{"default"};
+};
+
+inline QfaSectionPolicy DecideQfaSectionPolicy(const QfaSectionShape& shape, int64_t aicCoreNum, int64_t mBaseSize,
+                                               int64_t l2Bytes, bool defaultFdOn)
+{
+    QfaSectionPolicy policy;
+    policy.fdOn = defaultFdOn;
+    policy.reason = "default";
+    // KV head的数据量正好能塞下L2，且这个KV head可以被多个Q复用
+    if (shape.kvReusableInL2 && shape.multiRowPerHead) {
+        // 强制不切分FD，否则本来可以复用的KV被FD切分散了，本来一次在L2中读取整个KV的情况，分成了多段KV读取，后续能复用的KV分段被挤出L2导致MTE2重复搬运，这种情况就不开FD了
+        // Q小的时候单段还能让同一个head的行按同一节奏扫KV，就强制单段；Q大了单段得摊开更多head，KV装不下L2，复用前提没了，就让它按L2正常切
+        // 但如果整份KV工作集还没超过2份L2，单段照样装得下、复用还在，切段只会多一次串行，这种情况也保持单段
+        const int64_t singleSectionTokenCap = aicCoreNum * mBaseSize * NUM_4;
+        const bool smallQ = shape.totalQTokens <= singleSectionTokenCap;
+        const bool smallKv = shape.totalKvBytes > 0 && shape.totalKvBytes <= 2 * l2Bytes;
+        policy.fdOn = false;
+        policy.forceSingle = smallQ || smallKv;
+        policy.reason = smallQ ? "kv-reuse-small-q" : (smallKv ? "kv-reuse-small-kv" : "kv-reuse-large");
+    }
+
+    // 可调度的Q块数少，但是KV很长的场景新增门禁关闭切段和FD
+    // Q块少，切分多段分核吃不满，同时FD引入额外的AIV开销导致性能不达标
+    // 1.TND（控制门禁范围避免误伤）;
+    // KV装不下L2才考虑干预切段;
+    // 块数能铺满所有的核
+    // 块数太多，切段收益更大
+    if (shape.tndLayout && shape.noMask && !policy.forceSingle && shape.sectionsByL2 > 1 &&
+        shape.qBlocks >= aicCoreNum && shape.qBlocks < shape.sectionsByL2 * aicCoreNum) {
+        // 只分成一段，不开启FD
+        policy.forceSingle = true;
+        policy.fdOn = false;
+        policy.reason = "underfilled-sections";
+    }
+
+    return policy;
+}
+
 } // namespace optiling
 
 #endif
