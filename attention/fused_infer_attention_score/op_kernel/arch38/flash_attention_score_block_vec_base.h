@@ -151,9 +151,6 @@ public:
     TBuf<> softmaxExpBuf[3];
     TBuf<> vselrIndexesBuf[4];
     TBuf<> mm2InBuf;
-    /* 用来做Broadcast[S1,1]->[S2,8]的临时UB区域 */
-    TQue<QuePosition::VECOUT, 1> maxBrdcst;
-    TQue<QuePosition::VECOUT, 1> sumBrdcst;
     /* =================初始化后不变的信息================= */
     PseInfo* pseInfoPtr;
     AttenMaskInfo* attenMaskInfoPtr;
@@ -373,12 +370,7 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec1NdRegbaseV
     LocalTensor<float> sumUb = this->softmaxSumBuf[runInfo.multiCoreIdxMod3].template Get<float>();
     LocalTensor<T> maxUb = this->softmaxMaxBuf[runInfo.multiCoreIdxMod3].template Get<T>();
     LocalTensor<float> expUb = this->softmaxExpBuf[runInfo.taskIdMod3].template Get<float>();
-    LocalTensor<uint8_t> apiTmpBuffer;
-    if constexpr (IsSameType<INPUT_T, float>::value) {
-        apiTmpBuffer = this->sumBrdcst.template AllocTensor<uint8_t>();
-    } else {
-        apiTmpBuffer = this->commonTBuf.template Get<uint8_t>();
-    }
+    LocalTensor<uint8_t> apiTmpBuffer = this->commonTBuf.template Get<uint8_t>();
 
     int64_t stage1Offset = 0;
     if constexpr (!singleBufStage1 && !IsSameType<INPUT_T, float>::value) {
@@ -471,9 +463,6 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec1NdRegbaseV
     this->stage1OutQue[stage1Offset].template FreeTensor(stage1CastTensor);
 
     // ======================================================
-    if constexpr (IsSameType<INPUT_T, float>::value) {
-        this->sumBrdcst.template FreeTensor(apiTmpBuffer);
-    }
     if constexpr (implMode == ImplModeEnum::AA_INVALID_LINE_HIGH_PRECISION || IsSameType<INPUT_T, float>::value) {
         if (this->tilingData->inputParamsRegbase.implMode ==
             static_cast<uint8_t>(ImplModeEnum::AA_INVALID_LINE_HIGH_PRECISION)) {
@@ -732,8 +721,6 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::SoftmaxInitBuffer()
     tPipe->InitBuffer(softmaxSumBuf[0], 512); // [64, 1]
     tPipe->InitBuffer(softmaxSumBuf[1], 512); // [64, 1]
     tPipe->InitBuffer(softmaxSumBuf[2], 512); // [64, 1]
-    tPipe->InitBuffer(maxBrdcst, 1, 2048);    // [64, 8]
-    tPipe->InitBuffer(sumBrdcst, 1, 2048);    // [64, 8]
     // vec2 侧按 s1RealSize（最大 s1BaseSize 行）读取 max，缓冲按 S1 基本块行数分配
     tPipe->InitBuffer(softmaxMaxBuf[0], s1BaseSize * sizeof(float));
     tPipe->InitBuffer(softmaxMaxBuf[1], s1BaseSize * sizeof(float));
