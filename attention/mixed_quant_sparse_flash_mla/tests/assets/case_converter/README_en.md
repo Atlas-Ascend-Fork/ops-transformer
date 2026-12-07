@@ -102,6 +102,8 @@ The parameter table output contains the attributes required by the existing inpu
 The metadata input uses `(-1,)` for deferred allocation and is generated at execution time by the existing `npu_preprocess`.
 No separate metadata sheet is created, and the metadata operator is not called on the conversion machine. The existing static metadata description in the input is preserved.
 
+The boolean column `ori_window_sparse` defaults to `False`. With `topk_value_mode=1`, set it to `True` to generate ORI window indices and per-row `ori_topk_length`. `topk_value_mode=2` retains the original index generation and PA physical-index mapping. Input generation rejects `ori_window_sparse=True` in this mode. In a TTK descriptor, set `{'ori_window_sparse': True}` in `attributes` and declare both ORI sparse input slots.
+
 The parameter table supports quant_mode 1/2/3. Mode 3 converts according to the A2/A3 TurboQuant CSA constraints:
 TND/PA_BBND, D=512, N2=1, and N1 a multiple of 4 from 4 to 128. q/ori_kv use the same FP16/BF16,
 cmp_kv uses UINT8 with a last dimension of 258, K is 512/1024, cmp_ratio is 4/128, and the block_size of both paths is a multiple of 16 from 16 to 1024.

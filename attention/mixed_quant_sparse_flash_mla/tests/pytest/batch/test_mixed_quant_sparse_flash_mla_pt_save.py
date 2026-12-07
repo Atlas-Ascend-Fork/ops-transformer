@@ -61,6 +61,7 @@ for _, params in enumerate(ENABLED_PARAMS):
     normalized_params["return_softmax_lse"] = params.get("return_softmax_lse", False)
     normalized_params["ori_kv_topk_mode"] = params.get("ori_kv_topk_mode")
     normalized_params["cmp_kv_topk_mode"] = params.get("cmp_kv_topk_mode")
+    normalized_params["ori_window_sparse"] = params.get("ori_window_sparse", False)
     normalized_params["ori_sparse_indices_mode"] = params.get(
         "ori_sparse_indices_mode", "full"
     )
@@ -160,6 +161,7 @@ for _, params in enumerate(ENABLED_PARAMS):
         "return_softmax_lse",
         "ori_kv_topk_mode",
         "cmp_kv_topk_mode",
+        "ori_window_sparse",
         "ori_sparse_indices_mode",
         "cmp_sparse_indices_mode",
         "ori_topk_length",
@@ -218,6 +220,7 @@ for _, params in enumerate(ENABLED_PARAMS):
         [normalized_params["return_softmax_lse"]],
         [normalized_params["ori_kv_topk_mode"]],
         [normalized_params["cmp_kv_topk_mode"]],
+        [normalized_params["ori_window_sparse"]],
         [normalized_params["ori_sparse_indices_mode"]],
         [normalized_params["cmp_sparse_indices_mode"]],
         [normalized_params["ori_topk_length"]],

@@ -95,6 +95,7 @@ for params in ENABLED_PARAMS:
         "return_softmax_lse": params.get("return_softmax_lse", [False]),
         "ori_kv_topk_mode": params.get("ori_kv_topk_mode", [None]),
         "cmp_kv_topk_mode": params.get("cmp_kv_topk_mode", [None]),
+        "ori_window_sparse": params.get("ori_window_sparse", [False]),
         "ori_sparse_indices_mode": params.get("ori_sparse_indices_mode", ["full"]),
         "cmp_sparse_indices_mode": params.get("cmp_sparse_indices_mode", ["full"]),
         "ori_topk_length": params.get("ori_topk_length", [None]),

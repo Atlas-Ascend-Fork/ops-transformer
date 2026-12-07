@@ -460,6 +460,7 @@ def fill_none_params(params_dict):
         "cmp_kv_datarange": params_dict.get("cmp_kv_datarange"),
         "ori_kv_topk_mode": ori_kv_topk_mode,
         "cmp_kv_topk_mode": cmp_kv_topk_mode,
+        "ori_window_sparse": params_dict.get("ori_window_sparse", False),
         "ori_sparse_indices_mode": params_dict.get("ori_sparse_indices_mode", "full"),
         "cmp_sparse_indices_mode": params_dict.get("cmp_sparse_indices_mode", "full"),
         "ori_topk_length": params_dict.get("ori_topk_length", None),
@@ -502,7 +503,8 @@ def load_excel_test_cases(excel_file_path: str, sheetname: str):
 
     try:
         # 读取 Excel 文件的指定 sheet
-        df = pd.read_excel(excel_file_path, sheet_name=sheetname)
+        # Preserve Excel cell types when a column contains empty cells.
+        df = pd.read_excel(excel_file_path, sheet_name=sheetname, dtype=object)
         df = df.replace({np.nan: None, pd.NA: None})
 
         # 定义必需的列名
@@ -560,6 +562,7 @@ def load_excel_test_cases(excel_file_path: str, sheetname: str):
             "cmp_kv_datarange",
         ]
         default_value_columns = {
+            "ori_window_sparse": False,
             "return_softmax_lse": False,
         }
         # 检查是否缺少必要列

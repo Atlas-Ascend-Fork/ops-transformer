@@ -100,6 +100,8 @@ ACLNN 在 `return_softmax_lse=False` 时将可选 LSE 输出槽写为 `None`；�
 metadata 输入使用 `(-1,)` 延迟分配，由现有 `npu_preprocess` 在执行时生成；
 不另建 metadata sheet，不在转换机器上调用 metadata 算子。输入的既有静态 metadata 描述保持。
 
+布尔列 `ori_window_sparse` 默认为 `False`。`topk_value_mode=1` 时设为 `True` 会生成 ORI 滑窗索引与逐行 `ori_topk_length`。`topk_value_mode=2` 沿用原有索引生成和 PA 物理索引转换，生成输入时拒绝 `ori_window_sparse=True`。TTK 描述表在 `attributes` 中填写 `{'ori_window_sparse': True}`，并声明 ORI 稀疏索引和长度张量槽。
+
 参数表支持 quant_mode 1/2/3。模式 3 按 A2/A3 TurboQuant CSA 约束转换：
 TND/PA_BBND、D=512、N2=1、N1 为 4~128 的 4 倍数；q/ori_kv 使用相同 FP16/BF16，
 cmp_kv 使用 UINT8、尾维 258；K=512/1024、cmp_ratio=4/128，两路 block_size 为 16~1024 的 16 倍数。

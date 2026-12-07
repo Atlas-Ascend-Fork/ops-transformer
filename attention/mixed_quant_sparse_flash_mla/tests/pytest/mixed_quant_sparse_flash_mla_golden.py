@@ -1241,6 +1241,40 @@ def get_max_adjacent_diff(cu_seqlens_q):
     return max_diff
 
 
+def gen_ori_window_indices(
+    layout_q, B, S1, T1, N2, K, cu_seqlens_q, seqused_q, seqused_ori_kv
+):
+    """Materialize the right-aligned ORI window in logical S2 coordinates."""
+    if layout_q == "TND":
+        shape = (T1, N2, K)
+        query_offsets = cu_seqlens_q[:-1]
+    else:
+        shape = (B, S1, N2, K)
+        query_offsets = (batch * S1 for batch in range(B))
+    indices = torch.full(shape, -1, dtype=torch.int32)
+    lengths = torch.zeros(shape[:-1], dtype=torch.int32)
+    n2, k = shape[-2:]
+    flat_indices = indices.view(-1, n2, k)
+    flat_lengths = lengths.view(-1, n2)
+    columns = torch.arange(k, dtype=torch.int32)
+
+    for offset, q_len, kv_len in zip(
+        query_offsets, seqused_q, seqused_ori_kv, strict=True
+    ):
+        offset, q_len, kv_len = int(offset), int(q_len), int(kv_len)
+        end = (kv_len - q_len + torch.arange(1, q_len + 1, dtype=torch.int32)).clamp(
+            0, kv_len
+        )
+        start = (end - k).clamp_min(0)
+        count = end - start
+        row_indices = start[:, None] + columns
+        row_indices.masked_fill_(columns >= count[:, None], -1)
+        flat_indices[offset : offset + q_len] = row_indices[:, None, :]
+        flat_lengths[offset : offset + q_len] = count[:, None]
+
+    return indices, lengths
+
+
 def gen_sparse_indices_bsnd(
     cmp_ratio,
     B,
@@ -1892,6 +1926,7 @@ def gen_ori_kv(
     ori_topk_length_override=None,
     ori_win_left=-1,
     ori_win_right=-1,
+    ori_window_sparse=False,
 ):
     ori_k_bnsd, ori_k_bnsd_npu = _gen_kv_records(
         (B, N2, ori_max_s2),
@@ -1982,7 +2017,11 @@ def gen_ori_kv(
     ori_sparse_indices = None
     ori_topk_length = None
     if template_run_mode in ("ORI_SPARSE", "ORI_CMP_SPARSE") and K1 is not None:
-        if layout_q == "BSND":
+        if ori_window_sparse:
+            ori_sparse_indices, ori_topk_length = gen_ori_window_indices(
+                layout_q, B, S1, T1, N2, K1, cu_seqlens_q, seqused_q, seqused_ori_kv
+            )
+        elif layout_q == "BSND":
             ori_sparse_indices, ori_topk_length = gen_sparse_indices_bsnd(
                 1,
                 B,
@@ -2059,6 +2098,7 @@ def gen_ori_kv_quant_2_pa(
     ori_topk_length_override=None,
     ori_win_left=-1,
     ori_win_right=-1,
+    ori_window_sparse=False,
 ):
     # 1. 生成并处理 Nope (448) 和 Rope (64) -> Feature (512)
     ori_k_nope_bnsd_npu, ori_kv_quant_param_tensor_npu = gen_quant2_data_and_scale(
@@ -2169,7 +2209,11 @@ def gen_ori_kv_quant_2_pa(
     ori_topk_length = None
     ori_sparse_indices = None
     if template_run_mode in ("ORI_SPARSE", "ORI_CMP_SPARSE") and K1 is not None:
-        if layout_q == "BSND":
+        if ori_window_sparse:
+            ori_sparse_indices, ori_topk_length = gen_ori_window_indices(
+                layout_q, B, S1, T1, N2, K1, cu_seqlens_q, seqused_q, seqused_ori_kv
+            )
+        elif layout_q == "BSND":
             ori_sparse_indices, ori_topk_length = gen_sparse_indices_bsnd(
                 1,
                 B,
@@ -2660,6 +2704,11 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
     return test_data
     """
 
+    topk_value_mode = params.get("topk_value_mode", 1)
+    ori_window_sparse = params.get("ori_window_sparse") is True
+    # The DSV4.1 window generator covers logical token indices in TopK mode 1.
+    if ori_window_sparse and topk_value_mode == 2:
+        raise ValueError("topk_value_mode=2 does not support ori_window_sparse=True")
     if "Testcase_Name" in params:
         params = params.copy()
         params["Testcase_Name"] = normalise_mqsmla_case_name(params["Testcase_Name"])
@@ -2706,10 +2755,12 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
     tile_size = params["tile_size"]
     rope_head_dim = params["rope_head_dim"]
     template_run_mode = params["template_run_mode"]
-    topk_value_mode = params.get("topk_value_mode", 1)
     return_softmax_lse = params.get("return_softmax_lse", False)
     batch_consistency = params.get("batch_consistency", False)
     K1 = params.get("K1")
+    ori_window_sparse = (
+        ori_window_sparse and ori_mask_mode == 0 and K1 is not None and K1 > 0
+    )
     ori_kv_topk_mode = params.get("ori_kv_topk_mode", "no")
     cmp_kv_topk_mode = params.get("cmp_kv_topk_mode", "no")
     ori_sparse_indices_mode = params.get("ori_sparse_indices_mode", "full")
@@ -2875,6 +2926,7 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
             ori_topk_length_override=ori_topk_length_override,
             ori_win_left=ori_win_left,
             ori_win_right=ori_win_right,
+            ori_window_sparse=ori_window_sparse,
         )
     else:
         (
@@ -2917,6 +2969,7 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
             ori_topk_length_override=ori_topk_length_override,
             ori_win_left=ori_win_left,
             ori_win_right=ori_win_right,
+            ori_window_sparse=ori_window_sparse,
         )
 
     # generate cmp_kv and sparse_indices

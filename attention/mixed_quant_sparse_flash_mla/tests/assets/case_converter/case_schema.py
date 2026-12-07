@@ -841,6 +841,11 @@ def parameter_case(row):
         )
         if values is not None:
             attributes[name + "_values"] = values
+    if cell(row, "ori_window_sparse") is True:
+        attributes["ori_window_sparse"] = True
+        if ori_sparse and omask == 0 and attributes["topk_value_mode"] == 1:
+            # The generator needs active lengths even if the runtime tensor is absent.
+            attributes["seqused_ori_kv_values"] = olen
     for branch, sparse, mask, seq, count in (
         ("ori", ori_sparse, omask, olen, k1),
         ("cmp", cmp_sparse, cmask, clen, k),
