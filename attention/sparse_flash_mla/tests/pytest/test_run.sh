@@ -411,6 +411,7 @@ print('\n'.join(names))
     echo "详细日志:  $SUMMARY_LOG"
     echo "失败清单:  $FAIL_LOG"
     echo "结果表格:  ${SMLA_RESULT_SAVE_PATH:-./result/smla_result.xlsx}"
+    return "$((FAIL > 0))"
 }
 
 # 运行 批跑执行pt文件(Graph模式) 脚本的函数
@@ -589,21 +590,22 @@ print('\n'.join(names))
     echo "详细日志:  $SUMMARY_LOG"
     echo "失败清单:  $FAIL_LOG"
     echo "结果表格:  ${SMLA_RESULT_SAVE_PATH:-./result/smla_result.xlsx}"
+    return "$((FAIL > 0))"
 }
 
 # 根据脚本类型调用相应的函数
 case "$SCRIPT_TYPE" in
     single)
-        run_script_single "$@"
+        run_script_single "$@" || exit $?
         ;;
     save)
-        run_script_save "$@"
+        run_script_save "$@" || exit $?
         ;;
     load)
-        run_script_load "$@"
+        run_script_load "$@" || exit $?
         ;;
     load_graph)
-        run_script_load_graph "$@"
+        run_script_load_graph "$@" || exit $?
         ;;
     *)
         echo "错误: 未知的脚本类型 '$SCRIPT_TYPE'"
