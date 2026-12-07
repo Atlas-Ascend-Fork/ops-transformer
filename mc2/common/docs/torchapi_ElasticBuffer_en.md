@@ -366,7 +366,7 @@ ElasticBuffer.get_engram_storage_size_hint(
 
 **Function**: Must be used in conjunction with [combine](#combine) to implement token dispatch in the Expert Parallelism (EP) deployment of MoE. Based on the topK expert index of each token, this API dispatches token data to the corresponding expert device through alltoallv communication in the EP domain.
 
-- Supports cached mode, that is, the handle of the first dispatch can be reused in the second dispatch, skipping the slot allocation phase to achieve lower latency.
+- Cached dispatch reuses the previous routing information, including the expert indices and receive counts, skips the slot allocation phase, and achieves lower latency.
 - Supports specifying `num_max_tokens_per_rank` to control the upper limit of the receive buffer size.
 - Graph mode is not supported in the current version.
 
@@ -397,27 +397,35 @@ ElasticBuffer.dispatch(
 
 **Input Parameters**:
 
-- **x** (`Tensor` or `Tuple[Tensor, Tensor]`): Required parameter, indicating the token data used for computation, which needs to be sent to other devices based on `topk_idx`. If a tuple is passed in, the first tensor is the token data and the second tensor is the scales. The token must be a 2D tensor with shape `(BS, H)`, data type `bfloat16`, `float16`, `float8_e5m2`, or `float8_e4m3fn`, and data format $ND$. The scales must be a 2D tensor with shape `(BS, H1)`, data type `float32` or `float8_e8m0`, and data format $ND$, and are passed in only when the token data type is `float8_e5m2` or `float8_e4m3fn`.
-- <strong>*</strong>: Variables before it are positional; variables after it are optional parameters that must be assigned as key-value pairs. If not assigned, default values are used.
-- **topk_idx** (`Tensor`): Optional parameter, indicating the topK expert indexes of each token, which determine the experts to which each token is sent. It must be a 2D tensor with shape `(BS, K)`, data type `int32`, and data format $ND$. The value range of the tensor values is `[0, num_experts)`. This parameter is required in non-cached mode and must be `None` in cached mode.
-- **topk_weights** (`Tensor`): optional parameter, indicates the topK expert weights corresponding to each token. Must be a 2D tensor with shape `(BS, K)`, supporting the data type `float32` and data format $ND$. Optional in non-cached mode, and must be `None` in cached mode.
-- **handle** (`EPHandle`): optional parameter, indicates the handle object returned by the previous dispatch, used in cached mode. When handle is passed in, `topk_idx` and `topk_weights` must be `None`, and `do_cpu_sync` must be `False`. The default value is `None`, indicating non-cached mode.
-- **num_experts** (`int`): optional parameter, the total number of MoE experts. The value range is `[2, 2048]`, and `num_experts % ep_world_size = 0` must be satisfied. It is a required parameter in non-cached mode; in cached mode, the value in `handle` is used and the input parameter is ignored.
-- **num_max_tokens_per_rank** (`int`): optional parameter, indicates the maximum quantity of tokens on each device. If passed in, it overrides the value set during ElasticBuffer initialization. By default, the value passed in during initialization is used. In cached mode, the value in `handle` is used and the input parameter is ignored.
+- **x** (`Tensor` or `Tuple[Tensor, Tensor]`): Required parameter. Token data that this device distributes to other devices according to `topk_idx`, with shape `(BS, H)` and format $ND$.
+  - For `bfloat16` or `float16` token data, pass the token tensor directly; for `float8_e5m2` or `float8_e4m3fn`, you must pass `(tokens, scales)`, with the `scales` tensor passed together.
+  - The `scales` tensor has shape `(BS, H1)` and format $ND$, and supports two data types: `float32` and `float8_e8m0`. When `scales` is `float32`, `H1 = ceil(H / 128)`; when `scales` is `float8_e8m0`, `H1` is `ceil(H / 32)` rounded up to an even number.
+- <strong>*</strong>: Pass the arguments after `*` by keyword. The parameter descriptions specify which arguments are required in each mode.
+- **topk_idx** (`Tensor`): Required in non-cached mode. This `int32` tensor has shape `(BS, K)` and format $ND$. Each entry is an expert index in `[0, num_experts)` or `-1`. Within each row, expert indices must be distinct except for `-1`, which may appear more than once. A `-1` masks that route for the token. The masked route produces no expert row and does not contribute to `num_recv_tokens_per_expert`. In cached mode, omit this argument or pass `None`.
+- **topk_weights** (`Tensor`): Optional topK weights for this dispatch. The tensor has shape `(BS, K)`, dtype `float32`, and format $ND$.
+- **handle** (`EPHandle`): To reuse a dispatch's routes, pass the complete handle it returned, unchanged. The default is `None`, which selects non-cached mode.
+- **num_experts** (`int`): optional parameter, the total number of MoE experts. The value range is `[2, 2048]`, and `num_experts % ep_world_size = 0` must be satisfied. It is a required parameter in non-cached mode; in cached mode, the value in `handle` is reused, so you can use the default value and omit it, and any explicitly passed value is ignored.
+- **num_max_tokens_per_rank** (`int`): Optional maximum number of tokens per device. In non-cached mode it can override the constructor value. Once the MoE communication window is allocated, the required size in bytes must fit that window. In cached mode, the value in `handle` is reused, so you can use the default value and omit it, and any explicitly passed value is ignored.
 - **expert_alignment** (`int`): optional parameter, indicates the expert alignment value. Currently, only the value 1 is supported; in cached mode, the value in `handle` is used.
-- **do_cpu_sync** (`bool`): optional parameter, indicates whether to wait for CPU synchronization. The default value is `True` in non-cached mode; it cannot be `True` in cached mode.
-- **async_with_compute_stream** (`bool`): Optional parameter, indicates whether to enable asynchronous invocation. The default value is `False`. If set to `True`, an event object is returned, and `event.current_stream_wait()` can be called after executing independent computation to obtain the dispatch result.
+- **do_cpu_sync** (`bool`): Optional flag for CPU synchronization, enabled by default in non-cached mode. When enabled, the calling thread polls the device for the receive count after submitting the main stage, then uses the count to allocate the outputs. Cached dispatch accepts `None` (the default) or `False`, both of which disable CPU synchronization.
+- **async_with_compute_stream** (`bool`): Optional flag for asynchronous dispatch. Defaults to `False`. When enabled, the call returns an event. Call `event.current_stream_wait()` on the launch stream to obtain the result.
 
 **Output description**:
 
-- `async_with_compute_stream=False`: The API directly returns the final result.
-- `async_with_compute_stream=True`: After the main phase is submitted, the API returns **event** (`object`) to manage this asynchronous invocation. Call `event.current_stream_wait()` to obtain the final result.
+- With `async_with_compute_stream=False`, the call returns the result tuple directly.
+- With `async_with_compute_stream=True`, the call returns an event after submitting the main stage and allocating the outputs. Call `event.current_stream_wait()` to obtain the result tuple.
 
-The final results of the two modes have the same content, order, and types. Each item is described as follows:
+Both modes produce the same result tuple. The number of rows allocated for the output tensors, `A_alloc`, depends on the dispatch mode:
 
-- **recv_x** (`Tensor` or `Tuple[Tensor, Tensor]`): indicates the token data received by this card. The tensor shape is `(A, H)`, the data type is the same as `x`, and the data format is $ND$. After being processed by the expert network, it is used as the `x` input of [combine](#combine). When the `x` input contains scales, the output is `(recv_x, recv_scales)`.
+- Non-cached with `do_cpu_sync=True` (default): `A_alloc = sum(num_recv_tokens_per_expert)`, the total number of rows received by the local experts. Even in asynchronous mode, the calling thread polls for the count and allocates the outputs before returning the event.
+- Non-cached with `do_cpu_sync=False`: the outputs are allocated at the receive limit, `A_alloc = A`.
+- Cached: the outputs have the same allocated row count as the dispatch that established the routes.
+
+The tuple contains the following items:
+
+- **recv_x** (`Tensor` or `Tuple[Tensor, Tensor]`): Token data received by this rank, with shape `(A_alloc, H)`, the same dtype as the input tokens, and format $ND$. Valid rows are grouped by local expert in expert index order. `num_recv_tokens_per_expert` gives the size of each group. Pass the expert network's output to [combine](#combine) as `x`. If the input includes scales, dispatch returns `(recv_x, recv_scales)` in this position. `recv_scales` has shape `(A_alloc, H1)`, has the same dtype as the input scales, and follows the row order of `recv_x`.
 - **recv_topk_idx** (`None`): always `None` in the current version. This is a reserved parameter.
-- **recv_topk_weights** (`Tensor | None`): indicates the topK weights received by this card. Returned only when the input `topk_weights` is not `None`; otherwise, it is `None`. Must be a 1D tensor with shape `(A,)`, data type `float32`, and data format $ND$. Used as the `topk_weights` input of [combine](#combine).
+- **recv_topk_weights** (`Tensor | None`): If `topk_weights` is supplied, this is a 1D `float32` tensor of shape `(A_alloc,)` in $ND$ format. Each weight corresponds to the same row in `recv_x`. If `topk_weights` is `None`, the result is `None`.
 - **handle** (`EPHandle`): Handle object generated in the dispatch phase, containing slot indices, metadata, and other information. It must be passed to [combine](#combine). The attributes of handle are as follows:
   - **dst_buffer_slot_idx** (`Tensor`): Sender-side index, with data type `int32`.
   - **recv_src_metadata** (`Tensor`): Received metadata, with shape `(A_alloc, 4)` and data type `int32`; only the first `sum(num_recv_tokens_per_expert)` rows are valid.
@@ -428,7 +436,7 @@ The final results of the two modes have the same content, order, and types. Each
   - **num_experts** (`int`): Total number of experts.
   - **expert_alignment** (`int`): Expert alignment value.
   - **num_max_tokens_per_rank** (`int`): Maximum quantity of tokens per device.
-  - **topk_idx** (`Tensor`): Original topK indices.
+  - **topk_idx** (`Tensor`): Original topK indices used by dispatch, with dtype `int32`; cached dispatch and combine reuse this routing information.
 
 ### combine
 
@@ -440,7 +448,9 @@ The final results of the two modes have the same content, order, and types. Each
 
 **Formula**:
 
-$$combined\_x_i = \sum_{k=0}^{K-1} x_{slot(i,k)}$$
+$$combined\_x_i = \sum_{\substack{0 \le k < K \\ topk\_idx_{i,k} \ge 0}} x_{slot(i,k)}$$
+
+Here `slot(i,k)` is the expert output row for valid route `k` of token `i`. If all routes for that token are `-1`, `combined_x[i]` is a zero vector.
 
 **Function Prototype**:
 
@@ -452,22 +462,19 @@ ElasticBuffer.combine(
 
 **Input parameters**:
 
-- **x** (`Tensor`): Required parameter, indicates the token data after expert computation, that is, the result of processing the `recv_x` output of [dispatch](#dispatch) through the expert network. Must be a 2-dimensional tensor with shape `(A, H)`. The supported data types are `bfloat16` and `float16`, and the data format is $ND$.
+- **x** (`Tensor`): Required parameter, indicates the token data after expert computation, that is, the result of processing the `recv_x` output of [dispatch](#dispatch) through the expert network. Must be a 2-dimensional tensor with shape `(A_alloc, H)`. The supported data types are `bfloat16` and `float16`, and the data format is $ND$. Keep the row count allocated by the corresponding dispatch, even when the experts process only the valid rows.
 - **handle** (`EPHandle`): Required parameter. Pass the handle object returned by the corresponding [dispatch](#dispatch) call directly. For handle attributes, see the output description of [dispatch](#dispatch).
-- <strong>*</strong>: Variables before it are positional; variables after it are optional parameters, which must be assigned as key-value pairs. If not assigned, the default value is used.
-- **topk_weights** (`Tensor`): Optional parameter, used in the training backward scenario and indicates the gradient of the expert weights. Must be a 1-dimensional tensor with shape `(A,)`, supporting the data type `float32` and the data format $ND$. When passed in, `combined_topk_weights` is output in the order of the `topk_idx` input to [dispatch](#dispatch). If not provided, the output `combined_topk_weights` is `None`.
+- <strong>*</strong>: Pass the optional arguments after `*` by keyword.
+- **topk_weights** (`Tensor`): Optional `float32` tensor of shape `(A_alloc,)` in $ND$ format. In the backward pass, it holds one expert weight gradient per expert output row. Combine returns the values in `combined_topk_weights` in the order of the `topk_idx` supplied to [dispatch](#dispatch). If the argument is omitted, `combined_topk_weights` is `None`.
 - **bias** (`Tensor` or `Tuple[Tensor, Tensor]`): Optional parameter. bias is not supported in the current version; pass `None`. Reserved for supporting a single bias tensor or the dual-tensor mode with `bias_0` and `bias_1`.
-- **async_with_compute_stream** (`bool`): Optional parameter, indicates whether to enable asynchronous invocation. The default value is `False`. If set to `True`, an event object is returned, and `event.current_stream_wait()` can be called after executing independent computation to obtain the combine result.
+- **async_with_compute_stream** (`bool`): Optional flag for asynchronous combine. Defaults to `False`. When enabled, the call returns an event. Call `event.current_stream_wait()` on the launch stream to obtain the result.
 
 **Output description**:
 
-- `async_with_compute_stream=False`: The API directly returns the final result.
-- `async_with_compute_stream=True`: After the main phase is submitted, the API returns **event** (`object`) to manage this asynchronous invocation. Call `event.current_stream_wait()` to obtain the final result.
-
-The final results of the two modes have the same content, order, and types. Each item is described as follows:
+With `async_with_compute_stream=False`, the call returns the result tuple directly. With `async_with_compute_stream=True`, it returns an event after submitting the main stage. Call `event.current_stream_wait()` to obtain the same result tuple.
 
 - **combined_x** (`Tensor`): Indicates the token data after combine, restored to the original sequence order. Must be a 2-dimensional tensor with shape `(BS, H)`, with the same data type as `x` (`bfloat16` or `float16`) and the $ND$ data format. Non-contiguous tensors are not supported.
-- **combined_topk_weights** (`Tensor | None`): Indicates the topK expert weight after combine. When the `topk_weights` input is not `None`, must be a 2-dimensional tensor with shape `(BS, K)`, with the `float32` data type and the $ND$ data format; when the `topk_weights` input is `None`, `None` is returned.
+- **combined_topk_weights** (`Tensor | None`): If `topk_weights` is supplied, Combine returns a `float32` tensor of shape `(BS, K)` in $ND$ format. Only positions with `topk_idx[i,k] >= 0` have defined values. Mask out the `-1` positions when reading the tensor. If `topk_weights` is `None`, the result is `None`.
 
 ### get_moe_ep_ccl_buffer_size (static method)
 
@@ -493,7 +500,13 @@ ElasticBuffer.get_moe_ep_ccl_buffer_size(world_size, num_max_tokens_per_rank, hi
 
 ### destroy
 
-**Function**: Releases the resources held by the ElasticBuffer instance, including the Dispatch/Combine communication context. Note: The host pinned memory for Engram communication (including the self-created host pinned memory in inference mode and the registered mapping of the caller's zero-copy storage in training mode) is registered into the HCCL engine context at creation, and no deregistration API is available. After destroy, this part of memory is retained by the process-level shared pool by communicator and released uniformly when the process exits; destroy does not release this part of memory (the caller's storage memory itself is never released). When an ElasticBuffer is destroyed and then recreated on the same communicator, the shared pool memory is reused directly. Reuse constraints: the capacity of a rebuilt self-created buffer must not exceed the value at initial creation; when an external zero-copy buffer is rebuilt, its address and size must be the same as those registered at initial creation (the same applies to the SF table); the `netlayer` value at rebuild must be the same as that at initial creation; otherwise, the API reports an error, in which case a new communicator is required. In training mode, the default HCCL communication buffer is managed by the framework, and no manual intervention is required for its release. When constructed with `explicitly_destroy=False` (default), this method is automatically called when the instance is garbage collected; when `explicitly_destroy=True`, it must be explicitly called by the caller.
+**Function**: Releases the resources held by the ElasticBuffer instance, including the Dispatch/Combine communication context.
+
+If an asynchronous dispatch or combine on this instance has not yet submitted its epilogue, `destroy()` raises an error. First call `event.current_stream_wait()` on that operation's launch stream. `destroy()` waits for the instance's submitted epilogues to finish on the device before releasing resources.
+
+After an `ElasticBuffer` is destroyed, recreating an instance on the same communication group reuses the memory already registered in the shared pool. The required capacity of the MoE communication window and the Engram self-created buffer must not exceed the capacity allocated when they were first created. Use a new communication group if a larger capacity is required. For external Engram zero-copy buffers, the address and size at recreation must match those registered at first creation; otherwise, the API reports an error. Use a new communication group to change the address or size.
+
+Note: The host pinned memory for Engram communication (including the self-created host pinned memory in inference mode and the registered mapping of the caller's zero-copy storage in training mode) is registered into the HCCL engine context at creation, and no deregistration API is available. After destroy, this part of memory is retained by the process-level shared pool by communication group and released uniformly when the process exits; destroy does not release this part of memory (the caller's storage memory itself is never released). In training mode, the default HCCL communication buffer is managed by the framework and no manual release is required. When constructed with `explicitly_destroy=False` (default), this method is automatically called when the instance is garbage collected; when `explicitly_destroy=True`, it must be explicitly called by the caller.
 
 **Input parameters**: None.
 
@@ -580,21 +593,25 @@ ElasticBuffer.get_moe_ep_ccl_buffer_size(world_size, num_max_tokens_per_rank, hi
   - When `comm_alg="auto"`, both FullMesh and Clos ports in the network are used.
   - When `comm_alg="clos_only"`, only Clos ports are used and FullMesh ports are not used. In clos_only mode, UBG (UB_RTP) protocol links are not supported.
   - The bias parameter is not supported in the current version. `bias` must be set to `None`.
-  - In cached mode, `topk_idx` and `topk_weights` must be `None`, and `do_cpu_sync` must be `False`; in non-cached mode, `topk_idx` is a required parameter, and `topk_weights` is an optional parameter.
+  - For cached dispatch, pass the complete `handle` unchanged and omit `topk_idx` and `do_cpu_sync`. Non-cached dispatch requires `topk_idx`.
+  - When reusing a `handle`, do not modify any of its attributes; the input token count must match that of the dispatch that produced that handle.
 
 - **Dispatch/Combine asynchronous call constraints**:
-  - All ranks in the same communication group must maintain the same dispatch/combine call order.
-  - When asynchronous invocation is enabled, each dispatch/combine call must be accompanied by calling the `event.current_stream_wait()` method of its returned event.
+  - All ranks in the same communication group must call dispatch and combine in the same order.
+  - With `async_with_compute_stream=True`, the operation retains references to its input tensors and to the `EPHandle` if one was supplied. Independent computation may run after the call returns. Keep those inputs unchanged until you call `event.current_stream_wait()` on the launch stream to submit the epilogue.
+  - Calling `current_stream_wait()` on the event from another stream raises an error. Repeated calls on the launch stream return the result of the first call.
+  - Before starting another dispatch or combine on the same communication group, submit the previous asynchronous operation's epilogue. The next call can then start immediately on the launch stream. To use a different stream, wait until the epilogue has finished on the device. This rule also applies across ElasticBuffer instances in the same group.
+  - On the launch stream, queue operations that reuse the inputs after `current_stream_wait()`. Before overwriting inputs or reading outputs on another stream, make that stream wait for the epilogue to finish. For example, record an NPU event on the launch stream immediately after `current_stream_wait()` and make the other stream wait for that event.
 
 - **Dispatch/Combine shape variable descriptions**:
-  - `A`: indicates the maximum number of tokens received by this card. `A = ep_world_size * num_max_tokens_per_rank * MIN(K, num_local_experts)`.
-  - `H`: indicates the hidden layer size. The value range is `(0, 8192]`.
-  - `BS`: indicates the batch sequence size, that is, the number of tokens on this card.
-  - `K`: indicates the number of topK experts selected. The value range is `1 ≤ K ≤ min(32, num_experts)`.
+  - `A`: indicates the upper limit on the number of expert rows this rank can receive. `A = ep_world_size * num_max_tokens_per_rank * MIN(K, num_local_experts)`.
+  - `H` is the hidden dimension of each token. It must equal the configured `hidden` and lie in `(0, 8192]`.
+  - `BS` is the local input token count. It must satisfy `1 ≤ BS ≤ num_max_tokens_per_rank`.
+  - `K` is the number of routing positions per token, including masked positions. It must equal the configured `num_topk` and satisfy `1 ≤ K ≤ min(32, num_experts)`.
   - `num_local_experts`: indicates the number of experts on this card, `num_local_experts = num_experts / ep_world_size`, where the value range of `num_experts` is `[2, 2048]` and `num_experts` must be divisible by `ep_world_size`, that is, `0 < num_local_experts * ep_world_size ≤ 2048`.
 
 - **HCCL communicator buffer size**:
-  - The CCL communication buffers required by [dispatch](#dispatch) and [combine](#combine) are automatically calculated and allocated on demand within ElasticBuffer, so the `HCCL_BUFFSIZE` environment variable does not need to be configured.
+  - The first call to [dispatch](#dispatch) or [combine](#combine) initializes the MoE communication window. ElasticBuffer calculates its capacity from the operator parameters. `HCCL_BUFFSIZE` requires no configuration. A subsequent call fails if it requires more bytes than the allocated capacity. Use a new communication group if a larger window is required.
   - a2a send and receive in Engram training mode (`with_grad=True`) still uses the default HCCL communication buffer. The `HCCL_BUFFSIZE` environment variable only takes effect for this path (the default value is 200MB if the variable is not configured).
 
 - **Communicator constraints**:
@@ -869,13 +886,8 @@ def run_dispatch_combine(rank):
         dtype=torch.bfloat16,
         device=f"npu:{rank}",
     )
-    topk_idx = torch.randint(
-        0,
-        num_experts,
-        (num_tokens, top_k),
-        dtype=torch.int32,
-        device=f"npu:{rank}",
-    )
+    route_ids = torch.arange(num_tokens * top_k, dtype=torch.int32, device=x.device)
+    topk_idx = (route_ids % num_experts).reshape(num_tokens, top_k)
     topk_weights = torch.rand(
         num_tokens,
         top_k,
@@ -903,12 +915,11 @@ def run_dispatch_combine(rank):
     combine_event = buffer.combine(
         expert_output,
         handle,
-        topk_weights=recv_topk_weights,
         async_with_compute_stream=True,
     )
     # Perform independent computation
     torch.mm(a, b, out=c)
-    combined_x, combined_topk_weights = combine_event.current_stream_wait()
+    combined_x, _ = combine_event.current_stream_wait()
 
     torch.npu.synchronize()
     print(f"[rank {rank}] combined_x shape={combined_x.shape}, expected ({num_tokens}, {hidden})")
