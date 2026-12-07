@@ -56,9 +56,11 @@ _PROFILE_INPUTS = (
     "stage_two_gm_output_gradient",
     "stage_two_gm_final_state_gradient",
     "stage_two_gm_task_metadata",
+    "stage_two_gm_sequence_lengths",
     "stage_one_gm_effective_query",
     "stage_one_gm_effective_key",
     "stage_one_gm_value",
+    "stage_one_gm_sequence_lengths",
 )
 
 
@@ -98,6 +100,7 @@ class FlashKDAGradKernel:
         stage_two_gm_output_gradient,
         stage_two_gm_final_state_gradient,
         stage_two_gm_task_metadata,
+        stage_two_gm_sequence_lengths,
         stage_two_gm_d_v_new,
         stage_two_gm_d_Aqk,
         stage_two_gm_d_qg,
@@ -134,6 +137,7 @@ class FlashKDAGradKernel:
         stage_one_gm_stage_two_d_Aqk,
         stage_one_gm_stage_two_d_gate_last,
         stage_one_gm_task_metadata,
+        stage_one_gm_sequence_lengths,
         stage_one_gm_public_d_value,
         stage_one_gm_public_d_beta,
         stage_one_gm_raw_gate,
@@ -223,6 +227,7 @@ class FlashKDAGradKernel:
                     stage_one_gm_A_log,
                     stage_one_gm_dt_bias,
                     stage_two_gm_task_metadata,
+                    stage_two_gm_sequence_lengths,
                     stage_two_gm_w,
                     recomputed_u,
                     stage_two_gm_v_new,
@@ -260,6 +265,7 @@ class FlashKDAGradKernel:
                 stage_two_gm_output_gradient,
                 stage_two_gm_final_state_gradient,
                 stage_two_gm_task_metadata,
+                stage_two_gm_sequence_lengths,
                 stage_two_gm_d_v_new,
                 stage_two_gm_d_Aqk,
                 stage_two_gm_d_qg,
@@ -296,6 +302,7 @@ class FlashKDAGradKernel:
                 stage_one_gm_stage_two_d_Aqk,
                 stage_one_gm_stage_two_d_gate_last,
                 stage_one_gm_task_metadata,
+                stage_one_gm_sequence_lengths,
                 stage_one_gm_public_d_value,
                 stage_one_gm_public_d_beta,
                 stage_one_gm_raw_gate,
@@ -354,6 +361,7 @@ class FlashKDAGradKernel:
                 stage_one_scale,
                 stage_one_inverse_factor,
                 stage_one_lower_bound,
+                has_initial_state,
                 recompute,
             )
 

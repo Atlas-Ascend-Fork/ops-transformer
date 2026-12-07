@@ -76,12 +76,6 @@ if __package__:
     )
     from .flash_kda_grad_metadata import (
         HEADER_WORDS,
-        TASK_CHUNKS,
-        TASK_COMPACT_TOKEN_START,
-        TASK_LENGTH,
-        TASK_SEQUENCE,
-        TASK_VALUE_HEAD,
-        TASK_WORDS,
     )
     from . import flash_kda_grad_metadata as _metadata
 else:
@@ -107,12 +101,6 @@ else:
     )
     from flash_kda_grad_metadata import (
         HEADER_WORDS,
-        TASK_CHUNKS,
-        TASK_COMPACT_TOKEN_START,
-        TASK_LENGTH,
-        TASK_SEQUENCE,
-        TASK_VALUE_HEAD,
-        TASK_WORDS,
     )
     import flash_kda_grad_metadata as _metadata
 
@@ -371,6 +359,7 @@ class PersistentStateBackward(_StateUpdate):
         gm_d_v_new,
         gm_final_state_gradient,
         gm_task_metadata,
+        gm_sequence_lengths,
         gm_state_gradients,
         gm_dh0,
         gm_Aqk,
@@ -383,6 +372,7 @@ class PersistentStateBackward(_StateUpdate):
         padded_layout: dtypes.int64,
         selected_task: dtypes.int64,
         selected_chunk: dtypes.int64,
+        write_dh0: dtypes.int64,
     ):
         vector = StateGradientVector()
         aqk_l1 = RingBuffer(
@@ -414,12 +404,17 @@ class PersistentStateBackward(_StateUpdate):
         # value heads in a GQA owner have separate dh0 matrices.
         task = selected_task
         value_tile = get_subblock_id()
-        task_record = HEADER_WORDS + task * TASK_WORDS
-        seq_idx = gm_task_metadata[task_record + TASK_SEQUENCE]
-        compact_token_start = gm_task_metadata[task_record + TASK_COMPACT_TOKEN_START]
-        chunks = gm_task_metadata[task_record + TASK_CHUNKS]
-        seq_len = gm_task_metadata[task_record + TASK_LENGTH]
-        value_head = gm_task_metadata[task_record + TASK_VALUE_HEAD]
+        # ABI v2 stores no per-task table: decode the scalars from the
+        # original length input and this core's plan anchors.
+        (
+            seq_idx,
+            compact_token_start,
+            first_chunk,
+            chunks,
+            seq_len,
+            value_head,
+            flat_chunk_start,
+        ) = _metadata._task_info(gm_task_metadata, gm_sequence_lengths, task)
         if selected_chunk + 1 < chunks:
             mem_copy(
                 tile_slice(self.state_gradient, (self.live_rows, KEY_DIM), (0, 0)),
@@ -655,12 +650,15 @@ class PersistentStateBackward(_StateUpdate):
                 _sync_cube_vector_handoff(3)
             self.prepare_state_update()
             self.finish_state_update(self.d_state_value_matmul.next_read())
-        mem_copy(
-            tile_slice(
-                initial_state_gradient, (self.live_rows, KEY_DIM), (value_tile, 0)
-            ),
-            tile_slice(self.state_gradient, (self.live_rows, KEY_DIM), (0, 0)),
-        )
+        # Chunks before this one still need the outgoing dH in GM.
+        # The first chunk (or empty sequence) only writes a public result.
+        if selected_chunk > 0 or write_dh0:
+            mem_copy(
+                tile_slice(
+                    initial_state_gradient, (self.live_rows, KEY_DIM), (value_tile, 0)
+                ),
+                tile_slice(self.state_gradient, (self.live_rows, KEY_DIM), (0, 0)),
+            )
 
 
 class StagedStateBackward(_StateUpdate):
@@ -699,6 +697,7 @@ class StagedStateBackward(_StateUpdate):
         gm_d_v_new,
         gm_final_state_gradient,
         gm_task_metadata,
+        gm_sequence_lengths,
         gm_state_gradients,
         gm_dh0,
         gm_Aqk,
@@ -710,6 +709,7 @@ class StagedStateBackward(_StateUpdate):
         gm_value_scratch,
         padded_layout: dtypes.int64,
         task_count: dtypes.int64,
+        write_dh0: dtypes.int64,
     ):
         vector = StateGradientVector()
         aqk_l1 = RingBuffer(
@@ -743,14 +743,15 @@ class StagedStateBackward(_StateUpdate):
         for owner in range(begin, end, step):
             task, value_part = _metadata._staged_reverse_owner(owner, self.value_parts)
             value_tile = value_part * 2 + get_subblock_id()
-            task_record = HEADER_WORDS + task * TASK_WORDS
-            seq_idx = gm_task_metadata[task_record + TASK_SEQUENCE]
-            compact_token_start = gm_task_metadata[
-                task_record + TASK_COMPACT_TOKEN_START
-            ]
-            chunks = gm_task_metadata[task_record + TASK_CHUNKS]
-            seq_len = gm_task_metadata[task_record + TASK_LENGTH]
-            value_head = gm_task_metadata[task_record + TASK_VALUE_HEAD]
+            (
+                seq_idx,
+                compact_token_start,
+                first_chunk,
+                chunks,
+                seq_len,
+                value_head,
+                flat_chunk_start,
+            ) = _metadata._task_info(gm_task_metadata, gm_sequence_lengths, task)
             mem_copy(
                 tile_slice(self.state_gradient, (self.live_rows, KEY_DIM), (0, 0)),
                 tile_slice(
@@ -774,7 +775,9 @@ class StagedStateBackward(_StateUpdate):
             )
             for reverse_index in range(chunks):
                 chunk = chunks - reverse_index - 1
-                gradient_slot = _gradient_slot(gm_task_metadata, task, chunk, True)
+                gradient_slot = _gradient_slot(
+                    gm_task_metadata, gm_sequence_lengths, task, chunk, True
+                )
                 valid_rows = seq_len - chunk * CHUNK_SIZE
                 if valid_rows > CHUNK_SIZE:
                     valid_rows = CHUNK_SIZE
@@ -998,12 +1001,15 @@ class StagedStateBackward(_StateUpdate):
                     _sync_cube_vector_handoff(3)
                 self.prepare_state_update()
                 self.finish_state_update(self.d_state_value_matmul.next_read())
-            mem_copy(
-                tile_slice(
-                    initial_state_gradient, (self.live_rows, KEY_DIM), (value_tile, 0)
-                ),
-                tile_slice(self.state_gradient, (self.live_rows, KEY_DIM), (0, 0)),
-            )
+            if write_dh0:
+                mem_copy(
+                    tile_slice(
+                        initial_state_gradient,
+                        (self.live_rows, KEY_DIM),
+                        (value_tile, 0),
+                    ),
+                    tile_slice(self.state_gradient, (self.live_rows, KEY_DIM), (0, 0)),
+                )
             _sync_cube_vector_handoff(3)
 
 
@@ -1359,6 +1365,7 @@ class FullChunkStateBackward:
         stage_two_gm_output_gradient,
         stage_two_gm_final_state_gradient,
         stage_two_gm_task_metadata,
+        stage_two_gm_sequence_lengths,
         stage_two_gm_d_v_new,
         stage_two_gm_d_Aqk,
         stage_two_gm_d_qg,
@@ -1375,17 +1382,21 @@ class FullChunkStateBackward:
         scratch_v,
         scratch_do,
         scratch_aqk,
+        write_dh0: dtypes.int64,
         tail_safe: Constexpr[bool] = False,
     ):
-        record = HEADER_WORDS + task * TASK_WORDS
-        valid_rows = min(
-            CHUNK_SIZE,
-            stage_two_gm_task_metadata[record + TASK_LENGTH] - chunk * CHUNK_SIZE,
+        (
+            sequence,
+            compact_start,
+            first_chunk,
+            chunks,
+            length,
+            head,
+            flat_chunk_start,
+        ) = _metadata._task_info(
+            stage_two_gm_task_metadata, stage_two_gm_sequence_lengths, task
         )
-        sequence = stage_two_gm_task_metadata[record + TASK_SEQUENCE]
-        head = stage_two_gm_task_metadata[record + TASK_VALUE_HEAD]
-        compact_start = stage_two_gm_task_metadata[record + TASK_COMPACT_TOKEN_START]
-        chunks = stage_two_gm_task_metadata[record + TASK_CHUNKS]
+        valid_rows = min(CHUNK_SIZE, length - chunk * CHUNK_SIZE)
         batch = sequence
         row = chunk * CHUNK_SIZE
         if not padded_layout:
@@ -1698,14 +1709,15 @@ class FullChunkStateBackward:
                 )
             )
         )
-        mem_copy(
-            tile_slice(
-                stage_two_gm_dh0[sequence, head, None, None],
-                (VALUE_DIM, D_HALF),
-                (0, get_subblock_id()),
-            ),
-            self.state,
-        )
+        if chunk > 0 or write_dh0:
+            mem_copy(
+                tile_slice(
+                    stage_two_gm_dh0[sequence, head, None, None],
+                    (VALUE_DIM, D_HALF),
+                    (0, get_subblock_id()),
+                ),
+                self.state,
+            )
         self._token_state(output, saved, gm_dqg, self.scale, self.dqg_cache)
         mem_copy(self.token_a.next_write(), value)
         left = self.token_a.next_read()
@@ -1729,6 +1741,7 @@ def _prepare_track_chunk(
     gm_v_new,
     gm_output_gradient,
     gm_task_metadata,
+    gm_sequence_lengths,
     gm_d_v_new,
     gm_d_Aqk,
     gm_state_gradients,
@@ -1751,13 +1764,18 @@ def _prepare_track_chunk(
     output_vector = StateOutputVector()
     block_idx = get_block_idx()
     task = selected_task
-    task_record = HEADER_WORDS + task * TASK_WORDS
-    gradient_slot = _gradient_slot(gm_task_metadata, task, selected_chunk, staged)
-    seq_idx = gm_task_metadata[task_record + TASK_SEQUENCE]
-    compact_token_start = gm_task_metadata[task_record + TASK_COMPACT_TOKEN_START]
-    chunks = gm_task_metadata[task_record + TASK_CHUNKS]
-    seq_len = gm_task_metadata[task_record + TASK_LENGTH]
-    value_head = gm_task_metadata[task_record + TASK_VALUE_HEAD]
+    gradient_slot = _gradient_slot(
+        gm_task_metadata, gm_sequence_lengths, task, selected_chunk, staged
+    )
+    (
+        seq_idx,
+        compact_token_start,
+        first_chunk,
+        chunks,
+        seq_len,
+        value_head,
+        flat_chunk_start,
+    ) = _metadata._task_info(gm_task_metadata, gm_sequence_lengths, task)
     storage_batch = seq_idx
     source_token_start = 0
     if not padded_layout:
@@ -1906,6 +1924,7 @@ def _finish_track_chunk(
     gm_chunk_states,
     gm_output_gradient,
     gm_task_metadata,
+    gm_sequence_lengths,
     gm_d_v_new,
     gm_d_qg,
     gm_d_kg,
@@ -1938,13 +1957,18 @@ def _finish_track_chunk(
     d_v_new_cast = BackwardCastVector(VALUE_DIM, rows=16)
     block_idx = get_block_idx()
     task = selected_task
-    task_record = HEADER_WORDS + task * TASK_WORDS
-    gradient_slot = _gradient_slot(gm_task_metadata, task, selected_chunk, staged)
-    seq_idx = gm_task_metadata[task_record + TASK_SEQUENCE]
-    compact_token_start = gm_task_metadata[task_record + TASK_COMPACT_TOKEN_START]
-    chunks = gm_task_metadata[task_record + TASK_CHUNKS]
-    seq_len = gm_task_metadata[task_record + TASK_LENGTH]
-    value_head = gm_task_metadata[task_record + TASK_VALUE_HEAD]
+    gradient_slot = _gradient_slot(
+        gm_task_metadata, gm_sequence_lengths, task, selected_chunk, staged
+    )
+    (
+        seq_idx,
+        compact_token_start,
+        first_chunk,
+        chunks,
+        seq_len,
+        value_head,
+        flat_chunk_start,
+    ) = _metadata._task_info(gm_task_metadata, gm_sequence_lengths, task)
     storage_batch = seq_idx
     source_token_start = 0
     if not padded_layout:

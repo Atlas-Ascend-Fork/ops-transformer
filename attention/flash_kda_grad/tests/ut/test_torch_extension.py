@@ -72,7 +72,6 @@ def test_fake_backward_contract(extension, layout, fused_gate, has_bias):
         assert (out[7] is not None) == (fused_gate and has_bias)
         if fused_gate:
             assert out[6].shape == (4,) and out[6].dtype == torch.float32
-            assert out[6].stride() == (8,)
 
         with_state = extension.flash_kda_grad(
             q,

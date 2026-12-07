@@ -6,16 +6,15 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Task metadata, validated snapshots, owner planning and device task addressing.
+"""Fixed-capacity AICPU schedules for fused FlashKDA backward.
 
-The AICPU producer preserves the task-table ABI. This module owns validated
-task snapshots, task partitioning, owner plans and owner-table publication.
-The Host entry assembles the execution plan and launch configuration.
+ABI v2 contains a 32-word header and three 36-by-16-word core plans. AICPU
+computes every assignment; host code only selects an existing execution path.
+Sequence lengths remain independent inputs, never a variable-size task table.
 """
 
 import os
 import atexit
-import heapq
 import hashlib
 import json
 from pathlib import Path
@@ -31,7 +30,7 @@ os.environ.setdefault("TORCH_DEVICE_BACKEND_AUTOLOAD", "0")
 
 import torch
 
-from cannbotdsl import Constexpr, dtypes
+from cannbotdsl import Constexpr, ProfileSpec, dtypes, get_platform_info
 from cannbotdsl.lang.jit import jit
 from cannbotdsl.ops.arch import get_block_idx, get_block_num
 
@@ -105,11 +104,13 @@ class MetadataTensorCache:
 
 CHUNK_SIZE = 64
 SUPPORTED_HEAD_DIM = 128
-MAX_AIC_CORES = 32
+MAX_AIC_CORES = 36
+MAX_ACTIVE_AIC_CORES = 32
 STAGED_FULL_VALUE_ROWS = SUPPORTED_HEAD_DIM
-STAGED_SPLIT_VALUE_ROWS = 16
+STAGED_SPLIT_VALUE_ROWS = 64
+STAGED_NARROW_VALUE_ROWS = 32
 MAGIC = 0x4B444142
-ABI_VERSION = 1
+ABI_VERSION = 2
 HEADER_MAGIC = 0
 HEADER_ABI_VERSION = 1
 HEADER_STATUS = 2
@@ -118,7 +119,50 @@ HEADER_VALUE_HEADS = 4
 HEADER_STORAGE_LENGTH = 5
 HEADER_CHUNK_COUNT = 6
 HEADER_FLAGS = 7
-HEADER_WORDS = 8
+HEADER_QUERY_HEADS = 8
+HEADER_CORE_NUM = 9
+HEADER_CHUNK_WORK = 10
+HEADER_HAS_MASKED = 11
+HEADER_STATE_PARTS = 12
+HEADER_PERSIST_BALANCED = 13
+HEADER_LENGTHS_HASH = 14
+HEADER_LENGTHS_HASH2 = 15
+HEADER_PLAN_SUMMARIES = 16
+HEADER_GRADIENT_SLOTS = 28
+HEADER_CAPACITY = 29
+HEADER_CORE_CAPACITY = 30
+HEADER_WORDS = 32
+PLAN_PERSISTENT = 0
+PLAN_CHUNK = 1
+PLAN_STATE = 2
+PLAN_COUNT = 3
+PLAN_SUMMARY_WORDS = 4
+PLAN_ACTIVE_CORES = 0
+PLAN_UNITS = 1
+PLAN_TOTAL_WEIGHT = 2
+PLAN_MAX_LOAD = 3
+CORE_WORDS = 16
+CORE_BEGIN_B = 0
+CORE_BEGIN_N = 1
+CORE_BEGIN_S = 2
+CORE_BEGIN_P = 3
+CORE_END_B = 4
+CORE_END_N = 5
+CORE_END_S = 6
+CORE_END_P = 7
+CORE_TOKEN_START = 8
+CORE_CHUNK_PREFIX = 9
+CORE_VALID_CHUNK_PREFIX = 10
+CORE_WORK_BEGIN = 11
+CORE_WORK_END = 12
+CORE_EST_WEIGHT = 13
+CORE_ACTIVE = 14
+CORE_RESERVED = 15
+METADATA_WORDS = HEADER_WORDS + PLAN_COUNT * MAX_AIC_CORES * CORE_WORDS
+# ABI v1 task-table offsets. ABI v2 never writes this table: consumers must
+# decode per-task scalars through _task_info()/_sequence_length() instead of
+# indexing these offsets into the fixed plan buffer. The constants stay
+# exported because the retained v1 schedule tests still import them.
 TASK_SEQUENCE = 0
 TASK_COMPACT_TOKEN_START = 1
 TASK_FIRST_CHUNK = 2
@@ -137,93 +181,312 @@ INT32_MAX = (1 << 31) - 1
 
 
 def metadata_capacity(batch: int, value_heads: int) -> int:
-    """Number of int32 words for one record per sequence and value head."""
-    if batch < 1 or value_heads < 1:
-        raise ValueError("batch and value_heads must be positive")
-    capacity = HEADER_WORDS + batch * value_heads * TASK_WORDS
-    if capacity > INT32_MAX:
-        raise ValueError("metadata word capacity exceeds the int32 ABI")
-    return capacity
+    """Fixed uint32 capacity, independent of dimensions and execution path."""
+    if (
+        isinstance(batch, bool)
+        or isinstance(value_heads, bool)
+        or not isinstance(batch, int)
+        or not isinstance(value_heads, int)
+        or not 1 <= batch <= INT32_MAX
+        or not 1 <= value_heads <= INT32_MAX
+    ):
+        raise ValueError("batch and value_heads must be positive int32 integers")
+    return METADATA_WORDS
 
 
 class FlashKDAGradMetadataArgs:
     cu_seqlens: gm_in(I32)
     seqused: gm_in(I32)
-    metadata: gm_out(U32)
+    # Match the public torch.int32 buffer; Tensor launches validate this dtype.
+    metadata: gm_out(I32)
     capacity: U32
     batch: U32
+    query_heads: U32
     value_heads: U32
     storage_length: U32
+    core_num: U32
     has_cu: U32
     has_seqused: U32
     is_packed: U32
 
 
+def _aicpu_length(a, sequence):
+    length = a.storage_length
+    if a.has_cu == 1:
+        length = a.cu_seqlens[sequence + 1] - a.cu_seqlens[sequence]
+    if a.has_seqused == 1:
+        length = a.seqused[sequence]
+    return length
+
+
+def _aicpu_boundary(a, plan, record, endpoint, target):
+    token_prefix = 0
+    chunk_prefix = 0
+    valid_prefix = 0
+    work_prefix = 0
+    cost_prefix = 0
+    parts = a.metadata[HEADER_STATE_PARTS]
+    for sequence in range(0, a.batch):
+        length = _aicpu_length(a, sequence)
+        chunks = (length + CHUNK_SIZE - 1) // CHUNK_SIZE
+        valid_chunks = max(chunks, 1)
+        units = a.query_heads
+        weight = valid_chunks * (a.value_heads // a.query_heads)
+        if plan == PLAN_PERSISTENT:
+            if a.metadata[HEADER_CHUNK_WORK] * a.value_heads <= INT32_MAX // 25:
+                tail_extra = 0
+                if length % CHUNK_SIZE != 0:
+                    tail_extra = 8
+                weight = (16 * valid_chunks + 1 + tail_extra) * (
+                    a.value_heads // a.query_heads
+                )
+        if plan == PLAN_CHUNK:
+            units = a.query_heads * valid_chunks
+            weight = a.value_heads // a.query_heads
+        if plan == PLAN_STATE:
+            units = a.value_heads * parts
+            weight = valid_chunks
+        sequence_cost = units * weight
+        target_prefix = cost_prefix
+        target_weight = weight
+        if plan == PLAN_STATE and parts == 4:
+            target_prefix = work_prefix
+            target_weight = 1
+        if target < target_prefix + units * target_weight:
+            local = (
+                max(target - target_prefix, 0) + target_weight // 2
+            ) // target_weight
+            if local < units:
+                n = local
+                chunk = 0
+                part = 0
+                if plan == PLAN_CHUNK:
+                    n = local // valid_chunks
+                    chunk = local % valid_chunks
+                if plan == PLAN_STATE:
+                    n = local // parts
+                    part = local % parts
+                a.metadata[record + endpoint + CORE_BEGIN_B] = sequence
+                a.metadata[record + endpoint + CORE_BEGIN_N] = n
+                a.metadata[record + endpoint + CORE_BEGIN_S] = chunk
+                a.metadata[record + endpoint + CORE_BEGIN_P] = part
+                if endpoint == 0:
+                    a.metadata[record + CORE_TOKEN_START] = token_prefix
+                    a.metadata[record + CORE_CHUNK_PREFIX] = chunk_prefix
+                    a.metadata[record + CORE_VALID_CHUNK_PREFIX] = valid_prefix
+                    a.metadata[record + CORE_WORK_BEGIN] = work_prefix + local
+                else:
+                    a.metadata[record + CORE_WORK_END] = work_prefix + local
+                return cost_prefix + local * weight
+        token_prefix += length
+        chunk_prefix += chunks
+        valid_prefix += valid_chunks
+        work_prefix += units
+        cost_prefix += sequence_cost
+    a.metadata[record + endpoint + CORE_BEGIN_B] = a.batch
+    a.metadata[record + endpoint + CORE_BEGIN_N] = 0
+    a.metadata[record + endpoint + CORE_BEGIN_S] = 0
+    a.metadata[record + endpoint + CORE_BEGIN_P] = 0
+    if endpoint == 0:
+        a.metadata[record + CORE_TOKEN_START] = token_prefix
+        a.metadata[record + CORE_CHUNK_PREFIX] = chunk_prefix
+        a.metadata[record + CORE_VALID_CHUNK_PREFIX] = valid_prefix
+        a.metadata[record + CORE_WORK_BEGIN] = work_prefix
+    else:
+        a.metadata[record + CORE_WORK_END] = work_prefix
+    return cost_prefix
+
+
+def _aicpu_persistent_weight(a, sequence):
+    length = _aicpu_length(a, sequence)
+    chunks = max((length + CHUNK_SIZE - 1) // CHUNK_SIZE, 1)
+    weight = chunks * (a.value_heads // a.query_heads)
+    if a.metadata[HEADER_CHUNK_WORK] * a.value_heads <= INT32_MAX // 25:
+        tail = 0
+        if length % CHUNK_SIZE != 0:
+            tail = 8
+        weight = (16 * chunks + 1 + tail) * (a.value_heads // a.query_heads)
+    return weight
+
+
+def _aicpu_persistent_cores(a, capacity):
+    cores = 1
+    used = 0
+    for sequence in range(0, a.batch):
+        weight = _aicpu_persistent_weight(a, sequence)
+        if weight > capacity:
+            return a.core_num + 1
+        units = a.query_heads
+        take = min(units, (capacity - used) // weight)
+        used += take * weight
+        units -= take
+        if units > 0:
+            cores += 1
+            per_core = capacity // weight
+            whole = (units - 1) // per_core
+            cores += whole
+            units -= whole * per_core
+            used = units * weight
+        if cores > a.core_num:
+            return cores
+    return cores
+
+
+def _aicpu_persistent_end(a, start, capacity):
+    prefix = 0
+    used = 0
+    end = start
+    for sequence in range(0, a.batch):
+        weight = _aicpu_persistent_weight(a, sequence)
+        cost = weight * a.query_heads
+        if start < prefix + cost:
+            first = max(start - prefix, 0) // weight
+            remaining = a.query_heads - first
+            take = min(remaining, (capacity - used) // weight)
+            used += take * weight
+            end = prefix + (first + take) * weight
+            if take < remaining:
+                return end
+        prefix += cost
+    return end
+
+
 @aicpu_kernel
-def flash_kda_grad_metadata_kernel(a: FlashKDAGradMetadataArgs):
-    # Failed validation must not expose uninitialized task records to diagnostics.
+def flash_kda_grad_meta(a: FlashKDAGradMetadataArgs):
+    # Failed validation must not expose uninitialized plan records to diagnostics.
     for word in range(0, a.capacity):
         a.metadata[word] = 0
-    if a.capacity < HEADER_WORDS + a.batch * a.value_heads * TASK_WORDS:
-        if a.capacity >= HEADER_WORDS:
+    if a.capacity != METADATA_WORDS:
+        if a.capacity > HEADER_STATUS:
             a.metadata[HEADER_STATUS] = STATUS_BAD_METADATA_CAPACITY
         return STATUS_BAD_METADATA_CAPACITY
     a.metadata[HEADER_MAGIC] = MAGIC
     a.metadata[HEADER_ABI_VERSION] = ABI_VERSION
-    a.metadata[HEADER_STATUS] = STATUS_OK
     a.metadata[HEADER_BATCH] = a.batch
     a.metadata[HEADER_VALUE_HEADS] = a.value_heads
     a.metadata[HEADER_STORAGE_LENGTH] = a.storage_length
-    a.metadata[HEADER_CHUNK_COUNT] = 0
     a.metadata[HEADER_FLAGS] = a.has_cu + a.has_seqused + 2 * a.is_packed
-
+    a.metadata[HEADER_QUERY_HEADS] = a.query_heads
+    a.metadata[HEADER_CORE_NUM] = a.core_num
+    a.metadata[HEADER_CAPACITY] = METADATA_WORDS
+    a.metadata[HEADER_CORE_CAPACITY] = MAX_AIC_CORES
+    if (
+        a.batch < 1
+        or a.query_heads < 1
+        or a.value_heads < 1
+        or a.value_heads % max(a.query_heads, 1) != 0
+        or a.core_num < 1
+        or a.core_num > MAX_AIC_CORES
+    ):
+        a.metadata[HEADER_STATUS] = STATUS_BAD_METADATA_CAPACITY
+        return STATUS_OK
     if a.has_cu == 1 and a.cu_seqlens[0] != 0:
         a.metadata[HEADER_STATUS] = STATUS_BAD_CU_START
         return STATUS_OK
-    first_chunk = 0
-    flat_chunk_start = 0
-    token_offset = 0
+    parts = 1
+    if a.batch * a.value_heads <= a.core_num // 2:
+        parts = SUPPORTED_HEAD_DIM // STAGED_SPLIT_VALUE_ROWS
+    chunk_count = 0
+    chunk_work = 0
+    persistent_work = 0
+    token_count = 0
+    hash1 = 1
+    hash2 = 7
     for sequence in range(0, a.batch):
-        compact_token_start = sequence * a.storage_length
-        length = a.storage_length
-        if a.has_cu == 1:
-            compact_token_start = a.cu_seqlens[sequence]
-            token_end = a.cu_seqlens[sequence + 1]
-            length = token_end - compact_token_start
-        if a.has_seqused == 1:
-            compact_token_start = token_offset
-            length = a.seqused[sequence]
+        length = _aicpu_length(a, sequence)
         if length < 0:
             a.metadata[HEADER_STATUS] = STATUS_BAD_LENGTH
             return STATUS_OK
         if a.is_packed == 0 and length > a.storage_length:
             a.metadata[HEADER_STATUS] = STATUS_BAD_PADDED_LENGTH
             return STATUS_OK
-        if a.has_seqused == 1:
-            if length > INT32_MAX - token_offset:
-                a.metadata[HEADER_STATUS] = STATUS_BAD_METADATA_CAPACITY
-                return STATUS_OK
-            token_offset += length
-        chunks = (length + CHUNK_SIZE - 1) // CHUNK_SIZE
-        if first_chunk + chunks > INT32_MAX // a.value_heads:
+        if token_count + length > INT32_MAX:
             a.metadata[HEADER_STATUS] = STATUS_BAD_METADATA_CAPACITY
             return STATUS_OK
-        for value_head in range(0, a.value_heads):
-            record = HEADER_WORDS + (sequence * a.value_heads + value_head) * TASK_WORDS
-            a.metadata[record + TASK_SEQUENCE] = sequence
-            a.metadata[record + TASK_COMPACT_TOKEN_START] = compact_token_start
-            a.metadata[record + TASK_FIRST_CHUNK] = first_chunk
-            a.metadata[record + TASK_CHUNKS] = chunks
-            a.metadata[record + TASK_LENGTH] = length
-            a.metadata[record + TASK_VALUE_HEAD] = value_head
-            a.metadata[record + TASK_FLAT_CHUNK_START] = flat_chunk_start
-            flat_chunk_start += chunks
-        first_chunk += chunks
-    if a.is_packed == 1:
-        if a.cu_seqlens[a.batch] != a.storage_length:
-            a.metadata[HEADER_STATUS] = STATUS_BAD_PACKED_END
-            return STATUS_OK
-    a.metadata[HEADER_CHUNK_COUNT] = first_chunk
+        token_count += length
+        chunks = (length + CHUNK_SIZE - 1) // CHUNK_SIZE
+        chunk_count += chunks
+        chunk_work += max(chunks, 1)
+        tail_extra = 0
+        if length % CHUNK_SIZE != 0:
+            tail_extra = 8
+        persistent_work += 16 * max(chunks, 1) + 1 + tail_extra
+        if length == 0 or length % CHUNK_SIZE != 0:
+            a.metadata[HEADER_HAS_MASKED] = 1
+        hash1 = (hash1 * 131 + length + sequence) % 2147483647
+        hash2 = (hash2 * 65599 + length + token_count) % 2147483629
+    if a.is_packed == 1 and a.cu_seqlens[a.batch] != a.storage_length:
+        a.metadata[HEADER_STATUS] = STATUS_BAD_PACKED_END
+        return STATUS_OK
+    if a.batch <= a.core_num // 4 // a.value_heads and chunk_count >= a.batch * 8:
+        parts = SUPPORTED_HEAD_DIM // STAGED_NARROW_VALUE_ROWS
+    a.metadata[HEADER_STATE_PARTS] = parts
+    if (
+        (chunk_count + a.batch) * a.value_heads > INT32_MAX
+        or a.batch * a.value_heads * parts > INT32_MAX
+        or chunk_work * a.value_heads * parts > INT32_MAX
+    ):
+        a.metadata[HEADER_STATUS] = STATUS_BAD_METADATA_CAPACITY
+        return STATUS_OK
+    a.metadata[HEADER_CHUNK_COUNT] = chunk_count
+    a.metadata[HEADER_CHUNK_WORK] = chunk_work
+    a.metadata[HEADER_LENGTHS_HASH] = hash1
+    a.metadata[HEADER_LENGTHS_HASH2] = hash2
+    a.metadata[HEADER_GRADIENT_SLOTS] = (chunk_count + a.batch) * a.value_heads
+    for plan in range(0, PLAN_COUNT):
+        total_weight = chunk_work * a.value_heads
+        if plan == PLAN_PERSISTENT:
+            if chunk_work * a.value_heads <= INT32_MAX // 25:
+                total_weight = persistent_work * a.value_heads
+        total_units = a.batch * a.query_heads
+        if plan == PLAN_CHUNK:
+            total_units = chunk_work * a.query_heads
+        if plan == PLAN_STATE:
+            total_weight = total_weight * parts
+            total_units = a.batch * a.value_heads * parts
+        target_total = total_weight
+        if plan == PLAN_STATE and parts == 4:
+            target_total = total_units
+        active_cores = 0
+        max_load = 0
+        persistent_capacity = total_weight
+        persistent_cursor = 0
+        if plan == PLAN_PERSISTENT:
+            low = (total_weight + a.core_num - 1) // a.core_num
+            high = total_weight
+            while low < high:
+                middle = (low + high) // 2
+                if _aicpu_persistent_cores(a, middle) <= a.core_num:
+                    high = middle
+                else:
+                    low = middle + 1
+            persistent_capacity = low
+        for core in range(0, a.core_num):
+            record = HEADER_WORDS + (plan * MAX_AIC_CORES + core) * CORE_WORDS
+            start_target = (target_total * core + a.core_num // 2) // a.core_num
+            end_target = (target_total * (core + 1) + a.core_num // 2) // a.core_num
+            if plan == PLAN_PERSISTENT:
+                start_target = persistent_cursor
+                end_target = _aicpu_persistent_end(
+                    a, persistent_cursor, persistent_capacity
+                )
+                persistent_cursor = end_target
+            start_cost = _aicpu_boundary(a, plan, record, 0, start_target)
+            end_cost = _aicpu_boundary(a, plan, record, 4, end_target)
+            load = end_cost - start_cost
+            a.metadata[record + CORE_EST_WEIGHT] = load
+            if load > 0:
+                a.metadata[record + CORE_ACTIVE] = 1
+                active_cores += 1
+            max_load = max(max_load, load)
+        summary = HEADER_PLAN_SUMMARIES + plan * PLAN_SUMMARY_WORDS
+        a.metadata[summary + PLAN_ACTIVE_CORES] = active_cores
+        a.metadata[summary + PLAN_UNITS] = total_units
+        a.metadata[summary + PLAN_TOTAL_WEIGHT] = total_weight
+        a.metadata[summary + PLAN_MAX_LOAD] = max_load
+        if plan == PLAN_PERSISTENT:
+            if total_weight * 10 >= max_load * a.core_num * 8:
+                a.metadata[HEADER_PERSIST_BALANCED] = 1
     return STATUS_OK
 
 
@@ -238,12 +501,15 @@ _READ_STREAMS = {}
 @dataclass(frozen=True)
 class MetadataHostInfo:
     header: tuple
-    # One entry per sequence: token start, length, chunks and first chunk.
-    sequences: tuple
+
+
+def is_capturing():
+    query = getattr(torch.npu, "is_current_stream_capturing", None)
+    return query is not None and query()
 
 
 def metadata_host_info(metadata):
-    """Read a scheduling snapshot once; later consumers check its host fields.
+    """Read and cache only the fixed 32-word header, never sequence contents.
 
     A private read stream waits only for a known producer's event. It must not
     synchronize unrelated work subsequently queued on the compute stream.
@@ -254,13 +520,27 @@ def metadata_host_info(metadata):
         cached = getattr(metadata, "_kda_metadata_host_info", None)
         if version is not None and cached is not None and cached[0] == version:
             return cached[1]
+        if (
+            not isinstance(metadata, torch.Tensor)
+            or metadata.ndim != 1
+            or metadata.numel() != METADATA_WORDS
+            or metadata.dtype != torch.int32
+            or not metadata.is_contiguous()
+        ):
+            raise ValueError("backward metadata must use the fixed int32 ABI")
+        if metadata.device.type in ("npu", "privateuseone") and (is_capturing()):
+            if cached is not None and cached[0] == version:
+                return cached[1]
+            raise ValueError(
+                "capture requires backward metadata with a prepared host header"
+            )
         ready = getattr(metadata, "_kda_metadata_ready_event", None)
         if (
             ready is None
             or version is None
             or version != getattr(metadata, "_kda_metadata_producer_version", None)
         ):
-            words = metadata.cpu().tolist()
+            header = tuple(metadata[:HEADER_WORDS].cpu().tolist())
         else:
             with torch.npu.device(metadata.device):
                 key = str(metadata.device)
@@ -271,67 +551,178 @@ def metadata_host_info(metadata):
                 with torch.npu.stream(stream):
                     stream.wait_event(ready)
                     metadata.record_stream(stream)
-                    words = metadata.cpu().tolist()
-        header = tuple(words[:HEADER_WORDS])
-        if (
-            len(header) != HEADER_WORDS
-            or header[HEADER_MAGIC] != MAGIC
-            or header[HEADER_ABI_VERSION] != ABI_VERSION
-        ):
+                    header = tuple(metadata[:HEADER_WORDS].cpu().tolist())
+        if header[HEADER_MAGIC] != MAGIC or header[HEADER_ABI_VERSION] != ABI_VERSION:
             raise ValueError("backward metadata ABI does not match")
         if header[HEADER_STATUS] != STATUS_OK:
             raise ValueError(f"backward metadata status {header[HEADER_STATUS]}")
-        batch, heads = header[HEADER_BATCH], header[HEADER_VALUE_HEADS]
-        if batch < 1 or heads < 1 or len(words) != metadata_capacity(batch, heads):
-            raise ValueError("metadata task count is invalid")
-        if header[HEADER_FLAGS] not in (0, 1, 3):
-            raise ValueError("backward metadata input shape or layout does not match")
-        sequences = []
-        for sequence in range(batch):
-            record = HEADER_WORDS + sequence * heads * TASK_WORDS
-            sequences.append(
-                (
-                    words[record + TASK_COMPACT_TOKEN_START],
-                    words[record + TASK_LENGTH],
-                    words[record + TASK_CHUNKS],
-                    words[record + TASK_FIRST_CHUNK],
-                )
+        if (
+            header[HEADER_BATCH] < 1
+            or header[HEADER_VALUE_HEADS] < 1
+            or header[HEADER_QUERY_HEADS] < 1
+            or header[HEADER_VALUE_HEADS] % header[HEADER_QUERY_HEADS]
+            or not 1 <= header[HEADER_CORE_NUM] <= MAX_AIC_CORES
+            or header[HEADER_CAPACITY] != METADATA_WORDS
+            or header[HEADER_CORE_CAPACITY] != MAX_AIC_CORES
+            or header[HEADER_FLAGS] not in (0, 1, 3)
+            or header[HEADER_STATE_PARTS]
+            not in (
+                1,
+                SUPPORTED_HEAD_DIM // STAGED_SPLIT_VALUE_ROWS,
+                SUPPORTED_HEAD_DIM // STAGED_NARROW_VALUE_ROWS,
             )
-        info = MetadataHostInfo(header, tuple(sequences))
+        ):
+            raise ValueError("backward metadata input shape or layout does not match")
+        info = MetadataHostInfo(header)
         if version is not None:
             metadata._kda_metadata_host_info = (version, info)
         return info
 
 
 @jit
+def _sequence_length(metadata, gm_sequence_lengths, sequence):
+    length = dtypes.int64(metadata[HEADER_STORAGE_LENGTH])
+    flags = dtypes.int64(metadata[HEADER_FLAGS])
+    if flags == 3:
+        length = dtypes.int64(gm_sequence_lengths[sequence + 1]) - dtypes.int64(
+            gm_sequence_lengths[sequence]
+        )
+    elif flags == 1:
+        length = dtypes.int64(gm_sequence_lengths[sequence])
+    return length
+
+
+@jit
+def _task_info(metadata, gm_sequence_lengths, task):
+    """Decode scalar sequence information from original input and core anchors."""
+    heads = dtypes.int64(metadata[HEADER_VALUE_HEADS])
+    sequence = dtypes.int64(task) // heads
+    head = dtypes.int64(task) % heads
+    anchor = dtypes.int64(0)
+    token_start = dtypes.int64(0)
+    first_chunk = dtypes.int64(0)
+    for plan in range(PLAN_COUNT):
+        record = HEADER_WORDS + (plan * MAX_AIC_CORES + get_block_idx()) * CORE_WORDS
+        candidate = dtypes.int64(metadata[record + CORE_BEGIN_B])
+        if (
+            metadata[record + CORE_ACTIVE] != 0
+            and candidate <= sequence
+            and (candidate >= anchor)
+        ):
+            anchor = candidate
+            token_start = dtypes.int64(metadata[record + CORE_TOKEN_START])
+            first_chunk = dtypes.int64(metadata[record + CORE_CHUNK_PREFIX])
+    for preceding in range(anchor, sequence):
+        preceding_length = _sequence_length(metadata, gm_sequence_lengths, preceding)
+        token_start = token_start + preceding_length
+        first_chunk = first_chunk + (preceding_length + CHUNK_SIZE - 1) // CHUNK_SIZE
+    if metadata[HEADER_FLAGS] == 3:
+        token_start = dtypes.int64(gm_sequence_lengths[sequence])
+    length = _sequence_length(metadata, gm_sequence_lengths, sequence)
+    chunks = (length + CHUNK_SIZE - 1) // CHUNK_SIZE
+    flat_chunk_start = first_chunk * heads + head * chunks
+    return (sequence, token_start, first_chunk, chunks, length, head, flat_chunk_start)
+
+
+@jit
 def _owner_loop_bounds(gm_owner_schedule, groups):
-    """A one-word view selects modulo; otherwise read this core's CSR range."""
-    begin = dtypes.int64(get_block_idx())
-    end = dtypes.int64(groups)
-    step = dtypes.int64(get_block_num())
-    if gm_owner_schedule.shape[0] > 1:
-        begin = dtypes.int64(gm_owner_schedule[get_block_idx()])
-        end = dtypes.int64(gm_owner_schedule[get_block_idx() + 1])
-        step = dtypes.int64(1)
-        if groups == 0:
-            end = begin
+    block = dtypes.int64(get_block_idx())
+    record = HEADER_WORDS + (PLAN_PERSISTENT * MAX_AIC_CORES + block) * CORE_WORDS
+    begin = dtypes.int64(gm_owner_schedule[record + CORE_WORK_BEGIN])
+    end = dtypes.int64(gm_owner_schedule[record + CORE_WORK_END])
+    step = dtypes.int64(1)
+    cores = max(dtypes.int64(gm_owner_schedule[HEADER_CORE_NUM]), 1)
+    heads = dtypes.int64(gm_owner_schedule[HEADER_QUERY_HEADS])
+    if groups > 0 and gm_owner_schedule[HEADER_BATCH] > 1 and (heads % cores == 0):
+        begin = block
+        end = groups
+        step = cores
+    elif groups == 0:
+        end = begin
     return begin, end, step
 
 
 @jit
 def _scheduled_owner(gm_owner_schedule, slot):
-    owner = dtypes.int64(slot)
-    if gm_owner_schedule.shape[0] > 1:
-        owner = dtypes.int64(gm_owner_schedule[get_block_num() + 1 + slot])
-    return owner
+    return dtypes.int64(slot)
 
 
 @jit
-def _staged_chunk_start(metadata, record, heads_per_key_head, block_idx, block_num):
+def _staged_chunk_bounds(metadata, gm_sequence_lengths, task, heads_per_key_head):
+    (
+        sequence,
+        token_start,
+        first_chunk,
+        chunks,
+        length,
+        head,
+        flat,
+    ) = _task_info(metadata, gm_sequence_lengths, task)
+    record = HEADER_WORDS + (PLAN_CHUNK * MAX_AIC_CORES + get_block_idx()) * CORE_WORDS
+    valid_prefix = dtypes.int64(metadata[record + CORE_VALID_CHUNK_PREFIX])
+    anchor = dtypes.int64(metadata[record + CORE_BEGIN_B])
+    begin = dtypes.int64(0)
+    end = dtypes.int64(0)
+    if sequence >= anchor and metadata[record + CORE_ACTIVE] != 0:
+        for preceding in range(anchor, sequence):
+            preceding_length = _sequence_length(
+                metadata, gm_sequence_lengths, preceding
+            )
+            valid_prefix = valid_prefix + max(
+                (preceding_length + CHUNK_SIZE - 1) // CHUNK_SIZE, 1
+            )
+        query_heads = dtypes.int64(metadata[HEADER_QUERY_HEADS])
+        valid_chunks = max(chunks, 1)
+        group_base = (
+            valid_prefix * query_heads + head // heads_per_key_head * valid_chunks
+        )
+        begin = max(dtypes.int64(metadata[record + CORE_WORK_BEGIN]) - group_base, 0)
+        end = min(
+            dtypes.int64(metadata[record + CORE_WORK_END]) - group_base, valid_chunks
+        )
+        begin = min(begin, valid_chunks)
+        end = max(end, begin)
+    return begin, end
+
+
+@jit
+def _chunk_task_loop_bounds(metadata, heads_per_key_head):
+    record = HEADER_WORDS + (PLAN_CHUNK * MAX_AIC_CORES + get_block_idx()) * CORE_WORDS
+    heads = dtypes.int64(metadata[HEADER_QUERY_HEADS])
+    first_group = dtypes.int64(metadata[record + CORE_BEGIN_B]) * heads + dtypes.int64(
+        metadata[record + CORE_BEGIN_N]
+    )
+    end_group = dtypes.int64(metadata[record + CORE_END_B]) * heads + dtypes.int64(
+        metadata[record + CORE_END_N]
+    )
+    if metadata[record + CORE_END_S] > 0:
+        end_group = end_group + 1
+    if metadata[record + CORE_ACTIVE] == 0:
+        end_group = first_group
+    return first_group * heads_per_key_head, end_group * heads_per_key_head
+
+
+@jit
+def _state_loop_bounds(metadata):
+    record = HEADER_WORDS + (PLAN_STATE * MAX_AIC_CORES + get_block_idx()) * CORE_WORDS
+    return (
+        dtypes.int64(metadata[record + CORE_WORK_BEGIN]),
+        dtypes.int64(metadata[record + CORE_WORK_END]),
+        dtypes.int64(1),
+    )
+
+
+@jit
+def _staged_chunk_start(
+    metadata, gm_sequence_lengths, task, heads_per_key_head, block_idx, block_num
+):
     """Identical chunk ownership in stages 1/3/4; GQA heads stay on one core."""
-    phase = metadata[record + TASK_FIRST_CHUNK]
+    sequence, token_start, first_chunk, chunks, length, head, flat = _task_info(
+        metadata, gm_sequence_lengths, task
+    )
+    phase = first_chunk
     if heads_per_key_head == 1:
-        phase = phase + metadata[record + TASK_VALUE_HEAD]
+        phase = phase + head
     return (block_idx + block_num - phase % block_num) % block_num
 
 
@@ -350,103 +741,25 @@ def _staged_reverse_owner(owner, value_parts: Constexpr[int]):
     return owner // value_parts, owner % value_parts
 
 
-_OWNER_PLAN_CACHE_SIZE = 32
-_OWNER_DEVICE_CACHE_SIZE = 16
-_OWNER_PLAN_LOCK = threading.RLock()
-_OWNER_DEVICE_PLANS = OrderedDict()
-_OWNER_PENDING_UPLOADS = []
-
-
 @dataclass(frozen=True)
 class _PersistentOwnerPlan:
-    """Immutable estimates plus optional CSR offsets and original owner IDs."""
+    """Immutable plan statistics published by AICPU; no host-built assignment."""
 
-    modulo_loads: tuple
-    loads: tuple
+    balanced: bool
+    total_weight: int
+    max_load: int
+    core_num: int
+    loads: tuple = ()
     words: tuple = ()
+    modulo_loads: tuple = ()
 
     @property
     def strategy(self):
         return "persistent" if self.balanced else "staged"
 
-    @property
-    def balanced(self):
-        return sum(self.loads) * 10 >= max(self.loads) * len(self.loads) * 9
-
-
-def _modulo_owner_loads(weights, heads, cores):
-    """Accumulate repeated head weights in O(B + C), including wraparound."""
-    rounds, remainder = divmod(heads, cores)
-    base = sum(weights) * rounds
-    delta = [0] * (cores + 1)
-    if remainder:
-        for batch, weight in enumerate(weights):
-            start = batch * remainder % cores
-            end = start + remainder
-            delta[start] += weight
-            delta[min(end, cores)] -= weight
-            if end > cores:
-                delta[0] += weight
-                delta[end - cores] -= weight
-    loads = []
-    for core in range(cores):
-        base += delta[core]
-        loads.append(base)
-    return tuple(loads)
-
-
-def _build_persistent_owner_plan(weights, heads, cores):
-    modulo = _modulo_owner_loads(weights, heads, cores)
-    original = _PersistentOwnerPlan(modulo, modulo)
-    owners = len(weights) * heads
-    # Empty sequences still transmit dht/clear padding; weights are positive.
-    # Skip sorting when modulo is sufficient, each owner already has its own
-    # core, or an indivisible owner rules out the 90% admission target.
-    # Fewer owners than cores only skips planning; admission uses balance.
-    # Planning has no owner-count ceiling.
-    if (
-        original.balanced
-        or owners < cores
-        or sum(modulo) * 10 < max(weights) * cores * 9
-    ):
-        return original
-    order = sorted(range(len(weights)), key=lambda batch: (-weights[batch], batch))
-    heap = [(0, 0, core) for core in range(cores)]
-    owner_core = bytearray(owners)
-    counts = [0] * cores
-    loads = [0] * cores
-    for batch in order:
-        weight = weights[batch]
-        for head in range(heads):
-            load, count, core = heap[0]
-            owner_core[batch * heads + head] = core
-            counts[core] += 1
-            loads[core] = load + weight
-            heapq.heapreplace(heap, (loads[core], count + 1, core))
-    # The greedy plan is admitted solely by the 90% estimated balance target.
-    if sum(loads) * 10 < max(loads) * cores * 9:
-        return original
-    offsets = [0]
-    for count in counts:
-        offsets.append(offsets[-1] + count)
-    cursor = offsets[:-1].copy()
-    owner_ids = [0] * owners
-    for batch in order:
-        for head in range(heads):
-            owner = batch * heads + head
-            core = owner_core[owner]
-            owner_ids[cursor[core]] = owner
-            cursor[core] += 1
-    return _PersistentOwnerPlan(modulo, tuple(loads), tuple(offsets + owner_ids))
-
-
-_cached_persistent_owner_plan = lru_cache(maxsize=_OWNER_PLAN_CACHE_SIZE)(
-    _build_persistent_owner_plan
-)
-
 
 def backward_schedule(metadata, heads, value_heads, core_num):
-    """Reuse validated metadata snapshots; never cache by pointer/shape alone."""
+    """Select from AICPU's fixed plan statistics; never construct a host plan."""
     if (
         isinstance(core_num, bool)
         or not isinstance(core_num, int)
@@ -464,64 +777,36 @@ def backward_schedule(metadata, heads, value_heads, core_num):
     ):
         raise ValueError("value_heads must be a positive multiple of query heads")
     info = metadata_host_info(metadata)
-    if info.header[HEADER_VALUE_HEADS] != value_heads:
-        raise ValueError("schedule value heads do not match metadata")
-    key = (heads, value_heads, core_num)
-    with _OWNER_PLAN_LOCK:
-        cached = getattr(metadata, "_kda_backward_owner_plan", None)
-        if cached is not None and cached[0] is info and cached[1] == key:
-            return cached[2]
-        ratio = value_heads // heads
-        weights = tuple(max(chunks, 1) * ratio for _, _, chunks, _ in info.sequences)
-        plan = _cached_persistent_owner_plan(weights, heads, core_num)
-        metadata._kda_backward_owner_plan = (info, key, plan)
-        return plan
+    header = info.header
+    if (
+        header[HEADER_QUERY_HEADS] != heads
+        or header[HEADER_VALUE_HEADS] != value_heads
+        or header[HEADER_CORE_NUM] != core_num
+    ):
+        raise ValueError("schedule dimensions or core count do not match metadata")
+    cached = getattr(metadata, "_kda_backward_owner_plan", None)
+    if cached is not None and cached[0] is info:
+        return cached[1]
+    summary = HEADER_PLAN_SUMMARIES + PLAN_PERSISTENT * PLAN_SUMMARY_WORDS
+    plan = _PersistentOwnerPlan(
+        bool(header[HEADER_PERSIST_BALANCED]),
+        header[summary + PLAN_TOTAL_WEIGHT],
+        header[summary + PLAN_MAX_LOAD],
+        core_num,
+    )
+    metadata._kda_backward_owner_plan = (info, plan)
+    return plan
 
 
 def owner_schedule_for_launch(metadata, heads, value_heads, core_num, staged):
-    """Upload immutable CSR only for selected persistent plans; reuse across streams."""
-    if staged:
-        return metadata[:1]
-    plan = backward_schedule(metadata, heads, value_heads, core_num)
-    if not plan.words:
-        # Shape, not contents, is the device-side modulo sentinel. No allocation
-        # or host-to-device copy is needed, and metadata itself is not changed.
-        return metadata[:1]
-    if metadata.device.type not in {"npu", "privateuseone"}:
-        return torch.tensor(plan.words, dtype=torch.int32, device=metadata.device)
-    with torch.npu.device(metadata.device), _OWNER_PLAN_LOCK:
-        stream = torch.npu.current_stream(metadata.device)
-        key = (str(metadata.device), id(plan))
-        entry = _OWNER_DEVICE_PLANS.get(key)
-        if entry is None:
-            source = torch.tensor(plan.words, dtype=torch.int32, pin_memory=True)
-            table = source.to(metadata.device, non_blocking=True)
-            ready = torch.npu.Event()
-            ready.record(stream)
-            # Keep the source until DMA completes, even if the LRU is evicted.
-            _OWNER_PENDING_UPLOADS.append((metadata.device, ready, source))
-            entry = (plan, table, ready)
-            _OWNER_DEVICE_PLANS[key] = entry
-            while len(_OWNER_DEVICE_PLANS) > _OWNER_DEVICE_CACHE_SIZE:
-                _OWNER_DEVICE_PLANS.popitem(last=False)
-        _OWNER_DEVICE_PLANS.move_to_end(key)
-        _, table, ready = entry
-        stream.wait_event(ready)
-        table.record_stream(stream)
-        _OWNER_PENDING_UPLOADS[:] = [
-            item for item in _OWNER_PENDING_UPLOADS if not item[1].query()
-        ]
-        return table
+    """The fixed metadata tensor itself is the per-core schedule."""
+    backward_schedule(metadata, heads, value_heads, core_num)
+    return metadata
 
 
 def clear_schedule_caches():
-    with _OWNER_PLAN_LOCK:
-        for device, event, _ in _OWNER_PENDING_UPLOADS:
-            with torch.npu.device(device):
-                event.synchronize()
-        _OWNER_PENDING_UPLOADS.clear()
-        _OWNER_DEVICE_PLANS.clear()
-        _cached_persistent_owner_plan.cache_clear()
+    """ABI v2 keeps no host-side plan or device table to release."""
+    pass
 
 
 atexit.register(clear_schedule_caches)
@@ -535,10 +820,8 @@ def backward_chunk_paths(metadata, query_heads, value_heads, block_size, staged=
     # Masked storage handles tails and unsupported full-chunk epilogues.
     needs_masked_chunks = not use_full_chunks or block_size != CHUNK_SIZE
     if use_full_chunks and block_size == CHUNK_SIZE:
-        info = metadata_host_info(metadata)
-        needs_masked_chunks = any(
-            length == 0 or length % CHUNK_SIZE != 0
-            for _, length, _, _ in info.sequences
+        needs_masked_chunks = bool(
+            metadata_host_info(metadata).header[HEADER_HAS_MASKED]
         )
     return use_full_chunks, needs_masked_chunks
 
@@ -547,8 +830,17 @@ def backward_gradient_slots(metadata, value_heads, core_num, staged):
     """Persistent reuses per-core slots; staged retains every chunk and empty task."""
     if not staged:
         return core_num
-    info = metadata_host_info(metadata)
-    return sum(chunks + 1 for _, _, chunks, _ in info.sequences) * value_heads
+    return metadata_host_info(metadata).header[HEADER_GRADIENT_SLOTS]
+
+
+@lru_cache(maxsize=16)
+def _metadata_core_num(device):
+    with torch.npu.device(device):
+        info = get_platform_info(stream=torch.npu.current_stream(device))
+        cores = int(info.cube_core_num)
+        if cores < 1:
+            raise RuntimeError("device reports no Cube cores")
+        return min(cores, MAX_ACTIVE_AIC_CORES)
 
 
 def build_packaged_aicpu(output, target):
@@ -556,7 +848,7 @@ def build_packaged_aicpu(output, target):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     compiled = compile_aicpu_kernel(
-        flash_kda_grad_metadata_kernel,
+        flash_kda_grad_meta,
         workdir=str(output),
         launch_mode="interface",
         npu_arch=target,
@@ -565,7 +857,7 @@ def build_packaged_aicpu(output, target):
     manifest = dict(
         schema=1,
         target=target,
-        name=flash_kda_grad_metadata_kernel.fn.__name__,
+        name=flash_kda_grad_meta.fn.__name__,
         launch_mode="interface",
         metadata_abi=ABI_VERSION,
         binary=binary.name,
@@ -591,7 +883,7 @@ def _load_packaged_kernel():
         # _get_compiled_kernel() 现编，require 只约束算子二进制本身。
         return None
     manifest = json.loads((root / "manifest.json").read_text())
-    expected_name = flash_kda_grad_metadata_kernel.fn.__name__
+    expected_name = flash_kda_grad_meta.fn.__name__
     if (
         manifest.get("schema") != 1
         or manifest.get("name") != expected_name
@@ -619,7 +911,7 @@ def _load_packaged_kernel():
         )
     return CompiledAicpuKernel(
         str(binary),
-        flash_kda_grad_metadata_kernel.spec,
+        flash_kda_grad_meta.spec,
         name=expected_name,
         launch_mode="interface",
     )
@@ -629,12 +921,18 @@ def _get_compiled_kernel():
     global _COMPILED
     with _COMPILE_LOCK:
         if _COMPILED is None:
-            _COMPILED = _load_packaged_kernel()
-        if _COMPILED is None:
-            workdir = tempfile.mkdtemp(prefix="flash_kda_grad_metadata_aicpu_")
-            _COMPILED = compile_aicpu_kernel(
-                flash_kda_grad_metadata_kernel, workdir=workdir, launch_mode="interface"
-            )
+            if not callable(getattr(CompiledAicpuKernel, "_launch_arguments", None)):
+                raise RuntimeError(
+                    "FlashKDA backward metadata requires a cannbotdsl runtime "
+                    "with AICPU Tensor launch support"
+                )
+            compiled = _load_packaged_kernel()
+            if compiled is None:
+                workdir = tempfile.mkdtemp(prefix="flash_kda_grad_metadata_aicpu_")
+                compiled = compile_aicpu_kernel(
+                    flash_kda_grad_meta, workdir=workdir, launch_mode="interface"
+                )
+            _COMPILED = compiled
         return _COMPILED
 
 
@@ -715,7 +1013,7 @@ def flash_kda_grad_metadata(
     headdim_v: int = 128,
     layout: str = "TND",
 ) -> torch.Tensor:
-    """Build int32 task records from explicit dimensions and sequence lengths.
+    """Build fixed-capacity int32 core plans from dimensions and sequence lengths.
 
     seqlens is storage length S for BNSD/BSND and total tokens T for TND.
     TND requires cu_seqlens [B+1]; BNSD/BSND accept seqused [B], with None
@@ -734,9 +1032,11 @@ def flash_kda_grad_metadata(
         headdim_v,
         layout,
     )
+    core_num = _metadata_core_num(str(device))
     result = _TENSOR_CACHE.get_or_create(
         (
             str(device),
+            core_num,
             layout,
             batch_size,
             n_heads_qk,
@@ -756,10 +1056,37 @@ def flash_kda_grad_metadata(
             seqlens,
             layout == "TND",
             seqused=seqused,
+            n_heads_qk=n_heads_qk,
+            core_num=core_num,
         ),
     )
     wait_metadata_ready(result)
     return result
+
+
+def _launch_metadata_kernel(
+    compiled, stream_handle, *, cu_seqlens, seqused, metadata, **attributes
+):
+    """Pass Tensor descriptors to the framework until it resolves GM addresses."""
+    # The caller holds _COMPILE_LOCK. Absent optional arguments are null GM
+    # pointers and must be excluded from the explicit profiling roles.
+    compiled.profile = ProfileSpec(
+        name="kdag_meta",
+        op_type="kdag_meta",
+        inputs=tuple(
+            name
+            for name, tensor in (("cu_seqlens", cu_seqlens), ("seqused", seqused))
+            if tensor is not None
+        ),
+        outputs=("metadata",),
+    )
+    return compiled.launch(
+        stream_handle,
+        cu_seqlens=0 if cu_seqlens is None else cu_seqlens,
+        seqused=0 if seqused is None else seqused,
+        metadata=metadata,
+        **attributes,
+    )
 
 
 def _launch_metadata(
@@ -772,13 +1099,23 @@ def _launch_metadata(
     is_packed,
     *,
     seqused=None,
+    n_heads_qk=None,
+    core_num=None,
 ):
     """Submit the AICPU task and retain its allocator and executable lifetimes."""
     with torch.npu.device(device), _COMPILE_LOCK:
+        if is_capturing():
+            raise ValueError(
+                "generate backward metadata with the same length tensors before capture"
+            )
         device_index = torch.npu.current_device()
         stream = torch.npu.current_stream(device_index)
+        if n_heads_qk is None:
+            n_heads_qk = value_heads
+        if core_num is None:
+            core_num = _metadata_core_num(str(device))
         metadata = torch.empty(capacity, dtype=torch.int32, device=device)
-        # Raw-pointer launches do not themselves extend tensor allocator lifetimes.
+        # Keep the asynchronous metadata buffers alive on the launch stream.
         if cu_seqlens is not None:
             cu_seqlens.record_stream(stream)
         if seqused is not None:
@@ -787,14 +1124,17 @@ def _launch_metadata(
         ready = torch.npu.Event()
         _PENDING_EVENTS[:] = [event for event in _PENDING_EVENTS if not event.query()]
         try:
-            _get_compiled_kernel().launch(
+            _launch_metadata_kernel(
+                _get_compiled_kernel(),
                 current_raw_stream(device_index),
-                cu_seqlens=0 if cu_seqlens is None else cu_seqlens.data_ptr(),
-                seqused=0 if seqused is None else seqused.data_ptr(),
-                metadata=metadata.data_ptr(),
+                cu_seqlens=cu_seqlens,
+                seqused=seqused,
+                metadata=metadata,
                 capacity=capacity,
                 batch=batch,
+                query_heads=n_heads_qk,
                 value_heads=value_heads,
+                core_num=core_num,
                 storage_length=storage_length,
                 has_cu=int(cu_seqlens is not None),
                 has_seqused=int(seqused is not None),
@@ -822,7 +1162,15 @@ def wait_metadata_ready(metadata):
         stream = torch.npu.current_stream(torch.npu.current_device())
         ready = getattr(metadata, "_kda_metadata_ready_event", None)
         if ready is not None:
-            stream.wait_event(ready)
+            if is_capturing():
+                # An eager producer's event cannot be inserted into a graph
+                # wait node. A completed producer needs no stream wait.
+                if not ready.query():
+                    raise ValueError(
+                        "backward metadata generation must complete before capture"
+                    )
+            else:
+                stream.wait_event(ready)
         metadata.record_stream(stream)
 
 

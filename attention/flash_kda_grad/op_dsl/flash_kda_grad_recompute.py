@@ -538,14 +538,15 @@ class _Matmul:
 
     @jit
     def load_inverse(self, inverse, rows):
-        # The retained triangular inverse is BF16. Clear invalid tail rows
-        # before a full 64x64 Cube load; never read beyond the valid source.
+        # Only the valid rows AND columns of a tail inverse are defined.
+        # Clear the whole L1 tile, then copy its valid square. Reading the
+        # unused GM columns can propagate NaN padding through NaN * 0 GEMMs.
         if rows < C:
             self.zero_fp16_l1(self.resident_inv_l1)
             # Finish the fill before DMA writes the retained inverse into L1.
             cube_sync_pipe(PIPE.MTE2)
         source = tile_slice(inverse, (C, C), (0, 0))
-        mem_copy(self.resident_inv_l1[:rows, None], source[:rows, None])
+        mem_copy(self.resident_inv_l1[:rows, :rows], source[:rows, :rows])
 
     @jit
     def correct_values(self, state):
@@ -817,6 +818,7 @@ def recompute_tracks(
     a_log,
     bias,
     metadata,
+    gm_sequence_lengths,
     w,
     u,
     v_new,
@@ -836,7 +838,9 @@ def recompute_tracks(
 ):
     part = get_subblock_id()
     heads_per_key_head = v.shape[1] // q.shape[1]
-    task_count = (metadata.shape[0] - _metadata.HEADER_WORDS) // _metadata.TASK_WORDS
+    task_count = dtypes.int64(metadata[_metadata.HEADER_BATCH]) * dtypes.int64(
+        metadata[_metadata.HEADER_VALUE_HEADS]
+    )
     if (
         metadata[_metadata.HEADER_STATUS] != _metadata.STATUS_OK
         or metadata[_metadata.HEADER_MAGIC] != _metadata.MAGIC
@@ -862,15 +866,19 @@ def recompute_tracks(
             prep.use_gate_in_kernel = fused_gate
             prep.has_lower_bound = softplus == 0
             prep.fused_beta = fused_beta
-            record = (
-                _metadata.HEADER_WORDS
-                + (owner * heads_per_key_head + local_head) * _metadata.TASK_WORDS
+            (
+                sequence,
+                compact_start,
+                first_chunk,
+                chunks,
+                length,
+                head,
+                flat_chunk_start,
+            ) = _metadata._task_info(
+                metadata,
+                gm_sequence_lengths,
+                owner * heads_per_key_head + local_head,
             )
-            sequence = metadata[record + _metadata.TASK_SEQUENCE]
-            head = metadata[record + _metadata.TASK_VALUE_HEAD]
-            length = metadata[record + _metadata.TASK_LENGTH]
-            compact_start = metadata[record + _metadata.TASK_COMPACT_TOKEN_START]
-            chunks = metadata[record + _metadata.TASK_CHUNKS]
             batch, origin, state_batch, state_base = (
                 0,
                 compact_start,
@@ -1200,6 +1208,7 @@ def _recompute_staged_states(
     v_new,
     initial_state,
     metadata,
+    gm_sequence_lengths,
     padded,
     has_initial_state,
     task_count,
@@ -1216,12 +1225,15 @@ def _recompute_staged_states(
     for owner in range(begin, end, step):
         recurrence = _StagedState(value_rows, operands, result, resources)
         task, value_part = _metadata._staged_reverse_owner(owner, (D // value_rows))
-        record = _metadata.HEADER_WORDS + task * _metadata.TASK_WORDS
-        sequence = metadata[record + _metadata.TASK_SEQUENCE]
-        head = metadata[record + _metadata.TASK_VALUE_HEAD]
-        length = metadata[record + _metadata.TASK_LENGTH]
-        chunks = metadata[record + _metadata.TASK_CHUNKS]
-        origin = metadata[record + _metadata.TASK_COMPACT_TOKEN_START]
+        (
+            sequence,
+            origin,
+            first_chunk,
+            chunks,
+            length,
+            head,
+            flat_chunk_start,
+        ) = _metadata._task_info(metadata, gm_sequence_lengths, task)
         batch, state_batch, state_base = 0, 0, origin // C + sequence
         if padded:
             batch, origin, state_batch, state_base = sequence, 0, sequence, 0
@@ -1345,6 +1357,7 @@ def recompute_staged_tracks(
     a_log,
     bias,
     metadata,
+    gm_sequence_lengths,
     w,
     u,
     v_new,
@@ -1370,7 +1383,9 @@ def recompute_staged_tracks(
     """
     part, block, cores = get_subblock_id(), get_block_idx(), get_block_num()
     heads_per_key_head = v.shape[1] // q.shape[1]
-    task_count = (metadata.shape[0] - _metadata.HEADER_WORDS) // _metadata.TASK_WORDS
+    task_count = dtypes.int64(metadata[_metadata.HEADER_BATCH]) * dtypes.int64(
+        metadata[_metadata.HEADER_VALUE_HEADS]
+    )
     if (
         metadata[_metadata.HEADER_STATUS] != _metadata.STATUS_OK
         or metadata[_metadata.HEADER_MAGIC] != _metadata.MAGIC
@@ -1392,18 +1407,26 @@ def recompute_staged_tracks(
         caches = _Caches(part)
         decay = Buffer(MemLoc.UB, dtypes.float32, make_layout((HALF,)))
         for task in range(task_count):
-            record = _metadata.HEADER_WORDS + task * _metadata.TASK_WORDS
-            sequence = metadata[record + _metadata.TASK_SEQUENCE]
-            head = metadata[record + _metadata.TASK_VALUE_HEAD]
-            length = metadata[record + _metadata.TASK_LENGTH]
-            chunks = metadata[record + _metadata.TASK_CHUNKS]
-            origin = metadata[record + _metadata.TASK_COMPACT_TOKEN_START]
+            (
+                sequence,
+                origin,
+                first_chunk,
+                chunks,
+                length,
+                head,
+                flat_chunk_start,
+            ) = _metadata._task_info(metadata, gm_sequence_lengths, task)
             batch = 0
             if padded:
                 batch, origin = sequence, 0
             stop = origin + length
             first = _metadata._staged_chunk_start(
-                metadata, record, heads_per_key_head, block, cores
+                metadata,
+                gm_sequence_lengths,
+                task,
+                heads_per_key_head,
+                block,
+                cores,
             )
             prep.sequence_length = length
             prep.cache_writer = caches
@@ -1448,7 +1471,8 @@ def recompute_staged_tracks(
                 cube.compute_u_pre_and_w(prep, None)
         if padded:
             for task in range(block, task_count, cores):
-                record = _metadata.HEADER_WORDS + task * _metadata.TASK_WORDS
+                # (sequence, token_start, first_chunk, chunks, length, head, flat)
+                padded_info = _metadata._task_info(metadata, gm_sequence_lengths, task)
                 _clear_padded_caches(
                     w,
                     u,
@@ -1456,9 +1480,9 @@ def recompute_staged_tracks(
                     qg,
                     kg,
                     gamma,
-                    metadata[record + _metadata.TASK_SEQUENCE],
-                    metadata[record + _metadata.TASK_VALUE_HEAD],
-                    metadata[record + _metadata.TASK_LENGTH],
+                    padded_info[0],
+                    padded_info[5],
+                    padded_info[4],
                     v.shape[2],
                     part,
                     caches.ub_cast_bf16,
@@ -1482,6 +1506,7 @@ def recompute_staged_tracks(
                 v_new,
                 initial_state,
                 metadata,
+                gm_sequence_lengths,
                 padded,
                 has_initial_state,
                 task_count,
@@ -1501,6 +1526,7 @@ def recompute_staged_tracks(
                 v_new,
                 initial_state,
                 metadata,
+                gm_sequence_lengths,
                 padded,
                 has_initial_state,
                 task_count,

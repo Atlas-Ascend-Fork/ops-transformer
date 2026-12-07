@@ -30,7 +30,6 @@ if __package__:
         MAGIC,
         STATUS_OK,
         SUPPORTED_HEAD_DIM,
-        TASK_WORDS,
         metadata_capacity,
     )
 else:
@@ -49,7 +48,6 @@ else:
         MAGIC,
         STATUS_OK,
         SUPPORTED_HEAD_DIM,
-        TASK_WORDS,
         metadata_capacity,
     )
 
@@ -229,20 +227,22 @@ def _validate_input_structure(inputs):
         or inputs.metadata.dtype != torch.int32
         or (inputs.metadata.device != inputs.q.device)
         or (not inputs.metadata.is_contiguous())
-        or (inputs.metadata.numel() - HEADER_WORDS) % (TASK_WORDS * value_heads)
+        or inputs.metadata.numel() != metadata_capacity(1, 1)
     ):
-        raise ValueError("metadata must use the backward int32 task ABI")
-    batch = (inputs.metadata.numel() - HEADER_WORDS) // (TASK_WORDS * value_heads)
-    if batch < 1 or inputs.metadata.numel() != metadata_capacity(batch, value_heads):
-        raise ValueError("metadata task count is invalid")
-    if inputs.layout != "TND" and batch != inputs.q.shape[0]:
-        raise ValueError("metadata batch does not match padded inputs")
-    return BackwardInputShape(batch, value_heads, qk_heads, storage_length)
+        raise ValueError("metadata must use the fixed backward uint32 schedule ABI")
+    # ABI v2 keeps the batch only in the fixed header; structure checks must not
+    # read device metadata, so the batch is resolved with the host snapshot.
+    return BackwardInputShape(None, value_heads, qk_heads, storage_length)
 
 
 def _validate_saved_cache_contract(inputs, shape, host_info):
     batch, value_heads, qk_heads, storage_length = shape
     metadata_header = host_info.header
+    batch = metadata_header[HEADER_BATCH]
+    if batch < 1:
+        raise ValueError("metadata batch is invalid")
+    if inputs.layout != "TND" and batch != inputs.q.shape[0]:
+        raise ValueError("metadata batch does not match padded inputs")
     if (
         metadata_header[HEADER_MAGIC] != MAGIC
         or metadata_header[HEADER_ABI_VERSION] != ABI_VERSION
@@ -252,8 +252,7 @@ def _validate_saved_cache_contract(inputs, shape, host_info):
         raise ValueError(f"backward metadata status {metadata_header[HEADER_STATUS]}")
     metadata_flags = metadata_header[HEADER_FLAGS]
     if (
-        metadata_header[HEADER_BATCH] != batch
-        or metadata_header[HEADER_VALUE_HEADS] != value_heads
+        metadata_header[HEADER_VALUE_HEADS] != value_heads
         or metadata_header[HEADER_STORAGE_LENGTH] != storage_length
         or (metadata_flags not in (0, 1, 3))
         or (bool(metadata_flags & 2) != (inputs.layout == "TND"))
@@ -362,10 +361,26 @@ def _validate_saved_cache_contract(inputs, shape, host_info):
         raise ValueError("allow_neg_eigval requires activated beta")
     if inputs.lower_bound is not None and (not -5.0 <= inputs.lower_bound < 0.0):
         raise ValueError("lower_bound must be None or in [-5, 0)")
+    # These inputs are read from GM in the selected path. Preserve strides
+    # on outer axes and reject a non-unit innermost stride before launch.
+    read_tensors = ("q", "k", "v", "Aqk", "Akk")
+    if inputs.disable_recompute:
+        read_tensors += ("chunk_states", "w", "v_new", "qg", "kg", "g_cumsum")
+    # TND scalar caches were checked in their public [N, T] layout.
+    if inputs.layout != "TND":
+        if inputs.use_qk_l2norm_in_kernel:
+            read_tensors += ("q_rstd", "k_rstd")
+        if inputs.use_beta_sigmoid_in_kernel:
+            read_tensors += ("beta_sigmoid",)
+    for name in read_tensors:
+        stride = getattr(inputs, name).stride(-1)
+        if stride != 1:
+            raise ValueError(f"{name} must have last-dimension stride 1, got {stride}")
+    return batch
 
 
 def _validate_state_backward_inputs(
-    *, aqk, qg, kg, w, v_new, g_cumsum, chunk_states, layout, metadata
+    *, aqk, qg, kg, w, v_new, g_cumsum, chunk_states, layout, metadata, host_info=None
 ):
     """Check physical cache views before allocating state workspaces."""
     if layout not in ("TND", "BNSD", "BSND"):
@@ -384,12 +399,14 @@ def _validate_state_backward_inputs(
         or metadata.dtype != torch.int32
         or metadata.device != qg.device
         or not metadata.is_contiguous()
-        or (metadata.numel() - HEADER_WORDS) % (TASK_WORDS * heads)
+        or metadata.numel() != metadata_capacity(1, 1)
     ):
         raise ValueError("backward metadata ABI is invalid")
-    batch = (metadata.numel() - HEADER_WORDS) // (TASK_WORDS * heads)
-    if batch < 1 or metadata.numel() != metadata_capacity(batch, heads):
-        raise ValueError("backward metadata task count is invalid")
+    if host_info is None:
+        raise ValueError("state backward inputs require a metadata snapshot")
+    batch = host_info.header[HEADER_BATCH]
+    if batch < 1:
+        raise ValueError("metadata batch is invalid")
     if not is_tnd and qg.shape[0] != batch:
         raise ValueError("physical qg batch does not match metadata")
     physical_matrix_shape = (

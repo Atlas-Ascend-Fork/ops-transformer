@@ -525,7 +525,8 @@ def npu(
         grads = golden.staged_backward(
             q, k, v, g, beta, do, dht, cache, A_log=A_log, dt_bias=cache_bias, **common
         )
-        return golden.restore_bias_gradient(grads, dt_bias)
+        grads = golden.restore_bias_gradient(grads, dt_bias)
+        return golden.without_initial_state_gradient(grads)
 
     bwd, bwd_metadata = _load_operator()
     use_fwd = str(cache_source).lower() == "fwd"

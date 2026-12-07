@@ -70,6 +70,7 @@ from cannbotdsl.tensor import tile_slice
 if __package__:
     from .flash_kda_grad_state import _promote_state_row
     from .flash_kda_grad_metadata import _owner_loop_bounds, _scheduled_owner
+    from . import flash_kda_grad_metadata as _metadata
     from .flash_kda_grad_buffer import (
         BF16_ELEMENT_BYTES,
         CAUSAL_BATCH_ROWS,
@@ -91,21 +92,18 @@ if __package__:
     from .flash_kda_grad_metadata import (
         ABI_VERSION,
         HEADER_ABI_VERSION,
+        HEADER_BATCH,
         HEADER_MAGIC,
         HEADER_STATUS,
-        HEADER_WORDS,
+        HEADER_VALUE_HEADS,
         MAGIC,
         MAX_AIC_CORES,
         STATUS_OK,
-        TASK_COMPACT_TOKEN_START,
-        TASK_LENGTH,
-        TASK_SEQUENCE,
-        TASK_VALUE_HEAD,
-        TASK_WORDS,
     )
 else:
     from flash_kda_grad_state import _promote_state_row
     from flash_kda_grad_metadata import _owner_loop_bounds, _scheduled_owner
+    import flash_kda_grad_metadata as _metadata
     from flash_kda_grad_buffer import (
         BF16_ELEMENT_BYTES,
         CAUSAL_BATCH_ROWS,
@@ -127,17 +125,13 @@ else:
     from flash_kda_grad_metadata import (
         ABI_VERSION,
         HEADER_ABI_VERSION,
+        HEADER_BATCH,
         HEADER_MAGIC,
         HEADER_STATUS,
-        HEADER_WORDS,
+        HEADER_VALUE_HEADS,
         MAGIC,
         MAX_AIC_CORES,
         STATUS_OK,
-        TASK_COMPACT_TOKEN_START,
-        TASK_LENGTH,
-        TASK_SEQUENCE,
-        TASK_VALUE_HEAD,
-        TASK_WORDS,
     )
 
 
@@ -186,8 +180,8 @@ def _finish_deterministic_gate_gradients(dA, dBias, fused_gate, has_bias):
             )
             heads = dtypes.int64(dA.shape[0] // (1 + 2 * get_block_num()))
             writers = dtypes.int64(2 * get_block_num())
-            first = 2 * get_block_idx() + get_subblock_id()
-            for head in range(first, heads, 2 * get_block_num()):
+            first = get_subblock_dim() * get_block_idx() + get_subblock_id()
+            for head in range(first, heads, get_subblock_dim() * get_block_num()):
                 for writer in range(writers):
                     row = (writer + 1) * heads + head
                     mem_copy(
@@ -201,9 +195,48 @@ def _finish_deterministic_gate_gradients(dA, dBias, fused_gate, has_bias):
                 _reduce_deterministic_parameter_bins(
                     partials, alog_partials, total, alog, writers
                 )
-                mem_copy(tile_slice(dA, (1, 8), (head, 0)), alog)
+                mem_copy(tile_slice(dA, (1, 8), (heads + head, 0)), alog)
                 if has_bias:
                     mem_copy(tile_slice(dBias, (1, 128), (head, 0)), total)
+
+            # Keep the original per-head parallel reduction. Its finished values
+            # occupy the first partial-bin rows, outside the public output prefix.
+            # All producers must finish before another AIV reads their bins.
+            # Both producer and consumer are vector operations, so synchronize AIVs.
+            vec_sync_all()
+            vec_sync_block_arrive(PIPE.MTE3, 0, mode=0)
+            vec_sync_block_wait(PIPE.S, 0, mode=0)
+            onchip_rewind(reset_sync_id=True)
+            compact = Buffer(MemLoc.UB, dtypes.float32, make_layout((64,)))
+            scalar = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, 8)))
+            first_head = (get_subblock_dim() * get_block_idx() + get_subblock_id()) * 16
+            # A whole 64-byte block belongs to one AIV: adjacent writers never
+            # share a GM write block, even for a final group with fewer heads.
+            for start in range(
+                first_head, heads, 16 * get_subblock_dim() * get_block_num()
+            ):
+                with vf(mode="simd"):
+                    full = create_mask(pattern="all")
+                    vstore(compact, 0, vdups(0.0, dtypes.float32, mask=full), full)
+                for lane in range(16):
+                    head = start + lane
+                    if head < heads:
+                        mem_copy(scalar, tile_slice(dA, (1, 8), (heads + head, 0)))
+                        with vf(mode="simd"):
+                            vmem_bar()
+                            full = create_mask(pattern="all")
+                            before, _ = update_mask(lane, elem_bits=32)
+                            through, _ = update_mask(lane + 1, elem_bits=32)
+                            previous = vload(compact, 0)
+                            value = vload_broadcast(scalar, 0)
+                            packed = vselect(value, previous, cond_mask=through)
+                            packed = vselect(previous, packed, cond_mask=before)
+                            vstore(compact, 0, packed, full)
+                # Padding stays inside the workspace; callers see only [heads].
+                mem_copy(
+                    dA.view(dA.shape[0] * dA.shape[1])[start : start + 16],
+                    compact[:16],
+                )
 
 
 @jit
@@ -297,8 +330,14 @@ class ChunkGradientVector(ChunkWorkspace):
         wy_residual: Constexpr[int] = -1,
         valid_rows: dtypes.int64 = CHUNK_SIZE // 2,
         resident=None,
+        column_limit: dtypes.int64 = CHUNK_SIZE,
     ):
-        """Copy up to 32 live rows per AIV, preserving strides and zeroing the tail."""
+        """Copy up to 32 live rows per AIV, preserving strides and zeroing the tail.
+
+        ``column_limit`` masks the cache columns a tail chunk never wrote. Those
+        columns are not public cache values, so a downstream Cube product must
+        not consume them even when the row itself is live.
+        """
         rows = CHUNK_SIZE // 2
         if const_expr(gm_source.dtype == dtypes.bfloat16):
             write = from_tensor(
@@ -308,6 +347,32 @@ class ChunkGradientVector(ChunkWorkspace):
             read = from_tensor(
                 self.value_output.next_read(), layout=make_layout((rows, width))
             )
+            if const_expr(width == CHUNK_SIZE):
+                if column_limit < CHUNK_SIZE:
+                    # Invalid inverse columns are not public cache values.
+                    with vf(mode="simd"):
+                        full = create_mask(pattern="all")
+                        live, _ = update_mask(column_limit, elem_bits=32)
+                        zero = vdups(0.0, dtypes.float32, mask=full)
+                        for row in range(rows):
+                            value = vcast(
+                                vload_unpack(
+                                    read,
+                                    row * width,
+                                    unpack_mode=UnpackMode.B16_TO_B32,
+                                ),
+                                dtypes.float32,
+                                mask=full,
+                            )
+                            value = vselect(value, zero, cond_mask=live)
+                            vstore_pack(
+                                read,
+                                row * width,
+                                vcast(value, dtypes.bfloat16, mask=full),
+                                full,
+                                pack_mode=PackMode.B32_TO_B16,
+                            )
+                        vmem_bar("vst_vld")
             mem_copy(
                 tile_slice(gm_destination, (rows, width), (destination_row // rows, 0)),
                 read,
@@ -2771,6 +2836,7 @@ def _run_single_chunk_gate_sensitivity(
     gm_do,
     gm_dht,
     gm_metadata,
+    gm_sequence_lengths,
     gm_dA,
     gm_d_beta,
     gm_raw_gate,
@@ -2794,7 +2860,9 @@ def _run_single_chunk_gate_sensitivity(
     # for these tasks. The fused path keeps the recompute track owner.
     # The initialization handoff publishes dA zeroing before either phase.
     sensitivity = SingleChunkGateSensitivity(round_raw_gate=round_raw_gate)
-    task_count = (gm_metadata.shape[0] - HEADER_WORDS) // TASK_WORDS
+    task_count = dtypes.int64(gm_metadata[HEADER_BATCH]) * dtypes.int64(
+        gm_metadata[HEADER_VALUE_HEADS]
+    )
     if (
         gm_metadata[HEADER_STATUS] != STATUS_OK
         or gm_metadata[HEADER_MAGIC] != MAGIC
@@ -2817,11 +2885,15 @@ def _run_single_chunk_gate_sensitivity(
             owner = _scheduled_owner(gm_owner_schedule, slot)
         for local_head in range(tasks_per_owner):
             task = owner * tasks_per_owner + local_head
-            record = HEADER_WORDS + task * TASK_WORDS
-            sequence = gm_metadata[record + TASK_SEQUENCE]
-            head = gm_metadata[record + TASK_VALUE_HEAD]
-            length = gm_metadata[record + TASK_LENGTH]
-            compact_start = gm_metadata[record + TASK_COMPACT_TOKEN_START]
+            (
+                sequence,
+                compact_start,
+                first_chunk,
+                chunks,
+                length,
+                head,
+                flat_chunk_start,
+            ) = _metadata._task_info(gm_metadata, gm_sequence_lengths, task)
             if length > 0 and length <= CHUNK_SIZE:
                 qk_head = head // heads_per_key_head
                 token_batch = 0

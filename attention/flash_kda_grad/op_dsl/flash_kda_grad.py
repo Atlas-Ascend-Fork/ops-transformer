@@ -43,7 +43,6 @@ if __package__:
         wait_metadata_ready,
         HEADER_WORDS,
         MAX_AIC_CORES,
-        TASK_WORDS,
     )
     from . import flash_kda_grad_metadata as _metadata
 else:
@@ -67,7 +66,6 @@ else:
         wait_metadata_ready,
         HEADER_WORDS,
         MAX_AIC_CORES,
-        TASK_WORDS,
     )
     import flash_kda_grad_metadata as _metadata
 
@@ -203,6 +201,8 @@ class _WorkspaceLease:
 
     def empty(self, shape, dtype):
         shape = tuple(shape)
+        if self.pool is None:
+            return torch.empty(shape, dtype=dtype, device=self.entry.device)
         key = (self.position, shape, dtype)
         self.position += 1
         tensor = self.entry.tensors.get(key)
@@ -240,6 +240,11 @@ class WorkspacePool:
     def acquire(self, ref, key):
         with torch.npu.device(ref.device), self.lock:
             stream = torch.npu.current_stream(torch.npu.current_device())
+            if _metadata.is_capturing():
+                # Allocate from the graph's private pool. Eager scratch can be
+                # recycled independently while a captured graph still uses it.
+                yield _WorkspaceLease(None, _WorkspaceEntry(ref.device), stream)
+                return
             key = (str(ref.device), int(stream.npu_stream), *key)
             entry = self.entries.get(key)
             if entry is None:
@@ -336,6 +341,7 @@ def _prepare_state_backward(
     final_state_gradient: torch.Tensor,
     layout: str,
     metadata: torch.Tensor,
+    sequence_lengths: torch.Tensor,
     scale: float,
     core_num: int = 1,
     _workspace=None,
@@ -354,6 +360,7 @@ def _prepare_state_backward(
         chunk_states=chunk_states,
         layout=layout,
         metadata=metadata,
+        host_info=_metadata.metadata_host_info(metadata),
     )
     is_tnd = layout == "TND"
     device = qg.device
@@ -381,7 +388,7 @@ def _prepare_state_backward(
     terminal_gradient = final_state_gradient
 
     # Staged owners exchange all chunks through GM. One additional slot per
-    # task keeps empty sequences and TASK_FLAT_CHUNK_START + task collision-free.
+    # task keeps empty sequences and the decoded flat chunk start collision-free.
     gradient_slots = (
         _gradient_slots
         if _gradient_slots is not None
@@ -398,6 +405,8 @@ def _prepare_state_backward(
     d_gate_last = torch.empty(
         (gradient_slots, 1, SUPPORTED_HEAD_DIM), dtype=torch.float32, device=device
     )
+    # Persistent chunks share this GM buffer for their state-gradient handoff.
+    # The kernel only publishes the final dh0 when an initial state was supplied.
     dh0 = torch.empty(
         (batch, heads, SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
         dtype=torch.float32,
@@ -461,6 +470,7 @@ def _prepare_state_backward(
         output_view,
         terminal_gradient,
         metadata,
+        sequence_lengths,
         logical_tokens(d_v_new),
         d_Aqk.view(-1, CHUNK_SIZE),
         logical_tokens(d_qg),
@@ -509,6 +519,7 @@ class FlashKDAGrad:
         stage_two_gm_output_gradient,
         stage_two_gm_final_state_gradient,
         stage_two_gm_task_metadata,
+        stage_two_gm_sequence_lengths,
         stage_two_gm_d_v_new,
         stage_two_gm_d_Aqk,
         stage_two_gm_d_qg,
@@ -545,6 +556,7 @@ class FlashKDAGrad:
         stage_one_gm_stage_two_d_Aqk,
         stage_one_gm_stage_two_d_gate_last,
         stage_one_gm_task_metadata,
+        stage_one_gm_sequence_lengths,
         stage_one_gm_public_d_value,
         stage_one_gm_public_d_beta,
         stage_one_gm_raw_gate,
@@ -604,6 +616,7 @@ class FlashKDAGrad:
         needs_masked_chunks: Constexpr[bool],
         staged: Constexpr[bool],
         cube_causal: Constexpr[bool],
+        has_initial_state: dtypes.int64,
         has_dht: dtypes.int64,
         core_num: int,
     ):
@@ -618,6 +631,7 @@ class FlashKDAGrad:
             stage_two_gm_output_gradient,
             stage_two_gm_final_state_gradient,
             stage_two_gm_task_metadata,
+            stage_two_gm_sequence_lengths,
             stage_two_gm_d_v_new,
             stage_two_gm_d_Aqk,
             stage_two_gm_d_qg,
@@ -654,6 +668,7 @@ class FlashKDAGrad:
             stage_one_gm_stage_two_d_Aqk,
             stage_one_gm_stage_two_d_gate_last,
             stage_one_gm_task_metadata,
+            stage_one_gm_sequence_lengths,
             stage_one_gm_public_d_value,
             stage_one_gm_public_d_beta,
             stage_one_gm_raw_gate,
@@ -710,7 +725,7 @@ class FlashKDAGrad:
             use_full_chunks,
             needs_masked_chunks,
             cube_causal,
-            0,
+            has_initial_state,
             0,
             stage_two_scale,
             stage_one_scale,
@@ -740,6 +755,7 @@ def _prepare_chunk_backward(
     stage_two: StateBackwardResult,
     layout: str,
     metadata: torch.Tensor,
+    sequence_lengths: torch.Tensor,
     scale: float,
     fused_beta: bool,
     fused_gate: bool,
@@ -880,6 +896,7 @@ def _prepare_chunk_backward(
         stage_two.d_Aqk,
         stage_two.d_gate_last.unsqueeze(0).transpose(1, 2),
         metadata,
+        sequence_lengths,
         as_bnsd_view(d_value),
         as_bnsd_view(d_beta, scalar=True),
         as_bnsd_view(raw_gate),
@@ -915,13 +932,15 @@ def _prepare_chunk_backward(
         activated_beta.dtype == torch.float32,
         layout != "TND",
     )
+    # The kernel epilogue packs dA into the contiguous prefix of this workspace.
+    # This view changes only the descriptor and does not launch a copy kernel.
     result = (
         d_query,
         d_key,
         d_value,
         d_gate,
         d_beta,
-        dA_padded[:value_heads, 0] if fused_gate else None,
+        dA_padded.view(-1)[:value_heads] if fused_gate else None,
         dBias[:value_heads] if fused_gate and has_bias else None,
     )
     return result, tensor_arguments, specs, config
@@ -932,6 +951,7 @@ class _BackwardProgramEntry:
     launcher: object
     program: object
     pending_events: list
+    captured: bool = False
 
 
 @dataclass(eq=False)
@@ -1078,10 +1098,9 @@ def _reap_backward_workspaces():
                 _release_backward_workspace_lease(lease)
 
 
-_BACKWARD_RAW_GATE_INDEX = 48
-
-
-_BACKWARD_BETA_GRAD_INDEX = 47
+# Both launchers pass sequence lengths after each stage metadata argument.
+_BACKWARD_RAW_GATE_INDEX = 50
+_BACKWARD_BETA_GRAD_INDEX = 49
 
 
 def _backward_scalar_specs(config):
@@ -1119,7 +1138,7 @@ def backward_dynamic_compile_request(
     inverse_p, inverse_l = dim("INVERSE_P", min=0), dim("INVERSE_L", min=0)
     state_p, state_c = dim("STATE_P"), dim("STATE_C", min=0)
     output_p, output_l = dim("DO_P"), dim("DO_L", min=0)
-    meta = dim("META", min=HEADER_WORDS)
+    meta = _metadata.metadata_capacity(1, 1)
     cores = dim("CORES", min=1, max=MAX_AIC_CORES)
     gradient_slots = dim("STAGED_SLOTS", min=1) if staged else cores
     core_rows = gradient_slots * CHUNK_SIZE
@@ -1152,6 +1171,7 @@ def backward_dynamic_compile_request(
     rstd = sequence(fp32, heads=nq, physical=p, size=length, width=1)
     state = fake((batch, nv, SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM), fp32)
     metadata = fake((meta,), dtypes.int32)
+    sequence_lengths = fake((dim("SEQUENCE_LENGTH_WORDS", min=1),), dtypes.int32)
     parameter_rows = dim("PARAMETER_ROWS")
     alog_width = 2 * GATE_SCALAR_TRANSFER_WIDTH
     chunk_matrix = fake((gradient_slots, 1, CHUNK_SIZE, CHUNK_SIZE), fp32)
@@ -1171,6 +1191,7 @@ def backward_dynamic_compile_request(
         sequence(bf16, physical=output_p, size=output_l),
         state,
         metadata,
+        sequence_lengths,
         compact_f32,
         fake((core_rows, CHUNK_SIZE), fp32),
         compact_f32,
@@ -1207,6 +1228,7 @@ def backward_dynamic_compile_request(
         chunk_matrix,
         gate_last,
         metadata,
+        sequence_lengths,
         raw_value,
         sequence(fp32 if beta_grad_fp32 else bf16, physical=p, size=length, width=1),
         sequence(fp32 if gate_fp32 else bf16, physical=p, size=length),
@@ -1265,8 +1287,10 @@ def backward_dynamic_compile_request(
     specs.append(fake((dim("OWNER_SCHEDULE_WORDS", min=1),), dtypes.int32))
     # Per-argument strides accept BNSD, BSND, TND and independently strided
     # forward caches, including the padded beta-gradient allocation.
+    # 60 leading specs are stage_two (32) + stage_one (28) source arguments;
+    # internal scratch keeps the contiguous layouts allocated above.
     for index, spec in enumerate(specs):
-        if index < 58:
+        if index < 60:
             if len(spec.shape) > 2:
                 stride = tuple(
                     dim(f"ARG{index}_S{axis}", min=0)
@@ -1288,6 +1312,7 @@ def backward_dynamic_compile_request(
     return tuple(specs), (
         dtypes.float32,
         *_backward_scalar_specs(config),
+        dtypes.int64,
         dtypes.int64,
         dtypes.int64,
     )
@@ -1359,7 +1384,10 @@ def _close_backward_program(entry):
         if any(lease.event is event for event in entry.pending_events):
             _release_backward_workspace_lease(lease)
     entry.pending_events.clear()
-    entry.program.close()
+    # Captured graphs can replay after an eager cache clear. Keep their code
+    # loaded for the lifetime of the process.
+    if not entry.captured:
+        entry.program.close()
 
 
 def _clear_backward_program_cache():
@@ -1370,10 +1398,10 @@ def _clear_backward_program_cache():
             for lease in tuple(_BACKWARD_WORKSPACE_LEASES.values()):
                 _synchronize_backward_workspace_lease(lease)
                 _release_backward_workspace_lease(lease)
-            while _BACKWARD_PROGRAMS:
-                key, entry = next(iter(_BACKWARD_PROGRAMS.items()))
+            for key, entry in tuple(_BACKWARD_PROGRAMS.items()):
                 _close_backward_program(entry)
-                del _BACKWARD_PROGRAMS[key]
+                if not entry.captured:
+                    del _BACKWARD_PROGRAMS[key]
     _stop_backward_workspace_retirement()
 
 
@@ -1385,6 +1413,7 @@ def _launch_backward_program(
     scale,
     core_num,
     *,
+    has_initial_state=True,
     has_dht=True,
 ):
     # Cache code by configuration. Tensor owners belong only to the pending
@@ -1418,6 +1447,17 @@ def _launch_backward_program(
         stream = torch.npu.current_stream(torch.npu.current_device())
         for tensor in arguments:
             tensor.record_stream(stream)
+        launch_args = (
+            scale,
+            *_backward_runtime_config(config),
+            int(has_initial_state),
+            int(has_dht),
+            core_num,
+        )
+        if _metadata.is_capturing():
+            entry.captured = True
+            entry.program(*arguments, *launch_args)
+            return
         finished = torch.npu.Event()
         entry.pending_events[:] = [
             event for event in entry.pending_events if not event.query()
@@ -1427,13 +1467,7 @@ def _launch_backward_program(
         )
         _BACKWARD_WORKSPACE_LEASES[id(lease)] = lease
         try:
-            entry.program(
-                *arguments,
-                scale,
-                *_backward_runtime_config(config),
-                int(has_dht),
-                core_num,
-            )
+            entry.program(*arguments, *launch_args)
             finished.record(stream)
             lease.event_recorded = True
             entry.pending_events.append(finished)
@@ -1446,22 +1480,29 @@ def _launch_backward_program(
                 raise
             _release_backward_workspace_lease(lease)
             raise
-        while len(_BACKWARD_PROGRAMS) > _BACKWARD_PROGRAM_LIMIT:
-            _, oldest = _BACKWARD_PROGRAMS.popitem(last=False)
-            _close_backward_program(oldest)
+        if len(_BACKWARD_PROGRAMS) > _BACKWARD_PROGRAM_LIMIT:
+            eager_keys = [
+                key for key, cached in _BACKWARD_PROGRAMS.items() if not cached.captured
+            ]
+            if len(eager_keys) > _BACKWARD_PROGRAM_LIMIT:
+                oldest_key = eager_keys[0]
+                _close_backward_program(_BACKWARD_PROGRAMS[oldest_key])
+                del _BACKWARD_PROGRAMS[oldest_key]
 
 
 atexit.register(_clear_backward_program_cache)
 
 
-def _resolve_backward_metadata(q, v, layout, metadata, cu_seqlens, seqused):
+def _resolve_backward_metadata(
+    q, v, layout, metadata, cu_seqlens, seqused, *, prepared=False
+):
     """Require caller-supplied metadata and check any explicit lengths."""
     if metadata is None:
         raise ValueError(
             "metadata is required: passing None is not supported yet; "
             "call flash_kda_grad_metadata first"
         )
-    if cu_seqlens is None and seqused is None:
+    if prepared or (cu_seqlens is None and seqused is None):
         return metadata
     if cu_seqlens is not None and layout != "TND":
         raise ValueError(
@@ -1512,21 +1553,44 @@ def _resolve_backward_metadata(q, v, layout, metadata, cu_seqlens, seqused):
         not isinstance(metadata, torch.Tensor)
         or metadata.dtype != torch.int32
         or metadata.device != q.device
-        or metadata.shape != generated.shape
+        or metadata.numel() != _metadata.metadata_capacity(1, 1)
         or not metadata.is_contiguous()
     ):
-        raise ValueError("metadata must match the explicit sequence-length task ABI")
+        raise ValueError("metadata must use the fixed backward uint32 schedule ABI")
     wait_metadata_ready(metadata)
     actual = _metadata.metadata_host_info(metadata)
     # An all-full padded snapshot may use flags=0 instead of flags=1 while
-    # describing exactly the same token ranges. Packed layout must still agree.
+    # describing exactly the same token ranges. Packed layout must still agree,
+    # and the device core count must match the regenerated snapshot.
     if (
         actual.header[:HEADER_FLAGS] != expected.header[:HEADER_FLAGS]
         or (actual.header[HEADER_FLAGS] & 2) != (expected.header[HEADER_FLAGS] & 2)
-        or actual.sequences != expected.sequences
+        or actual.header[HEADER_FLAGS + 1 :] != expected.header[HEADER_FLAGS + 1 :]
     ):
-        raise ValueError("metadata does not match cu_seqlens/seqused")
+        raise ValueError("metadata does not match cu_seqlens/seqused or device cores")
     return metadata
+
+
+def _backward_sequence_lengths(metadata, layout, cu_seqlens, seqused):
+    """Select the int32 length input the kernels decode per sequence.
+
+    TND passes the ``[B+1]`` prefix sums, padded BNSD/BSND the ``[B]`` used
+    lengths. ABI v2 keeps no per-task table, so lengths stay an independent
+    input. When the caller supplies neither, the header carries the single
+    padded length and the placeholder is never indexed.
+    """
+    lengths = cu_seqlens if layout == "TND" else seqused
+    if lengths is None:
+        # flags == 0: the header carries the single padded length, so this
+        # placeholder is never indexed. Reshape first to accept any strides.
+        return metadata.reshape(-1)[:1].view(torch.int32)
+    if not isinstance(lengths, torch.Tensor):
+        raise ValueError("sequence lengths must be a Tensor")
+    if lengths.dtype != torch.int32:
+        lengths = lengths.to(torch.int32)
+    if not lengths.is_contiguous():
+        lengths = lengths.contiguous()
+    return lengths
 
 
 def _validate_backward_inputs(
@@ -1597,8 +1661,8 @@ def _validate_backward_inputs(
     shape = _validate_input_structure(inputs)
     wait_metadata_ready(metadata)
     host_info = _metadata.metadata_host_info(metadata)
-    _validate_saved_cache_contract(inputs, shape, host_info)
-    return shape.batch, shape.value_heads
+    batch = _validate_saved_cache_contract(inputs, shape, host_info)
+    return batch, shape.value_heads
 
 
 def _persistent_owner_plan(q, v, layout, metadata, core_num):
@@ -1643,6 +1707,7 @@ class _RecomputeBackward:
         stage_two_gm_output_gradient,
         stage_two_gm_final_state_gradient,
         stage_two_gm_task_metadata,
+        stage_two_gm_sequence_lengths,
         stage_two_gm_d_v_new,
         stage_two_gm_d_Aqk,
         stage_two_gm_d_qg,
@@ -1679,6 +1744,7 @@ class _RecomputeBackward:
         stage_one_gm_stage_two_d_Aqk,
         stage_one_gm_stage_two_d_gate_last,
         stage_one_gm_task_metadata,
+        stage_one_gm_sequence_lengths,
         stage_one_gm_public_d_value,
         stage_one_gm_public_d_beta,
         stage_one_gm_raw_gate,
@@ -1756,6 +1822,7 @@ class _RecomputeBackward:
             stage_two_gm_output_gradient,
             stage_two_gm_final_state_gradient,
             stage_two_gm_task_metadata,
+            stage_two_gm_sequence_lengths,
             stage_two_gm_d_v_new,
             stage_two_gm_d_Aqk,
             stage_two_gm_d_qg,
@@ -1792,6 +1859,7 @@ class _RecomputeBackward:
             stage_one_gm_stage_two_d_Aqk,
             stage_one_gm_stage_two_d_gate_last,
             stage_one_gm_task_metadata,
+            stage_one_gm_sequence_lengths,
             stage_one_gm_public_d_value,
             stage_one_gm_public_d_beta,
             stage_one_gm_raw_gate,
@@ -1888,11 +1956,13 @@ def _recompute_dynamic_compile_request(
     u_spec = cannbotdsl.TensorSpec(
         specs[3].shape, dtypes.float32, stride=specs[3].stride
     )
-    return (*specs, specs[8], u_spec), (
-        *scalars[:-2],
-        dtypes.int64,
-        dtypes.int64,
-        *scalars[-2:],
+    return (
+        (*specs, specs[8], u_spec),
+        (
+            *scalars[:-2],
+            dtypes.int64,  # round_u_pre follows has_initial_state
+            *scalars[-2:],
+        ),
     )
 
 
@@ -1904,8 +1974,7 @@ _RECOMPUTE_LOCK = threading.RLock()
 
 def _clear_recompute_program_cache():
     with _RECOMPUTE_LOCK, _BACKWARD_PROGRAM_LOCK:
-        while _RECOMPUTE_PROGRAMS:
-            key, entry = next(iter(_RECOMPUTE_PROGRAMS.items()))
+        for key, entry in tuple(_RECOMPUTE_PROGRAMS.items()):
             for lease in tuple(_BACKWARD_WORKSPACE_LEASES.values()):
                 if any(
                     lease.event is pending or lease.stream is pending
@@ -1914,7 +1983,8 @@ def _clear_recompute_program_cache():
                     _synchronize_backward_workspace_lease(lease)
                     _release_backward_workspace_lease(lease)
             _close_backward_program(entry)
-            del _RECOMPUTE_PROGRAMS[key]
+            if not entry.captured:
+                del _RECOMPUTE_PROGRAMS[key]
 
 
 atexit.register(_clear_recompute_program_cache)
@@ -1974,21 +2044,25 @@ def _launch_recompute_program(
         stream = torch.npu.current_stream(device)
         for tensor in arguments:
             tensor.record_stream(stream)
+        launch_args = (
+            float(scale),
+            *_backward_runtime_config(config),
+            int(has_initial_state),
+            int(round_u_pre),
+            int(has_dht),
+            core_num,
+        )
+        if _metadata.is_capturing():
+            entry.captured = True
+            entry.program(*arguments, *launch_args)
+            return
         event = torch.npu.Event()
         lease = _BackwardWorkspaceLease(
             event, device, arguments, stream, event_recorded=False
         )
         _BACKWARD_WORKSPACE_LEASES[id(lease)] = lease
         try:
-            entry.program(
-                *arguments,
-                float(scale),
-                *_backward_runtime_config(config),
-                int(has_initial_state),
-                int(round_u_pre),
-                int(has_dht),
-                core_num,
-            )
+            entry.program(*arguments, *launch_args)
             event.record(stream)
             lease.event_recorded = True
             entry.pending_events[:] = [
@@ -2172,6 +2246,7 @@ def _flash_kda_grad_kernel_entry(
     *,
     cu_seqlens_cpu: Optional[list[int]] = None,
     dbeta_dtype: Optional[torch.dtype] = None,
+    _metadata_prepared: bool = False,
 ):
     """Return (dq, dk, dv, dh0, dg, dbeta, dA, dBias).
 
@@ -2218,7 +2293,10 @@ def _flash_kda_grad_kernel_entry(
     if cu_seqlens_cpu is not None:
         raise ValueError("cu_seqlens_cpu must be None")
     scale = _validate_scale(scale)
-    metadata = _resolve_backward_metadata(q, v, layout, metadata, cu_seqlens, seqused)
+    metadata = _resolve_backward_metadata(
+        q, v, layout, metadata, cu_seqlens, seqused, prepared=_metadata_prepared
+    )
+    sequence_lengths = _backward_sequence_lengths(metadata, layout, cu_seqlens, seqused)
     state_dimensions = _validate_backward_inputs(
         q,
         k,
@@ -2254,6 +2332,7 @@ def _flash_kda_grad_kernel_entry(
     if dbeta_dtype not in (None, beta.dtype, torch.bfloat16):
         raise ValueError("dbeta_dtype must match beta.dtype or be BF16")
     has_dht = dht is not None
+    has_initial_state = initial_state is not None
     do = _dma_gradient_view(do)
     if not has_dht:
         batch, value_heads = state_dimensions
@@ -2312,6 +2391,7 @@ def _flash_kda_grad_kernel_entry(
             final_state_gradient=dht,
             layout=layout,
             metadata=metadata,
+            sequence_lengths=sequence_lengths,
             scale=scale,
             core_num=core_num,
             _workspace=workspace,
@@ -2337,6 +2417,7 @@ def _flash_kda_grad_kernel_entry(
                 stage_two=stage_two,
                 layout=layout,
                 metadata=metadata,
+                sequence_lengths=sequence_lengths,
                 scale=scale,
                 fused_beta=use_beta_sigmoid_in_kernel,
                 fused_gate=use_gate_in_kernel,
@@ -2370,6 +2451,7 @@ def _flash_kda_grad_kernel_entry(
                 config,
                 float(scale),
                 core_num,
+                has_initial_state=has_initial_state,
                 has_dht=has_dht,
             )
         else:
@@ -2384,12 +2466,13 @@ def _flash_kda_grad_kernel_entry(
                 config,
                 float(scale),
                 core_num,
-                initial_state is not None,
+                has_initial_state,
                 round_u_pre,
                 has_dht=has_dht,
             )
         dq, dk, dv, dg, dbeta, dA, dBias = stage_one_result
-        return dq, dk, dv, stage_two.dh0, dg, dbeta, dA, dBias
+        dh0 = stage_two.dh0 if has_initial_state else None
+        return dq, dk, dv, dh0, dg, dbeta, dA, dBias
 
 
 @_disable_grad_at_call
@@ -2430,21 +2513,30 @@ def flash_kda_grad_npu(
     *,
     cu_seqlens_cpu: Optional[list[int]] = None,
     dbeta_dtype: Optional[torch.dtype] = None,
+    _metadata_prepared: bool = False,
 ):
     """Run backward using the public FlashKDA gradient tensor layouts."""
     if cu_seqlens_cpu is not None:
         raise ValueError("cu_seqlens_cpu must be None")
     if layout not in ("TND", "BNSD", "BSND"):
         raise ValueError("layout must be TND, BNSD, or BSND")
-    gate_dtype = torch.bfloat16 if use_gate_in_kernel else torch.float32
-    beta_dtype = torch.bfloat16 if use_beta_sigmoid_in_kernel else torch.float32
-    if g.dtype != gate_dtype:
+    # 融合开关打开时调用方传的是原始 g/beta：两种浮点都收，BF16 在核内提升到 FP32。
+    # 开关关闭时传进来的已经是激活后的值，只接受 FP32。
+    gate_dtypes = (
+        (torch.bfloat16, torch.float32) if use_gate_in_kernel else (torch.float32,)
+    )
+    beta_dtypes = (
+        (torch.bfloat16, torch.float32)
+        if use_beta_sigmoid_in_kernel
+        else (torch.float32,)
+    )
+    if g.dtype not in gate_dtypes:
         raise ValueError(
-            f"g must have dtype {gate_dtype} for use_gate_in_kernel={use_gate_in_kernel}"
+            f"g must have dtype in {gate_dtypes} for use_gate_in_kernel={use_gate_in_kernel}"
         )
-    if beta.dtype != beta_dtype:
+    if beta.dtype not in beta_dtypes:
         raise ValueError(
-            f"beta must have dtype {beta_dtype} for use_beta_sigmoid_in_kernel={use_beta_sigmoid_in_kernel}"
+            f"beta must have dtype in {beta_dtypes} for use_beta_sigmoid_in_kernel={use_beta_sigmoid_in_kernel}"
         )
 
     if q.ndim != (3 if layout == "TND" else 4) or v.ndim != q.ndim:
@@ -2467,9 +2559,11 @@ def flash_kda_grad_npu(
     if chunk_states is not None:
         if layout == "TND":
             metadata = _resolve_backward_metadata(
-                q, v, layout, metadata, cu_seqlens, seqused
+                q, v, layout, metadata, cu_seqlens, seqused, prepared=_metadata_prepared
             )
-            batch = (metadata.numel() - HEADER_WORDS) // (TASK_WORDS * heads)
+            batch = _metadata.metadata_host_info(metadata).header[
+                _metadata.HEADER_BATCH
+            ]
             state_prefix = (
                 (length + CHUNK_SIZE - 1) // CHUNK_SIZE + batch,
                 heads,
@@ -2497,6 +2591,18 @@ def flash_kda_grad_npu(
     ):
         if tensor is not None and tensor.shape != shape:
             raise ValueError(f"{name} must have shape {shape} for {layout}")
+
+    if layout == "TND":
+        # Validate the token stride of the public [N, T] scalar caches.
+        for name, tensor, enabled in (
+            ("q_rstd", q_rstd, use_qk_l2norm_in_kernel),
+            ("k_rstd", k_rstd, use_qk_l2norm_in_kernel),
+            ("beta_sigmoid", beta_sigmoid, use_beta_sigmoid_in_kernel),
+        ):
+            if enabled and tensor is not None and tensor.stride(-1) != 1:
+                raise ValueError(
+                    f"{name} must have last-dimension stride 1, got {tensor.stride(-1)}"
+                )
 
     if not isinstance(do, torch.Tensor):
         raise ValueError("do must be a Tensor")
@@ -2556,6 +2662,7 @@ def flash_kda_grad_npu(
         lower_bound=lower_bound,
         layout=layout,
         dbeta_dtype=dbeta_dtype,
+        _metadata_prepared=_metadata_prepared,
     )
     if layout == "BNSD":
         dg, dbeta = dg.transpose(1, 2), dbeta.transpose(1, 2)
@@ -2651,6 +2758,8 @@ def flash_kda_grad_from_forward(
         beta_sigmoid=beta_activated,
         A_log=A_log,
         dt_bias=dt_bias,
+        cu_seqlens=cu_seqlens,
+        seqused=seqused,
         scale=scale,
         use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
         use_gate_in_kernel=use_gate_in_kernel,

@@ -161,7 +161,7 @@ cann_ops_transformer.flash_kda_grad(
 | dht | Tensor | Optional | Upstream gradient of the final state. Default: `None`, interpreted as a zero gradient. | float32 | ND | `(B,Nv,128,128)` |
 | Aqk | Tensor | Required | Forward causal QK matrix cache, including scale. Required, with no default; pass it by keyword. Neither cache mode reconstructs it. | bfloat16 | ND | See [forward-cache layouts](#forward-cache-layouts). |
 | Akk | Tensor | Required | Block-local inverse matrix cache of the forward WY transformation. Required, with no default; pass it by keyword. | bfloat16 | ND | See [forward-cache layouts](#forward-cache-layouts). |
-| metadata | Tensor | Optional | Backward schedule. Default: `None`, but execution requires the result of `flash_kda_grad_metadata`. | int32 | ND | `(8+7*B*Nv,)` |
+| metadata | Tensor | Optional | Backward schedule. Default: `None`, but execution requires the result of `flash_kda_grad_metadata`. | int32 | ND | `(1760,)` |
 | initial_state | Tensor | Optional | Forward initial state. Default: `None`, meaning a zero initial state during recompute. A nonzero initial state must be supplied for reconstruction; its presence also controls whether dh0 is returned. | float32 | ND | `(B,Nv,128,128)` |
 | chunk_states | Tensor | Optional | State at each chunk entrance. Default: `None`; required in saved-cache mode. | bfloat16 | ND | See [forward-cache layouts](#forward-cache-layouts). |
 | w | Tensor | Optional | WY-transformed key cache. Default: `None`; required in saved-cache mode. | bfloat16 | ND | See [forward-cache layouts](#forward-cache-layouts). |
@@ -212,7 +212,7 @@ Both dense layouts share the cache layouts below. Pass normalized `q_norm/k_norm
 | g_cumsum | `(Nv,T,128)` | `(B,Nv,S,128)` | float32 |
 | chunk_states | `(Nc,Nv,128,128)` | `(B,Cmax,Nv,128,128)` | bfloat16 |
 
-`Cmax=ceil(S/64)` and `Nc=ceil(T/64)+B`. TND state storage includes reserved slots: chunk j of sequence b occupies `floor(cu_seqlens[b]/64)+b+j`; consume only that sequence's `ceil(length_b/64)` valid slots. Aqk/Akk use token-row addressing, with 64 block-local columns; tail blocks are zero-padded in workspace.
+`Cmax=ceil(S/64)` and `Nc=ceil(T/64)+B`. TND state storage includes reserved slots: chunk j of sequence b occupies `floor(cu_seqlens[b]/64)+b+j`; consume only that sequence's `ceil(length_b/64)` valid slots. Aqk/Akk use token-row addressing, with 64 block-local columns. A tail block consumes only its valid `r×r` square, where `r` is the number of valid tokens in the block. Unwritten trailing columns are ignored and zero-padded in internal workspace in both saved-cache and recompute modes.
 
 ### Cache and Recompute Modes
 
@@ -230,7 +230,7 @@ Both dense layouts share the cache layouts below. Pass normalized `q_norm/k_norm
 
 | Name | Type | Required/Optional | Description | Data type | Format | Shape |
 | --- | --- | --- | --- | --- | --- | --- |
-| metadata | Tensor | Required | Contiguous one-dimensional backward schedule. Pass the result unchanged to flash_kda_grad. | int32 | ND | `(8+7*B*Nv,)` |
+| metadata | Tensor | Required | Contiguous one-dimensional backward schedule. Pass the result unchanged to flash_kda_grad. | int32 | ND | `(1760,)` |
 
 ### flash_kda_grad
 
@@ -252,10 +252,10 @@ Always returns `(dq,dk,dv,dh0,dg,dbeta,dA,dBias)`. Optional outputs retain their
 ### Common Constraints
 
 - This interface provides single-operator execution for training backward. Actual computation runs on NPU. Meta/FakeTensor supports output-specification inference and does not validate device execution.
-- `B>=1`, `S>=0`, `T>=0`, `1<=Nqk<=Nv` and `Nv % Nqk == 0`; head dimensions are fixed at 128. Integer metadata dimensions and its `8+7*B*Nv` capacity must fit int32. Joint use with FlashKDA must also satisfy the forward interface's specifications.
-- All consumed inputs, caches and metadata must be on the same NPU; select the current device before calling. Length and metadata tensors must be contiguous. Q/K/V and consumed caches must have contiguous last dimensions. Preserve forward cache views rather than transposing every cache to the input layout. The host materializes do/dht views when their transfer layout requires it.
-- `do` must be a bfloat16 Tensor; `dht` may be `None`. The public Torch interface returns a float32 dh0 Tensor when `initial_state` is supplied, and `None` otherwise.
-- Outputs are not guaranteed contiguous; for example, dA may be a column view of internal storage. Call `.contiguous()` when required downstream. Padded BNSD/BSND gradient rows are zero. For an empty sequence, returned dh0 propagates dht, or zero when dht is omitted.
+- `B>=1`, `S>=0`, `T>=0`, `1<=Nqk<=Nv` and `Nv % Nqk == 0`; head dimensions are fixed at 128. Metadata dimensions must fit int32. Backward ABI v2 metadata has fixed shape `(1760,)`. Joint use with FlashKDA must also satisfy the forward interface's specifications.
+- All consumed inputs, caches and metadata must be on the same NPU; select the current device before calling. Length and metadata tensors must be contiguous. Q/K/V and caches read by the selected path require `stride(-1) == 1`. Outer strides may be preserved. Preserve forward cache views rather than transposing every cache to the input layout. The host materializes do/dht views when their transfer layout requires it.
+- `do` must be a bfloat16 Tensor; `dht` may be `None`. When `initial_state` is supplied, the kernel writes the final float32 dh0 and the Torch interface returns it. Otherwise, the kernel skips the final dh0 store and the Torch interface returns `None`. State gradients still propagate between chunks.
+- The main kernel writes dA directly into a contiguous FP32 vector. Other outputs are not guaranteed contiguous; call `.contiguous()` when required downstream. Padded BNSD/BSND gradient rows are zero. For an empty sequence, returned dh0 propagates dht, or zero when dht is omitted.
 
 ### Cache and Fusion Constraints
 
@@ -268,9 +268,29 @@ Always returns `(dq,dk,dv,dh0,dg,dbeta,dA,dBias)`. Optional outputs retain their
 ### Sequence Length and Metadata Constraints
 
 - Generate backward metadata using `flash_kda_grad_metadata`. TND accepts only cu_seqlens; BNSD/BSND accept only seqused. The two are mutually exclusive. TND schedule generation requires cu_seqlens and allows equal adjacent boundaries. Omitted dense seqused means length S for every sequence.
-- The main backward call may use metadata without repeating length tensors. Explicit lengths must match the boundaries and effective lengths recorded in metadata. Regenerate metadata after changing dimensions, device, layout or effective lengths; do not edit task records manually.
+- The main backward call may use metadata without repeating length tensors. Explicit lengths must match the boundaries and effective lengths recorded in metadata. Regenerate metadata after changing dimensions, device, layout or effective lengths; do not edit the schedule manually.
 - Forward and backward metadata have different protocols. Direct backward uses its own backward metadata. Autograd uses the combined schedule from `flash_kda_metadata(enable_grad=True)`, and the forward interface extracts the backward portion.
 - Second-order gradients are not provided. Use FlashKDA's training entry for autograd integration with this backward operator.
+
+## Graph Execution
+
+Generate metadata with the original length tensors and warm up with the same inputs on the same device before capture. Use `flash_kda_grad_metadata` for direct backward and `flash_kda_metadata(enable_grad=True)` for autograd. Keep the original metadata and length tensors alive across replay. If sequence boundaries change, regenerate the schedule and capture a new graph.
+
+For `npugraph_ex`, register `mark_flash_kda_schedule_inputs` as `CompilerConfig.post_grad_custom_pre_pass`. The hook marks graph inputs for metadata, `cu_seqlens`, and `seqused` as static in both the forward and AOT backward graphs. Other graph inputs keep the backend's default `clone_input=True` policy.
+
+```python
+import npugraph_ex
+import torch
+
+from cann_ops_transformer.ops.attention.flash_kda_grad.flash_kda_grad import (
+    mark_flash_kda_schedule_inputs,
+)
+
+config = npugraph_ex.CompilerConfig()
+config.post_grad_custom_pre_pass = mark_flash_kda_schedule_inputs
+backend = npugraph_ex.get_npu_backend(compiler_config=config)
+compiled = torch.compile(model, backend=backend)
+```
 
 ## Determinism and Batch Consistency
 

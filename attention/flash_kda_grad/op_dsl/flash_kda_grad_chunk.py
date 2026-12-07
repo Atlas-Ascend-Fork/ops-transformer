@@ -77,15 +77,7 @@ if __package__:
         _full_token_tile,
         _sync_cube_vector_handoff,
     )
-    from .flash_kda_grad_metadata import (
-        HEADER_WORDS,
-        TASK_CHUNKS,
-        TASK_COMPACT_TOKEN_START,
-        TASK_LENGTH,
-        TASK_SEQUENCE,
-        TASK_VALUE_HEAD,
-        TASK_WORDS,
-    )
+    from . import flash_kda_grad_metadata as _metadata
 else:
     from flash_kda_grad_causal import (
         CausalOperandVector,
@@ -112,15 +104,7 @@ else:
         _full_token_tile,
         _sync_cube_vector_handoff,
     )
-    from flash_kda_grad_metadata import (
-        HEADER_WORDS,
-        TASK_CHUNKS,
-        TASK_COMPACT_TOKEN_START,
-        TASK_LENGTH,
-        TASK_SEQUENCE,
-        TASK_VALUE_HEAD,
-        TASK_WORDS,
-    )
+    import flash_kda_grad_metadata as _metadata
 
 
 class ChunkBackward:
@@ -401,6 +385,7 @@ def _finish_full_track_chunk(
     gm_stage_two_d_Aqk,
     gm_stage_two_d_gate_last,
     gm_task_metadata,
+    gm_sequence_lengths,
     gm_public_d_value,
     gm_public_d_beta,
     gm_raw_gate,
@@ -547,12 +532,15 @@ def _finish_full_track_chunk(
     )
     vector = process.vector
     task = selected_task
-    task_record = HEADER_WORDS + task * TASK_WORDS
-    seq_idx = gm_task_metadata[task_record + TASK_SEQUENCE]
-    compact_token_start = gm_task_metadata[task_record + TASK_COMPACT_TOKEN_START]
-    seq_len = gm_task_metadata[task_record + TASK_LENGTH]
-    value_head = gm_task_metadata[task_record + TASK_VALUE_HEAD]
-    task_chunks = gm_task_metadata[task_record + TASK_CHUNKS]
+    (
+        seq_idx,
+        compact_token_start,
+        first_chunk,
+        task_chunks,
+        seq_len,
+        value_head,
+        flat_chunk_start,
+    ) = _metadata._task_info(gm_task_metadata, gm_sequence_lengths, task)
     raw_batch = 0
     raw_token_start = compact_token_start
     if padded_layout:
@@ -594,7 +582,9 @@ def _finish_full_track_chunk(
     gm_d_qg = _full_token_tile(d_qg_source, compact_row_start, KEY_DIM)
     gm_d_kg = _full_token_tile(d_kg_source, compact_row_start, KEY_DIM)
     gm_d_Aqk = _full_token_tile(d_Aqk_source, 0, CHUNK_SIZE)
-    # The full 64-row path reads these saved caches directly.
+    # This track only ever receives a complete chunk, so the saved caches are
+    # fully defined and the original-stride view stays valid here. Tails are
+    # handled by _finish_masked_track_chunk, which masks undefined columns.
     gm_inverse = _full_token_tile(inverse_source, inverse_row_start, CHUNK_SIZE)
     gm_qg = _full_token_tile(qg_source, raw_row_start, KEY_DIM)
     gm_kg = _full_token_tile(kg_source, raw_row_start, KEY_DIM)
@@ -836,6 +826,7 @@ def _finish_masked_track_chunk(
     gm_stage_two_d_Aqk,
     gm_stage_two_d_gate_last,
     gm_task_metadata,
+    gm_sequence_lengths,
     gm_public_d_value,
     gm_public_d_beta,
     gm_raw_gate,
@@ -899,13 +890,18 @@ def _finish_masked_track_chunk(
     vector = process.vector
     block_idx = get_block_idx()
     task = selected_task
-    task_record = HEADER_WORDS + task * TASK_WORDS
-    gradient_slot = _gradient_slot(gm_task_metadata, task, selected_chunk, staged)
-    seq_idx = gm_task_metadata[task_record + TASK_SEQUENCE]
-    compact_token_start = gm_task_metadata[task_record + TASK_COMPACT_TOKEN_START]
-    chunks = gm_task_metadata[task_record + TASK_CHUNKS]
-    seq_len = gm_task_metadata[task_record + TASK_LENGTH]
-    value_head = gm_task_metadata[task_record + TASK_VALUE_HEAD]
+    gradient_slot = _gradient_slot(
+        gm_task_metadata, gm_sequence_lengths, task, selected_chunk, staged
+    )
+    (
+        seq_idx,
+        compact_token_start,
+        first_chunk,
+        chunks,
+        seq_len,
+        value_head,
+        flat_chunk_start,
+    ) = _metadata._task_info(gm_task_metadata, gm_sequence_lengths, task)
     raw_batch = 0
     raw_token_start = compact_token_start
     if padded_layout:
@@ -991,6 +987,7 @@ def _finish_masked_track_chunk(
                 destination_row,
                 CHUNK_SIZE,
                 valid_rows=max(0, min(CHUNK_SIZE // 2, valid_rows - half_start)),
+                column_limit=valid_rows,
             )
             vector.load_full_chunk_rows(
                 qg_source,

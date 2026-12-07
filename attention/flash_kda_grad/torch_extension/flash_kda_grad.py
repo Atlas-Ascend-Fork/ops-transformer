@@ -36,22 +36,25 @@ class FlashKdaGradOpBuilder(OpBuilder):
         return []
 
     def schema(self):
+        grad_args = (
+            "Tensor q, Tensor k, Tensor v, Tensor g, Tensor beta, "
+            "Tensor do, Tensor? dht=None, *, Tensor Aqk, Tensor Akk, Tensor? metadata=None, "
+            "Tensor? initial_state=None, Tensor? chunk_states=None, Tensor? w=None, "
+            "Tensor? u=None, Tensor? v_new=None, Tensor? qg=None, Tensor? kg=None, "
+            "Tensor? g_cumsum=None, Tensor? q_rstd=None, Tensor? k_rstd=None, "
+            "Tensor? beta_sigmoid=None, Tensor? A_log=None, Tensor? dt_bias=None, "
+            "Tensor? cu_seqlens=None, int[]? cu_seqlens_cpu=None, Tensor? seqused=None, float? scale=None, "
+            "bool use_qk_l2norm_in_kernel=True, bool use_gate_in_kernel=True, "
+            "bool use_beta_sigmoid_in_kernel=True, bool allow_neg_eigval=False, "
+            "bool disable_recompute=False, float? lower_bound=None, "
+            'str layout="TND", ScalarType? dbeta_dtype=None'
+        )
+        grad_outputs = (
+            "(Tensor, Tensor, Tensor, Tensor?, Tensor, Tensor, Tensor?, Tensor?)"
+        )
         return [
-            (
-                "flash_kda_grad(Tensor q, Tensor k, Tensor v, Tensor g, Tensor beta, "
-                "Tensor do, Tensor? dht=None, *, Tensor Aqk, Tensor Akk, Tensor? metadata=None, "
-                "Tensor? initial_state=None, Tensor? chunk_states=None, Tensor? w=None, "
-                "Tensor? u=None, Tensor? v_new=None, Tensor? qg=None, Tensor? kg=None, "
-                "Tensor? g_cumsum=None, Tensor? q_rstd=None, Tensor? k_rstd=None, "
-                "Tensor? beta_sigmoid=None, Tensor? A_log=None, Tensor? dt_bias=None, "
-                "Tensor? cu_seqlens=None, int[]? cu_seqlens_cpu=None, Tensor? seqused=None, float? scale=None, "
-                "bool use_qk_l2norm_in_kernel=True, bool use_gate_in_kernel=True, "
-                "bool use_beta_sigmoid_in_kernel=True, bool allow_neg_eigval=False, "
-                "bool disable_recompute=False, float? lower_bound=None, "
-                'str layout="TND", ScalarType? dbeta_dtype=None) '
-                "-> (Tensor, Tensor, Tensor, Tensor?, Tensor, Tensor, "
-                "Tensor?, Tensor?)"
-            ),
+            f"flash_kda_grad({grad_args}) -> {grad_outputs}",
+            f"flash_kda_grad._autograd({grad_args}) -> {grad_outputs}",
             (
                 "flash_kda_grad_metadata(Tensor? cu_seqlens=None, Tensor? seqused=None, *, "
                 "int batch_size, int nheads_qk, int nheads_v, int seqlens, "
@@ -61,6 +64,7 @@ class FlashKdaGradOpBuilder(OpBuilder):
 
     def register_meta(self):
         impl(get_as_library(), self.name, "Meta")(_flash_kda_grad_meta)
+        impl(get_as_library(), "flash_kda_grad._autograd", "Meta")(_flash_kda_grad_meta)
         torch.library.register_fake("cann_ops_transformer::flash_kda_grad_metadata")(
             _metadata_meta
         )
@@ -110,15 +114,23 @@ def _flash_kda_grad_meta(
         raise ValueError("do must be a Tensor")
     if not isinstance(Aqk, torch.Tensor) or not isinstance(Akk, torch.Tensor):
         raise ValueError("Aqk and Akk are required Tensors")
-    gate_dtype = torch.bfloat16 if use_gate_in_kernel else torch.float32
-    beta_dtype = torch.bfloat16 if use_beta_sigmoid_in_kernel else torch.float32
-    if g.dtype != gate_dtype:
+    # 融合开关打开时调用方传的是原始 g/beta：两种浮点都收，BF16 在核内提升到 FP32。
+    # 开关关闭时传进来的已经是激活后的值，只接受 FP32。
+    gate_dtypes = (
+        (torch.bfloat16, torch.float32) if use_gate_in_kernel else (torch.float32,)
+    )
+    beta_dtypes = (
+        (torch.bfloat16, torch.float32)
+        if use_beta_sigmoid_in_kernel
+        else (torch.float32,)
+    )
+    if g.dtype not in gate_dtypes:
         raise ValueError(
-            f"g must have dtype {gate_dtype} for use_gate_in_kernel={use_gate_in_kernel}"
+            f"g must have dtype in {gate_dtypes} for use_gate_in_kernel={use_gate_in_kernel}"
         )
-    if beta.dtype != beta_dtype:
+    if beta.dtype not in beta_dtypes:
         raise ValueError(
-            f"beta must have dtype {beta_dtype} for use_beta_sigmoid_in_kernel={use_beta_sigmoid_in_kernel}"
+            f"beta must have dtype in {beta_dtypes} for use_beta_sigmoid_in_kernel={use_beta_sigmoid_in_kernel}"
         )
     torch._check(
         layout in ("TND", "BNSD", "BSND"), lambda: "unsupported FlashKDA layout"
@@ -147,15 +159,14 @@ def _flash_kda_grad_meta(
     torch._check(do.shape == (*expected_beta, 128), lambda: "do must use BSND or TND")
     batch = v.shape[0]
     if layout == "TND":
-        if metadata is not None:
-            # Metadata ABI: eight header words, then seven per (sequence, head).
-            batch = (metadata.shape[0] - 8) // (heads * 7)
-        elif cu_seqlens is not None:
+        # ABI v2 metadata is a fixed-size plan buffer, so the packed batch is
+        # no longer readable from its length; the lengths or dht carry it.
+        if cu_seqlens is not None:
             batch = cu_seqlens.numel() - 1
         elif dht is not None:
             batch = dht.shape[0]
         else:
-            raise ValueError("TND requires metadata or cu_seqlens when dht is None")
+            raise ValueError("TND requires cu_seqlens or dht to infer the batch")
     state_shape = (batch, heads, 128, 128)
     if dht is not None:
         torch._check(
@@ -189,11 +200,31 @@ def _flash_kda_grad_meta(
         torch._check(
             chunk_states.dtype == torch.bfloat16, lambda: "chunk_states must be BF16"
         )
+    read_caches = (("q", q), ("k", k), ("v", v), ("Aqk", Aqk), ("Akk", Akk))
+    if disable_recompute:
+        read_caches += (
+            ("chunk_states", chunk_states),
+            ("w", w),
+            ("v_new", v_new),
+            ("qg", qg),
+            ("kg", kg),
+            ("g_cumsum", g_cumsum),
+        )
+    if use_qk_l2norm_in_kernel:
+        read_caches += (("q_rstd", q_rstd), ("k_rstd", k_rstd))
+    if use_beta_sigmoid_in_kernel:
+        read_caches += (("beta_sigmoid", beta_sigmoid),)
+    for name, tensor in read_caches:
+        if tensor is not None:
+            torch._check(
+                tensor.stride(-1) == 1,
+                lambda: f"{name} must have last-dimension stride 1",
+            )
     if dbeta_dtype not in (None, beta.dtype, torch.bfloat16):
         raise ValueError("dbeta_dtype must match beta.dtype or be BF16")
     dbeta = torch.empty_like(beta, dtype=dbeta_dtype)
     da = (
-        torch.empty((heads, 8), dtype=torch.float32, device=q.device)[:, 0]
+        torch.empty((heads,), dtype=torch.float32, device=q.device)
         if use_gate_in_kernel
         else None
     )
@@ -219,6 +250,12 @@ def _flash_kda_grad_meta(
         da,
         dbias,
     )
+
+
+@lru_cache(None)
+def _metadata_capacity():
+    """Fixed ABI v2 capacity, imported lazily so stubs need no op_dsl module."""
+    return int(_kernel_module("flash_kda_grad_metadata").metadata_capacity(1, 1))
 
 
 def _metadata_meta(
@@ -248,10 +285,9 @@ def _metadata_meta(
     )
     reference = cu_seqlens if cu_seqlens is not None else seqused
     device = reference.device if reference is not None else torch.device("npu")
-    # Metadata ABI: eight header words and seven words per (sequence, head).
-    return torch.empty(
-        (8 + batch_size * nheads_v * 7,), dtype=torch.int32, device=device
-    )
+    # ABI v2: one fixed 32-word header plus three 36-core x 16-word core plans,
+    # independent of the batch and head count.
+    return torch.empty((_metadata_capacity(),), dtype=torch.int32, device=device)
 
 
 _builder = FlashKdaGradOpBuilder()
@@ -296,6 +332,7 @@ def _flash_kda_grad(
     lower_bound: Optional[float] = None,
     layout: str = "TND",
     dbeta_dtype: Optional[torch.dtype] = None,
+    _metadata_prepared: bool = False,
 ):
     if not isinstance(Aqk, torch.Tensor) or not isinstance(Akk, torch.Tensor):
         raise ValueError("Aqk and Akk are required Tensors")
@@ -337,8 +374,28 @@ def _flash_kda_grad(
         lower_bound=lower_bound,
         layout=layout,
         dbeta_dtype=dbeta_dtype,
+        _metadata_prepared=_metadata_prepared,
     )
-    return dq, dk, dv, dh0 if initial_state is not None else None, dg, dbeta, dA, dBias
+    return dq, dk, dv, dh0, dg, dbeta, dA, dBias
+
+
+@impl(get_as_library(), "flash_kda_grad._autograd", "PrivateUse1")
+def _flash_kda_grad_autograd(*args, metadata, **kwargs):
+    path = (
+        "..flash_kda.flash_kda"
+        if (Path(__file__).parent / "op_dsl").is_dir()
+        else "...flash_kda.torch_extension.flash_kda"
+    )
+    adapter = import_module(path, __package__)
+    # Split on real dispatch so the original metadata's host cache also
+    # survives AOT tracing, where a plain Tensor view would lose it.
+    forward, backward = adapter._split_combined_metadata(metadata, _metadata_capacity())
+    if not kwargs.get("disable_recompute", False):
+        backward._flash_kda_round_recomputed_u_pre = adapter._round_recomputed_u_pre(
+            forward
+        )
+    kwargs["metadata"] = backward
+    return _flash_kda_grad(*args, _metadata_prepared=True, **kwargs)
 
 
 @torch.library.register_kernel("cann_ops_transformer::flash_kda_grad_metadata", None)
@@ -443,6 +500,40 @@ def flash_kda_grad(
         layout=layout,
         dbeta_dtype=dbeta_dtype,
     )
+
+
+def mark_flash_kda_schedule_inputs(graph_module, example_inputs, _config):
+    """npugraph_ex pass that keeps FlashKDA schedule inputs at their original addresses."""
+    input_nodes = (
+        node for node in graph_module.graph.nodes if node.op == "placeholder"
+    )
+    inputs = dict(zip(input_nodes, example_inputs, strict=True))
+    schedule_args = {"metadata", "cu_seqlens", "seqused"}
+    kda_ops = {
+        "cann_ops_transformer::flash_kda",
+        "cann_ops_transformer::flash_kda_fwd",
+        "cann_ops_transformer::flash_kda_grad",
+    }
+    for node in graph_module.graph.nodes:
+        if node.op != "call_function":
+            continue
+        schema = getattr(node.target, "_schema", None)
+        if schema is None or schema.name not in kda_ops:
+            continue
+        for index, argument in enumerate(schema.arguments):
+            if argument.name not in schedule_args:
+                continue
+            value = (
+                node.args[index]
+                if index < len(node.args)
+                else node.kwargs.get(argument.name)
+            )
+            if isinstance(value, torch.fx.Node):
+                tensor = inputs.get(value)
+                if isinstance(tensor, torch.Tensor):
+                    # AOT builds new backward placeholders. Mark the inputs of
+                    # each compiled graph, including those saved by forward.
+                    torch._dynamo.mark_static_address(tensor)
 
 
 def flash_kda_grad_metadata(

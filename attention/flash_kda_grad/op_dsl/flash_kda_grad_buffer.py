@@ -51,18 +51,14 @@ if __package__:
     from .flash_kda_grad_metadata import (
         CHUNK_SIZE,
         SUPPORTED_HEAD_DIM,
-        HEADER_WORDS,
-        TASK_WORDS,
-        TASK_FLAT_CHUNK_START,
     )
+    from . import flash_kda_grad_metadata as _metadata
 else:
     from flash_kda_grad_metadata import (
         CHUNK_SIZE,
         SUPPORTED_HEAD_DIM,
-        HEADER_WORDS,
-        TASK_WORDS,
-        TASK_FLAT_CHUNK_START,
     )
+    import flash_kda_grad_metadata as _metadata
 
 KEY_DIM = VALUE_DIM = SUPPORTED_HEAD_DIM
 LANES = D_HALF = 64
@@ -590,10 +586,18 @@ class ChunkWorkspace:
 
 
 @jit
-def _gradient_slot(metadata, task, chunk, staged: Constexpr[bool]):
+def _gradient_slot(metadata, gm_sequence_lengths, task, chunk, staged: Constexpr[bool]):
     """Per-core persistent storage or a disjoint global task/chunk slot."""
     slot = get_block_idx()
     if const_expr(staged):
-        record = HEADER_WORDS + task * TASK_WORDS
-        slot = metadata[record + TASK_FLAT_CHUNK_START] + task + chunk
+        (
+            sequence,
+            token_start,
+            first_chunk,
+            chunks,
+            length,
+            head,
+            flat_chunk_start,
+        ) = _metadata._task_info(metadata, gm_sequence_lengths, task)
+        slot = flat_chunk_start + task + chunk
     return slot
