@@ -191,7 +191,8 @@ private:
     __aicore__ inline void ProcessBalance();
     __aicore__ inline void ProcessInt8Balance();
     __aicore__ inline __attribute__((always_inline)) void ProcessInt8GenericTail(uint32_t startBatch,
-                                                                                 int64_t startQuery);
+                                                                                 int64_t startQuery,
+                                                                                 bool rampOnly = false);
 
     template <bool INT8_FAST = true>
     __aicore__ inline void PreloadPipeline(uint32_t loop, uint32_t cmpLoop, uint64_t s2Start, uint64_t s2LoopIdx,
@@ -745,7 +746,7 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::PlanOriReuse(R
 
 template <typename SAST>
 __aicore__ inline __attribute__((always_inline)) void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessInt8GenericTail(
-    uint32_t startBatch, int64_t startQuery)
+    uint32_t startBatch, int64_t startQuery, bool rampOnly)
 {
     int8NextInfo = {};
     RunInfo extraInfo[SAS_PRELOAD_TASK_CACHE_SIZE]{};
@@ -763,6 +764,15 @@ __aicore__ inline __attribute__((always_inline)) void MixedQuantSparseFlashMlaTq
         }
         for (int64_t s = b == startBatch ? startQuery : 0; s < qEnd; ++s) {
             int8Input.BeginQuery(b, s);
+            if (rampOnly) {
+                // The fast drain already produced outputs for full-page-window
+                // queries; the ramp-only tail replays just the narrow ones.
+                int64_t oriLogicalBegin = 0, oriLogicalEnd = 0;
+                int8Input.GetOriLogicalRange(oriLogicalBegin, oriLogicalEnd);
+                if (oriLogicalEnd - oriLogicalBegin == 128) {
+                    continue;
+                }
+            }
             if ASCEND_IS_AIV {
                 vectorBlock.SetInt8SelectionPrepared(false);
             }
@@ -837,9 +847,10 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessInt8Bal
                           (p.cmpRatio == 1U || p.cmpRatio == 4U);
     const bool swaShape = !int8Input.HasCmpKv();
     // Group append-ahead needs a single ori tile per query: two-tile shapes
-    // (CSA, heads64) would break the span row arithmetic. heads16/32 pure SWA
-    // qualify.
-    const bool groupEligible = swaShape && (p.heads == 16U || p.heads == 32U);
+    // (CSA) would break the span row arithmetic. heads16/32/64 pure SWA
+    // qualify (pure SWA is always one 128-row tile per query; heads64 fuses
+    // two queries into the same M=128 Cube wave as heads16/32).
+    const bool groupEligible = swaShape && (p.heads == 16U || p.heads == 32U || p.heads == 64U);
     // bmm2ResUbSize = align(qkHeadDim,32) * align(heads,16): heads 64/32/16
     // give 32768/16384/8192, each 512-aligned; a fused group tile doubles it
     // once more (65536 for heads16). All keep the plan slots inside
@@ -852,8 +863,19 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessInt8Bal
                            constInfo.s2BaseSize == 512U && bmm2LayoutOk;
     uint32_t resumeBatch = constInfo.bN2Start;
     int64_t resumeQuery = constInfo.gS1Start;
+    bool rampTail = false;
     if (qualified) {
         bool fallback = false;
+        // Prefill ramp queries (window narrower than one ori page) cannot use
+        // the ori-cache ring, but each still needs its attention output.
+        // Skip them here instead of abandoning the whole fast drain; the
+        // generic tail below replays only this skipped range. Queries with a
+        // full 128-row window (decode/append patterns) keep the exact
+        // original schedule; a skipped query consumes no V0 credit on either
+        // side, so the 4-credit join balance is unchanged.
+        uint32_t rampBatch = constInfo.bN2Start;
+        int64_t rampQuery = constInfo.gS1Start;
+        bool hasRamp = false;
         RunInfo extraInfo[SAS_PRELOAD_TASK_CACHE_SIZE]{};
         uint32_t loop = 0;
         if ASCEND_IS_AIC {
@@ -871,6 +893,19 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessInt8Bal
                 int8Input.BeginQuery(b, s);
                 int64_t oriLogicalBegin = 0, oriLogicalEnd = 0;
                 int8Input.GetOriLogicalRange(oriLogicalBegin, oriLogicalEnd);
+                // Ramp skipping pays off only for pure SWA, where a full
+                // 128-row window means one short ori-only tile per query.
+                // CSA queries (cmp512+ori128, two tiles) lose more on the
+                // extra drain handshake than ramp skipping saves, so they
+                // keep the original whole-drain fallback.
+                if (groupEligible && oriLogicalEnd - oriLogicalBegin != 128) {
+                    if (!hasRamp) {
+                        rampBatch = b;
+                        rampQuery = s;
+                        hasRamp = true;
+                    }
+                    continue;
+                }
                 if (oriLogicalEnd - oriLogicalBegin != 128) {
                     resumeBatch = b;
                     resumeQuery = s;
@@ -1024,21 +1059,38 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessInt8Bal
                 CrossCoreWaitFlag(3);
             }
         }
-        if (!fallback) {
+        // No fast-path work and no fallback: every window was a full page.
+        if (!fallback && !hasRamp) {
             return;
         }
-        // The original fast drain above consumed all four credits, even if
-        // the first query failed. Join both AIVs before generic seeds again.
+        // The fast drain above consumed all four credits (fallback may have
+        // stopped early, but the seeds were still issued). Join both AIVs
+        // before the generic tail seeds again. The generic seed flags are
+        // unconditional, so this join is required on every drain-to-tail
+        // transition, with or without a fallback.
         if ASCEND_IS_AIV {
             CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(SYNC_INT8_FAST_DRAINED);
         } else {
             CrossCoreWaitFlag(SYNC_INT8_FAST_DRAINED);
         }
         oriCacheValid = false;
+        if (hasRamp && !fallback) {
+            // Ramp-only tail: replay just the skipped narrow-window queries,
+            // keeping the full-128 fast-path outputs untouched. Starting from
+            // the ramp with the same single generic-tail body keeps the call
+            // site count (and thus the inlined copy) identical to upstream.
+            resumeBatch = rampBatch;
+            resumeQuery = rampQuery;
+        }
+        rampTail = hasRamp && !fallback;
     }
-    // One fallback call site keeps generic code from being duplicated at
-    // each dynamic eligibility check. Actual failed query is retried here.
-    ProcessInt8GenericTail(resumeBatch, resumeQuery);
+    // One call site keeps the generic tail a single inlined copy: ramp-only
+    // replay and dynamic fallback both resume from the recorded point, and
+    // the rampOnly filter skips full-window queries already produced by the
+    // fast drain. The failed query and every remaining one are retried here
+    // (fast-path outputs are recomputed idempotently, which the bf16 path
+    // has always accepted on dynamic fallback).
+    ProcessInt8GenericTail(resumeBatch, resumeQuery, rampTail);
 }
 
 template <typename SAST>

@@ -98,11 +98,12 @@ ge::graphStatus MixedQuantSparseFlashMlaTiling::DoTurboQuantTiling(MQSMLATilingI
     // Enabled together with the kernel-side group fusion: queryGroupSize sets
     // the fused cube M used for the workspace/UB size reservation below; the
     // kernel-side planner re-derives its own group cap per shape. The gate
-    // mirrors the kernel's groupEligible (pure SWA, heads 16/32, win127/0) so
-    // the workspace only pays for fusion when fusion actually runs.
+    // mirrors the kernel's groupEligible (pure SWA, heads 16/32/64, win127/0)
+    // so the workspace only pays for fusion when fusion actually runs.
     if (tilingInfo->quantMode == QUANT_CONTIGUOUS && tilingInfo->opParamInfo.cmpKv.tensor == nullptr &&
-        tilingInfo->oriWinLeft == 127 && tilingInfo->oriWinRight == 0 && (mBaseSize == 16U || mBaseSize == 32U)) {
-        // 128/16=8 and 128/32=4; both fused M widths are 16-aligned already.
+        tilingInfo->oriWinLeft == 127 && tilingInfo->oriWinRight == 0 &&
+        (mBaseSize == 16U || mBaseSize == 32U || mBaseSize == 64U)) {
+        // 128/16=8, 128/32=4 and 128/64=2; all fused M widths are 16-aligned.
         queryGroupSize = 128U / mBaseSize;
     }
     // The kernel splits the full TND M dimension into tiles no larger than mBaseSize.

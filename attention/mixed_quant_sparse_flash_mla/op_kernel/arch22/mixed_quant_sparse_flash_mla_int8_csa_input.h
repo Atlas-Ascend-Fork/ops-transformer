@@ -206,18 +206,25 @@ public:
         auto reduceTmp = work[6144].template ReinterpretCast<float>();
         auto minimum = work[6400].template ReinterpretCast<float>();
         auto maximum = work[6408].template ReinterpretCast<float>();
+        float minToken, maxToken;
         if (cmp) {
             Cast(tokens, sparse, RoundMode::CAST_RINT, count);
+            PipeBarrier<PIPE_V>();
+            ReduceMin(minimum, tokens, reduceTmp, static_cast<int32_t>(count), false);
+            PipeBarrier<PIPE_V>();
+            ReduceMax(maximum, tokens, reduceTmp, static_cast<int32_t>(count), false);
+            SetFlag<HardEvent::V_S>(0);
+            WaitFlag<HardEvent::V_S>(0);
+            minToken = minimum.GetValue(0);
+            maxToken = maximum.GetValue(0);
         } else {
+            // The ori path selects a consecutive record range, so the span
+            // bounds are known statically; skip the vector reduce round-trip.
             CreateVecIndex(tokens, static_cast<float>(static_cast<int32_t>(tokenStart)), count);
+            PipeBarrier<PIPE_V>();
+            minToken = static_cast<float>(tokenStart);
+            maxToken = static_cast<float>(tokenStart + count - 1U);
         }
-        PipeBarrier<PIPE_V>();
-        ReduceMin(minimum, tokens, reduceTmp, static_cast<int32_t>(count), false);
-        PipeBarrier<PIPE_V>();
-        ReduceMax(maximum, tokens, reduceTmp, static_cast<int32_t>(count), false);
-        SetFlag<HardEvent::V_S>(0);
-        WaitFlag<HardEvent::V_S>(0);
-        float minToken = minimum.GetValue(0), maxToken = maximum.GetValue(0);
         int32_t lower = static_cast<int32_t>(pageFirst * blockSize);
         int32_t upper = static_cast<int32_t>(Min(limit, static_cast<int64_t>(pageFirst + pages) * blockSize));
         if (minToken < static_cast<float>(lower) || maxToken >= static_cast<float>(upper)) {
