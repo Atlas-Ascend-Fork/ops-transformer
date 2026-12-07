@@ -172,6 +172,7 @@ struct CompressorContext {
 
     ge::DataType dtype = ge::DT_BF16;
     LayoutType layout = LayoutType::LAYOUT_BSH;
+    bool hasApe = false;
 
     size_t* workSpaces = nullptr;
     uint64_t tilingKey = 0;

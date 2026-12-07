@@ -118,8 +118,9 @@ ge::graphStatus CompressorTiling::ConvertRequiredParams(gert::TilingContext& con
     compressorContext.wgate.shape = context.GetRequiredInputShape(WEIGHT_WGATE_INPUT_INDEX);
     compressorContext.stateCache.desc = context.GetRequiredInputDesc(STATE_CACHE_INPUT_INDEX);
     compressorContext.stateCache.shape = context.GetRequiredInputShape(STATE_CACHE_INPUT_INDEX);
-    compressorContext.ape.desc = context.GetRequiredInputDesc(APE_INPUT_INDEX);
-    compressorContext.ape.shape = context.GetRequiredInputShape(APE_INPUT_INDEX);
+    compressorContext.ape.desc = context.GetOptionalInputDesc(APE_INPUT_INDEX);
+    compressorContext.ape.shape = context.GetOptionalInputShape(APE_INPUT_INDEX);
+    compressorContext.hasApe = (compressorContext.ape.shape != nullptr);
 
     compressorContext.cmpKv.desc = context.GetOutputDesc(CMP_KV_OUTPUT_INDEX);
     compressorContext.cmpKv.shape = context.GetOutputShape(CMP_KV_OUTPUT_INDEX);
@@ -274,7 +275,7 @@ ge::graphStatus CompressorTiling::SetWorkSpaceInfo() const
     if (coff_ == COFF_VALUE_2) {
         workspaceParams_->vec1TailCacheSize = baseParams_->cmpRatio * baseParams_->headDim;
     }
-    workspaceParams_->vec1ResSize = innerSplitParams_->mBaseSize * baseParams_->headDim * baseParams_->nSize;
+    workspaceParams_->tempStateCacheSize = innerSplitParams_->mBaseSize * baseParams_->headDim * baseParams_->nSize;
 
     return ge::GRAPH_SUCCESS;
 }
@@ -284,9 +285,19 @@ ge::graphStatus CompressorTiling::SetTemplateId() const
     if (context_->templateId == TemplateId::EMPTY_X) {
         return ge::GRAPH_SUCCESS;
     }
+    // ring 下若 block_size 覆盖不了"整段 chunk + 读窗口"，FULL_LOAD 的
+    // "先整段写 state、再读 state"可能与本次读同槽；此时回退 NORMAL 模板，
+    // 由 NORMAL 按 batch 判定读写顺序（见 compressor_block_vec_normal_arch92.h）。
+    // 只有不传 ape（V2 接口）才走"末尾 min(seqUsed, bs)"的新窗口；传入 ape 保持原压缩尾部窗口。
+    bool fullLoadConflictFallback = false;
+    if (!context_->hasApe && static_cast<uint8_t>(cacheMode_) == static_cast<uint8_t>(CACHE_MODE::RING_BUFFER)) {
+        uint64_t requiredBlockSize = static_cast<uint64_t>(baseParams_->seqSize) +
+                                     static_cast<uint64_t>(coff_) * static_cast<uint64_t>(cmpRatio_) - 1U;
+        fullLoadConflictFallback = static_cast<uint64_t>(pageAttentionParams_->blockSize) < requiredBlockSize;
+    }
     // 设置高性能模板（arch92 准入阈值；本实现只被 DAV_9201/DAV_9202 分发到，不再做运行时架构判定）
-    if (context_->layout == LayoutType::LAYOUT_BSH && baseParams_->seqSize <= FULL_LOAD_MAX_SEQ_SIZE &&
-        baseParams_->tokenSize <= FULL_LOAD_MAX_TOKEN_SIZE) {
+    if (!fullLoadConflictFallback && context_->layout == LayoutType::LAYOUT_BSH &&
+        baseParams_->seqSize <= FULL_LOAD_MAX_SEQ_SIZE && baseParams_->tokenSize <= FULL_LOAD_MAX_TOKEN_SIZE) {
         context_->templateId = TemplateId::FULL_LOAD;
     }
     return ge::GRAPH_SUCCESS;
@@ -397,8 +408,8 @@ ge::graphStatus CompressorTiling::SetInnerSplitInfo() const
 
 ge::graphStatus CompressorTiling::CalcWorkSpace()
 {
-    constexpr uint32_t MM1_RES_ELEM_SIZE = 4; // 4: fp32
-    constexpr uint32_t V1_RES_ELEM_SIZE = 4;  // 4: fp32
+    constexpr uint32_t MM1_RES_ELEM_SIZE = 4;          // 4: fp32
+    constexpr uint32_t TEMP_STATE_CACHE_ELEM_SIZE = 4; // 4: fp32
     uint32_t maxGroupNum = aicNum_ / (baseParams_->headDim / innerSplitParams_->dBaseSize);
     workspaceSize_ = libapiSize_;
     workspaceSize_ += static_cast<uint64_t>(workspaceParams_->mm1KvResSize) * maxGroupNum * MM1_RES_ELEM_SIZE *
@@ -407,8 +418,10 @@ ge::graphStatus CompressorTiling::CalcWorkSpace()
                       workspaceParams_->dbWorkspaceRatio;
     workspaceSize_ += static_cast<uint64_t>(workspaceParams_->vec1TailCacheSize) * MM1_RES_ELEM_SIZE *
                       workspaceParams_->dbWorkspaceRatio * 2; // 2 kv和score
-    workspaceSize_ += static_cast<uint64_t>(workspaceParams_->vec1ResSize) * maxGroupNum * V1_RES_ELEM_SIZE *
-                      workspaceParams_->dbWorkspaceRatio;
+    workspaceSize_ += static_cast<uint64_t>(workspaceParams_->tempStateCacheSize) * maxGroupNum *
+                      TEMP_STATE_CACHE_ELEM_SIZE * workspaceParams_->dbWorkspaceRatio;
+    // 上面这段是 ring 模式的 state 写暂存区（tempStateCacheGm）：每组 mBaseSize 行、
+    // 行宽 2*headDim，nSize*dbWorkspaceRatio=4 >= 2*coff，够放下 2*coff*headDim。
 
     if (context_->workSpaces) {
         context_->workSpaces[0] = workspaceSize_;
@@ -432,7 +445,7 @@ ge::graphStatus CompressorTiling::CheckEmptyTensor() const
             context_->wkv.shape->GetStorageShape().GetShapeSize() == 0 ||
             context_->wgate.shape->GetStorageShape().GetShapeSize() == 0 ||
             context_->stateCache.shape->GetStorageShape().GetShapeSize() == 0 ||
-            context_->ape.shape->GetStorageShape().GetShapeSize() == 0 ||
+            (context_->hasApe && context_->ape.shape->GetStorageShape().GetShapeSize() == 0) ||
             context_->stateBlockTable.shape->GetStorageShape().GetShapeSize() == 0) {
             std::string emptyParaName = X_NAME;
             if (context_->wkv.shape->GetStorageShape().GetShapeSize() == 0) {
@@ -441,7 +454,7 @@ ge::graphStatus CompressorTiling::CheckEmptyTensor() const
                 emptyParaName = WGATE_NAME;
             } else if (context_->stateCache.shape->GetStorageShape().GetShapeSize() == 0) {
                 emptyParaName = STATE_CACHE_NAME;
-            } else if (context_->ape.shape->GetStorageShape().GetShapeSize() == 0) {
+            } else if (context_->hasApe && context_->ape.shape->GetStorageShape().GetShapeSize() == 0) {
                 emptyParaName = APE_NAME;
             } else if (context_->stateBlockTable.shape->GetStorageShape().GetShapeSize() == 0) {
                 emptyParaName = STATE_BLOCK_TABLE_NAME;
@@ -517,6 +530,7 @@ ge::graphStatus CompressorTiling::GenTilingKey() const
     uint8_t templateId = static_cast<uint8_t>(context_->templateId);
     uint8_t cacheModeVal = static_cast<uint8_t>(cacheMode_);
     uint8_t gradEnabledVal = static_cast<uint8_t>(gradEnabled_ ? 1 : 0);
+    bool hasApe = context_->hasApe;
 
     auto xDtype = context_->x.desc->GetDataType();
     if (xDtype == ge::DT_BF16) {
@@ -531,9 +545,10 @@ ge::graphStatus CompressorTiling::GenTilingKey() const
         layout = 1;
     }
 
-    context_->tilingKey = GET_TPL_TILING_KEY(layout, dtype, coff_, cacheModeVal, templateId, gradEnabledVal);
-    OP_LOGI(context_->opName, "dtype:%hhu layout:%hhu coff:%hhu, cacheMode:%u, template_id:%hhu grad_enabled:%hhu",
-            dtype, layout, coff_, cacheModeVal, templateId, gradEnabledVal);
+    context_->tilingKey = GET_TPL_TILING_KEY(layout, dtype, coff_, cacheModeVal, templateId, gradEnabledVal, hasApe);
+    OP_LOGI(context_->opName,
+            "dtype:%hhu layout:%hhu coff:%hhu, cacheMode:%u, template_id:%hhu grad_enabled:%hhu has_ape:%d", dtype,
+            layout, coff_, cacheModeVal, templateId, gradEnabledVal, static_cast<int32_t>(hasApe));
     OP_LOGI(context_->opName, "tilingKey:%llu", context_->tilingKey);
 
     return ge::GRAPH_SUCCESS;
@@ -718,6 +733,18 @@ ge::graphStatus CompressorTiling::CheckSingleParaStateCache() const
                                                   ", " + std::to_string(MAX_BLOCK_SIZE) + "]"),
         return ge::GRAPH_FAILED);
     if (static_cast<uint8_t>(cacheMode_) == static_cast<uint8_t>(CACHE_MODE::RING_BUFFER)) {
+        // 不传 ape（V2 接口）时 state 刷新窗口为末尾 min(seqUsed, block_size) 个 token；
+        // state 读回最多 coff*cmpRatio-1 行，block_size 小于该值时环形槽位无法容纳读窗口。
+        if (!context_->hasApe) {
+            const uint64_t minBlockSize = static_cast<uint64_t>(coff_) * static_cast<uint64_t>(cmpRatio_) - 1U;
+            OP_CHECK_IF(static_cast<uint64_t>(blockSize) < minBlockSize,
+                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                            context_->opName, STATE_CACHE_NAME, "dim 1=" + std::to_string(blockSize),
+                            "when cacheMode is RING_BUFFER and ape is not provided, state_cache dim 1 should be >= "
+                            "coff*cmpRatio-1(" +
+                                std::to_string(minBlockSize) + ")"),
+                        return ge::GRAPH_FAILED);
+        }
         uint32_t blockNum = context_->stateCache.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0);
         uint32_t batchSize = context_->x.shape->GetStorageShape().GetDimNum() == COMPRESSOR_DIM_NUM_3 ?
                                  context_->x.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0) :
@@ -747,6 +774,9 @@ ge::graphStatus CompressorTiling::CheckSingleParaStateCache() const
 
 ge::graphStatus CompressorTiling::CheckSingleParaApe() const
 {
+    if (!context_->hasApe) {
+        return ge::GRAPH_SUCCESS;
+    }
     if (ge::GRAPH_SUCCESS != CheckDtypeSupport(context_->ape.desc, APE_NAME) ||
         ge::GRAPH_SUCCESS != CheckDimNumSupport(context_->ape.shape, APE_NAME)) {
         return ge::GRAPH_FAILED;
@@ -890,7 +920,6 @@ ge::graphStatus CompressorTiling::CheckRequiredInOutExistence() const
         {"wkv", context_->wkv.desc, context_->wkv.shape},
         {"wgate", context_->wgate.desc, context_->wgate.shape},
         {"stateCache", context_->stateCache.desc, context_->stateCache.shape},
-        {"ape", context_->ape.desc, context_->ape.shape},
         {"stateBlockTable", context_->stateBlockTable.desc, context_->stateBlockTable.shape},
         {"cmpKv", context_->cmpKv.desc, context_->cmpKv.shape},
         {"softmaxScore", context_->softmaxScore.desc, context_->softmaxScore.shape},

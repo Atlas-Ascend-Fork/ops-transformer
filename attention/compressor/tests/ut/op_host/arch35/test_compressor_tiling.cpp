@@ -1010,6 +1010,39 @@ TEST_F(CompressorTilingArch35, ring_no_ape_full_load_fallback)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max());
 }
 
+// cache_mode=2 且不传 ape：block_size(6) < coff*cmp_ratio-1(7) -> GRAPH_FAILED
+TEST_F(CompressorTilingArch35, ring_no_ape_block_size_too_small)
+{
+    optiling::CompressorCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "Compressor",
+        {
+            {{{2, 4, 4096}, {2, 4, 4096}}, ge::DT_BF16, ge::FORMAT_ND},  // x
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},  // wkv
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},  // wgate
+            {{{4, 6, 2048}, {4, 6, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND}, // state_cache (ring)
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},                     // ape absent
+            {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND},                   // state_block_table
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                     // cu_seqlens
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                     // seqused
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                     // start_pos
+        },
+        {
+            {{{2, 1, 512}, {2, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},        // cmp_kv
+            {{{4, 6, 2048}, {4, 6, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND},     // state_cache (in-place)
+            {{{2, 1, 8, 512}, {2, 1, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // softmax_score
+            {{{2, 1, 8, 512}, {2, 1, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}, // kv
+        },
+        {
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+        },
+        &compileInfo, "Ascend950", Compressor_tiling_A5SocInfo, 4096);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
 // cache_mode=2 且传 ape：不做同槽回退，走 FULL_LOAD 切分（覆盖 SetFullLoadSplitInfo）
 TEST_F(CompressorTilingArch35, ring_ape_full_load)
 {

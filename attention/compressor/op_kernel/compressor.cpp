@@ -26,6 +26,7 @@
 using namespace Compressor;
 
 #if (__CCE_AICORE__ == 220)
+// arch22
 #define INVOKE_COMPRESSOR_GENERAL_OP_IMPL(templateClass, ...) \
     do { \
         templateClass<COMPType<__VA_ARGS__>> op(&pipe, tilingData); \
@@ -33,17 +34,17 @@ using namespace Compressor;
                 softmaxScoreOut, kvOut, workspace); \
         op.Process(); \
     } while (0)
-#elif (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
-// arch92 keeps the legacy COMPType signature: its kernel has no HAS_APE
-// dispatch and always adds Ape, so the hasApe bit is not passed down here.
-#define INVOKE_COMPRESSOR_GENERAL_OP_IMPL(templateClass, isFullLoad, ...) \
+#elif (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
+// arch92
+#define INVOKE_COMPRESSOR_GENERAL_OP_IMPL(templateClass, isFullLoad, hasApe, ...) \
     do { \
-        templateClass<COMPType<__VA_ARGS__>, isFullLoad> op(&pipe, tilingData); \
+        templateClass<COMPType<__VA_ARGS__, hasApe>, isFullLoad> op(&pipe, tilingData); \
         op.Init(x, wKv, wGate, stateCache, ape, stateBlockTable, cuSeqlens, seqUsed, startPos, cmpKvOut, \
                 softmaxScoreOut, kvOut, workspace); \
         op.Process(); \
     } while (0)
 #else
+// arch35
 #define INVOKE_COMPRESSOR_GENERAL_OP_IMPL(templateClass, isFullLoad, hasApe, ...) \
     do { \
         templateClass<COMPType<__VA_ARGS__, hasApe>, isFullLoad> op(&pipe, tilingData); \
@@ -53,9 +54,15 @@ using namespace Compressor;
     } while (0)
 #endif
 
-#if (__CCE_AICORE__ == 220) || (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
+#if (__CCE_AICORE__ == 220)
+// arch22
 template <uint8_t XLayout, uint8_t XDType, uint8_t Coff, uint8_t CacheMode, uint8_t TemplateId, uint8_t GradEnabled>
+#elif (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
+// arch92
+template <uint8_t XLayout, uint8_t XDType, uint8_t Coff, uint8_t CacheMode, uint8_t TemplateId, uint8_t GradEnabled,
+          uint8_t HasApe>
 #else
+// arch35
 template <uint8_t XLayout, uint8_t XDType, uint8_t Coff, uint8_t CacheMode, uint8_t TemplateId, uint8_t GradEnabled,
           uint8_t HasApe>
 #endif
@@ -102,15 +109,8 @@ __global__ __aicore__ void compressor(__gm__ uint8_t* x, __gm__ uint8_t* wKv, __
         INVOKE_COMPRESSOR_GENERAL_OP_IMPL(CompressorKernelPerf, xLayout, xDtype, coff, cacheMode,
                                           static_cast<GRAD_ENABLED>(GradEnabled));
     }
-#else
+#elif (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
     constexpr auto gradEnabled = static_cast<GRAD_ENABLED>(GradEnabled);
-#if (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
-    if constexpr (static_cast<TEMPLATE_ID>(TemplateId) == TEMPLATE_ID::FULL_LOAD) {
-        INVOKE_COMPRESSOR_GENERAL_OP_IMPL(CompressorKernel, true, xLayout, xDtype, coff, cacheMode, gradEnabled);
-    } else {
-        INVOKE_COMPRESSOR_GENERAL_OP_IMPL(CompressorKernel, false, xLayout, xDtype, coff, cacheMode, gradEnabled);
-    }
-#else
     constexpr bool hasApe = (HasApe != 0);
     if constexpr (static_cast<TEMPLATE_ID>(TemplateId) == TEMPLATE_ID::FULL_LOAD) {
         INVOKE_COMPRESSOR_GENERAL_OP_IMPL(CompressorKernel, true, hasApe, xLayout, xDtype, coff, cacheMode,
@@ -119,6 +119,15 @@ __global__ __aicore__ void compressor(__gm__ uint8_t* x, __gm__ uint8_t* wKv, __
         INVOKE_COMPRESSOR_GENERAL_OP_IMPL(CompressorKernel, false, hasApe, xLayout, xDtype, coff, cacheMode,
                                           gradEnabled);
     }
-#endif
+#else
+    constexpr auto gradEnabled = static_cast<GRAD_ENABLED>(GradEnabled);
+    constexpr bool hasApe = (HasApe != 0);
+    if constexpr (static_cast<TEMPLATE_ID>(TemplateId) == TEMPLATE_ID::FULL_LOAD) {
+        INVOKE_COMPRESSOR_GENERAL_OP_IMPL(CompressorKernel, true, hasApe, xLayout, xDtype, coff, cacheMode,
+                                          gradEnabled);
+    } else {
+        INVOKE_COMPRESSOR_GENERAL_OP_IMPL(CompressorKernel, false, hasApe, xLayout, xDtype, coff, cacheMode,
+                                          gradEnabled);
+    }
 #endif
 }

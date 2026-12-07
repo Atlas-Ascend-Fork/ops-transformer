@@ -474,9 +474,10 @@ def compressor_output_single(data_case):
         )
     ).to(data_type)
     if ape_datarange is None:
-        # ape缺省：算子走compressor_v2，CPU golden用全0 ape等价计算
+        # ape缺省：算子走compressor_v2；golden 也要传 None，ring 模式才会走
+        # “末尾 min(seqUsed, block_size)” 的新刷新窗口（linear 下与全 0 ape 等价）
         ape = None
-        ape_golden = torch.zeros((cmp_ratio, coff * head_dim), dtype=torch.float32)
+        ape_golden = None
     else:
         ape = torch.tensor(
             np.random.uniform(

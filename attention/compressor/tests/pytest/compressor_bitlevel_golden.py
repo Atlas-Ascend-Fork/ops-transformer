@@ -132,9 +132,12 @@ def predict_template(batch_size, cfg):
     """预测 BSH 布局下 batch_size 对应的模板: FULL_LOAD(BSH+S<=4+B*S<=limit) 或 PERF(normal)."""
     seq_len = cfg["seq_len"]
     device_name = torch.npu.get_device_name(DEVICE_ID)
-    token_limit = (
-        256 if "950" in device_name else 128
-    )  # arch35(950)与arch22(A2/910B)阈值不同
+    if "950" in device_name:
+        token_limit = 256
+    elif "960" in device_name:
+        token_limit = 512  # arch92: BSH + S<=4 && tokenSize<=512 走 FULL_LOAD
+    else:
+        token_limit = 128
     if seq_len <= 4 and batch_size * seq_len <= token_limit:
         return "FULL_LOAD"
     return "PERF(normal)"

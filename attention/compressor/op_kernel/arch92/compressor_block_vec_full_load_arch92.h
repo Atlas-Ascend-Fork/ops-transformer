@@ -207,7 +207,7 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::OverLapScoreKv(
         overLapSliceIterator.IteratorSlice();
     }
     if constexpr (COMP::coff == COFF::OVERLAP) {
-        if (originSliceInfo.sIdx != 0 && originSliceInfo.compressTcSize > 0 &&
+        if (COMP::hasApe && originSliceInfo.sIdx != 0 && originSliceInfo.compressTcSize > 0 &&
             (!loopInfo.isCoreRowFirst || !loopInfo.isCoreLoopFirst)) {
             PipeBarrier<PIPE_V>();
             uint32_t singleRowElemNum = dDealSize * this->coff_;
@@ -367,7 +367,7 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::ComputeVec1(uint32_t
     uint32_t singleLoopBatchNum = BUFFER_SIZE_BYTE_32K / (cnt * sizeof(T));
     uint32_t loopTimes = CeilDivT(splitInfo.dealBatchNum, singleLoopBatchNum);
     bool isApeFullLoad = this->coff_ * this->cmpRatio_ * splitInfo.dBaseSize * sizeof(T) <= BUFFER_SIZE_BYTE_32K;
-    if (isApeFullLoad) {
+    if (COMP::hasApe && isApeFullLoad) {
         CopyInApe(baseOffset, splitInfo.dBaseSize);
     }
     for (uint32_t idx = 0; idx < loopTimes; idx++) {
@@ -400,7 +400,9 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::ComputeVec1(uint32_t
             this->SaveState(kvUb, this->stateCacheGm_, this->stateBlockTableGm_, sliceInfo, baseOffset,
                             splitInfo.dBaseSize, splitInfo.dBaseSize, kvStateIdx_);
 
-            AddApeToScore(scoreUb, sliceInfo, splitInfo.dBaseSize, splitInfo.dBaseSize, baseOffset, isApeFullLoad);
+            if (COMP::hasApe) {
+                AddApeToScore(scoreUb, sliceInfo, splitInfo.dBaseSize, splitInfo.dBaseSize, baseOffset, isApeFullLoad);
+            }
             this->SaveState(scoreUb, this->stateCacheGm_, this->stateBlockTableGm_, sliceInfo, baseOffset,
                             splitInfo.dBaseSize, splitInfo.dBaseSize, scoreStateIdx_);
             sliceIterator.IteratorSlice();

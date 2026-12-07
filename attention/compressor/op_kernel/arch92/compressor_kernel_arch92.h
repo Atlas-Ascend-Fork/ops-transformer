@@ -66,6 +66,9 @@ private:
     __aicore__ inline void ComputeVec1(const Vec1RunInfo& info);
 
     __aicore__ inline bool IsNeedExcuteC1(RunInfo info);
+    __aicore__ inline void CalcNeedStateConflictScan();
+    // 本轮是否同时包含"同槽 batch"的读片与写片（需要把本轮 state 写先暂存）
+    __aicore__ inline bool NeedTempStateCache(const Vec1RunInfo& info);
     // 计算Cube/Vec1参数（NORMAL独有）
     __aicore__ inline void CalcC1V1Params(RunInfo& info, Vec1RunInfo& vec1Info, BatchInfo& batchInfo, uint32_t loopIdx);
     // 从constInfo直接读取mStart/mEnd（FULL_LOAD独有）
@@ -96,6 +99,9 @@ private:
     static constexpr uint32_t SYNC_V1_FLAG2 = 5;
     static constexpr uint32_t SYNC_C1_V1_FLAG = 7;
     static constexpr uint32_t SYNC_V1_C1_FLAG = 9;
+    // cache_mode=2：全 AIV 暂存写完成 / 落盘完成，不与 AIC 的流水同步混用。
+    static constexpr uint32_t SYNC_V1_STATE_READY_FLAG = 11;
+    static constexpr uint32_t SYNC_V1_STATE_DONE_FLAG = 12;
 
     // ==============================TilingData&TPipe==============================
     TPipe* pipe_;
@@ -107,7 +113,7 @@ private:
     GlobalTensor<MM1_OUT_T> vec1ScoreCacheGm;
     GlobalTensor<MM1_OUT_T> Vec1InputKvGm;
     GlobalTensor<MM1_OUT_T> Vec1InputScoreGm;
-    GlobalTensor<VEC1_OUT_T> vec2InputGm;
+    GlobalTensor<VEC1_OUT_T> tempStateCacheGm; // cache_mode=2 一轮 state 写暂存
     // ================================Task Info====================================
     CompressorTools<COMP> tools_;
     ConstInfo constInfo{};
@@ -126,6 +132,7 @@ private:
     uint32_t hStart_ = 0;
     bool isFirstUpdateCurGroup = true;
     uint32_t cvRatio_ = 2U;
+    bool needStateConflictScan = false;
 };
 
 template <typename COMP, bool IS_FULL_LOAD>
@@ -185,7 +192,86 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::Init(
         blockVec_.Init(x, wKv, wGate, stateCache, ape, stateBlockTable, cuSeqlens, seqUsed, startPos, cmpKvOut,
                        softmaxScoreOut, kvOut);
         blockVec_.InitStaticTensors();
-        blockVec_.InitVec1GlobalTensor(Vec1InputKvGm, Vec1InputScoreGm, vec1KvCacheGm, vec1ScoreCacheGm);
+        blockVec_.InitVec1GlobalTensor(Vec1InputKvGm, Vec1InputScoreGm, vec1KvCacheGm, vec1ScoreCacheGm,
+                                       tempStateCacheGm);
+        CalcNeedStateConflictScan();
+    }
+}
+
+template <typename COMP, bool IS_FULL_LOAD>
+__aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::CalcNeedStateConflictScan()
+{
+    if constexpr (IS_FULL_LOAD || COMP::cacheMode != CACHE_MODE::RING_BUFFER) {
+        // FULL_LOAD 不做暂存；非 ring 模式没有环槽复用，均不需要同槽保护
+        needStateConflictScan = false;
+        return;
+    }
+    if constexpr (COMP::hasApe) {
+        // 传入 ape：走原刷新窗口与原读写顺序，不做同槽保护
+        needStateConflictScan = false;
+        return;
+    }
+    if constexpr (COMP::xLayout == X_LAYOUT::TH) {
+        // 不传 ape（V2 接口）：arch92 的 GetLoopTimes 不经过 SkipInvalidBatch，这里遍历所有 batch。
+        // 只有带历史状态（startPos > 0）的 batch 才会读回旧 state；物理 seqCnt >= seqUsed，
+        // 写窗口跨度 <= seqUsed，历史读回 <= coff*cmpRatio-1，因此
+        // seqCnt <= blockSize - coff*cmpRatio + 1 时该 batch 一定不会同槽。
+        uint32_t minRingRows = static_cast<uint32_t>(COMP::coff) * constInfo.cmpRatio - 1U;
+        uint32_t safeSeqSize = constInfo.blockSize > minRingRows ?
+                                   constInfo.blockSize - static_cast<uint32_t>(COMP::coff) * constInfo.cmpRatio + 1U :
+                                   0U;
+        for (uint32_t bIdx = 0U; bIdx < constInfo.batchSize; ++bIdx) {
+            if (tools_.GetStartPos(bIdx) == 0U) {
+                // sp=0 的 batch 没有历史 state，本次不会读旧值，也就不存在"读旧写新"同槽
+                continue;
+            }
+            if (tools_.GetSeqLength(bIdx) > safeSeqSize) {
+                needStateConflictScan = true;
+                return;
+            }
+        }
+        needStateConflictScan = false;
+        return;
+    }
+    // BSH：整段 batch 的写窗 + 读回都能装进环时直接排除
+    uint64_t maxReadWriteSpan =
+        static_cast<uint64_t>(constInfo.sSize) + static_cast<uint64_t>(COMP::coff) * constInfo.cmpRatio - 1U;
+    if (constInfo.blockSize >= maxReadWriteSpan) {
+        needStateConflictScan = false;
+        return;
+    }
+    // 至此只剩 BSH 小环：单 batch 的 sp=0 prefill 没有历史状态，其余情况保守打开保护。
+    needStateConflictScan = constInfo.batchSize != 1U || tools_.GetStartPos(0U) != 0U;
+}
+
+template <typename COMP, bool IS_FULL_LOAD>
+__aicore__ inline bool CompressorKernel<COMP, IS_FULL_LOAD>::NeedTempStateCache(const Vec1RunInfo& info)
+{
+    if constexpr (COMP::cacheMode != CACHE_MODE::RING_BUFFER) {
+        return false;
+    } else {
+        if (!needStateConflictScan || info.dealTcNum == 0U) {
+            return false;
+        }
+        CompressorVec1SliceIterator<COMP> sliceIterator(tools_);
+        sliceIterator.SetMaxBatchSize(constInfo.batchSize);
+        sliceIterator.Reset(info.bStart, info.sStart, 0U, 0U);
+        sliceIterator.SetNeedDealTcSize(info.dealTcNum);
+        while (!sliceIterator.IsEnd()) {
+            const Vec1SliceInfo& slice = sliceIterator.GetSlice();
+            uint64_t sliceEnd = slice.bStartPos + slice.sIdx + slice.validSeqCnt;
+            // 历史读只可能出现在前 r 行。按实际 V1 迭代器处理 seq_used 空洞和跨 batch，
+            // 仅当本轮还会写入该 batch 的尾部状态时才暂存；长序列的分离读写轮不加同步。
+            if (slice.compressTcSize > 0U && slice.sIdx < constInfo.cmpRatio &&
+                GetRingWriteStart(slice.bStartPos, slice.bSeqUsed, constInfo.cmpRatio,
+                                  static_cast<uint32_t>(COMP::coff), constInfo.blockSize, COMP::hasApe) < sliceEnd &&
+                IsStateRWConflict(slice.bStartPos, slice.bSeqUsed, constInfo.cmpRatio,
+                                  static_cast<uint32_t>(COMP::coff), constInfo.blockSize, COMP::hasApe)) {
+                return true;
+            }
+            sliceIterator.IteratorSlice();
+        }
+        return false;
     }
 }
 
@@ -516,7 +602,7 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::CalcSplitCoreInfo()
     }
 
     constInfo.mm1ResSize = static_cast<uint64_t>(constInfo.mBaseSize) * constInfo.headDim * constInfo.coreGroupNum;
-    constInfo.vec1ResSize = static_cast<uint64_t>(constInfo.mBaseSize) * constInfo.headDim * constInfo.nSize;
+    constInfo.tempStateCacheSize = static_cast<uint64_t>(constInfo.mBaseSize) * constInfo.headDim * constInfo.nSize;
 }
 
 template <typename COMP, bool IS_FULL_LOAD>
@@ -559,6 +645,10 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::InitWorkspace(__gm_
 
     vec1ScoreCacheGm.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + offset));
     offset += static_cast<uint64_t>(constInfo.dbWorkspaceRatio) * constInfo.vec1TailCacheSize * sizeof(MM1_OUT_T);
+
+    // ring 模式 state 写暂存区：映射到 host 预留的 tempStateCacheSize 区（原 vec1 输出/vec2 输入预留区），
+    // 所有 AIV 共享；nSize=2、dbWorkspaceRatio=2，预留行宽 4*D，足够容纳 2*coff*D（coff<=2）。
+    tempStateCacheGm.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + offset));
 }
 
 template <typename COMP, bool IS_FULL_LOAD>
@@ -678,10 +768,36 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::ProcessNormalLoop()
                 vec1Info.sStart = 0;
                 vec1Info.c1v1DbIdx = (vec1Loop++ & (constInfo.dbWorkspaceRatio - 1));
                 vec1Info.windowSeqCnt = min(batchCapacity, constInfo.batchSize - vec1Info.bStart) * constInfo.sSize;
+                // 同槽判定/暂存落盘需要按 V1 迭代器遍历本轮，补上本轮 TC 预算。
+                uint32_t dealBEnd = min(vec1Info.bStart + batchCapacity, constInfo.batchSize);
+                uint32_t dealTcNum = 0;
+                for (uint32_t bIdx = vec1Info.bStart; bIdx < dealBEnd; ++bIdx) {
+                    uint64_t sp = tools_.GetStartPos(bIdx);
+                    dealTcNum += static_cast<uint32_t>(
+                        CeilDivT(sp + tools_.GetSeqLength(bIdx), static_cast<uint64_t>(constInfo.cmpRatio)) -
+                        sp / constInfo.cmpRatio);
+                }
+                vec1Info.dealTcNum = dealTcNum;
             } else {
                 CalcC1V1Params(info, vec1Info, batchInfo, i);
             }
+            // 本轮若同时存在同槽 batch 的读片与写片，则本轮 state 写先落 workspace，
+            // 等本轮 vec 全流程走完、全 vec 同步后再搬回 state_cache
+            bool needTempStateCache = NeedTempStateCache(vec1Info);
+            if (needTempStateCache) {
+                blockVec_.SetTempStateCacheRound(true, vec1Info);
+            }
             ComputeVec1(vec1Info);
+            if (needTempStateCache) {
+                // ComputeVec1 已全 AIV 同步历史读。MODE0 同步暂存写，并阻塞其消费者 MTE2，
+                // MODE2 仅用于 AIC/AIV 通信，不能在 AIV 侧自发自等。
+                CrossCoreSetFlag<SYNC_MODE0, PIPE_MTE3>(SYNC_V1_STATE_READY_FLAG);
+                CrossCoreWaitFlag<SYNC_MODE0, PIPE_MTE2>(SYNC_V1_STATE_READY_FLAG);
+                blockVec_.FlushTempStateCache();
+                // 所有核完成落盘后才允许下一轮读缓存及复用同一暂存区。
+                CrossCoreSetFlag<SYNC_MODE0, PIPE_MTE3>(SYNC_V1_STATE_DONE_FLAG);
+                CrossCoreWaitFlag<SYNC_MODE0, PIPE_MTE2>(SYNC_V1_STATE_DONE_FLAG);
+            }
         }
     }
 }

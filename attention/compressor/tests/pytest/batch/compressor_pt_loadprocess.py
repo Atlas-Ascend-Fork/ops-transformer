@@ -123,8 +123,9 @@ def test_compressor_process(filepath, device_id=0):
         score_block_table = block_table.npu()
 
     # 调用compressor算子：不传ape时走v2接口
-    if ape is None and "950" not in torch_npu.npu.get_device_name(device_id):
-        pytest.skip("ape optional is only supported on Ascend 950")
+    device_name = torch_npu.npu.get_device_name(device_id)
+    if ape is None and not ("950" in device_name or "960" in device_name):
+        pytest.skip("ape optional is only supported on Ascend 950/960")
     npu_ape = ape.npu() if ape is not None else None
     if ape is None:
         npu_result = compressor_v2(

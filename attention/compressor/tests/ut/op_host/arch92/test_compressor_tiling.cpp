@@ -47,6 +47,7 @@ std::string Compressor_tiling_A6SocInfo = "{\n"
 //   bit7-8   cache_mode 1:LINEAR 2:RING
 //   bit9-10  templateId 0:EMPTY_X 1:NORMAL 2:FULL_LOAD
 //   bit11    grad_enabled
+//   bit12    has_ape    0:no-ape 1:ape present
 
 class CompressorTilingArch92 : public testing::Test {
 protected:
@@ -61,7 +62,7 @@ protected:
 };
 
 // A6 DT, C4A bf16: B=2, S=8, H=4096, D=512, coff=2, cmp_ratio=4, LINEAR.
-// key = 0(layout) + 0(dtype) + 1(coff)<<5 + 0(cache) + 1(template)<<9 = 544
+// key = 544 + 1<<12(has_ape) = 4640
 TEST_F(CompressorTilingArch92, a6_dt_bsh_c4a_bf16)
 {
     optiling::CompressorCompileInfo compileInfo = {};
@@ -91,10 +92,10 @@ TEST_F(CompressorTilingArch92, a6_dt_bsh_c4a_bf16)
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
         },
         &compileInfo, "9201", Compressor_tiling_A6SocInfo, 16384);
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 544);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 4640);
 }
 
-// A6 DT, C4A fp16: dtype index 1 -> 1<<1 = 2, key = 544 + 2 = 546
+// A6 DT, C4A fp16: dtype index 1 -> 1<<1 = 2, key = 544 + 2 + 4096 = 4642
 TEST_F(CompressorTilingArch92, a6_dt_bsh_c4a_fp16)
 {
     optiling::CompressorCompileInfo compileInfo = {};
@@ -124,11 +125,11 @@ TEST_F(CompressorTilingArch92, a6_dt_bsh_c4a_fp16)
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
         },
         &compileInfo, "9201", Compressor_tiling_A6SocInfo, 16384);
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 546);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 4642);
 }
 
 // A6 DT, C4Li bf16: B=2, S=8, H=2048, D=128, coff=2, cmp_ratio=4, LINEAR.
-// key = 544 (template NORMAL)
+// key = 544 + 4096(has_ape) = 4640
 TEST_F(CompressorTilingArch92, a6_dt_bsh_c4li_bf16)
 {
     optiling::CompressorCompileInfo compileInfo = {};
@@ -158,11 +159,11 @@ TEST_F(CompressorTilingArch92, a6_dt_bsh_c4li_bf16)
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
         },
         &compileInfo, "9201", Compressor_tiling_A6SocInfo, 16384);
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 544);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 4640);
 }
 
 // A6 DT, C128A bf16: B=2, S=16, H=4096, D=512, coff=1, cmp_ratio=128, LINEAR.
-// key = 0 + 0 + 0(coff=1) + 0(cache=1) + 1<<9 = 512
+// key = 0 + 0 + 0(coff=1) + 0(cache=1) + 1<<9 + 4096(has_ape) = 4608
 TEST_F(CompressorTilingArch92, a6_dt_bsh_c128a_bf16)
 {
     optiling::CompressorCompileInfo compileInfo = {};
@@ -192,12 +193,12 @@ TEST_F(CompressorTilingArch92, a6_dt_bsh_c128a_bf16)
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(131072)},
         },
         &compileInfo, "9201", Compressor_tiling_A6SocInfo, 16384);
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 512);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 4608);
 }
 
 // A6 DT, TH layout C4A bf16: T=8, H=4096, B=2, cu_seqlens=[0,4,8].
 // TH output capacity is min(T, T / cmp_ratio + B) = 4, including padding rows.
-// key = 1(layout) + 544 = 545
+// key = 1(layout) + 544 + 4096(has_ape) = 4641
 TEST_F(CompressorTilingArch92, a6_dt_th_c4a_bf16)
 {
     optiling::CompressorCompileInfo compileInfo = {};
@@ -227,11 +228,11 @@ TEST_F(CompressorTilingArch92, a6_dt_th_c4a_bf16)
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
         },
         &compileInfo, "9201", Compressor_tiling_A6SocInfo, 16384);
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 545);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 4641);
 }
 
 // A6 DT, BSH FULL_LOAD template: B=2, S=4, H=4096, D=128, coff=2, RING.
-// key = 1(coff)<<5 + 1(cache)<<7 + 2(template)<<9 = 32 + 128 + 1024 = 1184
+// key = 32 + 128 + 1024 + 4096(has_ape) = 5280
 TEST_F(CompressorTilingArch92, a6_dt_bsh_full_load)
 {
     optiling::CompressorCompileInfo compileInfo = {};
@@ -261,7 +262,7 @@ TEST_F(CompressorTilingArch92, a6_dt_bsh_full_load)
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
         },
         &compileInfo, "9201", Compressor_tiling_A6SocInfo, 16384);
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 1184);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 5280);
 }
 
 // With two cores splitting D, the single core group covers all of K.
@@ -294,7 +295,7 @@ TEST_F(CompressorTilingArch92, a6_dt_bsh_full_load_one_core_group)
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
         },
         &compileInfo, "9201", 2, 262144, 16384);
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 1184);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 5280);
 }
 
 // A6 DT, grad_enabled=true: bit11 -> 544 + 2048 = 2592
@@ -328,7 +329,7 @@ TEST_F(CompressorTilingArch92, a6_dt_grad_enabled)
             {"grad_enabled", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
         },
         &compileInfo, "9201", Compressor_tiling_A6SocInfo, 16384);
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 2592);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 6688);
 }
 
 // A6 PR also dispatches to the arch92 tiling: same config as a6_dt_bsh_c4a_bf16.
@@ -361,7 +362,7 @@ TEST_F(CompressorTilingArch92, a6_pr_bsh_c4a_bf16)
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
         },
         &compileInfo, "9202", Compressor_tiling_A6SocInfo, 16384);
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 544);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 4640);
 }
 
 // A6 DT, unsupported cmp_ratio=3 -> GRAPH_FAILED
@@ -417,6 +418,39 @@ TEST_F(CompressorTilingArch92, a6_dt_ring_blocknum_lt_batch)
         {
             {{{2, 2, 512}, {2, 2, 512}}, ge::DT_BF16, ge::FORMAT_ND},
             {{{1, 128, 2048}, {1, 128, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+            {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
+        },
+        &compileInfo, "9201", Compressor_tiling_A6SocInfo, 16384);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// A6 DT, RING buffer + ape absent + block_size(6) < coff*cmp_ratio-1(7) -> GRAPH_FAILED
+TEST_F(CompressorTilingArch92, a6_dt_ring_no_ape_block_size_too_small)
+{
+    optiling::CompressorCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "Compressor",
+        {
+            {{{2, 8, 4096}, {2, 8, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{1024, 4096}, {1024, 4096}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{2, 6, 2048}, {2, 6, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND}, // ape absent
+            {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+        },
+        {
+            {{{2, 2, 512}, {2, 2, 512}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{2, 6, 2048}, {2, 6, 2048}}, ge::DT_FLOAT, ge::FORMAT_ND},
             {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
             {{{2, 2, 8, 512}, {2, 2, 8, 512}}, ge::DT_FLOAT, ge::FORMAT_ND},
         },

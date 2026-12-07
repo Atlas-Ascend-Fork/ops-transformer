@@ -106,13 +106,14 @@ enum class TEMPLATE_ID : uint8_t {
 };
 
 template <X_LAYOUT X_LAYOUT_VALUE, X_DTYPE X_DTYPE_VALUE, COFF COFF_VALUE, CACHE_MODE CACHE_MODE_VALUE,
-          GRAD_ENABLED GRAD_VALUE, typename... Args>
+          GRAD_ENABLED GRAD_VALUE, bool HAS_APE_VALUE, typename... Args>
 struct COMPType {
     static constexpr X_LAYOUT xLayout = X_LAYOUT_VALUE;
     static constexpr X_DTYPE xDtype = X_DTYPE_VALUE;
     static constexpr COFF coff = COFF_VALUE;
     static constexpr CACHE_MODE cacheMode = CACHE_MODE_VALUE;
     static constexpr GRAD_ENABLED gradEnabled = GRAD_VALUE;
+    static constexpr bool hasApe = HAS_APE_VALUE;
 };
 
 struct CmpBlockInfo {
@@ -214,8 +215,8 @@ struct ConstInfo {
     uint64_t mm1KvResSize = 0;
     uint64_t mm1ScoreResSize = 0;
     uint32_t vec1TailCacheSize = 0;
-    uint64_t vec1ResSize = 0;
-    uint64_t mm1ResSize = 0; // 所有cube输出kv/score结果的总大小
+    uint64_t tempStateCacheSize = 0; // ring state 写暂存区大小（元素）
+    uint64_t mm1ResSize = 0;         // 所有cube输出kv/score结果的总大小
 
     uint32_t aiCoreIdx = 0;
     uint32_t nSize = 0;

@@ -677,6 +677,18 @@ ge::graphStatus CompressorTiling::CheckSingleParaStateCache() const
                                                   ", " + std::to_string(MAX_BLOCK_SIZE) + "]"),
         return ge::GRAPH_FAILED);
     if (static_cast<uint8_t>(cacheMode_) == static_cast<uint8_t>(CACHE_MODE::RING_BUFFER)) {
+        // 不传 ape（V2 接口）时 state 刷新窗口为末尾 min(seqUsed, block_size) 个 token；
+        // state 读回最多 coff*cmpRatio-1 行，block_size 小于该值时环形槽位无法容纳读窗口。
+        if (!context_->hasApe) {
+            const uint64_t minBlockSize = static_cast<uint64_t>(coff_) * static_cast<uint64_t>(cmpRatio_) - 1U;
+            OP_CHECK_IF(static_cast<uint64_t>(blockSize) < minBlockSize,
+                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                            context_->opName, STATE_CACHE_NAME, "dim 1=" + std::to_string(blockSize),
+                            "when cacheMode is RING_BUFFER and ape is not provided, state_cache dim 1 should be >= "
+                            "coff*cmpRatio-1(" +
+                                std::to_string(minBlockSize) + ")"),
+                        return ge::GRAPH_FAILED);
+        }
         uint32_t blockNum = context_->stateCache.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0);
         uint32_t batchSize = context_->x.shape->GetStorageShape().GetDimNum() == COMPRESSOR_DIM_NUM_3 ?
                                  context_->x.shape->GetStorageShape().GetDim(COMPRESSOR_DIM_INDEX_0) :
