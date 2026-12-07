@@ -94,10 +94,59 @@ protected:
     bool MxfpSceneParamCheck(const gert::StorageShape* x1ScaleShape, const gert::StorageShape* x2ScaleShape);
     void SetScene();
     bool CheckPerblockM();
+    ge::graphStatus AlignPerblockMTileToGroup();
     ge::graphStatus CheckGroupSize() const;
     ge::graphStatus CheckScale() const;
     ge::graphStatus CheckMxScaleDim(const gert::StorageShape* x1ScaleShape,
                                     const gert::StorageShape* x2ScaleShape) const;
+
+    ge::graphStatus CheckHiF4GroupSize(uint64_t groupSizeM, uint64_t groupSizeN, uint64_t groupSizeK) const;
+    ge::graphStatus CheckMxFpGroupSize(mc2tiling::Mc2MatmulShapeInfo& shapeInfo, uint64_t groupSizeM,
+                                       uint64_t groupSizeN, uint64_t groupSizeK) const;
+    ge::graphStatus CheckPerTensorGroupSize(int64_t groupSize) const;
+    ge::graphStatus CheckPerBlockGroupSize(mc2tiling::Mc2MatmulShapeInfo& shapeInfo, uint64_t groupSizeM,
+                                           uint64_t groupSizeN, uint64_t groupSizeK) const;
+
+    ge::graphStatus CheckX1ScaleDim(uint64_t x1Dim0, uint64_t x1Dim1DivMxFp8Size, uint64_t x1ScaleDim0,
+                                    uint64_t x1ScaleDim1, uint64_t x1ScaleDim2) const;
+    ge::graphStatus CheckX2ScaleDimWhenNIsOne(uint64_t x1Dim1DivMxFp8Size, uint64_t x2ScaleDim0, uint64_t x2ScaleDim1,
+                                              uint64_t x2ScaleDim2) const;
+    ge::graphStatus CheckX2ScaleDimTransposed(uint64_t x2Dim0, uint64_t x2Dim1DivMxFp8Size, uint64_t x2ScaleDim0,
+                                              uint64_t x2ScaleDim1, uint64_t x2ScaleDim2) const;
+    ge::graphStatus CheckX2ScaleDimNonTransposed(uint64_t x2Dim0DivMxFp8Size, uint64_t x2Dim1, uint64_t x2ScaleDim0,
+                                                 uint64_t x2ScaleDim1, uint64_t x2ScaleDim2) const;
+
+    bool CheckMxFp4DtypeAndEven() const;
+    bool CheckBiasForMxScene() const;
+    bool HasNonEmptyBias() const;
+    bool CheckHiF4OutputAndTranspose() const;
+    bool CheckHiF4ScaleShapes(const gert::StorageShape* x1ScaleShape, const gert::StorageShape* x2ScaleShape) const;
+
+    ge::graphStatus CheckScaleNullOrEmpty(const gert::StorageShape* x1ScaleShape,
+                                          const gert::StorageShape* x2ScaleShape,
+                                          const gert::CompileTimeTensorDesc* x1ScaleDesc,
+                                          const gert::CompileTimeTensorDesc* x2ScaleDesc) const;
+    ge::graphStatus CheckScaleDtypeSupport(const gert::CompileTimeTensorDesc* x1ScaleDesc,
+                                           const gert::CompileTimeTensorDesc* x2ScaleDesc) const;
+    ge::graphStatus CheckFp4ScaleConstraint(const gert::StorageShape* x1ScaleShape,
+                                            const gert::StorageShape* x2ScaleShape,
+                                            const gert::CompileTimeTensorDesc* x1ScaleDesc,
+                                            const gert::CompileTimeTensorDesc* x2ScaleDesc) const;
+    ge::graphStatus CheckHiF4ScaleConstraint(const gert::StorageShape* x1ScaleShape,
+                                             const gert::StorageShape* x2ScaleShape,
+                                             const gert::CompileTimeTensorDesc* x1ScaleDesc,
+                                             const gert::CompileTimeTensorDesc* x2ScaleDesc) const;
+
+    ge::graphStatus TrySetupPeerOnly(const char* group, uint8_t commEngine,
+                                     AscendC::Mc2CcTilingConfig& mc2CcTilingConfig) const;
+    ge::graphStatus SelectAndSetCommAlgo(const char* group, uint8_t commEngine,
+                                         AscendC::Mc2CcTilingConfig& mc2CcTilingConfig);
+
+    ge::graphStatus CheckApaceSplit(const Mc2Tiling::RCSTiling& cfg, uint64_t perRankM, uint64_t tileM,
+                                    uint64_t tailM) const;
+    void FillCommTiling(uint64_t tileM, uint64_t tailM);
+    template <mm::DataType DT>
+    void FillSwatTiling(uint64_t tileLogicalM, uint64_t tailLogicalM, bool setHiF4Enable);
 
 private:
     Mc2Tiling::QuantBatchMatmulV3ReduceScatterTilingData quantBmmMatmulReducescatterTilingDataSelf_{};

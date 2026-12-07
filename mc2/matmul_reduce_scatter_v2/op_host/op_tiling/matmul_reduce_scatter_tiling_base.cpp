@@ -446,6 +446,21 @@ bool MatmulReduceScatterTilingBase::CheckBias() const
                             OP_LOGE_FOR_INVALID_VALUE(opName_, "bias", std::to_string(biasDim0).c_str(),
                                                       std::to_string(nAxis).c_str()),
                             return false);
+            // 非量化 fp16/bf16 场景 bias 类型仅允许与 y 一致或为 float，其余类型 kernel 无法正确解释，
+            // 会错读 bias 导致静默精度异常，这里与 def.cpp 的 dtype 组合约束保持一致。
+            if (biasDim0 != 0) {
+                auto biasDesc = context_->GetOptionalInputDesc(BIAS);
+                OP_TILING_CHECK(biasDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, "bias"), return false);
+                auto outputDesc = context_->GetOutputDesc(0);
+                OP_TILING_CHECK(outputDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, "y"), return false);
+                ge::DataType biasType = biasDesc->GetDataType();
+                ge::DataType yType = outputDesc->GetDataType();
+                OP_TILING_CHECK(biasType != yType && biasType != ge::DT_FLOAT,
+                                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                                    opName_, "bias", Ops::Base::ToString(biasType).c_str(),
+                                    "Input dtype of bias must be same as y or float in fp16/bf16 non-quantized scene"),
+                                return false);
+            }
         }
     }
     return true;

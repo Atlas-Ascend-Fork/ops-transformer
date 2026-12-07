@@ -63,6 +63,20 @@ struct ReplaceGraphInputs {
     ge::es::EsTensorHolder rQuantScale;
 };
 
+struct Mc2NodeAttrs {
+    ge::AscendString group;
+    ge::AscendString reduceOp;
+    bool isTransA = false;
+    bool isTransB = false;
+    int64_t commTurn = 0;
+    int64_t rankSize = 0;
+    int64_t blockSize = 0;
+    int64_t groupSize = 0;
+    bool isAmaxOut = false;
+    int64_t yDtype = 0;
+    ge::AscendString commMode;
+};
+
 // 加载 EsTranspose 符号
 namespace {
 using EsTransposeFunc = EsCTensorHolder* (*)(EsCTensorHolder*, EsCTensorHolder*);
@@ -128,7 +142,7 @@ static ge::es::EsTensorHolder MaybeBitcastAfterTranspose(bool needBitcast, const
     return ge::es::Bitcast(transposed, BITCAST_PATTERN_DTYPE);
 }
 
-static ge::fusion::PatternUniqPtr MakePattern(const OriginalGraphInfo& info)
+static std::string BuildPatternName(const OriginalGraphInfo& info)
 {
     std::string patternName = FUSION_PASS_NAME;
     patternName += PATTERN_TRANSPOSE;
@@ -147,6 +161,12 @@ static ge::fusion::PatternUniqPtr MakePattern(const OriginalGraphInfo& info)
     if (info.x2ScaleBitcast) {
         patternName += PATTERN_X2SCALE_BITCAST;
     }
+    return patternName;
+}
+
+static ge::fusion::PatternUniqPtr MakePattern(const OriginalGraphInfo& info)
+{
+    std::string patternName = BuildPatternName(info);
 
     auto graphBuilder = ge::es::EsGraphBuilder(patternName.c_str());
     const size_t inputNum = GetPatternInputNum(info);
@@ -378,34 +398,25 @@ static bool CollectSubgraphInputsInfo(const std::vector<ge::fusion::SubgraphInpu
     return true;
 }
 
-static bool CreateReplaceGraphInputs(ReplaceGraphInputs& inputs, ge::es::EsGraphBuilder& replaceGraphBuilder,
-                                     const std::vector<ge::fusion::SubgraphInput>& subgraphInputs,
-                                     const std::string& patternNameStr)
+static void CreateReplaceGraphBaseInputs(ReplaceGraphInputs& inputs, ge::es::EsGraphBuilder& replaceGraphBuilder,
+                                         const std::vector<ge::Shape>& inputShapes,
+                                         const std::vector<ge::DataType>& inputDTypes,
+                                         const std::vector<ge::Format>& inputFormats, int64_t& inputIdx)
 {
-    // 按 MakePattern 的 CreateInputs 顺序映射 subgraph 边界
-    std::vector<ge::Shape> inputShapes;
-    std::vector<ge::DataType> inputDTypes;
-    std::vector<ge::Format> inputFormats;
-    if (!CollectSubgraphInputsInfo(subgraphInputs, inputShapes, inputDTypes, inputFormats)) {
-        OPS_LOG_E(FUSION_PASS_NAME.c_str(), "CollectSubgraphInputsInfo failed in CreateReplaceGraphInputs.");
-        return false;
-    }
-    if (inputShapes.size() < INPUT_NUM_NO_BIAS) {
-        OPS_LOG_E(FUSION_PASS_NAME.c_str(), "Input Nums do not meet requirement without bias, size=%zu.",
-                  inputShapes.size());
-        return false;
-    }
-
-    const bool hasScaleInputs = PatternHasScaleInputs(patternNameStr);
-
-    int64_t inputIdx = 0;
     inputs.rX1 = replaceGraphBuilder.CreateInput(inputIdx, "x1", inputDTypes[inputIdx], inputFormats[inputIdx],
                                                  inputShapes[inputIdx].GetDims());
     ++inputIdx;
     inputs.rX2 = replaceGraphBuilder.CreateInput(inputIdx, "x2", inputDTypes[inputIdx], inputFormats[inputIdx],
                                                  inputShapes[inputIdx].GetDims());
     ++inputIdx;
+}
 
+static bool CreateReplaceGraphOptionalInputs(ReplaceGraphInputs& inputs, ge::es::EsGraphBuilder& replaceGraphBuilder,
+                                             const std::vector<ge::Shape>& inputShapes,
+                                             const std::vector<ge::DataType>& inputDTypes,
+                                             const std::vector<ge::Format>& inputFormats,
+                                             const std::string& patternNameStr, bool hasScaleInputs, int64_t& inputIdx)
+{
     inputs.rBias = nullptr;
     if (patternNameStr.find(PATTERN_BIAS) != std::string::npos) {
         const size_t expectWithBias = hasScaleInputs ? INPUT_NUM_HAS_BIAS_AND_SCALE : INPUT_NUM_HAS_BIAS;
@@ -436,6 +447,60 @@ static bool CreateReplaceGraphInputs(ReplaceGraphInputs& inputs, ge::es::EsGraph
                                                           inputFormats[inputIdx], inputShapes[inputIdx].GetDims());
     }
     inputs.rQuantScale = nullptr;
+    return true;
+}
+
+static bool CreateReplaceGraphInputs(ReplaceGraphInputs& inputs, ge::es::EsGraphBuilder& replaceGraphBuilder,
+                                     const std::vector<ge::fusion::SubgraphInput>& subgraphInputs,
+                                     const std::string& patternNameStr)
+{
+    // 按 MakePattern 的 CreateInputs 顺序映射 subgraph 边界
+    std::vector<ge::Shape> inputShapes;
+    std::vector<ge::DataType> inputDTypes;
+    std::vector<ge::Format> inputFormats;
+    if (!CollectSubgraphInputsInfo(subgraphInputs, inputShapes, inputDTypes, inputFormats)) {
+        OPS_LOG_E(FUSION_PASS_NAME.c_str(), "CollectSubgraphInputsInfo failed in CreateReplaceGraphInputs.");
+        return false;
+    }
+    if (inputShapes.size() < INPUT_NUM_NO_BIAS) {
+        OPS_LOG_E(FUSION_PASS_NAME.c_str(), "Input Nums do not meet requirement without bias, size=%zu.",
+                  inputShapes.size());
+        return false;
+    }
+
+    const bool hasScaleInputs = PatternHasScaleInputs(patternNameStr);
+    int64_t inputIdx = 0;
+    CreateReplaceGraphBaseInputs(inputs, replaceGraphBuilder, inputShapes, inputDTypes, inputFormats, inputIdx);
+    return CreateReplaceGraphOptionalInputs(inputs, replaceGraphBuilder, inputShapes, inputDTypes, inputFormats,
+                                            patternNameStr, hasScaleInputs, inputIdx);
+}
+
+static bool GetMc2NodeAttrs(const ge::GNode& mc2Node, Mc2NodeAttrs& attrs)
+{
+    OP_LOGE_IF(mc2Node.GetAttr("group", attrs.group) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
+               "Get Attr group failed.");
+    OP_LOGE_IF(mc2Node.GetAttr("reduce_op", attrs.reduceOp) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
+               "Get Attr reduce_op failed.");
+    OP_LOGE_IF(mc2Node.GetAttr("is_trans_a", attrs.isTransA) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
+               "Get Attr is_trans_a failed.");
+    OP_LOGE_IF(mc2Node.GetAttr("is_trans_b", attrs.isTransB) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
+               "Get Attr is_trans_b failed.");
+    // 吸收 x2 Transpose 后 is_trans_b 置反
+    attrs.isTransB = !attrs.isTransB;
+    OP_LOGE_IF(mc2Node.GetAttr("comm_turn", attrs.commTurn) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
+               "Get Attr comm_turn failed.");
+    OP_LOGE_IF(mc2Node.GetAttr("rank_size", attrs.rankSize) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
+               "Get Attr rank_size failed.");
+    OP_LOGE_IF(mc2Node.GetAttr("block_size", attrs.blockSize) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
+               "Get Attr block_size failed.");
+    OP_LOGE_IF(mc2Node.GetAttr("group_size", attrs.groupSize) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
+               "Get Attr group_size failed.");
+    OP_LOGE_IF(mc2Node.GetAttr("is_amax_out", attrs.isAmaxOut) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
+               "Get Attr is_amax_out failed.");
+    OP_LOGE_IF(mc2Node.GetAttr("y_dtype", attrs.yDtype) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
+               "Get Attr y_dtype failed.");
+    OP_LOGE_IF(mc2Node.GetAttr("comm_mode", attrs.commMode) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
+               "Get Attr comm_mode failed.");
     return true;
 }
 
@@ -470,56 +535,15 @@ static ge::fusion::GraphUniqPtr BuildReplaceGraph(const std::vector<ge::fusion::
     ge::es::EsTensorHolder x2ScaleIn = MaybeKeepBitcast(mc2Node, static_cast<int64_t>(ops::MC2V2InputIdx::K_X2SCALE),
                                                         inputTensors.rX2Scale, keepX2ScaleBitcast);
 
-    ge::AscendString group;
-    OP_LOGE_IF(mc2Node.GetAttr("group", group) != ge::GRAPH_SUCCESS, nullptr, FUSION_PASS_NAME.c_str(),
-               "Get Attr group failed.");
+    Mc2NodeAttrs attrs;
+    if (!GetMc2NodeAttrs(mc2Node, attrs)) {
+        return nullptr;
+    }
 
-    ge::AscendString reduceOp;
-    OP_LOGE_IF(mc2Node.GetAttr("reduce_op", reduceOp) != ge::GRAPH_SUCCESS, nullptr, FUSION_PASS_NAME.c_str(),
-               "Get Attr reduce_op failed.");
-
-    bool isTransA = false;
-    OP_LOGE_IF(mc2Node.GetAttr("is_trans_a", isTransA) != ge::GRAPH_SUCCESS, nullptr, FUSION_PASS_NAME.c_str(),
-               "Get Attr is_trans_a failed.");
-
-    bool isTransB = false;
-    OP_LOGE_IF(mc2Node.GetAttr("is_trans_b", isTransB) != ge::GRAPH_SUCCESS, nullptr, FUSION_PASS_NAME.c_str(),
-               "Get Attr is_trans_b failed.");
-    // 吸收 x2 Transpose 后 is_trans_b 置反
-    isTransB = !isTransB;
-
-    int64_t commTurn = 0;
-    OP_LOGE_IF(mc2Node.GetAttr("comm_turn", commTurn) != ge::GRAPH_SUCCESS, nullptr, FUSION_PASS_NAME.c_str(),
-               "Get Attr comm_turn failed.");
-
-    int64_t rankSize = 0;
-    OP_LOGE_IF(mc2Node.GetAttr("rank_size", rankSize) != ge::GRAPH_SUCCESS, nullptr, FUSION_PASS_NAME.c_str(),
-               "Get Attr rank_size failed.");
-
-    int64_t blockSize = 0;
-    OP_LOGE_IF(mc2Node.GetAttr("block_size", blockSize) != ge::GRAPH_SUCCESS, nullptr, FUSION_PASS_NAME.c_str(),
-               "Get Attr block_size failed.");
-
-    int64_t groupSize = 0;
-    OP_LOGE_IF(mc2Node.GetAttr("group_size", groupSize) != ge::GRAPH_SUCCESS, nullptr, FUSION_PASS_NAME.c_str(),
-               "Get Attr group_size failed.");
-
-    bool isAmaxOut = false;
-    OP_LOGE_IF(mc2Node.GetAttr("is_amax_out", isAmaxOut) != ge::GRAPH_SUCCESS, nullptr, FUSION_PASS_NAME.c_str(),
-               "Get Attr is_amax_out failed.");
-
-    int64_t yDtype = 0;
-    OP_LOGE_IF(mc2Node.GetAttr("y_dtype", yDtype) != ge::GRAPH_SUCCESS, nullptr, FUSION_PASS_NAME.c_str(),
-               "Get Attr y_dtype failed.");
-
-    ge::AscendString commMode;
-    OP_LOGE_IF(mc2Node.GetAttr("comm_mode", commMode) != ge::GRAPH_SUCCESS, nullptr, FUSION_PASS_NAME.c_str(),
-               "Get Attr comm_mode failed.");
-
-    auto mc2Out = ge::es::MatmulReduceScatterV2(inputTensors.rX1, x2In, inputTensors.rBias, inputTensors.rX1Scale,
-                                                x2ScaleIn, inputTensors.rQuantScale, group.GetString(),
-                                                reduceOp.GetString(), isTransA, isTransB, commTurn, rankSize, blockSize,
-                                                groupSize, isAmaxOut, yDtype, commMode.GetString());
+    auto mc2Out = ge::es::MatmulReduceScatterV2(
+        inputTensors.rX1, x2In, inputTensors.rBias, inputTensors.rX1Scale, x2ScaleIn, inputTensors.rQuantScale,
+        attrs.group.GetString(), attrs.reduceOp.GetString(), attrs.isTransA, attrs.isTransB, attrs.commTurn,
+        attrs.rankSize, attrs.blockSize, attrs.groupSize, attrs.isAmaxOut, attrs.yDtype, attrs.commMode.GetString());
 
     return replaceGraphBuilder.BuildAndReset({mc2Out.y, mc2Out.amax_out});
 }

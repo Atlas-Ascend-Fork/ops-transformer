@@ -44,8 +44,14 @@ protected:
     void PrintAllTilingData() const;
     CutResult GetTilingResult() override;
     ge::graphStatus SetMc2Hcomm();
+    ge::graphStatus TrySetupPeerOnly(const char* group, uint8_t commEngine,
+                                     AscendC::Mc2CcTilingConfig& mc2CcTilingConfig) const;
+    ge::graphStatus SelectAndSetCommAlgo(const char* group, uint8_t commEngine,
+                                         AscendC::Mc2CcTilingConfig& mc2CcTilingConfig);
     ge::graphStatus DoMatmulV3Tiling(Mc2MatmulHelper::Mc2MatmulTilingCfg& tilingCfg, Mc2MMRegisterCfg& registerCfg,
                                      Mc2MatMulV3TilingData& tilingData);
+    ge::graphStatus CheckApaceBasicTiling(const Mc2MatMulV3TilingData& tilingData) const;
+    ge::graphStatus CheckApaceBufferCapacity(const Mc2MatMulV3TilingData& tilingData) const;
     inline Mc2MatMulV3TilingData& MutableMC2MmV3TileTilingData() const
     {
         return matmulReduceScatterV2TilingData_->mC2Mmv3TileTilingData;

@@ -500,20 +500,8 @@ static const aclTensor* TransX2Tensor(const aclTensor* x2)
                            storageShapeDimNum, x2->GetTensor()->GetAddr());
 }
 
-aclnnStatus matmulReduceScatterV2GetWorkSpaceSizeA5(const aclTensor* x1, const aclTensor* x2, const aclTensor* bias,
-                                                    const aclTensor* x1Scale, const aclTensor* x2Scale,
-                                                    const aclTensor* quantScale, int64_t blockSize, const char* group,
-                                                    const char* reduceOp, int64_t commTurn, int64_t streamMode,
-                                                    int64_t groupSize, const char* commMode, aclTensor* output,
-                                                    aclTensor* amaxOutOptional, uint64_t* workspaceSize,
-                                                    aclOpExecutor** executor)
+static aclnnStatus CheckCommModeParam(const char* commMode, CommType& commModeEnum)
 {
-    OP_LOGD("aclnnmatmulReduceScatterV2GetWorkSpaceSizeA5 start, comm_mode is %s.", commMode);
-    uint64_t timeStamp = NnopbaseMsprofSysTime();
-    // 固定写法，参数检查
-    auto retParam = CheckParams(x1, x2, bias, streamMode, output);
-    CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
-    CommType commModeEnum = CommType::INVALID;
     auto retCommmode = CheckAndSetCommMode(commMode, commModeEnum);
     CHECK_RET(retCommmode == ACLNN_SUCCESS, retCommmode);
     if (std::strcmp(commMode, "ai_cpu") != 0 && std::strcmp(commMode, "ccu") != 0) {
@@ -526,38 +514,59 @@ aclnnStatus matmulReduceScatterV2GetWorkSpaceSizeA5(const aclTensor* x1, const a
                                               "Does not match any available case, please check the input commMode.");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    auto retReduceOp = CheckReduceOpAndCommTurn(reduceOp, commTurn);
-    CHECK_RET(retReduceOp == ACLNN_SUCCESS, retReduceOp);
-    // 处理空tensor
-    if (x1->IsEmpty() || x2->IsEmpty()) {
-        OP_CHECK_DTYPE_NOT_SUPPORT(x1, INPUT_SUPPORT_TYPE_HIGH_ACCURACY, return ACLNN_ERR_PARAM_INVALID);
-        // 空输入仍须满足 K 轴和类型约束，不能跳过检查直接返回成功。
-        CHECK_RET(CheckShape(x1, x2, Ops::Transformer::IsTransposeLastTwoDims(x1),
-                             Ops::Transformer::IsTransposeLastTwoDims(x2)),
-                  ACLNN_ERR_PARAM_INVALID);
-        CHECK_RET(CheckHighAccuracyCase(x1, x2, bias, output) == CaseOption::HIGH_ACCURACY, ACLNN_ERR_PARAM_INVALID);
-        OP_API_CHECK(output->GetViewShape().GetDimNum() != TWO_DIMS ||
-                         output->GetViewShape().GetDim(1) != x2->GetViewShape().GetDim(1) ||
-                         (x1->GetViewShape().GetDim(0) == 0 && output->GetViewShape().GetDim(0) != 0),
-                     {
-                         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Empty inputs require a matching empty 2-D output.");
-                         return ACLNN_ERR_PARAM_INVALID;
-                     });
-        OP_LOGD("MatmulReduceScatter, dealing with empty tensor.");
-        // 固定写法，创建OpExecutor
-        auto uniqueExecutor = CREATE_EXECUTOR();
-        CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
-        if (workspaceSize != nullptr) {
-            *workspaceSize = 0;
-        }
-        uniqueExecutor.ReleaseTo(executor);
-        if ((executor != nullptr) && (*executor != nullptr)) {
-            SetNnopbaseHcclServerTypeByArch(*executor, commModeEnum);
-        }
-        return ACLNN_SUCCESS;
-    }
-    OP_LOGD("X1 is %s. X2 is %s.", x1->ToString().GetString(), x2->ToString().GetString());
+    return ACLNN_SUCCESS;
+}
 
+static aclnnStatus HandleEmptyTensor(const aclTensor* x1, const aclTensor* x2, const aclTensor* bias, aclTensor* output,
+                                     CommType commModeEnum, uint64_t* workspaceSize, aclOpExecutor** executor)
+{
+    OP_CHECK_DTYPE_NOT_SUPPORT(x1, INPUT_SUPPORT_TYPE_HIGH_ACCURACY, return ACLNN_ERR_PARAM_INVALID);
+    // 空输入仍须满足 K 轴和类型约束，不能跳过检查直接返回成功。
+    CHECK_RET(
+        CheckShape(x1, x2, Ops::Transformer::IsTransposeLastTwoDims(x1), Ops::Transformer::IsTransposeLastTwoDims(x2)),
+        ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(CheckHighAccuracyCase(x1, x2, bias, output) == CaseOption::HIGH_ACCURACY, ACLNN_ERR_PARAM_INVALID);
+    OP_API_CHECK(output->GetViewShape().GetDimNum() != TWO_DIMS ||
+                     output->GetViewShape().GetDim(1) != x2->GetViewShape().GetDim(1) ||
+                     (x1->GetViewShape().GetDim(0) == 0 && output->GetViewShape().GetDim(0) != 0),
+                 {
+                     OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Empty inputs require a matching empty 2-D output.");
+                     return ACLNN_ERR_PARAM_INVALID;
+                 });
+    OP_LOGD("MatmulReduceScatter, dealing with empty tensor.");
+    // 固定写法，创建OpExecutor
+    auto uniqueExecutor = CREATE_EXECUTOR();
+    CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
+    if (workspaceSize != nullptr) {
+        *workspaceSize = 0;
+    }
+    uniqueExecutor.ReleaseTo(executor);
+    if ((executor != nullptr) && (*executor != nullptr)) {
+        SetNnopbaseHcclServerTypeByArch(*executor, commModeEnum);
+    }
+    return ACLNN_SUCCESS;
+}
+
+static bool CheckHiF4ScaleLayout(const aclTensor* x1, bool transposeX2, bool transposeX2Scale)
+{
+    // HiFP4 的数据和 scale 必须采用同一布局；NN 的连续 [scaleK,N,1] 不做转置。
+    OP_API_CHECK(x1->GetDataType() == Ops::Transformer::DT_HIFLOAT4 && !transposeX2 && transposeX2Scale, {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            "aclnnMatmulReduceScatterV2GetWorkspaceSize", "x2Scale",
+            "In HiFP4 mode, x2Scale must be non-transposed when x2 is non-transposed");
+        return false;
+    });
+    return true;
+}
+
+static aclnnStatus RunMatmulReduceScatterV2A5(const aclTensor* x1, const aclTensor* x2, const aclTensor* bias,
+                                              const aclTensor* x1Scale, const aclTensor* x2Scale,
+                                              const aclTensor* quantScale, int64_t blockSize, const char* group,
+                                              const char* reduceOp, int64_t commTurn, int64_t groupSize,
+                                              const char* commMode, aclTensor* output, aclTensor* amaxOutOptional,
+                                              uint64_t* workspaceSize, aclOpExecutor** executor, CommType commModeEnum,
+                                              uint64_t timeStamp)
+{
     bool transposeX1 = Ops::Transformer::IsTransposeLastTwoDims(x1);
     bool transposeX2 = Ops::Transformer::IsTransposeLastTwoDims(x2);
     CHECK_RET(CheckShape(x1, x2, transposeX1, transposeX2), ACLNN_ERR_PARAM_INVALID);
@@ -578,13 +587,7 @@ aclnnStatus matmulReduceScatterV2GetWorkSpaceSizeA5(const aclTensor* x1, const a
     aclnnStatus ret = ACLNN_SUCCESS;
     auto transX2Scale = x2Scale;
     bool transposeX2Scale = (x2Scale != nullptr) && MC2Aclnn::IsNeedScaleTrans(x2Scale);
-    // HiFP4 的数据和 scale 必须采用同一布局；NN 的连续 [scaleK,N,1] 不做转置。
-    OP_API_CHECK(x1->GetDataType() == Ops::Transformer::DT_HIFLOAT4 && !transposeX2 && transposeX2Scale, {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            "aclnnMatmulReduceScatterV2GetWorkspaceSize", "x2Scale",
-            "In HiFP4 mode, x2Scale must be non-transposed when x2 is non-transposed");
-        return ACLNN_ERR_PARAM_INVALID;
-    });
+    CHECK_RET(CheckHiF4ScaleLayout(x1, transposeX2, transposeX2Scale), ACLNN_ERR_PARAM_INVALID);
     ret = CheckOutputShape(x1, x2, group, output);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     if (transposeX2Scale) {
@@ -609,6 +612,34 @@ aclnnStatus matmulReduceScatterV2GetWorkSpaceSizeA5(const aclTensor* x1, const a
     static NnopbaseDfxId dfxId = {0x60000, __func__, false};
     NnopbaseReportApiInfo(timeStamp, dfxId);
     return ret;
+}
+
+aclnnStatus matmulReduceScatterV2GetWorkSpaceSizeA5(const aclTensor* x1, const aclTensor* x2, const aclTensor* bias,
+                                                    const aclTensor* x1Scale, const aclTensor* x2Scale,
+                                                    const aclTensor* quantScale, int64_t blockSize, const char* group,
+                                                    const char* reduceOp, int64_t commTurn, int64_t streamMode,
+                                                    int64_t groupSize, const char* commMode, aclTensor* output,
+                                                    aclTensor* amaxOutOptional, uint64_t* workspaceSize,
+                                                    aclOpExecutor** executor)
+{
+    OP_LOGD("aclnnmatmulReduceScatterV2GetWorkSpaceSizeA5 start, comm_mode is %s.", commMode);
+    uint64_t timeStamp = NnopbaseMsprofSysTime();
+    // 固定写法，参数检查
+    auto retParam = CheckParams(x1, x2, bias, streamMode, output);
+    CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
+    CommType commModeEnum = CommType::INVALID;
+    auto retCommmode = CheckCommModeParam(commMode, commModeEnum);
+    CHECK_RET(retCommmode == ACLNN_SUCCESS, retCommmode);
+    auto retReduceOp = CheckReduceOpAndCommTurn(reduceOp, commTurn);
+    CHECK_RET(retReduceOp == ACLNN_SUCCESS, retReduceOp);
+    // 处理空tensor
+    if (x1->IsEmpty() || x2->IsEmpty()) {
+        return HandleEmptyTensor(x1, x2, bias, output, commModeEnum, workspaceSize, executor);
+    }
+    OP_LOGD("X1 is %s. X2 is %s.", x1->ToString().GetString(), x2->ToString().GetString());
+    return RunMatmulReduceScatterV2A5(x1, x2, bias, x1Scale, x2Scale, quantScale, blockSize, group, reduceOp, commTurn,
+                                      groupSize, commMode, output, amaxOutOptional, workspaceSize, executor,
+                                      commModeEnum, timeStamp);
 }
 
 static bool MatmulReduceScatterV2IsWeightNZFormat(const aclTensor* x2)

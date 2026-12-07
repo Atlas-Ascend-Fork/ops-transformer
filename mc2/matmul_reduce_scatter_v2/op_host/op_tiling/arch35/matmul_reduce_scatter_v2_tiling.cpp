@@ -99,6 +99,39 @@ ge::graphStatus MatmulReduceScatterV2Tiling::CheckInput()
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus MatmulReduceScatterV2Tiling::TrySetupPeerOnly(const char* group, uint8_t commEngine,
+                                                              AscendC::Mc2CcTilingConfig& mc2CcTilingConfig) const
+{
+    OP_TILING_CHECK(!CheckA6CcuCommTopo(opName_, std::string(group), npuArch_, commEngine),
+                    OP_LOGE_WITHOUT_REPORT(opName_, "A6 CCU topo check failed for peer-only path."),
+                    return ge::GRAPH_FAILED);
+    mc2CcTilingConfig.SetAlgConfig(PEER_ONLY_ALGORITHM);
+    // The paired PeerOnly Matmul kernel writes the local contribution directly to output.
+    OP_TILING_CHECK(mc2CcTilingConfig.SetSkipLocalRankCopy(1) != 0,
+                    OP_LOGE(opName_, "SetSkipLocalRankCopy failed for peer-only MMRS"), return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus MatmulReduceScatterV2Tiling::SelectAndSetCommAlgo(const char* group, uint8_t commEngine,
+                                                                  AscendC::Mc2CcTilingConfig& mc2CcTilingConfig)
+{
+    const std::string rsConfig = isA2APath_ ? "AlltoAll=level0:fullmesh" : "ReduceScatter=level0:fullmesh";
+    // 通信算法统一由算法表管理(组网/卡数/数据量/优先级)：单层Mesh+CLOS混联形态命中具体表项用组网算法，
+    // 16p非混联形态命中benchmark优选表项，其余命中通路对应的fullmesh兜底表项；无匹配回退rsConfig
+    std::string algoName =
+        SelectReduceScatterAlgoName(opName_, group, commEngine, args_.orgMValue, args_.orgNValue, args_.outputDtypeSize,
+                                    static_cast<uint32_t>(args_.rankDim), rsConfig, npuArch_);
+    OP_TILING_CHECK(algoName.empty(),
+                    OP_LOGE_WITHOUT_REPORT(opName_, "SelectReduceScatterAlgoName failed, empty algo name returned."),
+                    return ge::GRAPH_FAILED);
+    if (npuArch_ == Ops::Base::DAV_9201 && commMode_ == TPL_AICPU_COMM_MODE) {
+        commAlgoName_ = algoName;
+    }
+    OP_LOGI(opName_, "[SetMc2Hcomm] selected algoName=%s, group=%s", algoName.c_str(), group);
+    mc2CcTilingConfig.SetAlgConfig(algoName);
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus MatmulReduceScatterV2Tiling::SetMc2Hcomm()
 {
     const uint32_t reduceType = HcclReduceOp::HCCL_REDUCE_SUM;
@@ -127,28 +160,11 @@ ge::graphStatus MatmulReduceScatterV2Tiling::SetMc2Hcomm()
     isPeerOnly_ = !usingApaceImpl_ && !isA2APath_ && commMode_ == TPL_CCU_COMM_MODE &&
                   args_.rankDim == PEER_ONLY_RANK_SIZE && mc2tiling::Mc2TilingUtils::GetDebugMode() == 0;
     if (isPeerOnly_) {
-        OP_TILING_CHECK(!CheckA6CcuCommTopo(opName_, std::string(group), npuArch_, commEngine),
-                        OP_LOGE_WITHOUT_REPORT(opName_, "A6 CCU topo check failed for peer-only path."),
-                        return ge::GRAPH_FAILED);
-        mc2CcTilingConfig.SetAlgConfig(PEER_ONLY_ALGORITHM);
-        // The paired PeerOnly Matmul kernel writes the local contribution directly to output.
-        OP_TILING_CHECK(mc2CcTilingConfig.SetSkipLocalRankCopy(1) != 0,
-                        OP_LOGE(opName_, "SetSkipLocalRankCopy failed for peer-only MMRS"), return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(TrySetupPeerOnly(group, commEngine, mc2CcTilingConfig) == ge::GRAPH_FAILED,
+                        OP_LOGE(opName_, "TrySetupPeerOnly failed"), return ge::GRAPH_FAILED);
     } else {
-        // 通信算法统一由算法表管理(组网/卡数/数据量/优先级)：单层Mesh+CLOS混联形态命中具体表项用组网算法，
-        // 16p非混联形态命中benchmark优选表项，其余命中通路对应的fullmesh兜底表项；无匹配回退rsConfig
-        std::string algoName = SelectReduceScatterAlgoName(opName_, group, commEngine, args_.orgMValue, args_.orgNValue,
-                                                           args_.outputDtypeSize, static_cast<uint32_t>(args_.rankDim),
-                                                           rsConfig, npuArch_);
-        OP_TILING_CHECK(
-            algoName.empty(),
-            OP_LOGE_WITHOUT_REPORT(opName_, "SelectReduceScatterAlgoName failed, empty algo name returned."),
-            return ge::GRAPH_FAILED);
-        if (npuArch_ == Ops::Base::DAV_9201 && commMode_ == TPL_AICPU_COMM_MODE) {
-            commAlgoName_ = algoName;
-        }
-        OP_LOGI(opName_, "[SetMc2Hcomm] selected algoName=%s, group=%s", algoName.c_str(), group);
-        mc2CcTilingConfig.SetAlgConfig(algoName);
+        OP_TILING_CHECK(SelectAndSetCommAlgo(group, commEngine, mc2CcTilingConfig) == ge::GRAPH_FAILED,
+                        OP_LOGE(opName_, "TrySetupPeerOnly failed"), return ge::GRAPH_FAILED);
     }
     OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(matmulReduceScatterV2TilingData_->mc2InitTiling) != 0,
                     OP_LOGE(opName_, "mc2CcTilingConfig GetTiling mc2InitTiling failed"), return ge::GRAPH_FAILED);
@@ -159,19 +175,8 @@ ge::graphStatus MatmulReduceScatterV2Tiling::SetMc2Hcomm()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus MatmulReduceScatterV2Tiling::DoMatmulV3Tiling(Mc2MatmulHelper::Mc2MatmulTilingCfg& tilingCfg,
-                                                              Mc2MMRegisterCfg& registerCfg,
-                                                              Mc2MatMulV3TilingData& tilingData)
+ge::graphStatus MatmulReduceScatterV2Tiling::CheckApaceBasicTiling(const Mc2MatMulV3TilingData& tilingData) const
 {
-    tilingCfg.SetRankDim(args_.rankDim);
-    OP_LOGD(opName_, "execute DoMatmulV3Tiling!");
-    tilingCfg.SetMatMulV3TilingData(tilingData);
-    OP_TILING_CHECK(
-        Mc2MMTilingRegistry::GetInstance().DoTilingImpl(context_, tilingCfg, registerCfg) != ge::GRAPH_SUCCESS,
-        OP_LOGE(opName_, "do tiling failed"), return ge::GRAPH_FAILED);
-    if (!usingApaceImpl_) {
-        return ge::GRAPH_SUCCESS;
-    }
     const auto& cube = tilingData.tCubeTiling;
     if (static_cast<uint64_t>(cube.M) != mmV3Args_.mValue || cube.M <= 0 || cube.N <= 0 || cube.Ka <= 0 ||
         cube.Kb != cube.Ka || static_cast<uint64_t>(cube.N) != args_.orgNValue ||
@@ -185,7 +190,6 @@ ge::graphStatus MatmulReduceScatterV2Tiling::DoMatmulV3Tiling(Mc2MatmulHelper::M
     }
     const uint64_t baseM = cube.baseM;
     const uint64_t baseN = cube.baseN;
-    const uint64_t baseK = cube.baseK;
     const auto validTail = [](uint64_t length, uint64_t base, uint64_t splitCount, uint64_t tailMain) {
         const uint64_t blocks = (length + base - 1) / base;
         if (splitCount == 0 || splitCount > blocks) {
@@ -209,7 +213,15 @@ ge::graphStatus MatmulReduceScatterV2Tiling::DoMatmulV3Tiling(Mc2MatmulHelper::M
         OP_LOGE(opName_, "Matmul tiling does not fit APACE Basic scheduling");
         return ge::GRAPH_FAILED;
     }
+    return ge::GRAPH_SUCCESS;
+}
 
+ge::graphStatus MatmulReduceScatterV2Tiling::CheckApaceBufferCapacity(const Mc2MatMulV3TilingData& tilingData) const
+{
+    const auto& cube = tilingData.tCubeTiling;
+    const uint64_t baseM = cube.baseM;
+    const uint64_t baseN = cube.baseN;
+    const uint64_t baseK = cube.baseK;
     // 与 Basic BlockMmad 的两份 L1、L0A/L0B 和 BiasTable 分配保持一致。
     const uint64_t kL1 = baseK * static_cast<uint64_t>(std::min(cube.stepKa, cube.stepKb));
     const uint64_t l1SlotBytes = compileInfo_.l1Size / DB_SIZE;
@@ -222,6 +234,26 @@ ge::graphStatus MatmulReduceScatterV2Tiling::DoMatmulV3Tiling(Mc2MatmulHelper::M
                         baseM * baseN * sizeof(float) > compileInfo_.l0CSize / l0cStages ||
                         (args_.isBias && baseN * sizeof(float) > compileInfo_.btSize / DB_SIZE),
                     OP_LOGE(opName_, "Matmul tiling exceeds APACE Basic buffer capacity"), return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus MatmulReduceScatterV2Tiling::DoMatmulV3Tiling(Mc2MatmulHelper::Mc2MatmulTilingCfg& tilingCfg,
+                                                              Mc2MMRegisterCfg& registerCfg,
+                                                              Mc2MatMulV3TilingData& tilingData)
+{
+    tilingCfg.SetRankDim(args_.rankDim);
+    OP_LOGD(opName_, "execute DoMatmulV3Tiling!");
+    tilingCfg.SetMatMulV3TilingData(tilingData);
+    OP_TILING_CHECK(
+        Mc2MMTilingRegistry::GetInstance().DoTilingImpl(context_, tilingCfg, registerCfg) != ge::GRAPH_SUCCESS,
+        OP_LOGE(opName_, "do tiling failed"), return ge::GRAPH_FAILED);
+    if (!usingApaceImpl_) {
+        return ge::GRAPH_SUCCESS;
+    }
+    OP_TILING_CHECK(CheckApaceBasicTiling(tilingData) == ge::GRAPH_FAILED,
+                    OP_LOGE(opName_, "CheckApaceBasicTiling failed"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckApaceBufferCapacity(tilingData) == ge::GRAPH_FAILED,
+                    OP_LOGE(opName_, "CheckApaceBufferCapacity failed"), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
