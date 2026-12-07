@@ -60,7 +60,7 @@
 | 参数名 | 输入/输出/属性 | 描述 | 数据类型 | 数据格式 |
 |--------|---------------|------|----------|----------|
 | q | 输入 | 公式中的输入Q（与source算子相同）。不支持空tensor。layout_q为BSND时，shape为[B, S1, N1, D]；layout_q为TND时，shape为[T, N1, D]。 | FLOAT16、BFLOAT16 | ND |
-| k | 输入 | 公式中的输入K（与source算子相同）。不支持空tensor。layout_k为PA_BBND时，shape为[block_num, block_size, N2, D]；layout_k为BSND时，shape为[B, S2, N2, D]；layout_k为TND时，shape为[T, N2, D]。 | FLOAT16、BFLOAT16 | ND |
+| k | 输入 | 公式中的输入K（与source算子相同）。不支持空tensor。layout_k为PA_BBND时，shape为[block_num, block_size, N2, D]；layout_k为BSND时，shape为[B, S2, N2, D]；layout_k为TND时，shape为[T, N2, D]，仅PA_BBND下0轴支持非连续。 | FLOAT16、BFLOAT16 | ND |
 | w | 输入 | 公式中的输入W（与source算子相同）。不支持空tensor。layout_q为BSND时，shape为[B, S1, N1]；layout_q为TND时，shape为[T, N1]。 | FLOAT | ND |
 | cu_seqlens_q | 输入 | 当前Batch及前序Batch中q的有效token数的累加和（前缀和）。layout_q为TND时必传；BSND时不建议传入。shape为[B+1, ]。 | INT32 | ND |
 | cu_seqlens_k | 输入 | 当前Batch及前序Batch中k的有效token数的累加和（前缀和）。layout_k为TND时必传；BSND时传入报错；PA_BBND时不传。shape为[B+1, ]。 | INT32 | ND |
@@ -92,7 +92,8 @@
 4. `topk` ∈ (0, 2048] 恒校验（>2048 报错）；`return_value` ∈ {0,1}，其它值报错拒绝。
 5. `candidate_block_length` 预留：仅接受 None/空 tensor，非空报错
    "candidate_block_length is reserved and only empty tensor is supported yet"。
-6. layout 组合、PA block_table、N2=1、head_dim=128 等其余约束同上游算子 `lightning_indexer`。
+6. layout 组合、PA block_table、N2=1、head_dim=128 等其余约束同上游算子 `lightning_indexer`；k 仅在
+   layout_k 为 PA_BBND 时支持 0 轴非连续（非 PA 布局下 k 需连续）。
 7. 跨算子约束（source → consumer）：
    - 与 `lightning_indexer` source 模式（`candidate_topk_blocks != -1`）配对使用；
    - 两侧 `candidate_block_size` 必须一致——**调用方约束，框架层无法跨算子校验**（两侧 host 各自仅校验

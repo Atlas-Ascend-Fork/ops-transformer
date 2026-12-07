@@ -1064,6 +1064,7 @@ def liv2_output_single(
     split_s1=DEFAULT_SPLIT_S1,
     s1size=DEFAULT_S1SIZE,
     generate_golden=True,
+    force_discontiguous_key=False,
 ):
     if is_batch:
         params = normalize_liv2_params(params)
@@ -1414,10 +1415,19 @@ def liv2_output_single(
                         ]
         properties = torch.npu.get_device_properties() if generate_golden else None
         blockFusion = None
-        if (
-            properties is not None
-            and ("Ascend950" in properties.name or "Ascend350" in properties.name)
-            and DISCONTINUOUS_KEYS
+        # PA key 0轴非连续覆盖：950/960/350/910B/910_93 均原生支持非连续key（910b无stride信息时host回退打包布局）
+        device_supports_noncontig = properties is not None and any(
+            marker in properties.name
+            for marker in (
+                "Ascend950",
+                "Ascend960",
+                "Ascend350",
+                "Ascend910B",
+                "Ascend910_93",
+            )
+        )
+        if DISCONTINUOUS_KEYS and (
+            device_supports_noncontig or force_discontiguous_key
         ):
             key_stride = 10  # 0轴非连续增加stride
             bytes_per_token = head_dim + key_stride  # 整个非连续的长度

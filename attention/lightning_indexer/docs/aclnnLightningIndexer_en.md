@@ -423,7 +423,7 @@ aclnnStatus aclnnLightningIndexer(
   - key supports a non-contiguous axis 0 only when layoutKeyOptional is PA_BSND.
 - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
   - query supports N less than or equal to 64.
-  - key does not support non-contiguous tensors.
+  - key supports a non-contiguous axis 0 only when layoutKeyOptional is PA_BSND.
   - In the BSND layout, the S1/S2 sequence length cannot exceed 8M (8388608); otherwise, the operator reports an unsupported error. In the TND/PA layout, the sequence length is not visible on the host side, so this check is not performed.
 
 ## Example

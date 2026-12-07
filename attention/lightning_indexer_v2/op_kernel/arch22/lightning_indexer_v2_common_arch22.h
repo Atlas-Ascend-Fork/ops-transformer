@@ -103,6 +103,7 @@ struct ConstInfo {
     uint64_t qSeqSize = 1ULL;         // q最大S长度
     uint32_t kCacheBlockSize = 0;     // PA场景的block size
     uint32_t maxBlockNumPerBatch = 0; // PA场景的最大单batch block number
+    uint32_t keyStride0 = 0;          // PA场景k首轴实际stride，非PA为0
     LI_V2_LAYOUT outputLayout;        // 输出的格式
     bool attenMaskFlag = false;
     int64_t preTokens = INT64_MAX;

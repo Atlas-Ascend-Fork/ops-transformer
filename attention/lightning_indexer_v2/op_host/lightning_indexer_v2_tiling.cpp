@@ -690,7 +690,6 @@ ge::graphStatus LIV2InfoParser::CheckShapeDim()
 // 非PA_BBND时，所有轴都必须连续
 ge::graphStatus LIV2InfoParser::CheckKeyContiguous() const
 {
-    bool keyNonContiguous = false;
     // PA_BBND: 0轴允许非连续，从1轴开始检查；非PA_BBND: 从0轴开始检查
     // PA_BBND: axis 0 allows non-contiguous, check starts from axis 1
     // Non-PA_BBND: check starts from axis 0
@@ -707,16 +706,15 @@ ge::graphStatus LIV2InfoParser::CheckKeyContiguous() const
         for (size_t liV2StrideIdx = checkStartIdx; liV2StrideIdx < expectedStrides.size(); ++liV2StrideIdx) {
             if (liV2StrideIdx < keyStridesVec_.size() &&
                 keyStridesVec_[liV2StrideIdx] != expectedStrides[liV2StrideIdx]) {
-                keyNonContiguous = true;
-                break;
+                const std::string actualStride =
+                    std::to_string(keyStridesVec_[liV2StrideIdx]) + " at axis " + std::to_string(liV2StrideIdx);
+                const std::string requiredStride = std::to_string(expectedStrides[liV2StrideIdx]) + " with layout_k=" +
+                                                   (liV2Params_.layOutKey != nullptr ? liV2Params_.layOutKey : "");
+                OP_LOGE_FOR_INVALID_STRIDE(opName_, "k", actualStride.c_str(), requiredStride.c_str());
+                return ge::GRAPH_FAILED;
             }
         }
     }
-
-    OP_CHECK_IF(
-        keyNonContiguous,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName_, "k", "k only supports non-continuous keying on the 0-axis"),
-        return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -1180,7 +1178,11 @@ void LIV2InfoParser::GenerateInfo(LIV2TilingInfo& liInfo)
     if (!keyStridesVec_.empty()) {
         liInfo.keyStride0 = static_cast<uint32_t>(keyStridesVec_[0]);
     } else {
-        liInfo.keyStride0 = 0; // 非PA无需使用stride
+        liInfo.keyStride0 = 0;
+    }
+    if (liInfo.pageAttentionFlag && liInfo.keyStride0 == 0) {
+        // PA下stride缺失或为0时按打包布局兜底，与arch35解析器口径一致
+        liInfo.keyStride0 = static_cast<uint32_t>(blockSize_ * n2Size_ * headDim_);
     }
 
     liInfo.inputQLayout = qLayout_;

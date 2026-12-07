@@ -650,7 +650,6 @@ ge::graphStatus SparseLIInfoParser::CheckShapeDim()
 // 非PA_BBND时，所有轴都必须连续
 ge::graphStatus SparseLIInfoParser::CheckKeyContiguous() const
 {
-    bool keyNonContiguous = false;
     // PA_BBND: 0轴允许非连续，从1轴开始检查；非PA_BBND: 从0轴开始检查
     size_t checkStartIdx = (kLayout_ == DataLayout::PA_BBND) ? 1 : 0;
     if (!keyStridesVec_.empty() && opParamInfo_.key.shape != nullptr) {
@@ -664,16 +663,14 @@ ge::graphStatus SparseLIInfoParser::CheckKeyContiguous() const
         }
         for (size_t i = checkStartIdx; i < expectedStrides.size(); ++i) {
             if (i < keyStridesVec_.size() && keyStridesVec_[i] != expectedStrides[i]) {
-                keyNonContiguous = true;
-                break;
+                const std::string actualStride = std::to_string(keyStridesVec_[i]) + " at axis " + std::to_string(i);
+                const std::string requiredStride = std::to_string(expectedStrides[i]) + " with layout_k=" +
+                                                   (opParamInfo_.layOutKey != nullptr ? opParamInfo_.layOutKey : "");
+                OP_LOGE_FOR_INVALID_STRIDE(opName_, "k", actualStride.c_str(), requiredStride.c_str());
+                return ge::GRAPH_FAILED;
             }
         }
     }
-
-    OP_CHECK_IF(
-        keyNonContiguous,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName_, "k", "k only supports non-continuous keying on the 0-axis"),
-        return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -1066,7 +1063,11 @@ void SparseLIInfoParser::GenerateInfo(SparseLITilingInfo& liInfo)
     if (!keyStridesVec_.empty()) {
         liInfo.keyStride0 = static_cast<uint32_t>(keyStridesVec_[0]);
     } else {
-        liInfo.keyStride0 = 0; // 非PA无需使用stride
+        liInfo.keyStride0 = 0;
+    }
+    if (liInfo.pageAttentionFlag && liInfo.keyStride0 == 0) {
+        // PA下stride缺失或为0时按打包布局兜底（k的N强制为1），与LIV2同款口径
+        liInfo.keyStride0 = static_cast<uint32_t>(blockSize_ * n2Size_ * headDim_);
     }
 
     liInfo.inputQLayout = qLayout_;

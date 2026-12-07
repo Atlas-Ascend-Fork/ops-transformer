@@ -353,6 +353,20 @@ def _prepare_inputs(kwargs):
             padded[:, :block_size] = k
             kw["k"] = padded
             block_size = aligned_bs
+        # PA key 0轴非连续用例(noncontig_k属性): k重排进带D尾padding的稠密backing后按视图下发,
+        # 模拟真实PA cache首轴非连续(950/910B均原生支持0轴非连续, 无需拷贝连续)
+        if kw.get("noncontig_k"):
+            kc = kw["k"]
+            flat = kc.shape[1] * kc.shape[2] * kc.shape[3]
+            backing = torch.zeros(
+                (kc.shape[0], kc.shape[1] * kc.shape[2] * (kc.shape[3] + 16)),
+                dtype=kc.dtype,
+                device=kc.device,
+            )
+            backing[:, :flat] = kc.reshape(kc.shape[0], flat)
+            kw["k"] = backing[:, :flat].view(
+                kc.shape[0], kc.shape[1], kc.shape[2], kc.shape[3]
+            )
         # 表构造: k_lens(网络)模式用无重复随机置换表(self_test scatter 已验证安全, 触发过
         # 512K 用例 OOB 的是带重复的随机 clamp 表); 1400 模式保持 ATK 原表 clamp(已验证)
         raw_table = kw.get("block_table")

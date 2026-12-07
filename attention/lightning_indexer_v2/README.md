@@ -57,7 +57,7 @@
     <tr>
     <td>k</td>
     <td>输入</td>
-    <td>公式中的输入K。</td>
+    <td>公式中的输入K。PA_BBND场景支持0轴非连续。</td>
     <td>BFLOAT16、FLOAT16</td>
     <td>ND</td>
     </tr>
@@ -225,7 +225,7 @@
 
 - 参数q的N支持1~64，k的N支持1。
 - headdim支持128。
-- pa_kv_cache支持0轴非连续；pa_block_size支持[16, 1024]，且是16的倍数。
+- k在PA_BBND场景支持0轴非连续；block_size（k的block维度）支持[16, 1024]，且是16的倍数。
 - 参数q、k的数据类型应保持一致。
 - sparse_indices无效部分填-1；sparse_values无效部分填-inf。
 - candidate（两级TopK候选源，仅Atlas A2系列产品、Atlas A3系列产品支持开启；Ascend 950PR&950DT系列产品上开启会被host侧tiling校验拒绝并返回错误，算子本体在950上仍支持，candidate能力由aclnnLightningIndexerV3接口承接）：

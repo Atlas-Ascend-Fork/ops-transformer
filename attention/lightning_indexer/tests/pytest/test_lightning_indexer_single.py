@@ -144,3 +144,49 @@ for _, params in enumerate(ENABLED_PARAMS):
         print("result", fulfill_percent)
         if result != "Pass":
             pytest.fail("用例执行失败")
+
+
+# PA_BSND key 0轴非连续专项用例：不依赖设备与全局开关，强制构造非连续key（950/910B均原生支持）
+@pytest.mark.ci
+def test_li_pa_key_noncontiguous():
+    from test_lightning_indexer_paramset import TEST_PARAMS
+
+    pa_params = TEST_PARAMS["li_default_a2"]
+    fields = [
+        "batch_size",
+        "q_seq",
+        "k_seq",
+        "q_t_size",
+        "k_t_size",
+        "q_head_num",
+        "k_head_num",
+        "head_dim",
+        "block_size",
+        "block_num",
+        "qk_dtype",
+        "weight_dtype",
+        "actual_seq_dtype",
+        "act_seq_q",
+        "act_seq_k",
+        "layout_query",
+        "layout_key",
+        "sparse_count",
+        "sparse_mode",
+        "query_datarange",
+        "key_datarange",
+        "weights_datarange",
+    ]
+    test_data = tuple(pa_params[name][0] for name in fields) + (None,)
+    torch_npu.npu.set_device(0)
+    cpu_result, npu_result, topk_value, sparse_value = (
+        lightning_indexer_golden.li_output_single(
+            test_data, force_discontiguous_key=True
+        )
+    )
+    result, fulfill_percent = result_compare_method.check_result(
+        cpu_result, npu_result, topk_value, sparse_value, test_data
+    )
+    print("result", result)
+    print("result", fulfill_percent)
+    if result != "Pass":
+        pytest.fail("用例执行失败")

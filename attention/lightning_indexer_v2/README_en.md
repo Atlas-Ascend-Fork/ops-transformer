@@ -59,7 +59,7 @@ English | [简体中文](./README.md)
     <tr>
     <td>k</td>
     <td>Input</td>
-    <td>Input K in the formula.</td>
+    <td>Input K in the formula. Axis 0 supports non-contiguous input in the PA_BBND scenario.</td>
     <td>BFLOAT16, FLOAT16</td>
     <td>ND</td>
     </tr>
@@ -227,7 +227,7 @@ English | [简体中文](./README.md)
 
 - N of parameter q supports 1~64, and N of k supports 1.
 - headdim supports 128.
-- pa_kv_cache supports non-contiguity on axis 0; pa_block_size supports [16, 1024] and must be a multiple of 16.
+- k supports non-contiguity on axis 0 in the PA_BBND layout; block_size (the block dimension of k) supports [16, 1024] and must be a multiple of 16.
 - The data types of parameters q and k must be the same.
 - The invalid part of sparse_indices is filled with -1; the invalid part of sparse_values is filled with -inf.
 - candidate (two-level TopK candidate source. Only Atlas A2 products and Atlas A3 products support enabling it; enabling it on Ascend 950PR&950DT products is rejected by host-side tiling validation and returns an error. The operator itself is still supported on 950, and the candidate capability is provided by the aclnnLightningIndexerV3 interface):

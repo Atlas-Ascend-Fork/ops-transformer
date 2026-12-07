@@ -55,7 +55,7 @@ English | [简体中文](./README.md)
 | Parameter Name | Input/Output/Attribute | Description | Data Type | Data Format |
 |--------|---------------|------|----------|----------|
 | q | Input | Input Q in the formula (the same as the source operator). Empty tensors are not supported. When layout_q is BSND, the shape is [B, S1, N1, D]. When layout_q is TND, the shape is [T, N1, D]. | FLOAT16, BFLOAT16 | ND |
-| k | Input | Input K in the formula (the same as the source operator). Empty tensors are not supported. When layout_k is PA_BBND, the shape is [block_num, block_size, N2, D]. When layout_k is BSND, the shape is [B, S2, N2, D]. When layout_k is TND, the shape is [T, N2, D]. | FLOAT16, BFLOAT16 | ND |
+| k | Input | Input K in the formula (the same as the source operator). Empty tensors are not supported. When layout_k is PA_BBND, the shape is [block_num, block_size, N2, D]. When layout_k is BSND, the shape is [B, S2, N2, D]. When layout_k is TND, the shape is [T, N2, D]. Non-contiguous input along axis 0 is supported only in the PA_BBND layout. | FLOAT16, BFLOAT16 | ND |
 | w | Input | Input W in the formula (the same as the source operator). Empty tensors are not supported. When layout_q is BSND, the shape is [B, S1, N1]. When layout_q is TND, the shape is [T, N1]. | FLOAT | ND |
 | cu_seqlens_q | Input | Cumulative sum (prefix sum) of the number of valid tokens of q in the current and preceding batches. This parameter is required when layout_q is TND. Passing this parameter in the BSND scenario is not recommended. The shape is [B+1, ]. | INT32 | ND |
 | cu_seqlens_k | Input | Cumulative sum (prefix sum) of the number of valid tokens of k in the current and preceding batches. This parameter is required when layout_k is TND. Passing this parameter in the BSND scenario causes an error. This parameter is not passed in the PA_BBND scenario. The shape is [B+1, ]. | INT32 | ND |
@@ -87,7 +87,7 @@ English | [简体中文](./README.md)
 4. `topk` in (0, 2048] is always checked (a value greater than 2048 causes an error). `return_value` is 0 or 1, and other values cause an error and are rejected.
 5. `candidate_block_length` is reserved: only None/empty tensors are accepted. A non-empty value causes the error
    "candidate_block_length is reserved and only empty tensor is supported yet".
-6. Other constraints, such as layout combinations, PA block_table, N2=1, and head_dim=128, are the same as those of the upstream operator `lightning_indexer`.
+6. Other constraints, such as layout combinations, PA block_table, N2=1, and head_dim=128, are the same as those of the upstream operator `lightning_indexer`. Key supports non-contiguous input along axis 0 only when layout_k is PA_BBND (k must be contiguous in non-PA layouts).
 7. Cross-operator constraints (source → consumer):
    - This operator is used in pair with the `lightning_indexer` source mode (`candidate_topk_blocks != -1`);
    - The `candidate_block_size` values on both sides must be the same. **This is a caller constraint, and the framework cannot perform cross-operator checks** (the host on each side only checks the value range. The behavior of a mismatch is undefined);

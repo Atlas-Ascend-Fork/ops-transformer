@@ -115,11 +115,6 @@ public:
         this->AICore().AddConfig("ascend350", aicore_config);
 
         OpAICoreConfig aicore_config_910b;
-        aicore_config_910b.Input("k")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_BF16, ge::DT_FLOAT16})
-            .FormatList({ge::FORMAT_ND})
-            .AutoContiguous();
         aicore_config_910b.DynamicCompileStaticFlag(true)
             .DynamicFormatFlag(true)
             .DynamicRankSupportFlag(true)

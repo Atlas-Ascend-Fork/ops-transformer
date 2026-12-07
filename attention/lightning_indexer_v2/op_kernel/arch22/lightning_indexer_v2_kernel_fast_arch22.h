@@ -192,9 +192,10 @@ __aicore__ inline void LightningIndexerV2KernelFast<LIT>::InitTilingData(const L
     // N1 泛化: s1BaseSize 由 host CalcAdaptiveS1Base 自适应下发(≤0 时回退 32头6/24头8 硬编码)
     constInfo.s1BaseSize = (tilingData->s1BaseSize > 0U) ? tilingData->s1BaseSize : (constInfo.gSize == 32 ? 6U : 8U);
     constInfo.realSparseCount = constInfo.sparseCount;
-    // The arch22 K input is AutoContiguous. Use the packed page stride of the
-    // kernel input, rather than the stride of the original caller tensor.
-    constInfo.kCacheStride = static_cast<uint64_t>(constInfo.kCacheBlockSize) * constInfo.kHeadNum * HEAD_DIM;
+    // PA场景k首轴可非连续：K的页stride按tiling下发的实际keyStride0计算，缺失时回退打包布局
+    constInfo.kCacheStride = (tilingData->keyStride0 != 0U) ?
+                                 static_cast<uint64_t>(tilingData->keyStride0) :
+                                 static_cast<uint64_t>(constInfo.kCacheBlockSize) * constInfo.kHeadNum * HEAD_DIM;
     constInfo.mBaseSize = constInfo.s1BaseSize * constInfo.gSize;
     constInfo.mBaseSizeAlign = LIV2Common::Align(constInfo.mBaseSize, LIV2FastCommon::ConstInfo::BLOCK_CUBE);
 }

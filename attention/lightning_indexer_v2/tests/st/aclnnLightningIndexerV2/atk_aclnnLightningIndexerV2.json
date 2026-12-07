@@ -16254,4 +16254,329 @@
    }
   ]
  }
+,
+ {
+  "id": 52,
+  "default_seed": null,
+  "name": "lightning_indexer_v2",
+  "aclnn_name": "aclnnLightningIndexerV2",
+  "triton_name": null,
+  "kernel_name": null,
+  "version": "v2.1",
+  "expected_error_msg": null,
+  "api": "pytorch",
+  "api_type": "function_aclnn_lightning_indexer_v2_unified",
+  "fusion_mode": null,
+  "dist_api_type": "dist_function",
+  "backward": false,
+  "standard": {
+   "acc": {
+    "li_v2_unified_double_benchmark": {
+     "row_pass_ratio": 1.0,
+     "abs_floor": 0.0001,
+     "denom_floor": 0.001,
+     "tie_rtol": 0.01,
+     "max_flip_index": 4,
+     "flip_row_ratio": 0.01
+    }
+   }
+  },
+  "outputs": null,
+  "inputs": [
+   {
+    "name": "q",
+    "type": "tensor",
+    "required": true,
+    "dtype": "fp16",
+    "shape": [
+     3584,
+     16,
+     128
+    ],
+    "range_values": [
+     -1,
+     1
+    ],
+    "backward": true,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "k",
+    "type": "tensor",
+    "required": true,
+    "dtype": "fp16",
+    "shape": [
+     32,
+     128,
+     1,
+     128
+    ],
+    "range_values": [
+     -1,
+     1
+    ],
+    "backward": true,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "w",
+    "type": "tensor",
+    "required": true,
+    "dtype": "fp32",
+    "shape": [
+     3584,
+     16
+    ],
+    "range_values": [
+     0,
+     1
+    ],
+    "backward": true,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "cu_seqlens_q",
+    "type": "tensor",
+    "required": true,
+    "dtype": "int32",
+    "shape": [
+     2
+    ],
+    "range_values": [
+     1,
+     3584
+    ],
+    "backward": true,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "cu_seqlens_k",
+    "type": "tensor",
+    "required": false,
+    "dtype": "int32",
+    "shape": [
+     2
+    ],
+    "range_values": [
+     1,
+     4096
+    ],
+    "backward": true,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "seqused_q",
+    "type": "tensor",
+    "required": false,
+    "dtype": "int32",
+    "shape": [
+     1
+    ],
+    "range_values": [
+     1,
+     3584
+    ],
+    "backward": true,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "seqused_k",
+    "type": "tensor",
+    "required": false,
+    "dtype": "int32",
+    "shape": [
+     1
+    ],
+    "range_values": [
+     1,
+     4096
+    ],
+    "backward": true,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "cmp_residual_k",
+    "type": "tensor",
+    "required": false,
+    "dtype": "int32",
+    "shape": [
+     1
+    ],
+    "range_values": [
+     0,
+     128
+    ],
+    "backward": true,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "block_table",
+    "type": "tensor",
+    "required": false,
+    "dtype": "int32",
+    "shape": [
+     1,
+     32
+    ],
+    "range_values": [
+     0,
+     31
+    ],
+    "backward": true,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "output_idx_offset",
+    "type": "tensor",
+    "required": false,
+    "dtype": "int32",
+    "shape": [
+     3584,
+     1
+    ],
+    "range_values": [
+     0,
+     65536
+    ],
+    "backward": true,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "metadata",
+    "type": "tensor",
+    "required": false,
+    "dtype": "int32",
+    "shape": [
+     60
+    ],
+    "range_values": [
+     0,
+     1024
+    ],
+    "backward": true,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "topk",
+    "type": "attr",
+    "required": false,
+    "dtype": "int",
+    "shape": null,
+    "range_values": 2048,
+    "backward": false,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "max_seqlen_q",
+    "type": "attr",
+    "required": false,
+    "dtype": "int",
+    "shape": null,
+    "range_values": -1,
+    "backward": false,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "layout_q",
+    "type": "attr",
+    "required": false,
+    "dtype": "string",
+    "shape": null,
+    "range_values": "TND",
+    "backward": false,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "layout_k",
+    "type": "attr",
+    "required": false,
+    "dtype": "string",
+    "shape": null,
+    "range_values": "PA_BBND",
+    "backward": false,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "mask_mode",
+    "type": "attr",
+    "required": false,
+    "dtype": "int",
+    "shape": null,
+    "range_values": 3,
+    "backward": false,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "cmp_ratio",
+    "type": "attr",
+    "required": false,
+    "dtype": "int",
+    "shape": null,
+    "range_values": 1,
+    "backward": false,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "return_value",
+    "type": "attr",
+    "required": false,
+    "dtype": "int",
+    "shape": null,
+    "range_values": 0,
+    "backward": false,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "noncontig_k",
+    "type": "attr",
+    "required": false,
+    "dtype": "int",
+    "shape": null,
+    "range_values": 1,
+    "backward": false,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "q_lens",
+    "type": "attr",
+    "required": false,
+    "dtype": "string",
+    "shape": null,
+    "range_values": "3584",
+    "backward": false,
+    "align_32B": null,
+    "outlier_values": null
+   },
+   {
+    "name": "k_lens",
+    "type": "attr",
+    "required": false,
+    "dtype": "string",
+    "shape": null,
+    "range_values": "4096",
+    "backward": false,
+    "align_32B": null,
+    "outlier_values": null
+   }
+  ]
+ }
 ]

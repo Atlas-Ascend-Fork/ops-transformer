@@ -221,6 +221,7 @@ __aicore__ inline void LightningIndexerV2Kernel<LIT>::InitTilingData(const LIV2T
     constInfo.kCacheBlockSize = tilingData->blockSize;
     constInfo.cmpRatio = tilingData->cmpRatio;
     constInfo.maxBlockNumPerBatch = tilingData->maxBlockNumPerBatch;
+    constInfo.keyStride0 = tilingData->keyStride0; // PA场景k首轴实际stride，非PA为0
     constInfo.sparseCount = tilingData->topk;
     constInfo.preTokens = tilingData->preTokens;
     constInfo.nextTokens = tilingData->nextTokens;

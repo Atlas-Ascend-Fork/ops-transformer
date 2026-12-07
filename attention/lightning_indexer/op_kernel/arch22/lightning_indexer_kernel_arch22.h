@@ -164,6 +164,7 @@ __aicore__ inline void LightningIndexerKernel<LIT>::InitTilingData(const LITilin
     constInfo.attenMaskFlag = (tilingData->sparseMode == 3);
     constInfo.kCacheBlockSize = tilingData->blockSize;
     constInfo.maxBlockNumPerBatch = tilingData->maxBlockNumPerBatch;
+    constInfo.keyStride0 = tilingData->keyStride0; // PA场景k首轴实际stride，非PA为0
     constInfo.sparseCount = tilingData->sparseCount;
     constInfo.preTokens = tilingData->preTokens;
     constInfo.nextTokens = tilingData->nextTokens;

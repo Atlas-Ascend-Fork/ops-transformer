@@ -238,6 +238,67 @@ for paramset_index, (paramset_name, params) in enumerate(ENABLED_PARAMSETS):
     globals()[f"test_liv2_{paramset_index:03d}"] = test_liv2
     test_created = True
 
+# PA_BBND key 0轴非连续专项用例：不依赖设备名门控，任何设备上强制构造非连续key（950/910B均原生支持）
+if paramset == "stc":
+    pass  # stc paramset 无 TestCases 字典，专项用例仅在 default paramset 下注册
+elif not requested_names or "pa_k_noncontiguous" in requested_names:
+    matched_names.add("pa_k_noncontiguous")
+
+    @pytest.mark.ci
+    def test_liv2_pa_k_noncontiguous():
+        default_paramset = importlib.import_module("test_lightning_indexer_v2_paramset")
+        pa_params = default_paramset.TestCases["PA_03"]
+        fields = [
+            "batch_size",
+            "q_seq",
+            "k_seq",
+            "q_t_size",
+            "k_t_size",
+            "q_head_num",
+            "k_head_num",
+            "head_dim",
+            "block_size",
+            "block_num",
+            "qk_dtype",
+            "cu_seqlens_q",
+            "cu_seqlens_k",
+            "seqused_q",
+            "seqused_k",
+            "cmp_residual_k",
+            "output_idx_offset",
+            "layout_q",
+            "layout_k",
+            "topk",
+            "mask_mode",
+            "query_datarange",
+            "key_datarange",
+            "weights_datarange",
+            "cmp_ratio",
+            "return_value",
+            "max_seqlen_q",
+        ]
+        test_data = tuple(pa_params[name][0] for name in fields)
+        torch_npu.npu.set_device(0)
+        cpu_result, npu_result, topk_value, cpu_topk_value, npu_topk_value = (
+            lightning_indexer_v2_golden.liv2_output_single(
+                test_data, force_discontiguous_key=True
+            )
+        )
+        output_idx_offset = test_data[16]
+        result, fulfill_percent = result_compare_method.check_result(
+            cpu_result,
+            npu_result,
+            topk_value,
+            output_idx_offset,
+            test_data,
+            cpu_topk_value,
+            npu_topk_value,
+        )
+        print("result", result)
+        print("result", fulfill_percent)
+        assert result == "Pass"
+
+
 unknown_names = sorted(requested_names - matched_names)
 if unknown_names:
     raise ValueError(f"unknown case(s) in {paramset_module}: {unknown_names}")

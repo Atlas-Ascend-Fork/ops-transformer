@@ -549,10 +549,6 @@ ge::graphStatus LIInfoParser::CheckShapeDim()
 // 非PA_BBND时，所有轴都必须连续
 ge::graphStatus LIInfoParser::CheckKeyContiguous() const
 {
-    if (npuArch_ != NpuArch::DAV_3510) {
-        return ge::GRAPH_SUCCESS; // AutoContiguous
-    }
-
     bool keyNonContiguous = false;
     // PA_BBND: 0轴允许非连续，从1轴开始检查；非PA_BBND: 检查shape总size
     // PA_BBND: axis 0 allows non-contiguous, check starts from axis 1
@@ -1065,16 +1061,12 @@ void LIInfoParser::GenerateInfo(LITilingInfo& liInfo)
     liInfo.inputQLayout = qLayout_;
     liInfo.inputKLayout = kLayout_;
 
-    if (npuArch_ != NpuArch::DAV_3510) {
-        liInfo.keyStride0 = 0; // 910无需使用stride
+    if (keyStride0_ != 0) {
+        liInfo.keyStride0 = keyStride0_;
+    } else if (layOutKeyStr == "PA_BSND") {
+        liInfo.keyStride0 = blockSize_ * n2Size_ * headDim_;
     } else {
-        if (keyStride0_ != 0) {
-            liInfo.keyStride0 = keyStride0_;
-        } else if (layOutKeyStr == "PA_BSND") {
-            liInfo.keyStride0 = blockSize_ * n2Size_ * headDim_;
-        } else {
-            liInfo.keyStride0 = 0; // 非PA无需使用stride
-        }
+        liInfo.keyStride0 = 0; // 非PA无需使用stride
     }
 }
 ge::graphStatus LIInfoParser::CheckFeatureMlaNoQuantShape() const

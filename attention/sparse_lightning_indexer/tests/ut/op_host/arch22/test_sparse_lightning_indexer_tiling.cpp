@@ -791,6 +791,64 @@ TEST_F(SparseLightningIndexerTiling, SparseLightningIndexer_910b_tiling_reject_c
     ExecuteTestCase(f.Build(), ge::GRAPH_FAILED);
 }
 
+// PA_BBND: k首轴非连续在910b原生支持。无stride信息时keyStride0按打包布局兜底
+// （blockSize*N2*D = 16*1*128 = 2048），落在 tilingData 第5分块高32位
+TEST_F(SparseLightningIndexerTiling, SparseLightningIndexer_910b_tiling_pa_k_fallback_stride_success)
+{
+    SLIRejectFixture f;
+    f.inputs[1] = {{{2, 16, 1, 128}, {2, 16, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND}; // k (blockNum=2, blockSize=16)
+    f.inputs[6] = {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true};                  // seqused_k（PA必传）
+    f.inputs[8] = {{{2, 1}, {2, 1}}, ge::DT_INT32, ge::FORMAT_ND};                  // block_table（PA必传）
+    f.SetAttr("layout_k", Ops::Transformer::AnyValue::CreateFrom<std::string>("PA_BBND"));
+    gert::TilingContextPara para = f.Build();
+    // 尾部无关字段以 * 掩码；chunk4 = blockSize(16)|maxBlockNumPerBatch(1)<<32；
+    // chunk9 = batchSupperFlag(0)|keyStride0(2048)<<32（PA打包兜底）
+    std::string expectTilingData = "2 167503724608 * * 4294967312 3 "
+                                   "9223372036854775807 9223372036854775807 1 8796093022208 274877906944 8 ";
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, SKIP_KEY, expectTilingData);
+}
+
+// PA_BBND: k首轴非连续（stride0=4096 > 打包值2048，轴1~3连续），keyStride0按实际stride下发
+TEST_F(SparseLightningIndexerTiling, SparseLightningIndexer_910b_tiling_pa_k_stride0_noncontiguous_success)
+{
+    SLIRejectFixture f;
+    f.inputs[1] = {{{2, 16, 1, 128}, {2, 16, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND}; // k (blockNum=2, blockSize=16)
+    f.inputs[6] = {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true};                  // seqused_k（PA必传）
+    f.inputs[8] = {{{2, 1}, {2, 1}}, ge::DT_INT32, ge::FORMAT_ND};                  // block_table（PA必传）
+    f.inputs[1].stride_ = gert::Stride({4096, 128, 128, 1});                        // 0轴非连续，1~3轴连续
+    f.inputs[1].hasStride_ = true;
+    f.SetAttr("layout_k", Ops::Transformer::AnyValue::CreateFrom<std::string>("PA_BBND"));
+    gert::TilingContextPara para = f.Build();
+    // chunk9 = batchSupperFlag(0)|keyStride0(4096)<<32：PA下keyStride0按k实际stride(0)下发
+    std::string expectTilingData = "2 167503724608 * * 4294967312 3 "
+                                   "9223372036854775807 9223372036854775807 1 17592186044416 274877906944 8 ";
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, SKIP_KEY, expectTilingData);
+}
+
+// PA_BBND: 仅0轴允许非连续，轴1非连续（stride1=256 != 128）应报错
+TEST_F(SparseLightningIndexerTiling, SparseLightningIndexer_910b_tiling_pa_k_axis1_stride_noncontiguous_failed)
+{
+    SLIRejectFixture f;
+    f.inputs[1] = {{{2, 16, 1, 128}, {2, 16, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND}; // k
+    f.inputs[6] = {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true};                  // seqused_k（PA必传）
+    f.inputs[8] = {{{2, 1}, {2, 1}}, ge::DT_INT32, ge::FORMAT_ND};                  // block_table（PA必传）
+    f.inputs[1].stride_ = gert::Stride({2048, 256, 128, 1});                        // 0轴连续，1轴非连续
+    f.inputs[1].hasStride_ = true;
+    f.SetAttr("layout_k", Ops::Transformer::AnyValue::CreateFrom<std::string>("PA_BBND"));
+    gert::TilingContextPara para = f.Build();
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+// BSND: 非PA场景k不支持非连续（stride0=8320 > 打包值8192）应报错
+TEST_F(SparseLightningIndexerTiling, SparseLightningIndexer_910b_tiling_bsnd_k_stride0_noncontiguous_failed)
+{
+    SLIRejectFixture f;
+    f.inputs[1].stride_ = gert::Stride({8320, 128, 128, 1}); // 0轴非连续，其余轴连续
+    f.inputs[1].hasStride_ = true;
+    gert::TilingContextPara para = f.Build();
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
 // Tiling data classes are registered for the op
 TEST_F(SparseLightningIndexerTiling, SparseLightningIndexer_tiling_data_class_registered)
 {

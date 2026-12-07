@@ -253,7 +253,7 @@ English | [简体中文](./README.md)
   - Only when layout_key is PA_BSND does key support non-contiguous input along axis 0.
 - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
   - Q_N of query supports values less than or equal to 64.
-  - Non-contiguous key is not supported.
+  - key supports non-contiguous input along axis 0 only when layout_key is PA_BSND.
   - In the BSND layout, the Q_S/K_S sequence length must not exceed 8M (8388608). If the length exceeds this value, the operator reports an error indicating that the input is not supported. In the TND/PA layouts, the sequence length is invisible on the host side, so this check is not performed.
 
 ## Calling Example

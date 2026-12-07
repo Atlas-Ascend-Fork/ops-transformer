@@ -442,7 +442,7 @@ class GeneralizedLI:
         return y, y_value
 
 
-def generate_li_test_data(params):
+def generate_li_test_data(params, force_discontiguous_key=False):
     """Generate LightningIndexer inputs and CPU golden without running the main op."""
     (
         batch_size,
@@ -533,6 +533,7 @@ def generate_li_test_data(params):
     ).to(qk_dtype)
     block_table = None
     key_cpu = key
+    blockFusion = None
 
     if layout_key == "PA_BSND":
         k_max_block_num_per_batch = math.ceil(
@@ -582,8 +583,10 @@ def generate_li_test_data(params):
                         ]
 
         # kv_cache 0轴非连续：将key融合到blockFusion (ref v1 commit keyStride0)
-        if ENABLE_DISCONTIGUOUS_KEY and KEY_D_EXPAND != 0:
-            key_d_new = head_dim + KEY_D_EXPAND
+        # force_discontiguous_key=True 时无论设备与全局开关均构造非连续key（950/910B原生支持0轴非连续）
+        if force_discontiguous_key or (ENABLE_DISCONTIGUOUS_KEY and KEY_D_EXPAND != 0):
+            key_d_expand = KEY_D_EXPAND if KEY_D_EXPAND != 0 else 8
+            key_d_new = head_dim + key_d_expand
             blockFusion = torch.zeros(
                 (block_num, block_size * k_head_num * key_d_new), dtype=qk_dtype
             )  # 整个非连续的长度
@@ -617,6 +620,7 @@ def generate_li_test_data(params):
         "score_values": score_values,
         "query": query,
         "key": key,
+        "blockFusion": blockFusion,
         "weights": weights,
         "actual_seq_lengths_query": actual_seq_lengths_query,
         "actual_seq_lengths_key": actual_seq_lengths_key,
@@ -624,12 +628,30 @@ def generate_li_test_data(params):
     }
 
 
-def li_output_single(params):
-    data = generate_li_test_data(params)
+def li_output_single(params, force_discontiguous_key=False):
+    data = generate_li_test_data(
+        params, force_discontiguous_key=force_discontiguous_key
+    )
     layout_query, layout_key, sparse_count, sparse_mode = params[15:19]
+    k_head_num, head_dim, block_size, block_num = (
+        params[6],
+        params[7],
+        params[8],
+        params[9],
+    )
+    blockFusion = data.get("blockFusion")
+    if blockFusion is not None:
+        # kv_cache 0轴非连续：稠密backing整块搬设备后设备侧切片，
+        # 保证下发给NPU的key保持真实非连续stride（CPU侧非稠密视图直接.npu()会被拷成连续）
+        blockFusion = blockFusion.npu()
+        key = blockFusion[:, : block_size * k_head_num * head_dim].view(
+            block_num, block_size, k_head_num, head_dim
+        )
+    else:
+        key = data["key"].npu()
     npu_result, sparse_value = torch_npu.npu_lightning_indexer(
         data["query"].npu(),
-        data["key"].npu(),
+        key,
         data["weights"].npu(),
         actual_seq_lengths_query=data["actual_seq_lengths_query"].npu(),
         actual_seq_lengths_key=data["actual_seq_lengths_key"].npu(),

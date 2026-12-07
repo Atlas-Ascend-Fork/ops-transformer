@@ -218,11 +218,13 @@ TEST_F(LightningIndexerV2Tiling, LightningIndexerV2_910b_tiling_4)
          {"return_value", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
         &compileInfo, "Ascend910B", 64, 262144, 16384);
     int64_t expectTilingKey = 1090722587;
-    // 尾槽: -4294967296=[returnValue(0)|candidateTopkBlocks(-1)], 8=[candidateBlockSize|batchInvariant],
+    // 尾槽: 8796093022208=[batchSupperFlag(0)|keyStride0(2048)](PA无stride信息按打包布局blockSize*N2*D回退),
+    // -4294967296=[returnValue(0)|candidateTopkBlocks(-1)], 8=[candidateBlockSize|batchInvariant],
     // 8589934593=[fastPathCandidate(1)|s1BaseSize(2)](BSND 泛化准入 + N1=64 自适应)
     // 274877907008=[aicNum(64)|aivNum(64)]，来自 UT 模拟平台核数
     std::string expectTilingData = "2 167503724608 8796093022224 274877906944 4294967312 3 "
-                                   "9223372036854775807 9223372036854775807 1 0 -4294967296 8 8589934593 274877907008 ";
+                                   "9223372036854775807 9223372036854775807 1 8796093022208 -4294967296 8 "
+                                   "8589934593 274877907008 ";
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData);
 }
 
@@ -1007,6 +1009,128 @@ TEST_F(LightningIndexerV2Tiling, LightningIndexerV2_910b_tiling_bsnd_k_noncontig
         {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND}                             // metadata     input10
     };
     inputs[1].stride_ = gert::Stride({8192, 256, 128, 1});
+    inputs[1].hasStride_ = true;
+    gert::TilingContextPara tilingContextPara(
+        "LightningIndexerV2", inputs,
+        {
+            {{{2, 39, 1, 2048}, {2, 39, 1, 2048}}, ge::DT_INT32, ge::FORMAT_ND}, // sparse_indices
+            {{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND}                            // sparse_values
+        },
+        {{"topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2048)},
+         {"max_seqlen_q", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
+         {"layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>("BSND")},
+         {"layout_k", Ops::Transformer::AnyValue::CreateFrom<std::string>("BSND")},
+         {"mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+         {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"return_value", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
+        &compileInfo, "Ascend910B", 64, 262144, 16384);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// BSND/PA_BBND on 910B: k首轴非连续（stride0=2560 > 打包值16*1*128=2048，轴1~3连续）原生支持，
+// keyStride0按k实际stride(0)下发
+TEST_F(LightningIndexerV2Tiling, LightningIndexerV2_910b_tiling_pa_k_stride0_noncontiguous_success)
+{
+    struct LIV2CompileInfo {
+    } compileInfo;
+    int64_t seqused_k_list[] = {16, 16};
+    std::vector<gert::TilingContextPara::TensorDescription> inputs = {
+        {{{2, 39, 64, 128}, {2, 39, 64, 128}}, ge::DT_BF16, ge::FORMAT_ND}, // q            input0
+        {{{2, 16, 1, 128}, {2, 16, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},   // k            input1
+        {{{2, 39, 64}, {2, 39, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},          // w            input2
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // cu_seqlens_q input3
+        {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true, seqused_k_list},    // cu_seqlens_k input4
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // seqused_q    input5
+        {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true},                    // seqused_k    input6
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // cmp_residual_k input7
+        {{{2, 1}, {2, 1}}, ge::DT_INT32, ge::FORMAT_ND},                    // block_table  input8
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // output_idx_offset input9
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND}                             // metadata     input10
+    };
+    inputs[1].stride_ = gert::Stride({2560, 128, 128, 1}); // 0轴非连续，1~3轴连续
+    inputs[1].hasStride_ = true;
+    gert::TilingContextPara tilingContextPara(
+        "LightningIndexerV2", inputs,
+        {
+            {{{2, 39, 1, 2048}, {2, 39, 1, 2048}}, ge::DT_INT32, ge::FORMAT_ND}, // sparse_indices
+            {{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND}                            // sparse_values
+        },
+        {{"topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2048)},
+         {"max_seqlen_q", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
+         {"layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>("BSND")},
+         {"layout_k", Ops::Transformer::AnyValue::CreateFrom<std::string>("PA_BBND")},
+         {"mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+         {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"return_value", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
+        &compileInfo, "Ascend910B", 64, 262144, 16384);
+    int64_t expectTilingKey = 1090722587;
+    // 尾槽: 10995116277760=[batchSupperFlag(0)|keyStride0(2560)](PA下keyStride0按k实际stride(0)下发),
+    // -4294967296=[returnValue(0)|candidateTopkBlocks(-1)], 8=[candidateBlockSize|batchInvariant],
+    // 8589934593=[fastPathCandidate(1)|s1BaseSize(2)](BSND 泛化准入 + N1=64 自适应)
+    // 274877907008=[aicNum(64)|aivNum(64)]，来自 UT 模拟平台核数
+    std::string expectTilingData = "2 167503724608 8796093022224 274877906944 4294967312 3 "
+                                   "9223372036854775807 9223372036854775807 1 10995116277760 -4294967296 8 "
+                                   "8589934593 274877907008 ";
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData);
+}
+
+// PA_BBND on 910B: 仅0轴允许非连续，轴1非连续（stride1=256 != 128）应报错
+TEST_F(LightningIndexerV2Tiling, LightningIndexerV2_910b_tiling_pa_k_axis1_stride_noncontiguous_failed)
+{
+    struct LIV2CompileInfo {
+    } compileInfo;
+    int64_t seqused_k_list[] = {16, 16};
+    std::vector<gert::TilingContextPara::TensorDescription> inputs = {
+        {{{2, 39, 64, 128}, {2, 39, 64, 128}}, ge::DT_BF16, ge::FORMAT_ND}, // q            input0
+        {{{2, 16, 1, 128}, {2, 16, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},   // k            input1
+        {{{2, 39, 64}, {2, 39, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},          // w            input2
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // cu_seqlens_q input3
+        {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true, seqused_k_list},    // cu_seqlens_k input4
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // seqused_q    input5
+        {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true},                    // seqused_k    input6
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // cmp_residual_k input7
+        {{{2, 1}, {2, 1}}, ge::DT_INT32, ge::FORMAT_ND},                    // block_table  input8
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // output_idx_offset input9
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND}                             // metadata     input10
+    };
+    inputs[1].stride_ = gert::Stride({2048, 256, 128, 1}); // 0轴连续，1轴非连续
+    inputs[1].hasStride_ = true;
+    gert::TilingContextPara tilingContextPara(
+        "LightningIndexerV2", inputs,
+        {
+            {{{2, 39, 1, 2048}, {2, 39, 1, 2048}}, ge::DT_INT32, ge::FORMAT_ND}, // sparse_indices
+            {{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND}                            // sparse_values
+        },
+        {{"topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2048)},
+         {"max_seqlen_q", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
+         {"layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>("BSND")},
+         {"layout_k", Ops::Transformer::AnyValue::CreateFrom<std::string>("PA_BBND")},
+         {"mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+         {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"return_value", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
+        &compileInfo, "Ascend910B", 64, 262144, 16384);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// BSND on 910B: 非PA场景k不支持非连续（stride0=8320 > 打包值64*1*128=8192）应报错
+TEST_F(LightningIndexerV2Tiling, LightningIndexerV2_910b_tiling_bsnd_k_stride0_noncontiguous_failed)
+{
+    struct LIV2CompileInfo {
+    } compileInfo;
+    std::vector<gert::TilingContextPara::TensorDescription> inputs = {
+        {{{2, 39, 64, 128}, {2, 39, 64, 128}}, ge::DT_BF16, ge::FORMAT_ND}, // q            input0
+        {{{2, 64, 1, 128}, {2, 64, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},   // k            input1
+        {{{2, 39, 64}, {2, 39, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},          // w            input2
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // cu_seqlens_q input3
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // cu_seqlens_k input4
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // seqused_q    input5
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // seqused_k    input6
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // cmp_residual_k input7
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // block_table  input8
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // output_idx_offset input9
+        {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND}                             // metadata     input10
+    };
+    inputs[1].stride_ = gert::Stride({8320, 128, 128, 1}); // 0轴非连续，其余轴连续
     inputs[1].hasStride_ = true;
     gert::TilingContextPara tilingContextPara(
         "LightningIndexerV2", inputs,
