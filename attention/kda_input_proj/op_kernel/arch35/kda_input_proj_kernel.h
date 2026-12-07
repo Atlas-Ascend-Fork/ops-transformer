@@ -19,9 +19,10 @@
 #include <cstdint>
 #include "kernel_operator.h"
 #include "kda_input_proj_common.h"
+// The QKV header installs its MX MMAD overload before the Blaze aggregate is included.
+#include "kda_input_proj_qmm_qkv.h"
 #include "kda_input_proj_mm_bgg.h"
 #include "kda_input_proj_mx_quant.h"
-#include "kda_input_proj_qmm_qkv.h"
 #include "kda_input_proj_sigmoid.h"
 #include "kda_input_proj_transpose.h"
 #include "../kda_input_proj_tiling_data.h"
