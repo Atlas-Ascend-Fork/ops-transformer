@@ -83,8 +83,10 @@ constexpr uint32_t MIX_LAYERED_RANK_SIZE = 8U;
 constexpr uint64_t VMM_RESERVE_MEM_FLAG = 1U;
 constexpr uint32_t RAIL_IMPORT_RETRY_TIMES = 5U;
 constexpr uint32_t RAIL_IMPORT_RETRY_STEP_US = 1000000U;
+constexpr uint32_t ENGRAM_RAIL_SHARED_JETTY_MAX = 512U;
+
 constexpr char kEngramRailSharedQueueTag[] = "engram_embd_rail_sq_v1";
-constexpr char kEngramRailInferSharedQueueTag[] = "engram_embd_rail_infer_sq_v1";
+constexpr char kEngramRailInferSharedJettyQueueTag[] = "engram_embd_rail_infer_shared_jetty_";
 
 // RAII guard for multi-step host buffer allocation
 struct HostBufferGuard {
@@ -214,6 +216,10 @@ struct EngramCommContext {
     uint32_t ranksPerMachine = 0;
     uint32_t ranksPerSupernode = 0;
     uint64_t rankSlotStride = 0;
+    uint64_t multiChannelHandles[ENGRAM_RAIL_SHARED_JETTY_MAX] = {};
+    uint32_t sharedJettyGroupCount = 0;
+    uint32_t rankEndpointGroup[HCCL_MAX_RANK_SIZE] = {};
+    uint32_t rankChannelIndex[HCCL_MAX_RANK_SIZE] = {};
 };
 
 // 布局：[0,16) 头部标量 | nodeWinBase[] | nodeChannel[]（定长容量，建链只写有效前缀）
@@ -245,7 +251,18 @@ struct MoeCommContext {
 struct RankLinkInfo {
     CommProtocol protocol;
     uint32_t layer;
+    EndpointDesc localEndpoint{};
+    EndpointDesc remoteEndpoint{};
+    uint32_t endpointGroup = 0;
+    uint32_t rankChannelIdx = 0;
 };
+
+static bool IsSameRankEndpoint(const EndpointDesc& lhs, const EndpointDesc& rhs)
+{
+    return lhs.protocol == rhs.protocol && lhs.commAddr.type == rhs.commAddr.type &&
+           std::memcmp(lhs.commAddr.raws, rhs.commAddr.raws, sizeof(lhs.commAddr.raws)) == 0 &&
+           lhs.loc.locType == rhs.loc.locType && std::memcmp(lhs.loc.raws, rhs.loc.raws, sizeof(lhs.loc.raws)) == 0;
+}
 
 // 分轨拓扑感知结果：只感知一数 ranksPerSupernode，超节点数/轨道对端集全推导
 struct RailTopoInfo {
@@ -556,9 +573,10 @@ static void InitHcclSharedQueueFunctions()
     TORCH_CHECK(HcclChannelAcquireWithConfigFunc != nullptr, "getHcclChannelAcquireWithConfig failed.");
 }
 
-static void AcquireRailSharedQueueChannel(const HcclComm& commHandle, const HcclChannelDesc& desc, const char* queueTag,
-                                          ChannelHandle& channel)
+static void AcquireRailSharedQueueChannel(const HcclComm& commHandle, const std::vector<HcclChannelDesc>& channelDescs,
+                                          const char* queueTag, std::vector<ChannelHandle>& channels)
 {
+    channels.assign(channelDescs.size(), 0U);
     HcclChannelConfigGuard guard;
     auto hcclRet = HcclChannelConfigCreateFunc(&guard.config);
     TORCH_CHECK(hcclRet == HCCL_SUCCESS, "Create channel config failed, ret: ", hcclRet);
@@ -570,8 +588,10 @@ static void AcquireRailSharedQueueChannel(const HcclComm& commHandle, const Hccl
     TORCH_CHECK(hcclRet == HCCL_SUCCESS, "Set channel config queue tag failed, ret: ", hcclRet);
 
     hcclRet =
-        HcclChannelAcquireWithConfigFunc(commHandle, CommEngine::COMM_ENGINE_AIV, &desc, 1U, guard.config, &channel);
-    TORCH_CHECK(hcclRet == HCCL_SUCCESS, "Acquire shared queue channel failed, ret: ", hcclRet);
+        HcclChannelAcquireWithConfigFunc(commHandle, CommEngine::COMM_ENGINE_AIV, channelDescs.data(),
+                                         static_cast<uint32_t>(channelDescs.size()), guard.config, channels.data());
+    TORCH_CHECK(hcclRet == HCCL_SUCCESS, "Acquire shared queue channel failed, ret: ", hcclRet,
+                ", descNum=", channelDescs.size(), ", queueTag=", queueTag);
 
     hcclRet = HcclChannelConfigDestroyFunc(guard.config);
     guard.config = nullptr;
@@ -996,9 +1016,7 @@ protected:
             descs.push_back(desc);
         }
         if (sharedQueueTag != nullptr) {
-            for (size_t i = 0; i < descs.size(); ++i) {
-                AcquireRailSharedQueueChannel(commHandle, descs[i], sharedQueueTag, handles[i]);
-            }
+            AcquireRailSharedQueueChannel(commHandle, descs, sharedQueueTag, handles);
             return handles;
         }
         AcquireChannels(commHandle, CommEngine::COMM_ENGINE_AIV, descs, handles.data());
@@ -1364,7 +1382,7 @@ public:
 
     // rail_aligned推理 内存映射
     static void MapRailMemory(uint32_t rankId, uint32_t ranksPerMachine, uint32_t machineStartRank, int32_t deviceId,
-                              uint64_t totalBytes, uint64_t slotBytes, aclrtDrvMemHandle sharePhysHandle,
+                              uint64_t totalBytes, uint64_t slotBytes, aclrtMemFabricHandle& shareOwnBlob,
                               std::vector<aclrtMemFabricHandle>& sharePeerBlobs, void*& shareVa, void*& shareOwnSlotVa,
                               std::vector<aclrtDrvMemHandle>& shareImportedHandles, std::vector<void*>& mappedSlotVas)
     {
@@ -1393,33 +1411,37 @@ public:
             return static_cast<uint8_t*>(shareVa) + static_cast<uint64_t>(localRank - machineStartRank) * slotBytes;
         };
 
-        for (uint32_t localRank = machineStartRank; localRank < machineStartRank + ranksPerMachine; ++localRank) {
-            aclrtDrvMemHandle slotHandle = sharePhysHandle;
-            if (localRank != rankId) {
-                for (uint32_t attempt = 0U; attempt < RAIL_IMPORT_RETRY_TIMES; ++attempt) {
-                    if (attempt != 0U) {
-                        std::this_thread::sleep_for(std::chrono::microseconds(RAIL_IMPORT_RETRY_STEP_US));
-                    }
-                    ret = aclrtMemImportFromShareableHandleV2(sharePeerBlobs[localRank].data,
-                                                              ACL_MEM_SHARE_HANDLE_TYPE_DEFAULT, 0, &slotHandle);
-                    if (ret == ACL_SUCCESS) {
-                        if (attempt != 0U) {
-                            ASCEND_LOGI("rail_aligned import rank=%u succeeded on attempt %u (whitelist settle)",
-                                        localRank, attempt + 1U);
-                        }
-                        break;
-                    }
-                    ASCEND_LOGW("rail_aligned import rank=%u attempt %u failed, ret=%d", localRank, attempt + 1U,
-                                static_cast<int>(ret));
-                }
-                TORCH_CHECK(ret == ACL_SUCCESS, "aclrtMemImportFromShareableHandleV2(rank=", localRank,
-                            ") failed, ret=", ret);
-                shareImportedHandles.push_back(slotHandle);
-            }
+        auto mapSlot = [&](uint32_t localRank, aclrtDrvMemHandle slotHandle) {
             void* slotVa = slotVaOf(localRank);
-            ret = aclrtMapMem(slotVa, slotBytes, 0, slotHandle, 0);
-            TORCH_CHECK(ret == ACL_SUCCESS, "aclrtMapMem(slot=", localRank, ") failed, ret=", ret);
+            aclError mapRet = aclrtMapMem(slotVa, slotBytes, 0, slotHandle, 0);
+            TORCH_CHECK(mapRet == ACL_SUCCESS, "aclrtMapMem(slot=", localRank, ") failed, ret=", mapRet);
             mappedSlotVas.push_back(slotVa);
+        };
+
+        // 自己的 slot 不直接用 aclrtMallocPhysical 返回的物理句柄映射，而是和对端一样先 import 再映射。
+        // aclrtMallocPhysical 时驱动为这块内存做的 UDMA 段注册可能失败
+        // 之后 aclrtMapMem(物理句柄) 会失败；import shareable handle 会让驱动在本进程内重新做段注册。
+        auto importAndMap = [&](uint32_t localRank, aclrtMemFabricHandle& blob) -> bool {
+            aclrtDrvMemHandle slotHandle = nullptr;
+            for (uint32_t attempt = 0U; attempt < RAIL_IMPORT_RETRY_TIMES; ++attempt) {
+                if (attempt != 0U) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(RAIL_IMPORT_RETRY_STEP_US));
+                }
+                ret = aclrtMemImportFromShareableHandleV2(blob.data, ACL_MEM_SHARE_HANDLE_TYPE_DEFAULT, 0, &slotHandle);
+                if (ret == ACL_SUCCESS) {
+                    shareImportedHandles.push_back(slotHandle);
+                    mapSlot(localRank, slotHandle);
+                    return true;
+                }
+                ASCEND_LOGW("rail_aligned import rank=%u attempt %u failed, ret=%d", localRank, attempt + 1U,
+                            static_cast<int>(ret));
+            }
+            return false;
+        };
+        for (uint32_t localRank = machineStartRank; localRank < machineStartRank + ranksPerMachine; ++localRank) {
+            aclrtMemFabricHandle& blob = (localRank == rankId) ? shareOwnBlob : sharePeerBlobs[localRank];
+            TORCH_CHECK(importAndMap(localRank, blob), "rail_aligned: import share handle of rank ", localRank,
+                        " failed, ret=", ret);
         }
 
         for (uint32_t localRank = machineStartRank; localRank < machineStartRank + ranksPerMachine; ++localRank) {
@@ -1478,7 +1500,7 @@ public:
 
         void*& shareVa = guard.shareVa; // 虚拟映射首地址
         void* shareOwnSlotVa = nullptr; // 虚拟映射当前分段地址
-        MapRailMemory(rankId, ranksPerMachine, machineStartRank, deviceId, totalBytes, slotBytes, sharePhysHandle,
+        MapRailMemory(rankId, ranksPerMachine, machineStartRank, deviceId, totalBytes, slotBytes, shareBlob,
                       sharePeerBlobs, shareVa, shareOwnSlotVa, guard.importedHandles, guard.mappedSlotVas);
         ASCEND_LOGI("rail_aligned alloc: rank=%u va=%p ownSlotVa=%p slotBytes=%lu totalBytes=%lu", rankId, shareVa,
                     shareOwnSlotVa, slotBytes, totalBytes);
@@ -1515,35 +1537,140 @@ public:
         const uint32_t superStartMachine = railStorage_.superStartMachine;
         const uint64_t slotBytes = railStorage_.slotBytes;
         EngramCommContext& ctx = resources.context;
-        ctx.channelsPerRank = 1;
-        std::vector<std::pair<uint32_t, bool>> linkedPeers;
-        auto buildOneChannel = [&](uint32_t peer, bool inSuper) -> ChannelHandle {
+        const uint32_t sharedJettyNum = GetAivCoreNum();
+        const uint32_t rankSize = ctx.rankSize;
+        struct RankChannel {
+            HcclChannelDesc desc;
+            uint32_t layer;
+            uint32_t group;
+            uint32_t rankChannelIdx;
+        };
+        std::vector<RankChannel> rankChannels;
+        rankChannels.reserve(rankLinkMap_.size());
+        for (uint32_t peer = 0; peer < rankSize; ++peer) {
+            if (peer == rankId) {
+                continue;
+            }
             auto linkIter = rankLinkMap_.find(peer);
-            TORCH_CHECK(linkIter != rankLinkMap_.end(), "rail_aligned: no routing info for peer rank ", peer);
-            CommLink* link = nullptr;
-            GetHcclCommLink(commHandle, linkIter->second.layer, rankId, peer, linkIter->second.protocol, link);
+            if (linkIter == rankLinkMap_.end()) {
+                continue;
+            }
             HcclChannelDesc desc;
             auto chRet = HcclChannelDescInit(&desc, 1);
             TORCH_CHECK(chRet == HCCL_SUCCESS, "HcclChannelDescInit(peer=", peer,
                         ") failed, ret=", static_cast<int>(chRet));
             desc.remoteRank = peer;
             desc.channelProtocol = linkIter->second.protocol;
-            desc.localEndpoint = link->srcEndpointDesc;
-            desc.remoteEndpoint = link->dstEndpointDesc;
+            desc.localEndpoint = linkIter->second.localEndpoint;
+            desc.remoteEndpoint = linkIter->second.remoteEndpoint;
             desc.notifyNum = MOE_CHANNEL_NOTIFY_NUM;
             desc.memHandles = &resources.memHandle;
             desc.memHandleNum = 1;
-            ChannelHandle channel = 0;
-            if (linkIter->second.protocol == CommProtocol::COMM_PROTOCOL_UB_CTP ||
-                linkIter->second.protocol == CommProtocol::COMM_PROTOCOL_UB_RTP) {
-                AcquireRailSharedQueueChannel(commHandle, desc, kEngramRailInferSharedQueueTag, channel);
-            } else {
-                std::vector<HcclChannelDesc> descs{desc};
-                AcquireChannels(commHandle, CommEngine::COMM_ENGINE_AIV, descs, &channel);
+            rankChannels.push_back(
+                {desc, linkIter->second.layer, linkIter->second.endpointGroup, linkIter->second.rankChannelIdx});
+        }
+        TORCH_CHECK(!rankChannels.empty(), "rail_aligned: no peer channels");
+        const uint32_t localRankIdx = rankId % ranksPerMachine;
+        auto routeRankChannel = [&](uint32_t ownerRank) -> const RankChannel* {
+            auto rankChannel = std::find_if(rankChannels.begin(), rankChannels.end(), [&](const RankChannel& value) {
+                return value.desc.remoteRank == ownerRank;
+            });
+            if (rankChannel != rankChannels.end()) {
+                return &*rankChannel;
             }
-            linkedPeers.push_back({peer, inSuper});
-            return channel;
+            const uint32_t ownerMachine = ownerRank / ranksPerMachine;
+            const uint32_t ownerProxyRank = ownerMachine * ranksPerMachine + localRankIdx;
+            rankChannel = std::find_if(rankChannels.begin(), rankChannels.end(), [&](const RankChannel& value) {
+                return value.desc.remoteRank == ownerProxyRank;
+            });
+            return rankChannel == rankChannels.end() ? nullptr : &*rankChannel;
         };
+        for (uint32_t ownerRank = 0; ownerRank < rankSize; ++ownerRank) {
+            // 本 rank 与同机 rank 在 kernel 侧走 LocalFetchRank（shareVa DataCopy），不建链、不查路由
+            if (ownerRank / ranksPerMachine == rankId / ranksPerMachine) {
+                ctx.rankEndpointGroup[ownerRank] = 0;
+                ctx.rankChannelIndex[ownerRank] = 0;
+                continue;
+            }
+            const RankChannel* routed = routeRankChannel(ownerRank);
+            TORCH_CHECK(routed != nullptr, "rail_aligned: no routed channel for owner rank ", ownerRank);
+            ctx.rankEndpointGroup[ownerRank] = routed->group;
+            ctx.rankChannelIndex[ownerRank] = routed->rankChannelIdx;
+        }
+        const uint32_t endpointGroupCount =
+            std::max_element(rankChannels.begin(), rankChannels.end(),
+                             [](const RankChannel& lhs, const RankChannel& rhs) { return lhs.group < rhs.group; })
+                ->group +
+            1U;
+        ctx.sharedJettyGroupCount = endpointGroupCount;
+        TORCH_CHECK(sharedJettyNum <= ENGRAM_RAIL_SHARED_JETTY_MAX / ctx.sharedJettyGroupCount,
+                    "AIV core count exceeds rail Jetty capacity, aivNum=", sharedJettyNum,
+                    ", groups=", ctx.sharedJettyGroupCount, ", capacity=", ENGRAM_RAIL_SHARED_JETTY_MAX);
+        // 按 group 收集链路并按 rankChannelIdx 排序：desc 顺序即 MultiChannelHandle 的 peerIdx，必须与
+        // ctx.rankChannelIndex 一致
+        std::vector<std::vector<const RankChannel*>> groupChannels(endpointGroupCount);
+        for (const RankChannel& rankChannel : rankChannels) {
+            groupChannels[rankChannel.group].push_back(&rankChannel);
+        }
+        std::vector<std::vector<HcclChannelDesc>> endpointDescs(endpointGroupCount);
+        for (uint32_t group = 0; group < endpointGroupCount; ++group) {
+            auto& channels = groupChannels[group];
+            std::sort(channels.begin(), channels.end(), [](const RankChannel* lhs, const RankChannel* rhs) {
+                return lhs->rankChannelIdx < rhs->rankChannelIdx;
+            });
+            endpointDescs[group].reserve(channels.size());
+            for (const RankChannel* rankChannel : channels) {
+                endpointDescs[group].push_back(rankChannel->desc);
+            }
+        }
+        std::string linkedRanks;
+        for (const RankChannel& rankChannel : rankChannels) {
+            linkedRanks += (linkedRanks.empty() ? "" : ",") + std::to_string(rankChannel.desc.remoteRank);
+            ASCEND_LOGI("[RailChannelInfo] rank=%u peerRank=%u layer=%u topo=CLOS endpointGroup=%u rankChannelIdx=%u "
+                        "channelsPerJetty=1 totalChannels=%u localEndpointProtocol=%d localEndpointType=%d",
+                        rankId, rankChannel.desc.remoteRank, rankChannel.layer, rankChannel.group,
+                        rankChannel.rankChannelIdx, sharedJettyNum,
+                        static_cast<int>(rankChannel.desc.localEndpoint.protocol),
+                        static_cast<int>(rankChannel.desc.localEndpoint.commAddr.type));
+        }
+        ASCEND_LOGI("[RailLinkInfo] rank=%u linkedRanks=[%s] endpointGroupCount=%u jettyNum=%u", rankId,
+                    linkedRanks.c_str(), endpointGroupCount, sharedJettyNum);
+        // core 0 负责按 group 建 shared queue channel，其余 core 只建 MultiChannelHandle（对齐 MoE）
+        std::vector<ChannelHandle> endpointChannels(rankSize, 0);
+        for (uint32_t group = 0; group < endpointGroupCount; ++group) {
+            std::vector<ChannelHandle> channels;
+            AcquireRailSharedQueueChannel(
+                commHandle, endpointDescs[group],
+                (kEngramRailInferSharedJettyQueueTag + std::string("0") + "_g" + std::to_string(group)).c_str(),
+                channels);
+            TORCH_CHECK(channels.size() == endpointDescs[group].size(),
+                        "rail_aligned: channel count mismatch, group=", group,
+                        ", expected=", endpointDescs[group].size(), ", actual=", channels.size());
+            for (uint32_t i = 0; i < channels.size(); ++i) {
+                endpointChannels[endpointDescs[group][i].remoteRank] = channels[i];
+            }
+        }
+        std::string channelsPerHandle;
+        for (uint32_t group = 0; group < endpointGroupCount; ++group) {
+            channelsPerHandle += (group == 0U ? "" : ",") + std::to_string(endpointDescs[group].size());
+        }
+        for (uint32_t core = 0; core < sharedJettyNum; ++core) {
+            for (uint32_t group = 0; group < endpointGroupCount; ++group) {
+                const std::string queueTag =
+                    kEngramRailInferSharedJettyQueueTag + std::to_string(core) + "_g" + std::to_string(group);
+                auto multiRet =
+                    CreateMoeMultiChannelHandle(commHandle, queueTag.c_str(), endpointDescs[group].data(),
+                                                static_cast<uint32_t>(endpointDescs[group].size()),
+                                                &ctx.multiChannelHandles[core * endpointGroupCount + group]);
+                TORCH_CHECK(multiRet == HCCL_SUCCESS, "Create rail MultiChannelHandle(core=", core, ", group=", group,
+                            ") failed, ret=", multiRet);
+                TORCH_CHECK(ctx.multiChannelHandles[core * endpointGroupCount + group] != 0,
+                            "Null rail MultiChannelHandle, core=", core, ", group=", group);
+            }
+        }
+        ASCEND_LOGI(
+            "[RailJettyInfo] rank=%u jettyHandleCount=%u coreCount=%u endpointGroupCount=%u channelsPerHandle=[%s]",
+            rankId, sharedJettyNum * endpointGroupCount, sharedJettyNum, endpointGroupCount, channelsPerHandle.c_str());
         auto queryPeerBase = [&](uint32_t peer, ChannelHandle channel) -> uint64_t {
             uint32_t memNum = 0;
             CommMem* remoteMems = nullptr;
@@ -1560,7 +1687,6 @@ public:
             return peerBase;
         };
         const uint32_t myMachine = rankId / ranksPerMachine;
-        const uint32_t cardIdx = rankId % ranksPerMachine;
         auto superSlot = [&](uint32_t ownerRank) {
             return superStartMachine + ownerRank - railStorage_.supernodeStartRank;
         };
@@ -1580,24 +1706,29 @@ public:
             if (inSuper) {
                 for (uint32_t slot = 0; slot < ranksPerMachine; ++slot) {
                     const uint32_t ownerRank = m * ranksPerMachine + slot;
-                    const ChannelHandle channel = buildOneChannel(ownerRank, true);
+                    auto rankChannel =
+                        std::find_if(rankChannels.begin(), rankChannels.end(),
+                                     [&](const RankChannel& value) { return value.desc.remoteRank == ownerRank; });
+                    TORCH_CHECK(rankChannel != rankChannels.end(), "rail_aligned: channel missing for peer ",
+                                ownerRank);
                     const uint32_t slotIdx = superSlot(ownerRank);
-                    ctx.virtualAddrList[slotIdx] = queryPeerBase(ownerRank, channel);
-                    ctx.hcommHandle[slotIdx] = static_cast<uint64_t>(channel);
+                    ctx.virtualAddrList[slotIdx] = queryPeerBase(ownerRank, endpointChannels[ownerRank]);
                 }
             } else {
-                const uint32_t peer = m * ranksPerMachine + cardIdx;
-                const ChannelHandle channel = buildOneChannel(peer, false);
-                ctx.virtualAddrList[outMachineSlot(m)] = queryPeerBase(peer, channel);
-                ctx.hcommHandle[outMachineSlot(m)] = static_cast<uint64_t>(channel);
+                const uint32_t ownerRank = m * ranksPerMachine + localRankIdx;
+                const RankChannel* rankChannel = routeRankChannel(ownerRank);
+                TORCH_CHECK(rankChannel != nullptr, "rail_aligned: channel missing for owner rank ", ownerRank);
+                const uint32_t nodeIdx = outMachineSlot(m);
+                ctx.virtualAddrList[nodeIdx] =
+                    queryPeerBase(rankChannel->desc.remoteRank, endpointChannels[rankChannel->desc.remoteRank]);
             }
         }
         ctx.ranksPerMachine = ranksPerMachine;
         ctx.ranksPerSupernode = ranksPerSupernode;
         ctx.rankSlotStride = slotBytes;
-        ASCEND_LOGI("rail_aligned build: rank=%u machine=%u cardIdx=%u machineCount=%u vaBase=%p ownSlotVa=%lld "
+        ASCEND_LOGI("rail_aligned build: rank=%u machine=%u localRankIdx=%u machineCount=%u vaBase=%p ownSlotVa=%lld "
                     "ranksPerMachine=%u",
-                    rankId, myMachine, cardIdx, machineCount, railStorage_.shareVa,
+                    rankId, myMachine, localRankIdx, machineCount, railStorage_.shareVa,
                     reinterpret_cast<int64_t>(railStorage_.shareOwnSlotVa), ranksPerMachine);
         {
             std::string localPeers;
@@ -1609,7 +1740,9 @@ public:
             std::string inSuperPeers;
             std::string outSuperPeers;
             uint32_t channelCount = 0U;
-            for (const auto& [peer, inSuper] : linkedPeers) {
+            for (const RankChannel& rankChannel : rankChannels) {
+                const uint32_t peer = rankChannel.desc.remoteRank;
+                const bool inSuper = peer / ranksPerSupernode == rankId / ranksPerSupernode;
                 auto& list = inSuper ? inSuperPeers : outSuperPeers;
                 list += (list.empty() ? "" : ",") + std::to_string(peer);
                 ++channelCount;
@@ -1803,8 +1936,11 @@ public:
         }
         std::vector<ChannelHandle> supernodeHandles =
             AcquireRailChannels(resources.hcclComm, layerList, layerNum, myRank, supernodeSpecs, resources.memHandle);
-        std::vector<ChannelHandle> railHandles = AcquireRailChannels(
-            resources.hcclComm, layerList, layerNum, myRank, railSpecs, resources.memHandle, kEngramRailSharedQueueTag);
+        std::vector<ChannelHandle> railHandles;
+        if (!railSpecs.empty()) {
+            railHandles = AcquireRailChannels(resources.hcclComm, layerList, layerNum, myRank, railSpecs,
+                                              resources.memHandle, kEngramRailSharedQueueTag);
+        }
         // spec 顺序 = 句柄顺序落表；filledIdx 显式记录已落槽下标（句柄值不做 0 哨兵假设）
         std::vector<uint32_t> supernodeIdx;
         supernodeIdx.reserve(supernodeSpecs.size());
@@ -1979,14 +2115,12 @@ private:
                     railStorage_.machinesPerSupernode);
     }
 
-    // netlayer 选层："auto" 自首个网络分层起逐层探测；数字串（如 "1"）指定分层编号，仅在该分层内
-    // 建链（该层所有对端都必须可达），指定分层不存在或该层内建链失败直接报错
     void ResolveRankLinks(const HcclComm& commHandle, uint32_t srcRankId, uint32_t rankSize, const uint32_t* layerList,
                           uint32_t layerNum)
     {
         uint32_t preferIdx = 0;
         if (netLayer_ != "auto") {
-            int32_t netLayerId = ParseNetLayerId(netLayer_);
+            const int32_t netLayerId = ParseNetLayerId(netLayer_);
             bool layerExists = false;
             for (uint32_t li = 0; li < layerNum; ++li) {
                 if (static_cast<int32_t>(layerList[li]) == netLayerId) {
@@ -1998,9 +2132,60 @@ private:
             TORCH_CHECK(layerExists, "netLayer ", netLayer_, " not exist in HCCL net layers");
         }
 
-        auto recordLink = [&](uint32_t peer, uint32_t startLayer, uint32_t endLayer) {
+        if (hybridMode_ == NETWORK_HYBRID) {
+            ProbeRailTopology(commHandle, srcRankId, rankSize, layerList, layerNum);
+            // 建链前的拓扑快照: 本 rank 与每个 peer 在所有 layer 上的拓扑类型(CLOS/FULLMESH)与链路数
+            for (uint32_t peer = 0; peer < rankSize; ++peer) {
+                if (peer == srcRankId) {
+                    continue;
+                }
+                std::string layerLinks;
+                for (uint32_t li = 0U; li < layerNum; ++li) {
+                    CommTopo layerTopo = COMM_TOPO_RESERVED;
+                    (void)HcclRankGraphGetTopoTypeByLayerFunc(commHandle, layerList[li], &layerTopo);
+                    CommLink* links = nullptr;
+                    uint32_t linkNum = 0;
+                    auto hcclRet =
+                        HcclRankGraphGetLinksFunc(commHandle, layerList[li], srcRankId, peer, &links, &linkNum);
+                    layerLinks += " | layer" + std::to_string(layerList[li]) +
+                                  "(topo=" + std::string(layerTopo == COMM_TOPO_CLOS ? "CLOS" : "FULLMESH") +
+                                  ", links=" + std::to_string(hcclRet == HCCL_SUCCESS ? linkNum : 0U) +
+                                  ", ret=" + std::to_string(static_cast<int>(hcclRet)) + ")";
+                }
+                ASCEND_LOGI("[RailPeerLayerLinks] rank=%u peer=%u%s", srcRankId, peer, layerLinks.c_str());
+            }
+
+            const std::vector<bool> railPeer = MakeRailPeerMask(srcRankId, rankSize, railStorage_);
+            const std::vector<RailPeerLink> peerLinks =
+                CollectRailPeerLinks(commHandle, srcRankId, rankSize, layerList, layerNum, preferIdx, railPeer);
+            const std::vector<RailEndpointGroup> groups = GroupRailPeerLinks(peerLinks);
+            const uint32_t railPeerCount = static_cast<uint32_t>(std::count(railPeer.begin(), railPeer.end(), true));
+            std::vector<RailEndpointGroup> selectedGroups;
+            for (uint32_t groupIndex = 0; groupIndex < groups.size(); ++groupIndex) {
+                std::vector<bool> coveredPeers(rankSize, false);
+                for (const RailPeerLink& link : groups[groupIndex].links) {
+                    coveredPeers[link.peer] = true;
+                }
+                const uint32_t coveredPeerCount =
+                    static_cast<uint32_t>(std::count(coveredPeers.begin(), coveredPeers.end(), true));
+                ASCEND_LOGI("[RailEndpointGroupInfo] rank=%u group=%u layer=%u coveredPeers=%u requiredPeers=%u",
+                            srcRankId, groupIndex, groups[groupIndex].layer, coveredPeerCount, railPeerCount);
+                if (coveredPeerCount == railPeerCount) {
+                    selectedGroups.push_back(groups[groupIndex]);
+                }
+            }
+            // 共享 jetty 仅限 CLOS，不做 fullmesh 兜底：没有能覆盖全部跨机 peer 的 CLOS endpoint 组即视为非法拓扑
+            TORCH_CHECK(!selectedGroups.empty(),
+                        "[RailClosMissing] rail_aligned: no CLOS endpoint group covers all cross-machine peers, rank=",
+                        srcRankId, ", railPeers=", railPeerCount, ", closEndpointGroups=", groups.size());
+            rankLinkMap_ = MakeSelectedRailLinks(selectedGroups, srcRankId);
+            return;
+        }
+
+        uint32_t endLayer = netLayer_ != "auto" ? preferIdx + 1U : layerNum;
+        auto recordLink = [&](uint32_t peer, uint32_t startLayer, uint32_t stopLayer) {
             bool found = false;
-            for (uint32_t li = startLayer; li < endLayer && !found; ++li) {
+            for (uint32_t li = startLayer; li < stopLayer && !found; ++li) {
                 CommLink* links = nullptr;
                 uint32_t linkNum = 0;
                 auto hcclRet = HcclRankGraphGetLinksFunc(commHandle, layerList[li], srcRankId, peer, &links, &linkNum);
@@ -2016,40 +2201,154 @@ private:
             }
             return found;
         };
-        if (hybridMode_ == NETWORK_HYBRID) {
-            ProbeRailTopology(commHandle, srcRankId, rankSize, layerList, layerNum);
-            const uint32_t ranksPerMachine = railStorage_.ranksPerMachine;
-            const uint32_t machineCount = railStorage_.machineCount;
-            const uint32_t machinesPerSupernode = railStorage_.machinesPerSupernode;
-            const uint32_t myMachine = srcRankId / ranksPerMachine;
-            const uint32_t cardIdx = srcRankId % ranksPerMachine;
-            for (uint32_t m = 0; m < machineCount; ++m) {
-                if (m == myMachine) {
-                    continue;
-                }
-                if ((m / machinesPerSupernode) == myMachine / machinesPerSupernode) {
-                    for (uint32_t slot = 0; slot < ranksPerMachine; ++slot) {
-                        const uint32_t peer = m * ranksPerMachine + slot;
-                        TORCH_CHECK(recordLink(peer, preferIdx, layerNum),
-                                    "rail_aligned: no UBC/UBRTP link between rank ", srcRankId, " and peer ", peer);
-                    }
-                } else {
-                    const uint32_t peer = m * ranksPerMachine + cardIdx;
-                    TORCH_CHECK(recordLink(peer, preferIdx, layerNum), "rail_aligned: no UBC/UBRTP link between rank ",
-                                srcRankId, " and peer ", peer);
-                }
-            }
-            return;
-        }
-        uint32_t endLayer = netLayer_ != "auto" ? (preferIdx + 1) : layerNum;
+
         for (uint32_t peer = 0; peer < rankSize; ++peer) {
             if (peer == srcRankId) {
                 continue;
             }
-            TORCH_CHECK(recordLink(peer, preferIdx, endLayer), "No UBC/UBG link found for peer rank ", peer,
-                        " in netLayer ", netLayer_);
+            TORCH_CHECK(recordLink(peer, preferIdx, endLayer), "No UBC/UBG link found for peer rank ", peer);
         }
         ASCEND_LOGI("netLayer %s applied", netLayer_.c_str());
+    }
+
+    struct RailPeerLink {
+        CommLink commLink;
+        uint32_t layer;
+        uint32_t peer;
+    };
+
+    struct RailEndpointGroup {
+        uint32_t layer;
+        CommProtocol protocol;
+        EndpointDesc localEndpoint;
+        std::vector<RailPeerLink> links;
+    };
+
+    static std::vector<bool> MakeRailPeerMask(uint32_t srcRankId, uint32_t rankSize,
+                                              const EngramRailStorage& railStorage)
+    {
+        std::vector<bool> railPeer(rankSize, false);
+        const uint32_t ranksPerMachine = railStorage.ranksPerMachine;
+        const uint32_t ranksPerSupernode = railStorage.ranksPerSupernode;
+        const uint32_t localRankIdx = srcRankId % ranksPerMachine;
+        const uint32_t machinesPerSupernode = ranksPerSupernode / ranksPerMachine;
+
+        const uint32_t supernodeStart = railStorage.supernodeStartRank;
+        for (uint32_t rank = supernodeStart; rank < supernodeStart + ranksPerSupernode; ++rank) {
+            railPeer[rank] = true;
+        }
+
+        const uint32_t supernodeCnt = rankSize / ranksPerSupernode;
+        for (uint32_t supernode = 0; supernode < supernodeCnt; ++supernode) {
+            const uint32_t remoteStart = supernode * ranksPerSupernode;
+            for (uint32_t machine = 0; machine < machinesPerSupernode; ++machine) {
+                railPeer[remoteStart + machine * ranksPerMachine + localRankIdx] = true;
+            }
+        }
+
+        railPeer[srcRankId] = false;
+        // 同机 rank 不建链：kernel 走 LocalFetchRank，jetty 只需覆盖跨机 peer
+        for (uint32_t rank = 0; rank < rankSize; ++rank) {
+            if (rank / ranksPerMachine == srcRankId / ranksPerMachine) {
+                railPeer[rank] = false;
+            }
+        }
+        return railPeer;
+    }
+
+    std::vector<RailPeerLink> CollectRailPeerLinks(const HcclComm& commHandle, uint32_t srcRankId, uint32_t rankSize,
+                                                   const uint32_t* layerList, uint32_t layerNum, uint32_t startLayer,
+                                                   const std::vector<bool>& railPeer) const
+    {
+        // 拓扑类型只与 layer 有关，先一次性筛出 CLOS 层，避免每个 peer 重复查询
+        std::vector<uint32_t> closLayers;
+        for (uint32_t li = startLayer; li < layerNum; ++li) {
+            CommTopo layerTopo = COMM_TOPO_RESERVED;
+            auto topoRet = HcclRankGraphGetTopoTypeByLayerFunc(commHandle, layerList[li], &layerTopo);
+            TORCH_CHECK(topoRet == HCCL_SUCCESS, "rail_aligned: get topology type failed, layer=", layerList[li],
+                        ", ret=", static_cast<int>(topoRet));
+            if (layerTopo == COMM_TOPO_CLOS) {
+                closLayers.push_back(layerList[li]);
+            } else {
+                ASCEND_LOGI("rail_aligned: skip non-CLOS layer %u, topo=%d", layerList[li],
+                            static_cast<int>(layerTopo));
+            }
+        }
+        std::vector<RailPeerLink> peerLinks;
+        for (uint32_t peer = 0; peer < rankSize; ++peer) {
+            if (peer == srcRankId || !railPeer[peer]) {
+                continue;
+            }
+
+            uint32_t peerLinkNum = 0;
+            for (const uint32_t closLayer : closLayers) {
+                CommLink* links = nullptr;
+                uint32_t linkNum = 0;
+                auto ret = HcclRankGraphGetLinksFunc(commHandle, closLayer, srcRankId, peer, &links, &linkNum);
+                for (uint32_t i = 0; ret == HCCL_SUCCESS && links != nullptr && i < linkNum; ++i) {
+                    const CommProtocol protocol = links[i].linkAttr.linkProtocol;
+                    if (protocol != CommProtocol::COMM_PROTOCOL_UB_CTP &&
+                        protocol != CommProtocol::COMM_PROTOCOL_UB_RTP) {
+                        continue;
+                    }
+                    peerLinks.push_back({links[i], closLayer, peer});
+                    ++peerLinkNum;
+                }
+            }
+
+            TORCH_CHECK(peerLinkNum != 0,
+                        "[RailClosMissing] rail_aligned requires a CLOS(UB_CTP) link to every cross-machine "
+                        "peer, but none found: rank=",
+                        srcRankId, " peer=", peer, " netLayer=", netLayer_);
+        }
+        return peerLinks;
+    }
+
+    static std::vector<RailEndpointGroup> GroupRailPeerLinks(const std::vector<RailPeerLink>& peerLinks)
+    {
+        std::vector<RailEndpointGroup> groups;
+        for (const RailPeerLink& link : peerLinks) {
+            auto group = std::find_if(groups.begin(), groups.end(), [&](const RailEndpointGroup& value) {
+                return value.layer == link.layer && value.protocol == link.commLink.linkAttr.linkProtocol &&
+                       IsSameRankEndpoint(value.localEndpoint, link.commLink.srcEndpointDesc);
+            });
+            if (group == groups.end()) {
+                groups.push_back({link.layer, link.commLink.linkAttr.linkProtocol, link.commLink.srcEndpointDesc, {}});
+                group = groups.end() - 1;
+            }
+            group->links.push_back(link);
+        }
+        return groups;
+    }
+
+    static std::unordered_map<uint32_t, RankLinkInfo> MakeSelectedRailLinks(
+        const std::vector<RailEndpointGroup>& selectedGroups, uint32_t srcRankId)
+    {
+        std::unordered_map<uint32_t, RankLinkInfo> selectedLinks;
+        uint32_t selectedGroupCount = 0;
+        for (uint32_t groupIndex = 0; groupIndex < selectedGroups.size(); ++groupIndex) {
+            const RailEndpointGroup& group = selectedGroups[groupIndex];
+            uint32_t selectedGroupId = 0;
+            bool groupUsed = false;
+            uint32_t rankChannelIdx = 0;
+            for (const RailPeerLink& link : group.links) {
+                if (link.peer == srcRankId) {
+                    continue;
+                }
+                if (selectedLinks.find(link.peer) != selectedLinks.end()) {
+                    continue;
+                }
+                if (!groupUsed) {
+                    selectedGroupId = selectedGroupCount++;
+                    groupUsed = true;
+                }
+                selectedLinks[link.peer] = {
+                    group.protocol,  link.layer,    link.commLink.srcEndpointDesc, link.commLink.dstEndpointDesc,
+                    selectedGroupId, rankChannelIdx};
+                ++rankChannelIdx;
+            }
+        }
+        return selectedLinks;
     }
 
     static void ValidateRankSize(uint32_t rankSize)
@@ -2842,7 +3141,7 @@ private:
             if (peer == srcRankId) {
                 continue;
             }
-            uint32_t peerIndex = (peer > srcRankId) ? (peer - 1) : peer;
+            uint32_t peerIdx = (peer > srcRankId) ? (peer - 1) : peer;
             RankLinkInfo linkInfo = ResolveLinkInfo(peer, protocol, netLayerList);
             CommLink* links = nullptr;
             if (!mixLayeredInfo_.isUseMixLayered) {
@@ -2853,7 +3152,7 @@ private:
                 if (mixLayeredInfo_.isUseMixLayered) {
                     links = &mixLayeredInfo_.linksByRank[channel % MIX_LAYERED][peer];
                 }
-                uint32_t channelId = peerIndex * channelsPerRank + channel;
+                uint32_t channelId = peerIdx * channelsPerRank + channel;
                 channelDesc[channelId].channelProtocol =
                     mixLayeredInfo_.isUseMixLayered ? CommProtocol::COMM_PROTOCOL_UB_CTP : linkInfo.protocol;
                 channelDesc[channelId].remoteRank = peer;
@@ -2887,13 +3186,13 @@ private:
         InitHcclChannel(commHandle, rankDim, srcRankId, context.channelsPerRank, protocol, channelDesc);
         AcquireChannels(commHandle, engine, channelDesc, channelBuf);
 
-        uint32_t channelIndex = 0;
+        uint32_t rankChannelIdx = 0;
         for (uint32_t peer = 0; peer < rankDim; ++peer) {
             if (peer == srcRankId) {
                 continue;
             }
             for (uint32_t channel = 0; channel < context.channelsPerRank; ++channel) {
-                context.hcommHandle[peer * context.channelsPerRank + channel] = channelBuf[channelIndex++];
+                context.hcommHandle[peer * context.channelsPerRank + channel] = channelBuf[rankChannelIdx++];
             }
         }
     }

@@ -46,11 +46,6 @@ namespace Mc2Kernel {
 #if defined(ENABLE_ENGRAM_FETCH_KERNEL)
 
 // 统一校验 indices 中的条目是否落在合法表范围 [0, totalEntries)
-__aicore__ inline bool IsValidEntry(int32_t idx, int64_t totalEntries)
-{
-    return idx >= 0 && static_cast<int64_t>(idx) < totalEntries;
-}
-
 class EngramFetchArch35 {
 public:
     __aicore__ inline EngramFetchArch35() = default;
@@ -69,7 +64,6 @@ private:
     __aicore__ inline void InitHcommResources();
     __aicore__ inline uint64_t InitFixedUbBuffers();
     __aicore__ inline void AllocBatchAndIndexBuffers(uint64_t usedUb);
-    __aicore__ inline void LocalCopySlice(GM_ADDR dst, GM_ADDR src, uint64_t len);
     __aicore__ inline void CopyLocalToken(const AscendC::LocalTensor<int32_t>& indicesLocal,
                                           const AscendC::LocalTensor<uint32_t>& tokenIdxInRank,
                                           const AscendC::LocalTensor<uint64_t>& commBufferLocal, uint32_t rankStart,
@@ -77,14 +71,6 @@ private:
                                           uint64_t hiddenBytes, int64_t totalEntries);
     __aicore__ inline void FetchSfAll();
     __aicore__ inline bool CalcSfChunkRange(uint32_t& chunkStart, uint32_t& chunkEnd);
-    __aicore__ inline void FetchSfBatch(uint32_t batchTokenBase, uint32_t curBatchLen, uint32_t rowsPerTile,
-                                        uint32_t sfSlot, uint64_t sfBytes, uint64_t totalEntries,
-                                        const AscendC::LocalTensor<int32_t>& idxUb,
-                                        AscendC::GlobalTensor<int32_t> indicesGm,
-                                        AscendC::GlobalTensor<uint8_t> sfDstGm,
-                                        const AscendC::DataCopyExtParams& sfStoreParams);
-    __aicore__ inline void StageSfGroup(uint32_t groupIdx, uint32_t chunkLen, uint32_t rowsPerTile, uint32_t sfSlot,
-                                        uint64_t sfBytes, const AscendC::LocalTensor<int32_t>& idxUb);
     __aicore__ inline void GatherSf(int32_t globalIdx, uint64_t globalTokenIdx);
     template <bool HasSf>
     __aicore__ inline void GatherWave(const AscendC::LocalTensor<int32_t>& indicesLocal, uint32_t batchOffset,
@@ -108,8 +94,6 @@ private:
                                                 uint32_t& readCnt);
     __aicore__ inline void IssueRemoteRow(uint64_t channelHandle, GM_ADDR remoteBase, GM_ADDR dst, GM_ADDR remoteSrc,
                                           uint64_t rowBytes, bool isLast, uint32_t& readCnt);
-    __aicore__ inline void GatherRankTokens(uint32_t ownerRank, uint32_t batchLen, uint32_t compareCntMax,
-                                            uint32_t& runningOffset);
     AscendC::TPipe* tpipe_{nullptr};
     GM_ADDR indicesGM_{nullptr};
     GM_ADDR fetchedGM_{nullptr};
@@ -363,31 +347,6 @@ __aicore__ inline void EngramFetchArch35::CopyIndicesToUb(uint32_t indicesBatchS
     AscendC::DataCopyPad(indicesLocal, indicesGlobal[indicesBatchStart], params, pad);
 }
 
-__aicore__ inline void EngramFetchArch35::GatherRankTokens(uint32_t ownerRank, uint32_t batchLen,
-                                                           uint32_t compareCntMax, uint32_t& runningOffset)
-{
-    AscendC::LocalTensor<uint32_t> rankCounts = rankCountsBuf_.Get<uint32_t>();
-    AscendC::LocalTensor<uint32_t> rankOffsets = rankOffsetsBuf_.Get<uint32_t>();
-    AscendC::LocalTensor<uint32_t> tokenIdxInRank = tokenIdxInRankBuf_.Get<uint32_t>();
-    AscendC::LocalTensor<int32_t> rankIDs = rankIDsBuf_.Get<int32_t>();
-    AscendC::LocalTensor<int32_t> positions = positionsBuf_.Get<int32_t>();
-    AscendC::LocalTensor<uint8_t> mask = maskBuf_.Get<uint8_t>();
-
-    AscendC::CompareScalar(mask, rankIDs, static_cast<int32_t>(ownerRank), AscendC::CMPMODE::EQ, compareCntMax);
-    AscendC::PipeBarrier<PIPE_V>();
-
-    AscendC::LocalTensor<int32_t> dstRegion = tokenIdxInRank[runningOffset].ReinterpretCast<int32_t>();
-    uint64_t rsvdCnt = 0;
-    AscendC::GatherMask(dstRegion, positions, mask.ReinterpretCast<uint32_t>(), true, batchLen, {1, 1, 0, 0}, rsvdCnt);
-    AscendC::PipeBarrier<PIPE_V>();
-    SyncFunc<AscendC::HardEvent::V_S>();
-
-    uint32_t count = static_cast<uint32_t>(rsvdCnt);
-    rankOffsets.SetValue(ownerRank, runningOffset);
-    rankCounts.SetValue(ownerRank, count);
-    runningOffset += count;
-}
-
 __aicore__ inline void EngramFetchArch35::ScatterByRank(uint32_t batchLen)
 {
     AscendC::LocalTensor<int32_t> indicesLocal = indicesBuf_.Get<int32_t>();
@@ -410,10 +369,15 @@ __aicore__ inline void EngramFetchArch35::ScatterByRank(uint32_t batchLen)
     uint32_t runningOffset = 0;
     if (totalBlocks_ >= numRanks_) {
         auto coreAssign = GetCoreAssignment(totalBlocks_, aivId_, numRanks_, rankId_, channelsPerRank_);
-        GatherRankTokens(coreAssign.assignedRank, batchLen, compareCntMax, runningOffset);
+        GatherRankTokens(coreAssign.assignedRank, batchLen, compareCntMax, runningOffset,
+                         rankCountsBuf_.Get<uint32_t>(), rankOffsetsBuf_.Get<uint32_t>(),
+                         tokenIdxInRankBuf_.Get<uint32_t>(), rankIDsBuf_.Get<int32_t>(), positionsBuf_.Get<int32_t>(),
+                         maskBuf_.Get<uint8_t>());
     } else {
         for (uint32_t ownerRank = aivId_; ownerRank < numRanks_; ownerRank += totalBlocks_) {
-            GatherRankTokens(ownerRank, batchLen, compareCntMax, runningOffset);
+            GatherRankTokens(ownerRank, batchLen, compareCntMax, runningOffset, rankCountsBuf_.Get<uint32_t>(),
+                             rankOffsetsBuf_.Get<uint32_t>(), tokenIdxInRankBuf_.Get<uint32_t>(),
+                             rankIDsBuf_.Get<int32_t>(), positionsBuf_.Get<int32_t>(), maskBuf_.Get<uint8_t>());
         }
     }
 }
@@ -644,7 +608,7 @@ __aicore__ inline void EngramFetchArch35::LocalFetchRange(uint32_t indicesBatchS
             }
             GM_ADDR dst = fetchedGM_ + static_cast<uint64_t>(token) * hiddenBytes;
             GM_ADDR src = localTableGM_ + static_cast<uint64_t>(entry) * hiddenBytes;
-            LocalCopySlice(dst, src, hiddenBytes);
+            LocalCopySlice(relayQue_, tileBytes_, dst, src, hiddenBytes);
             if constexpr (HasSf) {
                 GatherSf(entry, token);
             }
@@ -853,8 +817,8 @@ __aicore__ inline void EngramFetchArch35::FetchSfAll()
             curBatchLen = indicesBatchSize_;
         }
         uint32_t batchTokenBase = chunkStart + done;
-        FetchSfBatch(batchTokenBase, curBatchLen, rowsPerTile, sfSlot, sfBytes, totalEntries, idxUb, indicesGm, sfDstGm,
-                     sfStoreParams);
+        FetchSfBatch(batchTokenBase, curBatchLen, rowsPerTile, sfSlot, sfBytes, totalEntries, sfTableGM_, idxUb,
+                     indicesGm, sfDstGm, sfStoreParams, relayQue_);
         done += curBatchLen;
     }
 }
@@ -874,101 +838,6 @@ __aicore__ inline bool EngramFetchArch35::CalcSfChunkRange(uint32_t& chunkStart,
     return true;
 }
 
-__aicore__ inline void EngramFetchArch35::FetchSfBatch(
-    uint32_t batchTokenBase, uint32_t curBatchLen, uint32_t rowsPerTile, uint32_t sfSlot, uint64_t sfBytes,
-    uint64_t totalEntries, const AscendC::LocalTensor<int32_t>& idxUb, AscendC::GlobalTensor<int32_t> indicesGm,
-    AscendC::GlobalTensor<uint8_t> sfDstGm, const AscendC::DataCopyExtParams& sfStoreParams)
-{
-    AscendC::DataCopyExtParams idxParams{1U, curBatchLen * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U, 0U};
-    AscendC::DataCopyPadExtParams<int32_t> idxPad{false, 0, 0, 0};
-    AscendC::DataCopyPad(idxUb, indicesGm[batchTokenBase], idxParams, idxPad);
-    SyncFunc<AscendC::HardEvent::MTE2_S>();
-
-    uint32_t totalGroups = (curBatchLen + rowsPerTile - 1U) / rowsPerTile;
-    constexpr uint32_t pipeDepth = RELAY_BUFFER_NUM_INFER;
-    uint32_t nextStage = 0U;
-    const uint32_t prologue = (totalGroups < pipeDepth - 1U) ? totalGroups : (pipeDepth - 1U);
-    for (uint32_t g = 0U; g < prologue; ++g) {
-        StageSfGroup(g, curBatchLen, rowsPerTile, sfSlot, sfBytes, idxUb);
-        ++nextStage;
-    }
-    for (uint32_t g = 0U; g < totalGroups; ++g) {
-        if (nextStage < totalGroups) {
-            StageSfGroup(nextStage, curBatchLen, rowsPerTile, sfSlot, sfBytes, idxUb);
-            ++nextStage;
-        }
-        AscendC::LocalTensor<uint8_t> batchBuf = relayQue_.DeQue<uint8_t>();
-        const uint32_t kStart = g * rowsPerTile;
-        uint32_t count = curBatchLen - kStart;
-        if (count > rowsPerTile) {
-            count = rowsPerTile;
-        }
-        // 拷出：UB批量结果逐行落到fetchedSf（token连续）；无效globalIdx跳过
-        for (uint32_t k = 0U; k < count; ++k) {
-            int32_t globalIdx = idxUb.GetValue(kStart + k);
-            if (!IsValidEntry(globalIdx, totalEntries)) {
-                continue;
-            }
-            AscendC::DataCopyPad(sfDstGm[static_cast<uint64_t>(batchTokenBase + kStart + k) * sfBytes],
-                                 batchBuf[static_cast<uint64_t>(k) * sfSlot], sfStoreParams);
-        }
-        relayQue_.FreeTensor<uint8_t>(batchBuf);
-    }
-}
-
-__aicore__ inline void EngramFetchArch35::StageSfGroup(uint32_t groupIdx, uint32_t chunkLen, uint32_t rowsPerTile,
-                                                       uint32_t sfSlot, uint64_t sfBytes,
-                                                       const AscendC::LocalTensor<int32_t>& idxUb)
-{
-    // 攒一组：组内SF行按globalIdx散布在sfTable，逐行搬入UB后EnQue（不等待，由流水统一消费）
-    const uint32_t kStart = groupIdx * rowsPerTile;
-    uint32_t count = chunkLen - kStart;
-    if (count > rowsPerTile) {
-        count = rowsPerTile;
-    }
-    const int64_t totalEntries = static_cast<int64_t>(numEntriesPerRank_) * numRanks_;
-    AscendC::GlobalTensor<uint8_t> sfSrcGm;
-    sfSrcGm.SetGlobalBuffer(sfTableGM_);
-    AscendC::DataCopyExtParams sfLoadParams{1U, static_cast<uint32_t>(sfBytes), 0U, 0U, 0U};
-    AscendC::DataCopyPadExtParams<uint8_t> sfPad{false, 0, 0, 0};
-    AscendC::LocalTensor<uint8_t> batchBuf = relayQue_.AllocTensor<uint8_t>();
-    for (uint32_t k = 0U; k < count; ++k) {
-        int32_t globalIdx = idxUb.GetValue(kStart + k);
-        if (!IsValidEntry(globalIdx, totalEntries)) {
-            continue;
-        }
-        AscendC::DataCopyPad(batchBuf[static_cast<uint64_t>(k) * sfSlot],
-                             sfSrcGm[static_cast<uint64_t>(globalIdx) * sfBytes], sfLoadParams, sfPad);
-    }
-    relayQue_.EnQue<uint8_t>(batchBuf);
-}
-
-__aicore__ inline void EngramFetchArch35::LocalCopySlice(GM_ADDR dst, GM_ADDR src, uint64_t len)
-{
-    AscendC::GlobalTensor<uint8_t> srcGm;
-    AscendC::GlobalTensor<uint8_t> dstGm;
-    srcGm.SetGlobalBuffer((__gm__ uint8_t*)src);
-    dstGm.SetGlobalBuffer((__gm__ uint8_t*)dst);
-
-    uint32_t tileLen = tileBytes_;
-    uint64_t off = 0;
-    while (off < len) {
-        uint64_t thisLen = (len - off > tileBytes_) ? tileLen : (len - off);
-
-        AscendC::LocalTensor<uint8_t> tmp = relayQue_.AllocTensor<uint8_t>();
-        AscendC::DataCopyExtParams mte2Params{1U, static_cast<uint32_t>(thisLen), 0U, 0U, 0U};
-        AscendC::DataCopyPadExtParams<uint8_t> mte2Pad{false, 0, 0, 0};
-        AscendC::DataCopyPad(tmp, srcGm[off], mte2Params, mte2Pad);
-        relayQue_.EnQue<uint8_t>(tmp);
-        tmp = relayQue_.DeQue<uint8_t>();
-        AscendC::DataCopyParams mte3Params{1U, static_cast<uint16_t>(thisLen), 0U, 0U};
-        AscendC::DataCopyPad(dstGm[off], tmp, mte3Params);
-        relayQue_.FreeTensor<uint8_t>(tmp);
-
-        off += thisLen;
-    }
-}
-
 __aicore__ inline void EngramFetchArch35::CopyLocalToken(const AscendC::LocalTensor<int32_t>& indicesLocal,
                                                          const AscendC::LocalTensor<uint32_t>& tokenIdxInRank,
                                                          const AscendC::LocalTensor<uint64_t>& commBufferLocal,
@@ -985,7 +854,7 @@ __aicore__ inline void EngramFetchArch35::CopyLocalToken(const AscendC::LocalTen
     uint64_t globalTokenIdx = static_cast<uint64_t>(indicesBatchStart) + i;
     GM_ADDR dst = fetchedGM_ + globalTokenIdx * hiddenBytes;
     GM_ADDR src = (GM_ADDR)commBufferLocal(rankId_) + static_cast<uint64_t>(localEntryIdx) * hiddenBytes;
-    LocalCopySlice(dst, src, hiddenBytes);
+    LocalCopySlice(relayQue_, tileBytes_, dst, src, hiddenBytes);
 }
 #endif
 
