@@ -241,6 +241,14 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEp(
           <td> 161002 </td>
           <td>输入和输出的数据类型和数据格式不在支持的范围之内。</td>
           </tr>
+          <tr>
+          <td> ACLNN_ERR_RUNTIME_ERROR </td>
+          <td> 361001 </td>
+          <td>
+          API内部调用NPU Runtime接口异常。<br>
+          rangeOptional非空且长度不为2。<br>
+          </td>
+          </tr>
       </tbody>
   </table>
 
