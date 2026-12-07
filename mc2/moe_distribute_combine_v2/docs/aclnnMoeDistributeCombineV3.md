@@ -266,7 +266,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
     <td>oriXOptional</td>
     <td>输入</td>
     <td>表示未经过FFN（Feed-Forward Neural network）的token数据。</td>
-    <td>在开启copyExpert或开启constExpert的场景下需要本输入数据。可选择传入有效数据或填空指针，当<code>copyExpertNum</code>不为0或<code>constExpertNum</code>不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，数据类型需跟<code>expandX</code>保持一致。</td>
+    <td>在开启copyExpert或开启constExpert的场景下需要本输入数据。可选择传入有效数据或空指针，当<code>copyExpertNum</code>不为0或<code>constExpertNum</code>不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，数据类型需跟<code>expandX</code>保持一致。</td>
     <td>FLOAT16、BFLOAT16</td>
     <td>ND</td>
     <td><code>(BS, H)</code></td>
@@ -569,9 +569,9 @@ aclnnStatus aclnnMoeDistributeCombineV3(
     - commQuantMode取值范围0或2（0表示不量化，2表示int8量化），取值为2仅当tpWorldSize < 2时可开启。
     - expandScalesOptional预留参数，当前版本不支持，传空指针即可。
     - elasticInfoOptional当前版本不支持，传空指针即可。
-    - constExpertAlpha1Optional可选择传入有效数据或填空指针，当constExpertNum不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，shape为<code>(constExpertNum, H)</code>，数据类型需与expandX保持一致。
-    - constExpertAlpha2Optional可选择传入有效数据或填空指针，当constExpertNum不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，shape为<code>(constExpertNum, H)</code>，数据类型需与expandX保持一致。
-    - constExpertVOptional可选择传入有效数据或填空指针，当constExpertNum不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，shape为 <code>(constExpertNum, H)</code>，数据类型需与expandX保持一致。
+    - constExpertAlpha1Optional可选择传入有效数据或空指针，当constExpertNum不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，shape为<code>(constExpertNum, H)</code>，数据类型需与expandX保持一致。
+    - constExpertAlpha2Optional可选择传入有效数据或空指针，当constExpertNum不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，shape为<code>(constExpertNum, H)</code>，数据类型需与expandX保持一致。
+    - constExpertVOptional可选择传入有效数据或空指针，当constExpertNum不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，shape为 <code>(constExpertNum, H)</code>，数据类型需与expandX保持一致。
     - zeroExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的零专家的ID的值是[<code>moeExpertNum</code>, <code>moeExpertNum + zeroExpertNum</code>)。
     - copyExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的拷贝专家的ID的值是[<code>moeExpertNum + zeroExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum</code>)。
     - constExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的常量专家的ID的值是[<code>moeExpertNum + zeroExpertNum + copyExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>)。
@@ -602,9 +602,9 @@ aclnnStatus aclnnMoeDistributeCombineV3(
     - commQuantMode取值范围0、2、3或4（0表示不量化，2表示int8量化，3表示mxfp8量化e5m2，4表示mxfp8量化e4m3）。
     - expandScalesOptional预留参数，当前版本不支持，传空指针即可。
     - elasticInfoOptional预留参数，当前版本不支持，传空指针即可。
-    - constExpertAlpha1Optional可选择传入有效数据或填空指针，当constExpertNum不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，shape为<code>(constExpertNum, H)</code>，数据类型需与expandX保持一致。
-    - constExpertAlpha2Optional可选择传入有效数据或填空指针，当constExpertNum不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，shape为<code>(constExpertNum, H)</code>，数据类型需与expandX保持一致。
-    - constExpertVOptional可选择传入有效数据或填空指针，当constExpertNum不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，shape为 <code>(constExpertNum, H)</code>，数据类型需与expandX保持一致。
+    - constExpertAlpha1Optional可选择传入有效数据或空指针，当constExpertNum不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，shape为<code>(constExpertNum, H)</code>，数据类型需与expandX保持一致。
+    - constExpertAlpha2Optional可选择传入有效数据或空指针，当constExpertNum不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，shape为<code>(constExpertNum, H)</code>，数据类型需与expandX保持一致。
+    - constExpertVOptional可选择传入有效数据或空指针，当constExpertNum不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，shape为 <code>(constExpertNum, H)</code>，数据类型需与expandX保持一致。
     - zeroExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的零专家的ID的值是[<code>moeExpertNum</code>, <code>moeExpertNum + zeroExpertNum</code>)。
     - copyExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的拷贝专家的ID的值是[<code>moeExpertNum + zeroExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum</code>)。
     - constExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的常量专家的ID的值是[<code>moeExpertNum + zeroExpertNum + copyExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>)。
@@ -719,11 +719,11 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
   | 变量         | 定义与取值范围                                                                 |
   | :----------- | :----------------------------------------------------------------------------- |
-  | A            | 本卡需分发的最大token数，取值范围如下: <ul><li>对于共享专家，要满足<code>A = BS \* epWorldSize \* sharedExpertNum / sharedExpertRankNum</code>。</li><li>对于MoE专家，当globalBs为0时，要满足<code>A >= BS \* epWorldSize \* min(localExpertNum, K)</code>；当globalBs非0时，要满足<code>A >= globalBs \* min(localExpertNum, K)</code>。</li></ul>|
-  | H            | 表示hidden size隐藏层大小: 具体产品差异见下方说明。 |
-  | BS           | 本卡最终输出token数: 具体产品差异见下方说明。 |
+  | A            | 本卡需分发的最大token数，取值范围如下： <ul><li>对于共享专家，要满足<code>A = BS \* epWorldSize \* sharedExpertNum / sharedExpertRankNum</code>。</li><li>对于MoE专家，当globalBs为0时，要满足<code>A >= BS \* epWorldSize \* min(localExpertNum, K)</code>；当globalBs非0时，要满足<code>A >= globalBs \* min(localExpertNum, K)</code>。</li></ul>|
+  | H            | 表示hidden size隐藏层大小： 具体产品差异见下方说明。 |
+  | BS           | 本卡最终输出token数： 具体产品差异见下方说明。 |
   | K | 表示选取topK个专家，取值范围为0 < K ≤ 16，且<code>0 < K ≤ moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>。具体产品差异见下方说明。 |
-  | serverNum    | 服务器节点数:具体产品差异见下方说明。 |
+  | serverNum    | 服务器节点数：具体产品差异见下方说明。 |
   | localExpertNum |  本卡专家数：<ul><li>对于共享专家卡，localExpertNum = 1；</li><li>对于MoE专家卡，localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>，localExpertNum > 1时不支持TP通信。 </li><li>具体产品差异见下方说明。</li></ul> |
 
   <!-- npu="A3" id29 -->
@@ -766,8 +766,8 @@ aclnnStatus aclnnMoeDistributeCombineV3(
       <!-- end id11 -->
       <!-- npu="A3" id12 -->
       - <term>Atlas A3系列产品</term>：
-        - ep通信域内：设置大小要求 <code>>= 2且满足>= 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* Align512(2 \* H))</code>，<code>localExpertNum</code>需使用MoE专家卡的本卡专家数，其中<code>Align512(x) = ((x + 512 - 1) / 512) \* 512，Align32(x) = ((x + 32 - 1) / 32) \* 32</code>。
-        - tp通信域内：设置大小要求\>=A \* (H \* 2 + 128) \* 2。
+        - EP通信域内：设置大小要求 <code>>= 2且满足>= 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* Align512(2 \* H))</code>，<code>localExpertNum</code>需使用MoE专家卡的本卡专家数，其中<code>Align512(x) = ((x + 512 - 1) / 512) \* 512，Align32(x) = ((x + 32 - 1) / 32) \* 32</code>。
+        - TP通信域内：设置大小要求\>=A \* (H \* 2 + 128) \* 2。
       <!-- end id12 -->
 
       <!-- npu="950" id28 -->
@@ -818,7 +818,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 ## 调用示例
 
 <!-- npu="910b" id18 -->
-- <term>Atlas A2系列产品</term> ：
+- <term>Atlas A2系列产品</term>：
 
     本示例支持A2算子运行在卡数为[2, 8]的单机环境中，用户可以根据需要在示例代码中设置EP_WORLD_SIZE_A2为卡数，并更改moeExpertNum，使得moeExpertNum可以被EP_WORLD_SIZE_A2整除。
 
@@ -838,7 +838,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
     - A2示例代码：
 
-        ```Cpp
+        ```cpp
         #include <thread>
         #include <iostream>
         #include <string>
@@ -1260,7 +1260,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
 <!-- end id18 -->
 <!-- npu="950" id19 -->
-- <term>Ascend 950DT系列产品</term> ：请参考 [aclnnMoeDistributeCombineV2](./aclnnMoeDistributeCombineV2.md) 中调用示例的准备部分和示例代码，按照上文的约束说明重新设置涉及的变量，V3 接口相较于 V2 接口新增的场景参数按上述参数说明传值即可。
+- <term>Ascend 950DT系列产品</term>：请参考 [aclnnMoeDistributeCombineV2](./aclnnMoeDistributeCombineV2.md) 中调用示例的准备部分和示例代码，按照上文的约束说明重新设置涉及的变量，V3接口相较于V2接口新增的场景参数按上述参数说明传值即可。
 
 <!-- end id19 -->
 <!-- npu="A3" id20 -->
@@ -1273,7 +1273,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
     `aclnnMoeDistributeDispatchV3` 按路由分发 `x`。示例将分发结果直接传给 `aclnnMoeDistributeCombineV3` 演示回收流程，省略专家计算。执行成功时，每卡的 `xOut` 包含聚合后的 `(BS, H)` 张量，日志输出执行成功信息。
 
-    ```Cpp
+    ```cpp
     // 在双卡 EP 通信域中先分发 token，再将各路由的结果聚合回原卡。
     #include <thread>
     #include <iostream>

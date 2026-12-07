@@ -306,7 +306,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEp(
 
 以下示例展示基本调用流程，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_token_unpermute_with_ep.h"

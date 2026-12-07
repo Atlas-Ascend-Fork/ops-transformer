@@ -55,7 +55,7 @@
     expertTokensCountOrCumsumOutOptional[i]=Histogram(sortedExpertIdx)
     $$
 
-  4.如果quantMode不等于-1, 计算quant结果：
+  4.如果quantMode不等于-1，计算quant结果：
      - 静态quant
 
      $$
@@ -85,7 +85,7 @@
 
         - 当quantMode为13时，动态量化使用对称量化范围[-8, 7]，scale计算中的分母为7，量化结果沿H维每两个INT4值打包为1个字节。
 
-  5.若活跃的expert范围为全专家范围时，按照Scatter索引搬运token；反之按照Gather索引搬运token。在dropPadMode为1时将每个专家需要处理的Token个数对齐为expertCapacity个，超过expertCapacity个的Token会被Drop，不足的会用0填充。得出expandedXOut：
+  5.活跃的expert范围为全专家范围时，按照Scatter索引搬运token；反之按照Gather索引搬运token。在dropPadMode为1时将每个专家需要处理的Token个数对齐为expertCapacity个，超过expertCapacity个的Token会被Drop，不足的会用0填充。得出expandedXOut：
     - 非量化场景
       - 按照Scatter索引搬运
 
@@ -133,7 +133,7 @@
 
       其中globalSortIdx为expertIdx在flatten布局中的位置（即globalSortIdx = rowIdx * K + colIdx，对应topkWeight[rowIdx, colIdx]），dstIdx为expandedRowIdxOut中对应位置的目标索引，未被分配的专家容量位置expandedTopkWeightOut填充为0。
 
-  7.expandedRowIdxOut的有效元素数量availableIdxNum，计算方式为expertIdx中activeExpertRangeOptional范围内的元素的个数
+  7.expandedRowIdxOut的有效元素数量availableIdxNum，计算方式为expertIdx中activeExpertRangeOptional范围内的元素的个数：
 
     $$
     availableIdxNum = |\{x\in expertIdx| expert\_start \le x<expert\_end \ \}|
@@ -141,7 +141,7 @@
 
 ## 函数原型
 
-每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用 "aclnnMoeInitRoutingV5GetWorkspaceSize"接口获取入参并计算所需workspace大小以及包含了算子计算流程的执行器，再调用"aclnnMoeInitRoutingV5"接口执行计算。
+每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用 "aclnnMoeInitRoutingV5GetWorkspaceSize"接口获取入参并计算所需Workspace大小以及包含了算子计算流程的执行器，再调用"aclnnMoeInitRoutingV5"接口执行计算。
 
 ```Cpp
 aclnnStatus aclnnMoeInitRoutingV5GetWorkspaceSize(
@@ -222,7 +222,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
     <tr>
       <td>expertIdx（aclTensor）</td>
       <td>输入</td>
-      <td>每一行特征对应的K个处理专家，里面元素的专家id不能超过专家数</td>
+      <td>每一行特征对应的K个处理专家，其中元素的专家id不能超过专家数</td>
       <td>shape为(NUM_ROWS, K)，元素个数须满足NUM_ROWS * K ≤ 2147483647。</td>
       <td>INT32</td>
       <td>ND</td>
@@ -457,9 +457,9 @@ aclnnStatus aclnnMoeInitRoutingV5(
       <td>expandedScaleOut（aclTensor）</td>
       <td>输出</td>
       <td>输出不同量化过程中scaleOptional的中间值。</td>
-      <td> 必选参数，不支持传入nullptr。各场景的输出shape要求如下。
+      <td> 必选参数，不支持传入nullptr。各场景的输出shape要求如下：
         <ul style="list-style-type: circle;">
-        <li>非量化场景下，当scaleOptional输入时，shape为[NUM_ROWS*K]，前availableIdxNum个元素为有效数据，输出FLOAT32类型。当输入x数据类型为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时，如果scaleOptional输入，则expandedScaleOut的shape为[NUM_ROWS*K, CeilDiv(H, 64), 2]，输出FLOAT8_E8M0类型。当Drop/Pad场景下输出是一个1D的Tensor，shape为[expertNum * expertCapacity]，输出FLOAT32类型。</li>
+        <li>非量化场景下，当scaleOptional输入时，shape为[NUM_ROWS*K]，前availableIdxNum个元素为有效数据，输出FLOAT32类型。当输入x数据类型为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时，如果scaleOptional输入，则expandedScaleOut的shape为[NUM_ROWS*K, CeilDiv(H, 64), 2]，输出FLOAT8_E8M0类型。当Drop/Pad场景输出是一个1D的Tensor，shape为[expertNum * expertCapacity]，输出FLOAT32类型。</li>
         <li>动态量化场景下，输出为一维Tensor，shape为[NUM_ROWS*K]。当scaleOptional输入时，前availableIdxNum个元素为有效数据。</li>
         <li>静态量化场景下（quantMode为0）、HIF8直转量化场景下（quantMode为6）、HIF8 PERTENSOR量化场景下（quantMode为7），不产生scale数据，expandedScaleOut可传入shape为[0]、数据类型为FLOAT32、格式为ND的空Tensor。</li>
         <li>MXFP8量化场景下（quantMode为2、3、16、17），输出FLOAT8_E8M0类型，Shape为[NUM_ROWS*K, M]，其中M=CeilAlign(CeilDiv(H,32),2)，NUM_ROWS*K的前availableIdxNum行为有效数据。</li>
@@ -612,7 +612,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
       </tr>
       <tr>
         <td align="center">全载性能模板</td>
-        <td>在算子输入shape较小的场景，操作间的多核同步时间占比较高，成为性能瓶颈。因此，针对这种特化场景，添加性能模板。该模板中，搬入、排序、计算都在同一个kernel内完成。需要满足如下条件：<ul style="list-style-type: circle;"><li>属性要求：dropPadMode=0；非量化场景还支持dropPadMode=1，此时quantMode=-1、rowIdxType=0、activeExpertRange=[0, expertNum]</li></ul></td>
+        <td>在算子输入shape较小的场景，操作间的多核同步时间占比较高，成为性能瓶颈。因此，针对这种特化场景，添加性能模板。该模板中，搬入、排序、计算都在同一个Kernel内完成。需要满足如下条件：<ul style="list-style-type: circle;"><li>属性要求：dropPadMode=0；非量化场景还支持dropPadMode=1，此时quantMode=-1、rowIdxType=0、activeExpertRange=[0, expertNum]</li></ul></td>
       </tr>
     </table>
 
@@ -625,7 +625,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
 
 - scaleAlg取值为0或1；scaleAlg为1仅对受支持的量化场景生效，其他场景必须为0，否则第一段接口返回ACLNN_ERR_PARAM_INVALID。
 
-- 空tensor处理：
+- 空Tensor处理：
   - <term>Ascend 950PR&950DT系列产品</term>：NUM_ROWS=0或K=0时没有路由元素，进入空Tensor处理路径，专家计数为0；输出shape仍需满足相应模式的约束。
   - <term>Ascend 950PR&950DT系列产品</term>：NUM_ROWS*K&gt;0且H=0时仍走正常路由流程，生成expandedRowIdxOut和expertTokensCountOrCumsumOut。
 

@@ -53,7 +53,7 @@
       Loss{=}\sum_tD_{KL}(p_{t,:}||Softmax(I_{t,:}))
       $$
 
-      其中，$p_{t,:}$是target distribution，通过对main attention score进行所有的head的求和，然后把求和结果沿着上下文方向进行L1正则化得到。$D_{KL}$为KL散度，其表达式为：
+      其中，$p_{t,:}$是target distribution，通过对main attention score进行所有的head的求和，然后把求和结果沿着上下文方向进行L1归一化得到。$D_{KL}$为KL散度，其表达式为：
 
       $$
       D_{KL}(a||b){=}\sum_ia_i\mathrm{log}{\left(\frac{a_i}{b_i}\right)}
@@ -125,7 +125,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
 
 - **说明**：
 
-   <blockquote>query、key等数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S1/S2（Seq-Length）表示输入样本序列长度（S1为query侧序列长度，S2为key侧序列长度）、N1/N2（Head-Num）表示多头数（N1为query侧头数，N2为key侧头数）、Nidx1/Nidx2表示lightningIndexer结构中query侧/key侧的头数、D（Head-Dim）表示隐藏层最小的单元尺寸、Dr表示RoPE部分的维度、G表示N1与N2的比值（G=N1/N2）、T1/T2表示所有Batch输入样本序列长度的累加和（T1为多个Batch的S1累加，T2为多个Batch的S2累加）。
+   <blockquote>query、key等数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S1/S2（Seq-Length）表示输入样本序列长度（S1为query侧序列长度，S2为key侧序列长度）、N1/N2（Head-Num）表示多头数（N1为query侧头数，N2为key侧头数）、Nidx1/Nidx2表示LightningIndexer结构中query侧/key侧的头数、D（Head-Dim）表示隐藏层最小的单元尺寸、Dr表示RoPE部分的维度、G表示N1与N2的比值（G=N1/N2）、T1/T2表示所有Batch输入样本序列长度的累加和（T1为多个Batch的S1累加，T2为多个Batch的S2累加）。
    </blockquote>
 
 - **参数说明：**
@@ -156,8 +156,8 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
       <tr>
        <td>query（aclTensor*）</td>
        <td>输入</td>
-       <td>attention结构的输入Q</td>
-       <td><ul><li>B: 支持泛化。</li><li>S1: 支持泛化。</li><li>N1: 支持8、16、32、64、128。</li><li>D: 传入独立 RoPE 时为 128，未传入时为 128 或 192。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
+       <td>Attention结构的输入Q</td>
+       <td><ul><li>B: 支持泛化。</li><li>S1: 支持泛化。</li><li>N1: 支持8、16、32、64、128。</li><li>D: 传入独立RoPE时为128，未传入时为128或192。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
        <td>FLOAT16、BFLOAT16</td>
        <td>ND</td>
        <td>(B,S1,N1,D);(T1,N1,D)</td>
@@ -166,8 +166,8 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
       <tr>
        <td>key（aclTensor*）</td>
        <td>输入</td>
-       <td>attention结构的输入K</td>
-       <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>S2: 支持泛化。</li><li>N2: 等于N1。</li><li>D: 传入独立 RoPE 时为 128，未传入时为 128 或 192。</li><li>T2: 多个Batch的S2累加。</li></ul></td>
+       <td>Attention结构的输入K</td>
+       <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>S2: 支持泛化。</li><li>N2: 等于N1。</li><li>D: 传入独立RoPE时为128，未传入时为128或192。</li><li>T2: 多个Batch的S2累加。</li></ul></td>
        <td>FLOAT16、BFLOAT16</td>
        <td>ND</td>
        <td>(B,S2,N2,D);(T2,N2,D)</td>
@@ -176,7 +176,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
       <tr>
        <td>queryIndex（aclTensor*）</td>
        <td>输入</td>
-       <td>lightningIndexer结构的输入queryIndex。</td>
+       <td>LightningIndexer结构的输入queryIndex。</td>
        <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>S1: 支持泛化。</li><li>Nidx1: 64、32、16、8。</li><li>D: 128。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
        <td>FLOAT16、BFLOAT16</td>
        <td>ND</td>
@@ -186,7 +186,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
       <tr>
        <td>keyIndex（aclTensor*）</td>
        <td>输入</td>
-       <td>lightningIndexer结构的输入keyIndex。</td>
+       <td>LightningIndexer结构的输入keyIndex。</td>
        <td><ul><li>B: 支持泛化且与query的B保持一致。</li> <li>S2: 支持泛化。</li><li>Nidx2: 1。</li><li>D: 128。</li><li>T2: 多个Batch的S2累加。</li></ul>
        </td>
        <td>FLOAT16、BFLOAT16</td>
@@ -339,7 +339,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>dQueryIndexOut（aclTensor*）</td>
        <td>输出</td>
        <td>QueryIndex的梯度</td>
-       <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>S1:支持泛化，且与query的S1保持一致。</li><li>Nidx1: 64、32、16、8。</li><li>D: 128。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
+       <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>S1: 支持泛化，且与query的S1保持一致。</li><li>Nidx1: 64、32、16、8。</li><li>D: 128。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
        <td>FLOAT16、BFLOAT16</td>
        <td>ND</td>
        <td>(B,S1,Nidx1,D);(T1,Nidx1,D)</td>
@@ -359,7 +359,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>dWeightOut（aclTensor*）</td>
        <td>输出</td>
        <td>Weights的梯度</td>
-       <td><ul><li>B: 支持泛化。</li><li>S1: 支持泛化，不能为Matmul的M轴。</li><li>Nidx1: 64、32、16、8。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
+       <td><ul><li>B: 支持泛化。</li><li>S1: 支持泛化，不能为MatMul的M轴。</li><li>Nidx1: 64、32、16、8。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
        <td>FLOAT16、BFLOAT16、FLOAT32</td>
        <td>ND</td>
        <td>(B,S1,Nidx1);(T1,Nidx1)</td>
@@ -430,7 +430,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
       <tr>
        <td>ACLNN_ERR_INNER_TILING_ERROR</td>
        <td>561002</td>
-       <td>多个输入tensor之间的shape不匹配（详见参数说明）。</td>
+       <td>多个输入Tensor之间的shape不匹配（详见参数说明）。</td>
       </tr>
       <tr>
        <td>ACLNN_ERR_INNER_TILING_ERROR</td>
@@ -611,7 +611,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
       <tr>
        <td>D（query/key）</td>
        <td>128、192</td>
-       <td>query 和 key 的 D 必须相同。D=192 时须省略两个 RoPE 输入。Indexer 的 D 固定为 128。</td>
+       <td>query和key的D必须相同。D=192时须省略两个RoPE输入。Indexer的D固定为128。</td>
       </tr>
       <tr>
        <td>Drope</td>
@@ -641,7 +641,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
       <tbody>
       <tr>
        <td>query</td>
-       <td>N1=8/16/32/64/128；D=128，或无独立 RoPE 时 D=192</td>
+       <td>N1=8/16/32/64/128；D=128，或无独立RoPE时D=192</td>
       </tr>
       <tr>
        <td>queryIndex</td>

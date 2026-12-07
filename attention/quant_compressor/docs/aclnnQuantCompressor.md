@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：QuantCompressor是推理场景下SMLA和QLI的前处理算子，是[Compressor](../../compressor/docs/aclnnCompressor.md)的量化版本。用于将每4或128个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算。在长序列的情况下，QuantCompressor可以有效地减少计算开销。与Compressor的区别在于：输入$x$、$W^{KV}$、$W^{Gate}$为HIFLOAT8量化数据，直接以HIFLOAT8参与Matmul运算（硬件原生支持），再对Matmul输出的FLOAT32结果乘以合并后的缩放因子进行反量化，从而降低显存占用与搬运开销。主要计算过程为：
+- 接口功能：QuantCompressor是推理场景下SMLA和QLI的前处理算子，是[Compressor](../../compressor/docs/aclnnCompressor.md)的量化版本，用于将每4或128个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算。在长序列的情况下，QuantCompressor可以有效地减少计算开销。与Compressor的区别在于：输入$x$、$W^{KV}$、$W^{Gate}$为HIFLOAT8量化数据，直接以HIFLOAT8参与Matmul运算（硬件原生支持），再对Matmul输出的FLOAT32结果乘以合并后的缩放因子进行反量化，从而降低显存占用与搬运开销。主要计算过程为：
     1. Matmul与反量化：将HIFLOAT8量化的输入$X$与$W^{KV}$做Matmul运算得到FLOAT32结果，再乘以合并缩放因子$x\_descale \cdot wkv\_descale$完成反量化得到$kv\_state$；将$X$与$W^{Gate}$做Matmul运算得到FLOAT32结果，再乘以合并缩放因子$x\_descale \cdot wgate\_descale$完成反量化得到$score\_state$。其中x_descale为per-tensor缩放（单个标量），wkv_descale与wgate_descale为per-channel缩放（通道数为coff\*D），合并后仍为per-channel缩放。$kv\_state$与$score\_state$根据输入的start_pos及cu_seqlens完成更新。
     2. 在coff为2的情况下对$kv\_state$和$score\_state$进行数据重排。
     3. 对$score\_state$按压缩比分组并与$Ape$相加，然后进行softmax运算，将softmax结果与$kv\_state$做Mul计算，后进行ReduceSum运算。
@@ -150,7 +150,7 @@ aclnnStatus aclnnQuantCompressor(
       <td>x（const aclTensor*）</td>
       <td>输入</td>
       <td>公式中的<span class="math-inline">X</span>，表示原始不经压缩的数据，HIFLOAT8量化输入。</td>
-      <td>支持B=0,S=0,T=0的空Tensor。</td>
+      <td>支持B=0、S=0、T=0的空Tensor。</td>
       <td>HIFLOAT8</td>
       <td>ND</td>
       <td>BS合轴：[T,H]、BS非合轴：[B,S,H]</td>
@@ -260,7 +260,7 @@ aclnnStatus aclnnQuantCompressor(
       <td>startPosOptional（const aclTensor*）</td>
       <td>可选输入</td>
       <td>表示计算起始位置。</td>
-      <td>支持B=0,T=0的空Tensor；当输入为None时，表示从0开始进行计算。</td>
+      <td>支持B=0、T=0的空Tensor；当输入为None时，表示从0开始进行计算。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>[B,]</td>
@@ -320,7 +320,7 @@ aclnnStatus aclnnQuantCompressor(
       <td>cmpKvOut（aclTensor*）</td>
       <td>输出</td>
       <td>表示压缩后的数据。</td>
-      <td><ul><li>支持B=0,S=0,T=0的空Tensor。</li><li>尾部不足一个压缩组的pad行内容未定义（算子不写入，保留调用前内存内容），调用方应只消费有效的压缩行。</li></ul></td>
+      <td><ul><li>支持B=0、S=0、T=0的空Tensor。</li><li>尾部不足一个压缩组的pad行内容未定义（算子不写入，保留调用前内存内容），调用方应只消费有效的压缩行。</li></ul></td>
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>BS合轴：[min(T,T//cmp_ratio+B),D]、BS非合轴：[B,ceil(S/cmp_ratio),D]</td>
@@ -491,7 +491,7 @@ aclnnStatus aclnnQuantCompressor(
       </tbody>
       </table>
       </div>
-- 该接口支持B、S、T取0，即shape与B、S、T值相关的入参允许传入空tensor，其余入参不支持传入空tensor。该场景下stateCache不做更新，输出cmpKv为空tensor。
+- 该接口支持B、S、T取0，即shape与B、S、T值相关的入参允许传入空Tensor，其余入参不支持传入空Tensor。该场景下stateCache不做更新，输出cmpKv为空Tensor。
 - stateBlockTableOptional元素取值范围为[0, block_num)，block_num为stateCacheRef第0维大小。元素值直接用作state_cache的block索引，越界会导致内存非法访问。元素值为0时：cacheMode=1（连续buffer）下写state_cache操作跳过该位置；cacheMode=2（循环buffer）下读写操作均不跳过。算子不做重复校验，需由调用方保证元素值唯一性：cacheMode=1下元素值0为“未分配”哨兵值可重复出现，非0值须全局唯一；cacheMode=2下0为有效物理块号，所有元素值须全局唯一。重复会导致多个逻辑块/batch写同一物理块区域，造成state_cache数据踩踏覆盖。
 - 输入属性限制：
   - quantMode取值为1（A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL），此时xDescale、wkvDescale、wgateDescale为必选输入。

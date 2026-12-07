@@ -53,7 +53,7 @@
         dApe = ScatterAdd\left(dZ,~ pos \% cmp\_ratio\right)
         $$
 
-        说明：coff=2 时，softmax\_score、kv 与反向中间量 $dZ$ 的第 2 维按行交错排列，行索引 $j = r \times coff + e$（$r$ 为 token 在压缩块内的行号，$e=0$ 为 prev 槽、$e=1$ 为 cur 槽）；$dApe$ 形状为 $[cmp\_ratio, coff \cdot D]$，其中 $dApe[pos\%cmp\_ratio, e \cdot D + d]$ 由 $dZ[r \cdot coff + e, d]$ 累加得到，即 prev 槽累加到列 $[0,D)$、cur 槽累加到列 $[D,2D)$；首块的 prev 槽为 cache 行，不参与累加。
+        说明：coff=2时，softmax\_score、kv与反向中间量$dZ$的第2维按行交错排列，行索引$j = r \times coff + e$（$r$为token在压缩块内的行号，$e=0$为prev槽、$e=1$为cur槽）；$dApe$形状为$[cmp\_ratio, coff \cdot D]$，其中$dApe[pos\%cmp\_ratio, e \cdot D + d]$由$dZ[r \cdot coff + e, d]$累加得到，即prev槽累加到列$[0,D)$、cur槽累加到列$[D,2D)$；首块的prev槽为cache行，不参与累加。
 
     4. 计算矩阵乘法反向，$dNewKv$、$dNewScore$为$dK$、$dZ$按压缩块映射回全局token行的结果（coff=2时prev/cur半区分别对应上一块与本块的token行，与正向的$W^{aKV}$/$W^{bKV}$对应）：
 
@@ -218,7 +218,7 @@ aclnnStatus aclnnCompressorGrad(
 - 确定性计算：
   - aclnnCompressorGrad默认确定性实现。
 - x参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、D（Head Dim）表示hidden层的最小单元大小、T表示所有Batch输入样本序列长度的累加和。
-- 数据类型约束：x、wkv、wgate、dCmpKv、dX、dWkv、dWgate 必须使用同一种数据类型（同为 FLOAT16 或同为 BFLOAT16）；softmaxScore、kv、dApe 固定为 FLOAT32。数据类型混用会在 Tiling 阶段报错。
+- 数据类型约束：x、wkv、wgate、dCmpKv、dX、dWkv、dWgate必须使用同一种数据类型（同为FLOAT16或同为BFLOAT16）；softmaxScore、kv、dApe固定为FLOAT32。数据类型混用会在Tiling阶段报错。
 - 输入shape限制：
     - wkv支持输入shape[coff* D,H]
     - wgate支持输入shape[coff* D,H]

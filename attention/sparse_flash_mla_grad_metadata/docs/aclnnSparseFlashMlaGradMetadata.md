@@ -78,7 +78,7 @@ aclnnStatus aclnnSparseFlashMlaGradMetadata(
 
 ## aclnnSparseFlashMlaGradMetadataGetWorkspaceSize
 
-- **参数说明**
+- **参数说明：**
 
   <table style="undefined;table-layout: fixed; width: 1450px"><colgroup>
   <col style="width: 240px">

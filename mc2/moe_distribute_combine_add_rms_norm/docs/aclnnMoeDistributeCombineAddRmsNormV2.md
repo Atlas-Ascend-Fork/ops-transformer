@@ -35,7 +35,7 @@ x = combineOut + residualX\\
 y = \frac{x}{RMS(x)} * gamma,\quad\text{where}\ RMS(x) = \sqrt{\frac{1}{H}\sum_{i=1}^{H}x_{i}^{2}+normEps}
 $$
 
-> 注意：该接口必须与`aclnnMoeDistributeDispatchV3`配套使用，相当于按`aclnnMoeDistributeDispatchV3`接口收集数据的路径原路返还。
+> 注意：该接口必须与`aclnnMoeDistributeDispatchV3`配套使用，相当于按`aclnnMoeDistributeDispatchV3`接口收集数据的路径原路返回。
 
 相较于`aclnnMoeDistributeCombineAddRmsNorm`接口，该接口变更如下：
 
@@ -309,7 +309,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <td>constExpertAlpha1Optional</td>
     <td>输入</td>
     <td>constExpert场景的计算系数（公式中的constExpertAlpha1Optional）。</td>
-    <td>constExpertNum>0时必传；传入时为2D Tensor, shape为(constExpertNum, H)。</td>
+    <td>constExpertNum>0时必传；传入时为2D Tensor，shape为(constExpertNum, H)。</td>
     <td>BFLOAT16</td>
     <td>ND</td>
     <td>-</td>
@@ -319,7 +319,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <td>constExpertAlpha2Optional</td>
     <td>输入</td>
     <td>constExpert场景的计算系数（公式中的constExpertAlpha2Optional）。</td>
-    <td>constExpertNum>0时必传；传入时为2D Tensor, shape为(constExpertNum, H)。</td>
+    <td>constExpertNum>0时必传；传入时为2D Tensor，shape为(constExpertNum, H)。</td>
     <td>BFLOAT16</td>
     <td>ND</td>
     <td>-</td>
@@ -329,7 +329,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <td>constExpertVOptional</td>
     <td>输入</td>
     <td>constExpert场景的计算系数（公式中的constExpertVOptional）。</td>
-    <td>constExpertNum>0时必传；传入时为2D Tensor, shape为(constExpertNum, H)。</td>
+    <td>constExpertNum>0时必传；传入时为2D Tensor，shape为(constExpertNum, H)。</td>
     <td>BFLOAT16</td>
     <td>ND</td>
     <td>-</td>

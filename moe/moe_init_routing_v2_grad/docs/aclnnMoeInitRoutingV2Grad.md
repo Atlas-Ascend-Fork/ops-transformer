@@ -94,7 +94,7 @@ aclnnStatus aclnnMoeInitRoutingV2Grad(
       <td>expandedRowIdx</td>
       <td>输入</td>
       <td>表示token按照专家序排序的索引。</td>
-      <td><ul><li>支持空tensor。</li><li>要求是一个1D的Tensor，shape为[B*S*K]。</li><li>元素值在Drop/Pad场景下范围为[-1, E*C)，其他场景范围为[0, B*S*K)，且除-1外的值不重复。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>要求是一个1D的Tensor，shape为[B*S*K]。</li><li>元素值在Drop/Pad场景下范围为[-1, E*C)，其他场景范围为[0, B*S*K)，且除-1外的值不重复。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>
@@ -134,7 +134,7 @@ aclnnStatus aclnnMoeInitRoutingV2Grad(
       <td>out</td>
       <td>输出</td>
       <td>表示Routing反向输出。</td>
-      <td><ul><li>支持空tensor。</li><li>要求是一个2D的Tensor，shape为[B*S, H]。</li><li>数据类型与输入gradExpandedX一致。</li><li>支持非连续Tensor，通过ViewCopy按stride回写。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>要求是一个2D的Tensor，shape为[B*S, H]。</li><li>数据类型与输入gradExpandedX一致。</li><li>支持非连续Tensor，通过ViewCopy按stride回写。</li></ul></td>
       <td>FLOAT16、BFLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -229,7 +229,7 @@ aclnnStatus aclnnMoeInitRoutingV2Grad(
     </tbody>
   </table>
 
-  > 说明：空tensor为例外。当gradExpandedX、expandedRowIdx或out为空tensor时，不校验该tensor自身的数据类型，也不会因其数据类型不在支持范围内返回161002。
+  > 说明：空Tensor为例外。当gradExpandedX、expandedRowIdx或out为空Tensor时，不校验该Tensor自身的数据类型，也不会因其数据类型不在支持范围内返回161002。
 
 ## aclnnMoeInitRoutingV2Grad
 

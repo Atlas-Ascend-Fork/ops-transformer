@@ -74,7 +74,7 @@
   $$
 
   $$
-  permutedTokensOut = tokens.index\_select(0, sortedIndicesOut)
+  permuteTokensOut = tokens.index\_select(0, sortedIndicesOut)
   $$
 
   如果probs不是none
@@ -155,7 +155,7 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMap(
       <td>tokens</td>
       <td>输入</td>
       <td>输入token特征。</td>
-      <td><ul><li>支持空tensor。</li><li>要求为一个2D的Tensor，shape为(tokens_num, hidden_size)。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>要求为一个2D的Tensor，shape为(tokens_num, hidden_size)。</li></ul></td>
       <td>BFLOAT16、FLOAT16、FLOAT</td>
       <td>ND</td>
       <td>2</td>
@@ -165,7 +165,7 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMap(
       <td>routingMap</td>
       <td>输入</td>
       <td>token到expert的映射关系。</td>
-      <td><ul><li>支持空tensor。</li><li>要求shape为2D的(tokens_num, experts_num)。</li><li>数据类型为INT8时取值支持0、1，为BOOL时取值支持true、false。</li><li>非dropAndPad模式要求每行中包含小于topK个true或1。</li></ul></td>
+      <td><ul><li>支持空tensor。</li><li>要求shape为2D的(tokens_num, expert_num)。</li><li>数据类型为INT8时取值支持0、1，为BOOL时取值支持true、false。</li><li>非dropAndPad模式要求每行中包含小于topK个true或1。</li></ul></td>
       <td>INT8、BOOL</td>
       <td>ND</td>
       <td>2</td>
@@ -185,7 +185,7 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMap(
       <td>numOutTokens</td>
       <td>输入</td>
       <td>有效输出token数。</td>
-      <td>用于计算公式中topK和capacity，值范围大于等于0且小于等于tokens_num * experts_num。</td>
+      <td>用于计算公式中topK和capacity，值范围大于等于0且小于等于tokens_num * expert_num。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -195,7 +195,7 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMap(
       <td>dropAndPad</td>
       <td>输入</td>
       <td>表示是否开启dropAndPad模式。</td>
-      <td>取值为false和true。<ul><li>false：表示非dropAndPad模式。</li><li>true：表示dropAndPad模式。</li></ul></td>
+      <td>取值为false和true：<ul><li>false：表示非dropAndPad模式。</li><li>true：表示dropAndPad模式。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -283,7 +283,7 @@ aclnnStatus aclnnMoeTokenPermuteWithRoutingMap(
         <td>输入和输出的数据类型不在支持的范围内。</td>
       </tr>
       <tr>
-        <td>输入输出的shape不符合要求。（permuteTokensOut第1维、sortedIndicesOut的维数和长度不符合要求的情况除外）。</td>
+        <td>输入输出的shape不符合要求（permuteTokensOut第1维、sortedIndicesOut的维数和长度不符合要求的情况除外）。</td>
       </tr>
       <tr>
         <td>numOutTokens < 0或numOutTokens > tokens_num * experts_num</td>

@@ -109,7 +109,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
     <tr>
       <td>expertNum</td>
       <td>输入</td>
-      <td>本卡专家总数，等于每层本卡专家数 × layerNum。用于推导groupList输出大小。</td>
+      <td>本卡专家总数，等于每层本卡专家数 × layerNum，用于推导groupList输出大小。</td>
       <td>取值范围为(0, 8192]。</td>
       <td>INT64</td>
       <td>-</td>
@@ -119,7 +119,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
     <tr>
       <td>maxOutShape</td>
       <td>输入</td>
-      <td>输出shape上限，格式为 {A, BS, topK+1, H}。用于推导y输出的shape上限Y = A × BS × (topK+1)，以及H值。</td>
+      <td>输出shape上限，格式为 {A, BS, topK+1, H}，用于推导y输出的shape上限Y = A × BS × (topK+1)，以及H值。</td>
       <td>数组长度必须为4。其中A取值范围为(0, 1024]，BS大于0，topK+1取值范围为(0, 64]，H大于0。tokenDtype=5时H须为偶数。</td>
       <td>LIST_INT64</td>
       <td>-</td>

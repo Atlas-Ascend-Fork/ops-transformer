@@ -38,7 +38,7 @@
 
     `expertScales`为空Tensor时，路由专家结果直接求和；若传入`sharedExpertXOptional`，仍直接累加，不乘路由权重。
 
-> 注意：该接口必须与`aclnnMoeDistributeDispatchV4`配套使用，相当于按`aclnnMoeDistributeDispatchV4`接口收集数据的路径原路返还。
+> 注意：该接口必须与`aclnnMoeDistributeDispatchV4`配套使用，相当于按`aclnnMoeDistributeDispatchV4`接口收集数据的路径原路返回。
 
 ## 函数原型
 
@@ -255,7 +255,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
     <tr>
     <td>oriXOptional</td>
     <td>输入</td>
-    <td>表示未经过FFN（Feed-Forward Neural network）的token数据。</td>
+    <td>表示未经过FFN（Feed-Forward Neural Network）的token数据。</td>
     <td>在开启copyExpert或开启constExpert的场景下需要本输入数据。可选择传入有效数据或空指针，当<code>copyExpertNum</code>不为0或<code>constExpertNum</code>不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，数据类型需跟<code>expandX</code>保持一致。</td>
     <td>FLOAT16、BFLOAT16</td>
     <td>ND</td>
@@ -541,7 +541,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
     - constExpertAlpha2Optional预留参数，当前版本不支持，传空指针即可。
     - constExpertVOptional预留参数，当前版本不支持，传空指针即可。
     - zeroExpertNum当commAlg="fullmesh"时，取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的零专家的ID的值是[<code>moeExpertNum</code>, <code>moeExpertNum + zeroExpertNum</code>)。
-    - copyExpertNum当commAlg="fullmesh"时，取值范围:[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的拷贝专家的ID的值是[<code>moeExpertNum + zeroExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum</code>)。
+    - copyExpertNum当commAlg="fullmesh"时，取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的拷贝专家的ID的值是[<code>moeExpertNum + zeroExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum</code>)。
     - constExpertNum当前版本不支持，传0即可。
     - performanceInfoOptional可选择传入有效数据或空指针，传入空指针时表示不开启记录通信耗时功能；当传入有效数据时，要求是一个1D的Tensor，shape为(epWorldSize,)，数据类型支持int64；数据格式要求为ND。
     </details>
@@ -603,7 +603,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
     - constExpertVOptional可选择传入有效数据或空指针，当constExpertNum不为0时必须传入有效输入；当传入有效数据时，要求是一个2D的Tensor，shape为 <code>(constExpertNum, H)</code>，数据类型需与expandX保持一致。
     - zeroExpertNum取值范围:[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的零专家的ID的值是[<code>moeExpertNum</code>, <code>moeExpertNum + zeroExpertNum</code>)。
     - copyExpertNum取值范围:[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的拷贝专家的ID的值是[<code>moeExpertNum + zeroExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum</code>)。
-    - constExpertNum取值范围:[0, MAX_INT32)，MAX_INT32 = 2^31 - 1,合法的常量专家的ID的值是[<code>moeExpertNum + zeroExpertNum + copyExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>)。
+    - constExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的常量专家的ID的值是[<code>moeExpertNum + zeroExpertNum + copyExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>)。
     - performanceInfoOptional可选择传入有效数据或空指针，传入空指针时表示不开启记录通信耗时功能；当传入有效数据时，要求是一个1D的Tensor，shape为(epWorldSize,)，数据类型支持int64；数据格式要求为ND。
     - RoCE 预聚合使用专家权重时，expandScalesOptional必须传入 Dispatch 输出的 FP32 ND 一维 expandScalesOut，长度至少为A；默认 UB Memory 模式仍不支持该参数。
 
@@ -747,7 +747,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
   - H：<term>Atlas A2系列产品</term>：(0, 10240]且为32的整数倍。
   <!-- end id23 -->
   <!-- npu="A3" id24 -->
-  - H：<term>Atlas A3系列产品</term>  ：依commAlg取值，当commAlg为"hierarchy"时，H取值范围为[1024, 7168]，且为32的整数倍；其余场景下取值范围[1024, 8192]。
+  - H：<term>Atlas A3系列产品</term>：依commAlg取值，当commAlg为"hierarchy"时，H取值范围为[1024, 7168]，且为32的整数倍；其余场景下取值范围[1024, 8192]。
   <!-- end id24 -->
   <!-- npu="950" id25 -->
   - H：<term>Ascend 950DT系列产品</term>：取值范围[1024, 8192]。
@@ -756,7 +756,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
   - BS：<term>Atlas A2系列产品</term>：依commAlg取值，"fullmesh"支持(0, 256]；"hierarchy"并且驱动版本≥25.0.RC1.1时支持(0, 512]。
   <!-- end id26 -->
   <!-- npu="A3" id27 -->
-  - BS：<term>Atlas A3系列产品</term>  ：依commAlg取值，"fullmesh_v2"和"hierarchy"取值范围为(0 < BS ≤ 256)，"fullmesh_v1"和""取值范围为(0 < BS ≤ 512)。
+  - BS：<term>Atlas A3系列产品</term>：依commAlg取值，"fullmesh_v2"和"hierarchy"取值范围为(0 < BS ≤ 256)，"fullmesh_v1"和""取值范围为(0 < BS ≤ 512)。
   <!-- end id27 -->
   <!-- npu="950" id28 -->
   - BS：<term>Ascend 950DT系列产品</term>：0 < BS ≤512。
@@ -765,7 +765,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
   - serverNum：<term>Atlas A2系列产品</term>：A2 的计数张量长度按 `serverNum = epWorldSize / 8` 整除计算。分层通信支持 2、4、8，非分层通信在 8 卡时取 1，少于 8 卡时取 0。
   <!-- end id29 -->
   <!-- npu="A3" id30 -->
-  - localExpertNum：<term>Atlas A3系列产品</term>  ：应满足0 < localExpertNum \* epWorldSize ≤ 2048；当commAlg="hierarchy"时，需满足localExpertNum ≤ 24且localExpertNum \* epWorldSize ≤ 512。
+  - localExpertNum：<term>Atlas A3系列产品</term>：应满足0 < localExpertNum \* epWorldSize ≤ 2048；当commAlg="hierarchy"时，需满足localExpertNum ≤ 24且localExpertNum \* epWorldSize ≤ 512。
   <!-- end id30 -->
   <!-- npu="950" id31 -->
   - localExpertNum：<term>Ascend 950DT系列产品</term>：应满足0 < localExpertNum \* epWorldSize ≤ 4096。
@@ -778,10 +778,10 @@ aclnnStatus aclnnMoeDistributeCombineV4(
       - <term>Atlas A2系列产品</term>：
         - commAlg配置为""或nullptr：依照HCCL_INTRA_PCIE_ENABLE和HCCL_INTRA_ROCE_ENABLE环境变量配置，选择"fullmesh"或"hierarchy"公式。
         - commAlg配置为"fullmesh"： 要求 <code>≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* H \* sizeof(uint16) + 2MB)</code>。
-        - commAlg配置为"hierarchy": 要求 >= (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8(`K`))) \* 1B + 8MB，其中Align8(x) = ((x + 8 - 1) / 8) \* 8，Align512(x) = ((x + 512 - 1) / 512) \* 512。
+        - commAlg配置为"hierarchy"： 要求 >= (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8(`K`))) \* 1B + 8MB，其中Align8(x) = ((x + 8 - 1) / 8) \* 8，Align512(x) = ((x + 512 - 1) / 512) \* 512。
       <!-- end id11 -->
       <!-- npu="A3" id12 -->
-      - <term>Atlas A3系列产品</term>  ：
+      - <term>Atlas A3系列产品</term>：
         - commAlg配置为""或者未配置时：要求 <code>>= 2且满足>= 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* Align512(2 \* H))</code>，<code>localExpertNum</code>需使用MoE专家卡的本卡专家数，其中<code>Align512(x) = ((x + 512 - 1) / 512) \* 512，Align32(x) = ((x + 32 - 1) / 32) \* 32</code>。
         - commAlg配置为"hierarchy"时：要求取值满足 <code>(moeExpertNum \* maxBS \* (H \* 2 + (3 \* (K + 7) / 8 \* 8)) \* 4 + 64) + 404 \* 1024 \* 1024</code>。
       <!-- end id12 -->
@@ -806,7 +806,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
   - **HCCL_LOGIC_SUPERPOD_ID**
 
     <!-- npu="A3" id16 -->
-    - <term>Atlas A3系列产品</term>  ：当commAlg配置"hierarchy"需根据不同的超节点配置该环境变量，例如两机分别设为`export HCCL_LOGIC_SUPERPOD_ID=0`和`export HCCL_LOGIC_SUPERPOD_ID=1`。
+    - <term>Atlas A3系列产品</term>：当commAlg配置"hierarchy"需根据不同的超节点配置该环境变量，例如两机分别设为`export HCCL_LOGIC_SUPERPOD_ID=0`和`export HCCL_LOGIC_SUPERPOD_ID=1`。
 
     <!-- end id16 -->
 
@@ -815,7 +815,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
   - 当前不支持TP域通信。
 
   <!-- npu="A3" id17 -->
-  - <term>Atlas A3系列产品</term>  ：仅在commAlg配置为"hierarchy"场景下通信域支持跨超节点，其余场景要求一个通信域内的节点需在一个超节点内，不支持跨超节点。
+  - <term>Atlas A3系列产品</term>：仅在commAlg配置为"hierarchy"场景下通信域支持跨超节点，其余场景要求一个通信域内的节点需在一个超节点内，不支持跨超节点。
 
   <!-- end id17 -->
 
@@ -1285,11 +1285,11 @@ aclnnStatus aclnnMoeDistributeCombineV4(
 
 <!-- end id20 -->
 <!-- npu="950" id21 -->
-- <term>Ascend 950DT系列产品</term> ：请参考 [aclnnMoeDistributeCombineV2](./aclnnMoeDistributeCombineV2.md) 中调用示例的准备部分和示例代码，按照上文的约束说明重新设置涉及的变量，V4接口相较于V3接口新增的场景参数按上述参数说明传值即可。
+- <term>Ascend 950DT系列产品</term>：请参考 [aclnnMoeDistributeCombineV2](./aclnnMoeDistributeCombineV2.md) 中调用示例的准备部分和示例代码，按照上文的约束说明重新设置涉及的变量，V4接口相较于V3接口新增的场景参数按上述参数说明传值即可。
 
 <!-- end id21 -->
 <!-- npu="A3" id22 -->
-- <term>Atlas A3系列产品</term>  ：
+- <term>Atlas A3系列产品</term>：
 
     本示例固定使用非量化 Dispatch（`quantMode=0`），将 BFLOAT16 输出直接传给 Combine。使用量化 Dispatch 时，应先完成专家计算，并向 Combine 提供 FLOAT16 或 BFLOAT16 的专家输出。
 

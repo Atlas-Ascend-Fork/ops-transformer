@@ -329,7 +329,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     <tr>
     <td>sharedExpertRankNum</td>
     <td>输入</td>
-    <td>共享专家卡数量。（一个共享专家可复制部署到多个卡上）</td>
+    <td>共享专家卡数量（一个共享专家可复制部署到多个卡上）。</td>
     <td>-</td>
     <td>INT64</td>
     <td>-</td>
@@ -462,7 +462,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     <!-- npu="950" id9 -->
     - <term>Ascend 950DT系列产品</term>：
         - `expertScales`可选择是否使能专家权重功能；`expertScales`传形状为(BS, K)的有效Tensor时使能并进行加权，传空Tensor时不使能并直接对专家输出求和。
-        - commAlg支持默认的 UB Memory 模式和用于 RoCE 分层通信的"hierarchy"；"hierarchy"使用域内 UB Memory、域间 RoCE 通信。
+        - commAlg支持默认的UB Memory模式和用于RoCE分层通信的"hierarchy"；"hierarchy"使用域内UB Memory、域间RoCE通信。
         - `epSendCounts`的shape为(epWorldSize \* max(tpWorldSize, 1) \* localExpertNum, )。
         - `tpSendCountsOptional`当前版本不支持，传空指针即可。
         - `xActiveMaskOptional`要求为1D或2D Tensor（1D时shape为(BS, )，2D时shape为(BS, K)）；1D时true需排在false前（例：{true, false, true}非法），2D时token对应K个值全为false则不参与通信。
@@ -614,7 +614,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
   - BS：<term>Atlas A2系列产品</term>：依commAlg取值，"fullmesh"支持(0, 256]；"hierarchy"并且驱动版本≥25.0.RC1.1时支持(0, 512]。
   <!-- end id24 -->
   <!-- npu="950,A3" id25 -->
-  - BS：<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：0 < BS ≤512。
+  - BS：<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：0 < BS ≤ 512。
   <!-- end id25 -->
   <!-- npu="910b" id26 -->
   - serverNum：<term>Atlas A2系列产品</term>：A2 的计数张量长度按 `serverNum = epWorldSize / 8` 整除计算。分层通信支持 2、4、8，非分层通信在 8 卡时取 1，少于 8 卡时取 0。
@@ -633,7 +633,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     - <term>Atlas A2系列产品</term>：
       - commAlg为""或nullptr：依HCCL环境变量选择"fullmesh"或"hierarchy"公式。
       - commAlg为"fullmesh"：设置大小要求(≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* H \* sizeof(uint16) + 2MB))。
-      - commAlg为"hierarchy"：设置大小要求(≥ (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8(`K`))) \* 1B + 8MB，其中Align8(x) = ((x + 8 - 1) / 8) \* 8，Align512(x) = ((x + 512 - 1) / 512) \* 512。
+      - commAlg为"hierarchy"：设置大小要求(≥ (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8(`K`))) \* 1B + 8MB，其中Align8(x) = ((x + 8 - 1) / 8) \* 8，Align512(x) = ((x + 512 - 1) / 512) \* 512)。
     <!-- end id11 -->
     <!-- npu="A3" id12 -->
     - <term>Atlas A3系列产品</term>：

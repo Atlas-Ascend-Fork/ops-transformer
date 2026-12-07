@@ -8,7 +8,7 @@
 
 ## 编译前准备
 
-本章以开发和运行环境合设场景为例，即带AI处理器的机器既作为开发环境又作为运行环境。该场景下，代码开发和代码运行在同一台机器上。这里以**FlashAttentionScore算子**为例，其他算子的调用逻辑、流程、编译脚本与FlashAttentionScore算子大致一样，请根据实际情况自行修改API调用脚本(\*.cpp)和编译脚本(CMakeLists)。
+本章以开发和运行环境合设场景为例，即带AI处理器的机器既作为开发环境又作为运行环境。该场景下，代码开发和代码运行在同一台机器上。这里以**FlashAttentionScore算子**为例，其他算子的调用逻辑、流程、编译脚本与FlashAttentionScore算子大致一样，请根据实际情况自行修改API调用脚本（\*.cpp）和编译脚本（CMakeLists）。
 
 - **示例代码**
 
@@ -31,7 +31,7 @@
       attention\_out=Dropout(Softmax(Mask(scale*(query*key^T) + pse),atten\_mask),keep\_prob)*value
       $$
 
-  您可以从[aclnnFlashAttentionScore](../../../attention/flash_attention_score/docs/aclnnFlashAttentionScore.md)文档中获取调用示例代码，并将代码文件命名为“**test\_flash_attention_score.cpp**”。
+  可以从[aclnnFlashAttentionScore](../../../attention/flash_attention_score/docs/aclnnFlashAttentionScore.md)文档中获取调用示例代码，并将代码文件命名为“**test\_flash_attention_score.cpp**”。
 
 - **CMakeLists文件**
 

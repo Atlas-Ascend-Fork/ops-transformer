@@ -39,7 +39,7 @@ abbr {
 | 非量化 | 左矩阵和右矩阵均为浮点类型直接计算 |
 | 全量化 | 左矩阵和右矩阵均为低精度计算，通过scale还原，详见《[量化介绍](../../../docs/zh/context/quant_mode_introduction.md)》 |
 | 伪量化 | 对右矩阵权重进行量化，包括perchannel量化模式 |
-| pertensor | 简称T量化，每个Tensor共用一个相同的量化参数 |
+| pertensor | 简称T量化，每个Tensor共用一个量化参数 |
 | perchannel | 简称C量化，量化对象是右矩阵，每个channel分别使用独立的量化参数 |
 | pertoken | 简称K量化，量化对象是左矩阵，每个token分别使用独立的量化参数 |
 | pergroup | 简称G量化，在reduce轴上对数据分组，每组使用独立的量化参数 |
@@ -116,7 +116,7 @@ $$
 <details>
 <summary><abbr title="对右矩阵权重进行量化，包括perchannel量化模式">伪量化</abbr>场景</summary>
 
-- x为Float16、BFloat16，weight为INT4、INT8（仅支持x、weight、y均为单tensor的场景）。
+- x为FLOAT16、BFLOAT16，weight为INT4、INT8（仅支持x、weight、y均为单tensor的场景）。
 
   $$
   y_i=x_i\times (weight_i + antiquant\_offset_i) * antiquant\_scale_i + bias_i
@@ -429,7 +429,7 @@ aclnnGroupedMatmulV5默认确定性实现。
 |:---:|:---|:---|
 | 0 | <abbr title="简称K量化，量化对象是左矩阵，每个token分别使用独立的量化参数">pertoken</abbr> | `(M,)` |
 | 0 | pertensor | `(g, 1)` 或 `(g,)`，输入为 INT4、INT8 时不支持pertensor场景 |
-| 2 | pertoken | `(g, M)` ，输入为INT4时不支持groupType 2|
+| 2 | pertoken | `(g, M)`，输入为INT4时不支持groupType 2|
 | 2 | pertensor | `(g, 1)` 或 `(g,)` |
 
 </details>
@@ -499,7 +499,7 @@ aclnnGroupedMatmulV5默认确定性实现。
   - 在动态量化场景 M分组或K分组情况下，当 N等于1 且 scaleOptional 的 shape 为 `(g, 1)` 时，weight既可以pertensor量化也可以perchannel量化，优先选择pertensor量化模式。
   - 在动态量化场景 M分组情况下，当 g = M 且 perTokenScaleOptional 的 shape 为 `(g,)` 时，x选择pertoken量化模式；当 g = M，K ≤ 128 且 perTokenScaleOptional 的 shape 为 `(g, 1)` 时，根据weight的量化模式选择x的量化模式（weight 如果是 perchannel 或者pertensor量化，x选择pertensor量化；weight 如果是 <abbr title="简称B量化，在所有轴上对数据分块，每块使用独立的量化参数">perblock</abbr> 量化，x选择 <abbr title="简称G量化，在reduce轴上对数据分组，每组使用独立的量化参数">pergroup</abbr> 量化）。
   - 在动态量化场景 K分组情况下，K小于128，N小于等于128 且 scaleOptional 的 shape 为 `(g, 1)` 时，按照现有量化模式区分规则，既可以为非pergroup量化，又可以为G-B量化，此种场景现一律按照G-B量化处理。
-  - 在动态量化场景 K分组情况下，当 M等于1 且 perTokenScaleOptional 的 shape 为 `(g, 1)` 时，x既可以pertoken量化也可以pertensor量化时，优先选择pertensor量化模式。
+  - 在动态量化场景 K分组情况下，当 M等于1 且 perTokenScaleOptional 的 shape 为 `(g, 1)` 时，x既可以pertoken量化也可以pertensor量化，优先选择pertensor量化模式。
   - 在动态量化场景 K分组情况下，K小于128，M等于1 且 perTokenScaleOptional 的 shape 为 `(g, 1)` 时，如果 N小于等于128，x则选择pergroup量化；如果 N大于128，根据weight的量化模式选择x的量化模式（weight 如果是 perchannel 或者pertensor量化，x选择pertensor量化；weight 如果是 perblock量化，x选择pergroup量化）。
   - 在动态量化场景 K分组情况下，K小于128，M不等于 1 时，如果 N小于等于128，x则选择pergroup量化；如果 N大于128，根据weight的量化模式选择x的量化模式（weight 如果是 perchannel 或者pertensor量化，x选择pertoken量化；weight 如果是 perblock量化，x选择pergroup量化）。
 
@@ -636,7 +636,7 @@ aclnnGroupedMatmulV5默认确定性实现。
 
 #### groupType 支持场景
 
-> x、weight、y 输入为 aclTensorList。"单" = 单元素TensorList，"多" = 多元素TensorList。
+> x、weight、y 输入为 aclTensorList。“单” = 单元素TensorList，“多” = 多元素TensorList。
 
 各量化类型支持的 groupType 速览：
 

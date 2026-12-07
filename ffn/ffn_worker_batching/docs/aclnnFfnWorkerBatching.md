@@ -59,7 +59,7 @@
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnFfnWorkerBatchingGetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnFfnWorkerBatching”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnFfnWorkerBatchingGetWorkspaceSize(
     const aclTensor   *scheduleContext,
     int64_t            expertNum,
@@ -79,7 +79,7 @@ aclnnStatus aclnnFfnWorkerBatchingGetWorkspaceSize(
     aclOpExecutor    **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnFfnWorkerBatching(
     void*          workspace,
     uint64_t       workspaceSize,
@@ -117,7 +117,7 @@ aclnnStatus aclnnFfnWorkerBatching(
       <td>scheduleContext</td>
       <td>输入</td>
       <td>FFN侧接收的调度上下文，内含CommonArea、ControlArea、AttentionArea、FfnArea。算子从FfnArea中读取token_info_buf和token_data_buf获取待重排的token数据与描述信息。</td>
-      <td>不支持空tensor。</td>
+      <td>不支持空Tensor。</td>
       <td>INT8</td>
       <td>ND</td>
       <td>1维，shape固定为(1024)</td>
@@ -374,7 +374,7 @@ aclnnStatus aclnnFfnWorkerBatching(
 - <term>Ascend 950PR&950DT系列产品</term>有如下约束：
   - 参数H（hidden size）大于0；`tokenDtype=5`时H须为偶数。
   - 额外支持`tokenDtype=3、4、5`。
-  - 令`S=ceil(H/32)`，tokenDtype=3、4、5时的`dynamicScale`为FLOAT8_E8M0，shape为`(Y,S)`。所有scale紧跟整行token数据，以字节计，可包含行尾padding。
+  - 令`S=ceil(H/32)`，tokenDtype=3、4、5时的`dynamicScale`为FLOAT8_E8M0，shape为`(Y,S)`，所有scale紧跟整行token数据，以字节计，可包含行尾padding。
 <!-- end id7 -->
 
 - 确定性计算：
@@ -386,7 +386,7 @@ aclnnStatus aclnnFfnWorkerBatching(
 
 示例中`selected_expert_num`为topK加共享专家数（此处取9），`needSchedule=0`表示仅做batching。
 
-```Cpp
+```cpp
 #include <iostream>
 #include <vector>
 #include <memory>

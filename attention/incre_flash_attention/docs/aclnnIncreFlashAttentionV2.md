@@ -128,7 +128,7 @@ aclnnStatus aclnnIncreFlashAttentionV2(
         <td>key</td>
         <td>输入</td>
         <td>公式中的输入K。</td>
-        <td>key、value中对应tensor的shape需要完全一致。</td>
+        <td>key、value中对应Tensor的shape需要完全一致。</td>
         <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
         <td><ul><li>(B, N, S, D)</li><li>(B, S, N, D)</li><li>(B, S, H)</li></ul></td>
@@ -138,7 +138,7 @@ aclnnStatus aclnnIncreFlashAttentionV2(
         <td>value</td>
         <td>输入</td>
         <td>公式中的输入V。</td>
-        <td>key、value中对应tensor的shape需要完全一致。</td>
+        <td>key、value中对应Tensor的shape需要完全一致。</td>
         <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
         <td><ul><li>(B, N, S, D)</li><li>(B, S, N, D)</li><li>(B, S, H)</li></ul></td>
@@ -208,7 +208,7 @@ aclnnStatus aclnnIncreFlashAttentionV2(
         <td>quantScale2</td>
         <td>输入</td>
         <td>输出量化的量化因子。</td>
-        <td><ul><li>支持空Tensor。</li><li>支持per-tensor，per-channel。</li></ul></td>
+        <td><ul><li>支持空Tensor。</li><li>支持per-tensor、per-channel。</li></ul></td>
         <td>FLOAT32、BFLOAT16</td>
         <td>ND</td>
         <td><ul><li>(1)</li><li>(D * N)，N为numKeyValueHeads</li></ul></td>
@@ -218,7 +218,7 @@ aclnnStatus aclnnIncreFlashAttentionV2(
         <td>quantOffset2</td>
         <td>输入</td>
         <td>输出量化的量化偏移。</td>
-        <td><ul><li>支持空Tensor。</li><li>支持per-tensor，per-channel。</li></ul></td>
+        <td><ul><li>支持空Tensor。</li><li>支持per-tensor、per-channel。</li></ul></td>
         <td>FLOAT32、BFLOAT16</td>
         <td>ND</td>
         <td><ul><li>(1)</li><li>(D * N)，N为numKeyValueHeads</li></ul></td>
@@ -248,7 +248,7 @@ aclnnStatus aclnnIncreFlashAttentionV2(
         <td>inputLayout</td>
         <td>输入</td>
         <td>标识输入query、key、value的数据排布格式。</td>
-        <td>当前支持BSH、BNSD、BSND。用户不特意指定时建议传入"BSH"。</td>
+        <td>当前支持BSH、BNSD、BSND。用户不特意指定时建议传入“BSH”。</td>
         <td>STRING</td>
         <td>-</td>
         <td>-</td>
@@ -327,7 +327,7 @@ aclnnStatus aclnnIncreFlashAttentionV2(
     <tr>
       <td>ACLNN_ERR_RUNTIME_ERROR</td>
       <td>361001</td>
-      <td>API内部调用NPU runtime的接口异常。</td>
+      <td>API内部调用NPU Runtime的接口异常。</td>
     </tr>
   </tbody>
   </table>

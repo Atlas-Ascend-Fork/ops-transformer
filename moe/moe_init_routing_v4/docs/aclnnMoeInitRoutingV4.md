@@ -53,7 +53,7 @@
     expertTokensCountOrCumsumOutOptional[i]=Histogram(sortedExpertIdx)
     $$
 
-  4.如果quantMode不等于-1, 计算quant结果：
+  4.如果quantMode不等于-1，计算quant结果：
      - 静态quant
 
      $$
@@ -83,7 +83,7 @@
 
         - 当quantMode为13时，动态量化使用对称量化范围[-8, 7]，scale计算中的分母为7，量化结果沿H维每两个INT4值打包为1个字节。
 
-  5.若活跃的expert范围为全专家范围时，按照Scatter索引搬运token；反之按照Gather索引搬运token。在dropPadMode为1时将每个专家需要处理的Token个数对齐为expertCapacity个，超过expertCapacity个的Token会被Drop，不足的会用0填充。得出expandedXOut：
+  5.若活跃的expert范围为全专家范围时，按照Scatter索引搬运token；反之按照Gather索引搬运token。在dropPadMode为1时将每个专家需要处理的token个数对齐为expertCapacity个，超过expertCapacity个的token会被Drop，不足的会用0填充。得出expandedXOut：
     - 非量化场景
       - 按照Scatter索引搬运
 
@@ -139,7 +139,7 @@
 
 ## 函数原型
 
-每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用 "aclnnMoeInitRoutingV4GetWorkspaceSize"接口获取入参并计算所需Workspace大小以及包含了算子计算流程的执行器，再调用"aclnnMoeInitRoutingV4"接口执行计算。
+每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnMoeInitRoutingV4GetWorkspaceSize”接口获取入参并计算所需Workspace大小以及包含了算子计算流程的执行器，再调用“aclnnMoeInitRoutingV4”接口执行计算。
 
 ```Cpp
 aclnnStatus aclnnMoeInitRoutingV4GetWorkspaceSize(
@@ -210,7 +210,7 @@ aclnnStatus aclnnMoeInitRoutingV4(
         <li>quantMode=-1：支持FLOAT16、BFLOAT16、FLOAT32、INT8、HIFLOAT8、FLOAT4_E2M1、FLOAT8_E4M3FN、FLOAT8_E5M2；</li>
         <li>quantMode=0、1：支持FLOAT16、BFLOAT16、FLOAT32；</li>
         <li>quantMode=2、3、4、5、6、7、8、9、11、12、14、15、16、17：支持FLOAT16、BFLOAT16；</li>
-        <li>quantMode=13：支持FLOAT32、BFLOAT16;</li>
+        <li>quantMode=13：支持FLOAT32、BFLOAT16；</li>
         </ul></td>
       <td>ND</td>
       <td>2</td>
@@ -219,7 +219,7 @@ aclnnStatus aclnnMoeInitRoutingV4(
     <tr>
       <td>expertIdx（aclTensor）</td>
       <td>输入</td>
-      <td>每一行特征对应的K个处理专家，里面元素专家id不能超过专家数</td>
+      <td>每一行特征对应的K个处理专家，里面元素的专家id不能超过专家数</td>
       <td>shape为(NUM_ROWS, K)，元素个数须满足NUM_ROWS * K ≤ 2147483647。</td>
       <td>INT32</td>
       <td>ND</td>
@@ -443,10 +443,10 @@ aclnnStatus aclnnMoeInitRoutingV4(
       <td>输出不同量化过程中scaleOptional的中间值。</td>
       <td> 必选参数，不支持传入nullptr。各场景的输出shape要求如下。
         <ul style="list-style-type: circle;">
-        <li>非量化场景下，当scaleOptional输入时，shape为[NUM_ROWS*K]，前availableIdxNum个元素为有效数据，输出FLOAT32类型。当输入x数据类型为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时，如果scaleOptional输入，则expandedScaleOut的shape为[NUM_ROWS*K, CeilDiv(H, 64), 2]，输出FLOAT8_E8M0类型。当Drop/Pad场景输出是一个1D的Tensor，shape为[expertNum * expertCapacity]，输出FLOAT32类型。</li>
+        <li>非量化场景下，当scaleOptional输入时，shape为[NUM_ROWS*K]，前availableIdxNum个元素为有效数据，输出FLOAT32类型。当输入x数据类型为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时，如果scaleOptional输入，则expandedScaleOut的shape为[NUM_ROWS*K, CeilDiv(H, 64), 2]，输出FLOAT8_E8M0类型。当Drop/Pad场景下输出是一个1D的Tensor，shape为[expertNum * expertCapacity]，输出FLOAT32类型。</li>
         <li>动态量化场景下，输出为一维Tensor，shape为[NUM_ROWS*K]。当scaleOptional输入时，前availableIdxNum个元素为有效数据。</li>
         <li>静态量化场景下（quantMode为0）、HIF8直转量化场景下（quantMode为6）、HIF8 PERTENSOR量化场景下（quantMode为7），不产生scale数据，expandedScaleOut可传入shape为[0]、数据类型为FLOAT32、格式为ND的空Tensor。</li>
-        <li>MXFP8量化场景下（quantMode为2、3、16、17），输出FLOAT8_E8M0类型，Shape为[NUM_ROWS*K, M]，其中M=CeilAlign(CeilDiv(H,32),2)，NUM_ROWS*K的前availableIdxNum行为有效数据。</li>
+        <li>MXFP8量化场景下（quantMode为2、3、16、17），输出FLOAT8_E8M0类型，shape为[NUM_ROWS*K, M]，其中M=CeilAlign(CeilDiv(H,32),2)，NUM_ROWS*K的前availableIdxNum行为有效数据。</li>
         <li>按照PERTOKEN模式量化到HIFLOAT8场景下，输出FLOAT32类型，Shape为[NUM_ROWS*K]。</li>
         <li>MXFP4量化场景下，输出FLOAT8_E8M0类型，Shape为[NUM_ROWS*K, M, 2]，其中M=CeilDiv(H, 64)，NUM_ROWS*K的前availableIdxNum行为有效数据。</li>
         <li>FP8 PerGroup量化场景下（quantMode为4、5、14、15），输出FLOAT32类型，Shape为[NUM_ROWS*K, CeilDiv(H, 128)]，NUM_ROWS*K的前availableIdxNum行为有效数据。</li>

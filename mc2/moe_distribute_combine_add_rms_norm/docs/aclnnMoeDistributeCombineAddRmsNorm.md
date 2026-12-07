@@ -118,7 +118,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <tr>
     <td>expandX</td>
     <td>输入</td>
-    <td>根据expertIds进行扩展过的token特征。</td>
+    <td>根据expertIds扩展过的token特征。</td>
     <td>要求为2D Tensor，shape为(A, H)。</td>
     <td>BFLOAT16</td>
     <td>ND</td>
@@ -358,7 +358,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <tr>
     <td>globalBs</td>
     <td>输入</td>
-    <td>EP域全局的batch size大小。</td>
+    <td>EP域全局的batch size。</td>
     <td><ul><li>各rank Bs一致时，globalBs = Bs * epWorldSize或0。</li><li>各rank Bs不一致时，globalBs = maxBs * epWorldSize（maxBs为单卡Bs最大值）。</li></ul></td>
     <td>INT64</td>
     <td>ND</td>
@@ -500,7 +500,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <tr>
     <td class="merged-cell" rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>
     <td class="merged-cell" rowspan="2">561002</td>
-    <td>1. 输入和输出的shape不在支持的范围内；</td>
+    <td>1. 输入和输出的shape不在支持的范围内。</td>
     </tr>
     <tr>
     <td>2. 参数的取值不在支持的范围内。</td>
@@ -601,7 +601,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-    ```Cpp
+    ```cpp
     #include <thread>
     #include <iostream>
     #include <string>

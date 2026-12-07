@@ -28,9 +28,9 @@
 - 支持以下场景：
   - 场景一（prefill场景 — 固定batch）：
 
-    ```Cpp
+    ```cpp
     x: [batch, seqLen, dim]
-    weight: [K,dim]，其中K∈{2,3,4}
+    weight: [K,dim],其中K∈{2,3,4}
     convStatesRef: [numCacheLines, stateLen, dim]
     biasOptional: [dim] 或 nullptr
     queryStartLocOptional: [batch+1] 或 nullptr
@@ -48,9 +48,9 @@
 
   - 场景二（prefill场景 — 变长序列）：
 
-    ```Cpp
+    ```cpp
     x: [cuSeqLen, dim]
-    weight: [K, dim]，其中K∈{2,3,4}
+    weight: [K, dim],其中K∈{2,3,4}
     convStatesRef: [numCacheLines, stateLen, dim]
     biasOptional: [dim] 或 nullptr
     queryStartLocOptional: [batch+1] （必须提供）
@@ -144,7 +144,7 @@ aclnnStatus aclnnCausalConv1dFn(
       <td>x（aclTensor*）</td>
       <td>输入</td>
       <td>计算公式中的x，代表输入序列。</td>
-      <td><ul><li>不支持空tensor。</li><li>prefill固定batch场景：shape为[batch, seqLen, dim]。</li><li>prefill变长场景：shape为[cuSeqLen, dim]。</li></ul></td>
+      <td><ul><li>不支持空Tensor。</li><li>prefill固定batch场景：shape为[batch, seqLen, dim]。</li><li>prefill变长场景：shape为[cuSeqLen, dim]。</li></ul></td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
       <td>2-3</td>
@@ -154,7 +154,7 @@ aclnnStatus aclnnCausalConv1dFn(
       <td>weight（aclTensor*）</td>
       <td>输入</td>
       <td>计算公式中的w，代表因果一维卷积核。</td>
-      <td><ul><li>不支持空tensor。</li><li>shape为[K, dim]，K∈{2,3,4}。</li></ul></td>
+      <td><ul><li>不支持空Tensor。</li><li>shape为[K, dim]，K∈{2,3,4}。</li></ul></td>
       <td>数据类型与x一致</td>
       <td>ND</td>
       <td>2</td>
@@ -164,7 +164,7 @@ aclnnStatus aclnnCausalConv1dFn(
       <td>convStatesRef（aclTensor*）</td>
       <td>输入/输出</td>
       <td>缓存状态张量，存储各序列的历史token数据，各序列计算完成后原地更新为最新状态。</td>
-      <td><ul><li>不支持空tensor。</li><li>shape为[numCacheLines, stateLen, dim]。</li><li>stateLen ≥ K-1。</li><li>numCacheLines ≥ batch（未提供cacheIndices时）。</li><li>每次调用后，算子将最新状态写回此张量。</li></ul></td>
+      <td><ul><li>不支持空Tensor。</li><li>shape为[numCacheLines, stateLen, dim]。</li><li>stateLen ≥ K-1。</li><li>numCacheLines ≥ batch（未提供cacheIndices时）。</li><li>每次调用后，算子将最新状态写回此张量。</li></ul></td>
       <td>数据类型与x一致</td>
       <td>ND</td>
       <td>3</td>

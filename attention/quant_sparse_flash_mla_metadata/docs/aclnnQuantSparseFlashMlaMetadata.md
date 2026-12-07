@@ -311,7 +311,7 @@ aclnnStatus aclnnQuantSparseFlashMlaMetadata(
       <td>cmpRatio（int64_t）</td>
       <td>输入</td>
       <td>表示对cmpKvOptional的压缩率。仅当hasCmpKv为true时生效。</td>
-      <td><ul><li>当前支持1到128。</li><li>建议值1，表示无压缩。</li></ul></td>
+      <td><ul><li>当前支持1到128。</li><li>建议值为1，表示无压缩。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>

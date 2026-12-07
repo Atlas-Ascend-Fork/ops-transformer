@@ -120,7 +120,7 @@ aclnnStatus aclnnIncreFlashAttention(
         <td>key</td>
         <td>输入</td>
         <td>公式中的输入K。</td>
-        <td>key、value中对应tensor的shape需要完全一致。</td>
+        <td>key、value中对应Tensor的shape需要完全一致。</td>
         <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
         <td><ul><li>(B, N, S, D)</li><li>(B, S, N, D)</li><li>(B, S, H)</li></ul></td>
@@ -130,7 +130,7 @@ aclnnStatus aclnnIncreFlashAttention(
         <td>value</td>
         <td>输入</td>
         <td>公式中的输入V。</td>
-        <td>key、value中对应tensor的shape需要完全一致。</td>
+        <td>key、value中对应Tensor的shape需要完全一致。</td>
         <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
         <td><ul><li>(B, N, S, D)</li><li>(B, S, N, D)</li><li>(B, S, H)</li></ul></td>
@@ -150,7 +150,7 @@ aclnnStatus aclnnIncreFlashAttention(
         <td>attenMask</td>
         <td>输入</td>
         <td>attention掩码矩阵。</td>
-        <td><ul><li>支持空Tensor</li><li>当attenMask数据类型取INT8、UINT8时，其tensor中的值需要为0或1。</li><li>B须与query的batch大小一致。同一batch内所有head共享掩码，不支持逐head掩码。</li></ul></td>
+        <td><ul><li>支持空Tensor</li><li>当attenMask数据类型取INT8、UINT8时，其Tensor中的值需要为0或1。</li><li>B须与query的batch大小一致。同一batch内所有head共享掩码，不支持逐head掩码。</li></ul></td>
         <td>BOOL、INT8、UINT8</td>
         <td>ND</td>
         <td><ul><li>(B, S)</li><li>(B, 1, S)</li><li>(B, 1, 1, S)</li></ul></td>
@@ -334,10 +334,10 @@ aclnnStatus aclnnIncreFlashAttention(
   - 支持key、value的S轴小于等于65536。
   - query、key、value和attentionOut数据类型仅支持FLOAT16。
   - numKeyValueHeads仅支持取值0。
-- 非连续场景下，参数key、value的tensorlist中tensor的个数等于query的B（由于tensorlist限制，非连续场景下B需要小于等于256）。shape除S外需要完全一致，且batch只能为1。
+- 非连续场景下，参数key、value的tensorlist中Tensor的个数等于query的B（由于tensorlist限制，非连续场景下B需要小于等于256）。shape除S外需要完全一致，且batch只能为1。
 - 参数query中的N和numHeads值相等，key、value的N和numKeyValueHeads值相等，并且numHeads是numKeyValueHeads的倍数关系。
 - 仅支持query的S轴等于1。
-- 当attenMask数据类型取INT8、UINT8时，其tensor中的值需要为0或1。
+- 当attenMask数据类型取INT8、UINT8时，其Tensor中的值需要为0或1。
 
 ## 调用示例
 

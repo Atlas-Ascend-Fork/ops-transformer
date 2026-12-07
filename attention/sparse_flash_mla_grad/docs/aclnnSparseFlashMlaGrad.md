@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- **接口功能**：计算`SparseFlashMla`训练场景下注意力的反向输出，支持Sliding Window Attention、Compressed Attention、Sparse Compressed Attention，以及Atlas A2系列产品、Atlas A3系列产品上对 `ori_kv` 的 Topk 稀疏。
+- **接口功能**：计算`SparseFlashMla`训练场景下注意力的反向输出，支持Sliding Window Attention、Compressed Attention、Sparse Compressed Attention，以及Atlas A2系列产品、Atlas A3系列产品上对 `ori_kv` 的Topk稀疏。
 
 - **计算公式**：
 
@@ -48,7 +48,7 @@
     * 当cmp_ratio = 4 (SCFA)：
 
     $$
-    selectedKv\text{ }=concat(oriKv, \text{ }Gather \left( cmpkv,topkIndices \left[ i \left]  \left)) ,\text{ }0\text{ } < =i < \text{ }selectBlockCount\right. \right. \right. \right.
+    selectedKv\text{ }=concat(oriKv, \text{ }Gather \left( cmpkv,topkIndices \left[ i \left] \left)) ,\text{ }0\text{ } < =i < \text{ }selectBlockCount\right. \right. \right. \right.
     $$
 
     * else (CFA):
@@ -74,11 +74,11 @@
     阶段三：计算dQ、dKV、dSinks
 
     $$
-    dQ = dS \text{ } @ \text{ } selectedKv \text{ }  \cdot \text{ } scale
+    dQ = dS \text{ } @ \text{ } selectedKv \text{ } \cdot \text{ } scale
     $$
 
     $$
-    dKV = dS^{{T}} \text{ } @ \text{ } Q \text{ } \cdot \text{ } scale + P^{{T}}  @ \text{ } dO
+    dKV = dS^{{T}} \text{ } @ \text{ } Q \text{ } \cdot \text{ } scale + P^{{T}} @ \text{ } dO
     $$
 
     $$
@@ -238,7 +238,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>输入</td>
             <td>经过Compressor压缩后的K(V)。</td>
             <td>
-            支持空tensor。为空且oriSparseIndicesOptional为空时按SWA计算；为空且 oriSparseIndicesOptional 非空、oriMaskMode=0 时按 ori sparse 计算。ori sparse 不能与非空 cmpKvOptional 同时使用。
+            支持空Tensor。为空且oriSparseIndicesOptional为空时按SWA计算；为空且oriSparseIndicesOptional非空、oriMaskMode=0时按ori sparse计算。ori sparse不能与非空cmpKvOptional同时使用。
             </td>
             <td>BFLOAT16、FLOAT16</td>
             <td>ND</td>
@@ -264,7 +264,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>输入</td>
             <td>稀疏场景下选择的cmpKvOptional中权重较高的注意力索引。</td>
             <td>
-            支持空tensor：
+            支持空Tensor：
             <ul>
                 <li>若此时cmpKvOptional非空则按CFA场景计算。</li>
                 <li>若此时cmpKvOptional为空则按SWA场景计算。</li>
@@ -643,7 +643,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <tr>
                 <td>ACLNN_ERR_RUNTIME_ERROR</td>
                 <td>361001</td>
-                <td>API内部调用NPU runtime的接口异常。</td>
+                <td>API内部调用NPU Runtime的接口异常。</td>
             </tr>
             <tr>
                 <td>ACLNN_ERR_INNER_TILING_ERROR</td>
@@ -805,7 +805,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
   - 参数oriMaskMode的支持情况：
 
     <!-- npu="A3,910b" id12 -->
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：SWA、CFA、SCFA的oriMaskMode支持4；ori sparse 的 oriMaskMode 支持 0。
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：SWA、CFA、SCFA的oriMaskMode支持4；ori sparse的oriMaskMode支持0。
     <!-- end id12 -->
     <!-- npu="950" id13 -->
     - <term>Ascend 950PR&950DT系列产品</term>：oriMaskMode支持0、3、4。

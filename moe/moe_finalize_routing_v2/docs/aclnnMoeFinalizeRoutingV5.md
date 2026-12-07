@@ -29,7 +29,7 @@
 输入为FLOAT16、BFLOAT16、FLOAT32时：
 
 $$
-\begin{aligned} &\mathrm{expertId} = \mathrm{expertIdx}[i,k] \\ &\text{if } \mathrm{expertId} \in \mathrm{zero\_expert\_range}:\\&\quad \text{skip}; \\&\text{elif } \mathrm{expertId} \in \mathrm{copy\_expert\_range}: \\ &\quad x = x[i] \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_{\mathrm{expertId},j}\right) \\ &\text{elif } \mathrm{expertId} \in \mathrm{constant\_expert\_range}: \\&\quad x = \alpha_1 \cdot x[i] + \alpha_2 \cdot v \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_\mathrm{expertId},j\right) \\ &\text{else}: \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=0}^{K}\mathrm{scales}_{i,k} \cdot\big(\mathrm{expandedX}_{\mathrm{expandedRowIdx}_{i\cdot K+k},j} + \mathrm{bias}_{\mathrm{expertid}_{i\cdot K+k},j}\big) \end{aligned}
+\begin{aligned} &\mathrm{expertId} = \mathrm{expertIdx}[i,k] \\ &\text{if } \mathrm{expertId} \in \mathrm{zero\_expert\_range}:\\&\quad \text{skip}; \\&\text{elif } \mathrm{expertId} \in \mathrm{copy\_expert\_range}: \\ &\quad x = x[i] \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_{\mathrm{expertId},j}\right) \\ &\text{elif } \mathrm{expertId} \in \mathrm{constant\_expert\_range}: \\&\quad x = \alpha_1 \cdot x[i] + \alpha_2 \cdot v \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_\mathrm{expertId},j\right) \\ &\text{else}: \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=0}^{K}\mathrm{scales}_{i,k} \cdot\big(\mathrm{expandedX}_{\mathrm{expandedRowIdx}_{i\cdot K+k},j} + \mathrm{bias}_{\mathrm{expertId}_{i\cdot K+k},j}\big) \end{aligned}
 $$
 
 量化输入的反量化计算公式（t为逻辑路由序号t = i*K+k，r = expandedRowIdx[t] 为物理行号，j为逻辑列，X表示按输入格式解码：FLOAT4_E2M1按E2M1、FLOAT8_E4M3FN/FLOAT8_E5M2按对应FP8格式，S(r,q) 为expandedXScaleOptional中第r行第q个32元素块的E8M0系数）：
@@ -129,7 +129,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输入</td>
     <td>公式中的x1，表示第一个共享专家。</td>
     <td>-</td>
-    <td>与expandedX一致。 输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
+    <td>与expandedX一致。输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
     <td>ND</td>
     <td>与out一致。</td>
     <td>√</td>
@@ -139,7 +139,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输入</td>
     <td>公式中的x2，表示第二个共享专家。</td>
     <td>-</td>
-    <td>与expandedX一致。 输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
+    <td>与expandedX一致。输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
     <td>ND</td>
     <td>与out一致。</td>
     <td>√</td>
@@ -149,7 +149,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输入</td>
     <td>公式中的bias，表示偏置量。</td>
     <td>-</td>
-    <td>与expandedX一致。 输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
+    <td>与expandedX一致。输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
     <td>ND</td>
     <td>(E, H)</td>
     <td>√</td>
@@ -227,7 +227,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
   <tr>
     <td>dropPadMode(int64_t)</td>
     <td>输入</td>
-    <td>表示是否支持丢弃模式，expandedRowIdx的排列方式。</td>
+    <td>表示是否支持丢弃模式，以及expandedRowIdx的排列方式。</td>
     <td>取值范围为[0, 3]。</td>
     <td>-</td>
     <td>-</td>
@@ -268,7 +268,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>k(int64_t)</td>
     <td>输入</td>
     <td>表示每个token选出的top-K专家个数。</td>
-    <td>expandedX为非量化类型且scalesOptional不为空时，若k>1则校验k必须与scalesOptional的shape第二维一致；scalesOptional为空时，直接使用k推导输出shape。 输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时，k为必填项且必须大于0，NUM_ROWS由索引长度除以k得到，不从反量化系数形状推导K。</td>
+    <td>expandedX为非量化类型且scalesOptional不为空时，若k>1则校验k必须与scalesOptional的shape第二维一致；scalesOptional为空时，直接使用k推导输出shape。输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时，k为必填项且必须大于0，NUM_ROWS由索引长度除以k得到，不从反量化系数形状推导K。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -279,7 +279,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <td>输出</td>
     <td>公式中的输出。</td>
     <td>-</td>
-    <td>与expandedX一致。 输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
+    <td>与expandedX一致。输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16。</td>
     <td>ND</td>
     <td>(NUM_ROWS, H)</td>
     <td>×</td>
@@ -358,10 +358,10 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     <tr>
     <td rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>
     <td rowspan="2">561002</td>
-    <td>多个输入tensor之间的shape信息不匹配。</td>
+    <td>多个输入Tensor之间的shape信息不匹配。</td>
     </tr>
     <tr>
-    <td>输入属性和输入tensor之间的shape信息不匹配。</td>
+    <td>输入属性和输入Tensor之间的shape信息不匹配。</td>
     </tr>
   </tbody></table>
 
@@ -414,9 +414,9 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     - aclnnMoeFinalizeRoutingV5默认确定性实现。
 
 2. NUM\_ROWS：表示行数；
-    - K：表示从总的专家E中选出K个专家；
-    - H：表示hidden size，即每个token序列长度，为列数；
-    - E：表示expert num，即专家数，E需要大于等于K；
+    - K：表示从总的专家E中选出K个专家。
+    - H：表示hidden size，即每个token序列长度，为列数。
+    - E：表示expert num，即专家数，E需要大于等于K。
     - C：表示expert capacity，即专家处理token数量的能力阈值。
 
 3. expandedRowIdx：输入为非量化类型时，当dropPadMode参数值为0、2时，Tensor中的值取值范围是[0,NUM_ROWS * K-1]；当dropPadMode参数值为1、3时，Tensor中的值取值范围是[-1, E \* C - 1]。
@@ -450,7 +450,6 @@ aclnnStatus aclnnMoeFinalizeRoutingV5(
     - expandedXScaleOptional为 `(R, CeilAlign(CeilDiv(H, 32), 2))`（R为expandedX物理行数：dropless 2D为dim0，drop/pad 3D为E*C），数据与scale同物理行（与moe_init_routing_v3的MXFP8 scale输出布局一致），每行scale对应一行中32个连续元素，末尾不足32的块单独占一个scale；R小于NUM_ROWS*K时，指向超出R的路由整路跳过。
     - k必须大于0，索引长度必须能被k整除，NUM_ROWS由索引长度除以k得到。dropPadMode为0/1时按 `expandedRowIdx[i+t*NUM_ROWS]` 取索引，为2/3时按 `expandedRowIdx[i*K+t]` 取索引；无效路由整路跳过，包括bias。
     - x1Optional/x2Optional为 `(NUM_ROWS,H)`，biasOptional为 `(E,H)`，均使用BFLOAT16。biasOptional依赖INT32的expertIdxOptional `(NUM_ROWS,K)`，有效专家索引在 `[0,E)`。out为连续ND Tensor，shape为 `(NUM_ROWS,H)`，固定输出BFLOAT16。
-
 
 ## 调用示例
 

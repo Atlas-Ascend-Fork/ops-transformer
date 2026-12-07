@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：Engram n-gram hash 索引计算。对每层 `l`、每个 token `t`、每个输出列 `c`，按 n-gram 长度逐级计算 int64 多项式 hash 并取模 vocab，加上 embedding 表偏移，输出 INT32 索引。
+- 接口功能：Engram n-gram hash索引计算。对每层 `l`、每个 token `t`、每个输出列 `c`，按 n-gram 长度逐级计算 int64 多项式 hash 并取模 vocab，加上 embedding 表偏移，输出 INT32 索引。
 
 - 计算公式（对每个输出元素 `[l, t, c]`，`last = c / tables + 1`，`tb = c % tables`）：
 
@@ -36,7 +36,7 @@
   \end{aligned}
   $$
 
-  hash 中间量为 int64（乘积可达 2^62），`%` 为截断取模（truncmod），余数为负时加 `V` 修正。
+  hash中间量为 int64（乘积可达 2^62），`%` 为截断取模（truncmod），余数为负时加 `V` 修正。
 
 - 示例：
 
@@ -140,10 +140,10 @@ aclnnStatus aclnnEngramHash(
 ## 约束说明
 
 - 确定性计算：默认确定性实现。
-- dtype 固定：ngram_token_ids INT32、multipliers INT64、vocab_sizes INT32、offsets INT32，输出 INT32。
-- ngram_token_ids 必须为二维 `[num_tokens, max_ngram_size]` 且 max_ngram_size ≥ 2；vocab_sizes 必须为三维 `[num_ngram_layers, max_ngram_size - 1, num_embed_table_per_ngram]` 且 num_ngram_layers ≥ 1、num_embed_table_per_ngram ≥ 1；multipliers shape 须为 `[num_ngram_layers, max_ngram_size]`；offsets shape 须为 `[num_ngram_layers, (max_ngram_size - 1) * num_embed_table_per_ngram]`。
-- 无 num_tokens 规模上限：tileTokens 随规模自适应。
-- max_ngram_size 有上限，需要能满足全载 SIMT 的 UB 窗口。
+- dtype固定：ngram_token_ids INT32、multipliers INT64、vocab_sizes INT32、offsets INT32，输出 INT32。
+- ngram_token_ids必须为二维 `[num_tokens, max_ngram_size]` 且 max_ngram_size ≥ 2；vocab_sizes 必须为三维 `[num_ngram_layers, max_ngram_size - 1, num_embed_table_per_ngram]` 且 num_ngram_layers ≥ 1、num_embed_table_per_ngram ≥ 1；multipliers shape 须为 `[num_ngram_layers, max_ngram_size]`；offsets shape 须为 `[num_ngram_layers, (max_ngram_size - 1) * num_embed_table_per_ngram]`。
+- 无num_tokens规模上限：tileTokens 随规模自适应。
+- max_ngram_size有上限，需要能满足全载 SIMT 的 UB 窗口。
 
 ## 调用示例
 

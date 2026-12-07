@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：完成MoE（Mixture of Experts）门控Top-K选择的反向梯度计算。该算子是aclnnMoeGatingTopK的反向算子，根据前向算子输出的归一化得分（xNorm）、上游梯度（gradY）和专家索引（expertIdx），计算输入得分矩阵的梯度（gradX）。支持softmax模式（normType=0）、sigmoid模式（normType=1，恒归一化）和sigmoid模式（normType=3，是否归一化由renorm属性决定）。
+- 接口功能：完成MoE（Mixture of Experts）门控Top-K选择的反向梯度计算。该算子是aclnnMoeGatingTopK的反向算子，根据前向算子输出的归一化得分（xNorm）、上游梯度（gradY）和专家索引（expertIdx），计算输入得分矩阵的梯度（gradX），支持softmax模式（normType=0）、sigmoid模式（normType=1，恒归一化）和sigmoid模式（normType=3，是否归一化由renorm属性决定）。
 - 计算公式：
 
   1. 缩放梯度

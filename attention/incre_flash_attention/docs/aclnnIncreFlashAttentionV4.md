@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：兼容（[aclnnIncreFlashAttentionV3](aclnnIncreFlashAttentionV3.md)）接口功能，在其基础上新增**kv左Padding特性。**
+- 接口功能：兼容（[aclnnIncreFlashAttentionV3](aclnnIncreFlashAttentionV3.md)）接口功能，在其基础上新增**kv左padding特性。**
 
   对于自回归（Auto-regressive）的语言模型，随着新词的生成，推理输入长度不断增大。在原来全量推理的基础上**实现增量推理**，query的S轴固定为1，key和value是经过KV Cache后，将之前推理过的state信息，叠加在一起，每个Batch对应S轴的实际长度可能不一样，输入的数据是经过padding后的固定长度数据。
 
@@ -262,7 +262,7 @@ aclnnStatus aclnnIncreFlashAttentionV4(
         <tr>
         <td>kvPaddingSize</td>
         <td>输入</td>
-        <td>表示每个Batch对应的KV左padding长度，单位为token个数。该参数仅支持非Page Attention的连续KV场景；取值小于0时按0处理。</td>
+        <td>表示每个Batch对应的kv左padding长度，单位为token个数。该参数仅支持非page attention的连续KV场景；取值小于0时按0处理。</td>
         <td>支持空Tensor。</td>
         <td>INT64</td>
         <td>-</td>
@@ -393,7 +393,7 @@ aclnnStatus aclnnIncreFlashAttentionV4(
     <tr>
       <td>ACLNN_ERR_RUNTIME_ERROR</td>
       <td>361001</td>
-      <td>API内部调用npu runtime的接口异常。</td>
+      <td>API内部调用NPU runtime的接口异常。</td>
     </tr>
   </tbody>
   </table>
@@ -489,7 +489,7 @@ aclnnStatus aclnnIncreFlashAttentionV4(
   - 开启pseShift，例如pseShift shape为(B, N, 1, S)。
 
 - kv左padding场景：
-  - 需要与actualSeqLengths参数一起开启；仅支持非Page Attention的连续KV场景。Page Attention场景不支持kv左padding。
+  - 需要与actualSeqLengths参数一起开启；仅支持非page attention的连续KV场景。page attention场景不支持kv左padding。
   - kvPaddingSize小于0时按0处理；KV搬运区间为[Smax - kvPaddingSize - actualSeqLengths, Smax - kvPaddingSize)。
 
 ## 调用示例

@@ -85,7 +85,7 @@
       \end{aligned}
       $$
 
-  - 残差连接反向（H_res，其中 H\_res\_2 即 H\_res\_1 的 [B,S,N,N] 视图形式）：
+  - 残差连接反向（H_res，其中H\_res\_2即H\_res\_1的[B,S,N,N]视图形式）：
     - 正向公式：
 
       $$
@@ -352,7 +352,7 @@ aclnnStatus aclnnMhcPreBackwardV2(
             <td>gammaOptional（aclTensor*）</td>
             <td>可选输入</td>
             <td>RMSNorm的缩放系数gamma。</td>
-            <td><ul><li>不支持空Tensor。</li><li>如果传入nullptr，则表示全1的tensor。</li><li>shape为(N, D)。其中，N与`x`的N保持一致；D与`x`的D保持一致。</li></ul></td>
+            <td><ul><li>不支持空Tensor。</li><li>如果传入nullptr，则表示全1的Tensor。</li><li>shape为(N, D)。其中，N与`x`的N保持一致；D与`x`的D保持一致。</li></ul></td>
             <td>FLOAT32</td>
             <td>ND</td>
             <td>2</td>
@@ -362,7 +362,7 @@ aclnnStatus aclnnMhcPreBackwardV2(
             <td>gradXPostOptional（aclTensor*）</td>
             <td>可选输入</td>
             <td>post反向输出的gradX。</td>
-            <td><ul><li>不支持空Tensor。</li><li>如果传入nullptr，则表示全0的tensor。</li><li>shape为(B, S, N, D)、(T, N, D)。其中，B与`x`的B保持一致；S与`x`的S保持一致；T=B*S；N与`x`的N保持一致；D与`x`的D保持一致。</li></ul></td>
+            <td><ul><li>不支持空Tensor。</li><li>如果传入nullptr，则表示全0的Tensor。</li><li>shape为(B, S, N, D)、(T, N, D)。其中，B与`x`的B保持一致；S与`x`的S保持一致；T=B*S；N与`x`的N保持一致；D与`x`的D保持一致。</li></ul></td>
             <td>BFLOAT16、FLOAT16</td>
             <td>ND</td>
             <td>3-4</td>
@@ -373,7 +373,7 @@ aclnnStatus aclnnMhcPreBackwardV2(
             <td>可选输入</td>
             <td>hPre的sigmoid后的eps参数。</td>
             <td>
-           <li>建议值为1e-6</li>
+           <li>建议值为1e-6。</li>
             </td>
             <td>FLOAT32</td>
             <td>-</td>
@@ -404,7 +404,7 @@ aclnnStatus aclnnMhcPreBackwardV2(
             <td>gradPhi（aclTensor*）</td>
             <td>输出</td>
             <td>phi对应的梯度。</td>
-            <td><ul><li>不支持空Tensor。</li><li>与输入phi的维度保持一致。</li><li>shape为(2N+N*N, N*D)或(2N+N!, N*D)。其中，N与`x`的N保持一致；D与`x`的D保持一致。与`phi`的shape保持一致。</li></ul></td>
+            <td><ul><li>不支持空Tensor。</li><li>与输入phi的维度保持一致。</li><li>shape为(2N+N*N, N*D)或(2N+N!, N*D)。其中，N与`x`的N保持一致；D与`x`的D保持一致，与`phi`的shape保持一致。</li></ul></td>
             <td>FLOAT32</td>
             <td>ND</td>
             <td>2</td>
@@ -424,7 +424,7 @@ aclnnStatus aclnnMhcPreBackwardV2(
             <td>gradBias（aclTensor*）</td>
             <td>输出</td>
             <td>bias对应的梯度。</td>
-            <td><ul><li>不支持空Tensor。</li><li>shape为(2N+N*N)或(2N+N!)。与`phi`的第0维（fusionSize）保持一致。</li></ul></td>
+            <td><ul><li>不支持空Tensor。</li><li>shape为(2N+N*N)或(2N+N!)，与`phi`的第0维（fusionSize）保持一致。</li></ul></td>
             <td>FLOAT32</td>
             <td>ND</td>
             <td>1</td>
@@ -504,7 +504,7 @@ aclnnStatus aclnnMhcPreBackwardV2(
             <tr>
                 <td>ACLNN_ERR_RUNTIME_ERROR</td>
                 <td>361001</td>
-                <td>API内部调用NPU runtime的接口异常。</td>
+                <td>API内部调用NPU Runtime的接口异常。</td>
             </tr>
         </tbody>
     </table>

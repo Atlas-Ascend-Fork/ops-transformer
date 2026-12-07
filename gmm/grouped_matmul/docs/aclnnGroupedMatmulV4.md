@@ -619,12 +619,12 @@ aclnnStatus aclnnGroupedMatmulV4(
       - x不支持转置
       - x仅支持2维Tensor，Shape为（M，K）
       - weight仅支持3维Tensor，Shape为（E，K，N）或（E，N，K）
-      - 如果需要启用定轴算法以优化性能，需同时满足以下输入形状与参数配置条件。：
+      - 如果需要启用定轴算法以优化性能，需同时满足以下输入形状与参数配置条件：
         * 输入形状条件（满足任意一组即可）。
 
-          x的shape为(M, 7168),weight的shape为(7168, 4096).
+          x的shape为(M, 7168)，weight的shape为(7168, 4096)。
 
-          x的shape为(M, 2048),weight的shape为(2048, 7168).
+          x的shape为(M, 2048)，weight的shape为(2048, 7168)。
         * 参数配置条件。
 
           tuningConfigOptional的第一个元素：设为大于128且小于512。
@@ -664,7 +664,7 @@ aclnnStatus aclnnGroupedMatmulV4(
         - 该场景下，各个专家处理的token数的预期值大于n/4时，即tuningConfigOptional中第一个值大于n/4时，通常会取得更好的性能，此时显存占用会增加$g\times k \times n$字节（其中g为matmul组数即分组数）。
       - offset不为空时
         - scale为pergroup与perchannel离线融合后的结果，shape要求为$[E, quantGroupNum, N]$。其中 $quantGroupNum = k \div quantGroupSize$，当前支持quantGroupSize=64/128/256。
-        - 该场景下offsetOptional不为空。非对称量化offsetOptional为计算过程中离线计算辅助结果，即$antiquantOffset \times scale$，shape要求为$[E, quantGroupNum, N]$，dtype为FLOAT32。
+        - 该场景下offsetOptional不为空。非对称量化offsetOptional为计算过程中离线计算的辅助结果，即$antiquantOffset \times scale$，shape要求为$[E, quantGroupNum, N]$，dtype为FLOAT32。
         - 该场景不支持使能tuningConfigOptional第二位。
       - tuningConfigOptional数组第二个元素可置1，以开启A8W4场景中weight的特殊格式模板，以优化算子性能（性能优势的shape范围参考：K >= 2048 && N >= 2048）。需要说明的是，该模板要求weight的shape为（E，N，K），然后再对其进行ND2NZ转换后作为算子输入。
     </details>
@@ -685,7 +685,7 @@ aclnnStatus aclnnGroupedMatmulV4(
 
       除[公共约束](#公共约束)外，a16w4场景其余约束如下：
       - x不支持转置
-      - 仅支持GroupType=-1、0，actType=0，groupListType=0/1
+      - 仅支持groupType=-1、0，actType=0，groupListType=0/1
       - weight中每一组tensor的最后一维大小都应是偶数，最后一维指weight不转置时$weight_i$的N轴或当weight转置时$weight_i$的K轴。
       - 对称量化支持perchannel和pergroup量化模式，若为pergroup，pergroup数G或$G_i$必须要能整除对应的$k_i$。
       - 非对称量化仅支持perchannel模式。
@@ -718,7 +718,7 @@ aclnnStatus aclnnGroupedMatmulV4(
 
       除[公共约束](#公共约束)外，a16w8场景其余约束如下：
       - x不支持转置
-      - 仅支持GroupType=-1、0，actType=0，groupListType=0/1
+      - 仅支持groupType=-1、0，actType=0，groupListType=0/1
       - 仅支持perchannel量化模式。
       - 若weight为多tensor，定义pergroup长度$s_i = k_i / G_i$，要求所有$s_i(i=1,2,...g)$都相等。
       - 伪量化参数antiquantScaleOptional和antiquantOffsetOptional的shape要满足下表（其中g为matmul组数）：
@@ -770,7 +770,7 @@ aclnnStatus aclnnGroupedMatmulV4(
     - **约束说明**
 
       除[公共约束](#公共约束)外，非量化场景其余约束如下：
-      - 支持GroupType=-1、0、2，actType=0，groupListType=0/1/2
+      - 支持groupType=-1、0、2，actType=0，groupListType=0/1/2
     </details>
 
     <a id="groupType-constraints"></a>
@@ -785,11 +785,11 @@ aclnnStatus aclnnGroupedMatmulV4(
       | groupType | x tensor数 | weight tensor数 | y tensor数 | splitItem| groupListOptional | 转置 | 其余场景限制 |
       |:---------:|:-------:|:-------:|:-------:|:--------:|:------------------|:--------| :-------|
       | -1 | 多个|多个|多个 | 0/1 | groupListOptional必须传空 | 1）x不支持转置。<br> 2）支持weight转置，但weight的tensorList中每个tensor是否转置需保持统一| x中tensor要求维度一致，支持2维，weight中tensor需为2维，y中tensor维度和x保持一致 |
-      | 0 | 单个|单个|单个 | 2/3 | 1）必须传groupListOptional。<br> 2）当groupListType为0时，最后一个值应小于等于x中tensor的第一维。当groupListType为1时，数值的总和应小于等于x中tensor的第一维。当groupListType为2时，第二列数值的总和应小于等于x中tensor的第一维。<br> 3）groupListOptional第1维在非量化FLOAT16/BFLOAT16且groupListType为0/1时最大支持25600，其他场景最大支持1024 |1）x不支持转置。<br> 2）支持weight转置，A8W4与A4W4场景不支持weight转置 |weight中tensor需为3维，x，y中tensor需为2维|
-      | 0 | 单个|多个|单个 | 2/3 | 1）必须传groupListOptional。<br> 2）当groupListType为0时，最后一个值应小于等于x中tensor的第一维。当groupListType为1时，数值的总和应小于等于x中tensor的第一维。当groupListType为2时，第二列数值的总和应小于等于x中tensor的第一维。<br> 3）groupListOptional在splitItem=3时第1维最大支持1024，即最多支持1024个group。splitItem=2时仍最多支持128个group|1）x不支持转置。<br> 2）支持weight转置，但weight的tensorList中每个tensor是否转置需保持统一 |1）x，weight，y中tensor需为2维。<br> 2）weight中每个tensor的N轴必须相等 |
+      | 0 | 单个|单个|单个 | 2/3 | 1）必须传groupListOptional。<br> 2）当groupListType为0时，最后一个值应小于等于x中tensor的第一维。当groupListType为1时，数值的总和应小于等于x中tensor的第一维。当groupListType为2时，第二列数值的总和应小于等于x中tensor的第一维。<br> 3）groupListOptional第1维在非量化FLOAT16/BFLOAT16且groupListType为0/1时最大支持25600，其他场景最大支持1024 |1）x不支持转置。<br> 2）支持weight转置，A8W4与A4W4场景不支持weight转置 |weight中tensor需为3维，x、y中tensor需为2维|
+      | 0 | 单个|多个|单个 | 2/3 | 1）必须传groupListOptional。<br> 2）当groupListType为0时，最后一个值应小于等于x中tensor的第一维。当groupListType为1时，数值的总和应小于等于x中tensor的第一维。当groupListType为2时，第二列数值的总和应小于等于x中tensor的第一维。<br> 3）groupListOptional在splitItem=3时第1维最大支持1024，即最多支持1024个group。splitItem=2时仍最多支持128个group|1）x不支持转置。<br> 2）支持weight转置，但weight的tensorList中每个tensor是否转置需保持统一 |1）x、weight、y中tensor需为2维。<br> 2）weight中每个tensor的N轴必须相等 |
       | 0 | 多个|多个|单个 | 2/3 | 1）groupListOptional可选。<br> 2）若传入groupListOptional，当groupListType为0时，groupListOptional的差值需与x中tensor的第一维一一对应。当groupListType为1时，groupListOptional的数值需与x中tensor的第一维一一对应。当groupListType为2时，groupListOptional第二列的数值需与x中tensor的第一维一一对应。<br> 3）groupListOptional第1维最大支持128，即最多支持128个group |1）x不支持转置。<br> 2）支持weight转置，但weight的tensorList中每个tensor是否转置需保持统一|1）x，weight，y中tensor需为2维。<br> 2）weight中每个tensor的N轴必须相等 |
-      | 2 | 单个|单个|单个 | 2/3 | 1）必须传groupListOptional。<br> 2）当groupListType为0时，最后一个值应小于等于x中tensor的第二维。当groupListType为1时，数值的总和应小于等于x中tensor的第二维。当groupListType为2时，第二列数值的总和应小于等于x中tensor的第二维。<br> 3）groupListOptional第1维最大支持1024，即最多支持1024个group | 1）x必须转置。<br> 2）weight不能转置 |1）x，weight中tensor需为2维，y中tensor需为3维。<br> 2）bias必须传空|
-      | 2 | 单个|多个|多个 | 0/1 | groupListOptional必须传空 | 1）x必须转置。<br> 2）weight不能转置| 1）x，weight，y中tensor需为2维。<br> 2）weight长度最大支持128，即最多支持128个group。<br> 3）原始shape中weight每个tensor的第一维之和不应超过x第一维。<br> 4）bias必须传空 |
+      | 2 | 单个|单个|单个 | 2/3 | 1）必须传groupListOptional。<br> 2）当groupListType为0时，最后一个值应小于等于x中tensor的第二维。当groupListType为1时，数值的总和应小于等于x中tensor的第二维。当groupListType为2时，第二列数值的总和应小于等于x中tensor的第二维。<br> 3）groupListOptional第1维最大支持1024，即最多支持1024个group | 1）x必须转置。<br> 2）weight不能转置 |1）x、weight中tensor需为2维，y中tensor需为3维。<br> 2）bias必须传空|
+      | 2 | 单个|多个|多个 | 0/1 | groupListOptional必须传空 | 1）x必须转置。<br> 2）weight不能转置| 1）x、weight、y中tensor需为2维。<br> 2）weight长度最大支持128，即最多支持128个group。<br> 3）原始shape中weight每个tensor的第一维之和不应超过x第一维。<br> 4）bias必须传空 |
 
     </details>
 
@@ -799,7 +799,7 @@ aclnnStatus aclnnGroupedMatmulV4(
     <summary>groupListOptional配置示例</summary>
 
     - shape信息：
-      M = 789、K=4096、N=7168、E = 9（0,2,5个专家有需要处理的token，0处理123个token，2/5处理333个token）
+      M = 789, K=4096, N=7168, E = 9 (0,2,5个专家有需要处理的token,0处理123个token,2/5处理333个token)
       X的shape是[[789, 4096]]
       W的shape是[[9, 4096, 7168]]
       Y的shape是[[789, 7168]]
@@ -839,7 +839,7 @@ aclnnStatus aclnnGroupedMatmulV4(
 
     - 以下入参为空：offsetOptional、antiquantScaleOptional、antiquantOffsetOptional、perTokenScaleOptional、activationInputOptional
 
-    - 不为空的参数支持的数据类型组合要满足下表：：
+    - 不为空的参数支持的数据类型组合要满足下表：
 
       |groupType| x       | weight  | biasOptional | scaleOptional | out     |
       |:-------:|:-------:|:-------:| :------      |:-------       | :------ |
@@ -856,7 +856,7 @@ aclnnStatus aclnnGroupedMatmulV4(
 
       |groupType| 使用场景 | shape限制 |
       |:---------:|:---------:| :------ |
-      |0/2|weight单tensor|perchannel场景：每个tensor 2维， shape为（g, N）。  pertensor场景：每个tensor 2维或1维，shape为（g, 1）或（g,），输出为INT8时不支持pertensor场景|
+      |0/2|weight单tensor|perchannel场景：每个tensor 2维，shape为（g, N）。pertensor场景：每个tensor 2维或1维，shape为（g, 1）或（g,），输出为INT8时不支持pertensor场景|
 
     </details>
 
@@ -865,7 +865,7 @@ aclnnStatus aclnnGroupedMatmulV4(
         <a id="动态量化（T-T && T-C && K-T && K-C量化）场景约束"></a>
 
       - 以下入参为空：offsetOptional、antiquantScaleOptional、antiquantOffsetOptional、activationInputOptional
-      - 不为空的参数支持的数据类型组合要满足下表：：
+      - 不为空的参数支持的数据类型组合要满足下表：
 
           |groupType| x       | weight  | biasOptional | scaleOptional |  perTokenScaleOptional |out     |
           |:-------:|:-------:|:-------:| :------      |:-------    | :------   |   :------ |
@@ -878,7 +878,7 @@ aclnnStatus aclnnGroupedMatmulV4(
 
           | groupType | 使用场景 | shape限制 |
           |:---------:|:---------:| :------ |
-          |0/2|weight单tensor|perchannel场景：每个tensor 2维，shape为（g, N）。 pertensor场景：每个tensor 2维或1维，shape为（g, 1）或（g,）|
+          |0/2|weight单tensor|perchannel场景：每个tensor 2维，shape为（g, N）。pertensor场景：每个tensor 2维或1维，shape为（g, 1）或（g,）|
 
       - perTokenScaleOptional要满足下表：
 
@@ -895,7 +895,7 @@ aclnnStatus aclnnGroupedMatmulV4(
 
     - 以下入参为空：offsetOptional、antiquantScaleOptional、antiquantOffsetOptional、activationInputOptional
     - 计算公式中量化block size为：gsM = gsN = 1，gsK = 32。MX量化是特殊的pergroup量化。
-    - 不为空的参数支持的数据类型组合要满足下表：：
+    - 不为空的参数支持的数据类型组合要满足下表：
 
         |groupType| x       | weight  | biasOptional | scaleOptional |  perTokenScaleOptional |out     |
         |:-------:|:-------:|:-------:|:-------:| :-------    | :------   | :------ |
@@ -907,7 +907,7 @@ aclnnStatus aclnnGroupedMatmulV4(
         |groupType| 使用场景 | shape限制 |
         |:---------:|:---------:| :------ |
         |0|weight单tensor|每个tensor 4维，当weight转置时，shape为(g, N, ceil(K / 64), 2)。当weight不转置时，shape为(g, ceil(K / 64), N, 2)|
-        |2|weight单tensor|每个tensor 3维，shape为((K / 64) + g, N, 2)，scale\_i起始地址偏移为((K\_0 + K\_1 + ...+ K\_{i-1})/ 64 + g\_i) *N* 2，即scale_0的起始地址偏移为0，scale_1的起始地址偏移为（K\_0 / 64 + 1）*N* 2， scale_2的起始地址偏移为((K\_0 + K\_1) / 64 + 2) *N* 2,依此类推|
+        |2|weight单tensor|每个tensor 3维，shape为((K / 64) + g, N, 2)，scale\_i起始地址偏移为((K\_0 + K\_1 + ...+ K\_{i-1})/ 64 + g\_i) *N* 2，即scale_0的起始地址偏移为0，scale_1的起始地址偏移为（K\_0 / 64 + 1）*N* 2，scale_2的起始地址偏移为((K\_0 + K\_1) / 64 + 2) *N* 2,依此类推|
 
     - perTokenScaleOptional要满足下表：
 
@@ -924,8 +924,8 @@ aclnnStatus aclnnGroupedMatmulV4(
         <a id="动态量化（G-B量化）场景约束"></a>
 
     - 以下入参为空：biasOptional、offsetOptional、antiquantScaleOptional、antiquantOffsetOptional、activationInputOptional。
-    - 计算公式量化block size为：当前仅支持gsM = 1，gsN = gsK = 128。
-    - 不为空的参数支持的数据类型组合要满足下表：：
+    - 计算公式中量化block size为：当前仅支持gsM = 1，gsN = gsK = 128。
+    - 不为空的参数支持的数据类型组合要满足下表：
 
         |groupType| x       | weight  |  scaleOptional | perTokenScaleOptional |  out     |
         |:-------:|:-------:|:-------:| :-------    | :------   | :------ |
@@ -937,14 +937,14 @@ aclnnStatus aclnnGroupedMatmulV4(
         |groupType| 使用场景 | shape限制 |
         |:---------:|:---------:| :------ |
         |0|weight单tensor|每个tensor 3维，weight转置时shape为（g, ceil(N / gsN), ceil (K / gsK)），weight非转置时shape为（g, ceil(K / gsK), ceil(N / gsN)）|
-        |2|weight单tensor|每个tensor 2维，shape为（K / gsK + g, ceil(N / gsN)），scale\_i地址偏移为（(K\_0 + K\_1 + ...+   K\_{i-1})/ gsK + g\_i）*ceil(N /  gsN)，即scale\_0的起始地址偏移为0，scale\_1的起始地址偏移为（K\_0 / gsK + 1）* ceil(N / gsN)， scale_2的起始地址偏移为((K\_0 + K\_1) / gsK + 2) * ceil(N / gsN),依此类推|
+        |2|weight单tensor|每个tensor 2维，shape为（K / gsK + g, ceil(N / gsN)），scale\_i地址偏移为（(K\_0 + K\_1 + ...+   K\_{i-1})/ gsK + g\_i）*ceil(N /  gsN)，即scale\_0的起始地址偏移为0，scale\_1的起始地址偏移为（K\_0 / gsK + 1）* ceil(N / gsN)，scale_2的起始地址偏移为((K\_0 + K\_1) / gsK + 2) * ceil(N / gsN),依此类推|
 
     - perTokenScaleOptional要满足下表：
 
         |groupType| 使用场景 | shape限制 |
         |:---------:|:---------:| :------ |
         |0|x单tensor|每个tensor 2维，shape为（M, ceil(K / gsK)）|
-        |2|x单tensor|每个tensor 2维，shape为（K / gsK + g, M），per\_token\_scale\_i地址偏移为（(K\_0 + K\_1 + ...+ K\_{i-1}) / gsK + g\_i）\* M，即per\_token\_scale\_0的起始地址偏移为0，per\_token\_scale\_1的起始地址偏移为（K\_0 / gsK + 1）\* M， per\_token\_scale\_2的起始地址偏移为((K\_0 + K\_1) / gsK + 2) * M,依此类推|
+        |2|x单tensor|每个tensor 2维，shape为（K / gsK + g, M），per\_token\_scale\_i地址偏移为（(K\_0 + K\_1 + ...+ K\_{i-1}) / gsK + g\_i）\* M，即per\_token\_scale\_0的起始地址偏移为0，per\_token\_scale\_1的起始地址偏移为（K\_0 / gsK + 1）\* M，per\_token\_scale\_2的起始地址偏移为((K\_0 + K\_1) / gsK + 2) * M,依此类推|
 
     - 动态量化特殊场景处理：
       - 在动态量化场景M分组或K分组情况下，当N等于1且scaleOptional的shape为（g, 1），weight既可以pertensor量化也可以perchannel量化时，优先选择pertensor量化模式。
@@ -1007,16 +1007,16 @@ aclnnStatus aclnnGroupedMatmulV4(
         <a id="不同groupType约束"></a>
 
     - 不同groupType支持场景：
-      - 支持场景中单表示单tensor，多表示多tensor，表示顺序为x，weight，out，例如单多单表示支持x为单tensor，weight多tensor，out单tensor的场景。
+      - 支持场景中单表示单tensor，多表示多tensor，表示顺序为x、weight、out，例如单多单表示支持x为单tensor，weight多tensor，out单tensor的场景。
 
           | groupType | 支持场景 | 场景限制 |
           |:---------:|:-------:| :------ |
-          | -1 | 多多多 |1）仅支持splitItem为0/1<br>2）非量化x，out中tensor需为2维，shape分别为（$m_i$, $k_i$）和（$m_i$, $n_i$）。伪量化场景x中tensor要求维度一致，支持2-6维，y中tensor维度和x保持一致。weight中tensor需为2维，shape为（$n_i$, $k_i$）或（$k_i$, $n_i$）。bias中tensor需为1维，shape为（$n_i$）<br>3） groupListOptional必须传空<br>4）支持weight转置，但weight的tensorList中每个tensor是否转置需保持统一<br>5）x不支持转置<br>6）仅支持非量化和伪量化  <br>7）仅支持ND进ND出 <br>|
-          | 0 | 单单单 |1）仅支持splitItem为2/3<br>2）weight中tensor需为3维，shape为（g, N, K）或（g, K, N）。x，out中tensor需为2维，shape分别为（M, K）和（M, N）。bias中tensor需为2维，shape为（g, N）<br>3）必须传groupListOptional，且当groupListType为0时，最后一个值不大于x中tensor的第一维，当groupListType为1时，数值的总和不大于x中tensor的第一维，当groupListType为2时，第二列数值的总和不大于x中tensor的第一维<br>4）groupListOptional第1维最大支持1024，即最多支持1024个group<br>5）支持x不转置，weight转置、不转置均支持<br>6）仅支持ND进ND出<br>|
-          | 0 | 单多单 |1）仅支持splitItem为2/3<br>2）必须传groupListOptional，且当groupListType为0时，最后一个值与x中tensor的第一维相等，当groupListType为1时，数值的总和与x中tensor的第一维相等，长度最大1024<br>3）x，out中tensor需为2维，shape分别为（M, K）和（M, N）。weight中tensor需为2维，shape为（N, K）或（K, N）。bias中tensor需为1维，shape为（N）<br>4）weight中每个tensor的N轴必须相等<br>5）支持weight转置，但weight的tensorList中每个tensor是否转置需保持统一<br>6）x不支持转置<br>7）仅支持非量化<br>8）仅支持ND进ND出<br> |
-          | 0 | 多多单 |1）仅支持splitItem为2<br>2）x，out中tensor需为2维， shape分别为（M, K）和（M, N）。weight中tensor需为2维，shape为（N, K）或（K, N）。bias中tensor需为1维，shape为（N）<br>3）weight中每个tensor的N轴必须相等<br>4）若传入groupListOptional，当groupListType为0时，groupListOptional的差值需与x中tensor的第一维一一对应，当groupListType为1时，groupListOptional的数值需与x中tensor的第一维一一对应，且长度最大为1024<br>5）支持weight转置，但weight的tensorList中每个tensor是否转置需保持统一<br>6）x不支持转置<br>7）仅支持非量化<br>8）仅支持ND进ND出<br> |
-          | 2 | 单单单 |1）仅支持splitItem为2/3<br>2）x，weight中tensor需为2维，shape分别为（K, M）和（K, N）。out中tensor需为3维， shape为（g, M, N）<br>3）必须传groupListOptional，且当groupListType为0时，最后一个值不大于x中tensor的第一维，当groupListType为1时，数值的总和不大于x中tensor的第一维<br>4）groupListOptional第1维最大支持1024，即最多支持1024个group<br>5）x必须转置，weight不能转置<br>6）仅支持非量化和量化<br>7）仅支持ND进ND出<br>8）不支持bias|
-          | 2 | 单多多 |1）仅支持splitItem为0/1<br>2）x，weight中tensor需为2维，shape分别为（K, M）和（K, N）。y中tensor需为2维， shape为（M, N）<br>3）groupListOptional可以传空，如果传groupListOptional，当groupListType为0时，最后一个值不大于x中tensor的第一维，当groupListType为1时，数值的总和不大于x中tensor的第一维<br>4）groupListOptional第1维最大支持1024，即最多支持1024个group<br>5）x必须转置，weight不能转置<br>6）仅支持ND进ND出<br>7）不支持bias<br>8）仅支持非量化|
+          | -1 | 多多多 |1）仅支持splitItem为0/1<br>2）非量化x、out中tensor需为2维，shape分别为（$m_i$, $k_i$）和（$m_i$, $n_i$）。伪量化场景x中tensor要求维度一致，支持2-6维，y中tensor维度和x保持一致。weight中tensor需为2维，shape为（$n_i$, $k_i$）或（$k_i$, $n_i$）。bias中tensor需为1维，shape为（$n_i$）<br>3） groupListOptional必须传空<br>4）支持weight转置，但weight的tensorList中每个tensor是否转置需保持统一<br>5）x不支持转置<br>6）仅支持非量化和伪量化  <br>7）仅支持ND进ND出 <br>|
+          | 0 | 单单单 |1）仅支持splitItem为2/3<br>2）weight中tensor需为3维，shape为（g, N, K）或（g, K, N）。x、out中tensor需为2维，shape分别为（M, K）和（M, N）。bias中tensor需为2维，shape为（g, N）<br>3）必须传groupListOptional，且当groupListType为0时，最后一个值不大于x中tensor的第一维，当groupListType为1时，数值的总和不大于x中tensor的第一维，当groupListType为2时，第二列数值的总和不大于x中tensor的第一维<br>4）groupListOptional第1维最大支持1024，即最多支持1024个group<br>5）支持x不转置，weight转置、不转置均支持<br>6）仅支持ND进ND出<br>|
+          | 0 | 单多单 |1）仅支持splitItem为2/3<br>2）必须传groupListOptional，且当groupListType为0时，最后一个值与x中tensor的第一维相等，当groupListType为1时，数值的总和与x中tensor的第一维相等，长度最大1024<br>3）x、out中tensor需为2维，shape分别为（M, K）和（M, N）。weight中tensor需为2维，shape为（N, K）或（K, N）。bias中tensor需为1维，shape为（N）<br>4）weight中每个tensor的N轴必须相等<br>5）支持weight转置，但weight的tensorList中每个tensor是否转置需保持统一<br>6）x不支持转置<br>7）仅支持非量化<br>8）仅支持ND进ND出<br> |
+          | 0 | 多多单 |1）仅支持splitItem为2<br>2）x、out中tensor需为2维，shape分别为（M, K）和（M, N）。weight中tensor需为2维，shape为（N, K）或（K, N）。bias中tensor需为1维，shape为（N）<br>3）weight中每个tensor的N轴必须相等<br>4）若传入groupListOptional，当groupListType为0时，groupListOptional的差值需与x中tensor的第一维一一对应，当groupListType为1时，groupListOptional的数值需与x中tensor的第一维一一对应，且长度最大为1024<br>5）支持weight转置，但weight的tensorList中每个tensor是否转置需保持统一<br>6）x不支持转置<br>7）仅支持非量化<br>8）仅支持ND进ND出<br> |
+          | 2 | 单单单 |1）仅支持splitItem为2/3<br>2）x、weight中tensor需为2维，shape分别为（K, M）和（K, N）。out中tensor需为3维，shape为（g, M, N）<br>3）必须传groupListOptional，且当groupListType为0时，最后一个值不大于x中tensor的第一维，当groupListType为1时，数值的总和不大于x中tensor的第一维<br>4）groupListOptional第1维最大支持1024，即最多支持1024个group<br>5）x必须转置，weight不能转置<br>6）仅支持非量化和量化<br>7）仅支持ND进ND出<br>8）不支持bias|
+          | 2 | 单多多 |1）仅支持splitItem为0/1<br>2）x、weight中tensor需为2维，shape分别为（K, M）和（K, N）。y中tensor需为2维，shape为（M, N）<br>3）groupListOptional可以传空，如果传groupListOptional，当groupListType为0时，最后一个值不大于x中tensor的第一维，当groupListType为1时，数值的总和不大于x中tensor的第一维<br>4）groupListOptional第1维最大支持1024，即最多支持1024个group<br>5）x必须转置，weight不能转置<br>6）仅支持ND进ND出<br>7）不支持bias<br>8）仅支持非量化|
 
     </details>
 

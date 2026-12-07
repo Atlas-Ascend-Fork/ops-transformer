@@ -22,11 +22,11 @@
 
 ## 功能说明
 
-- 接口功能：Stem OAM (Output-Aware Metric) 大模型推理动态稀疏注意力机制的前置评分模块。从Paged KV Cache 中提取 K/V 数据，经 K Processing (per-token K-scale × group sum + anti-diagonal flip) 和 V Processing (per-head vScale × L2 Norm → Log → Global Normalize → ReLU → Block Average) 计算，输出 kFlat 和 vBias 供 Stem OAM score computation 使用。
+- 接口功能：Stem OAM (Output-Aware Metric) 大模型推理动态稀疏注意力机制的前置评分模块。从Paged KV Cache中提取K/V数据，经K Processing (per-token K-scale × group sum + anti-diagonal flip)和V Processing (per-head vScale × L2 Norm → Log → Global Normalize → ReLU → Block Average)计算，输出kFlat和vBias供Stem OAM score computation使用。
 
 - 计算公式：
 
-记 B = stemBlockSize，S = stemStride，D = 128（kvCache 最后一维），λ = lambdaMag。K/V 按 (b, h) 处理，序列长度补齐到 B 的整数倍后参与计算。
+记B = stemBlockSize，S = stemStride，D = 128（kvCache最后一维），λ = lambdaMag。K/V按(b, h)处理，序列长度补齐到B的整数倍后参与计算。
 
 阶段1：De-page + Cast FP32 + kScaleCache Gather
 
@@ -65,7 +65,7 @@ $$
 **Step 3a: L2 Norm + Max Pool + Log**
 
 $$
-norms[b,h,idx,s] = \| V\_rows[b,h,idx,s,:] \times vScale[h] \|_2 =  \sqrt{\sum_d (V\_rows[b,h,idx,s,d] \times vScale[h])^2}
+norms[b,h,idx,s] = \| V\_rows[b,h,idx,s,:] \times vScale[h] \|_2 = \sqrt{\sum_d (V\_rows[b,h,idx,s,d] \times vScale[h])^2}
 $$
 
 $$
@@ -104,7 +104,7 @@ $$
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnStemOamPrepPagedKvGetWorkspaceSize"接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用"aclnnStemOamPrepPagedKv"接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnStemOamPrepPagedKvGetWorkspaceSize(
   const aclTensor  *kCache,
   const aclTensor  *vCache,
@@ -122,7 +122,7 @@ aclnnStatus aclnnStemOamPrepPagedKvGetWorkspaceSize(
   aclOpExecutor    **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnStemOamPrepPagedKv(
   void          *workspace,
   uint64_t       workspaceSize,

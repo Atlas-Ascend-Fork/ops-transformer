@@ -47,7 +47,7 @@
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnMaskedCausalConv1dBackwardGetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnMaskedCausalConv1dBackward”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnMaskedCausalConv1dBackwardGetWorkspaceSize(
   const aclTensor   *gradY,
   const aclTensor   *x,
@@ -59,7 +59,7 @@ aclnnStatus aclnnMaskedCausalConv1dBackwardGetWorkspaceSize(
   aclOpExecutor    **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnMaskedCausalConv1dBackward(
   void             *workspace,
   uint64_t          workspaceSize,
@@ -294,7 +294,7 @@ aclnnStatus aclnnMaskedCausalConv1dBackward(
 - 输入限制：
   - 输入输出的shape数据范围约束如下：
     - B（Batch size）：取值范围为1~32。
-    - B *S（Batch size \* SeqLength）：取值范围为1~512k。
+    - B * S（Batch size \* SeqLength）：取值范围为1~512k。
     - H（hiddenSize）：取值范围384~24576，且是64的整数倍。
     - W：W当前只支持3。
 - 算子入参与中间计算结果，在对应运行数据类型（float16/bfloat16）下，数值均不会超出该类型值域范围。
@@ -304,7 +304,7 @@ aclnnStatus aclnnMaskedCausalConv1dBackward(
 
 通过aclnn单算子调用示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"

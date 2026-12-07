@@ -26,7 +26,7 @@
 - **算子功能**：完成路由专家AlltoAllv、量化GroupedMatMul融合并实现与共享专家量化MatMul并行融合，**先通信后计算**。
 
 - **计算公式**：
-假设通信域中的总卡数为 epWorldSize，每张卡上通信后路由专家个数为 e，每张卡分组矩阵乘只负责本卡专家的计算。对于每张卡的计算公式如下：
+假设通信域中的总卡数为epWorldSize，每张卡上通信后路由专家个数为e，每张卡分组矩阵乘只负责本卡专家的计算。对于每张卡的计算公式如下：
   - 本卡共享专家分组矩阵乘计算
 
     $$
@@ -272,7 +272,7 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMul(
         <td>group</td>
         <td>输入</td>
         <td>专家并行的通信域名，字符串长度要求(0, 128)。</td>
-        <td>通过Hccl提供的接口“extern HcclResult HcclGetCommName(HcclComm comm, char* commName);”获取，其中commName即为group。</td>
+        <td>通过HCCL提供的接口“extern HcclResult HcclGetCommName(HcclComm comm, char* commName);”获取，其中commName即为group。</td>
         <td>STRING</td>
         <td>-</td>
         <td>-</td>
@@ -407,7 +407,7 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMul(
       - epWorldSize：支持2、4、8、16、32、64、128、256。
     <!-- end id8 -->
 
-- gmmXQuantMode、gmmWeightQuantMode、mmXQuantMode、mmWeightQuantMode的枚举值跟量化模式关系如下:
+- gmmXQuantMode、gmmWeightQuantMode、mmXQuantMode、mmWeightQuantMode的枚举值跟量化模式关系如下：
   - 0: 非量化
   - 1: pertensor
   - 2: perchannel
@@ -513,7 +513,7 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMul(
     $$
     groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32
     $$
-    - 如果满足重新设置条件，当gmmXScale/gmmWeightScale/mmXScale/mmWeightScale输入是2维及以上时，且数据类型都为FLOAT8_E8M0时，[groupSizeM，groupSizeN，groupSizeK]取值组合会推导为[1, 1, 32]，对应groupSize的值为4295032864。
+    - 如果满足重新设置条件，当gmmXScale/gmmWeightScale/mmXScale/mmWeightScale输入是2维及以上时，且数据类型都为FLOAT8_E8M0时，[groupSizeM, groupSizeN, groupSizeK]取值组合会推导为[1, 1, 32]，对应groupSize的值为4295032864。
 - 量化参数约束：
   - 当前版本支持pertensor量化、mx量化。
 - 类型约束：

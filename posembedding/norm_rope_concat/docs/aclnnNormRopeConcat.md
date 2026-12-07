@@ -1,6 +1,6 @@
-声明：本文使用[Creative Commons License version 4.0](https://creativecommons.org/licenses/by/4.0/legalcode)许可协议，转载、引用或修改等操作请遵循此许可协议。
-
 # aclnnNormRopeConcat
+
+声明：本文使用[Creative Commons License version 4.0](https://creativecommons.org/licenses/by/4.0/legalcode)许可协议，转载、引用或修改等操作请遵循此许可协议。
 
 ## 产品支持情况
 
@@ -54,7 +54,7 @@
         hiddenState_q = query
         $$
 
-        当`normType = LAYER_NORM`时
+        当`normType = LAYER_NORM`时：
 
         $$
         \begin{aligned}
@@ -65,7 +65,7 @@
         \end{aligned}
         $$
 
-        当`normType = LAYER_NORM_AFFINE`时，在上面的基础上
+        当`normType = LAYER_NORM_AFFINE`时，在上面的基础上：
 
         $$
         hiddenState_q = normQueryWeight*hiddenState_q + normQueryBias
@@ -81,7 +81,7 @@
         \end{aligned}
         $$
 
-        当`normType = RMS_NORM_AFFINE`时，在上面的基础上
+        当`normType = RMS_NORM_AFFINE`时，在上面的基础上：
 
         $$
         hiddenState_q = normQueryWeight*hiddenState_q
@@ -447,7 +447,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>normQueryMean</td>
         <td>输出</td>
         <td>LayerNorm中的query均值输出，用于反向。</td>
-        <td>(normType=1 || normType=2) 且 isTraining=true 时有效。</td>
+        <td>(normType=1 || normType=2) 且isTraining=true时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>[BSN1]</td>
@@ -457,7 +457,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>normQueryRstd</td>
         <td>输出</td>
         <td>LayerNorm中的query标准差倒数输出，用于反向。</td>
-        <td>(normType=1 || normType=2) 且 isTraining=true 时有效。</td>
+        <td>(normType=1 || normType=2) 且isTraining=true时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>[BSN1]</td>
@@ -467,7 +467,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>normKeyMean</td>
         <td>输出</td>
         <td>LayerNorm中的key均值输出，用于反向。</td>
-        <td>(normType=1 || normType=2) 且 isTraining=true 时有效。</td>
+        <td>(normType=1 || normType=2) 且isTraining=true时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>[BSN1]</td>
@@ -477,7 +477,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>normKeyRstd</td>
         <td>输出</td>
         <td>LayerNorm中的key标准差倒数输出，用于反向。</td>
-        <td>(normType=1 || normType=2) 且 isTraining=true 时有效。</td>
+        <td>(normType=1 || normType=2) 且isTraining=true时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>[BSN1]</td>
@@ -487,7 +487,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>normAddedQueryMean</td>
         <td>输出</td>
         <td>LayerNorm中的encoderQuery均值输出，用于反向。</td>
-        <td>(normAddedType=1 || normAddedType=2) 且 isTraining=true 时有效。</td>
+        <td>(normAddedType=1 || normAddedType=2) 且isTraining=true时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>[BSN1]</td>
@@ -497,7 +497,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>normAddedQueryRstd</td>
         <td>输出</td>
         <td>LayerNorm中的encoderQuery标准差倒数输出，用于反向。</td>
-        <td>(normAddedType=1 || normAddedType=2) 且 isTraining=true 时有效。</td>
+        <td>(normAddedType=1 || normAddedType=2) 且isTraining=true时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>[BSN1]</td>
@@ -507,7 +507,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>normAddedKeyMean</td>
         <td>输出</td>
         <td>LayerNorm中的encoderKey均值输出，用于反向。</td>
-        <td>(normAddedType=1 || normAddedType=2) 且 isTraining=true 时有效。</td>
+        <td>(normAddedType=1 || normAddedType=2) 且isTraining=true时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>[BSN1]</td>
@@ -517,7 +517,7 @@ aclnnStatus aclnnNormRopeConcat(
         <td>normAddedKeyRstd</td>
         <td>输出</td>
         <td>LayerNorm中的encoderKey标准差倒数输出，用于反向。</td>
-        <td>(normAddedType=1 || normAddedType=2) 且 isTraining=true 时有效。</td>
+        <td>(normAddedType=1 || normAddedType=2) 且isTraining=true时有效。</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>[BSN1]</td>

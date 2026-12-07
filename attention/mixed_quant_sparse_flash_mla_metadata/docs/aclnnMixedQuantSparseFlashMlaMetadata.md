@@ -305,7 +305,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
     <tr>
       <td>ropeHeadDim（int64_t）</td>
       <td>输入</td>
-      <td>rope头的维度。</td>
+      <td>RoPE头的维度。</td>
       <td><ul><li>当前仅支持64。</li><li>建议值为64。</li></ul></td>
       <td>-</td>
       <td>-</td>
@@ -517,7 +517,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
 
 ## 约束说明
 
-  - `quantMode`支持1、2、3，具体产品支持的量化模式如下。
+  - `quantMode`支持1、2、3，具体产品支持的量化模式如下：
 
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>：与`aclnnMixedQuantSparseFlashMla`算子配套使用时，仅支持`quantMode=1/2`。

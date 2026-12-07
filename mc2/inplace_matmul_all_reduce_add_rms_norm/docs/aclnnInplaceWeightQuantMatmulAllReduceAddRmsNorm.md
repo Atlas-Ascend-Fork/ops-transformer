@@ -198,7 +198,7 @@ aclnnStatus aclnnInplaceWeightQuantMatmulAllReduceAddRmsNorm(
           <td>reduceOp</td>
           <td>输入</td>
           <td>Host侧标识操作类型的字符串，reduce操作类型。</td>
-          <td>当前仅支持输入"sum"。</td>
+          <td>当前仅支持输入“sum”。</td>
           <td>string</td>
           <td>-</td>
           <td>-</td>
@@ -367,7 +367,7 @@ aclnnStatus aclnnInplaceWeightQuantMatmulAllReduceAddRmsNorm(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 #include <iostream>
 #include <vector>
 #include <thread>

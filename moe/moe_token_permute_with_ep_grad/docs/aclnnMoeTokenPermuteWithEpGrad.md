@@ -147,7 +147,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEpGrad(
       <td>可选输入</td>
       <td>正向输出permutedProbs的梯度。</td>
       <td>
-      • shape支持1D维度；<br>
+      • shape支持1D维度。<br>
       • 与输出probsGradOut对应，传入空则不输出probsGradOut。</td>
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
@@ -253,7 +253,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEpGrad(
           <tr>
           <td> ACLNN_ERR_PARAM_INVALID </td>
           <td> 161002 </td>
-          <td>输入和输出的数据类型和数据格式不在支持的范围之内，或参数 shape 不满足约束。</td>
+          <td>输入和输出的数据类型和数据格式不在支持的范围之内，或参数shape不满足约束。</td>
           </tr>
       </tbody>
   </table>
@@ -307,8 +307,8 @@ aclnnStatus aclnnMoeTokenPermuteWithEpGrad(
   - aclnnMoeTokenPermuteWithEpGrad默认确定性实现。
 
 - 1 <= numTopk <= 512。
-- permutedTokensOutputGrad、permutedProbsOutputGradOptional、tokenGradOut、probsGradOut 的数据类型必须一致，同时为 BFLOAT16、FLOAT16 或 FLOAT32 之一。
-- sortedIndices 的元素取值表示全局 permuted 位置，取值范围为 [0, num_tokens * numTopk)，仅 rangeOptional[0] <= 值 < rangeOptional[1] 的元素参与计算。
+- permutedTokensOutputGrad、permutedProbsOutputGradOptional、tokenGradOut、probsGradOut的数据类型必须一致，同时为BFLOAT16、FLOAT16或FLOAT32之一。
+- sortedIndices的元素取值表示全局permuted位置，取值范围为 [0, num_tokens * numTopk)，仅rangeOptional[0] <= 值 < rangeOptional[1]的元素参与计算。
 - 不支持paddedMode为`true`。
 - aclnn调用时rangeOptional仅支持长度为2的整型数组，传入空指针时默认取[0, 0]（对应空区间[0, 0)，所有非负sortedIndices均不在有效范围内，梯度输出全0，且不会忽略permutedProbsOutputGradOptional和probsGradOut）；如需处理全量sortedIndices，请显式传入[0, sortedIndices.numel]，或使用[aclnnMoeTokenPermuteGrad](../../moe_token_permute_grad/docs/aclnnMoeTokenPermuteGrad.md)。
 
