@@ -10,13 +10,25 @@
 
 #include <vector>
 #include <array>
+#include <cstdint>
 #include <float.h>
 #include "gtest/gtest.h"
 #include "../../../../op_host/op_api/aclnn_norm_rope_concat.h"
+#include "opdev/op_dfx.h"
+#include "opdev/op_errno.h"
+#include "opdev/op_executor.h"
 #include "opdev/platform.h"
 #include "op_api_ut_common/tensor_desc.h"
 #include "op_api_ut_common/scalar_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
+
+extern "C" __attribute__((weak)) aclError aclrtCtxGetFloatOverflowAddr(void** overflowAddr)
+{
+    // Only used by GetWorkspaceSize tests that do not execute a kernel.
+    // 0x005 is a nonnull sentinel; the test path must not dereference it.
+    *overflowAddr = reinterpret_cast<void*>(0x005);
+    return ACL_SUCCESS;
+}
 
 using namespace std;
 
@@ -24,6 +36,26 @@ class l2_norm_rope_concat : public testing::Test {
 protected:
     static void SetUpTestCase()
     {
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+        // The framework stubs workspace execution; register metadata so the positive
+        // wrapper test can reach the generated inner API without an installed op package.
+        static const char opDesc[] = R"({"binList": [{
+            "simplifiedKey": ["NormRopeConcat/d=0,p=0/1,2"],
+            "binInfo": {"jsonFilePath": "norm_rope_concat_opapi_ut.json"}
+        }]})";
+        static const char binDesc[] = R"({"coreType": "AiCore",
+            "filePath": "norm_rope_concat_opapi_ut.json",
+            "supportInfo": {"simplifiedKey": ["NormRopeConcat/d=0,p=0/1,2"]}
+        })";
+        static const uint8_t binary[] = {0};
+        const auto* opBegin = reinterpret_cast<const uint8_t*>(opDesc);
+        const auto* binBegin = reinterpret_cast<const uint8_t*>(binDesc);
+        const op::OP_BINARY_RES binaryResource = {{opBegin, opBegin + sizeof(opDesc) - 1},
+                                                  {binBegin, binBegin + sizeof(binDesc) - 1},
+                                                  {binary, binary + sizeof(binary)}};
+        const op::OP_RESOURCES resources = {
+            {"NormRopeConcat", {op::OP_HOST_FUNC_HANDLE{}, binaryResource, op::OP_RUNTIME_KB_RES{}}}};
+        op::GenOpTypeId("NormRopeConcat", resources);
         cout << "l2_norm_rope_concat SetUp" << endl;
     }
 
