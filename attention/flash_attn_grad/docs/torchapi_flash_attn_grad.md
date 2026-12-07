@@ -220,6 +220,16 @@ attn_mask = torch.triu(
 - `dsink`为float32、shape为(N1,)，仅在传入`sinks`时有定义；未传入时不得读取其数值。重复调用的可复现性设置见「确定性计算」。
 - 当前仅支持单算子模式。
 
+### 旧接口迁移限制
+
+从 `flash_attention_score_grad` 迁移时，`flash_attn_grad` 暂不支持以下特征和参数。旧接口的特征可用性取决于具体版本和产品。
+
+- **Dropout**：无 `keepProb`、`dropMaskOptional` 或用于重建 dropout 掩码的 `seed`、`offset`。仅支持不使用 dropout 的反向计算（等效于 `keepProb=1.0`）。
+- **PSE 和独立 RoPE 输入**：无 `pseShiftOptional`、`pseType`、`queryRopeOptional` 或 `keyRopeOptional`，也不返回对应的 PSE 或独立 RoPE 梯度。
+- **掩码和位置偏移**：无 `prefixOptional`、`qStartIdxOptional` 或 `kvStartIdxOptional`。新接口只接受 `mask_mode=0/3/4`，不支持旧 `sparseMode` 的 1、2、5、6、7、8，也不接受任意自定义注意力掩码。压缩掩码的格式见「掩码模式」。
+- **布局和数据类型**：不接受 BSH、SBH 布局或 float32 的 Q/K/V、上游梯度及前向注意力输出。不支持旧接口的反量化缩放参数 `dScaleQOptional`、`dScaleKOptional`、`dScaleVOptional`、`dScaleDyOptional`、`dScaleOOptional` 或输出类型选择参数 `outDtype`。
+- **前向 Softmax 中间量**：请传入前向返回的 `softmax_lse`。新接口不接受旧接口分开传入的 `softmaxMaxOptional`、`softmaxSumOptional` 或布局参数 `softmaxInLayout`。
+
 ## 配套接口说明
 
 调用`flash_attn_grad`之前，需要通过`flash_attn_metadata`生成配套metadata。以下参数要求针对`is_grad_enabled=True`的前后向联合使用场景。
