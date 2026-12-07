@@ -14,6 +14,9 @@
 # 独立可被 source 的 bash 库:
 #   build_valid_op_set <repo_root> <include_experimental> : 按 CMake 入口扫描合法算子名
 #   validate_op_list <list>                               : 校验逗号/分号分隔的算子列表
+#   build_torch_extension_set <repo_root> <include_experimental>
+#                                                         : 按 torch_extension/ 目录扫描
+#   validate_torch_extension_list <list>                  : 校验 torch_extension 算子列表
 #   get_op_suggestions <op>                               : 为非法算子名输出候选建议
 #
 # 扫描与 CMake 收集入口对齐, 集合取超集(宁宽勿拒):
@@ -54,6 +57,12 @@ OP_RECURSIVE_MODULES=(moe ffn mc2 engram posembedding gmm)
 OP_EXAMPLES_ROOT="examples"
 OP_EXAMPLES_MC2_ROOT="examples/mc2"
 OP_EXPERIMENTAL_DIRECT_MODULE="experimental/attention"
+# 与 torch_extension/setup.py 的 _COMMON_TORCH_EXTENSION_ALIASES 一致:
+# 这些名字自身无 torch_extension/ 目录, 实现在 mc2/common/torch_extension, 选中即打包 common
+OP_TORCH_COMMON_ALIASES=(
+    moe_ep_combine moe_ep_combine_epilogue moe_ep_dispatch moe_ep_dispatch_epilogue
+    engram_fetch engram_fetch_wait engram_fetch_grad elasticbuffer elastic_buffer
+)
 
 # 直接子目录三标记: 自身 CMakeLists.txt, 或 op_host / op_dsl 下的 CMakeLists.txt
 op_direct_child_is_valid() {
@@ -134,8 +143,9 @@ build_valid_op_set() {
     if [[ "${include_experimental}" == "TRUE" ]]; then
         collected+="${experimental_names}"
     fi
-    VALID_OP_LIST=($(printf '%s' "${collected}" | grep -v '^$' | sort -u))
-    EXPERIMENTAL_OP_LIST=($(printf '%s' "${experimental_names}" | grep -v '^$' | sort -u))
+    # sed 在没有非空行时仍返回 0，避免 grep 无匹配在 set -e -o pipefail 下静默退出
+    VALID_OP_LIST=($(printf '%s' "${collected}" | sed '/^$/d' | sort -u))
+    EXPERIMENTAL_OP_LIST=($(printf '%s' "${experimental_names}" | sed '/^$/d' | sort -u))
     return 0
 }
 
@@ -249,6 +259,105 @@ op_is_valid() {
         fi
     done
     return 1
+}
+
+# 与 torch_extension/setup.py 相同的两层/三层目录:
+#   <模块>/<名字>/torch_extension
+#   <模块>/<子模块>/<名字>/torch_extension
+# --experimental 打开时只收 experimental/, 关闭时不收。experimental 名字始终记入 EXPERIMENTAL_OP_LIST。
+build_torch_extension_set() {
+    local repo_root="${1:-.}"
+    local include_experimental="${2:-FALSE}"
+    local cat_path cat name sub_path op_path op_name
+    local is_experimental collected="" experimental_names=""
+
+    VALID_OP_LIST=()
+    EXPERIMENTAL_OP_LIST=()
+
+    for cat_path in "${repo_root}"/*/; do
+        [[ -d "${cat_path}" ]] || continue
+        cat="$(basename "${cat_path}")"
+        [[ "${cat}" == .* || "${cat}" == _* ]] && continue
+        is_experimental=0
+        [[ "${cat}" == "experimental" ]] && is_experimental=1
+
+        for sub_path in "${cat_path}"*/; do
+            [[ -d "${sub_path}" ]] || continue
+            name="$(basename "${sub_path}")"
+            if [[ -d "${sub_path}/torch_extension" ]]; then
+                if [[ "${is_experimental}" -eq 1 ]]; then
+                    experimental_names+="${name}"$'\n'
+                else
+                    collected+="${name}"$'\n'
+                fi
+                continue
+            fi
+            for op_path in "${sub_path}"*/; do
+                [[ -d "${op_path}" ]] || continue
+                if [[ -d "${op_path}/torch_extension" ]]; then
+                    op_name="$(basename "${op_path}")"
+                    if [[ "${is_experimental}" -eq 1 ]]; then
+                        experimental_names+="${op_name}"$'\n'
+                    else
+                        collected+="${op_name}"$'\n'
+                    fi
+                fi
+            done
+        done
+    done
+
+    # setup.py 打开 experimental 后不再收集正式目录
+    if [[ "${include_experimental}" == "TRUE" ]]; then
+        collected="${experimental_names}"
+    else
+        # 别名只在正式场景有效(experimental 场景不收集 mc2/common)
+        local alias_name
+        for alias_name in "${OP_TORCH_COMMON_ALIASES[@]}"; do
+            collected+="${alias_name}"$'\n'
+        done
+    fi
+    # sed 在没有非空行时仍返回 0，避免 grep 无匹配在 set -e -o pipefail 下静默退出
+    VALID_OP_LIST=($(printf '%s' "${collected}" | sed '/^$/d' | sort -u))
+    EXPERIMENTAL_OP_LIST=($(printf '%s' "${experimental_names}" | sed '/^$/d' | sort -u))
+    return 0
+}
+
+# torch_extension 只认目录名。空项拒绝; 通过时 NORMALIZED_OP_LIST 为逗号名单。
+validate_torch_extension_list() {
+    local raw="${1:-}"
+    local trimmed="" item="" normalized="" invalid="" accepted=""
+
+    INVALID_OP_ITEMS=""
+    NORMALIZED_OP_LIST=""
+
+    trimmed="${raw#"${raw%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    if [[ -z "${trimmed}" ]]; then
+        return 1
+    fi
+
+    normalized="${trimmed//[;,]/$'\n'}"
+    while IFS= read -r item; do
+        item="${item#"${item%%[![:space:]]*}"}"
+        item="${item%"${item##*[![:space:]]}"}"
+        if [[ -z "${item}" ]]; then
+            invalid="${invalid:+${invalid}, }<empty>"
+            continue
+        fi
+        if op_is_valid "${item}"; then
+            accepted="${accepted:+${accepted},}${item}"
+        else
+            invalid="${invalid:+${invalid}, }${item}"
+        fi
+    done <<<"${normalized}"
+
+    if [[ -n "${invalid}" ]]; then
+        # shellcheck disable=SC2034
+        INVALID_OP_ITEMS="${invalid}"
+        return 1
+    fi
+    NORMALIZED_OP_LIST="${accepted}"
+    return 0
 }
 
 # 每行一条候选, 默认 3 条。大小写不敏感: 公共前缀不少于 3 分, 子串再加 2 分。

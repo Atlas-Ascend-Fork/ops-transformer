@@ -1543,25 +1543,17 @@ assemble_cmake_args() {
   fi
 
   if [ -n "${ascend_op_name}" ];then
-    if [[ "${ascend_op_name}" == *"moe_distribute_combine_v2"* ]] && [[ "${ascend_op_name}" != *"moe_distribute_combine_v3"* ]]; then
-      ascend_op_name="${ascend_op_name};moe_distribute_combine_v3"
-    fi
-    if [[ "${ascend_op_name}" == *"moe_distribute_dispatch_v2"* ]] && [[ "${ascend_op_name}" != *"moe_distribute_dispatch_v3"* ]]; then
-      ascend_op_name="${ascend_op_name};moe_distribute_dispatch_v3"
-    fi
-    if [[ "${ascend_op_name}" == *"distribute_barrier"* ]] && [[ "${ascend_op_name}" != *"distribute_barrier_extend"* ]]; then
-      ascend_op_name="${ascend_op_name};distribute_barrier_extend"
-    fi
-    # 别名追加之后、clean 之前校验最终名单
-    if [[ "${OPS_EXPLICITLY_SET}" == "TRUE" ]]; then
-      build_valid_op_set "${BASE_PATH}" "${ENABLE_EXPERIMENTAL}"
-      if ! validate_op_list "${ascend_op_name}"; then
+    if [[ "${ENABLE_TORCH_EXTENSION_ONLY}" == "TRUE" && "${OPS_EXPLICITLY_SET}" == "TRUE" ]]; then
+      # wheel 按 torch_extension/ 目录取名, 不走 CMake 算子表, 也不追加 CMake 伴生算子
+      build_torch_extension_set "${BASE_PATH}" "${ENABLE_EXPERIMENTAL}"
+      if ! validate_torch_extension_list "${ascend_op_name}"; then
         local invalid_op suggestions=""
-        echo "[ERROR] Invalid operator list: ${INVALID_OP_ITEMS}."
-        echo "        Use exact operator directory names (case-sensitive); a whole-value 'all' is also accepted."
-        echo "        Empty items (e.g. 'a,,b' or a trailing comma) and mixed 'all,op' lists are parse errors."
+        echo "[ERROR] Invalid torch_extension operator list: ${INVALID_OP_ITEMS}."
+        echo "        Use the directory name that contains torch_extension/."
+        echo "        Experimental operators require --experimental."
+        echo "        Empty items (e.g. 'a,,b' or a trailing comma) are parse errors."
         for invalid_op in ${INVALID_OP_ITEMS//,/ }; do
-            [[ "${invalid_op}" == "all" || "${invalid_op}" == "ALL" ]] && continue
+            [[ "${invalid_op}" == "<empty>" ]] && continue
             suggestions=$(get_op_suggestions "${invalid_op}")
             if [ -n "${suggestions}" ]; then
                 echo "Did you mean: ${suggestions}" | tr '\n' ' '
@@ -1571,6 +1563,36 @@ assemble_cmake_args() {
         exit 1
       fi
       ascend_op_name="${NORMALIZED_OP_LIST}"
+    else
+      if [[ "${ascend_op_name}" == *"moe_distribute_combine_v2"* ]] && [[ "${ascend_op_name}" != *"moe_distribute_combine_v3"* ]]; then
+        ascend_op_name="${ascend_op_name};moe_distribute_combine_v3"
+      fi
+      if [[ "${ascend_op_name}" == *"moe_distribute_dispatch_v2"* ]] && [[ "${ascend_op_name}" != *"moe_distribute_dispatch_v3"* ]]; then
+        ascend_op_name="${ascend_op_name};moe_distribute_dispatch_v3"
+      fi
+      if [[ "${ascend_op_name}" == *"distribute_barrier"* ]] && [[ "${ascend_op_name}" != *"distribute_barrier_extend"* ]]; then
+        ascend_op_name="${ascend_op_name};distribute_barrier_extend"
+      fi
+      # 别名追加之后、clean 之前校验最终名单
+      if [[ "${OPS_EXPLICITLY_SET}" == "TRUE" ]]; then
+        build_valid_op_set "${BASE_PATH}" "${ENABLE_EXPERIMENTAL}"
+        if ! validate_op_list "${ascend_op_name}"; then
+          local invalid_op suggestions=""
+          echo "[ERROR] Invalid operator list: ${INVALID_OP_ITEMS}."
+          echo "        Use exact operator directory names (case-sensitive); a whole-value 'all' is also accepted."
+          echo "        Empty items (e.g. 'a,,b' or a trailing comma) and mixed 'all,op' lists are parse errors."
+          for invalid_op in ${INVALID_OP_ITEMS//,/ }; do
+              [[ "${invalid_op}" == "all" || "${invalid_op}" == "ALL" ]] && continue
+              suggestions=$(get_op_suggestions "${invalid_op}")
+              if [ -n "${suggestions}" ]; then
+                  echo "Did you mean: ${suggestions}" | tr '\n' ' '
+                  echo ""
+              fi
+          done
+          exit 1
+        fi
+        ascend_op_name="${NORMALIZED_OP_LIST}"
+      fi
     fi
     CUSTOM_OPTION="${CUSTOM_OPTION} -DASCEND_OP_NAME=${ascend_op_name}"
     if [[ "${ascend_op_name}" != *"fused_infer_attention_score"* ]] && [[ "${ascend_op_name}" != *"incre_flash_attention"* ]]; then
