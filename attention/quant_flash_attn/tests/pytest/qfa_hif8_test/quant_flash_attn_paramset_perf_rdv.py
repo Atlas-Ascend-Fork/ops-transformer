@@ -286,4 +286,42 @@ for seq_len in (10240, 16384, 20480, 32768, 65536):
         "input_layout": ["TND"],
     }
 
+# 段数策略覆盖：
+#   规则 B：长 KV + Q 块少，默认分段后每段不足一波，应合并单段并关 FD；
+#   规则 A：大 Q + 跨行 K/V 复用，只关 FD，段数仍交给 SectionStreamK。
+TEST_PARAMS["TND_B1_QS228_KVS61440_Nq21_Nkv21_D128_SP0_LSE1"] = {
+    "B": [1],
+    "N_q": [21],
+    "N_kv": [21],
+    "D": [128],
+    "cu_seqlens_q": [[0, 228]],
+    "cu_seqlens_kv": [[0, 61440]],
+    "seqused_q": [[228]],
+    "seqused_kv": [[61440]],
+    "max_seqlen_q": [228],
+    "max_seqlen_kv": [61440],
+    "mask_mode": [0],
+    "q_scale_layout": ["BSND"],
+    "p_scale": [1.0],
+    "enable_lse": [True],
+    "input_layout": ["TND"],
+}
+TEST_PARAMS["TND_B7_QS8192_KVS118820_Nq11_Nkv11_D128_SP0_LSE1"] = {
+    "B": [7],
+    "N_q": [11],
+    "N_kv": [11],
+    "D": [128],
+    "cu_seqlens_q": [[0, 8192, 16384, 24576, 32768, 40960, 49152, 57344]],
+    "cu_seqlens_kv": [[0, 118820, 237640, 356460, 475280, 594100, 712920, 831740]],
+    "seqused_q": [[8192] * 7],
+    "seqused_kv": [[118820] * 7],
+    "max_seqlen_q": [8192],
+    "max_seqlen_kv": [118820],
+    "mask_mode": [0],
+    "q_scale_layout": ["BSND"],
+    "p_scale": [1.0],
+    "enable_lse": [True],
+    "input_layout": ["TND"],
+}
+
 CASES = expand_paramset_to_cases(TEST_PARAMS)

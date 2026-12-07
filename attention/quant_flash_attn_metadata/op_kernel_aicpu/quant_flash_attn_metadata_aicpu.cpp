@@ -1011,6 +1011,8 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
             // TND 场景 max_seqlen_kv 可能为 -1，baseInfo.kvSeqSize 会退化成极大值，故按 batch 取真实最大 KV 长度
             int64_t maxKvSeq = 0;
             int64_t maxRowsPerHead = 0;
+            int64_t totalQTokens = 0;  // q的总token数量
+            int64_t totalKvTokens = 0; // kv的总token数量（用于估算默认分段数）
             for (uint32_t b = 0; b < baseInfo.batchSize; ++b) {
                 maxKvSeq = std::max(maxKvSeq, static_cast<int64_t>(baseInfo.GetKvSeqSize(b)));
                 const int64_t rows =
@@ -1018,13 +1020,51 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
                      static_cast<int64_t>(mBaseSize_) - 1) /
                     static_cast<int64_t>(mBaseSize_);
                 maxRowsPerHead = std::max(maxRowsPerHead, rows);
+                totalQTokens += static_cast<int64_t>(baseInfo.GetQuerySeqSize(b));
+                totalKvTokens += static_cast<int64_t>(baseInfo.GetKvSeqSize(b));
             }
+            // 可并行 Q 块数：mBaseSize 行段 × Q head，用于判断默认分段后每段能否铺满核。
+            int64_t qfaQb = 0;
+            for (uint32_t b = 0; b < baseInfo.batchSize; ++b) {
+                qfaQb += (static_cast<int64_t>(baseInfo.GetQuerySeqSize(b)) + static_cast<int64_t>(mBaseSize_) - 1) /
+                         static_cast<int64_t>(mBaseSize_);
+            }
+            qfaQb *= static_cast<int64_t>(baseInfo.queryHeadNum);
+            // 计算默认会被切成几段
+            // 默认段数按整个Q+KV工作集能装下几份L2来估，不用照着SectionStreamK逐个head去算
+            // KV head本身拆不开，实际切出来的段只会比估的多，所以判每段够不够一轮会偏严，宁可不动默认分段
+            // 有窗口mask时有效序列长度不一样，这个估法对不上，规则B就不套用了
+            const int64_t qfaL2Bytes = static_cast<int64_t>(param.l2Byte);
+            const int64_t qfaHeadDimBytes = static_cast<int64_t>(baseInfo.GetHeadDimQk() + baseInfo.GetHeadDimV()) *
+                                            static_cast<int64_t>(GetDataTypeByteSize(baseInfo.GetQueryDataType()));
+            const int64_t qfaWorkBytes =
+                (totalQTokens + totalKvTokens) * qfaHeadDimBytes * static_cast<int64_t>(baseInfo.kvHeadNum);
+            const int64_t qfaKvBytes = totalKvTokens * qfaHeadDimBytes * static_cast<int64_t>(baseInfo.kvHeadNum);
+            const int64_t qfaEstSections =
+                qfaL2Bytes > 0 ? std::max<int64_t>(1, (qfaWorkBytes + qfaL2Bytes - 1) / qfaL2Bytes) : 1;
             const int64_t headKvBytes = maxKvSeq * (static_cast<int64_t>(baseInfo.GetHeadDimQk()) +
                                                     static_cast<int64_t>(baseInfo.GetHeadDimV()));
             const bool kvReusableInL2 = headKvBytes > l2Bytes / 4 && headKvBytes < l2Bytes * 2;
-            if (kvReusableInL2 && maxRowsPerHead >= 2) {
+            QfaSectionShape sectionShape;
+            sectionShape.kvReusableInL2 = kvReusableInL2;
+            sectionShape.multiRowPerHead = (maxRowsPerHead >= 2);
+            sectionShape.tndLayout = (baseInfo.layoutQuery == load_balance::Layout::TND);
+            sectionShape.noMask = (maskMode_ == 0);
+            sectionShape.totalQTokens = totalQTokens;
+            sectionShape.totalKvBytes = qfaKvBytes;
+            sectionShape.qBlocks = qfaQb;
+            sectionShape.sectionsByL2 = qfaEstSections;
+            // 修改默认分核策略
+            const QfaSectionPolicy sectionPolicy =
+                DecideQfaSectionPolicy(sectionShape, static_cast<int64_t>(aicCoreNum_),
+                                       static_cast<int64_t>(mBaseSize_), qfaL2Bytes, param.fdOn);
+            KERNEL_LOG_INFO(
+                "QFA section policy=%s qBlocks=%ld sectionsByL2=%ld kvReusable=%d rowsPerHead=%ld fdOn=%d single=%d",
+                sectionPolicy.reason, qfaQb, qfaEstSections, static_cast<int32_t>(kvReusableInL2), maxRowsPerHead,
+                static_cast<int32_t>(sectionPolicy.fdOn), static_cast<int32_t>(sectionPolicy.forceSingle));
+            param.fdOn = sectionPolicy.fdOn;
+            if (sectionPolicy.forceSingle) {
                 param.l2Byte = 0U;
-                param.fdOn = false;
             }
         }
     } else {

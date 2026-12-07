@@ -1876,5 +1876,42 @@ TEST_PARAMS["TND_B1_QS300_CU320_KVS128_Nq2_Nkv1_D128_SP3_SINK_LSE_PAD"] = {
     "sinks": [[-2.0, 0.5]],
 }
 
+# 段数策略覆盖（规则 B）：长 KV + Q 块少，默认分段后每段不足一波，应合并单段并关 FD。
+TEST_PARAMS["TND_B1_QS228_KVS61440_Nq21_Nkv21_D128_SP0_LSE1"] = {
+    "B": [1],
+    "N_q": [21],
+    "N_kv": [21],
+    "D": [128],
+    "cu_seqlens_q": [[0, 228]],
+    "cu_seqlens_kv": [[0, 61440]],
+    "seqused_q": [[228]],
+    "seqused_kv": [[61440]],
+    "max_seqlen_q": [228],
+    "max_seqlen_kv": [61440],
+    "mask_mode": [0],
+    "q_scale_layout": ["BSND"],
+    "p_scale": [1.0],
+    "enable_lse": [True],
+}
+
+# 同规则 B 的更小形状（Q=200、KV=20000）：工作集 > L2 切成 2 段，42 个 Q 块 < 2*32，
+# 用来做完整精度校验，CPU golden 规模约为上面那条的 1/3。
+TEST_PARAMS["TND_B1_QS200_KVS20000_Nq21_Nkv21_D128_SP0_LSE1"] = {
+    "B": [1],
+    "N_q": [21],
+    "N_kv": [21],
+    "D": [128],
+    "cu_seqlens_q": [[0, 200]],
+    "cu_seqlens_kv": [[0, 20000]],
+    "seqused_q": [[200]],
+    "seqused_kv": [[20000]],
+    "max_seqlen_q": [200],
+    "max_seqlen_kv": [20000],
+    "mask_mode": [0],
+    "q_scale_layout": ["BSND"],
+    "p_scale": [1.0],
+    "enable_lse": [True],
+}
+
 CASES = expand_paramset_to_cases(TEST_PARAMS)
 SKIP_CASES = set()
