@@ -362,6 +362,10 @@ ge::graphStatus DenseLISoftmaxLseInfoParser::GetN1Size()
         // TND
         n1Size_ = static_cast<uint32_t>(opParamInfo_.query.shape->GetStorageShape().GetDim(DIM_IDX_ONE));
     }
+    OP_CHECK_IF(n1Size_ != 8 && n1Size_ != 16 && n1Size_ != 32 && n1Size_ != 64,
+                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(opName_, "query_index", std::to_string(n1Size_).c_str(),
+                                                          "The head count must be one of 8, 16, 32, or 64."),
+                return ge::GRAPH_FAILED);
     OP_LOGI(context_->GetNodeName(), "n1Size is %d", n1Size_);
     return ge::GRAPH_SUCCESS;
 }
@@ -606,6 +610,16 @@ ge::graphStatus DenseLISoftmaxLseInfoParser::CheckSeqLenRelation()
         prevQueryLen = querySeqData[i];
         prevKeyLen = keySeqData[i];
     }
+    OP_CHECK_IF(prevQueryLen > static_cast<int64_t>(storageS1Size_),
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                    opName_, "actual_seq_lengths_query", std::to_string(prevQueryLen).c_str(),
+                    "The last accumulated sequence length must not exceed query_index dimension 0."),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(prevKeyLen > static_cast<int64_t>(storageS2Size_),
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                    opName_, "actual_seq_lengths_key", std::to_string(prevKeyLen).c_str(),
+                    "The last accumulated sequence length must not exceed key_index dimension 0."),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -809,8 +823,8 @@ ge::graphStatus DenseLISoftmaxLseInfoParser::ParseAndCheck(DenseLISoftmaxLseTili
     }
 
     if (ge::GRAPH_SUCCESS != GetBatchSize() || ge::GRAPH_SUCCESS != GetS1Size() || ge::GRAPH_SUCCESS != GetHeadDim() ||
-        ge::GRAPH_SUCCESS != GetS2Size() || ge::GRAPH_SUCCESS != CheckSeqLenLimit() ||
-        ge::GRAPH_SUCCESS != CheckSeqLenRelation() || ge::GRAPH_SUCCESS != GetStorageSeqSize()) {
+        ge::GRAPH_SUCCESS != GetS2Size() || ge::GRAPH_SUCCESS != GetStorageSeqSize() ||
+        ge::GRAPH_SUCCESS != CheckSeqLenLimit() || ge::GRAPH_SUCCESS != CheckSeqLenRelation()) {
         return ge::GRAPH_FAILED;
     }
     if (ge::GRAPH_SUCCESS != ValidateInputShapesMatch()) {
