@@ -209,11 +209,20 @@ aclnnStatus aclnnQkvRmsNormRopeCacheGetWorkspaceSize(
     CHECK_RET(sinContiguous != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
     auto indexContiguous = l0op::Contiguous(index, uniqueExecutor.get());
     CHECK_RET(indexContiguous != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
+    // 原地输出（qOut/kCache/vCache）支持非连续视图：Contiguous 遇到非连续张量会新分配
+    // 连续临时张量，kernel 的结果落在临时张量上。必须保留调用方原始视图，计算结束后
+    // ViewCopy 写回，否则非连续输出槽位的数值会整槽丢失（调用方缓冲区保持初值）。
+    const aclTensor* qOutOrigin = qOut;
+    const aclTensor* kCacheOrigin = kCache;
+    const aclTensor* vCacheOrigin = vCache;
     auto qOutContiguous = l0op::Contiguous(qOut, uniqueExecutor.get());
+    CHECK_RET(qOutContiguous != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
     qOut = const_cast<aclTensor*>(qOutContiguous);
     auto kCacheContiguous = l0op::Contiguous(kCache, uniqueExecutor.get());
+    CHECK_RET(kCacheContiguous != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
     kCache = const_cast<aclTensor*>(kCacheContiguous);
     auto vCacheContiguous = l0op::Contiguous(vCache, uniqueExecutor.get());
+    CHECK_RET(vCacheContiguous != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
     vCache = const_cast<aclTensor*>(vCacheContiguous);
 
     // 固定写法，可选输入转成连续的tensor
@@ -263,6 +272,21 @@ aclnnStatus aclnnQkvRmsNormRopeCacheGetWorkspaceSize(
         CHECK_RET(viewCopyKOutBeforeQuantResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
         auto viewCopyVOutBeforeQuantOutResult = l0op::ViewCopy(vOutBeforeQuant_, vOutBeforeQuant, uniqueExecutor.get());
         CHECK_RET(viewCopyVOutBeforeQuantOutResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    }
+
+    // 原地输出为非连续视图时，把连续临时张量的计算结果写回调用方原始视图。
+    // 连续输入下 Contiguous 原样返回（指针相同），无需额外拷贝。
+    if (qOutContiguous != qOutOrigin) {
+        auto viewCopyQOutResult = l0op::ViewCopy(qOutContiguous, qOutOrigin, uniqueExecutor.get());
+        CHECK_RET(viewCopyQOutResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    }
+    if (kCacheContiguous != kCacheOrigin) {
+        auto viewCopyKCacheResult = l0op::ViewCopy(kCacheContiguous, kCacheOrigin, uniqueExecutor.get());
+        CHECK_RET(viewCopyKCacheResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    }
+    if (vCacheContiguous != vCacheOrigin) {
+        auto viewCopyVCacheResult = l0op::ViewCopy(vCacheContiguous, vCacheOrigin, uniqueExecutor.get());
+        CHECK_RET(viewCopyVCacheResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
     }
 
     // 获取计算过程中需要使用的workspace大小
