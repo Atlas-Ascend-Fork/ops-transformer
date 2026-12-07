@@ -65,6 +65,7 @@ struct Tensors {
     GlobalTensor<T> x2Out;
     GlobalTensor<float> partialMm;
     GlobalTensor<float> partialRms;
+    GlobalTensor<float> partialRms1;
     GlobalTensor<float> stage;
 };
 

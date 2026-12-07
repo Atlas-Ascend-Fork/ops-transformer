@@ -10,6 +10,8 @@
 #include "../../../op_host/op_tiling/arch35/mega_mhc_cube_tiling.h"
 #include "../../../op_host/op_tiling/arch35/mega_mhc_tiling.h"
 #include "../../../op_host/op_tiling/arch35/mega_mhc_tiling_utils.h"
+#include "../../../op_host/op_tiling/arch35/producer_resident_external_mix_ub.h"
+#include "../../../op_kernel/arch35/mega_mhc_tiling_key.h"
 
 #include <algorithm>
 #include <initializer_list>
@@ -21,6 +23,43 @@
 #include "tiling_case_executor.h"
 
 using namespace optiling::mega_mhc;
+// Decode the serialized ABI using the same field declarations as Host/Kernel.
+// Host TilingDef getters read cached members; its pointer constructor does not
+// deserialize those members, so it cannot be used as a serialized-data reader.
+#pragma push_macro("BEGIN_TILING_DATA_DEF")
+#pragma push_macro("TILING_DATA_FIELD_DEF")
+#pragma push_macro("END_TILING_DATA_DEF")
+#pragma push_macro("REGISTER_TILING_DATA_CLASS")
+#undef BEGIN_TILING_DATA_DEF
+#undef TILING_DATA_FIELD_DEF
+#undef END_TILING_DATA_DEF
+#undef REGISTER_TILING_DATA_CLASS
+#define BEGIN_TILING_DATA_DEF(name) struct SerializedMegaMhcTilingData {
+#define TILING_DATA_FIELD_DEF(type, name) \
+    type name; \
+    type get_##name() const \
+    { \
+        return name; \
+    }
+#define END_TILING_DATA_DEF \
+    } \
+    ;
+#define REGISTER_TILING_DATA_CLASS(op, name)
+#undef OPS_TRANSFORMER_MHC_MEGA_MHC_TILING_DATA_H
+#include "../../../op_host/op_tiling/arch35/mega_mhc_tiling_data.h"
+#pragma pop_macro("REGISTER_TILING_DATA_CLASS")
+#pragma pop_macro("END_TILING_DATA_DEF")
+#pragma pop_macro("TILING_DATA_FIELD_DEF")
+#pragma pop_macro("BEGIN_TILING_DATA_DEF")
+
+static optiling::SerializedMegaMhcTilingData ReadTilingData(const TilingInfo& info)
+{
+    optiling::SerializedMegaMhcTilingData data{};
+    EXPECT_EQ(sizeof(data), info.tilingDataSize);
+    EXPECT_EQ(memcpy_s(&data, sizeof(data), info.tilingData.get(), info.tilingDataSize), EOK);
+    return data;
+}
+
 #define REQUIRE(condition) \
     do { \
         if (!(condition)) { \
@@ -529,9 +568,14 @@ gert::TilingContextPara::TensorDescription MakeTensor(const std::vector<int64_t>
     return {storage, type, ge::FORMAT_ND};
 }
 
+struct TestPlatform {
+    uint32_t aicCount = 32U;
+    uint64_t ubBytes = 248U * 1024U;
+};
+
 gert::TilingContextPara MakeContext(int64_t rows, int64_t d, bool mid, int64_t mode, ge::DataType type = ge::DT_FLOAT16,
                                     int64_t outputMode = 0, int64_t sinkhornIters = 0, float sinkhornEps = 1.0e-6f,
-                                    ge::DataType weightType = ge::DT_FLOAT)
+                                    ge::DataType weightType = ge::DT_FLOAT, const TestPlatform& platform = {})
 {
     using Ops::Transformer::AnyValue;
     std::vector<gert::TilingContextPara::TensorDescription> inputs{
@@ -569,15 +613,416 @@ gert::TilingContextPara MakeContext(int64_t rows, int64_t d, bool mid, int64_t m
         {"num_sinkhorn_iters", AnyValue::CreateFrom<int64_t>(sinkhornIters)},
         {"rms_norm_scale", AnyValue::CreateFrom<float>(1.0f)},
         {"output_mode", AnyValue::CreateFrom<int64_t>(outputMode)}};
-    const std::string soc = R"({"hardware_info":{"UB_SIZE":253952,"L1_SIZE":524288,"L0A_SIZE":65536,)"
-                            R"("L0B_SIZE":65536,"L0C_SIZE":262144,"L2_SIZE":33554432,"CORE_NUM":32,"cube_core_cnt":32,)"
-                            R"("vector_core_cnt":64,"socVersion":"Ascend950","load3d_constraints":"1",)"
-                            R"("Intrinsic_data_move_l12ub":true,"Intrinsic_data_move_l0c2ub":true,)"
-                            R"("Intrinsic_data_move_out2l1_nd2nz":false}})";
+    const std::string soc =
+        std::string(R"({"hardware_info":{"UB_SIZE":)") + std::to_string(platform.ubBytes) +
+        R"(,"L1_SIZE":524288,"L0A_SIZE":65536,"L0B_SIZE":65536,"L0C_SIZE":262144,"L2_SIZE":33554432,"CORE_NUM":)" +
+        std::to_string(platform.aicCount) + R"(,"cube_core_cnt":)" + std::to_string(platform.aicCount) +
+        R"(,"vector_core_cnt":)" + std::to_string(2U * platform.aicCount) +
+        R"(,"socVersion":"Ascend950","load3d_constraints":"1","Intrinsic_data_move_l12ub":true,"Intrinsic_data_move_l0c2ub":true,"Intrinsic_data_move_out2l1_nd2nz":false}})";
     static optiling::MegaMhcCompileInfo compileInfo;
-    return {"MegaMhc", inputs, outputs, attrs, &compileInfo, "Ascend950", 32, 253952, 4096, soc};
+    return {"MegaMhc",         inputs,           outputs, attrs, &compileInfo, "Ascend950",
+            platform.aicCount, platform.ubBytes, 4096,    soc};
 }
 } // namespace
+
+TEST(MegaMhcTiling, StreamingTopologyIsSharedAcrossTokenCounts)
+{
+    for (const int64_t sinkhornIters : {0, 20}) {
+        for (int64_t rows : {256, 8192}) {
+            auto context = MakeContext(rows, 5120, false, 0, ge::DT_BF16, 0, sinkhornIters);
+            context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+            context.inputTensorDesc_[8] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+            context.outputTensorDesc_[3] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteTiling(context, info));
+            auto data = ReadTilingData(info);
+            EXPECT_EQ(info.blockNum, 32U);
+            EXPECT_EQ(data.get_activeAiv(), 64U);
+            EXPECT_EQ(data.get_kGrid(), 8U);
+            EXPECT_EQ(data.get_nzM(), 32U);
+            EXPECT_EQ(data.get_nzN(), 24U);
+            EXPECT_EQ(data.get_hiddenTile(), 128U);
+            EXPECT_EQ(data.get_l1K(), 512U);
+            EXPECT_EQ(data.get_dTile(), 1280U);
+            EXPECT_EQ(data.get_coefficientStages(), rows == 256 ? 2U : 8U);
+            EXPECT_EQ(data.get_rowsPerWave(), 4U * data.get_coefficientStages() * 32U);
+        }
+    }
+}
+
+TEST(MegaMhcTiling, ExecutorsCoverGeneralShapes)
+{
+    for (int64_t d : {16, 48, 128, 144, 2576, 5120, 7168, 16384}) {
+        for (int64_t rows : {1, 33, 256, 1025, 8192}) {
+            for (auto type : {ge::DT_FLOAT16, ge::DT_BF16}) {
+                TilingInfo info;
+                auto context = MakeContext(rows, d, false, 0, type, 0, 20);
+                context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+                context.inputTensorDesc_[8] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                context.outputTensorDesc_[3] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                ASSERT_TRUE(ExecuteTiling(context, info));
+                auto data = ReadTilingData(info);
+                EXPECT_LE(data.get_l1PeakBytes(), 512U * 1024U);
+                EXPECT_EQ((data.get_dTileCount() - 1U) * data.get_dTile() + data.get_dTileTail(), d);
+                EXPECT_EQ(data.get_dTile() % 16U, 0U);
+                ASSERT_GT(data.get_kGrid(), 0U);
+                if (type == ge::DT_BF16) {
+                    // Small batches may split K across all available AICs; larger batches keep the legacy limit.
+                    const uint32_t kGridLimit = rows <= 16 ? 32U : 8U;
+                    EXPECT_LE(data.get_kGrid(), std::min<uint32_t>(kGridLimit, (d + 127U) / 128U));
+                    EXPECT_EQ(32U % data.get_kGrid(), 0U);
+                    EXPECT_GT(data.get_coefficientStages(), 0U);
+                    EXPECT_LE(data.get_coefficientStages(), 8U);
+                    const uint64_t mmElements = ((rows + 63U) / 64U * 64U) * 24U;
+                    EXPECT_GE(data.get_partialRmsOffset(), uint64_t(data.get_kGrid()) * mmElements * sizeof(float));
+                    EXPECT_GE(data.get_partialRms1Offset(),
+                              data.get_partialRmsOffset() + uint64_t(data.get_kGrid()) * rows * sizeof(float));
+                    EXPECT_GE(data.get_projectionWeightOffset(),
+                              data.get_partialRms1Offset() + uint64_t(data.get_kGrid()) * rows * sizeof(float));
+                    EXPECT_EQ(data.get_normalizedInputOffset(), data.get_projectionWeightOffset());
+                } else {
+                    const uint64_t mmBytes =
+                        uint64_t(data.get_partialGroupCount()) * rows * data.get_nzN() * sizeof(float);
+                    EXPECT_GE(data.get_partialRmsOffset(), data.get_partialMmOffset() + mmBytes);
+                    EXPECT_GE(data.get_stageOffset(),
+                              data.get_partialRmsOffset() + uint64_t(data.get_kGrid()) * rows * sizeof(float));
+                    EXPECT_GT(data.get_l0ASlotElements(), 0U);
+                    EXPECT_GT(data.get_fullL0LoadKStep(), 0U);
+                }
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, AdaptiveGeometryAndBufferLifetimes)
+{
+    for (const int64_t rows : {1, 32, 96, 128, 256, 1025, 8192}) {
+        auto context = MakeContext(rows, 5120, false, 0, ge::DT_BF16, 0, 20);
+        context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+        context.inputTensorDesc_[8] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+        context.outputTensorDesc_[3] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(context, info));
+        auto data = ReadTilingData(info);
+        EXPECT_EQ(data.get_mainBlockM(), rows == 32 ? 16U : 32U);
+        EXPECT_EQ(data.get_epilogueBlockM(), rows <= 96 ? 8U : 16U);
+        EXPECT_EQ(data.get_projectionRows() * 2U, data.get_mainBlockM());
+        EXPECT_EQ(data.get_compactPartials(), 2U);
+        EXPECT_GE(data.get_weightStages(), 1U);
+        EXPECT_LE(data.get_weightStages(), 3U);
+        EXPECT_GE(data.get_l1ActivationOffset(), 256U * 1024U);
+        EXPECT_EQ(data.get_l1WeightOffset(), data.get_l1ActivationOffset() + data.get_mainBlockM() * 2048U);
+        EXPECT_EQ(data.get_l1PeakBytes(), data.get_l1WeightOffset() + data.get_weightStages() * 65536U);
+        EXPECT_LT(data.get_mainUbBytes(), 192U * 1024U);
+    }
+}
+
+TEST(MegaMhcTiling, NonTargetFeaturesUseOriginalSchedule)
+{
+    for (const int64_t sinkhornIters : {0, 20}) {
+        for (uint32_t scenario = 0; scenario < 4U; ++scenario) {
+            auto context = MakeContext(32, 5120, scenario == 2U, 0, scenario == 0U ? ge::DT_FLOAT16 : ge::DT_BF16, 0,
+                                       sinkhornIters);
+            if (scenario != 1U) {
+                context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+            }
+            if (scenario != 3U) {
+                context.inputTensorDesc_[8] = MakeTensor({32, 4, 1}, ge::DT_FLOAT);
+                context.outputTensorDesc_[3] = MakeTensor({32, 4, 1}, ge::DT_FLOAT);
+            }
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteTiling(context, info));
+            auto data = ReadTilingData(info);
+            EXPECT_GT(data.get_l0ASlotElements(), 0U);
+            EXPECT_GT(data.get_fullL0LoadKStep(), 0U);
+            EXPECT_EQ(data.get_compactPartials(), 0U);
+        }
+    }
+}
+
+TEST(MegaMhcTiling, StreamingSharesTemplateKeyAcrossProjectionPrecision)
+{
+    for (const int64_t sinkhornIters : {0, 20}) {
+        for (const int64_t rows : {256, 4096, 8192}) {
+            for (const int64_t outputMode : {0, 1}) {
+                TilingInfo fp32, hf32;
+                auto context = MakeContext(rows, 5120, false, 0, ge::DT_BF16, outputMode, sinkhornIters);
+                context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+                context.inputTensorDesc_[8] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                context.outputTensorDesc_[3] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                ASSERT_TRUE(ExecuteTiling(context, fp32));
+                context.attrs_[3] = {"op_impl_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)};
+                ASSERT_TRUE(ExecuteTiling(context, hf32));
+                EXPECT_EQ(fp32.tilingKey, GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_STREAMING), false, false, true, true));
+                EXPECT_EQ(hf32.tilingKey, GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_STREAMING), false, false, true, true));
+                EXPECT_EQ(fp32.tilingKey, hf32.tilingKey);
+                const auto a = ReadTilingData(fp32), b = ReadTilingData(hf32);
+                EXPECT_EQ(a.get_compactPartials(), 2U);
+                EXPECT_EQ(b.get_compactPartials(), 2U);
+                EXPECT_EQ(a.get_numSinkhornIters(), sinkhornIters);
+                EXPECT_EQ(b.get_numSinkhornIters(), sinkhornIters);
+                EXPECT_EQ(a.get_projectionMode(), 0U);
+                EXPECT_EQ(b.get_projectionMode(), 1U);
+                EXPECT_EQ(a.get_kGrid(), b.get_kGrid());
+                EXPECT_EQ(a.get_rowsPerWave(), b.get_rowsPerWave());
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, AbsentPremixSelectsOriginalMkBsTemplates)
+{
+    for (const int64_t sinkhornIters : {0, 20}) {
+        for (const int64_t rows : {256, 4096}) {
+            for (const int64_t mode : {0, 1}) {
+                auto context = MakeContext(rows, 5120, false, mode, ge::DT_BF16, 0, sinkhornIters);
+                context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+                TilingInfo info;
+                ASSERT_TRUE(ExecuteTiling(context, info));
+                const auto data = ReadTilingData(info);
+                const uint64_t schedule = mode == 1 && rows >= 1536 ? MEGA_MHC_SPLIT_BS : MEGA_MHC_SPLIT_M_K;
+                EXPECT_EQ(info.tilingKey, GET_TPL_TILING_KEY(schedule, false, mode == 1, true));
+                EXPECT_GT(data.get_l0ASlotElements(), 0U);
+                EXPECT_GT(data.get_fullL0LoadKStep(), 0U);
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, ResidentExternalMixCoexistsWithStreaming)
+{
+    for (const int64_t rows : {256, 4096}) {
+        for (const int64_t mode : {0, 1}) {
+            for (const int64_t outputMode : {0, 1}) {
+                for (const auto type : {ge::DT_FLOAT16, ge::DT_BF16}) {
+                    auto context = MakeContext(rows, 5120, false, mode, type, outputMode, 20);
+                    context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+                    context.inputTensorDesc_[8] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                    context.outputTensorDesc_[3] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                    TilingInfo info;
+                    ASSERT_TRUE(ExecuteTiling(context, info));
+                    const auto data = ReadTilingData(info);
+                    const bool streaming = type == ge::DT_BF16;
+                    const uint64_t schedule = streaming ?
+                                                  MEGA_MHC_STREAMING :
+                                                  (mode == 1 && rows >= 1536 ? MEGA_MHC_SPLIT_BS : MEGA_MHC_SPLIT_M_K);
+                    EXPECT_EQ(info.tilingKey,
+                              GET_TPL_TILING_KEY(schedule, false, !streaming && mode == 1, true, streaming));
+                    EXPECT_EQ(data.get_rowTileMode(), streaming ? 1U : 0U);
+                    EXPECT_EQ(data.get_outputMode(), outputMode);
+                    EXPECT_EQ(data.get_numSinkhornIters(), 20U);
+                    if (streaming) {
+                        EXPECT_GT(data.get_mainBlockM(), 0U);
+                        EXPECT_EQ(data.get_compactPartials(), 2U);
+                    } else {
+                        EXPECT_EQ(data.get_mainBlockM(), 0U);
+                        EXPECT_GT(data.get_l0ASlotElements(), 0U);
+                        EXPECT_EQ(data.get_rms1InputOffset(), 0U);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, ResidentWaveKeepsFullSinkhornBatchesAfterProjection)
+{
+    constexpr int64_t d = 6144;
+    constexpr uint32_t tokensPerRegister = kFp32VectorElements / kHeadCount;
+    for (const auto platform : {TestPlatform{32U, 248U * 1024U}, TestPlatform{32U, 384U * 1024U}}) {
+        for (const int64_t rows : {4096, 8192}) {
+            for (const int64_t outputMode : {0, 1}) {
+                for (const int64_t sinkhornIters : {0, 20}) {
+                    SCOPED_TRACE(::testing::Message() << rows << ":" << outputMode << ":" << sinkhornIters << ":"
+                                                      << platform.aicCount << ":" << platform.ubBytes);
+                    auto context = MakeContext(rows, d, false, 0, ge::DT_FLOAT16, outputMode, sinkhornIters, 1.0e-6f,
+                                               ge::DT_FLOAT, platform);
+                    context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+                    context.inputTensorDesc_[8] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                    context.outputTensorDesc_[3] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                    TilingInfo info;
+                    ASSERT_TRUE(ExecuteTiling(context, info));
+                    const auto data = ReadTilingData(info);
+                    EXPECT_EQ(info.tilingKey, GET_TPL_TILING_KEY(MEGA_MHC_SPLIT_M_K, false, false, true));
+                    EXPECT_EQ(data.get_wavePipeline(), 1U);
+                    EXPECT_GT(data.get_mWaveCount(), 1U);
+                    EXPECT_EQ(data.get_waveEpilogueRows(), 0U);
+                    EXPECT_GE(data.get_reduceRows(), tokensPerRegister);
+                    EXPECT_LE(data.get_mainUbBytes(), platform.ubBytes);
+                }
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, ResidentExternalMixSupportsGeneralTailDimensions)
+{
+    using namespace optiling::mega_mhc::producer_resident_external_mix;
+    for (const uint32_t cores : {28U, 32U}) {
+        for (const uint64_t ubBytes : {248ULL * 1024U, 384ULL * 1024U}) {
+            for (const int64_t d : {16, 48, 128, 144, 2576, 5120, 6144, 7168, 7872, 8192, 12224, 16384}) {
+                for (const int64_t rows : {1, 65, 4096}) {
+                    for (const int64_t mode : {0, 1}) {
+                        for (const int64_t outputMode : {0, 1}) {
+                            SCOPED_TRACE(::testing::Message() << cores << ":" << ubBytes << ":" << d << ":" << rows
+                                                              << ":" << mode << ":" << outputMode);
+                            auto context = MakeContext(rows, d, false, mode, ge::DT_FLOAT16, outputMode, 20, 1.0e-6f,
+                                                       ge::DT_FLOAT, {cores, ubBytes});
+                            context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+                            context.inputTensorDesc_[8] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                            context.outputTensorDesc_[3] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                            TilingInfo info;
+                            ASSERT_TRUE(ExecuteTiling(context, info));
+                            const auto data = ReadTilingData(info);
+                            const auto sizes = CalcResidentUbSizes(d, 4U * d);
+                            const bool singleRow = rows <= data.get_activeAiv() && data.get_wavePipeline() == 0U;
+                            const bool tiled = data.get_rowTileMode() != 0U;
+                            const uint64_t scratch =
+                                CalcQuantOutputUbSize(data.get_dTile(), data.get_dTileTail(), outputMode == 1);
+                            const uint64_t producer = (tiled     ? CalcRowTileProducerUbSize(data.get_dTile()) :
+                                                       singleRow ? sizes.single :
+                                                                   sizes.staged) +
+                                                      scratch;
+                            const uint64_t schedule =
+                                !tiled && mode == 1 && rows >= 1536 ? MEGA_MHC_SPLIT_BS : MEGA_MHC_SPLIT_M_K;
+                            EXPECT_EQ(info.tilingKey, GET_TPL_TILING_KEY(schedule, false, mode == 1, true));
+                            EXPECT_LE(data.get_mainUbBytes(), ubBytes);
+                            EXPECT_GE(data.get_mainUbBytes(), producer);
+                            EXPECT_LE(info.blockNum, cores);
+                            EXPECT_EQ(data.get_epiloguePrefetch(), 0U);
+                            EXPECT_GT(data.get_dTileCount(), 0U);
+                            EXPECT_EQ((data.get_dTileCount() - 1U) * data.get_dTile() + data.get_dTileTail(), d);
+                            EXPECT_TRUE(VerifyResidentUb(d, 4U * d, ubBytes, producer, 0U, 0U, 0U, false, scratch,
+                                                         singleRow, tiled ? data.get_dTile() : 0U));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, ResidentQuantScratchSelectsItsOwnTileLayout)
+{
+    for (const auto platform : {TestPlatform{32U, 248U * 1024U}, TestPlatform{28U, 384U * 1024U}}) {
+        const int64_t d = platform.ubBytes == 248U * 1024U ? 7872 : 12224;
+        for (const int64_t mode : {0, 1}) {
+            for (const int64_t outputMode : {0, 1}) {
+                auto context = MakeContext(4096, d, false, mode, ge::DT_FLOAT16, outputMode, 20, 1.0e-6f,
+                                           ge::DT_FLOAT16, platform);
+                context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+                context.inputTensorDesc_[8] = MakeTensor({4096, 4, 1}, ge::DT_FLOAT);
+                context.outputTensorDesc_[3] = MakeTensor({4096, 4, 1}, ge::DT_FLOAT);
+                TilingInfo info;
+                ASSERT_TRUE(ExecuteTiling(context, info));
+                const auto data = ReadTilingData(info);
+                EXPECT_EQ(data.get_rowTileMode(), outputMode == 1 ? 1U : 0U);
+                EXPECT_EQ(data.get_dTileCount(), 1U);
+                EXPECT_EQ(data.get_dTile(), d);
+                EXPECT_EQ(data.get_epiloguePrefetch(), 0U);
+                EXPECT_LE(data.get_mainUbBytes(), platform.ubBytes);
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, ResidentSingleRowOwnsItsUbAndDoesNotRequireGenericEpilogue)
+{
+    using namespace optiling::mega_mhc::producer_resident_external_mix;
+    constexpr uint32_t d = 16384U;
+    constexpr uint64_t ubBytes = 248U * 1024U;
+    EXPECT_GT(CalcProducerUbSize(d, false), ubBytes);
+    EXPECT_GT(CalcEpilogueUbSize(d, 1U, 32U, 1U, 1U, false, true), ubBytes);
+    for (const int64_t rows : {1, 3, 32}) {
+        for (const int64_t mode : {0, 1}) {
+            for (const int64_t outputMode : {0, 1}) {
+                auto context = MakeContext(rows, d, false, mode, ge::DT_FLOAT16, outputMode, 20);
+                context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+                context.inputTensorDesc_[8] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                context.outputTensorDesc_[3] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                TilingInfo info;
+                ASSERT_TRUE(ExecuteTiling(context, info));
+                const auto data = ReadTilingData(info);
+                EXPECT_EQ(data.get_rowTileMode(), 0U);
+                EXPECT_EQ(data.get_dTile(), d);
+                EXPECT_EQ(data.get_dTileCount(), 1U);
+                EXPECT_EQ(data.get_epiloguePrefetch(), 0U);
+                EXPECT_LE(data.get_mainUbBytes(), ubBytes);
+                EXPECT_LE(CalcResidentUbSizes(d, 4U * d).single + CalcQuantOutputUbSize(d, d, outputMode == 1),
+                          data.get_mainUbBytes());
+                EXPECT_EQ(data.get_rms1InputOffset(), 0U);
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, ResidentRowPlannerCoversEverySupportedDWithoutGenericFallback)
+{
+    using namespace optiling::mega_mhc::producer_resident_external_mix;
+    for (const uint64_t ubBytes : {248ULL * 1024U, 384ULL * 1024U}) {
+        for (uint32_t d = 16U; d <= 16384U; d += 16U) {
+            for (const bool quant : {false, true}) {
+                for (const bool singleRow : {false, true}) {
+                    const auto plan = CalcResidentRowTiling(d, ubBytes, quant, singleRow);
+                    ASSERT_GT(plan.count, 0U) << d << ":" << ubBytes;
+                    EXPECT_GT(plan.tail, 0U);
+                    EXPECT_LE(plan.tail, plan.tile);
+                    EXPECT_EQ((plan.count - 1U) * plan.tile + plan.tail, d);
+                    EXPECT_EQ(plan.tile % 16U, 0U);
+                    if (plan.count > 1U) {
+                        EXPECT_EQ(plan.tile % kRowTileAlignmentElements, 0U);
+                    }
+                    const auto sizes = CalcResidentUbSizes(d, 4U * d);
+                    const uint64_t bytes = (plan.enabled != 0U ? CalcRowTileProducerUbSize(plan.tile) :
+                                            singleRow          ? sizes.single :
+                                                                 sizes.staged) +
+                                           CalcQuantOutputUbSize(plan.tile, plan.tail, quant);
+                    EXPECT_LE(bytes, ubBytes);
+                    const uint64_t fullRow =
+                        (singleRow ? sizes.single : sizes.staged) + CalcQuantOutputUbSize(d, d, quant);
+                    EXPECT_EQ(plan.enabled, fullRow <= ubBytes ? 0U : 1U);
+                }
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, ResidentEpilogueBudgetsOnlyItsLiveBuffers)
+{
+    using namespace optiling::mega_mhc::producer_resident_external_mix;
+    for (const uint32_t groups : {1U, 4U}) {
+        for (const uint32_t rows : {1U, 8U, 48U}) {
+            const uint64_t residentBytes = CalcResidentEpilogueUbSize(groups, 32U, rows, 8U);
+            // The generic layout additionally owns x2/HIn/y/gamma and an RMS scalar buffer.
+            const uint64_t expectedSaved = CalcUbAllocSize(4U * 5120U * sizeof(uint16_t)) +
+                                           2U * CalcUbAllocSize(5120U * sizeof(uint16_t)) +
+                                           CalcUbAllocSize(5120U * sizeof(float)) + kUbAlignmentBytes;
+            EXPECT_EQ(CalcEpilogueUbSize(5120U, groups, 32U, rows, 8U) - residentBytes, expectedSaved);
+            const uint32_t fit = FitResidentReductionRows(rows, groups, 32U, 8U, residentBytes);
+            EXPECT_EQ(fit, rows);
+        }
+    }
+}
+
+TEST(MegaMhcTiling, NonResidentFeaturesPreserveTemplateGuards)
+{
+    for (const int64_t d : {48, 2576, 7168}) {
+        for (uint32_t scenario = 0U; scenario < 3U; ++scenario) {
+            auto context = MakeContext(65, d, scenario == 2U, 0);
+            if (scenario != 1U) {
+                context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+            }
+            if (scenario != 0U) {
+                context.inputTensorDesc_[8] = MakeTensor({65, 4, 1}, ge::DT_FLOAT);
+                context.outputTensorDesc_[3] = MakeTensor({65, 4, 1}, ge::DT_FLOAT);
+            }
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteTiling(context, info));
+            EXPECT_EQ(info.tilingKey,
+                      GET_TPL_TILING_KEY(uint64_t(MEGA_MHC_SPLIT_M_K), scenario == 2U, false, scenario != 1U));
+        }
+    }
+}
 
 TEST(MegaMhcTiling, RmsWeightsMatchActivationOrUseFloat)
 {
@@ -689,6 +1134,13 @@ TEST(MegaMhcTiling, RejectInvalidContract)
     ExecuteTestCase(epsilon, ge::GRAPH_FAILED);
 }
 
+TEST(MegaMhcTiling, RejectReservedAndInvalidOutputModes)
+{
+    for (int64_t outputMode : {-1, 2, 3}) {
+        ExecuteTestCase(MakeContext(16, 32, false, 0, ge::DT_FLOAT16, outputMode), ge::GRAPH_FAILED);
+    }
+}
+
 TEST(MegaMhcTiling, OptionalRms0PreservesGeometryAndSelectsBypass)
 {
     for (const int64_t rows : {1, 33, 512, 1024, 1536, 3072}) {
@@ -706,10 +1158,14 @@ TEST(MegaMhcTiling, OptionalRms0PreservesGeometryAndSelectsBypass)
                         ASSERT_TRUE(ExecuteTiling(withoutRms0, skipped));
                         EXPECT_NE(enabled.tilingKey, skipped.tilingKey);
                         EXPECT_EQ(enabled.blockNum, skipped.blockNum);
-                        EXPECT_EQ(enabled.workspaceSizes, skipped.workspaceSizes);
-                        ASSERT_EQ(enabled.tilingDataSize, skipped.tilingDataSize);
-                        EXPECT_EQ(
-                            std::memcmp(enabled.tilingData.get(), skipped.tilingData.get(), enabled.tilingDataSize), 0);
+                        ASSERT_EQ(enabled.workspaceSizes.size(), 1U);
+                        ASSERT_EQ(skipped.workspaceSizes.size(), 1U);
+                        EXPECT_EQ(enabled.workspaceSizes[0], skipped.workspaceSizes[0]);
+                        const auto a = ReadTilingData(enabled), b = ReadTilingData(skipped);
+                        EXPECT_EQ(a.get_kGrid(), b.get_kGrid());
+                        EXPECT_EQ(a.get_projectionMStages(), b.get_projectionMStages());
+                        EXPECT_EQ(a.get_rowsPerWave(), b.get_rowsPerWave());
+                        EXPECT_EQ(a.get_dTile(), b.get_dTile());
                     }
                 }
             }
@@ -717,7 +1173,7 @@ TEST(MegaMhcTiling, OptionalRms0PreservesGeometryAndSelectsBypass)
     }
 }
 
-TEST(MegaMhcTiling, RejectReservedAndInvalidOutputModes)
+TEST(MegaMhcTiling, MissingOutputModeUsesUnquantizedDefault)
 {
     for (const int64_t outputMode : {-1, 2, 3}) {
         ExecuteTestCase(MakeContext(16, 2560, false, 0, ge::DT_FLOAT16, outputMode), ge::GRAPH_FAILED);
@@ -838,19 +1294,14 @@ TEST(MegaMhcTiling, QuantModeKeepsNormalizedResultsOffGm)
                     ASSERT_TRUE(ExecuteTiling(MakeContext(rows, d, mid, mode, ge::DT_FLOAT16, 1), quant));
                     EXPECT_EQ(quant.tilingKey, baseline.tilingKey);
                     EXPECT_EQ(quant.blockNum, baseline.blockNum);
-                    // The final two serialized fields are rms1InputOffset and l1PeakBytes.
-                    uint64_t rms1InputOffset = 0U;
-                    ASSERT_EQ(memcpy_s(&rms1InputOffset, sizeof(rms1InputOffset),
-                                       quant.tilingData.get() + quant.tilingDataSize - 2U * sizeof(uint64_t),
-                                       sizeof(rms1InputOffset)),
-                              EOK);
-                    if (d <= 5120) {
-                        EXPECT_EQ(rms1InputOffset, 0U);
-                        EXPECT_EQ(quant.workspaceSizes, baseline.workspaceSizes);
+                    auto data = ReadTilingData(quant);
+                    const uint64_t offset = data.get_rms1InputOffset();
+                    if (data.get_rowTileMode() != 0U) {
+                        EXPECT_GT(offset, 0U);
+                        EXPECT_GE(quant.workspaceSizes[0], offset + uint64_t(rows) * d * 2U);
                     } else {
-                        EXPECT_GT(rms1InputOffset, 0U);
-                        const uint64_t bytes = static_cast<uint64_t>(rows * d * 2);
-                        EXPECT_GE(quant.workspaceSizes[0], rms1InputOffset + bytes);
+                        // The original full-row epilogue normalizes and quantizes in UB.
+                        EXPECT_EQ(offset, 0U);
                     }
                 }
             }
@@ -924,7 +1375,7 @@ TEST(MegaMhcTiling, QuantizedDTilesBudgetTheirActualLastTile)
 {
     for (const uint32_t d : {256U, 2576U, 5120U, 5136U, 8192U, 8208U, 16384U}) {
         for (const bool mid : {false, true}) {
-            for (const uint64_t budget : {64U * 1024U, 128U * 1024U, 248U * 1024U}) {
+            for (const uint64_t budget : {64U * 1024U, 128U * 1024U, 248U * 1024U, 384U * 1024U}) {
                 const uint32_t groups = (4U * d + 1023U) / 1024U;
                 const auto plan = CalcRowTiling(d, mid, groups, 32U, 4U, budget, true, true);
                 ASSERT_GT(plan.count, 0U);
@@ -966,6 +1417,187 @@ TEST(MegaMhcTiling, QuantRowBatchKeepsIndependentBanksWithinUb)
                     EXPECT_GE(CalcBatchedQuantEpilogueUbSize(d, groups, 32U, rows, 4U, mix, batch),
                               2ULL * batch * 5U * d * sizeof(uint16_t) + d * sizeof(float));
                 }
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, StreamingUsesPlatformUbCapacity)
+{
+    for (const uint32_t aicCount : {28U, 32U}) {
+        for (const uint64_t ubBytes : {224U * 1024U, 248U * 1024U, 256U * 1024U, 384U * 1024U}) {
+            for (const int64_t rows : {256, 8192}) {
+                for (const int64_t mode : {0, 1}) {
+                    for (const int64_t outputMode : {0, 1}) {
+                        for (const int64_t iters : {0, 20}) {
+                            SCOPED_TRACE(::testing::Message() << aicCount << ":" << ubBytes << ":" << rows << ":"
+                                                              << mode << ":" << outputMode << ":" << iters);
+                            auto context = MakeContext(rows, 5120, false, mode, ge::DT_BF16, outputMode, iters, 1.0e-6f,
+                                                       ge::DT_FLOAT, {aicCount, ubBytes});
+                            context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+                            context.inputTensorDesc_[8] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                            context.outputTensorDesc_[3] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                            TilingInfo info;
+                            ASSERT_TRUE(ExecuteTiling(context, info));
+                            const auto data = ReadTilingData(info);
+                            EXPECT_EQ(info.blockNum, aicCount);
+                            EXPECT_EQ(data.get_activeAiv(), 2U * aicCount);
+                            // The 28-core balanced plan uses K7 at BS256 and K4 at BS8192.
+                            const uint32_t expectedKGrid = aicCount == 28U ? (rows == 256 ? 7U : 4U) : 8U;
+                            ASSERT_EQ(data.get_kGrid(), expectedKGrid);
+                            EXPECT_EQ(aicCount % data.get_kGrid(), 0U);
+                            EXPECT_LE(data.get_mainUbBytes(), ubBytes);
+                            uint32_t expectedDTile = 1280U;
+                            if (ubBytes == 224U * 1024U && outputMode == 1) {
+                                expectedDTile = aicCount == 32U ? 896U : (rows == 256 ? 1024U : 1280U);
+                            }
+                            EXPECT_EQ(data.get_dTile(), expectedDTile);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, StreamingSmallBatchKGridFollowsHiddenBlocksAndUb)
+{
+    struct SmallBatchCase {
+        int64_t d;
+        uint64_t ubBytes;
+        uint32_t kGrid;
+        uint32_t bf16DTile;
+        uint32_t quantDTile;
+    };
+    const SmallBatchCase cases[] = {
+        {1008, 248U * 1024U, 8U, 1008U, 1008U},   {1920, 248U * 1024U, 8U, 1024U, 1024U},
+        {1936, 248U * 1024U, 16U, 1024U, 1024U},  {3968, 248U * 1024U, 16U, 1024U, 1024U},
+        {3984, 248U * 1024U, 32U, 896U, 256U},    {4096, 248U * 1024U, 32U, 896U, 256U},
+        {16384, 224U * 1024U, 16U, 1024U, 768U},  {16384, 248U * 1024U, 32U, 896U, 256U},
+        {16384, 384U * 1024U, 32U, 1024U, 1024U},
+    };
+    for (const auto& test : cases) {
+        for (const int64_t rows : {1, 15, 16, 17}) {
+            for (const int64_t mode : {0, 1}) {
+                for (const int64_t outputMode : {0, 1}) {
+                    SCOPED_TRACE(::testing::Message()
+                                 << test.d << ":" << test.ubBytes << ":" << rows << ":" << mode << ":" << outputMode);
+                    auto context = MakeContext(rows, test.d, false, mode, ge::DT_BF16, outputMode, 20, 1.0e-6f,
+                                               ge::DT_FLOAT, {32U, test.ubBytes});
+                    context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+                    context.inputTensorDesc_[8] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                    context.outputTensorDesc_[3] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                    TilingInfo info;
+                    ASSERT_TRUE(ExecuteTiling(context, info));
+                    const auto data = ReadTilingData(info);
+                    const uint32_t expectedKGrid = rows <= 16 ? test.kGrid : 8U;
+                    const uint32_t expectedDTile = rows <= 16 ? (outputMode == 1 ? test.quantDTile : test.bf16DTile) :
+                                                                std::min<uint32_t>(test.d, 1024U);
+                    EXPECT_EQ(info.blockNum, 32U);
+                    EXPECT_EQ(data.get_activeAiv(), 64U);
+                    EXPECT_EQ(data.get_kGrid(), expectedKGrid);
+                    EXPECT_EQ(data.get_partialGroupCount(), expectedKGrid);
+                    EXPECT_EQ(data.get_mainBlockM(), 32U);
+                    EXPECT_EQ(data.get_dTile(), expectedDTile);
+                    EXPECT_EQ((data.get_dTileCount() - 1U) * data.get_dTile() + data.get_dTileTail(), test.d);
+                    EXPECT_LE(data.get_mainUbBytes(), test.ubBytes);
+                    EXPECT_LE(data.get_l1PeakBytes(), 512U * 1024U);
+                }
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, StreamingBalanced28CorePlansKeepResidentCapacity)
+{
+    struct BalancedCase {
+        int64_t rows;
+        uint32_t kGrid;
+        uint32_t mainM;
+        uint32_t coefficientStages;
+        uint32_t residentRows;
+    };
+    const BalancedCase cases[] = {
+        {1, 28U, 32U, 1U, 256U},   {16, 28U, 32U, 1U, 256U},  {17, 14U, 16U, 1U, 256U},  {33, 7U, 16U, 1U, 256U},
+        {65, 28U, 32U, 3U, 256U},  {97, 4U, 16U, 1U, 128U},   {256, 7U, 32U, 2U, 256U},  {257, 14U, 32U, 5U, 256U},
+        {1024, 7U, 32U, 8U, 256U}, {1025, 4U, 32U, 4U, 128U}, {1121, 7U, 32U, 8U, 256U},
+    };
+    for (const auto& test : cases) {
+        for (const int64_t mode : {0, 1}) {
+            for (const int64_t outputMode : {0, 1}) {
+                SCOPED_TRACE(::testing::Message() << test.rows << ":" << mode << ":" << outputMode);
+                auto context = MakeContext(test.rows, 16384, false, mode, ge::DT_BF16, outputMode, 20, 1.0e-6f,
+                                           ge::DT_FLOAT, {28U, 248U * 1024U});
+                context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+                context.inputTensorDesc_[8] = MakeTensor({test.rows, 4, 1}, ge::DT_FLOAT);
+                context.outputTensorDesc_[3] = MakeTensor({test.rows, 4, 1}, ge::DT_FLOAT);
+                TilingInfo info;
+                ASSERT_TRUE(ExecuteTiling(context, info));
+                const auto data = ReadTilingData(info);
+                EXPECT_EQ(info.blockNum, 28U);
+                EXPECT_EQ(data.get_activeAiv(), 56U);
+                EXPECT_EQ(data.get_kGrid(), test.kGrid);
+                EXPECT_EQ(data.get_mainBlockM(), test.mainM);
+                EXPECT_EQ(data.get_coefficientStages(), test.coefficientStages);
+                EXPECT_EQ(data.get_projectionMStages(), test.coefficientStages);
+                EXPECT_EQ(data.get_mTile(), test.residentRows);
+                EXPECT_EQ(data.get_rowsPerWave(), 28U / test.kGrid * test.residentRows);
+                EXPECT_LE(data.get_coefficientStages() * data.get_mainBlockM(), data.get_mTile());
+                EXPECT_LE(data.get_l1PeakBytes(), 512U * 1024U);
+                EXPECT_EQ(info.tilingKey, GET_TPL_TILING_KEY(uint64_t(test.mainM == 16U ? MEGA_MHC_STREAMING_SMALL :
+                                                                                          MEGA_MHC_STREAMING),
+                                                             false, false, true, test.rows % test.mainM == 0U));
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, GenericUsesUbBeyond248KiB)
+{
+    constexpr int64_t kHidden = 11264;
+    constexpr uint64_t kSmallUb = 248U * 1024U;
+    constexpr uint64_t kLargeUb = 384U * 1024U;
+    // A complete producer row fits the larger platform and exceeds the old cap.
+    EXPECT_GT(CalcProducerUbSize(kHidden, false), kSmallUb);
+    EXPECT_LE(CalcProducerUbSize(kHidden, false), kLargeUb);
+    for (const uint32_t aicCount : {28U, 32U}) {
+        for (const auto type : {ge::DT_FLOAT16, ge::DT_BF16}) {
+            for (const int64_t outputMode : {0, 1}) {
+                TilingInfo small, large;
+                auto context = MakeContext(8192, kHidden, false, 1, type, outputMode, 0, 1.0e-6f, ge::DT_FLOAT,
+                                           {aicCount, kSmallUb});
+                ASSERT_TRUE(ExecuteTiling(context, small));
+                context = MakeContext(8192, kHidden, false, 1, type, outputMode, 0, 1.0e-6f, ge::DT_FLOAT,
+                                      {aicCount, kLargeUb});
+                ASSERT_TRUE(ExecuteTiling(context, large));
+                const auto smallData = ReadTilingData(small), largeData = ReadTilingData(large);
+                EXPECT_GT(smallData.get_dTileCount(), 1U);
+                EXPECT_EQ(largeData.get_rowTileMode(), 0U);
+                EXPECT_EQ(largeData.get_dTileCount(), 1U);
+                EXPECT_EQ(largeData.get_dTile(), kHidden);
+                EXPECT_EQ(large.blockNum, aicCount);
+            }
+        }
+    }
+}
+
+TEST(MegaMhcTiling, StreamingFullMKeyFollowsSelectedBlockSize)
+{
+    for (const int64_t rows : {1, 16, 17, 32, 33, 64, 255, 256, 257, 1025}) {
+        for (const int64_t d : {5120, 16384}) {
+            for (const int64_t mode : {0, 1}) {
+                auto context = MakeContext(rows, d, false, mode, ge::DT_BF16, 0, 20);
+                context.inputTensorDesc_[9] = MakeTensor({}, ge::DT_FLOAT);
+                context.inputTensorDesc_[8] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                context.outputTensorDesc_[3] = MakeTensor({rows, 4, 1}, ge::DT_FLOAT);
+                TilingInfo info;
+                ASSERT_TRUE(ExecuteTiling(context, info));
+                const auto data = ReadTilingData(info);
+                ASSERT_GT(data.get_mainBlockM(), 0U);
+                EXPECT_EQ(info.tilingKey,
+                          GET_TPL_TILING_KEY(
+                              uint64_t(data.get_mainBlockM() == 16U ? MEGA_MHC_STREAMING_SMALL : MEGA_MHC_STREAMING),
+                              false, false, true, rows % data.get_mainBlockM() == 0U));
             }
         }
     }

@@ -40,12 +40,14 @@ protected:
 private:
     ge::graphStatus ParseInputsAndAttributes();
     ge::graphStatus CalcWorkspaceSize();
+    ge::graphStatus CalcStandardWorkspaceSize();
+    ge::graphStatus DoStandardTiling();
     void FillCubeTilingData();
 
     MegaMhcTilingData tilingData_;
     mega_mhc::CubeTilingInfo cubeTiling_;
-    mega_mhc::ScheduleMode scheduleMode_ = mega_mhc::ScheduleMode::BS;
-    mega_mhc::ScheduleMode dispatchMode_ = mega_mhc::ScheduleMode::BS;
+    mega_mhc::ScheduleMode scheduleMode_ = mega_mhc::ScheduleMode::MK;
+    mega_mhc::ScheduleMode dispatchMode_ = mega_mhc::ScheduleMode::MK;
     uint64_t aicCount_ = 0;
     uint64_t aivCount_ = 0;
     uint64_t ubBytes_ = 0;
@@ -59,6 +61,9 @@ private:
     uint32_t outputMode_ = 0;
     bool hasRms0_ = false;
     bool hasMid_ = false;
+    bool useStreaming_ = false;
+    bool fullMBlocks_ = false;
+    bool smallMBlock_ = false;
     ge::DataType inputType_ = ge::DT_UNDEFINED;
     mega_mhc::ProjectionMode projectionMode_ = mega_mhc::ProjectionMode::FP32;
     float mhcPreNormEps_ = 1.0e-6f;

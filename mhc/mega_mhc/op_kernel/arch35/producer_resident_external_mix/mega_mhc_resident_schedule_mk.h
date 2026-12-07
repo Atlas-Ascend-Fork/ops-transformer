@@ -12,6 +12,7 @@
 
 #include "../projection.h"
 #include "mega_mhc_resident_producer.h"
+#include "mega_mhc_resident_tiled_producer.h"
 #include "mega_mhc_resident_epilogue.h"
 
 namespace MegaMhc::Schedule::ProducerResidentExternalMix {
@@ -153,7 +154,11 @@ __aicore__ inline void RunMkProducerPhase(Kernel::Tensors<T>& tensors, const Meg
 {
     TPipe pipe;
     static_assert(!WITH_MID && !WITH_RMS0, "Resident route is noMid and RMS0 bypass");
-    RunNoMidStagedProducer<T, true, false>(tensors, tiling, &pipe);
+    if (tiling.rowTileMode != 0U) {
+        RunTiledResidentProducer(tensors, tiling, &pipe);
+    } else {
+        RunNoMidStagedProducer<T, true, false>(tensors, tiling, &pipe);
+    }
 }
 
 /** Reduce projection partials and return the current Pre/Post/Res coefficients.

@@ -96,7 +96,13 @@ TILING_DATA_FIELD_DEF(uint32_t, epiloguePrefetch);
 TILING_DATA_FIELD_DEF(uint32_t, stageUbSlots);
 TILING_DATA_FIELD_DEF(uint32_t, projectionTransport);
 TILING_DATA_FIELD_DEF(uint32_t, stageRowStride);
-// Pair these 32-bit fields before the 64-bit workspace offsets.
+TILING_DATA_FIELD_DEF(uint32_t, mainBlockM);
+TILING_DATA_FIELD_DEF(uint32_t, epilogueBlockM);
+TILING_DATA_FIELD_DEF(uint32_t, l1ActivationOffset);
+TILING_DATA_FIELD_DEF(uint32_t, l1WeightOffset);
+TILING_DATA_FIELD_DEF(uint32_t, weightStages);
+// Streaming main-loop arena or generic maximum stage footprint, in bytes.
+TILING_DATA_FIELD_DEF(uint32_t, mainUbBytes);
 TILING_DATA_FIELD_DEF(uint32_t, compactPartials);
 TILING_DATA_FIELD_DEF(uint32_t, bsEpilogueBatch);
 TILING_DATA_FIELD_DEF(uint32_t, bsEpilogueInputBytes);
@@ -108,6 +114,12 @@ TILING_DATA_FIELD_DEF(uint64_t, partialRmsOffset);
 TILING_DATA_FIELD_DEF(uint64_t, stageOffset);
 TILING_DATA_FIELD_DEF(uint64_t, rms1InputOffset);
 TILING_DATA_FIELD_DEF(uint64_t, l1PeakBytes);
+TILING_DATA_FIELD_DEF(uint64_t, projectionWeightOffset);
+TILING_DATA_FIELD_DEF(uint64_t, partialRms1Offset);
+TILING_DATA_FIELD_DEF(uint64_t, normalizedInputOffset);
+TILING_DATA_FIELD_DEF(uint32_t, coefficientStages);
+TILING_DATA_FIELD_DEF(uint32_t, hiddenTile);
+TILING_DATA_FIELD_DEF(uint32_t, projectionMode);
 END_TILING_DATA_DEF;
 
 REGISTER_TILING_DATA_CLASS(MegaMhc, MegaMhcTilingData);

@@ -26,18 +26,20 @@ namespace optiling {
 namespace {
 constexpr float kDefaultEpsilon = 1.0e-6f;
 constexpr float kDefaultHcPostScale = 2.0f;
-constexpr uint32_t kHeadCount = 4;
+constexpr uint32_t kHeadCount = mega_mhc::kHeadCount;
 constexpr uint32_t kProjectionQ = MegaMhc::kProjectionColumns;
-constexpr uint32_t kUbLimitBytes = 248 * 1024;
+constexpr uint32_t kKiB = 1024U;
 constexpr uint32_t kWorkspaceAlign = 512;
-constexpr uint64_t kRuntimeWorkspaceBytes = 20ULL * 1024ULL * 1024ULL;
+constexpr uint64_t kRuntimeWorkspaceBytes = 20ULL * kKiB * kKiB;
 constexpr uint32_t kSlotCount = MegaMhc::kProjectionSlots;
 constexpr uint32_t kPrefetchInputSlotCount = 3;
-constexpr uint32_t kFp32RegisterElements = 64;
+constexpr uint32_t kFp32RegisterElements = mega_mhc::kFp32VectorElements;
 constexpr uint32_t kMmadBlockSize = 16U;
 constexpr uint32_t kMmadBarrierRepeatLimit = 10U;
 
 // Positions in the public operator prototype; each position is fixed explicitly.
+constexpr size_t kXInputIndex = 0U;
+constexpr size_t kResidualInputIndex = 1U;
 constexpr size_t kPostMixInputIndex = 2U;
 constexpr size_t kFnInputIndex = 3U;
 constexpr size_t kMixScalesInputIndex = 4U;
@@ -56,13 +58,17 @@ constexpr uint32_t kYQuantOutputIndex = 5U;
 constexpr uint32_t kYScaleOutputIndex = 6U;
 constexpr uint32_t kOutputCount = kYScaleOutputIndex + 1U;
 // OCP uses one scale per 32 values; the output stores two scales per pair.
-constexpr int64_t kQuantGroupElements = 32;
-constexpr int64_t kQuantScalesPerPair = 2;
+constexpr int64_t kQuantGroupElements = MegaMhc::QuantOutput::kGroupElements;
+constexpr int64_t kQuantScalesPerPair = MegaMhc::QuantOutput::kScalesPerPair;
 constexpr int64_t kQuantPairElements = kQuantGroupElements * kQuantScalesPerPair;
 constexpr int64_t kOutputModeUnquantized = 0;
 constexpr int64_t kOutputModeMxFp8 = 1;
 constexpr int64_t kOutputModeReserved = 2;
 
+constexpr size_t kNormEpsAttrIndex = 0U;
+constexpr size_t kHcNormEpsAttrIndex = 1U;
+constexpr int64_t kNormalizedSinkhornIters = 20;
+constexpr float kSupportedRmsNormScale = 1.0f;
 constexpr size_t kHcEpsAttrIndex = 2U;
 constexpr size_t kOpImplModeAttrIndex = 3U;
 constexpr size_t kHcMultAttrIndex = 4U;
@@ -89,16 +95,16 @@ constexpr uint32_t kOtherBsRows = 1536U;
 constexpr uint32_t kWithMidPrefetchMinRows = 512U;
 constexpr uint32_t kWavePrefixBytesPerAiv = 128U;
 constexpr uint32_t kAlphaElements = 3U;
-constexpr uint32_t kRequiredHcMultiplier = 4U;
+constexpr uint32_t kRequiredHcMultiplier = kHeadCount;
 constexpr uint32_t kTilingTemplatePriority = 1000U;
 constexpr uint32_t kCachedGammaResidualSlots = 2U;
 constexpr uint32_t kL1HalfDivisor = 2U;
-constexpr uint32_t kReductionAlignmentOffset = 7U;
+constexpr uint32_t kReductionAlignmentOffset = mega_mhc::kReductionRowAlignment - 1U;
 constexpr uint32_t kEpiloguePrefetchInput = 2U;
 constexpr uint32_t kMultipleMidResidualSlots = 2U;
 constexpr uint32_t kResidentBSlots = 2U;
 constexpr uint32_t kRmsScalarScratchBytes = 8U;
-constexpr uint32_t kInputStorageBytes = 2U;
+constexpr uint32_t kInputStorageBytes = sizeof(uint16_t);
 
 constexpr const char* kInputNames[] = {"x",
                                        "residual",
@@ -113,6 +119,177 @@ constexpr const char* kInputNames[] = {"x",
                                        "rms_norm_mid_weight"};
 constexpr const char* kOutputNames[] = {"new_residual", "new_post_mix", "new_comb_res_mix", "new_prev_mix", "y",
                                         "y_quant",      "y_scale"};
+
+// These dimensions mirror streaming/mega_mhc_streaming_layout.h. Host accounting
+// uses element sizes and buffer lifetimes, without depending on device API types.
+namespace streaming {
+constexpr uint32_t kHiddenTile = 128U;
+constexpr uint32_t kProjectionK = kHeadCount * kHiddenTile;
+constexpr uint32_t kProjectionStepK = 64U;
+constexpr uint32_t kPaddedProjectionColumns = (kProjectionQ + kMmadBlockSize - 1U) / kMmadBlockSize * kMmadBlockSize;
+constexpr uint32_t kSmallMainRows = kMmadBlockSize;
+constexpr uint32_t kLargeMainRows = kAivPerAic * kSmallMainRows;
+constexpr uint32_t kSmallEpilogueRows = kSmallMainRows / kAivPerAic;
+constexpr uint32_t kLargeEpilogueRows = kLargeMainRows / kAivPerAic;
+constexpr uint32_t kSmallEpilogueRowLimit = 96U; // Prefer M8 while the independent epilogue workload is small.
+constexpr uint32_t kBufferStages = mega_mhc::kDoubleBufferSlots;
+constexpr uint32_t kInputStages = 4U;
+constexpr uint32_t kResidualStages = 5U;
+constexpr uint32_t kMaximumCoefficientStages = 8U;
+constexpr uint32_t kMaximumKGrid = 8U;
+constexpr uint32_t kKGridGrowthFactor = 2U; // Preserve a power-of-two K grid dividing the available AICs.
+constexpr uint32_t kNzPaddingRows = 1U;
+constexpr uint32_t kPostBf16Parts = 3U;
+constexpr uint32_t kPostSourceCount = 2U; // Residual K16 and X K16 in each Post MMAD.
+constexpr uint32_t kPostMadK = kPostSourceCount * kMmadBlockSize;
+constexpr uint32_t kPostTokensPerMad = kMmadBlockSize / kHeadCount;
+constexpr uint32_t kCoeffBytesPerToken =
+    kPostBf16Parts * kMmadBlockSize * kPostMadK * kInputStorageBytes / kPostTokensPerMad;
+constexpr uint32_t kResidualBytesPerToken = kProjectionK * kInputStorageBytes;
+constexpr uint32_t kActivationBytesPerToken = kProjectionK * sizeof(float);
+constexpr uint32_t kXL1Bytes = kAivPerAic * kMmadBlockSize * kHiddenTile * kInputStorageBytes;
+constexpr uint32_t kWeightL1Bytes = kHeadCount * kPaddedProjectionColumns * kHiddenTile * sizeof(float);
+constexpr uint32_t kVectorBytes = kFp32RegisterElements * sizeof(float);
+constexpr uint32_t kHcStatsStrideBytes = 2U * kVectorBytes; // Two registers reserved per coefficient stage.
+constexpr uint32_t kRmsStatsStrideBytes = kVectorBytes;
+constexpr uint32_t kMixWorkspaceRows = 64U;
+constexpr uint32_t kMixParameterBuffers = 2U; // Immutable alpha and bias arrays, one register each.
+constexpr uint32_t kMainUbAlignment = kKiB;
+// Capacity eligibility floors for the current fixed Post/Pre buffer windows.
+constexpr uint32_t kMinimumUbBytes = 192U * kKiB;
+constexpr uint32_t kMinimumL0ABytes = 48U * kKiB;
+constexpr uint32_t kMinimumL0BBytes = 64U * kKiB;
+constexpr uint32_t kMinimumL0CBytes = 48U * kKiB;
+// Scheduling policies: start with D1024, balance moderate D over roughly four
+// H128-aligned tiles, and allow D2048 for aligned large dimensions.
+constexpr uint32_t kInitialDTile = 1024U;
+constexpr uint32_t kBalancedDTileDimensionLimit = 8192U;
+constexpr uint32_t kPreferredDTileCount = 4U;
+constexpr uint32_t kLargeDTile = 2048U;
+constexpr uint32_t kCoefficientRowsTarget = 1024U;
+constexpr uint32_t kTailMixWeightStages = 3U;
+constexpr uint32_t kChunkedPartialLayout = 2U; // compactPartials ABI value for chunked streaming workspaces.
+// Preserve the existing conservative MX scratch bound; these are reservations,
+// not an assertion that every tile physically allocates this many bytes.
+constexpr uint32_t kQuantReserveBytesPerElement = 8U;
+constexpr uint32_t kQuantFixedReserveBytes = 4U * kKiB;
+
+uint32_t CalcMainUbBytes(uint32_t mainRows)
+{
+    const uint32_t rows = mainRows / kAivPerAic;
+    const uint32_t postBytes = kBufferStages * rows * kProjectionK * kInputStorageBytes;
+    const uint32_t xBytes = kInputStages * rows * kHiddenTile * kInputStorageBytes;
+    const uint32_t xNzBytes = kBufferStages * (rows + kNzPaddingRows) * kHiddenTile * kInputStorageBytes;
+    const uint32_t combAndPostBytes = kInputStages * rows * (kHeadCount * kHeadCount + kHeadCount) * sizeof(float);
+    const uint32_t coefficientBytes = kBufferStages * rows * kCoeffBytesPerToken;
+    const uint32_t packedPreBytes = kBufferStages * (rows + kNzPaddingRows) * kProjectionK * sizeof(float);
+    const uint32_t yBytes = kBufferStages * rows * kHiddenTile * kInputStorageBytes;
+    const uint32_t statsBytes = kMaximumCoefficientStages * (kHcStatsStrideBytes + kRmsStatsStrideBytes);
+    const uint32_t premixBytes = kInputStages * rows * kHeadCount * sizeof(float);
+    const uint32_t bytes = postBytes + xBytes + xNzBytes + combAndPostBytes + coefficientBytes + packedPreBytes +
+                           yBytes + statsBytes + premixBytes;
+    return (bytes + kMainUbAlignment - 1U) / kMainUbAlignment * kMainUbAlignment;
+}
+
+uint64_t CalcEpilogueUbBytes(uint32_t tile, uint32_t kGrid, uint32_t rows, bool quantOutput)
+{
+    const uint64_t inputAndGammaBytes = uint64_t(tile) * (kInputStages * kInputStorageBytes + sizeof(float));
+    const uint64_t partialBytes =
+        uint64_t(kBufferStages) * (uint64_t(kGrid) * rows * kProjectionQ + kFp32RegisterElements) * sizeof(float);
+    const uint64_t rmsBytes = uint64_t(kBufferStages) * kGrid * (rows + kFp32RegisterElements) * sizeof(float);
+    const uint64_t coefficientBytes = uint64_t(kBufferStages) * rows * kProjectionQ * sizeof(float);
+    const uint64_t parameterBytes = kMixParameterBuffers * kVectorBytes;
+    const uint64_t quantBytes =
+        quantOutput ? uint64_t(kQuantReserveBytesPerElement) * tile + kQuantFixedReserveBytes : 0U;
+    return inputAndGammaBytes + partialBytes + rmsBytes + coefficientBytes + parameterBytes + quantBytes;
+}
+
+struct BalancedMainPlan {
+    uint32_t kGrid = 0U;
+    uint32_t mainRows = 0U;
+    uint32_t residentRows = 0U;
+};
+
+// Keep the original compute pipeline. Estimate its busiest core using complete
+// H128/M16 work units, and use fewer K partials when two grids have equal work.
+// Chunk capacity follows the resident L0C/L1 budget; live coefficients follow M.
+bool SelectBalancedMainPlan(uint32_t rows, uint32_t d, uint32_t cores, uint32_t hiddenBlocks, uint32_t minimumKGrid,
+                            uint64_t ubBytes, uint64_t l1Bytes, bool quantOutput, BalancedMainPlan& plan)
+{
+    const auto ceilDiv = [](uint64_t value, uint32_t divisor) {
+        return static_cast<uint32_t>((value + divisor - 1U) / divisor);
+    };
+    uint32_t kGrid = minimumKGrid;
+    uint32_t selectedMainM = kLargeMainRows;
+    uint32_t selectedResidentRows = 0U;
+    const uint32_t epilogueRows = rows <= kSmallEpilogueRowLimit ? kSmallEpilogueRows : kLargeEpilogueRows;
+    const uint32_t mixBlocks = ceilDiv(rows, epilogueRows);
+    uint32_t normTile = std::min(d, kInitialDTile);
+    if (uint64_t(mixBlocks) * (ceilDiv(d, kInitialDTile) + 1U) > cores * kAivPerAic) {
+        normTile = d <= kBalancedDTileDimensionLimit ?
+                       std::min<uint32_t>(d, ceilDiv(d, kPreferredDTileCount * kHiddenTile) * kHiddenTile) :
+                       (d % kLargeDTile == 0U ? kLargeDTile : kInitialDTile);
+    }
+    const bool normOneWave = uint64_t(mixBlocks) * ceilDiv(d, normTile) <= cores * kAivPerAic;
+    uint64_t bestWork = UINT64_MAX;
+    for (uint32_t candidateK = cores; candidateK >= minimumKGrid; --candidateK) {
+        if (cores % candidateK != 0U) {
+            continue;
+        }
+        const uint32_t candidateMGrid = cores / candidateK;
+        const auto rowLoad = [&](uint32_t blockRows) {
+            const uint32_t span = candidateMGrid * blockRows;
+            return rows / span * blockRows + std::min<uint64_t>(rows % span, blockRows);
+        };
+        for (uint32_t candidateM : {kLargeMainRows, kSmallMainRows}) {
+            if (candidateM == kSmallMainRows && ((!normOneWave && rows > candidateMGrid * kSmallMainRows) ||
+                                                 rowLoad(kSmallMainRows) >= rowLoad(kLargeMainRows))) {
+                continue;
+            }
+            // Bound each chunk by both the 1024-row target and 32KiB Prenorm L0C per AIC.
+            const uint32_t residentRows =
+                std::min<uint32_t>(32U * kKiB / (kPaddedProjectionColumns * sizeof(float)),
+                                   kCoefficientRowsTarget / (candidateMGrid * kLargeMainRows) * kLargeMainRows);
+            uint32_t capacity = residentRows / candidateM;
+            const uint32_t coeff = candidateM * kCoeffBytesPerToken;
+            const uint32_t fixed = kResidualStages * candidateM * kResidualBytesPerToken + kInputStages * kXL1Bytes;
+            const uint32_t activation = candidateM * kActivationBytesPerToken;
+            while (capacity && std::max<uint64_t>(uint64_t(capacity) * coeff + fixed, l1Bytes / kL1HalfDivisor) +
+                                       activation + kWeightL1Bytes >
+                                   l1Bytes) {
+                --capacity;
+            }
+            if (capacity == 0U) {
+                continue;
+            }
+            const uint32_t liveStages =
+                ceilDiv(std::min<uint64_t>(rows, uint64_t(candidateMGrid) * candidateM * capacity),
+                        candidateMGrid * candidateM);
+            if (liveStages > kMaximumCoefficientStages) {
+                continue;
+            }
+            const uint32_t tile = std::min(d, kDAlignment);
+            if (CalcMainUbBytes(candidateM) + CalcEpilogueUbBytes(tile, candidateK, epilogueRows, quantOutput) >
+                ubBytes) {
+                continue;
+            }
+            const uint64_t work = uint64_t(ceilDiv(hiddenBlocks, candidateK)) *
+                                  ceilDiv(ceilDiv(rows, candidateM), candidateMGrid) * (candidateM / kSmallMainRows);
+            if (work < bestWork || (work == bestWork && candidateK < kGrid)) {
+                bestWork = work;
+                kGrid = candidateK;
+                selectedMainM = candidateM;
+                selectedResidentRows = capacity * candidateM;
+            }
+        }
+    }
+    if (bestWork == UINT64_MAX) {
+        return false;
+    }
+    plan = {kGrid, selectedMainM, selectedResidentRows};
+    return true;
+}
+} // namespace streaming
 
 /** Inputs absent from the public call may omit their descriptor and shape. */
 bool MayOmitInput(size_t index)
@@ -272,7 +449,7 @@ ge::graphStatus MegaMhcTiling::GetShapeAttrsInfo()
 ge::graphStatus MegaMhcTiling::ParseInputsAndAttributes()
 {
     const bool hasShiftedPrevMix = context_->GetDynamicInputTensor(kShiftedPrevMixInputIndex, 0) != nullptr;
-    constexpr size_t kInputCount = 11;
+    constexpr size_t kInputCount = sizeof(kInputNames) / sizeof(kInputNames[0]);
     for (size_t index = 0; index < kInputCount; ++index) {
         // comb_res_mix is declared optional, but must be present in this version.
         const bool mayBeAbsent = MayOmitInput(index);
@@ -293,7 +470,7 @@ ge::graphStatus MegaMhcTiling::ParseInputsAndAttributes()
         }
     }
 
-    const auto* xShapeContext = context_->GetInputShape(0U);
+    const auto* xShapeContext = context_->GetInputShape(kXInputIndex);
     const auto& xShape = xShapeContext->GetStorageShape();
     if ((xShape.GetDimNum() != kUnbatchedXRank && xShape.GetDimNum() != kBatchedXRank) ||
         xShape.GetDim(xShape.GetDimNum() - 1) <= 0) {
@@ -327,7 +504,7 @@ ge::graphStatus MegaMhcTiling::ParseInputsAndAttributes()
         return ge::GRAPH_FAILED;
     }
 
-    const gert::Shape& residual = context_->GetInputShape(1U)->GetStorageShape();
+    const gert::Shape& residual = context_->GetInputShape(kResidualInputIndex)->GetStorageShape();
     if (!HasTrailingShape(residual, xShape.GetDimNum() + 1U, kHeadCount, d_)) {
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "residual", ShapeToString(residual).c_str(),
                                               "shape must be [T, 4, D] or [B, S, 4, D], matching x layout and D");
@@ -386,13 +563,13 @@ ge::graphStatus MegaMhcTiling::ParseInputsAndAttributes()
         }
     }
 
-    inputType_ = context_->GetInputDesc(0U)->GetDataType();
+    inputType_ = context_->GetInputDesc(kXInputIndex)->GetDataType();
     if ((inputType_ != ge::DT_FLOAT16 && inputType_ != ge::DT_BF16) ||
-        context_->GetInputDesc(1U)->GetDataType() != inputType_) {
+        context_->GetInputDesc(kResidualInputIndex)->GetDataType() != inputType_) {
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
             context_->GetNodeName(), "x dtype, residual dtype",
             (ge::TypeUtils::DataTypeToSerialString(inputType_) + ", " +
-             ge::TypeUtils::DataTypeToSerialString(context_->GetInputDesc(1U)->GetDataType()))
+             ge::TypeUtils::DataTypeToSerialString(context_->GetInputDesc(kResidualInputIndex)->GetDataType()))
                 .c_str(),
             "x and residual must have the same FLOAT16 or BFLOAT16 dtype");
         return ge::GRAPH_FAILED;
@@ -449,8 +626,8 @@ ge::graphStatus MegaMhcTiling::ParseInputsAndAttributes()
                                               "operator attributes must be available");
         return ge::GRAPH_FAILED;
     }
-    const float* normEps = attrs->GetAttrPointer<float>(0U);
-    const float* mhcPreNormEps = attrs->GetAttrPointer<float>(1U);
+    const float* normEps = attrs->GetAttrPointer<float>(kNormEpsAttrIndex);
+    const float* mhcPreNormEps = attrs->GetAttrPointer<float>(kHcNormEpsAttrIndex);
     const float* hcEps = attrs->GetAttrPointer<float>(kHcEpsAttrIndex);
     const int64_t* opImplMode = attrs->GetAttrPointer<int64_t>(kOpImplModeAttrIndex);
     const auto* hcMult = attrs->GetAttrPointer<int64_t>(kHcMultAttrIndex);
@@ -488,8 +665,8 @@ ge::graphStatus MegaMhcTiling::ParseInputsAndAttributes()
     // GE's compiler removes absent optional outputs from the tiling context.
     // ACLNN retains all seven slots, with empty tensors for inactive outputs.
     const size_t outputCount = context_->GetComputeNodeOutputNum();
-    const size_t activeOutputCount =
-        3U + (hasShiftedPrevMix ? 1U : 0U) + (outputMode_ == kOutputModeUnquantized ? 1U : 2U);
+    const size_t activeOutputCount = kNewPrevMixOutputIndex + static_cast<size_t>(hasShiftedPrevMix) +
+                                     (outputMode_ == kOutputModeUnquantized ? 1U : kOutputCount - kYQuantOutputIndex);
     const bool compactOutputs = outputCount != kOutputCount;
     if (compactOutputs && outputCount != activeOutputCount) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "output count",
@@ -526,14 +703,15 @@ ge::graphStatus MegaMhcTiling::ParseInputsAndAttributes()
     sinkhornEps_ = sinkhornEps == nullptr ? kDefaultEpsilon : *sinkhornEps;
     const int64_t iterations = sinkhornIters == nullptr ? 0 : *sinkhornIters;
     if ((hcMult != nullptr && *hcMult != kRequiredHcMultiplier) || !std::isfinite(hcPostScale_) ||
-        !std::isfinite(sinkhornEps_) || sinkhornEps_ <= 0.0f || (iterations != 0 && iterations != 20) ||
-        (rmsScale != nullptr && *rmsScale != 1.0f)) {
+        !std::isfinite(sinkhornEps_) || sinkhornEps_ <= 0.0f ||
+        (iterations != 0 && iterations != kNormalizedSinkhornIters) ||
+        (rmsScale != nullptr && *rmsScale != kSupportedRmsNormScale)) {
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
             context_->GetNodeName(), "hc_mult, hc_post_scale, sinkhorn_eps, num_sinkhorn_iters, rms_norm_scale",
             (std::to_string(hcMult == nullptr ? kRequiredHcMultiplier : *hcMult) + ", " + std::to_string(hcPostScale_) +
              ", " + std::to_string(sinkhornEps == nullptr ? kDefaultEpsilon : *sinkhornEps) + ", " +
              std::to_string(sinkhornIters == nullptr ? 0 : *sinkhornIters) + ", " +
-             std::to_string(rmsScale == nullptr ? 1.0f : *rmsScale))
+             std::to_string(rmsScale == nullptr ? kSupportedRmsNormScale : *rmsScale))
                 .c_str(),
             "hc_mult must be 4, hc_post_scale finite, sinkhorn_eps finite and positive, "
             "num_sinkhorn_iters must be 0 or 20, and rms_norm_scale must be 1");
@@ -551,17 +729,18 @@ ge::graphStatus MegaMhcTiling::ParseInputsAndAttributes()
             "all epsilon values must be finite and greater than zero");
         return ge::GRAPH_FAILED;
     }
-    const int64_t mode = opImplMode == nullptr ? 0 : *opImplMode;
-    if (mode != 0 && mode != 1) {
+    constexpr int64_t kFp32Mode = static_cast<int64_t>(mega_mhc::ProjectionMode::FP32);
+    constexpr int64_t kHf32Mode = static_cast<int64_t>(mega_mhc::ProjectionMode::HF32);
+    const int64_t mode = opImplMode == nullptr ? kFp32Mode : *opImplMode;
+    if (mode != kFp32Mode && mode != kHf32Mode) {
         OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "op_impl_mode", std::to_string(mode).c_str(),
                                   "0 (FP32) or 1 (HF32)");
         return ge::GRAPH_FAILED;
     }
-    projectionMode_ = mode == 0 ? mega_mhc::ProjectionMode::FP32 : mega_mhc::ProjectionMode::HF32;
-    // MK owns arbitrary M/K grids; only the complete-K BS schedule remains separate.
-    const uint64_t bsThreshold = hasMid_ && mode == 1 ? kWithMidHf32BsRows : kOtherBsRows;
-    scheduleMode_ =
-        (hasMid_ || mode == 1) && totalRows_ >= bsThreshold ? mega_mhc::ScheduleMode::BS : mega_mhc::ScheduleMode::MK;
+    projectionMode_ = mode == kFp32Mode ? mega_mhc::ProjectionMode::FP32 : mega_mhc::ProjectionMode::HF32;
+    const uint64_t bsThreshold = hasMid_ && mode == kHf32Mode ? kWithMidHf32BsRows : kOtherBsRows;
+    scheduleMode_ = (hasMid_ || mode == kHf32Mode) && totalRows_ >= bsThreshold ? mega_mhc::ScheduleMode::BS :
+                                                                                  mega_mhc::ScheduleMode::MK;
     return ge::GRAPH_SUCCESS;
 }
 
@@ -616,11 +795,200 @@ void MegaMhcTiling::FillCubeTilingData()
 /** Plan Cube/UB tiles and workspace from platform capacities. */
 ge::graphStatus MegaMhcTiling::DoOpTiling()
 {
-    const uint64_t physicalUb = std::min<uint64_t>(ubBytes_, kUbLimitBytes);
-    // Quant scratch belongs to the stage producing the final output: either the
-    // regular epilogue or the external-mix resident Producer.
+    const bool external = context_->GetDynamicInputTensor(kShiftedPrevMixInputIndex, 0) != nullptr;
+    useStreaming_ = inputType_ == ge::DT_BF16 && !hasRms0_ && !hasMid_ && external;
+    tilingData_.set_projectionMode(static_cast<uint32_t>(projectionMode_));
+    if (!useStreaming_) {
+        return DoStandardTiling();
+    }
+    using namespace streaming;
+    // Each K shard owns H128 blocks of all four routes, rather than a contiguous 4D slice.
+    const uint32_t hiddenBlocks = CeilDiv(d_, kHiddenTile);
+    const uint32_t cores = std::min<uint64_t>(aicCount_, aivCount_ / kAivPerAic);
+    if (cores == 0U || ubBytes_ < kMinimumUbBytes || l0ABytes_ < kMinimumL0ABytes || l0BBytes_ < kMinimumL0BBytes ||
+        l0CBytes_ < kMinimumL0CBytes) {
+        OP_LOGE(context_->GetNodeName(), "insufficient resources for MegaMhc streaming tiles");
+        return ge::GRAPH_FAILED;
+    }
+    uint32_t kGrid = 1U;
+    while (kGrid * kKGridGrowthFactor <= std::min(hiddenBlocks, kMaximumKGrid) &&
+           cores % (kGrid * kKGridGrowthFactor) == 0U) {
+        kGrid *= kKGridGrowthFactor;
+    }
+    BalancedMainPlan balancedPlan;
+    // Balance K/M work only on 28-core external-premix streaming with nonempty H128 shards.
+    constexpr uint32_t kBalancedAicCount = 28U;
+    const bool balancedStreaming = external && cores == kBalancedAicCount && hiddenBlocks >= cores &&
+                                   SelectBalancedMainPlan(totalRows_, d_, cores, hiddenBlocks, kGrid, ubBytes_,
+                                                          l1Bytes_, outputMode_ == kOutputModeMxFp8, balancedPlan);
+    if (balancedStreaming) {
+        kGrid = balancedPlan.kGrid;
+    }
+    // For smaller batches, assign more cores to K if the corresponding partial buffers fit UB.
+    constexpr uint32_t kSmallBatchRows = kSmallMainRows;
+    if (!balancedStreaming && totalRows_ <= kSmallBatchRows) {
+        const uint32_t maximumKGrid = std::min(cores, hiddenBlocks);
+        const uint32_t minimumTile = std::min(d_, kDAlignment);
+        const uint32_t mainUb = CalcMainUbBytes(kLargeMainRows);
+        for (uint32_t candidate = maximumKGrid; candidate > kGrid; --candidate) {
+            const uint64_t minimumUb = mainUb + CalcEpilogueUbBytes(minimumTile, candidate, kSmallEpilogueRows,
+                                                                    outputMode_ == kOutputModeMxFp8);
+            if (cores % candidate == 0U && minimumUb <= ubBytes_) {
+                kGrid = candidate;
+                break;
+            }
+        }
+    }
+    const uint32_t epilogueM = totalRows_ <= kSmallEpilogueRowLimit ? kSmallEpilogueRows : kLargeEpilogueRows;
+    const uint32_t mixTasks = CeilDiv(totalRows_, epilogueM);
+    const uint32_t activeAiv = cores * kAivPerAic;
+    uint32_t dTile = std::min(d_, kInitialDTile);
+    if (uint64_t(mixTasks) * (CeilDiv(d_, kInitialDTile) + 1U) > activeAiv) {
+        dTile = d_ <= kBalancedDTileDimensionLimit ?
+                    std::min<uint32_t>(d_, CeilDiv(d_, kPreferredDTileCount * kHiddenTile) * kHiddenTile) :
+                    (d_ % kLargeDTile == 0U ? kLargeDTile : kInitialDTile);
+    }
+    const uint32_t mGrid = cores / kGrid;
+    const auto busiest = [&](uint32_t mainRows) {
+        const uint32_t chunk = mGrid * mainRows;
+        return totalRows_ / chunk * mainRows + std::min<uint64_t>(totalRows_ % chunk, mainRows);
+    };
+    const bool oneWave = uint64_t(mixTasks) * CeilDiv(d_, dTile) <= activeAiv;
+    const uint32_t mainM = balancedStreaming ? balancedPlan.mainRows :
+                           oneWave && busiest(kLargeMainRows) >= busiest(kSmallMainRows) + kSmallMainRows ?
+                                               kSmallMainRows :
+                                               kLargeMainRows;
+    const uint32_t rows = mainM / kAivPerAic;
+    const uint32_t mainUb = CalcMainUbBytes(mainM);
+    // Use the capacity reported by the platform, including chips with larger UB.
+    const uint64_t availableUb = ubBytes_;
+    const auto epilogueBytes = [&](uint32_t tile) {
+        return CalcEpilogueUbBytes(tile, kGrid, epilogueM, outputMode_ == kOutputModeMxFp8);
+    };
+    while (dTile > kDAlignment && mainUb + epilogueBytes(dTile) > availableUb) {
+        dTile -= dTile > kHiddenTile ? kHiddenTile : kDAlignment;
+    }
+    if (mainUb + epilogueBytes(dTile) > availableUb) {
+        return ge::GRAPH_FAILED;
+    }
+    cubeTiling_ = {};
+    cubeTiling_.activeAic = cores;
+    cubeTiling_.activeAiv = activeAiv;
+    cubeTiling_.kGrid = kGrid;
+    cubeTiling_.mGrid = mGrid;
+    cubeTiling_.mTile = kMaximumCoefficientStages * mainM;
+    cubeTiling_.nzM = mainM;
+    cubeTiling_.nzN = kProjectionQ;
+    cubeTiling_.l1K = kProjectionK;
+    cubeTiling_.baseK = kProjectionStepK;
+    cubeTiling_.rowsPerWave = mGrid * cubeTiling_.mTile;
+    cubeTiling_.mWaveCount = CeilDiv(totalRows_, cubeTiling_.rowsPerWave);
+    const uint32_t tail = totalRows_ - (cubeTiling_.mWaveCount - 1U) * cubeTiling_.rowsPerWave;
+    cubeTiling_.lastWaveMGrid = CeilDiv(tail, cubeTiling_.mTile);
+    cubeTiling_.lastMCoreRows = tail - (cubeTiling_.lastWaveMGrid - 1U) * cubeTiling_.mTile;
+    cubeTiling_.partialGroupCount = kGrid;
+    cubeTiling_.fixpipeRowStride = kProjectionQ;
+    FillCubeTilingData();
+    tilingData_.set_totalRows(totalRows_);
+    tilingData_.set_d(d_);
+    tilingData_.set_k(k_);
+    tilingData_.set_normEps(normEps_);
+    tilingData_.set_mhcPreNormEps(mhcPreNormEps_);
+    tilingData_.set_hcEps(hcEps_);
+    tilingData_.set_hcPostScale(hcPostScale_);
+    tilingData_.set_sinkhornEps(sinkhornEps_);
+    tilingData_.set_numSinkhornIters(numSinkhornIters_);
+    tilingData_.set_outputMode(outputMode_);
+    tilingData_.set_rowTileMode(1U);
+    tilingData_.set_dTile(dTile);
+    tilingData_.set_dTileCount(CeilDiv(d_, dTile));
+    tilingData_.set_dTileTail(d_ - (CeilDiv(d_, dTile) - 1U) * dTile);
+    tilingData_.set_reduceRows(1U);
+    tilingData_.set_reduceRowsAligned(mega_mhc::kReductionRowAlignment);
+    tilingData_.set_projectionRows(rows);
+    tilingData_.set_projectionMStages(kMaximumCoefficientStages);
+    tilingData_.set_quantBatchRows(1U);
+    tilingData_.set_compactPartials(kChunkedPartialLayout);
+    tilingData_.set_hiddenTile(kHiddenTile);
+    tilingData_.set_projectionMode(static_cast<uint32_t>(projectionMode_));
+    const uint32_t coeffBytes = mainM * kCoeffBytesPerToken;
+    const uint32_t fixedPost = kResidualStages * mainM * kResidualBytesPerToken + kInputStages * kXL1Bytes;
+    const uint32_t aBytes = mainM * kActivationBytesPerToken;
+    const uint32_t plannedChunkRows = balancedStreaming ? mGrid * balancedPlan.residentRows : kCoefficientRowsTarget;
+    uint32_t stages =
+        balancedStreaming ?
+            CeilDiv(std::min<uint64_t>(totalRows_, plannedChunkRows), mGrid * mainM) :
+            std::min<uint32_t>(kMaximumCoefficientStages,
+                               CeilDiv(std::min<uint64_t>(totalRows_, kCoefficientRowsTarget), mGrid * mainM));
+    uint32_t aBase = 0U, bBase = 0U;
+    while (stages != 0U) {
+        const uint32_t postEnd = stages * coeffBytes + fixedPost;
+        aBase = std::max<uint64_t>(postEnd, l1Bytes_ / kL1HalfDivisor);
+        bBase = aBase + aBytes;
+        if (bBase + kWeightL1Bytes <= l1Bytes_) {
+            break;
+        }
+        --stages;
+    }
+    if (stages == 0U) {
+        return ge::GRAPH_FAILED;
+    }
+    const bool tailMix = uint64_t(mixTasks) * (CeilDiv(d_, dTile) + 1U) <= activeAiv;
+    const uint32_t desiredWeightStages =
+        mainM == kSmallMainRows ? kBufferStages : (tailMix ? kTailMixWeightStages : 1U);
+    const uint32_t weightStages = std::min<uint32_t>(desiredWeightStages, (l1Bytes_ - bBase) / kWeightL1Bytes);
+    tilingData_.set_coefficientStages(stages);
+    tilingData_.set_mainBlockM(mainM);
+    fullMBlocks_ = totalRows_ % mainM == 0U;
+    smallMBlock_ = mainM == kSmallMainRows;
+    tilingData_.set_epilogueBlockM(epilogueM);
+    tilingData_.set_l1ActivationOffset(aBase);
+    tilingData_.set_l1WeightOffset(bBase);
+    tilingData_.set_weightStages(weightStages);
+    tilingData_.set_mainUbBytes(mainUb);
+    // Preserve resident capacity independently of the live coefficient stages.
+    cubeTiling_.mTile = balancedStreaming ? balancedPlan.residentRows : stages * mainM;
+    cubeTiling_.rowsPerWave = mGrid * cubeTiling_.mTile;
+    cubeTiling_.mWaveCount = CeilDiv(totalRows_, cubeTiling_.rowsPerWave);
+    const uint32_t finalRows = totalRows_ - (cubeTiling_.mWaveCount - 1U) * cubeTiling_.rowsPerWave;
+    cubeTiling_.lastWaveMGrid = CeilDiv(finalRows, cubeTiling_.mTile);
+    cubeTiling_.lastMCoreRows = finalRows - (cubeTiling_.lastWaveMGrid - 1U) * cubeTiling_.mTile;
+    FillCubeTilingData();
+    tilingData_.set_projectionMStages(stages);
+    tilingData_.set_l1PeakBytes(bBase + weightStages * kWeightL1Bytes);
+    return CalcWorkspaceSize();
+}
+
+/** All regions are disjoint; dimensions were bounded before reaching this plan. */
+ge::graphStatus MegaMhcTiling::CalcWorkspaceSize()
+{
+    uint64_t cursor = 0U;
+    auto reserve = [&cursor](uint64_t bytes) {
+        const uint64_t result = (cursor + kWorkspaceAlign - 1U) / kWorkspaceAlign * kWorkspaceAlign;
+        cursor = result + bytes;
+        return result;
+    };
+    const uint64_t mixRows = CeilDiv(totalRows_, streaming::kMixWorkspaceRows) * streaming::kMixWorkspaceRows;
+    const uint64_t rmsBlock = std::max(tilingData_.get_epilogueBlockM(), tilingData_.get_mainBlockM() / kAivPerAic);
+    const uint64_t rmsRows = (totalRows_ + rmsBlock - 1U) / rmsBlock * rmsBlock;
+    tilingData_.set_partialMmOffset(reserve(uint64_t(cubeTiling_.kGrid) * mixRows * kProjectionQ * sizeof(float)));
+    tilingData_.set_partialRmsOffset(reserve(uint64_t(cubeTiling_.kGrid) * mixRows * sizeof(float)));
+    tilingData_.set_partialRms1Offset(reserve(uint64_t(cubeTiling_.kGrid) * rmsRows * sizeof(float)));
+    tilingData_.set_projectionWeightOffset(reserve(0U));
+    tilingData_.set_normalizedInputOffset(reserve(hasRms0_ ? totalRows_ * d_ * sizeof(uint16_t) : 0U));
+    tilingData_.set_rms1InputOffset(reserve(outputMode_ == kOutputModeMxFp8 ? totalRows_ * d_ * sizeof(uint16_t) : 0U));
+    tilingData_.set_stageOffset(cursor);
+    workspaceBytes_ = cursor + kRuntimeWorkspaceBytes;
+    return ge::GRAPH_SUCCESS;
+}
+
+/** Plan the original generic MK/BS producer, projection and epilogue. */
+ge::graphStatus MegaMhcTiling::DoStandardTiling()
+{
+    // External-mix resident rows produce the final output in Producer; other
+    // generic rows retain the original epilogue output lifetime.
     const bool quantOutput = outputMode_ == kOutputModeMxFp8;
-    const uint64_t availableUb = physicalUb;
+    const uint64_t availableUb = ubBytes_;
     const bool hasShiftedPrevMix = context_->GetDynamicInputTensor(kShiftedPrevMixInputIndex, 0) != nullptr;
     const bool packedNz = (hasMid_ ? MegaMhc::kWithMidProjectionTransport : MegaMhc::kNoMidProjectionTransport) ==
                           MegaMhc::ProjectionTransport::UbToL1;
@@ -653,9 +1021,17 @@ ge::graphStatus MegaMhcTiling::DoOpTiling()
         return ge::GRAPH_FAILED;
     }
 
+    const bool residentSingleRow =
+        request.schedule == mega_mhc::ScheduleMode::MK && totalRows_ <= cubeTiling_.activeAiv;
+    const bool residentExternalMix = hasShiftedPrevMix && !hasMid_ && !hasRms0_;
+    // Resident produces HIn/RMS1 in place and has no D-dependent epilogue buffers.
+    // Test its own allocations before the generic complete-row/D-tile planner.
     const auto rowTiling =
-        mega_mhc::CalcRowTiling(d_, hasMid_, cubeTiling_.partialGroupCount, cubeTiling_.fixpipeRowStride,
-                                cubeTiling_.kGrid, availableUb, hasShiftedPrevMix, quantOutput);
+        residentExternalMix ?
+            mega_mhc::producer_resident_external_mix::CalcResidentRowTiling(d_, availableUb, quantOutput,
+                                                                            residentSingleRow) :
+            mega_mhc::CalcRowTiling(d_, hasMid_, cubeTiling_.partialGroupCount, cubeTiling_.fixpipeRowStride,
+                                    cubeTiling_.kGrid, availableUb, hasShiftedPrevMix, quantOutput);
     if (rowTiling.count == 0U) {
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(context_->GetNodeName(), "D, UB bytes",
                                                (std::to_string(d_) + ", " + std::to_string(ubBytes_)).c_str(),
@@ -663,9 +1039,8 @@ ge::graphStatus MegaMhcTiling::DoOpTiling()
         return ge::GRAPH_FAILED;
     }
     const bool tiledRows = rowTiling.enabled != 0U;
-    const bool residentExternalMix =
-        hasShiftedPrevMix && !hasMid_ && !hasRms0_ && d_ == 5120U && k_ == 4U * d_ && !tiledRows;
-    const uint64_t residentQuantScratch = mega_mhc::CalcQuantOutputUbSize(d_, d_, residentExternalMix && quantOutput);
+    const uint64_t residentQuantScratch =
+        residentExternalMix ? mega_mhc::CalcQuantOutputUbSize(rowTiling.tile, rowTiling.tail, quantOutput) : 0U;
     const bool epilogueQuant = quantOutput && !residentExternalMix;
     dispatchMode_ = tiledRows ? mega_mhc::ScheduleMode::MK : scheduleMode_;
     tilingData_.set_rowTileMode(rowTiling.enabled);
@@ -674,7 +1049,7 @@ ge::graphStatus MegaMhcTiling::DoOpTiling()
     tilingData_.set_dTileTail(rowTiling.tail);
 
     // Try waves only when every producer owns complete rows and all live buffers fit.
-    if (CanTryWaveTiling(request, hasMid_, tiledRows)) {
+    if (!(residentExternalMix && residentSingleRow) && CanTryWaveTiling(request, hasMid_, tiledRows)) {
         // Prefer a complete-wave tiling; if alignment invalidates it, retain the larger batch and use its tail.
         for (uint32_t candidate = 0U; candidate < kWaveCandidateCount; ++candidate) {
             auto waveRequest = request;
@@ -761,11 +1136,14 @@ ge::graphStatus MegaMhcTiling::DoOpTiling()
         request.wavePipeline ?
             static_cast<uint32_t>(CeilDiv(totalRows_, cubeTiling_.activeAiv)) :
             std::min(projectionRows, static_cast<uint32_t>(CeilDiv(totalRows_, cubeTiling_.activeAiv)));
-    const uint32_t capacityRows = tiledRows ?
-                                      1U :
-                                      mega_mhc::FitReductionRows(reductionRowLimit, d_, cubeTiling_.partialGroupCount,
-                                                                 cubeTiling_.fixpipeRowStride, cubeTiling_.kGrid,
-                                                                 availableUb, hasShiftedPrevMix, epilogueQuant);
+    const uint32_t capacityRows =
+        tiledRows           ? 1U :
+        residentExternalMix ? mega_mhc::producer_resident_external_mix::FitResidentReductionRows(
+                                  reductionRowLimit, cubeTiling_.partialGroupCount, cubeTiling_.fixpipeRowStride,
+                                  cubeTiling_.kGrid, availableUb) :
+                              mega_mhc::FitReductionRows(reductionRowLimit, d_, cubeTiling_.partialGroupCount,
+                                                         cubeTiling_.fixpipeRowStride, cubeTiling_.kGrid, availableUb,
+                                                         hasShiftedPrevMix, epilogueQuant);
     const uint32_t reduceRows = tiledRows ? 1U : mega_mhc::BalanceReductionRows(reductionRowLimit, capacityRows);
     if (reduceRows == 0U) {
         return ge::GRAPH_FAILED;
@@ -784,13 +1162,21 @@ ge::graphStatus MegaMhcTiling::DoOpTiling()
         mega_mhc::CalcEpilogueUbSize(d_, cubeTiling_.partialGroupCount, cubeTiling_.fixpipeRowStride, reduceRows,
                                      cubeTiling_.kGrid, true, hasShiftedPrevMix, epilogueQuant) <= availableUb;
     tilingData_.set_epiloguePrefetch(
-        tiledRows ? 0U : (partialHoldsInput ? 1U : (reserveEpilogueInput ? kEpiloguePrefetchInput : 0U)));
+        tiledRows || residentExternalMix ?
+            0U :
+            (partialHoldsInput ? 1U : (reserveEpilogueInput ? kEpiloguePrefetchInput : 0U)));
     const uint64_t baseProducerPeak =
         tiledRows ?
             mega_mhc::CalcRowTileProducerUbSize(rowTiling.tile) :
             (cacheFullGamma ? mega_mhc::CalcCachedGammaProducerUbSize(d_, cachedResidualSlots) :
                               mega_mhc::CalcProducerUbSize(d_, hasMid_, false, gammaTile, kMultipleMidResidualSlots));
-    const uint64_t producerPeak = baseProducerPeak + residentQuantScratch;
+    const auto residentProducerUb = mega_mhc::producer_resident_external_mix::CalcResidentUbSizes(d_, k_);
+    const uint64_t producerPeak = residentExternalMix ?
+                                      (tiledRows         ? mega_mhc::CalcRowTileProducerUbSize(rowTiling.tile) :
+                                       residentSingleRow ? residentProducerUb.single :
+                                                           residentProducerUb.staged) +
+                                          residentQuantScratch :
+                                      baseProducerPeak;
     // Add a second FP32 UB stage only when the simultaneous live buffers fit.
     // Cube geometry and GM staging remain unchanged.
     const uint64_t concurrentProducer = liveProducer;
@@ -839,11 +1225,12 @@ ge::graphStatus MegaMhcTiling::DoOpTiling()
     const uint64_t batchedProjectionPeak =
         projectionWithStatsPeak + (inputSlots == kPrefetchInputSlotCount ? extraInput : 0U);
     const uint64_t concurrentUb = projectionPeak + concurrentProducer;
-    // FP32 projection leaves Cube compute time for the previous wave's vector epilogue.
-    // Keep HF32's lighter projection on the separate epilogue schedule.
+    // External premix consumes HIn/RMS in Producer. Defer its independent coefficients until
+    // projection releases UB so Sinkhorn retains a full reduction batch without delaying Pre input.
+    // Preserve the generic FP32 wave epilogue and HF32's separate epilogue schedule.
     const uint32_t waveEpilogueRows =
-        request.mode == mega_mhc::ProjectionMode::FP32 && request.wavePipeline && cubeTiling_.mWaveCount > 1U &&
-                concurrentUb < availableUb ?
+        !residentExternalMix && request.mode == mega_mhc::ProjectionMode::FP32 && request.wavePipeline &&
+                cubeTiling_.mWaveCount > 1U && concurrentUb < availableUb ?
             mega_mhc::FitReductionRows(waveProducerRows, d_, tilingData_.get_partialGroupCount(),
                                        cubeTiling_.fixpipeRowStride, cubeTiling_.kGrid, availableUb - concurrentUb,
                                        hasShiftedPrevMix, epilogueQuant) :
@@ -874,14 +1261,19 @@ ge::graphStatus MegaMhcTiling::DoOpTiling()
         tilingData_.set_epiloguePrefetch(kEpiloguePrefetchInput);
     }
 
-    const auto bsEpilogue = compactPartials ? mega_mhc::CalcBsHfEpilogueTiling(
-                                                  totalRows_, d_, tilingData_.get_reduceRows(),
-                                                  tilingData_.get_reduceRowsAligned(), cubeTiling_.fixpipeRowStride,
-                                                  cubeTiling_.kGrid, availableUb, hasShiftedPrevMix, epilogueQuant) :
-                                              mega_mhc::BsHfEpilogueTiling{};
+    const auto bsEpilogue =
+        compactPartials && !residentExternalMix ?
+            mega_mhc::CalcBsHfEpilogueTiling(totalRows_, d_, tilingData_.get_reduceRows(),
+                                             tilingData_.get_reduceRowsAligned(), cubeTiling_.fixpipeRowStride,
+                                             cubeTiling_.kGrid, availableUb, hasShiftedPrevMix, epilogueQuant) :
+            mega_mhc::BsHfEpilogueTiling{};
     tilingData_.set_bsEpilogueBatch(bsEpilogue.batch);
     tilingData_.set_bsEpilogueInputBytes(bsEpilogue.inputBytes);
     const uint64_t epiloguePeak =
+        residentExternalMix ?
+            mega_mhc::producer_resident_external_mix::CalcResidentEpilogueUbSize(
+                cubeTiling_.partialGroupCount, cubeTiling_.fixpipeRowStride, tilingData_.get_reduceRows(),
+                cubeTiling_.kGrid) :
         quantBatchRows > 1U ?
             mega_mhc::CalcBatchedQuantEpilogueUbSize(d_, cubeTiling_.partialGroupCount, cubeTiling_.fixpipeRowStride,
                                                      reduceRows, cubeTiling_.kGrid, hasShiftedPrevMix, quantBatchRows) :
@@ -896,13 +1288,18 @@ ge::graphStatus MegaMhcTiling::DoOpTiling()
         mega_mhc::CalcUbAllocSize(d_ * kInputStorageBytes) + mega_mhc::CalcUbAllocSize(kRmsScalarScratchBytes);
     const uint64_t waveEpiloguePeak =
         waveEpilogueRows != 0U ?
-            mega_mhc::CalcEpilogueUbSize(d_, cubeTiling_.partialGroupCount, cubeTiling_.fixpipeRowStride,
-                                         waveEpilogueRows, cubeTiling_.kGrid, false, hasShiftedPrevMix, epilogueQuant) :
+            (residentExternalMix ?
+                 mega_mhc::producer_resident_external_mix::CalcResidentEpilogueUbSize(
+                     cubeTiling_.partialGroupCount, cubeTiling_.fixpipeRowStride, waveEpilogueRows, cubeTiling_.kGrid) :
+                 mega_mhc::CalcEpilogueUbSize(d_, cubeTiling_.partialGroupCount, cubeTiling_.fixpipeRowStride,
+                                              waveEpilogueRows, cubeTiling_.kGrid, false, hasShiftedPrevMix,
+                                              epilogueQuant)) :
             0U;
     const uint64_t pipelinePeak = request.wavePipeline ? liveProducer + projectionPeak + waveEpiloguePeak : 0U;
-    if (residentExternalMix && !mega_mhc::producer_resident_external_mix::VerifyResidentUb(
-                                   availableUb, producerPeak, projectionPeak, waveEpiloguePeak, pipelinePeak,
-                                   request.wavePipeline, residentQuantScratch)) {
+    if (residentExternalMix &&
+        !mega_mhc::producer_resident_external_mix::VerifyResidentUb(
+            d_, k_, availableUb, producerPeak, projectionPeak, waveEpiloguePeak, pipelinePeak, request.wavePipeline,
+            residentQuantScratch, residentSingleRow, tiledRows ? rowTiling.tile : 0U)) {
         return ge::GRAPH_FAILED;
     }
     const uint64_t ubPeak = std::max({producerPeak, batchedProjectionPeak, epiloguePeak, rms0Peak, pipelinePeak});
@@ -912,14 +1309,16 @@ ge::graphStatus MegaMhcTiling::DoOpTiling()
             ("required bytes must not exceed available UB " + std::to_string(availableUb)).c_str());
         return ge::GRAPH_FAILED;
     }
+    // This physical peak includes resident quant scratch when selected, and never exceeds platform UB.
+    tilingData_.set_mainUbBytes(static_cast<uint32_t>(ubPeak));
     const uint64_t l1Elements =
         cubeTiling_.l1BOffsetElements + static_cast<uint64_t>(kResidentBSlots) * cubeTiling_.l1BSlotElements;
     tilingData_.set_l1PeakBytes(l1Elements * sizeof(float));
-    return CalcWorkspaceSize();
+    return CalcStandardWorkspaceSize();
 }
 
 /** Compute disjoint FP32 partial and optional GM-staging workspace regions with 64-bit offsets. */
-ge::graphStatus MegaMhcTiling::CalcWorkspaceSize()
+ge::graphStatus MegaMhcTiling::CalcStandardWorkspaceSize()
 {
     // Retain the no_mid prefix so partial and staging offsets remain unchanged.
     uint64_t prefixBytes = 0;
@@ -1056,10 +1455,15 @@ uint64_t MegaMhcTiling::GetTilingKey() const
 {
     static_assert(static_cast<uint32_t>(mega_mhc::ScheduleMode::MK) == MEGA_MHC_SPLIT_M_K);
     static_assert(static_cast<uint32_t>(mega_mhc::ScheduleMode::BS) == MEGA_MHC_SPLIT_BS);
+    // Streaming selects Cube precision from projectionMode in TilingData at runtime.
+    if (useStreaming_) {
+        return GET_TPL_TILING_KEY(uint64_t(smallMBlock_ ? MEGA_MHC_STREAMING_SMALL : MEGA_MHC_STREAMING), false, false,
+                                  true, fullMBlocks_);
+    }
     // D-tiled rows use global producer/epilogue ownership. Keep the planned Cube grid,
     // but select its actual staged MK executor here instead of rerouting inside Kernel.
     return GET_TPL_TILING_KEY(static_cast<uint64_t>(dispatchMode_), hasMid_,
-                              projectionMode_ == mega_mhc::ProjectionMode::HF32, !hasRms0_);
+                              projectionMode_ == mega_mhc::ProjectionMode::HF32, !hasRms0_, false);
 }
 
 /** Workspace is sized in DoOpTiling. */

@@ -124,43 +124,25 @@ __aicore__ inline void RunEpilogue(Kernel::Tensors<T>& tensors, const MegaMhcTil
                 return;
             }
         }
-        TBuf<TPosition::VECCALC> x2Buffer;
-        TBuf<TPosition::VECCALC> hInBuffer;
-        TBuf<TPosition::VECCALC> hInPrimeBuffer;
-        TBuf<TPosition::VECCALC> gamma1Buffer;
         TBuf<TPosition::VECCALC> partialBuffer;
         TBuf<TPosition::VECCALC> rmsPartialBuffer;
         TBuf<TPosition::VECCALC> coefficientBuffer;
         TBuf<TPosition::VECCALC> alphaBuffer;
         TBuf<TPosition::VECCALC> biasBuffer;
-        TBuf<TPosition::VECCALC> statsBuffer;
-        Kernel::InitUbBuffer(pipe, x2Buffer, tiling.k * sizeof(T));
-        Kernel::InitUbBuffer(pipe, hInBuffer, tiling.d * sizeof(T));
-        Kernel::InitUbBuffer(pipe, hInPrimeBuffer, tiling.d * sizeof(T));
-        Kernel::InitUbBuffer(pipe, gamma1Buffer, tiling.d * sizeof(float));
         uint32_t partialBytes =
             (tiling.partialGroupCount * tiling.reduceRows * tiling.nzN + kPartialBufferGuardElements) * sizeof(float);
-        if (tiling.epiloguePrefetch == kEpiloguePrefetchFull && partialBytes < tiling.k * sizeof(T)) {
-            partialBytes = tiling.k * sizeof(T);
-        }
         Kernel::InitUbBuffer(pipe, partialBuffer, partialBytes);
         Kernel::InitUbBuffer(pipe, rmsPartialBuffer, tiling.reduceRowsAligned * tiling.kGrid * sizeof(float));
         Kernel::InitUbBuffer(pipe, coefficientBuffer,
                              tiling.reduceRowsAligned * Compute::kProjectionCoefficientElements * sizeof(float));
         Kernel::InitUbBuffer(pipe, alphaBuffer, kAlphaBufferElements * sizeof(float));
         Kernel::InitUbBuffer(pipe, biasBuffer, kBiasBufferElements * sizeof(float));
-        Kernel::InitUbBuffer(pipe, statsBuffer, kEpilogueStatsElements * sizeof(float));
 
-        LocalTensor<T> x2 = x2Buffer.Get<T>();
-        LocalTensor<T> hIn = hInBuffer.Get<T>();
-        LocalTensor<T> hInPrime = hInPrimeBuffer.Get<T>();
-        LocalTensor<Compute::RmsWeightType> gamma1 = gamma1Buffer.Get<Compute::RmsWeightType>();
         LocalTensor<float> partial = partialBuffer.Get<float>();
         LocalTensor<float> rmsPartials = rmsPartialBuffer.Get<float>();
         LocalTensor<float> coefficients = coefficientBuffer.Get<float>();
         LocalTensor<float> alpha = alphaBuffer.Get<float>();
         LocalTensor<float> bias = biasBuffer.Get<float>();
-        LocalTensor<float> stats = statsBuffer.Get<float>();
         if constexpr (MERGE_PARAMETER_LOADS) {
             Kernel::EnqueueGlobalToUb(alpha, tensors.alpha, 0U, kAlphaElements);
             Kernel::EnqueueGlobalToUb(bias, tensors.bias, 0U, kProjectionColumns);
@@ -206,10 +188,6 @@ public:
     {
         plan_ = &sourceTiling;
         const auto& tiling = *plan_;
-        Kernel::InitUbBuffer(pipe, x2Buffer, tiling.k * sizeof(T));
-        Kernel::InitUbBuffer(pipe, hInBuffer, tiling.d * sizeof(T));
-        Kernel::InitUbBuffer(pipe, hInPrimeBuffer, tiling.d * sizeof(T));
-        Kernel::InitUbBuffer(pipe, gamma1Buffer, tiling.d * sizeof(float));
         Kernel::InitUbBuffer(
             pipe, partialBuffer,
             (tiling.partialGroupCount * tiling.reduceRows * tiling.nzN + kPartialBufferGuardElements) * sizeof(float));
@@ -218,18 +196,12 @@ public:
                              tiling.reduceRowsAligned * Compute::kProjectionCoefficientElements * sizeof(float));
         Kernel::InitUbBuffer(pipe, alphaBuffer, kAlphaBufferElements * sizeof(float));
         Kernel::InitUbBuffer(pipe, biasBuffer, kBiasBufferElements * sizeof(float));
-        Kernel::InitUbBuffer(pipe, statsBuffer, kEpilogueStatsElements * sizeof(float));
 
-        x2 = x2Buffer.Get<T>();
-        hIn = hInBuffer.Get<T>();
-        hInPrime = hInPrimeBuffer.Get<T>();
-        gamma1 = gamma1Buffer.Get<Compute::RmsWeightType>();
         partial = partialBuffer.Get<float>();
         rmsPartials = rmsPartialBuffer.Get<float>();
         coefficients = coefficientBuffer.Get<float>();
         alpha = alphaBuffer.Get<float>();
         bias = biasBuffer.Get<float>();
-        stats = statsBuffer.Get<float>();
         // Immutable parameters have disjoint destinations: issue all loads before one readiness wait.
         Kernel::EnqueueGlobalToUb(alpha, tensors.alpha, 0U, kAlphaElements);
         Kernel::EnqueueGlobalToUb(bias, tensors.bias, 0U, kProjectionColumns);
@@ -280,11 +252,9 @@ private:
     const MegaMhcTilingData* plan_ = nullptr;
     uint64_t first_;
     uint32_t count_, done_, batchStart_, batchRows_;
-    TBuf<TPosition::VECCALC> x2Buffer, hInBuffer, hInPrimeBuffer, gamma1Buffer, partialBuffer;
-    TBuf<TPosition::VECCALC> rmsPartialBuffer, coefficientBuffer, alphaBuffer, biasBuffer, statsBuffer;
-    LocalTensor<T> x2, hIn, hInPrime;
-    LocalTensor<Compute::RmsWeightType> gamma1;
-    LocalTensor<float> partial, rmsPartials, coefficients, alpha, bias, stats;
+    TBuf<TPosition::VECCALC> partialBuffer;
+    TBuf<TPosition::VECCALC> rmsPartialBuffer, coefficientBuffer, alphaBuffer, biasBuffer;
+    LocalTensor<float> partial, rmsPartials, coefficients, alpha, bias;
 };
 
 template <typename T>
@@ -338,48 +308,29 @@ __aicore__ inline void PrepareBsCompactEpilogueRows(Kernel::Tensors<T>& tensors,
     WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);
 }
 
-template <typename T, bool COMPACT_PARTIALS = false, bool BATCHED_INPUT = false>
-__aicore__ inline void RunBsOwnedEpilogue(Kernel::Tensors<T>& tensors, const MegaMhcTilingData& tiling, TPipe* pipe,
-                                          uint32_t batch = 0U)
+template <typename T, bool COMPACT_PARTIALS = false>
+__aicore__ inline void RunBsOwnedEpilogue(Kernel::Tensors<T>& tensors, const MegaMhcTilingData& tiling, TPipe* pipe)
 {
-    static_assert(!BATCHED_INPUT || COMPACT_PARTIALS, "Batched input requires the HF32 compact BS no_mid epilogue");
     if ASCEND_IS_AIV {
-        TBuf<TPosition::VECCALC> x2Buffer;
-        TBuf<TPosition::VECCALC> hInBuffer;
-        TBuf<TPosition::VECCALC> hInPrimeBuffer;
-        TBuf<TPosition::VECCALC> gamma1Buffer;
         TBuf<TPosition::VECCALC> partialBuffer;
         TBuf<TPosition::VECCALC> rmsPartialBuffer;
         TBuf<TPosition::VECCALC> coefficientBuffer;
         TBuf<TPosition::VECCALC> alphaBuffer;
         TBuf<TPosition::VECCALC> biasBuffer;
-        TBuf<TPosition::VECCALC> statsBuffer;
-        Kernel::InitUbBuffer(pipe, x2Buffer, BATCHED_INPUT ? tiling.bsEpilogueInputBytes : tiling.k * sizeof(T));
-        Kernel::InitUbBuffer(pipe, hInBuffer, tiling.d * sizeof(T));
-        Kernel::InitUbBuffer(pipe, hInPrimeBuffer, tiling.d * sizeof(T));
-        Kernel::InitUbBuffer(pipe, gamma1Buffer, tiling.d * sizeof(float));
         Kernel::InitUbBuffer(
             pipe, partialBuffer,
-            BATCHED_INPUT ? (tiling.reduceRows * tiling.nzN + kPartialBufferGuardElements) * sizeof(float) :
-                            (tiling.partialGroupCount * tiling.reduceRows * tiling.nzN + kPartialBufferGuardElements) *
-                                sizeof(float));
+            (tiling.partialGroupCount * tiling.reduceRows * tiling.nzN + kPartialBufferGuardElements) * sizeof(float));
         Kernel::InitUbBuffer(pipe, rmsPartialBuffer, tiling.reduceRowsAligned * tiling.kGrid * sizeof(float));
         Kernel::InitUbBuffer(pipe, coefficientBuffer,
                              tiling.reduceRowsAligned * Compute::kProjectionCoefficientElements * sizeof(float));
         Kernel::InitUbBuffer(pipe, alphaBuffer, kAlphaBufferElements * sizeof(float));
         Kernel::InitUbBuffer(pipe, biasBuffer, kBiasBufferElements * sizeof(float));
-        Kernel::InitUbBuffer(pipe, statsBuffer, kEpilogueStatsElements * sizeof(float));
 
-        LocalTensor<T> x2 = x2Buffer.Get<T>();
-        LocalTensor<T> hIn = hInBuffer.Get<T>();
-        LocalTensor<T> hInPrime = hInPrimeBuffer.Get<T>();
-        LocalTensor<Compute::RmsWeightType> gamma1 = gamma1Buffer.Get<Compute::RmsWeightType>();
         LocalTensor<float> partial = partialBuffer.Get<float>();
         LocalTensor<float> rmsPartials = rmsPartialBuffer.Get<float>();
         LocalTensor<float> coefficients = coefficientBuffer.Get<float>();
         LocalTensor<float> alpha = alphaBuffer.Get<float>();
         LocalTensor<float> bias = biasBuffer.Get<float>();
-        LocalTensor<float> stats = statsBuffer.Get<float>();
         if constexpr (COMPACT_PARTIALS) {
             // Immutable parameters occupy independent fresh buffers; load them under one handoff.
             SetFlag<HardEvent::V_MTE2>(EVENT_ID0);

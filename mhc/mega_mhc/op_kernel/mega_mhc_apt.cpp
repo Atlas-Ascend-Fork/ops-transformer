@@ -12,6 +12,7 @@
 #include "kernel_tiling/kernel_tiling.h"
 #include "arch35/mega_mhc_common.h"
 #include "arch35/mega_mhc_tiling_key.h"
+#include "arch35/streaming/streaming_pipeline.h"
 #include "arch35/schedule_mk.h"
 #include "arch35/schedule_bs.h"
 #include "arch35/producer_resident_external_mix/mega_mhc_resident_schedule_mk.h"
@@ -20,17 +21,11 @@
 using namespace AscendC;
 using namespace MegaMhc;
 
-/**
- * Total entry for the 950 no_mid/with_mid M-K and BS families.
- * NoMid: optional RMS0 -> complete Post rows -> overlapped m-k projection when wave tiling is selected.
- * WithMid: optional RMS0 -> complete Post/Mid -> barrier -> m-k projection -> barrier.
- * SKIP_RMS0 bypasses RMS0 in both families and passes x directly to Post.
- * Eligible external-mix rows finish HIn/RMS1 in Producer while x2 remains in UB;
- * projection and Epilogue still generate and return the current Pre/Post/Res coefficients.
- * MK supports arbitrary M/K grids, including one M lane; BS partitions tokens with full K.
- * All variants reuse the same ordered Pre/RMS1 compute routines.
+/** External-premix aligned BF16 inputs use the optimized streaming executor.
+ * Eligible generic external-mix rows retain the resident Producer executor.
+ * Other inputs, including absent premix, keep the original MK/BS executor.
  */
-template <uint16_t TILING_MODE, bool WITH_MID, bool USE_HF32, bool SKIP_RMS0>
+template <uint16_t TILING_MODE, bool WITH_MID, bool USE_HF32, bool SKIP_RMS0, bool FULL_M_BLOCKS>
 __global__ __aicore__ void mega_mhc(GM_ADDR x, GM_ADDR residual, GM_ADDR postMix, GM_ADDR fn, GM_ADDR mixScales,
                                     GM_ADDR mixBases, GM_ADDR rmsNorm1Weight, GM_ADDR combResMix,
                                     GM_ADDR shiftedPrevMix, GM_ADDR rmsNorm0Weight, GM_ADDR rmsNormMidWeight,
@@ -72,14 +67,33 @@ __global__ __aicore__ void mega_mhc(GM_ADDR x, GM_ADDR residual, GM_ADDR postMix
     tensors.x2Out.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(newResidual));
     tensors.partialMm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWorkspace + tilingData.partialMmOffset));
     tensors.partialRms.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWorkspace + tilingData.partialRmsOffset));
+    tensors.partialRms1.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWorkspace + tilingData.partialRms1Offset));
     tensors.stage.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWorkspace + tilingData.stageOffset));
     if constexpr (WITH_MID) {
         tensors.gamma2.SetGlobalBuffer(reinterpret_cast<__gm__ Compute::RmsWeightType*>(rmsNormMidWeight));
     }
 
+    if constexpr (IsSameType<T, bfloat16_t>::value && !WITH_MID && SKIP_RMS0 &&
+                  (TILING_MODE == MEGA_MHC_STREAMING || TILING_MODE == MEGA_MHC_STREAMING_SMALL)) {
+        constexpr uint32_t blockM =
+            TILING_MODE == MEGA_MHC_STREAMING_SMALL ? Streaming::kSmallBlockRows : Streaming::kLargeBlockRows;
+        Streaming::Run<T, false, false, FULL_M_BLOCKS, blockM>(tensors, tilingData, userWorkspace);
+        return;
+    }
+    if constexpr (IsSameType<T, bfloat16_t>::value && !WITH_MID && SKIP_RMS0 && TILING_MODE == MEGA_MHC_SPLIT_M_K) {
+        if (tensors.hasShiftedPrevMix) {
+            if (tilingData.mainBlockM == Streaming::kSmallBlockRows) {
+                Streaming::Run<T, false, false, FULL_M_BLOCKS, Streaming::kSmallBlockRows>(tensors, tilingData,
+                                                                                           userWorkspace);
+            } else {
+                Streaming::Run<T, false, false, FULL_M_BLOCKS, Streaming::kLargeBlockRows>(tensors, tilingData,
+                                                                                           userWorkspace);
+            }
+            return;
+        }
+    }
     if constexpr (!WITH_MID && SKIP_RMS0) {
-        if (tensors.hasShiftedPrevMix && tilingData.d == 5120U && tilingData.k == 4U * tilingData.d &&
-            tilingData.rowTileMode == 0U) {
+        if (tensors.hasShiftedPrevMix) {
             if constexpr (TILING_MODE == MEGA_MHC_SPLIT_M_K) {
                 Schedule::ProducerResidentExternalMix::RunMkSchedule<T, false, USE_HF32, false>(tensors, tilingData);
             } else if constexpr (TILING_MODE == MEGA_MHC_SPLIT_BS) {
@@ -88,7 +102,6 @@ __global__ __aicore__ void mega_mhc(GM_ADDR x, GM_ADDR residual, GM_ADDR postMix
             return;
         }
     }
-
     if constexpr (TILING_MODE == MEGA_MHC_SPLIT_M_K) {
         Schedule::RunMkSchedule<T, WITH_MID, USE_HF32, !SKIP_RMS0>(tensors, tilingData);
     } else if constexpr (TILING_MODE == MEGA_MHC_SPLIT_BS) {

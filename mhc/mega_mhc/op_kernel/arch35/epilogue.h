@@ -115,7 +115,10 @@ template <typename T, bool WAIT_READY = true>
 __aicore__ inline void LoadPrePartialRows(Kernel::Tensors<T>& tensors, const MegaMhcTilingData& tiling, uint64_t row,
                                           uint32_t rows, const LocalTensor<float>& partialBuffer)
 {
-    const uint64_t gap = static_cast<uint64_t>(tiling.totalRows - rows) * tiling.nzN * sizeof(float);
+    const bool blocked = tiling.compactPartials == 2U;
+    const uint32_t strideRows = blocked ? 32U : tiling.totalRows;
+    const uint64_t base = blocked ? ((row / 32U) * tiling.kGrid * 32U + row % 32U) : row;
+    const uint64_t gap = static_cast<uint64_t>(strideRows - rows) * tiling.nzN * sizeof(float);
     if (gap <= kMaxDmaGapBytes) {
         SetFlag<HardEvent::V_MTE2>(EVENT_ID0);
         WaitFlag<HardEvent::V_MTE2>(EVENT_ID0);
@@ -123,7 +126,7 @@ __aicore__ inline void LoadPrePartialRows(Kernel::Tensors<T>& tensors, const Meg
             static_cast<uint16_t>(tiling.partialGroupCount), static_cast<uint32_t>(rows * tiling.nzN * sizeof(float)),
             static_cast<uint32_t>(gap), (tiling.reduceRows - rows) * tiling.nzN / kNzRowAlignment, 0};
         DataCopyPadExtParams<float> padParams{false, 0, 0, 0};
-        DataCopyPad(partialBuffer, tensors.partialMm[row * tiling.nzN], copyParams, padParams);
+        DataCopyPad(partialBuffer, tensors.partialMm[base * tiling.nzN], copyParams, padParams);
         if constexpr (WAIT_READY) {
             SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
             WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
@@ -131,7 +134,7 @@ __aicore__ inline void LoadPrePartialRows(Kernel::Tensors<T>& tensors, const Meg
     } else {
         for (uint32_t group = 0; group < tiling.partialGroupCount; ++group) {
             Kernel::CopyGlobalToUb<float>(partialBuffer[group * tiling.reduceRows * tiling.nzN], tensors.partialMm,
-                                          (static_cast<uint64_t>(group) * tiling.totalRows + row) * tiling.nzN,
+                                          (static_cast<uint64_t>(group) * strideRows + base) * tiling.nzN,
                                           rows * tiling.nzN);
         }
     }
@@ -147,7 +150,10 @@ __aicore__ inline void PrepareEpilogueRows(Kernel::Tensors<T>& tensors, const Me
 {
     preMix.Prefetch(tensors, row, rows);
     LoadPrePartialRows<T, false>(tensors, tiling, row, rows, partial);
-    const uint64_t gap = static_cast<uint64_t>(tiling.totalRows - rows) * sizeof(float);
+    const bool blocked = tiling.compactPartials == 2U;
+    const uint32_t strideRows = blocked ? 32U : tiling.totalRows;
+    const uint64_t rmsBase = blocked ? ((row / 32U) * tiling.kGrid * 32U + row % 32U) : row;
+    const uint64_t gap = static_cast<uint64_t>(strideRows - rows) * sizeof(float);
     if (gap <= kMaxDmaGapBytes) {
         // One DMA covers all K shards; destination rows retain the host-planned aligned stride.
         const uint32_t paddedRows = (rows + kNzRowRounding) / kNzRowAlignment * kNzRowAlignment;
@@ -155,11 +161,11 @@ __aicore__ inline void PrepareEpilogueRows(Kernel::Tensors<T>& tensors, const Me
                                  static_cast<uint32_t>(gap), (tiling.reduceRowsAligned - paddedRows) / kNzRowAlignment,
                                  0U};
         DataCopyPadExtParams<float> padding{true, 0U, static_cast<uint8_t>(paddedRows - rows), 0.0f};
-        DataCopyPad(rms, tensors.partialRms[row], params, padding);
+        DataCopyPad(rms, tensors.partialRms[rmsBase], params, padding);
     } else {
         for (uint32_t shard = 0; shard < tiling.kGrid; ++shard) {
             Kernel::CopyGlobalToUb<float>(rms[shard * tiling.reduceRowsAligned], tensors.partialRms,
-                                          static_cast<uint64_t>(shard) * tiling.totalRows + row, rows);
+                                          static_cast<uint64_t>(shard) * strideRows + rmsBase, rows);
         }
     }
     SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
@@ -631,7 +637,8 @@ private:
  * After the complete-D statistic is known, normalized tiles are quantized directly from UB.
  */
 template <typename T>
-__aicore__ inline void RunTiledEpilogue(Kernel::Tensors<T>& tensors, const MegaMhcTilingData& tiling, TPipe* pipe)
+__aicore__ inline void RunTiledEpilogue(Kernel::Tensors<T>& tensors, const MegaMhcTilingData& tiling, TPipe* pipe,
+                                        uint64_t firstRow = 0U, uint64_t lastRow = 0xFFFFFFFFULL)
 {
     if ASCEND_IS_AIV {
         Kernel::TiledRowBuffers<T> buffer;
@@ -653,9 +660,11 @@ __aicore__ inline void RunTiledEpilogue(Kernel::Tensors<T>& tensors, const MegaM
         auto stats = reinterpret_cast<__ubuf__ float*>(buffer.stats.GetPhyAddr());
         Kernel::CopyGlobalToUb(alpha, tensors.alpha, 0U, kAlphaElements);
         Kernel::CopyGlobalToUb(bias, tensors.bias, 0U, kProjectionColumns);
-        for (uint64_t row = GetBlockIdx(); row < tiling.totalRows; row += tiling.activeAiv) {
+        for (uint64_t row = firstRow + GetBlockIdx(); row < AscendC::Std::min(uint64_t(tiling.totalRows), lastRow);
+             row += tiling.activeAiv) {
             PrepareEpilogueRows<T, true>(tensors, tiling, row, 1U, partial, rms, buffer.coefficients, alpha, bias,
                                          preMix);
+            // The generic Producer stores Post only; both pre planes need HIn and full-D RMS statistics here.
             Kernel::ZeroFp32Values(stats, 1U);
             buffer.template PrefetchHeads<false>(tensors, row, 0U);
             for (uint32_t tile = 0U; tile < tiling.dTileCount; ++tile) {

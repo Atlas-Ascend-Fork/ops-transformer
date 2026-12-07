@@ -61,16 +61,7 @@ __aicore__ inline void RunBsCompactNoMidSchedule(Kernel::Tensors<T>& tensors, co
     projectionPipe.Destroy();
     WaitBsNoMidProjectionReady();
     TPipe epiloguePipe;
-    if constexpr (USE_HF32) {
-        const uint32_t batch = tiling.bsEpilogueBatch;
-        if (batch != 0U) {
-            RunBsOwnedEpilogue<T, true, true>(tensors, tiling, &epiloguePipe, batch);
-        } else {
-            RunBsOwnedEpilogue<T, true>(tensors, tiling, &epiloguePipe);
-        }
-    } else {
-        RunBsOwnedEpilogue<T, true>(tensors, tiling, &epiloguePipe);
-    }
+    RunBsOwnedEpilogue<T, USE_HF32>(tensors, tiling, &epiloguePipe);
     epiloguePipe.Destroy();
 }
 
