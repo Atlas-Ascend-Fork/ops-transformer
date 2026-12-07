@@ -298,7 +298,21 @@ aclnnStatus aclnnApplyRotaryPosEmbGrad(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>The input and output data types and formats are not within the supported range, the shape does not meet the validation conditions, the dimensions are out of the supported range, queryOptional and keyOptional are not both passed in or both omitted, or rotaryMode/layout is not a supported value.</td>
+      <td>The data types and formats of the inputs and outputs are not within the supported range.</td>
+    </tr>
+    <tr>
+      <td rowspan="4">ACLNN_ERR_INNER_TILING_ERROR</td>
+      <td rowspan="4">561002</td>
+      <td>The shape or dimensions of the input parameters do not meet the conditions in the Constraints section.</td>
+    </tr>
+    <tr>
+      <td>The queryOptional and keyOptional are not both passed in or both omitted.</td>
+    </tr>
+    <tr>
+      <td>The rotaryMode or layout is not a supported value.</td>
+    </tr>
+    <tr>
+      <td>The D axis exceeds the UB capacity, causing tiling to fail.</td>
     </tr>
   </tbody>
   </table>
