@@ -174,6 +174,7 @@ bool GroupedNoQuantMatmulTiling::Init(const gert::TilingContext* context)
     if (!HandleGroupTypeDispatch(context, xShape, wShape, wDimNum)) {
         return false;
     }
+    OP_CHECK_IF(!CheckMKN(context), OP_LOGE(context->GetNodeName(), "GMM CheckMKN failed."), return false);
     return CheckGroupListLen(context);
 }
 

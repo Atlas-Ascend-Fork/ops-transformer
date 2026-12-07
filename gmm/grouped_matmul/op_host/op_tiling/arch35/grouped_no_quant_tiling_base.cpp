@@ -15,6 +15,7 @@
 #include "grouped_no_quant_tiling_base.h"
 
 #include <algorithm>
+#include <cstdint>
 
 namespace optiling {
 /** @brief split K single-single-single(s-s-s)，groupNum 取自 groupList 首维
@@ -142,6 +143,19 @@ bool GroupedNoQuantTilingBase::SeparatedXSingleWeight(const gert::TilingContext*
     }
     n_ = static_cast<uint64_t>(n);
     groupType_ = NO_SPLIT;
+    return true;
+}
+
+/** @brief m_/k_/n_ 已由 shape 解析填充，校验各轴不超出 int32 表示范围，
+ *  防止后续 FillMmTilingData 将 uint64 轴长写入 int32 tiling 字段（M/N/Ka）时截断溢出。
+ */
+bool GroupedNoQuantTilingBase::CheckMKN(const gert::TilingContext* context) const
+{
+    constexpr uint64_t mknLimit = static_cast<uint64_t>(INT32_MAX);
+    OP_CHECK_IF(m_ > mknLimit || k_ > mknLimit || n_ > mknLimit,
+                OP_LOGE(context->GetNodeName(), "m_, k_ or n_ is out of range int32, m_ is %lu, k_ is %lu, n_ is %lu.",
+                        m_, k_, n_),
+                return false);
     return true;
 }
 

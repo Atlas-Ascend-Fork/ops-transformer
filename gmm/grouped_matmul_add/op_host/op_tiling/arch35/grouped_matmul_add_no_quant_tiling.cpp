@@ -68,7 +68,10 @@ bool GroupedMatmulAddNoQuantTiling::Init(const gert::TilingContext* context)
                     Ops::Transformer::Gmm::FormatString("The tensor nums of %s must be %s", "x, weight", "1").c_str()),
                 return false);
     if (groupType_ == SPLIT_K) {
-        return SplitKSingleXSingleWeightSingleY(context, xShape, wShape);
+        OP_CHECK_IF(!SplitKSingleXSingleWeightSingleY(context, xShape, wShape),
+                    OP_LOGE(context->GetNodeName(), "GMM parse tensor shape by group type failed."), return false);
+        OP_CHECK_IF(!CheckMKN(context), OP_LOGE(context->GetNodeName(), "GMM CheckMKN failed."), return false);
+        return true;
     }
     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
         context->GetNodeName(), "groupType", Ops::Transformer::Gmm::FormatString("%d", groupType_).c_str(),

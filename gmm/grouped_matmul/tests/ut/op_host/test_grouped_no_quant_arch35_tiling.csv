@@ -14,6 +14,7 @@ Ascend950,with_bias,true,with_bias,,256,1024,512,2,false,false,0,3,ND,FLOAT16,FL
 Ascend950,invalid_groupnum_zero,true,invalid_groupnum_zero,,256,1024,512,0,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,false,32,0,,,
 Ascend950,invalid_groupnum_large,true,invalid_groupnum_large,,256,1024,512,1025,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,false,32,0,,,
 Ascend950,invalid_grouptype,true,invalid_grouptype,,256,1024,512,2,false,false,3,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,false,32,0,,,
+Ascend950,m_over_int32_intercepted,true,m_over_int32_intercepted,,2147483648,1024,512,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,false,32,0,,,
 Ascend950,split_m_sss_1,true,split_m_sss_1,,256,1024,512,1,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,1 32 1 1 1 0 0 0 1 1 0 0 1 0 256 512 1024 64 64 1024 64 64 256 4 4 1,,
 Ascend950,split_m_sss_2,true,split_m_sss_2,,17,15,13,1,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,2,0,1 2 1 1 1 0 0 0 1 1 0 0 1 0 17 13 15 16 16 4096 16 16 16 256 256 1,,
 Ascend950,split_m_sss_3,true,split_m_sss_3,,1777,1555,1333,1,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,1 32 1 1 1 0 0 0 3 1 0 0 1 0 1777 1333 1555 256 256 256 256 128 64 4 4 1,,

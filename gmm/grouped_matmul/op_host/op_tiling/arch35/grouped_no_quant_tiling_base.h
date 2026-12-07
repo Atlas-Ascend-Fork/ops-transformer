@@ -63,6 +63,9 @@ protected:
     bool SeparatedXSingleWeight(const gert::TilingContext* context, const gert::Shape wShape);
     bool SplitKSingleXSeparatedWeight(const gert::TilingContext* context, const gert::Shape xShape);
 
+    // ---- 公共校验：m_/k_/n_ 由 shape 解析填充后，拦截超出 int32 表示范围的轴长 ----
+    bool CheckMKN(const gert::TilingContext* context) const;
+
     // ---- 公共切分算法 ----
     void FormulateBasicBlock(const GMMCompileInfo* compileInfoPtr, uint32_t remainCoreNum);
     void CalcTailBasicBlock(const GMMCompileInfo* compileInfoPtr);
