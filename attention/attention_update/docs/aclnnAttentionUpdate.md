@@ -55,10 +55,11 @@ $$
 
 其中，P表示序列并行的并行度SP，`T = batch * seqLen * headNum`，`D = headDim`。两个输入的P、T必须一致；两种输入表示均支持P=1。
 
-首轴拼接输入的`lse`必须为连续FLOAT32 Tensor，`localOut`支持非连续Tensor。
+- 分片列表输入支持非连续的`lse`和`localOut`，接口会在计算前逐片将其转为连续布局。
+- 首轴拼接输入要求整个`[P,T]`的`lse`为连续的FLOAT32 Tensor。`localOut`支持非连续布局，例如行间有填充或按列间隔采样的视图。
 
 分片列表输入的`localOut`各分片数据类型必须一致，`out`的数据类型必须与`localOut`一致。
-输出`out`的shape为`[T,D]`；`updateType=1`时，`lseOut`的shape为`[T]`、数据类型为FLOAT32。
+输出`out`的shape为`[T,D]`；`updateType=1`时，`lseOut`的shape为`[T]`、数据类型为FLOAT32。两种输入表示均支持非连续的`out`和`lseOut`。
 
 ## 函数原型
 
@@ -119,7 +120,7 @@ aclnnStatus aclnnAttentionUpdate(
         <td>FLOAT32</td>
         <td>ND</td>
         <td>[batch * seqLen * headNum]；首轴拼接输入为 [sp, batch * seqLen * headNum]</td>
-        <td>x</td>
+        <td>分片列表输入支持，首轴拼接输入不支持</td>
       </tr>
       <tr>
         <td>localOut</td>
@@ -129,7 +130,7 @@ aclnnStatus aclnnAttentionUpdate(
         <td>FLOAT32、FLOAT16、BFLOAT16</td>
         <td>ND</td>
         <td>[batch * seqLen * headNum, headDim]；首轴拼接输入为 [sp, batch * seqLen * headNum, headDim]</td>
-        <td>首轴拼接输入支持</td>
+        <td>分片列表和首轴拼接输入均支持</td>
       </tr>
       <tr>
         <td>updateType</td>
@@ -151,7 +152,7 @@ aclnnStatus aclnnAttentionUpdate(
         <td>与localOut一致</td>
         <td>ND</td>
         <td>[batch * seqLen * headNum, headDim]</td>
-        <td>x</td>
+        <td>支持</td>
       </tr>
       <tr>
         <td>lseOut</td>
@@ -161,7 +162,7 @@ aclnnStatus aclnnAttentionUpdate(
         <td>FLOAT32</td>
         <td>ND</td>
         <td>[batch * seqLen * headNum]</td>
-        <td>x</td>
+        <td>支持</td>
       </tr>
       <tr>
         <td>workspaceSize</td>
@@ -213,8 +214,8 @@ aclnnStatus aclnnAttentionUpdate(
           <td>传入的lse、localOut或者out是空指针。</td>
         </tr>
         <tr>
-          <td class="merged-cell" rowspan="5">ACLNN_ERR_PARAM_INVALID</td>
-          <td class="merged-cell" rowspan="5">161002</td>
+          <td class="merged-cell" rowspan="6">ACLNN_ERR_PARAM_INVALID</td>
+          <td class="merged-cell" rowspan="6">161002</td>
           <td>传入的lse、localOut或者out的数据类型/数据格式不在支持的范围之内。</td>
         </tr>
         <tr>
@@ -222,6 +223,9 @@ aclnnStatus aclnnAttentionUpdate(
         </tr>
         <tr>
           <td>传入的lse、localOut或者out的shape不满足约束。</td>
+        </tr>
+        <tr>
+          <td>首轴拼接输入的lse为非连续Tensor。</td>
         </tr>
         <tr>
           <td>updateType为0时，传入的lseOut不为nullptr。</td>

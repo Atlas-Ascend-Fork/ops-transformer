@@ -287,6 +287,7 @@
 - [aclnnDenseLightningIndexerKLLossGrad](../../attention/dense_lightning_indexer_kl_loss_grad/docs/aclnnDenseLightningIndexerKLLossGrad.md)
 - [aclnnDenseLightningIndexerKLLossGradMetadata](../../attention/dense_lightning_indexer_kl_loss_grad_metadata/docs/aclnnDenseLightningIndexerKLLossGradMetadata.md)
 - [aclnnKeyPool](../../attention/key_pool/docs/aclnnKeyPool.md)
+- [aclnnPartialRotaryMulQuant](../../posembedding/partial_rotary_mul_quant/docs/aclnnPartialRotaryMulQuant.md)
 - [aclnnPoolKeyIndexer](../../attention/pool_key_indexer/docs/aclnnPoolKeyIndexer.md)
 - [aclnnPoolKeyIndexerV2](../../attention/pool_key_indexer/docs/aclnnPoolKeyIndexerV2.md)
 - [编译与运行样例](context/compile_and_run_sample.md)
