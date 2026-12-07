@@ -665,7 +665,10 @@ static bool CheckOptionalScalesTensorDim(const gert::TilingContext* context, con
     const gert::StorageShape* sharedExpertX = context->GetOptionalInputShape(config.sharedExpertXIndex);
     if (sharedExpertX != nullptr) {
         auto attrs = context->GetAttrs();
+        OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "attrs"), return false);
         auto sharedExpertRankNumPtr = attrs->GetAttrPointer<int64_t>((config.attrSharedExpertRankNumIndex));
+        OP_TILING_CHECK(sharedExpertRankNumPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "sharedExpertRankNum"),
+                        return false);
         OP_TILING_CHECK(*sharedExpertRankNumPtr != 0,
                         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "sharedExpertX", "present",
                                                               "only support None when sharedExpertRankNum is non-zero"),
@@ -2372,30 +2375,36 @@ static uint64_t GetComputeBufferSize(const gert::TilingContext* context,
     return totalBufferSize;
 }
 
-static uint32_t GetA3QuantBufferSize(const gert::TilingContext* context, const CombineV2Config& config,
-                                     uint32_t hExpandXAlign32Size)
+static bool GetA3QuantBufferSize(const gert::TilingContext* context, const CombineV2Config& config,
+                                 uint32_t hExpandXAlign32Size, uint32_t expandXTypeSize, uint64_t& quantBufferSize)
 {
-    auto expandXDesc = context->GetInputDesc(config.expandXIndex);
-    uint32_t expandXTypeSize = static_cast<uint32_t>(ge::GetSizeByDataType(expandXDesc->GetDataType()));
-    auto commQuantModePtr = context->GetAttrs()->GetAttrPointer<int64_t>((config.attrCommQuantModeIndex));
+    quantBufferSize = 0U;
+    auto attrs = context->GetAttrs();
+    OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "attrs"), return false);
+    auto commQuantModePtr = attrs->GetAttrPointer<int64_t>((config.attrCommQuantModeIndex));
+    OP_TILING_CHECK(commQuantModePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "commQuantMode"),
+                    return false);
     if (*commQuantModePtr == INT8_COMM_QUANT) {
         uint32_t scaleBaseCnt = hExpandXAlign32Size / expandXTypeSize;
         uint32_t scaleNum = scaleBaseCnt / static_cast<uint32_t>(UB_ALIGN / sizeof(float));
-        return (scaleNum * sizeof(float) + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN;
+        quantBufferSize = (scaleNum * sizeof(float) + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN;
+        return true;
     }
     bool isMxFp8Quant = (*commQuantModePtr == static_cast<CommQuantModeType>(CommQuantMode::MXFP8_E5M2_QUANT)) ||
                         (*commQuantModePtr == static_cast<CommQuantModeType>(CommQuantMode::MXFP8_E4M3_QUANT));
     if (isMxFp8Quant) {
         uint32_t scaleNum = (hExpandXAlign32Size / expandXTypeSize + UB_ALIGN - 1U) / UB_ALIGN;
-        return (scaleNum * expandXTypeSize + ALIGNED_LEN - 1U) / ALIGNED_LEN * ALIGNED_LEN * BUFFER_NUM;
+        quantBufferSize = (scaleNum * expandXTypeSize + ALIGNED_LEN - 1U) / ALIGNED_LEN * ALIGNED_LEN * BUFFER_NUM;
+        return true;
     }
-    return 0U;
+    return true;
 }
 
-static uint64_t GetA3ComputeBufferSize(const gert::TilingContext* context,
-                                       const MoeDistributeCombineV2TilingData* tilingData,
-                                       const CombineV2Config& config)
+static bool GetA3ComputeBufferSize(const gert::TilingContext* context,
+                                   const MoeDistributeCombineV2TilingData* tilingData, const CombineV2Config& config,
+                                   uint64_t& totalBufferSize)
 {
+    totalBufferSize = 0U;
     uint32_t axisH = tilingData->moeDistributeCombineV2Info.h;
     uint32_t axisBS = tilingData->moeDistributeCombineV2Info.bs;
     uint32_t axisK = tilingData->moeDistributeCombineV2Info.k;
@@ -2406,7 +2415,10 @@ static uint64_t GetA3ComputeBufferSize(const gert::TilingContext* context,
     specialExpertNum += tilingData->moeDistributeCombineV2Info.constExpertNum;
     bool enableSpecialExpert = specialExpertNum > 0U;
     auto expandXDesc = context->GetInputDesc(config.expandXIndex);
+    OP_TILING_CHECK(expandXDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "expandXDesc"),
+                    return false);
     uint32_t expandXTypeSize = static_cast<uint32_t>(ge::GetSizeByDataType(expandXDesc->GetDataType()));
+    OP_TILING_CHECK(expandXTypeSize == 0U, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "expandX"), return false);
     uint32_t hExpandXTypeSize = axisH * expandXTypeSize;
     uint32_t hExpandXAlign32Size = (hExpandXTypeSize + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN;
     uint32_t activeMaskAlignSize = axisBS * ((axisK * sizeof(bool) + UB_ALIGN - 1U) / UB_ALIGN * UB_ALIGN);
@@ -2424,15 +2436,19 @@ static uint64_t GetA3ComputeBufferSize(const gert::TilingContext* context,
             activeMaskAlignHalfSize > hFloatAlign32Size ? activeMaskAlignHalfSize : hFloatAlign32Size;
     }
     uint32_t flagRcvCount = axisK + tilingData->moeDistributeCombineV2Info.sharedExpertNum;
-    uint64_t totalBufferSize = maxSizeTokenBuf + maxSizeRowTmpFloatBuf + mulBufSize + hFloatAlign32Size +
-                               hExpandXAlign32Size * BUFFER_NUM + flagRcvCount * STATE_OFFSET * BUFFER_NUM + UB_ALIGN;
+    totalBufferSize = maxSizeTokenBuf + maxSizeRowTmpFloatBuf + mulBufSize + hFloatAlign32Size +
+                      hExpandXAlign32Size * BUFFER_NUM + flagRcvCount * STATE_OFFSET * BUFFER_NUM + UB_ALIGN;
     if (config.hasAddRmsNorm) {
         totalBufferSize += hExpandXAlign32Size + NUM_PER_REP_FP32 * sizeof(float) * BUFFER_NUM;
     }
-    totalBufferSize += GetA3QuantBufferSize(context, config, hExpandXAlign32Size);
+    uint64_t quantBufferSize = 0U;
+    if (!GetA3QuantBufferSize(context, config, hExpandXAlign32Size, expandXTypeSize, quantBufferSize)) {
+        return false;
+    }
+    totalBufferSize += quantBufferSize;
     totalBufferSize +=
         GetA3PartialBufferSizeByFlag(axisBS, axisK, isInputTokenMaskFlag, isInputExpertMaskFlag, enableSpecialExpert);
-    return totalBufferSize;
+    return true;
 }
 
 static uint64_t GetDispatchBufferSize(const MoeDistributeCombineV2TilingData* tilingData, uint32_t moeQueueBytes,
@@ -2602,11 +2618,15 @@ static uint64_t GetReceiveBufferSize(const MoeDistributeCombineV2TilingData* til
     return totalBufferSize;
 }
 
-static void SetA3BufferNum(const uint64_t ubSize, const gert::TilingContext* context,
+static bool SetA3BufferNum(const uint64_t ubSize, const gert::TilingContext* context,
                            MoeDistributeCombineV2TilingData* tilingData, const CombineV2Config& config)
 {
-    uint64_t totalBufferSize = GetA3ComputeBufferSize(context, tilingData, config);
+    uint64_t totalBufferSize = 0U;
+    if (!GetA3ComputeBufferSize(context, tilingData, config, totalBufferSize)) {
+        return false;
+    }
     tilingData->moeDistributeCombineV2Info.bufferNum = totalBufferSize > ubSize ? BUFFER_SINGLE : BUFFER_NUM;
+    return true;
 }
 
 static bool GetA5MteSumTmpReserve(const gert::TilingContext* context,
@@ -2651,8 +2671,7 @@ static bool UbUsedCal(const uint64_t ubSize, const gert::TilingContext* context,
     // A3 uses raw data and separate flags, so its prefetch queues retain the A3 budget.
     NpuArch npuArch = mc2tiling::GetNpuArch(context);
     if (npuArch != Ops::Base::DAV_3510 && npuArch != Ops::Base::DAV_9201 && npuArch != Ops::Base::DAV_9202) {
-        SetA3BufferNum(ubSize, context, tilingData, config);
-        return true;
+        return SetA3BufferNum(ubSize, context, tilingData, config);
     }
     uint32_t moeQueueBytes = 0U;
     uint32_t fullFlagQueueBytes = 0U;

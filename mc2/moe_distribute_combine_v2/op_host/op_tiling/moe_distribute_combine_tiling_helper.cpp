@@ -41,7 +41,10 @@ static bool CheckOptionalSharedExpertXDim(const gert::TilingContext* context, co
         return true;
     }
     auto attrs = context->GetAttrs();
+    OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "attrs"), return false);
     auto sharedExpertRankNumPtr = attrs->GetAttrPointer<int64_t>(ATTR_SHARED_EXPERT_RANK_NUM_INDEX);
+    OP_TILING_CHECK(sharedExpertRankNumPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "sharedExpertRankNum"),
+                    return false);
     OP_TILING_CHECK(*sharedExpertRankNumPtr != 0,
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "sharedExpertX", "present",
                                               "should be None when sharedExpertRankNum is non-zero"),
