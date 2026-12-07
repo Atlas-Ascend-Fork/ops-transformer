@@ -25,7 +25,7 @@
     ]
   },
   {
-    "id": 3,
+    "id": 2,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -50,7 +50,7 @@
     ]
   },
   {
-    "id": 5,
+    "id": 3,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -75,7 +75,7 @@
     ]
   },
   {
-    "id": 7,
+    "id": 4,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -100,7 +100,7 @@
     ]
   },
   {
-    "id": 9,
+    "id": 5,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -125,7 +125,7 @@
     ]
   },
   {
-    "id": 11,
+    "id": 6,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -150,57 +150,7 @@
     ]
   },
   {
-    "id": 12,
-    "name": "SparseFlashMlaSoftmaxL1Norm",
-    "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
-    "api_type": "function_sfmla_softmax_l1_norm_atk",
-    "aclnn_api_type": "pyaclnn_aclnn_sfmla_softmax_l1_norm_atk",
-    "backward": false,
-    "standard": {"acc": "default"},
-    "inputs": [
-      {"name": "case_index", "type": "attr", "dtype": "int", "shape": [], "range_values": 12},
-      {"name": "dtype_code", "type": "attr", "dtype": "int", "shape": [], "range_values": 1},
-      {"name": "layout_code", "type": "attr", "dtype": "int", "shape": [], "range_values": 1},
-      {"name": "batch", "type": "attr", "dtype": "int", "shape": [], "range_values": 2},
-      {"name": "sq_max", "type": "attr", "dtype": "int", "shape": [], "range_values": 7},
-      {"name": "sk_max", "type": "attr", "dtype": "int", "shape": [], "range_values": 128},
-      {"name": "n1", "type": "attr", "dtype": "int", "shape": [], "range_values": 126},
-      {"name": "n2", "type": "attr", "dtype": "int", "shape": [], "range_values": 1},
-      {"name": "head_dim", "type": "attr", "dtype": "int", "shape": [], "range_values": 256},
-      {"name": "kout", "type": "attr", "dtype": "int", "shape": [], "range_values": 17},
-      {"name": "mask_mode", "type": "attr", "dtype": "int", "shape": [], "range_values": 3},
-      {"name": "cmp_ratio", "type": "attr", "dtype": "int", "shape": [], "range_values": 66},
-      {"name": "sparse", "type": "attr", "dtype": "int", "shape": [], "range_values": 1},
-      {"name": "seqused", "type": "attr", "dtype": "int", "shape": [], "range_values": 1}
-    ]
-  },
-  {
-    "id": 13,
-    "name": "SparseFlashMlaSoftmaxL1Norm",
-    "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
-    "api_type": "function_sfmla_softmax_l1_norm_atk",
-    "aclnn_api_type": "pyaclnn_aclnn_sfmla_softmax_l1_norm_atk",
-    "backward": false,
-    "standard": {"acc": "default"},
-    "inputs": [
-      {"name": "case_index", "type": "attr", "dtype": "int", "shape": [], "range_values": 13},
-      {"name": "dtype_code", "type": "attr", "dtype": "int", "shape": [], "range_values": 0},
-      {"name": "layout_code", "type": "attr", "dtype": "int", "shape": [], "range_values": 0},
-      {"name": "batch", "type": "attr", "dtype": "int", "shape": [], "range_values": 1},
-      {"name": "sq_max", "type": "attr", "dtype": "int", "shape": [], "range_values": 16},
-      {"name": "sk_max", "type": "attr", "dtype": "int", "shape": [], "range_values": 64},
-      {"name": "n1", "type": "attr", "dtype": "int", "shape": [], "range_values": 71},
-      {"name": "n2", "type": "attr", "dtype": "int", "shape": [], "range_values": 1},
-      {"name": "head_dim", "type": "attr", "dtype": "int", "shape": [], "range_values": 256},
-      {"name": "kout", "type": "attr", "dtype": "int", "shape": [], "range_values": 64},
-      {"name": "mask_mode", "type": "attr", "dtype": "int", "shape": [], "range_values": 0},
-      {"name": "cmp_ratio", "type": "attr", "dtype": "int", "shape": [], "range_values": 103},
-      {"name": "sparse", "type": "attr", "dtype": "int", "shape": [], "range_values": 0},
-      {"name": "seqused", "type": "attr", "dtype": "int", "shape": [], "range_values": 0}
-    ]
-  },
-  {
-    "id": 14,
+    "id": 7,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -225,7 +175,7 @@
     ]
   },
   {
-    "id": 16,
+    "id": 8,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -250,7 +200,7 @@
     ]
   },
   {
-    "id": 18,
+    "id": 9,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -275,7 +225,7 @@
     ]
   },
   {
-    "id": 20,
+    "id": 10,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -300,7 +250,7 @@
     ]
   },
   {
-    "id": 22,
+    "id": 11,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -325,7 +275,7 @@
     ]
   },
   {
-    "id": 24,
+    "id": 12,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -350,7 +300,7 @@
     ]
   },
   {
-    "id": 26,
+    "id": 13,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -375,7 +325,7 @@
     ]
   },
   {
-    "id": 28,
+    "id": 14,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -400,7 +350,7 @@
     ]
   },
   {
-    "id": 29,
+    "id": 15,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
@@ -425,7 +375,7 @@
     ]
   },
   {
-    "id": 31,
+    "id": 16,
     "name": "SparseFlashMlaSoftmaxL1Norm",
     "aclnn_name": "SparseFlashMlaSoftmaxL1Norm",
     "api_type": "function_sfmla_softmax_l1_norm_atk",
