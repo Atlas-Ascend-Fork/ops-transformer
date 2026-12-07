@@ -85,7 +85,7 @@ def compare_data(
         "gradNormAddedKeyBias",
     ]
     for i, name in enumerate(output_names[:6]):
-        data_same = compare_one_data(name, 0, origin_dtype)
+        data_same = compare_one_data(name, 0, origin_dtype) and data_same
 
     if normType == 2:
         for i, name in enumerate(output_names[6:8]):
