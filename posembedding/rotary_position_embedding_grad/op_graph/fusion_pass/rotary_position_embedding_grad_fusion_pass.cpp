@@ -203,6 +203,27 @@ ge::fusion::GraphUniqPtr RotaryMulGrad2RotaryPositionEmbeddingGradFusionPass::Re
     return replaceGraph;
 }
 
-REG_FUSION_PASS(RotaryMulGrad2RotaryPositionEmbeddingGradFusionPass).Stage(ge::CustomPassStage::kCompatibleInherited);
+// aclsysGetVersionNum 由 libascendcl/libruntime.so 在运行时提供；弱符号声明使 UT/未加载该库的场景
+// 下链接不报错（符号为 nullptr 时跳过版本查询，注册阶段回退到 kBeforeInferShape）。
+extern "C" {
+__attribute__((weak)) int32_t aclsysGetVersionNum(char* pkgName, int32_t* versionNum);
+}
+
+// kCompatibleInherited(=5) 是 GE 9.0 新增的注册阶段，8.5.x GE 的 CustomPassStage 最高合法值 kInvalid=4；
+// 编译期 CANN_VERSION_NUM 守卫拦不住"9.x 编的 OPP 被 8.5.x GE 加载"的混搭部署，
+// 故注册阶段由运行时 ge_compiler 版本决定，< 9.0 回退到 8.5.x 合法的 kBeforeInferShape。
+static ge::CustomPassStage GetRotaryMulGrad2RotaryPositionEmbeddingGradFusionPassStage()
+{
+    int32_t version = 0;
+    if (aclsysGetVersionNum != nullptr) {
+        aclsysGetVersionNum(const_cast<char*>("ge_compiler"), &version);
+    }
+    return version >= ROTARY_POSITION_EMBEDDING_GRAD_GRAPH_FUSION_SUPPORT_VERSION ?
+               ge::CustomPassStage::kCompatibleInherited :
+               ge::CustomPassStage::kBeforeInferShape;
+}
+
+REG_FUSION_PASS(RotaryMulGrad2RotaryPositionEmbeddingGradFusionPass)
+    .Stage(GetRotaryMulGrad2RotaryPositionEmbeddingGradFusionPassStage());
 } // namespace ops
 #endif // CANN_VERSION_NUM >= ROTARY_POSITION_EMBEDDING_GRAD_GRAPH_FUSION_SUPPORT_VERSION
