@@ -246,6 +246,7 @@ remove_ops_transformer() {
 whl_uninstall_package() {
     local _module="$1"
     local _module_path="$2"
+    export PIP_BREAK_SYSTEM_PACKAGES=1 # 强制允许修改系统包
     if [ ! -d "${_module_path}/${_module}" ]; then
         pip3 show "${_module}" > /dev/null 2>&1
         if [ $? -ne 0 ]; then
