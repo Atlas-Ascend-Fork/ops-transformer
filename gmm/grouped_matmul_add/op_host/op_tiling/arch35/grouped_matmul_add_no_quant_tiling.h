@@ -42,6 +42,8 @@ protected:
     void SetTilingKey(gert::TilingContext* context) const;
     bool SplitKSingleXSingleWeightSingleY(const gert::TilingContext* context, const gert::Shape xShape,
                                           const gert::Shape wShape);
+    // m_/k_/n_ 由 shape 解析填充后，拦截超出 int32 表示范围的轴长
+    bool CheckMKN(const gert::TilingContext* context) const;
 
 private:
     bool transposeX_ = false;

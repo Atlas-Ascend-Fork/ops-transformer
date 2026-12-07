@@ -15,6 +15,8 @@
 #include "grouped_matmul_add_no_quant_tiling.h"
 #include "gmm/common/op_host/log_format_util.h"
 
+#include <cstdint>
+
 namespace optiling {
 
 bool GroupedMatmulAddNoQuantTiling::SetTiling(gert::TilingContext* context)
@@ -67,7 +69,10 @@ bool GroupedMatmulAddNoQuantTiling::Init(const gert::TilingContext* context)
                     Ops::Transformer::Gmm::FormatString("The tensor nums of %s must be %s", "x, weight", "1").c_str()),
                 return false);
     if (groupType_ == SPLIT_K) {
-        return SplitKSingleXSingleWeightSingleY(context, xShape, wShape);
+        OP_CHECK_IF(!SplitKSingleXSingleWeightSingleY(context, xShape, wShape),
+                    OP_LOGE(context->GetNodeName(), "GMM parse tensor shape by group type failed."), return false);
+        OP_CHECK_IF(!CheckMKN(context), OP_LOGE(context->GetNodeName(), "GMM CheckMKN failed."), return false);
+        return true;
     }
     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
         context->GetNodeName(), "groupType", Ops::Transformer::Gmm::FormatString("%d", groupType_).c_str(),
@@ -276,6 +281,19 @@ bool GroupedMatmulAddNoQuantTiling::SplitKSingleXSingleWeightSingleY(const gert:
     m_ = static_cast<uint64_t>(xShape.GetDim(1));
     k_ = static_cast<uint64_t>(xShape.GetDim(xKDim_));
     n_ = static_cast<uint64_t>(wShape.GetDim(weightNDim_));
+    return true;
+}
+
+/** @brief m_/k_/n_ 已由 shape 解析填充，校验各轴不超出 int32 表示范围，
+ *  防止后续 SetMatMulTiling 将 uint64 轴长写入 int32 tiling 字段（M/N/Ka）时截断溢出。
+ */
+bool GroupedMatmulAddNoQuantTiling::CheckMKN(const gert::TilingContext* context) const
+{
+    constexpr uint64_t mknLimit = static_cast<uint64_t>(INT32_MAX);
+    OP_CHECK_IF(m_ > mknLimit || k_ > mknLimit || n_ > mknLimit,
+                OP_LOGE(context->GetNodeName(), "m_, k_ or n_ is out of range int32, m_ is %lu, k_ is %lu, n_ is %lu.",
+                        m_, k_, n_),
+                return false);
     return true;
 }
 

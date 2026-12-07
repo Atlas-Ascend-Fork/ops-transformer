@@ -16,6 +16,7 @@
 #include <iostream>
 #include <gtest/gtest.h>
 #include "../../../op_host/op_tiling/grouped_matmul_add_tiling.h"
+#include "../../../op_host/op_tiling/arch35/grouped_matmul_add_no_quant_tiling.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
 
@@ -141,4 +142,34 @@ TEST_F(GroupedMatmulAddTiling, test_tiling_fp16_v2)
         tilingContextPara.attrs_.at(groupListTypeIndex).attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(i);
         ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
     }
+}
+
+// arch35 advanced path: x dims are {k, m} (transpose_x required); m over INT32_MAX is intercepted by CheckMKN.
+TEST_F(GroupedMatmulAddTiling, test_tiling_fp16_m_over_int32_intercepted)
+{
+    optiling::GMMCompileInfo compileInfo = {32U,
+                                            64U,
+                                            262144UL,
+                                            524288UL,
+                                            134217728UL,
+                                            262144UL,
+                                            65536UL,
+                                            65536UL,
+                                            platform_ascendc::SocVersion::ASCEND950,
+                                            NpuArch::DAV_3510};
+    gert::TilingContextPara tilingContextPara(
+        "GroupedMatmulAdd", // op_name
+        {                   // input info: x{k, m}, weight{k, n}, groupList{E}, yRef{m, n}
+         {{{1024, 2147483648}, {1024, 2147483648}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {{{1024, 512}, {1024, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {{{2}, {2}}, ge::DT_INT64, ge::FORMAT_ND},
+         {{{2147483648, 512}, {2147483648, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}},
+        // output info
+        {{{{2147483648, 512}, {2147483648, 512}}, ge::DT_FLOAT, ge::FORMAT_ND}},
+        {{"transpose_x", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+         {"transpose_weight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"group_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"group_list_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
+        &compileInfo, "Ascend950");
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
 }

@@ -16,6 +16,8 @@
 #include "../../../op_kernel/arch35/non_quant/grouped_matmul_tiling_key.h"
 #include "gmm/common/op_host/log_format_util.h"
 
+#include <cstdint>
+
 enum class GmmTrans {
     NoTrans = 0,
     ATrans = 1,
@@ -247,7 +249,21 @@ bool GroupedNoQuantMatmulTiling::Init(const gert::TilingContext* context)
     if (!HandleGroupTypeDispatch(context, xShape, wShape, wDimNum)) {
         return false;
     }
+    OP_CHECK_IF(!CheckMKN(context), OP_LOGE(context->GetNodeName(), "GMM CheckMKN failed."), return false);
     return CheckGroupListLen(context);
+}
+
+/** @brief m_/k_/n_ 已由 shape 解析填充，校验各轴不超出 int32 表示范围，
+ *  防止后续 SetMatMulTiling 将 uint64 轴长写入 int32 tiling 字段（M/N/Ka）时截断溢出。
+ */
+bool GroupedNoQuantMatmulTiling::CheckMKN(const gert::TilingContext* context) const
+{
+    constexpr uint64_t mknLimit = static_cast<uint64_t>(INT32_MAX);
+    OP_CHECK_IF(m_ > mknLimit || k_ > mknLimit || n_ > mknLimit,
+                OP_LOGE(context->GetNodeName(), "m_, k_ or n_ is out of range int32, m_ is %lu, k_ is %lu, n_ is %lu.",
+                        m_, k_, n_),
+                return false);
+    return true;
 }
 
 /**

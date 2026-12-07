@@ -123,6 +123,8 @@ protected:
     bool CheckWeightNZShape(const gert::TilingContext* context, int64_t numInOneBlk) const;
     bool HandleGroupTypeDispatch(const gert::TilingContext* context, const gert::Shape& xShape,
                                  const gert::Shape& wShape, uint32_t wDimNum);
+    // m_/k_/n_ 由 shape 解析填充后，拦截超出 int32 表示范围的轴长
+    bool CheckMKN(const gert::TilingContext* context) const;
 
 private:
     bool transposeX_ = false;
