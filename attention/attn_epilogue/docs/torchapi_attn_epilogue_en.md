@@ -78,8 +78,8 @@ You can also import the interface with `from cann_ops_transformer.ops import att
 | x | Tensor | Mandatory | Attention output activation to project. inverse RoPE applies only to the last 64 dimensions of each head. The data format is ND. | bfloat16 | (T, NG*8, 512) |
 | woa | Tensor | Mandatory | First-stage WoA weight. The shape is (NG, 1024, 4096) for an ND weight and the logical shape is (NG, 4096, 1024) for a private NZ weight. | float8_e4m3fn | See description |
 | wob | Tensor | Mandatory | Second-stage WoB weight. The shape is (5120, NG*1024) for an ND weight and the logical shape is (NG*1024, 5120) for a private NZ weight. | float8_e4m3fn | See description |
-| descale_woa | Tensor | Mandatory | First-stage weight MX scale, always ND. It is (NG, 1024, 64, 2) for ND weights and (NG, 64, 1024, 2) for NZ weights. | float8_e8m0fnu | See description |
-| descale_wob | Tensor | Mandatory | Second-stage weight MX scale, always ND. It is (5120, NG*16, 2) for ND weights and (NG*16, 5120, 2) for NZ weights. | float8_e8m0fnu | See description |
+| descale_woa | Tensor | Mandatory | First-stage weight MX scale, always ND. It is (NG, 1024, 64, 2) for ND weights and (NG, 64, 1024, 2) for NZ weights. The axis order must match the layout of the corresponding weight; see [Constraints](#constraints). | float8_e8m0fnu | See description |
+| descale_wob | Tensor | Mandatory | Second-stage weight MX scale, always ND. It is (5120, NG*16, 2) for ND weights and (NG*16, 5120, 2) for NZ weights. The axis order must match the layout of the corresponding weight; see [Constraints](#constraints). | float8_e8m0fnu | See description |
 | rope_sin | Tensor | Mandatory | sin table for inverse RoPE, repeated as `[s0,s0,s1,s1,...]`. The data format is ND. | float32 | (T, 64) |
 | rope_cos | Tensor | Mandatory | cos table for inverse RoPE, repeated as `[c0,c0,c1,c1,...]`. The data format is ND. | float32 | (T, 64) |
 
@@ -87,7 +87,7 @@ You can also import the interface with `from cann_ops_transformer.ops import att
 
 | Parameter | Type | Description | Data Type | Shape |
 | :--- | :--- | :--- | :--- | :--- |
-| out | Tensor | Output projection result. Normal execution returns a Tensor with independent storage. The data format is ND. | bfloat16 | (T, 5120) |
+| out | Tensor | Output projection result in ND format. The return value is the `out[:T]` slice of the internal output buffer, whose storage holds `ceil(T/base_m)*base_m` rows aligned to complete Cube tiles rather than an independent T-row storage. To keep a result across graph replays, save it first with `out.clone()`. | bfloat16 | (T, 5120) |
 
 ## Constraints
 
@@ -96,8 +96,10 @@ You can also import the interface with `from cann_ops_transformer.ops import att
 - `T >= 1`; `NG` supports only 1, 2, and 8.
 - All inputs must be contiguous, reside on the same NPU, and match the shapes and dtypes in the parameter table. The two weight stages can independently use ND or NZ, and scales are always ND.
 - NZ refers to a private tensor produced by `torch_npu.npu_format_cast(weight_kn,29)` that keeps the logical `(K,N)` axes; it is not a normal ND tensor with an extra packing dimension.
-- The interface only checks the effective activation dimensions and identifies the layout from the logical weight axes. It does not scan each tensor's dtype, device, stride, or private format. Callers must guarantee these contracts when loading weights and cannot rely on the interface to detect every invalid input.
+- The entry validates the effective activation dimensions, identifies the layout from the logical weight axes, and checks the dtype, rank, and shape of the weights and scales. It does not scan device, stride, contiguity, or private format. The dtype, stride, and format of `x`, `woa`, and `wob` are enforced by the kernel-side argument checks, which raise on invalid input. Scales are reinterpreted as uint8 bytes after the entry and their byte content is not checked.
 - When loading scales from a uint8 file, use `.view(torch.float8_e8m0fnu)` to restore the bit pattern; do not perform numeric conversion.
+- Scales in ND and NZ axis order have the same numel, so a plain `.view` does not report the mismatch. When the kernel implementation is called directly, bypassing the entry, the kernel reads the scale bytes in the wrong order without rejecting them, which may trigger 507018 (aicpu abnormal) or a core dump. When called through this interface, the entry checks the dtype, rank, and shape of the scales against the weight layout and raises `ValueError` on an axis-order mismatch.
+- `x` must be finite and not too large. When `|x|` is too large, the results of the two Matmul stages exceed the BF16 range; when `x` is close to the BF16 maximum, the intermediate result of inverse RoPE also overflows. The output is then not guaranteed to be correct and may be finite values or all zeros rather than NaN/Inf, so NaN/Inf checks cannot detect it. Measured with weights in `[-2, 2]` and unit scales: the output matches the native chain bit-exactly for `|x| <= 1e34` and starts to deviate at `|x| = 1e35`.
 - Graph replay output buffers follow the backend's static reuse semantics; to retain results across replays, save them first with `out.clone()`.
 - The current implementation provides forward only, not backward.
 
@@ -166,3 +168,5 @@ You can also import the interface with `from cann_ops_transformer.ops import att
     ```
 
     When private NZ weights are passed as call arguments, set `clone_input=False` to keep the storage addresses of NZ weights unchanged; rebuild the graph after replacing weight storage.
+
+    The `attn_epilogue` function dispatches through `torch.ops.cann_ops_transformer.attn_epilogue`, so it can be called directly inside a compiled `forward`; Dynamo treats it as a custom op and does not trace the host-side logic of the NPU implementation.

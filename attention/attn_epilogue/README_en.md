@@ -35,13 +35,13 @@ English | [简体中文](./README.md)
 
     inverse RoPE processes only the last 64 dimensions of each head; the first 448 dimensions are kept unchanged. The tail is paired by adjacent elements and computed in FP32 as `even' = even * cos + odd * sin` and `odd' = odd * cos - even * sin`, then rounded to BF16. The sin/cos tables use the repeated form `[s0,s0,s1,s1,...]`. NG is the number of local groups handled by this operator; the operator only computes the output projection for these groups and does not perform cross-device communication or result aggregation.
 
-    Any $T \ge 1$ is supported, subject to device memory. Normal execution returns a BF16 `[T,5120]` output with independent storage.
+    Any $T \ge 1$ is supported, subject to device memory. Normal execution returns a BF16 `[T,5120]` output, which is a slice (`out[:T]`) of the internal output buffer padded to complete tiles rather than an independent T-row storage.
 
 - Implementation notes:
 
     MM1 accumulates in FP32 and rounds to BF16 before QuantY. FP32 tiles are delivered directly to the paired AIV through Fixpipe, eliminating the BF16 intermediate Y GM buffer. Internally only four byte workspaces are kept: Aq, A-scale, Yq, and Y-scale.
 
-    The implementation uses explicit layout, RingBuffer, and copy_options from DSL 0.8, and explicitly enables MX Matmul. Constructor layout/shape differences are identified once at import time instead of being re-checked in every forward. Fixpipe delivers complete tiles as two half-frames to AIVs; each AIV independently trims the valid rows. Empty shards still consume receive slots to complete ownership handoff but do not write to GM. Tail blocks do not rely on configurations enumerated by T or platform.
+    The implementation uses explicit layout, RingBuffer, and copy_options from DSL 0.8, and explicitly enables MX Matmul. The compiled artifacts and tiling are cached once per (t, ng, layout, m, block_num) and reused by later calls. Fixpipe delivers complete tiles as two half-frames to AIVs; each AIV independently trims the valid rows. Empty shards still consume receive slots to complete ownership handoff but do not write to GM. Tail blocks do not rely on configurations enumerated by T or platform.
 
     MM2 stores `out` through Fixpipe as complete `(base_m, base_n)` tiles, so the output buffer and the four workspaces are padded to `ceil(T/base_m)*base_m` rows. When T is a multiple of base_m this equals the former 16-row alignment; the extra cost is less than one tile.
 
@@ -56,8 +56,8 @@ English | [简体中文](./README.md)
 | x | Input | Attention output activation to project, with shape `[T,NG*8,512]`. inverse RoPE applies only to the last 64 dimensions of each head. | BFLOAT16 | ND |
 | woa | Input | First-stage WoA weight. The ND logical shape is `[NG,1024,4096]`; the NZ logical shape is `[NG,4096,1024]`. | FLOAT8_E4M3FN | ND, private NZ |
 | wob | Input | Second-stage WoB weight. The ND logical shape is `[5120,NG*1024]`; the NZ logical shape is `[NG*1024,5120]`. | FLOAT8_E4M3FN | ND, private NZ |
-| descale_woa | Input | First-stage weight MX scale, always ND. It is `[NG,1024,64,2]` for ND weights and `[NG,64,1024,2]` for NZ weights. | FLOAT8_E8M0FNU | ND |
-| descale_wob | Input | Second-stage weight MX scale, always ND. It is `[5120,NG*16,2]` for ND weights and `[NG*16,5120,2]` for NZ weights. | FLOAT8_E8M0FNU | ND |
+| descale_woa | Input | First-stage weight MX scale, always ND. It is `[NG,1024,64,2]` for ND weights and `[NG,64,1024,2]` for NZ weights. The axis order must match the layout of the corresponding weight; see [Constraints](#constraints). | FLOAT8_E8M0FNU | ND |
+| descale_wob | Input | Second-stage weight MX scale, always ND. It is `[5120,NG*16,2]` for ND weights and `[NG*16,5120,2]` for NZ weights. The axis order must match the layout of the corresponding weight; see [Constraints](#constraints). | FLOAT8_E8M0FNU | ND |
 | rope_sin | Input | sin table for inverse RoPE, with shape `[T,64]`, repeated as `[s0,s0,s1,s1,...]`. | FLOAT32 | ND |
 | rope_cos | Input | cos table for inverse RoPE, with shape `[T,64]`, repeated as `[c0,c0,c1,c1,...]`. | FLOAT32 | ND |
 | out | Output | Output projection result, with shape `[T,5120]`. | BFLOAT16 | ND |
@@ -76,7 +76,7 @@ Each group contains 8 heads, with fixed `F=4096`, `O_LORA=1024`, and `DIM=5120`.
 - When `T` is not a multiple of `base_m`, the output buffer and workspaces are padded to complete Cube tiles, occupying less than one extra tile of rows (at most 255). The return value is still `[T,5120]`.
 - All inputs must be contiguous, reside on the same NPU, and match the shapes and dtypes in the parameter table. The two weight stages can independently use ND or NZ, and scales are always ND.
 - NZ refers to a private tensor produced by `torch_npu.npu_format_cast(weight_kn,29)` that keeps the logical `(K,N)` axes; it is not a normal ND tensor with an extra packing dimension.
-- The entry validates the dtype, rank, and shape of the weights and scales; see [Entry Validation](#entry-validation) for the exact rules. Device, stride, contiguity, and private format are still not scanned, and callers must guarantee that part of the contract when loading weights.
+- The entry validates the effective activation dimensions and the dtype, rank, and shape of the weights and scales; see [Entry Validation](#entry-validation) for the exact rules. It does not scan device, stride, contiguity, or private format. The dtype, stride, and format of `x`, `woa`, and `wob` are enforced by the kernel-side argument checks, which raise on invalid input.
 - When loading scales from a uint8 file, use `.view(torch.float8_e8m0fnu)` to restore the bit pattern; do not perform numeric conversion.
 - `x` must be finite and not too large. When `|x|` is too large, the results of the two Matmul stages exceed the BF16 range; when `x` is close to the BF16 maximum, the intermediate result of inverse RoPE also overflows. In these cases the output is undefined and correctness is not guaranteed. The output may be finite values or all zeros instead of NaN/Inf, so NaN/Inf checks cannot detect it. Measured with weights in `[-2, 2]` and unit scales: the output matches the native chain bit-exactly for `|x| <= 1e34` and starts to deviate at `|x| = 1e35`.
 - The current implementation provides forward only, not backward.
@@ -92,7 +92,7 @@ On every call the entry validates the dtype and rank of the weights and scales, 
 | descale_woa | Must be FLOAT8_E8M0FNU and 4-D: `[NG,1024,64,2]` with ND weights, `[NG,64,1024,2]` with NZ weights | A dtype of bool/int8 is one byte wide like E8M0, so `.view(uint8)` silently accepts it; a scale in NZ axis order combined with ND weights has the same shape but a different byte order |
 | descale_wob | Must be FLOAT8_E8M0FNU and 3-D: `[5120,NG*16,2]` with ND weights, `[NG*16,5120,2]` with NZ weights | Same as above |
 
-A dtype mismatch raises `TypeError`; a rank or shape mismatch raises `ValueError`. The error message names the parameter and the expected and actual shapes. Meta and PrivateUse1 share the same validation function, so the tracing stage of `torch.compile` rejects these inputs as well.
+Scales in ND and NZ axis order have the same numel, so a plain `.view` does not report the mismatch. When the kernel implementation is called directly, bypassing the entry, the kernel reads the scale bytes in the wrong order without rejecting them, which may trigger 507018 (aicpu abnormal) or a core dump. A dtype mismatch raises `TypeError`; a rank or shape mismatch raises `ValueError`. The error message names the parameter and the expected and actual shapes. Meta and PrivateUse1 share the same validation function, so the tracing stage of `torch.compile` rejects these inputs as well.
 
 ```python
 # Valid: NZ weights with scales in NZ axis order; invalid: NZ weights with a scale in ND axis order
@@ -106,7 +106,7 @@ attn_epilogue(x, wa_nz, wb_nz, sa_nd, sb_kn, sin, cos)          # ValueError: de
 | Calling Method | Sample Code | Description |
 | :--- | :--- | :--- |
 | PyTorch API | [torchapi_attn_epilogue_en.md](docs/torchapi_attn_epilogue_en.md) | Calls the AttnEpilogue operator through `cann_ops_transformer.attn_epilogue`, including the full prototype, parameters, return value, and examples. |
-| Direct DSL call | [op_dsl/attn_epilogue.py](op_dsl/attn_epilogue.py) | Adds `attention/attn_epilogue/op_dsl` to `PYTHONPATH` and calls the DSL implementation through `from attn_epilogue import attn_epilogue`. |
+| Direct DSL call | [torch_extension/attn_epilogue.py](torch_extension/attn_epilogue.py) | Without installing the Torch extension package, load the in-repo adapter by path as `_torch_extension_module()` does in [test_attn_epilogue_dsl.py](tests/pytest/test_attn_epilogue_dsl.py) to obtain the `attn_epilogue` entry. `AttnEpilogueKernel` in [op_dsl/attn_epilogue.py](op_dsl/attn_epilogue.py) is the kernel implementation; it expects caller-provided scratch buffers and is not a directly callable Python function. |
 | Graph mode | [Graph Mode](#graph-mode) | Calls through `torch.npu.NPUGraph` or the `npugraph_ex` backend of `torch.compile`. |
 | Unit test | [tests/pytest](tests/pytest) | Six NPU precision cases and two Meta cases. |
 
@@ -135,7 +135,7 @@ out = attn_epilogue(x, wa_nz, wb_nz,
 
 ### Graph Mode
 
-`torch.npu.NPUGraph` and the `npugraph_ex` backend of `torch.compile` are supported. In a model, register the quantized weights and scales as fixed buffers to preserve their private NZ storage:
+`torch.npu.NPUGraph` and the `npugraph_ex` backend of `torch.compile` are supported. The `attn_epilogue` entry dispatches through `torch.ops.cann_ops_transformer.attn_epilogue`, so it can be written directly inside a compiled `forward` and `torch.compile` treats it as a custom op. In a model, register the quantized weights and scales as fixed buffers to preserve their private NZ storage:
 
 ```python
 class Projection(torch.nn.Module):
