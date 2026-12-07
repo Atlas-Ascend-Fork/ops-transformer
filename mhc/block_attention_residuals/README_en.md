@@ -15,7 +15,7 @@ English | [简体中文](./README.md)
 
 ## Function Description
 
-- **Operator function**: Concatenates `partialBlock` and `blockRes` along the block dimension, performs RMS normalization, `normWeight ⊙ projWeight` projection scoring, and Softmax weighted fusion, and outputs `hiddenStates`. When `needBackward` is true, `invNorm` and `probs` required for backward propagation are also output.
+- **Operator function**: Concatenates `partialBlock` and `blockRes` along the logical row axis. The first N rows come from `blockRes` and the last row comes from `partialBlock`. The operator performs RMS normalization, `normWeight ⊙ projWeight` projection scoring, and Softmax weighted fusion, and outputs `hiddenStates`. When `needBackward` is true, `invNorm` and `probs` required for backward propagation are also output.
 
 - **Computation formula**:
 
@@ -107,7 +107,7 @@ English | [简体中文](./README.md)
         <td>normEps</td>
         <td>Optional attribute</td>
         <td>Numerical stability parameter for RMS normalization. The value must be greater than 0. Default value: 1e-6.</td>
-        <td>DOUBLE</td>
+        <td>FLOAT32</td>
         <td>-</td>
       </tr>
       <tr>
@@ -126,14 +126,14 @@ English | [简体中文](./README.md)
       </tr>
       <tr>
         <td>invNorm</td>
-        <td>Output</td>
+        <td>Optional output</td>
         <td>Row-wise normalization coefficient output when backward propagation is required. The output is invalid when needBackward is false.</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
         <td>probs</td>
-        <td>Output</td>
+        <td>Optional output</td>
         <td>Softmax probabilities output when backward propagation is required. The output is invalid when needBackward is false.</td>
         <td>FLOAT32</td>
         <td>ND</td>

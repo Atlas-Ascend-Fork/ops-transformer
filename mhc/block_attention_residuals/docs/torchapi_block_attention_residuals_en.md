@@ -23,7 +23,7 @@
 
 ## Function
 
-- **Description**: Concatenates `partial_block` and `block_res` along the block dimension, then performs RMS normalization, projection scoring with `norm_weight ⊙ proj_weight`, Softmax weighted fusion, and outputs `hidden_states`.
+- **Description**: Concatenates `partial_block` and `block_res` along the logical row axis. The first $N$ of the $B = N + 1$ rows come from `block_res`. The final row comes from `partial_block`. The operator then performs RMS normalization, projection scoring with `norm_weight ⊙ proj_weight`, Softmax weighted fusion, and outputs `hidden_states`.
 
 - **Formula**:
 
@@ -81,7 +81,7 @@
     - $norm\_weight \in \mathbb{R}^{H}$ represents the input `norm_weight`.
     - $valid\_block\_num$ represents the input `valid_block_num`. It is an optional reserved attribute. The default value is `-1`. Currently only `-1` (meaning use `N`) or `N` (`block_res.shape[1]`) is supported. It does not participate in computation.
     - $norm\_eps$ represents the input `norm_eps`, which is the numerical stability term used in computing the RMS normalization factor.
-    - $t \in [0, T)$, $i \in [0, N]$, $h \in [0, H)$ represent the indices of token, logical row, and hidden dimension respectively.
+    - $t \in [0, T)$, $i \in [0, N]$, $h \in [0, H)$ represent the indices of token, logical row, and hidden size, respectively.
     - $v_{t,i,h}$ represents the concatenated value. $inv\_rms_{t,i}$ represents the per-row RMS normalization coefficient. $score\_weight_{h}$ represents the element-wise product of `norm_weight` and `proj_weight`.
     - $s_{t,i}$ represents the projection score. $probs_{t,i}$ represents the Softmax probability. $hidden\_states_{t,h}$ represents the weighted fusion output.
     - $\sum$, $\exp$ represent summation and natural exponential operation respectively, and $\mathbb{R}$ represents the real number domain.
@@ -163,7 +163,9 @@ Returns `hidden_states`.
     proj_weight = torch.tensor([[0.5, 0.25, 0.25, 0.0]], dtype=torch.bfloat16, device="npu")
     norm_weight = torch.ones(4, dtype=torch.bfloat16, device="npu")
 
+    # Run the operator with T=1, N=2, and H=4 to apply RMS normalization and Softmax weighted fusion.
     # valid_block_num / norm_eps are optional parameters with default values of -1 and 1e-6 respectively.
+    # Expect hidden_states with shape [1, 4] and data type bfloat16.
     # Only hidden_states is returned.
     hidden_states = cann_ops_transformer.block_attention_residuals(
         partial_block,

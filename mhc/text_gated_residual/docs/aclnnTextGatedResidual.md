@@ -41,7 +41,7 @@ $$
 
 未提供 `gamma` 时缩放因子为 1；传入的 gamma 不应提前加 1。
 
-### 读融合路径
+### 低秩融合路径
 
 将 $xNorm$ 展平为 $(B,S,C\times H)$ 后计算：
 
@@ -154,7 +154,7 @@ aclnnStatus aclnnTextGatedResidual(
 <tr>
   <td>wDown（aclTensor*）</td>
   <td>输入</td>
-  <td>读融合路径降维投影权重。</td>
+  <td>低秩融合路径降维投影权重。</td>
   <td>shape 为 [R,C×H]。</td>
   <td>FLOAT16、BFLOAT16</td>
   <td>ND</td>
@@ -164,7 +164,7 @@ aclnnStatus aclnnTextGatedResidual(
 <tr>
   <td>wUp（aclTensor*）</td>
   <td>输入</td>
-  <td>读融合路径升维投影权重。</td>
+  <td>低秩融合路径升维投影权重。</td>
   <td>shape 为 [C×H,R]。</td>
   <td>FLOAT16、BFLOAT16</td>
   <td>ND</td>
@@ -424,6 +424,7 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
 namespace {
 constexpr int64_t EXAMPLE_SEQUENCE = 32;
 constexpr int64_t EXAMPLE_CHANNELS = 4;
+constexpr int64_t EXAMPLE_RANK = 64;
 constexpr int64_t EXAMPLE_HIDDEN = 512;
 constexpr size_t MIXED_ALLOCATION_INDEX = 4;
 } // namespace
@@ -445,11 +446,11 @@ int main()
             elements *= shape[i];
         }
         void* data = nullptr;
-        if (aclrtMalloc(&data, elements * 2, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS)
+        if (aclrtMalloc(&data, elements * sizeof(uint16_t), ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS)
             return nullptr;
         allocations.push_back(data);
         std::vector<uint16_t> zeros(elements, 0);
-        if (aclrtMemcpy(data, elements * 2, zeros.data(), elements * 2, ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS)
+        if (aclrtMemcpy(data, elements * sizeof(uint16_t), zeros.data(), elements * sizeof(uint16_t), ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS)
             return nullptr;
         auto* t = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT16, strides.data(), 0, ACL_FORMAT_ND,
                                   shape.data(), shape.size(), data);
@@ -457,12 +458,12 @@ int main()
             tensors.push_back(t);
         return t;
     };
-    auto* x = tensor({1, 32, 2048});
-    auto* down = tensor({64, 2048});
-    auto* up = tensor({2048, 64});
-    auto* gate = tensor({4, 2048});
-    auto* mixed = tensor({1, 32, 512});
-    auto* inject = tensor({1, 32, 4});
+    auto* x = tensor({1, EXAMPLE_SEQUENCE, EXAMPLE_CHANNELS * EXAMPLE_HIDDEN});
+    auto* down = tensor({EXAMPLE_RANK, EXAMPLE_CHANNELS * EXAMPLE_HIDDEN});
+    auto* up = tensor({EXAMPLE_CHANNELS * EXAMPLE_HIDDEN, EXAMPLE_RANK});
+    auto* gate = tensor({EXAMPLE_CHANNELS, EXAMPLE_CHANNELS * EXAMPLE_HIDDEN});
+    auto* mixed = tensor({1, EXAMPLE_SEQUENCE, EXAMPLE_HIDDEN});
+    auto* inject = tensor({1, EXAMPLE_SEQUENCE, EXAMPLE_CHANNELS});
     uint64_t bytes = 0;
     aclOpExecutor* executor = nullptr;
     int result = 1;

@@ -81,7 +81,7 @@
     - $norm\_weight \in \mathbb{R}^{H}$ 表示输入 `norm_weight`。
     - $valid\_block\_num$ 表示输入 `valid_block_num`，为可选预留属性，默认值为 `-1`，当前仅支持传入 `-1`（表示使用 `N`）或 `N`（`block_res.shape[1]`），不参与计算。
     - $norm\_eps$ 表示输入 `norm_eps`，是计算 RMS 归一化因子时使用的数值稳定项。
-    - $t \in [0, T)$、$i \in [0, N]$、$h \in [0, H)$ 分别表示 token、逻辑行和 hidden dimension 的索引。
+    - $t \in [0, T)$、$i \in [0, N]$、$h \in [0, H)$ 分别表示 token、逻辑行和 hidden size 的索引。
     - $v_{t,i,h}$ 表示拼接后的 value；$inv\_rms_{t,i}$ 表示逐行 RMS 归一化系数；$score\_weight_{h}$ 表示 `norm_weight` 与 `proj_weight` 逐元素相乘结果。
     - $s_{t,i}$ 表示投影得分；$probs_{t,i}$ 表示 Softmax 概率；$hidden\_states_{t,h}$ 表示加权融合输出。
     - $\sum$、$\exp$ 分别表示求和和自然指数运算，$\mathbb{R}$ 表示实数域。
@@ -163,7 +163,9 @@ cann_ops_transformer.block_attention_residuals(
     proj_weight = torch.tensor([[0.5, 0.25, 0.25, 0.0]], dtype=torch.bfloat16, device="npu")
     norm_weight = torch.ones(4, dtype=torch.bfloat16, device="npu")
 
+    # 示例说明：在单算子模式下构造 T=1、N=2、H=4 的输入张量，调用 block_attention_residuals 完成 RMS 归一化与 Softmax 加权融合。
     # valid_block_num / norm_eps 为可选参数，默认值分别为 -1、1e-6；仅返回 hidden_states。
+    # 预期输出：hidden_states 为 shape [1, 4]、dtype bfloat16 的张量。
     hidden_states = cann_ops_transformer.block_attention_residuals(
         partial_block,
         block_res,

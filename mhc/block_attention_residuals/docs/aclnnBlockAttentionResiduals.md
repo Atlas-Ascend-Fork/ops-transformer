@@ -423,6 +423,8 @@ int CreateAclTensor(
     return 0;
 }
 
+// 主流程：初始化设备与stream，构造partialBlock/blockRes/projWeight/normWeight/hiddenStates输入张量，
+// 先调用GetWorkspaceSize获取workspace大小再执行算子，最后同步流并释放全部资源
 int main()
 {
     int32_t deviceId = 0;

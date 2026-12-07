@@ -13,7 +13,7 @@
 
 ## 功能说明
 
-- **算子功能**：将 `partialBlock` 与 `blockRes` 按 block 维拼接后，完成 RMS 归一化、`normWeight ⊙ projWeight` 投影打分与 Softmax 加权融合，输出 `hiddenStates`。当 `needBackward` 为 true 时，同时输出反向所需的 `invNorm` 和 `probs`。
+- **算子功能**：将 `partialBlock` 与 `blockRes` 沿逻辑行维拼接后（前 N 行来自 `blockRes`，最后一行来自 `partialBlock`），完成 RMS 归一化、`normWeight ⊙ projWeight` 投影打分与 Softmax 加权融合，输出 `hiddenStates`。当 `needBackward` 为 true 时，同时输出反向所需的 `invNorm` 和 `probs`。
 
 - **计算公式**：
 
@@ -105,7 +105,7 @@
         <td>normEps</td>
         <td>可选属性</td>
         <td>RMS 归一化数值稳定性参数，须大于 0，默认 1e-6。</td>
-        <td>DOUBLE</td>
+        <td>FLOAT32</td>
         <td>-</td>
       </tr>
       <tr>
@@ -124,14 +124,14 @@
       </tr>
       <tr>
         <td>invNorm</td>
-        <td>输出</td>
+        <td>可选输出</td>
         <td>需要反向时输出的逐行归一化系数。needBackward 为 false 时，输出无效。</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
         <td>probs</td>
-        <td>输出</td>
+        <td>可选输出</td>
         <td>需要反向时输出的 Softmax 概率。needBackward 为 false 时，输出无效。</td>
         <td>FLOAT32</td>
         <td>ND</td>

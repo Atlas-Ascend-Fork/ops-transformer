@@ -424,6 +424,8 @@ int CreateAclTensor(
     return 0;
 }
 
+// Initialize the device and stream, and create the input and output tensors.
+// Get the workspace size, run the operator, synchronize the stream, and release the resources.
 int main()
 {
     int32_t deviceId = 0;
