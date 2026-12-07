@@ -161,6 +161,10 @@ private:
     __aicore__ inline void PreSendSync();
     __aicore__ inline void PostSendSync();
     __aicore__ inline uint64_t GetTokenOffsetInDataSection(uint32_t tokenIdxInDataSection);
+    __aicore__ inline uint32_t GetRswSlotDataBytes(uint32_t tokenCount) const
+    {
+        return (tokenCount - 1U) * tokenStrideInWin_ + hCommuSize_;
+    }
     __aicore__ inline void TokenToExpertInQuant(GlobalTensor<XOutType> dstWinGMTensor,
                                                 TQue<QuePosition::VECIN, 1> inQueue, uint32_t tokenId, uint32_t topkId,
                                                 uint32_t quantExpertIdx, bool isNeedCopyIn, bool writeExpertScale);
@@ -2490,32 +2494,17 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     Duplicate<float>(cleanUpTensor, float(0), cleanRecordNum * UB_ALIGN_DATA_COUNT);
     SyncFunc<AscendC::HardEvent::V_MTE3>();
 
-    // 同一半窗下轮可能改用其他 RSW 档位或旧协议。
-    GM_ADDR rawBase = ctx_.GetWindAddrByRankId(epRankIdOriginal_, epRankIdOriginal_) + winDataSizeOffset_;
-    const uint32_t padding = static_cast<uint32_t>(windowGM_ - rawBase) % SPLIT_BLOCK_SIZE;
-    const uint32_t flagOffset = (SPLIT_BLOCK_SIZE + SPLIT_BLOCK_DATA_SIZE - padding) % SPLIT_BLOCK_SIZE;
     LocalTensor<uint8_t> zeros = cleanUpTensor.template ReinterpretCast<uint8_t>();
     for (uint32_t index = 0; index < validNum; ++index) {
         uint32_t srcExpertId = expertMapTensor_(index);
         uint32_t srcDataBlockIdx = GetLocalWindowSrcDataBlockIdx(srcExpertId, localExpertNum);
         GM_ADDR wAddr = (__gm__ uint8_t*)(windowGM_) + srcDataBlockIdx * dataSectionSize_;
-        uint32_t leftRecordNum = expertFinishNumTensor_(index);
-        uint32_t recordOffset = 0;
-        while (leftRecordNum > 0) {
-            uint32_t curCleanRecordNum =
-                enableRsw_ && leftRecordNum > tokenNumPerSlot_ ? tokenNumPerSlot_ : leftRecordNum;
-            GM_ADDR addr = wAddr + GetTokenOffsetInDataSection(recordOffset);
-            const uint64_t dataBytes = static_cast<uint64_t>(curCleanRecordNum - 1U) * tokenStrideInWin_ + hCommuSize_;
-            ClearWindowRecords(zeros, cleanRecordNum, addr, dataBytes, flagOffset, UB_ALIGN, SPLIT_BLOCK_SIZE);
-
-            const uint64_t span = enableRsw_ ? rswBufferSize_ : dataBytes;
-            const uint32_t offset = GetRswCounterOffset(addr, RSW_BUFFER_MIN_SIZE, RSW_BUFFER_TAIL_SIZE);
-            ClearWindowRecords(zeros, cleanRecordNum, addr, span, offset, sizeof(uint64_t), RSW_BUFFER_MIN_SIZE);
-            recordOffset += curCleanRecordNum;
-            leftRecordNum -= curCleanRecordNum;
-        }
+        const uint64_t dataBytes = static_cast<uint64_t>(expertFinishNumTensor_(index)) * hCommuSize_;
+        ClearWindowRecords(zeros, cleanRecordNum, wAddr, dataBytes, SPLIT_BLOCK_DATA_SIZE, UB_ALIGN, SPLIT_BLOCK_SIZE);
+        // A subsequent invocation may use an RSW counter in the same region.
+        const uint32_t offset = GetRswCounterOffset(wAddr, RSW_BUFFER_MIN_SIZE, RSW_BUFFER_TAIL_SIZE);
+        ClearWindowRecords(zeros, cleanRecordNum, wAddr, dataBytes, offset, sizeof(uint64_t), RSW_BUFFER_MIN_SIZE);
     }
-    SyncFunc<AscendC::HardEvent::MTE3_S>();
 }
 
 template <DISPATCH_V2_A6_TEMPLATE_PARAMS>
@@ -2558,15 +2547,35 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     LocalTensor<XOutType> xTmpPingTensor = tBuf.GetWithOffset<XOutType>(dataBufferSize / sizeof(XOutType), 0);
     LocalTensor<XOutType> xTmpPongTensor =
         tBuf.GetWithOffset<XOutType>(dataBufferSize / sizeof(XOutType), dataBufferSize);
+    LocalTensor<float> zeros = statusFp32Tensor_;
     if (enableRsw_) {
-        flagRecvTensor_ =
-            tBuf.GetWithOffset<float>(flagRecvSize / sizeof(float), LOCAL_COPY_BUFFER_NUM * dataBufferSize);
+        const uint32_t flagOffset = LOCAL_COPY_BUFFER_NUM * dataBufferSize;
+        flagRecvTensor_ = tBuf.GetWithOffset<float>(flagRecvSize / sizeof(float), flagOffset);
+        // Both receive paths have finished reading their count/status polling buffer.
+        const uint32_t countersPerSlot = rswBufferSize_ / RSW_BUFFER_MIN_SIZE;
+        const uint32_t flagsPerSlot =
+            CeilDivision(GetRswSlotDataBytes(tokenNumPerSlot_), static_cast<uint32_t>(SPLIT_BLOCK_SIZE));
+        const uint32_t recordsPerSlot = flagsPerSlot > countersPerSlot ? flagsPerSlot : countersPerSlot;
+        const uint32_t statusBlocks = zeros.GetSize() / UB_ALIGN_DATA_COUNT;
+        const uint32_t spareBlocks = (tBufRealSize_ - flagOffset - flagRecvSize) / UB_ALIGN;
+        if (statusBlocks < recordsPerSlot && spareBlocks > statusBlocks) {
+            zeros = tBuf.GetWithOffset<float>(spareBlocks * UB_ALIGN_DATA_COUNT, flagOffset + flagRecvSize);
+        }
+        const uint32_t requiredElems = recordsPerSlot * UB_ALIGN_DATA_COUNT;
+        zeros.SetSize(zeros.GetSize() < requiredElems ? zeros.GetSize() : requiredElems);
+        Duplicate<float>(zeros, 0.0F, zeros.GetSize());
+        SyncFunc<AscendC::HardEvent::V_MTE3>();
     } else {
         uint32_t flagWorkOffset = LOCAL_COPY_BUFFER_NUM * dataBufferSize;
         flagReduceWorkTensor_ = tBuf.GetWithOffset<float>(reduceWorkSize / sizeof(float), flagWorkOffset);
         flagRecvTensor_ = tBuf.GetWithOffset<float>(flagRecvSize / sizeof(float), flagWorkOffset + reduceWorkSize);
     }
 
+    // RSW slots start on a 512-byte boundary; legacy flags follow the unaligned window base.
+    const GM_ADDR rawBase = ctx_.GetWindAddrByRankId(epRankIdOriginal_, epRankIdOriginal_) + winDataSizeOffset_;
+    const uint32_t legacyFlagOffset = (reinterpret_cast<uint64_t>(rawBase) + SPLIT_BLOCK_DATA_SIZE) % SPLIT_BLOCK_SIZE;
+    const auto slotClearZeros = zeros.template ReinterpretCast<uint8_t>();
+    const uint32_t zeroBlockCount = slotClearZeros.GetSize() / UB_ALIGN;
     uint32_t index = 0;
     uint32_t finishNum = 0;
     uint32_t localExpertNum = isShareExpertRankFlag_ ? 1 : moeExpertNumPerRank_;
@@ -2600,10 +2609,22 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
             CopyInAndOut(xTmpTensor, wAddr, index, dstPosition, arriveCount, dataBufferId,
                          copyBatchId >= LOCAL_COPY_BUFFER_NUM);
             ++copyBatchId;
-            // Update progress here; data flags are cleared in batches after all outputs are issued.
-            expertFinishNumTensor_(index) += arriveCount;
+            expertFinishNumTensor_(index) = beginIdx + arriveCount;
             expertLeftNumTensor_(index) -= arriveCount;
-            if (expertLeftNumTensor_(index) == 0) {
+            const bool sectionDone = expertLeftNumTensor_(index) == 0;
+            if (enableRsw_) {
+                const uint32_t slotTokens = beginIdx % tokenNumPerSlot_ + arriveCount;
+                if (sectionDone || slotTokens == tokenNumPerSlot_) {
+                    const uint64_t slotIdx = beginIdx / tokenNumPerSlot_;
+                    GM_ADDR slotAddr = wAddr + slotIdx * rswBufferSize_;
+                    ClearWindowRecords(slotClearZeros, zeroBlockCount, slotAddr, GetRswSlotDataBytes(slotTokens),
+                                       legacyFlagOffset, UB_ALIGN, SPLIT_BLOCK_SIZE);
+                    ClearWindowRecords(slotClearZeros, zeroBlockCount, slotAddr, rswBufferSize_,
+                                       RSW_BUFFER_MIN_SIZE - RSW_BUFFER_TAIL_SIZE, sizeof(uint64_t),
+                                       RSW_BUFFER_MIN_SIZE);
+                }
+            }
+            if (sectionDone) {
                 finishNum++;
             }
         } else {
@@ -2618,7 +2639,10 @@ __aicore__ inline void MoeDistributeDispatchV2A6<DISPATCH_V2_A6_TEMPLATE_ARGS>::
     for (uint32_t dataBufferId = 0; dataBufferId < usedDataBufferNum; ++dataBufferId) {
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(dataBufferId);
     }
-    ClearLocalWindowDataFlags(tBuf, validNum, localExpertNum);
+    if (!enableRsw_) {
+        ClearLocalWindowDataFlags(tBuf, validNum, localExpertNum);
+    }
+    SyncFunc<AscendC::HardEvent::MTE3_S>();
 }
 
 template <DISPATCH_V2_A6_TEMPLATE_PARAMS>
