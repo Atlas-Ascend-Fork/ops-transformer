@@ -29,7 +29,7 @@
   <!-- npu="910b" id7 -->
   - <term>Atlas A2系列产品</term>：
 
-    - K-C量化场景：
+    - K-C量化场景（仅A4W4，x1、x2均为预量化的INT4数据，x1Scale由调用方提供）：
 
       $$
       commOut = AlltoAll(x1.view(rankSize, BS/rankSize, H)) \\
@@ -39,7 +39,7 @@
       output = output + bias
       $$
 
-    - K-C动态量化场景：
+    - K-C动态量化场景（A16W8、A16W4，x1为FP16/BF16，量化系数由算子按token动态计算）：
 
       $$
       commOut = AlltoAll(x1.view(rankSize, BS/rankSize, H)) \\
@@ -49,6 +49,8 @@
       output = output_{quant} \times x1_{scale} \times x2_{scale} \\
       output = output + bias
       $$
+
+      说明：A16W8、A16W4场景下，x1QuantMode=7且传入x1ScaleOptional时，先对permutedOut逐元素乘以smoothScale，再执行上述动态量化；此时x1ScaleOptional的shape为(H*rankSize)，数据类型与x1一致。
 
   <!-- end id7 -->
   <!-- npu="950" id8 -->
@@ -186,10 +188,10 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     <td>x1ScaleOptional</td>
     <td>输入</td>
     <td>可选输入，左矩阵的量化系数。</td>
-    <td>在K-C量化、mx量化场景下需要配置。在K-C动态量化场景下，x1ScaleOptional可以作为smoothScale传入，此时类型需与x1一致。</td>
+    <td>A4W4（K-C量化）和mx量化场景下需要配置；A16W8、A16W4场景下仅在x1QuantMode=7时可作为smoothScale传入；x1QuantMode=3时不生效，可不传，若传入则数据类型必须为FLOAT32。</td>
     <td>FLOAT32、FLOAT16、BFLOAT16、FLOAT8_E8M0</td>
     <td>ND</td>
-    <td>1维/3维。K-C量化场景时shape为(BS)。K-C动态量化场景时，shape为(H*rankSize)。mx量化场景时shape为(BS, ceil(H/64), 2)</td>
+    <td>1维/3维。K-C量化（A4W4）场景时shape为(BS)。K-C动态量化（A16W8、A16W4，x1QuantMode=7）场景时，shape为(H*rankSize)。mx量化场景时shape为(BS, ceil(H/64), 2)</td>
     <td>x</td>
     </tr>
     <tr>
@@ -541,7 +543,8 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
   <!-- npu="910b" id16 -->
   - <term>Atlas A2系列产品</term>：
     * 量化模式：
-      * 目前支持左矩阵perToken量化和perToken动态量化，x1QuantMode=3或7；右矩阵perChannel量化，x2QuantMode=2。
+      * A16W8、A16W4：支持左矩阵perToken动态量化（x1QuantMode=7；x1QuantMode=3时同样按perToken动态量化处理，此时x1ScaleOptional不生效、可不传），右矩阵perChannel量化（x2QuantMode=2）。
+      * A4W4：支持左矩阵perToken量化（K-C量化，x1QuantMode=3；x1ScaleOptional必配且仅支持FLOAT32，shape为(BS)），右矩阵perChannel量化（x2QuantMode=2）。
     * 类型约束：
       * x1、alltoAllOutOptional的数据类型必须一致。
       * 若x1、x2、alltoAllOut输入INT32类型，则视作8个INT4打包，会被重新解释为INT4。
