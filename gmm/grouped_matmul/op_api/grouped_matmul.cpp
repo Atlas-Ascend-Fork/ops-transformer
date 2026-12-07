@@ -9,6 +9,7 @@
  */
 
 #include "grouped_matmul.h"
+#include "../op_host/grouped_matmul_infershape_common_util.h"
 #include "log/log.h"
 #include "opdev/op_log.h"
 #include "opdev/op_dfx.h"
@@ -19,6 +20,24 @@ using namespace op;
 
 namespace l0op {
 OP_TYPE_REGISTER(GroupedMatmul);
+
+static int64_t GetOutputDtypeAttr(DataType yDtype)
+{
+    switch (yDtype) {
+        case DataType::DT_FLOAT16:
+            return ::ops::GMM_OUT_DTYPE_FLOAT16;
+        case DataType::DT_BF16:
+            return ::ops::GMM_OUT_DTYPE_BF16;
+        case DataType::DT_INT32:
+            return ::ops::GMM_OUT_DTYPE_INT32;
+        case DataType::DT_FLOAT:
+            return ::ops::GMM_OUT_DTYPE_FLOAT;
+        case DataType::DT_INT8:
+            return ::ops::GMM_OUT_DTYPE_INT8;
+        default:
+            return ::ops::GMM_OUT_DTYPE_DEFAULT;
+    }
+}
 
 const aclTensorList* GroupedMatmul(const aclTensorList* x, const aclTensorList* weight,
                                    const aclTensorList* biasOptional, const aclTensorList* scaleOptional,
@@ -41,6 +60,8 @@ const aclTensorList* GroupedMatmul(const aclTensorList* x, const aclTensorList* 
         return nullptr;
     }
 
+    // ACLNN carries the requested output dtype in the output descriptors.
+    // Pass the corresponding GroupedMatmul dtype attribute to shape inference and the launcher.
     for (size_t i(0); i < outLength; ++i) {
         auto outTensor = executor->AllocTensor(yDtype, x0->GetStorageFormat(), x0->GetOriginalFormat());
         if (outTensor == nullptr) {
@@ -51,7 +72,7 @@ const aclTensorList* GroupedMatmul(const aclTensorList* x, const aclTensorList* 
         tensorsVec.emplace_back(outTensor);
     }
 
-    int64_t outputDtype = yDtype == DataType::DT_INT32 ? 2 : -1;
+    const int64_t outputDtype = GetOutputDtypeAttr(yDtype);
     auto out = executor->AllocTensorList(tensorsVec.data(), outLength);
     if (out == nullptr) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("GroupedMatmul", "output list",
