@@ -432,7 +432,7 @@ def _route_rounds(schedule_args, max_group, remaining_chunks):
     return rounds
 
 
-def _route_persistent_loads(schedule_args, uniform_chunks, core_chunks, core_rows):
+def _route_persistent_loads(schedule_args, uniform_chunks, core_chunks, core_rows, core_tasks=None):
     # 使用与执行调度相同的堆及按 chunk 数排序的 LPT 顺序。
     task_count = schedule_args.batch * schedule_args.value_heads
     heap_base = HEADER_WORDS + MAX_AIC_CORES + CHUNK_TASK_WORDS * task_count
@@ -469,14 +469,39 @@ def _route_persistent_loads(schedule_args, uniform_chunks, core_chunks, core_row
                 if core_chunks[core] < core_chunks[selected_core]:
                     selected_core = core
             core_chunks[selected_core] += chunks
+            if core_tasks is not None:
+                core_tasks[selected_core] += 1
             core_rows[selected_core] += length
             peak = max(peak, core_chunks[selected_core])
     return peak
 
 
+def _persistent_critical_path_cost(core_chunks, core_tasks, chunk_cost, task_cost):
+    """按实际调度的每核负载估算关键路径成本（飞秒乘以 64），无效输入返回 -1。
+
+    chunk 数和任务数的最大值可能来自不同的核，需在每核内相加后再取最大值。
+    全局访存成本仍由原成本模型计算。
+    """
+    if not core_chunks or len(core_chunks) != len(core_tasks):
+        return -1
+    if chunk_cost < 0 or task_cost < 0:
+        return -1
+    limit = INT64_MAX // ROUTE_COST_SCALE
+    peak = 0
+    for chunks, tasks in zip(core_chunks, core_tasks):
+        if chunks < 0 or tasks < 0:
+            return -1
+        cost = chunk_cost * chunks + task_cost * tasks
+        if cost > limit:
+            return -1
+        peak = max(peak, cost)
+    return peak * ROUTE_COST_SCALE
+
+
 def _select_route_from_model(
     schedule_args, staged_peak, total_chunks, total_rows, query_rows,
     persistent_peak, core_rows, max_group, remaining_chunks,
+    core_chunks=None, core_tasks=None,
 ):
     # 非负成本单位为飞秒，两种时间均乘以 64 后比较。
     if staged_peak < 1 or total_chunks < 1 or total_rows < 1 or query_rows < 1 or persistent_peak < 1:
@@ -490,7 +515,7 @@ def _select_route_from_model(
         return TEMPLATE_STAGED
     base = schedule_args.layout_kind * ROUTE_PARAMETER_WORDS
     schema = schedule_args.route_coefficients[base + ROUTE_SCHEMA_INDEX]
-    if schema != 6 and schema != 7:
+    if schema not in (6, 8):
         return TEMPLATE_STAGED
     for index in range(ROUTE_SCHEMA_INDEX):
         if schedule_args.route_coefficients[base + index] < 0:
@@ -518,6 +543,8 @@ def _select_route_from_model(
         return TEMPLATE_STAGED
     persistent = 0
     for index in range(7, 11):
+        if schema == 8 and index in (8, 9):
+            continue
         quantity = ROUTE_COST_SCALE
         if index == 8:
             quantity = persistent_peak * ROUTE_COST_SCALE
@@ -526,6 +553,18 @@ def _select_route_from_model(
         elif index == 10:
             quantity = query_rows
         persistent = _route_add_cost(persistent, schedule_args.route_coefficients[base + index], quantity)
+        if persistent < 0:
+            return TEMPLATE_STAGED
+    if schema == 8:
+        if core_chunks is None or core_tasks is None:
+            return TEMPLATE_STAGED
+        critical_path = _persistent_critical_path_cost(
+            core_chunks[:schedule_args.core_num],
+            core_tasks[:schedule_args.core_num],
+            schedule_args.route_coefficients[base + 8],
+            schedule_args.route_coefficients[base + 9],
+        )
+        persistent = _route_add_cost(persistent, critical_path, 1)
         if persistent < 0:
             return TEMPLATE_STAGED
     previous_rows = 0
@@ -564,13 +603,15 @@ def _select_template_on_host(schedule_args: SimpleNamespace) -> tuple[int, int]:
     schedule_args 包含序列长度前缀和、Q/K 与 V 头数、布局和核数、
     模板请求、成本模型系数、分组与工作区约束，以及 Host 临时存储。
 
-    成本公式、定点保护、负载分配顺序和自动/强制模板语义保持不变。
+    保留定点保护、负载分配顺序和强制模板语义；DT 成本模型按每核
+    chunk/task 的关键路径估计串行工作，访存项仍按原有方式计算。
     返回明确的模板编号和交给设备调度器的最终分组上限。
     """
     status = STATUS_OK
     route_core_costs = [0] * MAX_AIC_CORES
     route_lpt_costs = [0] * MAX_AIC_CORES
     route_valid_rows = [0] * MAX_AIC_CORES
+    route_task_counts = [0] * MAX_AIC_CORES
     remaining_chunk_num = [0] * MAX_ACTIVE_BATCHES
     # 发布选路结果或任务前，检查所有实际序列长度。
     uniform_chunk_num = 1
@@ -631,12 +672,13 @@ def _select_template_on_host(schedule_args: SimpleNamespace) -> tuple[int, int]:
                 if route_core_costs[core_idx] > route_peak_chunk_num:
                     route_peak_chunk_num = route_core_costs[core_idx]
             persistent_peak = _route_persistent_loads(
-                schedule_args, uniform_chunk_num, route_lpt_costs, route_valid_rows
+                schedule_args, uniform_chunk_num, route_lpt_costs, route_valid_rows, route_task_counts
             )
             selected_template = _select_route_from_model(
                 schedule_args, route_peak_chunk_num, route_total_chunk_num, route_total_rows,
                 route_query_rows, persistent_peak, route_valid_rows,
                 _training_group_limit(schedule_args, route_max_chunk_num), remaining_chunk_num,
+                core_chunks=route_lpt_costs, core_tasks=route_task_counts,
             )
             # 短多序列训练保留直接 U 路径的缓存。
             if schedule_args.has_cu == 1 and schedule_args.batch > 1 and route_max_chunk_num <= 2:
@@ -1597,9 +1639,11 @@ _ROUTE_PARAMETERS = (
     0, 2711857704, 699286307, 16555661144, 28359460, 94263834, 94263834, 12013349865, 1045656019, 84358156, 12842477, 2527878117, 181898838, 6, 8441, 0,
     0, 692059912, 851406583, 21510815509, 73490570, 81791118, 166178779, 12029971961, 2552246171, 459139222, 45086212, 2303638937, 143977434, 6, 18992, 0,
 )
+# 模型版本 8：按 persistent 每核 chunk 和任务成本的关键路径估算耗时。
+# 成本系数和共享访存项继续沿用现有 DT 标定结果。
 _DT_ROUTE_PARAMETERS = (
-    4135271144, 193981546, 366448654, 12881511041, 29417161, 4351059785, 158980371, 10652650460, 3206978745, 332321804, 0, 419242242, 29945874, 7, 0, 0,
-    20317858430, 1160598799, 1018161115, 1015361233, 14389959, 933231823, 115749683, 11499084207, 4373896639, 413928806, 41555011, 0, 0, 7, 0, 0,
+    4135271144, 193981546, 366448654, 12881511041, 29417161, 4351059785, 158980371, 10652650460, 3206978745, 332321804, 0, 419242242, 29945874, 8, 0, 0,
+    20317858430, 1160598799, 1018161115, 1015361233, 14389959, 933231823, 115749683, 11499084207, 4373896639, 413928806, 41555011, 0, 0, 8, 0, 0,
 )
 
 
