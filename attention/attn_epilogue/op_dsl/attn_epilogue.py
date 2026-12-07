@@ -1084,16 +1084,22 @@ def _tile_fits(base_m, base_n, k):
     return (base_m + base_n) * (BASE_K * FP32_BYTES + k // QUANT_GROUP) <= L1_BYTES
 
 
-def _nz_resources(base_m, base_n1, base_n2, k_max, k_min):
+def _nz_resources(base_m, base_n1, base_n2, k_max, k_min, split_layout=False):
     """Pick the largest K window whose padded NZ slots still fit L1.
 
-    The private NZ B slots reserve two 32 KiB copy stripes.  Keep the M/N
-    tiles when possible by shrinking the K window before falling back to a
-    smaller M tile.
+    The private NZ B slots reserve two 32 KiB copy stripes whenever both
+    stages share one L1 view.  Keep the M/N tiles when possible by shrinking
+    the K window before falling back to a smaller M tile.
     """
     step_k, depth1, depth2 = _matmul_resources(base_m, base_n1, base_n2, k_max, k_min)
     reuse_n = max(base_n1, base_n2)
-    stripes = 2 * _L1_NZ_STRIPE_BYTES if base_n1 != base_n2 else 0
+    # split_tiles is true when the two N tiles differ OR the two weights use
+    # different layouts (NZ vs ND).  Only then is L1 storage reused and only
+    # then does an NZ B slot carry the 2 x 32 KiB copy stripes.  Keying this
+    # on base_n1 != base_n2 alone under-counted mixed NZ/ND by 64 KiB; always
+    # charging it would over-count pure-NZ shapes with equal N tiles.
+    split = base_n1 != base_n2 or split_layout
+    stripes = 2 * _L1_NZ_STRIPE_BYTES if split else 0
     scale_full = (k_max // 64) * 2
     while step_k > 0:
         k_l1 = BASE_K * step_k
@@ -1111,7 +1117,7 @@ def _nz_resources(base_m, base_n1, base_n2, k_max, k_min):
 
 
 @lru_cache(maxsize=1024)
-def tiling_for_cores(block_num, t=72, m_pad=None, ng=NG, nz=False):
+def tiling_for_cores(block_num, t=72, m_pad=None, ng=NG, nz=False, split_layout=False):
     """Select M/N tiles from the stream core quota and Cube buffer limits."""
     block_num, t = int(block_num), int(t)
     if block_num <= 0 or t <= 0:
@@ -1155,7 +1161,12 @@ def tiling_for_cores(block_num, t=72, m_pad=None, ng=NG, nz=False):
         step = 0
         if nz:
             resources = _nz_resources(
-                base_m, selected[0], selected[1], k_max, min(F // 2, ng * O_LORA)
+                base_m,
+                selected[0],
+                selected[1],
+                k_max,
+                min(F // 2, ng * O_LORA),
+                split_layout,
             )
             if resources is None:
                 continue
@@ -1169,7 +1180,13 @@ def tiling_for_cores(block_num, t=72, m_pad=None, ng=NG, nz=False):
 
 def padded_tokens(t, ng, first_nz, second_nz, block_num):
     """Return the row pad covering every full Cube tile written by Fixpipe."""
-    base_m = tiling_for_cores(block_num, t=t, ng=ng, nz=first_nz or second_nz)[0]
+    base_m = tiling_for_cores(
+        block_num,
+        t=t,
+        ng=ng,
+        nz=first_nz or second_nz,
+        split_layout=first_nz != second_nz,
+    )[0]
     return (t + base_m - 1) // base_m * base_m
 
 
@@ -1526,7 +1543,11 @@ def _get_compiled(t, ng, first_nz, second_nz, m_pad, block_num):
     """Share compilation, caching and AOT export with the Torch runtime entry."""
     shape = ProjectionShape(t, ng, first_nz, second_nz)
     base_m, base_n1, base_n2, step = tiling_for_cores(
-        block_num, t=t, ng=ng, nz=first_nz or second_nz
+        block_num,
+        t=t,
+        ng=ng,
+        nz=first_nz or second_nz,
+        split_layout=first_nz != second_nz,
     )
     fp8_dtype = dtypes.float8_e4m3fn
     k2 = ng * O_LORA

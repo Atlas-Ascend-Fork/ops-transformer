@@ -192,6 +192,21 @@ def _as_nz(weights):
     return *packed, sa, sb
 
 
+def _mixed_weights(weights, first_nz):
+    """Convert exactly one projection to private NZ; the other stays ND."""
+    wa, wb, sa, sb = weights
+    e8 = torch.float8_e8m0fnu
+    if first_nz:
+        kn = wa.view(torch.uint8).cpu().transpose(-2, -1).contiguous().npu()
+        wa = torch_npu.npu_format_cast(kn.view(torch.float8_e4m3fn), 29)
+        sa = sa.view(torch.uint8).cpu().permute(0, 2, 1, 3).contiguous().npu().view(e8)
+    else:
+        kn = wb.view(torch.uint8).cpu().transpose(-2, -1).contiguous().npu()
+        wb = torch_npu.npu_format_cast(kn.view(torch.float8_e4m3fn), 29)
+        sb = sb.view(torch.uint8).cpu().permute(1, 0, 2).contiguous().npu().view(e8)
+    return wa, wb, sa, sb
+
+
 @pytest.mark.npu
 @pytest.mark.parametrize(
     "t,ng,nz",
@@ -243,6 +258,28 @@ def test_attn_epilogue(t, ng, nz):
                 rtol=0,
                 atol=0,
             )
+
+
+@pytest.mark.npu
+@pytest.mark.parametrize(
+    "t,ng,first_nz",
+    [
+        pytest.param(1032, 1, True, id="ng1_mixed_woa_nz_t1032"),
+        pytest.param(1032, 1, False, id="ng1_mixed_wob_nz_t1032"),
+        pytest.param(1240, 2, True, id="ng2_mixed_woa_nz_t1240"),
+    ],
+)
+def test_attn_epilogue_mixed(t, ng, first_nz):
+    """One NZ and one ND weight share one L1 view; the stripe budget must cover it."""
+    torch.npu.set_device(0)
+    x, sin, cos = _inputs(t, ng)
+    weights = _weights(ng)
+    expected = _native(x, sin, cos, weights)
+    args = (*_mixed_weights(weights, first_nz), sin.npu(), cos.npu())
+    actual = op(x.npu(), *args)
+    torch.testing.assert_close(
+        actual.view(torch.int16).cpu(), expected.view(torch.int16).cpu(), rtol=0, atol=0
+    )
 
 
 @pytest.mark.parametrize("ng,nz", [(8, False), (2, True)])
