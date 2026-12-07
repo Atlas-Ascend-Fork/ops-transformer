@@ -410,7 +410,10 @@ aclnnStatus aclnnMatmulAlltoAllV2(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考编译与运行样例。
 
-说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
+说明：
+- 本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
+- 不同系列产品的`commMode`取值不同：Atlas A2系列产品仅支持`aiv`，Atlas A3系列产品仅支持`ai_cpu`，Ascend 950PR&950DT系列产品支持`ai_cpu`和`ccu`，请按目标产品选择对应示例，勿跨平台照抄。
+- `HcclCommInitAll`在CANN发布件的`hccl_comm.h`中声明为弱符号（`HCOMM_WEAK_SYMBOL`），其实现仅在`libhccl_v2.so`中提供，`libhccl.so`中无实现；按`-lhccl`链接时该弱符号会解析为空导致运行期崩溃，请链接`libhccl_v2.so`，或改用`HcclGetRootInfo`+`HcclCommInitRootInfo`方式建域。
 
 <!-- npu="910b" id30 -->
 - <term>Atlas A2系列产品</term>：
@@ -477,34 +480,25 @@ aclnnStatus aclnnMatmulAlltoAllV2(
     };
 
     int launchOneThreadMatmulAlltoAllV2(Args &args) {
-        int ret;
-        ret = aclrtSetCurrentContext(args.context);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetCurrentContext failed. ERROR: %d\n", ret); return ret);
-        char hcom_name[128];
-        ret = HcclGetCommName(args.hcclComm, hcom_name);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclGetCommName failed. ret = %d \n", ret); return -1);
-        LOG_PRINT("[INFO] rank %d hcom: %s stream: %p, context : %p\n", args.rankId, hcom_name, args.stream,
-                args.context);
+        int ret = -1;
+        aclTensor *x1 = nullptr;
+        aclTensor *x2 = nullptr;
+        aclTensor *bias = nullptr;
+        aclTensor *out = nullptr;
+        void *x1DeviceAddr = nullptr;
+        void *x2DeviceAddr = nullptr;
+        void *biasDeviceAddr = nullptr;
+        void *outDeviceAddr = nullptr;
+        void *workspaceAddr = nullptr;
+        aclIntArray *alltoAllAxesOptional = nullptr;
+        aclOpExecutor *executor = nullptr;
+        uint64_t workspaceSize = 0;
+        char hcom_name[128] = {0};
 
         std::vector<int64_t> x1Shape = {32, 64};
         std::vector<int64_t> x2Shape = {64, 128};
         std::vector<int64_t> biasShape = {128};
         std::vector<int64_t> outShape = {64, 64};
-        void *x1DeviceAddr = nullptr;
-        void *x2DeviceAddr = nullptr;
-        void *biasDeviceAddr = nullptr;
-        void *outDeviceAddr = nullptr;
-        aclTensor *x1 = nullptr;
-        aclTensor *x2 = nullptr;
-        aclTensor *bias = nullptr;
-        aclTensor *out = nullptr;
-
-        int64_t a2aAxes[2] = {-1, -2};
-        aclIntArray* alltoAllAxesOptional = aclCreateIntArray(a2aAxes, static_cast<uint64_t>(2));
-        uint64_t workspaceSize = 0;
-        aclOpExecutor *executor;
-        void *workspaceAddr = nullptr;
-
         long long x1ShapeSize = GetShapeSize(x1Shape);
         long long x2ShapeSize = GetShapeSize(x2Shape);
         long long biasShapeSize = GetShapeSize(biasShape);
@@ -513,71 +507,93 @@ aclnnStatus aclnnMatmulAlltoAllV2(
         std::vector<op::fp16_t> x2HostData(x2ShapeSize, 1);
         std::vector<op::fp16_t> biasHostData(biasShapeSize, 1);
         std::vector<op::fp16_t> outHostData(outShapeSize, 0);
+        int64_t a2aAxes[2] = {-1, -2};
+
+        // 释放device资源，需要根据具体API的接口定义修改
+        auto cleanup = [&]() {
+            if (x1 != nullptr) {
+                aclDestroyTensor(x1);
+            }
+            if (x2 != nullptr) {
+                aclDestroyTensor(x2);
+            }
+            if (bias != nullptr) {
+                aclDestroyTensor(bias);
+            }
+            if (out != nullptr) {
+                aclDestroyTensor(out);
+            }
+            if (x1DeviceAddr != nullptr) {
+                aclrtFree(x1DeviceAddr);
+            }
+            if (x2DeviceAddr != nullptr) {
+                aclrtFree(x2DeviceAddr);
+            }
+            if (biasDeviceAddr != nullptr) {
+                aclrtFree(biasDeviceAddr);
+            }
+            if (outDeviceAddr != nullptr) {
+                aclrtFree(outDeviceAddr);
+            }
+            if (workspaceAddr != nullptr) {
+                aclrtFree(workspaceAddr);
+            }
+            if (alltoAllAxesOptional != nullptr) {
+                aclDestroyIntArray(alltoAllAxesOptional);
+            }
+            aclrtDestroyStream(args.stream);
+            HcclCommDestroy(args.hcclComm);
+            aclrtDestroyContext(args.context);
+            aclrtResetDevice(args.rankId);
+        };
+
+        ret = aclrtSetCurrentContext(args.context);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetCurrentContext failed. ERROR: %d\n", ret); cleanup(); return ret);
+        ret = HcclGetCommName(args.hcclComm, hcom_name);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclGetCommName failed. ret = %d \n", ret); ret = -1; cleanup(); return ret);
+        LOG_PRINT("[INFO] rank %d hcom: %s stream: %p, context : %p\n", args.rankId, hcom_name, args.stream,
+                args.context);
+
+        alltoAllAxesOptional = aclCreateIntArray(a2aAxes, static_cast<uint64_t>(2));
         // 创建tensor
         ret = CreateAclTensor(x1HostData, x1Shape, &x1DeviceAddr, aclDataType::ACL_FLOAT16, &x1);
-        CHECK_RET(ret == ACL_SUCCESS, return ret);
+        CHECK_RET(ret == ACL_SUCCESS, cleanup(); return ret);
         ret = CreateAclTensor(x2HostData, x2Shape, &x2DeviceAddr, aclDataType::ACL_FLOAT16, &x2);
-        CHECK_RET(ret == ACL_SUCCESS, return ret);
+        CHECK_RET(ret == ACL_SUCCESS, cleanup(); return ret);
         ret = CreateAclTensor(biasHostData, biasShape, &biasDeviceAddr, aclDataType::ACL_FLOAT16, &bias);
-        CHECK_RET(ret == ACL_SUCCESS, return ret);
+        CHECK_RET(ret == ACL_SUCCESS, cleanup(); return ret);
         ret = CreateAclTensor(outHostData, outShape, &outDeviceAddr, aclDataType::ACL_FLOAT16, &out);
-        CHECK_RET(ret == ACL_SUCCESS, return ret);
+        CHECK_RET(ret == ACL_SUCCESS, cleanup(); return ret);
         // 调用第一段接口
         ret = aclnnMatmulAlltoAllV2GetWorkspaceSize(x1, x2, bias, alltoAllAxesOptional, hcom_name, "aiv", false, false,
                                                 out, &workspaceSize, &executor);
         CHECK_RET(ret == ACL_SUCCESS,
-                LOG_PRINT("aclnnMatmulAlltoAllV2GetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
+                LOG_PRINT("aclnnMatmulAlltoAllV2GetWorkspaceSize failed. ERROR: %d\n", ret); cleanup(); return ret);
         // 根据第一段接口计算出的workspaceSize申请device内存
         if (workspaceSize > 0) {
             ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-            CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret);
+            CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); cleanup(); return ret);
         }
         // 调用第二段接口
         ret = aclnnMatmulAlltoAllV2(workspaceAddr, workspaceSize, executor, args.stream);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMatmulAlltoAllV2 failed. ERROR: %d\n", ret); return ret);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMatmulAlltoAllV2 failed. ERROR: %d\n", ret); cleanup(); return ret);
         //（固定写法）同步等待任务执行结束
         ret = aclrtSynchronizeStreamWithTimeout(args.stream, 10000);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
-        LOG_PRINT("device%d aclnnMatmulAlltoAllV2 execute success \n", args.rankId);
-        // 释放device资源，需要根据具体API的接口定义修改
-        if (x1 != nullptr) {
-            aclDestroyTensor(x1);
+        if (ret != ACL_SUCCESS) {
+            LOG_PRINT("aclrtSynchronizeStreamWithTimeout failed. ERROR: %d\n", ret);
+            // 超时时流上任务可能仍在执行，先阻塞同步等待任务真正结束，避免释放仍在使用的内存
+            aclrtSynchronizeStream(args.stream);
+        } else {
+            LOG_PRINT("device%d aclnnMatmulAlltoAllV2 execute success \n", args.rankId);
         }
-        if (x2 != nullptr) {
-            aclDestroyTensor(x2);
-        }
-        if (bias != nullptr) {
-            aclDestroyTensor(bias);
-        }
-        if (out != nullptr) {
-            aclDestroyTensor(out);
-        }
-        if (x1DeviceAddr != nullptr) {
-            aclrtFree(x1DeviceAddr);
-        }
-        if (x2DeviceAddr != nullptr) {
-            aclrtFree(x2DeviceAddr);
-        }
-        if (biasDeviceAddr != nullptr) {
-            aclrtFree(biasDeviceAddr);
-        }
-        if (outDeviceAddr != nullptr) {
-            aclrtFree(outDeviceAddr);
-        }
-        if (workspaceSize > 0) {
-            aclrtFree(workspaceAddr);
-        }
-        aclrtDestroyStream(args.stream);
-        HcclCommDestroy(args.hcclComm);
-        aclrtDestroyContext(args.context);
-        aclrtResetDevice(args.rankId);
-        return 0;
+        cleanup();
+        return ret;
     }
 
     int main(int argc, char *argv[])
     {
         // 本样例基于Atlas A2实现，必须在Atlas A2上运行
-        int ret;
+        int ret = 0;
         int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {
             devices[i] = i;
@@ -605,22 +621,260 @@ aclnnStatus aclnnMatmulAlltoAllV2(
         }
         // 启动多线程
         std::vector<std::unique_ptr<std::thread>> threads(ndev);
+        std::vector<int> results(ndev, 0);
         for (uint32_t rankId = 0; rankId < ndev; rankId++) {
             args[rankId].rankId = rankId;
             args[rankId].hcclComm = comms[rankId];
             args[rankId].stream = stream[rankId];
             args[rankId].context = context[rankId];
-            threads[rankId].reset(new(std::nothrow) std::thread(&launchOneThreadMatmulAlltoAllV2, std::ref(args[rankId])));
+            threads[rankId].reset(new(std::nothrow) std::thread([&, rankId] {
+                results[rankId] = launchOneThreadMatmulAlltoAllV2(args[rankId]);
+            }));
         }
         for (uint32_t rankId = 0; rankId < ndev; rankId++) {
             threads[rankId]->join();
         }
+        for (uint32_t rankId = 0; rankId < ndev; rankId++) {
+            if (results[rankId] != 0) {
+                ret = -1;
+            }
+        }
         aclFinalize();
-        return 0;
+        return ret;
     }
     ```
 
 <!-- end id30 -->
+<!-- npu="A3" id32 -->
+- <term>Atlas A3系列产品</term>：
+
+    ```cpp
+    #include <thread>
+    #include <iostream>
+    #include <string>
+    #include <cstring>
+    #include <vector>
+    #include <acl/acl.h>
+    #include <hccl/hccl.h>
+    #include "aclnn/opdev/fp16_t.h"
+    #include "aclnnop/aclnn_matmul_allto_all_v2.h"
+
+    int ndev = 2;
+
+    #define CHECK_RET(cond, return_expr) \
+    do {                               \
+        if (!(cond)) {                   \
+        return_expr;                   \
+        }                                \
+    } while (0)
+
+    #define LOG_PRINT(message, ...)     \
+    do {                              \
+        printf(message, ##__VA_ARGS__); \
+    } while (0)
+
+    int64_t GetShapeSize(const std::vector<int64_t> &shape) {
+        int64_t shapeSize = 1;
+        for (auto i: shape) {
+            shapeSize *= i;
+        }
+        return shapeSize;
+    }
+
+    template<typename T>
+    int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &shape, void **deviceAddr,
+                        aclDataType dataType, aclTensor **tensor) {
+        auto size = GetShapeSize(shape) * sizeof(T);
+        // 调用aclrtMalloc申请device侧内存
+        auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
+        // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
+        ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
+        // 计算连续tensor的strides
+        std::vector<int64_t> strides(shape.size(), 1);
+        for (int64_t i = shape.size() - 2; i >= 0; i--) {
+            strides[i] = shape[i + 1] * strides[i + 1];
+        }
+        // 调用aclCreateTensor接口创建aclTensor
+        *tensor = aclCreateTensor(shape.data(), shape.size(), dataType, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
+                                shape.data(), shape.size(), *deviceAddr);
+        return 0;
+    }
+
+    struct Args {
+        uint32_t rankId;
+        HcclComm hcclComm;
+        aclrtStream stream;
+        aclrtContext context;
+    };
+
+    int launchOneThreadMatmulAlltoAllV2(Args &args) {
+        int ret = -1;
+        aclTensor *x1 = nullptr;
+        aclTensor *x2 = nullptr;
+        aclTensor *bias = nullptr;
+        aclTensor *out = nullptr;
+        void *x1DeviceAddr = nullptr;
+        void *x2DeviceAddr = nullptr;
+        void *biasDeviceAddr = nullptr;
+        void *outDeviceAddr = nullptr;
+        void *workspaceAddr = nullptr;
+        aclIntArray *alltoAllAxesOptional = nullptr;
+        aclOpExecutor *executor = nullptr;
+        uint64_t workspaceSize = 0;
+        char hcom_name[128] = {0};
+
+        std::vector<int64_t> x1Shape = {32, 64};
+        std::vector<int64_t> x2Shape = {64, 128};
+        std::vector<int64_t> biasShape = {128};
+        std::vector<int64_t> outShape = {64, 64};
+        long long x1ShapeSize = GetShapeSize(x1Shape);
+        long long x2ShapeSize = GetShapeSize(x2Shape);
+        long long biasShapeSize = GetShapeSize(biasShape);
+        long long outShapeSize = GetShapeSize(outShape);
+        std::vector<op::fp16_t> x1HostData(x1ShapeSize, 1);
+        std::vector<op::fp16_t> x2HostData(x2ShapeSize, 1);
+        std::vector<op::fp16_t> biasHostData(biasShapeSize, 1);
+        std::vector<op::fp16_t> outHostData(outShapeSize, 0);
+        int64_t a2aAxes[2] = {-1, -2};
+
+        // 释放device资源，需要根据具体API的接口定义修改
+        auto cleanup = [&]() {
+            if (x1 != nullptr) {
+                aclDestroyTensor(x1);
+            }
+            if (x2 != nullptr) {
+                aclDestroyTensor(x2);
+            }
+            if (bias != nullptr) {
+                aclDestroyTensor(bias);
+            }
+            if (out != nullptr) {
+                aclDestroyTensor(out);
+            }
+            if (x1DeviceAddr != nullptr) {
+                aclrtFree(x1DeviceAddr);
+            }
+            if (x2DeviceAddr != nullptr) {
+                aclrtFree(x2DeviceAddr);
+            }
+            if (biasDeviceAddr != nullptr) {
+                aclrtFree(biasDeviceAddr);
+            }
+            if (outDeviceAddr != nullptr) {
+                aclrtFree(outDeviceAddr);
+            }
+            if (workspaceAddr != nullptr) {
+                aclrtFree(workspaceAddr);
+            }
+            if (alltoAllAxesOptional != nullptr) {
+                aclDestroyIntArray(alltoAllAxesOptional);
+            }
+            aclrtDestroyStream(args.stream);
+            HcclCommDestroy(args.hcclComm);
+            aclrtDestroyContext(args.context);
+            aclrtResetDevice(args.rankId);
+        };
+
+        ret = aclrtSetCurrentContext(args.context);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetCurrentContext failed. ERROR: %d\n", ret); cleanup(); return ret);
+        ret = HcclGetCommName(args.hcclComm, hcom_name);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclGetCommName failed. ret = %d \n", ret); ret = -1; cleanup(); return ret);
+        LOG_PRINT("[INFO] rank %d hcom: %s stream: %p, context : %p\n", args.rankId, hcom_name, args.stream,
+                args.context);
+
+        alltoAllAxesOptional = aclCreateIntArray(a2aAxes, static_cast<uint64_t>(2));
+        // 创建tensor
+        ret = CreateAclTensor(x1HostData, x1Shape, &x1DeviceAddr, aclDataType::ACL_FLOAT16, &x1);
+        CHECK_RET(ret == ACL_SUCCESS, cleanup(); return ret);
+        ret = CreateAclTensor(x2HostData, x2Shape, &x2DeviceAddr, aclDataType::ACL_FLOAT16, &x2);
+        CHECK_RET(ret == ACL_SUCCESS, cleanup(); return ret);
+        ret = CreateAclTensor(biasHostData, biasShape, &biasDeviceAddr, aclDataType::ACL_FLOAT16, &bias);
+        CHECK_RET(ret == ACL_SUCCESS, cleanup(); return ret);
+        ret = CreateAclTensor(outHostData, outShape, &outDeviceAddr, aclDataType::ACL_FLOAT16, &out);
+        CHECK_RET(ret == ACL_SUCCESS, cleanup(); return ret);
+        // 调用第一段接口
+        ret = aclnnMatmulAlltoAllV2GetWorkspaceSize(x1, x2, bias, alltoAllAxesOptional, hcom_name, "ai_cpu", false, false,
+                                                out, &workspaceSize, &executor);
+        CHECK_RET(ret == ACL_SUCCESS,
+                LOG_PRINT("aclnnMatmulAlltoAllV2GetWorkspaceSize failed. ERROR: %d\n", ret); cleanup(); return ret);
+        // 根据第一段接口计算出的workspaceSize申请device内存
+        if (workspaceSize > 0) {
+            ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
+            CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); cleanup(); return ret);
+        }
+        // 调用第二段接口
+        ret = aclnnMatmulAlltoAllV2(workspaceAddr, workspaceSize, executor, args.stream);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMatmulAlltoAllV2 failed. ERROR: %d\n", ret); cleanup(); return ret);
+        //（固定写法）同步等待任务执行结束
+        ret = aclrtSynchronizeStreamWithTimeout(args.stream, 10000);
+        if (ret != ACL_SUCCESS) {
+            LOG_PRINT("aclrtSynchronizeStreamWithTimeout failed. ERROR: %d\n", ret);
+            // 超时时流上任务可能仍在执行，先阻塞同步等待任务真正结束，避免释放仍在使用的内存
+            aclrtSynchronizeStream(args.stream);
+        } else {
+            LOG_PRINT("device%d aclnnMatmulAlltoAllV2 execute success \n", args.rankId);
+        }
+        cleanup();
+        return ret;
+    }
+
+    int main(int argc, char *argv[])
+    {
+        // 本样例基于Atlas A3实现，必须在Atlas A3上运行
+        int ret = 0;
+        int32_t devices[ndev];
+        for (int i = 0; i < ndev; i++) {
+            devices[i] = i;
+        }
+        HcclComm comms[128];
+        ret = aclInit(nullptr);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclInit failed. ERROR: %d\n", ret); return ret);
+        // 初始化集合通信域
+        for (int i = 0; i < ndev; i++) {
+            ret = aclrtSetDevice(devices[i]);
+            CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret); return ret);
+        }
+        ret = HcclCommInitAll(ndev, devices, comms);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("HcclCommInitAll failed. ERROR: %d\n", ret); return ret);
+        Args args[ndev];
+        aclrtStream stream[ndev];
+        aclrtContext context[ndev];
+        for (uint32_t rankId = 0; rankId < ndev; rankId++) {
+            ret = aclrtSetDevice(rankId);
+            CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret); return ret);
+            ret = aclrtCreateContext(&context[rankId], rankId);
+            CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtCreateContext failed. ERROR: %d\n", ret); return ret);
+            ret = aclrtCreateStream(&stream[rankId]);
+            CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtCreateStream failed. ERROR: %d\n", ret); return ret);
+        }
+        // 启动多线程
+        std::vector<std::unique_ptr<std::thread>> threads(ndev);
+        std::vector<int> results(ndev, 0);
+        for (uint32_t rankId = 0; rankId < ndev; rankId++) {
+            args[rankId].rankId = rankId;
+            args[rankId].hcclComm = comms[rankId];
+            args[rankId].stream = stream[rankId];
+            args[rankId].context = context[rankId];
+            threads[rankId].reset(new(std::nothrow) std::thread([&, rankId] {
+                results[rankId] = launchOneThreadMatmulAlltoAllV2(args[rankId]);
+            }));
+        }
+        for (uint32_t rankId = 0; rankId < ndev; rankId++) {
+            threads[rankId]->join();
+        }
+        for (uint32_t rankId = 0; rankId < ndev; rankId++) {
+            if (results[rankId] != 0) {
+                ret = -1;
+            }
+        }
+        aclFinalize();
+        return ret;
+    }
+    ```
+
+<!-- end id32 -->
 <!-- npu="950" id31 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
 
