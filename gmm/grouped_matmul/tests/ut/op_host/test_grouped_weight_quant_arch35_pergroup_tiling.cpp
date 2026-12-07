@@ -435,6 +435,49 @@ TEST_F(TestGroupedWeightQuantPergroupArch35Tiling, multiMultiMultiDifferentNkWri
     EXPECT_EQ(tilingData->gmmArray.nList[1], 384);
 }
 
+TEST_F(TestGroupedWeightQuantPergroupArch35Tiling, multiInputFoldedRowBounds)
+{
+    constexpr int64_t aboveMax = static_cast<int64_t>(INT32_MAX) + 1;
+    struct RowCase {
+        vector<int64_t> rows;
+        bool success;
+        int32_t foldedM;
+    };
+    const vector<RowCase> cases = {
+        {{2, 3, 5}, true, 30},     {{aboveMax, 0, 3}, true, 0},   {{1, INT32_MAX}, true, INT32_MAX},
+        {{aboveMax, 1}, false, 0}, {{2, aboveMax / 2}, false, 0}, {{aboveMax}, false, 0},
+    };
+    for (const auto& rowCase : cases) {
+        SCOPED_TRACE(testing::PrintToString(rowCase.rows));
+        auto xDims = rowCase.rows;
+        auto yDims = rowCase.rows;
+        xDims.push_back(128);
+        yDims.push_back(256);
+        auto compileInfo = MakeAscend950CompileInfo();
+        vector<gert::TilingContextPara::TensorDescription> inputs = {
+            MakeTensorDesc(xDims, ge::DT_FLOAT16),    MakeTensorDesc({64, 128}, ge::DT_FLOAT16),
+            MakeTensorDesc({128, 256}, ge::DT_INT4),  MakeTensorDesc({128, 256}, ge::DT_INT4),
+            MakeTensorDesc({1, 256}, ge::DT_FLOAT16), MakeTensorDesc({1, 256}, ge::DT_FLOAT16),
+        };
+        vector<gert::TilingContextPara::TensorDescription> outputs = {
+            MakeTensorDesc(yDims, ge::DT_FLOAT16),
+            MakeTensorDesc({64, 256}, ge::DT_FLOAT16),
+        };
+        gert::TilingContextPara context(
+            "GroupedMatmul", inputs, outputs, GetGroupedWeightQuantPergroupAttrs(false, false, -1),
+            {2, 2, 0, 0, 0, 2, 0, 0, 0}, {2}, &compileInfo, "3510", compileInfo.aicNum, compileInfo.ubSize);
+        TilingInfo tilingInfo;
+        ASSERT_EQ(ExecuteTiling(context, tilingInfo), rowCase.success);
+        if (rowCase.success) {
+            ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(GroupedMatmulTilingData::GMMWeightQuantTilingData));
+            const auto* data =
+                reinterpret_cast<const GroupedMatmulTilingData::GMMWeightQuantTilingData*>(tilingInfo.tilingData.get());
+            EXPECT_EQ(data->gmmArray.mList[0], rowCase.foldedM);
+            EXPECT_EQ(data->gmmArray.mList[1], 64);
+        }
+    }
+}
+
 TEST_F(TestGroupedWeightQuantPergroupArch35Tiling, multiMultiMultiRejectsFirstOffsetShapeMismatch)
 {
     auto compileInfo = MakeAscend950CompileInfo();

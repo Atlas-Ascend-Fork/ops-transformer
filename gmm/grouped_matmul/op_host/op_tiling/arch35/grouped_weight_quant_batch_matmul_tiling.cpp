@@ -38,6 +38,16 @@ constexpr double DEFAULT_L2_RATE = 100.0;
 constexpr double MHZ_PER_GHZ = 1000.0;
 constexpr double KB_SIZE = 1024.0;
 
+bool HasZeroBatchDim(const gert::Shape& xShape)
+{
+    for (size_t dimIdx = 0; dimIdx < xShape.GetDimNum() - optiling::MIN_X_DIM; ++dimIdx) {
+        if (xShape.GetDim(dimIdx) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 double StrToDoubleWithDefault(const std::string& value, double defaultValue)
 {
     try {
@@ -1497,11 +1507,20 @@ bool GroupedWeightQuantBatchMatmulTiling::CheckEmptyTensorDefault(const gert::Ti
                     return false);
         // -1含义为(K, M)场景M索引，-2含义为(M, K)场景M索引
         int64_t m = transA_ ? xShape.GetDim(xDimNum - 1) : xShape.GetDim(xDimNum - 2);
+        if (HasZeroBatchDim(xShape)) {
+            m = 0;
+        }
         // -2含义为(K, M)场景K索引，-1含义为(M, K)场景K索引
         int64_t k = transA_ ? xShape.GetDim(xDimNum - 2) : xShape.GetDim(xDimNum - 1);
         // -2含义：x的最后2维为M和K，对除M, K的batch轴进行累乘
         for (size_t dimIdx = 0; dimIdx < xDimNum - 2; dimIdx++) {
+            const int64_t batch = xShape.GetDim(dimIdx);
+            OP_CHECK_IF(m != 0 && (m < 0 || m > INT32_MAX || batch < 0 || batch > INT32_MAX),
+                        OP_LOGE(context->GetNodeName(), "M and batch dimensions must be in [0, INT32_MAX]."),
+                        return false);
             m *= xShape.GetDim(dimIdx);
+            OP_CHECK_IF(m > INT32_MAX, OP_LOGE(context->GetNodeName(), "Folded M exceeds the int32 tiling range."),
+                        return false);
         }
         auto wShapePtr = context->GetDynamicInputShape(WEIGHT_IDX, i);
         auto wShape = wShapePtr->GetOriginShape();
@@ -1682,12 +1701,16 @@ bool GroupedWeightQuantBatchMatmulTiling::SetShapeListMultiXMultiWeightMultiY(co
         groupNum_ += 1U;
         // -1含义为(K, M)场景M索引，-2含义为(M, K)场景M索引
         int64_t m = transA_ ? xShape.GetDim(xDimNum - 1) : xShape.GetDim(xDimNum - 2);
+        if (HasZeroBatchDim(xShape)) {
+            m = 0;
+        }
         // -2含义：x的最后2维为M和K，对除M, K的batch轴进行累乘
         for (uint16_t xDim = 0; xDim < static_cast<uint16_t>(xDimNum) - 2; xDim++) {
             m *= xShape.GetDim(xDim);
         }
         int64_t k = transB_ ? wShape.GetDim(1) : wShape.GetDim(0);
         int64_t n = transB_ ? wShape.GetDim(0) : wShape.GetDim(1);
+        OP_CHECK_IF(m > INT32_MAX, OP_LOGE(context->GetNodeName(), "M exceeds the int32 tiling limit."), return false);
         mList_[i] = static_cast<int32_t>(m);
         kList_[i] = static_cast<int32_t>(k);
         nList_[i] = static_cast<int32_t>(n);
