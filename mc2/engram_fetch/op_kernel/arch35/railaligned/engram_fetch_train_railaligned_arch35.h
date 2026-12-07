@@ -549,7 +549,8 @@ __aicore__ inline void EngramFetchTrainRailAlignedArch35::FinalizeStageRing(cons
         int64_t boundBlocks = 0;
         if (producerCnt > 0 && cats > 0) {
             for (int64_t c = 0; c < cats; ++c) {
-                boundBlocks += CatMaxFlushes(c, ranksPerSupernode, producerCnt) * producerCnt + 2;
+                boundBlocks +=
+                    CatMaxFlushes(c, ranksPerSupernode, producerCnt) * producerCnt + CAT_REGION_MARGIN_BLOCKS;
             }
         }
         const int64_t stride = (stageRingStride_ > 0) ? stageRingStride_ : 1;
@@ -2149,7 +2150,8 @@ __aicore__ inline int64_t EngramFetchTrainRailAlignedArch35::CatRegionBlocks(uin
 {
     const int64_t ranksPerSupernode = static_cast<int64_t>(topo_.ranksPerSupernode);
     const int64_t producerCnt = (producerCnt_ > 0U) ? static_cast<int64_t>(producerCnt_) : 1;
-    return CatMaxFlushes(static_cast<int64_t>(cat), ranksPerSupernode, producerCnt) * producerCnt + 2;
+    return CatMaxFlushes(static_cast<int64_t>(cat), ranksPerSupernode, producerCnt) * producerCnt +
+           CAT_REGION_MARGIN_BLOCKS;
 }
 
 // 单生产者对某 cat 的最大发射（满 bank flush）次数——池区定尺依据（tiling ⑬ 必须同式）。

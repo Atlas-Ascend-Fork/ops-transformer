@@ -26,7 +26,8 @@ constexpr uint32_t SFLOW_SEG_DOUBLED_BLOCKS = 2U; // drainedLocal/ackedLocal 两
 // 块池字节预算（kernel 钳制判定与 tiling workspace 同源；任一钳制即回退任务表路径）
 constexpr int64_t RAIL_POOL_BUDGET = 256LL * 1024LL * 1024LL; // B2 rail 生产块池
 constexpr int64_t STREAM_POOL_BUDGET =
-    2LL * 1024LL * 1024LL * 1024LL; // B2 流式生产池（cat 区按对端请求数上限严格定尺）
+    2LL * 1024LL * 1024LL * 1024LL;             // B2 流式生产池（cat 区按对端请求数上限严格定尺）
+constexpr int64_t CAT_REGION_MARGIN_BLOCKS = 2; // cat 区 = maxK×P + 余量槽数（kernel 与 tiling 同源）
 
 struct EngramFetchTilingData {
     int64_t numTokens;
