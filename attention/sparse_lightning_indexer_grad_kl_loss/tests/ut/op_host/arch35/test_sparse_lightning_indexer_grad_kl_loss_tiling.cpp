@@ -101,7 +101,7 @@ gert::TilingContextPara MakeBsndPara(optiling::SparseLightningIndexerGradKLLossC
          {{{b, s1, nIdx, dIdx}, {b, s1, nIdx, dIdx}}, dataType, ge::FORMAT_ND},
          {{{b, s2, n2, dIdx}, {b, s2, n2, dIdx}}, dataType, ge::FORMAT_ND},
          {{{b, s1, nIdx}, {b, s1, nIdx}}, weightType, ge::FORMAT_ND},
-         {{{b, n2, s1, topK}, {b, n2, s1, topK}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{b, s1, n2, topK}, {b, s1, n2, topK}}, ge::DT_INT32, ge::FORMAT_ND},
          {{{b, n2, s1, nIdx}, {b, n2, s1, nIdx}}, ge::DT_FLOAT, ge::FORMAT_ND},
          {{{b, n2, s1, nIdx}, {b, n2, s1, nIdx}}, ge::DT_FLOAT, ge::FORMAT_ND},
          {{{b, s1, queryHeadNum, dRope}, {b, s1, queryHeadNum, dRope}}, dataType, ge::FORMAT_ND},
@@ -135,7 +135,7 @@ gert::TilingContextPara MakeTndPara(optiling::SparseLightningIndexerGradKLLossCo
                                     {{{t1, nIdx, dIdx}, {t1, nIdx, dIdx}}, ge::DT_BF16, ge::FORMAT_ND},
                                     {{{t2, n2, dIdx}, {t2, n2, dIdx}}, ge::DT_BF16, ge::FORMAT_ND},
                                     {{{t1, nIdx}, {t1, nIdx}}, ge::DT_FLOAT, ge::FORMAT_ND},
-                                    {{{n2, t1, topK}, {n2, t1, topK}}, ge::DT_INT32, ge::FORMAT_ND},
+                                    {{{t1, n2, topK}, {t1, n2, topK}}, ge::DT_INT32, ge::FORMAT_ND},
                                     {{{n2, t1, nIdx}, {n2, t1, nIdx}}, ge::DT_FLOAT, ge::FORMAT_ND},
                                     {{{n2, t1, nIdx}, {n2, t1, nIdx}}, ge::DT_FLOAT, ge::FORMAT_ND},
                                     {{{t1, n1, dRope}, {t1, n1, dRope}}, ge::DT_BF16, ge::FORMAT_ND},
@@ -177,6 +177,60 @@ TEST_F(SparseLightningIndexerGradKLLossTilingRegbase, tiling_tnd_bf16_success)
     int64_t actualSeqKey[] = {256};
     auto para = MakeTndPara(compileInfo, actualSeqQuery, actualSeqKey);
     ExecuteTestCase(para, ge::GRAPH_SUCCESS, kTilingKeyTndBf16);
+}
+
+TEST_F(SparseLightningIndexerGradKLLossTilingRegbase, tiling_tnd_sparse_indices_row_mismatch_failed)
+{
+    for (const int64_t rows : {64, 256}) {
+        SCOPED_TRACE(rows);
+        auto compileInfo = MakeCompileInfo();
+        int64_t actualSeqQuery[] = {128};
+        int64_t actualSeqKey[] = {256};
+        auto para = MakeTndPara(compileInfo, actualSeqQuery, actualSeqKey);
+        para.inputTensorDesc_[optiling::SPARSE_INDICES_INPUT_INDEX].shape_ = {{rows, 1, 2048}, {rows, 1, 2048}};
+        ExecuteTestCase(para, ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(SparseLightningIndexerGradKLLossTilingRegbase, tiling_tnd_sparse_indices_head_mismatch_failed)
+{
+    auto compileInfo = MakeCompileInfo();
+    int64_t actualSeqQuery[] = {128};
+    int64_t actualSeqKey[] = {256};
+    auto para = MakeTndPara(compileInfo, actualSeqQuery, actualSeqKey);
+    para.inputTensorDesc_[optiling::SPARSE_INDICES_INPUT_INDEX].shape_ = {{128, 2, 2048}, {128, 2, 2048}};
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(SparseLightningIndexerGradKLLossTilingRegbase, tiling_tnd_sparse_indices_rank_mismatch_failed)
+{
+    auto compileInfo = MakeCompileInfo();
+    int64_t actualSeqQuery[] = {128};
+    int64_t actualSeqKey[] = {256};
+    auto para = MakeTndPara(compileInfo, actualSeqQuery, actualSeqKey);
+    para.inputTensorDesc_[optiling::SPARSE_INDICES_INPUT_INDEX].shape_ = {{128, 1}, {128, 1}};
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+
+    auto extraDimPara = MakeTndPara(compileInfo, actualSeqQuery, actualSeqKey);
+    extraDimPara.inputTensorDesc_[optiling::SPARSE_INDICES_INPUT_INDEX].shape_ = {{128, 1, 2048, 1}, {128, 1, 2048, 1}};
+    ExecuteTestCase(extraDimPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(SparseLightningIndexerGradKLLossTilingRegbase, tiling_tnd_sparse_indices_reference_rank_mismatch_failed)
+{
+    for (const auto index : {optiling::QUERY_INPUT_INDEX, optiling::KEY_INDEX_INPUT_INDEX}) {
+        SCOPED_TRACE(index);
+        auto compileInfo = MakeCompileInfo();
+        int64_t actualSeqQuery[] = {128};
+        int64_t actualSeqKey[] = {256};
+        auto para = MakeTndPara(compileInfo, actualSeqQuery, actualSeqKey);
+        para.inputTensorDesc_[index].shape_ = {{128, 1}, {128, 1}};
+        ExecuteTestCase(para, ge::GRAPH_FAILED);
+
+        auto extraDimPara = MakeTndPara(compileInfo, actualSeqQuery, actualSeqKey);
+        extraDimPara.inputTensorDesc_[index].shape_ = {{128, 1, 128, 1}, {128, 1, 128, 1}};
+        ExecuteTestCase(extraDimPara, ge::GRAPH_FAILED);
+    }
 }
 
 TEST_F(SparseLightningIndexerGradKLLossTilingRegbase, tiling_invalid_layout_failed)

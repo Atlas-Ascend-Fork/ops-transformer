@@ -18,6 +18,7 @@
 #include <vector>
 #include <numeric>
 #include <algorithm>
+#include <string>
 #include <graph/utils/type_utils.h>
 #include "register/op_def_registry.h"
 #include "platform/platform_info.h"
@@ -74,6 +75,41 @@ static ge::graphStatus CheckRopeDtypesAndSoftmaxRanks(gert::TilingContext* conte
     return ge::GRAPH_SUCCESS;
 }
 
+static ge::graphStatus CheckTndSparseIndicesShape(gert::TilingContext* context)
+{
+    const auto* attrs = context->GetAttrs();
+    OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
+    const auto* layout = attrs->GetAttrPointer<char>(LAYOUT_ATTR_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(context, layout);
+    if (std::string(layout) != "TND") {
+        return ge::GRAPH_SUCCESS;
+    }
+
+    const uint32_t inputIndices[] = {QUERY_INPUT_INDEX, KEY_INDEX_INPUT_INDEX, SPARSE_INDICES_INPUT_INDEX};
+    const char* inputNames[] = {"query", "key_index", "sparse_indices"};
+    for (size_t index = 0; index < DIM_NUM_THREE; ++index) {
+        const auto* shape = context->GetInputShape(inputIndices[index]);
+        OP_CHECK_NULL_WITH_CONTEXT(context, shape);
+        const auto rank = shape->GetStorageShape().GetDimNum();
+        OP_CHECK_IF(rank != DIM_NUM_THREE,
+                    OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                        context->GetNodeName(), inputNames[index], std::to_string(rank).c_str(),
+                        "TND inputs must have rank 3 before checking sparse_indices dimensions"),
+                    return ge::GRAPH_FAILED);
+    }
+
+    const auto& queryShape = context->GetInputShape(QUERY_INPUT_INDEX)->GetStorageShape();
+    const auto& keyIndexShape = context->GetInputShape(KEY_INDEX_INPUT_INDEX)->GetStorageShape();
+    const auto& sparseIndicesShape = context->GetInputShape(SPARSE_INDICES_INPUT_INDEX)->GetStorageShape();
+    OP_CHECK_IF(
+        sparseIndicesShape.GetDim(0) != queryShape.GetDim(0) || sparseIndicesShape.GetDim(1) != keyIndexShape.GetDim(1),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            context->GetNodeName(), "sparse_indices", Ops::Base::ToString(sparseIndicesShape).c_str(),
+            "For TND layout, dimension 0 must equal query T1 and dimension 1 must equal key_index Nidx2"),
+        return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus TilingSparseLightningIndexerGradKLLoss(gert::TilingContext* context)
 {
     OP_CHECK_IF(CheckRopeDtypesAndSoftmaxRanks(context) != ge::GRAPH_SUCCESS,
@@ -82,6 +118,8 @@ ge::graphStatus TilingSparseLightningIndexerGradKLLoss(gert::TilingContext* cont
     auto sligPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
     auto npuArch = sligPlatform.GetCurNpuArch();
     if (sligPlatform.GetCurNpuArch() == Ops::Base::DAV_3510) {
+        OP_CHECK_IF(CheckTndSparseIndicesShape(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(context, "Invalid TND sparse_indices shape."), return ge::GRAPH_FAILED);
         OP_LOGW(context, "Current npu arch is dav-3510.");
     } else if (npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) {
         OP_LOGW(context, "Current npu arch is dav-9201 or dav-9202.");
