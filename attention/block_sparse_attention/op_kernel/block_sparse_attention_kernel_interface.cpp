@@ -158,7 +158,7 @@ __global__ __aicore__ void BsaInferIntfRegular(GM_ADDR q, GM_ADDR k, GM_ADDR v, 
     using LayoutSparseIdx = layout::RowMajor;
     using LayoutSparseCount = layout::RowMajor;
     // block mask pre-process
-    using DispatchPolicyMask2Idx = Epilogue::EpilogueBsaMask2Idx;
+    using DispatchPolicyMask2Idx = Epilogue::EpilogueBsaMask2IdxVF;
     using EpilogueMask2Idx =
         Epilogue::Block::BlockEpilogue<DispatchPolicyMask2Idx, ElementSparseMask, ElementSparseIdx, ElementSparseCount>;
     // 处理单个tile内Q和K的matmul
@@ -233,7 +233,7 @@ __global__ __aicore__ void BsaInferInterfaceFullQuant(GM_ADDR query, GM_ADDR key
     using LayoutSparseIdx = layout::RowMajor;
     using LayoutSparseCount = layout::RowMajor;
     // block mask pre-process
-    using DispatchPolicyMask2Idx = Epilogue::EpilogueBsaMask2Idx;
+    using DispatchPolicyMask2Idx = Epilogue::EpilogueBsaMask2IdxVF;
     using EpilogueMask2Idx =
         Epilogue::Block::BlockEpilogue<DispatchPolicyMask2Idx, ElementSparseMask, ElementSparseIdx, ElementSparseCount>;
     // 处理单个tile内Q和K的matmul
@@ -323,7 +323,7 @@ __global__ __aicore__ void BsaInferIntfB8FullQuantOpt(GM_ADDR query, GM_ADDR key
     using LayoutSparseIdx = layout::RowMajor;
     using LayoutSparseCount = layout::RowMajor;
     // block mask pre-process
-    using DispatchPolicyMask2Idx = Epilogue::EpilogueBsaMask2Idx;
+    using DispatchPolicyMask2Idx = Epilogue::EpilogueBsaMask2IdxVF;
     using EpilogueMask2Idx =
         Epilogue::Block::BlockEpilogue<DispatchPolicyMask2Idx, ElementSparseMask, ElementSparseIdx, ElementSparseCount>;
     // 处理单个tile内Q和K的matmul
@@ -418,7 +418,7 @@ __global__ __aicore__ void BsaInferInterfaceMXFP4FullQuant(
     using LayoutSparseCount = layout::RowMajor;
     using LayoutLocalGlobalMax = layout::RowMajor;
     // block mask pre-process
-    using DispatchPolicyMask2Idx = Epilogue::EpilogueBsaMask2Idx;
+    using DispatchPolicyMask2Idx = Epilogue::EpilogueBsaMask2IdxVF;
     using EpilogueMask2Idx =
         Epilogue::Block::BlockEpilogue<DispatchPolicyMask2Idx, ElementSparseMask, ElementSparseIdx, ElementSparseCount>;
     // 处理单个tile内Q和K的matmul
@@ -643,7 +643,7 @@ __global__ __aicore__ void BsaInferInterfaceMXFP8FullQuant(
     using LayoutSparseIdx = layout::RowMajor;
     using LayoutSparseCount = layout::RowMajor;
     using LayoutLocalGlobalMax = layout::RowMajor;
-    using DispatchPolicyMask2Idx = Epilogue::EpilogueBsaMask2Idx;
+    using DispatchPolicyMask2Idx = Epilogue::EpilogueBsaMask2IdxVF;
     using EpilogueMask2Idx =
         Epilogue::Block::BlockEpilogue<DispatchPolicyMask2Idx, ElementSparseMask, ElementSparseIdx, ElementSparseCount>;
     using L1TileShapeQK = Shape<Int<128>, Int<128>, Int<128>>;
@@ -737,7 +737,7 @@ __global__ __aicore__ void BsaInferInterfaceHIF8FullQuant(
     using LayoutO = layout::RowMajor;
     using LayoutOTmp = layout::RowMajor;
 
-    using DispatchPolicyMask2Idx = Epilogue::EpilogueBsaMask2Idx;
+    using DispatchPolicyMask2Idx = Epilogue::EpilogueBsaMask2IdxVF;
     using EpilogueMask2Idx =
         Epilogue::Block::BlockEpilogue<DispatchPolicyMask2Idx, ElementSparseMask, ElementSparseIdx, ElementSparseCount>;
 

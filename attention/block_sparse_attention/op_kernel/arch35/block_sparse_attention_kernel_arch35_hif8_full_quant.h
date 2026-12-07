@@ -120,6 +120,8 @@ public:
         BlockMmadPV blockMmadPV(resource, mm2L1AddrStart_, mm2L1TileHelper_);
 #endif
 #ifdef __DAV_VEC__
+        // mask2idx VF uses this event before attention.
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
         coreIdx = AscendC::GetBlockIdx() / AscendC::GetSubBlockNum();
         // MM1 dequantization is applied by the online softmax: the Fixpipe now runs with
         // NO_QUANT so that it can use the hardware dual-destination mode. The multiply order
@@ -635,7 +637,6 @@ public:
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID2);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
         // rescale
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
 
         AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID0);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(EVENT_ID0);

@@ -165,6 +165,8 @@ public:
         // 两边都构造，AIV 的 if constexpr(AIC) 被丢弃时仍能解析到这个名字。拷贝只在 Cube 函数体内发出。
         BlockMmadCopyGlobalMaxL1ToUB blockGMaxL1ToUb(resource);
 #ifdef __DAV_VEC__
+        // mask2idx VF uses this event before attention.
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EpMXFP8::SYNC_GMAX_UB_TO_L1_BUF2_FLAG);
         coreIdx = AscendC::GetBlockIdx() / AscendC::GetSubBlockNum();
         EpilogueOnlineSoftmax epilogueOnlineSoftmax(resource);
         EpilogueCopyGlobalMaxUbToL1 epilogueCopyGlobalMaxUbToL1(resource);
@@ -853,7 +855,6 @@ public:
             AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EpMXFP8::SYNC_ATTN_BUF_FLAG);
             AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EpMXFP8::SYNC_GMAX_UB_TO_L1_BUF0_FLAG);
             AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EpMXFP8::SYNC_GMAX_UB_TO_L1_BUF1_FLAG);
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EpMXFP8::SYNC_GMAX_UB_TO_L1_BUF2_FLAG);
             AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EpMXFP8::SYNC_GMAX_UB_TO_L1_BUF3_FLAG);
         }
     }

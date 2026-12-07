@@ -157,6 +157,8 @@ public:
         BlockMmadCopyGlobalMaxL1ToUB blockGMaxL1ToUb(resource);
 #endif
 #ifdef __DAV_VEC__
+        // mask2idx VF uses this event before attention.
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EpMXFP4::SYNC_GMAX_UB_TO_L1_BUF2_FLAG);
         coreIdx = AscendC::GetBlockIdx() / AscendC::GetSubBlockNum();
         // host 侧已预算: log2Cx_ = -dstTypeMax, log2CxCeil_ = ceil(dstTypeMax)
         half NEG_LOG2_CX = static_cast<half>(-log2Cx_);
@@ -738,7 +740,6 @@ public:
             AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EpMXFP4::SYNC_ATTNOUT_BUF_FLAG);
             AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EpMXFP4::SYNC_GMAX_UB_TO_L1_BUF0_FLAG);
             AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EpMXFP4::SYNC_GMAX_UB_TO_L1_BUF1_FLAG);
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EpMXFP4::SYNC_GMAX_UB_TO_L1_BUF2_FLAG);
             AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EpMXFP4::SYNC_GMAX_UB_TO_L1_BUF3_FLAG);
         }
     }
