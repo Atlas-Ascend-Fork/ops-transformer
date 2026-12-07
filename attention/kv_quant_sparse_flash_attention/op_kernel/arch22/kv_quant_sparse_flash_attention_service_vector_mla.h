@@ -177,6 +177,12 @@ private:
         const LocalTensor<int32_t>& indices, const LocalTensor<int32_t>& table, const LocalTensor<int32_t>& dmaOffsets,
         const LocalTensor<int32_t>& addresses, DataCopyExtParams& params, DataCopyPadExtParams<int32_t>& padding,
         int32_t count, int64_t batchBase);
+    __aicore__ __attribute__((always_inline)) inline void SyncScalarBeforeMte2()
+    {
+        SetFlag<HardEvent::S_MTE2>(SCALAR_MTE2_EVENT_ID);
+        WaitFlag<HardEvent::S_MTE2>(SCALAR_MTE2_EVENT_ID);
+    }
+
     static constexpr bool PAGE_ATTENTION = QSFAT::pageAttention;
     static constexpr int TEMPLATE_MODE = QSFAT::templateMode;
     static constexpr bool FLASH_DECODE = QSFAT::flashDecode;
@@ -184,6 +190,8 @@ private:
     static constexpr QSFA_LAYOUT KV_LAYOUT_T = QSFAT::kvLayout;
 
     static constexpr uint64_t MERGE_CACHE_GM_BUF_NUM = 4;
+    static constexpr uint32_t VALID_SIZE_REUSE_EVENT_ID = 0;
+    static constexpr uint32_t SCALAR_MTE2_EVENT_ID = 0;
     static constexpr uint64_t SYNC_INPUT_BUF1_FLAG = 2;
     static constexpr uint64_t SYNC_INPUT_BUF1_PONG_FLAG = 3;
     static constexpr uint64_t SYNC_INPUT_BUF2_FLAG = 4;
@@ -563,6 +571,7 @@ __aicore__ inline void QSFAVectorService<QSFAT>::ElewiseCompute(const RunInfo& k
             qsfaS2Mid = qsfaS2ProcessSize;
         }
         if (unlikely(qsfaS2ValidSizeFirstPart < qsfaS2Mid)) {
+            PipeBarrier<PIPE_V>();
             int64_t qsfaS2StartCeilAlign = CeilAlign(qsfaS2ValidSizeFirstPart, 8);
             int64_t qsfaS2MidFloorAlign = qsfaS2Mid / 8 * 8;
             // 场景一 s2Mid > s2ValidSizeFirstPart + oneBlk
@@ -579,6 +588,7 @@ __aicore__ inline void QSFAVectorService<QSFAT>::ElewiseCompute(const RunInfo& k
                         qsfaS2Mid);
         }
         if (unlikely(qsfaS2ValidSizeSecondPart < qsfaS2ProcessSize - qsfaS2Mid)) {
+            PipeBarrier<PIPE_V>();
             // 场景一 s2Mid + s2ValidSizeSecondPart > s2ProcessSize + oneBlk
             // 可以推导出 s2StartCeilAlign < s2ProcessSize 第一阶段取到s2StartCeilAlign
             // s2StartCeilAlign <= s2EndFloorAlign 第二阶段取到s2EndFloorAlign
@@ -770,6 +780,7 @@ __aicore__ inline void QSFAVectorService<QSFAT>::ProcessVec1SingleBuf(const RunI
         dataCopyParams.srcStride = 0;
         DataCopyPadExtParams<int32_t> padParams;
         // Use a separate UB partition so different V0 and V1 loops do not overlap.
+        SyncScalarBeforeMte2();
         DataCopyPad(v0ValidSizeUb_[VALID_SIZE_UB_BASE],
                     kvValidSizeGm_[kvVecInfo.loop % MERGE_CACHE_GM_BUF_NUM * VALID_SIZE_GM_SLOT_STRIDE], dataCopyParams,
                     padParams);
@@ -1315,12 +1326,14 @@ __aicore__ inline void QSFAVectorService<QSFAT>::MergeKvTq4(const RunInfo& kvVec
     WaitFlag<AscendC::HardEvent::S_MTE3>(1);
     DataCopyExtParams dataCopyParams;
     dataCopyParams.blockCount = 1;
-    dataCopyParams.blockLen = VALID_SIZE_PART_STRIDE * sizeof(int32_t);
+    dataCopyParams.blockLen = (kvVecRunInfo.loop % MERGE_CACHE_GM_BUF_NUM + 1) * sizeof(int32_t);
     dataCopyParams.srcStride = 0;
     dataCopyParams.dstStride = 0;
     DataCopyPad(kvValidSizeGm_[kvVecRunInfo.loop % MERGE_CACHE_GM_BUF_NUM * VALID_SIZE_GM_SLOT_STRIDE +
                                GetSubBlockIdx() * VALID_SIZE_PART_STRIDE],
                 v0ValidSizeUb_, dataCopyParams);
+    SetFlag<AscendC::HardEvent::MTE3_S>(VALID_SIZE_REUSE_EVENT_ID);
+    WaitFlag<AscendC::HardEvent::MTE3_S>(VALID_SIZE_REUSE_EVENT_ID);
     return;
 }
 
@@ -1468,6 +1481,7 @@ __aicore__ inline void QSFAVectorService<QSFAT>::DealBmm2ResBaseBlock(const RunI
     DataCopy(tmpBmm2ResUb, mm2ResGm[srcGmOffset + batchBase], vec2ComputeSize);
     SetFlag<AscendC::HardEvent::MTE2_V>(SYNC_INPUT_BUF1_FLAG);
     WaitFlag<AscendC::HardEvent::MTE2_V>(SYNC_INPUT_BUF1_FLAG);
+    PipeBarrier<PIPE_V>();
     DataCopy(kvBmm2ResultUb, tmpBmm2ResUb, vec2ComputeSize);
     SetFlag<AscendC::HardEvent::V_MTE2>(SYNC_INPUT_BUF1_FLAG + pingpongFlag);
 
@@ -1486,7 +1500,7 @@ __aicore__ inline void QSFAVectorService<QSFAT>::DealBmm2ResBaseBlock(const RunI
         LocalTensor<T> softmaxExpBrcb = tmpBuff2.Get<T>();
         Brcb(softmaxExpBrcb,
              softmaxExpUb[(kvVecInfo.loop % kvVecConstInfo.preLoadNum) * SOFTMAX_TMP_BUFFER_OFFSET + baseOffset],
-             (kvVecSplitInfo.vecDealM + 7) / 8, {1, 8});
+             (kvDealRows + 7) / 8, {1, 8});
         PipeBarrier<PIPE_V>();
         RowMuls(bmm2ResPreUb, bmm2ResPreUb, softmaxExpBrcb, kvDealRows, kvColumns, kvActualColumns);
         PipeBarrier<PIPE_V>();
@@ -1498,7 +1512,7 @@ __aicore__ inline void QSFAVectorService<QSFAT>::DealBmm2ResBaseBlock(const RunI
         LocalTensor<T> softmaxSumBrcb = tmpBuff2.Get<T>();
         Brcb(softmaxSumBrcb,
              softmaxSumUb[(kvVecInfo.loop % kvVecConstInfo.preLoadNum) * SOFTMAX_TMP_BUFFER_OFFSET + baseOffset],
-             (kvVecSplitInfo.vecDealM + 7) / 8, {1, 8});
+             (kvDealRows + 7) / 8, {1, 8});
         PipeBarrier<PIPE_V>();
         RowDivs(kvBmm2ResultUb, kvBmm2ResultUb, softmaxSumBrcb, kvDealRows, kvColumns, kvActualColumns);
 
@@ -2413,8 +2427,10 @@ __aicore__ inline void QSFAVectorService<QSFAT>::MergeKvOptimized(const RunInfo&
             if (useAddressSegments) {
                 PrepareAddressBatch(topkGmBaseOffset + topkIdx,
                                     static_cast<int32_t>(qsfaS2GmLimit - qsfaS2GmStartOffset), s2IdLimit, kvVecRunInfo);
+                SyncScalarBeforeMte2();
             } else if (kvVecRunInfo.s2Idx == 0) {
                 PrepareQueryAddresses(topkGmBaseOffset, s2IdLimit, kvVecRunInfo);
+                SyncScalarBeforeMte2();
             }
             useQueryAddresses = queryAddressesValid_;
         }
@@ -2573,12 +2589,14 @@ __aicore__ inline void QSFAVectorService<QSFAT>::MergeKvOptimized(const RunInfo&
     WaitFlag<AscendC::HardEvent::S_MTE3>(1);
     DataCopyExtParams dataCopyParams;
     dataCopyParams.blockCount = 1;
-    dataCopyParams.blockLen = VALID_SIZE_PART_STRIDE * sizeof(int32_t);
+    dataCopyParams.blockLen = (kvVecRunInfo.loop % MERGE_CACHE_GM_BUF_NUM + 1) * sizeof(int32_t);
     dataCopyParams.srcStride = 0;
     dataCopyParams.dstStride = 0;
     DataCopyPad(kvValidSizeGm_[kvVecRunInfo.loop % MERGE_CACHE_GM_BUF_NUM * VALID_SIZE_GM_SLOT_STRIDE +
                                GetSubBlockIdx() * VALID_SIZE_PART_STRIDE],
                 v0ValidSizeUb_, dataCopyParams);
+    SetFlag<AscendC::HardEvent::MTE3_S>(VALID_SIZE_REUSE_EVENT_ID);
+    WaitFlag<AscendC::HardEvent::MTE3_S>(VALID_SIZE_REUSE_EVENT_ID);
     return;
 }
 
@@ -2694,6 +2712,7 @@ __aicore__ inline void QSFAVectorService<QSFAT>::CopyOutMrgeResultOptimized(int6
         Copy(antiKvTensorAsB16Nz[i * repeatElementNum], antiKvTensorAsB16[i * dataBlocks * kvVecConstInfo.headDim],
              mask, repeatTimes, {1, 32, static_cast<uint16_t>(dealRow), 1});
     }
+    PipeBarrier<PIPE_V>();
     SetFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
     WaitFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
     DataCopyExtParams dataCopyParams;
