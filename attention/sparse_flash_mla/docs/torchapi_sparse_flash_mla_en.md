@@ -212,7 +212,7 @@ cann_ops_transformer.sparse_flash_mla(
 | topk_value_mode | int32 | Optional | TopK index value mode. Only 1 is supported. The default value is 1. | int32 | - | - |
 | return_softmax_lse | bool | Optional | Whether to return the log-sum-exp result of softmax. The default value is False. | bool | - | - |
 | attention_out | Tensor | Required | Attention computation output. Its shape and data type are the same as those of `q`. | bfloat16/float16 | ND | Same as `q` |
-| softmax_lse | Tensor | Optional | Log-sum-exp result of softmax. | float32 | ND | `BSND`: (b, kv_n, q_s, q_n/kv_n)<br>`TND`: (kv_n, q_t, q_n/kv_n) |
+| softmax_lse | Tensor | Optional | Returns the log-sum-exp result of softmax when `return_softmax_lse=True`. Returns an empty tensor when `False`. | float32 | ND | When `True`, the shape is `(b, kv_n, q_s, q_n/kv_n)` for `BSND` or `(kv_n, q_t, q_n/kv_n)` for `TND`.<br>When `False`, the shape is `[0]`. |
 
 ## Return Values<a name="zh-cn_topic_sparse_flash_mla_returns"></a>
 
@@ -227,7 +227,7 @@ cann_ops_transformer.sparse_flash_mla(
 | Name | Type | Description | Data Type | Data Format | Dim |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | attention_out | Tensor | Attention computation output. Its shape and data type are the same as `q`. | bfloat16/float16 | ND | Same as `q` |
-| softmax_lse | Tensor | Returns the log-sum-exp of softmax when `return_softmax_lse=True`; otherwise returns a float32 scalar placeholder tensor. | float32 | ND | `BSND`: (b, kv_n, q_s, q_n/kv_n)<br>`TND`: (kv_n, q_t, q_n/kv_n) |
+| softmax_lse | Tensor | Returns the log-sum-exp result of softmax when `return_softmax_lse=True`. Returns an empty tensor when `False`. | float32 | ND | When `True`, the shape is `(b, kv_n, q_s, q_n/kv_n)` for `BSND` or `(kv_n, q_t, q_n/kv_n)` for `TND`.<br>When `False`, the shape is `[0]`. |
 
 ## Constraints<a name="zh-cn_topic_sparse_flash_mla_constraints"></a>
 
@@ -240,7 +240,7 @@ cann_ops_transformer.sparse_flash_mla(
   - `ori_topk_length` and `cmp_topk_length` indicate the lengths of ori/cmp sparse_indices actually participating in the computation. The value cannot be greater than the size of the last dimension of sparse_indices. When `seqused_q` is passed in, the values of the effective part corresponding to topk_length need to be greater than or equal to 0.
   - `cmp_residual_kv` is used together with `cmp_ratio` to restore the KV length before compression. The value of each batch needs to be less than `cmp_ratio`, that is, `cmp_residual_kv[i]` < `cmp_ratio`. It can be passed in only when `cmp_kv` exists, `cmp_mask_mode=3`, and `cmp_ratio!=1`. It is not allowed when `cmp_mask_mode=0` or `cmp_ratio=1`.
   - `attention_out`: of the tensor type. It is the output in the formula. The supported data types are bfloat16 and float16. The supported data format is ND. Constraint: The shape of this output parameter is the same as that of input parameter q, and its dtype is the same as that of q.
-  - When `return_softmax_lse` is False, a tensor of shape [1] with value 0 is returned. When `return_softmax_lse` is True, the float32 log-sum-exp result is returned.
+  - When `return_softmax_lse=False`, `softmax_lse` is an empty `float32` tensor of shape `[0]`. When `return_softmax_lse=True`, `softmax_lse` is the `float32` log-sum-exp result.
   - `cu_seqlens_q`, `cu_seqlens_ori_kv`, and `cu_seqlens_cmp_kv` must satisfy: the first element is 0, and the entire sequence is monotonically non-decreasing, that is, each element is not less than its previous element.
   - `sparse_flash_mla_metadata` and `sparse_flash_mla` are called in two phases. The input parameters that participate in task splitting must be consistent between the two calls. Otherwise, undefined behavior may occur.
   - This API supports the single-operator mode and TorchAir graph mode, and can be used for training and inference use cases.
@@ -391,8 +391,8 @@ Layout matching relationship table:
 
 | Parameter | Single-Parameter Check | Existence Check | Consistency Check | Feature Cross-Check |
 | :--- | :--- | :--- | :--- | :--- |
-| return_softmax_lse | bool; true indicates enabling softmax_lse, false indicates disabling softmax_lse. | Optional parameter, default value is False. | When return_softmax_lse is false, a tensor with shape [1] and value 0 is output. When return_softmax_lse is true, the shape of softmax_lse is related to layout_q as follows: when layout_q is BSND, the shape of softmax_lse is (b, kv_n, q_s, q_n/kv_n); when layout_q is TND, the shape of softmax_lse is (kv_n, q_t, q_n/kv_n). | None. |
-| softmax_lse | `float32`, ND; BSND is (b, kv_n, q_s, q_n/kv_n), TND is (kv_n, q_t, q_n/kv_n). | Valid results are returned when `return_softmax_lse=True`. | kv_n, q_s/q_t, and q_n/kv_n must be consistent with `q` and kv. | A float32 scalar placeholder tensor when `return_softmax_lse=False`; must not be read as a valid LSE. |
+| return_softmax_lse | `bool`. `True` enables LSE and `False` disables it. | Optional. The default is `False`. | When `False`, the shape of `softmax_lse` is `[0]`. When `True`, the shape is `(b, kv_n, q_s, q_n/kv_n)` for `BSND` or `(kv_n, q_t, q_n/kv_n)` for `TND`. | None. |
+| softmax_lse | `float32`, ND. | The API always returns a tensor. The tensor contains valid LSE results when `return_softmax_lse=True`. | When LSE is enabled, `kv_n`, `q_s` or `q_t`, and `q_n/kv_n` must match the dimensions of `q` and KV. | When `return_softmax_lse=False`, the API returns an empty tensor of shape `[0]`. |
 
 ## Deterministic Computation<a name="zh-cn_topic_sparse_flash_mla_deterministic"></a>
 
@@ -462,7 +462,7 @@ attn_out, softmax_lse = cann_ops_transformer.sparse_flash_mla(
 torch_npu.npu.synchronize()
 assert attn_out.shape == q.shape
 assert attn_out.dtype == q.dtype
-assert softmax_lse.shape == torch.Size([])
+assert softmax_lse.shape == torch.Size([0])
 assert torch.isfinite(attn_out.float()).all().item()
 ```
 
@@ -534,7 +534,7 @@ attn_out, softmax_lse = cann_ops_transformer.sparse_flash_mla(
 torch_npu.npu.synchronize()
 assert attn_out.shape == q.shape
 assert attn_out.dtype == q.dtype
-assert softmax_lse.shape == torch.Size([])
+assert softmax_lse.shape == torch.Size([0])
 assert torch.isfinite(attn_out.float()).all().item()
 ```
 
@@ -620,7 +620,7 @@ attn_out, softmax_lse = cann_ops_transformer.sparse_flash_mla(
 torch_npu.npu.synchronize()
 assert attn_out.shape == q.shape
 assert attn_out.dtype == q.dtype
-assert softmax_lse.shape == torch.Size([])
+assert softmax_lse.shape == torch.Size([0])
 assert torch.isfinite(attn_out.float()).all().item()
 ```
 
@@ -742,7 +742,7 @@ def run_one_rank(name, q, ori_kv, cmp_kv, q_lens, ori_prefix_lens, cmp_lens, res
     torch_npu.npu.synchronize()
     assert attn_out.shape == q.shape, name
     assert attn_out.dtype == q.dtype, name
-    assert softmax_lse.shape == torch.Size([]), name
+    assert softmax_lse.shape == torch.Size([0]), name
     assert torch.isfinite(attn_out.float()).all().item(), name
     return attn_out
 
