@@ -463,6 +463,100 @@ def copy(
 
 
 @jit
+def zero_packed_nope_tail(target, valid_rows, vector_rows, nope_columns, fractal_lanes):
+    packed_mask = rr.update_mask(VECTOR_FLOAT_ELEMENTS, elem_bits=16)[0]
+    zero = rr.vdups(0, dtypes.uint16, mask=packed_mask)
+    for row in range(valid_rows, vector_rows):
+        for offset in range(0, nope_columns, VECTOR_FLOAT_ELEMENTS):
+            rr.vstore_strided(
+                target,
+                offset // fractal_lanes * vector_rows * fractal_lanes
+                + row * fractal_lanes,
+                rr.vreinterpret(zero, dtypes.bfloat16),
+                packed_mask,
+                block_stride=vector_rows,
+            )
+    return packed_mask, zero
+
+
+@jit
+def load_bf16_encoded(source, offset, mask):
+    value = rr.vload(source, offset)
+    encoded = rr.vcast(
+        value,
+        dtypes.bfloat16,
+        mask=mask,
+        rounding=rr.RoundingMode.RN,
+        reg_layout=RegLayout.ZERO,
+    )
+    return value, encoded
+
+
+@jit
+def row_rms_denominator(values, width, width_fp32, norm_eps, mask):
+    squared_sum = rr.vdups(0.0, dtypes.float32, mask=mask)
+    for offset in range(0, width, VECTOR_FLOAT_ELEMENTS):
+        value = rr.vload(values, offset)
+        squared_sum = rr.vadd(
+            squared_sum,
+            rr.vreduce_sum(rr.vmul(value, value, mask=mask), mask=mask),
+            mask=mask,
+        )
+    total = rr.vdup(squared_sum, mask=mask)
+    mean_square = rr.vdiv(
+        total,
+        rr.vdups(width_fp32, dtypes.float32, mask=mask),
+        mask=mask,
+        precision_mode=True,
+    )
+    denominator = rr.vsqrt(rr.vadds(mean_square, norm_eps, mask=mask), mask=mask)
+    return denominator
+
+
+@jit
+def store_packed_nope(
+    nope_encoded,
+    nope_output,
+    packed_mask,
+    vector_rows,
+    fractal_lanes,
+    row,
+    offset,
+    head,
+    nope_width,
+):
+    packed = rr.vpack(
+        rr.vreinterpret_lanes(nope_encoded, dtypes.uint32),
+        dtypes.uint16,
+        part="lower",
+    )
+    rr.vstore_strided(
+        nope_output,
+        (head * nope_width + offset) // fractal_lanes * vector_rows * fractal_lanes
+        + row * fractal_lanes,
+        rr.vreinterpret(packed, dtypes.bfloat16),
+        packed_mask,
+        block_stride=vector_rows,
+    )
+    return packed
+
+
+@jit
+def store_bf16_rounded_zero_layout(target, offset, value, cast_mask, store_mask):
+    encoded = rr.vcast(
+        value,
+        dtypes.bfloat16,
+        mask=cast_mask,
+        rounding=rr.RoundingMode.RN,
+        reg_layout=RegLayout.ZERO,
+    )
+    rr.vstore_pack(
+        target, offset, encoded, store_mask, pack_mode=rr.PackMode.B32_TO_B16
+    )
+    return encoded
+
+
+@jit
 def weight_tile(weight, shape, coord, nz, reduction_alignment=None):
     if dsl.const_expr(nz):
         tiler = (shape[1], shape[0])
@@ -472,6 +566,14 @@ def weight_tile(weight, shape, coord, nz, reduction_alignment=None):
     if dsl.const_expr(reduction_alignment is not None):
         shape = dsl.make_tiler(shape, alignment=(shape[0], reduction_alignment))
     return tile_slice(weight, shape, coord)
+
+
+def row_chunk_view(value, rows, columns, row_tile):
+    return tile_slice(
+        value,
+        dsl.make_tiler((rows, columns), alignment=(1, 1)),
+        (row_tile, 0),
+    )
 
 
 @jit
@@ -512,7 +614,7 @@ def prefill_wkb_has_reuse(rows, heads, cores):
 
 
 @jit
-def prefill_mm34_scale_rings(rows, max_rows, columns, groups, max_groups, weight_is_nz):
+def mx_scale_rings(rows, max_rows, columns, groups, max_groups, weight_is_nz):
     activation = ring_buffer(
         MemLoc.L1,
         (rows, groups),
@@ -640,6 +742,28 @@ class _QaTile:
 
 
 class _QaScaleTransfer:
+    @jit
+    def make_qa_scale_rings(self):
+        sa = ring_buffer(
+            MemLoc.L1,
+            (self.bm, MAX_REDUCTION_ELEMENTS // 32),
+            dtypes.float8_e8m0,
+            depth=1,
+            data_format="zn",
+        )
+        sb = ring_buffer(
+            MemLoc.L1,
+            (
+                MAX_REDUCTION_ELEMENTS // 32,
+                self.columns,
+            ),
+            dtypes.float8_e8m0,
+            depth=1,
+            data_format="nz",
+            raw_bytes=self.nz,
+        )
+        return sa, sb
+
     @jit
     def load_weight_scale(
         self,
@@ -824,24 +948,7 @@ class QaRowPipeline(_QaScaleTransfer):
         if dsl.const_expr(self.nz):
             be = copy_plan(format_transform="nz_weight")
         if dsl.const_expr(self.mode == 1):
-            sa = ring_buffer(
-                MemLoc.L1,
-                (self.bm, MAX_REDUCTION_ELEMENTS // 32),
-                dtypes.float8_e8m0,
-                depth=1,
-                data_format="zn",
-            )
-            sb = ring_buffer(
-                MemLoc.L1,
-                (
-                    MAX_REDUCTION_ELEMENTS // 32,
-                    self.columns,
-                ),
-                dtypes.float8_e8m0,
-                depth=1,
-                data_format="nz",
-                raw_bytes=self.nz,
-            )
+            sa, sb = self.make_qa_scale_rings()
             sae = copy_plan(format_transform="mx_scale_and")
             sbe = copy_plan(format_transform="mx_scale_bdn")
         rows = x.shape[0]
@@ -1010,6 +1117,100 @@ class QaRowPipeline(_QaScaleTransfer):
 
 
 class _WkbProjection:
+    @jit
+    def head_weight_and_output(
+        self, wkb, q, head, N, rows, reduction, publish_heads, token_major_output
+    ):
+        head_weight = wkb[head, None, None].view((reduction, KV_ELEMENTS))
+        if dsl.const_expr(publish_heads and not token_major_output):
+            output_heads = q.view((N, rows, KV_ELEMENTS))
+        else:
+            output_heads = permute(q.view((rows, N, q.shape[1])), (1, 0, 2))
+        # Keep the token stride, including other heads and the RoPE tail.
+        head_output = output_heads[head, None, 0:KV_ELEMENTS]
+        return head_weight, head_output
+
+    @jit
+    def wait_head_credit(
+        self, publish_heads, input_prepared, published_heads, task, N, row_tiles
+    ):
+        if dsl.const_expr(publish_heads):
+            if published_heads >= HEAD_PIPELINE_DEPTH:
+                _sync_ops.cube_sync_block_wait(
+                    _sync_ops.PIPE.S, HEAD_CONSUMED_EVENT, mode=2
+                )
+            if dsl.const_expr(not input_prepared):
+                _sync_ops.cube_sync_block_wait(
+                    _sync_ops.PIPE.S, PREPARE_READY_EVENT, mode=2
+                )
+        else:
+            if task + HEAD_PIPELINE_DEPTH * get_block_num() >= N * row_tiles:
+                _sync_ops.cube_sync_block_wait(
+                    _sync_ops.PIPE.S, HEAD_CONSUMED_EVENT, mode=2
+                )
+
+    @jit
+    def multiply_direct_wkb_tile(
+        self, a_l1, a_l0, output_tile, b_l0, b_l1, acc_slot, k_tile
+    ):
+        copy(
+            make_tensor_view(
+                a_l0.next_write(),
+                shape=(output_tile.shape[0], WKB_C2V_REDUCTION),
+            ),
+            a_l1.next_read(),
+        )
+        copy(b_l0.next_write(), b_l1.next_read(), transpose=True)
+        matmul(
+            acc_slot,
+            make_tensor_view(
+                a_l0.next_read(),
+                shape=(output_tile.shape[0], WKB_C2V_REDUCTION),
+            ),
+            b_l0.next_read(),
+            init=k_tile == 0,
+        )
+
+    @jit
+    def make_direct_buffers(self, weight_reduction):
+        a_l1 = ring_buffer(
+            MemLoc.L1, (self.tile_rows, WKB_C2V_REDUCTION), dtypes.bfloat16, depth=2
+        )
+        b_l1 = ring_buffer(
+            MemLoc.L1, (weight_reduction, self.tile_columns), dtypes.bfloat16, depth=2
+        )
+        a_l0 = ring_buffer(
+            MemLoc.L0A, (self.tile_rows, WKB_C2V_REDUCTION), dtypes.bfloat16, depth=2
+        )
+        b_l0 = ring_buffer(
+            MemLoc.L0B,
+            (WKB_C2V_REDUCTION, self.tile_columns),
+            dtypes.bfloat16,
+            depth=2,
+            data_format="zn",
+        )
+        c_l0 = ring_buffer(
+            MemLoc.L0C,
+            (self.tile_rows, self.tile_columns),
+            dtypes.float32,
+            depth=2 if self.tile_rows <= WKB_C2V_MAX_ROWS else 1,
+        )
+        return a_l1, b_l1, a_l0, b_l0, c_l0
+
+    @jit
+    def load_wkb_activation_tile(
+        self, a_l1, input_tokens, row_tile, head, reduction, k_tile, load_engine
+    ):
+        copy(
+            a_l1.next_write(),
+            tile_slice(
+                input_tokens,
+                (self.tile_rows, WKB_C2V_REDUCTION),
+                (row_tile, head * (reduction // WKB_C2V_REDUCTION) + k_tile),
+            ),
+            plan=load_engine,
+        )
+
     def __init__(self, tile_rows, reduction, suspend_hif8_saturation=False):
         self.reduction = reduction
         self.suspend_hif8_saturation = suspend_hif8_saturation
@@ -1110,13 +1311,9 @@ class _WkbProjection:
                         _sync_ops.cube_sync_block_wait(
                             _sync_ops.PIPE.S, HEAD_CONSUMED_EVENT, mode=2
                         )
-                head_weight = wkb[head, None, None].view((reduction, KV_ELEMENTS))
-                if dsl.const_expr(publish_heads and not token_major_output):
-                    output_heads = q.view((N, rows, KV_ELEMENTS))
-                else:
-                    output_heads = permute(q.view((rows, N, q.shape[1])), (1, 0, 2))
-                # Keep the token stride, including other heads and the RoPE tail.
-                head_output = output_heads[head, None, 0:KV_ELEMENTS]
+                head_weight, head_output = self.head_weight_and_output(
+                    wkb, q, head, N, rows, reduction, publish_heads, token_major_output
+                )
                 copy(
                     make_tensor_view(
                         b_l1.next_write(),
@@ -1162,18 +1359,14 @@ class _WkbProjection:
                     )
                     for k_tile in range(reduction // WKB_C2V_REDUCTION):
                         if dsl.const_expr(nope_l1 is None):
-                            copy(
-                                a_l1.next_write(),
-                                tile_slice(
-                                    input_tokens,
-                                    (self.tile_rows, WKB_C2V_REDUCTION),
-                                    (
-                                        row_tile,
-                                        head * (reduction // WKB_C2V_REDUCTION)
-                                        + k_tile,
-                                    ),
-                                ),
-                                plan=load_engine,
+                            self.load_wkb_activation_tile(
+                                a_l1,
+                                input_tokens,
+                                row_tile,
+                                head,
+                                reduction,
+                                k_tile,
+                                load_engine,
                             )
                         a_write = make_tensor_view(
                             a_l0.next_write(),
@@ -1258,28 +1451,7 @@ class _WkbProjection:
         reduction = self.reduction
         rows = q_nope.shape[0] // N
         row_tiles = (rows + self.tile_rows - 1) // self.tile_rows
-        a_l1 = ring_buffer(
-            MemLoc.L1, (self.tile_rows, WKB_C2V_REDUCTION), dtypes.bfloat16, depth=2
-        )
-        b_l1 = ring_buffer(
-            MemLoc.L1, (WKB_C2V_REDUCTION, self.tile_columns), dtypes.bfloat16, depth=2
-        )
-        a_l0 = ring_buffer(
-            MemLoc.L0A, (self.tile_rows, WKB_C2V_REDUCTION), dtypes.bfloat16, depth=2
-        )
-        b_l0 = ring_buffer(
-            MemLoc.L0B,
-            (WKB_C2V_REDUCTION, self.tile_columns),
-            dtypes.bfloat16,
-            depth=2,
-            data_format="zn",
-        )
-        c_l0 = ring_buffer(
-            MemLoc.L0C,
-            (self.tile_rows, self.tile_columns),
-            dtypes.float32,
-            depth=2 if self.tile_rows <= WKB_C2V_MAX_ROWS else 1,
-        )
+        a_l1, b_l1, a_l0, b_l0, c_l0 = self.make_direct_buffers(WKB_C2V_REDUCTION)
         load_engine = copy_plan(format_transform="nd2nz")
         input_tokens = q_nope.view((rows, N * reduction))
         published_heads = 0
@@ -1291,27 +1463,12 @@ class _WkbProjection:
                 row_tile = task // N
                 head = task % N
                 # Earlier Cast completions were consumed by the WQB credit window.
-                if dsl.const_expr(publish_heads):
-                    if published_heads >= HEAD_PIPELINE_DEPTH:
-                        _sync_ops.cube_sync_block_wait(
-                            _sync_ops.PIPE.S, HEAD_CONSUMED_EVENT, mode=2
-                        )
-                    if dsl.const_expr(not input_prepared):
-                        _sync_ops.cube_sync_block_wait(
-                            _sync_ops.PIPE.S, PREPARE_READY_EVENT, mode=2
-                        )
-                else:
-                    if task + HEAD_PIPELINE_DEPTH * get_block_num() >= N * row_tiles:
-                        _sync_ops.cube_sync_block_wait(
-                            _sync_ops.PIPE.S, HEAD_CONSUMED_EVENT, mode=2
-                        )
-                head_weight = wkb[head, None, None].view((reduction, KV_ELEMENTS))
-                if dsl.const_expr(publish_heads and not token_major_output):
-                    output_heads = q.view((N, rows, KV_ELEMENTS))
-                else:
-                    output_heads = permute(q.view((rows, N, q.shape[1])), (1, 0, 2))
-                # Keep the token stride, including other heads and the RoPE tail.
-                head_output = output_heads[head, None, 0:KV_ELEMENTS]
+                self.wait_head_credit(
+                    publish_heads, input_prepared, published_heads, task, N, row_tiles
+                )
+                head_weight, head_output = self.head_weight_and_output(
+                    wkb, q, head, N, rows, reduction, publish_heads, token_major_output
+                )
                 for column_tile in range(KV_ELEMENTS // self.tile_columns):
                     output_tile = tile_slice(
                         head_output,
@@ -1323,17 +1480,14 @@ class _WkbProjection:
                         c_l0, output_tile.shape[0], self.tile_columns
                     )
                     for k_tile in range(reduction // WKB_C2V_REDUCTION):
-                        copy(
-                            a_l1.next_write(),
-                            tile_slice(
-                                input_tokens,
-                                (self.tile_rows, WKB_C2V_REDUCTION),
-                                (
-                                    row_tile,
-                                    head * (reduction // WKB_C2V_REDUCTION) + k_tile,
-                                ),
-                            ),
-                            plan=load_engine,
+                        self.load_wkb_activation_tile(
+                            a_l1,
+                            input_tokens,
+                            row_tile,
+                            head,
+                            reduction,
+                            k_tile,
+                            load_engine,
                         )
                         copy(
                             b_l1.next_write(),
@@ -1345,22 +1499,8 @@ class _WkbProjection:
                             plan=load_engine,
                             l2_cache_ctl=WKB_WEIGHT_L2_CACHE_CTL,
                         )
-                        copy(
-                            make_tensor_view(
-                                a_l0.next_write(),
-                                shape=(output_tile.shape[0], WKB_C2V_REDUCTION),
-                            ),
-                            a_l1.next_read(),
-                        )
-                        copy(b_l0.next_write(), b_l1.next_read(), transpose=True)
-                        matmul(
-                            acc_slot,
-                            make_tensor_view(
-                                a_l0.next_read(),
-                                shape=(output_tile.shape[0], WKB_C2V_REDUCTION),
-                            ),
-                            b_l0.next_read(),
-                            init=k_tile == 0,
+                        self.multiply_direct_wkb_tile(
+                            a_l1, a_l0, output_tile, b_l0, b_l1, acc_slot, k_tile
                         )
                     c_l0.next_read()
                     copy(output_tile, acc)
@@ -1393,28 +1533,7 @@ class _WkbProjection:
         reduction = self.reduction
         rows = q_nope.shape[0] // N
         row_tiles = (rows + self.tile_rows - 1) // self.tile_rows
-        a_l1 = ring_buffer(
-            MemLoc.L1, (self.tile_rows, WKB_C2V_REDUCTION), dtypes.bfloat16, depth=2
-        )
-        b_l1 = ring_buffer(
-            MemLoc.L1, (reduction, self.tile_columns), dtypes.bfloat16, depth=2
-        )
-        a_l0 = ring_buffer(
-            MemLoc.L0A, (self.tile_rows, WKB_C2V_REDUCTION), dtypes.bfloat16, depth=2
-        )
-        b_l0 = ring_buffer(
-            MemLoc.L0B,
-            (WKB_C2V_REDUCTION, self.tile_columns),
-            dtypes.bfloat16,
-            depth=2,
-            data_format="zn",
-        )
-        c_l0 = ring_buffer(
-            MemLoc.L0C,
-            (self.tile_rows, self.tile_columns),
-            dtypes.float32,
-            depth=2 if self.tile_rows <= WKB_C2V_MAX_ROWS else 1,
-        )
+        a_l1, b_l1, a_l0, b_l0, c_l0 = self.make_direct_buffers(reduction)
         load_engine = copy_plan(format_transform="nd2nz")
         input_tokens = q_nope.view((rows, N * reduction))
         published_heads = 0
@@ -1426,20 +1545,9 @@ class _WkbProjection:
                 row_tile = task // N
                 head = task % N
                 # Earlier Cast completions were consumed by the WQB credit window.
-                if dsl.const_expr(publish_heads):
-                    if published_heads >= HEAD_PIPELINE_DEPTH:
-                        _sync_ops.cube_sync_block_wait(
-                            _sync_ops.PIPE.S, HEAD_CONSUMED_EVENT, mode=2
-                        )
-                    if dsl.const_expr(not input_prepared):
-                        _sync_ops.cube_sync_block_wait(
-                            _sync_ops.PIPE.S, PREPARE_READY_EVENT, mode=2
-                        )
-                else:
-                    if task + HEAD_PIPELINE_DEPTH * get_block_num() >= N * row_tiles:
-                        _sync_ops.cube_sync_block_wait(
-                            _sync_ops.PIPE.S, HEAD_CONSUMED_EVENT, mode=2
-                        )
+                self.wait_head_credit(
+                    publish_heads, input_prepared, published_heads, task, N, row_tiles
+                )
                 head_weight = wkb[head, None, None].view((reduction, KV_ELEMENTS))
                 if dsl.const_expr(publish_heads):
                     output_heads = q.view((N, rows, KV_ELEMENTS))
@@ -1470,17 +1578,14 @@ class _WkbProjection:
                     )
                     resident_b = b_l1.next_read()
                     for k_tile in range(reduction // WKB_C2V_REDUCTION):
-                        copy(
-                            a_l1.next_write(),
-                            tile_slice(
-                                input_tokens,
-                                (self.tile_rows, WKB_C2V_REDUCTION),
-                                (
-                                    row_tile,
-                                    head * (reduction // WKB_C2V_REDUCTION) + k_tile,
-                                ),
-                            ),
-                            plan=load_engine,
+                        self.load_wkb_activation_tile(
+                            a_l1,
+                            input_tokens,
+                            row_tile,
+                            head,
+                            reduction,
+                            k_tile,
+                            load_engine,
                         )
                         copy(
                             make_tensor_view(
@@ -1572,14 +1677,14 @@ class _WkbProjection:
             )
             acc_slot, acc = accumulator(c_l0, output_tile.shape[0], WKB_C2V_COLUMNS)
             for k_tile in range(reduction // WKB_C2V_REDUCTION):
-                copy(
-                    a_l1.next_write(),
-                    tile_slice(
-                        input_tokens,
-                        (self.tile_rows, WKB_C2V_REDUCTION),
-                        (row_tile, head * (reduction // WKB_C2V_REDUCTION) + k_tile),
-                    ),
-                    plan=load_engine,
+                self.load_wkb_activation_tile(
+                    a_l1,
+                    input_tokens,
+                    row_tile,
+                    head,
+                    reduction,
+                    k_tile,
+                    load_engine,
                 )
                 copy(
                     b_l1.next_write(),
@@ -1591,22 +1696,8 @@ class _WkbProjection:
                     plan=load_engine,
                     l2_cache_ctl=WKB_WEIGHT_L2_CACHE_CTL,
                 )
-                copy(
-                    make_tensor_view(
-                        a_l0.next_write(),
-                        shape=(output_tile.shape[0], WKB_C2V_REDUCTION),
-                    ),
-                    a_l1.next_read(),
-                )
-                copy(b_l0.next_write(), b_l1.next_read(), transpose=True)
-                matmul(
-                    acc_slot,
-                    make_tensor_view(
-                        a_l0.next_read(),
-                        shape=(output_tile.shape[0], WKB_C2V_REDUCTION),
-                    ),
-                    b_l0.next_read(),
-                    init=k_tile == 0,
+                self.multiply_direct_wkb_tile(
+                    a_l1, a_l0, output_tile, b_l0, b_l1, acc_slot, k_tile
                 )
             c_l0.next_read()
             copy(c_to_v.next_write(), acc, plan=split_engine)
@@ -1619,19 +1710,8 @@ class _WkbProjection:
                 for offset in range(
                     0, vector_rows * WKB_C2V_COLUMNS, VECTOR_FLOAT_ELEMENTS
                 ):
-                    encoded = rr.vcast(
-                        rr.vload(values, offset),
-                        dtypes.bfloat16,
-                        mask=cast_mask,
-                        rounding=rr.RoundingMode.RN,
-                        reg_layout=RegLayout.ZERO,
-                    )
-                    rr.vstore_pack(
-                        result,
-                        offset,
-                        encoded,
-                        cast_mask,
-                        pack_mode=rr.PackMode.B32_TO_B16,
+                    __encoded = store_bf16_rounded_zero_layout(
+                        result, offset, rr.vload(values, offset), cast_mask, cast_mask
                     )
             copy(output_tile, result, plan=split_engine, part_id=get_subblock_id())
         if dsl.const_expr(self.suspend_hif8_saturation):
@@ -1639,6 +1719,26 @@ class _WkbProjection:
 
 
 class WqbStripeProjection:
+    @jit
+    def load_packed_stripe_scale(self, sb_l1, packed_width, packed_scales, stripe):
+        scale_target = make_tensor_view(
+            sb_l1.next_write_raw(),
+            shape=(STRIPE_COLUMNS // NZ_COLUMNS, packed_width),
+            data_format="nd",
+        )
+        copy(
+            scale_target,
+            tile_slice(
+                packed_scales,
+                dsl.make_tiler(
+                    (STRIPE_COLUMNS // NZ_COLUMNS, packed_width),
+                    alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
+                ),
+                (stripe, 0),
+            ),
+        )
+        return scale_target
+
     def __init__(self, tile_rows, ready_event, grid_event):
         self.tile_rows = tile_rows
         self.ready_event = ready_event
@@ -1734,21 +1834,8 @@ class WqbStripeProjection:
                 ),
                 plan=weight_engine,
             )
-            scale_target = make_tensor_view(
-                sb_l1.next_write_raw(),
-                shape=(STRIPE_COLUMNS // NZ_COLUMNS, packed_width),
-                data_format="nd",
-            )
-            copy(
-                scale_target,
-                tile_slice(
-                    packed_scales,
-                    dsl.make_tiler(
-                        (STRIPE_COLUMNS // NZ_COLUMNS, packed_width),
-                        alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
-                    ),
-                    (stripe, 0),
-                ),
+            _scale_target = self.load_packed_stripe_scale(
+                sb_l1, packed_width, packed_scales, stripe
             )
         # All launch blocks must participate, including blocks with no stripes.
         _sync_ops.cube_sync_block_wait(_sync_ops.PIPE.S, self.ready_event, mode=2)
@@ -1815,21 +1902,8 @@ class WqbStripeProjection:
                 plan=scale_engine,
             )
             if task != get_block_idx():
-                scale_target = make_tensor_view(
-                    sb_l1.next_write_raw(),
-                    shape=(STRIPE_COLUMNS // NZ_COLUMNS, packed_width),
-                    data_format="nd",
-                )
-                copy(
-                    scale_target,
-                    tile_slice(
-                        packed_scales,
-                        dsl.make_tiler(
-                            (STRIPE_COLUMNS // NZ_COLUMNS, packed_width),
-                            alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
-                        ),
-                        (stripe, 0),
-                    ),
+                _scale_target = self.load_packed_stripe_scale(
+                    sb_l1, packed_width, packed_scales, stripe
                 )
             sa_full = sa_l1.next_read()
             sb_full = sb_l1.next_read()
@@ -2064,6 +2138,57 @@ class WqbStripeProjection:
 
 
 class WqbCompactHeadProjection(WqbStripeProjection):
+    @jit
+    def load_stripe_weight_scale(
+        self,
+        sb_l1,
+        packed_scales,
+        weight_scale,
+        stripe,
+        packed_width,
+        reduction,
+        weight_scale_engine,
+    ):
+        if dsl.const_expr(self.weight_is_nz):
+            scale_target = make_tensor_view(
+                sb_l1.next_write_raw(),
+                shape=(self.stripe_columns // NZ_COLUMNS, packed_width),
+                data_format="nd",
+            )
+            copy(
+                scale_target,
+                tile_slice(
+                    packed_scales,
+                    dsl.make_tiler(
+                        (self.stripe_columns // NZ_COLUMNS, packed_width),
+                        alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
+                    ),
+                    (stripe, 0),
+                ),
+            )
+        else:
+            copy(
+                scale_width_view(
+                    sb_l1.next_write(),
+                    reduction // MX_GROUP,
+                    self.scale_capacity,
+                    False,
+                ),
+                tile_slice(
+                    weight_scale,
+                    dsl.make_tiler(
+                        (
+                            self.stripe_columns,
+                            reduction // (MX_GROUP * SCALE_PAIR),
+                            SCALE_PAIR,
+                        ),
+                        alignment=(self.stripe_columns, SCALE_PAIR, SCALE_PAIR),
+                    ),
+                    (stripe, 0, 0),
+                ),
+                plan=weight_scale_engine,
+            )
+
     def __init__(
         self,
         tile_rows,
@@ -2165,6 +2290,7 @@ class WqbCompactHeadProjection(WqbStripeProjection):
         weight_scale_engine = copy_plan(format_transform="mx_scale_bdn")
         scale_engine = copy_plan(format_transform="mx_scale_and")
         packed_width = reduction // (MX_GROUP * SCALE_PAIR) * NZ_COLUMNS * SCALE_PAIR
+        packed_scales = None
         if dsl.const_expr(self.weight_is_nz):
             packed_scales = weight_scale.view(
                 (
@@ -2189,45 +2315,15 @@ class WqbCompactHeadProjection(WqbStripeProjection):
                 ),
                 plan=weight_engine,
             )
-            if dsl.const_expr(self.weight_is_nz):
-                scale_target = make_tensor_view(
-                    sb_l1.next_write_raw(),
-                    shape=(self.stripe_columns // NZ_COLUMNS, packed_width),
-                    data_format="nd",
-                )
-                copy(
-                    scale_target,
-                    tile_slice(
-                        packed_scales,
-                        dsl.make_tiler(
-                            (self.stripe_columns // NZ_COLUMNS, packed_width),
-                            alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
-                        ),
-                        (stripe, 0),
-                    ),
-                )
-            else:
-                copy(
-                    scale_width_view(
-                        sb_l1.next_write(),
-                        reduction // MX_GROUP,
-                        self.scale_capacity,
-                        False,
-                    ),
-                    tile_slice(
-                        weight_scale,
-                        dsl.make_tiler(
-                            (
-                                self.stripe_columns,
-                                reduction // (MX_GROUP * SCALE_PAIR),
-                                SCALE_PAIR,
-                            ),
-                            alignment=(self.stripe_columns, SCALE_PAIR, SCALE_PAIR),
-                        ),
-                        (stripe, 0, 0),
-                    ),
-                    plan=weight_scale_engine,
-                )
+            self.load_stripe_weight_scale(
+                sb_l1,
+                packed_scales,
+                weight_scale,
+                stripe,
+                packed_width,
+                reduction,
+                weight_scale_engine,
+            )
         # All launch blocks must participate, including blocks with no stripes.
         _sync_ops.cube_sync_block_wait(_sync_ops.PIPE.S, self.ready_event, mode=2)
         _sync_ops.cube_sync_block_arrive(
@@ -2291,45 +2387,15 @@ class WqbCompactHeadProjection(WqbStripeProjection):
                 )
             resident_row = row_tile
             if task != get_block_idx():
-                if dsl.const_expr(self.weight_is_nz):
-                    scale_target = make_tensor_view(
-                        sb_l1.next_write_raw(),
-                        shape=(self.stripe_columns // NZ_COLUMNS, packed_width),
-                        data_format="nd",
-                    )
-                    copy(
-                        scale_target,
-                        tile_slice(
-                            packed_scales,
-                            dsl.make_tiler(
-                                (self.stripe_columns // NZ_COLUMNS, packed_width),
-                                alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
-                            ),
-                            (stripe, 0),
-                        ),
-                    )
-                else:
-                    copy(
-                        scale_width_view(
-                            sb_l1.next_write(),
-                            reduction // MX_GROUP,
-                            self.scale_capacity,
-                            False,
-                        ),
-                        tile_slice(
-                            weight_scale,
-                            dsl.make_tiler(
-                                (
-                                    self.stripe_columns,
-                                    reduction // (MX_GROUP * SCALE_PAIR),
-                                    SCALE_PAIR,
-                                ),
-                                alignment=(self.stripe_columns, SCALE_PAIR, SCALE_PAIR),
-                            ),
-                            (stripe, 0, 0),
-                        ),
-                        plan=weight_scale_engine,
-                    )
+                self.load_stripe_weight_scale(
+                    sb_l1,
+                    packed_scales,
+                    weight_scale,
+                    stripe,
+                    packed_width,
+                    reduction,
+                    weight_scale_engine,
+                )
             sa_full = sa_l1.next_read()
             sb_full = sb_l1.next_read()
             for panel in range(panels + 1):
@@ -2524,6 +2590,357 @@ class WqbCompactHeadProjection(WqbStripeProjection):
 
 
 class _ProjectionGeometry:
+    @jit
+    def make_activation_l1_ring(self, dtype):
+        a_l1 = ring_buffer(
+            MemLoc.L1,
+            (self.tile_rows, self.tile_reduction),
+            dtype,
+            depth=2,
+            data_format="nz",
+        )
+        return a_l1
+
+    @jit
+    def make_weight_l1_ring(self, dtype):
+        b_l1 = ring_buffer(
+            MemLoc.L1,
+            (self.tile_columns, self.tile_reduction),
+            dtype,
+            depth=3 if self.weight_lookahead else 2,
+            data_format="nz",
+            transpose_storage=self.weight_is_nz,
+        )
+        return b_l1
+
+    @jit
+    def make_projection_cube_rings(self, cube_dtype, activation_depth):
+        a_l0 = ring_buffer(
+            MemLoc.L0A,
+            (self.tile_rows, self.l0_reduction),
+            cube_dtype,
+            depth=activation_depth,
+            data_format="nz",
+        )
+        b_l0_depth = 1 if self.tile_columns * self.l0_reduction > 32768 else 2
+        b_l0 = ring_buffer(
+            MemLoc.L0B,
+            (self.tile_columns, self.l0_reduction),
+            cube_dtype,
+            depth=b_l0_depth,
+            data_format="nz",
+        )
+        c_l0 = ring_buffer(
+            MemLoc.L0C, (self.tile_rows, self.tile_columns), dtypes.float32, depth=1
+        )
+        return a_l0, b_l0, c_l0
+
+    @jit
+    def load_activation_scale_tile(
+        self, scale_ring, scales, rows, row_alignment, reduction, row_tile, engine
+    ):
+        copy(
+            scale_ring.next_write()[None, 0 : reduction // MX_GROUP_ELEMENTS],
+            tile_slice(
+                scales,
+                dsl.make_tiler(
+                    (rows, reduction // 64, MX_SCALE_PAIR),
+                    alignment=(row_alignment, MX_SCALE_PAIR, MX_SCALE_PAIR),
+                ),
+                (row_tile, 0, 0),
+            ),
+            plan=engine,
+        )
+
+    @jit
+    def load_hif_activation_tile(self, a_l0, a, l0_tile):
+        copy(
+            a_l0.next_write(),
+            tile_slice(
+                make_tensor_view(a, dtype=dtypes.hifloat8),
+                (self.tile_rows, self.l0_reduction),
+                (0, l0_tile),
+            ),
+        )
+
+    @jit
+    def load_hif_weight_tile(self, b_l0, b, l0_tile):
+        copy(
+            make_tensor_view(
+                b_l0.next_write(),
+                shape=(self.tile_columns, self.l0_reduction),
+                data_format="nz",
+            ),
+            tile_slice(
+                make_tensor_view(b, dtype=dtypes.hifloat8),
+                (self.tile_columns, self.l0_reduction),
+                (0, l0_tile),
+            ),
+        )
+
+    @jit
+    def prefetch_deferred_qr_weights(
+        self,
+        defer_qr,
+        core_begin,
+        task_count,
+        tasks_per_row,
+        b_l1,
+        weight_input,
+        b_engine,
+    ):
+        if defer_qr:
+            if get_block_idx() - core_begin < task_count:
+                first_col = (get_block_idx() - core_begin) % tasks_per_row
+                copy(
+                    b_l1.next_write(),
+                    weight_tile(
+                        weight_input,
+                        (self.tile_columns, self.tile_reduction),
+                        (first_col, 0),
+                        self.weight_is_nz,
+                    ),
+                    plan=b_engine,
+                )
+            wait_qr_for_wqb()
+
+    @jit
+    def prefetch_mx_weights_before_join(
+        self,
+        task_count,
+        tasks_per_row,
+        b_l1,
+        weight_input,
+        b_engine,
+        sb_l1,
+        descale_weight,
+        reduction,
+        columns,
+        sb_engine,
+    ):
+        if dsl.const_expr(self.join_after_prefetch):
+            if get_block_idx() < task_count:
+                col_tile = get_block_idx() % tasks_per_row
+                copy(
+                    b_l1.next_write(),
+                    weight_tile(
+                        weight_input,
+                        (self.tile_columns, self.tile_reduction),
+                        (col_tile, 0),
+                        self.weight_is_nz,
+                    ),
+                    plan=b_engine,
+                )
+                self.load_weight_descale(
+                    sb_l1,
+                    descale_weight,
+                    reduction,
+                    columns,
+                    col_tile,
+                    sb_engine,
+                )
+            wait_qr_for_wqb()
+
+    @jit
+    def multiply_projection_tile(self, acc, a_l0, b_l0, initialize):
+        matmul(
+            acc,
+            a_l0.next_read(),
+            make_tensor_view(
+                b_l0.next_read(),
+                shape=(self.tile_columns, self.l0_reduction),
+                data_format="nz",
+            ),
+            init=initialize,
+            mx_mode=self.w_qr_quant_mode == 1,
+        )
+
+    @jit
+    def make_mx_scale_rings(self, reduction):
+        groups = MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS
+        max_groups = groups
+        if dsl.const_expr(self.weight_is_nz):
+            groups = reduction // MX_GROUP_ELEMENTS
+            max_groups = (self.reduction or MAX_REDUCTION_ELEMENTS) // MX_GROUP_ELEMENTS
+        return mx_scale_rings(
+            self.tile_rows,
+            self.tile_rows,
+            self.tile_columns,
+            groups,
+            max_groups,
+            self.weight_is_nz,
+        )
+
+    @jit
+    def multiply_wkb_bf16_tile(self, wkb_acc_slot, a_l0, valid_rows, b_l0, k_tile):
+        matmul(
+            wkb_acc_slot,
+            make_tensor_view(
+                make_tensor_view(
+                    a_l0.next_read(),
+                    dtype=dtypes.bfloat16,
+                    shape=(self.tile_rows, WKB_C2V_REDUCTION),
+                    data_format="nd",
+                ),
+                shape=(valid_rows, WKB_C2V_REDUCTION),
+                data_format="nz",
+            ),
+            make_tensor_view(
+                b_l0.next_read(),
+                dtype=dtypes.bfloat16,
+                shape=(WKB_C2V_REDUCTION, WKB_C2V_COLUMNS),
+                data_format="zn",
+            ),
+            init=k_tile == 0,
+        )
+
+    @jit
+    def prefetch_weight_panel(
+        self,
+        defer_qr,
+        task,
+        core_begin,
+        reduction_tile,
+        b_l1,
+        weight_input,
+        col_tile,
+        b_engine,
+    ):
+        if dsl.const_expr(self.w_qr_quant_mode == 2):
+            if (
+                not defer_qr
+                or task != get_block_idx() - core_begin
+                or reduction_tile != 0
+            ):
+                copy(
+                    b_l1.next_write(),
+                    weight_tile(
+                        weight_input,
+                        (self.tile_columns, self.tile_reduction),
+                        (col_tile, reduction_tile),
+                        self.weight_is_nz,
+                    ),
+                    plan=b_engine,
+                )
+        else:
+            if (
+                not self.join_after_prefetch
+                or task != get_block_idx()
+                or reduction_tile != 0
+            ):
+                copy(
+                    b_l1.next_write(),
+                    weight_tile(
+                        weight_input,
+                        (self.tile_columns, self.tile_reduction),
+                        (col_tile, reduction_tile),
+                        self.weight_is_nz,
+                    ),
+                    plan=b_engine,
+                )
+
+    @jit
+    def load_mx_weight_panel_operand(self, b_l0, b, sb_full, reduction_tile):
+        copy(
+            make_tensor_view(
+                b_l0.next_write(),
+                shape=(self.tile_columns, self.l0_reduction),
+                data_format="nz",
+            ),
+            b,
+            mx_scale=tile_slice(
+                sb_full,
+                (
+                    self.tile_reduction // MX_GROUP_ELEMENTS,
+                    self.tile_columns,
+                ),
+                (reduction_tile - 1, 0),
+            ),
+        )
+
+    @jit
+    def load_mx_weight_operand(self, b_l0, b, l0_tile, sb_full, scale_tile):
+        copy(
+            make_tensor_view(
+                b_l0.next_write(),
+                shape=(self.tile_columns, self.l0_reduction),
+                data_format="nz",
+            ),
+            tile_slice(
+                b,
+                (self.tile_columns, self.l0_reduction),
+                (0, l0_tile),
+            ),
+            mx_scale=tile_slice(
+                sb_full,
+                (
+                    self.l0_reduction // MX_GROUP_ELEMENTS,
+                    self.tile_columns,
+                ),
+                (scale_tile, 0),
+            ),
+        )
+
+    @jit
+    def load_mx_activation_operand(self, a_l0, a, l0_tile, sa_full, scale_tile):
+        copy(
+            a_l0.next_write(),
+            tile_slice(
+                a,
+                (self.tile_rows, self.l0_reduction),
+                (0, l0_tile),
+            ),
+            mx_scale=tile_slice(
+                sa_full,
+                (
+                    self.tile_rows,
+                    self.l0_reduction // MX_GROUP_ELEMENTS,
+                ),
+                (0, scale_tile),
+            ),
+        )
+
+    @jit
+    def load_weight_descale(
+        self, sb_l1, descale_weight, reduction, columns, col_tile, sb_engine
+    ):
+        if dsl.const_expr(self.descale_weight_is_nz):
+            packed_width = reduction // 64 * NZ_SCALE_COLUMNS * MX_SCALE_PAIR
+            packed_rows = descale_weight.view(
+                (columns // NZ_SCALE_COLUMNS, packed_width)
+            )
+            packed = tile_slice(
+                packed_rows,
+                dsl.make_tiler(
+                    (self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
+                    alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
+                ),
+                (col_tile, 0),
+            )
+            raw_scale_tile = make_tensor_view(
+                sb_l1.next_write_raw(),
+                shape=(self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
+                data_format="nd",
+            )
+            copy(raw_scale_tile, packed.view(dtype=dtypes.uint8))
+        else:
+            copy(
+                sb_l1.next_write()[0 : reduction // MX_GROUP_ELEMENTS, None],
+                tile_slice(
+                    descale_weight,
+                    dsl.make_tiler(
+                        (self.tile_columns, reduction // 64, MX_SCALE_PAIR),
+                        alignment=(
+                            self.tile_columns,
+                            MX_SCALE_PAIR,
+                            MX_SCALE_PAIR,
+                        ),
+                    ),
+                    (col_tile, 0, 0),
+                ),
+                plan=sb_engine,
+            )
+
     def __init__(
         self,
         columns,
@@ -2574,6 +2991,38 @@ class _ProjectionGeometry:
 
 class _Projection(_ProjectionGeometry):
     @jit
+    def prefetch_first_weight_panel(
+        self, first_head, weight_input, b_engine, b_l1, k_l1
+    ):
+        col_tile = first_head
+        copy(
+            b_l1.next_write(),
+            weight_tile(
+                weight_input,
+                (self.tile_columns, k_l1),
+                (col_tile, 0),
+                self.weight_is_nz,
+            ),
+            plan=b_engine,
+        )
+        return col_tile
+
+    @jit
+    def load_hif_operands(self, a, a_l0, b, b_l0):
+        copy(
+            a_l0.next_write(),
+            make_tensor_view(a, dtype=dtypes.hifloat8),
+        )
+        copy(
+            make_tensor_view(
+                b_l0.next_write(),
+                shape=(self.tile_columns, self.l0_reduction),
+                data_format="nz",
+            ),
+            make_tensor_view(b, dtype=dtypes.hifloat8),
+        )
+
+    @jit
     def run(
         self,
         activation: Tensor,
@@ -2614,86 +3063,13 @@ class _Projection(_ProjectionGeometry):
                 data_format="nz",
             )
         else:
-            a_l1 = ring_buffer(
-                MemLoc.L1,
-                (self.tile_rows, self.tile_reduction),
-                dtype,
-                depth=2,
-                data_format="nz",
-            )
-        b_l1 = ring_buffer(
-            MemLoc.L1,
-            (self.tile_columns, self.tile_reduction),
-            dtype,
-            depth=3 if self.weight_lookahead else 2,
-            data_format="nz",
-            transpose_storage=self.weight_is_nz,
-        )
+            a_l1 = self.make_activation_l1_ring(dtype)
+        b_l1 = self.make_weight_l1_ring(dtype)
         cube_dtype = dtypes.float8_e4m3fn
         if dsl.const_expr(self.w_qr_quant_mode == 2):
             cube_dtype = dtypes.hifloat8
-        a_l0 = ring_buffer(
-            MemLoc.L0A,
-            (self.tile_rows, self.l0_reduction),
-            cube_dtype,
-            depth=2,
-            data_format="nz",
-        )
-        b_l0_depth = 1 if self.tile_columns * self.l0_reduction > 32768 else 2
-        b_l0 = ring_buffer(
-            MemLoc.L0B,
-            (self.tile_columns, self.l0_reduction),
-            cube_dtype,
-            depth=b_l0_depth,
-            data_format="nz",
-        )
-        c_l0 = ring_buffer(
-            MemLoc.L0C, (self.tile_rows, self.tile_columns), dtypes.float32, depth=1
-        )
-        if dsl.const_expr(self.weight_is_nz):
-            sa_l1 = ring_buffer(
-                MemLoc.L1,
-                (self.tile_rows, reduction // MX_GROUP_ELEMENTS),
-                dtypes.float8_e8m0,
-                depth=1,
-                capacity=(
-                    self.tile_rows,
-                    (self.reduction or MAX_REDUCTION_ELEMENTS) // MX_GROUP_ELEMENTS,
-                ),
-                data_format="zn",
-            )
-            sb_l1 = ring_buffer(
-                MemLoc.L1,
-                (reduction // MX_GROUP_ELEMENTS, self.tile_columns),
-                dtypes.float8_e8m0,
-                depth=1,
-                capacity=(
-                    (self.reduction or MAX_REDUCTION_ELEMENTS) // MX_GROUP_ELEMENTS,
-                    self.tile_columns,
-                ),
-                data_format="nz",
-                raw_bytes=True,
-            )
-        else:
-            sa_l1 = ring_buffer(
-                MemLoc.L1,
-                (self.tile_rows, MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS),
-                dtypes.float8_e8m0,
-                depth=1,
-                data_format="zn",
-                capacity=(self.tile_rows, MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS),
-            )
-            sb_l1 = ring_buffer(
-                MemLoc.L1,
-                (MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS, self.tile_columns),
-                dtypes.float8_e8m0,
-                depth=1,
-                data_format="nz",
-                capacity=(
-                    MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS,
-                    self.tile_columns,
-                ),
-            )
+        a_l0, b_l0, c_l0 = self.make_projection_cube_rings(cube_dtype, 2)
+        sa_l1, sb_l1 = self.make_mx_scale_rings(reduction)
         sa_engine = copy_plan(format_transform="mx_scale_and")
         sb_engine = copy_plan(format_transform="mx_scale_bdn")
         nd_engine = copy_plan(format_transform="nd2nz")
@@ -2734,42 +3110,14 @@ class _Projection(_ProjectionGeometry):
                     ),
                     plan=b_engine,
                 )
-                if dsl.const_expr(self.descale_weight_is_nz):
-                    packed_width = reduction // 64 * NZ_SCALE_COLUMNS * MX_SCALE_PAIR
-                    packed_rows = descale_weight.view(
-                        (columns // NZ_SCALE_COLUMNS, packed_width)
-                    )
-                    packed = tile_slice(
-                        packed_rows,
-                        dsl.make_tiler(
-                            (self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                            alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
-                        ),
-                        (col_tile, 0),
-                    )
-                    raw_scale_tile = make_tensor_view(
-                        sb_l1.next_write_raw(),
-                        shape=(self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                        data_format="nd",
-                    )
-                    copy(raw_scale_tile, packed.view(dtype=dtypes.uint8))
-                else:
-                    copy(
-                        sb_l1.next_write()[0 : reduction // MX_GROUP_ELEMENTS, None],
-                        tile_slice(
-                            descale_weight,
-                            dsl.make_tiler(
-                                (self.tile_columns, reduction // 64, MX_SCALE_PAIR),
-                                alignment=(
-                                    self.tile_columns,
-                                    MX_SCALE_PAIR,
-                                    MX_SCALE_PAIR,
-                                ),
-                            ),
-                            (col_tile, 0, 0),
-                        ),
-                        plan=sb_engine,
-                    )
+                self.load_weight_descale(
+                    sb_l1,
+                    descale_weight,
+                    reduction,
+                    columns,
+                    col_tile,
+                    sb_engine,
+                )
             wait_qr_for_wqb()
         if dsl.const_expr(self.hif_c2v):
             split_engine = copy_plan(split_axis=0)
@@ -2800,59 +3148,24 @@ class _Projection(_ProjectionGeometry):
                 resident_row = row_tile
             acc = c_l0.next_write()
             if dsl.const_expr(self.w_qr_quant_mode == 1):
-                copy(
-                    sa_l1.next_write()[None, 0 : reduction // MX_GROUP_ELEMENTS],
-                    tile_slice(
-                        descale_activation,
-                        dsl.make_tiler(
-                            (self.tile_rows, reduction // 64, MX_SCALE_PAIR),
-                            alignment=(self.tile_rows, MX_SCALE_PAIR, MX_SCALE_PAIR),
-                        ),
-                        (row_tile, 0, 0),
-                    ),
-                    plan=sa_engine,
+                self.load_activation_scale_tile(
+                    sa_l1,
+                    descale_activation,
+                    self.tile_rows,
+                    self.tile_rows,
+                    reduction,
+                    row_tile,
+                    sa_engine,
                 )
                 if not self.join_after_prefetch or task != get_block_idx():
-                    if dsl.const_expr(self.descale_weight_is_nz):
-                        packed_width = (
-                            reduction // 64 * NZ_SCALE_COLUMNS * MX_SCALE_PAIR
-                        )
-                        packed_rows = descale_weight.view(
-                            (columns // NZ_SCALE_COLUMNS, packed_width)
-                        )
-                        packed = tile_slice(
-                            packed_rows,
-                            dsl.make_tiler(
-                                (self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                                alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
-                            ),
-                            (col_tile, 0),
-                        )
-                        raw_scale_tile = make_tensor_view(
-                            sb_l1.next_write_raw(),
-                            shape=(self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                            data_format="nd",
-                        )
-                        copy(raw_scale_tile, packed.view(dtype=dtypes.uint8))
-                    else:
-                        copy(
-                            sb_l1.next_write()[
-                                0 : reduction // MX_GROUP_ELEMENTS, None
-                            ],
-                            tile_slice(
-                                descale_weight,
-                                dsl.make_tiler(
-                                    (self.tile_columns, reduction // 64, MX_SCALE_PAIR),
-                                    alignment=(
-                                        self.tile_columns,
-                                        MX_SCALE_PAIR,
-                                        MX_SCALE_PAIR,
-                                    ),
-                                ),
-                                (col_tile, 0, 0),
-                            ),
-                            plan=sb_engine,
-                        )
+                    self.load_weight_descale(
+                        sb_l1,
+                        descale_weight,
+                        reduction,
+                        columns,
+                        col_tile,
+                        sb_engine,
+                    )
                 sa_full = sa_l1.next_read()
                 sb_full = sb_l1.next_read()
             if dsl.const_expr(self.weight_lookahead):
@@ -2941,21 +3254,8 @@ class _Projection(_ProjectionGeometry):
                                 panel_k // self.l0_reduction
                             ) + l0_tile
                             if dsl.const_expr(self.w_qr_quant_mode == 1):
-                                copy(
-                                    a_l0.next_write(),
-                                    tile_slice(
-                                        a,
-                                        (self.tile_rows, self.l0_reduction),
-                                        (0, l0_tile),
-                                    ),
-                                    mx_scale=tile_slice(
-                                        sa_full,
-                                        (
-                                            self.tile_rows,
-                                            self.l0_reduction // MX_GROUP_ELEMENTS,
-                                        ),
-                                        (0, scale_tile),
-                                    ),
+                                self.load_mx_activation_operand(
+                                    a_l0, a, l0_tile, sa_full, scale_tile
                                 )
                                 copy(
                                     b_l0.next_write(),
@@ -2974,14 +3274,7 @@ class _Projection(_ProjectionGeometry):
                                     ),
                                 )
                             else:
-                                copy(
-                                    a_l0.next_write(),
-                                    tile_slice(
-                                        make_tensor_view(a, dtype=dtypes.hifloat8),
-                                        (self.tile_rows, self.l0_reduction),
-                                        (0, l0_tile),
-                                    ),
-                                )
+                                self.load_hif_activation_tile(a_l0, a, l0_tile)
                                 copy(
                                     b_l0.next_write(),
                                     tile_slice(
@@ -3252,53 +3545,7 @@ class _Projection(_ProjectionGeometry):
         input_tokens = q_nope.view((rows, head_count * wkb_reduction))
         output_heads = permute(q.view((rows, head_count, q.shape[1])), (1, 0, 2))
         if dsl.const_expr(self.w_qr_quant_mode == 1):
-            if dsl.const_expr(self.weight_is_nz):
-                sa_l1 = ring_buffer(
-                    MemLoc.L1,
-                    (self.tile_rows, reduction // MX_GROUP_ELEMENTS),
-                    dtypes.float8_e8m0,
-                    depth=1,
-                    capacity=(
-                        self.tile_rows,
-                        (self.reduction or MAX_REDUCTION_ELEMENTS) // MX_GROUP_ELEMENTS,
-                    ),
-                    data_format="zn",
-                )
-                sb_l1 = ring_buffer(
-                    MemLoc.L1,
-                    (reduction // MX_GROUP_ELEMENTS, self.tile_columns),
-                    dtypes.float8_e8m0,
-                    depth=1,
-                    capacity=(
-                        (self.reduction or MAX_REDUCTION_ELEMENTS) // MX_GROUP_ELEMENTS,
-                        self.tile_columns,
-                    ),
-                    data_format="nz",
-                    raw_bytes=True,
-                )
-            else:
-                sa_l1 = ring_buffer(
-                    MemLoc.L1,
-                    (self.tile_rows, MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS),
-                    dtypes.float8_e8m0,
-                    depth=1,
-                    data_format="zn",
-                    capacity=(
-                        self.tile_rows,
-                        MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS,
-                    ),
-                )
-                sb_l1 = ring_buffer(
-                    MemLoc.L1,
-                    (MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS, self.tile_columns),
-                    dtypes.float8_e8m0,
-                    depth=1,
-                    data_format="nz",
-                    capacity=(
-                        MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS,
-                        self.tile_columns,
-                    ),
-                )
+            sa_l1, sb_l1 = self.make_mx_scale_rings(reduction)
             sa_engine = copy_plan(format_transform="mx_scale_and")
             sb_engine = copy_plan(format_transform="mx_scale_bdn")
         nd_engine = copy_plan(format_transform="nd2nz")
@@ -3311,74 +3558,27 @@ class _Projection(_ProjectionGeometry):
         if core_count > 0:
             task_stride = core_count
         if dsl.const_expr(self.w_qr_quant_mode == 1):
-            if dsl.const_expr(self.join_after_prefetch):
-                if get_block_idx() < task_count:
-                    col_tile = get_block_idx() % tasks_per_row
-                    copy(
-                        b_l1.next_write(),
-                        weight_tile(
-                            weight_input,
-                            (self.tile_columns, self.tile_reduction),
-                            (col_tile, 0),
-                            self.weight_is_nz,
-                        ),
-                        plan=b_engine,
-                    )
-                    if dsl.const_expr(self.descale_weight_is_nz):
-                        packed_width = (
-                            reduction // 64 * NZ_SCALE_COLUMNS * MX_SCALE_PAIR
-                        )
-                        packed_rows = descale_weight.view(
-                            (columns // NZ_SCALE_COLUMNS, packed_width)
-                        )
-                        packed = tile_slice(
-                            packed_rows,
-                            dsl.make_tiler(
-                                (self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                                alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
-                            ),
-                            (col_tile, 0),
-                        )
-                        raw_scale_tile = make_tensor_view(
-                            sb_l1.next_write_raw(),
-                            shape=(self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                            data_format="nd",
-                        )
-                        copy(raw_scale_tile, packed.view(dtype=dtypes.uint8))
-                    else:
-                        copy(
-                            sb_l1.next_write()[
-                                0 : reduction // MX_GROUP_ELEMENTS, None
-                            ],
-                            tile_slice(
-                                descale_weight,
-                                dsl.make_tiler(
-                                    (self.tile_columns, reduction // 64, MX_SCALE_PAIR),
-                                    alignment=(
-                                        self.tile_columns,
-                                        MX_SCALE_PAIR,
-                                        MX_SCALE_PAIR,
-                                    ),
-                                ),
-                                (col_tile, 0, 0),
-                            ),
-                            plan=sb_engine,
-                        )
-                wait_qr_for_wqb()
-        if defer_qr:
-            if get_block_idx() - core_begin < task_count:
-                first_col = (get_block_idx() - core_begin) % tasks_per_row
-                copy(
-                    b_l1.next_write(),
-                    weight_tile(
-                        weight_input,
-                        (self.tile_columns, self.tile_reduction),
-                        (first_col, 0),
-                        self.weight_is_nz,
-                    ),
-                    plan=b_engine,
-                )
-            wait_qr_for_wqb()
+            self.prefetch_mx_weights_before_join(
+                task_count,
+                tasks_per_row,
+                b_l1,
+                weight_input,
+                b_engine,
+                sb_l1,
+                descale_weight,
+                reduction,
+                columns,
+                sb_engine,
+            )
+        self.prefetch_deferred_qr_weights(
+            defer_qr,
+            core_begin,
+            task_count,
+            tasks_per_row,
+            b_l1,
+            weight_input,
+            b_engine,
+        )
         published_heads = 0
         for task in range(get_block_idx() - core_begin, task_count, task_stride):
             if dsl.const_expr(self.head_pipeline):
@@ -3392,59 +3592,24 @@ class _Projection(_ProjectionGeometry):
                 c_l0.next_write(), shape=(self.tile_rows, self.tile_columns)
             )
             if dsl.const_expr(self.w_qr_quant_mode == 1):
-                copy(
-                    sa_l1.next_write()[None, 0 : reduction // MX_GROUP_ELEMENTS],
-                    tile_slice(
-                        descale_activation,
-                        dsl.make_tiler(
-                            (self.tile_rows, reduction // 64, MX_SCALE_PAIR),
-                            alignment=(self.tile_rows, MX_SCALE_PAIR, MX_SCALE_PAIR),
-                        ),
-                        (row_tile, 0, 0),
-                    ),
-                    plan=sa_engine,
+                self.load_activation_scale_tile(
+                    sa_l1,
+                    descale_activation,
+                    self.tile_rows,
+                    self.tile_rows,
+                    reduction,
+                    row_tile,
+                    sa_engine,
                 )
                 if not self.join_after_prefetch or task != get_block_idx():
-                    if dsl.const_expr(self.descale_weight_is_nz):
-                        packed_width = (
-                            reduction // 64 * NZ_SCALE_COLUMNS * MX_SCALE_PAIR
-                        )
-                        packed_rows = descale_weight.view(
-                            (columns // NZ_SCALE_COLUMNS, packed_width)
-                        )
-                        packed = tile_slice(
-                            packed_rows,
-                            dsl.make_tiler(
-                                (self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                                alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
-                            ),
-                            (col_tile, 0),
-                        )
-                        raw_scale_tile = make_tensor_view(
-                            sb_l1.next_write_raw(),
-                            shape=(self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                            data_format="nd",
-                        )
-                        copy(raw_scale_tile, packed.view(dtype=dtypes.uint8))
-                    else:
-                        copy(
-                            sb_l1.next_write()[
-                                0 : reduction // MX_GROUP_ELEMENTS, None
-                            ],
-                            tile_slice(
-                                descale_weight,
-                                dsl.make_tiler(
-                                    (self.tile_columns, reduction // 64, MX_SCALE_PAIR),
-                                    alignment=(
-                                        self.tile_columns,
-                                        MX_SCALE_PAIR,
-                                        MX_SCALE_PAIR,
-                                    ),
-                                ),
-                                (col_tile, 0, 0),
-                            ),
-                            plan=sb_engine,
-                        )
+                    self.load_weight_descale(
+                        sb_l1,
+                        descale_weight,
+                        reduction,
+                        columns,
+                        col_tile,
+                        sb_engine,
+                    )
                 sa_full = sa_l1.next_read()
                 sb_full = sb_l1.next_read()
             for reduction_tile in range(reduction // self.tile_reduction + 1):
@@ -3458,38 +3623,16 @@ class _Projection(_ProjectionGeometry):
                         ),
                         plan=nd_engine,
                     )
-                    if dsl.const_expr(self.w_qr_quant_mode == 2):
-                        if (
-                            not defer_qr
-                            or task != get_block_idx() - core_begin
-                            or reduction_tile != 0
-                        ):
-                            copy(
-                                b_l1.next_write(),
-                                weight_tile(
-                                    weight_input,
-                                    (self.tile_columns, self.tile_reduction),
-                                    (col_tile, reduction_tile),
-                                    self.weight_is_nz,
-                                ),
-                                plan=b_engine,
-                            )
-                    else:
-                        if (
-                            not self.join_after_prefetch
-                            or task != get_block_idx()
-                            or reduction_tile != 0
-                        ):
-                            copy(
-                                b_l1.next_write(),
-                                weight_tile(
-                                    weight_input,
-                                    (self.tile_columns, self.tile_reduction),
-                                    (col_tile, reduction_tile),
-                                    self.weight_is_nz,
-                                ),
-                                plan=b_engine,
-                            )
+                    self.prefetch_weight_panel(
+                        defer_qr,
+                        task,
+                        core_begin,
+                        reduction_tile,
+                        b_l1,
+                        weight_input,
+                        col_tile,
+                        b_engine,
+                    )
                 if reduction_tile > 0:
                     a = a_l1.next_read()
                     b = b_l1.next_read()
@@ -3499,73 +3642,17 @@ class _Projection(_ProjectionGeometry):
                                 self.tile_reduction // self.l0_reduction
                             ) + l0_tile
                             if dsl.const_expr(self.w_qr_quant_mode == 1):
-                                copy(
-                                    a_l0.next_write(),
-                                    tile_slice(
-                                        a,
-                                        (self.tile_rows, self.l0_reduction),
-                                        (0, l0_tile),
-                                    ),
-                                    mx_scale=tile_slice(
-                                        sa_full,
-                                        (
-                                            self.tile_rows,
-                                            self.l0_reduction // MX_GROUP_ELEMENTS,
-                                        ),
-                                        (0, scale_tile),
-                                    ),
+                                self.load_mx_activation_operand(
+                                    a_l0, a, l0_tile, sa_full, scale_tile
                                 )
-                                copy(
-                                    make_tensor_view(
-                                        b_l0.next_write(),
-                                        shape=(self.tile_columns, self.l0_reduction),
-                                        data_format="nz",
-                                    ),
-                                    tile_slice(
-                                        b,
-                                        (self.tile_columns, self.l0_reduction),
-                                        (0, l0_tile),
-                                    ),
-                                    mx_scale=tile_slice(
-                                        sb_full,
-                                        (
-                                            self.l0_reduction // MX_GROUP_ELEMENTS,
-                                            self.tile_columns,
-                                        ),
-                                        (scale_tile, 0),
-                                    ),
+                                self.load_mx_weight_operand(
+                                    b_l0, b, l0_tile, sb_full, scale_tile
                                 )
                             else:
-                                copy(
-                                    a_l0.next_write(),
-                                    tile_slice(
-                                        make_tensor_view(a, dtype=dtypes.hifloat8),
-                                        (self.tile_rows, self.l0_reduction),
-                                        (0, l0_tile),
-                                    ),
-                                )
-                                copy(
-                                    make_tensor_view(
-                                        b_l0.next_write(),
-                                        shape=(self.tile_columns, self.l0_reduction),
-                                        data_format="nz",
-                                    ),
-                                    tile_slice(
-                                        make_tensor_view(b, dtype=dtypes.hifloat8),
-                                        (self.tile_columns, self.l0_reduction),
-                                        (0, l0_tile),
-                                    ),
-                                )
-                            matmul(
-                                acc,
-                                a_l0.next_read(),
-                                make_tensor_view(
-                                    b_l0.next_read(),
-                                    shape=(self.tile_columns, self.l0_reduction),
-                                    data_format="nz",
-                                ),
-                                init=scale_tile == 0,
-                                mx_mode=self.w_qr_quant_mode == 1,
+                                self.load_hif_activation_tile(a_l0, a, l0_tile)
+                                self.load_hif_weight_tile(b_l0, b, l0_tile)
+                            self.multiply_projection_tile(
+                                acc, a_l0, b_l0, scale_tile == 0
                             )
                     else:
                         if dsl.const_expr(self.w_qr_quant_mode == 1):
@@ -3581,45 +3668,13 @@ class _Projection(_ProjectionGeometry):
                                     (0, reduction_tile - 1),
                                 ),
                             )
-                            copy(
-                                make_tensor_view(
-                                    b_l0.next_write(),
-                                    shape=(self.tile_columns, self.l0_reduction),
-                                    data_format="nz",
-                                ),
-                                b,
-                                mx_scale=tile_slice(
-                                    sb_full,
-                                    (
-                                        self.tile_reduction // MX_GROUP_ELEMENTS,
-                                        self.tile_columns,
-                                    ),
-                                    (reduction_tile - 1, 0),
-                                ),
+                            self.load_mx_weight_panel_operand(
+                                b_l0, b, sb_full, reduction_tile
                             )
                         else:
-                            copy(
-                                a_l0.next_write(),
-                                make_tensor_view(a, dtype=dtypes.hifloat8),
-                            )
-                            copy(
-                                make_tensor_view(
-                                    b_l0.next_write(),
-                                    shape=(self.tile_columns, self.l0_reduction),
-                                    data_format="nz",
-                                ),
-                                make_tensor_view(b, dtype=dtypes.hifloat8),
-                            )
-                        matmul(
-                            acc,
-                            a_l0.next_read(),
-                            make_tensor_view(
-                                b_l0.next_read(),
-                                shape=(self.tile_columns, self.l0_reduction),
-                                data_format="nz",
-                            ),
-                            init=reduction_tile == 1,
-                            mx_mode=self.w_qr_quant_mode == 1,
+                            self.load_hif_operands(a, a_l0, b, b_l0)
+                        self.multiply_projection_tile(
+                            acc, a_l0, b_l0, reduction_tile == 1
                         )
             copy(
                 tile_slice(
@@ -3709,25 +3764,8 @@ class _Projection(_ProjectionGeometry):
                             ),
                             transpose=True,
                         )
-                        matmul(
-                            wkb_acc_slot,
-                            make_tensor_view(
-                                make_tensor_view(
-                                    a_l0.next_read(),
-                                    dtype=dtypes.bfloat16,
-                                    shape=(self.tile_rows, WKB_C2V_REDUCTION),
-                                    data_format="nd",
-                                ),
-                                shape=(valid_rows, WKB_C2V_REDUCTION),
-                                data_format="nz",
-                            ),
-                            make_tensor_view(
-                                b_l0.next_read(),
-                                dtype=dtypes.bfloat16,
-                                shape=(WKB_C2V_REDUCTION, WKB_C2V_COLUMNS),
-                                data_format="zn",
-                            ),
-                            init=k_tile == 0,
+                        self.multiply_wkb_bf16_tile(
+                            wkb_acc_slot, a_l0, valid_rows, b_l0, k_tile
                         )
                 else:
                     for k_tile in range(wkb_reduction // WKB_C2V_REDUCTION):
@@ -3777,25 +3815,8 @@ class _Projection(_ProjectionGeometry):
                             wkb_b_l1.next_read(),
                             transpose=True,
                         )
-                        matmul(
-                            wkb_acc_slot,
-                            make_tensor_view(
-                                make_tensor_view(
-                                    a_l0.next_read(),
-                                    dtype=dtypes.bfloat16,
-                                    shape=(self.tile_rows, WKB_C2V_REDUCTION),
-                                    data_format="nd",
-                                ),
-                                shape=(valid_rows, WKB_C2V_REDUCTION),
-                                data_format="nz",
-                            ),
-                            make_tensor_view(
-                                b_l0.next_read(),
-                                dtype=dtypes.bfloat16,
-                                shape=(WKB_C2V_REDUCTION, WKB_C2V_COLUMNS),
-                                data_format="zn",
-                            ),
-                            init=k_tile == 0,
+                        self.multiply_wkb_bf16_tile(
+                            wkb_acc_slot, a_l0, valid_rows, b_l0, k_tile
                         )
                 c_l0.next_read()
                 copy(output_tile, wkb_acc)
@@ -3911,7 +3932,7 @@ class _Projection(_ProjectionGeometry):
         if dsl.const_expr(self.weight_is_nz):
             groups = reduction // MX_GROUP_ELEMENTS
             max_groups = (self.reduction or MAX_REDUCTION_ELEMENTS) // MX_GROUP_ELEMENTS
-        sa_l1, sb_l1 = prefill_mm34_scale_rings(
+        sa_l1, sb_l1 = mx_scale_rings(
             WQB_LARGE_HEAD_ROWS,
             WQB_LARGE_HEAD_ROWS,
             self.tile_columns,
@@ -3961,80 +3982,22 @@ class _Projection(_ProjectionGeometry):
                         wait_qr_for_wqb()
                 else:
                     if has_tiles:
-                        col_tile = first_head
-                        copy(
-                            b_l1.next_write(),
-                            weight_tile(
-                                weight_input,
-                                (self.tile_columns, k_l1),
-                                (col_tile, 0),
-                                self.weight_is_nz,
-                            ),
-                            plan=b_engine,
+                        col_tile = self.prefetch_first_weight_panel(
+                            first_head, weight_input, b_engine, b_l1, k_l1
                         )
-                        if dsl.const_expr(self.descale_weight_is_nz):
-                            packed_width = (
-                                reduction // 64 * NZ_SCALE_COLUMNS * MX_SCALE_PAIR
-                            )
-                            packed_rows = descale_weight.view(
-                                (columns // NZ_SCALE_COLUMNS, packed_width)
-                            )
-                            packed = tile_slice(
-                                packed_rows,
-                                dsl.make_tiler(
-                                    (
-                                        self.tile_columns // NZ_SCALE_COLUMNS,
-                                        packed_width,
-                                    ),
-                                    alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
-                                ),
-                                (col_tile, 0),
-                            )
-                            raw_scale_tile = make_tensor_view(
-                                sb_l1.next_write_raw(),
-                                shape=(
-                                    self.tile_columns // NZ_SCALE_COLUMNS,
-                                    packed_width,
-                                ),
-                                data_format="nd",
-                            )
-                            copy(raw_scale_tile, packed.view(dtype=dtypes.uint8))
-                        else:
-                            copy(
-                                sb_l1.next_write()[
-                                    0 : reduction // MX_GROUP_ELEMENTS, None
-                                ],
-                                tile_slice(
-                                    descale_weight,
-                                    dsl.make_tiler(
-                                        (
-                                            self.tile_columns,
-                                            reduction // 64,
-                                            MX_SCALE_PAIR,
-                                        ),
-                                        alignment=(
-                                            self.tile_columns,
-                                            MX_SCALE_PAIR,
-                                            MX_SCALE_PAIR,
-                                        ),
-                                    ),
-                                    (col_tile, 0, 0),
-                                ),
-                                plan=sb_engine,
-                            )
+                        self.load_weight_descale(
+                            sb_l1,
+                            descale_weight,
+                            reduction,
+                            columns,
+                            col_tile,
+                            sb_engine,
+                        )
                     wait_qr_for_wqb()
         if defer_qr:
             if has_tiles:
-                first_col = first_head
-                copy(
-                    b_l1.next_write(),
-                    weight_tile(
-                        weight_input,
-                        (self.tile_columns, k_l1),
-                        (first_col, 0),
-                        self.weight_is_nz,
-                    ),
-                    plan=b_engine,
+                _first_col = self.prefetch_first_weight_panel(
+                    first_head, weight_input, b_engine, b_l1, k_l1
                 )
             wait_qr_for_wqb()
         if dsl.const_expr(rope_handoff is not None):
@@ -4087,46 +4050,14 @@ class _Projection(_ProjectionGeometry):
                 ):
                     load_scale = True
                 if load_scale:
-                    if dsl.const_expr(self.descale_weight_is_nz):
-                        packed_width = (
-                            reduction // 64 * NZ_SCALE_COLUMNS * MX_SCALE_PAIR
-                        )
-                        packed_rows = descale_weight.view(
-                            (columns // NZ_SCALE_COLUMNS, packed_width)
-                        )
-                        packed = tile_slice(
-                            packed_rows,
-                            dsl.make_tiler(
-                                (self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                                alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
-                            ),
-                            (col_tile, 0),
-                        )
-                        raw_scale_tile = make_tensor_view(
-                            sb_l1.next_write_raw(),
-                            shape=(self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                            data_format="nd",
-                        )
-                        copy(raw_scale_tile, packed.view(dtype=dtypes.uint8))
-                    else:
-                        copy(
-                            sb_l1.next_write()[
-                                0 : reduction // MX_GROUP_ELEMENTS, None
-                            ],
-                            tile_slice(
-                                descale_weight,
-                                dsl.make_tiler(
-                                    (self.tile_columns, reduction // 64, MX_SCALE_PAIR),
-                                    alignment=(
-                                        self.tile_columns,
-                                        MX_SCALE_PAIR,
-                                        MX_SCALE_PAIR,
-                                    ),
-                                ),
-                                (col_tile, 0, 0),
-                            ),
-                            plan=sb_engine,
-                        )
+                    self.load_weight_descale(
+                        sb_l1,
+                        descale_weight,
+                        reduction,
+                        columns,
+                        col_tile,
+                        sb_engine,
+                    )
             sb_full = sb_l1.next_read()
             for row_tile in range(row_start, row_stop):
                 first_tile = head_tasks + row_tile == task_start
@@ -4134,17 +4065,14 @@ class _Projection(_ProjectionGeometry):
                     c_l0.next_write(), shape=(128, self.tile_columns)
                 )
                 if dsl.const_expr(self.w_qr_quant_mode == 1):
-                    copy(
-                        sa_l1.next_write()[None, 0 : reduction // MX_GROUP_ELEMENTS],
-                        tile_slice(
-                            descale_activation,
-                            dsl.make_tiler(
-                                (128, reduction // 64, MX_SCALE_PAIR),
-                                alignment=(128, MX_SCALE_PAIR, MX_SCALE_PAIR),
-                            ),
-                            (row_tile, 0, 0),
-                        ),
-                        plan=sa_engine,
+                    self.load_activation_scale_tile(
+                        sa_l1,
+                        descale_activation,
+                        128,
+                        128,
+                        reduction,
+                        row_tile,
+                        sa_engine,
                     )
                 # The resident Prefill caller always uses MXFP8 descale.
                 sa_full = sa_l1.next_read()
@@ -4249,29 +4177,8 @@ class _Projection(_ProjectionGeometry):
                                                 (0, scale_tile),
                                             ),
                                         )
-                                        copy(
-                                            make_tensor_view(
-                                                b_l0.next_write(),
-                                                shape=(
-                                                    self.tile_columns,
-                                                    self.l0_reduction,
-                                                ),
-                                                data_format="nz",
-                                            ),
-                                            tile_slice(
-                                                b,
-                                                (self.tile_columns, self.l0_reduction),
-                                                (0, l0_tile),
-                                            ),
-                                            mx_scale=tile_slice(
-                                                sb_full,
-                                                (
-                                                    self.l0_reduction
-                                                    // MX_GROUP_ELEMENTS,
-                                                    self.tile_columns,
-                                                ),
-                                                (scale_tile, 0),
-                                            ),
+                                        self.load_mx_weight_operand(
+                                            b_l0, b, l0_tile, sb_full, scale_tile
                                         )
                                     else:
                                         copy(
@@ -4284,36 +4191,9 @@ class _Projection(_ProjectionGeometry):
                                                 (0, l0_tile),
                                             ),
                                         )
-                                        copy(
-                                            make_tensor_view(
-                                                b_l0.next_write(),
-                                                shape=(
-                                                    self.tile_columns,
-                                                    self.l0_reduction,
-                                                ),
-                                                data_format="nz",
-                                            ),
-                                            tile_slice(
-                                                make_tensor_view(
-                                                    b, dtype=dtypes.hifloat8
-                                                ),
-                                                (self.tile_columns, self.l0_reduction),
-                                                (0, l0_tile),
-                                            ),
-                                        )
-                                    matmul(
-                                        acc,
-                                        a_l0.next_read(),
-                                        make_tensor_view(
-                                            b_l0.next_read(),
-                                            shape=(
-                                                self.tile_columns,
-                                                self.l0_reduction,
-                                            ),
-                                            data_format="nz",
-                                        ),
-                                        init=scale_tile == 0,
-                                        mx_mode=self.w_qr_quant_mode == 1,
+                                        self.load_hif_weight_tile(b_l0, b, l0_tile)
+                                    self.multiply_projection_tile(
+                                        acc, a_l0, b_l0, scale_tile == 0
                                     )
                             else:
                                 if dsl.const_expr(self.w_qr_quant_mode == 1):
@@ -4349,31 +4229,9 @@ class _Projection(_ProjectionGeometry):
                                         ),
                                     )
                                 else:
-                                    copy(
-                                        a_l0.next_write(),
-                                        make_tensor_view(a, dtype=dtypes.hifloat8),
-                                    )
-                                    copy(
-                                        make_tensor_view(
-                                            b_l0.next_write(),
-                                            shape=(
-                                                self.tile_columns,
-                                                self.l0_reduction,
-                                            ),
-                                            data_format="nz",
-                                        ),
-                                        make_tensor_view(b, dtype=dtypes.hifloat8),
-                                    )
-                                matmul(
-                                    acc,
-                                    a_l0.next_read(),
-                                    make_tensor_view(
-                                        b_l0.next_read(),
-                                        shape=(self.tile_columns, self.l0_reduction),
-                                        data_format="nz",
-                                    ),
-                                    init=reduction_tile == 1,
-                                    mx_mode=self.w_qr_quant_mode == 1,
+                                    self.load_hif_operands(a, a_l0, b, b_l0)
+                                self.multiply_projection_tile(
+                                    acc, a_l0, b_l0, reduction_tile == 1
                                 )
                 result = c_l0.next_read()
                 _dsl_mem_copy(
@@ -4549,7 +4407,7 @@ class _Projection(_ProjectionGeometry):
                 max_groups = (
                     self.reduction or MAX_REDUCTION_ELEMENTS
                 ) // MX_GROUP_ELEMENTS
-            sa_l1, sb_l1 = prefill_mm34_scale_rings(
+            sa_l1, sb_l1 = mx_scale_rings(
                 tile_rows,
                 WQB_LARGE_HEAD_ROWS,
                 self.tile_columns,
@@ -4569,74 +4427,27 @@ class _Projection(_ProjectionGeometry):
         if core_count > 0:
             task_stride = core_count
         if dsl.const_expr(self.w_qr_quant_mode == 1):
-            if dsl.const_expr(self.join_after_prefetch):
-                if get_block_idx() < task_count:
-                    col_tile = get_block_idx() % tasks_per_row
-                    copy(
-                        b_l1.next_write(),
-                        weight_tile(
-                            weight_input,
-                            (self.tile_columns, self.tile_reduction),
-                            (col_tile, 0),
-                            self.weight_is_nz,
-                        ),
-                        plan=b_engine,
-                    )
-                    if dsl.const_expr(self.descale_weight_is_nz):
-                        packed_width = (
-                            reduction // 64 * NZ_SCALE_COLUMNS * MX_SCALE_PAIR
-                        )
-                        packed_rows = descale_weight.view(
-                            (columns // NZ_SCALE_COLUMNS, packed_width)
-                        )
-                        packed = tile_slice(
-                            packed_rows,
-                            dsl.make_tiler(
-                                (self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                                alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
-                            ),
-                            (col_tile, 0),
-                        )
-                        raw_scale_tile = make_tensor_view(
-                            sb_l1.next_write_raw(),
-                            shape=(self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                            data_format="nd",
-                        )
-                        copy(raw_scale_tile, packed.view(dtype=dtypes.uint8))
-                    else:
-                        copy(
-                            sb_l1.next_write()[
-                                0 : reduction // MX_GROUP_ELEMENTS, None
-                            ],
-                            tile_slice(
-                                descale_weight,
-                                dsl.make_tiler(
-                                    (self.tile_columns, reduction // 64, MX_SCALE_PAIR),
-                                    alignment=(
-                                        self.tile_columns,
-                                        MX_SCALE_PAIR,
-                                        MX_SCALE_PAIR,
-                                    ),
-                                ),
-                                (col_tile, 0, 0),
-                            ),
-                            plan=sb_engine,
-                        )
-                wait_qr_for_wqb()
-        if defer_qr:
-            if get_block_idx() - core_begin < task_count:
-                first_col = (get_block_idx() - core_begin) % tasks_per_row
-                copy(
-                    b_l1.next_write(),
-                    weight_tile(
-                        weight_input,
-                        (self.tile_columns, self.tile_reduction),
-                        (first_col, 0),
-                        self.weight_is_nz,
-                    ),
-                    plan=b_engine,
-                )
-            wait_qr_for_wqb()
+            self.prefetch_mx_weights_before_join(
+                task_count,
+                tasks_per_row,
+                b_l1,
+                weight_input,
+                b_engine,
+                sb_l1,
+                descale_weight,
+                reduction,
+                columns,
+                sb_engine,
+            )
+        self.prefetch_deferred_qr_weights(
+            defer_qr,
+            core_begin,
+            task_count,
+            tasks_per_row,
+            b_l1,
+            weight_input,
+            b_engine,
+        )
         if dsl.const_expr(rope_handoff is not None):
             if get_block_idx() - core_begin >= task_count:
                 _sync_ops.cube_sync_block_wait(
@@ -4663,63 +4474,24 @@ class _Projection(_ProjectionGeometry):
                 c_l0.next_write(), shape=(tile_rows, self.tile_columns)
             )
             if dsl.const_expr(self.w_qr_quant_mode == 1):
-                copy(
-                    sa_l1.next_write()[None, 0 : reduction // MX_GROUP_ELEMENTS],
-                    tile_slice(
-                        descale_activation,
-                        dsl.make_tiler(
-                            (tile_rows, reduction // 64, MX_SCALE_PAIR),
-                            alignment=(
-                                WQB_SMALL_HEAD_ROWS,
-                                MX_SCALE_PAIR,
-                                MX_SCALE_PAIR,
-                            ),
-                        ),
-                        (row_tile, 0, 0),
-                    ),
-                    plan=sa_engine,
+                self.load_activation_scale_tile(
+                    sa_l1,
+                    descale_activation,
+                    tile_rows,
+                    WQB_SMALL_HEAD_ROWS,
+                    reduction,
+                    row_tile,
+                    sa_engine,
                 )
                 if not self.join_after_prefetch or task != get_block_idx():
-                    if dsl.const_expr(self.descale_weight_is_nz):
-                        packed_width = (
-                            reduction // 64 * NZ_SCALE_COLUMNS * MX_SCALE_PAIR
-                        )
-                        packed_rows = descale_weight.view(
-                            (columns // NZ_SCALE_COLUMNS, packed_width)
-                        )
-                        packed = tile_slice(
-                            packed_rows,
-                            dsl.make_tiler(
-                                (self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                                alignment=(1, NZ_SCALE_COLUMNS * MX_SCALE_PAIR),
-                            ),
-                            (col_tile, 0),
-                        )
-                        raw_scale_tile = make_tensor_view(
-                            sb_l1.next_write_raw(),
-                            shape=(self.tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                            data_format="nd",
-                        )
-                        copy(raw_scale_tile, packed.view(dtype=dtypes.uint8))
-                    else:
-                        copy(
-                            sb_l1.next_write()[
-                                0 : reduction // MX_GROUP_ELEMENTS, None
-                            ],
-                            tile_slice(
-                                descale_weight,
-                                dsl.make_tiler(
-                                    (self.tile_columns, reduction // 64, MX_SCALE_PAIR),
-                                    alignment=(
-                                        self.tile_columns,
-                                        MX_SCALE_PAIR,
-                                        MX_SCALE_PAIR,
-                                    ),
-                                ),
-                                (col_tile, 0, 0),
-                            ),
-                            plan=sb_engine,
-                        )
+                    self.load_weight_descale(
+                        sb_l1,
+                        descale_weight,
+                        reduction,
+                        columns,
+                        col_tile,
+                        sb_engine,
+                    )
                 sa_full = sa_l1.next_read()
                 sb_full = sb_l1.next_read()
             for reduction_tile in range(reduction // self.tile_reduction + 1):
@@ -4736,38 +4508,16 @@ class _Projection(_ProjectionGeometry):
                         ),
                         plan=nd_engine,
                     )
-                    if dsl.const_expr(self.w_qr_quant_mode == 2):
-                        if (
-                            not defer_qr
-                            or task != get_block_idx() - core_begin
-                            or reduction_tile != 0
-                        ):
-                            copy(
-                                b_l1.next_write(),
-                                weight_tile(
-                                    weight_input,
-                                    (self.tile_columns, self.tile_reduction),
-                                    (col_tile, reduction_tile),
-                                    self.weight_is_nz,
-                                ),
-                                plan=b_engine,
-                            )
-                    else:
-                        if (
-                            not self.join_after_prefetch
-                            or task != get_block_idx()
-                            or reduction_tile != 0
-                        ):
-                            copy(
-                                b_l1.next_write(),
-                                weight_tile(
-                                    weight_input,
-                                    (self.tile_columns, self.tile_reduction),
-                                    (col_tile, reduction_tile),
-                                    self.weight_is_nz,
-                                ),
-                                plan=b_engine,
-                            )
+                    self.prefetch_weight_panel(
+                        defer_qr,
+                        task,
+                        core_begin,
+                        reduction_tile,
+                        b_l1,
+                        weight_input,
+                        col_tile,
+                        b_engine,
+                    )
                 if reduction_tile > 0:
                     a = a_l1.next_read()
                     b = b_l1.next_read()
@@ -4790,25 +4540,8 @@ class _Projection(_ProjectionGeometry):
                                         (0, scale_tile),
                                     ),
                                 )
-                                copy(
-                                    make_tensor_view(
-                                        b_l0.next_write(),
-                                        shape=(self.tile_columns, self.l0_reduction),
-                                        data_format="nz",
-                                    ),
-                                    tile_slice(
-                                        b,
-                                        (self.tile_columns, self.l0_reduction),
-                                        (0, l0_tile),
-                                    ),
-                                    mx_scale=tile_slice(
-                                        sb_full,
-                                        (
-                                            self.l0_reduction // MX_GROUP_ELEMENTS,
-                                            self.tile_columns,
-                                        ),
-                                        (scale_tile, 0),
-                                    ),
+                                self.load_mx_weight_operand(
+                                    b_l0, b, l0_tile, sb_full, scale_tile
                                 )
                             else:
                                 copy(
@@ -4819,28 +4552,9 @@ class _Projection(_ProjectionGeometry):
                                         (0, l0_tile),
                                     ),
                                 )
-                                copy(
-                                    make_tensor_view(
-                                        b_l0.next_write(),
-                                        shape=(self.tile_columns, self.l0_reduction),
-                                        data_format="nz",
-                                    ),
-                                    tile_slice(
-                                        make_tensor_view(b, dtype=dtypes.hifloat8),
-                                        (self.tile_columns, self.l0_reduction),
-                                        (0, l0_tile),
-                                    ),
-                                )
-                            matmul(
-                                acc,
-                                a_l0.next_read(),
-                                make_tensor_view(
-                                    b_l0.next_read(),
-                                    shape=(self.tile_columns, self.l0_reduction),
-                                    data_format="nz",
-                                ),
-                                init=scale_tile == 0,
-                                mx_mode=self.w_qr_quant_mode == 1,
+                                self.load_hif_weight_tile(b_l0, b, l0_tile)
+                            self.multiply_projection_tile(
+                                acc, a_l0, b_l0, scale_tile == 0
                             )
                     else:
                         if dsl.const_expr(self.w_qr_quant_mode == 1):
@@ -4853,45 +4567,13 @@ class _Projection(_ProjectionGeometry):
                                     (0, reduction_tile - 1),
                                 ),
                             )
-                            copy(
-                                make_tensor_view(
-                                    b_l0.next_write(),
-                                    shape=(self.tile_columns, self.l0_reduction),
-                                    data_format="nz",
-                                ),
-                                b,
-                                mx_scale=tile_slice(
-                                    sb_full,
-                                    (
-                                        self.tile_reduction // MX_GROUP_ELEMENTS,
-                                        self.tile_columns,
-                                    ),
-                                    (reduction_tile - 1, 0),
-                                ),
+                            self.load_mx_weight_panel_operand(
+                                b_l0, b, sb_full, reduction_tile
                             )
                         else:
-                            copy(
-                                a_l0.next_write(),
-                                make_tensor_view(a, dtype=dtypes.hifloat8),
-                            )
-                            copy(
-                                make_tensor_view(
-                                    b_l0.next_write(),
-                                    shape=(self.tile_columns, self.l0_reduction),
-                                    data_format="nz",
-                                ),
-                                make_tensor_view(b, dtype=dtypes.hifloat8),
-                            )
-                        matmul(
-                            acc,
-                            a_l0.next_read(),
-                            make_tensor_view(
-                                b_l0.next_read(),
-                                shape=(self.tile_columns, self.l0_reduction),
-                                data_format="nz",
-                            ),
-                            init=reduction_tile == 1,
-                            mx_mode=self.w_qr_quant_mode == 1,
+                            self.load_hif_operands(a, a_l0, b, b_l0)
+                        self.multiply_projection_tile(
+                            acc, a_l0, b_l0, reduction_tile == 1
                         )
             result = make_tensor_view(
                 c_l0.next_read(), shape=(tile_rows, self.tile_columns)
@@ -5063,22 +4745,7 @@ def normalize_fp32_row(
     with vf(mode="simd"):
         mask = rr.full_mask()
         rr.vmem_bar("vst_vld")
-        squared_sum = rr.vdups(0.0, dtypes.float32, mask=mask)
-        for offset in range(0, width, VECTOR_FLOAT_ELEMENTS):
-            value = rr.vload(values, offset)
-            squared_sum = rr.vadd(
-                squared_sum,
-                rr.vreduce_sum(rr.vmul(value, value, mask=mask), mask=mask),
-                mask=mask,
-            )
-        total = rr.vdup(squared_sum, mask=mask)
-        mean_square = rr.vdiv(
-            total,
-            rr.vdups(float(width), dtypes.float32, mask=mask),
-            mask=mask,
-            precision_mode=True,
-        )
-        denominator = rr.vsqrt(rr.vadds(mean_square, norm_eps, mask=mask), mask=mask)
+        denominator = row_rms_denominator(values, width, float(width), norm_eps, mask)
         for offset in range(0, width, VECTOR_FLOAT_ELEMENTS):
             value = rr.vdiv(
                 rr.vload(values, offset),
@@ -5094,6 +4761,68 @@ def normalize_fp32_row(
 
 
 class _Normalize:
+    @jit
+    def update_maximum_and_nan(
+        self, row_maximum, norm_value, norm_mask, row_nan, one, zero
+    ):
+        row_maximum = rr.vmax(
+            row_maximum, rr.vabs(norm_value, mask=norm_mask), mask=norm_mask
+        )
+        row_nan = rr.vmax(
+            row_nan,
+            rr.vselect(
+                one,
+                zero,
+                cond_mask=rr.vne(norm_value, norm_value, mask=norm_mask),
+            ),
+            mask=norm_mask,
+        )
+        return row_maximum, row_nan
+
+    @jit
+    def reduce_maximum_and_nan(self, scale_mask, reduction):
+        rr.vmem_bar("vst_vld")
+        maximum = rr.vdup(
+            rr.vreduce_max(rr.vload(reduction, 0), mask=scale_mask),
+            mask=scale_mask,
+        )
+        has_nan = rr.vdup(
+            rr.vreduce_max(rr.vload(reduction, VECTOR_FLOAT_ELEMENTS), mask=scale_mask),
+            mask=scale_mask,
+        )
+        return maximum, has_nan
+
+    @jit
+    def merge_partial_row(
+        self,
+        input_rows,
+        incoming_rows,
+        partial_view,
+        row,
+        partial_rows,
+    ):
+        copy(
+            input_rows.next_write(),
+            tile_slice(partial_view, (1, self.width), (row, 0)),
+        )
+        copy(
+            incoming_rows.next_write(),
+            tile_slice(partial_view, (1, self.width), (partial_rows + row, 0)),
+        )
+        values = input_rows.next_read()
+        incoming = incoming_rows.next_read()
+        with vf(mode="simd"):
+            merge_mask = rr.full_mask()
+            for offset in range(0, self.width, VECTOR_FLOAT_ELEMENTS):
+                merged = rr.vadd(
+                    rr.vload(values, offset),
+                    rr.vload(incoming, offset),
+                    mask=merge_mask,
+                )
+                rr.vstore(values, offset, merged, merge_mask)
+            rr.vmem_bar("vst_vld")
+        return values
+
     def __init__(
         self,
         width,
@@ -5159,26 +4888,13 @@ class _Normalize:
             rr.vstore(reduction, VECTOR_FLOAT_ELEMENTS, initial_zero, initial_mask)
         for row in range(worker, qr.shape[0], worker_count):
             if dsl.const_expr(self.partial_bm > 0):
-                copy(
-                    input_rows.next_write(),
-                    tile_slice(partial_view, (1, self.width), (row, 0)),
+                values = self.merge_partial_row(
+                    input_rows,
+                    incoming_rows,
+                    partial_view,
+                    row,
+                    partial_rows,
                 )
-                copy(
-                    incoming_rows.next_write(),
-                    tile_slice(partial_view, (1, self.width), (partial_rows + row, 0)),
-                )
-                values = input_rows.next_read()
-                incoming = incoming_rows.next_read()
-                with vf(mode="simd"):
-                    merge_mask = rr.full_mask()
-                    for offset in range(0, self.width, VECTOR_FLOAT_ELEMENTS):
-                        merged = rr.vadd(
-                            rr.vload(values, offset),
-                            rr.vload(incoming, offset),
-                            mask=merge_mask,
-                        )
-                        rr.vstore(values, offset, merged, merge_mask)
-                    rr.vmem_bar("vst_vld")
             else:
                 copy(
                     input_rows.next_write(),
@@ -5233,34 +4949,15 @@ class _Normalize:
                     )
                     norm_value = rr.vmuls(norm_value, post_norm_scale, mask=norm_mask)
                     rr.vstore(normalized, offset, norm_value, norm_mask)
-                    row_maximum = rr.vmax(
-                        row_maximum, rr.vabs(norm_value, mask=norm_mask), mask=norm_mask
-                    )
-                    row_nan = rr.vmax(
-                        row_nan,
-                        rr.vselect(
-                            one,
-                            zero,
-                            cond_mask=rr.vne(norm_value, norm_value, mask=norm_mask),
-                        ),
-                        mask=norm_mask,
+                    row_maximum, row_nan = self.update_maximum_and_nan(
+                        row_maximum, norm_value, norm_mask, row_nan, one, zero
                     )
                 rr.vstore(reduction, 0, row_maximum, norm_mask)
                 rr.vstore(reduction, VECTOR_FLOAT_ELEMENTS, row_nan, norm_mask)
         if dsl.const_expr(not distributed):
             with vf(mode="simd"):
                 scale_mask = rr.full_mask()
-                rr.vmem_bar("vst_vld")
-                maximum = rr.vdup(
-                    rr.vreduce_max(rr.vload(reduction, 0), mask=scale_mask),
-                    mask=scale_mask,
-                )
-                has_nan = rr.vdup(
-                    rr.vreduce_max(
-                        rr.vload(reduction, VECTOR_FLOAT_ELEMENTS), mask=scale_mask
-                    ),
-                    mask=scale_mask,
-                )
+                maximum, has_nan = self.reduce_maximum_and_nan(scale_mask, reduction)
                 scale_value = rr.vdiv(
                     maximum,
                     rr.vdups(HIF8_MAX_VALUE, dtypes.float32, mask=scale_mask),
@@ -5295,17 +4992,7 @@ class _Normalize:
                     rr.vdups(0.0, dtypes.float32, mask=partial_mask),
                     partial_mask,
                 )
-                rr.vmem_bar("vst_vld")
-                maximum = rr.vdup(
-                    rr.vreduce_max(rr.vload(reduction, 0), mask=full_mask),
-                    mask=full_mask,
-                )
-                has_nan = rr.vdup(
-                    rr.vreduce_max(
-                        rr.vload(reduction, VECTOR_FLOAT_ELEMENTS), mask=full_mask
-                    ),
-                    mask=full_mask,
-                )
+                maximum, has_nan = self.reduce_maximum_and_nan(full_mask, reduction)
                 rr.vstore_first(partial, 0, maximum)
                 rr.vstore_first(partial, 1, has_nan)
             copy(
@@ -5404,26 +5091,13 @@ class _Normalize:
             partial_view = projection_fp32.view((2 * partial_rows, self.width))
         for row in range(worker, normalized_fp32.shape[0], worker_count):
             if dsl.const_expr(self.partial_bm > 0):
-                copy(
-                    input_rows.next_write(),
-                    tile_slice(partial_view, (1, self.width), (row, 0)),
+                values = self.merge_partial_row(
+                    input_rows,
+                    incoming_rows,
+                    partial_view,
+                    row,
+                    partial_rows,
                 )
-                copy(
-                    incoming_rows.next_write(),
-                    tile_slice(partial_view, (1, self.width), (partial_rows + row, 0)),
-                )
-                values = input_rows.next_read()
-                incoming = incoming_rows.next_read()
-                with vf(mode="simd"):
-                    merge_mask = rr.full_mask()
-                    for offset in range(0, self.width, VECTOR_FLOAT_ELEMENTS):
-                        merged = rr.vadd(
-                            rr.vload(values, offset),
-                            rr.vload(incoming, offset),
-                            mask=merge_mask,
-                        )
-                        rr.vstore(values, offset, merged, merge_mask)
-                    rr.vmem_bar("vst_vld")
             else:
                 copy(
                     input_rows.next_write(),
@@ -5459,21 +5133,8 @@ class _Normalize:
                     zero = rr.vdups(0.0, dtypes.float32, mask=maximum_mask)
                     for offset in range(0, self.width, VECTOR_FLOAT_ELEMENTS):
                         norm_value = rr.vload(normalized, offset)
-                        row_maximum = rr.vmax(
-                            row_maximum,
-                            rr.vabs(norm_value, mask=maximum_mask),
-                            mask=maximum_mask,
-                        )
-                        row_nan = rr.vmax(
-                            row_nan,
-                            rr.vselect(
-                                one,
-                                zero,
-                                cond_mask=rr.vne(
-                                    norm_value, norm_value, mask=maximum_mask
-                                ),
-                            ),
-                            mask=maximum_mask,
+                        row_maximum, row_nan = self.update_maximum_and_nan(
+                            row_maximum, norm_value, maximum_mask, row_nan, one, zero
                         )
                     rr.vstore(reduction, 0, row_maximum, maximum_mask)
                     rr.vstore(reduction, VECTOR_FLOAT_ELEMENTS, row_nan, maximum_mask)
@@ -5500,17 +5161,7 @@ class _Normalize:
                     rr.vdups(0.0, dtypes.float32, mask=partial_mask),
                     partial_mask,
                 )
-                rr.vmem_bar("vst_vld")
-                maximum = rr.vdup(
-                    rr.vreduce_max(rr.vload(reduction, 0), mask=final_mask),
-                    mask=final_mask,
-                )
-                has_nan = rr.vdup(
-                    rr.vreduce_max(
-                        rr.vload(reduction, VECTOR_FLOAT_ELEMENTS), mask=final_mask
-                    ),
-                    mask=final_mask,
-                )
+                maximum, has_nan = self.reduce_maximum_and_nan(final_mask, reduction)
                 rr.vstore_first(partial, 0, maximum)
                 rr.vstore_first(partial, 1, has_nan)
             copy(
@@ -5626,23 +5277,8 @@ class _Normalize:
             with vf(mode="simd"):
                 mask = rr.full_mask()
                 rr.vmem_bar("vst_vld")
-                squared_sum = rr.vdups(0.0, dtypes.float32, mask=mask)
-                for offset in range(0, width, VECTOR_FLOAT_ELEMENTS):
-                    value = rr.vload(values, offset)
-                    squared_sum = rr.vadd(
-                        squared_sum,
-                        rr.vreduce_sum(rr.vmul(value, value, mask=mask), mask=mask),
-                        mask=mask,
-                    )
-                total = rr.vdup(squared_sum, mask=mask)
-                mean_square = rr.vdiv(
-                    total,
-                    rr.vdups(width_fp32, dtypes.float32, mask=mask),
-                    mask=mask,
-                    precision_mode=True,
-                )
-                denominator = rr.vsqrt(
-                    rr.vadds(mean_square, norm_eps, mask=mask), mask=mask
+                denominator = row_rms_denominator(
+                    values, width, width_fp32, norm_eps, mask
                 )
                 for offset in range(0, width, VECTOR_FLOAT_ELEMENTS):
                     value = rr.vdiv(
@@ -5851,6 +5487,48 @@ class _Bfloat16Storage:
 
 
 class _GlobalMaximum:
+    @jit
+    def accumulate_row_maximum(self, values, reduction):
+        with vf(mode="simd"):
+            row_mask = rr.full_mask()
+            rr.vmem_bar("vst_vld")
+            row_maximum = rr.vload(reduction, 0)
+            row_nan = rr.vload(reduction, VECTOR_FLOAT_ELEMENTS)
+            row_one = rr.vdups(1.0, dtypes.float32, mask=row_mask)
+            row_zero = rr.vdups(0.0, dtypes.float32, mask=row_mask)
+            for offset in range(0, self.width, VECTOR_FLOAT_ELEMENTS):
+                row_value = self.storage.load(values, offset)
+                row_maximum = rr.vmax(
+                    row_maximum, rr.vabs(row_value, mask=row_mask), mask=row_mask
+                )
+                row_nan_value = rr.vselect(
+                    row_one,
+                    row_zero,
+                    cond_mask=rr.vne(row_value, row_value, mask=row_mask),
+                )
+                row_nan = rr.vmax(row_nan, row_nan_value, mask=row_mask)
+            rr.vstore(reduction, 0, row_maximum, row_mask)
+            rr.vstore(reduction, VECTOR_FLOAT_ELEMENTS, row_nan, row_mask)
+
+    @jit
+    def store_global_descale(self, final_maximum, final_mask, final_nan, scalar):
+        final_scale = rr.vdiv(
+            final_maximum,
+            rr.vdups(HIF8_MAX_VALUE, dtypes.float32, mask=final_mask),
+            mask=final_mask,
+            precision_mode=True,
+        )
+        nan_value = rr.vreinterpret(
+            rr.vdups(2143289344, dtypes.uint32, mask=final_mask), dtypes.float32
+        )
+        final_scale = rr.vselect(
+            nan_value,
+            final_scale,
+            cond_mask=rr.vgts(final_nan, 0.0, mask=final_mask),
+        )
+        rr.vstore_first(scalar, 0, final_scale)
+        return final_scale, nan_value
+
     def __init__(self, width, storage=None):
         self.width = width
         self.storage = storage if storage is not None else _Float32Storage()
@@ -5873,26 +5551,7 @@ class _GlobalMaximum:
                 tile_slice(source_values, (1, self.width), (row, 0)),
             )
             values = input_rows.next_read()
-            with vf(mode="simd"):
-                row_mask = rr.full_mask()
-                rr.vmem_bar("vst_vld")
-                row_maximum = rr.vload(reduction, 0)
-                row_nan = rr.vload(reduction, VECTOR_FLOAT_ELEMENTS)
-                row_one = rr.vdups(1.0, dtypes.float32, mask=row_mask)
-                row_zero = rr.vdups(0.0, dtypes.float32, mask=row_mask)
-                for offset in range(0, self.width, VECTOR_FLOAT_ELEMENTS):
-                    row_value = self.storage.load(values, offset)
-                    row_maximum = rr.vmax(
-                        row_maximum, rr.vabs(row_value, mask=row_mask), mask=row_mask
-                    )
-                    row_nan_value = rr.vselect(
-                        row_one,
-                        row_zero,
-                        cond_mask=rr.vne(row_value, row_value, mask=row_mask),
-                    )
-                    row_nan = rr.vmax(row_nan, row_nan_value, mask=row_mask)
-                rr.vstore(reduction, 0, row_maximum, row_mask)
-                rr.vstore(reduction, VECTOR_FLOAT_ELEMENTS, row_nan, row_mask)
+            self.accumulate_row_maximum(values, reduction)
         with vf(mode="simd"):
             final_mask = rr.full_mask()
             rr.vmem_bar("vst_vld")
@@ -5905,21 +5564,9 @@ class _GlobalMaximum:
                 ),
                 mask=final_mask,
             )
-            final_scale = rr.vdiv(
-                final_maximum,
-                rr.vdups(HIF8_MAX_VALUE, dtypes.float32, mask=final_mask),
-                mask=final_mask,
-                precision_mode=True,
+            final_scale, nan_value = self.store_global_descale(
+                final_maximum, final_mask, final_nan, scalar
             )
-            nan_value = rr.vreinterpret(
-                rr.vdups(2143289344, dtypes.uint32, mask=final_mask), dtypes.float32
-            )
-            final_scale = rr.vselect(
-                nan_value,
-                final_scale,
-                cond_mask=rr.vgts(final_nan, 0.0, mask=final_mask),
-            )
-            rr.vstore_first(scalar, 0, final_scale)
         copy(descale_output, scalar)
 
     @jit
@@ -5961,31 +5608,7 @@ class _GlobalMaximum:
                     tile_slice(source_values, (1, self.width), (row, 0)),
                 )
                 values = input_rows.next_read()
-                with vf(mode="simd"):
-                    row_mask = rr.full_mask()
-                    rr.vmem_bar("vst_vld")
-                    row_maximum = rr.vload(reduction, 0)
-                    row_nan = rr.vload(reduction, VECTOR_FLOAT_ELEMENTS)
-                    row_one = rr.vdups(1.0, dtypes.float32, mask=row_mask)
-                    row_zero = rr.vdups(0.0, dtypes.float32, mask=row_mask)
-                    for offset in range(0, self.width, VECTOR_FLOAT_ELEMENTS):
-                        row_value = self.storage.load(values, offset)
-                        row_maximum = rr.vmax(
-                            row_maximum,
-                            rr.vabs(row_value, mask=row_mask),
-                            mask=row_mask,
-                        )
-                        row_nan = rr.vmax(
-                            row_nan,
-                            rr.vselect(
-                                row_one,
-                                row_zero,
-                                cond_mask=rr.vne(row_value, row_value, mask=row_mask),
-                            ),
-                            mask=row_mask,
-                        )
-                    rr.vstore(reduction, 0, row_maximum, row_mask)
-                    rr.vstore(reduction, VECTOR_FLOAT_ELEMENTS, row_nan, row_mask)
+                self.accumulate_row_maximum(values, reduction)
             with vf(mode="simd"):
                 reduce_mask = rr.full_mask()
                 partial_mask = rr.update_mask(MAXIMUM_PARTIAL_ELEMENTS, elem_bits=32)[0]
@@ -6086,19 +5709,9 @@ class _GlobalMaximum:
                     ),
                     mask=final_mask,
                 )
-            scale = rr.vdiv(
-                final_maximum,
-                rr.vdups(HIF8_MAX_VALUE, dtypes.float32, mask=final_mask),
-                mask=final_mask,
-                precision_mode=True,
+            scale, nan_value = self.store_global_descale(
+                final_maximum, final_mask, final_nan, scalar
             )
-            nan_value = rr.vreinterpret(
-                rr.vdups(2143289344, dtypes.uint32, mask=final_mask), dtypes.float32
-            )
-            scale = rr.vselect(
-                nan_value, scale, cond_mask=rr.vgts(final_nan, 0.0, mask=final_mask)
-            )
-            rr.vstore_first(scalar, 0, scale)
 
 
 class _Hif8Quantize:
@@ -6291,47 +5904,26 @@ def rope_group(
         with vf(mode="simd"):
             full = rr.full_mask()
             if dsl.const_expr(packed_nope):
-                packed_mask = rr.update_mask(VECTOR_FLOAT_ELEMENTS, elem_bits=16)[0]
-                zero = rr.vdups(0, dtypes.uint16, mask=packed_mask)
-                for row in range(valid_rows, vector_rows):
-                    for offset in range(0, nope_columns, VECTOR_FLOAT_ELEMENTS):
-                        rr.vstore_strided(
-                            nope_output,
-                            offset // fractal_lanes * vector_rows * fractal_lanes
-                            + row * fractal_lanes,
-                            rr.vreinterpret(zero, dtypes.bfloat16),
-                            packed_mask,
-                            block_stride=vector_rows,
-                        )
+                packed_mask, zero = zero_packed_nope_tail(
+                    nope_output, valid_rows, vector_rows, nope_columns, fractal_lanes
+                )
             for row in range(valid_rows):
                 for head in range(head_group):
                     for offset in range(0, nope_width, VECTOR_FLOAT_ELEMENTS):
-                        nope_value = rr.vload(
-                            values, row * columns + head * width + offset
-                        )
-                        nope_encoded = rr.vcast(
-                            nope_value,
-                            dtypes.bfloat16,
-                            mask=full,
-                            rounding=rr.RoundingMode.RN,
-                            reg_layout=RegLayout.ZERO,
+                        nope_value, nope_encoded = load_bf16_encoded(
+                            values, row * columns + head * width + offset, full
                         )
                         if dsl.const_expr(packed_nope):
-                            packed = rr.vpack(
-                                rr.vreinterpret_lanes(nope_encoded, dtypes.uint32),
-                                dtypes.uint16,
-                                part="lower",
-                            )
-                            rr.vstore_strided(
+                            _packed = store_packed_nope(
+                                nope_encoded,
                                 nope_output,
-                                (head * nope_width + offset)
-                                // fractal_lanes
-                                * vector_rows
-                                * fractal_lanes
-                                + row * fractal_lanes,
-                                rr.vreinterpret(packed, dtypes.bfloat16),
                                 packed_mask,
-                                block_stride=vector_rows,
+                                vector_rows,
+                                fractal_lanes,
+                                row,
+                                offset,
+                                head,
+                                nope_width,
                             )
                         else:
                             rr.vstore_pack(
@@ -6341,19 +5933,12 @@ def rope_group(
                                 full,
                                 pack_mode=rr.PackMode.B32_TO_B16,
                             )
-                    encoded = rr.vcast(
-                        rr.vload(values, row * columns + head * width + nope_width),
-                        dtypes.bfloat16,
-                        mask=full,
-                        rounding=rr.RoundingMode.RN,
-                        reg_layout=RegLayout.ZERO,
-                    )
-                    rr.vstore_pack(
+                    __encoded = store_bf16_rounded_zero_layout(
                         output,
                         row * rope_columns + head * rope_width,
-                        encoded,
+                        rr.vload(values, row * columns + head * width + nope_width),
                         full,
-                        pack_mode=rr.PackMode.B32_TO_B16,
+                        full,
                     )
     else:
         with vf(mode="simd"):
@@ -6364,18 +5949,9 @@ def rope_group(
             second_idx = rr.vadds(first_idx, odd_start, mask=full)
             upper_idx = rr.vadds(positions, VECTOR_FLOAT_ELEMENTS // 2, mask=full)
             if dsl.const_expr(packed_nope):
-                packed_mask = rr.update_mask(VECTOR_FLOAT_ELEMENTS, elem_bits=16)[0]
-                zero = rr.vdups(0, dtypes.uint16, mask=packed_mask)
-                for row in range(valid_rows, vector_rows):
-                    for offset in range(0, nope_columns, VECTOR_FLOAT_ELEMENTS):
-                        rr.vstore_strided(
-                            nope_output,
-                            offset // fractal_lanes * vector_rows * fractal_lanes
-                            + row * fractal_lanes,
-                            rr.vreinterpret(zero, dtypes.bfloat16),
-                            packed_mask,
-                            block_stride=vector_rows,
-                        )
+                packed_mask, zero = zero_packed_nope_tail(
+                    nope_output, valid_rows, vector_rows, nope_columns, fractal_lanes
+                )
             for row in range(valid_rows):
                 sin_row = rr.vcast(
                     rr.vload_unpack(
@@ -6395,32 +5971,20 @@ def rope_group(
                 cos_upper = rr.vgather_reg(cos_row, upper_idx)
                 for head in range(head_group):
                     for offset in range(0, nope_width, VECTOR_FLOAT_ELEMENTS):
-                        nope_value = rr.vload(
-                            values, row * columns + head * width + offset
-                        )
-                        nope_encoded = rr.vcast(
-                            nope_value,
-                            dtypes.bfloat16,
-                            mask=full,
-                            rounding=rr.RoundingMode.RN,
-                            reg_layout=RegLayout.ZERO,
+                        nope_value, nope_encoded = load_bf16_encoded(
+                            values, row * columns + head * width + offset, full
                         )
                         if dsl.const_expr(packed_nope):
-                            packed = rr.vpack(
-                                rr.vreinterpret_lanes(nope_encoded, dtypes.uint32),
-                                dtypes.uint16,
-                                part="lower",
-                            )
-                            rr.vstore_strided(
+                            _packed = store_packed_nope(
+                                nope_encoded,
                                 nope_output,
-                                (head * nope_width + offset)
-                                // fractal_lanes
-                                * vector_rows
-                                * fractal_lanes
-                                + row * fractal_lanes,
-                                rr.vreinterpret(packed, dtypes.bfloat16),
                                 packed_mask,
-                                block_stride=vector_rows,
+                                vector_rows,
+                                fractal_lanes,
+                                row,
+                                offset,
+                                head,
+                                nope_width,
                             )
                         else:
                             rr.vstore_pack(
@@ -6476,6 +6040,20 @@ def rope_group(
 
 
 class _QueryPrepare:
+    @jit
+    def rotate_mx_rows(
+        self, values, width, sin_buffer, cos_buffer, rope_values, rope_mode, valid_rows
+    ):
+        for row in range(valid_rows):
+            rope_row(
+                values,
+                row * width + self.Dn,
+                tile_slice(sin_buffer, (1, self.Dr), (row, 0)),
+                tile_slice(cos_buffer, (1, self.Dr), (row, 0)),
+                tile_slice(rope_values, (1, self.Dr), (row, 0)),
+                rope_mode,
+            )
+
     def __init__(self, N, Dn, Dr, w_qr_quant_mode, mx_token_batch_rows=1):
         self.batch_heads = w_qr_quant_mode == 1 and N % 8 == 0
         self.Dn = Dn
@@ -6583,37 +6161,19 @@ class _QueryPrepare:
                                 mask=mask,
                             )
                             value = rr.vmuls(value, activation_scale, mask=mask)
-                            encoded = rr.vcast(
-                                value,
-                                dtypes.bfloat16,
-                                mask=mask,
-                                rounding=rr.RoundingMode.RN,
-                                reg_layout=RegLayout.ZERO,
-                            )
-                            rr.vstore_pack(
-                                nope_values,
-                                offset,
-                                encoded,
-                                mask,
-                                pack_mode=rr.PackMode.B32_TO_B16,
+                            __encoded = store_bf16_rounded_zero_layout(
+                                nope_values, offset, value, mask, mask
                             )
                 else:
                     with vf(mode="simd"):
                         mask = rr.full_mask()
                         for offset in range(0, self.Dn, VECTOR_FLOAT_ELEMENTS):
-                            encoded = rr.vcast(
-                                rr.vload(values, offset),
-                                dtypes.bfloat16,
-                                mask=mask,
-                                rounding=rr.RoundingMode.RN,
-                                reg_layout=RegLayout.ZERO,
-                            )
-                            rr.vstore_pack(
+                            __encoded = store_bf16_rounded_zero_layout(
                                 nope_values,
                                 offset,
-                                encoded,
+                                rr.vload(values, offset),
                                 mask,
-                                pack_mode=rr.PackMode.B32_TO_B16,
+                                mask,
                             )
                 copy(
                     tile_slice(q_nope_bf16, (1, self.Dn), (task, 0)),
@@ -6761,19 +6321,8 @@ class _QueryPrepare:
                         value = rr.vmul(
                             value, rr.vload_broadcast(activation_scale, 0), mask=mask
                         )
-                    encoded = rr.vcast(
-                        value,
-                        dtypes.bfloat16,
-                        mask=mask,
-                        rounding=rr.RoundingMode.RN,
-                        reg_layout=RegLayout.ZERO,
-                    )
-                    rr.vstore_pack(
-                        nope_values,
-                        row * self.Dn + offset,
-                        encoded,
-                        mask,
-                        pack_mode=rr.PackMode.B32_TO_B16,
+                    __encoded = store_bf16_rounded_zero_layout(
+                        nope_values, row * self.Dn + offset, value, mask, mask
                     )
 
     @jit
@@ -7043,19 +6592,12 @@ class _QueryPrepare:
                 mask = rr.full_mask()
                 for row in range(valid_rows):
                     for offset in range(0, self.Dn, VECTOR_FLOAT_ELEMENTS):
-                        encoded = rr.vcast(
-                            rr.vload(values, row * width + offset),
-                            dtypes.bfloat16,
-                            mask=mask,
-                            rounding=rr.RoundingMode.RN,
-                            reg_layout=RegLayout.ZERO,
-                        )
-                        rr.vstore_pack(
+                        __encoded = store_bf16_rounded_zero_layout(
                             nope_values,
                             row * self.Dn + offset,
-                            encoded,
+                            rr.vload(values, row * width + offset),
                             mask,
-                            pack_mode=rr.PackMode.B32_TO_B16,
+                            mask,
                         )
             copy(
                 tile_slice(nope_tokens, (batch_rows, self.Dn), (batch, head)),
@@ -7072,15 +6614,15 @@ class _QueryPrepare:
                         tile_slice(rope_cos, (batch_rows, self.Dr), (batch, 0)),
                     )
                 rope_values = rope_outputs.next_write()
-                for row in range(valid_rows):
-                    rope_row(
-                        values,
-                        row * width + self.Dn,
-                        tile_slice(sin_buffer, (1, self.Dr), (row, 0)),
-                        tile_slice(cos_buffer, (1, self.Dr), (row, 0)),
-                        tile_slice(rope_values, (1, self.Dr), (row, 0)),
-                        rope_mode,
-                    )
+                self.rotate_mx_rows(
+                    values,
+                    width,
+                    sin_buffer,
+                    cos_buffer,
+                    rope_values,
+                    rope_mode,
+                    valid_rows,
+                )
                 copy(
                     tile_slice(rope_tokens, (batch_rows, self.Dr), (batch, head)),
                     rope_outputs.next_read(),
@@ -7328,19 +6870,8 @@ class _QueryPrepare:
                         value = rr.vload(
                             values, row * columns + local_head * width + offset
                         )
-                        encoded = rr.vcast(
-                            value,
-                            dtypes.bfloat16,
-                            mask=mask,
-                            rounding=rr.RoundingMode.RN,
-                            reg_layout=RegLayout.ZERO,
-                        )
-                        rr.vstore_pack(
-                            nope_values,
-                            row * self.Dn + offset,
-                            encoded,
-                            mask,
-                            pack_mode=rr.PackMode.B32_TO_B16,
+                        __encoded = store_bf16_rounded_zero_layout(
+                            nope_values, row * self.Dn + offset, value, mask, mask
                         )
             if valid_rows > 0:
                 copy(
@@ -7401,19 +6932,12 @@ class _QueryPrepare:
                             value = rr.vload(
                                 values, row * columns + local_head * width + offset
                             )
-                            encoded = rr.vcast(
-                                value,
-                                dtypes.bfloat16,
-                                mask=full,
-                                rounding=rr.RoundingMode.RN,
-                                reg_layout=RegLayout.ZERO,
-                            )
-                            rr.vstore_pack(
+                            __encoded = store_bf16_rounded_zero_layout(
                                 nope_values,
                                 row * nope_columns + local_head * self.Dn + offset,
-                                encoded,
+                                value,
                                 full,
-                                pack_mode=rr.PackMode.B32_TO_B16,
+                                full,
                             )
         else:
             rope_group(
@@ -7490,30 +7014,16 @@ class _QueryPrepare:
         if dsl.const_expr(self.Dr == 0):
             with vf(mode="simd"):
                 full = rr.full_mask()
-                packed_mask = rr.update_mask(VECTOR_FLOAT_ELEMENTS, elem_bits=16)[0]
-                zero = rr.vdups(0, dtypes.uint16, mask=packed_mask)
-                for row in range(valid_rows, vector_rows):
-                    for offset in range(0, nope_columns, VECTOR_FLOAT_ELEMENTS):
-                        rr.vstore_strided(
-                            nope_values,
-                            offset // fractal_lanes * vector_rows * fractal_lanes
-                            + row * fractal_lanes,
-                            rr.vreinterpret(zero, dtypes.bfloat16),
-                            packed_mask,
-                            block_stride=vector_rows,
-                        )
+                packed_mask, zero = zero_packed_nope_tail(
+                    nope_values, valid_rows, vector_rows, nope_columns, fractal_lanes
+                )
                 for row in range(valid_rows):
                     for local_head in range(head_group):
                         for offset in range(0, self.Dn, VECTOR_FLOAT_ELEMENTS):
-                            value = rr.vload(
-                                values, row * columns + local_head * width + offset
-                            )
-                            encoded = rr.vcast(
-                                value,
-                                dtypes.bfloat16,
-                                mask=full,
-                                rounding=rr.RoundingMode.RN,
-                                reg_layout=RegLayout.ZERO,
+                            value, encoded = load_bf16_encoded(
+                                values,
+                                row * columns + local_head * width + offset,
+                                full,
                             )
                             packed = rr.vpack(
                                 rr.vreinterpret_lanes(encoded, dtypes.uint32),
@@ -7624,19 +7134,12 @@ class _QueryPrepare:
                     mask = rr.full_mask()
                     for row in range(valid_rows):
                         for offset in range(0, self.Dn, VECTOR_FLOAT_ELEMENTS):
-                            encoded = rr.vcast(
-                                rr.vload(values, row * width + offset),
-                                dtypes.bfloat16,
-                                mask=mask,
-                                rounding=rr.RoundingMode.RN,
-                                reg_layout=RegLayout.ZERO,
-                            )
-                            rr.vstore_pack(
+                            __encoded = store_bf16_rounded_zero_layout(
                                 nope_values,
                                 row * self.Dn + offset,
-                                encoded,
+                                rr.vload(values, row * width + offset),
                                 mask,
-                                pack_mode=rr.PackMode.B32_TO_B16,
+                                mask,
                             )
                 copy(
                     tile_slice(nope_tokens, (vector_rows, self.Dn), (batch, head)),
@@ -7655,15 +7158,15 @@ class _QueryPrepare:
                             cos_buffer,
                             tile_slice(rope_cos, (vector_rows, self.Dr), (batch, 0)),
                         )
-                    for row in range(valid_rows):
-                        rope_row(
-                            values,
-                            row * width + self.Dn,
-                            tile_slice(sin_buffer, (1, self.Dr), (row, 0)),
-                            tile_slice(cos_buffer, (1, self.Dr), (row, 0)),
-                            tile_slice(rope_values, (1, self.Dr), (row, 0)),
-                            rope_mode,
-                        )
+                    self.rotate_mx_rows(
+                        values,
+                        width,
+                        sin_buffer,
+                        cos_buffer,
+                        rope_values,
+                        rope_mode,
+                        valid_rows,
+                    )
                     rope_offset = KV_ELEMENTS if packed_output else 0
                     head_rope = output_heads[
                         head, None, rope_offset : rope_offset + self.Dr
@@ -7722,19 +7225,12 @@ class _QueryPrepare:
                     source_base = local_row * width
                     target_base = local_row * self.Dn
                     for offset in range(0, self.Dn, VECTOR_FLOAT_ELEMENTS):
-                        encoded = rr.vcast(
-                            rr.vload(values, source_base + offset),
-                            dtypes.bfloat16,
-                            mask=mask,
-                            rounding=rr.RoundingMode.RN,
-                            reg_layout=RegLayout.ZERO,
-                        )
-                        rr.vstore_pack(
+                        __encoded = store_bf16_rounded_zero_layout(
                             nope_values,
                             target_base + offset,
-                            encoded,
+                            rr.vload(values, source_base + offset),
                             mask,
-                            pack_mode=rr.PackMode.B32_TO_B16,
+                            mask,
                         )
             copy(
                 tile_slice(q_nope_bf16, (batch_rows, self.Dn), (batch, 0)),
@@ -7856,6 +7352,39 @@ class _QueryPrepare:
 
 
 class _Assemble:
+    @jit
+    def store_bf16_slice(self, source, mask, input_base, offset, target, output_base):
+        values = rr.vcast(
+            rr.vload_unpack(
+                source,
+                input_base + offset,
+                unpack_mode=rr.UnpackMode.UNPACK2,
+            ),
+            dtypes.float32,
+            mask=mask,
+        )
+        rr.vstore(target, output_base + offset, values, mask)
+        return values
+
+    @jit
+    def store_rope_slice(self, rope_source, rope_mask, local_row, target):
+        rope_values = rr.vcast(
+            rr.vload_unpack(
+                rope_source,
+                local_row * self.Dr,
+                unpack_mode=rr.UnpackMode.UNPACK2,
+            ),
+            dtypes.float32,
+            mask=rope_mask,
+        )
+        rr.vstore(
+            target,
+            local_row * (LATENT + self.Dr) + LATENT,
+            rope_values,
+            rope_mask,
+        )
+        return rope_values
+
     def __init__(
         self,
         N,
@@ -8020,17 +7549,13 @@ class _Assemble:
                                 output_base = local_row * (LATENT + self.Dr)
                                 maximum = rr.vdups(0.0, dtypes.float32, mask=mask)
                                 for offset in range(0, LATENT, VECTOR):
-                                    values = rr.vcast(
-                                        rr.vload_unpack(
-                                            source,
-                                            input_base + offset,
-                                            unpack_mode=rr.UnpackMode.UNPACK2,
-                                        ),
-                                        dtypes.float32,
-                                        mask=mask,
-                                    )
-                                    rr.vstore(
-                                        target, output_base + offset, values, mask
+                                    values = self.store_bf16_slice(
+                                        source,
+                                        mask,
+                                        input_base,
+                                        offset,
+                                        target,
+                                        output_base,
                                     )
                                     maximum = rr.vmax(
                                         maximum, rr.vabs(values, mask=mask), mask=mask
@@ -8063,17 +7588,13 @@ class _Assemble:
                                 input_base = local_row * LATENT
                                 output_base = local_row * (LATENT + self.Dr)
                                 for offset in range(0, LATENT, VECTOR):
-                                    values = rr.vcast(
-                                        rr.vload_unpack(
-                                            source,
-                                            input_base + offset,
-                                            unpack_mode=rr.UnpackMode.UNPACK2,
-                                        ),
-                                        dtypes.float32,
-                                        mask=mask,
-                                    )
-                                    rr.vstore(
-                                        target, output_base + offset, values, mask
+                                    values = self.store_bf16_slice(
+                                        source,
+                                        mask,
+                                        input_base,
+                                        offset,
+                                        target,
+                                        output_base,
                                     )
                     if dsl.const_expr(self.Dr != 0):
                         copy(
@@ -8090,20 +7611,8 @@ class _Assemble:
                                 rope_mask = rr.full_mask()
                                 rr.vmem_bar("vst_vld")
                                 for local_row in range(valid_rows):
-                                    rope_values = rr.vcast(
-                                        rr.vload_unpack(
-                                            rope_source,
-                                            local_row * self.Dr,
-                                            unpack_mode=rr.UnpackMode.UNPACK2,
-                                        ),
-                                        dtypes.float32,
-                                        mask=rope_mask,
-                                    )
-                                    rr.vstore(
-                                        target,
-                                        local_row * (LATENT + self.Dr) + LATENT,
-                                        rope_values,
-                                        rope_mask,
+                                    rope_values = self.store_rope_slice(
+                                        rope_source, rope_mask, local_row, target
                                     )
                                     stats_base = local_row * 2 * VECTOR
                                     maximum = rr.vmax(
@@ -8142,20 +7651,8 @@ class _Assemble:
                             with vf(mode="simd"):
                                 rope_mask = rr.full_mask()
                                 for local_row in range(valid_rows):
-                                    rope_values = rr.vcast(
-                                        rr.vload_unpack(
-                                            rope_source,
-                                            local_row * self.Dr,
-                                            unpack_mode=rr.UnpackMode.UNPACK2,
-                                        ),
-                                        dtypes.float32,
-                                        mask=rope_mask,
-                                    )
-                                    rr.vstore(
-                                        target,
-                                        local_row * (LATENT + self.Dr) + LATENT,
-                                        rope_values,
-                                        rope_mask,
+                                    rope_values = self.store_rope_slice(
+                                        rope_source, rope_mask, local_row, target
                                     )
                     values = outputs.next_read()
                     if dsl.const_expr(self.qkv_quant_mode == 3):
@@ -8273,19 +7770,12 @@ class _Assemble:
                                     for cast_offset in range(
                                         0, LATENT + self.Dr, VECTOR
                                     ):
-                                        encoded_bf16 = rr.vcast(
-                                            rr.vload(values, row_base + cast_offset),
-                                            dtypes.bfloat16,
-                                            mask=cast_mask,
-                                            rounding=rr.RoundingMode.RN,
-                                            reg_layout=RegLayout.ZERO,
-                                        )
-                                        rr.vstore_pack(
+                                        __encoded_bf16 = store_bf16_rounded_zero_layout(
                                             encoded_target,
                                             row_base + cast_offset,
-                                            encoded_bf16,
+                                            rr.vload(values, row_base + cast_offset),
                                             cast_mask,
-                                            pack_mode=rr.PackMode.B32_TO_B16,
+                                            cast_mask,
                                         )
                         encoded_values = encoded_outputs.next_read()
                         copy(
@@ -8359,6 +7849,21 @@ class _Assemble:
 
 
 class _PrefillPairedMxWqb:
+    @jit
+    def multiply_mx_pair(self, a, a_l0, k_tile, sa0, scale_groups, group, acc0, b_tile):
+        copy(
+            a_l0.next_write(),
+            tile_slice(a, (self.rows, self.k_l0), (0, k_tile)),
+            mx_scale=tile_slice(sa0, (self.rows, scale_groups), (0, group)),
+        )
+        matmul(
+            acc0,
+            a_l0.next_read(),
+            b_tile,
+            init=group == 0,
+            mx_mode=True,
+        )
+
     def __init__(self, projection):
         self.rows = projection.tile_rows
         self.columns = projection.tile_columns
@@ -8537,36 +8042,19 @@ class _PrefillPairedMxWqb:
                             ),
                         )
                         b_tile = b_l0.next_read()
-                        copy(
-                            a_l0.next_write(),
-                            tile_slice(a, (self.rows, self.k_l0), (0, k_tile)),
-                            mx_scale=tile_slice(
-                                sa0, (self.rows, scale_groups), (0, group)
-                            ),
-                        )
-                        matmul(
-                            acc0,
-                            a_l0.next_read(),
-                            b_tile,
-                            init=group == 0,
-                            mx_mode=True,
+                        self.multiply_mx_pair(
+                            a, a_l0, k_tile, sa0, scale_groups, group, acc0, b_tile
                         )
                         if paired_rows:
-                            copy(
-                                a_l0.next_write(),
-                                tile_slice(
-                                    partner, (self.rows, self.k_l0), (0, k_tile)
-                                ),
-                                mx_scale=tile_slice(
-                                    sa1, (self.rows, scale_groups), (0, group)
-                                ),
-                            )
-                            matmul(
+                            self.multiply_mx_pair(
+                                partner,
+                                a_l0,
+                                k_tile,
+                                sa1,
+                                scale_groups,
+                                group,
                                 acc1,
-                                a_l0.next_read(),
                                 b_tile,
-                                init=group == 0,
-                                mx_mode=True,
                             )
             if dsl.const_expr(publish):
                 if published_heads >= HEAD_PIPELINE_DEPTH:
@@ -9411,15 +8899,8 @@ class _PrefillHifWqbWkb:
                     index = plane * plane_extent + offset
                     value = rr.vmul(rr.vload(raw, index), weight_scale, mask=mask)
                     value = rr.vmul(value, activation_scale, mask=mask)
-                    encoded = rr.vcast(
-                        value,
-                        dtypes.bfloat16,
-                        mask=mask,
-                        rounding=rr.RoundingMode.RN,
-                        reg_layout=RegLayout.ZERO,
-                    )
-                    rr.vstore_pack(
-                        packed, index, encoded, mask, pack_mode=rr.PackMode.B32_TO_B16
+                    __encoded = store_bf16_rounded_zero_layout(
+                        packed, index, value, mask, mask
                     )
 
     @jit
@@ -9973,7 +9454,7 @@ class _PrefillMxFp8QTilePipeline(_PrefillMxWqb):
             cached_weight = buffer(
                 MemLoc.L1, (bytes_reserved,), dtypes.uint8, data_format="nd"
             )
-        sa_l1, sb_l1 = prefill_mm34_scale_rings(
+        sa_l1, sb_l1 = mx_scale_rings(
             tile_rows,
             self.wqb_rows,
             self.width,
@@ -10533,25 +10014,8 @@ class _Cache:
                         mask = rr.full_mask()
                         denominator = rr.vdups(1.0, dtypes.float32, mask=mask)
                         if dsl.const_expr(norm_weight is not None):
-                            squared_sum = rr.vdups(0.0, dtypes.float32, mask=mask)
-                            for offset in range(0, KV_ELEMENTS, VECTOR_FLOAT_ELEMENTS):
-                                value = rr.vload(values, offset)
-                                squared_sum = rr.vadd(
-                                    squared_sum,
-                                    rr.vreduce_sum(
-                                        rr.vmul(value, value, mask=mask), mask=mask
-                                    ),
-                                    mask=mask,
-                                )
-                            total = rr.vdup(squared_sum, mask=mask)
-                            mean_square = rr.vdiv(
-                                total,
-                                rr.vdups(float(KV_ELEMENTS), dtypes.float32, mask=mask),
-                                mask=mask,
-                                precision_mode=True,
-                            )
-                            denominator = rr.vsqrt(
-                                rr.vadds(mean_square, norm_eps, mask=mask), mask=mask
+                            denominator = row_rms_denominator(
+                                values, KV_ELEMENTS, float(KV_ELEMENTS), norm_eps, mask
                             )
                         for offset in range(0, KV_ELEMENTS, VECTOR_ELEMENTS):
                             value = rr.vload(values, offset)
@@ -10678,19 +10142,8 @@ class _Cache:
             mask = rr.full_mask()
             for offset in range(0, KV_ELEMENTS, VECTOR_ELEMENTS):
                 value = bf16_sat_input(rr.vload(values, offset), mask)
-                encoded = rr.vcast(
-                    value,
-                    dtypes.bfloat16,
-                    mask=mask,
-                    rounding=rr.RoundingMode.RN,
-                    reg_layout=RegLayout.ZERO,
-                )
-                rr.vstore_pack(
-                    bf16_payload,
-                    offset,
-                    encoded,
-                    mask,
-                    pack_mode=rr.PackMode.B32_TO_B16,
+                __encoded = store_bf16_rounded_zero_layout(
+                    bf16_payload, offset, value, mask, mask
                 )
 
     @jit
@@ -10940,24 +10393,7 @@ class _PrefillQaRowPipeline(_QaScaleTransfer):
             be = copy_plan(format_transform="nz_weight")
         if dsl.const_expr(self.mode == 1):
             if dsl.const_expr(front is None):
-                sa = ring_buffer(
-                    MemLoc.L1,
-                    (self.bm, MAX_REDUCTION_ELEMENTS // 32),
-                    dtypes.float8_e8m0,
-                    depth=1,
-                    data_format="zn",
-                )
-                sb = ring_buffer(
-                    MemLoc.L1,
-                    (
-                        MAX_REDUCTION_ELEMENTS // 32,
-                        self.columns,
-                    ),
-                    dtypes.float8_e8m0,
-                    depth=1,
-                    data_format="nz",
-                    raw_bytes=self.nz,
-                )
+                sa, sb = self.make_qa_scale_rings()
             else:
                 sa, sb = front[5], front[6]
             sae = copy_plan(format_transform="mx_scale_and")
@@ -11155,6 +10591,77 @@ def prefill_kva_weight_tile(weight, tiler, col_tile, k_tile, nz):
 
 class _PrefillProjection(_ProjectionGeometry):
     @jit
+    def make_prefill_matrix_buffers(self, dtype, cube_dtype):
+        a_l1 = self.make_activation_l1_ring(dtype)
+        b_l1 = self.make_weight_l1_ring(dtype)
+        activation_depth = 1 if self.tile_rows * self.l0_reduction > 32768 else 2
+        a_l0, b_l0, c_l0 = self.make_projection_cube_rings(cube_dtype, activation_depth)
+        return a_l1, b_l1, a_l0, b_l0, c_l0
+
+    @jit
+    def make_prefill_nz_scale_buffers(self, reduction):
+        return mx_scale_rings(
+            self.tile_rows,
+            self.tile_rows,
+            self.tile_columns,
+            reduction // MX_GROUP_ELEMENTS,
+            MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS,
+            True,
+        )
+
+    @jit
+    def make_prefill_nd_scale_buffers(self):
+        groups = MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS
+        return mx_scale_rings(
+            self.tile_rows,
+            self.tile_rows,
+            self.tile_columns,
+            groups,
+            groups,
+            False,
+        )
+
+    @jit
+    def make_prefill_buffers(self, front, reduction, dtype, cube_dtype):
+        if dsl.const_expr(front is None):
+            a_l1, b_l1, a_l0, b_l0, c_l0 = self.make_prefill_matrix_buffers(
+                dtype, cube_dtype
+            )
+            if dsl.const_expr(self.weight_is_nz):
+                sa_l1, sb_l1 = self.make_prefill_nz_scale_buffers(reduction)
+            else:
+                sa_l1, sb_l1 = self.make_prefill_nd_scale_buffers()
+        else:
+            a_l1, b_l1, a_l0, b_l0, c_l0 = (
+                front[0],
+                front[1],
+                front[2],
+                front[3],
+                front[4],
+            )
+            sa_l1, sb_l1 = front[5], front[6]
+        return a_l1, b_l1, a_l0, b_l0, c_l0, sa_l1, sb_l1
+
+    @jit
+    def load_packed_weight_scale(
+        self, reduction, descale_weight, columns, col_tile, tile_columns
+    ):
+        packed_width = reduction // 64 * NZ_SCALE_COLUMNS * MX_SCALE_PAIR
+        packed_rows = descale_weight.view((columns // NZ_SCALE_COLUMNS, packed_width))
+        packed = tile_slice(
+            packed_rows,
+            dsl.make_tiler(
+                (tile_columns // NZ_SCALE_COLUMNS, packed_width),
+                alignment=(
+                    FRACTAL_BYTES // NZ_SCALE_COLUMNS,
+                    NZ_SCALE_COLUMNS * MX_SCALE_PAIR,
+                ),
+            ),
+            (col_tile, 0),
+        )
+        return packed_width, packed_rows, packed
+
+    @jit
     def cached_weight_panel(self, storage, panel, columns, panel_bytes):
         offset = panel * panel_bytes
         if dsl.const_expr(self.weight_is_nz):
@@ -11257,96 +10764,9 @@ class _PrefillProjection(_ProjectionGeometry):
         tile_rows = prefill_front_rows_for_cores(
             rows, self.tile_rows, self.columns, tile_columns, cores
         )
-        if dsl.const_expr(front is None):
-            a_l1 = ring_buffer(
-                MemLoc.L1,
-                (self.tile_rows, self.tile_reduction),
-                dtype,
-                depth=2,
-                data_format="nz",
-            )
-            b_l1 = ring_buffer(
-                MemLoc.L1,
-                (self.tile_columns, self.tile_reduction),
-                dtype,
-                depth=3 if self.weight_lookahead else 2,
-                data_format="nz",
-                transpose_storage=self.weight_is_nz,
-            )
-            a_l0 = ring_buffer(
-                MemLoc.L0A,
-                (self.tile_rows, self.l0_reduction),
-                cube_dtype,
-                depth=1 if self.tile_rows * self.l0_reduction > 32768 else 2,
-                data_format="nz",
-            )
-            b_l0_depth = 1 if self.tile_columns * self.l0_reduction > 32768 else 2
-            b_l0 = ring_buffer(
-                MemLoc.L0B,
-                (self.tile_columns, self.l0_reduction),
-                cube_dtype,
-                depth=b_l0_depth,
-                data_format="nz",
-            )
-            c_l0 = ring_buffer(
-                MemLoc.L0C, (self.tile_rows, self.tile_columns), dtypes.float32, depth=1
-            )
-            if dsl.const_expr(self.weight_is_nz):
-                sa_l1 = ring_buffer(
-                    MemLoc.L1,
-                    (self.tile_rows, reduction // MX_GROUP_ELEMENTS),
-                    dtypes.float8_e8m0,
-                    depth=1,
-                    capacity=(
-                        self.tile_rows,
-                        MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS,
-                    ),
-                    data_format="zn",
-                )
-                sb_l1 = ring_buffer(
-                    MemLoc.L1,
-                    (reduction // MX_GROUP_ELEMENTS, self.tile_columns),
-                    dtypes.float8_e8m0,
-                    depth=1,
-                    capacity=(
-                        MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS,
-                        self.tile_columns,
-                    ),
-                    data_format="nz",
-                    raw_bytes=True,
-                )
-            else:
-                sa_l1 = ring_buffer(
-                    MemLoc.L1,
-                    (self.tile_rows, MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS),
-                    dtypes.float8_e8m0,
-                    depth=1,
-                    data_format="zn",
-                    capacity=(
-                        self.tile_rows,
-                        MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS,
-                    ),
-                )
-                sb_l1 = ring_buffer(
-                    MemLoc.L1,
-                    (MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS, self.tile_columns),
-                    dtypes.float8_e8m0,
-                    depth=1,
-                    data_format="nz",
-                    capacity=(
-                        MAX_REDUCTION_ELEMENTS // MX_GROUP_ELEMENTS,
-                        self.tile_columns,
-                    ),
-                )
-        else:
-            a_l1, b_l1, a_l0, b_l0, c_l0 = (
-                front[0],
-                front[1],
-                front[2],
-                front[3],
-                front[4],
-            )
-            sa_l1, sb_l1 = front[5], front[6]
+        a_l1, b_l1, a_l0, b_l0, c_l0, sa_l1, sb_l1 = self.make_prefill_buffers(
+            front, reduction, dtype, cube_dtype
+        )
         sa_engine = copy_plan(format_transform="mx_scale_and")
         sb_engine = copy_plan(format_transform="mx_scale_bdn")
         nd_engine = copy_plan(format_transform="nd2nz")
@@ -11472,20 +10892,8 @@ class _PrefillProjection(_ProjectionGeometry):
                     plan=b_engine,
                 )
                 if dsl.const_expr(self.descale_weight_is_nz):
-                    packed_width = reduction // 64 * NZ_SCALE_COLUMNS * MX_SCALE_PAIR
-                    packed_rows = descale_weight.view(
-                        (columns // NZ_SCALE_COLUMNS, packed_width)
-                    )
-                    packed = tile_slice(
-                        packed_rows,
-                        dsl.make_tiler(
-                            (tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                            alignment=(
-                                FRACTAL_BYTES // NZ_SCALE_COLUMNS,
-                                NZ_SCALE_COLUMNS * MX_SCALE_PAIR,
-                            ),
-                        ),
-                        (col_tile, 0),
+                    packed_width, packed_rows, packed = self.load_packed_weight_scale(
+                        reduction, descale_weight, columns, col_tile, tile_columns
                     )
                     raw_scale_tile = make_tensor_view(
                         sb_l1.next_write_raw(),
@@ -11552,22 +10960,14 @@ class _PrefillProjection(_ProjectionGeometry):
                     not scale_resident or task == first_task
                 ):
                     if dsl.const_expr(self.descale_weight_is_nz):
-                        packed_width = (
-                            reduction // 64 * NZ_SCALE_COLUMNS * MX_SCALE_PAIR
-                        )
-                        packed_rows = descale_weight.view(
-                            (columns // NZ_SCALE_COLUMNS, packed_width)
-                        )
-                        packed = tile_slice(
-                            packed_rows,
-                            dsl.make_tiler(
-                                (tile_columns // NZ_SCALE_COLUMNS, packed_width),
-                                alignment=(
-                                    FRACTAL_BYTES // NZ_SCALE_COLUMNS,
-                                    NZ_SCALE_COLUMNS * MX_SCALE_PAIR,
-                                ),
-                            ),
-                            (col_tile, 0),
+                        packed_width, packed_rows, packed = (
+                            self.load_packed_weight_scale(
+                                reduction,
+                                descale_weight,
+                                columns,
+                                col_tile,
+                                tile_columns,
+                            )
                         )
                         raw_scale_tile = make_tensor_view(
                             sb_l1.next_write_raw(),
@@ -12006,6 +11406,87 @@ class _ExecutionOptions:
 
 
 class _QuantMlaPrologKernel:
+    @jit
+    def make_front_workspace(self, scratch):
+        return _QuantFrontWorkspace(
+            scratch.qa_matmul_fp32,
+            scratch.kva_matmul_fp32,
+            scratch.qa_norm_fp32,
+            scratch.kv_norm_fp32,
+            scratch.qr,
+            scratch.descale_qr,
+            scratch.wqb_matmul_fp32,
+            scratch.qa_partial,
+        )
+
+    @jit
+    def assemble_prepared_projection(
+        self, heads, controls, projection, cache, q_lora, input_prepared, head_group=1
+    ):
+        self.q_strategy.assemble.run(
+            heads,
+            controls.rope_mode,
+            projection.q_nope_absorbed_bf16,
+            projection.q_rope_bf16,
+            projection.q_fp32,
+            projection.q,
+            projection.descale_q,
+            maximum_scratch_view(projection.qa_partial, q_lora),
+            projection.wqb_matmul_fp32,
+            projection.descale_qr,
+            projection.descale_wqb,
+            cache.rope_sin,
+            cache.rope_cos,
+            projection.q_nope_bf16,
+            input_prepared=input_prepared,
+            head_group=head_group,
+        )
+
+    @jit
+    def make_front_inputs(self, inputs):
+        return _QuantFrontInputs(
+            inputs.x,
+            inputs.wqa,
+            inputs.wkva,
+            inputs.wkb,
+            inputs.descale_x,
+            inputs.descale_wqa,
+            inputs.descale_wkva,
+            inputs.norm_weight_qa,
+            inputs.norm_weight_kva,
+        )
+
+    @jit
+    def normalize_kva_and_join(self, norm_eps, kvr_scale, scratch, front):
+        self.kva_rmsnorm.run(
+            scratch.kva_matmul_fp32,
+            front.norm_weight_kva,
+            front.descale_x,
+            front.descale_wkva,
+            scratch.kv_norm_fp32,
+            norm_eps,
+            kvr_scale,
+            scratch.kv_norm_fp32,
+        )
+        vec_sync_all()
+
+    @jit
+    def write_tail_cache(self, controls, cache):
+        self.cache_writer.run(
+            controls.rope_mode,
+            cache.kv_norm_fp32,
+            cache.kva_matmul_fp32,
+            cache.descale_x,
+            cache.descale_wkva,
+            cache.rope_sin,
+            cache.rope_cos,
+            cache.quant_scale_kv,
+            cache.kv_cache,
+            cache.cache_index,
+            controls.cache_mode,
+            controls.cache_quant_mode,
+        )
+
     def __init__(
         self,
         q_lora,
@@ -12602,22 +12083,11 @@ class _QuantMlaPrologKernel:
             rope_start = 0
             if options.rope_mode != 0:
                 rope_start = start
-            x_chunk = tile_slice(
+            x_chunk = row_chunk_view(
                 inputs.x,
-                dsl.make_tiler(
-                    (
-                        chunk_capacity,
-                        inputs.x.shape[1],
-                    ),
-                    alignment=(
-                        1,
-                        1,
-                    ),
-                ),
-                (
-                    start // chunk_capacity,
-                    0,
-                ),
+                chunk_capacity,
+                inputs.x.shape[1],
+                start // chunk_capacity,
             )
             descale_x_chunk = tile_slice(
                 inputs.descale_x,
@@ -12644,296 +12114,106 @@ class _QuantMlaPrologKernel:
                 dsl.make_tiler((chunk_capacity,), alignment=(1,)),
                 (start // chunk_capacity,),
             )
-            qa_matmul_fp32_chunk = tile_slice(
+            qa_matmul_fp32_chunk = row_chunk_view(
                 scratch.qa_matmul_fp32,
-                dsl.make_tiler(
-                    (
-                        rows,
-                        scratch.qa_matmul_fp32.shape[1],
-                    ),
-                    alignment=(
-                        1,
-                        1,
-                    ),
-                ),
-                (
-                    0,
-                    0,
-                ),
+                rows,
+                scratch.qa_matmul_fp32.shape[1],
+                0,
             )
-            kva_matmul_fp32_chunk = tile_slice(
+            kva_matmul_fp32_chunk = row_chunk_view(
                 scratch.kva_matmul_fp32,
-                dsl.make_tiler(
-                    (
-                        rows,
-                        scratch.kva_matmul_fp32.shape[1],
-                    ),
-                    alignment=(
-                        1,
-                        1,
-                    ),
-                ),
-                (
-                    0,
-                    0,
-                ),
+                rows,
+                scratch.kva_matmul_fp32.shape[1],
+                0,
             )
-            kv_norm_fp32_chunk = tile_slice(
+            kv_norm_fp32_chunk = row_chunk_view(
                 scratch.kv_norm_fp32,
-                dsl.make_tiler(
-                    (
-                        rows,
-                        scratch.kv_norm_fp32.shape[1],
-                    ),
-                    alignment=(
-                        1,
-                        1,
-                    ),
-                ),
-                (
-                    0,
-                    0,
-                ),
+                rows,
+                scratch.kv_norm_fp32.shape[1],
+                0,
             )
-            wqb_matmul_fp32_chunk = tile_slice(
+            wqb_matmul_fp32_chunk = row_chunk_view(
                 scratch.wqb_matmul_fp32,
-                dsl.make_tiler(
-                    (
-                        rows,
-                        scratch.wqb_matmul_fp32.shape[1],
-                    ),
-                    alignment=(
-                        1,
-                        1,
-                    ),
-                ),
-                (
-                    0,
-                    0,
-                ),
+                rows,
+                scratch.wqb_matmul_fp32.shape[1],
+                0,
             )
-            qr_chunk = tile_slice(
-                tile_slice(
+            qr_chunk = row_chunk_view(
+                row_chunk_view(
                     scratch.qr,
-                    dsl.make_tiler(
-                        (
-                            chunk_capacity,
-                            scratch.qr.shape[1],
-                        ),
-                        alignment=(
-                            1,
-                            1,
-                        ),
-                    ),
-                    (
-                        qr_start // chunk_capacity,
-                        0,
-                    ),
+                    chunk_capacity,
+                    scratch.qr.shape[1],
+                    qr_start // chunk_capacity,
                 ),
-                dsl.make_tiler(
-                    (
-                        rows,
-                        scratch.qr.shape[1],
-                    ),
-                    alignment=(
-                        1,
-                        1,
-                    ),
-                ),
-                (
-                    0,
-                    0,
-                ),
+                rows,
+                scratch.qr.shape[1],
+                0,
             )
-            descale_qr_chunk = tile_slice(
-                tile_slice(
+            descale_qr_chunk = row_chunk_view(
+                row_chunk_view(
                     scratch.descale_qr,
-                    dsl.make_tiler(
-                        (
-                            chunk_capacity,
-                            scratch.descale_qr.shape[1],
-                        ),
-                        alignment=(
-                            1,
-                            1,
-                        ),
-                    ),
-                    (
-                        qr_start // chunk_capacity,
-                        0,
-                    ),
+                    chunk_capacity,
+                    scratch.descale_qr.shape[1],
+                    qr_start // chunk_capacity,
                 ),
-                dsl.make_tiler(
-                    (
-                        rows,
-                        scratch.descale_qr.shape[1],
-                    ),
-                    alignment=(
-                        1,
-                        1,
-                    ),
-                ),
-                (
-                    0,
-                    0,
-                ),
+                rows,
+                scratch.descale_qr.shape[1],
+                0,
             )
-            q_nope_bf16_chunk = tile_slice(
+            q_nope_bf16_chunk = row_chunk_view(
                 scratch.q_nope_bf16,
-                dsl.make_tiler(
-                    (
-                        heads * rows,
-                        scratch.q_nope_bf16.shape[1],
-                    ),
-                    alignment=(
-                        1,
-                        1,
-                    ),
-                ),
-                (
-                    0,
-                    0,
-                ),
+                heads * rows,
+                scratch.q_nope_bf16.shape[1],
+                0,
             )
-            q_chunk = tile_slice(
+            q_chunk = row_chunk_view(
                 scratch.q,
-                dsl.make_tiler(
-                    (
-                        heads * chunk_capacity,
-                        scratch.q.shape[1],
-                    ),
-                    alignment=(
-                        1,
-                        1,
-                    ),
-                ),
-                (
-                    start // chunk_capacity,
-                    0,
-                ),
+                heads * chunk_capacity,
+                scratch.q.shape[1],
+                start // chunk_capacity,
             )
             if dsl.const_expr(self.Dr != 0):
-                rope_sin_chunk = tile_slice(
-                    tile_slice(
+                rope_sin_chunk = row_chunk_view(
+                    row_chunk_view(
                         inputs.rope_sin,
-                        dsl.make_tiler(
-                            (
-                                chunk_capacity,
-                                self.Dr,
-                            ),
-                            alignment=(
-                                1,
-                                1,
-                            ),
-                        ),
-                        (
-                            rope_start // chunk_capacity,
-                            0,
-                        ),
+                        chunk_capacity,
+                        self.Dr,
+                        rope_start // chunk_capacity,
                     ),
-                    dsl.make_tiler(
-                        (
-                            rows,
-                            self.Dr,
-                        ),
-                        alignment=(
-                            1,
-                            1,
-                        ),
-                    ),
-                    (
-                        0,
-                        0,
-                    ),
+                    rows,
+                    self.Dr,
+                    0,
                 )
-                rope_cos_chunk = tile_slice(
-                    tile_slice(
+                rope_cos_chunk = row_chunk_view(
+                    row_chunk_view(
                         inputs.rope_cos,
-                        dsl.make_tiler(
-                            (
-                                chunk_capacity,
-                                self.Dr,
-                            ),
-                            alignment=(
-                                1,
-                                1,
-                            ),
-                        ),
-                        (
-                            rope_start // chunk_capacity,
-                            0,
-                        ),
+                        chunk_capacity,
+                        self.Dr,
+                        rope_start // chunk_capacity,
                     ),
-                    dsl.make_tiler(
-                        (
-                            rows,
-                            self.Dr,
-                        ),
-                        alignment=(
-                            1,
-                            1,
-                        ),
-                    ),
-                    (
-                        0,
-                        0,
-                    ),
+                    rows,
+                    self.Dr,
+                    0,
                 )
             else:
                 rope_sin_chunk = q_nope_bf16_chunk
                 rope_cos_chunk = q_nope_bf16_chunk
             if dsl.const_expr(self.qkv_quant_mode == 2):
-                q_nope_absorbed_chunk = tile_slice(
+                q_nope_absorbed_chunk = row_chunk_view(
                     scratch.q_nope_absorbed_bf16,
-                    dsl.make_tiler(
-                        (
-                            heads * rows,
-                            KV_ELEMENTS,
-                        ),
-                        alignment=(
-                            1,
-                            1,
-                        ),
-                    ),
-                    (
-                        0,
-                        0,
-                    ),
+                    heads * rows,
+                    KV_ELEMENTS,
+                    0,
                 )
-                descale_q_chunk = tile_slice(
+                descale_q_chunk = row_chunk_view(
                     scratch.descale_q,
-                    dsl.make_tiler(
-                        (
-                            heads * chunk_capacity,
-                            1,
-                        ),
-                        alignment=(
-                            1,
-                            1,
-                        ),
-                    ),
-                    (
-                        start // chunk_capacity,
-                        0,
-                    ),
+                    heads * chunk_capacity,
+                    1,
+                    start // chunk_capacity,
                 )
                 if dsl.const_expr(self.Dr != 0):
-                    q_rope_chunk = tile_slice(
-                        scratch.q_rope_bf16,
-                        dsl.make_tiler(
-                            (
-                                heads * rows,
-                                self.Dr,
-                            ),
-                            alignment=(
-                                1,
-                                1,
-                            ),
-                        ),
-                        (
-                            0,
-                            0,
-                        ),
+                    q_rope_chunk = row_chunk_view(
+                        scratch.q_rope_bf16, heads * rows, self.Dr, 0
                     )
                 else:
                     q_rope_chunk = q_nope_bf16_chunk
@@ -12947,22 +12227,11 @@ class _QuantMlaPrologKernel:
                     * (scratch.qr.shape[1] // self.qa_bn)
                     * self.qa_splits
                 )
-                qa_partial_chunk = tile_slice(
+                qa_partial_chunk = row_chunk_view(
                     scratch.qa_partial,
-                    dsl.make_tiler(
-                        (
-                            partial_rows,
-                            scratch.qa_partial.shape[1],
-                        ),
-                        alignment=(
-                            1,
-                            1,
-                        ),
-                    ),
-                    (
-                        0,
-                        0,
-                    ),
+                    partial_rows,
+                    scratch.qa_partial.shape[1],
+                    0,
                 )
             else:
                 qa_partial_chunk = qa_matmul_fp32_chunk
@@ -13012,27 +12281,8 @@ class _QuantMlaPrologKernel:
         options: _ExecutionOptions,
     ):
         self.run_front(
-            _QuantFrontInputs(
-                inputs.x,
-                inputs.wqa,
-                inputs.wkva,
-                inputs.wkb,
-                inputs.descale_x,
-                inputs.descale_wqa,
-                inputs.descale_wkva,
-                inputs.norm_weight_qa,
-                inputs.norm_weight_kva,
-            ),
-            _QuantFrontWorkspace(
-                scratch.qa_matmul_fp32,
-                scratch.kva_matmul_fp32,
-                scratch.qa_norm_fp32,
-                scratch.kv_norm_fp32,
-                scratch.qr,
-                scratch.descale_qr,
-                scratch.wqb_matmul_fp32,
-                scratch.qa_partial,
-            ),
+            self.make_front_inputs(inputs),
+            self.make_front_workspace(scratch),
             options.norm_eps,
             options.qr_scale,
             options.kvr_scale,
@@ -13252,17 +12502,7 @@ class _QuantMlaPrologKernel:
         vec_sync_all()
         onchip_rewind(reset_sync_id=False)
         if dsl.const_expr(self.w_qr_quant_mode == 1):
-            self.kva_rmsnorm.run(
-                scratch.kva_matmul_fp32,
-                front.norm_weight_kva,
-                front.descale_x,
-                front.descale_wkva,
-                scratch.kv_norm_fp32,
-                norm_eps,
-                kvr_scale,
-                scratch.kv_norm_fp32,
-            )
-            vec_sync_all()
+            self.normalize_kva_and_join(norm_eps, kvr_scale, scratch, front)
         onchip_rewind(reset_sync_id=False)
         if dsl.const_expr(self.w_qr_quant_mode == 2):
             if front.x.shape[0] > self.hif_qr_resident_rows and not use_hif_resident:
@@ -13297,17 +12537,7 @@ class _QuantMlaPrologKernel:
                 mix_join()
                 onchip_rewind()
         if dsl.const_expr(self.w_qr_quant_mode == 2 and not defer_kva_normalization):
-            self.kva_rmsnorm.run(
-                scratch.kva_matmul_fp32,
-                front.norm_weight_kva,
-                front.descale_x,
-                front.descale_wkva,
-                scratch.kv_norm_fp32,
-                norm_eps,
-                kvr_scale,
-                scratch.kv_norm_fp32,
-            )
-            vec_sync_all()
+            self.normalize_kva_and_join(norm_eps, kvr_scale, scratch, front)
         _sync_ops.cube_sync_all()
         onchip_rewind(reset_sync_id=False)
         _descale_qr_view = scratch.descale_qr
@@ -13493,20 +12723,7 @@ class _QuantMlaPrologKernel:
                     wait_qr_for_wqb()
                 onchip_rewind(reset_sync_id=True)
                 if not controls.cache_ready:
-                    self.cache_writer.run(
-                        controls.rope_mode,
-                        cache.kv_norm_fp32,
-                        cache.kva_matmul_fp32,
-                        cache.descale_x,
-                        cache.descale_wkva,
-                        cache.rope_sin,
-                        cache.rope_cos,
-                        cache.quant_scale_kv,
-                        cache.kv_cache,
-                        cache.cache_index,
-                        controls.cache_mode,
-                        controls.cache_quant_mode,
-                    )
+                    self.write_tail_cache(controls, cache)
                     if dsl.const_expr(not wait_cache):
                         mix_join()
                 if dsl.const_expr(not wait_cache):
@@ -13687,20 +12904,7 @@ class _QuantMlaPrologKernel:
         if dsl.const_expr(self.use_mx_handoff):
             vec_sync_all()
             if not controls.cache_ready:
-                self.cache_writer.run(
-                    controls.rope_mode,
-                    cache.kv_norm_fp32,
-                    cache.kva_matmul_fp32,
-                    cache.descale_x,
-                    cache.descale_wkva,
-                    cache.rope_sin,
-                    cache.rope_cos,
-                    cache.quant_scale_kv,
-                    cache.kv_cache,
-                    cache.cache_index,
-                    controls.cache_mode,
-                    controls.cache_quant_mode,
-                )
+                self.write_tail_cache(controls, cache)
             vec_sync_block_arrive(_sync_ops.PIPE.MTE3, HEAD_READY_EVENT, mode=2)
             mx_handoff = None
             if dsl.const_expr(self.handoff_ub):
@@ -13864,23 +13068,8 @@ class _QuantMlaPrologKernel:
                 nope_l1=nope_l1,
                 reserve_input_l1=self.reserve_wkb_input_l1,
             )
-            self.q_strategy.assemble.run(
-                heads,
-                controls.rope_mode,
-                projection.q_nope_absorbed_bf16,
-                projection.q_rope_bf16,
-                projection.q_fp32,
-                projection.q,
-                projection.descale_q,
-                maximum_scratch_view(projection.qa_partial, q_lora),
-                projection.wqb_matmul_fp32,
-                projection.descale_qr,
-                projection.descale_wqb,
-                cache.rope_sin,
-                cache.rope_cos,
-                projection.q_nope_bf16,
-                input_prepared=True,
-                head_group=self.handoff_heads,
+            self.assemble_prepared_projection(
+                heads, controls, projection, cache, q_lora, True, self.handoff_heads
             )
             mix_join()
             return
@@ -13961,20 +13150,7 @@ class _QuantMlaPrologKernel:
             onchip_rewind()
         vec_sync_all()
         if not controls.cache_ready:
-            self.cache_writer.run(
-                controls.rope_mode,
-                cache.kv_norm_fp32,
-                cache.kva_matmul_fp32,
-                cache.descale_x,
-                cache.descale_wkva,
-                cache.rope_sin,
-                cache.rope_cos,
-                cache.quant_scale_kv,
-                cache.kv_cache,
-                cache.cache_index,
-                controls.cache_mode,
-                controls.cache_quant_mode,
-            )
+            self.write_tail_cache(controls, cache)
         if dsl.const_expr(self.qkv_quant_mode in (0, 1)):
             if dsl.const_expr(self.use_hif_c2v):
                 self.prepare.run_hif_prepare(
@@ -14074,22 +13250,8 @@ class _QuantMlaPrologKernel:
                 coalesce_b=self.coalesce_wkb_b,
                 input_prepared=self.prepare_before_wkb,
             )
-        self.q_strategy.assemble.run(
-            heads,
-            controls.rope_mode,
-            projection.q_nope_absorbed_bf16,
-            projection.q_rope_bf16,
-            projection.q_fp32,
-            projection.q,
-            projection.descale_q,
-            maximum_scratch_view(projection.qa_partial, q_lora),
-            projection.wqb_matmul_fp32,
-            projection.descale_qr,
-            projection.descale_wqb,
-            cache.rope_sin,
-            cache.rope_cos,
-            projection.q_nope_bf16,
-            input_prepared=self.prepare_before_wkb,
+        self.assemble_prepared_projection(
+            heads, controls, projection, cache, q_lora, self.prepare_before_wkb
         )
         mix_join()
         onchip_rewind(reset_sync_id=True)
@@ -14112,27 +13274,8 @@ class _QuantMlaPrologKernel:
             self.run_chunk(inputs, scratch, options)
         else:
             self.run_front(
-                _QuantFrontInputs(
-                    inputs.x,
-                    inputs.wqa,
-                    inputs.wkva,
-                    inputs.wkb,
-                    inputs.descale_x,
-                    inputs.descale_wqa,
-                    inputs.descale_wkva,
-                    inputs.norm_weight_qa,
-                    inputs.norm_weight_kva,
-                ),
-                _QuantFrontWorkspace(
-                    scratch.qa_matmul_fp32,
-                    scratch.kva_matmul_fp32,
-                    scratch.qa_norm_fp32,
-                    scratch.kv_norm_fp32,
-                    scratch.qr,
-                    scratch.descale_qr,
-                    scratch.wqb_matmul_fp32,
-                    scratch.qa_partial,
-                ),
+                self.make_front_inputs(inputs),
+                self.make_front_workspace(scratch),
                 options.norm_eps,
                 options.qr_scale,
                 options.kvr_scale,
@@ -14154,139 +13297,127 @@ class _QuantMlaPrologKernel:
             for start in range(0, inputs.x.shape[0], chunk_capacity):
                 onchip_rewind(reset_sync_id=True)
                 rows = min(chunk_capacity, inputs.x.shape[0] - start)
-                x_chunk = tile_slice(
-                    tile_slice(
+                x_chunk = row_chunk_view(
+                    row_chunk_view(
                         inputs.x,
-                        dsl.make_tiler(
-                            (chunk_capacity, inputs.x.shape[1]), alignment=(1, 1)
-                        ),
-                        (start // chunk_capacity, 0),
+                        chunk_capacity,
+                        inputs.x.shape[1],
+                        start // chunk_capacity,
                     ),
-                    dsl.make_tiler((rows, inputs.x.shape[1]), alignment=(1, 1)),
-                    (0, 0),
+                    rows,
+                    inputs.x.shape[1],
+                    0,
                 )
-                kva_matmul_fp32_chunk = tile_slice(
-                    tile_slice(
+                kva_matmul_fp32_chunk = row_chunk_view(
+                    row_chunk_view(
                         scratch.kva_matmul_fp32,
-                        dsl.make_tiler(
-                            (chunk_capacity, scratch.kva_matmul_fp32.shape[1]),
-                            alignment=(1, 1),
-                        ),
-                        (start // chunk_capacity, 0),
+                        chunk_capacity,
+                        scratch.kva_matmul_fp32.shape[1],
+                        start // chunk_capacity,
                     ),
-                    dsl.make_tiler(
-                        (rows, scratch.kva_matmul_fp32.shape[1]), alignment=(1, 1)
-                    ),
-                    (0, 0),
+                    rows,
+                    scratch.kva_matmul_fp32.shape[1],
+                    0,
                 )
-                kv_norm_fp32_chunk = tile_slice(
-                    tile_slice(
+                kv_norm_fp32_chunk = row_chunk_view(
+                    row_chunk_view(
                         scratch.kv_norm_fp32,
-                        dsl.make_tiler(
-                            (chunk_capacity, scratch.kv_norm_fp32.shape[1]),
-                            alignment=(1, 1),
-                        ),
-                        (start // chunk_capacity, 0),
+                        chunk_capacity,
+                        scratch.kv_norm_fp32.shape[1],
+                        start // chunk_capacity,
                     ),
-                    dsl.make_tiler(
-                        (rows, scratch.kv_norm_fp32.shape[1]), alignment=(1, 1)
-                    ),
-                    (0, 0),
+                    rows,
+                    scratch.kv_norm_fp32.shape[1],
+                    0,
                 )
-                qr_chunk = tile_slice(
-                    tile_slice(
+                qr_chunk = row_chunk_view(
+                    row_chunk_view(
                         scratch.qr,
-                        dsl.make_tiler(
-                            (chunk_capacity, scratch.qr.shape[1]), alignment=(1, 1)
-                        ),
-                        (start // chunk_capacity, 0),
+                        chunk_capacity,
+                        scratch.qr.shape[1],
+                        start // chunk_capacity,
                     ),
-                    dsl.make_tiler((rows, scratch.qr.shape[1]), alignment=(1, 1)),
-                    (0, 0),
+                    rows,
+                    scratch.qr.shape[1],
+                    0,
                 )
                 cache_index_chunk = tile_slice(
                     inputs.cache_index,
                     dsl.make_tiler((chunk_capacity,), alignment=(1,)),
                     (start // chunk_capacity,),
                 )
-                q_chunk = tile_slice(
-                    tile_slice(
+                q_chunk = row_chunk_view(
+                    row_chunk_view(
                         scratch.q,
-                        dsl.make_tiler(
-                            (heads * chunk_capacity, scratch.q.shape[1]),
-                            alignment=(1, 1),
-                        ),
-                        (start // chunk_capacity, 0),
+                        heads * chunk_capacity,
+                        scratch.q.shape[1],
+                        start // chunk_capacity,
                     ),
-                    dsl.make_tiler(
-                        (heads * rows, scratch.q.shape[1]), alignment=(1, 1)
-                    ),
-                    (0, 0),
+                    heads * rows,
+                    scratch.q.shape[1],
+                    0,
                 )
                 q_fp32_chunk = scratch.q_fp32
                 if dsl.const_expr(self.qkv_quant_mode == 3):
-                    q_fp32_chunk = tile_slice(
-                        tile_slice(
+                    q_fp32_chunk = row_chunk_view(
+                        row_chunk_view(
                             scratch.q_fp32,
-                            dsl.make_tiler(
-                                (heads * chunk_capacity, scratch.q_fp32.shape[1]),
-                                alignment=(1, 1),
-                            ),
-                            (start // chunk_capacity, 0),
+                            heads * chunk_capacity,
+                            scratch.q_fp32.shape[1],
+                            start // chunk_capacity,
                         ),
-                        dsl.make_tiler(
-                            (heads * rows, scratch.q_fp32.shape[1]), alignment=(1, 1)
-                        ),
-                        (0, 0),
+                        heads * rows,
+                        scratch.q_fp32.shape[1],
+                        0,
                     )
-                wqb_matmul_fp32_chunk = tile_slice(
+                wqb_matmul_fp32_chunk = row_chunk_view(
                     scratch.wqb_matmul_fp32,
-                    dsl.make_tiler(
-                        (rows, scratch.wqb_matmul_fp32.shape[1]), alignment=(1, 1)
-                    ),
-                    (0, 0),
+                    rows,
+                    scratch.wqb_matmul_fp32.shape[1],
+                    0,
                 )
-                q_nope_bf16_chunk = tile_slice(
+                q_nope_bf16_chunk = row_chunk_view(
                     scratch.q_nope_bf16,
-                    dsl.make_tiler(
-                        (heads * rows, scratch.q_nope_bf16.shape[1]), alignment=(1, 1)
-                    ),
-                    (0, 0),
+                    heads * rows,
+                    scratch.q_nope_bf16.shape[1],
+                    0,
                 )
                 q_rope_bf16_chunk = scratch.q_rope_bf16
                 if dsl.const_expr(self.Dr != 0 and self.qkv_quant_mode == 3):
-                    q_rope_bf16_chunk = tile_slice(
+                    q_rope_bf16_chunk = row_chunk_view(
                         scratch.q_rope_bf16,
-                        dsl.make_tiler(
-                            (heads * rows, scratch.q_rope_bf16.shape[1]),
-                            alignment=(1, 1),
-                        ),
-                        (0, 0),
+                        heads * rows,
+                        scratch.q_rope_bf16.shape[1],
+                        0,
                     )
                 rope_start = 0
                 if options.rope_mode != 0:
                     rope_start = start
                 rope_sin_chunk = inputs.rope_sin
                 if dsl.const_expr(self.Dr != 0):
-                    rope_sin_chunk = tile_slice(
-                        tile_slice(
+                    rope_sin_chunk = row_chunk_view(
+                        row_chunk_view(
                             inputs.rope_sin,
-                            dsl.make_tiler((chunk_capacity, self.Dr), alignment=(1, 1)),
-                            (rope_start // chunk_capacity, 0),
+                            chunk_capacity,
+                            self.Dr,
+                            rope_start // chunk_capacity,
                         ),
-                        dsl.make_tiler((rows, self.Dr), alignment=(1, 1)),
-                        (0, 0),
+                        rows,
+                        self.Dr,
+                        0,
                     )
                 rope_cos_chunk = inputs.rope_cos
                 if dsl.const_expr(self.Dr != 0):
-                    rope_cos_chunk = tile_slice(
-                        tile_slice(
+                    rope_cos_chunk = row_chunk_view(
+                        row_chunk_view(
                             inputs.rope_cos,
-                            dsl.make_tiler((chunk_capacity, self.Dr), alignment=(1, 1)),
-                            (rope_start // chunk_capacity, 0),
+                            chunk_capacity,
+                            self.Dr,
+                            rope_start // chunk_capacity,
                         ),
-                        dsl.make_tiler((rows, self.Dr), alignment=(1, 1)),
-                        (0, 0),
+                        rows,
+                        self.Dr,
+                        0,
                     )
                 if dsl.const_expr(self.hif_prefill_handoff is not None):
                     self.cache_writer.run(
@@ -15017,6 +14148,7 @@ _HOST_ARGUMENT_FIELDS = (
     ),
 )
 _HOST_ARGUMENTS = tuple(field.name for field in _HOST_ARGUMENT_FIELDS)
+_CORE_NUM_ARGUMENT_INDEX = _HOST_ARGUMENTS.index("core_num")
 _KERNEL_ARGUMENTS = tuple(
     field.name for field in _HOST_ARGUMENT_FIELDS if field.role != "host"
 )
@@ -15620,6 +14752,45 @@ def describe_npu_format(value):
     return f"{name} ({code})" if name is not None else f"NPU format {code}"
 
 
+def validate_return_qr(return_qr, error_code="INVALID_ARGUMENT"):
+    if not isinstance(return_qr, bool):
+        raise host_validation_error(
+            error_code,
+            parameter="return_qr",
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                describe_received_value(return_qr),
+                "return_qr must be bool (True or False)",
+            ),
+        )
+
+
+def validate_no_rope_mode(Dr, rope_mode):
+    if Dr == 0 and rope_mode != RopeMode.NO_ROPE.value:
+        raise host_validation_error(
+            "INVALID_ARGUMENT",
+            parameter="rope_mode",
+            diagnostic=(
+                "error_with_invalid_attr",
+                _mode_label(RopeMode(rope_mode)),
+                f"{_mode_label(RopeMode.NO_ROPE)} when Dr=0",
+            ),
+        )
+
+
+def validate_contiguous(name, value):
+    if not value.is_contiguous():
+        raise host_validation_error(
+            "INVALID_ARGUMENT",
+            parameter=name,
+            diagnostic=(
+                "error_for_invalid_stride",
+                str(value.stride()),
+                "contiguous strides",
+            ),
+        )
+
+
 def validate_tensor(
     name, value, shape, dtype, device, *, weight_is_nz=False, cache_axis0=False
 ):
@@ -15682,16 +14853,7 @@ def validate_tensor(
                 ),
             )
     else:
-        if not value.is_contiguous():
-            raise host_validation_error(
-                "INVALID_ARGUMENT",
-                parameter=name,
-                diagnostic=(
-                    "error_for_invalid_stride",
-                    str(value.stride()),
-                    "contiguous strides",
-                ),
-            )
+        validate_contiguous(name, value)
     if not weight_is_nz:
         # Torch tags ordinary contiguous rank-4 carriers NCHW(0).
         fmt = _torch_npu.get_npu_format(value)
@@ -15927,16 +15089,7 @@ def validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=F
                     "INVALID_ARGUMENT",
                     f"{name} is on {value.device}. Move it to the same device as x ({device})",
                 )
-            if not value.is_contiguous():
-                raise host_validation_error(
-                    "INVALID_ARGUMENT",
-                    parameter=name,
-                    diagnostic=(
-                        "error_for_invalid_stride",
-                        str(value.stride()),
-                        "contiguous strides",
-                    ),
-                )
+            validate_contiguous(name, value)
         else:
             validate_tensor(name, value, (T, Dr), _torch.bfloat16, device)
 
@@ -16030,16 +15183,7 @@ def validate_projection_dimensions(x, wqa, wqb, wkva, wkb, norm_weight_qa, rope_
                 "Supported (Dn, Dr) pairs are (128, 64), (192, 64), and (256, 0)",
             ),
         )
-    if Dr == 0 and rope_mode != RopeMode.NO_ROPE.value:
-        raise host_validation_error(
-            "INVALID_ARGUMENT",
-            parameter="rope_mode",
-            diagnostic=(
-                "error_with_invalid_attr",
-                _mode_label(RopeMode(rope_mode)),
-                f"{_mode_label(RopeMode.NO_ROPE)} when Dr=0",
-            ),
-        )
+    validate_no_rope_mode(Dr, rope_mode)
     return _ProjectionDimensions(T, dim, q_lora, N, Dn, Dr, weight_is_nz)
 
 
@@ -16173,16 +15317,7 @@ def validate_inputs(
 ):
     """Validate metadata without reading, copying or mutating device data."""
     validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode)
-    if not isinstance(return_qr, bool):
-        raise host_validation_error(
-            "INVALID_ARGUMENT",
-            parameter="return_qr",
-            diagnostic=(
-                "error_for_invalid_value_with_reason",
-                describe_received_value(return_qr),
-                "return_qr must be bool (True or False)",
-            ),
-        )
+    validate_return_qr(return_qr)
     validate_scalars(norm_eps, qr_scale, kvr_scale)
     T, dim, q_lora, N, Dn, Dr, weight_is_nz = validate_projection_dimensions(
         x,
@@ -17123,82 +16258,9 @@ class _QuantMlaPrologProgram:
     @host
     @surface_signature(_HOST_ARGUMENTS, _ARGUMENT_ANNOTATIONS)
     def run(self, *args):
-        (
-            x,
-            wqa,
-            wqb,
-            wkva,
-            wkb,
-            descale_x,
-            descale_wqa,
-            descale_wqb,
-            descale_wkva,
-            norm_weight_qa,
-            norm_weight_kva,
-            kv_cache,
-            cache_index,
-            quant_scale_kv,
-            rope_sin,
-            rope_cos,
-            qa_matmul_fp32,
-            kva_matmul_fp32,
-            qa_norm_fp32,
-            kv_norm_fp32,
-            qr,
-            descale_qr,
-            wqb_matmul_fp32,
-            q_nope_bf16,
-            q_rope_bf16,
-            q_nope_absorbed_bf16,
-            q_fp32,
-            q,
-            descale_q,
-            norm_eps,
-            qr_scale,
-            kvr_scale,
-            qa_partial,
-            core_num,
-            cache_mode,
-            rope_mode,
-            cache_quant_mode,
-        ) = args
-        self.op[core_num](
-            x,
-            wqa,
-            wqb,
-            wkva,
-            wkb,
-            descale_x,
-            descale_wqa,
-            descale_wqb,
-            descale_wkva,
-            norm_weight_qa,
-            norm_weight_kva,
-            kv_cache,
-            cache_index,
-            quant_scale_kv,
-            rope_sin,
-            rope_cos,
-            qa_matmul_fp32,
-            kva_matmul_fp32,
-            qa_norm_fp32,
-            kv_norm_fp32,
-            qr,
-            descale_qr,
-            wqb_matmul_fp32,
-            q_nope_bf16,
-            q_rope_bf16,
-            q_nope_absorbed_bf16,
-            q_fp32,
-            q,
-            descale_q,
-            norm_eps,
-            qr_scale,
-            kvr_scale,
-            qa_partial,
-            cache_mode,
-            rope_mode,
-            cache_quant_mode,
+        self.op[args[_CORE_NUM_ARGUMENT_INDEX]](
+            *args[:_CORE_NUM_ARGUMENT_INDEX],
+            *args[_CORE_NUM_ARGUMENT_INDEX + 1 :],
         )
 
 
@@ -17741,33 +16803,60 @@ _TORCH_SCHEMA = (
 )
 
 
-def fake_outputs(
+_EXECUTION_SIGNATURE = _inspect.signature(execute_async)
+_FAKE_SIGNATURE = _EXECUTION_SIGNATURE.replace(
+    parameters=[
+        parameter
+        for parameter in _EXECUTION_SIGNATURE.parameters.values()
+        if parameter.name not in ("core_num", "functional")
+    ]
+    + [
+        _inspect.Parameter(
+            "_graph_byte_scales", _inspect.Parameter.KEYWORD_ONLY, default=False
+        )
+    ]
+)
+_FAKE_METADATA_ARGUMENTS = (
+    "x",
+    "wkb",
+    "descale_x",
+    "descale_wqa",
+    "descale_wqb",
+    "descale_wkva",
+    "norm_weight_qa",
+    "w_qr_quant_mode",
+    "qkv_quant_mode",
+    "rope_sin",
+    "rope_cos",
+    "norm_eps",
+    "cache_mode",
+    "qr_scale",
+    "kvr_scale",
+    "rope_mode",
+    "return_qr",
+    "_graph_byte_scales",
+)
+
+
+def _fake_output_metadata(
     x,
-    wqa,
-    wqb,
-    wkva,
     wkb,
     descale_x,
     descale_wqa,
     descale_wqb,
     descale_wkva,
     norm_weight_qa,
-    norm_weight_kva,
-    kv_cache,
-    cache_index,
     w_qr_quant_mode,
     qkv_quant_mode,
-    *,
-    quant_scale_kv=None,
-    rope_sin=None,
-    rope_cos=None,
-    norm_eps=1e-5,
-    cache_mode=0,
-    qr_scale=1.0,
-    kvr_scale=1.0,
-    rope_mode=1,
-    return_qr=False,
-    _graph_byte_scales=False,
+    rope_sin,
+    rope_cos,
+    norm_eps,
+    cache_mode,
+    qr_scale,
+    kvr_scale,
+    rope_mode,
+    return_qr,
+    _graph_byte_scales,
 ):
     validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode)
     if w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value:
@@ -17775,16 +16864,7 @@ def fake_outputs(
             (descale_x, descale_wqa, descale_wqb, descale_wkva),
             _torch.uint8 if _graph_byte_scales else _E8,
         )
-    if not isinstance(return_qr, bool):
-        raise host_validation_error(
-            "INVALID_ARGUMENT",
-            parameter="return_qr",
-            diagnostic=(
-                "error_for_invalid_value_with_reason",
-                describe_received_value(return_qr),
-                "return_qr must be bool (True or False)",
-            ),
-        )
+    validate_return_qr(return_qr)
     validate_scalars(norm_eps, qr_scale, kvr_scale)
     require_rank("x", x, 2, "(T, dim)")
     require_rank("wkb", wkb, 3, "(N, Dn, 512)")
@@ -17793,16 +16873,7 @@ def fake_outputs(
     N = wkb.shape[0]
     Dr = 0 if wkb.shape[1] == 256 else 64
     q_lora = norm_weight_qa.shape[0]
-    if Dr == 0 and rope_mode != RopeMode.NO_ROPE.value:
-        raise host_validation_error(
-            "INVALID_ARGUMENT",
-            parameter="rope_mode",
-            diagnostic=(
-                "error_with_invalid_attr",
-                _mode_label(RopeMode(rope_mode)),
-                f"{_mode_label(RopeMode.NO_ROPE)} when Dr=0",
-            ),
-        )
+    validate_no_rope_mode(Dr, rope_mode)
     validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, x.device, fake=True)
     specs = make_output_specs(
         T, N, q_lora, Dr, w_qr_quant_mode, qkv_quant_mode, return_qr
@@ -17810,74 +16881,31 @@ def fake_outputs(
     return tuple(x.new_empty(shape, dtype=dtype) for shape, dtype in specs)
 
 
-def execute_graph(
-    x,
-    wqa,
-    wqb,
-    wkva,
-    wkb,
-    descale_x,
-    descale_wqa,
-    descale_wqb,
-    descale_wkva,
-    norm_weight_qa,
-    norm_weight_kva,
-    kv_cache,
-    cache_index,
-    w_qr_quant_mode,
-    qkv_quant_mode,
-    *,
-    quant_scale_kv=None,
-    rope_sin=None,
-    rope_cos=None,
-    norm_eps=1e-5,
-    cache_mode=0,
-    qr_scale=1.0,
-    kvr_scale=1.0,
-    rope_mode=1,
-    return_qr=False,
-    core_num=None,
-    functional=False,
-):
-    # E8M0 blocks auto_functionalized_v2 decomposition in Torch 2.12. Byte views
-    # are zero-copy; the shared program still receives the original E8M0 dtype.
+def fake_outputs(*args, **attrs):
+    bound = _FAKE_SIGNATURE.bind(*args, **attrs)
+    bound.apply_defaults()
+    return _fake_output_metadata(
+        **{name: bound.arguments[name] for name in _FAKE_METADATA_ARGUMENTS}
+    )
+
+
+fake_outputs.__signature__ = _FAKE_SIGNATURE
+
+
+@_wraps(execute_async, assigned=("__module__", "__annotations__"))
+def execute_graph(*args, **attrs):
+    """Run the shared execution contract with zero-copy graph scale carriers."""
+    bound = _EXECUTION_SIGNATURE.bind(*args, **attrs)
+    bound.apply_defaults()
+    values = bound.arguments
+    weight_mode = values["w_qr_quant_mode"]
     mx_scale_bytes = (
-        type(w_qr_quant_mode) is int
-        and w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value
+        type(weight_mode) is int and weight_mode == WQrQuantMode.A8W8_MXFP8.value
     )
     if mx_scale_bytes:
-        descale_x, descale_wqa, descale_wqb, descale_wkva = (
-            value.view(_E8)
-            for value in (descale_x, descale_wqa, descale_wqb, descale_wkva)
-        )
-    outputs = execute_async(
-        x,
-        wqa,
-        wqb,
-        wkva,
-        wkb,
-        descale_x,
-        descale_wqa,
-        descale_wqb,
-        descale_wkva,
-        norm_weight_qa,
-        norm_weight_kva,
-        kv_cache,
-        cache_index,
-        quant_scale_kv=quant_scale_kv,
-        rope_sin=rope_sin,
-        rope_cos=rope_cos,
-        norm_eps=norm_eps,
-        w_qr_quant_mode=w_qr_quant_mode,
-        qkv_quant_mode=qkv_quant_mode,
-        cache_mode=cache_mode,
-        qr_scale=qr_scale,
-        kvr_scale=kvr_scale,
-        rope_mode=rope_mode,
-        return_qr=return_qr,
-        core_num=core_num,
-        functional=functional,
-    )
+        for name in ("descale_x", "descale_wqa", "descale_wqb", "descale_wkva"):
+            values[name] = values[name].view(_E8)
+    outputs = execute_async(**values)
     if mx_scale_bytes:
         return (*outputs[:3], outputs[3].view(_torch.uint8), *outputs[4:])
     return outputs
@@ -17974,16 +17002,7 @@ def quant_mla_prolog(
     rope_mode: _Union[int, RopeMode] = RopeMode.ROPE_INTERLEAVE_HALF,
     return_qr: bool = False,
 ) -> tuple[_torch.Tensor, _torch.Tensor, _torch.Tensor, _torch.Tensor]:
-    if not isinstance(return_qr, bool):
-        raise host_validation_error(
-            "INVALID_TYPE",
-            parameter="return_qr",
-            diagnostic=(
-                "error_for_invalid_value_with_reason",
-                describe_received_value(return_qr),
-                "return_qr must be bool (True or False)",
-            ),
-        )
+    validate_return_qr(return_qr, "INVALID_TYPE")
     validate_scalars(norm_eps, qr_scale, kvr_scale)
     w_qr_quant_mode = mode_value("w_qr_quant_mode", w_qr_quant_mode, WQrQuantMode)
     qkv_quant_mode = mode_value("qkv_quant_mode", qkv_quant_mode, QkvQuantMode)
@@ -18041,64 +17060,27 @@ def quant_mla_prolog(
     return result
 
 
-def quant_mla_prolog_native(
-    x: _torch.Tensor,
-    wqa: _torch.Tensor,
-    wqb: _torch.Tensor,
-    wkva: _torch.Tensor,
-    wkb: _torch.Tensor,
-    descale_x: _torch.Tensor,
-    descale_wqa: _torch.Tensor,
-    descale_wqb: _torch.Tensor,
-    descale_wkva: _torch.Tensor,
-    norm_weight_qa: _torch.Tensor,
-    norm_weight_kva: _torch.Tensor,
-    kv_cache: _torch.Tensor,
-    cache_index: _torch.Tensor,
-    w_qr_quant_mode: _Union[int, WQrQuantMode],
-    qkv_quant_mode: _Union[int, QkvQuantMode],
-    *,
-    quant_scale_kv: _Optional[_torch.Tensor] = None,
-    rope_sin: _Optional[_torch.Tensor] = None,
-    rope_cos: _Optional[_torch.Tensor] = None,
-    norm_eps: float = 1e-5,
-    cache_mode: _Union[int, CacheMode] = CacheMode.PA_BSND,
-    qr_scale: float = 1.0,
-    kvr_scale: float = 1.0,
-    rope_mode: _Union[int, RopeMode] = RopeMode.ROPE_INTERLEAVE_HALF,
-    return_qr: bool = False,
-) -> tuple[_torch.Tensor, _torch.Tensor, _torch.Tensor, _torch.Tensor]:
-    """Async entry. Callers guarantee valid indices and a finite quant_scale_kv when used.
+_NATIVE_SIGNATURE = _inspect.signature(quant_mla_prolog)
+_NATIVE_MODE_TYPES = (
+    ("w_qr_quant_mode", WQrQuantMode),
+    ("qkv_quant_mode", QkvQuantMode),
+    ("cache_mode", CacheMode),
+    ("rope_mode", RopeMode),
+)
 
-    Metadata checks and the shared program remain active. Direct invocation is
-    not proof of Native binary installation; require mode must be tested separately.
+
+@_wraps(quant_mla_prolog, assigned=("__module__", "__annotations__"))
+def quant_mla_prolog_native(*args, **attrs):
+    """Async entry with the shared public argument/default contract.
+
+    Callers guarantee valid indices and a finite quant_scale_kv when used.
+    The bound Tensor objects are forwarded unchanged to the shared program.
     """
-    return execute_async(
-        x,
-        wqa,
-        wqb,
-        wkva,
-        wkb,
-        descale_x,
-        descale_wqa,
-        descale_wqb,
-        descale_wkva,
-        norm_weight_qa,
-        norm_weight_kva,
-        kv_cache,
-        cache_index,
-        quant_scale_kv=quant_scale_kv,
-        rope_sin=rope_sin,
-        rope_cos=rope_cos,
-        norm_eps=norm_eps,
-        w_qr_quant_mode=mode_value("w_qr_quant_mode", w_qr_quant_mode, WQrQuantMode),
-        qkv_quant_mode=mode_value("qkv_quant_mode", qkv_quant_mode, QkvQuantMode),
-        cache_mode=mode_value("cache_mode", cache_mode, CacheMode),
-        qr_scale=qr_scale,
-        kvr_scale=kvr_scale,
-        rope_mode=mode_value("rope_mode", rope_mode, RopeMode),
-        return_qr=return_qr,
-    )
+    bound = _NATIVE_SIGNATURE.bind(*args, **attrs)
+    bound.apply_defaults()
+    for name, enum_type in _NATIVE_MODE_TYPES:
+        bound.arguments[name] = mode_value(name, bound.arguments[name], enum_type)
+    return execute_async(**bound.arguments)
 
 
 def default_profiles():
