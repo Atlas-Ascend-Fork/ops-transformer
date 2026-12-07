@@ -246,6 +246,14 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEp(
           <td> 561002 </td>
           <td>out是非连续Tensor。</td>
           </tr>
+          <tr>
+          <td> ACLNN_ERR_RUNTIME_ERROR </td>
+          <td> 361001 </td>
+          <td>
+          API内部调用NPU Runtime接口异常。<br>
+          rangeOptional非空且长度不为2。<br>
+          </td>
+          </tr>
       </tbody>
   </table>
 

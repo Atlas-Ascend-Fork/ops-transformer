@@ -307,6 +307,47 @@ TEST_F(MoeTokenUnpermuteGradTiling, test_tiling_prob_not_none_fp32_001)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
 
+TEST_F(MoeTokenUnpermuteGradTiling, test_tiling_probs_rows_mismatch_keeps_success)
+{
+    // A probability row mismatch only warns and leaves the tiling result unchanged.
+    MoeTokenUnpermuteGradCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "MoeTokenUnpermuteGrad",
+        {{{{30, 64}, {30, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{{10, 64}, {10, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{{30}, {30}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{9, 3}, {9, 3}}, ge::DT_FLOAT, ge::FORMAT_ND}},
+        {{{{30, 64}, {30, 64}}, ge::DT_FLOAT, ge::FORMAT_ND}, {{{9, 3}, {9, 3}}, ge::DT_FLOAT, ge::FORMAT_ND}},
+        {{"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}}, &compileInfo);
+    const std::string expectTilingData = "10 3 64 30 10 54 1 0 3 0 128 1 64 3 3 8 261888 ";
+    const std::vector<size_t> expectWorkspaces = {16 * 1024 * 1024};
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 1, expectTilingData, expectWorkspaces);
+}
+
+TEST_F(MoeTokenUnpermuteGradTiling, test_tiling_output_shape_mismatch_keeps_success)
+{
+    MoeTokenUnpermuteGradCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "MoeTokenUnpermuteGrad",
+        {{{{30, 64}, {30, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{{10, 64}, {10, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{{30}, {30}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{10, 3}, {10, 3}}, ge::DT_FLOAT, ge::FORMAT_ND}},
+        {{{{30, 64}, {30, 64}}, ge::DT_FLOAT, ge::FORMAT_ND}, {{{10, 3}, {10, 3}}, ge::DT_FLOAT, ge::FORMAT_ND}},
+        {{"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}}, &compileInfo);
+    const std::string expectTilingData = "10 3 64 30 10 54 1 0 3 0 128 1 64 3 3 8 261888 ";
+    const std::vector<size_t> expectWorkspaces = {16 * 1024 * 1024};
+    for (size_t outputIdx = 0; outputIdx < 2; ++outputIdx) {
+        for (size_t dim = 0; dim < 2; ++dim) {
+            SCOPED_TRACE(testing::Message() << "output=" << outputIdx << ", dim=" << dim);
+            auto mismatchPara = tilingContextPara;
+            mismatchPara.outputTensorDesc_[outputIdx].shape_.MutableOriginShape().SetDim(dim, 7);
+            mismatchPara.outputTensorDesc_[outputIdx].shape_.MutableStorageShape().SetDim(dim, 7);
+            ExecuteTestCase(mismatchPara, ge::GRAPH_SUCCESS, 1, expectTilingData, expectWorkspaces);
+        }
+    }
+}
+
 TEST_F(MoeTokenUnpermuteGradTiling, test_tiling_prob_none_fp32_001)
 {
     MoeTokenUnpermuteGradCompileInfo compileInfo =

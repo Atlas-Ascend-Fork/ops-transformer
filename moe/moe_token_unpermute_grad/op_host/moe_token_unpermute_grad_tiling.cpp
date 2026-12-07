@@ -31,6 +31,9 @@ constexpr size_t INPUT_PERMUTED_TOKENS_IDX = 0;
 constexpr size_t INPUT_UNPERMUTEDOUTPUTD_IDX = 1;
 constexpr size_t INPUT_ROWIDMAP_IDX = 2;
 constexpr size_t INPUT_PROB_IDX = 3;
+constexpr size_t OUTPUT_PERMUTEDTOKENSGRAD_IDX = 0;
+constexpr size_t OUTPUT_PROBGRAD_IDX = 1;
+constexpr size_t OUTPUT_DIM_NUM = 2;
 constexpr size_t ATTR_PADDEDMODE_IDX = 0;
 constexpr size_t DIM_0 = 0;
 constexpr size_t DIM_1 = 1;
@@ -337,6 +340,33 @@ static ge::graphStatus Tiling4MoeTokenUnpermuteGrad(gert::TilingContext* context
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "num_topk",
                                                  "[MoeTokenUnpermuteGrad] topK only support no greater than 512."),
         return ge::GRAPH_FAILED);
+    if (probShape != nullptr && probShape->GetStorageShape().GetDim(DIM_0) != tokensNum) {
+        OP_LOGW(context->GetNodeName(), "[MoeTokenUnpermuteGrad] probs rows must equal unpermutedTokensGrad rows.");
+    }
+    if (topK < 0 || numOutTokens / topK != tokensNum || numOutTokens % topK != 0) {
+        OP_LOGW(context->GetNodeName(), "[MoeTokenUnpermuteGrad] sortedIndices length must equal tokensNum * topK.");
+    }
+
+    const auto* permutedTokensGradShape = context->GetOutputShape(OUTPUT_PERMUTEDTOKENSGRAD_IDX);
+    if (permutedTokensGradShape != nullptr) {
+        const auto& shape = permutedTokensGradShape->GetStorageShape();
+        if (shape.GetDimNum() != OUTPUT_DIM_NUM) {
+            OP_LOGW(context->GetNodeName(), "[MoeTokenUnpermuteGrad] permutedTokensGradOut dim num must be 2.");
+        } else if (topK < 0 || shape.GetDim(DIM_0) / topK != tokensNum || shape.GetDim(DIM_0) % topK != 0 ||
+                   shape.GetDim(DIM_1) != hiddenSize) {
+            OP_LOGW(context->GetNodeName(),
+                    "[MoeTokenUnpermuteGrad] permutedTokensGradOut shape must be (tokensNum * topK, hiddenSize).");
+        }
+    }
+    const auto* probsGradShape = context->GetOutputShape(OUTPUT_PROBGRAD_IDX);
+    if (probsGradShape != nullptr) {
+        const auto& shape = probsGradShape->GetStorageShape();
+        if (shape.GetDimNum() != OUTPUT_DIM_NUM) {
+            OP_LOGW(context->GetNodeName(), "[MoeTokenUnpermuteGrad] probsGradOut dim num must be 2.");
+        } else if (shape.GetDim(DIM_0) != tokensNum || shape.GetDim(DIM_1) != topK) {
+            OP_LOGW(context->GetNodeName(), "[MoeTokenUnpermuteGrad] probsGradOut shape must be (tokensNum, topK).");
+        }
+    }
 
     MoeTokenUnpermuteGradInitSplitInfo(context, tiling); // 核间切分
     OP_LOGD("MoeTokenUnpermuteGradTiling MoeTokenUnpermuteGradInitSplitInfo finished");
