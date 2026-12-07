@@ -31,6 +31,8 @@
 
   Before calling this API, call `flash_attn_metadata` to generate the `metadata` required for backward computation. When generating the metadata, set `is_grad_enabled=True`, and the shape, layout, mask, and sequence length related parameters of the two APIs must be consistent.
 
+  Pass the same `dropout_p` to metadata, forward and standalone backward. Autograd reuses the forward probability and device RNG tensors. Pass the same optional `seed` and `offset` tensors to forward and standalone backward. Each has dtype `uint64` and shape `[1]` on the query device. Omitting either tensor sets its value to zero. Omit both when `dropout_p=0`. `attn_out` must include dropout, and `softmax_lse` describes the original softmax.
+
 - **Formula**:
 
   The forward computation is:
@@ -43,18 +45,20 @@
   P_{ij}=\exp(S_{ij}-softmax\_lse_i)
   $$
 
+  Here $M$ is the zero/one keep mask. Internal generation replays PTO forward’s Philox sequence. Within each KV head, BSND/TND order query positions before group heads, while BNSD orders group heads before query positions. The retention probability in the formula is the FP32 value $1-\mathrm{dropout\_p}$. With dropout disabled, $R=1$.
+
   $$
-  Y=PV
+  R=M/\mathrm{keep\_prob},\quad Y=(P\odot R)V
   $$
 
   The backward computation is:
 
   $$
-  dV=P^TdY
+  dV=(P\odot R)^TdY
   $$
 
   $$
-  dP=dYV^T
+  dP=(dYV^T)\odot R
   $$
 
   $$
@@ -104,8 +108,11 @@ cann_ops_transformer.flash_attn_grad(
     max_seqlen_kv=-1,
     layout_q="BSND",
     layout_kv="BSND",
-    layout_out="BSND"
-) -> (Tensor, Tensor, Tensor)
+    layout_out="BSND",
+    dropout_p=0.0,
+    seed=None,
+    offset=None,
+) -> (Tensor, Tensor, Tensor, Tensor)
 ```
 
 The currently registered PyTorch schema does not use the `*` separator. Therefore, parameters from `cu_seqlens_q` onward can be passed in either by position or by keyword. It is recommended to pass in optional parameters by keyword.
@@ -169,6 +176,9 @@ The above conditions are all intersected with `0 <= i < Lq` and `0 <= j < Lkv`. 
 | layout_q | string | Optional | Layout of q. Currently supports BSND, BNSD, and TND. Default value is "BSND". | string | - | - |
 | layout_kv | string | Optional | Layout of k and v. Must be the same as `layout_q`. Default value is "BSND". | string | - | - |
 | layout_out | string | Optional | Layout of `dout` and `attn_out`. Must be the same as `layout_q`. Default value is "BSND". | string | - | - |
+| dropout_p | float | Optional | Drop probability in [0, 1). Use the same value for metadata, forward and backward. Defaults to 0. | float | - | - |
+| seed | Tensor | Optional | Philox seed on the query device. Uses zero when omitted. | uint64 | ND | (1,) |
+| offset | Tensor | Optional | Philox offset on the query device. Uses zero when omitted. | uint64 | ND | (1,) |
 
 > [!NOTE]
 >
@@ -235,7 +245,8 @@ cann_ops_transformer.flash_attn_metadata(
     layout_q=None,
     layout_kv=None,
     layout_out=None,
-    is_grad_enabled=False
+    is_grad_enabled=False,
+    dropout_p=0.0,
 ) -> Tensor
 ```
 
@@ -261,6 +272,7 @@ The parameters directly related to the backward API are as follows:
 | layout_kv | string | Optional | Must be consistent with `flash_attn_grad` | string | - | - |
 | layout_out | string | Optional | Must be consistent with `flash_attn_grad` | string | - | - |
 | is_grad_enabled | bool | Optional | Whether to generate the metadata required by the backward operator. Must be set to True before calling `flash_attn_grad`. The default value is False | bool | - | - |
+| dropout_p | float | Optional | Drop probability in [0, 1). Use the same value for metadata, forward and backward. Defaults to 0. | float | - | - |
 
 The returned `metadata` is a 1D tensor of int32 and ND format. The length is dynamically calculated based on the batch size and N2.
 

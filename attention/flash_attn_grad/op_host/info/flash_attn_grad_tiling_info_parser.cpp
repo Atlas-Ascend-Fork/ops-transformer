@@ -10,6 +10,7 @@
 
 #include "flash_attn_grad_tiling_info_parser.h"
 
+#include <cmath>
 #include <string>
 
 #include "../flash_attn_grad_tiling.h" // FlashAttnGradCompileInfo：platform 缺失时的回退来源
@@ -73,6 +74,19 @@ void FillLayoutView(FagParsedInfo& info)
 ge::graphStatus ParseAttrs(gert::TilingContext* context, FagParsedInfo& info)
 {
     const auto attrs = context->GetAttrs();
+    const float* dropoutAttr = (attrs != nullptr && attrs->GetAttrNum() > ATTR_DROPOUT_P_INDEX) ?
+                                   attrs->GetAttrPointer<float>(ATTR_DROPOUT_P_INDEX) :
+                                   nullptr;
+    const float dropoutP = dropoutAttr != nullptr ? *dropoutAttr : 0.0F;
+    OP_CHECK_IF(!std::isfinite(dropoutP) || dropoutP < 0.0F || dropoutP >= 1.0F,
+                OP_LOGE(context->GetNodeName(), "dropout_p must be finite and in [0, 1)."),
+                return ge::GRAPH_PARAM_INVALID);
+    info.keepProb = 1.0F - dropoutP;
+    info.hasSeedTensor = OptionalInputExists(context, SEED_TENSOR_INDEX);
+    info.hasOffsetTensor = OptionalInputExists(context, OFFSET_TENSOR_INDEX);
+    OP_CHECK_IF(dropoutP == 0.0F && (info.hasSeedTensor || info.hasOffsetTensor),
+                OP_LOGE(context->GetNodeName(), "seed and offset must be absent when dropout_p is 0."),
+                return ge::GRAPH_PARAM_INVALID);
     if (attrs != nullptr) {
         const auto scalePtr = attrs->GetAttrPointer<float>(ATTR_SOFTMAX_SCALE_INDEX);
         if (scalePtr != nullptr) {
@@ -269,6 +283,7 @@ ge::graphStatus ConfigureDeterMetadata(gert::TilingContext* context, FagParsedIn
     // CheckParams has already required Q/KV/output layouts to match.
     route.allLayoutsTnd = info.isTnd;
     route.deterministic = info.isDeterministic;
+    route.hasDrop = info.keepProb < 1.0F;
     route.batch = info.b;
     route.totalQ = info.t1;
     route.totalKv = info.t2;

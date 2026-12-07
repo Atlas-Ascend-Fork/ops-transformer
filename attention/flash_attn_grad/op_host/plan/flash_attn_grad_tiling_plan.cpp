@@ -24,16 +24,17 @@ namespace {
 
 constexpr int64_t FAG_PRESFMG_MIN_BLOCK_NUM = 1024;
 
-// 判定是否把 sfmg 前移到 pre 阶段，判据对齐 fasg DoPreTiling 的 enablePreSfmg
+// 判定是否把 sfmg 前移到 pre 阶段，参考 fasg DoPreTiling 的 enablePreSfmg
 // （arch35 flash_attention_score_grad_tiling_normal_regbase.cpp 的 fp16/bf16 分支）。
 //
 //   fasg enablePreSfmg = deterSupport && (
 //       hifp8 || (fp16/bf16 && presfmgLimit && 64 < d <= 768 &&
 //                 splitAxis in {BN2GS1S2, BN2S2} && noSink &&
-//                 dropout % 8 == 0 && !sValueZeroUnderTND))
+//                 dropoutIsDivisibleBy8 && !sValueZeroUnderTND))
 //
-// FAG 的映射与差异（均为输入域差异，不是判据放宽）：
-//   * 只有 fp16/bf16，没有 fp8 分支；也没有 dropout 输入，dropout 子句恒真。
+// FAG 的映射与差异：
+//   * FAG 支持 fp16/bf16。内部 Philox 在主循环生成 mask，pre 阶段无需展开位图，
+//     因此 KV 有效长度非 8 对齐时也可以启用 PreSFMG。
 //   * splitAxis: BN2GS1S2 and ordinary BN2S2 share this runtime gate;
 //     metadata-backed deterministic BN2S2 retains its WJF static-key gate.
 //   * d 用 Dv：sfmg 的归约宽度是 value dim；fasg 的判据用 d 是以 d==d1 为前提，

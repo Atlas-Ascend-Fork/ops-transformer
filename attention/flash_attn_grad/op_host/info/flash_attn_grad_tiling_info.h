@@ -45,6 +45,8 @@ constexpr size_t SEQUSED_KV_INDEX = 9;
 constexpr size_t SINKS_INDEX = 10;
 constexpr size_t ATTN_MASK_INDEX = 11;
 constexpr size_t METADATA_INDEX = 12;
+constexpr size_t SEED_TENSOR_INDEX = 13;
+constexpr size_t OFFSET_TENSOR_INDEX = 14;
 
 constexpr size_t DQ_OUT_INDEX = 0;
 constexpr size_t DK_OUT_INDEX = 1;
@@ -60,6 +62,7 @@ constexpr size_t ATTR_MAX_SEQLEN_KV_INDEX = 5;
 constexpr size_t ATTR_LAYOUT_Q_INDEX = 6;
 constexpr size_t ATTR_LAYOUT_KV_INDEX = 7;
 constexpr size_t ATTR_LAYOUT_OUT_INDEX = 8;
+constexpr size_t ATTR_DROPOUT_P_INDEX = 9;
 
 // ---------------------------------------------------------------------------
 // 取值常量
@@ -134,6 +137,9 @@ struct FagParsedInfo {
 
     // 属性
     float scaleValue = 0.0F;
+    float keepProb = 1.0F;
+    bool hasSeedTensor = false;
+    bool hasOffsetTensor = false;
     int64_t maskMode = MASK_MODE_NO_MASK;
     int64_t winLeft = -1;
     int64_t winRight = -1;

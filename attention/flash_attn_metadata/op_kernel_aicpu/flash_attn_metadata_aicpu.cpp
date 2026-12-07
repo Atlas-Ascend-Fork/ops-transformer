@@ -322,6 +322,7 @@ bool FlashAttnMetadataCpuKernel::GenFagDeterMetadata()
         KERNEL_LOG_ERROR("Invalid FAG metadata cumulative sequence values or declared maximum");
         return false;
     }
+    route.hasDrop = FagHasDropout(dropoutP_);
     route.totalQ = cuQ[route.batch];
     route.totalKv = cuKv[route.batch];
     // Legacy metadata accepts max_seqlen upper bounds, larger batches and

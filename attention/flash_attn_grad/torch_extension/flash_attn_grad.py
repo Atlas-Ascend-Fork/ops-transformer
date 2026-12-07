@@ -32,7 +32,8 @@ class FlashAttnGradOpBuilder(OpBuilder):
             "Tensor? sinks=None, Tensor? attn_mask=None, Tensor? metadata=None, "
             "float softmax_scale=0.0, int mask_mode=0, int win_left=-1, int win_right=-1, "
             "int max_seqlen_q=-1, int max_seqlen_kv=-1, "
-            'str layout_q="BSND", str layout_kv="BSND", str layout_out="BSND") '
+            'str layout_q="BSND", str layout_kv="BSND", str layout_out="BSND", '
+            "float dropout_p=0.0, Tensor? seed=None, Tensor? offset=None) "
             "-> (Tensor, Tensor, Tensor, Tensor)",
         ]
 
@@ -67,6 +68,9 @@ class FlashAttnGradOpBuilder(OpBuilder):
             layout_q: Optional[str] = "BSND",
             layout_kv: Optional[str] = "BSND",
             layout_out: Optional[str] = "BSND",
+            dropout_p: float = 0.0,
+            seed: Optional[torch.Tensor] = None,
+            offset: Optional[torch.Tensor] = None,
         ):
             dq = torch.empty(q.size(), dtype=q.dtype, device="meta")
             dk = torch.empty(k.size(), dtype=k.dtype, device="meta")
@@ -107,6 +111,9 @@ def flash_attn_grad(
     layout_q: Optional[str] = "BSND",
     layout_kv: Optional[str] = "BSND",
     layout_out: Optional[str] = "BSND",
+    dropout_p: float = 0.0,
+    seed: Optional[torch.Tensor] = None,
+    offset: Optional[torch.Tensor] = None,
 ):
     """
     Flash Attention backward gradient computation.
@@ -129,7 +136,7 @@ def flash_attn_grad(
         attn_mask: Compressed int8 mask template of shape (2048, 2048); mandatory for
             mask_mode 3 and mask_mode 4 (for mask_mode 4 with both windows -1 no window
             limit is applied, but the tensor is still mandatory).
-        metadata: Precomputed metadata tensor from flash_attn_metadata.
+        metadata: Precomputed training metadata from flash_attn_metadata.
         softmax_scale: Softmax scale factor. 0.0 means 1/sqrt(head_dim).
         mask_mode: 0 for full compute, 3 for causal, 4 for sliding window.
         win_left: Left window size for mask_mode 4. -1 means unlimited.
@@ -139,6 +146,9 @@ def flash_attn_grad(
         layout_q: Layout of Q tensor ("BSND", "TND", or "BNSD").
         layout_kv: Layout of KV tensor ("BSND", "TND", or "BNSD").
         layout_out: Layout of output tensors ("BSND", "TND", or "BNSD").
+        dropout_p: Drop probability used to build metadata and run forward.
+        seed: Optional uint64 tensor of shape (1,) on the query device. Defaults to zero when omitted.
+        offset: Optional uint64 tensor of shape (1,) on the query device. Defaults to zero when omitted.
 
     Returns:
         A tuple of (dq, dk, dv, dsink) gradient tensors. dsink is fp32 of shape
@@ -189,6 +199,9 @@ def flash_attn_grad(
         layout_q,
         layout_kv,
         layout_out,
+        dropout_p,
+        seed,
+        offset,
     )
 
 

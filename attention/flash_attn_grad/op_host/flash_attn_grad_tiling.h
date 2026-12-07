@@ -180,6 +180,10 @@ TILING_DATA_FIELD_DEF(int64_t, planLibapiBytes)
 TILING_DATA_FIELD_DEF(int64_t, planDeterministicLevel)
 TILING_DATA_FIELD_DEF(int64_t, planMaskPresent)
 TILING_DATA_FIELD_DEF(int64_t, planMaskShapeType)
+TILING_DATA_FIELD_DEF(int64_t, keepProbUint8)
+TILING_DATA_FIELD_DEF(int64_t, seedTensorOptional)
+TILING_DATA_FIELD_DEF(int64_t, offsetTensorOptional)
+TILING_DATA_FIELD_DEF(float, keepProb)
 END_TILING_DATA_DEF
 REGISTER_TILING_DATA_CLASS(FlashAttnGrad, FlashAttnGradTilingDataTmp)
 

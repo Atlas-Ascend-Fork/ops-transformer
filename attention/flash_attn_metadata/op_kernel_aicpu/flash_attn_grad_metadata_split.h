@@ -267,10 +267,14 @@ void FlashAttnMetadataCpuKernel::SupportTransBSND()
     }
 }
 
+static inline bool FagHasDropout(float dropoutP)
+{
+    return (1.0F - dropoutP) < 1.0F;
+}
+
 /*
    ===== SetFagSplitAxis: determine BN2/BN2S2/BN2GS1S2 =====
-   Source: flash_attention_score_grad_tiling_common_regbase.cpp: SetSplitAxis (simplified: no dtype/rope/dropout
-   conditions)
+   Source: flash_attention_score_grad_tiling_common_regbase.cpp: SetSplitAxis and SetBn2S2SplitAxis
  */
 void FlashAttnMetadataCpuKernel::SetFagSplitAxis()
 {
@@ -301,9 +305,12 @@ void FlashAttnMetadataCpuKernel::SetFagSplitAxis()
     // 是真实窗口，变长下单块可能整块无效，与 host 一致地保持 GS1S2。
     const bool tndSingleBounded =
         tndVarlen && maskMode_ != 4 && maxSeqlenQ_ > 0 && maxSeqlenKv_ > 0 && maxSeqlenQ_ <= 128 && maxSeqlenKv_ <= 128;
+    // 变长 TND 单块 BN2 开启 dropout 时按 ASC 限制 D<=128，关闭时沿用 PTO 的 D<=768。
+    const bool hasDrop = FagHasDropout(dropoutP_);
     const bool bn2SingleDims = (d == d1) || (layoutQ_ != "TND" && d == 192 && d1 == 128);
-    fagIsBn2_ = (s1 <= 128 && s2 <= 128) && (n1 == n2) && (d <= BN2_MAX_D) && bn2SingleDims &&
-                (!fagUseTndSplit_ || tndSingleBounded) && (!fagIsSeqExistZero_ || tndSingleBounded);
+    fagIsBn2_ = (!hasDrop || layoutQ_ != "TND" || fagIsAllSame_ || d <= 128) && (s1 <= 128 && s2 <= 128) &&
+                (n1 == n2) && (d <= BN2_MAX_D) && bn2SingleDims && (!fagUseTndSplit_ || tndSingleBounded) &&
+                (!fagIsSeqExistZero_ || tndSingleBounded);
     constexpr int64_t BN2_MULTIBLK_SEQ = 640;
     constexpr int64_t BN2_MULTIBLK_BN_128 = 128;
     constexpr int64_t BN2_MULTIBLK_BN_256 = 256;
@@ -316,8 +323,6 @@ void FlashAttnMetadataCpuKernel::SetFagSplitAxis()
     if (fagIsBn2MultiBlk_) {
         fagIsBn2_ = true;
     }
-    // asc 的 "TND 且 d>128 → 放弃 BN2" 是单块的历史限制；PyPTO BN2 已支持
-    // D≤768（含 192/256/768 的 workspace 档），变长 TND 不再套用这条。
     // ASC SetSparseParams 在 token 右对齐之后。fagIsSparse_ 比的是修正前的窗，这里不能拿来挡 BN2S2。
     const bool bn2s2Sparse = (maskMode_ == 3) || (maskMode_ == 4 && (s1 > fagS1Token_ || s2 > fagS2Token_));
 
@@ -326,8 +331,8 @@ void FlashAttnMetadataCpuKernel::SetFagSplitAxis()
     // cumulative inputs by GenFagDeterMetadata; do not replace that planner.
     // Match the ordinary host D512 limit and necessary shape-saturation bound.
     const bool tndShapeSaturated = b * n2 * fagG_ * fagS2Outer_ >= static_cast<int64_t>(aicCoreNum_);
-    bool bN2S2TndLimit =
-        (d <= 512 && n1 == n2 && tndShapeSaturated && (fagLayoutType_ == FAG_INPUT_FORMAT_TND || fagIsAllSame_));
+    bool bN2S2TndLimit = (d <= 512 && (!hasDrop || d <= 128) && n1 == n2 && tndShapeSaturated &&
+                          (fagLayoutType_ == FAG_INPUT_FORMAT_TND || fagIsAllSame_));
 
     // if-else顺序不可变
     if (fagIsBn2_) {

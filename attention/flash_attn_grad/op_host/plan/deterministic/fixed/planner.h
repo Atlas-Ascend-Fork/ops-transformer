@@ -87,7 +87,7 @@ inline BlockScheduleResult SelectBlockSchedule(const FixedCandidateState& params
         SelectDeterBandSchedule(static_cast<int64_t>(params.aicNum), scheduleParams.m, scheduleParams.n,
                                 scheduleParams.p, scheduleParams.q, actualBatch, params.deterMaxRound);
     if (enableGrouped && result.deterBandSchedule.mode == DeterBandScheduleMode::DISABLED &&
-        params.sparseMode == static_cast<uint32_t>(SparseMode::BAND) && params.hasAttenMask &&
+        params.sparseMode == static_cast<uint32_t>(SparseMode::BAND) && params.hasAttenMask && !params.hasDrop &&
         cubeBase == static_cast<int64_t>(ConstAxisTemplateNum::NUM128)) {
         // PTO currently accepts FP16/BF16, without dropout, PSE or RoPE. Keep the
         // upstream physical-window and complete-tail cost checks in the pure planner.
@@ -199,6 +199,7 @@ inline FixedCandidateState MakeFixedCandidate(const FagParsedInfo& info, const F
     p.dv = info.dv;
     p.l2CacheSize = info.l2CacheSize;
     p.hasAttenMask = info.hasAttenMask;
+    p.hasDrop = info.keepProb < 1.0f;
     p.coreNum = info.aivNum;
     p.b = info.b;
     p.n2 = info.n2;

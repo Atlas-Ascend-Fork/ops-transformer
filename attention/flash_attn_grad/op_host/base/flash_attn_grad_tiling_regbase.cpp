@@ -28,9 +28,9 @@ namespace {
 //      只为 REGISTER_TILING_DATA_CLASS 让框架知道该分配多大。
 // 两份漂移不会有任何编译或运行报错，只会让 kernel 读到整体错位的字段。下面把
 // 布局钉死：改了 py 侧字段就会在这里断编译，逼着同步改 Tmp 和这些数字。
-// 注意 scaleValue 是唯一的 4 字节字段，它后面有 4 字节填充 —— 框架的
+// 注意 scaleValue 和 keepProb 各占 4 字节，都需要 4 字节填充；框架的
 // CheckAlignAndGenPlaceHolder 也会插同样的填充，两边才对得上。
-static_assert(sizeof(FlashAttnGradTilingData) == 1064,
+static_assert(sizeof(FlashAttnGradTilingData) == 1096,
               "TilingData layout changed; update FlashAttnGradTilingDataTmp in flash_attn_grad_tiling.h too.");
 static_assert(offsetof(FlashAttnGradTilingData, deterCausalGroups) == 952, "Causal group count must be appended");
 static_assert(offsetof(FlashAttnGradTilingData, scaleValue) == 56, "scaleValue moved; re-check the 4-byte padding.");
@@ -317,6 +317,10 @@ ge::graphStatus FlashAttnGradTilingRegbase::WriteTilingData(const FagParsedInfo&
     tilingData->planDeterministicLevel = 0; // Reserved ABI word: mode-independent plan.
     tilingData->planMaskPresent = cfg.schedule.hasMask;
     tilingData->planMaskShapeType = cfg.schedule.maskShapeType;
+    tilingData->keepProbUint8 = static_cast<int64_t>(info.keepProb * UINT8_MAX);
+    tilingData->seedTensorOptional = info.hasSeedTensor;
+    tilingData->offsetTensorOptional = info.hasOffsetTensor;
+    tilingData->keepProb = info.keepProb;
     return ge::GRAPH_SUCCESS;
 }
 

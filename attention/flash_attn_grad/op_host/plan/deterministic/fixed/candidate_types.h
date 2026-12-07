@@ -57,6 +57,7 @@ struct FixedCandidateState {
     int64_t inputBytes = 2;
     uint64_t l2CacheSize = 0;
     bool hasAttenMask = false;
+    bool hasDrop = false;
     int64_t b = 0;
     int64_t coreNum = 0;
     int64_t deterGqaBandGroups = 0;

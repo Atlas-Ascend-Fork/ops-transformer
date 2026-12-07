@@ -120,6 +120,24 @@
           "paramType": "optional",
           "shape": [-2],
           "format_match_mode": "FormatAgnostic"
+        },
+        {
+          "name": "seed",
+          "index": 13,
+          "dtype": "uint64",
+          "format": "ND",
+          "paramType": "optional",
+          "shape": [-2],
+          "format_match_mode": "FormatAgnostic"
+        },
+        {
+          "name": "offset",
+          "index": 14,
+          "dtype": "uint64",
+          "format": "ND",
+          "paramType": "optional",
+          "shape": [-2],
+          "format_match_mode": "FormatAgnostic"
         }
       ],
       "outputs": [
@@ -205,6 +223,11 @@
           "name": "layout_out",
           "dtype": "str",
           "value": "BSND"
+        },
+        {
+          "name": "dropout_p",
+          "dtype": "float",
+          "value": 0.0
         }
       ]
     },
@@ -327,6 +350,24 @@
           "paramType": "optional",
           "shape": [-2],
           "format_match_mode": "FormatAgnostic"
+        },
+        {
+          "name": "seed",
+          "index": 13,
+          "dtype": "uint64",
+          "format": "ND",
+          "paramType": "optional",
+          "shape": [-2],
+          "format_match_mode": "FormatAgnostic"
+        },
+        {
+          "name": "offset",
+          "index": 14,
+          "dtype": "uint64",
+          "format": "ND",
+          "paramType": "optional",
+          "shape": [-2],
+          "format_match_mode": "FormatAgnostic"
         }
       ],
       "outputs": [
@@ -412,6 +453,11 @@
           "name": "layout_out",
           "dtype": "str",
           "value": "BSND"
+        },
+        {
+          "name": "dropout_p",
+          "dtype": "float",
+          "value": 0.0
         }
       ]
     }

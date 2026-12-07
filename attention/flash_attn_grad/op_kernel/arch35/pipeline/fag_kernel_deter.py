@@ -17,7 +17,13 @@ from pipeline.fag_bindings import bind_codegen_helpers as _bind_codegen_helpers
 import pypto_pro.language as pl
 
 from compute import fag_block_cube
+from compute import dropout
 from compute import fag_block_vec
+from pipeline.fag_kernel_norm import (
+    retire_gs_probability,
+    retire_gs_dk,
+    retire_small_gs_dv,
+)
 from memory import fag_buffers
 import fag_common
 from schedule.deterministic import fag_deter_formulas, fag_deter_legacy, fag_deter_state
@@ -56,6 +62,7 @@ def _bind_helpers():
         (
             fag_block_cube,
             fag_block_vec,
+            dropout,
             fag_buffers,
             fag_common,
             fag_deter_formulas,
@@ -1411,6 +1418,7 @@ def _run_preload2_cube_gs_deter(
                 acc,
                 mm1_cur,
                 cBlockIdx,
+                buf.acc_n64,
             )
             if dqSet == 1:
                 pl.system.set_cross_core(
@@ -1424,19 +1432,7 @@ def _run_preload2_cube_gs_deter(
                     event_id=SYNC_DK_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-            iterate_mm_dsq(
-                constInfo,
-                fixInfo,
-                ds_t_l1.current(),
-                q_fix,
-                left,
-                right,
-                acc,
-                acc,
-                0,
-                tensor_dk_ws,
-                tensor_q,
-            )
+            retire_gs_dk(constInfo, fixInfo, gm, buf, q_fix, isLastLoop)
             if syncKv == 1:
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.FIX,
@@ -1453,7 +1449,9 @@ def _run_preload2_cube_gs_deter(
                     event_id=SYNC_DV_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-            if d_align == 256 and swizzle == 0:
+            if has_drop and d_align <= 192:
+                retire_small_gs_dv(constInfo, fixInfo, gm, buf, do_fix, isLastLoop)
+            elif d_align == 256 and swizzle == 0:
                 iterate_mm_pdy_gs_dv256(
                     constInfo,
                     fixInfo,
@@ -1727,22 +1725,21 @@ def _run_preload2_vector_gs_deter(
                     mask_ub.current(),
                     mask_pre_ub.current(),
                 )
+            dropout_prepare_internal(gm.drop, gm.dropState, vecInfo, subIdx, vecTaskId)
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.V, event_id=SYNC_C1_TO_V2_FLAG[c2ev]
             )
-            if needSyncDkMM == 1:
-                pl.system.wait_cross_core(
-                    pipe=pl.PipeType.MTE3, event_id=SYNC_C5_TO_V4_FLAG
+            if has_drop == 0:
+                retire_gs_probability(
+                    constInfo,
+                    vecInfo,
+                    subIdx,
+                    needSyncDkMM,
+                    p_l1,
+                    mm2_t,
+                    p_out_ub,
+                    gm.dropState,
                 )
-            process_vec4(
-                constInfo,
-                vecInfo,
-                subIdx,
-                p_l1.current(),
-                mm2_t,
-                p_out_ub.current(),
-            )
-            pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=SYNC_V4_TO_C5_FLAG)
             if needSyncDkMM == 1:
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.MTE3, event_id=SYNC_C4_TO_V3_FLAG
@@ -1756,6 +1753,8 @@ def _run_preload2_vector_gs_deter(
                 mm2_t,
                 sfmg_ub.current(),
                 ds_out_ub.current(),
+                gm.dropState.bits,
+                gm.dropState.invKeep,
             )
             # GS1S2 C3/C4 read L1 and write GM/L0C, not mm1/mm2 UB.
             # dsink is computed here before the set_cross_core, consistent with BN2.
@@ -1774,6 +1773,17 @@ def _run_preload2_vector_gs_deter(
                     sink_val,
                 )
             pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=SYNC_V3_TO_C3_FLAG)
+            if has_drop:
+                retire_gs_probability(
+                    constInfo,
+                    vecInfo,
+                    subIdx,
+                    needSyncDkMM,
+                    p_l1,
+                    mm2_t,
+                    p_out_ub,
+                    gm.dropState,
+                )
             vecTaskId = vecTaskId + 1
         if isLastLoop == 1:
             drainDone = drainDone + 1
@@ -2300,7 +2310,8 @@ def run_plan_vector_bn2s2(
                 buf.mask.current(),
                 buf.maskPre.current(),
             )
-            if sink != 0:
+            dropout_prepare_internal(gm.drop, gm.dropState, info, sub, state.retired)
+            if sink != 0 and has_drop == 0:
                 plan_sink_task_bn2s2(
                     info, gm.sinks, gm.sinkPartial, mm2, mm1, lse, buf.sink.current()
                 )
@@ -2317,12 +2328,26 @@ def run_plan_vector_bn2s2(
                 mm2,
                 buf.sfmg.current(),
                 buf.nzp.current(),
+                gm.dropState.bits,
+                gm.dropState.invKeep,
             )
+            if sink != 0 and has_drop == 1:
+                plan_sink_task_bn2s2(
+                    info, gm.sinks, gm.sinkPartial, mm2, mm1, lse, buf.sink.current()
+                )
             if state.retired > 0:
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.MTE3, event_id=SYNC_C5_TO_V4_FLAG_bn2s2
                 )
-            plan_vec4_bn2s2(info, sub, buf.p.current(), mm2, buf.pNzp.current())
+            plan_vec4_bn2s2(
+                info,
+                sub,
+                buf.p.current(),
+                mm2,
+                buf.pNzp.current(),
+                gm.dropState.bits,
+                gm.dropState.invKeep,
+            )
             # ASC waits for both transfers before entering the gradient matmuls.
             pl.system.set_cross_core(
                 pipe=pl.PipeType.MTE3, event_id=SYNC_V3_TO_C3_FLAG_bn2s2

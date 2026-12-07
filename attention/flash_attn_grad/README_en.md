@@ -18,10 +18,10 @@ English | [简体中文](./README.md)
 - Operator function: Computes the gradients of Q/K/V (dq/dk/dv) based on the intermediate results of the forward attention computation (softmax_lse, attn_out) and the upstream gradient (do). When `sinks` is provided, the gradient of the sink (`dsink`) is also computed.
 - Computation formula:
 
-where $P = Softmax(scale \cdot QK^T - softmax\_lse)$. The backward computation formulas are:
+where $P = \exp(scale \cdot QK^T - softmax\_lse)$. The backward computation formulas are:
 
 $$
-dV=P^TdO
+R=M/\mathrm{keep\_prob},\quad dV=(P\odot R)^TdO
 $$
 
 $$
@@ -39,7 +39,7 @@ $$
 dSink=-\sum_{b,s1,s2} P \cdot dP \cdot \exp(sink-softmax\_lse)
 $$
 
-where `dP=dO \cdot V^T`. The kernel processes each task (an s2 block). Within the block, it multiplies `P \cdot dP` row by row by
+where `dP=(dO \cdot V^T) \odot R`. The kernel processes each task (an s2 block). Within the block, it multiplies `P \cdot dP` row by row by
 `\exp(sink-softmax\_lse)` and reduces the result, then further reduces it into `dsink`: each AIV sub-core accumulates the partial sums of its task
 into its own exclusive slot row in the workspace using fp32 `atomicAdd` (one row per AIV; each row is written only by its own AIV, so no cross-core contention exists; the pre-stage zeroes the row before the main loop); after
 `sync_all`, AIV0 reduces the rows into `dsink` in a fixed row order (aiv 0..aivCount-1).
@@ -60,7 +60,9 @@ into its own exclusive slot row in the workspace using fp32 `atomicAdd` (one row
 | seqused_kv | Optional input | Actually used sequence lengths of KV | INT32 | ND |
 | sinks | Optional input | Sink tensor | FP32 | ND |
 | attn_mask | Optional input | Attention mask, used when mask_mode=3/4 | INT8 | ND |
-| metadata | Optional input | FAG metadata tensor | INT32 | ND |
+| metadata | Optional input | Pass the result of `flash_attn_metadata(is_grad_enabled=True, dropout_p=p)` to backward. | INT32 | ND |
+| seed | Optional input | Forward Philox seed, a uint64 tensor of shape [1]. Uses zero when omitted. | UINT64 | ND |
+| offset | Optional input | Forward Philox offset, a uint64 tensor of shape [1]. Uses zero when omitted. | UINT64 | ND |
 | dq | Output | Query gradient | BF16, FP16 | ND |
 | dk | Output | Key gradient | BF16, FP16 | ND |
 | dv | Output | Value gradient | BF16, FP16 | ND |
@@ -74,6 +76,7 @@ into its own exclusive slot row in the workspace using fp32 `atomicAdd` (one row
 | layout_q | Attribute | Q layout. Default BSND | STRING | - |
 | layout_kv | Attribute | KV layout. Default BSND | STRING | - |
 | layout_out | Attribute | Output layout. Default BSND | STRING | - |
+| dropout_p | Attribute | Drop probability in [0, 1). Use the same value for metadata, forward and backward. Defaults to 0. | FLOAT | - |
 
 ## Invocation
 

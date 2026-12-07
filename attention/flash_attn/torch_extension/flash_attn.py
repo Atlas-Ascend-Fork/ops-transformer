@@ -465,6 +465,9 @@ def _flash_attn_backward(
     layout_q: str = "BSND",
     layout_kv: str = "BSND",
     layout_out: str = "BSND",
+    dropout_p: float = 0.0,
+    seed: Optional[torch.Tensor] = None,
+    offset: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     # 反向为独立算子, 懒加载
     from ..flash_attn_grad import flash_attn_grad
@@ -492,6 +495,9 @@ def _flash_attn_backward(
         layout_q,
         layout_kv,
         layout_out,
+        dropout_p,
+        seed,
+        offset,
     )
 
 
@@ -519,6 +525,9 @@ def _flash_attn_backward_fake(
     layout_q: str = "BSND",
     layout_kv: str = "BSND",
     layout_out: str = "BSND",
+    dropout_p: float = 0.0,
+    seed: Optional[torch.Tensor] = None,
+    offset: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     dq = torch.empty_like(q)
     dk = torch.empty_like(k)
@@ -552,9 +561,9 @@ def _flash_attn_autograd_setup_context(ctx, inputs, output):
         layout_kv,
         layout_out,
         _return_softmax_lse,
-        _dropout_p,
-        _seed,
-        _offset,
+        dropout_p,
+        seed,
+        offset,
     ) = inputs
     attn_out, softmax_lse = output
     ctx.save_for_backward(
@@ -570,6 +579,8 @@ def _flash_attn_autograd_setup_context(ctx, inputs, output):
         sinks,
         attn_mask,
         metadata,
+        seed,
+        offset,
     )
     ctx.flash_attn_attrs = (
         softmax_scale,
@@ -581,6 +592,7 @@ def _flash_attn_autograd_setup_context(ctx, inputs, output):
         layout_q,
         layout_kv,
         layout_out,
+        dropout_p,
     )
 
 
@@ -605,6 +617,8 @@ def _flash_attn_autograd_backward(ctx, dout, *grads):
         sinks,
         attn_mask,
         metadata,
+        seed,
+        offset,
     ) = ctx.saved_tensors
     (
         softmax_scale,
@@ -616,6 +630,7 @@ def _flash_attn_autograd_backward(ctx, dout, *grads):
         layout_q,
         layout_kv,
         layout_out,
+        dropout_p,
     ) = ctx.flash_attn_attrs
     dq, dk, dv, dsink = _flash_attn_backward(
         dout,
@@ -640,6 +655,9 @@ def _flash_attn_autograd_backward(ctx, dout, *grads):
         layout_q,
         layout_kv,
         layout_out,
+        dropout_p,
+        seed,
+        offset,
     )
     d_sinks = dsink if sinks is not None else None
     # 梯度按 _flash_attn_forward 的输入序返回

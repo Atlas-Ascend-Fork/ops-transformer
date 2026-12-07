@@ -54,6 +54,7 @@ from pipeline.fag_kernel_norm import (
 import pypto_pro.language as pl
 
 from compute import fag_block_cube
+from compute import dropout
 from compute import fag_block_vec
 from memory import fag_buffers
 from memory.fag_mem import PLAN_HAS_P_NZP_bn2s2
@@ -113,6 +114,7 @@ def _bind_helpers():
         (
             fag_block_cube,
             fag_block_vec,
+            dropout,
             fag_buffers,
             fag_common,
             fag_deter_formulas,
@@ -134,6 +136,119 @@ def _bind_helpers():
 
 
 _bind_helpers()
+
+
+def pre_nz_gradients(
+    constInfo,
+    tensor_y,
+    tensor_dy,
+    tensor_sfmg_ws,
+    tensor_dq_ws_flat,
+    dqWsElems,
+    tensor_dk_ws_flat,
+    dkWsElems,
+    tensor_dv_ws_flat,
+    dvWsElems,
+    tensor_dsink_ws,
+    v1w,
+):
+    zero_ub = make_pre_zero_buffer_f32()
+    # NZ 布局按整段 tile 口径清零（覆盖 padding 与 TND gap）。sfmg
+    # 前移的交错清零按 ND 行区间寻址，与 NZ tile 布局不兼容——这里
+    # 清零段传 0，复用 process_presfmg 的纯计算形态（同 BN2 调用点：
+    # zS 全 0 → zTotal=0 → 清零任务零循环），仅保留 y/dO 窗口计算与
+    # sfmg 落盘；enablePreSfmg=0 时内部自动跳过计算。
+    process_nz_pre(tensor_dq_ws_flat, dqWsElems, constInfo.aivCount, zero_ub.current())
+    process_nz_pre(tensor_dk_ws_flat, dkWsElems, constInfo.aivCount, zero_ub.current())
+    process_nz_pre(tensor_dv_ws_flat, dvWsElems, constInfo.aivCount, zero_ub.current())
+    if sink == 1:
+        process_sink_zero(
+            tensor_dsink_ws, constInfo, zero_ub.current(), pl.get_block_idx()
+        )
+    sp_y_ub = make_sp_y_ub(v1w)
+    sp_dy_ub = make_sp_dy_ub(v1w)
+    sp_out_ub = make_sp_out_ub(v1w)
+    sp_out_flat = make_sp_out_flat(v1w)
+    process_presfmg(
+        constInfo,
+        tensor_y,
+        tensor_dy,
+        tensor_sfmg_ws,
+        sp_y_ub,
+        sp_dy_ub,
+        sp_out_ub,
+        sp_out_flat,
+        fag_common.SP_WORK_W[v1w],
+        zero_ub.current(),
+        tensor_dq_ws_flat,
+        tensor_dk_ws_flat,
+        tensor_dv_ws_flat,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    )
+
+
+def post_nz_gradients(
+    constInfo,
+    cu_q_tensor,
+    used_q_tensor,
+    cu_kv_tensor,
+    used_kv_tensor,
+    tensor_dq_ws_flat,
+    tensor_dq_out,
+    tensor_dk_ws_flat,
+    tensor_dk_out,
+    tensor_dv_ws_flat,
+    tensor_dv_out,
+):
+    post_f32 = make_nz_post_f32_buffer()
+    post_f16 = make_nz_post_f16_buffer()
+    process_nz_post(
+        constInfo,
+        cu_q_tensor,
+        used_q_tensor,
+        constInfo.sequsedQOptional,
+        tensor_dq_ws_flat,
+        tensor_dq_out,
+        post_f32,
+        post_f16,
+        constInfo.n1Size,
+        constInfo.s1Size,
+        constInfo.coefB0Q,
+        constInfo.scaleValue,
+    )
+    process_nz_post(
+        constInfo,
+        cu_kv_tensor,
+        used_kv_tensor,
+        constInfo.sequsedKvOptional,
+        tensor_dk_ws_flat,
+        tensor_dk_out,
+        post_f32,
+        post_f16,
+        constInfo.n2Size,
+        constInfo.s2Size,
+        constInfo.coefB0KV,
+        constInfo.scaleValue,
+    )
+    process_nz_post(
+        constInfo,
+        cu_kv_tensor,
+        used_kv_tensor,
+        constInfo.sequsedKvOptional,
+        tensor_dv_ws_flat,
+        tensor_dv_out,
+        post_f32,
+        post_f16,
+        constInfo.n2Size,
+        constInfo.s2Size,
+        constInfo.coefB0KV,
+        1.0,
+    )
 
 
 def flash_attn_grad_preload3(
@@ -467,49 +582,19 @@ def flash_attn_grad_preload3(
     # 周转（实测中小 S 用例清零占 pre 搬运 1/3~1/2）。
     if nz_out == 1:
         with pl.section_vector():
-            zero_ub = make_pre_zero_buffer_f32()
-            # NZ 布局按整段 tile 口径清零（覆盖 padding 与 TND gap）。sfmg
-            # 前移的交错清零按 ND 行区间寻址，与 NZ tile 布局不兼容——这里
-            # 清零段传 0，复用 process_presfmg 的纯计算形态（同 BN2 调用点：
-            # zS 全 0 → zTotal=0 → 清零任务零循环），仅保留 y/dO 窗口计算与
-            # sfmg 落盘；enablePreSfmg=0 时内部自动跳过计算。
-            process_nz_pre(
-                tensor_dq_ws_flat, dqWsElems, constInfo.aivCount, zero_ub.current()
-            )
-            process_nz_pre(
-                tensor_dk_ws_flat, dkWsElems, constInfo.aivCount, zero_ub.current()
-            )
-            process_nz_pre(
-                tensor_dv_ws_flat, dvWsElems, constInfo.aivCount, zero_ub.current()
-            )
-            if sink == 1:
-                process_sink_zero(
-                    tensor_dsink_ws, constInfo, zero_ub.current(), pl.get_block_idx()
-                )
-            sp_y_ub = make_sp_y_ub(v1w)
-            sp_dy_ub = make_sp_dy_ub(v1w)
-            sp_out_ub = make_sp_out_ub(v1w)
-            sp_out_flat = make_sp_out_flat(v1w)
-            process_presfmg(
+            pre_nz_gradients(
                 constInfo,
                 tensor_y,
                 tensor_dy,
                 tensor_sfmg_ws,
-                sp_y_ub,
-                sp_dy_ub,
-                sp_out_ub,
-                sp_out_flat,
-                fag_common.SP_WORK_W[v1w],
-                zero_ub.current(),
                 tensor_dq_ws_flat,
+                dqWsElems,
                 tensor_dk_ws_flat,
+                dkWsElems,
                 tensor_dv_ws_flat,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
+                dvWsElems,
+                tensor_dsink_ws,
+                v1w,
             )
     elif dv_align >= 128:
         with pl.section_vector():
@@ -742,49 +827,18 @@ def flash_attn_grad_preload3(
             pl.getval(meta, fagOff + META_FAG_DKV_ROW_ENDS + vBlockIdxP) * one64
         )
         if nz_out == 1:
-            post_f32 = make_nz_post_f32_buffer()
-            post_f16 = make_nz_post_f16_buffer()
-            process_nz_post(
+            post_nz_gradients(
                 constInfo,
                 cu_q_tensor,
                 used_q_tensor,
-                constInfo.sequsedQOptional,
+                cu_kv_tensor,
+                used_kv_tensor,
                 tensor_dq_ws_flat,
                 tensor_dq_out,
-                post_f32,
-                post_f16,
-                constInfo.n1Size,
-                constInfo.s1Size,
-                constInfo.coefB0Q,
-                constInfo.scaleValue,
-            )
-            process_nz_post(
-                constInfo,
-                cu_kv_tensor,
-                used_kv_tensor,
-                constInfo.sequsedKvOptional,
                 tensor_dk_ws_flat,
                 tensor_dk_out,
-                post_f32,
-                post_f16,
-                constInfo.n2Size,
-                constInfo.s2Size,
-                constInfo.coefB0KV,
-                constInfo.scaleValue,
-            )
-            process_nz_post(
-                constInfo,
-                cu_kv_tensor,
-                used_kv_tensor,
-                constInfo.sequsedKvOptional,
                 tensor_dv_ws_flat,
                 tensor_dv_out,
-                post_f32,
-                post_f16,
-                constInfo.n2Size,
-                constInfo.s2Size,
-                constInfo.coefB0KV,
-                1.0,
             )
         else:
             post_f32 = make_post_f32_buffer()
@@ -856,6 +910,7 @@ def flash_attn_grad_preload2(
     swizzle,
     deter,
     sink,
+    drop_args,
 ):
     """1-ahead 入口：建视图、pre/post，并按 template/deter 分发主循环。
 
@@ -966,6 +1021,21 @@ def flash_attn_grad_preload2(
     # 与 preload3 / host 共用物理 token 口径；BN2 也用它定位 dsink 槽位。
     wsRowsQ = constInfo.t1Size * constInfo.n1Size
     wsRowsKV = constInfo.t2Size * constInfo.n2Size
+    dqWsElems = wsRowsQ * tiling.d
+    dkWsElems = wsRowsKV * tiling.d
+    dvWsElems = wsRowsKV * tiling.dv
+    wsPadCols = pl.max(tiling.d, tiling.dv)
+    if nz_out == 1:
+        qTiles = (
+            nz_workspace_tiles(constInfo.t1Size, tiling.b, tiling.s1) * constInfo.n1Size
+        )
+        kvTiles = (
+            nz_workspace_tiles(constInfo.t2Size, tiling.b, tiling.s2) * constInfo.n2Size
+        )
+        dqWsElems = qTiles * 128 * constInfo.dAlign
+        dkWsElems = kvTiles * 128 * constInfo.dAlign
+        dvWsElems = dkWsElems
+        wsPadCols = constInfo.dAlign
     if template == Tmpl.BN2:
         # BN2 直出 16-bit。d_align<=128 的中间结果在 mm1/mm2 UB（MultiBlk 的
         # dQ 走 per-core 2D 条带）；d_align>128 放不下的段改走与 GS1S2 同布局的
@@ -1025,49 +1095,71 @@ def flash_attn_grad_preload2(
                 ws_ptr, [constInfo.coreNum * alignS1, dQ], [dQ, 1], dtype=pl.DT_FP32
             )
     else:
-        # GS1S2：三段 fp32 累加区，分段必须与 host CalcWorkSpace 对齐。
         dq_workspace = ws_ptr
-        dk_workspace = pl.addptr(dq_workspace, wsRowsQ * tiling.d)
-        dv_workspace = pl.addptr(dk_workspace, wsRowsKV * tiling.d)
-        tensor_dq_ws = pl.make_tensor(
-            dq_workspace,
-            [constInfo.viewD0Q, constInfo.s1ViewSize, viewD2Q, dQ],
-            [s1ndQ, d2dQ, dQ, 1],
-            dtype=pl.DT_FP32,
-        )
-        tensor_dk_ws = pl.make_tensor(
-            dk_workspace,
-            [viewD0KV, constInfo.s2ViewSize, viewD2KV, dQ],
-            [s2ndKV, d2dKV, dQ, 1],
-            dtype=pl.DT_FP32,
-        )
-        tensor_dv_ws = pl.make_tensor(
-            dv_workspace,
-            [viewD0KV, constInfo.s2ViewSize, viewD2KV, dV],
-            [s2ndKVv, d2dKVv, dV, 1],
-            dtype=pl.DT_FP32,
-        )
-        dqElems = constInfo.t1Size * n1Size * dQ
-        dkElems = constInfo.t2Size * constInfo.n2Size * dQ
-        dvElems = constInfo.t2Size * constInfo.n2Size * dV
+        dk_workspace = pl.addptr(dq_workspace, dqWsElems)
+        dv_workspace = pl.addptr(dk_workspace, dkWsElems)
         tensor_dq_ws_flat = pl.make_tensor(
-            dq_workspace, [1, dqElems], [dqElems, 1], dtype=pl.DT_FP32
+            dq_workspace, [1, dqWsElems], [dqWsElems, 1], dtype=pl.DT_FP32
         )
         tensor_dk_ws_flat = pl.make_tensor(
-            dk_workspace, [1, dkElems], [dkElems, 1], dtype=pl.DT_FP32
+            dk_workspace, [1, dkWsElems], [dkWsElems, 1], dtype=pl.DT_FP32
         )
         tensor_dv_ws_flat = pl.make_tensor(
-            dv_workspace, [1, dvElems], [dvElems, 1], dtype=pl.DT_FP32
+            dv_workspace, [1, dvWsElems], [dvWsElems, 1], dtype=pl.DT_FP32
         )
-        tensor_dq_out = pl.make_tensor(
-            dq, [1, dqElems], [dqElems, 1], dtype=input_dtype
-        )
-        tensor_dk_out = pl.make_tensor(
-            dk, [1, dkElems], [dkElems, 1], dtype=input_dtype
-        )
-        tensor_dv_out = pl.make_tensor(
-            dv, [1, dvElems], [dvElems, 1], dtype=input_dtype
-        )
+        if nz_out == 1:
+            tensor_dq_ws = tensor_dq_ws_flat
+            tensor_dk_ws = tensor_dk_ws_flat
+            tensor_dv_ws = tensor_dv_ws_flat
+            tensor_dq_out = pl.make_tensor(
+                dq,
+                [constInfo.viewD0Q, constInfo.s1ViewSize, viewD2Q, dQ],
+                [s1ndQ, d2dQ, dQ, 1],
+                dtype=input_dtype,
+            )
+            tensor_dk_out = pl.make_tensor(
+                dk,
+                [constInfo.viewD0KV, constInfo.s2ViewSize, viewD2KV, dQ],
+                [s2ndKV, d2dKV, dQ, 1],
+                dtype=input_dtype,
+            )
+            tensor_dv_out = pl.make_tensor(
+                dv,
+                [constInfo.viewD0KV, constInfo.s2ViewSize, viewD2KV, dV],
+                [s2ndKVv, d2dKVv, dV, 1],
+                dtype=input_dtype,
+            )
+        else:
+            tensor_dq_ws = pl.make_tensor(
+                dq_workspace,
+                [constInfo.viewD0Q, constInfo.s1ViewSize, viewD2Q, dQ],
+                [s1ndQ, d2dQ, dQ, 1],
+                dtype=pl.DT_FP32,
+            )
+            tensor_dk_ws = pl.make_tensor(
+                dk_workspace,
+                [viewD0KV, constInfo.s2ViewSize, viewD2KV, dQ],
+                [s2ndKV, d2dKV, dQ, 1],
+                dtype=pl.DT_FP32,
+            )
+            tensor_dv_ws = pl.make_tensor(
+                dv_workspace,
+                [viewD0KV, constInfo.s2ViewSize, viewD2KV, dV],
+                [s2ndKVv, d2dKVv, dV, 1],
+                dtype=pl.DT_FP32,
+            )
+            dqElems = constInfo.t1Size * n1Size * dQ
+            dkElems = constInfo.t2Size * constInfo.n2Size * dQ
+            dvElems = constInfo.t2Size * constInfo.n2Size * dV
+            tensor_dq_out = pl.make_tensor(
+                dq, [1, dqElems], [dqElems, 1], dtype=input_dtype
+            )
+            tensor_dk_out = pl.make_tensor(
+                dk, [1, dkElems], [dkElems, 1], dtype=input_dtype
+            )
+            tensor_dv_out = pl.make_tensor(
+                dv, [1, dvElems], [dvElems, 1], dtype=input_dtype
+            )
         # V1 列宽：768 档工作 tile 仍是 256，其余等于 dv_align。
         v1w = 256 if dv_align >= 512 else dv_align
 
@@ -1083,10 +1175,7 @@ def flash_attn_grad_preload2(
 
     dsink_workspace = pl.addptr(
         ws_ptr,
-        wsRowsQ * tiling.d
-        + wsRowsKV * tiling.d
-        + wsRowsKV * tiling.dv
-        + 128 * pl.max(tiling.d, tiling.dv),
+        dqWsElems + dkWsElems + dvWsElems + 128 * wsPadCols,
     )
     tensor_sinks = pl.make_tensor(sinks, [constInfo.n1Size], [1], dtype=pl.DT_FP32)
     dsinkElems = constInfo.aivCount * constInfo.n1Size
@@ -1218,7 +1307,23 @@ def flash_attn_grad_preload2(
         # 载入(MTE2)/VF 并行，且分块交替 issue（见 process_presfmg 的
         # _zero_step）。本函数（preload2）的 GS1S2 租户是 256/768 档——sp
         # 用半窗塞进空洞。
-        if dv_align >= 128:
+        if nz_out == 1:
+            with pl.section_vector():
+                pre_nz_gradients(
+                    constInfo,
+                    tensor_y,
+                    tensor_dy,
+                    tensor_sfmg_ws,
+                    tensor_dq_ws_flat,
+                    dqWsElems,
+                    tensor_dk_ws_flat,
+                    dkWsElems,
+                    tensor_dv_ws_flat,
+                    dvWsElems,
+                    tensor_dsink_ws,
+                    v1w,
+                )
+        elif dv_align >= 128:
             with pl.section_vector():
                 zero_ub = make_pre_zero_buffer_f32()
                 zt = zero_ub.current()
@@ -1381,6 +1486,14 @@ def flash_attn_grad_preload2(
         elif deter == 1:
             q_l1_dk = make_q_lag_view()
             do_l1_dv = make_do_lag_view()
+            acc_n64 = acc
+            if has_drop and d_align == 192 and dv_align == 128:
+                acc_n64 = make_l0c_acc_n64()
+            dk_acc0 = acc
+            dk_acc1 = acc
+            if has_drop and (d_align <= 128 or (d_align == 192 and dv_align == 128)):
+                dk_acc0 = make_dk_l0c_chunk0()
+                dk_acc1 = make_dk_l0c_chunk1()
             dv_acc0 = make_dv_l0c_chunk0()
             dv_acc1 = make_dv_l0c_chunk1()
             runInfos = make_run_infos_2()
@@ -1413,6 +1526,9 @@ def flash_attn_grad_preload2(
                 do_l1=do_l1,
                 q_l1_dk=q_l1_dk,
                 do_l1_dv=do_l1_dv,
+                acc_n64=acc_n64,
+                dk_acc0=dk_acc0,
+                dk_acc1=dk_acc1,
                 dv_acc0=dv_acc0,
                 dv_acc1=dv_acc1,
                 left=left,
@@ -1424,6 +1540,14 @@ def flash_attn_grad_preload2(
             )
             _run_preload2_cube_gs_deter(constInfo, sched, gm, buf, runInfos)
         else:
+            acc_n64 = acc
+            if has_drop and d_align == 192 and dv_align == 128:
+                acc_n64 = make_l0c_acc_n64()
+            dk_acc0 = acc
+            dk_acc1 = acc
+            if has_drop and (d_align <= 128 or (d_align == 192 and dv_align == 128)):
+                dk_acc0 = make_dk_l0c_chunk0()
+                dk_acc1 = make_dk_l0c_chunk1()
             dv_acc0 = make_dv_l0c_chunk0()
             dv_acc1 = make_dv_l0c_chunk1()
             runInfos = make_run_infos_2()
@@ -1458,6 +1582,9 @@ def flash_attn_grad_preload2(
                 k_l1_n=k_l1_n,
                 v_l1=v_l1,
                 do_l1=do_l1,
+                acc_n64=acc_n64,
+                dk_acc0=dk_acc0,
+                dk_acc1=dk_acc1,
                 dv_acc0=dv_acc0,
                 dv_acc1=dv_acc1,
                 left=left,
@@ -1504,6 +1631,8 @@ def flash_attn_grad_preload2(
                 v1w=v1w,
             )
             gm = pl.make_tuple(
+                drop=drop_args,
+                dropState=dropout_vector_state(drop_args),
                 tensor_y=tensor_y,
                 tensor_dy=tensor_dy,
                 tensor_lse=tensor_lse,
@@ -1572,6 +1701,8 @@ def flash_attn_grad_preload2(
                 dv_align=dv_align,
             )
             gm = pl.make_tuple(
+                drop=drop_args,
+                dropState=dropout_vector_state(drop_args),
                 tensor_y=tensor_y,
                 tensor_dy=tensor_dy,
                 tensor_lse=tensor_lse,
@@ -1624,6 +1755,8 @@ def flash_attn_grad_preload2(
                 v1w=v1w,
             )
             gm = pl.make_tuple(
+                drop=drop_args,
+                dropState=dropout_vector_state(drop_args),
                 tensor_y=tensor_y,
                 tensor_dy=tensor_dy,
                 tensor_lse=tensor_lse,
@@ -1675,6 +1808,8 @@ def flash_attn_grad_preload2(
                 v1w=v1w,
             )
             gm = pl.make_tuple(
+                drop=drop_args,
+                dropState=dropout_vector_state(drop_args),
                 tensor_y=tensor_y,
                 tensor_dy=tensor_dy,
                 tensor_lse=tensor_lse,
@@ -1716,35 +1851,50 @@ def flash_attn_grad_preload2(
             dkvRowEndP = (
                 pl.getval(meta, fagOff + META_FAG_DKV_ROW_ENDS + vBlockIdxP) * one64
             )
-            post_f32 = make_post_f32_buffer()
-            post_f16 = make_post_f16_buffer()
-            process_post(
-                tensor_dq_ws_flat,
-                tensor_dq_out,
-                post_f32,
-                post_f16,
-                constInfo.scaleValue,
-                dqRowStartP * dQ,
-                (dqRowEndP - dqRowStartP) * dQ,
-            )
-            process_post(
-                tensor_dk_ws_flat,
-                tensor_dk_out,
-                post_f32,
-                post_f16,
-                constInfo.scaleValue,
-                dkvRowStartP * dQ,
-                (dkvRowEndP - dkvRowStartP) * dQ,
-            )
-            process_post(
-                tensor_dv_ws_flat,
-                tensor_dv_out,
-                post_f32,
-                post_f16,
-                1.0,
-                dkvRowStartP * dV,
-                (dkvRowEndP - dkvRowStartP) * dV,
-            )
+            if nz_out == 1:
+                post_nz_gradients(
+                    constInfo,
+                    cu_q_tensor,
+                    used_q_tensor,
+                    cu_kv_tensor,
+                    used_kv_tensor,
+                    tensor_dq_ws_flat,
+                    tensor_dq_out,
+                    tensor_dk_ws_flat,
+                    tensor_dk_out,
+                    tensor_dv_ws_flat,
+                    tensor_dv_out,
+                )
+            else:
+                post_f32 = make_post_f32_buffer()
+                post_f16 = make_post_f16_buffer()
+                process_post(
+                    tensor_dq_ws_flat,
+                    tensor_dq_out,
+                    post_f32,
+                    post_f16,
+                    constInfo.scaleValue,
+                    dqRowStartP * dQ,
+                    (dqRowEndP - dqRowStartP) * dQ,
+                )
+                process_post(
+                    tensor_dk_ws_flat,
+                    tensor_dk_out,
+                    post_f32,
+                    post_f16,
+                    constInfo.scaleValue,
+                    dkvRowStartP * dQ,
+                    (dkvRowEndP - dkvRowStartP) * dQ,
+                )
+                process_post(
+                    tensor_dv_ws_flat,
+                    tensor_dv_out,
+                    post_f32,
+                    post_f16,
+                    1.0,
+                    dkvRowStartP * dV,
+                    (dkvRowEndP - dkvRowStartP) * dV,
+                )
             if sink == 1:
                 if pl.get_block_idx() == 0:
                     sink_red_ub = make_sink_red_post_ub(v1w)
@@ -1805,6 +1955,7 @@ def process_bn2s2(
     swizzle,
     deter,
     sink,
+    drop_args,
 ):
     """1-ahead 入口：建视图、pre/post，并按 template/deter 分发主循环。
 
@@ -2427,6 +2578,8 @@ def process_bn2s2(
             v1w=v1w,
         )
         gm = pl.make_tuple(
+            drop=drop_args,
+            dropState=dropout_vector_state(drop_args),
             tensor_y=tensor_y,
             tensor_dy=tensor_dy,
             tensor_sfmg_ws=tensor_sfmg_ws,
@@ -2477,6 +2630,8 @@ def process_bn2s2(
                     v1w=v1w,
                 )
                 gsGmV = pl.make_tuple(
+                    drop=drop_args,
+                    dropState=gm.dropState,
                     tensor_y=tensor_y,
                     tensor_dy=tensor_dy,
                     tensor_sfmg_ws=tensor_sfmg_ws,
@@ -2653,6 +2808,7 @@ def process_deter_plan_bn2s2(
     expected,
     capacity,
     plan_bytes,
+    drop_args,
 ):
     if plan_bytes >= (16 + 412 + PM_bn2s2.I32_WORDS) * 4:
         words = metadata_plan_views_bn2s2(
@@ -3051,6 +3207,8 @@ def process_deter_plan_bn2s2(
                 else:
                     column = cast
                 vgm = pl.make_tuple(
+                    drop=drop_args,
+                    dropState=dropout_vector_state(drop_args),
                     y=ty,
                     dy=tdy,
                     dk=tdk,
