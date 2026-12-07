@@ -343,9 +343,9 @@ int main() {
     aclTensor* sin = nullptr;
 
     // Create host data (example data)
-    std::vector<float> xHostData = { /* fill with your data */ };
-    std::vector<float> cosHostData = { /* fill with your data */ };
-    std::vector<float> sinHostData = { /* fill with your data */ };
+    std::vector<float> xHostData(GetShapeSize(xShape), 1.0f);
+    std::vector<float> cosHostData(GetShapeSize(cosShape), 1.0f);
+    std::vector<float> sinHostData(GetShapeSize(sinShape), 1.0f);
 
     ret = CreateAclTensor(xHostData, xShape, &xDeviceAddr, aclDataType::ACL_FLOAT, &x);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
