@@ -20,7 +20,9 @@
 #include "kernel_operator.h"
 #endif
 
+// 浮点饱和控制：CTRL[60]=0（全局浮点溢出模式）+ CTRL[48]=0（fp32→fp16 Cast 饱和）
 #define GLOBAL_OVERFLOW_MODE_CTRL 60
+#define FP_SAT_MODE_CTRL 48
 
 #if (ORIG_DTYPE_Q == DT_FLOAT4_E2M1) && (ORIG_DTYPE_Q_DESCALE == DT_FLOAT8_E8M0) && (ORIG_DTYPE_ATTN_OUT == DT_BF16)
 // ===================== MxFP4 DN (quant_mode=5, A4C4_QKV_MXFP4_P_MXFP4_SOFTMAX_FP16) =====================
@@ -220,9 +222,11 @@ __global__ __aicore__ void quant_flash_attn(
     __gm__ uint8_t* user = GetUserWorkspace(workspace);
     (void)user;
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
-    // cast 饱和模式: 保存原始溢出模式并切换为饱和模式, 结束后恢复
+    // 浮点饱和控制: 保存 CTRL[60]/CTRL[48] 原值并置 0, 结束后恢复
     int64_t globalOriOverflowMode = AscendC::GetCtrlSpr<GLOBAL_OVERFLOW_MODE_CTRL, GLOBAL_OVERFLOW_MODE_CTRL>();
+    int64_t fpSatOriMode = AscendC::GetCtrlSpr<FP_SAT_MODE_CTRL, FP_SAT_MODE_CTRL>();
     AscendC::SetCtrlSpr<GLOBAL_OVERFLOW_MODE_CTRL, GLOBAL_OVERFLOW_MODE_CTRL>(0);
+    AscendC::SetCtrlSpr<FP_SAT_MODE_CTRL, FP_SAT_MODE_CTRL>(0);
     (void)vTail;
     (void)blockTableTail;
     (void)sequsedVTail;
@@ -232,10 +236,12 @@ __global__ __aicore__ void quant_flash_attn(
         quant_flash_attn_mxfp8_softmax_fp16<inOutLayoutType, config, quantMode, hasAttenMask, KvLayoutType, isFd>(
             query, key, value, dequantScaleQuery, dequantScaleKey, dequantScaleValue, blockTable, pScale, cuSeqLensQ,
             cuSeqLensKv, sequsedQ, sequsedKv, sinks, attnMask, metadata, attnOut, softmaxLse, workspace, tiling);
+        AscendC::SetCtrlSpr<FP_SAT_MODE_CTRL, FP_SAT_MODE_CTRL>(fpSatOriMode);
         AscendC::SetCtrlSpr<GLOBAL_OVERFLOW_MODE_CTRL, GLOBAL_OVERFLOW_MODE_CTRL>(globalOriOverflowMode);
         return;
     }
 #endif
+    AscendC::SetCtrlSpr<FP_SAT_MODE_CTRL, FP_SAT_MODE_CTRL>(fpSatOriMode);
     AscendC::SetCtrlSpr<GLOBAL_OVERFLOW_MODE_CTRL, GLOBAL_OVERFLOW_MODE_CTRL>(globalOriOverflowMode);
 }
 
@@ -246,10 +252,33 @@ __global__ __aicore__ void quant_flash_attn(
 #include "arch35/quant_flash_attn_template_tiling_key.h"
 #include "arch35/quant_flash_attn_kernel_mxfp8_softmax_fp16.h"
 
+using namespace AscendC;
 using namespace optiling;
+using namespace QFA_KERNEL;
+
+// LSE 开关走两个编译期实例：关闭时内核不含任何 LSE 代码（与基线一致）
+template <bool kLse>
+__aicore__ static __attribute__((noinline)) void QuantFlashAttnMxfp8SoftmaxFp16Launch(
+    __gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value, __gm__ uint8_t* dequantScaleQuery,
+    __gm__ uint8_t* dequantScaleKey, __gm__ uint8_t* dequantScaleValue, __gm__ uint8_t* blockTable,
+    __gm__ uint8_t* pScale, __gm__ uint8_t* cuSeqLensQ, __gm__ uint8_t* cuSeqLensKv, __gm__ uint8_t* sequsedQ,
+    __gm__ uint8_t* sequsedKv, __gm__ uint8_t* sinks, __gm__ uint8_t* attnMask, __gm__ uint8_t* metadata,
+    __gm__ uint8_t* attnOut, __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace,
+    const __gm__ QuantFlashAttnTilingData* __restrict tilingData)
+{
+    using CubeBlock = QuantFlashAttnBlockCubeMxfp8SoftmaxFp16<fp8_e4m3fn_t, fp8_e8m0_t>;
+    using VectorBlock = QuantFlashAttnBlockVectorMxfp8SoftmaxFp16<fp8_e4m3fn_t, fp8_e8m0_t, bfloat16_t, kLse>;
+    using Kernel = QuantFlashAttnKernelMxfp8SoftmaxFp16<CubeBlock, VectorBlock>;
+
+    Kernel op;
+    op.Init(query, key, value, dequantScaleQuery, dequantScaleKey, dequantScaleValue, blockTable, pScale, cuSeqLensQ,
+            cuSeqLensKv, sequsedQ, sequsedKv, sinks, attnMask, metadata, attnOut, softmaxLse, workspace, tilingData);
+    op.Process();
+    PipeBarrier<PIPE_ALL>();
+}
 
 // ─────────────────────────────────────────────────────────
-// quant_flash_attn_mxfp8_softmax_fp16: MxFP8 Softmax FP16（S1/S2=256，V0/V1 切 S1 半）
+// quant_flash_attn_mxfp8_softmax_fp16: MxFP8 Softmax FP16（S1=128 / S2=512）
 // ─────────────────────────────────────────────────────────
 template <uint8_t inOutLayoutType, uint16_t config, uint8_t quantMode, bool hasAttenMask, uint8_t KvLayoutType,
           bool isFd>
@@ -267,14 +296,18 @@ __aicore__ inline void quant_flash_attn_mxfp8_softmax_fp16(
     (void)sequsedVTail;
     const __gm__ QuantFlashAttnTilingData* __restrict tilingData =
         (const __gm__ QuantFlashAttnTilingData* __restrict)tiling;
-    using CubeBlock = QFA_KERNEL::QuantFlashAttnBlockCubeMxfp8SoftmaxFp16<QFA_KERNEL::QUANT_T, QFA_KERNEL::SCALE_T>;
-    using VectorBlock = QFA_KERNEL::QuantFlashAttnBlockVectorMxfp8SoftmaxFp16<QFA_KERNEL::QUANT_T, QFA_KERNEL::SCALE_T,
-                                                                              QFA_KERNEL::OUT_T>;
-    QFA_KERNEL::QuantFlashAttnKernelMxfp8SoftmaxFp16<CubeBlock, VectorBlock> op;
-    op.Init(query, key, value, dequantScaleQuery, dequantScaleKey, dequantScaleValue, blockTable, pScale, cuSeqLensQ,
+
+    // LSE 开关走两个编译期实例：关闭时内核不含任何 LSE 代码（与基线一致）
+    const auto& lseBaseParams = tilingData->quantTiling.quantFlashAttnBaseParams;
+    if (lseBaseParams.isSoftMaxLseEnable != 0U) {
+        QuantFlashAttnMxfp8SoftmaxFp16Launch<true>(
+            query, key, value, dequantScaleQuery, dequantScaleKey, dequantScaleValue, blockTable, pScale, cuSeqLensQ,
             cuSeqLensKv, sequsedQ, sequsedKv, sinks, attnMask, metadata, attnOut, softmaxLse, workspace, tilingData);
-    op.Process();
-    PipeBarrier<PIPE_ALL>();
+    } else {
+        QuantFlashAttnMxfp8SoftmaxFp16Launch<false>(
+            query, key, value, dequantScaleQuery, dequantScaleKey, dequantScaleValue, blockTable, pScale, cuSeqLensQ,
+            cuSeqLensKv, sequsedQ, sequsedKv, sinks, attnMask, metadata, attnOut, softmaxLse, workspace, tilingData);
+    }
 }
 
 template <uint8_t inOutLayoutType, uint16_t config, uint8_t quantMode, bool hasAttenMask, uint8_t KvLayoutType,
@@ -289,9 +322,11 @@ __global__ __aicore__ void quant_flash_attn(
 {
     REGISTER_TILING_DEFAULT(QuantFlashAttnTilingData);
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-    // cast 饱和模式: 保存原始溢出模式并切换为饱和模式, 结束后恢复
+    // 浮点饱和控制: 保存 CTRL[60]/CTRL[48] 原值并置 0, 结束后恢复
     int64_t globalOriOverflowMode = AscendC::GetCtrlSpr<GLOBAL_OVERFLOW_MODE_CTRL, GLOBAL_OVERFLOW_MODE_CTRL>();
+    int64_t fpSatOriMode = AscendC::GetCtrlSpr<FP_SAT_MODE_CTRL, FP_SAT_MODE_CTRL>();
     AscendC::SetCtrlSpr<GLOBAL_OVERFLOW_MODE_CTRL, GLOBAL_OVERFLOW_MODE_CTRL>(0);
+    AscendC::SetCtrlSpr<FP_SAT_MODE_CTRL, FP_SAT_MODE_CTRL>(0);
 
 #if (ORIG_DTYPE_Q == DT_FLOAT8_E4M3FN)
     if constexpr (quantMode == QFA_MXFP8_SOFTMAX_FP16) {
@@ -301,6 +336,7 @@ __global__ __aicore__ void quant_flash_attn(
             softmaxLse, workspace, tiling);
     }
 #endif
+    AscendC::SetCtrlSpr<FP_SAT_MODE_CTRL, FP_SAT_MODE_CTRL>(fpSatOriMode);
     AscendC::SetCtrlSpr<GLOBAL_OVERFLOW_MODE_CTRL, GLOBAL_OVERFLOW_MODE_CTRL>(globalOriOverflowMode);
 }
 

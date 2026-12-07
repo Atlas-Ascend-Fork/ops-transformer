@@ -62,9 +62,9 @@ inline void AdjustSinnerAndSouter(uint32_t vHeadDim, int64_t maxSeqQ, int64_t ma
     if (winRight == -1) {
         winRight = MAX_SEQ_LEN_DEFAULT;
     }
-    if (quantMode == 3) { // QFA_MXFP8_SOFTMAX_FP16: S1=256, S2=256
-        sOuterFactor = SOUTER_256;
-        sInnerFactor = SINNER_256;
+    if (quantMode == 3) { // QFA_MXFP8_SOFTMAX_FP16: S1=128, S2=512
+        sOuterFactor = SOUTER_128;
+        sInnerFactor = SINNER_512;
     } else if (vHeadDim == DSIZE_256) {
         sOuterFactor = SOUTER_64;
         sInnerFactor = SINNER_256;

@@ -134,7 +134,7 @@ ASCENDC_TPL_SEL(
     // MxFP8 Softmax FP16（quant_mode=3）：单模板组合
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_BNSD_BNSD),
                          ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST,
-                                              Config_S1Aligned256_S2Aligned256_DAligned128_DVAligned128),
+                                              Config_S1Aligned128_S2Aligned512_DAligned128_DVAligned128),
                          ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_MXFP8_SOFTMAX_FP16),
                          ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0),
                          ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA),

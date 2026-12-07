@@ -43,6 +43,12 @@ static const int64_t NUM_128 = 128L;
 static const int64_t NUM_64 = 64L;
 static const int64_t NUM_32 = 32L;
 
+// MxFP8 Softmax FP16（quantMode=3）在 arch35 上的基本块。
+// 必须与 op_kernel/arch35/quant_flash_attn_common_def_mxfp8_softmax_fp16.h 里的
+// S1_BASE_SIZE / S2_BASE_SIZE 保持一致，否则任务网格与 kernel 的分块对不上。
+static const uint32_t MXFP8_SF16_M_BASE_SIZE = 128U;
+static const uint32_t MXFP8_SF16_S2_BASE_SIZE = 512U;
+
 class QuantFlashAttnMetadataCpuKernel : public CpuKernel {
 public:
     QuantFlashAttnMetadataCpuKernel() = default;

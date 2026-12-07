@@ -128,7 +128,8 @@ def execute_test(params, mode, cdir=None):
             kr_bf16=kr_bf16,
         )
         golden_cache.save_cpu_output(case_name, cpu_out, cpu_lse, cache_dir=cdir)
-    else:
+    # 性能采集（npu-only）模式不加载 CPU golden
+    elif "compare" in mode:
         cpu_out, cpu_lse = golden_cache.load_cpu_output(case_name, cache_dir=cdir)
 
     if "cpu" in mode and "npu" not in mode and "compare" not in mode:
@@ -174,7 +175,7 @@ def execute_test(params, mode, cdir=None):
 
     # per-batch seqused padding 行（2026-09-27 对齐主线）：kernel ClearOutput 全量预清零
     # （needInitOutput 门控，AIV 分片 + SyncAll）已保证空批行/padding 行为 0，与 golden
-    # 置 0 逐位一致——直接整张量对比，掩码已移除（主线 test_runner 同款）。
+    # 置 0 逐位一致——直接整张量对比，掩码已移除。
     atten_result = result_compare_method.check_result(cpu_cmp, npu_out)
 
     lse_result = None

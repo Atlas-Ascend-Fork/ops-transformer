@@ -10,7 +10,7 @@
 
 /*!
  * \file quant_flash_attn_block_cube_mxfp8_softmax_fp16.h
- * \brief MxFP8 Softmax FP16 Cube Block（AIC 侧 L1/L0 静态 Tensor 分配 + C1/F1/C2/F2 计算接口）
+ * \brief MxFP8 Softmax FP16 Cube Block（AIC 侧）：C1（Q·Kᵀ → S）与 C2（P·V → pv）
  */
 
 #ifndef QUANT_FLASH_ATTN_BLOCK_CUBE_MXFP8_SOFTMAX_FP16_H_
@@ -29,82 +29,21 @@ using namespace AscendC;
 
 namespace QFA_KERNEL {
 
-static constexpr AscendC::FixpipeConfig CFG_ROW_MAJOR_UB{AscendC::CO2Layout::ROW_MAJOR, true};
-
 template <typename QUANT_T, typename SCALE_T>
 class QuantFlashAttnBlockCubeMxfp8SoftmaxFp16 {
 public:
-    using MM_OUT_T = float;
-    using SOFTMAX_T = half;
-
-    static constexpr uint32_t mBaseSize = S1_BASE_SIZE;  // 256
-    static constexpr uint32_t s2BaseSize = S2_BASE_SIZE; // 256
-    static constexpr uint32_t dBaseSize = D_BASE_SIZE;   // 128
-    static constexpr uint32_t dVBaseSize = DV_BASE_SIZE; // 128
+    __aicore__ inline explicit QuantFlashAttnBlockCubeMxfp8SoftmaxFp16(ConstInfo& constInfo)
+        : constInfo_(constInfo)
+    {}
 
 private:
-    static constexpr uint32_t S2_SPLIT_SIZE = S2_SUB_LOOP_SIZE; // 128, C1 subLoop M 轴
-    static constexpr uint32_t MM2_SUB_K_SIZE = 256U;            // 256, one PV K tile
-    static constexpr uint32_t MXFP_GROUP_SIZE = 32U;            // MxFP8 量化组大小（每 32 元素共享 scale）
-
-    // ===== L1 私有区尺寸常量 =====
-    static constexpr uint32_t L1_Q_SINGLE_SLOT_SIZE = 128 * 256; // 32KB
-    static constexpr uint32_t L1_Q_BUFCNT = 2;
-    static constexpr uint32_t L1_QSCALE_SINGLE_SLOT_SIZE = 1024; // 1KB
-    static constexpr uint32_t L1_QSCALE_BUFCNT = 2;
-    // Three shared K/V slots; each copy prefetches two consecutive S2 tiles.
-    // Each slot is [512,128] fp8; both halves remain live until their consumers finish.
-    static constexpr uint32_t L1_KV_SINGLE_SLOT_SIZE = 512 * 128; // 64KB
-    static constexpr uint32_t L1_KV_BUFCNT = 3;
-    static constexpr uint32_t L1_KVSCALE_SINGLE_SLOT_SIZE = 2048; // 2KB per pair
-    static constexpr uint32_t L1_KVSCALE_BUFCNT = 3;
-    static constexpr uint32_t L1_ONEFILL_V_SIZE = 144 * 256;                          // 36KB
-    static constexpr uint32_t L1_ONEFILL_VSCALE_SIZE = 1152;                          // 1152B
-    static constexpr uint16_t ONE_FILL_BLOCK_CNT = L1_ONEFILL_V_SIZE / 32;            // 1152
-    static constexpr uint16_t ONE_FILL_SCALE_BLOCK_CNT = L1_ONEFILL_VSCALE_SIZE / 32; // 36
-    static constexpr uint16_t FP8_ONE_U16 = 0x3838U;                                  // fp8 e4m3 1.0, byte pair
-    static constexpr uint16_t E8M0_ONE_U16 = 0x7F7FU;                                 // e8m0 2^0, byte pair
-
-    // ===== L1 私有区 BASE（从共享区末尾链式推导）=====
-    static constexpr uint32_t L1_Q_BASE = L1_SHARED_REGION_SIZE;
-    static constexpr uint32_t L1_QSCALE_BASE = L1_Q_BASE + L1_Q_BUFCNT * L1_Q_SINGLE_SLOT_SIZE;
-    static constexpr uint32_t L1_KV_BASE = L1_QSCALE_BASE + L1_QSCALE_BUFCNT * L1_QSCALE_SINGLE_SLOT_SIZE;
-    static constexpr uint32_t L1_KVSCALE_BASE = L1_KV_BASE + L1_KV_BUFCNT * L1_KV_SINGLE_SLOT_SIZE;
-    static constexpr uint32_t L1_ONEFILL_V_BASE = L1_KVSCALE_BASE + L1_KVSCALE_BUFCNT * L1_KVSCALE_SINGLE_SLOT_SIZE;
-    static constexpr uint32_t L1_ONEFILL_VSCALE_BASE = L1_ONEFILL_V_BASE + L1_ONEFILL_V_SIZE;
-
-    // ===== L0 尺寸常量 =====
-    static constexpr uint32_t L0A_MM1_SIZE = 128 * 128;             // 16KB, single K slot
-    static constexpr uint32_t MM2_L0A_M = dVBaseSize + ROWSUM_ROWS; // 128+16 = 144
-    static constexpr uint32_t MM2_L0A_K = MM2_SUB_K_SIZE;           // 256
-    static constexpr uint32_t L0A_MM2_SLOT_SIZE = MM2_L0A_M * MM2_L0A_K;
-    static constexpr uint32_t L0A_MM2_SIZE = L0A_MM2_SLOT_SIZE; // 36KB, single V_ext slot
-    static constexpr uint32_t L0B_Q_SIZE = 128 * 256;           // 32KB, Q 常驻
-    static constexpr uint32_t L0B_P_SLOT_SIZE = 128 * 256; // fp8 [S1半=128, S2=256]，与 L1_P_SINGLE_SLOT_SIZE 同构
-    static constexpr uint32_t L0B_P_SIZE = L0B_P_SLOT_SIZE; // 32KB, single P slot
-    static constexpr uint32_t L0C_SIZE = 2 * 128 * 256;     // 256KB, C1+C2 ring
-
-    // ===== L0A BASE =====
-    static constexpr uint32_t L0A_MM1_BASE = 0;
-    static constexpr uint32_t L0A_MM2_BASE = L0A_MM1_BASE + L0A_MM1_SIZE;
-
-    // ===== L0B BASE =====
-    static constexpr uint32_t L0B_Q_BASE = 0;
-    static constexpr uint32_t L0B_P_BASE = L0B_Q_BASE + L0B_Q_SIZE;
-
-    using QSeqParser = ActualSeqLensParser<ActualSeqLensMode::BY_BATCH, int32_t>;
-    using KvSeqParser = ActualSeqLensParser<ActualSeqLensMode::BY_BATCH, int32_t>;
+    using QSeqParserType = ActualSeqLensParser<ActualSeqLensMode::BY_BATCH, int32_t>;
+    using KvSeqParserType = ActualSeqLensParser<ActualSeqLensMode::BY_BATCH, int32_t>;
 
     const ConstInfo& constInfo_;
-    bool fullTileUnitReuse_ = false;
 
-    CopyQueryGmToL1<QUANT_T, GmFormat::BNGSD, L1Format::NZ> copyQueryGmToL1_;
-    CopyQueryScaleGmToL1<SCALE_T, GmFormat::BNGSD> copyQueryScaleGmToL1_;
-    CopyKvGmToL1<QUANT_T, GmFormat::BNSD> copyKvGmToL1_;
-    CopyKeyScaleGmToL1<SCALE_T, GmFormat::BNSD> copyKeyScaleGmToL1_;
-    CopyValueScaleGmToL1<SCALE_T, GmFormat::BNSD> copyValueScaleGmToL1_;
-
-    // ===== GM 输入（BNSD 单模板，直接 GlobalTensor）=====
+    // ===== GM 输入：FaGmTensor 自带 OffsetCalculator（含变长寻址）=====
+    // Q 用折叠头维 BNGSD：head 索引 realN2 = n2 * G（GQA 的 g 靠它寻址）
     FaGmTensor<QUANT_T, GmFormat::BNGSD, int32_t> queryGm_;
     FaGmTensor<SCALE_T, GmFormat::BNGSD, int32_t> queryScaleGm_;
     FaGmTensor<QUANT_T, GmFormat::BNSD, int32_t> keyGm_;
@@ -112,539 +51,228 @@ private:
     FaGmTensor<QUANT_T, GmFormat::BNSD, int32_t> valueGm_;
     FaGmTensor<SCALE_T, GmFormat::BNSD, int32_t> valueScaleGm_;
 
-    // ===== L1 Buffer =====
-    // --- 共享区（P/pScale，AIC/AIV 同偏移，常量来源 common_def.h L1 v3）---
-    // P 槽核间交错布局下双核槽不连续——统一走宽视图 + L1_PSLOT(core, ring) 计算基址
-    LocalTensor<QUANT_T> l1SharedTensor_;   // L1 共享区整域视图（P 数据，交错槽）
-    LocalTensor<SCALE_T> pScaleL1V0Tensor_; // V0 pscale task grids (3 x 1280B).
-    LocalTensor<SCALE_T> pScaleL1V1Tensor_; // V1 pscale task grids (3 x 1280B).
+    // ===== L1 缓冲（基址/缓冲数见 common_def 的 L1_*）=====
+    // L1 与 GM 同为 QUANT_T；L0A/L0B 用 mx_fp8_e4m3_t（Mx LoadData 要求）
+    // common 层搬运仿函数：GM 偏移/折叠头/变长由 offsetCalculator 统一处理
+    CopyQueryGmToL1<QUANT_T, GmFormat::BNGSD, L1Format::NZ> copyQueryGmToL1_;
+    CopyQueryScaleGmToL1<SCALE_T, GmFormat::BNGSD> copyQueryScaleGmToL1_;
 
-    // --- 私有区（Q 及 scale / KV 合用 ring）---
-    LocalTensor<QUANT_T> qL1Tensor_;
-    LocalTensor<SCALE_T> qScaleL1Tensor_;
-    LocalTensor<QUANT_T> kvL1Tensor_; // Three shared pair-prefetch slots
-    LocalTensor<SCALE_T> kvScaleL1Tensor_;
+    LocalTensor<QUANT_T> qL1_;
+    LocalTensor<SCALE_T> qScaleL1_;
+    LocalTensor<QUANT_T> kL1_;
+    LocalTensor<SCALE_T> kScaleL1_;
+    LocalTensor<QUANT_T> vL1_;
+    LocalTensor<SCALE_T> vScaleL1_;
+    LocalTensor<QUANT_T> pL1_;
+    LocalTensor<SCALE_T> pScaleL1_;
 
-    // --- 刷 1 常驻（独立 L1 buffer，一次 Fill 全程只读）---
-    LocalTensor<QUANT_T> oneFillVL1Tensor_;
-    LocalTensor<SCALE_T> oneFillVScaleL1Tensor_;
+    // ===== L0 缓冲（LoadData-Mx 要求 dst 为 mx_fp8_e4m3_t）=====
+    LocalTensor<mx_fp8_e4m3_t> qL0A_; // C1 左矩阵：Q [128,128]
+    LocalTensor<mx_fp8_e4m3_t> pL0A_; // C2 左矩阵：P 的 256 列（与 qL0A_ 共用 L0A 两缓冲）
+    LocalTensor<mx_fp8_e4m3_t> kL0B_; // C1 右矩阵：Kᵀ 的 256 列
+    LocalTensor<mx_fp8_e4m3_t> vL0B_; // C2 右矩阵：V 的 256 行
+    LocalTensor<float> l0c_;          // L0C：[128,256] fp32，2 个缓冲（乒乓）
 
-    // ===== L0 Buffer =====
-    LocalTensor<mx_fp8_e4m3_t> mm1L0ATensor_; // L0A, K 左矩阵双缓冲 [128,128]×2
-    LocalTensor<mx_fp8_e4m3_t> mm2L0ATensor_; // L0A, V_ext [144,128]（前 128 行 V + 后 16 行全 1）
-    LocalTensor<mx_fp8_e4m3_t> qL0BTensor_;   // L0B, Q 常驻槽 [128,256]
-    LocalTensor<mx_fp8_e4m3_t> pL0BTensor_;   // L0B, P 单块 [128,128]（C2 串行无 buffering）
-    LocalTensor<MM_OUT_T> mmL0CTensor_;       // L0C, C1[128,256]+C2[144,128] ring 双槽 [128,256]×2
+    // ===== UB（AIV）：Fixpipe 的输出缓冲，只做视图不做管理 =====
+    using SoftmaxType = half;
+    LocalTensor<SoftmaxType> mm1ResUB_;
+    LocalTensor<float> mm2ResObj_;
+    LocalTensor<float> accObj_; // V2 输出累加结果缓冲：本行块首个 S2 块由 Fixpipe 直写
 
-    // ===== UB（Fixpipe 目标，TOTAL ≤ 256KB）=====
-    // UB 常量统一引用 common_def 跨核契约（UB_MM1RES_*/UB_MM2RES_*，单一来源，VectorBlock 同源）
-    LocalTensor<SOFTMAX_T> mm1ResUB_;
-    LocalTensor<MM_OUT_T> mm2ResUB_;
+    // Fixpipe 输出到 UB：FixpipeConfig 第二字段 isToUB = true（本 CANN 无现成常量）
+    static constexpr FixpipeConfig QFA_CFG_NZ_UB = {CO2Layout::NZ, true};
+    // C1 用 NZ 布局直写；C2 用 ROW_MAJOR（NZ→ND）
+    static constexpr FixpipeConfig QFA_CFG_ROW_MAJOR_UB = {CO2Layout::ROW_MAJOR, true};
 
-    // ===== Event ID（内部流水同步，SetFlag/WaitFlag 显式编排）=====
-    // mte2 ↔ mte1：Q（独立 2 槽）/ KV 合用 ring（每槽一事件，DN 同款 KV_EVENT0~3）
-    static constexpr uint32_t Q_EVENT0 = EVENT_ID2;
-    static constexpr uint32_t Q_EVENT1 = EVENT_ID3;
-    uint32_t qBufId_ = 0;
-    static constexpr uint32_t KV_EVENT0 = EVENT_ID4;
-    static constexpr uint32_t KV_EVENT1 = EVENT_ID5;
-    static constexpr uint32_t KV_EVENT2 = EVENT_ID6;
-    static constexpr uint32_t KV_EVENT3 = EVENT_ID7;
-    uint32_t kvBufId_ = 0;
-    uint32_t kDataBufId_ = 0;
-    uint32_t vDataBufId_ = 0;
-    uint32_t mm2VSlotBase_ = 0; // K（C1）与 V（C2）按使用顺序轮转，% 4
-
-    // mte1 ↔ m：Q→L0B / K→L0A（使用 EVENT_ID2~5，Q_L0B=2/3, K_L0A=4/5）
-    static constexpr uint32_t Q_L0B_EVENT0 = EVENT_ID2;
-    static constexpr uint32_t K_L0A_EVENT0 = EVENT_ID4;
-    static constexpr uint32_t K_L0A_EVENT1 = EVENT_ID5;
-    uint32_t kL0aBufId_ = 0;
-
-    // C2 L0AB（P L0B / V L0A 单块，事件同步用固定 bufId=0）
-    static constexpr uint32_t MM2_L0AB_EVENT0 = EVENT_ID6;
-    uint32_t mm2L0abBufId_ = 0;
-
-    // m ↔ fix：L0C（使用 EVENT_ID2~3，C1 ring 双缓冲）
-    static constexpr uint32_t L0C_EVENT0 = EVENT_ID2;
-    static constexpr uint32_t L0C_EVENT1 = EVENT_ID3;
+    // ===== 核内事件（按流水对编号；三条流水互相独立，id 可重号）=====
+    static constexpr uint32_t K_L1_EVENT0 = 0U;
+    static constexpr uint32_t K_L1_EVENT1 = 1U;
+    static constexpr uint32_t Q_L1_EVENT0 = 2U;
+    static constexpr uint32_t Q_L1_EVENT1 = 3U;
+    static constexpr uint32_t V_L1_EVENT0 = 4U;
+    static constexpr uint32_t V_L1_EVENT1 = 5U;
+    static constexpr uint32_t L0AB_EVENT0 = 0U;
+    static constexpr uint32_t L0AB_EVENT1 = 1U;
+    static constexpr uint32_t L0C_EVENT0 = 0U;
+    // ===== C2（P·V）：与 C1 共用 L0 缓冲与事件 id，不新开 id =====
+    // L0AB/L0C 缓冲沿用 C1 的 event id：L0AB_EVENT0+l0XBufId_、L0C_EVENT0+l0cBufId_
+    // P 装 L0A、V 装 L0B，轮末切换缓冲号；V 的 L1 缓冲由 vCore0 搬入、vCore1 归还
+    static constexpr uint32_t L0C_EVENT1 = 1U;
+    uint32_t l0aBufId_ = 0; // L0A 缓冲（C1：Q；C2：P）
+    uint32_t l0bBufId_ = 0; // L0B 缓冲（C1：K；C2：V）
     uint32_t l0cBufId_ = 0;
 
-    // ===== Q/K 搬运 helper（BNSD 布局，GM→L1）=====
+    // ===== 搬运 / MX scale 常量（消除硬编码数值；取值与既有布局强绑定）=====
+    static constexpr uint32_t FILL_UNIT_BYTES = 32U; // Fill 的 repeat 单位：32B
+    static constexpr uint32_t ALIGN_64 = 64U;        // C2 的 K 方向 64 对齐
+
+    static constexpr uint32_t AlignUp64(uint32_t v)
+    {
+        return (v + ALIGN_64 - 1U) / ALIGN_64 * ALIGN_64;
+    }
+
+    static constexpr uint32_t MX_SCALE_BF16_PER_ROW = 2U; // Q/K scale 每行 2 个 bf16（D=128：4 个 e8m0）
+    static constexpr uint32_t VSCALE_BF16_PER_ROW = 8U;   // V scale 每行 8 个 bf16（D=128：16 个 e8m0）
+    static constexpr uint32_t PSCALE_Y_STEP = 4U;
+    static constexpr uint32_t PSCALE_SRC_STRIDE = 5U;  // pscale 网格：4 个 y 单元 + 1 pad
+    static constexpr uint16_t E8M0_ONE_PAIR = 0x7F7FU; // 两个 e8m0 的 1.0（2^0）打包
+
+public:
+    // ===== unitFlag 相关约束（编译期 static_assert）=====
+    // nSize 必须是 16 的倍数（AlignUp16 后恒成立）；dstStride(NZ) 不能为 0
+    static_assert((S2_SUB_LOOP_NUM % 16U) == 0U, "fixpipe nSize must be a multiple of 16");
+    static_assert((MM1_M_TILE_NUM * 16U) != 0U, "fixpipe dstStride(NZ) must be non-zero");
+    // 1 次 Mmad + 2 次 Fixpipe（subBlockId 0/1）各自带 unitFlag 可用
+    static_assert(QFA_C1_UNIT_FLAG == 0U || QFA_C1_UNIT_FLAG == 3U,
+                  "QFA_C1_UNIT_FLAG must be 0 or 3: uf=2 deadlocks with 1 Mmad : 2 Fixpipe");
+
+    // ===== block 层接口（C1: ComputeMm1/FixpipeMm1；C2: LoadPToL0A/ComputeMm2/FixpipeMm2）=====
+
+    // 把 GM 指针交给 FaGmTensor，并由 OffsetCalculator 记录形状/步长/变长信息
+    // 只做视图与算术：不划分缓冲、不搬数据、不分配事件 ID
+    __aicore__ inline void InitInput(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value,
+                                     __gm__ uint8_t* dequantScaleQuery, __gm__ uint8_t* dequantScaleKey,
+                                     __gm__ uint8_t* dequantScaleValue, QSeqParserType& qSeqParser,
+                                     KvSeqParserType& kvSeqParser)
+    {
+        InitQBuffer(constInfo_.bSize, constInfo_.realN2Size, constInfo_.realGSize, constInfo_.s1Size, constInfo_.dSize,
+                    queryGm_, query, qSeqParser);
+        InitQScaleBuffer(constInfo_.bSize, constInfo_.realN2Size, constInfo_.realGSize, constInfo_.s1Size,
+                         constInfo_.dSize / MX_GROUP, queryScaleGm_, dequantScaleQuery, qSeqParser);
+        InitKBuffer(constInfo_.bSize, constInfo_.n2Size, constInfo_.s2Size, constInfo_.dSize, keyGm_, key, kvSeqParser);
+        InitKScaleBuffer(constInfo_.bSize, constInfo_.n2Size, constInfo_.s2Size, constInfo_.dSize / MX_GROUP,
+                         keyScaleGm_, dequantScaleKey, kvSeqParser);
+        InitVBuffer(constInfo_.bSize, constInfo_.n2Size, constInfo_.s2Size, constInfo_.dSize, valueGm_, value,
+                    kvSeqParser);
+        // V 的 scale 按 64 行一组打包：行数 = ceil(S2/64)，每行 2*D 字节
+        InitVScaleBuffer(constInfo_.bSize, constInfo_.n2Size, ((constInfo_.s2Size + 63U) / 64U * 64U) / (2U * MX_GROUP),
+                         2U * constInfo_.dSize, valueScaleGm_, dequantScaleValue, kvSeqParser);
+    }
+
+    // ===== 六个 Init*Buffer：SetGlobalBuffer + OffsetCalculator.Init =====
     __aicore__ inline void InitQBuffer(uint32_t b, uint32_t n2, uint32_t g, uint32_t s1, uint32_t d,
                                        FaGmTensor<QUANT_T, GmFormat::BNGSD, int32_t>& qGmTensor, __gm__ uint8_t* gm,
-                                       QSeqParser& qSeqParser)
+                                       QSeqParserType& qSeqParser)
     {
-        qGmTensor.gmTensor.SetGlobalBuffer((__gm__ QUANT_T*)gm);
+        qGmTensor.gmTensor.SetGlobalBuffer(reinterpret_cast<__gm__ QUANT_T*>(gm));
         qGmTensor.offsetCalculator.Init(b, n2, g, s1, d, qSeqParser);
     }
 
     __aicore__ inline void InitQScaleBuffer(uint32_t b, uint32_t n2, uint32_t g, uint32_t s1, uint32_t d,
                                             FaGmTensor<SCALE_T, GmFormat::BNGSD, int32_t>& qScaleGmTensor,
-                                            __gm__ uint8_t* gm, QSeqParser& qSeqParser)
+                                            __gm__ uint8_t* gm, QSeqParserType& qSeqParser)
     {
-        qScaleGmTensor.gmTensor.SetGlobalBuffer((__gm__ SCALE_T*)gm);
+        qScaleGmTensor.gmTensor.SetGlobalBuffer(reinterpret_cast<__gm__ SCALE_T*>(gm));
         qScaleGmTensor.offsetCalculator.Init(b, n2, g, s1, d, qSeqParser);
     }
 
     __aicore__ inline void InitKBuffer(uint32_t b, uint32_t n2, uint32_t s2, uint32_t d,
-                                       FaGmTensor<QUANT_T, GmFormat::BNSD, int32_t>& kVGmTensor, __gm__ uint8_t* gm,
-                                       KvSeqParser& kvSeqParser)
+                                       FaGmTensor<QUANT_T, GmFormat::BNSD, int32_t>& kgmTensor, __gm__ uint8_t* gm,
+                                       KvSeqParserType& kvSeqParser)
     {
-        kVGmTensor.gmTensor.SetGlobalBuffer((__gm__ QUANT_T*)gm);
-        kVGmTensor.offsetCalculator.Init(b, n2, s2, d, kvSeqParser);
+        kgmTensor.gmTensor.SetGlobalBuffer(reinterpret_cast<__gm__ QUANT_T*>(gm));
+        kgmTensor.offsetCalculator.Init(b, n2, s2, d, kvSeqParser);
     }
 
     __aicore__ inline void InitKScaleBuffer(uint32_t b, uint32_t n2, uint32_t s2, uint32_t d,
                                             FaGmTensor<SCALE_T, GmFormat::BNSD, int32_t>& kScaleGmTensor,
-                                            __gm__ uint8_t* gm, KvSeqParser& kvSeqParser)
+                                            __gm__ uint8_t* gm, KvSeqParserType& kvSeqParser)
     {
-        kScaleGmTensor.gmTensor.SetGlobalBuffer((__gm__ SCALE_T*)gm);
+        kScaleGmTensor.gmTensor.SetGlobalBuffer(reinterpret_cast<__gm__ SCALE_T*>(gm));
         kScaleGmTensor.offsetCalculator.Init(b, n2, s2, d, kvSeqParser);
     }
 
     __aicore__ inline void InitVBuffer(uint32_t b, uint32_t n2, uint32_t s2, uint32_t d,
                                        FaGmTensor<QUANT_T, GmFormat::BNSD, int32_t>& vGmTensor, __gm__ uint8_t* gm,
-                                       KvSeqParser& kvSeqParser)
+                                       KvSeqParserType& kvSeqParser)
     {
-        vGmTensor.gmTensor.SetGlobalBuffer((__gm__ QUANT_T*)gm);
+        vGmTensor.gmTensor.SetGlobalBuffer(reinterpret_cast<__gm__ QUANT_T*>(gm));
         vGmTensor.offsetCalculator.Init(b, n2, s2, d, kvSeqParser);
     }
 
     __aicore__ inline void InitVScaleBuffer(uint32_t b, uint32_t n2, uint32_t s2, uint32_t d,
                                             FaGmTensor<SCALE_T, GmFormat::BNSD, int32_t>& vScaleGmTensor,
-                                            __gm__ uint8_t* gm, KvSeqParser& kvSeqParser)
+                                            __gm__ uint8_t* gm, KvSeqParserType& kvSeqParser)
     {
-        vScaleGmTensor.gmTensor.SetGlobalBuffer((__gm__ SCALE_T*)gm);
+        vScaleGmTensor.gmTensor.SetGlobalBuffer(reinterpret_cast<__gm__ SCALE_T*>(gm));
         vScaleGmTensor.offsetCalculator.Init(b, n2, s2, d, kvSeqParser);
     }
 
-    __aicore__ inline void AllocEventID()
+    // C1：一个 task 的 subLoop —— Q[M,D] × Kᵀ[D,256] → S[M,256]
+    // Q 每行首个 S2 块搬一次、行内各 task 复用；K 每 task 搬一次，按 subLoopIdx 取 256 列
+    __aicore__ inline void ComputeMm1(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t subLoopIdx, bool isLastSubLoop)
     {
-        SetFlag<HardEvent::MTE1_MTE2>(Q_EVENT0);
-        SetFlag<HardEvent::MTE1_MTE2>(Q_EVENT1);
-        SetFlag<HardEvent::MTE1_MTE2>(KV_EVENT0);
-        SetFlag<HardEvent::MTE1_MTE2>(KV_EVENT1);
-        SetFlag<HardEvent::MTE1_MTE2>(KV_EVENT2);
-        SetFlag<HardEvent::MTE1_MTE2>(KV_EVENT3);
+        const uint32_t qBufId = runInfo.mloop % L1_Q_BUFCNT;
+        const uint32_t kBufId = runInfo.loop % L1_K_BUFCNT;
+        const bool firstSub = (subLoopIdx == 0U);
 
-        SetFlag<HardEvent::M_MTE1>(Q_L0B_EVENT0);
-        SetFlag<HardEvent::M_MTE1>(K_L0A_EVENT0);
-        SetFlag<HardEvent::M_MTE1>(K_L0A_EVENT1);
-
-        SetFlag<HardEvent::M_MTE1>(MM2_L0AB_EVENT0);
-        SetFlag<HardEvent::M_MTE1>(MM2_L0AB_EVENT0 + 1U);
-
-        if (fullTileUnitReuse_) {
-            LocalTensor<uint64_t> empty;
-            SetFixPipeConfig(empty, empty, true);
-            PipeBarrier<PIPE_ALL>();
-        } else {
-            SetFlag<HardEvent::FIX_M>(L0C_EVENT0);
-            SetFlag<HardEvent::FIX_M>(L0C_EVENT1);
-        }
-    }
-
-    __aicore__ inline void FreeEventID()
-    {
-        WaitFlag<HardEvent::MTE1_MTE2>(Q_EVENT0);
-        WaitFlag<HardEvent::MTE1_MTE2>(Q_EVENT1);
-        WaitFlag<HardEvent::MTE1_MTE2>(KV_EVENT0);
-        WaitFlag<HardEvent::MTE1_MTE2>(KV_EVENT1);
-        WaitFlag<HardEvent::MTE1_MTE2>(KV_EVENT2);
-        WaitFlag<HardEvent::MTE1_MTE2>(KV_EVENT3);
-
-        WaitFlag<HardEvent::M_MTE1>(Q_L0B_EVENT0);
-        WaitFlag<HardEvent::M_MTE1>(K_L0A_EVENT0);
-        WaitFlag<HardEvent::M_MTE1>(K_L0A_EVENT1);
-
-        WaitFlag<HardEvent::M_MTE1>(MM2_L0AB_EVENT0);
-        WaitFlag<HardEvent::M_MTE1>(MM2_L0AB_EVENT0 + 1U);
-
-        if (fullTileUnitReuse_) {
-            // Drain all consumers before clearing hardware unit state at kernel exit.
-            PipeBarrier<PIPE_ALL>();
-            LocalTensor<uint64_t> empty;
-            SetFixPipeConfig(empty, empty, true);
-            PipeBarrier<PIPE_ALL>();
-        } else {
-            WaitFlag<HardEvent::FIX_M>(L0C_EVENT0);
-            WaitFlag<HardEvent::FIX_M>(L0C_EVENT1);
-        }
-    }
-
-public:
-    __aicore__ inline explicit QuantFlashAttnBlockCubeMxfp8SoftmaxFp16(ConstInfo& constInfo)
-        : constInfo_(constInfo)
-    {}
-
-    __aicore__ inline void SetFullTileUnitReuse(bool enable)
-    {
-        fullTileUnitReuse_ = enable;
-    }
-
-    __aicore__ inline void InitInput(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value,
-                                     __gm__ uint8_t* dequantScaleQuery, __gm__ uint8_t* dequantScaleKey,
-                                     __gm__ uint8_t* dequantScaleValue, QSeqParser& qSeqParser,
-                                     KvSeqParser& kvSeqParser)
-    {
-        // Q/Qscale 用折叠头维（realN2 = n2×G, realG = 1，与 kernel 不合轴调度一致）：
-        // 拷贝坐标传 realN2Idx（扁平头索引），gS1Idx 为纯 s1 索引（g 恒为 0）——
-        // 若用分立 (n2Size, gSize) 初始化 + n2Idx 寻址，GQA 时 g>0 的头全部错读 head 0
-        InitQBuffer(constInfo_.bSize, constInfo_.realN2Size, constInfo_.realGSize, constInfo_.s1Size, constInfo_.dSize,
-                    queryGm_, query, qSeqParser);
-        InitQScaleBuffer(constInfo_.bSize, constInfo_.realN2Size, constInfo_.realGSize, constInfo_.s1Size,
-                         constInfo_.dSize / MXFP_GROUP_SIZE, queryScaleGm_, dequantScaleQuery, qSeqParser);
-        InitKBuffer(constInfo_.bSize, constInfo_.n2Size, constInfo_.s2Size, constInfo_.dSize, keyGm_, key, kvSeqParser);
-        InitKScaleBuffer(constInfo_.bSize, constInfo_.n2Size, constInfo_.s2Size, constInfo_.dSize / MXFP_GROUP_SIZE,
-                         keyScaleGm_, dequantScaleKey, kvSeqParser);
-        InitVBuffer(constInfo_.bSize, constInfo_.n2Size, constInfo_.s2Size, constInfo_.dSize, valueGm_, value,
-                    kvSeqParser);
-        InitVScaleBuffer(constInfo_.bSize, constInfo_.n2Size,
-                         ((constInfo_.s2Size + 63U) / 64U * 64U) / (2U * MXFP_GROUP_SIZE), // S2/64 组行
-                         2U * constInfo_.dSize,                                            // 2×D 字节/行
-                         valueScaleGm_, dequantScaleValue, kvSeqParser);
-        (void)kvSeqParser;
-    }
-
-    __aicore__ inline void InitTensors()
-    {
-        AllocEventID();
-
-        // ===== L1 共享区 =====
-        // P 槽核间交错布局（common_def L1_PSLOT）：整域宽视图，P 基址由 LoadPToL0B 按槽计算
-        l1SharedTensor_ = LocalTensor<QUANT_T>(TPosition::A1, 0, L1_SHARED_REGION_SIZE);
-        pScaleL1V0Tensor_ =
-            LocalTensor<SCALE_T>(TPosition::A1, L1_PSCALE_V0_BASE, L1_P_BUFCNT * L1_PSCALE_SINGLE_SLOT_SIZE);
-        pScaleL1V1Tensor_ =
-            LocalTensor<SCALE_T>(TPosition::A1, L1_PSCALE_V1_BASE, L1_P_BUFCNT * L1_PSCALE_SINGLE_SLOT_SIZE);
-
-        // ===== L1 私有区 =====
-        qL1Tensor_ = LocalTensor<QUANT_T>(TPosition::A1, L1_Q_BASE, L1_Q_BUFCNT * L1_Q_SINGLE_SLOT_SIZE);
-        qScaleL1Tensor_ =
-            LocalTensor<SCALE_T>(TPosition::A1, L1_QSCALE_BASE, L1_QSCALE_BUFCNT * L1_QSCALE_SINGLE_SLOT_SIZE);
-        kvL1Tensor_ = LocalTensor<QUANT_T>(TPosition::A1, L1_KV_BASE, L1_KV_BUFCNT * L1_KV_SINGLE_SLOT_SIZE);
-        kvScaleL1Tensor_ =
-            LocalTensor<SCALE_T>(TPosition::A1, L1_KVSCALE_BASE, L1_KVSCALE_BUFCNT * L1_KVSCALE_SINGLE_SLOT_SIZE);
-        oneFillVL1Tensor_ = LocalTensor<QUANT_T>(TPosition::A1, L1_ONEFILL_V_BASE, L1_ONEFILL_V_SIZE);
-        oneFillVScaleL1Tensor_ = LocalTensor<SCALE_T>(TPosition::A1, L1_ONEFILL_VSCALE_BASE, L1_ONEFILL_VSCALE_SIZE);
-
-        // ===== L0A =====
-        mm1L0ATensor_ = LocalTensor<mx_fp8_e4m3_t>(TPosition::A2, L0A_MM1_BASE, L0A_MM1_SIZE);
-        mm2L0ATensor_ = LocalTensor<mx_fp8_e4m3_t>(TPosition::A2, L0A_MM2_BASE, L0A_MM2_SIZE);
-
-        // ===== L0B =====
-        qL0BTensor_ = LocalTensor<mx_fp8_e4m3_t>(TPosition::B2, L0B_Q_BASE, L0B_Q_SIZE);
-        pL0BTensor_ = LocalTensor<mx_fp8_e4m3_t>(TPosition::B2, L0B_P_BASE, L0B_P_SIZE);
-
-        // ===== L0C =====
-        mmL0CTensor_ = LocalTensor<MM_OUT_T>(TPosition::CO1, 0U, L0C_SIZE);
-
-        static_assert(UB_MM2RES_BASE == 64U * 1024U, "common_def contract: mm2ResUB follows mm1ResUB 64KB");
-        mm1ResUB_ = LocalTensor<SOFTMAX_T>(TPosition::VECCALC, UB_MM1RES_BASE, UB_MM1RES_SLOT * UB_MM1RES_BUFCNT);
-        mm2ResUB_ = LocalTensor<MM_OUT_T>(TPosition::VECCALC, UB_MM2RES_BASE, UB_MM2RES_SIZE);
-
-        static_assert(L1_ONEFILL_VSCALE_BASE + L1_ONEFILL_VSCALE_SIZE <= 512U * 1024U, "L1 overflow");
-        static_assert(L0A_MM2_BASE + L0A_MM2_SIZE <= 64U * 1024U, "L0A overflow");
-        static_assert(L0B_P_BASE + L0B_P_SIZE <= 64U * 1024U, "L0B overflow");
-        InitOneFillBuffer();
-        mm2L0abBufId_ = 0U;
-        InitL0BufferForReduceSum();
-    }
-
-    __aicore__ inline void InitOneFillBuffer()
-    {
-        // The second 128-row P half always uses the final exponent (scale=1).
-        InitConstValueParams<uint16_t> pScaleOnes(1U, L1_P_BUFCNT * L1_PSCALE_SINGLE_SLOT_SIZE / 32U, 0U, E8M0_ONE_U16);
-        Fill(pScaleL1V0Tensor_.template ReinterpretCast<uint16_t>(), pScaleOnes);
-        Fill(pScaleL1V1Tensor_.template ReinterpretCast<uint16_t>(), pScaleOnes);
-        PipeBarrier<PIPE_MTE2>();
-        InitConstValueParams<uint16_t> dataParams(1U, ONE_FILL_BLOCK_CNT, 0U, FP8_ONE_U16);
-        Fill(oneFillVL1Tensor_.template ReinterpretCast<uint16_t>(), dataParams);
-        PipeBarrier<PIPE_MTE2>();
-
-        InitConstValueParams<uint16_t> scaleParams(1U, ONE_FILL_SCALE_BLOCK_CNT, 0U, E8M0_ONE_U16);
-        Fill(oneFillVScaleL1Tensor_.template ReinterpretCast<uint16_t>(), scaleParams);
-        PipeBarrier<PIPE_MTE2>();
-        SetFlag<HardEvent::MTE2_MTE1>(EVENT_ID0);
-        WaitFlag<HardEvent::MTE2_MTE1>(EVENT_ID0);
-    }
-
-    __aicore__ inline void InitL0BufferForReduceSum()
-    {
-        LoadData2DParamsV2 dataParams;
-        dataParams.mStartPosition = 0U;
-        dataParams.kStartPosition = 0U;
-        dataParams.mStep = MM2_L0A_M / 16U;
-        dataParams.kStep = MM2_L0A_K / 32U;
-        dataParams.srcStride = dataParams.mStep;
-        dataParams.dstStride = dataParams.mStep;
-        dataParams.ifTranspose = false;
-
-        LoadData2DMxParams scaleParams;
-        scaleParams.xStartPosition = 0U;
-        scaleParams.yStartPosition = 0U;
-        scaleParams.xStep = MM2_L0A_M / 16U;
-        scaleParams.yStep = MM2_L0A_K / 64U; // y 方向上分形的个数
-        scaleParams.srcStride = scaleParams.yStep;
-        scaleParams.dstStride = scaleParams.yStep;
-
-        LoadData(mm2L0ATensor_[mm2L0abBufId_ * L0A_MM2_SLOT_SIZE],
-                 oneFillVL1Tensor_.template ReinterpretCast<QUANT_T>(), oneFillVScaleL1Tensor_, dataParams,
-                 scaleParams);
-    }
-
-    __aicore__ inline void ReleaseTensors()
-    {
-        FreeEventID();
-    }
-
-    __aicore__ inline void ComputeMm1(RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t subLoopIdx, bool isLastSubLoop)
-    {
-        // ———— Q 常驻载入（行首一次，同一行所有 K subLoop 复用）————
-        if (unlikely(runInfo.isFirstS2Loop && subLoopIdx == 0)) {
-            WaitFlag<HardEvent::MTE1_MTE2>(Q_EVENT0 + qBufId_);
+        // Q 的 L1：每行搬一次，行内各 task 复用
+        if (unlikely(firstSub && runInfo.isFirstS2Loop)) {
+            WaitFlag<HardEvent::MTE1_MTE2>(Q_L1_EVENT0 + qBufId);
             CopyQGmToL1(runInfo);
             CopyQScaleGmToL1(runInfo);
-            SetFlag<HardEvent::MTE2_MTE1>(Q_EVENT0 + qBufId_);
-            WaitFlag<HardEvent::MTE2_MTE1>(Q_EVENT0 + qBufId_);
-
-            WaitFlag<HardEvent::M_MTE1>(Q_L0B_EVENT0);
-            LoadQToL0B(runInfo);
-            SetFlag<HardEvent::MTE1_M>(Q_L0B_EVENT0);
-            WaitFlag<HardEvent::MTE1_M>(Q_L0B_EVENT0);
+            SetFlag<HardEvent::MTE2_MTE1>(Q_L1_EVENT0 + qBufId);
+            WaitFlag<HardEvent::MTE2_MTE1>(Q_L1_EVENT0 + qBufId);
         }
-
-        // ———— K 整块搬运（每 task 一次，仅 subLoopIdx==0；槽跨整个 C1 subLoop 循环持有，
-        //     subLoop 切片由 LoadKToL0A 的 mStartPosition 在槽内寻址）————
-        if (subLoopIdx == 0U && !runInfo.pairSecond) {
-            WaitFlag<HardEvent::MTE1_MTE2>(KV_EVENT0 + kvBufId_);
+        // K 的 L1：每 task 搬一次；两个 subLoop 的切片在 LoadKToL0B 按缓冲内偏移寻址
+        if (firstSub) {
+            WaitFlag<HardEvent::MTE1_MTE2>(K_L1_EVENT0 + kBufId);
             CopyKGmToL1(runInfo);
             CopyKScaleGmToL1(runInfo);
-            SetFlag<HardEvent::MTE2_MTE1>(KV_EVENT0 + kvBufId_);
-            WaitFlag<HardEvent::MTE2_MTE1>(KV_EVENT0 + kvBufId_);
-            kDataBufId_ = kvBufId_;
-            kvBufId_ = (kvBufId_ + 1U) % L1_KV_BUFCNT;
+            SetFlag<HardEvent::MTE2_MTE1>(K_L1_EVENT0 + kBufId);
         }
-
-        {
-            if (!fullTileUnitReuse_) {
-                WaitFlag<HardEvent::FIX_M>(L0C_EVENT0 + l0cBufId_);
-            }
-            WaitFlag<HardEvent::M_MTE1>(K_L0A_EVENT0 + kL0aBufId_);
-            LoadKToL0A(runInfo, subLoopIdx);
-            SetFlag<HardEvent::MTE1_M>(K_L0A_EVENT0 + kL0aBufId_);
-            WaitFlag<HardEvent::MTE1_M>(K_L0A_EVENT0 + kL0aBufId_);
-
-            uint32_t actKSize =
-                (subLoopIdx + 1 == AttentionCommon::CeilDiv(runInfo.actSingleLoopS2Size, S2_SPLIT_SIZE)) ?
-                    runInfo.actSingleLoopS2Size - subLoopIdx * S2_SPLIT_SIZE :
-                    S2_SPLIT_SIZE;
-            MatmulKQ(runInfo, actKSize);
-            SetFlag<HardEvent::M_MTE1>(K_L0A_EVENT0 + kL0aBufId_);
-            kL0aBufId_ = 0U; // K uses one slot; the remaining L0A holds the 256-wide PV operand.
-            if (!(runInfo.actMSize == 256U && actKSize == 128U)) {
-                SetFlag<HardEvent::M_FIX>(L0C_EVENT0 + l0cBufId_);
-            }
+        // Q 进 L0A：每 subLoop 一次，缓冲号随 subLoop 轮转
+        WaitFlag<HardEvent::M_MTE1>(L0AB_EVENT0 + l0aBufId_);
+        LoadQToL0A(runInfo);
+        if (isLastSubLoop && runInfo.isLastS2Loop) { // 本行最后一次读 Q，L1 缓冲可覆盖
+            SetFlag<HardEvent::MTE1_MTE2>(Q_L1_EVENT0 + qBufId);
         }
-
-        // ———— K 槽在 C1 末尾释放（所有 subLoop 的 L0A 切片加载完成后）————
-        if (isLastSubLoop) {
-            if (runInfo.pairSecond || runInfo.isLastS2Loop) {
-                SetFlag<HardEvent::MTE1_MTE2>(KV_EVENT0 + kDataBufId_);
-            }
-            if (unlikely(runInfo.isLastS2Loop)) {
-                SetFlag<HardEvent::MTE1_MTE2>(Q_EVENT0 + qBufId_);
-                SetFlag<HardEvent::M_MTE1>(Q_L0B_EVENT0);
-                qBufId_ = (qBufId_ + 1U) % 2U;
-            }
+        // K 切片进 L0B：每 subLoop 一次；把等 K 搬运完成放到 LoadQToL0A 之后，让 64KB 搬运与 Q→L0A 重叠
+        if (firstSub) {
+            WaitFlag<HardEvent::MTE2_MTE1>(K_L1_EVENT0 + kBufId);
         }
+        LoadKToL0B(runInfo, subLoopIdx);
+        SetFlag<HardEvent::MTE1_M>(L0AB_EVENT0 + l0aBufId_);
+        if (isLastSubLoop) { // 本 task 最后一次读 K
+            SetFlag<HardEvent::MTE1_MTE2>(K_L1_EVENT0 + kBufId);
+        }
+        WaitFlag<HardEvent::MTE1_M>(L0AB_EVENT0 + l0aBufId_);
+        WaitFlag<HardEvent::FIX_M>(L0C_EVENT0 + l0cBufId_); // L0C 缓冲空闲才能发下一次 QK Mmad
+        const uint32_t actK = (subLoopIdx + 1U == CeilDiv(runInfo.actSingleLoopS2Size, S2_SUB_LOOP_NUM)) ?
+                                  runInfo.actSingleLoopS2Size - subLoopIdx * S2_SUB_LOOP_NUM :
+                                  S2_SUB_LOOP_NUM;
+        MatmulQK(runInfo, actK);
+        SetFlag<HardEvent::M_MTE1>(L0AB_EVENT0 + l0aBufId_);
+        l0aBufId_ ^= 1U; // C1：两个缓冲号一起切换；C2 起各自按依赖轮转
+        l0bBufId_ ^= 1U;
     }
 
-    __aicore__ inline void FixpipeMm1(RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t subLoopIdx, uint32_t subBlockId)
-    {
-        // Tail MM1 blocks use M_FIX; complete blocks synchronize through unit flags.
-        uint32_t actKSize = (subLoopIdx + 1 == AttentionCommon::CeilDiv(runInfo.actSingleLoopS2Size, S2_SPLIT_SIZE)) ?
-                                runInfo.actSingleLoopS2Size - subLoopIdx * S2_SPLIT_SIZE :
-                                S2_SPLIT_SIZE;
-
-        const bool unitFlag = runInfo.actMSize == 256U && actKSize == 128U;
-        if (subBlockId == 0U && !unitFlag) {
-            WaitFlag<HardEvent::M_FIX>(L0C_EVENT0 + l0cBufId_);
-        }
-        uint32_t actVecS1Size = (subBlockId == 0U) ?
-                                    AttentionCommon::Min(runInfo.actMSize, S1_SUB_BLOCK_SIZE) :
-                                    (runInfo.actMSize > S1_SUB_BLOCK_SIZE ? runInfo.actMSize - S1_SUB_BLOCK_SIZE : 0U);
-
-        FixpipeParamsArch3510<CO2Layout::ROW_MAJOR> fixpipeParams;
-        fixpipeParams.nSize = (actVecS1Size + 7U) >> 3 << 3;
-        fixpipeParams.mSize = (actKSize + 1U) >> 1 << 1;
-        fixpipeParams.srcStride = ((actKSize + 15U) / 16U) * 16U;
-        fixpipeParams.dstStride = S1_SUB_BLOCK_SIZE; // 固定 pitch 128，nSize 恒 ≤ pitch，杜绝行覆盖
-        fixpipeParams.quantPre = QuantMode_t::QF322F16_PRE;
-        fixpipeParams.unitFlag = unitFlag ? 3 : 0;
-        fixpipeParams.deqScalar = static_cast<uint64_t>(*reinterpret_cast<const int32_t*>(&constInfo_.scaleValue));
-        fixpipeParams.dualDstCtl = 0; // 单目标模式（CANN PTO GetDualDstCtl 权威定义：0=Single/1=SplitM/2=SplitN）
-        fixpipeParams.subBlockId = static_cast<bool>(subBlockId); // 函数参数：0→V0(S1前半)、1→V1(S1后半)
-
-        fixpipeParams.params.ndNum = 1U;
-        fixpipeParams.params.srcNdStride = fixpipeParams.mSize;
-        fixpipeParams.params.dstNdStride = fixpipeParams.dstStride;
-
-        uint32_t l0cSlotOff = l0cBufId_ * 128U * 256U; // L0C ring 槽基址（每槽 [128,256] fp32 = 128KB）
-        // S1 半块起点偏移（#4 修正）：L0C NZ 布局为列组(16列) N-major 排布，
-        // 列组 ng 起点 = ng × align16(M) × 16 元素（组大小 = M行×16列；与 srcStride 同基准，
-        // srcStride 单位 = 16 元素）。列 128 = 列组 8 → 偏移 = subBlockId × 8 × align16(M) × 16
-        //   = subBlockId × S1_SUB_BLOCK_SIZE × align16(actKSize)。
-        // 满块 actKSize=128 → 16384 元素（64KB 半槽边界）；尾块 actKSize=96 → 12288（[96,256] 精确半分）。
-        // 布局模型由 srcStride 语义（DN/mxfp8 参考互证）+ 槽尺寸双重验算，待 S1=256 数值对拍终审
-        uint32_t l0cHalfOff = subBlockId * S1_SUB_BLOCK_SIZE * ((actKSize + 15U) / 16U) * 16U;
-        uint32_t ubRingSlot = subLoopIdx % UB_MM1RES_BUFCNT;
-        uint32_t ubBase = ubRingSlot * UB_MM1RES_SLOT;
-
-        Fixpipe<SOFTMAX_T, MM_OUT_T, CFG_ROW_MAJOR_UB>(mm1ResUB_[ubBase], mmL0CTensor_[l0cSlotOff + l0cHalfOff],
-                                                       fixpipeParams);
-
-        // subBlockId=1 做完最后一次 Fixpipe 后释放 L0C 并翻转槽
-        if (subBlockId == 1U) {
-            if (!fullTileUnitReuse_) {
-                SetFlag<HardEvent::FIX_M>(L0C_EVENT0 + l0cBufId_);
-            }
-            l0cBufId_ = (l0cBufId_ + 1U) % 2U;
-        }
-    }
-
-    __aicore__ inline void ComputeMm2(RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t vCore)
-    {
-        // S1 尾行（actMSize ≤ 128）时 vCore=1 无有效列：跳过计算与 L0C 搬运（不赌 Mmad n=0
-        // 的硬件行为）；V 拷贝（vCore=0 恒有效）与 V 槽归还（vCore=1 分支）保持无条件执行
-        uint32_t actVecS1Size = (vCore == 0U) ?
-                                    AttentionCommon::Min(runInfo.actMSize, S1_SUB_BLOCK_SIZE) :
-                                    (runInfo.actMSize > S1_SUB_BLOCK_SIZE ? runInfo.actMSize - S1_SUB_BLOCK_SIZE : 0U);
-
-        // ———— V 整行搬运（每 task 仅 vCore=0 一次，槽跨两个 vCore 的 C2 持有）————
-        // 配对依赖：ExecuteTask Phase2 的 vCore 循环必须无条件 0→1 顺序执行
-        // （vCore=1 的 LoadVToL0A 无需额外同步——MTE1 管道序保证在 copy 之后；
-        //  释放的 Set<MTE1_MTE2> 挂 MTE1 管道，两个 vCore 的全部 LoadV 完成后才触发）
-        if (vCore == 0U) {
-            mm2VSlotBase_ = mm2L0abBufId_;
-        } else {
-            mm2L0abBufId_ = mm2VSlotBase_;
-        }
-        if (vCore == 0U && !runInfo.pairSecond) {
-            WaitFlag<HardEvent::MTE1_MTE2>(KV_EVENT0 + kvBufId_);
-            CopyVGmToL1(runInfo);
-            CopyVScaleGmToL1(runInfo);
-            SetFlag<HardEvent::MTE2_MTE1>(KV_EVENT0 + kvBufId_);
-            WaitFlag<HardEvent::MTE2_MTE1>(KV_EVENT0 + kvBufId_);
-            vDataBufId_ = kvBufId_;
-            kvBufId_ = (kvBufId_ + 1U) % L1_KV_BUFCNT;
-        }
-
-        if (actVecS1Size > 0U) {
-            if (!fullTileUnitReuse_) {
-                WaitFlag<HardEvent::FIX_M>(L0C_EVENT0 + l0cBufId_);
-            }
-
-            // ———— V/P 分 subK 加载 + MatmulVP 累加 ————
-            uint32_t subKLoop = AttentionCommon::CeilDiv(runInfo.actSingleLoopS2Size, MM2_SUB_K_SIZE);
-            bool isFirstSubK = true;
-            for (uint32_t subK = 0U; subK < subKLoop; ++subK) {
-                uint32_t actSubKSize =
-                    (subK + 1U == subKLoop) ? runInfo.actSingleLoopS2Size - subK * MM2_SUB_K_SIZE : MM2_SUB_K_SIZE;
-
-                WaitFlag<HardEvent::M_MTE1>(MM2_L0AB_EVENT0 + mm2L0abBufId_);
-                if (unlikely(vCore == 0U && runInfo.isLastS2Loop && actSubKSize < MM2_SUB_K_SIZE)) {
-                    InitL0BufferForReduceSum();
-                }
-                LoadPToL0B(runInfo, vCore, subK, actSubKSize);
-                if (vCore == 0U) {
-                    LoadVToL0A(runInfo, subK, actSubKSize);
-                }
-                SetFlag<HardEvent::MTE1_M>(MM2_L0AB_EVENT0 + mm2L0abBufId_);
-                WaitFlag<HardEvent::MTE1_M>(MM2_L0AB_EVENT0 + mm2L0abBufId_);
-                MatmulVP(runInfo, vCore, actSubKSize, isFirstSubK);
-                SetFlag<HardEvent::M_MTE1>(MM2_L0AB_EVENT0 + mm2L0abBufId_);
-                mm2L0abBufId_ = 0U;
-                isFirstSubK = false;
-            }
-
-            if (!(runInfo.actMSize == 256U && runInfo.actSingleLoopS2Size == 256U)) {
-                SetFlag<HardEvent::M_FIX>(L0C_EVENT0 + l0cBufId_);
-            } // 与 FixpipeMm2 的 Wait<M_FIX> 配对（同守卫内）
-        }
-
-        // ———— V 槽释放移至 vCore=1 末尾（两个 vCore 的 LoadV 都完成后；无条件执行，
-        //     即使 vCore=1 闲置也必须归还 V 单拷共享的槽，否则 ring 死锁）————
-        if (vCore == 1U && (runInfo.pairSecond || runInfo.isLastS2Loop)) {
-            SetFlag<HardEvent::MTE1_MTE2>(KV_EVENT0 + vDataBufId_);
-        }
-    }
-
-    __aicore__ inline void FixpipeMm2(RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t vCore)
-    {
-        // 与 ComputeMm2 同守卫：S1 尾行时 vCore=1 跳过（其 Wait<M_FIX>/Set<FIX_M> 与
-        // ComputeMm2 的 Set<M_FIX>/Wait<FIX_M> 在守卫内成对跳过，flag 保持配平；
-        // l0cBufId_ 翻转也随之跳过，与活跃 vCore 的翻转节奏一致）
-        uint32_t actVecS1Size = (vCore == 0U) ?
-                                    AttentionCommon::Min(runInfo.actMSize, S1_SUB_BLOCK_SIZE) :
-                                    (runInfo.actMSize > S1_SUB_BLOCK_SIZE ? runInfo.actMSize - S1_SUB_BLOCK_SIZE : 0U);
-        if (actVecS1Size == 0U) {
-            return;
-        }
-
-        const bool unitFlag = runInfo.actMSize == 256U && runInfo.actSingleLoopS2Size == 256U;
-        if (!unitFlag) {
-            WaitFlag<HardEvent::M_FIX>(L0C_EVENT0 + l0cBufId_);
-        }
-
-        uint32_t l0cOffset = l0cBufId_ * 128U * 256U;
-
-        FixpipeParamsArch3510<CO2Layout::ROW_MAJOR> fixpipeParams;
-        fixpipeParams.nSize = (actVecS1Size + 7U) >> 3 << 3;
-        fixpipeParams.mSize = dBaseSize + 1U;
-        fixpipeParams.srcStride = ((dBaseSize + ROWSUM_ROWS + 15U) / 16U) * 16U;
-        fixpipeParams.dstStride = S1_SUB_BLOCK_SIZE; // 固定 pitch 128，nSize 恒 ≤ pitch，杜绝行覆盖
-        fixpipeParams.quantPre = QuantMode_t::NoQuant;
-        fixpipeParams.unitFlag = unitFlag ? 3 : 0;
-        fixpipeParams.dualDstCtl = 0; // 单目标模式（CANN PTO 权威定义：0=Single/1=SplitM/2=SplitN）
-        fixpipeParams.subBlockId = static_cast<bool>(vCore); // 整块投递给对应 V 核
-        fixpipeParams.params.ndNum = 1U;
-        fixpipeParams.params.srcNdStride = fixpipeParams.mSize;
-        fixpipeParams.params.dstNdStride = fixpipeParams.dstStride;
-
-        Fixpipe<MM_OUT_T, MM_OUT_T, CFG_ROW_MAJOR_UB>(mm2ResUB_, mmL0CTensor_[l0cOffset], fixpipeParams);
-
-        if (!fullTileUnitReuse_) {
-            SetFlag<HardEvent::FIX_M>(L0C_EVENT0 + l0cBufId_);
-        }
-        l0cBufId_ = (l0cBufId_ + 1U) % 2U;
-    }
-
+    // ===== ComputeMm1 的子步骤 =====
+    // Q：GM → L1（MTE2，ND→NZ），[B, realN2, S1, D] 取 [actM, D] 一块
     __aicore__ inline void CopyQGmToL1(const RunInfoMxfp8SoftmaxFp16& runInfo)
     {
-        uint32_t l1BaseOffset = qBufId_ * L1_Q_SINGLE_SLOT_SIZE;
-        uint32_t dstStride = (runInfo.actMSize + 31U) / 32U * 32U;
-        FaL1Tensor<QUANT_T, L1Format::NZ> l1Tensor{.tensor = qL1Tensor_[l1BaseOffset], .rowCount = dstStride};
+        uint32_t l1BaseOffset = (runInfo.mloop % L1_Q_BUFCNT) * L1_Q_SLOT_SIZE;
+        // rowCount = align16(actM)：作为 NZ 的 dstNzC0Stride，与 LoadQToL0A 的 srcStride 同源
+        uint32_t dstStride = runInfo.actMSizeAlign16;
+        FaL1Tensor<QUANT_T, L1Format::NZ> l1Tensor{.tensor = qL1_[l1BaseOffset], .rowCount = dstStride};
 
-        // n2Idx 传 realN2Idx（折叠头索引，GQA 时 = n2*G+g；GM 布局按 realN2×1 折叠初始化）
         GmCoordGs1Merge gmCoord{.bIdx = runInfo.bIdx,
-                                .n2Idx = runInfo.realN2Idx,
+                                .n2Idx = runInfo.realN2Idx, // 折叠头索引（BNGSD）
                                 .gS1Idx = runInfo.gS1Idx,
                                 .dIdx = 0U,
                                 .gS1DealSize = runInfo.actMSize,
-                                .dDealSize = dBaseSize};
+                                .dDealSize = constInfo_.dSize};
         copyQueryGmToL1_(l1Tensor, queryGm_, gmCoord);
     }
 
+    // Q 的 e8m0 scale：GM → L1（MTE2，DN→NZ）；D=128 时每行 2 个 bf16（4 个 e8m0）
     __aicore__ inline void CopyQScaleGmToL1(const RunInfoMxfp8SoftmaxFp16& runInfo)
     {
-        uint32_t l1BaseOffset = qBufId_ * L1_QSCALE_SINGLE_SLOT_SIZE;
-        uint32_t dstStride = (runInfo.actMSize + 31U) / 32U * 32U;
-        uint32_t dDealSize = dBaseSize / MXFP_GROUP_SIZE;
-        FaL1Tensor<SCALE_T, L1Format::NZ> l1Tensor{.tensor = qScaleL1Tensor_[l1BaseOffset], .rowCount = dstStride};
+        uint32_t l1BaseOffset = (runInfo.mloop % L1_QSCALE_BUFCNT) * L1_QSCALE_SLOT_SIZE;
+        uint32_t dstStride = runInfo.actMSizeAlign16;
+        uint32_t dDealSize = constInfo_.dSize / MX_GROUP;
+        FaL1Tensor<SCALE_T, L1Format::NZ> l1Tensor{.tensor = qScaleL1_[l1BaseOffset], .rowCount = dstStride};
 
-        // 同 CopyQGmToL1：n2Idx 传 realN2Idx（折叠头索引）
         GmCoordGs1Merge gmCoord{.bIdx = runInfo.bIdx,
                                 .n2Idx = runInfo.realN2Idx,
                                 .gS1Idx = runInfo.gS1Idx,
@@ -654,104 +282,108 @@ public:
         copyQueryScaleGmToL1_(l1Tensor, queryScaleGm_, gmCoord);
     }
 
-    // K 整块拷贝（每 task 一次）：[actSingleLoopS2Size, dBaseSize] → kvL1 槽；
-    // rowCount 与 LoadKToL0A 的 srcStride 同基准（actSingleLoopS2SizeAlign，DN 同款），
-    // subLoop 切片由 LoadKToL0A 的 mStartPosition 在槽内寻址
+    // K：GM → L1 某缓冲（MTE2，ND→NZ），[B, n2Size, S2, D] 取 [actS2, D] 一块
     __aicore__ inline void CopyKGmToL1(const RunInfoMxfp8SoftmaxFp16& runInfo)
     {
-        // BNSD D=128 path: keep invariant geometry out of generic helpers.
         Nd2NzParams params;
         params.ndNum = 1U;
-        params.nValue = runInfo.pairCopyS2Size;
-        params.dValue = dBaseSize;
-        params.srcDValue = dBaseSize;
-        params.dstNzC0Stride = 512U;
+        params.nValue = runInfo.actSingleLoopS2Size;
+        params.dValue = constInfo_.dSize;
+        params.srcDValue = constInfo_.dSize; // GM 行跨步（BNSD 连续）
+        params.dstNzC0Stride =
+            S2_BASE_NUM; // 固定 512 行跨步：L1 缓冲按 S2_BASE=512 行布局，尾块只写前 actS2 行，不读未写入区域
         params.dstNzNStride = 1U;
         params.srcNdMatrixStride = 0U;
         params.dstNzMatrixStride = 0U;
-        uint64_t offset =
-            ((static_cast<uint64_t>(runInfo.bIdx) * constInfo_.n2Size + runInfo.n2Idx) * constInfo_.s2Size +
+        // runInfo.n2Idx 是折叠头索引（realN2 = n2Size×G），K 的 GM 按 KV 头索引，故除以 G
+        const uint64_t offset =
+            ((static_cast<uint64_t>(runInfo.bIdx) * constInfo_.n2Size + runInfo.n2Idx / constInfo_.gSize) *
+                 constInfo_.s2Size +
              runInfo.s2Idx) *
-            dBaseSize;
-        DataCopy(kvL1Tensor_[kvBufId_ * L1_KV_SINGLE_SLOT_SIZE], keyGm_.gmTensor[offset], params);
+            constInfo_.dSize;
+        DataCopy(kL1_[runInfo.loop % L1_K_BUFCNT * L1_K_SLOT_SIZE], keyGm_.gmTensor[offset], params);
+    }
+    // ===== C2：V：GM → L1（MTE2，B1 视图 + DN2NZ → Zn 布局）=====
+    __aicore__ inline void CopyVGmToL1(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t kvBuf)
+    {
+        // V 的 GM 是 [S2][D] 行主序 ≡ [D][S2] 列主序，随路转成 L0B 需要的 Zn 布局
+        // 目标位置用 B1，得到 Zn 布局。
+        LocalTensor<QUANT_T> vb1(TPosition::B1, L1_V_BASE + kvBuf * L1_V_SLOT_SIZE, L1_V_SLOT_SIZE);
+        Dn2NzParams params;
+        params.dnNum = 1U;
+        params.nValue = constInfo_.dSize;
+        params.dValue = runInfo.actSingleLoopS2Size;
+        params.srcDnMatrixStride = 0U;
+        params.srcDValue = constInfo_.dSize;
+        params.dstNzC0Stride = static_cast<uint32_t>((constInfo_.dSize + 15U) / 16U * 16U);
+        params.dstNzNStride = 1U;
+        params.dstNzMatrixStride = 0U;
+        const uint64_t offset =
+            ((static_cast<uint64_t>(runInfo.bIdx) * constInfo_.n2Size + runInfo.n2Idx / constInfo_.gSize) *
+                 constInfo_.s2Size +
+             runInfo.s2Idx) *
+            constInfo_.dSize;
+        DataCopy(vb1, valueGm_.gmTensor[offset], params);
     }
 
+    // V 的 e8m0 scale（64 行一组、每行 2*D 字节）：[B, n2Size, ceil(S2/64), D/16] → L1
+    __aicore__ inline void CopyVScaleGmToL1(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t kvBuf)
+    {
+        const uint32_t groups = (runInfo.actSingleLoopS2Size + 63U) / 64U;
+        Nd2NzParams params;
+        params.ndNum = 1U;
+        params.nValue = groups;
+        params.dValue = constInfo_.dSize;
+        params.srcDValue = constInfo_.dSize;
+        params.dstNzC0Stride = VSCALE_BF16_PER_ROW;
+        params.dstNzNStride = 1U;
+        params.srcNdMatrixStride = 0U;
+        params.dstNzMatrixStride = groups;
+        const uint64_t offset =
+            ((static_cast<uint64_t>(runInfo.bIdx) * constInfo_.n2Size + runInfo.n2Idx / constInfo_.gSize) *
+                 ((constInfo_.s2Size + 63U) / 64U) +
+             runInfo.s2Idx / 64U) *
+            (2U * constInfo_.dSize);
+        GlobalTensor<bfloat16_t> src;
+        src.SetGlobalBuffer((__gm__ bfloat16_t*)valueScaleGm_.gmTensor[offset].GetPhyAddr());
+        DataCopy(vScaleL1_[kvBuf * L1_VSCALE_SLOT_SIZE].template ReinterpretCast<bfloat16_t>(), src, params);
+    }
+
+    // K 的 e8m0 scale：GM → L1（MTE2，DN→NZ），[B, n2Size, S2, D/32] → [D/32][rows]
     __aicore__ inline void CopyKScaleGmToL1(const RunInfoMxfp8SoftmaxFp16& runInfo)
     {
         Dn2NzParams params;
         params.dnNum = 1U;
-        params.nValue = 2U;
-        params.dValue = runInfo.pairCopyS2Size;
+        params.nValue = MX_SCALE_BF16_PER_ROW;
+        params.dValue = runInfo.actSingleLoopS2Size;
         params.srcDnMatrixStride = 0U;
-        params.srcDValue = 2U;
-        params.dstNzC0Stride = 2U;
+        params.srcDValue = MX_SCALE_BF16_PER_ROW;
+        params.dstNzC0Stride = MX_SCALE_BF16_PER_ROW;
         params.dstNzNStride = 1U;
-        params.dstNzMatrixStride = 2U;
-        uint64_t offset =
-            ((static_cast<uint64_t>(runInfo.bIdx) * constInfo_.n2Size + runInfo.n2Idx) * constInfo_.s2Size +
+        // 单位是 bf16 元素（不是字节）：nValue/srcDValue/dstNzC0Stride 填 2；dnNum>1 时才生效
+        params.dstNzMatrixStride = params.nValue;
+        const uint64_t offset =
+            ((static_cast<uint64_t>(runInfo.bIdx) * constInfo_.n2Size + runInfo.n2Idx / constInfo_.gSize) *
+                 constInfo_.s2Size +
              runInfo.s2Idx) *
-            4U;
-        GlobalTensor<bfloat16_t> source;
-        source.SetGlobalBuffer((__gm__ bfloat16_t*)keyScaleGm_.gmTensor[offset].GetPhyAddr());
-        DataCopy(kvScaleL1Tensor_[kvBufId_ * L1_KVSCALE_SINGLE_SLOT_SIZE].template ReinterpretCast<bfloat16_t>(),
-                 source, params);
+            (constInfo_.dSize / MX_GROUP); // 4 字节/行（4 个 e8m0）
+        GlobalTensor<bfloat16_t> src;
+        src.SetGlobalBuffer((__gm__ bfloat16_t*)keyScaleGm_.gmTensor[offset].GetPhyAddr());
+        DataCopy(
+            kScaleL1_[(runInfo.loop % L1_KSCALE_BUFCNT) * L1_KSCALE_SLOT_SIZE].template ReinterpretCast<bfloat16_t>(),
+            src, params);
     }
-
-    __aicore__ inline void CopyVGmToL1(const RunInfoMxfp8SoftmaxFp16& runInfo)
+    // Q（L1 NZ [actM,128]）→ L0A，作为 A 矩阵（M=S1, K=D），不转置
+    __aicore__ inline void LoadQToL0A(const RunInfoMxfp8SoftmaxFp16& runInfo)
     {
-        // ND2NZ pads only to 16 rows, but PV reads a multiple of 64.
-        // Clear the tail slot before copying so padded V cannot contain NaNs.
-        if ((runInfo.pairCopyS2Size % 64U) != 0U) {
-            InitConstValueParams<uint16_t> zeros(1U, L1_KV_SINGLE_SLOT_SIZE / 32U, 0U, 0U);
-            Fill(kvL1Tensor_[kvBufId_ * L1_KV_SINGLE_SLOT_SIZE].template ReinterpretCast<uint16_t>(), zeros);
-            PipeBarrier<PIPE_MTE2>();
-        }
-        Nd2NzParams params;
-        params.ndNum = 1U;
-        params.nValue = runInfo.pairCopyS2Size;
-        params.dValue = dBaseSize;
-        params.srcDValue = dBaseSize;
-        params.dstNzC0Stride = 512U;
-        params.dstNzNStride = 1U;
-        params.srcNdMatrixStride = 0U;
-        params.dstNzMatrixStride = 0U;
-        uint64_t offset =
-            ((static_cast<uint64_t>(runInfo.bIdx) * constInfo_.n2Size + runInfo.n2Idx) * constInfo_.s2Size +
-             runInfo.s2Idx) *
-            dBaseSize;
-        DataCopy(kvL1Tensor_[kvBufId_ * L1_KV_SINGLE_SLOT_SIZE], valueGm_.gmTensor[offset], params);
-    }
+        const uint32_t actMAlign16 = runInfo.actMSizeAlign16;
 
-    __aicore__ inline void CopyVScaleGmToL1(const RunInfoMxfp8SoftmaxFp16& runInfo)
-    {
-        uint32_t groups = (runInfo.pairCopyS2Size + 63U) / 64U;
-        Nd2NzParams params;
-        params.ndNum = 1U;
-        params.nValue = groups;
-        params.dValue = dBaseSize;
-        params.srcDValue = dBaseSize;
-        params.dstNzC0Stride = 8U;
-        params.dstNzNStride = 1U;
-        params.srcNdMatrixStride = 0U;
-        params.dstNzMatrixStride = groups;
-        uint64_t offset = ((static_cast<uint64_t>(runInfo.bIdx) * constInfo_.n2Size + runInfo.n2Idx) *
-                               ((constInfo_.s2Size + 63U) / 64U) +
-                           runInfo.s2Idx / 64U) *
-                          (2U * dBaseSize);
-        GlobalTensor<bfloat16_t> source;
-        source.SetGlobalBuffer((__gm__ bfloat16_t*)valueScaleGm_.gmTensor[offset].GetPhyAddr());
-        DataCopy(kvScaleL1Tensor_[kvBufId_ * L1_KVSCALE_SINGLE_SLOT_SIZE].template ReinterpretCast<bfloat16_t>(),
-                 source, params);
-    }
-
-    __aicore__ inline void LoadQToL0B(const RunInfoMxfp8SoftmaxFp16& runInfo)
-    {
         LoadData2DParamsV2 dataParams;
         dataParams.mStartPosition = 0U;
         dataParams.kStartPosition = 0U;
-        dataParams.mStep = ((runInfo.actMSize + 31U) / 32U * 32U) / 16U;
-        dataParams.kStep = dBaseSize / 32U;
-        dataParams.srcStride = dataParams.mStep;
+        dataParams.mStep = actMAlign16 / 16U;           // M 方向 16 行/单元
+        dataParams.kStep = constInfo_.dSize / MX_GROUP; // K 方向 32B/单元（128 → 4）
+        dataParams.srcStride = dataParams.mStep; // 与 CopyQGmToL1 的 dstNzC0Stride 同源（align16(actM)/16）
         dataParams.dstStride = dataParams.mStep;
         dataParams.ifTranspose = false;
 
@@ -759,160 +391,344 @@ public:
         scaleParams.xStartPosition = 0U;
         scaleParams.yStartPosition = 0U;
         scaleParams.xStep = dataParams.mStep;
-        scaleParams.yStep = 2U;
+        scaleParams.yStep = MX_SCALE_BF16_PER_ROW;
         scaleParams.srcStride = scaleParams.yStep;
         scaleParams.dstStride = scaleParams.yStep;
 
-        uint32_t qL1Offset = qBufId_ * L1_Q_SINGLE_SLOT_SIZE;
-        uint32_t qScaleL1Offset = qBufId_ * L1_QSCALE_SINGLE_SLOT_SIZE;
-        LoadData(qL0BTensor_, qL1Tensor_[qL1Offset], qScaleL1Tensor_[qScaleL1Offset], dataParams, scaleParams);
-    }
-
-    __aicore__ inline void LoadKToL0A(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t subLoopIdx)
-    {
-        uint32_t actKSize = (subLoopIdx + 1 == AttentionCommon::CeilDiv(runInfo.actSingleLoopS2Size, S2_SPLIT_SIZE)) ?
-                                runInfo.actSingleLoopS2Size - subLoopIdx * S2_SPLIT_SIZE :
-                                S2_SPLIT_SIZE;
-        uint32_t actKSizeAlign = (actKSize + 15U) / 16U * 16U;
-
-        LoadData2DParamsV2 dataParams;
-        dataParams.mStartPosition = (runInfo.pairSecond ? 16U : 0U) + subLoopIdx * (S2_SPLIT_SIZE / 16U);
-        dataParams.kStartPosition = 0U;
-        dataParams.mStep = actKSizeAlign / 16U;
-        dataParams.kStep = dBaseSize / 32U;
-        dataParams.srcStride = 32U; // 恒 32（L1 KV 对槽 512 行 / 16）
-        dataParams.dstStride = actKSizeAlign / 16U;
-        dataParams.ifTranspose = false;
-
-        LoadData2DMxParams scaleParams;
-        scaleParams.xStartPosition = (runInfo.pairSecond ? 16U : 0U) + subLoopIdx * (S2_SPLIT_SIZE / 16U);
-        scaleParams.yStartPosition = 0U;
-        scaleParams.xStep = actKSizeAlign / 16U;
-        scaleParams.yStep = 2U;
-        scaleParams.srcStride = scaleParams.yStep;
-        scaleParams.dstStride = scaleParams.yStep;
-
-        // 槽内整块寻址：srcStride = actSingleLoopS2SizeAlign/16（与 CopyKGmToL1 的 rowCount 同基准），
-        // subLoop 切片靠 mStartPosition —— 整块拷贝后本参数组自洽（修复原 subLoop 紧凑拷贝与此的不一致）
-        uint32_t kvL1Offset = kDataBufId_ * L1_KV_SINGLE_SLOT_SIZE;
-        uint32_t kvScaleL1Offset = kDataBufId_ * L1_KVSCALE_SINGLE_SLOT_SIZE;
-        LoadData(mm1L0ATensor_[kL0aBufId_ * 128U * 128U], kvL1Tensor_[kvL1Offset], kvScaleL1Tensor_[kvScaleL1Offset],
+        const uint32_t slot = runInfo.mloop % L1_Q_BUFCNT;
+        // 缓冲偏移 sub0→缓冲0 / sub1→缓冲1；L0A_SLOT_SIZE 为字节，mx_fp8 为 1 字节/元素
+        LoadData(qL0A_[l0aBufId_ * L0A_SLOT_SIZE], qL1_[slot * L1_Q_SLOT_SIZE], qScaleL1_[slot * L1_QSCALE_SLOT_SIZE],
                  dataParams, scaleParams);
     }
+    // K（L1 NZ [actS2,128]）的第 subLoopIdx 个 256 行切片 → L0B，作为 B 操作数（数学上 B = Kᵀ）。
+    // ifTranspose=false：转置已由 L1 的 NZ 布局与描述符完成。
+    __aicore__ inline void LoadKToL0B(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t subLoopIdx)
+    {
+        const uint32_t actK = (subLoopIdx + 1U == CeilDiv(runInfo.actSingleLoopS2Size, S2_SUB_LOOP_NUM)) ?
+                                  runInfo.actSingleLoopS2Size - subLoopIdx * S2_SUB_LOOP_NUM :
+                                  S2_SUB_LOOP_NUM;
+        const uint32_t actKAlign16 = (actK + 15U) / 16U * 16U;
 
-    __aicore__ inline void MatmulKQ(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t actKSize)
+        LoadData2DParamsV2 dataParams;
+        dataParams.mStartPosition = subLoopIdx * (S2_SUB_LOOP_NUM / 16U); // m 沿 S2：切片起点
+        dataParams.kStartPosition = 0U;
+        dataParams.mStep = actKAlign16 / 16U;
+        dataParams.kStep = constInfo_.dSize / MX_GROUP;
+        dataParams.srcStride = S2_BASE_NUM / 16U; // L1 K 缓冲每 C0 块固定 512 行 / 16
+        dataParams.dstStride = actKAlign16 / 16U;
+        dataParams.ifTranspose = false;
+        LoadData2DMxParams scaleParams;
+        scaleParams.xStartPosition = subLoopIdx * (S2_SUB_LOOP_NUM / 16U);
+        scaleParams.yStartPosition = 0U;
+        scaleParams.xStep = actKAlign16 / 16U;
+        scaleParams.yStep = MX_SCALE_BF16_PER_ROW;
+        scaleParams.srcStride = scaleParams.yStep;
+        scaleParams.dstStride = scaleParams.yStep;
+
+        const uint32_t slot = runInfo.loop % L1_K_BUFCNT;
+        LoadData(kL0B_[l0bBufId_ * L0B_SLOT_SIZE], kL1_[slot * L1_K_SLOT_SIZE], kScaleL1_[slot * L1_KSCALE_SLOT_SIZE],
+                 dataParams, scaleParams);
+    }
+    // S = Q × Kᵀ 的一次 MMAD：M=S1, N=S2(本 subLoop), K=D，结果写入 L0C
+    __aicore__ inline void MatmulQK(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t actK)
     {
         SetMMRowMajor();
         MmadParams mmadParams;
-        mmadParams.unitFlag = (runInfo.actMSize == 256U && actKSize == 128U) ? 3 : 0;
-        mmadParams.m = actKSize;
-        mmadParams.n = runInfo.actMSizeAlign32;
-        mmadParams.k = dBaseSize;
+        mmadParams.unitFlag = QFA_C1_UNIT_FLAG; // 必须与 Fixpipe 同源（硬件接管 M->FIX；FIX->M 仍靠 FIX_M）
+        mmadParams.m = runInfo.actMSizeAlign16; // M = S1（align16：与 Fixpipe 的 srcStride 同源）
+        // N 取 align16：Fixpipe 的 nSize 必须是 16 的倍数，两边同值才能一一对应
+        mmadParams.n = AlignUp16(actK);  // N = 本 subLoop 的 S2 列数
+        mmadParams.k = constInfo_.dSize; // K = D
         mmadParams.cmatrixInitVal = true;
         mmadParams.cmatrixSource = false;
         mmadParams.disableGemv = true;
-
-        uint32_t l0aOffset = kL0aBufId_ * 128U * 128U;
-        uint32_t l0cOffset = l0cBufId_ * 128U * 256U;
-        Mmad(mmL0CTensor_[l0cOffset], mm1L0ATensor_[l0aOffset], qL0BTensor_, mmadParams);
+        // L0C 缓冲偏移按 float 元素算（L0C_SLOT_SIZE 是字节）；L0A/L0B 取当前 subLoop 的缓冲
+        Mmad(l0c_[l0cBufId_ * (L0C_SLOT_SIZE / sizeof(float))], qL0A_[l0aBufId_ * L0A_SLOT_SIZE],
+             kL0B_[l0bBufId_ * L0B_SLOT_SIZE], mmadParams);
     }
 
-    __aicore__ inline void LoadPToL0B(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t vCore, uint32_t subKIdx,
-                                      uint32_t actSubKSize)
+    // ===== C2：V→L0B、P→L0A；O = V × P 一次 MMAD（M=D, N=S1, K=S2），两轮 K 累加 =====
+    __aicore__ inline void MatmulPV(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t k, bool clear)
     {
-        // m/k 方向对齐 DN LoadPToL0（量产）：m 沿 S2（subK 切片）、k 沿 S1、ifTranspose=true。
-        // subLoop 粒度槽（L1 v3）：每 subK 一槽 [128,128]，mStartPosition 恒 0、srcStride 恒 8
-        // （槽内行数固定 128），subK → 槽选择（ring = loop×2+subK，核间交错 L1_PSLOT）
-        uint32_t actSubKSizeAlign64 = (actSubKSize + 63U) / 64U * 64U; // S2 方向 64 对齐（DN 同款）
+        // 本轮 K 最多 256（两轮各 256，合计 512）
+        const uint32_t remainK = (runInfo.actSingleLoopS2Size > k * S2_SUB_LOOP_NUM) ?
+                                     (runInfo.actSingleLoopS2Size - k * S2_SUB_LOOP_NUM) :
+                                     0U;
+        const uint32_t actSubK = (remainK > S2_SUB_LOOP_NUM) ? S2_SUB_LOOP_NUM : remainK;
+        SetMMRowMajor();
+        MmadParams mmadParams;
+        // 最后一轮 unitFlag=3：与 FixpipeMm2 同源，硬件保证 M→FIX 依赖
 
-        uint32_t actVecS1Size = (vCore == 0U) ?
-                                    AttentionCommon::Min(runInfo.actMSize, S1_SUB_BLOCK_SIZE) :
-                                    (runInfo.actMSize > S1_SUB_BLOCK_SIZE ? runInfo.actMSize - S1_SUB_BLOCK_SIZE : 0U);
-        uint32_t actVecS1SizeAlign32 = (actVecS1Size + 31U) / 32U * 32U; // 与 MatmulVP 的 n 同源
-
-        uint32_t pRing = L1_PRING(runInfo.loop, subKIdx);
-        uint32_t pL1Offset = L1_PSLOT(vCore, pRing);
-        uint32_t pScaleL1Offset = (pRing / 2U) * L1_PSCALE_SINGLE_SLOT_SIZE; // pscale 同 ring（本 subK 专属槽）
-
-        LoadData2DParamsV2 dataParams;
-        dataParams.mStartPosition = 0U; // 恒 0（subK → 槽选择）
-        dataParams.kStartPosition = 0U;
-        dataParams.mStep = actSubKSizeAlign64 / 16U;      // m 沿 S2：本 subK 有效行
-        dataParams.kStep = actVecS1SizeAlign32 / 32U;     // k 沿 S1：本核呈现宽（128→4，64→2）
-        dataParams.srcStride = 256U / 16U;                // 恒 16（L1 P 槽整程 S2=256 行）
-        dataParams.dstStride = actVecS1SizeAlign32 / 16U; // 与 MatmulVP n 匹配（128→8，64→4）
-        dataParams.ifTranspose = true;                    // L1 NZ [S2,S1] → L0B [K=S2, N=S1]
-
-        LoadData2DMxParams scaleParams;
-        scaleParams.xStartPosition = 0U;                      // x 沿 S1（与 data k 同向）
-        scaleParams.yStartPosition = 0U;                      // 恒 0（槽即本 subK 专属）
-        scaleParams.xStep = actVecS1SizeAlign32 / 16U;        // 本核呈现宽（128→8，64→4）
-        scaleParams.yStep = (actSubKSizeAlign64 + 63U) / 64U; // 本 subK 的 y 单元数（128→2，64→1）
-        scaleParams.srcStride = 5U;                           // x 行距 = 2 y + 1 bank pad（DN 款）
-        scaleParams.dstStride = scaleParams.yStep;
-
-        uint32_t l0bOffset = mm2L0abBufId_ * L0B_P_SLOT_SIZE;
-        LocalTensor<SCALE_T>& pScaleL1Tensor = (vCore == 0U) ? pScaleL1V0Tensor_ : pScaleL1V1Tensor_;
-        LoadData(pL0BTensor_[l0bOffset], l1SharedTensor_[pL1Offset], pScaleL1Tensor[pScaleL1Offset], dataParams,
-                 scaleParams);
+        const uint32_t kRounds = (runInfo.actSingleLoopS2Size + S2_SUB_LOOP_NUM - 1U) / S2_SUB_LOOP_NUM;
+        mmadParams.unitFlag = (k + 1U == kRounds) ? 3U : 0U;
+        mmadParams.m = S1_BASE_NUM; // M = S1（固定 128，SplitM 需要）
+        mmadParams.n = constInfo_.dSize;
+        mmadParams.k = AlignUp64(actSubK); // K = align64(S2 切片)
+        mmadParams.cmatrixInitVal = clear; // 第 0 轮清 C，其后累加
+        mmadParams.cmatrixSource = false;
+        mmadParams.disableGemv = true;
+        Mmad(l0c_[l0cBufId_ * (L0C_SLOT_SIZE / sizeof(float))], qL0A_[(l0aBufId_ ^ k) * L0A_SLOT_SIZE],
+             kL0B_[(l0bBufId_ ^ k) * L0B_SLOT_SIZE], mmadParams);
     }
 
-    __aicore__ inline void LoadVToL0A(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t subKIdx, uint32_t actSubKSize)
+    __aicore__ inline void FixpipeMm1(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t subLoopIdx, uint32_t subBlockId)
     {
-        uint32_t actSubKSizeAlign = (actSubKSize + 63U) / 64U * 64U;
+        // 一个 subLoop 的 S 由两次 Fixpipe 搬进两个 AIV 的 UB（各 64 行），共用同一份 L0C
+        // unitFlag=3 保证 Mmad→Fixpipe 依赖；FIX_M 归还 L0C
+
+        const uint32_t actK = (subLoopIdx + 1U == CeilDiv(runInfo.actSingleLoopS2Size, S2_SUB_LOOP_NUM)) ?
+                                  runInfo.actSingleLoopS2Size - subLoopIdx * S2_SUB_LOOP_NUM :
+                                  S2_SUB_LOOP_NUM;
+        // NZ2NZ：S 在 UB 里保持 NZ 排布 [N/16 个分形列][64 行][16 元素]
+        FixpipeParamsArch3510<CO2Layout::NZ> fixpipeParams;
+        // ① nSize 必须是 16 的倍数（不开 channelSplit），与 MatmulQK 的 n 同值
+        fixpipeParams.nSize = static_cast<uint16_t>(AlignUp16(actK));
+        // ② mSize = 本 subBlockId 的有效行数：无对齐要求，0 即 NOP（不写）
+        const uint32_t validRows = (subBlockId == 0U) ?
+                                       ((runInfo.actMSize < MM1_M_TILE_NUM) ? runInfo.actMSize : MM1_M_TILE_NUM) :
+                                       ((runInfo.actMSize > MM1_M_TILE_NUM) ? runInfo.actMSize - MM1_M_TILE_NUM : 0U);
+        fixpipeParams.mSize = static_cast<uint16_t>(validRows);
+        // ③ srcStride = align16(Mmad.m)，【不能】写成 align16(mSize)
+        fixpipeParams.srcStride = static_cast<uint16_t>(runInfo.actMSizeAlign16);
+        fixpipeParams.dstStride = MM1_M_TILE_NUM * 16U;
+        fixpipeParams.quantPre = QuantMode_t::QF322F16_PRE; // F32 → half，带 deqScalar
+        fixpipeParams.deqScalar = static_cast<uint64_t>(*reinterpret_cast<const int32_t*>(&constInfo_.scaleValue));
+        fixpipeParams.dualDstCtl = 0U;                 // 随路量化 ⇒ 必须单目标
+        fixpipeParams.subBlockId = (subBlockId != 0U); // 0→SUB BLOCK0(AIV0)、1→SUB BLOCK1(AIV1)
+        fixpipeParams.unitFlag = QFA_C1_UNIT_FLAG;
+        fixpipeParams.params = 0U;
+
+        // 缓冲偏移按元素算（UB_MM1RES_SLOT_SIZE 是字节，mm1ResUB_ 是 half）
+        const uint32_t ubBase = (runInfo.loop % UB_MM1RES_BUFCNT) * (UB_MM1RES_SLOT_SIZE / sizeof(SoftmaxType)) +
+                                subLoopIdx * (S2_SUB_LOOP_NUM * S1_SUB_BLOCK_NUM);
+        // 16 分形列 × 64 行 × 16 元素 = 16384 元素 = 32 KB（半个缓冲）
+        const uint32_t l0cBase = l0cBufId_ * (L0C_SLOT_SIZE / sizeof(float)) + // float 元素为单位
+                                 subBlockId * (MM1_M_TILE_NUM * 16U);          // 后 64 行的 L0C 偏移
+        // mSize=0 时 Fixpipe 是 NOP，照常调用以保持事件计数简单
+        Fixpipe<SoftmaxType, float, QFA_CFG_NZ_UB>(mm1ResUB_[ubBase], l0c_[l0cBase], fixpipeParams);
+
+        // 一个 Mmad 结果被 2 次 Fixpipe 搬完后归还 L0C
+        if (subBlockId + 1U == MM1_FIX_PER_MMAD) {
+            SetFlag<HardEvent::FIX_M>(L0C_EVENT0 + l0cBufId_);
+            l0cBufId_ = (l0cBufId_ + 1U) % 2U;
+        }
+    }
+
+    // P 搬进 L0A 后其 L1 缓冲即可释放（kernel 返回后发 P_FREE）；V→L0B 第 k 轮取 S2 的 [k*256, k*256+256)
+    __aicore__ inline void LoadVToL0B(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t kv, uint32_t k)
+    {
+        const uint32_t remainK = (runInfo.actSingleLoopS2Size > k * S2_SUB_LOOP_NUM) ?
+                                     (runInfo.actSingleLoopS2Size - k * S2_SUB_LOOP_NUM) :
+                                     0U;
+        const uint32_t actSubK = (remainK > S2_SUB_LOOP_NUM) ? S2_SUB_LOOP_NUM : remainK;
+        const uint32_t kAlign64 = AlignUp64(actSubK);
 
         LoadData2DParamsV2 dataParams;
-        dataParams.mStartPosition = (runInfo.pairSecond ? 16U : 0U) + subKIdx * (MM2_SUB_K_SIZE / 16U);
-        dataParams.kStartPosition = 0U;
-        dataParams.mStep = actSubKSizeAlign / 16U;
-        dataParams.kStep = dBaseSize / 32U;
-        dataParams.srcStride = 32U; // 恒 32（L1 KV 对槽 512 行 / 16）
-        dataParams.dstStride = (dBaseSize + 15U) / 16U + 1U;
-        dataParams.ifTranspose = true;
+        // L1 已按 Zn 布局：[K/32][N/16][16 个 D][32 个连续 K]；16 元素轴 = N、32B 轴 = K
+        // mStep = N/16、kStep = K/32、srcStride = N/16、dstStride = N/16、ifTranspose = false
+        dataParams.mStartPosition = 0U;
+        dataParams.kStartPosition = static_cast<uint16_t>(k * (S2_SUB_LOOP_NUM / 32U));
+        dataParams.mStep = static_cast<uint16_t>(constInfo_.dSize / 16U);
+        dataParams.kStep = static_cast<uint16_t>(kAlign64 / 32U);
+        dataParams.srcStride = static_cast<uint16_t>(constInfo_.dSize / 16U);
+        dataParams.dstStride = static_cast<uint16_t>(constInfo_.dSize / 16U);
+        dataParams.ifTranspose = false;
 
         LoadData2DMxParams scaleParams;
         scaleParams.xStartPosition = 0U;
-        scaleParams.yStartPosition = (runInfo.pairSecond ? 4U : 0U) + subKIdx * (MM2_SUB_K_SIZE / 64U);
-        scaleParams.xStep = (dBaseSize + 15U) / 16U;
-        scaleParams.yStep = (actSubKSizeAlign + 63U) / 64U;
-        scaleParams.srcStride = 8U; // 恒 8（对槽 8 个 64 行 scale 组）
+        scaleParams.yStartPosition = static_cast<uint16_t>(k * (S2_SUB_LOOP_NUM / 64U));
+        scaleParams.xStep = static_cast<uint16_t>((constInfo_.dSize + 15U) / 16U);
+        scaleParams.yStep = static_cast<uint16_t>((kAlign64 + 63U) / 64U);
+        scaleParams.srcStride = VSCALE_BF16_PER_ROW;
         scaleParams.dstStride = scaleParams.yStep;
 
-        uint32_t kvL1Offset = vDataBufId_ * L1_KV_SINGLE_SLOT_SIZE;
-        uint32_t kvScaleL1Offset = vDataBufId_ * L1_KVSCALE_SINGLE_SLOT_SIZE;
-        // dst mx 直传（InitL0BufferForReduceSum 同款类型契约：plain-plain 触发静态断言）
-        LoadData(mm2L0ATensor_[mm2L0abBufId_ * L0A_MM2_SLOT_SIZE], kvL1Tensor_[kvL1Offset],
-                 kvScaleL1Tensor_[kvScaleL1Offset], dataParams, scaleParams);
+        LoadData(kL0B_[(l0bBufId_ ^ k) * L0B_SLOT_SIZE], vL1_[kv * L1_V_SLOT_SIZE], vScaleL1_[kv * L1_VSCALE_SLOT_SIZE],
+                 dataParams, scaleParams);
     }
 
-    __aicore__ inline void MatmulVP(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t vCore, uint32_t subKSize,
-                                    bool isFirstSubK)
+    __aicore__ inline void LoadPToL0A(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t k)
     {
-        const bool unitFlag = runInfo.actMSize == 256U && runInfo.actSingleLoopS2Size == 256U;
-        SetMMRowMajor();
-        MmadParams mmadParams;
-        mmadParams.unitFlag = unitFlag ? 3 : 0;
-        // L0A/L0C retain a physical row pitch of 144 for the output and rowsum fragment.
-        // Full MM2 computes 128 output rows plus one rowsum row, matching the UnitFlag read extent.
-        mmadParams.m = unitFlag ? dVBaseSize + 1U : dVBaseSize + ROWSUM_ROWS;
-        // 本 V 核的 S1 半（与 LoadPToL0B 固定满宽 kStep=4 的加载范围一致，杜绝读 L0B 越界；
-        // L0B 垃圾列 ≥ actVecS1Size 不参与计算）
-        uint32_t actVecS1Size = (vCore == 0U) ?
-                                    AttentionCommon::Min(runInfo.actMSize, S1_SUB_BLOCK_SIZE) :
-                                    (runInfo.actMSize > S1_SUB_BLOCK_SIZE ? runInfo.actMSize - S1_SUB_BLOCK_SIZE : 0U);
-        uint32_t actVecS1SizeAlign32 = (actVecS1Size + 31U) / 32U * 32U;
-        mmadParams.n = actVecS1SizeAlign32;
-        mmadParams.k = (subKSize + 63U) / 64U * 64U;
-        mmadParams.cmatrixInitVal = isFirstSubK;
-        mmadParams.cmatrixSource = false;
-        mmadParams.disableGemv = true;
+        // P → L0A：A[M=S1=128][K=256]，第 k 轮取 S2 的 [k*256, k*256+256)
+        // L1 布局：pSlot + k*L1_P_ROUND_SIZE + cg*2048 + subBlockIdx*1024（见 CopyPUbToL1）
+        const uint32_t remainK = (runInfo.actSingleLoopS2Size > k * S2_SUB_LOOP_NUM) ?
+                                     (runInfo.actSingleLoopS2Size - k * S2_SUB_LOOP_NUM) :
+                                     0U;
+        const uint32_t actSubK = (remainK > S2_SUB_LOOP_NUM) ? S2_SUB_LOOP_NUM : remainK;
+        const uint32_t kAlign64 = AlignUp64(actSubK);
 
-        uint32_t l0cOffset = l0cBufId_ * 128U * 256U;
-        uint32_t l0bOffset = mm2L0abBufId_ * L0B_P_SLOT_SIZE;
-        Mmad(mmL0CTensor_[l0cOffset], mm2L0ATensor_[mm2L0abBufId_ * L0A_MM2_SLOT_SIZE], pL0BTensor_[l0bOffset],
-             mmadParams);
+        LoadData2DParamsV2 dataParams;
+        dataParams.mStartPosition = 0U;
+        dataParams.kStartPosition = 0U;
+        dataParams.mStep = S1_BASE_NUM / 16U; // M=128 -> 8 个 16 行单元
+        dataParams.kStep = kAlign64 / 32U;    // K -> 32B 单元（256 -> 8）
+        dataParams.srcStride = S1_BASE_NUM / 16U;
+        dataParams.dstStride = S1_BASE_NUM / 16U;
+        dataParams.ifTranspose = false;
+
+        LoadData2DMxParams scaleParams;
+        scaleParams.xStartPosition = 0U;
+        scaleParams.yStartPosition = 0U;
+        scaleParams.xStep = static_cast<uint16_t>(S1_BASE_NUM / 16U);
+        scaleParams.yStep = PSCALE_Y_STEP;
+        scaleParams.srcStride = PSCALE_SRC_STRIDE;
+        scaleParams.dstStride = PSCALE_Y_STEP;
+
+        const uint32_t roundOff = k * L1_P_ROUND_SIZE;
+        LoadData(qL0A_[(l0aBufId_ ^ k) * L0A_SLOT_SIZE], pL1_[runInfo.pSlot * L1_P_SLOT_SIZE + roundOff],
+                 pScaleL1_[runInfo.pSlot * L1_PSCALE_SLOT_SIZE + k * (L1_PSCALE_SLOT_SIZE / 2U)], dataParams,
+                 scaleParams);
+    }
+
+    __aicore__ inline void ComputeMm2(const RunInfoMxfp8SoftmaxFp16& runInfo)
+    {
+        // ===== C2：P·V（M=S1=128, N=DV=128, K 每轮 256，两轮累加 → 一次 SplitM Fixpipe）=====
+        const uint32_t rounds = (runInfo.actSingleLoopS2Size + S2_SUB_LOOP_NUM - 1U) / S2_SUB_LOOP_NUM;
+        const uint32_t kv = runInfo.loop % L1_V_BUFCNT;
+
+        WaitFlag<HardEvent::MTE1_MTE2>(V_L1_EVENT0 + kv);
+        // V 尾块：L1 里 data 只写前 actS2 行、scale 按 64 行组写，pad 行仍是上一 task 的残留数据
+        // （fp8 可能 NaN、e8m0 可能 0xFF），末轮 k=align64(actSubK) 会读 pad 行；故先清零 V 缓冲、scale 置 E8M0 1.0
+        if (unlikely(runInfo.actSingleLoopS2Size < S2_BASE_NUM)) {
+            InitConstValueParams<uint16_t> vDataInitParams(1U, static_cast<uint16_t>(L1_V_SLOT_SIZE / FILL_UNIT_BYTES),
+                                                           0U, static_cast<uint16_t>(0U));
+            Fill(vL1_[kv * L1_V_SLOT_SIZE].template ReinterpretCast<uint16_t>(), vDataInitParams);
+            InitConstValueParams<uint16_t> vScaleInitParams(
+                1U, static_cast<uint16_t>(L1_VSCALE_SLOT_SIZE / FILL_UNIT_BYTES), 0U,
+                static_cast<uint16_t>(E8M0_ONE_PAIR));
+            Fill(vScaleL1_[kv * L1_VSCALE_SLOT_SIZE].template ReinterpretCast<uint16_t>(), vScaleInitParams);
+            AscendC::PipeBarrier<PIPE_MTE2>();
+        }
+        CopyVGmToL1(runInfo, kv);
+        CopyVScaleGmToL1(runInfo, kv);
+        SetFlag<HardEvent::MTE2_MTE1>(
+            V_L1_EVENT0 + kv); // 每轮内完成「申请缓冲→装 P/V→Mmad→释放缓冲」，峰值只占 1 个 L0 缓冲，避免与 C1 争缓冲
+        WaitFlag<HardEvent::FIX_M>(L0C_EVENT0 + l0cBufId_);
+        for (uint32_t k = 0U; k < rounds; ++k) {
+            const uint32_t slot = l0aBufId_ ^ k;
+            WaitFlag<HardEvent::M_MTE1>(L0AB_EVENT0 + slot); // 申请缓冲
+            LoadPToL0A(runInfo, k);
+            if (k == 0U) {
+                WaitFlag<HardEvent::MTE2_MTE1>(V_L1_EVENT0 + kv); // 只等一次
+            }
+            LoadVToL0B(runInfo, kv, k);
+            SetFlag<HardEvent::MTE1_M>(L0AB_EVENT0 + slot); // 本轮装载完成
+
+            WaitFlag<HardEvent::MTE1_M>(L0AB_EVENT0 + slot);
+            MatmulPV(runInfo, k, k == 0U);                  // 装完立刻算
+            SetFlag<HardEvent::M_MTE1>(L0AB_EVENT0 + slot); // 读完即释放（不等算完）
+        }
+        SetFlag<HardEvent::M_FIX>(L0C_EVENT0 + l0cBufId_);
+
+        SetFlag<HardEvent::MTE1_MTE2>(V_L1_EVENT0 + kv); // 无条件归还
+    }
+
+    __aicore__ inline void FixpipeMm2(const RunInfoMxfp8SoftmaxFp16& runInfo)
+    {
+        // ===== C2：一次 Fixpipe、SplitM 双目标（AIV0/AIV1 各 64 行×128 列，NZ→ND）=====
+        WaitFlag<HardEvent::M_FIX>(L0C_EVENT0 + l0cBufId_);
+        FixpipeParamsArch3510<CO2Layout::ROW_MAJOR> fixpipeParams;
+        fixpipeParams.nSize = static_cast<uint16_t>(constInfo_.dSize);
+        fixpipeParams.mSize = static_cast<uint16_t>(S1_BASE_NUM); // M = 128（SplitM 不按尾块缩）
+        fixpipeParams.srcStride = static_cast<uint16_t>((S1_BASE_NUM + 15U) / 16U * 16U);
+        fixpipeParams.dstStride = static_cast<uint16_t>(constInfo_.dSize);
+        fixpipeParams.quantPre = QuantMode_t::NoQuant;
+        fixpipeParams.unitFlag = 3U; // 与 MatmulPV 最后一轮的 unitFlag 同源
+        fixpipeParams.dualDstCtl = 1U;
+        fixpipeParams.subBlockId = 0U;
+        fixpipeParams.params.ndNum = 1U;
+        fixpipeParams.params.srcNdStride = 0U;
+        fixpipeParams.params.dstNdStride = 0U;
+        // pv 双缓冲：按 loop % 2 选择缓冲；ComputeVec2 比 Phase1 晚 PRELOAD_N 个 task，单缓冲会被覆写
+        const uint32_t pvSlot = runInfo.loop % UB_MM2RES_BUFCNT;
+        if (runInfo.isFirstS2Loop) {
+            // 本行块首个 S2 块：o_acc 即 pv，Fixpipe 直接写入 acc（省 32KB 读写）
+            Fixpipe<float, float, QFA_CFG_ROW_MAJOR_UB>(accObj_, l0c_[l0cBufId_ * (L0C_SLOT_SIZE / sizeof(float))],
+                                                        fixpipeParams);
+        } else {
+            Fixpipe<float, float, QFA_CFG_ROW_MAJOR_UB>(mm2ResObj_[pvSlot * (UB_MM2RES_SLOT_SIZE / sizeof(float))],
+                                                        l0c_[l0cBufId_ * (L0C_SLOT_SIZE / sizeof(float))],
+                                                        fixpipeParams);
+        }
+        SetFlag<HardEvent::FIX_M>(L0C_EVENT0 + l0cBufId_);
+        l0cBufId_ ^= 1U;
+    }
+
+    // block 层资源初始化：事件计数（Alloc/Free）与 Tensor 基址（Init/Release），基址见 common_def
+    __aicore__ inline void AllocEventID()
+    {
+        SetFlag<HardEvent::MTE1_MTE2>(K_L1_EVENT0);
+        SetFlag<HardEvent::MTE1_MTE2>(K_L1_EVENT1);
+        SetFlag<HardEvent::MTE1_MTE2>(Q_L1_EVENT0);
+        SetFlag<HardEvent::MTE1_MTE2>(Q_L1_EVENT1);
+        SetFlag<HardEvent::MTE1_MTE2>(V_L1_EVENT0);
+        SetFlag<HardEvent::MTE1_MTE2>(V_L1_EVENT1);
+        SetFlag<HardEvent::M_MTE1>(L0AB_EVENT0);
+        SetFlag<HardEvent::M_MTE1>(L0AB_EVENT1);
+        SetFlag<HardEvent::FIX_M>(L0C_EVENT0);
+        SetFlag<HardEvent::FIX_M>(L0C_EVENT1);
+    }
+
+    // 收尾：等待剩余的「缓冲空闲」事件（与 AllocEventID 一一对应）
+    __aicore__ inline void FreeEventID()
+    {
+        WaitFlag<HardEvent::MTE1_MTE2>(K_L1_EVENT0);
+        WaitFlag<HardEvent::MTE1_MTE2>(K_L1_EVENT1);
+        WaitFlag<HardEvent::MTE1_MTE2>(Q_L1_EVENT0);
+        WaitFlag<HardEvent::MTE1_MTE2>(Q_L1_EVENT1);
+        WaitFlag<HardEvent::MTE1_MTE2>(V_L1_EVENT0);
+        WaitFlag<HardEvent::MTE1_MTE2>(V_L1_EVENT1);
+        WaitFlag<HardEvent::M_MTE1>(L0AB_EVENT0);
+        WaitFlag<HardEvent::M_MTE1>(L0AB_EVENT1);
+        WaitFlag<HardEvent::FIX_M>(L0C_EVENT0);
+        WaitFlag<HardEvent::FIX_M>(L0C_EVENT1);
+    }
+
+    __aicore__ inline void InitTensors()
+    {
+        AllocEventID();
+        qL1_ = LocalTensor<QUANT_T>(TPosition::A1, L1_Q_BASE, L1_Q_BUFCNT * L1_Q_SLOT_SIZE);
+        qScaleL1_ = LocalTensor<SCALE_T>(TPosition::A1, L1_QSCALE_BASE, L1_QSCALE_BUFCNT * L1_QSCALE_SLOT_SIZE);
+        kL1_ = LocalTensor<QUANT_T>(TPosition::A1, L1_K_BASE, L1_K_BUFCNT * L1_K_SLOT_SIZE);
+        kScaleL1_ = LocalTensor<SCALE_T>(TPosition::A1, L1_KSCALE_BASE, L1_KSCALE_BUFCNT * L1_KSCALE_SLOT_SIZE);
+        vL1_ = LocalTensor<QUANT_T>(TPosition::A1, L1_V_BASE, L1_V_BUFCNT * L1_V_SLOT_SIZE);
+        mm2ResObj_ = LocalTensor<float>(TPosition::VECCALC, UB_MM2RES_BASE,
+                                        UB_MM2RES_BUFCNT * (UB_MM2RES_SLOT_SIZE / sizeof(float)));
+        accObj_ = LocalTensor<float>(TPosition::VECCALC, UB_ACC_BASE, UB_ACC_SIZE / sizeof(float));
+        vScaleL1_ = LocalTensor<SCALE_T>(TPosition::A1, L1_VSCALE_BASE, L1_VSCALE_BUFCNT * L1_VSCALE_SLOT_SIZE);
+        pL1_ = LocalTensor<QUANT_T>(TPosition::A1, L1_P_BASE, L1_P_BUFCNT * L1_P_SLOT_SIZE);
+        pScaleL1_ = LocalTensor<SCALE_T>(TPosition::A1, L1_PSCALE_BASE, L1_PSCALE_BUFCNT * L1_PSCALE_SLOT_SIZE);
+        // pscale 网格恒为 E8M0 127（指数基准恒定：k_i == k_final），一次性填满 L1 的 3 个 pSlot，
+        // 此后 LoadPToL0A 只读。
+        // E8M0_ONE_PAIR 在 32B block 内重复 → 全部字节 0x7F = E8M0 的 127（=2^0=1.0）。
+        InitConstValueParams<uint16_t> pScaleInitParams(
+            1U, static_cast<uint16_t>(L1_PSCALE_BUFCNT * L1_PSCALE_SLOT_SIZE / FILL_UNIT_BYTES), 0U,
+            static_cast<uint16_t>(E8M0_ONE_PAIR));
+        Fill(pScaleL1_.template ReinterpretCast<uint16_t>(), pScaleInitParams);
+        AscendC::PipeBarrier<PIPE_MTE2>();
+        // Fill 走 MTE2，首次 LoadPToL0A 的 MTE1 LoadData 需要显式 MTE2→MTE1 同步；
+        // 在 Init 内成对 Set/Wait 同步等待（一次性，不占用任务期信用）。
+        SetFlag<HardEvent::MTE2_MTE1>(K_L1_EVENT0);
+        WaitFlag<HardEvent::MTE2_MTE1>(K_L1_EVENT0);
+        static_assert(L1_TOTAL_SIZE <= 512U * 1024U, "L1 overflow");
+
+        // L0：Q 与 P 共用 L0A 的那对缓冲，K 与 V 共用 L0B 的那对缓冲
+        qL0A_ = LocalTensor<mx_fp8_e4m3_t>(TPosition::A2, 0U, L0A_TOTAL_SIZE);
+        pL0A_ = LocalTensor<mx_fp8_e4m3_t>(TPosition::A2, 0U, L0A_TOTAL_SIZE);
+        kL0B_ = LocalTensor<mx_fp8_e4m3_t>(TPosition::B2, 0U, L0B_TOTAL_SIZE);
+        vL0B_ = LocalTensor<mx_fp8_e4m3_t>(TPosition::B2, 0U, L0B_TOTAL_SIZE);
+        // LocalTensor 第三参是「元素个数」：L0C 是 float，必须除以 sizeof(float)
+        l0c_ = LocalTensor<float>(TPosition::CO1, 0U, L0C_TOTAL_SIZE / sizeof(float));
+        mm1ResUB_ = LocalTensor<SoftmaxType>(TPosition::VECCALC, UB_MM1RES_BASE,
+                                             UB_MM1RES_BUFCNT * (UB_MM1RES_SLOT_SIZE / sizeof(SoftmaxType)));
+        static_assert(L0C_TOTAL_SIZE <= 256U * 1024U, "L0C overflow");
+    }
+
+    __aicore__ inline void ReleaseTensors()
+    {
+        FreeEventID();
     }
 };
+
 } // namespace QFA_KERNEL
 
 #endif // QUANT_FLASH_ATTN_BLOCK_CUBE_MXFP8_SOFTMAX_FP16_H_

@@ -315,20 +315,22 @@ def cpu_mxfp8_golden(
     #      (1,8,10) 硬件格式截断标量（softmax_scale_hw）→ 标准 RNE fp16 舍入，
     #      此后 S/max/k/Sub/Exp 全程 fp16 tensor
     #   ② k 链：k_i = max(accMax, ceil(max(S16)·INV_LN2))——fp16 域 Muls+CEIL，
-    #      subLoop(128 KV) 粒度、跨块累积（kernel softmaxMaxUB half 域同构）
-    #   ③ P：x = S16 - k·LN2；P16 = exp(x)——fp16 域 Sub+Exp（kernel V1 ③段同构）
-    #   ④ 量化：P8 = e4m3(P16)·pscale——pscale 经 e8m0 编码-解码往返（VfCalcPScale→
-    #      L1 网格→Mmad e8m0 字面链），在 fp32 域施加（不再重量化）
-    #   ⑤ 分子/分母均用 P8（kernel oneFill rowsum 同款）；累积/跨块因子在 fp32
-    #      （kernel mm2Res/stage2Out/accRowsum fp32 域同构）
+    #      单个 512 列 S2 task 一个 k 基、跨 task 滚动累积（kernel 滚动 row-max 版
+    #      VfSoftmaxFp16ToFp8NoUpdate 阶段 2/3 同构：两个 256 列半区一起扫出单 k）
+    #   ③ P：x = S16 - k·LN2；P16 = exp(x)——fp32 域 Sub+Exp（kernel ExpSub<float,half>）
+    #   ④ 量化：P8 = e4m3 RINT+SAT(P16)——pscale 网格恒 127（2^0 == 1.0：同 task 两半
+    #      共享同一 k ⇒ Δk ≡ 0），不再有 subLoop per-256 headroom 因子
+    #   ⑤ 分母口径（2026-12-03 统一）：统一累加量化前 fp32 ΣP16（VF 阶段 4 的 Add），
+    #      尾 task（有效 S2 < 512）不再特殊（无效列 exp 已被掩码置 0，ΣP16 等价）；
+    #      分子始终 ΣP8·V；累积/跨块因子在 fp32（kernel mm2Res/stage2Out/accRowsum 同构）
     # fp16 常量镜像 kernel vf_common_def 的 half 常量（同一 double 的 fp16 舍入）：
     #   LN2_half = half(0.6931471806)，INV_LN2_half = half(1.4426950409)
     LN2 = math.log(2.0)
     F16 = torch.float16
     LN2_F16 = torch.tensor(LN2, dtype=F16)
     INV_LN2_F16 = torch.tensor(1.0 / LN2, dtype=F16)
-    Q_BLOCK = 128  # V0/V1 subBlock 粒度（各自独立 k 链）
-    K_BLOCK = 256  # actSingleLoopS2Size 粒度（每块内 2 个 128-KV subLoop）
+    Q_BLOCK = 128  # V0/V1 subBlock 粒度（行块滚动 k 链）
+    K_BLOCK = 512  # 一个 Task 的 S2 跨度（= kernel S2_BASE_SIZE=512；单指数基准）
     # 外部 pScale（headroom 因子）：fp32 → half（kernel InitInput 同款舍入），
     # 在 exp 之后、fp8 量化之前乘入 P（kernel VfSoftmax 的 Muls(r0,r0,pScale) 同位）。
     # 分子分母同乘自消（attention 输出不变），但 fp8 量化网格因 pScale 偏移而不同；
@@ -366,38 +368,23 @@ def cpu_mxfp8_golden(
                 )
                 s_blk = (s_blk.double() * softmax_scale_hw.double()).to(F16)
                 m_blk_start = m_acc
-                # ② subLoop 粒度 k 链（128 KV 一节，尾节短行只取有效行）
-                sub_ps = []
-                for s0 in range(kv0, kv1, 128):
-                    s1_ = min(s0 + 128, kv1)
-                    s_sub = s_blk[:, :, :, s0 - kv0 : s1_ - kv0]  # fp16
-                    k_cur = torch.ceil(s_sub.amax(dim=-1, keepdim=True) * INV_LN2_F16)
-                    k_i = k_cur if m_acc is None else torch.maximum(m_acc, k_cur)
-                    m_acc = k_i
-                    # ③ fp16 域 Sub+Exp
-                    norm = k_i * LN2_F16  # Muls(k, LN2) fp16
-                    x = s_sub - norm  # Sub fp16
-                    p16 = torch.exp(x) * pScale_h  # Exp fp16 + Muls(pScale) fp16
-                    sub_ps.append((p16, k_i, s0, s1_))
-                k_final = m_acc
-                # ④⑤ 本块分子/分母（累积 fp32）
-                num_blk = torch.zeros([1, n_, q1 - q0, dv], dtype=torch.float32)
-                den_blk = torch.zeros([1, n_, q1 - q0, 1], dtype=torch.float32)
-                for p16, k_i, s0, s1_ in sub_ps:
-                    # pscale e8m0 编码-解码往返（kernel VfCalcPScale→L1 网格→Mmad e8m0 全链字面仿真）：
-                    # byte = SAT(Δk+127)（Maxs 负钳 0；Δk ≤ 0 恒 ≤ 127，上界不可达），
-                    # 解码 = e8m0_to_fp32 = 2^(byte-127)——与文件头输入 descale 同款解码路径
-                    ps_u8 = torch.clamp(
-                        k_i.float() - k_final.float() + 127.0, min=0.0, max=255.0
-                    ).to(torch.uint8)
-                    ps = e8m0_to_fp32(ps_u8.view(torch.float8_e8m0fnu))
-                    # kernel 字面 Cast 链（2026-09-23 对齐）：fp16 --h2iCast--> fp32（精确展宽）
-                    #   --castTraitRint--> e4m3（RINT+SAT 量化）；pscale 随后在 Mmad e8m0 域施加
-                    #   （fp32 乘、不再重量化）。subnormal 区与"先乘 ps 再量化"不等价——
-                    #   kernel 量化时带 subLoop headroom（网格细一档），实测对 PctRlt 无影响但逐值更真。
-                    p8 = p16.float().to(FP8_DTYPE).to(torch.float32) * ps
-                    num_blk = num_blk + torch.matmul(p8, v_t[b : b + 1, :, s0:s1_, :])
-                    den_blk = den_blk + p8.sum(dim=-1, keepdim=True)
+                # ② 单 k 基：整个 512 列 task 共享一个 k（kernel stage2 把两个 256 列半区
+                #   一起扫满得到行 max；尾 task 无效列由 MaskInvalidS2Columns 置 -65504 哨兵，
+                #   对 amax/exp 均无贡献，这里按有效列切片等价）
+                k_cur = torch.ceil(s_blk.amax(dim=-1, keepdim=True) * INV_LN2_F16)
+                k_i = k_cur if m_acc is None else torch.maximum(m_acc, k_cur)
+                m_acc = k_i
+                k_final = k_i
+                # ③ P16：fp32 域 Sub+Exp（kernel ExpSub<float, half>，half 输入、float 中间域）
+                norm = k_i * LN2_F16  # Muls(k, LN2)
+                p16 = torch.exp(s_blk.float() - norm.float()) * pScale_h.float()
+                # ④ P8：e4m3 RINT+SAT 量化（kernel 字面 Cast 链）；pscale 网格恒 127 ⇒ ps == 1.0
+                #   显式 clamp 到 ±448：torch 的 float8 cast 对超界值是 NaN（非饱和），与「RINT+SAT」口径不符
+                p8 = p16.clamp(-448.0, 448.0).to(FP8_DTYPE).to(torch.float32)
+                # ⑤ 分子：量化后 P8·V 的分块和
+                num_blk = torch.matmul(p8, v_t[b : b + 1, :, kv0:kv1, :])
+                # ⑤ 分母：统一为量化前 fp32 ΣP16（对齐与尾 task 同口径；无效列 exp 已被掩码置 0）
+                den_blk = p16.sum(dim=-1, keepdim=True)
                 # 跨块累积（factor = 2^(K_blkStart - K_final)，kernel VfCalcRescaleFactor 同值；
                 # 同款负指数饱和：ΔK < -127 时钳到 2^-127 而非下溢 0）
                 factor = (

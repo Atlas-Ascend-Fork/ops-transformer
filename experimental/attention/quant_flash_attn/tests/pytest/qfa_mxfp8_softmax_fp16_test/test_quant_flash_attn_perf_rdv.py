@@ -21,6 +21,8 @@ CASES = paramset.CASES
 SKIP_CASES = getattr(paramset, "SKIP_CASES", set())
 CASE_IDS = [case["name"] for case in CASES]
 
+NO_COMPARE_CASES = {"B1_G10_Nq20_Nkv2_D128_SM0_LSE0_Q65536_KVS65536_P1_MFU_Huge_Perf"}
+
 
 def _build_parametrize_args():
     args = []
@@ -39,6 +41,8 @@ def _build_parametrize_args():
 @pytest.mark.perf_rdv
 @pytest.mark.parametrize("params", _build_parametrize_args(), ids=CASE_IDS)
 def test_quant_flash_attn_mxfp8_softmax_fp16(params, golden_mode, cache_dir):
+    if params["name"] in NO_COMPARE_CASES and "compare" in golden_mode:
+        golden_mode = "npu"
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(
             test_runner.execute_test, params, golden_mode, cache_dir

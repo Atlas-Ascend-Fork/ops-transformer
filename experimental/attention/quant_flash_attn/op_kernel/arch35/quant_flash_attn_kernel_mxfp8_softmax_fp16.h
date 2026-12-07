@@ -10,9 +10,7 @@
 
 /*!
  * \file quant_flash_attn_kernel_mxfp8_softmax_fp16.h
- * \brief MxFP8 Softmax FP16 kernel 主框架：三层任务调度（参考主线 MxFP8）+ C1/V1/C2/V2 核间流水
- *        item 级 flag 编排（参考 MxFP4 DN）。计算已全部下沉 block 层（cube/vector），
- *        本层只负责任务调度、跨核同步与 GM 指针接线。
+ * \brief MxFP8 Softmax FP16 kernel 主框架：核间流水（C1/V1/C2/V2 + 六条事件），计算由 block 层完成
  */
 
 #ifndef QUANT_FLASH_ATTN_KERNEL_MXFP8_SOFTMAX_FP16_H_
@@ -26,86 +24,37 @@
 #endif
 #include "quant_flash_attn_common_def_mxfp8_softmax_fp16.h"
 #include "quant_flash_attn_tiling_data.h"
-#include "../../common/op_kernel/memcopy/attn/const_def.h"
-#include "../../common/op_kernel/memcopy/attn/parser.h"
 
-// 核间流水 printf 调试开关（置 0 关闭，printf 会拖慢流水）
-#ifndef QFA_SF16_DEBUG_PRINTF
-#define QFA_SF16_DEBUG_PRINTF 0
-#endif
 #include "quant_flash_attn_block_cube_mxfp8_softmax_fp16.h"
 #include "quant_flash_attn_block_vector_mxfp8_softmax_fp16.h"
+#include "../../common/op_kernel/memcopy/attn/parser.h"
 
 using namespace optiling;
+
+enum class TaskDealMode : uint32_t {
+    CREATE_TASK = 0,
+    DEAL_ZERO = 1,
+    SKIP_ZERO = 2,
+    SKIP_REMAINING_S2 = 3,
+    NOT_START = 4,
+};
 using namespace AscendC;
-using namespace AttentionCommon;
 
 namespace QFA_KERNEL {
 
-// ===== 类型别名（单模板组合：Q/K/V mxfp8 + softmax fp16 + 输出 bf16）=====
-using QUANT_T = fp8_e4m3fn_t; // Q/K/V
-using SCALE_T = fp8_e8m0_t;   // QScale/KScale/VScale/pScale
-using SOFTMAX_T = half;       // mm1Res / softmax 中间类型（FP16 方案核心）
-using OUT_T = bfloat16_t;     // 最终输出
-
 template <typename CubeBlockType, typename VectorBlockType>
 class QuantFlashAttnKernelMxfp8SoftmaxFp16 {
+public:
+    // [LSE 特化] 由 VectorBlockType 决定编译期是否开启 LSE
+    static constexpr bool K_LSE = VectorBlockType::K_LSE_ENABLE;
+
 public:
     __aicore__ inline QuantFlashAttnKernelMxfp8SoftmaxFp16()
         : cubeBlock_(constInfo_),
           vectorBlock_(constInfo_)
     {}
 
-    ConstInfo constInfo_;
-    CubeBlockType cubeBlock_;
-    VectorBlockType vectorBlock_;
-    const __gm__ QuantFlashAttnTilingData* __restrict tilingData_ = nullptr;
-
-    // ============================== GM 输入暂存 ==============================
-    __gm__ uint8_t* queryPtr_ = nullptr;
-    __gm__ uint8_t* keyPtr_ = nullptr;
-    __gm__ uint8_t* valuePtr_ = nullptr;
-    __gm__ uint8_t* dequantScaleQPtr_ = nullptr;
-    __gm__ uint8_t* dequantScaleKPtr_ = nullptr;
-    __gm__ uint8_t* dequantScaleVPtr_ = nullptr;
-    __gm__ uint8_t* attnOutPtr_ = nullptr;
-    __gm__ uint8_t* softmaxLsePtr_ = nullptr;
-    __gm__ uint8_t* workspacePtr_ = nullptr;
-
-    // ============================== 调度状态 ==============================
-    uint64_t actSeqLensQ_ = 0;
-    uint64_t actSeqLensKv_ = 0;
-    uint32_t curS2Start_ = 0;
-    uint32_t curS2End_ = 0;
-    uint32_t prevBIdx_ = 0;
-    uint32_t prevBN2Idx_ = 0;
-    uint32_t prevGS1Idx_ = 0;
-    uint32_t rowBIdx_ = 0;
-    uint32_t rowN2Idx_ = 0;
-    uint32_t rowRealN2Idx_ = 0;
-    uint32_t rowMSize_ = 0;
-    uint32_t rowStateSlot_ = 0;
-    uint32_t mloop_ = 0; // [bN2, gS1] 行计数，isFirstS2Loop 时递增，供 softmaxStateSlot 索引
-    bool headS2Split_ = false;
-    bool tailS2Split_ = false;
-
-    // ============================== metadata ==============================
-    uint32_t sectionNum_ = 0;
-    uint32_t metadataAicNum_ = 0;
-    uint32_t metadataAivNum_ = 0;
-    GlobalTensor<uint32_t> faMetaDataGm_;
-    uint32_t bN2Start_ = 0;
-    uint32_t bN2End_ = 0;
-    uint32_t gS1OStart_ = 0;
-    uint32_t gS1OEnd_ = 0;
-    uint32_t s2OStart_ = 0;
-    uint32_t s2OEnd_ = 0;
-
-    // ============================== seqlen 解析（BNSD 无 PA → BY_BATCH seqUsed）==============================
-    ActualSeqLensParser<ActualSeqLensMode::BY_BATCH, int32_t> qSeqUsedParser_;
-    ActualSeqLensParser<ActualSeqLensMode::BY_BATCH, int32_t> kvSeqUsedParser_;
-
-    // ============================== 函数 ==============================
+    // ===== Init =====
     __aicore__ inline void Init(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value,
                                 __gm__ uint8_t* dequantScaleQuery, __gm__ uint8_t* dequantScaleKey,
                                 __gm__ uint8_t* dequantScaleValue, __gm__ uint8_t* blockTable, __gm__ uint8_t* pScale,
@@ -115,54 +64,36 @@ public:
                                 __gm__ uint8_t* workspace, const __gm__ QuantFlashAttnTilingData* __restrict tiling)
     {
         this->tilingData_ = tiling;
+        this->metadata_ = metadata;
+        // [metadata 头] GlobalTensor 视图：superKernel 下 GetValue 自带 DCCI，比直接解引用 __gm__ 指针安全；长度 16 个
+        // uint32
+        metaHeadGm_.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t*>(metadata), META_HEAD_U32_NUM);
         InitConstInfo();
-
-        // GM 指针暂存（本阶段不消费）
-        queryPtr_ = query;
-        keyPtr_ = key;
-        valuePtr_ = value;
-        dequantScaleQPtr_ = dequantScaleQuery;
-        dequantScaleKPtr_ = dequantScaleKey;
-        dequantScaleVPtr_ = dequantScaleValue;
-        attnOutPtr_ = attnOut;
-        softmaxLsePtr_ = softmaxLse;
-        workspacePtr_ = workspace;
-
+        // metadata 头由 AICPU 先于 kernel 写入：sectionNum >= 1、metaAicNum == 平台 aicNum、metaAivNum >= 1，
+        // 不满足时走 !hasTask 空跑、不会越界读；容量上界 16 + sectionNum*(aicNum+aivNum)*16 由 metadata op 校验。
+        const uint32_t metaSection = (constInfo_.sectionNum != 0U) ? constInfo_.sectionNum : 1U;
+        const uint32_t metaAic = (constInfo_.metaAicNum != 0U) ? constInfo_.metaAicNum : 1U;
+        faMetaDataGm_.SetGlobalBuffer(
+            reinterpret_cast<__gm__ uint32_t*>(metadata + FA_METADATA_HEADER_OFFSET),
+            static_cast<uint64_t>(metaSection) * static_cast<uint64_t>(metaAic) * METADATA_STRIDE);
+        qSeqUsedParser_.Init(sequsedQ, constInfo_.seqUsedQSize, constInfo_.s1Size);
+        kvSeqUsedParser_.Init(sequsedKv, constInfo_.seqUsedKvSize, constInfo_.s2Size);
         cubeBlock_.InitInput(query, key, value, dequantScaleQuery, dequantScaleKey, dequantScaleValue, qSeqUsedParser_,
                              kvSeqUsedParser_);
 
-        // metadata 头（AICPU 生成）
-        constInfo_.needInitOutput = ((__gm__ uint32_t*)metadata)[QFA_HEAD_NEED_INIT_OUTPUT_INDEX] != 0;
-        sectionNum_ = ((__gm__ uint32_t*)metadata)[METADATA_HEADER_SECTION_NUM_INDEX];
-        metadataAicNum_ = ((__gm__ uint32_t*)metadata)[METADATA_HEADER_AIC_NUM_INDEX];
-        metadataAivNum_ = ((__gm__ uint32_t*)metadata)[METADATA_HEADER_AIV_NUM_INDEX];
-        faMetaDataGm_.SetGlobalBuffer((__gm__ uint32_t*)(metadata + METADATA_HEADER_OFFSET),
-                                      sectionNum_ * metadataAicNum_ * METADATA_STRIDE);
-
-        // seqlen 解析（BNSD：seqUsed 按 batch 索引，未传入时回退 shape）
-        qSeqUsedParser_.Init(sequsedQ, static_cast<uint32_t>(constInfo_.seqUsedQSize), constInfo_.s1Size);
-        // 向量块 GM 输出初始化（必须在 parser Init 之后：OffsetCalculator 内部为拷贝语义）
-        vectorBlock_.InitInput(attnOut, softmaxLse, pScale, qSeqUsedParser_);
-        kvSeqUsedParser_.Init(sequsedKv, static_cast<uint32_t>(constInfo_.seqUsedKvSize), constInfo_.s2Size);
-        if ASCEND_IS_AIC {
-            bool fullTiles = constInfo_.bSize > 0U;
-            for (uint32_t b = 0; b < constInfo_.bSize; ++b) {
-                const auto qLen = qSeqUsedParser_.GetActualSeqLength(b);
-                const auto kvLen = kvSeqUsedParser_.GetActualSeqLength(b);
-                fullTiles = fullTiles && qLen > 0 && kvLen > 0 && qLen % S1_BASE_SIZE == 0 && kvLen % S2_BASE_SIZE == 0;
-            }
-            cubeBlock_.SetFullTileUnitReuse(fullTiles);
+        // GM 指针暂存：仅 p_scale 仍被 AIV 侧 InitPScale 读取
+        pScalePtr_ = pScale;
+        vectorBlock_.SetAttnOut(attnOut, qSeqUsedParser_);
+        if constexpr (K_LSE) {
+            vectorBlock_.SetSoftmaxLse(softmaxLse); // [LSE] 输出 GM 视图（关闭时不触碰）
         }
 
-#if QFA_SF16_DEBUG_PRINTF
         if ASCEND_IS_AIC {
-            AscendC::printf("[Init][AIC%u] coreNum=%u sectionNum=%u\n", constInfo_.aicIdx, constInfo_.coreNum,
-                            sectionNum_);
         } else {
-            AscendC::printf("[Init][AIV%u] aic=%u subBlk=%u coreNum=%u\n", constInfo_.aivIdx, constInfo_.aicIdx,
-                            constInfo_.subBlockIdx, constInfo_.coreNum);
+            // [p_scale] AIV 侧读一次外部 headroom 因子并舍入为 half；缺省、残留值或 p==1 恒为 1.0f，
+            // VF 因此走与基线相同的模板实例，p==1 时无额外向量指令
+            vectorBlock_.InitPScale(pScalePtr_);
         }
-#endif
     }
 
     __aicore__ inline void InitConstInfo()
@@ -176,107 +107,62 @@ public:
             constInfo_.subBlockIdx = GetSubBlockIdx();
         }
 
-        const auto& qfaBaseParams = this->tilingData_->quantTiling.quantFlashAttnBaseParams;
-        constInfo_.bSize = qfaBaseParams.bSize;
-        constInfo_.t1Size = qfaBaseParams.t1Size;
-        constInfo_.t2Size = qfaBaseParams.t2Size;
-        constInfo_.n2Size = qfaBaseParams.n2Size;
-        constInfo_.gSize = qfaBaseParams.gSize;
-        constInfo_.s1Size = qfaBaseParams.s1Size;
-        constInfo_.s2Size = qfaBaseParams.s2Size;
-        constInfo_.dSize = qfaBaseParams.dSize;
-        constInfo_.dSizeV = qfaBaseParams.dSizeV;
-        constInfo_.cuSeqLensQSize = qfaBaseParams.cuSeqLensQSize;
-        constInfo_.cuSeqLensKVSize = qfaBaseParams.cuSeqLensKVSize;
-        constInfo_.seqUsedQSize = qfaBaseParams.seqUsedQSize;
-        constInfo_.seqUsedKvSize = qfaBaseParams.seqUsedKvSize;
-        constInfo_.scaleValue = qfaBaseParams.scaleValue;
-        constInfo_.coreNum = qfaBaseParams.coreNum;
-        constInfo_.isSoftmaxLseEnable = qfaBaseParams.isSoftMaxLseEnable;
+        // auto& 保留 __gm__ 地址空间；显式类型会丢掉它，编译报 address space 错误
+        const auto& p = this->tilingData_->quantTiling.quantFlashAttnBaseParams;
+        constInfo_.bSize = p.bSize;
+        constInfo_.t1Size = p.t1Size;
+        constInfo_.t2Size = p.t2Size;
+        constInfo_.n2Size = p.n2Size;
+        constInfo_.gSize = p.gSize;
+        constInfo_.s1Size = p.s1Size;
+        constInfo_.s2Size = p.s2Size;
+        constInfo_.dSize = p.dSize;
+        constInfo_.dSizeV = p.dSizeV;
+        constInfo_.cuSeqLensQSize = p.cuSeqLensQSize;
+        constInfo_.cuSeqLensKvSize = p.cuSeqLensKVSize;
+        constInfo_.seqUsedQSize = p.seqUsedQSize;
+        constInfo_.seqUsedKvSize = p.seqUsedKvSize;
+        constInfo_.scaleValue = p.scaleValue;
+        constInfo_.coreNum = p.coreNum;
+        constInfo_.isSoftmaxLseEnable = (p.isSoftMaxLseEnable != 0U);
+        constInfo_.needInitOutput = p.needInitOutput;
 
-        // DN 语义（不合轴）：realN2 = n2 * g，realG = 1
+        constInfo_.sectionNum = metaHeadGm_.GetValue(META_HEAD_SECTION_NUM_INDEX);
+        constInfo_.metaMBaseSize = metaHeadGm_.GetValue(META_HEAD_M_BASE_SIZE_INDEX);
+        constInfo_.metaS2BaseSize = metaHeadGm_.GetValue(META_HEAD_S2_BASE_SIZE_INDEX);
+        constInfo_.metaAicNum = metaHeadGm_.GetValue(META_HEAD_AIC_NUM_INDEX);
+        constInfo_.metaAivNum = metaHeadGm_.GetValue(META_HEAD_AIV_NUM_INDEX);
+        if (metaHeadGm_.GetValue(META_HEAD_NEED_INIT_OUTPUT_INDEX) != 0U) {
+            constInfo_.needInitOutput = true;
+        }
+
+        // 头维表示：G 折入 N（realN2Size = n2Size × gSize），G 轴恒 1、M 轴只取 S1
         constInfo_.realN2Size = constInfo_.n2Size * constInfo_.gSize;
-        constInfo_.realGSize = 1;
+        constInfo_.realGSize = 1U;
     }
 
-    __aicore__ inline uint32_t GetFAMetaDataIndex(uint32_t coreIdx, uint32_t metaIdx, uint32_t sectionIdx)
+    // ===== metadata 任务分派 =====
+    __aicore__ inline uint64_t GetFAMetaDataIndex(uint32_t coreIdx, uint32_t metaIdx, uint32_t sectionIdx)
     {
-        return METADATA_STRIDE * metadataAicNum_ * sectionIdx + METADATA_STRIDE * coreIdx + metaIdx;
+        return static_cast<uint64_t>(METADATA_STRIDE) * static_cast<uint64_t>(constInfo_.metaAicNum) * sectionIdx +
+               static_cast<uint64_t>(METADATA_STRIDE) * static_cast<uint64_t>(coreIdx) + metaIdx;
     }
 
     __aicore__ inline void GetFASectionInfo(uint32_t sectionIdx)
     {
+        // [metadata 上界] aicIdx 的 coreNum 上界来自 TilingData，缓冲长度来自 metadata 头 metaAicNum；
+        //   两者不同源：越界时置 0 个 task、分派立即结束。
+        if (unlikely(constInfo_.aicIdx >= constInfo_.metaAicNum)) {
+            bN2Start_ = gS1OStart_ = s2OStart_ = 0U;
+            bN2End_ = gS1OEnd_ = s2OEnd_ = 0U;
+            return;
+        }
         bN2Start_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFA_BN2_START_INDEX, sectionIdx));
         gS1OStart_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFA_M_START_INDEX, sectionIdx));
         s2OStart_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFA_S2_START_INDEX, sectionIdx));
         bN2End_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFA_BN2_END_INDEX, sectionIdx));
         gS1OEnd_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFA_M_END_INDEX, sectionIdx));
         s2OEnd_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFA_S2_END_INDEX, sectionIdx));
-    }
-
-    // ============================== 三层任务分派主循环 ==============================
-    __aicore__ inline void FlashAttention(uint32_t sectionIdx)
-    {
-        if (constInfo_.aicIdx >= constInfo_.coreNum) {
-            return;
-        }
-
-        GetFASectionInfo(sectionIdx);
-        RunInfoMxfp8SoftmaxFp16 taskRunInfo[PRELOAD_TASK_CACHE_SIZE] = {};
-
-        // 每 section 重置流水状态，避免跨 section 残留
-        uint32_t createdTaskCount = 0;
-        uint32_t executedTaskCount = 0;
-        uint32_t validTaskCount = 0;
-        mloop_ = 0;
-        headS2Split_ = false;
-        tailS2Split_ = false;
-
-        uint32_t bN2Cur = bN2Start_;
-        uint32_t gS1Cur = gS1OStart_;
-        uint32_t s2Cur = s2OStart_;
-        prevBN2Idx_ = bN2Cur;
-        prevGS1Idx_ = gS1Cur;
-
-#if QFA_SF16_DEBUG_PRINTF
-        AscendC::printf("[FA] sec=%u bN2[%u,%u) gS1[%u,%u) s2[%u,%u)\n", sectionIdx, bN2Start_, bN2End_, gS1OStart_,
-                        gS1OEnd_, s2OStart_, s2OEnd_);
-#endif
-
-        bool shouldDispatchTask = true;
-        while (shouldDispatchTask || validTaskCount) {
-            // 分发任务
-            shouldDispatchTask = ShouldDispatchTask(bN2Cur, gS1Cur, s2Cur);
-            if (shouldDispatchTask) {
-                TASK_DEAL_MODE taskDealMode = GetTaskDealMode(bN2Cur, gS1Cur, s2Cur);
-                if (taskDealMode == TASK_DEAL_MODE::CREATE_TASK) {
-                    CreateTask(createdTaskCount, bN2Cur, gS1Cur, s2Cur, taskRunInfo);
-                    createdTaskCount++;
-                    validTaskCount++;
-                    UpdateAxisInfo(taskDealMode, bN2Cur, gS1Cur, s2Cur);
-                } else if (taskDealMode == TASK_DEAL_MODE::DEAL_ZERO) {
-                    if ASCEND_IS_AIV {
-                        if (constInfo_.isSoftmaxLseEnable && actSeqLensQ_ > 0) {
-                            vectorBlock_.WriteLseNegInf(bN2Cur / constInfo_.realN2Size, bN2Cur % constInfo_.realN2Size,
-                                                        static_cast<uint32_t>(actSeqLensQ_));
-                        }
-                    }
-                    UpdateAxisInfo(taskDealMode, bN2Cur, gS1Cur, s2Cur);
-                    continue;
-                } else {
-                    UpdateAxisInfo(taskDealMode, bN2Cur, gS1Cur, s2Cur);
-                    continue;
-                }
-            }
-            // 执行任务
-            if (validTaskCount) {
-                ExecuteTask(executedTaskCount, taskRunInfo);
-                executedTaskCount++;
-                if (executedTaskCount > PRELOAD_N) {
-                    validTaskCount--;
-                }
-            }
-        }
     }
 
     __aicore__ inline bool ShouldDispatchTask(uint32_t bN2Cur, uint32_t gS1Cur, uint32_t s2Cur)
@@ -290,282 +176,108 @@ public:
         return s2Cur < s2OEnd_;
     }
 
-    __aicore__ inline TASK_DEAL_MODE GetTaskDealMode(uint32_t bN2Cur, uint32_t gS1Cur, uint32_t s2Cur)
+    __aicore__ inline void CalcCurS2StartEndNoSparse(uint32_t bN2Cur, uint32_t gS1Cur)
     {
-        bool isFirstTask = (bN2Cur == bN2Start_) && (gS1Cur == gS1OStart_) && (s2Cur == s2OStart_);
-        uint32_t bIdx = (isFirstTask || bN2Cur != prevBN2Idx_) ? bN2Cur / constInfo_.realN2Size : prevBIdx_;
+        curS2Start_ = 0U;
+        curS2End_ = (static_cast<uint32_t>(actSeqLensKv_) + S2_BASE_NUM - 1U) / S2_BASE_NUM;
+        if ((bN2Cur == bN2Start_) && (gS1Cur == gS1OStart_)) {
+            curS2Start_ = s2OStart_;
+        }
+        if ((bN2Cur == bN2End_) && (gS1Cur == gS1OEnd_)) {
+            curS2End_ = s2OEnd_;
+        }
+    }
+
+    __aicore__ inline TaskDealMode GetTaskDealMode(uint32_t bN2Cur, uint32_t gS1Cur, uint32_t s2Cur)
+    {
+        const bool isFirstTask = (bN2Cur == bN2Start_) && (gS1Cur == gS1OStart_) && (s2Cur == s2OStart_);
+        const uint32_t bIdx = (isFirstTask || bN2Cur != prevBN2Idx_) ? bN2Cur / constInfo_.realN2Size : prevBIdx_;
         if (isFirstTask || prevBIdx_ != bIdx) {
             prevBIdx_ = bIdx;
             actSeqLensKv_ = kvSeqUsedParser_.GetActualSeqLength(bIdx);
             actSeqLensQ_ = qSeqUsedParser_.GetActualSeqLength(bIdx);
         }
-        uint64_t s2LoopTimes = (actSeqLensKv_ + S2_BASE_SIZE - 1) / S2_BASE_SIZE;
-        uint64_t gS1Size = actSeqLensQ_ * constInfo_.realGSize;
-        uint64_t gS1LoopTimes = (gS1Size + S1_BASE_SIZE - 1) / S1_BASE_SIZE;
-        if (s2LoopTimes == 0 || gS1LoopTimes == 0) {
-            if (gS1Cur == 0 && s2Cur == 0) {
-                return TASK_DEAL_MODE::DEAL_ZERO;
-            }
-            return TASK_DEAL_MODE::SKIP_ZERO;
+        const uint64_t s2LoopTimes = (actSeqLensKv_ + S2_BASE_NUM - 1U) / S2_BASE_NUM;
+        const uint64_t gS1LoopTimes = (actSeqLensQ_ * constInfo_.realGSize + S1_BASE_NUM - 1U) / S1_BASE_NUM;
+        if (s2LoopTimes == 0U || gS1LoopTimes == 0U) {
+            return (gS1Cur == 0U && s2Cur == 0U) ? TaskDealMode::DEAL_ZERO : TaskDealMode::SKIP_ZERO;
         }
 
-        // 计算每一行的起止点，只有当换行时（bN2Cur、gS1Cur 更新）才需要重新计算
         if (isFirstTask || bN2Cur != prevBN2Idx_ || gS1Cur != prevGS1Idx_) {
             CalcCurS2StartEndNoSparse(bN2Cur, gS1Cur);
             prevBN2Idx_ = bN2Cur;
             prevGS1Idx_ = gS1Cur;
         }
 
-        // S2 有效块区间为 [curS2Start_, curS2End_)，尚未到达且该行有有效块时快进，不跳行
         if (s2Cur < curS2Start_ && curS2Start_ < curS2End_) {
-            return TASK_DEAL_MODE::NOT_START;
+            return TaskDealMode::NOT_START;
         }
-        // 该行无有效块或 s2Cur 已越过有效区间，跳过当前行剩余 S2
         if (s2Cur < curS2Start_ || s2Cur >= curS2End_) {
-            return TASK_DEAL_MODE::SKIP_REMAINING_S2;
+            return TaskDealMode::SKIP_REMAINING_S2;
         }
-
         if (s2Cur == curS2Start_) {
             mloop_++;
         }
-
-        return TASK_DEAL_MODE::CREATE_TASK;
+        return TaskDealMode::CREATE_TASK;
     }
 
-    __aicore__ inline void CalcCurS2StartEndNoSparse(uint32_t bN2Cur, uint32_t gS1Cur)
-    {
-        curS2Start_ = 0U;
-        curS2End_ = (static_cast<uint32_t>(actSeqLensKv_) + S2_BASE_SIZE - 1) / S2_BASE_SIZE;
-
-        if ((bN2Cur == bN2Start_) && (gS1Cur == gS1OStart_)) {
-            headS2Split_ = s2OStart_ != 0U;
-            curS2Start_ = s2OStart_;
-        }
-
-        if ((bN2Cur == bN2End_) && (gS1Cur == gS1OEnd_)) {
-            tailS2Split_ = s2OEnd_ != 0U;
-            curS2End_ = s2OEnd_;
-        }
-    }
-
-    __aicore__ inline void UpdateAxisInfo(TASK_DEAL_MODE taskDealMode, uint32_t& bN2Cur, uint32_t& gS1Cur,
+    __aicore__ inline void UpdateAxisInfo(TaskDealMode taskDealMode, uint32_t& bN2Cur, uint32_t& gS1Cur,
                                           uint32_t& s2Cur)
     {
-        uint64_t s2LoopTimes = (actSeqLensKv_ + S2_BASE_SIZE - 1) / S2_BASE_SIZE;
-        uint64_t gS1Size = actSeqLensQ_ * constInfo_.realGSize;
-        uint64_t gS1LoopTimes = (gS1Size + S1_BASE_SIZE - 1) / S1_BASE_SIZE;
-
-        // 尚未到达有效区间，快进 s2Cur 到 curS2Start_，不跳行
-        if (taskDealMode == TASK_DEAL_MODE::NOT_START) {
+        const uint64_t s2LoopTimes = (actSeqLensKv_ + S2_BASE_NUM - 1U) / S2_BASE_NUM;
+        const uint64_t gS1LoopTimes = (actSeqLensQ_ * constInfo_.realGSize + S1_BASE_NUM - 1U) / S1_BASE_NUM;
+        if (taskDealMode == TaskDealMode::NOT_START) {
             s2Cur = curS2Start_;
             return;
         }
-        if (taskDealMode != TASK_DEAL_MODE::SKIP_REMAINING_S2) {
-            // 当前 S2 未处理完
-            if (s2Cur + 1 < s2LoopTimes) {
+        if (taskDealMode != TaskDealMode::SKIP_REMAINING_S2) {
+            if (s2Cur + 1U < s2LoopTimes) {
                 s2Cur++;
                 return;
             }
         }
-
-        // 当前 BN2 未处理完
-        s2Cur = 0;
-        if (gS1Cur + 1 < gS1LoopTimes) {
+        s2Cur = 0U;
+        if (gS1Cur + 1U < gS1LoopTimes) {
             gS1Cur++;
             return;
         }
-
-        // 当前 BN2 已处理完
-        gS1Cur = 0;
+        gS1Cur = 0U;
         bN2Cur++;
     }
 
-    __aicore__ inline void CreateTask(uint64_t loop, uint32_t bN2Cur, uint32_t gS1Cur, uint32_t s2Cur,
-                                      RunInfoMxfp8SoftmaxFp16 taskRunInfo[PRELOAD_TASK_CACHE_SIZE])
-    {
-        RunInfoMxfp8SoftmaxFp16& runInfo = taskRunInfo[loop % PRELOAD_TASK_CACHE_SIZE]; // 本轮任务
-        CalcParams(loop, bN2Cur, gS1Cur, s2Cur, runInfo);
-        runInfo.isValid = true;
-    }
-
-    __aicore__ inline void CalcParams(uint64_t loop, uint32_t bN2Cur, uint32_t gS1Cur, uint32_t s2Cur,
-                                      RunInfoMxfp8SoftmaxFp16& info)
+    __aicore__ inline void CalcParams(uint32_t loop, uint32_t bN2Cur, uint32_t gS1Cur, uint32_t s2Cur,
+                                      RunInfoMxfp8SoftmaxFp16& info) const
     {
         info.loop = loop;
         info.mloop = mloop_;
-        // Batch/head division and S1 geometry are invariant across this row.
-        if (loop == 0U || s2Cur == curS2Start_) {
-            rowBIdx_ = bN2Cur / constInfo_.realN2Size;
-            rowRealN2Idx_ = bN2Cur % constInfo_.realN2Size;
-            rowN2Idx_ = rowRealN2Idx_ / constInfo_.gSize;
-            rowMSize_ = static_cast<uint32_t>(
-                AttentionCommon::Min(static_cast<uint64_t>(S1_BASE_SIZE), actSeqLensQ_ - gS1Cur * S1_BASE_SIZE));
-            rowStateSlot_ = mloop_ % PRELOAD_TASK_CACHE_SIZE;
-        }
-        info.bIdx = rowBIdx_;
-        info.n2Idx = rowN2Idx_;
-        info.realN2Idx = rowRealN2Idx_;
-        info.gS1Idx = gS1Cur * S1_BASE_SIZE;
-        // BNSD 为 GS1 layout（S1 与 G 交错）
-        info.s1Idx = info.gS1Idx; // realGSize is one for this BNSD kernel.
-        info.s2Idx = s2Cur * S2_BASE_SIZE;
-        info.actS1Size = actSeqLensQ_;
-        info.actS2Size = actSeqLensKv_;
+        info.bIdx = bN2Cur / constInfo_.realN2Size;
+        info.n2Idx = bN2Cur % constInfo_.realN2Size;
+        info.s1Idx = gS1Cur * S1_BASE_NUM;
+        info.s2Idx = s2Cur * S2_BASE_NUM;
+        info.realN2Idx = info.n2Idx; // BNGSD
+        info.gS1Idx = info.s1Idx;    // realGSize==1：G 未并入 S1，gS1Idx 就是 S1 行偏移
 
-        info.actMSize = rowMSize_;
-        info.actMSizeAlign32 = (info.actMSize + 31) >> 5 << 5;
+        const uint32_t actS1 = static_cast<uint32_t>(actSeqLensQ_);
+        const uint32_t actS2 = static_cast<uint32_t>(actSeqLensKv_);
+        info.actMSize = (actS1 > info.s1Idx) ? (actS1 - info.s1Idx) : 0U;
+        info.actMSize = (info.actMSize > S1_BASE_NUM) ? S1_BASE_NUM : info.actMSize;
+        info.actMSizeAlign16 = AlignUp16(info.actMSize);
+        info.actSingleLoopS2Size = (actS2 > info.s2Idx) ? (actS2 - info.s2Idx) : 0U;
+        info.actSingleLoopS2Size = (info.actSingleLoopS2Size > S2_BASE_NUM) ? S2_BASE_NUM : info.actSingleLoopS2Size;
+        // MX 组对齐：每 MX_GROUP(32) 个元素对应一个 e8m0 指数
+        info.actSingleLoopS2SizeAlign = (info.actSingleLoopS2Size + MX_GROUP - 1U) / MX_GROUP * MX_GROUP;
 
-        info.actSingleLoopS2Size = S2_BASE_SIZE;
-        if (((s2Cur + 1) * S2_BASE_SIZE) > info.actS2Size) {
-            info.actSingleLoopS2Size = static_cast<uint32_t>(info.actS2Size - s2Cur * S2_BASE_SIZE);
-        }
-        info.actSingleLoopS2SizeAlign =
-            AttentionCommon::Align(info.actSingleLoopS2Size, static_cast<uint32_t>(BYTE_BLOCK / sizeof(QUANT_T)));
+        const uint32_t rowBase = constInfo_.subBlockIdx * S1_SUB_BLOCK_NUM;
+        info.actVecS1Size = (info.actMSize > rowBase) ? (info.actMSize - rowBase) : 0U;
+        info.actVecS1Size = (info.actVecS1Size > S1_SUB_BLOCK_NUM) ? S1_SUB_BLOCK_NUM : info.actVecS1Size;
 
-        // S1 切半：V0 处理前半 [0, 128)，V1 处理后半 [128, 256)
-        info.vecS1BaseIdx = constInfo_.subBlockIdx * S1_SUB_BLOCK_SIZE;
-        if (constInfo_.subBlockIdx == 0) {
-            info.actVecS1Size = AttentionCommon::Min(info.actMSize, S1_SUB_BLOCK_SIZE);
-        } else {
-            info.actVecS1Size = info.actMSize > S1_SUB_BLOCK_SIZE ? info.actMSize - S1_SUB_BLOCK_SIZE : 0;
-        }
-
-        // 情况1: loop 不等于 0 时，第一个 S2 inner 循环就是第一个 S2 outer 循环，即 s2Cur=0
-        // 情况2/3: loop=0 时，首个有效任务一定是某行 [bN2, gS1] 的首个 S2 分块
-        info.isFirstS2Loop = ((loop == 0) || (s2Cur == curS2Start_));
-        info.isLastS2Loop = (s2Cur + 1 == curS2End_);
-        info.pairSecond = ((s2Cur - curS2Start_) & 1U) != 0U;
-        info.pairCopyS2Size = info.actSingleLoopS2Size;
-        if (!info.pairSecond && !info.isLastS2Loop) {
-            info.pairCopyS2Size += static_cast<uint32_t>(
-                AttentionCommon::Min(static_cast<uint64_t>(S2_BASE_SIZE), info.actS2Size - info.s2Idx - S2_BASE_SIZE));
-        }
-
-        // V1 softmax 在线状态槽位（accMax ring，mloop % 3）
-        info.softmaxStateSlot = rowStateSlot_;
-
-        // P L1 ring 槽位（loop % 3，同 [bN2,gS1] 不同 S2 块用不同槽，防覆盖）
-        info.pSlot = loop % PRELOAD_TASK_CACHE_SIZE;
-
-#if QFA_SF16_DEBUG_PRINTF
-        AscendC::printf("[Task] loop=%llu b=%u n2=%u gS1=%u s2=%u actS1=%u actS2=%u actM=%u s2Loop=%u "
-                        "vecS1Base=%u actVecS1=%u first=%d last=%d slot=%u pSlot=%u\n",
-                        static_cast<unsigned long long>(loop), info.bIdx, info.n2Idx, info.gS1Idx, info.s2Idx,
-                        static_cast<uint32_t>(info.actS1Size), static_cast<uint32_t>(info.actS2Size), info.actMSize,
-                        info.actSingleLoopS2Size, info.vecS1BaseIdx, info.actVecS1Size,
-                        static_cast<int32_t>(info.isFirstS2Loop), static_cast<int32_t>(info.isLastS2Loop),
-                        info.softmaxStateSlot, info.pSlot);
-#endif
+        info.isFirstS2Loop = (s2Cur == curS2Start_);
+        info.isLastS2Loop = (s2Cur + 1U >= curS2End_);
+        info.rowSlot = mloop_ % PRELOAD_TASK_CACHE_NUM;
+        info.pSlot = loop % PRELOAD_N; // P 的 L1 缓冲共 PRELOAD_N 份、按 loop 轮转复用；覆盖前需等 AIC 发 P_FREE
     }
 
-    // ============================== ExecuteTask：C1/V1/C2/V2 核间流水 ==============================
-    __aicore__ inline void ExecuteTask(uint64_t loop, RunInfoMxfp8SoftmaxFp16 taskRunInfo[PRELOAD_TASK_CACHE_SIZE])
-    {
-        auto& current = taskRunInfo[loop % PRELOAD_TASK_CACHE_SIZE];
-        auto& delayed = taskRunInfo[(loop - PRELOAD_N) % PRELOAD_TASK_CACHE_SIZE];
-        if ASCEND_IS_AIC {
-            ExecutePhase1(current);
-            ExecutePhase2(loop, delayed);
-        } else {
-            ExecutePhase1(current);
-            ExecutePhase2(loop, delayed);
-        }
-    }
-
-    __aicore__ inline void ExecutePhase1(RunInfoMxfp8SoftmaxFp16& info)
-    {
-        if (likely(info.isValid && info.actMSize == S1_BASE_SIZE && info.actSingleLoopS2Size == S2_BASE_SIZE)) {
-            // Specialize full tiles while retaining the general tail path.
-            RunInfoMxfp8SoftmaxFp16 tile = info;
-            tile.actMSize = S1_BASE_SIZE;
-            tile.actMSizeAlign32 = S1_BASE_SIZE;
-            tile.actVecS1Size = S1_SUB_BLOCK_SIZE;
-            tile.actSingleLoopS2Size = S2_BASE_SIZE;
-            tile.actSingleLoopS2SizeAlign = S2_BASE_SIZE;
-            ExecutePhase1Impl(tile);
-        } else {
-            ExecutePhase1Impl(info);
-        }
-    }
-
-    __aicore__ inline void ExecutePhase1Impl(RunInfoMxfp8SoftmaxFp16& runInfo0)
-    {
-        if (runInfo0.isValid) {
-            uint32_t c1v1Loop = CeilDiv(runInfo0.actSingleLoopS2Size, S2_SUB_LOOP_SIZE);
-            for (uint32_t subLoopIdx = 0; subLoopIdx < c1v1Loop; subLoopIdx++) {
-                // Each UB slot is released independently: Fixpipe may fill
-                // the other slot while Vector consumes this one.
-                uint16_t c1v1Flag = subLoopIdx == 0U ? CROSS_CORE_SYNC_C1_V1 : CROSS_CORE_SYNC_C1_V1_SECOND;
-                for (uint32_t subBlockId = 0; subBlockId < 2; subBlockId++) {
-                    if ASCEND_IS_AIC {
-                        // mm1Res UB 槽位空闲（对应 V 核已消费完）
-                        CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(c1v1Flag + subBlockId * 16);
-                        if (subBlockId == 0) {
-                            ComputeMm1(runInfo0, subLoopIdx, subLoopIdx + 1 == c1v1Loop);
-                        }
-                        FixpipeMm1(runInfo0, subLoopIdx, subBlockId); // 单目标搬 [128,128] 给 V(subBlockId)
-                        CrossCoreSetFlag<SYNC_MODE_4, PIPE_FIX>(c1v1Flag + subBlockId * 16);
-                    } else {
-                        if (subBlockId == constInfo_.subBlockIdx) {
-                            CrossCoreWaitFlag<SYNC_MODE_4, PIPE_V>(c1v1Flag);
-                            ComputeVec1(runInfo0, subLoopIdx); // 在线 flash softmax，P/pScale 写 AIC L1
-                            CrossCoreSetFlag<SYNC_MODE_4, PIPE_V>(c1v1Flag);
-                        }
-                    }
-                }
-            }
-            if ASCEND_IS_AIV {
-                // P 就绪（MTE3 通道与 P 数据写入 L1 的搬运管道对齐）
-                CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE3>(CROSS_CORE_SYNC_V1_P_READY);
-            }
-        }
-    }
-
-    __aicore__ inline void ExecutePhase2(uint64_t loop, RunInfoMxfp8SoftmaxFp16& info)
-    {
-        if (likely(info.isValid && info.actMSize == S1_BASE_SIZE && info.actSingleLoopS2Size == S2_BASE_SIZE)) {
-            // Specialize full tiles while retaining the general tail path.
-            RunInfoMxfp8SoftmaxFp16 tile = info;
-            tile.actMSize = S1_BASE_SIZE;
-            tile.actMSizeAlign32 = S1_BASE_SIZE;
-            tile.actVecS1Size = S1_SUB_BLOCK_SIZE;
-            tile.actSingleLoopS2Size = S2_BASE_SIZE;
-            tile.actSingleLoopS2SizeAlign = S2_BASE_SIZE;
-            ExecutePhase2Impl(loop, tile);
-        } else {
-            ExecutePhase2Impl(loop, info);
-        }
-        if (loop >= PRELOAD_N) {
-            info.isValid = false;
-        }
-    }
-
-    __aicore__ inline void ExecutePhase2Impl(uint64_t loop, RunInfoMxfp8SoftmaxFp16& runInfo2)
-    {
-        if (loop >= PRELOAD_N && runInfo2.isValid) {
-            for (uint32_t vCore = 0; vCore < 2; vCore++) {
-                if ASCEND_IS_AIC {
-                    CrossCoreWaitFlag<SYNC_MODE_4, PIPE_MTE1>(CROSS_CORE_SYNC_V1_P_READY + vCore * 16);
-                    CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2 + vCore * 16);
-                    ComputeMm2(runInfo2, vCore); // V_ext[144,128]×P[128,128] → L0C[144,128]
-                    FixpipeMm2(runInfo2, vCore); // 裁 [129,128] 单目标搬给 V(vCore)
-                    CrossCoreSetFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2 + vCore * 16);
-                } else {
-                    if (vCore == constInfo_.subBlockIdx) {
-                        CrossCoreWaitFlag<SYNC_MODE_4, PIPE_V>(CROSS_CORE_SYNC_C2_V2);
-                        ComputeVec2(runInfo2); // 跨 S2 分块 rescale 累积，末块除+cast+输出
-                        if (runInfo2.isLastS2Loop) {
-                            CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE3>(CROSS_CORE_SYNC_C2_V2);
-                        } else {
-                            CrossCoreSetFlag<SYNC_MODE_4, PIPE_V>(CROSS_CORE_SYNC_C2_V2);
-                        }
-                    }
-                }
-            }
-            runInfo2.isValid = false;
-        }
-    }
-
+    // ===== block 层调用（kernel 层一行转发）=====
     __aicore__ inline void ComputeMm1(RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t subLoopIdx, bool isLastSubLoop)
     {
         cubeBlock_.ComputeMm1(runInfo, subLoopIdx, isLastSubLoop);
@@ -578,82 +290,269 @@ public:
 
     __aicore__ inline void ComputeVec1(RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t subLoopIdx)
     {
-#if QFA_SF16_DEBUG_PRINTF
-        AscendC::printf("[V1][AIV%u] loop=%u subLoop=%u slot=%u\n", constInfo_.aivIdx, runInfo.loop, subLoopIdx,
-                        runInfo.softmaxStateSlot);
-#endif
         vectorBlock_.ComputeVec1(runInfo, subLoopIdx);
     }
 
-    __aicore__ inline void ComputeMm2(RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t vCore)
+    __aicore__ inline void ComputeMm2(RunInfoMxfp8SoftmaxFp16& runInfo)
     {
-        cubeBlock_.ComputeMm2(runInfo, vCore);
+        cubeBlock_.ComputeMm2(runInfo);
     }
 
-    __aicore__ inline void FixpipeMm2(RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t vCore)
+    __aicore__ inline void FixpipeMm2(RunInfoMxfp8SoftmaxFp16& runInfo)
     {
-        cubeBlock_.FixpipeMm2(runInfo, vCore);
+        cubeBlock_.FixpipeMm2(runInfo);
     }
 
     __aicore__ inline void ComputeVec2(RunInfoMxfp8SoftmaxFp16& runInfo)
     {
-#if QFA_SF16_DEBUG_PRINTF
-        AscendC::printf("[V2][AIV%u] loop=%u slot=%u\n", constInfo_.aivIdx, runInfo.loop, runInfo.softmaxStateSlot);
-#endif
         vectorBlock_.ComputeVec2(runInfo);
     }
 
-    // ============================== Process 入口 ==============================
+    // ===== Process =====
+    // [superKernel] 所有 AIV 核执行与计算核相同次数的 SyncAll（padding 清零 1 次、LSE 预置 1 次）；AIC 不参与 SyncAll。
+    // 启动核数可能多于本 op 使用核数，metadata 只覆盖 metaAicNum 个 AIC ⇒ hasTask 受 coreNum 与 metaAicNum
+    // 两个上界约束。
     __aicore__ inline void Process()
     {
-        if (constInfo_.aicIdx < constInfo_.coreNum) {
-            if ASCEND_IS_AIV {
-                // 初始释放 mm1Res / mm2Res 槽位，避免首次循环死锁
-                // 注意：CROSS_CORE_SYNC_V1_P_READY 不预置——它是「P/pscale 数据就绪」信号（非槽位释放），
-                // 预置会让 cube Phase 2 在 V1 实际写入 L1 之前就读 PScale（读全零）。
-                // Phase 2 仅在 loop >= PRELOAD_N 时执行，此时对应 Phase 1 已 Set，无需预置。
-                CrossCoreSetFlag<SYNC_MODE_4, PIPE_V>(CROSS_CORE_SYNC_C1_V1);
-                CrossCoreSetFlag<SYNC_MODE_4, PIPE_V>(CROSS_CORE_SYNC_C1_V1_SECOND);
-                CrossCoreSetFlag<SYNC_MODE_4, PIPE_V>(CROSS_CORE_SYNC_C2_V2);
+        // hasTask：aicIdx 同时受 TilingData 启动范围 coreNum 与 metadata 的 metaAicNum 两个上界约束；
+        // false 的核不参与计算，但 AIV 仍需执行同样次数的 SyncAll 并回收 InitTensorsVec 预置的事件；
+        // AIC 的 false 核直接返回。metadata 头非法（含 sectionNum == 0）时整核空跑，不会越界读。
+        const bool metadataValid =
+            (constInfo_.sectionNum >= 1U) && (constInfo_.metaAicNum >= 1U) && (constInfo_.metaAivNum >= 1U);
+        const bool hasTask =
+            metadataValid && (constInfo_.aicIdx < constInfo_.coreNum) && (constInfo_.aicIdx < constInfo_.metaAicNum);
+        if (hasTask) {
+            Prologue();
+        }
+        if ASCEND_IS_AIC {
+            if (hasTask) {
+                cubeBlock_.InitTensors();
+            }
+        } else {
+            vectorBlock_.InitTensorsVec();
+            vectorBlock_.ClearOutputIfPadded(qSeqUsedParser_); // [S1 泛化] 有 padding 才清零
+            if constexpr (K_LSE) {
+                vectorBlock_.InitLseOutputSingleCore(); // [LSE] 初值 0，全量预清零
             }
         }
-
-        for (uint32_t sectionIdx = 0; sectionIdx < sectionNum_; sectionIdx++) {
-            if (constInfo_.aicIdx < constInfo_.coreNum) {
-                if ASCEND_IS_AIC {
-                    cubeBlock_.InitTensors();
-                } else if ASCEND_IS_AIV {
-                    vectorBlock_.InitTensorsVec();
-                    if (sectionIdx == 0U) {
-                        vectorBlock_.ClearOutput();
-                    }
-                }
-                FlashAttention(sectionIdx);
-                if ASCEND_IS_AIC {
-                    cubeBlock_.ReleaseTensors();
-                } else if ASCEND_IS_AIV {
-                    vectorBlock_.ReleaseTensorsVec();
-                }
-            }
-        }
-
-        if (constInfo_.aicIdx < constInfo_.coreNum) {
+        if (!hasTask) {
             if ASCEND_IS_AIC {
-                // Drain the six initial credits from both Vector cores.
-                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C1_V1);
-                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C1_V1 + 16);
-                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C1_V1_SECOND);
-                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C1_V1_SECOND + 16);
-                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2);
-                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2 + 16);
-#if QFA_SF16_DEBUG_PRINTF
-                AscendC::printf("[Process][AIC%u] pipeline done\n", constInfo_.aicIdx);
-#endif
+                return;
+            }
+            vectorBlock_.ReleaseTensorsVec();
+            return;
+        }
+        FlashAttention(0U);
+        if ASCEND_IS_AIC {
+            cubeBlock_.ReleaseTensors();
+        } else {
+            vectorBlock_.ReleaseTensorsVec();
+        }
+        Epilogue();
+    }
+
+    // 三层任务分派：按 metadata 的本核区间跑 (bN2, gS1, s2)
+    __aicore__ inline void FlashAttention(uint32_t sectionIdx)
+    {
+        GetFASectionInfo(sectionIdx);
+
+        RunInfoMxfp8SoftmaxFp16 taskRunInfo[PRELOAD_TASK_CACHE_NUM] = {};
+        uint32_t createdTaskCount = 0;
+        uint32_t executedTaskCount = 0;
+        uint32_t validTaskCount = 0;
+        mloop_ = 0;
+
+        uint32_t bN2Cur = bN2Start_;
+        uint32_t gS1Cur = gS1OStart_;
+        uint32_t s2Cur = s2OStart_;
+        bool shouldDispatchTask = true;
+
+        while (shouldDispatchTask || validTaskCount) {
+            shouldDispatchTask = ShouldDispatchTask(bN2Cur, gS1Cur, s2Cur);
+            if (shouldDispatchTask) {
+                const TaskDealMode taskDealMode = GetTaskDealMode(bN2Cur, gS1Cur, s2Cur);
+                if (taskDealMode == TaskDealMode::CREATE_TASK) {
+                    RunInfoMxfp8SoftmaxFp16& runInfo = taskRunInfo[createdTaskCount % PRELOAD_TASK_CACHE_NUM];
+                    CalcParams(createdTaskCount, bN2Cur, gS1Cur, s2Cur, runInfo);
+                    runInfo.isValid = true;
+                    createdTaskCount++;
+                    validTaskCount++;
+                    UpdateAxisInfo(taskDealMode, bN2Cur, gS1Cur, s2Cur);
+                } else {
+                    // [LSE] 空 KV 批（seqused_kv == 0）：[0, actQ) 行 lse = -inf，padding 行保持 0
+                    //   （由 InitLseOutputSingleCore 预清零保证）。DEAL_ZERO 只在 (gS1Cur==0 && s2Cur==0)
+                    //   返回一次，即每个 (b,n) 只写一次；两个 AIV 只需一个写（值相同，省一半 DMA）。
+                    if ASCEND_IS_AIV {
+                        if constexpr (K_LSE) {
+                            if ((taskDealMode == TaskDealMode::DEAL_ZERO) && (constInfo_.subBlockIdx == 0U)) {
+                                vectorBlock_.WriteLseInf(bN2Cur / constInfo_.realN2Size, bN2Cur % constInfo_.realN2Size,
+                                                         static_cast<uint32_t>(actSeqLensQ_));
+                            }
+                        }
+                    }
+                    UpdateAxisInfo(taskDealMode, bN2Cur, gS1Cur, s2Cur);
+                    continue;
+                }
+            }
+            if (validTaskCount) {
+                ExecuteTask(executedTaskCount, taskRunInfo);
+                executedTaskCount++;
+                if (executedTaskCount > PRELOAD_N) {
+                    validTaskCount--;
+                }
             }
         }
     }
+
+    // C1/V1：AIC 计算 S（QK^T）产出、AIV 消费并写 P
+    __aicore__ inline void ExecutePhase1(RunInfoMxfp8SoftmaxFp16& runInfo0)
+    {
+        if (likely(runInfo0.isValid)) {
+            if ASCEND_IS_AIV {
+                // 写 P 之前等 P 缓冲释放（P 缓冲数 = L1_P_BUFCNT = PRELOAD_N）
+                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_MTE3>(static_cast<uint16_t>(
+                    CROSS_CORE_SYNC_P_FREE + (static_cast<uint32_t>(runInfo0.loop) % L1_P_BUFCNT)));
+            }
+            const uint32_t c1v1Loop = CeilDiv(runInfo0.actSingleLoopS2Size, static_cast<uint32_t>(S2_SUB_LOOP_NUM));
+            for (uint32_t subLoopIdx = 0U; subLoopIdx < c1v1Loop; subLoopIdx++) {
+                // 每个 UB 缓冲独立释放：Fixpipe 填另一缓冲时 Vector 可消费本缓冲，按 S 缓冲分 id
+                const uint16_t c1v1Flag =
+                    static_cast<uint16_t>(CROSS_CORE_SYNC_C1_V1 + (static_cast<uint32_t>(runInfo0.loop) % S_SLOT_NUM));
+                for (uint32_t subBlockId = 0U; subBlockId < AIV_SUBBLOCK_NUM; subBlockId++) {
+                    if ASCEND_IS_AIC {
+                        // S 缓冲空闲（对应 V 核已消费完）
+                        if (subLoopIdx == 0U) {
+                            CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(c1v1Flag + subBlockId * AIV_EVENT_ID_OFFSET);
+                        }
+                        if (subBlockId == 0U) {
+                            ComputeMm1(runInfo0, subLoopIdx, subLoopIdx + 1U == c1v1Loop);
+                        }
+                        FixpipeMm1(runInfo0, subLoopIdx, subBlockId);
+                        if (subLoopIdx + 1U == c1v1Loop) {
+                            CrossCoreSetFlag<SYNC_MODE_4, PIPE_FIX>(c1v1Flag + subBlockId * AIV_EVENT_ID_OFFSET);
+                        }
+                    } else {
+                        if (subBlockId == constInfo_.subBlockIdx) {
+                            // subLoop0 不等不消费，最后一个 subLoop 等一次即消费全部 512 列
+                            if (subLoopIdx + 1U == c1v1Loop) {
+                                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_V>(c1v1Flag);
+                                ComputeVec1(runInfo0, 0U);
+                                CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE3>(
+                                    c1v1Flag); // 释放 S 缓冲前需等 P 的 UB->L1 拷贝完成
+                            }
+                        }
+                    }
+                }
+            }
+            if ASCEND_IS_AIV {
+                // P 就绪：每 task 一次
+                CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE3>(CROSS_CORE_SYNC_V1_P_READY);
+            }
+        }
+    }
+    // C2/V2：AIC 消费 P 产出 pv、AIV 累积 acc
+    __aicore__ inline void ExecutePhase2(uint64_t loop, RunInfoMxfp8SoftmaxFp16& runInfo2)
+    {
+        if (likely(loop >= PRELOAD_N && runInfo2.isValid)) {
+            if ASCEND_IS_AIC {
+                // 等两个 AIV 都把 P 写进 L1
+                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_MTE1>(CROSS_CORE_SYNC_V1_P_READY);
+                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_MTE1>(CROSS_CORE_SYNC_V1_P_READY + AIV_EVENT_ID_OFFSET);
+                ComputeMm2(runInfo2);
+                // P 已全部进 L0A，两个 AIV 的 P 缓冲可覆盖
+                CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(static_cast<uint16_t>(
+                    CROSS_CORE_SYNC_P_FREE + (static_cast<uint32_t>(runInfo2.loop) % L1_P_BUFCNT)));
+                CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(
+                    static_cast<uint16_t>(CROSS_CORE_SYNC_P_FREE +
+                                          (static_cast<uint32_t>(runInfo2.loop) % L1_P_BUFCNT) + AIV_EVENT_ID_OFFSET));
+                // 等两个 AIV 的 pv 缓冲空，再一次性 SplitM 双目标搬出
+                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2);
+                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2 + AIV_EVENT_ID_OFFSET);
+                FixpipeMm2(runInfo2);
+                CrossCoreSetFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2);
+                CrossCoreSetFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2 + AIV_EVENT_ID_OFFSET);
+            } else {
+                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_V>(CROSS_CORE_SYNC_C2_V2);
+                ComputeVec2(runInfo2);
+                CrossCoreSetFlag<SYNC_MODE_4, PIPE_V>(CROSS_CORE_SYNC_C2_V2);
+            }
+            runInfo2.isValid = false;
+        }
+    }
+    __aicore__ inline void ExecuteTask(uint64_t loop, RunInfoMxfp8SoftmaxFp16* taskRunInfo)
+    {
+        const uint32_t loop32 = static_cast<uint32_t>(loop);
+        auto& current = taskRunInfo[loop32 % PRELOAD_TASK_CACHE_NUM];
+        auto& delayed = taskRunInfo[(loop32 - PRELOAD_N) % PRELOAD_TASK_CACHE_NUM];
+        // Phase1（当前）先、Phase2（滞后 2 轮）后：C1 的 mm1(id) 依赖 C2 的 mm2(id-2) 的结果。
+        // C2 每轮装→算→释放，峰值只占 1 个 L0 缓冲，故 C1 与上一 task 的 C2 可部分重叠。
+        ExecutePhase1(current);
+        ExecutePhase2(loop, delayed);
+    }
+
+    __aicore__ inline void Prologue()
+    {
+        if ASCEND_IS_AIC {
+            // P 缓冲初始事件计数（每个 Vector 核一个）
+            for (uint16_t ps = 0U; ps < static_cast<uint16_t>(L1_P_BUFCNT); ++ps) {
+                CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(static_cast<uint16_t>(CROSS_CORE_SYNC_P_FREE + ps));
+                CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(
+                    static_cast<uint16_t>(CROSS_CORE_SYNC_P_FREE + ps + AIV_EVENT_ID_OFFSET));
+            }
+        } else {
+            // 初始释放两个 UB 缓冲（S 的两个 subLoop）与 pv 缓冲
+            CrossCoreSetFlag<SYNC_MODE_4, PIPE_V>(CROSS_CORE_SYNC_C1_V1);
+            CrossCoreSetFlag<SYNC_MODE_4, PIPE_V>(CROSS_CORE_SYNC_C1_V1_SECOND);
+            CrossCoreSetFlag<SYNC_MODE_4, PIPE_V>(CROSS_CORE_SYNC_C2_V2);
+        }
+    }
+
+    __aicore__ inline void Epilogue()
+    {
+        if ASCEND_IS_AIC {
+            // 收回两个 Vector 核的六个初始事件计数
+            CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C1_V1);
+            CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C1_V1 + AIV_EVENT_ID_OFFSET);
+            CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C1_V1_SECOND);
+            CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C1_V1_SECOND + AIV_EVENT_ID_OFFSET);
+            CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2);
+            CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2 + AIV_EVENT_ID_OFFSET);
+        } else {
+            // 收回 P 缓冲的初始事件计数
+            CrossCoreWaitFlag<SYNC_MODE_4, PIPE_MTE3>(CROSS_CORE_SYNC_P_FREE);
+        }
+    }
+
+public:
+    ConstInfo constInfo_;
+    GlobalTensor<uint32_t> metaHeadGm_;
+    GlobalTensor<uint32_t> faMetaDataGm_;
+    uint32_t bN2Start_ = 0;
+    uint32_t gS1OStart_ = 0;
+    uint32_t s2OStart_ = 0;
+    uint32_t bN2End_ = 0;
+    uint32_t gS1OEnd_ = 0;
+    uint32_t s2OEnd_ = 0;
+    uint64_t actSeqLensKv_ = 0;
+    uint64_t actSeqLensQ_ = 0;
+    uint32_t prevBIdx_ = 0;
+    uint32_t prevBN2Idx_ = 0;
+    uint32_t prevGS1Idx_ = 0;
+    uint32_t curS2Start_ = 0;
+    uint32_t curS2End_ = 0;
+    uint32_t mloop_ = 0;
+    ActualSeqLensParser<ActualSeqLensMode::BY_BATCH, int32_t> qSeqUsedParser_;
+    ActualSeqLensParser<ActualSeqLensMode::BY_BATCH, int32_t> kvSeqUsedParser_;
+    CubeBlockType cubeBlock_;
+    VectorBlockType vectorBlock_;
+
+private:
+    const __gm__ QuantFlashAttnTilingData* __restrict tilingData_ = nullptr;
+    __gm__ uint8_t* metadata_ = nullptr;
+
+    __gm__ uint8_t* pScalePtr_ = nullptr;
 };
 
 } // namespace QFA_KERNEL
 
-#endif // QUANT_FLASH_ATTN_KERNEL_MXFP8_SOFTMAX_FP16_H_
+#endif

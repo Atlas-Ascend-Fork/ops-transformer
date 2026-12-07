@@ -350,8 +350,9 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInitMxfp8SoftmaxFp16()
         mBaseSize_ = sOuterFactor;
         s2BaseSize_ = sInnerFactor;
     } else {
-        mBaseSize_ = 256U;
-        s2BaseSize_ = 256U;
+        // arch35（Ascend 950）：S1 基本块 128 行、S2 基本块 512 列
+        mBaseSize_ = MXFP8_SF16_M_BASE_SIZE;
+        s2BaseSize_ = MXFP8_SF16_S2_BASE_SIZE;
     }
     param.mBaseSize = mBaseSize_;
     param.s2BaseSize = s2BaseSize_;

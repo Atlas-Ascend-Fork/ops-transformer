@@ -46,6 +46,22 @@ _PERF_COMMON = {
     "enable_lse": [False],
 }
 
+_PERF_COMMON_G10 = {
+    "B": [1],
+    "N_q": [20],
+    "N_kv": [2],
+    "D": [128],
+    "cu_seqlens_q": [None],
+    "cu_seqlens_kv": [None],
+    "enable_pa": [False],
+    "kv_cache_layout": [None],
+    "block_size": [None],
+    "mask_mode": [0],
+    "q_scale_layout": ["BNSD"],
+    "p_scale": [1.0],
+    "enable_lse": [False],
+}
+
 TEST_PARAMS = {
     "B1_G8_Nq16_Nkv2_D128_SM0_LSE0_Q16384_KVS16384_P256_Perf": {
         **_PERF_COMMON,
@@ -76,6 +92,16 @@ TEST_PARAMS = {
         **_PERF_COMMON,
         "seqused_q": [[4040]],
         "seqused_kv": [[61000]],
+    },
+    "B1_G10_Nq20_Nkv2_D128_SM0_LSE0_Q10240_KVS10240_P1_MFU_Big_Perf": {
+        **_PERF_COMMON_G10,
+        "seqused_q": [[10240]],
+        "seqused_kv": [[10240]],
+    },
+    "B1_G10_Nq20_Nkv2_D128_SM0_LSE0_Q65536_KVS65536_P1_MFU_Huge_Perf": {
+        **_PERF_COMMON_G10,
+        "seqused_q": [[65536]],
+        "seqused_kv": [[65536]],
     },
 }
 
