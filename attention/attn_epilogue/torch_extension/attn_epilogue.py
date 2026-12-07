@@ -137,7 +137,7 @@ def _attn_epilogue_meta(x, woa, wob, descale_woa, descale_wob, rope_sin, rope_co
 
 
 @impl(get_as_library(), "attn_epilogue", "PrivateUse1")
-def attn_epilogue(
+def _attn_epilogue_npu(
     x: torch.Tensor,
     woa: torch.Tensor,
     wob: torch.Tensor,
@@ -146,13 +146,7 @@ def attn_epilogue(
     rope_sin: torch.Tensor,
     rope_cos: torch.Tensor,
 ) -> torch.Tensor:
-    """Project BF16 [T, NG*8, 512] to [T, 5120] using prequantized ND/NZ weights.
-
-    The caller supplies contiguous tensors on one NPU with the shapes/dtypes
-    documented in README.  The entry validates the rank, shape and dtype of the
-    weights and scales (metadata only); device, stride and private-format scans
-    remain the caller's responsibility.
-    """
+    """NPU implementation; reached through the dispatcher, see ``attn_epilogue``."""
     from .op_dsl.attn_epilogue import (
         DIM,
         F,
@@ -190,3 +184,31 @@ def attn_epilogue(
             out,
         )
         return out[:t]
+
+
+def attn_epilogue(
+    x: torch.Tensor,
+    woa: torch.Tensor,
+    wob: torch.Tensor,
+    descale_woa: torch.Tensor,
+    descale_wob: torch.Tensor,
+    rope_sin: torch.Tensor,
+    rope_cos: torch.Tensor,
+) -> torch.Tensor:
+    """Project BF16 [T, NG*8, 512] to [T, 5120] using prequantized ND/NZ weights.
+
+    The caller supplies contiguous tensors on one NPU with the shapes/dtypes
+    documented in README.  The entry validates the effective activation dimensions
+    and the dtype, rank, and shape of the weights and scales (metadata only).  It
+    does not scan device, stride, contiguity, or private format; the dtype, stride,
+    and format of ``x``, ``woa``, and ``wob`` are enforced by the kernel-side
+    argument checks, which raise on invalid input.
+
+    The call goes through ``torch.ops`` on purpose: Dynamo treats the dispatcher
+    op as an opaque custom op and uses the Meta implementation for tracing, so
+    ``torch.compile`` does not trace the host-side stream queries of the NPU
+    implementation.
+    """
+    return torch.ops.cann_ops_transformer.attn_epilogue(
+        x, woa, wob, descale_woa, descale_wob, rope_sin, rope_cos
+    )

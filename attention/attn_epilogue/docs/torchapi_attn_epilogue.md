@@ -76,8 +76,8 @@ cann_ops_transformer.attn_epilogue(
 | x | Tensor | 必选 | 待投影的 attention 输出激活。inverse RoPE 仅作用于每个 head 的后 64 维。数据格式为 ND。 | bfloat16 | (T, NG*8, 512) |
 | woa | Tensor | 必选 | 第一级 WoA 权重。ND 权重对应 shape 为 (NG, 1024, 4096)，私有 NZ 权重对应逻辑 shape 为 (NG, 4096, 1024)。 | float8_e4m3fn | 见描述 |
 | wob | Tensor | 必选 | 第二级 WoB 权重。ND 权重对应 shape 为 (5120, NG*1024)，私有 NZ 权重对应逻辑 shape 为 (NG*1024, 5120)。 | float8_e4m3fn | 见描述 |
-| descale_woa | Tensor | 必选 | 第一级权重 MX scale，始终为 ND。ND 权重时为 (NG, 1024, 64, 2)，NZ 权重时为 (NG, 64, 1024, 2)。 | float8_e8m0fnu | 见描述 |
-| descale_wob | Tensor | 必选 | 第二级权重 MX scale，始终为 ND。ND 权重时为 (5120, NG*16, 2)，NZ 权重时为 (NG*16, 5120, 2)。 | float8_e8m0fnu | 见描述 |
+| descale_woa | Tensor | 必选 | 第一级权重MX scale，始终为ND。ND权重时为(NG, 1024, 64, 2)，NZ权重时为(NG, 64, 1024, 2)。轴序必须与对应权重的布局一致，详见[约束说明](#约束说明)。 | float8_e8m0fnu | 见描述 |
+| descale_wob | Tensor | 必选 | 第二级权重MX scale，始终为ND。ND权重时为(5120, NG*16, 2)，NZ权重时为(NG*16, 5120, 2)。轴序必须与对应权重的布局一致，详见[约束说明](#约束说明)。 | float8_e8m0fnu | 见描述 |
 | rope_sin | Tensor | 必选 | inverse RoPE 的 sin 表，按 `[s0,s0,s1,s1,...]` 重复。数据格式为 ND。 | float32 | (T, 64) |
 | rope_cos | Tensor | 必选 | inverse RoPE 的 cos 表，按 `[c0,c0,c1,c1,...]` 重复。数据格式为 ND。 | float32 | (T, 64) |
 
@@ -85,7 +85,7 @@ cann_ops_transformer.attn_epilogue(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| out | Tensor | 必选 | 输出投影结果。普通执行返回具有独立存储的 Tensor。数据格式为 ND。 | bfloat16 | (T, 5120) |
+| out | Tensor | 必选 | 输出投影结果，数据格式为ND。返回值是内部输出缓冲`out[:T]`的切片：底层按完整Cube tile对齐分配`ceil(T/base_m)*base_m`行，不是独立的T行存储。需要跨回放保留结果时，先执行`out.clone()`。 | bfloat16 | (T, 5120) |
 
 ## 约束说明
 
@@ -94,8 +94,10 @@ cann_ops_transformer.attn_epilogue(
 - `T >= 1`，`NG` 仅支持 1、2、8。
 - 所有输入须连续、位于同一 NPU，并符合参数表中的 shape、dtype；两级权重可以分别选择 ND/NZ，scale 始终为 ND。
 - NZ 指通过 `torch_npu.npu_format_cast(weight_kn,29)` 生成的私有张量，保留逻辑 `(K,N)` 轴；不是显式增加打包维度的普通 ND 张量。
-- 接口仅检查激活的有效维度，用权重逻辑轴识别布局，不逐项扫描张量的 dtype、device、stride 或私有格式。调用方应在加载权重时保证这些契约，不能依赖接口发现全部错误输入。
+- 入口校验激活的有效维度，按权重逻辑轴识别布局，并校验权重和scale的dtype、秩和shape；不逐项扫描device、stride、连续性和私有格式。`x`、`woa`、`wob`的dtype、stride和格式由kernel侧的参数校验拦截，非法输入会抛错；scale在入口之后按uint8字节重解释，不再检查字节内容。
 - 若从 uint8 文件加载 scale，使用 `.view(torch.float8_e8m0fnu)` 恢复位模式，不能做数值转换。
+- ND与NZ两种轴序的scale numel相同，只做`.view`不会报错。通过本接口调用时，入口按权重布局校验scale的dtype、秩和shape，轴序错配会抛出`ValueError`。若绕过本接口直接调用kernel实现，kernel会按错误的字节序读取scale且不会拒绝，可能触发507018（aicpu abnormal）或core dump。
+- `x`须为有限值且不能过大。`|x|`过大时两级Matmul的结果会超出BF16表示范围，`x`接近BF16最大值时inverse RoPE的中间结果还会溢出。这些情况下输出不保证正确，且可能是有限值或全0，而不是NaN/Inf，不能依赖NaN/Inf检查来发现。实测权重在`[-2, 2]`、scale为1时，`|x| <= 1e34`与原生链路逐bit一致，`|x| = 1e35`起出现偏差。
 - 图回放的输出缓冲遵循后端的静态复用语义；跨回放保留结果时，先用 `out.clone()` 保存。
 - 当前提供前向实现，不提供反向。
 
@@ -167,3 +169,5 @@ cann_ops_transformer.attn_epilogue(
     ```
 
     使用私有 NZ 权重作为调用实参时，需设置 `clone_input=False`，保持 NZ 权重的存储地址不变；替换权重存储后重新建图。
+
+    接口函数`attn_epilogue`经`torch.ops.cann_ops_transformer.attn_epilogue`分发，可以直接写在被编译的`forward`中；Dynamo将其作为自定义算子处理，不会跟踪NPU实现中的host侧逻辑。

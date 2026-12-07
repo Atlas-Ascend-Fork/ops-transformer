@@ -33,13 +33,13 @@
 
     inverse RoPE 仅处理每个 head 的最后 64 维，前 448 维保持原值；尾部按相邻元素配对，在 FP32 中计算 `even' = even * cos + odd * sin`、`odd' = odd * cos - even * sin`，再舍入为 BF16。sin/cos 表按 `[s0,s0,s1,s1,...]` 重复。NG 表示本算子处理的本地分组数，算子只计算这些分组的输出投影，不执行跨卡通信或结果聚合。
 
-    支持任意 $T \ge 1$，受设备内存限制。普通执行返回具有独立存储的 BF16 `[T,5120]` 输出。
+    支持任意 $T \ge 1$，受设备内存限制。普通执行返回BF16 `[T,5120]`输出，它是按完整tile对齐的内部输出缓冲的切片（`out[:T]`），不是独立的T行存储。
 
 - 实现说明：
 
     MM1 在 FP32 中累加，并在 QuantY 前先舍入为 BF16。FP32 tile 通过 Fixpipe 直接交付配对 AIV，省去 BF16 中间 Y 的 GM 缓冲。内部只保留 Aq、A-scale、Yq、Y-scale 四个字节工作区。
 
-    实现使用 DSL 0.8 的显式 layout、RingBuffer 和 copy_options，并显式开启 MX Matmul。构造接口的 layout/shape 差异在导入时识别一次，不在 forward 中反复检查。Fixpipe 按完整 tile 的两个半帧交付 AIV，每个 AIV 独立裁剪有效行；空分片仍消费接收槽，完成所有权交接，但不写入 GM。尾块不依赖按 T 或平台枚举的配置。
+    实现使用DSL 0.8的显式layout、RingBuffer和copy_options，并显式开启MX Matmul。编译产物和tiling按(t, ng, layout, m, block_num)缓存一次，后续调用直接复用。Fixpipe按完整tile的两个半帧交付AIV，每个AIV独立裁剪有效行；空分片仍消费接收槽，完成所有权交接，但不写入GM。尾块不依赖按T或平台枚举的配置。
 
     MM2 经 Fixpipe 按完整 `(base_m, base_n)` tile 写出 `out`，因此输出缓冲和四个工作区的行数按 `ceil(T/base_m)*base_m` 对齐；T 为 base_m 整数倍时与 16 行对齐一致，额外开销不足一个 tile。
 
@@ -54,8 +54,8 @@
 | x | 输入 | 待投影的 attention 输出激活，shape 为 `[T,NG*8,512]`。inverse RoPE 仅作用于每个 head 的后 64 维。 | BFLOAT16 | ND |
 | woa | 输入 | 第一级 WoA 权重，ND 逻辑 shape 为 `[NG,1024,4096]`，NZ 逻辑 shape 为 `[NG,4096,1024]`。 | FLOAT8_E4M3FN | ND、私有NZ |
 | wob | 输入 | 第二级 WoB 权重，ND 逻辑 shape 为 `[5120,NG*1024]`，NZ 逻辑 shape 为 `[NG*1024,5120]`。 | FLOAT8_E4M3FN | ND、私有NZ |
-| descale_woa | 输入 | 第一级权重 MX scale，始终为 ND；ND 权重时为 `[NG,1024,64,2]`，NZ 权重时为 `[NG,64,1024,2]`。 | FLOAT8_E8M0FNU | ND |
-| descale_wob | 输入 | 第二级权重 MX scale，始终为 ND；ND 权重时为 `[5120,NG*16,2]`，NZ 权重时为 `[NG*16,5120,2]`。 | FLOAT8_E8M0FNU | ND |
+| descale_woa | 输入 | 第一级权重MX scale，始终为ND；ND权重时为`[NG,1024,64,2]`，NZ权重时为`[NG,64,1024,2]`。轴序必须与对应权重的布局一致，详见[约束说明](#约束说明)。 | FLOAT8_E8M0FNU | ND |
+| descale_wob | 输入 | 第二级权重MX scale，始终为ND；ND权重时为`[5120,NG*16,2]`，NZ权重时为`[NG*16,5120,2]`。轴序必须与对应权重的布局一致，详见[约束说明](#约束说明)。 | FLOAT8_E8M0FNU | ND |
 | rope_sin | 输入 | inverse RoPE 的 sin 表，shape 为 `[T,64]`，按 `[s0,s0,s1,s1,...]` 重复。 | FLOAT32 | ND |
 | rope_cos | 输入 | inverse RoPE 的 cos 表，shape 为 `[T,64]`，按 `[c0,c0,c1,c1,...]` 重复。 | FLOAT32 | ND |
 | out | 输出 | 输出投影结果，shape 为 `[T,5120]`。 | BFLOAT16 | ND |
@@ -74,7 +74,7 @@
 - `T` 不是 `base_m` 整数倍时，输出缓冲和工作区按完整 Cube tile 对齐，多占不足一个 tile 的行（最多 255 行）；返回值仍为 `[T,5120]`。
 - 所有输入须连续、位于同一 NPU，并符合参数表中的 shape、dtype；两级权重可以分别选择 ND/NZ，scale 始终为 ND。
 - NZ 指通过 `torch_npu.npu_format_cast(weight_kn,29)` 生成的私有张量，保留逻辑 `(K,N)` 轴；不是显式增加打包维度的普通 ND 张量。
-- 入口校验权重与scale的dtype、维数和shape（规则见[入口校验](#入口校验)）；device、stride、连续性和私有格式本身不扫描，调用方应在加载权重时保证这部分契约。
+- 入口校验激活的有效维度以及权重与scale的dtype、维数和shape（规则见[入口校验](#入口校验)）。入口不逐项扫描device、stride、连续性和私有格式；`x`、`woa`、`wob`的dtype、stride和格式由kernel侧的参数校验拦截，非法输入会抛错。
 - 若从 uint8 文件加载 scale，使用 `.view(torch.float8_e8m0fnu)` 恢复位模式，不能做数值转换。
 - `x`须为有限值且不能过大。`|x|`过大时两级Matmul的结果会超出BF16表示范围，`x`接近BF16最大值时inverse RoPE的中间结果还会溢出；这些情况下输出为未定义行为，不保证正确性，且输出可能是有限值或全0而不是NaN/Inf，不能依赖NaN/Inf检查来发现。实测权重在`[-2, 2]`、scale为1时，`|x| <= 1e34`与原生链路逐bit一致，`|x| = 1e35`起出现偏差。
 - 当前提供前向实现，不提供反向。
@@ -90,7 +90,7 @@
 | descale_woa | 必须为FLOAT8_E8M0FNU、4维，ND权重时为`[NG,1024,64,2]`，NZ权重时为`[NG,64,1024,2]` | dtype=bool/int8与E8M0同为1字节，会被`.view(uint8)`静默接受；NZ轴序的scale配ND权重时shape相同、字节顺序不同 |
 | descale_wob | 必须为FLOAT8_E8M0FNU、3维，ND权重时为`[5120,NG*16,2]`，NZ权重时为`[NG*16,5120,2]` | 同上 |
 
-dtype不符抛`TypeError`，维数或shape不符抛`ValueError`，错误信息带参数名与期望/实际shape。Meta与PrivateUse1共用同一校验函数，因此`torch.compile`追踪阶段同样会拒绝这些输入。
+dtype不符抛`TypeError`，维数或shape不符抛`ValueError`，错误信息带参数名与期望/实际shape。ND与NZ两种轴序的scale numel相同，只做`.view`不会报错。若绕过本接口直接调用kernel实现，kernel会按错误的字节序读取scale且不会拒绝，可能触发507018（aicpu abnormal）或core dump。Meta与PrivateUse1共用同一校验函数，因此`torch.compile`追踪阶段同样会拒绝这些输入。
 
 ```python
 # 合法：NZ权重配NZ轴序的scale；非法：NZ权重配ND轴序的scale
@@ -104,7 +104,7 @@ attn_epilogue(x, wa_nz, wb_nz, sa_nd, sb_kn, sin, cos)          # ValueError: de
 | 调用方式 | 样例代码 | 说明 |
 | :--- | :--- | :--- |
 | PyTorch API | - | 通过[torchapi_attn_epilogue.md](docs/torchapi_attn_epilogue.md)接口调用AttnEpilogue算子，支持单算子与`torch.compile`（`npugraph_ex`）图模式，含完整接口原型、参数、返回值与调用示例。 |
-| DSL 直接调用 | [attn_epilogue.py](op_dsl/attn_epilogue.py) | 将 `attention/attn_epilogue/op_dsl` 加入 `PYTHONPATH` 后，通过 `from attn_epilogue import attn_epilogue` 调用 DSL 实现。 |
+| DSL直接调用 | [torch_extension/attn_epilogue.py](torch_extension/attn_epilogue.py) | 不安装Torch扩展包时，按 [test_attn_epilogue_dsl.py](tests/pytest/test_attn_epilogue_dsl.py)中`_torch_extension_module()`的方式按路径加载仓内适配器，得到`attn_epilogue`入口。[op_dsl/attn_epilogue.py](op_dsl/attn_epilogue.py)中的`AttnEpilogueKernel`是kernel实现，需要调用方准备scratch buffer，不提供可直接调用的Python函数。 |
 
 ### ND 权重预转换为私有 NZ
 
@@ -131,7 +131,7 @@ out = attn_epilogue(x, wa_nz, wb_nz,
 
 ### 图模式调用
 
-支持 `torch.npu.NPUGraph`，也支持 `torch.compile` 的 `npugraph_ex` 后端。模型中建议将量化权重及 scale 注册为固定的 buffer，保留其私有 NZ 存储：
+支持`torch.npu.NPUGraph`，也支持`torch.compile`的`npugraph_ex`后端。入口`attn_epilogue`经`torch.ops.cann_ops_transformer.attn_epilogue`分发，可以直接写在被编译的`forward`中，`torch.compile`将其作为自定义算子处理。模型中建议将量化权重及scale注册为固定的buffer，保留其私有NZ存储：
 
 ```python
 class Projection(torch.nn.Module):
