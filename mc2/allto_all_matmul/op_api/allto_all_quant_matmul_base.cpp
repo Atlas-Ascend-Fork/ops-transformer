@@ -8,9 +8,12 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <vector>
+
 #include "allto_all_quant_matmul_base.h"
 
 #include "acl/acl.h"
+#include "base/err_msg.h"
 #include "mc2_log_compat.h"
 #include "aclnnInner_allto_all_matmul.h"
 #include "aclnn_kernels/common/op_error_check.h"
@@ -233,6 +236,24 @@ static const std::initializer_list<op::DataType> SCALE_DTYPE_SUPPORT_LIST = {op:
 // 根据API定义，列出allto_all_quant_matmul量化输出Output所能支持的所有dtype(A2)
 static const std::initializer_list<op::DataType> OUTPUT_DTYPE_SUPPORT_LIST = {op::DataType::DT_FLOAT16,
                                                                               op::DataType::DT_BF16};
+
+// 校验A2量化模式取值范围：A2仅支持左矩阵perToken量化（x1QuantMode=3或7），右矩阵perChannel量化
+// （x2QuantMode=2），其它取值（如mx量化x1QuantMode=6）A2不支持，避免静默按动态量化执行。
+// 该校验只依赖标量参数，需在创建executor与int4预处理之前调用，避免失败路径泄漏executor。
+static bool CheckA2QuantModeRange(int64_t x1QuantMode, int64_t x2QuantMode)
+{
+    if ((x1QuantMode != static_cast<int64_t>(QuantModeType::PERTOKEN_QUANT) &&
+         x1QuantMode != static_cast<int64_t>(QuantModeType::DYN_PERTOKEN_QUANT)) ||
+        x2QuantMode != static_cast<int64_t>(QuantModeType::PERCHANNEL_QUANT)) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+            "aclnnAlltoAllQuantMatmul", "x1QuantMode/x2QuantMode",
+            (std::to_string(x1QuantMode) + "/" + std::to_string(x2QuantMode)).c_str(),
+            "On Atlas A2, x1QuantMode supports only 3 or 7, and x2QuantMode supports only 2; "
+            "other values are not supported on this platform.");
+        return false;
+    }
+    return true;
+}
 
 // 校验所有输入的参数类型是否正确
 static bool CheckAllDtypesValid(const aclTensor* x1, const aclTensor* x2, int64_t x1QuantMode,
@@ -639,6 +660,17 @@ extern "C" aclnnStatus aclnnAlltoAllQuantMatmulBaseGetWorkspaceSize(
     int64_t groupSize, bool transposeX1, bool transposeX2, const aclTensor* output,
     const aclTensor* alltoAllOutOptional, uint64_t* workspaceSize, aclOpExecutor** executor)
 {
+    // Atlas A3(910_93) 不支持量化 AlltoAllMatmul 接口：该平台 soc 不是 ASCEND910B，arch 也不是
+    // DAV_3510/DAV_9201，若不显式拒绝会跳过全部 dtype 与量化模式校验，并可能落到 A3 非量化
+    // tiling 上按非量化语义执行。该拒绝只依赖平台信息，需先于任何 tensor 校验，避免用户先收到
+    // x2 自身的参数错误。
+    if (GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910_93) {
+        const char* reason = "Interface aclnnAlltoAllQuantMatmul is not supported on Atlas A3 (Ascend910_93).";
+        REPORT_PREDEFINED_ERR_MSG("EZ1009", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{"aclnnAlltoAllQuantMatmul", reason}));
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_PARAM_INVALID, "%s.", reason);
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     // 处理非连续Tensor，目前只有支持转置的x2涉及该处理
     aclnnStatus checkX2Ret = CheckX2Valid("allto_all_quant_matmul", x2);
     CHECK_RET(checkX2Ret == ACLNN_SUCCESS, checkX2Ret); // 先检查x2是否合法，避免非法操作
@@ -663,11 +695,17 @@ extern "C" aclnnStatus aclnnAlltoAllQuantMatmulBaseGetWorkspaceSize(
                     transX2->GetViewShape().GetDim(1));
         }
     } else {
-        // 对于 A2 和 A3，非连续则报错
+        // 对于 A2，非连续则报错
         OP_API_CHECK(!MC2Aclnn::IsTensorContiguous(x2), {
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("aclnnAlltoAllQuantMatmul", "x2", "x2 must be contiguous");
             return ACLNN_ERR_PARAM_INVALID;
         });
+    }
+    // A2量化模式范围只依赖标量参数，需在创建executor与int4预处理之前校验，避免失败路径泄漏executor。
+    // 先校验必需入参非空，保持组合非法入参时原有的空指针报错优先级。
+    if (GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910B) {
+        CHECK_RET(CheckNotNull(x1, transX2, x1ScaleOptional, x2Scale, output, x1QuantMode), ACLNN_ERR_PARAM_NULLPTR);
+        CHECK_RET(CheckA2QuantModeRange(x1QuantMode, x2QuantMode), ACLNN_ERR_PARAM_INVALID);
     }
     // 只在DAV_2201架构上对x1和x2进行int32到int4的转换预处理
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_2201 && executor != nullptr) {

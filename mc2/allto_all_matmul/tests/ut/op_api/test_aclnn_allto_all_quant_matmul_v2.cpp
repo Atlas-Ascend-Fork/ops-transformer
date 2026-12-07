@@ -5620,6 +5620,9 @@ static void TestQuantV2OneParamCase(const AlltoAllQuantMatmulV2AclnnTestParam& p
         OUTPUT(output, alltoallout));
     aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace_size, executor);
     if (retStatus == ACLNN_SUCCESS) {
+        // 本 UT 无真实 HCCL 通信域，合法模式通过第一段参数校验后，NNopbase inner 在
+        // GetWorkspaceSize 阶段会返回 361001(ACLNN_ERR_RUNTIME_ERROR)；此处只验证
+        // 合法模式未被参数校验误拒（非 161002），端到端合法边界由 arch22 ST 覆盖。
         EXPECT_NE(aclRet, ACLNN_ERR_PARAM_INVALID);
     } else {
         EXPECT_EQ(aclRet, retStatus);
@@ -5777,5 +5780,130 @@ TEST_F(TestAclnnAlltoAllQuantMatmulV2A6, KCDynQuant_v2_cases_params_a6)
         for (size_t idx = 0; idx < numCases; idx += 1) {
             TestQuantV2OneParamCase(KCDynQuant_v2_cases_params_a6[idx]);
         }
+    }
+}
+
+// A2（Atlas A2 910B）量化模式范围校验：A2 仅支持 x1QuantMode∈{3,7}、x2QuantMode=2，
+// 越界取值（如 mx 量化的 6）必须在第一段返回 161002，不能静默按 A16 动态量化执行。
+class TestAclnnAlltoAllQuantMatmulV2A2 : public testing::Test {
+protected:
+    static void SetUpTestCase()
+    {
+        // ASCEND910B 对应的 arch 即 DAV_2201；SetPlatformSocVersion 会把 arch override 重置为
+        // DAV_RESV，真实生效平台为 soc=910B、arch=DAV_2201。
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+        cout << "TestAclnnAlltoAllQuantMatmulV2A2 SetUp" << endl;
+    }
+
+    static void TearDownTestCase()
+    {
+        // 恢复默认 910B 平台，避免影响同文件其它 fixture
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+        cout << "TestAclnnAlltoAllQuantMatmulV2A2 TearDown" << endl;
+    }
+};
+
+// A2 用例公共参数：A16W8（x1 FP16、x2 INT8、x2Scale FP32、output FP16），x1ScaleOptional 不传
+static AlltoAllQuantMatmulV2AclnnTestParam MakeA2QuantModeCase(const string& caseName, int64_t x1QuantMode,
+                                                               int64_t x2QuantMode, aclnnStatus expectStatus,
+                                                               const char* commMode = "aiv")
+{
+    return {caseName,
+            2,
+            x1QuantMode,
+            x2QuantMode,
+            {32, 64},
+            {128, 64},
+            {64},
+            {},
+            {64},
+            {16, 64},
+            {16, 128},
+            ACL_FLOAT16,
+            ACL_INT8,
+            ACL_FLOAT16,
+            ACL_FLOAT,
+            ACL_FLOAT,
+            ACL_FLOAT16,
+            ACL_FLOAT16,
+            ACL_FORMAT_ND,
+            ACL_FORMAT_ND,
+            ACL_FORMAT_ND,
+            ACL_FORMAT_ND,
+            ACL_FORMAT_ND,
+            ACL_FORMAT_ND,
+            ACL_FORMAT_ND,
+            2,
+            0,
+            {-2, -1},
+            "ut_test_allto_all_quant_matmul",
+            commMode,
+            false,
+            false,
+            expectStatus};
+}
+
+static AlltoAllQuantMatmulV2AclnnTestParam A2QuantModeRange_v2_cases_params[] = {
+    // 合法对照：A2 支持 perToken 量化（3）与 perToken 动态量化（7），右矩阵 perChannel（2）
+    MakeA2QuantModeCase("AAQMMV2_A2_mode3_succ", 3, 2, ACLNN_SUCCESS),
+    MakeA2QuantModeCase("AAQMMV2_A2_mode7_succ", 7, 2, ACLNN_SUCCESS),
+    // 缺陷回归：A2 不支持的 x1QuantMode 越界取值必须在第一段返回 161002
+    MakeA2QuantModeCase("AAQMMV2_A2_mode6_mx_invalid", 6, 2, ACLNN_ERR_PARAM_INVALID),
+    MakeA2QuantModeCase("AAQMMV2_A2_mode0_invalid", 0, 2, ACLNN_ERR_PARAM_INVALID),
+    MakeA2QuantModeCase("AAQMMV2_A2_mode1_invalid", 1, 2, ACLNN_ERR_PARAM_INVALID),
+    MakeA2QuantModeCase("AAQMMV2_A2_mode2_invalid", 2, 2, ACLNN_ERR_PARAM_INVALID),
+    MakeA2QuantModeCase("AAQMMV2_A2_mode4_invalid", 4, 2, ACLNN_ERR_PARAM_INVALID),
+    MakeA2QuantModeCase("AAQMMV2_A2_mode5_invalid", 5, 2, ACLNN_ERR_PARAM_INVALID),
+    MakeA2QuantModeCase("AAQMMV2_A2_mode8_hif4_invalid", 8, 2, ACLNN_ERR_PARAM_INVALID),
+    MakeA2QuantModeCase("AAQMMV2_A2_mode_neg1_invalid", -1, 2, ACLNN_ERR_PARAM_INVALID),
+    // 缺陷回归：x2QuantMode 仅支持 perChannel（2），其它取值同样返回 161002
+    MakeA2QuantModeCase("AAQMMV2_A2_x2mode0_invalid", 3, 0, ACLNN_ERR_PARAM_INVALID),
+    MakeA2QuantModeCase("AAQMMV2_A2_x2mode1_invalid", 3, 1, ACLNN_ERR_PARAM_INVALID),
+    MakeA2QuantModeCase("AAQMMV2_A2_x2mode3_invalid", 3, 3, ACLNN_ERR_PARAM_INVALID),
+    MakeA2QuantModeCase("AAQMMV2_A2_x2mode6_invalid", 3, 6, ACLNN_ERR_PARAM_INVALID),
+    MakeA2QuantModeCase("AAQMMV2_A2_mx_pair_invalid", 6, 6, ACLNN_ERR_PARAM_INVALID)};
+
+// A2 量化模式范围校验分两层验证：
+// 1) 本 UT：合法模式(3/7 + 2)不得被第一段参数校验拒绝(非 161002)，越界模式必须返回 161002；
+// 2) arch22 ST（tests/st/aclnnAlltoAllQuantMatmul）：真实通信域下端到端验证 3/7 + 2 仍能执行成功。
+TEST_F(TestAclnnAlltoAllQuantMatmulV2A2, A2QuantModeRange_v2_cases_params)
+{
+    uint64_t numCases = sizeof(A2QuantModeRange_v2_cases_params) / sizeof(A2QuantModeRange_v2_cases_params[0]);
+    for (size_t idx = 0; idx < numCases; idx += 1) {
+        TestQuantV2OneParamCase(A2QuantModeRange_v2_cases_params[idx]);
+    }
+}
+
+// A3（Atlas A3 910_93）不支持量化 AlltoAllMatmul 接口：资料标注 A3 不支持，且该平台会同时
+// 跳过 A2 与 A5/A6 的 dtype/量化模式校验，必须在第一段显式返回 161002。
+class TestAclnnAlltoAllQuantMatmulV2A3 : public testing::Test {
+protected:
+    static void SetUpTestCase()
+    {
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND910_93);
+        cout << "TestAclnnAlltoAllQuantMatmulV2A3 SetUp" << endl;
+    }
+
+    static void TearDownTestCase()
+    {
+        // 恢复默认 910B 平台，避免影响同文件其它 fixture
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+        cout << "TestAclnnAlltoAllQuantMatmulV2A3 TearDown" << endl;
+    }
+};
+
+static AlltoAllQuantMatmulV2AclnnTestParam A3QuantModeRange_v2_cases_params[] = {
+    // A3 上任何量化模式都应第一段拒绝，包括 A2 合法的 3/2 与 950 合法的 mx 6/6。
+    // commMode 必须使用 A3 合法值 ai_cpu：若用 aiv，即使删除新增 A3 拒绝，下游 commMode 校验
+    // 也会返回同一个 161002，用例将无法发现目标实现失效。
+    MakeA2QuantModeCase("AAQMMV2_A3_mode3_rejected", 3, 2, ACLNN_ERR_PARAM_INVALID, "ai_cpu"),
+    MakeA2QuantModeCase("AAQMMV2_A3_mode7_rejected", 7, 2, ACLNN_ERR_PARAM_INVALID, "ai_cpu"),
+    MakeA2QuantModeCase("AAQMMV2_A3_mx_pair_rejected", 6, 6, ACLNN_ERR_PARAM_INVALID, "ai_cpu")};
+
+TEST_F(TestAclnnAlltoAllQuantMatmulV2A3, A3QuantModeRange_v2_cases_params)
+{
+    uint64_t numCases = sizeof(A3QuantModeRange_v2_cases_params) / sizeof(A3QuantModeRange_v2_cases_params[0]);
+    for (size_t idx = 0; idx < numCases; idx += 1) {
+        TestQuantV2OneParamCase(A3QuantModeRange_v2_cases_params[idx]);
     }
 }

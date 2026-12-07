@@ -26,12 +26,10 @@ extern "C" aclnnStatus aclnnAlltoAllQuantMatmulGetWorkspaceSize(
 {
     OP_LOGD("aclnnAlltoAllQuantMatmulGetWorkspaceSize start");
 
+    // A3(910_93) 不在量化 AlltoAllMatmul 支持范围内，已在 Base 入口第一段直接拒绝（161002），
+    // 这里不再为 A3 选择 commMode，避免与 Base 的拒绝口径不一致。
     auto npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
-    auto socVersion = op::GetCurrentPlatformInfo().GetSocVersion();
-    const char* commMode = (npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201 ||
-                            socVersion == op::SocVersion::ASCEND910_93) ?
-                               "ai_cpu" :
-                               "aiv";
+    const char* commMode = (npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201) ? "ai_cpu" : "aiv";
 
     return aclnnAlltoAllQuantMatmulBaseGetWorkspaceSize(
         x1, x2, biasOptional, x1ScaleOptional, x2Scale, commScaleOptional, x1OffsetOptional, x2OffsetOptional, group,
