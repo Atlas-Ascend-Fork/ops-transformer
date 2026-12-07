@@ -58,8 +58,6 @@ private:
     uint32_t rankId_{0};
     uint32_t numRanks_{0};
     uint32_t channelsPerRank_{1};
-    uint32_t ranksPerMachine_{0};
-    uint32_t ranksPerSupernode_{0};
 
     AscendC::TBuf<> hcommBuf_;
     AscendC::TBuf<> hcommBatchBuf_;
@@ -79,8 +77,6 @@ __aicore__ inline void EngramFetchWaitArch35::Init(GM_ADDR commContext, GM_ADDR 
     if (channelsPerRank_ == 0U) {
         channelsPerRank_ = 1U;
     }
-    ranksPerMachine_ = ctxPtr_->ranksPerMachine;
-    ranksPerSupernode_ = ctxPtr_->ranksPerSupernode;
 
     tpipe_->InitBuffer(hcommBuf_, Mc2Kernel::HCOMM_INIT_SIZE);
     AscendC::LocalTensor<uint8_t> hcommTensor = hcommBuf_.Get<uint8_t>();
@@ -92,16 +88,24 @@ __aicore__ inline void EngramFetchWaitArch35::Process()
 {
     if ASCEND_IS_AIV {
         uint32_t totalBlocks = AscendC::GetBlockNum();
-        if (ranksPerMachine_ != 0U) {
-            uint32_t channelTotal =
-                ranksPerSupernode_ + numRanks_ / ranksPerMachine_ - ranksPerSupernode_ / ranksPerMachine_;
-            for (uint32_t idx = aivId_; idx < channelTotal; idx += totalBlocks) {
-                uint64_t handle = ctxPtr_->hcommHandle[idx];
-                if (handle == 0U) {
+        // rail 共享 jetty：每个 AIV 核在自己的 jetty 队列上发读，这里按本核的 MultiChannelHandle 取底层
+        // ChannelHandle 做 Drain（poll_cq 到 cqHead，只覆盖带 cqe 的 WQE，fetch 末尾那条读带 cqe）
+        if (ctxPtr_->sharedJettyGroupCount > 0U) {
+            const uint32_t groupCount = ctxPtr_->sharedJettyGroupCount;
+            AscendC::LocalTensor<uint8_t> batchTensor = hcommBatchBuf_.Get<uint8_t>();
+            for (uint32_t group = 0U; group < groupCount; ++group) {
+                uint64_t multiHandle = ctxPtr_->multiChannelHandles[aivId_ * groupCount + group];
+                if (multiHandle == 0U) {
                     continue;
                 }
-                int32_t ret = hcomm_.Drain(static_cast<AscendC::ChannelHandle>(handle));
-                ascendc_assert(ret == 0, "Urma drain failed, ret=%d, channelIdx=%u\n", ret, idx);
+                auto batchHandle = hcomm_.MakeBatchHandle(static_cast<AscendC::MultiChannelHandle>(multiHandle),
+                                                          batchTensor, Mc2Kernel::ENGRAM_BATCH_BUFFER_BYTES);
+                auto& channelRef = hcomm_.GetHandleRef(batchHandle, 0U, nullptr);
+                if (channelRef.channelHandle == 0U) {
+                    continue;
+                }
+                int32_t ret = hcomm_.Drain(static_cast<AscendC::ChannelHandle>(channelRef.channelHandle));
+                ascendc_assert(ret == 0, "Urma drain failed, ret=%d, group=%u\n", ret, group);
             }
             return;
         }
