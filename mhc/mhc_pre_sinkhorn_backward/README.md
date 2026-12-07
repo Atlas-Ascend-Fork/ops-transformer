@@ -221,10 +221,14 @@
 
 - **规格约束**
 
-  - N（针对Ascend 950PR&950DT系列产品）：N维度支持大于0且不超过8。
-  - N（针对<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>）：N维度仅支持4。
   - C：大于0、小于100000且可以被128整除。
   - sk_iter_count：Sinkhorn迭代次数当前仅支持20。
+
+  - <term>Ascend 950PR&950DT系列产品</term>：
+    - N维度支持大于0且不超过8。
+    - hcEps须有限且大于0。
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+    - N维度仅支持4。
 
 - **数据类型与shape约束**
 

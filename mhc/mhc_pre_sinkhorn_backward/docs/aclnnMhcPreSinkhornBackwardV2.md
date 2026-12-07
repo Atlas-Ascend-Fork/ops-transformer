@@ -630,9 +630,12 @@ aclnnStatus aclnnMhcPreSinkhornBackwardV2(
     <td>C不符合大于0小于100000且可以被128整除的要求。</td>
   </tr>
   <tr>
-    <td>ACLNN_ERR_INNER_NULLPTR</td>
-    <td>561103</td>
+    <td rowspan="2">ACLNN_ERR_INNER_NULLPTR</td>
+    <td rowspan="2">561103</td>
     <td>sk_iter_count不等于20。</td>
+  </tr>
+  <tr>
+    <td>hcEps不符合须有限且大于0的要求。</td>
   </tr>
   </tbody>
   </table>
@@ -688,16 +691,19 @@ aclnnStatus aclnnMhcPreSinkhornBackwardV2(
 
 - 规格约束：
 
+  - C：大于0、小于100000且可以被128整除。
+  - sk_iter_count：Sinkhorn迭代次数当前仅支持20。
+
   <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：N维度支持大于0且不超过8。
+  - <term>Ascend 950PR&950DT系列产品</term>：
+    - N维度支持大于0且不超过8。
+    - hcEps须有限且大于0。
   <!-- end id9 -->
 
   <!-- npu="A3,910b" id10 -->
-  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：N维度仅支持4。
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+    - N维度仅支持4。
   <!-- end id10 -->
-
-  - C：大于0、小于100000且可以被128整除。
-  - sk_iter_count：Sinkhorn迭代次数当前仅支持20。
 
 - 确定性计算：
 

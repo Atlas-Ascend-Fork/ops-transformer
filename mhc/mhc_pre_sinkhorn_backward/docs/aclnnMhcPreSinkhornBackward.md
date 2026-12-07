@@ -555,9 +555,12 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
                 <td>C不符合大于0、小于100000且可以被128整除的要求。</td>
             </tr>
             <tr>
-                <td>ACLNN_ERR_INNER_NULLPTR</td>
-                <td>561103</td>
+                <td rowspan="2">ACLNN_ERR_INNER_NULLPTR</td>
+                <td rowspan="2">561103</td>
                 <td>sk_iter_count不等于20。</td>
+            </tr>
+            <tr>
+                <td>hcEps不符合须有限且大于0的要求。</td>
             </tr>
         </tbody>
     </table>
@@ -619,21 +622,21 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
 
 - **规格约束**
 
+  - C：大于0、小于100000且可以被128整除。
+  - sk_iter_count：Sinkhorn迭代次数当前仅支持20。
+  - 输入phi的数据范围建议在$\pm \frac{1}{\sqrt{nc}}$范围内，hcEps建议在1e-6，此范围内具有较好的数值稳定性。
+  - hPre、hcBeforeNorm、invRms、sumOut、normOut须与前向参数x、phi、alpha、bias、hcEps保持正确的前向推导关系，以获得正确反向结果和稳定数值输出。
+
   <!-- npu="950" id11 -->
-  - N（针对Ascend 950PR&950DT系列产品）：N维度支持大于0且不超过8。
+  - <term>Ascend 950PR&950DT系列产品</term>：
+    - N维度支持大于0且不超过8。
+    - hcEps须有限且大于0。
   <!-- end id11 -->
 
   <!-- npu="A3,910b" id12 -->
-  - N（针对<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>）：N维度仅支持4。
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+    - N维度仅支持4。
   <!-- end id12 -->
-
-  - C：大于0、小于100000且可以被128整除。
-  - sk_iter_count：Sinkhorn迭代次数当前仅支持20。
-  <!-- npu="950" id15 -->
-  - hcEps（针对Ascend 950PR&950DT系列产品）：转换为FLOAT32后须有限且大于0。
-  <!-- end id15 -->
-  - 输入phi的数据范围建议在$\pm \frac{1}{\sqrt{nc}}$范围内，hcEps建议在1e-6，此范围内具有较好的数值稳定性。
-  - hPre、hcBeforeNorm、invRms、sumOut、normOut须与前向参数x、phi、alpha、bias、hcEps保持正确的前向推导关系，以获得正确反向结果和稳定数值输出。
 
 - **数据类型与shape约束**
 

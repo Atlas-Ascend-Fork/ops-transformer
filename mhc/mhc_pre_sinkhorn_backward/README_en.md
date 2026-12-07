@@ -223,10 +223,14 @@ English | [简体中文](./README.md)
 
 - **Specification Constraints**
 
-  - N (for Ascend 950PR&950DT products): The N dimension supports values greater than 0 and not greater than 8.
-  - N (for <term>Atlas A2 products</term>, <term>Atlas A3 products</term>): The N dimension supports only 4.
   - C: must be greater than 0, less than 100000, and divisible by 128.
   - sk_iter_count: The number of Sinkhorn iterations currently supports only 20.
+
+  - <term>Ascend 950PR&950DT products</term>:
+    - The N dimension supports values greater than 0 and not greater than 8.
+    - hcEps must be finite and greater than 0.
+  - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
+    - The N dimension supports only 4.
 
 - **Data Type and Shape Constraints**
 
