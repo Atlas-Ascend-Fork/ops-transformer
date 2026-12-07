@@ -2223,7 +2223,7 @@ static int64_t CalcRailWorkspaceSegs(const EngramFetchTilingData& tilingData, co
                 const int64_t segSlack = waveChunkRows * ((c < ranksPerSupernode - 1) ? 1 : ranksPerSupernode);
                 const int64_t rowsPerProducer = rowsBound / producerCnt + segSlack;
                 const int64_t maxK = (rowsPerProducer + flushRows - 1) / flushRows + 1;
-                boundBlocks += maxK * producerCnt + 2;
+                boundBlocks += maxK * producerCnt + CAT_REGION_MARGIN_BLOCKS;
             }
         }
         const int64_t stride = (ws.ringStride > 0) ? ws.ringStride : 1;

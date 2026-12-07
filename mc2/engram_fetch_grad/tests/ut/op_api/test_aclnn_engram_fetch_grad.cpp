@@ -26,6 +26,7 @@
 #include <gmock/gmock.h>
 #include "op_api_ut_common/op_api_ut.h"
 #include "op_api_ut_common/tensor_desc.h"
+#include "opdev/op_dfx.h"
 #include "opdev/platform.h"
 #include "aclnn/aclnn_base.h"
 
@@ -42,12 +43,43 @@ aclnnStatus aclnnEngramFetchGrad(void* workspace, uint64_t workspaceSize, aclOpE
 using namespace op;
 using namespace std;
 
+namespace {
+// UT mock 环境的 opp 包不含本算子时，aclnnInner 侧 NnopbaseGetExecutor 只能命中 op::GenOpTypeId 注册过的算子；
+// EngramFetchGrad 未注册时返回空 executor，aclnnInner 直接报 161001(ACLNN_ERR_PARAM_NULLPTR)，
+// 使合法入参的 success 用例误报。此处注册占位资源，使链路可走到 NnopbaseRunForWorkspace（框架已 stub 为成功）。
+void RegisterOpapiUtResource()
+{
+    static const char opDesc[] = R"({
+        "binList": [{
+            "simplifiedKey": ["EngramFetchGrad/d=0,p=0/1,2"],
+            "binInfo": {"jsonFilePath": "engram_fetch_grad_opapi_ut.json"}
+        }]
+    })";
+    static const char binDesc[] = R"({
+        "coreType": "AiCore",
+        "filePath": "engram_fetch_grad_opapi_ut.json",
+        "supportInfo": {"simplifiedKey": ["EngramFetchGrad/d=0,p=0/1,2"]}
+    })";
+    // Never launched: these tests only exercise GetWorkspaceSize with runtime stubs.
+    static const uint8_t binary[] = {0};
+    const auto* opDescBegin = reinterpret_cast<const uint8_t*>(opDesc);
+    const auto* binDescBegin = reinterpret_cast<const uint8_t*>(binDesc);
+    const op::OP_BINARY_RES binaryResource = {{opDescBegin, opDescBegin + sizeof(opDesc) - 1},
+                                              {binDescBegin, binDescBegin + sizeof(binDesc) - 1},
+                                              {binary, binary + sizeof(binary)}};
+    const op::OP_RESOURCES resources = {
+        {"EngramFetchGrad", {op::OP_HOST_FUNC_HANDLE{}, binaryResource, op::OP_RUNTIME_KB_RES{}}}};
+    op::GenOpTypeId("EngramFetchGrad", resources);
+}
+} // namespace
+
 class AclnnEngramFetchGradTest : public testing::Test {
 protected:
     static constexpr int64_t RANKS_PER_SUPERNODE = 0;
 
     static void SetUpTestCase()
     {
+        RegisterOpapiUtResource();
         op::SetPlatformNpuArch(Ops::Base::DAV_3510);
         std::cout << "EngramFetchGrad AclnnTest SetUp" << std::endl;
     }
