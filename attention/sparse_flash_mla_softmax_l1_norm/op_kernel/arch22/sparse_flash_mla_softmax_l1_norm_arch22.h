@@ -292,8 +292,7 @@ __aicore__ inline int64_t SmlaL1NormKernel<T>::CalcS2Real(const RowInfo& row) co
         if (tiling_->cmpRatio > 1) {
             oriS2 += static_cast<int64_t>(cmpResGm_.GetValue(row.bIdx));
         }
-        const int64_t qRef = (tiling_->isTnd == 1) ? row.s1Size : curS1;
-        s2Valid = (oriS2 - qRef + row.s1Idx + 1) / tiling_->cmpRatio;
+        s2Valid = (oriS2 - curS1 + row.s1Idx + 1) / tiling_->cmpRatio;
         if (s2Valid < 0) {
             s2Valid = 0;
         }

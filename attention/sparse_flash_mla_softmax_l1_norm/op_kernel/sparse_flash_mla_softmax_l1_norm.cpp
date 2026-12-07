@@ -78,6 +78,25 @@ extern "C" __global__ __aicore__ void sparse_flash_mla_softmax_l1_norm(
         return;
     }
 
+    if (tilingData.isTnd) {
+        GlobalTensor<int32_t> qOffsets;
+        GlobalTensor<int32_t> kOffsets;
+        qOffsets.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(cuSeqlensQ));
+        kOffsets.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(cuSeqlensK));
+        const int32_t qEnd = qOffsets.GetValue(tilingData.b);
+        const int32_t kEnd = kOffsets.GetValue(tilingData.b);
+        if (qEnd != tilingData.t1 || kEnd != tilingData.t2) {
+            if (qEnd != tilingData.t1) {
+                AscendC::printf("SFMLA invalid cuSeqlensQ endpoint: actual=%d, expected T1=%ld\n", qEnd, tilingData.t1);
+            }
+            if (kEnd != tilingData.t2) {
+                AscendC::printf("SFMLA invalid cuSeqlensK endpoint: actual=%d, expected T2=%ld\n", kEnd, tilingData.t2);
+            }
+            AscendC::Trap();
+            return;
+        }
+    }
+
     TPipe pipe;
     GM_ADDR userWorkspace = GetUserWorkspace(workspace);
     if (tilingData.dtype == 0) {
