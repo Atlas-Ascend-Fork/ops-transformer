@@ -365,7 +365,7 @@ ElasticBuffer.get_engram_storage_size_hint(
 
 **功能**：需与 [combine](#combine) 配套使用，完成MoE的Expert Parallelism（EP）并行部署下的token dispatch。该接口根据每个token的topK专家索引，将token数据通过EP域的alltoallv通信分发到对应的专家卡上。
 
-- 支持cached模式，即第二次dispatch时可复用第一次的handle，跳过slot分配阶段，实现更低延迟。
+- cached模式复用上一次dispatch的专家索引、接收计数等handle信息，跳过slot分配阶段，实现更低延迟。
 - 支持指定 `num_max_tokens_per_rank` 控制接收buffer大小上限。
 - 当前版本不支持图模式调用。
 
@@ -396,27 +396,35 @@ ElasticBuffer.dispatch(
 
 **输入参数**：
 
-- **x** (`Tensor` 或 `Tuple[Tensor, Tensor]`)：必选参数，表示计算使用的token数据，需根据 `topk_idx` 来发送给其他卡。当传入tuple时，第一个Tensor为token数据，第二个Tensor为scales。token要求为2 维张量，shape为 `(BS, H)`，数据类型支持 `bfloat16`、`float16`、`float8_e5m2`、`float8_e4m3fn`，数据格式为 $ND$。scales要求为2 维张量，shape为 `(BS, H1)`，数据类型支持`float32`或`float8_e8m0`，数据格式为 $ND$，只在token为`float8_e5m2`、`float8_e4m3fn`数据类型时传入。
+- **x** (`Tensor` 或 `Tuple[Tensor, Tensor]`)：必选参数，表示本卡需要根据`topk_idx`分发给其他卡的token数据。shape为 `(BS, H)`，格式为 $ND$。
+  - token数据传入 `bfloat16`、`float16` 类型时，直接传token张量即可；传入 `float8_e5m2`、`float8_e4m3fn` 类型，输入必须传入 `(tokens, scales)`，scales张量一并传入。
+  - 其中 `scales` 的shape为 `(BS, H1)`，格式为 $ND$，数据类型支持 `float32` 和 `float8_e8m0` 两种。`scales` 传入 `float32` 时，`H1 = ceil(H / 128)`；传入 `float8_e8m0` 时，`H1` 取 `ceil(H / 32)` 向上对齐到偶数后的值。
 - <strong>*</strong>：其之前的变量是位置相关的；之后的变量是可选参数，需要使用键值对赋值，不赋值会使用默认值。
-- **topk_idx** (`Tensor`)：可选参数，表示每个token的topK个专家索引，决定每个token要发给哪些专家。要求为2 维张量，shape为 `(BS, K)`，数据类型支持 `int32`，数据格式为 $ND$。张量里value取值范围为 `[0, num_experts)`。非cached模式下为必选参数，cached模式下必须为 `None`。
-- **topk_weights** (`Tensor`)：可选参数，表示每个token对应的topK专家权重。要求为2 维张量，shape为 `(BS, K)`，数据类型支持 `float32`，数据格式为 $ND$。非cached模式下为可选参数，cached模式下必须为 `None`。
-- **handle** (`EPHandle`)：可选参数，表示上一次dispatch返回的handle对象，用于cached模式。传入handle时，`topk_idx` 和 `topk_weights` 必须为 `None`，`do_cpu_sync` 必须为 `False`。默认为 `None`，即非cached模式。
-- **num_experts** (`int`)：可选参数，MoE专家总数量。取值范围 `[2, 2048]`，且满足 `num_experts % ep_world_size = 0`。非cached模式下为必选参数；cached模式下使用 `handle` 中的值，传入参数被忽略。
-- **num_max_tokens_per_rank** (`int`)：可选参数，表示每张卡上的最大token数量上限，传入时覆盖ElasticBuffer初始化的值。默认使用初始化时传入的值。cached模式下使用 `handle` 中的值，传入参数被忽略。
+- **topk_idx** (`Tensor`)：表示每个token的topK个专家索引，决定每个token要发给哪些专家。非cached模式必传，shape为 `(BS, K)`，数据类型为 `int32`，格式为 $ND$。张量里value取值范围为`[0, num_experts)`或 `-1`，且除 `-1` 外同一行中的K个value不能重复。取值为 `-1` 时表示该token的当前路由位置不参与通信，该位置不计入 `num_recv_tokens_per_expert`。cached模式下无需传入或传 `None`。
+- **topk_weights** (`Tensor`)：可选参数，表示每个token对应的topK专家权重，shape为 `(BS, K)`，数据类型为 `float32`，格式为 $ND$。
+- **handle** (`EPHandle`)：原样传入上一次dispatch返回的完整句柄以复用路由。默认为 `None`，表示非cached模式。
+- **num_experts** (`int`)：可选参数，MoE专家总数量。取值范围 `[2, 2048]`，且满足 `num_experts % ep_world_size = 0`。非cached模式下为必选参数；cached模式下复用 `handle` 中的值，使用默认值即可，无需传入，显式传入的值将会被忽略。
+- **num_max_tokens_per_rank** (`int`)：可选参数，每张卡的最大token数。非cached模式下可覆盖构造值，若MoE通信窗口已初始化，覆盖后所需的字节数须小于等于窗口容量。cached模式复用 `handle` 中的值，使用默认值即可，无需传入，显式传入的值将会被忽略。
 - **expert_alignment** (`int`)：可选参数，表示专家对齐数。当前仅支持取值1；cached模式使用 `handle` 中的值。
-- **do_cpu_sync** (`bool`)：可选参数，表示是否进行CPU同步等待。非cached模式默认为 `True`，cached模式下不能为 `True`。
+- **do_cpu_sync** (`bool`)：可选参数，表示是否进行CPU同步等待。非cached模式默认启用。启用时，主阶段提交后，调用线程会轮询设备回写的接收行数，再按该行数分配输出。cached模式下可省略此参数，也可传 `None` 或 `False`，均表示关闭CPU同步。
 - **async_with_compute_stream** (`bool`)：可选参数，表示是否启用异步调用，默认为 `False`。设为 `True` 时返回event对象，可在执行独立计算后调用 `event.current_stream_wait()` 获取dispatch结果。
 
 **输出说明**：
 
 - `async_with_compute_stream=False`：接口直接返回最终结果。
-- `async_with_compute_stream=True`：主阶段提交后，接口返回 **event** (`object`)，用于管理本次异步调用。调用 `event.current_stream_wait()` 获取最终结果。
+- `async_with_compute_stream=True`：接口在主阶段提交并分配输出后返回 **event** (`object`)，用于管理本次异步调用。调用 `event.current_stream_wait()` 获取最终结果。
 
-两种方式的最终结果内容、顺序和类型一致，各项说明如下：
+两种方式返回相同的结果元组。输出张量的实际分配行数 `A_alloc` 取决于调用方式：
 
-- **recv_x** (`Tensor` 或 `Tuple[Tensor, Tensor]`)：表示本卡收到的token数据。Tensor shape为 `(A, H)`，数据类型与 `x` 一致，数据格式为 $ND$。经专家网络处理后，作为 [combine](#combine) 的 `x` 输入。当 `x` 输入包含scales时，输出为 `(recv_x, recv_scales)`。
+- 非cached且 `do_cpu_sync=True`（默认）：`A_alloc = sum(num_recv_tokens_per_expert)`，即本卡所有本地专家实际接收的行数。即使启用异步调用，上述轮询和输出分配也在返回event前完成。
+- 非cached且 `do_cpu_sync=False`：按接收上限分配，`A_alloc = A`。
+- cached：沿用建立该路由时的分配行数。
+
+返回元组的各项如下：
+
+- **recv_x** (`Tensor` 或 `Tuple[Tensor, Tensor]`)：表示本卡收到的token数据。Tensor shape为 `(A_alloc, H)`，数据类型与 `x` 一致，数据格式为 $ND$。有效接收行按本地专家编号顺序连续排列，每个专家的行数由 `num_recv_tokens_per_expert` 给出。经专家网络处理后，作为 [combine](#combine) 的 `x` 输入。当 `x` 输入包含scales时，输出为 `(recv_x, recv_scales)`，`recv_scales` 与输入 `scales` 的数据类型相同，shape为 `(A_alloc, H1)`，与 `recv_x` 按行对应。
 - **recv_topk_idx** (`None`)：当前版本始终为 `None`，预留参数。
-- **recv_topk_weights** (`Tensor | None`)：表示本卡收到的topK权重。仅当输入 `topk_weights` 不为 `None` 时返回，否则为 `None`。要求为1 维张量，shape为 `(A,)`，数据类型为 `float32`，数据格式为 $ND$，作为 [combine](#combine) 的 `topk_weights` 输入。
+- **recv_topk_weights** (`Tensor | None`)：表示本卡收到的topK权重。仅当输入 `topk_weights` 不为 `None` 时返回，否则为 `None`。要求为1 维张量，与 `recv_x` 按行对应，shape为 `(A_alloc,)`，数据类型为 `float32`，数据格式为 $ND$。
 - **handle** (`EPHandle`)：表示dispatch阶段生成的handle对象，包含slot索引、元数据等信息，需传递给 [combine](#combine) 使用。handle的属性如下：
   - **dst_buffer_slot_idx** (`Tensor`)：发送侧索引，dtype为 `int32`。
   - **recv_src_metadata** (`Tensor`)：接收元数据，shape为 `(A_alloc, 4)`，dtype为 `int32`；仅前 `sum(num_recv_tokens_per_expert)` 行有效。
@@ -427,7 +435,7 @@ ElasticBuffer.dispatch(
   - **num_experts** (`int`)：专家总数量。
   - **expert_alignment** (`int`)：专家对齐数。
   - **num_max_tokens_per_rank** (`int`)：每张卡最大token数量上限。
-  - **topk_idx** (`Tensor`)：原始topK索引。
+  - **topk_idx** (`Tensor`)：dispatch 使用的原始 topK 索引，dtype为 `int32`，cached dispatch 与 combine 复用该路由信息。
 
 ### combine
 
@@ -439,7 +447,9 @@ ElasticBuffer.dispatch(
 
 **计算公式**：
 
-$$combined\_x_i = \sum_{k=0}^{K-1} x_{slot(i,k)}$$
+$$combined\_x_i = \sum_{\substack{0 \le k < K \\ topk\_idx_{i,k} \ge 0}} x_{slot(i,k)}$$
+
+当 `topk_idx[i,k] >= 0` 时，`slot(i,k)` 表示token `i` 的第 `k` 个路由位置对应的专家输出行。若该token的所有路由都为 `-1`，则 `combined_x[i]` 为零向量。
 
 **函数原型**：
 
@@ -451,10 +461,10 @@ ElasticBuffer.combine(
 
 **输入参数**：
 
-- **x** (`Tensor`)：必选参数，表示经过专家计算后的token数据，即 [dispatch](#dispatch) 输出的 `recv_x` 经过专家网络处理后的结果。要求为2 维张量，shape为 `(A, H)`，数据类型支持 `bfloat16`、`float16`，数据格式为 $ND$。
+- **x** (`Tensor`)：必选参数，表示经过专家计算后的token数据，即 [dispatch](#dispatch) 输出的 `recv_x` 经过专家网络处理后的结果。要求为2 维张量，shape为 `(A_alloc, H)`，数据类型支持 `bfloat16`、`float16`，数据格式为 $ND$。首维须与对应dispatch输出的分配行数一致。
 - **handle** (`EPHandle`)：必选参数，直接传入对应的 [dispatch](#dispatch) 返回的handle对象。handle的属性参见 [dispatch](#dispatch) 输出说明。
 - <strong>*</strong>：其之前的变量是位置相关的；之后的变量是可选参数，需要使用键值对赋值，不赋值会使用默认值。
-- **topk_weights** (`Tensor`)：可选参数，用于训练反向场景，表示专家权重的梯度，要求为1 维张量，shape为 `(A,)`，数据类型支持 `float32`，数据格式为 $ND$，传入时按[dispatch](#dispatch) 输入的 `topk_idx` 顺序输出`combined_topk_weights`。若不提供，输出 `combined_topk_weights` 为 `None`。
+- **topk_weights** (`Tensor`)：可选参数，用于训练反向场景，表示专家权重的梯度，要求为1 维张量，shape为 `(A_alloc,)`，数据类型支持 `float32`，数据格式为 $ND$，传入时按[dispatch](#dispatch) 输入的 `topk_idx` 顺序输出`combined_topk_weights`。若不提供，输出 `combined_topk_weights` 为 `None`。
 - **bias** (`Tensor` 或 `Tuple[Tensor, Tensor]`)：可选参数，当前版本不支持bias，传入 `None` 即可。预留支持单个bias张量或 `bias_0`、`bias_1` 双张量模式。
 - **async_with_compute_stream** (`bool`)：可选参数，表示是否启用异步调用，默认为 `False`。设为 `True` 时返回event对象，可在执行独立计算后调用 `event.current_stream_wait()` 获取combine结果。
 
@@ -466,7 +476,7 @@ ElasticBuffer.combine(
 两种方式的最终结果内容、顺序和类型一致，各项说明如下：
 
 - **combined_x** (`Tensor`)：表示combine后的token数据，还原为原始序列顺序。要求为2 维张量，shape为 `(BS, H)`，数据类型与 `x` 一致（`bfloat16` 或 `float16`），数据格式为 $ND$，不支持非连续的Tensor。
-- **combined_topk_weights** (`Tensor | None`)：表示combine后的专家权重梯度。当 `topk_weights` 输入不为 `None` 时，要求为2 维张量，shape为 `(BS, K)`，数据类型为 `float32`，数据格式为 $ND$；当 `topk_weights` 输入为 `None` 时，返回 `None`。
+- **combined_topk_weights** (`Tensor | None`)：表示combine后的专家权重梯度。传入 `topk_weights` 时，返回shape为 `(BS, K)` 的二维张量，数据类型为 `float32`，格式为 $ND$。仅 `topk_idx[i,k] >= 0` 的位置有意义。当 `topk_weights` 为 `None` 时，返回 `None`。
 
 ### get_moe_ep_ccl_buffer_size（静态方法）
 
@@ -492,7 +502,13 @@ ElasticBuffer.get_moe_ep_ccl_buffer_size(world_size, num_max_tokens_per_rank, hi
 
 ### destroy
 
-**功能**：释放ElasticBuffer实例持有的资源，包括Dispatch/Combine通信上下文。注意：Engram通信的host pinned内存（含推理模式自建的host pinned内存、训练模式下调用方零拷贝存储的注册映射）在创建时已注册进HCCL引擎上下文且无反注册接口，destroy后该部分内存由进程级共享池按通信域保留、随进程退出统一释放，destroy不会释放该部分内存（调用方的存储内存本体始终不会被释放）。同通信域销毁后重建ElasticBuffer时直接复用共享池内存，复用约束：自建buffer重建容量不得超过首建值；外部零拷贝buffer重建时地址与大小必须与首建注册一致，否则接口报错，此时需更换新的通信域。训练模式下HCCL默认通信buffer由框架管理，无需手动释放。当构造时 `explicitly_destroy=False`（默认）时，实例被垃圾回收时会自动调用本方法；当 `explicitly_destroy=True` 时，需要由调用方显式调用。
+**功能**：释放ElasticBuffer实例持有的资源，包括Dispatch/Combine通信上下文。
+
+若本实例有异步 Dispatch/Combine 尚未提交 Epilogue，`destroy()` 会报错。请先在该操作的原提交流上调用 `event.current_stream_wait()`。`destroy()` 会等待本实例已提交的 Epilogue 在设备上执行完成，再释放资源。
+
+销毁 `ElasticBuffer` 后，在同一通信域重建实例时，会复用共享池中已注册的内存。重建时，MoE 通信窗口和 Engram 自建 buffer 的所需容量均不得超过各自首次分配的容量。如需扩容，请使用新的通信域。对于 Engram 外部零拷贝 buffer，重建时的地址和大小均须与首次注册时一致，否则接口会报错。如需更改地址或大小，也须使用新的通信域。
+
+注意：Engram通信的host pinned内存（含推理模式自建的host pinned内存、训练模式下调用方零拷贝存储的注册映射）在创建时已注册进HCCL引擎上下文且无反注册接口，destroy后该部分内存由进程级共享池按通信域保留、随进程退出统一释放，destroy不会释放该部分内存（调用方的存储内存本体始终不会被释放）。训练模式下HCCL默认通信buffer由框架管理，无需手动释放。当构造时 `explicitly_destroy=False`（默认）时，实例被垃圾回收时会自动调用本方法；当 `explicitly_destroy=True` 时，需要由调用方显式调用。
 
 **输入参数**：无参数。
 
@@ -576,21 +592,25 @@ ElasticBuffer.get_moe_ep_ccl_buffer_size(world_size, num_max_tokens_per_rank, hi
   - `comm_alg="auto"` 时，组网中的FullMesh端口和Clos端口都会使用。
   - `comm_alg="clos_only"` 时只使用Clos端口、不使用FullMesh端口。在clos_only下，不支持UBG（UB_RTP）协议链路。
   - 当前版本不支持bias参数，`bias` 必须传入 `None`。
-  - cached模式下，`topk_idx` 和 `topk_weights` 必须为 `None`，`do_cpu_sync` 必须为 `False`；非cached模式下，`topk_idx` 为必选参数，`topk_weights` 为可选参数。
+  - cached模式下，原样传回完整 `handle`，可省略 `topk_idx` 和 `do_cpu_sync`。非cached模式下，`topk_idx` 为必选参数。
+  - 复用 handle 时，不得修改 handle 的任何属性，输入的 token 数须与该 handle 对应的 Dispatch 输入 token 数相同。
 
 - **Dispatch/Combine异步调用约束**：
   - 同一通信组的各rank需要保持相同的dispatch/combine调用顺序。
-  - 启用异步调用时，每次dispatch/combine都需要配套调用其返回event的 `event.current_stream_wait()` 方法。
+  - 启用异步调用时，接口会保留输入张量和handle的引用。调用返回后可执行独立计算，但在原提交流上调用 `event.current_stream_wait()` 提交Epilogue之前，请保持本次输入和句柄内容不变。
+  - 在其他流上调用该 event 的 `current_stream_wait()` 会报错。在原提交流上重复调用会返回首次调用的结果。
+  - 同一通信组内，发起下一次 Dispatch/Combine 前，须先提交上一次异步操作的 Epilogue。提交后可立即在原流上发起下一次调用；若要换流，须等上一次 Epilogue 在设备上执行完成。此约束也适用于同组的不同 ElasticBuffer 实例。
+  - 同一流上可在 `current_stream_wait()` 之后提交复用输入的操作。若要在其他流改写输入或读取输出，须先让该流等待Epilogue完成。例如，在原提交流上紧接 `current_stream_wait()` 记录一个NPU事件，再让目标流等待该事件。
 
 - **Dispatch/Combine Shape变量说明**：
-  - `A`：表示本卡接收的最大token数量，`A = ep_world_size * num_max_tokens_per_rank * MIN(K, num_local_experts)`。
-  - `H`：表示hidden size隐藏层大小。取值范围为 `(0, 8192]`。
-  - `BS`：表示batch sequence size，即本卡的token数量。
-  - `K`：表示选取topK个专家，取值范围为 `1 ≤ K ≤ min(32, num_experts)`。
+  - `A`：表示本卡可接收的专家行数上限，`A = ep_world_size * num_max_tokens_per_rank * MIN(K, num_local_experts)`。
+  - `H`：表示hidden size隐藏层大小，须等于构造时的 `hidden`，取值范围为 `(0, 8192]`。
+  - `BS`：表示batch sequence size，即本卡的token数量，须满足 `1 ≤ BS ≤ num_max_tokens_per_rank`。
+  - `K`：每个token的路由专家数，包含掩掉的专家数，须等于构造时的 `num_topk`，取值范围为 `1 ≤ K ≤ min(32, num_experts)`。
   - `num_local_experts`：表示本卡专家数量，`num_local_experts = num_experts / ep_world_size`，其中 `num_experts` 取值范围为 `[2, 2048]` 且须被 `ep_world_size` 整除，即满足 `0 < num_local_experts * ep_world_size ≤ 2048`。
 
 - **HCCL通信域缓存区大小**：
-  - [dispatch](#dispatch) 和 [combine](#combine) 所需的CCL通信buffer由ElasticBuffer内部自动计算并按需申请，无需配置 `HCCL_BUFFSIZE` 环境变量。
+  - 首次调用 [dispatch](#dispatch) 或 [combine](#combine) 初始化MoE通信窗口，容量由ElasticBuffer按照参数自动计算并按需申请，无需配置 `HCCL_BUFFSIZE`环境变量。后续调用若需要更多字节会报错；需要更大窗口时应使用新的通信组。
   - Engram训练模式（`with_grad=True`）的a2a收发仍使用HCCL默认通信buffer，`HCCL_BUFFSIZE` 环境变量仅对该路径生效（不配置时默认200MB）。
 
 - **通信域约束**：
@@ -865,13 +885,8 @@ def run_dispatch_combine(rank):
         dtype=torch.bfloat16,
         device=f"npu:{rank}",
     )
-    topk_idx = torch.randint(
-        0,
-        num_experts,
-        (num_tokens, top_k),
-        dtype=torch.int32,
-        device=f"npu:{rank}",
-    )
+    route_ids = torch.arange(num_tokens * top_k, dtype=torch.int32, device=x.device)
+    topk_idx = (route_ids % num_experts).reshape(num_tokens, top_k)
     topk_weights = torch.rand(
         num_tokens,
         top_k,
@@ -899,12 +914,11 @@ def run_dispatch_combine(rank):
     combine_event = buffer.combine(
         expert_output,
         handle,
-        topk_weights=recv_topk_weights,
         async_with_compute_stream=True,
     )
     # 执行独立计算
     torch.mm(a, b, out=c)
-    combined_x, combined_topk_weights = combine_event.current_stream_wait()
+    combined_x, _ = combine_event.current_stream_wait()
 
     torch.npu.synchronize()
     print(f"[rank {rank}] combined_x shape={combined_x.shape}, expected ({num_tokens}, {hidden})")
