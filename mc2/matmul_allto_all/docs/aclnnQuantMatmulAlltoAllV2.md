@@ -524,7 +524,6 @@ aclnnStatus aclnnQuantMatmulAlltoAllV2(
           | x1 | x2 | biasOptional | output |
           | :------: | :------: | :------: | :------: |
           | INT8 | INT8 | FLOAT16 | FLOAT16 |
-          | INT8 | INT8 | FLOAT32 | FLOAT16 |
           | INT8 | INT8 | BFLOAT16 | BFLOAT16 |
           | INT8 | INT8 | FLOAT32 | BFLOAT16 |
 
