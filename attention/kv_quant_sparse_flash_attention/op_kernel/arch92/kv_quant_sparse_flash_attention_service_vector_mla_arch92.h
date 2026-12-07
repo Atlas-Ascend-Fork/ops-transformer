@@ -518,7 +518,6 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::ProcessVec0(
     Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& outputL1,
     Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD>& v0ResGm, const RunInfo& runInfo, ConstInfo& constInfo)
 {
-    outputL1.WaitCrossCore(); // 核间同步
     blockSize = constInfo.blockSize;
     maxBlockNumPerBatch = constInfo.maxBlockNumPerBatch;
 
@@ -530,9 +529,10 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::ProcessVec0(
         CrossCoreWaitFlag<QSFA_SYNC_MODE0, PIPE_MTE3>(15); // 15: 跨核同步标志位值
     }
 
-    outputL1.SetCrossCore(); // 核间同步
     if constexpr (IS_SPLIT_G) {
         v0ResGm.SetCrossCore();
+    } else {
+        outputL1.SetCrossCore(); // 核间同步
     }
 }
 
@@ -1149,6 +1149,11 @@ __simd_vf__ void GetKVPhyAddrVFImpl(__ubuf__ uint32_t* kvPhyAddrUb, __ubuf__ int
     Reg::MaskReg add_carry_h_2;
     Reg::MaskReg preg_tail_neg_1_b32;
     Reg::MaskReg preg_tail_neg_2_b32;
+    // 原始 sparse 下标为 -1 的车道 / 真正参与页表 gather 的车道
+    Reg::MaskReg preg_neg_idx_1;
+    Reg::MaskReg preg_neg_idx_2;
+    Reg::MaskReg preg_gather_1;
+    Reg::MaskReg preg_gather_2;
 
     Reg::RegTensor<uint32_t> vreg_kvStride;
     Reg::RegTensor<uint32_t> vreg_sparse_idx_1;
@@ -1181,7 +1186,10 @@ __simd_vf__ void GetKVPhyAddrVFImpl(__ubuf__ uint32_t* kvPhyAddrUb, __ubuf__ int
     Reg::RegTensor<uint32_t> vreg_total_offset_H_2;
 
     Reg::RegTensor<uint32_t> vreg_zero;
+    Reg::RegTensor<uint32_t> vreg_invalid;
     Reg::Duplicate(vreg_zero, 0);
+    // 0xFFFFFFFF 既是 int32 的 -1，也是无效物理地址的哨兵
+    Reg::Duplicate(vreg_invalid, inValidValue);
     Reg::Duplicate(vreg_kvStride, kvStride);
 
     for (; s2Loop > 1;) {
@@ -1190,6 +1198,9 @@ __simd_vf__ void GetKVPhyAddrVFImpl(__ubuf__ uint32_t* kvPhyAddrUb, __ubuf__ int
                                                               sparseIdxUb + i * s2NumPerLoop);
             Reg::LoadAlign<int32_t, Reg::LoadDist::DIST_NORM>((Reg::RegTensor<int32_t>&)vreg_sparse_idx_2,
                                                               sparseIdxUb + s2NumPerReg + i * s2NumPerLoop);
+            // 先记下原始下标为 -1 的车道，后续既不让它查页表，也把结果写回 -1
+            Reg::Compare<uint32_t, CMPMODE::EQ>(preg_neg_idx_1, vreg_sparse_idx_1, vreg_invalid, preg_all_b32);
+            Reg::Compare<uint32_t, CMPMODE::EQ>(preg_neg_idx_2, vreg_sparse_idx_2, vreg_invalid, preg_all_b32);
             // * sparseBlockSize
             Reg::Muls(vreg_sparse_idx_1, vreg_sparse_idx_1, sparseBlockSize, preg_all_b32);
             Reg::Muls(vreg_sparse_idx_2, vreg_sparse_idx_2, sparseBlockSize, preg_all_b32);
@@ -1206,9 +1217,12 @@ __simd_vf__ void GetKVPhyAddrVFImpl(__ubuf__ uint32_t* kvPhyAddrUb, __ubuf__ int
             Reg::Muls(vreg_phy_offset_1, vreg_pa_offset_1, kvDim, preg_all_b32);
             Reg::Muls(vreg_phy_offset_2, vreg_pa_offset_2, kvDim, preg_all_b32);
 
+            // 原始下标为 -1 的车道不参与页表寻址，避免用 0xFFFFFFFF 右移后的巨大页号越界读 block table
+            Reg::Not(preg_gather_1, preg_neg_idx_1, preg_all_b32);
+            Reg::Not(preg_gather_2, preg_neg_idx_2, preg_all_b32);
             // int32 paBlockId -> 物理id
-            DataCopyGather(vreg_phy_blk_idx_1, blkTableUb, vreg_pa_blk_idx_1, preg_all_b32);
-            DataCopyGather(vreg_phy_blk_idx_2, blkTableUb, vreg_pa_blk_idx_2, preg_all_b32);
+            DataCopyGather(vreg_phy_blk_idx_1, blkTableUb, vreg_pa_blk_idx_1, preg_gather_1);
+            DataCopyGather(vreg_phy_blk_idx_2, blkTableUb, vreg_pa_blk_idx_2, preg_gather_2);
 
             // 分高低32位计算int64物理地址 -- 乘 stride
             // 低位乘 带进位
@@ -1225,6 +1239,12 @@ __simd_vf__ void GetKVPhyAddrVFImpl(__ubuf__ uint32_t* kvPhyAddrUb, __ubuf__ int
                       preg_all_b32);
             Reg::AddC(add_carry_h_2, vreg_total_offset_H_2, vreg_mul_overflow_L_2, vreg_zero, add_carry_l_2,
                       preg_all_b32);
+
+            // 原始下标为 -1 的车道，物理地址高低 32 位都写成 0xFFFFFFFF（int64 -1）
+            Reg::Duplicate<uint32_t, Reg::MaskMergeMode::MERGING>(vreg_total_offset_L_1, inValidValue, preg_neg_idx_1);
+            Reg::Duplicate<uint32_t, Reg::MaskMergeMode::MERGING>(vreg_total_offset_H_1, inValidValue, preg_neg_idx_1);
+            Reg::Duplicate<uint32_t, Reg::MaskMergeMode::MERGING>(vreg_total_offset_L_2, inValidValue, preg_neg_idx_2);
+            Reg::Duplicate<uint32_t, Reg::MaskMergeMode::MERGING>(vreg_total_offset_H_2, inValidValue, preg_neg_idx_2);
 
             // 搬出 由于拆分为了int32类型，元素个数翻倍
             Reg::StoreAlign<uint32_t, Reg::StoreDist::DIST_INTLV_B32>(
@@ -1248,6 +1268,9 @@ __simd_vf__ void GetKVPhyAddrVFImpl(__ubuf__ uint32_t* kvPhyAddrUb, __ubuf__ int
                                                           sparseIdxUb + i * s2NumPerLoop);
         Reg::LoadAlign<int32_t, Reg::LoadDist::DIST_NORM>((Reg::RegTensor<int32_t>&)vreg_sparse_idx_2,
                                                           sparseIdxUb + s2NumPerReg + i * s2NumPerLoop);
+        // 只在本拍有效尾数里识别原始 -1，尾部之外仍由下面的 tail mask 填 -1
+        Reg::Compare<uint32_t, CMPMODE::EQ>(preg_neg_idx_1, vreg_sparse_idx_1, vreg_invalid, preg_tail_1_b32);
+        Reg::Compare<uint32_t, CMPMODE::EQ>(preg_neg_idx_2, vreg_sparse_idx_2, vreg_invalid, preg_tail_2_b32);
         // * sparseBlockSize
         Reg::Muls(vreg_sparse_idx_1, vreg_sparse_idx_1, sparseBlockSize, preg_tail_1_b32);
         Reg::Muls(vreg_sparse_idx_2, vreg_sparse_idx_2, sparseBlockSize, preg_tail_2_b32);
@@ -1264,9 +1287,14 @@ __simd_vf__ void GetKVPhyAddrVFImpl(__ubuf__ uint32_t* kvPhyAddrUb, __ubuf__ int
         Reg::Muls(vreg_phy_offset_1, vreg_pa_offset_1, kvDim, preg_tail_1_b32);
         Reg::Muls(vreg_phy_offset_2, vreg_pa_offset_2, kvDim, preg_tail_2_b32);
 
+        // 有效尾数里去掉原始 -1，避免用越界页号读 block table
+        Reg::Not(preg_gather_1, preg_neg_idx_1, preg_all_b32);
+        Reg::Not(preg_gather_2, preg_neg_idx_2, preg_all_b32);
+        Reg::And(preg_gather_1, preg_gather_1, preg_tail_1_b32, preg_all_b32);
+        Reg::And(preg_gather_2, preg_gather_2, preg_tail_2_b32, preg_all_b32);
         // int32 paBlockId -> 物理id
-        DataCopyGather(vreg_phy_blk_idx_1, blkTableUb, vreg_pa_blk_idx_1, preg_tail_1_b32);
-        DataCopyGather(vreg_phy_blk_idx_2, blkTableUb, vreg_pa_blk_idx_2, preg_tail_2_b32);
+        DataCopyGather(vreg_phy_blk_idx_1, blkTableUb, vreg_pa_blk_idx_1, preg_gather_1);
+        DataCopyGather(vreg_phy_blk_idx_2, blkTableUb, vreg_pa_blk_idx_2, preg_gather_2);
 
         // 分高低32位计算int64物理地址 -- 乘 stride
         // 低位乘 带进位
@@ -1284,7 +1312,12 @@ __simd_vf__ void GetKVPhyAddrVFImpl(__ubuf__ uint32_t* kvPhyAddrUb, __ubuf__ int
         Reg::AddC(add_carry_h_2, vreg_total_offset_H_2, vreg_mul_overflow_L_2, vreg_zero, add_carry_l_2,
                   preg_tail_2_b32);
 
-        // 无效值填充-1(0xFFFFFFFF)
+        // 原始 sparse 下标为 -1 的位置，以及有效尾数之外的车道，都输出 int64 -1
+        Reg::Duplicate<uint32_t, Reg::MaskMergeMode::MERGING>(vreg_total_offset_L_1, inValidValue, preg_neg_idx_1);
+        Reg::Duplicate<uint32_t, Reg::MaskMergeMode::MERGING>(vreg_total_offset_H_1, inValidValue, preg_neg_idx_1);
+        Reg::Duplicate<uint32_t, Reg::MaskMergeMode::MERGING>(vreg_total_offset_L_2, inValidValue, preg_neg_idx_2);
+        Reg::Duplicate<uint32_t, Reg::MaskMergeMode::MERGING>(vreg_total_offset_H_2, inValidValue, preg_neg_idx_2);
+        // 有效尾数之外的车道仍然填 -1（保持原逻辑）
         Reg::Duplicate<uint32_t, Reg::MaskMergeMode::MERGING>(vreg_total_offset_L_1, inValidValue, preg_tail_neg_1_b32);
         Reg::Duplicate<uint32_t, Reg::MaskMergeMode::MERGING>(vreg_total_offset_H_1, inValidValue, preg_tail_neg_1_b32);
         Reg::Duplicate<uint32_t, Reg::MaskMergeMode::MERGING>(vreg_total_offset_L_2, inValidValue, preg_tail_neg_2_b32);
@@ -1444,9 +1477,9 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::GetKVPhyAddr(uint32_t h
     tmpGS1Start = gS1StartIdx;
     bool done = false;
 
-    SetFlag<AscendC::HardEvent::V_MTE2>(3);
-    SetFlag<AscendC::HardEvent::V_MTE2>(4);
-    SetFlag<AscendC::HardEvent::MTE3_V>(7);
+    SetFlag<AscendC::HardEvent::V_MTE2>(INNERCORE_PHYADDR_BLKTABLE_FREE);
+    SetFlag<AscendC::HardEvent::V_MTE2>(INNERCORE_PHYADDR_SPARSEIDX_FREE);
+    SetFlag<AscendC::HardEvent::MTE3_V>(INNERCORE_PHYADDR_KVADDR_FREE);
 
     for (uint32_t bIdx = bN2StartIdx; bIdx < bN2EndIdx && !done; ++bIdx) {
         bool lastBN = (bIdx == bN2EndIdx - 1);
@@ -1466,10 +1499,10 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::GetKVPhyAddr(uint32_t h
 
         int32_t actualS2Size = GetActualS2Size(bIdx, constInfo);
 
-        WaitFlag<AscendC::HardEvent::V_MTE2>(3);
+        WaitFlag<AscendC::HardEvent::V_MTE2>(INNERCORE_PHYADDR_BLKTABLE_FREE);
         CopyPaTableToUb(blkTableUb, bIdx, constInfo);
-        SetFlag<AscendC::HardEvent::MTE2_V>(8);
-        WaitFlag<AscendC::HardEvent::MTE2_V>(8);
+        SetFlag<AscendC::HardEvent::MTE2_V>(INNERCORE_PHYADDR_BLKTABLE_READY);
+        WaitFlag<AscendC::HardEvent::MTE2_V>(INNERCORE_PHYADDR_BLKTABLE_READY);
 
         for (int32_t s1Idx = tmpGS1Start; s1Idx < s1End; ++s1Idx) {
             int32_t numerator = actualS2Size - actualS1Size + 1 + s1Idx;
@@ -1486,12 +1519,12 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::GetKVPhyAddr(uint32_t h
 
             uint16_t s2Loop = (curValidS2 + s2NumPerLoop - 1) / s2NumPerLoop;
             int32_t s2Tail = curValidS2 - (s2Loop - 1) * s2NumPerLoop;
-            WaitFlag<AscendC::HardEvent::V_MTE2>(4);
+            WaitFlag<AscendC::HardEvent::V_MTE2>(INNERCORE_PHYADDR_SPARSEIDX_FREE);
             CopySparseIdxToUb(sparseIdxUb, bS1Idx, s1Idx, curValidS2, constInfo);
-            SetFlag<AscendC::HardEvent::MTE2_V>(6);
+            SetFlag<AscendC::HardEvent::MTE2_V>(INNERCORE_PHYADDR_SPARSEIDX_READY);
 
-            WaitFlag<AscendC::HardEvent::MTE2_V>(6);
-            WaitFlag<AscendC::HardEvent::MTE3_V>(7);
+            WaitFlag<AscendC::HardEvent::MTE2_V>(INNERCORE_PHYADDR_SPARSEIDX_READY);
+            WaitFlag<AscendC::HardEvent::MTE3_V>(INNERCORE_PHYADDR_KVADDR_FREE);
             GetKVPhyAddrVF<uint32_t>(kvPhyAddrUb, sparseIdxUb, blkTableUb, s2Loop, s2Tail, constInfo.blockSize,
                                      shiftRightNum, constInfo.sparseBlockSize, constInfo.dSizeVInput, kvStride);
             static constexpr int32_t phyAddrPerBlock = 4;
@@ -1500,11 +1533,11 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::GetKVPhyAddr(uint32_t h
                 // A full VF tail has no invalid lanes. Append one 32-B block of -1 as the CopyIn stop sentinel.
                 Duplicate(kvPhyAddrUb[curValidS2 * 2], UINT32_MAX, phyAddrPerBlock * 2);
             }
-            SetFlag<AscendC::HardEvent::V_MTE2>(4);
-            SetFlag<AscendC::HardEvent::V_MTE3>(5);
-            WaitFlag<AscendC::HardEvent::V_MTE3>(5);
+            SetFlag<AscendC::HardEvent::V_MTE2>(INNERCORE_PHYADDR_SPARSEIDX_FREE);
+            SetFlag<AscendC::HardEvent::V_MTE3>(INNERCORE_PHYADDR_KVADDR_READY);
+            WaitFlag<AscendC::HardEvent::V_MTE3>(INNERCORE_PHYADDR_KVADDR_READY);
             CopyPhyAddrToGm(kvPhyAddrUb, bS1Idx, s1Idx, curValidS2, s2NumPerLoop, constInfo);
-            SetFlag<AscendC::HardEvent::MTE3_V>(7);
+            SetFlag<AscendC::HardEvent::MTE3_V>(INNERCORE_PHYADDR_KVADDR_FREE);
 
             processedCount++;
             if (processedCount >= curCount) {
@@ -1512,13 +1545,13 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::GetKVPhyAddr(uint32_t h
                 break;
             }
         }
-        SetFlag<AscendC::HardEvent::V_MTE2>(3);
+        SetFlag<AscendC::HardEvent::V_MTE2>(INNERCORE_PHYADDR_BLKTABLE_FREE);
         tmpGS1Start = 0;
     }
 
-    WaitFlag<AscendC::HardEvent::V_MTE2>(3);
-    WaitFlag<AscendC::HardEvent::V_MTE2>(4);
-    WaitFlag<AscendC::HardEvent::MTE3_V>(7);
+    WaitFlag<AscendC::HardEvent::V_MTE2>(INNERCORE_PHYADDR_BLKTABLE_FREE);
+    WaitFlag<AscendC::HardEvent::V_MTE2>(INNERCORE_PHYADDR_SPARSEIDX_FREE);
+    WaitFlag<AscendC::HardEvent::MTE3_V>(INNERCORE_PHYADDR_KVADDR_FREE);
     SyncAll();
     tPipe->Reset();
 }
