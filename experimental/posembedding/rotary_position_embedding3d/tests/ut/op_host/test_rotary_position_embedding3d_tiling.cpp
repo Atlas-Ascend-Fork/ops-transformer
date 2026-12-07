@@ -91,6 +91,30 @@ TEST_F(RotaryPositionEmbedding3dTiling, RotaryPositionEmbedding3d_fp32_001)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
 
+TEST_F(RotaryPositionEmbedding3dTiling, RotaryPositionEmbedding3d_fp32_small_shape)
+{
+    struct RotaryPositionEmbedding3dCompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("RotaryPositionEmbedding3d",
+                                              {
+                                                  // input info
+                                                  {{{1, 1, 8}, {1, 1, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{1, 1, 8}, {1, 1, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  // output info
+                                                  {{{1, 1, 8}, {1, 1, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  // attr
+                                              },
+                                              &compileInfo);
+    uint64_t expectTilingKey = 0;
+    string expectTilingData = "8 8 1 1 1 1 4 2 2 1 8 8 * * ";
+    std::vector<size_t> expectWorkspaces = {16 * 1024 * 1024};
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
+}
+
 TEST_F(RotaryPositionEmbedding3dTiling, RotaryPositionEmbedding3d_bf16_001)
 {
     struct RotaryPositionEmbedding3dCompileInfo {
