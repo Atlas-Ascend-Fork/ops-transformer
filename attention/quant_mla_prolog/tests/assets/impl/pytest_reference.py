@@ -52,6 +52,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 MXFP8_GROUP_SIZE = 32
+BF16_CUBE_GROUP_SIZE = 16
 
 
 CACHE_GROUP_SIZE = 128
@@ -388,35 +389,64 @@ def _mxfp8_projection_result(value: torch.Tensor) -> torch.Tensor:
     return torch.where(subnormal, torch.zeros_like(value), value)
 
 
+def _mxfp8_group_overflow(
+    left: torch.Tensor, right: torch.Tensor, projected: torch.Tensor
+) -> torch.Tensor:
+    """Preserve signed FP32 overflow observed at MX group boundaries."""
+    bound = left.abs().amax().item() * right.abs().amax().item() * left.shape[1]
+    if bound <= torch.finfo(torch.float32).max:
+        return projected
+
+    accumulated = torch.zeros_like(projected)
+    for start in range(0, left.shape[1], MXFP8_GROUP_SIZE):
+        group = slice(start, start + MXFP8_GROUP_SIZE)
+        partial = left[:, group].double() @ right[:, group].double().T
+        accumulated = (accumulated.double() + partial).float()
+
+    # Whole-matrix GEMM can also overflow a partial sum in its own order.
+    # Recover a finite groupwise result and otherwise retain ordinary finite lanes.
+    replace = torch.isinf(accumulated) | (
+        ~torch.isfinite(projected) & torch.isfinite(accumulated)
+    )
+    return torch.where(replace, accumulated, projected)
+
+
 def _mxfp8_matmul(
     activation: torch.Tensor,
     weight: torch.Tensor,
     activation_descale: torch.Tensor,
     weight_descale: torch.Tensor,
     weight_format: str,
+    *,
+    preserve_group_overflow: bool = False,
 ) -> torch.Tensor:
-    """输出 FP32 投影结果的 MX 数学参考。
-
-    有限编码解码后可能超出 FP32，而乘积仍可表示。展开产生 Inf 时，
-    CPU 此次运算使用 FP64 范围，再将投影转为 FP32；正常范围仍用 FP32 Matmul。
-    两条路径均处理 FP32 输出次正规值，不模拟设备累加顺序或设备重算分支。
-    """
+    """计算 FP32 MX 投影，必要时保留分组累加的溢出结果。"""
     left = _dequant_mxfp8_activation(activation, activation_descale)
     right = _dequant_mxfp8_weight(weight, weight_descale, weight_format)
-    if not (torch.isinf(left).any() or torch.isinf(right).any()):
-        return _mxfp8_projection_result(left @ right.T)
-    logical = weight if weight_format == "ND" else _unpack_nz_weight(weight)
-    left = (
-        _e4m3fn_decode(activation).double().reshape(activation.shape[0], -1, 32)
-        * _e8m0_decode(activation_descale).double().reshape(activation.shape[0], -1, 1)
-    ).reshape(activation.shape)
-    right = (
-        _e4m3fn_decode(logical).double().reshape(logical.shape[0], -1, 32)
-        * _unpack_mxfp8_weight_scale(weight_descale, weight_format)
-        .double()
-        .unsqueeze(-1)
-    ).reshape(logical.shape)
-    return _mxfp8_projection_result((left @ right.T).float())
+    if torch.isinf(left).any() or torch.isinf(right).any():
+        # 解码值可能超出 FP32，而乘积仍可表示。
+        logical = weight if weight_format == "ND" else _unpack_nz_weight(weight)
+        left = (
+            _e4m3fn_decode(activation)
+            .double()
+            .reshape(activation.shape[0], -1, MXFP8_GROUP_SIZE)
+            * _e8m0_decode(activation_descale)
+            .double()
+            .reshape(activation.shape[0], -1, 1)
+        ).reshape(activation.shape)
+        right = (
+            _e4m3fn_decode(logical)
+            .double()
+            .reshape(logical.shape[0], -1, MXFP8_GROUP_SIZE)
+            * _unpack_mxfp8_weight_scale(weight_descale, weight_format)
+            .double()
+            .unsqueeze(-1)
+        ).reshape(logical.shape)
+
+    projected = (left @ right.T).float()
+    if preserve_group_overflow:
+        projected = _mxfp8_group_overflow(left, right, projected)
+    return _mxfp8_projection_result(projected)
 
 
 def _hif8_matmul_dequant(
@@ -438,6 +468,59 @@ def _hif8_matmul_dequant(
     )
     channel_dequant = coded_result * weight_descale.to(torch.float32).reshape(1, -1)
     return channel_dequant * activation_descale.to(torch.float32).reshape(1, 1)
+
+
+def _finite_abs_peak(value, dim):
+    low, high = value.aminmax(dim=dim)
+    peak = torch.maximum(low.abs(), high.abs())
+    return torch.where(peak.isfinite(), peak, 0).double()
+
+
+def _bf16_wkb(q_nope, wkb, *, saturate):
+    """Model the BF16 Cube accumulation for reductions that can overflow."""
+    fp32_limit = torch.finfo(torch.float32).max
+    if saturate:
+        bf16_limit = torch.finfo(torch.bfloat16).max
+        q_nope = q_nope.clamp(-bf16_limit, bf16_limit)
+    width = q_nope.shape[-1]
+    q_low, q_high = q_nope.aminmax()
+    w_low, w_high = wkb.aminmax()
+    q_peak = max(abs(q_low.item()), abs(q_high.item()))
+    w_peak = max(abs(w_low.item()), abs(w_high.item()))
+    bound = q_peak * w_peak * width
+    projected = torch.einsum("tnd,ndk->tnk", q_nope, wkb)
+    if bound <= fp32_limit:
+        return projected
+
+    # A non-finite operand only excludes the dot products that consume it.
+    row_peak = _finite_abs_peak(q_nope, dim=-1)
+    column_limit = fp32_limit / (_finite_abs_peak(wkb, dim=1) * width)
+    indices = (
+        (row_peak > column_limit.min(dim=-1).values).any(dim=-1).nonzero().flatten()
+    )
+    if not indices.numel():
+        return projected
+
+    wkb = wkb.double()
+    for rows in indices.split(64):
+        values = q_nope[rows].double()
+        result = projected[rows]
+        accumulator = torch.zeros_like(result)
+        for start in range(0, width, BF16_CUBE_GROUP_SIZE):
+            group = slice(start, start + BF16_CUBE_GROUP_SIZE)
+            partial = torch.einsum("tnd,ndk->tnk", values[..., group], wkb[:, group, :])
+            accumulated = accumulator.double() + partial
+            if saturate:
+                accumulated = accumulated.clamp(-fp32_limit, fp32_limit)
+            accumulator = accumulated.float()
+
+        replace = row_peak[rows, :, None] > column_limit
+        if not saturate:
+            replace &= accumulator.isinf() | (
+                ~torch.isfinite(result) & accumulator.isfinite()
+            )
+        projected[rows] = torch.where(replace, accumulator, result)
+    return projected
 
 
 def _mxfp8_dynamic_quant(
@@ -1076,7 +1159,14 @@ def quant_mla_prolog_golden(
     else:
         if w_qr_quant_mode == 1:
             qa = _mxfp8_matmul(x, wqa, descale_x, descale_wqa, weight_format)
-            kva_proj = _mxfp8_matmul(x, wkva, descale_x, descale_wkva, weight_format)
+            kva_proj = _mxfp8_matmul(
+                x,
+                wkva,
+                descale_x,
+                descale_wkva,
+                weight_format,
+                preserve_group_overflow=True,
+            )
         else:
             qa = _hif8_matmul_dequant(x, wqa, descale_x, descale_wqa, weight_format)
             kva_proj = _hif8_matmul_dequant(
@@ -1087,7 +1177,12 @@ def quant_mla_prolog_golden(
         if w_qr_quant_mode == 1:
             qr_all, descale_qr_all, _ = _mxfp8_dynamic_quant(qa_scaled)
             q_proj = _mxfp8_matmul(
-                qr_all, wqb, descale_qr_all, descale_wqb, weight_format
+                qr_all,
+                wqb,
+                descale_qr_all,
+                descale_wqb,
+                weight_format,
+                preserve_group_overflow=True,
             )
         else:
             qr_all, descale_qr_all, _ = _hif8_dynamic_quant(qa_scaled)
@@ -1099,8 +1194,14 @@ def quant_mla_prolog_golden(
     q_nope = q_proj[..., :dn]
     if not high_precision:
         q_nope = q_nope.to(torch.bfloat16).to(torch.float32)
-    q_nope = torch.einsum("tnd,ndk->tnk", q_nope, wkb.to(torch.float32))
-    if w_qr_quant_mode == 2 and qkv_quant_mode == 0:
+    wkb_fp = wkb.to(torch.float32)
+    hif8_bf16_query = w_qr_quant_mode == 2 and qkv_quant_mode == 0
+    q_nope = (
+        torch.einsum("tnd,ndk->tnk", q_nope, wkb_fp)
+        if high_precision or qkv_quant_mode >= 2
+        else _bf16_wkb(q_nope, wkb_fp, saturate=hif8_bf16_query)
+    )
+    if hif8_bf16_query:
         # Match the BF16 WKB Cube result before Q NoPE is written out.
         limit = torch.finfo(torch.bfloat16).max
         q_nope = torch.nan_to_num(q_nope, nan=0.0, posinf=limit, neginf=-limit)

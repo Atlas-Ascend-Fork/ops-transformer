@@ -328,7 +328,7 @@ def cache_to_logical(cache, cache_mode):
     return raw.reshape(-1).view(cache.dtype).reshape(cache.shape)
 
 
-def _kr_projection_for_bf16_cache(x, weight, projected):
+def _kr_projection(x, weight, projected):
     if not weight.numel():
         return projected
     min_weight, max_weight = weight.aminmax()
@@ -336,13 +336,27 @@ def _kr_projection_for_bf16_cache(x, weight, projected):
     min_x, max_x = x.aminmax()
     bound = max(abs(min_x.item()), abs(max_x.item())) * weight_peak * x.shape[-1]
     accumulator_limit = torch.finfo(torch.float32).max
-    if not math.isfinite(bound) or bound <= accumulator_limit:
+    if bound <= accumulator_limit:
+        return projected
+
+    # Non-finite operands exclude only their token row or weight column.
+    finite_columns = None
+    if not math.isfinite(weight_peak):
+        finite_columns = weight.isfinite().all(dim=-1)
+        min_weight, max_weight = weight.nan_to_num(
+            nan=0.0, posinf=0.0, neginf=0.0
+        ).aminmax()
+        weight_peak = max(abs(min_weight.item()), abs(max_weight.item()))
+    if weight_peak == 0.0:
         return projected
 
     # FP32 overflow in an A5 BF16 Cube reduction persists past the first K=16 group.
-    row_peak = x.abs().amax(dim=-1).double()
+    row_peak = _finite_abs_peak(x, dim=-1)
     risky_rows = row_peak > accumulator_limit / (weight_peak * x.shape[-1])
     indices = risky_rows.nonzero().flatten()
+    if not indices.numel():
+        return projected
+
     group_width = 16
     weight = weight.double()
     result = projected.clone()
@@ -355,8 +369,95 @@ def _kr_projection_for_bf16_cache(x, weight, projected):
         first = overflow.to(torch.int64).argmax(dim=-1, keepdim=True)
         sticky = partials.gather(-1, first).squeeze(-1)
         dot = torch.where(overflow.any(dim=-1), sticky, partials[..., -1])
-        result[rows] = dot.to(torch.bfloat16).float()
+        grouped = dot.to(torch.bfloat16).float()
+        if finite_columns is not None:
+            grouped = torch.where(finite_columns, grouped, projected[rows])
+        result[rows] = grouped
     return result
+
+
+def _finite_abs_peak(value, dim):
+    low, high = value.aminmax(dim=dim)
+    peak = torch.maximum(low.abs(), high.abs())
+    return torch.where(peak.isfinite(), peak, 0).double()
+
+
+def _kv_projection(x, weight, projected):
+    x_low, x_high = x.aminmax()
+    w_low, w_high = weight.aminmax()
+    x_peak = max(abs(x_low.item()), abs(x_high.item()))
+    weight_peak = max(abs(w_low.item()), abs(w_high.item()))
+    width = x.shape[-1]
+    accumulator_limit = torch.finfo(torch.float32).max
+    bound = x_peak * weight_peak * width
+    if bound <= accumulator_limit:
+        return projected
+
+    # Only finite dot products can use the grouped overflow model.
+    row_peak = _finite_abs_peak(x, dim=-1)
+    column_limit = accumulator_limit / (_finite_abs_peak(weight, dim=-1) * width)
+    indices = (row_peak > column_limit.min()).nonzero().flatten()
+    if not indices.numel():
+        return projected
+
+    group_width = 16
+    weight = weight.double()
+    for rows in indices.split(64):
+        values = x[rows].double()
+        result = projected[rows]
+        accumulator = torch.zeros_like(result)
+        for start in range(0, width, group_width):
+            group = slice(start, start + group_width)
+            partial = values[:, group] @ weight[:, group].T
+            accumulator = (accumulator.double() + partial).float()
+        grouped = accumulator.to(torch.bfloat16).float()
+        risky = row_peak[rows, None] > column_limit
+        replace = risky & (
+            grouped.isinf() | (~torch.isfinite(result) & torch.isfinite(grouped))
+        )
+        projected[rows] = torch.where(replace, grouped, result)
+    return projected
+
+
+def _wkb_projection(q_nope, weight, projected):
+    q_low, q_high = q_nope.aminmax()
+    w_low, w_high = weight.aminmax()
+    q_peak = max(abs(q_low.item()), abs(q_high.item()))
+    w_peak = max(abs(w_low.item()), abs(w_high.item()))
+    width = q_nope.shape[-1]
+    bound = q_peak * w_peak * width
+    accumulator_limit = torch.finfo(torch.float32).max
+    if bound <= accumulator_limit:
+        return projected
+
+    # Match the K=16 FP32 overflow boundary observed in the BF16 WKB path.
+    row_peak = _finite_abs_peak(q_nope, dim=-1)
+    column_limit = accumulator_limit / (_finite_abs_peak(weight, dim=1) * width)
+    indices = (
+        (row_peak > column_limit.min(dim=-1).values).any(dim=-1).nonzero().flatten()
+    )
+    if not indices.numel():
+        return projected
+
+    group_width = 16
+    weight = weight.double()
+    for rows in indices.split(64):
+        values = q_nope[rows].double()
+        result = projected[rows]
+        accumulator = torch.zeros_like(result)
+        for k in range(0, width, group_width):
+            group = slice(k, k + group_width)
+            partial = torch.einsum(
+                "tnd,ndk->tnk", values[..., group], weight[:, group, :]
+            )
+            accumulator = (accumulator.double() + partial).float()
+        risky = row_peak[rows, :, None] > column_limit
+        replace = risky & (
+            accumulator.isinf()
+            | (~torch.isfinite(result) & torch.isfinite(accumulator))
+        )
+        projected[rows] = torch.where(replace, accumulator, result)
+    return projected
 
 
 def high_precision_projection(x, weight, *, rows_per_chunk=8192):
@@ -547,7 +648,10 @@ def golden_mla_prolog(
             .float()
             .reshape(t, n, dn + dr)
         )
-    q_nope = torch.einsum("tnd,ndk->tnk", q_projected[..., :dn], wkb.float())
+    q_nope_input, wkb_fp32 = q_projected[..., :dn], wkb.float()
+    q_nope = torch.einsum("tnd,ndk->tnk", q_nope_input, wkb_fp32)
+    if not high_precision and qkv_quant_mode in (0, 1):
+        q_nope = _wkb_projection(q_nope_input, wkb_fp32, q_nope)
     q_rope = _rope(q_projected[..., dn:], rope_sin, rope_cos, rope_mode)
     q, descale_q = _dynamic_q(
         torch.cat((q_nope, q_rope), dim=-1),
@@ -558,10 +662,13 @@ def golden_mla_prolog(
         kva_raw = high_precision_projection(x, kva)
     else:
         kva_raw = (x.float() @ kva.float().T).to(torch.bfloat16).float()
-    ckv = _scale(_rms_norm(kva_raw[:, :_KV_LORA], norm_weight_kva, norm_eps), kvr_scale)
+    kv_projection = kva_raw[:, :_KV_LORA]
+    if not high_precision and qkv_quant_mode == 0:
+        kv_projection = _kv_projection(x, kva[:_KV_LORA], kv_projection)
+    ckv = _scale(_rms_norm(kv_projection, norm_weight_kva, norm_eps), kvr_scale)
     kr_projection = kva_raw[:, _KV_LORA:]
-    if not high_precision and qkv_quant_mode in (0, 1):
-        kr_projection = _kr_projection_for_bf16_cache(x, kva[_KV_LORA:], kr_projection)
+    if not high_precision:
+        kr_projection = _kr_projection(x, kva[_KV_LORA:], kr_projection)
     kr = _rope(kr_projection, rope_sin, rope_cos, rope_mode)
     payload = _cache_payload(
         ckv, kr, qkv_quant_mode, quant_scale_kv, high_precision=high_precision
@@ -1396,7 +1503,7 @@ def compare_outputs(cpu, actual, attrs, outputs, before):
     return report
 
 
-_FROZEN_NUMERIC_AST = "ab7f6c9421e5d7d070f3e87c6717e34e3652ef96320a9977f60d8ce648445dab"
+_FROZEN_NUMERIC_AST = "ebbf339f383eeb225f63727f47f7a91d9b0a6d3d57230b80b4c65e067ee44065"
 
 
 _FROZEN_NUMERIC_NAMES = (
@@ -1424,7 +1531,10 @@ _FROZEN_NUMERIC_NAMES = (
     "_dynamic_descale",
     "_dynamic_q",
     "_cache_payload",
-    "_kr_projection_for_bf16_cache",
+    "_kr_projection",
+    "_finite_abs_peak",
+    "_kv_projection",
+    "_wkb_projection",
     "_write_cache",
     "cache_to_logical",
     "golden_mla_prolog",

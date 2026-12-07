@@ -171,6 +171,31 @@ def dtile_for(rope_dim):
 
 
 @jit
+def normalize_row_segment(row_read, gamma_read, offset, divisor, scale):
+    value = vload(row_read, offset)
+    normalized = vdiv(value, divisor, mask=full_mask(), precision_mode=True)
+    normalized = vmul(normalized, vload(gamma_read, offset), mask=full_mask())
+    normalized = vmuls(normalized, scale, mask=full_mask())
+    return value, normalized
+
+
+@jit
+def store_bf16_saturated(target, offset, value, cast_mask, store_mask):
+    encoded = vcast(
+        value, dtypes.bfloat16, mask=cast_mask, rounding=RoundingMode.RN, saturate=True
+    )
+    vstore_pack(target, offset, encoded, store_mask, pack_mode=PackMode.B32_TO_B16)
+    return encoded
+
+
+@jit
+def store_bf16_rounded(target, offset, value, cast_mask, store_mask):
+    encoded = vcast(value, dtypes.bfloat16, mask=cast_mask, rounding=RoundingMode.RN)
+    vstore_pack(target, offset, encoded, store_mask, pack_mode=PackMode.B32_TO_B16)
+    return encoded
+
+
+@jit
 def cache_row_view(cache, page):
     return cache[page, None, 0, None].view((cache.shape[1], cache.shape[3]))
 
@@ -1282,7 +1307,7 @@ def cast_hif8(value):
 
 
 @jit
-def write_row_panz_fp8(cache, cache_index, payload_read, token):
+def write_row_panz_quantized(cache, cache_index, payload_read, token):
     slot = cache_index[token]
     if slot >= 0:
         planes = cache.shape[3] // PA_NZ_FP8_PLANE_ELEMS
@@ -1322,28 +1347,7 @@ def write_cache_row_fp8(cache, cache_index, payload_read, token, kvr, cache_mode
                 tile_slice(cache_2d, row_tiler, (slot % cache.shape[1], 0)), byte_view
             )
     else:
-        write_row_panz_fp8(cache, cache_index, payload_read, token)
-
-
-@jit
-def write_row_panz_hif8(cache, cache_index, payload_read, token):
-    slot = cache_index[token]
-    if slot >= 0:
-        planes = cache.shape[3] // PA_NZ_FP8_PLANE_ELEMS
-        block = slot // cache.shape[1]
-        physical = cache[block, None, 0, None].view(
-            (planes * cache.shape[1], PA_NZ_FP8_PLANE_ELEMS)
-        )
-        row = slot % cache.shape[1]
-        for plane in dsl.range(0, planes):
-            mem_copy(
-                tile_slice(
-                    physical,
-                    (1, PA_NZ_FP8_PLANE_ELEMS),
-                    (plane * cache.shape[1] + row, 0),
-                ),
-                tile_slice(payload_read, (1, PA_NZ_FP8_PLANE_ELEMS), (0, plane)),
-            )
+        write_row_panz_quantized(cache, cache_index, payload_read, token)
 
 
 @jit
@@ -1363,7 +1367,7 @@ def write_cache_row_hif8(cache, cache_index, payload_read, token, kvr, cache_mod
                 tile_slice(cache_2d, row_tiler, (slot % cache.shape[1], 0)), byte_view
             )
     else:
-        write_row_panz_hif8(cache, cache_index, payload_read, token)
+        write_row_panz_quantized(cache, cache_index, payload_read, token)
 
 
 class Bf16RowReader:
@@ -1441,6 +1445,39 @@ class PartialQaRowReader:
 
 
 class QaRmsNorm:
+    @jit
+    def normalize_bf16_row(self, row_read, gamma_read, out_write, q_lora, qr_scale):
+        with vf(mode="simd"):
+            divisor = vload_broadcast(self.scalar, 0)
+            for segment in dsl.range(0, q_lora, VECTOR_SEG):
+                value, normalized = normalize_row_segment(
+                    row_read, gamma_read, segment, divisor, qr_scale
+                )
+                store_bf16_rounded(
+                    out_write, segment, normalized, full_mask(), full_mask()
+                )
+            vmem_bar(mode="vst_vld")
+
+    @jit
+    def compute_root(self, row_read, q_lora, norm_eps, inv_q_lora):
+        with vf(mode="simd"):
+            one = update_mask(1, elem_bits=32)[0]
+            total = vdups(0.0, dtypes.float32, mask=one)
+            for segment in range_constexpr(VECTOR_Q_LORA_MAX // VECTOR_SEG):
+                lanes = q_lora - segment * VECTOR_SEG
+                lanes = min(max(lanes, 0), VECTOR_SEG)
+                seg_mask = update_mask(lanes, elem_bits=32)[0]
+                value = vload(row_read, segment * VECTOR_SEG)
+                total = vadd(
+                    total,
+                    vreduce_sum(vmul(value, value, mask=seg_mask), mask=seg_mask),
+                    mask=one,
+                )
+            mean = vmuls(total, inv_q_lora, mask=one)
+            root = vsqrt(vadds(mean, norm_eps, mask=one), mask=one)
+            vstore_first(self.scalar, 0, root)
+            vmem_bar(mode="vst_vld")
+
     def __init__(self, partial_front=False):
         self.row = (
             PartialQaRowReader() if partial_front else Bf16RowReader(VECTOR_Q_LORA_MAX)
@@ -1483,35 +1520,14 @@ class QaRmsNorm:
         gamma_read = self.gamma.next_read()
         for token in dsl.range(start, rows, stride):
             row_read = self.row.read(ws_raw, q_lora, token)
-            with vf(mode="simd"):
-                one = update_mask(1, elem_bits=32)[0]
-                total = vdups(0.0, dtypes.float32, mask=one)
-                for segment in range_constexpr(VECTOR_Q_LORA_MAX // VECTOR_SEG):
-                    lanes = q_lora - segment * VECTOR_SEG
-                    lanes = min(max(lanes, 0), VECTOR_SEG)
-                    seg_mask = update_mask(lanes, elem_bits=32)[0]
-                    value = vload(row_read, segment * VECTOR_SEG)
-                    total = vadd(
-                        total,
-                        vreduce_sum(vmul(value, value, mask=seg_mask), mask=seg_mask),
-                        mask=one,
-                    )
-                mean = vmuls(total, inv_q_lora, mask=one)
-                root = vsqrt(vadds(mean, norm_eps, mask=one), mask=one)
-                vstore_first(self.scalar, 0, root)
-                vmem_bar(mode="vst_vld")
+            self.compute_root(row_read, q_lora, norm_eps, inv_q_lora)
             out_write = self.out.next_write()
             with vf(mode="simd"):
                 divisor = vload_broadcast(self.scalar, 0)
                 for segment in dsl.range(0, q_lora, VECTOR_SEG):
-                    value = vload(row_read, segment)
-                    normalized = vdiv(
-                        value, divisor, mask=full_mask(), precision_mode=True
+                    value, normalized = normalize_row_segment(
+                        row_read, gamma_read, segment, divisor, qr_scale
                     )
-                    normalized = vmul(
-                        normalized, vload(gamma_read, segment), mask=full_mask()
-                    )
-                    normalized = vmuls(normalized, qr_scale, mask=full_mask())
                     vstore(out_write, segment, normalized, full_mask())
                 vmem_bar(mode="vst_vld")
             mem_copy(
@@ -1530,48 +1546,9 @@ class QaRmsNorm:
         gamma_read = self.gamma.next_read()
         for token in dsl.range(start, rows, stride):
             row_read = self.row.read(ws_raw, q_lora, token)
-            with vf(mode="simd"):
-                one = update_mask(1, elem_bits=32)[0]
-                total = vdups(0.0, dtypes.float32, mask=one)
-                for segment in range_constexpr(VECTOR_Q_LORA_MAX // VECTOR_SEG):
-                    lanes = q_lora - segment * VECTOR_SEG
-                    lanes = min(max(lanes, 0), VECTOR_SEG)
-                    seg_mask = update_mask(lanes, elem_bits=32)[0]
-                    value = vload(row_read, segment * VECTOR_SEG)
-                    total = vadd(
-                        total,
-                        vreduce_sum(vmul(value, value, mask=seg_mask), mask=seg_mask),
-                        mask=one,
-                    )
-                mean = vmuls(total, inv_q_lora, mask=one)
-                root = vsqrt(vadds(mean, norm_eps, mask=one), mask=one)
-                vstore_first(self.scalar, 0, root)
-                vmem_bar(mode="vst_vld")
+            self.compute_root(row_read, q_lora, norm_eps, inv_q_lora)
             out_write = self.out_bf16.next_write()
-            with vf(mode="simd"):
-                divisor = vload_broadcast(self.scalar, 0)
-                for segment in dsl.range(0, q_lora, VECTOR_SEG):
-                    value = vload(row_read, segment)
-                    normalized = vdiv(
-                        value, divisor, mask=full_mask(), precision_mode=True
-                    )
-                    normalized = vmul(
-                        normalized, vload(gamma_read, segment), mask=full_mask()
-                    )
-                    normalized = vmuls(normalized, qr_scale, mask=full_mask())
-                    vstore_pack(
-                        out_write,
-                        segment,
-                        vcast(
-                            normalized,
-                            dtypes.bfloat16,
-                            mask=full_mask(),
-                            rounding=RoundingMode.RN,
-                        ),
-                        full_mask(),
-                        pack_mode=PackMode.B32_TO_B16,
-                    )
-                vmem_bar(mode="vst_vld")
+            self.normalize_bf16_row(row_read, gamma_read, out_write, q_lora, qr_scale)
             mem_copy(
                 tile_slice(out_gm, row_tiler, (token, 0)),
                 from_tensor(self.out_bf16.next_read(), layout=make_layout((1, q_lora))),
@@ -1588,48 +1565,18 @@ class QaRmsNorm:
         gamma_read = self.gamma.next_read()
         for token in dsl.range(start, rows, stride):
             row_read = self.row.read(ws_raw, q_lora, token)
-            with vf(mode="simd"):
-                one = update_mask(1, elem_bits=32)[0]
-                total = vdups(0.0, dtypes.float32, mask=one)
-                for segment in range_constexpr(VECTOR_Q_LORA_MAX // VECTOR_SEG):
-                    lanes = q_lora - segment * VECTOR_SEG
-                    lanes = min(max(lanes, 0), VECTOR_SEG)
-                    seg_mask = update_mask(lanes, elem_bits=32)[0]
-                    value = vload(row_read, segment * VECTOR_SEG)
-                    total = vadd(
-                        total,
-                        vreduce_sum(vmul(value, value, mask=seg_mask), mask=seg_mask),
-                        mask=one,
-                    )
-                mean = vmuls(total, inv_q_lora, mask=one)
-                root = vsqrt(vadds(mean, norm_eps, mask=one), mask=one)
-                vstore_first(self.scalar, 0, root)
-                vmem_bar(mode="vst_vld")
+            self.compute_root(row_read, q_lora, norm_eps, inv_q_lora)
             out_write = self.out.next_write()
             bf16_write = self.out_bf16.next_write()
             with vf(mode="simd"):
                 divisor = vload_broadcast(self.scalar, 0)
                 for segment in dsl.range(0, q_lora, VECTOR_SEG):
-                    value = vload(row_read, segment)
-                    normalized = vdiv(
-                        value, divisor, mask=full_mask(), precision_mode=True
+                    value, normalized = normalize_row_segment(
+                        row_read, gamma_read, segment, divisor, qr_scale
                     )
-                    normalized = vmul(
-                        normalized, vload(gamma_read, segment), mask=full_mask()
-                    )
-                    normalized = vmuls(normalized, qr_scale, mask=full_mask())
                     vstore(out_write, segment, normalized, full_mask())
-                    vstore_pack(
-                        bf16_write,
-                        segment,
-                        vcast(
-                            normalized,
-                            dtypes.bfloat16,
-                            mask=full_mask(),
-                            rounding=RoundingMode.RN,
-                        ),
-                        full_mask(),
-                        pack_mode=PackMode.B32_TO_B16,
+                    store_bf16_rounded(
+                        bf16_write, segment, normalized, full_mask(), full_mask()
                     )
                 vmem_bar(mode="vst_vld")
             mem_copy(
@@ -1662,48 +1609,9 @@ class QaRmsNorm:
         gamma_read = self.gamma.next_read()
         for token in dsl.range(start, rows, stride):
             row_read = self.row.read(ws_raw, q_lora, token)
-            with vf(mode="simd"):
-                one = update_mask(1, elem_bits=32)[0]
-                total = vdups(0.0, dtypes.float32, mask=one)
-                for segment in range_constexpr(VECTOR_Q_LORA_MAX // VECTOR_SEG):
-                    lanes = q_lora - segment * VECTOR_SEG
-                    lanes = min(max(lanes, 0), VECTOR_SEG)
-                    seg_mask = update_mask(lanes, elem_bits=32)[0]
-                    value = vload(row_read, segment * VECTOR_SEG)
-                    total = vadd(
-                        total,
-                        vreduce_sum(vmul(value, value, mask=seg_mask), mask=seg_mask),
-                        mask=one,
-                    )
-                mean = vmuls(total, inv_q_lora, mask=one)
-                root = vsqrt(vadds(mean, norm_eps, mask=one), mask=one)
-                vstore_first(self.scalar, 0, root)
-                vmem_bar(mode="vst_vld")
+            self.compute_root(row_read, q_lora, norm_eps, inv_q_lora)
             out_write = self.out_bf16.next_write()
-            with vf(mode="simd"):
-                divisor = vload_broadcast(self.scalar, 0)
-                for segment in dsl.range(0, q_lora, VECTOR_SEG):
-                    value = vload(row_read, segment)
-                    normalized = vdiv(
-                        value, divisor, mask=full_mask(), precision_mode=True
-                    )
-                    normalized = vmul(
-                        normalized, vload(gamma_read, segment), mask=full_mask()
-                    )
-                    normalized = vmuls(normalized, qr_scale, mask=full_mask())
-                    vstore_pack(
-                        out_write,
-                        segment,
-                        vcast(
-                            normalized,
-                            dtypes.bfloat16,
-                            mask=full_mask(),
-                            rounding=RoundingMode.RN,
-                        ),
-                        full_mask(),
-                        pack_mode=PackMode.B32_TO_B16,
-                    )
-                vmem_bar(mode="vst_vld")
+            self.normalize_bf16_row(row_read, gamma_read, out_write, q_lora, qr_scale)
             bf16_read = self.out_bf16.next_read()
             mem_copy(
                 tile_slice(out_gm, row_tiler, (token, 0)),
@@ -1716,6 +1624,25 @@ class QaRmsNorm:
 
 
 class Rope:
+    @jit
+    def rotate_and_store_pair(
+        self, first, cos_low, second, sin_low, half, cos_high, sin_high
+    ):
+        lower = vsub(
+            vmul(first, cos_low, mask=half),
+            vmul(second, sin_low, mask=half),
+            mask=half,
+        )
+        upper = vadd(
+            vmul(second, cos_high, mask=half),
+            vmul(first, sin_high, mask=half),
+            mask=half,
+        )
+        vstore(self.out, 0, lower, half)
+        vstore(self.out, HALF, upper, half)
+        vmem_bar(mode="vst_vld")
+        return lower, upper
+
     def __init__(self):
         self.tbl = RingBuffer(
             MemLoc.UB, dtypes.bfloat16, make_layout((1, VECTOR_SEG)), depth=2
@@ -1757,19 +1684,9 @@ class Rope:
                 sin_low = vload(sin_read, 0)
                 sin_high = vload(sin_read, HALF)
                 (first, second) = vload_deinterleave(self.zpad, 0)
-                lower = vsub(
-                    vmul(first, cos_low, mask=half),
-                    vmul(second, sin_low, mask=half),
-                    mask=half,
+                lower, upper = self.rotate_and_store_pair(
+                    first, cos_low, second, sin_low, half, cos_high, sin_high
                 )
-                upper = vadd(
-                    vmul(second, cos_high, mask=half),
-                    vmul(first, sin_high, mask=half),
-                    mask=half,
-                )
-                vstore(self.out, 0, lower, half)
-                vstore(self.out, HALF, upper, half)
-                vmem_bar(mode="vst_vld")
         else:
             with vf(mode="simd"):
                 half = update_mask(HALF, elem_bits=32)[0]
@@ -1779,22 +1696,128 @@ class Rope:
                 sin_high = vload(sin_read, HALF)
                 first = vload(self.zpad, 0)
                 second = vload(self.zpad, HALF)
-                lower = vsub(
-                    vmul(first, cos_low, mask=half),
-                    vmul(second, sin_low, mask=half),
-                    mask=half,
+                lower, upper = self.rotate_and_store_pair(
+                    first, cos_low, second, sin_low, half, cos_high, sin_high
                 )
-                upper = vadd(
-                    vmul(second, cos_high, mask=half),
-                    vmul(first, sin_high, mask=half),
-                    mask=half,
-                )
-                vstore(self.out, 0, lower, half)
-                vstore(self.out, HALF, upper, half)
-                vmem_bar(mode="vst_vld")
+
+
+@dataclass(frozen=True)
+class _CacheRowState:
+    row_tiler: object
+    rope_dim: object
+    is_hif8_quant: object
+    is_fp8_tensor_quant: object
+    is_fp8_group_quant: object
+    gamma_read: object
+    scale_read: object
 
 
 class KvChain:
+    @jit
+    def prepare_row_state(self, gamma_gm, scale_gm, cache, kvr):
+        row_tiler = make_tiler((1, kvr), alignment=(1, VECTOR_SEG))
+        rope_dim = kvr - VECTOR_KV_LORA
+        is_hif8_quant = scale_gm is not None and cache.dtype == dtypes.uint8
+        is_fp8_tensor_quant = scale_gm is not None and (not is_hif8_quant)
+        is_fp8_group_quant = scale_gm is None and cache.dtype == dtypes.float8_e4m3fn
+        mem_copy(
+            self.gamma.next_write(), tile_slice(gamma_gm, (1, VECTOR_KV_LORA), (0, 0))
+        )
+        gamma_read = self.gamma.next_read()
+        scale_read = self.scale_ub
+        if is_fp8_tensor_quant or is_hif8_quant:
+            scale_2d = scale_gm.view((1, 1))
+            mem_copy(
+                tile_slice(self.scale_ub, (1, 1), (0, 0)),
+                tile_slice(scale_2d, (1, 1), (0, 0)),
+            )
+        return _CacheRowState(
+            row_tiler,
+            rope_dim,
+            is_hif8_quant,
+            is_fp8_tensor_quant,
+            is_fp8_group_quant,
+            gamma_read,
+            scale_read,
+        )
+
+    @jit
+    def write_payload(
+        self,
+        row_read,
+        kr_read,
+        kr_offset,
+        cache,
+        cache_index,
+        token,
+        kvr,
+        kvr_scale,
+        cache_mode,
+        row_state,
+    ):
+        if row_state.is_hif8_quant:
+            payload_write = self.payload_m3.next_write()
+            self.scale_pack_payload_hif8(
+                payload_write,
+                row_read,
+                row_state.gamma_read,
+                kr_read,
+                kr_offset,
+                kvr_scale,
+                row_state.rope_dim,
+                row_state.scale_read,
+            )
+            payload_read = self.payload_m3.next_read()
+            write_cache_row_hif8(
+                cache, cache_index, payload_read, token, kvr, cache_mode
+            )
+        elif row_state.is_fp8_tensor_quant:
+            payload_write = self.payload_m2.next_write()
+            self.scale_pack_payload(
+                payload_write,
+                row_read,
+                row_state.gamma_read,
+                kr_read,
+                kr_offset,
+                kvr_scale,
+                row_state.rope_dim,
+                row_state.scale_read,
+            )
+            payload_read = self.payload_m2.next_read()
+            write_cache_row_fp8(
+                cache, cache_index, payload_read, token, kvr, cache_mode
+            )
+        elif row_state.is_fp8_group_quant:
+            payload_write = self.payload_q.next_write()
+            self.quant_pack_payload(
+                payload_write,
+                row_read,
+                row_state.gamma_read,
+                kr_read,
+                kr_offset,
+                kvr_scale,
+                row_state.rope_dim,
+            )
+            payload_read = self.payload_q.next_read()
+            write_cache_row_group_fp8(
+                cache, cache_index, payload_read, token, row_state.rope_dim
+            )
+        else:
+            payload_write = self.payload.next_write()
+            self.pack_payload(
+                payload_write,
+                row_read,
+                row_state.gamma_read,
+                kr_read,
+                kr_offset,
+                kvr_scale,
+                row_state.rope_dim,
+            )
+            payload_read = self.payload.next_read()
+            write_cache_row(
+                cache, cache_index, payload_read, token, row_state.row_tiler, cache_mode
+            )
+
     def __init__(self, page_size, rope_active):
         self.page_size = page_size
         self.row = Bf16RowReader(VECTOR_KVR_MAX)
@@ -1850,39 +1873,19 @@ class KvChain:
             kr_mask = update_mask(rope_dim, elem_bits=32)[0]
             divisor = vload_broadcast(self.scalar, 0)
             for segment in range_constexpr(VECTOR_KV_LORA // VECTOR_SEG):
-                value = vload(row_read, segment * VECTOR_SEG)
-                normalized = vdiv(value, divisor, mask=full_mask(), precision_mode=True)
-                normalized = vmul(
-                    normalized,
-                    vload(gamma_read, segment * VECTOR_SEG),
-                    mask=full_mask(),
+                value, normalized = normalize_row_segment(
+                    row_read, gamma_read, segment * VECTOR_SEG, divisor, kvr_scale
                 )
-                normalized = vmuls(normalized, kvr_scale, mask=full_mask())
-                vstore_pack(
+                store_bf16_rounded(
                     payload_write,
                     segment * VECTOR_SEG,
-                    vcast(
-                        normalized,
-                        dtypes.bfloat16,
-                        mask=full_mask(),
-                        rounding=RoundingMode.RN,
-                    ),
+                    normalized,
                     full_mask(),
-                    pack_mode=PackMode.B32_TO_B16,
+                    full_mask(),
                 )
             kr_value = vload(kr_read, kr_offset)
-            vstore_pack(
-                payload_write,
-                VECTOR_KV_LORA,
-                vcast(
-                    kr_value,
-                    dtypes.bfloat16,
-                    mask=full_mask(),
-                    rounding=RoundingMode.RN,
-                    saturate=True,
-                ),
-                kr_mask,
-                pack_mode=PackMode.B32_TO_B16,
+            store_bf16_saturated(
+                payload_write, VECTOR_KV_LORA, kr_value, full_mask(), kr_mask
             )
             vmem_bar(mode="vst_vld")
 
@@ -1922,16 +1925,13 @@ class KvChain:
             for g in range_constexpr(GROUPS):
                 g_amax = vdups(GROUP_AMAX_FLOOR, dtypes.float32, mask=one)
                 for s in range_constexpr(GROUP_SIZE // VECTOR_SEG):
-                    value = vload(row_read, g * GROUP_SIZE + s * VECTOR_SEG)
-                    normalized = vdiv(
-                        value, divisor, mask=full_mask(), precision_mode=True
+                    value, normalized = normalize_row_segment(
+                        row_read,
+                        gamma_read,
+                        g * GROUP_SIZE + s * VECTOR_SEG,
+                        divisor,
+                        kvr_scale,
                     )
-                    normalized = vmul(
-                        normalized,
-                        vload(gamma_read, g * GROUP_SIZE + s * VECTOR_SEG),
-                        mask=full_mask(),
-                    )
-                    normalized = vmuls(normalized, kvr_scale, mask=full_mask())
                     g_amax = vmax(
                         g_amax,
                         vreduce_max(
@@ -1956,16 +1956,13 @@ class KvChain:
             for g in range_constexpr(GROUPS):
                 g_descale = vload_broadcast(self.scalar, g)
                 for s in range_constexpr(GROUP_SIZE // VECTOR_SEG):
-                    value = vload(row_read, g * GROUP_SIZE + s * VECTOR_SEG)
-                    normalized = vdiv(
-                        value, divisor, mask=full_mask(), precision_mode=True
+                    value, normalized = normalize_row_segment(
+                        row_read,
+                        gamma_read,
+                        g * GROUP_SIZE + s * VECTOR_SEG,
+                        divisor,
+                        kvr_scale,
                     )
-                    normalized = vmul(
-                        normalized,
-                        vload(gamma_read, g * GROUP_SIZE + s * VECTOR_SEG),
-                        mask=full_mask(),
-                    )
-                    normalized = vmuls(normalized, kvr_scale, mask=full_mask())
                     quantized = vdiv(
                         normalized, g_descale, mask=full_mask(), precision_mode=True
                     )
@@ -1979,19 +1976,7 @@ class KvChain:
             if rope_dim != 0:
                 kr_mask = update_mask(rope_dim, elem_bits=32)[0]
                 kr_value = vload(kr_read, kr_offset)
-                vstore_pack(
-                    kr_view,
-                    0,
-                    vcast(
-                        kr_value,
-                        dtypes.bfloat16,
-                        mask=full_mask(),
-                        rounding=RoundingMode.RN,
-                        saturate=True,
-                    ),
-                    kr_mask,
-                    pack_mode=PackMode.B32_TO_B16,
-                )
+                store_bf16_saturated(kr_view, 0, kr_value, full_mask(), kr_mask)
             vmem_bar(mode="vst_vld")
 
     @jit
@@ -2010,14 +1995,9 @@ class KvChain:
             divisor = vload_broadcast(self.scalar, 0)
             scale_vec = vload_broadcast(scale_read, 0)
             for segment in range_constexpr(VECTOR_KV_LORA // VECTOR_SEG):
-                value = vload(row_read, segment * VECTOR_SEG)
-                normalized = vdiv(value, divisor, mask=full_mask(), precision_mode=True)
-                normalized = vmul(
-                    normalized,
-                    vload(gamma_read, segment * VECTOR_SEG),
-                    mask=full_mask(),
+                value, normalized = normalize_row_segment(
+                    row_read, gamma_read, segment * VECTOR_SEG, divisor, kvr_scale
                 )
-                normalized = vmuls(normalized, kvr_scale, mask=full_mask())
                 scaled = vmul(normalized, scale_vec, mask=full_mask())
                 vstore_pack(
                     payload_write,
@@ -2054,14 +2034,9 @@ class KvChain:
             divisor = vload_broadcast(self.scalar, 0)
             scale_vec = vload_broadcast(scale_read, 0)
             for segment in range_constexpr(VECTOR_KV_LORA // VECTOR_SEG):
-                value = vload(row_read, segment * VECTOR_SEG)
-                normalized = vdiv(value, divisor, mask=full_mask(), precision_mode=True)
-                normalized = vmul(
-                    normalized,
-                    vload(gamma_read, segment * VECTOR_SEG),
-                    mask=full_mask(),
+                value, normalized = normalize_row_segment(
+                    row_read, gamma_read, segment * VECTOR_SEG, divisor, kvr_scale
                 )
-                normalized = vmuls(normalized, kvr_scale, mask=full_mask())
                 scaled = vmul(normalized, scale_vec, mask=full_mask())
                 h8 = cast_hif8(scaled)
                 vstore_pack(
@@ -2100,87 +2075,22 @@ class KvChain:
         rows,
         cache_mode,
     ):
-        row_tiler = make_tiler((1, kvr), alignment=(1, VECTOR_SEG))
-        rope_dim = kvr - VECTOR_KV_LORA
-        is_hif8_quant = scale_gm is not None and cache.dtype == dtypes.uint8
-        is_fp8_tensor_quant = scale_gm is not None and (not is_hif8_quant)
-        is_fp8_group_quant = scale_gm is None and cache.dtype == dtypes.float8_e4m3fn
-        mem_copy(
-            self.gamma.next_write(), tile_slice(gamma_gm, (1, VECTOR_KV_LORA), (0, 0))
-        )
-        gamma_read = self.gamma.next_read()
-        scale_read = self.scale_ub
-        if is_fp8_tensor_quant or is_hif8_quant:
-            scale_2d = scale_gm.view((1, 1))
-            mem_copy(
-                tile_slice(self.scale_ub, (1, 1), (0, 0)),
-                tile_slice(scale_2d, (1, 1), (0, 0)),
-            )
+        row_state = self.prepare_row_state(gamma_gm, scale_gm, cache, kvr)
         for token in dsl.range(start, rows, stride):
             row_read = self.row.read(ws_raw, kvr, token)
             self.latent_root(row_read, norm_eps)
-            if is_hif8_quant:
-                payload_write = self.payload_m3.next_write()
-                self.scale_pack_payload_hif8(
-                    payload_write,
-                    row_read,
-                    gamma_read,
-                    row_read,
-                    VECTOR_KV_LORA,
-                    kvr_scale,
-                    rope_dim,
-                    scale_read,
-                )
-                payload_read = self.payload_m3.next_read()
-                write_cache_row_hif8(
-                    cache, cache_index, payload_read, token, kvr, cache_mode
-                )
-            elif is_fp8_tensor_quant:
-                payload_write = self.payload_m2.next_write()
-                self.scale_pack_payload(
-                    payload_write,
-                    row_read,
-                    gamma_read,
-                    row_read,
-                    VECTOR_KV_LORA,
-                    kvr_scale,
-                    rope_dim,
-                    scale_read,
-                )
-                payload_read = self.payload_m2.next_read()
-                write_cache_row_fp8(
-                    cache, cache_index, payload_read, token, kvr, cache_mode
-                )
-            elif is_fp8_group_quant:
-                payload_write = self.payload_q.next_write()
-                self.quant_pack_payload(
-                    payload_write,
-                    row_read,
-                    gamma_read,
-                    row_read,
-                    VECTOR_KV_LORA,
-                    kvr_scale,
-                    rope_dim,
-                )
-                payload_read = self.payload_q.next_read()
-                write_cache_row_group_fp8(
-                    cache, cache_index, payload_read, token, rope_dim
-                )
-            else:
-                payload_write = self.payload.next_write()
-                self.pack_payload(
-                    payload_write,
-                    row_read,
-                    gamma_read,
-                    row_read,
-                    VECTOR_KV_LORA,
-                    kvr_scale,
-                    rope_dim,
-                )
-                payload_read = self.payload.next_read()
-                write_cache_row(
-                    cache, cache_index, payload_read, token, row_tiler, cache_mode
-                )
+            self.write_payload(
+                row_read,
+                row_read,
+                VECTOR_KV_LORA,
+                cache,
+                cache_index,
+                token,
+                kvr,
+                kvr_scale,
+                cache_mode,
+                row_state,
+            )
 
     @jit
     def process_rows_rope(
@@ -2201,90 +2111,25 @@ class KvChain:
         rows,
         cache_mode,
     ):
-        row_tiler = make_tiler((1, kvr), alignment=(1, VECTOR_SEG))
-        rope_dim = kvr - VECTOR_KV_LORA
-        is_hif8_quant = scale_gm is not None and cache.dtype == dtypes.uint8
-        is_fp8_tensor_quant = scale_gm is not None and (not is_hif8_quant)
-        is_fp8_group_quant = scale_gm is None and cache.dtype == dtypes.float8_e4m3fn
-        mem_copy(
-            self.gamma.next_write(), tile_slice(gamma_gm, (1, VECTOR_KV_LORA), (0, 0))
-        )
-        gamma_read = self.gamma.next_read()
-        scale_read = self.scale_ub
-        if is_fp8_tensor_quant or is_hif8_quant:
-            scale_2d = scale_gm.view((1, 1))
-            mem_copy(
-                tile_slice(self.scale_ub, (1, 1), (0, 0)),
-                tile_slice(scale_2d, (1, 1), (0, 0)),
-            )
+        row_state = self.prepare_row_state(gamma_gm, scale_gm, cache, kvr)
         for token in dsl.range(start, rows, stride):
             row_read = self.row.read(ws_raw, kvr, token)
             self.latent_root(row_read, norm_eps)
             sin_read = self.rope.load_table(rope_sin, token)
             cos_read = self.rope.load_table(rope_cos, token)
             self.rope.rotate(row_read, VECTOR_KV_LORA, sin_read, cos_read, rope_mode)
-            if is_hif8_quant:
-                payload_write = self.payload_m3.next_write()
-                self.scale_pack_payload_hif8(
-                    payload_write,
-                    row_read,
-                    gamma_read,
-                    self.rope.out,
-                    0,
-                    kvr_scale,
-                    rope_dim,
-                    scale_read,
-                )
-                payload_read = self.payload_m3.next_read()
-                write_cache_row_hif8(
-                    cache, cache_index, payload_read, token, kvr, cache_mode
-                )
-            elif is_fp8_tensor_quant:
-                payload_write = self.payload_m2.next_write()
-                self.scale_pack_payload(
-                    payload_write,
-                    row_read,
-                    gamma_read,
-                    self.rope.out,
-                    0,
-                    kvr_scale,
-                    rope_dim,
-                    scale_read,
-                )
-                payload_read = self.payload_m2.next_read()
-                write_cache_row_fp8(
-                    cache, cache_index, payload_read, token, kvr, cache_mode
-                )
-            elif is_fp8_group_quant:
-                payload_write = self.payload_q.next_write()
-                self.quant_pack_payload(
-                    payload_write,
-                    row_read,
-                    gamma_read,
-                    self.rope.out,
-                    0,
-                    kvr_scale,
-                    rope_dim,
-                )
-                payload_read = self.payload_q.next_read()
-                write_cache_row_group_fp8(
-                    cache, cache_index, payload_read, token, rope_dim
-                )
-            else:
-                payload_write = self.payload.next_write()
-                self.pack_payload(
-                    payload_write,
-                    row_read,
-                    gamma_read,
-                    self.rope.out,
-                    0,
-                    kvr_scale,
-                    rope_dim,
-                )
-                payload_read = self.payload.next_read()
-                write_cache_row(
-                    cache, cache_index, payload_read, token, row_tiler, cache_mode
-                )
+            self.write_payload(
+                row_read,
+                self.rope.out,
+                0,
+                cache,
+                cache_index,
+                token,
+                kvr,
+                kvr_scale,
+                cache_mode,
+                row_state,
+            )
 
 
 class InputPad:
@@ -2329,6 +2174,24 @@ class _RopeHeadGeometry:
 
 
 class QHeadBatch:
+    @jit
+    def rotate_and_store_head_pair(
+        self, first, cos_low, second, sin_low, half, cos_high, sin_high, dst_write, head
+    ):
+        lower = vsub(
+            vmul(first, cos_low, mask=half),
+            vmul(second, sin_low, mask=half),
+            mask=half,
+        )
+        upper = vadd(
+            vmul(second, cos_high, mask=half),
+            vmul(first, sin_high, mask=half),
+            mask=half,
+        )
+        store_bf16_rounded(dst_write, head * VECTOR_SEG, lower, half, half)
+        store_bf16_rounded(dst_write, head * VECTOR_SEG + HALF, upper, half, half)
+        return lower, upper
+
     def __init__(self, head_batch=ROPE_HEAD_BATCH):
         self.batch_heads = head_batch
         self.src = RingBuffer(
@@ -2453,39 +2316,16 @@ class QHeadBatch:
                 sin_high = vload(sin_read, HALF)
                 for head in range_constexpr(batch_heads):
                     (first, second) = vload_deinterleave(self.zpad, head * PAD_SEG)
-                    lower = vsub(
-                        vmul(first, cos_low, mask=half),
-                        vmul(second, sin_low, mask=half),
-                        mask=half,
-                    )
-                    upper = vadd(
-                        vmul(second, cos_high, mask=half),
-                        vmul(first, sin_high, mask=half),
-                        mask=half,
-                    )
-                    vstore_pack(
-                        dst_write,
-                        head * VECTOR_SEG,
-                        vcast(
-                            lower,
-                            dtypes.bfloat16,
-                            mask=half,
-                            rounding=RoundingMode.RN,
-                        ),
+                    lower, upper = self.rotate_and_store_head_pair(
+                        first,
+                        cos_low,
+                        second,
+                        sin_low,
                         half,
-                        pack_mode=PackMode.B32_TO_B16,
-                    )
-                    vstore_pack(
+                        cos_high,
+                        sin_high,
                         dst_write,
-                        head * VECTOR_SEG + HALF,
-                        vcast(
-                            upper,
-                            dtypes.bfloat16,
-                            mask=half,
-                            rounding=RoundingMode.RN,
-                        ),
-                        half,
-                        pack_mode=PackMode.B32_TO_B16,
+                        head,
                     )
                 vmem_bar(mode="vst_vld")
         else:
@@ -2498,39 +2338,16 @@ class QHeadBatch:
                 for head in range_constexpr(batch_heads):
                     first = vload(self.zpad, head * PAD_SEG)
                     second = vload(self.zpad, head * PAD_SEG + HALF)
-                    lower = vsub(
-                        vmul(first, cos_low, mask=half),
-                        vmul(second, sin_low, mask=half),
-                        mask=half,
-                    )
-                    upper = vadd(
-                        vmul(second, cos_high, mask=half),
-                        vmul(first, sin_high, mask=half),
-                        mask=half,
-                    )
-                    vstore_pack(
-                        dst_write,
-                        head * VECTOR_SEG,
-                        vcast(
-                            lower,
-                            dtypes.bfloat16,
-                            mask=half,
-                            rounding=RoundingMode.RN,
-                        ),
+                    lower, upper = self.rotate_and_store_head_pair(
+                        first,
+                        cos_low,
+                        second,
+                        sin_low,
                         half,
-                        pack_mode=PackMode.B32_TO_B16,
-                    )
-                    vstore_pack(
+                        cos_high,
+                        sin_high,
                         dst_write,
-                        head * VECTOR_SEG + HALF,
-                        vcast(
-                            upper,
-                            dtypes.bfloat16,
-                            mask=half,
-                            rounding=RoundingMode.RN,
-                        ),
-                        half,
-                        pack_mode=PackMode.B32_TO_B16,
+                        head,
                     )
                 vmem_bar(mode="vst_vld")
         destination = tile_slice(
@@ -2596,34 +2413,12 @@ class QTailCopy:
                         dtypes.float32,
                         mask=full_mask(),
                     )
-                    vstore_pack(
-                        dst_write,
-                        0,
-                        vcast(
-                            value,
-                            dtypes.bfloat16,
-                            mask=full_mask(),
-                            rounding=RoundingMode.RN,
-                        ),
-                        full_mask(),
-                        pack_mode=PackMode.B32_TO_B16,
-                    )
+                    store_bf16_rounded(dst_write, 0, value, full_mask(), full_mask())
                     vmem_bar(mode="vst_vld")
             else:
                 with vf(mode="simd"):
                     value = vload(src_read, 0)
-                    vstore_pack(
-                        dst_write,
-                        0,
-                        vcast(
-                            value,
-                            dtypes.bfloat16,
-                            mask=full_mask(),
-                            rounding=RoundingMode.RN,
-                        ),
-                        full_mask(),
-                        pack_mode=PackMode.B32_TO_B16,
-                    )
+                    store_bf16_rounded(dst_write, 0, value, full_mask(), full_mask())
                     vmem_bar(mode="vst_vld")
             mem_copy(
                 tile_slice(q2d, (1, VECTOR_SEG), (token, dst_col // VECTOR_SEG)),
@@ -2856,18 +2651,7 @@ class QTailCopy:
             dst_write = self.dst.next_write()
             with vf(mode="simd"):
                 value = vload(self.rope.out, 0)
-                vstore_pack(
-                    dst_write,
-                    0,
-                    vcast(
-                        value,
-                        dtypes.bfloat16,
-                        mask=full_mask(),
-                        rounding=RoundingMode.RN,
-                    ),
-                    full_mask(),
-                    pack_mode=PackMode.B32_TO_B16,
-                )
+                store_bf16_rounded(dst_write, 0, value, full_mask(), full_mask())
                 vmem_bar(mode="vst_vld")
             mem_copy(
                 tile_slice(q2d, (1, VECTOR_SEG), (token, dst_col // VECTOR_SEG)),
@@ -4007,6 +3791,49 @@ def recompute_global_q_chunks(
 
 
 @jit
+def project_kva_chunk(
+    bm, direct_front, inputs, workspace, options, dim, kvr, m_tiles, block, blocks
+):
+    kva_width = (
+        32
+        if options.nz_active
+        and 8 < bm <= 64
+        and inputs.kv_cache.dtype == dtypes.bfloat16
+        else (32 if options.nz_active and bm <= 8 else 64)
+    )
+    kva_projection = NzProjection(
+        bm,
+        kva_width,
+        1,
+        options.nz_active,
+        panel_k=NZ_PANEL_K,
+        use_actual_rows=direct_front,
+    )
+    if direct_front:
+        kva_projection.project_grid(
+            inputs.x,
+            inputs.wkva,
+            workspace.ws_kva_raw,
+            dim,
+            kvr,
+            m_tiles,
+            block,
+            blocks,
+        )
+    else:
+        kva_projection.project_grid(
+            workspace.ws_x_pad,
+            inputs.wkva,
+            workspace.ws_kva_raw,
+            dim,
+            kvr,
+            m_tiles,
+            block,
+            blocks,
+        )
+
+
+@jit
 def run_chunk(
     bm,
     nz_wfront,
@@ -4051,43 +3878,18 @@ def run_chunk(
         global_sync_all(flag_ids=(13, 14, 15))
         onchip_rewind(reset_sync_id=True)
         direct_front = bm <= FRONT_ACTUAL_ROWS_MAX
-        kva_width = (
-            32
-            if options.nz_active
-            and 8 < bm <= 64
-            and inputs.kv_cache.dtype == dtypes.bfloat16
-            else (32 if options.nz_active and bm <= 8 else 64)
-        )
-        kva_projection = NzProjection(
+        project_kva_chunk(
             bm,
-            kva_width,
-            1,
-            options.nz_active,
-            panel_k=NZ_PANEL_K,
-            use_actual_rows=direct_front,
+            direct_front,
+            inputs,
+            workspace,
+            options,
+            dim,
+            kvr,
+            m_tiles,
+            block,
+            blocks,
         )
-        if direct_front:
-            kva_projection.project_grid(
-                inputs.x,
-                inputs.wkva,
-                workspace.ws_kva_raw,
-                dim,
-                kvr,
-                m_tiles,
-                block,
-                blocks,
-            )
-        else:
-            kva_projection.project_grid(
-                workspace.ws_x_pad,
-                inputs.wkva,
-                workspace.ws_kva_raw,
-                dim,
-                kvr,
-                m_tiles,
-                block,
-                blocks,
-            )
         front.normalize(
             ws_qa_raw,
             inputs.norm_weight_qa,
@@ -4152,43 +3954,18 @@ def run_chunk(
             )
         global_sync_all(flag_ids=(13, 14, 15))
         onchip_rewind(reset_sync_id=True)
-        kva_width = (
-            32
-            if options.nz_active
-            and 8 < bm <= 64
-            and inputs.kv_cache.dtype == dtypes.bfloat16
-            else (32 if options.nz_active and bm <= 8 else 64)
-        )
-        kva_projection = NzProjection(
+        project_kva_chunk(
             bm,
-            kva_width,
-            1,
-            options.nz_active,
-            panel_k=NZ_PANEL_K,
-            use_actual_rows=direct_front,
+            direct_front,
+            inputs,
+            workspace,
+            options,
+            dim,
+            kvr,
+            m_tiles,
+            block,
+            blocks,
         )
-        if direct_front:
-            kva_projection.project_grid(
-                inputs.x,
-                inputs.wkva,
-                workspace.ws_kva_raw,
-                dim,
-                kvr,
-                m_tiles,
-                block,
-                blocks,
-            )
-        else:
-            kva_projection.project_grid(
-                workspace.ws_x_pad,
-                inputs.wkva,
-                workspace.ws_kva_raw,
-                dim,
-                kvr,
-                m_tiles,
-                block,
-                blocks,
-            )
         qa_norm = QaRmsNorm(partial_front)
         if owner < tokens:
             qa_norm.process_rows_bf16(
@@ -4530,6 +4307,43 @@ def project_q_chunk(
     )
 )
 class MlaPrologKernel:
+    @jit
+    def run_profile(
+        self,
+        inputs,
+        workspace,
+        qa_scratch,
+        scalars,
+        load_hints,
+        tensor_quantized,
+        hif_quantized,
+    ):
+        run_all_profiles(
+            qa_scratch[0],
+            qa_scratch[1],
+            load_hints[0],
+            inputs,
+            workspace,
+            _ScheduleOptions(
+                scalars[0],
+                scalars[1],
+                scalars[2],
+                scalars[3],
+                scalars[4],
+                inputs.rope_sin.shape[0] != 0,
+                workspace.qr.shape[0] != 0,
+                self.nz_active,
+                self.nz_wqb,
+                self.head_hint,
+                self.head_width,
+                tensor_quantized,
+                hif_quantized,
+                load_hints[1],
+                load_hints[2],
+                load_hints[3],
+            ),
+        )
+
     def __init__(
         self, bm, nz_active=False, nz_wfront=0, nz_wqb=0, head_hint=0, head_width=0
     ):
@@ -4542,252 +4356,42 @@ class MlaPrologKernel:
 
     @surface_signature(ROPE_QR_KERNEL_ARGUMENTS, ROPE_QR_KERNEL_ANNOTATIONS)
     def run_qr_rope(self, *args):
-        (
-            x,
-            wqa,
-            wqb,
-            wkva,
-            wkb,
-            norm_weight_qa,
-            norm_weight_kva,
-            kv_cache,
-            cache_index,
-            rope_sin,
-            rope_cos,
-            q,
-            qr,
-            ws_x_pad,
-            ws_qa_raw,
-            ws_qa_fp32,
-            ws_kva_raw,
-            ws_q_proj,
-            ws_qb_aux,
-            norm_eps,
-            qr_scale,
-            kvr_scale,
-            cache_mode,
-            rope_mode,
-            front_load_hint,
-            qb_columns,
-            qb_load_hint,
-            wkb_load_hint,
-        ) = args
-        run_all_profiles(
-            ws_qa_raw,
-            ws_qa_fp32,
-            qb_columns,
-            _ScheduleInputs(
-                x,
-                wqa,
-                wqb,
-                wkva,
-                wkb,
-                norm_weight_qa,
-                norm_weight_kva,
-                kv_cache,
-                cache_index,
-                rope_sin,
-                rope_cos,
-                None,
-            ),
-            _ScheduleWorkspace(
-                q,
-                qr,
-                ws_x_pad,
-                ws_kva_raw,
-                ws_q_proj,
-                ws_qb_aux,
-                None,
-                None,
-                None,
-            ),
-            _ScheduleOptions(
-                norm_eps,
-                qr_scale,
-                kvr_scale,
-                cache_mode,
-                rope_mode,
-                rope_sin.shape[0] != 0,
-                qr.shape[0] != 0,
-                self.nz_active,
-                self.nz_wqb,
-                self.head_hint,
-                self.head_width,
-                False,
-                False,
-                front_load_hint,
-                qb_load_hint,
-                wkb_load_hint,
-            ),
+        self.run_profile(
+            _ScheduleInputs(*args[0:11], None),
+            _ScheduleWorkspace(*args[11:14], *args[16:19], None, None, None),
+            (args[14], args[15]),
+            (args[19], args[20], args[21], args[22], args[23]),
+            (args[25], args[24], args[26], args[27]),
+            False,
+            False,
         )
 
     @surface_signature(M2_ROPE_QR_KERNEL_ARGUMENTS, M2_ROPE_QR_KERNEL_ANNOTATIONS)
     def run_m2_qr_rope(self, *args):
-        (
-            x,
-            wqa,
-            wqb,
-            wkva,
-            wkb,
-            norm_weight_qa,
-            norm_weight_kva,
-            kv_cache,
-            cache_index,
-            quant_scale_kv,
-            rope_sin,
-            rope_cos,
-            q,
-            descale_q,
-            qr,
-            ws_x_pad,
-            ws_qa_raw,
-            ws_qa_fp32,
-            ws_kva_raw,
-            ws_q_proj,
-            ws_q_fp,
-            ws_qb_aux,
-            norm_eps,
-            qr_scale,
-            kvr_scale,
-            cache_mode,
-            rope_mode,
-            front_load_hint,
-            qb_columns,
-            qb_load_hint,
-            wkb_load_hint,
-        ) = args
-        run_all_profiles(
-            ws_qa_raw,
-            ws_qa_fp32,
-            qb_columns,
-            _ScheduleInputs(
-                x,
-                wqa,
-                wqb,
-                wkva,
-                wkb,
-                norm_weight_qa,
-                norm_weight_kva,
-                kv_cache,
-                cache_index,
-                rope_sin,
-                rope_cos,
-                quant_scale_kv,
-            ),
+        self.run_profile(
+            _ScheduleInputs(*args[0:9], *args[10:12], args[9]),
             _ScheduleWorkspace(
-                q,
-                qr,
-                ws_x_pad,
-                ws_kva_raw,
-                ws_q_proj,
-                ws_qb_aux,
-                descale_q,
-                ws_q_fp,
-                None,
+                args[12], *args[14:16], *args[18:20], args[21], args[13], args[20], None
             ),
-            _ScheduleOptions(
-                norm_eps,
-                qr_scale,
-                kvr_scale,
-                cache_mode,
-                rope_mode,
-                rope_sin.shape[0] != 0,
-                qr.shape[0] != 0,
-                self.nz_active,
-                self.nz_wqb,
-                self.head_hint,
-                self.head_width,
-                True,
-                False,
-                front_load_hint,
-                qb_load_hint,
-                wkb_load_hint,
-            ),
+            (args[16], args[17]),
+            (args[22], args[23], args[24], args[25], args[26]),
+            (args[28], args[27], args[29], args[30]),
+            True,
+            False,
         )
 
     @surface_signature(M3_ROPE_QR_KERNEL_ARGUMENTS, M3_ROPE_QR_KERNEL_ANNOTATIONS)
     def run_m3_qr_rope(self, *args):
-        (
-            x,
-            wqa,
-            wqb,
-            wkva,
-            wkb,
-            norm_weight_qa,
-            norm_weight_kva,
-            kv_cache,
-            cache_index,
-            quant_scale_kv,
-            rope_sin,
-            rope_cos,
-            q,
-            descale_q,
-            qr,
-            ws_x_pad,
-            ws_qa_raw,
-            ws_qa_fp32,
-            ws_kva_raw,
-            ws_q_proj,
-            ws_q_fp,
-            ws_amax,
-            ws_qb_aux,
-            norm_eps,
-            qr_scale,
-            kvr_scale,
-            cache_mode,
-            rope_mode,
-            front_load_hint,
-            qb_columns,
-            qb_load_hint,
-            wkb_load_hint,
-        ) = args
-        run_all_profiles(
-            ws_qa_raw,
-            ws_qa_fp32,
-            qb_columns,
-            _ScheduleInputs(
-                x,
-                wqa,
-                wqb,
-                wkva,
-                wkb,
-                norm_weight_qa,
-                norm_weight_kva,
-                kv_cache,
-                cache_index,
-                rope_sin,
-                rope_cos,
-                quant_scale_kv,
-            ),
+        self.run_profile(
+            _ScheduleInputs(*args[0:9], *args[10:12], args[9]),
             _ScheduleWorkspace(
-                q,
-                qr,
-                ws_x_pad,
-                ws_kva_raw,
-                ws_q_proj,
-                ws_qb_aux,
-                descale_q,
-                ws_q_fp,
-                ws_amax,
+                args[12], *args[14:16], *args[18:20], args[22], args[13], *args[20:22]
             ),
-            _ScheduleOptions(
-                norm_eps,
-                qr_scale,
-                kvr_scale,
-                cache_mode,
-                rope_mode,
-                rope_sin.shape[0] != 0,
-                qr.shape[0] != 0,
-                self.nz_active,
-                self.nz_wqb,
-                self.head_hint,
-                self.head_width,
-                False,
-                True,
-                front_load_hint,
-                qb_load_hint,
-                wkb_load_hint,
-            ),
+            (args[16], args[17]),
+            (args[23], args[24], args[25], args[26], args[27]),
+            (args[29], args[28], args[30], args[31]),
+            False,
+            True,
         )
 
 
@@ -4982,18 +4586,8 @@ class GlobalSplitFront:
                         normalized, vload(gamma_read, offset), mask=full_mask()
                     )
                     normalized = vmuls(normalized, scale, mask=full_mask())
-                    packed = vcast(
-                        normalized,
-                        dtypes.bfloat16,
-                        mask=full_mask(),
-                        rounding=RoundingMode.RN,
-                    )
-                    vstore_pack(
-                        write,
-                        offset,
-                        packed,
-                        full_mask(),
-                        pack_mode=PackMode.B32_TO_B16,
+                    _packed = store_bf16_rounded(
+                        write, offset, normalized, full_mask(), full_mask()
                     )
                 vmem_bar(mode="vst_vld")
             output = output_channel.next_read()
@@ -5421,15 +5015,24 @@ def validate_mode_enums(qkv_quant_mode, cache_mode, rope_mode):
         if not isinstance(value, enum_type):
             actual = describe_received_value(value)
             expected = _mode_options(enum_type)
-            raise host_validation_error(
+            reject_input(
                 "INVALID_TYPE",
-                parameter=name,
-                diagnostic=(
-                    "error_with_invalid_attr",
-                    actual,
-                    f"{enum_type.__name__} enum from {expected}",
-                ),
+                name,
+                "error_with_invalid_attr",
+                actual,
+                f"{enum_type.__name__} enum from {expected}",
             )
+
+
+def validate_return_qr(return_qr):
+    if not isinstance(return_qr, bool):
+        reject_input(
+            "INVALID_TYPE",
+            "return_qr",
+            "error_for_invalid_value_with_reason",
+            describe_received_value(return_qr),
+            "return_qr must be bool (True or False)",
+        )
 
 
 def validate_scalar_types(norm_eps, qr_scale, kvr_scale):
@@ -5439,19 +5042,14 @@ def validate_scalar_types(norm_eps, qr_scale, kvr_scale):
         ("kvr_scale", kvr_scale),
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise host_validation_error(
+            reject_input(
                 "INVALID_TYPE",
-                parameter=name,
-                diagnostic=(
-                    "error_for_invalid_value_with_reason",
-                    describe_received_value(value),
-                    "Expected an int or float that converts to a finite FP32 value greater than 0"
-                    if name == "norm_eps"
-                    else (
-                        "Expected an int or float that converts to a finite FP32 value. "
-                        "Zero and negative values are allowed"
-                    ),
-                ),
+                name,
+                "error_for_invalid_value_with_reason",
+                describe_received_value(value),
+                "Expected an int or float that converts to a finite FP32 value greater than 0"
+                if name == "norm_eps"
+                else "Expected an int or float that converts to a finite FP32 value. Zero and negative values are allowed",
             )
 
 
@@ -5510,6 +5108,12 @@ def host_validation_error(code, *, parameter, diagnostic):
     return error
 
 
+def reject_input(code, parameter, template, actual, guidance):
+    raise host_validation_error(
+        code, parameter=parameter, diagnostic=(template, actual, guidance)
+    )
+
+
 def call_torch_with_dfx(function, *args, **kwargs):
     try:
         return function(*args, **kwargs)
@@ -5542,34 +5146,32 @@ def _report_torch_validation(parameter, diagnostic):
 
 def require_shape_size(condition, parameter, actual, expected):
     if not condition:
-        raise host_validation_error(
+        reject_input(
             "INVALID_ARGUMENT",
-            parameter=parameter,
-            diagnostic=("error_for_invalid_shapesize", actual, expected),
+            parameter,
+            "error_for_invalid_shapesize",
+            actual,
+            expected,
         )
 
 
 def require_rank(name, value, rank, shape_description):
     if not isinstance(value, torch.Tensor):
-        raise host_validation_error(
+        reject_input(
             "INVALID_ARGUMENT",
-            parameter=name,
-            diagnostic=(
-                "error_for_invalid_value_with_reason",
-                describe_received_value(value),
-                f"Expected a rank-{rank} Tensor {shape_description}",
-            ),
+            name,
+            "error_for_invalid_value_with_reason",
+            describe_received_value(value),
+            f"Expected a rank-{rank} Tensor {shape_description}",
         )
     actual_rank = value.ndim
     if actual_rank != rank:
-        raise host_validation_error(
+        reject_input(
             "INVALID_ARGUMENT",
-            parameter=name,
-            diagnostic=(
-                "error_for_invalid_shape_with_reason",
-                str(tuple(value.shape)),
-                f"Expected a rank-{rank} Tensor {shape_description}",
-            ),
+            name,
+            "error_for_invalid_shape_with_reason",
+            str(tuple(value.shape)),
+            f"Expected a rank-{rank} Tensor {shape_description}",
         )
 
 
@@ -5581,31 +5183,29 @@ def describe_npu_format(value):
 
 def validate_tensor(name, value, shape, dtype, device, *, nz=False, cache_axis0=False):
     if not isinstance(value, torch.Tensor):
-        raise host_validation_error(
+        reject_input(
             "INVALID_TYPE",
-            parameter=name,
-            diagnostic=(
-                "error_for_invalid_value_with_reason",
-                describe_received_value(value),
-                f"Expected a Tensor of shape {tuple(shape)} with dtype {dtype}",
-            ),
+            name,
+            "error_for_invalid_value_with_reason",
+            describe_received_value(value),
+            f"Expected a Tensor of shape {tuple(shape)} with dtype {dtype}",
         )
     actual_shape = tuple(value.shape)
     if actual_shape != tuple(shape):
-        raise host_validation_error(
+        reject_input(
             "INVALID_ARGUMENT",
-            parameter=name,
-            diagnostic=(
-                "error_for_invalid_shape",
-                str(actual_shape),
-                str(tuple(shape)),
-            ),
+            name,
+            "error_for_invalid_shape",
+            str(actual_shape),
+            str(tuple(shape)),
         )
     if value.dtype != dtype:
-        raise host_validation_error(
+        reject_input(
             "INVALID_TYPE",
-            parameter=name,
-            diagnostic=("error_for_invalid_dtype", str(value.dtype), str(dtype)),
+            name,
+            "error_for_invalid_dtype",
+            str(value.dtype),
+            str(dtype),
         )
     if value.device != device:
         raise _make_validation_exception(
@@ -5617,49 +5217,41 @@ def validate_tensor(name, value, shape, dtype, device, *, nz=False, cache_axis0=
         strides = value.stride()
         expected_inner_strides = (width, width, 1)
         if tuple(strides[1:]) != expected_inner_strides:
-            raise host_validation_error(
+            reject_input(
                 "INVALID_ARGUMENT",
-                parameter=name,
-                diagnostic=(
-                    "error_for_invalid_stride",
-                    str(tuple(strides[1:])),
-                    str(expected_inner_strides),
-                ),
+                name,
+                "error_for_invalid_stride",
+                str(tuple(strides[1:])),
+                str(expected_inner_strides),
             )
         minimum_stride = shape[1] * width
         if strides[0] < minimum_stride:
-            raise host_validation_error(
+            reject_input(
                 "INVALID_ARGUMENT",
-                parameter=name,
-                diagnostic=(
-                    "error_for_invalid_stride",
-                    str(strides[0]),
-                    f"at least {minimum_stride} for shape {tuple(shape)}",
-                ),
+                name,
+                "error_for_invalid_stride",
+                str(strides[0]),
+                f"at least {minimum_stride} for shape {tuple(shape)}",
             )
     else:
         if not value.is_contiguous():
-            raise host_validation_error(
+            reject_input(
                 "INVALID_ARGUMENT",
-                parameter=name,
-                diagnostic=(
-                    "error_for_invalid_stride",
-                    str(value.stride()),
-                    "contiguous strides",
-                ),
+                name,
+                "error_for_invalid_stride",
+                str(value.stride()),
+                "contiguous strides",
             )
     fmt = torch_npu.get_npu_format(value)
     allowed_formats = (29,) if nz else (0, 2)
     if fmt not in allowed_formats:
         expected_format = "FRACTAL_NZ (29)" if nz else "ND"
-        raise host_validation_error(
+        reject_input(
             "INVALID_ARGUMENT",
-            parameter=name,
-            diagnostic=(
-                "error_for_invalid_format",
-                describe_npu_format(fmt),
-                expected_format,
-            ),
+            name,
+            "error_for_invalid_format",
+            describe_npu_format(fmt),
+            expected_format,
         )
 
 
@@ -5676,42 +5268,31 @@ def validate_attributes(attributes):
         ("rope_mode", rope_mode, RopeMode, _ROPE_MODE_VALUES),
     ):
         if type(value) is not int:
-            raise host_validation_error(
+            reject_input(
                 "INVALID_TYPE",
-                parameter=name,
-                diagnostic=(
-                    "error_with_invalid_attr",
-                    describe_received_value(value),
-                    f"an integer from {_mode_options(enum_type)}",
-                ),
+                name,
+                "error_with_invalid_attr",
+                describe_received_value(value),
+                f"an integer from {_mode_options(enum_type)}",
             )
         if value not in allowed:
             expected = _mode_options(enum_type)
-            raise host_validation_error(
+            reject_input(
                 "INVALID_ARGUMENT",
-                parameter=name,
-                diagnostic=("error_with_invalid_attr", _dfx_text(value), expected),
+                name,
+                "error_with_invalid_attr",
+                _dfx_text(value),
+                expected,
             )
     if not isinstance(cache_mode, CacheMode):
-        raise host_validation_error(
+        reject_input(
             "INVALID_TYPE",
-            parameter="cache_mode",
-            diagnostic=(
-                "error_with_invalid_attr",
-                describe_received_value(cache_mode),
-                f"a CacheMode enum from {_mode_options(CacheMode)}",
-            ),
+            "cache_mode",
+            "error_with_invalid_attr",
+            describe_received_value(cache_mode),
+            f"a CacheMode enum from {_mode_options(CacheMode)}",
         )
-    if not isinstance(return_qr, bool):
-        raise host_validation_error(
-            "INVALID_TYPE",
-            parameter="return_qr",
-            diagnostic=(
-                "error_for_invalid_value_with_reason",
-                describe_received_value(return_qr),
-                "return_qr must be bool (True or False)",
-            ),
-        )
+    validate_return_qr(return_qr)
     validate_scalar_types(norm_eps, qr_scale, kvr_scale)
     norm_eps_expected = "Expected a finite FP32 value greater than 0"
     scale_expected = (
@@ -5737,45 +5318,37 @@ def validate_attributes(attributes):
                 ),
             ) from error
         if not math.isfinite(scalar_value):
-            raise host_validation_error(
+            reject_input(
                 "INVALID_ARGUMENT",
-                parameter=name,
-                diagnostic=(
-                    "error_for_invalid_value_with_reason",
-                    repr(value),
-                    norm_eps_expected if name == "norm_eps" else scale_expected,
-                ),
+                name,
+                "error_for_invalid_value_with_reason",
+                repr(value),
+                norm_eps_expected if name == "norm_eps" else scale_expected,
             )
         if not math.isfinite(fp32_value):
-            raise host_validation_error(
+            reject_input(
                 "INVALID_ARGUMENT",
-                parameter=name,
-                diagnostic=(
-                    "error_for_invalid_value_with_reason",
-                    repr(value),
-                    norm_eps_expected if name == "norm_eps" else scale_expected,
-                ),
+                name,
+                "error_for_invalid_value_with_reason",
+                repr(value),
+                norm_eps_expected if name == "norm_eps" else scale_expected,
             )
         if name == "norm_eps" and fp32_value <= 0:
-            raise host_validation_error(
+            reject_input(
                 "INVALID_ARGUMENT",
-                parameter=name,
-                diagnostic=(
-                    "error_for_invalid_value_with_reason",
-                    repr(value),
-                    f"{norm_eps_expected}. FP32 value after conversion is {fp32_value!r}",
-                ),
+                name,
+                "error_for_invalid_value_with_reason",
+                repr(value),
+                f"{norm_eps_expected}. FP32 value after conversion is {fp32_value!r}",
             )
     grouped_kv_mode = QkvQuantMode.A16C8_KV_NOPE_FP8_E4M3_PER_TOKEN_GROUP_GROUP_SIZE_128_ROPE_BF16_SCALE_FLOAT_KV_CACHE_LAYOUT_N_NOPE_ROPE_SCALE
     if qkv_quant_mode == grouped_kv_mode.value and cache_mode == CacheMode.PA_NZ:
-        raise host_validation_error(
+        reject_input(
             "INVALID_ARGUMENT",
-            parameter="qkv_quant_mode/cache_mode",
-            diagnostic=(
-                "error_for_invalid_values_with_reason",
-                f"qkv_quant_mode={_mode_label(grouped_kv_mode)}, cache_mode={_mode_label(cache_mode)}",
-                f"The selected qkv_quant_mode requires cache_mode={_mode_label(CacheMode.PA_BSND)}",
-            ),
+            "qkv_quant_mode/cache_mode",
+            "error_for_invalid_values_with_reason",
+            f"qkv_quant_mode={_mode_label(grouped_kv_mode)}, cache_mode={_mode_label(cache_mode)}",
+            f"The selected qkv_quant_mode requires cache_mode={_mode_label(CacheMode.PA_BSND)}",
         )
 
 
@@ -5849,36 +5422,30 @@ def validate_projection_dimensions(inputs, rope_mode):
             f"{name}={describe_npu_format(fmt)}"
             for name, fmt in zip(("wqa", "wqb", "wkva"), formats)
         )
-        raise host_validation_error(
+        reject_input(
             "INVALID_ARGUMENT",
-            parameter="wqa/wqb/wkva",
-            diagnostic=(
-                "error_for_invalid_formats_with_reason",
-                actual_formats,
-                "all three weights must use ND (2) or all use FRACTAL_NZ (29)",
-            ),
+            "wqa/wqb/wkva",
+            "error_for_invalid_formats_with_reason",
+            actual_formats,
+            "all three weights must use ND (2) or all use FRACTAL_NZ (29)",
         )
     nz = formats[0] == 29
     rope_dim = wkva.shape[1 if nz else 0] - 512
     if (nope_dim, rope_dim) not in ((128, 64), (192, 64), (256, 0)):
-        raise host_validation_error(
+        reject_input(
             "INVALID_ARGUMENT",
-            parameter="wkb/wkva (Dn, Dr)",
-            diagnostic=(
-                "error_for_invalid_shapesizes_with_reason",
-                str((nope_dim, rope_dim)),
-                "Supported (Dn, Dr) pairs are (128, 64), (192, 64), and (256, 0)",
-            ),
+            "wkb/wkva (Dn, Dr)",
+            "error_for_invalid_shapesizes_with_reason",
+            str((nope_dim, rope_dim)),
+            "Supported (Dn, Dr) pairs are (128, 64), (192, 64), and (256, 0)",
         )
     if rope_dim == 0 and rope_mode != RopeMode.NO_ROPE.value:
-        raise host_validation_error(
+        reject_input(
             "INVALID_ARGUMENT",
-            parameter="rope_mode",
-            diagnostic=(
-                "error_with_invalid_attr",
-                _mode_label(RopeMode(rope_mode)),
-                f"{_mode_label(RopeMode.NO_ROPE)} when Dr=0",
-            ),
+            "rope_mode",
+            "error_with_invalid_attr",
+            _mode_label(RopeMode(rope_mode)),
+            f"{_mode_label(RopeMode.NO_ROPE)} when Dr=0",
         )
     return _ProjectionDimensions(tokens, dim, q_lora, heads, nope_dim, rope_dim, nz)
 
@@ -5949,26 +5516,21 @@ def validate_cache_tensors(inputs, tokens, rope_dim, qkv_quant_mode):
     validate_tensor("cache_index", cache_index, (tokens,), torch.int64, device)
     if qkv_quant_mode in (2, 3):
         if quant_scale_kv is None:
-            raise host_validation_error(
+            reject_input(
                 "INVALID_TYPE",
-                parameter="quant_scale_kv",
-                diagnostic=(
-                    "error_for_invalid_value_with_reason",
-                    "None",
-                    "Expected a torch.float32 Tensor of shape (1,) containing a finite scale "
-                    f"when qkv_quant_mode is {_mode_label(QkvQuantMode(qkv_quant_mode))}",
-                ),
+                "quant_scale_kv",
+                "error_for_invalid_value_with_reason",
+                "None",
+                f"Expected a torch.float32 Tensor of shape (1,) containing a finite scale when qkv_quant_mode is {_mode_label(QkvQuantMode(qkv_quant_mode))}",
             )
         validate_tensor("quant_scale_kv", quant_scale_kv, (1,), torch.float32, device)
     elif quant_scale_kv is not None:
-        raise host_validation_error(
+        reject_input(
             "INVALID_ARGUMENT",
-            parameter="quant_scale_kv",
-            diagnostic=(
-                "error_for_invalid_value_with_reason",
-                describe_received_value(quant_scale_kv),
-                f"Expected None when qkv_quant_mode is {_mode_label(QkvQuantMode(qkv_quant_mode))}",
-            ),
+            "quant_scale_kv",
+            "error_for_invalid_value_with_reason",
+            describe_received_value(quant_scale_kv),
+            f"Expected None when qkv_quant_mode is {_mode_label(QkvQuantMode(qkv_quant_mode))}",
         )
 
 
@@ -5984,14 +5546,12 @@ def validate_rope_tensors(inputs, tokens, rope_dim, rope_mode):
         )
     else:
         if (rope_sin is None) != (rope_cos is None):
-            raise host_validation_error(
+            reject_input(
                 "INVALID_ARGUMENT",
-                parameter="rope_sin/rope_cos",
-                diagnostic=(
-                    "error_for_invalid_values_with_reason",
-                    f"rope_sin={describe_received_value(rope_sin)}, rope_cos={describe_received_value(rope_cos)}",
-                    f"Expected two BF16 tensors of shape {(tokens, rope_dim)} or None for both",
-                ),
+                "rope_sin/rope_cos",
+                "error_for_invalid_values_with_reason",
+                f"rope_sin={describe_received_value(rope_sin)}, rope_cos={describe_received_value(rope_cos)}",
+                f"Expected two BF16 tensors of shape {(tokens, rope_dim)} or None for both",
             )
         if rope_sin is not None:
             validate_tensor(
@@ -6294,21 +5854,21 @@ def validate_schema_modes(qkv_quant_mode, cache_mode, rope_mode):
         if type(value) is not int:
             actual = describe_received_value(value)
             expected = _mode_options(enum_type)
-            raise host_validation_error(
+            reject_input(
                 "INVALID_TYPE",
-                parameter=name,
-                diagnostic=(
-                    "error_with_invalid_attr",
-                    actual,
-                    f"integer from {expected}",
-                ),
+                name,
+                "error_with_invalid_attr",
+                actual,
+                f"integer from {expected}",
             )
         if value not in allowed:
             expected = _mode_options(enum_type)
-            raise host_validation_error(
+            reject_input(
                 "INVALID_ARGUMENT",
-                parameter=name,
-                diagnostic=("error_with_invalid_attr", _dfx_text(value), expected),
+                name,
+                "error_with_invalid_attr",
+                _dfx_text(value),
+                expected,
             )
 
 
@@ -6998,28 +6558,45 @@ def mla_prolog_v2_npu(*args, **attrs):
 
 # Fake tensors describe outputs only, without a device launch. Disabled outputs and
 # empty descale use shape (0,).
-def mla_prolog_v2_fake(
-    x: torch.Tensor,
-    wqa: torch.Tensor,
-    wqb: torch.Tensor,
-    wkva: torch.Tensor,
-    wkb: torch.Tensor,
-    norm_weight_qa: torch.Tensor,
-    norm_weight_kva: torch.Tensor,
-    kv_cache: torch.Tensor,
-    cache_index: torch.Tensor,
-    qkv_quant_mode: int,
-    *,
-    quant_scale_kv: Optional[torch.Tensor] = None,
-    rope_sin: Optional[torch.Tensor] = None,
-    rope_cos: Optional[torch.Tensor] = None,
-    norm_eps: float = 1e-5,
-    cache_mode: int = 0,
-    qr_scale: float = 1.0,
-    kvr_scale: float = 1.0,
-    rope_mode: int = 1,
-    return_qr: bool = False,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+_FAKE_SIGNATURE = inspect.signature(mla_prolog_v2_native)
+_FAKE_SIGNATURE = _FAKE_SIGNATURE.replace(
+    parameters=[
+        parameter.replace(annotation=int, default=0)
+        if parameter.name == "cache_mode"
+        else parameter.replace(annotation=int, default=1)
+        if parameter.name == "rope_mode"
+        else parameter.replace(annotation=int)
+        if parameter.name == "qkv_quant_mode"
+        else parameter
+        for parameter in _FAKE_SIGNATURE.parameters.values()
+    ]
+)
+_FAKE_METADATA_ARGUMENTS = (
+    "x",
+    "wkb",
+    "norm_weight_qa",
+    "qkv_quant_mode",
+    "norm_eps",
+    "cache_mode",
+    "qr_scale",
+    "kvr_scale",
+    "rope_mode",
+    "return_qr",
+)
+
+
+def _fake_output_metadata(
+    x,
+    wkb,
+    norm_weight_qa,
+    qkv_quant_mode,
+    norm_eps,
+    cache_mode,
+    qr_scale,
+    kvr_scale,
+    rope_mode,
+    return_qr,
+):
     """Describe fixed output slots without reading device data or launching DSL."""
     validate_schema_modes(qkv_quant_mode, cache_mode, rope_mode)
     validate_scalar_types(norm_eps, qr_scale, kvr_scale)
@@ -7049,6 +6626,18 @@ def mla_prolog_v2_fake(
             (t, norm_weight_qa.shape[0]) if return_qr else (0,), dtype=torch.bfloat16
         ),
     )
+
+
+def mla_prolog_v2_fake(*args, **kwargs):
+    """Bind the public Native contract before computing fake output metadata."""
+    bound = _FAKE_SIGNATURE.bind(*args, **kwargs)
+    bound.apply_defaults()
+    return _fake_output_metadata(
+        **{name: bound.arguments[name] for name in _FAKE_METADATA_ARGUMENTS}
+    )
+
+
+mla_prolog_v2_fake.__signature__ = _FAKE_SIGNATURE
 
 
 def mla_prolog_v2_graph_npu(
@@ -7164,16 +6753,7 @@ def mla_prolog_v2(
     Manual capture and torch.compile use asynchronous graph dispatch.
     """
     validate_mode_enums(qkv_quant_mode, cache_mode, rope_mode)
-    if not isinstance(return_qr, bool):
-        raise host_validation_error(
-            "INVALID_TYPE",
-            parameter="return_qr",
-            diagnostic=(
-                "error_for_invalid_value_with_reason",
-                describe_received_value(return_qr),
-                "return_qr must be bool (True or False)",
-            ),
-        )
+    validate_return_qr(return_qr)
     validate_scalar_types(norm_eps, qr_scale, kvr_scale)
     dispatch = (
         torch.ops.cannbot_dsl_mla_prolog_v4._mla_prolog_v2_graph.default
