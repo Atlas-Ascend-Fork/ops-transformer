@@ -210,7 +210,7 @@ cann_ops_transformer.sparse_flash_mla(
 | topk_value_mode | int32 | 可选 | TopK索引取值模式，默认值为1。 | int32 | - | - |
 | return_softmax_lse | bool | 可选 | 是否返回softmax的log-sum-exp结果。默认值为False。 | bool | - | - |
 | attention_out | Tensor | 必选 | Attention计算输出，shape和数据类型与`q`一致。 | bfloat16/float16 | ND | 与`q`一致 |
-| softmax_lse | Tensor | 可选 | softmax的log-sum-exp结果。 | float32 | ND | `BSND`：(b, kv_n, q_s, q_n/kv_n)<br>`TND`：(kv_n, q_t, q_n/kv_n) |
+| softmax_lse | Tensor | 可选 | `return_softmax_lse=True` 时返回 softmax 的 log-sum-exp 结果，`False` 时返回空张量。 | float32 | ND | `True` 时，`BSND` 为 `(b, kv_n, q_s, q_n/kv_n)`，`TND` 为 `(kv_n, q_t, q_n/kv_n)`。<br>`False` 时为 `[0]`。 |
 
 ## 返回值说明<a name="zh-cn_topic_sparse_flash_mla_returns"></a>
 
@@ -225,7 +225,7 @@ cann_ops_transformer.sparse_flash_mla(
 | 参数名 | 参数类型 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | attention_out | Tensor | 注意力计算输出，shape和数据类型与`q`一致。 | bfloat16/float16 | ND | 与`q`一致 |
-| softmax_lse | Tensor | `return_softmax_lse=True`时返回softmax的log-sum-exp；否则返回float32标量占位Tensor。 | float32 | ND | `BSND`：(b, kv_n, q_s, q_n/kv_n)<br>`TND`：(kv_n, q_t, q_n/kv_n) |
+| softmax_lse | Tensor | `return_softmax_lse=True` 时返回 softmax 的 log-sum-exp 结果，`False` 时返回空张量。 | float32 | ND | `True` 时，`BSND` 为 `(b, kv_n, q_s, q_n/kv_n)`，`TND` 为 `(kv_n, q_t, q_n/kv_n)`。<br>`False` 时为 `[0]`。 |
 
 ## 约束说明<a name="zh-cn_topic_sparse_flash_mla_constraints"></a>
 
@@ -238,7 +238,7 @@ cann_ops_transformer.sparse_flash_mla(
   - `ori_topk_length`、`cmp_topk_length`表示ori/cmp sparse_indices实际参与计算的长度。其值不能大于sparse_indices的最后一维大小，且当`seqused_q`传入时，topk_length对应有效部分的值需要大于等于0。
   - `cmp_residual_kv`配合`cmp_ratio`使用，可恢复压缩前KV长度，且每个batch的值需要小于`cmp_ratio`，即`cmp_residual_kv[i]` < `cmp_ratio`。仅当`cmp_kv`存在、`cmp_mask_mode=3`且`cmp_ratio!=1`时传入；`cmp_mask_mode=0`或`cmp_ratio=1`时不允许传入。
   - `attention_out`：Tensor类型，公式中的输出，数据类型支持bfloat16和float16。数据格式支持ND。限制：该输出参数的shape与入参q的shape保持一致，dtype与q一致。
-  - `return_softmax_lse`为False时返回shape为[0]的空tensor；`return_softmax_lse`为True时返回float32的log-sum-exp结果。
+  - `return_softmax_lse=False` 时，`softmax_lse` 是 shape 为 `[0]` 的 `float32` 空张量。`return_softmax_lse=True` 时，`softmax_lse` 是 `float32` 的 log-sum-exp 结果。
   <!-- npu="A3,910b" id5 -->
   - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>:`topk_value_mode`在上仅支持1。
   <!-- end id5 -->
@@ -394,8 +394,8 @@ layout匹配关系表：
 
 | 参数 | 单参数校验 | 存在性拦截 | 一致性拦截 | 特性交叉拦截 |
 | :--- | :--- | :--- | :--- | :--- |
-| return_softmax_lse | bool；true代表开启softmax_lse，false代表关闭softmax_lse。 | 可选参数，默认False。 | 当return_softmax_lse为false时，输出shape为[0]的空tensor；当return_softmax_lse为true时，softmax_lse的shape与layout_q的关系如下：layout_q为BSND时，softmax_lse的shape为(b, kv_n, q_s, q_n/kv_n)；layout_q为TND时，softmax_lse的shape为(kv_n, q_t, q_n/kv_n)。 | 无 |
-| softmax_lse | `float32`、ND；BSND为(b, kv_n, q_s, q_n/kv_n)，TND为(kv_n, q_t, q_n/kv_n)。 | `return_softmax_lse=True`时返回有效结果。 | kv_n、q_s/q_t和q_n/kv_n必须与`q`、kv一致。 | `return_softmax_lse=False`时为float32标量占位Tensor，不应读取为有效LSE。 |
+| return_softmax_lse | `bool`，`True` 表示开启 LSE，`False` 表示关闭 LSE。 | 可选参数，默认 `False`。 | 为 `False` 时，`softmax_lse` 的 shape 为 `[0]`。为 `True` 时，`BSND` 为 `(b, kv_n, q_s, q_n/kv_n)`，`TND` 为 `(kv_n, q_t, q_n/kv_n)`。 | 无 |
+| softmax_lse | `float32`，ND。 | 始终返回张量，`return_softmax_lse=True` 时返回有效 LSE。 | 开启 LSE 时，`kv_n`、`q_s` 或 `q_t`、`q_n/kv_n` 须与 `q` 和 KV 的维度一致。 | `return_softmax_lse=False` 时返回 shape 为 `[0]` 的空张量。 |
 
 ## 确定性计算<a name="zh-cn_topic_sparse_flash_mla_deterministic"></a>
 
@@ -465,7 +465,7 @@ attn_out, softmax_lse = cann_ops_transformer.sparse_flash_mla(
 torch_npu.npu.synchronize()
 assert attn_out.shape == q.shape
 assert attn_out.dtype == q.dtype
-assert softmax_lse.shape == torch.Size([])
+assert softmax_lse.shape == torch.Size([0])
 assert torch.isfinite(attn_out.float()).all().item()
 ```
 
@@ -537,7 +537,7 @@ attn_out, softmax_lse = cann_ops_transformer.sparse_flash_mla(
 torch_npu.npu.synchronize()
 assert attn_out.shape == q.shape
 assert attn_out.dtype == q.dtype
-assert softmax_lse.shape == torch.Size([])
+assert softmax_lse.shape == torch.Size([0])
 assert torch.isfinite(attn_out.float()).all().item()
 ```
 
@@ -623,7 +623,7 @@ attn_out, softmax_lse = cann_ops_transformer.sparse_flash_mla(
 torch_npu.npu.synchronize()
 assert attn_out.shape == q.shape
 assert attn_out.dtype == q.dtype
-assert softmax_lse.shape == torch.Size([])
+assert softmax_lse.shape == torch.Size([0])
 assert torch.isfinite(attn_out.float()).all().item()
 ```
 
@@ -745,7 +745,7 @@ def run_one_rank(name, q, ori_kv, cmp_kv, q_lens, ori_prefix_lens, cmp_lens, res
     torch_npu.npu.synchronize()
     assert attn_out.shape == q.shape, name
     assert attn_out.dtype == q.dtype, name
-    assert softmax_lse.shape == torch.Size([]), name
+    assert softmax_lse.shape == torch.Size([0]), name
     assert torch.isfinite(attn_out.float()).all().item(), name
     return attn_out
 
