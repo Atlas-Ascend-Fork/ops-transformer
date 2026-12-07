@@ -127,6 +127,9 @@ aclnnStatus HandleNonContiguousX2(const char* opName, const aclTensor* x2, bool 
 // 校验x1/bias/output必须连续（所有架构），x2非连续已由HandleNonContiguousX2单独处理
 aclnnStatus CheckContiguousInputOutput(const char* opName, const aclTensor* x1, const aclTensor* biasOptional,
                                        const aclTensor* output);
+
+// 校验单个tensor必须连续（跳过长度为1的轴）；tensor为nullptr（可选参数未传入）时通过
+aclnnStatus CheckTensorContiguous(const char* opName, const char* tensorName, const aclTensor* tensor);
 } // namespace matmul_allto_all_check
 
 #endif // CHECKER_H

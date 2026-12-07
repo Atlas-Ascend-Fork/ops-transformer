@@ -328,6 +328,18 @@ extern "C" aclnnStatus aclnnAlltoAllMatmulBaseGetWorkspaceSize(
         return DealWithEmptyTensor(workspaceSize, executor);
     }
 
+    // A2/A3 上非连续视图会被内核按连续布局读写storage，导致静默错值；文档约定 A2/A3 不支持任何非连续tensor，
+    // 因此 x1/bias/output/alltoAllOut 必须在第一段返回161002；x2 已由前置分支单独校验。
+    // 950/960 的非连续处理保持原有行为（仅 x2 走 TransX2Tensor），此处不做改动。
+    if (GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_3510 &&
+        GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_9201) {
+        aclnnStatus contigRet = CheckContiguousInputOutput("aclnnAlltoAllMatmul", x1, biasOptional, output);
+        CHECK_RET(contigRet == ACLNN_SUCCESS, contigRet);
+        aclnnStatus alltoAllOutContigRet =
+            CheckTensorContiguous("aclnnAlltoAllMatmul", "alltoAllOutOptional", alltoAllOutOptional);
+        CHECK_RET(alltoAllOutContigRet == ACLNN_SUCCESS, alltoAllOutContigRet);
+    }
+
     aclnnStatus ret = InnerAlltoAllMatmulGetWorkspaceSize(x1, transX2, biasOptional, alltoAllAxesOptional, group,
                                                           transposeX1, transposeX2, commMode, output,
                                                           alltoAllOutOptional, workspaceSize, executor);

@@ -363,21 +363,76 @@ static bool IsContiguousIgnoreSingletonDim(const aclTensor* tensor)
     return true;
 }
 
+// 将 strides 格式化为 [d0,d1,...]，供 stride 错误诊断使用
+static std::string StridesToString(const std::vector<int64_t>& strides)
+{
+    std::string result = "[";
+    for (size_t i = 0; i < strides.size(); ++i) {
+        if (i != 0) {
+            result += ",";
+        }
+        result += std::to_string(strides[i]);
+    }
+    result += "]";
+    return result;
+}
+
+// 按行主序计算连续布局的期望 stride；长度为1的轴不影响连续性，此处仅用于诊断展示
+static std::string GetContiguousStridesString(const aclTensor* tensor)
+{
+    const auto& shape = tensor->GetViewShape();
+    int64_t dimNum = static_cast<int64_t>(shape.GetDimNum());
+    std::vector<int64_t> expectedStrides(static_cast<size_t>(dimNum), 1);
+    int64_t stride = 1;
+    for (int64_t i = dimNum - 1; i >= 0; --i) {
+        expectedStrides[static_cast<size_t>(i)] = stride;
+        stride *= shape.GetDim(i);
+    }
+    return StridesToString(expectedStrides);
+}
+
+// 非连续 tensor 属于 stride 参数错误：上报实际 stride 与连续布局的期望 stride（EZ0028）
+static void ReportInvalidContiguousTensor(const char* opName, const char* tensorName, const aclTensor* tensor)
+{
+    if (tensor == nullptr) {
+        OP_LOGE_FOR_INVALID_VALUE(opName, tensorName, "nullptr", "non-null tensor");
+        return;
+    }
+    auto viewStrides = tensor->GetViewStrides();
+    std::vector<int64_t> actualStrides(viewStrides.begin(), viewStrides.end());
+    std::string actualStridesStr = StridesToString(actualStrides);
+    std::string expectedStridesStr = GetContiguousStridesString(tensor);
+    OP_LOGE_FOR_INVALID_STRIDE(opName, tensorName, actualStridesStr.c_str(), expectedStridesStr.c_str());
+}
+
 // x1/output/bias 在所有架构下必须连续，
 // 否则内核会按连续布局读写storage，导致静默错值
 aclnnStatus CheckContiguousInputOutput(const char* opName, const aclTensor* x1, const aclTensor* biasOptional,
                                        const aclTensor* output)
 {
     if (!IsContiguousIgnoreSingletonDim(x1)) {
-        OP_LOGE_FOR_INVALID_VALUE(opName, "x1", "non-contiguous", "contiguous");
+        ReportInvalidContiguousTensor(opName, "x1", x1);
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (biasOptional != nullptr && !IsContiguousIgnoreSingletonDim(biasOptional)) {
-        OP_LOGE_FOR_INVALID_VALUE(opName, "biasOptional", "non-contiguous", "contiguous");
+        ReportInvalidContiguousTensor(opName, "biasOptional", biasOptional);
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (!IsContiguousIgnoreSingletonDim(output)) {
-        OP_LOGE_FOR_INVALID_VALUE(opName, "output", "non-contiguous", "contiguous");
+        ReportInvalidContiguousTensor(opName, "output", output);
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    return ACLNN_SUCCESS;
+}
+
+// 校验单个tensor必须连续；可选参数为nullptr时直接通过，避免调用方重复判断
+aclnnStatus CheckTensorContiguous(const char* opName, const char* tensorName, const aclTensor* tensor)
+{
+    if (tensor == nullptr) {
+        return ACLNN_SUCCESS;
+    }
+    if (!IsContiguousIgnoreSingletonDim(tensor)) {
+        ReportInvalidContiguousTensor(opName, tensorName, tensor);
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ACLNN_SUCCESS;

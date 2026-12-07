@@ -1438,3 +1438,95 @@ TEST_F(TestAclnnAlltoAllMatmulV2A6, casesParams)
         }
     }
 }
+
+// 非连续 x1/bias/output/alltoAllOut 应在第一段被拒（161002），而非按连续布局静默写坏；
+// 含全连续正例（证明 fixture 本身合法）与 BS=1 边界正例（长度为 1 的轴 stride 无关紧要）。
+static void RunAlltoAllMatmulNonContiguousRejectCase(const char* commMode, op::SocVersion soc)
+{
+    auto originalSocVersion = op::GetCurrentPlatformInfo().GetSocVersion();
+    op::SetPlatformSocVersion(soc);
+    TensorDesc x1 = TensorDesc({4, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({16, 8}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc bias = TensorDesc({8}, ACL_FLOAT16, ACL_FORMAT_ND);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+
+    // 0) 全连续正例：与后续负例相同的 shape/dtype/axes/group/commMode
+    {
+        TensorDesc output = TensorDesc({2, 8}, ACL_FLOAT16, ACL_FORMAT_ND);
+        TensorDesc alltoallout = TensorDesc({2, 32}, ACL_FLOAT16, ACL_FORMAT_ND);
+        int64_t axes[2] = {-2, -1};
+        aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+        auto ut = OP_API_UT(aclnnAlltoAllMatmulV2,
+                            INPUT(x1, x2, bias, alltoAllAxes, "ut_test_allto_all_matmul", commMode, false, false),
+                            OUTPUT(output, alltoallout));
+        EXPECT_NE(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+    }
+    // 1) 非连续 output：view(2,8)、strides{16,1}、storage(2,16)（对应 base[:, :8] 切片）
+    {
+        TensorDesc output = TensorDesc({2, 8}, ACL_FLOAT16, ACL_FORMAT_ND, {16, 1}, 0, {2, 16});
+        int64_t axes[2] = {-2, -1};
+        aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+        auto ut = OP_API_UT(aclnnAlltoAllMatmulV2,
+                            INPUT(x1, x2, bias, alltoAllAxes, "ut_test_allto_all_matmul", commMode, false, false),
+                            OUTPUT(output, nullptr));
+        EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+    }
+    // 2) 非连续 alltoAllOut：view(2,32)、strides{64,1}、storage(2,64)
+    {
+        TensorDesc output = TensorDesc({2, 8}, ACL_FLOAT16, ACL_FORMAT_ND);
+        TensorDesc alltoallout = TensorDesc({2, 32}, ACL_FLOAT16, ACL_FORMAT_ND, {64, 1}, 0, {2, 64});
+        int64_t axes[2] = {-2, -1};
+        aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+        auto ut = OP_API_UT(aclnnAlltoAllMatmulV2,
+                            INPUT(x1, x2, bias, alltoAllAxes, "ut_test_allto_all_matmul", commMode, false, false),
+                            OUTPUT(output, alltoallout));
+        EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+    }
+    // 3) 非连续 x1：view(4,16)、strides{1,4}、storage(16,4)（转置视图）
+    {
+        TensorDesc x1View = TensorDesc({4, 16}, ACL_FLOAT16, ACL_FORMAT_ND, {1, 4}, 0, {16, 4});
+        TensorDesc output = TensorDesc({2, 8}, ACL_FLOAT16, ACL_FORMAT_ND);
+        int64_t axes[2] = {-2, -1};
+        aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+        auto ut = OP_API_UT(aclnnAlltoAllMatmulV2,
+                            INPUT(x1View, x2, bias, alltoAllAxes, "ut_test_allto_all_matmul", commMode, false, false),
+                            OUTPUT(output, nullptr));
+        EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+    }
+    // 4) 非连续 bias：view(8)、stride{2}、storage(16)
+    {
+        TensorDesc biasView = TensorDesc({8}, ACL_FLOAT16, ACL_FORMAT_ND, {2}, 0, {16});
+        TensorDesc output = TensorDesc({2, 8}, ACL_FLOAT16, ACL_FORMAT_ND);
+        int64_t axes[2] = {-2, -1};
+        aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+        auto ut = OP_API_UT(aclnnAlltoAllMatmulV2,
+                            INPUT(x1, x2, biasView, alltoAllAxes, "ut_test_allto_all_matmul", commMode, false, false),
+                            OUTPUT(output, nullptr));
+        EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+    }
+    // 5) BS=1 边界：x1=[1,16]、strides{1,1}，长度为 1 的轴 stride 无关紧要，应被接受
+    {
+        TensorDesc x1Single = TensorDesc({1, 16}, ACL_FLOAT16, ACL_FORMAT_ND, {1, 1}, 0, {1, 16});
+        TensorDesc output = TensorDesc({2, 8}, ACL_FLOAT16, ACL_FORMAT_ND);
+        int64_t axes[2] = {-2, -1};
+        aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+        auto ut = OP_API_UT(aclnnAlltoAllMatmulV2,
+                            INPUT(x1Single, x2, bias, alltoAllAxes, "ut_test_allto_all_matmul", commMode, false, false),
+                            OUTPUT(output, nullptr));
+        EXPECT_NE(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+    }
+
+    // 恢复平台，避免影响同 suite 后续用例（如 gtest_shuffle 乱序执行）
+    op::SetPlatformSocVersion(originalSocVersion);
+}
+
+TEST_F(TestAclnnAlltoAllMatmulV2, NonContiguousRejectedA2)
+{
+    RunAlltoAllMatmulNonContiguousRejectCase("aiv", op::SocVersion::ASCEND910B);
+}
+
+TEST_F(TestAclnnAlltoAllMatmulV2, NonContiguousRejectedA3)
+{
+    RunAlltoAllMatmulNonContiguousRejectCase("ai_cpu", op::SocVersion::ASCEND910_93);
+}
