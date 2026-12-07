@@ -689,7 +689,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
   - aclnnMixedQuantSparseFlashMlaMetadata和aclnnMixedQuantSparseFlashMla的入参在调用时应该保持一致。由于算子分为两个接口分段调用，算子无法自行校验，正确性需要由用户自行保证。若接口传入参数不一致，会发生未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
   - quantMode=1/2且对应的oriMaskMode或cmpMaskMode为0的稀疏计算场景，oriTopkLengthOptional、cmpTopkLengthOptional分别表示oriSparseIndicesOptional、cmpSparseIndicesOptional实际参与计算的长度。有效q位置的长度值须非负；实际计算长度取该值与对应索引Tensor最后一维大小的较小值，超出索引宽度的部分不参与计算。quantMode=3不支持这两个长度输入。
   - 调用aclnnMixedQuantSparseFlashMlaMetadata时，若主算子传入oriSparseIndicesOptional或cmpSparseIndicesOptional，对应的oriTopk或cmpTopk须等于该索引Tensor的最后一维大小，保证分核与主算子使用相同的索引宽度。
-  - quantMode=1/2时，cmpResidualKvOptional配合cmpRatio使用，可恢复压缩前KV长度。且每个batch的值需要小于cmpRatio。仅当cmpMaskMode为3且cmpRatio不等于1时允许传入；cmpMaskMode为0或cmpRatio等于1时不允许传入。
+  - quantMode=1/2时，cmpResidualKvOptional配合cmpRatio使用，可恢复压缩前KV长度，且每个batch的值需要小于cmpRatio。仅当cmpMaskMode为3且cmpRatio不等于1时允许传入；cmpMaskMode为0或cmpRatio等于1时不允许传入。
   - attnOut：Tensor类型，公式中的输出。数据类型支持FLOAT16、BFLOAT16，数据格式支持ND，shape和dtype与q一致。
   - returnSoftmaxLse=False时返回shape为[0]的空tensor（仅作为占位，不承载有效数据）；returnSoftmaxLse=True时返回FLOAT32的log-sum-exp结果。
   - cuSeqlensQOptional、cuSeqlensOriKvOptional、cuSeqlensCmpKvOptional须满足首元素为0，且序列整体呈非递减排列，即任一元素不小于其前一个元素。
@@ -1464,7 +1464,7 @@ metadataOptional校验：
 <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：通过`quantMode=1`启用INT8 CSA路径，两路KV均须为INT8；使用下述参考A5 mode 1的608字节排布，INT8输入不支持`quantMode=2/3`。Q和attnOut均为FLOAT16或BFLOAT16且类型、shape一致；Q头维512、头数1到128，KV头数为1。oriKvOptional、cmpKvOptional均必传INT8 Tensor，尾维608；cmpSparseIndicesOptional必传，oriSparseIndicesOptional不传，`topkValueMode=1`。
 
 - 支持layoutQOptional/layoutKvOptional为BSND/BSND、TND/TND、BSND/PA_BBND、TND/PA_BBND四种组合。
-- 每token记录依次为64个BFLOAT16 RoPE、448个signed INT8 nope、7个BFLOAT16 scale和18字节padding，共608B。每64维nope共用一个scale；scale内嵌于记录，没有独立scale参数，Q为FLOAT16时也不改变scale和RoPE的字段类型。量化端需按相同字节协议对接。
+- 每token记录依次为64个BFLOAT16 RoPE、448个signed INT8 nope、7个BFLOAT16 scale和18字节padding，共608字节。每64维nope共用一个scale；scale内嵌于记录，没有独立scale参数，Q为FLOAT16时也不改变scale和RoPE的字段类型。量化端需按相同字节协议对接。
 - PA_BBND下两路blockTable和seqused均必传；记录内部连续，0轴stride须覆盖完整物理块并按32字节对齐；TND下需传对应cuSeqlens。metadataOptional为必传INT32 Tensor、shape为(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)，使用相同输入属性的前置Metadata接口生成。
 - cmpMaskMode=3且cmpRatio!=1时必须传cmpResidualKvOptional；cmpMaskMode=0或cmpRatio=1时不传；cmpMaskMode=0时需传cmpTopkLengthOptional。
 - `sinksOptional`沿用可选参数位置，但当前版本Host要求必传FLOAT、shape为`(qN,)`，不能省略。

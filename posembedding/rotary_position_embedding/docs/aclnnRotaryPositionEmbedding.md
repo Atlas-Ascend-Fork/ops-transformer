@@ -362,26 +362,26 @@ aclnnStatus aclnnRotaryPositionEmbedding(
   输入张量cos和sin的shape必须完全相同。
   输出张量out须为连续Tensor。
   - half模式：
-    - B、N < 1000;
-    - 当x为BNSD时，cos、sin支持11SD、B1SD、BNSD
-      - 当（D/2）% (32/inputDtypeSize) == 0时，需满足B *N <= S* 8
-      - 当（D/2）% (32/inputDtypeSize) != 0时，需满足B *N* 2 <= (S + coreNum -1) / coreNum或者D >= 80
-    - 当x为BSND时，cos、sin支持1S1D、BS1D、BSND
-    - 当x为SBND时，cos、sin支持S11D、SB1D、SBND
-    - 当x为TND时，cos、sin支持T1D、TND
+    - B、N < 1000。
+    - 当x为BNSD时，cos、sin支持11SD、B1SD、BNSD。
+      - 当（D/2）% (32/inputDtypeSize) == 0时，需满足B *N <= S* 8。
+      - 当（D/2）% (32/inputDtypeSize) != 0时，需满足B *N* 2 <= (S + coreNum -1) / coreNum或者D >= 80。
+    - 当x为BSND时，cos、sin支持1S1D、BS1D、BSND。
+    - 当x为SBND时，cos、sin支持S11D、SB1D、SBND。
+    - 当x为TND时，cos、sin支持T1D、TND。
   - interleave模式：
-    - B * N < 1000（当x为TND时N<1000）
-    - 当x为BNSD时，cos、sin支持11SD
-    - 当x为BSND时，cos、sin支持1S1D
-    - 当x为SBND时，cos、sin支持S11D
-    - 当x为TND时，cos、sin支持T1D
+    - B * N < 1000（当x为TND时N<1000）。
+    - 当x为BNSD时，cos、sin支持11SD。
+    - 当x为BSND时，cos、sin支持1S1D。
+    - 当x为SBND时，cos、sin支持S11D。
+    - 当x为TND时，cos、sin支持T1D。
 
 <!-- end id13 -->
 <!-- npu="310p" id14 -->
 - <term>Atlas推理系列产品</term>：
 
   输入张量x支持BNSD、BSND、SBND、TND排布。
-  输入张量x、cos、sin及输出张量y的D维度大小必须相同，满足D<=128，且必须为32的倍数。
+  输入张量x、cos、sin及输出张量y的D维度大小必须相同，满足D <= 128，且必须为32的倍数。
   输入张量x和输出张量y的shape必须完全相同。
   输入张量cos和sin的shape必须完全相同。
   - 仅支持half模式：

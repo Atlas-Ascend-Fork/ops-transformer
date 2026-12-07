@@ -178,7 +178,7 @@ aclnnStatus aclnnLightningIndexer(
                 <li>不支持空tensor。</li>
                 <li>如果不指定seqlen可传入None，表示和key的shape的S长度相同。</li>
                 <li> 该参数中每个Batch的有效token数不超过`key`中的维度S大小且不小于0，支持长度为B的一维tensor。</li>
-                <li>当`layoutKeyOptional`为TND或PA_BSND时，该入参必须传入，`layoutKeyOptional`为TND，该参数中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值。</li>
+                <li>当`layoutKeyOptional`为TND或PA_BSND时，该入参必须传入，`layoutKeyOptional`为TND时，该参数中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值。</li>
           </ul>
       </td>
       <td>INT32</td>

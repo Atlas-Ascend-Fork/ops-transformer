@@ -298,14 +298,14 @@ aclnnStatus aclnnAllGatherMatmul(
 - x1/x2支持的空Tensor场景，m和n可以为空，k不可为空，且需要满足以下条件：
     - m为空，k不为空，n不为空。
     - m不为空，k不为空，n为空。
-    - m为空，k不为空，n为空；
+    - m为空，k不为空，n为空。
 - 输出为2维，其shape为(m*rank_size, n)，rank_size为卡数。
 
 <!-- npu="910b" id9 -->
 - <term>Atlas A2系列产品</term>：支持2、4、8卡，并且仅支持HCCS链路Full Mesh（全互连）组网。
 <!-- end id9 -->
 <!-- npu="A3" id10 -->
-- <term>Atlas A3系列产品</term> ：支持2、4、8、16、32卡，并且仅支持HCCS链路double ring组网。
+- <term>Atlas A3系列产品</term>：支持2、4、8、16、32卡，并且仅支持HCCS链路double ring组网。
 <!-- end id10 -->
 <!-- npu="950" id11 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
@@ -323,7 +323,7 @@ aclnnStatus aclnnAllGatherMatmul(
 说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
 
 <!-- npu="950,A3,910b" id13 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term> 、<term>Ascend 950PR&950DT系列产品</term>：
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
 
     ```cpp
     #include <thread>

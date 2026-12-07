@@ -170,7 +170,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
         <td>输入</td>
         <td>mask矩阵</td>
         <td><ul><li>不支持空tensor。</li>
-        <li>不使用该功能可传入nullptr。</li>
+        <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>BOOL、INT8、UINT8</td>
         <td>ND</td>
@@ -218,7 +218,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
         <td>输入</td>
         <td>BMM2前面的量化因子。</td>
         <td><ul><li>不支持空tensor。</li>
-        <li>支持per-tensor。 </li>
+        <li>支持per-tensor。</li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>FLOAT32</td>
@@ -231,7 +231,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
         <td>输入</td>
         <td>BMM2后面的反量化因子。</td>
         <td><ul><li>不支持空tensor。</li>
-        <li>支持per-tensor。 </li>
+        <li>支持per-tensor。</li>
            <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>UINT64、FLOAT32</td>
@@ -244,7 +244,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
         <td>输入</td>
         <td>输出的量化因子。</td>
         <td><ul><li>不支持空tensor。</li>
-        <li>支持per-tensor，per-channel。 </li>
+        <li>支持per-tensor、per-channel。</li>
             <li>不使用该功能时可传入nullptr。</li>
              <li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>FLOAT32、BFLOAT16</td>
@@ -257,7 +257,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
         <td>输入</td>
         <td>输出的量化偏移。</td>
         <td><ul><li>不支持空tensor。</li>
-        <li>支持per-tensor，per-channel。 </li>
+        <li>支持per-tensor、per-channel。</li>
             <li>不使用该功能时可传入nullptr。</li>
              <li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>FLOAT32、BFLOAT16</td>
@@ -270,7 +270,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
         <td>输入</td>
         <td>伪量化因子。</td>
         <td><ul><li>不支持空tensor。</li>
-        <li>支持per-tensor，per-channel，per-token。 </li>
+        <li>支持per-tensor、per-channel、per-token。</li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li>
             <li>建议使用KV伪量化参数分离模式。</li></ul></td>
@@ -284,7 +284,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
         <td>输入</td>
         <td>伪量化偏移。</td>
         <td><ul><li>不支持空tensor。</li>
-        <li>支持per-tensor，per-channel，per-token。 </li>
+        <li>支持per-tensor、per-channel、per-token。</li>
             <li>使用时，shape必须与antiquantScale保持一致。</li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li>
@@ -342,8 +342,8 @@ aclnnStatus aclnnFusedInferAttentionScore(
         <td>scaleValue</td>
         <td>输入</td>
         <td>公式中d开根号的倒数。</td>
-        <td><ul><li>数据类型与query的数据类型需满足数据类型推导规则。 </li>
-            <li>用户不特意指定时建议传入1/sqrt(d)，即d开根号的倒数。 </li></ul></td>
+        <td><ul><li>数据类型与query的数据类型需满足数据类型推导规则。</li>
+            <li>用户不特意指定时建议传入1/sqrt(d)，即d开根号的倒数。</li></ul></td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -376,7 +376,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
         <td>输入</td>
         <td>标识输入query、key、value的数据排布格式。</td>
         <td><ul><li>不特意指定时建议传入"BSH"。</li></ul>
-            <ul><li>综合约束请见<a href="#约束说明">约束说明</a></li></ul></td>
+            <ul><li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>STRING</td>
         <td>-</td>
         <td>-</td>
@@ -387,7 +387,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
         <td>输入</td>
         <td>key、value中head个数。</td>
         <td><ul><li>用户不特意指定时建议传入0，表示key/value和query的head个数相等。</li></ul>
-            <ul><li>综合约束请见<a href="#约束说明">约束说明</a></li></ul></td>
+            <ul><li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -642,7 +642,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
                 <td>defaultMask模式</td>
                 <td>
                     <ul style="margin: 0; padding-left: 20px;">
-                        <li>未传入attenMask：不执行mask操作，忽略preTokens和nextTokens（内部赋值为INT_MAX）；</li>
+                        <li>未传入attenMask：不执行mask操作，忽略preTokens和nextTokens（内部赋值为INT_MAX）。</li>
                         <li>传入attenMask：需要传入完整的attenMask矩阵（S1 * S2），表示preTokens和nextTokens之间的部分需要计算。</li>
                     </ul>
                 </td>
@@ -808,7 +808,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
 
     - query、key、value或attentionOut类型包含INT8时，D轴需要32对齐；类型全为FLOAT16、BFLOAT16时，D轴需16对齐。
 
-  - 参数sparseMode当前仅支持值为0、1、2、3、4的场景，取其它值时会报错。
+  - 参数sparseMode当前仅支持值为0、1、2、3、4的场景，取其他值时会报错。
 
     - sparseMode = 0时，attenMask如果为空指针，或者在左padding场景传入attenMask，则忽略入参preTokens、nextTokens。
     - sparseMode = 2、3、4时，attenMask的shape需要为S,S或1,S,S或1,1,S,S，其中S的值需要固定为2048，且需要用户保证传入的attenMask为下三角，attenMask为nullptr或者传入的shape不正确报错。

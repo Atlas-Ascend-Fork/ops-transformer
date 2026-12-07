@@ -37,7 +37,7 @@ $$
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnSparseFlashAttentionV2GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnSparseFlashAttentionV2”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnSparseFlashAttentionV2GetWorkspaceSize(
     const aclTensor     *query,
     const aclTensor     *key,
@@ -65,7 +65,7 @@ aclnnStatus aclnnSparseFlashAttentionV2GetWorkspaceSize(
     aclOpExecutor       **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnSparseFlashAttentionV2(
     void             *workspace,
     uint64_t          workspaceSize,
@@ -423,7 +423,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
    <tr>
       <td>softmaxSum（aclTensor）</td>
       <td>输出</td>
-      <td>Attention算法query乘key的结果减去softmaxMax，再取exp，接着求sum，得到softmaxSum。</td>
+      <td>Attention算法对query乘key的结果减去softmaxMax，再取exp，接着求sum，得到softmaxSum。</td>
       <td>不支持空tensor。</td>
       <td>FLOAT</td>
       <td>ND</td>
@@ -478,7 +478,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
             <tr>
                 <td>ACLNN_ERR_PARAM_NULLPTR</td>
                 <td>161001</td>
-                <td>如果传入参数是必选输入，输出或者必选属性，且是空指针，则返回161001。value传入空指针时，使用key作为value，不因value为空指针返回该错误码。</td>
+                <td>如果传入参数是必选输入、输出或者必选属性，且是空指针，则返回161001。value传入空指针时，使用key作为value，不因value为空指针返回该错误码。</td>
             </tr>
             <tr>
                 <td>ACLNN_ERR_PARAM_INVALID</td>
@@ -581,7 +581,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 /*!
  * \file test_aclnn_sparse_flash_attention_v2.cpp
  * \brief aclnnSparseFlashAttentionV2接口调用示例

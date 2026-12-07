@@ -174,7 +174,7 @@ aclnnStatus aclnnNsaCompressWithCache(
         <td>输入input的数据排布格式。</td>
         <td>
           <ul style="list-style-type: circle;">
-            <li>当前仅支持"TND"，当传入blockTableOptional时此参数无效，否则为必选参数。</li>
+            <li>当前仅支持“TND”，当传入blockTableOptional时此参数无效，否则为必选参数。</li>
             <li>其中T是B和S合轴紧密排列的数据（每个batch的actSeqLen）、B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸。</li>
           </ul>
         </td>
@@ -299,7 +299,7 @@ aclnnStatus aclnnNsaCompressWithCache(
       <td>compressBlockSize、compressStride不是16的整数倍。</td>
     </tr>
     <tr>
-      <td>compress_stride小于等于0。</td>
+      <td>compressStride小于等于0。</td>
     </tr>
     <tr>
       <td>actSeqLenType不为1，或layoutOptional传入无法识别的布局值。可用布局见layoutOptional参数说明。</td>

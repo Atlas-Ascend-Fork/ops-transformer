@@ -324,7 +324,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
     <tr>
       <td>stream</td>
       <td>输入</td>
-      <td>指定执行任务的Stream流。</td>
+      <td>指定执行任务的Stream。</td>
     </tr>
   </tbody>
   </table>
@@ -345,19 +345,19 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
   输出张量out须为连续Tensor；传入有效rotate时，x/cos/sin仅支持4维（BNSD/BSND/SBND），不支持TND。
 
   - half模式：
-    - B，N < 1000。
-    - 当x为BNSD时，cos、sin支持11SD、B1SD、BNSD
-      - 当（D/2）% (32/inputDtypeSize) == 0时，需满足B*N <= S* 8
-      - 当（D/2）% (32/inputDtypeSize) != 0时，需满足B*N*2 <= (S + coreNum -1) / coreNum或者D >= 80
-    - 当x为BSND时，cos、sin支持1S1D、BS1D、BSND
-    - 当x为SBND时，cos、sin支持S11D、SB1D、SBND
+    - B、N < 1000。
+    - 当x为BNSD时，cos、sin支持11SD、B1SD、BNSD。
+      - 当（D/2）% (32/inputDtypeSize) == 0时，需满足B*N <= S* 8。
+      - 当（D/2）% (32/inputDtypeSize) != 0时，需满足B*N*2 <= (S + coreNum -1) / coreNum或者D >= 80。
+    - 当x为BSND时，cos、sin支持1S1D、BS1D、BSND。
+    - 当x为SBND时，cos、sin支持S11D、SB1D、SBND。
     - 当x为TND时，cos、sin支持T1D、TND
   - interleave模式：
-    - B * N < 1000（N<1000当x为TND）
-    - 当x为BNSD时，cos、sin支持11SD
-    - 当x为BSND时，cos、sin支持1S1D
-    - 当x为SBND时，cos、sin支持S11D
-    - 当x为TND时，cos、sin支持T1D
+    - B * N < 1000（当x为TND时N<1000）。
+    - 当x为BNSD时，cos、sin支持11SD。
+    - 当x为BSND时，cos、sin支持1S1D。
+    - 当x为SBND时，cos、sin支持S11D。
+    - 当x为TND时，cos、sin支持T1D。
 <!-- end id10 -->
 <!-- npu="950" id11 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
@@ -377,7 +377,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
 <!-- npu="A3,910b" id17 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
 
-  ```Cpp
+  ```cpp
   #include "acl/acl.h"
   #include "aclnnop/aclnn_rotary_position_embedding_v2.h"
   #include <iostream>
@@ -572,7 +572,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
 <!-- npu="950" id18 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
 
-  ```Cpp
+  ```cpp
   #include "acl/acl.h"
   #include "aclnnop/aclnn_rotary_position_embedding_v2.h"
   #include <iostream>

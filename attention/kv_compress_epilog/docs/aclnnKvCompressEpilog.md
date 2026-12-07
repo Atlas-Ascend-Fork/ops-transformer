@@ -284,7 +284,7 @@ aclnnStatus aclnnKvCompressEpilog(
   </tbody></table>
 
 <!-- npu="A3,910b" id14 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上以下额外场景返回161002:
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上以下额外场景返回161002：
   - quantMode≠1、quantGroupSize≠64。
   - x非2D或d≠512或数据类型非BFLOAT16。
   - cacheRef非4D或dim2≠1或数据类型非UINT8。

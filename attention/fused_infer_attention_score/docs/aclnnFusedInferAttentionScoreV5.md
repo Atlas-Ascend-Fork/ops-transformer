@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：适配decode & prefill场景的FlashAttention算子，既可以支持prefill计算场景（PromptFlashAttention），也可支持decode计算场景（IncreFlashAttention）。
+- 接口功能：适配decode & prefill场景的Flash Attention算子，既可以支持prefill计算场景（PromptFlashAttention），也可支持decode计算场景（IncreFlashAttention）。
 
   相比于FusedInferAttentionScoreV4，本接口新增qStartIdxOptional、kvStartIdxOptional、pseType参数。
 
@@ -308,7 +308,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <td>
         <ul>
             <li>不支持空Tensor。</li>
-            <li>支持per-tensor，per-channel。 </li>
+            <li>支持per-tensor、per-channel。 </li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li>
         </ul>
@@ -325,7 +325,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <td>
         <ul>
             <li>不支持空Tensor。</li>
-            <li>支持per-tensor，per-channel。 </li>
+            <li>支持per-tensor、per-channel。 </li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li>
         </ul>
@@ -410,7 +410,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
             <li>不支持空Tensor。</li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>部分场景支持非连续tensor，具体见<a href="#约束说明">约束说明</a>。</li>
-            <li>支持per-tensor，per-channel，per-token，per-token-group，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per-head并使用page attention模式管理scale/offset和per-token-group。</li>
+            <li>支持per-tensor、per-channel、per-token、per-token-group、per-tensor叠加per-head、per-token叠加per-head、per-token叠加使用page attention模式管理scale/offset、per-token叠加per-head并使用page attention模式管理scale/offset和per-token-group。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li>
         </ul>
         </td>
@@ -429,7 +429,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
             <li>使用时，shape必须与keyAntiquantScaleOptional保持一致。</li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>部分场景支持非连续tensor，具体见<a href="#约束说明">约束说明</a>。</li>
-            <li>支持per-tensor，per-channel，per-token，per-channel-group，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per-head并使用page attention模式管理scale/offset。</li>
+            <li>支持per-tensor、per-channel、per-token、per-channel-group、per-tensor叠加per-head、per-token叠加per-head、per-token叠加使用page attention模式管理scale/offset、per-token叠加per-head并使用page attention模式管理scale/offset。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li>
         </ul>
         </td>
@@ -447,7 +447,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
             <li>不支持空Tensor。</li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>部分场景支持非连续tensor，具体见<a href="#约束说明">约束说明</a>。</li>
-            <li>支持per-tensor，per-channel，per-token，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per-head并使用page attention模式管理scale/offset和per-token-group。</li>
+            <li>支持per-tensor、per-channel、per-token、per-tensor叠加per-head、per-token叠加per-head、per-token叠加使用page attention模式管理scale/offset、per-token叠加per-head并使用page attention模式管理scale/offset和per-token-group。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li>
         </ul>
         </td>
@@ -661,7 +661,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <ul>
             <li>数据类型与query的数据类型需满足数据类型推导规则。 </li>
             <li>用户不特意指定时建议传入1/sqrt(d)，即d开根号的倒数。 </li>
-            <li>建议根据模型和计算公式选择 (0, 1] 范围内的值，例如 1/sqrt(d)。较大值、零或负值在某些输入下可能引入数值溢出或精度异常，请结合实际场景验证。 </li>
+            <li>建议根据模型和计算公式选择 (0, 1] 范围内的值，例如1/sqrt(d)。较大值、零或负值在某些输入下可能引入数值溢出或精度异常，请结合实际场景验证。 </li>
         </ul>
         </td>
         <td>DOUBLE</td>
@@ -1613,7 +1613,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
 - 特性交叉约束
   - 非量化
     - Decode MLA场景下，sparseMode仅支持0/3/4模式
-    - GQA场景下，当query，key及value的head dim不相等时，sparseMode仅支持0/2/3模式
+    - GQA场景下，当query、key及value的head dim不相等时，sparseMode仅支持0/2/3模式
   - 全量化
     - Decode MLA场景下，如果query/key/value的类型为INT8，当layout为TND/TND_NTD时，sparseMode仅支持0/3模式，且0模式下不支持传入attenMask矩阵
     - Decode MLA场景下，如果query/key/value的类型为INT8，当layout不为TND/TND_NTD时，Q_S大于1时，sparseMode仅支持3模式，且传入attenMask矩阵；Q_S等于1时，sparseMode仅支持0模式，且不支持传入attenMask矩阵
@@ -1847,9 +1847,9 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
   - 非量化
     - 入参blockSize需要满足以下条件：
       - Decode MLA/Prefill MLA场景：blockSize 16对齐，最大支持1024
-      - GQA场景：QueryHeadDim/KeyHeadDim/ValueHeadDim均为64或128时，blockSize 16对齐，最大支持1024；其他情况下，若Q_S> 1，blockSize 128对齐，最大支持1024，若Q_S= 1，blockSize 16对齐，最大支持512
+      - GQA场景：QueryHeadDim/KeyHeadDim/ValueHeadDim均为64或128时，blockSize 16对齐，最大支持1024；其他情况下，若Q_S > 1，blockSize 128对齐，最大支持1024，若Q_S= 1，blockSize 16对齐，最大支持512
   - 伪量化
-    - 入参blockSize需要满足以下条件：需要根据key、value dtype size 32Byte对齐，最大支持512。即当key、value dtype为INT8/HIFLOAT8/FLOAT8_E4M3FN时，blockSize需要32对齐，即当key、value dtype为INT4(INT32)、FLOAT4_E2M1时，blockSize需要64对齐
+    - 入参blockSize需要满足以下条件：需要根据key、value dtype size 32Byte对齐，最大支持512，即当key、value dtype为INT8/HIFLOAT8/FLOAT8_E4M3FN时，blockSize需要32对齐，即当key、value dtype为INT4(INT32)、FLOAT4_E2M1时，blockSize需要64对齐
   - 全量化
     - Decode MLA全量化场景下，仅支持blockSize取值128
     - MxFP8全量化场景下，仅支持blockSize取值64、128、256、512或1024

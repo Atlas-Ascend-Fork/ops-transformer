@@ -565,7 +565,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <td>
         <ul>
             <li>不支持空Tensor。</li>
-            <li>全量化场景涉及。支持per-token叠加per-head。</li>
+            <li>涉及全量化场景。支持per-token叠加per-head。</li>
         </ul>
         </td>
         <td>FLOAT32</td>
@@ -910,8 +910,8 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
 - 公共约束
     - 入参为空的场景处理：
         - 空Tensor指必选输入和输出的shapeSize为0。在空Tensor场景下，若attentionOut为空，返回空，否则返回全0；若有lse且lse为空时返回空，lse不为空则返回全inf。非空Tensor时输入正常拦截。
-        - query，attentionOut所有tensor的shapeSize为0，属于空Tensor。
-        - query，attentionOut所有tensor的shapeSize不为0，若有lse且lse不为空，并且key，value中所有tensor的shapeSize为0，属于空Tensor。
+        - query、attentionOut所有tensor的shapeSize为0，属于空Tensor。
+        - query、attentionOut所有tensor的shapeSize不为0，若有lse且lse不为空，并且key，value中所有tensor的shapeSize为0，属于空Tensor。
         - attentionOut和lse都为空时，属于空Tensor。
         - 属于空Tensor时，跳过校验流程；否则，走正常校验流程。
 - alibi fullmask场景约束
@@ -1033,7 +1033,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
             <td>
             支持key、value dtype为FLOAT16/BFLOAT16/INT8。
             PagedAttention场景下，支持的KV Cache layout有BnBsH（BlockNum，BlockSize，H）、BnNBsD（BlockNum，N，BlockSize，D）、NZ（BlockNum，N，D/16，BlockSize，16），支持Q的layout（BSH/BSND、BNSD、TND、NTD）交叉。</td>
-            <td>PagedAttention场景下，kv cache排布为BnNBsD时性能通常优于kv cache排布为BnBsH时的性能，建议优先选择BnNBsD格式。<br>blocknum不能小于根据actualSeqLengthsKv和blockSize计算的每个batch的block数量之和。且key和value的shape需保证一致。<br>PagedAttention场景下，当输入kv cache排布格式为BnBsH（blocknum, blocksize, H），且KV_N * D超过65535时，受硬件指令约束，会被拦截报错。可通过开启GQA（减小KV_N）或调整kv cache排布格式为BnNBsD（blocknum, KV_N, blocksize, D）解决。</td>
+            <td>PagedAttention场景下，kv cache排布为BnNBsD时性能通常优于kv cache排布为BnBsH时的性能，建议优先选择BnNBsD格式。<br>blocknum不能小于根据actualSeqLengthsKv和blockSize计算的每个batch的block数量之和。key和value的shape需保证一致。<br>PagedAttention场景下，当输入kv cache排布格式为BnBsH（blocknum, blocksize, H），且KV_N * D超过65535时，受硬件指令约束，会被拦截报错。可通过开启GQA（减小KV_N）或调整kv cache排布格式为BnNBsD（blocknum, KV_N, blocksize, D）解决。</td>
         </tr>
         <tr>
             <td>actualSeqLengthsKv</td>
@@ -1095,10 +1095,10 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
             <td>代表开启高精度模式，且做行无效修正。</td>
             <td rowspan="2"> <ul>
             <li>D=512且rope分离场景支持做行无效。</li>
-            <li>query，key的d=128，rope的d=0，value的d=128时支持做行无效。</li>
-            <li>query，key的d=64，rope的d=0，value的d=64时支持做行无效。</li>
-            <li>query，key的d=192，rope的d=0，value的d=128时支持做行无效。</li>
-            <li>query，key的d=128，rope的d=64，value的d=128时支持做行无效。</li>
+            <li>query、key的d=128，rope的d=0，value的d=128时支持做行无效。</li>
+            <li>query、key的d=64，rope的d=0，value的d=64时支持做行无效。</li>
+            <li>query、key的d=192，rope的d=0，value的d=128时支持做行无效。</li>
+            <li>query、key的d=128，rope的d=64，value的d=128时支持做行无效。</li>
             </ul></td>
         </tr>
         <tr>
@@ -1218,7 +1218,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
         </thead>
         <tbody>
             <tr>
-                <td rowspan="9">输入，输出为INT8的场景</td>
+                <td rowspan="9">输入、输出为INT8的场景</td>
                 <td>query</td>
                 <td>类型为INT8。</td>
             </tr>
@@ -1561,7 +1561,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
         <td>queryRopeOptional和keyRopeOptional的d为64</td>
     </tr>
     <tr>
-        <td colspan="3">不支持SoftMaxLse、左padding、tensorlist、pse、prefix、伪量化、全量化、后量化。</td>
+        <td colspan="3">不支持softmaxLse、左padding、tensorlist、pse、prefix、伪量化、全量化、后量化。</td>
     </tr>
     <tr>
         <td rowspan="7">当query的d不等于512时</td>
@@ -2057,7 +2057,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
                 <td>quantScale2和quantOffset2</td>
                 <td>kvCache反量化的合成参数场景仅支持query为FLOAT16时，将INT8类型的key和value反量化到FLOAT16。入参key/value的datarange与入参antiquantScale的datarange乘积在（-1，1）范围内，高性能模式可以保证精度，否则需要开启高精度模式来保证精度。
                     <ul>
-                    <li>输出为int8时，quantScale2和quantOffset2为per-channel时，暂不支持左padding、RingAttention或者D非32Byte对齐的场景。</li>
+                    <li>输出为int8时，quantScale2和quantOffset2为per-channel时，暂不支持左padding、RingAttention或者D非32字节对齐的场景。</li>
                     </ul>
                 </td>
             </tr>

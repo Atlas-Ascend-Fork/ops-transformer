@@ -70,7 +70,7 @@
 
 ## 函数原型
 
-每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnMhcPreV2GetWorkspaceSize"接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用"aclnnMhcPreV2"接口执行计算。
+每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnMhcPreV2GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnMhcPreV2”接口执行计算。
 
 ```cpp
 aclnnStatus aclnnMhcPreV2GetWorkspaceSize(
@@ -229,7 +229,7 @@ aclnnStatus aclnnMhcPreV2(
   <tr>
       <td>hRes</td>
       <td>输出</td>
-      <td>输出的mHC的h_res变换矩阵（未做sinkhorn变换），对应公式中的hRes。</td>
+      <td>输出的mHC的h_res变换矩阵（未做Sinkhorn变换），对应公式中的hRes。</td>
       <td>当alpha=[3]时不能为空Tensor；当alpha=[2]时可传空指针。</td>
       <td>FLOAT32</td>
       <td>ND</td>

@@ -228,7 +228,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
         <td>输入</td>
         <td>BMM2前面的量化因子。</td>
         <td><ul><li>不支持空Tensor。</li>
-        <li>支持per-tensor。 </li>
+        <li>支持per-tensor。</li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>FLOAT32</td>
@@ -241,7 +241,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
         <td>输入</td>
         <td>BMM2后面的反量化因子。</td>
         <td><ul><li>不支持空Tensor。</li>
-        <li>支持per-tensor。 </li>
+        <li>支持per-tensor。</li>
            <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>UINT64、FLOAT32</td>
@@ -254,7 +254,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
         <td>输入</td>
         <td>输出的量化因子。</td>
         <td><ul><li>不支持空Tensor。</li>
-        <li>支持per-tensor，per-channel。 </li>
+        <li>支持per-tensor、per-channel。</li>
             <li>不使用该功能时可传入nullptr。</li>
              <li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>FLOAT32、BFLOAT16</td>
@@ -267,7 +267,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
         <td>输入</td>
         <td>输出的量化偏移。</td>
         <td><ul><li>不支持空Tensor。</li>
-        <li>支持per-tensor，per-channel。 </li>
+        <li>支持per-tensor、per-channel。</li>
             <li>不使用该功能时可传入nullptr。</li>
              <li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>FLOAT32、BFLOAT16</td>
@@ -280,7 +280,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
         <td>输入</td>
         <td>伪量化因子。</td>
         <td><ul><li>不支持空Tensor。</li>
-        <li>支持per-tensor，per-channel，per-token。 </li>
+        <li>支持per-tensor、per-channel、per-token。</li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li>
             <li>建议使用KV伪量化参数分离模式。</li></ul></td>
@@ -294,7 +294,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
         <td>输入</td>
         <td>伪量化偏移。</td>
         <td><ul><li>不支持空Tensor。</li>
-        <li>支持per-tensor，per-channel，per-token。 </li>
+        <li>支持per-tensor、per-channel、per-token。</li>
             <li>使用时，shape必须与antiquantScaleOptional保持一致。</li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li>
@@ -307,7 +307,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     <tr>
        <td>blockTableOptional</td>
         <td>输入</td>
-        <td>PageAttention中KV存储使用的block映射表。</td>
+        <td>PagedAttention中KV存储使用的block映射表。</td>
         <td><ul><li>不支持空Tensor。</li>
         <li>不使用该功能时可传入nullptr。</li></ul></td>
         <td>INT32</td>
@@ -442,8 +442,8 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
         <td>scaleValue</td>
         <td>输入</td>
         <td>公式中d开根号的倒数。</td>
-        <td><ul><li>数据类型与query的数据类型需满足数据类型推导规则。 </li>
-            <li>用户不特意指定时建议传入1/sqrt(d)，即d开根号的倒数。 </li></ul></td>
+        <td><ul><li>数据类型与query的数据类型需满足数据类型推导规则。</li>
+            <li>用户不特意指定时建议传入1/sqrt(d)，即d开根号的倒数。</li></ul></td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>-</td>
@@ -751,25 +751,25 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
 - keyAntiquantScaleOptional：Device侧的aclTensor，数据格式支持ND，kv伪量化参数分离时表示key的反量化因子。如不使用该功能时可传入nullptr。
 
   <!-- npu="910b" id10 -->
-  - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、FLOAT32。Q_S大于等于2时仅支持per-token和per-channel模式。Q_S等于1时仅支持per-tensor，per-channel，per-token，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
+  - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、FLOAT32。Q_S大于等于2时仅支持per-token和per-channel模式。Q_S等于1时仅支持per-tensor、per-channel、per-token、per-tensor叠加per-head、per-token叠加per-head、per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
   <!-- end id10 -->
 
 - keyAntiquantOffsetOptional：Device侧的aclTensor，数据类型支持FLOAT16、BFLOAT16、FLOAT32。数据格式支持ND，kv伪量化参数分离时表示key的反量化偏移。如果使用该功能其数据类型与shape必须与keyAntiquantScaleOptional保持一致。如不使用该功能时可传入nullptr。
 
   <!-- npu="910b" id12 -->
-  - <term>Atlas A2系列产品</term>：Q_S大于等于2时仅支持per-token和per-channel模式。Q_S等于1时仅支持per-tensor，per-channel，per-token，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
+  - <term>Atlas A2系列产品</term>：Q_S大于等于2时仅支持per-token和per-channel模式。Q_S等于1时仅支持per-tensor、per-channel、per-token、per-tensor叠加per-head、per-token叠加per-head、per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
   <!-- end id12 -->
 
 - valueAntiquantScaleOptional：Device侧的aclTensor，数据格式支持ND，kv伪量化参数分离时表示value的反量化因子。如不使用该功能时可传入nullptr。
 
   <!-- npu="910b" id14 -->
-  - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、FLOAT32。Q_S大于等于2时仅支持per-token和per-channel模式。Q_S等于1时仅支持per-tensor，per-channel，per-token，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
+  - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、FLOAT32。Q_S大于等于2时仅支持per-token和per-channel模式。Q_S等于1时仅支持per-tensor、per-channel、per-token、per-tensor叠加per-head、per-token叠加per-head、per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
   <!-- end id14 -->
 
 - valueAntiquantOffsetOptional：Device侧的aclTensor，数据类型支持FLOAT16、BFLOAT16、FLOAT32。数据格式支持ND，kv伪量化参数分离时表示value的反量化偏移。如果使用该功能其数据类型与shape必须与valueAntiquantScaleOptional保持一致。如不使用该功能时可传入nullptr。
 
   <!-- npu="910b" id16 -->
-  - <term>Atlas A2系列产品</term>：Q_S大于等于2时仅支持per-token和per-channel模式。Q_S等于1时仅支持per-tensor，per-channel，per-token，per-tensor叠加per-head，per-token叠加per-head，per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
+  - <term>Atlas A2系列产品</term>：Q_S大于等于2时仅支持per-token和per-channel模式。Q_S等于1时仅支持per-tensor、per-channel、per-token、per-tensor叠加per-head、per-token叠加per-head、per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
   <!-- end id16 -->
 
 - actualSharedPrefixLenOptional：Host侧的aclIntArray，可传入nullptr，代表keySharedPrefix/valueSharedPrefix的有效Sequence Length。数据类型支持INT64。如果不指定seqlen可以传入nullptr，表示和keySharedPrefix/valueSharedPrefix的s长度相同。限制：该入参中的有效Sequence Length应该不大于keySharedPrefix/valueSharedPrefix中的Sequence Length。
@@ -802,7 +802,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
                 <td>defaultMask模式</td>
                 <td>
                     <ul style="margin: 0; padding-left: 20px;">
-                        <li>未传入attenMask：不执行mask操作，忽略preTokens和nextTokens（内部赋值为INT_MAX）；</li>
+                        <li>未传入attenMask：不执行mask操作，忽略preTokens和nextTokens（内部赋值为INT_MAX）。</li>
                         <li>传入attenMask：需要传入完整的attenMask矩阵（S1 * S2），表示preTokens和nextTokens之间的部分需要计算。</li>
                     </ul>
                 </td>
@@ -949,7 +949,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   </div>
 
   <!-- npu="910b" id18 -->
-  - <term>Atlas A2系列产品</term>：Q_S等于1时传入0，1，2，3，4，5之外的其他值会执行异常。Q_S大于等于2时仅支持传入值为0、1，其他值会执行异常。
+  - <term>Atlas A2系列产品</term>：Q_S等于1时传入0、1、2、3、4、5之外的其他值会执行异常。Q_S大于等于2时仅支持传入值为0、1，其他值会执行异常。
   <!-- end id18 -->
 
 - valueAntiquantMode使用限制如下：
@@ -957,7 +957,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   - 除了keyAntiquantMode为0并且valueAntiquantMode为1的场景外，需要与keyAntiquantMode一致。
 
   <!-- npu="910b" id20 -->
-  - <term>Atlas A2系列产品</term>：Q_S等于1时传入0，1，2，3，4，5之外的其他值会执行异常。Q_S大于等于2时仅支持传入值为0、1，其他值会执行异常。
+  - <term>Atlas A2系列产品</term>：Q_S等于1时传入0、1、2、3、4、5之外的其他值会执行异常。Q_S大于等于2时仅支持传入值为0、1，其他值会执行异常。
   <!-- end id20 -->
 
 - softmaxLse使用限制如下：
@@ -1046,12 +1046,12 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
 
       <!-- end id23 -->
 
-  - 参数sparseMode当前仅支持值为0、1、2、3、4的场景，取其它值时会报错。
+  - 参数sparseMode当前仅支持值为0、1、2、3、4的场景，取其他值时会报错。
 
     - sparseMode = 0时，attenMask如果为空指针，或者在左padding场景传入attenMask，则忽略入参preTokens、nextTokens。
-    - sparseMode = 2、3、4时，attenMask的shape需要为S,S或1,S,S或1,1,S,S,其中S的值需要固定为2048，且需要用户保证传入的attenMask为下三角，attenMask为nullptr或者传入的shape不正确时会报错。
+    - sparseMode = 2、3、4时，attenMask的shape需要为S,S或1,S,S或1,1,S,S，其中S的值需要固定为2048，且需要用户保证传入的attenMask为下三角，attenMask为nullptr或者传入的shape不正确时会报错。
     - sparseMode = 1、2、3的场景忽略入参preTokens、nextTokens并按照相关规则赋值。
-  - kvCache反量化的合成参数场景仅支持query为FLOAT16时，将INT8类型的key和value反量化到FLOAT16。入参key/value的datarange与入参antiquantScale的datarange乘积范围在（-1，1）范围内，高性能模式可以保证精度，否则需要开启高精度模式来保证精度。
+  - kvCache反量化的合成参数场景仅支持query为FLOAT16时，将INT8类型的key和value反量化到FLOAT16。入参key/value的datarange与入参antiquantScale的datarange乘积在（-1，1）范围内，高性能模式可以保证精度，否则需要开启高精度模式来保证精度。
   - page attention场景：
 
     - page attention的开启必要条件是blockTable存在且有效，同时key、value是按照blockTable中的索引在一片连续内存中排布，在该场景下key、value的inputLayout参数无效。blockTable中填充的是blockid，当前不会对blockid的合法性进行校验，需用户自行保证。
@@ -1081,7 +1081,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       - 传入attenMask时，例如mask shape为(B, 1, Q_S, KV_S)
       - 传入pseShift时，例如pseShift shape为(B, N, Q_S, KV_S)
       - 开启伪量化per-token模式：输入参数antiquantScale和antiquantOffset的shape均为(2,B,S)
-      - 开启伪量化per-token叠加per-head模式：输入参数antiquantScale和antiquantOffset的shape均为(B,N,S),数据类型固定为FLOAT32，当key、value数据类型为INT8、INT4(INT32)时支持。
+      - 开启伪量化per-token叠加per-head模式：输入参数antiquantScale和antiquantOffset的shape均为(B,N,S)，数据类型固定为FLOAT32，当key、value数据类型为INT8、INT4(INT32)时支持。
       - 开启per-token-group模式：antiquantScale的shape为\(1, B, N, S, D/32\)，数据类型固定为FLOAT8_E8M0，不支持带antiquantOffset。当key、value数据类型为FLOAT4_E2M1时支持。
   - query左padding场景：
 
@@ -1178,7 +1178,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     <!-- npu="910b" id38 -->
     - <term>Atlas A2系列产品</term>：不支持Q为BF16/FP16、KV为INT4(INT32)的场景。
     <!-- end id38 -->
-        - kvCache的搬运起点计算公式为：KV_S - kvPaddingSize - actualSeqLengthsKv。kvCache的搬运终点计算公式为：KV_S - kvPaddingSize。其中kvCache的搬运起点或终点小于0时，返回数据结果为全0。
+    - kvCache的搬运起点计算公式为：KV_S - kvPaddingSize - actualSeqLengthsKv。kvCache的搬运终点计算公式为：KV_S - kvPaddingSize。其中kvCache的搬运起点或终点小于0时，返回数据结果为全0。
     - kvPaddingSize小于0时将被置为0。
     - 需要与actualSeqLengthsKv参数一起开启，否则默认为kv右padding场景。
     - 不支持PageAttention、tensorlist，否则默认为kv右padding场景。
@@ -1198,7 +1198,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       - per-tensor叠加per-head模式：两个参数的shape均为\(N\)，数据类型和query数据类型相同，当key、value数据类型为INT8时支持。
       - key支持per-channel叠加value支持per-token模式：对于key支持per-channel，两个参数的shape可支持\(1, N, 1, D\)，\(1, N, D\)，\(1, H\)且参数数据类型和query数据类型相同；对于value支持per-token，两个参数的shape均为\(1, B, S\)且数据类型固定为FLOAT32，当key、value数据类型为INT8、INT4\(INT32\)时支持。当key、value数据类型为INT8时，仅支持query和attentionOut的数据类型为FLOAT16。
     <!-- end id40 -->
-        - 当伪量化参数和KV分离量化参数同时传入时，以KV分离量化参数为准。
+    - 当伪量化参数和KV分离量化参数同时传入时，以KV分离量化参数为准。
     - INT4(INT32)伪量化场景仅支持KV伪量化参数分离，具体包括：
       - per-tensor模式。
       - per-channel模式。
@@ -1207,11 +1207,9 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       - per-token叠加per-head模式。
       - key支持per-channel叠加value支持per-token模式。
     - 部分伪量化场景不支持后量化。
-
       <!-- npu="910b" id42 -->
       - <term>Atlas A2系列产品</term>：INT4(INT32)伪量化场景不支持后量化。
       <!-- end id42 -->
-
   - prefix相关参数约束：
     - keySharedPrefix和valueSharedPrefix要么都为空，要么都不为空。
     - keySharedPrefix和valueSharedPrefix都不为空时，keySharedPrefix、valueSharedPrefix、key、value的维度相同、dtype保持一致。

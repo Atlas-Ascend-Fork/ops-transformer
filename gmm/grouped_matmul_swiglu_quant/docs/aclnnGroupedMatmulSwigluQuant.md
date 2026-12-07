@@ -52,7 +52,7 @@
 
     - **计算过程**
 
-      - 1.根据groupList[i]确定当前分组的token ，$i \in [0,Len(groupList))$。
+      - 1.根据groupList[i]确定当前分组的token，$i \in [0,Len(groupList))$。
 
         >例子：假设groupList=[3,4,4,6]。
         >
@@ -262,7 +262,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuant(
         <td>右矩阵的量化缩放因子，对应公式中的w_scale。</td>
         <td>
           <ul>
-            <li>首轴长度需与weight的首轴维度相等，尾轴长度需要与weight还原为ND格式的尾轴相同。</li>
+            <li>首轴长度需与weight的首轴维度相等，尾轴长度需要与weight还原为ND格式的尾轴长度相同。</li>
             <li>A8W4场景：shape支持2或3维，数据类型支持UINT64。</li>
             <li>A8W8场景：shape支持2维，数据类型支持FLOAT、FLOAT16、BFLOAT16。</li>
           </ul>

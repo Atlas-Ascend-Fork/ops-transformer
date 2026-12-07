@@ -56,16 +56,16 @@
 
         >例子：groupList=[3,4,4,6]。
         >
-        >第0个右矩阵`W[0,:,:]`，对应索引位置[0,3)的token`x[0:3]`（共3-0=3个token），对应`x_scale[0:3]`、`w_scale[0]`、`Q[0:3]`、`Q_scale[0:3]`；
+        >第0个右矩阵`W[0,:,:]`，对应索引位置[0,3)的token`x[0:3]`（共3-0=3个token），对应`x_scale[0:3]`、`w_scale[0]`、`Q[0:3]`、`Q_scale[0:3]`。
         >
         >第1个右矩阵`W[1,:,:]`，对应索引位置[3,4)的token`x[3:4]`（共4-3=1个token），对应`x_scale[3:4]`、`w_scale[1]`、`Q[3:4]`、`Q_scale[3:4]`；
         >
-        >第2个右矩阵`W[2,:,:]`，对应索引位置[4,4)的token`x[4:4]`（共4-4=0个token），对应`x_scale[4:4]`、`w_scale[2]`、`Q[4:4]`、`Q_scale[4:4]`；
+        >第2个右矩阵`W[2,:,:]`，对应索引位置[4,4)的token`x[4:4]`（共4-4=0个token），对应`x_scale[4:4]`、`w_scale[2]`、`Q[4:4]`、`Q_scale[4:4]`。
         >
         >第3个右矩阵`W[3,:,:]`，对应索引位置[4,6)的token`x[4:6]`（共6-4=2个token），对应`x_scale[4:6]`、`w_scale[3]`、`Q[4:6]`、`Q_scale[4:6]`。
         >
         >注：groupList中未指定的部分将不会参与更新。
-        >例如当groupList=[12,14,18]，x的shape为[30,N/2]时。
+        >例如当groupList=[12,14,18]，x的shape为[30,N/2]时，
         >
         >则第一个输出Q的shape为[30,N/2]，其中Q[18:, :]的部分不会进行更新和初始化，其中数据为显存空间申请时的原数据。
         >
@@ -160,7 +160,7 @@
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnGroupedMatmulSwigluQuantWeightNZGetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnGroupedMatmulSwigluQuantWeightNZ”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZGetWorkspaceSize(
   const aclTensor *x,
   const aclTensor *weight,
@@ -176,7 +176,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZGetWorkspaceSize(
   aclOpExecutor  **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZ(
   void          *workspace,
   uint64_t       workspaceSize,
@@ -264,7 +264,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZ(
       <tr>
         <td>xScale</td>
         <td rowspan="1">输入</td>
-        <td>左矩阵的量化因子，对应公式中的x_scale。</td>
+        <td>左矩阵的量化缩放因子，对应公式中的x_scale。</td>
         <td>长度需与x的首轴维度相等。</td>
         <td>FLOAT</td>
         <td>ND</td>
@@ -297,7 +297,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZ(
       <tr>
         <td>outputScale</td>
         <td rowspan="1">输出</td>
-        <td>输出的量化因子，对应公式中的Q_scale。</td>
+        <td>输出的量化缩放因子，对应公式中的Q_scale。</td>
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
@@ -340,7 +340,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZ(
   <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - weight仅支持INT8。
-    - weightScale仅支持2维（perchannel）。
+    - weightScale仅支持2维（per-channel）。
     - bias和offset必须为nullptr。
     - outputOffset为预留参数，不进行校验。
     - A8W8场景下，`weightScale`仅支持`FLOAT`、`FLOAT16`和`BFLOAT16`。
@@ -442,18 +442,19 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZ(
   - <term>Ascend 950PR&950DT系列产品</term>：
     - groupList为一维Tensor，长度等于专家数E，groupList第1维最大支持1024，即最多支持1024个group
     - groupList必须为非负单调非递减数列（累计和），最后一个值不大于M。
-    - A8W8 pertoken量化场景需满足以下约束条件：
+    - A8W8 per-token量化场景需满足以下约束条件：
       - 数据类型需要满足下表：
 
         | 量化场景 | x | weight | weightScale | xScale | output | outputScale |
         | --- | --- | --- | --- | --- | --- | --- |
-        | pertoken量化（K-C） | INT8 | INT8 | FLOAT、FLOAT16、BFLOAT16 | FLOAT | INT8 | FLOAT |
+        | per-token量化（K-C） | INT8 | INT8 | FLOAT、FLOAT16、BFLOAT16 | FLOAT | INT8 | FLOAT |
 
       - shape约束需要满足下表：
 
         | 量化场景 | x | weight | weight_scale | x_scale | output | output_scale |
         | --- | --- | --- | --- | --- | --- | --- |
-        | pertoken量化（K-C） | (M, K) | 支持非转置和转置，view shape统一为(E, K, N)，<br>非转置使用连续stride，FRACTAL_NZ storage shape为(E, ceil(N/32), ceil(K/16), 16, 32)；<br>转置使用stride (K * N, 1, K)，FRACTAL_NZ storage shape为(E, ceil(K/32), ceil(N/16), 16, 32)。 | shape形如{(E, N)} | (M, ) | (M, N / 2) | (M, ) |
+        | per-token量化（K-C） | (M, K) | 支持非转置和转置，view shape统一为(E, K, N)，<br>非转置使用连续stride，FRACTAL_NZ storage shape为(E, ceil(N/32), ceil(K/16), 16, 32)；<br>转置使用stride (K * N, 1, K)，FRACTAL_NZ storage shape为(E, ceil(K/32), ceil(N/16), 16, 32)。 | shape形如{(E, N)} | (M, ) | (M, N / 2) | (M, ) |
+
       - N必须大于0且为64的整数倍。
 
   <!-- end id11 -->

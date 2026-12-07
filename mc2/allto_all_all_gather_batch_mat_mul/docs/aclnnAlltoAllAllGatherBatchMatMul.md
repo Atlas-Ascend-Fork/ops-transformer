@@ -338,7 +338,7 @@ aclnnStatus aclnnAlltoAllAllGatherBatchMatMul(
 - 确定性计算：
   - aclnnAlltoAllAllGatherBatchMatMul默认确定性实现。
 
-- 因为集合通信及BatchMatMul计算所需，输入输出shape需满足以下数学关系：（其中ep=epWorldSize，tp=tpWorldSize）
+- 因为集合通信及BatchMatMul计算所需，输入输出shape需满足以下数学关系：（其中ep = epWorldSize，tp = tpWorldSize）
 
   - 按H轴进行AllGather场景，即xShardType为0场景：
 
@@ -360,7 +360,7 @@ aclnnStatus aclnnAlltoAllAllGatherBatchMatMul(
 
 - 数据关系说明：
 
-  - 比如x.size(0)等于E，weight.size(0)等于E/ep，则表示，x.size(0) = ep*weight.size(0)，x.size(0)是ep的整数倍；其他关系类似。
+  - 比如x.size(0)等于E，weight.size(0)等于E/ep，则表示x.size(0) = ep*weight.size(0)，x.size(0)是ep的整数倍；其他关系类似。
   - E的取值范围为[2, 512]，且E是ep的整数倍。
   - H的取值范围为：[1, 65535]，当xShardType为0时，H是tp的整数倍。
   - M/tp的取值范围为：[1, 65535]。

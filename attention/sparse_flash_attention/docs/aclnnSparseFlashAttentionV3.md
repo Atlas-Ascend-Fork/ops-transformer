@@ -83,8 +83,6 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 
 ## aclnnSparseFlashAttentionV3GetWorkspaceSize
 
-
-
   > [!NOTE]
   >
   >- query、key、value参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、N（Head Num）表示多头数、D（Head Dim）表示hidden层最小的单元尺寸，且满足D=H/N、T表示所有Batch输入样本序列长度的累加和。
@@ -122,7 +120,6 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 | workspaceSize（uint64_t*） | 输出 | 返回需要在Device侧申请的workspace大小。 | - | - | - | - | - |
 | executor（aclOpExecutor） | 输出 | 返回op执行器，包含了算子计算流程。 | - | - | - | - | - |
 
-
 - **返回值：**
 
   aclnnStatus：返回状态码，具体参见[aclnn返回码](https://gitcode.com/cann/ops-transformer/blob/master/docs/zh/context/aclnn_return_code.md)。
@@ -159,8 +156,6 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 
 ## aclnnSparseFlashAttentionV3
 
-
-
 ### 参数说明
 
 | 参数名 | 输入/输出 | 描述 | 使用说明 | 数据类型 | 数据格式 | 维度(shape) | 非连续Tensor |
@@ -169,7 +164,6 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 | workspaceSize | 输入 | 在Device侧申请的workspace大小，由第一段接口aclnnSparseFlashAttentionV3GetWorkspaceSize获取。 | - | - | - | - | - |
 | executor | 输入 | op执行器，包含了算子计算流程。 | - | - | - | - | - |
 | stream | 输入 | 指定执行任务的Stream。 | - | - | - | - | - |
-
 
 - **返回值：**
 

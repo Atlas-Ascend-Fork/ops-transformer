@@ -387,7 +387,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>传入参数是必选输入，输出或者必选属性，且是空指针。</td>
+      <td>传入参数是必选输入、输出或者必选属性，且是空指针。</td>
     </tr>
     <tr>
       <td rowspan="2">ACLNN_ERR_PARAM_INVALID</td>
@@ -479,7 +479,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
   - 用户不特意指定时建议传入0。
   - sparse不同模式的详细说明请参见[sparse模式说明](../../../docs/zh/context/sparse_mode_introduction.md)。
   - sparseMode为1、2、3、4、6、7、8时，应传入对应正确的attenMaskOptional，否则将导致计算结果错误。当attenMaskOptional输入为None时，sparseMode、preTokens、nextTokens参数不生效，固定为全计算。
-  - 配置为3时，不支持无效行计算，需要满足每个batch的Sq<=Skv。
+  - 配置为3时，不支持无效行计算，需要满足每个batch的Sq <= Skv。
   - 配置为7时，不支持可选输入realShiftOptional。
   - 配置为8时，当每个sequence的q、kv等长时支持可选输入realShiftOptional，针对全局做pse生成。支持q方向进行外切，需要外切前每个sequence的q、kv等长，外切后传入的actualSeqQLenOptional[0] - actualSeqKvLenOptional[0] == 0（本功能属实验性功能）。
 - 部分场景下，如果计算量过大可能会导致算子执行超时（AI Core error类型报错，errorStr为：timeout or trap error），此时建议做轴切分处理，注：这里的计算量会受B、S、N、D等参数的影响，值越大计算量越大。
@@ -487,7 +487,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
 - band场景，preTokens和nextTokens之间必须要有交集。
 - attenMaskOptional输入不支持补pad，即attenMaskOptional中不能存在某一行全1的场景。
 - actualSeqQLenOptional输入支持某个Batch上的S长度为0，此时不支持可选输入realShiftOptional，假设真实的S长度为\[2,2,0,2,2\]，则传入的actualSeqQLenOptional为\[2,4,4,6,8\]。
-- softmaxOutLayout支持传入：空字符串、"same_as_input"。其他取值按空字符串处理（NTD 排布），并输出告警日志。
+- softmaxOutLayout支持传入：空字符串、"same_as_input"。其他取值按空字符串处理（NTD排布），并输出告警日志。
 
 ## 调用示例
 

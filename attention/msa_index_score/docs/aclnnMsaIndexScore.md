@@ -435,7 +435,7 @@ aclnnStatus aclnnMsaIndexScore(
 
 - MXFP4仅支持Ascend 950：Q/K均为FLOAT4_E2M1，逻辑D为64或128，N2=1；Q/K分别使用E8M0 group32系数，先逐组还原再点积。原公式中的点积后标量scale不适用于MXFP4分组缩放。
 
-- 直接调用 ACLNN 时，所有传入的 Tensor 数据地址（包括实际序列长度）必须位于当前设备，不会自动搬运普通 Host 内存。
+- 直接调用ACLNN时，所有传入的Tensor数据地址（包括实际序列长度）必须位于当前设备，不会自动搬运普通Host内存。
 
 - 本接口query为TND，逻辑块长128。
 - `layoutKeyOptional`为`"BBND"`、`"BNBD"`、`"TND"`、`"BSND"`（$[B, S2, N2, D]$）或`"BNSD"`（$[B, N2, S2, D]$）。不传时默认`"BBND"`。

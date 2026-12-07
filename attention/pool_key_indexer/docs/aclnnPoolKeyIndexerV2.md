@@ -389,7 +389,7 @@ aclnnStatus aclnnPoolKeyIndexerV2(
       <td>用于标识输入Query的数据排布格式。</td>
       <td>
           <ul>
-                <li>用户不特意指定时可传入建议值"BSND"。</li>
+                <li>用户不特意指定时可传入建议值“BSND”。</li>
                 <li>当前支持BSND、TND。</li>
           </ul>
       </td>
@@ -404,7 +404,7 @@ aclnnStatus aclnnPoolKeyIndexerV2(
       <td>用于标识输入Key的数据排布格式。</td>
       <td>
           <ul>
-                <li>用户不特意指定时可传入建议值"BSND"。</li>
+                <li>用户不特意指定时可传入建议值“BSND”。</li>
                 <li>当前支持PA_BBND、BSND、TND。</li>
           </ul>
       </td>

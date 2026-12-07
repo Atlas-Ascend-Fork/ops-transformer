@@ -251,10 +251,10 @@ aclnnStatus aclnnNsaCompress(
       <td>input和weight的数据类型不在支持的范围之内。</td>
     </tr>
     <tr>
-      <td>input 不是三维，weight 不是二维，weight.shape[0] 不等于 compressBlockSize，或 weight.shape[1] 不等于 input.shape[1]。</td>
+      <td>input不是三维，weight不是二维，weight.shape[0]不等于compressBlockSize，或weight.shape[1]不等于input.shape[1]。</td>
     </tr>
     <tr>
-      <td>input.shape[2] 非正数或不是 16 的倍数，或 actSeqLenOptional 的元素个数为 0。</td>
+      <td>input.shape[2]非正数或不是16的倍数，或actSeqLenOptional的元素个数为0。</td>
     </tr>
     <tr>
       <td>layoutOptional不合法。</td>
@@ -262,7 +262,7 @@ aclnnStatus aclnnNsaCompress(
     <tr>
       <td>ACLNN_ERR_INNER_NULLPTR</td>
       <td>561103</td>
-      <td>第一段接口的内部操作失败并返回空指针。例如，compressBlockSize 未对齐、compressStride 不合法、actSeqLenOptional 不符合前缀和要求、input 或 weight 为空 Tensor，或 output 的 shape 不符，都可能导致这一错误。</td>
+      <td>第一段接口的内部操作失败并返回空指针。例如，compressBlockSize未对齐、compressStride不合法、actSeqLenOptional不符合前缀和要求、input或weight为空Tensor，或output的shape不符，都可能导致这一错误。</td>
     </tr>
   </tbody>
   </table>

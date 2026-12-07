@@ -24,7 +24,7 @@
 ## 功能说明
 
 - **接口功能**：推理场景，Multi-Head Latent Attention前处理的计算。主要计算过程如下：
-    - 首先对输入$x$ RmsNormQuant后乘以$W^{DQKV}$进行下采样后分为通路1和通路2。
+    - 首先对输入$x$做RmsNormQuant后乘以$W^{DQKV}$进行下采样后分为通路1和通路2。
     - 通路1做RmsNormQuant后乘以$W^{UQ}$后再分为通路3和通路4。
     - 通路3后乘以$W^{uk}$后输出$q^N$。
     - 通路4后经过旋转位置编码后输出$q^R$。
@@ -314,7 +314,7 @@ aclnnStatus aclnnMlaPreprocessV2(
     <tr>
       <td>gamma2</td>
       <td>输入</td>
-      <td>参与RmsNormAndreshapeAndCache计算的γ参数。</td>
+      <td>参与RmsNormAndReshapeAndCache计算的γ参数。</td>
       <td>数据类型需要与input满足数据类型推导规则（参见<a href="../../../docs/zh/context/deduction_relationship.md">互推导关系</a>和<a href="#约束说明">约束说明</a>）。</td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
@@ -679,7 +679,7 @@ aclnnStatus aclnnMlaPreprocessV2(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>输入参数的shape、dtype和数据类型不在支持的范围之内。</td>
+      <td>输入参数的shape、dtype不在支持的范围之内。</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_RUNTIME_ERROR</td>
@@ -741,8 +741,8 @@ aclnnStatus aclnnMlaPreprocessV2(
 - 确定性计算：
   - aclnnMlaPreprocessV2默认确定性实现。
 - shape格式字段含义及约束
-    - tokenNum：tokenNum表示输入样本批量大小，取值范围：0~256
-    - hiddenSize：hiddenSize表示隐藏层的大小，取值范围：2048~10240，为256的倍数
+    - tokenNum：表示输入样本批量大小，取值范围：0~256
+    - hiddenSize：表示隐藏层的大小，取值范围：2048~10240，为256的倍数
     - headNum：表示多头数，取值范围：1~128
     - blockNum：PagedAttention场景下的块数，取值固定为：192
     - blockSize：PagedAttention场景下的块大小，取值固定为：128

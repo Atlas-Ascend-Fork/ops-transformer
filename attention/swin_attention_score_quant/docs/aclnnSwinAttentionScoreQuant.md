@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 算子功能：完成swin-transformer场景的Attention计算，相较于SwinAttentionScore算子，支持int8量化功能
+- 算子功能：完成Swin Transformer场景的Attention计算，相较于SwinAttentionScore算子，支持int8量化功能
 - 计算公式：
 
 $$
@@ -349,7 +349,7 @@ aclnnStatus aclnnSwinAttentionScoreQuant(
 
 ## 约束说明
 
-- QKV输入维度是[N,C,S,H]的情况下，S<=1024，H=32/64，NC维度支持任意值
+- QKV输入维度是[N,C,S,H]的情况下，S <= 1024，H=32/64，NC维度支持任意值
 - 不支持维度是[N,C,S,H]的QKV转置后输入
 - 只支持非对称量化
 - 不支持加bias2的功能

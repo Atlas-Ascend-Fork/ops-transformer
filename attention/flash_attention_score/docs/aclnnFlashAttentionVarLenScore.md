@@ -284,7 +284,7 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[T,N,8]（声明形状；缓冲区内数据按 [N,T,8] 排布）</td>
+        <td>[T,N,8]（声明形状；缓冲区内数据按[N,T,8]排布）</td>
         <td>√</td>
       </tr>
       <tr>
@@ -294,7 +294,7 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[T,N,8]（声明形状；缓冲区内数据按 [N,T,8] 排布）</td>
+        <td>[T,N,8]（声明形状；缓冲区内数据按[N,T,8]排布）</td>
         <td>√</td>
       </tr>
       <tr>
@@ -361,7 +361,7 @@ aclnnStatus aclnnFlashAttentionVarLenScore(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>传入参数是必选输入，输出或者必选属性，且是空指针。</td>
+      <td>传入参数是必选输入、输出或者必选属性，且是空指针。</td>
     </tr>
     <tr>
       <td rowspan="2">ACLNN_ERR_PARAM_INVALID</td>

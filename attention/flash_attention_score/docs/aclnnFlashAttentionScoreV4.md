@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：训练场景下，使用FlashAttention算法实现self-attention（自注意力）的计算。对标竞品适配gptoss模型支持sink功能。**该接口query、key、value参数支持多个长度相等或者多个长度不相等的sequence**
+- 接口功能：训练场景下，使用FlashAttention算法实现self-attention（自注意力）的计算。对标竞品适配gpt-oss模型支持sink功能。**该接口query、key、value参数支持多个长度相等或者多个长度不相等的sequence**
   - **该接口相较于[FlashAttentionScoreV3](./aclnnFlashAttentionScoreV3.md)接口，功能差异如下：**
     - 调整Dropout功能：在keepProb小于1.0时，若没有外部传入的DropoutMask，则使用新增参数seed和offset生成DropoutMask；若有外部传入的DropoutMask，则使用外部传入的DropoutMask。
     - 增加了sinkOptional可选输入，数据类型支持FLOAT32。
@@ -597,7 +597,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
 
 - 确定性计算：
   - aclnnFlashAttentionScoreV4默认确定性实现。
-- 输入query、key、value需满足以下约束：约束如下：
+- 输入query、key、value需满足以下约束：
   - B：Batch size必须相等。
   - D：Head-Dim必须满足(qD == kD && kD >= vD)。
   - inputLayout必须一致。
@@ -648,7 +648,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
     - keepProb小于1.0时，若dropMaskOptional非nullptr，则使用输入的dropMask；否则使用seed和offset生成的dropMask。
 <!-- end id7 -->
 - TND格式下，支持尾部部分Batch不参与计算。actualSeqQLenOptional和actualSeqKvLenOptional仍需传入累积长度。假设真实S长度为[2, 3, 4, 5, 6]，若希望最后两个Batch不参与计算，则传入的actualSeqQLenOptional和actualSeqKvLenOptional均为[2, 5, 9, 9, 9]。此时若需要传入prefixOptional，其尾部也需要传入同等数量的0，例如[1, 1, 1, 0, 0]。
-- softmaxOutLayout支持传入：空字符串、"same_as_input"。其他取值按空字符串处理（BNS8 排布），并输出告警日志。
+- softmaxOutLayout支持传入：空字符串、"same_as_input"。其他取值按空字符串处理（BNS8排布），并输出告警日志。
 - realShiftOptional：如果Sq大于1024且每个batch的Sq与Skv等长且是sparseMode为0、2、3的下三角掩码场景，可开启alibi位置编码压缩，此时只需要输入原始PSE最后1024行，实现内存优化，即alibi_compress = ori_pse[:, :, -1024:, :]，具体如下：
   - 参数每个batch不相同时，shape为BNHSkv(H=1024)。
   - 每个batch相同时，shape为1NHSkv(H=1024)。

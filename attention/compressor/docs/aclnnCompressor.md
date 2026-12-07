@@ -215,7 +215,7 @@ aclnnStatus aclnnCompressor(
     <tr>
       <td>sequsedOptional（const aclTensor*）</td>
       <td>可选输入</td>
-      <td>表示不同Batch中实际参与压缩的token数。传入空指针时，表示与每个Batch上的Sequence Length长度相同。</td>
+      <td>表示不同Batch中实际参与压缩的token数。传入空指针时，表示与每个Batch上的Sequence Length相同。</td>
       <td><ul><li>支持B=0的空Tensor。</li><li>当x的shape为[B,S,H]时，要求0 ≤ sequsedOptional[n] ≤ S。</li><li>当x的shape为[T,H]时，要求0 ≤ sequsedOptional[n] ≤ cuSeqlensOptional[n+1] - cuSeqlensOptional[n]。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>

@@ -498,6 +498,7 @@ aclnnStatus aclnnMsaIndexScoreV2(
 ## 调用示例
 
 以下示例使用 TND query、BBND key、块长 128，输出完整 score。其他布局的 shape 见示例末尾。含 TND、BNBD 的验证代码见 [test_aclnn_msa_index_score_v2.cpp](../examples/test_aclnn_msa_index_score_v2.cpp)。
+
 ```cpp
 #include <iostream>
 #include <vector>
@@ -853,6 +854,7 @@ int main() {
 ```
 
 TND/BNBD与上面BBND示例的差异如下：
+
 ```cpp
 // BNBD PageAttention：layoutKey="BNBD"，key 为 [block_num, N2, page_size, D]
 char layoutKeyBnbd[] = "BNBD";

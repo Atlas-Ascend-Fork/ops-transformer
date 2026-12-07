@@ -37,7 +37,7 @@
     \text{inputGrad}[a_b+t,n,d] = \sum_{i} \text{outputGrad}[o_b+i,n,d] \cdot \text{weight}[t-i\cdot s,n]
     $$
 
-  inputGrad 只对满足 \(0 \le t-i\cdot s < L\) 的完整窗口求和。权重梯度沿特征维求和后，再跨 batch 和窗口累加。
+  inputGrad只对满足 \(0 \le t-i\cdot s < L\) 的完整窗口求和。权重梯度沿特征维求和后，再跨batch和窗口累加。
 
 ## 函数原型
 
@@ -316,11 +316,11 @@ aclnnStatus aclnnNsaCompressGrad(
   - aclnnNsaCompressGrad默认确定性实现。
 - 本接口不支持非连续输出。
 - compressBlockSize和compressStride必须是16的整数倍，且compressBlockSize >= compressStride。
-- outputGrad与input的末维 D 必须是16的整数倍。
+- outputGrad与input的末维D必须是16的整数倍。
 
 ## 调用示例
 
-通过aclnn单算子调用示例代码如下（以Atlas A2训练系列产品），仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
+通过aclnn单算子调用示例代码如下（以Atlas A2训练系列产品为例），仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 ```c++
 #include <algorithm>
