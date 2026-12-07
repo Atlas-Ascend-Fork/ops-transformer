@@ -46,19 +46,19 @@
     - 情形3：对量化后的入参x1、x2进行MatMul、dequant和pertoken计算，接着与x3进行Add操作，再对输出进行perchannel量化，然后进行AllToAll通信，对第一次通信结果进行ReduceSum计算，接着进行AllGather通信，最后对第二次通信结果进行dequant，得到最终输出。
 
       $$
-      matmulAddOutPut = (dequantScale * pertokenScaleOptional * (x1_{int8}@x2_{int8} + biasOptional_{int32}) + x3Optional);
+      matmulAddOutPut = (dequantScale * pertokenScaleOptional * (x1_{int8}@x2_{int8} + biasOptional_{int32}) + x3Optional)
       $$
 
       $$
-      alltoallOutPut_{int8} = AllToAll(matmulAddOutPut / commQuantScale1Optional);
+      alltoallOutPut_{int8} = AllToAll(matmulAddOutPut / commQuantScale1Optional)
       $$
 
       $$
-      reduceSumOutPut_{int8} = (add(alltoallOutPut_{int8}) * (commQuantScale1Optional / commQuantScale2Optional));
+      reduceSumOutPut_{int8} = (add(alltoallOutPut_{int8}) * (commQuantScale1Optional / commQuantScale2Optional))
       $$
 
       $$
-      outPut = (AllGather(reduceSumOutPut_{int8}) * commQuantScale2Optional);
+      outPut = (AllGather(reduceSumOutPut_{int8}) * commQuantScale2Optional)
       $$
 
 ## 函数原型
@@ -131,7 +131,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
           <td>x2</td>
           <td>输入</td>
           <td>MatMul计算的右矩阵，即计算公式中的x2。</td>
-          <td><ul><li>支持转置/不转置场景。</li><li>ND格式下支持最后两轴转置情况下的非连续的tensor，其他非连续tensor不支持</li></ul></td>
+          <td><ul><li>支持转置/不转置场景。</li><li>ND格式下支持最后两轴转置情况下的非连续的Tensor，其他非连续Tensor不支持</li></ul></td>
           <td>INT8</td>
           <td>ND、FRACTAL_NZ</td>
           <td>2</td>
@@ -274,7 +274,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
     - <term>Atlas A2系列产品</term>：
 
       - 输入x2的数据格式支持ND和`FRACTAL_NZ`格式。输入的shape规则如下：
-        - 当x2的数据格式为`FRACTAL_NZ`时，当前版本仅支持四维输入，配合`aclnnCalculateMatmulWeightSizeV2`和`aclnnTransMatmulWeight`完成输入ND到NZ的转换，非连续的tensor仅支持transpose场景。
+        - 当x2的数据格式为`FRACTAL_NZ`时，当前版本仅支持四维输入，配合`aclnnCalculateMatmulWeightSizeV2`和`aclnnTransMatmulWeight`完成输入ND到NZ的转换，非连续的Tensor仅支持transpose场景。
         - 当x2的数据格式为ND时，当前版本仅支持二维输入。
 
     <!-- end id7 -->
@@ -396,8 +396,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
 - <term>Atlas A2系列产品</term>：一个模型中的通算融合MC2算子，仅支持相同通信域。
 <!-- end id13 -->
 - int8低比特通信仅在通信bound的情况下存在性能收益，计算bound的情况不建议开启int8低比特通信，即不建议输入commQuantScale1和commQuantScale2。
-- 空tensor支持度：
-  - 不支持空tensor。
+- 空Tensor支持度：
+  - 不支持空Tensor。
 
 ## 调用示例
 
@@ -408,7 +408,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
 <!-- npu="950,910b" id14 -->
 - <term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
 
-    ```Cpp
+    ```cpp
     #include <iostream>
     #include <vector>
     #include <thread>

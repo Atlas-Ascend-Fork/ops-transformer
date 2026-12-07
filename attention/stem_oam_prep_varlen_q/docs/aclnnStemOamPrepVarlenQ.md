@@ -26,16 +26,16 @@
 - 接口功能：完成Stem OAM block-sparse attention中Q侧预处理计算，将变长Q Tensor从paged存储格式转化为按stem block（128个token）分组的flattened qFlat输出，供后续OAM score计算。
 - 计算公式：
 
-  阶段1 Scale Fusion:
+  阶段1 Scale Fusion：
   $$q\_scale[b,h,pos] = qScale[cu\_seqlens\_q[b]+pos,\ h]$$（pos为batch内token下标）
 
-  阶段2 Varlen定位:
+  阶段2 Varlen定位：
   $$Q\_dense[b] = Cast(q[cu\_seqlens\_q[b]:cu\_seqlens\_q[b]+q\_seq\_lens[b], :, :], \text{FP32})$$
 
-  阶段3 Weighted Group Sum (自然顺序，NO flip):
+  阶段3 Weighted Group Sum (自然顺序，NO flip)：
   $$Q\_group\_sum[b,h,qb,g,:] = \sum_{r=0}^{R-1} Q\_blocks[b,h,qb,r,g,:] \times qScale[cu\_seqlens\_q[b]+position(qb,r,g),\ h]$$（其中position(qb,r,g)=qb×stemBlockSize+r×stemStride+g；position≥qSeqLens[b]的位置由内核补零，贡献为零）
 
-  阶段4 Flatten:
+  阶段4 Flatten：
   $$qflat[b, h, qb, g \times D : (g+1) \times D] = Q\_group\_sum[b, h, qb, g, :]$$
 
   阶段5 Cast输出：

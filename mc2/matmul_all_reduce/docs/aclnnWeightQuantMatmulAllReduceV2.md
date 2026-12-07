@@ -329,11 +329,11 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   - <term>Atlas A2系列产品</term>：目前不支持指定通信引擎，commMode仅允许输入为"ai_cpu"，使用AI CPU通信引擎。
   <!-- end id7 -->
   <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：目前通信引擎支持AICPU和CCU，commMode允许输入为"ai_cpu"或者"ccu"。CCU仅支持单机UB域内互联，AICPU可支持跨机UB域内互联。
+  - <term>Ascend 950PR&950DT系列产品</term>：目前通信引擎支持AI CPU和CCU，commMode允许输入为"ai_cpu"或者"ccu"。CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
   <!-- end id8 -->
   - 同一条通信链路内，只能选择同一种通信引擎。
-  - AICPU和CCU通信引擎简单介绍：
-    - AICPU：不占用计算核，通信效率高，但通信静态开销较大，对小数据量通信场景不友好。适用于大数据高带宽场景。
+  - AI CPU和CCU通信引擎简单介绍：
+    - AI CPU：不占用计算核，通信效率高，但通信静态开销较大，对小数据量通信场景不友好。适用于大数据高带宽场景。
     - CCU：能够减少访存带宽与计算核占用，但受限于片上资源，支持的通信域数量有限。适用于高带宽、低时延的通信场景。
     - 更详细的通信引擎介绍，请参考[通信引擎](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/910beta1/programug/commopdev/hcclopdev_000005.html)。
 - 确定性计算：
@@ -351,8 +351,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
 - 传入的x1、x2、antiquantScale或者output不为空指针。
 - 当输入x1的shape为(b, s, k)时，x3（非空场景）与输出output的shape为(b, s, n)；当输入x1的shape为(m, k)时，x3（非空场景）与输出output的shape为(m, n)。
 - bias若非空，shape大小与output最后一维大小相等。antiquantScale在pertensor场景下shape为(1)，在perchannel场景下shape为(1,n)/(n)，在pergroup场景shape为(ceil(k,antiquantGroupSize), n)。antiquantOffset若非空，其shape与antiquantScale一致。
-- x1和x2，x3（非空场景）、antiquantScale、antiquantOffset（非空场景）、output、bias（非空场景）的数据类型和数据格式需要在支持的范围之内。
-- x1、antiquantScale、antiquantOffset（非空场景）、x3（非空场景）、bias（非空场景）、output的数据类型相同。antiquantGroupSize取值满足取值范围且为32倍数。
+- x1和x2、x3（非空场景）、antiquantScale、antiquantOffset（非空场景）、output、bias（非空场景）的数据类型和数据格式需要在支持的范围之内。
+- x1、antiquantScale、antiquantOffset（非空场景）、x3（非空场景）、bias（非空场景）、output的数据类型相同。antiquantGroupSize取值满足取值范围且为32的倍数。
 - pergroup场景下，x2转置时，antiquantScale和antiquantOffset需要一起转置，保持连续性。
 - 在长序列场景，随着b/s或者m的增大，可能出现OOM或者计算超时。
 - 仅支持HCCS链路all mesh组网。
@@ -427,7 +427,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   </table>
 
 <!-- end id15 -->
-- Ascend 950PR&950DT系列产品
+- Ascend 950PR&950DT系列产品：
   <table style="undefined;table-layout: fixed; width: 600px">
     <col style="width: 90px">
     <col style="width: 125px">

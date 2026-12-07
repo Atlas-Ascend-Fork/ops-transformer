@@ -387,7 +387,7 @@ aclnnStatus aclnnNsaCompressAttentionInfer(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>传入参数是必选输入，输出或者必选属性，且是空指针。</td>
+      <td>传入参数是必选输入、输出或者必选属性，且是空指针。</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
@@ -397,7 +397,7 @@ aclnnStatus aclnnNsaCompressAttentionInfer(
     <tr>
       <td>ACLNN_ERR_RUNTIME_ERROR</td>
       <td>361001</td>
-      <td>API内部调用npu runtime的接口异常。</td>
+      <td>API内部调用NPU Runtime的接口异常。</td>
     </tr>
   </tbody>
   </table>

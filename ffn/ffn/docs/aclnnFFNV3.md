@@ -90,7 +90,8 @@ aclnnStatus aclnnFFNV3(
 
 ## aclnnFFNV3GetWorkspaceSize
 
-**说明：** 下述参数说明中涉及到的变量如下。
+**说明：** 下述参数说明中涉及到的变量如下：
+
 - M：token个数，对应transformer中的BS（B为Batch，表示输入样本批量大小；S为Seq-Length，表示输入样本序列长度）。
 - K1：第一个matmul的输入通道数，对应transformer中的H（Head-Size，表示隐藏层大小）。
 - N1：第一个matmul的输出通道数。
@@ -102,7 +103,7 @@ aclnnStatus aclnnFFNV3(
 - **参数说明：**
 
   <table style="undefined;table-layout: fixed; width: 1645px">
-  <colgroup> <!--工具调整列宽时，所列宽总和最大不要超过1550-->
+  <colgroup> <!--工具调整列宽时，列宽总和最大不要超过1550-->
   <col style="width: 180px"> <!-- 参数名：自行调整列宽，原则：不能换行展示-->
   <col style="width: 120px"> <!-- 输入/输出：固定列宽-->
   <col style="width: 280px"> <!-- 描述列宽：自行调整列宽-->
@@ -110,7 +111,7 @@ aclnnStatus aclnnFFNV3(
   <col style="width: 300px"> <!-- 数据类型列宽：自行调整列宽-->
   <col style="width: 120px"> <!--数据格式：自行调整列宽-->
   <col style="width: 300px"> <!-- 维度(shape)：自行调整列宽，内容较少时可以适当缩小列宽-->
-  <col style="width: 145px"> <!--非连续Tensor：自行调整列宽，必须不要修改这个数值-->
+  <col style="width: 145px"> <!--非连续Tensor：自行调整列宽，请勿修改这个数值-->
   </colgroup>
   <thead>
   <tr>
@@ -461,12 +462,12 @@ aclnnStatus aclnnFFNV3(
   - 激活层为gelu/fastgelu/relu/silu时，支持有专家或无专家分组的FLOAT16高精度及高性能场景、BFLOAT16场景、量化场景及伪量化场景，且N1=K2。
   - 非量化场景不能输入量化参数和伪量化参数，量化场景不能输入伪量化参数，伪量化场景不能输入量化参数。
   - 量化场景参数类型：x为INT8、weight为INT8、biasOptional为INT32、scaleOptional为FLOAT32、offsetOptional为FLOAT32，其余参数类型根据y不同分两种情况：
-    - y为FLOAT16，deqScale1Optional、deqScale2Optional支持数据类型：UINT64、INT64、FLOAT32；
-    - y为BFLOAT16，deqScale1Optional、deqScale2Optional支持数据类型：BFLOAT16；
+    - y为FLOAT16，deqScale1Optional、deqScale2Optional支持数据类型：UINT64、INT64、FLOAT32。
+    - y为BFLOAT16，deqScale1Optional、deqScale2Optional支持数据类型：BFLOAT16。
     - 要求deqScale1Optional与deqScale2Optional的数据类型保持一致。
   - 量化场景支持scale的per-channel模式参数类型：x为INT8、weight为INT8、biasOptional为INT32、scaleOptional为FLOAT32、offsetOptional为FLOAT32，其余参数类型根据y不同分两种情况：
-    - y为FLOAT16，deqScale1Optional、deqScale2Optional支持数据类型：UINT64、INT64；
-    - y为BFLOAT16，deqScale1Optional、deqScale2Optional支持数据类型：BFLOAT16；
+    - y为FLOAT16，deqScale1Optional、deqScale2Optional支持数据类型：UINT64、INT64。
+    - y为BFLOAT16，deqScale1Optional、deqScale2Optional支持数据类型：BFLOAT16。
     - 要求deqScale1Optional与deqScale2Optional的数据类型保持一致。
   - 伪量化场景支持两种不同参数类型：
     - y为FLOAT16、x为FLOAT16、biasOptional为FLOAT16，antiquantScaleOptional为FLOAT16、antiquantOffsetOptional为FLOAT16，weight支持数据类型INT8和INT4。

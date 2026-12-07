@@ -34,13 +34,13 @@
 
   稀疏块大小为 $blockShapeX×blockShapeY$，其中blockShapeX表示Q方向的稀疏粒度，blockShapeY表示KV方向的稀疏粒度。两个方向的粒度相互独立，可以配置为不同值。
 
-  blockShapeX 和 blockShapeY 均须大于 0。Ascend 950 要求两者均为 16 的整数倍，支持 16、32、48、64、80、96、112 等小于 128 的粒度。例如，[32, 64]表示Q方向每32个token划分一个块，KV方向每64个token划分一个块。
+  blockShapeX和blockShapeY均须大于0。Ascend 950 要求两者均为16的整数倍，支持16、32、48、64、80、96、112等小于128的粒度。例如，[32, 64]表示Q方向每32个token划分一个块，KV方向每64个token划分一个块。
 
   BlockSparseMask在逻辑块粒度上定义稀疏pattern，每个mask元素控制一个 $blockShapeX×blockShapeY$ 的连续块是否参与计算。
   已知正向计算公式为：
 
   $$
-  attentionOut=Softmax(Mask(scale⋅query⋅key_{sparse}^{T},  atten\_mask))⋅value_{sparse}
+  attentionOut=Softmax(Mask(scale⋅query⋅key_{sparse}^{T}, atten\_mask))⋅value_{sparse}
   $$
 
   为方便表达，以变量$S$和$P$表示计算公式：
@@ -96,7 +96,7 @@ BlockSparseAttentionGrad输入dout、query、key、value、attentionOut的数据
 - N：表示多头数（Head-Num）
 - D：表示隐藏层最小的单元尺寸，需满足D=H/N（Head-Dim）
 
-qInputLayout 和 kvInputLayout 必须一致。各产品支持的布局如下：
+qInputLayout和kvInputLayout必须一致。各产品支持的布局如下：
 
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：BNSD、TND。
 - <term>Ascend 950PR&950DT系列产品</term>：BNSD、TND、BSND。
@@ -501,7 +501,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
 - Ascend 950 产品要求 HeadDim 等于 128。
 - blockShapeOptional中的blockShapeX和blockShapeY分别表示Q方向和KV方向的稀疏粒度。两者均须大于 0，可以配置为不同值。Ascend 950 要求两者均为 16 的整数倍。BlockSparseMask的Q块数和KV块数应分别按照对应方向的稀疏粒度计算。
 - 根据算子支持的输入 Layout，query 张量 Shape 中对应的 head 维度大小记为 N1，key 和 value 张量 Shape 中对应的 head 维度大小记为 N2。必须满足N1 % N2 == 0。支持MQA、MHA、GQA场景。
-- actualSeqLengthsOptional与actualSeqLengthsKvOptional相关约束：当qInputLayout或kvInputLayout 为非“TND”时，会忽略这两个入参。
+- actualSeqLengthsOptional与actualSeqLengthsKvOptional相关约束：当qInputLayout或kvInputLayout为非“TND”时，会忽略这两个入参。
 
 ## 调用示例
 

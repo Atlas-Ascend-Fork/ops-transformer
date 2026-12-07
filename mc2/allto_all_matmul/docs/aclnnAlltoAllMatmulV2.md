@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：完成AlltoAll通信、Permute（保证通信后地址连续）和Matmul计算的融合，**先通信后计算**。
+- 接口功能：完成AlltoAll通信、Permute（保证通信后地址连续）和MatMul计算的融合，**先通信后计算**。
 
 - 计算公式：假设x1输入shape为(BS, H)，rankSize为NPU卡数。
 
@@ -166,7 +166,7 @@ aclnnStatus aclnnAlltoAllMatmulV2(
     <td>transposeX1</td>
     <td>输入</td>
     <td>标识左矩阵是否转置过。</td>
-    <td>暂不支持配为True。</td>
+    <td>暂不支持配置为True。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -176,7 +176,7 @@ aclnnStatus aclnnAlltoAllMatmulV2(
     <td>transposeX2</td>
     <td>输入</td>
     <td>标识右矩阵是否转置过。</td>
-    <td>配置为True时右矩阵Shape为(N, rankSize*H)。</td>
+    <td>配置为True时右矩阵shape为(N, rankSize*H)。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -340,7 +340,7 @@ aclnnStatus aclnnAlltoAllMatmulV2(
   - <term>Atlas A2系列产品</term>：支持[1, 35000]。
   <!-- end id13 -->
   <!-- npu="950,A3" id14 -->
-  - <term>Atlas A3系列产品</term> 、<term>Ascend 950PR&950DT系列产品</term>：支持[2, 65535]。
+  - <term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：支持[2, 65535]。
   <!-- end id14 -->
 
 * 空tensor的支持度根据不同设备型号有不同的限制：

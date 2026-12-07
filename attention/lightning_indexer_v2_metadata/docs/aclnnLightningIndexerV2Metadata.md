@@ -67,7 +67,7 @@ aclnnStatus aclnnLightningIndexerV2Metadata(
 
 ## aclnnLightningIndexerV2MetadataGetWorkspaceSize
 
-- **参数说明**
+- **参数说明：**
 
   <table style="undefined;table-layout: fixed; width: 1450px"><colgroup>
   <col style="width: 240px">
@@ -245,7 +245,7 @@ aclnnStatus aclnnLightningIndexerV2Metadata(
       <td>cmpRatio（int64_t）</td>
       <td>输入</td>
       <td>表示k的压缩率。</td>
-      <td><ul><li>取值范围[1，128]。</li><li>建议值1，表示无压缩。</li></ul></td>
+      <td><ul><li>取值范围[1, 128]。</li><li>建议值1，表示无压缩。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>

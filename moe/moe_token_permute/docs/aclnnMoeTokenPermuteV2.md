@@ -68,7 +68,7 @@ aclnnStatus aclnnMoeTokenPermuteV2(
 | sortedIndicesOut | 输出 | `permuteTokensOut`和`tokens`的映射关系。 | 1D Tensor，shape为`[indices.numel()]`。 | INT32 | ND | 1 |
 | expandedScaleOut | 输出 | 量化后的per-token分块scale。 | 量化场景必须提供有效输出；非量化场景可传shape为`[0]`、dtype为FLOAT32的空Tensor。 | FLOAT8_E8M0、FLOAT32 | ND | 1、2或3 |
 | workspaceSize | 输出 | 返回需要在Device侧申请的workspace大小。 | - | - | - | - |
-| executor | 输出 | 返回op执行器，包含算子计算流程。 | - | - | - | - |
+| executor | 输出 | 返回OP执行器，包含算子计算流程。 | - | - | - | - |
 
 ## 输出Shape
 
@@ -96,7 +96,7 @@ H = tokens.shape[1]
 
 其中：
 
-`FLOAT4_E2M1` 的两个逻辑元素打包存储于一个字节，输出 shape 的隐藏维仍为 `H`。
+`FLOAT4_E2M1` 的两个逻辑元素打包存储于一个字节，输出shape的隐藏维仍为 `H`。
 
 ```text
 CeilDiv(a, b) = (a + b - 1) // b
@@ -121,8 +121,8 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
 | --- | --- | --- |
 | workspace | 输入 | 在Device侧申请的workspace内存地址。 |
 | workspaceSize | 输入 | 在Device侧申请的workspace大小，由第一段接口`aclnnMoeTokenPermuteV2GetWorkspaceSize`获取。 |
-| executor | 输入 | op执行器，包含算子计算流程。 |
-| stream | 输入 | 指定执行任务的Stream流。 |
+| executor | 输入 | OP执行器，包含算子计算流程。 |
+| stream | 输入 | 指定执行任务的Stream。 |
 
 ## 约束说明
 

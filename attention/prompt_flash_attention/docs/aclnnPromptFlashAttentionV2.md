@@ -30,7 +30,7 @@
 
     self-attention（自注意力）利用输入样本自身的关系构建了一种注意力模型。其原理是假设有一个长度为$n$的输入样本序列$x$，$x$的每个元素都是一个$d$维向量，可以将每个$d$维向量看作一个token embedding，将这样一条序列经过3个权重矩阵变换得到3个维度为$n*d$的矩阵。
 
-    self-attention的计算公式一般定义如下，其中$Q$、$K$、$V$为输入样本的重要属性元素，是输入样本经过空间变换得到，且可以统一到一个特征空间中。公式及算子名称中的"Attention"为"self-attention"的简写。
+    self-attention的计算公式一般定义如下，其中$Q$、$K$、$V$为输入样本的重要属性元素，是输入样本经过空间变换得到，且可以统一到一个特征空间中。公式及算子名称中的“Attention”为“self-attention”的简写。
 
     $$
      Attention(Q,K,V)=Score(Q,K)V
@@ -364,7 +364,7 @@ aclnnStatus aclnnPromptFlashAttentionV2(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>如果传入参数是必选输入，输出或者必选属性，且是空指针，则返回161001。</td>
+      <td>如果传入参数是必选输入、输出或者必选属性，且是空指针，则返回161001。</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
@@ -439,7 +439,7 @@ aclnnStatus aclnnPromptFlashAttentionV2(
 
     - 支持N轴小于等于256。
 
-    - 支持S轴小于等于20971520（20M）。部分长序列场景下，如果计算量过大可能会导致pfa算子执行超时（aicore error类型报错，errorStr为:timeout or trap error），此场景下建议做S切分处理，注：这里计算量会受B、S、N、D等的影响，值越大计算量越大。典型的会超时的长序列（即B、S、N、D的乘积较大）场景包括但不限于：
+    - 支持S轴小于等于20971520（20M）。部分长序列场景下，如果计算量过大可能会导致pfa算子执行超时（aicore error类型报错，errorStr为：timeout or trap error），此场景下建议做S切分处理，注：这里计算量会受B、S、N、D等的影响，值越大计算量越大。典型的会超时的长序列（即B、S、N、D的乘积较大）场景包括但不限于：
         <table style="undefined;table-layout: fixed; width: 600px"><colgroup>
             <col style="width: 100px">
             <col style="width: 100px">
@@ -498,7 +498,7 @@ aclnnStatus aclnnPromptFlashAttentionV2(
   - <term>Atlas推理系列产品</term>：
       - 在inputLayout为BSH时，支持B轴小于等于300，其余情况B轴小于等于128。
       - 支持N轴小于等于256。
-      - 支持S轴小于等于65535（64k），Q_S或KV_S非128对齐，Q_S和KV_S不等长的场景不支持配置atten_mask。
+      - 支持S轴小于等于65535（64k），Q_S或KV_S非128对齐，Q_S和KV_S不等长的场景不支持配置attenMask。
       - 支持D轴小于等于512。
   <!-- end id31 -->
 

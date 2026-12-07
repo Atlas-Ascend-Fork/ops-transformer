@@ -267,7 +267,7 @@ aclnnStatus aclnnRopeWithSinCosCache(
         <td>positions</td>
         <td>输入</td>
         <td>公式中的positions，用于选取位置编码张量。</td>
-        <td><ul><li>不支持空tensor。</li><li>rope模式shape为(numTokens)。</li><li>mrope模式shape为(3, numTokens)或(4, numTokens)。</li></ul></td>
+        <td><ul><li>不支持空Tensor。</li><li>rope模式shape为(numTokens)。</li><li>mrope模式shape为(3, numTokens)或(4, numTokens)。</li></ul></td>
         <td>INT64</td>
         <td>ND</td>
         <td>1-2</td>
@@ -277,7 +277,7 @@ aclnnStatus aclnnRopeWithSinCosCache(
         <td>queryIn</td>
         <td>输入</td>
         <td>公式中的query，要执行旋转位置编码的第一个张量。</td>
-        <td><ul><li>不支持空tensor。</li><li>要求是一个2D的Tensor，shape为(numTokens, numQHeads*headSize)。</li></ul></td>
+        <td><ul><li>不支持空Tensor。</li><li>要求是一个2D的Tensor，shape为(numTokens, numQHeads*headSize)。</li></ul></td>
         <td>BFLOAT16、FLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>2</td>
@@ -287,7 +287,7 @@ aclnnStatus aclnnRopeWithSinCosCache(
         <td>keyIn</td>
         <td>输入</td>
         <td>要执行旋转位置编码的第二个张量。</td>
-        <td><ul><li>不支持空tensor。</li><li>要求是一个2D的Tensor，shape为(numTokens, numKHeads*headSize)。</li></ul></td>
+        <td><ul><li>不支持空Tensor。</li><li>要求是一个2D的Tensor，shape为(numTokens, numKHeads*headSize)。</li></ul></td>
         <td>BFLOAT16、FLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>2</td>
@@ -297,7 +297,7 @@ aclnnStatus aclnnRopeWithSinCosCache(
         <td>cosSinCache</td>
         <td>输入</td>
         <td>表示参与计算的位置编码张量。</td>
-        <td><ul><li>不支持空tensor。</li><li>要求是一个2D的Tensor，shape为(maxSeqLen, rotaryDim)，maxSeqLen表示模型处理的序列的最大长度，rotaryDim表示旋转位置编码的维度大小。</li></ul></td>
+        <td><ul><li>不支持空Tensor。</li><li>要求是一个2D的Tensor，shape为(maxSeqLen, rotaryDim)，maxSeqLen表示模型处理的序列的最大长度，rotaryDim表示旋转位置编码的维度大小。</li></ul></td>
         <td>BFLOAT16、FLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>2</td>
@@ -307,7 +307,7 @@ aclnnStatus aclnnRopeWithSinCosCache(
         <td>mropeSection</td>
         <td>输入</td>
         <td>公式中的mropeSection，mrope模式下用于整合输入的位置编码张量信息。</td>
-        <td>开启 mrope 模式时传入支持的分段配置，不开启mrope模式（即rope模式）时，输入为nullptr或[0,0,0]。</td>
+        <td>开启mrope模式时传入支持的分段配置，不开启mrope模式（即rope模式）时，输入为nullptr或[0,0,0]。</td>
         <td>aclIntArray</td>
         <td>-</td>
         <td>-</td>
@@ -464,7 +464,7 @@ aclnnStatus aclnnRopeWithSinCosCache(
 - queryIn、keyIn、cosSinCache输入的数据类型需要保持一致。
 - headSize：数据类型为BFLOAT16或FLOAT16时为32的倍数，数据类型为FLOAT32时为16的倍数。
 - rotaryDim：始终小于等于headSize；数据类型为BFLOAT16或FLOAT16时为32的倍数，数据类型为FLOAT32时为16的倍数；mrope模式下应满足mropeSection所有元素累加和为rotaryDim值的一半。
-- 输入tensor positions的取值应小于cosSinCache的0维maxSeqLen。
+- 输入Tensor positions的取值应小于cosSinCache的0维maxSeqLen。
 - mrope模式下，mropeSection：取值当前仅支持[16, 24, 24]、[24, 20, 20]、[8, 12, 12]和[16, 16, 16, 16]。
 
 ## 调用示例

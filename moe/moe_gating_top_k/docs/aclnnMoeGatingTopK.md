@@ -33,9 +33,9 @@
     $$
     normOut =
     \begin{cases}
-        \text{SoftMax}(x),      & normType = 0 \\
-        \text{Sigmoid}(x),      & normType = 1,3 \\
-        \sqrt{\text{Softplus}(x)},     & normType = 2
+        \text{SoftMax}(x), & normType = 0 \\
+        \text{Sigmoid}(x), & normType = 1,3 \\
+        \sqrt{\text{Softplus}(x)}, & normType = 2
     \end{cases}
     $$
 
@@ -213,7 +213,7 @@ aclnnStatus aclnnMoeGatingTopK(
     <tr>
       <td>groupCount</td>
       <td>输入</td>
-      <td>分组的总个数，对应公式中的`groupCount`</td>
+      <td>分组的总个数，对应公式中的`groupCount`。</td>
       <td>无</td>
       <td>INT64</td>
       <td>-</td>
@@ -376,7 +376,7 @@ aclnnStatus aclnnMoeGatingTopK(
     </tr>
   </tbody></table>
 
-  > 说明：当输出yOut为空tensor（例如k=0时yOut的shape为[T, 0]）时，算子不执行计算，也不会校验k等参数是否满足约束，该场景直接返回成功（ACLNN_SUCCESS）。因此调用方需自行保证1 <= k <= x_shape[-1] / groupCount * kGroup，避免空结果流入后续算子。
+  > 说明：当输出yOut为空Tensor（例如k=0时yOut的shape为[T, 0]）时，算子不执行计算，也不会校验k等参数是否满足约束，该场景直接返回成功（ACLNN_SUCCESS）。因此调用方需自行保证1 <= k <= x_shape[-1] / groupCount * kGroup，避免空结果流入后续算子。
 
 ## aclnnMoeGatingTopK
 

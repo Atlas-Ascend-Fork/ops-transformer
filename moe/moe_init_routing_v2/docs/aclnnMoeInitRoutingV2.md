@@ -200,7 +200,7 @@ aclnnStatus aclnnMoeInitRoutingV2(
       <td>expandedXOut</td>
       <td>输出</td>
       <td>根据expertIdx进行扩展过的特征。</td>
-      <td><ul><li>支持空Tensor。</li><li>数据类型需与x相同。</li><li>在Dropless/Active场景下要求是一个2D的Tensor，Dropless场景shape为[numRows * k, h]，Active场景shape为[min(activeNum, numRows * k), h]<br>在Drop/Pad场景下要求是一个3D的Tensor，shape为[expertNum, expertCapacity, h]。</li></ul>
+      <td><ul><li>支持空Tensor。</li><li>数据类型需与x相同。</li><li>在Dropless/Active场景下要求是一个2D的Tensor，Dropless场景shape为[numRows * k, h]，Active场景shape为[min(activeNum, numRows * k), h]。<br>在Drop/Pad场景下要求是一个3D的Tensor，shape为[expertNum, expertCapacity, h]。</li></ul>
       </td>
       <td>FLOAT16、BFLOAT16、FLOAT32</td>
       <td>ND</td>
@@ -274,7 +274,7 @@ aclnnStatus aclnnMoeInitRoutingV2(
 
   `aclnnStatus`：返回状态码，具体参见 <a href="../../../docs/zh/context/aclnn_return_code.md">aclnn返回码</a>。
 
-  一段接口完成入参校验，出现以下场景时报错：
+  第一段接口完成入参校验，出现以下场景时报错：
   <table style="undefined;table-layout: fixed; width: 1180px">
     <colgroup>
       <col style="width: 250px">

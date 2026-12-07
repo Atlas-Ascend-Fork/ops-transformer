@@ -71,7 +71,7 @@
 
 ## 函数原型
 
-每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnApplyRotaryPosEmbGradGetWorkspaceSize"接口获取入参并根据流程计算所需workspace大小，再调用"aclnnApplyRotaryPosEmbGrad"接口执行计算。
+每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnApplyRotaryPosEmbGradGetWorkspaceSize”接口获取入参并根据流程计算所需workspace大小，再调用“aclnnApplyRotaryPosEmbGrad”接口执行计算。
 
 ```c++
 aclnnStatus aclnnApplyRotaryPosEmbGradGetWorkspaceSize(
@@ -200,7 +200,7 @@ aclnnStatus aclnnApplyRotaryPosEmbGrad(
       <td>layout</td>
       <td>输入</td>
       <td>输入Tensor的布局格式。</td>
-      <td>取值范围：1-BSND，2-SBND，4-TND，3-BNSD（预留）。</td>
+      <td>取值范围：1-BSND、2-SBND、4-TND、3-BNSD（预留）。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -349,7 +349,7 @@ aclnnStatus aclnnApplyRotaryPosEmbGrad(
     <tr>
       <td>stream</td>
       <td>输入</td>
-      <td>指定执行任务的Stream流。</td>
+      <td>指定执行任务的Stream。</td>
     </tr>
   </tbody>
   </table>

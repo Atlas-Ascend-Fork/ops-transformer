@@ -349,7 +349,7 @@ aclnnStatus aclnnKeyPool(
   BSH将有效结果放在`pooledKeyOut[b,:n[b]]`；TH按Batch顺序将有效结果连续拼接，
   第b个Batch的起点为前面所有Batch的`n`之和。其余输出行未初始化。
 - `BSH`：Batch-Sequence-Hidden的输入布局，`hiddenStates`的shape为
-  `[B,S,H]`。其中`B`表示BatchSize，`S`表示每个Batch当前输入的序列
+  `[B,S,H]`。其中`B`表示batch size，`S`表示每个Batch当前输入的序列
   长度，`H`表示hidden size。
 - `TH`：Token-Hidden的输入布局，`hiddenStates`的shape为`[T,H]`。
   其中`T`表示所有Batch当前输入token数的总和；`cuSeqlensOptional`
@@ -461,10 +461,10 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
   算子不会向该块写回状态。需要保存跨调用有效状态的逻辑block应映射到
   `[1,block_num-1]`；未使用的表项可保留0。
 - 支持BSH和TH两种场景：
-  - BSH场景`cuSeqlensOptional`必须为空；
+  - BSH场景`cuSeqlensOptional`必须为空。
   - TH场景必须提供合法的`cuSeqlensOptional`前缀和数组，首元素为0，
     末元素为`T`，且单调不减。调用方必须在调用前保证这些约束，接口不校验Device侧前缀和的元素值。
-    违反约束可能导致输出错误、越界访问或设备执行异常。两段接口均返回0时，仍需检查Stream同步结果；
+    违反约束可能导致输出错误、越界访问或设备执行异常。两段接口均返回0时，仍需检查Stream同步结果。
     即使同步成功，非法输入对应的输出也无定义。
 - `normEps`必须大于0，且不能小到在float32精度下表示为0；
   `rotaryMode`仅支持`0/1`。

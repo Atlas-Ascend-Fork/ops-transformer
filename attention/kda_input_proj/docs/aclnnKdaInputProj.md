@@ -23,9 +23,9 @@
 
 ## 功能说明
 
-- **接口功能**：推理场景下 Recurrent KDA 的前处理计算。对输入 $x$ 分别投影得到 `qkv`、`beta`、`gate`、`g`：
+- **接口功能**：推理场景下 Recurrent KDA 的前处理计算，对输入 $x$ 分别投影得到 `qkv`、`beta`、`gate`、`g`：
     - Stage1：AIC 并行计算 `X @ W_beta`、`X @ W_gate`、`X @ W_g`（BF16 Cube，FP32 累加）；AIV 并行执行 DynamicMxQuant。
-    - Stage2：AIV 对 `beta` 做逐元素 Sigmoid 并写回 FP32；AIC 执行 QuantMatmul(`qkv`) 。
+    - Stage2：AIV 对 `beta` 做逐元素 Sigmoid 并写回 FP32；AIC 执行 QuantMatmul(`qkv`)。
 - **计算公式**：
 
     $$
@@ -250,12 +250,12 @@ aclnnStatus aclnnKdaInputProj(
     <tr>
       <td>ACLNN_ERR_RUNTIME_ERROR</td>
       <td>361001</td>
-      <td>API内部调用npu runtime的接口异常。</td>
+      <td>API内部调用NPU Runtime的接口异常。</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_INNER_TILING_ERROR</td>
       <td>561002</td>
-      <td>tiling发生异常，入参的dtype类型或者shape错误。</td>
+      <td>tiling发生异常，入参的dtype或者shape错误。</td>
     </tr>
   </tbody>
   </table>

@@ -59,7 +59,7 @@
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnAttentionWorkerCombineGetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnAttentionWorkerCombine”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnAttentionWorkerCombineGetWorkspaceSize(
     const aclTensor *scheduleContext,
     const aclTensor *expertScales,
@@ -73,7 +73,7 @@ aclnnStatus aclnnAttentionWorkerCombineGetWorkspaceSize(
     aclOpExecutor  **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnAttentionWorkerCombine(
     void*          workspace,
     uint64_t       workspaceSize,
@@ -85,7 +85,7 @@ aclnnStatus aclnnAttentionWorkerCombine(
 
 - **参数说明**
 
-  `R` 为 token 数，`K` 为每个 token 的路由专家数（不含共享专家），`H` 为隐藏维度大小，由 `hiddenSize` 指定。
+  `R` 为token数，`K` 为每个token的路由专家数（不含共享专家），`H` 为隐藏维度大小，由 `hiddenSize` 指定。
 
   <table style="undefined;table-layout: fixed; width: 1540px"><colgroup>
   <col style="width: 210px">
@@ -113,7 +113,7 @@ aclnnStatus aclnnAttentionWorkerCombine(
       <td>scheduleContext</td>
       <td>输入</td>
       <td>Attention侧接收的调度上下文，内含CommonArea、ControlArea、AttentionArea、FfnArea。算子从AttentionArea的token_data_buf中读取token数据。</td>
-      <td>不支持空 Tensor。</td>
+      <td>不支持空Tensor。</td>
       <td>INT8</td>
       <td>ND</td>
       <td>1维，shape固定为(1024)</td>
@@ -123,17 +123,17 @@ aclnnStatus aclnnAttentionWorkerCombine(
       <td>expertScales</td>
       <td>输入</td>
       <td>非量化场景表示每个token对应的专家权重；MXFP反量化场景表示token数据的E8M0缩放因子，每32个hiddenSize方向的元素共享一个缩放因子。</td>
-      <td>不支持空 Tensor。tokenDtype 为 0 或 1 时为 FLOAT，为 2、3 或 4 时为 FLOAT8_E8M0。</td>
+      <td>不支持空Tensor。tokenDtype为0或1时为FLOAT，为2、3或4时为FLOAT8_E8M0。</td>
       <td>FLOAT、FLOAT8_E8M0</td>
       <td>ND</td>
-      <td>非量化场景为 2 维，shape 为 (R, K)。MXFP 反量化场景为 3 维，shape 为 (R, K + 1, S)，专家维的最后一项对应共享专家，S 为 ceil(H / 32) 向上对齐到偶数后的值。</td>
+      <td>非量化场景为2维，shape为(R, K)。MXFP反量化场景为3维，shape为(R, K + 1, S)，专家维的最后一项对应共享专家，S为ceil(H / 32)向上对齐到偶数后的值。</td>
       <td>×</td>
     </tr>
     <tr>
       <td>layerId</td>
       <td>输入</td>
       <td>当前的模型层ID。</td>
-      <td>不支持空 Tensor。</td>
+      <td>不支持空Tensor。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1维，(1)</td>
@@ -162,7 +162,7 @@ aclnnStatus aclnnAttentionWorkerCombine(
     <tr>
       <td>needSchedule</td>
       <td>输入</td>
-      <td>指定微批次的选择和等待方式。0表示使用当前micro_batch_id，不等待；1表示选择 (micro_batch_id + 1) % micro_batch_num 对应的微批次，等待其token数据就绪后计算，并在计算后清除该批次的就绪标志、将选中的ID写回scheduleContext。启用调度时，micro_batch_num必须大于0；复用该批次前需重新准备数据和就绪标志。</td>
+      <td>指定微批次的选择和等待方式。0表示使用当前micro_batch_id，不等待；1表示选择 (micro_batch_id + 1) % micro_batch_num对应的微批次，等待其token数据就绪后计算，并在计算后清除该批次的就绪标志、将选中的ID写回scheduleContext。启用调度时，micro_batch_num必须大于0；复用该批次前需重新准备数据和就绪标志。</td>
       <td>取值为0或1。</td>
       <td>INT64</td>
       <td>-</td>
@@ -173,17 +173,17 @@ aclnnStatus aclnnAttentionWorkerCombine(
       <td>y</td>
       <td>输出</td>
       <td>最终的注意力融合结果。</td>
-      <td>不支持空 Tensor。tokenDtype 为 0 时为 FLOAT16，其余支持的取值对应 BFLOAT16。</td>
+      <td>不支持空Tensor。tokenDtype为0时为FLOAT16，其余支持的取值对应BFLOAT16。</td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
-      <td>2 维，(R, H)</td>
+      <td>2维，(R, H)</td>
       <td>×</td>
     </tr>
     <tr>
       <td>nextLayerId</td>
       <td>输出</td>
       <td>下一个要处理的层ID。</td>
-      <td>不支持空 Tensor。</td>
+      <td>不支持空Tensor。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1维，(1)</td>
@@ -304,7 +304,7 @@ aclnnStatus aclnnAttentionWorkerCombine(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 #include <iostream>
 #include <vector>
 #include <cstring>

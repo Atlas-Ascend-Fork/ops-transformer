@@ -169,7 +169,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
           <td>group</td>
           <td>输入</td>
           <td>通信域名称。</td>
-          <td><ul><li>通过Hccl提供的接口“extern HcclResult HcclGetCommName(HcclComm comm, char* commName);”获取，其中commName即为group。</li></ul></td>
+          <td><ul><li>通过HCCL提供的接口“extern HcclResult HcclGetCommName(HcclComm comm, char* commName);”获取，其中commName即为group。</li></ul></td>
           <td>String</td>
           <td>-</td>
           <td>-</td>
@@ -219,7 +219,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
           <td>groupSize</td>
           <td>输入</td>
           <td>用于表示反量化中x1Scale/x2Scale输入的一个数在其所在的对应维度方向上可以用于该方向x1/x2输入的多少个数的反量化。</td>
-          <td><ul><li>groupSize输入由groupSizeM、groupSizeN、groupSizeK三个值拼接组成，每个值占16位，计算公式为：groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32。</li><li>perblock场景仅支持groupSizeM，groupSizeN，groupSizeK = 128,128,128</li><li>MXFP场景仅支持groupSizeM，groupSizeN，groupSizeK = 1,1,32</li><li>支持参数自动推导，任一参数输入0时，算子自动推导该参数值，全部输入0时，自动推导全部参数值</li></ul></td>
+          <td><ul><li>groupSize输入由groupSizeM、groupSizeN、groupSizeK三个值拼接组成，每个值占16位，计算公式为：groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32。</li><li>perblock场景仅支持groupSizeM、groupSizeN、groupSizeK = 128,128,128。</li><li>MXFP场景仅支持groupSizeM、groupSizeN、groupSizeK = 1,1,32。</li><li>支持参数自动推导，任一参数输入0时，算子自动推导该参数值，全部输入0时，自动推导全部参数值</li></ul></td>
           <td>INT64</td>
           <td>-</td>
           <td>-</td>
@@ -229,7 +229,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
           <td>commQuantMode</td>
           <td>输入</td>
           <td>静态量化和动态量化的标志位。</td>
-          <td><ul><li>数值为0和1。仅在x1和x2为FLOAT8_E4M3FN或FLOAT8_E5M2时支持1，为1时走Pertile量化Fp8通信场景。</li></ul></td>
+          <td><ul><li>数值为0和1，仅在x1和x2为FLOAT8_E4M3FN或FLOAT8_E5M2时支持1，为1时走pertile量化FP8通信场景。</li></ul></td>
           <td>INT64</td>
           <td>-</td>
           <td>-</td>
@@ -372,7 +372,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
   <!-- end id10 -->
 
 - 增量场景不使能MC2，全量场景使能MC2。
-- 输入x1可为2维或者3维，其shape为(b, s, k)或者(m, k)。x2必须是2维。其shape为(k, n)，k轴满足mm算子入参要求，k轴相等。
+- 输入x1可为2维或者3维，其shape为(b, s, k)或者(m, k)。x2必须是2维，其shape为(k, n)，k轴满足mm算子入参要求，k轴相等。
 - 量化场景下，x2的n轴不支持为1；x2Scale数据类型为FLOAT8_E8M0时，shape [n, ceilDiv(k, 64), 2]中的ceilDiv(k, 64)轴不支持为1，pertensor场景shape (1)不受该约束影响。
 - m大小不超过2147483647，x1与x2的最后一维大小不超过65535，x1的最后一维指k，x2的最后一维指转置时的k或非转置时的n。
 - 传入的x1、x2、x2Scale或者output不为空指针。
@@ -428,7 +428,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
         <td>null、FLOAT16</td>
         <td>null、FLOAT16</td>
         <td>FLOAT16</td>
-        <td>commQuantScale1Optional，commQuantScale2Optional同时为空或不为空</td>
+        <td>commQuantScale1Optional、commQuantScale2Optional同时为空或不为空</td>
         </tr>
         <tr>
         <td>INT8</td>
@@ -440,7 +440,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
         <td>null、FLOAT16</td>
         <td>null、FLOAT16</td>
         <td>FLOAT16</td>
-        <td>commQuantScale1Optional，commQuantScale2Optional同时为空或不为空</td>
+        <td>commQuantScale1Optional、commQuantScale2Optional同时为空或不为空</td>
         </tr>
         <tr>
         <td>INT8</td>
@@ -452,7 +452,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
         <td>null、BFLOAT16</td>
         <td>null、BFLOAT16</td>
         <td>BFLOAT16</td>
-        <td>commQuantScale1Optional，commQuantScale2Optional同时为空或不为空</td>
+        <td>commQuantScale1Optional、commQuantScale2Optional同时为空或不为空</td>
         </tr>
     </tbody>
     </table>
@@ -488,7 +488,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
         <td>null、FLOAT16</td>
         <td>null、FLOAT16</td>
         <td>FLOAT16</td>
-        <td>commQuantScale1Optional，commQuantScale2Optional同时为空或不为空</td>
+        <td>commQuantScale1Optional、commQuantScale2Optional同时为空或不为空</td>
         </tr>
         <tr>
         <td>INT8</td>
@@ -500,7 +500,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
         <td>null、FLOAT16</td>
         <td>null、FLOAT16</td>
         <td>FLOAT16</td>
-        <td>commQuantScale1Optional，commQuantScale2Optional同时为空或不为空</td>
+        <td>commQuantScale1Optional、commQuantScale2Optional同时为空或不为空</td>
         </tr>
         <tr>
         <td>INT8</td>
@@ -512,12 +512,12 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
         <td>null、BFLOAT16</td>
         <td>null、BFLOAT16</td>
         <td>BFLOAT16</td>
-        <td>commQuantScale1Optional，commQuantScale2Optional同时为空或不为空</td>
+        <td>commQuantScale1Optional、commQuantScale2Optional同时为空或不为空</td>
         </tr>
     </tbody>
     </table>
 
-    pertoken-perchannel量化 && pertoken-pertensor量化 && perblock-perblock量化
+    pertoken-perchannel量化 && pertoken-pertensor量化 && perblock-perblock量化：
     <table>
     <thead>
         <tr>
@@ -565,7 +565,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
     </tbody>
     </table>
 
-    perchannel量化 && pertensor量化
+    perchannel量化 && pertensor量化：
     <table>
     <thead>
         <tr>
@@ -613,7 +613,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
     </tbody>
     </table>
 
-    MXFP量化
+    MXFP量化：
     <table>
     <thead>
         <tr>
@@ -672,7 +672,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
 <!-- npu="950,910b" id15 -->
 - <term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
 
-  ```Cpp
+  ```cpp
   #include <iostream>
   #include <vector>
   #include <thread>

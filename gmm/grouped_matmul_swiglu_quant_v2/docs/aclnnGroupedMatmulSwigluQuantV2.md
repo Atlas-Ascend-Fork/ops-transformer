@@ -30,7 +30,7 @@
     <!-- npu="950" id7 -->
     - <term>Ascend 950PR&950DT系列产品</term>：
       - 新增了MXFP8、MXFP4、Pertoken量化场景。
-      - 参数weight、weightScale、weightAssistMatrix的字段类型变为TensorList，请根据实际情况选择合适的接口。
+      - 参数weight、weightScale、weightAssistMatrix的类型变为TensorList，请根据实际情况选择合适的接口。
     <!-- end id7 -->
 
 - 计算公式：
@@ -77,9 +77,9 @@
           >第3个右矩阵`W[3,:,:]`，对应索引位置[4,6)的token`x[4:6]`（共6-4=2个token），对应`x_scale[4:6]`、`w_scale[3]`、`Q[4:6]`、`Q_scale[4:6]`。
           >
           >注：grouplist中未指定的部分将不会参与更新。
-          >例如当groupList=[12,14,18]、groupListType=cumsum，X的shape为[30，:]时。
+          >例如当groupList=[12,14,18]、groupListType=cumsum，X的shape为[30, :]时。
           >
-          >则第一个输出Q的shape为[30，:]，其中Q[18:，：]的部分不会进行更新和初始化，其中数据为显存空间申请时的原数据。
+          >则第一个输出Q的shape为[30, :]，其中Q[18:，：]的部分不会进行更新和初始化，其中数据为显存空间申请时的原数据。
           >
           >同理，第二个输出Q_scale的shape为[30]，其中Q\_scale[18:]的部分不会进行更新或初始化，其中数据为显存空间申请时的原数据。
           >
@@ -252,7 +252,7 @@
           $QScale = 2 ^ {shared\_exp}$
 
           $Q_i = quantize\_to\_element\_format(S_i/Qscale), \space i\space from\space 1\space to\space blocksize$
-          - $emax$: 对应数据类型的最大正规数的指数位。
+          - $emax$：对应数据类型的最大正规数的指数位。
 
             |   DataType    | emax |
             | :-----------: | :--: |
@@ -292,7 +292,7 @@
 
              $S_{i}=Swish(C_{i,act})\odot gate_{i}$，其中$Swish(x)=\frac{x}{1+e^{-x}}$
 
-             其中，$xScale_{i}$代表的是对应token的量化因子
+             其中，$xScale_{i}$代表的是对应token的量化因子。
            - 4.量化输出结果
 
              $Q\_scale_{i} = \frac{max(|S_{i}|)}{max(type)}$
@@ -444,7 +444,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         <td>表示输入和输出在分组轴方向的matmul大小分布，对应公式中的grouplist，具体含义由groupListType确定。</td>
         <td><ul>
           <li>长度需与weight的首轴维度相等。</li>
-          <li>当groupListType为0时，最后一个值不大于x中tensor的第一维，当groupListType为1时，数值的总和不大于x中tensor的第一维。</li>
+          <li>当groupListType为0时，最后一个值不大于x中tensor的第一维，当groupListType为1时，数值的总和不大于x中Tensor的第一维。</li>
           <li>groupList中的值约束了输出数据的有效部分，groupList未指定的部分将不会参与更新。</li>
         </ul></td>
         <td>INT64</td>
@@ -484,7 +484,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
       <tr>
         <td>quantMode</td>
         <td rowspan="1">输入</td>
-        <td>表示量化计算类型，用于确定swiglu结果的量化模式。</td>
+        <td>表示量化计算类型，用于确定SwiGLU结果的量化模式。</td>
         <td><ul>
           <li>0表示per-token。</li>
           <li>1表示per-group。</li>
@@ -508,7 +508,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
       <tr>
         <td>tuningConfigOptional</td>
         <td rowspan="1">可选输入</td>
-        <td>用于算子预估M/E的大小，走不同的算子模板，以适配不同场景性能要求。</td>
+        <td>用于算子预估M/E的大小，采用不同的算子模板，以适配不同场景性能要求。</td>
         <td>数组，传入的第一个数字表示各个专家处理的token数的预期值，用于优化tiling，A4W4右矩阵NZ输入时开启，其他输入请传入空指针。</td>
         <td>INT64</td>
         <td>-</td>

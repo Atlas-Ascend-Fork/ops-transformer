@@ -102,7 +102,7 @@
 
     2、**阶段二：执行旋转计算**
 
-    以下以query为例，key的计算方式相同。分为rotate\_half和rotate\_interleaved模式：
+    以下以query为例，key的计算方式相同，分为rotate\_half和rotate\_interleaved模式：
 
     $$
     cos = cos.unsqueeze(1)
@@ -266,7 +266,7 @@ aclnnStatus aclnnRopeWithSinCosCacheV2(
         <td>mropeSection</td>
         <td>输入</td>
         <td>公式中的mropeSection，mrope模式下用于整合输入的位置编码张量信息。</td>
-        <td>开启 mrope 模式时传入支持的分段配置，不开启mrope模式（即rope模式）时，输入为nullptr或[0,0,0]。</td>
+        <td>开启mrope模式时传入支持的分段配置，不开启mrope模式（即rope模式）时，输入为nullptr或[0,0,0]。</td>
         <td>aclIntArray</td>
         <td>-</td>
         <td>-</td>
@@ -377,7 +377,7 @@ aclnnStatus aclnnRopeWithSinCosCacheV2(
         <td> ACLNN_ERR_INNER_NULLPTR </td>
         <td> 561103 </td>
         <td>
-        headSize，rotaryDim不满足对齐要求。<br>
+        headSize、rotaryDim不满足对齐要求。<br>
         headSize小于rotaryDim。<br>
         mropeSection包含4个元素时cacheMode不为0。<br>
         </td>
@@ -434,7 +434,7 @@ aclnnStatus aclnnRopeWithSinCosCacheV2(
 - queryIn、keyIn、cosSinCache输入的数据类型需要保持一致。
 - headSize：数据类型为BFLOAT16或FLOAT16时为32的倍数，数据类型为FLOAT32时为16的倍数。
 - rotaryDim：始终小于等于headSize；数据类型为BFLOAT16或FLOAT16时为32的倍数，数据类型为FLOAT32时为16的倍数；mrope模式下应满足mropeSection所有元素累加和为rotaryDim值的一半。
-- 输入tensor positions的取值应小于cosSinCache的0维maxSeqLen。
+- 输入Tensor positions的取值应小于cosSinCache的0维maxSeqLen。
 - mrope模式下，mropeSection：取值当前仅支持[11, 11, 10]、[16, 24, 24]、[24, 20, 20]、[8, 12, 12]和[16, 16, 16, 16]。
 - mrope模式下，cacheMode仅支持0和1，当mropeSection为[16, 16, 16, 16]时，仅支持0。
 

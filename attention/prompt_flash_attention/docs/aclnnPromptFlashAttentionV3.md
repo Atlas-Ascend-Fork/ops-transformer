@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：全量推理场景的FlashAttention算子，支持sparse优化、actualSeqLengthsKv优化、int8量化功能、innerPrecise参数（用于支持高精度或者高性能模式选择）。
+- 接口功能：全量推理场景的FlashAttention算子，支持sparse优化、actualSeqLengthsKv优化、INT8量化功能、innerPrecise参数（用于支持高精度或者高性能模式选择）。
 
 - 计算公式：
 
@@ -198,7 +198,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
         <td>quantScale1</td>
         <td>输入</td>
         <td>BMM2前面的量化因子。</td>
-        <td><ul><li>支持per-tensor。 </li></ul>
+        <td><ul><li>支持per-tensor。</li></ul>
             <ul><li>不使用该功能时可传入nullptr。</li></ul></td>
         <td>FLOAT32</td>
         <td>ND</td>
@@ -209,7 +209,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
         <td>deqScale2</td>
         <td>输入</td>
         <td>BMM2后面的反量化因子。</td>
-        <td><ul><li>支持per-tensor。 </li></ul>
+        <td><ul><li>支持per-tensor。</li></ul>
             <ul><li>不使用该功能时可传入nullptr。</li></ul></td>
         <td>UINT64、FLOAT32</td>
         <td>ND</td>
@@ -220,7 +220,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
         <td>quantScale2</td>
         <td>输入</td>
         <td>输出的量化因子。</td>
-        <td><ul><li>支持per-tensor、per-channel。 </li></ul>
+        <td><ul><li>支持per-tensor、per-channel。</li></ul>
             <ul><li>不使用该功能时可传入nullptr。</li></ul></td>
         <td>FLOAT32、BFLOAT16</td>
         <td>ND</td>
@@ -231,7 +231,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
         <td>quantOffset2</td>
         <td>输入</td>
         <td>输出的量化偏移。</td>
-        <td><ul><li>支持per-tensor、per-channel。 </li></ul>
+        <td><ul><li>支持per-tensor、per-channel。</li></ul>
             <ul><li>不使用该功能时可传入nullptr。</li></ul></td>
         <td>FLOAT32、BFLOAT16</td>
         <td>ND</td>
@@ -252,8 +252,8 @@ aclnnStatus aclnnPromptFlashAttentionV3(
         <td>scaleValue</td>
         <td>输入</td>
         <td>公式中d开根号的倒数。</td>
-        <td><ul><li>数据类型与query的数据类型需满足数据类型推导规则。 </li></ul>
-            <ul><li>用户不特意指定时建议传入1.0。 </li></ul></td>
+        <td><ul><li>数据类型与query的数据类型需满足数据类型推导规则。</li></ul>
+            <ul><li>用户不特意指定时建议传入1.0。</li></ul></td>
         <td>DOUBLE</td>
         <td>-</td>
         <td>1</td>
@@ -457,7 +457,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
 
     - 支持N轴小于等于256。
 
-    - S支持小于等于20971520（20M）。部分长序列场景下，如果计算量过大可能会导致pfa算子执行超时（AI Core error类型报错，errorStr为：timeout or trap error），此场景下建议做S切分处理，注：这里计算量会受B、S、N、D等的影响，值越大计算量越大。典型的会超时的长序列（即B、S、N、D的乘积较大）场景包括但不限于：
+    - S支持小于等于20971520（20M）。部分长序列场景下，如果计算量过大可能会导致PFA算子执行超时（AI Core error类型报错，errorStr为：timeout or trap error），此场景下建议做S切分处理，注：这里计算量会受B、S、N、D等的影响，值越大计算量越大。典型的会超时的长序列（即B、S、N、D的乘积较大）场景包括但不限于：
        <table style="undefined;table-layout: fixed; width: 600px"><colgroup>
       <col style="width: 100px">
       <col style="width: 100px">
@@ -519,7 +519,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
       - N等于8/16/32/64/128，且Q_N、K_N、V_N相等。
       - Q_D、K_D等于192且V_D等于128/192；或Q_D、K_D、V_D均等于128，或均等于64。
       - 数据类型仅支持BFLOAT16。
-      - sparse模式支持sparse=0且不传mask、sparse=3且传入mask，或sparse=4且传入优化后的attenmask矩阵（2048*2048）；sparse=4仅支持V_D为64或128。
+      - sparse模式支持sparse=0且不传mask、sparse=3且传入mask，或sparse=4且传入优化后的attenMask矩阵（2048*2048）；sparse=4仅支持V_D为64或128。
       - 当sparse=3时，要求每个batch单独的actualSeqLengths < actualSeqLengthsKv。
 
   <!-- end id8 -->
@@ -622,11 +622,11 @@ aclnnStatus aclnnPromptFlashAttentionV3(
 
   <!-- npu="910b" id21 -->
   - <term>Atlas A2系列产品</term>：
-    - sparseMode为0时，代表defaultMask模式，如果attenmask未传入则不做mask操作，忽略preTokens和nextTokens（内部赋值为INT_MAX）；如果传入，则需要传入完整的attenmask矩阵（S1 * S2），表示preTokens和nextTokens之间的部分需要计算。
-    - sparseMode为1时，代表allMask，必须传入完整的attenmask矩阵（S1 * S2）。
-    - sparseMode为2时，代表leftUpCausal模式的mask，需要传入优化后的attenmask矩阵（2048*2048）。
-    - sparseMode为3时，代表rightDownCausal模式的mask，对应以右顶点为划分的下三角场景，需要传入优化后的attenmask矩阵（2048*2048）。
-    - sparseMode为4时，代表band模式的mask，需要传入优化后的attenmask矩阵（2048*2048）。
+    - sparseMode为0时，代表defaultMask模式，如果attenMask未传入则不做mask操作，忽略preTokens和nextTokens（内部赋值为INT_MAX）；如果传入，则需要传入完整的attenMask矩阵（S1 * S2），表示preTokens和nextTokens之间的部分需要计算。
+    - sparseMode为1时，代表allMask，必须传入完整的attenMask矩阵（S1 * S2）。
+    - sparseMode为2时，代表leftUpCausal模式的mask，需要传入优化后的attenMask矩阵（2048*2048）。
+    - sparseMode为3时，代表rightDownCausal模式的mask，对应以右顶点为划分的下三角场景，需要传入优化后的attenMask矩阵（2048*2048）。
+    - sparseMode为4时，代表band模式的mask，需要传入优化后的attenMask矩阵（2048*2048）。
     - sparseMode为5、6、7、8时，分别代表prefix、global、dilated、block_local，**均暂不支持**。用户不特意指定时建议传入0。
   <!-- end id21 -->
   <!-- npu="910b" id22 -->
@@ -673,7 +673,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
 
   - Q_S>1时，sparseMode为0或1，并传入用户自定义mask的情况下，建议开启行无效功能。
 
-  - BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLOAT16和INT8均生效。当前0、1为保留配置值，当计算过程中“参与计算的mask部分”存在某整行全为1的情况时，精度可能会有损失。此时可以尝试将该参数配置为2或3来开启行无效功能以提升精度，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparse_mode为3，Sq > Skv场景。
+  - BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLOAT16和INT8均生效。当前0、1为保留配置值，当计算过程中“参与计算的mask部分”存在某整行全为1的情况时，精度可能会有损失。此时可以尝试将该参数配置为2或3来开启行无效功能以提升精度，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为3，Sq > Skv场景。
 
   - 各芯片型号对innerPrecise的取值约束如下：
 
@@ -693,7 +693,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
   <!-- end id23 -->
   - <term>Atlas推理系列产品</term>：仅支持FLOAT16。
 
-- int8量化相关入参数量与输入、输出数据格式的综合限制：
+- INT8量化相关入参数量与输入、输出数据格式的综合限制：
 
   > 说明：输出后量化使用AscendQuant，将attention计算结果乘以quantScale2，再加上quantOffset2（未传入时为0），最后转换为INT8。per-tensor/per-channel路径包含中间精度转换，不保证与在接口外直接用FP32乘加并调用round()的结果逐位一致。接口不提供可配置的取整模式。
 
@@ -701,14 +701,14 @@ aclnnStatus aclnnPromptFlashAttentionV3(
   - 输入为INT8，输出为FLOAT16的场景：入参deqScale1、quantScale1、deqScale2需要同时存在，若存在入参quantOffset2或quantScale2（即不为nullptr），则报错并返回。
   - 输入为FLOAT16或BFLOAT16，输出为INT8的场景：入参quantScale2需存在，quantOffset2可选，不传时默认为0，若存在入参deqScale1或quantScale1或deqScale2（即不为nullptr），则报错并返回。
   - 入参quantScale2和quantOffset2支持per-tensor/per-channel两种格式和FLOAT32/BFLOAT16两种数据类型。若传入quantOffset2，需保证其类型和shape信息与quantScale2一致。当输入为BFLOAT16时，同时支持FLOAT32和BFLOAT16，否则仅支持FLOAT32。per-channel格式，当输出layout为BSH时，要求quantScale2所有维度的乘积等于H；其他layout要求乘积等于N*D。（建议输出layout为BSH时，quantScale2 shape传入[1,1,H]或[H]；输出为BNSD时，建议传入[1,N,1,D]或[N,D]；输出为BSND时，建议传入[1,1,N,D]或[N,D]）。
-  - 输出为int8，quantScale2和quantOffset2为per-channel时，暂不支持左padding、Ring Attention或者D非32Byte对齐的场景。
-  - 输出为int8时，暂不支持sparse为band且preTokens/nextTokens为负数。
+  - 输出为INT8，quantScale2和quantOffset2为per-channel时，暂不支持左padding、Ring Attention或者D非32Byte对齐的场景。
+  - 输出为INT8时，暂不支持sparse为band且preTokens/nextTokens为负数。
 
 - 当输出为INT8，入参quantOffset2传入非空指针和非空tensor值，并且sparseMode、preTokens和nextTokens满足以下条件，矩阵会存在某几行不参与计算的情况，导致计算结果误差，该场景会拦截（解决方案：如果希望该场景不被拦截，需要在PFA接口外部做后量化操作，不在PFA接口内部开启）：
-    - sparseMode = 0，attenMask如果非空指针，每个batch actualSeqLengths - actualSeqLengthsKV - preTokens > 0或nextTokens < 0时，满足拦截条件。
+    - sparseMode = 0，attenMask如果非空指针，每个batch actualSeqLengths - actualSeqLengthsKv - preTokens > 0或nextTokens < 0时，满足拦截条件。
     - sparseMode = 1或2，不会出现满足拦截条件的情况。
-    - sparseMode = 3，每个batch actualSeqLengthsKV - actualSeqLengths < 0，满足拦截条件。
-    - sparseMode = 4，preTokens < 0或每个batch nextTokens + actualSeqLengthsKV - actualSeqLengths < 0时，满足拦截条件。
+    - sparseMode = 3，每个batch actualSeqLengthsKv - actualSeqLengths < 0，满足拦截条件。
+    - sparseMode = 4，preTokens < 0或每个batch nextTokens + actualSeqLengthsKv - actualSeqLengths < 0时，满足拦截条件。
 
 ## 调用示例
 

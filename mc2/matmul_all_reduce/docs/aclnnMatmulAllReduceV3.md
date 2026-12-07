@@ -99,7 +99,7 @@ aclnnStatus aclnnMatmulAllReduceV3(
           <td>x2</td>
           <td>输入</td>
           <td>MatMul计算的右矩阵，即计算公式中的x2。</td>
-          <td><ul><li>当前版本仅支持二维输入。</li><li>支持转置/不转置场景。</li><li>ND格式下支持最后两轴转置情况下的非连续的tensor，其他非连续tensor不支持。</li></ul></td>
+          <td><ul><li>当前版本仅支持二维输入。</li><li>支持转置/不转置场景。</li><li>ND格式下支持最后两轴转置情况下的非连续的Tensor，其他非连续Tensor不支持。</li></ul></td>
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
           <td>2</td>
@@ -129,7 +129,7 @@ aclnnStatus aclnnMatmulAllReduceV3(
           <td>group</td>
           <td>输入</td>
           <td>通信域名称。</td>
-          <td>通过Hccl提供的接口“extern HcclResult HcclGetCommName(HcclComm comm, char* commName);”获取，其中commName即为group。</td>
+          <td>通过HCCL提供的接口“extern HcclResult HcclGetCommName(HcclComm comm, char* commName);”获取，其中commName即为group。</td>
           <td>String</td>
           <td>-</td>
           <td>-</td>
@@ -139,7 +139,7 @@ aclnnStatus aclnnMatmulAllReduceV3(
           <td>reduceOp</td>
           <td>输入</td>
           <td>reduce操作类型。</td>
-          <td>当前版本仅支持输入"sum"。</td>
+          <td>当前版本仅支持输入“sum”。</td>
           <td>String</td>
           <td>-</td>
           <td>-</td>
@@ -292,10 +292,10 @@ aclnnStatus aclnnMatmulAllReduceV3(
 - 通信引擎commMode支持度：
 
   <!-- npu="910b" id7 -->
-  - <term>Atlas A2系列产品</term>：目前不支持指定通信引擎，commMode仅允许输入为"ai_cpu"，使用AI CPU通信引擎。
+  - <term>Atlas A2系列产品</term>：目前不支持指定通信引擎，commMode仅允许输入为“ai_cpu”，使用AI CPU通信引擎。
   <!-- end id7 -->
   <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：目前通信引擎支持AI CPU和CCU，commMode允许输入为"ai_cpu"或者"ccu"。CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
+  - <term>Ascend 950PR&950DT系列产品</term>：目前通信引擎支持AI CPU和CCU，commMode允许输入为“ai_cpu”或者“ccu”。CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
   <!-- end id8 -->
   - 同一条通信链路内，只能选择同一种通信引擎。
   - AI CPU和CCU通信引擎简单介绍：
@@ -328,9 +328,9 @@ aclnnStatus aclnnMatmulAllReduceV3(
 <!-- npu="910b" id13 -->
 - <term>Atlas A2系列产品</term>：一个模型中的通算融合MC2算子，仅支持相同通信域。
 <!-- end id13 -->
-- 空tensor支持度：
+- 空Tensor支持度：
   - 支持k为0的场景，输出为bias + x3。
-  - 支持bs/m/n为0，此时传入的输出也应该是空tensor，此场景不进入kernel计算，直接返回。
+  - 支持bs/m/n为0，此时传入的输出也应该是空Tensor，此场景不进入kernel计算，直接返回。
 
 ## 调用示例
 

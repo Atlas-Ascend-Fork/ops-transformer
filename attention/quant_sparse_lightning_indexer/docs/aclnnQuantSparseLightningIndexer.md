@@ -25,7 +25,7 @@
 
 - 算子功能：`QuantSparseLightningIndexer`是两级TopK（two-level TopK，先按块粗筛再在块内精筛）方案的**第二级**算子，负责在候选块范围内选出关键的稀疏token，并对输入query和key进行量化实现存8算8。
 
-- 算子定位：本算子必须与第一级算子`aclnnQuantLightningIndexerV2`配合使用。第一级算子以`candidate_topk_blocks=2048`开启 source 后，按`candidate_block_size`个位置为一个块对每个token的行做块级打分，选出`candidate_topk_blocks`个候选块并输出块级索引`candidate_block_indices`；本算子以该索引作为必传输入`candidateBlockIndices`，只在候选块覆盖的位置上做token级TopK。**该算子不建议单独使用。**
+- 算子定位：本算子必须与第一级算子`aclnnQuantLightningIndexerV2`配合使用。第一级算子以`candidate_topk_blocks=2048`开启source后，按`candidate_block_size`个位置为一个块对每个token的行做块级打分，选出`candidate_topk_blocks`个候选块并输出块级索引`candidate_block_indices`；本算子以该索引作为必传输入`candidateBlockIndices`，只在候选块覆盖的位置上做token级TopK。**该算子不建议单独使用。**
 
 - 计算公式：
 
@@ -39,7 +39,7 @@ $$
 2. 相关性结果与`query`和`key`对应的反量化系数`queryDequantScale`（$Scale_Q$）和`keyDequantScale`（$Scale_K^T$）相乘，通过激活函数$ReLU$过滤无效负相关信号后，得到当前Token与所有前序Token的相关性分数向量。
 3. 分数向量按候选块掩码置$-\infty$（位置$p$属于块$\lfloor p / \text{candidate\_block\_size} \rfloor$，块号不在`candidateBlockIndices`中的位置分数置为$-\infty$，不参与选择；有效位置不足$Top-k$的槽位输出`-1`）后，与权重系数`weights`（$W$）相乘，沿g的方向选取前$Top-k$个索引值得到输出$out$。
 
-- 典型调用链：`aclnnQuantSparseLightningIndexerMetadata`（本算子的前置算子，生成分核信息`metadata`）→ `aclnnQuantLightningIndexerV2`（`candidate_topk_blocks=2048` 开启 source，输出`candidate_block_indices`）→ `aclnnQuantSparseLightningIndexer`（本算子）→ 稀疏attention。
+- 典型调用链：`aclnnQuantSparseLightningIndexerMetadata`（本算子的前置算子，生成分核信息`metadata`）→ `aclnnQuantLightningIndexerV2`（`candidate_topk_blocks=2048` 开启source，输出`candidate_block_indices`）→ `aclnnQuantSparseLightningIndexer`（本算子）→ 稀疏attention。
 
 ## 函数原型
 
@@ -120,7 +120,7 @@ aclnnStatus aclnnQuantSparseLightningIndexer(
     <tr>
       <td>q</td>
       <td>输入</td>
-      <td>公式中量化后的 Query。quantMode为7时以打包uint8（INT4，低nibble在前）存储，shape按逻辑元素描述。</td>
+      <td>公式中量化后的Query。quantMode为7时以打包uint8（INT4，低nibble在前）存储，shape按逻辑元素描述。</td>
       <td>不支持空tensor。layout_q为BSND时，shape为(B,S1,N1,D)；layout_q为TND时，shape为(T1,N1,D)。</td>
       <td>INT8、INT4</td>
       <td>ND</td>
@@ -130,7 +130,7 @@ aclnnStatus aclnnQuantSparseLightningIndexer(
     <tr>
       <td>k</td>
       <td>输入</td>
-      <td>公式中量化后的 Key。quantMode为7时以打包uint8（INT4，低nibble在前）存储，shape按逻辑元素描述。</td>
+      <td>公式中量化后的Key。quantMode为7时以打包uint8（INT4，低nibble在前）存储，shape按逻辑元素描述。</td>
       <td>
           <ul>
                 <li>不支持空tensor。</li>
@@ -146,7 +146,7 @@ aclnnStatus aclnnQuantSparseLightningIndexer(
     <tr>
       <td>w</td>
       <td>输入</td>
-      <td>公式中的权重系数 W。</td>
+      <td>公式中的权重系数W。</td>
       <td>不支持空tensor。layout_q为BSND时，shape为(B,S1,N1)；layout_q为TND时，shape为(T1,N1)。</td>
       <td>FLOAT16</td>
       <td>ND</td>
@@ -156,7 +156,7 @@ aclnnStatus aclnnQuantSparseLightningIndexer(
     <tr>
       <td>qDescale</td>
       <td>输入</td>
-      <td>公式中 Query 的反量化系数。</td>
+      <td>公式中Query的反量化系数。</td>
       <td>不支持空tensor。shape与weights一致。</td>
       <td>FLOAT16</td>
       <td>ND</td>
@@ -166,7 +166,7 @@ aclnnStatus aclnnQuantSparseLightningIndexer(
     <tr>
       <td>kDescale</td>
       <td>输入</td>
-      <td>公式中 Key 的反量化系数。</td>
+      <td>公式中Key的反量化系数。</td>
       <td>不支持空tensor。shape为移除key的D轴。</td>
       <td>FLOAT16</td>
       <td>ND</td>
@@ -256,12 +256,12 @@ aclnnStatus aclnnQuantSparseLightningIndexer(
     <tr>
       <td>candidateBlockIndices</td>
       <td>输入</td>
-      <td>第一级算子aclnnQuantLightningIndexerV2在开启 source（`candidate_topk_blocks=2048`）时输出的块级候选索引。</td>
+      <td>第一级算子aclnnQuantLightningIndexerV2在开启source（`candidate_topk_blocks=2048`）时输出的块级候选索引。</td>
       <td>
           <ul>
                 <li>必传，不支持空tensor。</li>
                 <li>值域为[0, numBlocks)或-1（无效槽）。</li>
-                <li>末维即候选块个数（当前仅支持 2048），元素个数必须等于B*S1*N2*末维（BSND）或T1*N2*末维（TND）。layout_q为BSND时，shape为(B,S1,N2,候选块个数)；layout_q为TND时，shape为(T1,N2,候选块个数)。</li>
+                <li>末维即候选块个数（当前仅支持2048），元素个数必须等于B*S1*N2*末维（BSND）或T1*N2*末维（TND）。layout_q为BSND时，shape为(B,S1,N2,候选块个数)；layout_q为TND时，shape为(T1,N2,候选块个数)。</li>
           </ul>
       </td>
       <td>INT32</td>
@@ -282,7 +282,7 @@ aclnnStatus aclnnQuantSparseLightningIndexer(
     <tr>
       <td>topk</td>
       <td>属性</td>
-      <td>topK阶段需要保留的索引数量。</td>
+      <td>TopK阶段需要保留的索引数量。</td>
       <td>取值[1, 2048]，默认值2048。</td>
       <td>INT32</td>
       <td>-</td>
@@ -383,7 +383,7 @@ aclnnStatus aclnnQuantSparseLightningIndexer(
       <td>sparseValuesOut</td>
       <td>输出</td>
       <td>与sparseIndicesOut对应的value值。</td>
-      <td>returnValueOptional为0时shape为(0,)。</td>
+      <td>returnValue为0时shape为(0,)。</td>
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>1</td>
@@ -515,11 +515,11 @@ aclnnStatus aclnnQuantSparseLightningIndexer(
 - `topk`支持[1, 2048]。
 - `layout_k`仅支持`PA_BBND`，因此`blockTableOptional`与`sequsedKOptional`必传，`cuSeqlensKOptional`不能传入。
 - `layout_q`支持`BSND`与`TND`；为`TND`时必须传入`cuSeqlensQOptional`，且`layout_k`必须为`PA_BBND`。
-- `candidateBlockIndices`为必传输入，数据类型为INT32；末维为候选块个数（当前仅支持 2048），元素个数必须为B*S1*N2*末维（BSND）或T1*N2*末维（TND），否则报错。
+- `candidateBlockIndices`为必传输入，数据类型为INT32；末维为候选块个数（当前仅支持2048），元素个数必须为B*S1*N2*末维（BSND）或T1*N2*末维（TND），否则报错。
 - `candidateBlockSize`当前仅支持8。
 - `metadataOptional`必传，不能为空，需由`aclnnQuantSparseLightningIndexerMetadata`生成且与本次调用的query/key形状匹配。
 - 不支持`returnValue`为1，`sparseValuesOut`恒为shape (0,)。
-- 当传入的`layoutQOptional`为TND时，若同时传入`sequsedQOptional`，应保证由`sequsedQOptional`传入的各个batch的query长度不超过根据`cuSeqlensQOptional`计算出的各个batch的q序列长度；此时会启用TND Padding功能，将该batch的无效部分的`sparseIndicesOut`和`sparseValuesOut`置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致aicore执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4亿以内。
+- 当传入的`layoutQOptional`为TND时，若同时传入`sequsedQOptional`，应保证由`sequsedQOptional`传入的各个batch的query长度不超过根据`cuSeqlensQOptional`计算出的各个batch的q序列长度；此时会启用TND Padding功能，将该batch的无效部分的`sparseIndicesOut`和`sparseValuesOut`置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致AI Core执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4亿以内。
 - 返回值说明：必选参数空指针返回`161001`；数据类型/数据格式错误返回`161002`；上述属性取值、layout组合、按布局必填的可选输入、candidate形状等约束在tiling（算子切分）阶段校验，失败返回`561002`（ACLNN_ERR_INNER_TILING_ERROR）。
 
 ## 调用示例

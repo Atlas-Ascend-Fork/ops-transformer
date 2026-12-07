@@ -66,9 +66,9 @@
 
 ## 函数原型
 
-每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnScatterPaKvCacheWithKScaleGetWorkspaceSize"接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用"aclnnScatterPaKvCacheWithKScale"接口执行计算。
+每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnScatterPaKvCacheWithKScaleGetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnScatterPaKvCacheWithKScale”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnScatterPaKvCacheWithKScaleGetWorkspaceSize(
   const aclTensor   *key,
   const aclTensor   *value,
@@ -82,7 +82,7 @@ aclnnStatus aclnnScatterPaKvCacheWithKScaleGetWorkspaceSize(
   aclOpExecutor    **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnScatterPaKvCacheWithKScale(
   void          *workspace,
   uint64_t       workspaceSize,
@@ -170,7 +170,7 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
       <td class="tg-0pky">keyScale（aclTensor*）</td>
       <td class="tg-0pky">输入</td>
       <td class="tg-0pky">待更新的key scale值，当前step多个token的key scale。</td>
-      <td class="tg-0pky"><ul><li>不支持空Tensor（例外情况见约束说明）。</li><li>两维tensor，尾轴可以不连续。</li></ul></td>
+      <td class="tg-0pky"><ul><li>不支持空Tensor（例外情况见约束说明）。</li><li>两维Tensor，尾轴可以不连续。</li></ul></td>
       <td class="tg-0pky">FLOAT</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">2</td>
@@ -180,7 +180,7 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
       <td class="tg-0pky">keyScaleCacheRef（aclTensor*）</td>
       <td class="tg-0pky">输入/输出</td>
       <td class="tg-0pky">需要更新的key scale cache，当前layer的key scale cache。</td>
-      <td class="tg-0pky"><ul><li>不支持空Tensor（例外情况见约束说明）。</li><li>四维tensor，最后一维为1。</li></ul></td>
+      <td class="tg-0pky"><ul><li>不支持空Tensor（例外情况见约束说明）。</li><li>四维Tensor，最后一维为1。</li></ul></td>
       <td class="tg-0pky">FLOAT</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">4</td>
@@ -312,7 +312,7 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
 - slotMapping的取值范围[0, num_blocks*block_size-1]，且slotMapping内的元素值保证不重复，重复时不保证正确性。
 - key和value的前两维shape必须相同。
 - keyScale是两维Tensor，shape为[batch * seq_len, num_head]，尾轴可以不连续。
-- keyScaleCacheRef是四维tensor，shape为[num_blocks, num_head, block_size, 1]，最后一维必须为1，尾轴必须连续。
+- keyScaleCacheRef是四维Tensor，shape为[num_blocks, num_head, block_size, 1]，最后一维必须为1，尾轴必须连续。
 - 空Tensor支持说明：在所有必选参数指针均非空、cacheLayoutOptional校验通过、executor创建成功的前提下，aclnnScatterPaKvCacheWithKScaleGetWorkspaceSize存在以下空输入提前成功返回分支，此时workspaceSize为0，不进入后续shape/dtype校验与算子计算，第二段接口同样返回成功且不更新缓存内容：
   - slotMapping为空Tensor。
   - key与keyCacheRef、value与valueCacheRef、keyScale与keyScaleCacheRef三组中，每组输入或对应缓存至少一个为空Tensor。

@@ -38,9 +38,9 @@
     $$
     normOut =
     \begin{cases}
-        \text{SoftMax}(x),      & normType = 0 \\
-        \text{Sigmoid}(x),      & normType = 1,3 \\
-        \sqrt{\text{Softplus}(x)},     & normType = 2
+        \text{SoftMax}(x), & normType = 0 \\
+        \text{Sigmoid}(x), & normType = 1,3 \\
+        \sqrt{\text{Softplus}(x)}, & normType = 2
     \end{cases}
     $$
 
@@ -54,7 +54,7 @@
 
     否则 $normValue = normOut$。
 
-    **Step 3: 分组筛选**（仅groupCount > 1 时执行）
+    **Step 3: 分组筛选**（仅groupCount > 1时执行）
 
     将normValue按groupCount分组，根据groupSelectMode计算每组得分：
 
@@ -128,9 +128,9 @@
     $$
     normOut =
     \begin{cases}
-        SoftMax(x),      & normType = 0 \\
-        Sigmoid(x),      & normType = 1,3 \\
-        \sqrt{Softplus(x)},     & normType = 2
+        SoftMax(x), & normType = 0 \\
+        Sigmoid(x), & normType = 1,3 \\
+        \sqrt{Softplus(x)}, & normType = 2
     \end{cases}
     $$
 

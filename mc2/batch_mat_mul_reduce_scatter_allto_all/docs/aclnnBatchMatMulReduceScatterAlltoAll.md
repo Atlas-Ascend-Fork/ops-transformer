@@ -149,7 +149,7 @@ aclnnStatus aclnnBatchMatMulReduceScatterAlltoAll(
     <td>-</td>
     </tr>
     <tr>
-    <td>epWorldSize（int64_t）</td>
+    <td>epWorldSize(int64_t)</td>
     <td>输入</td>
     <td>ep通信域size</td>
     <td>取值范围：2、4、8、16、32。</td>
@@ -159,7 +159,7 @@ aclnnStatus aclnnBatchMatMulReduceScatterAlltoAll(
     <td>-</td>
     </tr>
     <tr>
-    <td>tpWorldSize（int64_t）</td>
+    <td>tpWorldSize(int64_t)</td>
     <td>输入</td>
     <td>tp通信域size</td>
     <td>取值范围：2、4、8、16、32。</td>
@@ -169,7 +169,7 @@ aclnnStatus aclnnBatchMatMulReduceScatterAlltoAll(
     <td>-</td>
     </tr>
     <tr>
-    <td>yShardType（int64_t）</td>
+    <td>yShardType(int64_t)</td>
     <td>输入</td>
     <td>整型</td>
     <td><ul><li>0表示在H维度（BatchMatMul计算结果的第2维，结果共3维，维度索引依次为0、1、2）按tp进行ReduceScatter。</li><li>1表示在C维度（BatchMatMul计算结果的第1维）按tp进行ReduceScatter。</li></ul></td>
@@ -189,7 +189,7 @@ aclnnStatus aclnnBatchMatMulReduceScatterAlltoAll(
     <td>×</td>
     </tr>
     <tr>
-    <td>workspaceSize（uint64_t）</td>
+    <td>workspaceSize(uint64_t)</td>
     <td>输出</td>
     <td>返回workspace大小。</td>
     <td>-</td>
@@ -299,7 +299,7 @@ aclnnStatus aclnnBatchMatMulReduceScatterAlltoAll(
 - 确定性计算：
   - aclnnBatchMatMulReduceScatterAlltoAll默认确定性实现。
 
-  - 因为集合通信及BatchMatMul计算所需，输入输出shape需满足以下数学关系：（其中ep=epWorldSize，tp=tpWorldSize）。
+  - 因为集合通信及BatchMatMul计算所需，输入输出shape需满足以下数学关系：（其中ep = epWorldSize，tp = tpWorldSize）。
   - 按H轴进行ReduceScatter场景，即yShardType为0场景：
 
       - x: (E/ep, ep*C, M/tp)

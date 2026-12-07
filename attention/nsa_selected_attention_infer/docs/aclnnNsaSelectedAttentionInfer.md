@@ -240,7 +240,7 @@ aclnnStatus aclnnNsaSelectedAttentionInfer(
             <ul style="list-style-type: circle; margin: 0; padding-left: 20px;">
               <li>当前支持BSH/BSND/TND。</li>
               <li>必选参数，不可传入nullptr。</li>
-              <li>query的数据排布格式中，B即Batch，S即Seq-Length，N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。key和value的数据排布格式当前（paged attention）支持（blocknum, blocksize, H），（blocknum, blocksize, N, D），H（Head-Size）表示隐藏层的大小，H = N * D。</li>
+              <li>query的数据排布格式中，B即Batch，S即Seq-Length，N（Head-Num）表示多头数，D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。key和value的数据排布格式当前（paged attention）支持（blocknum, blocksize, H），（blocknum, blocksize, N, D），H（Head-Size）表示隐藏层的大小，H = N * D。</li>
             </ul>
           </td>
           <td>-</td>

@@ -277,7 +277,7 @@ aclnnStatus aclnnGroupedMatmulAdd(
   - Atlas A2/A3还支持x、weight和y同为FLOAT16，或同为BFLOAT16。
 - 在Ascend 950PR/950DT上，transposeX为false时可能需要额外的workspace调整x的布局，请以第一段接口返回的workspaceSize为准。
 - yRef须为连续Tensor。当yRef为FLOAT16或BFLOAT16时，视图偏移量须为非负数且为16个元素的倍数，N须为16的倍数。矩阵乘结果与yRef在FLOAT32中相加，再转换为yRef的数据类型。
-- groupList须为非负单调非递减数列（累积和），最后一个值不大于x中tensor的K维。以K=256、E=4（各组大小依次为64、0、128、64）为例：`[64, 64, 192, 256]`。
+- groupList须为非负单调非递减数列（累积和），最后一个值不大于x中tensor的K维。以K = 256、E = 4（各组大小依次为64、0、128、64）为例：`[64, 64, 192, 256]`。
 - groupList第1维最大支持1024，即最多支持1024个group。
 
 <!-- npu="A3,910b" id10 -->
@@ -667,4 +667,5 @@ aclnnStatus aclnnGroupedMatmulAdd(
       return 0;
     }
     ```
+
 <!-- end id9 -->
