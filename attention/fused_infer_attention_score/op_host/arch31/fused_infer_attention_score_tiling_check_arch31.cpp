@@ -1,12 +1,12 @@
 /* *
- * Copyright (c) 2026 Huawei Technologies Co., Ltd.
- * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
- * CANN Open Software License Agreement Version 2.0 (the "License").
- * Please refer to the License for details. You may not use this file except in compliance with the License.
- * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
- * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
-  */
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+ * CANN Open Software License Agreement Version 2.0 (the "License").
+ * Please refer to the License for details. You may not use this file except in compliance with the License.
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+ * See LICENSE in the root of the software repository for the full text of the License.
+ */
 
 /*!
  * \file fused_infer_attention_score_tiling_check_arch31.cpp
@@ -26,16 +26,8 @@ constexpr uint32_t ARCH31_D_LIMIT = 512;
 constexpr uint32_t ARCH31_D_MIN = 16;
 constexpr uint32_t ARCH31_D_FRAC = 16;
 constexpr uint32_t ARCH31_SPARSE_MODE_NOMASK = 0;
-constexpr uint32_t ARCH31_SPARSE_MODE_ALL_MASK = 1;
-constexpr uint32_t ARCH31_SPARSE_MODE_LEFTUP_CAUSAL = 2;
-constexpr uint32_t ARCH31_SPARSE_MODE_CAUSAL = 3;
-constexpr uint32_t ARCH31_SPARSE_MODE_BAND = 4;
-constexpr uint32_t ARCH31_SPARSE_MODE_TREE_MASK = 9;
-constexpr int64_t ARCH31_PREFIX_LEN = 0;
 constexpr uint32_t ARCH31_MASK_S2_ALIGN = 32;
-constexpr uint32_t ARCH31_TND_MAX_BATCH = 128;
-constexpr int64_t ARCH31_MASK_2048 = 2048;
-constexpr int64_t ARCH31_TOKEN_ATTR_DEFAULT = 2147483647;
+
 struct Arch31Dims {
     uint32_t b = 0;
     uint32_t heads = 0;
@@ -48,9 +40,7 @@ struct Arch31Dims {
 };
 
 bool ParseLayoutDimsArch31(const gert::Shape& queryShape, const gert::Shape& keyShape, const gert::Shape& valueShape,
-                           const std::string& layout, uint32_t headsAttr, uint32_t kvHeadsAttr, Arch31Dims& dims,
-                           const int64_t* seqQVals = nullptr, uint32_t seqQNum = 0, const int64_t* seqKvVals = nullptr,
-                           uint32_t seqKvNum = 0)
+                           const std::string& layout, uint32_t headsAttr, uint32_t kvHeadsAttr, Arch31Dims& dims)
 {
     if (layout == "BNSD") {
         if (queryShape.GetDimNum() != 4 || keyShape.GetDimNum() != 4 || valueShape.GetDimNum() != 4) {
@@ -101,55 +91,9 @@ bool ParseLayoutDimsArch31(const gert::Shape& queryShape, const gert::Shape& key
         dims.dK = static_cast<uint32_t>(kFused / static_cast<int64_t>(kvHeadsAttr));
         dims.dV = static_cast<uint32_t>(vFused / static_cast<int64_t>(kvHeadsAttr));
         return true;
-    } else if (layout == "TND") {
-        if (queryShape.GetDimNum() != 3 || keyShape.GetDimNum() != 3 || valueShape.GetDimNum() != 3) {
-            return false;
-        }
-        if (seqQVals == nullptr || seqKvVals == nullptr || seqQNum == 0 || seqQNum != seqKvNum) {
-            return false;
-        }
-        dims.b = seqQNum;
-        dims.heads = static_cast<uint32_t>(queryShape.GetDim(1));
-        dims.dQ = static_cast<uint32_t>(queryShape.GetDim(2));
-        dims.kvHeads = static_cast<uint32_t>(keyShape.GetDim(1));
-        dims.dK = static_cast<uint32_t>(keyShape.GetDim(2));
-        dims.dV = static_cast<uint32_t>(valueShape.GetDim(2));
-        uint32_t s1Max = 0;
-        uint32_t s2Max = 0;
-        for (uint32_t i = 0; i < seqQNum; i++) {
-            int64_t qEnd = seqQVals[i];
-            int64_t qBegin = (i == 0) ? 0 : seqQVals[i - 1];
-            int64_t kvEnd = seqKvVals[i];
-            int64_t kvBegin = (i == 0) ? 0 : seqKvVals[i - 1];
-            uint32_t s1 = (qEnd > qBegin) ? static_cast<uint32_t>(qEnd - qBegin) : 0;
-            uint32_t s2 = (kvEnd > kvBegin) ? static_cast<uint32_t>(kvEnd - kvBegin) : 0;
-            s1Max = (s1 > s1Max) ? s1 : s1Max;
-            s2Max = (s2 > s2Max) ? s2 : s2Max;
-        }
-        dims.s1 = s1Max;
-        dims.s2 = s2Max;
-        return true;
     } else {
         return false;
     }
-}
-
-bool IsDecodeSparseBypass(const gert::TilingContext* context, const Arch31Dims& dims, const std::string& inputLayout)
-{
-    if (inputLayout != "BNSD" && inputLayout != "BSND" && inputLayout != "BSH") {
-        return false;
-    }
-    if (dims.s1 != 1) {
-        return false;
-    }
-    if (dims.dQ != dims.dK || dims.dQ != dims.dV) {
-        return false;
-    }
-    if (context->GetOptionalInputShape(QUERY_ROPE_INDEX) != nullptr ||
-        context->GetOptionalInputShape(KEY_ROPE_INDEX) != nullptr) {
-        return false;
-    }
-    return true;
 }
 } // namespace
 
@@ -161,33 +105,21 @@ ge::graphStatus CheckArch31Inputs(gert::TilingContext* context)
     // 1. 检查 query 数据类型（仅FP16）
     auto queryDataType = context->GetInputDesc(0)->GetDataType();
     if (queryDataType != ge::DT_FLOAT16) {
-        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "query",
-                                              std::to_string(static_cast<int>(queryDataType)).c_str(),
-                                              "arch31 only supports FLOAT16 query");
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "arch31 only supports FP16 query, got dtype=%d",
+                                    static_cast<int>(queryDataType));
         return ge::GRAPH_FAILED;
     }
 
     // 2. 属性读取
     auto attrs = context->GetAttrs();
     int64_t sparseMode = 0;
-    int64_t preTokens = ARCH31_TOKEN_ATTR_DEFAULT;
-    int64_t nextTokens = ARCH31_TOKEN_ATTR_DEFAULT;
     std::string layout = "BNSD";
     uint32_t headsAttr = 0;
     uint32_t kvHeadsAttr = 0;
-
     if (attrs != nullptr) {
         auto sparseAttr = attrs->GetAttrPointer<int64_t>(ATTR_SPARSE_MODE_INDEX);
         if (sparseAttr != nullptr) {
             sparseMode = *sparseAttr;
-        }
-        auto preAttr = attrs->GetAttrPointer<int64_t>(ATTR_PRE_TOKEN_INDEX);
-        if (preAttr != nullptr) {
-            preTokens = *preAttr;
-        }
-        auto nextAttr = attrs->GetAttrPointer<int64_t>(ATTR_NEXT_TOKEN_INDEX);
-        if (nextAttr != nullptr) {
-            nextTokens = *nextAttr;
         }
         auto layoutAttr = attrs->GetAttrPointer<char>(ATTR_INPUT_LAYOUT_INDEX);
         if (layoutAttr != nullptr) {
@@ -203,10 +135,10 @@ ge::graphStatus CheckArch31Inputs(gert::TilingContext* context)
         }
     }
 
-    // 3. 检查 layout 白名单 {BNSD, BSND, BSH, TND}
-    if (layout != "BNSD" && layout != "BSND" && layout != "BSH" && layout != "TND") {
-        OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(context->GetNodeName(), "input_layout", layout.c_str(),
-                                               "arch31 supports BNSD, BSND, BSH or TND");
+    // 3. 检查 layout 白名单 {BNSD, BSND, BSH}
+    if (layout != "BNSD" && layout != "BSND" && layout != "BSH") {
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                    "arch31 layout=%s not supported (whitelist {BNSD, BSND, BSH})", layout.c_str());
         return ge::GRAPH_FAILED;
     }
 
@@ -214,312 +146,113 @@ ge::graphStatus CheckArch31Inputs(gert::TilingContext* context)
     auto queryShape = context->GetInputShape(0)->GetStorageShape();
     auto keyShape = context->GetInputShape(1)->GetStorageShape();
     auto valueShape = context->GetInputShape(2)->GetStorageShape();
-    const int64_t* seqQVals = nullptr;
-    const int64_t* seqKvVals = nullptr;
-    uint32_t seqQNum = 0;
-    uint32_t seqKvNum = 0;
-    if (layout == "TND") {
-        auto seqQShape = context->GetOptionalInputShape(ACTUAL_SEQ_Q_INDEX);
-        auto seqKvShape = context->GetOptionalInputShape(ACTUAL_SEQ_KV_INDEX);
-        auto seqQTensor = context->GetOptionalInputTensor(ACTUAL_SEQ_Q_INDEX);
-        auto seqKvTensor = context->GetOptionalInputTensor(ACTUAL_SEQ_KV_INDEX);
-        if (seqQShape == nullptr || seqKvShape == nullptr) {
-            OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "actual_seq_lengths/actual_seq_lengths_kv");
-            return ge::GRAPH_FAILED;
-        }
-        seqQNum = static_cast<uint32_t>(seqQShape->GetStorageShape().GetDim(0));
-        seqKvNum = static_cast<uint32_t>(seqKvShape->GetStorageShape().GetDim(0));
-        if (seqQTensor != nullptr) {
-            seqQVals = seqQTensor->GetData<int64_t>();
-        }
-        if (seqKvTensor != nullptr) {
-            seqKvVals = seqKvTensor->GetData<int64_t>();
-        }
-        if (seqQVals == nullptr || seqKvVals == nullptr) {
-            OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "actual_seq_lengths/actual_seq_lengths_kv");
-            return ge::GRAPH_FAILED;
-        }
-        if (seqQNum > ARCH31_TND_MAX_BATCH || seqQNum != seqKvNum) {
-            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                context->GetNodeName(), "actual_seq_lengths,actual_seq_lengths_kv",
-                (std::string("batch=") + std::to_string(seqQNum) + ", kv batch=" + std::to_string(seqKvNum)).c_str(),
-                "arch31 TND batch must not exceed " + std::to_string(ARCH31_TND_MAX_BATCH) +
-                    " and must match actual_seq_lengths_kv count");
-            return ge::GRAPH_FAILED;
-        }
-    }
 
     Arch31Dims dims;
-    if (!ParseLayoutDimsArch31(queryShape, keyShape, valueShape, layout, headsAttr, kvHeadsAttr, dims, seqQVals,
-                               seqQNum, seqKvVals, seqKvNum)) {
-        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-            context->GetNodeName(), "query,key,value",
-            (std::string("query dimNum=") + std::to_string(queryShape.GetDimNum()) + ", key dimNum=" +
-             std::to_string(keyShape.GetDimNum()) + ", value dimNum=" + std::to_string(valueShape.GetDimNum()))
-                .c_str(),
-            "arch31 layout " + layout +
-                " expects BNSD/BSND 4D or BSH 3D with num_heads/kv_head_nums and dim2 divisible by heads, or TND 3D");
+    if (!ParseLayoutDimsArch31(queryShape, keyShape, valueShape, layout, headsAttr, kvHeadsAttr, dims)) {
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                    "arch31 layout=%s shape parse failed (expect BNSD/BSND 4D or BSH 3D; BSH requires "
+                                    "num_heads/kv_head_nums attrs and dim2 divisible by heads, i.e. dim2==H*D==KvH*D)",
+                                    layout.c_str());
         return ge::GRAPH_FAILED;
     }
 
     // 5. 检查 D 值域：16 ≤ D ≤ 512 且为16的倍数
     if (dims.dQ < ARCH31_D_MIN) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "D", std::to_string(dims.dQ).c_str(),
-                                              "arch31 D must be >= " + std::to_string(ARCH31_D_MIN));
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "arch31 D=%u below minimum %u", dims.dQ, ARCH31_D_MIN);
         return ge::GRAPH_FAILED;
     }
     if (dims.dQ % ARCH31_D_FRAC != 0) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "D", std::to_string(dims.dQ).c_str(),
-                                              "arch31 D must be a multiple of " + std::to_string(ARCH31_D_FRAC));
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "arch31 D=%u is not a multiple of %u", dims.dQ,
+                                    ARCH31_D_FRAC);
         return ge::GRAPH_FAILED;
     }
     if (dims.dQ > ARCH31_D_LIMIT) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "D", std::to_string(dims.dQ).c_str(),
-                                              "arch31 D must be <= " + std::to_string(ARCH31_D_LIMIT));
-        return ge::GRAPH_FAILED;
-    }
-    bool decodeGateHit = IsDecodeSparseBypass(context, dims, layout);
-    if (decodeGateHit) {
-        if (context->GetOptionalInputShape(ATTEN_MASK_INDEX) == nullptr) {
-            return ge::GRAPH_SUCCESS;
-        }
-    }
-
-    // 6. TND sm/mask 校验
-    int64_t tndMaskSumSq = 0;
-    if (layout == "TND") {
-        if (sparseMode != ARCH31_SPARSE_MODE_NOMASK && sparseMode != ARCH31_SPARSE_MODE_TREE_MASK) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "sparse_mode",
-                                                  std::to_string(sparseMode).c_str(),
-                                                  "arch31 TND layout sparse_mode must be 0 or 9");
-            return ge::GRAPH_FAILED;
-        }
-        int64_t qT = queryShape.GetDim(0);
-        int64_t kT = keyShape.GetDim(0);
-        int64_t vT = valueShape.GetDim(0);
-        for (uint32_t i = 0; i < seqQNum; i++) {
-            if (seqQVals[i] < 0 || seqKvVals[i] < 0) {
-                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                    context->GetNodeName(), "actual_seq_lengths,actual_seq_lengths_kv",
-                    (std::string("seqQ[") + std::to_string(i) + "]=" + std::to_string(seqQVals[i]) + ", seqKv[" +
-                     std::to_string(i) + "]=" + std::to_string(seqKvVals[i]))
-                        .c_str(),
-                    "arch31 TND actual_seq_lengths values must be non-negative");
-                return ge::GRAPH_FAILED;
-            }
-            if (i > 0 && (seqQVals[i] < seqQVals[i - 1] || seqKvVals[i] < seqKvVals[i - 1])) {
-                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                    context->GetNodeName(), "actual_seq_lengths,actual_seq_lengths_kv",
-                    (std::string("seqQ[") + std::to_string(i) + "]=" + std::to_string(seqQVals[i]) + ", seqQ[" +
-                     std::to_string(i - 1) + "]=" + std::to_string(seqQVals[i - 1]) + ", seqKv[" + std::to_string(i) +
-                     "]=" + std::to_string(seqKvVals[i]) + ", seqKv[" + std::to_string(i - 1) +
-                     "]=" + std::to_string(seqKvVals[i - 1]))
-                        .c_str(),
-                    "arch31 TND actual_seq_lengths must be non-decreasing");
-                return ge::GRAPH_FAILED;
-            }
-        }
-        if (seqQVals[seqQNum - 1] != qT || seqKvVals[seqKvNum - 1] != kT || seqKvVals[seqKvNum - 1] != vT) {
-            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                context->GetNodeName(), "actual_seq_lengths,actual_seq_lengths_kv",
-                (std::string("seqQ_last=") + std::to_string(seqQVals[seqQNum - 1]) + ", query T=" + std::to_string(qT) +
-                 ", seqKv_last=" + std::to_string(seqKvVals[seqKvNum - 1]) + ", key T=" + std::to_string(kT) +
-                 ", value T=" + std::to_string(vT))
-                    .c_str(),
-                "arch31 TND actual_seq_lengths last element must equal token count T");
-            return ge::GRAPH_FAILED;
-        }
-        if (sparseMode == ARCH31_SPARSE_MODE_NOMASK && context->GetOptionalInputShape(ATTEN_MASK_INDEX) != nullptr) {
-            REPORT_PREDEFINED_ERR_MSG(
-                "EZ1009", (std::vector<const char*>{"opName", "reason"}),
-                (std::vector<const char*>{context->GetNodeName(),
-                                          "arch31 TND layout with sparse_mode=0 does not consume atten_mask"}));
-            return ge::GRAPH_FAILED;
-        }
-        if (sparseMode == ARCH31_SPARSE_MODE_TREE_MASK) {
-            for (uint32_t i = 0; i < seqQNum; i++) {
-                int64_t s1 = seqQVals[i] - ((i == 0) ? 0 : seqQVals[i - 1]);
-                int64_t s2 = seqKvVals[i] - ((i == 0) ? 0 : seqKvVals[i - 1]);
-                if (s2 != 0 && s1 > s2) {
-                    OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                        context->GetNodeName(), "actual_seq_lengths,actual_seq_lengths_kv",
-                        (std::string("batch=") + std::to_string(i) + ", Q_S=" + std::to_string(s1) +
-                         ", KV_S=" + std::to_string(s2))
-                            .c_str(),
-                        "arch31 TND sparse_mode=9 requires Q_S<=KV_S per batch");
-                    return ge::GRAPH_FAILED;
-                }
-                tndMaskSumSq += s1 * s1;
-            }
-        }
-    }
-
-    // 7. 检查 sparseMode ∈ {0, 3, 4, 9}
-    if (sparseMode != ARCH31_SPARSE_MODE_NOMASK && sparseMode != ARCH31_SPARSE_MODE_ALL_MASK &&
-        sparseMode != ARCH31_SPARSE_MODE_LEFTUP_CAUSAL && sparseMode != ARCH31_SPARSE_MODE_CAUSAL &&
-        sparseMode != ARCH31_SPARSE_MODE_BAND && sparseMode != ARCH31_SPARSE_MODE_TREE_MASK) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "sparse_mode", std::to_string(sparseMode).c_str(),
-                                              "arch31 sparse_mode must be one of {0,1,2,3,4,9}");
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "arch31 D=%u exceeds limit %u", dims.dQ, ARCH31_D_LIMIT);
         return ge::GRAPH_FAILED;
     }
 
-    // 8. mask校验
+    // 5.1 Dq == Dk == Dv（kernel 全程用 headDim 计算 K/V stride）
+    if (dims.dQ != dims.dK || dims.dQ != dims.dV) {
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "arch31 requires Dq==Dk==Dv, got Dq=%u Dk=%u Dv=%u",
+                                    dims.dQ, dims.dK, dims.dV);
+        return ge::GRAPH_FAILED;
+    }
+
+    // 5.2 H % KvH == 0 且 KvH >= 1（kernel 用 hIdx/(H/KvH) 映射 kv head）
+    if (dims.kvHeads == 0 || dims.heads == 0 || dims.heads % dims.kvHeads != 0) {
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "arch31 requires H %% KvH == 0, got H=%u KvH=%u",
+                                    dims.heads, dims.kvHeads);
+        return ge::GRAPH_FAILED;
+    }
+
+    // 5.3 仅支持 GQA（H > KvH），不支持 MHA（H == KvH）
+    if (dims.heads <= dims.kvHeads) {
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                    "arch31 supports GQA only (H > KvH), MHA is not supported: H=%u KvH=%u", dims.heads,
+                                    dims.kvHeads);
+        return ge::GRAPH_FAILED;
+    }
+
+    // 5.4 S1 > 0 且 S2 > 0
+    if (dims.s1 == 0 || dims.s2 == 0) {
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "arch31 requires S1>0 and S2>0, got S1=%u S2=%u", dims.s1,
+                                    dims.s2);
+        return ge::GRAPH_FAILED;
+    }
+
+    // 6. arch31 只支持 sparseMode=0（无 mask 或完整 S1*S2 tensor mask）
+    if (sparseMode != ARCH31_SPARSE_MODE_NOMASK) {
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "arch31 supports only sparseMode=0, got %ld", sparseMode);
+        return ge::GRAPH_FAILED;
+    }
+
+    // 7. mask 校验：完整 S1*S2 tensor mask
     auto attenMaskShape = context->GetOptionalInputShape(ATTEN_MASK_INDEX);
     if (attenMaskShape != nullptr) {
         auto maskDesc = context->GetOptionalInputDesc(ATTEN_MASK_INDEX);
         ge::DataType maskDtype = (maskDesc != nullptr) ? maskDesc->GetDataType() : ge::DT_UNDEFINED;
-        if (maskDtype != ge::DT_BOOL && maskDtype != ge::DT_INT8 && maskDtype != ge::DT_UINT8) {
-            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "atten_mask",
-                                                  std::to_string(static_cast<int>(maskDtype)).c_str(),
-                                                  "arch31 atten_mask dtype must be BOOL, INT8 or UINT8");
+        if (maskDtype != ge::DT_BOOL && maskDtype != ge::DT_INT8 && maskDtype != ge::DT_UINT8 &&
+            maskDtype != ge::DT_FLOAT16) {
+            OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                        "arch31 attenMask dtype=%d not in {BOOL, INT8, UINT8, FLOAT16}",
+                                        static_cast<int>(maskDtype));
             return ge::GRAPH_FAILED;
         }
         auto maskShape = attenMaskShape->GetStorageShape();
-        if (sparseMode == ARCH31_SPARSE_MODE_TREE_MASK) {
-            if (layout == "TND") {
-                if (maskShape.GetDimNum() != 1 || maskShape.GetDim(0) != tndMaskSumSq) {
-                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                        context->GetNodeName(), "atten_mask",
-                        (std::string("dimNum=") + std::to_string(maskShape.GetDimNum()) +
-                         ", dim0=" + std::to_string(maskShape.GetDim(0)))
-                            .c_str(),
-                        "arch31 TND sparse_mode=9 atten_mask must be 1D packed triangular mask with dim0=" +
-                            std::to_string(tndMaskSumSq));
-                    return ge::GRAPH_FAILED;
-                }
-            } else {
-                if (maskShape.GetDimNum() != 3 || maskShape.GetDim(0) != static_cast<int64_t>(dims.b) ||
-                    maskShape.GetDim(1) != static_cast<int64_t>(dims.s1) ||
-                    maskShape.GetDim(2) != static_cast<int64_t>(dims.s1)) {
-                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                        context->GetNodeName(), "atten_mask",
-                        (std::string("dimNum=") + std::to_string(maskShape.GetDimNum()) + ", dims=(" +
-                         std::to_string(maskShape.GetDimNum() > 0 ? maskShape.GetDim(0) : -1) + "," +
-                         std::to_string(maskShape.GetDimNum() > 1 ? maskShape.GetDim(1) : -1) + "," +
-                         std::to_string(maskShape.GetDimNum() > 2 ? maskShape.GetDim(2) : -1) + ")")
-                            .c_str(),
-                        "arch31 sparse_mode=9 atten_mask must be 3D (B,S1,S1) with B=" + std::to_string(dims.b) +
-                            ", S1=" + std::to_string(dims.s1));
-                    return ge::GRAPH_FAILED;
-                }
-            }
-        } else if (sparseMode == ARCH31_SPARSE_MODE_LEFTUP_CAUSAL || sparseMode == ARCH31_SPARSE_MODE_CAUSAL ||
-                   sparseMode == ARCH31_SPARSE_MODE_BAND) {
-            bool shapeOk = false;
-            if (maskShape.GetDimNum() == 2) {
-                shapeOk = maskShape.GetDim(0) == ARCH31_MASK_2048 && maskShape.GetDim(1) == ARCH31_MASK_2048;
-            } else if (maskShape.GetDimNum() == 3) {
-                shapeOk = maskShape.GetDim(1) == ARCH31_MASK_2048 && maskShape.GetDim(2) == ARCH31_MASK_2048 &&
-                          (maskShape.GetDim(0) == 1 || maskShape.GetDim(0) == static_cast<int64_t>(dims.b));
-            } else if (maskShape.GetDimNum() == 4) {
-                shapeOk = maskShape.GetDim(1) == 1 && maskShape.GetDim(2) == ARCH31_MASK_2048 &&
-                          maskShape.GetDim(3) == ARCH31_MASK_2048 &&
-                          (maskShape.GetDim(0) == 1 || maskShape.GetDim(0) == static_cast<int64_t>(dims.b));
-            }
-            if (!shapeOk) {
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                    context->GetNodeName(), "atten_mask",
-                    (std::string("dimNum=") + std::to_string(maskShape.GetDimNum())).c_str(),
-                    "arch31 sparse_mode=" + std::to_string(sparseMode) +
-                        " atten_mask shape must be (2048,2048), (1,2048,2048) or (1,1,2048,2048)");
-                return ge::GRAPH_FAILED;
-            }
-        } else {
-            bool shapeOk = false;
-            if (maskShape.GetDimNum() == 3) {
-                shapeOk = maskShape.GetDim(1) == static_cast<int64_t>(dims.s1) &&
-                          maskShape.GetDim(2) == static_cast<int64_t>(dims.s2) &&
-                          (maskShape.GetDim(0) == static_cast<int64_t>(dims.b) || maskShape.GetDim(0) == 1);
-            } else if (maskShape.GetDimNum() == 4) {
-                shapeOk = maskShape.GetDim(1) == 1 && maskShape.GetDim(2) == static_cast<int64_t>(dims.s1) &&
-                          maskShape.GetDim(3) == static_cast<int64_t>(dims.s2) &&
-                          (maskShape.GetDim(0) == static_cast<int64_t>(dims.b) || maskShape.GetDim(0) == 1);
-            }
-            if (!shapeOk) {
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                    context->GetNodeName(), "atten_mask",
-                    (std::string("dimNum=") + std::to_string(maskShape.GetDimNum())).c_str(),
-                    "arch31 atten_mask shape must be (B,S1,S2), (1,S1,S2), (B,1,S1,S2) or (1,1,S1,S2) with S1=" +
-                        std::to_string(dims.s1) + ", S2=" + std::to_string(dims.s2) + ", B=" + std::to_string(dims.b));
-                return ge::GRAPH_FAILED;
-            }
-            if (dims.s2 % ARCH31_MASK_S2_ALIGN != 0) {
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "KV_S", std::to_string(dims.s2).c_str(),
-                                                      "arch31 KV_S must be a multiple of " +
-                                                          std::to_string(ARCH31_MASK_S2_ALIGN) +
-                                                          " (attenMask GM row base 32B alignment)");
-                return ge::GRAPH_FAILED;
-            }
+        bool shapeOk = false;
+        if (maskShape.GetDimNum() == 3) {
+            shapeOk = maskShape.GetDim(1) == static_cast<int64_t>(dims.s1) &&
+                      maskShape.GetDim(2) == static_cast<int64_t>(dims.s2) &&
+                      (maskShape.GetDim(0) == static_cast<int64_t>(dims.b) || maskShape.GetDim(0) == 1);
+        } else if (maskShape.GetDimNum() == 4) {
+            shapeOk = maskShape.GetDim(1) == 1 && maskShape.GetDim(2) == static_cast<int64_t>(dims.s1) &&
+                      maskShape.GetDim(3) == static_cast<int64_t>(dims.s2) &&
+                      (maskShape.GetDim(0) == static_cast<int64_t>(dims.b) || maskShape.GetDim(0) == 1);
         }
-    }
-
-    // 9. sm=1 必传 mask
-    if (sparseMode == ARCH31_SPARSE_MODE_ALL_MASK && attenMaskShape == nullptr) {
-        OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "atten_mask");
-        return ge::GRAPH_FAILED;
-    }
-    // sm=2,3,4 必传 mask
-    if ((sparseMode == ARCH31_SPARSE_MODE_LEFTUP_CAUSAL || sparseMode == ARCH31_SPARSE_MODE_CAUSAL ||
-         sparseMode == ARCH31_SPARSE_MODE_BAND) &&
-        attenMaskShape == nullptr) {
-        OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "atten_mask");
-        return ge::GRAPH_FAILED;
-    }
-    // sm=9 必传 mask
-    if (sparseMode == ARCH31_SPARSE_MODE_TREE_MASK && attenMaskShape == nullptr) {
-        OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "atten_mask");
-        return ge::GRAPH_FAILED;
-    }
-    if (sparseMode == ARCH31_SPARSE_MODE_TREE_MASK && layout != "TND" && dims.s2 != 0 && dims.s1 > dims.s2) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "sparse_mode", std::to_string(sparseMode).c_str(),
-                                              "arch31 sparse_mode=9 requires Q_S<=KV_S, got Q_S=" +
-                                                  std::to_string(dims.s1) + " > KV_S=" + std::to_string(dims.s2));
-        return ge::GRAPH_FAILED;
-    }
-    // 10. sm=0 且mask 存在
-    if (sparseMode == ARCH31_SPARSE_MODE_NOMASK && attenMaskShape != nullptr) {
-        int64_t windowFirst =
-            static_cast<int64_t>(dims.s1) - static_cast<int64_t>(dims.s2) - ARCH31_PREFIX_LEN - preTokens;
-        if (windowFirst > 0 || nextTokens < 0) {
-            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                context->GetNodeName(), "pre_token,next_token",
-                (std::string("pre_token=") + std::to_string(preTokens) + ", next_token=" + std::to_string(nextTokens) +
-                 ", windowFirst=" + std::to_string(windowFirst))
-                    .c_str(),
-                "arch31 sparse_mode=0 illegal mask window: S1(" + std::to_string(dims.s1) + ")-S2(" +
-                    std::to_string(dims.s2) + ")-prefixLen(" + std::to_string(ARCH31_PREFIX_LEN) +
-                    ")-pre_token must be <= 0 and next_token must be >= 0");
+        if (!shapeOk) {
+            OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                        "arch31 attenMask shape not in {(B,S1,S2),(1,S1,S2),(B,1,S1,S2),(1,1,S1,S2)} "
+                                        "with S1=%u S2=%u B=%u",
+                                        dims.s1, dims.s2, dims.b);
+            return ge::GRAPH_FAILED;
+        }
+        if (dims.s2 % ARCH31_MASK_S2_ALIGN != 0) {
+            OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                        "arch31 KV_S=%u is not a multiple of %u (attenMask GM row base 32B alignment)",
+                                        dims.s2, ARCH31_MASK_S2_ALIGN);
             return ge::GRAPH_FAILED;
         }
     }
 
-    // 11. sparseMode=4
-    if (sparseMode == ARCH31_SPARSE_MODE_BAND) {
-        int64_t bandSecond =
-            nextTokens + static_cast<int64_t>(dims.s2) + ARCH31_PREFIX_LEN - static_cast<int64_t>(dims.s1);
-        if (preTokens < 0 || bandSecond < 0) {
-            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                context->GetNodeName(), "pre_token,next_token",
-                (std::string("pre_token=") + std::to_string(preTokens) + ", next_token=" + std::to_string(nextTokens) +
-                 ", bandSecond=" + std::to_string(bandSecond))
-                    .c_str(),
-                "arch31 sparse_mode=4 illegal band window: pre_token must be >= 0 and next_token+KV_S(" +
-                    std::to_string(dims.s2) + ")+prefixLen(" + std::to_string(ARCH31_PREFIX_LEN) + ")-Q_S(" +
-                    std::to_string(dims.s1) + ") must be >= 0");
-            return ge::GRAPH_FAILED;
-        }
-    }
-
-    // 12. 非PagedAttention
+    // 8. 非PagedAttention
     auto blockTableInput = context->GetOptionalInputShape(BLOCK_TABLE_INDEX);
     auto queryPaddingSizeInput = context->GetOptionalInputShape(QUERY_PADDING_SIZE_INDEX);
     auto kvPaddingSizeInput = context->GetOptionalInputShape(KV_PADDING_SIZE_INDEX);
     if (blockTableInput != nullptr || queryPaddingSizeInput != nullptr || kvPaddingSizeInput != nullptr) {
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1009", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{context->GetNodeName(),
-                                      "arch31 does not support PagedAttention (block_table/query_padding_size/"
-                                      "kv_padding_size input present)"}));
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                    "arch31 does not support PagedAttention (blockTable[%u]/queryPaddingSize[%u]/"
+                                    "kvPaddingSize[%u] input present)",
+                                    BLOCK_TABLE_INDEX, QUERY_PADDING_SIZE_INDEX, KV_PADDING_SIZE_INDEX);
         return ge::GRAPH_FAILED;
     }
 

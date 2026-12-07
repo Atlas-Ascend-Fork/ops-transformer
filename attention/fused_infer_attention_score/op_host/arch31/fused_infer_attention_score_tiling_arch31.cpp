@@ -27,25 +27,24 @@ using namespace ge;
 using namespace AscendC;
 namespace optiling {
 
-// TilingKey 注册
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000000000, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000000256, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000000512, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000000768, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000001024, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000002304, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000008960, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000010496, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000017152, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000018688, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000024576, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000026880, FusedInferAttentionScoreTilingData)
+// TilingKey 注册：key 定义见 op_kernel/arch31/fia_tiling_key_arch31.h 的 FIA_ARCH31_KEY_TABLE。
+// REGISTER_TILING_DATA_CLASS 要求字面量 token，无法由 X-macro 直接生成，故此处手写并辅以
+// static_assert + tools/check_arch31_tiling_key.py 双保险。
+static_assert(FIA_ARCH31_KEY_LEGACY_BNSD == 6000000000000000000ULL, "arch31 key LEGACY_BNSD drift");
+static_assert(FIA_ARCH31_KEY_LEGACY_BSH == 6000000000000000001ULL, "arch31 key LEGACY_BSH drift");
+static_assert(FIA_ARCH31_KEY_LEGACY_BSND == 6000000000000000002ULL, "arch31 key LEGACY_BSND drift");
+static_assert(FIA_ARCH31_KEY_HP_PREFILL == 6000000000000000016ULL, "arch31 key HP_PREFILL drift");
+static_assert(FIA_ARCH31_KEY_HP_DECODE == 6000000000000000032ULL, "arch31 key HP_DECODE drift");
+static_assert(FIA_ARCH31_KEY_COUNT == 5U, "arch31 tiling key count changed, update registrations");
 
-// HighPerformance
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000000257, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000000258, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000000259, FusedInferAttentionScoreTilingData)
-REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000000260, FusedInferAttentionScoreTilingData)
+// legacy: 3 种 layout（是否有 mask 走 tilingData，不占 key）
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000000000, FusedInferAttentionScoreTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000000001, FusedInferAttentionScoreTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000000002, FusedInferAttentionScoreTilingData)
+
+// HighPerformance: prefill / decode（headDim 等运行期参数不占 key）
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000000016, FusedInferAttentionScoreTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_6000000000000000032, FusedInferAttentionScoreTilingData)
 
 // arch31 Tiling 入口
 ge::graphStatus TilingFusedInferAttentionScoreArch31(gert::TilingContext* context)
@@ -59,27 +58,21 @@ ge::graphStatus FusedInferAttentionScoreTilingArch31::DoOpTiling()
     // 1. 平台信息获取（Host 侧）
     auto platformInfoPtr = context_->GetPlatformInfo();
     OP_CHECK_IF(platformInfoPtr == nullptr,
-                REPORT_PREDEFINED_ERR_MSG(
-                    "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{context_->GetNodeName(), "GetPlatformInfo returned nullptr"})),
+                OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "platformInfoPtr is null"),
                 return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
 
     // 2. arch31 专属 tiling 检查
-    OP_CHECK_IF(
-        CheckArch31Inputs(context_) != ge::GRAPH_SUCCESS,
-        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                  (std::vector<const char*>{context_->GetNodeName(), "arch31 tiling check failed"})),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(CheckArch31Inputs(context_) != ge::GRAPH_SUCCESS,
+                OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "arch31 tiling check failed"),
+                return ge::GRAPH_FAILED);
     // 3. 单核 BLOCK_DIM=1
     context_->SetBlockDim(1);
 
     // 4. 调用arch31 non-quant tiling 实现
     FiaTilingNonQuantArch31 fiaTiling(context_);
     OP_CHECK_IF(fiaTiling.DoTiling() != ge::GRAPH_SUCCESS,
-                REPORT_PREDEFINED_ERR_MSG(
-                    "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{context_->GetNodeName(), "FiaTilingNonQuantArch31 failed"})),
+                OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "FiaTilingNonQuantArch31 failed"),
                 return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;

@@ -12,8 +12,8 @@
  * \file fused_infer_attention_score_tiling_check_arch31.h
  * \brief arch31 (KirinX90 / Kirin9030) 专属 Tiling 检查
  *  - D ≤ 512
- *  - sparseMode ∈ {0, 3, 4, 9}
- *  - layout ∈ {BNSD, BSND, BSH, TND}
+ *  - sparseMode == 0
+ *  - layout ∈ {BNSD, BSND, BSH}
  *  - 仅 FP16
  *  - GQA 非量化
  */

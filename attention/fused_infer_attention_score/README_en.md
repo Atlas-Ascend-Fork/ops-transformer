@@ -12,8 +12,8 @@ English | [简体中文](./README.md)
 |<term>Atlas 200I/500 A2 inference products</term>|      ×     |
 |<term>Atlas inference products</term>|      ×     |
 |<term>Atlas training products</term>|      ×     |
-|<term>Kirin X90 processor products</term>|      √     |
-|<term>Kirin 9030 processor products</term>|      √     |
+|<term>KirinX90 processor products</term>|      √     |
+|<term>Kirin9030 processor products</term>|      √     |
 
 ## Function Description
 
@@ -173,10 +173,10 @@ For new applications, use [`flash_attn`](https://gitcode.com/cann/ops-transforme
     - When the input types of key and value are INT4 (INT32), the D axis needs 64-byte alignment (INT32 supports only 8-byte alignment of D).
 
 - The data layout formats of query, key, and value support interpretation from multiple dimensions, where B (Batch) indicates the batch size of input samples, S (Seq-Length) indicates the sequence length of input samples, H (Head-Size) indicates the size of the hidden layer, N (Head-Num) indicates the number of heads, D (Head-Dim) indicates the size of the smallest unit of the hidden layer and satisfies D=H/N, and T indicates the accumulated sum of the sequence lengths of input samples of all batches.
-- The Kirin X90/Kirin 9030 series has the following additional constraints:
+- The KirinX90/Kirin9030 series has the following additional constraints:
     - Only GQA is supported.
     - query, key, value, and attentionOut support only the FLOAT16 data type, and the D axis must be greater than or equal to 16 and aligned to 16.
-    - input_layout supports only BNSD, BSH, BSND, and TND, where TND supports only sparse_mode 0 (NoMask) and 9 (TreeMask).
+    - input_layout supports only BNSD, BSH, and BSND; TND is not supported.
     - sparse_mode does not support 4 or 5.
     - attention_massk supports only 3D [1, S1, S2] or 4D [1, 1, S1, S2] / [1, 1, maxS, maxS], with the data types UINT8, INT8, or BOOL.
     - BNSD/BSH/BSND does not support actual_seq_lenths.

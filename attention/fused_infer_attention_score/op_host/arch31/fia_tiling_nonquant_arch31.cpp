@@ -21,61 +21,86 @@
 #include "err/ops_err.h"
 #include "log/log.h"
 
+#include <cstdlib>
+#include <string>
+
 using namespace ge;
 using namespace AscendC;
 namespace optiling {
 
 namespace {
-constexpr uint64_t FIA_ARCH31_FLAG_TILING = 6000000000000000000ULL;
 constexpr uint32_t ARCH31_CUBE_M = 16;
 constexpr uint32_t ARCH31_CUBE_K = 16;
-constexpr uint32_t ARCH31_UB_BUDGET_BYTES = 90 * 1024;
 constexpr uint32_t ARCH31_M_BASE_D256 = 32;
-constexpr uint32_t ARCH31_M_BASE_D512_DAV3003 = 16;
-constexpr uint32_t ARCH31_M_BASE_D512_DAV3113_UNSPLIT = 8;
-constexpr uint32_t ARCH31_M_BASE_UPGRADED = 16;
 constexpr uint32_t ARCH31_M_BASE_DEFAULT = ARCH31_M_BASE_D256;
-constexpr uint32_t ARCH31_M_BASE_D512 = ARCH31_M_BASE_D512_DAV3003;
 constexpr uint32_t ARCH31_N_BASE_UB = 128;
 constexpr uint32_t ARCH31_D_INNER_DEFAULT = 256;
 constexpr uint64_t ARCH31_FP16_BYTES = 2;
+constexpr uint64_t ARCH31_FP32_BYTES = 4;
+// mask 每个 slot 的行跨度固定 128 元素（与 kernel 的 kMaskRowStride 一致）：
+// 向量 mask load/store 以 128 lane 为粒度，Bc<128 时行跨度也必须覆盖整行。
+constexpr uint32_t ARCH31_MASK_ROW_STRIDE = ARCH31_N_BASE_UB;
 
-constexpr uint32_t ARCH31_LAYOUT_BNSD = 0;
-constexpr uint32_t ARCH31_LAYOUT_BSND = 1;
-constexpr uint32_t ARCH31_LAYOUT_BSH = 2;
-constexpr uint32_t ARCH31_LAYOUT_TND = 3;
+constexpr uint32_t ARCH31_LAYOUT_BNSD = static_cast<uint32_t>(FIA_LAYOUT_ARCH31::BNSD);
+constexpr uint32_t ARCH31_LAYOUT_BSND = static_cast<uint32_t>(FIA_LAYOUT_ARCH31::BSND);
+constexpr uint32_t ARCH31_LAYOUT_BSH = static_cast<uint32_t>(FIA_LAYOUT_ARCH31::BSH);
 
-constexpr uint32_t ARCH31_HP_PATH_BIT_PREFILL = 0;
-constexpr uint32_t ARCH31_HP_PATH_BIT_DECODE = 1;
-constexpr uint32_t ARCH31_HP_DIM_BIT_256 = 0;
-constexpr uint32_t ARCH31_HP_DIM_BIT_512 = 1;
-constexpr uint32_t ARCH31_HP_CODE_BIAS = 1;
-constexpr uint32_t ARCH31_HP_S1_PREFILL = 64;
+constexpr uint32_t ARCH31_HP_ALIGN = 16;
+constexpr uint32_t ARCH31_HP_S1_PREFILL_MAX = 64;
 constexpr uint32_t ARCH31_HP_S1_DECODE = 1;
-constexpr uint32_t ARCH31_HP_DIM_256 = 256;
-constexpr uint32_t ARCH31_HP_DIM_512 = 512;
+constexpr uint32_t ARCH31_HP_DIM_MIN = 16;
+constexpr uint32_t ARCH31_HP_DIM_MAX = 512;
+constexpr uint32_t ARCH31_HP_KV_MAX = 2048;
+constexpr uint32_t ARCH31_HP_DECODE_GROUP_MAX = 16;
 
-constexpr uint32_t UB_COEFF_O_ACC = 4;
-constexpr uint32_t UB_COEFF_MM2RES = 4;
-constexpr uint32_t UB_COEFF_OUTFP16 = 2;
-constexpr uint32_t UB_COEFF_ACCUM = 12;
-constexpr uint32_t UB_COEFF_MASK_PER_NDEAL = 1;
-
-inline uint32_t Arch31UbMUpper(uint32_t dCols, uint32_t nDealMax)
+// UB 每行（mBaseSize=Br 行）字节数，与实际 kernel Init 的 T*Buf 分配一致：
+//   s2Scratch + pOut(fp16，HP 双 slot / legacy 单 slot) + 3 个 row 累加器 + O_acc
+//   + mask（HP 双 slot / legacy 单 slot，行跨度 ARCH31_MASK_ROW_STRIDE）
+inline uint64_t Arch31UbPerRow(uint32_t nDeal, uint32_t scratchCols, uint32_t dInner, bool isHp, bool splitSpPv,
+                               bool hasMask, bool maskIsFp16, bool accDouble)
 {
-    uint64_t scratchCols = std::max<uint64_t>(nDealMax, dCols);
-    uint64_t perRow = scratchCols * (UB_COEFF_MM2RES + UB_COEFF_OUTFP16) +
-                      static_cast<uint64_t>(dCols) * UB_COEFF_O_ACC + UB_COEFF_ACCUM +
-                      static_cast<uint64_t>(nDealMax) * UB_COEFF_MASK_PER_NDEAL;
-    if (perRow == 0) {
-        return ARCH31_M_BASE_D256;
+    const uint64_t computeBytes = isHp ? ARCH31_FP16_BYTES : ARCH31_FP32_BYTES;
+    // 中间 fp16 buffer：prefill 拆成 spUb(2*nDeal) + pvUb(2*dInner)；其余路径仍是 pOut(slots*scratchCols)。
+    uint64_t intermBytes;
+    if (splitSpPv) {
+        intermBytes = 2ULL * static_cast<uint64_t>(nDeal) * ARCH31_FP16_BYTES +
+                      2ULL * static_cast<uint64_t>(dInner) * ARCH31_FP16_BYTES;
+    } else {
+        const uint64_t pOutSlots = isHp ? 2ULL : 1ULL;
+        intermBytes = pOutSlots * static_cast<uint64_t>(scratchCols) * ARCH31_FP16_BYTES;
     }
-    uint32_t m = static_cast<uint32_t>(ARCH31_UB_BUDGET_BYTES / perRow);
-    return (m / ARCH31_CUBE_M) * ARCH31_CUBE_M;
+    const uint64_t maskSlots = isHp ? 2ULL : 1ULL;
+    // rowMax/rowMaxPrev 在 HP_PREFILL 流水下按 pp 双份，rowSum 仍单份。
+    const uint64_t accRows = accDouble ? 5ULL : 3ULL;
+    uint64_t perRow = static_cast<uint64_t>(scratchCols) * computeBytes + intermBytes + accRows * computeBytes +
+                      static_cast<uint64_t>(dInner) * computeBytes;
+    if (hasMask) {
+        // fp16 mask 只有 attenMaskUb；其他 dtype 额外有一份 u8 暂存。
+        const uint64_t maskElemBytes = maskIsFp16 ? ARCH31_FP16_BYTES : (ARCH31_FP16_BYTES + 1ULL);
+        perRow += maskSlots * static_cast<uint64_t>(ARCH31_MASK_ROW_STRIDE) * maskElemBytes;
+    }
+    return perRow;
 }
 
-constexpr uint32_t ARCH31_TND_MAX_BATCH = 128;
-constexpr uint64_t ARCH31_TND_WS_INT32_MAX = 2147483647ULL;
+// 用 platform 返回的真实 UB 容量求最大 Br（16 行对齐）；nDealMax 为单 tile KV 列数（Bc）。
+// 除按行分配的 buffer 外，legacy 还有一块与 Br 无关的 KV 尾块补齐区（16 * D 元素）。
+inline uint32_t Arch31UbMUpper(uint64_t ubBytes, uint32_t dInner, uint32_t nDealMax, bool isHp, bool hasMask,
+                               bool maskIsFp16, bool accDouble)
+{
+    const uint32_t nDeal = std::min<uint32_t>(nDealMax, ARCH31_N_BASE_UB);
+    const uint64_t scratchCols = std::max<uint64_t>(nDeal, dInner);
+    // HP_PREFILL 使用 S/P 与 PV 拆分的 UB；decode/legacy 仍是 pOut。
+    const bool splitSpPv = isHp && accDouble;
+    const uint64_t perRow = Arch31UbPerRow(nDeal, static_cast<uint32_t>(scratchCols), dInner, isHp, splitSpPv, hasMask,
+                                           maskIsFp16, accDouble);
+    const uint64_t fixedBytes =
+        isHp ? 0ULL : 16ULL * ((static_cast<uint64_t>(dInner) + 15ULL) & ~15ULL) * ARCH31_FP16_BYTES;
+    if (perRow == 0 || ubBytes <= fixedBytes) {
+        return ARCH31_M_BASE_D256;
+    }
+    uint32_t m = static_cast<uint32_t>((ubBytes - fixedBytes) / perRow);
+    return (m / ARCH31_CUBE_M) * ARCH31_CUBE_M;
+}
 
 struct Arch31Dims {
     uint32_t b = 0;
@@ -89,9 +114,7 @@ struct Arch31Dims {
 };
 
 bool ParseLayoutDimsArch31(const gert::Shape& queryShape, const gert::Shape& keyShape, const gert::Shape& valueShape,
-                           const std::string& layout, uint32_t headsAttr, uint32_t kvHeadsAttr, Arch31Dims& dims,
-                           const int64_t* seqQVals = nullptr, uint32_t seqQNum = 0, const int64_t* seqKvVals = nullptr,
-                           uint32_t seqKvNum = 0)
+                           const std::string& layout, uint32_t headsAttr, uint32_t kvHeadsAttr, Arch31Dims& dims)
 {
     if (layout == "BNSD") {
         if (queryShape.GetDimNum() != 4 || keyShape.GetDimNum() != 4 || valueShape.GetDimNum() != 4) {
@@ -142,104 +165,31 @@ bool ParseLayoutDimsArch31(const gert::Shape& queryShape, const gert::Shape& key
         dims.dK = static_cast<uint32_t>(kFused / static_cast<int64_t>(kvHeadsAttr));
         dims.dV = static_cast<uint32_t>(vFused / static_cast<int64_t>(kvHeadsAttr));
         return true;
-    } else if (layout == "TND") {
-        if (queryShape.GetDimNum() != 3 || keyShape.GetDimNum() != 3 || valueShape.GetDimNum() != 3) {
-            return false;
-        }
-        if (seqQVals == nullptr || seqKvVals == nullptr || seqQNum == 0 || seqQNum != seqKvNum ||
-            seqQNum > ARCH31_TND_MAX_BATCH) {
-            return false;
-        }
-        dims.b = seqQNum;
-        dims.heads = static_cast<uint32_t>(queryShape.GetDim(1));
-        dims.dQ = static_cast<uint32_t>(queryShape.GetDim(2));
-        dims.kvHeads = static_cast<uint32_t>(keyShape.GetDim(1));
-        dims.dK = static_cast<uint32_t>(keyShape.GetDim(2));
-        dims.dV = static_cast<uint32_t>(valueShape.GetDim(2));
-        uint32_t s1Max = 0;
-        uint32_t s2Max = 0;
-        for (uint32_t i = 0; i < seqQNum; i++) {
-            int64_t qEnd = seqQVals[i];
-            int64_t qBegin = (i == 0) ? 0 : seqQVals[i - 1];
-            int64_t kvEnd = seqKvVals[i];
-            int64_t kvBegin = (i == 0) ? 0 : seqKvVals[i - 1];
-            uint32_t s1 = (qEnd > qBegin) ? static_cast<uint32_t>(qEnd - qBegin) : 0;
-            uint32_t s2 = (kvEnd > kvBegin) ? static_cast<uint32_t>(kvEnd - kvBegin) : 0;
-            s1Max = (s1 > s1Max) ? s1 : s1Max;
-            s2Max = (s2 > s2Max) ? s2 : s2Max;
-        }
-        dims.s1 = s1Max;
-        dims.s2 = s2Max;
-        return true;
     } else {
         return false;
     }
 }
 
-bool LoadTndSeqPtrs(const gert::TilingContext* context, const int64_t*& seqQVals, uint32_t& seqQNum,
-                    const int64_t*& seqKvVals, uint32_t& seqKvNum)
+inline uint64_t Arch31Align16(uint64_t v)
 {
-    seqQVals = nullptr;
-    seqKvVals = nullptr;
-    seqQNum = 0;
-    seqKvNum = 0;
-    auto seqQShape = context->GetOptionalInputShape(ACTUAL_SEQ_Q_INDEX);
-    auto seqKvShape = context->GetOptionalInputShape(ACTUAL_SEQ_KV_INDEX);
-    auto seqQTensor = context->GetOptionalInputTensor(ACTUAL_SEQ_Q_INDEX);
-    auto seqKvTensor = context->GetOptionalInputTensor(ACTUAL_SEQ_KV_INDEX);
-    if (seqQShape == nullptr || seqKvShape == nullptr) {
-        return false;
-    }
-    seqQNum = static_cast<uint32_t>(seqQShape->GetStorageShape().GetDim(0));
-    seqKvNum = static_cast<uint32_t>(seqKvShape->GetStorageShape().GetDim(0));
-    if (seqQTensor != nullptr) {
-        seqQVals = seqQTensor->GetData<int64_t>();
-    }
-    if (seqKvTensor != nullptr) {
-        seqKvVals = seqKvTensor->GetData<int64_t>();
-    }
-    return seqQVals != nullptr && seqKvVals != nullptr && seqQNum > 0 && seqQNum == seqKvNum &&
-           seqQNum <= ARCH31_TND_MAX_BATCH;
+    return (v + 15ULL) & ~15ULL;
 }
 
-inline uint64_t Arch31S2StridePad(uint64_t s2)
+// HP 路径 L1 实际占用（与 FiaBlockCubeNonQuantArch31::Init 的分配公式保持一致）。
+inline uint64_t Arch31HpL1Bytes(uint64_t br, uint64_t bc, uint64_t dInner, uint32_t qSlots)
 {
-    return (s2 + 15ULL) & ~15ULL;
-}
-
-void AccumulateTndSums(const int64_t* seqQVals, uint32_t seqQNum, const int64_t* seqKvVals, uint64_t& sumS1S2,
-                       uint64_t& sumS1)
-{
-    sumS1S2 = 0;
-    sumS1 = 0;
-    for (uint32_t i = 0; i < seqQNum; i++) {
-        int64_t qEnd = seqQVals[i];
-        int64_t qBegin = (i == 0) ? 0 : seqQVals[i - 1];
-        int64_t kvEnd = seqKvVals[i];
-        int64_t kvBegin = (i == 0) ? 0 : seqKvVals[i - 1];
-        uint64_t s1 = (qEnd > qBegin) ? static_cast<uint64_t>(qEnd - qBegin) : 0;
-        uint64_t s2 = (kvEnd > kvBegin) ? static_cast<uint64_t>(kvEnd - kvBegin) : 0;
-        sumS1S2 += s1 * Arch31S2StridePad(s2);
-        sumS1 += s1;
-    }
-}
-
-bool IsDecodeSparseBypass(const gert::TilingContext* context, const Arch31Dims& dims, const std::string& inputLayout)
-{
-    if (inputLayout != "BNSD" && inputLayout != "BSND" && inputLayout != "BSH") {
-        return false;
-    }
-    if (dims.s1 != 1) {
-        return false;
-    }
-    if (dims.dQ != dims.dK || dims.dQ != dims.dV) {
-        return false;
-    }
-    if (context->GetOptionalInputShape(QUERY_ROPE_INDEX) != nullptr ||
-        context->GetOptionalInputShape(KEY_ROPE_INDEX) != nullptr) {
-        return false;
-    }
-    return true;
+    constexpr uint64_t kHalfBytes = ARCH31_FP16_BYTES;
+    constexpr uint64_t kFracHalfElems = 256ULL; // 16 x 16
+    uint64_t mFragRows = Arch31Align16(br);
+    uint64_t dFragCols = Arch31Align16(dInner);
+    uint64_t pFragCols = Arch31Align16(bc);
+    uint64_t qpFragCols = std::max(dFragCols, pFragCols);
+    uint64_t qp = static_cast<uint64_t>(qSlots) * mFragRows * qpFragCols * kHalfBytes;
+    uint64_t kv = 4ULL * Arch31Align16(bc) * dFragCols * kHalfBytes; // HP: K0/K1/V0/V1
+    uint64_t pOnchip = 2ULL * ((br + 15ULL) / 16ULL) * ((bc + 15ULL) / 16ULL) * kFracHalfElems * kHalfBytes;
+    uint64_t qkRes = 2ULL * mFragRows * pFragCols * kHalfBytes;
+    uint64_t pvRes = 2ULL * mFragRows * dFragCols * kHalfBytes;
+    return qp + kv + pOnchip + qkRes + pvRes;
 }
 } // namespace
 
@@ -248,9 +198,7 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
     // 1. 平台信息获取
     auto platformInfoPtr = context_->GetPlatformInfo();
     if (platformInfoPtr == nullptr) {
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{context_->GetNodeName(), "GetPlatformInfo returned nullptr"}));
+        OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "platformInfoPtr is null");
         return ge::GRAPH_FAILED;
     }
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
@@ -263,10 +211,7 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
     // 3 获取属性
     auto attrs = context_->GetAttrs();
     float scaleValue = 1.0f;
-    int64_t preTokens = 2147483647;
-    int64_t nextTokens = 2147483647;
     std::string inputLayout = "BNSD";
-    int64_t sparseMode = 0;
     int64_t softmaxLseFlag = 0;
     uint32_t kvHeadNumsAttr = 0;
     int32_t numHeadsAttr = 0;
@@ -279,14 +224,6 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
         if (scaleAttr != nullptr) {
             scaleValue = *scaleAttr;
         }
-        auto preTokensAttr = attrs->GetAttrPointer<int64_t>(ATTR_PRE_TOKEN_INDEX);
-        if (preTokensAttr != nullptr) {
-            preTokens = *preTokensAttr;
-        }
-        auto nextTokensAttr = attrs->GetAttrPointer<int64_t>(ATTR_NEXT_TOKEN_INDEX);
-        if (nextTokensAttr != nullptr) {
-            nextTokens = *nextTokensAttr;
-        }
         auto layoutStr = attrs->GetStr(ATTR_INPUT_LAYOUT_INDEX);
         if (layoutStr != nullptr) {
             inputLayout = std::string(layoutStr);
@@ -295,36 +232,19 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
         if (kvHeadNumsAttrPtr != nullptr) {
             kvHeadNumsAttr = static_cast<uint32_t>(*kvHeadNumsAttrPtr);
         }
-        auto sparseAttr = attrs->GetAttrPointer<int32_t>(ATTR_SPARSE_MODE_INDEX);
-        if (sparseAttr != nullptr) {
-            sparseMode = static_cast<int64_t>(*sparseAttr);
-        }
         auto lseFlagAttr = attrs->GetAttrPointer<bool>(ATTR_SOFTMAX_LSE_FLAG_INDEX);
         if (lseFlagAttr != nullptr) {
             softmaxLseFlag = (*lseFlagAttr) ? 1 : 0;
         }
     }
 
-    const int64_t* seqQVals = nullptr;
-    const int64_t* seqKvVals = nullptr;
-    uint32_t seqQNum = 0;
-    uint32_t seqKvNum = 0;
-    if (inputLayout == "TND" && !LoadTndSeqPtrs(context_, seqQVals, seqQNum, seqKvVals, seqKvNum)) {
-        OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "actual_seq_lengths/actual_seq_lengths_kv");
-        return ge::GRAPH_FAILED;
-    }
-
     Arch31Dims dims;
     if (!ParseLayoutDimsArch31(queryShape, keyShape, valueShape, inputLayout, static_cast<uint32_t>(numHeadsAttr),
-                               kvHeadNumsAttr, dims, seqQVals, seqQNum, seqKvVals, seqKvNum)) {
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{context_->GetNodeName(),
-                                      (std::string("arch31 layout ") + inputLayout +
-                                       " shape parse failed: query dimNum=" + std::to_string(queryShape.GetDimNum()) +
-                                       ", key dimNum=" + std::to_string(keyShape.GetDimNum()) +
-                                       ", value dimNum=" + std::to_string(valueShape.GetDimNum()))
-                                          .c_str()}));
+                               kvHeadNumsAttr, dims)) {
+        OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(),
+                                    "arch31 layout=%s shape parse failed (expect BNSD/BSND 4D, or BSH 3D with "
+                                    "num_heads/kv_head_nums attrs and dim2==H*D==KvH*D)",
+                                    inputLayout.c_str());
         return ge::GRAPH_FAILED;
     }
     uint32_t B = dims.b;
@@ -341,6 +261,21 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
     }
 
     // 4. 计算切D 分档 + M_BASE / N_BASE / D_inner （按 Get Core MemSize + UB 反压联合分档）
+    // 带宽微基准开关（仅调试）：置 1 时 legacy kernel 只做 GM->L1->GM 搬移。
+    const char* bwBenchEnv = std::getenv("FIA_ARCH31_BW_BENCH");
+    bwBench_ = (bwBenchEnv != nullptr) && (std::string(bwBenchEnv) == "1");
+    if (bwBench_) {
+        const char* repeatEnv = std::getenv("FIA_ARCH31_BW_BENCH_REPEAT");
+        int repeat = (repeatEnv != nullptr) ? std::atoi(repeatEnv) : 1;
+        bwBenchRepeat_ = (repeat > 0) ? static_cast<uint32_t>(repeat) : 1U;
+    }
+    auto attenMaskShapeOpt = context_->GetOptionalInputShape(ATTEN_MASK_INDEX);
+    const bool attenMaskTensorFlag = (attenMaskShapeOpt != nullptr);
+    bool attenMaskIsFp16 = false;
+    if (attenMaskTensorFlag) {
+        auto maskDesc = context_->GetOptionalInputDesc(ATTEN_MASK_INDEX);
+        attenMaskIsFp16 = (maskDesc != nullptr) && (maskDesc->GetDataType() == ge::DT_FLOAT16);
+    }
     uint32_t mBase = 0;
     uint32_t nBase = 0;
     uint32_t dInner = 0;
@@ -350,29 +285,40 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
     uint32_t nTileV = 0;
     uint32_t mBaseDeal = 0;
     uint32_t kTileV = 0;
-    if (CalcTilingParams(mBase, nBase, dInner, needSplitD, dTile, kTileQK, nTileV, mBaseDeal, kTileV) !=
-        ge::GRAPH_SUCCESS) {
-        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                  (std::vector<const char*>{context_->GetNodeName(), "CalcTilingParams failed"}));
+    if (CalcTilingParams(mBase, nBase, dInner, needSplitD, dTile, kTileQK, nTileV, mBaseDeal, kTileV,
+                         attenMaskTensorFlag, attenMaskIsFp16) != ge::GRAPH_SUCCESS) {
+        OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "CalcTilingParams failed");
         return ge::GRAPH_FAILED;
     }
 
-    bool decodeGateHit = IsDecodeSparseBypass(context_, dims, inputLayout);
-    bool analyticMaskFlag = (sparseMode == 2 || sparseMode == 3 || sparseMode == 4) && !decodeGateHit;
-    auto attenMaskShapeOpt = context_->GetOptionalInputShape(ATTEN_MASK_INDEX);
-    bool attenMaskTensorFlag =
-        (attenMaskShapeOpt != nullptr) && (sparseMode == 0 || sparseMode == 1 || sparseMode == 9);
+    OP_LOGD(context_->GetNodeName(),
+            "[arch31][input] layout=%s B=%u H=%u KvH=%u group=%u S1=%u S2=%u D=%u mask=%u scale=%f",
+            inputLayout.c_str(), B, H, KvH, group, S1, S2, D, attenMaskTensorFlag ? 1U : 0U, scaleValue);
+    OP_LOGD(context_->GetNodeName(), "[arch31][base] needSplitD=%d dTile=%u Br0=%u Bc0=%u kQK=%u nTileV=%u kTileV=%u",
+            static_cast<int32_t>(needSplitD), dTile, mBaseDeal, nBase, kTileQK, nTileV, kTileV);
 
-    const bool hpPathOk = (S1 == ARCH31_HP_S1_PREFILL || S1 == ARCH31_HP_S1_DECODE);
-    const bool hpDimOk = (D == ARCH31_HP_DIM_256 || D == ARCH31_HP_DIM_512);
-    const bool hpShapeHit = hpPathOk && hpDimOk && B == 1 && H == 8 && KvH == 2 && (S2 == 2048 || S2 == 576) &&
-                            group == 4 && inputLayout == "BNSD" && scaleValue == 1.0f && softmaxLseFlag == 0 &&
-                            attenMaskTensorFlag && sparseMode == 0 && !needSplitD;
-    const uint32_t pathBit = (S1 == ARCH31_HP_S1_DECODE) ? ARCH31_HP_PATH_BIT_DECODE : ARCH31_HP_PATH_BIT_PREFILL;
-    const uint32_t dimBit = (D == ARCH31_HP_DIM_512) ? ARCH31_HP_DIM_BIT_512 : ARCH31_HP_DIM_BIT_256;
-    const uint32_t hpCode = hpShapeHit ? ARCH31_HP_CODE_BIAS + (pathBit << 1) + dimBit : 0U;
-    const bool isHp = (hpCode != 0U);
-    const bool hpPrefill = isHp && (pathBit == ARCH31_HP_PATH_BIT_PREFILL);
+    // HP 形状约束：D in [16,512] 且 16 对齐；KV_SIZE in [16,2048] 且 16 对齐。
+    // prefill: S1 <= 64；decode: S1 == 1 且 group ∈ [1,16]（head-pack 的 G 由 H/KvH 动态推导）。
+    const bool hpDimOk = (D >= ARCH31_HP_DIM_MIN) && (D <= ARCH31_HP_DIM_MAX) && (D % ARCH31_HP_ALIGN == 0);
+    const bool hpKvLenOk = (S2 >= ARCH31_HP_ALIGN) && (S2 <= ARCH31_HP_KV_MAX) && (S2 % ARCH31_HP_ALIGN == 0);
+    const bool hpCommonOk = hpDimOk && hpKvLenOk && (inputLayout == "BNSD") && (softmaxLseFlag == 0) && !needSplitD;
+    const uint32_t hpGroup = (KvH > 0U) ? (H / KvH) : 0U;
+    const bool hpDecodeHit = hpCommonOk && (S1 == ARCH31_HP_S1_DECODE) && (KvH > 0U) && (H % KvH == 0U) &&
+                             (hpGroup >= 2U) && (hpGroup <= ARCH31_HP_DECODE_GROUP_MAX);
+    const bool hpPrefillHit = hpCommonOk && (S1 >= 1U) && (S1 <= ARCH31_HP_S1_PREFILL_MAX) && !hpDecodeHit;
+    // 带宽微基准固定在 legacy 模板上执行（该模板内置纯搬运分支）。
+    const uint32_t kernelPath =
+        bwBench_ ? ARCH31_PATH_LEGACY :
+                   (hpDecodeHit ? ARCH31_PATH_HP_DECODE : (hpPrefillHit ? ARCH31_PATH_HP_PREFILL : ARCH31_PATH_LEGACY));
+    const uint32_t hpCode = kernelPath;
+    const bool isHp = (kernelPath != ARCH31_PATH_LEGACY);
+    const bool hpPrefill = (kernelPath == ARCH31_PATH_HP_PREFILL);
+    OP_LOGD(
+        context_->GetNodeName(),
+        "[arch31][gate] dimOk=%d kvLenOk=%d commonOk=%d decode=%d prefill=%d group=%u -> path=%u(0=legacy,1=prefill,"
+        "2=decode)",
+        static_cast<int32_t>(hpDimOk), static_cast<int32_t>(hpKvLenOk), static_cast<int32_t>(hpCommonOk),
+        static_cast<int32_t>(hpDecodeHit), static_cast<int32_t>(hpPrefillHit), hpGroup, kernelPath);
 
     // 5. 计算 TilingKey
     uint32_t layoutCode = ARCH31_LAYOUT_BNSD;
@@ -380,28 +326,26 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
         layoutCode = ARCH31_LAYOUT_BSND;
     } else if (inputLayout == "BSH") {
         layoutCode = ARCH31_LAYOUT_BSH;
-    } else if (inputLayout == "TND") {
-        layoutCode = ARCH31_LAYOUT_TND;
     }
-    uint64_t tilingKey = CalcTilingKey(static_cast<uint32_t>(sparseMode), layoutCode, attenMaskTensorFlag, hpCode);
+    // HP_PREFILL / HP_DECODE 模板只支持 BNSD 输入（gate 已保证），这里再显式固定一次。
+    const uint32_t keyLayout = isHp ? ARCH31_LAYOUT_BNSD : layoutCode;
+    uint64_t tilingKey = CalcTilingKey(keyLayout, kernelPath);
     context_->SetTilingKey(tilingKey);
-    OP_LOGI(context_->GetNodeName(), "arch31 tilingKey=%llu hpCode=%u (S1=%u D=%u preTokens=%lld)",
-            static_cast<unsigned long long>(tilingKey), hpCode, S1, D, static_cast<long long>(preTokens));
+    OP_LOGD(context_->GetNodeName(), "arch31 tilingKey=%llu path=%u (S1=%u D=%u S2=%u)",
+            static_cast<unsigned long long>(tilingKey), kernelPath, S1, D, S2);
 
     // 6. 计算workspace 大小
     uint64_t workspaceSize = 0;
-    if (CalcWorkspaceSize(workspaceSize, mBase, nBase, dInner) != ge::GRAPH_SUCCESS) {
-        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                  (std::vector<const char*>{context_->GetNodeName(), "CalcWorkspaceSize failed"}));
+    if (CalcWorkspaceSize(workspaceSize, mBase, nBase, dInner, isHp) != ge::GRAPH_SUCCESS) {
+        OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "CalcWorkspaceSize failed");
         return ge::GRAPH_FAILED;
     }
     size_t* workSpaces = context_->GetWorkspaceSizes(1);
     if (workSpaces != nullptr) {
         workSpaces[0] = static_cast<size_t>(workspaceSize);
+        OP_LOGD(context_->GetNodeName(), "[arch31][ws] %llu bytes", static_cast<unsigned long long>(workspaceSize));
     } else {
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{context_->GetNodeName(), "GetWorkspaceSizes returned nullptr"}));
+        OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "GetWorkspaceSizes returned nullptr");
         return ge::GRAPH_FAILED;
     }
 
@@ -414,54 +358,36 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
     tilingDataPtr->baseParams.set_s2Size(S2);
     tilingDataPtr->baseParams.set_headDim(D);
     tilingDataPtr->baseParams.set_headDimRope(D);
-    if (inputLayout == "TND") {
-        tilingDataPtr->baseParams.set_actualSeqS1Dims(B);
-        tilingDataPtr->baseParams.set_actualSeqS2Dims(B);
-        tilingDataPtr->baseParams.set_accumQSeqFlag(1);
-        tilingDataPtr->baseParams.set_accumKVSeqFlag(1);
-    } else {
-        tilingDataPtr->baseParams.set_actualSeqS1Dims(0);
-        tilingDataPtr->baseParams.set_actualSeqS2Dims(0);
-        tilingDataPtr->baseParams.set_accumQSeqFlag(0);
-        tilingDataPtr->baseParams.set_accumKVSeqFlag(0);
-    }
+    tilingDataPtr->baseParams.set_actualSeqS1Dims(0);
+    tilingDataPtr->baseParams.set_actualSeqS2Dims(0);
+    tilingDataPtr->baseParams.set_accumQSeqFlag(0);
+    tilingDataPtr->baseParams.set_accumKVSeqFlag(0);
     tilingDataPtr->baseParams.set_scaleValue(scaleValue);
     tilingDataPtr->baseParams.set_usedCoreNum(1);
     tilingDataPtr->baseParams.set_outputLayout(layoutCode);
     tilingDataPtr->baseParams.set_batchContinuous(1);
     tilingDataPtr->baseParams.set_softmaxLseFlag(static_cast<uint32_t>(softmaxLseFlag));
-    tilingDataPtr->baseParams.set_needInit(0);
+    tilingDataPtr->baseParams.set_needInit(bwBench_ ? bwBenchRepeat_ : 0);
     tilingDataPtr->baseParams.set_slidingFlag(0);
     tilingDataPtr->baseParams.set_l2CacheOffFlag(1);
     tilingDataPtr->baseParams.set_isLegacyIfa(0);
     tilingDataPtr->baseParams.set_isEmptyBatchOverHalf(false);
     tilingDataPtr->pageAttenParams.set_blockSize(0);
     tilingDataPtr->pageAttenParams.set_maxBlockNumPerBatch(0);
-    uint32_t maskFlagField = (analyticMaskFlag ? 1 : 0) | (attenMaskTensorFlag ? 2 : 0);
-    tilingDataPtr->maskParams.set_attenMaskFlag(maskFlagField);
+    tilingDataPtr->maskParams.set_attenMaskFlag(attenMaskTensorFlag ? 1U : 0U);
     uint32_t attenMaskBatchStride = 0;
     uint32_t attenMaskStride = 0;
     if (attenMaskTensorFlag && attenMaskShapeOpt != nullptr) {
-        if (inputLayout == "TND") {
-            attenMaskBatchStride = 0;
-            attenMaskStride = S1;
-        } else if (sparseMode == 9) {
-            attenMaskBatchStride = (B > 1) ? (S1 * S1) : 0;
-            attenMaskStride = S1;
-        } else {
-            auto maskShape = attenMaskShapeOpt->GetStorageShape();
-            bool batched = B > 1 && maskShape.GetDim(0) == static_cast<int64_t>(B);
-            attenMaskBatchStride = batched ? (S1 * S2) : 0;
-            attenMaskStride = S2;
-        }
+        auto maskShape = attenMaskShapeOpt->GetStorageShape();
+        bool batched = B > 1 && maskShape.GetDim(0) == static_cast<int64_t>(B);
+        attenMaskBatchStride = batched ? (S1 * S2) : 0;
+        attenMaskStride = S2;
     }
     tilingDataPtr->maskParams.set_attenMaskBatchStride(attenMaskBatchStride);
     tilingDataPtr->maskParams.set_attenMaskStride(attenMaskStride);
-    tilingDataPtr->maskParams.set_preToken(static_cast<int32_t>(preTokens));
-    tilingDataPtr->maskParams.set_nextToken(static_cast<int32_t>(nextTokens));
     tilingDataPtr->maskParams.set_isRowInvalid(0);
     tilingDataPtr->maskParams.set_isExistRowInvalid(0);
-    tilingDataPtr->maskParams.set_sparseMode(static_cast<uint32_t>(sparseMode));
+    tilingDataPtr->maskParams.set_sparseMode(0);
 
     uint32_t nTileVOut = nTileV;
     uint32_t kTileVOut = kTileV;
@@ -475,22 +401,25 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
         if (kTileQKOut < ARCH31_CUBE_K) {
             kTileQKOut = ARCH31_CUBE_K;
         }
+        uint64_t l0aSizeB = 0;
         uint64_t l0bSizeB = 0;
         uint64_t l0cSizeB = 0;
         uint64_t ubSizeB = 0;
+        ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_A, l0aSizeB);
         ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_B, l0bSizeB);
         ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, l0cSizeB);
         ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSizeB);
-        OP_CHECK_IF(l0bSizeB == 0 || l0cSizeB == 0 || ubSizeB == 0,
-                    REPORT_PREDEFINED_ERR_MSG(
-                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                        (std::vector<const char*>{
-                            context_->GetNodeName(),
-                            (std::string("GetCoreMemSize returned 0 (l0b=") + std::to_string(l0bSizeB) +
-                             ", l0c=" + std::to_string(l0cSizeB) + ", ub=" + std::to_string(ubSizeB) + ")")
-                                .c_str()})),
+        OP_CHECK_IF(l0aSizeB == 0 || l0bSizeB == 0 || l0cSizeB == 0 || ubSizeB == 0,
+                    OPS_REPORT_VECTOR_INNER_ERR(
+                        context_->GetNodeName(),
+                        "Hp: GetCoreMemSize returned 0 (l0a=%llu l0b=%llu l0c=%llu ub=%llu); "
+                        "platform ini missing, refusing to derive tiling",
+                        static_cast<unsigned long long>(l0aSizeB), static_cast<unsigned long long>(l0bSizeB),
+                        static_cast<unsigned long long>(l0cSizeB), static_cast<unsigned long long>(ubSizeB)),
                     return ge::GRAPH_FAILED);
-        uint32_t nDealMaxB = static_cast<uint32_t>(l0bSizeB / (static_cast<uint64_t>(dTile) * ARCH31_FP16_BYTES));
+        // L0B 双 slot（K + V），每 slot 为 Bc*D*2
+        uint32_t nDealMaxB =
+            static_cast<uint32_t>(l0bSizeB / (2ULL * static_cast<uint64_t>(dTile) * ARCH31_FP16_BYTES));
         nDealMaxB = (nDealMaxB / ARCH31_CUBE_M) * ARCH31_CUBE_M;
         if (nDealMaxB > ARCH31_N_BASE_UB) {
             nDealMaxB = ARCH31_N_BASE_UB;
@@ -498,13 +427,21 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
         if (nDealMaxB < ARCH31_CUBE_M) {
             nDealMaxB = ARCH31_CUBE_M;
         }
+        OP_LOGD(context_->GetNodeName(), "[arch31][hp] Bc: L0B=%llu dTile=%u -> Bc=%u",
+                static_cast<unsigned long long>(l0bSizeB), dTile, nDealMaxB);
         nBaseOut = nDealMaxB;
         kTileVOut = nDealMaxB;
 
-        uint32_t mDealL0C = static_cast<uint32_t>(l0cSizeB / (static_cast<uint64_t>(dTile) * ARCH31_FP16_BYTES * 2ULL));
+        // L0C 分两份：Mm1(S, nDeal) + Mm2(O_tile, D)，按每行 (nDeal + D) 个 fp16 估算
+        uint32_t mDealL0C =
+            static_cast<uint32_t>(l0cSizeB / ((static_cast<uint64_t>(dTile) + nDealMaxB) * ARCH31_FP16_BYTES));
         mDealL0C = (mDealL0C / ARCH31_CUBE_M) * ARCH31_CUBE_M;
-        uint32_t mDealUB = Arch31UbMUpper(dTile, nDealMaxB);
-        uint32_t mDealB = std::min(mDealL0C, mDealUB);
+        uint32_t mDealUB = Arch31UbMUpper(ubSizeB, D, nDealMaxB, true, attenMaskTensorFlag, attenMaskIsFp16, hpPrefill);
+        // L0A 双 slot（Q + P），每 slot 为 Br*max(D,Bc)*2
+        uint32_t mDealL0A = static_cast<uint32_t>(
+            l0aSizeB / (2ULL * static_cast<uint64_t>(std::max<uint32_t>(dTile, nDealMaxB)) * ARCH31_FP16_BYTES));
+        mDealL0A = (mDealL0A / ARCH31_CUBE_M) * ARCH31_CUBE_M;
+        uint32_t mDealB = std::min(std::min(mDealL0C, mDealUB), mDealL0A);
         if (mDealB < ARCH31_CUBE_M) {
             mDealB = ARCH31_CUBE_M;
         }
@@ -513,38 +450,91 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
         if (mDealB > mNeedB) {
             mDealB = mNeedB;
         }
+        OP_LOGD(context_->GetNodeName(), "[arch31][hp] Br cand: L0C=%u UB=%u L0A=%u needB=%u -> Br=%u", mDealL0C,
+                mDealUB, mDealL0A, mNeedB, mDealB);
+
+        // L1 容量校验：按实际 buffer 分配公式回退 Bc / Br，避免片外搬运越界。
+        uint64_t l1SizeB = 0;
+        ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, l1SizeB);
+        OP_CHECK_IF(l1SizeB == 0,
+                    OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(),
+                                                "Hp: GetCoreMemSize(L1) returned 0; platform ini missing"),
+                    return ge::GRAPH_FAILED);
+        auto deriveMDeal = [&](uint32_t bc) -> uint32_t {
+            uint32_t mLC = static_cast<uint32_t>(l0cSizeB / ((static_cast<uint64_t>(dTile) + bc) * ARCH31_FP16_BYTES));
+            mLC = (mLC / ARCH31_CUBE_M) * ARCH31_CUBE_M;
+            uint32_t mUB = Arch31UbMUpper(ubSizeB, D, bc, true, attenMaskTensorFlag, attenMaskIsFp16, hpPrefill);
+            uint32_t mLA = static_cast<uint32_t>(
+                l0aSizeB / (2ULL * static_cast<uint64_t>(std::max<uint32_t>(dTile, bc)) * ARCH31_FP16_BYTES));
+            mLA = (mLA / ARCH31_CUBE_M) * ARCH31_CUBE_M;
+            uint32_t m = std::min(std::min(mLC, mUB), mLA);
+            if (m < ARCH31_CUBE_M) {
+                m = ARCH31_CUBE_M;
+            }
+            if (m > mNeedB) {
+                m = mNeedB;
+            }
+            return m;
+        };
+        uint64_t l1Need = Arch31HpL1Bytes(mDealB, nDealMaxB, dTile, 2U);
+        while (l1Need > l1SizeB && nDealMaxB > ARCH31_CUBE_M) {
+            nDealMaxB -= ARCH31_CUBE_M;
+            mDealB = deriveMDeal(nDealMaxB);
+            l1Need = Arch31HpL1Bytes(mDealB, nDealMaxB, dTile, 2U);
+        }
+        while (l1Need > l1SizeB && mDealB > ARCH31_CUBE_M) {
+            mDealB -= ARCH31_CUBE_M;
+            l1Need = Arch31HpL1Bytes(mDealB, nDealMaxB, dTile, 2U);
+        }
+        OP_CHECK_IF(
+            l1Need > l1SizeB,
+            OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "HP: L1 overflow br=%u bc=%u D=%u need=%llu > l1=%llu",
+                                        mDealB, nDealMaxB, dTile, static_cast<unsigned long long>(l1Need),
+                                        static_cast<unsigned long long>(l1SizeB)),
+            return ge::GRAPH_FAILED);
+        nBaseOut = nDealMaxB;
+        kTileVOut = nDealMaxB;
         mBaseDealOut = mDealB;
         mBase = mDealB;
         nBase = nDealMaxB;
 
-        OP_CHECK_IF(static_cast<uint64_t>(nDealMaxB) * dTile * ARCH31_FP16_BYTES > l0bSizeB,
-                    REPORT_PREDEFINED_ERR_MSG(
-                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                        (std::vector<const char*>{
-                            context_->GetNodeName(),
-                            (std::string("HP L0B overflow: nDeal=") + std::to_string(nDealMaxB) +
-                             ", D=" + std::to_string(dTile) +
-                             ", need=" + std::to_string(static_cast<uint64_t>(nDealMaxB) * dTile * ARCH31_FP16_BYTES) +
-                             " > l0b=" + std::to_string(l0bSizeB))
-                                .c_str()})),
+        OP_CHECK_IF(
+            2ULL * static_cast<uint64_t>(nDealMaxB) * dTile * ARCH31_FP16_BYTES > l0bSizeB,
+            OPS_REPORT_VECTOR_INNER_ERR(
+                context_->GetNodeName(), "HP: L0B overflow(2 slot) nDeal=%u D=%u need=%llu > l0b=%llu", nDealMaxB,
+                dTile,
+                static_cast<unsigned long long>(2ULL * static_cast<uint64_t>(nDealMaxB) * dTile * ARCH31_FP16_BYTES),
+                static_cast<unsigned long long>(l0bSizeB)),
+            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            2ULL * static_cast<uint64_t>(mDealB) * std::max<uint32_t>(dTile, nDealMaxB) * ARCH31_FP16_BYTES > l0aSizeB,
+            OPS_REPORT_VECTOR_INNER_ERR(
+                context_->GetNodeName(), "HP: L0A overflow(2 slot) mDeal=%u D=%u nDeal=%u need=%llu > l0a=%llu", mDealB,
+                dTile, nDealMaxB,
+                static_cast<unsigned long long>(2ULL * static_cast<uint64_t>(mDealB) *
+                                                std::max<uint32_t>(dTile, nDealMaxB) * ARCH31_FP16_BYTES),
+                static_cast<unsigned long long>(l0aSizeB)),
+            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(static_cast<uint64_t>(mDealB) * (nDealMaxB + dTile) * ARCH31_FP16_BYTES > l0cSizeB,
+                    OPS_REPORT_VECTOR_INNER_ERR(
+                        context_->GetNodeName(), "HP: L0C overflow(S+O) mDeal=%u nDeal=%u D=%u need=%llu > l0c=%llu",
+                        mDealB, nDealMaxB, dTile,
+                        static_cast<unsigned long long>(static_cast<uint64_t>(mDealB) * (nDealMaxB + dTile) *
+                                                        ARCH31_FP16_BYTES),
+                        static_cast<unsigned long long>(l0cSizeB)),
                     return ge::GRAPH_FAILED);
-        OP_CHECK_IF(static_cast<uint64_t>(2) * mDealB * dTile * ARCH31_FP16_BYTES * 2ULL > l0cSizeB,
-                    REPORT_PREDEFINED_ERR_MSG(
-                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                        (std::vector<const char*>{
-                            context_->GetNodeName(),
-                            (std::string("HP L0C overflow (pingpong): mDeal=") + std::to_string(mDealB) +
-                             ", D=" + std::to_string(dTile) + ", need=" +
-                             std::to_string(static_cast<uint64_t>(2) * mDealB * dTile * ARCH31_FP16_BYTES * 2ULL) +
-                             " > l0c=" + std::to_string(l0cSizeB))
-                                .c_str()})),
-                    return ge::GRAPH_FAILED);
-        OP_LOGI(context_->GetNodeName(),
-                "HP: code=%u prefill=%d D=%u l0b=%llu l0c=%llu ub=%llu "
-                "-> mDeal=%u nDeal=%u kQK=%u kV=%u",
-                hpCode, static_cast<int32_t>(hpPrefill), dTile, static_cast<unsigned long long>(l0bSizeB),
-                static_cast<unsigned long long>(l0cSizeB), static_cast<unsigned long long>(ubSizeB), mBaseDealOut,
-                nBaseOut, kTileQKOut, kTileVOut);
+        OP_LOGD(context_->GetNodeName(), "[arch31][hp] L1: need=%llu cap=%llu qSlots=2",
+                static_cast<unsigned long long>(l1Need), static_cast<unsigned long long>(l1SizeB));
+        OP_LOGD(context_->GetNodeName(),
+                "[arch31][hp][final] path=%u prefill=%d D=%u Br=%u Bc=%u kQK=%u kV=%u "
+                "L0A=%llu L0B=%llu L0C=%llu UB=%llu",
+                hpCode, static_cast<int32_t>(hpPrefill), dTile, mBaseDealOut, nBaseOut, kTileQKOut, kTileVOut,
+                static_cast<unsigned long long>(l0aSizeB), static_cast<unsigned long long>(l0bSizeB),
+                static_cast<unsigned long long>(l0cSizeB), static_cast<unsigned long long>(ubSizeB));
+    } else {
+        OP_LOGD(context_->GetNodeName(),
+                "[arch31][legacy][final] D=%u needSplitD=%d dTile=%u Br=%u Bc=%u kQK=%u nTileV=%u kTileV=%u", D,
+                static_cast<int32_t>(needSplitD), dTile, mBaseDealOut, nBaseOut, kTileQKOut, nTileVOut, kTileVOut);
     }
     tilingDataPtr->innerSplitParams.set_mBaseSize(mBase);
     tilingDataPtr->innerSplitParams.set_s2BaseSize(nBaseOut);
@@ -555,31 +545,9 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
     tilingDataPtr->innerSplitParams.set_needSplitD(needSplitD ? 1 : 0);
     tilingDataPtr->innerSplitParams.set_kTileV(kTileVOut);
 
+    // arch31 全路径（HP prefill/decode、legacy）的 S/P/PV 均在 L1/UB，GM 中间 workspace 恒为 0。
     uint64_t mm1ResSize = 0;
     uint64_t mm2ResSize = 0;
-    if (hpPrefill) {
-        mm1ResSize = static_cast<uint64_t>(B) * H * S1 * Arch31S2StridePad(S2) * 2;
-        mm2ResSize = static_cast<uint64_t>(B) * H * S1 * D * 2;
-    } else if (inputLayout == "TND") {
-        uint64_t sumS1S2 = 0;
-        uint64_t sumS1 = 0;
-        AccumulateTndSums(seqQVals, seqQNum, seqKvVals, sumS1S2, sumS1);
-        mm1ResSize = static_cast<uint64_t>(H) * sumS1S2;
-        mm2ResSize = static_cast<uint64_t>(H) * sumS1 * D;
-        if (mm1ResSize > ARCH31_TND_WS_INT32_MAX || mm2ResSize > ARCH31_TND_WS_INT32_MAX) {
-            REPORT_PREDEFINED_ERR_MSG(
-                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                (std::vector<const char*>{
-                    context_->GetNodeName(),
-                    (std::string("arch31 TND workspace element count overflow: mm1ResSize=") +
-                     std::to_string(mm1ResSize) + ", mm2ResSize=" + std::to_string(mm2ResSize) + " exceeds INT32_MAX")
-                        .c_str()}));
-            return ge::GRAPH_FAILED;
-        }
-    } else {
-        mm1ResSize = static_cast<uint64_t>(B) * H * S1 * Arch31S2StridePad(S2);
-        mm2ResSize = static_cast<uint64_t>(B) * H * S1 * D;
-    }
     tilingDataPtr->workspaceParams.set_mm1ResSize(static_cast<uint32_t>(mm1ResSize));
     tilingDataPtr->workspaceParams.set_mm2ResSize(static_cast<uint32_t>(mm2ResSize));
     tilingDataPtr->workspaceParams.set_fdAccumOutSize(0);
@@ -595,7 +563,8 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
     }
 
     tilingDataPtr->fdParams.set_numOfFdHead(0);
-    tilingDataPtr->fdParams.set_reserved(hpCode);
+    // GQA head-pack 仅在 decode（S1==1、D 不切）启用；prefill 始终按 head 展开。
+    tilingDataPtr->fdParams.set_reserved(bwBench_ ? FIA_ARCH31_BW_BENCH_MAGIC : hpCode);
     tilingDataPtr->fdParams.set_gS1BaseSizeOfFd(0);
     tilingDataPtr->fdParams.set_usedVecNumOfFd(0);
     uint32_t* fdBN2IdxOfFdHead = tilingDataPtr->fdParams.get_bN2IdxOfFdHead();
@@ -636,19 +605,13 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
     // 8. 成员对象序列化回写 context
     auto rawTilingData = context_->GetRawTilingData();
     OP_CHECK_IF(rawTilingData == nullptr,
-                REPORT_PREDEFINED_ERR_MSG(
-                    "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{context_->GetNodeName(), "GetRawTilingData returned nullptr"})),
+                OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "RawTilingData got from GE context is nullptr."),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(rawTilingData->GetCapacity() < tilingData_.GetDataSize(),
-                REPORT_PREDEFINED_ERR_MSG(
-                    "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{
-                        context_->GetNodeName(),
-                        (std::string("RawTilingData capacity ") + std::to_string(rawTilingData->GetCapacity()) +
-                         " < tiling data size " + std::to_string(tilingData_.GetDataSize()))
-                            .c_str()})),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        rawTilingData->GetCapacity() < tilingData_.GetDataSize(),
+        OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "RawTilingData capacity %zu < tiling data size %zu",
+                                    static_cast<size_t>(rawTilingData->GetCapacity()), tilingData_.GetDataSize()),
+        return ge::GRAPH_FAILED);
     tilingData_.SaveToBuffer(rawTilingData->GetData(), rawTilingData->GetCapacity());
     rawTilingData->SetDataSize(tilingData_.GetDataSize());
 
@@ -657,15 +620,22 @@ ge::graphStatus FiaTilingNonQuantArch31::DoTiling()
 
 ge::graphStatus FiaTilingNonQuantArch31::CalcTilingParams(uint32_t& mBase, uint32_t& nBase, uint32_t& dInner,
                                                           bool& needSplitD, uint32_t& dTile, uint32_t& kTileQK,
-                                                          uint32_t& nTileV, uint32_t& mBaseDeal, uint32_t& kTileV)
+                                                          uint32_t& nTileV, uint32_t& mBaseDeal, uint32_t& kTileV,
+                                                          bool hasMask, bool maskIsFp16)
 {
     auto platformInfoPtr = context_->GetPlatformInfo();
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
 
     uint64_t l0bSize = 0;
     uint64_t l0cSize = 0;
+    uint64_t ubSize = 0;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_B, l0bSize);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, l0cSize);
+    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
+    OP_CHECK_IF(ubSize == 0,
+                OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(),
+                                            "CalcTilingParams: GetCoreMemSize(UB) returned 0; platform ini missing"),
+                return ge::GRAPH_FAILED);
 
     auto queryShape = context_->GetInputShape(0)->GetStorageShape();
     auto keyShape = context_->GetInputShape(1)->GetStorageShape();
@@ -689,49 +659,28 @@ ge::graphStatus FiaTilingNonQuantArch31::CalcTilingParams(uint32_t& mBase, uint3
         }
     }
     Arch31Dims dims2;
-    const int64_t* seqQVals2 = nullptr;
-    const int64_t* seqKvVals2 = nullptr;
-    uint32_t seqQNum2 = 0;
-    uint32_t seqKvNum2 = 0;
-    if (layoutStr2 == "TND" && !LoadTndSeqPtrs(context_, seqQVals2, seqQNum2, seqKvVals2, seqKvNum2)) {
-        OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "actual_seq_lengths/actual_seq_lengths_kv");
-        return ge::GRAPH_FAILED;
-    }
-    if (!ParseLayoutDimsArch31(queryShape, keyShape, valueShape, layoutStr2, headsAttr2, kvHeadsAttr2, dims2, seqQVals2,
-                               seqQNum2, seqKvVals2, seqKvNum2)) {
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{context_->GetNodeName(),
-                                      (std::string("CalcTilingParams: layout ") + layoutStr2 +
-                                       " shape parse failed: query dimNum=" + std::to_string(queryShape.GetDimNum()) +
-                                       ", key dimNum=" + std::to_string(keyShape.GetDimNum()) +
-                                       ", value dimNum=" + std::to_string(valueShape.GetDimNum()))
-                                          .c_str()}));
+    if (!ParseLayoutDimsArch31(queryShape, keyShape, valueShape, layoutStr2, headsAttr2, kvHeadsAttr2, dims2)) {
+        OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "CalcTilingParams: layout=%s shape parse failed",
+                                    layoutStr2.c_str());
         return ge::GRAPH_FAILED;
     }
     uint32_t D = dims2.dQ;
     if (D == 0) {
-        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                  (std::vector<const char*>{context_->GetNodeName(), "CalcTilingParams: D is 0"}));
+        OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "D is 0");
         return ge::GRAPH_FAILED;
     }
-    uint64_t l0cPingPongUnsplit = static_cast<uint64_t>(D) * ARCH31_FP16_BYTES * 2;
-    uint32_t mUnsplitL0CCap = static_cast<uint32_t>(l0cSize / l0cPingPongUnsplit);
-    bool isUnsplitCritical = (static_cast<uint64_t>(mUnsplitL0CCap) * l0cPingPongUnsplit == l0cSize);
-    uint32_t mUnsplitL0CSafe = (D >= 512 && isUnsplitCritical) ? (mUnsplitL0CCap / 2) : mUnsplitL0CCap;
+    // L0C 为 fp16（2B/元素）单区域，不做 pingpong：每行 dTile 个元素。
+    uint64_t l0cPerRowUnsplit = static_cast<uint64_t>(D) * ARCH31_FP16_BYTES;
+    uint32_t mUnsplitL0CSafe = static_cast<uint32_t>(l0cSize / l0cPerRowUnsplit);
     if (mUnsplitL0CSafe == 0) {
         mUnsplitL0CSafe = 1;
     }
 
     uint32_t dTileHalf = D / 2;
-    uint32_t mSplitL0CCap = 0;
-    bool isSplitCritical = false;
     uint32_t mSplitL0CSafe = 0;
     if (dTileHalf > 0) {
-        uint64_t l0cPingPongSplit = static_cast<uint64_t>(dTileHalf) * ARCH31_FP16_BYTES * 2;
-        mSplitL0CCap = static_cast<uint32_t>(l0cSize / l0cPingPongSplit);
-        isSplitCritical = (static_cast<uint64_t>(mSplitL0CCap) * l0cPingPongSplit == l0cSize);
-        mSplitL0CSafe = (D >= 512 && isSplitCritical) ? (mSplitL0CCap / 2) : mSplitL0CCap;
+        uint64_t l0cPerRowSplit = static_cast<uint64_t>(dTileHalf) * ARCH31_FP16_BYTES;
+        mSplitL0CSafe = static_cast<uint32_t>(l0cSize / l0cPerRowSplit);
         if (mSplitL0CSafe == 0) {
             mSplitL0CSafe = 1;
         }
@@ -743,7 +692,9 @@ ge::graphStatus FiaTilingNonQuantArch31::CalcTilingParams(uint32_t& mBase, uint3
         nDealMaxSplit = static_cast<uint32_t>(l0bSize / (static_cast<uint64_t>(dTileHalf) * ARCH31_FP16_BYTES * 2)) * 2;
     }
 
-    auto ubMUpper = [&](uint32_t nDealMax) -> uint32_t { return Arch31UbMUpper(D, nDealMax); };
+    auto ubMUpper = [&](uint32_t nDealMax) -> uint32_t {
+        return Arch31UbMUpper(ubSize, D, nDealMax, false, hasMask, maskIsFp16, false);
+    };
     uint32_t mUBcapUnsplit = ubMUpper(nDealMaxUnsplit);
     uint32_t mUBcapSplit = ubMUpper(nDealMaxSplit);
     if (mUBcapUnsplit == 0) {
@@ -767,9 +718,7 @@ ge::graphStatus FiaTilingNonQuantArch31::CalcTilingParams(uint32_t& mBase, uint3
     nTileV = dTile;
     uint32_t nDealMax = needSplitD ? nDealMaxSplit : nDealMaxUnsplit;
     if (nTileV == 0) {
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{context_->GetNodeName(), "CalcTilingParams: nTileV is 0, cannot derive kTileV"}));
+        OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "nTileV is 0, cannot derive kTileV");
         return ge::GRAPH_FAILED;
     }
     uint64_t kTileVRaw = l0bSize / (static_cast<uint64_t>(nTileV) * ARCH31_FP16_BYTES * 2);
@@ -790,110 +739,29 @@ ge::graphStatus FiaTilingNonQuantArch31::CalcTilingParams(uint32_t& mBase, uint3
     mBase = mBaseDeal;
     dInner = D;
 
+    OP_LOGD(context_->GetNodeName(),
+            "[arch31][calc] D=%u L0B=%llu L0C=%llu -> needSplitD=%d dTile=%u Br0=%u Bc0=%u kQK=%u nTileV=%u kTileV=%u",
+            D, static_cast<unsigned long long>(l0bSize), static_cast<unsigned long long>(l0cSize),
+            static_cast<int32_t>(needSplitD), dTile, mBaseDeal, nBase, kTileQK, nTileV, kTileV);
     return ge::GRAPH_SUCCESS;
 }
 
-uint64_t FiaTilingNonQuantArch31::CalcTilingKey(uint32_t sparseMode, uint32_t layout, bool attenMaskTensorFlag,
-                                                uint32_t hpCode)
+uint64_t FiaTilingNonQuantArch31::CalcTilingKey(uint32_t layout, uint32_t path) const
 {
-    // 19 位编码（前缀首位=6）：
-    //  [18]    = arch flag (6) -> FIA_ARCH31_FLAG_TILING
-    //  [17]    = Q type (FP16=0)
-    //  [16]    = KV type (FP16=0)
-    //  [15]    = OUT type (FP16=0)
-    //  [14-13] = layout (BNSD=00, BSND=01, BSH=10, TND=11)
-    //  [12]    = reserved
-    //  [11-8]  = smBits
-    //  [7-0]   = reserved
-    uint32_t smBits = (sparseMode == 1 || (attenMaskTensorFlag && sparseMode != 9)) ? 1 : sparseMode;
-    uint64_t key = FIA_ARCH31_FLAG_TILING;
-    key |= static_cast<uint64_t>(layout & 0x3) << 13;
-    key |= static_cast<uint64_t>(smBits & 0xF) << 8;
-    key |= static_cast<uint64_t>(hpCode & 0xFFU);
-    return key;
+    // 编码定义见 op_kernel/arch31/fia_tiling_key_arch31.h，host/kernel 共用同一套规则。
+    // 是否有 tensor mask / headDim 等运行期信息不进 key，统一写入 tilingData。
+    return FiaArch31Key(layout, path, ARCH31_DTIER_DYNAMIC);
 }
 
 ge::graphStatus FiaTilingNonQuantArch31::CalcWorkspaceSize(uint64_t& workspaceSize, uint32_t mBase, uint32_t nBase,
-                                                           uint32_t dInner)
+                                                           uint32_t dInner, bool isHp)
 {
     (void)mBase;
     (void)nBase;
     (void)dInner;
-    auto queryShape = context_->GetInputShape(0)->GetStorageShape();
-    auto keyShape = context_->GetInputShape(1)->GetStorageShape();
-    auto valueShape = context_->GetInputShape(2)->GetStorageShape();
-    std::string layoutStr3 = "BNSD";
-    uint32_t headsAttr3 = 0;
-    uint32_t kvHeadsAttr3 = 0;
-    auto attrs3 = context_->GetAttrs();
-    if (attrs3 != nullptr) {
-        auto layoutPtr = attrs3->GetStr(ATTR_INPUT_LAYOUT_INDEX);
-        if (layoutPtr != nullptr) {
-            layoutStr3 = std::string(layoutPtr);
-        }
-        auto headsPtr = attrs3->GetAttrPointer<int32_t>(ATTR_N_INDEX);
-        if (headsPtr != nullptr) {
-            headsAttr3 = static_cast<uint32_t>(*headsPtr);
-        }
-        auto kvHeadsPtr = attrs3->GetAttrPointer<int32_t>(ATTR_NUM_KV_HEADS_INDEX);
-        if (kvHeadsPtr != nullptr) {
-            kvHeadsAttr3 = static_cast<uint32_t>(*kvHeadsPtr);
-        }
-    }
-    Arch31Dims dims3;
-    const int64_t* seqQVals3 = nullptr;
-    const int64_t* seqKvVals3 = nullptr;
-    uint32_t seqQNum3 = 0;
-    uint32_t seqKvNum3 = 0;
-    if (layoutStr3 == "TND" && !LoadTndSeqPtrs(context_, seqQVals3, seqQNum3, seqKvVals3, seqKvNum3)) {
-        OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "actual_seq_lengths/actual_seq_lengths_kv");
-        return ge::GRAPH_FAILED;
-    }
-    if (!ParseLayoutDimsArch31(queryShape, keyShape, valueShape, layoutStr3, headsAttr3, kvHeadsAttr3, dims3, seqQVals3,
-                               seqQNum3, seqKvVals3, seqKvNum3)) {
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{context_->GetNodeName(),
-                                      (std::string("CalcWorkspaceSize: layout ") + layoutStr3 +
-                                       " shape parse failed: query dimNum=" + std::to_string(queryShape.GetDimNum()) +
-                                       ", key dimNum=" + std::to_string(keyShape.GetDimNum()) +
-                                       ", value dimNum=" + std::to_string(valueShape.GetDimNum()))
-                                          .c_str()}));
-        return ge::GRAPH_FAILED;
-    }
-    uint32_t B = dims3.b;
-    uint32_t H = dims3.heads;
-    uint32_t S1 = dims3.s1;
-    uint32_t D = dims3.dQ;
-    uint32_t S2 = dims3.s2;
-    bool hpPrefillParityWs = false;
-    do {
-        if (layoutStr3 != "BNSD" || B != 1 || H != 8 || S1 != 64 || (S2 != 2048 && S2 != 576)) {
-            break;
-        }
-        if (dims3.kvHeads != 2) {
-            break;
-        }
-        hpPrefillParityWs = true;
-    } while (false);
-    uint64_t mm1ResSize = 0;
-    uint64_t softmaxPFp16Size = 0;
-    uint64_t mm2ResSize = 0;
-    if (layoutStr3 == "TND") {
-        uint64_t sumS1S2 = 0;
-        uint64_t sumS1 = 0;
-        AccumulateTndSums(seqQVals3, seqQNum3, seqKvVals3, sumS1S2, sumS1);
-        mm1ResSize = static_cast<uint64_t>(H) * sumS1S2 * ARCH31_FP16_BYTES;
-        softmaxPFp16Size = mm1ResSize;
-        mm2ResSize = static_cast<uint64_t>(H) * sumS1 * D * ARCH31_FP16_BYTES;
-    } else {
-        uint32_t parityMul = hpPrefillParityWs ? 2U : 1U;
-        mm1ResSize = static_cast<uint64_t>(B) * H * S1 * Arch31S2StridePad(S2) * ARCH31_FP16_BYTES * parityMul;
-        softmaxPFp16Size = mm1ResSize;
-        mm2ResSize = static_cast<uint64_t>(B) * H * S1 * D * ARCH31_FP16_BYTES * parityMul;
-    }
-    workspaceSize = mm1ResSize + softmaxPFp16Size + mm2ResSize;
-    workspaceSize = (workspaceSize + 31) & ~31ULL;
+    (void)isHp;
+    // arch31 各路径的 S/P/PV 均在 L1/UB，GM workspace 恒为 0（legacy 已由 GM 中间缓存改为 L0C->UB）。
+    workspaceSize = 0;
     return ge::GRAPH_SUCCESS;
 }
 

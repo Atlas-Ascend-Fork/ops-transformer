@@ -19,6 +19,7 @@
 #include "exe_graph/runtime/tiling_context.h"
 #include "tiling/platform/platform_ascendc.h"
 #include "../fused_infer_attention_score_tiling.h"
+#include "../../op_kernel/arch31/fia_tiling_key_arch31.h"
 
 namespace optiling {
 class FiaTilingNonQuantArch31 {
@@ -33,11 +34,14 @@ public:
 private:
     ge::graphStatus CalcTilingParams(uint32_t& mBase, uint32_t& nBase, uint32_t& dInner, bool& needSplitD,
                                      uint32_t& dTile, uint32_t& kTileQK, uint32_t& nTileV, uint32_t& mBaseDeal,
-                                     uint32_t& kTileV);
-    uint64_t CalcTilingKey(uint32_t sparseMode, uint32_t layout, bool attenMaskTensorFlag, uint32_t hpCode);
-    ge::graphStatus CalcWorkspaceSize(uint64_t& workspaceSize, uint32_t mBase, uint32_t nBase, uint32_t dInner);
+                                     uint32_t& kTileV, bool hasMask, bool maskIsFp16);
+    uint64_t CalcTilingKey(uint32_t layout, uint32_t path) const;
+    ge::graphStatus CalcWorkspaceSize(uint64_t& workspaceSize, uint32_t mBase, uint32_t nBase, uint32_t dInner,
+                                      bool hpPrefill);
     gert::TilingContext* context_;
     FusedInferAttentionScoreTilingData tilingData_;
+    bool bwBench_ = false;
+    uint32_t bwBenchRepeat_ = 1;
 };
 } // namespace optiling
 
