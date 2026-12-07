@@ -93,6 +93,7 @@
 |[moe_init_routing_grad](../../moe/moe_init_routing_v2_grad/docs/torchapi_moe_init_routing_grad.md)|`moe_init_routing`的反向接口，封装aclnnMoeInitRoutingV2Grad。|默认支持确定性计算|默认支持确定性计算|
 |[moe_re_routing](../../moe/moe_re_routing_v2/docs/torchapi_moe_re_routing.md)|MoE网络中，进行AlltoAll操作从其他卡上拿到需要算的token后，将token按照专家顺序重新排列。支持对topkWeight重排。|默认支持确定性计算|默认支持确定性计算|
 |[moe_token_permute](../../moe/moe_token_permute/docs/torchapi_moe_token_permute.md)|根据专家索引扩展并排序token。|-|默认支持确定性计算|
+|[moonep](../../mc2/moonep/docs/torchapi_moonep.md)|面向EP（Expert Parallelism）的动态冗余专家算子库，提供dispatch/prefetch_weight/combine/reduce_grad四个接口，实现专家并行下的token负载均衡与权重/梯度归并。|-|默认支持确定性计算|
 |[msa_index_score](../../attention/msa_index_score/docs/torchapi_msa_index_score.md)|计算 MSA Index Branch 的 block score，对每个 query token 与 KV sparse block 做 matmul+maxpool 得到重要性分数。|默认支持确定性计算|默认支持确定性计算|
 |[msa_index_score_v2](../../attention/msa_index_score/docs/torchapi_msa_index_score_v2.md)|兼容 msa_index_score，支持指定 layout_query 与 pool_block_size。|默认支持确定性计算|默认支持确定性计算|
 |[pool_key_indexer](../../attention/pool_key_indexer/docs/torchapi_pool_key_indexer.md)|将多个连续token打包成一个pool（池），以pool为单位计算注意力相关性分数并选取top-k位置，从而在保持稀疏注意力优势的同时减少索引开销。|默认支持确定性计算|默认支持确定性计算|

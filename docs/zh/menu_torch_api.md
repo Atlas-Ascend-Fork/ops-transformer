@@ -61,6 +61,7 @@
 - [moe_init_routing_grad](../../moe/moe_init_routing_v2_grad/docs/torchapi_moe_init_routing_grad.md)
 - [moe_re_routing](../../moe/moe_re_routing_v2/docs/torchapi_moe_re_routing.md)
 - [moe_token_permute](../../moe/moe_token_permute/docs/torchapi_moe_token_permute.md)
+- [moonep](../../mc2/moonep/docs/torchapi_moonep.md)
 - [msa_index_score](../../attention/msa_index_score/docs/torchapi_msa_index_score.md)
 - [msa_index_score_v2](../../attention/msa_index_score/docs/torchapi_msa_index_score_v2.md)
 - [pool_key_indexer](../../attention/pool_key_indexer/docs/torchapi_pool_key_indexer.md)
