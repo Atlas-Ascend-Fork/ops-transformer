@@ -557,9 +557,12 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
                 <td>C does not meet the requirement of being greater than 0, less than 100000, and divisible by 128.</td>
             </tr>
             <tr>
-                <td>ACLNN_ERR_INNER_NULLPTR</td>
-                <td>561103</td>
+                <td rowspan="2">ACLNN_ERR_INNER_NULLPTR</td>
+                <td rowspan="2">561103</td>
                 <td>sk_iter_count is not equal to 20.</td>
+            </tr>
+            <tr>
+                <td>hcEps does not meet the requirement of being finite and greater than 0.</td>
             </tr>
         </tbody>
     </table>
@@ -621,21 +624,21 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
 
 - **Specification constraints**
 
+  - C: Greater than 0, less than 100000, and divisible by 128.
+  - sk_iter_count: Currently, only 20 Sinkhorn iterations are supported.
+  - The value range of the input phi is recommended to be within $\pm \frac{1}{\sqrt{nc}}$, and hcEps is recommended to be 1e-6. Within this range, better numerical stability is achieved.
+  - hPre, hcBeforeNorm, invRms, sumOut, and normOut must maintain the correct forward derivation relationship with the forward parameters x, phi, alpha, bias, and hcEps to obtain correct backward results and stable numerical output.
+
   <!-- npu="950" id11 -->
-  - N (for Ascend 950PR&950DT products): The N dimension supports values greater than 0 and no more than 8.
+  - <term>Ascend 950PR&950DT products</term>:
+    - The N dimension supports values greater than 0 and no more than 8.
+    - hcEps must be finite and greater than 0.
   <!-- end id11 -->
 
   <!-- npu="A3,910b" id12 -->
-  - N (for <term>Atlas A2 products</term>, <term>Atlas A3 products</term>): The N dimension supports only 4.
+  - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
+    - The N dimension supports only 4.
   <!-- end id12 -->
-
-  - C: Greater than 0, less than 100000, and divisible by 128.
-  - sk_iter_count: Currently, only 20 Sinkhorn iterations are supported.
-  <!-- npu="950" id15 -->
-  - hcEps (for Ascend 950PR&950DT products): After conversion to FLOAT32, the value must be finite and greater than 0.
-  <!-- end id15 -->
-  - The value range of the input phi is recommended to be within $\pm \frac{1}{\sqrt{nc}}$, and hcEps is recommended to be 1e-6. Within this range, better numerical stability is achieved.
-  - hPre, hcBeforeNorm, invRms, sumOut, and normOut must maintain the correct forward derivation relationship with the forward parameters x, phi, alpha, bias, and hcEps to obtain correct backward results and stable numerical output.
 
 - **Data Type and Shape Constraints**
 
