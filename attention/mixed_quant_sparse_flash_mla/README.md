@@ -97,14 +97,14 @@
     <tr>
       <td>ori_block_table</td>
       <td>可选输入</td>
-      <td>表示PageAttention场景下ori_kv使用的block映射表。默认值为None。</td>
+      <td>表示PagedAttention场景下ori_kv使用的block映射表。默认值为None。</td>
       <td>INT32</td>
       <td>ND</td>
     </tr>
     <tr>
       <td>cmp_block_table</td>
       <td>可选输入</td>
-      <td>表示PageAttention场景下cmp_kv使用的block映射表。默认值为None。</td>
+      <td>表示PagedAttention场景下cmp_kv使用的block映射表。默认值为None。</td>
       <td>INT32</td>
       <td>ND</td>
     </tr>
@@ -174,14 +174,14 @@
     <tr>
       <td>sinks</td>
       <td>可选输入</td>
-      <td>表示各注意力头设置独立可学习虚拟偏移项，用于维持长文本推理时的稳定性。默认值为None。</td>
+      <td>表示各注意力头设置独立可学习虚拟偏移项，用于维持长文本推理时的稳定性。当前版本必传，默认值为None。</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>
     <tr>
       <td>metadata</td>
       <td>可选输入</td>
-      <td>表示MixedQuantSparseFlashMlaMetadata生成的分核信息。默认值为None。</td>
+      <td>表示MixedQuantSparseFlashMlaMetadata生成的分核信息。当前版本必传，由MixedQuantSparseFlashMlaMetadata算子使用相同输入属性生成，默认值为None。</td>
       <td>INT32</td>
       <td>ND</td>
     </tr>
@@ -346,7 +346,7 @@
   - `q`的shape需要为[b, q_s, q_n, q_d]。
   - `cmp_sparse_indices`的shape需要为[b, q_s, kv_n, ori_kv_k]。
   - `cmp_sparse_indices`的shape需要为[b, q_s, kv_n, cmp_kv_k]。
-- PageAttention场景下，功能使用限制如下：
+- PagedAttention场景下，功能使用限制如下：
   - `ori_kv`和`cmp_kv`的shape分别为[ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d]和[cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d]，其中ori_kv_block_nums和cmp_kv_block_nums为PagedAttention场景下的block数量，ori_kv_block_size和cmp_kv_block_size为一个block的token数，取值为1到1024。
   - `ori_block_table`和`cmp_block_table`的shape为2维，其中第一维长度为b，第二维长度不小于所有batch中最大的ori_kv_s和cmp_kv_s对应的block数量，即ori_kv_s_max / ori_kv_block_size和cmp_kv_s_max / cmp_kv_block_size向上取整。
 - `metadata`为算子实际需要使用的分核结果，目前该参数必传，shape为(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)。

@@ -192,8 +192,8 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
 | cmp_mask_mode | int | 可选 | 表示q和cmp_kv计算的mask模式。0：No mask；3：rightDownCausal模式。默认值为None | int32 | - | - |
 | ori_win_left | int | 可选 | 表示q和ori_kv计算中q对历史token计算的数量，-1表示无穷大，即全部参与运算。默认值为None | int32 | - | - |
 | ori_win_right | int | 可选 | 表示q和ori_kv计算中q对未来token计算的数量，-1表示无穷大，即全部参与运算。默认值为None | int32 | - | - |
-| layout_q | string | 可选 | 表示输入q的布局格式，默认值为None | string | - | - |
-| layout_kv | string | 可选 | 表示输入ori_kv/cmp_kv的布局格式，默认值为None | string | - | - |
+| layout_q | string | 可选 | 表示输入q的布局格式。支持"BSND"、"TND"，默认值为None | string | - | - |
+| layout_kv | string | 可选 | 表示输入ori_kv/cmp_kv的布局格式。支持"BSND"、"TND"、"PA_BBND"，默认值为None | string | - | - |
 | has_ori_kv | bool | 可选 | 表示是否含有ori_kv。默认值为None | bool | - | - |
 | has_cmp_kv | bool | 可选 | 表示是否含有cmp_kv。默认值为None | bool | - | - |
 
@@ -207,8 +207,8 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
 | cmp_kv | tensor | 可选 | 压缩KV。quant_mode=1/2时使用fp8_e4m3；quant_mode=3时必须传入uint8 TQ4数据、kv_d=258。 | fp8_e4m3、uint8、int8 | ND | <ul><li>(b, cmp_kv_s, kv_n, kv_d)</li><li>(cmp_kv_t, kv_n, kv_d)</li><li>(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li></ul> |
 | ori_sparse_indices | tensor | 可选 | 表示原始KV topK索引，无效位置填-1 | int32 | ND | <ul><li>(q_t, kv_n, ori_kv_k)</li><li>(b, q_s, kv_n, ori_kv_k)</li></ul> |
 | cmp_sparse_indices | tensor | 可选 | 表示压缩KV topK索引，无效位置填-1；quant_mode=3时必须传入且cmp_kv_k仅支持512或1024。 | int32 | ND | <ul><li>(q_t, kv_n, cmp_kv_k)</li><li>(b, q_s, kv_n, cmp_kv_k)</li></ul> |
-| ori_block_table | tensor | 可选 | 表示Paged Attention场景下ori_kv使用的block映射表 | int32 | ND | <ul><li>(b, ceil(ori_kv_s_max/ori_kv_block_size))</li></ul> |
-| cmp_block_table | tensor | 可选 | 表示Paged Attention场景下cmp_kv使用的block映射表 | int32 | ND | <ul><li>(b, ceil(cmp_kv_s_max/cmp_kv_block_size))</li></ul> |
+| ori_block_table | tensor | 可选 | 表示PagedAttention场景下ori_kv使用的block映射表 | int32 | ND | <ul><li>(b, ceil(ori_kv_s_max/ori_kv_block_size))</li></ul> |
+| cmp_block_table | tensor | 可选 | 表示PagedAttention场景下cmp_kv使用的block映射表 | int32 | ND | <ul><li>(b, ceil(cmp_kv_s_max/cmp_kv_block_size))</li></ul> |
 | cu_seqlens_q | tensor | 可选 | 表示处理输入q变长序列的累积序列长度 | int32 | ND | <ul><li>(b+1,)</li></ul> |
 | cu_seqlens_ori_kv | tensor | 可选 | 表示处理输入ori_kv变长序列的累积序列长度 | int32 | ND | <ul><li>(b+1,)</li></ul> |
 | cu_seqlens_cmp_kv | tensor | 可选 | 表示处理输入cmp_kv变长序列的累积序列长度 | int32 | ND | <ul><li>(b+1,)</li></ul> |
@@ -218,8 +218,8 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
 | cmp_residual_kv | tensor | 可选 | 表示每batch中cmp_kv压缩后序列长度的余数。quant_mode=1/2时，当cmp_mask_mode=3且cmp_ratio!=1时必传；当cmp_mask_mode=0或cmp_ratio=1时不允许传入。quant_mode=3时不支持传入。 | int32 | ND | <ul><li>(b,)</li></ul> |
 | ori_topk_length | tensor | 可选 | 表示ori_sparse_indices实际参与计算的长度 | int32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul> |
 | cmp_topk_length | tensor | 可选 | 表示cmp_sparse_indices实际参与计算的长度 | int32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul> |
-| sinks | tensor | 可选 | 表示各注意力头设置独立可学习虚拟偏移项，用于维持长文本推理时的稳定性 | float32 | ND | <ul><li>(q_n,)</li></ul> |
-| metadata | tensor | 可选 | 表示mixed_quant_sparse_flash_mla_metadata生成的分核信息 | int32 | ND | <ul><li>(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</li></ul> |
+| sinks | tensor | 必选 | 表示各注意力头设置独立可学习虚拟偏移项，用于维持长文本推理时的稳定性。当前版本必传 | float32 | ND | <ul><li>(q_n,)</li></ul> |
+| metadata | tensor | 必选 | 表示mixed_quant_sparse_flash_mla_metadata生成的分核信息。当前版本必传，需使用相同输入属性的mixed_quant_sparse_flash_mla_metadata接口生成 | int32 | ND | <ul><li>(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</li></ul> |
 | rope_head_dim | int | 可选 | 表示rope头的维度。默认值为None | int32 | - | - |
 | softmax_scale | float | 可选 | 表示可显式设置缩放因子。默认值为None | float32 | - | - |
 | cmp_ratio | int | 可选 | 表示cmp_kv相对于压缩前KV长度的压缩倍率，可恢复cmp侧mask使用的压缩前KV长度。默认值为1，取值范围1-128。| int32 | - | - |
@@ -227,8 +227,8 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
 | cmp_mask_mode | int | 可选 | 表示q和cmp_kv计算的mask模式。0：No mask。3：rightDownCausal模式。默认值为0 | int32 | - | - |
 | ori_win_left | int | 可选 | 表示q和ori_kv计算中q对历史token计算的数量，-1表示无穷大，即全部参与运算。默认值为-1 | int32 | - | - |
 | ori_win_right | int | 可选 | 表示q和ori_kv计算中q对未来token计算的数量，-1表示无穷大，即全部参与运算。默认值为-1 | int32 | - | - |
-| layout_q | string | 可选 | 表示输入q的布局格式，默认值为BSND | string | - | - |
-| layout_kv | string | 可选 | 表示输入ori_kv/cmp_kv的布局格式，默认值为BSND | string | - | - |
+| layout_q | string | 可选 | 表示输入q的布局格式。支持"BSND"、"TND"，默认值为BSND | string | - | - |
+| layout_kv | string | 可选 | 表示输入ori_kv/cmp_kv的布局格式。支持"BSND"、"TND"、"PA_BBND"，默认值为BSND | string | - | - |
 | topk_value_mode | int | 可选 | 表示topK索引取值模式，默认值为1 | int32 | - | - |
 | return_softmax_lse | bool | 可选 | 表示是否返回softmax的lse结果。默认值为False | bool | - | - |
 | key_dtype | int | 可选 | 兼容参数，默认值为None。当前KV数据类型由quant_mode确定。 | int64 | - | - |
@@ -292,11 +292,9 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
 |      Mask参数组      | ori_mask_mode、cmp_mask_mode、ori_win_left、ori_win_right |
 |   SeqLens参数组   | cu_seqlens_q、cu_seqlens_ori_kv、cu_seqlens_cmp_kv、seqused_q、seqused_ori_kv、seqused_cmp_kv |
 |   稀疏压缩参数组    | cmp_ratio、cmp_residual_kv、ori_sparse_indices、cmp_sparse_indices、ori_topk_length、cmp_topk_length、topk_value_mode |
-| Paged Attention参数组 | ori_block_table、cmp_block_table |
+| PagedAttention参数组 | ori_block_table、cmp_block_table |
 |   Sinks参数组   | sinks |
 |   SoftmaxLse参数组   | return_softmax_lse、softmax_lse |
-
-### 基准信息说明
 
 ### 计算模式说明
 
@@ -886,7 +884,7 @@ metadata校验：
 
 #### PagedAttention参数组
 
-当layout_kv为PA_BBND时，开启Paged Attention。
+当layout_kv为PA_BBND时，开启PagedAttention。
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
         <col style="width: 147px">
@@ -1015,7 +1013,7 @@ metadata校验：
             <td>可选，默认值为false</td>
             <td rowspan="2">
                 <ul>
-                     <li>当return_softmax_lse为false时，输出shape为[1]的值为0的tensor</li>
+                     <li>当return_softmax_lse为false时，输出为shape为[0]的空tensor（仅作为占位，不承载有效数据）</li>
                     <li>当return_softmax_lse为true时，softmax_lse的shape与layout_q的关系如下：<ul><li>layout_q为BSND时，softmax_lse的shape为(b, kv_n, q_s, q_n/kv_n)</li><li>layout_q为TND时，softmax_lse的shape为(kv_n, q_t, q_n/kv_n)</li></ul></li>
                 </ul>
             </td>
@@ -1164,6 +1162,18 @@ import cann_ops_transformer
 torch_npu.npu.set_device(0)
 
 def scatter_to_pa(kv_bnsd, block_size, block_num, max_block_num_per_batch):
+    """将BSND布局的KV转换为PagedAttention（PA_BBND）布局。
+
+    参数：
+        kv_bnsd：BSND布局的KV，shape为(B, N2, S, D)。
+        block_size：每个block包含的token数。
+        block_num：全部batch的block总数。
+        max_block_num_per_batch：单个batch的最大block数。
+
+    返回：
+        kv_pa：PA_BBND布局的KV，shape为(block_num, block_size, N2, D)。
+        block_table：block映射表，shape为(B, max_block_num_per_batch)，元素为每个block在kv_pa中的物理block编号。
+    """
     B, N2, S, D = kv_bnsd.shape
     kv_expand = torch.zeros(B, N2, max_block_num_per_batch * block_size, D, dtype=kv_bnsd.dtype, device=kv_bnsd.device)
     kv_expand[:, :, :S, :] = kv_bnsd

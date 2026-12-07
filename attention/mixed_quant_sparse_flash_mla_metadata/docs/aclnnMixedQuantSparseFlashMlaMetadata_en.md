@@ -36,7 +36,7 @@
   <!-- end id11 -->
 
   **This operator is not recommended for standalone use. It is recommended to use it together with the aclnnMixedQuantSparseFlashMla operator to form a complete workflow.**
-    1. Accepts the input data shape information of the aclnnMixedQuantSparseFlashMla operator API, including batchSize, qSeqlen, kSeqlen, and mask. The input is divided into chunks, and the computing time is simulated to evenly allocate the chunks to available cores. This reduces the overall computing time of the aclnnMixedQuantSparseFlashMla operator and improves hardware utilization.
+    1. Accepts the input information of the aclnnMixedQuantSparseFlashMla operator API, including batchSize, maxSeqlenQ, maxSeqlenOriKv, maxSeqlenCmpKv, oriMaskMode, cmpMaskMode, and the shapes of input tensors. The input is divided into chunks, and the computing time is simulated to evenly allocate the chunks to available cores. This reduces the overall computing time of the aclnnMixedQuantSparseFlashMla operator and improves hardware utilization.
     2. After the allocation result is output, it is used as the input of the aclnnMixedQuantSparseFlashMla operator.
     3. The allocation result includes the start and end points of the basic block of each AIC core, and the FD task information of each AIV core. For details, see [Example](#example).
 
@@ -178,7 +178,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>cmpResidualKvOptional(aclTensor*)</td>
       <td>Input</td>
       <td>Indicates the remainder of the compressed Sequence Length of cmpKvOptional across different Batches. Used together with cmpRatio to compute the mask and load of the cmpKvOptional part.</td>
-      <td><ul><li>Supports empty tensor.</li><li>Must be passed in when cmpRatio is not 1 and mask is 3.</li><li>Shape is fixed to (B, ).</li></ul></td>
+      <td><ul><li>Supports empty tensor.</li><li>Must be passed in when cmpRatio is not 1 and cmpMaskMode is 3.</li><li>Shape is fixed to (B, ).</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1D</td>
@@ -248,7 +248,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>batchSize (int64_t)</td>
       <td>Input</td>
       <td>Indicates the number of batches.</td>
-      <td><ul><li>Supports non-negative values.</li><li>Recommended value is 0.</li></ul></td>
+      <td><ul><li>Supports non-negative values.</li><li>When sequsedQOptional, sequsedOriKvOptional, and sequsedCmpKvOptional are not passed and layoutQOptional is BSND, batchSize is used as the actual number of batches; in other scenarios, the number of batches is preferentially derived from the corresponding seqused parameter or cuSeqlens parameter, and batchSize does not take effect.</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -258,7 +258,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>maxSeqlenQ (int64_t)</td>
       <td>Input</td>
       <td>Indicates the maximum Sequence Length of q.</td>
-      <td><ul><li>Supports non-negative values.</li><li>Recommended value is 0.</li></ul></td>
+      <td><ul><li>Supports non-negative values.</li><li>Must be greater than 0 and equal to the size of the second axis of q when layoutQOptional is BSND.</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -268,7 +268,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>maxSeqlenOriKv (int64_t)</td>
       <td>Input</td>
       <td>Indicates the maximum Sequence Length of oriKvOptional.</td>
-      <td><ul><li>Supports non-negative values.</li><li>Recommended value is 0.</li></ul></td>
+      <td><ul><li>Supports non-negative values.</li><li>Must be greater than 0 and equal to the size of the second axis of oriKvOptional when hasOriKv is true and layoutKvOptional is BSND.</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -278,7 +278,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>maxSeqlenCmpKv (int64_t)</td>
       <td>Input</td>
       <td>Indicates the maximum Sequence Length of cmpKvOptional.</td>
-      <td><ul><li>Supports non-negative numbers.</li><li>Recommended value is 0.</li></ul></td>
+      <td><ul><li>Supports non-negative values.</li><li>Must be greater than 0 and equal to the size of the second axis of cmpKvOptional when hasCmpKv is true and layoutKvOptional is BSND.</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -288,7 +288,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>oriTopk (int64_t)</td>
       <td>Input</td>
       <td>Indicates the number of key sparse tokens filtered in oriKvOptional. 0 indicates a non-sparse scenario.</td>
-      <td>Recommended value is 0.</td>
+      <td><ul><li>Supports non-negative values when hasOriKv is true.</li><li>oriTopkLengthOptional must be passed in when oriTopk is not 0 and oriMaskMode is 0.</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -298,7 +298,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>cmpTopk (int64_t)</td>
       <td>Input</td>
       <td>Indicates the number of key sparse tokens filtered out from cmpKvOptional. 0 indicates a non-sparse scenario.</td>
-      <td>Recommended value is 0.</td>
+      <td><ul><li>Supports non-negative values when hasCmpKv is true.</li><li>cmpTopkLengthOptional must be passed in when cmpTopk is not 0 and cmpMaskMode is 0.</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -328,7 +328,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>oriMaskMode (int64_t)</td>
       <td>Input</td>
       <td>Indicates the mask mode for the computation of q and oriKvOptional.</td>
-      <td><ul><li>0: No Mask.</li><li>3: RightDownCausal mode.</li><li>4: sliding window mode.</li><li>Recommended value is 0.</li></ul></td>
+      <td><ul><li>0: No Mask.</li><li>3: RightDownCausal mode (lower-right vertex lower-triangular mask; oriWinLeft and oriWinRight do not take effect).</li><li>4: sliding window mode (the mask window size is controlled by oriWinLeft and oriWinRight).</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -338,7 +338,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>cmpMaskMode (int64_t)</td>
       <td>Input</td>
       <td>Indicates the mask mode of the computation between q and cmpKvOptional.</td>
-      <td><ul><li>0: No Mask.</li><li>3: RightDownCausal mode.</li><li>Recommended value is 0.</li></ul></td>
+      <td><ul><li>0: No Mask.</li><li>3: RightDownCausal mode (lower-right vertex lower-triangular mask).</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -809,8 +809,8 @@ aclnnStatus CreateArgs(const ArgScenario &scenario, ArgContext &context)
     context.layoutKvOptional = (char *)malloc(sizeof(char) * 16);
     CHECK_LOG_RET(context.layoutQOptional != nullptr, ACL_ERROR_FAILURE, "Create layoutQOptional failed");
     CHECK_LOG_RET(context.layoutKvOptional != nullptr, ACL_ERROR_FAILURE, "Create layoutKvOptional failed");
-    strcpy(context.layoutQOptional, "BSND");                // BSND,TND
-    strcpy(context.layoutKvOptional, "BSND");               // BSND,TND,PA_BBND
+    strcpy(context.layoutQOptional, "BSND");
+    strcpy(context.layoutKvOptional, "BSND");
     context.hasOriKv = true;
     context.hasCmpKv = true;
 
