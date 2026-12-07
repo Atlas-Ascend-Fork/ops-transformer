@@ -21,6 +21,7 @@
 #include "../../common/op_kernel/buffers_policy.h"
 #include "../../common/op_kernel/attn_buffer_manager.h"
 #include "../../common/op_kernel/attn_buffer.h"
+#include "../../../common/op_kernel/init_output.h"
 #include "kernel_operator_list_tensor_intf.h"
 #include "lib/matmul_intf.h"
 #include "lib/matrix/matmul/tiling.h"
@@ -126,7 +127,6 @@ public:
     __aicore__ inline void InitLocalBuffer(TPipe* pipe, ConstInfo& constInfo);
     // 初始化attentionOutGM
     __aicore__ inline void CleanOutput(__gm__ uint8_t* attentionOut, __gm__ uint8_t* softmaxLse, ConstInfo& constInfo);
-    __aicore__ inline void InitOutput(ConstInfo& constInfo, RunParamStr& runParam, int32_t sIdx, int32_t gS1Cur);
     __aicore__ inline void FreeEvent();
     __aicore__ inline void InitGlobalBuffer(__gm__ uint8_t* oriKV, __gm__ uint8_t* cmpKV,
                                             __gm__ uint8_t* oriSparseIndices, __gm__ uint8_t* cmpSparseIndices,
@@ -1805,30 +1805,26 @@ __aicore__ inline void MqsmlaCsaBlockVector<TEMPLATE_ARGS>::CopyOutAttentionOut(
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void MqsmlaCsaBlockVector<TEMPLATE_ARGS>::InitOutputSingleCore(ConstInfo& constInfo)
 {
-    uint32_t coreNum = GetBlockNum();
-    uint64_t totalOutputSize = 0;
-
-    // n2 = 1, n1 = gn2 = gSize
-    if (LAYOUT_T == MQSMLA_LAYOUT::BSND) {
-        totalOutputSize = constInfo.bSize * constInfo.gSize * constInfo.s1Size * constInfo.dSizeV;
-    } else if (LAYOUT_T == MQSMLA_LAYOUT::TND) {
-        totalOutputSize = constInfo.s1Size * constInfo.gSize * constInfo.dSizeV;
+    const uint32_t vecCoreNum = CV_RATIO * GetBlockNum();
+    const uint64_t totalQueryTokens = (LAYOUT_T == MQSMLA_LAYOUT::BSND) ?
+                                          static_cast<uint64_t>(constInfo.bSize) * constInfo.s1Size :
+                                          constInfo.s1Size;
+    const uint64_t totalLseSize = totalQueryTokens * constInfo.n2Size * constInfo.gSize;
+    if (vecCoreNum == 0 || totalLseSize == 0) {
+        return;
     }
 
-    if (coreNum != 0) {
-        uint64_t singleCoreSize = (totalOutputSize + (CV_RATIO * coreNum) - 1) / (CV_RATIO * coreNum);
-        uint64_t tailSize = totalOutputSize - constInfo.aivIdx * singleCoreSize;
-        if constexpr (IS_BATCH_CONSISTENCY) {
-            uint64_t start = constInfo.aivIdx * singleCoreSize;
-            tailSize = start < totalOutputSize ? totalOutputSize - start : 0;
-        }
-        uint64_t singleInitOutputSize = tailSize < singleCoreSize ? tailSize : singleCoreSize;
-        if (singleInitOutputSize > 0) {
-            matmul::InitOutput<OUTPUT_T>(this->attentionOutGm[constInfo.aivIdx * singleCoreSize], singleInitOutputSize,
-                                         0);
-        }
+    // CleanOutput uses temporary UB before GetKVPhyAddr and InitLocalBuffer.
+    constexpr uint32_t initOutputEventId = EVENT_ID0;
+    constexpr int64_t initBufferBytes = 32LL * 1024LL;
+    constexpr int64_t attentionOutUbOffset = 184LL * 1024LL;
+    constexpr int64_t lseUbOffset = attentionOutUbOffset + initBufferBytes;
+    AttentionCommon::InitOutput<OUTPUT_T, initOutputEventId, attentionOutUbOffset, initBufferBytes / sizeof(OUTPUT_T)>(
+        attentionOutGm, totalLseSize * constInfo.dSizeV, vecCoreNum, static_cast<OUTPUT_T>(0));
+    if (isSoftmaxLseGmValid_) {
+        AttentionCommon::InitOutput<float, initOutputEventId, lseUbOffset, initBufferBytes / sizeof(float)>(
+            softmaxLseGm_, totalLseSize, vecCoreNum, 0.0f);
     }
-    SyncAll();
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -1844,36 +1840,8 @@ __aicore__ inline void MqsmlaCsaBlockVector<TEMPLATE_ARGS>::CleanOutput(__gm__ u
                 softmaxLseGm_.SetGlobalBuffer((__gm__ float*)softmaxLse);
             }
         }
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void MqsmlaCsaBlockVector<TEMPLATE_ARGS>::InitOutput(ConstInfo& constInfo, RunParamStr& runParam,
-                                                                       int32_t sIdx, int32_t gS1Cur)
-{
-    if ASCEND_IS_AIV {
-        int64_t seqOffset = 0;
-        if constexpr (LAYOUT_T == MQSMLA_LAYOUT ::TND) {
-            seqOffset = cuSeqlensQGm.GetValue(sIdx);
-        } else {
-            seqOffset = sIdx * constInfo.s1Size;
-        }
-
-        int64_t outputGStart = 0;
-        int64_t outputGSize = constInfo.gSize;
-        if constexpr (IS_SPLIT_G) {
-            const int64_t halfG = (constInfo.gSize + 1) / 2;
-            const bool firstHalf = constInfo.aivIdx % NUM2 == 0;
-            outputGStart = firstHalf ? 0 : halfG;
-            outputGSize = firstHalf ? halfG : constInfo.gSize - halfG;
-        }
-        const int64_t attentionOutSeqOffset = (seqOffset + gS1Cur) * constInfo.n2GDv + outputGStart * constInfo.dSizeV;
-        matmul::InitOutput<OUTPUT_T>(this->attentionOutGm[attentionOutSeqOffset], outputGSize * constInfo.dSizeV, 0);
-        if constexpr (!HIGH_PERF) {
-            if (isSoftmaxLseGmValid_) {
-                const int64_t lseOffset = (seqOffset + gS1Cur) * constInfo.gSize + outputGStart;
-                matmul::InitOutput<float>(softmaxLseGm_[lseOffset], outputGSize, 0);
-            }
+        if (constInfo.needInit == 1) {
+            InitOutputSingleCore(constInfo);
         }
     }
 }
@@ -2648,7 +2616,6 @@ public:
     __aicore__ inline MqsmlaCsaBlockVectorDummy(){};
     __aicore__ inline void CleanOutput(__gm__ uint8_t* attentionOut, __gm__ uint8_t* softmaxLse, ConstInfo& constInfo)
     {}
-    __aicore__ inline void InitOutput(ConstInfo& constInfo, RunParamStr& runParam, int32_t sIdx, int32_t gS1Cur) {}
     __aicore__ inline void InitGlobalBuffer(__gm__ uint8_t* oriKV, __gm__ uint8_t* cmpKV,
                                             __gm__ uint8_t* oriSparseIndices, __gm__ uint8_t* cmpSparseIndices,
                                             __gm__ uint8_t* oriBlockTable, __gm__ uint8_t* cmpBlockTable,

@@ -388,6 +388,28 @@ __aicore__ inline void MixedQuantSparseFlashMlaCsa<CubeBlockType, VecBlockType>:
             cmpResidualKvGm.SetGlobalBuffer((__gm__ int32_t*)cmpResidualKv);
         }
     }
+    constInfo.needInit = 0;
+    if (TEMPLATE_MODE != MQSMLATemplateMode::ORI_SPARSE_TEMPLATE_MODE &&
+        TEMPLATE_MODE != MQSMLATemplateMode::ORI_CMP_SPARSE_TEMPLATE_MODE && constInfo.oriMaskMode != 0) {
+        for (uint32_t bIdx = 0; bIdx < constInfo.bSize; bIdx++) {
+            int64_t s2Size = GetSeqLen(bIdx, hasActualSeqOriKvlen, hasCuSeqlensOriKv, actualSeqOriKvlenGm,
+                                       cuSeqlensOriKvGm, constInfo.s2Size);
+            int64_t s1Size =
+                GetSeqLen(bIdx, hasActualSeqQlen, hasCuSeqlensQ, actualSeqQlenGm, cuSeqlensQGm, constInfo.s1Size);
+            int64_t expectQs;
+            if constexpr (LAYOUT_T == MQSMLA_LAYOUT::TND) {
+                expectQs = GetSeqLen(bIdx, false, hasCuSeqlensQ, actualSeqQlenGm, cuSeqlensQGm, constInfo.s1Size);
+            } else {
+                expectQs = constInfo.s1Size;
+            }
+            if (s1Size > s2Size || s1Size < expectQs) {
+                constInfo.needInit = 1;
+                break;
+            }
+        }
+    } else {
+        constInfo.needInit = 1;
+    }
 }
 
 template <typename CubeBlockType, typename VecBlockType>
@@ -504,6 +526,10 @@ __aicore__ inline void MixedQuantSparseFlashMlaCsa<CubeBlockType, VecBlockType>:
 template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void MixedQuantSparseFlashMlaCsa<CubeBlockType, VecBlockType>::Process()
 {
+    // Finish output initialization before the AIC/AIV main loop.
+    if (constInfo.needInit == 1) {
+        SyncAll<false>();
+    }
     ICachePreLoad(7);
     ProcessMainLoop();
     SyncAll();
@@ -631,22 +657,6 @@ __aicore__ inline TaskDealMode MixedQuantSparseFlashMlaCsa<CubeBlockType, VecBlo
         prevGS1Cur = static_cast<uint32_t>(-1);
         gS1LoopEndForBN = runParam.gs1LoopEndIdx;
         gS1Cur = runParam.gs1LoopStartIdx;
-        int64_t expectQs;
-        if constexpr (LAYOUT_T == MQSMLA_LAYOUT::TND) {
-            expectQs = GetSeqLen(bN2Cur, false, hasCuSeqlensQ, actualSeqQlenGm, cuSeqlensQGm, constInfo.s1Size);
-        } else {
-            expectQs = constInfo.s1Size;
-        }
-        while (gS1StartIdx < gS1Cur && gS1StartIdx < gS1LoopEndForBN && gS1StartIdx < expectQs) {
-            vecBlock.InitOutput(constInfo, runParam, bN2Cur, gS1StartIdx);
-            gS1StartIdx++;
-        }
-        // A split within token 0 does not own the remaining output rows of this batch.
-        while ((bN2Cur < bN2EndIdx - 1 || (bN2Cur == bN2EndIdx - 1 && nextGs1Idx == 0 && s2EndIdx == 0)) &&
-               expectQs > gS1LoopEndForBN) {
-            --expectQs;
-            vecBlock.InitOutput(constInfo, runParam, bN2Cur, expectQs);
-        }
     }
     if (newBatch || gS1Cur != prevGS1Cur) {
         gS1LoopEndForBN = runParam.gs1LoopEndIdx;
@@ -692,7 +702,6 @@ __aicore__ inline TaskDealMode MixedQuantSparseFlashMlaCsa<CubeBlockType, VecBlo
             }
         }
         if (s1NoNeedCalc || s2NoNeedCalc) {
-            vecBlock.InitOutput(constInfo, runParam, bN2Cur, gS1Cur);
             ++gS1Cur;
             s2Cur = 0;
             if (gS1Cur >= gS1LoopEndForBN) {
