@@ -120,6 +120,64 @@ constexpr int64_t SORT_FIXED_BYTES = Arch35Config::SORT_BUFFER_COUNT * ONE_BLK_B
 constexpr int64_t MERGE_FIXED_BYTES = Arch35Config::MERGE_BUFFER_COUNT * ONE_BLK_BYTES;
 constexpr int64_t EXTRACT_FIXED_BYTES = Arch35Config::EXTRACT_BUFFER_COUNT * ONE_BLK_BYTES;
 
+// 出参在 def 中的下标,与 ffn_worker_batching_infershape.cpp 的推导一一对应。
+constexpr int64_t OUTPUT_Y = 0;
+constexpr int64_t OUTPUT_GROUP_LIST = 1;
+constexpr int64_t OUTPUT_SESSION_IDS = 2;
+constexpr int64_t OUTPUT_MICRO_BATCH_IDS = 3;
+constexpr int64_t OUTPUT_TOKEN_IDS = 4;
+constexpr int64_t OUTPUT_EXPERT_OFFSETS = 5;
+constexpr int64_t OUTPUT_DYNAMIC_SCALE = 6;
+constexpr int64_t OUTPUT_ACTUAL_TOKEN_NUM = 7;
+constexpr int64_t OUTPUT_NUM = 8;
+// dynamic_scale 的 MX 分组宽度:每 32 个逻辑元素一个 E8M0 scale。
+constexpr int64_t MX_SCALE_GROUP = 32;
+
+// 声明 shape 与推导值比对:未知维(-1)/未知秩(-2)按通配处理,与 CheckInputParam
+// 对 schedule_context 的动态 shape 口径一致;其余维度必须精确一致。
+bool OutputShapeMatches(const gert::StorageShape* declared, const gert::Shape& expected)
+{
+    const gert::Shape& shape = declared->GetStorageShape();
+    const int64_t dimNum = static_cast<int64_t>(shape.GetDimNum());
+    if (dimNum == 1 && (shape.GetDim(0) == ge::UNKNOWN_DIM || shape.GetDim(0) == ge::UNKNOWN_DIM_NUM)) {
+        return true;
+    }
+    if (dimNum != static_cast<int64_t>(expected.GetDimNum())) {
+        return false;
+    }
+    for (int64_t i = 0; i < dimNum; ++i) {
+        const int64_t dim = shape.GetDim(i);
+        if (dim != ge::UNKNOWN_DIM && dim != ge::UNKNOWN_DIM_NUM && dim != expected.GetDim(i)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 汇总输出 shape 校验:kernel 按属性推导的 shape 寻址输出,aclnn 场景
+// 调用方按自身声明分配缓冲;声明偏小时 kernel 会写到声明缓冲之外且两段均返回 0。
+// 第一段(tiling)即比对声明与推导值,不一致返回 GRAPH_FAILED。
+bool CheckAllOutputShapes(gert::TilingContext* context, const std::vector<gert::Shape>& expected)
+{
+    static const char* names[OUTPUT_NUM] = {"y",         "group_list",     "session_ids",   "micro_batch_ids",
+                                            "token_ids", "expert_offsets", "dynamic_scale", "actual_token_num"};
+    for (int64_t i = 0; i < OUTPUT_NUM; ++i) {
+        const gert::StorageShape* declared = context->GetOutputShape(static_cast<size_t>(i));
+        OP_CHECK_IF(declared == nullptr,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), names[i], "nullptr",
+                                                          "output shape must be provided before tiling"),
+                    return false);
+        if (!OutputShapeMatches(declared, expected[static_cast<size_t>(i)])) {
+            const std::string reason = "shape must be " + Ops::Base::ToString(expected[static_cast<size_t>(i)]);
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), names[i],
+                                                  Ops::Base::ToString(declared->GetStorageShape()).c_str(),
+                                                  reason.c_str());
+            return false;
+        }
+    }
+    return true;
+}
+
 // 本算子的 SIMT(asc_vf_call) 与 VF 计算需要 UB 系统预留区。预留量不自行相减，
 // 而是通过平台接口 ReserveLocalMemory 声明——之后 GetCoreMemSize(UB) 返回的即为可用值。
 // ReservedSize 是平台定义的枚举（8K/16K/32K），选择依据是本算子用到 SIMT,取最大档。
@@ -147,6 +205,7 @@ protected:
 
 private:
     ge::graphStatus CheckInputParam();
+    ge::graphStatus CheckOutputParam();
     ge::graphStatus GetAttrsInfo();
     ge::graphStatus ParseMaxOutShape(const gert::RuntimeAttrs* attrs);
     ge::graphStatus ParseOptionalAttrs(const gert::RuntimeAttrs* attrs, int64_t expertNum);
@@ -401,6 +460,33 @@ ge::graphStatus FfnWorkerBatchingTilingArch35::GetShapeAttrsInfo()
         return ge::GRAPH_FAILED;
     }
     if (GetAttrsInfo() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (CheckOutputParam() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+// ParseMaxOutShape/ParseOptionalAttrs 之后,A_/BS_/K_/H_/Y_/expertNum_/tokenDtype_ 均已就绪,
+// 据此比对 8 个出参的声明 shape 与推导值。
+ge::graphStatus FfnWorkerBatchingTilingArch35::CheckOutputParam()
+{
+    const gert::Shape scaleShape = (tokenDtype_ >= Arch35Config::TOKEN_FP8_E5M2) ?
+                                       gert::Shape{Y_, (H_ + MX_SCALE_GROUP - 1) / MX_SCALE_GROUP} :
+                                       gert::Shape{Y_};
+    const std::vector<gert::Shape> expected = {
+        gert::Shape{Y_, H_},              // y
+        gert::Shape{expertNum_, NUM_TWO}, // group_list
+        gert::Shape{Y_},                  // session_ids
+        gert::Shape{Y_},                  // micro_batch_ids
+        gert::Shape{Y_},                  // token_ids
+        gert::Shape{Y_},                  // expert_offsets
+        scaleShape,                       // dynamic_scale
+        gert::Shape{INDEX_ONE},           // actual_token_num
+    };
+    // 失败明细（含具体输出名与期望 shape）已在 CheckAllOutputShapes 内逐项打日志。
+    if (!CheckAllOutputShapes(context_, expected)) {
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;

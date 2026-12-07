@@ -89,14 +89,20 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_worker_batching_tiling_test01)
 // ---------------------------------------------------------------------------------------------------------------------
 
 namespace {
-// 构造 8 输出 desc（shape 仅供 faker 建 tensor，tiling 不读输出 shape，dtype 按 def 顺序）。
-std::vector<gert::TilingContextPara::TensorDescription> MakeA5OutputDesc()
+// 构造 8 输出 desc：shape 与 max_out_shape/属性推导值一致（arch35 tiling 在第一段校验出参
+// shape，声明偏小必须被拒绝而非写到缓冲外），dtype 按 def 顺序。
+std::vector<gert::TilingContextPara::TensorDescription> MakeA5OutputDesc(int64_t a, int64_t bs, int64_t k, int64_t h,
+                                                                         int64_t experts, int64_t dtype)
 {
-    static gert::StorageShape y_shape = {{1152, 4096}, {1152, 4096}};
-    static gert::StorageShape group_list_shape = {{8, 2}, {8, 2}};
-    static gert::StorageShape idx_shape = {{1152}, {1152}};
-    static gert::StorageShape scale_shape = {{1152}, {1152}};
-    static gert::StorageShape actual_token_num_shape = {{1}, {1}};
+    const int64_t y = a * bs * k;
+    gert::StorageShape y_shape = {{y, h}, {y, h}};
+    gert::StorageShape group_list_shape = {{experts, 2}, {experts, 2}};
+    gert::StorageShape idx_shape = {{y}, {y}};
+    // token_dtype 3/4/5 的 dynamic_scale 为 (Y, ceil(H/32))，其余为 (Y)。
+    const int64_t scaleCols = dtype >= 3 ? (h + 31) / 32 : 1;
+    gert::StorageShape scale_shape =
+        dtype >= 3 ? gert::StorageShape{{y, scaleCols}, {y, scaleCols}} : gert::StorageShape{{y}, {y}};
+    gert::StorageShape actual_token_num_shape = {{1}, {1}};
     return {
         {y_shape, ge::DT_INT8, ge::FORMAT_ND},                 // y
         {group_list_shape, ge::DT_INT64, ge::FORMAT_ND},       // group_list
@@ -117,7 +123,7 @@ void CheckArch35WithInput(gert::StorageShape scShape, int64_t dtype, int64_t mod
 {
     FfnWorkerBatchingCompileInfo compileInfo = {};
     gert::TilingContextPara para(
-        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
+        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(a, bs, k, 4096, experts, dtype),
         {{"expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(experts)},
          {"max_out_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({a, bs, k, 4096})},
          {"token_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(dtype)},
@@ -188,7 +194,8 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_worker_batching_tiling_ascend910b_norm_n
     gert::StorageShape schedule_context_shape = {{1024}, {1024}};
     FfnWorkerBatchingCompileInfo compileInfo = {};
     gert::TilingContextPara tilingContextPara(
-        "FfnWorkerBatching", {{schedule_context_shape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
+        "FfnWorkerBatching", {{schedule_context_shape, ge::DT_INT8, ge::FORMAT_ND}},
+        MakeA5OutputDesc(16, 8, 9, 4096, 8, 0),
         {{"expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
          {"max_out_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({16, 8, 9, 4096})},
          {"token_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -210,7 +217,8 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_worker_batching_tiling_ascend910_93_recv
     gert::StorageShape schedule_context_shape = {{1024}, {1024}};
     FfnWorkerBatchingCompileInfo compileInfo = {};
     gert::TilingContextPara tilingContextPara(
-        "FfnWorkerBatching", {{schedule_context_shape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
+        "FfnWorkerBatching", {{schedule_context_shape, ge::DT_INT8, ge::FORMAT_ND}},
+        MakeA5OutputDesc(16, 8, 9, 4096, 8, 0),
         {{"expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
          {"max_out_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({16, 8, 9, 4096})},
          {"token_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -312,7 +320,7 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_ascend910_93_norm_no_regressio
     gert::StorageShape scShape = {{1024}, {1024}};
     FfnWorkerBatchingCompileInfo compileInfo = {};
     gert::TilingContextPara para(
-        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
+        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(16, 8, 9, 4096, 8, 0),
         MakeArch35Attrs(/*tokenDtype*/ 0, /*needSchedule*/ 0, /*A*/ 16, /*BS*/ 8, /*K*/ 9, /*H*/ 4096), &compileInfo,
         "Ascend910_93"); // 默认 coreNum=64/ubSize=262144 -> DAV_2201 monolithic
 
@@ -329,7 +337,7 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_ascend910b_recv_largeshape_no_
     gert::StorageShape scShape = {{1024}, {1024}};
     FfnWorkerBatchingCompileInfo compileInfo = {};
     gert::TilingContextPara para(
-        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
+        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(800, 4, 64, 4096, 8, 0),
         MakeArch35Attrs(/*tokenDtype*/ 0, /*needSchedule*/ 1, /*A*/ 800, /*BS*/ 4, /*K*/ 64, /*H*/ 4096), // Y=204800
         &compileInfo, "Ascend910B");
 
@@ -362,7 +370,8 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_expert_num_out_of_range
 {
     gert::StorageShape scShape = {{1024}, {1024}};
     FfnWorkerBatchingCompileInfo compileInfo = {};
-    gert::TilingContextPara para("FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
+    gert::TilingContextPara para("FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}},
+                                 MakeA5OutputDesc(16, 8, 9, 4096, 8193, 0),
                                  MakeArch35Attrs(/*tokenDtype*/ 0, /*needSchedule*/ 0, /*A*/ 16, /*BS*/ 8, /*K*/ 9,
                                                  /*H*/ 4096, /*expertNum*/ 8193),
                                  &compileInfo, "Ascend950", kAivNum64, kArch35Ub248K);
@@ -375,7 +384,7 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_topk_out_of_range_fail)
     gert::StorageShape scShape = {{1024}, {1024}};
     FfnWorkerBatchingCompileInfo compileInfo = {};
     gert::TilingContextPara para(
-        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
+        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(16, 8, 65, 4096, 8, 0),
         MakeArch35Attrs(/*tokenDtype*/ 0, /*needSchedule*/ 0, /*A*/ 16, /*BS*/ 8, /*K*/ 65, /*H*/ 4096), &compileInfo,
         "Ascend950", kAivNum64, kArch35Ub248K);
     ExecuteTestCase(para, ge::GRAPH_FAILED);
@@ -387,7 +396,7 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_session_out_of_range_fa
     gert::StorageShape scShape = {{1024}, {1024}};
     FfnWorkerBatchingCompileInfo compileInfo = {};
     gert::TilingContextPara para(
-        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
+        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(1025, 1, 9, 4096, 8, 0),
         MakeArch35Attrs(/*tokenDtype*/ 0, /*needSchedule*/ 0, /*A*/ 1025, /*BS*/ 1, /*K*/ 9, /*H*/ 4096), &compileInfo,
         "Ascend950", kAivNum64, kArch35Ub248K);
     ExecuteTestCase(para, ge::GRAPH_FAILED);
@@ -399,7 +408,7 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_max_out_shape_len_fail)
     gert::StorageShape scShape = {{1024}, {1024}};
     FfnWorkerBatchingCompileInfo compileInfo = {};
     gert::TilingContextPara para(
-        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
+        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(16, 8, 9, 4096, 8, 0),
         {{"expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
          {"max_out_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({16, 8, 9})}, // len=3
          {"token_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -415,7 +424,7 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_token_dtype_out_of_rang
     gert::StorageShape scShape = {{1024}, {1024}};
     FfnWorkerBatchingCompileInfo compileInfo = {};
     gert::TilingContextPara para(
-        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
+        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(16, 8, 9, 4096, 8, 6),
         MakeArch35Attrs(/*tokenDtype*/ 6, /*needSchedule*/ 0, /*A*/ 16, /*BS*/ 8, /*K*/ 9, /*H*/ 4096), &compileInfo,
         "Ascend950", kAivNum64, kArch35Ub248K);
     ExecuteTestCase(para, ge::GRAPH_FAILED);
@@ -427,7 +436,7 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_need_schedule_out_of_ra
     gert::StorageShape scShape = {{1024}, {1024}};
     FfnWorkerBatchingCompileInfo compileInfo = {};
     gert::TilingContextPara para(
-        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
+        "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(16, 8, 9, 4096, 8, 0),
         MakeArch35Attrs(/*tokenDtype*/ 0, /*needSchedule*/ 2, /*A*/ 16, /*BS*/ 8, /*K*/ 9, /*H*/ 4096), &compileInfo,
         "Ascend950", kAivNum64, kArch35Ub248K);
     ExecuteTestCase(para, ge::GRAPH_FAILED);
@@ -439,9 +448,9 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_mx_types)
     FfnWorkerBatchingCompileInfo compileInfo = {};
     for (int64_t dtype = 3; dtype <= 5; ++dtype) {
         for (int64_t mode = 0; mode <= 1; ++mode) {
-            gert::TilingContextPara para("FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}},
-                                         MakeA5OutputDesc(), MakeArch35Attrs(dtype, mode, 3, 7, 9, 66), &compileInfo,
-                                         "Ascend950", kAivNum64, kArch35Ub248K);
+            gert::TilingContextPara para(
+                "FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(3, 7, 9, 66, 8, dtype),
+                MakeArch35Attrs(dtype, mode, 3, 7, 9, 66), &compileInfo, "Ascend950", kAivNum64, kArch35Ub248K);
             TilingInfo info;
             ASSERT_TRUE(ExecuteTiling(para, info));
             EXPECT_EQ(info.tilingKey, 100 + mode);
@@ -457,9 +466,9 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_fp4_odd_h_fail)
 {
     gert::StorageShape scShape = {{1024}, {1024}};
     FfnWorkerBatchingCompileInfo compileInfo = {};
-    gert::TilingContextPara para("FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
-                                 MakeArch35Attrs(5, 0, 1, 1, 1, 33), &compileInfo, "Ascend950", kAivNum64,
-                                 kArch35Ub248K);
+    gert::TilingContextPara para("FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}},
+                                 MakeA5OutputDesc(1, 1, 1, 33, 8, 5), MakeArch35Attrs(5, 0, 1, 1, 1, 33), &compileInfo,
+                                 "Ascend950", kAivNum64, kArch35Ub248K);
     ExecuteTestCase(para, ge::GRAPH_FAILED);
 }
 
@@ -470,7 +479,8 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_mx_rejected_on_legacy_soc)
     for (const auto* soc : {"Ascend910B", "Ascend910_93"}) {
         for (int64_t dtype = 3; dtype <= 5; ++dtype) {
             gert::TilingContextPara para("FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}},
-                                         MakeA5OutputDesc(), MakeArch35Attrs(dtype, 0, 1, 1, 1, 64), &compileInfo, soc);
+                                         MakeA5OutputDesc(1, 1, 1, 64, 8, dtype),
+                                         MakeArch35Attrs(dtype, 0, 1, 1, 1, 64), &compileInfo, soc);
             ExecuteTestCase(para, ge::GRAPH_FAILED);
         }
     }
@@ -487,8 +497,8 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_sync_flag)
             auto attrs = MakeArch35Attrs(0, mode, 4, 3, 3, 66);
             attrs.push_back({"sync_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(syncFlag)});
             gert::TilingContextPara para("FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}},
-                                         MakeA5OutputDesc(), attrs, &compileInfo, "Ascend950", kAivNum64,
-                                         kArch35Ub248K);
+                                         MakeA5OutputDesc(4, 3, 3, 66, 8, 0), attrs, &compileInfo, "Ascend950",
+                                         kAivNum64, kArch35Ub248K);
             TilingInfo info;
             ASSERT_TRUE(ExecuteTiling(para, info));
             const auto& d = *reinterpret_cast<const FfnWorkerBatchingArch35TilingData*>(info.tilingData.get());
@@ -514,7 +524,7 @@ TEST_F(FfnWorkerBatchingTilingTest, arch35_review_ub_capacity_contract)
             gert::StorageShape scShape = {{1024}, {1024}};
             FfnWorkerBatchingCompileInfo compileInfo = {};
             gert::TilingContextPara para("FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}},
-                                         MakeA5OutputDesc(),
+                                         MakeA5OutputDesc(shape[0], shape[1], shape[2], shape[3], 8, 0),
                                          MakeArch35Attrs(0, mode, shape[0], shape[1], shape[2], shape[3]), &compileInfo,
                                          "Ascend950", kAivNum64, kArch35Ub248K);
             TilingInfo info;
@@ -541,9 +551,9 @@ TEST_F(FfnWorkerBatchingTilingTest, arch35_review_context_length_contract)
         SCOPED_TRACE(bytes);
         gert::StorageShape scShape = {{bytes}, {bytes}};
         FfnWorkerBatchingCompileInfo compileInfo = {};
-        gert::TilingContextPara para("FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
-                                     MakeArch35Attrs(0, 0, 1, 1, 1, 2), &compileInfo, "Ascend950", kAivNum64,
-                                     kArch35Ub248K);
+        gert::TilingContextPara para("FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}},
+                                     MakeA5OutputDesc(1, 1, 1, 2, 8, 0), MakeArch35Attrs(0, 0, 1, 1, 1, 2),
+                                     &compileInfo, "Ascend950", kAivNum64, kArch35Ub248K);
         TilingInfo info;
         EXPECT_EQ(ExecuteTiling(para, info), bytes >= 1024);
     }
@@ -559,7 +569,8 @@ TEST_F(FfnWorkerBatchingTilingTest, monolithic_review_context_length_contract)
             gert::StorageShape scShape = {{bytes}, {bytes}};
             FfnWorkerBatchingCompileInfo compileInfo = {};
             gert::TilingContextPara para("FfnWorkerBatching", {{scShape, ge::DT_INT8, ge::FORMAT_ND}},
-                                         MakeA5OutputDesc(), MakeArch35Attrs(0, 0, 1, 1, 1, 2), &compileInfo, soc);
+                                         MakeA5OutputDesc(1, 1, 1, 2, 8, 0), MakeArch35Attrs(0, 0, 1, 1, 1, 2),
+                                         &compileInfo, soc);
             TilingInfo info;
             EXPECT_EQ(ExecuteTiling(para, info), bytes >= 1024);
         }
@@ -592,9 +603,9 @@ TEST_F(FfnWorkerBatchingTilingTest, arch35_adopt_attribute_boundaries)
         SCOPED_TRACE(::testing::Message() << c.a << "," << c.bs << "," << c.k << "," << c.h << "," << c.dtype);
         gert::StorageShape sc = {{1024}, {1024}};
         FfnWorkerBatchingCompileInfo ci = {};
-        gert::TilingContextPara para("FfnWorkerBatching", {{sc, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
-                                     MakeArch35Attrs(c.dtype, 0, c.a, c.bs, c.k, c.h), &ci, "Ascend950", kAivNum64,
-                                     kArch35Ub248K);
+        gert::TilingContextPara para(
+            "FfnWorkerBatching", {{sc, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(c.a, c.bs, c.k, c.h, 8, c.dtype),
+            MakeArch35Attrs(c.dtype, 0, c.a, c.bs, c.k, c.h), &ci, "Ascend950", kAivNum64, kArch35Ub248K);
         TilingInfo info;
         EXPECT_EQ(ExecuteTiling(para, info), c.pass);
     }
@@ -605,8 +616,9 @@ TEST_F(FfnWorkerBatchingTilingTest, arch35_adopt_minimum_ub)
     for (uint64_t rawUb : {uint64_t(32768 + 1024), uint64_t(32768 + 19583)}) {
         gert::StorageShape sc = {{1024}, {1024}};
         FfnWorkerBatchingCompileInfo ci = {};
-        gert::TilingContextPara para("FfnWorkerBatching", {{sc, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(),
-                                     MakeArch35Attrs(0, 0, 1, 1, 1, 2), &ci, "Ascend950", kAivNum64, rawUb);
+        gert::TilingContextPara para("FfnWorkerBatching", {{sc, ge::DT_INT8, ge::FORMAT_ND}},
+                                     MakeA5OutputDesc(1, 1, 1, 2, 8, 0), MakeArch35Attrs(0, 0, 1, 1, 1, 2), &ci,
+                                     "Ascend950", kAivNum64, rawUb);
         TilingInfo info;
         EXPECT_FALSE(ExecuteTiling(para, info));
     }
@@ -624,8 +636,8 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_async_layer_contract)
                 attrs.back() = {"layer_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(layers)};
                 attrs.push_back({"sync_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(sync)});
                 gert::TilingContextPara para("FfnWorkerBatching", {{shape, ge::DT_INT8, ge::FORMAT_ND}},
-                                             MakeA5OutputDesc(), attrs, &compileInfo, "Ascend950", kAivNum64,
-                                             kArch35Ub248K);
+                                             MakeA5OutputDesc(3, 7, 1, 32, 8, 0), attrs, &compileInfo, "Ascend950",
+                                             kAivNum64, kArch35Ub248K);
                 if (mode == 1 && sync && (layers == 0 || 8 % layers != 0)) {
                     ExecuteTestCase(para, ge::GRAPH_FAILED);
                 } else {
@@ -636,6 +648,176 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_async_layer_contract)
                     EXPECT_EQ(data.layerNum, layers);
                 }
             }
+        }
+    }
+}
+
+// =====================================================================================================================
+// 出参 shape 校验：kernel 按属性推导的 shape 寻址输出，aclnn 场景调用方按自身声明
+// 分配缓冲；声明偏小/维度不符必须在第一段（tiling）拒绝（GRAPH_FAILED），而不是放行后写到声明缓冲之外。
+// 期望值与 InferShape4FfnWorkerBatching 的推导同源：y=(Y,H)、group_list=(expertNum,2)、四个 id 输出=(Y)、
+// dynamic_scale：dtype 0/1/2 为 (Y)、3/4/5 为 (Y, ceil(H/32))、actual_token_num=(1)。
+// =====================================================================================================================
+
+namespace {
+// 基准：A=1、BS=8、K=9、H=64、expertNum=8、dtype=0 -> Y=72。
+constexpr int64_t kOutChkA = 1;
+constexpr int64_t kOutChkBS = 8;
+constexpr int64_t kOutChkK = 9;
+constexpr int64_t kOutChkH = 64;
+constexpr int64_t kOutChkExperts = 8;
+constexpr int64_t kOutChkY = kOutChkA * kOutChkBS * kOutChkK;
+
+// 将第 idx 个输出的声明 shape 替换为 bad，其余输出保持与推导值一致。
+std::vector<gert::TilingContextPara::TensorDescription> WithOutputShape(
+    std::vector<gert::TilingContextPara::TensorDescription> descs, size_t idx, const gert::StorageShape& shape)
+{
+    descs[idx].shape_ = shape;
+    return descs;
+}
+} // namespace
+
+// 出参声明与推导值不一致（偏小/多一维/少一维/退化为标量）-> 第一段拒绝。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_output_shape_mismatch_fail)
+{
+    struct Case {
+        size_t idx;
+        gert::StorageShape shape;
+        const char* name;
+    };
+    const std::vector<Case> cases = {
+        {0, {{kOutChkY / 2, kOutChkH}, {kOutChkY / 2, kOutChkH}}, "y half rows"}, // issue 复现脚本 y=[36,64]
+        {0, {{1, kOutChkH}, {1, kOutChkH}}, "y one row"},                         // issue 复现脚本 y=[1,64]
+        {0, {{kOutChkY}, {kOutChkY}}, "y missing H dim"},
+        {0, {{kOutChkY, kOutChkH, 1}, {kOutChkY, kOutChkH, 1}}, "y extra dim"},
+        {1, {{kOutChkExperts / 2, 2}, {kOutChkExperts / 2, 2}}, "group_list wrong rows"},
+        {1, {{kOutChkExperts}, {kOutChkExperts}}, "group_list 1-D"},
+        {2, {{kOutChkY / 2}, {kOutChkY / 2}}, "session_ids half"},
+        {5, {{kOutChkY, 1}, {kOutChkY, 1}}, "expert_offsets extra dim"},
+        {6, {{kOutChkY, 2}, {kOutChkY, 2}}, "dynamic_scale 2-D for dtype 0"},
+        {7, {{2}, {2}}, "actual_token_num 2 elems"},
+        {7, {{1, 1}, {1, 1}}, "actual_token_num extra dim"},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        gert::StorageShape sc = {{1024}, {1024}};
+        FfnWorkerBatchingCompileInfo compileInfo = {};
+        gert::TilingContextPara para(
+            "FfnWorkerBatching", {{sc, ge::DT_INT8, ge::FORMAT_ND}},
+            WithOutputShape(MakeA5OutputDesc(kOutChkA, kOutChkBS, kOutChkK, kOutChkH, kOutChkExperts, 0), c.idx,
+                            c.shape),
+            MakeArch35Attrs(0, 0, kOutChkA, kOutChkBS, kOutChkK, kOutChkH), &compileInfo, "Ascend950", kAivNum64,
+            kArch35Ub248K);
+        ExecuteTestCase(para, ge::GRAPH_FAILED);
+    }
+}
+
+// 出参声明正确时正常通过（对照组，覆盖 NORM/RECV 两种 TilingKey）。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_output_shape_match_pass)
+{
+    for (int64_t mode : {0, 1}) {
+        gert::StorageShape sc = {{1024}, {1024}};
+        FfnWorkerBatchingCompileInfo compileInfo = {};
+        gert::TilingContextPara para("FfnWorkerBatching", {{sc, ge::DT_INT8, ge::FORMAT_ND}},
+                                     MakeA5OutputDesc(kOutChkA, kOutChkBS, kOutChkK, kOutChkH, kOutChkExperts, 0),
+                                     MakeArch35Attrs(0, mode, kOutChkA, kOutChkBS, kOutChkK, kOutChkH), &compileInfo,
+                                     "Ascend950", kAivNum64, kArch35Ub248K);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(para, info));
+        EXPECT_EQ(info.tilingKey, 100 + mode);
+    }
+}
+
+// 未知维（-1）按通配处理：动态 shape 图不得被出参校验误拦（与 def 的 dynamicShape 声明一致）。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_output_shape_unknown_dim_pass)
+{
+    gert::StorageShape sc = {{1024}, {1024}};
+    FfnWorkerBatchingCompileInfo compileInfo = {};
+    gert::TilingContextPara para(
+        "FfnWorkerBatching", {{sc, ge::DT_INT8, ge::FORMAT_ND}},
+        WithOutputShape(MakeA5OutputDesc(kOutChkA, kOutChkBS, kOutChkK, kOutChkH, kOutChkExperts, 0), 0,
+                        gert::StorageShape{{-1, kOutChkH}, {-1, kOutChkH}}),
+        MakeArch35Attrs(0, 0, kOutChkA, kOutChkBS, kOutChkK, kOutChkH), &compileInfo, "Ascend950", kAivNum64,
+        kArch35Ub248K);
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(para, info));
+    EXPECT_EQ(info.tilingKey, 100);
+}
+
+// token_dtype=3 的 dynamic_scale 期望 (Y, ceil(H/32))：正确 2-D 通过、列数错误或退化 1-D 拒绝。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_mx_dynamic_scale_shape)
+{
+    constexpr int64_t h = 66; // ceil(66/32) = 3
+    constexpr int64_t y = kOutChkA * kOutChkBS * kOutChkK;
+    const std::vector<std::pair<gert::StorageShape, bool>> cases = {
+        {gert::StorageShape{{y, 3}, {y, 3}}, true},
+        {gert::StorageShape{{y, 2}, {y, 2}}, false},
+        {gert::StorageShape{{y}, {y}}, false},
+    };
+    for (const auto& c : cases) {
+        gert::StorageShape sc = {{1024}, {1024}};
+        FfnWorkerBatchingCompileInfo compileInfo = {};
+        gert::TilingContextPara para(
+            "FfnWorkerBatching", {{sc, ge::DT_INT8, ge::FORMAT_ND}},
+            WithOutputShape(MakeA5OutputDesc(kOutChkA, kOutChkBS, kOutChkK, h, kOutChkExperts, 3), 6, c.first),
+            MakeArch35Attrs(3, 0, kOutChkA, kOutChkBS, kOutChkK, h), &compileInfo, "Ascend950", kAivNum64,
+            kArch35Ub248K);
+        TilingInfo info;
+        EXPECT_EQ(ExecuteTiling(para, info), c.second);
+    }
+}
+
+// =====================================================================================================================
+// RECV 对齐后内部索引上限：Ascend950（arch35）上 Y=A×BS×(K+1) 受 int32 上限约束；
+// need_schedule=1（RECV）还把每个 worker 的 BS×(K+1) 个 int32 索引按 8 元素对齐，要求
+// A×AlignUp(BS×(K+1), 8) ≤ INT32_MAX。反例 A=1024、BS=699050、K+1=3：Y=2,147,481,600 未超限，
+// 对齐后内部索引数 2,147,483,648 超限，tiling 返回 GRAPH_FAILED（NORM 同 shape 仍通过）。
+// =====================================================================================================================
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_arch35_recv_aligned_index_overflow)
+{
+    constexpr int64_t a = 1024;
+    constexpr int64_t bs = 699050;
+    constexpr int64_t k = 3; // K+1 = topK+1
+    const int64_t y = a * bs * k;
+    const int64_t rowAlign8 = (bs * k + 7) / 8 * 8; // BS*(K+1) 按 8 个 int32 对齐
+    const int64_t flat = a * rowAlign8;
+    // 精确断言 issue 中的两个数值与预期失败状态。
+    EXPECT_EQ(y, 2147481600LL);
+    EXPECT_EQ(flat, 2147483648LL);
+    EXPECT_LE(y, std::numeric_limits<int32_t>::max());
+    EXPECT_GT(flat, std::numeric_limits<int32_t>::max());
+
+    // RECV：对齐后内部索引数超 int32 -> 拒绝。
+    {
+        gert::StorageShape sc = {{1024}, {1024}};
+        FfnWorkerBatchingCompileInfo compileInfo = {};
+        gert::TilingContextPara para("FfnWorkerBatching", {{sc, ge::DT_INT8, ge::FORMAT_ND}},
+                                     MakeA5OutputDesc(a, bs, k, 2, 8, 0), MakeArch35Attrs(0, 1, a, bs, k, 2),
+                                     &compileInfo, "Ascend950", kAivNum64, kArch35Ub248K);
+        ExecuteTestCase(para, ge::GRAPH_FAILED);
+    }
+    // 对照：同 shape NORM 的 flatElements=Y 未超限 -> 通过。
+    {
+        gert::StorageShape sc = {{1024}, {1024}};
+        FfnWorkerBatchingCompileInfo compileInfo = {};
+        gert::TilingContextPara para("FfnWorkerBatching", {{sc, ge::DT_INT8, ge::FORMAT_ND}},
+                                     MakeA5OutputDesc(a, bs, k, 2, 8, 0), MakeArch35Attrs(0, 0, a, bs, k, 2),
+                                     &compileInfo, "Ascend950", kAivNum64, kArch35Ub248K);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(para, info));
+        EXPECT_EQ(info.tilingKey, 100);
+    }
+    // 输出 token 数本身超 int32（Y > INT32_MAX）-> NORM/RECV 均拒绝。
+    {
+        constexpr int64_t bsOver = 699051; // 1024*699051*3 = 2147484672 > INT32_MAX
+        EXPECT_GT(a * bsOver * k, std::numeric_limits<int32_t>::max());
+        for (int64_t mode : {0, 1}) {
+            gert::StorageShape sc = {{1024}, {1024}};
+            FfnWorkerBatchingCompileInfo compileInfo = {};
+            gert::TilingContextPara para(
+                "FfnWorkerBatching", {{sc, ge::DT_INT8, ge::FORMAT_ND}}, MakeA5OutputDesc(a, bsOver, k, 2, 8, 0),
+                MakeArch35Attrs(0, mode, a, bsOver, k, 2), &compileInfo, "Ascend950", kAivNum64, kArch35Ub248K);
+            ExecuteTestCase(para, ge::GRAPH_FAILED);
         }
     }
 }

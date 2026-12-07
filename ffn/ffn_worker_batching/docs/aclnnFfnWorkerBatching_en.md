@@ -312,6 +312,11 @@ aclnnStatus aclnnFfnWorkerBatching(
                 <td>161002</td>
                 <td>The input data type is out of the supported range.</td>
             </tr>
+            <tr>
+                <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+                <td>561002</td>
+                <td>Invalid parameters detected at the tiling stage: attribute values out of range (for example, maxOutShape component out of range or length not 4, needSchedule not in [0, 1], layerNum not dividing expertNum), or output shapes inconsistent with the derived values on <term>Ascend 950PR&950DT products</term> (for example, y is not (Y, H), groupList is not (expertNum, 2), actualTokenNum is not (1)).</td>
+            </tr>
         </tbody>
     </table>
 
@@ -364,8 +369,9 @@ aclnnStatus aclnnFfnWorkerBatching(
 - Parameter A (number of Attention workers): ≤ 1024.
 - micro_batch_num in the scheduling context (number of micro batches): ≤ 64.
 - Parameter K+1 (topK plus the number of shared experts): ≤ 64.
-- Parameters BS (micro batch size) and Y support generalization with no hard upper limit (limited by memory).
-- `y`, index outputs, and the valid `dynamicScale` only guarantee that the first `actualTokenNum` rows are valid. The operator only performs raw bit-pattern copying and does not perform quantization or dequantization.
+- Parameter BS (micro batch size) supports generalization with no independent hard upper limit (limited by memory).
+- On <term>Ascend 950PR&950DT products</term>, indices and counts use int32, enforced at the tiling stage: Y = A × BS × (topK+1) ≤ 2147483647; receiving mode (needSchedule=1) additionally enforces A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647 (Y meeting its limit does not guarantee this one). For other products, refer to the corresponding implementations.
+- `y`, index outputs, and the valid `dynamicScale` only guarantee the first `actualTokenNum` rows are valid. The operator only performs raw bit-pattern copying and does not perform quantization or dequantization.
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT products</term> has the following constraints:
   - Parameter H (hidden size) must be greater than 0. When `tokenDtype=5`, H must be even.

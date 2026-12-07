@@ -310,6 +310,11 @@ aclnnStatus aclnnFfnWorkerBatching(
                 <td>161002</td>
                 <td>输入数据类型不在支持的范围内。</td>
             </tr>
+            <tr>
+                <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+                <td>561002</td>
+                <td>tiling阶段校验的参数非法：属性取值越界（如maxOutShape分量越界或长度不为4、needSchedule不在[0, 1]、layerNum不整除expertNum），或<term>Ascend 950PR&950DT系列产品</term>上输出shape与推导值不一致（如y非(Y, H)、groupList非(expertNum, 2)、actualTokenNum非(1)）。</td>
+            </tr>
         </tbody>
     </table>
 
@@ -362,7 +367,8 @@ aclnnStatus aclnnFfnWorkerBatching(
 - 参数A（Attention worker数量）支持 ≤ 1024。
 - 调度上下文中的micro_batch_num（micro batch数量）支持 ≤ 64。
 - 参数K+1（topK加共享专家数）支持 ≤ 64。
-- 参数BS（micro batch size）和Y支持泛化，无硬上限（受内存限制）。
+- 参数BS（micro batch size）支持泛化，无独立硬上限（受内存限制）。
+- <term>Ascend 950PR&950DT系列产品</term>的索引与计数使用int32，在tiling阶段强制：Y = A × BS × (topK+1) ≤ 2147483647；接收模式（needSchedule=1）另强制A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647（Y达标不代表该项达标）。其他产品以对应实现为准。
 - `y`、索引输出及有效的`dynamicScale`仅保证前`actualTokenNum`行有效；算子只做原始位模式搬运，不进行量化或反量化。
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>有如下约束：

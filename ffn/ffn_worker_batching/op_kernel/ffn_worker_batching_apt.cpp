@@ -214,6 +214,10 @@ __aicore__ inline void FfnWorkerBatchingA5(GM_ADDR schedule_context, GM_ADDR y, 
     TPipe pipe;
     ScheduleContextInfo ctx;
     ScheduleContextParse<isRecv>(schedule_context, tilingData, ctx, &pipe);
+    // 上下文字段由 Scalar 读取,但收尾只有 MTE2→S。pipe.Reset 会把这段 UB 归还复用,
+    // 后续 prepare/waiter 的 MTE2 写若先于标量读完成,即构成读后写竞争:
+    // 读完后必须补 S→MTE2,下一次搬入覆盖前标量读取已全部结束。
+    SetWaitFlag<HardEvent::S_MTE2>(HardEvent::S_MTE2);
     // max_out_shape 只决定容量；RECV 按实际 A，NORM 按 outNum 处理有效行。
     // 行跨度取实际 BS*K（RECV 含 padding），不能用静态 flat 除以实际 A。
     const int64_t rowElements = static_cast<int64_t>(ctx.BS) * ctx.K + (isRecv ? ctx.BsKPaddingCount : 0);
