@@ -80,7 +80,7 @@ cann_ops_transformer.all_gather_quant_matmul(
 
 | Name | Type | Required/Optional | Description | Data Type | Data Format | Dimension (Shape) |
 | ------------------ | ------------ | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | -------------- | ------------------------ |
-| `x1` | Tensor | Required | Left matrix, corresponding to the local `x1[M, K]` on each device. In the MXFP4 scenario, data is packed and stored as uint8 (2 fp4 values occupy 1 byte), and the actual K dimension size passed in is `K/2`. It must be used together with `x1_dtype=296` (`float4_e2m1`). | `float8_e4m3fn`, `float8_e5m2`, `float4_e2m1` | ND | `(M, K)` |
+| `x1` | Tensor | Required | Left matrix, corresponding to the local `x1[M, K]` on each device. Transposed views such as `.t()` are not supported. In the MXFP4 scenario, data is packed and stored as uint8 (2 fp4 values occupy 1 byte), and the actual K dimension size passed in is `K/2`. It must be used together with `x1_dtype=296` (`float4_e2m1`). | `float8_e4m3fn`, `float8_e5m2`, `float4_e2m1` | ND | `(M, K)` |
 | `x2` | Tensor | Required | Right matrix, corresponding to X2 in the formula. It must be passed in as a transposed view (non-contiguous tensor), that is, construct `(N, K)` first and then call `.t()`. In the MXFP4 scenario, data is packed and stored as uint8, and the actual K dimension size passed in is `K/2`. It must be used together with `x2_dtype=296` (`float4_e2m1`), and `x1`/`x2` must both be FP4. | `float8_e4m3fn`, `float8_e5m2`, `float4_e2m1` | ND | `(N, K)` |
 | `group` | ProcessGroup | Required | Distributed communicator, used for AllGather communication. | - | - | - |
 | `bias` | Tensor | Optional | Bias term, added after matrix multiplication; default value is `None`. If `None` is passed in, no bias is added. | `float32` | ND | `(N,)` |
@@ -108,7 +108,7 @@ cann_ops_transformer.all_gather_quant_matmul(
 - Call method: This API supports the single-operator mode and must be used in a multi-device communicator.
 - Only Ascend 950PR&950DT products are supported.
 - The data format of input and output tensors supports only ND.
-- Input `x1` is 2-dimensional with shape `(M, K)`; input `x2` is 2-dimensional and you must pass in a `.t()` transpose view of data stored as `[N, K]`. The K axis of `x1` equals that of `x2`, and the value range of `K` is [256, 65535). In FP4 scenarios, `K` must be an even number.
+- Input `x1` is 2-dimensional with shape `(M, K)` and supports only row-major views; transposed views such as `.t()` are not supported; input `x2` is 2-dimensional and you must pass in a `.t()` transpose view of data stored as `[N, K]`. The K axis of `x1` equals that of `x2`, and the value range of `K` is [256, 65535). In FP4 scenarios, `K` must be an even number.
 - `M` (M-axis length on a single device) and `N` are in the range [1, 2147483647] (INT32_MAX).
 - `bias` is 1-dimensional with shape `(N,)` and dtype `float32`.
 - `x1_scale` and `x2_scale` are 3-dimensional with shapes `(M, ceil(K/64), 2)` and `(N, ceil(K/64), 2)`, respectively, and the dtype is `float8_e8m0` (if not natively supported by torch, use uint8 storage with scale_dtype=293).

@@ -146,6 +146,14 @@ extern "C" aclnnStatus AlltoAllMatmulV2GetWorkspaceSize(
         return ACLNN_ERR_PARAM_NULLPTR;
     }
 
+    // x1 仅支持 [BS, H] 行主序视图
+    if (IsTransposeLastTwoDims(x1)) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            "AlltoAllMatmulV2", "x1", op::ToString(x1->GetViewShape()).GetString(),
+            "x1 only supports row-major view; transposed view (e.g. x1.t()) is not supported");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+
     bool transposeX2 = true; // required by tiling
     auto transX2 = x2;
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510) {

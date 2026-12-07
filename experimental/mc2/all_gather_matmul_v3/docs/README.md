@@ -106,7 +106,7 @@ ubmem 路径必须使用 `comm_mode="ubmem"`（默认值即 `"ubmem"`）。MX �
 
 | 参数 | 类型 | 必选 | 说明 | dtype | 格式 / shape |
 | --- | --- | --- | --- | --- | --- |
-| `x1` | Tensor | 是 | 各卡本地左矩阵。fp4 场景 uint8 打包，末维为 `K/2`，配合 `x1_dtype=296` | fp8_e4m3fn / fp8_e5m2 / uint8(fp4) | ND，`(M, K)`（fp4 为 `(M, K/2)`） |
+| `x1` | Tensor | 是 | 各卡本地左矩阵，不支持 `.t()` 等转置视图。fp4 场景 uint8 打包，末维为 `K/2`，配合 `x1_dtype=296` | fp8_e4m3fn / fp8_e5m2 / uint8(fp4) | ND，`(M, K)`（fp4 为 `(M, K/2)`） |
 | `x2` | Tensor | 是 | 右矩阵，支持转置/非转置两种方向 | fp8_e4m3fn / fp8_e5m2 / uint8(fp4) | ND：`[N,K]` 的 `.t()` 视图或连续 `[K,N]`；NZ：2D 逻辑 shape 或 4D storage |
 | `group` | ProcessGroup | 是 | HCCL 通信域 | - | - |
 | `bias` | Tensor | 否 | **ubmem 路径不支持，必须为 None** | - | - |
@@ -375,5 +375,6 @@ bash test/run_test.sh --mode perf --cases m48,m96 --world-size 4
    （`[N,kd,2]` 视为转置、`[kd,N,2]` 视为非转置）；scale 也方形时直接报错；
 6. **窗口容量**：窗口必须落在 HCCL 内置 buffer 内，超出时报错并提示增大 `HCCL_BUFFSIZE`；
 7. **确定性**：默认支持确定性计算。
+8. **x1 仅支持行主序视图**：不支持 `.t()` 等转置视图。
 
 ---

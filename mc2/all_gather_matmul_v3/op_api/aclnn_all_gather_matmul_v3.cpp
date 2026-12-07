@@ -220,6 +220,13 @@ aclnnStatus CheckShape(const aclTensor* x1, const aclTensor* x2, const aclTensor
 {
     aclnnStatus ret = CheckTensorDimNum(x1, "x1", TWO_DIMS);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    // x1 仅支持 [M, K] 行主序视图
+    if (Ops::Transformer::IsTransposeLastTwoDims(x1)) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            "aclnnAllGatherQuantMatmulV3", "x1", op::ToString(x1->GetViewShape()).GetString(),
+            "x1 only supports [M, K] row-major view; transposed view (e.g. x1.t()) is not supported");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     ret = CheckTensorDimNum(x2, "x2", TWO_DIMS);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     ret = CheckTensorDimNum(output, "output", TWO_DIMS);
