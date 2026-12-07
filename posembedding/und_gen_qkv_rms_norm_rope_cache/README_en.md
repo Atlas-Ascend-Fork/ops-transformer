@@ -22,6 +22,24 @@ English | [简体中文](./README.md)
   3. **MRoPE**: Obtains the three-axis (time/height/width) cos_sin values according to `positions[3, T]`, merges them into one set based on `mrope_section`, and then applies standard RoPE to Q/K; V does not participate in norm/rope;
   4. **Output**: The float32 computation results of Q/K are converted to BF16; Q is provided as an independent output, and K is written into the paged KV Cache according to `slot_mapping`; V keeps the input BF16 data and is written into the KV Cache directly.
 
+- Computation formulas (for the $t$-th token of the output sequence, $src_t$ is its source position in the input, and $w$ selects the und- or gen-segment weight according to $src_t < und\_len$):
+
+  (1) RMSNorm (computed for Q and K respectively, $n = D$):
+
+  $$
+  \operatorname{Rms}(\mathbf{x})=\sqrt{\frac{1}{n}\sum_{i=1}^{n} x_i^2 + \epsilon}, \qquad \operatorname{RmsNorm}(x_i)=\frac{x_i}{\operatorname{Rms}(\mathbf{x})} \cdot w_i
+  $$
+
+  (2) MRoPE (let $\hat{x}$ denote the RMSNorm-normalized vector, i.e., the output of formula (1); the $D$-dim vector is split into a low half $lo$ and a high half $hi$; for a low index $l$ ($0 \le l < D/2$), the position $p_l = p[\alpha(l), t]$ is taken from `positions` by the axis mapping $\alpha(l)$, and $\cos_l = C[p_l, l]$, $\sin_l = C[p_l, l + D/2]$ are looked up from `cos_sin_cache`; when `mrope_section` is empty, all positions map to the time axis and it degrades to standard RoPE):
+
+  $$
+  \tilde{x}_{lo,l} = \hat{x}_{lo,l} \cdot \cos_l - \hat{x}_{hi,l} \cdot \sin_l, \qquad
+  \tilde{x}_{hi,l} = \hat{x}_{hi,l} \cdot \cos_l + \hat{x}_{lo,l} \cdot \sin_l
+  $$
+
+  (3) Output: $q_{out}[t] = \tilde{q}_t$ (BF16), $k\_cache[slot\_mapping[t]] = \tilde{k}_t$, $v\_cache[slot\_mapping[t]] = v_t$.
+
+
 - The inputs and outputs support the following data scenario:
 
     ```text
@@ -44,26 +62,151 @@ English | [简体中文](./README.md)
 
 ## Parameter Description
 
-| Parameter Name | Input/Output | Data Type | Data Format | Description |
-| :------------- | :----------- | :-------- | :---------- | :---------- |
-| und_qkv | Input | BFLOAT16 | ND | QKV of the undecoded segment, [und_len, N, D] |
-| und_weights_q | Input | BFLOAT16 | ND | RMSNorm weight of Q in the und segment, [D] |
-| und_weights_k | Input | BFLOAT16 | ND | RMSNorm weight of K in the und segment, [D] |
-| cos_sin_cache | Input | FLOAT32 | ND | cos/sin cache, [max_pos, D] |
-| k_cache | Input/Output | BFLOAT16 | ND | K Cache, [Bn, Bs, Hk, D], written in place |
-| v_cache | Input/Output | BFLOAT16 | ND | V Cache, [Bn, Bs, Hv, D], written in place |
-| slot_mapping | Input | INT64 | ND | Cache row offset of each token, [T] |
-| positions | Input | INT64 | ND | MRoPE three-axis positions, [3, T] |
-| gen_qkv | Optional input (currently required) | BFLOAT16 | ND | QKV of the generated segment, [gen_len, N, D], gen_len > 0 |
-| gen_weights_q | Optional input (currently required) | BFLOAT16 | ND | RMSNorm weight of Q in the gen segment, [D] |
-| gen_weights_k | Optional input (currently required) | BFLOAT16 | ND | RMSNorm weight of K in the gen segment, [D] |
-| cat_indices | Optional input (currently required) | INT64 | ND | out_t → src_t mapping, [T] |
-| q | Output | BFLOAT16 | ND | Processed Q, [T, Hq, D] |
-| num_heads_q | Attribute | INT | - | Number of Q heads Hq |
-| num_heads_k | Attribute | INT | - | Number of K heads Hk |
-| num_heads_v | Attribute | INT | - | Number of V heads Hv |
-| norm_eps | Attribute | FLOAT | - | RMSNorm epsilon, default 1e-6 |
-| mrope_section | Attribute | LIST_INT | - | MRoPE three-axis sections, default [] |
+<table style="table-layout: fixed; width: 1920px"><colgroup>
+  <col style="width: 170px">
+  <col style="width: 170px">
+  <col style="width: 680px">
+  <col style="width: 440px">
+  <col style="width: 200px">
+</colgroup>
+  <thead>
+    <tr>
+      <th>Parameter Name</th>
+      <th>Input/Output/Attribute</th>
+      <th>Description</th>
+      <th>Data Type</th>
+      <th>Data Format</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>und_qkv</td>
+      <td>Input</td>
+      <td>QKV of the undecoded segment, [und_len, N, D]</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>und_weights_q</td>
+      <td>Input</td>
+      <td>RMSNorm weight of Q in the und segment, [D]</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>und_weights_k</td>
+      <td>Input</td>
+      <td>RMSNorm weight of K in the und segment, [D]</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>cos_sin_cache</td>
+      <td>Input</td>
+      <td>cos/sin cache, [max_pos, D]</td>
+      <td>FLOAT32</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>k_cache</td>
+      <td>Input/Output</td>
+      <td>K Cache, [Bn, Bs, Hk, D], written in place</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>v_cache</td>
+      <td>Input/Output</td>
+      <td>V Cache, [Bn, Bs, Hv, D], written in place</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>slot_mapping</td>
+      <td>Input</td>
+      <td>Cache row offset of each token, [T]</td>
+      <td>INT64</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>positions</td>
+      <td>Input</td>
+      <td>MRoPE three-axis positions, [3, T]</td>
+      <td>INT64</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>gen_qkv</td>
+      <td>Optional input (currently required)</td>
+      <td>QKV of the generated segment, [gen_len, N, D], gen_len > 0</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>gen_weights_q</td>
+      <td>Optional input (currently required)</td>
+      <td>RMSNorm weight of Q in the gen segment, [D]</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>gen_weights_k</td>
+      <td>Optional input (currently required)</td>
+      <td>RMSNorm weight of K in the gen segment, [D]</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>cat_indices</td>
+      <td>Optional input (currently required)</td>
+      <td>out_t → src_t mapping, [T]</td>
+      <td>INT64</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>q</td>
+      <td>Output</td>
+      <td>Processed Q, [T, Hq, D]</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>num_heads_q</td>
+      <td>Attribute</td>
+      <td>Number of Q heads Hq</td>
+      <td>INT</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>num_heads_k</td>
+      <td>Attribute</td>
+      <td>Number of K heads Hk</td>
+      <td>INT</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>num_heads_v</td>
+      <td>Attribute</td>
+      <td>Number of V heads Hv</td>
+      <td>INT</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>norm_eps</td>
+      <td>Attribute</td>
+      <td>RMSNorm epsilon, default 1e-6</td>
+      <td>FLOAT</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>mrope_section</td>
+      <td>Attribute</td>
+      <td>MRoPE three-axis sections, default []</td>
+      <td>LIST_INT</td>
+      <td>-</td>
+    </tr>
+  </tbody>
+</table>
 
 ## Constraints
 
@@ -84,5 +227,5 @@ English | [简体中文](./README.md)
 | Calling Method | Sample Code    | Description |
 | :------------- | :------------- | :---------- |
 | PyTorch API | [test_torch_und_gen_qkv_rms_norm_rope_cache.py](./examples/test_torch_und_gen_qkv_rms_norm_rope_cache.py) | Calls the UndGenQkvRmsNormRopeCache operator through the [und_gen_qkv_rms_norm_rope_cache](docs/torchapi_und_gen_qkv_rms_norm_rope_cache_en.md) API. |
-| aclnn call | [test_aclnn_und_gen_qkv_rms_norm_rope_cache.cpp](./examples/test_aclnn_und_gen_qkv_rms_norm_rope_cache.cpp) | Calls the UndGenQkvRmsNormRopeCache operator through the [aclnnUndGenQkvRmsNormRopeCache](docs/aclnnUndGenQkvRmsNormRopeCache_en.md) API. Two-phase invocation; the sample includes slot_mapping precomputation. |
-| Graph mode call | [test_geir_und_gen_qkv_rms_norm_rope_cache.cpp](./examples/test_geir_und_gen_qkv_rms_norm_rope_cache.cpp) | Calls the UndGenQkvRmsNormRopeCache operator by building a graph through the [operator IR](./op_graph/und_gen_qkv_rms_norm_rope_cache_proto.h). |
+| aclnn API | [test_aclnn_und_gen_qkv_rms_norm_rope_cache.cpp](./examples/test_aclnn_und_gen_qkv_rms_norm_rope_cache.cpp) | Calls the UndGenQkvRmsNormRopeCache operator through the [aclnnUndGenQkvRmsNormRopeCache](docs/aclnnUndGenQkvRmsNormRopeCache_en.md) API. Two-phase invocation; the sample includes slot_mapping precomputation. |
+| GE graph mode | [test_geir_und_gen_qkv_rms_norm_rope_cache.cpp](./examples/test_geir_und_gen_qkv_rms_norm_rope_cache.cpp) | Calls the UndGenQkvRmsNormRopeCache operator by building a graph through the [operator IR](./op_graph/und_gen_qkv_rms_norm_rope_cache_proto.h). |

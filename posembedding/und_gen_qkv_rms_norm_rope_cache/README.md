@@ -22,6 +22,24 @@
      对Q/K做标准RoPE；V不参与norm/rope；
   4. **输出**：Q/K的float32计算结果转换为BF16后，Q作为独立输出，K按`slot_mapping`写入分页KV Cache；V保持输入的BF16数据直接写入KV Cache。
 
+- 计算公式（对输出序列中第$t$个token，$src_t$为其在输入中的来源位置，$w$按$src_t < und\_len$取und段或gen段权重）：
+
+  (1) RMSNorm（Q、K分别计算，$n = D$）：
+
+  $$
+  \operatorname{Rms}(\mathbf{x})=\sqrt{\frac{1}{n}\sum_{i=1}^{n} x_i^2 + \epsilon}, \qquad \operatorname{RmsNorm}(x_i)=\frac{x_i}{\operatorname{Rms}(\mathbf{x})} \cdot w_i
+  $$
+
+  (2) MRoPE（记RMSNorm归一化后的向量为$\hat{x}$（即公式(1)的输出），将$D$维向量按前后各半分为低半$lo$与高半$hi$；对低半下标$l$（$0 \le l < D/2$），按轴映射$\alpha(l)$从`positions`取位置$p_l = p[\alpha(l), t]$，再从`cos_sin_cache`查得$\cos_l = C[p_l, l]$，$\sin_l = C[p_l, l + D/2]$；`mrope_section`为空时全部映射到时间轴，退化为标准RoPE）：
+
+  $$
+  \tilde{x}_{lo,l} = \hat{x}_{lo,l} \cdot \cos_l - \hat{x}_{hi,l} \cdot \sin_l, \qquad
+  \tilde{x}_{hi,l} = \hat{x}_{hi,l} \cdot \cos_l + \hat{x}_{lo,l} \cdot \sin_l
+  $$
+
+  (3) 输出：$q_{out}[t] = \tilde{q}_t$（BF16），$k\_cache[slot\_mapping[t]] = \tilde{k}_t$，$v\_cache[slot\_mapping[t]] = v_t$。
+
+
 - 输入输出支持以下数据场景：
 
     ```text
@@ -44,26 +62,151 @@
 
 ## 参数说明
 
-| 参数名 | 输入/输出 | 数据类型 | 数据格式 | 说明 |
-| :----- | :-------- | :------- | :------- | :--- |
-| und_qkv | 输入 | BFLOAT16 | ND | undecoded段QKV，[und_len, N, D] |
-| und_weights_q | 输入 | BFLOAT16 | ND | und段Q的RMSNorm权重，[D] |
-| und_weights_k | 输入 | BFLOAT16 | ND | und段K的RMSNorm权重，[D] |
-| cos_sin_cache | 输入 | FLOAT32 | ND | cos/sin缓存，[max_pos, D] |
-| k_cache | 输入/输出 | BFLOAT16 | ND | K Cache，[Bn, Bs, Hk, D]，原地写入 |
-| v_cache | 输入/输出 | BFLOAT16 | ND | V Cache，[Bn, Bs, Hv, D]，原地写入 |
-| slot_mapping | 输入 | INT64 | ND | 每个token的cache行偏移，[T] |
-| positions | 输入 | INT64 | ND | MRoPE三轴位置，[3, T] |
-| gen_qkv | 可选输入（当前必填） | BFLOAT16 | ND | generated段QKV，[gen_len, N, D]，gen_len > 0 |
-| gen_weights_q | 可选输入（当前必填） | BFLOAT16 | ND | gen段Q的RMSNorm权重，[D] |
-| gen_weights_k | 可选输入（当前必填） | BFLOAT16 | ND | gen段K的RMSNorm权重，[D] |
-| cat_indices | 可选输入（当前必填） | INT64 | ND | out_t → src_t映射，[T] |
-| q | 输出 | BFLOAT16 | ND | 处理后的Q，[T, Hq, D] |
-| num_heads_q | 属性 | INT | - | Q头数Hq |
-| num_heads_k | 属性 | INT | - | K头数Hk |
-| num_heads_v | 属性 | INT | - | V头数Hv |
-| norm_eps | 属性 | FLOAT | - | RMSNorm epsilon，默认1e-6 |
-| mrope_section | 属性 | LIST_INT | - | MRoPE三轴分段，默认[] |
+<table style="table-layout: fixed; width: 1920px"><colgroup>
+  <col style="width: 170px">
+  <col style="width: 170px">
+  <col style="width: 680px">
+  <col style="width: 440px">
+  <col style="width: 200px">
+</colgroup>
+  <thead>
+    <tr>
+      <th>参数名</th>
+      <th>输入/输出/属性</th>
+      <th>描述</th>
+      <th>数据类型</th>
+      <th>数据格式</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>und_qkv</td>
+      <td>输入</td>
+      <td>undecoded段QKV，[und_len, N, D]</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>und_weights_q</td>
+      <td>输入</td>
+      <td>und段Q的RMSNorm权重，[D]</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>und_weights_k</td>
+      <td>输入</td>
+      <td>und段K的RMSNorm权重，[D]</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>cos_sin_cache</td>
+      <td>输入</td>
+      <td>cos/sin缓存，[max_pos, D]</td>
+      <td>FLOAT32</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>k_cache</td>
+      <td>输入/输出</td>
+      <td>K Cache，[Bn, Bs, Hk, D]，原地写入</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>v_cache</td>
+      <td>输入/输出</td>
+      <td>V Cache，[Bn, Bs, Hv, D]，原地写入</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>slot_mapping</td>
+      <td>输入</td>
+      <td>每个token的cache行偏移，[T]</td>
+      <td>INT64</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>positions</td>
+      <td>输入</td>
+      <td>MRoPE三轴位置，[3, T]</td>
+      <td>INT64</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>gen_qkv</td>
+      <td>可选输入（当前必填）</td>
+      <td>generated段QKV，[gen_len, N, D]，gen_len > 0</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>gen_weights_q</td>
+      <td>可选输入（当前必填）</td>
+      <td>gen段Q的RMSNorm权重，[D]</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>gen_weights_k</td>
+      <td>可选输入（当前必填）</td>
+      <td>gen段K的RMSNorm权重，[D]</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>cat_indices</td>
+      <td>可选输入（当前必填）</td>
+      <td>out_t → src_t映射，[T]</td>
+      <td>INT64</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>q</td>
+      <td>输出</td>
+      <td>处理后的Q，[T, Hq, D]</td>
+      <td>BFLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>num_heads_q</td>
+      <td>属性</td>
+      <td>Q头数Hq</td>
+      <td>INT</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>num_heads_k</td>
+      <td>属性</td>
+      <td>K头数Hk</td>
+      <td>INT</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>num_heads_v</td>
+      <td>属性</td>
+      <td>V头数Hv</td>
+      <td>INT</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>norm_eps</td>
+      <td>属性</td>
+      <td>RMSNorm epsilon，默认1e-6</td>
+      <td>FLOAT</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>mrope_section</td>
+      <td>属性</td>
+      <td>MRoPE三轴分段，默认[]</td>
+      <td>LIST_INT</td>
+      <td>-</td>
+    </tr>
+  </tbody>
+</table>
 
 ## 约束说明
 
@@ -91,5 +234,5 @@
 | 调用方式 | 样例代码 | 说明 |
 | :------- | :------- | :--- |
 | PyTorch API | [test_torch_und_gen_qkv_rms_norm_rope_cache.py](./examples/test_torch_und_gen_qkv_rms_norm_rope_cache.py) | 通过[und_gen_qkv_rms_norm_rope_cache](../../posembedding/und_gen_qkv_rms_norm_rope_cache/docs/torchapi_und_gen_qkv_rms_norm_rope_cache.md)接口方式调用UndGenQkvRmsNormRopeCache算子。 |
-| aclnn调用 | [test_aclnn_und_gen_qkv_rms_norm_rope_cache.cpp](./examples/test_aclnn_und_gen_qkv_rms_norm_rope_cache.cpp) | 通过[aclnnUndGenQkvRmsNormRopeCache](./docs/aclnnUndGenQkvRmsNormRopeCache.md)接口方式调用UndGenQkvRmsNormRopeCache算子。两段式调用，样例含slot_mapping预计算。 |
-| 图模式调用 | [test_geir_und_gen_qkv_rms_norm_rope_cache.cpp](./examples/test_geir_und_gen_qkv_rms_norm_rope_cache.cpp) | 通过[算子IR](./op_graph/und_gen_qkv_rms_norm_rope_cache_proto.h)构图方式调用UndGenQkvRmsNormRopeCache算子。 |
+| aclnn API | [test_aclnn_und_gen_qkv_rms_norm_rope_cache.cpp](./examples/test_aclnn_und_gen_qkv_rms_norm_rope_cache.cpp) | 通过[aclnnUndGenQkvRmsNormRopeCache](./docs/aclnnUndGenQkvRmsNormRopeCache.md)接口方式调用UndGenQkvRmsNormRopeCache算子。两段式调用，样例含slot_mapping预计算。 |
+| GE图模式 | [test_geir_und_gen_qkv_rms_norm_rope_cache.cpp](./examples/test_geir_und_gen_qkv_rms_norm_rope_cache.cpp) | 通过[算子IR](./op_graph/und_gen_qkv_rms_norm_rope_cache_proto.h)构图方式调用UndGenQkvRmsNormRopeCache算子。 |
