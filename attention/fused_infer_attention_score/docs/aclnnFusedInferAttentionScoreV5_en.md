@@ -898,9 +898,11 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
     <col style="width: 671px">
     </colgroup>
     <thead>
+        <tr>
         <th>Return Value</th>
         <th>Error Code</th>
         <th>Description</th>
+        </tr>
     </thead>
     <tbody>
         <tr>
@@ -977,9 +979,11 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
     <col style="width: 671px">
     </colgroup>
     <thead>
+        <tr>
         <th>Return Value</th>
         <th>Error Code</th>
         <th>Description</th>
+        </tr>
     </thead>
     <tbody>
         <tr>
@@ -1590,7 +1594,8 @@ In the documented constraints, common fields are described as follows:
       - The values in the input parameter must meet the following requirements:
         - When the key/value layout is TND/NTD, the last element must be equal to T.
         - When the key/value layout is TND/NTD, the values must be in ascending order (greater than or equal to the previous value).
-        - When the key/value layout is not TND/NTD, the value must not be greater than KV_S.
+        - When PagedAttention is not enabled and the key/value layout is not TND/NTD, the value must not be greater than KV_S.
+        - In the PagedAttention use case, each element indicates the logical KV length of the corresponding batch, and must not be greater than the product of the second dimension length of blockTable and blockSize (it may be greater than the blockSize of a single cache block).
         - Its value must be a non-negative number
 - Existence Constraint
   - Common
@@ -1695,6 +1700,7 @@ In the documented constraints, common fields are described as follows:
   - None.
 - Cross-Feature Constraints
   - Pseudo Quantization Scenario
+    - Q_N and KV_N support values less than or equal to 256
     - inputLayout supports only BSH, BNSD, BSND, BNSD_BSND, and TND
     - If the data type of key/value is INT8, inputLayout does not support TND
     - If Q_S = 1:
@@ -2078,13 +2084,10 @@ The following sample code is for reference only. For details about compilation a
       ret = CreateAclTensor(outHostData, outShape, &outDeviceAddr, aclDataType::ACL_FLOAT16, &outTensor);
       CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-      std::vector<int64_t> actualSeqlenVector = {sequenceLengthKV};
-      auto actualSeqLengths = aclCreateIntArray(actualSeqlenVector.data(), actualSeqlenVector.size());
-
       int64_t numKeyValueHeads = numHeads;
       double scaleValue = 1 / sqrt(headDims); // 1/sqrt(d)
-      int64_t preTokens = 65535;
-      int64_t nextTokens = 65535;
+      int64_t preTokens = 2147483647;
+      int64_t nextTokens = 2147483647;
       string sLayerOut = "BNSD";
       char layerOut[sLayerOut.length()+1];
       strcpy(layerOut, sLayerOut.c_str());
@@ -2101,6 +2104,7 @@ The following sample code is for reference only. For details about compilation a
       int64_t pseType = 0;
       aclOpExecutor* executor;
       // Call the first-phase API.
+      // Pass in nullptr for actualSeqLengthsOptional and actualSeqLengthsKvOptional, using Q_S=1 and KV_S=16 in the shape.
       ret = aclnnFusedInferAttentionScoreV5GetWorkspaceSize(queryTensor, tensorKeyList, tensorValueList, nullptr, attenTensor, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, numHeads, scaleValue, preTokens, nextTokens, layerOut, numKeyValueHeads, sparseMode, innerPrecise, blockSize, antiquantMode, softmaxLseFlag, keyAntiquantMode, valueAntiquantMode, queryQuantMode, pseType, outTensor, nullptr, &workspaceSize, &executor);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnFusedInferAttentionScoreV5GetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
       // Allocate device memory based on the workspaceSize calculated by the first-phase API.
@@ -2133,7 +2137,6 @@ The following sample code is for reference only. For details about compilation a
       aclDestroyTensor(valueTensor);
       aclDestroyTensor(attenTensor);
       aclDestroyTensor(outTensor);
-      aclDestroyIntArray(actualSeqLengths);
       aclrtFree(queryDeviceAddr);
       aclrtFree(keyDeviceAddr);
       aclrtFree(valueDeviceAddr);

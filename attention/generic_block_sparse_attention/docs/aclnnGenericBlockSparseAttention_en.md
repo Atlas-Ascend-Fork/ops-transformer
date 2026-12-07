@@ -512,6 +512,9 @@ aclnnStatus aclnnGenericBlockSparseAttention(
   - In non-Union scenarios with non-quantized or regular FP8 inputs, blockShapeY can be any integer from 1 to 128. Union (maskType=3) uses `blockShape=[8,Y]` with `1≤Y≤128`. A8C8 supports `blockShape=[1,Y]` with Y in {4, 8, 16, 32, 64, 128} under the full-tile constraints and does not support Union.
   - In non-Union scenarios (maskType=0/1), non-quantized FLOAT16/BFLOAT16 and FP8 support `softmaxPrecision` 0 or 1. A8C8 requires 0 (FP32 scores and Softmax) and rejects 1. In Union scenarios, both non-quantized and FP8 inputs support only 0.
 <!-- end id8 -->
+<!-- npu="950,A3,910b" id9 -->
+- returnSoftmaxlse: non-quantized (quantType=0), A4C4 (quantType=4), INT8 (quantType=7) on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, and A8C4 (quantType=8) on <term>Ascend 950PR&950DT products</term> support 0 or 1; high-precision FP8 (regular and Union, quantType=5, softmaxPrecision=0, D=128) on <term>Ascend 950PR&950DT products</term> supports 0 or 1; regular low-precision FP8 (quantType=5, softmaxPrecision=1) on <term>Ascend 950PR&950DT products</term> supports only 0. A8C8 (quantType=6) supports optional FP32 LSE output.
+<!-- end id9 -->
 
 - **Return Value**
 
@@ -595,7 +598,40 @@ aclnnStatus aclnnGenericBlockSparseAttention(
 
 ## Constraints
 
+### Product Differences Constraints
+
 - A4C4 (quantType=4) on <term>Ascend 950PR&950DT products</term>: D=192/256, blockShape=[1,Y] with Y in {4,8,16,32,64,128}, GQA group size 1–16, maskType=0/1, residualBlockMode=0/1, and softmaxPrecision=0. Q/K/V use FLOAT4_E2M1 with E8M0 scales; FP16/BF16 output and optional FP32 LSE are supported. [A4C4 API constraints](#a4c4quanttype4).
+
+<!-- npu="950" id10 -->
+- <term>Ascend 950PR&950DT products</term> non-quantized FLOAT16/BFLOAT16: `headDim` supports any value from 1 to 256; `layoutQ/layoutKv` supports `TND/PA_BBND`, `TND/PA_BNBD`, `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, `BSND/PA_BBND`, `BNSD/PA_BBND`, `BSND/PA_BNBD` and `BNSD/PA_BNBD`; other combinations are not supported. `maskType` supports 0 (non-causal), 1 (causal) and 3 (Union). Non-union uses `blockShape=[1,Y]` (`1≤Y≤128`); union uses `blockShape=[8,Y]` (`unionSize` is read from `blockShape[0]`; currently only 8 is supported). `residualBlockMode` supports 0 or 1 (Union supports only 0).
+- <term>Ascend 950PR&950DT products</term> Union (`maskType=3`) supports only `quantType=0` (FP16/BF16 non-quantized) and `quantType=5` (FP8). Q supports `TND`, `BSND` and `BNSD`; paged K/V supports `PA_BBND` and `PA_BNBD`; non-paged K/V uses the same layout as Q. `blockShape=[8,Y]` (`1≤Y≤128`), `residualBlockMode=0`, `isConsistentTopk=false`; an INT32 exactMask must be passed. FP8 Union additionally requires `headDim=128`; paged KV additionally requires `Y` to divide the page size 128 (`Y∈{1,2,4,8,16,32,64,128}`). The group axis of the sparse tensors is concatenated in batch order, and each batch is grouped with 8 tokens per group based on the actual Q length.
+- <term>Ascend 950PR&950DT products</term> regular FP8 (`quantType=5`) requires `headDim=128`, `maskType=1`, `residualBlockMode=0` and `blockShape=[1,Y]` (`1≤Y≤128`).
+- <term>Ascend 950PR&950DT products</term> regular FP8 (`quantType=5`, `maskType=1`) high-precision mode (`softmaxPrecision=0`) supports only `headDim=128` and `1≤groupSize≤16`. Q/KV supports `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, and the three Q layouts above paired with `PA_BBND` or `PA_BNBD`. `returnSoftmaxlse` supports 0 or 1. Low-precision mode (`softmaxPrecision=1`) supports only `TND/PA_BBND` with LSE disabled.
+<!-- end id10 -->
+<!-- npu="A3,910b" id11 -->
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term> non-quantized FLOAT16/BFLOAT16: `headDim` supports any value from 1 to 256; `layoutQ/layoutKv` supports `TND/PA_BBND`, `TND/PA_BNBD`, `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, `BSND/PA_BBND`, `BNSD/PA_BBND`, `BSND/PA_BNBD` and `BNSD/PA_BNBD`; `blockShape=[1,Y]` with Y in {1,2,4,8,16,32,64,128}; `maskType` supports 0 (non-causal), 1 (causal) and 3 (Union; see the Union constraints below); `residualBlockMode` supports 0 or 1. TND KV must pass `cuSeqLengthsKvOptional`, and dense Q/K/V are stored contiguously in their layouts; in causal mode, each batch must satisfy actual KV length ≥ actual Q length.
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term> Union (`maskType=3`) supports only `quantType=0` (FP16/BF16 non-quantized), `blockShape=[8,Y]` and `residualBlockMode=0`. Y supports 1, 2, 4, 8, 16, 32, 64 and 128, and the paged KV page size is 128. Supports same-layout dense KV (TND, BSND, BNSD) and the PA_BBND/PA_BNBD paged KV. An INT32 exactMask must be passed, and the product of the GQA group size and blockShapeX must be no greater than 128.
+<!-- end id11 -->
+<!-- npu="950,A3,910b" id12 -->
+- <term>Ascend 950PR&950DT products</term> regular FP8 quantization requires `headDim=128`, `maskType=1`, `residualBlockMode=0` and `blockShape=[1,Y]` (`1≤Y≤128`).
+- <term>Ascend 950PR&950DT products</term> `A8C8` (`quantType=6`) uses the Q32/KV512 or Q64/KV256 full-tile path: Q is TND/`BSND`/BNSD, and KV is same-layout dense or `PA_BBND`/`PA_BNBD` (page size 128); D=192/256 with blockShape=[1,4/8/16/32/64/128], groupSize=1–64, softmaxPrecision=0 (FP32 S), and optional FP32 LSE output; D128 is not supported. Full conditions are in the `A8C8` quantization contract; `residualBlockMode=0/1`; inputs that do not meet the full-tile conditions are rejected as unsupported.
+- <term>Ascend 950PR&950DT products</term> regular FP8 (quantType=5, maskType≠3): `headDim` supports only 128, `maskType=1`, `residualBlockMode=0`, `blockShape=[1,Y]` (`1≤Y≤128`). FP8 Union is covered by the Union constraints above; Union does not support `quantType=6`.
+- <term>Ascend 950PR&950DT products</term> regular FP8 (`quantType=5`, `maskType=1`) high-precision mode (`softmaxPrecision=0`) supports only `headDim=128` and `1≤groupSize≤16`. Q/KV supports `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, and the three Q layouts above paired with `PA_BBND` or `PA_BNBD`. `returnSoftmaxlse` supports 0 or 1. Low-precision mode (`softmaxPrecision=1`) supports only `TND/PA_BBND` with LSE disabled.
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term> INT8 full quantization: `quantType=7`, and the Q/K/V data type is INT8; `headDim` is 1 to 256, the Q head count must be an integer multiple of the KV head count, and the group size is 1 to 128; Q supports TND, BSND and BNSD, and KV is the same non-PA layout as Q or PA_BBND/PA_BNBD; PA `blockSize=128`; `blockShape=[1,Y]` with Y in {1,2,4,8,16,32,64,128}; `maskType=0/1`, `residualBlockMode=0/1`, `softmaxPrecision=0`. mode=1 implicitly appends the trailing incomplete block at the end of the visible range, which does not occupy topK or `sparseBlockCount`.
+<!-- end id12 -->
+<!-- npu="950,A3,910b" id13 -->
+- Sparse index last-dimension capacity: non-quantized and INT8 full quantization on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support 1 to INT32_MAX; non-quantized FLOAT16/BFLOAT16, A8C8 and regular FP8 (including FP8 Union) on <term>Ascend 950PR&950DT products</term> support 1 to INT32_MAX. The capacity must be no less than the maximum number of effective sparse blocks.
+<!-- end id13 -->
+<!-- npu="950,A3,910b" id14 -->
+- `quantType`: <term>Ascend 950PR&950DT products</term> supports 0 (non-quantized), 5 (FP8 quantization), 6 (A8C8) or 8 (A8C4); <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support 0 (non-quantized) or 7 (INT8 full quantization).
+<!-- end id14 -->
+<!-- npu="950,A3,910b" id15 -->
+- `softmaxPrecision`: on <term>Ascend 950PR&950DT products</term> in non-Union scenarios (maskType=0/1), non-quantized FLOAT16/BFLOAT16 supports 0 or 1, the quantType=5 FP8 quantization scenario supports 0 or 1, and `A8C8` supports only 0 (FP32 S/Softmax; explicitly passing 1 raises an error); in Union scenarios (maskType=3), both non-quantized and FP8 quantization support only 0. On <term>Atlas A2 products</term> and <term>Atlas A3 products</term> in non-Union scenarios, FLOAT16 supports 0 or 1 and BFLOAT16 supports only 0; in Union scenarios (maskType=3), only 0 is supported.
+<!-- end id15 -->
+<!-- npu="A3,910b" id16 -->
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term> non-quantized scenarios support LSE output for the layout combinations above with `residualBlockMode=0` or 1.
+<!-- end id16 -->
+
 ### Baseline Description
 
 The common fields in the constraints are defined as follows:
@@ -971,6 +1007,28 @@ The following quantization configurations are described by the Ascend 950PR&950D
 
 Ascend 950PR and 950DT support quantType=0, 4, 5, 6, and 8. Values 1–3 are reserved.
 
+<!-- npu="950,A3,910b" id18 -->
+### `A8C8` (quantType=6)
+
+For A8C8 (quantType=6), the Q/K/V inputs are all 8-bit FLOAT8_E4M3FN, and the output is FLOAT16 or BFLOAT16. Q/K share one E8M0 dequantization scale per 32 elements along the D dimension; V shares a scale per logical KV sequence, per KV head and per channel, which the caller repeats and groups along the sequence before passing it in. P uses an external static per-tensor coefficient and does not compute a group scale on the fly. Its scale contract differs from regular FP8 (quantType=5).
+
+| Input | dtype | shape |
+| --- | --- | --- |
+| `qDequantScaleOptional` (required) | FLOAT8_E8M0 | query.shape[:-1] + [ceil(D/64), 2] |
+| `kDequantScaleOptional` (required) | FLOAT8_E8M0 | key.shape[:-1] + [ceil(D/64), 2] |
+| `vDequantScaleOptional` (required) | FLOAT8_E8M0 | dense: [B,N2,D,2]; `PA_BBND`: [Np,2,N2,D,2]; `PA_BNBD`: [Np,N2,2,D,2] |
+| pQuantScaleOptional (optional) | FLOAT32 | [1], default 16.0 |
+
+- An E8M0 byte e represents `2**(e-127)`; the scale must be finite and must not use the NaN encoding 255. The last dimension of Q/K stores the scales of two consecutive 32-element groups; when D is not divisible by 64, the last pair is padded upward, and groups beyond D do not participate in the computation but must still use a finite encoding. The remaining scale axes of Q/K strictly follow their respective data layouts.
+- The V scale uses [B,N2,D,2], independent of the TND/`BSND`/BNSD data layout; the last two bytes must be identical, and B must match the batch defined by the data or the cu prefix. For paged KV, the V scale is `PA_BBND` `[Np,2,N2,D,2]` or `PA_BNBD` `[Np,N2,2,D,2]`; Np is the number of physical pages. The caller must ensure the scale of the same logical sequence/head/channel is consistent across all pages and 64-token groups.
+- Under `PA_BBND` and `PA_BNBD`, A8C8's K, V, K scale and V scale share the physical page table. The four tensors can each set their first-axis stride, and the axes within a page must be contiguous. Strides are counted in elements of each tensor and must cover at least one page. K/V strides must be aligned to `Nkv × D`, the K scale to `Nkv × D/32`, and the V scale to `Nkv × D × 2`.
+- `pQuantScaleOptional` is a finite positive alpha, with `Pq=cast_fp8(P*alpha)`; the PV output is restored by `1/alpha`. P is the unnormalized exponential produced by online-softmax, and the original online normalization flow is preserved.
+- Supported only on <term>Ascend 950PR&950DT products</term>. The Q layout is `TND/BSND/BNSD`, and KV is same-layout non-paged input or `PA_BBND/PA_BNBD` (page size 128); `D=192/256`, `Nq/Nkv=1–64`, `blockShape=[1,Y]` (Y=4/8/16/32/64/128), and the output is FP16/BF16.
+- Requires `B>0`, KV physical capacity greater than 0, `maskType=0/1`, `residualBlockMode=0/1`, `softmaxPrecision=0`, and `1≤topK≤INT32_MAX` with topK no less than the actual count. Both Metadata and the main operator must use `quantType=6`.
+- `returnSoftmaxlse` defaults to 0; when set to 1, an FP32 LSE is output, with shape `[Tq,Nq,1]` for TND or `[B,Nq,Sq,1]` for BSND/BNSD. The LSE of empty effective rows and padding is `-FLT_MAX`, and the corresponding O is 0.
+- Scale tensors must use contiguous ND storage and satisfy the shape, dtype and value constraints above.
+<!-- end id18 -->
+
 ### Mask Description
 
   <table style="undefined;table-layout: fixed; width: 1155px"><colgroup>
@@ -1028,6 +1086,10 @@ Supports maskType=0 (non-causal) and 1 (built-in causal); both require attenMask
 - Deterministic computation: aclnnGenericBlockSparseAttention defaults to a deterministic implementation.
 - Before calling this API, run aclnnGenericBlockSparseAttentionMetadata to generate metadataOptional; the metadata must match the current inputs/attributes and must be regenerated for each call.
 - Non-quantized FLOAT16/BFLOAT16 on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> and Ascend 950PR&amp;950DT supports any headDim from 1 to 256; `A8C8` supports only D=192/256 under the KV512 conditions; regular FP8 (quantType=5) on Ascend 950PR&amp;950DT supports only 128. The PA KV page blockSize is fixed at 128 and is independent of sparse blockShapeY.
+- Each group of effective sparse indices must be non-negative, strictly increasing and non-repeating, located in the first `sparseBlockCount` positions; padding positions do not count toward the effective count. Indices can be selected arbitrarily and need not have equal strides or be on physically contiguous pages.
+<!-- npu="A3,910b" id21 -->
+- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, when `maskType=1`, the KV visible length of the q-th effective Q token is `kvLen-qLen+q+1`, with q starting from 0; when `maskType=0`, the visible length is `kvLen`. When `residualBlockMode=1`, the explicit list contains only full KV blocks within the visible range; when the visible length is not an integer multiple of Y, the operator implicitly adds the last incomplete block, which is not counted in `sparseBlockCount` and does not occupy topK capacity.
+<!-- end id21 -->
 - Ascend 950PR&amp;950DT non-quant FLOAT16/BFLOAT16: `maskType` supports 0/1/3; non-union uses `blockShape=[1,Y]` (`1≤Y≤128`), union uses `blockShape=[8,Y]` (currently only 8); `residualBlockMode` supports 0 or 1 (union supports only 0). Layout combinations match the Chinese product constraints (TND/BSND/BNSD with dense or PA_BBND/PA_BNBD).
 - Non-quantized FLOAT16/BFLOAT16 on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: `maskType` supports 0/1/3; Union supports only `quantType=0`; non-union uses `blockShape=[1,Y]` (Y in {1,2,4,8,16,32,64,128}), union uses `blockShape=[8,Y]`; `residualBlockMode` supports 0 or 1 (union supports only 0). Union supports dense KV with the same layout (TND/BSND/BNSD) and paged KV (PA_BBND/PA_BNBD) with a page size of 128, requires INT32 exactMask, and requires the product of the GQA group size and blockShapeX to be no greater than 128.
 - Regular FP8 on Ascend 950PR&amp;950DT: `headDim=128`, `maskType=1`, `residualBlockMode=0`, `blockShape=[1,Y]` (`1≤Y≤128`). Union on Ascend 950 supports only `quantType=0` (non-quantized FP16/BF16) and `quantType=5` (FP8). Union FP8 additionally allows the union layouts/`blockShape=[8,Y]` (`1≤Y≤128`)/`residualBlockMode=0` and requires INT32 exactMask; for paged KV, `Y` must also divide the PA page size 128 (`Y∈{1,2,4,8,16,32,64,128}`).

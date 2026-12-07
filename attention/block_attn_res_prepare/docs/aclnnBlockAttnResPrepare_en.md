@@ -50,7 +50,7 @@
   O_{s,t,d}=\sum_{n=0}^{N_v-1}E_{s,t,n}V_{t,n,d}
   $$
 
-  - $T$, $N$, $S$, and $D$ are the token count, historical block capacity, target slot count, and hidden dimension. The corresponding indices are $t\in[0,T)$, $n\in[0,N_v)$, $s\in[0,S)$, and $d\in[0,D)$.
+  - $T$, $N$, $S$, and $D$ are the token count, historical block capacity, target slot count, and hidden dimension. The corresponding indices are $t\in[0,T)$, $n\in[0,N_v)$, $s\in[0,S)$, and $d\in[0,D)$; $V_{t,n}$ and $Q_s$ are $D$-dimensional vectors.
   - RMSNorm uses an all-ones scale vector. The scoring scale can be multiplied elementwise into the original query in advance to form $Q$.
   - $O$, $M$, and $L$ correspond to `numerator`, `logitMax`, and `expSum`. The weighted numerator $O$ has not been divided by $L$.
 
@@ -214,7 +214,7 @@ aclnnStatus aclnnBlockAttnResPrepare(
         <td>eps (double)</td>
         <td>Input</td>
         <td>Numerical stability term for RMSNorm.</td>
-        <td>Validated against the range below, then converted to a FLOAT32 attribute for computation. Must be finite and within the positive normal FLOAT32 range <code>[FLT_MIN, FLT_MAX]</code> (approximately <code>[1.1754943508222875e-38, 3.4028234663852886e+38]</code>). Subnormal values are not supported.</td>
+        <td>Validated against the range below, then converted to a FLOAT32 attribute for computation. Must be finite and within the positive normal FLOAT32 range <code>[FLT_MIN, FLT_MAX]</code> (approximately <code>[1.1754943508222875e-38, 3.4028234663852886e+38]</code>). Subnormal numbers, or values that become 0 or Inf after narrowing, are not supported.</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -249,13 +249,47 @@ aclnnStatus aclnnBlockAttnResPrepare(
 
   The first-phase API performs parameter validation and executor creation, and may return the following status codes:
 
-  | Status | Code | Description |
-  | --- | --- | --- |
-  | `ACLNN_ERR_PARAM_NULLPTR` | 161001 | One of `blockRes`, `validBlocks`, `pseudoQuery`, `numerator`, `logitMax`, `expSum`, `workspaceSize`, or `executor` is a null pointer. |
-  | `ACLNN_ERR_PARAM_INVALID` | 161002 | The data type, dimension, shape, or contiguity of the input or output does not meet the constraints, or `eps` is non-finite or outside the positive normal FLOAT32 range above. |
-  | `ACLNN_ERR_RUNTIME_ERROR` | 361001 | The API runs on an unsupported product model. |
-  | `ACLNN_ERR_INNER_CREATE_EXECUTOR` | 561101 | The API fails to create `aclOpExecutor` internally. |
-  | `ACLNN_ERR_INNER_NULLPTR` | 561103 | A null pointer is returned when the API internally performs contiguity processing, creates the operator output, or creates the output copy node. |
+  <table style="table-layout: fixed; width: 1000px">
+    <colgroup>
+      <col style="width: 300px">
+      <col style="width: 150px">
+      <col style="width: 550px">
+    </colgroup>
+    <thead>
+      <tr>
+        <th>Return Code/Status Code</th>
+        <th>Code</th>
+        <th>Description</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>ACLNN_ERR_PARAM_NULLPTR</td>
+        <td>161001</td>
+        <td>One of blockRes, validBlocks, pseudoQuery, numerator, logitMax, expSum, workspaceSize, or executor is a null pointer.</td>
+      </tr>
+      <tr>
+        <td>ACLNN_ERR_PARAM_INVALID</td>
+        <td>161002</td>
+        <td>The data type, dimension, shape, or contiguity of the input or output does not meet the constraints, or eps is non-finite or outside the positive normal FLOAT32 range above.</td>
+      </tr>
+      <tr>
+        <td>ACLNN_ERR_RUNTIME_ERROR</td>
+        <td>361001</td>
+        <td>The API runs on an unsupported product model.</td>
+      </tr>
+      <tr>
+        <td>ACLNN_ERR_INNER_CREATE_EXECUTOR</td>
+        <td>561101</td>
+        <td>The API fails to create aclOpExecutor internally.</td>
+      </tr>
+      <tr>
+        <td>ACLNN_ERR_INNER_NULLPTR</td>
+        <td>561103</td>
+        <td>A null pointer is returned when the API internally performs contiguity processing, creates the operator execution node, or creates the output copy node.</td>
+      </tr>
+    </tbody>
+  </table>
 
 ## aclnnBlockAttnResPrepare
 
@@ -318,7 +352,7 @@ aclnnStatus aclnnBlockAttnResPrepare(
 - The last dimension of `blockRes` must be the same as that of `pseudoQuery`.
 - If `validBlocks[0] == 0`, the empty state of online softmax is returned; if `validBlocks[0] > N`, it is processed as `N`.
 - All input and output tensors must be contiguous.
-- If `T == 0` or `S == 0`, the operator validates the arguments and infers the shapes, then returns empty outputs without launching the computation kernel. The `eps` range still applies.
+- If `T == 0` or `S == 0`, the operator validates the arguments and infers the shapes, then returns empty outputs without launching the computation kernel. The upper limits of the non-empty computation do not apply to this path, but the valid range of `eps` and the other API validations still apply.
 
 ## Examples
 

@@ -532,6 +532,10 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
     - RoCE is not supported by the `low_latency_dispatch` or `low_latency_combine` APIs. Use the ACLNN or torch_npu V2 interface.
     - For RoCE (`commAlg="hierarchy"`), `quantMode` must be 0 (`NON_QUANT`), 4 (`MX_QUANT`), or 5 (`MX_QUANT_CLIP`); all other values are rejected. For modes 4 and 5, `scalesOptional` must be a null pointer.
     - For RoCE (`commAlg="hierarchy"`), `expertScalesOptional` must be a valid FP32 ND tensor of shape `(BS, K)`. Pass null pointers for `elasticInfoOptional` and `performanceInfoOptional`.
+    - For RoCE (`commAlg="hierarchy"`), the EP communication domain consists of multiple equal-size UB communication domains. Ranks within each domain are numbered consecutively, and identical local ranks across domains are connected via RoCE links. The communication context obtains the number of ranks in each domain from the topology.
+    - For RoCE (`commAlg="hierarchy"`), when BS differs across ranks, configure the same non-zero capacity globalBs = epWorldSize * maxBS, where maxBS does not exceed 512. The topology, capacity, and communication mode of Dispatch and Combine must remain consistent.
+    - For RoCE (`commAlg="hierarchy"`), the routing auxiliary information and expandScalesOut must be passed directly to the paired Combine call.
+    - For RoCE (`commAlg="hierarchy"`), configure HCCL_BUFFSIZE before creating the communication domain. The unit is MiB, and the window capacity must satisfy the requirements of both Dispatch and Combine.
     - groupTp: Not supported in the current version. Pass an empty string.
     - tpWorldSize: Not supported in the current version. Pass 0.
     - tpRankId: Not supported in the current version. Pass 0.
@@ -661,12 +665,12 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
 
   | Variable     | Definition and value range                                                                 |
   | :----------- | :----------------------------------------------------------------------------- |
-  | A            | Indicates the maximum number of tokens to be dispatched on this device. The value range is as follows:<ul> <li>For shared experts, A = BS \* epWorldSize \* sharedExpertNum / sharedExpertRankNum must be satisfied.</li><li>For MoE experts, if globalBS is 0, A >= BS \* epWorldSize \* min(localExpertNum, K) must be satisfied; if globalBS is not 0, A >= globalBS \* min(localExpertNum, K) must be satisfied.</li></ul>|
+  | A            | Indicates the maximum number of tokens to be dispatched on this device. The value range is as follows:<ul> <li>For shared experts, let <code>ranksPerSharedExpert = sharedExpertRankNum / sharedExpertNum</code> and <code>maxBS = (globalBS == 0 ? BS : globalBS / epWorldSize)</code>. The condition <code>A &gt;= maxBS * ((epWorldSize + ranksPerSharedExpert - 1) / ranksPerSharedExpert)</code> must be satisfied.</li><li>For MoE experts, if globalBS is 0, A >= BS \* epWorldSize \* min(localExpertNum, K) must be satisfied; if globalBS is not 0, A >= globalBS \* min(localExpertNum, K) must be satisfied.</li></ul>|
   | H (hidden size) | Indicates the hidden size.<ul><li><term>Atlas A2 products</term>: If the data type of `x` is INT32, the value range is (0, 5120] and the value must be a multiple of 32; for other data types, the value range is (0, 10240] and the value must be a multiple of 32.</li> <li><term>Atlas A3 products</term>: Depending on the value of commAlg, if commAlg="hierarchy", the value range of H is [1024, 7168] and the value must be a multiple of 32; in other use cases, the value range is [1024, 8192].</li><li><term>Ascend 950PR&950DT products</term>: The value range is [1024, 8192].</li></ul> |
   | BS           | Indicates the number of tokens finally output on this device.<ul><li><term>Atlas A2 products</term>: Depending on the value of commAlg, the value range is (0 < BS ≤ 256) for "fullmesh"; the value range is (0 < BS ≤ 512) for "hierarchy" when the driver version is ≥ 25.0.RC1.1;</li><li><term>Atlas A3 products</term>: Depending on the value of commAlg, the value range is (0 < BS ≤ 256) for "fullmesh_v2" and "hierarchy", and (0 < BS ≤ 512) for "fullmesh_v1" and "".</li><li><term>Ascend 950PR&950DT products</term>: 0 < BS ≤ 512.</li></ul> |
   | K | Number of selected topK experts. The value range is 0 < K ≤ 16, and <code>0 < K ≤ moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>. See the product-specific constraints below. |
   | serverNum    | Indicates the number of server nodes. Only 2, 4, and 8 are supported.<br>Atlas A2 products: This variable is used only by shapes in this use case.                                                  |
-  | localExpertNum |  Number of experts on this device:<ul><li>For shared expert devices, localExpertNum = 1;</li><li>For MoE expert devices, localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>. TP domain communication is not supported in the current version. </li><li><term>Atlas A3 products</term> and Ascend 950PR&950DT products: 0 < <code>localExpertNum \* epWorldSize</code> ≤ 2048 must be satisfied. If commAlg="hierarchy", localExpertNum ≤ 24 and <code>localExpertNum \* epWorldSize</code> ≤ 512 must be satisfied.</li><li><term>Ascend 950PR&950DT products</term>: 0 < <code>localExpertNum \* epWorldSize</code> ≤ 2048 must be satisfied.</li></ul>|
+  | localExpertNum |  Number of experts on this device:<ul><li>For shared expert devices, localExpertNum = 1;</li><li>For MoE expert devices, localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>. TP domain communication is not supported in the current version. </li><li><term>Atlas A3 products</term>: 0 < <code>localExpertNum \* epWorldSize</code> ≤ 2048 must be satisfied. If commAlg="hierarchy", localExpertNum ≤ 24 and <code>localExpertNum \* epWorldSize</code> ≤ 512 must be satisfied.</li><li><term>Ascend 950PR&950DT products</term>: 0 < <code>localExpertNum \* epWorldSize</code> ≤ 4096 must be satisfied.</li></ul>|
 
   <!-- npu="A3" id28 -->
   - K: <term>Atlas A3 products</term>: When `commAlg` is "fullmesh_v2", the value range is 0 < K ≤ 12.
@@ -780,7 +784,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
 - **Communication mode constraints**:
 
   <!-- npu="950" id23 -->
-  - <term>Ascend 950PR&950DT products</term>: Only UB Memory communication is supported.
+  - <term>Ascend 950PR&950DT products</term>: UB Memory communication is supported. When commAlg="hierarchy", intra-domain UB Memory and inter-domain RoCE communication are used.
 
   <!-- end id23 -->
 

@@ -617,7 +617,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
         </tr>
         <tr>
             <td>S1, S2</td>
-            <td>S1 supports 1-32K, S2 supports ~~1-1M~~</td>
+            <td>S1 supports 1-32K, S2 supports 1-1M</td>
             <td>S1 and S2 can be unequal; S1 must be less than or equal to S2.</td>
         </tr>
         <tr>

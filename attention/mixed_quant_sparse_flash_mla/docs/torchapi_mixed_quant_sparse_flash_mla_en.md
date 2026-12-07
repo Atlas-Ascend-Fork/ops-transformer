@@ -32,7 +32,19 @@
   - **CSA (Compressed Sparse Attention)**: Passes in `ori_kv`, `cmp_kv`, and `cmp_sparse_indices` to perform attention on both the original KV window and the compressed KV selected by topK.
   - **HCA (Heavily Compressed Attention)**: Both `ori_kv` and `cmp_kv` are passed in, and attention is computed on both the raw KV window and the continuously compressed KV segments.
 
-  On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, INT8 CSA is supported; see [INT8 CSA Usage](#int8-csa-usage). Enable INT8 CSA with `quant_mode=1`; both KV inputs must use the 608-byte INT8 record. Mode values 2/3 are not supported for INT8 inputs. The FP8 packing descriptions for modes 1/2 below apply to <term>Ascend 950PR&950DT products</term>. The existing A2/A3 TurboQuant CSA path uses mode 3; see [TurboQuant Parameter Constraints](../README_en.md#turboquant-parameter-constraints).
+  <!-- npu="A3,910b" id10 -->
+  <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: TurboQuant TQ4 is supported. It is enabled through the existing quantization mode parameter `quant_mode=3`, and only the CSA path is supported. The DeepSeek V4 framework currently enables this capability only for C4 compressed KV.
+
+  <term>Atlas A2 products</term> and <term>Atlas A3 products</term> newly support the INT8 CSA use case. For details, see [INT8 CSA Usage](#int8-csa-usage). The original `quant_mode=1/2` FP8 record descriptions apply to <term>Ascend 950PR&950DT products</term>. The type combinations and storage protocol of the newly added INT8 use case are defined in that section.
+  <!-- end id10 -->
+
+  <!-- npu="950" id11 -->
+  <term>Ascend 950PR&950DT products</term>: use the `quant_mode=1` and `quant_mode=2` quantization modes.
+  <!-- end id11 -->
+
+  <!-- npu="A3,910b" id12 -->
+  For the KV data types, storage layout, and codebook conventions of TurboQuant TQ4, see the `quant_mode` parameter description. Compared with 1 kilobyte (1 KB) of 512-dimensional BFLOAT16 data, the payload of a single quantized token is reduced by approximately 74.8% (approximately 3.97x compression). The benefit for the entire KV cache must also account for the unquantized parts, physical page stride, and alignment overhead, and cannot be estimated directly using this ratio.
+  <!-- end id12 -->
 
   `mixed_quant_sparse_flash_mla_metadata` provides the core splitting information for `mixed_quant_sparse_flash_mla` and is generated before the main operator is executed. In the current version, this metadata must be passed in to the main operator. The typical call flow is as follows:
 
@@ -121,7 +133,9 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
     layout_q="BSND",
     layout_kv="BSND",
     topk_value_mode=1,
-    return_softmax_lse=False
+    return_softmax_lse=False,
+    key_dtype=None,
+    value_dtype=None
 ) -> (Tensor, Tensor)
 ```
 
@@ -221,6 +235,8 @@ For A2/A3 INT8 CSA, the Metadata API must receive `quant_mode=1` and the same la
 | layout_kv | string | Optional | Represents the layout format of input ori_kv/cmp_kv. Supports BSND, TND, and PA_BBND. The default value is BSND. | string | - | -
 | topk_value_mode | int | Optional | Represents the value mode of topK indices. The default value is 1. | int32 | - | -
 | return_softmax_lse | bool | Optional | Represents whether to return the lse result of softmax. The default value is False. | bool | - | -
+| key_dtype | int | Optional | Compatibility parameter. The default value is None. The current KV data type is determined by quant_mode. | int64 | - | -
+| value_dtype | int | Optional | Compatibility parameter. The default value is None. The current KV data type is determined by quant_mode. | int64 | - | -
 
 ## Return Values
 
@@ -252,6 +268,27 @@ For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packin
   - For cu_seqlens_q, cu_seqlens_ori_kv, and cu_seqlens_cmp_kv, the first element must be 0, and the sequence must be non-decreasing as a whole, that is, each element is not less than its previous value.
   - When layout_kv is PA_BBND, ori_kv and cmp_kv support non-contiguity on axis 0.
   - For dimensions denoted by the same symbol in the shapes of parameters, the actual values on the corresponding axes must be consistent.
+
+### Product-Differentiated Constraints
+
+<!-- npu="950" id7 -->
+- <term>Ascend 950PR&950DT products</term>:
+  - Only `quant_mode=1/2` is supported. The data types of q and attention_out are bfloat16, and the data types of ori_kv and cmp_kv are fp8_e4m3.
+  - The parameter group constraints below apply to the `quant_mode=1/2` use case.
+  - The default value of topk_value_mode is 1, and both 1 and 2 are supported.
+<!-- end id7 -->
+
+<!-- npu="A3,910b" id8 -->
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term>:
+  - The INT8 CSA use case is newly supported. For the constraints, see "INT8 CSA Usage" below. The following items are the constraints of the original TurboQuant path.
+  - The TurboQuant path with `quant_mode=3` is supported.
+  - q and attention_out: `layout_q` is TND. The data type is float16 or bfloat16 and must be consistent. q_n is a multiple of 4 from 4 to 128, q_d is 512, and q_t is allowed to be 0.
+  - ori_kv and cmp_kv: both must be passed in, and `layout_kv` is PA_BBND. The data type of ori_kv is consistent with q and kv_d is 512. The data type of cmp_kv is uint8 and kv_d is 258. The block_size of both is a multiple of 16 from 16 to 1024.
+  - Sparse and PA parameters: cmp_sparse_indices, ori_block_table, and cmp_block_table must be passed in. The shape of cmp_sparse_indices is (q_t, 1, 512) or (q_t, 1, 1024). ori_sparse_indices, ori_topk_length, and cmp_topk_length are not supported.
+  - Sequence parameters: cu_seqlens_q and seqused_ori_kv must be passed in. cu_seqlens_ori_kv, cu_seqlens_cmp_kv, seqused_q, and seqused_cmp_kv are not supported.
+  - Mask and compression parameters: `ori_mask_mode=4`, `cmp_mask_mode=3`, `ori_win_left>=0`, `ori_win_right=0`. `cmp_ratio` supports only 4 or 128. cmp_residual_kv is not supported.
+  - topk_value_mode supports only 1.
+<!-- end id8 -->
 
 ### Feature Parameter Group
 
@@ -950,6 +987,28 @@ On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, enable INT
 
 See [INT8 CSA Parameter Constraints in the README](../README_en.md#int8-csa-parameter-constraints) for the complete parameter and byte protocol constraints.
 <!-- end id14 -->
+
+<!-- npu="A3,910b" id13 -->
+#### Quantization Mode 3 Usage
+
+<term>Atlas A2 products</term> and <term>Atlas A3 products</term>: the following constraints apply to the `quant_mode=3` use case. The following fields are all existing parameters, and no new positional parameters are added. The newly added Tensor data types and layouts take effect only under `quant_mode=3`.
+
+| Parameter | Constraint for `quant_mode=3` |
+| --- | --- |
+| `quant_mode` | 3 |
+| `q`, `attention_out` | FLOAT16 or BFLOAT16, with consistent type and shape. TND layout, with shape `(q_t, q_n, 512)`. `q_n` is a multiple of 4 from 4 to 128, and `q_t` is allowed to be 0. |
+| `ori_kv` | Mandatory. For the data type, layout, and shape, see the `quant_mode` description. |
+| `cmp_kv` | Mandatory. For the data type, layout, and shape, see the `quant_mode` description. |
+| `layout_q`, `layout_kv` | TND and PA_BBND, respectively. The block_size of both KV inputs is a multiple of 16 from 16 to 1024, and the axis-0 stride must cover a complete physical block. |
+| `cmp_sparse_indices` | Mandatory INT32, with shape `(q_t, 1, 512)` or `(q_t, 1, 1024)`. Invalid positions are filled with -1. |
+| `ori_block_table`, `cmp_block_table`, `cu_seqlens_q`, `seqused_ori_kv` | All mandatory, using the original INT32 type and parameter meanings. |
+| `ori_sparse_indices`, `ori_topk_length`, `cmp_topk_length`, `cu_seqlens_ori_kv`, `cu_seqlens_cmp_kv`, `seqused_q`, `seqused_cmp_kv`, `cmp_residual_kv` | Not supported. The original optional parameter positions are retained. |
+| `ori_mask_mode`, `cmp_mask_mode`, `ori_win_left`, `ori_win_right` | 4, 3, a non-negative value, and 0, respectively. |
+| `cmp_ratio`, `rope_head_dim`, `topk_value_mode` | 4 or 128, 64, and 1, respectively. The supported compression ratio range of the operator does not mean that the framework quantizes all compressed KV. |
+| `metadata` | Mandatory, generated by the preceding Metadata API using the same `quant_mode=3` and the same input attributes. INT32, with shape `(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)`. |
+
+`sinks` and Softmax LSE continue to use the original parameters and return forms. It is recommended to explicitly use `quant_mode=3` when calling. The original Torch implementation also retains the `key_dtype=None` and `value_dtype=None` parameters, which existed before the TurboQuant adaptation. The function prototype above follows the baseline document. The complete registration signature is subject to `torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla.default._schema`.
+<!-- end id13 -->
 
 ## Example<a name="zh-cn_topic_0000002168254826_section14459801435"></a>
 

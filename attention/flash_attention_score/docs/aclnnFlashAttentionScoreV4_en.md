@@ -28,7 +28,7 @@
 - Description: In training use cases, this API implements self-attention computation using the FlashAttention algorithm. To align with competitor products and adapt to the gptoss model, this API supports the sink feature. **The query, key, and value parameters of this API support multiple sequences of equal or unequal lengths**
   - **Compared with the [FlashAttentionScoreV3](./aclnnFlashAttentionScoreV3_en.md) API, the functional differences of this API are as follows:**:
     - Dropout function adjustment: When keepProb is less than 1.0, if no external DropoutMask is passed in, the newly added parameters seed and offset are used to generate the DropoutMask; if an external DropoutMask is passed in, the external DropoutMask is used.
-    Added the optional input sinkOptional, which supports the FLOAT32 data type.
+    - Added the optional input sinkOptional, which supports the FLOAT32 data type.
   - **Compared with the [FlashAttentionVarLenScoreV5](./aclnnFlashAttentionVarLenScoreV5_en.md) API, the functional differences are as follows**:
     - Dropout function adjustment: When keepProb is less than 1.0, if no external DropoutMask is passed in, the newly added parameters seed and offset are used to generate the DropoutMask; if an external DropoutMask is passed in, the external DropoutMask is used.
 
@@ -178,7 +178,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
         <td>The data type must be the same as that of attentionOut. When pseType is 2 or 3, the data type must be FLOAT32.</td>
         <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
-        <td>[B,N,Sq,Skv], [B,N,1,Skv], [1,N,Sq,Skv], [B,N,1024,Skv], [1,N,1024,Skv], [B,N], [N]</td>
+        <td>[B,N,Sq,Skv], [B,N,1,Skv], [1,N,Sq,Skv], [B,N,1024,Skv], [1,N,1024,Skv], [pseTotalLen], [B,N], [N]</td>
         <td>√</td>
       </tr>
       <tr>
@@ -472,6 +472,16 @@ aclnnStatus aclnnFlashAttentionScoreV4(
         <td>√</td>
       </tr>
       <tr>
+        <td>softmaxOutOut</td>
+        <td>Output</td>
+        <td>Reserved parameter. Currently unused, and the API does not write to this output.</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+      </tr>
+      <tr>
         <td>attentionOutOut</td>
         <td>Output</td>
         <td>Final output of the formula.</td>
@@ -589,7 +599,7 @@ For new applications, use [`flash_attn`](https://gitcode.com/cann/ops-transforme
 
 - Deterministic computation:
   - aclnnFlashAttentionScoreV4 defaults to a deterministic implementation.
-- The input query, key, and value
+- The input query, key, and value must satisfy the following constraints:
   - B: The batchsize must be equal.
   - D: The head dimensions must satisfy (qD == kD && kD >= vD).
   - The inputLayout must be consistent.
@@ -640,10 +650,11 @@ For new applications, use [`flash_attn`](https://gitcode.com/cann/ops-transforme
     - When keepProb is less than 1.0, if dropMaskOptional is not nullptr, the input dropMask is used. Otherwise, the dropMask generated from seed and offset is used.
 <!-- end id7 -->
 - In TND format, trailing batches that do not participate in computation are supported. actualSeqQLenOptional and actualSeqKvLenOptional must still contain cumulative lengths. Assume the actual S length is [2, 3, 4, 5, 6]. If you want the last two batches to not participate in computation, pass both actualSeqQLenOptional and actualSeqKvLenOptional as [2, 5, 9, 9, 9]. If prefixOptional needs to be passed, its trailing part must also contain the same number of zeros, for example, [1, 1, 1, 0, 0].
-- softmaxOutLayout supports the following input values: an empty string or "same_as_input".
+- softmaxOutLayout supports the following input values: an empty string or "same_as_input". Other values are handled as an empty string (BNS8 layout), and a warning log is output.
 - realShiftOptional: If Sq is greater than 1024, Sq and Skv of each batch have the same length, and sparseMode is 0, 2, or 3 with a lower triangular mask, alibi position encoding compression can be enabled. In this case, only the last 1024 rows of the original PSE need to be input for memory optimization, that is, alibi_compress = ori_pse[:, :, -1024:, :]. Details are as follows:
   - When the parameter differs for each batch, the shape is BNHSkv (H = 1024).
   - When the parameter is the same for each batch, the shape is 1NHSkv (H = 1024).
+  - In TND scenarios, each batch segment is still generated internally by [N, Sq_i, Skv_i], but it is uniformly flattened during storage and parameter passing. If the actual query length of the i-th batch segment is Sq_i and the actual key/value length is Skv_i, the number of PSE elements in this segment is N \* Sq_i \* Skv_i, and the total PSE length pseTotalLen is sum_i(N \* Sq_i * Skv_i).
   - If pseType is 2 or 3, the data type must be FLOAT32, and the supported shapes are [B,N] or [N].
   - If this parameter is not enabled, pass nullptr to realShiftOptional and 1 to pseType.
 

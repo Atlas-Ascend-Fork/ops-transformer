@@ -88,7 +88,7 @@ aclnnStatus aclnnNsaCompress(
       </tr></thead>
     <tbody>
       <tr>
-        <td>Input</td>
+        <td>input</td>
         <td>Input</td>
         <td>Indicates the tensor to be compressed.</td>
         <td>          <ul>
@@ -177,13 +177,14 @@ aclnnStatus aclnnNsaCompress(
         <td>-</td>
       </tr>
       <tr>
-        <td>Output</td>
+        <td>output</td>
         <td>Output</td>
         <td>Compressed result.</td>
         <td>          <ul>
             <li>Empty tensor not supported.</li>
             <li>The data type must be the same as that of input.</li>
-            <li>Shape [T_compressed, N, D], where T_compressed is the total number of complete windows across batches.</li>
+            <li>Shape [T_compressed, N, D], where T_compressed is the sum of the number of compression windows across batches: Σ_i max(0, floor((S_i - compressBlockSize) / compressStride) + 1). S_i is the sequence length of the i-th batch, where the first sequence uses actSeqLenOptional[0] and subsequent sequences use the difference between adjacent cumulative boundaries (actSeqLenType=0).</li>
+            <li>For example, when input=[48,32,16], actSeqLenOptional=[16,32,48], and compressBlockSize=compressStride=16, T_compressed=3 and the output shape is [3,32,16].</li>
           </ul>
         </td>
         <td>FLOAT16, BFLOAT16</td>

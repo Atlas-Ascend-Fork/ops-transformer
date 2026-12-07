@@ -69,7 +69,7 @@
     dynamicScalesOut = allToAllDynamicScalesOut
     $$
 
-    - Case 4: If quantMode=3 (pertile dynamic quantization scenario):
+    - Case 4: If quantMode=3 (pergroup dynamic quantization scenario):
 
     $$
     xFp32 = CastToFp32(X) \times scales \\
@@ -421,6 +421,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
     <td>tpRecvCountsOut</td>
     <td>Output</td>
     <td>Number of tokens received from each device in the TP communication domain (reserved output; not supported in the current version; pass a null pointer).</td>
+    <td>-</td>
     <td>INT32</td>
     <td>ND</td>
     <td>-</td>
@@ -630,12 +631,12 @@ aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../
 
   | Variable     | Definition and Value Range                                                     |
   | :----------- | :----------------------------------------------------------------------------- |
-  | A            | Maximum number of tokens to be dispatched by the current device. The value range is as follows: <ul> <li>For shared experts, A = BS \* epWorldSize \* sharedExpertNum / sharedExpertRankNum must be satisfied.</li> <li>For MoE experts, when globalBS is 0, A >= BS \* epWorldSize \* min(localExpertNum, K) must be satisfied; when globalBS is not 0, A >= globalBS \* min(localExpertNum, K) must be satisfied.</li> </ul>|
+  | A            | Maximum number of tokens to be dispatched by the current device. The value range is as follows: <ul> <li>For shared experts, let <code>ranksPerSharedExpert = sharedExpertRankNum / sharedExpertNum</code> and <code>maxBS = (globalBs == 0 ? BS : globalBs / epWorldSize)</code>; then <code>A &gt;= maxBS * ((epWorldSize + ranksPerSharedExpert - 1) / ranksPerSharedExpert)</code> must be satisfied.</li> <li>For MoE experts, when globalBS is 0, A >= BS \* epWorldSize \* min(localExpertNum, K) must be satisfied; when globalBS is not 0, A >= globalBS \* min(localExpertNum, K) must be satisfied.</li> </ul>|
   | H (hidden size) | Size of the hidden layer. <ul><li><term>Atlas A2 products</term>: If the data type of `x` is INT32, the value range is (0, 5120] and the value must be a multiple of 32; for other data types, the value range is (0, 10240] and the value must be a multiple of 32.</li> <li><term>Atlas A3 products</term> and Ascend 950PR&950DT products: value range [1024, 8192].</li> </ul> |
   | BS           | Final number of tokens output by the current device. <ul><li><term>Atlas A2 products</term>: Depending on the value of commAlg, the value range is (0 < BS ≤ 256) for "fullmesh" and (0 < BS ≤ 512) for "hierarchy" when the driver version is ≥25.0.RC1.1;</li><li><term>Atlas A3 products</term> and Ascend 950PR&950DT products: 0 < BS ≤ 512. </li> </ul> |
   | K | Number of selected topK experts. The value range is 0 < K ≤ 16, and <code>0 < K ≤ moeExpertNum</code>. See the product-specific constraints below. |
   | serverNum    | Number of server nodes. Only 2, 4, and 8 are supported.<br>Atlas A2 products: This variable is used only in the shape of this use case.                                                  |
-  | localExpertNum |  Number of experts on the current device: <ul><li>For shared expert cards, localExpertNum = 1;</li><li>For MoE expert cards, localExpertNum = <code>moeExpertNum / (epWorldSize - sharedExpertRankNum)</code>. The current version does not support TP domain communication. </li><li><term>Atlas A3 products</term> and Ascend 950PR&950DT products: 0 < localExpertNum * epWorldSize ≤ 2048 must be satisfied.</li></ul>|
+  | localExpertNum |  Number of experts on the current device: <ul><li>For shared expert cards, localExpertNum = 1;</li><li>For MoE expert cards, localExpertNum = <code>moeExpertNum / (epWorldSize - sharedExpertRankNum)</code>. The current version does not support TP domain communication. </li><li><term>Atlas A3 products</term>: 0 < localExpertNum \* epWorldSize ≤ 2048 must be satisfied.</li><li><term>Ascend 950PR&950DT products</term>: 0 < localExpertNum \* epWorldSize ≤ 4096 must be satisfied.</li></ul>|
 
   <!-- npu="A3" id27 -->
   - K: <term>Atlas A3 products</term>: When `commAlg` is "fullmesh_v2", the value range is 0 < K ≤ 12.

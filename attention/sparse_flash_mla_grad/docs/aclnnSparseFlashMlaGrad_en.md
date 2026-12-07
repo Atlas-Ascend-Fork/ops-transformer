@@ -25,25 +25,35 @@
 
 ## Function
 
-- **Description**: Computes the backward output of attention in the `SparseFlashMla` training use case. Supports Sliding Window Attention, Compressed Attention, and Sparse Compressed Attention.
+- **Description**: Computes the backward output of attention in the `SparseFlashMla` training use case. Supports Sliding Window Attention, Compressed Attention, Sparse Compressed Attention, and Topk sparsity on `ori_kv` for Atlas A2 products and Atlas A3 products.
 
 - **Formula**:
 
-    Phase 1: Selects the computation use case based on whether cmp_kv and cmp_sparse_indices are passed in, and selects ori_kv or cmp_kv as the input.
+    Phase 1: Select selectedKv based on the use case.
 
-    - SWA (cmp_kv is empty):
+    * ori sparse (`oriMaskMode=0`, `oriSparseIndices` is not empty, `cmpKv` is empty):
+
+    $$
+    selectedKv = Gather(oriKv,\ oriSparseIndices[i]),\quad 0 \le i < actualK
+    $$
+
+    $$
+    actualK = \min(oriTopkLength,\ K,\ usedS2)
+    $$
+
+    * When cmp_ratio = 1 (SWA):
 
     $$
     selectedKv\text{ }=\text{ }orikv
     $$
 
-    - SCFA (Both cmp_kv and cmp_sparse_indices are not empty):
+    * When cmp_ratio = 4 (SCFA):
 
     $$
     selectedKv\text{ }=concat(oriKv, \text{ }Gather \left( cmpkv,topkIndices \left[ i \left]  \left)) ,\text{ }0\text{ } < =i < \text{ }selectBlockCount\right. \right. \right. \right.
     $$
 
-    - CFA (cmp_kv is not empty and cmp_sparse_indices is empty):
+    * else (CFA):
 
     $$
     selectedKv\text{ }=concat(oriKv, \text{ }cmpkv)
@@ -224,7 +234,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>cmpKvOptional (aclTensor*)</td>
             <td>Input</td>
             <td>K(V) compressed by the Compressor.</td>
-            <td>            Supports empty tensors. In this case, computation follows the SWA use case in the formula.
+            <td>            Supports empty tensors. If cmpKvOptional is empty and oriSparseIndicesOptional is empty, computation follows the SWA use case. If cmpKvOptional is empty and oriSparseIndicesOptional is not empty with oriMaskMode=0, computation follows the ori sparse use case. ori sparse cannot be used together with a non-empty cmpKvOptional.
             </td>
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
@@ -237,7 +247,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>oriSparseIndicesOptional (aclTensor*)</td>
             <td>Input</td>
             <td>Attention indices with higher weights selected from oriKvOptional in the sparse use case.</td>
-            <td>            Sparse computation on ori_kv is currently not supported. Therefore, this parameter does not take effect.
+            <td>            This parameter is not used in SWA, CFA, and SCFA use cases and must be empty.
             </td>
             <td>INT32</td>
             <td>ND</td>
@@ -360,7 +370,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>oriTopkLengthOptional (aclTensor*)</td>
             <td>Input</td>
             <td>Indicates the actual optional topk length of oriKvOptional for each query row.</td>
-            <td>            Required when oriMaskMode=0 and oriSparseIndicesOptional is not empty. The value must be exact.
+            <td>            Required when oriMaskMode=0 and oriSparseIndicesOptional is not empty. The value must be exact. It must be empty in non-ori sparse paths.
             </td>
             <td>INT32</td>
             <td>ND</td>
@@ -420,7 +430,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>cmpRatio (int64_t)</td>
             <td>Input</td>
             <td>Indicates the compression rate of oriKvOptional.</td>
-            <td>            Value range: 0-128.
+            <td>            Value range: 1-128.
             </td>
             <td>INT64</td>
             <td>N/A</td>
@@ -511,7 +521,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>ND</td>
             <td>(B,S1,N1,D), (T1,N1,D)<br>
             </td>
-            <td>√</td>
+            <td>×</td>
         </tr>
         <tr>
             <td>dOriKvOutOptional (aclTensor*)</td>
@@ -523,7 +533,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>ND</td>
             <td>(B,S2,N2,D), (T2,N2,D)<br>
             </td>
-            <td>√</td>
+            <td>×</td>
         </tr>
         <tr>
             <td>dCmpKvOptional (aclTensor*)</td>
@@ -535,7 +545,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>ND</td>
             <td>(B,S3,N2,D), (T3,N2,D)<br>
             </td>
-            <td>√</td>
+            <td>×</td>
         </tr>
         <tr>
             <td>dSinksOutOptional (aclTensor*)</td>
@@ -547,19 +557,19 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>ND</td>
             <td>(N1)<br>
             </td>
-            <td>√</td>
+            <td>×</td>
         </tr>
         <tr>
             <td>oriSoftmaxL1NormOptional (aclTensor*)</td>
             <td>Output</td>
             <td>Indicates the softmax L1Norm result computed from query and oriKvOptional. The formula is reduceG(softmax)/G.</td>
-            <td>            If oriSparseIndicesOptional exists, this output is not empty; otherwise, this parameter output is empty.
+            <td>            If oriSparseIndicesOptional is passed in, this output is not empty except for the exception use cases listed below. If it is not passed in, this output is empty.
             </td>
             <td>FLOAT32</td>
             <td>ND</td>
             <td>(B,S1,N2,K1), (T1,N2,K1)<br>
             </td>
-            <td>√</td>
+            <td>×</td>
         </tr>
         <tr>
             <td>cmpSoftmaxL1NormOptional (aclTensor*)</td>
@@ -571,14 +581,15 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>ND</td>
             <td>(B,S1,N2,K2)/(T1,N2,K2)<br>
             </td>
-            <td>√</td>
+            <td>×</td>
         </tr>
         </tbody>
     </table>
 
     <!-- npu="A3,910b" id7 -->
-    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The oriTopkLengthOptional, cmpTopkLengthOptional, and metadataOptional fields are not supported currently.
-
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The cmpTopkLengthOptional and metadataOptional fields are not supported currently.
+    - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: For SWA, CFA, and SCFA, oriWinLeft must be 127 and oriWinRight must be 0.
+    - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: When oriMaskMode=0, Topk sparse computation is supported for oriKvOptional. In this case, oriTopkLengthOptional must be passed in, and cmpKvOptional, cmpSparseIndicesOptional, cmpTopkLengthOptional, and cmpResidualKvOptional must be empty. The shape of dOriKvOutOptional must be the same as that of oriKvOptional. This use case does not produce oriSoftmaxL1NormOptional, which must be empty.
     <!-- end id7 -->
 
 - **Return value**
@@ -669,7 +680,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
 - Deterministic computation:
 
     <!-- npu="A3,910b" id8 -->
-    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: aclnnSparseFlashMlaGrad defaults to a non-deterministic implementation. Enabling determinism through aclrtSetSysParamOpt is not supported.
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: aclnnSparseFlashMlaGrad defaults to a non-deterministic implementation. Enabling determinism through aclrtSetSysParamOpt is supported.
 
     <!-- end id8 -->
     <!-- npu="950" id9 -->
@@ -773,7 +784,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
   - Supported values of oriMaskMode:
 
     <!-- npu="A3,910b" id12 -->
-    - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: oriMaskMode supports 4.
+    - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: For SWA, CFA, and SCFA, oriMaskMode supports 4. For ori sparse, oriMaskMode supports 0.
     <!-- end id12 -->
     <!-- npu="950" id13 -->
     - <term>Ascend 950PR&950DT products</term>: oriMaskMode supports 0, 3, and 4.

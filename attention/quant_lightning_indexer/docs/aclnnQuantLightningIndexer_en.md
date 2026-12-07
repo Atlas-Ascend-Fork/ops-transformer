@@ -365,9 +365,11 @@ aclnnStatus aclnnQuantLightningIndexer(
     <col style="width: 671px">
     </colgroup>
         <thead>
-            <th>Return Value</th>
-            <th>Error Code</th>
-            <th>Description</th>
+          <tr>
+              <th>Return Value</th>
+              <th>Error Code</th>
+              <th>Description</th>
+          </tr>
         </thead>
         <tbody>
             <tr>
@@ -443,7 +445,7 @@ aclnnStatus aclnnQuantLightningIndexer(
 <!-- end id8 -->
 
 <!-- npu="950" id7 -->
-- Ascend 950PR&950DT products:
+- <term>Ascend 950PR&950DT products</term>:
   - query N1 only supports 8, 16, 24, 32, and 64.
   - query and key support the `FLOAT8_E4M3, HIFLOAT8, INT8` data types.
   - When the data types of query and key are `FLOAT8_E4M3`, the data types of weights, queryDequantScale, and keyDequantScale can be `BFLOAT16, FLOAT, FLOAT` or `FLOAT16, FLOAT16, FLOAT16`;

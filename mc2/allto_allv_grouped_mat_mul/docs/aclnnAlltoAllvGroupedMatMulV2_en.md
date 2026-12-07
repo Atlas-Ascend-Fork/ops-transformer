@@ -310,6 +310,19 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
     </tr>
     </tbody></table>
 
+    <!-- npu="910b" id19 -->
+    - <term>Atlas A2 products</term>:
+      - commMode: supports input of "aiv".
+    <!-- end id19 -->
+    <!-- npu="A3" id20 -->
+    - <term>Atlas A3 products</term>:
+      - commMode: supports input of "aiv" and "ai_cpu".
+    <!-- end id20 -->
+    <!-- npu="950" id21 -->
+    - <term>Ascend 950PR&950DT products</term>:
+      - commMode: supports input of "ai_cpu" and "ccu".
+    <!-- end id21 -->
+
 - **Return Value**
 
     aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
@@ -337,6 +350,11 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
     <td>ACLNN_ERR_PARAM_INVALID</td>
     <td>161002</td>
     <td>The data type, data format, or dimension of gmmX, gmmWeight, sendCountsTensorOptional, recvCountsTensorOptional, mmXOptional, mmWeightOptional, group, epWorldSize, sendCounts, or recvCounts is not supported.</td>
+    </tr>
+    <tr>
+    <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+    <td>561002</td>
+    <td>The internal Tiling of the first phase fails. For example, in AIV mode, after passing the API entry check, the Tiling phase detects that sendCounts or recvCounts contains negative values, a single item exceeds the number of input/output tokens of the corresponding local device, the length of a non-empty array is not equal to e * epWorldSize or exceeds 1024, the sum of sendCounts is not equal to BSK, or the sum of recvCounts is not equal to A.</td>
     </tr>
     </tbody></table>
 
@@ -387,7 +405,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
 - Communication engine constraints:
 
   <!-- npu="910b" id14 -->
-  - <term>Atlas A2 products</term>: Supports AIV communication; in AIV mode, epWorldSize supports 2, 4, and 8.
+  - <term>Atlas A2 products</term>: Only AIV communication is supported. `commMode` must be `"aiv"`, `epWorldSize` supports 2, 4, and 8, and `"ai_cpu"` is not supported.
   <!-- end id14 -->
   <!-- npu="A3" id8 -->
   - <term>Atlas A3 products</term>: Supports AIV and AICPU communication.
@@ -420,9 +438,12 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
   - The total number of received tokens in the ep communicator (the sum of A across all ranks) must equal the total number of sent tokens (the sum of BSK across all ranks). In addition, each rank's `sendCounts` and its peers' `recvCounts` must be transposes of each other along the source and destination rank dimensions, with the expert dimension unchanged.
 
 - Additional constraints and memory layout when commMode is `"aiv"`:
+  <!-- npu="A3,910b" id18 -->
   - For Atlas A2, epWorldSize supports 2, 4, and 8; for Atlas A3, epWorldSize supports 2, 4, 8, 16, 32, 64, and 128. gmmX, gmmWeight, and gmmY must be of the same FLOAT16 or BFLOAT16 data type and ND format, and their shapes are 2D, 3D, and 2D respectively.
+  <!-- end id18 -->
   - In AIV mode, the value range of BSK/A is [1, 5000000] and that of H1/N1 is [1, 65535]. The number of local experts e does not exceed 512, and `epWorldSize * e` does not exceed 1024.
-  - The sendCounts and recvCounts API attributes are INT64 arrays of direct counts, with the layout of `[rank][localExpert]`. The host side verifies that each item is non-negative and does not exceed the corresponding local input/output M, that the sum of sendCounts equals BSK, and that the sum of recvCounts equals A.
+  - The sendCounts and recvCounts API attributes are INT64 direct-count arrays with a layout of `[rank][localExpert]`. In the first phase, the host-side Tiling (the phase that generates the computation and communication configuration based on the inputs and platform) verifies that the array length is `e * epWorldSize` and does not exceed 1024, that each item is non-negative and does not exceed the corresponding local input/output M, that the sum of sendCounts equals BSK, and that the sum of recvCounts equals A. If these checks fail during the Tiling phase, `aclnnAlltoAllvGroupedMatMulV2GetWorkspaceSize` returns `ACLNN_ERR_INNER_TILING_ERROR` (561002).
+  - When `sendCounts` or `recvCounts` is `nullptr` or an empty array, the API entry check returns `ACLNN_ERR_PARAM_INVALID` (161002).
 
 <!-- npu="A3" id10 -->
 - <term>Atlas A3 products</term>  : Performance degradation may occur when the communication volume of a single device is less than 2MB.

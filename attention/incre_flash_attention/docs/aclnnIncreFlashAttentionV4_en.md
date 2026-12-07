@@ -125,7 +125,7 @@ aclnnStatus aclnnIncreFlashAttentionV4(
         <td>query</td>
         <td>Input</td>
         <td>Input Q in the formula.</td>
-         <td><ul><li>The shapes of query and attentionOut must be exactly the same.</li><li>Only the case where the S axis of query is equal to 1 is supported.</li></ul></td>
+         <td><ul><li>The shapes of query and attentionOut must be exactly the same.</li><li>Only the case where the S axis of query is equal to 1 is supported. Scenarios where the S axis is greater than 1 are undefined and should be avoided by the caller.</li></ul></td>
         <td>FLOAT16, BFLOAT16</td>
         <td>ND</td>
         <td><ul><li>(B, N, S, D)</li><li>(B, S, N, D)</li><li>(B, S, H)</li></ul></td>
@@ -165,7 +165,7 @@ aclnnStatus aclnnIncreFlashAttentionV4(
         <td>attenMask</td>
         <td>Input</td>
         <td>attention mask matrix.</td>
-        <td><ul><li>Supports empty tensors.</li><li>When the data type of attenMask is INT8 or UINT8, values in the tensor must be 0 or 1.</li></ul></td>
+        <td><ul><li>Supports empty tensors.</li><li>When the data type of attenMask is INT8 or UINT8, values in the tensor must be 0 or 1.</li><li>When a row is completely masked, the output of that row is the per-head mean of V for that row rather than 0 or NaN.</li></ul></td>
         <td>BOOL, INT8, UINT8</td>
         <td>ND</td>
         <td><ul><li>(B, S)</li><li>(B, 1, S)</li><li>(B, 1, 1, S)</li></ul></td>
@@ -244,7 +244,7 @@ aclnnStatus aclnnIncreFlashAttentionV4(
         <tr>
         <td>antiquantOffset</td>
         <td>Input</td>
-        <td>Quantization factor for output quantization.</td>
+        <td>Quantization offset for dequantization (pseudo-quantization).</td>
         <td><ul><li>Empty tensors are supported.</li><li>Supports per-tensor and per-channel (list), determined by shape. In the BNSD scenario, the shape is (2, N, 1, D); in the BSH scenario, the shape is (2, H); in the BSND scenario, the shape is (2, N, D).</li></ul></td>
         <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
@@ -448,6 +448,10 @@ aclnnStatus aclnnIncreFlashAttentionV4(
 - Deterministic computation:
   - aclnnIncreFlashAttentionV4 defaults to a deterministic implementation.
 
+<!-- npu="A3" id9 -->
+- <term>Atlas A3 products</term>:
+  - Supports B-axis less than or equal to 65536, N-axis less than or equal to 256, and D-axis less than or equal to 512.
+<!-- end id9 -->
 <!-- npu="910b" id7 -->
 - <term>Atlas A2 products</term>:
   - Supports B-axis less than or equal to 65536, N-axis less than or equal to 256, and D-axis less than or equal to 512.
@@ -467,6 +471,7 @@ aclnnStatus aclnnIncreFlashAttentionV4(
 - In non-contiguous scenarios, the number of tensors in the tensorlist of the key and value parameters is equal to B of query (due to tensorlist limitations, B must be less than or equal to 256 in non-contiguous scenarios). The shape must be fully consistent except for S, and batch can only be 1.
 - The data layout format of query, key, and value supports interpretation from multiple dimensions, where B (Batch) indicates the input sample batch size, S (Seq-Length) indicates the input sample sequence length, H (Head-Size) indicates the hidden layer size, N (Head-Num) indicates the number of heads, D (Head-Dim) indicates the minimum unit dimension of the hidden layer, and D = H/N is satisfied.
 - The N in the query parameter is equal to the numHeads value, the N of key and value is equal to the numKeyValueHeads value, and numHeads is a multiple of numKeyValueHeads.
+- The ratio of numHeads to numKeyValueHeads (i.e., the GQA group size) cannot exceed 64.
 - The scenario where query, key, and value inputs are all INT8 is not supported.
 - In the scenario where query, key, and value inputs are FLOAT16 and the output is INT8: the input parameter quantScale2 is required, quantOffset2 is optional, and the dequantScale1, quantScale1, and dequantScale2 parameters cannot be passed (i.e., they must be nullptr).
 - Constraints on antiquantScale and antiquantOffset parameters:
@@ -485,6 +490,10 @@ aclnnStatus aclnnIncreFlashAttentionV4(
   - Attention mask is enabled, for example, the mask shape is (B, 1, 1, S).
   - pseShift is enabled, for example, the pseShift shape is (B, N, 1, S).
   - kvPaddingSize is enabled, for example, the kvPaddingSize shape is (1). S must be greater than or equal to the sum of kvPaddingSize and the maximum actualSeqLengths of each Batch.
+
+- kv left-padding scenario:
+  - Must be enabled together with the actualSeqLengths parameter. Only the contiguous KV scenario of non-Page Attention is supported. The page attention scenario does not support kv left padding.
+  - When kvPaddingSize is less than 0, it is treated as 0. The KV copy interval is [Smax - kvPaddingSize - actualSeqLengths, Smax - kvPaddingSize).
 
 ## Example
 

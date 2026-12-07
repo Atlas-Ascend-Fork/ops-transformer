@@ -35,10 +35,10 @@
 
     $$
     ataOut = AllToAllV(expandX)\\
-    xOut = Sum(expertScales * ataOut + expertScales * sharedExpertX)
+    xOut = Sum(expertScales * ataOut) + sharedExpertX
     $$
 
-    If `expertScales` is an empty tensor, weight multiplication is skipped and the expert outputs are directly summed.
+    If `expertScales` is an empty tensor, the routed expert results are directly summed. If `sharedExpertXOptional` is passed, it is still directly accumulated without multiplying by routing weights.
 
 > NOTE The API must be used together with `aclnnMoeDistributeDispatchV4`, which means data is returned along the same path used by `aclnnMoeDistributeDispatchV4` to collect data.
 
@@ -613,6 +613,14 @@ aclnnStatus aclnnMoeDistributeCombineV4(
     - copyExpertNum value range: [0, MAX_INT32), where MAX_INT32 = 2^31 - 1. Valid copy expert IDs are [<code>moeExpertNum + zeroExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum</code>).
     - constExpertNum value range: [0, MAX_INT32), where MAX_INT32 = 2^31 - 1. Valid const expert IDs are [<code>moeExpertNum + zeroExpertNum + copyExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>).
     - performanceInfoOptional can be set to valid data or a null pointer. Passing a null pointer indicates that the communication overhead recording function is disabled. If valid data is passed, it must be a 1D tensor with shape (epWorldSize,). The supported data type is int64, and the data format is required to be ND.
+
+    **RoCE Constraints (commAlg="hierarchy")**:
+
+    - The EP communicator consists of multiple equal-sized UB communicators. Ranks within each domain are numbered consecutively, and the same local rank across domains has an RoCE link. The communication context obtains the number of ranks in each domain from the topology.
+    - Pass null pointers for elasticInfoOptional and performanceInfoOptional.
+    - When BS differs across ranks, configure the same non-zero capacity globalBs = epWorldSize * maxBS, where maxBS does not exceed 512. The topology, capacity, and communication mode of Dispatch and Combine must be consistent.
+    - Pass a null pointer for sharedExpertXOptional. This V4 API enables pre-reduction: expert results of the same token are aggregated within the domain before being sent over RoCE.
+    - Configure HCCL_BUFFSIZE before creating the communication domain. The unit is MiB. The window capacity must satisfy the requirements of both Dispatch and Combine.
     </details>
     <!-- end id9 -->
 
@@ -731,7 +739,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
   | BS           | Final number of output tokens of this device:<ul><li><term>Atlas A2 products</term>: Depends on the value of commAlg. "fullmesh" supports (0, 256]; "hierarchy" supports (0, 512] when the driver version is ≥ 25.0.RC1.1.</li><li><term>Atlas A3 products</term>: Depends on the value of commAlg. The value range is (0 < BS ≤ 256) for "fullmesh_v2" and "hierarchy", and (0 < BS ≤ 512) for "fullmesh_v1" and "".</li><li><term>Ascend 950PR&950DT products</term>: 0 < BS ≤ 512.</li></ul>|
   | K | Number of selected topK experts. The value range is 0 < K ≤ 16, and <code>0 < K ≤ moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>. See the product-specific constraints below. |
   | serverNum    | Number of server nodes:<br>Atlas A2 products: This variable is used only in the shape of this use case. Only 2, 4, and 8 are supported.
-  | localExpertNum | Number of experts on this device:<ul><li>For a shared expert device, localExpertNum = 1.</li><li>For an MoE expert device, localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>. TP communication is not supported when localExpertNum > 1.</li><li><term>Atlas A3 products</term>: 0 < localExpertNum \* epWorldSize ≤ 2048 must be satisfied. When commAlg is "hierarchy", localExpertNum ≤ 24 and localExpertNum \* epWorldSize ≤ 512 must be satisfied.</li><li><term>Ascend 950PR&950DT products</term>: 0 < localExpertNum \* epWorldSize ≤ 2048 must be satisfied.</li></ul>|
+  | localExpertNum | Number of experts on this device:<ul><li>For a shared expert device, localExpertNum = 1.</li><li>For an MoE expert device, localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>. TP communication is not supported when localExpertNum > 1.</li><li><term>Atlas A3 products</term>: 0 < localExpertNum \* epWorldSize ≤ 2048 must be satisfied. When commAlg is "hierarchy", localExpertNum ≤ 24 and localExpertNum \* epWorldSize ≤ 512 must be satisfied.</li><li><term>Ascend 950PR&950DT products</term>: 0 < localExpertNum \* epWorldSize ≤ 4096 must be satisfied.</li></ul>|
 
   <!-- npu="A3" id23 -->
   - K: <term>Atlas A3 products</term>: When `commAlg` is "fullmesh_v2", the value range is 0 < K ≤ 16.
@@ -756,7 +764,10 @@ aclnnStatus aclnnMoeDistributeCombineV4(
       <!-- end id12 -->
       <!-- npu="950" id13 -->
       - <term>Ascend 950PR&950DT products</term>:
-        - When commAlg is configured as "" or not configured: required to be <code>>= 2 and satisfy >= 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* Align512(2 \* H))</code>, where <code>localExpertNum</code> must use the number of experts on the local MoE expert card, and <code>Align512(x) = ((x + 512 - 1) / 512) \* 512, Align32(x) = ((x + 32 - 1) / 32) \* 32</code>.
+        - When commAlg is configured as "" or not configured: required to be <code>>= 2 and satisfy >= 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H))</code>, where <code>localExpertNum</code> must use the number of experts on the local MoE expert card, and <code>Align512(x) = ((x + 512 - 1) / 512) \* 512, Align32(x) = ((x + 32 - 1) / 32) \* 32</code>.
+        - When commAlg is configured as "fullmesh_v2": required to be <code>>= 2 and satisfy >= 2 \* (localExpertNum \* maxBS \* epWorldSize \* 480Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H))</code>, where <code>localExpertNum</code> must use the number of experts on the local MoE expert card, and <code>Align32(x) = ((x + 32 - 1) / 32) \* 32</code>.
+        - Where <code>480Align512(x) = ((x + 480 - 1) / 480) \* 512, Align512(x) = ((x + 512 - 1) / 512) \* 512, Align32(x) = ((x + 32 - 1) / 32) \* 32</code>.
+        - When the dispatch-side <code>quantMode</code> is 0 (non-quantized) and <code>scalesOptional</code> is not empty, the length of each token in the formula is <code>max(Align32(2 \* H) + 44, Align32(Align32(2 \* H) + 4 * H) + 16)</code>, which is then aligned according to the preceding rules.
 
       <!-- end id13 -->
 

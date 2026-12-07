@@ -40,8 +40,9 @@
   \end{cases}\\
   hMix &= xGamma @ phi^{T}\\
   w &= hMix \odot invRms\\
-  (pPre, pPost, pRes) &= \begin{cases}
-      split(w, (n, n, n^{2})), & alpha.shape=(3) \\
+  (pPre, pPost, p_{Res}) &= \begin{cases}
+      split(w, (n, n, n^{2})), & alpha.shape=(3), phi.shape=(n^{2}+2n, nD) \\
+      split(w, (n, n, n!)), & alpha.shape=(3), phi.shape=(n!+2n, nD) \\
       (split(w, (n, n)), 0), & alpha.shape=(2)
   \end{cases}\\
   hPre &= \sigma(pPre \odot alpha0 + bias0) + hcEps\\
@@ -296,7 +297,7 @@ aclnnStatus aclnnMhcPre(
     <tr>
     <td> ACLNN_ERR_PARAM_NULLPTR </td>
     <td> 161001 </td>
-    <td>x, phi, alpha, bias, hIn, hPost, or hRes is a null pointer.</td>
+    <td>x, phi, alpha, bias, hIn, or hPost is a null pointer, or hRes is a null pointer when alpha=(3).</td>
     </tr>
     <tr>
     <td rowspan="2"> ACLNN_ERR_PARAM_INVALID </td>
@@ -373,9 +374,9 @@ aclnnStatus aclnnMhcPre(
     - When alpha=(3), the hRes output is supported and the following conditions must be satisfied: input phi=(n<sup>2</sup>+2n, nD), bias=(n<sup>2</sup>+2n); output hMixOptional=(B, S, n<sup>2</sup>+2n) or (T, n<sup>2</sup>+2n). When alpha=(2), the hRes output is 0 and the following conditions must be satisfied: input phi=(2n, nD), bias=(2n), output hMixOptional=(B, S, 2n) or (T, 2n).
   <!-- end id9 -->
   <!-- npu="A3,910b" id8 -->
-  - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
     - Currently, n supports 4.
-    - D supports values within 100000, and D must be 128-aligned.
+    - D supports values in the range 1-100000, and D must be 128-aligned.
     - When alpha=(3), the hRes output is supported and the following conditions must be satisfied:
       - Input phi=(n<sup>2</sup>+2n, nD), bias=(n<sup>2</sup>+2n); output hMixOptional=(B, S, n<sup>2</sup>+2n) or (T, n<sup>2</sup>+2n).
       - Inputs phi=(n!+2n, nD), bias=(n!+2n); outputs hMixOptional=(B, S, n!+2n) or (T, n!+2n).
@@ -481,17 +482,21 @@ int CreateAclTensorFloat32(const std::vector<float> &host_data, const std::vecto
 {
     int64_t size = GetShapeSize(shape) * sizeof(float);
 
+    // Call aclrtMalloc to apply for Device-side memory.
     aclError ret = aclrtMalloc(&device_addr, size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed, error: %d\n", ret); return -1);
 
-    ret = aclrtMemcpy(device_addr, size, host_data.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
+    // Call aclrtMemcpy to copy the Host-side data to the Device-side memory.
+    aclError ret = aclrtMemcpy(device_addr, size, host_data.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed, error: %d\n", ret); return -1);
 
+    // Calculate the strides of the contiguous tensor.
     std::vector<int64_t> strides(shape.size(), 1);
     for (int64_t i = shape.size() - 2; i >= 0; --i) {
         strides[i] = strides[i + 1] * shape[i + 1];
     }
 
+    // Call the aclCreateTensor API to create the aclTensor.
     tensor = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT, strides.data(), 0, ACL_FORMAT_ND, shape.data(),
                              shape.size(), device_addr);
     CHECK_RET(tensor != nullptr, LOG_PRINT("aclCreateTensor failed\n"); return -1);
@@ -505,23 +510,28 @@ int CreateAclTensorFloat16(const std::vector<float> &host_data, const std::vecto
 {
     int64_t size = GetShapeSize(shape);
     std::vector<aclFloat16> host_data_fp16(size);
+    // Convert the Host-side float data to the aclFloat16 type.
     for (int64_t i = 0; i < size; ++i) {
         host_data_fp16[i] = aclFloat16(host_data[i]);
     }
 
     int64_t byte_size = size * sizeof(aclFloat16);
 
+    // Call aclrtMalloc to apply for Device-side memory.
     aclError ret = aclrtMalloc(&device_addr, byte_size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed, error: %d\n", ret); return -1);
 
-    ret = aclrtMemcpy(device_addr, byte_size, host_data_fp16.data(), byte_size, ACL_MEMCPY_HOST_TO_DEVICE);
+    // Call aclrtMemcpy to copy the Host-side data to the Device-side memory.
+    aclError ret = aclrtMemcpy(device_addr, byte_size, host_data_fp16.data(), byte_size, ACL_MEMCPY_HOST_TO_DEVICE);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed, error: %d\n", ret); return -1);
 
+    // Calculate the strides of the contiguous tensor.
     std::vector<int64_t> strides(shape.size(), 1);
     for (int64_t i = shape.size() - 2; i >= 0; --i) {
         strides[i] = strides[i + 1] * shape[i + 1];
     }
 
+    // Call the aclCreateTensor API to create the aclTensor.
     tensor = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT16, strides.data(), 0, ACL_FORMAT_ND, shape.data(),
                              shape.size(), device_addr);
     CHECK_RET(tensor != nullptr, LOG_PRINT("aclCreateTensor failed\n"); return -1);
@@ -535,9 +545,11 @@ int CreateAclTensorFloat16Output(const std::vector<int64_t> &shape, void *&devic
     int64_t size = GetShapeSize(shape);
     int64_t byte_size = size * sizeof(aclFloat16);
 
+    // Call aclrtMalloc to apply for Device-side memory.
     aclError ret = aclrtMalloc(&device_addr, byte_size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed, error: %d\n", ret); return -1);
 
+    // Call the aclCreateTensor API to create the aclTensor.
     tensor = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT16, nullptr, 0, ACL_FORMAT_ND, shape.data(),
                              shape.size(), device_addr);
     CHECK_RET(tensor != nullptr, LOG_PRINT("aclCreateTensor failed\n"); return -1);
@@ -551,9 +563,11 @@ int CreateAclTensorFloat32Output(const std::vector<int64_t> &shape, void *&devic
     int64_t size = GetShapeSize(shape);
     int64_t byte_size = size * sizeof(float);
 
+    // Call aclrtMalloc to apply for Device-side memory.
     aclError ret = aclrtMalloc(&device_addr, byte_size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed, error: %d\n", ret); return -1);
 
+    // Call the aclCreateTensor API to create the aclTensor.
     tensor = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT, nullptr, 0, ACL_FORMAT_ND, shape.data(),
                              shape.size(), device_addr);
     CHECK_RET(tensor != nullptr, LOG_PRINT("aclCreateTensor failed\n"); return -1);
@@ -570,6 +584,7 @@ struct Tensors {
     aclTensor *h_mix = nullptr, *h_pre = nullptr;
 };
 
+// Construct the operator input Tensors (including Host-side data filling and Device-side memory application).
 int CreateInputTensors(const std::vector<int64_t> &x_shape, const std::vector<int64_t> &phi_shape,
                        const std::vector<int64_t> &alpha_shape, const std::vector<int64_t> &bias_shape,
                        const std::vector<int64_t> &gamma_shape, Tensors &tensors)
@@ -593,6 +608,7 @@ int CreateInputTensors(const std::vector<int64_t> &x_shape, const std::vector<in
     return 0;
 }
 
+// Construct the operator output Tensors (Device-side memory application only).
 int CreateOutputTensors(const std::vector<int64_t> &hin_shape, const std::vector<int64_t> &h_post_shape,
                         const std::vector<int64_t> &h_res_shape, const std::vector<int64_t> &inv_rms_shape,
                         const std::vector<int64_t> &h_mix_shape, const std::vector<int64_t> &h_pre_shape,
@@ -613,6 +629,7 @@ int CreateOutputTensors(const std::vector<int64_t> &hin_shape, const std::vector
     return 0;
 }
 
+// Release the aclTensor objects.
 void DestroyTensors(Tensors &tensors)
 {
     aclDestroyTensor(tensors.x);
@@ -628,6 +645,7 @@ void DestroyTensors(Tensors &tensors)
     aclDestroyTensor(tensors.h_pre);
 }
 
+// Release the Device-side memory.
 void FreeDeviceMemory(Tensors &tensors)
 {
     aclrtFree(tensors.x_addr);
@@ -645,10 +663,13 @@ void FreeDeviceMemory(Tensors &tensors)
 
 int main()
 {
+    // 1. (Fixed) Initialize the device/stream. For details, see the ACL API reference.
+    // Fill in deviceId based on your actual device.
     int32_t device_id = 0;
     aclrtContext context = nullptr;
     aclrtStream stream = nullptr;
     Tensors tensors;
+    // 2. Construct the inputs and outputs. These must be customized based on the API interface.
     int B = 1, S = 2048, n = 4, D = 2560;
     std::vector<int64_t> x_shape = {B * S, n, D}, phi_shape = {n * n + 2 * n, n * D}, alpha_shape = {3},
                          bias_shape = {n * n + 2 * n}, gamma_shape = {n, D};
@@ -660,21 +681,27 @@ int main()
     CHECK_RET(ret == 0, return -1);
     ret = CreateOutputTensors(hin_shape, h_post_shape, h_res_shape, inv_rms_shape, h_mix_shape, h_pre_shape, tensors);
     CHECK_RET(ret == 0, return -1);
+    // 3. Call the CANN operator library API. Change it to the specific API name.
     uint64_t workspace_size = 0;
     aclOpExecutor *executor = nullptr;
+    // Call the first-phase API of aclnnMhcPre.
     aclnnStatus aclnn_ret = aclnnMhcPreGetWorkspaceSize(
         tensors.x, tensors.phi, tensors.alpha, tensors.bias, tensors.gamma, 1e-6, 1e-6, tensors.hin, tensors.h_post,
         tensors.h_res, tensors.inv_rms, tensors.h_mix, tensors.h_pre, &workspace_size, &executor);
     CHECK_RET(aclnn_ret == ACL_SUCCESS, LOG_PRINT("aclnnMhcPreGetWorkspaceSize failed, error: %d\n", aclnn_ret);
               return -1);
+    // Apply for Device memory based on the workspaceSize calculated by the first-phase API.
     void *workspace_addr = nullptr;
     if (workspace_size > 0) {
         ret = aclrtMalloc(&workspace_addr, workspace_size, ACL_MEM_MALLOC_HUGE_FIRST);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc workspace failed, error: %d\n", ret); return -1);
     }
+    // Call the second-phase API of aclnnMhcPre.
     aclnn_ret = aclnnMhcPre(workspace_addr, workspace_size, executor, stream);
     CHECK_RET(aclnn_ret == ACL_SUCCESS, LOG_PRINT("aclnnMhcPre failed, error: %d\n", aclnn_ret); return -1);
+    // 4. (Fixed) Synchronize and wait for the task execution to finish.
     CHECK_RET(aclrtSynchronizeStream(stream) == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed\n"); return -1);
+    // 5. Obtain the output value and copy the result from the Device-side memory to the Host side. Change this based on the API interface definition.
     LOG_PRINT("MhcPre compute success!\nOutput tensor data: \n");
     PrintTensorDataFloat16(hin_shape, tensors.hin_addr);
     PrintTensorDataFloat(h_post_shape, tensors.h_post_addr);
@@ -682,7 +709,9 @@ int main()
     PrintTensorDataFloat(inv_rms_shape, tensors.inv_rms_addr);
     PrintTensorDataFloat(h_mix_shape, tensors.h_mix_addr);
     PrintTensorDataFloat(h_pre_shape, tensors.h_pre_addr);
+    // 6. Release the aclTensor. Change this based on the API interface definition.
     DestroyTensors(tensors);
+    // 7. Release the Device resources.
     FreeDeviceMemory(tensors);
     if (workspace_size > 0)
         aclrtFree(workspace_addr);

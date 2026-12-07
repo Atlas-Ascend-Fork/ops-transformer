@@ -8,7 +8,7 @@
 - <term>Ascend 950PR&950DT products</term>: Not supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Not supported
+- <term>Atlas A3 products</term>: Supported
 <!-- end id2 -->
 <!-- npu="910b" id3 -->
 - <term>Atlas A2 products</term>: Supported
@@ -28,15 +28,18 @@
 - Description: backward computation of the aclnnNsaCompress operator.
 
 - Formula:
-  The forward formula for selected-attention is as follows:
+
+  Let \(a_b\) be the starting position of batch \(b\) on input, \(o_b\) be the starting position of the batch on outputGrad, \(s\) be compressStride, and \(L\) be compressBlockSize. \(i\) iterates only over the complete windows of the batch.
 
     $$
-    \text{dw} = \text{dk\_cmp} \cdot K^\top
+    \text{weightGrad}[r,n] = \sum_{b,i,d} \text{outputGrad}[o_b+i,n,d] \cdot \text{input}[a_b+i\cdot s+r,n,d], \quad 0 \le r < L
     $$
 
     $$
-    \text{dk} = W^\top \cdot \text{dk\_cmp}
+    \text{inputGrad}[a_b+t,n,d] = \sum_{i} \text{outputGrad}[o_b+i,n,d] \cdot \text{weight}[t-i\cdot s,n]
     $$
+
+  inputGrad sums only over the complete windows satisfying \(0 \le t-i\cdot s < L\). The weight gradient is first summed along the feature dimension and then accumulated across batches and windows.
 
 ## Function Prototype
 
@@ -98,17 +101,23 @@ aclnnStatus aclnnNsaCompressGrad(
         <td>outputGrad</td>
         <td>Input</td>
         <td>Backward gradient of the forward operator output.</td>
-        <td>-</td>
+        <td>
+          <ul>
+            <li>The shape is [T_compressed, N, D]. T_compressed is the sum of the number of complete compressed windows over all batches: Σ_b max(0, floor((S_b - compressBlockSize) / compressStride) + 1).</li>
+            <li>S_b is the sequence length of the b-th batch. When actSeqLenType is 0, the first sequence takes actSeqLenOptionalOptional[0], and each subsequent sequence takes the difference between adjacent cumulative boundaries. When actSeqLenType is 1, S_b takes the corresponding element itself.</li>
+            <li>For example, when actSeqLenOptionalOptional=[0, 128, 272], compressBlockSize=32, and compressStride=16, T=272, T_compressed=15, and the outputGrad shape is [15, N, D], which is not equal to the first dimension of input.</li>
+          </ul>
+        </td>
         <td>BFLOAT16, FLOAT16</td>
         <td>ND</td>
         <td>3</td>
         <td>√</td>
       </tr>
       <tr>
-        <td>Input</td>
+        <td>input</td>
         <td>Input</td>
         <td>Tensor to be compressed.</td>
-        <td>-</td>
+        <td>The shape is [T, N, D], where T is the sum of the sequence lengths over all batches and is not necessarily equal to T_compressed.</td>
         <td>BFLOAT16, FLOAT16</td>
         <td>ND</td>
         <td>3</td>
@@ -127,7 +136,7 @@ aclnnStatus aclnnNsaCompressGrad(
       <tr>
         <td>actSeqLenOptionalOptional</td>
         <td>Input</td>
-        <td>Specifies the S size for each batch. Required input when batch lengths differ.</td>
+        <td>Specifies the S size for each batch. A non-nullptr argument must be explicitly passed. When a single batch length is S, pass [S].</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -157,7 +166,7 @@ aclnnStatus aclnnNsaCompressGrad(
       <tr>
         <td>actSeqLenType</td>
         <td>Input</td>
-        <td>Value: 0 or 1. Currently, only 0 is supported.</td>
+        <td>Specifies how the sequence length is represented. The value is 0 or 1. 0 means actSeqLenOptional is the cumulative sum of the sequence lengths over all batches, and 1 means it is the independent sequence length of each batch. 0 is recommended. For example, when the batch lengths are 64 and 80, 0 corresponds to [64, 144] and 1 corresponds to [64, 80].</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -167,7 +176,7 @@ aclnnStatus aclnnNsaCompressGrad(
       <tr>
         <td>layoutOptionalOptional</td>
         <td>Input</td>
-        <td>Represents the data layout format of the input tensor. TND is supported.</td>
+        <td>Represents the data layout format of the input. Only "TND" is supported. When nullptr is passed, the default value "TND" is used.</td>
         <td>-</td>
         <td>string</td>
         <td>-</td>
@@ -239,18 +248,23 @@ aclnnStatus aclnnNsaCompressGrad(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>input, weight, outputGrad, inputGrad, or weightGrad is a null pointer.</td>
+      <td>The passed input, weight, outputGrad, inputGradOut, or weightGradOut is a null pointer.</td>
     </tr>
     <tr>
-      <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="3">161002</td>
+      <td rowspan="2">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="2">161002</td>
       <td>The data type of input or weight is not within the supported range.</td>
     </tr>
     <tr>
       <td>The shapes of input and weight cannot be broadcast.</td>
     </tr>
     <tr>
-      <td>layoutOptional is invalid.</td>
+      <td rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>
+      <td rowspan="2">561002</td>
+      <td>layoutOptionalOptional explicitly passes a string other than "TND" (including an empty string), and the tiling check fails.</td>
+    </tr>
+    <tr>
+      <td>actSeqLenOptionalOptional passes nullptr, and the tiling check fails.</td>
     </tr>
   </tbody>
   </table>
@@ -303,7 +317,8 @@ aclnnStatus aclnnNsaCompressGrad(
 - Deterministic computation:
   - aclnnNsaCompressGrad defaults to a deterministic implementation.
 - Non-contiguous output is not supported by this API.
-- compressBlockSize and compressStride must be integer multiples of 16, and compressBlockSize > compressStride.
+- compressBlockSize and compressStride must be integer multiples of 16, and compressBlockSize >= compressStride.
+- The last dimension D of outputGrad and input must be an integer multiple of 16.
 
 ## Example
 
@@ -439,18 +454,18 @@ int main() {
     // 2. Construct the input and output. The construction is custom based on the API.
     int64_t headNum = 64;
     int64_t headDim = 128;
-    int64_t blockSize = 32;
-    int64_t blockStride = 16;
+    int64_t compressBlockSize = 32;
+    int64_t compressStride = 16;
     int64_t blockNum = 15;
     int64_t seqLensSum = 272;
     int64_t seqLen = 3;
     std::vector<int64_t> outputGradShape = {blockNum, headNum, headDim};
     std::vector<int64_t> inputKVShape = {seqLensSum, headNum, headDim};
-    std::vector<int64_t> weightShape = {blockSize, headNum};
+    std::vector<int64_t> weightShape = {compressBlockSize, headNum};
     std::vector<int64_t> inputGradOutShape = {seqLensSum, headNum, headDim};
-    std::vector<int64_t> weightGradOutShape = {blockSize, headNum};
-    int64_t SeqLenType = 0;
-    char layOut[] = "TND";
+    std::vector<int64_t> weightGradOutShape = {compressBlockSize, headNum};
+    int64_t actSeqLenType = 0;
+    char layoutOptionalOptional[] = "TND";
 
     void* outputGradDeviceAddr = nullptr;
     void* inputKVDeviceAddr = nullptr;
@@ -464,15 +479,16 @@ int main() {
     aclTensor* inputGradOut = nullptr;
     aclTensor* weightGradOut = nullptr;
 
-    std::vector<float> inputGradOutHostData(seqLensSum * headNum * headDim, 0.0);
-    std::vector<float> weightGradOutHostData(blockSize * headNum, 0.0);
+    std::vector<aclFloat16> inputGradOutHostData(seqLensSum * headNum * headDim, aclFloatToFloat16(0.0));
+    std::vector<aclFloat16> weightGradOutHostData(compressBlockSize * headNum, aclFloatToFloat16(0.0));
 
-    std::vector<float> outputGradHostData(blockNum * headNum * headDim, 1.0);
-    std::vector<float> inputKVHostData(seqLensSum * headNum * headDim, 1.0);
-    std::vector<float> weightHostData(blockSize * headNum, 1.0);
-    std::vector<int64_t> actSeqLenOptionalHostData = {0, 128, 272};
+    std::vector<aclFloat16> outputGradHostData(blockNum * headNum * headDim, aclFloatToFloat16(1.0));
+    std::vector<aclFloat16> inputKVHostData(seqLensSum * headNum * headDim, aclFloatToFloat16(1.0));
+    std::vector<aclFloat16> weightHostData(compressBlockSize * headNum, aclFloatToFloat16(1.0));
+    std::vector<int64_t> actSeqLenOptionalOptionalHostData = {0, 128, 272};
 
-    aclIntArray *actSeqLenOptional = aclCreateIntArray(actSeqLenOptionalHostData.data(), actSeqLenOptionalHostData.size());
+    aclIntArray *actSeqLenOptionalOptional = aclCreateIntArray(actSeqLenOptionalOptionalHostData.data(),
+                                                               actSeqLenOptionalOptionalHostData.size());
 
     // Create the dy aclTensor.
     ret = CreateAclTensor(outputGradHostData, outputGradShape, &outputGradDeviceAddr, aclDataType::ACL_FLOAT16,
@@ -496,7 +512,8 @@ int main() {
     aclOpExecutor* executor;
     // Call the first-phase API of aclnnNsaCompressGrad.
     ret = aclnnNsaCompressGradGetWorkspaceSize(
-        outputGrad, inputKV, weight, actSeqLenOptional, blockSize, blockStride, SeqLenType, layOut,
+        outputGrad, inputKV, weight, actSeqLenOptionalOptional, compressBlockSize, compressStride, actSeqLenType,
+        layoutOptionalOptional,
         inputGradOut, weightGradOut, &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnNsaCompressGradGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
     // Allocate device memory based on the workspaceSize calculated by the first-phase API.
@@ -515,12 +532,12 @@ int main() {
 
     // 5. Obtain the output value and copy the result from device memory to host memory. Modify the code based on the API definition.
     auto size = GetShapeSize(inputGradOutShape);
-    std::vector<float> resultData(size, 0);
+    std::vector<aclFloat16> resultData(size, aclFloatToFloat16(0.0));
     ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), inputGradOutDeviceAddr,
                         size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
     for (int64_t i = 0; i < size; i++) {
-        LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
+        LOG_PRINT("result[%ld] is: %f\n", i, aclFloat16ToFloat(resultData[i]));
     }
 
     // 6. Release the aclTensor and aclScalar. Modify the code based on the API definition.

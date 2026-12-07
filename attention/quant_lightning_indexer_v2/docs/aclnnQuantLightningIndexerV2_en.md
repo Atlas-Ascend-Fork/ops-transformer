@@ -25,7 +25,7 @@
 
 ## Function
 
-- Description: `QuantLightningIndexerV2` performs the pre-processing computation for sparse attention during inference. It selects the key sparse tokens, and quantizes the input query and key to achieve int8 storage and int8 computation, maximizing performance gains.
+- Description: `aclnnQuantLightningIndexerV2` performs the pre-processing of sparse attention in inference scenarios. The operator receives the quantized q and k and their corresponding dequantization coefficients, computes the relevance score between each Query token and Key token, and selects the TopK position indexes and optionally the corresponding scores.
 
 - Version evolution: Built on QuantLightningIndexer, it adds capabilities such as the compressed key use case, core-split metadata computation, and sparse value output.
 
@@ -39,7 +39,7 @@ The main computation process is as follows:
 
 1. Multiply the input parameter `q` of a token ($Q_{index}^{Quant}\in\R^{g\times d}$) by the given context `k` ($K_{index}^{Quant}\in\R^{S_{k}\times d}$) to obtain the relevance.
 2. Multiply the relevance result by the dequantization coefficients `qDescale` ($Scale_Q$) and `kDescale` ($Scale_K^T$) corresponding to `q` and `k`, and filter invalid negative relevance signals through the activation function $ReLU$ to obtain the relevance score vector between the current token and all preceding tokens.
-3. Multiply it by the weight coefficient `w` ($W$), and select the first $Top-k$ index values along the g direction to obtain the output $sparseIndicesOut$, which serves as the input to Attention.
+3. Multiply it by the weight coefficient `w` ($W$), sum along the g direction, and select the first $Top-k$ positions by score to obtain the position indexes and optionally the corresponding scores, which serve as the input to Attention.
 
 ## Function Prototype
 
@@ -119,11 +119,12 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>Input</td>
       <td>Quantized query in the formula.</td>
       <td>Empty tensors are not supported.</td>
-      <td>INT8, FLOAT8_e4m3fn, HIFLOAT8, FLOAT4_e2m1</td>
+      <td>INT8, FLOAT8_e4m3fn, HIFLOAT8, FLOAT4_e2m1, INT4</td>
       <td>ND</td>
       <td>          <ul>
                 <li>When layoutQOptional is BSND, the shape is (B,S1,N1,D).</li>
                 <li>When layoutQOptional is TND, the shape is (T1,N1,D).</li>
+                <li>When quantMode is 7, INT4 is stored in packed form, and the D axis of the shape is still filled with the logical value 128.</li>
           </ul>
       </td>
       <td>x</td>
@@ -137,10 +138,11 @@ aclnnStatus aclnnQuantLightningIndexerV2(
                 <li>block_num is the total number of blocks in PageAttention, and block_size is the number of tokens in a block.</li>
           </ul>
       </td>
-      <td>INT8, FLOAT8_e4m3fn, HIFLOAT8, FLOAT4_e2m1</td>
+      <td>INT8, FLOAT8_e4m3fn, HIFLOAT8, FLOAT4_e2m1, INT4</td>
       <td>ND</td>
       <td>          <ul>
                 <li>If layoutKOptional is PA_BBND, the shape is (block_num, block_size, N2, D); if BSND, the shape is (B,S2,N2,D); if TND, the shape is (T2,N2,D).</li>
+                <li>When quantMode is 7, INT4 is stored in packed form, and the D axis of the shape is still filled with the logical value 128.</li>
           </ul>
       </td>
       <td>Only axis 0 may be non-contiguous when layoutKOptional is PA_BBND. For all other layouts, the tensor must be contiguous.</td>
@@ -450,16 +452,17 @@ aclnnStatus aclnnQuantLightningIndexerV2(
   - When layoutKOptional is PA_BBND, blockTableOptional must be passed in; otherwise, it must not be passed in.
 <!-- end id10 -->
 <!-- npu="A3,910b" id11 -->
-- x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
   - `layoutKOptional` supports PA_BBND and TND: when q N1 is 64, only PA_BBND is supported (sequsedKOptional must be passed in); when N1 is 24/32, PA_BBND (sequsedKOptional must be passed in) or TND (cuSeqlensKOptional must be passed in, and sequsedKOptional is not supported) is supported.
-  - `quantMode` supports only 2 (Per-Token-Head quantization).
+  - `quantMode` supports 2 (Per-Token-Head INT8 quantization) and 7 (Per-Token-Head INT4 quantization, W4A4 full quantization; the torch side sends packed uint8 and quantMode=7 confirms the int4 carrier; the aclnn C++ side supports direct transfer of real int4 tensors).
   - `cmpRatio` supports only powers of 2 in the range of [1, 128], namely 1/2/4/8/16/32/64/128; only 1 is supported when N1 is 24/32.
   - `outputIdxOffsetOptional` is not supported.
   - `returnValue` is not supported.
-  - query and key: INT8 is supported, while FLOAT8_e4m3fn, HIFLOAT8, and FLOAT4_e2m1 are not supported.
+  - query and key: INT8 is supported when `quantMode` is 2, and INT4 is supported when `quantMode` is 7; FLOAT8_e4m3fn, HIFLOAT8, and FLOAT4_e2m1 are not supported.
   - qDescale and kDescale: FLOAT16 is supported, while FLOAT32 and FLOAT8_e8m0 are not supported.
   - weights: FLOAT16 is supported, while FLOAT32 is not supported.
-  - query N1 supports 64, 32, and 24: when N1 is 24/32, `layoutQOptional` must be TND, `maskMode` must be 3, `cmpRatio` must be 1, and `returnValue` must not be passed in; otherwise the API reports an error.
+  - When `quantMode` is 7: query N1 supports only 64, and key N2 supports only 1; q and k are stored in packed INT4 (each byte carries 2 signed int4 elements, with the low nibble being the even-indexed element, two's complement representation of -8..7, zero_point=0), and the D axis of the shape is still filled with the logical value 128; the shapes of qDescale and kDescale are consistent with those when `quantMode` is 2 (per-token scale).
+  - query N1 supports 64, 32, and 24: when N1 is 24/32, `layoutQOptional` must be TND, `maskMode` must be 3, `cmpRatio` must be 1, and `returnValue` must not be passed in; otherwise the API reports an error (N1 is 24/32 only supported when `quantMode` is 2).
   - topk supports only [1, 2048].
   - When N1 is 24/32, the TND Padding feature is not supported: do not pass in sequsedQOptional when `layoutQOptional` is TND; passing it causes the API to report an error.
 <!-- end id11 -->
@@ -539,12 +542,19 @@ aclnnStatus aclnnQuantLightningIndexerV2(
 
 ## Constraints
 
-- headdim supports 128.
+- headdim supports 128 (when `quantMode` is 7, INT4 is stored in packed form, and the D axis of the shape is still filled with the logical value 128).
 - block_size must be a multiple of 16, with a maximum supported value of 1024.
+- When `quantMode` is 7 (Atlas A3/A2 series, W4A4 INT4 full quantization):
+  - The data type of q and k is INT4 (packed storage, each byte carries 2 signed int4 elements, with the low nibble being the even-indexed element, two's complement representation of -8..7, zero_point=0), and the D axis of the shape is still filled with the logical value 128.
+  - query N1 supports only 64, and key N2 supports only 1.
+  - qDescale and kDescale are FLOAT16, and their shapes are consistent with those when `quantMode` is 2 (per-token-head granularity).
+  - When `layoutKOptional` is PA_BBND, stride0 of k (the D-axis stride, counted in logical elements) must be an even number (2-element aligned).
+  - The fast use case with N1 being 24/32 is not supported (the fast template is available only when `quantMode` is 2).
 - When `layoutKOptional` is not PA_BBND, `layoutQOptional` and `layoutKOptional` must be consistent.
 - When `quantMode` is 3/5, `qDescale` and `kDescale` have 1 more dimension than `q` and `k` respectively, with consistent prefix dimensions and the last two dimensions of (D/64, 2); D must be a multiple of 64, and each scale corresponds to 32 consecutive logical elements along the D dimension.
 - When the input parameter layoutQOptional is TND, cuSeqlensQOptional must be passed in. If sequsedQOptional is also passed in, ensure that the query length of each batch passed in by sequsedQOptional does not exceed the q sequence length of each batch calculated based on cuSeqlensQOptional. When the q sequence length seqlen1 passed in by sequsedQOptional for a batch is less than the query length seqlen2 calculated based on cuSeqlensQOptional, the TND Padding feature is enabled, and the sparseIndicesOut and sparseValuesOut of the query output for the difference between seqlen2 and seqlen1 in that batch are all set to invalid values. In some long-sequence use cases, if too much invalid data needs to be padded, aicore execution may time out due to hardware limitations. Calculate the amount of data to be padded using (seqlen2 - seqlen1) * topk. It is recommended to keep this amount within 400 million. The TND Padding feature is not supported when q N1 is 24 or 32; do not pass in sequsedQOptional, and passing it causes the API to report an error.
 - **Deterministic computation:** aclnnQuantLightningIndexerV2 defaults to a deterministic implementation.
+- **Batch consistency:** Batch consistency is supported by default: provided that the input samples and their computation parameters remain unchanged and the accompanying metadata is regenerated for the current batch, the sparseIndicesOut of the same sample and its corresponding sparseValuesOut are independent of the size and position of the batch in which it resides.
 
 ## Example
 

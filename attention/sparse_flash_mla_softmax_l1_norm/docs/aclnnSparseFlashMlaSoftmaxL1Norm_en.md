@@ -216,7 +216,7 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>√</td>
         </tr>
         <tr>
-            <td>sequsedK (optional) (aclTensor*)</td>
+            <td>sequsedKOptional (aclTensor*)</td>
             <td>Input</td>
             <td>Indicates the number of tokens of k that actually participate in the computation in each batch.</td>
             <td>            Length: B.

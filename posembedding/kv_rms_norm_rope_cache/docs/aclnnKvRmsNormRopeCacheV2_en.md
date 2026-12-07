@@ -599,7 +599,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
 
     - Static quantization mode support details:
       - Ascend 950PR&950DT products: Only the V1 use case is supported, with <b>static symmetric quantization</b> and <b>static asymmetric quantization</b> supported.
-      - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+      - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
         - V1 use case: For cachemodes other than `Norm`, only <b>static symmetric quantization</b> is supported. Even if a valid offset is passed in, it is not processed by the operator, and <b>static symmetric quantization</b> still applies. For the `Norm` cachemode, no static quantization is supported.
         - V2 use case: For all cachemodes, <b>static symmetric quantization</b> and <b>static asymmetric quantization</b> are supported.
 
@@ -608,13 +608,22 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
     | cachemode| kCacheRef Shape | ckvCacheRef Shape | index Shape | Description |
     | :------: | :------: | :------: | :------: | :------ |
     |Norm|[Bkv, N, Scache, Dk]|[Bkv, N, Scache, Dv]|[Bkv, Skv]|KV-Cache update mode. index indicates the offset of each batch.<br>The value range of index is [-1,Scache). Values can be duplicated across different Bkv.<br>$Scache \ge Skv$|
-    |PA/PA_BNSD|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × Skv]|PagedAttention mode. index indicates the offset of each token.<br>The value range of index is [-1,block_num * block_size). Values must not be duplicated.<br>$block\_size>1,\\ block\_num \ge Floor(Skv / block\_size) * Bkv$|
-    |PA_NZ|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × Skv]|PagedAttention mode where the cache data format is FRACTAL_NZ. index indicates the offset of each token.<br>The value range of index is [-1,block_num * block_size). Values must not be duplicated.<br>$block\_size>1,\\ block\_num \ge Floor(Skv / block\_size) * Bkv$|
-    |PA_BLK_BNSD|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × ceil(Skv / block_size)]|Special PagedAttention mode. index indicates the start offset of each block (not one-to-one mapped to tokens).<br>The value range of index is [-1,block_num * block_size). value/block_size must not be duplicated.<br>$block\_size>1,\\ block\_num \ge Floor(Skv / block\_size) * Bkv$|
-    |PA_BLK_NZ|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × ceil(Skv / block_size)]|Special PagedAttention mode where the cache data format is FRACTAL_NZ. index indicates the start offset of each block.<br>The value range of index is [-1,block_num * block_size). value/block_size must not be duplicated.<br>$block\_size>1,\\ block\_num \ge Floor(Skv / block\_size) * Bkv$|
+    |PA/PA_BNSD|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × Skv]|PagedAttention mode. index indicates the offset of each token.<br>The value range of index is [-1,block_num * block_size). Values must not be duplicated.<br>$block\_size>1,\\ block\_num \ge Ceil(Skv * Bkv / block\_size)$|
+    |PA_NZ|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × Skv]|PagedAttention mode where the cache data format is FRACTAL_NZ. index indicates the offset of each token.<br>The value range of index is [-1,block_num * block_size). Values must not be duplicated.<br>$block\_size>1,\\ block\_num \ge Ceil(Skv * Bkv / block\_size)$|
+    |PA_BLK_BNSD|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × ceil(Skv / block_size)]|Special PagedAttention mode. index indicates the start offset of each block (not one-to-one mapped to tokens).<br>The value range of index is [-1,block_num * block_size). value/block_size must not be duplicated.<br>$block\_size>1,\\ block\_num \ge Ceil(Skv / block\_size) * Bkv$|
+    |PA_BLK_NZ|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × ceil(Skv / block_size)]|Special PagedAttention mode where the cache data format is FRACTAL_NZ. index indicates the start offset of each block.<br>The value range of index is [-1,block_num * block_size). value/block_size must not be duplicated.<br>$block\_size>1,\\ block\_num \ge Ceil(Skv / block\_size) * Bkv$|
+
+    - This operator supports the following slotmapping modes:
+
+      | Slotmapping mode | Size relationship between kv and cache | Additional constraints on index |
+      | :---: | :--------: | :-------- |
+      |Overcommit mapping|Norm mode: $Bkv * Scache < Bkv * Skv$<br>Non-Norm modes: $block\_num * block\_size < Bkv * Skv$|The batch size of the input KV exceeds the number of cache Slots. Used for cache compression or gating.<br>Norm mode: Within each Bkv, the number of valid elements does not exceed Scache, and all remaining elements are -1.<br>Non-Norm modes: The total number of valid elements does not exceed $block\_num * block\_size$, and all remaining elements are -1.|
+      |Dense mapping|Norm mode: $Bkv * Scache = Bkv * Skv$<br>Non-Norm modes: $block\_num * block\_size = Bkv * Skv$|The batch size of the input KV exactly corresponds to the number of cache Slots.|
+      |Sparse mapping|Norm mode: $Bkv * Scache > Bkv * Skv$<br>Non-Norm modes: $block\_num * block\_size > Bkv * Skv$|The batch size of the input KV is less than the number of cache Slots.|
 
     - Scache is the sequence length of the input cache. Its size is determined by the user input use case, with no explicit limit.
     - When cacheModeOptional is Norm, the shape is 2D [Bkv, Skv], and the value range of index must be [-1, Scache). Values can be duplicated across different Bkv.
+    - The B-axis size of the input cache must be exactly the same as $Bkv$.
 
     - When cacheModeOptional is PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ, the data layout in the cache is as follows:
       - In non-quantization mode: kCacheRef is [block_num, Dk//16, block_size, 1, 16]; ckvCacheRef is [block_num, Dv//16, block_size, 1, 16].

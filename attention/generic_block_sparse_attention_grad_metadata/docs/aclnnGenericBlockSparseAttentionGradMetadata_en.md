@@ -8,10 +8,10 @@
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Not supported
+- <term>Atlas A3 products</term>: Supported
 <!-- end id2 -->
 <!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Not supported
+- <term>Atlas A2 products</term>: Supported
 <!-- end id3 -->
 <!-- npu="310b" id4 -->
 - <term>Atlas 200I/500 A2 inference products</term>: Not supported
@@ -25,14 +25,38 @@
 
 ## Function
 
-- Description: aclnnGenericBlockSparseAttentionGradMetadata performs partitioning and load balancing for sparse attention based on information such as sparseBlockIdx, sparseBlockCount, and seqlen. It is a preceding AICPU operator of aclnnGenericBlockSparseAttentionGrad. It expands the `(b, n2, j, g)` task list in the order of B → N2 → J → G and performs greedy load balancing across AIC cores at the `[baseM, baseN] = [128, 128]` basic block granularity, outputting metadata for the main Grad operator to consume.
+- Description: aclnnGenericBlockSparseAttentionGradMetadata performs partitioning and load balancing for sparse attention based on information such as sparseBlockIdx, sparseBlockCount, and seqlen. It is a preceding AICPU operator of aclnnGenericBlockSparseAttentionGrad.
+
+  <!-- npu="950" id9 -->
+  - <term>Ascend 950PR&950DT products</term>:
+    Expands the `(b, n2, j, g)` task list in the order of B → N2 → J → G and performs greedy load balancing across AIC cores at the `[baseM, baseN] = [128, 128]` basic block granularity, outputting metadata for the main Grad operator to consume.
+  <!-- end id9 -->
+
+  <!-- npu="A3,910b" id10 -->
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
+    Expands the `(b, n2, j)` task list in the order of B → N2 → J and partitions across AIC cores at the `[baseM, baseN] = [128, 128]` basic block granularity, giving each core a task list entry, outputting metadata for the main Grad operator to consume.
+  <!-- end id10 -->
+
 - This operator is not recommended for standalone use. It is recommended to use it with aclnnGenericBlockSparseAttentionGrad to form a complete workflow.
 
-$$
-\text{metaSize} = 80 + B \times N1 \times J \times 4
-$$
+- Metadata size calculation formula:
+  <!-- npu="950" id7 -->
+  - <term>Ascend 950PR&950DT products</term>:
 
-where `J = ceilDiv(maxKvSeqlen, blockShapeY)`.
+    $$
+    \text{metaSize} = 80 + B \times N1 \times J \times 4
+    $$
+
+    where `J = ceilDiv(maxKvSeqlen, blockShapeY)`.
+  <!-- end id7 -->
+
+  <!-- npu="A3,910b" id8 -->
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
+
+    $$
+    \text{metaSize} = 198
+    $$
+  <!-- end id8 -->
 
 ## Function Prototype
 
@@ -52,13 +76,15 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadataGetWorkspaceSize(
     int64_t numKvHeads,
     int64_t headDim,
     const aclIntArray *blockShape,
-    int64_t isPackedGQA,
     char *layoutQ,
     char *layoutKv,
+    int64_t layoutSparsePattern,
     int64_t maskType,
     int64_t softmaxPrecision,
     int64_t winLeft,
     int64_t winRight,
+    int64_t residualBlockMode,
+    bool isConsistentTopk,
     aclTensor *metadata,
     uint64_t *workspaceSize,
     aclOpExecutor **executor)
@@ -104,7 +130,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
         <td>sparseBlockIdx</td>
         <td>Input</td>
         <td>Array of sparse block indices, specifying the Q block/token indices selected for each KV block.</td>
-        <td>The Q sparse pattern is the same for each KVHead in the same group (isPackedGQA=1). Empty tensors are not supported.</td>
+        <td>For details, see <a href="../../generic_block_sparse_attention_grad/docs/aclnnGenericBlockSparseAttentionGrad_en.md#layout-correspondence">layout correspondence</a>. Empty tensors are not supported.</td>
         <td>INT32</td>
         <td>ND</td>
         <td>TND: [B, N2, ceilDiv(maxS2, blockShapeY), maxS1]; BNSD/BSND: [B, N2, ceilDiv(S2, blockShapeY), S1]</td>
@@ -114,7 +140,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
         <td>sparseBlockCount</td>
         <td>Input</td>
         <td>Specifies the number of Q blocks actually selected for each KV block.</td>
-        <td>Empty tensors are not supported.</td>
+        <td>For details, see <a href="../../generic_block_sparse_attention_grad/docs/aclnnGenericBlockSparseAttentionGrad_en.md#layout-correspondence">layout correspondence</a>. Empty tensors are not supported.</td>
         <td>INT32</td>
         <td>ND</td>
         <td>[B, N2, ceilDiv(maxS2, blockShapeY)] or [B, N2, ceilDiv(S2, blockShapeY)]</td>
@@ -164,7 +190,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
         <td>maxQSeqlen</td>
         <td>Input</td>
         <td>Maximum value of qSeqlen across all batches.</td>
-        <td>Must be ≥ 0. In BNSD/BSND use cases, must be consistent with the S dimension of query.</td>
+        <td>Must be > 0. In BNSD/BSND use cases, must be consistent with the S dimension of query.</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -174,7 +200,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
         <td>maxKvSeqlen</td>
         <td>Input</td>
         <td>Maximum kvSeqlen across all batches.</td>
-        <td>Must be ≥ 0. Used to calculate J = ceilDiv(maxKvSeqlen, blockShapeY).</td>
+        <td>Must be > 0. Used to calculate J = ceilDiv(maxKvSeqlen, blockShapeY).</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -221,16 +247,6 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
         <td>-</td>
       </tr>
       <tr>
-        <td>isPackedGQA</td>
-        <td>Input</td>
-        <td>Whether qHeads in the same group share the same sparse pattern.</td>
-        <td>Currently only 1 is supported.</td>
-        <td>INT64</td>
-        <td>-</td>
-        <td>-</td>
-        <td>-</td>
-      </tr>
-      <tr>
         <td>layoutQ</td>
         <td>Input</td>
         <td>Data layout format of the input query.</td>
@@ -246,6 +262,16 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
         <td>Data layout format of input key and value.</td>
         <td>Currently "TND", "BNSD", and "BSND" are supported. This parameter must be the same as layoutQ.</td>
         <td>STRING</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>layoutSparsePattern</td>
+        <td>Input</td>
+        <td>Indicates the data layout format of the input sparseBlockIdx and sparseBlockCount.</td>
+        <td>Currently only 1 is supported. For details, see <a href="../../generic_block_sparse_attention_grad/docs/aclnnGenericBlockSparseAttentionGrad_en.md#layout-correspondence">layout correspondence</a>.</td>
+        <td>INT64</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -291,10 +317,30 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
         <td>-</td>
       </tr>
       <tr>
+        <td>residualBlockMode</td>
+        <td>Input</td>
+        <td>Indicates the state of the incomplete tail block after the KV sequence is sparsified in units of blockShapeY.</td>
+        <td>Currently only 0 is supported, indicating that whether the incomplete tail block participates in the computation is determined by the value passed in sparseBlockIdx. 1 indicates that the incomplete tail block always participates in the computation but is never included in sparseBlockIdx; this value is currently not supported.</td>
+        <td>INT64</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>isConsistentTopk</td>
+        <td>Input</td>
+        <td>Whether the maximum number of KV blocks selected for each Q block is consistent within the same head of the same batch when the preceding operator performs sparse block selection.</td>
+        <td>Only 0 or 1 is supported. 0 indicates inconsistent, and 1 indicates consistent; currently both values use the general implementation computed based on the actual sparse indices and counts.</td>
+        <td>BOOL</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+      </tr>
+      <tr>
         <td>metadata</td>
         <td>Output</td>
         <td>Partitioning information of sparse attention.</td>
-        <td>Empty tensors are not supported. metaSize ≥ 80 + B×N1×J×4.</td>
+        <td>Empty tensors are not supported. The supported metaSize length differs by product; for details, see the note below the table or the Constraints section.</td>
         <td>INT32</td>
         <td>ND</td>
         <td>[metaSize]</td>
@@ -322,6 +368,15 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
       </tr>
     </tbody>
   </table>
+
+  <!-- npu="A3,910b" id11 -->
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
+    The metadata length is ≥ 198.
+  <!-- end id11 -->
+
+  <!-- npu="950" id12 -->
+  - <term>Ascend 950PR&950DT products</term>: The metadata length is ≥ 80 + B×N1×J×4 (in int32 elements).
+  <!-- end id12 -->
 
 - **Return Value**
 
@@ -360,10 +415,10 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
           <td>sparseBlockIdx/sparseBlockCount/metadata is null or shape/dtype is invalid.</td>
         </tr>
         <tr>
-          <td>cuSeqLengths is not provided when layout is TND; headDim, blockShape, isPackedGQA, and window parameters are out of the supported range.</td>
+          <td>cuSeqLengths is not provided when layout is TND; headDim, blockShape, layoutSparsePattern, residualBlockMode, isConsistentTopk, and winLeft/winRight parameters are out of the supported range.</td>
         </tr>
         <tr>
-          <td>The J dimension of sparseBlockIdx is inconsistent with ceilDiv(maxKvSeqlen, blockShapeY); the metadata length is insufficient; B×N1×J exceeds the task count limit (1M).</td>
+          <td>The J dimension of sparseBlockIdx is inconsistent with ceilDiv(maxKvSeqlen, blockShapeY); the metadata length is insufficient; B×N1×J exceeds the task count limit (1048576).</td>
         </tr>
       </tbody>
     </table>
@@ -409,16 +464,18 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
 
 ## Constraints
 
+- In the Grad and GradMetadata calls, layoutSparsePattern, residualBlockMode, and isConsistentTopk must be kept consistent. Currently only layoutSparsePattern=1 and residualBlockMode=0 are supported.
+
 - Deterministic computation:
   - The output of this operator is deterministic.
 - Must be used together with [aclnnGenericBlockSparseAttentionGrad](../../generic_block_sparse_attention_grad/docs/aclnnGenericBlockSparseAttentionGrad_en.md). This operator must be successfully executed before the main operator is called.
 - HeadDim is fixed to 128; numQHeads/numKvHeads must be in the range [1, 128], and numQHeads % numKvHeads == 0.
-- blockShape currently supports only [1, 128]; isPackedGQA currently supports only 1; maskType currently supports only 1.
+- blockShape: blockShapeX supports only 1, and blockShapeY must be ≥128 and a multiple of 64; layoutSparsePattern currently supports only 1; maskType currently supports only 1.
 - layoutQ and layoutKv must be the same, with the value "TND"/"BNSD"/"BSND"; cuSeqLengthsQOptional/cuSeqLengthsKvOptional are mandatory when the layout is TND.
 - sequsedQOptional/sequsedKvOptional take effect only for TND; nullptr must be passed for BNSD/BSND, and the actual sequence length is taken from maxQSeqlen/maxKvSeqlen (which must be the same as the S dimension of Q/K).
 - winLeft and winRight must be -1 when not enabled.
 - The last dimension maxS1 of sparseBlockIdx must be ≥ maxQSeqlen; J = ceilDiv(maxKvSeqlen, blockShapeY) must be the same as the 3rd dimension of sparseBlockIdx.
-- The length of metadata must satisfy shape[0] ≥ 80 + B × numQHeads × J × 4; the upper bound of the number of tasks is B × numQHeads × J ≤ 1048576.
+- The upper bound of the number of tasks is B × numQHeads × J ≤ 1048576.
 
 ## Example
 
@@ -529,7 +586,7 @@ int main()
     uint64_t wsSize = 0;
     aclOpExecutor *executor = nullptr;
     ret = aclnnGenericBlockSparseAttentionGradMetadataGetWorkspaceSize(
-        idx, cnt, nullptr, nullptr, nullptr, nullptr, S1, S2, N1, N2, D, blockShape, 1, layout, layout, 1, 0, -1, -1,
+        idx, cnt, nullptr, nullptr, nullptr, nullptr, S1, S2, N1, N2, D, blockShape, layout, layout, 1, 1, 0, -1, -1, 0, 0,
         metadata, &wsSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, Finalize(deviceId, stream); return ret);
 

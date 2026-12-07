@@ -61,8 +61,8 @@ aclnnStatus aclnnSparseFlashAttentionV2GetWorkspaceSize(
     int64_t             attentionMode,
     bool                returnSoftmaxLse,
     const aclTensor     *attentionOut,
-    const aclTensor     *softmaxMaxOut,
-    const aclTensor     *softmaxSumOut,
+    const aclTensor     *softmaxMax,
+    const aclTensor     *softmaxSum,
     uint64_t            *workspaceSize,
     aclOpExecutor       **executor)
 ```
@@ -178,7 +178,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
       </td>
       <td>INT32</td>
       <td>ND</td>
-      <td>The supported shape is (B,S2/block_size).</td>
+      <td>The shape is (B, block_table_size), where block_table_size is not less than ceilDiv(S2_max, block_size).</td>
       <td>x</td>
     </tr>
     <tr>
@@ -226,8 +226,8 @@ aclnnStatus aclnnSparseFlashAttentionV2(
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>          <ul>
-                <li>If layout_query is TND, the shape is (B,S1,N1,Dr).</li>
-                <li>If layout_query is BSND, the shape is (T1,N1,Dr).</li>
+                <li>If layout_query is TND, the shape is (T1,N1,Dr).</li>
+                <li>If layout_query is BSND, the shape is (B,S1,N1,Dr).</li>
           </ul>
       </td>
       <td>x</td>
@@ -244,8 +244,8 @@ aclnnStatus aclnnSparseFlashAttentionV2(
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>          <ul>
-                <li>If layout_kv is TND, the shape is (B,S1,N1,Dr).</li>
-                <li>If layout_kv is BSND, the shape is (T1,N1,Dr).</li>
+                <li>If layout_kv is TND, the shape is (T2,N2,Dr).</li>
+                <li>If layout_kv is BSND, the shape is (B,S2,N2,Dr).</li>
                 <li>If layout_kv is PA_BSND, the shape is (block_num,block_size,N2,Dr).</li>
           </ul>
       </td>
@@ -366,7 +366,6 @@ aclnnStatus aclnnSparseFlashAttentionV2(
       <td>Indicates whether to return softmax_max and softmax_sum.</td>
       <td>          <ul>
                 <li>True indicates returning, False indicates not returning; the default value is False.</li>
-                <li>Atlas A2/A3 products also support PA_BSND.</li>
           </ul>
       </td>
       <td>BOOL</td>
@@ -389,7 +388,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
       <td>x</td>
     </tr>
     <tr>
-      <td>softmaxMaxOut (aclTensor)</td>
+      <td>softmaxMax (aclTensor)</td>
       <td>Output</td>
       <td>The Attention algorithm takes the max of the result of query multiplied by key to obtain softmax_max.</td>
       <td>Does not support null tensor.</td>
@@ -403,7 +402,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
       <td>x</td>
     </tr>
    <tr>
-      <td>softmaxSumOut (aclTensor)</td>
+      <td>softmaxSum (aclTensor)</td>
       <td>Output</td>
       <td>The Attention algorithm subtracts softmax_max from the result of query multiplied by key, applies exp, and then computes the sum to obtain softmax_sum.</td>
       <td>Does not support empty tensors.</td>
@@ -464,7 +463,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
             <tr>
                 <td>ACLNN_ERR_PARAM_INVALID</td>
                 <td>161002</td>
-                <td>The data types and data formats of query, key, value, sparseIndices, blockTableOptional, actualSeqLengthsQueryOptional, actualSeqLengthsKvOptional, queryRopeOptional, keyRopeOptional, sinksOptional, scaleValue, sparseBlockSizeOptional, layoutQueryOptional, layoutKvOptional, sparseMode, attentionMode, returnSoftmaxLse, attentionOut, softmaxMaxOut, and softmaxSumOut are not within the supported range.</td>
+                <td>The data types and data formats of query, key, value, sparseIndices, blockTableOptional, actualSeqLengthsQueryOptional, actualSeqLengthsKvOptional, queryRopeOptional, keyRopeOptional, sinksOptional, scaleValue, sparseBlockSizeOptional, layoutQueryOptional, layoutKvOptional, sparseMode, attentionMode, returnSoftmaxLse, attentionOut, softmaxMax, and softmaxSum are not within the supported range.</td>
             </tr>
         </tbody>
     </table>
@@ -523,7 +522,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
     - N1 supports a range of 1-128.
   <!-- end id7 -->
   <!-- npu="A3,910b" id8 -->
-  - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
     - N1 supports any integer from 1 to 128.
   <!-- end id8 -->
 
@@ -539,13 +538,23 @@ aclnnStatus aclnnSparseFlashAttentionV2(
     - Only sparse_block_size 1 is supported.
   <!-- end id9 -->
   <!-- npu="A3,910b" id10 -->
-  - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
-    - Supports [1,128], and the value must be a power of 2. In the PageAttention use case, sparse_block_size must be divisible by block_size
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
+    - Supports [1,128], and the value must be a power of 2. In the PageAttention use case, sparse_block_size must be divisible by block_size.
   <!-- end id10 -->
 
-- On Atlas A2/A3 products, key, value, and keyRopeOptional support axis-0 non-contiguity only when layoutKvOptional is PA_BSND; all other axes must be contiguous.
+- When returnSoftmaxLse is True, layoutKvOptional is constrained as follows:
+
+  <!-- npu="950" id11 -->
+  - <term>Ascend 950PR&950DT products</term>:
+    - layoutKvOptional must be PA_BSND.
+  <!-- end id11 -->
+  <!-- npu="A3,910b" id12 -->
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
+    - layoutKvOptional must be PA_BSND, returning softmaxMax and softmaxSum. The default value is still False.
+  <!-- end id12 -->
+
+- key, value, and keyRopeOptional support axis-0 non-contiguity only when layoutKvOptional is PA_BSND; all other axes must be contiguous.
 - For PA_BSND on Atlas A2/A3 products, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be equal across key, value, and a provided keyRopeOptional, and no smaller than the logical page size.
-- On Atlas A2/A3 products, returnSoftmaxLse=true supports PA_BSND and returns softmaxMax and softmaxSum for both contiguous and supported axis-0 non-contiguous inputs. The default remains false.
 - The sinks parameter is supported only on Ascend 950PR&950DT products.
 
 ## Example

@@ -30,7 +30,7 @@
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：可通过可选属性`enableHf32`（V2接口传入，默认true）控制，传入false时切换为FP32计算模式。
     <!-- end id7 -->
     <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT系列</term>：支持通过可选属性`enableHf32`切换Cube计算模式，默认值为`true`，使用HF32计算。传入`false`时使用FP32计算模式。
+    - <term>Ascend 950PR&950DT系列产品</term>：支持通过可选属性`enableHf32`切换Cube计算模式，默认值为`true`，使用HF32计算。传入`false`时使用FP32计算模式。
     <!-- end id8 -->
 
 - **计算公式**：

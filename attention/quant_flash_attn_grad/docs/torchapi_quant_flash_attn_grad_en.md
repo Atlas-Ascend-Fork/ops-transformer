@@ -27,8 +27,9 @@
 
 - **Description**:
 
-  `quant_flash_attn_grad` is an extension API of `cann_ops_transformer` based on `torch_npu`. It calls the `QuantFlashAttnGrad` operator to compute attention backward gradients in the HIFLOAT8 quantization scenario. This API is the backward counterpart of the `quant_flash_attn` forward operator. It computes the gradients of Query, Key, and Value (dq, dk, dv) and the sink gradient (dsink). Currently, the HIFLOAT8 quantized data type is supported, with two data layout formats: BSND and BNSD.
-   The metadata generation API of `quant_flash_attn_grad` reuses `quant_flash_attn_metadata` to generate metadata before the main operator is executed. The metadata records the task split results of the AICore/AIVCore. The main operator can optionally pass in this metadata to optimize scheduling. The typical call flow is as follows:
+  `quant_flash_attn_grad` is an extension API of `cann_ops_transformer` based on `torch_npu`. It calls the `QuantFlashAttnGrad` operator to compute attention backward gradients in the HIFLOAT8 quantization scenario. This API is the backward counterpart of the `quant_flash_attn` forward operator. It computes the gradients of Query, Key, and Value (dq, dk, dv) and the sink gradient (dsink). Currently, the HIFLOAT8 quantized data type is supported, with three data layout formats: BSND, BNSD, and TND. Three mask modes are supported: full computation (mask_mode=0), Causal (mask_mode=3), and Sliding Window (mask_mode=4).
+   In the TND layout, Q, K, and V are packed and stored as variable-length sequences. The sequence length of each batch must be described by cu_seqlens_q and cu_seqlens_kv, and the actual sequence length participating in computation of each batch can be further specified by seqused_q and seqused_kv. In the BSND and BNSD layouts, seqused_q and seqused_kv can be used to truncate the redundant computation of each batch.
+   The metadata generation API of `quant_flash_attn_grad` reuses `quant_flash_attn_metadata` to generate metadata before the main operator is executed. The metadata records the task split results of the AICore/AIVCore. The main operator can optionally pass in this metadata to optimize scheduling. In the TND layout, or in variable-length scenarios where seqused_q or seqused_kv is passed, the metadata also carries the per-batch scheduling information and must be generated and passed by `quant_flash_attn_metadata`. The typical call flow is as follows:
 
   1. Prepare inputs such as `q`, `k`, and `v`.
   2. Call `quant_flash_attn_metadata` to generate `metadata`.
@@ -106,7 +107,7 @@
 
 > [!NOTE]
 >
-> The data layout formats of Q, K, and V can be interpreted from multiple dimensions: B (Batch) indicates the batch size of input samples, batch_size; S (Seq-Length) indicates the sequence length of input samples; N (Head-Num) indicates the number of heads; D (Head-Dim) indicates the size of the smallest unit of the hidden layer, headdim. Q_S indicates the sequence length of the input q tensor, Q_N indicates the number of heads of the input q tensor, KV_S indicates the sequence length of the input k/v tensor, and KV_N indicates the number of heads of the input k/v tensor.
+> The data layout formats of Q, K, and V can be interpreted from multiple dimensions: B (Batch) indicates the batch size of input samples, batch_size; S (Seq-Length) indicates the sequence length of input samples; N (Head-Num) indicates the number of heads; D (Head-Dim) indicates the size of the smallest unit of the hidden layer, headdim. Q_S indicates the sequence length of the input q tensor, Q_N indicates the number of heads of the input q tensor, KV_S indicates the sequence length of the input k/v tensor, and KV_N indicates the number of heads of the input k/v tensor. In the TND layout, Q_T indicates the accumulated sum of the q sequence lengths of all batches, and KV_T indicates the accumulated sum of the k/v sequence lengths of all batches.
 
 ## Function Prototype
 
@@ -182,20 +183,20 @@ cann_ops_transformer.quant_flash_attn_grad(
 | num_heads_kv | int | Required | Number of Key/Value heads. | int32 | - | - | - |
 | head_dim | int | Required | Dimension of each attention head. | int32 | - | - | - |
 | quant_mode | int/QuantMode | Required | Quantization mode. Supports passing an enumeration or the corresponding int value. For the enumeration definition, see "quant_mode enumeration". | int32 | - | - | - |
-| cu_seqlens_q | Tensor | Optional | Cumulative sequence length of Q, used to handle variable-length sequences. The first element must be 0. | int32 | ND | (B+1,) | × |
-| cu_seqlens_kv | Tensor | Optional | Cumulative sequence length of KV, used to handle variable-length sequences. The first element must be 0. | int32 | ND | (B+1,) | × |
-| seqused_q | Tensor | Optional | Specifies the actual sequence length used in each batch of Q to truncate redundant computation. | int32 | ND | (B,) | × |
-| seqused_kv | Tensor | Optional | Specifies the actual sequence length used in each batch of KV to truncate redundant computation. | int32 | ND | (B,) | × |
+| cu_seqlens_q | Tensor | Optional | Cumulative sequence length of Q, used to handle variable-length sequences. The first element must be 0. Must be passed in the TND layout and is not supported in non-TND layouts. | int32 | ND | (B+1,) | × |
+| cu_seqlens_kv | Tensor | Optional | Cumulative sequence length of KV, used to handle variable-length sequences. The first element must be 0. Must be passed in the TND layout and is not supported in non-TND layouts. | int32 | ND | (B+1,) | × |
+| seqused_q | Tensor | Optional | Specifies the actual sequence length used in each batch of Q to truncate redundant computation. In the TND layout, its value must be less than or equal to the length of the cu_seqlens_q segment of the corresponding batch. | int32 | ND | (B,) | × |
+| seqused_kv | Tensor | Optional | Specifies the actual sequence length used in each batch of KV to truncate redundant computation. In the TND layout, its value must be less than or equal to the length of the cu_seqlens_kv segment of the corresponding batch. | int32 | ND | (B,) | × |
 | v_descale | Tensor | Optional | Dequantization scale factor of v. | float32 | ND | (1,) | × |
-| batch_size | int | Optional | Batch size. Derived from cu_seqlens_q or seqused_q if not passed. The default value is None. | int32 | - | - | - |
+| batch_size | int | Optional | Batch size. Derived from cu_seqlens_q or seqused_q if not passed. Not supported in the TND layout. The default value is None. | int32 | - | - | - |
 | max_seqlen_q | int | Optional | Upper limit of the sequence length of query q. | int32 | - | - | - |
 | max_seqlen_kv | int | Optional | Upper limit of the sequence length of key k and value v. | int32 | - | - | - |
-| mask_mode | int/MaskMode | Optional | Mask mode. Supports passing an enumeration or the corresponding int value. For the enumeration definition, see "mask_mode enumeration". | int32 | - | - | - |
-| win_left | int | Optional | Left boundary of the window. | int32 | - | - | - |
-| win_right | int | Optional | Right boundary of the window. | int32 | - | - | - |
-| layout_q | string | Optional | Defines the layout format of the input q tensor. | string | - | - | - |
+| mask_mode | int/MaskMode | Optional | Mask mode. Supports passing an enumeration or the corresponding int value. For the enumeration definition, see "mask_mode enumeration". The current version supports 0/3/4. | int32 | - | - | - |
+| win_left | int | Optional | Left boundary of the window. Effective only when mask_mode=4. -1 indicates that this direction is not window-limited. When mask_mode is not 4, the default value -1 must be kept. | int32 | - | - | - |
+| win_right | int | Optional | Right boundary of the window. Effective only when mask_mode=4. -1 indicates that this direction is not window-limited. When mask_mode is not 4, the default value -1 must be kept. | int32 | - | - | - |
+| layout_q | string | Optional | Defines the layout format of the input q tensor. Supports "BSND", "BNSD", and "TND". | string | - | - | - |
 | layout_q_descale | string | Optional | Defines the layout format of the input q_descale tensor. | string | - | - | - |
-| layout_kv | string | Optional | Defines the layout format of the input k and v tensors. | string | - | - | - |
+| layout_kv | string | Optional | Defines the layout format of the input k and v tensors. Supports "BSND", "BNSD", and "TND". | string | - | - | - |
 | layout_out | string | Optional | Defines the layout format of the output tensor. | string | - | - | - |
 | is_grad_enabled | bool | Optional | Specifies whether to enable metadata generation for the backward gradient use case. The default value is True. When True, the metadata is used by the corresponding backward operator quant_flash_attn_grad. | BOOL | - | - | - |
 
@@ -203,34 +204,34 @@ cann_ops_transformer.quant_flash_attn_grad(
 
 | Name | Type | Required/Optional | Description | Data Type | Data Format | Dimension | Non-contiguous Tensor |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| q | Tensor | Required | Q in the formula, quantized data. | uint8 | ND | BSND: (B, Q_S, Q_N, D)<br>BNSD: (B, Q_N, Q_S, D) | × |
-| k | Tensor | Required | K in the formula, quantized data. | uint8 | ND | BSND: (B, KV_S, KV_N, D)<br>BNSD: (B, KV_N, KV_S, D) | × |
-| v | Tensor | Required | V in the formula, quantized data. | uint8 | ND | BSND: (B, KV_S, KV_N, D)<br>BNSD: (B, KV_N, KV_S, D) | × |
-| dout | Tensor | Required | Gradient of the forward output attn_out, quantized data. | uint8 | ND | Same shape as q | × |
-| attn_out | Tensor | Required | attn_out output of the forward computation. | bfloat16 | ND | Same shape as q | × |
-| q_descale | Tensor | Required | Dequantization scale factor of q. | float32 | ND | (1,) | × |
-| k_descale | Tensor | Required | Dequantization scale factor of k. | float32 | ND | (1,) | × |
-| v_descale | Tensor | Required | Dequantization scale factor of v. | float32 | ND | (1,) | × |
-| do_descale | Tensor | Required | Dequantization scale factor of dout. | float32 | ND | (1,) | × |
-| p_scale | Tensor | Required | Quantization scale factor of the P matrix. | float32 | ND | (1,) | × |
-| ds_scale | Tensor | Required | Dequantization scale factor. | float32 | ND | (1,) | × |
-| softmax_lse | Tensor | Required | softmaxLse output of the attention forward computation. | float32 | ND | (B, Q_N, Q_S, 1) | × |
-| cu_seqlens_q | Tensor | Optional | Cumulative sequence length of Q, used to handle variable-length sequences. The first element must be 0. | int32 | ND | (B+1,) | × |
-| cu_seqlens_kv | Tensor | Optional | Cumulative sequence length of KV, used to handle variable-length sequences. The first element must be 0. | int32 | ND | (B+1,) | × |
-| seqused_q | Tensor | Optional | Specifies the actual sequence length of q used in each batch, truncating redundant computation. | int32 | ND | (B,) | × |
-| seqused_kv | Tensor | Optional | Specifies the actual sequence length of kv used in each batch, truncating redundant computation. | int32 | ND | (B,) | × |
-| sinks | Tensor | Optional | Input tensor for the sink use case. Not supported in the current version, pass None. | float32 | ND | (Q_N,) | × |
-| attn_mask | Tensor | Optional | Mask matrix. | int8/uint8/bool | ND | (2048, 2048) | × |
-| metadata | Tensor | Optional | Output result of the AICPU operator with tiling offloaded. | int32 | ND | (2, max_schedule_size) | × |
+| q | Tensor | Required | Q in the formula, quantized data. | uint8 | ND | BSND: (B, Q_S, Q_N, D)<br>BNSD: (B, Q_N, Q_S, D)<br>TND: (Q_T, Q_N, D) | √ |
+| k | Tensor | Required | K in the formula, quantized data. | uint8 | ND | BSND: (B, KV_S, KV_N, D)<br>BNSD: (B, KV_N, KV_S, D)<br>TND: (KV_T, KV_N, D) | √ |
+| v | Tensor | Required | V in the formula, quantized data. | uint8 | ND | BSND: (B, KV_S, KV_N, D)<br>BNSD: (B, KV_N, KV_S, D)<br>TND: (KV_T, KV_N, D) | √ |
+| dout | Tensor | Required | Gradient of the forward output attn_out, quantized data. | uint8 | ND | Same shape as q | √ |
+| attn_out | Tensor | Required | attn_out output of the forward computation. | bfloat16 | ND | Same shape as q | √ |
+| q_descale | Tensor | Required | Dequantization scale factor of q. | float32 | ND | (1,) | √ |
+| k_descale | Tensor | Required | Dequantization scale factor of k. | float32 | ND | (1,) | √ |
+| v_descale | Tensor | Required | Dequantization scale factor of v. | float32 | ND | (1,) | √ |
+| do_descale | Tensor | Required | Dequantization scale factor of dout. | float32 | ND | (1,) | √ |
+| p_scale | Tensor | Required | Quantization scale factor of the P matrix. | float32 | ND | (1,) | √ |
+| ds_scale | Tensor | Required | Dequantization scale factor. | float32 | ND | (1,) | √ |
+| softmax_lse | Tensor | Required | softmaxLse output of the attention forward computation. | float32 | ND | BSND/BNSD: (B, Q_N, Q_S)<br>TND: (Q_N, Q_T) | √ |
+| cu_seqlens_q | Tensor | Optional | Cumulative sequence length of Q, used to handle variable-length sequences. The first element must be 0. Must be passed in the TND layout and is not supported in non-TND layouts. | int32 | ND | (B+1,) | √ |
+| cu_seqlens_kv | Tensor | Optional | Cumulative sequence length of KV, used to handle variable-length sequences. The first element must be 0. Must be passed in the TND layout and is not supported in non-TND layouts. | int32 | ND | (B+1,) | √ |
+| seqused_q | Tensor | Optional | Specifies the actual sequence length of q used in each batch, truncating redundant computation. In the TND layout, its value must be less than or equal to the length of the cu_seqlens_q segment of the corresponding batch. | int32 | ND | (B,) | √ |
+| seqused_kv | Tensor | Optional | Specifies the actual sequence length of kv used in each batch, truncating redundant computation. In the TND layout, its value must be less than or equal to the length of the cu_seqlens_kv segment of the corresponding batch. | int32 | ND | (B,) | √ |
+| sinks | Tensor | Optional | Input tensor for the sink use case. Not supported in the current version, pass None. | float32 | ND | (Q_N,) | √ |
+| attn_mask | Tensor | Optional | Mask matrix. Must be passed when mask_mode is 3 or 4 and is not allowed when mask_mode is 0. | int8 | ND | (2048, 2048) | √ |
+| metadata | Tensor | Optional | Output result of the AI CPU operator with tiling offloaded. Omitting this parameter is not supported currently; it must be generated by quant_flash_attn_metadata. | int32 | ND | (2, max_schedule_size) | × |
 | quant_mode | int/QuantMode | Required | Quantization mode. Supports passing an enumeration or the corresponding int value. See "quant_mode Enumeration" for the enumeration definition. | int32 | - | - | - |
 | softmax_scale | float | Optional | Scaling factor, default value is 1.0. Recommended value: reciprocal of sqrt(head_dim). | float32 | - | - | - |
-| mask_mode | int/MaskMode | Optional | Mask mode. Supports passing an enumeration or the corresponding int value. See "mask_mode Enumeration" for the enumeration definition. Only 0 is supported in the current version. | int32 | - | - | - |
-| win_left | int | Optional | Left boundary of the window, default value is -1. | int32 | - | - | - |
-| win_right | int | Optional | Right boundary of the window, default value is -1. | int32 | - | - | - |
-| max_seqlen_q | int | Optional | Specifies the upper limit of the query q sequence length. -1 indicates automatic inference. Default value is -1. | int32 | - | - | - |
-| max_seqlen_kv | int | Optional | Specifies the upper limit of the sequence lengths of key k and value v. -1 indicates automatic inference. Default value is -1. | int32 | - | - | - |
-| layout_q | string | Optional | Defines the layout format of the input q Tensor. Supports "BSND" and "BNSD", default value is "BSND". | string | - | - | - |
-| layout_kv | string | Optional | Defines the layout format of the input k/v Tensor. Supports "BSND" and "BNSD", default value is "BSND". | string | - | - | - |
+| mask_mode | int/MaskMode | Optional | Mask mode. Supports passing an enumeration or the corresponding int value. See "mask_mode Enumeration" for the enumeration definition. The current version supports 0/3/4. | int32 | - | - | - |
+| win_left | int | Optional | Left boundary of the window. Effective only when mask_mode=4. -1 indicates that this direction is not window-limited. When mask_mode is not 4, the default value -1 must be kept. | int32 | - | - | - |
+| win_right | int | Optional | Right boundary of the window. Effective only when mask_mode=4. -1 indicates that this direction is not window-limited. When mask_mode is not 4, the default value -1 must be kept. | int32 | - | - | - |
+| max_seqlen_q | int | Optional | Specifies the upper limit of the query q sequence length (supported only in the TND layout). -1 indicates automatic inference. Default value is -1. | int32 | - | - | - |
+| max_seqlen_kv | int | Optional | Specifies the upper limit of the sequence lengths of key k and value v (supported only in the TND layout). -1 indicates automatic inference. Default value is -1. | int32 | - | - | - |
+| layout_q | string | Optional | Defines the layout format of the input q Tensor. Supports "BSND", "BNSD", and "TND". The default value is "BSND". | string | - | - | - |
+| layout_kv | string | Optional | Defines the layout format of the input k/v Tensor. Supports "BSND", "BNSD", and "TND". The default value is "BSND". | string | - | - | - |
 
 ### quant_mode Enumeration
 
@@ -252,7 +253,7 @@ In the Python API, `mask_mode` supports passing the `IntEnum` enumeration or the
 
 > [!NOTE]
 >
-> The enumeration is `IntEnum` and can be directly passed as an int to the underlying operator. The API only supports passing the enumeration or the corresponding int value. The current version only supports mask_mode = 0 (`ALL`); other modes are not supported yet.
+> The enumeration is `IntEnum` and can be directly passed as an int to the underlying operator. The API only supports passing the enumeration or the corresponding int value. The current version supports mask_mode = 0 (`ALL`), 3 (`CAUSAL`), and 4 (`WINDOW`). When mask_mode is 3 or 4, the attn_mask matrix must be passed; when mask_mode is 0, passing attn_mask is not allowed. When mask_mode=4, the sliding window range is specified by win_left/win_right, where -1 indicates that this direction is not window-limited.
 
 ## Return Values
 
@@ -266,9 +267,9 @@ In the Python API, `mask_mode` supports passing the `IntEnum` enumeration or the
 
 | Name | Type | Required/Optional | Description | Data Type | Data Format | Dimension | Non-contiguous Tensor |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| dq | Tensor | Required | gradient of Query. | bfloat16 | ND | BSND: (B, Q_S, Q_N, D)<br>BNSD: (B, Q_N, Q_S, D) | × |
-| dk | Tensor | Required | gradient of Key. | bfloat16 | ND | BSND: (B, KV_S, KV_N, D)<br>BNSD: (B, KV_N, KV_S, D) | × |
-| dv | Tensor | Required | gradient of Value. | bfloat16 | ND | BSND: (B, KV_S, KV_N, D)<br>BNSD: (B, KV_N, KV_S, D) | × |
+| dq | Tensor | Required | gradient of Query. | bfloat16 | ND | BSND: (B, Q_S, Q_N, D)<br>BNSD: (B, Q_N, Q_S, D)<br>TND: (Q_T, Q_N, D) | × |
+| dk | Tensor | Required | gradient of Key. | bfloat16 | ND | BSND: (B, KV_S, KV_N, D)<br>BNSD: (B, KV_N, KV_S, D)<br>TND: (KV_T, KV_N, D) | × |
+| dv | Tensor | Required | gradient of Value. | bfloat16 | ND | BSND: (B, KV_S, KV_N, D)<br>BNSD: (B, KV_N, KV_S, D)<br>TND: (KV_T, KV_N, D) | × |
 | dsink | Tensor | Required | gradient of sink. | float32 | ND | (Q_N,) | × |
 
 ## Constraints
@@ -471,6 +472,8 @@ Common fields in the documentation constraints are defined as follows:
 |    KV_N    |    Number of heads of the input k/v tensor, corresponding to N in the k/v shape.    |
 |     Q_S     |      Sequence length of the input q tensor, corresponding to S in the q shape.      |
 |    KV_S    |  Sequence length of the input k/v tensor, corresponding to S in the k/v shape.  |
+|     Q_T     |      Accumulated sum of the q sequence lengths of all batches in the TND layout.      |
+|    KV_T     |     Accumulated sum of the k/v sequence lengths of all batches in the TND layout.    |
 |     D     |          Minimum unit size of the hidden layer (headdim) of the input q/k/v tensors and the output dq/dk/dv.         |
 
 ### Parameter Group Constraints
@@ -507,7 +510,7 @@ Common fields in the documentation constraints are defined as follows:
             <td>q</td>
             <td>                <ul>
                     <li>tensor_type supports only uint8.</li>
-                    <li>shape dim supports only 4.</li>
+                    <li>shape dim supports only 4 (BSND/BNSD) or 3 (TND).</li>
                 </ul>
             </td>
             <td rowspan="5">                Must exist.
@@ -518,7 +521,7 @@ Common fields in the documentation constraints are defined as follows:
                     <li>The shape of k must be consistent with that of v.</li>
                 </ul>
             </td>
-            <td rowspan="5">                Axis checks:
+            <td rowspan="5">                BSND/BNSD axis checks:
                 <ul>
                     <li>65536 > B > 0.</li>
                     <li>Q_S ≥ 0; KV_S ≥ 0.</li>
@@ -526,13 +529,20 @@ Common fields in the documentation constraints are defined as follows:
                     <li>Q_N % KV_N == 0 and Q_N / KV_N > 0 (GQA constraint).</li>
                     <li>Q_N ≤ 128; KV_N ≤ 128.</li>
                 </ul>
+                TND axis checks:
+                <ul>
+                    <li>Q_T ≥ B > 0; KV_T ≥ B > 0 (B is derived from the length of cu_seqlens_q minus 1).</li>
+                    <li>Q_N == KV_N (GQA is not supported in the TND layout).</li>
+                    <li>Q_N ≤ 128; KV_N ≤ 128.</li>
+                    <li>D supports only 128.</li>
+                </ul>
             </td>
         </tr>
         <tr>
             <td>k</td>
             <td>                <ul>
                     <li>tensor_type supports only uint8.</li>
-                    <li>shape dim supports only 4.</li>
+                    <li>shape dim supports only 4 (BSND/BNSD) or 3 (TND).</li>
                 </ul>
             </td>
         </tr>
@@ -540,7 +550,7 @@ Common fields in the documentation constraints are defined as follows:
             <td>v</td>
             <td>                <ul>
                     <li>tensor_type supports only uint8.</li>
-                    <li>shape dim supports only 4.</li>
+                    <li>shape dim supports only 4 (BSND/BNSD) or 3 (TND).</li>
                 </ul>
             </td>
         </tr>
@@ -548,7 +558,7 @@ Common fields in the documentation constraints are defined as follows:
             <td>dout</td>
             <td>                <ul>
                     <li>tensor_type only supports uint8.</li>
-                    <li>shape dim only supports 4.</li>
+                    <li>shape dim only supports 4 (BSND/BNSD) or 3 (TND).</li>
                 </ul>
             </td>
         </tr>
@@ -556,31 +566,41 @@ Common fields in the documentation constraints are defined as follows:
             <td>attn_out</td>
             <td>                <ul>
                     <li>data_type only supports bfloat16.</li>
-                    <li>shape dim only supports 4.</li>
+                    <li>shape dim only supports 4 (BSND/BNSD) or 3 (TND).</li>
                 </ul>
             </td>
         </tr>
         <tr>
             <td>layout_q</td>
-            <td>Supports BSND/BNSD.</td>
+            <td>Supports BSND/BNSD/TND.</td>
             <td rowspan="2">Omitting this parameter is not supported currently. If it is not passed, an interception alarm is raised.</td>
             <td rowspan="2">layout_q and layout_kv must be consistent.</td>
-            <td rowspan="2">None</td>
+            <td rowspan="2">                <ul>
+                    <li>When layout_q is TND, cu_seqlens_q and cu_seqlens_kv must be passed.</li>
+                    <li>When layout_q is not TND, passing cu_seqlens_q and cu_seqlens_kv is not supported.</li>
+                </ul>
+            </td>
         </tr>
         <tr>
             <td>layout_kv</td>
-            <td>Supports BSND/BNSD.</td>
+            <td>Supports BSND/BNSD/TND.</td>
         </tr>
         <tr>
             <td>metadata</td>
             <td>                <ul>
                     <li>tensor_type only supports int32.</li>
-                    <li>shape is (2, max_schedule_size).</li>
+                    <li>shape is (2, max_schedule_size), and the second dimension must be no less than the following length:
+                        <ul>
+                            <li>TND layout: 17 + 10 × B</li>
+                            <li>seqused_q or seqused_kv passed: 17 + 3 × B (17 + 10 × B when mask_mode is 3 or 4)</li>
+                            <li>Other scenarios: 16</li>
+                        </ul>
+                    </li>
                 </ul>
             </td>
-            <td>optional parameter</td>
+            <td>Omitting this parameter is not supported currently. If it is not passed, an interception alarm is raised. It must be generated by quant_flash_attn_metadata.</td>
             <td>None</td>
-            <td>None</td>
+            <td>When passed, it must be consistent with the result generated by quant_flash_attn_metadata.</td>
         </tr>
     </tbody>
     </table>
@@ -621,7 +641,7 @@ Common fields in the documentation constraints are defined as follows:
                 <td>Required attribute</td>
                 <td>None</td>
                 <td rowspan="8">                    <ul>
-                        <li>Non-contiguous Tensor is not supported.</li>
+                        <li>Non-contiguous Tensor input is supported.</li>
                         <li>D is fixed at 128.</li>
                     </ul>
                 </td>
@@ -683,7 +703,7 @@ Common fields in the documentation constraints are defined as follows:
                 <td>softmax_lse</td>
                 <td>                    <ul>
                         <li>tensor_type only supports float32.</li>
-                        <li>shape is (B, Q_N, Q_S, 1).</li>
+                        <li>shape is (B, Q_N, Q_S).</li>
                     </ul>
                 </td>
             </tr>
@@ -695,13 +715,13 @@ Common fields in the documentation constraints are defined as follows:
 mask_mode parameter description
 <ul>
     <li>mask_mode=0, ALL, all computation mode (default value)</li>
-    <li>mask_mode=3, CAUSAL, Causal mode</li>
-    <li>mask_mode=4, WINDOW, Window mode</li>
+    <li>mask_mode=3, CAUSAL, Causal mode (lower-triangular scenario divided by the bottom-right corner)</li>
+    <li>mask_mode=4, WINDOW, Window mode (sliding window scenario, which must be used with the win_left and win_right attributes)</li>
 </ul>
 
 > [!NOTE]
 >
-> The current version supports only mask_mode=0 (`ALL`). Other modes are not supported yet.
+> The current version supports mask_mode=0 (`ALL`), 3 (`CAUSAL`), and 4 (`WINDOW`). When mask_mode is 3 or 4, the attn_mask matrix must be passed; when mask_mode is 0, passing attn_mask is not allowed. When mask_mode=4, the sliding window range is specified by win_left/win_right, where -1 indicates that this direction is not window-limited.
 
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
@@ -725,28 +745,31 @@ mask_mode parameter description
             <td>mask_mode</td>
             <td>                <ul>
                     <li>data_type supports int32.</li>
-                    <li>The current version supports only 0 as input.</li>
+                    <li>The current version supports 0/3/4 as input.</li>
                 </ul>
             </td>
             <td>                Optional attribute. The default value is 0.
             </td>
             <td rowspan="3">                <ul>
                     <li>When mask_mode is 0, passing attn_mask is not supported.</li>
+                    <li>When mask_mode is 3 or 4, the attn_mask matrix must be passed.</li>
                 </ul>
             </td>
             <td rowspan="3">                <ul>
-                    <li>The current version supports only mask_mode=0. Other modes are not supported yet.</li>
+                    <li>When mask_mode=3, the lower-triangular mask is divided based on the bottom-right corner. When mask_mode=4, the sliding window mask is divided by win_left/win_right.</li>
+                    <li>When mask_mode is not 4, win_left and win_right must be -1.</li>
+                    <li>When mask_mode is 3 or 4, attn_mask cannot be empty. When mask_mode is 0, attn_mask must be empty.</li>
                 </ul>
             </td>
         </tr>
         <tr>
             <td>attn_mask</td>
             <td>                <ul>
-                    <li>tensor_type supports int8/uint8/bool.</li>
+                    <li>tensor_type supports only int8.</li>
                     <li>tensor_shape is (2048, 2048).</li>
                 </ul>
             </td>
-            <td>                Optional input
+            <td>                Optional input. Must be passed when mask_mode is 3 or 4.
             </td>
         </tr>
         <tr>
@@ -757,7 +780,7 @@ mask_mode parameter description
                 </ul>
             </td>
             <td>                Optional attribute, effective only when mask_mode=4.
-                <li>The default value is -1, indicating infinity (an extremely large value).</li>
+                <li>The default value is -1, indicating that this direction is not window-limited (infinity or an extremely large value).</li>
             </td>
         </tr>
     </tbody>
@@ -789,17 +812,27 @@ mask_mode parameter description
                     <li>tensor_type supports int32.</li>
                     <li>tensor_shape is (B,).</li>
                     <li>The value only supports non-negative integers.</li>
-                    <li>Values in seqused_q must be less than or equal to Q_S.</li>
-                    <li>Values in seqused_kv must be less than or equal to KV_S.</li>
+                    <li>In the BSND/BNSD layout, the value in seqused_q must be less than or equal to Q_S.</li>
+                    <li>In the BSND/BNSD layout, the value in seqused_kv must be less than or equal to KV_S.</li>
+                    <li>In the TND layout, the value in seqused_q must be less than or equal to the length of the cu_seqlens_q segment of the corresponding batch (cu_seqlens_q[b+1] - cu_seqlens_q[b]).</li>
+                    <li>In the TND layout, the value in seqused_kv must be less than or equal to the length of the cu_seqlens_kv segment of the corresponding batch (cu_seqlens_kv[b+1] - cu_seqlens_kv[b]).</li>
                 </ul>
             </td>
             <td rowspan="6">Optional parameter</td>
             <td rowspan="6">None</td>
-            <td>None</td>
+            <td>                <ul>
+                    <li>When layout_q is TND, seqused_q can be optionally passed, and B is derived from the length of cu_seqlens_q minus 1.</li>
+                    <li>When seqused_q is passed in the BSND/BNSD layout, its shape must be (B,).</li>
+                </ul>
+            </td>
         </tr>
         <tr>
             <td>seqused_kv</td>
-            <td>None</td>
+            <td>                <ul>
+                    <li>When layout_kv is TND, seqused_kv can be optionally passed, and B is derived from the length of cu_seqlens_kv minus 1.</li>
+                    <li>When seqused_kv is passed in the BSND/BNSD layout, its shape must be (B,).</li>
+                </ul>
+            </td>
         </tr>
         <tr>
             <td>cu_seqlens_q</td>
@@ -810,7 +843,11 @@ mask_mode parameter description
                     <li>The values must be non-decreasing (greater than or equal to the previous value), with the first element being 0 and the last element equal to Q_T.</li>
                 </ul>
             </td>
-            <td>None</td>
+            <td>                <ul>
+                    <li>Must be passed when layout_q is TND.</li>
+                    <li>Not supported when layout_q is not TND.</li>
+                </ul>
+            </td>
         </tr>
         <tr>
             <td>cu_seqlens_kv</td>
@@ -821,28 +858,47 @@ mask_mode parameter description
                     <li>The values must be non-decreasing (greater than or equal to the previous value), with the first element being 0 and the last element equal to KV_T.</li>
                 </ul>
             </td>
-            <td>None</td>
+            <td>                <ul>
+                    <li>Must be passed when layout_kv is TND, and its length must be consistent with cu_seqlens_q.</li>
+                    <li>Not supported when layout_kv is not TND.</li>
+                </ul>
+            </td>
         </tr>
         <tr>
             <td>max_seqlen_q</td>
             <td>                <ul>
                     <li>data_type supports int32.</li>
                     <li>Default value is -1.</li>
+                    <li>Only the TND layout supports passing a value greater than 0. Other layouts support only -1.</li>
                 </ul>
             </td>
-            <td>None</td>
+            <td>                <ul>
+                    <li>Supported only in the TND layout.</li>
+                    <li>In non-TND layouts, the default value -1 must be kept; otherwise, an interception alarm is raised.</li>
+                </ul>
+            </td>
         </tr>
         <tr>
             <td>max_seqlen_kv</td>
             <td>                <ul>
                     <li>data_type supports int32.</li>
                     <li>Default value is -1.</li>
+                    <li>Only the TND layout supports passing a value greater than 0. Other layouts support only -1.</li>
                 </ul>
             </td>
-            <td>None</td>
+            <td>                <ul>
+                    <li>Supported only in the TND layout.</li>
+                    <li>In non-TND layouts, the default value -1 must be kept; otherwise, an interception alarm is raised.</li>
+                </ul>
+            </td>
         </tr>
     </tbody>
 </table>
+
+> [!NOTE]
+>
+> In the TND layout, B is derived from the length of cu_seqlens_q (or cu_seqlens_kv) minus 1, and B must not be greater than Q_T or KV_T. When seqused_q/seqused_kv are passed at the same time, their values indicate the actual sequence length participating in computation of the corresponding batch (the prefix of the cu_seqlens segment). The tiling phase does not validate their specific values, and users must ensure correctness.
+> In the BSND/BNSD layout, passing cu_seqlens_q and cu_seqlens_kv is not supported. The redundant computation of each batch can be truncated by seqused_q/seqused_kv.
 
 #### Sinks Parameter Group
 
@@ -918,8 +974,8 @@ mask_mode parameter description
     p_scale = torch.ones(1, dtype=torch.float32, device="npu")
     ds_scale = torch.ones(1, dtype=torch.float32, device="npu")
 
-    # softmax_lse: FP32, shape=(B, Q_N, Q_S, 1)
-    softmax_lse = torch.zeros(B, Q_N, Q_S, 1, dtype=torch.float32, device="npu")
+    # softmax_lse: FP32, shape=(B, Q_N, Q_S)
+    softmax_lse = torch.zeros(B, Q_N, Q_S, dtype=torch.float32, device="npu")
 
     try:
         metadata = cann_ops_transformer.quant_flash_attn_metadata(
@@ -952,8 +1008,169 @@ mask_mode parameter description
         mask_mode=0,
         win_left=-1,
         win_right=-1,
+        layout_q="BSND",
+        layout_kv="BSND",
+    )
+    torch_npu.npu.synchronize()
+    assert dq.shape == (B, Q_S, Q_N, D)
+    assert dk.shape == (B, KV_S, KV_N, D)
+    assert dv.shape == (B, KV_S, KV_N, D)
+    assert dq.dtype == torch.bfloat16
+    ```
+
+- Example of calling quant_flash_attn_grad (TND layout + Causal mask, HIFLOAT8 quantization scenario)
+
+    ```python
+    import torch
+    import torch_npu
+    import cann_ops_transformer
+
+    torch_npu.npu.set_device(0)
+
+    B = 2
+    Q_S = 512
+    KV_S = 512
+    Q_N = 1
+    KV_N = 1
+    D = 128
+
+    # TND layout: Q_T/KV_T is the accumulated sum of the sequence lengths of each batch
+    Q_T = B * Q_S
+    KV_T = B * KV_S
+
+    q = torch.zeros(Q_T, Q_N, D, dtype=torch.uint8, device="npu")
+    k = torch.zeros(KV_T, KV_N, D, dtype=torch.uint8, device="npu")
+    v = torch.zeros(KV_T, KV_N, D, dtype=torch.uint8, device="npu")
+    dout = torch.zeros(Q_T, Q_N, D, dtype=torch.uint8, device="npu")
+    attn_out = torch.zeros(Q_T, Q_N, D, dtype=torch.bfloat16, device="npu")
+
+    # descale / scale: FP32, shape=(1,)
+    q_descale = torch.ones(1, dtype=torch.float32, device="npu")
+    k_descale = torch.ones(1, dtype=torch.float32, device="npu")
+    v_descale = torch.ones(1, dtype=torch.float32, device="npu")
+    do_descale = torch.ones(1, dtype=torch.float32, device="npu")
+    p_scale = torch.ones(1, dtype=torch.float32, device="npu")
+    ds_scale = torch.ones(1, dtype=torch.float32, device="npu")
+
+    # In the TND layout, the shape of softmax_lse is (Q_N, Q_T)
+    softmax_lse = torch.zeros(Q_N, Q_T, dtype=torch.float32, device="npu")
+
+    # Cumulative sequence length: the first element is 0, and the last element is equal to Q_T/KV_T
+    cu_seqlens_q = torch.tensor([0, Q_S, Q_T], dtype=torch.int32, device="npu")
+    cu_seqlens_kv = torch.tensor([0, KV_S, KV_T], dtype=torch.int32, device="npu")
+
+    # attn_mask must be passed when mask_mode=3 (Causal)
+    attn_mask = torch.tril(torch.ones(2048, 2048, dtype=torch.int8, device="npu"))
+
+    metadata = cann_ops_transformer.quant_flash_attn_metadata(
+        num_heads_q=Q_N,
+        num_heads_kv=KV_N,
+        head_dim=D,
+        quant_mode=0,
+        cu_seqlens_q=cu_seqlens_q,
+        cu_seqlens_kv=cu_seqlens_kv,
         max_seqlen_q=Q_S,
         max_seqlen_kv=KV_S,
+        mask_mode=3,
+        win_left=-1,
+        win_right=-1,
+        layout_q="TND",
+        layout_kv="TND",
+        layout_out="TND",
+        is_grad_enabled=True
+    )
+
+    dq, dk, dv, dsink = cann_ops_transformer.ops.quant_flash_attn_grad(
+        q, k, v, dout, attn_out,
+        q_descale, k_descale, v_descale, do_descale, p_scale, ds_scale, softmax_lse,
+        cu_seqlens_q=cu_seqlens_q,
+        cu_seqlens_kv=cu_seqlens_kv,
+        attn_mask=attn_mask,
+        metadata=metadata,
+        quant_mode=0,
+        softmax_scale=1.0 / (D ** 0.5),
+        mask_mode=3,
+        win_left=-1,
+        win_right=-1,
+        layout_q="TND",
+        layout_kv="TND",
+    )
+    torch_npu.npu.synchronize()
+    assert dq.shape == (Q_T, Q_N, D)
+    assert dk.shape == (KV_T, KV_N, D)
+    assert dv.shape == (KV_T, KV_N, D)
+    assert dq.dtype == torch.bfloat16
+    ```
+
+- Example of calling quant_flash_attn_grad (BSND layout + Sliding Window mask + seqused, HIFLOAT8 quantization scenario)
+
+    ```python
+    import torch
+    import torch_npu
+    import cann_ops_transformer
+
+    torch_npu.npu.set_device(0)
+
+    B = 1
+    Q_S = 512
+    KV_S = 512
+    Q_N = 1
+    KV_N = 1
+    D = 128
+
+    q = torch.zeros(B, Q_S, Q_N, D, dtype=torch.uint8, device="npu")
+    k = torch.zeros(B, KV_S, KV_N, D, dtype=torch.uint8, device="npu")
+    v = torch.zeros(B, KV_S, KV_N, D, dtype=torch.uint8, device="npu")
+    dout = torch.zeros(B, Q_S, Q_N, D, dtype=torch.uint8, device="npu")
+    attn_out = torch.zeros(B, Q_S, Q_N, D, dtype=torch.bfloat16, device="npu")
+
+    # descale / scale: FP32, shape=(1,)
+    q_descale = torch.ones(1, dtype=torch.float32, device="npu")
+    k_descale = torch.ones(1, dtype=torch.float32, device="npu")
+    v_descale = torch.ones(1, dtype=torch.float32, device="npu")
+    do_descale = torch.ones(1, dtype=torch.float32, device="npu")
+    p_scale = torch.ones(1, dtype=torch.float32, device="npu")
+    ds_scale = torch.ones(1, dtype=torch.float32, device="npu")
+
+    # softmax_lse: FP32, shape=(B, Q_N, Q_S)
+    softmax_lse = torch.zeros(B, Q_N, Q_S, dtype=torch.float32, device="npu")
+
+    # Actual sequence length participating in computation for each batch, truncating redundant computation
+    seqused_q = torch.tensor([Q_S], dtype=torch.int32, device="npu")
+    seqused_kv = torch.tensor([KV_S], dtype=torch.int32, device="npu")
+
+    # attn_mask must be passed when mask_mode=4 (Sliding Window), and the sliding window range is specified by win_left/win_right, where -1 indicates that this direction is not window-limited
+    attn_mask = torch.tril(torch.ones(2048, 2048, dtype=torch.int8, device="npu"))
+    win_left = 128
+    win_right = 0
+
+    metadata = cann_ops_transformer.quant_flash_attn_metadata(
+        num_heads_q=Q_N,
+        num_heads_kv=KV_N,
+        head_dim=D,
+        quant_mode=0,
+        seqused_q=seqused_q,
+        seqused_kv=seqused_kv,
+        mask_mode=4,
+        win_left=win_left,
+        win_right=win_right,
+        layout_q="BSND",
+        layout_kv="BSND",
+        is_grad_enabled=True
+    )
+
+    dq, dk, dv, dsink = cann_ops_transformer.ops.quant_flash_attn_grad(
+        q, k, v, dout, attn_out,
+        q_descale, k_descale, v_descale, do_descale, p_scale, ds_scale, softmax_lse,
+        seqused_q=seqused_q,
+        seqused_kv=seqused_kv,
+        attn_mask=attn_mask,
+        metadata=metadata,
+        quant_mode=0,
+        softmax_scale=1.0 / (D ** 0.5),
+        mask_mode=4,
+        win_left=win_left,
+        win_right=win_right,
         layout_q="BSND",
         layout_kv="BSND",
     )

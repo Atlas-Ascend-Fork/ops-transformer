@@ -44,8 +44,8 @@
 
   Currently supported layouts:
 
-  - qInputLayout: "TND" "BNSD" "BSND"
-  - kvInputLayout: "TND" "BNSD" "BSND"
+- qInputLayout: "TND", "BNSD"; "BSND" is supported only on <term>Ascend 950PR&950DT products</term>.
+- kvInputLayout: "TND", "BNSD"; "BSND" is supported only on <term>Ascend 950PR&950DT products</term>.
 
 ## Function Prototype
 
@@ -166,9 +166,9 @@ aclnnStatus aclnnBlockSparseAttention(
       <td>Indicates the actual sparse pattern.</td>
       <td>        Optional input (required in the current version)
         <ul>
-          <li>The shape is [batch, headNum, ceilDiv(maxQSeqLength, blockShapeX), ceilDiv(maxKvSeqLength, blockShapeY)].</li>
+          <li>The shape is [batch, headNum, qBlockNum, kvBlockNum]. In TND, qBlockNum = ceilDiv(max(actualSeqLengths), blockShapeX) and kvBlockNum = ceilDiv(max(actualSeqLengthsKv), blockShapeY). In BNSD/BSND, qBlockNum = ceilDiv(S in the Q shape, blockShapeX) and kvBlockNum = ceilDiv(S in the K shape, blockShapeY). If actualSeqLengths and actualSeqLengthsKv are passed in, the actual lengths can also be used: qBlockNum = ceilDiv(max(actualSeqLengths), blockShapeX) and kvBlockNum = ceilDiv(max(actualSeqLengthsKv), blockShapeY).</li>
           <li>Indicates which blocks need to participate in the computation (1) and which blocks do not (0) after division by block.</li>
-          <li>If nullptr is passed in, block sparse computation is disabled, and the attention scores between all tokens are computed.</li>
+          <li>The current implementation requires a valid blockSparseMaskOptional to be passed in. Passing nullptr is rejected during the tiling phase.</li>
         </ul>
       </td>
       <td>INT8</td>
@@ -186,7 +186,6 @@ aclnnStatus aclnnBlockSparseAttention(
       <td>2</td>
       <td>×</td>
     </tr>
-    <tr>
     <tr>
       <td>blockShapeOptional</td>
       <td>Input</td>
@@ -207,6 +206,7 @@ aclnnStatus aclnnBlockSparseAttention(
       <td>1</td>
       <td>-</td>
     </tr>
+    <tr>
       <td>actualSeqLengthsOptional</td>
       <td>Input</td>
       <td>Describes the query sequence length for each batch.</td>
@@ -250,7 +250,7 @@ aclnnStatus aclnnBlockSparseAttention(
       <td>qInputLayout</td>
       <td>Input</td>
       <td>Data layout format of the input query.</td>
-      <td>Currently, only "TND", "BNSD", and "BSND" are supported. qInputLayout must be the same as kvInputLayout.</td>
+      <td>Currently, "TND" and "BNSD" are supported. "BSND" is supported only on <term>Ascend 950PR&950DT products</term>, and qInputLayout must be the same as kvInputLayout.</td>
       <td>String</td>
       <td>-</td>
       <td>-</td>
@@ -260,7 +260,7 @@ aclnnStatus aclnnBlockSparseAttention(
       <td>kvInputLayout</td>
       <td>Input</td>
       <td>Represents the data layout format of the input key and value.</td>
-      <td>Currently, only "TND", "BNSD", and "BSND" are supported. qInputLayout must be the same as kvInputLayout.</td>
+      <td>Currently, "TND" and "BNSD" are supported. "BSND" is supported only on <term>Ascend 950PR&950DT products</term>, and qInputLayout must be the same as kvInputLayout.</td>
       <td>String</td>
       <td>-</td>
       <td>-</td>
@@ -304,7 +304,7 @@ aclnnStatus aclnnBlockSparseAttention(
       <td>innerPrecise</td>
       <td>Input</td>
       <td>Precision level used for Softmax computation.</td>
-      <td>        Controls the data types used for operations in the online softmax and rescale stages. Currently, only 0, 1, or 4 can be passed. <term>Ascend 950PR&950DT products</term> supports only 4. <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support only 0 or 1.
+      <td>        Controls the data types used for operations in the online softmax and rescale stages. Currently, only 0, 1, or 4 can be passed. <term>Ascend 950PR&950DT products</term> supports configuring 0 or 4 for non-quantized FLOAT16/BFLOAT16 inputs. <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support only 0 or 1.
         <ul>
           <li>0: both online softmax and rescale use the fp32 data type. Suitable for use cases that require high computation precision.</li>
           <li>1: can be configured only when the input query, key, and value are all of the fp16 data type. Both online softmax and rescale use the fp16 data type, which delivers better performance but lower precision. Numerical overflow may occur during computation. Determine whether to use it based on the value range.</li>
@@ -499,20 +499,19 @@ aclnnStatus aclnnBlockSparseAttention(
 - Deterministic computation:
   - aclnnBlockSparseAttention defaults to a deterministic implementation.
 - When using this API with PyTorch, ensure that the versions of CANN-related packages and PyTorch-related packages are compatible.
-- qInputLayout supports only "TND", "BNSD", and "BSND".
-- kvInputLayout supports only "TND", "BNSD", and "BSND".
+- qInputLayout and kvInputLayout currently support only the same "TND", "BNSD", or "BSND" layout. "BSND" is supported only on <term>Ascend 950PR&950DT products</term>.
 - Currently, the InputLayout of query, key, and value must be consistent.
 - The data types of the input query, key, and value must be consistent, supporting FLOAT16 and BFLOAT16.
 - The D axis of query, key, and value currently only supports being configured as 64 or 128.
 - If blockShapeOptional is passed in, it must contain two elements [blockShapeX, blockShapeY], both greater than 0. blockShapeY must be a multiple of 16 on <term>Ascend 950PR&950DT products</term>, and a multiple of 128 on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>.
-- blockSparseMaskOptional currently must be passed in, and its shape must be [batch, headNum, ceilDiv(maxQS, blockShapeX), ceilDiv(maxKVS, blockShapeY)].
-- attentionMaskOptional currently only supports passing nullptr.
+- blockSparseMaskOptional currently must be passed in, and its shape must be [batch, headNum, qBlockNum, kvBlockNum]. In TND, qBlockNum = ceilDiv(max(actualSeqLengths), blockShapeX) and kvBlockNum = ceilDiv(max(actualSeqLengthsKv), blockShapeY). In BNSD/BSND, qBlockNum = ceilDiv(S in the Q shape, blockShapeX) and kvBlockNum = ceilDiv(S in the K shape, blockShapeY). If actualSeqLengths and actualSeqLengthsKv are passed in, the actual lengths can also be used: qBlockNum = ceilDiv(max(actualSeqLengths), blockShapeX) and kvBlockNum = ceilDiv(max(actualSeqLengthsKv), blockShapeY).
+- attenMaskOptional currently only supports passing nullptr.
 - actualSeqLengthsOptional is mandatory when qInputLayout is "TND"; actualSeqLengthsKvOptional is mandatory when kvInputLayout is "TND".
 - actualSeqLengthsOptional and actualSeqLengthsKvOptional currently must be configured together or not configured together. Configuring only one of them will be intercepted by the operator.
 - blockTableOptional currently only supports passing nullptr, which indicates that the PagedAttention feature is not enabled.
 
 <!-- npu="950,A3,910b" id7 -->
-- innerPrecise must be 0, 1, or 4. <term>Ascend 950PR&950DT products</term> supports only 4, and <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support only 0 or 1.
+- innerPrecise must be 0, 1, or 4. <term>Ascend 950PR&950DT products</term> supports configuring 0 or 4 for non-quantized FLOAT16/BFLOAT16 inputs, and <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support only 0 or 1.
 <!-- end id7 -->
 - softmaxLseFlag supports only 0 or 1, indicating disabling/enabling the softmaxLse output respectively.
 - qSeqlen and kvSeqlen do not need to be divisible by blockShape. Non-aligned scenarios are supported, and the actual number of blocks is calculated by rounding up.

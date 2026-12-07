@@ -50,7 +50,7 @@
 > The data layout formats of q, k, and v can be interpreted from multiple dimensions, where B (Batch) indicates the batch size batch_size of input samples, S (Seq-Length) indicates the sequence length of input samples, H (Hidden-Size) indicates the hidden layer size, N (Head-Num) indicates the number of heads, and D (Head-Dim) indicates the size of the smallest unit of the hidden layer (headdim), satisfying D=H/N. Q_T indicates the cumulative sum of the sequence lengths of all query batch input samples, and KV_T indicates the cumulative sum of the sequence lengths of all k and v batch input samples.
 > Q_S indicates seqlen_q, Q_N indicates nheads_q, KV_S indicates seqlen_kv, and KV_N indicates nheads_kv.
 
-## Function Prototype
+## Prototype
 
 Before calling the generic_block_sparse_attention API, call the prerequisite API generic_block_sparse_attention_metadata first to complete the load balancing computation for generic_block_sparse_attention.
 
@@ -130,8 +130,8 @@ cann_ops_transformer.generic_block_sparse_attention(
 | `NO_QUANT` | 0 | Non-quantization (default value). |
 | `FP8_E4M3_STATIC_PER_GROUP` | 1 | FP8_E4M3 static per-group. |
 | `FP8_E4M3_DYNAMIC_MX` | 2 | FP8_E4M3 dynamic MX. |
-| `FP4_E2M1_DYNAMIC_OCP` | 3 | FP4_E2M1 dynamic OCP. |
-| `FP4_E2M1_DYNAMIC_CX` | 4 | FP4_E2M1 dynamic CX. |
+| `FP4_E2M1_DYNAMIC_OCP` | 3 | FP4_E2M1 dynamic OCP, reserved and not implemented. |
+| `FP4_E2M1_DYNAMIC_CX` | 4 | A4C4 CX, Q/K/P group32, V per-channel. |
 | `FP8_E4M3_STATIC_CAST_P` | 5 | FP8_E4M3 static cast P. |
 | `MXFP8_E4M3_PER_CHANNEL_V` | 6 | A8C8: Q/K use one E8M0 scale per 32 elements along D; V is quantized per channel. Explicitly set softmax_precision=0. |
 | `INT8_FULL_QUANT` | 7 | INT8 full quantization, with all four external scales required. |
@@ -153,9 +153,33 @@ cann_ops_transformer.generic_block_sparse_attention(
 | `WINDOW` | 2 | Window mode |
 | `UNION` | 3 | Union exactMask mode |
 
+### residual_block_mode Enumeration
+
+| Enumeration Name | Value | Meaning |
+| :--- | :---: | :--- |
+| `MARKED_BY_SPARSE_BLK_IDX` | 0 | Whether the final block participates in computation is determined by sparseBlockIdx. |
+| `INCOMPLETE_BLK_KEPT_BUT_NOT_IN_SPARSE_BLK_IDX` | 1 | The incomplete final block always participates in computation but is not included in sparseBlockIdx. |
+
 > [!NOTE]
 >
-> Pass an `IntEnum` or its corresponding integer. `quant_mode` supports 0 (NO_QUANT), 5 (FP8), 6 (A8C8), 7 (<term>Atlas A2 products</term> and <term>Atlas A3 products</term> INT8), and 8 (FP8 Q with FP4 K/V). Modes 5, 6 and 8 apply to <term>Ascend 950PR&950DT products</term>. INT8 supports `mask_mode=0/1` and requires `softmax_precision=0`. See the product-specific constraints for each mode.
+> Pass an `IntEnum` or its corresponding integer. `quant_mode` supports 0 (NO_QUANT), 4 (A4C4), 5 (FP8), 6 (A8C8), 7 (<term>Atlas A2 products</term> and <term>Atlas A3 products</term> INT8), and 8 (FP8 Q with FP4 K/V). Modes 4, 5, 6 and 8 apply to <term>Ascend 950PR&950DT products</term>. INT8 supports `mask_mode=0/1` and requires `softmax_precision=0`. See the product-specific constraints for each mode.
+
+## Correspondence Between layout_sparse_pattern Values and the Shapes of sparse_block_idx/sparse_block_count
+
+| Value | Shape of sparse_block_idx | Shape of sparse_block_count | Meaning |
+| :---: | :--- | :--- | :--- |
+| 0 | [batch, numKeyValueHeads, maxQBlockCount, maxKvBlockCount] | [batch, numKeyValueHeads, maxQBlockCount] | qHeads in the same group share sparsePattern, indicating the KV blocks selected by each Q block. |
+| 1 | [batch, numKeyValueHeads, maxKvBlockCount, maxQBlockCount] | [batch, numKeyValueHeads, maxKvBlockCount] | qHeads in the same group share sparsePattern, indicating the Q blocks selected by each KV block. |
+| 2 | [batch, headNum, maxQBlockCount, maxKvBlockCount] | [batch, headNum, maxQBlockCount] | Each qHead in the same group has independent sparsePattern, indicating the KV blocks selected by each Q block. |
+| 3 | [batch, headNum, maxKvBlockCount, maxQBlockCount] | [batch, headNum, maxKvBlockCount] | Each qHead in the same group has independent sparsePattern, indicating the Q blocks selected by each KV block. |
+| 4 | [numKeyValueHeads, totalQBlocks, maxKvBlockCount] | [numKeyValueHeads, totalQBlocks] | qHeads in the same group share sparsePattern, indicating the KV blocks selected by each Q block (current default value). |
+| 5 | [numKeyValueHeads, totalKBlocks, maxQBlockCount] | [numKeyValueHeads, totalKBlocks] | qHeads in the same group share sparsePattern, indicating the Q blocks selected by each KV block. |
+| 6 | [headNum, totalQBlocks, maxKvBlockCount] | [headNum, totalQBlocks] | Each qHead in the same group has independent sparsePattern, indicating the KV blocks selected by each Q block. |
+| 7 | [headNum, totalKBlocks, maxQBlockCount] | [headNum, totalKBlocks] | Each qHead in the same group has independent sparsePattern, indicating the Q blocks selected by each KV block. |
+
+> [!NOTE]
+>
+> Only layout_sparse_pattern = 4 is currently supported.
 
 ## Parameters
 
@@ -236,12 +260,12 @@ D in the table denotes the logical head dimension. A4C4 Torch tensors use a phys
 
 | Name | Type | Required/Optional | Description | Data Type | Data Format | Dimensions |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| attention_out | Tensor | Required | Computation output of generic_block_sparse_attention. | bfloat16/float16 | ND | Same as q |
+| attention_out | Tensor | Required | Computation output of generic_block_sparse_attention. | bfloat16/float16 | ND | TND: (Q_T, Q_N, D); BSND: (B, Sq, Q_N, D); BNSD: (B, Q_N, Sq, D) |
 | softmax_lse | Tensor | Optional | LSE result of softmax. | float32 | ND | TND: (Q_T, Q_N, 1); BSND/BNSD: (B, Q_N, Sq, 1); empty when disabled |
 
 **NOTE**
 
-- attention_out: Constraint: The shape of this output parameter must be the same as the shape of the input parameter query. When `quant_mode=0`, the dtype defaults to that of q. When `quant_mode!=0`, the dtype is specified by attention_out_dtype.
+- attention_out: Constraint: in non-MXFP4 modes, the shape matches query. In MXFP4 mode, query stores two FP4 values in uint8, so the output last dimension is twice that of query. When `quant_mode=0`, the dtype defaults to that of q. When `quant_mode!=0`, the dtype is specified by attention_out_dtype.
 - softmax_lse: When enabled, LSE has shape (Q_T, Q_N, 1) for TND or (B, Q_N, Sq, 1) for BSND/BNSD. If return_softmax_lse is False, the output is an empty Tensor.
 
 ## Constraints
@@ -257,7 +281,7 @@ D in the table denotes the logical head dimension. A4C4 Torch tensors use a phys
 - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, `softmax_precision` supports 0 or 1 for FLOAT16 and only 0 for BFLOAT16 in non-Union scenarios. Union (`mask_mode=3`) supports only 0.
 <!-- end id9 -->
 <!-- npu="950" id10 -->
-- On <term>Ascend 950PR&950DT products</term>, FP8 quantization supports `softmax_precision` 0 or 1 in non-Union scenarios (`mask_mode=0/1`) and only 0 in Union (`mask_mode=3`).
+- On <term>Ascend 950PR&950DT products</term>, non-quantized FLOAT16/BFLOAT16 and FP8 quantization (quant_mode=5) support `softmax_precision` 0 or 1 in non-Union scenarios (`mask_mode=0/1`); in Union scenarios (`mask_mode=3`), both non-quantization and FP8 quantization support only 0.
 <!-- end id10 -->
 
 - A4C4 (quant_mode=4) on <term>Ascend 950PR&950DT products</term>: D=192/256, block_shape=[1,Y] with Y in {4,8,16,32,64,128}, GQA group size 1–16, mask_mode=0/1, residual_block_mode=0/1, and softmax_precision=0. Q/K/V use FLOAT4_E2M1 with E8M0 scales; FP16/BF16 output and optional FP32 LSE are supported. [A4C4 API constraints](#a4c4quantmode4).
@@ -267,12 +291,17 @@ D in the table denotes the logical head dimension. A4C4 Torch tensors use a phys
   - Pass Q as `torch.float8_e4m3fn`. The operator uses a fixed Q scale of `1.0`. Pass `None` for `q_dequant_scale`. Pass both K and V as `torch.float4_e2m1fn_x2` or both as `torch.uint8` containing packed FP4 bytes. In either representation, the last Torch dimension is logical `D/2` (64 bytes for D=128). Each byte holds the even-indexed FP4 E2M1 value in the low four bits and the odd-indexed value in the high four bits. For each token and KV head, K and V each use a BF16 scale per group of 16 elements along D. The last dimension of each scale tensor is logical `D/16`. Use contiguous ND tensors for dense scales. Pass `None` for `p_quant_scale`.
   - Paged K, V, K scale, and V scale can each use a different first-axis stride. Each page must be contiguous. For packed K/V, the Torch stride is measured in bytes and must be at least `block_size × KV_N × 64` and a multiple of `KV_N × 64`. For the scales, the stride is measured in BF16 elements and must be at least `block_size × KV_N × 8` and a multiple of `KV_N × 8`. See [ACLNN constraints](./aclnnGenericBlockSparseAttention_en.md).
 
-- Ascend 950PR&amp;950DT non-quant FLOAT16/BFLOAT16: `mask_mode` supports 0/1/3; non-union uses `block_shape=[1,Y]` (`1≤Y≤128`); union uses `block_shape=[8,Y]` (currently only 8); `residual_block_mode` supports 0 or 1 (union supports only 0).
+- Non-quantized FLOAT16/BFLOAT16 on <term>Ascend 950PR&950DT products</term>: `head_dim` supports any value from 1 to 256. `layout_q/layout_kv` supports `TND/PA_BBND`, `TND/PA_BNBD`, `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, `BSND/PA_BBND`, `BNSD/PA_BBND`, `BSND/PA_BNBD`, and `BNSD/PA_BNBD`; no other combinations are supported. `mask_mode` supports 0 (non-causal), 1 (causal), and 3 (union). For non-union, `block_shape=[1,Y]` (`1≤Y≤128`); for union (`mask_mode=3`), `block_shape=[unionSize,Y]`, where `unionSize` is read from `block_shape[0]` and **currently supports only 8**. `residual_block_mode` supports 0 or 1 (union supports only 0).
 - Non-quant FLOAT16/BFLOAT16 on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: `head_dim` supports 1 to 256; `layout_q/layout_kv` supports `TND/PA_BBND`, `TND/PA_BNBD`, `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, `BSND/PA_BBND`, `BNSD/PA_BBND`, `BSND/PA_BNBD`, and `BNSD/PA_BNBD`; `mask_mode` supports 0/1/3; non-union uses `block_shape=[1,Y]` (Y supports 1, 2, 4, 8, 16, 32, 64, 128) and union (mask_mode=3) uses `block_shape=[8,Y]`; `residual_block_mode` supports 0 or 1 (union supports only 0). TND KV requires `cu_seqlens_kv`, and dense Q/K/V are stored contiguously in the corresponding layout. In causal mode, the actual KV length of each batch must be no less than the actual Q length.
 - Union (mask_mode=3) on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> supports only `quant_mode=0` (non-quantized FP16/BF16) with `block_shape=[8,Y]` and `residual_block_mode=0`. Y supports 1, 2, 4, 8, 16, 32, 64, 128, and the PA KV page size is 128. Dense KV with the same layout (TND, BSND, BNSD) and paged KV (PA_BBND, PA_BNBD) are supported. INT32 exactMask is required, and the product of the GQA group size and `block_shape[0]` must not exceed 128.
-- Regular FP8 on Ascend 950PR&amp;950DT: `head_dim=128`, `mask_mode=1`, `residual_block_mode=0`, `block_shape=[1,Y]` (`1≤Y≤128`). Union on Ascend 950 supports only `quant_mode=0` (non-quantized FP16/BF16) and `quant_mode=5` (FP8). Union FP8 requires INT32 exactMask, `block_shape=[8,Y]` (`1≤Y≤128`), `residual_block_mode=0`, and `head_dim=128`. For paged KV, Y must divide the page size of 128.
+- Regular FP8 on Ascend 950PR&950DT: `head_dim=128`, `mask_mode=1`, `residual_block_mode=0`, `block_shape=[1,Y]` (`1≤Y≤128`). Union on Ascend 950 supports only `quant_mode=0` (non-quantized FP16/BF16) and `quant_mode=5` (FP8), requires INT32 exactMask, `block_shape=[8,Y]` (`1≤Y≤128`), and `residual_block_mode=0`. FP8 Union additionally requires `head_dim=128`. For paged KV, Y must divide the page size of 128.
 - On <term>Ascend 950PR&950DT products</term>, regular FP8 (`quant_mode=5`, `mask_mode=1`) with `softmax_precision=0` requires `head_dim=128` and `1≤group_size≤16`. Supported Q/KV layouts are `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, and each Q layout paired with `PA_BBND` or `PA_BNBD`. Set `return_softmax_lse` to 0 or 1. Low precision (`softmax_precision=1`) supports only `TND/PA_BBND` with LSE disabled.
-- Sparse-index last-dimension capacity is 1 to INT32_MAX for non-quant and FP8 paths.
+- Last-dimension capacity of sparse indexes: non-quantized and INT8 full quantization on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support 1 to INT32_MAX; non-quantized FLOAT16/BFLOAT16 and regular FP8 (including FP8 Union) on <term>Ascend 950PR&950DT products</term> support 1 to INT32_MAX. The capacity must be no less than the maximum value of the valid sparse block count.
+- The INT8 path on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> supports `residual_block_mode=0/1`. In mode 1, the final block is not written to `sparse_block_idx` and is not counted in `sparse_block_count`. The metadata and computation APIs must use the same mode.
+- `quant_mode`: <term>Ascend 950PR&950DT products</term> support 0 (non-quantized), 4 (A4C4), 5 (FP8 quantization), or 8 (FP8 Q and FP4 K/V). <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support 0 (non-quantized) or 7 (INT8 full quantization).
+- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, non-quantized scenarios support LSE output with the layout combinations above and `residual_block_mode=0` or 1. Regular low-precision FP8 (quant_mode=5, softmax_precision=1) does not support LSE output. Regular high-precision FP8 (`quant_mode=5`, `softmax_precision=0`) and FP8 Union (D=128) support LSE output.
+- The valid sparse indexes in each group must be non-negative, strictly ascending, and non-duplicate, and must be located in the first `sparse_block_count` positions. Any ascending order is acceptable; equal step size or physical page contiguity is not required.
+- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, when `mask_mode=1`, the visible KV length of the q-th valid Q token is `kvLen-qLen+q+1`, where q starts from 0. When `mask_mode=0`, the visible length is `kvLen`. When `residual_block_mode=1`, the explicit list contains only complete KV blocks within the visible range; the incomplete final block is added implicitly by the operator and is not counted in `sparse_block_count` or the topK capacity.
 
 ### Feature Parameter Group
 
@@ -287,7 +316,7 @@ D in the table denotes the logical head dimension. A4C4 Torch tensors use a phys
 |                      | layout_sparse_pattern | ATTR(OPTIONAL) | int64 |
 |                      | residual_block_mode | ATTR(OPTIONAL) | int64 |
 |                      | is_consistent_topk | ATTR(OPTIONAL) | bool |
-|                      |       metadata       |      INPUT      |   Tensor   |
+|                      |       metadata       | INPUT (currently required) |   Tensor   |
 |                      |    softmax_scale    | ATTR(OPTIONAL) |   float   |
 |                      |  softmax_precision  | ATTR(OPTIONAL) |   int   |
 |                      |      layout_q       | ATTR(OPTIONAL) |   string   |
@@ -332,10 +361,12 @@ In the constraints, the definitions of common fields are as follows:
 | Q_S | Logical sequence length of the query in each batch, generally obtained by differencing cu_seqlens_q in TND layout. |
 | KV_S | Logical sequence length of the key/value in each batch; in TND layout, generally obtained by differencing cu_seqlens_kv; in Paged Attention, the logical KV length corresponding to the block_table mapping. |
 | D | headdim, the minimum unit size of the hidden layer in the input q/k/v tensor. |
-| topK | Last dimension of sparse_block_idx, indicating the maximum number of KV blocks selected for each Q block. |
-| totalQBlocks | Total number of Q blocks after each batch is split by Q_S in TND layout; $\sum_i\mathrm{ceil}(Q\_S_i / block\_x)$, the second dimension of `sparse_block_idx`/`sparse_block_count`. |
+| topK | Last dimension of sparse_block_idx, indicating the maximum number of KV blocks selected for each Q block; must be no less than the maximum value of all elements in sparseBlockCount. For the capacity upper limit, see <a href="#product-specific-constraints">Product-Specific Constraints</a>. |
+| totalQBlocks | Total number of Q blocks after splitting by blockShapeX; $\sum_i\mathrm{ceil}(Q\_S_i / block\_x)$, the second dimension of `sparse_block_idx`/`sparse_block_count`. |
+| totalKBlocks | Total number of KV blocks after splitting by blockShapeY, that is, $\sum_i\mathrm{ceilDiv}(kvStorageLen_i, blockShapeY)$. |
 | num_blocks | Total number of physical pages in the Paged KV Cache. |
 | block_size | Number of tokens on a single page of the Paged KV Cache. |
+| blockShapeX / blockShapeY | Sparse block size in the Q direction and the KV direction. |
 
 ### Parameter Group Constraints
 
@@ -367,8 +398,8 @@ In the constraints, the definitions of common fields are as follows:
     <tr>
         <td>q</td>
         <td>            <ul>
-                <li>tensor_type supports bfloat16, float16, and float8_e4m3fn.</li>
-                <li>See the q dimensions in the parameter table.</li>
+                <li>tensor_type supports bfloat16, float16, float8_e4m3fn, and int8. MXFP4 is packed uint8, with physical final dimension D/2.</li>
+                <li>TND -> (Q_T, Q_N, D)</li>
             </ul>
         </td>
         <td rowspan="4">            Must exist.
@@ -384,7 +415,7 @@ In the constraints, the definitions of common fields are as follows:
                 <li>Q_T > 0</li>
                 <li>Q_N > 0</li>
                 <li>KV_N > 0</li>
-                <li>Currently, D only supports 128.</li>
+                <li>headDim range: see <a href="#product-specific-constraints">Product-Specific Constraints</a>.</li>
                 <li>Q_N % KV_N == 0 and Q_N / KV_N > 0</li>
                 <li>Currently, groupSize = Q_N / KV_N must not exceed 128.</li>
             </ul>
@@ -393,9 +424,12 @@ In the constraints, the definitions of common fields are as follows:
     <tr>
         <td>k</td>
         <td rowspan="2">            <ul>
-                <li>See the k/v data types and dimensions in the parameter table. For quant_mode=8, the packed final Torch dimension is D/2.</li>
-                <li>Currently, block_size must be 128 and equal to block_shape[1].</li>
-                <li>Non-contiguous tensor constraint: only dim0 of PA_BBND supports non-contiguous layout.</li>
+                <li>tensor_type supports bfloat16, float16, float8_e4m3fn, and int8. MXFP4 is packed uint8, with physical final dimension D/2.</li>
+                <li>PA_BBND -> (num_blocks, block_size, KV_N, D)</li>
+                <li>PA_BNBD -> (num_blocks, KV_N, block_size, D)</li>
+                <li>PA block_size is fixed at 128 and is independent of sparse block_shape[1].</li>
+                <li>TND -> (KV_T, KV_N, D); for the applicable scope, see <a href="#product-specific-constraints">Product-Specific Constraints</a>.</li>
+                <li>Non-contiguous tensor constraint: paged K/V of PA_BBND/PA_BNBD support a non-contiguous first axis. The two KV scales of mode 6 support independent first-axis strides. For the layout of mode 4, see the A4C4 contract.</li>
             </ul>
         </td>
     </tr>
@@ -406,7 +440,7 @@ In the constraints, the definitions of common fields are as follows:
         <td>attention_out</td>
         <td>            <ul>
                 <li>When quant_mode=0, data_type is the same as that of q; when quant_mode!=0, data_type is specified by attention_out_dtype.</li>
-                <li>The shape is the same as that of q.</li>
+                <li>For modes 0/5, the shape is the same as that of q. For mode 4, the output is logical D, and the final dimension is twice that of the packed q.</li>
             </ul>
         </td>
     </tr>
@@ -484,8 +518,9 @@ In the constraints, the definitions of common fields are as follows:
             </ul>
         </td>
         <td rowspan="3">            <ul>
-                <li>topK capacity upper limit is INT32_MAX (must be ≥ max of sparse_block_count).</li>
-                <li>Non-union: block_shape=[1, Y]; union (mask_mode=3): block_shape=[8, Y] (unionSize from block_shape[0], currently only 8).</li>
+                <li>topK capacity upper limit: see <a href="#product-specific-constraints">Product-Specific Constraints</a>.</li>
+                <li>Non-union: block_shape=[1, Y]; union (mask_mode=3): block_shape=[unionSize, Y], where unionSize currently supports only 8.</li>
+                <li>For the Y range, see the note after the table.</li>
             </ul>
         </td>
     </tr>
@@ -506,6 +541,13 @@ In the constraints, the definitions of common fields are as follows:
     </tr>
     </tbody>
     </table>
+
+<!-- npu="A3,910b" id15 -->
+- block_shape=[1,Y]: Y on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> supports 1, 2, 4, 8, 16, 32, 64, 128.
+<!-- end id15 -->
+<!-- npu="950" id16 -->
+- On <term>Ascend 950PR&950DT products</term>, non-quantized and regular FP8: `X=1`, `1≤Y≤128`; Union: `[8,Y]` (`1≤Y≤128`); for union (mask_mode=3), X is unionSize, which currently supports only 8.
+<!-- end id16 -->
 
 - metadata check:
 
@@ -532,6 +574,7 @@ In the constraints, the definitions of common fields are as follows:
                 <td>                    <ul>
                         <li>tensor_type only supports int32.</li>
                         <li>The shape is fixed to (1024,).</li>
+                        <li>Not passing it is currently unsupported; if it is not passed, an interception warning is issued.</li>
                     </ul>
                 </td>
                 <td>Required.</td>
@@ -669,12 +712,13 @@ For details about the mask_mode parameter, see "mask_mode Enumeration".
                     <li>Values in seqused_kv must be less than or equal to KV_S.</li>
                 </ul>
             </td>
-            <td rowspan="2">Required for BSND/BNSD; optional for TND</td>
+            <td>Required for BSND/BNSD; optional for TND</td>
             <td rowspan="4">None</td>
             <td rowspan="4">None</td>
         </tr>
         <tr>
             <td>seqused_kv</td>
+            <td>Required for PA_BBND/PA_BNBD and BSND/BNSD; optional for TND</td>
         </tr>
         <tr>
             <td>cu_seqlens_q</td>
@@ -705,9 +749,9 @@ For details about the mask_mode parameter, see "mask_mode Enumeration".
                     <li>Default value is -1.</li>
                 </ul>
             </td>
-            <td rowspan="2">Optional parameter</td>
+            <td rowspan="2">max_seqlen_q is conditional; max_seqlen_kv is optional</td>
             <td rowspan="2">                <ul>
-                    <li>The value must be greater than or equal to -1; when passed, it must equal the actual maximum sequence length. Otherwise, the behavior is undefined.</li>
+                    <li>For BSND/BNSD, max_seqlen_q must be the Q shape capacity Sq. max_seqlen_kv allows -1 or a non-negative value and is not used to derive the actual KV length.</li>
                 </ul>
             </td>
             <td rowspan="2">None</td>
@@ -747,7 +791,7 @@ When block_table is not empty, Paged Attention is enabled.
                     <li>The value must be a positive integer.</li>
                 </ul>
             </td>
-            <td>Optional parameter</td>
+            <td>Required for PA_BBND/PA_BNBD; must be None for TND/BSND/BNSD</td>
             <td>None</td>
             <td>                <ul>
                     <li>When PagedAttention is enabled, seqused_kv must be passed.</li>
@@ -759,6 +803,8 @@ When block_table is not empty, Paged Attention is enabled.
 </table>
 
 #### Quant Parameter Group
+
+On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, INT8 full quantization sets `quant_mode=7` and `softmax_precision=0`, with Q/K/V all in int8, a GQA group size of 1 to 128, D of 1 to 256, and Y of 1/2/4/8/16/32/64/128. All four scales must be passed, with the shapes shown in the parameter table above; they must be float32, finite, and greater than 0. In PA layouts, the K/V scales take independent first-axis strides by physical page and KV head, respectively, while the remaining scales must be contiguous. `attention_out_dtype` must be explicitly set to `torch.float16` or `torch.bfloat16`. For TND Q, `seqused_q` can be passed to specify the valid length of each batch. For the quantization formula and PA scale examples, see [quantization-related description of the aclnn API](aclnnGenericBlockSparseAttention_en.md#quantization-related-description).
 
 For details about the quant_mode parameter, see the quant_mode enumeration.
 
@@ -793,7 +839,7 @@ For details about the quant_mode parameter, see the quant_mode enumeration.
                 </ul>
             </td>
             <td rowspan="5">                <ul>
-                    <li>If quant_mode=0, q/k/v_dequant_scale must be None. For quant_mode=8, the Q scale is fixed at 1.0. Pass independent BF16 K/V scales and leave q_dequant_scale and p_quant_scale as None.</li>
+                    <li>For quant_mode=0/5, q/k/v_dequant_scale must be None. For quant_mode=8, the Q scale is fixed at 1.0. Pass independent BF16 K/V scales and leave q_dequant_scale and p_quant_scale as None.</li>
                     <li>If quant_mode!=0, attention_out_dtype must be passed, and the output dtype in current quantization use cases must be float16 or bfloat16.</li>
                 </ul>
              A4C4 (mode 4) requires three E8M0 dequant scales and p_quant_scale=None; see <a href="#a4c4quantmode4">A4C4</a>.</td>
@@ -801,7 +847,8 @@ For details about the quant_mode parameter, see the quant_mode enumeration.
         <tr>
             <td>q_dequant_scale</td>
             <td rowspan="3">                <ul>
-                    <li>Must be None in non-quantization use cases.</li>
+                    <li>For quant_mode=0/5, must be None. For quant_mode=8, the Q scale is fixed at 1.0, pass None for q_dequant_scale; K/V scales are BF16, with shapes shown in the parameter table.</li>
+                    <li>Must be None in non-quantization use cases; in INT8 scenarios, a float32 Tensor must be provided.</li>
                 </ul>
             </td>
             <td rowspan="3">optional parameter</td>
@@ -870,7 +917,7 @@ For details about the quant_mode parameter, see the quant_mode enumeration.
     </tbody>
 </table>
 
-## Example
+## Examples
 
 - Example of calling generic_block_sparse_attention_metadata and generic_block_sparse_attention together (TND + PA_BBND)
 
@@ -927,9 +974,12 @@ For details about the quant_mode parameter, see the quant_mode enumeration.
         max_seqlen_kv=KV_S,
         layout_q="TND",
         layout_kv="PA_BBND",
+        layout_sparse_pattern=4,
         mask_mode=1,
         quant_mode=0,
         softmax_precision=1,
+        residual_block_mode=0,
+        is_consistent_topk=False,
     )
 
     attention_out, softmax_lse = cann_ops_transformer.ops.generic_block_sparse_attention(
@@ -945,11 +995,14 @@ For details about the quant_mode parameter, see the quant_mode enumeration.
         block_table=block_table,
         layout_q="TND",
         layout_kv="PA_BBND",
+        layout_sparse_pattern=4,
         softmax_scale=1.0 / (D ** 0.5),
         mask_mode=1,
         quant_mode=0,
         softmax_precision=1,
         return_softmax_lse=False,
+        residual_block_mode=0,
+        is_consistent_topk=False,
     )
     torch_npu.npu.synchronize()
     assert attention_out.shape == q.shape
@@ -976,6 +1029,8 @@ For details about the quant_mode parameter, see the quant_mode enumeration.
 Use `quant_mode=QuantMode.INT8_FULL_QUANT` (7) for INT8 Q/K/V; pass the same value to both metadata and attention. All four external scales are required. `softmax_precision=0` is required; the output is `torch.float16` or `torch.bfloat16`. Scale shapes and layout constraints are described in the [ACLNN quantization contract](aclnnGenericBlockSparseAttention_en.md#quantization-related-description). `quant_mode=5` is for FP8 on <term>Ascend 950PR&950DT products</term> and cannot be used for INT8.
 
 ### A8C8 precision and LSE
+
+In `PA_BBND` and `PA_BNBD`, the A8C8 K, V, K scale, and V scale share the physical page table. Each of the four tensors can set its own first-axis stride, and the axes within a page must be contiguous. The stride is measured in elements of the corresponding tensor and must cover at least one page. The K/V stride must align to `Nkv × D`, the K scale to `Nkv × D/32`, and the V scale to `Nkv × D × 2`.
 
 For `quant_mode=6`, explicitly set `softmax_precision=0` in both Metadata and Attention. Value 1 is rejected; the general Python default remains 1 for compatibility with other modes. `return_softmax_lse=True` returns FP32 LSE with shape `[Tq,Nq,1]` for TND or `[B,Nq,Sq,1]` for BSND/BNSD. LSE uses dequantized Q/K before P quantization; empty rows and padding contain `-FLT_MAX`. Disabling LSE returns an empty Tensor. See the [A8C8 contract](./aclnnGenericBlockSparseAttention.md#a8c8quanttype6).
 

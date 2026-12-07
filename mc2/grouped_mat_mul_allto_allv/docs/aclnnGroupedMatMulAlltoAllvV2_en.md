@@ -62,7 +62,7 @@ Compared with the `aclnnGroupedMatMulAlltoAllv` API, the changes to this API are
 
   <!-- end id9 -->
 
-## Prototype
+## Function Prototype
 
 Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). You must first call `aclnnGroupedMatMulAlltoAllvV2GetWorkspaceSize` to obtain the input parameters and calculate the required workspace size based on the computing flow, and then call `aclnnGroupedMatMulAlltoAllvV2` to execute the computation.
 
@@ -95,7 +95,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     aclrtStream     stream)
 ```
 
-## aclnnGroupedMatMulAlltoAllvV2
+## aclnnGroupedMatMulAlltoAllvV2GetWorkspaceSize
 
 - **Parameters**
 
@@ -122,20 +122,20 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     </tr></thead>
     <tbody>
     <tr>
-    <td>gmmX(aclTensor*)</td>
+    <td>gmmX (aclTensor*)</td>
     <td>Input</td>
-    <td>Left matrix for the GroupedMatMul computation.</td>
-    <td><ul><li>The data type must keep consistent with gmmWeight.</li><li>Supports two dimensions with shape (A, H1).</li></ul></td>
+    <td>Left matrix of the GroupedMatMul computation.</td>
+    <td><ul><li>The data type must remain consistent with gmmWeight.</li><li>Supports 2 dimensions, with shape (A, H1).</li></ul></td>
     <td>FLOAT16, BFLOAT16</td>
     <td>ND</td>
     <td>2</td>
     <td>×</td>
     </tr>
     <tr>
-    <td>gmmWeight(aclTensor*)</td>
+    <td>gmmWeight (aclTensor*)</td>
     <td>Input</td>
-    <td>Right matrix for the GroupedMatMul computation.</td>
-    <td><ul><li>Data type: keep consistent with gmmX.</li><li>Supports 3 dimensions, with a shape of (e, H1, N1).</li></ul></td>
+    <td>Right matrix of the GroupedMatMul computation.</td>
+    <td><ul><li>The data type must remain consistent with gmmX.</li><li>Supports 3 dimensions, with shape (e, H1, N1).</li></ul></td>
     <td>FLOAT16, BFLOAT16</td>
     <td>ND</td>
     <td>3</td>
@@ -143,9 +143,9 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     </tr>
     <tr>
     <td>sendCountsTensorOptional (aclTensor*)</td>
-    <td>optional input</td>
-    <td>Shape: (e * epWorldSize,).</td>
-    <td>Not supported in the current version; pass nullptr.</td>
+    <td>Optional input</td>
+    <td>Shape is (e * epWorldSize,).</td>
+    <td>Not supported in the current version. nullptr must be passed.</td>
     <td>INT32, INT64</td>
     <td>ND</td>
     <td>1</td>
@@ -153,38 +153,38 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     </tr>
     <tr>
     <td>recvCountsTensorOptional (aclTensor*)</td>
-    <td>optional input</td>
-    <td>The shape is (e * epWorldSize,).</td>
-    <td>Not supported in the current version. Pass nullptr.</td>
+    <td>Optional input</td>
+    <td>Shape is (e * epWorldSize,).</td>
+    <td>Not supported in the current version. nullptr must be passed.</td>
     <td>INT32, INT64</td>
     <td>ND</td>
     <td>1</td>
     <td>×</td>
     </tr>
     <tr>
-    <td>mmXOptional(aclTensor*)</td>
-    <td>optional input</td>
+    <td>mmXOptional (aclTensor*)</td>
+    <td>Optional input</td>
     <td>Left matrix in the shared expert MatMul computation.</td>
-    <td><ul><li>Must be passed in together with mmWeightOptional and mmYOptional, or both set to nullptr.</li><li>The data type must keep consistent with gmmX.</li><li>Supports 2 dimensions, with shape (BS, H2).</li></ul></td>
+    <td><ul><li>Must be passed simultaneously with mmWeightOptional and mmYOptional, or all be nullptr.</li><li>The data type must remain consistent with gmmX.</li><li>Supports 2 dimensions, with shape (BS, H2).</li></ul></td>
     <td>FLOAT16, BFLOAT16</td>
     <td>ND</td>
     <td>2</td>
     <td>×</td>
     </tr>
     <tr>
-    <td>mmWeightOptional(aclTensor*)</td>
+    <td>mmWeightOptional (aclTensor*)</td>
     <td>Optional input</td>
     <td>Right matrix in the shared expert MatMul computation.</td>
-    <td><ul><li>Must be passed together with mmXOptional and mmYOptional, or all set to nullptr.</li><li>The data type must be consistent with that of gmmX.</li><li>Supports 2 dimensions, with the shape (H2, N2).</li></ul></td>
+    <td><ul><li>Must be passed simultaneously with mmXOptional and mmYOptional, or all be nullptr.</li><li>The data type must remain consistent with gmmX.</li><li>Supports 2 dimensions, with shape (H2, N2).</li></ul></td>
     <td>FLOAT16, BFLOAT16</td>
     <td>ND</td>
     <td>2</td>
     <td>×</td>
     </tr>
     <tr>
-    <td>group(char*)</td>
+    <td>group (char*)</td>
     <td>Input</td>
-    <td>Communication domain name for expert parallelism.</td>
+    <td>Name of the communication domain for expert parallelism.</td>
     <td>The string length must be greater than 0 and less than 128.</td>
     <td>STRING</td>
     <td>-</td>
@@ -192,10 +192,10 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>-</td>
     </tr>
     <tr>
-    <td>commMode(char*)</td>
+    <td>commMode (char*)</td>
     <td>Input</td>
-    <td>Specifies the current communication type.</td>
-    <td><term>Atlas A2 products</term> supports only "aiv"; <term>Atlas A3 products</term> supports "ai_cpu" and "aiv"; <term>Ascend 950PR&950DT products</term> supports "ai_cpu" and "ccu".</td>
+    <td>Specifies the communication engine currently used.</td>
+    <td><term>Atlas A2 products</term> only support "aiv"; <term>Atlas A3 products</term> support "ai_cpu" and "aiv"; <term>Ascend 950PR&950DT products</term> support "ai_cpu" and "ccu".</td>
     <td>STRING</td>
     <td>-</td>
     <td>-</td>
@@ -204,68 +204,68 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <tr>
     <td>epWorldSize (int64_t)</td>
     <td>Input</td>
-    <td>Size of the ep communicator; -1 uses the actual size of group, while an explicit value must equal that size, which remains subject to the product constraints.</td>
-    <td><ul><li><term>Atlas A2 products</term> supports 2, 4, and 8.</li><li><term>Atlas A3 products</term> supports 8, 16, 32, 64, and 128.</li><li><term>Ascend 950PR&950DT products</term> supports 2, 4, 8, 16, 32, and 64.</li></ul></td>
+    <td>Size of the EP communication domain. When -1 is passed, the actual size of the group communication domain is used. When explicitly specified, it must be consistent with that size, and the actual size must still satisfy the product constraints.</td>
+    <td>Supports 2, 4, 8, 16, 32, 64, 128, and 256.</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
     <tr>
-    <td>sendCounts(aclIntArray*)</td>
+    <td>sendCounts (aclIntArray*)</td>
     <td>Input</td>
     <td>Indicates the number of tokens sent to other devices.</td>
-    <td><ul><li>The input type must be aclIntArray*, and the element type must be INT64.</li><li>The list size is e * epWorldSize, with a maximum of 1024 for AIV communication and 256 for other communication engines.</li></ul></td>
+    <td><ul><li>The input type must be aclIntArray*, with element type INT64.</li><li>The list size is e * epWorldSize. The maximum for AIV communication is 1024, and the maximum for other communication engines is 256.</li></ul></td>
     <td>aclIntArray* (element type INT64)</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
     <tr>
-    <td>recvCounts(aclIntArray*)</td>
+    <td>recvCounts (aclIntArray*)</td>
     <td>Input</td>
     <td>Indicates the number of tokens received from other devices.</td>
-    <td><ul><li>The input type must be aclIntArray*, and the element type must be INT64.</li><li>The list size is e * epWorldSize. The maximum is 1024 for AIV communication and 256 for other communication engines.</li></ul></td>
+    <td><ul><li>The input type must be aclIntArray*, with element type INT64.</li><li>The list size is e * epWorldSize. The maximum for AIV communication is 1024, and the maximum for other communication engines is 256.</li></ul></td>
     <td>aclIntArray* (element type INT64)</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
     <tr>
-    <td>transGmmWeight(bool)</td>
+    <td>transGmmWeight (bool)</td>
     <td>Input</td>
-    <td>Whether gmmWeight needs to be transposed.</td>
-    <td>true indicates transpose is required; false indicates transpose is not required.</td>
+    <td>Whether gmmWeight requires transpose.</td>
+    <td>true indicates transpose is required, and false indicates no transpose.</td>
     <td>BOOL</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
     <tr>
-    <td>transMmWeight(bool)</td>
+    <td>transMmWeight (bool)</td>
     <td>Input</td>
-    <td>Indicates whether the shared expert mmWeightOptional needs to be transposed.</td>
-    <td>true indicates transpose is required; false indicates transpose is not required.</td>
+    <td>Whether the shared expert mmWeightOptional requires transpose.</td>
+    <td>true indicates transpose is required, and false indicates no transpose.</td>
     <td>BOOL</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
     <tr>
-    <td>y(aclTensor*)</td>
+    <td>y (aclTensor*)</td>
     <td>Output</td>
     <td>Final computation result.</td>
-    <td><ul><li>The data type must keep consistent with input gmmX.</li><li>Supports 2 dimensions with shape (BSK, N1).</li></ul></td>
+    <td><ul><li>The data type must remain consistent with the input gmmX.</li><li>Supports 2 dimensions, with shape (BSK, N1).</li></ul></td>
     <td>FLOAT16, BFLOAT16</td>
     <td>ND</td>
     <td>2</td>
     <td>×</td>
     </tr>
     <tr>
-    <td>mmYOptional(aclTensor*)</td>
+    <td>mmYOptional (aclTensor*)</td>
     <td>Output</td>
     <td>Output of the shared expert MatMul.</td>
-    <td><ul><li>The data type must keep consistent with that of mmXOptional.</li><li>Supports 2 dimensions, with shape (BS, N2).</li><li>Output only when both mmXOptional and mmWeightOptional are provided; otherwise, pass nullptr.</li></ul></td>
+    <td><ul><li>The data type must remain consistent with mmXOptional.</li><li>Supports 2 dimensions, with shape (BS, N2).</li><li>Output is produced only when mmXOptional and mmWeightOptional are passed. Otherwise, nullptr must be passed.</li></ul></td>
     <td>FLOAT16, BFLOAT16</td>
     <td>ND</td>
     <td>2</td>
@@ -274,7 +274,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <tr>
     <td>workspaceSize (uint64_t*)</td>
     <td>Output</td>
-    <td>Returns the size of the workspace that needs to be allocated on the Device side.</td>
+    <td>Returns the workspace size to be allocated on the Device side.</td>
     <td>-</td>
     <td>UINT64</td>
     <td>-</td>
@@ -282,9 +282,9 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>-</td>
     </tr>
     <tr>
-    <td>executor(aclOpExecutor**)</td>
+    <td>executor (aclOpExecutor**)</td>
     <td>Output</td>
-    <td>Returns the op executor, which contains the computation process of the operator.</td>
+    <td>Returns the op executor, which contains the computation flow of the operator.</td>
     <td>-</td>
     <td>aclOpExecutor*</td>
     <td>-</td>
@@ -293,9 +293,9 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     </tr>
     </tbody></table>
 
-- **Return Value**
+- **Return value**
 
-    Returns an aclnnStatus status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
+    aclnnStatus: return status code. For details, see [aclnn return code](../../../docs/en/context/aclnn_return_code.md).
 
     The first-phase API performs input parameter validation and returns an error in the following scenarios:
 
@@ -314,7 +314,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <tr>
     <td>ACLNN_ERR_PARAM_NULLPTR</td>
     <td>161001</td>
-    <td>The passed-in parameter must be a required input, output, or required attribute, but a null pointer is actually passed in.</td>
+    <td>The passed parameter is required to be a mandatory input, output, or mandatory attribute, but a null pointer is actually passed.</td>
     </tr>
     <tr>
     <td>ACLNN_ERR_PARAM_INVALID</td>
@@ -361,7 +361,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     </tr>
     </tbody></table>
 
-- **Return Value**
+- **Return value**
 
     Returns an aclnnStatus status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
 
@@ -382,11 +382,24 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
 
   <!-- end id12 -->
 
+- epWorldSize constraints:
+
+  <!-- npu="910b" id16 -->
+  - <term>Atlas A2 products</term>: Supports 2, 4, and 8.
+  <!-- end id16 -->
+  <!-- npu="A3" id17 -->
+  - <term>Atlas A3 products</term>: Supports 8, 16, 32, 64, and 128.
+  <!-- end id17 -->
+  <!-- npu="950" id18 -->
+  - <term>Ascend 950PR&950DT products</term>: Supports 2, 4, 8, 16, 32, 64, 128, and 256.
+
+  <!-- end id18 -->
+
 - Variables used in shape in the parameter description:
   - BSK: The number of tokens received by the current card, which is the cumulative sum of the recvCounts parameter. Value range: (0, 52428800].
   - H1: Indicates the hidden size of the routed expert. Value range: (0, 65536).
   - H2: Indicates the hidden size of the shared expert. Value range: (0, 12288].
-  - e: Number of experts on a single device. AIV communication requires e > 0 and supports a maximum e * epWorldSize of 1024. Other communication engines require e<=32 and support a maximum e * epWorldSize of 256.
+  - e: Number of experts on a single device. AIV communication requires e > 0 and supports a maximum e \* epWorldSize of 1024. Other communication engines require e<=32 and support a maximum e * epWorldSize of 256.
   - N1: Indicates the head_num of the routed expert. Value range: (0, 65536).
   - N2: Indicates the head_num of the shared expert. Value range: (0, 65536).
   - BS: batch sequence size.

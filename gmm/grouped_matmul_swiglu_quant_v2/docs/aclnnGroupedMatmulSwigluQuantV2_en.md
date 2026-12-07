@@ -38,7 +38,7 @@
 - Formula:
 
   <!-- npu="A3,910b" id8 -->
-  - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
     <details>
     <summary>Quantization scenario A8W8 (A refers to the activation matrix, W refers to the weight matrix, and 8 refers to the INT8 data type):</summary>
     <a id="quantization-scenario-a8w8"></a>
@@ -561,25 +561,30 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
     </table>
 
     <!-- npu="A3,910b" id10 -->
-    - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+    - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
+      - The superscript "1" in the data type column of the table above indicates a data type not supported by this product series.
       - weight supports NZ input transpose in A4W4 scenarios, and only non-transposed input in other scenarios. INT32 is used for adaptation purposes in A8W4 and A4W4 scenarios, where one INT32 value is interpreted as eight INT4 data. The ND data format is not supported in A8W8 scenarios.
-      - The dequantMode parameter is supported: values 0 and 1 are supported in A8W4 and A4W4 scenarios, and only value 0 is supported in A8W8 scenarios.
-      - The dequantDtype and quantMode parameters are not supported.
+      - The dequantMode parameter is supported: values 0 and 1 are supported in A8W4 and A4W4 scenarios. In A8W8 scenarios, this parameter does not participate in validation. A non-zero value is ignored without reporting an error, and the computation is fixed to per-token dequantization for the activation matrix and per-channel dequantization for the weight matrix. It is recommended to pass 0.
+      - The dequantDtype and quantMode parameters are not supported in A8W4 and A4W4 scenarios. In A8W8 scenarios, dequantDtype does not participate in validation. Any value is ignored without reporting an error. It is recommended to pass 28 (UNDEFINED).
+      - In A8W8 scenarios, bias does not participate in validation. A non-null pointer is ignored without reporting an error, and the bias value does not participate in computation. A null pointer must be passed. In A8W8 scenarios, the data format of weightScale does not participate in validation. The operator reads the data in ND linear layout internally, so the ND format must be passed.
       - x and weight do not support empty tensors.
       - When weight is input in NZ transpose format, only single-tensor mode is supported.
       - weight, weightScale, and weightAssistMatrix support single-tensor scenarios (tensorlist length is 1) and multi-tensor scenarios (tensorlist length is greater than 1).
     <!-- end id10 -->
     <!-- npu="950" id11 -->
     - <term>Ascend 950PR&950DT products</term>:
-      - weight supports transposition, and only the ND format is supported.
+      - The superscript "2" in the data type column of the table above indicates a data type not supported by this product series.
+      - weight supports transposition. Only the ND format is supported, and FRACTAL_NZ is not supported.
       - The dequantMode parameter is supported: in the MX quantization scenario, the value 2 is supported; in the Pertoken scenario, the value 0 is supported.
       - The dequantDtype parameter is supported: in the MX quantization scenario, the value 0 is supported; in the Pertoken scenario, the values 0, 1, and 27 are supported.
       - Supports the quantMode parameter: In the MX quantization scenario, the value 2 is supported; in the Pertoken scenario, the value 0 is supported.
       - Only the same value for dequantMode and quantMode is supported.
-      - x and xScale support empty tensors with M equal to 0.
-      - weight and weightScale support empty tensors with N equal to 0.
+      - MXFP8/MXFP4 scenario: when M or N is 0, output and outputScale are both empty tensors, and K can also be 0.
+      - ND Pertoken scenario: the shape of output is [M, N / 2], and the shape of outputScale is [M], that is, each token corresponds to one quantization coefficient.
+        - When M is 0 (N and K can also be 0), output and outputScale are both empty tensors.
+        - When M is greater than 0 and N is 0 (K can also be 0), output is an empty tensor, while outputScale is still a non-empty [M]. The API skips computation and does not write to outputScale, so its value cannot be relied on.
+      - Only when K is 0 and both M and N are non-zero, a parameter error is returned. Empty tensors must still meet the rank, type, format, and shape constraints of the inputs and quantization parameters.
       - weight and weightScale currently support only a tensorlist length of 1.
-
     <!-- end id11 -->
 
   - **Return Value**
@@ -665,7 +670,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
       - aclnnGroupedMatmulSwigluQuantV2 defaults to a deterministic implementation.
 
   <!-- npu="A3,910b" id12 -->
-  - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
     - The following constraint conditions must be met in A8W8/A8W4/A4W4 quantization scenarios:
         - The data types must meet the requirements in the following table:
           <table style="undefined;table-layout: fixed; width: 1134px"><colgroup>
@@ -810,7 +815,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
           </table>
 
         - In the A8W8 scenario, the N axis length cannot exceed 10240, and the last axis length of x cannot be greater than or equal to 65536.
-        - In the A4W4 scenario, the N axis length cannot exceed 10240, and the last axis length of x cannot be greater than or equal to 20000.
+        - In the A8W4 scenario, the N axis length cannot exceed 10240, and the last axis length of x cannot be greater than or equal to 20000.
         - In the A4W4 scenario, the N-axis length cannot exceed 10240, and the last axis length of x cannot be greater than or equal to 20000.
         - In the multi-tensor scenario, that is, when the tensorlist length is greater than 1, the shapes of weight, weightScale, and weightAssistMatrix need to be flattened along the E dimension. For example, {(E, K, N)} needs to become {E instances of (K, N)}.
 
@@ -819,7 +824,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
   - <term>Ascend 950PR&950DT products</term>:
     - The first dimension of groupList supports a maximum of 1024, i.e., a maximum of 1024 groups.
     - The following constraints must be met in the MX quantization scenario:
-        - The data types must meet the requirements in the following table:
+        - The data types must meet the requirements in the following table. In the table, the ND and FRACTAL_NZ for MXFP4 indicate the storage format of weight. When weight uses FRACTAL_NZ, x and weight can independently select FLOAT4_E2M1 or FLOAT4_E1M2. Both cross combinations (x is FLOAT4_E2M1 and weight is FLOAT4_E1M2, and x is FLOAT4_E1M2 and weight is FLOAT4_E2M1) are supported.
           <table style="undefined;table-layout: fixed; width: 1134px"><colgroup>
           <col style="width: 130px">
           <col style="width: 130px">
@@ -850,12 +855,21 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
               <td>FLOAT8_E8M0</td>
             </tr>
             <tr>
-              <td>MXFP4</td>
+              <td>MXFP4 (ND)</td>
               <td>FLOAT4_E2M1</td>
               <td>FLOAT4_E2M1</td>
               <td>FLOAT8_E8M0</td>
               <td>FLOAT8_E8M0</td>
               <td>FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2</td>
+              <td>FLOAT8_E8M0</td>
+            </tr>
+            <tr>
+              <td>MXFP4 (FRACTAL_NZ)</td>
+              <td>FLOAT4_E2M1, FLOAT4_E1M2</td>
+              <td>FLOAT4_E2M1, FLOAT4_E1M2</td>
+              <td>FLOAT8_E8M0</td>
+              <td>FLOAT8_E8M0</td>
+              <td>FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT4_E1M2</td>
               <td>FLOAT8_E8M0</td>
             </tr>
           </tbody>
@@ -986,7 +1000,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
 The following sample code is for reference only. For details about the compilation and execution process, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
   <!-- npu="A3,910b" id14 -->
-  - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
 
     ```cpp
     #include <iostream>

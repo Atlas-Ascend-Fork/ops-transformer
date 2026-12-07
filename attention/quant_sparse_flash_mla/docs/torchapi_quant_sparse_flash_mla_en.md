@@ -68,21 +68,21 @@ cann_ops_transformer.quant_sparse_flash_mla_metadata(
     cmp_residual_kv=None,
     ori_topk_length=None,
     cmp_topk_length=None,
-    batch_size=0,
-    max_seqlen_q=0,
-    max_seqlen_ori_kv=0,
-    max_seqlen_cmp_kv=0,
-    ori_topk=0,
-    cmp_topk=0,
-    cmp_ratio=1,
-    ori_mask_mode=0,
-    cmp_mask_mode=0,
-    ori_win_left=-1,
-    ori_win_right=-1,
-    layout_q="BSND",
-    layout_kv="BSND",
-    has_ori_kv=True,
-    has_cmp_kv=True
+    batch_size=None,
+    max_seqlen_q=None,
+    max_seqlen_ori_kv=None,
+    max_seqlen_cmp_kv=None,
+    ori_topk=None,
+    cmp_topk=None,
+    cmp_ratio=None,
+    ori_mask_mode=None,
+    cmp_mask_mode=None,
+    ori_win_left=None,
+    ori_win_right=None,
+    layout_q=None,
+    layout_kv=None,
+    has_ori_kv=None,
+    has_cmp_kv=None
 ) -> Tensor
 ```
 
@@ -111,7 +111,7 @@ cann_ops_transformer.quant_sparse_flash_mla(
     cmp_topk_length=None,
     sinks=None,
     metadata=None,
-    softmax_scale=1.0,
+    softmax_scale=None,
     cmp_ratio=1,
     ori_mask_mode=0,
     cmp_mask_mode=0,
@@ -171,17 +171,17 @@ cann_ops_transformer.quant_sparse_flash_mla(
 | max_seqlen_q | int | Optional | Maximum length of the query q sequence. | int32 | - | -
 | max_seqlen_ori_kv | int | Optional | Maximum length of the ori_kv sequence. | int32 | - | -
 | max_seqlen_cmp_kv | int | Optional | Maximum length of the cmp_kv sequence. | int32 | - | -
-| ori_topk | int | Optional | Number of key sparse tokens selected from ori_kv. 0 indicates a non-sparse use case. Defaults to 0. | int32 | - | -
-| cmp_topk | int | Optional | Number of key sparse tokens selected from cmp_kv. 0 indicates a non-sparse use case. Defaults to 0. | int32 | - | -
-| cmp_ratio | int | Optional | Compression ratio of cmp_kv. Defaults to 1. | int32 | - | -
-| ori_mask_mode | int | Optional | Mask mode for the computation between q and ori_kv. 0: No mask. 3: rightDownCausal mode. 4: sliding window mode. Defaults to 0. | int32 | - | -
-| cmp_mask_mode | int | Optional | Mask mode for the computation between q and cmp_kv. 0: No mask. 3: rightDownCausal mode. Defaults to 0. | int32 | - | -
-| ori_win_left | int | Optional | Number of past tokens involved in the computation between q and ori_kv. -1 indicates infinity, meaning all tokens participate in computation. Defaults to -1. | int32 | - | -
-| ori_win_right | int | Optional | Number of future tokens involved in the computation between q and ori_kv. -1 indicates infinity, meaning all tokens participate in computation. Defaults to -1. | int32 | - | -
-| layout_q | string | Optional | Layout format of input q. Defaults to BSND. | string | - | -
-| layout_kv | string | Optional | Layout format of input ori_kv/cmp_kv. Defaults to BSND. | string | - | -
-| has_ori_kv | bool | Optional | Whether ori_kv is included. Defaults to True. | bool | - | -
-| has_cmp_kv | bool | Optional | Whether cmp_kv is included. Defaults to True. | bool | - | -
+| ori_topk | int | Optional | Number of key sparse tokens selected from ori_kv. 0 indicates a non-sparse use case. Defaults to None. | int32 | - | -
+| cmp_topk | int | Optional | Number of key sparse tokens selected from cmp_kv. 0 indicates a non-sparse use case. Defaults to None. | int32 | - | -
+| cmp_ratio | int | Optional | Compression ratio of cmp_kv. Defaults to None. | int32 | - | -
+| ori_mask_mode | int | Optional | Mask mode for the computation between q and ori_kv. 0: No mask. 3: rightDownCausal mode. 4: sliding window mode. Defaults to None. | int32 | - | -
+| cmp_mask_mode | int | Optional | Mask mode for the computation between q and cmp_kv. 0: No mask. 3: rightDownCausal mode. Defaults to None. | int32 | - | -
+| ori_win_left | int | Optional | Number of past tokens involved in the computation between q and ori_kv. -1 indicates infinity, meaning all tokens participate in computation. Defaults to None. | int32 | - | -
+| ori_win_right | int | Optional | Number of future tokens involved in the computation between q and ori_kv. -1 indicates infinity, meaning all tokens participate in computation. Defaults to None. | int32 | - | -
+| layout_q | string | Optional | Layout format of input q. Defaults to None. | string | - | -
+| layout_kv | string | Optional | Layout format of input ori_kv/cmp_kv. Defaults to None. | string | - | -
+| has_ori_kv | bool | Optional | Whether ori_kv is included. Defaults to None. | bool | - | -
+| has_cmp_kv | bool | Optional | Whether cmp_kv is included. Defaults to None. | bool | - | -
 
 ### quant_sparse_flash_mla
 
@@ -191,8 +191,8 @@ cann_ops_transformer.quant_sparse_flash_mla(
 | quant_mode | int | Required | Quantization mode. Currently only 1 is supported. 1 indicates per-tensor quantization of Q, K, and V, with data type hifloat8. | int32 | - | -
 | ori_kv | tensor | Optional | Original quantized KV input. Key and Value share the same data. | hifloat8 | ND | <ul><li>(b, ori_kv_s, kv_n, kv_d)</li><li>(ori_kv_t, kv_n, kv_d)</li><li>(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li></ul>
 | cmp_kv | tensor | Optional | Compressed quantized KV input. Key and Value share the same data. | hifloat8 | ND | <ul><li>(b, cmp_kv_s, kv_n, kv_d)</li><li>(cmp_kv_t, kv_n, kv_d)</li><li>(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li></ul>
-| q_descale | tensor | Optional | Quantization parameter corresponding to q. | float32 | ND | <ul><li>[1]</li></ul>
-| ori_kv_descale | tensor | Optional | Quantization parameter corresponding to ori_kv. | float32 | ND | <ul><li>[1]</li></ul>
+| q_descale | tensor | Optional | Quantization parameter corresponding to q. Required in the current quantization mode 1. | float32 | ND | <ul><li>[1]</li></ul>
+| ori_kv_descale | tensor | Optional | Quantization parameter corresponding to ori_kv. Required in the current quantization mode 1. | float32 | ND | <ul><li>[1]</li></ul>
 | cmp_kv_descale | tensor | Optional | Quantization parameter corresponding to cmp_kv. | float32 | ND | <ul><li>[1]</li></ul>
 | ori_sparse_indices | tensor | Optional | TopK indices of the original KV. Invalid positions are filled with -1. | int32 | ND | <ul><li>(q_t, kv_n, ori_kv_k)</li><li>(b, q_s, kv_n, ori_kv_k)</li></ul>
 | cmp_sparse_indices | tensor | Optional | TopK indices of the compressed KV. Invalid positions are filled with -1. | int32 | ND | <ul><li>(q_t, kv_n, cmp_kv_k)</li><li>(b, q_s, kv_n, cmp_kv_k)</li></ul>
@@ -209,7 +209,7 @@ cann_ops_transformer.quant_sparse_flash_mla(
 | cmp_topk_length | tensor | Optional | Actual length of cmp_sparse_indices participating in computation. | int32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul>
 | sinks | tensor | Optional | Independent learnable virtual offset set for each attention head, used to maintain stability in long-text inference. | float32 | ND | <ul><li>(q_n,)</li></ul>
 | metadata | tensor | Optional | Kernel splitting information generated by quant_sparse_flash_mla_metadata. | int32 | ND | <ul><li>(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</li></ul>
-| softmax_scale | float | Optional | Scaling factor that can be explicitly set. Defaults to 1.0. | float32 | - | -
+| softmax_scale | float | Optional | Scaling factor that can be explicitly set. Defaults to None. | float32 | - | -
 | cmp_ratio | int | Optional | Compression ratio of cmp_kv relative to the KV length before compression, used to restore the pre-compression KV length for the cmp-side mask. Defaults to 1. Value range: 1-128. | int32 | - | -
 | ori_mask_mode | int | Optional | Mask mode for the computation between q and ori_kv. 0: No mask. 3: rightDownCausal mode. 4: sliding window mode. Defaults to 0. | int32 | - | -
 | cmp_mask_mode | int | Optional | Mask mode for the computation between q and cmp_kv. 0: No mask. 3: rightDownCausal mode. Defaults to 0. | int32 | - | -
@@ -233,20 +233,26 @@ cann_ops_transformer.quant_sparse_flash_mla(
 | Name | Type | Required/Optional | Description | Data Type | Data Format | Dimensions
 | :--- | :--- | :--- | :--- | :--- | :--- | :---
 | attention_out | tensor | Required | Computation output of quant_sparse_flash_mla. | bfloat16 | ND | <ul><li>(b, q_s, q_n, q_d)</li><li>(q_t, q_n, q_d)</li></ul>
-| softmax_lse | tensor | Optional | Result obtained by taking the max of the query × key result to obtain softmax_max, subtracting softmax_max from the query × key result, applying exp and sum to obtain softmax_sum, and finally adding softmax_max to the log of softmax_sum. | float32 | ND | <ul><li>(b, kv_n, q_s, q_n/kv_n)</li><li>(kv_n, q_t, q_n/kv_n)</li></ul>
+| softmax_lse | tensor | Required | When LSE is enabled, the result is the log-sum-exp result of softmax; when disabled, it is a placeholder Tensor. | float32 | ND | <ul><li>When LSE is enabled and layout_q is BSND: (b, kv_n, q_s, q_n/kv_n)</li><li>When LSE is enabled and layout_q is TND: (kv_n, q_t, q_n/kv_n)</li><li>When called directly and return_softmax_lse is False: (0,)</li></ul>
 
 ## Constraints
 
 - Statements
   - Inputs such as cu_seqlens_q, cu_seqlens_ori_kv, cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv, cmp_residual_kv, ori_block_table, and cmp_block_table are tensors. Since the operator cannot obtain the actual values of tensors during the Tiling phase, tiling does not validate the values, and users must ensure their correctness. Passing illegal values to the preceding parameters triggers undefined behavior (such as precision issues and program crashes caused by invalid memory access).
   - The input parameters of quant_sparse_flash_mla_metadata and quant_sparse_flash_mla must be consistent when the APIs are called. Since the operator is split into two APIs called in phases, it cannot verify the inputs itself, and users must ensure correctness. If the parameters passed to the APIs are inconsistent, undefined behavior occurs (such as precision issues and program crashes caused by invalid memory access).
-  - ori_topk_length and cmp_topk_length indicate the actual lengths of the ori/cmp sparse_indices participating in the computation. The values cannot be greater than the size of the last dimension of sparse_indices. When seqused_q is passed in, the values in the valid part of topk_length must be greater than or equal to 0.
-  - When ori_mask_mode/cmp_mask_mode is 0, ori_kv_k/cmp_kv_k must be greater than or equal to the maximum value of ori_topk_length/cmp_topk_length.
+  - ori_topk_length and cmp_topk_length indicate the actual lengths of ori_sparse_indices and cmp_sparse_indices participating in the computation. In the sparse computation use case where the corresponding ori_mask_mode or cmp_mask_mode is 0, the length values at valid q positions must be non-negative. The actual computation length is the smaller of this value and the size of the last dimension of the corresponding index Tensor; the part exceeding the index width does not participate in computation.
+  - When calling quant_sparse_flash_mla_metadata, if the main operator passes in ori_sparse_indices or cmp_sparse_indices, the corresponding ori_topk or cmp_topk must be equal to the size of the last dimension of the index Tensor, ensuring that the core splitting and the main operator use the same index width.
   - cmp_residual_kv is used together with cmp_ratio to restore the KV length before compression. The value of each batch must be less than cmp_ratio. It can be passed in only when cmp_mask_mode=3 and cmp_ratio!=1; it cannot be passed in when cmp_mask_mode=0 or cmp_ratio=1.
-  - attention_out: tensor, the output in the formula. Supported data type: bfloat16. Supported data format: ND. Constraint: the shape of this output parameter must be the same as the shape of the input q, and the dtype must be the same as that of q.
-  - If return_softmax_lse=False, a tensor of shape [1] with value 0 is returned; if return_softmax_lse=True, the float32 log-sum-exp result is returned.
+  - The dtype of attention_out is bfloat16, the data format is ND, and the shape is consistent with the input q.
+  - The main operator always returns `(attention_out, softmax_lse)`. When return_softmax_lse=False, LSE is not computed, and the second return value of a direct call is a float32 empty Tensor with shape `(0,)`. Meta shape inference uses a scalar placeholder with shape `()`, which is not used as the output shape convention for graph execution.
   - cu_seqlens_q, cu_seqlens_ori_kv, and cu_seqlens_cmp_kv must start with 0 and be non-decreasing; that is, each element is not smaller than its previous element.
   - When layout_kv is PA_BBND, ori_kv and cmp_kv support a non-contiguous axis 0.
+  <!-- npu="950" id7 -->
+  - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: only 1 is supported for `topk_value_mode`.
+  <!-- end id7 -->
+  <!-- npu="950" id8 -->
+  - <term>Ascend 950PR&950DT products</term>: both 1 and 2 are supported for `topk_value_mode`.
+  <!-- end id8 -->
   - For dimensions denoted by the same symbol in the shapes of these parameters, the actual values of the corresponding axes must be consistent.
 
 ### Feature Parameter Group
@@ -469,7 +475,7 @@ Metadata validation
 
 <ul>
     <li>ori_mask_mode/cmp_mask_mode=0, full computation mode (default value)</li>
-    <li>ori_mask_mode/cmp_mask_mode=3, Causal mode</li>
+    <li>ori_mask_mode/cmp_mask_mode=3, rightDownCausal mode</li>
     <li>ori_mask_mode=4, SlidingWindow mode</li>
 </ul>
 
@@ -695,7 +701,7 @@ Metadata validation
             <td>cmp_ratio</td>
             <td>                <ul>
                     <li>data_type supports int32.</li>
-                    <li>Represents the compression ratio of cmp_kv relative to the KV length before compression. The value must be greater than 0.</li>
+                    <li>Represents the compression ratio of cmp_kv relative to the KV length before compression. Value range: 1-128.</li>
                     <li>The default value is 1.</li>
                 </ul>
             </td>
@@ -851,7 +857,7 @@ Paged Attention is enabled when layout_kv is PA_BBND.
             <td>                <ul>
                     <li>dtype supports int32 only.</li>
                     <li>shape is (b, ceil(ori_kv_s_max/ori_kv_block_size)).</li>
-                    <li>values must be positive integers.</li>
+                    <li>Valid block numbers are physical block indices starting from 0 in the corresponding KV cache.</li>
                 </ul>
             </td>
             <td>Optional</td>
@@ -866,8 +872,8 @@ Paged Attention is enabled when layout_kv is PA_BBND.
             <td>cmp_block_table</td>
             <td>                <ul>
                     <li>Only int32 is supported for dtype.</li>
-                    <li>The shape is (b, cmp_kv_s_max/cmp_kv_block_size).</li>
-                    <li>Values must be positive integers.</li>
+                    <li>The shape is (b, ceil(cmp_kv_s_max/cmp_kv_block_size)).</li>
+                    <li>Valid block numbers are physical block indices starting from 0 in the corresponding KV cache.</li>
                 </ul>
             </td>
             <td>                <ul>
@@ -943,12 +949,12 @@ Paged Attention is enabled when layout_kv is PA_BBND.
             <td>return_softmax_lse</td>
             <td>                <ul>
                     <li>data_type supports only bool.</li>
-                    <li>true enables softmax_lse, and false disables softmax_lse.</li>
+                    <li>true computes LSE, and false does not compute LSE; softmax_lse is returned in both cases.</li>
                 </ul>
             </td>
             <td>Optional, default value: false</td>
             <td rowspan="2">                <ul>
-                     <li>If return_softmax_lse is false, the output is a tensor with shape [1] and value 0.</li>
+                     <li>When return_softmax_lse is false, LSE is not computed; a direct call returns an empty float32 Tensor with shape (0,).</li>
                     <li>If return_softmax_lse is true, the relationship between the shape of softmax_lse and layout_q is as follows:<ul><li>If layout_q is BSND, the shape of softmax_lse is (b, kv_n, q_s, q_n/kv_n).</li><li>If layout_q is TND, the shape of softmax_lse is (kv_n, q_t, q_n/kv_n).</li></ul></li>
                 </ul>
             </td>
@@ -1181,6 +1187,8 @@ torch.npu.synchronize()
 
 ### CSA, TND Input
 
+In this example, TopK indices restricted by the causal range are generated for the compressed KV in TND layout. The kernel splitting information is computed first, and then the main operator is called in graph mode. The example only reads the BFLOAT16 attention output with shape (16, 64, 512).
+
 ```python
 import torch
 import torch_npu
@@ -1244,6 +1252,7 @@ K = 512
 quant_mode = 1
 cmp_ratio = 128
 
+# Construct Q and original KV lengths per batch. The compressed KV length is the original length divided by the compression ratio.
 q_seqlens = [S1] * B
 ori_kv_seqlens = [S2] * B
 
@@ -1260,6 +1269,7 @@ seqused_ori_kv = torch.tensor(ori_kv_seqlens, dtype=torch.int32, device="npu")
 seqused_cmp_kv = torch.tensor([s // cmp_ratio for s in ori_kv_seqlens], dtype=torch.int32, device="npu")
 cmp_residual_kv = torch.tensor([s % cmp_ratio for s in ori_kv_seqlens], dtype=torch.int32, device="npu")
 
+# Construct the byte storage of the HIFLOAT8 input in TND shape. Dequantization coefficients are passed in as tensors.
 q = torch.full((total_q, N1, Dq), 8, dtype=qDtype, device="npu") # 8 in uint8 equals 1.0 in hifloat8
 ori_kv = torch.full((total_ori_kv, N2, Dkv), 8, dtype=kvDtype, device="npu")
 cmp_kv = torch.full((total_cmp_kv, N2, Dkv), 8, dtype=kvDtype, device="npu")
@@ -1267,6 +1277,7 @@ q_descale = torch.tensor([2.0], dtype=torch.float32, device="npu")
 ori_kv_descale = torch.tensor([2.0], dtype=torch.float32, device="npu")
 cmp_kv_descale = torch.tensor([2.0], dtype=torch.float32, device="npu")
 
+# The three dimensions of the TopK indices are the total number of Q tokens, the number of KV heads, and the index width. Positions without valid indices remain -1.
 cmp_sparse_indices = torch.full((total_q, N2, K), fill_value=-1, dtype=torch.int32, device="npu")
 for i_B in range(B):
     cur_act_q = seqused_q[i_B].item()
@@ -1274,6 +1285,7 @@ for i_B in range(B):
     cur_ori_kv = seqused_ori_kv[i_B].item()
     for i_N2 in range(N2):
         for i_S1 in range(cur_act_q):
+            # Sample non-duplicate sequence indices only from the compressed KV range visible to the current Q position.
             cur_valid_s2_max = math.floor((cur_ori_kv - cur_act_q + i_S1 + 1) / cmp_ratio)
             valid_blocks_max = max(0, cur_valid_s2_max)
             block_indices = torch.randperm(valid_blocks_max, device="npu").to(torch.int32)
@@ -1285,6 +1297,7 @@ sinks = torch.zeros(N1, dtype=torch.float32, device="npu")
 layout_q = "TND"
 layout_kv = "TND"
 
+# Metadata and the main operator use the same layout, sequence length, compression ratio, and mask.
 print("quant_sparse_flash_mla_metadata...")
 metadata = torch.ops.cann_ops_transformer.quant_sparse_flash_mla_metadata(
     num_heads_q = N1,

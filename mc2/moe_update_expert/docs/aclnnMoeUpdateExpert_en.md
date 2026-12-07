@@ -49,13 +49,19 @@ This API supports load balancing and expert pruning. The mapped expert table and
 
 - Expert pruning: supports pruning the topK experts sent by a token based on a threshold. The calculation method is as follows:
 
-  Broadcast active_mask with shape (BS,) to active_mask_tensor with shape (BS, K), where experts corresponding to False in BS are directly pruned. For elements where active_mask_tensor is True, those meeting the condition will also be pruned.
+  Broadcast active_mask with shape (BS,) to active_mask_tensor with shape (BS, K) along the expert dimension. If active_mask is not passed, all tokens are active by default. All experts corresponding to inactive tokens are pruned. For an active token, first sum the scale weights of its topK experts, and then multiply by the pruning_threshold corresponding to each expert to obtain the per-expert threshold. An expert is retained when its scale weight is greater than or equal to the corresponding threshold, and pruned when it is less than the threshold.
+
+  True in balanced_active_mask indicates that the token retains the corresponding expert and participates in subsequent communication, while False indicates pruning and that the token is not sent to the corresponding expert. The following pseudocode uses NumPy to describe the computation process:
 
     ```python
-    active_mask_tensor = broadcast(active_mask, (BS, K))
+    import numpy as np
+
+    active_mask_tensor = np.ones((BS, K), dtype=bool)
+    if active_mask is not None:
+        active_mask_tensor = np.broadcast_to(active_mask.reshape(BS, 1), (BS, K))
     for i in range(BS):
-        expert_scales_vec[:] = sum(expert_scales[i, :] * pruning_threshold[:])
-        balanced_active_mask[i, :] = (expert_scales[i, :] < expert_scales_vec[:]) && active_mask_tensor[i, :]
+        thresholds = np.sum(expert_scales[i, :], dtype=np.float32) * pruning_threshold.reshape(K)
+        balanced_active_mask[i, :] = (expert_scales[i, :] >= thresholds) & active_mask_tensor[i, :]
     ```
 
 ## Function Prototype
@@ -336,7 +342,9 @@ aclnnStatus aclnnMoeUpdateExpert(
    The `worldSize` and `moeExpertNum` parameter values used during the call must be kept consistent across all cards and across different layers of the network, and must be consistent with the corresponding parameters of `aclnnMoeDistributeDispatchV2` and `aclnnMoeDistributeCombineV2`/`aclnnMoeDistributeCombineAddRmsNorm`.
 
 4. **Hardware-Related Definitions**:
+   <!-- npu="A3" id8 -->
    <term>Atlas A3 products</term>: Each device contains dual DIEs ("die" or "bare die"). Therefore, "this device" in the parameter description refers to **a single DIE**.
+   <!-- end id8 -->
 
 5. **Parameter shape format constraints**:
    - **BS**: Number of tokens finally output by this device. Value range: ( 0 < BS ≤ 512 ).
@@ -348,7 +356,9 @@ aclnnStatus aclnnMoeUpdateExpert(
 
 ## Example
 
+<!-- npu="950,A3" id7 -->
 The following example calls the MoeUpdateExpert, MoeDistributeDispatchV2, and MoeDistributeCombineAddRmsNorm operators on <term>Atlas A3 products</term> and <term>Ascend 950PR&950DT products</term>.
+<!-- end id7 -->
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 

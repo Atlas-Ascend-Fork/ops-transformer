@@ -603,6 +603,10 @@ Note: The host pinned memory for Engram communication (including the self-create
   - Before starting another dispatch or combine on the same communication group, submit the previous asynchronous operation's epilogue. The next call can then start immediately on the launch stream. To use a different stream, wait until the epilogue has finished on the device. This rule also applies across ElasticBuffer instances in the same group.
   - On the launch stream, queue operations that reuse the inputs after `current_stream_wait()`. Before overwriting inputs or reading outputs on another stream, make that stream wait for the epilogue to finish. For example, record an NPU event on the launch stream immediately after `current_stream_wait()` and make the other stream wait for that event.
 
+- **Dispatch/Combine asynchronous call constraints**:
+  - All ranks in the same communication group must maintain the same dispatch/combine call order.
+  - When asynchronous invocation is enabled, each dispatch/combine call must be accompanied by calling the `event.current_stream_wait()` method of its returned event.
+
 - **Dispatch/Combine shape variable descriptions**:
   - `A`: indicates the upper limit on the number of expert rows this rank can receive. `A = ep_world_size * num_max_tokens_per_rank * MIN(K, num_local_experts)`.
   - `H` is the hidden dimension of each token. It must equal the configured `hidden` and lie in `(0, 8192]`.

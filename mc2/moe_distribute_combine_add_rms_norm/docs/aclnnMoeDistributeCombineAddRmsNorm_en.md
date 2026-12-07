@@ -391,7 +391,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <td>groupListType</td>
     <td>Input</td>
     <td>group List format. Reserved parameter.</td>
-    <td>Not supported in the current version. Pass 0.</td>
+    <td>Not supported in the current version. Pass 1.</td>
     <td>INT64</td>
     <td>ND</td>
     <td>-</td>
@@ -430,7 +430,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
     <tr>
     <td>rstdOut</td>
     <td>Output</td>
-    <td>Output after RmsNorm.</td>
+    <td>Inverse standard deviation in the RmsNorm computation (1/RMS(x)).</td>
     <td>Requirement is a 3D Tensor with shape (Bs, 1, 1).</td>
     <td>FLOAT32</td>
     <td>ND</td>
@@ -563,7 +563,9 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNorm(
 
 3. The values of `groupEp`, `epWorldSize`, `moeExpertNum`, `groupTp`, `tpWorldSize`, `expertShardType`, `sharedExpertNum`, `sharedExpertRankNum`, and `globalBS` used in the API call must be consistent across all devices and across different layers in the network, and must also be consistent with the corresponding parameters of `aclnnMoeDistributeDispatchV2`.
 
+<!-- npu="A3" id10 -->
 4. <term>Atlas A3 products</term>: In this use case, a single device contains two DIEs (also known as grains or bare dies). Therefore, "the current device" in Parameters refers to a single DIE.
+<!-- end id10 -->
 
 5. Description of the shape format in Parameters:
     - **A**: Indicates the maximum number of tokens to be distributed by the current card. The value range is as follows:

@@ -175,7 +175,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <td>epWorldSize (int64_t)</td>
     <td>Input</td>
     <td>Size of the ep communicator.</td>
-    <td><ul><li><term>Atlas A3 products</term> supports 8, 16, 32, 64, and 128.</li><li><term>Ascend 950PR&950DT products</term> supports 2, 4, 8, 16, 32, and 64.</li></ul></td>
+    <td><ul><li><term>Atlas A3 products</term> supports 8, 16, 32, 64, and 128.</li><li><term>Ascend 950PR&950DT products</term> supports 2, 4, 8, 16, 32, 64, 128, and 256.</li></ul></td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -348,6 +348,16 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
   - Ascend 950PR&950DT products: Supports AI_CPU communication.
 
   <!-- end id8 -->
+
+- epWorldSize constraints:
+
+  <!-- npu="A3" id11 -->
+  - <term>Atlas A3 products</term>: Supports 8, 16, 32, 64, and 128.
+  <!-- end id11 -->
+  <!-- npu="950" id12 -->
+  - <term>Ascend 950PR&950DT products</term>: Supports 2, 4, 8, 16, 32, 64, 128, and 256.
+
+  <!-- end id12 -->
 
 - Variables used in shape in the parameter description:
   - BSK: The number of tokens received by the current card, which is the cumulative sum of the recvCounts parameter. Value range: (0, 52428800].

@@ -146,7 +146,7 @@ aclnnStatus aclnnMoeTokenPermute(
       <td>permuteTokensOut</td>
       <td>Output</td>
       <td>Tokens expanded and sorted according to indices.</td>
-      <td><ul><li>Supports empty tensor.</li><li>Requires a tensor with two or more dimensions. The first dimension size is min(num_tokens * topK, numOutTokens).</li><li>The product of the sizes of all dimensions except the first is the same as that of tokens.</li><li>The data type is the same as tokens.</li></ul></td>
+      <td><ul><li>Supports empty tensor.</li><li>Requires a tensor with two or more dimensions. The first dimension size is determined by numOutTokens: when numOutTokens is 0, it is num_tokens * topK; when numOutTokens is greater than 0, it is min(num_tokens * topK, numOutTokens); when numOutTokens is less than 0, it is max(num_tokens * topK + numOutTokens, 0).</li><li>The product of the sizes of all dimensions except the first is the same as that of tokens.</li><li>The data type is the same as tokens.</li></ul></td>
       <td>FLOAT16, BFLOAT16, FLOAT32, INT8</td>
       <td>ND</td>
       <td>≥2</td>
@@ -342,6 +342,12 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
     return 0;
 }
 int main() {
+    // Example purpose: demonstrates completing the MoE token permute computation through the two-phase APIs
+    // aclnnMoeTokenPermuteGetWorkspaceSize and aclnnMoeTokenPermute: broadcasts tokens according to indices and
+    // sorts them by expert index. Input tokens (3 rows of tokens, each row with 4 elements) and indices (each
+    // token corresponds to 2 expert indexes, i.e., topK=2). numOutTokens=0 means no token is removed, and
+    // paddedMode is fixed to false. Output permuteTokensOut (shape [6, 4]) and sortedIndicesOut (shape [6]).
+    // After running, all elements of the two outputs are printed.
     // 1. Boilerplate code for device/stream initialization. For details, see the list of ACL APIs.
     // Set deviceId based on the actual device.
     int32_t deviceId = 0;
@@ -349,41 +355,43 @@ int main() {
     auto ret = Init(deviceId, &stream);
     // Handle the check as needed.
     CHECK_RET(ret == 0, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
-    // 2. Construct the input and output based on the API definition
-    std::vector<int64_t> xShape = {3, 4};
-    std::vector<int64_t> idxShape = {3, 2};
-    std::vector<int64_t> expandedXOutShape = {6, 4};
-    std::vector<int64_t> idxOutShape = {6};
-    void* xDeviceAddr = nullptr;
+    // 2. Construct the inputs and outputs according to the API definition.
+    std::vector<int64_t> tokensShape = {3, 4};
+    std::vector<int64_t> indicesShape = {3, 2};
+    std::vector<int64_t> permuteTokensOutShape = {6, 4};
+    std::vector<int64_t> sortedIndicesOutShape = {6};
+    void* tokensDeviceAddr = nullptr;
     void* indicesDeviceAddr = nullptr;
-    void* expandedXOutDeviceAddr = nullptr;
+    void* permuteTokensOutDeviceAddr = nullptr;
     void* sortedIndicesOutDeviceAddr = nullptr;
-    aclTensor* x = nullptr;
+    aclTensor* tokens = nullptr;
     aclTensor* indices = nullptr;
-    int64_t numTokenOut = 0;
-    bool padMode = false;
+    // numOutTokens=0 means no token is removed; paddedMode does not support true currently and is fixed to false.
+    int64_t numOutTokens = 0;
+    bool paddedMode = false;
 
-    aclTensor* expandedXOut = nullptr;
+    aclTensor* permuteTokensOut = nullptr;
     aclTensor* sortedIndicesOut = nullptr;
-    std::vector<float> xHostData = {0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.2, 0.2, 0.3, 0.3, 0.3, 0.3};
+    std::vector<float> tokensHostData = {0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.2, 0.2, 0.3, 0.3, 0.3, 0.3};
     std::vector<int> indicesHostData = {1, 2, 0, 1, 0, 2};
-    std::vector<float> expandedXOutHostData = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-    std::vector<int> sortedIndicesOutHostData = {0, 0, 0, 0, 0, 0};
-    // Create the self aclTensor.
-    ret = CreateAclTensor(xHostData, xShape, &xDeviceAddr, aclDataType::ACL_FLOAT, &x);
+    // Data buffer of the output tensors. The length is calculated from the output shape.
+    std::vector<float> permuteTokensOutHostData(GetShapeSize(permuteTokensOutShape), 0);
+    std::vector<int> sortedIndicesOutHostData(GetShapeSize(sortedIndicesOutShape), 0);
+    // Create the aclTensor corresponding to the input tokens.
+    ret = CreateAclTensor(tokensHostData, tokensShape, &tokensDeviceAddr, aclDataType::ACL_FLOAT, &tokens);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(indicesHostData, idxShape, &indicesDeviceAddr, aclDataType::ACL_INT32, &indices);
+    ret = CreateAclTensor(indicesHostData, indicesShape, &indicesDeviceAddr, aclDataType::ACL_INT32, &indices);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    // Create the out aclTensor.
-    ret = CreateAclTensor(expandedXOutHostData, expandedXOutShape, &expandedXOutDeviceAddr, aclDataType::ACL_FLOAT, &expandedXOut);
+    // Create the aclTensor corresponding to the outputs permuteTokensOut and sortedIndicesOut.
+    ret = CreateAclTensor(permuteTokensOutHostData, permuteTokensOutShape, &permuteTokensOutDeviceAddr, aclDataType::ACL_FLOAT, &permuteTokensOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(sortedIndicesOutHostData, idxOutShape, &sortedIndicesOutDeviceAddr, aclDataType::ACL_INT32, &sortedIndicesOut);
+    ret = CreateAclTensor(sortedIndicesOutHostData, sortedIndicesOutShape, &sortedIndicesOutDeviceAddr, aclDataType::ACL_INT32, &sortedIndicesOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     // 3. Call the CANN operator library API. Change it to the specific API.
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor;
     // Call the first-phase API of aclnnMoeTokenPermute.
-    ret = aclnnMoeTokenPermuteGetWorkspaceSize(x, indices, numTokenOut, padMode, expandedXOut,
+    ret = aclnnMoeTokenPermuteGetWorkspaceSize(tokens, indices, numOutTokens, paddedMode, permuteTokensOut,
                                                sortedIndicesOut, &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnMoeTokenPermuteGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
     // Allocate device memory based on the workspaceSize computed by the first-phase API.
@@ -399,15 +407,15 @@ int main() {
     ret = aclrtSynchronizeStream(stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
     // 5. Obtain the output value. Copy the result from device memory to the host. Modify the code based on the specific API definition.
-    auto expandedXSize = GetShapeSize(expandedXOutShape);
-    std::vector<float> expandedXData(expandedXSize, 0);
-    ret = aclrtMemcpy(expandedXData.data(), expandedXData.size() * sizeof(expandedXData[0]), expandedXOutDeviceAddr, expandedXSize * sizeof(float),
+    auto permuteTokensSize = GetShapeSize(permuteTokensOutShape);
+    std::vector<float> permuteTokensData(permuteTokensSize, 0);
+    ret = aclrtMemcpy(permuteTokensData.data(), permuteTokensData.size() * sizeof(permuteTokensData[0]), permuteTokensOutDeviceAddr, permuteTokensSize * sizeof(float),
                       ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
-    for (int64_t i = 0; i < expandedXSize; i++) {
-        LOG_PRINT("expandedXData[%ld] is: %f\n", i, expandedXData[i]);
+    for (int64_t i = 0; i < permuteTokensSize; i++) {
+        LOG_PRINT("permuteTokensData[%ld] is: %f\n", i, permuteTokensData[i]);
     }
-    auto sortedIndicesSize = GetShapeSize(idxOutShape);
+    auto sortedIndicesSize = GetShapeSize(sortedIndicesOutShape);
     std::vector<int> sortedIndicesData(sortedIndicesSize, 0);
     ret = aclrtMemcpy(sortedIndicesData.data(), sortedIndicesData.size() * sizeof(sortedIndicesData[0]), sortedIndicesOutDeviceAddr, sortedIndicesSize * sizeof(int32_t),
                       ACL_MEMCPY_DEVICE_TO_HOST);
@@ -416,15 +424,15 @@ int main() {
         LOG_PRINT("sortedIndicesData[%ld] is: %d\n", i, sortedIndicesData[i]);
     }
     // 6. Release the aclTensor and aclScalar. Modify the code based on the specific API definition.
-    aclDestroyTensor(x);
+    aclDestroyTensor(tokens);
     aclDestroyTensor(indices);
-    aclDestroyTensor(expandedXOut);
+    aclDestroyTensor(permuteTokensOut);
     aclDestroyTensor(sortedIndicesOut);
 
     // 7. Release device resources. Modify them according to the specific API definition.
-    aclrtFree(xDeviceAddr);
+    aclrtFree(tokensDeviceAddr);
     aclrtFree(indicesDeviceAddr);
-    aclrtFree(expandedXOutDeviceAddr);
+    aclrtFree(permuteTokensOutDeviceAddr);
     aclrtFree(sortedIndicesOutDeviceAddr);
     if (workspaceSize > 0) {
       aclrtFree(workspaceAddr);

@@ -25,13 +25,13 @@
 
 ## Function
 
-- Description: `pool_key_indexer` packs multiple consecutive tokens into one pool, computes attention relevance scores and selects top-k positions on a per-pool basis, reducing indexing overhead while retaining the sparse attention advantage. This operator applies to sparse index selection in key pool-based sparse attention use cases. It supports FLOAT16 and BFLOAT16 floating-point inputs, and supports FLOAT8_E4M3FN quantized inputs with dequantization coefficients (FP8 per-token-head or mxFP8 quantization mode).
+- Description: `aclnnPoolKeyIndexer` packs multiple consecutive tokens into one pool, computes attention relevance scores and selects top-k positions on a per-pool basis, reducing indexing overhead while retaining the sparse attention advantage. This operator applies to sparse index selection in key pool-based sparse attention use cases. It supports FLOAT16 and BFLOAT16 floating-point inputs, and supports FLOAT8_E4M3FN quantized inputs with dequantization coefficients (FP8 per-token-head or mxFP8 quantization mode) and INT8 quantized inputs.
 
 - Formula:
 
   The complete computation flow consists of three parts: input dequantization, score computation and selection, and index expansion and appending.
 
-  **Input dequantization (quantization scenario only, quantMode is 0 or 1):**
+  **Input dequantization (quantization scenario only, quantMode is 0, 1, or 2):**
 
   When quantMode is -1 (no quantization), the original input is used directly:
 
@@ -39,7 +39,7 @@
   Q = query,\quad K_{pool} = poolKey
   $$
 
-  When quantMode is 0 or 1 (quantization), the FLOAT8_E4M3FN input is first dequantized with the dequantization coefficient:
+  When quantMode is 0, 1, or 2 (quantization), the quantized input is first dequantized with the dequantization coefficient:
 
   $$
   Q = \text{Dequant}(query, q\_descale)
@@ -49,7 +49,7 @@
   K_{pool} = \text{Dequant}(poolKey, k\_descale)
   $$
 
-  Here, quantMode 0 indicates the FP8 per-token-head quantization mode, and the dequantization coefficient is of the FLOAT type; quantMode 1 indicates the mxFP8 quantization mode, and the dequantization coefficient is of the FLOAT8_E8M0 type.
+  Here, quantMode 0 indicates the FP8 per-token-head quantization mode, and the dequantization coefficient is of the FLOAT type; quantMode 1 indicates the mxFP8 quantization mode, and the dequantization coefficient is of the FLOAT8_E8M0 type; quantMode 2 indicates the int8 quantization mode, query and poolKey are of the INT8 type, and the dequantization coefficient is of the FLOAT16 type (q_descale is per-token-head granularity, and k_descale is per-token granularity, both symmetric quantization scales).
 
   **Score computation and selection:**
 
@@ -87,7 +87,7 @@
   SparseIndices = \text{Append}(\text{Expand}(TopK\_pool, PoolIndices))
   $$
 
-  where $\text{Expand}$ expands the selected pool indices into original token indices through $PoolIndices$, and $\text{Append}$ appends the valid tail tokens of incomplete pools to prevent omission of tail tokens in short sequences (expansion first, then appending). The number of valid tail tokens is specified by poolTailK.
+  where $\text{Expand}$ expands the selected pool indices into original token indices through $PoolIndices$, and $\text{Append}$ appends the valid tail tokens of incomplete pools to prevent omission of tail tokens in short sequences (expansion first, then appending). The number of valid tail tokens is specified by poolTailK. The incomplete tail pool is not included in $poolKey$; $poolKey$ contains only complete pools, and the indices of the tail tokens are the $poolTailK$ consecutive original token indices starting from (number of complete pools) $\times pool\_size$.
 
   **Output:**
 
@@ -191,14 +191,15 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>query (aclTensor*)</td>
       <td>Input</td>
       <td>Input Q in the formula.</td>
-      <td>Empty tensors are not supported.</td>
-      <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN</td>
-      <td>ND</td>
       <td>          <ul>
+                <li>Empty tensors are not supported.</li>
                 <li>If layoutQueryOptional is BSND, the shape is (B,S1,N1,D).</li>
                 <li>If layoutQueryOptional is TND, the shape is (T1,N1,D).</li>
           </ul>
       </td>
+      <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, INT8</td>
+      <td>ND</td>
+      <td>3-4</td>
       <td>√</td>
     </tr>
     <tr>
@@ -215,9 +216,9 @@ aclnnStatus aclnnPoolKeyIndexer(
                 <li>If layoutKeyOptional is TND, the shape is (T2, N2, D).</li>
           </ul>
       </td>
-      <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN</td>
+      <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, INT8</td>
       <td>ND</td>
-      <td>2-5</td>
+      <td>3-4</td>
       <td>Supports non-contiguous axis 0 (PA_BBND layout only, used with the keyStride0 attribute; BSND/TND layouts require contiguous input)</td>
     </tr>
     <tr>
@@ -228,6 +229,7 @@ aclnnStatus aclnnPoolKeyIndexer(
                 <li>Empty tensors are not supported.</li>
                 <li>If layoutQueryOptional is BSND, the shape is (B,S1,N1).</li>
                 <li>If layoutQueryOptional is TND, the shape is (T1,N1).</li>
+                <li>When quantMode is 2 (int8 quantization), only FLOAT16 is supported.</li>
           </ul>
       </td>
       <td>FLOAT16, BFLOAT16</td>
@@ -242,6 +244,8 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>          <ul>
                 <li>Empty tensors are not supported.</li>
                 <li>Value range: [0, pool_size-1]. 0 indicates no valid tail tokens.</li>
+                <li>The incomplete tail pool is not included in poolKey, and poolKey contains only complete pools. The total number of valid tokens in each Batch = number of complete pools * pool_size + poolTailK. The caller must ensure that the number of valid tokens in the downstream original KV is consistent with this value.</li>
+                <li>The number of elements must equal B.</li>
                 <li>The shape is (B,).</li>
           </ul>
       </td>
@@ -255,7 +259,7 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>Input</td>
       <td>Number of valid tokens of the query in each batch.</td>
       <td>          <ul>
-                <li>Optional input. If seqlen is not specified, pass a null pointer to indicate that the value is the same as S in the query shape.</li>
+                <li>Optional input. If seqlen is not specified, pass a null pointer to indicate that the value is the same as S in the query shape. When layoutQueryOptional is BSND (including the PageAttention use case where layoutKeyOptional is PA_BBND and query is organized as BSND), this input must be a null pointer.</li>
                 <li>Empty tensors are not supported.</li>
                 <li>In this input, the number of valid tokens in each batch must not exceed the size of dimension S of query and must not be less than 0. A one-dimensional tensor of length B is supported.</li>
                 <li>When layoutQueryOptional is TND, this input is mandatory. The number of elements in this input is used as the value of B. The value of each element indicates the total number of tokens in the current batch and all preceding batches, that is, a prefix sum. Therefore, the value of each element must be greater than or equal to that of the preceding element.</li>
@@ -272,7 +276,7 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>Input</td>
       <td>Number of valid Key tokens in each Batch.</td>
       <td>          <ul>
-                <li>Optional input. If seqlen is not specified, a null pointer can be passed in, indicating that the value is the same as the length of S in the shape of poolKey.</li>
+                <li>Optional input. If seqlen is not specified, a null pointer can be passed in, indicating that the value is the same as the length of S in the shape of poolKey. When layoutKeyOptional is BSND, this input must be a null pointer.</li>
                 <li>Empty tensors are not supported.</li>
                 <li>The number of valid pools of each Batch in this parameter must not exceed the dimension S of poolKey (BSND/TND) or the total number of pools of blockSize (PA_BBND), and must not be less than 0. A one-dimensional tensor of length B is supported.</li>
                 <li>This parameter is mandatory when layoutKeyOptional is TND or PA_BBND. If layoutKeyOptional is TND, the value of each element in this parameter indicates the total number of tokens of the current batch and all preceding batches, that is, the prefix sum. Therefore, the value of an element must be greater than or equal to that of its preceding element. If layoutKeyOptional is PA_BBND, the value of each element in this parameter indicates the number of pools of the current batch (that is, the number of pools obtained by dividing the number of valid tokens of the batch by pool_size and rounding down, not in prefix-sum form).</li>
@@ -307,12 +311,14 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>          <ul>
                 <li>Optional input. In non-quantization scenarios (quantMode is -1), a null pointer can be passed.</li>
                 <li>Empty tensors are not supported.</li>
-                <li>Required in quantization scenarios. The data type is determined by quantMode: FLOAT when quantMode is 0 (FP8 per-token-head quantization), and FLOAT8_E8M0 when quantMode is 1 (mxFP8 quantization).</li>
+                <li>Required in quantization scenarios. The data type is determined by quantMode: FLOAT when quantMode is 0 (FP8 per-token-head quantization), FLOAT8_E8M0 when quantMode is 1 (mxFP8 quantization), and FLOAT16 when quantMode is 2.</li>
                 <li>When quantMode is 0: the shape is (B,S1,N1) when layoutQueryOptional is BSND, and (T1,N1) when layoutQueryOptional is TND.</li>
                 <li>When quantMode is 1 (mxFP8, every 32 elements along the D dimension share one E8M0 scale): the shape is (B,S1,N1,D/64,2) when layoutQueryOptional is BSND, and (T1,N1,D/64,2) when layoutQueryOptional is TND.</li>
+                <li>When quantMode is 2 (int8): the shape is (B,S1,N1) when layoutQueryOptional is BSND, and (T1,N1) when layoutQueryOptional is TND, with each dimension consistent with the corresponding dimension of query.</li>
+                <li>When quantMode is 2, element values must be positive (symmetric quantization scale).</li>
           </ul>
       </td>
-      <td>FLOAT, FLOAT8_E8M0</td>
+      <td>FLOAT, FLOAT8_E8M0, FLOAT16</td>
       <td>ND</td>
       <td>2-5</td>
       <td>√</td>
@@ -324,12 +330,14 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>          <ul>
                 <li>Optional input. For the non-quantized field (quantMode is -1), a null pointer can be passed in.</li>
                 <li>Empty tensors are not supported.</li>
-                <li>Mandatory in the quantization scenario. The data type is determined by quantMode: FLOAT when quantMode is 0 (FP8 per-token-head quantization), and FLOAT8_E8M0 when quantMode is 1 (mxFP8 quantization).</li>
+                <li>Mandatory in the quantization scenario. The data type is determined by quantMode: FLOAT when quantMode is 0 (FP8 per-token-head quantization), FLOAT8_E8M0 when quantMode is 1 (mxFP8 quantization), and FLOAT16 when quantMode is 2.</li>
                 <li>When quantMode is 0: if layoutKeyOptional is BSND, the shape is (B,S2,N2); if layoutKeyOptional is TND, the shape is (T2,N2); if layoutKeyOptional is PA_BBND, the shape is (block_num, block_size, N2).</li>
                 <li>When quantMode is 1 (mxFP8): if layoutKeyOptional is BSND, the shape is (B,S2,N2,D/64,2); if layoutKeyOptional is TND, the shape is (T2,N2,D/64,2); if layoutKeyOptional is PA_BBND, the shape is (block_num, block_size, N2, D/64,2).</li>
+                <li>When quantMode is 2 (int8): the shape is poolKey without the D axis, that is, (B,S2,N2) when layoutKeyOptional is BSND, (T2,N2) when layoutKeyOptional is TND, and (block_num, block_size, N2) when layoutKeyOptional is PA_BBND, with each dimension consistent with the corresponding dimension of poolKey.</li>
+                <li>When quantMode is 2, element values must be positive (symmetric quantization scale).</li>
           </ul>
       </td>
-      <td>FLOAT, FLOAT8_E8M0</td>
+      <td>FLOAT, FLOAT8_E8M0, FLOAT16</td>
       <td>ND</td>
       <td>2-5</td>
       <td>Supports non-contiguous axis 0 (only for the PA_BBND layout in the quantization scenario; the kDescaleStride0 attribute is required; the BSND/TND layout requires contiguous inputs).</td>
@@ -384,11 +392,11 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>-</td>
       <td>-</td>
       <td>-</td>
-      <td>maskMode (int64_t)</td>
+      <td>-</td>
     </tr>
     <tr>
+      <td>maskMode (int64_t)</td>
       <td>Input</td>
-      <td>Indicates the mask mode.</td>
       <td>Indicates the mask mode.</td>
       <td>          <ul>
                 <li>When maskMode is 0, the mask mode is defaultMask.</li>
@@ -408,6 +416,7 @@ aclnnStatus aclnnPoolKeyIndexer(
                 <li>If quantMode is -1, no quantization is performed.</li>
                 <li>If quantMode is 0, the FP8 per-token-head quantization mode is used, and the dequantization coefficient is FLOAT.</li>
                 <li>If quantMode is 1, the mxFP8 quantization mode is used, and the dequantization coefficient is FLOAT8_E8M0.</li>
+                <li>If quantMode is 2, the int8 quantization mode is used, query and poolKey are INT8, and the dequantization coefficients qDescaleOptional and kDescaleOptional are FLOAT16 (q is per-token-head granularity, and k is per-token granularity).</li>
           </ul>
       </td>
       <td>-</td>
@@ -449,9 +458,9 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>Input</td>
       <td>Stride of axis 0 of kDescaleOptional (element unit), used for addressing kDescaleOptional with non-contiguous axis 0 when layoutKeyOptional is PA_BBND. Optional attribute. The recommended value is -1.</td>
       <td>          <ul>
-                <li>Valid only in quantization scenarios (quantMode is 0 or 1).</li>
+                <li>Valid only in quantization scenarios (quantMode is 0, 1, or 2).</li>
                 <li>-1 indicates unspecified, and the stride is derived from the shape as a contiguous input.</li>
-                <li>If specified, the value must be no less than the contiguous stride: block_size * N2 when quantMode is 0, and block_size * N2 * (D / 32) when quantMode is 1.</li>
+                <li>If specified, the value must be no less than the contiguous stride: block_size * N2 when quantMode is 0, block_size * N2 * (D / 32) when quantMode is 1, and block_size * N2 when quantMode is 2 (FLOAT16 scale, in element units).</li>
                 <li>An error is reported if the specified value conflicts with the actual runtime stride of kDescaleOptional.</li>
           </ul>
       </td>
@@ -466,6 +475,8 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>The SparseIndices output in the formula, which is the flattened sparse token index.</td>
       <td>          <ul>
                 <li>Empty tensors are not supported.</li>
+                <li>Elements are original KV token indices (batch-local), with a valid range of [0, number of complete pools * pool_size + poolTailK), where the number of complete pools is the size of the S2 (BSND)/T2 (TND) dimension of poolKey or the corresponding element of actualSeqLengthsKeyOptional (PA_BBND). Indices do not point into poolKey, and the poolTailK tail tokens are fetched by the downstream from the original KV based on the indices.</li>
+                <li>Positions for which there is no tail token (poolTailK is 0) or tail tokens that are invisible due to causal visibility are filled with -1.</li>
                 <li>If layoutQueryOptional is BSND, the output shape is (B, S1, topk + pool_size - 1).</li>
                 <li>If layoutQueryOptional is TND, the output shape is (T1, topk + pool_size - 1).</li>
           </ul>
@@ -607,7 +618,9 @@ aclnnStatus aclnnPoolKeyIndexer(
   - Invalid data padded on S1 or S2 of query or poolKey is not supported.
   - The last dimension of output sparseIndicesOut is topk + pool_size - 1, and the last dimension of output sparseValuesOut is topk // pool_size.
   - Dimension consistency constraint: Each dimension of weights and qDescaleOptional (B, S1, and N1 for BSND; T1 and N1 for TND) must be consistent with the corresponding dimension of query; each dimension of kDescaleOptional must be consistent with the corresponding dimension of poolKey (blockNum, blockSize, and N2 must be consistent with poolKey for PA_BBND); the number of elements in poolTailK must equal B; the number of elements in actualSeqLengthsKeyOptional must equal B.
+  - actualSeqLengths null pointer constraint: When both layoutQueryOptional and layoutKeyOptional are BSND (non-PageAttention use case), actualSeqLengthsQueryOptional and actualSeqLengthsKeyOptional must be null pointers; in the PageAttention use case where layoutKeyOptional is PA_BBND and query is BSND, actualSeqLengthsQueryOptional must be a null pointer.
   - Prefix sum constraint: When layoutQueryOptional is TND, the value of the last element in the prefix sum of actualSeqLengthsQueryOptional must equal the T1 of query; when layoutKeyOptional is TND, the value of the last element in the prefix sum of actualSeqLengthsKeyOptional must equal the T2 of poolKey.
+  - Index valid range constraint: Valid indices in sparseIndicesOut are original KV token indices (batch-local), ranging in [0, number of complete pools * pool_size + poolTailK); poolKey contains only complete pools, and the poolTailK tokens of the incomplete tail pool are not in poolKey. They are fetched by the downstream from the original KV based on the indices, and the caller must ensure that the number of valid tokens per Batch in the original KV is consistent with this upper bound. Invalid positions are filled with -1.
   - Output dimension constraint: The B and S1 (or T1) dimensions of sparseIndicesOut and sparseValuesOut must be consistent with the corresponding dimensions of query.
 - Input attribute restrictions:
   - topk must satisfy topk % pool_size == 0. pool_size supports [1, 128]. topk supports [1, 2048], as well as 3072, 4096, 5120, 6144, 7168, and 8192.
@@ -616,12 +629,12 @@ aclnnStatus aclnnPoolKeyIndexer(
   - When layoutKeyOptional is PA_BBND and kDescaleOptional is a non-contiguous input on axis 0 (quantization scenario), pass the actual stride(0) of kDescaleOptional to kDescaleStride0 (in element units, and not less than the contiguous stride: block_size * N2 when quantMode is 0, and block_size * N2 * (D / 32) when quantMode is 1); kDescaleStride0 of -1 indicates unspecified, and the stride is derived as for a contiguous input; if the specified value of kDescaleStride0 conflicts with the actual runtime stride of kDescaleOptional, an error is reported.
 - Input data type restrictions:
   - The data types of query and poolKey must be the same.
-  - In the non-quantization scenario (quantMode is -1), the data type of weights must be the same as those of query and poolKey; in the quantization scenario (quantMode is 0 or 1), weights is FLOAT16 or BFLOAT16.
+  - In the non-quantization scenario (quantMode is -1), the data type of weights must be the same as those of query and poolKey; in the quantization scenario (quantMode is 0 or 1), weights is FLOAT16 or BFLOAT16; in the int8 quantization scenario (quantMode is 2), only FLOAT16 is supported for weights.
   <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT products</term>: supports the FLOAT8_E4M3FN (query and poolKey) data type, and supports the quantization scenario (the dequantization coefficient is FLOAT when quantMode is 0, and FLOAT8_E8M0 when quantMode is 1).
+  - <term>Ascend 950PR&950DT products</term>: supports the FLOAT8_E4M3FN (query and poolKey) data type, and supports the quantization scenario (the dequantization coefficient is FLOAT when quantMode is 0, and FLOAT8_E8M0 when quantMode is 1); supports the INT8 quantization scenario (when quantMode is 2, query and poolKey are INT8, and the dequantization coefficient is FLOAT16).
   <!-- end id8 -->
   <!-- npu="A3,910b" id7 -->
-  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: do not support the FLOAT8_E4M3FN and FLOAT8_E8M0 data types, or the quantization scenario.
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: do not support the FLOAT8_E4M3FN and FLOAT8_E8M0 data types, or the FP8 quantization scenario (quantMode is 0 or 1); support the INT8 quantization scenario (when quantMode is 2, query and poolKey are INT8, and weights and the dequantization coefficient are FLOAT16).
   <!-- end id7 -->
 - Input data layout restrictions:
   - The data layouts of query and poolKey (layoutQueryOptional and layoutKeyOptional) must be the same, except in the PageAttention use case (when layoutKeyOptional is PA_BBND).

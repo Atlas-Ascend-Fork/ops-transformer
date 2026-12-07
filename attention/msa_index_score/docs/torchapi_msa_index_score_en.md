@@ -46,7 +46,7 @@ $$
 
 `return_choice=1` does not return `sparse_values`. When `validBlocks=0`, every slot is $-1$ and $-\infty$.
 
-- Computation: load visible $K$ by `layout_key`, compute $QK^{T}$, apply rightDownCausal when `sparse_mode=3`, Maxpool over 128-token blocks, then add `local_mask`. When `return_choice` is 1 or 2, select the TopK set above and place tail-segment indices after the prefix indices.
+- Computation: load visible $K$ by `layout_key`, compute $QK^{T}$, apply rightDownCausal when `sparse_mode=3`, Maxpool over 128-token blocks, then build `local_mask` from `start_loc`, `init_blocks` and `local_blocks` and write a high score to the forced blocks to produce `score`. When `return_choice` is 1 or 2, select the TopK set above and place tail-segment indices after the prefix indices; the tail segment is the valid column count modulo 1024.
 - `layout_key` is `TND`, `BSND`, `BNSD`, `BBND`, or `BNBD`. BSND / BNSD omit `block_table` and pass the `[B+1]` key prefix sum.
 
 ## Function Prototype
@@ -124,8 +124,15 @@ cann_ops_transformer.msa_index_score(
     <td>query_scale</td>
     <td>Optional</td>
     <td>Independent MXFP4 Q group32 scales; None for other dtypes</td>
-    <td>float8_e8m0fnu</td>
-    <td>-</td>
+    <td>float8_e8m0fnu / uint8 (E8M0 encoded)</td>
+    <td>Same prefix as Q, last dim D/32</td>
+  </tr>
+  <tr>
+    <td>key_scale</td>
+    <td>Optional</td>
+    <td>Independent MXFP4 K group32 scales; not passed for native float</td>
+    <td>float32 / float8_e8m0fnu / uint8 (E8M0 encoded)</td>
+    <td>MXFP4: same prefix as K, last dim D/32</td>
   </tr>
   <tr>
     <td>atten_mask</td>
@@ -176,27 +183,48 @@ cann_ops_transformer.msa_index_score(
     <td>int</td>
     <td>-</td>
   </tr>
+  <tr>
+    <td>compress_factor</td>
+    <td>optional</td>
+    <td>Key compression factor, default 1. Currently only 1 is supported</td>
+    <td>int</td>
+    <td>-</td>
+  </tr>
 </tbody>
 </table>
 
-<!-- npu="950" id8 -->
+<!-- npu="A3,910b" id8 -->
 - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
     - query and key: BFLOAT16 and FLOAT16 are supported.
 <!-- end id8 -->
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT products</term>:
     - query and key: In addition to fp16/bf16, fp8_e4m3fn / fp8_e5m2 are supported.
+- Prototype reserved but currently rejected: float16 score/values on A2/A3, int8 query + int8 key, float16 output for bf16/fp16, and float8_e4m3fn query paired with float4_e2m1 key.
 <!-- end id7 -->
 
 ## Constraints
 
 - For FLOAT16 or BFLOAT16 inputs, query and key must have the same D, which must be a multiple of 16 in [16, 128]. N2 must be 1.
 
+- `actual_seq_qlen` and `actual_seq_klen` may be on the CPU or on the query NPU. CPU lengths are copied to the device, and the current NPU stream is synchronized before returning. This path does not support external streams or NPU graph capture. Other supplied tensors must be on the query NPU.
+
+- `query` is fixed to TND with a logical block length of 128. For BSND / BNSD, $S2$ is a fixed-size slot, `actual_seq_klen[b+1] - actual_seq_klen[b]` must not exceed $S2$, and `block_table` is not passed.
+- `q_len` / `kv_len` may be 0. The score for an empty KV is `-inf`.
+- `return_choice` defaults to 0 and returns `score`. When it is 1, `(sparse_indices, sparse_count)` is returned; when it is 2, `(sparse_indices, sparse_values, sparse_count)` is returned. `sparse_count` is the number of block indices greater than or equal to 0 in that row. `topk` defaults to 16 and ranges from 1 to 128. TopK output is supported when `pool_block_size=128`. Ascend 950PR&950DT products support fp16, bf16, fp8 and MXFP4; Atlas A2/A3 products support only fp16 and bf16.
+
+## Deterministic Computation
+
+Deterministic computation is supported by default.
+
 ## Output
 
-- `return_choice=0`: `[N1, T1, RoundUp(MB,16)]` float32 score.
-- `return_choice=1`: `[N1, T1, topk]` int32 indices and `[N1, T1]` int32 `sparse_count`. Slots past the valid count are -1.
-- `return_choice=2`: indices, float32 values of the same shape, and `sparse_count`. Invalid values are $-\infty$. `sparse_count[h,t]` is the number of indices in that row that are greater than or equal to 0.
+| Return Value | dtype | shape |
+| --- | --- | --- |
+| score (`return_choice=0`) | float32 | `[N1, T1, RoundUp(maxBlockNumPerSeq, 16)]` |
+| sparse_indices (`return_choice=1` or `2`) | int32 | `[N1, T1, topk]` |
+| sparse_values (`return_choice=2`) | float32 | `[N1, T1, topk]` |
+| sparse_count (`return_choice=1` or `2`) | int32 | `[N1, T1]` |
 
 ## Example
 
@@ -237,8 +265,21 @@ score_tnd = cann_ops_transformer.msa_index_score(
     layout_key="TND")
 ```
 
-`actual_seq_qlen` and `actual_seq_klen` may be on CPU or the query NPU; CPU lengths are copied to the device, and the current NPU stream is synchronized before returning; this path does not support external streams or NPU graph capture. Other supplied tensors must be on the query NPU.
+- BSND (`actual_seq_klen` is the `[B+1]` prefix sum, `block_table` not passed. For BNSD, use `[B, N2, S2, D]` as key):
+
+```python
+S2 = 256
+key_bsnd = torch.randn(B, S2, N2, D, dtype=torch.float16).npu()
+actual_seq_klen_bsnd = torch.tensor([0, S2], dtype=torch.int32).npu()
+score_bsnd = cann_ops_transformer.msa_index_score(
+    query, key_bsnd, start_loc,
+    atten_mask=atten_mask,
+    actual_seq_qlen=actual_seq_qlen, actual_seq_klen=actual_seq_klen_bsnd,
+    layout_key="BSND")
+```
 
 ### MXFP4 (A4C4)
 
 Ascend 950 supports matching `float4_e2m1fn_x2` Q/K, logical D=64 or 128, and N2=1. Torch stores two FP4 values per element, so the tensor last dimension is D/2. Independent `float8_e8m0fnu` Q/K scales use the same outer dimensions and last dimension D/32; scale each group before the dot product.
+
+Q, K, `query_scale` and `key_scale` may also be passed as `torch.uint8`; each tensor uses the shapes above. Each Q/K byte stores two E2M1 values; each scale byte stores one E8M0 encoding.

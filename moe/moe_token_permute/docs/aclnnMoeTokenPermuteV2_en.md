@@ -66,7 +66,7 @@ aclnnStatus aclnnMoeTokenPermuteV2(
 | `numOutTokens` | Input | Number of valid output tokens. | `0` indicates that no tokens are deleted; a value greater than 0 retains the first `numOutTokens` tokens after sorting; a value less than 0 is processed as a negative slice index. | - | - | - |
 | `paddedMode` | Input | Whether to use padding mode. | `true` is currently not supported; it is recommended to set the value to `false`. | - | - | - |
 | `quantMode` | Input | Quantization mode. | `-1` indicates non-quantization; `2` indicates MXFP8 E5M2; `3` indicates MXFP8 E4M3FN; `9` indicates MXFP4 E2M1. Quantization parameters are silently ignored on platforms other than Ascend 950PR&950DT products. | - | - | - |
-| `permuteTokensOut` | Output | Tokens extended and sorted based on `indices`. | The data type is the same as `tokens` in non-quantized mode; when `quantMode=2/3/9`, the data types are FLOAT8_E5M2, FLOAT8_E4M3FN, and FLOAT4_E2M1, respectively. | FLOAT16, BFLOAT16, FLOAT32, INT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1 | ND | ≥2 |
+| `permuteTokensOut` | Output | Tokens extended and sorted based on `indices`. | The data type is the same as `tokens` in non-quantized mode; when `quantMode=2/3/9`, the data types are FLOAT8_E5M2, FLOAT8_E4M3FN, and FLOAT4_E2M1, respectively. | FLOAT16, BFLOAT16, FLOAT32, INT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1 | ND | 2 |
 | `sortedIndicesOut` | Output | Mapping between `permuteTokensOut` and `tokens`. | 1D tensor with the shape `[indices.numel()]`. | INT32 | ND | 1 |
 | `expandedScaleOut` | Output | Per-token block scale after quantization. | A valid output must be provided in quantization use cases; in non-quantization use cases, an empty tensor with the shape `[0]` and dtype FLOAT32 can be passed. | FLOAT8_E8M0, FLOAT32 | ND | 1, 2, or 3 |
 | `workspaceSize` | Output | Returns the workspace size to be applied on the Device side. | - | - | - | - |
@@ -97,6 +97,8 @@ The output shapes of each mode are as follows:
 | `9` | `[M, H / 2]` | `[flatten_size]` | `[M, CeilDiv(H, 64), 2]` |
 
 Where:
+
+The two logical elements of `FLOAT4_E2M1` are packed and stored in one byte, and the hidden dimension of the output shape remains `H`.
 
 ```text
 CeilDiv(a, b) = (a + b - 1) // b
@@ -194,44 +196,55 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
 }
 
 int main() {
+    // Example purpose: demonstrates the MoE token permute computation through the two-phase APIs
+    // aclnnMoeTokenPermuteV2GetWorkspaceSize and aclnnMoeTokenPermuteV2. The input tokens (3 rows of tokens,
+    // each with 4 elements) and indices (each token corresponds to 2 expert indices, i.e., topK=2);
+    // quantMode=-1 indicates a non-quantized use case, and the outputs are permuteTokensOut (shape
+    // [6, 4]) and sortedIndicesOut (shape [6]); expandedScaleOut is set to an empty tensor with shape [0].
     int32_t deviceId = 0;
     aclrtStream stream;
     auto ret = Init(deviceId, &stream);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    std::vector<int64_t> xShape = {3, 4};
+    // Construct the shapes of the inputs and outputs, which must be consistent with the API parameter definitions.
+    std::vector<int64_t> tokensShape = {3, 4};
     std::vector<int64_t> indicesShape = {3, 2};
-    std::vector<int64_t> expandedXOutShape = {6, 4};
+    std::vector<int64_t> permuteTokensOutShape = {6, 4};
     std::vector<int64_t> sortedIndicesOutShape = {6};
     std::vector<int64_t> expandedScaleOutShape = {0};
 
-    void* xDeviceAddr = nullptr;
+    void* tokensDeviceAddr = nullptr;
     void* indicesDeviceAddr = nullptr;
-    void* expandedXOutDeviceAddr = nullptr;
+    void* permuteTokensOutDeviceAddr = nullptr;
     void* sortedIndicesOutDeviceAddr = nullptr;
     void* expandedScaleOutDeviceAddr = nullptr;
-    aclTensor* x = nullptr;
+    aclTensor* tokens = nullptr;
     aclTensor* indices = nullptr;
-    aclTensor* expandedXOut = nullptr;
+    aclTensor* permuteTokensOut = nullptr;
     aclTensor* sortedIndicesOut = nullptr;
     aclTensor* expandedScaleOut = nullptr;
 
-    std::vector<float> xHostData = {
+    // Construct the data of the input tokens and indices.
+    std::vector<float> tokensHostData = {
         0.1, 0.1, 0.1, 0.1,
         0.2, 0.2, 0.2, 0.2,
         0.3, 0.3, 0.3, 0.3
     };
     std::vector<int32_t> indicesHostData = {1, 2, 0, 1, 0, 2};
-    std::vector<float> expandedXOutHostData(24, 0);
-    std::vector<int32_t> sortedIndicesOutHostData(6, 0);
+    // Data buffer of the output tensors, whose length is calculated from the output shapes.
+    std::vector<float> permuteTokensOutHostData(GetShapeSize(permuteTokensOutShape), 0);
+    std::vector<int32_t> sortedIndicesOutHostData(GetShapeSize(sortedIndicesOutShape), 0);
     std::vector<float> expandedScaleOutHostData;
 
-    ret = CreateAclTensor(xHostData, xShape, &xDeviceAddr, ACL_FLOAT, &x);
+    // Create the aclTensor objects corresponding to the input tokens and indices.
+    ret = CreateAclTensor(tokensHostData, tokensShape, &tokensDeviceAddr, ACL_FLOAT, &tokens);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(indicesHostData, indicesShape, &indicesDeviceAddr, ACL_INT32, &indices);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(expandedXOutHostData, expandedXOutShape, &expandedXOutDeviceAddr,
-                          ACL_FLOAT, &expandedXOut);
+    // Create the aclTensor objects corresponding to the outputs permuteTokensOut and sortedIndicesOut;
+    // in the non-quantized use case, an empty tensor with shape [0] is passed for expandedScaleOut.
+    ret = CreateAclTensor(permuteTokensOutHostData, permuteTokensOutShape, &permuteTokensOutDeviceAddr,
+                          ACL_FLOAT, &permuteTokensOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(sortedIndicesOutHostData, sortedIndicesOutShape, &sortedIndicesOutDeviceAddr,
                           ACL_INT32, &sortedIndicesOut);
@@ -240,17 +253,21 @@ int main() {
                           ACL_FLOAT, &expandedScaleOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
+    // numOutTokens=0 indicates that no tokens are deleted; paddedMode does not support true and is fixed to false;
+    // quantMode=-1 indicates non-quantization.
     int64_t numOutTokens = 0;
     bool paddedMode = false;
     int64_t quantMode = -1;
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
+    // Call the first-phase API to obtain the workspace size and the executor.
     ret = aclnnMoeTokenPermuteV2GetWorkspaceSize(
-        x, indices, numOutTokens, paddedMode, quantMode, expandedXOut, sortedIndicesOut, expandedScaleOut,
+        tokens, indices, numOutTokens, paddedMode, quantMode, permuteTokensOut, sortedIndicesOut, expandedScaleOut,
         &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS,
               LOG_PRINT("aclnnMoeTokenPermuteV2GetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
 
+    // Request device memory based on workspaceSize calculated by the first-phase API.
     void* workspaceAddr = nullptr;
     if (workspaceSize > 0) {
         ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
@@ -262,24 +279,27 @@ int main() {
     ret = aclrtSynchronizeStream(stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
-    std::vector<float> expandedXData(24, 0);
-    ret = aclrtMemcpy(expandedXData.data(), expandedXData.size() * sizeof(float), expandedXOutDeviceAddr,
-                      expandedXData.size() * sizeof(float), ACL_MEMCPY_DEVICE_TO_HOST);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy expandedXOut failed. ERROR: %d\n", ret); return ret);
-    std::vector<int32_t> sortedIndicesData(6, 0);
+    // Copy the computation results from the device side to the host side for verification. The shape of
+    // permuteTokensOut is [6, 4], and the shape of sortedIndicesOut is [6].
+    std::vector<float> permuteTokensData(GetShapeSize(permuteTokensOutShape), 0);
+    ret = aclrtMemcpy(permuteTokensData.data(), permuteTokensData.size() * sizeof(float), permuteTokensOutDeviceAddr,
+                      permuteTokensData.size() * sizeof(float), ACL_MEMCPY_DEVICE_TO_HOST);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy permuteTokensOut failed. ERROR: %d\n", ret); return ret);
+    std::vector<int32_t> sortedIndicesData(GetShapeSize(sortedIndicesOutShape), 0);
     ret = aclrtMemcpy(sortedIndicesData.data(), sortedIndicesData.size() * sizeof(int32_t),
                       sortedIndicesOutDeviceAddr, sortedIndicesData.size() * sizeof(int32_t),
                       ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy sortedIndicesOut failed. ERROR: %d\n", ret); return ret);
 
-    aclDestroyTensor(x);
+    // Free resources.
+    aclDestroyTensor(tokens);
     aclDestroyTensor(indices);
-    aclDestroyTensor(expandedXOut);
+    aclDestroyTensor(permuteTokensOut);
     aclDestroyTensor(sortedIndicesOut);
     aclDestroyTensor(expandedScaleOut);
-    aclrtFree(xDeviceAddr);
+    aclrtFree(tokensDeviceAddr);
     aclrtFree(indicesDeviceAddr);
-    aclrtFree(expandedXOutDeviceAddr);
+    aclrtFree(permuteTokensOutDeviceAddr);
     aclrtFree(sortedIndicesOutDeviceAddr);
     if (expandedScaleOutDeviceAddr != nullptr) {
         aclrtFree(expandedScaleOutDeviceAddr);

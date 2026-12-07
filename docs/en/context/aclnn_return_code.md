@@ -3,7 +3,8 @@
 <!-- md-trans-meta sourceCommit=unknown translatedAt=2026-09-23T13:25:25.185Z -->
 
 When you call an aclnn API, common API return codes are listed in [Table 1](#table1).
-For exception status code values, you can obtain the exception information through the aclGetRecentErrMsg API ([*Runtime API*](https://hiascend.com/en/document/redirect/CannCommunityRuntimeApi)), and troubleshoot the problem based on the error message or contact technical support.
+For exception status code values, obtain the exception information through the [aclGetRecentErrMsg API](https://hiascend.com/en/document/redirect/CannCommunityruntimeapiaclGetRecentErrMsg). You can troubleshoot the problem based on the error message or
+submit an [issue](https://gitcode.com/cann/ops-transformer/issues).
 
 **Table 1** Return status codes <a id="table1"></a>
 

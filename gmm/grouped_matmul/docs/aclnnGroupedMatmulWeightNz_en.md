@@ -312,7 +312,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
     <td>-</td>
     </tr>
     <tr>
-    <td>-</td>
+    <td>splitItem</td>
     <td>Input</td>
     <td>Represents whether the output needs to be split into tensors.</td>
     <td>0/1 represents that the output is multiple tensors; 2/3 represents that the output is a single Tensor.</td>
@@ -528,7 +528,8 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
 <summary><term>Atlas A2 products</term>, <term>Atlas A3 products</term></summary>
 
   - General Constraints
-    - If groupListOptional is passed, when groupListType is 0, groupListOptional must be a non-negative monotonically non-decreasing sequence; when groupListType is 1, groupListOptional must be a non-negative sequence and its length cannot be 1; when groupListType is 2, the second column of groupListOptional must be a non-negative sequence and its length cannot be 1.
+    - The weight special format controlled by tuningConfigOptional applies to the S8S4 (A8W4) use case. For details, see [S8S4 (A8W4) use case constraints](#a2-a3-weightnz-s8s4-scenario-constraints).
+    - If groupListOptional is passed, when groupListType is 0, groupListOptional must be a non-negative monotonically non-decreasing sequence. When groupListType is 1, groupListOptional must be a non-negative sequence and its length cannot be 1. When groupListType is 2, the shape of groupListOptional is [E, 2], where E indicates the group size. The data layout is [[groupIdx0, groupSize0], [groupIdx1, groupSize1], ...], where groupSize is the size of each group on the grouping axis and must be non-negative, and the length of groupListOptional cannot be 1. All groups with a non-zero groupSize are arranged in ascending order by groupIdx at the front, and all groups with a groupSize of 0 are arranged in ascending order by groupIdx at the end, ensuring that non-zero groups come first, zero groups come last, and the order within each part is maintained.
     - The size of each dimension of each group of tensors in x and weight, after 32-byte alignment, must be less than the maximum int32 value 2147483647.
     - actType (int64_t, computation input): An integer parameter that represents the activation function type, with a value range of 0 to 5.
       - In the quantization scenario, if the current quantization combination does not support the activation function, values 1, 2, 4, and 5 only trigger a warning and are not intercepted. Passing 0 is recommended.
@@ -556,7 +557,13 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
         | Pseudo-quantized pergroup | Single weight | $[E, G, N]$|
         | Pseudo-quantized pergroup | Multiple weights | $[G_i, N_i]$|
 
-    - x is INT8, weight is INT4, biasOptional is FLOAT32, scaleOptional is UINT64, antiquantScaleOptional is empty, antiquantOffsetOptional is empty, perTokenScaleOptional is FLOAT32, and activationInputOptional is empty.
+    <a id="a2-a3-weightnz-s8s4-scenario-constraints"></a>
+
+    - **S8S4 (A8W4) use case:** x is INT8, weight is INT4 (NZ format), biasOptional is FLOAT32, scaleOptional is UINT64, antiquantScaleOptional is empty, antiquantOffsetOptional is empty, perTokenScaleOptional is FLOAT32, and activationInputOptional is empty.
+
+      - Only groupType=0 (M-axis grouping) and actType=0 are supported.
+      - x and out are both TensorLists of length 1; x is a 2D Tensor with shape `[M,K]`.
+      - Neither x nor weight supports transposition. When weight is a single Tensor, the default logical shape is `[E,K,N]`, which is parsed in NZ format. When INT32 is passed in, each INT32 is treated as eight INT4 values.
 
       - weight, scaleOptional, biasOptional, and offsetOptional support the single Tensor use case (tensorlist length is 1) and the multi-Tensor use case (tensorlist length greater than 1).
 
@@ -570,6 +577,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
         - scale is the result of offline fusion of per-group and per-channel quantization. The shape must be $[E, quantGroupNum, N]$, where $quantGroupNum=k \div quantGroupSize$.
         - Bias is an auxiliary result computed offline during the computation process, with the value required to be $8\times weight \times scale$ and accumulated along the first dimension, and the shape required to be $[E, N]$.
         - N must be an integer multiple of 8.
+        - When the expected number of tokens processed by each expert is greater than N/4, that is, when the first value of tuningConfigOptional is greater than N/4, better performance is usually achieved. In this case, the memory usage increases by $g \times K \times N$ bytes (where g is the number of matmul groups).
 
       - Asymmetric quantization scenario:
 
@@ -581,6 +589,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
         - Bias is an auxiliary result computed offline during the computation process, with the value required to be $8\times weight \times scale$ and accumulated along the first dimension, and the shape required to be $[E, N]$.
         - N must be an integer multiple of 8.
         - The second element of tuningConfigOptional cannot be enabled.
+      - The second element of the tuningConfigOptional array can be set to 1 to enable the weight special format template for the S8S4 (A8W4) use case, which only supports per-channel quantization. In this case, the physical data of weight must be laid out as `[E,N,K]` and then converted from ND to NZ, while the logical shape of the input tensor must remain `[E,K,N]` (only the view is adjusted, without transposing the data again). For the performance-beneficial shape range, see: K >= 2048 and N >= 2048.
 
     - In the pseudo-quantized scenario, if the weight type is INT8, only perchannel mode is supported; if the weight type is INT4, symmetric quantization supports both perchannel and pergroup modes. For pergroup, the number of pergroups G or $G_i$ must be divisible by the corresponding $k_i$. If the weight is multi-tensor, define the pergroup length $s_i = k_i / G_i$, and all $s_i(i=1,2,...g)$ must be equal. Asymmetric quantization supports perchannel mode.
 
@@ -593,7 +602,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
       | groupType | Supported Scenarios | scenario restriction |
       |:---------:|:---------:| :-------|
       | -1 | multiple-multiple-multiple |1) Only splitItem 0/1 is supported.<br>2) Tensors in x must have the same number of dimensions, supporting 2 to 6 dimensions. Tensors in weight must be 2-dimensional. Tensors in y must have the same number of dimensions as those in x.<br>3) groupListOptional must be passed as null.<br>4) Weight transposition is supported, but whether each tensor in the weight tensorList is transposed must be consistent.<br>5) x does not support transposition. |
-      | 0 | single-single-single |1) Only splitItem 2/3 is supported.<br>2) Tensors in weight must be 3-dimensional. Tensors in x and y must be 2-dimensional.<br>3) groupListOptional must be passed. When groupListType is 0, the last value must equal the first dimension of the tensor in x. When groupListType is 1, the sum of all values must equal the first dimension of the tensor in x. When groupListType is 2, the sum of the values in the second column must equal the first dimension of the tensor in x.<br>4) The first dimension of groupListOptional supports a maximum of 1024, meaning up to 1024 groups are supported.<br>5) Weight transposition is supported.<br>6) x does not support transposition. |
+      | 0 | single-single-single |1) Only splitItem 2/3 is supported.<br>2) Tensors in weight must be 3-dimensional. Tensors in x and y must be 2-dimensional.<br>3) groupListOptional must be passed. When groupListType is 0, the last value must equal the first dimension of the tensor in x. When groupListType is 1, the sum of all values must equal the first dimension of the tensor in x. When groupListType is 2, the sum of the values in the second column must equal the first dimension of the tensor in x.<br>4) The first dimension of groupListOptional supports a maximum of 25600 in the non-quantized FLOAT16/BFLOAT16 use case with groupListType 0/1, and a maximum of 1024 in other use cases.<br>5) Weight transposition is supported.<br>6) x does not support transposition. |
       | 0 | single-multiple-single |1) Only splitItem 2/3 is supported.<br>2) groupListOptional must be passed. When groupListType is 0, the last value must equal the first dimension of the tensor in x. When groupListType is 1, the sum of all values must equal the first dimension of the tensor in x, and the maximum length is 128. When groupListType is 2, the sum of the values in the second column must equal the first dimension of the tensor in x, and the maximum length is 128.<br>3) Tensors in x, weight, and y must be 2-dimensional.<br>4) The N axis of each tensor in weight must be equal.<br>5) Weight transposition is supported, but whether each tensor in the weight tensorList is transposed must be consistent.<br>6) x does not support transposition. |
       | 0 | multiple-multiple-single |1) Only splitItem 2/3 is supported.<br>2) Tensors in x, weight, and y must be 2-dimensional.<br>3) The N axis of each tensor in weight must be equal.<br>4) If groupListOptional is passed: when groupListType is 0, the differences of groupListOptional must correspond one-to-one with the first dimension of the tensors in x. When groupListType is 1, the values of groupListOptional must correspond one-to-one with the first dimension of the tensors in x, and the maximum length is 128. When groupListType is 2, the values in the second column of groupListOptional must correspond one-to-one with the first dimension of the tensors in x, and the maximum length is 128.<br>5) Weight transposition is supported, but whether each tensor in the weight tensorList is transposed must be consistent.<br>6) x does not support transposition. |
 
@@ -605,14 +614,16 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
 <summary><term>Ascend 950PR&950DT products</term></summary>
 
   - General Constraints
+    - The weight special format controlled by tuningConfigOptional applies to the S8S4 use case. For details, see [S8S4 use case constraints](#ascend950-weightnz-s8s4-scenario-constraints).
     - groupListType: The value can be 0, 1, or 2.
       - If groupListType is 0, groupListOptional must be a monotonically non-decreasing sequence of non-negative numbers;
       - If groupListType is 1, groupListOptional must be a sequence of non-negative numbers.
-      - groupListType 2 is supported only when full quantization is used and groupType is 0. In this case, groupListOptional must be a sequence of non-negative numbers with a shape of [E, 2], where E indicates the Group size. The data layout is [[groupIdx0, groupSize0], [groupIdx1, groupSize1]...], where groupSize indicates the size of each group on the grouping axis. Groups with a groupSize of 0 are placed at the end of groupList, and non-zero groups are placed at the front. For details, see the groupListOptional configuration example.
+      - groupListType 2 is supported only when full quantization, non-quantization, or pseudo-quantized a8w4 is used and groupType is 0. In this case, groupListOptional must be a sequence of non-negative numbers with a shape of [E, 2], where E indicates the group size. The data layout is [[groupIdx0, groupSize0], [groupIdx1, groupSize1], ...], where groupSize indicates the size of each group on the grouping axis and must be non-negative. All groups with a non-zero groupSize are arranged in ascending order by groupIdx at the front, and all groups with a groupSize of 0 are arranged in ascending order by groupIdx at the end, ensuring that non-zero groups come first, zero groups come last, and the order within each part is maintained.
     - The size of each dimension of each group of tensors in x and weight, after 32-byte alignment, must be less than the maximum int32 value 2147483647.
     - actType (int64_t, computation input): An integer parameter that represents the activation function type, with a value range of 0 to 5.
-      - In pseudo-quantized and non-quantized scenarios, actType only supports 0.
-      - In fully quantized scenarios, when x and weight are INT8, the quantization mode is static T-C quantization or dynamic K-C quantization, and the scale data type is FLOAT32 or BFLOAT16, actType supports 0, 1, 2, 4, and 5. In all other fully quantized scenarios, actType only supports 0.
+      - In the pseudo-quantized scenario, actType only supports 0.
+      - In the fully quantized scenario, when x and weight are INT8, the quantization mode is static T-C quantization or dynamic K-C quantization, and the scale data type is FLOAT32 or BFLOAT16, actType supports 0, 1, 2, 4, and 5. In all other fully quantized scenarios, actType only supports 0.
+      - In the non-quantized scenario, when the data types of x, weight, and out are BFLOAT16/FLOAT16, actType 0/1 is supported in the no-grouping/M-axis grouping use case. In all other use cases, only 0 is supported.
   - Currently supports non-quantized, pseudo-quantized, and fully quantized scenarios.
   - The data types supported in non-quantized scenarios are:
     - The n and k dimensions of the input weight matrix must satisfy 32-byte alignment.
@@ -808,6 +819,8 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
       |:---------:|:-------:| :------ |
       | -1 | multiple-multiple-multiple |1) Only splitItem 0/1 is supported.<br>2) Tensors in x and out must be 2D, with shapes ($m_i$, $k_i$) and ($m_i$, $n_i$) respectively; tensors in weight must be 2D, with shape ($n_i$, $k_i$) or ($k_i$, $n_i$); tensors in bias must be 1D, with shape ($n_i$).<br>3) groupListOptional must be passed as empty.<br>4) Weight transpose is supported, but whether to transpose must be consistent across all tensors in the weight tensorList.<br>5) x does not support transpose.<br>6) Only the non-quantized scenario is supported.|
       | 0 | single-single-single |1) Only splitItem 2/3 is supported.<br>2) Tensors in weight must be 3D with shape (E, N, K) or (E, K, N); tensors in x and out must be 2D, with shapes (M, K) and (M, N), respectively; tensors in bias must be 2D with shape (E, N).<br>3) groupListOptional is mandatory. When groupListType is 0, the last value must not be greater than the first dimension of tensors in x; when groupListType is 1, the sum of the values must not be greater than the first dimension of tensors in x; when groupListType is 2, the sum of the values in the second column must not be greater than the first dimension of tensors in x.<br>4) The first dimension of groupListOptional supports up to 1024, that is, at most 1024 groups.<br>5) Non-transposed x is supported; weight can be transposed or non-transposed.|
+      | 0 | single-multiple-single |1) Only splitItem 2/3 is supported.<br>2) groupListOptional is mandatory. When groupListType is 0, the last value must equal the first dimension of the tensor in x; when groupListType is 1, the sum of the values must equal the first dimension of the tensor in x, and the maximum length is 1024; when groupListType is 2, the sum of the values in the second column must not be greater than the first dimension of the tensor in x.<br>3) Tensors in x and out must be 2D, with shapes (M, K) and (M, N), respectively; tensors in weight must be 2D, with shape (N, K) or (K, N).<br>4) The K axis and N axis of each tensor in weight must be equal separately. In the dynamic quantization (mx quantization) use case, the number of weight tensors must be consistent with the number of groups in groupListOptional.<br>5) Weight transposition is supported, but whether each tensor in the weight tensorList is transposed must be consistent.<br>6) x does not support transposition.<br>7) The non-quantized use case, the MxA8W4 pseudo-quantization use case, and the dynamic quantization (mx quantization) use case are supported. The dynamic quantization (mx quantization) use case requires biasOptional to be empty and scaleOptional to be multiple tensors with the same length as weight. For non-quantized, MxA8W4 pseudo-quantized, and dynamic quantization (mx quantization) MX A8W8/MX A4W4, the special multi-tensor use case is supported where, when E=1, the weight list contains only one 2D tensor.|
+      | 0 | multiple-multiple-single |1) Only splitItem 2/3 is supported.<br>2) Tensors in x and out must be 2D, with shapes (M, K) and (M, N), respectively; tensors in weight must be 2D, with shape (N, K) or (K, N); tensors in bias must be 1D, with shape (N).<br>3) The N axis of each tensor in weight must be equal.<br>4) If groupListOptional is passed, when groupListType is 0, the differences of groupListOptional must correspond one-to-one with the first dimension of the tensors in x; when groupListType is 1, the values of groupListOptional must correspond one-to-one with the first dimension of the tensors in x, and the maximum length is 1024.<br>5) Weight transposition is supported, but whether each tensor in the weight tensorList is transposed must be consistent.<br>6) x does not support transposition.<br>7) Only the non-quantized use case is supported.|
 
 </details>
 <!-- end id11 -->

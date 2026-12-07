@@ -421,7 +421,7 @@ aclnnStatus aclnnLightningIndexer(
   - query supports only N values of 8, 16, 24, 32, and 64.
   - The weights parameter does not support the `float32` data type.
   - key supports a non-contiguous axis 0 only when layoutKeyOptional is PA_BSND.
-- x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
   - query supports N less than or equal to 64.
   - key does not support non-contiguous tensors.
   - In the BSND layout, the S1/S2 sequence length cannot exceed 8M (8388608); otherwise, the operator reports an unsupported error. In the TND/PA layout, the sequence length is not visible on the host side, so this check is not performed.

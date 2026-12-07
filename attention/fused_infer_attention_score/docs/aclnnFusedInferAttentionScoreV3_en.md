@@ -1105,13 +1105,13 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
   - The actualSeqLengths input parameter must be a non-negative number when passed.
 
     <!-- npu="910b" id20 -->
-    - <term>Atlas A2 products</term>: The valid sequence length of each batch in this input parameter must not exceed the sequence length of the corresponding batch in query. When the passed length of seqlen is 1, each batch uses the same seqlen. When the passed length is greater than or equal to the number of batches, the first batch count of seqlen values are used. Other lengths are not supported. This applies when the inputLayout of query is TND/NTD_TND.
+    - <term>Atlas A2 products</term>: The valid sequence length of each batch in this input parameter must not exceed the sequence length of the corresponding batch in query. When the passed length of seqlen is 1, each batch uses the same seqlen. When the passed length is greater than or equal to the number of batches, the first batch count of seqlen values are used. Other lengths are not supported. When the inputLayout of query is TND/NTD_TND, this input parameter must be passed by cumulative length.
     <!-- end id20 -->
 
   - The actualSeqLengthsKv input parameter should be non-negative when passed.
 
     <!-- npu="910b" id22 -->
-    - <term>Atlas A2 products</term>: The valid Sequence Length of each batch in this input parameter should not be greater than the Sequence Length of the corresponding batch in key/value. When the passed length of seqlenKv is 1, each batch uses the same seqlenKv. When the passed length is greater than or equal to the number of batches, the first batch count of seqlenKv is used. Other lengths are not supported. This applies when the inputLayout of key/value is TND/NTD_TND.
+    - <term>Atlas A2 products</term>: The valid Sequence Length of each batch in this input parameter should not be greater than the Sequence Length of the corresponding batch in key/value. When the passed length of seqlenKv is 1, each batch uses the same seqlenKv. When the passed length is greater than or equal to the number of batches, the first batch count of seqlenKv is used. Other lengths are not supported. When the inputLayout of key/value is TND/NTD_TND, this input parameter must be passed by cumulative length.
     <!-- end id22 -->
 
   - The sparseMode parameter currently only supports values of 0, 1, 2, 3, and 4. An error is reported when other values are used.
@@ -1226,13 +1226,13 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
   - The actualSeqLengths input parameter must be a non-negative number when passed.
 
     <!-- npu="910b" id37 -->
-    - <term>Atlas A2 products</term>: When the inputLayout of query is not TND and Q_S is 1, this parameter is invalid. When the inputLayout of query is TND/TND_NTD.
+    - <term>Atlas A2 products</term>: When the inputLayout of query is not TND and Q_S is 1, this parameter is invalid. When the inputLayout of query is TND/TND_NTD, this input parameter must be passed by cumulative length.
     <!-- end id37 -->
 
   - The actualSeqLengthsKv input parameter should be non-negative when passed.
 
     <!-- npu="910b" id39 -->
-    - <term>Atlas A2 products</term>: The effective Sequence Length of each batch in this input parameter should not exceed the Sequence Length of the corresponding batch in key/value. When the passed length of seqlenKv is 1, each batch uses the same seqlenKv. When the passed length is greater than or equal to the number of batches, the first Batch number of seqlenKv is used. Other lengths are not supported. When the inputLayout of key/value is TND/TND_NTD.
+    - <term>Atlas A2 products</term>: The effective Sequence Length of each batch in this input parameter should not exceed the Sequence Length of the corresponding batch in key/value. When the passed length of seqlenKv is 1, each batch uses the same seqlenKv. When the passed length is greater than or equal to the number of batches, the first Batch number of seqlenKv is used. Other lengths are not supported. When the inputLayout of key/value is TND/TND_NTD, this input parameter must be passed by cumulative length.
     <!-- end id39 -->
 
   - Page attention scenario:

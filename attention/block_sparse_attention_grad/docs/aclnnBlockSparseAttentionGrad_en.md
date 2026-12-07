@@ -100,8 +100,8 @@ The data layouts of the BlockSparseAttentionGrad inputs dout, query, key, value,
 
 qInputLayout and kvInputLayout must be the same. Supported layouts by product:
 
-- <term>Atlas A2 series</term> and <term>Atlas A3 series</term>: BNSD and TND.
-- <term>Ascend 950PR/950DT series</term>: BNSD, TND, and BSND.
+- <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: BNSD and TND.
+- <term>Ascend 950PR&950DT products</term>: BNSD, TND, and BSND.
 
 ## Function Prototype
 
@@ -144,7 +144,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
 
 ## aclnnBlockSparseAttentionGradGetWorkspaceSize
 
-## Parameters
+### Parameters
 
 <table style="undefined;table-layout: fixed; width: 1550px">
 <colgroup>
@@ -403,6 +403,15 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
 </tbody>
 </table>
 
+  <!-- npu="A3,910b" id10 -->
+  - <term>Atlas A3 training products/Atlas A3 inference products</term>, <term>Atlas A2 training products/Atlas A2 inference products</term>:
+    FLOAT8_E5M2 and FLOAT8_E4M3FN are not supported.
+   <!-- end id10 -->
+
+  <!-- npu="950" id9 -->
+  - <term>Ascend 950PR&950DT products</term>: maskType only supports 0, and attenMaskOptional must be nullptr.
+  <!-- end id9 -->
+
 - **Return value**:
 
   aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
@@ -496,18 +505,17 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
 - Based on the input layouts supported by the operator, the head dimension size in the query tensor shape is denoted as N1, and the head dimension sizes in the key and value tensor shapes are denoted as N2. N1 % N2 == 0 must be satisfied.
   - <term>Atlas A2 training products</term> and <term>Atlas A3 training products</term>: Only MHA is currently supported, that is, N1 equals N2.
 
-  <!-- npu="950" id9 -->
+  <!-- npu="950" id11 -->
   - <term>Ascend 950PR&950DT products</term>: MQA, MHA, and GQA use cases are supported.
-  <!-- end id9 -->
+  <!-- end id11 -->
 
 - Constraints related to actualSeqLengthsOptional and actualSeqLengthsKvOptional:
 
   - <term>Atlas A2 training products</term> and <term>Atlas A3 training products</term>: When qInputLayout or kvInputLayout is "BNSD", if this parameter is configured, the operator processes data based on the specified valid lengths and ignores the padding part to improve performance; if not configured (nullptr is passed), the operator by default uses the S dimension in the query shape as the valid length and processes the full data.
 
-  <!-- npu="950" id10 -->
+  <!-- npu="950" id12 -->
   - <term>Ascend 950PR&950DT products</term>: When qInputLayout or kvInputLayout is not "TND", these two input parameters are ignored.
-
-  <!-- end id10 -->
+  <!-- end id12 -->
 
 - Deterministic computation use cases are not supported.
 

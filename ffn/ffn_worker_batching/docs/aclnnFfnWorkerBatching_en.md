@@ -25,7 +25,7 @@
 
 ## Function
 
-- Description: Token regrouping operator on the FFN worker side for use cases where Attention and FFN are deployed separately. Attention sends tokens to the pre-allocated data area of the corresponding FFN worker based on expert routing. This API scans the scheduling information in the data area, aggregates and regroups tokens by expert dimension, and outputs a contiguous token data block for each expert.
+- Description: Token regrouping operator on the FFN worker side for use cases where Attention and FFN are deployed separately. Attention sends tokens to the pre-allocated data area of the corresponding FFN worker based on expert routing. This API scans the scheduling information in the data area, aggregates and regroups tokens by expert dimension, and outputs a contiguous token data block for each expert. To set `syncFlag`, use [aclnnFfnWorkerBatchingV2](aclnnFfnWorkerBatchingV2.md).
 
   **This operator is not recommended for standalone use. Use it with other operators such as FfnWorkerScheduler to form a complete workflow.**
 
@@ -35,7 +35,7 @@
 
     3. Extracts the hidden states and dynamic scale of tokens from `token_data` based on the gather indices in parallel on multiple cores, and obtains the corresponding session_id, micro_batch_id, and token_id through table lookup.
 
-    4. Scans the sorted expert ID sequence on a single core to find jump points and generates `groupList` (start and end offsets of the tokens processed by each expert).
+    4. Scans the sorted expert ID sequence on a single core to find jump points and generates `groupList` (the number of tokens processed by each expert).
 
     where $Y = A \times BS \times (K+1)$, $A$ is the number of Attention workers, $BS$ is the micro batch size, and $K+1$ is topK plus the number of shared experts.
 
@@ -139,7 +139,7 @@ aclnnStatus aclnnFfnWorkerBatching(
       <td>maxOutShape</td>
       <td>Input</td>
       <td>Upper limit of the output shape, in the format of {A, BS, topK+1, H}. Used to derive the shape upper limit Y = A × BS × (topK+1) of the y output and the H value.</td>
-      <td>The array length must be 4. The value range of A is (0, 1024], BS must be greater than 0, the value range of topK+1 is (0, 64], and H must be greater than 0.</td>
+      <td>The array length must be 4. The value range of A is (0, 1024], BS must be greater than 0, the value range of topK+1 is (0, 64], and H must be greater than 0. When tokenDtype=5, H must be even.</td>
       <td>LIST_INT64</td>
       <td>-</td>
       <td>-</td>
@@ -148,8 +148,8 @@ aclnnStatus aclnnFfnWorkerBatching(
     <tr>
       <td>tokenDtype</td>
       <td>Input</td>
-      <td>Data type of input tokens. 0: FP16; 1: BF16; 2: INT8 dynamic quantization (INT8 data and FP32 dynamic scale are arranged contiguously). dynamic_scale must be output when the value is 2.</td>
-      <td>0, 1, or 2</td>
+      <td>Data type of input tokens. 0: FP16; 1: BF16; 2: INT8 dynamic quantization (one FP32 scale per row); 3: FLOAT8_E5M2; 4: FLOAT8_E4M3FN (float8_e4m3); 5: FLOAT4_E2M1. When tokenDtype is 3, 4, or 5, every 32 logical hidden state elements correspond to one FLOAT8_E8M0 scale, and all scales immediately follow the entire row of token data.</td>
+      <td>The value range is 0 to 5. See the note below the table.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -179,8 +179,8 @@ aclnnStatus aclnnFfnWorkerBatching(
       <td>y</td>
       <td>Output</td>
       <td>Rearranged token hidden states, contiguously stored after being sorted by expert ID.</td>
-      <td>-</td>
-      <td>FP16, BF16, INT8</td>
+      <td>The data type is determined by tokenDtype. For FP4, the logical shape is still (Y, H), with two elements packed into one byte.</td>
+      <td>FP16, BF16, INT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1</td>
       <td>ND</td>
       <td>2 dimensions, (Y, H), where Y = A × BS × (topK+1)</td>
       <td>×</td>
@@ -238,11 +238,11 @@ aclnnStatus aclnnFfnWorkerBatching(
     <tr>
       <td>dynamicScale</td>
       <td>Output</td>
-      <td>Dynamic quantization scale value. Valid only when tokenDtype=2. Empty tensor when tokenDtype is 0 or 1.</td>
-      <td>-</td>
-      <td>FP32</td>
+      <td>Scale value reshuffled along with the token. When tokenDtype=2, one FP32 scale per row; when tokenDtype is 3, 4, or 5, one FLOAT8_E8M0 scale per 32 logical elements.</td>
+      <td>When tokenDtype is 0 or 1, this output has no valid data. When tokenDtype is 3, 4, or 5, a tail group with fewer than 32 elements still occupies one E8M0 scale.</td>
+      <td>FP32, FLOAT8_E8M0</td>
       <td>ND</td>
-      <td>1-D, (Y)</td>
+      <td>When tokenDtype=2, the shape is (Y); when tokenDtype is 3, 4, or 5, the shape is (Y, ceil(H/32)).</td>
       <td>×</td>
     </tr>
     <tr>
@@ -277,6 +277,13 @@ aclnnStatus aclnnFfnWorkerBatching(
     </tr>
   </tbody>
   </table>
+
+  <!-- npu="950" id8 -->
+- <term>Ascend 950PR&950DT products</term>: The tokenDtype value range is 0 to 5. FLOAT8_E5M2, FLOAT8_E4M3FN, and FLOAT4_E2M1 are supported. Every 32 logical hidden state elements correspond to one FLOAT8_E8M0 scale.
+  <!-- end id8 -->
+  <!-- npu="A3,910b" id9 -->
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: The tokenDtype value range is 0 to 2.
+  <!-- end id9 -->
 
 - **Return value**
 
@@ -353,11 +360,19 @@ aclnnStatus aclnnFfnWorkerBatching(
 
 ## Constraints
 
+- The buffer addresses in the scheduling context must be valid Device addresses, and the related memory must not be released or overwritten by the producer before the operator computation completes. The source row byte stride `attn_to_ffn_token_size` must accommodate the complete token and scale data.
 - Parameter A (number of Attention workers): ≤ 1024.
 - micro_batch_num in the scheduling context (number of micro batches): ≤ 64.
 - Parameter K+1 (topK plus the number of shared experts): ≤ 64.
 - Parameters BS (micro batch size) and Y support generalization with no hard upper limit (limited by memory).
-- Parameter H (hidden size) supports generalization.
+- `y`, index outputs, and the valid `dynamicScale` only guarantee that the first `actualTokenNum` rows are valid. The operator only performs raw bit-pattern copying and does not perform quantization or dequantization.
+<!-- npu="950" id7 -->
+- <term>Ascend 950PR&950DT products</term> has the following constraints:
+  - Parameter H (hidden size) must be greater than 0. When `tokenDtype=5`, H must be even.
+  - Additionally supports `tokenDtype=3, 4, 5`.
+  - Let `S=ceil(H/32)`. When tokenDtype is 3, 4, or 5, `dynamicScale` is FLOAT8_E8M0 with the shape `(Y,S)`. All scales immediately follow the entire row of token data in bytes and may include row-tail padding.
+<!-- end id7 -->
+
 - Deterministic computation:
   - aclnnFfnWorkerBatching defaults to a deterministic implementation.
 
@@ -540,8 +555,6 @@ int main()
     scheduleContext.common.micro_batch_size = 8;
     scheduleContext.common.selected_expert_num = 9;
     scheduleContext.common.expert_num = 8;
-    scheduleContext.common.attn_to_ffn_token_size = 512;
-    scheduleContext.common.ffn_to_attn_token_size = 512;
     scheduleContext.common.schedule_mode = 0; // Ffn only
     scheduleContext.control.run_flag = 1;     // running
     scheduleContext.ffn.polling_index = 0;
@@ -552,6 +565,9 @@ int main()
     int64_t BS = scheduleContext.common.micro_batch_size;   // micro batch size
     int64_t KPlus1 = scheduleContext.common.selected_expert_num;
     int64_t H = 4096;                                       // hidden size
+    scheduleContext.common.attn_to_ffn_token_size = H * sizeof(int16_t);
+    scheduleContext.common.ffn_to_attn_token_size = H * sizeof(int16_t);
+    scheduleContext.ffn.out_num = A;
     int64_t Y = A * BS * KPlus1;
     std::vector<int64_t> maxOutShapeValue = {A, BS, KPlus1, H};
     int64_t tokenDtype = 0; // FP16
@@ -733,6 +749,18 @@ int main()
         LOG_PRINT("group_list[%ld] = [expert_id=%ld, token_num=%ld]\n", i, groupListHost[i * 2],
                   groupListHost[i * 2 + 1]);
     }
+
+    CHECK_RET(actualTokenNum == Y, LOG_PRINT("unexpected token count\n"); return 1);
+    for (int64_t i = 0; i < expertNum; ++i) {
+        CHECK_RET(groupListHost[i * 2] == i && groupListHost[i * 2 + 1] == Y / expertNum,
+                  LOG_PRINT("unexpected expert group\n");
+                  return 1);
+    }
+    std::vector<int16_t> yHost(Y * H);
+    ret = aclrtMemcpy(yHost.data(), tokenDataSize, yDeviceAddr, tokenDataSize, ACL_MEMCPY_DEVICE_TO_HOST);
+    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(yHost == hostTokenData, LOG_PRINT("unexpected token data\n"); return 1);
+    LOG_PRINT("PASS: token count, expert groups and token data\n");
 
     // 6. Release the aclTensor and aclIntArray.
     aclDestroyTensor(scheduleContextRef);

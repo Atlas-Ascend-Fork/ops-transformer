@@ -176,7 +176,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMul(
         <td>epWorldSize (int64_t)</td>
         <td>Input</td>
         <td>Size of the ep communicator.</td>
-        <td><br><term>Atlas A3 products</term> support 8, 16, 32, 64, and 128;<br><term>Ascend 950PR&950DT products</term> supports 2, 4, 8, 16, 32, and 64.</td>
+        <td>Supports 2, 4, 8, 16, 32, 64, 128, and 256.</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -361,12 +361,22 @@ aclnnStatus aclnnAlltoAllvGroupedMatMul(
 - Communication engine constraints:
 
   <!-- npu="A3" id7 -->
-  - <term>Atlas A3 products</term>: AICPU communication is supported.
+  - <term>Atlas A3 products</term>: AI CPU communication is supported.
   <!-- end id7 -->
   <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT products</term>: AI_CPU communication is supported.
+  - <term>Ascend 950PR&950DT products</term>: AI CPU communication is supported.
 
   <!-- end id8 -->
+
+- epWorldSize constraint:
+
+  <!-- npu="A3" id11 -->
+  - <term>Atlas A3 products</term>: Supports 8, 16, 32, 64, and 128.
+  <!-- end id11 -->
+  <!-- npu="950" id12 -->
+  - <term>Ascend 950PR&950DT products</term>: Supports 2, 4, 8, 16, 32, 64, 128, and 256.
+
+  <!-- end id12 -->
 
 - Deterministic computation:
   - aclnnAlltoAllvGroupedMatMul defaults to a deterministic implementation.

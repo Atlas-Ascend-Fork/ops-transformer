@@ -30,10 +30,10 @@
 
     $$
     ataOut = AllToAllV(expandX)\\
-    xOut = Sum(expertScales * ataOut + expertScales * sharedExpertX)
+    xOut = Sum(expertScales * ataOut) + sharedExpertX
     $$
 
-    If `expertScales` is an empty tensor, no weight multiplication is performed, and the expert outputs are directly summed.
+    If `expertScales` is an empty tensor, the routed expert results are directly summed. If `sharedExpertXOptional` is passed, it is still directly accumulated without multiplying routing weights.
 
 >Note that this API must be used together with `aclnnMoeDistributeDispatchV2`. It is equivalent to returning data along the path used by the `MoeDistributeDispatchV2` operator to collect data.
 
@@ -171,7 +171,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     <tr>
     <td>tpSendCountsOptional</td>
     <td>Input</td>
-    <td>Reserved parameter. TP domain communication is no longer supported. Simply pass a null pointer</td>
+    <td>Corresponds to the <code>tpRecvCounts</code> output in <code>aclnnMoeDistributeDispatchV2</code>.</td>
     <td>Reserved parameter. TP domain communication is no longer supported. Simply pass a null pointer.</td>
     <td>INT32</td>
     <td>ND</td>
@@ -593,18 +593,40 @@ aclnnStatus aclnnMoeDistributeCombineV2(
   | Variable     | Definition and value range                                                     |
   | :----------- | :----------------------------------------------------------------------------- |
   | A            | Maximum number of tokens to be dispatched on the local device. Value ranges are as follows: <ul><li>For shared experts, must satisfy <code>A = BS \* epWorldSize \* sharedExpertNum / sharedExpertRankNum</code>.</li><li>For MoE experts, when globalBS is 0, must satisfy <code>A >= BS \* epWorldSize \* min(localExpertNum, K)</code>; when globalBS is not 0, must satisfy <code>A >= globalBS \* min(localExpertNum, K)</code>.</li></ul>|
-  | H            |Indicates the hidden size:<ul><li> <term>Atlas A2 products</term>: (0, 10240] and a multiple of 32.</li><li><term>Atlas A3 products</term>, Ascend 950PR&950DT products: [1024, 8192]. </li></ul>|
-  | BS           | Indicates batch sequence size (number of tokens finally output by the local device):<ul><li> <term>Atlas A2 products</term>: Depending on the value of commAlg, "fullmesh" supports (0, 256]; "hierarchy" supports (0, 512] when the driver version is ≥ 25.0.RC1.1;</li><li><term>Atlas A3 products</term>, Ascend 950PR&950DT products: 0 < BS ≤ 512.</li></ul> |
+  | H            | Indicates the hidden size. See the product-specific constraints below. |
+  | BS           | Indicates batch sequence size (number of tokens finally output by the local device). See the product-specific constraints below. |
   | K | Number of selected topK experts. The value range is 0 < K ≤ 16, and <code>0 < K ≤ moeExpertNum</code>. See the product-specific constraints below. |
-  | serverNum    | Number of server nodes:<br><term>Atlas A2 products</term>: This variable is used only by the shapes in this use case. Only 2, 4, and 8 are supported.
-  | localExpertNum | Number of local card experts:<ul><li>For shared expert devices, localExpertNum = 1;</li><li>For MoE expert devices, localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>. TP communication is not supported when localExpertNum > 1. </li><li><term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: Must satisfy 0 < localExpertNum * epWorldSize ≤ 2048.</li></ul>|
+  | serverNum    | Number of server nodes. See the product-specific constraints below. |
+  | localExpertNum | Number of local card experts:<ul><li>For shared expert devices, localExpertNum = 1;</li><li>For MoE expert devices, localExpertNum = <code>moeExpertNum/(epWorldSize-sharedExpertRankNum)</code>. TP communication is not supported when localExpertNum > 1. </li><li>See the product-specific constraints below.</li></ul>|
 
-  <!-- npu="A3" id22 -->
+  <!-- npu="A3" id29 -->
   - K: <term>Atlas A3 products</term>: When `commAlg` is "fullmesh_v2", the value range is 0 < K ≤ 16.
-  <!-- end id22 -->
-  <!-- npu="950" id23 -->
+  <!-- end id29 -->
+  <!-- npu="950" id30 -->
   - K: <term>Ascend 950PR&950DT products</term>: The ordinary MTE path (`commAlg` is nullptr or "", non-hierarchical and without AddRmsNorm fusion) supports 0 < K ≤ 32; other paths retain 0 < K ≤ 16.
+  <!-- end id30 -->
+
+  <!-- npu="910b" id22 -->
+  - H: <term>Atlas A2 products</term>: (0, 10240] and a multiple of 32.
+  <!-- end id22 -->
+  <!-- npu="950,A3" id23 -->
+  - H: <term>Atlas A3 products</term> and <term>Ascend 950PR&950DT products</term>: [1024, 8192].
   <!-- end id23 -->
+  <!-- npu="910b" id24 -->
+  - BS: <term>Atlas A2 products</term>: Depending on the value of commAlg, "fullmesh" supports (0, 256]; "hierarchy" supports (0, 512] when the driver version is ≥ 25.0.RC1.1.
+  <!-- end id24 -->
+  <!-- npu="950,A3" id25 -->
+  - BS: <term>Atlas A3 products</term> and <term>Ascend 950PR&950DT products</term>: 0 < BS ≤ 512.
+  <!-- end id25 -->
+  <!-- npu="910b" id26 -->
+  - serverNum: <term>Atlas A2 products</term>: This variable is used only by the shapes in this use case. Only 2, 4, and 8 are supported.
+  <!-- end id26 -->
+  <!-- npu="A3" id27 -->
+  - localExpertNum: <term>Atlas A3 products</term>: Must satisfy 0 < localExpertNum * epWorldSize ≤ 2048.
+  <!-- end id27 -->
+  <!-- npu="950" id28 -->
+  - localExpertNum: <term>Ascend 950PR&950DT products</term>: Must satisfy 0 < localExpertNum * epWorldSize ≤ 4096.
+  <!-- end id28 -->
 
 - **Environment Variable Constraints**:
   - **HCCL_BUFFSIZE**: Before calling this API, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This environment variable indicates the memory size occupied by a single communicator, in MB. It defaults to 200MB if not configured.
@@ -621,7 +643,11 @@ aclnnStatus aclnnMoeDistributeCombineV2(
       - Within the TP communication domain: the value must be >= A \* (H \* 2 + 128) \* 2.
     <!-- end id12 -->
     <!-- npu="950" id13 -->
-    - <term>Ascend 950PR&950DT products</term>: Set size requirement (≥ 2) and must satisfy (≥ 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* Align512(2 \* H))) (`localExpertNum` must be the number of local card experts on the MoE expert device; `Align512(x) = ((x + 512 - 1) / 512) * 512`; `Align32(x) = ((x + 32 - 1) / 32) * 32`).
+    - <term>Ascend 950PR&950DT products</term>:
+      - When commAlg is "fullmesh_v1" or "": Set size requirement (≥ 2) and must satisfy (≥ 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H))) (`localExpertNum` must be the number of local card experts on the MoE expert device; `Align512(x) = ((x + 512 - 1) / 512) * 512`; `Align32(x) = ((x + 32 - 1) / 32) * 32`).
+      - When commAlg is "fullmesh_v2": Set size requirement (≥ 2) and must satisfy (≥ 2 \* (localExpertNum \* maxBS \* epWorldSize \* 480Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H))) (`localExpertNum` must be the number of local card experts on the MoE expert device; `Align32(x) = ((x + 32 - 1) / 32) * 32`).
+      - Where `480Align512(x) = ((x + 480 - 1) / 480) * 512`, `Align512(x) = ((x + 512 - 1) / 512) * 512`, and `Align32(x) = ((x + 32 - 1) / 32) * 32`.
+      - When `quantMode` is 0 (non-quantized) and `scalesOptional` is non-empty on the dispatch side, the length of each token in the formula is `max(Align32(2 * H) + 44, Align32(Align32(2 * H) + 4 * H) + 16)`, and alignment is then applied as described above.
 
     <!-- end id13 -->
 
@@ -631,7 +657,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     - <term>Atlas A2 products</term>: This environment variable is no longer recommended. Configure `commAlg` as "hierarchy" instead.
     <!-- end id14 -->
     <!-- npu="950,A3" id15 -->
-    - <term>Atlas A3 products</term> and Ascend 950PR&950DT products: This environment variable is not supported.
+    - <term>Atlas A3 products</term> and <term>Ascend 950PR&950DT products</term>: This environment variable is not supported.
 
     <!-- end id15 -->
 

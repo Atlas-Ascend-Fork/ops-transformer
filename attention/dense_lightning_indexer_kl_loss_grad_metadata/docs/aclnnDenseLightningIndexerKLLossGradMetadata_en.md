@@ -370,6 +370,10 @@ aclnnStatus aclnnDenseLightningIndexerKLLossGradMetadata(
 ## Constraints
 
 - Deterministic computation: aclnnDenseLightningIndexerKLLossGradMetadata defaults to a deterministic implementation.
+- The internal value constraints of cuSeqLensQOptional, cuSeqLensKOptional, seqUsedQOptional, seqUsedKOptional, and cmpResidualKOptional cannot be validated. The caller must ensure that the passed values meet the constraints. If invalid values are passed, the operator behavior is undefined, and neither an error code nor a correct result is guaranteed.
+- The parameters cuSeqLensQOptional and cuSeqLensKOptional represent the prefix sums of the allocation lengths of each batch. Each element must be greater than or equal to 0, the first element is fixed to 0, and each subsequent element must be greater than or equal to the previous element.
+- The parameters seqUsedQOptional and seqUsedKOptional represent the effective q/k lengths actually used in each batch. Each value must be greater than or equal to 0 and must not exceed the allocation length of the corresponding batch. The allocation lengths in BSND are maxSeqLenQ and maxSeqLenK, which must be consistent with S1 and S2 of the main operator. In TND, the following must be satisfied: 0 <= seqUsedQOptional[b] <= cuSeqLensQOptional[b+1] - cuSeqLensQOptional[b] and 0 <= seqUsedKOptional[b] <= cuSeqLensKOptional[b+1] - cuSeqLensKOptional[b].
+- When cmpResidualKOptional is passed in, each value must satisfy 0 <= cmpResidualKOptional[b] < cmpRatio.
 - BSND use case
   - batchSize, maxSeqLenQ, and maxSeqLenK are required to obtain the shape information.
 - TND use case

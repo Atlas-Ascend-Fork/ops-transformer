@@ -91,7 +91,7 @@ aclnnStatus aclnnNsaCompressWithCache(
     </thead>
     <tbody>
       <tr>
-        <td>Input</td>
+        <td>input</td>
         <td>Input</td>
         <td>Tensor to be compressed.</td>
         <td>          <ul style="list-style-type: circle;">
@@ -281,7 +281,7 @@ aclnnStatus aclnnNsaCompressWithCache(
       <td>The data types and formats of the input and output are not in the supported range.</td>
     </tr>
     <tr>
-      <td>input, weight, or outputCache is an empty tensor.</td>
+      <td>input, weight, or outputCache is an empty Tensor.</td>
     </tr>
     <tr>
       <td rowspan="6">ACLNN_ERR_INNER_TILING_ERROR</td>
@@ -289,16 +289,16 @@ aclnnStatus aclnnNsaCompressWithCache(
       <td>input and weight do not satisfy the broadcast relationship. That is, the third dimension size of input is not equal to the second dimension size of weight.</td>
     </tr>
     <tr>
-      <td>The value of activeNum, expertNum, or expertCapacity is less than 0.</td>
+      <td>compressBlockSize is less than compressStride or greater than 64.</td>
     </tr>
     <tr>
-      <td>compress_block_size and compress_stride are not an integer multiple of 16.</td>
+      <td>compressBlockSize and compressStride are not an integer multiple of 16.</td>
     </tr>
     <tr>
       <td>compress_stride is less than or equal to 0.</td>
     </tr>
     <tr>
-      <td>seq_lens_type!=1 or the value of layout is not one of BSH, SBH, BSND, BNSD, and TND.</td>
+      <td>actSeqLenType is not 1, or layoutOptional contains an unrecognized layout value. For available layouts, see the layoutOptional parameter description.</td>
     </tr>
     <tr>
       <td>headDim is not aligned to 16.</td>
@@ -456,13 +456,16 @@ int main() {
     std::vector<aclFloat16> inputHostData(inputShape[0] * inputShape[1] * inputShape[2] * inputShape[3],
                                           aclFloatToFloat16(1.0));
     std::vector<aclFloat16> weightHostData(weightShape[0] * weightShape[1], aclFloatToFloat16(1.0));
-    std::vector<int32_t> slotMappingHostData(slotMappingShape[0], 0);
+    std::vector<int32_t> slotMappingHostData(slotMappingShape[0]);
+    for (int32_t i = 0; i < batch_size; ++i) {
+        slotMappingHostData[i] = i;
+    }
     std::vector<aclFloat16> outputCacheRefHostData(outputCacheRefShape[0] * outputCacheRefShape[1] *
                                                    outputCacheRefShape[2], aclFloatToFloat16(1.0));
     std::vector<int64_t> actSeqLenHostData(actSeqLenShape[0], 0);
     std::vector<int32_t> blockTableHostData(blockTableShape[0] * blockTableShape[1]);
     actSeqLenHostData[0]=32;
-    // Create the self aclTensor.
+    // Create the input and output tensors and the sequence length array.
     ret = CreateAclTensor(inputHostData, inputShape, &inputDeviceAddr, aclDataType::ACL_FLOAT16, &input);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(weightHostData, weightShape, &weightDeviceAddr, aclDataType::ACL_FLOAT16, &weight);

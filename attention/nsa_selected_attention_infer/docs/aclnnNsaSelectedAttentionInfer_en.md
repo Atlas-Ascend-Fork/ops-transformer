@@ -129,7 +129,7 @@ aclnnStatus aclnnNsaSelectedAttentionInfer(
               <li> Supports an N axis of key less than or equal to 256.</li>
                <li>Supports a D axis of key equal to 192.</li>
                <li>Supports a blockSize of key equal to 64 or 128.</li>
-                <li>The N of key is equal to numHeads, and numHeads is a multiple of numKeyValueHeads.</li>
+                <li>The N of key is equal to numKeyValueHeads.</li>
             </ul>
           </td>
           <td>FLOAT16, BFLOAT16</td>
@@ -146,7 +146,7 @@ aclnnStatus aclnnNsaSelectedAttentionInfer(
               <li>Supports an N axis of value less than or equal to 256.</li>
                <li>Supports a D axis of value equal to 128.</li>
                <li>Supports a blockSize of value equal to 64 or 128.</li>
-               <li>The N of value is equal to numHeads, and numHeads is a multiple of numKeyValueHeads.</li>
+                <li>The N of value is equal to numKeyValueHeads.</li>
                <li>The D(H/numKeyValueHeads) of value is equal to the D of output.</li>
             </ul>
           </td>
@@ -159,7 +159,12 @@ aclnnStatus aclnnNsaSelectedAttentionInfer(
           <td style="white-space: nowrap;">topkIndices</td>
           <td>Input</td>
           <td>The topK indices in the formula.</td>
-          <td>-
+          <td>
+            <ul style="list-style-type: circle; margin: 0; padding-left: 20px;">
+              <li>The shape is bound to layoutOptional: when layoutOptional is BSH or BSND, it is 4-dimensional [B, S, numKeyValueHeads, selectBlockCount]; when layoutOptional is TND, it is 3-dimensional [T, numKeyValueHeads, selectBlockCount].</li>
+              <li>When layoutOptional is BSH, query, key, and value are 3-dimensional, but topkIndices still needs to be passed in 4 dimensions.</li>
+              <li>The last dimension is equal to selectBlockCount.</li>
+            </ul>
           </td>
           <td>INT32</td>
           <td>ND</td>
@@ -167,7 +172,7 @@ aclnnStatus aclnnNsaSelectedAttentionInfer(
           <td>×</td>
         </tr>
         <tr>
-          <td style="white-space: nowrap;">attenMask</td>
+          <td style="white-space: nowrap;">attenMaskOptional</td>
           <td>Input</td>
           <td>Indicates the attention mask matrix.</td>
           <td>            <ul style="list-style-type: circle; margin: 0; padding-left: 20px;">
@@ -185,7 +190,7 @@ aclnnStatus aclnnNsaSelectedAttentionInfer(
           <td style="white-space: nowrap;">blockTableOptional</td>
           <td>Input</td>
           <td>Indicates the block mapping table used for KV storage in paged attention.</td>
-          <td>            -
+          <td>Required parameter, cannot be nullptr.
           </td>
           <td>INT32</td>
           <td>ND</td>
@@ -196,22 +201,32 @@ aclnnStatus aclnnNsaSelectedAttentionInfer(
           <td>actualQSeqLenOptional</td>
           <td>Input</td>
           <td>Indicates the actual length of the S axis of query.</td>
-          <td>      If this feature is not used, pass nullptr.
+          <td>
+            <ul style="list-style-type: circle; margin: 0; padding-left: 20px;">
+              <li>Required parameter, cannot be nullptr.</li>
+              <li>When layoutOptional is BSH/BSND, the length must be equal to the 0th dimension (B) of query, that is, each batch provides a separate length, and passing only one element is not supported.</li>
+              <li>When layoutOptional is TND, B is determined by the length of this array, and the length must be the same as that of actualKvSeqLenOptional.</li>
+            </ul>
           </td>
           <td>INT64</td>
           <td>ND</td>
-          <td>-</td>
+          <td>(B,)</td>
           <td>-</td>
         </tr>
         <tr>
           <td>actualKvSeqLenOptional</td>
           <td>Input</td>
           <td>Indicates the actual length of the S axis of the key and value processed by the operator.</td>
-          <td>-
+          <td>
+            <ul style="list-style-type: circle; margin: 0; padding-left: 20px;">
+              <li>Required parameter, cannot be nullptr.</li>
+              <li>When layoutOptional is BSH/BSND, the length must be equal to the 0th dimension (B) of query, that is, each batch provides a separate length, and passing only one element is not supported.</li>
+              <li>When layoutOptional is TND, the length must be the same as that of actualQSeqLenOptional.</li>
+            </ul>
           </td>
           <td>INT64</td>
           <td>ND</td>
-          <td>-</td>
+          <td>(B,)</td>
           <td>-</td>
         </tr>
         <tr>
@@ -220,7 +235,7 @@ aclnnStatus aclnnNsaSelectedAttentionInfer(
           <td>Indicates the data layout format of input query, key, and value.</td>
           <td>            <ul style="list-style-type: circle; margin: 0; padding-left: 20px;">
               <li>Currently, BSH/BSND/TND are supported.</li>
-              <li>If this parameter is not passed, the default value is "BSND", corresponding to the 3/4 dimensions of query, key, and value respectively.</li>
+              <li>Required parameter, cannot be nullptr.</li>
               <li>In the query data layout, B indicates Batch, S indicates Seq-Length, N (Head-Num) indicates the number of heads, and D (Head-Dim) indicates the minimum unit size of the hidden layer, and D=H/N must be satisfied. The key and value data layouts currently (paged attention) support (blocknum, blocksize, H) and (blocknum, blocksize, N, D). H (Head-Size) indicates the size of the hidden layer, where H = N * D.</li>
             </ul>
           </td>
@@ -280,7 +295,7 @@ aclnnStatus aclnnNsaSelectedAttentionInfer(
           <td style="white-space: nowrap;">pageBlockSize</td>
           <td>Input</td>
           <td>Represents the block size of paged attention.</td>
-          <td>      Used to fetch data from the kv cache.
+          <td>Used when fetching data from the kv cache. The value is 64 or 128.
           </td>
           <td>INT64</td>
           <td>-</td>
@@ -301,7 +316,7 @@ aclnnStatus aclnnNsaSelectedAttentionInfer(
         <tr>
           <td style="white-space: nowrap;">sparseMode</td>
           <td>Input</td>
-          <td>Indicates the sparse mode. Controls sparse computation when attentionMask is input.</td>
+          <td>Indicates the sparse mode. Controls sparse computation when attenMaskOptional is input.</td>
           <td>      Reserved parameter, not used yet.
           </td>
           <td>INT64</td>
@@ -365,18 +380,18 @@ aclnnStatus aclnnNsaSelectedAttentionInfer(
     </thead>
     <tbody>
       <tr>
-        <td>ACLNN_ERR_PARAM_NULLPTR</td>
-        <td>161001</td>
+        <td>ACLNN_ERR_INNER_NULLPTR</td>
+        <td>561103</td>
         <td>The passed-in parameter is a required input, output, or required attribute, and is a null pointer.</td>
       </tr>
       <tr>
         <!-- Add the merged-cell class to merged cells for vertical centering. -->
         <td class="merged-cell" rowspan="2">ACLNN_ERR_PARAM_INVALID</td>
         <td class="merged-cell" rowspan="2">161002</td>
-        <td>The data types of query, key, value, topkIndices, attenMask, blockTableOptional, actualQSeqLenOptional, actualKvSeqLenOptional, and output are not in the supported range.</td>
+        <td>The data types of query, key, value, topkIndices, attenMaskOptional, blockTableOptional, actualQSeqLenOptional, actualKvSeqLenOptional, and output are not in the supported range.</td>
       </tr>
       <tr>
-        <td>The data formats of query, key, value, topkIndices, attenMask, blockTableOptional, actualQSeqLenOptional, actualKvSeqLenOptional, and output are not in the supported range.</td>
+        <td>The data formats of query, key, value, topkIndices, attenMaskOptional, blockTableOptional, actualQSeqLenOptional, actualKvSeqLenOptional, and output are not in the supported range.</td>
       </tr>
     </tbody>
   </table>
@@ -404,7 +419,7 @@ aclnnStatus aclnnNsaSelectedAttentionInfer(
         <tr>
           <td>workspace</td>
           <td>Input</td>
-          <td>Workspace memory address requested by DevicenumHeads.</td>
+          <td>Workspace memory address requested on the Device side.</td>
         </tr>
         <tr>
           <td>workspaceSize</td>
@@ -434,8 +449,9 @@ aclnnStatus aclnnNsaSelectedAttentionInfer(
 - Deterministic computation:
   - aclnnNsaSelectedAttentionInfer defaults to a deterministic implementation.
 - The B axis must be less than or equal to 3072.
+- The lengths of actualQSeqLenOptional and actualKvSeqLenOptional must be equal to the 0th dimension B of query (when layoutOptional is BSH/BSND); passing only one element is invalid. When layoutOptional is TND, the two must have the same length.
 - Only paged attention is supported.
-- In multi-token inference scenarios, the S axis of the query must be less than or equal to 4, and each batch must satisfy actualQSeqLen <= actualSelKvSeqLen.
+- In multi-token inference scenarios, the S axis of query must be at most 4, and each batch must satisfy actualQSeqLenOptional <= actualKvSeqLenOptional.
 
 ## Example
 
@@ -545,13 +561,13 @@ int main(int argc, char **argv)
     int64_t qSeqlen = 1;
     std::vector<int64_t> actualCmpQSeqLenVector(batch, qSeqlen);
     actualCmpQSeqLen = aclCreateIntArray(actualCmpQSeqLenVector.data(), actualCmpQSeqLenVector.size());
-    int64_t d1 = 192;
-    int64_t d2 = 128;
+    int64_t d1 = 192;  // Head dimension of Query and Key
+    int64_t d2 = 128;  // Head dimension of Value and output
     int64_t numHeads = 1;
     int64_t numKeyValueHeads = 1;
     int64_t blockSize = 64;
     int64_t selectBlockSize = 64;
-    int64_t selectBlockCount = 1;
+    int64_t selectBlockCount = 1;  // Each query token selects one block for each KV head
     int64_t blockTableLength = 1;
     int64_t numBlocks = batch * blockTableLength;
     std::vector<int64_t> queryShape = {batch, qSeqlen, numHeads, d1};
@@ -582,13 +598,14 @@ int main(int argc, char **argv)
                 if (k == 0) {
                     topkIndicesHostData.push_back(k);
                 } else {
-                    topkIndicesHostData.push_back(-1);
+                    topkIndicesHostData.push_back(-1);  // Invalid block index, not involved in computation
                 }
             }
         }
        }
     }
     // attr
+    // Usually scaled by 1/sqrt(d1). In this example, 1.0 is used to keep the attention scores unchanged.
     double scaleValue = 1.0;
     int64_t sparseMode = 0;
     std::string sLayerOut = "BSND";

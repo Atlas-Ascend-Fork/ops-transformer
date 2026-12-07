@@ -325,7 +325,7 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
         <td>gradHin(aclTensor *)</td>
         <td>Input</td>
         <td>Gradient of output h_in.</td>
-        <td>Supports empty tensor.</td>
+        <td>Consistent with the data type of x; supports empty Tensor.</td>
         <td>FLOAT16, BFLOAT16</td>
         <td>ND</td>
         <td>(B,S,C) or (T,C)</td>
@@ -455,7 +455,7 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
         <td>gradX(aclTensor *)</td>
         <td>Output</td>
         <td>Gradient of the input x.</td>
-        <td>-</td>
+        <td>The shape is consistent with x, and the data type is consistent with gradHin.</td>
         <td>FLOAT16, BFLOAT16</td>
         <td>ND</td>
         <td>(B,S,N,C) or (T,N,C)</td>
@@ -465,7 +465,7 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
         <td>gradPhi(aclTensor *)</td>
         <td>Output</td>
         <td>Gradient of parameter phi.</td>
-        <td>-</td>
+        <td>The shape is consistent with phi.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(2N+N^2, N*C)</td>
@@ -475,7 +475,7 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
         <td>gradAlpha(aclTensor *)</td>
         <td>Output</td>
         <td>Gradient of parameter alpha.</td>
-        <td>-</td>
+        <td>The shape is consistent with alpha.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(3)</td>
@@ -485,7 +485,7 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
         <td>gradBias(aclTensor *)</td>
         <td>Output</td>
         <td>Gradient of parameter bias.</td>
-        <td>-</td>
+        <td>The shape is consistent with bias.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(2N+N^2)</td>
@@ -537,8 +537,8 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
                 <td>A required parameter or output is a null pointer.</td>
             </tr>
             <tr>
-                <td rowspan="5">ACLNN_ERR_PARAM_INVALID</td>
-                <td rowspan="5">161002</td>
+                <td rowspan="6">ACLNN_ERR_PARAM_INVALID</td>
+                <td rowspan="6">161002</td>
                 <td>The number of dimensions (dim) of the input or output tensor does not match the description in Parameters.</td>
             </tr>
             <tr>
@@ -546,6 +546,9 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
             </tr>
             <tr>
                 <td>The data type and data format of the input are not within the supported range.</td>
+            </tr>
+            <tr>
+                <td>The data type of gradX is inconsistent with gradHin.</td>
             </tr>
             <tr>
                 <td>The value of N does not meet the constraint requirements.</td>

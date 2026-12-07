@@ -153,17 +153,18 @@ cann_ops_transformer.moe_init_routing(
     expert_num: int = -1,
     drop_pad_mode: int = 0,
     expert_tokens_num_type: int = 0,
-    expert_tokens_num_flag: bool = False,
+    expert_tokens_num_flag: bool = True,
     quant_mode: int = -1,
     active_expert_range: Optional[List[int]] = None,
     row_idx_type: int = 0,
     x_dtype: Optional[int] = None,
+    scale_alg: int = 0,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
 ```
 
-## Mandatory
+## Parameters
 
-|  Name   | Type |  Type |    Description    |     Data Type    |   Dimension (Shape)   |
+| Parameter | Parameter Type | Optional/Required | Description | Data Type | Dimension (shape) |
 |---------|----------|----------|---------------|---------------|------------|
 |  x  |  Tensor |  Required  |  Input of MoE, that is, the token feature input, corresponding to x in the formula. The shape is (NUM_ROWS, H). Supported data types are float16, bfloat16, float32, int8, hifloat8, float8_e5m2, float8_e4m3fn, and float4_e2m1 (types that cannot be expressed by native PyTorch dtypes are stored as native dtypes such as `torch.uint8` and need to be specified through the `x_dtype` parameter).  |   float16, bfloat16, float32, int8, hifloat8, float8_e5m2, float8_e4m3fn, float4_e2m1   |  2  |
 |  expert_idx  |  Tensor |  Required  |  K experts processed for each row of the features output by moe_gating_top_k_softmax, corresponding to expertIdx in the formula. The shape is (NUM_ROWS, K), and the expert ID cannot exceed the number of experts.  |  int32   | 2  |
@@ -175,11 +176,12 @@ cann_ops_transformer.moe_init_routing(
 |  expert_num  |  int |  Optional  |  Number of experts. The default value is -1, which must be greater than 0. When `expert_tokens_num_type` is the key_value mode, the value range is [1, 5120]. In other modes, the value range is [1, 10240].  |  -  | - |
 |  drop_pad_mode  |  int |  Optional  |  Whether it is the drop_pad scenario. The default value is 0. 0 indicates the Dropless scenario, in which `expert_capacity` is not validated. 1 indicates the Drop_Pad scenario.  |  -  | - |
 |  expert_tokens_num_type  |  int |  Optional  |  Different modes of the histogram. The default value is 0, which takes the value 0, 1, or 2. 0 indicates the cumsum mode. 1 indicates the count mode. 2 indicates the key_value mode.  |  -  | - |
-|  expert_tokens_num_flag  |  bool |  Optional  |  Whether to output `expert_token_cumsum_or_count`. The default value is False, and it only supports taking the value true.  |  -  | - |
+|  expert_tokens_num_flag  |  bool |  Optional  |  Whether to output `expert_token_cumsum_or_count`. The default value is True. When it is False, an empty Tensor with shape [0] and data type int64 is returned.  |  -  | - |
 |  quant_mode  |  int |  Optional  |  Quantization mode. The default value is -1. For supported values, see the description below.  |  -  | - |
 |  active_expert_range  |  List[int] |  Optional  |  Range of active experts. The default value is None. The length is 2, and the values in the array are [expert_start, expert_end], which is left-closed and right-open. The values are required to be greater than or equal to 0, and expert_end cannot be greater than `expert_num`. In the Drop/Pad scenario, expert_start equals 0 and expert_end equals `expert_num`. If None or an empty list [] is passed in, the range of active experts is regarded as 0 to `expert_num`.  |  -  | - |
 |  row_idx_type  |  int |  Optional  |  Index type used by the output `expanded_row_idx`. The default value is 0, which takes the value 0 or 1. 0 indicates the gather-type index. 1 indicates the scatter-type index. In the DropPad scenario, this parameter only supports 0.  |  -  | - |
 |  x_dtype  |  int |  Optional  |  Used to specify the non-native data type of `x` (types that cannot be expressed by native PyTorch dtypes and are stored as native dtypes such as `torch.uint8`). The value takes one of the dtype enumerations of `torch_npu`. The default value is None. All supported enumeration values are: `torch_npu.hifloat8`, `torch_npu.float4_e2m1fn_x2`, and `torch_npu.int4`. For value constraints under different quant_mode settings, see the description below.  |  -  | - |
+|  scale_alg  |  int |  Optional  |  Selection of the scale algorithm during quantization. The default value is 0, and the supported values are 0 and 1. 0 indicates the default algorithm (the result is the same as when this parameter is not passed in), and 1 indicates another set of scale thresholds, which takes effect only in supported quantization scenarios. In other scenarios, it must be 0.  |  -  | - |
 
 **Input requirements for scale in different scenarios:**
 
@@ -220,7 +222,7 @@ cann_ops_transformer.moe_init_routing(
 
 ## Return Values
 
-| Name | Type | Type | Description | Data Type | Dimension (Shape) |
+| Parameter | Parameter Type | Optional/Required | Description | Data Type | Dimension (shape) |
 |---------|----------|----------|---------------|---------------|------------|
 |  expanded_x  |  Tensor |  Required  |  Features expanded based on expert_idx. In the non-quantized scenario, the data type is the same as that of `x`; in the quantization scenario, the data type is determined by quant_mode. In the quantization scenario, if the data type of `x` is `int8`, the output value is meaningless. In the Dropless scenario, the shape is [NUM_ROWS *K, H]; in the Drop/Pad scenario, it is required to be a 3D tensor with shape [expertNum, expertCapacity, H].  |  float16, bfloat16, float32, int8, float8_e5m2, float8_e4m3fn, hifloat8, float4_e2m1, int4   | 2-3  |
 |  expanded_row_idx  |  Tensor |  Required  |  Mapping between expanded_x and x, with shape [NUM_ROWS*K]. The first availableIdxNum elements are valid data. The remaining invalid data is determined by `row_idx_type`: if the value is 0, the invalid data is filled with -1; if the value is 1, it is uninitialized.  |  int32   | 1-2  |
@@ -257,11 +259,11 @@ cann_ops_transformer.moe_init_routing(
 - `topk_weight` is not affected by `quant_mode`. The data type of `expanded_topk_weight` is always `float32`.
 - `expert_num` must be greater than 0.
 - When `drop_pad_mode=1`, `row_idx_type` only supports taking the value 0 (gather index), `quant_mode` only supports -1 (non-quantized), and the data type of `x` only supports `float16`, `bfloat16`, `float32`, `int8`, and `hifloat8`.
-- `expert_tokens_num_flag` only supports taking the value true.
 - The default value of `active_num` is -1, which means processing with a row limit of NUM_ROWS*K. When explicitly specifying the row limit, only NUM_ROWS*K is supported. Active truncation is currently not supported.
 - In the MXFP4/INT4 dynamic quantization scenarios where quantMode is 9 or 13, and in the non-quantized passthrough scenario where quantMode is -1 and the data type of `x` is `float4_e2m1` (specified by `x_dtype`), the last dimension H of `x` is required to be even. The INT4 dynamic quantization scenario where quantMode is 13 must also meet the following requirements: the data type of `x` is `float32` or `bfloat16`, `drop_pad_mode` is 0, and the input `offset` is not supported.
+- `scale_alg` takes the value 0 or 1. `scale_alg` set to 1 takes effect only in supported quantization scenarios. In other scenarios, it must be 0, otherwise an exception is thrown.
 - Empty tensor handling: When NUM_ROWS=0 or K=0, there are no routing elements, and the empty Tensor handling path is used. The expert count is 0. The output shape must still meet the constraints of the corresponding mode. When NUM_ROWS*K>0 and H=0, the normal routing process is still used to generate `expanded_row_idx` and `expert_token_cumsum_or_count`.
-- **Automatic reverse (autograd) constraints**: Automatic reverse is supported only when the forward pass degrades to the aclnnMoeInitRoutingV2 use case, that is, no specific feature of aclnnMoeInitRoutingV4 is used. Specific requirements: `scale` is not passed in, `offset` is not passed in, `topk_weight` is not passed in, `quant_mode=-1` (non-quantized), `row_idx_type=0` (gather index), `x_dtype` is None, and `drop_pad_mode` is 0 or 1. When a specific feature of aclnnMoeInitRoutingV4 is used (quantization, `scale`, `offset`, `topk_weight`, `x_dtype`, `row_idx_type` other than 0, etc.), calling automatic reverse raises `NotImplementedError`. `active_expert_range` does not affect the reverse and is not considered a specific feature of aclnnMoeInitRoutingV4.
+- **Automatic reverse (autograd) constraints**: Automatic reverse is supported only when the forward pass degrades to the aclnnMoeInitRoutingV2 use case, that is, no specific feature of aclnnMoeInitRoutingV4 is used. Specific requirements: `scale` is not passed in, `offset` is not passed in, `topk_weight` is not passed in, `quant_mode=-1` (non-quantized), `row_idx_type=0` (gather index), `x_dtype` is None, and `drop_pad_mode` is 0 or 1. When a specific feature of aclnnMoeInitRoutingV4 is used (quantization, `scale`, `offset`, `topk_weight`, `x_dtype`, `row_idx_type` other than 0, `scale_alg` other than 0, etc.), calling automatic reverse raises `NotImplementedError`. `active_expert_range` does not affect the reverse and is not considered a specific feature of aclnnMoeInitRoutingV4.
 - Automatic reverse computes gradients only for `x`. `expert_idx` is an integer index tensor and has no gradient. `expanded_row_idx` and other integer/statistics outputs have no gradient.
 
 ## Deterministic Computation
@@ -335,7 +337,7 @@ Defaults to a deterministic implementation.
       def forward(self, x, expert_idx, *, topk_weight=None, scale=None, offset=None,
                   active_num=-1, expert_capacity=-1, expert_num=-1, drop_pad_mode=0,
                   expert_tokens_num_type=0, expert_tokens_num_flag=False, quant_mode=-1,
-                  active_expert_range=None, row_idx_type=0):
+                  active_expert_range=None, row_idx_type=0, scale_alg=0):
           return cann_ops_transformer.moe_init_routing(x, expert_idx, topk_weight=topk_weight,
                                                         scale=scale, offset=offset, active_num=active_num,
                                                         expert_capacity=expert_capacity, expert_num=expert_num,
@@ -344,7 +346,8 @@ Defaults to a deterministic implementation.
                                                         expert_tokens_num_flag=expert_tokens_num_flag,
                                                         quant_mode=quant_mode,
                                                         active_expert_range=active_expert_range,
-                                                        row_idx_type=row_idx_type)
+                                                        row_idx_type=row_idx_type,
+                                                        scale_alg=scale_alg)
 
   def main():
       n = 3
@@ -366,7 +369,8 @@ Defaults to a deterministic implementation.
                 active_num=-1, expert_capacity=-1, expert_num=expert_num,
                 drop_pad_mode=0, expert_tokens_num_type=1,
                 expert_tokens_num_flag=True, quant_mode=0,
-                active_expert_range=active_expert_range, row_idx_type=1)
+                active_expert_range=active_expert_range, row_idx_type=1,
+                scale_alg=0)
 
   if __name__ == '__main__':
       main()

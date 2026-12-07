@@ -127,7 +127,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>        Optional input, used for variable-length sequence use cases.
         <ul>
           <li>Must be passed in when layoutQ is TND.</li>
-          <li>When layoutQ is BNSD/BSND: if passed in, the operator processes the input based on the actual sequence lengths specified by this input; if nullptr is passed in, the input is processed based on S in the query shape (currently not supported).</li>
+          <li>When layoutQ is BNSD/BSND: this input is not used, and it is recommended to pass in nullptr; the actual length is specified by the mandatory sequsedQ.</li>
           <li>Elements are prefix sums: the 0th element is 0, the last element equals totalQTokens, and each element must be ≥ the previous element; differences between adjacent elements give the <strong>storage length</strong> qStorageLen_i of each batch, and Σ qStorageLen_i = totalQTokens.</li>
         </ul>
       </td>
@@ -144,7 +144,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
         <ul>
           <li>Must be passed in when layoutKv is TND.</li>
           <li>Not passed in when layoutKv is PA_BBND/PA_BNBD (must be nullptr).</li>
-          <li>When layoutKv is BNSD/BSND: if this input is passed in, the operator processes data based on the actual sequence length specified by this input; if nullptr is passed in, the operator processes data based on S in the shape of key/value (not currently supported).</li>
+          <li>When layoutKv is BNSD/BSND: this input is not used, and it is recommended to pass in nullptr; the actual length is specified by the mandatory sequsedKv.</li>
           <li>Elements are prefix sums: the 0th element is 0, the last element equals the sum of the KV storage lengths of all batches, and each element must be greater than or equal to the previous one.</li>
         </ul>
       </td>
@@ -174,7 +174,8 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>Actual sequence length of kv in each batch.</td>
       <td>
         <ul>
-          <li>Must be passed in when layoutKv is PA_BBND. Shape is (B,), and each element must be ≥ 0.</li>
+          <li>Must be passed in when layoutKv is BSND/BNSD, and the actual length must be in [0, Sk].</li>
+          <li>Must be passed in when layoutKv is PA_BBND/PA_BNBD, the shape is (B,), and each element must be ≥ 0.</li>
           <li>When layoutKv is TND: pass in nullptr if the actual length is not specified, indicating that the storage length is the same as that obtained by differencing cuSeqLengthsKvOptional; if passed in, the shape is (B,), and each element must be ≥ 0 and ≤ the cu storage length of the corresponding batch. For dual-length semantics when coexisting with cu, see <a href="#other-constraints">Other Constraints</a>.</li>
         </ul>
       </td>
@@ -187,7 +188,14 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>maxQSeqLen</td>
       <td>Input</td>
       <td>Maximum Sequence Length of Query of the primary operator.</td>
-      <td>Must be greater than 0 and consistent with the primary operator and length-type inputs. See Also <a href="#other-constraints">Other Constraints</a>.</td>
+      <td>
+        <ul>
+          <li>For TND, -1 or 0 indicates no upper-limit check; when a positive value is passed in, the effective Q length of each batch must not exceed this value.</li>
+          <li>The effective Q length first takes sequsedQOptional; when not passed in, it equals the difference between adjacent elements of cuSeqLengthsQOptional, that is, the Q storage length. Therefore, when sequsedQOptional is not passed in, the positive maxQSeqLen must not be less than the storage length of each batch.</li>
+          <li>When maskType=3, what is checked is the number of groups obtained by dividing the effective Q length by 8 and rounding up.</li>
+          <li>For BSND/BNSD, this parameter must be greater than 0 and equal to the Q shape capacity Sq. For details, see <a href="#other-constraints">Other Constraints</a>.</li>
+        </ul>
+      </td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -197,7 +205,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>maxKvSeqLen</td>
       <td>Input</td>
       <td>Maximum Sequence Length of Key/Value of the primary operator.</td>
-      <td>Must be greater than 0 and consistent with the primary operator and length-type inputs. See Also <a href="#other-constraints">Other Constraints</a>.</td>
+      <td>Allows -1 or non-negative values; not used to derive the actual KV length of BSND/BNSD.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -227,7 +235,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>headDim</td>
       <td>Input</td>
       <td>Feature dimension of each head of Query, Key, and Value of the Primary Operator.</td>
-      <td>Only 128 is supported. The value must be the same as that of the Primary Operator. A4C4 (quantType=4) supports logical D=192 or 256.</td>
+      <td>For the headDim range, see <a href="#product-difference-constraints">Product Difference Constraints</a>, and it must be consistent with the primary operator. A4C4 (quantType=4) supports only logical D=192 or 256.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -237,7 +245,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>blockShape</td>
       <td>Input</td>
       <td>Represents the array of sparse block shapes.</td>
-      <td>Sparse block shape [blockShapeX, blockShapeY]. Non-union: [1,Y]; union (maskType=3): [8,Y] (currently only 8). Must match the main operator. For product scope, see <a href="#other-constraints">Other Constraints</a>. A4C4 (quantType=4) uses [1,Y] with Y in {4,8,16,32,64,128}.</td>
+      <td>Sparse block shape [blockShapeX, blockShapeY]. Non-union: [1,Y]; union (maskType=3): [8,Y] (currently only 8). Must match the primary operator. Non-quantized and regular FP8 (quantType=5, non-union) on <term>Ascend 950PR&950DT products</term> support any integer with 1≤blockShapeY≤128; when A8C8 is paired with the primary operator, blockShapeY supports only 4, 8, 16, 32, 64, or 128; non-quantized on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> supports 1, 2, 4, 8, 16, 32, 64, 128. A4C4 (quantType=4) uses [1,Y], with Y in {4,8,16,32,64,128}.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -247,7 +255,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>layoutQ</td>
       <td>Input</td>
       <td>Represents the data layout format of the input query.</td>
-      <td>Supports "TND", "BSND", and "BNSD". See <a href="../../generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention_en.md#layout-correspondence-description">Layout Correspondence Description</a> and <a href="#other-constraints">Other Constraints</a> for product scope.</td>
+      <td>Supports "TND", "BSND", and "BNSD". See <a href="../../generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention_en.md#layout-correspondence-description">Layout Correspondence Description</a> and <a href="#product-difference-constraints">Product Difference Constraints</a> for product scope.</td>
       <td>String</td>
       <td>-</td>
       <td>-</td>
@@ -257,7 +265,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>layoutKv</td>
       <td>Input</td>
       <td>Represents the data layout format of the input key and value.</td>
-      <td>Supports "TND", "BSND", "BNSD", "PA_BBND", and "PA_BNBD". See <a href="../../generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention_en.md#layout-correspondence-description">Layout Correspondence Description</a> and <a href="#other-constraints">Other Constraints</a> for product scope.</td>
+      <td>Supports "TND", "BSND", "BNSD", "PA_BBND", and "PA_BNBD". See <a href="../../generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention_en.md#layout-correspondence-description">Layout Correspondence Description</a> and <a href="#product-difference-constraints">Product Difference Constraints</a> for product scope.</td>
       <td>String</td>
       <td>-</td>
       <td>-</td>
@@ -278,7 +286,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>Input</td>
       <td>Specifies the mask type in the attention computation.</td>
       <td>        Value: 0-5. For details, see <a href="../../generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention_en.md#mask-description">Mask Description</a>.<br>
-        Supports 0 (non-causal) and 1 (causal); Ascend 950PR&amp;950DT and non-quantized inputs on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> also support 3 (union). For product scope, see <a href="#other-constraints">Other Constraints</a>.
+        Supports 0 (non-causal) and 1 (causal); <term>Ascend 950PR&950DT products</term> and non-quantized <term>Atlas A2 products</term> and <term>Atlas A3 products</term> also support 3 (union). For product scope, see <a href="#product-difference-constraints">Product Difference Constraints</a>.
       </td>
       <td>INT64</td>
       <td>-</td>
@@ -304,7 +312,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
           <li>0: fp32 is used for both online softmax and rescale. Suitable for use cases that require high computation precision.</li>
           <li>1: Mixed precision; online softmax uses fp16/bf16 (the same as attentionOut) and rescale uses fp32. Numeric overflow may occur in the online softmax stage.</li>
         </ul>
-        Chip constraints: in non-Union scenarios (maskType=0/1) of Ascend 950PR&amp;950DT, non-quant FLOAT16/BFLOAT16 supports 0 or 1 and FP8 supports 0 or 1; in Union scenarios (maskType=3), both non-quant and FP8 support only 0; on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, FLOAT16 supports 0 or 1 and BFLOAT16 supports only 0.
+        For the applicable scope of each precision mode, see <a href="#product-difference-constraints">Product Difference Constraints</a>.
        INT8 on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> (quantType=7) requires softmaxPrecision=0.</td>
       <td>INT64</td>
       <td>-</td>
@@ -383,6 +391,13 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
     </tr>
   </tbody>
   </table>
+
+<!-- npu="A3,910b" id7 -->
+- The sparse block shape blockShape contains two elements, [blockShapeX, blockShapeY]. For non-union, blockShapeX=1; for union (maskType=3), blockShapeX=8. <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support blockShapeY of 1, 2, 4, 8, 16, 32, 64, or 128.
+<!-- end id7 -->
+<!-- npu="950" id17 -->
+- <term>Ascend 950PR&950DT products</term> non-quantized and regular FP8: `X=1`, `1≤Y≤128`; for union (maskType=3), `blockShapeX=8`, `blockShape=[8,Y]` (`1≤Y≤128`). For FP8 Union (quantType=5) with paged KV (PA_BBND/PA_BNBD), `Y` must also divide the page size 128 (that is, `Y∈{1,2,4,8,16,32,64,128}`).
+<!-- end id17 -->
 
 - **Return Value**
 
@@ -467,8 +482,36 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
 
 ## Constraints
 
-- A4C4 (quantType=4) on <term>Ascend 950PR&950DT products</term>: D=192/256, blockShape=[1,Y] with Y in {4,8,16,32,64,128}, GQA group size 1–16, maskType=0/1, residualBlockMode=0/1, and softmaxPrecision=0. Match the Attention inputs and attributes. [A4C4 API constraints](#a4c4metadataquanttype4).
-- INT8 quantization on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> (quantType=7): D is 1..256 and the GQA group size is 1..16. Q supports TND, BSND, and BNSD; KV uses the same nonpaged layout as Q or PA_BBND/PA_BNBD with 128-token pages. blockShape=[1,Y], with Y in {1,2,4,8,16,32,64,128}; maskType=0/1, residualBlockMode=0/1, and softmaxPrecision=0. For TND Q, optional sequsedQ specifies the valid token count in each storage segment. Metadata and attention must use matching inputs and attributes.
+### Product Difference Constraints
+
+- A4C4 (quantType=4) on <term>Ascend 950PR&950DT products</term>: D=192/256, blockShape=[1,Y] with Y in {4,8,16,32,64,128}, GQA group size 1~16, maskType=0/1, residualBlockMode=0/1, and softmaxPrecision=0. Must be consistent with the inputs and attributes of the primary operator. For details, see [A4C4 API constraints](#a4c4metadataquanttype4).
+<!-- npu="950" id8 -->
+- Non-quantized FLOAT16/BFLOAT16 on <term>Ascend 950PR&950DT products</term>: `headDim` supports any value from 1~256; `layoutQ/layoutKv` supports `TND/PA_BBND`, `TND/PA_BNBD`, `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, `BSND/PA_BBND`, `BNSD/PA_BBND`, `BSND/PA_BNBD`, and `BNSD/PA_BNBD`, and does not support other combinations; `maskType` supports 0 (non-causal), 1 (causal), and 3 (union); non-union uses `blockShape=[1,Y]` (`1≤Y≤128`), and union uses `blockShape=[8,Y]`; `residualBlockMode` supports 0 or 1 (union supports only 0).
+- Union (`maskType=3`) on <term>Ascend 950PR&950DT products</term> supports only `quantType=0` (FP16/BF16 non-quantized) and `quantType=5` (FP8); `blockShape=[8,Y]` (`1≤Y≤128`), `residualBlockMode=0`; FP8 Union also requires `headDim=128`. FP8 Union with paged KV also requires `Y` to divide the page size 128. Must be consistent with the primary operator.
+- Regular FP8 (`quantType=5`) on <term>Ascend 950PR&950DT products</term> requires `headDim=128`, `maskType=1`, `residualBlockMode=0`, and `blockShape=[1,Y]` (`1≤Y≤128`).
+- For regular FP8 (`quantType=5`, `maskType=1`) on <term>Ascend 950PR&950DT products</term>, high-precision mode (`softmaxPrecision=0`) supports only `headDim=128` and `1≤groupSize≤16`. Q/KV supports `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, and the three Q layouts above each paired with `PA_BBND` or `PA_BNBD`. Low-precision mode (`softmaxPrecision=1`) supports only `TND/PA_BBND`, with LSE disabled.
+<!-- end id8 -->
+<!-- npu="A3,910b" id9 -->
+- Non-quantized FLOAT16/BFLOAT16 on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: `headDim` supports any value from 1~256; `layoutQ/layoutKv` supports `TND/PA_BBND`, `TND/PA_BNBD`, `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, `BSND/PA_BBND`, `BNSD/PA_BBND`, `BSND/PA_BNBD`, and `BNSD/PA_BNBD`; `blockShape=[1,Y]`, with Y supporting 1, 2, 4, 8, 16, 32, 64, 128; `maskType` supports 0 (non-causal), 1 (causal), and 3 (union, see the Union constraints below); `residualBlockMode` supports 0 or 1. For TND KV, `cuSeqLengthsKvOptional` must be passed in; in causal mode, each batch must satisfy that the actual KV length is not less than the actual Q length.
+- Union (`maskType=3`) on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> supports only `quantType=0` (FP16/BF16 non-quantized), `blockShape=[8,Y]`, and `residualBlockMode=0`. Y supports 1, 2, 4, 8, 16, 32, 64, 128, and the paged KV page size is 128. Sparse indices are grouped by the effective Q length of each batch and must be consistent with the Union parameters of the primary operator.
+<!-- end id9 -->
+<!-- npu="950,A3,910b" id10 -->
+- A8C8 (`quantType=6`) on <term>Ascend 950PR&950DT products</term> supports only `headDim=192/256`, `blockShape=[1,Y]` (Y=4/8/16/32/64/128), and `numQHeads/numKvHeads=1~64`. The Metadata API directly rejects other `headDim` values or sparse block sizes and returns `ACLNN_ERR_PARAM_INVALID`. Q supports `TND/BSND/BNSD`, and KV supports the same non-paged layout or `PA_BBND/PA_BNBD`; the primary operator requires a paged KV page size of 128. `maskType=0/1` and `softmaxPrecision=0` (FP32 score) are supported, and explicitly passing 1 reports an error; `residualBlockMode=0/1`, and the primary operator supports an optional FP32 LSE output. Metadata does not receive Q/K/V or scale, and passing parameter validation does not replace the primary operator's scale, address, and buffer capacity checks.
+
+For A8C8 `residualBlockMode=1`, the explicit count only counts visible complete blocks; Metadata adds an optional virtual tail block based on the actual length without increasing the input index capacity. FD covers the explicit blocks and this tail block, and the workload estimate deducts the invisible tokens of the tail block. The mode and actual length of the primary operator and Metadata must be consistent. count=0 with a tail block is not an empty task.
+
+- For `quantType=6`, Q/K use group-32, V uses per-channel, and P uses per-tensor scaling; the shape and dtype of scale are validated by the primary operator, and metadata does not read scale. When the shape, task count, and workload conditions are satisfied, Metadata can generate a Flash Decoding split schedule; the workload is estimated based on the actual effective sparse block count and `blockShapeY`, with tile workloads counted by KV512 for G≤32 and by KV256 for G 33~64; when the workload is insufficient, the regular schedule is retained.
+- Regular FP8 (quantType=5, maskType≠3) on <term>Ascend 950PR&950DT products</term>: `headDim` supports only 128, with `maskType=1`, `residualBlockMode=0`, and `blockShape=[1,Y]` (`1≤Y≤128`). For FP8 Union, see the Union constraint above; Union does not support `quantType=6`.
+- Capacity of the last dimension of the sparse index: non-quantized and INT8 full-quantization on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support 1~INT32_MAX, and non-quantized FLOAT16/BFLOAT16, A8C8, and regular FP8 (including FP8 Union) on <term>Ascend 950PR&950DT products</term> support 1~INT32_MAX; the capacity must be no less than the maximum effective sparse block count.
+- For regular FP8 (`quantType=5`, `maskType=1`) on <term>Ascend 950PR&950DT products</term>, high-precision mode (`softmaxPrecision=0`) supports only `headDim=128` and `1≤groupSize≤16`. Q/KV supports `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, and the three Q layouts above each paired with `PA_BBND` or `PA_BNBD`. Low-precision mode (`softmaxPrecision=1`) supports only `TND/PA_BBND`, with LSE disabled.
+- INT8 full-quantization on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: `quantType=7`, and the data type of Q/K/V is INT8; `headDim` is 1~256, the Q head count must be an integer multiple of the KV head count, and the group size is 1~16; Q supports TND, BSND, and BNSD, and KV uses the same non-PA layout as Q or PA_BBND/PA_BNBD; the PA `blockSize=128`; `blockShape=[1,Y]`, with Y being 1, 2, 4, 8, 16, 32, 64, 128; `maskType=0/1`, `residualBlockMode=0/1`, and `softmaxPrecision=0`. mode=1 implicitly appends the incomplete block at the end of the visible range, which does not occupy topK or `sparseBlockCount`.
+<!-- end id10 -->
+<!-- npu="950,A3,910b" id12 -->
+- `quantType`: <term>Ascend 950PR&950DT products</term> support 0 (non-quantized), 4 (A4C4), 5 (FP8 quantization), 6 (A8C8), or 8 (A8C4); <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support 0 (non-quantized) or 7 (INT8 full-quantization).
+<!-- end id12 -->
+<!-- npu="950,A3,910b" id13 -->
+- `softmaxPrecision`: in non-Union scenarios (maskType=0/1) on <term>Ascend 950PR&950DT products</term>, non-quantized FLOAT16/BFLOAT16 supports 0 or 1, the quantType=5 FP8 quantization scenario supports 0 or 1, and `A8C8` supports only 0 (FP32 S/Softmax), with explicitly passing 1 reporting an error; in Union scenarios (maskType=3), both non-quantized and FP8 quantization support only 0; in non-Union scenarios on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, FLOAT16 supports 0 or 1, BFLOAT16 supports only 0, and Union scenarios (maskType=3) support only 0.
+<!-- end id13 -->
 
 ### Baseline Description
 
@@ -518,9 +561,15 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
 ### Other Constraints
 
 - This API must be used together with `aclnnGenericBlockSparseAttention`. Shared tensors and attributes must be exactly the same as those of the subsequently called primary operator, and `metadataOptional` must be regenerated before each call to the primary operator. For the complete constraints of the primary operator, see [aclnnGenericBlockSparseAttention](../../generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention_en.md#constraints).
-- Layout combinations and product scope match the main operator: `layoutSparsePattern=4`, `winLeft=winRight=-1`; non-union uses `blockShapeX=1`, union uses `blockShapeX=8`. Non-quant Ascend 950PR&amp;950DT: `maskType` supports 0/1/3; non-union uses `blockShape=[1,Y]` (`1≤Y≤128`), union uses `blockShape=[8,Y]`; `residualBlockMode` supports 0 or 1 (union supports only 0). <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: `maskType` supports 0/1/3; non-union uses `blockShape=[1,Y]` (Y in {1,2,4,8,16,32,64,128}), union uses `blockShape=[8,Y]`. Regular FP8: `headDim=128`, `maskType=1`, `residualBlockMode=0`, `blockShape=[1,Y]` (`1≤Y≤128`). Union (maskType=3) supports only `quantType=0` (non-quantized FP16/BF16) on Atlas A2/A3 (`blockShape=[8,Y]` with power-of-two Y, `residualBlockMode=0`, INT32 exactMask) and supports `quantType=0` (non-quantized FP16/BF16) and `quantType=5` (FP8) on Ascend 950 with `blockShape=[8,Y]` (`1≤Y≤128`), `residualBlockMode=0`; FP8 Union additionally requires `headDim=128`, and for paged KV `Y` must divide the PA page size 128.
-- On <term>Ascend 950PR&950DT products</term>, regular FP8 (`quantType=5`, `maskType=1`) with `softmaxPrecision=0` requires `headDim=128` and `1≤groupSize≤16`. Supported Q/KV layouts are `TND/TND`, `BSND/BSND`, `BNSD/BNSD`, and each Q layout paired with `PA_BBND` or `PA_BNBD`. Low precision (`softmaxPrecision=1`) supports only `TND/PA_BBND` with LSE disabled.
-- The shape of `sparseBlockIdx` is `[numKvHeads, totalQBlocks, maxSparseBlockCount]`, and the shape of `sparseBlockCount` is `[numKvHeads, totalQBlocks]`. `maxSparseBlockCount` must be greater than 0 and not less than the maximum of all elements in `sparseBlockCount`. Capacity upper limit is INT32_MAX for non-quant and FP8 paths.
+<!-- npu="950,A3,910b" id14 -->
+- For layout combinations and their applicable scope, see [Product Difference Constraints](#product-difference-constraints). `layoutSparsePattern=4`, `winLeft=winRight=-1`; non-union uses `blockShapeX=1`, union uses `blockShapeX=8`; for the headDim range, see [Product Difference Constraints](#product-difference-constraints). maskType supports 0/1; <term>Ascend 950PR&950DT products</term> and non-quantized <term>Atlas A2 products</term> and <term>Atlas A3 products</term> also support 3 (union); `A8C8` on <term>Ascend 950PR&950DT products</term> also supports 0 or 1; the FP8 regular path with quantType=5 supports only 1.
+- The shape of `sparseBlockIdx` is `[numKvHeads, totalQBlocks, maxSparseBlockCount]`, and the shape of `sparseBlockCount` is `[numKvHeads, totalQBlocks]`. `maxSparseBlockCount` must be greater than 0 and no less than the maximum of all elements in `sparseBlockCount`. Capacity upper limit: non-quantized and INT8 full-quantization on <term>Atlas A2 products</term> and <term>Atlas A3 products</term> is INT32_MAX, and non-quantized FLOAT16/BFLOAT16, A8C8, and regular FP8 (including FP8 Union) on <term>Ascend 950PR&950DT products</term> is INT32_MAX.
+<!-- end id14 -->
+
+- Each group of valid sparse indices must be non-negative, strictly ascending, and non-repeating, and located in the first `sparseBlockCount` positions; any ascending order is acceptable, and equal step or physically contiguous pages are not required.
+<!-- npu="A3,910b" id16 -->
+- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, when maskType=1, the KV visible length of the q-th effective Q token is `kvLen-qLen+q+1`, where q starts from 0; when maskType=0, the visible length is `kvLen`. When residualBlockMode=1, the explicit list contains only the complete KV blocks within the visible range, and the trailing incomplete block is implicitly added by the primary operator and is not counted in the sparseBlockCount or maxSparseBlockCount capacity. The maskType, residualBlockMode, sequence length, and effective count of Metadata and the primary operator must be consistent.
+<!-- end id16 -->
 - For TND, `cuSeqLengthsQOptional` must be passed in; `sequsedQOptional` can be nullptr. When sequsedQ is passed in, each element must be within the range `[0, corresponding batch storage length]`. Non-Union (`maskType=0/1`) sparse slots are based on the Q storage length. Q padding still occupies sparse slots.
 - Union (`maskType=3`) concatenates groups in batch order. For TND, use `sequsedQOptional` as the effective Q length when provided, or the difference between adjacent elements of `cuSeqLengthsQOptional` otherwise. `cuSeqLengthsQOptional` still determines where each batch starts in Q storage. A batch with zero effective Q length contributes no groups. A group with effective Q tokens and no selected KV blocks retains its slot with `sparseBlockCount=0`. The total group count `G` must be greater than zero, so at least one batch must have effective Q tokens. Sparse dim1 may be a capacity with `dim1 >= G`; only the first `G` groups are scheduled. `exactMask` dim1 must match the sparse capacity dim1.
 - When layoutKv is PA_BBND/PA_BNBD, `sequsedKvOptional` must be passed in and `cuSeqLengthsKvOptional` must not be passed in. When layoutKv is TND, `sequsedKvOptional` can be used together with `cuSeqLengthsKvOptional`, and the dual-length semantics are the same as those on the Q side.

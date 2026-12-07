@@ -34,7 +34,7 @@
    I_{t,:}=W_{t,:}@ReLU(q_{t,:}@(K_{:t,:})^T)
    $$
 
-   Where $W$ is the weights corresponding to the $t$-th token, $q$ is the matrix formed by concatenating the $G$ query heads corresponding to the $t$-th token, and $K$ is a matrix with $t$ rows.
+   Where $W$ is the weights corresponding to the $t$-th token, $q$ is the matrix formed by concatenating the $G$ query heads corresponding to the $t$-th token, and $K$ is a matrix with $t$ rows and $K$ columns.
 
    LightningIndexer is trained separately, and its corresponding loss function is:
 

@@ -90,6 +90,13 @@
       & \text{ configured linear\_beta}.
       \end{cases}
       $$
+    - `gelu`: element-wise activation. It does not split the gate/up branches and directly acts on the full Linear1 output $\mathbf{Z}$, and it is not affected by the clamp value $c$. It uses the tanh approximation:
+      $$
+      \mathbf{A}=\operatorname{GELU}(\mathbf{Z})
+      =\frac{1}{2}\mathbf{Z}\left(1+\tanh\!\left(\sqrt{\tfrac{2}{\pi}}\left(\mathbf{Z}+0.044715\,\mathbf{Z}^{3}\right)\right)\right)
+      =\mathbf{Z}\odot\sigma\!\left(\sqrt{\tfrac{8}{\pi}}\left(\mathbf{Z}+0.044715\,\mathbf{Z}^{3}\right)\right).
+      $$
+      where $\mathbf{Z}$ is the full output of Linear1. The Linear1 output width of l1_weights is always 2 × intermediate_hidden, regardless of activation: gated activations split it equally into gate and up branches, so the activation output width is intermediate_hidden; "gelu" does not split and applies the activation to the entire segment, so the activation output width is 2 × intermediate_hidden. Therefore, the statements "splitting $W_1$ into two halves along the column dimension", "activation output dimension $N/2$", and the descriptions that use intermediate_hidden to denote the activation output width, the l2_weights input dimension, and the last dimension of l2_weights_sf elsewhere in this document are all premised on gated activations; when activation = "gelu", the corresponding position is 2 × intermediate_hidden, whereas the 2 × intermediate_hidden description on the l1_weights side applies to both activations.
     <!-- end id25 -->
 
 - Computation notes:
@@ -109,7 +116,7 @@
     - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: support the A16W16, A8W8-INT, and A8W4-INT use cases.
     <!-- end id7 -->
     <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT products</term>: supports the A8W8-FP, A8W4-FP, and A4W4-FP use cases.
+    - <term>Ascend 950PR&950DT products</term>: supports the A16W16, A8W8-FP, A8W4-FP, and A4W4-FP use cases.
     <!-- end id8 -->
 
     <details>
@@ -630,7 +637,7 @@ get_symm_buffer_for_mega_moe(group, num_experts, num_max_tokens_per_rank, num_to
 ```
 
 ```python
-mega_moe(x, topk_ids, topk_weights, l1_weights, l2_weights, sym_buffer, *, l1_weights_sf=None, l2_weights_sf=None, l1_bias=None, l2_bias=None, x_active_mask=None, activation="swiglu", activation_clamp=None, activation_params=None, weight1_type=None, weight2_type=None, shared_l1_weights=None, shared_l2_weights=None, shared_l1_weights_sf=None, shared_l2_weights_sf=None, shared_l1_bias=None, shared_l2_bias=None) -> (Tensor, Tensor)
+mega_moe(x, topk_ids, topk_weights, l1_weights, l2_weights, sym_buffer, *, l1_weights_sf=None, l2_weights_sf=None, l1_bias=None, l2_bias=None, x_active_mask=None, scales=None, activation="swiglu", activation_clamp=None, activation_params=None, weight1_type=None, weight2_type=None, shared_expert_quant_out_dtype=None, shared_weight1_type=None, shared_weight2_type=None, shared_l1_weights=None, shared_l2_weights=None, shared_l1_weights_sf=None, shared_l2_weights_sf=None, shared_l1_bias=None, shared_l2_bias=None) -> (Tensor, Tensor)
 ```
 
 ### Elastic Scaling APIs
@@ -657,7 +664,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
 
 - `clean_mask_buffer` sets all elements of the local mask to zero on the current NPU stream. Each rank must call this API separately, and the caller must still ensure consistency across ranks. If the mask has not been created, the API creates an all-0 mask.
 - `get_local_buffer_tensor` wraps the local CCL buffer of the current rank into an NPU tensor through zero copy. `offset` is in units of `dtype` elements. If `size` is `None`, a 1D view from `offset` to the end of the buffer is returned; otherwise, a tensor of the specified shape is returned. The returned tensor does not own the underlying memory, and its lifecycle must not exceed that of `SymmBuffer`. After `update_group` is called, old views become invalid and must be re-obtained. Before writing to the original communication buffer, the caller must ensure that the related operators have completed execution and that the write range is correct.
-- `update_group` fully rebuilds the communication link using the new group. The caller must ensure that operators on the old communication link complete execution and that the new group is consistent with the existing mask shape. To clear the disabled status, explicitly call `clean_mask_buffer`.
+- `update_group` updates `context` in place using the new group without changing the address of the `context` Tensor, so that already-captured graphs can continue to be reused. The world size of the new group must be consistent with that of the original communicator, and the caller must ensure that operators on the old communication link have completed execution. To clear the disabled status, explicitly call `clean_mask_buffer`.
 
 <!-- npu="A3" id26 -->
 - <term>Atlas A3 products</term>: `mask_buffer` and the five `SymmBuffer` elastic scaling APIs above are supported.
@@ -731,13 +738,13 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>dispatch_quant_mode</td>
         <td>int</td>
         <td>Optional</td>
-        <td>Quantization mode for dispatch communication. 0 indicates non-quantization (A16W16 use case), 2 indicates int8 quantization (A8W8-INT, A8W4-INT use cases), and 4 indicates MXFP quantization (A8W8-FP, A8W4-FP, A4W4-FP use cases). For values supported by each product, see Constraints. Default value: 0.</td>
+        <td>Quantization mode for dispatch communication. 0 indicates that the operator does not perform dispatch quantization internally, 2 indicates int8 per-token quantization, and 4 indicates that the operator performs MX per-group quantization internally. For the values supported by each product, the corresponding computation use cases, and the specific meaning of value 0, see Constraints. Default value: 0.</td>
     </tr>
     <tr>
         <td>dispatch_quant_out_dtype</td>
-        <td>torch.dtype</td>
+        <td>torch.dtype or int</td>
         <td>Optional</td>
-        <td>Data type of the output after dispatch quantization. Supported values: torch.int8, torch.float8_e5m2, torch.float8_e4m3fn, and torch.float4_e2m1. For values supported by each product, see Constraints. Default value: None.</td>
+        <td>Data type of the output after dispatch quantization. Supported values: torch.int8, torch.bfloat16, torch.float8_e5m2, torch.float8_e4m3fn, and torch_npu.float4_e2m1fn_x2. FLOAT4_E2M1 can only be passed as the type enum torch_npu.float4_e2m1fn_x2 (an int with value 296), not as torch.dtype. When dispatch_quant_mode is 4, this parameter indicates the output type of in-operator quantization. In the pre-quantized pass-through use case (dispatch_quant_mode is 0 and this parameter is torch.float8_e5m2, torch.float8_e4m3fn, or torch_npu.float4_e2m1fn_x2), it indicates the logical type of the pre-quantized x and must be consistent with the actual data type of x. For the values supported by each product and whether this parameter must be explicitly specified, see Constraints. The default value is None, indicating that the dispatch quantization output type is not explicitly specified; in the A16W16 non-quantization use case (dispatch_quant_mode is 0 and x is bfloat16), the default value indicates no quantization, dispatch passes through the original data of x, and the communication capacity is calculated accordingly.</td>
     </tr>
     <tr>
         <td>combine_quant_mode</td>
@@ -780,6 +787,12 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
 - <term>Ascend 950PR&950DT products</term>: the actual number of tokens may differ across Ranks; `num_max_tokens_per_rank` only sets the common upper bound.
 <!-- end id28 -->
 
+<!-- npu="950" id29 -->
+- <term>Ascend 950PR&950DT products</term>: the legal values of `dispatch_quant_out_dtype` are torch.float8_e5m2 (23), torch.float8_e4m3fn (24), torch_npu.float4_e2m1fn_x2 (296), and the default value None.
+  - When `dispatch_quant_mode` = 4 (in-operator MX quantization), one of 23, 24, or 296 must be explicitly specified, indicating the output type of in-operator quantization.
+  - When `dispatch_quant_mode` = 0, specifying 23, 24, or 296 indicates pre-quantized pass-through, where the value is the logical type of the pre-quantized `x` and must be consistent with the actual data type of `x`. **Keeping the default value None indicates A16W16 non-quantized pass-through** (`x` is bfloat16); when creating `sym_buffer`, this parameter does not need to and should not be explicitly passed in, the communication capacity is calculated at the BF16 level, and when `mega_moe` issues the operator attributes it is automatically set to DT_UNDEFINED, requiring no additional handling by the caller.
+<!-- end id29 -->
+
 ### mega_moe
 
 <!-- npu="A3,910b" id9 -->
@@ -811,19 +824,34 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
 </thead>
 <tbody>
     <tr>
-        <td>x</td>
-        <td>Tensor</td>
-        <td>Required</td>
-        <td>Hidden states of tokens input to the MoE layer.</td>
+        <td rowspan="4">x</td>
+        <td rowspan="4">Tensor</td>
+        <td rowspan="4">Required</td>
+        <td rowspan="4">Hidden states of tokens input to the MoE layer. Except in the pre-quantized pass-through use case, the data type of x must be bfloat16, and quantization (if any) is performed inside the operator; in the pre-quantized pass-through use case (dispatch_quant_mode is 0 and dispatch_quant_out_dtype is FLOAT8_E5M2, float8_e4m3fn, or torch_npu.float4_e2m1fn_x2), the operator does not perform quantization, and in this case the data type of x must be consistent with the logical type specified by dispatch_quant_out_dtype, and scales must also be passed in at the same time. float4_e2m1 is passed in packed as uint8 on the PyTorch side, with 2 elements per byte. For the data types supported by each product, see Constraints.</td>
         <td>bfloat16</td>
         <td>ND</td>
         <td>(num_tokens, hidden)</td>
     </tr>
     <tr>
+        <td>FLOAT8_E5M2<sup>1</sup></td>
+        <td>ND</td>
+        <td>(num_tokens, hidden)</td>
+    </tr>
+    <tr>
+        <td>float8_e4m3fn<sup>1</sup></td>
+        <td>ND</td>
+        <td>(num_tokens, hidden)</td>
+    </tr>
+    <tr>
+        <td>FLOAT4_E2M1(uint8)<sup>1</sup></td>
+        <td>ND</td>
+        <td>(num_tokens, hidden / 2)</td>
+    </tr>
+    <tr>
         <td>topk_ids</td>
         <td>Tensor</td>
         <td>Required</td>
-        <td>Expert index matrix, indicating the num_topk experts selected by each token. Element values range from <code>[0, num_experts)</code>, and the num_topk experts selected for the same token must be unique.</td>
+        <td>Expert index matrix, indicating the num_topk experts selected by each token. Element values range from <code>[0, num_experts)</code>, and the num_topk <b>valid</b> experts selected for the same token must be unique. Some products and communication topologies additionally support the value -1, indicating that the routing at this position is disabled; -1 is not subject to the non-duplication constraint above and can appear repeatedly within the same token. The products and topologies that support -1 are listed separately in Constraints; those not listed do not support it.</td>
         <td>int32</td>
         <td>ND</td>
         <td>(num_tokens, num_topk)</td>
@@ -838,9 +866,9 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>(num_tokens, num_topk)</td>
     </tr>
     <tr>
-        <td rowspan="6">l1_weights</td>
-        <td rowspan="6">list[Tensor]</td>
-        <td rowspan="6">Required</td>
+        <td rowspan="7">l1_weights</td>
+        <td rowspan="7">list[Tensor]</td>
+        <td rowspan="7">Required</td>
         <td rowspan="6">Weight matrix of the first linear layer of the MoE expert network (including the gating and up-projection). It maps the input to the intermediate dimension and feeds the output to the activation function. The number of MoE experts per device is <code>local_moe_expert_num</code>.</td>
         <td>bfloat16<sup>2</sup></td>
         <td>ND</td>
@@ -872,9 +900,14 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>(local_moe_expert_num, 2 × intermediate_hidden, hidden / 2)</td>
     </tr>
     <tr>
-        <td rowspan="6">l2_weights</td>
-        <td rowspan="6">list[Tensor]</td>
-        <td rowspan="6">Required</td>
+        <td>bfloat16<sup>1</sup></td>
+        <td>ND/FRACTAL_NZ</td>
+        <td>(local_moe_expert_num, 2 × intermediate_hidden, hidden)</td>
+    </tr>
+    <tr>
+        <td rowspan="7">l2_weights</td>
+        <td rowspan="7">list[Tensor]</td>
+        <td rowspan="7">Required</td>
         <td rowspan="6">Weight matrix of the second linear layer of the MoE expert network, projecting the activated intermediate features back to the hidden dimension. The data type is the same as that of l1_weights. The number of MoE experts per device is <code>local_moe_expert_num</code>.</td>
         <td>bfloat16<sup>2</sup></td>
         <td>ND</td>
@@ -886,7 +919,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>(intermediate_hidden, hidden)</td>
     </tr>
     <tr>
-        <td>int4<sup>2</sup></td>
+        <td>int4(int32)<sup>2</sup></td>
         <td>FRACTAL_NZ</td>
         <td>(intermediate_hidden, hidden)</td>
     </tr>
@@ -904,6 +937,11 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>float4_E2M1(uint8)<sup>1</sup></td>
         <td>FORMAT_FRACTAL_NZ_C0_32</td>
         <td>(local_moe_expert_num, hidden, intermediate_hidden / 2)</td>
+    </tr>
+    <tr>
+        <td>bfloat16<sup>1</sup></td>
+        <td>ND/FRACTAL_NZ</td>
+        <td>(local_moe_expert_num, hidden, intermediate_hidden)</td>
     </tr>
     <tr>
         <td>sym_buffer</td>
@@ -970,10 +1008,19 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>(num_tokens, )</td>
     </tr>
     <tr>
+        <td>scales<sup>1</sup></td>
+        <td>Tensor</td>
+        <td>Optional</td>
+        <td>Scale factor input of the dispatch stage. In the pre-quantized pass-through use case (dispatch_quant_mode is 0 and dispatch_quant_out_dtype is FLOAT8_E5M2, float8_e4m3fn, or torch_npu.float4_e2m1fn_x2), it is the MX dequantization scale factor of the pre-quantized x and is required in this use case; in other use cases, None must be passed in. For the support status of each product, see Constraints.</td>
+        <td>float8_e8m0</td>
+        <td>ND</td>
+        <td>(num_tokens, CeilDiv(hidden, 32))</td>
+    </tr>
+    <tr>
         <td>activation</td>
         <td>str</td>
         <td>Optional</td>
-        <td>Activation function type. The default value is "swiglu". Optional values are "swiglu", "swiglustep", "swigluoai", and "situglu".</td>
+        <td>Activation function type. The default value is "swiglu". Optional values are "swiglu", "swiglustep", "swigluoai", "situglu", and "gelu". For the values supported by each product and communication topology, and the matching relationship between activation_clamp and activation_params, see Constraints.</td>
         <td>str</td>
         <td>N/A</td>
         <td>N/A</td>
@@ -982,7 +1029,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>activation_clamp</td>
         <td>float</td>
         <td>Optional</td>
-        <td>Clamp value for "swiglu", "swiglustep", and "swigluoai". Defaults to the maximum float value if not configured. "situglu" ignores this value. The value must be ≥ 0 and cannot be NaN.</td>
+        <td>Clamp value for "swiglu", "swiglustep", and "swigluoai". Defaults to the maximum float value if not configured. "situglu" ignores this value; "gelu" does not support this parameter, and if explicitly configured, the API reports an error directly. The value must be ≥ 0 and cannot be NaN.</td>
         <td>float</td>
         <td>N/A</td>
         <td>N/A</td>
@@ -991,16 +1038,16 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>activation_params</td>
         <td>dict[str, float]</td>
         <td>Optional</td>
-        <td>Dictionary of activation function parameters, with a default value of None. No configuration is required for "swiglu" and "swiglustep". "swigluoai" supports "alpha" and "beta", with default values of 1.702 and 1.0 respectively. "situglu" supports "beta" and "linear_beta". The default value of "beta" is 1.0. If "linear_beta" is not configured, the up branch remains unchanged. On each product, the "beta" value actually used and the configured "linear_beta" value must both be finite values greater than 0.</td>
+        <td>Dictionary of activation function parameters, with a default value of None. No configuration is required for "swiglu" and "swiglustep". "swigluoai" supports "alpha" and "beta", with default values of 1.702 and 1.0 respectively. "situglu" supports "beta" and "linear_beta". The default value of "beta" is 1.0. If "linear_beta" is not configured, the up branch remains unchanged. On each product, the "beta" value actually used and the configured "linear_beta" value must both be finite values greater than 0. "gelu" does not accept any parameter key, and configuring any key causes an error.</td>
         <td>float</td>
         <td>N/A</td>
         <td>N/A</td>
     </tr>
     <tr>
-        <td rowspan="3">shared_l1_weights</td>
-        <td rowspan="3">list[Tensor]</td>
-        <td rowspan="3">Optional</td>
-        <td rowspan="3">Weight matrix of the first linear layer of the shared expert network (including gating and up projection). It maps the input to the intermediate dimension, and the output is fed to the activation function. Its logical data type must be the same as that of l1_weights, the first linear layer weight of MoE experts.</td>
+        <td rowspan="4">shared_l1_weights</td>
+        <td rowspan="4">list[Tensor]</td>
+        <td rowspan="4">Optional</td>
+        <td rowspan="4">Weight matrix of the first linear layer of the shared expert network (including gating and up projection). It maps the input to the intermediate dimension, and the output is fed to the activation function. The data type can be different from that of l1_weights, the first linear layer weight of MoE experts, supporting different weight types and quantization types for MoE experts and shared experts (for example, MoE experts with W8 and shared experts with W4, or MoE experts with W4 and shared experts with W8). The data types of shared_l1_weights and shared_l2_weights must be the same. This mixed configuration is supported only when topo_type is 0 (MTE topology), and in the A16W16 use case both groups must be bfloat16.</td>
         <td>FLOAT8_E5M2</td>
         <td>ND</td>
         <td>(shared_expert_num_per_rank, 2 × intermediate_hidden, hidden)</td>
@@ -1016,10 +1063,15 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>(shared_expert_num_per_rank, 2 × intermediate_hidden, hidden / 2)</td>
     </tr>
     <tr>
-        <td rowspan="3">shared_l2_weights</td>
-        <td rowspan="3">list[Tensor]</td>
-        <td rowspan="3">Optional</td>
-        <td rowspan="3">Weight matrix of the second linear layer of the shared expert network. It projects the activated intermediate features back to the hidden dimension. Its data type must be the same as the logical data type of l2_weights, the weight of the second linear layer of MoE experts.</td>
+        <td>bfloat16</td>
+        <td>ND/FRACTAL_NZ</td>
+        <td>(shared_expert_num_per_rank, 2 × intermediate_hidden, hidden)</td>
+    </tr>
+    <tr>
+        <td rowspan="4">shared_l2_weights</td>
+        <td rowspan="4">list[Tensor]</td>
+        <td rowspan="4">Optional</td>
+        <td rowspan="4">Weight matrix of the second linear layer of the shared expert network. It projects the activated intermediate features back to the hidden dimension. The data type can be different from that of l2_weights, the weight of the second linear layer of MoE experts, with the same value requirements as shared_l1_weights.</td>
         <td>FLOAT8_E5M2</td>
         <td>ND</td>
         <td>(shared_expert_num_per_rank, hidden, intermediate_hidden)</td>
@@ -1033,6 +1085,11 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>FLOAT4_E2M1(uint8)</td>
         <td>FORMAT_FRACTAL_NZ_C0_32</td>
         <td>(shared_expert_num_per_rank, hidden, intermediate_hidden / 2)</td>
+    </tr>
+    <tr>
+        <td>bfloat16</td>
+        <td>ND/FRACTAL_NZ</td>
+        <td>(shared_expert_num_per_rank, hidden, intermediate_hidden)</td>
     </tr>
     <tr>
         <td>shared_l1_weights_sf</td>
@@ -1086,6 +1143,9 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
 
 - **weight1_type** (int, Optional): Logical data type of weight1. Optional in the A8W8-FP use case; by default, it is inferred from the Tensor data type of l1_weights. In the A8W4-FP and A4W4-FP use cases, it must be set to the type enumeration corresponding to float4_e2m1fn_x2. The value must be the same as that of weight2_type.
 - **weight2_type** (int, Optional): Logical data type of weight2. Optional in the A8W8-FP use case, with the default value deduced from the Tensor data type of l2_weights. In the A8W4-FP and A4W4-FP use cases, it must be set to the type enumeration corresponding to float4_e2m1fn_x2. The value must be the same as that of weight1_type.
+- **shared_expert_quant_out_dtype** (torch.dtype or int, Optional): Quantization data type of the shared expert input. The default value is None, indicating consistency with dispatch_quant_out_dtype. When explicitly configured, float8_e5m2, float8_e4m3fn, torch_npu.float4_e2m1fn_x2, and torch.bfloat16 are supported, for use cases where shared experts and MoE experts adopt different quantization configurations, where torch.bfloat16 corresponds to the A16W16 use case and is equivalent to keeping the default value. In the pre-quantized pass-through use case (dispatch_quant_mode is 0 and dispatch_quant_out_dtype is an FP8 or FP4 type), only None or a value equal to dispatch_quant_out_dtype can be used.
+- **shared_weight1_type** (int, Optional): Logical data type of the weight of the first linear layer of the shared expert, with the same value convention as weight1_type. The default value is None, indicating consistency with weight1_type. When MoE experts and shared experts adopt different weight types (for example, MoE experts with W8 and shared experts with W4), it must be explicitly set.
+- **shared_weight2_type** (int, Optional): Logical data type of the weight of the second linear layer of the shared expert, with the same value convention as weight2_type. The default value is None, indicating consistency with weight2_type. The value must be consistent with shared_weight1_type.
 <!-- end id22 -->
 
 ## Return Values
@@ -1155,7 +1215,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         <td>expert_token_nums</td>
         <td>Tensor</td>
         <td>Required</td>
-        <td>Number of tokens actually received by each expert of the local device. Must be a 1D tensor with the ND data format. Non-contiguous tensors are supported.</td>
+        <td>Number of tokens actually received by each MoE expert of the local device, counted independently per expert (not a prefix sum) and excluding shared experts. Positions with -1 in topk_ids do not participate in dispatch and are therefore not counted. Must be a 1D tensor with the ND data format. Non-contiguous tensors are supported.</td>
         <td>int32</td>
         <td>(local_moe_expert_num,)</td>
     </tr>
@@ -1245,7 +1305,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
     </table>
 
   <!-- npu="950" id21 -->
-  - <term>Ascend 950PR&950DT products</term>: the MXFP use case supports two TensorList layouts. For `l1_weights`, `l2_weights`, `l1_weights_sf`, and `l2_weights_sf`, in the per-expert layout, all four TensorLists have a length of `local_moe_expert_num`; tensors in the weight lists are 2D, and tensors in the weight scale factor lists are 3D. In the stacked layout, all four TensorLists have a length of 1; the weight tensors are 3D, the weight scale factor tensors are 4D, and dim0 of each tensor is `local_moe_expert_num`. The four inputs must use the same layout. When the shared expert is enabled, the corresponding four shared expert inputs must also use the same layout as the MoE experts.
+  - <term>Ascend 950PR&950DT products</term>: the A16W16 and MXFP use cases support two TensorList layouts. For `l1_weights`, `l2_weights`, `l1_weights_sf`, and `l2_weights_sf`, in the per-expert layout, all four TensorLists have a length of `local_moe_expert_num`, and each element is one weight or scale factor of that expert; in the stacked layout, all four TensorLists have a length of 1, and the first dimension of the single element is `local_moe_expert_num`. Which layout is used is determined by the dimension of the Tensor in `l1_weights`. **When the shared expert is enabled, `shared_l1_weights`, `shared_l2_weights`, `shared_l1_weights_sf`, and `shared_l2_weights_sf` must use the same layout as the MoE expert side**, and cannot be per-expert on one side and stacked on the other; the weight formats of the two groups can still differ. The A16W16 use case does not require scale factors and involves only the two weight TensorLists.
   <!-- end id21 -->
   <!-- npu="A3,910b" id29 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: `l1_weights`, `l2_weights`, `l1_weights_sf`, and `l2_weights_sf` support only the per-expert layout, and all four TensorLists have a length of `num_experts_per_rank` (= `num_experts` / `ep_world_size`, the same value as `local_moe_expert_num`).
@@ -1253,7 +1313,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
 
 - **Parameter Consistency Constraints**:
   - All input parameters of the mega_moe API and their corresponding tensor dimensions must be consistent with the parameters of the same names in get_symm_buffer_for_mega_moe (for example, `num_experts`, `hidden`, `intermediate_hidden`, etc.).
-  - The values of parameters such as `num_experts`, `max_recv_token_num`, `dispatch_quant_mode`, `dispatch_quant_out_dtype`, and `num_max_tokens_per_rank` used in the operator call must be consistent across all devices and across different layers in the network.
+  - The values of parameters such as `num_experts`, `max_recv_token_num`, `dispatch_quant_mode`, `dispatch_quant_out_dtype`, `num_max_tokens_per_rank`, `topk_weights_type`, and `combine_comm_mode` used in the operator call must be consistent across all devices and across different layers in the network. Among them, `topk_weights_type`, `combine_comm_mode`, and `dispatch_quant_out_dtype` determine the layout of the communication records and the size of the communication buffer; inconsistent values across devices cause read/write misalignment.
   <!-- npu="A3" id34 -->
   - When <term>Atlas A3 products</term> enables communication deduplication in the combine stage (`combine_comm_mode` = 1), the num_tokens (`x`.dim0) of each rank must be exactly the same; inconsistent num_tokens (even if all values are not less than 1024) causes the operator to hang or produce misaligned results due to inconsistent communication chunk rounds or tail-chunk layout strides across ranks. Deployments where the num_tokens values differ across ranks must align them at the upper layer before invoking the operator.
   <!-- end id34 -->
@@ -1327,7 +1387,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
   - <term>Atlas A3 products</term>: A multi-node communicator must be within one SuperPoD. Dual-device direct connection and cross-SuperPoD networking are not supported.
   <!-- end id15 -->
   <!-- npu="950" id16 -->
-  - <term>Ascend 950PR&950DT products</term>: With `topo_type` = 0 (MTE topology), the UB Memory protocol is used and each rank accesses the peer communication window directly; with `topo_type` = 1 (URMA cross-SuperPoD topology), URMA (UB_CTP) is used for all peers.
+  - <term>Ascend 950PR&950DT products</term>: With `topo_type` = 0 (MTE topology), the UB Memory protocol is used and each rank accesses the peer communication window directly to complete cross-device data transfer; with `topo_type` = 1 (URMA cross-SuperPoD topology), URMA (UB_CTP) is used for all peers; with `topo_type` = 2 (URMA and RoCE hybrid topology), routing is split according to the UB domain of the peer: within the same UB domain, URMA (UB_CTP) is used, and across UB domains, RoCE is used.
   <!-- end id16 -->
 
 - **Parameter Constraints**:
@@ -1416,16 +1476,16 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
 
   <!-- end id17 -->
   <!-- npu="910b" id31 -->
-  - <term>Atlas A2 products</term>: communication deduplication in the combine stage is not supported, and `combine_comm_mode` must keep the default value 0; `scales` is a reserved input and currently must be passed as None; the data type of the output `y` is the same as that of `x`.
+  - <term>Atlas A2 products</term>: communication deduplication in the combine stage is not supported, and `combine_comm_mode` must keep the default value 0; `scales` is a reserved input and currently must be passed as None; the data type of the output `y` is the same as that of `x`; `activation` does not support "gelu", and the other four values are supported.
   <!-- end id31 -->
   <!-- npu="A3" id35 -->
-  - <term>Atlas A3 products</term>: `scales` is a reserved input and currently must be passed as None; the data type of the output `y` is the same as that of `x`. Communication deduplication in the combine stage is supported only in the `A8W4-INT` quantization use case (`combine_comm_mode` = 1); in the other use cases, the default value 0 must be kept, and when the value is 1, the operator reports an error in the tiling stage.
+  - <term>Atlas A3 products</term>: `scales` is a reserved input and currently must be passed as None; the data type of the output `y` is the same as that of `x`; `activation` does not support "gelu", and the other four values are supported. Communication deduplication in the combine stage is supported only in the `A8W4-INT` quantization use case (`combine_comm_mode` = 1); in the other use cases, the default value 0 must be kept, and when the value is 1, the operator reports an error in the tiling stage.
     - When `combine_comm_mode` = 1, actual enabling must satisfy both the capability constraints and the benefit gating: when `max_recv_token_num` does not satisfy the single-round receiving constraint (manually configured too small), the operator automatically falls back (without enabling deduplication) and prints a log describing the reason; when the communication buffer does not satisfy the minimum window requirement of deduplication, the operator reports an error with a suggested value; when the benefit gating is not met (low-benefit shapes such as small batches), the operator silently falls back and prints a decision log without reporting an error.
     - Capability constraints: `max_recv_token_num` ≥ min(num_tokens, 1024) × `ep_world_size` × min(`num_topk`, `num_experts_per_rank`) (the value automatically calculated by the interface when the default value 0 is kept exactly satisfies this constraint; when it is not satisfied, automatic fallback is performed); the communication buffer must satisfy the minimum window requirement of the deduplication layout. When the buffer is applied for through `get_symm_buffer_for_mega_moe` (`combine_comm_mode` = 1), the capacity is automatically calculated according to this requirement; when a manually configured buffer does not satisfy it, the operator reports an error with a suggested value.
     - When deduplication is enabled, the num_tokens (`x`.dim0) of each rank must be exactly the same; inconsistent num_tokens (even if all values are not less than 1024) causes the operator to hang or produce misaligned results due to inconsistent communication chunk rounds or tail-chunk layout strides across ranks.
     - When `combine_comm_mode` = 1, the outputs of multiple experts hit by the same token on the same rank are first accumulated with FP32 weighting on that rank and merged into one row before being sent: compared with the disabled state, in addition to the cross-expert accumulation order, the weighting position and the number of intermediate roundings also change (disabled state: each expert output is quantized to BF16 first and then multiplied by the topk weight; enabled state: FP32 weighted accumulation throughout and a single rounding at the end). Therefore, the result may differ even when `num_topk` = 1; it is a normal difference that `y` is not bitwise identical to that of `combine_comm_mode` = 0, and the enabled state is usually closer to the reference value. Use `combine_comm_mode` = 0 when bitwise consistency with the disabled state is required.
     - Applicable scenarios: shapes with a large `num_topk`, a high proportion of the same token hitting multiple experts on the same rank, and a performance bottleneck in communication benefit significantly after deduplication is enabled; low-benefit shapes such as small batches are automatically reverted by the benefit gating (deduplication is not enabled), so the caller does not need to evaluate each shape; for edge shapes near the gating boundary, it is recommended to run actual measurement before deciding.
-    - Each rank supports 0 to 2 local shared experts. Omit shared weights to run only the routed experts. When shared experts are enabled, `combine_comm_mode` must be 0. Each shared expert runs the FFN on every local token without cross-rank Dispatch. Its output is added directly to the routed output without applying routing weights. `x_active_mask` filters only routed tokens.
+    - Each rank supports 0 to 2 local shared experts. Omit shared weights to run only the routed experts. When shared experts are enabled, `combine_comm_mode` must be 0. Each shared expert runs the FFN on every local token without cross-rank Dispatch. Its output is added directly to the routed output without applying routing weights. `x_active_mask` filters only routed tokens: tokens whose element value is 0 do not participate in dispatch sending, do not participate in expert GMM computation, and do not participate in combine weighted accumulation; the weights at the corresponding positions of their `topk_weights` do not participate in computation and are not counted in `expert_token_nums`. The row corresponding to such a token in `y` is still written by the operator (the original value passed by the caller is not preserved), and its routed part is 0; therefore, when shared experts are not enabled, this row is all 0, and when shared experts are enabled, this row equals the sum of the FFN outputs of all shared experts (shared experts are not subject to the `x_active_mask` constraint).
     - Use the following shared weight and quantization combinations. UINT64 scales encode matrix multiplication dequantization parameters. Only when both shared weights are INT4, pass FLOAT32 W4A8 quantization compensation for each layer through `shared_l1_bias` and `shared_l2_bias`, respectively. The compensation has the same meaning as for routed experts.
 
       | Routed weights | Shared W1 / W2 | W1 / W2 formats | Shared quantization inputs |
@@ -1441,13 +1501,14 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
   <!-- end id35 -->
   <!-- npu="950" id18 -->
   - **<term>Ascend 950PR&950DT products</term>:**
-    - `activation` supports "swiglu", "swiglustep", "swigluoai", and "situglu". `activation_clamp` configures the clamp values of the first three activations; `activation_params` configures `alpha` and `beta` of "swigluoai" as well as `beta` and `linear_beta` of "situglu".
+    - `activation` supports "swiglu", "swiglustep", "swigluoai", "situglu", and "gelu". `activation_clamp` configures the clamp values of the first three activations; "situglu" ignores this value, and "gelu" does not support this parameter. `activation_params` configures `alpha` and `beta` of "swigluoai" as well as `beta` and `linear_beta` of "situglu"; "gelu" does not accept any parameter key.
     - num_tokens (x.dim0) is in the range [1, +∞) and must not exceed `num_max_tokens_per_rank` configured when creating `sym_buffer` for each call. The actual num_tokens can vary across ranks, and the same `sym_buffer` can also be used for multiple calls with different num_tokens values.
     - `num_max_tokens_per_rank` must be greater than or equal to 1, and its value must be consistent across all ranks. It is recommended to set it to the maximum number of tokens on a single device that may occur on all ranks during `sym_buffer` reuse. If the original upper bound is exceeded, recreate `sym_buffer` with a larger upper bound.
-    - hidden (x.dim1) is in the range [1024, 8192]. In A8W8-FP use cases, hidden must be a multiple of 32; in A8W4-FP use cases, hidden must be a multiple of 64; in A4W4-FP use cases, only l1_weights in FRACTAL_NZ format is supported, and hidden must be a multiple of 64.
+    - hidden is the logical hidden dimension in the range [1024, 8192], and all quantization use cases and communication topologies require hidden to be a multiple of 64 (the same rule applies to the MTE topology with topo_type = 0 and the Layered topology with topo_type = 1 or 2). For non-packed types, hidden = x.dim1; when float4_e2m1 is passed in packed as uint8, x.dim1 = hidden / 2. The A4W4-FP use case supports only l1_weights in the FRACTAL_NZ format.
     - num_topk (topk_ids.dim1) is in the range [1, 32].
-    - num_experts_per_rank is in the range [1, 1024].
-    - intermediate_hidden indicates the intermediate feature dimension after activation. It is in the range [256, 4096] and must be aligned to 128. The full output width of Linear1 is 2 × intermediate_hidden.
+    - In addition to [0, num_experts), the elements of topk_ids also support -1, indicating that the routing at this position is disabled: this position does not participate in dispatch sending or combine weighted accumulation, the weight at the corresponding position in topk_weights does not participate in computation and can be any value (0 is recommended), and the remaining valid weights do not need to be re-normalized. When all num_topk positions of a token are -1, the output of this token is all 0 and shared expert outputs are not added. When topk_weights_type = 1 (topk_weights forwarding), the disabled positions are likewise not sent. Only topo_type = 0 (MTE topology) supports -1, and the Layered topology (topo_type = 1 or 2) does not support it. The operator does not validate the element values of topk_ids, and the validity of the values is the caller's responsibility. The operator only recognizes the **exact -1** as routing disabled; other out-of-range values (such as -5 or ≥ num_experts) are discarded in the dispatch stage but are treated as valid slots in the combine stage to read unwritten return rows, producing unpredictable results.
+    - local_moe_expert_num (= num_experts / ep_world_size) is in the range [1, 1024]; shared_expert_num_per_rank is separately constrained to [0, 4] and is not counted in this upper bound.
+    - intermediate_hidden is half of the Linear1 output width of l1_weights, in the range [256, 4096] and aligned to 128 (that is, the output width is 2 × intermediate_hidden, in the range [512, 8192] and aligned to 256), and the value range is independent of `activation`. Gated activations split this width equally into gate and up branches, so the activation output width is intermediate_hidden; "gelu" is element-wise activation without splitting, so the activation output width is 2 × intermediate_hidden.
     - ep_world_size is in the range [2, 1024].
     - num_experts is in the range [ep_world_size, 2048], and num_experts % ep_world_size == 0.
     - `max_recv_token_num`: Value range: `[0, num_max_tokens_per_rank × ep_world_size × min(num_topk, local_moe_expert_num)]`.
@@ -1455,21 +1516,35 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
       - **Nonzero value**: All ranks must use the same value, satisfying `max_recv_token_num ≥ max_r(recv_rows[r])`. `recv_rows[r]` counts all topK routing entries, across all tokens on all source ranks, whose destination expert belongs to rank r. If one token selects multiple routing experts on a rank, each selection counts as a separate row. Shared experts are excluded from this count. `global token count × num_topk ÷ ep_world_size` is only the average receive count under balanced routing, not a safe upper bound for arbitrary routing.
       - **Insufficient capacity**: The current implementation truncates excess received rows. Without deduplication, this results in incorrect output values. With cross-server deduplication, reduction may wait for missing contributions and time out. This parameter does not enable dropping excess tokens.
       - **Numeric limit**: The effective capacity, whether manually specified or automatically calculated for the default value 0, must not exceed `UINT32_MAX`. Exceeding this limit causes an error during tiling.
-    - dispatch_quant_out_dtype supports only torch.float8_e5m2, torch.float8_e4m3fn, or torch.float4_e2m1.
-    - The current version supports only the MXFP quantization mode (dispatch_quant_mode = 4). The dispatch phase uses MX per-group quantization (group size = 32), and the quantization scale factor is of the FLOAT8_E8M0 type.
-    - In the current version, the x_active_mask and scales parameters must be None. Non-None inputs are not supported.
+    - dispatch_quant_out_dtype supports torch.float8_e5m2, torch.float8_e4m3fn, torch_npu.float4_e2m1fn_x2 (this value is an integer enum with the value 296; FLOAT4_E2M1 can only be passed as this integer enum, not as torch.dtype), and the default value None, which indicates A16W16 non-quantized pass-through.
+    - dispatch_quant_mode takes the value 0 or 4. 4 indicates that the operator performs MX per-group quantization on the bfloat16 x internally (group size = 32, and the quantization scale factor type is FLOAT8_E8M0), corresponding to the A8W8-FP, A8W4-FP, and A4W4-FP use cases; 0 indicates pre-quantized pass-through, that is, x is already quantized data, the operator no longer performs quantization internally, and the scale factor is provided by the scales input parameter.
+    - Pre-quantized pass-through (dispatch_quant_mode = 0 and dispatch_quant_out_dtype is FLOAT8_E5M2, float8_e4m3fn, or torch_npu.float4_e2m1fn_x2) constraints: the data type of x must be consistent with the logical type specified by dispatch_quant_out_dtype; scales is required; only topo_type = 0 (MTE topology) is supported, and the Layered topology (topo_type = 1 or 2) is not supported; shared_expert_quant_out_dtype can only be None or equal to dispatch_quant_out_dtype.
+    - In the current version, x_active_mask must be None, and non-None inputs are not supported.
+    - scales is required only in the pre-quantized pass-through use case (dispatch_quant_mode is 0 and dispatch_quant_out_dtype is FLOAT8_E5M2, float8_e4m3fn, or torch_npu.float4_e2m1fn_x2), with data type FLOAT8_E8M0 and shape (num_tokens, CeilDiv(hidden, 32)); in other use cases, None must be passed in.
+    - Constraints for A16W16 non-quantized pass-through (dispatch_quant_mode = 0 and x is bfloat16): when creating `sym_buffer`, dispatch_quant_out_dtype keeps the default value None (this default value indicates no quantization, dispatch passes through the original data of x, and the communication capacity is also calculated accordingly), and it is automatically set to the default when issuing operator attributes; l1_weights and l2_weights must both be bfloat16, and when shared experts are enabled, shared_l1_weights and shared_l2_weights must also both be bfloat16, and it is not allowed for one side of MoE experts and shared experts to be A16W16 and the other side to be a quantization use case; l1_weights_sf, l2_weights_sf, shared_l1_weights_sf, shared_l2_weights_sf, and scales must all be passed as None; shared_expert_quant_out_dtype can be None or torch.bfloat16, and the two are equivalent; the weight format is **determined per expert group** — within the same expert group, the formats of l1_weights and l2_weights must be the same (both ND or both FRACTAL_NZ), and the MoE expert group and the shared expert group are selected independently, so there are four combinations, ND/ND, ND/NZ, NZ/ND, and NZ/NZ, counted as "MoE expert group / shared expert group" (this does not mean the two layers within the same group can be one ND and one NZ); only topo_type = 0 (MTE topology) is supported, and combine_quant_mode must be 0. If any of the above is not satisfied, the operator reports an error in the tiling stage without silent fallback.
     - combine_quant_mode supports 0 (non-quantized), 3 (MX mode with float8_e5m2 type), and 4 (MX mode with float8_e4m3 type).
     - comm_alg is a reserved parameter and must be the empty string "".
-    - The data type of y is the same as that of x.
-    - The output dimension of Linear1 in l1_weights must be 2 × intermediate_hidden, and the input dimension of l2_weights must be intermediate_hidden.
-    - l1_weights_sf and l2_weights_sf cannot be null pointers.
+    - The data type of y is fixed to bfloat16.
+    - **Communication deduplication constraints**:
+        - combine_comm_mode takes the value 0, 1, or 2: 0 indicates that communication deduplication in the combine stage is disabled, 1 indicates intra-device deduplication on MTE (MTE intra-device deduplication), and 2 indicates intra-server reduction and inter-domain secondary return for the URMA or URMA + RoCE hybrid topology. The two enabling modes are routed by topology: the MTE topology accepts only 0 or 1, and the Layered topology accepts only 0 or 2; a mismatched configuration always reports an error in the tiling stage. Mode 2 requires combine_quant_mode = 0, and y is not bitwise identical to that of mode 0. Whether to enable it is entirely decided by the caller, and the operator does not make a benefit decision internally. Applicable scenarios: shapes with a large num_topk, a high proportion of the same token hitting multiple experts on the same device, and a performance bottleneck in communication benefit significantly after it is enabled; shapes with many experts and a computation bottleneck may have no benefit or even become slower, so it is recommended to perform actual measurement based on the actual shape before deciding.
+        - combine_comm_mode is set in `get_symm_buffer_for_mega_moe` and is inherited from `sym_buffer` when `mega_moe` is called, so it does not need to be passed in again; all Ranks in the same communicator must be configured with the same value, otherwise the inconsistent communication record layout across devices causes read/write misalignment.
+        - combine_comm_mode = 1 (enable intra-device combine deduplication) has the following four capability constraints. If any of them is not satisfied, the operator directly reports an error in the tiling stage without silent fallback; the error identifies the out-of-range parameter and gives an actionable change.
+            - **Topology**: only topo_type = 0 (MTE topology) is supported. Under topo_type = 1 or 2 (Layered topology), combine_comm_mode = 1 is not supported; for deduplication in this topology, use combine_comm_mode = 2.
+            - **Combine quantization**: combine_quant_mode must be 0 (combine is not quantized). combine_comm_mode = 1 does not support stacking with combine-side MX quantization (combine_quant_mode = 3 or 4).
+            - **Pre-quantized x**: combine_comm_mode = 1, topk_weights_type = 0, and pre-quantized x must not all hold at the same time. Here, pre-quantized x refers to the already-quantized x passed in the pre-quantized pass-through use case (dispatch_quant_mode = 0 and dispatch_quant_out_dtype is FLOAT8_E5M2, float8_e4m3fn, or torch_npu.float4_e2m1fn_x2). To enable intra-device combine deduplication while also using pre-quantized x, set topk_weights_type to 1 (topk_weights_type = 1 with pre-quantized x is supported; only the topk_weights_type = 0 combination is rejected).
+            - **Single-device token count upper bound**: num_max_tokens_per_rank ≤ 128 × min(512, ⌊4608 / num_topk⌋). This upper bound comes from the block capacity on UB of deduplication preprocessing (prepass); the larger num_topk is, the smaller the upper bound. Common values: when num_topk ≤ 9, the upper bound is 65536; when num_topk = 16, it is 36864; when num_topk = 32, it is 18432. When the bound is exceeded, the error directly gives the concrete upper bound under the current num_topk.
+        - When combine_comm_mode = 1, the outputs of multiple experts hit by the same token on the same device are instead accumulated on that device in float32 and then converted to bfloat16 once before being sent; both the accumulation order and the number of intermediate roundings differ from the disabled state, so y is not bitwise identical to the result of combine_comm_mode = 0. The deviation comes from the difference in bfloat16 accumulation order and the number of intermediate roundings, and the relative deviation can be amplified noticeably on elements with numerical cancellation. When bitwise consistency with the disabled state is required, use combine_comm_mode = 0, and re-run precision verification at the target shape after switching this switch. **This switch does not affect deterministic computation**: the accumulation order of intra-device merging is uniquely determined by the member order of the deduplication table (that is, ascending expert IDs), and the source device then accumulates in ascending topk slot order, without using floating-point atomic accumulation throughout, and it does not vary with the number of cores, waves, or data arrival order. When the input and configuration remain unchanged, repeated execution produces a bitwise-identical y. The same applies to combine_comm_mode = 2.
+    - Under gated activation, the Linear1 output dimension of l1_weights equals 2 × intermediate_hidden and the input dimension of l2_weights equals intermediate_hidden; under "gelu", the Linear1 output dimension of l1_weights equals 2 × intermediate_hidden and the input dimension of l2_weights equals 2 × intermediate_hidden. If not satisfied, the operator reports an error in the tiling stage.
+    - In the A8W8-FP, A8W4-FP, and A4W4-FP use cases, l1_weights_sf and l2_weights_sf cannot be None; in the A16W16 use case, both must be passed as None, and passing non-empty tensors causes the operator to report an error in the tiling stage.
     - local_moe_expert_num = num_experts / ep_world_size. When the shared expert is enabled, shared_expert_num_per_rank = shared_l1_weights.dim0 and num_experts_per_rank = num_experts / ep_world_size, where num_experts_per_rank has the same value as local_moe_expert_num and does not include shared experts. When the shared expert is disabled, shared_expert_num_per_rank = 0.
     - shared_expert_num_per_rank range: [0, 4].
-    - topo_type is automatically derived from the communicator context. 0 indicates the MTE topology, and 1 indicates the URMA cross-SuperPoD topology.
-    - Under the URMA topology, `activation` does not support "swiglustep" or "swigluoai".
+    - topo_type is automatically derived from the communicator context. 0 indicates the MTE topology, 1 indicates the URMA cross-SuperPoD topology, and 2 indicates the hybrid topology of intra-domain URMA and inter-domain RoCE.
+    - The URMA + RoCE hybrid topology requires UB domains of equal width and continuous group ranks within each domain. rank_num_per_server indicates the number of ranks in each UB domain, in the range [1, ep_world_size], and must divide ep_world_size exactly (this check applies to both topo_type = 1 and 2); if not satisfied, the operator reports an error in the tiling stage. UB_CTP is used within a domain and RoCE is used across domains, determined by the extension querying the RankGraph rather than inferred from the number of physical hosts. combine_comm_mode = 0 (normal return) or 2 (intra-server reduction and inter-domain secondary return) is supported; mode 2 requires combine_quant_mode = 0, intra-domain contributions are sent via URMA WriteWithNotifyNbi, and inter-domain aggregation results are returned via RoCE batch WriteNbi.
+    - topo_type = 2 (URMA and RoCE hybrid topology) requires that the operator development toolkit and the communication base library bundled with the operator package be no lower than 9.3.0, and the Layered topology (topo_type = 1 or 2) requires no lower than 9.2.0 overall. An operator package lower than these versions does not contain the execution branch of the corresponding topology; in this case, the tiling stage does not intercept it, the kernel does not perform any computation, y and expert_token_nums are not written, and the operator does not actively report an error or fall back. Before using these two topologies, confirm the versions of the bundled components of the operator package.
+    - Under the Layered topology (topo_type = 1 or 2), `activation` supports only "swiglu", "situglu", and "gelu", and does not support "swiglustep" or "swigluoai".
     - topk_weights_type is 0 or 1. 0 disables topkWeights forwarding, and 1 enables it.
     - The communication buffer is automatically calculated and allocated by `get_symm_buffer_for_mega_moe`. Users do not need to calculate or set `ccl_buffer_size`.
-    - l1_weights and l2_weights must have the same data type, and only FLOAT8_E5M2, FLOAT8_E4M3FN, and FLOAT4_E2M1 are supported.
+    - l1_weights and l2_weights must have the same data type, and only bfloat16, FLOAT8_E5M2, FLOAT8_E4M3FN, and FLOAT4_E2M1 are supported, where bfloat16 corresponds to the A16W16 use case.
     - The data type of topk_weights supports only BF16 or FP32.
 
     - **MXFP quantization use case constraints**:
@@ -1479,10 +1554,10 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
         - The logical shape of shared_l1_weights is (shared_expert_num_per_rank, 2 × intermediate_hidden, hidden), and the logical shape of shared_l2_weights is (shared_expert_num_per_rank, hidden, intermediate_hidden). FLOAT4_E2M1 weights are passed in as uint8-packed data on the PyTorch side, and the corresponding physical shapes are (shared_expert_num_per_rank, 2 × intermediate_hidden, hidden / 2) and (shared_expert_num_per_rank, hidden, intermediate_hidden / 2).
         - The shape of shared_l1_weights_sf is (shared_expert_num_per_rank, 2 × intermediate_hidden, CeilDiv(hidden, 64), 2), and the shape of shared_l2_weights_sf is (shared_expert_num_per_rank, hidden, CeilDiv(intermediate_hidden, 64), 2).
         - The dim3 of l1_weights_sf and the dim3 of l2_weights_sf must be 2.
-        - In the A8W4-FP use case, l1_weights of type FLOAT4_E2M1 must use the FORMAT_FRACTAL_NZ_C0_32 format; in the A4W4-FP use case, l1_weights of type FLOAT4_E2M1 must use the FRACTAL_NZ format. l2_weights in both use cases must use the FORMAT_FRACTAL_NZ_C0_32 format. When the shared expert is enabled, shared_l1_weights and shared_l2_weights must use the same format as l1_weights and l2_weights respectively.
+        - In the A8W4-FP use case, l1_weights of type FLOAT4_E2M1 must use the FORMAT_FRACTAL_NZ_C0_32 format; in the A4W4-FP use case, l1_weights of type FLOAT4_E2M1 must use the FRACTAL_NZ format. l2_weights in both use cases must use the FORMAT_FRACTAL_NZ_C0_32 format. When the shared expert is enabled, the formats of shared_l1_weights and shared_l2_weights are determined by the shared expert's own quantization type (W8 uses ND or FRACTAL_NZ, and W4 uses FRACTAL_NZ or FORMAT_FRACTAL_NZ_C0_32), and can differ from the formats of l1_weights and l2_weights.
         - In the A8W8-FP use case, l1_weights and l2_weights must both be FLOAT8_E5M2 or both be FLOAT8_E4M3FN, and `weight1_type` and `weight2_type` can be omitted and deduced from the data types of the weight tensors. In the A8W4-FP and A4W4-FP use cases, weights of both layers are FLOAT4_E2M1. `weight1_type` and `weight2_type` must be explicitly set to the type enum corresponding to `float4_e2m1fn_x2`, and the two values must be identical.
-        - x_active_mask and scales must be None.
-    - Three computation use cases are supported: A8W8-FP, A8W4-FP, and A4W4-FP. For different use cases, the optional input parameters (such as scale factors and biases) are subject to strict matching requirements on necessity and data types. During the call, all corresponding input parameters must be provided in full according to the selected use case. Do not mix use cases or omit parameters. See the following table for the matching relationships.
+        - x_active_mask must be None; when dispatch_quant_mode = 4 (in-operator quantization), scales must be None, and when dispatch_quant_mode = 0 (pre-quantized pass-through), scales is required.
+    - Four computation use cases are supported (A16W16, A8W8-FP, A8W4-FP, and A4W4-FP). For each use case, the required status and data types of optional input parameters (scale factors, biases, etc.) are strictly matched. During the call, all corresponding parameters must be provided in full according to the selected use case. Do not mix use cases or omit parameters. See the following table for the matching relationships. The following table lists the three quantization use cases A8W8-FP, A8W4-FP, and A4W4-FP under dispatch_quant_mode = 4 (in-operator quantization); when dispatch_quant_mode = 0 (pre-quantized pass-through), the data type of x changes to be the same as dispatch_quant_out_dtype (FLOAT8_E5M2, FLOAT8_E4M3FN, or FLOAT4_E2M1), scales is required with data type FLOAT8_E8M0, y is still BFLOAT16, and the other columns remain unchanged. The A16W16 use case is listed separately as the first row of the table, with dispatch_quant_mode fixed to 0.
         <table>
         <thead>
             <tr>
@@ -1500,6 +1575,19 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
             </tr>
         </thead>
         <tbody>
+            <tr>
+            <td><strong>A16W16</strong></td>
+            <td>BFLOAT16</td>
+            <td>BFLOAT16</td>
+            <td>BFLOAT16</td>
+            <td>–</td>
+            <td>–</td>
+            <td>–</td>
+            <td>–</td>
+            <td>BFLOAT16</td>
+            <td>0</td>
+            <td>torch.bfloat16</td>
+            </tr>
             <tr>
             <td><strong>A8W8-FP</strong></td>
             <td>BFLOAT16</td>
@@ -1550,7 +1638,7 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
             <td>–</td>
             <td>BFLOAT16</td>
             <td>4</td>
-            <td>torch.float4_e2m1</td>
+            <td>torch_npu.float4_e2m1fn_x2</td>
             </tr>
         </tbody>
         <tfoot>
@@ -1562,6 +1650,163 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
             </tr>
         </tfoot>
         </table>
+    - **Supported combinations for independent quantization of shared experts**: when shared experts are enabled (shared_expert_num_per_rank > 0), MoE experts and shared experts are each an independent "weight signature", jointly determined by the group's quantization output type, the data types of the two layers of weights, and the formats of the two layers of weights. The first table below numbers all legal signatures of a single group, and the second table gives all legal pairings between two groups.
+
+        **Single-group signature definition table** (MoE experts look at l1_weights, l2_weights, and dispatch_quant_out_dtype; shared experts look at shared_l1_weights, shared_l2_weights, and shared_expert_quant_out_dtype):
+
+        <table>
+        <thead>
+            <tr>
+            <th>ID</th>
+            <th>Quantization use case</th>
+            <th>Quantization output type</th>
+            <th>Two-layer weight data type</th>
+            <th>First-layer weight format</th>
+            <th>Second-layer weight format</th>
+            <th>Weight quantization scale factor of this group</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+            <td><strong>Q1</strong></td>
+            <td>A8W8-FP</td>
+            <td>FLOAT8_E5M2</td>
+            <td>FLOAT8_E5M2</td>
+            <td>ND</td>
+            <td>ND</td>
+            <td>Required for both layers, FLOAT8_E8M0</td>
+            </tr>
+            <tr>
+            <td><strong>Q2</strong></td>
+            <td>A8W8-FP</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>ND</td>
+            <td>ND</td>
+            <td>Required for both layers, FLOAT8_E8M0</td>
+            </tr>
+            <tr>
+            <td><strong>Q3</strong></td>
+            <td>A8W8-FP</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FRACTAL_NZ</td>
+            <td>FRACTAL_NZ</td>
+            <td>Required for both layers, FLOAT8_E8M0</td>
+            </tr>
+            <tr>
+            <td><strong>Q4</strong></td>
+            <td>A8W4-FP</td>
+            <td>FLOAT8_E4M3FN</td>
+            <td>FLOAT4_E2M1</td>
+            <td>FORMAT_FRACTAL_NZ_C0_32</td>
+            <td>FORMAT_FRACTAL_NZ_C0_32</td>
+            <td>Required for both layers, FLOAT8_E8M0</td>
+            </tr>
+            <tr>
+            <td><strong>Q5</strong></td>
+            <td>A4W4-FP</td>
+            <td>FLOAT4_E2M1</td>
+            <td>FLOAT4_E2M1</td>
+            <td>FRACTAL_NZ</td>
+            <td>FORMAT_FRACTAL_NZ_C0_32</td>
+            <td>Required for both layers, FLOAT8_E8M0</td>
+            </tr>
+            <tr>
+            <td><strong>B1</strong></td>
+            <td>A16W16</td>
+            <td>torch.bfloat16 or default None (the two are equivalent)</td>
+            <td>bfloat16</td>
+            <td>ND</td>
+            <td>ND</td>
+            <td>Must be None for both layers</td>
+            </tr>
+            <tr>
+            <td><strong>B2</strong></td>
+            <td>A16W16</td>
+            <td>torch.bfloat16 or default None (the two are equivalent)</td>
+            <td>bfloat16</td>
+            <td>FRACTAL_NZ</td>
+            <td>FRACTAL_NZ</td>
+            <td>Must be None for both layers</td>
+            </tr>
+        </tbody>
+        <tfoot>
+            <tr>
+                <td colspan="7">The data types of the two layers of weights within the same group must be the same. A signature is determined as a whole by "quantization output type + weight data type + two-layer formats"; a combination not in the table above causes the operator to report an error in the tiling stage without silent fallback.</td>
+            </tr>
+        </tfoot>
+        </table>
+
+        **Pairing matrix**: rows are the MoE expert group signatures and columns are the shared expert group signatures; each cell indicates the dispatch_quant_mode values supported by that pairing. `0/4` indicates that both pre-quantized pass-through (dispatch_quant_mode = 0, x is already quantized data) and in-operator MX quantization (dispatch_quant_mode = 4, x is bfloat16) are supported; `4` indicates that only in-operator MX quantization is supported, because pre-quantized pass-through requires the two groups to have the same quantization output type, whereas the two groups in that cell have different quantization output types. **Quantization signatures and A16W16 signatures cannot be paired with each other**, and any mixed pairing causes the operator to report an error in the tiling stage.
+
+        <table>
+        <thead>
+            <tr>
+            <th>MoE expert group / shared expert group</th>
+            <th>Q1<br>A8W8-FP E5M2 ND</th>
+            <th>Q2<br>A8W8-FP E4M3FN ND</th>
+            <th>Q3<br>A8W8-FP E4M3FN NZ</th>
+            <th>Q4<br>A8W4-FP</th>
+            <th>Q5<br>A4W4-FP</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+            <td><strong>Q1</strong> A8W8-FP E5M2 ND</td>
+            <td>0/4</td>
+            <td>4</td>
+            <td>4</td>
+            <td>4</td>
+            <td>4</td>
+            </tr>
+            <tr>
+            <td><strong>Q2</strong> A8W8-FP E4M3FN ND</td>
+            <td>4</td>
+            <td>0/4</td>
+            <td>0/4</td>
+            <td>0/4</td>
+            <td>4</td>
+            </tr>
+            <tr>
+            <td><strong>Q3</strong> A8W8-FP E4M3FN NZ</td>
+            <td>4</td>
+            <td>0/4</td>
+            <td>0/4</td>
+            <td>0/4</td>
+            <td>4</td>
+            </tr>
+            <tr>
+            <td><strong>Q4</strong> A8W4-FP</td>
+            <td>4</td>
+            <td>0/4</td>
+            <td>0/4</td>
+            <td>0/4</td>
+            <td>4</td>
+            </tr>
+            <tr>
+            <td><strong>Q5</strong> A4W4-FP</td>
+            <td>4</td>
+            <td>4</td>
+            <td>4</td>
+            <td>4</td>
+            <td>0/4</td>
+            </tr>
+        </tbody>
+        <tfoot>
+            <tr>
+                <td colspan="6">All 25 cells in the table above are supported, with no empty cell; the weight data types and formats of the two groups can each take values independently and are <strong>not required to be the same</strong> (for example, the MoE expert group takes Q4 and the shared expert group takes Q3, that is, MoE uses A8W4-FP FORMAT_FRACTAL_NZ_C0_32 and shared uses A8W8-FP FRACTAL_NZ).</td>
+            </tr>
+        </tfoot>
+        </table>
+
+        A16W16 (dispatch_quant_mode = 0 and x is bfloat16) forms a separate group; the two groups each take B1 or B2, and **all 4 pairings are supported**: B1-B1, B1-B2, B2-B1, and B2-B2. That is, the weight formats of the two groups can differ, but both groups must be A16W16.
+
+        Cross-group constraints (all validated in the tiling stage without silent fallback):
+
+        - **When the two groups have different signatures, only topo_type = 0 (MTE topology) is supported**; under topo_type = 1 or 2 (Layered topology, including UB cross-machine), the two groups must take the same signature, that is, the quantization output type, the data types of the two layers of weights, and the formats of the two layers must all be identical. In addition, pre-quantized pass-through and A16W16 themselves also support only topo_type = 0.
+        - **shared_expert_quant_out_dtype set to None indicates the same as dispatch_quant_out_dtype**; to make the shared expert group take a signature different from the MoE expert group, it must be explicitly specified according to the quantization output type of that signature (Q1 takes torch.float8_e5m2, Q2/Q3/Q4 take torch.float8_e4m3fn, Q5 takes torch_npu.float4_e2m1fn_x2, and B1/B2 take None or torch.bfloat16).
+        - The weight type of shared experts is specified by shared_weight1_type and shared_weight2_type, and when omitted, it is deduced from the data types of shared_l1_weights and shared_l2_weights; in W4 use cases (Q4 and Q5, where the weight is FLOAT4_E2M1), it must be explicitly set to the type enum corresponding to float4_e2m1fn_x2, and the two must be consistent.
 
   <!-- end id18 -->
 
@@ -1697,7 +1942,11 @@ Defaults to a deterministic implementation.
             dispatch_quant_out_dtype=(
                 torch_npu.float4_e2m1fn_x2 if scene == "A4W4" else
                 torch.float8_e4m3fn if scene == "A8W4" else torch.float8_e5m2
-            )
+            ),
+            # combine communication deduplication switch: 0 disables it, 1 is intra-device deduplication for the MTE topology, and 2 is intra-server reduction for the Layered topology.
+            # Both 1 and 2 require combine_quant_mode=0 and the same value on all Ranks, and are routed by topology (MTE accepts only 0 or 1,
+            # Layered accepts only 0 or 2); whether to enable it is determined by the actual shape. See Constraints.
+            combine_comm_mode=0,
         )
         # Step 2: Run mega_moe, passing in the sym_buffer constructed in the previous step.
         y, expert_token_nums = mega_moe(**megamoe_kwargs, sym_buffer=distribute_buffer)

@@ -422,6 +422,13 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
     </tr>
     </tbody></table>
 
+    The product differences are described as follows:
+
+    <!-- npu="950" id9 -->
+    - <term>Ascend 950PR&950DT products</term>:
+      - epWorldSize: supports 2, 4, 8, 16, 32, 64, 128, 256.
+    <!-- end id9 -->
+
 - The relationship between the enumeration values of gmmXQuantMode, gmmWeightQuantMode, mmXQuantMode, and mmWeightQuantMode and the quantization mode is as follows:
   - 0: non-quantization
   - 1: pertensor
@@ -508,10 +515,9 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
 
 - CCU communication volume constraints:
 
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT products</term>: When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication. In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AlltoAllv(gmmX) volume is calculated as max(A, BSK) * H1 * sizeof(gmmX_dtype) and must not exceed 8 * 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 * 256MB.
-
-  <!-- end id8 -->
+  <!-- npu="950" id10 -->
+  - <term>Ascend 950PR&950DT products</term>: When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication. In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AlltoAllv(gmmX) volume is calculated as max(A, BSK) \* H1 \* sizeof(gmmX_dtype) and must not exceed 8 \* 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 * 256MB.
+  <!-- end id10 -->
 
 - Deterministic computation:
   - `aclnnAlltoAllvQuantGroupedMatMulV2` defaults to a deterministic implementation.
@@ -561,7 +567,9 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
 
 The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
 
+<!-- npu="950" id8 -->
 Note: The quantization API supports only <term>Ascend 950PR&950DT products</term>. The following example is implemented based on this series. The sample code uses 2 devices as an example. Modify `EP_WORLD_SIZE` according to the actual number of devices in the environment.
+<!-- end id8 -->
 
 ```cpp
 #include <thread>

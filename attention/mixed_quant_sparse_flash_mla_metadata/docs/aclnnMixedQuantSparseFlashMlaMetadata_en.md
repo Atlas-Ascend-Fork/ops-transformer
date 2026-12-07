@@ -8,10 +8,10 @@
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Not supported
+- <term>Atlas A3 products</term>: Supported
 <!-- end id2 -->
 <!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Not supported
+- <term>Atlas A2 products</term>: Supported
 <!-- end id3 -->
 <!-- npu="310b" id4 -->
 - <term>Atlas 200I/500 A2 inference products</term>: Not supported
@@ -26,6 +26,14 @@
 ## Function
 
 - Function: `aclnnMixedQuantSparseFlashMlaMetadata` is the preceding operator of the `aclnnMixedQuantSparseFlashMla` operator. It generates a load-balanced task partitioning scheme for the subsequent Attention computation. This operator does not perform the actual Attention computation. Instead, it computes on the AI CPU the start and end ranges of the Attention computation to be processed by each AI Core based on the input parameters, maximizing the utilization of computing resources and avoiding load imbalance across Cores.
+
+  <!-- npu="A3,910b" id10 -->
+  <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: TurboQuant TQ4 is supported. This API generates the matching core-partitioning information through the original quantization mode parameter `quantMode=3`, and does not perform KV quantization or Attention computation. The output remains INT32 with the shape `(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)`.
+  <!-- end id10 -->
+
+  <!-- npu="950" id11 -->
+  <term>Ascend 950PR&950DT products</term>: uses the `quantMode=1` and `quantMode=2` quantization modes.
+  <!-- end id11 -->
 
   **This operator is not recommended for standalone use. It is recommended to use it together with the aclnnMixedQuantSparseFlashMla operator to form a complete workflow.**
     1. Accepts the input information of the aclnnMixedQuantSparseFlashMla operator API, including batchSize, maxSeqlenQ, maxSeqlenOriKv, maxSeqlenCmpKv, oriMaskMode, cmpMaskMode, and the shapes of input tensors. The input is divided into chunks, and the computing time is simulated to evenly allocate the chunks to available cores. This reduces the overall computing time of the aclnnMixedQuantSparseFlashMla operator and improves hardware utilization.
@@ -230,7 +238,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>quantMode (int64_t)</td>
       <td>Input</td>
       <td>Indicates the quantization mode.</td>
-      <td><ul><li>1: Q: nope+rope: non-quantized; KV: nope: per-token-group FP8_e4m3. group_size=64; rope: non-quantized and consistent with q; scale: bf16; kv_cache_layout: block_size*(rope[64*2]+nope[448]+scale[448/64*2]+pad[18])</li><li>2: Q: nope+rope: non-quantized; KV: nope: per-token-group FP8_e4m3. group_size=64; rope: non-quantized and consistent with q; scale: e8m0; kv_cache_layout: block_size*(nope+rope)+block_size*(scale+pad[1])</li></ul></td>
+      <td><ul><li>1: BF16 scale quantization layout.</li><li>2: FLOAT8_E8M0 scale quantization layout.</li><li>3: TurboQuant TQ4 matching metadata. The Metadata API accepts 1, 2, and 3. For platform-specific constraints, see Constraints.</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -297,7 +305,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
       <td>-</td>
     </tr>
     <tr>
-      <td>rope_head_dim (int64_t)</td>
+      <td>ropeHeadDim (int64_t)</td>
       <td>Input</td>
       <td>Dimension of the rope head.</td>
       <td><ul><li>Currently only supports 64.</li><li>Recommended value is 64.</li></ul></td>
@@ -511,6 +519,18 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
 
 ## Constraints
 
+  - `quantMode` supports 1, 2, and 3. The quantization modes supported by each product are as follows.
+
+<!-- npu="950" id7 -->
+- <term>Ascend 950PR&950DT products</term>: when used together with the `aclnnMixedQuantSparseFlashMla` operator, only `quantMode=1/2` is supported.
+<!-- end id7 -->
+
+<!-- npu="A3,910b" id8 -->
+- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: when used together with the `aclnnMixedQuantSparseFlashMla` operator, only `quantMode=3` is supported.
+<!-- end id8 -->
+  <!-- npu="A3,910b" id12 -->
+  - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: In the TurboQuant TQ4 scenario, `quantMode=3` must be explicitly set. The data types and layouts newly introduced by this mode do not apply to other quantization modes.
+  <!-- end id12 -->
   - aclnnMixedQuantSparseFlashMlaMetadata defaults to a deterministic implementation.
   - B (Batch) indicates the batch size of input samples. q, oriKvOptional, and cmpKvOptional are input parameters of the corresponding aclnnMixedQuantSparseFlashMla operator. S1 indicates the size of the S axis in the q shape when layoutQOptional=BSND. T1 indicates the size of the T axis in the q shape when layoutQOptional=TND. S2 indicates the size of the S axis in the oriKvOptional shape when layoutKvOptional=BSND. S3 indicates the size of the S axis in the cmpKvOptional shape when layoutKvOptional=BSND. N2 indicates the size of the N axis in the oriKvOptional and cmpKvOptional shapes.
   - Parameters cuSeqlensQOptional, cuSeqlensOriKvOptional, and cuSeqlensCmpKvOptional must be the cumulative number of valid tokens in the current batch and preceding batches. The first element is fixed to 0. Each subsequent value must be greater than or equal to the previous value.
