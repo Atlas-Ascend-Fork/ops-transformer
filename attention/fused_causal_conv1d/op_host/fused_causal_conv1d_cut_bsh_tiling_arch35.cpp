@@ -613,7 +613,7 @@ ge::graphStatus FusedCausalConv1dCutBSHTiling::GetShapeAttrsInfo()
     }
 
     maxDraftTokens_ = 7;
-    if (context_->GetAttrs() != nullptr && context_->GetAttrs()->GetInt(ATTR_RUN_MODE_INDEX) != nullptr) {
+    if (context_->GetAttrs() != nullptr && context_->GetAttrs()->GetInt(ATTR_MAX_DRAFT_TOKENS_INDEX) != nullptr) {
         maxDraftTokens_ = *(context_->GetAttrs()->GetInt(ATTR_MAX_DRAFT_TOKENS_INDEX));
     }
 
