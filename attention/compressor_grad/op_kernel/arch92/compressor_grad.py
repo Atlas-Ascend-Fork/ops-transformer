@@ -2884,17 +2884,8 @@ def _phase3_reduce(
         )
 
 
-def _init_scalars(batch_size, seq_size, cmp_ratio, start_pos, seq_used, cu_seqlens):
-    """Init: seq_ctx struct + compressed_cnt（依赖 startPos/seqUsed 数据内容）"""
-
-    # ── Sequence context ──
-    seq_ctx = pl.struct(
-        "SeqCtx",
-        batch_size=batch_size,
-        cmp_ratio=cmp_ratio,
-        layout=Layout,
-        seq_size=seq_size,
-    )
+def _init_scalars(seq_ctx, batch_size, cmp_ratio, start_pos, seq_used, cu_seqlens):
+    """Init: compressed_cnt（依赖 startPos/seqUsed 数据内容）"""
 
     # ── Compressed rows / block counts ──
     # compressedCnt 依赖 startPos/seqUsed 数据内容（op_host tiling 阶段读不到），kernel 内算
@@ -2909,69 +2900,7 @@ def _init_scalars(batch_size, seq_size, cmp_ratio, start_pos, seq_used, cu_seqle
             compressed_cnt = compressed_cnt + _ceil_div(
                 compress_seq_idx - b_start_pos, cmp_ratio
             )
-    return (seq_ctx, compressed_cnt)
-
-
-def _init_round_params(
-    compressed_cnt,
-    batch_size,
-    cmp_ratio,
-    head_dim,
-    hidden_size,
-    total_head_dim,
-    cmp_row_cnt,
-    cmp_size,
-    d_deal_size,
-    m_deal_size,
-    db_ratio,
-    coff_coef,
-    cube_m_base_size,
-    group_deal_sc_num,
-    deal_sc_num,
-    cmp_kv_batch_stride,
-    cube_core_num,
-    core_num,
-    group_size,
-    group_num,
-    db_row_cnt,
-    group_row_stride,
-    total_sc_num_per_round,
-):
-    """Init: round 循环参数 + Vec 子函数共享 ctx"""
-    # ── 共享 round 参数（Phase 1 + Phase 2 都需要）──
-
-    round_cnt = _ceil_div(compressed_cnt, total_sc_num_per_round)
-    # 单轮实际块数上限 = 首轮块数（各轮最大值）：归约侧有效行数依据
-    # （不满轮时空闲 group 的 ws 区域未写，归约只读写过数据的行）
-    max_round_blocks = min(total_sc_num_per_round, compressed_cnt)
-
-    # ── Vec 子函数共享 ctx（int64 稳定值，派生配置经 tiling 传入）──
-    vec_ctx = pl.struct(
-        "VecCtx",
-        hidden_size=hidden_size,
-        batch_size=batch_size,
-        cmp_ratio=cmp_ratio,
-        head_dim=head_dim,
-        cmp_row_cnt=cmp_row_cnt,
-        cmp_size=cmp_size,
-        d_deal_size=d_deal_size,
-        m_deal_size=m_deal_size,
-        db_ratio=db_ratio,
-        coff_coef=coff_coef,
-        cube_m_base_size=cube_m_base_size,
-        group_deal_sc_num=group_deal_sc_num,
-        deal_sc_num=deal_sc_num,
-        cmp_kv_batch_stride=cmp_kv_batch_stride,
-        cube_core_num=cube_core_num,
-        core_num=core_num,
-        group_size=group_size,
-        group_num=group_num,
-        total_head_dim=total_head_dim,
-        db_row_cnt=db_row_cnt,
-        group_row_stride=group_row_stride,
-        round_cnt=round_cnt,
-    )
-    return (round_cnt, max_round_blocks, vec_ctx)
+    return compressed_cnt
 
 
 def _init_l1_tile_groups(io_d_type):
@@ -3455,39 +3384,53 @@ def compressor_grad(
     db_ratio = 2  # workspace 双缓冲
     group_row_stride = tiling.group_row_stride
 
-    # ═══ Init：标量派生 / round 参数（普通函数返回元组）═══
-    (seq_ctx, compressed_cnt) = _init_scalars(
+    # ═══ Init：标量派生 / round 参数 ═══
+    # struct 是存储引用，须在调用者作用域分配后传入 helper（不随元组返回）
+    seq_ctx = pl.struct(
+        "SeqCtx",
+        batch_size=tiling.batch_size,
+        cmp_ratio=tiling.cmp_ratio,
+        layout=Layout,
+        seq_size=tiling.seq_size,
+    )
+    compressed_cnt = _init_scalars(
+        seq_ctx,
         tiling.batch_size,
-        tiling.seq_size,
         tiling.cmp_ratio,
         start_pos,
         seq_used,
         cu_seqlens,
     )
-    (round_cnt, max_round_blocks, vec_ctx) = _init_round_params(
-        compressed_cnt,
-        tiling.batch_size,
-        tiling.cmp_ratio,
-        tiling.head_dim,
-        tiling.hidden_size,
-        tiling.total_head_dim,
-        tiling.cmp_row_cnt,
-        tiling.cmp_size,
-        tiling.d_deal_size,
-        tiling.m_deal_size,
-        db_ratio,
-        tiling.coff_coef,
-        tiling.cube_m_base_size,
-        tiling.group_deal_sc_num,
-        tiling.deal_sc_num,
-        tiling.cmp_kv_batch_stride,
-        tiling.cube_core_num,
-        tiling.core_num,
-        tiling.group_size,
-        tiling.group_num,
-        tiling.db_row_cnt,
-        group_row_stride,
-        tiling.total_sc_num_per_round,
+    # 共享 round 参数（Phase 1 + Phase 2 都需要）
+    round_cnt = _ceil_div(compressed_cnt, tiling.total_sc_num_per_round)
+    # 单轮实际块数上限 = 首轮块数（各轮最大值）：归约侧有效行数依据
+    # （不满轮时空闲 group 的 ws 区域未写，归约只读写过数据的行）
+    max_round_blocks = min(tiling.total_sc_num_per_round, compressed_cnt)
+    # ── Vec 子函数共享 ctx（int64 稳定值，派生配置经 tiling 传入）──
+    vec_ctx = pl.struct(
+        "VecCtx",
+        hidden_size=tiling.hidden_size,
+        batch_size=tiling.batch_size,
+        cmp_ratio=tiling.cmp_ratio,
+        head_dim=tiling.head_dim,
+        cmp_row_cnt=tiling.cmp_row_cnt,
+        cmp_size=tiling.cmp_size,
+        d_deal_size=tiling.d_deal_size,
+        m_deal_size=tiling.m_deal_size,
+        db_ratio=db_ratio,
+        coff_coef=tiling.coff_coef,
+        cube_m_base_size=tiling.cube_m_base_size,
+        group_deal_sc_num=tiling.group_deal_sc_num,
+        deal_sc_num=tiling.deal_sc_num,
+        cmp_kv_batch_stride=tiling.cmp_kv_batch_stride,
+        cube_core_num=tiling.cube_core_num,
+        core_num=tiling.core_num,
+        group_size=tiling.group_size,
+        group_num=tiling.group_num,
+        total_head_dim=tiling.total_head_dim,
+        db_row_cnt=tiling.db_row_cnt,
+        group_row_stride=group_row_stride,
+        round_cnt=round_cnt,
     )
 
     # ── Workspace 分块: APE 区域 + dX 区域──
