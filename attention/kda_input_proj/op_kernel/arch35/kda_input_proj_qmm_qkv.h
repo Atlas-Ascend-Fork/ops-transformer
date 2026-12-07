@@ -19,11 +19,11 @@
 #include <cstdint>
 #include "kernel_operator.h"
 #include "kda_input_proj_common.h"
+#include "kda_input_proj_qkv_mx_mmad.h"
 #include "../kda_input_proj_tiling_data.h"
 #include "../kda_input_proj_workspace.h"
 #include "blaze/gemm/block/block_scheduler_qbmm.h"
 #include "blaze/epilogue/block/block_epilogue_empty.h"
-#include "blaze/gemm/block/block_mmad_qbmm_mx.h"
 #include "blaze/gemm/kernel/kernel_qbmm_mx_without_batch.h"
 
 namespace KdaInputProj {
