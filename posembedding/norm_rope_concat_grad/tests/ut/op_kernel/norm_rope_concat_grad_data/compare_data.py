@@ -38,7 +38,8 @@ def get_first_three_dims_product_sum(tensor_shape):
 def compare_one_data(name, compute_count, origin_dtype):
     tmp_output = np.fromfile(f"{name}.bin", origin_dtype)
     tmp_golden = np.fromfile(f"golden_{name}.bin", origin_dtype)
-    precision_value = get_precision_standard(compute_count, origin_dtype.upper())
+    dtype_name = np.dtype(origin_dtype).name.upper()
+    precision_value = get_precision_standard(compute_count, dtype_name)
 
     for j in range(len(tmp_golden)):
         if abs(tmp_golden[j] - tmp_output[j]) > precision_value:
@@ -113,8 +114,6 @@ def compare_data(
                 compare_one_data(name, compute_count, origin_dtype) and data_same
             )
 
-    if origin_dtype == tf.bfloat16.as_numpy_dtype:
-        data_same = True
     return data_same
 
 
