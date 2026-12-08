@@ -17,21 +17,21 @@
 
 class MhcPostBackwardTilingDataArch35 {
 public:
-    uint32_t totalItems{0};
-    uint32_t itemsPerCore{0};
-    uint32_t remainderItems{0};
-    uint32_t usedCores{0};
-    uint32_t S{0};
-    uint32_t n{0};
-    uint32_t D{0};
-    uint32_t tileD{0};
-    uint32_t nTilesD{0};
-    uint32_t alignedD{0};
-    uint32_t lastTileD{0};
-    uint32_t alignedN{0};  // n aligned to 8 for float32 vector ops
-    uint32_t alignedNN{0}; // n*n aligned to 8 for float32 vector ops
-    uint32_t itemsPerAic{0};
-    uint32_t remainderItemsAic{0};
+    int64_t totalItems{0};
+    int64_t itemsPerCore{0};
+    int64_t remainderItems{0};
+    int64_t usedCores{0};
+    int64_t S{0};
+    int64_t n{0};
+    int64_t D{0};
+    int64_t tileD{0};
+    int64_t nTilesD{0};
+    int64_t alignedD{0};
+    int64_t lastTileD{0};
+    int64_t alignedN{0};  // n aligned to 8 for float32 vector ops
+    int64_t alignedNN{0}; // n*n aligned to 8 for float32 vector ops
+    int64_t itemsPerAic{0};
+    int64_t remainderItemsAic{0};
     TCubeTiling matmulTiling{};
 };
 
