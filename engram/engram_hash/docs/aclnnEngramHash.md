@@ -58,7 +58,7 @@ aclnnStatus aclnnEngramHashGetWorkspaceSize(
   const aclTensor *multipliers,
   const aclTensor *vocabSizes,
   const aclTensor *offsets,
-  aclTensor       *hashIndices,
+  const aclTensor *hashIndices,
   uint64_t        *workspaceSize,
   aclOpExecutor  **executor)
 ```
@@ -81,7 +81,7 @@ aclnnStatus aclnnEngramHash(
   | multipliers（const aclTensor*） | 输入 | 每层 hash 乘子。 | <li>支持空Tensor</li><li>不为空Tensor时 shape 必须为 [num_ngram_layers, max_ngram_size] 且 num_ngram_layers ≥ 1。</li> | INT64 | ND | [num_ngram_layers, max_ngram_size] | √ |
   | vocabSizes（const aclTensor*） | 输入 | 每个 n-gram 长度每张 embedding 表的大小。 | <li>支持空Tensor</li><li>不为空Tensor时必须为三维且 dim1 == max_ngram_size - 1，num_embed_table_per_ngram ≥ 1。</li> | INT32 | ND | [num_ngram_layers, max_ngram_size - 1, num_embed_table_per_ngram] | √ |
   | offsets（const aclTensor*） | 输入 | 每层 embedding 表偏移（词表前缀和）。 | <li>支持空Tensor</li><li>不为空Tensor时 shape 必须为 [num_ngram_layers, num_out_cols] 且 num_out_cols == (max_ngram_size - 1) * num_embed_table_per_ngram。</li> | INT32 | ND | [num_ngram_layers, num_out_cols] | √ |
-  | hashIndices（aclTensor*） | 输出 | hash 后的 embedding 索引。 | <li>支持空Tensor</li><li>不为空Tensor时 shape 为 [num_ngram_layers, num_tokens, num_out_cols]。</li> | INT32 | ND | [num_ngram_layers, num_tokens, num_out_cols] | × |
+  | hashIndices（const aclTensor*） | 输出 | hash 后的 embedding 索引。 | <li>支持空Tensor</li><li>不为空Tensor时 shape 为 [num_ngram_layers, num_tokens, num_out_cols]。</li> | INT32 | ND | [num_ngram_layers, num_tokens, num_out_cols] | × |
   | workspaceSize（uint64_t*） | 输出 | 返回需要在Device侧申请的workspace大小。 | - | - | - | - | - |
   | executor（aclOpExecutor**） | 输出 | 返回op执行器，包含了算子计算流程。 | - | - | - | - | - |
 
