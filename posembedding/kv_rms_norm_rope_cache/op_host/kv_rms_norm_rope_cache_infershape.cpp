@@ -105,7 +105,7 @@ graphStatus InferShape4KvRmsNormRopeCache(gert::InferShapeContext* context)
             kRopeShape->SetDim(HEAD_SIZE_SHAPE_IDX, gammaInputShape->GetDim(gammaDimSize - 1));
         }
         if (!Ops::Base::IsUnknownRank(*vCacheInputShape)) {
-            cKvShape->SetDim(HEAD_SIZE_SHAPE_IDX, vCacheInputShape->GetDim(kvDimSize - 1));
+            cKvShape->SetDim(HEAD_SIZE_SHAPE_IDX, vCacheInputShape->GetDim(vCacheInputShape->GetDimNum() - 1));
         }
     }
 
