@@ -329,6 +329,11 @@ private:
     ge::graphStatus CheckRequiredParaExistence() const;
     ge::graphStatus CheckRequiredInOutExistence() const;
     ge::graphStatus CheckShapeConsistency() const;
+    ge::graphStatus CheckShapeConsistencyCommon() const;
+    ge::graphStatus CheckShapeConsistencyLayoutTH(const uint32_t compressSeqSize) const;
+    ge::graphStatus CheckShapeConsistencyLayoutBSH(const uint32_t compressSeqSize) const;
+    ge::graphStatus CheckShapeConsistencyWeightGrad() const;
+    ge::graphStatus CheckShapeConsistencyDataGrad() const;
     ge::graphStatus CheckDtypeConsistencyX(const gert::CompileTimeTensorDesc* desc, const std::string& name) const;
     ge::graphStatus CheckDtypeConsistency() const;
     ge::graphStatus CheckMultiParaConsistency() const;

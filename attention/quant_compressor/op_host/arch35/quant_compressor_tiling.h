@@ -201,7 +201,7 @@ private:
 
     static void ConvertOptionalParams(gert::TilingContext& context, QuantCompressorContext& quantCompressorContext);
     ge::graphStatus GetNpuInfo();
-    ge::graphStatus SetBaseInfo();
+    ge::graphStatus SetBaseInfo() const;
     ge::graphStatus SetPageAttentionInfo() const;
     ge::graphStatus SetWorkSpaceInfo() const;
     ge::graphStatus SetTemplateId() const;
@@ -244,6 +244,9 @@ private:
     // 综合检查
     ge::graphStatus CheckRequiredParaExistence() const;
     ge::graphStatus CheckRequiredInOutExistence() const;
+    std::vector<DimExpectation> GetInputDimExpectations() const;
+    void SetBshOutputDimExpectations(std::vector<DimExpectation>& expectList) const;
+    void SetThOutputDimExpectations(std::vector<DimExpectation>& expectList) const;
     ge::graphStatus CheckShapeConsistency() const;
 
     ge::graphStatus CheckMultiParaConsistency() const;

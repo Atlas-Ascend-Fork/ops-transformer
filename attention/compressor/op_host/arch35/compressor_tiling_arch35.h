@@ -195,7 +195,7 @@ private:
 
     static void ConvertOptionalParams(gert::TilingContext& context, CompressorContext& compressorContext);
     ge::graphStatus GetNpuInfo();
-    ge::graphStatus SetBaseInfo();
+    ge::graphStatus SetBaseInfo() const;
     ge::graphStatus SetPageAttentionInfo() const;
     ge::graphStatus SetWorkSpaceInfo() const;
     ge::graphStatus SetTemplateId() const;
@@ -226,11 +226,15 @@ private:
     ge::graphStatus CheckAttrs() const;
     ge::graphStatus CheckRequiredParaExistence() const;
     ge::graphStatus CheckRequiredInOutExistence() const;
+    std::vector<DimExpectation> GetInputDimExpectations() const;
+    void SetBshOutputDimExpectations(std::vector<DimExpectation>& expectList) const;
+    void SetThOutputDimExpectations(std::vector<DimExpectation>& expectList) const;
     ge::graphStatus CheckShapeConsistency() const;
     ge::graphStatus CheckDtypeConsistencyX(const gert::CompileTimeTensorDesc* desc, const std::string& name) const;
     ge::graphStatus CheckDtypeConsistency() const;
     ge::graphStatus CheckMultiParaConsistency() const;
     ge::graphStatus CheckDimNumConsistency() const;
+    std::string GetEmptyParaName() const;
     ge::graphStatus CheckEmptyTensor() const;
     ge::graphStatus CheckBlockDimConstrain() const;
 
