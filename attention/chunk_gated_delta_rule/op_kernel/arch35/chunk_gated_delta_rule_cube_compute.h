@@ -420,6 +420,33 @@ private:
         CopyPrefixScoresL0CToUb(l0c, prefixSlot, waitDirectFree);
     }
 
+    // ND2NZ 后 Q/K 的物理布局为 [DIM/16, CHUNK/16, 16, 16] BF16。
+    // 有效搬运区间是前 validColBlocks 个列块中的 [0, validRows) 行；D 尾部由 ND2NZ
+    // 自动补 0 到 16 列。这里只清与有效搬运不重叠的两类区域：
+    // 1. 有效列块内的 [validRows, CHUNK) 行：每个列块清 (CHUNK-validRows) 个
+    //    32B block，dstGap 跳过 validRows 个有效行 block；
+    // 2. ceil(Dk/16) 之后的完整列块：从 alignedDk*CHUNK 元素起连续清零。
+    __aicore__ inline void FillQkPaddingOutsideValidRectangle(LocalTensor<bfloat16_t> l1, uint32_t validRows,
+                                                              uint32_t validCols)
+    {
+        const uint32_t validColBlocks = CeilAlign(validCols, MM_NZ_FRACTAL) / MM_NZ_FRACTAL;
+        const uint32_t alignedCols = validColBlocks * MM_NZ_FRACTAL;
+
+        if (validRows < CHUNK) {
+            InitConstValueParams<bfloat16_t> rowPad{static_cast<uint16_t>(validColBlocks),
+                                                    static_cast<uint16_t>(CHUNK - validRows),
+                                                    static_cast<uint16_t>(validRows), static_cast<bfloat16_t>(0)};
+            Fill(l1[validRows * MM_NZ_FRACTAL], rowPad);
+        }
+
+        if (alignedCols < DIM) {
+            const uint32_t tailBlocks = (DIM - alignedCols) * CHUNK * sizeof(bfloat16_t) / BLOCK_SIZE;
+            InitConstValueParams<bfloat16_t> colPad{1, static_cast<uint16_t>(tailBlocks), 0,
+                                                    static_cast<bfloat16_t>(0)};
+            Fill(l1[alignedCols * CHUNK], colPad);
+        }
+    }
+
     __aicore__ inline void CopyPrefixQkGmToL1(uint32_t qkHead, uint64_t chunk, uint64_t tokenStart, uint32_t validRows)
     {
         const uint32_t slot = chunk & 1;
@@ -431,11 +458,9 @@ private:
         const MutexID qkMutex = static_cast<MutexID>(AIC_L1_QK_MUTEX_BASE + slot);
         Mutex::Lock<PIPE_MTE2>(qkMutex);
         if (validRows < CHUNK || context_.params.dk < DIM) {
-            // 先清完整物理 Q/K，再覆盖有效矩形；尾部零值保证 padding token 不影响分数和状态。
-            constexpr uint16_t L1_QK_BLOCKS = CHUNK * DIM * sizeof(bfloat16_t) / BLOCK_SIZE;
-            InitConstValueParams<bfloat16_t> zeroParams{1, L1_QK_BLOCKS, 0, static_cast<bfloat16_t>(0)};
-            Fill(l1Q, zeroParams);
-            Fill(l1K, zeroParams);
+            // 清零区与 ND2NZ 有效数据区不重叠，因此不依赖 MTE2 指令的完成顺序。
+            FillQkPaddingOutsideValidRectangle(l1Q, validRows, context_.params.dk);
+            FillQkPaddingOutsideValidRectangle(l1K, validRows, context_.params.dk);
         }
         CopyGmToL1(context_.params.query[qkOffset], l1Q, validRows, context_.params.dk,
                    context_.params.nk * context_.params.dk, CHUNK);
