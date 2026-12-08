@@ -570,6 +570,7 @@ Explanation of the quant_mode parameter:
             <td>                <ul>
                     <li>tensor_type supports only float32.</li>
                     <li>shape supports only (1,).</li>
+                    <li>The value must be a finite positive number.</li>
                 </ul>
             </td>
             <td>optional parameter</td>
