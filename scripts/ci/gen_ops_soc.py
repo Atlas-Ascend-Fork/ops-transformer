@@ -63,6 +63,7 @@ group_op_dict = {
         "quant_flash_attn": 3,
         "flash_attn": 2,
         "matmul_allto_all": 17,
+        "generic_block_sparse_attention": 8,
     },
     "ascend350": {
         "fused_infer_attention_score": 20,
