@@ -14,12 +14,14 @@ from typing import Optional as _Optional
 from typing import Union as _Union
 
 import torch as _torch
+from torch._subclasses.fake_tensor import FakeTensor as _FakeTensor
 from torch.library import impl
 
 from cann_ops_transformer.op_builder import get_as_library
 
 
 KV_ELEMENTS = 512
+MX_GROUP_ELEMENTS = 32
 
 
 class WQrQuantMode(_IntEnum):
@@ -81,7 +83,8 @@ def _describe_received_value(value):
         return "None"
     kind = type(value)
     if isinstance(value, _torch.Tensor):
-        return f"type {kind.__name__}, shape={tuple(value.shape)}, dtype={value.dtype}"
+        type_name = "Tensor" if isinstance(value, _FakeTensor) else kind.__name__
+        return f"type {type_name}, shape={tuple(value.shape)}, dtype={value.dtype}"
     if isinstance(value, _IntEnum):
         label = _mode_label(value) if type(value.value) is int else value.name
         return f"{kind.__name__}.{label}"
@@ -442,18 +445,22 @@ def _validate_rope_inputs(rope_sin, rope_cos, T, Dr, rope_mode, device, *, fake=
 _TORCH_SCHEMA = "quant_mla_prolog(Tensor x, Tensor wqa, Tensor wqb, Tensor wkva, Tensor wkb, Tensor descale_x, Tensor descale_wqa, Tensor descale_wqb, Tensor descale_wkva, Tensor norm_weight_qa, Tensor norm_weight_kva, Tensor(a!) kv_cache, Tensor cache_index, Scalar w_qr_quant_mode, Scalar qkv_quant_mode, *, Tensor? quant_scale_kv=None, Tensor? rope_sin=None, Tensor? rope_cos=None, Scalar norm_eps=1e-5, Scalar cache_mode=0, Scalar qr_scale=1., Scalar kvr_scale=1., Scalar rope_mode=1, bool return_qr=False) -> (Tensor, Tensor, Tensor, Tensor)"
 
 
-def _validate_mx_descale_dtypes(descales, dtype):
+def _validate_mx_descale_dtypes(x, descales, dtype):
     for name, scale in zip(
         ("descale_x", "descale_wqa", "descale_wqb", "descale_wkva"), descales
     ):
         if not isinstance(scale, _torch.Tensor):
+            expected = f"Expected a Tensor with dtype {dtype}"
+            if name == "descale_x" and isinstance(x, _torch.Tensor) and x.ndim == 2:
+                T, dim = x.shape
+                expected = f"Expected a Tensor of shape {(T, dim // MX_GROUP_ELEMENTS)} with dtype {_E8}"
             raise _validation_error(
                 "INVALID_TYPE",
                 parameter=name,
                 diagnostic=(
                     "error_for_invalid_value_with_reason",
                     _describe_received_value(scale),
-                    f"Expected a Tensor with dtype {dtype}",
+                    expected,
                 ),
             )
         if scale.dtype != dtype:
@@ -464,8 +471,8 @@ def _validate_mx_descale_dtypes(descales, dtype):
             )
 
 
-def _mx_descale_byte_views(descales):
-    _validate_mx_descale_dtypes(descales, _E8)
+def _mx_descale_byte_views(x, descales):
+    _validate_mx_descale_dtypes(x, descales, _E8)
     return tuple(scale.view(_torch.uint8) for scale in descales)
 
 
@@ -500,6 +507,7 @@ def _fake(
     _validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode)
     if w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value:
         _validate_mx_descale_dtypes(
+            x,
             (descale_x, descale_wqa, descale_wqb, descale_wkva),
             _torch.uint8 if _graph_byte_scales else _E8,
         )
@@ -517,9 +525,24 @@ def _fake(
     _require_rank("x", x, 2, "(T, dim)")
     _require_rank("wkb", wkb, 3, "(N, Dn, 512)")
     _require_rank("norm_weight_qa", norm_weight_qa, 1, "(q_lora,)")
-    T = x.shape[0]
-    N = wkb.shape[0]
-    Dr = 0 if wkb.shape[1] == 256 else 64
+    if kv_cache is None:
+        _require_rank("kv_cache", kv_cache, 4, "(block_number, block_size, 1, Dtile)")
+    T, dim = x.shape
+    N, Dn, _ = wkb.shape
+    Dr = 0 if Dn == 256 else 64
+    # wkva is (512 + Dr, dim) in ND and (dim, 512 + Dr) in FRACTAL_NZ.
+    if isinstance(wkva, _torch.Tensor) and wkva.ndim == 2 and dim in wkva.shape:
+        Dr = wkva.shape[0 if wkva.shape[1] == dim else 1] - KV_ELEMENTS
+        if (Dn, Dr) not in ((128, 64), (192, 64), (256, 0)):
+            raise _validation_error(
+                "INVALID_ARGUMENT",
+                parameter="wkb/wkva (Dn, Dr)",
+                diagnostic=(
+                    "error_for_invalid_shapesizes_with_reason",
+                    str((Dn, Dr)),
+                    "Supported (Dn, Dr) pairs are (128, 64), (192, 64), and (256, 0)",
+                ),
+            )
     q_lora = norm_weight_qa.shape[0]
     if Dr == 0 and rope_mode != RopeMode.NO_ROPE.value:
         raise _validation_error(
@@ -614,7 +637,7 @@ def quant_mla_prolog(
     )
     if graph_execution and w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value:
         descale_x, descale_wqa, descale_wqb, descale_wkva = _mx_descale_byte_views(
-            (descale_x, descale_wqa, descale_wqb, descale_wkva)
+            x, (descale_x, descale_wqa, descale_wqb, descale_wkva)
         )
     args = (
         x,
@@ -756,7 +779,7 @@ def _functionalize(
             and w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value
         )
         if mx_scale_bytes:
-            descales = _mx_descale_byte_views(descales)
+            descales = _mx_descale_byte_views(projections[0], descales)
         q, descale_q, qr, descale_qr, updated_cache = (
             _torch.ops.cann_ops_transformer._quant_mla_prolog_functional.default(
                 *projections,
