@@ -130,6 +130,12 @@ constexpr int64_t INT64_NUM = 32;
 constexpr uint32_t DKDV_OUT = 2;
 constexpr uint32_t NUM_TWO = 2;
 constexpr uint32_t NUM_THREE = 3;
+constexpr int NUM_FOUR = 4;
+constexpr int NUM_SIX = 6;
+constexpr int NUM_EIGHT = 8;
+constexpr int NUM_TEN = 10;
+constexpr int NUM_ELEVEN = 11;
+constexpr int NUM_TWENTY = 20;
 constexpr uint32_t UB_RESERVE_SPACE = 26 * 1024;
 
 constexpr int64_t LARGE_INVALID_NUM = 3072;

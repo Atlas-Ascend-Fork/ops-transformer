@@ -1478,7 +1478,7 @@ __aicore__ inline void CalGQABandOverlapIndex(const __gm__ optiling::fag::GqaBan
     if (!optiling::fag::GqaBandOverlapCoreIndex(plan.k, groups, m, n, j, group, localCore, localK)) {
         return;
     }
-    const int64_t triangleCores = m / 2;
+    const int64_t triangleCores = m / NUM_TWO;
     const int64_t stripeColumns = localK - triangleCores;
     const int64_t prefixRounds = m * plan.g;
     if (localRound <= prefixRounds) {
@@ -2266,7 +2266,7 @@ __aicore__ inline void CalTNDDenseIndex(const __gm__ uint8_t* actualSeqQlenAddr,
 
     int64_t x, y;
     if constexpr (!IS_N_EQUAL && DETER_SPARSE_TYPE == DETER_CAUSAL) {
-        if (colStart != nullptr && headGroup == 128) {
+        if (colStart != nullptr && headGroup == NUM128) {
             // F4 preserves C4's exact coordinates and four-round dQ ordering.
             // delta-1 = pair*(m*n*g) + column*(m*g) + offset, so one
             // column quotient resolves both pair and column. Keep task/prefix
@@ -2276,9 +2276,9 @@ __aicore__ inline void CalTNDDenseIndex(const __gm__ uint8_t* actualSeqQlenAddr,
             // Host proves r<=R<UINT32_MAX, j<=36 and actual Q<=INT32_MAX
             // with 128-row blocks: a<=2^30-1 and m<=16777217. Only these
             // two nonnegative phase divisions are narrowed; a+j<2^31.
-            const uint32_t a = static_cast<uint32_t>(t >> 2);
+            const uint32_t a = static_cast<uint32_t>(t >> NUM_TWO);
             const uint32_t virtualRows = static_cast<uint32_t>(m);
-            const int64_t h = NUM_FOUR * (static_cast<int64_t>(a / virtualRows) % (g >> 2)) + (t & 3);
+            const int64_t h = NUM_FOUR * (static_cast<int64_t>(a / virtualRows) % (g >> NUM_TWO)) + (t & NUM_3);
             const int64_t u = (a + static_cast<uint32_t>(j)) % virtualRows + 1;
             coordinateInfo.batchId = batchId;
             coordinateInfo.n2Idx = column / n + 1;
@@ -2353,14 +2353,14 @@ __aicore__ inline void CalTNDDenseIndex(const __gm__ uint8_t* actualSeqQlenAddr,
             // 16/32 encode H=8 with a 2/4-row token window. Host proves that
             // every shared KV-pair has C*stride<=m; different core windows
             // therefore remain disjoint even across internal column boundaries.
-            const int64_t rowStride = headGroup == 32 ? 4 : (headGroup == 16 ? 2 : 1);
-            const int64_t hGroup = headGroup == 64 ? NUM_FOUR : (headGroup >= NUM_EIGHT ? NUM_EIGHT : headGroup);
-            const int64_t headShift = hGroup == NUM_EIGHT ? 3 : (hGroup == NUM_FOUR ? 2 : 1);
+            const int64_t rowStride = headGroup == NUM32 ? NUM_4 : (headGroup == NUM16 ? NUM_2 : 1);
+            const int64_t hGroup = headGroup == NUM64 ? NUM_FOUR : (headGroup >= NUM_EIGHT ? NUM_EIGHT : headGroup);
+            const int64_t headShift = hGroup == NUM_EIGHT ? NUM_3 : (hGroup == NUM_FOUR ? NUM_2 : 1);
             const int64_t t = r - 1;
             const int64_t a = t >> headShift;
             int64_t h;
             int64_t u;
-            if (headGroup == 64) {
+            if (headGroup == NUM64) {
                 // A complete column covers the M*(G/4) (row, head-group)
                 // states. Consecutive core phases are distinct on this ring,
                 // so each global four-round group has disjoint dQ writers.
@@ -2855,7 +2855,6 @@ __aicore__ inline void CalTNDBandIndex(const __gm__ uint8_t* actualSeqQlenAddr,
             } else {
                 if (x - p + 1 <= y && y <= x + q - 1) {
                     coordinateInfo.batchId = batch_id;
-
                 } else {
                     x = AbsCeil((y - (q + x - 1)), (p + q - 1)) * (p + q - 1) + x;
                     coordinateInfo.batchId = batch_id;
@@ -2928,7 +2927,6 @@ __aicore__ inline void CalTNDGQABandIndex(const __gm__ uint8_t* actualSeqQlenAdd
             } else {
                 if (x - p + 1 <= y && y <= x + q - 1) {
                     coordinateInfo.batchId = batch_id;
-
                 } else {
                     x = AbsCeil((y - (q + x - 1)), (p + q - 1)) * (p + q - 1) + x;
                     coordinateInfo.s1Idx = x;
@@ -3072,9 +3070,9 @@ __aicore__ inline void CalGQABandIndex(const BandInfo& bandInfo, int64_t j, int6
                     a = a != 0 ? a : R1;
                 }
 
-                int64_t L11 = L1 / 2 * 2;
-                int64_t L = 2 * p + L11 - 1;
-                int64_t local_round = L11 * L / 2;
+                int64_t L11 = L1 / NUM_TWO * NUM_TWO;
+                int64_t L = NUM_TWO * p + L11 - 1;
+                int64_t local_round = L11 * L / NUM_TWO;
                 if (a <= local_round) {
                     y = Ceil<int64_t>(a, L);
                     int64_t r1 = a % L;
@@ -3092,7 +3090,7 @@ __aicore__ inline void CalGQABandIndex(const BandInfo& bandInfo, int64_t j, int6
                 }
             } else if (a <= (R1 + (R2 / NUM_TWO)) * N1) {
                 a -= R1 * N1;
-                int64_t R_local = R2 / 2;
+                int64_t R_local = R2 / NUM_TWO;
                 N1_id = Ceil<int64_t>(a, R_local);
                 a = a % R_local;
                 a = a != 0 ? a : R_local;

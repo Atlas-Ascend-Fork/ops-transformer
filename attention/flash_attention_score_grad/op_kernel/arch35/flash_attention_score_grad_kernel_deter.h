@@ -83,8 +83,9 @@ public:
             // synchronization group. Mode3 continues to interpret its own P.
             if (IsTndGqaColumnExclusive()) {
                 const int64_t group = this->tilingData->deterParam.reserved3;
-                if (group == NUM_TWO || group == NUM_FOUR || group == 8 || group == 16 || group == 32 || group == 64 ||
-                    (group == 128 && DETER_SPARSE_TYPE == DETER_CAUSAL)) {
+                if (group == NUM_TWO || group == NUM_FOUR || group == commondef::NUM_EIGHT ||
+                    group == commondef::NUM16 || group == commondef::NUM32 || group == commondef::NUM64 ||
+                    (group == commondef::NUM128 && DETER_SPARSE_TYPE == DETER_CAUSAL)) {
                     return group;
                 }
             }
@@ -94,7 +95,7 @@ public:
     __aicore__ inline int64_t TndGqaColumnHeadGroup() const
     {
         const int64_t code = TndGqaColumnScheduleCode();
-        return code == 64 || code == 128 ? NUM_FOUR : code;
+        return code == commondef::NUM64 || code == commondef::NUM128 ? NUM_FOUR : code;
     }
     __aicore__ inline bool IsTndGqaBn2Exclusive() const
     {
@@ -121,7 +122,7 @@ protected:
     int64_t specialHalfS2RealSize = 0;
     int64_t specialFirstHalfS2RealSize = 0;
     bool isFirstBlock = false;
-    typename std::conditional<IS_DETER_NEW(DETER_SPARSE_TYPE), CoordinateInfo[2], std::nullptr_t>::type
+    typename std::conditional<IS_DETER_NEW(DETER_SPARSE_TYPE), CoordinateInfo[NUM_TWO], std::nullptr_t>::type
         coordinateInfos{};
     typename std::conditional<DETER_SPARSE_TYPE == DETER_BAND, BandInfo, std::nullptr_t>::type bandInfo;
     constexpr static bool IS_GQA_BAND_PIECEWISE_TEMPLATE =
@@ -129,8 +130,8 @@ protected:
         BaseClass::CUBE_BASEM == static_cast<uint32_t>(S1TemplateType::Aligned128) &&
         BaseClass::CUBE_BASEN == static_cast<uint32_t>(S2TemplateType::Aligned128);
     bool isMm3NeedWait = false;
-    typename std::conditional<IS_DETER_OLD(DETER_SPARSE_TYPE), bool[2], std::nullptr_t>::type dqIsNeedDeter{};
-    typename std::conditional<IS_DETER_OLD(DETER_SPARSE_TYPE), bool[2], std::nullptr_t>::type dkDvIsNeedDeter{};
+    typename std::conditional<IS_DETER_OLD(DETER_SPARSE_TYPE), bool[NUM_TWO], std::nullptr_t>::type dqIsNeedDeter{};
+    typename std::conditional<IS_DETER_OLD(DETER_SPARSE_TYPE), bool[NUM_TWO], std::nullptr_t>::type dkDvIsNeedDeter{};
     constexpr static int64_t OUTINDEX = -1;
     int64_t deterLoopMax = 0;
 };
@@ -213,8 +214,8 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
     }
     preloadArgs.nextQueryOffset = bOffset + n2Offset + gOffset + s1Offset;
     if constexpr (IS_ROPE) {
-        preloadArgs.nextQueryRopeOffset = preloadArgs.nextQueryOffset / 3;
-        preloadArgs.nextQueryOffset = (preloadArgs.nextQueryOffset / 3) << 1;
+        preloadArgs.nextQueryRopeOffset = preloadArgs.nextQueryOffset / ROPE_D_RATIO;
+        preloadArgs.nextQueryOffset = (preloadArgs.nextQueryOffset / ROPE_D_RATIO) << 1;
     }
     if constexpr (IS_D_NO_EQUAL) {
         preloadArgs.nextDyOffset = bOffsetDv + n2OffsetDv + gOffsetDv + s1OffsetDv;
@@ -256,7 +257,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
         }
 
         int64_t s2SparseLeft = Max(this->CUBE_BASEM * s1oDimIdx - this->actualCalcS1Token, 0);
-        s2SparseLeft = s2SparseLeft >> 6 << 6;
+        s2SparseLeft = s2SparseLeft >> OFFSET_BITS_6 << OFFSET_BITS_6;
         int64_t s2SparseRight = AlignTo64(
             Min(this->CUBE_BASEM * (s1oDimIdx + 1), this->constInfo.commonConstInfo.s1Size) + this->actualCalcS2Token);
         s2SparseRight = Min(s2SparseRight, actualS2Len);
@@ -385,8 +386,8 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
     if (unlikely(this->constInfo.isSink)) {
         runInfo.sinkN1Idx =
             runInfo.commonRunInfo.n2oIdx * this->constInfo.commonConstInfo.gSize + runInfo.commonRunInfo.goIdx;
-        uint64_t s1oIdxSink =
-            this->vSubBlockIdx == 1 ? runInfo.commonRunInfo.s1oIdx * 2 + 1 : runInfo.commonRunInfo.s1oIdx * 2;
+        uint64_t s1oIdxSink = this->vSubBlockIdx == 1 ? runInfo.commonRunInfo.s1oIdx * commondef::CV_CORE_RATIO + 1 :
+                                                        runInfo.commonRunInfo.s1oIdx * commondef::CV_CORE_RATIO;
         // [N, B, S1, S2]
         runInfo.dsinkWorkSpaceOffset =
             runInfo.sinkN1Idx * this->constInfo.bSize * this->constInfo.s1SinkOuter * this->constInfo.s2SinkOuter +
@@ -961,7 +962,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
     LocalTensor<CALC_TYPE> mm1ResTensor;
     LocalTensor<CALC_TYPE> mm2ResTensor;
 
-    FagRunInfo runInfos[2]; // for ping pongs
+    FagRunInfo runInfos[NUM_TWO]; // for ping pongs
     CalDeterIndex(0, deterLoopMax, nextValidLoopIdx, nextblockIdx, taskId, this->coordinateInfos[taskId & 1],
                   runInfos[taskId & 1]);
 
@@ -1008,14 +1009,14 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
             this->cubeBlock.IterateMmDyV(mm1ResTensor, this->constInfo, runInfos[taskId & 1], this->preloadArgs);
             if ASCEND_IS_AIC {
                 CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C1_TO_V2_FLAG[taskId & 1]);
-                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C1_TO_V2_FLAG[taskId & 1]);
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(commondef::NUM16 + SYNC_C1_TO_V2_FLAG[taskId & 1]);
             }
 
             mm2ResTensor = this->mm2ResBuf[runInfos[taskId & 1].commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
             this->cubeBlock.IterateMmQK(mm2ResTensor, this->constInfo, runInfos[taskId & 1], this->preloadArgs);
             if ASCEND_IS_AIC {
                 CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C2_TO_V2_FLAG[taskId & 1]);
-                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C2_TO_V2_FLAG[taskId & 1]);
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(commondef::NUM16 + SYNC_C2_TO_V2_FLAG[taskId & 1]);
             }
 
             this->vecBlock.CopyMaxSum(this->constInfo, runInfos[taskId & 1],
@@ -1064,10 +1065,10 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
             if ASCEND_IS_AIC {
                 // wait ds in ub copy to l1
                 CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V3_TO_C3_FLAG);
-                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_V3_TO_C3_FLAG);
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(commondef::NUM16 + SYNC_V3_TO_C3_FLAG);
                 // wait p in ub copy to l1
                 CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V4_TO_C5_FLAG);
-                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_V4_TO_C5_FLAG);
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(commondef::NUM16 + SYNC_V4_TO_C5_FLAG);
             }
 
             if constexpr (SPLIT_AXIS == BN2S2) {
@@ -1088,7 +1089,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                     !runInfos[(taskId + 1) & 1].isNextS2IdxNoChange) {
                     if ASCEND_IS_AIC {
                         CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C4_TO_V6_FLAG);
-                        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C4_TO_V6_FLAG);
+                        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(commondef::NUM16 + SYNC_C4_TO_V6_FLAG);
                     } else {
                         CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C4_TO_V6_FLAG);
                     }
@@ -1097,7 +1098,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                 }
                 if ASCEND_IS_AIC {
                     CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
-                    CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C4_TO_V3_FLAG);
+                    CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(commondef::NUM16 + SYNC_C4_TO_V3_FLAG);
                 }
                 // ------ deter 特殊部分 START ------
                 if (this->cBlockIdx == runInfos[(taskId + 1) & 1].specialS2Index) {
@@ -1119,7 +1120,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                     !runInfos[(taskId + 1) & 1].isNextS2IdxNoChange) {
                     if ASCEND_IS_AIC {
                         CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V5_FLAG);
-                        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C3_TO_V5_FLAG);
+                        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(commondef::NUM16 + SYNC_C3_TO_V5_FLAG);
                     } else {
                         CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C3_TO_V5_FLAG);
                     }
@@ -1128,7 +1129,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                 }
                 if ASCEND_IS_AIC {
                     CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C5_TO_V4_FLAG);
-                    CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C5_TO_V4_FLAG);
+                    CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(commondef::NUM16 + SYNC_C5_TO_V4_FLAG);
                 }
                 needSyncDkMM = true;
                 // ------ deter 特殊部分 START ------
@@ -1166,7 +1167,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                     }
 
                     CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
-                    CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C4_TO_V3_FLAG);
+                    CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(commondef::NUM16 + SYNC_C4_TO_V3_FLAG);
                 }
                 // compute dv
                 this->cubeBlock.template IterateMmPDy<CALC_TYPE, BaseClass::IS_DV_WRITE_UB>(
@@ -1177,7 +1178,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                     }
 
                     CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C5_TO_V4_FLAG);
-                    CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C5_TO_V4_FLAG);
+                    CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(commondef::NUM16 + SYNC_C5_TO_V4_FLAG);
                 }
                 needSyncDkMM = true;
             }
@@ -1266,7 +1267,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
     int64_t nextValidBlockInnerIdx = 0;
     int64_t taskId = 0;
     int64_t loopIdx = 0;
-    FagRunInfo runInfos[2]; // for ping pong
+    FagRunInfo runInfos[NUM_TWO]; // for ping pong
     FagRunInfo prevRunInfo;
 
     LocalTensor<CALC_TYPE> mm1ResTensor;
@@ -1305,7 +1306,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                     if ASCEND_IS_AIC {
                         if (needSyncDkMM) {
                             CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SYNC_DETER_FIX_FLAG);
-                            CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_DETER_FIX_FLAG);
+                            CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(commondef::NUM16 + SYNC_DETER_FIX_FLAG);
                         }
                     }
                     mm1ResTensor =
@@ -1314,14 +1315,14 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                                                  this->preloadArgs);
                     if ASCEND_IS_AIC {
                         CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C1_TO_V2_FLAG[taskId & 1]);
-                        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C1_TO_V2_FLAG[taskId & 1]);
+                        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(commondef::NUM16 + SYNC_C1_TO_V2_FLAG[taskId & 1]);
                     }
                     mm2ResTensor =
                         this->mm2ResBuf[runInfos[taskId & 1].commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
                     this->cubeBlock.IterateMmQK(mm2ResTensor, this->constInfo, runInfos[taskId & 1], this->preloadArgs);
                     if ASCEND_IS_AIC {
                         CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C2_TO_V2_FLAG[taskId & 1]);
-                        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C2_TO_V2_FLAG[taskId & 1]);
+                        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(commondef::NUM16 + SYNC_C2_TO_V2_FLAG[taskId & 1]);
                     }
                     if constexpr (IS_ROPE) {
                         this->vecBlock.WriteOffsetToGM(this->constInfo, runInfos[taskId & 1].queryOffsetWithRope,
@@ -1377,10 +1378,10 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                     } else {
                         // wait ds in ub copy to l1
                         CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V3_TO_C3_FLAG);
-                        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_V3_TO_C3_FLAG);
+                        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(commondef::NUM16 + SYNC_V3_TO_C3_FLAG);
                         // wait p in ub copy to l1
                         CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V4_TO_C5_FLAG);
-                        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_V4_TO_C5_FLAG);
+                        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(commondef::NUM16 + SYNC_V4_TO_C5_FLAG);
                     }
 
                     // compute dq
@@ -1391,7 +1392,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                     } else {
                         if (dqIsNeedDeter[deterPpFlag]) {
                             int64_t offset = this->cBlockIdx * this->BASE_DQ_SIZE +
-                                             deterPpFlag * (this->BASE_DQ_SIZE + 2 * this->BASE_DKV_SIZE) *
+                                             deterPpFlag * (this->BASE_DQ_SIZE + NUM_TWO * this->BASE_DKV_SIZE) *
                                                  this->constInfo.deterConstInfo.usedCubeCoreNum;
                             // c3-deter
                             this->cubeBlock.template IterateMmDsKOlderDeter<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB>(
@@ -1412,7 +1413,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                         if (dkDvIsNeedDeter[deterPpFlag]) {
                             int64_t offset = this->cBlockIdx * this->BASE_DKV_SIZE +
                                              this->BASE_DQ_SIZE * this->constInfo.deterConstInfo.usedCubeCoreNum +
-                                             deterPpFlag * (this->BASE_DQ_SIZE + 2 * this->BASE_DKV_SIZE) *
+                                             deterPpFlag * (this->BASE_DQ_SIZE + NUM_TWO * this->BASE_DKV_SIZE) *
                                                  this->constInfo.deterConstInfo.usedCubeCoreNum;
                             // c4-deter
                             this->cubeBlock.template IterateMmDsQOlderDeter<CALC_TYPE, BaseClass::IS_DK_WRITE_UB>(
@@ -1427,7 +1428,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                     }
                     if ASCEND_IS_AIC {
                         CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
-                        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C4_TO_V3_FLAG);
+                        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(commondef::NUM16 + SYNC_C4_TO_V3_FLAG);
                     }
                     // compute dv
                     if (likely(this->constInfo.deterConstInfo.noNeedDeter)) {
@@ -1439,7 +1440,7 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                             int64_t offset = this->cBlockIdx * this->BASE_DKV_SIZE +
                                              (this->BASE_DQ_SIZE + this->BASE_DKV_SIZE) *
                                                  this->constInfo.deterConstInfo.usedCubeCoreNum +
-                                             deterPpFlag * (this->BASE_DQ_SIZE + 2 * this->BASE_DKV_SIZE) *
+                                             deterPpFlag * (this->BASE_DQ_SIZE + NUM_TWO * this->BASE_DKV_SIZE) *
                                                  this->constInfo.deterConstInfo.usedCubeCoreNum;
                             // c5-deter
                             this->cubeBlock.template IterateMmPDyOlderDeter<CALC_TYPE, BaseClass::IS_DV_WRITE_UB>(
@@ -1452,11 +1453,11 @@ FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBlockType, OwnerSchedule>::
                     }
                     if ASCEND_IS_AIC {
                         CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C5_TO_V4_FLAG);
-                        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C5_TO_V4_FLAG);
+                        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(commondef::NUM16 + SYNC_C5_TO_V4_FLAG);
                     }
                     if ASCEND_IS_AIC {
                         CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C4_TO_V6_FLAG);
-                        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C4_TO_V6_FLAG);
+                        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(commondef::NUM16 + SYNC_C4_TO_V6_FLAG);
                     }
 
                     needSyncDkMM = true;

@@ -704,7 +704,7 @@ DeterBandScheduleResult SelectGroupedDeterBandSchedule(int64_t k, int64_t m, int
     const int64_t loadLowerBound = PositiveCeilDiv(validBlocks * b, k);
     int64_t bestMaxLoad = std::numeric_limits<int64_t>::max();
     // Lexicographic cost: rounds, busiest core, spill, nonempty rounds, pipeline drain, H.
-    std::array<uint64_t, 6> bestCost;
+    std::array<uint64_t, NUM_SIX> bestCost;
     bestCost.fill(std::numeric_limits<uint64_t>::max());
     for (int64_t heads = 1; heads <= maxHeads; ++heads) {
         const int64_t fullCount = b / heads;
@@ -723,7 +723,7 @@ DeterBandScheduleResult SelectGroupedDeterBandSchedule(int64_t k, int64_t m, int
         if (spillBytes == std::numeric_limits<uint64_t>::max() ||
             (result.mode != DeterBandScheduleMode::DISABLED &&
              (totalRound > result.maxRound ||
-              (totalRound == result.maxRound && bestMaxLoad == loadLowerBound && spillBytes > bestCost[2])))) {
+              (totalRound == result.maxRound && bestMaxLoad == loadLowerBound && spillBytes > bestCost[NUM_TWO])))) {
             continue;
         }
         const BandCoreLoads fullLoads = CalcBandGroupCoreLoads(k, m, n, p, q, heads, columnHeights);
@@ -741,12 +741,12 @@ DeterBandScheduleResult SelectGroupedDeterBandSchedule(int64_t k, int64_t m, int
             AccumulateBandActivity(CalcBandGroupActivity(k, m, heads, firstRows, columnHeights), fullCount,
                                    CalcBandGroupActivity(k, m, tailHeads, firstRows, columnHeights));
         // Invalid rounds still synchronize; count rounds carrying real work and the one-round drain.
-        const std::array<uint64_t, 6> cost{static_cast<uint64_t>(totalRound),
-                                           static_cast<uint64_t>(maxLoad),
-                                           spillBytes,
-                                           static_cast<uint64_t>(activity.activeRounds),
-                                           static_cast<uint64_t>(activity.activeRounds + activity.activeRuns),
-                                           static_cast<uint64_t>(heads)};
+        const std::array<uint64_t, NUM_SIX> cost{static_cast<uint64_t>(totalRound),
+                                                 static_cast<uint64_t>(maxLoad),
+                                                 spillBytes,
+                                                 static_cast<uint64_t>(activity.activeRounds),
+                                                 static_cast<uint64_t>(activity.activeRounds + activity.activeRuns),
+                                                 static_cast<uint64_t>(heads)};
         if (cost >= bestCost) {
             continue;
         }
@@ -1474,7 +1474,7 @@ void FlashAttentionScoreGradTilingNormalRegbase::DoSplit()
     fBaseParams.cvS2Inner = cvS2Inner;
     fBaseParams.s2Inner = s2Inner;
 
-    uint32_t sfmgdInner = std::get<2>(bestSplitRes);
+    uint32_t sfmgdInner = std::get<NUM_TWO>(bestSplitRes);
     fBaseParams.sfmgdInner = sfmgdInner;
 }
 
@@ -1868,13 +1868,13 @@ void FlashAttentionScoreGradTilingNormalRegbase::CalcleDeterParam()
     int64_t cubebaseN = fBaseParams.s2Inner * fBaseParams.s2CvRatio;
     // 列独占依赖 CalVirtualIndex 的 (2m - n + 1) x n 折叠，基本块不等时轮次会被另行放大，公式不成立
     fBaseParams.tndGqaColumnOwnerAllowed = cubebaseM > 0 && cubebaseM == cubebaseN;
-    uint8_t deterTilingSplitMode = (cubebaseM == cubebaseN ? 0 : (cubebaseM > cubebaseN ? 2 : 1));
+    uint8_t deterTilingSplitMode = (cubebaseM == cubebaseN ? 0 : (cubebaseM > cubebaseN ? NUM_TWO : 1));
     int64_t s1Outer{fBaseParams.s1Outer};
     int64_t s2Outer{fBaseParams.s2Outer};
     int64_t s1Inner{fBaseParams.s1Inner};
     int64_t s2Inner{fBaseParams.s2Inner};
     bool needChangeSplitItemMode2 =
-        (deterTilingSplitMode == 2) &&
+        (deterTilingSplitMode == NUM_TWO) &&
         (fBaseParams.deterSparseType != static_cast<uint32_t>(DeterSparseType::DETER_DENSE));
     bool needChangeSplitItemMode1 =
         (deterTilingSplitMode == 1) &&
@@ -1976,7 +1976,7 @@ struct TndL2Index {
     bool Build(const FuzzyBaseInfoParamsRegbase& p)
     {
         // IsValidUnpad and GetOffset use the same block domain only with this S2 ratio.
-        if (S2CV_RATIO_DEFAULT != 1 || p.b < 2 || p.maxValidBBLen <= 1 || p.s1Inner <= 0 || p.s2Inner <= 0 ||
+        if (S2CV_RATIO_DEFAULT != 1 || p.b < NUM_TWO || p.maxValidBBLen <= 1 || p.s1Inner <= 0 || p.s2Inner <= 0 ||
             p.n2 <= 0 || p.g <= 0 || p.d <= 0 || p.actualSeqQlen.size() != static_cast<size_t>(p.b) ||
             p.actualSeqKvlen.size() != static_cast<size_t>(p.b)) {
             return false;
@@ -2232,7 +2232,7 @@ void FlashAttentionScoreGradTilingNormalRegbase::DoPreTiling()
     preTilingData_->set_reserved();
 
     uint64_t inputBufferLen = PRE_BUFFER_SIZE; // x / 8 + 2 * x + 32 = fBaseParams.ubSize
-    uint64_t singleUBProcessNum = static_cast<uint64_t>(CAST_BUFFER_LEN) / 2;
+    uint64_t singleUBProcessNum = static_cast<uint64_t>(CAST_BUFFER_LEN) / NUM_TWO;
 
     uint64_t maskSize = AlignTo(fBaseParams.dropMaskSize, static_cast<uint64_t>(BOOL_BLOCK_NUMS));
     uint64_t singleCoreNum = AlignTo(CeilDivideBy(maskSize, static_cast<uint64_t>(fBaseParams.blockOuter)),
@@ -2601,7 +2601,7 @@ uint64_t FlashAttentionScoreGradTilingNormalRegbase::GetTilingKey() const
 std::tuple<uint32_t, uint32_t, uint32_t> FlashAttentionScoreGradTilingNormalRegbase::FuzzyForBestSplit()
 {
     auto s1s2TemplateSize = GetS1S2TemplateType(fBaseParams);
-    uint32_t s1Inner = s1s2TemplateSize.first / 2;
+    uint32_t s1Inner = s1s2TemplateSize.first / NUM_TWO;
     uint32_t s2Inner = s1s2TemplateSize.second;
     uint32_t dInner = GetDTemplateType(fBaseParams);
     return std::tie(s1Inner, s2Inner, dInner);

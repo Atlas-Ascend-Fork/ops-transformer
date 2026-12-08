@@ -140,7 +140,8 @@ FAG_GQA_BAND_INLINE void BuildGqaBandGeneralGeometry(int64_t m, int64_t n, int64
             AppendGqaBandPhase(plan, GqaBandPhaseKind::RECTANGLE, height, width, lo - 1, first - 1);
         } else if (lo == loLast) {
             AppendGqaBandPhase(plan, GqaBandPhaseKind::RECTANGLE, height - 1, width, lo - 1, first - 1);
-            AppendGqaBandPhase(plan, GqaBandPhaseKind::UPPER_TRIANGLE, width, width, lo + height - 2, first - 1);
+            AppendGqaBandPhase(plan, GqaBandPhaseKind::UPPER_TRIANGLE, width, width, lo + height - GQA_BAND_NUM_TWO,
+                               first - 1);
         } else if (hi == hiLast) {
             AppendGqaBandPhase(plan, GqaBandPhaseKind::LOWER_TRIANGLE, width, width, lo - 1, first - 1);
             AppendGqaBandPhase(plan, GqaBandPhaseKind::RECTANGLE, height - width, width, lo + width - 1, first - 1);
@@ -179,7 +180,7 @@ FAG_GQA_BAND_INLINE int64_t GqaBandOverlapChunkRounds(int64_t k, int64_t groups,
     int64_t suffixRounds = 0;
     for (int64_t group = 0; group < groups; ++group) {
         const int64_t localK = GqaBandOverlapCoreBudget(k, groups, m, n, group);
-        const int64_t suffixWidth = n - (localK - m / 2);
+        const int64_t suffixWidth = n - (localK - m / GQA_BAND_NUM_TWO);
         if (suffixWidth > 0) {
             suffixRounds = GqaBandMax(suffixRounds, GqaBandDenseRounds(localK, m, suffixWidth, 1, g));
         }
@@ -193,21 +194,21 @@ FAG_GQA_BAND_INLINE int64_t GqaBandTriangleRounds(int64_t k, int64_t size, int64
     int64_t tail = b % k;
     const int64_t t = size / k;
     const int64_t ell = size % k;
-    const int64_t t1 = size / (2 * k);
+    const int64_t t1 = size / (GQA_BAND_NUM_TWO * k);
     const int64_t n1 = t * k;
-    int64_t rounds = b / k * size * (size + 1) / 2;
-    rounds += (2 * size - n1 + 1) * t * (tail / 2);
-    if (tail % 2 != 0) {
-        if (t % 2 != 0) {
-            const int64_t m1 = size - t1 * 2 * k;
+    int64_t rounds = b / k * size * (size + 1) / GQA_BAND_NUM_TWO;
+    rounds += (GQA_BAND_NUM_TWO * size - n1 + 1) * t * (tail / GQA_BAND_NUM_TWO);
+    if (tail % GQA_BAND_NUM_TWO != 0) {
+        if (t % GQA_BAND_NUM_TWO != 0) {
+            const int64_t m1 = size - t1 * GQA_BAND_NUM_TWO * k;
             rounds += (size + m1 + 1) * t1;
-            rounds += ell == 0 ? m1 : GqaBandMax(m1, 2 * m1 - 2 * k + 1);
+            rounds += ell == 0 ? m1 : GqaBandMax(m1, GQA_BAND_NUM_TWO * m1 - GQA_BAND_NUM_TWO * k + 1);
             --tail;
         } else {
-            rounds += (2 * size - n1 + 1) * t / 2;
+            rounds += (GQA_BAND_NUM_TWO * size - n1 + 1) * t / GQA_BAND_NUM_TWO;
         }
     }
-    rounds += GqaBandCeil(((ell + 1) / 2) * tail, k) * (ell + (ell % 2 == 0 ? 1 : 0));
+    rounds += GqaBandCeil(((ell + 1) / GQA_BAND_NUM_TWO) * tail, k) * (ell + (ell % GQA_BAND_NUM_TWO == 0 ? 1 : 0));
     return rounds * g;
 }
 
@@ -219,7 +220,7 @@ FAG_GQA_BAND_INLINE int64_t GqaBandColumnOwnerRounds(int64_t k, int64_t b, int64
     }
     const int64_t lanes = GqaBandColumnOwnerLanes(k, b, g);
     const int64_t columns = balanced ? GqaBandBalancedColumnCount(m, n, q) : n;
-    const int64_t pairs = (columns + 2 * lanes - 1) / (2 * lanes);
+    const int64_t pairs = (columns + GQA_BAND_NUM_TWO * lanes - 1) / (GQA_BAND_NUM_TWO * lanes);
     int64_t maxRows = 0;
     for (int64_t lane = 0; lane < lanes; ++lane) {
         maxRows = GqaBandMax(maxRows, GqaBandOwnerPairPrefix(m, n, p, q, lanes, lane, pairs, balanced));
@@ -349,13 +350,14 @@ FAG_GQA_BAND_INLINE bool BuildGqaBandGeometryByMode(int64_t m, int64_t n, int64_
         const int64_t validCols = GqaBandMin(n, m + q - 1);
         const int64_t pairWidth = GqaBandMin(q, validCols + p - validRows);
         // Both physical row domains and column domains must be disjoint.
-        if (pairWidth <= 0 || validCols < 2 * pairWidth || validCols < p + q + 2 * pairWidth - 2) {
+        if (pairWidth <= 0 || validCols < GQA_BAND_NUM_TWO * pairWidth ||
+            validCols < p + q + GQA_BAND_NUM_TWO * pairWidth - GQA_BAND_NUM_TWO) {
             return false;
         }
-        const int64_t middleWidth = validCols - 2 * pairWidth;
+        const int64_t middleWidth = validCols - GQA_BAND_NUM_TWO * pairWidth;
         plan.phaseCount = 0;
         if (middleWidth > 0) {
-            const int64_t firstRow = GqaBandMax(1, pairWidth - q + 2);
+            const int64_t firstRow = GqaBandMax(1, pairWidth - q + GQA_BAND_NUM_TWO);
             const int64_t lastRow = GqaBandMin(validRows, validCols - pairWidth + p - 1);
             BuildGqaBandGeneralGeometry(lastRow - firstRow + 1, middleWidth, p + pairWidth - firstRow + 1,
                                         q - pairWidth + firstRow - 1, plan);
@@ -380,14 +382,15 @@ FAG_GQA_BAND_INLINE bool BuildGqaBandGeometryByMode(int64_t m, int64_t n, int64_
     if (mode == GqaBandGeometryMode::PAIRED_EDGES) {
         // Pair the two edge trapezoids only when both physical row domains are
         // disjoint. Column disjointness alone does not preserve dQ uniqueness.
-        if (m != n || p != q || p <= 0 || m < 2 * p || m < 4 * p - 2) {
+        if (m != n || p != q || p <= 0 || m < GQA_BAND_NUM_TWO * p || m < GQA_BAND_NUM_FOUR * p - GQA_BAND_NUM_TWO) {
             return false;
         }
         plan.phaseCount = 0;
         plan.geometryMode = mode;
         // EDGE_PAIR offsets apply only to the lower part of the virtual rectangle.
-        AppendGqaBandPhase(plan, GqaBandPhaseKind::EDGE_PAIR, 3 * p - 1, p, m - 3 * p + 1, m - p);
-        AppendGqaBandPhase(plan, GqaBandPhaseKind::DIAGONAL, 2 * p - 1, m - 2 * p, 1, p);
+        AppendGqaBandPhase(plan, GqaBandPhaseKind::EDGE_PAIR, GQA_BAND_NUM_THREE * p - 1, p,
+                           m - GQA_BAND_NUM_THREE * p + 1, m - p);
+        AppendGqaBandPhase(plan, GqaBandPhaseKind::DIAGONAL, GQA_BAND_NUM_TWO * p - 1, m - GQA_BAND_NUM_TWO * p, 1, p);
         return true;
     }
     const bool reversed =
@@ -447,14 +450,14 @@ FAG_GQA_BAND_INLINE int64_t GqaBandLegacyRounds(int64_t k, int64_t m, int64_t n,
     if (p + q > m) {
         n = q + GqaBandMin(m - 1, n - q);
     } else {
-        const int64_t middle = GqaBandMin(n - q + 1, m + 2 - p - q);
-        const int64_t last = GqaBandMax(0, GqaBandMin(p + n - m - 1, p + q - 2));
+        const int64_t middle = GqaBandMin(n - q + 1, m + GQA_BAND_NUM_TWO - p - q);
+        const int64_t last = GqaBandMax(0, GqaBandMin(p + n - m - 1, p + q - GQA_BAND_NUM_TWO));
         if (last == 0) {
-            m = p + q + middle - 2;
+            m = p + q + middle - GQA_BAND_NUM_TWO;
         }
         n = q - 1 + middle + last;
     }
-    const int64_t area = m * n - (m - p) * (m - p + 1) / 2 - (n - q) * (n - q + 1) / 2;
+    const int64_t area = m * n - (m - p) * (m - p + 1) / GQA_BAND_NUM_TWO - (n - q) * (n - q + 1) / GQA_BAND_NUM_TWO;
     int64_t remaining;
     if (p + q > m) {
         const int64_t columns = GqaBandMin(n, p + q - 1);
@@ -513,7 +516,7 @@ FAG_GQA_BAND_INLINE int64_t GqaBandOverlapChunkKvRunUpperBound(int64_t k, int64_
     int64_t runs = 0;
     for (int64_t group = 0; group < groups; ++group) {
         const int64_t localK = GqaBandOverlapCoreBudget(k, groups, m, n, group);
-        const int64_t stripeWidth = localK - m / 2;
+        const int64_t stripeWidth = localK - m / GQA_BAND_NUM_TWO;
         const int64_t suffixWidth = n - stripeWidth;
         // Triangle, stripe and suffix use disjoint physical KV columns.
         runs += m - 1 + stripeWidth;
@@ -537,16 +540,17 @@ FAG_GQA_BAND_INLINE int64_t GqaBandPhaseKvRunUpperBound(const GqaBandPhase& phas
         // Full groups, the odd group and the ell remainder keep each column
         // contiguous across heads. In paired waves t>=2, cores 2..k start
         // inside a column and revisit it after the paired column (A/B/A).
-        const int64_t revisits = columnWaves >= 2 ? (groups % k) / 2 * columnWaves * (k - 1) : 0;
+        const int64_t revisits =
+            columnWaves >= GQA_BAND_NUM_TWO ? (groups % k) / GQA_BAND_NUM_TWO * columnWaves * (k - 1) : 0;
         return groups * phase.n + revisits;
     }
     if (IsGqaBandEdgePair(phase)) {
         if (CanReorderGqaBandEdgePair(phase, k, groups, g)) {
-            return 2 * groups * phase.n;
+            return GQA_BAND_NUM_TWO * groups * phase.n;
         }
         // Without the proven head-inner permutation, a cyclic row interval
         // can visit its two physical columns as A/B/A for every head ID.
-        return 3 * groups * phase.n * g;
+        return GQA_BAND_NUM_THREE * groups * phase.n * g;
     }
     if (phase.kind == GqaBandPhaseKind::RECTANGLE_BATCH_MAJOR) {
         return groups * GqaBandDenseKvRunUpperBound(k, phase.m, phase.n, 1, g, false);
@@ -623,7 +627,7 @@ FAG_GQA_BAND_INLINE int64_t GqaBandScheduleKvRunExact(const GqaBandSchedule& sch
         return -1;
     }
     int64_t totalRuns = 0;
-    for (int64_t tail = 0; tail < 2; ++tail) {
+    for (int64_t tail = 0; tail < GQA_BAND_NUM_TWO; ++tail) {
         const int64_t groups = tail != 0 ? schedule.b % schedule.groupsPerChunk : schedule.groupsPerChunk;
         if (groups == 0) {
             continue;
@@ -649,7 +653,7 @@ FAG_GQA_BAND_INLINE int64_t GqaBandScheduleKvRunExact(const GqaBandSchedule& sch
                 continue;
             }
             if (phase.kind == GqaBandPhaseKind::LOWER_TRIANGLE || phase.kind == GqaBandPhaseKind::UPPER_TRIANGLE) {
-                if (phase.m != phase.n || phase.n / schedule.k >= 2) {
+                if (phase.m != phase.n || phase.n / schedule.k >= GQA_BAND_NUM_TWO) {
                     return -1;
                 }
                 chunkRuns += groups * phase.n;
@@ -684,7 +688,7 @@ FAG_GQA_BAND_INLINE int64_t GqaBandLegacyKvRunLowerBound(int64_t k, int64_t m, i
 {
     const int64_t validColumns = GqaBandMin(n, m + q - 1);
     k = GqaBandMin(k, GqaBandMin(b * g * m, b * n));
-    const bool symmetricPair = 2 * b == k && m - p == validColumns - q && m > 1 && m - p > 0;
+    const bool symmetricPair = GQA_BAND_NUM_TWO * b == k && m - p == validColumns - q && m > 1 && m - p > 0;
     if (b < k && p + q > m && p + q > validColumns && !symmetricPair) {
         const int64_t denseRound = GqaBandDenseRounds(k, m, validColumns, b, g) / m;
         if (denseRound / GqaBandGcd(b * g, denseRound) * m >= validColumns) {
@@ -704,7 +708,7 @@ FAG_GQA_BAND_INLINE bool HasGqaBandQueryLocality(const GqaBandPlan& plan)
     if (plan.k <= 0 || plan.groupsPerChunk <= 0 || plan.g <= 1) {
         return false;
     }
-    for (int64_t tail = 0; tail < 2; ++tail) {
+    for (int64_t tail = 0; tail < GQA_BAND_NUM_TWO; ++tail) {
         const int64_t groups = tail != 0 ? plan.b % plan.groupsPerChunk : plan.groupsPerChunk;
         if (groups == 0) {
             continue;
