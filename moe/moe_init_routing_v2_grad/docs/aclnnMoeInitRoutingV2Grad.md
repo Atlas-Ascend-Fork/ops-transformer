@@ -24,11 +24,16 @@
 ## 功能说明
 
 - **接口功能**：[aclnnMoeInitRoutingV2](../../moe_init_routing_v2/docs/aclnnMoeInitRoutingV2.md)的反向传播，完成tokens的加权求和。
-- **计算公式**：
+- **计算公式**：非Active的Dropless场景（`dropPadMode=0`且`activeNum=0`）下，按合法索引求和：
 
     $$
-    gradX_i=\sum_{t=0}^{topK}gradExpandedX[expandedRowIdx[i * topK + t]]
+    gradX_i=\sum_{t=0}^{topK-1}gradExpandedX[expandedRowIdx[i * topK + t]]
     $$
+
+    对其他场景，令 `r = expandedRowIdx[i * topK + t]`，按以下规则累加每一项：
+
+    - Active场景（`dropPadMode=0`且`activeNum>0`）：当 `0 <= r < activeNum` 时累加 `gradExpandedX[r]`；当 `r >= activeNum` 时该项贡献为0。索引仍须满足非Drop/Pad场景的非负输入约束。
+    - Drop/Pad场景（`dropPadMode=1`）：将 `gradExpandedX` 的前两维 `[E, C]` 展平为行维度；`r = -1` 时该项贡献为0，其余合法索引累加对应行。
 
 ## 函数原型
 
@@ -103,7 +108,7 @@ aclnnStatus aclnnMoeInitRoutingV2Grad(
     <tr>
       <td>topK</td>
       <td>输入</td>
-      <td>topK值。</td>
+      <td>每个token路由到的专家数量。</td>
       <td>必须大于0，且expandedRowIdx的0轴大小能被topK整除。</td>
       <td>-</td>
       <td>-</td>
@@ -123,7 +128,7 @@ aclnnStatus aclnnMoeInitRoutingV2Grad(
     <tr>
       <td>activeNum</td>
       <td>输入</td>
-      <td>表示场景是否为Active场景。</td>
+      <td>Active场景下参与计算的token数量。</td>
       <td>值范围大于等于0，当dropPadMode为0时生效，0表示非Active场景，大于0表示Active场景，Active场景下gradExpandedX的0轴大小必须等于activeNum值。</td>
       <td>-</td>
       <td>-</td>
@@ -355,37 +360,27 @@ int main() {
     // 2. 构造输入与输出，需要根据API的接口定义构造
     std::vector<int64_t> gradExpandedXShape = {4, 2};
     std::vector<int64_t> expandedRowIdxShape = {4};
-    std::vector<int64_t> gradXShape = {2, 2};
+    std::vector<int64_t> outShape = {2, 2};
     void* gradExpandedXDeviceAddr = nullptr;
     void* expandedRowIdxDeviceAddr = nullptr;
-    void* gradXDeviceAddr = nullptr;
+    void* outDeviceAddr = nullptr;
     aclTensor* gradExpandedX = nullptr;
     aclTensor* expandedRowIdx = nullptr;
-    aclScalar* k = nullptr;
-    aclScalar* dropPadMode = nullptr;
-    aclScalar* activeNum = nullptr;
-    aclTensor* expertIdx = nullptr;
     aclTensor* out = nullptr;
     std::vector<float> gradExpandedXHostData = {0.1, 0.1, 0.3, 0.3, 0.2, 0.2, 0.4, 0.4};
     std::vector<int32_t> expandedRowIdxHostData = {2, 0, 1, 3};
-    std::vector<float> gradXOutHostData = {0, 0, 0, 0};
-    int32_t kValue = 2;
-    int32_t dropPadModeValue = 0;
-    int32_t activeNumValue = 0;
+    std::vector<float> outHostData = {0, 0, 0, 0};
+    int64_t kValue = 2;
+    int64_t dropPadModeValue = 0;
+    int64_t activeNumValue = 0;
 
     // 创建输入aclTensor
     ret = CreateAclTensor(gradExpandedXHostData, gradExpandedXShape, &gradExpandedXDeviceAddr, aclDataType::ACL_FLOAT, &gradExpandedX);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(expandedRowIdxHostData, expandedRowIdxShape, &expandedRowIdxDeviceAddr, aclDataType::ACL_INT32, &expandedRowIdx);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    k = aclCreateScalar(&kValue, aclDataType::ACL_INT32);
-    CHECK_RET(k != nullptr, return ret);
-    dropPadMode = aclCreateScalar(&dropPadModeValue, aclDataType::ACL_INT32);
-    CHECK_RET(dropPadMode != nullptr, return ret);
-    activeNum = aclCreateScalar(&activeNumValue, aclDataType::ACL_INT32);
-    CHECK_RET(activeNum != nullptr, return ret);
     // 创建输出aclTensor
-    ret = CreateAclTensor(gradXOutHostData, gradXShape, &gradXDeviceAddr, aclDataType::ACL_FLOAT, &out);
+    ret = CreateAclTensor(outHostData, outShape, &outDeviceAddr, aclDataType::ACL_FLOAT, &out);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     // 3. 调用CANN算子库API，需要修改为具体的API
@@ -409,27 +404,24 @@ int main() {
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
     // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
-    auto gradXSize = GetShapeSize(gradXShape);
-    std::vector<float> gradXData(gradXSize, 0);
-    ret = aclrtMemcpy(gradXData.data(), gradXData.size() * sizeof(gradXData[0]), gradXDeviceAddr, gradXSize * sizeof(float),
+    auto outSize = GetShapeSize(outShape);
+    std::vector<float> outData(outSize, 0);
+    ret = aclrtMemcpy(outData.data(), outData.size() * sizeof(outData[0]), outDeviceAddr, outSize * sizeof(float),
                       ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
-    for (int64_t i = 0; i < gradXSize; i++) {
-        LOG_PRINT("gradXData[%ld] is: %f\n", i, gradXData[i]);
+    for (int64_t i = 0; i < outSize; i++) {
+        LOG_PRINT("outData[%ld] is: %f\n", i, outData[i]);
     }
 
-    // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
+    // 6. 释放aclTensor，需要根据具体API的接口定义修改
     aclDestroyTensor(gradExpandedX);
     aclDestroyTensor(expandedRowIdx);
-    aclDestroyScalar(k);
-    aclDestroyScalar(dropPadMode);
-    aclDestroyScalar(activeNum);
     aclDestroyTensor(out);
 
     // 7. 释放device资源，需要根据具体API的接口定义修改
     aclrtFree(gradExpandedXDeviceAddr);
     aclrtFree(expandedRowIdxDeviceAddr);
-    aclrtFree(gradXDeviceAddr);
+    aclrtFree(outDeviceAddr);
     if (workspaceSize > 0) {
       aclrtFree(workspaceAddr);
     }

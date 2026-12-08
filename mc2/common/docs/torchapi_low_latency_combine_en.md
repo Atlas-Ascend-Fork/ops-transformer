@@ -41,7 +41,7 @@
 
       $$ata\_out = AlltoAllv(expand\_x)$$
 
-      $$x = Sum(topk\_weights * ata\_out + topk\_weights * shared\_expert\_x)$$
+      $$x = Sum(topk\_weights * ata\_out) + shared\_expert\_x$$
 
   - Special expert scenarios:
 
@@ -172,7 +172,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>shared_expert_x</td>
         <td>Optional[Tensor]</td>
         <td>Optional</td>
-        <td>Data type must remain consistent with `expand_x`. Used only in the scenario where the number of shared expert cards `shared_expert_rank_num` is 0. It indicates the shared expert token, that is, the value to be added after combine_v2. If the tensor is 2D, the shape is (BS, H); if the tensor is 3D, the product of the first two dimensions must equal BS, and the third dimension must equal H. The default value is None.</td>
+        <td>Data type must remain consistent with `x`. Used only in the scenario where the number of shared expert cards `shared_expert_rank_num` is 0. It indicates the shared expert token, that is, the value to be added after combine_v2. If the tensor is 2D, the shape is (BS, H); if the tensor is 3D, the product of the first two dimensions must equal BS, and the third dimension must equal H. The default value is None.</td>
         <td>Consistent with x</td>
         <td>            <ul>
                 <li>(BS, H)</li>
@@ -192,7 +192,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>ori_x</td>
         <td>Optional[Tensor]</td>
         <td>Optional</td>
-        <td>Indicates the token data that has not passed through the FFN. This input data is required in the scenario where `copy_expert_num` is not 0 or `const_expert_num` is not 0. The data type needs to remain consistent with `expand_x`, and the data format is required to be ND. Valid data can be optionally passed or filled with None. Valid data must be passed when `copy_expert_num` is not 0 or `const_expert_num` is not 0. The default value is None.</td>
+        <td>Indicates the token data that has not passed through the FFN. This input data is required in the scenario where `copy_expert_num` is not 0 or `const_expert_num` is not 0. The data type needs to remain consistent with `x`, and the data format is required to be ND. Valid data can be optionally passed or filled with None. Valid data must be passed when `copy_expert_num` is not 0 or `const_expert_num` is not 0. The default value is None.</td>
         <td>consistent with x</td>
         <td>(BS, H)</td>
     </tr>
@@ -200,7 +200,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>const_expert_alpha_1</td>
         <td>Optional[Tensor]</td>
         <td>Optional</td>
-        <td>Computation coefficient that requires input in the scenario of `const_expert_num` not being 0. The data type needs to remain consistent with `expand_x`, and the data format is required to be ND. Valid data can be optionally passed or filled with None. Valid input must be passed when `const_expert_num` is not 0. The default value is None.</td>
+        <td>Computation coefficient that requires input in the scenario of `const_expert_num` not being 0. The data type needs to remain consistent with `x`, and the data format is required to be ND. Valid data can be optionally passed or filled with None. Valid input must be passed when `const_expert_num` is not 0. The default value is None.</td>
         <td>Consistent with x</td>
         <td>(const_expert_num, H)</td>
     </tr>
@@ -208,7 +208,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>const_expert_alpha_2</td>
         <td>Optional[Tensor]</td>
         <td>Optional</td>
-        <td>Computation coefficient that requires input in the scenario of `const_expert_num` not being 0. The data type needs to remain consistent with `expand_x`, and the data format is required to be ND. Valid data can be optionally passed or filled with None. Valid input must be passed when `const_expert_num` is not 0. The default value is None.</td>
+        <td>Computation coefficient that requires input in the scenario of `const_expert_num` not being 0. The data type needs to remain consistent with `x`, and the data format is required to be ND. Valid data can be optionally passed or filled with None. Valid input must be passed when `const_expert_num` is not 0. The default value is None.</td>
         <td>The same as x.</td>
         <td>(const_expert_num, H)</td>
     </tr>
@@ -216,7 +216,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>const_expert_v</td>
         <td>Optional[Tensor]</td>
         <td>Optional</td>
-        <td>Computation coefficients that require input in the scenario where `const_expert_num` is not 0. The data type must remain consistent with `expand_x`, and the data format is required to be ND. Valid data or None can be optionally passed. Valid input must be passed when `const_expert_num` is not 0. The default value is None.</td>
+        <td>Computation coefficients that require input in the scenario where `const_expert_num` is not 0. The data type must remain consistent with `x`, and the data format is required to be ND. Valid data or None can be optionally passed. Valid input must be passed when `const_expert_num` is not 0. The default value is None.</td>
         <td>The same as x.</td>
         <td>(const_expert_num, H)</td>
     </tr>
@@ -308,7 +308,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>x</td>
         <td>Tensor</td>
         <td>Mandatory</td>
-        <td>Indicates the processed tokens. The data type remains consistent with input `expand_x`, and the data format is ND. Non-contiguous tensors are not supported.</td>
+        <td>Indicates the processed tokens. The data type remains consistent with input `x`, and the data format is ND. Non-contiguous tensors are not supported.</td>
         <td>bfloat16, float16</td>
         <td>(BS, H)</td>
     </tr>
@@ -572,7 +572,7 @@ Defaults to a deterministic implementation.
           shared_expert_rank_num=shared_expert_rank_num,
           num_experts=num_experts,
           quant_mode=quant_mode,
-          num_max_dispatch_tokens_per_rank=globalBS,
+          num_max_dispatch_tokens_per_rank=bs,
           zero_expert_num=zero_expert_num,
           copy_expert_num=copy_expert_num,
           const_expert_num=const_expert_num)
@@ -589,7 +589,7 @@ Defaults to a deterministic implementation.
                                               shared_expert_num=0,
                                               shared_expert_rank_num=shared_expert_rank_num,
                                               num_experts=num_experts,
-                                              num_max_dispatch_tokens_per_rank=globalBS,
+                                              num_max_dispatch_tokens_per_rank=bs,
                                               ori_x=x,
                                               const_expert_alpha_1=const_expert_alpha_1,
                                               const_expert_alpha_2=const_expert_alpha_2,
@@ -602,7 +602,7 @@ Defaults to a deterministic implementation.
 
   if __name__ == "__main__":
       print(f"bs={bs}")
-      print(f"num_max_dispatch_tokens_per_rank={globalBS}")
+      print(f"num_max_dispatch_tokens_per_rank={bs}")
       print(f"shared_expert_rank_num={shared_expert_rank_num}")
       print(f"num_experts={num_experts}")
       print(f"k={k}")
@@ -811,7 +811,7 @@ Defaults to a deterministic implementation.
         output = model.forward(
             x, topk_idx, ep_hcomm_info, ep_world_size,
             rank, 0, shared_expert_rank_num, num_experts, scales,
-            quant_mode, globalBS, expert_scales, elastic_info, const_expert_alpha_1, const_expert_alpha_2, const_expert_v,
+            quant_mode, bs, expert_scales, elastic_info, const_expert_alpha_1, const_expert_alpha_2, const_expert_v,
             zero_expert_num, copy_expert_num, const_expert_num
         )
         torch.npu.synchronize()
@@ -822,7 +822,7 @@ Defaults to a deterministic implementation.
 
     if __name__ == "__main__":
         print(f"bs={bs}")
-        print(f"num_max_dispatch_tokens_per_rank={globalBS}")
+        print(f"num_max_dispatch_tokens_per_rank={bs}")
         print(f"shared_expert_rank_num={shared_expert_rank_num}")
         print(f"num_experts={num_experts}")
         print(f"k={k}")

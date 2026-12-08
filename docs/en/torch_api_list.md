@@ -10,7 +10,7 @@ To simplify operator calling, the project provides a set of APIs compatible with
 
 - **Calling Method**
 
-  When the torch_extension API is called, the `cann-ops-transformer` module is required, which is defined in `${INSTALL_DIR}/python/sitepackage/cann-ops-transformer`. `${INSTALL_DIR}` indicates the file path after CANN installation.
+  When the torch_extension API is called, the `cann_ops_transformer` module is required; see the [installation instructions](../../torch_extension/README.md).
 
   ```python
   import torch

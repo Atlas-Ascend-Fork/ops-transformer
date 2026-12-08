@@ -37,7 +37,7 @@
 
     CMakeLists.txt文件示例如下，请根据实际情况修改：
 
-    ```bash
+    ```cmake
     # Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
 
     # CMake lowest version requirement
@@ -93,7 +93,7 @@
 
     对于集合通信和MatMul计算融合、并行的算子，统称为通算融合算子（简称MC2算子），包括AllGatherMatmul、AlltoAllAllGatherBatchMatMul、BatchMatMulReduceScatterAlltoAll、MatmulAllReduce、MatmulAllReduceAddRmsNorm、MatmulReduceScatter等。调用该类算子API时，一般会涉及多线程和HCCL（Huawei Collective Communication Library，集合通信库），因此CMake文件需要额外导入如下内容，否则无法成功编译。
 
-  ```bash
+  ```cmake
   # 设置链接的库文件路径
   find_package(Threads REQUIRED)
   target_link_libraries(opapi_test PRIVATE
@@ -172,7 +172,7 @@
         // q is nullptr
         ret = aclnnFlashAttentionScoreGetWorkspaceSize(
           q, k, v, pse, dropMask, padding, attenmask, prefix, scaleValue,
-          keepProb, preTokens, nextTokens, headNum, layOut, innerPrecise,
+          keepProb, preTokens, nextTokens, headNum, inputLayout, innerPrecise,
           sparseMode, softmaxMax, softmaxSum, softmaxOut, attentionOut, &workspaceSize, &executor);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnFlashAttentionScoreGetWorkspaceSize failed. ERROR: %d.\n[ERROR msg]%s", ret, aclGetRecentErrMsg()); return ret);
         ```

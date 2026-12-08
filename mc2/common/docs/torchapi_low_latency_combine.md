@@ -39,7 +39,7 @@
 
       $$ata\_out = AlltoAllv(expand\_x)$$
 
-      $$x = Sum(topk\_weights * ata\_out + topk\_weights * shared\_expert\_x)$$
+      $$x = Sum(topk\_weights * ata\_out) + shared\_expert\_x$$
 
   - 特殊专家场景：
 
@@ -171,7 +171,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>shared_expert_x</td>
         <td>Optional[Tensor]</td>
         <td>可选</td>
-        <td>数据类型需与`expand_x`保持一致。仅在共享专家卡数量`shared_expert_rank_num`为0的场景下使用，表示共享专家token，在combine_v2后需要做add的值。当张量为2D时，shape为(BS, H)；当张量为3D时，前两维的乘积需等于BS，第三维需等于H。默认值为None。</td>
+        <td>数据类型需与`x`保持一致。仅在共享专家卡数量`shared_expert_rank_num`为0的场景下使用，表示共享专家token，在combine_v2后需要做add的值。当张量为2D时，shape为(BS, H)；当张量为3D时，前两维的乘积需等于BS，第三维需等于H。默认值为None。</td>
         <td>与x一致</td>
         <td>
             <ul>
@@ -192,7 +192,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>ori_x</td>
         <td>Optional[Tensor]</td>
         <td>可选</td>
-        <td>表示未经过FFN的token数据，在`copy_expert_num`不为0或`const_expert_num`不为0的场景下需要本输入数据，数据类型需跟`expand_x`保持一致，数据格式要求为ND。可选择传入有效数据或填None，当`copy_expert_num`不为0或`const_expert_num`不为0时必须传入有效数据。默认值为None。</td>
+        <td>表示未经过FFN的token数据，在`copy_expert_num`不为0或`const_expert_num`不为0的场景下需要本输入数据，数据类型需跟`x`保持一致，数据格式要求为ND。可选择传入有效数据或填None，当`copy_expert_num`不为0或`const_expert_num`不为0时必须传入有效数据。默认值为None。</td>
         <td>与x一致</td>
         <td>(BS, H)</td>
     </tr>
@@ -200,7 +200,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>const_expert_alpha_1</td>
         <td>Optional[Tensor]</td>
         <td>可选</td>
-        <td>在`const_expert_num`不为0的场景下需要输入的计算系数，数据类型需跟`expand_x`保持一致，数据格式要求为ND。可选择传入有效数据或填None，当`const_expert_num`不为0时必须传入有效输入。默认值为None。</td>
+        <td>在`const_expert_num`不为0的场景下需要输入的计算系数，数据类型需跟`x`保持一致，数据格式要求为ND。可选择传入有效数据或填None，当`const_expert_num`不为0时必须传入有效输入。默认值为None。</td>
         <td>与x一致</td>
         <td>(const_expert_num, H)</td>
     </tr>
@@ -208,7 +208,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>const_expert_alpha_2</td>
         <td>Optional[Tensor]</td>
         <td>可选</td>
-        <td>在`const_expert_num`不为0的场景下需要输入的计算系数，数据类型需跟`expand_x`保持一致，数据格式要求为ND。可选择传入有效数据或填None，当`const_expert_num`不为0时必须传入有效输入。默认值为None。</td>
+        <td>在`const_expert_num`不为0的场景下需要输入的计算系数，数据类型需跟`x`保持一致，数据格式要求为ND。可选择传入有效数据或填None，当`const_expert_num`不为0时必须传入有效输入。默认值为None。</td>
         <td>与x一致</td>
         <td>(const_expert_num, H)</td>
     </tr>
@@ -216,7 +216,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>const_expert_v</td>
         <td>Optional[Tensor]</td>
         <td>可选</td>
-        <td>在`const_expert_num`不为0的场景下需要输入的计算系数，数据类型需跟`expand_x`保持一致，数据格式要求为ND。可选择传入有效数据或填None，当`const_expert_num`不为0时必须传入有效输入。默认值为None。</td>
+        <td>在`const_expert_num`不为0的场景下需要输入的计算系数，数据类型需跟`x`保持一致，数据格式要求为ND。可选择传入有效数据或填None，当`const_expert_num`不为0时必须传入有效输入。默认值为None。</td>
         <td>与x一致</td>
         <td>(const_expert_num, H)</td>
     </tr>
@@ -308,7 +308,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>x</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>表示处理后的token，类型与输入`expand_x`保持一致，数据格式为ND，不支持非连续的Tensor。</td>
+        <td>表示处理后的token，类型与输入`x`保持一致，数据格式为ND，不支持非连续的Tensor。</td>
         <td>bfloat16、float16</td>
         <td>(BS, H)</td>
     </tr>
@@ -572,7 +572,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
           shared_expert_rank_num=shared_expert_rank_num,
           num_experts=num_experts,
           quant_mode=quant_mode,
-          num_max_dispatch_tokens_per_rank=globalBS,
+          num_max_dispatch_tokens_per_rank=bs,
           zero_expert_num=zero_expert_num,
           copy_expert_num=copy_expert_num,
           const_expert_num=const_expert_num)
@@ -589,7 +589,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
                                               shared_expert_num=0,
                                               shared_expert_rank_num=shared_expert_rank_num,
                                               num_experts=num_experts,
-                                              num_max_dispatch_tokens_per_rank=globalBS,
+                                              num_max_dispatch_tokens_per_rank=bs,
                                               ori_x=x,
                                               const_expert_alpha_1=const_expert_alpha_1,
                                               const_expert_alpha_2=const_expert_alpha_2,
@@ -602,7 +602,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
 
   if __name__ == "__main__":
       print(f"bs={bs}")
-      print(f"num_max_dispatch_tokens_per_rank={globalBS}")
+      print(f"num_max_dispatch_tokens_per_rank={bs}")
       print(f"shared_expert_rank_num={shared_expert_rank_num}")
       print(f"num_experts={num_experts}")
       print(f"k={k}")
@@ -811,7 +811,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         output = model.forward(
             x, topk_idx, ep_hcomm_info, ep_world_size,
             rank, 0, shared_expert_rank_num, num_experts, scales,
-            quant_mode, globalBS, expert_scales, elastic_info, const_expert_alpha_1, const_expert_alpha_2, const_expert_v,
+            quant_mode, bs, expert_scales, elastic_info, const_expert_alpha_1, const_expert_alpha_2, const_expert_v,
             zero_expert_num, copy_expert_num, const_expert_num
         )
         torch.npu.synchronize()
@@ -822,7 +822,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
 
     if __name__ == "__main__":
         print(f"bs={bs}")
-        print(f"num_max_dispatch_tokens_per_rank={globalBS}")
+        print(f"num_max_dispatch_tokens_per_rank={bs}")
         print(f"shared_expert_rank_num={shared_expert_rank_num}")
         print(f"num_experts={num_experts}")
         print(f"k={k}")

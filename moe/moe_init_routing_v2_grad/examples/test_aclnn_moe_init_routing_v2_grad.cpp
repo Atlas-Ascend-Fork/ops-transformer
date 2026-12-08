@@ -80,23 +80,19 @@ int main()
     // 2. 构造输入与输出，需要根据API的接口定义构造
     std::vector<int64_t> gradExpandedXShape = {4, 2};
     std::vector<int64_t> expandedRowIdxShape = {4};
-    std::vector<int64_t> gradXShape = {2, 2};
+    std::vector<int64_t> outShape = {2, 2};
     void* gradExpandedXDeviceAddr = nullptr;
     void* expandedRowIdxDeviceAddr = nullptr;
-    void* gradXDeviceAddr = nullptr;
+    void* outDeviceAddr = nullptr;
     aclTensor* gradExpandedX = nullptr;
     aclTensor* expandedRowIdx = nullptr;
-    aclScalar* k = nullptr;
-    aclScalar* dropPadMode = nullptr;
-    aclScalar* activeNum = nullptr;
-    aclTensor* expertIdx = nullptr;
     aclTensor* out = nullptr;
     std::vector<float> gradExpandedXHostData = {0.1, 0.1, 0.3, 0.3, 0.2, 0.2, 0.4, 0.4};
     std::vector<int32_t> expandedRowIdxHostData = {2, 0, 1, 3};
-    std::vector<float> gradXOutHostData = {0, 0, 0, 0};
-    int32_t kValue = 2;
-    int32_t dropPadModeValue = 0;
-    int32_t activeNumValue = 0;
+    std::vector<float> outHostData = {0, 0, 0, 0};
+    int64_t kValue = 2;
+    int64_t dropPadModeValue = 0;
+    int64_t activeNumValue = 0;
 
     // 创建输入 aclTensor
     ret = CreateAclTensor(gradExpandedXHostData, gradExpandedXShape, &gradExpandedXDeviceAddr, aclDataType::ACL_FLOAT,
@@ -105,14 +101,8 @@ int main()
     ret = CreateAclTensor(expandedRowIdxHostData, expandedRowIdxShape, &expandedRowIdxDeviceAddr,
                           aclDataType::ACL_INT32, &expandedRowIdx);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    k = aclCreateScalar(&kValue, aclDataType::ACL_INT32);
-    CHECK_RET(k != nullptr, return ret);
-    dropPadMode = aclCreateScalar(&dropPadModeValue, aclDataType::ACL_INT32);
-    CHECK_RET(dropPadMode != nullptr, return ret);
-    activeNum = aclCreateScalar(&activeNumValue, aclDataType::ACL_INT32);
-    CHECK_RET(activeNum != nullptr, return ret);
     // 创建输出 aclTensor
-    ret = CreateAclTensor(gradXOutHostData, gradXShape, &gradXDeviceAddr, aclDataType::ACL_FLOAT, &out);
+    ret = CreateAclTensor(outHostData, outShape, &outDeviceAddr, aclDataType::ACL_FLOAT, &out);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     // 3. 调用CANN算子库API，需要修改为具体的API
@@ -138,27 +128,24 @@ int main()
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
     // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
-    auto gradXSize = GetShapeSize(gradXShape);
-    std::vector<float> gradXData(gradXSize, 0);
-    ret = aclrtMemcpy(gradXData.data(), gradXData.size() * sizeof(gradXData[0]), gradXDeviceAddr,
-                      gradXSize * sizeof(float), ACL_MEMCPY_DEVICE_TO_HOST);
+    auto outSize = GetShapeSize(outShape);
+    std::vector<float> outData(outSize, 0);
+    ret = aclrtMemcpy(outData.data(), outData.size() * sizeof(outData[0]), outDeviceAddr, outSize * sizeof(float),
+                      ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
-    for (int64_t i = 0; i < gradXSize; i++) {
-        LOG_PRINT("gradXData[%ld] is: %f\n", i, gradXData[i]);
+    for (int64_t i = 0; i < outSize; i++) {
+        LOG_PRINT("outData[%ld] is: %f\n", i, outData[i]);
     }
 
-    // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
+    // 6. 释放aclTensor，需要根据具体API的接口定义修改
     aclDestroyTensor(gradExpandedX);
     aclDestroyTensor(expandedRowIdx);
-    aclDestroyScalar(k);
-    aclDestroyScalar(dropPadMode);
-    aclDestroyScalar(activeNum);
     aclDestroyTensor(out);
 
     // 7. 释放device资源，需要根据具体API的接口定义修改
     aclrtFree(gradExpandedXDeviceAddr);
     aclrtFree(expandedRowIdxDeviceAddr);
-    aclrtFree(gradXDeviceAddr);
+    aclrtFree(outDeviceAddr);
     if (workspaceSize > 0) {
         aclrtFree(workspaceAddr);
     }
