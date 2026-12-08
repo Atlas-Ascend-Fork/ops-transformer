@@ -12,6 +12,7 @@
 #include <fstream>
 #include <vector>
 #include <gtest/gtest.h>
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "../../../op_host/moe_token_permute_with_ep_grad_tiling.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
@@ -211,6 +212,32 @@ TEST_F(MoeTokenPermuteWithEpGradTiling, test_tiling_tokens_not_2d)
          {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}},
         &compileInfo);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeTokenPermuteWithEpGradTiling, test_tiling_zero_hidden_size_warns)
+{
+    MoeTokenPermuteWithEpGradCompileInfo compileInfo = {};
+    std::vector<int64_t> range({0, 6});
+    auto makePara = [&](int64_t hiddenSize) {
+        return gert::TilingContextPara("MoeTokenPermuteWithEpGrad",
+                                       {{{{6, hiddenSize}, {6, hiddenSize}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{6}, {6}}, ge::DT_INT32, ge::FORMAT_ND},
+                                        {{{6}, {6}}, ge::DT_FLOAT, ge::FORMAT_ND}},
+                                       {{{{2, hiddenSize}, {2, hiddenSize}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{2, 3}, {2, 3}}, ge::DT_FLOAT, ge::FORMAT_ND}},
+                                       {{"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+                                        {"range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(range)},
+                                        {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}},
+                                       &compileInfo);
+    };
+
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+    ExecuteTestCase(makePara(32), ge::GRAPH_SUCCESS, 1);
+    EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
+
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+    ExecuteTestCase(makePara(0), ge::GRAPH_SUCCESS, 1);
+    EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
 }
 
 TEST_F(MoeTokenPermuteWithEpGradTiling, test_tiling_probs_not_1d)
